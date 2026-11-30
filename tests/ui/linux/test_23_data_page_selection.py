@@ -154,14 +154,16 @@ def test_actions_detail_and_page_identity(ui_instance):
         expect(not row_selected(cell("v-1")), "右击数据格从 Rows 切到 Cells")
         expect("sensitive" not in A.states(delete()), "Cells 禁用底栏删除")
         expect("win.delete-row" not in A.action_names(frame), "Cells 禁用共享删除动作")
+        A.press_keys("Escape")
         A.press_keys("Delete")
         expect(not A.query(frame, role_in=("table cell",), name="×1"), "共享动作及 Delete 未标删")
         A.mouse_click(cell("w-2"), modifiers=("Shift_L",))
         selected_count(frame, 4)
         A.mouse_click(cell("v-1"), button=3)
         selected_count(frame, 4)
-        expect(not any("showing" in A.states(menu) for menu in A.query(frame, role_in=("menu",))),
-               "数据格无行操作菜单")
+        A.find_one(frame, role_in=("menu",), name="单元格菜单")
+        expect(not A.query(frame, role_in=("menu",), name="数据行菜单"), "数据格无行操作菜单")
+        A.press_keys("Escape")
 
     with step("detail_follows_cell_focus_or_first_result_row"):
         A.click(detail())
@@ -170,9 +172,15 @@ def test_actions_detail_and_page_identity(ui_instance):
         wait_view_closed()
         selected_count(frame, 4)
         A.mouse_move(header(frame, "w · TEXT"))
-        A.mouse_click(cell("w-2"), button=3)
-        A.wait_until(lambda: "focused" in A.states(cell("w-2").get_parent()), 5,
-                     "右击将焦点移到选区内的目标行")
+        ops.click_tree_until(
+            lambda: cell("w-2"),
+            lambda: any("showing" in A.states(menu)
+                        for menu in A.query(frame, role_in=("menu",), name="单元格菜单")),
+            button=3, what="详情返回后右击选区中的焦点格",
+        )
+        A.press_keys("Escape")
+        A.wait_gone(lambda: A.query(frame, role_in=("menu",), name="单元格菜单"),
+                    5, "退出原生单元格菜单，保留详情焦点")
         A.click(detail())
         detail_value("v-2")
         A.click(detail())
@@ -199,14 +207,8 @@ def test_actions_detail_and_page_identity(ui_instance):
     with step("real_row_menu_delete_uses_explicit_rows"):
         A.mouse_click(cell("4"), button=3)
         selected_count(frame, 1, rows=True)
-        menu = A.find_one(frame, role_in=("menu",), timeout=8)
-        delete_row = A.wait_until(
-            lambda: next((node for node in A.query(menu, role_in=("menu item",))
-                          if {"sensitive", "showing"} <= A.states(node)
-                          and "has-popup" not in A.states(node)), None),
-            5, "行菜单的删除命令可用",
-        )
-        A.click(delete_row)
+        menu = A.find_one(frame, role_in=("menu",), name="数据行菜单", timeout=8)
+        A.click(A.find_one(menu, role_in=("menu item",), name="删除行"))
         cell("×4")
         expect(rpc_count(inst) == before, "行菜单只写本地待删除草稿")
         A.click(button(frame, "撤销：放弃全部未提交的编辑与删除标记"))

@@ -649,9 +649,16 @@ source = "src/data_page/selection.rs::grid_key"
 
 [[component.interaction]]
 trigger = "key"
+keys = ["Ctrl+C", "Ctrl+V", "Shift+F10", "Menu"]
+precondition = "表数据网格浏览焦点，当前有相应的选择"
+result = "复制跟随 Cells 或 Rows 语义，粘贴只接受 Cells，右键菜单键打开当前逻辑焦点对应的原生菜单。编辑器和 SQL 输入控件保留自己的键盘命令。"
+source = "src/data_page/selection.rs::grid_key"
+
+[[component.interaction]]
+trigger = "key"
 keys = ["Ctrl+Z"]
 precondition = "表数据网格浏览焦点且存在可撤销的本地操作"
-result = "Ctrl+Z 撤销当前工作区最后一笔有效操作。编辑、标删、新增、恢复格和恢复行分别保留差量；每标签最多 100 笔或 8 MiB，应用合计 32 MiB，超限淘汰最旧记录。数据库已应用或结果不确定的变更不能通过本地撤销恢复。"
+result = "Ctrl+Z 撤销当前工作区最后一笔有效操作。编辑、标删、新增、恢复格、恢复行和整批粘贴分别保留差量；每标签最多 100 笔或 8 MiB，应用合计 32 MiB，超限淘汰最旧记录。数据库已应用或结果不确定的变更不能通过本地撤销恢复。"
 source = "src/data_page/history.rs::undo_local"
 
 [[component.interaction]]
@@ -663,9 +670,9 @@ source = "src/data_page/selection.rs::grid_key"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "60564b6cfab5"
+spec_hash = "fa13ce1cc242"
 commit = ""
-evidence = "隔离 test_23_data_page_selection.py 验证原生选择、滚动重绑、双标签和翻页。test_24_data_page_editing.py 验证键盘编辑、Ctrl+S、Ctrl+Z、零写入暂存及真实 SQLite Apply。隔离 GTK 验证原子候选和恢复差量。"
+evidence = "隔离 test_25_data_page_clipboard.py 验证网格 Ctrl+C/V、Shift+F10、Esc 与整批暂存后原生焦点和单次 Ctrl+Z。test_23_data_page_selection.py 验证选区、拖动、翻页、详情与双标签。"
 
 [[component]]
 id = "data_page.grid.header"
@@ -741,11 +748,17 @@ precondition = "真实可见行号"
 result = "单击选一整行。Ctrl 可增减非连续的行，Shift 扩展连续区间，左键拖动可在当前页自动滚动继续扩展。选整行时清除单元格选择。全隐藏数据列时仍可选择行。"
 source = "src/data_page/selection.rs::install_grid_selection"
 
+[[component.interaction]]
+trigger = "right_click"
+precondition = "右击当前绑定的行号"
+result = "未选行号先单选所在行，已选行号继续保留多行选区，然后打开数据行菜单。空白区域保持选择。"
+source = "src/data_page/selection.rs::install_grid_selection"
+
 [component.sync.linux]
 state = "done"
-spec_hash = "76cfac58433c"
+spec_hash = "ffae26eeb720"
 commit = ""
-evidence = "隔离 test_23_data_page_selection.py：单击、Ctrl/Shift、方向键扩选、跨视口拖选及原生整行选中态。test_22_data_page_grid.py：深页位置号、全隐藏后 AT-SPI 选行、标删与 RowNotFound。test_11_data_page_empty_table.py：新增行 +。"
+evidence = "隔离 test_25_data_page_clipboard.py 实际右击未选及已选行号，保留多行、切换行目标、零表请求。test_23_data_page_selection.py 验证原生整行选择、全隐藏和滚动。"
 
 [[component]]
 id = "data_page.grid.cell"
@@ -783,11 +796,17 @@ precondition = "真实可见数据格"
 result = "右击选区外的格时只选该格。右击当前 Cells 选区内保留原范围并把该格设为焦点。数据格不会弹出整行命令菜单。"
 source = "src/data_page/selection.rs::install_grid_selection"
 
+[[component.interaction]]
+trigger = "right_click"
+precondition = "右击当前绑定的数据单元格且没有未确认的编辑输入"
+result = "未选格清除旧选择并单选该格，选区内保留整个 Cells 选区并将右击格设为焦点。打开单元格菜单，零数据修改和查询。"
+source = "src/data_page/selection.rs::install_grid_selection"
+
 [component.sync.linux]
 state = "done"
-spec_hash = "ef740c1df5f3"
+spec_hash = "88f81bf4da24"
 commit = ""
-evidence = "隔离 test_24_data_page_editing.py 验证鼠标双击、格内文本与 Boolean、输入校验和重绑。test_22_data_page_grid.py::test_special_values_and_virtualized_rebinding 验证只读截断、脏格和真实服务端行已不存在。"
+evidence = "隔离 test_25_data_page_clipboard.py 实际右击选区内和未选格、拒绝截断复制粘贴；test_23_data_page_selection.py 验证原生格选择和右击焦点带入详情。"
 
 [[component]]
 id = "data_page.editor"
@@ -859,6 +878,60 @@ commit = ""
 evidence = "隔离 test_24_data_page_editing.py 验证 Native Entry、Boolean、长文本、日期秒与手输精度、输入保护及 SQLite 实写。test_10_data_page_insert_editor.py 验证 Value/NULL/Default 与真实 SQLite 三态写入。test_13_data_page_datetime_picker.py 验证原值警告。隔离 GTK 验证强类型 JSON 多行与切出回挂。 格内文本改用原生 GtkText 后，run.IRdD6MQa 复验可访问文本框、鼠标与键盘、非法输入保留、滚动重绑、密度切换及关闭守卫。"
 
 [[component]]
+id = "data_page.cell_menu"
+parent = "data_page"
+display_name = "单元格右键菜单"
+kind = "container"
+status = "active"
+native_control = "gtk:GtkPopoverMenu"
+a11y.name = "单元格菜单"
+style.slot = "overlay"
+
+[[component.interaction]]
+trigger = "right_click"
+precondition = "当前页绑定的数据格，无未确认的输入"
+result = "打开原生菜单。两组依序为「复制」「粘贴」「编辑单元格」「打开编辑器」「设为 NULL」和「按值筛选」「还原单元格」。不可用项显示禁用原因。只读原因在菜单中以简明标题显示一次，详细说明由表页状态提供。回调复核打开时的工作区、会话、表、页、布局、选择和草稿版本。"
+source = "src/data_page/selection.rs::install_grid_selection + src/data_page/clipboard.rs::show_grid_menu"
+
+[[component.interaction]]
+trigger = "key"
+keys = ["Shift+F10", "Menu", "Esc"]
+precondition = "表数据网格有单元格逻辑焦点，或菜单已经打开"
+result = "菜单键按逻辑焦点打开原生菜单。Esc 关闭菜单并保留选区。"
+source = "src/data_page/selection.rs::grid_key"
+
+[component.sync.linux]
+state = "done"
+spec_hash = "ea903e4323fc"
+commit = ""
+evidence = "隔离 test_25_data_page_clipboard.py 实际右击及 Shift+F10 打开原生菜单，读可访问项与禁用态，Esc 保留选区；空白不弹。同文件 test_read_only_and_preview_isolated_by_tab 验证对应只读菜单仅显示一条简明原因，且表页仍提供完整说明。"
+
+[[component]]
+id = "data_page.paste_preview"
+parent = "data_page"
+display_name = "粘贴预览"
+kind = "container"
+status = "active"
+native_control = "gtk:GtkWindow + GtkScrolledWindow + GtkTextView"
+a11y.name = "粘贴预览"
+style.slot = "dialogs"
+style.metrics = ["gap_sm", "table_grid_row_height"]
+hand_drawn = false
+why_not_native = "GTK 没有自带的批量数据粘贴预览，使用原生窗口、只读文本视图和按钮组合。"
+
+[[component.interaction]]
+trigger = "load"
+precondition = "粘贴已捕获当前工作区目标且全部候选通过本地校验；有多个值或包含未加引号的 NULL 标记"
+result = "显示行范围、矩阵尺寸、实际目标列、原值和新值、变更数量与 SQL NULL 转换说明。目标变更时确认拒绝旧预览。"
+source = "src/data_page/clipboard.rs::show_paste_preview + src/data_page/history.rs::validate_cell_candidates"
+
+[component.sync.linux]
+state = "done"
+spec_hash = "cb61bb424209"
+commit = ""
+evidence = "隔离 test_25_data_page_clipboard.py 的可访问性读取验证实际目标列、新旧值、范围、NULL 提示、取消，以及页替换和双标签失效。"
+
+[[component]]
 id = "data_page.row_menu"
 parent = "data_page"
 display_name = "数据行右键菜单"
@@ -868,30 +941,27 @@ native_control = "gtk:GtkPopoverMenu / winui:— / swift:—"
 a11y.name = "数据行菜单"
 style.slot = "overlay"
 impl_notes = [
-  "从行号的当前工厂绑定读取稳定行身份。全隐藏数据列时仍可从行号打开。",
-  "原生 GtkPopoverMenu（与系统右键菜单同一外观与键盘操作）；每个条目一个 gio::SimpleAction，动作组挂在**菜单自己**身上，名字一定解析得到。",
-  "只响应行号列的明确目标。数据格按格选择，网格空白不触发行命令。",
-  "未选中的行先被单选，已选中时保留多行。动作校验打开时的工作区、页与选中集合，滚动、页面或选择变化后旧动作失效。",
-  "「复制为」的二级菜单展开在条目**右侧**（默认向下会压住下方条目）。",
+  "从行号的当前工厂绑定读取稳定行身份。全部列隐藏时仍可打开。使用原生 GtkPopoverMenu 和 gio::SimpleAction。",
+  "动作再次核对捕获的工作区、表和会话、页及列布局、选择与草稿版本。滚动、切换选择或离开当前页后，旧动作失效。",
 ]
 
 [[component.interaction]]
 trigger = "right_click"
 precondition = "当前已加载页的行号，进入 Rows 模式"
-result = "打开现有原生行菜单：「删除行」、「复制为 ▸ 复制为 INSERT」；不可编辑时「删除行」灰掉（delete_available = false），「复制为 INSERT」仍可用"
-source = "src/data_page/selection.rs::install_grid_selection + src/data_page.rs::show_row_menu"
+result = "分组依序为「复制行」「复制为 INSERT」，「行详情」「还原更改」，「删除行」。无法执行的项保持禁用并显示具体原因。只读可用合法复制与行详情，并在菜单中显示一次简明的只读原因。详细说明由表页状态提供。"
+source = "src/data_page/selection.rs::install_grid_selection + src/data_page/clipboard.rs::show_grid_menu"
 
 [[component.interaction]]
 trigger = "click"
 precondition = "菜单打开中"
-result = "点菜单以外的任何地方（其它行、工具条、外面板）一律收起"
+result = "点击外部或按 Esc，原生菜单收起，保持当前选择。"
 source = "src/context_menu.rs:77"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "eabaaa979a6b"
+spec_hash = "110d084ad3f2"
 commit = ""
-evidence = "隔离 test_23_data_page_selection.py：行号右击打开原生菜单，Cells 右击保留或替换格选择而无行菜单。test_21_data_page_top_toolbar.py::test_hidden_columns_still_export_all_fields 验证全隐藏后的菜单。隔离 GTK stale_grid_commands_reject_reused_positions 验证旧菜单动作失效。"
+evidence = "隔离 test_25_data_page_clipboard.py 实际右击行号进入原生行菜单，含隐藏列、仅本地标删与还原。隔离 GTK stale_grid_commands_reject_reused_positions 验证旧菜单随滚动、切表、显隐、会话替换失效。同文件 test_read_only_and_preview_isolated_by_tab 验证对应只读菜单仅显示一条简明原因，且表页仍提供完整说明。"
 
 [[component]]
 id = "data_page.row_menu.delete"
@@ -922,13 +992,13 @@ evidence = "隔离 test_23_data_page_selection.py::test_actions_detail_and_page_
 [[component]]
 id = "data_page.row_menu.copy_insert"
 parent = "data_page.row_menu"
-display_name = "「复制为 ▸ 复制为 INSERT」"
+display_name = "「复制为 INSERT」"
 kind = "item"
 status = "active"
 style.metrics = ["font_ui"]
 a11y.name = "复制为 INSERT"
 impl_notes = [
-  "复制仍包含完整字段，包括隐藏列。全隐藏时可通过行号进入相同的复制子菜单。",
+  "复制仍包含完整字段，包括隐藏列。全隐藏时可通过行号进入相同菜单。",
   "把选中行合成**一条多值** INSERT（目标表 + 列清单 + 多组 VALUES，行间换行）写进系统剪贴板，用选中行的**当前值**（含未提交编辑）。",
   "BLOB / 非有限浮点写 NULL，并在末尾附一行 sqarvo 注释；标识符按该连接驱动引号。",
   "只读也要能导出数据：本条目在只读连接下仍可用。",
@@ -937,14 +1007,14 @@ impl_notes = [
 [[component.interaction]]
 trigger = "click"
 precondition = "当前为 Rows，有可用于 INSERT 的已加载数据行"
-result = "合成多值 INSERT 写入剪贴板；成功后圆点注记「已复制 N 行为 INSERT 语句」，失败写 warning 说明原因"
-source = "src/data_page.rs::copy_insert_available / copy_selected_as_insert"
+result = "合成多值 INSERT 写入系统剪贴板。服务端截断值或超出剪贴板预算时拒绝并说明原因；保留原有 BLOB 和非有限数的文件注释语义。"
+source = "src/data_page/clipboard.rs::copy_grid + src/export.rs::multi_row_insert"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "c64edbcb7a23"
+spec_hash = "12f747cf0906"
 commit = ""
-evidence = "隔离 test_23_data_page_selection.py：仅明确 Rows 提供既有复制菜单，无主键只读表的 X11 剪贴板含正确表名及行值。test_21_data_page_top_toolbar.py 验证全隐藏时仍复制全部字段。"
+evidence = "隔离 test_25_data_page_clipboard.py 验证系统剪贴板实际 INSERT 含隐藏字段与当前值，截断时禁用；test_23_data_page_selection.py 验证无主键只读表，test_21_data_page_top_toolbar.py 验证全隐藏。"
 
 [[component]]
 id = "data_page.detail"
@@ -959,7 +1029,7 @@ impl_notes = [
   "与网格共用同一块表格外框（sqarvo-table-frame），由视图栈切换；进场是 120ms 交叉淡入。",
   "两列：字段（220，可拖）与值（自适应）；行 = 该行的每个字段，值取**当前值**（含未提交编辑），显示文本与网格**同一份**（NULL 为 NULL；空串在 Linux 写空引号串、Windows 留空）。220 是代码常量，未进 metrics。",
   "单格取所属行，多格取有效焦点行，整行选区取结果顺序中首个选中行。切换只读当前页和本地草稿。",
-  "入口是状态栏分页器**前方**的 toggle（登记在 status_bar.row1.detail_toggle，属状态栏区）；本条目只登记这块内容与它的编辑 / 复位语义。",
+  "入口包括状态栏分页器前的 toggle（status_bar.row1.detail_toggle）与原生行菜单的「行详情」（data_page.row_menu.details），共用同一动作。",
 ]
 
 [[component.interaction]]
@@ -992,11 +1062,17 @@ precondition = "网格或详情有未确认输入"
 result = "处理当前输入后再切换展示形式。"
 source = "src/data_page.rs::toggle_detail_view"
 
+[[component.interaction]]
+trigger = "click"
+precondition = "行菜单的选区有有效已加载行"
+result = "打开同一个字段 / 值视图，目标为结果顺序中首个选中行，只读可用。"
+source = "src/data_page/clipboard.rs::run_grid_command + src/data_page.rs::toggle_detail_view"
+
 [component.sync.linux]
 state = "done"
-spec_hash = "beeab0c298b7"
+spec_hash = "37571e669885"
 commit = ""
-evidence = "隔离 test_actions_detail_and_page_identity 验证详情焦点、字段编辑和返回。test_unconfirmed_input_guards_and_two_table_tabs 验证未确认输入禁用详情切换。"
+evidence = "隔离 test_25_data_page_clipboard.py 验证只读行菜单进入字段 / 值视图。test_23_data_page_selection.py 验证现有状态栏入口、稳定焦点行、回切及本地详情编辑。"
 
 [[component]]
 id = "data_page.filter_panel"
@@ -1034,11 +1110,17 @@ precondition = "有未确认输入"
 result = "弹层仍可修改条件草稿，「应用」禁用并说明原因。"
 source = "src/data_page.rs::browse_block_reason"
 
+[[component.interaction]]
+trigger = "click"
+precondition = "单元格菜单的「按值筛选」可用"
+result = "打开筛选面板并加入单格实际值的一条筛选草稿。NULL 使用 IS NULL，其他值使用等于。查询由面板的「应用」触发。"
+source = "src/data_page/clipboard.rs::filter_by_cell + src/data_page.rs::append_condition_row"
+
 [component.sync.linux]
 state = "done"
-spec_hash = "619e52572213"
+spec_hash = "28d64dbe3990"
 commit = ""
-evidence = "隔离 test_unconfirmed_input_guards_and_two_table_tabs 验证筛选条件可编辑而未确认格内输入拦下应用。test_filter_sort_publish_only_success_and_retry 验证独立草稿、真实 SQLite 失败、重试及发布。"
+evidence = "隔离 test_25_data_page_clipboard.py 真实菜单操作填入普通值与 SQL NULL 草稿，读回 IS NULL，计数证明零表请求。"
 
 [[component]]
 id = "data_page.filter_panel.condition_composer"
@@ -1469,3 +1551,243 @@ state = "done"
 spec_hash = "84b4a963bda7"
 commit = ""
 evidence = "§5.10 查询结果的单表编辑（v0.2.5）；sql_page try_enable_edit / on_applied，result_edit，results 重绘"
+
+[[component]]
+id = "data_page.cell_menu.copy"
+parent = "data_page.cell_menu"
+display_name = "「复制」"
+kind = "item"
+status = "active"
+a11y.name = "复制"
+
+[[component.interaction]]
+trigger = "click"
+precondition = "连续的单格或矩形 Cells 选区，可读到完整值"
+result = "按结果顺序与可见列顺序写 TSV，无列标题或行号。SQL NULL 为未加引号的 \\N；字面 \\N、空串和含双引号、Tab、CR、LF 的值加引号，双引号成对转义。普通 NULL 文本保持文本。禁止输出不连续区间或伪造截断值。"
+source = "src/data_page/clipboard.rs::copy_grid + src/data_page/clipboard/tsv.rs"
+
+[component.sync.linux]
+state = "done"
+spec_hash = "ab69b4752d35"
+commit = ""
+evidence = "隔离 test_25_data_page_clipboard.py 真实菜单复制矩形，以独立 GDK 客户端核对剪贴板。拒绝非连续或服务端截断值。"
+
+[[component]]
+id = "data_page.cell_menu.paste"
+parent = "data_page.cell_menu"
+display_name = "「粘贴」"
+kind = "item"
+status = "active"
+a11y.name = "粘贴"
+
+[[component.interaction]]
+trigger = "click"
+precondition = "单格或连续矩形 Cells，当前页有可编辑的已加载目标"
+result = "先捕获表与会话、可见列映射、稳定目标、选区和草稿版本，再异步读取 UTF-8 TSV。单格按可见列向后扩展；矩形严格同尺寸。兼容 CRLF，保留尾随空字段。非法值、越界、新行省略草稿或格式错误拒绝整批。读写各最多 1 MiB，500 行、128 列、4096 格、每字段 64 KiB，读取超时 5 秒。合法单值直接暂存，多值及未加引号的 \\N 经预览确认。"
+source = "src/data_page/clipboard.rs::start_paste + src/data_page/clipboard/tsv.rs"
+
+[component.sync.linux]
+state = "done"
+spec_hash = "457fe50a7c47"
+commit = ""
+evidence = "隔离 test_25_data_page_clipboard.py 从真实剪贴板原生菜单单格暂存；验证外部输入、矩形严格匹配、超限、超时、隐藏列及新行拒绝。"
+
+[[component]]
+id = "data_page.cell_menu.edit"
+parent = "data_page.cell_menu"
+display_name = "「编辑单元格」"
+kind = "item"
+status = "active"
+a11y.name = "编辑单元格"
+
+[[component.interaction]]
+trigger = "click"
+precondition = "恰有一个可编辑格"
+result = "与 F2 共用入口，按现有类型规则选择格内直接编辑或完整编辑器。"
+source = "src/data_page/clipboard.rs::run_grid_command + src/data_page/editing.rs::start_grid_editor"
+
+[component.sync.linux]
+state = "done"
+spec_hash = "18f90ff8977b"
+commit = ""
+evidence = "隔离 test_25_data_page_clipboard.py 从原生菜单打开原生格内数值输入，读取原值；多格动作禁用。"
+
+[[component]]
+id = "data_page.cell_menu.open_editor"
+parent = "data_page.cell_menu"
+display_name = "「打开编辑器」"
+kind = "item"
+status = "active"
+a11y.name = "打开编辑器"
+
+[[component.interaction]]
+trigger = "click"
+precondition = "恰有一个可编辑格"
+result = "打开已有完整编辑器。"
+source = "src/data_page/clipboard.rs::run_grid_command + src/data_page.rs::open_editor"
+
+[component.sync.linux]
+state = "done"
+spec_hash = "e44c20286e0d"
+commit = ""
+evidence = "隔离 test_25_data_page_clipboard.py 通过真实鼠标右击和菜单动作唤起已有完整编辑器，读取焦点输入及编辑 qty 标题。"
+
+[[component]]
+id = "data_page.cell_menu.set_null"
+parent = "data_page.cell_menu"
+display_name = "「设为 NULL」"
+kind = "item"
+status = "active"
+a11y.name = "设为 NULL"
+
+[[component.interaction]]
+trigger = "click"
+precondition = "恰有一个允许写 NULL 的可编辑格"
+result = "在本地草稿暂存 SQL NULL，成为一笔可撤销的变更。"
+source = "src/data_page/clipboard.rs::run_grid_command + src/data_page/history.rs"
+
+[component.sync.linux]
+state = "done"
+spec_hash = "d16b076dd1b5"
+commit = ""
+evidence = "隔离 test_25_data_page_clipboard.py 验证显式暂存 SQL NULL 与 NOT NULL 的禁用态，独立 SQLite 回读无修改。"
+
+[[component]]
+id = "data_page.cell_menu.filter"
+parent = "data_page.cell_menu"
+display_name = "「按值筛选」"
+kind = "item"
+status = "active"
+a11y.name = "按值筛选"
+
+[[component.interaction]]
+trigger = "click"
+precondition = "恰有一个完整可读格，驱动支持筛选"
+result = "打开筛选面板，将实际值加入筛选草稿。SQL NULL 使用 IS NULL。此动作零查询。"
+source = "src/data_page/clipboard.rs::filter_by_cell"
+
+[component.sync.linux]
+state = "done"
+spec_hash = "d3007dba6593"
+commit = ""
+evidence = "隔离 test_25_data_page_clipboard.py 验证仅填筛选草稿，SQL NULL 的实际 IS NULL 算子，表业务请求计数不变。"
+
+[[component]]
+id = "data_page.cell_menu.revert"
+parent = "data_page.cell_menu"
+display_name = "「还原单元格」"
+kind = "item"
+status = "active"
+a11y.name = "还原单元格"
+
+[[component.interaction]]
+trigger = "click"
+precondition = "恰有一个可编辑且有本地变更的格"
+result = "恢复该格的已加载或已确认值，一笔本地差量可用 Undo 恢复。"
+source = "src/data_page/history.rs::revert_cell"
+
+[component.sync.linux]
+state = "done"
+spec_hash = "9c9e3802e50b"
+commit = ""
+evidence = "隔离 test_25_data_page_clipboard.py 验证经原生菜单复原格值并保持数据库不变。"
+
+[[component]]
+id = "data_page.row_menu.copy"
+parent = "data_page.row_menu"
+display_name = "「复制行」"
+kind = "item"
+status = "active"
+a11y.name = "复制行"
+
+[[component.interaction]]
+trigger = "click"
+precondition = "当前为 Rows，所选数据行有完整可读值"
+result = "按结果顺序复制 TSV，包含所有数据字段和隐藏字段，无行号和列标题。使用与单元格相同的编码和资源预算。"
+source = "src/data_page/clipboard.rs::copy_grid"
+
+[component.sync.linux]
+state = "done"
+spec_hash = "80e6a6a36a27"
+commit = ""
+evidence = "隔离 test_25_data_page_clipboard.py 复制实际整行 TSV，包含隐藏列，写入超限保留旧剪贴板。"
+
+[[component]]
+id = "data_page.row_menu.details"
+parent = "data_page.row_menu"
+display_name = "「行详情」"
+kind = "item"
+status = "active"
+a11y.name = "行详情"
+
+[[component.interaction]]
+trigger = "click"
+precondition = "当前为 Rows，有可查看的有效行"
+result = "进入首条选中行的现有字段 / 值视图。只读可用，零查询。"
+source = "src/data_page/clipboard.rs::run_grid_command + src/data_page.rs::toggle_detail_view"
+
+[component.sync.linux]
+state = "done"
+spec_hash = "9536c8ea932e"
+commit = ""
+evidence = "隔离 test_25_data_page_clipboard.py 只读表的原生行菜单实际进入现有字段 / 值视图，零表请求。"
+
+[[component]]
+id = "data_page.row_menu.revert"
+parent = "data_page.row_menu"
+display_name = "「还原更改」"
+kind = "item"
+status = "active"
+a11y.name = "还原更改"
+
+[[component.interaction]]
+trigger = "click"
+precondition = "当前为 Rows，选中行中有可还原的本地变更"
+result = "仅恢复明确选中行的本地草稿及删除标记，整批为一笔 Undo。预算超限时整批保持原状。"
+source = "src/data_page/history.rs::revert_rows"
+
+[component.sync.linux]
+state = "done"
+spec_hash = "7927e27e1c5d"
+commit = ""
+evidence = "隔离 test_25_data_page_clipboard.py 原生多行菜单还原两条待删行。一次 Ctrl+Z 恢复整组待删标记，独立 SQLite 回读无修改。"
+
+[[component]]
+id = "data_page.paste_preview.cancel"
+parent = "data_page.paste_preview"
+display_name = "「取消」"
+kind = "control"
+status = "active"
+a11y.name = "取消"
+
+[[component.interaction]]
+trigger = "click"
+precondition = "粘贴预览打开"
+result = "关闭预览，草稿和撤销历史保持原状。"
+source = "src/data_page/clipboard.rs::show_paste_preview"
+
+[component.sync.linux]
+state = "done"
+spec_hash = "4928b4150545"
+commit = ""
+evidence = "隔离 test_25_data_page_clipboard.py 验证多格预览及单格 NULL 预览实际按取消，数据草稿保持原值。"
+
+[[component]]
+id = "data_page.paste_preview.stage"
+parent = "data_page.paste_preview"
+display_name = "「暂存」"
+kind = "control"
+status = "active"
+a11y.name = "暂存"
+
+[[component.interaction]]
+trigger = "click"
+precondition = "预览的工作区、会话、目标、可见列、选择和草稿版本仍有效"
+result = "再次校验写权限和全部候选，原子暂存为一笔本地 Undo。失败、取消或过期时整批不修改，零数据库写入。"
+source = "src/data_page/clipboard.rs::show_paste_preview + src/data_page/history.rs::apply_cell_candidates"
+
+[component.sync.linux]
+state = "done"
+spec_hash = "008501c12bf6"
+commit = ""
+evidence = "隔离 test_25_data_page_clipboard.py 验证实际确认原子暂存、单次 Undo、末格非法拒绝、已标删行、列映射、页代次及双标签失效，独立 SQLite 回读无修改。"

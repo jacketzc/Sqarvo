@@ -183,7 +183,8 @@ def cell_description(cell):
     return label.get_description()
 
 
-def open_value_editor(frame, name, *, editor_title="编辑 value", grid=None, use_f2=False):
+def open_value_editor(frame, name, *, editor_title="编辑 value", grid=None, use_f2=False,
+                      activate=None):
     focused = []
     event = "object:state-changed:focused"
     listener = Atspi.EventListener.new(
@@ -212,9 +213,12 @@ def open_value_editor(frame, name, *, editor_title="编辑 value", grid=None, us
             return bounds.width > 0 and bounds.height > 0 and consecutive >= 2
 
         A.wait_until(settled_hit_target, 5, "编辑单元格的指针目标已就绪")
-        A.mouse_click(node, count=1 if use_f2 else 2, vertical_fraction=0.8)
-        if use_f2:
-            A.press_keys("F2")
+        if activate is not None:
+            activate(node)
+        else:
+            A.mouse_click(node, count=1 if use_f2 else 2, vertical_fraction=0.8)
+            if use_f2:
+                A.press_keys("F2")
         field = A.wait_until(focused_entry, 8, "编辑输入框取得焦点")
     finally:
         listener.deregister(event)

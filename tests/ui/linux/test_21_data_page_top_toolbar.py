@@ -501,24 +501,8 @@ def test_browse_multi_key_and_filter_return_to_first_page(ui_instance):
 
 
 def copy_row_menu_as_insert(frame):
-    menu = A.find_one(frame, role_in=("menu",), timeout=8)
-    copy_as = A.wait_until(
-        lambda: next((item for item in A.query(menu, role_in=("menu item",))
-                      if {"has-popup", "sensitive"} <= A.states(item)), None),
-        8, "可打开的行复制子菜单")
-    A.click(copy_as)
-
-    def insert_command():
-        if "expanded" not in A.states(copy_as):
-            return None
-        # GTK exposes this existing submenu's command as an unnamed AT-SPI item.
-        # Once expanded, its only visible leaf is Copy as INSERT.
-        leaves = [item for item in A.query(menu, role_in=("menu item",))
-                  if {"sensitive", "showing"} <= A.states(item)
-                  and "has-popup" not in A.states(item)]
-        return leaves[0] if len(leaves) == 1 else None
-
-    A.click(A.wait_until(insert_command, 8, "复制子菜单的唯一命令"))
+    menu = A.find_one(frame, role_in=("menu",), name="数据行菜单", timeout=8)
+    A.click(A.find_one(menu, role_in=("menu item",), name="复制为 INSERT", timeout=8))
 
 
 def test_hidden_columns_still_export_all_fields(ui_instance):
@@ -556,7 +540,6 @@ def test_hidden_columns_still_export_all_fields(ui_instance):
         row_number = A.find_one(frame, role_in=("table cell",), name="1", timeout=8)
         A.mouse_click(row_number, button=3)
         copy_row_menu_as_insert(frame)
-        A.wait_until(lambda: "复制为 INSERT：1 行" in inst.log_text(), 8, "复制当前行")
         copied = _clipboard_text()
         expect(copied and all(value in copied for value in ('"id"', '"name"', '"qty"', "'bolt'")),
                "全隐藏仍按完整字段复制 INSERT", copied)

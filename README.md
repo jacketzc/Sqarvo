@@ -52,6 +52,8 @@ and the [retirement decision](docs/decisions/0043-frontend-platform-scope.md).
   [release plan](docs/planning/release-plan.md); per-version notes are in
   [`docs/releases/`](docs/releases/).
 
+Table grids support TSV copy and staged paste. Select a cell or a rectangle, then use Ctrl+C or Ctrl+V. Review multi-cell pastes before staging and use Ctrl+Z to undo one local operation. Right-click a row number to copy complete rows, including hidden fields.
+
 ## Repository layout
 
 ```text

@@ -92,6 +92,7 @@ DDL 与表信息两页、状态与提示行）。表信息的显式刷新入口�
 | 关闭表格工具面板 | `Esc` | 关闭当前原生弹层并放弃未应用草稿；下拉选项展开时先收起下拉选项。 | `src/data_page.rs::connect_top_toolbar` |
 | 表数据网格选择 | 方向键、`Shift`+方向键、`Ctrl+A`、`Esc` | 仅表数据网格浏览焦点，移动、扩展、全选当前页或清选区。文本输入保留原生快捷键，普通 Tab 沿用原生焦点链。 | `src/data_page/selection.rs::grid_key` |
 | 表数据编辑 | `F2`、`Enter`、`Tab`、`Shift+Tab`、`Esc` | 详见 `data_page.editor`。输入法组合与文本自身的快捷键由原生控件处理。 | `src/data_page/selection.rs::grid_key` |
+| 表数据剪贴板与右键菜单 | `Ctrl+C`、`Ctrl+V`、`Shift+F10` 或菜单键 | 表网格浏览焦点中按当前 Cells / Rows 选择调用共享命令。编辑器及 SQL 输入维持原生文本快捷键。 | `src/data_page/selection.rs::grid_key` |
 | 表数据撤销与应用 | `Ctrl+Z`、`Ctrl+S` | 网格浏览焦点中撤销本地工作区操作或应用已确认草稿。显式事务由 Commit 提交。 | `src/data_page/selection.rs::grid_key` |
 | 列表移动 / 激活 | `↑` `↓` / `Enter` | GTK 默认；`Enter` 等同双击（树与 `Objects` 页三列表格） | `src/tree.rs:1813`、`src/tabs.rs:909-925` |
 | 界面密度升一档 | `Ctrl+Plus`（`Ctrl+KP_Add`、`Ctrl+=`） | 见组件 `shell.density`：目标档在当前显示器放不下时忽略并记日志，已在最高档时同样忽略 | `src/ui.rs:357-366`、`src/ui.rs:4859` |

@@ -954,23 +954,7 @@ impl Toolbar {
     }
 
     fn label_more_items(&self) {
-        // GTK's model button can expose an empty AT-SPI name for its presentational label.
-        // Supply that same text directly while keeping GtkPopoverMenu's native menu semantics.
-        let mut widgets = vec![self.more_menu.clone().upcast::<gtk::Widget>()];
-        while let Some(widget) = widgets.pop() {
-            if widget.find_property("text").is_some()
-                && let Some(text) = widget.property::<Option<String>>("text")
-            {
-                widget.reset_relation(gtk::AccessibleRelation::LabelledBy);
-                widget.update_property(&[gtk::accessible::Property::Label(&text)]);
-                continue;
-            }
-            let mut child = widget.first_child();
-            while let Some(widget) = child {
-                child = widget.next_sibling();
-                widgets.push(widget);
-            }
-        }
+        crate::context_menu::label_native_menu_items(&self.more_menu);
     }
 
     pub fn widget(&self) -> &gtk::Box {

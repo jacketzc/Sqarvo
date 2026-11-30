@@ -41,10 +41,7 @@ pub struct Entry {
     id: Option<&'static str>,
     /// 是否可点（`false` → 原生禁用样式）。
     pub enabled: bool,
-    /// 点下去做什么；有子菜单时为 `None`。
-    pub run: Option<Rc<dyn Fn()>>,
-    /// 子菜单条目（`run` 为 `None` 且非空时渲染成二级菜单，右边带箭头）。
-    pub children: Vec<Entry>,
+    run: Rc<dyn Fn()>,
 }
 
 impl Entry {
@@ -55,26 +52,13 @@ impl Entry {
             label: label.to_owned(),
             id: None,
             enabled,
-            run: Some(run),
-            children: Vec::new(),
+            run,
         }
     }
 
     pub fn with_id(mut self, id: &'static str) -> Self {
         self.id = Some(id);
         self
-    }
-
-    /// 带子菜单的条目（GTK 原生二级菜单：悬停 / 右击展开，方向由 GTK 决定）。
-    #[must_use]
-    pub fn submenu(label: &str, enabled: bool, children: Vec<Entry>) -> Self {
-        Self {
-            label: label.to_owned(),
-            id: None,
-            enabled,
-            run: None,
-            children,
-        }
     }
 }
 
@@ -96,12 +80,33 @@ impl ContextMenu {
     /// `parent` 是菜单挂靠的控件（GTK4 的 popover 必须有 parent）；关闭后由调用方
     /// 负责 `unparent`（见 [`Self::popover`] 与 `connect_closed`）。
     pub fn popup(parent: &impl IsA<gtk::Widget>, x: f64, y: f64, entries: Vec<Entry>) -> Rc<Self> {
+        Self::popup_sections(parent, x, y, None, [entries])
+    }
+
+    pub fn popup_sections(
+        parent: &impl IsA<gtk::Widget>,
+        x: f64,
+        y: f64,
+        label: Option<&str>,
+        sections: impl IntoIterator<Item = Vec<Entry>>,
+    ) -> Rc<Self> {
         let group = gio::SimpleActionGroup::new();
         let index: RefCell<Vec<(String, String)>> = RefCell::new(Vec::new());
         let model = gio::Menu::new();
-        fill(&model, &group, &index, entries);
+        for entries in sections {
+            if label.is_none() {
+                fill(&model, &group, &index, entries);
+            } else if !entries.is_empty() {
+                let section = gio::Menu::new();
+                fill(&section, &group, &index, entries);
+                model.append_section(None, &section);
+            }
+        }
 
         let popover = gtk::PopoverMenu::from_model(Some(&model));
+        if let Some(label) = label {
+            popover.update_property(&[gtk::accessible::Property::Label(label)]);
+        }
         // 与系统右键菜单同一形态：无箭头、贴着点击点。
         popover.set_has_arrow(false);
         popover.set_parent(parent);
@@ -139,6 +144,9 @@ impl ContextMenu {
             });
         }
         popover.popup();
+        if label.is_some() {
+            label_native_menu_items(&popover);
+        }
         menu
     }
 
@@ -165,9 +173,6 @@ impl ContextMenu {
         let Some(name) = name else {
             return Err(format!("右键菜单里没有「{label}」"));
         };
-        if name.is_empty() {
-            return Err(format!("「{label}」是二级菜单标题，不能直接激活"));
-        }
         // 名字必须真在这个 group 里：否则 GTK 沿解析链找不到动作时会静默失败，
         // QA 只能看到「点了没反应」。这一层给出可读原因。
         if self.group.lookup_action(&name).is_none() {
@@ -180,7 +185,7 @@ impl ContextMenu {
             })
     }
 
-    /// 菜单里有哪些文案（顺序与渲染一致；含子菜单里的条目）。
+    /// 菜单里有哪些文案（顺序与渲染一致）。
     #[must_use]
     pub fn labels(&self) -> Vec<String> {
         self.index
@@ -204,26 +209,13 @@ fn fill(
     entries: Vec<Entry>,
 ) {
     for entry in entries {
-        if entry.run.is_none() && !entry.children.is_empty() {
-            let child = gio::Menu::new();
-            fill(&child, group, index, entry.children);
-            model.append_submenu(Some(&entry.label), &child);
-            // 子菜单标题本身不需要 action；记一条便于 QA 按名字找到它。
-            index
-                .borrow_mut()
-                .push((entry.label.clone(), String::new()));
-            continue;
-        }
-        let Some(run) = entry.run else {
-            continue;
-        };
         let name = entry
             .id
             .map_or_else(|| format!("m{}", index.borrow().len()), str::to_owned);
         let action = gio::SimpleAction::new(&name, None);
         action.set_enabled(entry.enabled);
         {
-            let run = Rc::clone(&run);
+            let run = entry.run;
             // 菜单收起由 `GtkPopoverMenu` 自己负责（原生行为），这里只执行动作。
             action.connect_activate(move |_, _| run());
         }
@@ -233,5 +225,25 @@ fn fill(
             Some(&format!("ctx.{name}")),
         ));
         index.borrow_mut().push((entry.label.clone(), name));
+    }
+}
+
+/// GTK can expose a menu item's presentational label with an empty AT-SPI
+/// name. Supply the same text directly while preserving the native menu role.
+pub(crate) fn label_native_menu_items(menu: &gtk::PopoverMenu) {
+    let mut widgets = vec![menu.clone().upcast::<gtk::Widget>()];
+    while let Some(widget) = widgets.pop() {
+        if widget.find_property("text").is_some()
+            && let Some(text) = widget.property::<Option<String>>("text")
+        {
+            widget.reset_relation(gtk::AccessibleRelation::LabelledBy);
+            widget.update_property(&[gtk::accessible::Property::Label(&text)]);
+            continue;
+        }
+        let mut child = widget.first_child();
+        while let Some(widget) = child {
+            child = widget.next_sibling();
+            widgets.push(widget);
+        }
     }
 }

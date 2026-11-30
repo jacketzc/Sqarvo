@@ -46,6 +46,8 @@ Rewriting，macOS 为 Planned。前端发布与 UI 验收只覆盖 Active 平台
 - 能力清单与支持矩阵以 [产品需求](docs/product/requirements.md)、
   [发布计划](docs/planning/release-plan.md) 为准；版本说明见 [`docs/releases/`](docs/releases/)。
 
+表数据网格支持 TSV 复制和本地暂存粘贴。选中一格或矩形后可按 Ctrl+C 或 Ctrl+V。多格粘贴在暂存前预览，Ctrl+Z 撤销一笔本地操作。右击行号可复制整行，包含隐藏字段。
+
 ## 目录结构
 
 ```text

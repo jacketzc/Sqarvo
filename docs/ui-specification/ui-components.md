@@ -7,7 +7,7 @@
 
 前端状态（源：[frontend/platforms.toml](../../frontend/platforms.toml)）：Linux Active、Windows Rewriting、macOS Planned。同步列仅显示 Active 平台。
 
-共 244 个组件 / 11 个功能区。同步列：`done` 已实现并按本规范核对过，
+共 258 个组件 / 11 个功能区。同步列：`done` 已实现并按本规范核对过，
 `partial` 部分实现（差异见组件明细的「平台」），`—` 未实现，`na` 该平台不做，
 `blocked` 平台能力做不到；`已清` / `待清` 只用于退役组件，是该端「代码删了 / 界面隐藏了」
 与「还留着」的清理进度（见文末「待清理」）。旧平台的实现描述仅供历史参考。
@@ -40,9 +40,11 @@
 | `data_page.grid.row_number` | 　　行号列（行号 / 脏行 / 标删 / 新行） | cell | active | done |
 | `data_page.grid.cell` | 　　数据单元格（值 · NULL / 空串 · 脏色） | cell | active | done |
 | `data_page.editor` | 　单元格编辑器（格内输入 · 完整编辑弹层） | container | active | done |
+| `data_page.cell_menu` | 　单元格右键菜单 | container | active | done |
+| `data_page.paste_preview` | 　粘贴预览 | container | active | done |
 | `data_page.row_menu` | 　数据行右键菜单 | container | active | done |
 | `data_page.row_menu.delete` | 　　「删除行」 | item | active | done |
-| `data_page.row_menu.copy_insert` | 　　「复制为 ▸ 复制为 INSERT」 | item | active | done |
+| `data_page.row_menu.copy_insert` | 　　「复制为 INSERT」 | item | active | done |
 | `data_page.detail` | 　单行「字段 · 值」展示形式 | container | active | done |
 | `data_page.filter_panel` | 　独立筛选面板（草稿 · 清空 · 应用） | container | active | done |
 | `data_page.filter_panel.condition_composer` | 　　添加筛选条件 | container | active | done |
@@ -57,6 +59,18 @@
 | `data_page.banner` | 　页首横幅（只读 / 断连 / 错误） | control | active | done |
 | `data_page.errors` | 　逐行提交失败列表 | container | active | done |
 | `data_page.query_edit` | 　查询结果的单表编辑（复用同一份草稿与提交路径） | container | active | done |
+| `data_page.cell_menu.copy` | 　　「复制」 | item | active | done |
+| `data_page.cell_menu.paste` | 　　「粘贴」 | item | active | done |
+| `data_page.cell_menu.edit` | 　　「编辑单元格」 | item | active | done |
+| `data_page.cell_menu.open_editor` | 　　「打开编辑器」 | item | active | done |
+| `data_page.cell_menu.set_null` | 　　「设为 NULL」 | item | active | done |
+| `data_page.cell_menu.filter` | 　　「按值筛选」 | item | active | done |
+| `data_page.cell_menu.revert` | 　　「还原单元格」 | item | active | done |
+| `data_page.row_menu.copy` | 　　「复制行」 | item | active | done |
+| `data_page.row_menu.details` | 　　「行详情」 | item | active | done |
+| `data_page.row_menu.revert` | 　　「还原更改」 | item | active | done |
+| `data_page.paste_preview.cancel` | 　　「取消」 | control | active | done |
+| `data_page.paste_preview.stage` | 　　「暂存」 | control | active | done |
 
 ### `data_page` 表数据页（整页）
 
@@ -307,7 +321,7 @@ kind `container` · status `active` · parent `data_page`
 - 样式：槽位 `workspace.content`；尺寸 `table_grid_row_height`、`table_grid_header_height`、`table_grid_row_number_width`、`table_grid_column_min`、`table_grid_column_max`、`table_grid_line`、`table_grid_inset`；颜色 `theme_bg_color`、`theme_fg_color`、`sqarvo_data_grid_line`
 - 无障碍：可访问名「数据网格」
 - 原生控件：gtk:GtkColumnView + GtkMultiSelection + GListModel
-- 同步：Linux done（隔离 test_23_data_page_selection.py 验证原生选择、滚动重绑、双标签和翻页。test_24_data_page_editing.py 验证键盘编辑、Ctrl+S、Ctrl+Z、零写入暂存及真实 SQLite Apply。隔离 GTK 验证原子候选和恢复差量。）
+- 同步：Linux done（隔离 test_25_data_page_clipboard.py 验证网格 Ctrl+C/V、Shift+F10、Esc 与整批暂存后原生焦点和单次 Ctrl+Z。test_23_data_page_selection.py 验证选区、拖动、翻页、详情与双标签。）
 - 实现备注：原生单行表头、普通行号首列、虚拟化数据行。横纵分隔线用弱主题 token，网格独立度量。各表工作区独立持有 None / Cells / Rows、焦点和 Shift 锚点。选中目标绑定当前会话、表、页代次、稳定行列身份；原生 GtkMultiSelection 只呈现整行选择。工厂重绑恢复当前格状态。成功替换数据页、换表或断连时清除旧目标。列显隐变动使 Cells 失效，仍有效的 Rows 保留。已加载的无主键行与本地新行均有独立的页内身份，写入资格由草稿与原有写入保护决定。首载与双击列边界均按当前完整加载页的表头与单元格呈现文本、内距测量，在 table_grid_column_min 和 table_grid_column_max 内取值。拖动可以超过自动宽度上限。拖动和双击设置的用户宽度在翻页、排序、筛选、刷新和列显隐时保留。表身份或列定义变化时重建。切档从用户设定的原始档位换算。横向滚动条常驻可见（关掉 overlay 自动淡出），宽表只横向滚动、不挤压右侧信息面板；窗口最大化后横向滚动位置回到第一列。滚动到底**不**自动取下一页（与 offset 分页互斥），翻页只由状态栏分页器驱动。页码与总数只在状态栏分页器出现一次（status_bar.row1.pager / .summary）：三态是「共 N 行」/「约 N 行」（估计值必须带「约」）/「共 ? 行」（总数未知或计数超时写问号，不编造数字；Linux 未知时只写页码，Windows 写「共 ? 行」）；计数超预算时写「未统计（超出计数预算）」并出现「未统计」徽标。每页 500 行（TABLE_PAGE_SIZE，实际 page_size 随第一页返回）；翻页 = 整页替换 + 回到顶部。刷新（状态栏 ⟳ / 表菜单）走**同一条** dirty_guard：有脏行 / 标删 / 新行时被拒绝并说明原因，按钮禁用时 tooltip 附同一句——数据页只给谓词与文案，按钮本身在 status_bar。末页需要总页数：总数未知时 can_last = false（按钮禁用），点了也不发请求，状态行写「<动作>不可用（没有对应页）」；驱动不声明 totals 与非精确计数同一写法（不显示总数）。新行占位行是**网格里的最后一行**（行号列写 +，行号 0 = 尚未落库）：提交成功后按返回的主键定位再赋真实行号；整批全部省略时提交即 INSERT DEFAULT VALUES（自增 / 默认值列由数据库填）。空表、筛选无结果和深页返回空结果时照常显示表头，并分别提示「没有数据行」「没有匹配的数据行」或带 offset 的空页。新增草稿出现时收起提示。读取错误和断连沿用真实状态。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
@@ -318,7 +332,8 @@ kind `container` · status `active` · parent `data_page`
 | load | 有未确认输入、脏行、标记删除或新行草稿 | 翻页、排序、筛选和刷新拒绝发出请求。未确认输入先提示暂存或取消，已暂存草稿提示提交或放弃。 | `src/data_page.rs::dirty_guard / navigate / apply_browse_options` |
 | scroll | 滚到本页最后一行 | 不自动取下一页（offset 分页互斥），页脚不出现「加载更多」 | `src/data_page.rs::build_columns / navigate` |
 | key Up / Down / Left / Right / Shift+方向键 / Ctrl+A / Esc / Tab | 表数据网格获得焦点 | 方向键移动单元格焦点或整行模式的行焦点，Shift 扩展连续范围。Ctrl+A 按当前模式选满本页。无选区时默认选可见数据格，全隐藏时使用整行。Esc 清选区。普通 Tab 使用原生焦点导航。 | `src/data_page/selection.rs::grid_key` |
-| key Ctrl+Z | 表数据网格浏览焦点且存在可撤销的本地操作 | Ctrl+Z 撤销当前工作区最后一笔有效操作。编辑、标删、新增、恢复格和恢复行分别保留差量；每标签最多 100 笔或 8 MiB，应用合计 32 MiB，超限淘汰最旧记录。数据库已应用或结果不确定的变更不能通过本地撤销恢复。 | `src/data_page/history.rs::undo_local` |
+| key Ctrl+C / Ctrl+V / Shift+F10 / Menu | 表数据网格浏览焦点，当前有相应的选择 | 复制跟随 Cells 或 Rows 语义，粘贴只接受 Cells，右键菜单键打开当前逻辑焦点对应的原生菜单。编辑器和 SQL 输入控件保留自己的键盘命令。 | `src/data_page/selection.rs::grid_key` |
+| key Ctrl+Z | 表数据网格浏览焦点且存在可撤销的本地操作 | Ctrl+Z 撤销当前工作区最后一笔有效操作。编辑、标删、新增、恢复格、恢复行和整批粘贴分别保留差量；每标签最多 100 笔或 8 MiB，应用合计 32 MiB，超限淘汰最旧记录。数据库已应用或结果不确定的变更不能通过本地撤销恢复。 | `src/data_page/history.rs::undo_local` |
 | key Ctrl+S | 表数据网格浏览焦点且有可应用的本地草稿 | Ctrl+S 走应用本地草稿入口及风险确认；显式事务仍需独立 Commit。 | `src/data_page/selection.rs::grid_key` |
 
 ### `data_page.grid.header` 列头（列名 · 原始类型 · 排序标记）
@@ -342,7 +357,7 @@ kind `cell` · status `active` · parent `data_page.grid`
 
 - 样式：尺寸 `table_grid_row_number_width`、`table_grid_cell_padding`、`font_status`、`font_weight_heading`；颜色 `accent_bg_color`
 - 无障碍：可访问名「（行号或状态标记，说明含具体状态）」
-- 同步：Linux done（隔离 test_23_data_page_selection.py：单击、Ctrl/Shift、方向键扩选、跨视口拖选及原生整行选中态。test_22_data_page_grid.py：深页位置号、全隐藏后 AT-SPI 选行、标删与 RowNotFound。test_11_data_page_empty_table.py：新增行 +。）
+- 同步：Linux done（隔离 test_25_data_page_clipboard.py 实际右击未选及已选行号，保留多行、切换行目标、零表请求。test_23_data_page_selection.py 验证原生整行选择、全隐藏和滚动。）
 - 实现备注：标题 #，右对齐等宽。宽度按当前有效页最大实际行号及所有标记预留，至少为 table_grid_row_number_width。同页稳定，无额外计数，不可拖宽，横滚时随其他列滚动。状态依次为服务端行不可用 !N、新行 +、本地标删 ×N、脏行 ●N、普通位置 N。行号使用有效页 offset 与页内位置，不使用主键。放弃本地改动会清除 ●N 和 ×N，并移除 + 草稿行。服务端报告行不存在时保留错误与草稿信息，提示该行已删除。●N 的颜色是系统强调色（语义色），脏单元格的浅底是品牌浅档——两者刻意不同：一个是「有未提交的更改」，一个是「改过的格子」。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
@@ -350,6 +365,7 @@ kind `cell` · status `active` · parent `data_page.grid`
 | load | 行已加载 | 普通行写行号（tooltip「第 N 行」）；脏行写「●N」（「第 N 行 · 有未提交的更改」）；标删写「×N」（「第 N 行 · 已标记删除（提交前可撤销）」）；新行写「+」（「新行 · 尚未提交（双击单元格填值）」）；服务端报告该行已经不存在时写「!N」，提供不同的可访问说明，并禁止继续编辑 | `src/data_page.rs::build_columns / size_row_number / show_applied` |
 | hover | 行号格有标记 | tooltip 说明这一格为什么不是普通数字（有未提交的更改 / 已标记删除（提交前可撤销）/ 已删除 / 新行尚未提交） | `src/data_page.rs::build_columns` |
 | click | 真实可见行号 | 单击选一整行。Ctrl 可增减非连续的行，Shift 扩展连续区间，左键拖动可在当前页自动滚动继续扩展。选整行时清除单元格选择。全隐藏数据列时仍可选择行。 | `src/data_page/selection.rs::install_grid_selection` |
+| right_click | 右击当前绑定的行号 | 未选行号先单选所在行，已选行号继续保留多行选区，然后打开数据行菜单。空白区域保持选择。 | `src/data_page/selection.rs::install_grid_selection` |
 
 ### `data_page.grid.cell` 数据单元格（值 · NULL / 空串 · 脏色）
 
@@ -357,7 +373,7 @@ kind `cell` · status `active` · parent `data_page.grid`
 
 - 样式：尺寸 `table_grid_row_height`、`table_grid_font`、`table_grid_cell_padding`、`font_weight_cell`；颜色 `sqarvo_brand_soft`、`sqarvo_brand_on_soft`、`accent_bg_color`、`accent_fg_color`、`accent_color`；状态 selected=`sqarvo_brand_soft`、focus=`accent_color`
 - 无障碍：可访问名「（行内容：单元格值）」
-- 同步：Linux done（隔离 test_24_data_page_editing.py 验证鼠标双击、格内文本与 Boolean、输入校验和重绑。test_22_data_page_grid.py::test_special_values_and_virtualized_rebinding 验证只读截断、脏格和真实服务端行已不存在。）
+- 同步：Linux done（隔离 test_25_data_page_clipboard.py 实际右击选区内和未选格、拒绝截断复制粘贴；test_23_data_page_selection.py 验证原生格选择和右击焦点带入详情。）
 - 实现备注：Cells 选区底色与焦点描边覆盖原生单元格容器及其内边距。标签保留值内容与可访问选中态。SQL NULL 写「NULL」并提供弱色斜体及可访问说明；文本 NULL 按普通文本显示并提供类型说明。空串显示一对双引号。新增行的默认表达式、显式 NULL 与省略状态分开。数值右对齐，文本左对齐，二进制沿用摘要。单行显示可省略，实际精度和类型保留在值模型。可编辑文本可在已有编辑器查看已加载全文。可用时也可按实际值导出。脏单元格是品牌浅档实底 + 对应深色前景（成对写，选中行里也不继承白字）；标记删除的行整行删除线 + 压暗。服务端截断的值在 Tooltip 与可访问说明追加「该值被截断：不能编辑（提交截断值会写坏数据）」，且不允许进入编辑。工厂解绑重置文本、说明、提示和状态类。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
@@ -365,6 +381,7 @@ kind `cell` · status `active` · parent `data_page.grid`
 | click | 行存在 | 单击只选择该格。Ctrl 增减单格，Shift 按可见字段顺序扩展矩形。左键拖选可滚动当前页。选择不改数据、不发数据库请求。 | `src/data_page/selection.rs::install_grid_selection / grid_hit` |
 | double_click | 明确单一单元格且可编辑 | 打开编辑（见 data_page.editor）；不可编辑时状态行给具体原因：「该行已标记删除：撤销删除后才能编辑」「列 X 的值被服务端截断…」等，不弹空编辑器 | `src/data_page/selection.rs::install_grid_selection + src/data_page.rs::open_editor / edit_block_reason` |
 | right_click | 真实可见数据格 | 右击选区外的格时只选该格。右击当前 Cells 选区内保留原范围并把该格设为焦点。数据格不会弹出整行命令菜单。 | `src/data_page/selection.rs::install_grid_selection` |
+| right_click | 右击当前绑定的数据单元格且没有未确认的编辑输入 | 未选格清除旧选择并单选该格，选区内保留整个 Cells 选区并将右击格设为焦点。打开单元格菜单，零数据修改和查询。 | `src/data_page/selection.rs::install_grid_selection` |
 
 ### `data_page.editor` 单元格编辑器（格内输入 · 完整编辑弹层）
 
@@ -386,6 +403,34 @@ kind `container` · status `active` · parent `data_page`
 | click | 完整弹层内应用合法输入 | 重新核对工作区、页、稳定行列、草稿资格，然后暂存。取消、Esc 和点击外部网格时放弃本次输入。切到其他标签仍保留原工作区编辑。 | `src/data_page/editing.rs::FullEditor / src/data_page/selection.rs::resolve_full_target` |
 | load | 日期时间字段打开，含新增行 | 日历和时分秒选择器写回到编辑文本。手输小数秒与时区按原有转换处理；无法解析的现存值显示覆盖警告。 | `src/datetime_picker.rs::attach` |
 
+### `data_page.cell_menu` 单元格右键菜单
+
+kind `container` · status `active` · parent `data_page`
+
+- 样式：槽位 `overlay`
+- 无障碍：可访问名「单元格菜单」
+- 原生控件：gtk:GtkPopoverMenu
+- 同步：Linux done（隔离 test_25_data_page_clipboard.py 实际右击及 Shift+F10 打开原生菜单，读可访问项与禁用态，Esc 保留选区；空白不弹。同文件 test_read_only_and_preview_isolated_by_tab 验证对应只读菜单仅显示一条简明原因，且表页仍提供完整说明。）
+
+| 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
+|---|---|---|---|
+| right_click | 当前页绑定的数据格，无未确认的输入 | 打开原生菜单。两组依序为「复制」「粘贴」「编辑单元格」「打开编辑器」「设为 NULL」和「按值筛选」「还原单元格」。不可用项显示禁用原因。只读原因在菜单中以简明标题显示一次，详细说明由表页状态提供。回调复核打开时的工作区、会话、表、页、布局、选择和草稿版本。 | `src/data_page/selection.rs::install_grid_selection + src/data_page/clipboard.rs::show_grid_menu` |
+| key Shift+F10 / Menu / Esc | 表数据网格有单元格逻辑焦点，或菜单已经打开 | 菜单键按逻辑焦点打开原生菜单。Esc 关闭菜单并保留选区。 | `src/data_page/selection.rs::grid_key` |
+
+### `data_page.paste_preview` 粘贴预览
+
+kind `container` · status `active` · parent `data_page`
+
+- 样式：槽位 `dialogs`；尺寸 `gap_sm`、`table_grid_row_height`
+- 无障碍：可访问名「粘贴预览」
+- 原生控件：gtk:GtkWindow + GtkScrolledWindow + GtkTextView
+- 原生选型说明：GTK 没有自带的批量数据粘贴预览，使用原生窗口、只读文本视图和按钮组合。
+- 同步：Linux done（隔离 test_25_data_page_clipboard.py 的可访问性读取验证实际目标列、新旧值、范围、NULL 提示、取消，以及页替换和双标签失效。）
+
+| 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
+|---|---|---|---|
+| load | 粘贴已捕获当前工作区目标且全部候选通过本地校验；有多个值或包含未加引号的 NULL 标记 | 显示行范围、矩阵尺寸、实际目标列、原值和新值、变更数量与 SQL NULL 转换说明。目标变更时确认拒绝旧预览。 | `src/data_page/clipboard.rs::show_paste_preview + src/data_page/history.rs::validate_cell_candidates` |
+
 ### `data_page.row_menu` 数据行右键菜单
 
 kind `container` · status `active` · parent `data_page`
@@ -393,13 +438,13 @@ kind `container` · status `active` · parent `data_page`
 - 样式：槽位 `overlay`
 - 无障碍：可访问名「数据行菜单」
 - 原生控件：gtk:GtkPopoverMenu
-- 同步：Linux done（隔离 test_23_data_page_selection.py：行号右击打开原生菜单，Cells 右击保留或替换格选择而无行菜单。test_21_data_page_top_toolbar.py::test_hidden_columns_still_export_all_fields 验证全隐藏后的菜单。隔离 GTK stale_grid_commands_reject_reused_positions 验证旧菜单动作失效。）
-- 实现备注：从行号的当前工厂绑定读取稳定行身份。全隐藏数据列时仍可从行号打开。原生 GtkPopoverMenu（与系统右键菜单同一外观与键盘操作）；每个条目一个 gio::SimpleAction，动作组挂在**菜单自己**身上，名字一定解析得到。只响应行号列的明确目标。数据格按格选择，网格空白不触发行命令。未选中的行先被单选，已选中时保留多行。动作校验打开时的工作区、页与选中集合，滚动、页面或选择变化后旧动作失效。「复制为」的二级菜单展开在条目**右侧**（默认向下会压住下方条目）。
+- 同步：Linux done（隔离 test_25_data_page_clipboard.py 实际右击行号进入原生行菜单，含隐藏列、仅本地标删与还原。隔离 GTK stale_grid_commands_reject_reused_positions 验证旧菜单随滚动、切表、显隐、会话替换失效。同文件 test_read_only_and_preview_isolated_by_tab 验证对应只读菜单仅显示一条简明原因，且表页仍提供完整说明。）
+- 实现备注：从行号的当前工厂绑定读取稳定行身份。全部列隐藏时仍可打开。使用原生 GtkPopoverMenu 和 gio::SimpleAction。动作再次核对捕获的工作区、表和会话、页及列布局、选择与草稿版本。滚动、切换选择或离开当前页后，旧动作失效。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| right_click | 当前已加载页的行号，进入 Rows 模式 | 打开现有原生行菜单：「删除行」、「复制为 ▸ 复制为 INSERT」；不可编辑时「删除行」灰掉（delete_available = false），「复制为 INSERT」仍可用 | `src/data_page/selection.rs::install_grid_selection + src/data_page.rs::show_row_menu` |
-| click | 菜单打开中 | 点菜单以外的任何地方（其它行、工具条、外面板）一律收起 | `src/context_menu.rs:77` |
+| right_click | 当前已加载页的行号，进入 Rows 模式 | 分组依序为「复制行」「复制为 INSERT」，「行详情」「还原更改」，「删除行」。无法执行的项保持禁用并显示具体原因。只读可用合法复制与行详情，并在菜单中显示一次简明的只读原因。详细说明由表页状态提供。 | `src/data_page/selection.rs::install_grid_selection + src/data_page/clipboard.rs::show_grid_menu` |
+| click | 菜单打开中 | 点击外部或按 Esc，原生菜单收起，保持当前选择。 | `src/context_menu.rs:77` |
 
 ### `data_page.row_menu.delete` 「删除行」
 
@@ -414,18 +459,18 @@ kind `item` · status `active` · parent `data_page.row_menu`
 |---|---|---|---|
 | click | 当前为 Rows，选区内有具备既有写入资格的数据行，无在途请求 | 把选中行标记为待删除：行号变「✕N」、整行删除线 + 压暗；圆点注记「第 N 行已标记删除（提交前可撤销）」或「已标记删除 N 行（批量提交前可撤销）」，一次「提交」才真正写库 | `src/data_page.rs::delete_available / delete_selected_row` |
 
-### `data_page.row_menu.copy_insert` 「复制为 ▸ 复制为 INSERT」
+### `data_page.row_menu.copy_insert` 「复制为 INSERT」
 
 kind `item` · status `active` · parent `data_page.row_menu`
 
 - 样式：尺寸 `font_ui`
 - 无障碍：可访问名「复制为 INSERT」
-- 同步：Linux done（隔离 test_23_data_page_selection.py：仅明确 Rows 提供既有复制菜单，无主键只读表的 X11 剪贴板含正确表名及行值。test_21_data_page_top_toolbar.py 验证全隐藏时仍复制全部字段。）
-- 实现备注：复制仍包含完整字段，包括隐藏列。全隐藏时可通过行号进入相同的复制子菜单。把选中行合成**一条多值** INSERT（目标表 + 列清单 + 多组 VALUES，行间换行）写进系统剪贴板，用选中行的**当前值**（含未提交编辑）。BLOB / 非有限浮点写 NULL，并在末尾附一行 sqarvo 注释；标识符按该连接驱动引号。只读也要能导出数据：本条目在只读连接下仍可用。
+- 同步：Linux done（隔离 test_25_data_page_clipboard.py 验证系统剪贴板实际 INSERT 含隐藏字段与当前值，截断时禁用；test_23_data_page_selection.py 验证无主键只读表，test_21_data_page_top_toolbar.py 验证全隐藏。）
+- 实现备注：复制仍包含完整字段，包括隐藏列。全隐藏时可通过行号进入相同菜单。把选中行合成**一条多值** INSERT（目标表 + 列清单 + 多组 VALUES，行间换行）写进系统剪贴板，用选中行的**当前值**（含未提交编辑）。BLOB / 非有限浮点写 NULL，并在末尾附一行 sqarvo 注释；标识符按该连接驱动引号。只读也要能导出数据：本条目在只读连接下仍可用。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| click | 当前为 Rows，有可用于 INSERT 的已加载数据行 | 合成多值 INSERT 写入剪贴板；成功后圆点注记「已复制 N 行为 INSERT 语句」，失败写 warning 说明原因 | `src/data_page.rs::copy_insert_available / copy_selected_as_insert` |
+| click | 当前为 Rows，有可用于 INSERT 的已加载数据行 | 合成多值 INSERT 写入系统剪贴板。服务端截断值或超出剪贴板预算时拒绝并说明原因；保留原有 BLOB 和非有限数的文件注释语义。 | `src/data_page/clipboard.rs::copy_grid + src/export.rs::multi_row_insert` |
 
 ### `data_page.detail` 单行「字段 · 值」展示形式
 
@@ -433,8 +478,8 @@ kind `container` · status `active` · parent `data_page`
 
 - 样式：槽位 `workspace.content`；尺寸 `row_height_data`、`frame_border_width`、`radius_lg`
 - 无障碍：可访问名「字段 / 值视图」
-- 同步：Linux done（隔离 test_actions_detail_and_page_identity 验证详情焦点、字段编辑和返回。test_unconfirmed_input_guards_and_two_table_tabs 验证未确认输入禁用详情切换。）
-- 实现备注：与网格共用同一块表格外框（sqarvo-table-frame），由视图栈切换；进场是 120ms 交叉淡入。两列：字段（220，可拖）与值（自适应）；行 = 该行的每个字段，值取**当前值**（含未提交编辑），显示文本与网格**同一份**（NULL 为 NULL；空串在 Linux 写空引号串、Windows 留空）。220 是代码常量，未进 metrics。单格取所属行，多格取有效焦点行，整行选区取结果顺序中首个选中行。切换只读当前页和本地草稿。入口是状态栏分页器**前方**的 toggle（登记在 status_bar.row1.detail_toggle，属状态栏区）；本条目只登记这块内容与它的编辑 / 复位语义。
+- 同步：Linux done（隔离 test_25_data_page_clipboard.py 验证只读行菜单进入字段 / 值视图。test_23_data_page_selection.py 验证现有状态栏入口、稳定焦点行、回切及本地详情编辑。）
+- 实现备注：与网格共用同一块表格外框（sqarvo-table-frame），由视图栈切换；进场是 120ms 交叉淡入。两列：字段（220，可拖）与值（自适应）；行 = 该行的每个字段，值取**当前值**（含未提交编辑），显示文本与网格**同一份**（NULL 为 NULL；空串在 Linux 写空引号串、Windows 留空）。220 是代码常量，未进 metrics。单格取所属行，多格取有效焦点行，整行选区取结果顺序中首个选中行。切换只读当前页和本地草稿。入口包括状态栏分页器前的 toggle（status_bar.row1.detail_toggle）与原生行菜单的「行详情」（data_page.row_menu.details），共用同一动作。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
@@ -443,6 +488,7 @@ kind `container` · status `active` · parent `data_page`
 | double_click | 「值」列、该值可改（不是只读连接 / 只读事务 / 截断列 / 已标记删除的行） | 打开与网格同一个编辑器（按页内行身份和字段定位，应用时复核目标）；改完立即按当前值重填整页（日志「详情第 N 行：id=2 · name=…」），提交仍走「提交」与脏行守卫 | `src/data_page.rs:700、src/data_page.rs:765` |
 | load | 无选区 / 换表 / 重新读取 / 旧目标失效 | 没有有效目标时禁用切换，旧目标失效时回到按行浏览并清空详情 | `src/data_page.rs:2074、src/data_page.rs:4304` |
 | load | 网格或详情有未确认输入 | 处理当前输入后再切换展示形式。 | `src/data_page.rs::toggle_detail_view` |
+| click | 行菜单的选区有有效已加载行 | 打开同一个字段 / 值视图，目标为结果顺序中首个选中行，只读可用。 | `src/data_page/clipboard.rs::run_grid_command + src/data_page.rs::toggle_detail_view` |
 
 ### `data_page.filter_panel` 独立筛选面板（草稿 · 清空 · 应用）
 
@@ -452,7 +498,7 @@ kind `container` · status `active` · parent `data_page`
 - 无障碍：可访问名「筛选」
 - 图标：`action.filter`
 - 原生控件：gtk:GtkPopover
-- 同步：Linux done（隔离 test_unconfirmed_input_guards_and_two_table_tabs 验证筛选条件可编辑而未确认格内输入拦下应用。test_filter_sort_publish_only_success_and_retry 验证独立草稿、真实 SQLite 失败、重试及发布。）
+- 同步：Linux done（隔离 test_25_data_page_clipboard.py 真实菜单操作填入普通值与 SQL NULL 草稿，读回 IS NULL，计数证明零表请求。）
 - 实现备注：标题右侧提示已应用或已修改，底部左侧显示实际生效条件数量，右侧为清空和应用。打开从已生效筛选复制草稿。关闭时丢弃未应用修改。只清空本面板草稿。条件按 AND 组合。Apply 校验类型、算子及值，组合最后生效的排序，目标为第一页。浏览成功后一起更新条件、结果、分页和状态；失败保留旧结果、有效条件与打开面板中的重试草稿。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
@@ -460,6 +506,7 @@ kind `container` · status `active` · parent `data_page`
 | click | 有合法筛选草稿，且没有未保存表编辑及在途操作 | 仅发送一次候选查询。成功后应用筛选并回第一页，失败保留可重试草稿 | `src/data_page.rs::apply_browse_options` |
 | click | 筛选面板打开 | 清空只作用于筛选草稿，关闭放弃草稿，两者均不发查询 | `src/data_page.rs::clear_browse_draft` |
 | load | 有未确认输入 | 弹层仍可修改条件草稿，「应用」禁用并说明原因。 | `src/data_page.rs::browse_block_reason` |
+| click | 单元格菜单的「按值筛选」可用 | 打开筛选面板并加入单格实际值的一条筛选草稿。NULL 使用 IS NULL，其他值使用等于。查询由面板的「应用」触发。 | `src/data_page/clipboard.rs::filter_by_cell + src/data_page.rs::append_condition_row` |
 
 ### `data_page.filter_panel.condition_composer` 添加筛选条件
 
@@ -636,6 +683,138 @@ kind `container` · status `active` · parent `data_page`
 | click | 有脏行 / 待插入行（入口：状态栏 ✓ / Ctrl+S） | 走 ApplyRowChanges；全部成功后**自动重跑同一条语句**（results.statement()，不是编辑器里的当前文本），结果区写「已提交 N 行 · 已自动重新执行查询」/「已插入 N 行 · 已自动重新执行查询」；有失败行时**不重跑**，失败行留在草稿里 | `src/sql_page.rs:809、src/sql_page.rs:852、src/sql_page.rs:383` |
 | click | 有脏行（入口：状态栏 ↶） | 全部编辑、删除标记与新行草稿一起清掉，按草稿重绘并回到首行首列，状态行「已放弃未提交的更改」 | `src/sql_page.rs:1034、src/results.rs:768` |
 | load | 有未提交的更改且点了刷新（⟳） | 拒绝并写「有未提交的更改：先提交或放弃，再刷新」（重跑会换掉整个结果集，草稿没有落点） | `src/sql_page.rs:965` |
+
+### `data_page.cell_menu.copy` 「复制」
+
+kind `item` · status `active` · parent `data_page.cell_menu`
+
+- 无障碍：可访问名「复制」
+- 同步：Linux done（隔离 test_25_data_page_clipboard.py 真实菜单复制矩形，以独立 GDK 客户端核对剪贴板。拒绝非连续或服务端截断值。）
+
+| 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
+|---|---|---|---|
+| click | 连续的单格或矩形 Cells 选区，可读到完整值 | 按结果顺序与可见列顺序写 TSV，无列标题或行号。SQL NULL 为未加引号的 \N；字面 \N、空串和含双引号、Tab、CR、LF 的值加引号，双引号成对转义。普通 NULL 文本保持文本。禁止输出不连续区间或伪造截断值。 | `src/data_page/clipboard.rs::copy_grid + src/data_page/clipboard/tsv.rs` |
+
+### `data_page.cell_menu.paste` 「粘贴」
+
+kind `item` · status `active` · parent `data_page.cell_menu`
+
+- 无障碍：可访问名「粘贴」
+- 同步：Linux done（隔离 test_25_data_page_clipboard.py 从真实剪贴板原生菜单单格暂存；验证外部输入、矩形严格匹配、超限、超时、隐藏列及新行拒绝。）
+
+| 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
+|---|---|---|---|
+| click | 单格或连续矩形 Cells，当前页有可编辑的已加载目标 | 先捕获表与会话、可见列映射、稳定目标、选区和草稿版本，再异步读取 UTF-8 TSV。单格按可见列向后扩展；矩形严格同尺寸。兼容 CRLF，保留尾随空字段。非法值、越界、新行省略草稿或格式错误拒绝整批。读写各最多 1 MiB，500 行、128 列、4096 格、每字段 64 KiB，读取超时 5 秒。合法单值直接暂存，多值及未加引号的 \N 经预览确认。 | `src/data_page/clipboard.rs::start_paste + src/data_page/clipboard/tsv.rs` |
+
+### `data_page.cell_menu.edit` 「编辑单元格」
+
+kind `item` · status `active` · parent `data_page.cell_menu`
+
+- 无障碍：可访问名「编辑单元格」
+- 同步：Linux done（隔离 test_25_data_page_clipboard.py 从原生菜单打开原生格内数值输入，读取原值；多格动作禁用。）
+
+| 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
+|---|---|---|---|
+| click | 恰有一个可编辑格 | 与 F2 共用入口，按现有类型规则选择格内直接编辑或完整编辑器。 | `src/data_page/clipboard.rs::run_grid_command + src/data_page/editing.rs::start_grid_editor` |
+
+### `data_page.cell_menu.open_editor` 「打开编辑器」
+
+kind `item` · status `active` · parent `data_page.cell_menu`
+
+- 无障碍：可访问名「打开编辑器」
+- 同步：Linux done（隔离 test_25_data_page_clipboard.py 通过真实鼠标右击和菜单动作唤起已有完整编辑器，读取焦点输入及编辑 qty 标题。）
+
+| 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
+|---|---|---|---|
+| click | 恰有一个可编辑格 | 打开已有完整编辑器。 | `src/data_page/clipboard.rs::run_grid_command + src/data_page.rs::open_editor` |
+
+### `data_page.cell_menu.set_null` 「设为 NULL」
+
+kind `item` · status `active` · parent `data_page.cell_menu`
+
+- 无障碍：可访问名「设为 NULL」
+- 同步：Linux done（隔离 test_25_data_page_clipboard.py 验证显式暂存 SQL NULL 与 NOT NULL 的禁用态，独立 SQLite 回读无修改。）
+
+| 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
+|---|---|---|---|
+| click | 恰有一个允许写 NULL 的可编辑格 | 在本地草稿暂存 SQL NULL，成为一笔可撤销的变更。 | `src/data_page/clipboard.rs::run_grid_command + src/data_page/history.rs` |
+
+### `data_page.cell_menu.filter` 「按值筛选」
+
+kind `item` · status `active` · parent `data_page.cell_menu`
+
+- 无障碍：可访问名「按值筛选」
+- 同步：Linux done（隔离 test_25_data_page_clipboard.py 验证仅填筛选草稿，SQL NULL 的实际 IS NULL 算子，表业务请求计数不变。）
+
+| 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
+|---|---|---|---|
+| click | 恰有一个完整可读格，驱动支持筛选 | 打开筛选面板，将实际值加入筛选草稿。SQL NULL 使用 IS NULL。此动作零查询。 | `src/data_page/clipboard.rs::filter_by_cell` |
+
+### `data_page.cell_menu.revert` 「还原单元格」
+
+kind `item` · status `active` · parent `data_page.cell_menu`
+
+- 无障碍：可访问名「还原单元格」
+- 同步：Linux done（隔离 test_25_data_page_clipboard.py 验证经原生菜单复原格值并保持数据库不变。）
+
+| 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
+|---|---|---|---|
+| click | 恰有一个可编辑且有本地变更的格 | 恢复该格的已加载或已确认值，一笔本地差量可用 Undo 恢复。 | `src/data_page/history.rs::revert_cell` |
+
+### `data_page.row_menu.copy` 「复制行」
+
+kind `item` · status `active` · parent `data_page.row_menu`
+
+- 无障碍：可访问名「复制行」
+- 同步：Linux done（隔离 test_25_data_page_clipboard.py 复制实际整行 TSV，包含隐藏列，写入超限保留旧剪贴板。）
+
+| 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
+|---|---|---|---|
+| click | 当前为 Rows，所选数据行有完整可读值 | 按结果顺序复制 TSV，包含所有数据字段和隐藏字段，无行号和列标题。使用与单元格相同的编码和资源预算。 | `src/data_page/clipboard.rs::copy_grid` |
+
+### `data_page.row_menu.details` 「行详情」
+
+kind `item` · status `active` · parent `data_page.row_menu`
+
+- 无障碍：可访问名「行详情」
+- 同步：Linux done（隔离 test_25_data_page_clipboard.py 只读表的原生行菜单实际进入现有字段 / 值视图，零表请求。）
+
+| 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
+|---|---|---|---|
+| click | 当前为 Rows，有可查看的有效行 | 进入首条选中行的现有字段 / 值视图。只读可用，零查询。 | `src/data_page/clipboard.rs::run_grid_command + src/data_page.rs::toggle_detail_view` |
+
+### `data_page.row_menu.revert` 「还原更改」
+
+kind `item` · status `active` · parent `data_page.row_menu`
+
+- 无障碍：可访问名「还原更改」
+- 同步：Linux done（隔离 test_25_data_page_clipboard.py 原生多行菜单还原两条待删行。一次 Ctrl+Z 恢复整组待删标记，独立 SQLite 回读无修改。）
+
+| 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
+|---|---|---|---|
+| click | 当前为 Rows，选中行中有可还原的本地变更 | 仅恢复明确选中行的本地草稿及删除标记，整批为一笔 Undo。预算超限时整批保持原状。 | `src/data_page/history.rs::revert_rows` |
+
+### `data_page.paste_preview.cancel` 「取消」
+
+kind `control` · status `active` · parent `data_page.paste_preview`
+
+- 无障碍：可访问名「取消」
+- 同步：Linux done（隔离 test_25_data_page_clipboard.py 验证多格预览及单格 NULL 预览实际按取消，数据草稿保持原值。）
+
+| 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
+|---|---|---|---|
+| click | 粘贴预览打开 | 关闭预览，草稿和撤销历史保持原状。 | `src/data_page/clipboard.rs::show_paste_preview` |
+
+### `data_page.paste_preview.stage` 「暂存」
+
+kind `control` · status `active` · parent `data_page.paste_preview`
+
+- 无障碍：可访问名「暂存」
+- 同步：Linux done（隔离 test_25_data_page_clipboard.py 验证实际确认原子暂存、单次 Undo、末格非法拒绝、已标删行、列映射、页代次及双标签失效，独立 SQLite 回读无修改。）
+
+| 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
+|---|---|---|---|
+| click | 预览的工作区、会话、目标、可见列、选择和草稿版本仍有效 | 再次校验写权限和全部候选，原子暂存为一笔本地 Undo。失败、取消或过期时整批不修改，零数据库写入。 | `src/data_page/clipboard.rs::show_paste_preview + src/data_page/history.rs::apply_cell_candidates` |
 
 ## MCP 策略确认（`dialog`）
 

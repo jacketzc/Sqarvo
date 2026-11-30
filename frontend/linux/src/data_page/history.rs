@@ -134,7 +134,7 @@ static NEXT_HISTORY: AtomicU64 = AtomicU64::new(1);
 
 pub(super) struct History {
     workspace: u64,
-    revision: Cell<u64>,
+    pub(super) revision: Cell<u64>,
 }
 
 impl Default for History {
@@ -323,7 +323,15 @@ impl DataPage {
                 return Err(stale());
             }
             let target = target.identity;
-            let (row, column) = self.resolve_for_staging(target, !visible_only)?;
+            let (row, column) =
+                self.resolve_for_staging(target, !visible_only)
+                    .map_err(|error| {
+                        if visible_only && let Some((row, column)) = self.candidate_position(target)
+                        {
+                            return self.cell_candidate_error(row, column, error);
+                        }
+                        error
+                    })?;
             let checked = (|| {
                 if !seen.insert((row, column))
                     || visible_only && (self.has_active_edit() || !self.column_is_visible(column))
@@ -376,19 +384,7 @@ impl DataPage {
             match checked {
                 Ok(cell) => cells.push(cell),
                 Err(error) if visible_only => {
-                    let name = self
-                        .columns
-                        .borrow()
-                        .get(column)
-                        .map_or_else(|| (column + 1).to_string(), |column| column.name.clone());
-                    return Err(l10n::tf(
-                        "data_page.edit_candidate_error",
-                        &[
-                            ("row", (row + 1).to_string()),
-                            ("column", name),
-                            ("error", error),
-                        ],
-                    ));
+                    return Err(self.cell_candidate_error(row, column, error));
                 }
                 Err(error) => return Err(error),
             }
@@ -502,7 +498,7 @@ impl DataPage {
         Ok(())
     }
 
-    fn publish_local_rows(&self, rows: BTreeSet<usize>) {
+    pub(super) fn publish_local_rows(&self, rows: BTreeSet<usize>) {
         for row in rows {
             self.refresh_row(row);
         }
@@ -624,71 +620,123 @@ impl DataPage {
                 })
                 .sum::<usize>();
         History::check_undo_size(bytes)?;
-        Ok(fields
-            .into_iter()
-            .map(|column| {
+        Ok(Self::replace_reverted_columns(draft, index, row, fields))
+    }
+
+    fn replace_reverted_columns(
+        draft: &mut TableDraft,
+        index: usize,
+        row: RowId,
+        columns: impl IntoIterator<Item = usize>,
+    ) -> Vec<Delta> {
+        let mut changes = Vec::new();
+        for column in columns {
+            if draft.rows()[index].dirty[column] {
                 let original = draft.rows()[index].original[column].clone();
                 let after_bytes = original.encoded_len();
                 let before = draft.replace_cell(index, column, original);
-                Delta::Cell {
+                changes.push(Delta::Cell {
                     row,
                     column,
                     before,
                     after_bytes,
-                }
-            })
-            .collect())
+                });
+            }
+        }
+        changes
     }
 
+    #[cfg(test)]
     pub(super) fn revert_row(&self, index: usize) {
-        if self.guard_active_edit() || self.is_read_only() || self.operation_in_flight() {
+        self.revert_rows(&[index]);
+    }
+
+    pub(super) fn can_revert_rows(&self, indices: &[usize]) -> bool {
+        if self.has_active_edit() || self.is_read_only() || self.operation_in_flight() {
+            return false;
+        }
+        let draft = self.draft.borrow();
+        indices.iter().any(|&index| {
+            self.insert_index() == Some(index)
+                || draft
+                    .as_ref()
+                    .and_then(|draft| draft.rows().get(index))
+                    .is_some_and(|row| row.is_dirty())
+                    && self.row_is_deletable(index)
+        })
+    }
+
+    pub(super) fn revert_rows(&self, indices: &[usize]) {
+        if !self.can_revert_rows(indices) {
             return;
         }
-        let Some(row) = self.grid_row_id(index) else {
+        let loaded: Vec<_> = indices
+            .iter()
+            .copied()
+            .filter(|&index| self.row_is_deletable(index))
+            .filter_map(|index| Some((index, self.grid_row_id(index)?)))
+            .collect();
+        let insert_row = self
+            .insert_index()
+            .filter(|index| indices.contains(index))
+            .and_then(|index| self.grid_row_id(index));
+        let mut draft_guard = self.draft.borrow_mut();
+        let Some(draft) = draft_guard.as_mut() else {
             return;
         };
-        if self.insert_index() == Some(index) {
-            let bytes = self
-                .insert
-                .borrow()
-                .as_ref()
-                .map_or(0, InsertDraft::undo_bytes);
-            if let Err(reason) = History::check_undo_size(bytes + std::mem::size_of::<Delta>()) {
-                self.set_status(&reason, "warning");
-                return;
+        let delta_size = std::mem::size_of::<Delta>();
+        let mut bytes = insert_row.map_or(0, |_| {
+            delta_size
+                + self
+                    .insert
+                    .borrow()
+                    .as_ref()
+                    .map_or(0, InsertDraft::undo_bytes)
+        });
+        for &(index, _) in &loaded {
+            let row = &draft.rows()[index];
+            if row.deleted {
+                bytes = bytes.saturating_add(delta_size);
             }
-            let draft = self.insert.borrow_mut().take();
-            if let Some(before) = draft {
+            for (column, &dirty) in row.dirty.iter().enumerate() {
+                if dirty {
+                    bytes = bytes.saturating_add(
+                        delta_size
+                            + row.original[column].encoded_len()
+                            + row.current[column].encoded_len(),
+                    );
+                }
+            }
+        }
+        if let Err(reason) = History::check_undo_size(bytes.saturating_add(2 * delta_size)) {
+            drop(draft_guard);
+            self.set_status(&reason, "warning");
+            return;
+        }
+        // The budget check covers all selected rows before any local mutation.
+        let mut changes = Vec::new();
+        let mut refreshed = BTreeSet::new();
+        for (index, row) in loaded {
+            let fields = draft.rows()[index].dirty.len();
+            changes.extend(Self::replace_reverted_columns(draft, index, row, 0..fields));
+            if draft.replace_deleted(index, false) {
+                changes.push(Delta::Deleted { row, before: true });
+            }
+            refreshed.insert(index);
+        }
+        drop(draft_guard);
+        if let Some(row) = insert_row {
+            let insert = self.insert.borrow_mut().take();
+            if let Some(before) = insert {
                 self.drop_grid_draft();
-                self.record_delta(vec![Delta::RemovedInsert {
+                changes.push(Delta::RemovedInsert {
                     row,
                     before: Box::new(before),
-                }]);
-                self.publish_local_rows(BTreeSet::new());
+                });
             }
-            return;
         }
-        if !self.row_is_deletable(index) {
-            return;
-        }
-        let changes = {
-            let mut draft = self.draft.borrow_mut();
-            let Some(draft) = draft.as_mut() else { return };
-            let fields = draft.rows()[index].dirty.len();
-            Self::revert_columns(draft, index, row, 0..fields).map(|mut changes| {
-                if draft.replace_deleted(index, false) {
-                    changes.push(Delta::Deleted { row, before: true });
-                }
-                changes
-            })
-        };
-        match changes {
-            Ok(changes) => {
-                self.record_delta(changes);
-                self.publish_local_rows(BTreeSet::from([index]));
-            }
-            Err(reason) => self.set_status(&reason, "warning"),
-        }
+        self.record_delta(changes);
+        self.publish_local_rows(refreshed);
     }
 }
 

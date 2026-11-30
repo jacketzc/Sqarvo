@@ -60,6 +60,7 @@ use crate::table_data::{
     TableDraft, TransactionBadge, TxnStatus, begin_summary, edit_text, isolation_options,
 };
 
+mod clipboard;
 mod editing;
 mod history;
 mod selection;
@@ -1096,6 +1097,7 @@ struct ConditionRow {
     column: gtk::DropDown,
     operator: gtk::DropDown,
     value: gtk::Entry,
+    explicit_blank: Option<Condition>,
 }
 
 /// 空清单的说明行：不加这一行的话，用户分不清「没有条件」和「没渲染出来」。
@@ -1320,6 +1322,7 @@ pub struct DataPage {
     /// 不挂 `gio::SimpleAction`：action 名要靠 `gio::Menu` 模型解析，一旦解析不到，
     /// 条目看着能点、点了什么都不发生（v0.2.5 首版就是这样失效的）。
     row_menu: RefCell<Option<Rc<crate::context_menu::ContextMenu>>>,
+    clipboard: clipboard::ClipboardState,
     /// 当前菜单里的条目（文案 → 按钮）：QA 的 `--qa-row-menu-pick` 用它点同一个按钮。
     callbacks: DataCallbacks,
 }
@@ -1882,6 +1885,7 @@ impl DataPage {
             last_load_note: RefCell::new(String::new()),
             last_action_note: RefCell::new(String::new()),
             row_menu: RefCell::new(None),
+            clipboard: clipboard::ClipboardState::default(),
             callbacks,
         });
 
@@ -1985,40 +1989,7 @@ impl DataPage {
                 page.undo_local();
             }
         });
-        for (name, activate) in [
-            (
-                "revert-cell",
-                (|page: &DataPage| {
-                    if let Some((row, field)) = page.selected_revert_cell() {
-                        page.revert_cell(row, field);
-                    }
-                }) as fn(&DataPage),
-            ),
-            ("revert-row", |page| {
-                if let Some(row) = page.selected_detail_row() {
-                    page.revert_row(row);
-                }
-            }),
-        ] {
-            let action = gio::SimpleAction::new(name, None);
-            let weak = Rc::downgrade(&page);
-            action.connect_activate(move |_, _| {
-                if let Some(page) = weak.upgrade() {
-                    activate(&page);
-                }
-            });
-            actions.add_action(&action);
-        }
-        let open = gio::SimpleAction::new("open-editor", None);
-        let weak = Rc::downgrade(&page);
-        open.connect_activate(move |_, _| {
-            if let Some(page) = weak.upgrade()
-                && let Some((row, field, label)) = page.selected_cell()
-            {
-                page.open_editor(row, field, label.upcast_ref());
-            }
-        });
-        actions.add_action(&open);
+        page.add_grid_commands(&actions);
         page.root.insert_action_group("table-edit", Some(&actions));
 
         // 「字段 / 值」视图的两列在这里挂：cell 工厂要捕获 `Rc<Self>`（双击编辑
@@ -2149,24 +2120,6 @@ impl DataPage {
         self.driver_id.borrow().clone()
     }
 
-    /// 选中行的原始值（按草稿的**当前值**，含未提交编辑；已提交删除的行跳过）。
-    ///
-    /// 「复制为 INSERT」用它：复制的总是用户眼前看到的值，而不是数据库里的旧值。
-    #[must_use]
-    pub fn selected_values(&self) -> Vec<Vec<ColumnValue>> {
-        let selected = self.selected_rows();
-        let draft = self.draft.borrow();
-        let Some(draft) = draft.as_ref() else {
-            return Vec::new();
-        };
-        selected
-            .into_iter()
-            .filter_map(|index| draft.rows().get(index))
-            .filter(|row| !row.removed)
-            .map(|row| row.current.clone())
-            .collect()
-    }
-
     /// 当前表在 SQL 里的目标表描述（表名 + 方言）。
     fn sql_table(&self) -> Result<crate::export::SqlTable, String> {
         let Some(object) = self.table_reference() else {
@@ -2180,43 +2133,6 @@ impl DataPage {
             comment: None,
             prelude: None,
         })
-    }
-
-    /// 把选中行复制成**一条多值 INSERT**（`INSERT INTO … VALUES (…), (…);`）。
-    ///
-    /// 与导出同一份字面量口径（NULL / 数字 / 带引号的文本 / BLOB 写 NULL），
-    /// 差别只是多行合成一条语句——粘进编辑器就能执行。
-    pub fn copy_selected_as_insert(&self) -> Result<usize, String> {
-        if !self.copy_insert_available() {
-            return Err(l10n::t("data_page.copy_no_selection").to_owned());
-        }
-        let rows = self.selected_values();
-        if rows.is_empty() {
-            return Err(l10n::t("data_page.copy_no_selection").to_owned());
-        }
-        let table = self.sql_table()?;
-        let text = crate::export::multi_row_insert(&table, &self.export_columns(), &rows);
-        let display = gtk::gdk::Display::default()
-            .ok_or_else(|| l10n::t("data_page.copy_no_display").to_owned())?;
-        display.clipboard().set_text(&text);
-        eprintln!(
-            "[data] 复制为 INSERT：{} 行，{} 字节（目标表 {}）",
-            rows.len(),
-            text.len(),
-            table.name
-        );
-        Ok(rows.len())
-    }
-
-    fn copy_insert_available(&self) -> bool {
-        self.state.get() != DataState::Disconnected
-            && self.selected_rows().into_iter().any(|index| {
-                self.draft
-                    .borrow()
-                    .as_ref()
-                    .and_then(|draft| draft.rows().get(index))
-                    .is_some_and(|row| !row.removed)
-            })
     }
 
     /// 「字段 / 值」视图是否可用：选择能解析出有效行。
@@ -2314,84 +2230,6 @@ impl DataPage {
         eprintln!("[data] 详情第 {} 行：{}", index + 1, summary.join(" · "));
     }
 
-    /// Open the existing row actions for an explicit, current Rows selection.
-    fn show_row_menu(self: &Rc<Self>, position: usize, x: f64, y: f64) {
-        if self.draft.borrow().is_none() || self.selected_rows().is_empty() {
-            return;
-        }
-        self.close_row_menu();
-
-        // 原生 `GtkPopoverMenu`（与系统右键菜单同一套外观与键盘操作）：
-        // 「删除行」与「复制为 ▸ 复制为 INSERT」都是 action，禁用态由 `set_enabled` 交给
-        // GTK 画灰——不再自绘按钮列表（那套样式与系统菜单不一致）。
-        let delete_enabled = self.delete_available();
-        let copy_enabled = self.copy_insert_available();
-        {
-            let page = Rc::clone(self);
-            let delete = crate::context_menu::Entry::action(
-                l10n::t("data_page.menu_delete_row"),
-                delete_enabled,
-                {
-                    let page = Rc::clone(&page);
-                    let guard = page.current_row_menu_guard();
-                    Rc::new(move || {
-                        if guard(&page) {
-                            page.delete_selected_row();
-                        }
-                    })
-                },
-            );
-            let copy = crate::context_menu::Entry::action(
-                l10n::t("data_page.menu_copy_insert"),
-                copy_enabled,
-                {
-                    let page = Rc::clone(&page);
-                    let guard = page.current_row_menu_guard();
-                    Rc::new(move || {
-                        if !guard(&page) {
-                            return;
-                        }
-                        match page.copy_selected_as_insert() {
-                            Ok(rows) => page.note_action(&l10n::tf_n(
-                                "data_page.copy_copied",
-                                i64::try_from(rows).unwrap_or(i64::MAX),
-                                &[("rows", rows.to_string())],
-                            )),
-                            Err(reason) => page.set_status(&reason, "warning"),
-                        }
-                    })
-                },
-            );
-            let entries = vec![
-                delete,
-                crate::context_menu::Entry::submenu(
-                    l10n::t("data_page.menu_copy_as"),
-                    copy_enabled,
-                    vec![copy],
-                ),
-            ];
-            let menu = crate::context_menu::ContextMenu::popup(&self.grid, x, y, entries);
-            let page = Rc::clone(self);
-            let this = Rc::downgrade(&menu);
-            menu.connect_closed(move || {
-                let mut slot = page.row_menu.borrow_mut();
-                let same = slot
-                    .as_ref()
-                    .is_some_and(|current| std::rc::Weak::ptr_eq(&Rc::downgrade(current), &this));
-                if same {
-                    slot.take();
-                }
-            });
-            self.row_menu.replace(Some(menu));
-        }
-
-        eprintln!(
-            "[data] 行右键菜单：第 {} 行（已选 {} 行）",
-            position + 1,
-            self.selected_rows().len()
-        );
-    }
-
     /// QA：打开数据行右键菜单（`--qa-row-menu <行号>`）。选中该行后走用户同一条路径。
     pub fn qa_open_row_menu(self: &Rc<Self>, row: usize) -> Result<(), String> {
         if self.draft.borrow().is_none() {
@@ -2403,7 +2241,7 @@ impl DataPage {
             return Err(format!("第 {row} 行不存在（共 {count} 行）"));
         }
         self.select_only(index);
-        self.show_row_menu(index, 40.0, 40.0);
+        self.show_grid_menu(40.0, 40.0);
         Ok(())
     }
 
@@ -3051,6 +2889,14 @@ impl DataPage {
             column,
             operator: operators,
             value: value.clone(),
+            explicit_blank: condition
+                .filter(|condition| {
+                    condition
+                        .value
+                        .as_ref()
+                        .is_some_and(|value| value.trim().is_empty())
+                })
+                .cloned(),
         });
         self.condition_empty.set_visible(false);
         self.fs_conditions.append(&container);
@@ -3086,7 +2932,12 @@ impl DataPage {
                 .string();
             let operator = Operator::from_index(row.operator.selected());
             let value = row.value.text();
-            if operator.needs_value() && value.trim().is_empty() {
+            let explicit_blank = row.explicit_blank.as_ref().is_some_and(|condition| {
+                condition.column == column
+                    && condition.operator == operator
+                    && condition.value.as_deref() == Some(value.as_str())
+            });
+            if operator.needs_value() && value.trim().is_empty() && !explicit_blank {
                 let kind = columns.iter().find(|meta| meta.name == column);
                 return Err(l10n::tf(
                     "data_page.filter_error_needs_value",
@@ -4712,18 +4563,28 @@ impl DataPage {
         self.write_outcome_unknown.get()
     }
 
+    fn active_read_only_cause(&self) -> Option<ReadOnlyCause> {
+        (*self.read_only_cause.borrow()).or_else(|| {
+            matches!(
+                self.badge.borrow().status(),
+                TxnStatus::Active {
+                    read_only: true,
+                    ..
+                }
+            )
+            .then_some(ReadOnlyCause::ReadOnlyTransaction)
+        })
+    }
+
     /// 只读原因的完整说明（可读性优先；没有只读时为 `None`）。
     pub fn read_only_reason(&self) -> Option<String> {
         if self.write_outcome_unknown.get() {
             return Some(l10n::t("data_page.edit_result_unknown").to_owned());
         }
-        if let Some(cause) = *self.read_only_cause.borrow() {
+        if let Some(cause) = self.active_read_only_cause() {
             return Some(cause.banner());
         }
         match self.badge.borrow().status() {
-            TxnStatus::Active {
-                read_only: true, ..
-            } => Some(ReadOnlyCause::ReadOnlyTransaction.banner()),
             TxnStatus::Failed { .. } => Some(l10n::t("data_page.txn_failed_no_edit").to_owned()),
             TxnStatus::Disconnected => {
                 Some(l10n::t("data_page.disconnected_discarded_edit").to_owned())
@@ -5451,6 +5312,7 @@ impl DataPage {
 
     /// Retire this workspace's input and local history on an approved tab close.
     pub(crate) fn retire_editing(&self) {
+        self.retire_clipboard();
         self.history.clear();
         self.cancel_active_edit();
     }
@@ -8197,37 +8059,61 @@ mod top_toolbar_tests {
 
             page.select_only(0);
             let edit = page.capture_edit_target(0, 0).unwrap();
-            let row_menu = page.current_row_menu_guard();
+            let row_menu = clipboard::GridContext::capture(&page).unwrap();
             assert_eq!(page.resolve_edit_target(edit), Ok((0, 0)));
-            assert!(row_menu(&page));
-            assert!(!row_menu(&other));
+            assert!(row_menu.check(&page).is_ok());
+            assert!(row_menu.check(&other).is_err());
+
+            page.show_grid_menu(40.0, 40.0);
+            assert!(page.row_menu.borrow().is_some());
+            let scroll = page.grid_scroll.vadjustment();
+            scroll.set_upper(scroll.page_size() + 20.0);
+            scroll.set_value(5.0);
+            assert!(page.row_menu.borrow().is_none());
+            assert!(row_menu.check(&page).is_err());
+            let row_menu = clipboard::GridContext::capture(&page).unwrap();
 
             root.set_visible_child_name("other");
             wait_for_toolbar(|| other.grid.is_mapped() && !page.grid.is_mapped());
             assert!(other.resolve_edit_target(edit).is_err());
-            assert!(!row_menu(&page));
+            assert!(row_menu.check(&page).is_err());
             root.set_visible_child_name("first");
             wait_for_toolbar(|| page.grid.is_mapped());
             assert_eq!(page.selected_rows(), vec![0]);
             assert!(page.resolve_edit_target(edit).is_err());
-            assert!(!row_menu(&page));
+            assert!(row_menu.check(&page).is_err());
 
             let edit = page.capture_edit_target(0, 0).unwrap();
-            let row_menu = page.current_row_menu_guard();
+            let row_menu = clipboard::GridContext::capture(&page).unwrap();
             page.visibility.borrow_mut().set_visible(0, false);
             page.change_grid_fields();
             assert_eq!(page.selected_rows(), vec![0]);
             assert!(page.resolve_edit_target(edit).is_err());
-            assert!(!row_menu(&page));
+            assert!(row_menu.check(&page).is_err());
 
             let edit = page.capture_edit_target(0, 0).unwrap();
-            let row_menu = page.current_row_menu_guard();
+            let row_menu = clipboard::GridContext::capture(&page).unwrap();
             open.table.reference.session_id = "test-session-replaced".to_owned();
             page.show_browse(open, None);
             page.select_only(0);
             assert_eq!(page.selected_rows(), vec![0]);
             assert!(page.resolve_edit_target(edit).is_err());
-            assert!(!row_menu(&page));
+            assert!(row_menu.check(&page).is_err());
+            page.visibility.borrow_mut().set_visible(0, true);
+            page.change_grid_fields();
+            let target = page.capture_candidate_target(0, 0).unwrap();
+            let receipt = page
+                .validate_cell_candidates([history::CellCandidate {
+                    target,
+                    text: Some("attempted after read-only"),
+                }])
+                .unwrap();
+            page.show_transaction(&TxnSnapshot {
+                transaction_id: Some("test-read-only".to_owned()),
+                read_only: true,
+                state: TransactionState::Active,
+            });
+            assert!(page.apply_cell_candidates(receipt).is_err());
             assert_eq!(page.pending_change_count(), 0);
             window.close();
         });

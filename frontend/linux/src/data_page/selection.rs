@@ -66,6 +66,19 @@ pub(super) struct EditTarget {
     view_epoch: u64,
 }
 
+/// A rectangle in visible-column order, resolved in the current page only.
+pub(super) struct CellRange {
+    pub(super) rows: Range<usize>,
+    pub(super) columns: Vec<usize>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct GridCommandStamp {
+    scope: Scope,
+    selection: u64,
+    view: u64,
+}
+
 #[derive(Clone, Copy)]
 struct Rectangle {
     first: Point,
@@ -452,6 +465,7 @@ impl DataPage {
             if let Some(page) = page.upgrade() {
                 page.cancel_grid_press();
                 page.invalidate_row_menu();
+                page.cancel_paste_read();
             }
         });
         let page = Rc::downgrade(self);
@@ -548,18 +562,17 @@ impl DataPage {
             let Some((target, widget)) = page.grid_hit(x, y) else {
                 return;
             };
-            if page.inline_target().is_some() {
-                if page
+            if page.inline_target().is_some()
+                && page
                     .grid
                     .pick(x, y, gtk::PickFlags::DEFAULT)
                     .is_some_and(|widget| page.inline_contains(&widget))
-                {
-                    return;
-                }
-                if page.finish_inline().is_err() {
-                    gesture.set_state(gtk::EventSequenceState::Claimed);
-                    return;
-                }
+            {
+                return;
+            }
+            if page.guard_active_edit() {
+                gesture.set_state(gtk::EventSequenceState::Claimed);
+                return;
             }
             gesture.set_state(gtk::EventSequenceState::Claimed);
             page.focus_grid_row(&widget);
@@ -573,11 +586,7 @@ impl DataPage {
                 }
             }
             page.publish_selection();
-            if target.point.field.is_none()
-                && let Some((row, _)) = page.mixed.borrow().resolve(target)
-            {
-                page.show_row_menu(row, x, y);
-            }
+            page.show_grid_menu(x, y);
         });
         self.grid.add_controller(right_click);
 
@@ -811,6 +820,12 @@ impl DataPage {
         }
         if control {
             match key {
+                gdk::Key::c | gdk::Key::C if !modifiers.contains(gdk::ModifierType::SHIFT_MASK) => {
+                    return self.run_clipboard_shortcut(false);
+                }
+                gdk::Key::v | gdk::Key::V if !modifiers.contains(gdk::ModifierType::SHIFT_MASK) => {
+                    return self.run_clipboard_shortcut(true);
+                }
                 gdk::Key::z | gdk::Key::Z if !modifiers.contains(gdk::ModifierType::SHIFT_MASK) => {
                     self.root.activate_action("table-edit.undo", None).ok();
                     return true;
@@ -827,18 +842,24 @@ impl DataPage {
                 _ => {}
             }
         }
+        if !control
+            && (key == gdk::Key::Menu
+                || key == gdk::Key::F10 && modifiers.contains(gdk::ModifierType::SHIFT_MASK))
+        {
+            if let Some((x, y)) = self.keyboard_menu_point() {
+                self.show_grid_menu(x, y);
+                return true;
+            }
+            return false;
+        }
         if !control && matches!(key, gdk::Key::F2 | gdk::Key::Return | gdk::Key::KP_Enter) {
             if self.inline_target().is_some() {
                 self.edit_parked_focus.set(true);
                 self.schedule_edit_viewport();
                 return true;
             }
-            let target = self.selected_cell();
-            if let Some((row, field, label)) = target {
-                self.start_grid_editor(row, field, &label);
-            } else {
-                self.focus_selected_grid_cell(true);
-            }
+            self.run_grid_edit();
+
             return true;
         }
         let mut state = self.mixed.borrow_mut();
@@ -1072,6 +1093,7 @@ impl DataPage {
     }
 
     fn publish_selection(&self) {
+        self.cancel_paste_read();
         self.close_row_menu();
         {
             let mut state = self.mixed.borrow_mut();
@@ -1109,16 +1131,104 @@ impl DataPage {
         self.close_row_menu();
     }
 
-    pub(super) fn current_row_menu_guard(&self) -> impl Fn(&Self) -> bool + use<> {
-        let state = self.mixed.borrow();
-        let stamp = (state.scope, state.revision);
-        move |page| {
-            let state = page.mixed.borrow();
-            page.grid.is_mapped()
-                && !page.detail_mode.get()
-                && (state.scope, state.revision) == stamp
-                && state.selection.mode() == SelectionMode::Rows
+    pub(super) fn focus_grid_selection(&self) {
+        let widget = {
+            let state = self.mixed.borrow();
+            state.selection.focus.and_then(|focus| {
+                state
+                    .bound
+                    .iter()
+                    .find(|(_, point)| **point == focus)
+                    .map(|(widget, _)| widget.clone())
+            })
+        };
+        if let Some(widget) = widget {
+            self.focus_grid_row(&widget);
+        } else {
+            self.grid_scroll.grab_focus();
         }
+    }
+
+    fn keyboard_menu_point(&self) -> Option<(f64, f64)> {
+        let state = self.mixed.borrow();
+        let point = state.selection.focus?;
+        let (widget, _) = state.bound.iter().find(|(_, bound)| **bound == point)?;
+        let bounds = widget.compute_bounds(&self.grid)?;
+        Some((
+            f64::from(bounds.x() + bounds.width() / 2.0),
+            f64::from(bounds.y() + bounds.height() / 2.0),
+        ))
+    }
+
+    pub(super) fn grid_command_stamp(&self) -> GridCommandStamp {
+        let state = self.mixed.borrow();
+        GridCommandStamp {
+            scope: state.scope,
+            selection: state.revision,
+            view: state.view_epoch,
+        }
+    }
+
+    pub(super) fn selected_cell_range(&self) -> Option<CellRange> {
+        let state = self.mixed.borrow();
+        let selection = &state.selection;
+        if selection.mode() != SelectionMode::Cells {
+            return None;
+        }
+        // Most selections are an interval, including Ctrl+A. Only Ctrl toggles
+        // need enumeration to detect holes and to trim removed edge cells.
+        if selection.toggles.is_empty() {
+            let area = selection.area?;
+            return Some(CellRange {
+                rows: state.row_range(area),
+                columns: state.fields_in(area).iter().map(|field| field.0).collect(),
+            });
+        }
+        let mut rows = BTreeSet::new();
+        let mut fields = BTreeSet::new();
+        let mut count = 0;
+        let mut record = |point: Point| {
+            if selection.contains(point)
+                && let Some(field) = point.field
+            {
+                let row = state
+                    .rows
+                    .binary_search(&point.row)
+                    .expect("selected row exists");
+                rows.insert(row);
+                fields.insert(field);
+                count += 1;
+            }
+        };
+        if let Some(area) = selection.area {
+            for row in state.row_range(area) {
+                for &field in state.fields_in(area) {
+                    record(Point {
+                        row: state.rows[row],
+                        field: Some(field),
+                    });
+                }
+            }
+        }
+        for &point in &selection.toggles {
+            if !selection.area.is_some_and(|area| area.contains(point)) {
+                record(point);
+            }
+        }
+        let start = *rows.first()?;
+        let end = *rows.last()? + 1;
+        let first = state.fields.binary_search(fields.first()?).ok()?;
+        let last = state.fields.binary_search(fields.last()?).ok()? + 1;
+        if rows.len() != end - start
+            || fields.len() != last - first
+            || count != rows.len() * fields.len()
+        {
+            return None;
+        }
+        Some(CellRange {
+            rows: start..end,
+            columns: fields.into_iter().map(|field| field.0).collect(),
+        })
     }
 
     pub(super) fn selected_grid_rows(&self) -> Vec<usize> {
@@ -1171,6 +1281,11 @@ impl DataPage {
             insert: self.insert_index() == Some(row),
             view_epoch: state.view_epoch,
         })
+    }
+
+    pub(super) fn candidate_position(&self, target: EditTarget) -> Option<(usize, usize)> {
+        let (row, field) = self.mixed.borrow().resolve(target.target)?;
+        Some((row, field?))
     }
 
     /// Resolve the captured identity, then recheck the existing edit eligibility.
@@ -1251,7 +1366,7 @@ impl DataPage {
         Some((row, field?, label))
     }
 
-    fn focus_selected_grid_cell(self: &Rc<Self>, edit: bool) {
+    pub(super) fn focus_selected_grid_cell(self: &Rc<Self>, edit: bool) {
         if let Some((row, field, label)) = self.selected_cell() {
             if edit {
                 self.start_grid_editor(row, field, &label);

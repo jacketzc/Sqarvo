@@ -2020,7 +2020,7 @@ status = "done"
 [[entry]]
 key = "data_page.menu_delete_row"
 zh = "删除行"
-en = "Delete Row"
+en = "Delete Rows"
 status = "done"
 
 [[entry]]
@@ -2826,4 +2826,214 @@ status = "done"
 key = "data_page.explicit_null_required"
 zh = "请输入该类型的值，或明确选择 NULL。"
 en = "Enter a value of this type, or explicitly select NULL."
+status = "done"
+
+[[entry]]
+key = "data_page.menu_copy_cell"
+zh = "复制"
+en = "Copy"
+status = "done"
+
+[[entry]]
+key = "data_page.menu_paste_cell"
+zh = "粘贴"
+en = "Paste"
+status = "done"
+
+[[entry]]
+key = "data_page.menu_edit_cell"
+zh = "编辑单元格"
+en = "Edit Cell"
+status = "done"
+
+[[entry]]
+key = "data_page.menu_open_editor"
+zh = "打开编辑器"
+en = "Open Editor"
+status = "done"
+
+[[entry]]
+key = "data_page.menu_set_null"
+zh = "设为 NULL"
+en = "Set NULL"
+status = "done"
+
+[[entry]]
+key = "data_page.menu_filter_value"
+zh = "按值筛选"
+en = "Filter by Value"
+status = "done"
+
+[[entry]]
+key = "data_page.menu_revert_cell"
+zh = "还原单元格"
+en = "Revert Cell"
+status = "done"
+
+[[entry]]
+key = "data_page.menu_copy_rows"
+zh = "复制行"
+en = "Copy Rows"
+status = "done"
+
+[[entry]]
+key = "data_page.menu_row_details"
+zh = "行详情"
+en = "Row Details"
+status = "done"
+
+[[entry]]
+key = "data_page.menu_revert_rows"
+zh = "还原更改"
+en = "Revert Changes"
+status = "done"
+
+[[entry]]
+key = "data_page.cell_menu"
+zh = "单元格菜单"
+en = "Cell menu"
+status = "done"
+
+[[entry]]
+key = "data_page.row_menu_label"
+zh = "数据行菜单"
+en = "Row menu"
+status = "done"
+
+[[entry]]
+key = "data_page.clipboard_bytes"
+zh = "剪贴板文本不能超过 1 MiB"
+en = "Clipboard text cannot exceed 1 MiB"
+status = "done"
+
+[[entry]]
+key = "data_page.clipboard_shape"
+zh = "剪贴板范围最多 500 行、128 列和 4096 个单元格"
+en = "The clipboard range supports up to 500 rows, 128 columns and 4096 cells"
+status = "done"
+
+[[entry]]
+key = "data_page.clipboard_field_size"
+zh = "单个剪贴板字段不能超过 64 KiB"
+en = "A clipboard field cannot exceed 64 KiB"
+status = "done"
+
+[[entry]]
+key = "data_page.clipboard_malformed"
+zh = "剪贴板不是有效的 UTF-8 TSV 文本，请检查引号和记录分隔符"
+en = "The clipboard does not contain valid UTF-8 TSV. Check the quotes and record separators."
+status = "done"
+
+[[entry]]
+key = "data_page.clipboard_ragged"
+zh = "TSV 各行的字段数必须相同"
+en = "Every TSV record must have the same number of fields"
+status = "done"
+
+[[entry]]
+key = "data_page.clipboard_stale"
+zh = "操作目标已变化，请重新选择"
+en = "The target has changed. Select it again."
+status = "done"
+
+[[entry]]
+key = "data_page.clipboard_dimensions"
+zh = "粘贴范围必须与矩形选区的行列数相同"
+en = "The pasted range must match the dimensions of the selected rectangle"
+status = "done"
+
+[[entry]]
+key = "data_page.clipboard_bounds"
+zh = "粘贴超出当前页或可见列"
+en = "Paste exceeds the current page or visible columns"
+status = "done"
+
+[[entry]]
+key = "data_page.clipboard_loaded_rows"
+zh = "请使用当前页已加载的数据行；新增行请用编辑器"
+en = "Use a loaded row on this page. Use the editor for new rows."
+status = "done"
+
+[[entry]]
+key = "data_page.clipboard_select_cells"
+zh = "请选择要粘贴的单元格"
+en = "Select cells to paste into"
+status = "done"
+
+[[entry]]
+key = "data_page.clipboard_rectangle"
+zh = "请选择连续的矩形单元格范围"
+en = "Select a contiguous rectangle of cells"
+status = "done"
+
+[[entry]]
+key = "data_page.clipboard_incomplete"
+zh = "该值无法完整复制"
+en = "This value cannot be copied in full"
+status = "done"
+
+[[entry]]
+key = "data_page.clipboard_write"
+zh = "无法写入系统剪贴板"
+en = "Could not write to the system clipboard"
+status = "done"
+
+[[entry]]
+key = "data_page.clipboard_busy"
+zh = "已有一项粘贴操作正在进行"
+en = "A paste operation is already in progress"
+status = "done"
+
+[[entry]]
+key = "data_page.clipboard_read"
+zh = "无法从系统剪贴板读取文本"
+en = "Could not read text from the system clipboard"
+status = "done"
+
+[[entry]]
+key = "data_page.clipboard_timeout"
+zh = "读取剪贴板超时（5 秒）"
+en = "Clipboard read timed out after 5 seconds"
+status = "done"
+
+[[entry]]
+key = "data_page.clipboard_single"
+zh = "请选择单个单元格"
+en = "Select a single cell"
+status = "done"
+
+[[entry]]
+key = "data_page.paste_preview"
+zh = "粘贴预览"
+en = "Paste Preview"
+status = "done"
+
+[[entry]]
+key = "data_page.paste_cancel"
+zh = "取消"
+en = "Cancel"
+status = "done"
+
+[[entry]]
+key = "data_page.paste_stage"
+zh = "暂存"
+en = "Stage"
+status = "done"
+
+[[entry]]
+key = "data_page.paste_summary"
+zh = "第 {first}–{last} 行 · {rows} 行 × {columns} 列 · {changes} 处更改"
+en = "Rows {first}–{last} · {rows} rows × {columns} columns · {changes} changes"
+status = "done"
+
+[[entry]]
+key = "data_page.paste_null_warning"
+zh = "确认暂存会将未加引号的 \\N 转换为 SQL NULL。"
+en = "Staging converts unquoted \\N to SQL NULL."
+status = "done"
+
+[[entry]]
+key = "data_page.paste_values"
+zh = "目标列及新旧值"
+en = "Target columns and before/after values"
 status = "done"
