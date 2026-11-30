@@ -183,7 +183,7 @@ def cell_description(cell):
     return label.get_description()
 
 
-def edit_value(frame, name, value, *, editor_title="编辑 value · TEXT", grid=None):
+def open_value_editor(frame, name, *, editor_title="编辑 value", grid=None, use_f2=False):
     focused = []
     event = "object:state-changed:focused"
     listener = Atspi.EventListener.new(
@@ -212,13 +212,25 @@ def edit_value(frame, name, value, *, editor_title="编辑 value · TEXT", grid=
             return bounds.width > 0 and bounds.height > 0 and consecutive >= 2
 
         A.wait_until(settled_hit_target, 5, "编辑单元格的指针目标已就绪")
-        A.mouse_click(node, count=2, vertical_fraction=0.8)
+        A.mouse_click(node, count=1 if use_f2 else 2, vertical_fraction=0.8)
+        if use_f2:
+            A.press_keys("F2")
         field = A.wait_until(focused_entry, 8, "编辑输入框取得焦点")
     finally:
         listener.deregister(event)
-    A.find_one(field.get_parent(), role_in=("label",), name=editor_title)
+    # The multiline editor wraps the native text view in a scroller. Locate
+    # its semantic heading by walking the editor's ancestors.
+    card = field.get_parent()
+    while card and not A.query(card, role_in=("label",), name=editor_title, max_depth=2):
+        card = card.get_parent()
+    expect(card is not None, f"完整编辑器标题 {editor_title}")
+    return card, field
+
+
+def edit_value(frame, name, value, *, editor_title="编辑 value", grid=None):
+    card, field = open_value_editor(frame, name, editor_title=editor_title, grid=grid)
     A.set_text(field, value)
-    A.click(button(field.get_parent(), "应用"))
+    A.click(button(card, "应用"))
 
 
 def test_special_values_and_virtualized_rebinding(ui_instance):

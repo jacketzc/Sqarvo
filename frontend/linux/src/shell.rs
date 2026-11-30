@@ -1438,7 +1438,12 @@ impl StatusBar {
             button.set_sensitive(
                 enabled && snapshot.table.is_some() && snapshot.state != DataState::Disconnected,
             );
-            button.set_tooltip_text(Some(tip));
+            button.update_property(&[gtk::accessible::Property::Label(tip)]);
+            button.set_tooltip_text(Some(if snapshot.unconfirmed_input {
+                l10n::t("data_page.edit_pending")
+            } else {
+                tip
+            }));
         }
         let selected = snapshot.selected_count;
         let key = if snapshot.selection_mode == crate::data_page::SelectionMode::Cells {

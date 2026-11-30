@@ -100,7 +100,6 @@ pub fn attach(field: DateTimeField, entry: &gtk::Entry, warning: &gtk::Label) ->
     root.append(&menu_button);
 
     let popover = gtk::Popover::new();
-    popover.set_parent(&menu_button);
     popover.set_has_arrow(false);
     menu_button.set_popover(Some(&popover));
 

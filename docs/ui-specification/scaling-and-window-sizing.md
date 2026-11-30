@@ -155,6 +155,9 @@ GTK 的逻辑坐标：
 用户设定的宽度及其原始档位为基准，切回原档恢复原值。Objects、查询结果及字段／值视图
 继续使用各自的原有度量。
 
+格内文本编辑沿用同一单元格的 `table_grid_font`、`font_weight_cell`、
+`table_grid_cell_padding` 与对齐规则，焦点仍用 `table_grid_line` 勾勒整格。
+
 导航标题、标题按钮与资源行使用 `navigation_header_height`、`navigation_header_button`、
 `navigation_row_height`。导航与 Objects 搜索框共用 `objects_filter_height` 和 `radius_sm`。
 导航输入框水平内边距使用 `gap_xs`，搜索区外侧与下沿使用 `gap_sm`。

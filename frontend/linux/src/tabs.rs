@@ -487,13 +487,19 @@ pub struct ClosePrompt {
     /// 未提交事务的徽标文案（`None` = 自动提交 / 已断开）。
     pub transaction: Option<String>,
     query_loss: bool,
+    unconfirmed_input: bool,
+    write_outcome_unknown: bool,
 }
 
 impl ClosePrompt {
     /// 是否需要弹三选（没有脏行也没有事务就不打扰用户）。
     #[must_use]
     pub fn is_needed(&self) -> bool {
-        self.dirty > 0 || self.transaction.is_some() || self.query_loss
+        self.dirty > 0
+            || self.transaction.is_some()
+            || self.query_loss
+            || self.unconfirmed_input
+            || self.write_outcome_unknown
     }
 }
 
@@ -501,6 +507,7 @@ impl ClosePrompt {
 #[must_use]
 pub fn close_prompt(title: &str, snapshot: Option<&StatusSnapshot>) -> ClosePrompt {
     let dirty = snapshot.map_or(0, |snapshot| snapshot.dirty.max(snapshot.pending));
+    let unconfirmed_input = snapshot.is_some_and(|snapshot| snapshot.unconfirmed_input);
     // 没有事务的三种表示都算「无事务」：air 串（v0.2.3.2 起状态栏不再显示「自动提交」）、
     // 「自动提交」（旧口径）与「已断开」（断开的会话已经没有事务可回滚）。
     // 漏掉空串会让每个普通标签关闭时都弹一次「有未提交事务」，验收链上表现为
@@ -515,6 +522,9 @@ pub fn close_prompt(title: &str, snapshot: Option<&StatusSnapshot>) -> CloseProm
             i64::try_from(dirty).unwrap_or(0),
             &[("dirty", dirty.to_string())],
         ));
+    }
+    if unconfirmed_input {
+        lines.push(crate::l10n::t("data_page.dirty_summary_unconfirmed").to_owned());
     }
     if let Some(label) = transaction.as_ref() {
         lines.push(crate::l10n::tf(
@@ -531,6 +541,8 @@ pub fn close_prompt(title: &str, snapshot: Option<&StatusSnapshot>) -> CloseProm
         dirty,
         transaction,
         query_loss: false,
+        unconfirmed_input,
+        write_outcome_unknown: false,
     }
 }
 
@@ -4972,6 +4984,17 @@ impl TabSet {
     fn close_workspace_prompt(tab: &TabHandle) -> ClosePrompt {
         let snapshot = tab.data.as_ref().map(|data| data.status_snapshot());
         let mut prompt = close_prompt(&tab.kind.title(), snapshot.as_ref());
+        if tab
+            .data
+            .as_ref()
+            .is_some_and(|data| data.write_outcome_unknown())
+        {
+            prompt.write_outcome_unknown = true;
+            prompt.body.push('\n');
+            prompt
+                .body
+                .push_str(crate::l10n::t("data_page.edit_result_unknown"));
+        }
         if let Some(sql) = tab.sql.as_ref() {
             let reasons = [
                 (tab.has_unsaved_sql(), "tabs.close_sql_draft"),
@@ -5141,7 +5164,10 @@ impl TabSet {
         let dialog =
             adw::AlertDialog::new(Some(crate::l10n::t("tabs.close_title")), Some(&prompt.body));
         dialog.add_response("cancel", crate::l10n::t("tabs.close_btn_cancel"));
-        if prompt.dirty > 0 {
+        if prompt.unconfirmed_input || prompt.write_outcome_unknown {
+            dialog.add_response("discard", crate::l10n::t("tabs.close_btn_discard"));
+            dialog.set_response_appearance("discard", adw::ResponseAppearance::Destructive);
+        } else if prompt.dirty > 0 {
             dialog.add_response("discard", crate::l10n::t("tabs.close_btn_discard"));
             if prompt.transaction.is_some() {
                 // 事务里「保存」必须连事务一起提交，否则断开时会被回滚。
@@ -5219,6 +5245,10 @@ impl TabSet {
                     return;
                 };
                 let snapshot = data.status_snapshot();
+                if snapshot.unconfirmed_input || data.write_outcome_unknown() {
+                    self.finish_close_page(tab, false);
+                    return;
+                }
                 if snapshot.pending == 0 {
                     if is_transaction_open(&snapshot.txn_label) {
                         // 没有脏行但有未提交事务：提交事务后再关，别让「保存」落空。
@@ -5263,6 +5293,7 @@ impl TabSet {
         // 不会立刻析构，不显式隐藏就留一扇空窗在屏幕上）。
         if let Some(data) = removed.data.as_ref() {
             data.hide_tool_panels();
+            data.retire_editing();
             self.publish_rows(&removed, &data.status_snapshot());
         }
         // 关闭标签即释放它自己的会话：worker 的 `CloseTabSession` 先 Cancel 在途查询、
@@ -7543,6 +7574,7 @@ mod tests {
             selected_count: 0,
             dirty,
             pending: dirty,
+            unconfirmed_input: false,
             txn_label: txn.to_owned(),
             row_ops: TabSet::empty_row_ops(),
             last_refresh: None,
@@ -7841,12 +7873,14 @@ mod tests {
                 updates: 3,
                 deletes: 0,
                 insert: false,
+                unconfirmed_input: false,
             },
             DirtyTabSummary {
                 table: "orders".to_owned(),
                 updates: 0,
                 deletes: 1,
                 insert: false,
+                unconfirmed_input: false,
             },
         ];
         assert_eq!(dirty[0].line(), "users：3 行未提交");
@@ -7869,6 +7903,7 @@ mod tests {
             updates: 2,
             deletes: 1,
             insert: true,
+            unconfirmed_input: false,
         };
         assert_eq!(
             summary.line(),

@@ -2749,3 +2749,81 @@ key = "data_page.detail_grid_name"
 zh = "字段 / 值视图"
 en = "Fields / Values view"
 status = "done"
+
+[[entry]]
+key = "data_page.inline_value"
+zh = "格内值"
+en = "Inline value"
+status = "done"
+
+[[entry]]
+key = "data_page.editor_value"
+zh = "值"
+en = "Value"
+status = "done"
+
+[[entry]]
+key = "data_page.editor_heading"
+zh = "编辑 {column_name}"
+en = "Edit {column_name}"
+status = "done"
+
+[[entry]]
+key = "data_page.insert_editor_heading"
+zh = "新增行 · {column_name}"
+en = "New row · {column_name}"
+status = "done"
+
+[[entry]]
+key = "data_page.edit_pending"
+zh = "请先暂存或取消当前输入。"
+en = "Stage or cancel the current input first."
+status = "done"
+
+[[entry]]
+key = "data_page.dirty_summary_unconfirmed"
+zh = "1 个未确认的输入"
+en = "1 unconfirmed input"
+status = "done"
+
+[[entry]]
+key = "data_page.edit_result_unknown"
+zh = "写入结果无法确认。请核对数据库实际状态，放弃本地草稿并重新读取。"
+en = "The write outcome is unconfirmed. Verify the database state, discard the local draft, and reload."
+status = "done"
+
+[[entry]]
+key = "data_page.undo_limit"
+zh = "较早的操作已超出撤销范围。"
+en = "Earlier operations are outside the Undo limit."
+status = "done"
+
+[[entry]]
+key = "data_page.undo_too_large"
+zh = "这组变更超出单笔撤销容量。"
+en = "These changes exceed the Undo limit for one operation."
+status = "done"
+
+[[entry]]
+key = "data_page.edit_candidate_error"
+zh = "本页第 {row} 行，{column}：{error}"
+en = "Page row {row}, {column}: {error}"
+status = "done"
+
+[[entry]]
+key = "data_page.editor_a11y"
+zh = "编辑单元格"
+en = "Edit cell"
+status = "done"
+
+[[entry]]
+key = "data_page.edit_disconnected_kept"
+zh = "当前输入仍保留在此标签，未发送到数据库。"
+en = "The current input remains in this tab and was never sent to the database."
+status = "done"
+
+[[entry]]
+key = "data_page.explicit_null_required"
+zh = "请输入该类型的值，或明确选择 NULL。"
+en = "Enter a value of this type, or explicitly select NULL."
+status = "done"

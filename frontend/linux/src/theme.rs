@@ -642,9 +642,16 @@ pub fn stylesheet_for(dark: bool, high_contrast: bool, tier: Tier) -> String {
             color: @sqarvo_brand_on_soft;
             box-shadow: inset 0 0 0 {grid_line}px @accent_color;
         }}
-        window.{window_class} columnview.sqarvo-data-grid cell.sqarvo-cell-selection-focus {{
+        window.{window_class} columnview.sqarvo-data-grid cell.sqarvo-cell-selection-focus,
+        window.{window_class} columnview.sqarvo-data-grid cell.sqarvo-cell-editing:focus-within {{
             outline: {grid_line}px solid @accent_color;
             outline-offset: -{grid_line}px;
+        }}
+        window.{window_class} columnview.sqarvo-data-grid text.sqarvo-inline-text {{
+            color: inherit;
+        }}
+        window.{window_class} columnview.sqarvo-data-grid text.sqarvo-inline-text.error {{
+            color: @error_color;
         }}
 
         /* 浮层边界（#161）：列显隐 / 事务卡片与筛选条件条都只靠

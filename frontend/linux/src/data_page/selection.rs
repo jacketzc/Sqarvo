@@ -59,7 +59,7 @@ struct Scope {
 
 /// Current grid editor guard. The row's incarnation and its draft/loaded role must
 /// still match when a full editor applies its input.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct EditTarget {
     target: GridTarget,
     insert: bool,
@@ -340,8 +340,26 @@ impl DataPage {
                 return;
             }
             page.mixed.borrow_mut().press = None;
-            let Some((target, widget)) = page.grid_hit(x, y) else {
+            page.cancel_full_on_grid_click();
+            let Some(_) = page.grid_hit(x, y) else {
                 page.mixed.borrow_mut().last_click = None;
+                return;
+            };
+            if page.inline_target().is_some() {
+                if page
+                    .grid
+                    .pick(x, y, gtk::PickFlags::DEFAULT)
+                    .is_some_and(|widget| page.inline_contains(&widget))
+                {
+                    return;
+                }
+                if page.finish_inline().is_err() {
+                    gesture.set_state(gtk::EventSequenceState::Claimed);
+                    return;
+                }
+                // Staging invalidates the old factory child. Reacquire it at the same hit.
+            }
+            let Some((target, widget)) = page.grid_hit(x, y) else {
                 return;
             };
             let modifiers = gesture.current_event_state();
@@ -394,7 +412,9 @@ impl DataPage {
                 state.choose(target.point, gdk::ModifierType::empty());
                 drop(state);
                 page.publish_selection();
-                page.open_editor(row, field, &widget);
+                if let Ok(label) = widget.downcast::<gtk::Label>() {
+                    page.start_grid_editor(row, field, &label);
+                }
             }
         });
 
@@ -437,9 +457,67 @@ impl DataPage {
         let page = Rc::downgrade(self);
         self.root.connect_unmap(move |_| {
             if let Some(page) = page.upgrade() {
-                page.invalidate_grid_editor();
+                if page.inline_target().is_some() {
+                    page.edit_parked_focus.set(true);
+                    page.unmount_inline(None);
+                } else if page.has_active_edit() {
+                    page.suspend_full_editor();
+                } else {
+                    page.invalidate_grid_editor();
+                }
             }
         });
+        let page = Rc::downgrade(self);
+        self.root.connect_map(move |_| {
+            if let Some(page) = page.upgrade() {
+                page.schedule_edit_viewport();
+                page.resume_full_editor();
+                page.undo_action.set_enabled(page.undo_available());
+            }
+        });
+        // Reconcile after layout: adjustments and factory bind signals can run
+        // before GTK has given recycled rows their new positions.
+        let clock_handler = Rc::new(RefCell::new(
+            None::<(gdk::FrameClock, glib::SignalHandlerId)>,
+        ));
+        let holder = Rc::clone(&clock_handler);
+        let page = Rc::downgrade(self);
+        self.grid.connect_realize(move |grid| {
+            let Some(clock) = grid.frame_clock() else {
+                return;
+            };
+            let page = page.clone();
+            let signal = clock.connect_after_paint(move |_| {
+                if let Some(page) = page.upgrade()
+                    && page.edit_viewport_pending.replace(false)
+                {
+                    page.reconcile_edit_viewport();
+                }
+            });
+            holder.replace(Some((clock, signal)));
+        });
+        self.grid.connect_unrealize(move |_| {
+            if let Some((clock, signal)) = clock_handler.take() {
+                clock.disconnect(signal);
+            }
+        });
+        let wheel = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::BOTH_AXES);
+        wheel.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let page = Rc::downgrade(self);
+        wheel.connect_scroll(move |_, _, _| {
+            if let Some(page) = page.upgrade()
+                && page.inline_target().is_some()
+            {
+                if page.inline_preediting() {
+                    return glib::Propagation::Stop;
+                }
+                page.park_inline_focus();
+                page.unmount_inline(None);
+                page.schedule_edit_viewport();
+            }
+            glib::Propagation::Proceed
+        });
+        self.grid.add_controller(wheel);
         for adjustment in [
             self.grid_scroll.hadjustment(),
             self.grid_scroll.vadjustment(),
@@ -448,6 +526,7 @@ impl DataPage {
             adjustment.connect_value_changed(move |_| {
                 if let Some(page) = page.upgrade() {
                     page.mixed.borrow_mut().last_click = None;
+                    page.schedule_edit_viewport();
                     let has_menu = page.row_menu.borrow().is_some();
                     if has_menu {
                         page.invalidate_row_menu();
@@ -469,6 +548,19 @@ impl DataPage {
             let Some((target, widget)) = page.grid_hit(x, y) else {
                 return;
             };
+            if page.inline_target().is_some() {
+                if page
+                    .grid
+                    .pick(x, y, gtk::PickFlags::DEFAULT)
+                    .is_some_and(|widget| page.inline_contains(&widget))
+                {
+                    return;
+                }
+                if page.finish_inline().is_err() {
+                    gesture.set_state(gtk::EventSequenceState::Claimed);
+                    return;
+                }
+            }
             gesture.set_state(gtk::EventSequenceState::Claimed);
             page.focus_grid_row(&widget);
             {
@@ -498,7 +590,7 @@ impl DataPage {
                 .is_some_and(|page| page.grid_key(key, modifiers))
                 .into()
         });
-        self.grid.add_controller(keys);
+        self.grid_scroll.add_controller(keys);
 
         let page = Rc::downgrade(self);
         self.selection
@@ -525,7 +617,7 @@ impl DataPage {
     fn focus_grid_row(&self, widget: &gtk::Widget) {
         // Focus the native item. GTK's ListTabBehavior::Item then moves Tab
         // out of this grid using the window's ordinary focus chain.
-        if let Some(row) = widget.parent().and_then(|cell| cell.parent()) {
+        if let Some(row) = grid_cell_frame(widget).and_then(|cell| cell.parent()) {
             self.change_selection_model(|| {
                 row.grab_focus();
             });
@@ -548,9 +640,16 @@ impl DataPage {
             if let Some(point) = state.bound.get(&picked) {
                 return Some((state.target(*point), picked));
             }
+            if let Some(label) = picked
+                .downcast_ref::<gtk::Overlay>()
+                .and_then(gtk::Overlay::child)
+                && let Some(point) = state.bound.get(&label)
+            {
+                return Some((state.target(*point), label));
+            }
             // Native cells can own their padding even when the label owns the text.
             if picked.css_name() == "cell"
-                && let Some(child) = picked.first_child()
+                && let Some(child) = picked.first_child().and_then(grid_cell_label)
                 && let Some(point) = state.bound.get(&child)
             {
                 return Some((state.target(*point), child));
@@ -655,11 +754,50 @@ impl DataPage {
         glib::ControlFlow::Continue
     }
 
-    fn grid_key(&self, key: gdk::Key, modifiers: gdk::ModifierType) -> bool {
+    fn grid_key(self: &Rc<Self>, key: gdk::Key, modifiers: gdk::ModifierType) -> bool {
         let Some(mut widget) = self.grid.root().and_then(|root| root.focus()) else {
             return false;
         };
-        while widget != self.grid {
+        if modifiers.intersects(
+            gdk::ModifierType::ALT_MASK
+                | gdk::ModifierType::SUPER_MASK
+                | gdk::ModifierType::META_MASK,
+        ) {
+            return false;
+        }
+        let control = modifiers.contains(gdk::ModifierType::CONTROL_MASK);
+        let in_input = self.inline_contains(&widget);
+        if self.inline_target().is_some() && (in_input || widget == self.grid_scroll) {
+            if control || self.inline_preediting() {
+                return false;
+            }
+            if key == gdk::Key::Escape {
+                self.cancel_active_edit();
+                self.focus_selected_grid_cell(false);
+                return true;
+            }
+            if !matches!(
+                key,
+                gdk::Key::Return | gdk::Key::KP_Enter | gdk::Key::Tab | gdk::Key::ISO_Left_Tab
+            ) {
+                return false;
+            }
+            let Ok((row, field)) = self.finish_inline() else {
+                return true;
+            };
+            let backwards =
+                key == gdk::Key::ISO_Left_Tab || modifiers.contains(gdk::ModifierType::SHIFT_MASK);
+            return self.advance_edit(row, field, key, backwards);
+        }
+        if self.state.get() == DataState::Disconnected {
+            return false;
+        }
+        if self.inline_target().is_some() && key == gdk::Key::Escape && !control {
+            self.cancel_active_edit();
+            self.focus_selected_grid_cell(false);
+            return true;
+        }
+        while widget != self.grid && widget != self.grid_scroll {
             if widget.is::<gtk::Editable>()
                 || widget.is::<gtk::TextView>()
                 || widget.is::<gtk::Popover>()
@@ -671,13 +809,37 @@ impl DataPage {
             };
             widget = parent;
         }
-        if modifiers.intersects(
-            gdk::ModifierType::ALT_MASK
-                | gdk::ModifierType::SUPER_MASK
-                | gdk::ModifierType::META_MASK,
-        ) || self.state.get() == DataState::Disconnected
-        {
-            return false;
+        if control {
+            match key {
+                gdk::Key::z | gdk::Key::Z if !modifiers.contains(gdk::ModifierType::SHIFT_MASK) => {
+                    self.root.activate_action("table-edit.undo", None).ok();
+                    return true;
+                }
+                gdk::Key::s | gdk::Key::S => {
+                    if self.guard_active_edit() {
+                        return true;
+                    }
+                    if self.commit_available() {
+                        self.request_commit();
+                    }
+                    return true;
+                }
+                _ => {}
+            }
+        }
+        if !control && matches!(key, gdk::Key::F2 | gdk::Key::Return | gdk::Key::KP_Enter) {
+            if self.inline_target().is_some() {
+                self.edit_parked_focus.set(true);
+                self.schedule_edit_viewport();
+                return true;
+            }
+            let target = self.selected_cell();
+            if let Some((row, field, label)) = target {
+                self.start_grid_editor(row, field, &label);
+            } else {
+                self.focus_selected_grid_cell(true);
+            }
+            return true;
         }
         let mut state = self.mixed.borrow_mut();
         let focus = state.selection.focus;
@@ -791,6 +953,8 @@ impl DataPage {
     }
 
     pub(super) fn replace_grid_page(&self) {
+        self.history.clear();
+        self.cancel_active_edit();
         self.change_selection_model(|| {
             let mut state = self.mixed.borrow_mut();
             state.scope.page += 1;
@@ -1029,6 +1193,236 @@ impl DataPage {
             .map_or(Ok((row, field)), Err)
     }
 
+    pub(super) fn resolve_full_target(&self, target: EditTarget) -> Result<(usize, usize), String> {
+        self.resolve_active_target(target, false)
+    }
+
+    pub(super) fn resolve_inline_target(
+        &self,
+        target: EditTarget,
+    ) -> Result<(usize, usize), String> {
+        self.resolve_active_target(target, true)
+    }
+
+    fn resolve_active_target(
+        &self,
+        target: EditTarget,
+        inline: bool,
+    ) -> Result<(usize, usize), String> {
+        let stale = || super::l10n::t("data_page.stale_edit_target").to_owned();
+        if !self.root.is_mapped() {
+            return Err(stale());
+        }
+        let (row, field) = {
+            let state = self.mixed.borrow();
+            if state.scope.workspace != target.target.scope.workspace
+                || state.scope.page != target.target.scope.page
+            {
+                return Err(stale());
+            }
+            let row = state
+                .rows
+                .binary_search(&target.target.point.row)
+                .map_err(|_| stale())?;
+            let field = target.target.point.field.ok_or_else(stale)?.0;
+            (row, field)
+        };
+        if target.insert != (self.insert_index() == Some(row))
+            || inline && (target.insert || !self.column_is_visible(field))
+        {
+            return Err(stale());
+        }
+        self.edit_block_reason(row, field)
+            .map_or(Ok((row, field)), Err)
+    }
+
+    pub(super) fn selected_cell(&self) -> Option<(usize, usize, gtk::Label)> {
+        let state = self.mixed.borrow();
+        let point = state.selection.focus.filter(|_| state.count() == 1)?;
+        let (row, field) = state.resolve(state.target(point))?;
+        let label = state
+            .bound
+            .iter()
+            .find(|(_, bound)| **bound == point)?
+            .0
+            .clone()
+            .downcast()
+            .ok()?;
+        Some((row, field?, label))
+    }
+
+    fn focus_selected_grid_cell(self: &Rc<Self>, edit: bool) {
+        if let Some((row, field, label)) = self.selected_cell() {
+            if edit {
+                self.start_grid_editor(row, field, &label);
+            } else {
+                self.focus_grid_row(label.upcast_ref());
+            }
+            return;
+        }
+        let location = {
+            let state = self.mixed.borrow();
+            state
+                .selection
+                .focus
+                .filter(|point| point.field.is_some() && state.count() == 1)
+                .and_then(|point| state.resolve(state.target(point)))
+        };
+        if let Some((row, Some(field))) = location {
+            let column = self.header_columns.borrow().get(field).cloned();
+            self.grid.scroll_to(
+                row as u32,
+                column.as_ref(),
+                gtk::ListScrollFlags::FOCUS,
+                None,
+            );
+            if edit {
+                let target = self.capture_edit_target(row, field);
+                let page = Rc::downgrade(self);
+                self.grid.add_tick_callback(move |_, _| {
+                    if let Some(page) = page.upgrade()
+                        && let Some((row, field, label)) = page.selected_cell()
+                        && page.capture_edit_target(row, field) == target
+                    {
+                        page.start_grid_editor(row, field, &label);
+                    }
+                    glib::ControlFlow::Break
+                });
+            }
+        }
+    }
+
+    fn advance_edit(
+        self: &Rc<Self>,
+        row: usize,
+        field: usize,
+        key: gdk::Key,
+        backwards: bool,
+    ) -> bool {
+        let state = self.mixed.borrow();
+        let tab = matches!(key, gdk::Key::Tab | gdk::Key::ISO_Left_Tab);
+        let Some(column) = state
+            .fields
+            .iter()
+            .position(|candidate| candidate.0 == field)
+        else {
+            return true;
+        };
+        let width = state.fields.len();
+        let count = state.rows.len() * width;
+        let start = row * width + column;
+        let next = if tab {
+            let candidates: Box<dyn Iterator<Item = usize>> = if backwards {
+                Box::new((0..start).rev())
+            } else {
+                Box::new(start + 1..count)
+            };
+            candidates
+                .map(|index| (index / width, state.fields[index % width].0))
+                .find(|&(row, col)| self.edit_block_reason(row, col).is_none())
+        } else {
+            Some(((row + 1).min(state.rows.len() - 1), field))
+        };
+        let point = next.and_then(|(row, field)| state.point_at(row, Some(field)));
+        drop(state);
+        if let (Some((row, field)), Some(point)) = (next, point) {
+            self.mixed
+                .borrow_mut()
+                .choose(point, gdk::ModifierType::empty());
+            self.publish_selection();
+            let column = self.header_columns.borrow().get(field).cloned();
+            if let Some((_, _, label)) = self.selected_cell() {
+                self.focus_grid_row(label.upcast_ref());
+            } else {
+                self.grid.scroll_to(
+                    row as u32,
+                    column.as_ref(),
+                    gtk::ListScrollFlags::FOCUS,
+                    None,
+                );
+            }
+            true
+        } else {
+            self.focus_selected_grid_cell(false);
+            // The native chain starts from the grid, not the removed editor.
+            if let Some(window) = self.grid.root().and_downcast::<gtk::Window>() {
+                window.child_focus(if backwards {
+                    gtk::DirectionType::TabBackward
+                } else {
+                    gtk::DirectionType::TabForward
+                });
+            }
+            true
+        }
+    }
+
+    pub(super) fn schedule_edit_viewport(self: &Rc<Self>) {
+        if self.inline_target().is_some() {
+            self.edit_viewport_pending.set(true);
+            self.grid.queue_draw();
+        }
+    }
+
+    fn reconcile_edit_viewport(&self) {
+        let Some(target) = self.inline_target() else {
+            return;
+        };
+        if !self.grid.is_mapped() {
+            return;
+        }
+        let label = self
+            .mixed
+            .borrow()
+            .bound
+            .iter()
+            .find(|(_, point)| **point == target.target.point)
+            .and_then(|(label, _)| label.clone().downcast::<gtk::Label>().ok());
+        if let Some(label) = label
+            && let Some(bounds) = label.compute_bounds(&self.grid)
+        {
+            let x = f64::from(bounds.x() + bounds.width() / 2.0);
+            let y = f64::from(bounds.y() + bounds.height() / 2.0);
+            if self
+                .grid_hit(x, y)
+                .is_some_and(|(hit, _)| hit.point == target.target.point)
+            {
+                let focus = self.edit_parked_focus.replace(false);
+                self.mount_inline(&label, target, focus);
+                return;
+            }
+        }
+        self.park_inline_focus();
+        self.unmount_inline(None);
+        // GTK keeps its most recently focused row realized. Move that native cursor
+        // to a row already under the viewport without moving the active logical target.
+        if let Some((hit, _)) = self.grid_hit(
+            f64::from(self.grid.width()) * 0.5,
+            f64::from(self.grid.height()) * 0.5,
+        ) && hit.point.row != target.target.point.row
+            && let Some(row) = self.resolve_detail_row(hit.point.row)
+        {
+            self.change_selection_model(|| {
+                self.grid
+                    .scroll_to(row as u32, None, gtk::ListScrollFlags::FOCUS, None)
+            });
+        }
+    }
+
+    pub(super) fn edit_target_field(target: EditTarget) -> Option<usize> {
+        target.target.point.field.map(|field| field.0)
+    }
+
+    pub(super) fn restore_grid_draft_id(&self, row: RowId) {
+        self.mixed.borrow_mut().rows.push(row);
+    }
+
+    pub(super) fn selected_revert_cell(&self) -> Option<(usize, usize)> {
+        let state = self.mixed.borrow();
+        let point = state.selection.focus.filter(|_| state.count() == 1)?;
+        let (row, column) = state.resolve(state.target(point))?;
+        Some((row, column?))
+    }
+
     pub(super) fn invalidate_grid_editor(&self) {
         self.mixed.borrow_mut().view_epoch += 1;
     }
@@ -1078,7 +1472,7 @@ fn queue_cell_frame(label: &gtk::Widget, updates: &Rc<RefCell<HashSet<gtk::Widge
     let mut pending = updates.borrow_mut();
     let schedule = pending.is_empty();
     pending.insert(label.clone());
-    pending.extend(label.parent());
+    pending.extend(grid_cell_frame(label));
     if !schedule {
         return;
     }
@@ -1091,13 +1485,13 @@ fn queue_cell_frame(label: &gtk::Widget, updates: &Rc<RefCell<HashSet<gtk::Widge
                 if widget.css_name() == "cell" {
                     Some(widget)
                 } else {
-                    widget.parent()
+                    grid_cell_frame(&widget)
                 }
             })
             .filter(|widget| widget.css_name() == "cell")
             .collect();
         for frame in frames {
-            let label = frame.first_child();
+            let label = frame.first_child().and_then(grid_cell_label);
             let has = |class| {
                 label
                     .as_ref()
@@ -1117,6 +1511,23 @@ fn queue_cell_frame(label: &gtk::Widget, updates: &Rc<RefCell<HashSet<gtk::Widge
             );
         }
     });
+}
+
+fn grid_cell_label(child: gtk::Widget) -> Option<gtk::Widget> {
+    if let Some(overlay) = child.downcast_ref::<gtk::Overlay>() {
+        overlay.child()
+    } else {
+        Some(child)
+    }
+}
+
+fn grid_cell_frame(widget: &gtk::Widget) -> Option<gtk::Widget> {
+    let parent = widget.parent()?;
+    if parent.is::<gtk::Overlay>() {
+        parent.parent()
+    } else {
+        Some(parent)
+    }
 }
 
 fn scroll_drag_edge(

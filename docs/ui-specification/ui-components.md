@@ -39,7 +39,7 @@
 | `data_page.grid.header` | 　　列头（列名 · 原始类型 · 排序标记） | row | active | done |
 | `data_page.grid.row_number` | 　　行号列（行号 / 脏行 / 标删 / 新行） | cell | active | done |
 | `data_page.grid.cell` | 　　数据单元格（值 · NULL / 空串 · 脏色） | cell | active | done |
-| `data_page.editor` | 　单元格编辑器（标题 · 输入框 / 日期时间选择器 · 设为 NULL · 应用 / 取消） | container | active | done |
+| `data_page.editor` | 　单元格编辑器（格内输入 · 完整编辑弹层） | container | active | done |
 | `data_page.row_menu` | 　数据行右键菜单 | container | active | done |
 | `data_page.row_menu.delete` | 　　「删除行」 | item | active | done |
 | `data_page.row_menu.copy_insert` | 　　「复制为 ▸ 复制为 INSERT」 | item | active | done |
@@ -106,12 +106,13 @@ kind `control` · status `active` · parent `data_page.toolbar`
 - 样式：槽位 `workspace.content`；尺寸 `table_top_tx_width`、`table_top_button`、`icon_box`
 - 无障碍：可访问名「开始事务」；Tab 工具条内第一枚动作按钮（「提交」移除后）
 - 图标：`transaction.begin`
-- 同步：Linux done（tests/ui/linux/test_21_data_page_top_toolbar.py::test_tx_configuration_read_only_and_rollback_default；tests/ui/linux/mariadb_catalog_probe.py：配置与取消零 Begin、驱动等级、只读回执。）
+- 同步：Linux done（隔离 test_unconfirmed_input_guards_and_two_table_tabs 验证 Tx 禁用及零 Begin 请求。test_tx_configuration_read_only_and_rollback_default 验证原生隔离级别、只读事务和回执。）
 - 实现备注：正文显示 Tx，工具提示与可访问名称说明开始事务。事务活动时以 Tx 状态标识及提交、回滚按钮替代。使用当前驱动的事务能力与隔离级别，保留只读选项。待处理的本地变更和在途操作会阻止开始事务。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
 | click | 有效会话支持事务，当前无事务、无未提交更改及在途操作 | 打开开始事务配置。确认后才发送 BeginTransaction，取消关闭配置 | `src/data_page.rs::open_txn_chooser` |
+| load | 有尚未确认的编辑输入 | 禁用 Tx。处理输入后按现有事务资格恢复。 | `src/data_page.rs::update_buttons` |
 
 ### `data_page.toolbar.commit_txn` 「提交事务」按钮
 
@@ -120,12 +121,13 @@ kind `control` · status `active` · parent `data_page.toolbar`
 - 样式：槽位 `workspace.content`；尺寸 `table_top_button`、`icon_box`
 - 无障碍：可访问名「提交事务」；Tab 有事务时出现在工具条动作区
 - 图标：`transaction.commit`
-- 同步：Linux done（tests/ui/linux/test_21_data_page_top_toolbar.py::test_tx_configuration_read_only_and_rollback_default：草稿时禁用，实际 Commit 回执；隔离 GTK data_page::top_toolbar_tests::native_more_reuses_each_tool_and_its_anchor：注入失败禁用。）
+- 同步：Linux done（隔离 test_undo_insert_and_delete_and_discard_inside_transaction 实际 Begin 后验证未确认输入禁用 Commit，Discard 后显式事务仍开启。）
 - 实现备注：活动事务显示短文案「提交」，完整可访问名称为「提交事务」。失败时只允许回滚。提交事务要求先处理全部本地变更，包括新增草稿。状态栏「应用」用于将本地编辑发送到会话。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
 | click | 事务可提交、无本地待处理更改或在途操作 | 发出提交事务请求，收到成功回执后更新状态并安全重读 | `src/data_page.rs::commit_transaction` |
+| load | 有未确认输入、本地草稿或写入结果不确定 | 禁用 Commit，保留原会话与可恢复的编辑状态。 | `src/data_page.rs::commit_transaction / update_buttons` |
 
 ### `data_page.toolbar.rollback_txn` 「回滚事务」按钮
 
@@ -134,12 +136,13 @@ kind `control` · status `active` · parent `data_page.toolbar`
 - 样式：槽位 `workspace.content`；尺寸 `table_top_button`、`icon_box`
 - 无障碍：可访问名「回滚事务」；Tab 有事务时出现在「提交事务」右侧
 - 图标：`transaction.rollback`
-- 同步：Linux done（tests/ui/linux/test_21_data_page_top_toolbar.py::test_tx_configuration_read_only_and_rollback_default：默认取消、风险说明与真实回滚；tests/ui/linux/mariadb_catalog_probe.py：MariaDB 只读事务回滚。）
+- 同步：Linux done（隔离 test_undo_insert_and_delete_and_discard_inside_transaction 验证未确认输入禁用回滚。test_tx_configuration_read_only_and_rollback_default 验证取消回滚确认与实际回滚。）
 - 实现备注：活动或失败事务显示短文案「回滚」。回滚使用警示颜色并通过既有风险对话框，默认取消。有本地草稿时说明放弃范围。收到成功回执后丢弃草稿并安全重读。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
 | click | 有活动事务（含失败态） | 先确认「回滚事务？」（有脏行时正文写「回滚事务将丢弃数据库侧的变更，并放弃 N 行未提交的界面更改。」），按钮 取消 / 回滚（破坏性，默认取消）；确认后回滚，圆点回到灰 | `src/data_page.rs:5526、src/data_page.rs:4694` |
+| load | 有未确认输入 | 先处理正在编辑的内容，再使用原有回滚确认。 | `src/data_page.rs::rollback_transaction` |
 
 ### `data_page.toolbar.status_cluster` 工具条状态簇（spinner · 过程消息）
 
@@ -208,12 +211,13 @@ kind `container` · status `active` · parent `data_page.toolbar.columns`
 - 无障碍：可访问名「列显隐」
 - 图标：`action.columns`
 - 原生控件：gtk:GtkPopover
-- 同步：Linux done（隔离 test_21_data_page_top_toolbar.py::test_columns_search_bulk_visibility_is_local 验证搜索、全量操作与零 RPC。test_23_data_page_selection.py::test_actions_detail_and_page_identity 验证 Cells 失效、全隐藏行号可选、恢复后 Rows 保留。）
+- 同步：Linux done（隔离 test_unconfirmed_input_guards_and_two_table_tabs 验证编辑期间拒绝全部隐藏并保留缓冲。test_columns_search_bulk_visibility_is_local 验证原生搜索、单列和全部显隐。）
 - 实现备注：与筛选、排序、导出共用原生弹层外框和标题。字段名与勾选在左，类型在右，底栏显示可见总数与批量动作。搜索只匹配已加载字段的名称或原始类型。勾选立即更新网格。全部可见时按钮为「全部隐藏」，部分或全部隐藏时为「全部显示」。批量操作始终作用于所有字段。保留行号、当前页、列顺序及手动宽度。当前单元格选区随可见字段变化而失效，仍有效的整行选区保留。整行复制、INSERT 和导出仍包含完整字段。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
 | click | 面板打开 | 勾选更新单列。批量按钮按当前状态更新所有数据列。可见字段变动清除单元格选择并保留仍有效的整行选择。列显隐零 RPC。 | `src/data_page.rs::toggle_all_columns` |
+| click | 当前字段有活动输入 | 拦下隐藏该字段或全部隐藏的请求，并提示先暂存或取消；其他字段可正常显隐。 | `src/data_page.rs::on_column_choice_toggled` |
 
 ### `data_page.toolbar.export` 「导出」按钮
 
@@ -303,7 +307,7 @@ kind `container` · status `active` · parent `data_page`
 - 样式：槽位 `workspace.content`；尺寸 `table_grid_row_height`、`table_grid_header_height`、`table_grid_row_number_width`、`table_grid_column_min`、`table_grid_column_max`、`table_grid_line`、`table_grid_inset`；颜色 `theme_bg_color`、`theme_fg_color`、`sqarvo_data_grid_line`
 - 无障碍：可访问名「数据网格」
 - 原生控件：gtk:GtkColumnView + GtkMultiSelection + GListModel
-- 同步：Linux done（隔离 test_23_data_page_selection.py：XTEST 鼠标、键盘、跨视口拖选、两标签、分页和刷新。test_22_data_page_grid.py 与 test_11_data_page_empty_table.py 验证原生列宽、虚拟化重绑、空态与新增行。）
+- 同步：Linux done（隔离 test_23_data_page_selection.py 验证原生选择、滚动重绑、双标签和翻页。test_24_data_page_editing.py 验证键盘编辑、Ctrl+S、Ctrl+Z、零写入暂存及真实 SQLite Apply。隔离 GTK 验证原子候选和恢复差量。）
 - 实现备注：原生单行表头、普通行号首列、虚拟化数据行。横纵分隔线用弱主题 token，网格独立度量。各表工作区独立持有 None / Cells / Rows、焦点和 Shift 锚点。选中目标绑定当前会话、表、页代次、稳定行列身份；原生 GtkMultiSelection 只呈现整行选择。工厂重绑恢复当前格状态。成功替换数据页、换表或断连时清除旧目标。列显隐变动使 Cells 失效，仍有效的 Rows 保留。已加载的无主键行与本地新行均有独立的页内身份，写入资格由草稿与原有写入保护决定。首载与双击列边界均按当前完整加载页的表头与单元格呈现文本、内距测量，在 table_grid_column_min 和 table_grid_column_max 内取值。拖动可以超过自动宽度上限。拖动和双击设置的用户宽度在翻页、排序、筛选、刷新和列显隐时保留。表身份或列定义变化时重建。切档从用户设定的原始档位换算。横向滚动条常驻可见（关掉 overlay 自动淡出），宽表只横向滚动、不挤压右侧信息面板；窗口最大化后横向滚动位置回到第一列。滚动到底**不**自动取下一页（与 offset 分页互斥），翻页只由状态栏分页器驱动。页码与总数只在状态栏分页器出现一次（status_bar.row1.pager / .summary）：三态是「共 N 行」/「约 N 行」（估计值必须带「约」）/「共 ? 行」（总数未知或计数超时写问号，不编造数字；Linux 未知时只写页码，Windows 写「共 ? 行」）；计数超预算时写「未统计（超出计数预算）」并出现「未统计」徽标。每页 500 行（TABLE_PAGE_SIZE，实际 page_size 随第一页返回）；翻页 = 整页替换 + 回到顶部。刷新（状态栏 ⟳ / 表菜单）走**同一条** dirty_guard：有脏行 / 标删 / 新行时被拒绝并说明原因，按钮禁用时 tooltip 附同一句——数据页只给谓词与文案，按钮本身在 status_bar。末页需要总页数：总数未知时 can_last = false（按钮禁用），点了也不发请求，状态行写「<动作>不可用（没有对应页）」；驱动不声明 totals 与非精确计数同一写法（不显示总数）。新行占位行是**网格里的最后一行**（行号列写 +，行号 0 = 尚未落库）：提交成功后按返回的主键定位再赋真实行号；整批全部省略时提交即 INSERT DEFAULT VALUES（自增 / 默认值列由数据库填）。空表、筛选无结果和深页返回空结果时照常显示表头，并分别提示「没有数据行」「没有匹配的数据行」或带 offset 的空页。新增草稿出现时收起提示。读取错误和断连沿用真实状态。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
@@ -311,9 +315,11 @@ kind `container` · status `active` · parent `data_page`
 | load | 第一页 0 行（空表 / 筛选无结果 / offset 越界） | 保留表头和网格，按结果显示空态文案。可编辑时点「新增行」出现 + 草稿行并收起空态文案 | `src/data_page.rs::show_open / empty_grid_message` |
 | click | 可编辑且没有待插入行（入口：状态栏行操作组 +，工具条与菜单里都没有） | 在末尾追加一行草稿并进入可编辑态：有默认值的列显示数据库默认值原文、自增 / 无默认列写「省略（交给数据库默认值）」；已有待插入行时先选中它并写「已经有一行待插入的新行：先提交或放弃它」，不再追加；每格双击填值，点「提交」才发 InsertRows | `src/data_page.rs::begin_insert / insert_cells / open_editor` |
 | load | 打开表 / 翻页 / 刷新（无未提交更改） | 整页替换并写「正在读取 offset N …（<动作>）」；成功后回到第一行；翻页中再翻页写「上一页仍在读取：稍候再翻页」，不发第二次请求 | `src/data_page.rs::navigate / show_open / scroll_to_top` |
-| load | 有脏行、标记删除或新行草稿 | 翻页 / 排序 / 筛选 / 刷新一律拒绝，写「有未提交的更改：先提交或「放弃更改」再翻页/排序/筛选（翻页会替换整页数据）」 | `src/data_page.rs::dirty_guard / navigate / apply_browse_options` |
+| load | 有未确认输入、脏行、标记删除或新行草稿 | 翻页、排序、筛选和刷新拒绝发出请求。未确认输入先提示暂存或取消，已暂存草稿提示提交或放弃。 | `src/data_page.rs::dirty_guard / navigate / apply_browse_options` |
 | scroll | 滚到本页最后一行 | 不自动取下一页（offset 分页互斥），页脚不出现「加载更多」 | `src/data_page.rs::build_columns / navigate` |
 | key Up / Down / Left / Right / Shift+方向键 / Ctrl+A / Esc / Tab | 表数据网格获得焦点 | 方向键移动单元格焦点或整行模式的行焦点，Shift 扩展连续范围。Ctrl+A 按当前模式选满本页。无选区时默认选可见数据格，全隐藏时使用整行。Esc 清选区。普通 Tab 使用原生焦点导航。 | `src/data_page/selection.rs::grid_key` |
+| key Ctrl+Z | 表数据网格浏览焦点且存在可撤销的本地操作 | Ctrl+Z 撤销当前工作区最后一笔有效操作。编辑、标删、新增、恢复格和恢复行分别保留差量；每标签最多 100 笔或 8 MiB，应用合计 32 MiB，超限淘汰最旧记录。数据库已应用或结果不确定的变更不能通过本地撤销恢复。 | `src/data_page/history.rs::undo_local` |
+| key Ctrl+S | 表数据网格浏览焦点且有可应用的本地草稿 | Ctrl+S 走应用本地草稿入口及风险确认；显式事务仍需独立 Commit。 | `src/data_page/selection.rs::grid_key` |
 
 ### `data_page.grid.header` 列头（列名 · 原始类型 · 排序标记）
 
@@ -351,37 +357,34 @@ kind `cell` · status `active` · parent `data_page.grid`
 
 - 样式：尺寸 `table_grid_row_height`、`table_grid_font`、`table_grid_cell_padding`、`font_weight_cell`；颜色 `sqarvo_brand_soft`、`sqarvo_brand_on_soft`、`accent_bg_color`、`accent_fg_color`、`accent_color`；状态 selected=`sqarvo_brand_soft`、focus=`accent_color`
 - 无障碍：可访问名「（行内容：单元格值）」
-- 同步：Linux done（隔离 test_23_data_page_selection.py：真实单击、Ctrl、Shift、右击、拖选和 AT-SPI 选中态随重绑恢复。test_22_data_page_grid.py 验证双击编辑、特殊值与截断保护。既有 MariaDB grid probe 验证 DECIMAL、DATE 与 JSON 别名。）
+- 同步：Linux done（隔离 test_24_data_page_editing.py 验证鼠标双击、格内文本与 Boolean、输入校验和重绑。test_22_data_page_grid.py::test_special_values_and_virtualized_rebinding 验证只读截断、脏格和真实服务端行已不存在。）
 - 实现备注：Cells 选区底色与焦点描边覆盖原生单元格容器及其内边距。标签保留值内容与可访问选中态。SQL NULL 写「NULL」并提供弱色斜体及可访问说明；文本 NULL 按普通文本显示并提供类型说明。空串显示一对双引号。新增行的默认表达式、显式 NULL 与省略状态分开。数值右对齐，文本左对齐，二进制沿用摘要。单行显示可省略，实际精度和类型保留在值模型。可编辑文本可在已有编辑器查看已加载全文。可用时也可按实际值导出。脏单元格是品牌浅档实底 + 对应深色前景（成对写，选中行里也不继承白字）；标记删除的行整行删除线 + 压暗。服务端截断的值在 Tooltip 与可访问说明追加「该值被截断：不能编辑（提交截断值会写坏数据）」，且不允许进入编辑。工厂解绑重置文本、说明、提示和状态类。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
 | click | 行存在 | 单击只选择该格。Ctrl 增减单格，Shift 按可见字段顺序扩展矩形。左键拖选可滚动当前页。选择不改数据、不发数据库请求。 | `src/data_page/selection.rs::install_grid_selection / grid_hit` |
-| double_click | 单元格可编辑 | 打开编辑（见 data_page.editor）；不可编辑时状态行给具体原因：「该行已标记删除：撤销删除后才能编辑」「列 X 的值被服务端截断…」等，不弹空编辑器 | `src/data_page/selection.rs::install_grid_selection + src/data_page.rs::open_editor / edit_block_reason` |
+| double_click | 明确单一单元格且可编辑 | 打开编辑（见 data_page.editor）；不可编辑时状态行给具体原因：「该行已标记删除：撤销删除后才能编辑」「列 X 的值被服务端截断…」等，不弹空编辑器 | `src/data_page/selection.rs::install_grid_selection + src/data_page.rs::open_editor / edit_block_reason` |
 | right_click | 真实可见数据格 | 右击选区外的格时只选该格。右击当前 Cells 选区内保留原范围并把该格设为焦点。数据格不会弹出整行命令菜单。 | `src/data_page/selection.rs::install_grid_selection` |
 
-### `data_page.editor` 单元格编辑器（标题 · 输入框 / 日期时间选择器 · 设为 NULL · 应用 / 取消）
+### `data_page.editor` 单元格编辑器（格内输入 · 完整编辑弹层）
 
 kind `container` · status `active` · parent `data_page`
 
-- 样式：槽位 `overlay`
+- 样式：槽位 `overlay`；尺寸 `table_grid_font`、`font_weight_cell`、`table_grid_cell_padding`、`table_grid_line`、`table_tool_panel_width`、`table_tool_panel_radius`、`column_list_max_height`；颜色 `accent_color`、`error_color`
 - 无障碍：可访问名「编辑单元格」
-- 原生控件：gtk:GtkPopover（编辑器）+ GtkEntry + GtkMenuButton + GtkPopover（选择面板）+ GtkCalendar + 3×GtkSpinButton
-- 自绘：GTK4 0.11 / libadwaita 0.9 没有时间选择器，也没有 AdwDateRow / AdwTimeRow / 日期选择对话框；日期用原生 GtkCalendar、时间用三个原生 GtkSpinButton 拼成复合件（L2，登记即可无需 ADR）。
-- 同步：Linux done（隔离 test_22_data_page_grid.py 与 test_10_data_page_insert_editor.py 验证真实双击、截断拒绝及新增行编辑。test_23_data_page_selection.py 验证详情字段编辑。隔离 GTK stale_grid_commands_reject_reused_positions 验证旧编辑目标失效。）
-- 实现备注：同一个编辑器被三处复用：数据网格、单行「字段 · 值」视图的值列、查询结果区的单表编辑（open_cell_editor 是唯一实现）。标题「编辑 <列> · <类型>」；输入框 +「设为 NULL（SQL 空值）」勾选 + 提示行 +「应用」/「取消」。编辑器内容宽 320 是代码常量，未进 metrics。进入编辑时值**不被全选**、光标停在末尾（双击的目的是改值；全选会让选中底色压住原值，误按一个字符就整段替换），Ctrl+A 仍可全选。可空列提示「空文本在文本列表示空字符串；要写 NULL 请勾选上方选项」；不可空列提示「该列不允许 NULL：请输入合法值」且 NULL 勾选禁用。值转换失败时错误就地显示、编辑框不关（可以在原处改）。写库时机：应用只改**界面草稿**，不落库；真正写库只有「提交」（ApplyRowChanges）。新行用**另一套**编辑器（open_insert_editor）：多一个「省略该列（交给数据库默认值 / 自增）」态，与「设为 NULL」/ 文本三态互斥，省略的列不出现在 InsertRows 请求里；有默认值的列在省略态显示默认值原文（dim 样式 + 提示），不猜实际值。新行编辑器打开时「省略该列」**默认不勾**（双击意在填值），输入框可用；从省略态进入但没输入任何值就点应用时仍维持省略，不悄悄写成空串 / NULL。提示行固定用可空 / 不可空那一条，不取省略态的长说明——后者换行会把弹层撑高，勾选前后大小不一致；长说明仍在网格单元格 tooltip 里。日期时间字段（强类型 Date/Time/Datetime/Timestamp，以及 SQLite 声明为这些类型、实际以 Text 返回的列）用 `GtkEntry` + `GtkMenuButton`（`linked` 组合）：点日历按钮弹出独立 `GtkPopover`，面板里 `GtkCalendar` 选年月日、分隔线下三个带 Hour / Minute / Second 标题的 `GtkSpinButton` 选时分秒、底部「现在 / 应用」。面板打开时按输入框文本同步控件；旋钮显示两位、范围 0–23/0–59；手动输入格式不合法时输入框就地标红（空文本例外，保留新行省略语义）。它只是文本框的另一入口，写回文本按字段投影 Date=YYYY-MM-DD / Time=HH:MM:SS / Datetime·Timestamp=YYYY-MM-DD HH:MM:SS，NULL / 省略 / 提交路径完全不变。面板没有额外说明文字；日历保持自然宽度并居中，时间行旋钮等宽，两者左右对齐。选择器精度到秒：原值带小数秒或时区时仍可直接编辑文本框保留；无法解析为日期时间的原值（SQLite 列里存了任意文本）会以当前时间初始化，并显示点名原值的警告说明应用会覆盖；新行空初值只初始化选择器、不写文本框，「省略该列」的默认语义不变。勾选「设为 NULL」/「省略该列」时选择器与文本框同步禁用。
+- 原生控件：gtk:GtkText / GtkCheckButton / GtkPopover + GtkEntry + GtkTextView + GtkCalendar + GtkSpinButton
+- 自绘：GTK 没有完整的日期时间编辑控件。复用原生 GtkCalendar 和时分秒 GtkSpinButton 组成选择器（L2）。
+- 同步：Linux done（隔离 test_24_data_page_editing.py 验证 Native Entry、Boolean、长文本、日期秒与手输精度、输入保护及 SQLite 实写。test_10_data_page_insert_editor.py 验证 Value/NULL/Default 与真实 SQLite 三态写入。test_13_data_page_datetime_picker.py 验证原值警告。隔离 GTK 验证强类型 JSON 多行与切出回挂。 格内文本改用原生 GtkText 后，run.IRdD6MQa 复验可访问文本框、鼠标与键盘、非法输入保留、滚动重绑、密度切换及关闭守卫。）
+- 实现备注：每个工作区只有一个活动编辑目标。文本使用「格内值」可访问名称。编辑器按稳定的工作区、加载页、行和字段身份回挂；虚拟化控件不持有业务状态。格内文本占用原值的内容区，沿用网格字体和对齐，整格描边承载焦点。完整弹层使用统一工具弹层主题，分开显示字段标题和原始类型。长文本和 JSON 用原生多行输入。原有 SQL 结果编辑器沿用既有呈现及相同类型转换、资格和草稿模型。新行打开时显示实际 Value / NULL / Default 状态。选 Value 后空字符串也可明确暂存；Default 继续省略字段，由数据库计算默认、自增或隐式值。NULL 仅可空列可用。日期时间字段（强类型 Date/Time/Datetime/Timestamp，以及 SQLite 声明为这些类型、实际以 Text 返回的列）用 `GtkEntry` + `GtkMenuButton`（`linked` 组合）：点日历按钮弹出独立 `GtkPopover`，面板里 `GtkCalendar` 选年月日、分隔线下三个带 Hour / Minute / Second 标题的 `GtkSpinButton` 选时分秒、底部「现在 / 应用」。面板打开时按输入框文本同步控件；旋钮显示两位、范围 0–23/0–59；手动输入格式不合法时输入框就地标红（空文本例外，保留新行省略语义）。它只是文本框的另一入口，写回文本按字段投影 Date=YYYY-MM-DD / Time=HH:MM:SS / Datetime·Timestamp=YYYY-MM-DD HH:MM:SS，NULL / 省略 / 提交路径完全不变。面板没有额外说明文字；日历保持自然宽度并居中，时间行旋钮等宽，两者左右对齐。选择器精度到秒：原值带小数秒或时区时仍可直接编辑文本框保留；无法解析为日期时间的原值（SQLite 列里存了任意文本）会以当前时间初始化，并显示点名原值的警告说明应用会覆盖；新行空初值只初始化选择器、不写文本框，「省略该列」的默认语义不变。选择 NULL 或 Default 时选择器与文本框同步禁用。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| click | 输入合法（或勾选了设为 NULL） | 值写进界面草稿：单元格加脏色、行号变「●N」、状态圆点转强调色；编辑框收起。写库仍要等「提交」 | `src/data_page.rs:582、src/data_page.rs:5705、src/data_page.rs:5742` |
-| click | 编辑框已打开 | 「取消」直接收起、不改草稿（与从未打开等价） | `src/data_page.rs:582` |
-| key Esc | 编辑框已打开 | 收起编辑框并放弃本次输入（Linux：popover 的 Esc 收起等同取消）；不写草稿、不写库 | `src/data_page.rs:582、src/data_page.rs:658` |
-| key Enter | 就地编辑态（Windows 口径） | 把输入提交到**本地暂存**（不落库）、单元格转脏；Linux 的编辑框是 应用 / 取消 两个按钮的形态，Enter 不提交（见 platform_notes.linux），最终草稿与提交口径一致 | `src/data_page.rs:582、src/data_page.rs:5742` |
-| key F2 | 网格有选中单元格 | 进入编辑（与双击同一入口）；Linux 未绑 F2 —— 双击是唯一编辑入口（见 platform_notes.linux） | `src/data_page.rs:5577` |
-| click | 编辑框已打开、点了编辑框以外的任何位置 | Linux：popover 自动收起，等同取消（没点「应用」就什么都没改）；Windows：按「暂存」处理，输入进本地草稿 | `src/data_page.rs:590、src/data_page.rs:582` |
-| load | 日期时间字段的编辑器打开（含新行） | 点 GtkMenuButton 日历图标弹出选择面板：GtkCalendar 选日期、三个 GtkSpinButton 选时分秒（Hour / Minute / Second），底部「现在」填当前时间、「应用」写回文本框并收起；面板打开时按当前输入同步控件，手动输入格式错误就地标红；勾「设为 NULL」/「省略该列」时同步禁用 | `src/data_page.rs:590、src/data_page.rs:3587` |
-| load | 原值无法解析为日期时间 | 选择器填当前时间，文本框同步写规范文本；另显示点名原值的警告「原值「X」无法解析为日期时间，已填入当前时间；点「应用」将覆盖原值」，不静默覆盖 | `src/data_page.rs:627、l10n/data_page.toml:editor_picker_unparseable` |
-| click | 在已打开的完整编辑器中应用 | 应用时复核捕获的工作区、页、列和行身份及编辑资格。过期目标提示重新打开编辑器，当前草稿不变。 | `src/data_page/selection.rs::resolve_edit_target` |
+| double_click | 单一可编辑格 | 短 CHAR/VARCHAR 文本与简单数值格进入单行原生编辑，Boolean 使用紧凑原生复选控件。长文本、JSON、NULL、日期时间、新行和其他支持的复杂值打开完整弹层。初始文本保留，光标在末尾。 | `src/data_page/editing.rs::start_grid_editor` |
+| key F2 / Enter | 网格浏览且只有一个明确格 | F2 或 Enter 走同一个混合编辑入口。多选保持浏览。 | `src/data_page/selection.rs::grid_key` |
+| key Enter / Tab / Shift+Tab / Esc | 格内编辑且输入法当前没有正在组合的文本 | Enter 校验并暂存，下一行保持同字段；Tab 和 Shift+Tab 在本页向后或向前到可操作格，边界退出编辑并交还原生焦点导航。失败保留输入和焦点并说明原因。Esc 取消本次输入。 | `src/data_page/selection.rs::grid_key / advance_edit` |
+| click | 正在格内编辑且单击其他格 | 合法才暂存和改变选择；非法保持编辑目标和输入。所有暂存均为本地操作。 | `src/data_page/editing.rs::finish_inline` |
+| click | 完整弹层内应用合法输入 | 重新核对工作区、页、稳定行列、草稿资格，然后暂存。取消、Esc 和点击外部网格时放弃本次输入。切到其他标签仍保留原工作区编辑。 | `src/data_page/editing.rs::FullEditor / src/data_page/selection.rs::resolve_full_target` |
+| load | 日期时间字段打开，含新增行 | 日历和时分秒选择器写回到编辑文本。手输小数秒与时区按原有转换处理；无法解析的现存值显示覆盖警告。 | `src/datetime_picker.rs::attach` |
 
 ### `data_page.row_menu` 数据行右键菜单
 
@@ -430,7 +433,7 @@ kind `container` · status `active` · parent `data_page`
 
 - 样式：槽位 `workspace.content`；尺寸 `row_height_data`、`frame_border_width`、`radius_lg`
 - 无障碍：可访问名「字段 / 值视图」
-- 同步：Linux done（隔离 test_23_data_page_selection.py::test_actions_detail_and_page_identity：单格所属行、复数格焦点行、结果顺序第一行、实际字段编辑、清选与页替换回网格。用 RPC 计数核对视图切换。）
+- 同步：Linux done（隔离 test_actions_detail_and_page_identity 验证详情焦点、字段编辑和返回。test_unconfirmed_input_guards_and_two_table_tabs 验证未确认输入禁用详情切换。）
 - 实现备注：与网格共用同一块表格外框（sqarvo-table-frame），由视图栈切换；进场是 120ms 交叉淡入。两列：字段（220，可拖）与值（自适应）；行 = 该行的每个字段，值取**当前值**（含未提交编辑），显示文本与网格**同一份**（NULL 为 NULL；空串在 Linux 写空引号串、Windows 留空）。220 是代码常量，未进 metrics。单格取所属行，多格取有效焦点行，整行选区取结果顺序中首个选中行。切换只读当前页和本地草稿。入口是状态栏分页器**前方**的 toggle（登记在 status_bar.row1.detail_toggle，属状态栏区）；本条目只登记这块内容与它的编辑 / 复位语义。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
@@ -439,6 +442,7 @@ kind `container` · status `active` · parent `data_page`
 | click | 已在「字段 / 值」视图 | 再按一次同一按钮切回按行浏览（同一动作幂等切换），网格原样回来，选中与脏行不变 | `src/data_page.rs:2074、src/data_page.rs:2094` |
 | double_click | 「值」列、该值可改（不是只读连接 / 只读事务 / 截断列 / 已标记删除的行） | 打开与网格同一个编辑器（按页内行身份和字段定位，应用时复核目标）；改完立即按当前值重填整页（日志「详情第 N 行：id=2 · name=…」），提交仍走「提交」与脏行守卫 | `src/data_page.rs:700、src/data_page.rs:765` |
 | load | 无选区 / 换表 / 重新读取 / 旧目标失效 | 没有有效目标时禁用切换，旧目标失效时回到按行浏览并清空详情 | `src/data_page.rs:2074、src/data_page.rs:4304` |
+| load | 网格或详情有未确认输入 | 处理当前输入后再切换展示形式。 | `src/data_page.rs::toggle_detail_view` |
 
 ### `data_page.filter_panel` 独立筛选面板（草稿 · 清空 · 应用）
 
@@ -448,13 +452,14 @@ kind `container` · status `active` · parent `data_page`
 - 无障碍：可访问名「筛选」
 - 图标：`action.filter`
 - 原生控件：gtk:GtkPopover
-- 同步：Linux done（tests/ui/linux/test_21_data_page_top_toolbar.py::test_filter_sort_publish_only_success_and_retry：关闭、有效条件、真实失败解锁及重试。 隔离 GTK native_more_reuses_each_tool_and_its_anchor：v2 内嵌资源解析及实际控件图标引用。）
+- 同步：Linux done（隔离 test_unconfirmed_input_guards_and_two_table_tabs 验证筛选条件可编辑而未确认格内输入拦下应用。test_filter_sort_publish_only_success_and_retry 验证独立草稿、真实 SQLite 失败、重试及发布。）
 - 实现备注：标题右侧提示已应用或已修改，底部左侧显示实际生效条件数量，右侧为清空和应用。打开从已生效筛选复制草稿。关闭时丢弃未应用修改。只清空本面板草稿。条件按 AND 组合。Apply 校验类型、算子及值，组合最后生效的排序，目标为第一页。浏览成功后一起更新条件、结果、分页和状态；失败保留旧结果、有效条件与打开面板中的重试草稿。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
 | click | 有合法筛选草稿，且没有未保存表编辑及在途操作 | 仅发送一次候选查询。成功后应用筛选并回第一页，失败保留可重试草稿 | `src/data_page.rs::apply_browse_options` |
 | click | 筛选面板打开 | 清空只作用于筛选草稿，关闭放弃草稿，两者均不发查询 | `src/data_page.rs::clear_browse_draft` |
+| load | 有未确认输入 | 弹层仍可修改条件草稿，「应用」禁用并说明原因。 | `src/data_page.rs::browse_block_reason` |
 
 ### `data_page.filter_panel.condition_composer` 添加筛选条件
 
@@ -545,13 +550,14 @@ kind `container` · status `active` · parent `data_page`
 - 无障碍：可访问名「排序」
 - 图标：`action.sort`
 - 原生控件：gtk:GtkPopover
-- 同步：Linux done（tests/ui/linux/test_21_data_page_top_toolbar.py：独立排序草稿、真实失败、重试及条件组合。 隔离 GTK native_more_reuses_each_tool_and_its_anchor：v2 内嵌资源解析及实际控件图标引用。）
+- 同步：Linux done（隔离 test_unconfirmed_input_guards_and_two_table_tabs 验证未确认格内输入拦下排序应用。test_browse_reply_stays_with_background_workspace 验证迟到回执仍归原标签。）
 - 实现备注：排序复用筛选标题、原生规则控件和底栏布局。标题右侧提示草稿状态，底部左侧显示已生效规则数量，右侧为清空和应用。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
 | click | 有合法排序草稿，且没有未保存表编辑及在途操作 | 结合已生效筛选请求第一页。成功后更新排序与表头，失败时保留旧排序及可重试草稿 | `src/data_page.rs::apply_browse_options` |
 | click | 排序面板打开 | 清空只作用于排序草稿，关闭放弃草稿，两者均不发查询 | `src/data_page.rs::clear_browse_draft` |
+| load | 有未确认输入 | 弹层仍可修改条件草稿，「应用」禁用并说明原因。 | `src/data_page.rs::browse_block_reason` |
 
 ### `data_page.txn_chooser` 「开始事务」卡片（隔离级别 · 只读）
 
@@ -587,7 +593,7 @@ kind `control` · status `active` · parent `data_page`
 
 - 样式：槽位 `workspace.content`；颜色 `warning_color`、`sqarvo_brand_soft`、`sqarvo_brand_on_soft`
 - 无障碍：可访问名「数据页横幅」
-- 同步：Linux done（§5.6 只读 / 断连；show_read_only_banner + mark_disconnected）
+- 同步：Linux done（隔离 test_losing_workspace_session_preserves_unconfirmed_input 实际终止合成伴生进程后核对横幅、原输入及独立 SQLite 零写入。）
 - 实现备注：只读横幅常驻（直到刷新事务状态）：正文是「<标题>：<解释>」，例如「只读：该表没有主键：无主键表只有无稳定排序的浏览顺序，无法稳定定位行，因此不能编辑…」。断连横幅写明「未提交的 N 行变更已丢弃；数据库事务已由后端强制回滚」（无脏行时省略中间一句），已加载数据**保留**为只读。仅后端失效 / 断连横幅带一枚「重启 Sqarvo」按钮（重启确认属 shell 区）；插入回滚、单批钳制、只读、行已删除等普通失败只给一次性说明，不提供重启按钮——重启后端并不能解决这些失败。横幅不替代徽标行与状态行：三者同时在，各自说明不同的层级（原因 / 能力 / 这一刻的动作结果）。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
@@ -596,6 +602,7 @@ kind `control` · status `active` · parent `data_page`
 | load | 会话丢失或后端断开 | 丢弃未提交更改并写「已断开：<原因> 未提交的 N 行变更已丢弃；数据库事务已由后端强制回滚。」；状态行「已断开 · 已加载 N 行（只读）」；已加载行保留 | `src/data_page.rs:4756` |
 | load | 读取 / 提交 / 事务操作失败 | 横幅写服务端给的失败文案（错误码进日志与状态行），状态行转 error，逐行失败另见 data_page.errors；**已加载的行保留**、不清屏，可重试；普通失败不提供「重启 Sqarvo」按钮，仅会话丢失 / 后端不可用才提供 | `src/data_page.rs:4609、src/data_page.rs:4703` |
 | load | 新增行提交失败（如 NOT NULL 字段留空导致整批回滚，或净影响为 0） | 不再弹页首横幅：全文提示进 data_page.toolbar.status_cluster 的可见过程消息（点名字段 + 整批回滚 + 草稿保留 + 错误码，窄时省略、悬停给全文），不另弹逐行错误列表；草稿行保留，修正后可再次提交；不提供「重启 Sqarvo」按钮 | `src/data_page.rs:3558、src/data_page.rs:3607` |
+| load | 工作区失去数据库会话且仍有活动输入 | 横幅说明输入保留在原工作区，数据库写入禁用。 | `src/data_page.rs::mark_disconnected` |
 
 ### `data_page.errors` 逐行提交失败列表
 
@@ -603,12 +610,13 @@ kind `container` · status `active` · parent `data_page`
 
 - 样式：槽位 `workspace.content`；尺寸 `row_height_data`、`gap_xs`
 - 无障碍：可访问名「提交失败的行」
-- 同步：Linux done（§5.4 提交结果；show_applied → show_failures）
+- 同步：Linux done（隔离 test_real_partial_apply_retires_only_nonlocal_undo 实测 SQLite 部分结果、逐行已删除错误和 Undo。隔离 GTK 正常取消与未知回执注入单列验证。）
 - 实现备注：位置在工具条下方、表格上方；一行一条「第 N 行：[错误码] 原因」，可选中复制。只列**这一次提交里失败的行**；成功的行变干净，失败的行保留在原处可重试。没有失败时整块隐藏（不占高度）；取消提交后整块清空（不采信任何部分结果）。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
 | load | 提交批次里有失败行 | 逐行列出「第 N 行：[code] 原因」（如 table_data.row_deleted / table_data.rows_affected_mismatch）；块可见、已加载行保留；状态行与横幅同时给汇总 | `src/data_page.rs:6991、src/data_page.rs:4573` |
+| load | 收到批次应用结果 | 成功和已经不存在的行退出本地撤销；明确整批回滚时保留本地历史。结果不确定时停止写入和撤销，等待核对并重新读取。 | `src/data_page.rs::show_applied / show_failure` |
 
 ### `data_page.query_edit` 查询结果的单表编辑（复用同一份草稿与提交路径）
 
@@ -2180,7 +2188,7 @@ kind `container` · status `active` · parent `shell`
 
 - 样式：尺寸 `min_window_width`、`min_window_height`
 - 无障碍：可访问名「Sqarvo 主窗口」
-- 同步：Linux done（tests/ui/linux/results/run.DmA8Fxr9/report.json：关窗、退出和语言重启的草稿保护。tests/ui/linux/results/run.ID18uRL0/report.json：关闭取消同时保留 SQL、待提交结果及会话。）
+- 同步：Linux done（隔离 test_unconfirmed_input_guards_and_two_table_tabs 使用 Ctrl+Shift+W 真实关窗，核对未确认输入列出、取消后输入保留。test_05_disconnect.py 验证正常退出资源回收。）
 - 实现备注：最小尺寸由 window_size::relayout 算出后交给 set_size_request，GTK 转成 toplevel 的最小尺寸（Wayland 走 xdg_toplevel.set_min_size，X11 走 WM normal hints）。位置不恢复是平台事实：GTK4 没有读写 toplevel 位置的 API，window_x / window_y 照常写入与校验但不拿来挪窗口（blocked 的替代口径见 README「同步」一节）。关闭是一次性的：确认过一次（`close_confirmed`）后再关不二次弹窗，已进入关闭流程时，重复请求继续等待同一次 worker 清理完成。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
@@ -2188,7 +2196,7 @@ kind `container` · status `active` · parent `shell`
 | load | 窗口创建 / 每次重排 | 最小窗口按显示器逻辑工作区收敛：min(该档最小宽, 工作区宽-32) × min(该档最小高, 工作区高-48)（该档基准取值来自 metrics.toml）；`--window-size` 给更小的值时被抬到当次下限并记 `[monitor] 目标窗口 … 低于最小窗口 …` | `src/window_size.rs:205、src/window_size.rs:136、src/ui.rs:171` |
 | load | window.json 里有记忆的尺寸 / 最大化 | 尺寸与最大化恢复、**位置不恢复**；记忆矩形不落在任何当前显示器几何内（±32 容差）时丢弃几何、改用分档推荐并记 `[monitor] 几何越界已丢弃：…` | `src/window_size.rs:365、src/window_state.rs:209` |
 | load | window.json 记的几何属于旧档（记忆尺寸的档位 ≠ 当前档） | 按当前档重算窗口并记 `[monitor] 档位导致窗口放大：1200x800 → 1888x1000（记忆尺寸属于 compact，当前 large）`；记忆矩形越界的校验规则不变（±32 容差内才恢复，否则丢弃改推荐尺寸） | `src/window_size.rs:365、src/window_size.rs:429` |
-| click | 点标题栏的关闭按钮 | 窗口关闭、应用退出和语言切换重启共用关闭守卫。逐表列出脏行，逐标签列出未保存 SQL 及活动事务、待提交结果或执行中的查询。选「取消」保留工作区和编辑；选「放弃更改并退出」才继续。等 worker 回报 `ShutdownComplete` 后销毁窗口 | `src/ui.rs:414、src/ui.rs:985、src/ui.rs:972` |
+| click | 点标题栏的关闭按钮 | 窗口关闭、应用退出和语言切换重启共用关闭守卫。逐表列出脏行和未确认输入，逐标签列出未保存 SQL 及活动事务、待提交结果或执行中的查询。选「取消」保留工作区和编辑；选「放弃更改并退出」才继续。等 worker 回报 `ShutdownComplete` 后销毁窗口 | `src/ui.rs:414、src/ui.rs:985、src/ui.rs:972` |
 | key Ctrl+Shift+W | 窗口存在 | 与标题栏关闭按钮同一条 `window.close()` → 同一个 close_request（脏行守卫照旧） | `src/ui.rs:204、src/ui.rs:414` |
 
 ### `shell.header` 标题栏（窗口外壳）
@@ -2760,12 +2768,13 @@ kind `control` · status `active` · parent `status_bar.row1.ops`
 - 样式：尺寸 `icon_button_width`、`icon_button_height`
 - 无障碍：可访问名「新增行：在当前表末尾新增一行」；Tab 在行操作组内依次 Tab 可达
 - 图标：`action.add`
-- 同步：Linux done（§7 行 1 六个按钮；RowOp::Add → begin_insert。tests/ui/linux/test_10_data_page_insert_editor.py 核对新增产生一行可编辑草稿，取消单元格输入后草稿仍可提交。）
+- 同步：Linux done（隔离 test_10_data_page_insert_editor.py 验证真实新增、三态及 SQLite 写入。test_unconfirmed_input_guards_and_two_table_tabs 验证未确认输入禁用新增。）
 - 实现备注：工具条上已没有这个按钮（v0.2.4 删除）：它是状态栏 `+` 与 `win.add-row` 的唯一入口，可用性由数据页显式谓词给出。禁用时 tooltip 变成「在当前表末尾新增一行（当前不可用：<原因>）」。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
 | click | 可编辑的表标签，且没有在途请求、没有未提交的新行草稿 | 在当前表末尾插入一行草稿（与页内新增同一条路径，不落库）：新行可逐格填值，填完要按「应用」才提交 | `src/shell.rs:789、src/data_page.rs:5156` |
+| load | 表工作区有未确认输入 | 当前动作暂不可用，先处理输入。 | `src/data_page.rs::status_snapshot / row_ops_state` |
 
 ### `status_bar.row1.ops.delete` 「删除」图标按钮
 
@@ -2774,12 +2783,13 @@ kind `control` · status `active` · parent `status_bar.row1.ops`
 - 样式：尺寸 `icon_button_width`、`icon_button_height`
 - 无障碍：可访问名「删除选中行：标记为待删除（提交前可撤销）」；Tab 在行操作组内依次 Tab 可达
 - 图标：`action.delete`
-- 同步：Linux done（隔离 test_23_data_page_selection.py：使用可访问状态核查 Cells/Rows 与窗口 GAction，真实 Delete 键无标删，只读表禁删。test_22_data_page_grid.py 验证底栏仅在明确行选择后标删。）
+- 同步：Linux done（隔离 test_undo_insert_and_delete_and_discard_inside_transaction 验证 Rows 标删、Ctrl+Z 和 SQLite 零写入。test_actions_detail_and_page_identity 验证 Cells 无删除资格。）
 - 实现备注：v0.2.5 起工具条上的「删除」已删，入口在这里与数据行右键菜单；与窗口共享删除动作共用同一条可用性谓词。表数据页的删除以整行选择为前置条件。只标记、不发 RPC：多条选中按批量语义一次标记。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
 | click | 表标签具备写入资格且明确选中 Rows，无在途请求 | 把选中行标记为待删除（提交前可「撤销」回来），不立即发请求 | `src/data_page.rs::delete_available / delete_selected_row` |
+| load | 表工作区有未确认输入 | 当前动作暂不可用，先处理输入。 | `src/data_page.rs::status_snapshot / row_ops_state` |
 
 ### `status_bar.row1.ops.apply` 「应用」图标按钮
 
@@ -2788,12 +2798,12 @@ kind `control` · status `active` · parent `status_bar.row1.ops`
 - 样式：尺寸 `icon_button_width`、`icon_button_height`
 - 无障碍：可访问名「应用：提交所有脏行的变更」；Tab 在行操作组内依次 Tab 可达
 - 图标：`action.apply`
-- 同步：Linux done（test_08_data_page_commit_entry.py 初始禁用与入口唯一；test_10_layout.py 布局变更后保留草稿与应用入口。 tests/ui/linux/results/run.9ME2GefI/report.json）
-- 实现备注：这是表数据页 / 单表查询结果**唯一**的提交入口：工具条「提交更改」已移除（data_page.toolbar.commit，removed_in v0.2.3.4），在途取消由同组「取消」承担。可用性由数据页显式谓词 `commit_available()` 给出（在途提交时点它即取消、取消中禁用，其余按可编辑 + 有待提交变更 + 不忙，只读 / 失败 / 断连最后覆盖），状态栏不重复判定，也不再读页内按钮的 sensitive。危险操作判定不在这里另写一套：本地判定（>100 行或含任何删除）与服务端 acknowledge_risk 都走数据页的同一条路径。
+- 同步：Linux done（隔离 test_inline_scroll_rebind_and_submit 与 test_real_partial_apply_retires_only_nonlocal_undo 核对 SQLite 实写。test_unconfirmed_input_guards_and_two_table_tabs 验证未确认输入禁用 Apply。）
+- 实现备注：这是表数据页 / 单表查询结果**唯一**的提交入口：工具条「提交更改」已移除（data_page.toolbar.commit，removed_in v0.2.3.4），在途取消由同组「取消」承担。可用性由数据页显式谓词 `commit_available()` 给出（表页提交及取消在途均禁用，平时须可编辑、有可应用的草稿且无未确认输入，只读 / 失败 / 断连最后覆盖），状态栏不重复判定，也不再读页内按钮的 sensitive。危险操作判定不在这里另写一套：本地判定（>100 行或含任何删除）与服务端 acknowledge_risk 都走数据页的同一条路径。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| click | 有脏行且没有在途提交（提交在途时点它就取消本批，取消中禁用） | 提交本批变更（全部成功后再 Commit）；变更 >100 行或含任何删除时先弹「确认提交变更？」（正文给更新 / 删除行数与删除警告，破坏性默认取消；取消 →「已取消提交（未发送任何变更）」），服务端要求 acknowledge_risk 时再走同一个对话框 | `src/shell.rs:830、src/data_page.rs:5198（RowOp::Apply → on_commit_clicked）、src/data_page.rs:commit_available、src/table_data.rs:535` |
+| click | 有可应用的草稿、无未确认输入及无在途提交 | 提交本批变更（全部成功后再 Commit）；变更 >100 行或含任何删除时先弹「确认提交变更？」（正文给更新 / 删除行数与删除警告，破坏性默认取消；取消 →「已取消提交（未发送任何变更）」），服务端要求 acknowledge_risk 时再走同一个对话框 | `src/shell.rs:830、src/data_page.rs:5198（RowOp::Apply → on_commit_clicked）、src/data_page.rs:commit_available、src/table_data.rs:535` |
 
 ### `status_bar.row1.ops.discard` 「撤销」图标按钮
 
@@ -2802,12 +2812,12 @@ kind `control` · status `active` · parent `status_bar.row1.ops`
 - 样式：尺寸 `icon_button_width`、`icon_button_height`
 - 无障碍：可访问名「撤销：放弃全部未提交的编辑与删除标记」；Tab 在行操作组内依次 Tab 可达
 - 图标：`action.discard`
-- 同步：Linux done（§7 行 1；RowOp::Discard → discard_changes）
-- 实现备注：只丢弃本地未提交的编辑与删除标记，不动已提交的数据；改动全部改回原值时顺手回滚空事务。与「取消」不是一回事：取消是中止在途批次并整批回滚（ADR 0018）。
+- 同步：Linux done（隔离 test_undo_insert_and_delete_and_discard_inside_transaction 验证 Discard 清本地草稿，SQLite 零写入，Commit 仍可用。）
+- 实现备注：表页清除本地输入、草稿、删除标记与撤销历史，保留显式事务状态。与「取消」不是一回事：取消是中止在途批次并整批回滚（ADR 0018）。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| click | 有未提交的编辑、删除标记或新行草稿，无在途请求 | 放弃全部未提交的改动（含新行草稿与删除标记），已打开的空事务一并回滚；数据回到最后一次读取的状态 | `src/shell.rs:789、src/data_page.rs:5156` |
+| click | 有未确认输入、未提交的编辑、删除标记或新行草稿，无在途请求 | 放弃全部未提交的改动（含新行草稿与删除标记），数据回到最近一次已确认的会话状态，显式事务保持开启 | `src/shell.rs:789、src/data_page.rs:5156` |
 
 ### `status_bar.row1.ops.refresh` 「刷新」图标按钮
 
@@ -2816,12 +2826,13 @@ kind `control` · status `active` · parent `status_bar.row1.ops`
 - 样式：尺寸 `icon_button_width`、`icon_button_height`
 - 无障碍：可访问名「刷新：重新读取当前表的第一页」；Tab 在行操作组内依次 Tab 可达
 - 图标：`action.refresh`
-- 同步：Linux done（§7 行 1「刷新单独按状态判定」；refresh_available + RowOp::Refresh）
+- 同步：Linux done（隔离 test_unconfirmed_input_guards_and_two_table_tabs 验证拒绝 F5 和 Inspector 不查询。test_actions_detail_and_page_identity 验证恢复网格后的实际刷新与选择失效。）
 - 实现备注：可用性单独判定，不读页内按钮（页内没有对应的刷新按钮）：已打开表、没有 RPC 在途、没有未提交的更改与未提交的新行。有未提交更改时不直接刷：走与翻页 / 排序 / 筛选同一条脏行守卫，先提示提交或放弃。F5 在表标签上走的是同一件事；状态栏不提供第二个刷新入口。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
 | click | 已打开表、无 RPC 在途、无脏行与未提交新行 | 重新读取当前表的第一页（保持当前排序与筛选，回到第 1 页）；有未提交更改时被守卫拦下并说明原因 | `src/shell.rs:789、src/data_page.rs:5076、src/data_page.rs:5156` |
+| load | 表工作区有未确认输入 | 当前动作暂不可用，先处理输入。 | `src/data_page.rs::status_snapshot / row_ops_state` |
 
 ### `status_bar.row1.ops.cancel` 「取消」图标按钮（两用：取消查询 / 中止提交批次）
 
@@ -2859,25 +2870,27 @@ kind `control` · status `active` · parent `status_bar.row1`
 - 样式：尺寸 `icon_button_width`、`icon_button_height`、`gap_md`
 - 无障碍：可访问名「只看选中行 / 显示所有行」；Tab 在行操作组之后、分页器之前
 - 图标：`view.detail_toggle`
-- 同步：Linux done（隔离 test_23_data_page_selection.py::test_actions_detail_and_page_identity：真实切换、字段/值回读、翻页复位与无有效目标禁用。切换零 RPC。）
+- 同步：Linux done（隔离 test_actions_detail_and_page_identity 验证详情目标与字段编辑。test_unconfirmed_input_guards_and_two_table_tabs 验证禁用原因与输入保留。）
 - 实现备注：位置在分页器**前方**（§7 / workspace-model §7 的同一处摆放）：选中数 → 展示形式 → 分页器。它是 toggle，自己不记状态：按下只把「用户按了这一下」交给数据页，选中态由数据页快照推回，否则切标签 / 换表后按钮和屏幕会各说一套。按下态沿用 Adwaita 的 flat toggle 外观（未单独写主题 token，P1 定色）。只读连接也允许（它只是换一种看法，不写库）。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
 | click | 表数据页的选区能解析出有效行；只读也可用 | 按「只看选中行」打开字段/值视图，按「显示所有行」恢复网格。无有效目标时禁用并给出原因。 | `src/shell.rs::apply_snapshot / apply_row_ops + src/data_page.rs::toggle_detail_view` |
 | load | 数据页推来新快照（切标签 / 换表 / 选中集被清空） | 选中态由快照的展示形式推回；选区清空或目标失效时自动复位到按行浏览，不复位成「上次按下的样子」 | `src/shell.rs:1081、src/data_page.rs:2094` |
+| load | 表工作区有未确认输入 | 当前动作暂不可用，先处理输入。 | `src/data_page.rs::status_snapshot / row_ops_state` |
 
 ### `status_bar.row1.pager` 分页器（首页 / 上页 / 下页 / 末页 + 只读页码摘要）
 
 kind `container` · status `active` · parent `status_bar.row1`
 
 - 样式：尺寸 `pager_button_min_width`、`min_target`、`gap_sm`、`pager_font`
-- 同步：Linux done（test_10_layout.py 查看中央工作区内四个分页动作，未变更分页逻辑。 tests/ui/linux/results/run.9ME2GefI/report.json 收尾用例切换两个独立表、Objects 和 SQL 后检查分页状态，并验证失连后分页禁用。 tests/ui/linux/results/run.FlRhTuGR/report.json）
+- 同步：Linux done（隔离 test_unconfirmed_input_guards_and_two_table_tabs 验证下一页可访问名保留、禁用与零 BrowseTable。test_actions_detail_and_page_identity 验证原生翻页。）
 - 实现备注：四个翻页按钮连成一组（组内间距 0）+ 只读摘要，两者间距 6（gap_sm）；整组共用一条 tooltip。整组 tooltip：「offset 分页（#118）：首页 / 上页 / 下页 / 末页；页码只读，跳转到远处页码不在本版提供」。首页 / 末页用自有图标（`|<` / `>|`）：主题的双尖括号与相邻的单箭头只差一条线，压到小字号后读不出是两档不同动作。没有表标签时摘要整格隐藏、四个按钮置灰但不隐藏（保持行 1 右组宽度不跳，避免切标签时整行抖动）。旧契约 §7 写「按钮整格隐藏」，2026-11-12 按实现定稿为置灰不隐藏（契约 §9.1 已收口）。按钮动作只交给当前数据页，由数据页决定目标 offset 并在有未提交更改时拒绝——状态栏不自己算页码。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
 | load | 当前标签不是表标签 | 摘要整格隐藏（不留「未打开表」占位），四个翻页按钮一律置灰，不出现「看起来能点」的按钮 | `src/shell.rs:1059、src/shell.rs:1077、src/shell.rs:1166` |
+| load | 表工作区有未确认输入 | 当前动作暂不可用，先处理输入。 | `src/data_page.rs::status_snapshot / row_ops_state` |
 
 ### `status_bar.row1.pager.first` 「首页」按钮
 
@@ -3452,24 +3465,24 @@ kind `control` · status `active` · parent `tabs`
 
 - 样式：槽位 `dialogs`；尺寸 `badge_min_height`
 - 无障碍：可访问名「关闭标签？」
-- 同步：Linux done（tests/ui/linux/results/run.x16Mog9W/report.json：空草稿直接关闭，有 SQL 时取消/放弃，执行成功后仍保护；tests/ui/linux/results/run.3jtK5EPM/report.json 已绑定 SQL 与提交回归。）
+- 同步：Linux done（隔离 test_unconfirmed_input_guards_and_two_table_tabs 真实 Ctrl+W 显示未确认输入，取消后输入保留并可再关闭。test_review_combined_close_keeps_sql_and_result_edits 复验原有 SQL 保护。）
 - 实现备注：在有未保存 SQL、脏行、待提交结果、活动事务或执行中的查询时出现；默认响应与关闭响应都是「取消」（关闭窗口的叉不会变成放弃）。正文列出关闭的实际影响；未绑定 SQL 的放弃确认只说明将丢失草稿。被 `close-page` 信号拦下的那次关闭必须由 `close_page_finish(page, confirm)` 收尾：不回话页面会停在「正在关闭」，之后再点关闭毫无反应。按钮的破坏性 / 建议档：放弃（或回滚）是破坏性、保存是建议、取消是默认；数据页只有事务没有脏行时只给「回滚事务并关闭」+「取消」。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| load | 关闭有需要保护的内容或活动会话操作的标签 | 标题「关闭标签？」。查询页列出未保存 SQL、结果更改、事务和执行影响，提供取消与放弃。数据页继续提供原来的脏行或事务确认。 | `src/tabs.rs:256、src/tabs.rs:2729` |
+| load | 关闭有需要保护的内容或活动会话操作的标签 | 标题「关闭标签？」。查询页列出未保存 SQL、结果更改、事务和执行影响，提供取消与放弃。表数据页有未确认输入时明确列出并给取消与放弃。已确认草稿及事务使用原有确认分支。 | `src/tabs.rs:256、src/tabs.rs:2729` |
 
 ### `tabs.close_dialog.discard` 「放弃更改并关闭」/「回滚事务并关闭」
 
 kind `item` · status `active` · parent `tabs.close_dialog`
 
 - 无障碍：可访问名「放弃更改并关闭」
-- 同步：Linux done（tests/ui/linux/results/run.d98WgmUQ/report.json：test_03_sql.py 多个场景经原生对话框放弃 SQL；tests/ui/linux/results/run.x16Mog9W/report.json 关闭绑定中页面的资源清理。）
+- 同步：Linux done（隔离 test_unconfirmed_input_guards_and_two_table_tabs 真实 Ctrl+W 后确认放弃，只关闭发起的标签并保留另一标签。）
 - 实现备注：有脏行或需放弃 SQL 时文案是「放弃更改并关闭」；只有事务没有脏行时是「回滚事务并关闭」（关闭 = 回滚，不用「放弃」吓人）。两个文案都是破坏性档（destructive），默认焦点不落在它们上。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| click | 确认框在显示 | 丢弃本地草稿与新增行（有事务时随会话断开由后端回滚），再关页面：被拦下的那次关闭用 `close_page_finish(page, true)` 收尾 | `src/tabs.rs:2790、src/tabs.rs:2802、src/tabs.rs:2806、src/tabs.rs:2713` |
+| click | 确认框在显示 | 丢弃未确认输入、本地草稿与新增行（有事务时随会话断开由后端回滚），再关页面：被拦下的那次关闭用 `close_page_finish(page, true)` 收尾 | `src/tabs.rs:2790、src/tabs.rs:2802、src/tabs.rs:2806、src/tabs.rs:2713` |
 
 ### `tabs.close_dialog.save` 「保存并关闭」/「保存、提交事务并关闭」
 
@@ -3481,7 +3494,7 @@ kind `item` · status `active` · parent `tabs.close_dialog`
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| click | 确认框在显示且有脏行 | 先提交脏行 → 再提交标签自己的事务 → 最后摘页面；提交失败时标签保留，页内提示「保存失败：事务处于「<标签>」，标签未关闭。请处理事务后再关闭。」 | `src/tabs.rs:2808、src/tabs.rs:2359、src/tabs.rs:2401` |
+| click | 确认框在显示且只有可应用的本地草稿，没有未确认输入 | 先提交脏行 → 再提交标签自己的事务 → 最后摘页面；提交失败时标签保留，页内提示「保存失败：事务处于「<标签>」，标签未关闭。请处理事务后再关闭。」 | `src/tabs.rs:2808、src/tabs.rs:2359、src/tabs.rs:2401` |
 
 ### `tabs.close_dialog.cancel` 「取消」
 

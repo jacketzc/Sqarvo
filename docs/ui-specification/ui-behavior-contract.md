@@ -82,7 +82,7 @@ DDL 与表信息两页、状态与提示行）。表信息的显式刷新入口�
 | 下一个标签 | `Ctrl+Tab` | 选中 `AdwTabView` 的下一个标签；最后一个再往后**回绕到第一个**（`Objects` 也在循环里）。`AdwTabView` 自带的同名快捷键已摘掉，只剩这一条路径 | `src/ui.rs:305`、`src/ui.rs:4535`、`src/tabs.rs:2004` |
 | 上一个标签 | `Ctrl+Shift+Tab` | 与上一行反向：第一个再往前回绕到最后一个 | `src/ui.rs:306`、`src/ui.rs:4544`、`src/tabs.rs:2004` |
 | 直选第 N 个标签 | `Alt+1`…`Alt+9` | 选中第 N 个标签（1 起，`Objects` 算第 1 个）；超出当前标签数时**什么都不做**（不弹框、不崩），只记一行 `[tabs] Alt+3：只有 2 个标签，忽略` | `src/ui.rs:307-309`、`src/ui.rs:4554-4566`、`src/tabs.rs:2024` |
-| 刷新当前表 / 对象树 | `F5` | 当前标签是表数据页 → 刷当前表（保持排序 / 筛选、回到第 1 页；脏行守卫照旧）；否则刷整棵对象树；Objects 活动时也刷新其当前范围。**菜单里已不列「视图 → 刷新」**，只保留这条快捷键 | `src/ui.rs:296`、`src/ui.rs:2422-2457`、`src/ui.rs:4582` |
+| 刷新当前表 / 对象树 | `F5` | 当前标签是表数据页 → 刷当前表（保持排序 / 筛选、回到第 1 页；未确认输入或本地草稿阻止表与 Inspector 刷新）；否则刷整棵对象树；Objects 活动时也刷新其当前范围。**菜单里已不列「视图 → 刷新」**，只保留这条快捷键 | `src/ui.rs:296`、`src/ui.rs:2422-2457`、`src/ui.rs:4582` |
 | 聚焦导航搜索 | `Ctrl+F` | 工作区外壳中请求展开导航并聚焦对象树搜索框 | `src/ui.rs`（`win.focus-search`） |
 | 聚焦 Objects 检索 | `Ctrl+Shift+F` | 固定 Objects 页活动时聚焦页内检索框 | `src/ui.rs`（`win.focus-objects-filter`） |
 | 清除 Objects 检索 | `Esc` | 检索框内清空关键词，保持输入焦点 | `src/tabs.rs::ObjectsPage::new` |
@@ -91,6 +91,8 @@ DDL 与表信息两页、状态与提示行）。表信息的显式刷新入口�
 | 取消查询 | `Esc` | 编辑器内生效；幂等（重复点不报错、不发 RPC）。**菜单「查询」整项不挂**，只保留快捷键与查询页按钮 | `src/sql_page.rs:239-245`、`src/sql_page.rs:308-325`、`src/ui.rs:4616`（`win.cancel`） |
 | 关闭表格工具面板 | `Esc` | 关闭当前原生弹层并放弃未应用草稿；下拉选项展开时先收起下拉选项。 | `src/data_page.rs::connect_top_toolbar` |
 | 表数据网格选择 | 方向键、`Shift`+方向键、`Ctrl+A`、`Esc` | 仅表数据网格浏览焦点，移动、扩展、全选当前页或清选区。文本输入保留原生快捷键，普通 Tab 沿用原生焦点链。 | `src/data_page/selection.rs::grid_key` |
+| 表数据编辑 | `F2`、`Enter`、`Tab`、`Shift+Tab`、`Esc` | 详见 `data_page.editor`。输入法组合与文本自身的快捷键由原生控件处理。 | `src/data_page/selection.rs::grid_key` |
+| 表数据撤销与应用 | `Ctrl+Z`、`Ctrl+S` | 网格浏览焦点中撤销本地工作区操作或应用已确认草稿。显式事务由 Commit 提交。 | `src/data_page/selection.rs::grid_key` |
 | 列表移动 / 激活 | `↑` `↓` / `Enter` | GTK 默认；`Enter` 等同双击（树与 `Objects` 页三列表格） | `src/tree.rs:1813`、`src/tabs.rs:909-925` |
 | 界面密度升一档 | `Ctrl+Plus`（`Ctrl+KP_Add`、`Ctrl+=`） | 见组件 `shell.density`：目标档在当前显示器放不下时忽略并记日志，已在最高档时同样忽略 | `src/ui.rs:357-366`、`src/ui.rs:4859` |
 | 界面密度降一档 | `Ctrl+minus`（`Ctrl+KP_Subtract`） | 见组件 `shell.density`；已在 `compact` 时忽略 | `src/ui.rs:365`、`src/ui.rs:4868` |
@@ -107,8 +109,8 @@ DDL 与表信息两页、状态与提示行）。表信息的显式刷新入口�
 | 回滚事务 | 有活动事务 | 标题「回滚事务？」；有脏行时正文写明会丢弃数据库侧变更与 N 行界面更改；按钮 取消 / 回滚（破坏性，默认取消） | `src/data_page.rs:4485-4530` |
 | 断开连接 | 已连接 | 标题「断开连接？」；说明只关浏览会话、数据页另一条会话仍可看已加载数据；按钮 取消 / 断开连接（破坏性，默认取消） | `src/ui.rs:2954-3009` |
 | 删除已保存连接 | 连接在配置里 | 标题「删除连接？」；按钮 取消 / 删除连接（破坏性，默认取消） | `src/ui.rs:1310-1389` |
-| 关闭单个标签 | 未保存 SQL、脏行、待提交的结果行、活动事务或执行中的查询 | 标题「关闭标签？」。按实际影响和可执行动作显示确认按钮，默认取消。逐组件行为见 `tabs.close_dialog` | `src/tabs.rs::TabSet::on_close_page` |
-| 关闭窗口、退出应用或换语言重启 | 任何标签有需保护的 SQL、未提交更改、活动事务或执行中的查询 | 标题「有未提交的更改」。逐表列出数据编辑，逐标签列出未保存 SQL 和会话操作。取消保留工作区，放弃后才继续退出或换语言。 | `src/ui.rs::confirm_close_with_dirty` |
+| 关闭单个标签 | 未保存 SQL、未确认输入、脏行、待提交的结果行、活动事务或执行中的查询 | 标题「关闭标签？」。按实际影响和可执行动作显示确认按钮，默认取消。逐组件行为见 `tabs.close_dialog` | `src/tabs.rs::TabSet::on_close_page` |
+| 关闭窗口、退出应用或换语言重启 | 任何标签有需保护的 SQL、未提交更改、活动事务或执行中的查询 | 标题「有未提交的更改」。逐表列出数据编辑及未确认输入，逐标签列出未保存 SQL 和会话操作。取消保留工作区，放弃后才继续退出或换语言。 | `src/ui.rs::confirm_close_with_dirty` |
 | 覆盖已存在的导出文件 | 目标路径存在 | 再确认一次；默认**不覆盖**（默认取消） | `src/export_ui.rs:607-668` |
 | 重启本地服务 | 后端失效 | 使用「Sqarvo 需要重启」对话框，恢复在原窗口保留现有工作区和 SQL 缓冲区，失效会话禁用。 | `src/ui.rs::restart_software` |
 

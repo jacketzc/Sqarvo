@@ -74,7 +74,7 @@ source = "src/window_size.rs:365、src/window_size.rs:429"
 [[component.interaction]]
 trigger = "click"
 precondition = "点标题栏的关闭按钮"
-result = "窗口关闭、应用退出和语言切换重启共用关闭守卫。逐表列出脏行，逐标签列出未保存 SQL 及活动事务、待提交结果或执行中的查询。选「取消」保留工作区和编辑；选「放弃更改并退出」才继续。等 worker 回报 `ShutdownComplete` 后销毁窗口"
+result = "窗口关闭、应用退出和语言切换重启共用关闭守卫。逐表列出脏行和未确认输入，逐标签列出未保存 SQL 及活动事务、待提交结果或执行中的查询。选「取消」保留工作区和编辑；选「放弃更改并退出」才继续。等 worker 回报 `ShutdownComplete` 后销毁窗口"
 source = "src/ui.rs:414、src/ui.rs:985、src/ui.rs:972"
 
 [[component.interaction]]
@@ -88,8 +88,8 @@ platform_notes.windows = "位置可恢复（Linux 不可）：记忆矩形先钳
 
 [component.sync.linux]
 state = "done"
-spec_hash = "4e433871695f"
-evidence = "tests/ui/linux/results/run.DmA8Fxr9/report.json：关窗、退出和语言重启的草稿保护。tests/ui/linux/results/run.ID18uRL0/report.json：关闭取消同时保留 SQL、待提交结果及会话。"
+spec_hash = "db5847e1120d"
+evidence = "隔离 test_unconfirmed_input_guards_and_two_table_tabs 使用 Ctrl+Shift+W 真实关窗，核对未确认输入列出、取消后输入保留。test_05_disconnect.py 验证正常退出资源回收。"
 
 [[component]]
 id = "shell.header"

@@ -3183,6 +3183,14 @@ impl Workspace {
     /// 与「表 → 刷新当前表」、状态栏 `⟳` 同一条入口，保持排序 / 筛选、回到第 1 页，
     /// 有未提交更改时照旧被脏行守卫拒绝。其它标签（查询 / `Objects` / 启动态）走整棵树。
     fn refresh(&self) {
+        if let Some(data) = self.tabs.data_page()
+            && !data.refresh_available()
+        {
+            // Keep the guarded table command and its reason. Neither table data
+            // nor the Inspector should send a refresh for a rejected F5.
+            data.perform_row_op(crate::data_page::RowOp::Refresh);
+            return;
+        }
         // 主动刷新不能被钉住身份去重拦截：对象没变也重新查当前子页。
         self.inspector.force_reload();
         if self.tabs.current_id().as_deref() == Some(crate::tabs::OBJECTS_TAB_ID) {

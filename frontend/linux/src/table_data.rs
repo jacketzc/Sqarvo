@@ -919,33 +919,42 @@ impl TableDraft {
         column: usize,
         value: ColumnValue,
     ) -> Result<(), String> {
-        let read_only = self.read_only.clone();
-        let spec = self
-            .columns
-            .get(column)
-            .ok_or_else(|| {
-                l10n::tf(
-                    "data_page.col_index_missing",
-                    &[("index", column.to_string())],
-                )
-            })?
-            .clone();
+        self.validate_cell(row, column, &value)?;
+        self.replace_cell(row, column, value);
+        Ok(())
+    }
+
+    /// Validate a typed edit without modifying any row. Bulk local operations validate
+    /// every candidate before applying their first delta.
+    pub(crate) fn validate_cell(
+        &self,
+        row: usize,
+        column: usize,
+        value: &ColumnValue,
+    ) -> Result<(), String> {
+        let spec = self.columns.get(column).ok_or_else(|| {
+            l10n::tf(
+                "data_page.col_index_missing",
+                &[("index", column.to_string())],
+            )
+        })?;
         if !self.editable() {
-            return Err(read_only.unwrap_or_else(|| l10n::t("data_page.no_pk_no_edit").to_owned()));
+            return Err(self
+                .read_only
+                .clone()
+                .unwrap_or_else(|| l10n::t("data_page.no_pk_no_edit").to_owned()));
         }
-        if !spec.type_editable() {
-            return Err(spec.type_not_editable_reason().unwrap_or_else(|| {
-                l10n::tf(
-                    "data_page.col_not_editable",
-                    &[("column", spec.name.clone())],
-                )
-            }));
+        if let Some(reason) = spec.type_not_editable_reason() {
+            return Err(reason);
         }
-        let draft_row = self
+        let row = self
             .rows
-            .get_mut(row)
+            .get(row)
             .ok_or_else(|| l10n::tf("data_page.row_index_missing", &[("row", row.to_string())]))?;
-        if draft_row.deleted {
+        if row.removed || row.current.get(column).is_none() {
+            return Err(l10n::t("data_page.row_removed").to_owned());
+        }
+        if row.deleted {
             return Err(l10n::t("data_page.row_marked_deleted_comma").to_owned());
         }
         if ValueKind::try_from(value.kind) == Ok(ValueKind::Null) && !spec.nullable {
@@ -954,13 +963,24 @@ impl TableDraft {
                 &[("column", spec.name.clone())],
             ));
         }
-        draft_row.current[column] = value;
-        // 只比较语义值（kind + oneof）：`original_type_name` / `truncated` 是传输
-        // 细节，不参与「值是否被改过」的判定，否则按类型转换后回填同一个值也会被
-        // 误判为脏行。
-        draft_row.dirty[column] =
-            !same_value(&draft_row.current[column], &draft_row.original[column]);
         Ok(())
+    }
+
+    /// Install a previously validated value or a value from this row's Undo delta.
+    pub(crate) fn replace_cell(
+        &mut self,
+        row: usize,
+        column: usize,
+        value: ColumnValue,
+    ) -> ColumnValue {
+        let row = &mut self.rows[row];
+        row.dirty[column] = !same_value(&value, &row.original[column]);
+        std::mem::replace(&mut row.current[column], value)
+    }
+
+    /// Set a local delete flag after resolving the row identity and eligibility.
+    pub(crate) fn replace_deleted(&mut self, row: usize, deleted: bool) -> bool {
+        std::mem::replace(&mut self.rows[row].deleted, deleted)
     }
 
     /// 标记删除一行。
@@ -1063,6 +1083,11 @@ impl TableDraft {
     ) -> Vec<RowFailure> {
         use crate::proto::services::v1::ChangeOutcome;
 
+        let key_fields: Vec<_> = self
+            .primary_key
+            .iter()
+            .filter_map(|name| self.columns.iter().position(|column| &column.name == name))
+            .collect();
         let mut failures = Vec::new();
         for result in results {
             let Some(target) = batch
@@ -1081,6 +1106,10 @@ impl TableDraft {
                             row.deleted = false;
                         } else {
                             row.original.clone_from(&row.current);
+                            row.key = key_fields
+                                .iter()
+                                .filter_map(|&index| row.original.get(index).cloned())
+                                .collect();
                             row.dirty.iter_mut().for_each(|dirty| *dirty = false);
                         }
                     }
@@ -1116,7 +1145,7 @@ impl TableDraft {
 }
 
 /// 值是否语义相等（忽略 `original_type_name` / `truncated` 等传输细节）。
-fn same_value(left: &ColumnValue, right: &ColumnValue) -> bool {
+pub(crate) fn same_value(left: &ColumnValue, right: &ColumnValue) -> bool {
     ValueKind::try_from(left.kind).ok() == ValueKind::try_from(right.kind).ok()
         && left.value == right.value
 }
@@ -1438,20 +1467,12 @@ pub struct InsertCell {
     pub default_hint: Option<String>,
 }
 
-/// 打开新行编辑器时的初始三态。
-///
-/// 双击单元格的意图是「填值」，所以从「省略」态进入时也把「省略该列」显示为**不勾**、输入框可用；
-/// 但用户若什么都没输入就点应用，仍维持省略（与打开前的草稿一致），不会悄悄写成空串 / NULL。
+/// Values for opening the editor in the insert draft's actual mode.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InsertEditorInitial {
-    /// 输入框初始值。
     pub text: String,
-    /// 「显式 NULL」勾选。
     pub is_null: bool,
-    /// 「省略该列」勾选（进入编辑器时恒为 false）。
     pub is_omit: bool,
-    /// 从省略态进入、且用户没有输入任何文本时，应用仍维持省略。
-    pub keep_omit_on_empty: bool,
 }
 
 impl InsertCell {
@@ -1461,27 +1482,24 @@ impl InsertCell {
         matches!(self.mode, InsertMode::Omit)
     }
 
-    /// 新行编辑器打开时的三态：省略默认不勾，双击即可开始输入。
+    /// Preserve Value, NULL and Default as separate choices.
     #[must_use]
     pub fn editor_initial(&self) -> InsertEditorInitial {
         match &self.mode {
             InsertMode::Omit => InsertEditorInitial {
                 text: String::new(),
                 is_null: false,
-                is_omit: false,
-                keep_omit_on_empty: true,
+                is_omit: true,
             },
             InsertMode::Null => InsertEditorInitial {
                 text: String::new(),
                 is_null: true,
                 is_omit: false,
-                keep_omit_on_empty: false,
             },
             InsertMode::Text(text) => InsertEditorInitial {
                 text: text.clone(),
                 is_null: false,
                 is_omit: false,
-                keep_omit_on_empty: false,
             },
         }
     }
@@ -1574,12 +1592,25 @@ impl InsertDraft {
     ///
     /// 解析失败时**不改**草稿：错误提示与「什么都没发生」必须同时成立。
     pub fn set_text(&mut self, index: usize, text: &str) -> Result<(), String> {
+        self.set_text_mode(index, text, false)
+    }
+
+    /// Set the Value mode chosen in the table insert editor. Its explicit NULL mode
+    /// remains separate even when the common parser maps an empty numeric input to NULL.
+    pub(crate) fn set_explicit_text(&mut self, index: usize, text: &str) -> Result<(), String> {
+        self.set_text_mode(index, text, true)
+    }
+
+    fn set_text_mode(&mut self, index: usize, text: &str, explicit: bool) -> Result<(), String> {
         let column = self.index_of(index)?.clone();
         if let Some(reason) = column.type_not_editable_reason() {
             return Err(reason);
         }
         let parsed = parse_cell_input(text, &column)?;
         let mode = if ValueKind::try_from(parsed.kind) == Ok(ValueKind::Null) {
+            if explicit {
+                return Err(l10n::t("data_page.explicit_null_required").to_owned());
+            }
             // 空文本落到 NULL（数值/时间列）：显示成 NULL，而不是留着空串假装没填。
             InsertMode::Null
         } else {
@@ -1607,6 +1638,46 @@ impl InsertDraft {
         self.index_of(index)?;
         self.cells[index].mode = InsertMode::Omit;
         Ok(())
+    }
+
+    pub(crate) fn replace_mode(&mut self, index: usize, mode: InsertMode) -> InsertMode {
+        std::mem::replace(&mut self.cells[index].mode, mode)
+    }
+
+    /// Retained allocation estimate for removing a single local insert draft.
+    pub(crate) fn undo_bytes(&self) -> usize {
+        use crate::column_info::ColumnDefaultState;
+        let columns = self
+            .columns
+            .iter()
+            .map(|column| {
+                let default = match &column.default_value {
+                    ColumnDefaultState::Expression(text) => text.capacity(),
+                    _ => 0,
+                };
+                column.name.capacity()
+                    + column.type_label.capacity()
+                    + default
+                    + column.character_set.as_ref().map_or(0, String::capacity)
+                    + column.collation.as_ref().map_or(0, String::capacity)
+            })
+            .sum::<usize>();
+        let cells = self
+            .cells
+            .iter()
+            .map(|cell| {
+                cell.default_hint.as_ref().map_or(0, String::capacity)
+                    + match &cell.mode {
+                        InsertMode::Text(text) => text.capacity(),
+                        _ => 0,
+                    }
+            })
+            .sum::<usize>();
+        std::mem::size_of::<Self>()
+            + self.columns.capacity() * std::mem::size_of::<TableColumn>()
+            + self.cells.capacity() * std::mem::size_of::<InsertCell>()
+            + columns
+            + cells
     }
 
     /// 提交前的本地提醒（不阻止提交；服务端仍是最终判定者）。
@@ -1873,8 +1944,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn insert_editor_opens_with_omit_unchecked_from_every_mode() {
-        // 双击意在填值：三种草稿态打开编辑器时「省略该列」都不能默认勾上。
+    fn insert_editor_opens_in_the_actual_draft_mode() {
         let cases = [
             (InsertMode::Omit, true),
             (InsertMode::Null, false),
@@ -1886,8 +1956,7 @@ mod tests {
                 default_hint: None,
             };
             let initial = cell.editor_initial();
-            assert!(!initial.is_omit, "省略框必须默认不勾：{cell:?}");
-            assert_eq!(initial.keep_omit_on_empty, keep_omit, "{cell:?}");
+            assert_eq!(initial.is_omit, keep_omit, "{cell:?}");
         }
     }
 

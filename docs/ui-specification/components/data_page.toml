@@ -151,11 +151,17 @@ precondition = "有效会话支持事务，当前无事务、无未提交更改�
 result = "打开开始事务配置。确认后才发送 BeginTransaction，取消关闭配置"
 source = "src/data_page.rs::open_txn_chooser"
 
+[[component.interaction]]
+trigger = "load"
+precondition = "有尚未确认的编辑输入"
+result = "禁用 Tx。处理输入后按现有事务资格恢复。"
+source = "src/data_page.rs::update_buttons"
+
 [component.sync.linux]
 state = "done"
-spec_hash = "bcfa961a1cad"
+spec_hash = "dcd37a686410"
 commit = ""
-evidence = "tests/ui/linux/test_21_data_page_top_toolbar.py::test_tx_configuration_read_only_and_rollback_default；tests/ui/linux/mariadb_catalog_probe.py：配置与取消零 Begin、驱动等级、只读回执。"
+evidence = "隔离 test_unconfirmed_input_guards_and_two_table_tabs 验证 Tx 禁用及零 Begin 请求。test_tx_configuration_read_only_and_rollback_default 验证原生隔离级别、只读事务和回执。"
 
 [[component]]
 id = "data_page.toolbar.commit_txn"
@@ -179,11 +185,17 @@ precondition = "事务可提交、无本地待处理更改或在途操作"
 result = "发出提交事务请求，收到成功回执后更新状态并安全重读"
 source = "src/data_page.rs::commit_transaction"
 
+[[component.interaction]]
+trigger = "load"
+precondition = "有未确认输入、本地草稿或写入结果不确定"
+result = "禁用 Commit，保留原会话与可恢复的编辑状态。"
+source = "src/data_page.rs::commit_transaction / update_buttons"
+
 [component.sync.linux]
 state = "done"
-spec_hash = "9c89d7fec8fb"
+spec_hash = "78d5c41de6f4"
 commit = ""
-evidence = "tests/ui/linux/test_21_data_page_top_toolbar.py::test_tx_configuration_read_only_and_rollback_default：草稿时禁用，实际 Commit 回执；隔离 GTK data_page::top_toolbar_tests::native_more_reuses_each_tool_and_its_anchor：注入失败禁用。"
+evidence = "隔离 test_undo_insert_and_delete_and_discard_inside_transaction 实际 Begin 后验证未确认输入禁用 Commit，Discard 后显式事务仍开启。"
 
 [[component]]
 id = "data_page.toolbar.rollback_txn"
@@ -207,11 +219,17 @@ precondition = "有活动事务（含失败态）"
 result = "先确认「回滚事务？」（有脏行时正文写「回滚事务将丢弃数据库侧的变更，并放弃 N 行未提交的界面更改。」），按钮 取消 / 回滚（破坏性，默认取消）；确认后回滚，圆点回到灰"
 source = "src/data_page.rs:5526、src/data_page.rs:4694"
 
+[[component.interaction]]
+trigger = "load"
+precondition = "有未确认输入"
+result = "先处理正在编辑的内容，再使用原有回滚确认。"
+source = "src/data_page.rs::rollback_transaction"
+
 [component.sync.linux]
 state = "done"
-spec_hash = "ef2e75d568a5"
+spec_hash = "f74902580d23"
 commit = ""
-evidence = "tests/ui/linux/test_21_data_page_top_toolbar.py::test_tx_configuration_read_only_and_rollback_default：默认取消、风险说明与真实回滚；tests/ui/linux/mariadb_catalog_probe.py：MariaDB 只读事务回滚。"
+evidence = "隔离 test_undo_insert_and_delete_and_discard_inside_transaction 验证未确认输入禁用回滚。test_tx_configuration_read_only_and_rollback_default 验证取消回滚确认与实际回滚。"
 
 [[component]]
 id = "data_page.toolbar.status_cluster"
@@ -376,11 +394,17 @@ precondition = "面板打开"
 result = "勾选更新单列。批量按钮按当前状态更新所有数据列。可见字段变动清除单元格选择并保留仍有效的整行选择。列显隐零 RPC。"
 source = "src/data_page.rs::toggle_all_columns"
 
+[[component.interaction]]
+trigger = "click"
+precondition = "当前字段有活动输入"
+result = "拦下隐藏该字段或全部隐藏的请求，并提示先暂存或取消；其他字段可正常显隐。"
+source = "src/data_page.rs::on_column_choice_toggled"
+
 [component.sync.linux]
 state = "done"
-spec_hash = "4ac2e855e36d"
+spec_hash = "cc4c858d412f"
 commit = ""
-evidence = "隔离 test_21_data_page_top_toolbar.py::test_columns_search_bulk_visibility_is_local 验证搜索、全量操作与零 RPC。test_23_data_page_selection.py::test_actions_detail_and_page_identity 验证 Cells 失效、全隐藏行号可选、恢复后 Rows 保留。"
+evidence = "隔离 test_unconfirmed_input_guards_and_two_table_tabs 验证编辑期间拒绝全部隐藏并保留缓冲。test_columns_search_bulk_visibility_is_local 验证原生搜索、单列和全部显隐。"
 
 [[component]]
 id = "data_page.toolbar.export"
@@ -606,8 +630,8 @@ source = "src/data_page.rs::navigate / show_open / scroll_to_top"
 
 [[component.interaction]]
 trigger = "load"
-precondition = "有脏行、标记删除或新行草稿"
-result = "翻页 / 排序 / 筛选 / 刷新一律拒绝，写「有未提交的更改：先提交或「放弃更改」再翻页/排序/筛选（翻页会替换整页数据）」"
+precondition = "有未确认输入、脏行、标记删除或新行草稿"
+result = "翻页、排序、筛选和刷新拒绝发出请求。未确认输入先提示暂存或取消，已暂存草稿提示提交或放弃。"
 source = "src/data_page.rs::dirty_guard / navigate / apply_browse_options"
 
 [[component.interaction]]
@@ -623,11 +647,25 @@ precondition = "表数据网格获得焦点"
 result = "方向键移动单元格焦点或整行模式的行焦点，Shift 扩展连续范围。Ctrl+A 按当前模式选满本页。无选区时默认选可见数据格，全隐藏时使用整行。Esc 清选区。普通 Tab 使用原生焦点导航。"
 source = "src/data_page/selection.rs::grid_key"
 
+[[component.interaction]]
+trigger = "key"
+keys = ["Ctrl+Z"]
+precondition = "表数据网格浏览焦点且存在可撤销的本地操作"
+result = "Ctrl+Z 撤销当前工作区最后一笔有效操作。编辑、标删、新增、恢复格和恢复行分别保留差量；每标签最多 100 笔或 8 MiB，应用合计 32 MiB，超限淘汰最旧记录。数据库已应用或结果不确定的变更不能通过本地撤销恢复。"
+source = "src/data_page/history.rs::undo_local"
+
+[[component.interaction]]
+trigger = "key"
+keys = ["Ctrl+S"]
+precondition = "表数据网格浏览焦点且有可应用的本地草稿"
+result = "Ctrl+S 走应用本地草稿入口及风险确认；显式事务仍需独立 Commit。"
+source = "src/data_page/selection.rs::grid_key"
+
 [component.sync.linux]
 state = "done"
-spec_hash = "7d734dbeaebf"
+spec_hash = "60564b6cfab5"
 commit = ""
-evidence = "隔离 test_23_data_page_selection.py：XTEST 鼠标、键盘、跨视口拖选、两标签、分页和刷新。test_22_data_page_grid.py 与 test_11_data_page_empty_table.py 验证原生列宽、虚拟化重绑、空态与新增行。"
+evidence = "隔离 test_23_data_page_selection.py 验证原生选择、滚动重绑、双标签和翻页。test_24_data_page_editing.py 验证键盘编辑、Ctrl+S、Ctrl+Z、零写入暂存及真实 SQLite Apply。隔离 GTK 验证原子候选和恢复差量。"
 
 [[component]]
 id = "data_page.grid.header"
@@ -735,7 +773,7 @@ source = "src/data_page/selection.rs::install_grid_selection / grid_hit"
 
 [[component.interaction]]
 trigger = "double_click"
-precondition = "单元格可编辑"
+precondition = "明确单一单元格且可编辑"
 result = "打开编辑（见 data_page.editor）；不可编辑时状态行给具体原因：「该行已标记删除：撤销删除后才能编辑」「列 X 的值被服务端截断…」等，不弹空编辑器"
 source = "src/data_page/selection.rs::install_grid_selection + src/data_page.rs::open_editor / edit_block_reason"
 
@@ -747,100 +785,78 @@ source = "src/data_page/selection.rs::install_grid_selection"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "5cd61d3f887e"
+spec_hash = "ef740c1df5f3"
 commit = ""
-evidence = "隔离 test_23_data_page_selection.py：真实单击、Ctrl、Shift、右击、拖选和 AT-SPI 选中态随重绑恢复。test_22_data_page_grid.py 验证双击编辑、特殊值与截断保护。既有 MariaDB grid probe 验证 DECIMAL、DATE 与 JSON 别名。"
+evidence = "隔离 test_24_data_page_editing.py 验证鼠标双击、格内文本与 Boolean、输入校验和重绑。test_22_data_page_grid.py::test_special_values_and_virtualized_rebinding 验证只读截断、脏格和真实服务端行已不存在。"
 
 [[component]]
 id = "data_page.editor"
 parent = "data_page"
-display_name = "单元格编辑器（标题 · 输入框 / 日期时间选择器 · 设为 NULL · 应用 / 取消）"
+display_name = "单元格编辑器（格内输入 · 完整编辑弹层）"
 kind = "container"
 status = "active"
-native_control = "gtk:GtkPopover（编辑器）+ GtkEntry + GtkMenuButton + GtkPopover（选择面板）+ GtkCalendar + 3×GtkSpinButton / winui:就地 TextBox（§7.1） / swift:—"
+native_control = "gtk:GtkText / GtkCheckButton / GtkPopover + GtkEntry + GtkTextView + GtkCalendar + GtkSpinButton"
 hand_drawn = true
-why_not_native = "GTK4 0.11 / libadwaita 0.9 没有时间选择器，也没有 AdwDateRow / AdwTimeRow / 日期选择对话框；日期用原生 GtkCalendar、时间用三个原生 GtkSpinButton 拼成复合件（L2，登记即可无需 ADR）。"
+why_not_native = "GTK 没有完整的日期时间编辑控件。复用原生 GtkCalendar 和时分秒 GtkSpinButton 组成选择器（L2）。"
 a11y.name = "编辑单元格"
 style.slot = "overlay"
+style.metrics = ["table_grid_font", "font_weight_cell", "table_grid_cell_padding", "table_grid_line", "table_tool_panel_width", "table_tool_panel_radius", "column_list_max_height"]
+style.tokens = ["accent_color", "error_color"]
 impl_notes = [
-  "同一个编辑器被三处复用：数据网格、单行「字段 · 值」视图的值列、查询结果区的单表编辑（open_cell_editor 是唯一实现）。",
-  "标题「编辑 <列> · <类型>」；输入框 +「设为 NULL（SQL 空值）」勾选 + 提示行 +「应用」/「取消」。编辑器内容宽 320 是代码常量，未进 metrics。",
-  "进入编辑时值**不被全选**、光标停在末尾（双击的目的是改值；全选会让选中底色压住原值，误按一个字符就整段替换），Ctrl+A 仍可全选。",
-  "可空列提示「空文本在文本列表示空字符串；要写 NULL 请勾选上方选项」；不可空列提示「该列不允许 NULL：请输入合法值」且 NULL 勾选禁用。",
-  "值转换失败时错误就地显示、编辑框不关（可以在原处改）。",
-  "写库时机：应用只改**界面草稿**，不落库；真正写库只有「提交」（ApplyRowChanges）。",
-  "新行用**另一套**编辑器（open_insert_editor）：多一个「省略该列（交给数据库默认值 / 自增）」态，与「设为 NULL」/ 文本三态互斥，省略的列不出现在 InsertRows 请求里；有默认值的列在省略态显示默认值原文（dim 样式 + 提示），不猜实际值。",
-  "新行编辑器打开时「省略该列」**默认不勾**（双击意在填值），输入框可用；从省略态进入但没输入任何值就点应用时仍维持省略，不悄悄写成空串 / NULL。提示行固定用可空 / 不可空那一条，不取省略态的长说明——后者换行会把弹层撑高，勾选前后大小不一致；长说明仍在网格单元格 tooltip 里。",
+  "每个工作区只有一个活动编辑目标。文本使用「格内值」可访问名称。编辑器按稳定的工作区、加载页、行和字段身份回挂；虚拟化控件不持有业务状态。",
+  "格内文本占用原值的内容区，沿用网格字体和对齐，整格描边承载焦点。",
+  "完整弹层使用统一工具弹层主题，分开显示字段标题和原始类型。长文本和 JSON 用原生多行输入。原有 SQL 结果编辑器沿用既有呈现及相同类型转换、资格和草稿模型。",
+  "新行打开时显示实际 Value / NULL / Default 状态。选 Value 后空字符串也可明确暂存；Default 继续省略字段，由数据库计算默认、自增或隐式值。NULL 仅可空列可用。",
   "日期时间字段（强类型 Date/Time/Datetime/Timestamp，以及 SQLite 声明为这些类型、实际以 Text 返回的列）用 `GtkEntry` + `GtkMenuButton`（`linked` 组合）：点日历按钮弹出独立 `GtkPopover`，面板里 `GtkCalendar` 选年月日、分隔线下三个带 Hour / Minute / Second 标题的 `GtkSpinButton` 选时分秒、底部「现在 / 应用」。面板打开时按输入框文本同步控件；旋钮显示两位、范围 0–23/0–59；手动输入格式不合法时输入框就地标红（空文本例外，保留新行省略语义）。它只是文本框的另一入口，写回文本按字段投影 Date=YYYY-MM-DD / Time=HH:MM:SS / Datetime·Timestamp=YYYY-MM-DD HH:MM:SS，NULL / 省略 / 提交路径完全不变。面板没有额外说明文字；日历保持自然宽度并居中，时间行旋钮等宽，两者左右对齐。",
-  "选择器精度到秒：原值带小数秒或时区时仍可直接编辑文本框保留；无法解析为日期时间的原值（SQLite 列里存了任意文本）会以当前时间初始化，并显示点名原值的警告说明应用会覆盖；新行空初值只初始化选择器、不写文本框，「省略该列」的默认语义不变。勾选「设为 NULL」/「省略该列」时选择器与文本框同步禁用。",
+  "选择器精度到秒：原值带小数秒或时区时仍可直接编辑文本框保留；无法解析为日期时间的原值（SQLite 列里存了任意文本）会以当前时间初始化，并显示点名原值的警告说明应用会覆盖；新行空初值只初始化选择器、不写文本框，「省略该列」的默认语义不变。选择 NULL 或 Default 时选择器与文本框同步禁用。",
 ]
 
 [[component.interaction]]
-trigger = "click"
-precondition = "输入合法（或勾选了设为 NULL）"
-result = "值写进界面草稿：单元格加脏色、行号变「●N」、状态圆点转强调色；编辑框收起。写库仍要等「提交」"
-source = "src/data_page.rs:582、src/data_page.rs:5705、src/data_page.rs:5742"
-
-[[component.interaction]]
-trigger = "click"
-precondition = "编辑框已打开"
-result = "「取消」直接收起、不改草稿（与从未打开等价）"
-source = "src/data_page.rs:582"
+trigger = "double_click"
+precondition = "单一可编辑格"
+result = "短 CHAR/VARCHAR 文本与简单数值格进入单行原生编辑，Boolean 使用紧凑原生复选控件。长文本、JSON、NULL、日期时间、新行和其他支持的复杂值打开完整弹层。初始文本保留，光标在末尾。"
+source = "src/data_page/editing.rs::start_grid_editor"
 
 [[component.interaction]]
 trigger = "key"
-keys = ["Esc"]
-precondition = "编辑框已打开"
-result = "收起编辑框并放弃本次输入（Linux：popover 的 Esc 收起等同取消）；不写草稿、不写库"
-source = "src/data_page.rs:582、src/data_page.rs:658"
+keys = ["F2", "Enter"]
+precondition = "网格浏览且只有一个明确格"
+result = "F2 或 Enter 走同一个混合编辑入口。多选保持浏览。"
+source = "src/data_page/selection.rs::grid_key"
 
 [[component.interaction]]
 trigger = "key"
-keys = ["Enter"]
-precondition = "就地编辑态（Windows 口径）"
-result = "把输入提交到**本地暂存**（不落库）、单元格转脏；Linux 的编辑框是 应用 / 取消 两个按钮的形态，Enter 不提交（见 platform_notes.linux），最终草稿与提交口径一致"
-source = "src/data_page.rs:582、src/data_page.rs:5742"
-
-[[component.interaction]]
-trigger = "key"
-keys = ["F2"]
-precondition = "网格有选中单元格"
-result = "进入编辑（与双击同一入口）；Linux 未绑 F2 —— 双击是唯一编辑入口（见 platform_notes.linux）"
-source = "src/data_page.rs:5577"
+keys = ["Enter", "Tab", "Shift+Tab", "Esc"]
+precondition = "格内编辑且输入法当前没有正在组合的文本"
+result = "Enter 校验并暂存，下一行保持同字段；Tab 和 Shift+Tab 在本页向后或向前到可操作格，边界退出编辑并交还原生焦点导航。失败保留输入和焦点并说明原因。Esc 取消本次输入。"
+source = "src/data_page/selection.rs::grid_key / advance_edit"
 
 [[component.interaction]]
 trigger = "click"
-precondition = "编辑框已打开、点了编辑框以外的任何位置"
-result = "Linux：popover 自动收起，等同取消（没点「应用」就什么都没改）；Windows：按「暂存」处理，输入进本地草稿"
-source = "src/data_page.rs:590、src/data_page.rs:582"
+precondition = "正在格内编辑且单击其他格"
+result = "合法才暂存和改变选择；非法保持编辑目标和输入。所有暂存均为本地操作。"
+source = "src/data_page/editing.rs::finish_inline"
+
+[[component.interaction]]
+trigger = "click"
+precondition = "完整弹层内应用合法输入"
+result = "重新核对工作区、页、稳定行列、草稿资格，然后暂存。取消、Esc 和点击外部网格时放弃本次输入。切到其他标签仍保留原工作区编辑。"
+source = "src/data_page/editing.rs::FullEditor / src/data_page/selection.rs::resolve_full_target"
 
 [[component.interaction]]
 trigger = "load"
-precondition = "日期时间字段的编辑器打开（含新行）"
-result = "点 GtkMenuButton 日历图标弹出选择面板：GtkCalendar 选日期、三个 GtkSpinButton 选时分秒（Hour / Minute / Second），底部「现在」填当前时间、「应用」写回文本框并收起；面板打开时按当前输入同步控件，手动输入格式错误就地标红；勾「设为 NULL」/「省略该列」时同步禁用"
-source = "src/data_page.rs:590、src/data_page.rs:3587"
+precondition = "日期时间字段打开，含新增行"
+result = "日历和时分秒选择器写回到编辑文本。手输小数秒与时区按原有转换处理；无法解析的现存值显示覆盖警告。"
+source = "src/datetime_picker.rs::attach"
 
-[[component.interaction]]
-trigger = "load"
-precondition = "原值无法解析为日期时间"
-result = "选择器填当前时间，文本框同步写规范文本；另显示点名原值的警告「原值「X」无法解析为日期时间，已填入当前时间；点「应用」将覆盖原值」，不静默覆盖"
-source = "src/data_page.rs:627、l10n/data_page.toml:editor_picker_unparseable"
-
-platform_notes.linux = "编辑是弹层形态（GtkPopover + 应用 / 取消），没有格内就地编辑：未绑 F2，Enter 不提交，点别处 = 取消（未应用则无改动）。日期时间字段多一行日历 + 时分秒旋钮；无窗口管理器焦点时弹层会被关闭，功能验收以 --qa-open-editor 的构建日志为准。"
 platform_notes.windows = "§7.1：双击单元格或 F2 进入格内就地编辑；Enter 提交到本地暂存（不落库）、Esc 取消、点到别处按暂存处理；Ctrl+S 提交、Ctrl+Z 撤销；超过 100 行或含删除时弹 ContentDialog 模态确认（破坏性按钮默认「取消」，frontend/windows/Sqarvo.Windows/Views/ShellView.Data.cs:1234）；日期时间字段仍用纯文本框，尚无原生选择器（Linux 侧为 Entry 日历图标 + 独立面板里的 GtkCalendar + 3×GtkSpinButton）；本机无 dotnet 未编译 / 未运行，交互待实机确认。"
 platform_notes.macos = "§7.1 未记录。"
 
-[[component.interaction]]
-trigger = "click"
-precondition = "在已打开的完整编辑器中应用"
-result = "应用时复核捕获的工作区、页、列和行身份及编辑资格。过期目标提示重新打开编辑器，当前草稿不变。"
-source = "src/data_page/selection.rs::resolve_edit_target"
-
 [component.sync.linux]
 state = "done"
-spec_hash = "8fae3c496329"
+spec_hash = "33eaf5eae861"
 commit = ""
-evidence = "隔离 test_22_data_page_grid.py 与 test_10_data_page_insert_editor.py 验证真实双击、截断拒绝及新增行编辑。test_23_data_page_selection.py 验证详情字段编辑。隔离 GTK stale_grid_commands_reject_reused_positions 验证旧编辑目标失效。"
+evidence = "隔离 test_24_data_page_editing.py 验证 Native Entry、Boolean、长文本、日期秒与手输精度、输入保护及 SQLite 实写。test_10_data_page_insert_editor.py 验证 Value/NULL/Default 与真实 SQLite 三态写入。test_13_data_page_datetime_picker.py 验证原值警告。隔离 GTK 验证强类型 JSON 多行与切出回挂。 格内文本改用原生 GtkText 后，run.IRdD6MQa 复验可访问文本框、鼠标与键盘、非法输入保留、滚动重绑、密度切换及关闭守卫。"
 
 [[component]]
 id = "data_page.row_menu"
@@ -970,11 +986,17 @@ precondition = "无选区 / 换表 / 重新读取 / 旧目标失效"
 result = "没有有效目标时禁用切换，旧目标失效时回到按行浏览并清空详情"
 source = "src/data_page.rs:2074、src/data_page.rs:4304"
 
+[[component.interaction]]
+trigger = "load"
+precondition = "网格或详情有未确认输入"
+result = "处理当前输入后再切换展示形式。"
+source = "src/data_page.rs::toggle_detail_view"
+
 [component.sync.linux]
 state = "done"
-spec_hash = "4195bafa5bcf"
+spec_hash = "beeab0c298b7"
 commit = ""
-evidence = "隔离 test_23_data_page_selection.py::test_actions_detail_and_page_identity：单格所属行、复数格焦点行、结果顺序第一行、实际字段编辑、清选与页替换回网格。用 RPC 计数核对视图切换。"
+evidence = "隔离 test_actions_detail_and_page_identity 验证详情焦点、字段编辑和返回。test_unconfirmed_input_guards_and_two_table_tabs 验证未确认输入禁用详情切换。"
 
 [[component]]
 id = "data_page.filter_panel"
@@ -1006,11 +1028,17 @@ precondition = "筛选面板打开"
 result = "清空只作用于筛选草稿，关闭放弃草稿，两者均不发查询"
 source = "src/data_page.rs::clear_browse_draft"
 
+[[component.interaction]]
+trigger = "load"
+precondition = "有未确认输入"
+result = "弹层仍可修改条件草稿，「应用」禁用并说明原因。"
+source = "src/data_page.rs::browse_block_reason"
+
 [component.sync.linux]
 state = "done"
-spec_hash = "43717d8fae33"
+spec_hash = "619e52572213"
 commit = ""
-evidence = "tests/ui/linux/test_21_data_page_top_toolbar.py::test_filter_sort_publish_only_success_and_retry：关闭、有效条件、真实失败解锁及重试。 隔离 GTK native_more_reuses_each_tool_and_its_anchor：v2 内嵌资源解析及实际控件图标引用。"
+evidence = "隔离 test_unconfirmed_input_guards_and_two_table_tabs 验证筛选条件可编辑而未确认格内输入拦下应用。test_filter_sort_publish_only_success_and_retry 验证独立草稿、真实 SQLite 失败、重试及发布。"
 
 [[component]]
 id = "data_page.filter_panel.condition_composer"
@@ -1205,11 +1233,17 @@ precondition = "排序面板打开"
 result = "清空只作用于排序草稿，关闭放弃草稿，两者均不发查询"
 source = "src/data_page.rs::clear_browse_draft"
 
+[[component.interaction]]
+trigger = "load"
+precondition = "有未确认输入"
+result = "弹层仍可修改条件草稿，「应用」禁用并说明原因。"
+source = "src/data_page.rs::browse_block_reason"
+
 [component.sync.linux]
 state = "done"
-spec_hash = "99cd0f610f8b"
+spec_hash = "f7c5559a170f"
 commit = ""
-evidence = "tests/ui/linux/test_21_data_page_top_toolbar.py：独立排序草稿、真实失败、重试及条件组合。 隔离 GTK native_more_reuses_each_tool_and_its_anchor：v2 内嵌资源解析及实际控件图标引用。"
+evidence = "隔离 test_unconfirmed_input_guards_and_two_table_tabs 验证未确认格内输入拦下排序应用。test_browse_reply_stays_with_background_workspace 验证迟到回执仍归原标签。"
 
 [[component]]
 id = "data_page.txn_chooser"
@@ -1318,11 +1352,17 @@ precondition = "新增行提交失败（如 NOT NULL 字段留空导致整批回
 result = "不再弹页首横幅：全文提示进 data_page.toolbar.status_cluster 的可见过程消息（点名字段 + 整批回滚 + 草稿保留 + 错误码，窄时省略、悬停给全文），不另弹逐行错误列表；草稿行保留，修正后可再次提交；不提供「重启 Sqarvo」按钮"
 source = "src/data_page.rs:3558、src/data_page.rs:3607"
 
+[[component.interaction]]
+trigger = "load"
+precondition = "工作区失去数据库会话且仍有活动输入"
+result = "横幅说明输入保留在原工作区，数据库写入禁用。"
+source = "src/data_page.rs::mark_disconnected"
+
 [component.sync.linux]
 state = "done"
-spec_hash = "d321694fce31"
+spec_hash = "62f81a9a12c3"
 commit = ""
-evidence = "§5.6 只读 / 断连；show_read_only_banner + mark_disconnected"
+evidence = "隔离 test_losing_workspace_session_preserves_unconfirmed_input 实际终止合成伴生进程后核对横幅、原输入及独立 SQLite 零写入。"
 
 [[component]]
 id = "data_page.errors"
@@ -1345,11 +1385,17 @@ precondition = "提交批次里有失败行"
 result = "逐行列出「第 N 行：[code] 原因」（如 table_data.row_deleted / table_data.rows_affected_mismatch）；块可见、已加载行保留；状态行与横幅同时给汇总"
 source = "src/data_page.rs:6991、src/data_page.rs:4573"
 
+[[component.interaction]]
+trigger = "load"
+precondition = "收到批次应用结果"
+result = "成功和已经不存在的行退出本地撤销；明确整批回滚时保留本地历史。结果不确定时停止写入和撤销，等待核对并重新读取。"
+source = "src/data_page.rs::show_applied / show_failure"
+
 [component.sync.linux]
 state = "done"
-spec_hash = "437c40c53168"
+spec_hash = "d74ab7bfe966"
 commit = ""
-evidence = "§5.4 提交结果；show_applied → show_failures"
+evidence = "隔离 test_real_partial_apply_retires_only_nonlocal_undo 实测 SQLite 部分结果、逐行已删除错误和 Undo。隔离 GTK 正常取消与未知回执注入单列验证。"
 
 [[component]]
 id = "data_page.query_edit"

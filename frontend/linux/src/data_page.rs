@@ -60,7 +60,12 @@ use crate::table_data::{
     TableDraft, TransactionBadge, TxnStatus, begin_summary, edit_text, isolation_options,
 };
 
+mod editing;
+mod history;
 mod selection;
+
+use editing::{ActiveEdit, FullEditor, FullValue};
+use history::{Delta, History};
 
 pub use selection::SelectionMode;
 use selection::{EditTarget, GridSelection, RowId};
@@ -233,6 +238,7 @@ pub struct DirtyTabSummary {
     pub deletes: usize,
     /// 是否有未提交的「新增行」草稿。
     pub insert: bool,
+    pub unconfirmed_input: bool,
 }
 
 impl DirtyTabSummary {
@@ -253,6 +259,9 @@ impl DirtyTabSummary {
                 i64::try_from(self.deletes).unwrap_or(i64::MAX),
                 &[("count", self.deletes.to_string())],
             ));
+        }
+        if self.unconfirmed_input {
+            parts.push(l10n::t("data_page.dirty_summary_unconfirmed").to_owned());
         }
         if self.insert {
             parts.push(l10n::t("data_page.dirty_summary_insert").to_owned());
@@ -280,7 +289,7 @@ pub enum RowOp {
     Add,
     /// 标记删除选中行。
     Delete,
-    /// 提交更改（含「取消提交」的在途语义）。
+    /// 应用已确认的本地草稿。
     Apply,
     /// 放弃更改。
     Discard,
@@ -318,7 +327,7 @@ pub struct RowOpsState {
     pub rollback_txn: bool,
     /// 「字段 / 值」视图可切换（有选中行；只读连接也允许——它只是看数据）。
     pub detail: bool,
-    /// 全部禁用时的原因（有任意一项可用时为 `None`）。
+    /// 禁用动作的公共原因，例如待处理输入或工作区不可用。
     pub reason: Option<String>,
 }
 
@@ -392,6 +401,7 @@ pub struct StatusSnapshot {
     pub dirty: usize,
     /// 待提交条数（脏行 + 新行草稿）。
     pub pending: usize,
+    pub unconfirmed_input: bool,
     /// 事务徽标文案（与数据页徽标同一份文本）。
     pub txn_label: String,
     /// 行操作可用性。
@@ -1158,6 +1168,13 @@ pub struct DataPage {
     /// Native projection of an explicit Rows selection.
     selection: gtk::MultiSelection,
     mixed: RefCell<GridSelection>,
+    active_edit: RefCell<Option<ActiveEdit>>,
+    edit_viewport_pending: Cell<bool>,
+    edit_parked_focus: Cell<bool>,
+    full_edit_suspended: Cell<bool>,
+    history: History,
+    undo_action: gio::SimpleAction,
+    write_outcome_unknown: Cell<bool>,
     syncing_selection: Cell<bool>,
     store: DataRowStore,
     errors: gtk::ListBox,
@@ -1759,6 +1776,13 @@ impl DataPage {
             placeholder: placeholder.clone(),
             selection: selection.clone(),
             mixed: RefCell::default(),
+            active_edit: RefCell::new(None),
+            edit_viewport_pending: Cell::new(false),
+            edit_parked_focus: Cell::new(false),
+            full_edit_suspended: Cell::new(false),
+            history: History::default(),
+            undo_action: gio::SimpleAction::new("undo", None),
+            write_outcome_unknown: Cell::new(false),
             syncing_selection: Cell::new(false),
             store,
             errors,
@@ -1953,6 +1977,49 @@ impl DataPage {
             });
         }
         page.install_grid_selection();
+        let actions = gio::SimpleActionGroup::new();
+        actions.add_action(&page.undo_action);
+        let weak = Rc::downgrade(&page);
+        page.undo_action.connect_activate(move |_, _| {
+            if let Some(page) = weak.upgrade() {
+                page.undo_local();
+            }
+        });
+        for (name, activate) in [
+            (
+                "revert-cell",
+                (|page: &DataPage| {
+                    if let Some((row, field)) = page.selected_revert_cell() {
+                        page.revert_cell(row, field);
+                    }
+                }) as fn(&DataPage),
+            ),
+            ("revert-row", |page| {
+                if let Some(row) = page.selected_detail_row() {
+                    page.revert_row(row);
+                }
+            }),
+        ] {
+            let action = gio::SimpleAction::new(name, None);
+            let weak = Rc::downgrade(&page);
+            action.connect_activate(move |_, _| {
+                if let Some(page) = weak.upgrade() {
+                    activate(&page);
+                }
+            });
+            actions.add_action(&action);
+        }
+        let open = gio::SimpleAction::new("open-editor", None);
+        let weak = Rc::downgrade(&page);
+        open.connect_activate(move |_, _| {
+            if let Some(page) = weak.upgrade()
+                && let Some((row, field, label)) = page.selected_cell()
+            {
+                page.open_editor(row, field, label.upcast_ref());
+            }
+        });
+        actions.add_action(&open);
+        page.root.insert_action_group("table-edit", Some(&actions));
 
         // 「字段 / 值」视图的两列在这里挂：cell 工厂要捕获 `Rc<Self>`（双击编辑
         // 走的是网格同一个 `open_editor`），而 `Rc<Self>` 在构造函数末尾才存在。
@@ -2043,6 +2110,10 @@ impl DataPage {
     /// 导出（#120）**不受列显隐影响**：与 `CC` 的提示一致，隐藏列只影响渲染，
     /// 导出的 CSV 始终包含全部列，避免「看着少一列、文件里多一列」的意外丢列。
     #[must_use]
+    fn column_is_visible(&self, column: usize) -> bool {
+        self.visibility.borrow().is_visible(column)
+    }
+
     pub fn visible_column_indices(&self) -> Vec<usize> {
         self.visibility
             .borrow()
@@ -2153,7 +2224,9 @@ impl DataPage {
     /// 只读连接也允许——它只是换一种看法，不写库。
     #[must_use]
     fn detail_available(&self) -> bool {
-        self.draft.borrow().is_some() && self.selected_detail_row().is_some()
+        !self.has_active_edit()
+            && self.draft.borrow().is_some()
+            && self.selected_detail_row().is_some()
     }
 
     /// 当前是否在「字段 / 值」视图。
@@ -2167,6 +2240,9 @@ impl DataPage {
     /// - 按行浏览 → 单行详情：当前选择必须能解析出有效的行。
     /// - 单行详情 → 按行浏览：随时可切回，不动数据、不动选中。
     pub fn toggle_detail_view(self: &Rc<Self>) {
+        if self.guard_active_edit() {
+            return;
+        }
         if self.detail_mode.get() {
             self.set_detail_mode(false);
             self.note_action(l10n::t("data_page.detail_back"));
@@ -2396,7 +2472,8 @@ impl DataPage {
             ),
         };
         let insert = self.insert.borrow().is_some();
-        if dirty == 0 && !insert {
+        let unconfirmed_input = self.has_active_edit();
+        if dirty == 0 && !insert && !unconfirmed_input {
             return None;
         }
         Some(DirtyTabSummary {
@@ -2407,6 +2484,7 @@ impl DataPage {
             updates: risk.updates,
             deletes: risk.deletes,
             insert,
+            unconfirmed_input,
         })
     }
 
@@ -2764,6 +2842,9 @@ impl DataPage {
 
     fn toggle_all_columns(self: &Rc<Self>) {
         let show = self.visibility.borrow().hidden_count() > 0;
+        if !show && self.guard_active_edit() {
+            return;
+        }
         self.cc_syncing.set(true);
         for (index, check) in self.cc_checks.borrow().iter().enumerate() {
             self.visibility.borrow_mut().set_visible(index, show);
@@ -2796,11 +2877,21 @@ impl DataPage {
     fn publish_column_visibility(self: &Rc<Self>) {
         self.change_grid_fields();
         self.sync_column_visibility();
+        self.schedule_edit_viewport();
         self.refresh_header_tooltips();
         self.update_columns_count();
     }
 
     fn on_column_choice_toggled(self: &Rc<Self>, index: usize, active: bool) {
+        if !active && self.active_edit_field() == Some(index) {
+            self.guard_active_edit();
+            self.cc_syncing.set(true);
+            if let Some(check) = self.cc_checks.borrow().get(index) {
+                check.set_active(true);
+            }
+            self.cc_syncing.set(false);
+            return;
+        }
         self.visibility.borrow_mut().set_visible(index, active);
         self.publish_column_visibility();
     }
@@ -3285,8 +3376,14 @@ impl DataPage {
         if self.operation_in_flight() {
             return Some(l10n::t("data_page.txn_action_busy"));
         }
+        if self.has_active_edit() {
+            return Some(l10n::t("data_page.edit_pending"));
+        }
         if self.pending_change_count() > 0 {
             return Some(l10n::t("data_page.pager_dirty_guard"));
+        }
+        if self.write_outcome_unknown.get() {
+            return Some(l10n::t("data_page.edit_result_unknown"));
         }
         if self.columns.borrow().is_empty()
             || !matches!(
@@ -3430,6 +3527,9 @@ impl DataPage {
 
     /// 有未提交更改时不允许翻页/排序/筛选（否则编辑会丢）。
     fn dirty_guard(&self) -> bool {
+        if self.guard_active_edit() {
+            return true;
+        }
         let dirty = self
             .draft
             .borrow()
@@ -3469,6 +3569,9 @@ impl DataPage {
     /// 空行**默认全部省略**：有默认值的列显示数据库默认值原文，自增列留空——
     /// 「省略」就是交给数据库生成，这是自增列唯一正确的表达方式（写 0 是错的）。
     pub fn begin_insert(self: &Rc<Self>) {
+        if self.guard_active_edit() || self.operation_in_flight() {
+            return;
+        }
         if self.is_read_only() {
             let reason = self
                 .read_only_reason()
@@ -3496,19 +3599,9 @@ impl DataPage {
         let summary = draft.summary();
         let warnings = draft.warnings();
         let all_omitted = draft.is_all_omitted();
-        self.insert.replace(Some(draft));
-        let cells = self.insert_cells();
-        self.store.append(vec![DataRow {
-            id: self.allocate_grid_row(),
-            // 行号 0 = 尚未落库；提交成功后按返回的主键定位再赋予真实行号。
-            number: 0,
-            cells,
-            dirty: Vec::new(),
-            deleted: false,
-            removed: false,
-            missing: false,
-            insert: true,
-        }]);
+        let row = self.allocate_grid_row();
+        self.append_insert(row, draft);
+        self.record_delta(vec![Delta::Added { row }]);
         if let Some(index) = self.insert_index()
             && let Ok(index) = u32::try_from(index)
         {
@@ -3535,6 +3628,25 @@ impl DataPage {
         self.update_dirty_label();
         self.update_buttons();
         self.qa_fill_insert();
+    }
+
+    fn append_insert(&self, row: RowId, draft: InsertDraft) {
+        self.insert.replace(Some(draft));
+        self.store.append(vec![DataRow {
+            id: row,
+            number: 0,
+            cells: self.insert_cells(),
+            dirty: Vec::new(),
+            deleted: false,
+            removed: false,
+            missing: false,
+            insert: true,
+        }]);
+    }
+
+    fn restore_insert(&self, row: RowId, draft: InsertDraft) {
+        self.restore_grid_draft_id(row);
+        self.append_insert(row, draft);
     }
 
     /// 新行每一格的显示（省略态用 dim 样式 + 提示文案）。
@@ -3586,46 +3698,64 @@ impl DataPage {
         }
     }
 
-    /// 新行的某格改成文本（解析失败就报错且不改草稿）。
+    fn edit_insert(self: &Rc<Self>, column: usize, change: FullValue) -> Result<(), String> {
+        let index = self
+            .insert_index()
+            .ok_or_else(|| l10n::t("data_page.insert_none").to_owned())?;
+        if let Some(reason) = self.edit_block_reason(index, column) {
+            return Err(reason);
+        }
+        let row = self
+            .grid_row_id(index)
+            .expect("the insert row has an identity");
+        let mut guard = self.insert.borrow_mut();
+        let draft = guard.as_mut().expect("the insert row has a draft");
+        let previous = &draft.cells()[column].mode;
+        let before_bytes = match previous {
+            InsertMode::Text(text) => text.capacity(),
+            _ => 0,
+        };
+        let after_bytes = match &change {
+            FullValue::Text(text) => text.len(),
+            _ => 0,
+        };
+        History::check_undo_size(std::mem::size_of::<Delta>() + before_bytes + after_bytes)?;
+        let before = previous.clone();
+        let shown = match &change {
+            FullValue::Text(text) => {
+                draft.set_explicit_text(column, text)?;
+                text.as_str()
+            }
+            FullValue::Null => {
+                draft.set_null(column)?;
+                "NULL"
+            }
+            FullValue::Default => {
+                draft.set_omit(column)?;
+                "（省略）"
+            }
+        };
+        let changed = before != draft.cells()[column].mode;
+        drop(guard);
+        if changed {
+            self.record_delta(vec![Delta::InsertMode {
+                row,
+                column,
+                before,
+                after_bytes,
+            }]);
+            self.refresh_insert_row();
+            self.after_insert_edit(column, shown);
+        }
+        Ok(())
+    }
+
     fn apply_insert_text(self: &Rc<Self>, column: usize, text: &str) -> Result<(), String> {
-        {
-            let mut guard = self.insert.borrow_mut();
-            let Some(draft) = guard.as_mut() else {
-                return Err(l10n::t("data_page.insert_none").to_owned());
-            };
-            draft.set_text(column, text)?;
-        }
-        self.refresh_insert_row();
-        self.after_insert_edit(column, text);
-        Ok(())
+        self.edit_insert(column, FullValue::Text(text.to_owned()))
     }
 
-    /// 新行的某格改成显式 NULL。
     fn apply_insert_null(self: &Rc<Self>, column: usize) -> Result<(), String> {
-        {
-            let mut guard = self.insert.borrow_mut();
-            let Some(draft) = guard.as_mut() else {
-                return Err(l10n::t("data_page.insert_none").to_owned());
-            };
-            draft.set_null(column)?;
-        }
-        self.refresh_insert_row();
-        self.after_insert_edit(column, "NULL");
-        Ok(())
-    }
-
-    /// 新行的某格改回「省略」（交给数据库默认值 / 自增）。
-    fn apply_insert_omit(self: &Rc<Self>, column: usize) -> Result<(), String> {
-        {
-            let mut guard = self.insert.borrow_mut();
-            let Some(draft) = guard.as_mut() else {
-                return Err(l10n::t("data_page.insert_none").to_owned());
-            };
-            draft.set_omit(column)?;
-        }
-        self.refresh_insert_row();
-        self.after_insert_edit(column, "（省略）");
-        Ok(())
+        self.edit_insert(column, FullValue::Null)
     }
 
     fn after_insert_edit(self: &Rc<Self>, column: usize, shown: &str) {
@@ -3646,13 +3776,15 @@ impl DataPage {
                 .map_or_else(|| column.to_string(), |column| column.name.clone());
             (name, draft.summary())
         };
-        eprintln!(
-            "[data] t=+{}ms 新行 {name} = {shown}（{}）",
-            crate::qa::elapsed_ms(),
-            summary
-        );
-        self.errors_scroll.set_visible(false);
-        self.note_action(&summary);
+        if crate::qa::enabled() {
+            eprintln!(
+                "[data] t=+{}ms 新行 {name} = {shown}（{}）",
+                crate::qa::elapsed_ms(),
+                summary
+            );
+            self.errors_scroll.set_visible(false);
+            self.note_action(&summary);
+        }
         self.update_dirty_label();
         self.update_buttons();
     }
@@ -3664,195 +3796,32 @@ impl DataPage {
         column: usize,
         anchor: &gtk::Widget,
     ) {
-        let (
-            initial,
-            column_name,
-            type_label,
-            nullable,
-            is_null,
-            is_omit,
-            keep_omit_on_empty,
-            field,
-        ) = {
-            let guard = self.insert.borrow();
-            let Some(draft) = guard.as_ref() else {
-                return;
-            };
+        let editor = {
+            let draft = self.insert.borrow();
+            let Some(draft) = draft.as_ref() else { return };
             let Some(spec) = draft.columns().get(column) else {
                 return;
             };
             let Some(cell) = draft.cells().get(column) else {
                 return;
             };
-            // 双击意在填值：省略态进入时「省略该列」也不勾、输入框可用。
-            // 提示行不取 draft.view(column).tooltip —— 省略态那句长说明会换行把弹层撑高，
-            // 勾选前后大小不一致；提示行固定用 editor_hint_*，长说明仍在网格单元格 tooltip 里。
-            let editor_initial = cell.editor_initial();
-            (
-                editor_initial.text,
-                spec.name.clone(),
-                spec.type_label.clone(),
-                spec.nullable,
-                editor_initial.is_null,
-                editor_initial.is_omit,
-                editor_initial.keep_omit_on_empty,
-                crate::table_data::DateTimeField::for_column(spec),
-            )
+            let initial = cell.editor_initial();
+            FullEditor {
+                initial: initial.text,
+                column: spec.clone(),
+                initial_null: initial.is_null,
+                initial_default: Some(initial.is_omit),
+            }
         };
-
-        let popover = gtk::Popover::new();
-        popover.set_parent(anchor);
-        popover.set_autohide(true);
-        popover.set_has_arrow(true);
-
-        let title = gtk::Label::new(Some(&l10n::tf(
-            "data_page.insert_editor_title",
-            &[("column_name", column_name), ("type_label", type_label)],
-        )));
-        title.set_xalign(0.0);
-        title.add_css_class("sqarvo-heading");
-
-        let entry = gtk::Entry::new();
-        entry.set_text(&initial);
-        entry.set_hexpand(true);
-
-        let picker_warning = gtk::Label::new(None);
-        picker_warning.set_xalign(0.0);
-        picker_warning.set_wrap(true);
-        picker_warning.add_css_class("dim-label");
-        picker_warning.add_css_class("caption");
-        picker_warning.set_visible(false);
-
-        let omit_check = gtk::CheckButton::with_label(l10n::t("data_page.insert_omit_check"));
-        omit_check.set_active(is_omit);
-        let null_check = gtk::CheckButton::with_label(l10n::t("data_page.insert_null_check"));
-        null_check.set_active(is_null);
-        null_check.set_sensitive(nullable);
-        entry.set_sensitive(!is_null && !is_omit);
-
-        // 固定的一行提示：与三态无关，勾选「省略」前后弹层高度一致。
-        let hint_text = if nullable {
-            l10n::t("data_page.editor_hint_nullable_insert")
-        } else {
-            l10n::t("data_page.editor_hint_not_null")
-        };
-        let hint_label = gtk::Label::new(Some(hint_text));
-        hint_label.set_xalign(0.0);
-        hint_label.set_wrap(true);
-        hint_label.add_css_class("dim-label");
-        hint_label.add_css_class("caption");
-
-        let error = gtk::Label::new(None);
-        error.set_xalign(0.0);
-        error.set_wrap(true);
-        error.add_css_class("error");
-        error.add_css_class("caption");
-        error.set_visible(false);
-
-        let apply = gtk::Button::with_label(l10n::t("data_page.btn_apply"));
-        apply.add_css_class("suggested-action");
-        let cancel = gtk::Button::with_label(l10n::t("data_page.btn_cancel"));
-        let buttons = gtk::Box::new(gtk::Orientation::Horizontal, gap(Gap::Sm));
-        buttons.set_halign(gtk::Align::End);
-        buttons.append(&cancel);
-        buttons.append(&apply);
-
-        let content = gtk::Box::new(gtk::Orientation::Vertical, gap(Gap::Sm));
-        content.set_margin_top(gap(Gap::Md));
-        content.set_margin_bottom(gap(Gap::Md));
-        content.set_margin_start(gap(Gap::Md));
-        content.set_margin_end(gap(Gap::Md));
-        content.set_size_request(340, -1);
-        content.append(&title);
-        let picker_root =
-            field.map(|field| crate::datetime_picker::attach(field, &entry, &picker_warning));
-        match &picker_root {
-            Some(root) => content.append(root),
-            None => content.append(&entry),
-        }
-        content.append(&picker_warning);
-        content.append(&omit_check);
-        content.append(&null_check);
-        content.append(&hint_label);
-        content.append(&error);
-        content.append(&buttons);
-        popover.set_child(Some(&content));
-
-        {
-            // 三态互斥：勾「省略」就清 NULL，勾 NULL 就清「省略」，都不勾 = 文本。
-            // 选择器与输入框同步禁用（它只是文本框的另一入口）。
-            let null_check = null_check.clone();
-            let entry = entry.clone();
-            let picker_root = picker_root.clone();
-            omit_check.connect_toggled(move |check| {
-                if check.is_active() {
-                    null_check.set_active(false);
-                    entry.set_sensitive(false);
-                } else {
-                    entry.set_sensitive(!null_check.is_active());
-                }
-                if let Some(panel) = &picker_root {
-                    panel.set_sensitive(!check.is_active());
-                }
-            });
-        }
-        {
-            let omit_check = omit_check.clone();
-            let entry = entry.clone();
-            let picker_root = picker_root.clone();
-            null_check.connect_toggled(move |check| {
-                if check.is_active() {
-                    omit_check.set_active(false);
-                    entry.set_sensitive(false);
-                } else {
-                    entry.set_sensitive(!omit_check.is_active());
-                }
-                if let Some(panel) = &picker_root {
-                    panel.set_sensitive(!check.is_active());
-                }
-            });
-        }
-        if let Some(panel) = &picker_root {
-            panel.set_sensitive(!is_null && !is_omit);
-        }
-
-        {
-            let popover_for_cancel = popover.clone();
-            cancel.connect_clicked(move |_| popover_for_cancel.popdown());
-        }
-        {
-            let page = Rc::clone(self);
-            let popover_for_apply = popover.clone();
-            let entry = entry.clone();
-            let omit_check = omit_check.clone();
-            let null_check = null_check.clone();
-            let error = error.clone();
-            apply.connect_clicked(move |_| {
-                let text = entry.text();
-                let result = if let Err(error) = page.resolve_edit_target(target) {
-                    Err(error)
-                } else if omit_check.is_active() {
-                    page.apply_insert_omit(column)
-                } else if null_check.is_active() {
-                    page.apply_insert_null(column)
-                } else if keep_omit_on_empty && text.is_empty() {
-                    // 从省略态进入、没填任何值：维持省略，不悄悄写成空串 / NULL。
-                    page.apply_insert_omit(column)
-                } else {
-                    page.apply_insert_text(column, &text)
-                };
-                match result {
-                    Ok(()) => popover_for_apply.popdown(),
-                    Err(message) => {
-                        error.set_text(&message);
-                        error.set_visible(true);
-                    }
-                }
-            });
-        }
-        popover.connect_closed(|popover| popover.unparent());
-        popover.popup();
-        entry.grab_focus();
+        let weak = Rc::downgrade(self);
+        editor.present(self, target, anchor, move |value| {
+            let page = weak
+                .upgrade()
+                .filter(|page| page.full_edit_matches(target))
+                .ok_or_else(|| l10n::t("data_page.stale_edit_target").to_owned())?;
+            let (_, column) = page.resolve_full_target(target)?;
+            page.edit_insert(column, value)
+        });
     }
 
     /// 构造待提交的 `InsertRow`（省略的列不出现在请求里）。
@@ -3961,6 +3930,7 @@ impl DataPage {
 
         // 成功：占位行转成真实行，并用返回的主键定位（不重新浏览整张表）。
         if !report.committed() {
+            self.after_insert_batch.borrow_mut().take();
             // 未回滚但净影响为 0（例如整批被单批上限钳制到一行都没执行）：
             // 既不能说「整批回滚」，更不能说「已插入」。
             eprintln!(
@@ -3972,6 +3942,13 @@ impl DataPage {
             self.update_dirty_label();
             self.update_buttons();
             return;
+        }
+        if let Some(row) = self
+            .insert_index()
+            .and_then(|index| self.grid_row_id(index))
+        {
+            self.history
+                .forget_rows(&std::collections::BTreeSet::from([row]));
         }
         let key_label = report.key_label();
         self.finish_insert_row(report.inserted_key());
@@ -4254,12 +4231,18 @@ impl DataPage {
 
     /// QA：给新行某列填值（`--qa-data-insert-set column:value`）。
     pub fn qa_insert_set(self: &Rc<Self>, column: &str, text: &str) -> Result<(), String> {
+        if self.guard_active_edit() {
+            return Err(l10n::t("data_page.edit_pending").to_owned());
+        }
         let index = self.insert_column_index(column)?;
         self.apply_insert_text(index, text)
     }
 
     /// QA：把新行某列显式设为 NULL（`--qa-data-insert-null column`）。
     pub fn qa_insert_null(self: &Rc<Self>, column: &str) -> Result<(), String> {
+        if self.guard_active_edit() {
+            return Err(l10n::t("data_page.edit_pending").to_owned());
+        }
         let index = self.insert_column_index(column)?;
         self.apply_insert_null(index)
     }
@@ -4671,6 +4654,9 @@ impl DataPage {
         visible: bool,
     ) -> Result<(), String> {
         let index = self.column_index(column)?;
+        if !visible && self.active_edit_field() == Some(index) {
+            return Err(l10n::t("data_page.edit_pending").to_owned());
+        }
         self.cc_syncing.set(true);
         if let Some(check) = self.cc_checks.borrow().get(index) {
             check.set_active(visible);
@@ -4717,11 +4703,20 @@ impl DataPage {
 
     /// 是否只读（表级或只读事务）。
     pub fn is_read_only(&self) -> bool {
-        self.read_only_cause.borrow().is_some() || !self.badge.borrow().edits_allowed()
+        self.write_outcome_unknown.get()
+            || self.read_only_cause.borrow().is_some()
+            || !self.badge.borrow().edits_allowed()
+    }
+
+    pub(crate) fn write_outcome_unknown(&self) -> bool {
+        self.write_outcome_unknown.get()
     }
 
     /// 只读原因的完整说明（可读性优先；没有只读时为 `None`）。
     pub fn read_only_reason(&self) -> Option<String> {
+        if self.write_outcome_unknown.get() {
+            return Some(l10n::t("data_page.edit_result_unknown").to_owned());
+        }
         if let Some(cause) = *self.read_only_cause.borrow() {
             return Some(cause.banner());
         }
@@ -4876,6 +4871,7 @@ impl DataPage {
     /// Replace the rendered page. Reuse the native columns when their schema is unchanged
     /// so view visibility, order and manual widths survive a successful query.
     fn show_open(self: &Rc<Self>, open: TableOpen) {
+        self.write_outcome_unknown.set(false);
         let same_columns = self
             .table
             .borrow()
@@ -5088,6 +5084,33 @@ impl DataPage {
     pub fn show_applied(self: &Rc<Self>, report: ApplyReport) {
         self.set_busy(false);
         let batch = self.pending_batch.borrow_mut().take();
+        let reply_matches = self
+            .submit
+            .borrow()
+            .as_ref()
+            .and_then(|snapshot| snapshot.query_id.as_deref())
+            .is_none_or(|expected| expected == report.query_id);
+        let targets_len = batch.as_ref().map_or(0, |batch| batch.targets.len());
+        let valid_coverage = if report.cancelled {
+            report.total_rows_affected == 0
+        } else {
+            let replied: std::collections::BTreeSet<_> = report
+                .results
+                .iter()
+                .map(|result| result.change_index as usize)
+                .collect();
+            let executed = targets_len.checked_sub(report.deferred_changes as usize);
+            replied.len() == report.results.len()
+                && executed.is_some_and(|count| replied.iter().copied().eq(0..count))
+        };
+        if !reply_matches || !valid_coverage {
+            self.history.clear();
+            self.write_outcome_unknown.set(true);
+            self.show_notice(l10n::t("data_page.edit_result_unknown"));
+            self.set_status(l10n::t("data_page.edit_result_unknown"), "error");
+            self.update_buttons();
+            return;
+        }
         let targets = batch
             .as_ref()
             .map(|batch| batch.targets.clone())
@@ -5103,6 +5126,30 @@ impl DataPage {
                 _ => Vec::new(),
             }
         };
+        if !report.cancelled {
+            let confirmed_or_changed = report
+                .results
+                .iter()
+                .filter_map(|result| {
+                    let target = targets.get(result.change_index as usize)?;
+                    let outcome = ChangeOutcome::try_from(result.outcome)
+                        .unwrap_or(ChangeOutcome::Unspecified);
+                    (outcome != ChangeOutcome::Conflict || result.rows_affected > 0)
+                        .then(|| self.grid_row_id(target.row))
+                        .flatten()
+                })
+                .collect();
+            self.history.forget_rows(&confirmed_or_changed);
+            if report.results.iter().any(|result| {
+                ChangeOutcome::try_from(result.outcome).is_err()
+                    || result.outcome == ChangeOutcome::Unspecified as i32
+                    || result.outcome == ChangeOutcome::Conflict as i32 && result.rows_affected > 0
+            }) || report.results.len() + report.deferred_changes as usize != targets.len()
+            {
+                self.history.clear();
+                self.write_outcome_unknown.set(true);
+            }
+        }
         // 只让本批涉及的行失效，避免为整表逐行发通知。
         if !report.cancelled {
             for result in &report.results {
@@ -5141,7 +5188,12 @@ impl DataPage {
             ));
         }
         let status = report.status_line(failures.len(), dirty);
-        self.set_status(&status.text, status.tone.css_class());
+        if self.write_outcome_unknown.get() {
+            self.show_notice(l10n::t("data_page.edit_result_unknown"));
+            self.set_status(l10n::t("data_page.edit_result_unknown"), "error");
+        } else {
+            self.set_status(&status.text, status.tone.css_class());
+        }
         // 提交落定：「已标记删除 N 行」这类结果已兑现（或被逐行失败取代），
         // 不再写进圆点 tooltip——那里只放当前这一屏还成立的结果。
         if !report.cancelled {
@@ -5212,6 +5264,15 @@ impl DataPage {
                 return;
             }
         }
+        let sent = self.pending_batch.borrow_mut().take().is_some();
+        let inserting = self.after_insert_batch.borrow_mut().take().is_some();
+        if (sent || inserting)
+            && (failure.transaction_outcome_unconfirmed()
+                || matches!(failure, TableFailure::RowsAffectedMismatch { .. }))
+        {
+            self.history.clear();
+            self.write_outcome_unknown.set(true);
+        }
         if failure.is_transaction_failed() {
             self.badge.borrow_mut().fail();
             self.sync_badge();
@@ -5245,7 +5306,11 @@ impl DataPage {
         } else {
             self.show_notice(&failure.message());
         }
-        self.set_status(&failure.message(), "error");
+        if self.write_outcome_unknown.get() {
+            self.set_status(l10n::t("data_page.edit_result_unknown"), "error");
+        } else {
+            self.set_status(&failure.message(), "error");
+        }
         if !matches!(self.state.get(), DataState::Disconnected) {
             self.set_state(DataState::Error);
         }
@@ -5288,6 +5353,8 @@ impl DataPage {
                 draft.discard();
             }
             self.pending_batch.replace(None);
+            self.history.clear();
+            self.clear_insert();
             // 事务结束后这些界面更改已丢弃：「已标记删除 N 行」之类的结果不再成立。
             self.last_action_note.replace(String::new());
             self.reload();
@@ -5341,6 +5408,7 @@ impl DataPage {
         self.sync_badge();
         self.has_more.set(false);
         self.set_state(DataState::Disconnected);
+        self.history.clear();
         self.invalidate_grid_targets();
         let text = if unconfirmed {
             l10n::tf(
@@ -5363,6 +5431,11 @@ impl DataPage {
             )
         };
         eprintln!("[data] 断连清理：丢弃 {discarded} 行未提交变更；事务结果未确认={unconfirmed}");
+        let text = if self.has_active_edit() {
+            format!("{text} {}", l10n::t("data_page.edit_disconnected_kept"))
+        } else {
+            text
+        };
         self.show_recovery_banner(&text);
         let loaded = self.row_count();
         self.set_status(
@@ -5376,8 +5449,19 @@ impl DataPage {
         self.update_buttons();
     }
 
+    /// Retire this workspace's input and local history on an approved tab close.
+    pub(crate) fn retire_editing(&self) {
+        self.history.clear();
+        self.cancel_active_edit();
+    }
+
     /// 丢弃未提交变更（用户点「放弃更改」）。
     pub fn discard_changes(self: &Rc<Self>) {
+        if self.operation_in_flight() {
+            return;
+        }
+        self.cancel_active_edit();
+        self.history.clear();
         if let Some(draft) = self.draft.borrow_mut().as_mut() {
             draft.discard();
         }
@@ -5403,10 +5487,7 @@ impl DataPage {
 
     /// 重新加载当前表（提交/回滚后刷新真实数据）。
     pub fn reload(self: &Rc<Self>) {
-        // 先把表引用克隆出来：`begin_open` 会 `table.replace(..)`，在同一作用域
-        // 持有 `borrow()` 会触发 RefCell 重复借用 panic。
-        let table = self.table.borrow().clone();
-        if table.is_some() && !self.operation_in_flight() {
+        if !self.dirty_guard() && self.refresh_available() {
             self.set_loading_page(true);
             self.set_status(l10n::t("data_page.browse_pending"), "normal");
             (self.callbacks.reload)();
@@ -5453,6 +5534,12 @@ impl DataPage {
         self.pending_batch.replace(Some(batch));
         self.set_busy(true);
         self.set_status(l10n::t("data_page.st_submitting"), "normal");
+        let query_id = self
+            .submit
+            .borrow()
+            .as_ref()
+            .and_then(|snapshot| snapshot.query_id.clone())
+            .unwrap_or_else(|| "query_qa-replay".to_owned());
         self.show_applied(ApplyReport {
             results: Vec::new(),
             total_rows_affected: 0,
@@ -5460,7 +5547,7 @@ impl DataPage {
             deferred_changes: 0,
             cancelled: true,
             executed_changes,
-            query_id: "query_qa-replay".to_owned(),
+            query_id,
         });
     }
 
@@ -5603,6 +5690,7 @@ impl DataPage {
                 .as_ref()
                 .map_or(0, TableDraft::dirty_rows),
             pending: self.pending_change_count(),
+            unconfirmed_input: self.has_active_edit(),
             // 没有事务时不报「自动提交」：状态栏只在真的有事务时出现事务一栏。
             txn_label: {
                 let badge = self.badge.borrow();
@@ -5615,10 +5703,12 @@ impl DataPage {
             last_refresh: self.last_refresh.get(),
             status_text: self.status_or_load_note(),
             summary: self.summary(),
-            can_first: !self.loading_page.get() && pager.can_first(),
-            can_previous: !self.loading_page.get() && pager.can_previous(),
-            can_next: !self.loading_page.get() && pager.can_next(),
-            can_last: !self.loading_page.get() && pager.can_last(),
+            can_first: !self.has_active_edit() && !self.loading_page.get() && pager.can_first(),
+            can_previous: !self.has_active_edit()
+                && !self.loading_page.get()
+                && pager.can_previous(),
+            can_next: !self.has_active_edit() && !self.loading_page.get() && pager.can_next(),
+            can_last: !self.has_active_edit() && !self.loading_page.get() && pager.can_last(),
             sort_filter_total: capabilities.sort_filter_total,
             detail_mode: self.detail_mode(),
         }
@@ -5633,7 +5723,7 @@ impl DataPage {
     fn commit_available(&self) -> bool {
         let submit_phase = self.submit.borrow().as_ref().map(|snapshot| snapshot.phase);
         let base = match submit_phase {
-            Some(SubmitPhase::Submitting) => true,
+            Some(SubmitPhase::Submitting) => false,
             Some(SubmitPhase::Cancelling) => false,
             Some(SubmitPhase::Idle | SubmitPhase::Done) | None => {
                 let editing_enabled = !self.is_read_only()
@@ -5644,7 +5734,7 @@ impl DataPage {
                 editing_enabled && self.pending_change_count() > 0 && !self.operation_in_flight()
             }
         };
-        base && self.read_only_reason().is_none()
+        base && !self.has_active_edit() && self.read_only_reason().is_none()
     }
 
     /// 行操作可用性：页内仍有按钮的动作读自身 `sensitive`，没有按钮的动作走显式谓词。
@@ -5671,7 +5761,12 @@ impl DataPage {
             detail: self.detail_available(),
             reason: None,
         };
-        if state.any() {
+        if self.has_active_edit() {
+            RowOpsState {
+                reason: Some(l10n::t("data_page.edit_pending").to_owned()),
+                ..state
+            }
+        } else if state.any() {
             state
         } else {
             RowOpsState {
@@ -5686,7 +5781,7 @@ impl DataPage {
     /// 三条约束：已打开表、没有 RPC 在途（也不在读取中/已断开）、**没有未提交的更改**
     /// （`begin_open` 会清空草稿，刷新等于丢掉编辑；与翻页/排序/筛选同一条规则）。
     #[must_use]
-    fn refresh_available(&self) -> bool {
+    pub(crate) fn refresh_available(&self) -> bool {
         let has_table = self.table.borrow().is_some();
         let state_ok = matches!(
             self.state.get(),
@@ -5698,7 +5793,12 @@ impl DataPage {
             .as_ref()
             .is_some_and(|draft| draft.dirty_rows() > 0);
         let has_insert = self.insert.borrow().is_some();
-        has_table && state_ok && !self.operation_in_flight() && !dirty && !has_insert
+        has_table
+            && state_ok
+            && !self.operation_in_flight()
+            && !dirty
+            && !has_insert
+            && !self.has_active_edit()
     }
 
     /// 「新增行」能否进入。
@@ -5711,7 +5811,10 @@ impl DataPage {
                 self.state.get(),
                 DataState::Ready | DataState::Empty | DataState::Error
             );
-        editing_enabled && self.insert.borrow().is_none() && !self.operation_in_flight()
+        editing_enabled
+            && self.insert.borrow().is_none()
+            && !self.operation_in_flight()
+            && !self.has_active_edit()
     }
 
     /// 「放弃更改（撤销）」是否可用（状态栏 `↶` 的唯一可用性来源）。
@@ -5729,7 +5832,9 @@ impl DataPage {
             .borrow()
             .as_ref()
             .is_some_and(|draft| draft.dirty_rows() > 0);
-        editing_enabled && (dirty || self.insert.borrow().is_some()) && !self.operation_in_flight()
+        (editing_enabled || self.write_outcome_unknown.get())
+            && (dirty || self.insert.borrow().is_some() || self.has_active_edit())
+            && !self.operation_in_flight()
     }
 
     /// 「删除选中行」是否可用（状态栏 `−` 与数据行右键菜单「删除行」共用）。
@@ -5741,6 +5846,7 @@ impl DataPage {
                 DataState::Ready | DataState::Empty | DataState::Error
             );
         editing_enabled
+            && !self.has_active_edit()
             && !self.operation_in_flight()
             && self
                 .selected_rows()
@@ -5817,22 +5923,14 @@ impl DataPage {
         self.update_buttons();
     }
 
-    /// 「提交更改 / 取消提交」是同一个按钮：按当前批次状态分派。
-    ///
-    /// 在途时点它就是取消，取消中/已结束时点它不会误触发新提交（幂等）。
+    /// 表数据页 Apply 只提交本地草稿，批次取消走独立 Stop。
     pub fn on_commit_clicked(self: &Rc<Self>) {
+        if self.guard_active_edit() || self.operation_in_flight() {
+            return;
+        }
         let snapshot = self.submit.borrow().clone();
-        let pending = self.pending_change_count();
-        match commit_click(snapshot.as_ref(), pending) {
-            CommitClick::Cancel => self.request_cancel_submit(),
-            CommitClick::Submit => self.request_commit(),
-            CommitClick::Ignore(reason) => {
-                eprintln!(
-                    "[data] t=+{}ms 忽略按钮点击：{reason}（批次 {}，待提交 {pending}）",
-                    crate::qa::elapsed_ms(),
-                    snapshot.as_ref().map_or("", SubmitSnapshot::short_id)
-                );
-            }
+        if commit_click(snapshot.as_ref(), self.pending_change_count()) == CommitClick::Submit {
+            self.request_commit();
         }
     }
 
@@ -5889,6 +5987,9 @@ impl DataPage {
     /// 有新行时插入先行（`InsertRows` 整批原子），成功后才提交脏行；插入失败则
     /// 一条脏行都不提交——避免「插入失败了，但别处的修改已经写进去」这种半套状态。
     pub fn request_commit(self: &Rc<Self>) {
+        if self.guard_active_edit() || self.operation_in_flight() {
+            return;
+        }
         if self.is_read_only() {
             let reason = self
                 .read_only_reason()
@@ -5957,6 +6058,10 @@ impl DataPage {
                     return;
                 }
                 if response == "confirm" {
+                    if page.guard_active_edit() || page.operation_in_flight() || page.is_read_only()
+                    {
+                        return;
+                    }
                     eprintln!("[data] 风险确认：用户点击确认提交");
                     if page.insert.borrow().is_some() {
                         page.submit_insert(batch.clone(), true);
@@ -6012,6 +6117,9 @@ impl DataPage {
 
     /// 标记删除选中行（Ctrl/Shift 多选 → 批量语义，提交前可撤销）。
     pub fn delete_selected_row(self: &Rc<Self>) {
+        if self.guard_active_edit() {
+            return;
+        }
         if self.is_read_only() {
             let reason = self
                 .read_only_reason()
@@ -6037,19 +6145,27 @@ impl DataPage {
         selected.retain(|index| self.row_is_deletable(*index));
         let mut deleted = 0usize;
         let mut first_error: Option<String> = None;
+        let mut deltas = Vec::new();
         for index in selected.iter().rev() {
             let result = match self.draft.borrow_mut().as_mut() {
-                Some(draft) => draft.delete_row(*index),
+                Some(draft) => {
+                    let before = draft.rows()[*index].deleted;
+                    draft.delete_row(*index).map(|()| before)
+                }
                 None => Err(l10n::t("data_page.st_no_table").to_owned()),
             };
             match result {
-                Ok(()) => {
+                Ok(before) => {
+                    if !before && let Some(row) = self.grid_row_id(*index) {
+                        deltas.push(Delta::Deleted { row, before });
+                    }
                     self.refresh_row(*index);
                     deleted += 1;
                 }
                 Err(error) => first_error = Some(error),
             }
         }
+        self.record_delta(deltas);
         if let Some(error) = first_error {
             self.set_status(&error, "warning");
         } else if deleted == 1 {
@@ -6104,6 +6220,9 @@ impl DataPage {
     /// 有未提交的更改（脏行 / 标记删除 / 新行草稿）时**不允许**开事务：置灰只是
     /// 表面，这里再核一次，菜单动作、快捷键与 QA 走同一条命令都拦得住。
     pub fn begin_transaction(self: &Rc<Self>) {
+        if self.guard_active_edit() {
+            return;
+        }
         let pending = self.pending_change_count();
         if pending > 0 {
             self.set_status(
@@ -6126,6 +6245,13 @@ impl DataPage {
 
     /// 提交事务（有脏行时拒绝，先提交更改或放弃）。
     pub fn commit_transaction(self: &Rc<Self>) {
+        if self.write_outcome_unknown.get() {
+            self.set_status(l10n::t("data_page.edit_result_unknown"), "warning");
+            return;
+        }
+        if self.guard_active_edit() {
+            return;
+        }
         if !self.badge.borrow().can_commit() {
             let reason = match self.badge.borrow().status() {
                 TxnStatus::Failed { .. } => l10n::t("data_page.txn_failed_rollback_only"),
@@ -6156,6 +6282,9 @@ impl DataPage {
 
     /// 回滚事务（未提交的更改会被丢弃）。
     pub fn rollback_transaction(self: &Rc<Self>) {
+        if self.guard_active_edit() {
+            return;
+        }
         if !self.badge.borrow().can_rollback() {
             self.set_status(l10n::t("data_page.txn_none_rollback"), "warning");
             return;
@@ -6189,7 +6318,10 @@ impl DataPage {
                 if handled.replace(true) {
                     return;
                 }
-                if response == "rollback" && page.buttons.rollback.is_sensitive() {
+                if response == "rollback"
+                    && !page.guard_active_edit()
+                    && page.buttons.rollback.is_sensitive()
+                {
                     page.set_busy(true);
                     page.set_status(l10n::t("data_page.txn_rolling_back"), "normal");
                     (page.callbacks.rollback_txn)();
@@ -6209,6 +6341,9 @@ impl DataPage {
 
     /// 打开单元格编辑态（双击进入；QA 通过 `qa_edit` 走同一转换函数）。
     fn open_editor(self: &Rc<Self>, row: usize, column: usize, anchor: &gtk::Widget) {
+        if self.guard_active_edit() {
+            return;
+        }
         if let Some(reason) = self.edit_block_reason(row, column) {
             self.set_status(&reason, "warning");
             return;
@@ -6216,73 +6351,50 @@ impl DataPage {
         let Some(target) = self.capture_edit_target(row, column) else {
             return;
         };
-        // 新行用另一套编辑器：多一个「省略（交给数据库默认值）」态。
         if self.insert_index() == Some(row) {
             self.open_insert_editor(target, column, anchor);
             return;
         }
-        let (initial, column_name, type_label, nullable, field) = {
+        let editor = {
             let draft = self.draft.borrow();
-            let Some(draft) = draft.as_ref() else {
-                return;
-            };
+            let Some(draft) = draft.as_ref() else { return };
             let Some(spec) = draft.columns().get(column) else {
                 return;
             };
-            let Some(draft_row) = draft.rows().get(row) else {
+            let Some(value) = draft
+                .rows()
+                .get(row)
+                .and_then(|row| row.current.get(column))
+            else {
                 return;
             };
-            let value = draft_row
-                .current
-                .get(column)
-                .map_or_else(crate::table_data::null_value, Clone::clone);
-            (
-                edit_text(&value),
-                spec.name.clone(),
-                spec.type_label.clone(),
-                spec.nullable,
-                crate::table_data::DateTimeField::for_column(spec),
-            )
+            FullEditor {
+                initial: edit_text(value),
+                column: spec.clone(),
+                initial_null: value.kind == crate::proto::common::v1::ValueKind::Null as i32,
+                initial_default: None,
+            }
         };
-        let is_null = {
-            let draft = self.draft.borrow();
-            draft.as_ref().is_some_and(|draft| {
-                draft
-                    .rows()
-                    .get(row)
-                    .and_then(|row| row.current.get(column))
-                    .is_none_or(|value| {
-                        crate::proto::common::v1::ValueKind::try_from(value.kind)
-                            == Ok(crate::proto::common::v1::ValueKind::Null)
-                    })
-            })
-        };
-
-        let page = Rc::clone(self);
-        let on_apply: Rc<dyn Fn(Option<String>) -> Result<(), String>> =
-            Rc::new(move |value: Option<String>| {
-                let (row, column) = page.resolve_edit_target(target)?;
-                match value {
-                    None => page.apply_cell_null(row, column),
-                    Some(text) => page.apply_cell_text(row, column, &text),
-                }
-            });
-        open_cell_editor(
-            anchor,
-            &l10n::tf(
-                "data_page.editor_title",
-                &[("column_name", column_name), ("type_label", type_label)],
-            ),
-            &initial,
-            is_null,
-            nullable,
-            field,
-            on_apply,
-        );
+        let weak = Rc::downgrade(self);
+        editor.present(self, target, anchor, move |value| {
+            let page = weak
+                .upgrade()
+                .filter(|page| page.full_edit_matches(target))
+                .ok_or_else(|| l10n::t("data_page.stale_edit_target").to_owned())?;
+            let (row, column) = page.resolve_full_target(target)?;
+            match value {
+                FullValue::Text(text) => page.apply_cell_text(row, column, &text),
+                FullValue::Null => page.apply_cell_null(row, column),
+                FullValue::Default => Err(l10n::t("data_page.stale_edit_target").to_owned()),
+            }
+        });
     }
 
     /// 为什么这个单元格不能编辑（可编辑时为 `None`）。
     fn edit_block_reason(&self, row: usize, column: usize) -> Option<String> {
+        if self.write_outcome_unknown.get() {
+            return self.read_only_reason();
+        }
         if self.operation_in_flight() {
             return Some(l10n::t("data_page.txn_action_busy").to_owned());
         }
@@ -6341,70 +6453,53 @@ impl DataPage {
         column: usize,
         text: &str,
     ) -> Result<(), String> {
-        // 只读表 / 截断列 / 只读事务 / 失败事务都必须在写入草稿前拦住：
-        // 不能只在编辑弹窗入口判断，QA 与其它调用方也走这条路径。
-        if let Some(reason) = self.edit_block_reason(row, column) {
-            return Err(reason);
-        }
-        let mut guard = self.draft.borrow_mut();
-        let Some(draft) = guard.as_mut() else {
-            return Err(l10n::t("data_page.st_no_table").to_owned());
-        };
-        draft.set_cell_from_text(row, column, text)?;
-        drop(guard);
-        self.refresh_row(row);
-        self.after_edit(row, column);
+        self.stage_cell_text(row, column, text)?;
+        self.publish_cell_edit(row, column);
         Ok(())
     }
 
     fn apply_cell_null(self: &Rc<Self>, row: usize, column: usize) -> Result<(), String> {
-        if let Some(reason) = self.edit_block_reason(row, column) {
-            return Err(reason);
-        }
-        let mut guard = self.draft.borrow_mut();
-        let Some(draft) = guard.as_mut() else {
-            return Err(l10n::t("data_page.st_no_table").to_owned());
-        };
-        draft.set_cell_null(row, column)?;
-        drop(guard);
-        self.refresh_row(row);
-        self.after_edit(row, column);
+        self.stage_cell(row, column, None)?;
+        self.publish_cell_edit(row, column);
         Ok(())
     }
 
-    fn after_edit(self: &Rc<Self>, row: usize, column: usize) {
+    fn publish_cell_edit(&self, row: usize, column: usize) {
+        self.refresh_row(row);
         // 详情视图正在讲这一行：改完立刻按当前值重填（否则屏幕还显示旧值）。
         if self.detail_mode.get() && self.detail_row.get() == self.grid_row_id(row) {
             self.fill_detail(row);
         }
-        let (number, column_name, text) = {
-            let draft = self.draft.borrow();
-            let Some(draft) = draft.as_ref() else {
-                return;
+        if crate::qa::enabled() {
+            let (number, column_name, text) = {
+                let draft = self.draft.borrow();
+                let Some(draft) = draft.as_ref() else {
+                    return;
+                };
+                let number = draft
+                    .rows()
+                    .get(row)
+                    .map_or_else(|| u64::try_from(row + 1).unwrap_or(0), |row| row.number);
+                let column_name = draft
+                    .columns()
+                    .get(column)
+                    .map_or_else(|| column.to_string(), |column| column.name.clone());
+                let text = draft
+                    .rows()
+                    .get(row)
+                    .and_then(|row| row.current.get(column))
+                    .map_or_else(|| "NULL".to_owned(), display_value);
+                (number, column_name, text)
             };
-            let number = draft
-                .rows()
-                .get(row)
-                .map_or_else(|| u64::try_from(row + 1).unwrap_or(0), |row| row.number);
-            let column_name = draft
-                .columns()
-                .get(column)
-                .map_or_else(|| column.to_string(), |column| column.name.clone());
-            let text = draft
-                .rows()
-                .get(row)
-                .and_then(|row| row.current.get(column))
-                .map_or_else(|| "NULL".to_owned(), display_value);
-            (number, column_name, text)
-        };
-        eprintln!(
-            "[data] t=+{}ms 修改第 {number} 行 {column_name} = {text}（脏行 {}）",
-            crate::qa::elapsed_ms(),
-            self.draft
-                .borrow()
-                .as_ref()
-                .map_or(0, TableDraft::dirty_rows)
-        );
+            eprintln!(
+                "[data] t=+{}ms 修改第 {number} 行 {column_name} = {text}（脏行 {}）",
+                crate::qa::elapsed_ms(),
+                self.draft
+                    .borrow()
+                    .as_ref()
+                    .map_or(0, TableDraft::dirty_rows)
+            );
+        }
         self.errors_scroll.set_visible(false);
         self.update_dirty_label();
         self.update_buttons();
@@ -6417,6 +6512,9 @@ impl DataPage {
         column: &str,
         text: &str,
     ) -> Result<(), String> {
+        if self.guard_active_edit() {
+            return Err(l10n::t("data_page.edit_pending").to_owned());
+        }
         let index = self
             .draft
             .borrow()
@@ -7000,7 +7098,8 @@ impl DataPage {
             label.set_single_line_mode(true);
             label.set_ellipsize(gtk::pango::EllipsizeMode::End);
             label.add_css_class("sqarvo-cell");
-            list_item.set_child(Some(&label));
+            let host = gtk::Overlay::builder().child(&label).build();
+            list_item.set_child(Some(&host));
         });
         let page = Rc::downgrade(self);
         factory.connect_bind(move |_, list_item| {
@@ -7009,7 +7108,8 @@ impl DataPage {
             };
             let Some(label) = list_item
                 .child()
-                .and_then(|child| child.downcast::<gtk::Label>().ok())
+                .and_downcast::<gtk::Overlay>()
+                .and_then(|host| host.child().and_downcast::<gtk::Label>())
             else {
                 return;
             };
@@ -7042,6 +7142,7 @@ impl DataPage {
             }
             if let Some(page) = page.upgrade() {
                 page.bind_grid_selection(&label, row.id, Some(column_index));
+                page.schedule_edit_viewport();
             }
             let mut tooltip = cell.tooltip.clone();
             if cell.truncated {
@@ -7059,9 +7160,16 @@ impl DataPage {
         });
         let page = Rc::downgrade(self);
         factory.connect_unbind(move |_, item| {
-            if let Some(label) = Self::grid_item_label(item) {
+            if let Some(label) = item
+                .downcast_ref::<gtk::ListItem>()
+                .and_then(gtk::ListItem::child)
+                .and_downcast::<gtk::Overlay>()
+                .and_then(|host| host.child().and_downcast::<gtk::Label>())
+            {
                 if let Some(page) = page.upgrade() {
+                    page.unmount_inline(Some(&label));
                     page.unbind_grid_selection(&label);
+                    page.schedule_edit_viewport();
                 }
                 Self::reset_grid_cell(&label);
             }
@@ -7349,6 +7457,12 @@ impl DataPage {
     /// 「开始事务」的 tooltip：有一种不可用原因就说清哪一种（有未提交更改优先，
     /// 因为那是最容易踩到的）。按钮与状态栏 / 菜单读的是同一份判定。
     fn begin_tooltip(&self) -> String {
+        if self.has_active_edit() {
+            return l10n::t("data_page.edit_pending").to_owned();
+        }
+        if self.write_outcome_unknown.get() {
+            return l10n::t("data_page.edit_result_unknown").to_owned();
+        }
         let pending = self.pending_change_count();
         if self.operation_in_flight() {
             return l10n::t("data_page.txn_action_busy").to_owned();
@@ -7382,7 +7496,9 @@ impl DataPage {
                 && badge.can_begin()
                 && !disconnected
                 && !busy
-                && pending == 0,
+                && pending == 0
+                && !self.has_active_edit()
+                && !self.write_outcome_unknown.get(),
         );
         self.buttons
             .begin
@@ -7394,14 +7510,22 @@ impl DataPage {
                 eprintln!("[data] 开始事务恢复可用（没有未提交的更改）");
             }
         }
-        self.buttons
-            .commit_txn
-            .set_sensitive(badge.can_commit() && pending == 0 && !busy);
+        self.buttons.commit_txn.set_sensitive(
+            badge.can_commit()
+                && pending == 0
+                && !busy
+                && !self.has_active_edit()
+                && !self.write_outcome_unknown.get(),
+        );
         self.buttons
             .rollback
-            .set_sensitive(badge.can_rollback() && !busy);
+            .set_sensitive(badge.can_rollback() && !busy && !self.has_active_edit());
         let commit_tip = if matches!(badge.status(), TxnStatus::Failed { .. }) {
             l10n::t("data_page.txn_failed_rollback_only")
+        } else if self.has_active_edit() {
+            l10n::t("data_page.edit_pending")
+        } else if self.write_outcome_unknown.get() {
+            l10n::t("data_page.edit_result_unknown")
         } else if pending > 0 {
             l10n::t("data_page.pager_dirty_guard")
         } else if busy {
@@ -7469,6 +7593,7 @@ impl DataPage {
         self.update_tool_overflow();
         // 只读原因一旦成立，状态行 tooltip 给出具体原因（不是靠置灰暗示）；
         // 否则悬浮过程消息本身看全文（被 24 字上限省略时）。同一份口径见 sync_status_tooltip。
+        self.undo_action.set_enabled(self.undo_available());
         self.sync_status_tooltip();
         // 按钮可用性由显式谓词给出，统一推给状态栏行操作组与窗口动作。
         self.notify_status();
@@ -7816,6 +7941,48 @@ mod top_toolbar_tests {
         })
     }
 
+    fn edit_fixture() -> TableOpen {
+        let mut field = TableColumn::from_meta(&crate::proto::common::v1::ColumnMeta {
+            name: "value".to_owned(),
+            r#type: Some(crate::proto::common::v1::ColumnType {
+                kind: crate::proto::common::v1::ColumnTypeKind::ColumnTypeText as i32,
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        field.primary_key_position = Some(1);
+        let value = crate::table_data::parse_cell_input("first", &field).unwrap();
+        TableOpen {
+            table: TableEntry {
+                reference: ObjectRef {
+                    session_id: "test-session-first".to_owned(),
+                    name: "first_table".to_owned(),
+                    ..Default::default()
+                },
+                display_name: "first_table".to_owned(),
+                kind: ObjectKind::Table,
+            },
+            columns: vec![field],
+            rows: vec![TableRow {
+                number: 1,
+                cells: vec![format_cell(&value)],
+                edit_texts: vec!["first".to_owned()],
+                values: vec![value],
+            }],
+            has_more: false,
+            read_only: false,
+            read_only_reason: ReadOnlyReason::Unspecified,
+            ordering: RowOrder::Unspecified,
+            driver_id: Some("sqlite".to_owned()),
+            capabilities: Vec::new(),
+            offset: 0,
+            page_size: 500,
+            total_rows: 1,
+            total_kind: 0,
+            total_skipped: false,
+        }
+    }
+
     fn wait_for_toolbar(predicate: impl Fn() -> bool) {
         let context = glib::MainContext::default();
         let deadline = Instant::now() + std::time::Duration::from_secs(4);
@@ -7832,51 +7999,189 @@ mod top_toolbar_tests {
 
     #[test]
     #[ignore = "requires the isolated GTK display"]
+    fn editing_atomic_preview_restore_and_uncertain_result() {
+        gtk::test_synced(|| {
+            use history::CellCandidate;
+
+            adw::init().unwrap();
+            crate::icons::install();
+            let page = test_page();
+            let open = edit_fixture();
+            let window = gtk::Window::builder().child(page.widget()).build();
+            page.show_browse(open.clone(), None);
+            window.present();
+            wait_for_toolbar(|| page.grid.is_mapped());
+            let target = page.capture_candidate_target(0, 0).unwrap();
+            let cand = |text| CellCandidate { target, text };
+            let text = || edit_text(&page.draft.borrow().as_ref().unwrap().rows()[0].current[0]);
+            assert!(
+                page.validate_cell_candidates([
+                    cand(Some("would-change")),
+                    cand(Some("duplicate"))
+                ])
+                .is_err()
+            );
+            assert_eq!(text(), "first");
+            assert!(page.validate_cell_candidates([cand(None)]).is_err());
+            page.visibility.borrow_mut().set_visible(0, false);
+            page.change_grid_fields();
+            assert!(
+                page.validate_cell_candidates([cand(Some("stale layout"))])
+                    .is_err()
+            );
+            page.visibility.borrow_mut().set_visible(0, true);
+            page.change_grid_fields();
+            let target = page.capture_candidate_target(0, 0).unwrap();
+            let cand = |text| CellCandidate { target, text };
+            let preview = page
+                .validate_cell_candidates([cand(Some("staged"))])
+                .unwrap();
+            assert_eq!(edit_text(preview.preview().next().unwrap().1), "first");
+            page.apply_cell_candidates(preview).unwrap();
+            assert_eq!(text(), "staged");
+            assert!(
+                page.validate_cell_candidates([cand(Some("stale draft revision"))])
+                    .is_err()
+            );
+            let target = page.capture_candidate_target(0, 0).unwrap();
+            let cand = |text| CellCandidate { target, text };
+
+            let preview = page
+                .validate_cell_candidates([cand(Some("obsolete"))])
+                .unwrap();
+            page.revert_cell(0, 0);
+            assert_eq!(text(), "first");
+            assert!(page.apply_cell_candidates(preview).is_err());
+            page.undo_local();
+            assert_eq!(text(), "staged");
+            page.select_only(0);
+            page.delete_selected_row();
+            assert!(page.draft.borrow().as_ref().unwrap().rows()[0].deleted);
+            page.revert_row(0);
+            assert_eq!(text(), "first");
+            page.undo_local();
+            assert!(page.draft.borrow().as_ref().unwrap().rows()[0].deleted);
+            page.undo_local();
+            assert!(!page.draft.borrow().as_ref().unwrap().rows()[0].deleted);
+
+            page.begin_insert();
+            let index = page.insert_index().unwrap();
+            let row = page.grid_row_id(index).unwrap();
+            page.edit_insert(0, FullValue::Text("local insert".to_owned()))
+                .unwrap();
+            page.revert_row(index);
+            assert!(page.insert_index().is_none());
+            page.undo_local();
+            assert_eq!(page.grid_row_id(index), Some(row));
+            assert_eq!(
+                page.insert.borrow().as_ref().unwrap().cells()[0].mode,
+                InsertMode::Text("local insert".to_owned())
+            );
+            page.undo_local();
+            assert_eq!(
+                page.insert.borrow().as_ref().unwrap().cells()[0].mode,
+                InsertMode::Omit
+            );
+            page.undo_local();
+            assert!(page.insert_index().is_none());
+
+            // Confirmed cancellation preserves pending local operations. Transport
+            // failure after sending the next batch has no such proof.
+            page.qa_replay_cancelled();
+            assert!(page.undo_available());
+            let batch = page.draft.borrow().as_ref().unwrap().build_batch();
+            page.pending_batch.replace(Some(batch));
+            page.show_failure(&TableFailure::Other {
+                code: "deadline_exceeded".to_owned(),
+                message: "injected missing write acknowledgement".to_owned(),
+            });
+            assert_eq!(text(), "staged");
+            assert!(page.write_outcome_unknown.get());
+            assert!(!page.undo_available());
+            page.undo_local();
+            assert_eq!(text(), "staged");
+            page.discard_changes();
+            assert!(!page.undo_available());
+            assert!(page.write_outcome_unknown.get());
+            page.show_browse(open, None);
+            assert!(!page.write_outcome_unknown.get());
+            window.close();
+        });
+    }
+
+    #[test]
+    #[ignore = "requires the isolated GTK display"]
+    fn editing_typed_json_keeps_full_editor_on_workspace_unmap() {
+        gtk::test_synced(|| {
+            adw::init().unwrap();
+            crate::icons::install();
+            let page = test_page();
+            let raw = "{\n  \"typed\": true\n}";
+            let mut open = edit_fixture();
+            open.columns[0].kind = crate::proto::common::v1::ColumnTypeKind::ColumnTypeJson;
+            open.columns[0].type_label = "JSON".to_owned();
+            let value = crate::table_data::parse_cell_input(raw, &open.columns[0]).unwrap();
+            open.rows[0].cells = vec![format_cell(&value)];
+            open.rows[0].values = vec![value];
+            open.rows[0].edit_texts = vec![raw.to_owned()];
+            let stack = gtk::Stack::new();
+            stack.add_named(page.widget(), Some("table"));
+            stack.add_named(&gtk::Label::new(Some("other workspace")), Some("other"));
+            let window = gtk::Window::builder().child(&stack).build();
+            page.show_browse(open, None);
+            window.present();
+            wait_for_toolbar(|| page.grid.is_mapped());
+            page.open_editor(0, 0, page.grid.upcast_ref());
+            let popover = match page.active_edit.borrow().as_ref().unwrap() {
+                ActiveEdit::Full { popover, .. } => popover.clone(),
+                _ => panic!("typed JSON must use the complete editor"),
+            };
+            let card = popover.child().unwrap();
+            let mut child = card.first_child();
+            let mut buffer = None;
+            while let Some(widget) = child {
+                if let Some(scroll) = widget.downcast_ref::<gtk::ScrolledWindow>()
+                    && let Some(view) = scroll.child().and_downcast::<gtk::TextView>()
+                {
+                    buffer = Some(view.buffer());
+                    break;
+                }
+                child = widget.next_sibling();
+            }
+            let buffer = buffer.expect("typed JSON must use GtkTextView");
+            assert_eq!(
+                buffer.text(&buffer.start_iter(), &buffer.end_iter(), true),
+                raw
+            );
+            let staged_text = "{\n  \"kept\": 5\n}";
+            buffer.set_text(staged_text);
+            stack.set_visible_child_name("other");
+            wait_for_toolbar(|| !page.grid.is_mapped());
+            assert!(page.has_active_edit());
+            stack.set_visible_child_name("table");
+            wait_for_toolbar(|| page.grid.is_mapped() && popover.is_mapped());
+            assert_eq!(
+                buffer.text(&buffer.start_iter(), &buffer.end_iter(), true),
+                staged_text
+            );
+            page.cancel_active_edit();
+            assert_eq!(
+                edit_text(&page.draft.borrow().as_ref().unwrap().rows()[0].current[0]),
+                raw
+            );
+            window.close();
+        });
+    }
+
+    #[test]
+    #[ignore = "requires the isolated GTK display"]
     fn stale_grid_commands_reject_reused_positions() {
         gtk::test_synced(|| {
             adw::init().unwrap();
             crate::icons::install();
             let page = test_page();
             let other = test_page();
-            let mut field = TableColumn::from_meta(&crate::proto::common::v1::ColumnMeta {
-                name: "value".to_owned(),
-                r#type: Some(crate::proto::common::v1::ColumnType {
-                    kind: crate::proto::common::v1::ColumnTypeKind::ColumnTypeText as i32,
-                    ..Default::default()
-                }),
-                ..Default::default()
-            });
-            field.primary_key_position = Some(1);
-            let value = crate::table_data::parse_cell_input("first", &field).unwrap();
-            let mut open = TableOpen {
-                table: TableEntry {
-                    reference: ObjectRef {
-                        session_id: "test-session-first".to_owned(),
-                        name: "first_table".to_owned(),
-                        ..Default::default()
-                    },
-                    display_name: "first_table".to_owned(),
-                    kind: ObjectKind::Table,
-                },
-                columns: vec![field],
-                rows: vec![TableRow {
-                    number: 1,
-                    cells: vec![format_cell(&value)],
-                    edit_texts: vec!["first".to_owned()],
-                    values: vec![value],
-                }],
-                has_more: false,
-                read_only: false,
-                read_only_reason: ReadOnlyReason::Unspecified,
-                ordering: RowOrder::Unspecified,
-                driver_id: Some("sqlite".to_owned()),
-                capabilities: Vec::new(),
-                offset: 0,
-                page_size: 500,
-                total_rows: 1,
-                total_kind: 0,
-                total_skipped: false,
-            };
+            let mut open = edit_fixture();
             let root = gtk::Stack::new();
             root.add_named(page.widget(), Some("first"));
             root.add_named(other.widget(), Some("other"));

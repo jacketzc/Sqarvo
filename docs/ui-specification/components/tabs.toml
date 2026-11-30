@@ -1050,13 +1050,13 @@ impl_notes = [
 [[component.interaction]]
 trigger = "load"
 precondition = "关闭有需要保护的内容或活动会话操作的标签"
-result = "标题「关闭标签？」。查询页列出未保存 SQL、结果更改、事务和执行影响，提供取消与放弃。数据页继续提供原来的脏行或事务确认。"
+result = "标题「关闭标签？」。查询页列出未保存 SQL、结果更改、事务和执行影响，提供取消与放弃。表数据页有未确认输入时明确列出并给取消与放弃。已确认草稿及事务使用原有确认分支。"
 source = "src/tabs.rs:256、src/tabs.rs:2729"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "17930aac596b"
-evidence = "tests/ui/linux/results/run.x16Mog9W/report.json：空草稿直接关闭，有 SQL 时取消/放弃，执行成功后仍保护；tests/ui/linux/results/run.3jtK5EPM/report.json 已绑定 SQL 与提交回归。"
+spec_hash = "5ce70be4f3b7"
+evidence = "隔离 test_unconfirmed_input_guards_and_two_table_tabs 真实 Ctrl+W 显示未确认输入，取消后输入保留并可再关闭。test_review_combined_close_keeps_sql_and_result_edits 复验原有 SQL 保护。"
 
 [[component]]
 id = "tabs.close_dialog.discard"
@@ -1073,13 +1073,13 @@ impl_notes = [
 [[component.interaction]]
 trigger = "click"
 precondition = "确认框在显示"
-result = "丢弃本地草稿与新增行（有事务时随会话断开由后端回滚），再关页面：被拦下的那次关闭用 `close_page_finish(page, true)` 收尾"
+result = "丢弃未确认输入、本地草稿与新增行（有事务时随会话断开由后端回滚），再关页面：被拦下的那次关闭用 `close_page_finish(page, true)` 收尾"
 source = "src/tabs.rs:2790、src/tabs.rs:2802、src/tabs.rs:2806、src/tabs.rs:2713"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "47e132e2a7a8"
-evidence = "tests/ui/linux/results/run.d98WgmUQ/report.json：test_03_sql.py 多个场景经原生对话框放弃 SQL；tests/ui/linux/results/run.x16Mog9W/report.json 关闭绑定中页面的资源清理。"
+spec_hash = "9668d80319e0"
+evidence = "隔离 test_unconfirmed_input_guards_and_two_table_tabs 真实 Ctrl+W 后确认放弃，只关闭发起的标签并保留另一标签。"
 
 [[component]]
 id = "tabs.close_dialog.save"
@@ -1096,7 +1096,7 @@ impl_notes = [
 
 [[component.interaction]]
 trigger = "click"
-precondition = "确认框在显示且有脏行"
+precondition = "确认框在显示且只有可应用的本地草稿，没有未确认输入"
 result = "先提交脏行 → 再提交标签自己的事务 → 最后摘页面；提交失败时标签保留，页内提示「保存失败：事务处于「<标签>」，标签未关闭。请处理事务后再关闭。」"
 source = "src/tabs.rs:2808、src/tabs.rs:2359、src/tabs.rs:2401"
 
