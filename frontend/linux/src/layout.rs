@@ -409,6 +409,16 @@ pub struct Metrics {
     pub navigation_row_height: i32,
     pub navigation_header_button: i32,
     pub navigation_header_height: i32,
+    pub table_grid_row_height: i32,
+    pub table_grid_header_height: i32,
+    pub table_grid_font: i32,
+    pub table_grid_row_number_width: i32,
+    pub table_grid_column_min: i32,
+    pub table_grid_column_max: i32,
+    pub table_grid_cell_padding: i32,
+    pub table_grid_inset: i32,
+    pub table_grid_resize_hit: i32,
+    pub table_grid_line: i32,
     pub row_number_width: i32,
     pub column_width: i32,
     pub filter_panel_width: i32,
@@ -621,6 +631,16 @@ struct RawTier {
     navigation_row_height: i32,
     navigation_header_button: i32,
     navigation_header_height: i32,
+    table_grid_row_height: i32,
+    table_grid_header_height: i32,
+    table_grid_font: i32,
+    table_grid_row_number_width: i32,
+    table_grid_column_min: i32,
+    table_grid_column_max: i32,
+    table_grid_cell_padding: i32,
+    table_grid_inset: i32,
+    table_grid_resize_hit: i32,
+    table_grid_line: i32,
     row_number_width: i32,
     column_width: i32,
     filter_panel_width: i32,
@@ -761,6 +781,16 @@ impl Metrics {
             navigation_row_height: raw.navigation_row_height,
             navigation_header_button: raw.navigation_header_button,
             navigation_header_height: raw.navigation_header_height,
+            table_grid_row_height: raw.table_grid_row_height,
+            table_grid_header_height: raw.table_grid_header_height,
+            table_grid_font: raw.table_grid_font,
+            table_grid_row_number_width: raw.table_grid_row_number_width,
+            table_grid_column_min: raw.table_grid_column_min,
+            table_grid_column_max: raw.table_grid_column_max,
+            table_grid_cell_padding: raw.table_grid_cell_padding,
+            table_grid_inset: raw.table_grid_inset,
+            table_grid_resize_hit: raw.table_grid_resize_hit,
+            table_grid_line: raw.table_grid_line,
             row_number_width: raw.row_number_width,
             column_width: raw.column_width,
             filter_panel_width: raw.filter_panel_width,
@@ -808,6 +838,32 @@ pub fn clamp_inspector(width: i32) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn table_grid_metrics_are_independent_per_tier() {
+        for (tier, expected) in [
+            (Tier::Compact, (28, 13, 40, 64, 200, 8, 6)),
+            (Tier::Comfortable, (35, 16, 50, 80, 250, 10, 8)),
+            (Tier::Large, (42, 20, 60, 96, 300, 12, 9)),
+        ] {
+            let m = Metrics::for_tier(tier);
+            assert_eq!(
+                (
+                    m.table_grid_row_height,
+                    m.table_grid_font,
+                    m.table_grid_row_number_width,
+                    m.table_grid_column_min,
+                    m.table_grid_column_max,
+                    m.table_grid_cell_padding,
+                    m.table_grid_resize_hit
+                ),
+                expected,
+            );
+            assert_eq!(m.table_grid_header_height, m.table_grid_row_height);
+            assert_eq!(m.table_grid_line, 1);
+            assert!(m.table_grid_row_height < m.row_height_data);
+        }
+    }
 
     #[test]
     fn compact_layout_thresholds_and_hysteresis() {

@@ -11,3 +11,12 @@ CREATE USER 'sqarvo_ui_scope'@'%' IDENTIFIED BY 'sqarvo_ui_scope_test_only';
 GRANT SHOW DATABASES ON *.* TO 'sqarvo_ui_scope'@'%';
 GRANT SELECT ON sqarvo_test.* TO 'sqarvo_ui_scope'@'%';
 GRANT SELECT ON sqarvo_test_b.* TO 'sqarvo_ui_scope'@'%';
+
+CREATE TABLE sqarvo_test_b.s11_grid_types (
+    id INT PRIMARY KEY,
+    amount DECIMAL(30,10),
+    booked DATE,
+    payload JSON
+);
+INSERT INTO sqarvo_test_b.s11_grid_types
+VALUES (1, 12345678901234567890.1234567890, '2025-02-03', '{"ok":true}');

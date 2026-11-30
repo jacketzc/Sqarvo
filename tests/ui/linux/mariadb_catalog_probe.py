@@ -134,3 +134,48 @@ def test_mariadb_table_toolbar_reads_and_read_only_transaction(ui_instance, monk
         dialog = A.wait_dialog(inst.app, "回滚事务？")
         A.click(button(dialog, "回滚"))
         A.wait_until(lambda: "事务已回滚" in inst.log_text(), 12, "MariaDB 实际回滚")
+
+
+def test_mariadb_grid_preserves_decimal_date_and_json(ui_instance, monkeypatch):
+    """data_page.grid.cell, data_page.grid.header: real DECIMAL, DATE and MariaDB JSON alias."""
+    monkeypatch.setenv("SQARVO_S11_FIXTURE_PASSWORD", "sqarvo_ui_scope_test_only")
+    inst = ui_instance("s11_mariadb_grid")
+    profile = inst.home / "profile.json"
+    profile.write_text(json.dumps({
+        "driver": "mariadb", "host": "127.0.0.1", "port": 55306,
+        "username": "sqarvo_ui_scope", "tls_mode": "disabled", "read_only": True,
+    }))
+    inst.start(extra_args=("--qa-profile", str(profile), "--qa-password-env",
+                           "SQARVO_S11_FIXTURE_PASSWORD", "--lang", "zh",
+                           "--window-size", "1440x800"))
+    frame = inst.frame()
+    ops.wait_connected(frame, "127.0.0.1:55306", timeout=35)
+    nav = A.find_one(frame, role_in=("grouping",), name="导航")
+    database = ops.find_row(nav, "库", exact_name="sqarvo_test_b", timeout=12)
+    A.mouse_click(A.find_one(database, role_in=("label",), name="sqarvo_test_b"))
+    objects = A.find_one(frame, role_in=("grouping",), name="Objects", timeout=10)
+    A.mouse_click(A.find_one(objects, role_in=("label",), name="s11_grid_types", timeout=15), count=2)
+    with ops.step("read_actual_decimal_date_and_mariadb_json_alias"):
+        for value in ("12345678901234567890.1234567890", "2025-02-03", '{"ok":true}'):
+            A.find_one(frame, role_in=("table cell",), name=value, timeout=12)
+        descriptions = [
+            x.get_description() for x in A.query(frame, role_in=("label",),
+                                                  name="12345678901234567890.1234567890")
+        ]
+        A.find_one(frame, role_in=("filler", "column header"), name="amount · decimal(30,10)")
+        ops.expect(any("精确十进制" in text and "scale=10" in text for text in descriptions),
+                   "DECIMAL 说明保留值的种类与标度", descriptions)
+        A.find_one(frame, role_in=("filler", "column header"), name="payload · longtext")
+    with ops.step("real_read_only_transaction_disables_add"):
+        from test_21_data_page_top_toolbar import button
+
+        A.click(button(frame, "开始事务"))
+        readonly = A.find_one(frame, role_in=("check box",), name="只读", timeout=8)
+        A.wait_until(lambda: "focused" in A.states(readonly), 8, "只读选项获得焦点")
+        if "checked" not in A.states(readonly):
+            A.press_keys("space")
+            A.wait_until(lambda: "checked" in A.states(readonly), 8, "选择只读事务")
+        A.click(A.query(frame, role_in=("button",), name="开始事务")[-1])
+        A.wait_until(lambda: "事务中（只读）" in inst.log_text(), 12, "MariaDB 接受只读事务")
+        add = button(frame, "新增行：在当前表末尾新增一行")
+        A.wait_until(lambda: "sensitive" not in A.states(add), 8, "只读事务不可新增")

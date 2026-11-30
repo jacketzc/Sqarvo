@@ -369,6 +369,16 @@ def mouse_drag(source, *, horizontal_fraction=0.25):
             _mouse_button(xtest, display, 1, False)
 
 
+def mouse_scroll(acc, notches, *, horizontal=False):
+    """Send a wheel gesture over a semantically located control."""
+    button = (7 if notches > 0 else 6) if horizontal else (5 if notches > 0 else 4)
+    with _xtest_display() as (_, xtest, display):
+        _mouse_motion(xtest, display, _pointer_target(acc, 0.5))
+        for _ in range(abs(notches)):
+            _mouse_button(xtest, display, button, True)
+            _mouse_button(xtest, display, button, False)
+
+
 def set_text(acc, text: str):
     """EditableText 写入（entry / text-view）。"""
     if not Atspi.EditableText.set_text_contents(acc, text):

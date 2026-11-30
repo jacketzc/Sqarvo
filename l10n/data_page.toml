@@ -580,6 +580,24 @@ en = "Row"
 status = "done"
 
 [[entry]]
+key = "data_page.grid_name"
+zh = "数据网格"
+en = "Data grid"
+status = "done"
+
+[[entry]]
+key = "data_page.grid_no_rows"
+zh = "没有数据行"
+en = "No rows"
+status = "done"
+
+[[entry]]
+key = "data_page.grid_no_matches"
+zh = "没有匹配的数据行"
+en = "No matching rows"
+status = "done"
+
+[[entry]]
 key = "data_page.header_tooltip"
 zh = "点击查看列属性：{title}"
 en = "Click to view column info: {title}"

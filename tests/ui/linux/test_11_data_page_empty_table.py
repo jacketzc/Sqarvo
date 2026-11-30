@@ -41,9 +41,8 @@ def test_empty_table_shows_grid_and_accepts_add_row():
                 15, "表数据页工具条出现（「开始事务」在场）")
 
         with step("no_placeholder_no_data_rows"):
-            labels = ops.labels(frame)
-            expect(not [t for t in labels if "空表" in t or "该表存在" in t],
-                   "空表不再显示占位页文案", [t for t in labels if "空表" in t][:4])
+            A.find_one(frame, role_in=("column header", "filler"), name="id · INTEGER")
+            A.find_one(frame, role_in=("label",), name="没有数据行")
             rows = ops.data_rows(frame)
             expect(len(rows) == 0, "空表没有数据行", f"{len(rows)} rows")
 
@@ -52,6 +51,9 @@ def test_empty_table_shows_grid_and_accepts_add_row():
             expect(len(adds) == 1, "状态栏「新增行」按钮在场且唯一", [A.nm(x) for x in adds])
             expect("sensitive" in A.states(adds[0]), "空表时「新增行」可用", A.states(adds[0]))
             A.click(adds[0])
+            A.find_one(frame, role_in=("table cell",), name="+", timeout=8)
+            A.wait_gone(lambda: A.query(frame, role_in=("label",), name="没有数据行"),
+                        8, "新增草稿时清除空态提示")
             applies = A.query(frame, role_in=("button",), name="应用：提交所有脏行的变更")
             A.wait_until(lambda: [b for b in applies if "sensitive" in A.states(b)],
                          10, "新增行后「应用」变为可用（草稿行已进入待提交）")

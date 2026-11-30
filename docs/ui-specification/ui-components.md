@@ -300,64 +300,63 @@ kind `container` · status `active` · parent `data_page`
 
 kind `container` · status `active` · parent `data_page`
 
-- 样式：槽位 `workspace.content`；尺寸 `row_height_data`、`column_header_min_height`、`row_number_width`、`column_width`、`frame_border_width`、`radius_lg`、`grid_padding_start`；颜色 `theme_bg_color`、`theme_fg_color`
+- 样式：槽位 `workspace.content`；尺寸 `table_grid_row_height`、`table_grid_header_height`、`table_grid_row_number_width`、`table_grid_column_min`、`table_grid_column_max`、`table_grid_line`、`table_grid_inset`；颜色 `theme_bg_color`、`theme_fg_color`、`sqarvo_data_grid_line`
 - 无障碍：可访问名「数据网格」
-- 原生控件：gtk:GtkColumnView
-- 自绘：WinUI 3 没有 GtkColumnView 的等价控件：GridView / ListView 的虚拟化不与列宽拖动、行号列、单行表头这三者组合，因此这一层用自绘虚拟化行区自己管理行号、列宽与表头（§7.1）。
-- 同步：Linux done（§5.4 网格结构 / §5.5 offset 分页与总数三态；build_columns + navigate + scroll_to_top）
-- 实现备注：结构：行号列（固定 row_number_width，行号 = offset + 行下标 + 1，**不是**主键）+ 单行表头 + 数据行。列宽默认 column_width；列右缘 column_resize_hit 命中热区（指针 SizeWestEast）可拖动改列宽，双击把手按**本页内容**自适应（表头文案与已加载值里最长文字 + 单元格内距 column_cell_padding），下限 column_min_width、上限 column_width 都取 metrics；拖过 / 自适应过的列记为用户宽度，表头与所有行共用同一份列宽状态，翻页 / 刷新 / 重读不覆写、换表重置。表头条带 26 内容 + 上下 2 内距（column_header_min_height）；底色取 theme_bg_color，文字与数据行同档。横向滚动条常驻可见（关掉 overlay 自动淡出），宽表只横向滚动、不挤压右侧信息面板；窗口最大化后横向滚动位置回到第一列。滚动到底**不**自动取下一页（与 offset 分页互斥），翻页只由状态栏分页器驱动。页码与总数只在状态栏分页器出现一次（status_bar.row1.pager / .summary）：三态是「共 N 行」/「约 N 行」（估计值必须带「约」）/「共 ? 行」（总数未知或计数超时写问号，不编造数字；Linux 未知时只写页码，Windows 写「共 ? 行」）；计数超预算时写「未统计（超出计数预算）」并出现「未统计」徽标。每页 500 行（TABLE_PAGE_SIZE，实际 page_size 随第一页返回）；翻页 = 整页替换 + 回到顶部。刷新（状态栏 ⟳ / 表菜单）走**同一条** dirty_guard：有脏行 / 标删 / 新行时被拒绝并说明原因，按钮禁用时 tooltip 附同一句——数据页只给谓词与文案，按钮本身在 status_bar。末页需要总页数：总数未知时 can_last = false（按钮禁用），点了也不发请求，状态行写「<动作>不可用（没有对应页）」；驱动不声明 totals 与非精确计数同一写法（不显示总数）。新行占位行是**网格里的最后一行**（行号列写 ＋，行号 0 = 尚未落库）：提交成功后按返回的主键定位再赋真实行号；整批全部省略时提交即 INSERT DEFAULT VALUES（自增 / 默认值列由数据库填）。空表 / 筛选无结果 / offset 越界这类 0 行结果照常绘制表头与网格、只是没有数据行；不进占位页（否则新增行的草稿行被挡住）。0 行时「回到顶部」只归零滚动位置，不调用 GtkColumnView::scroll_to(0)，避免 `pos < n_items` 断言。
+- 原生控件：gtk:GtkColumnView + GtkMultiSelection + GListModel
+- 同步：Linux done（test_22_data_page_grid.py：原生拖宽与整页适配、深页与列显隐、虚拟化重绑及两种空页。test_11_data_page_empty_table.py：空表新增和可访问草稿行。）
+- 实现备注：原生单行表头、普通行号首列、虚拟化数据行。横纵分隔线用弱主题 token，网格独立度量。首载与双击列边界均按当前完整加载页的表头与单元格呈现文本、内距测量，在 table_grid_column_min 和 table_grid_column_max 内取值。拖动可以超过自动宽度上限。拖动和双击设置的用户宽度在翻页、排序、筛选、刷新和列显隐时保留。表身份或列定义变化时重建。切档从用户设定的原始档位换算。横向滚动条常驻可见（关掉 overlay 自动淡出），宽表只横向滚动、不挤压右侧信息面板；窗口最大化后横向滚动位置回到第一列。滚动到底**不**自动取下一页（与 offset 分页互斥），翻页只由状态栏分页器驱动。页码与总数只在状态栏分页器出现一次（status_bar.row1.pager / .summary）：三态是「共 N 行」/「约 N 行」（估计值必须带「约」）/「共 ? 行」（总数未知或计数超时写问号，不编造数字；Linux 未知时只写页码，Windows 写「共 ? 行」）；计数超预算时写「未统计（超出计数预算）」并出现「未统计」徽标。每页 500 行（TABLE_PAGE_SIZE，实际 page_size 随第一页返回）；翻页 = 整页替换 + 回到顶部。刷新（状态栏 ⟳ / 表菜单）走**同一条** dirty_guard：有脏行 / 标删 / 新行时被拒绝并说明原因，按钮禁用时 tooltip 附同一句——数据页只给谓词与文案，按钮本身在 status_bar。末页需要总页数：总数未知时 can_last = false（按钮禁用），点了也不发请求，状态行写「<动作>不可用（没有对应页）」；驱动不声明 totals 与非精确计数同一写法（不显示总数）。新行占位行是**网格里的最后一行**（行号列写 +，行号 0 = 尚未落库）：提交成功后按返回的主键定位再赋真实行号；整批全部省略时提交即 INSERT DEFAULT VALUES（自增 / 默认值列由数据库填）。空表、筛选无结果和深页返回空结果时照常显示表头，并分别提示「没有数据行」「没有匹配的数据行」或带 offset 的空页。新增草稿出现时收起提示。读取错误和断连沿用真实状态。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| load | 第一页 0 行（空表 / 筛选无结果 / offset 越界） | 照常绘制列名表头与网格、只是没有数据行；新增行仍可用，点状态栏「新增行」出现 ＋ 草稿行 | `src/data_page.rs:4443` |
-| click | 可编辑且没有待插入行（入口：状态栏行操作组 +，工具条与菜单里都没有） | 在末尾追加一行草稿并进入可编辑态：有默认值的列显示数据库默认值原文、自增 / 无默认列写「省略（交给数据库默认值）」；已有待插入行时先选中它并写「已经有一行待插入的新行：先提交或放弃它」，不再追加；每格双击填值，点「提交」才发 InsertRows | `src/data_page.rs:3155、src/data_page.rs:5095、src/data_page.rs:5156` |
-| load | 打开表 / 翻页 / 刷新（无未提交更改） | 整页替换并写「正在读取 offset N …（<动作>）」；成功后回到第一行；翻页中再翻页写「上一页仍在读取：稍候再翻页」，不发第二次请求 | `src/data_page.rs:3057、src/data_page.rs:4350、src/data_page.rs:4467、src/backend/table.rs:28` |
-| load | 有脏行、标记删除或新行草稿 | 翻页 / 排序 / 筛选 / 刷新一律拒绝，写「有未提交的更改：先提交或「放弃更改」再翻页/排序/筛选（翻页会替换整页数据）」 | `src/data_page.rs:3098、src/data_page.rs:3057` |
-| scroll | 滚到本页最后一行 | 不自动取下一页（offset 分页互斥），页脚不出现「加载更多」 | `src/data_page.rs:4467` |
+| load | 第一页 0 行（空表 / 筛选无结果 / offset 越界） | 保留表头和网格，按结果显示空态文案。可编辑时点「新增行」出现 + 草稿行并收起空态文案 | `src/data_page.rs::show_open / empty_grid_message` |
+| click | 可编辑且没有待插入行（入口：状态栏行操作组 +，工具条与菜单里都没有） | 在末尾追加一行草稿并进入可编辑态：有默认值的列显示数据库默认值原文、自增 / 无默认列写「省略（交给数据库默认值）」；已有待插入行时先选中它并写「已经有一行待插入的新行：先提交或放弃它」，不再追加；每格双击填值，点「提交」才发 InsertRows | `src/data_page.rs::begin_insert / insert_cells / open_editor` |
+| load | 打开表 / 翻页 / 刷新（无未提交更改） | 整页替换并写「正在读取 offset N …（<动作>）」；成功后回到第一行；翻页中再翻页写「上一页仍在读取：稍候再翻页」，不发第二次请求 | `src/data_page.rs::navigate / show_open / scroll_to_top` |
+| load | 有脏行、标记删除或新行草稿 | 翻页 / 排序 / 筛选 / 刷新一律拒绝，写「有未提交的更改：先提交或「放弃更改」再翻页/排序/筛选（翻页会替换整页数据）」 | `src/data_page.rs::dirty_guard / navigate / apply_browse_options` |
+| scroll | 滚到本页最后一行 | 不自动取下一页（offset 分页互斥），页脚不出现「加载更多」 | `src/data_page.rs::build_columns / navigate` |
 
 ### `data_page.grid.header` 列头（列名 · 原始类型 · 排序标记）
 
 kind `row` · status `active` · parent `data_page.grid`
 
-- 样式：尺寸 `column_header_min_height`、`column_width`、`column_resize_hit`、`font_ui`、`font_weight_title`；状态 hover=`sqarvo_brand_soft`
-- 无障碍：可访问名「（行内容：列名 · 原始类型）」
-- 同步：Linux done（tests/ui/linux/test_21_data_page_top_toolbar.py::test_browse_multi_key_and_filter_return_to_first_page：实际排序标记；tests/ui/linux/test_15_refresh_regressions.py::test_column_info_f5_reloads_that_column_not_another_object：列属性。）
-- 实现备注：表头只有**一行**：标题文本是「列名 · 原始类型」（类型为空时只写列名）；整个标题可点，不是只有文字。主键标记只出现在声明了它的实现里（Windows 写「· PK」）；Linux 的表头不带主键标记，主键进信息面板的列页与徽标。拖宽把手在列右缘的 column_resize_hit 命中区内，落在那里的松开不算「点击列头」。排序标记跟在标题末尾（▲ / ▼ / ▲2），取独立排序面板最后一次查询成功的排序；表头点击仍打开列属性。
+- 样式：尺寸 `table_grid_header_height`、`table_grid_resize_hit`、`table_grid_font`、`table_grid_cell_padding`、`font_weight_title`；状态 hover=`sqarvo_brand_soft`
+- 无障碍：可访问名「（列名 · 原始类型及已生效排序）」
+- 同步：Linux done（test_22_data_page_grid.py::test_full_page_fit_and_inspector：真实点击、拖宽、双击、横滚、零 RPC。test_21_data_page_top_toolbar.py::test_browse_multi_key_and_filter_return_to_first_page：已生效排序的值与优先级。）
+- 实现备注：表头只有**一行**：标题文本是「列名 · 原始类型」（类型为空时只写列名）；整个标题可点，不是只有文字。主键标记只出现在声明了它的实现里（Windows 写「· PK」）；Linux 的表头不带主键标记，主键进信息面板的列页与徽标。拖动和双击把手由 GTK 原生处理。列头点击避开 table_grid_resize_hit 两侧边缘，避免边界操作触发 Inspector。排序标记跟在标题末尾（↑ / ↓ / ↑2），取独立排序面板最后一次查询成功的排序；表头点击仍打开列属性。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| click | 该列存在（松开点不在列右缘的 column_resize_hit 命中区内） | 信息面板切到该列的列页（与树上列节点同一个页面，不重发 RPC）；**不改排序** | `src/data_page.rs:4086、src/data_page.rs:4129` |
-| load | 打开表 / 排序成功生效 / 列显隐变化 | 标题写「列名 · 原始类型」，有排序键时追加 ▲ / ▼ / ▲2（数字是优先级）；tooltip「点击查看列属性：<列名>」 | `src/data_page.rs:775、src/data_page.rs:6335` |
-| drag | 指针落在列右缘的拖宽把手 | 改列宽并记为**用户宽度**（翻页 / 刷新 / 自动列宽都不再覆写）；双击把手按内容自适应同样记为用户宽度 | `src/data_page.rs:6051、src/data_page.rs:6072` |
+| click | 该列存在（按下和松开均在表头正文） | 信息面板切到该列的列页（与树上列节点同一个页面，不重发 RPC）；**不改排序** | `src/data_page.rs::refresh_header_tooltips / publish_column_info` |
+| load | 打开表 / 排序成功生效 / 列显隐变化 | 标题写「列名 · 原始类型」，有排序键时追加 ↑ / ↓ / ↑2（多键时每键均带优先级）；tooltip「点击查看列属性：<完整表头>」 | `src/data_page.rs::refresh_header_titles / refresh_header_tooltips` |
+| drag | 指针落在列右缘的拖宽把手 | 改列宽并记为**用户宽度**（翻页 / 刷新 / 自动列宽都不再覆写）；双击把手按完整当前加载页自适应，同样记为用户宽度 | `src/data_page.rs::on_column_width_changed / fitted_width` |
 
 ### `data_page.grid.row_number` 行号列（行号 / 脏行 / 标删 / 新行）
 
 kind `cell` · status `active` · parent `data_page.grid`
 
-- 样式：尺寸 `row_number_width`、`font_status`、`font_weight_ui`；颜色 `accent_bg_color`
-- 无障碍：可访问名「（行内容：行号或未提交标记）」
-- 同步：Linux done（§5.4 行号标记；build_columns 的 number_factory（●N / ✕N / ＋ 与四条 tooltip））
-- 实现备注：宽度固定 row_number_width、右对齐、等宽字体、色弱一档；行号不是主键，也不可拖宽。四种写法互斥，按优先级：已删除（服务端报告行已不在）写 ✕N → 新行占位写 ＋ → 已标记删除写 ✕N → 有未提交更改写 ●N → 普通行号。放弃（状态栏行操作组 ↶ / 放弃未提交的更改）后 ●N / ✕N / ＋ 都回到普通行号；一次成功提交后被删行整行消失、脏行变普通行号。●N 的颜色是系统强调色（语义色），脏单元格的浅底是品牌浅档——两者刻意不同：一个是「有未提交的更改」，一个是「改过的格子」。
+- 样式：尺寸 `table_grid_row_number_width`、`table_grid_cell_padding`、`font_status`、`font_weight_heading`；颜色 `accent_bg_color`
+- 无障碍：可访问名「（行号或状态标记，说明含具体状态）」
+- 同步：Linux done（test_22_data_page_grid.py：offset=1000 的位置号、全隐藏后仍可选行、脏行和标删说明、实际 RowNotFound 的 !N 与编辑拒绝。test_11_data_page_empty_table.py：新增行 +。）
+- 实现备注：标题 #，右对齐等宽。宽度按当前有效页最大实际行号及所有标记预留，至少为 table_grid_row_number_width。同页稳定，无额外计数，不可拖宽，横滚时随其他列滚动。状态依次为服务端行不可用 !N、新行 +、本地标删 ×N、脏行 ●N、普通位置 N。行号使用有效页 offset 与页内位置，不使用主键。放弃本地改动会清除 ●N 和 ×N，并移除 + 草稿行。服务端报告行不存在时保留错误与草稿信息，提示该行已删除。●N 的颜色是系统强调色（语义色），脏单元格的浅底是品牌浅档——两者刻意不同：一个是「有未提交的更改」，一个是「改过的格子」。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| load | 行已加载 | 普通行写行号（tooltip「第 N 行」）；脏行写「●N」（「第 N 行 · 有未提交的更改」）；标删写「✕N」（「第 N 行 · 已标记删除（提交前可撤销）」）；新行写「＋」（「新行 · 尚未提交（双击单元格填值）」）；被其它会话删除的行同样写「✕N」并给删除线与压暗 | `src/data_page.rs:5972、src/data_page.rs:5978、src/data_page.rs:5984、src/data_page.rs:5966` |
-| hover | 行号格有标记 | tooltip 说明这一格为什么不是普通数字（有未提交的更改 / 已标记删除（提交前可撤销）/ 已删除 / 新行尚未提交） | `src/data_page.rs:5995` |
+| load | 行已加载 | 普通行写行号（tooltip「第 N 行」）；脏行写「●N」（「第 N 行 · 有未提交的更改」）；标删写「×N」（「第 N 行 · 已标记删除（提交前可撤销）」）；新行写「+」（「新行 · 尚未提交（双击单元格填值）」）；服务端报告该行已经不存在时写「!N」，提供不同的可访问说明，并禁止继续编辑 | `src/data_page.rs::build_columns / size_row_number / show_applied` |
+| hover | 行号格有标记 | tooltip 说明这一格为什么不是普通数字（有未提交的更改 / 已标记删除（提交前可撤销）/ 已删除 / 新行尚未提交） | `src/data_page.rs::build_columns` |
 
 ### `data_page.grid.cell` 数据单元格（值 · NULL / 空串 · 脏色）
 
 kind `cell` · status `active` · parent `data_page.grid`
 
-- 样式：尺寸 `row_height_data`、`column_width`、`font_data_cell`、`font_weight_cell`；颜色 `sqarvo_brand_soft`、`sqarvo_brand_on_soft`、`sqarvo_brand_mid`；状态 selected=`sqarvo_brand_mid`
+- 样式：尺寸 `table_grid_row_height`、`table_grid_font`、`table_grid_cell_padding`、`font_weight_cell`；颜色 `sqarvo_brand_soft`、`sqarvo_brand_on_soft`、`accent_bg_color`、`accent_fg_color`；状态 selected=`sqarvo_brand_soft`
 - 无障碍：可访问名「（行内容：单元格值）」
-- 同步：Linux done（§5.4 单击 / 双击 / 脏行底色 / NULL 与空串；cell_factory bind + edit_block_reason）
-- 实现备注：NULL 写「NULL」（弱色斜体，tooltip「SQL NULL（与空字符串不同）」）；空串**不能**与 NULL 长得一样：Linux 写空引号串，Windows 留空（§7.1 明确「空串保持空白」）。数值与二进制右对齐（便于比较），文本左对齐；超长文本省略号截断，全文进 tooltip。脏单元格是品牌浅档实底 + 对应深色前景（成对写，选中行里也不继承白字）；标记删除的行整行删除线 + 压暗。服务端截断的值 tooltip 追加「该值被截断：不能编辑（提交截断值会写坏数据）」，且不允许进入编辑。
+- 同步：Linux done（test_22_data_page_grid.py::test_special_values_and_virtualized_rebinding：特殊值说明、真实截断禁编辑、脏格和滚动重绑。mariadb_catalog_probe.py::test_mariadb_grid_preserves_decimal_date_and_json：真实 DECIMAL、DATE 与 JSON 别名。）
+- 实现备注：SQL NULL 写「NULL」并提供弱色斜体及可访问说明；文本 NULL 按普通文本显示并提供类型说明。空串显示一对双引号。新增行的默认表达式、显式 NULL 与省略状态分开。数值右对齐，文本左对齐，二进制沿用摘要。单行显示可省略，实际精度和类型保留在值模型。可编辑文本可在已有编辑器查看已加载全文。可用时也可按实际值导出。脏单元格是品牌浅档实底 + 对应深色前景（成对写，选中行里也不继承白字）；标记删除的行整行删除线 + 压暗。服务端截断的值在 Tooltip 与可访问说明追加「该值被截断：不能编辑（提交截断值会写坏数据）」，且不允许进入编辑。工厂解绑重置文本、说明、提示和状态类。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| click | 行存在 | 只选中行（Ctrl / Shift 多选），不改数据；状态栏选中数出现 N selected | `src/data_page.rs:1255、src/data_page.rs:6347` |
-| double_click | 单元格可编辑 | 打开编辑（见 data_page.editor）；不可编辑时状态行给具体原因：「该行已标记删除：撤销删除后才能编辑」「列 X 的值被服务端截断…」等，不弹空编辑器 | `src/data_page.rs:6372、src/data_page.rs:5577、src/data_page.rs:5647` |
-| key Esc | 网格有焦点、有选中行 | 清空行选中（不影响 SQL 编辑器与对话框） | `src/data_page.rs:1266` |
+| click | 行存在 | 只选中行（Ctrl / Shift 多选），不改数据；状态栏选中数出现 N selected | `src/data_page.rs::cell_factory / selected_rows` |
+| double_click | 单元格可编辑 | 打开编辑（见 data_page.editor）；不可编辑时状态行给具体原因：「该行已标记删除：撤销删除后才能编辑」「列 X 的值被服务端截断…」等，不弹空编辑器 | `src/data_page.rs::cell_factory / open_editor / edit_block_reason` |
+| key Esc | 网格有焦点、有选中行 | 清空行选中（不影响 SQL 编辑器与对话框） | `src/data_page.rs::DataPage::new` |
 
 ### `data_page.editor` 单元格编辑器（标题 · 输入框 / 日期时间选择器 · 设为 NULL · 应用 / 取消）
 

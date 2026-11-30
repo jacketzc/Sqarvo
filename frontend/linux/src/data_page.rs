@@ -45,11 +45,11 @@ use crate::browse_view::{
     SortOrder, TotalInfo,
 };
 use crate::l10n;
-use crate::layout::{Gap, gap, metrics};
+use crate::layout::{Gap, Tier, current_tier, gap, metrics};
 use crate::proto::common::v1::ColumnValue;
 use crate::proto::services::v1::{
-    Filter, IsolationLevel, ObjectKind, ObjectRef, ReadOnlyReason, RowDelete, RowOrder, RowUpdate,
-    SortKey, TransactionState,
+    ChangeOutcome, Filter, IsolationLevel, ObjectKind, ObjectRef, ReadOnlyReason, RowDelete,
+    RowOrder, RowUpdate, SortKey, TransactionState,
 };
 use crate::submit_batch::{
     CommitClick, SubmitPhase, SubmitSnapshot, commit_button_label, commit_click,
@@ -93,10 +93,18 @@ pub(crate) fn row_number_width() -> i32 {
 pub(crate) fn column_width() -> i32 {
     metrics().column_width
 }
-/// 按内容自适应时的最小列宽：窄到只剩一两个字符的列（`id` / 布尔）不至于挤成一条。
-const COLUMN_MIN_WIDTH: i32 = 64;
-/// 测量文本宽度时要预留的单元格横向内距（左右内边距 + 1px 列分隔线）。
-const CELL_PADDING_X: i32 = 16;
+const DIRTY_ROW_PREFIX: &str = "●";
+const DELETED_ROW_PREFIX: &str = "×";
+const GONE_ROW_PREFIX: &str = "!";
+const INSERT_ROW_MARKER: &str = "+";
+
+fn grid_cell_text(cell: &CellView) -> &str {
+    if cell.style == CellStyle::Empty {
+        "\"\""
+    } else {
+        &cell.text
+    }
+}
 
 /// 事务徽标可能带的 CSS 类：同步徽标时先全部摘掉再加当前状态的那一个。
 ///
@@ -441,6 +449,8 @@ pub(crate) struct DataRow {
     deleted: bool,
     /// 删除已提交（行已不存在）。
     removed: bool,
+    /// Last apply reported that the server could no longer find the row.
+    missing: bool,
     /// 是否是「新增行」草稿（提交后才成为真正的行）。
     insert: bool,
 }
@@ -532,6 +542,10 @@ impl DataRowStore {
         let index = self.n_items();
         self.imp().items.borrow_mut().pop();
         self.items_changed(index, 1, 0);
+    }
+
+    fn row(&self, index: usize) -> Option<Rc<RefCell<DataRow>>> {
+        self.imp().rows.borrow().get(index).cloned()
     }
 
     fn notify_row(&self, index: usize) {
@@ -1099,6 +1113,8 @@ pub struct DataPage {
     status_dot_core: gtk::Box,
     /// 数据网格的滚动容器（布局自检按视口算，不按全部列的自然宽度）。
     grid_scroll: gtk::ScrolledWindow,
+    grid_empty: gtk::Label,
+    page_max_number: Cell<u64>,
     /// 表格区里的**视图切换栈**：`grid` = 按行浏览（默认），`detail` = 单行「字段 / 值」。
     view_stack: gtk::Stack,
     /// 「字段 / 值」视图的数据源（`(字段名, 值文本)` 两列）。
@@ -1142,8 +1158,6 @@ pub struct DataPage {
     table: RefCell<Option<TableEntry>>,
     /// 已建的数据列对象（顺序 = `columns`；QA 用它把某列滚进可视区）。
     header_columns: RefCell<Vec<gtk::ColumnViewColumn>>,
-    /// 各列表头的标题（顺序 = `columns`，建列时记录；点击时按标题反查下标）。
-    header_titles: RefCell<Vec<String>>,
     /// 只读原因（表级；只读事务由徽标另行判定）。
     read_only_cause: RefCell<Option<ReadOnlyCause>>,
     /// 是否还有更多页。
@@ -1214,15 +1228,12 @@ pub struct DataPage {
     fs_sort_draft: RefCell<SortOrder>,
     /// 表头上方的常驻徽标（只读 / 无主键 / 视图 / 无权限 / 未统计）。
     badges_row: gtk::Box,
-    /// 每列的表头按钮（GTK 的 `GtkColumnViewTitle`；点击 = 查看列属性）。
-    ///
-    /// 表头只有**一行**（「列名 · 原始类型」）：`GtkColumnView` 不允许逐列自定义表头
-    /// 控件，所以合并只能落在列标题文本上，点击手势挂在布局后的标题按钮上。
-    header_wired: RefCell<Vec<Option<gtk::Widget>>>,
-    /// 用户手动改过宽度的列（拖列边界 / 双击自适应 / QA 设宽）。
-    ///
-    /// 自动列宽（按内容测量）不得覆盖它，否则用户拖好的列在翻页 / 刷新后又跳回去。
-    user_sized: RefCell<Vec<bool>>,
+    /// User widths retain their original density to avoid round-trip drift.
+    user_widths: RefCell<Vec<Option<(i32, Tier)>>>,
+    /// Widths measured from the current page and density, never from bound widgets.
+    fitted_widths: RefCell<Vec<Option<i32>>>,
+    /// Invalidates scheduled sizing when a newer page/density replaces it.
+    sizing_generation: Cell<u64>,
     /// 正在由代码写 `fixed-width`（自动列宽 / 双击自适应）：`notify::fixed-width`
     /// 回调据此区分「用户拖的」与「我们设的」，不会把自动宽度记成用户宽度。
     applying_width: Cell<bool>,
@@ -1491,6 +1502,10 @@ impl DataPage {
         grid.set_show_column_separators(true);
         grid.set_reorderable(false);
         grid.add_css_class("sqarvo-grid");
+        grid.add_css_class("sqarvo-data-grid");
+        grid.update_property(&[gtk::accessible::Property::Label(l10n::t(
+            "data_page.grid_name",
+        ))]);
         // ESC 取消行选中（v0.2.5）：与查询结果区同一行为。
         {
             let selection = selection.clone();
@@ -1523,20 +1538,8 @@ impl DataPage {
         // 布局后的标题按钮上（见 `refresh_header_tooltips`）。
         let grid_page = gtk::Box::new(gtk::Orientation::Vertical, gap(Gap::None));
         grid_page.set_vexpand(true);
-        // 网格外框：与 `Objects` 列表共用 `theme::stylesheet` 的 `.sqarvo-table-frame`
-        // （2px / currentColor 30% / 8px 圆角）。左右各让 12：边框与侧栏、信息面板的
-        // 分栏线错开，不然同一根轴上会并出两条线；也让两块表格的框到页边的距离一致。
-        grid_page.add_css_class("sqarvo-table-frame");
-        // 圆角必须真的裁到内容：GTK4 默认 `overflow: visible`，子节点按矩形铺满，
-        // 首行选中底色会把左上角填成方角（上一版因此退回直角）。设 hidden 后
-        // 整棵子树按边框圆角裁切。
-        grid_page.set_overflow(gtk::Overflow::Hidden);
-        grid_page.set_margin_start(gap(Gap::Xl));
-        grid_page.set_margin_end(gap(Gap::Xl));
-        grid_page.set_margin_bottom(gap(Gap::Sm));
 
-        // 两种展示形式共用同一块表格外框：按行浏览（网格）/ 单行详情（字段 · 值）。
-        // 由状态栏分页器左侧那枚按钮切换（`RowOp::ToggleDetail`）。
+        // 两种展示形式共用工作区；单行详情继续使用原有网格度量。
         let detail_store = gio::ListStore::new::<glib::BoxedAnyObject>();
         let detail_selection = gtk::NoSelection::new(Some(detail_store.clone()));
         let detail_grid = gtk::ColumnView::new(Some(detail_selection));
@@ -1556,7 +1559,22 @@ impl DataPage {
         view_stack.set_transition_type(gtk::StackTransitionType::Crossfade);
         view_stack.set_transition_duration(120);
         view_stack.set_vexpand(true);
-        view_stack.add_named(&scroll, Some("grid"));
+        let grid_empty = gtk::Label::builder()
+            .halign(gtk::Align::Center)
+            .valign(gtk::Align::Center)
+            .can_target(false)
+            .visible(false)
+            .css_classes(["dim-label"])
+            .build();
+        let grid_overlay = gtk::Overlay::builder().child(&scroll).build();
+        grid_overlay.add_css_class("sqarvo-data-grid-frame");
+        grid_overlay.add_overlay(&grid_empty);
+        detail_scroll.add_css_class("sqarvo-table-frame");
+        detail_scroll.set_overflow(gtk::Overflow::Hidden);
+        detail_scroll.set_margin_start(gap(Gap::Xl));
+        detail_scroll.set_margin_end(gap(Gap::Xl));
+        detail_scroll.set_margin_bottom(gap(Gap::Sm));
+        view_stack.add_named(&grid_overlay, Some("grid"));
         view_stack.add_named(&detail_scroll, Some("detail"));
         view_stack.set_visible_child_name("grid");
         grid_page.append(&view_stack);
@@ -1721,6 +1739,8 @@ impl DataPage {
             status_dot,
             status_dot_core,
             grid_scroll: scroll.clone(),
+            grid_empty,
+            page_max_number: Cell::new(0),
             view_stack,
             detail_store,
             detail_grid,
@@ -1755,7 +1775,6 @@ impl DataPage {
             columns: RefCell::new(Vec::new()),
             table: RefCell::new(None),
             header_columns: RefCell::new(Vec::new()),
-            header_titles: RefCell::new(Vec::new()),
             read_only_cause: RefCell::new(None),
             has_more: Cell::new(false),
             loading_page: Cell::new(false),
@@ -1808,8 +1827,9 @@ impl DataPage {
             fs_sort_list: fs_sort_list.clone(),
             fs_sort_draft: RefCell::new(SortOrder::new()),
             badges_row: badges_row.clone(),
-            header_wired: RefCell::new(Vec::new()),
-            user_sized: RefCell::new(Vec::new()),
+            user_widths: RefCell::new(Vec::new()),
+            fitted_widths: RefCell::new(Vec::new()),
+            sizing_generation: Cell::new(0),
             applying_width: Cell::new(false),
             begin_blocked_logged: Cell::new(0),
             permission_denied: Cell::new(false),
@@ -1834,6 +1854,14 @@ impl DataPage {
             last_action_note: RefCell::new(String::new()),
             row_menu: RefCell::new(None),
             callbacks,
+        });
+
+        let weak = Rc::downgrade(&page);
+        page.store.connect_items_changed(move |_, _, _, _| {
+            if let Some(page) = weak.upgrade() {
+                page.fitted_widths.borrow_mut().fill(None);
+                page.update_grid_empty();
+            }
         });
 
         // 按钮接线：与用户点击走同一条路径。
@@ -3492,6 +3520,7 @@ impl DataPage {
             dirty: Vec::new(),
             deleted: false,
             removed: false,
+            missing: false,
             insert: true,
         }]);
         if let Some(index) = self.insert_index()
@@ -3531,9 +3560,15 @@ impl DataPage {
         (0..draft.cells().len())
             .map(|index| {
                 let view = draft.view(index);
+                if let InsertMode::Text(value) = &draft.cells()[index].mode
+                    && let Ok(value) =
+                        crate::table_data::parse_cell_input(value, &draft.columns()[index])
+                {
+                    return format_cell(&value);
+                }
                 CellView {
                     text: view.text,
-                    style: if view.hint {
+                    style: if view.hint || matches!(draft.cells()[index].mode, InsertMode::Null) {
                         CellStyle::Null
                     } else {
                         CellStyle::Normal
@@ -3975,21 +4010,23 @@ impl DataPage {
             return;
         };
         let cells = self.committed_insert_cells(key);
-        let count = self.store.n_items();
-        if let Some(item) = self.store.item(u32::try_from(index).unwrap_or(u32::MAX))
-            && let Ok(boxed) = item.downcast::<glib::BoxedAnyObject>()
-        {
-            let row = boxed.borrow::<Rc<RefCell<DataRow>>>().clone();
-            drop(boxed);
-            {
-                let mut row = row.borrow_mut();
-                row.cells = cells;
-                row.insert = false;
-                row.number = u64::from(count);
-                row.dirty = Vec::new();
-                row.deleted = false;
-                row.removed = false;
-            }
+        if let Some(row) = self.store.row(index) {
+            let number = self
+                .pager
+                .get()
+                .offset
+                .saturating_add(index as u64)
+                .saturating_add(1);
+            let mut row = row.borrow_mut();
+            row.cells = cells;
+            row.insert = false;
+            row.number = number;
+            row.dirty.clear();
+            row.deleted = false;
+            row.removed = false;
+            self.page_max_number
+                .set(self.page_max_number.get().max(number));
+            self.size_row_number();
         }
         self.insert.replace(None);
         self.store.notify_row(index);
@@ -4428,6 +4465,9 @@ impl DataPage {
     fn header_title_widget(&self, index: usize) -> Option<gtk::Widget> {
         let position = {
             let visibility = self.visibility.borrow();
+            if !visibility.is_visible(index) {
+                return None;
+            }
             (0..=index).filter(|i| visibility.is_visible(*i)).count()
         };
         let mut child = self.grid.first_child();
@@ -4440,61 +4480,111 @@ impl DataPage {
             child = widget.next_sibling();
         }
         let mut title = header?.first_child();
-        for _ in 0..position {
-            title = title?.next_sibling();
+        let mut visible = 0;
+        while let Some(widget) = title {
+            title = widget.next_sibling();
+            if widget.is_visible() && widget.accessible_role() == gtk::AccessibleRole::ColumnHeader
+            {
+                if visible == position {
+                    return Some(widget);
+                }
+                visible += 1;
+            }
         }
-        title
+        None
     }
 
-    /// 给每列表头挂上「点击查看列属性」的手势与提示（标题按钮在布局后才存在，所以
-    /// 延后一拍）。
-    ///
-    /// 表头只有一行（`列名 · 原始类型`），点列头的唯一语义就是查看列属性；排序只在
-    /// 筛选与排序面板里改（§5.3），表头不参与排序。*不* claim 事件序列：列边界上的
-    /// 拖拽手势属于 GTK 的自适应把手，点击手势只消费“离右边界足够远”的松开。
+    /// Attach Inspector behavior to the native title without taking GTK's resize gesture.
     fn refresh_header_tooltips(self: &Rc<Self>) {
-        let weak = Rc::downgrade(self);
-        glib::timeout_add_local_once(std::time::Duration::from_millis(120), move || {
-            let Some(page) = weak.upgrade() else {
-                return;
+        for (index, column) in self.header_columns.borrow().iter().enumerate() {
+            let Some(widget) = self.header_title_widget(index) else {
+                continue;
             };
-            let titles = page.header_titles.borrow().clone();
-            for (index, title) in titles.iter().enumerate() {
-                let Some(widget) = page.header_title_widget(index) else {
-                    continue;
-                };
-                widget.set_tooltip_text(Some(&l10n::tf(
-                    "data_page.header_tooltip",
-                    &[("title", title.clone())],
-                )));
-                widget.add_css_class("sqarvo-merged-header");
-                let already_wired = page
-                    .header_wired
-                    .borrow()
-                    .get(index)
-                    .is_some_and(|wired| wired.as_ref() == Some(&widget));
-                if already_wired {
-                    continue;
-                }
-                let page_for_click = Rc::clone(&page);
-                let title_widget = widget.clone();
-                let gesture = gtk::GestureClick::new();
-                gesture.set_button(gtk::gdk::BUTTON_PRIMARY);
-                gesture.connect_released(move |_, _, x, _| {
-                    // 列边界（右缘 6px）留给 GTK 的拖拽把手，避免“拖宽”顺手打开卡片。
-                    if x > f64::from(title_widget.width()) - 6.0 {
-                        return;
-                    }
-                    page_for_click.publish_column_info(index);
-                });
-                widget.add_controller(gesture);
-                let mut wired = page.header_wired.borrow_mut();
-                if wired.len() <= index {
-                    wired.resize(index + 1, None);
-                }
-                wired[index] = Some(widget);
+            let Some(title) = column.title() else {
+                continue;
+            };
+            let tip = l10n::tf("data_page.header_tooltip", &[("title", title.to_string())]);
+            widget.set_tooltip_text(Some(&tip));
+            widget.update_property(&[
+                gtk::accessible::Property::Label(&title),
+                gtk::accessible::Property::Description(&tip),
+            ]);
+            if widget.has_css_class("sqarvo-grid-title") {
+                continue;
             }
-        });
+            widget.add_css_class("sqarvo-grid-title");
+            if let Some(label) = widget
+                .first_child()
+                .and_then(|child| child.first_child())
+                .and_downcast::<gtk::Label>()
+            {
+                label.set_single_line_mode(true);
+                label.set_ellipsize(gtk::pango::EllipsizeMode::End);
+                label.set_hexpand(true);
+                label.set_xalign(0.0);
+            }
+            // GtkColumnViewTitle claims its own click sequence. Observe raw button
+            // events in capture so Inspector and native resize can share the header.
+            let pointer = gtk::EventControllerLegacy::new();
+            pointer.set_propagation_phase(gtk::PropagationPhase::Capture);
+            let press = Cell::new(None);
+            let page = Rc::downgrade(self);
+            pointer.connect_event(move |controller, event| {
+                let Some(widget) = controller.widget() else {
+                    return glib::Propagation::Proceed;
+                };
+                let point = Self::header_event_point(&widget, event);
+                let moved = |start: (i32, i32), end: (i32, i32)| {
+                    widget.drag_check_threshold(start.0, start.1, end.0, end.1)
+                };
+                if event.event_type() == gtk::gdk::EventType::MotionNotify {
+                    if press
+                        .get()
+                        .zip(point)
+                        .is_some_and(|(start, end)| moved(start, end))
+                    {
+                        press.set(None);
+                    }
+                } else if event
+                    .downcast_ref::<gtk::gdk::ButtonEvent>()
+                    .is_some_and(|button| button.button() == gtk::gdk::BUTTON_PRIMARY)
+                {
+                    let body = point.filter(|&(x, y)| {
+                        let guard = metrics().table_grid_resize_hit;
+                        x >= guard && x < widget.width() - guard && y >= 0 && y < widget.height()
+                    });
+                    match event.event_type() {
+                        gtk::gdk::EventType::ButtonPress => press.set(body),
+                        gtk::gdk::EventType::ButtonRelease => {
+                            if press
+                                .take()
+                                .zip(body)
+                                .is_some_and(|(start, end)| !moved(start, end))
+                                && let Some(page) = page.upgrade()
+                                && page.header_title_widget(index).as_ref() == Some(&widget)
+                            {
+                                page.publish_column_info(index);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                glib::Propagation::Proceed
+            });
+            widget.add_controller(pointer);
+        }
+    }
+
+    fn header_event_point(widget: &gtk::Widget, event: &gtk::gdk::Event) -> Option<(i32, i32)> {
+        let (x, y) = event.position()?;
+        let native = widget.native()?;
+        let (tx, ty) = native.surface_transform();
+        let native = native.dynamic_cast::<gtk::Widget>().ok()?;
+        let point = native.compute_point(
+            widget,
+            &gtk::graphene::Point::new((x + tx) as f32, (y + ty) as f32),
+        )?;
+        Some((point.x() as i32, point.y() as i32))
     }
 
     /// 把第 `index` 列交给信息面板（点列头与 QA 共用这一条路径）。
@@ -4790,8 +4880,13 @@ impl DataPage {
     /// Replace the rendered page. Reuse the native columns when their schema is unchanged
     /// so view visibility, order and manual widths survive a successful query.
     fn show_open(self: &Rc<Self>, open: TableOpen) {
-        let same_columns =
-            *self.columns.borrow() == open.columns && !self.header_columns.borrow().is_empty();
+        let same_columns = self
+            .table
+            .borrow()
+            .as_ref()
+            .is_some_and(|table| table.reference == open.table.reference)
+            && *self.columns.borrow() == open.columns
+            && !self.header_columns.borrow().is_empty();
         self.set_detail_mode(false);
         self.store.clear();
         self.insert.replace(None);
@@ -4812,9 +4907,9 @@ impl DataPage {
             self.build_columns(&open.columns);
             self.publish_column_choices();
         }
+        self.sync_column_visibility();
         self.refresh_header_titles();
         self.refresh_header_tooltips();
-        self.sync_column_visibility();
         self.update_filter_state();
         self.banner.set_revealed(false);
         self.banner_is_readonly.set(false);
@@ -4834,8 +4929,17 @@ impl DataPage {
 
         let rows: Vec<DataRow> = open.rows.iter().map(DataRow::from_table_row).collect();
         let count = rows.len();
+        self.page_max_number
+            .set(rows.last().map_or(0, |row| row.number));
         self.store.append(rows);
-        // 表头 / 单元格文本都就位了：按本页内容把列宽收到 clamp(64, 最长文字+内距, 200)。
+        self.size_row_number();
+        for (index, entry) in self.user_widths.borrow().iter().enumerate() {
+            if let Some(entry) = *entry {
+                let width = Self::manual_width_for_tier(entry, current_tier());
+                self.set_column_width(index, width);
+                self.log_column_width(index, width, "保留");
+            }
+        }
         self.auto_size_columns();
         self.has_more.set(open.has_more);
         self.loading_page.set(false);
@@ -4861,6 +4965,7 @@ impl DataPage {
         // 空表若改走占位页，GtkColumnView 不被 realize，新增行的草稿行会被挡住看不见
         // （用户实测空表 group_info1）；「回到顶部」的 scroll_to 另在 scroll_to_top 按
         // 0 行守卫，避免 gtk_column_view_scroll_to 的 `pos < n_items` 断言。
+        self.grid_empty.set_label(&self.empty_grid_message());
         self.content.set_visible_child_name("grid");
         self.set_state(if count == 0 {
             DataState::Empty
@@ -4999,6 +5104,18 @@ impl DataPage {
         };
         // 只让本批涉及的行失效，避免为整表逐行发通知。
         if !report.cancelled {
+            for result in &report.results {
+                let Some(target) = targets.get(result.change_index as usize) else {
+                    continue;
+                };
+                if let Some(row) = self.store.row(target.row) {
+                    match ChangeOutcome::try_from(result.outcome) {
+                        Ok(ChangeOutcome::RowNotFound) => row.borrow_mut().missing = true,
+                        Ok(ChangeOutcome::Applied) => row.borrow_mut().missing = false,
+                        _ => {}
+                    }
+                }
+            }
             for target in &targets {
                 self.refresh_row(target.row);
             }
@@ -6172,25 +6289,20 @@ impl DataPage {
             }
             return Some(l10n::t("data_page.row_missing").to_owned());
         };
-        if draft_row.removed {
+        let grid_row = self.store.row(row);
+        if draft_row.removed || grid_row.as_ref().is_some_and(|row| row.borrow().missing) {
             return Some(l10n::t("data_page.row_removed").to_owned());
         }
         if draft_row.deleted {
             return Some(l10n::t("data_page.row_marked_deleted").to_owned());
         }
         // 截断列禁止编辑：提交被截断的值会写坏数据（table_data.truncated_value）。
-        let truncated = self
-            .store
-            .item(u32::try_from(row).unwrap_or(u32::MAX))
-            .and_then(|item| item.downcast::<glib::BoxedAnyObject>().ok())
-            .map(|item| {
-                let data = item.borrow::<Rc<RefCell<DataRow>>>();
-                data.borrow()
-                    .cells
-                    .get(column)
-                    .is_some_and(|cell| cell.truncated)
-            })
-            .unwrap_or(false);
+        let truncated = grid_row.is_some_and(|row| {
+            row.borrow()
+                .cells
+                .get(column)
+                .is_some_and(|cell| cell.truncated)
+        });
         if truncated {
             return Some(l10n::tf(
                 "data_page.truncated_no_edit",
@@ -6419,15 +6531,9 @@ impl DataPage {
 
     fn build_columns(self: &Rc<Self>, columns: &[TableColumn]) {
         self.clear_columns();
-        // 表头只有一行：「列名 · 原始类型」（点它看列属性），列宽按内容测量
-        // （`auto_size_columns`，上限仍是 `column_width()`）。
-        self.header_titles
-            .replace(columns.iter().map(|column| column.name.clone()).collect());
-        self.header_wired.borrow_mut().clear();
-        self.user_sized.borrow_mut().clear();
-        self.refresh_header_tooltips();
+        self.user_widths.replace(vec![None; columns.len()]);
+        self.fitted_widths.replace(vec![None; columns.len()]);
 
-        // 行号列（32）：行号 = offset + 行下标（**不是**主键）；脏行/删除标记也在这一格。
         let number_factory = gtk::SignalListItemFactory::new();
         number_factory.connect_setup(|_, list_item| {
             let Some(list_item) = list_item.downcast_ref::<gtk::ListItem>() else {
@@ -6435,6 +6541,7 @@ impl DataPage {
             };
             let label = gtk::Label::new(None);
             label.set_xalign(1.0);
+            label.set_single_line_mode(true);
             label.add_css_class("sqarvo-row-number");
             list_item.set_child(Some(&label));
         });
@@ -6462,9 +6569,9 @@ impl DataPage {
             label.remove_css_class("sqarvo-dirty");
             label.remove_css_class("sqarvo-deleted");
             let number = row.number.to_string();
-            let (text, tooltip, class) = if row.removed {
+            let (text, tooltip, class) = if row.removed || row.missing {
                 (
-                    format!("✕{number}"),
+                    format!("{GONE_ROW_PREFIX}{number}"),
                     l10n::tf(
                         "data_page.row_removed_tooltip",
                         &[("number", number.clone())],
@@ -6473,13 +6580,13 @@ impl DataPage {
                 )
             } else if row.insert {
                 (
-                    "＋".to_owned(),
+                    INSERT_ROW_MARKER.to_owned(),
                     l10n::t("data_page.row_insert_tooltip").to_owned(),
                     "sqarvo-dirty",
                 )
             } else if row.deleted {
                 (
-                    format!("✕{number}"),
+                    format!("{DELETED_ROW_PREFIX}{number}"),
                     l10n::tf(
                         "data_page.row_deleted_tooltip",
                         &[("number", number.clone())],
@@ -6488,7 +6595,7 @@ impl DataPage {
                 )
             } else if row.dirty.iter().any(|dirty| *dirty) {
                 (
-                    format!("●{number}"),
+                    format!("{DIRTY_ROW_PREFIX}{number}"),
                     l10n::tf("data_page.row_dirty_tooltip", &[("number", number.clone())]),
                     "sqarvo-dirty",
                 )
@@ -6504,6 +6611,7 @@ impl DataPage {
                 label.add_css_class(class);
             }
             label.set_tooltip_text(Some(&tooltip));
+            label.update_property(&[gtk::accessible::Property::Description(&tooltip)]);
             // The first column binds while ColumnView is still assembling the row.
             // Resolve and wire the native row only after that pass finishes.
             let page = page.clone();
@@ -6517,11 +6625,17 @@ impl DataPage {
                 }
             });
         });
-        let number_column = gtk::ColumnViewColumn::new(
-            Some(l10n::t("data_page.header_row_number")),
-            Some(number_factory),
-        );
-        number_column.set_fixed_width(row_number_width());
+        number_factory.connect_unbind(|_, item| {
+            if let Some(label) = Self::grid_item_label(item) {
+                label.set_text("");
+                label.set_tooltip_text(None);
+                label.remove_css_class("sqarvo-dirty");
+                label.remove_css_class("sqarvo-deleted");
+                label.reset_property(gtk::AccessibleProperty::Description);
+            }
+        });
+        let number_column = gtk::ColumnViewColumn::new(Some("#"), Some(number_factory));
+        number_column.set_fixed_width(metrics().table_grid_row_number_width);
         number_column.set_resizable(false);
         self.grid.append_column(&number_column);
 
@@ -6529,198 +6643,208 @@ impl DataPage {
             let factory = self.cell_factory(index);
             let view_column = gtk::ColumnViewColumn::new(Some(&column.name), Some(factory));
             view_column.set_expand(false);
-            // 数据列可拖拽（design-principles「结果网格」要求列宽调整）。初始宽度仍是
-            // `column_width()`；本页行加载后 `auto_size_columns` 按内容把它收窄。
-            // GTK 拖拽列边界走的就是 `gtk_column_view_column_set_fixed_width`
-            // （gtkcolumnview.c 的 `update_column_resize`），该 setter 会
-            // `g_object_notify_by_pspec`，所以用户改宽在这里就能被记下来。
             view_column.set_resizable(true);
-            view_column.set_fixed_width(column_width());
-            {
-                let page = Rc::downgrade(self);
-                view_column.connect_notify_local(Some("fixed-width"), move |column, _| {
-                    if let Some(page) = page.upgrade() {
-                        page.on_column_width_changed(index, column.fixed_width());
-                    }
-                });
-            }
+            view_column.set_fixed_width(metrics().table_grid_column_min);
+            let page = Rc::downgrade(self);
+            view_column.connect_fixed_width_notify(move |column| {
+                if let Some(page) = page.upgrade() {
+                    page.on_column_width_changed(index, column);
+                }
+            });
             self.grid.append_column(&view_column);
             self.header_columns.borrow_mut().push(view_column);
         }
-        self.sync_column_visibility();
-        self.refresh_header_titles();
-        self.refresh_header_tooltips();
-        // 先按表头把列收到内容宽度（空表 / 行还没到时也不留 200 的宽列）；
-        // 行到达后 `load_page` 末尾再按「表头 + 本页值」重算一次。
-        self.auto_size_columns();
+        // GTK 4.22 skips the final model column when handling resize gestures.
+        // A hidden, factory-less column lets the final data column keep native resizing
+        // without contributing a header, cell, selection target or scroll width.
+        let sentinel = gtk::ColumnViewColumn::new(None, None::<gtk::ListItemFactory>);
+        sentinel.set_visible(false);
+        self.grid.append_column(&sentinel);
     }
 
-    /// 列宽变化（用户拖列边界 / 双击自适应 / QA 设宽 / 自动列宽）。
-    ///
-    /// 只有**用户路径**才记进 `user_sized`：自动列宽自己也会写同一个属性，不能把
-    /// 自己写进去的宽度当成用户的选择，否则翻页 / 刷新后用户拖过的列会被「记住」
-    /// 成上一页的测量值。
-    fn on_column_width_changed(self: &Rc<Self>, index: usize, width: i32) {
+    fn on_column_width_changed(self: &Rc<Self>, index: usize, column: &gtk::ColumnViewColumn) {
         if self.applying_width.get() {
             return;
         }
-        if width < 0 {
-            // 双击列边界：GTK 把 `fixed-width` 复位成 -1（按内容自适应），新宽度要等
-            // 这一帧布局才算出来。GTK 4.22 没有公开的列宽查询 API，所以用与 GTK
-            // 相同的测量口径（表头标题 + 已创建数据单元格的自然宽度取最大）量出宽度
-            // 再固定，列宽与内容对齐不依赖未公开 API。
-            self.fit_column_after_double_click(index);
+        let width = column.fixed_width();
+        if width >= 0 {
+            self.record_user_width(index, width, "用户调整");
             return;
         }
-        self.mark_user_sized(index);
-        let name = self.columns.borrow().get(index).map_or_else(
-            || format!("第 {} 列", index + 1),
-            |column| column.name.clone(),
-        );
-        eprintln!("[data] 列宽变化：{name} 列宽={width}（用户调整）");
-    }
-
-    /// 双击列边界后的自适应：量出内容宽度后固定列宽，并记为用户宽度（重载不覆写）。
-    fn fit_column_after_double_click(self: &Rc<Self>, index: usize) {
-        let weak = Rc::downgrade(self);
-        glib::timeout_add_local_once(std::time::Duration::from_millis(32), move || {
-            let Some(page) = weak.upgrade() else {
-                return;
-            };
-            let name = page.columns.borrow().get(index).map_or_else(
-                || format!("第 {} 列", index + 1),
-                |column| column.name.clone(),
-            );
-            let Some(width) = page.measured_column_width(index) else {
-                eprintln!("[data] 列宽变化：{name} 双击自适应后拿不到列内容宽度，保持原宽");
-                return;
-            };
-            page.set_column_width(index, width);
-            page.mark_user_sized(index);
-            eprintln!("[data] 列宽变化：{name} 列宽={width}（双击自适应）");
+        // A native double-click first resets fixed-width to -1. Resolve the full
+        // page fit after GTK finishes handling the gesture, on the same column.
+        let generation = self.sizing_generation.get();
+        let page = Rc::downgrade(self);
+        let column = column.downgrade();
+        glib::idle_add_local_once(move || {
+            if let (Some(page), Some(column)) = (page.upgrade(), column.upgrade())
+                && column.fixed_width() == -1
+                && page.sizing_generation.get() == generation
+                && page.header_columns.borrow().get(index) == Some(&column)
+                && let Some(width) = page.fitted_width(index)
+            {
+                page.set_column_width(index, width);
+                page.record_user_width(index, width, "双击自适应");
+            }
         });
     }
 
-    /// 记录「用户手动改过这一列的宽度」：自动列宽不再覆写它。
-    fn mark_user_sized(&self, index: usize) {
-        let mut sized = self.user_sized.borrow_mut();
-        if sized.len() <= index {
-            sized.resize(index + 1, false);
-        }
-        sized[index] = true;
+    fn record_user_width(&self, index: usize, width: i32, action: &str) {
+        self.user_widths.borrow_mut()[index] = Some((width, current_tier()));
+        self.log_column_width(index, width, action);
     }
 
-    /// 由代码写列宽（自动列宽 / 双击自适应）。
-    ///
-    /// 带 `applying_width` 守卫：`notify::fixed-width` 回调据此把它与用户拖拽区分开。
+    fn log_column_width(&self, index: usize, width: i32, action: &str) {
+        if crate::qa::enabled()
+            && let Some(column) = self.columns.borrow().get(index)
+        {
+            eprintln!("[data] 列宽变化：{} 列宽={width}（{action}）", column.name);
+        }
+    }
+
     fn set_column_width(&self, index: usize, width: i32) {
-        let Some(column) = self.header_columns.borrow().get(index).cloned() else {
+        if let Some(column) = self.header_columns.borrow().get(index) {
+            self.applying_width.set(true);
+            column.set_fixed_width(width);
+            self.applying_width.set(false);
+        }
+    }
+
+    fn size_row_number(&self) {
+        let Some(column) = self
+            .grid
+            .columns()
+            .item(0)
+            .and_downcast::<gtk::ColumnViewColumn>()
+        else {
             return;
         };
-        self.applying_width.set(true);
+        let m = metrics();
+        let layout = self.text_layout(m.font_status, gtk::pango::Weight::Bold);
+        let mut font = layout.font_description().unwrap_or_default();
+        font.set_family("monospace");
+        layout.set_font_description(Some(&font));
+        let max_number = self.page_max_number.get();
+        // Reserve the widest possible marker for this page, even if nothing is dirty yet.
+        let mut width = m.table_grid_row_number_width;
+        for text in [
+            INSERT_ROW_MARKER.to_owned(),
+            format!("{DIRTY_ROW_PREFIX}{max_number}"),
+            format!("{DELETED_ROW_PREFIX}{max_number}"),
+            format!("{GONE_ROW_PREFIX}{max_number}"),
+        ] {
+            layout.set_text(&text);
+            width = width
+                .max(layout.pixel_size().0 + 2 * m.table_grid_cell_padding + m.table_grid_line);
+        }
         column.set_fixed_width(width);
-        self.applying_width.set(false);
     }
 
-    /// 按本页已加载行（以及合并后的表头文本）测最大文字宽度，把每列收窄到
-    /// `clamp(COLUMN_MIN_WIDTH, 最长文字 + 单元格内距, column_width())`。
-    ///
-    /// - 上限仍是 `column_width()`：长文本按原来的固定宽度显示并省略（单元格的
-    ///   `ellipsize` 不变），不会因为一行超长文本把表格撑爆。
-    /// - 行号列（`row_number_width()`，不可拖）不参与。
-    /// - 用户在本页手动改过宽度的列（`user_sized`）不覆写。
-    /// - 一页最多 500 行，逐行测量在 UI 线程上可以接受（4 列 × 500 行实测 < 30ms）。
-    fn auto_size_columns(&self) {
-        let columns = self.columns.borrow().clone();
-        if columns.is_empty() {
-            return;
-        }
-        let user_sized = self.user_sized.borrow().clone();
-        let header_layout = self.text_layout(metrics().font_ui, gtk::pango::Weight::Semibold);
-        let cell_layout = self.text_layout(metrics().font_data_cell, gtk::pango::Weight::Medium);
-        for (index, column) in columns.iter().enumerate() {
-            if user_sized.get(index).copied().unwrap_or(false) {
-                continue;
+    /// Yield between columns so wide schemas do not hold the UI thread for a full page scan.
+    fn auto_size_columns(self: &Rc<Self>) {
+        self.fitted_widths.borrow_mut().fill(None);
+        let generation = self.sizing_generation.get().wrapping_add(1);
+        self.sizing_generation.set(generation);
+        let mut index = 0;
+        let weak = Rc::downgrade(self);
+        glib::idle_add_local(move || {
+            let Some(page) = weak.upgrade() else {
+                return glib::ControlFlow::Break;
+            };
+            if page.sizing_generation.get() != generation
+                || index >= page.header_columns.borrow().len()
+            {
+                return glib::ControlFlow::Break;
             }
-            let marker = self.sort.borrow().marker(&column.name).text();
-            let header = header_title_text(column, &marker);
-            header_layout.set_text(&header);
-            let (_, logical) = header_layout.pixel_extents();
-            let header_width = logical.width();
-            let text_width = self.widest_cell_text(index, &cell_layout).max(header_width);
-            let width = (text_width + CELL_PADDING_X).clamp(COLUMN_MIN_WIDTH, column_width());
-            self.set_column_width(index, width);
-            eprintln!(
-                "[data] 自动列宽：{} 最长文字={text_width}px 列宽={width}px",
-                column.name
-            );
-        }
+            if page.user_widths.borrow()[index].is_none()
+                && let Some(width) = page.fitted_width(index)
+            {
+                page.set_column_width(index, width);
+                page.log_column_width(index, width, "自动适配");
+            }
+            index += 1;
+            glib::ControlFlow::Continue
+        });
     }
 
-    /// 切档后把**已建成**的控件重新落下新档位的尺寸（#160）。
-    ///
-    /// 重载 CSS 只改字体 / 行高 / 内距，不会动 `set_fixed_width` 与 `set_size_request`：
-    /// 不重设就是「字变大了列没变」。这里按规范 §2.3 的归一化口径换算用户拖过的列宽，
-    /// 其余列按新字号重新自适应。
-    pub(crate) fn reapply_metrics(&self, old: crate::layout::Tier, new: crate::layout::Tier) {
+    /// Apply new metrics to existing controls, keeping the source of each manual width.
+    pub(crate) fn reapply_metrics(self: &Rc<Self>, _old: Tier, new: Tier) {
         let m = crate::layout::Metrics::for_tier(new);
         self.apply_top_metrics(&m);
         self.status_dot.set_size_request(m.min_target, m.min_target);
         self.status_dot_core
             .set_size_request(m.status_dot_diameter, m.status_dot_diameter);
-        // 行号列（不可拖）跟着档位走。
-        if let Some(column) = self
-            .grid
-            .columns()
-            .item(0)
-            .and_then(|object| object.downcast::<gtk::ColumnViewColumn>().ok())
-        {
-            column.set_fixed_width(m.row_number_width);
-        }
-        // 用户手动改过宽度的列：按档位归一化后再钳到新上限（§7 第 1 条）。
-        let user_sized = self.user_sized.borrow().clone();
-        for (index, column) in self.header_columns.borrow().iter().enumerate() {
-            if !user_sized.get(index).copied().unwrap_or(false) {
-                continue;
+        self.size_row_number();
+        for (index, entry) in self.user_widths.borrow().iter().enumerate() {
+            if let Some(entry) = *entry {
+                let width = Self::manual_width_for_tier(entry, new);
+                self.set_column_width(index, width);
+                if crate::qa::enabled() {
+                    self.log_column_width(index, width, &format!("密度 {}", new.id()));
+                }
             }
-            let width = crate::window_state::rescale(column.fixed_width(), old, new)
-                .clamp(COLUMN_MIN_WIDTH, m.column_width);
-            self.set_column_width(index, width);
         }
-        // 其余列按新档位的字号重新测量（`auto_size_columns` 读 `metrics()`）。
         self.auto_size_columns();
-        // 筛选面板的固定尺寸（浮层按需打开，但已建好的控件在切档后要跟上）。
-
-        eprintln!(
-            "[tier] 数据页列宽已按 {} 重设（行号 {}，上限 {}）",
-            new.id(),
-            m.row_number_width,
-            m.column_width
-        );
     }
 
-    /// 一列里最长的一条显示文本（像素；不含单元格内距）。
-    fn widest_cell_text(&self, index: usize, layout: &gtk::pango::Layout) -> i32 {
+    fn manual_width_for_tier((width, from): (i32, Tier), to: Tier) -> i32 {
+        if from == to {
+            width
+        } else {
+            crate::window_state::rescale(width, from, to).max(1)
+        }
+    }
+
+    fn fitted_width(&self, index: usize) -> Option<i32> {
+        if let Some(width) = self.fitted_widths.borrow().get(index).copied().flatten() {
+            return Some(width);
+        }
+        let title = self.header_columns.borrow().get(index)?.title()?;
+        let m = metrics();
+        let header = self.text_layout(m.table_grid_font, gtk::pango::Weight::Semibold);
+        header.set_text(&title);
+        let padding = 2 * m.table_grid_cell_padding + m.table_grid_line;
+        let limit = m.table_grid_column_max - padding;
+        let title_width = header.pixel_size().0;
+        let widest = if title_width >= limit {
+            title_width
+        } else {
+            title_width.max(self.widest_cell_text(index, limit))
+        };
+        let width = (widest + padding).clamp(m.table_grid_column_min, m.table_grid_column_max);
+        self.fitted_widths.borrow_mut()[index] = Some(width);
+        Some(width)
+    }
+
+    fn widest_cell_text(&self, index: usize, limit: i32) -> i32 {
+        let layout = self.text_layout(metrics().table_grid_font, gtk::pango::Weight::Medium);
+        let Some(font) = layout.font_description() else {
+            return 0;
+        };
         let mut widest = 0;
-        for position in 0..self.store.n_items() {
-            let Some(object) = self.store.item(position) else {
-                continue;
-            };
-            let Ok(boxed) = object.downcast::<glib::BoxedAnyObject>() else {
-                continue;
-            };
-            let row = boxed.borrow::<Rc<RefCell<DataRow>>>().clone();
-            drop(boxed);
+        // Read the plain model. Calling ListModel::item here would materialize
+        // boxed identities for every row and compete with GTK's virtualized bindings.
+        for row in self.store.imp().rows.borrow().iter() {
             let row = row.borrow();
             let Some(cell) = row.cells.get(index) else {
                 continue;
             };
-            if cell.text.is_empty() {
-                continue;
+            let mut styled = font.clone();
+            match cell.style {
+                CellStyle::Binary
+                | CellStyle::Number
+                | CellStyle::Temporal
+                | CellStyle::Structured => styled.set_family("monospace"),
+                CellStyle::Null => styled.set_style(gtk::pango::Style::Italic),
+                CellStyle::Boolean => styled.set_weight(gtk::pango::Weight::Semibold),
+                CellStyle::Normal | CellStyle::Empty | CellStyle::Unsupported => {}
             }
-            layout.set_text(&cell.text);
-            let (_, logical) = layout.pixel_extents();
-            widest = widest.max(logical.width());
+            layout.set_font_description(Some(&styled));
+            layout.set_text(grid_cell_text(cell));
+            widest = widest.max(layout.pixel_size().0);
+            if widest >= limit {
+                break;
+            }
         }
         widest
     }
@@ -6739,39 +6863,10 @@ impl DataPage {
         description.set_weight(weight);
         let layout = gtk::pango::Layout::new(&self.grid.pango_context());
         layout.set_font_description(Some(&description));
+        layout.set_single_paragraph_mode(true);
         layout
     }
 
-    /// 某列按内容自适应的自然宽度：表头标题与**已创建**数据单元格的自然宽度取最大。
-    ///
-    /// 与 GTK 4.22 `gtk_column_view_column_measure` 的口径一致（表头 + `first_cell`
-    /// 链表）；已创建单元格只覆盖可视行，双击后列会被固定，结果不随滚动变化。
-    fn measured_column_width(&self, index: usize) -> Option<i32> {
-        let mut width = self.header_column_natural_width(index)?;
-        // grid 的直接子控件依次是表头行与 listview（gtkcolumnview.c 的
-        // `gtk_widget_set_parent (self->header, ...)` + listview）。行控件的子节点只包含
-        // **可见**列的单元格、第 0 个是行号，所以先按列显隐把下标折算成单元格位置。
-        let visibility = self.visibility.borrow();
-        let visible_index = (0..=index).filter(|i| visibility.is_visible(*i)).count();
-        drop(visibility);
-        let list = self.grid.first_child()?.next_sibling()?;
-        let mut row = list.first_child();
-        while let Some(row_widget) = row {
-            let mut cell = row_widget.first_child();
-            let mut position = 0;
-            while let Some(current) = cell {
-                if position == visible_index {
-                    let (_, natural, _, _) = current.measure(gtk::Orientation::Horizontal, -1);
-                    width = width.max(natural);
-                    break;
-                }
-                position += 1;
-                cell = current.next_sibling();
-            }
-            row = row_widget.next_sibling();
-        }
-        Some(width)
-    }
     /// 第 `index` 列的**自然宽度**（读 GTK 表头行里对应标题控件的 measure 结果）。
     ///
     /// `GtkColumnViewTitle` 的 measure 会把 CSS padding 加回去，所以固定宽度列的
@@ -6810,7 +6905,6 @@ impl DataPage {
             .iter()
             .map(|column| column.name.clone())
             .collect();
-        let cell_layout = self.text_layout(metrics().font_data_cell, gtk::pango::Weight::Medium);
         names
             .iter()
             .enumerate()
@@ -6822,7 +6916,7 @@ impl DataPage {
                     .get(index)
                     .map_or(-1, gtk::ColumnViewColumn::fixed_width),
                 header_natural_width: self.header_column_natural_width(index).unwrap_or(0),
-                content_width: self.widest_cell_text(index, &cell_layout),
+                content_width: self.widest_cell_text(index, i32::MAX),
             })
             .collect()
     }
@@ -6838,7 +6932,7 @@ impl DataPage {
         }
     }
 
-    /// 刷新表头：`列名 · 原始类型` + 排序标记（`▲` / `▼` / `▲2`）。
+    /// 刷新表头：`列名 · 原始类型` + 排序标记（`↑` / `↓` / `↑2`）。
     ///
     /// 表头只有一行：列名与原始类型在同一个标题文本里（类型为空时只显示列名）。
     fn refresh_header_titles(&self) {
@@ -6853,13 +6947,38 @@ impl DataPage {
             view_column.set_title(Some(title.as_str()));
         }
     }
+    fn grid_item_label(item: &glib::Object) -> Option<gtk::Label> {
+        item.downcast_ref::<gtk::ListItem>()?.child().and_downcast()
+    }
+
+    fn reset_grid_cell(label: &gtk::Label) {
+        for class in [
+            "sqarvo-cell-null",
+            "sqarvo-cell-empty",
+            "sqarvo-cell-mono",
+            "sqarvo-cell-number",
+            "sqarvo-cell-bool",
+            "sqarvo-cell-temporal",
+            "sqarvo-cell-structured",
+            "sqarvo-cell-unsupported",
+            "sqarvo-cell-dirty",
+            "sqarvo-row-deleted",
+        ] {
+            label.remove_css_class(class);
+        }
+        label.set_xalign(0.0);
+        label.set_text("");
+        label.set_tooltip_text(None);
+        label.reset_property(gtk::AccessibleProperty::Description);
+    }
+
     fn cell_factory(self: &Rc<Self>, column_index: usize) -> gtk::SignalListItemFactory {
         let factory = gtk::SignalListItemFactory::new();
         // 手势在 **setup** 里挂一次，位置在按下时读 `list_item.position()`：
         // 挂到 bind 里会随每次重绑累积控制器，而且闭包捕获的是**旧的**行号
         // （滚动后右键会打到别的行）。
         {
-            let page = Rc::clone(self);
+            let page = Rc::downgrade(self);
             factory.connect_setup(move |_, list_item| {
                 let Some(list_item) = list_item.downcast_ref::<gtk::ListItem>() else {
                     return;
@@ -6873,20 +6992,24 @@ impl DataPage {
 
                 // 双击 → 进入单元格编辑（单击只做「选中一行」）。
                 {
-                    let page = Rc::clone(&page);
-                    let item = list_item.clone();
-                    let click_target = label.clone();
+                    let page = page.clone();
+                    let item = list_item.downgrade();
                     let gesture = gtk::GestureClick::new();
                     gesture.set_button(1);
                     gesture.connect_pressed(move |gesture, presses, _, _| {
-                        if presses < 2 {
+                        let (Some(page), Some(item), Some(click_target)) =
+                            (page.upgrade(), item.upgrade(), gesture.widget())
+                        else {
+                            return;
+                        };
+                        if presses != 2 || item.position() >= page.store.n_items() {
                             return;
                         }
                         gesture.set_state(gtk::EventSequenceState::Claimed);
                         page.open_editor(
                             usize::try_from(item.position()).unwrap_or(usize::MAX),
                             column_index,
-                            click_target.upcast_ref(),
+                            &click_target,
                         );
                     });
                     label.add_controller(gesture);
@@ -6914,34 +7037,18 @@ impl DataPage {
             drop(item);
             let row = row.borrow();
 
-            for class in [
-                "sqarvo-cell-null",
-                "sqarvo-cell-empty",
-                "sqarvo-cell-mono",
-                "sqarvo-cell-number",
-                "sqarvo-cell-bool",
-                "sqarvo-cell-temporal",
-                "sqarvo-cell-structured",
-                "sqarvo-cell-unsupported",
-                "sqarvo-cell-dirty",
-                "sqarvo-row-deleted",
-            ] {
-                label.remove_css_class(class);
-            }
-            label.set_xalign(0.0);
-            label.set_tooltip_text(None);
             let Some(cell) = row.cells.get(column_index) else {
                 label.set_text("");
                 return;
             };
-            label.set_text(&cell.text);
+            label.set_text(grid_cell_text(cell));
             if !matches!(cell.style, CellStyle::Normal) {
                 label.add_css_class(cell.style.css_class());
             }
             if cell.style.is_numeric() {
                 label.set_xalign(1.0);
             }
-            if row.removed || row.deleted {
+            if row.removed || row.missing || row.deleted {
                 label.add_css_class("sqarvo-row-deleted");
             } else if row.dirty.get(column_index).copied().unwrap_or(false) {
                 label.add_css_class("sqarvo-cell-dirty");
@@ -6957,6 +7064,12 @@ impl DataPage {
             }
             if !tooltip.is_empty() {
                 label.set_tooltip_text(Some(&tooltip));
+                label.update_property(&[gtk::accessible::Property::Description(&tooltip)]);
+            }
+        });
+        factory.connect_unbind(|_, item| {
+            if let Some(label) = Self::grid_item_label(item) {
+                Self::reset_grid_cell(&label);
             }
         });
         factory
@@ -6994,7 +7107,10 @@ impl DataPage {
     fn clear_columns(&self) {
         // 列没了，已实现的数据列表头对象与表头按钮也一起失效（刷新/换表后不会点到旧列）。
         self.header_columns.borrow_mut().clear();
-        self.header_titles.borrow_mut().clear();
+        self.user_widths.borrow_mut().clear();
+        self.fitted_widths.borrow_mut().clear();
+        self.sizing_generation
+            .set(self.sizing_generation.get().wrapping_add(1));
         let model = self.grid.columns();
         while model.n_items() > 0 {
             let Some(column) = model
@@ -7057,8 +7173,28 @@ impl DataPage {
 
     // ---- 状态 / 翻页 ----
 
+    fn empty_grid_message(&self) -> String {
+        let offset = self.pager.get().offset;
+        if offset > 0 {
+            l10n::tf(
+                "data_page.no_data_offset",
+                &[("offset", offset.to_string())],
+            )
+        } else if self.applied_browse.borrow().filter.is_some() {
+            l10n::t("data_page.grid_no_matches").to_owned()
+        } else {
+            l10n::t("data_page.grid_no_rows").to_owned()
+        }
+    }
+
+    fn update_grid_empty(&self) {
+        self.grid_empty
+            .set_visible(self.state.get() == DataState::Empty && self.store.n_items() == 0);
+    }
+
     fn set_state(&self, state: DataState) {
         self.state.set(state);
+        self.update_grid_empty();
         self.spinner
             .set_visible(matches!(state, DataState::Loading));
         if matches!(state, DataState::Loading) {
@@ -7155,13 +7291,7 @@ impl DataPage {
         // 状态簇里只放**本次操作的临时消息**：读取完成时擦掉「正在读取…」，
         // 摘要只写进 last_load_note（状态栏 tooltip），不占可见文案。
         self.last_load_note.replace(if rows == 0 {
-            match self.pager.get().offset {
-                0 => l10n::t("data_page.empty_table").to_owned(),
-                offset => l10n::tf(
-                    "data_page.no_data_offset",
-                    &[("offset", offset.to_string())],
-                ),
-            }
+            self.empty_grid_message()
         } else {
             l10n::tf_n(
                 "data_page.page_rows",
@@ -7580,6 +7710,7 @@ impl DataRow {
             dirty: vec![false; row.cells.len()],
             deleted: false,
             removed: false,
+            missing: false,
             insert: false,
         }
     }
@@ -7648,14 +7779,6 @@ fn stylesheet() -> String {
             box-shadow: 0 8px 24px alpha(black, 0.25);
         }}
         .sqarvo-column-header {{ padding: 0 {gap_md}px; min-height: {column_header_min_height}px; }}
-        /* 行号样式在主样式表（`theme::stylesheet` 的 `.sqarvo-row-number`）：
-           `Objects` 页也用同一份，不能只装在数据页的附加样式里。
-           表头已合并成一行（「列名 · 原始类型」，见 theme.rs 的
-           `columnview.sqarvo-grid > header > button`），这里不再有第二行的类型条带。 */
-        /* 表头只有一行：「列名 · 原始类型」（合并后的标题文本）。列名与类型同一字号，
-           靠中点分隔；底色与原来那条类型提示行一致（窗口底色），见 theme.rs 的
-           `columnview.sqarvo-grid > header` 规则。 */
-        .sqarvo-merged-header {{ font-size: {font_ui}px; font-weight: {fw_title}; }}
         /* #118：表头上方的常驻徽标 */
         .sqarvo-badge-readonly {{ background: alpha(@warning_color, 0.25); }}
         .sqarvo-badge-nokey {{ background: alpha(@warning_color, 0.18); }}
@@ -7676,7 +7799,6 @@ fn stylesheet() -> String {
         gap_xl = m.gap_px(Gap::Xl),
         gap_md = m.gap_px(Gap::Md),
         column_header_min_height = m.column_header_min_height,
-        font_ui = m.font_ui,
     )
 }
 
@@ -7883,13 +8005,14 @@ mod top_toolbar_tests {
             crate::layout::set_current_tier(previous);
             page.reapply_metrics(tier, previous);
             let column = page.header_columns.borrow()[0].clone();
-            page.user_sized.replace(vec![true]);
+            page.user_widths
+                .replace(vec![Some((column.fixed_width(), previous))]);
             page.toggle_all_columns();
             assert!(!column.is_visible());
             page.toggle_all_columns();
             assert!(column.is_visible());
             assert_eq!(page.header_columns.borrow()[0], column);
-            assert!(page.user_sized.borrow()[0]);
+            assert!(page.user_widths.borrow()[0].is_some());
             page.capabilities.set(BrowseCapabilities::none());
             page.update_buttons();
             assert!(!page.fs_button.is_visible());

@@ -457,10 +457,13 @@ def test_browse_multi_key_and_filter_return_to_first_page(ui_instance):
         A.wait_until(lambda: any("nut" in cells for cells in ops.data_rows(frame)),
                      8, "name DESC 的真实首行数据")
         close_panel(frame)
-        headers = [A.nm(widget) for widget in A.query(frame, role_in=("column header", "button", "label"))]
-        expect(any("name · TEXT ▼" in heading for heading in headers)
-               and any("id · INTEGER ▲2" in heading for heading in headers),
+        headers = [A.nm(widget) for widget in A.query(frame, role_in=("column header", "filler", "button", "label"))]
+        expect(any("name · TEXT ↓1" in heading for heading in headers)
+               and any("id · INTEGER ↑2" in heading for heading in headers),
                "表头排序标志与已生效优先级一致", headers[:30])
+        full_title = A.find_one(frame, role_in=("column header", "filler"), name="name · TEXT ↓1")
+        expect(full_title.get_description() == "点击查看列属性：name · TEXT ↓1",
+               "列头说明保留完整名称、类型和排序优先级")
 
     with step("filter_and_keeps_applied_sort"):
         A.click(button(frame, "筛选"))

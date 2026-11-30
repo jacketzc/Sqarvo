@@ -572,6 +572,67 @@ pub fn stylesheet_for(dark: bool, high_contrast: bool, tier: Tier) -> String {
             border-radius: {radius_md}px;
         }}
 
+        /* Only the table-browsing grid uses the lighter separators and S11 metrics. */
+        @define-color sqarvo_data_grid_line {grid_line_color};
+        window.{window_class} .sqarvo-data-grid-frame {{
+            margin: 0 {grid_inset}px;
+        }}
+        window.{window_class} columnview.sqarvo-data-grid > header {{
+            border-width: 0;
+        }}
+        window.{window_class} columnview.sqarvo-data-grid > header > button {{
+            min-height: {grid_header_content}px;
+            padding: 0 {grid_padding}px;
+            font-size: {grid_font}px;
+            border-bottom: {grid_line}px solid @sqarvo_data_grid_line;
+            border-left-color: @sqarvo_data_grid_line;
+        }}
+        window.{window_class} columnview.sqarvo-data-grid > listview > row,
+        window.{window_class} columnview.sqarvo-data-grid > listview > row:last-child {{
+            min-height: {grid_row_content}px;
+            border-top-width: 0;
+            border-bottom: {grid_line}px solid @sqarvo_data_grid_line;
+        }}
+        window.{window_class} columnview.sqarvo-data-grid > listview > row > cell {{
+            padding: 0 {grid_padding}px;
+            border-left-color: @sqarvo_data_grid_line;
+        }}
+        window.{window_class} columnview.sqarvo-data-grid > header > button:last-child,
+        window.{window_class} columnview.sqarvo-data-grid > listview > row > cell:last-child {{
+            border-right-color: @sqarvo_data_grid_line;
+        }}
+        window.{window_class} columnview.sqarvo-data-grid .sqarvo-row-number {{
+            padding-right: 0;
+        }}
+        window.{window_class} columnview.sqarvo-data-grid .sqarvo-cell {{
+            font-size: {grid_font}px;
+        }}
+        columnview.sqarvo-data-grid .sqarvo-cell-null {{
+            font-style: italic;
+            opacity: 0.55;
+        }}
+        columnview.sqarvo-data-grid .sqarvo-cell-empty {{
+            font-style: italic;
+            opacity: 0.7;
+        }}
+        columnview.sqarvo-data-grid .sqarvo-cell-mono,
+        columnview.sqarvo-data-grid .sqarvo-cell-number,
+        columnview.sqarvo-data-grid .sqarvo-cell-temporal,
+        columnview.sqarvo-data-grid .sqarvo-cell-structured {{
+            font-family: monospace;
+        }}
+        window.{window_class} columnview.sqarvo-data-grid > listview > row:selected,
+        window.{window_class} columnview.sqarvo-data-grid > listview > row:selected:hover {{
+            background-color: {grid_selected};
+            color: {grid_selected_fg};
+        }}
+        window.{window_class} columnview.sqarvo-data-grid > listview > row:selected .sqarvo-dirty {{
+            color: {grid_dirty_fg};
+        }}
+        window.{window_class} columnview.sqarvo-data-grid > listview > row:selected .sqarvo-deleted {{
+            color: {grid_deleted_fg};
+        }}
+
         /* 浮层边界（#161）：列显隐 / 事务卡片与筛选条件条都只靠
            `box-shadow: 0 8px 24px alpha(black, 0.25)` 划边界——阴影是**黑**的，叠在
            暗色底（#2c2c2c）上等于没有，卡片与表格糊成一片。阴影保留，另加一条 1px
@@ -1089,6 +1150,37 @@ pub fn stylesheet_for(dark: bool, high_contrast: bool, tier: Tier) -> String {
         on_deep = palette.on_deep,
         on_mid = palette.on_mid,
         on_soft = palette.on_soft,
+        grid_line_color = if high_contrast {
+            "@sqarvo_separator"
+        } else {
+            "alpha(@sqarvo_separator, 0.65)"
+        },
+        grid_inset = m.table_grid_inset,
+        grid_header_content = m.table_grid_header_height - m.table_grid_line,
+        grid_row_content = m.table_grid_row_height - m.table_grid_line,
+        grid_padding = m.table_grid_cell_padding,
+        grid_font = m.table_grid_font,
+        grid_line = m.table_grid_line,
+        grid_selected = if high_contrast {
+            "@accent_bg_color"
+        } else {
+            "@sqarvo_brand_soft"
+        },
+        grid_selected_fg = if high_contrast {
+            "@accent_fg_color"
+        } else {
+            "@sqarvo_brand_on_soft"
+        },
+        grid_dirty_fg = if high_contrast {
+            "@accent_fg_color"
+        } else {
+            "@accent_color"
+        },
+        grid_deleted_fg = if high_contrast {
+            "@accent_fg_color"
+        } else {
+            "@error_color"
+        },
         separator = tones.separator,
         frame = tones.frame,
         overlay = tones.overlay,

@@ -149,15 +149,15 @@ pub enum SortMarker {
 }
 
 impl SortMarker {
-    /// 标记文本（`▲` / `▼` / `▲2`）。空标记返回空串。
+    /// 标记文本（`↑` / `↓` / `↑2`）。空标记返回空串。
     #[must_use]
     pub fn text(self) -> String {
         let (glyph, priority) = match self {
             Self::None => return String::new(),
-            Self::Ascending { priority } => ("▲", priority),
-            Self::Descending { priority } => ("▼", priority),
+            Self::Ascending { priority } => ("↑", priority),
+            Self::Descending { priority } => ("↓", priority),
         };
-        if priority > 1 {
+        if priority > 0 {
             format!("{glyph}{priority}")
         } else {
             glyph.to_owned()
@@ -1066,8 +1066,8 @@ mod tests {
     #[test]
     fn sort_marker_text_is_visible_and_ordered() {
         assert_eq!(SortMarker::None.text(), "");
-        assert_eq!(SortMarker::Ascending { priority: 0 }.text(), "▲");
-        assert_eq!(SortMarker::Descending { priority: 2 }.text(), "▼2");
+        assert_eq!(SortMarker::Ascending { priority: 0 }.text(), "↑");
+        assert_eq!(SortMarker::Descending { priority: 2 }.text(), "↓2");
     }
 
     #[test]

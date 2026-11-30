@@ -114,6 +114,18 @@ objects_filter_min_width = 120
 objects_filter_max_width = 320
 navigation_indent = 14
 navigation_arrow_icon = 12
+# 表数据页网格（Objects、SQL 和字段/值视图继续使用原有度量）
+table_grid_row_height = 28
+table_grid_header_height = 28
+table_grid_font = 13
+table_grid_row_number_width = 40
+table_grid_column_min = 64
+table_grid_column_max = 200
+table_grid_cell_padding = 8
+table_grid_inset = 8
+table_grid_resize_hit = 6
+table_grid_line = 1
+
 row_number_width = 32   # 32 × 1.0 = 32
 column_width = 200   # 200 × 1.0 = 200
 column_resize_hit = 6   # 列边界拖宽把手的命中热区（DIP）：6 × 1.0 = 6（与 Linux 的 6px 同口径）
@@ -224,6 +236,18 @@ objects_filter_min_width = 150
 objects_filter_max_width = 400
 navigation_indent = 18
 navigation_arrow_icon = 15
+# 表数据页网格（Objects、SQL 和字段/值视图继续使用原有度量）
+table_grid_row_height = 35
+table_grid_header_height = 35
+table_grid_font = 16
+table_grid_row_number_width = 50
+table_grid_column_min = 80
+table_grid_column_max = 250
+table_grid_cell_padding = 10
+table_grid_inset = 10
+table_grid_resize_hit = 8
+table_grid_line = 1
+
 row_number_width = 40   # 32 × 1.25 = 40
 column_width = 250   # 200 × 1.25 = 250
 column_resize_hit = 8   # 6 × 1.25 = 7.5 → 8
@@ -334,6 +358,18 @@ objects_filter_min_width = 180
 objects_filter_max_width = 480
 navigation_indent = 21
 navigation_arrow_icon = 18
+# 表数据页网格（Objects、SQL 和字段/值视图继续使用原有度量）
+table_grid_row_height = 42
+table_grid_header_height = 42
+table_grid_font = 20
+table_grid_row_number_width = 60
+table_grid_column_min = 96
+table_grid_column_max = 300
+table_grid_cell_padding = 12
+table_grid_inset = 12
+table_grid_resize_hit = 9
+table_grid_line = 1
+
 row_number_width = 48   # 32 × 1.5 = 48
 column_width = 300   # 200 × 1.5 = 300
 column_resize_hit = 9   # 6 × 1.5 = 9
