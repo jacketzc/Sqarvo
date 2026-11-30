@@ -2266,6 +2266,7 @@ impl SqlPage {
             add: false,
             delete: false,
             apply: false,
+            undo: false,
             discard: false,
             refresh: false,
             cancel: false,
@@ -2414,7 +2415,7 @@ impl SqlPage {
                 // 重复点幂等）。页内不再有第二枚取消按钮（改动确认单 #7）。
                 self.request_cancel();
             }
-            RowOp::ToggleDetail => {
+            RowOp::Undo | RowOp::ToggleDetail => {
                 eprintln!("[query] 行操作 {:?} 在查询标签里不适用（忽略）", op);
             }
         }

@@ -48,6 +48,15 @@ pub const SORT: &str = "sqarvo-data-sort-symbolic";
 pub const COLUMNS: &str = "sqarvo-data-columns-symbolic";
 pub const EXPORT: &str = "sqarvo-data-export-symbolic";
 
+/// Approved table workspace operation symbols.
+pub const ADD_ROW: &str = "sqarvo-data-add-row-symbolic";
+pub const DELETE_ROWS: &str = "sqarvo-data-delete-rows-symbolic";
+pub const APPLY_CHANGES: &str = "sqarvo-data-apply-changes-symbolic";
+pub const UNDO_CHANGE: &str = "sqarvo-data-undo-change-symbolic";
+pub const DISCARD_ALL: &str = "sqarvo-data-discard-all-symbolic";
+pub const REFRESH_PAGE: &str = "sqarvo-data-refresh-page-symbolic";
+pub const STOP: &str = "sqarvo-data-stop-symbolic";
+
 /// 「第一页」`|<`（自有图标）：主题的 `go-first-symbolic` 是 `«`，与「上一页」的 `‹`
 /// 在 11px 下几乎一样，分不出是两档动作。
 pub const FIRST_PAGE: &str = "sqarvo-first-page-symbolic";

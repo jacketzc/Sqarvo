@@ -50,282 +50,336 @@ evidence = "Shell::mount_search 将原搜索控件挂到导航顶部。"
 [[component]]
 id = "status_bar.row1"
 parent = "status_bar"
-display_name = "行 1（行操作 · 选中数 · 展示形式 · 分页器）"
+display_name = "工作区底栏（行操作 · 读数 · 单行详情 · 分页）"
 kind = "container"
 status = "active"
+style.metrics = ["table_bottom_height", "table_bottom_padding", "table_bottom_item_gap", "table_bottom_group_gap"]
 style.slot = "workspace.content"
-style.metrics = ["row_height_tree", "gap_md"]
 impl_notes = [
-  "左起为行操作，操作行位于中央工作区底部。",
-  "中间一个可扩展空白把右组（选中数 · 展示形式 · 分页器）推到中央工作区右端；间距 8（gap_md）。",
-  "行 1 自己没有交互与读数：可用性来自 status_bar.row1.ops 的六个按钮、分页器来自 status_bar.row1.pager，本组件只记布局。",
+  "中央工作区底部单行。左侧为行操作，右侧依次为范围与总数、选择读数、单行详情、分页。",
+  "按中央区实际分配先收纳范围与总数，再收纳选择读数；仍不足时启用更多行操作。",
 ]
+
+[[component.interaction]]
+trigger = "load"
+precondition = "中央工作区宽度或当前密度变化"
+result = "保持应用、停止、单行详情与分页的直接入口，读数收纳时在页码的提示与无障碍说明保留全文。"
+source = "src/shell/workspace_operations.rs::reflow"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "c672337a221c"
+spec_hash = "8dc53384ee79"
 commit = ""
-evidence = "test_10_layout.py 活动事务时按钮及分页器仍归中央工作区。 tests/ui/linux/results/run.9ME2GefI/report.json"
+evidence = "三档活动表窗口通过真实指针切换详情，启动和 SQL 状态通过。tests/ui/linux/results/run.fVuUB5po/report.json"
 
 [[component]]
 id = "status_bar.row1.ops"
 parent = "status_bar.row1"
-display_name = "行操作按钮组（新增 / 删除 / 应用 / 撤销 / 刷新 / 取消）"
+display_name = "行操作按钮组"
 kind = "container"
 status = "active"
-style.metrics = ["icon_button_width", "icon_button_height"]
-style.states = { disabled = "sqarvo_status_fg" }
+style.metrics = ["table_bottom_button", "table_bottom_icon", "table_bottom_item_gap", "table_bottom_group_gap"]
+style.tokens = ["sqarvo_status_fg", "sqarvo_brand_soft", "sqarvo_brand_on_soft", "warning_color"]
 impl_notes = [
-  "六个图标按钮连成一组（linked，组内间距 0），图标盒与命中区统一走 icon_button_width / icon_button_height，不按单个字形调大小。",
-  "禁用态：前景换 @sqarvo_status_fg 并叠 opacity 0.45（v0.2.5 加，为「激活 / 非激活一眼可辨」）；同时用 opacity: 1 / filter: none 压掉 Adwaita `.flat:disabled` 与 `dim-label` 自带的透明度，颜色只由这两条规则决定。",
-  "组尾一条竖分隔线（1px、按行高居中）把行操作与右侧读数隔开；分隔线没有交互，不单独登记。",
-  "按钮只显示图标，tooltip 同时登记为可访问名；tooltip 文案是动作本身（不带「新增行：」这类前缀），可访问名仍是构建时那句带前缀的话。",
-  "这里是同一个动作的第二个入口：点击直接走数据页 / 查询页的同一套方法，状态栏不复制任何业务逻辑。",
-  "§7 把「查询标签没有可编辑表格」概括为一句话；实现按结果可编辑性给更具体的原因（只读结果、新行还空着、没有选中行各一句），见 sql_page 的行操作可用性。",
+  "表标签按 2 / 3 / 2 分组：新增、删除 / 应用、撤销、全部放弃 / 刷新、停止。组间用自然留白。",
+  "应用可用时使用主题品牌强调，停止可用时用警示 token 强调。禁用保留名称并提供原因。",
+  "直接按钮与更多条目读取同一 S15-R1 v2 symbolic 图标，分派同一 RowOp，读活动标签快照。",
+  "v2 使用正式闭合填充轮廓，修正 GTK symbolic 对旧开放描边的渲染偏差。",
+  "Linux 让原生布局按 table_bottom_icon 的自然尺寸居中分配图标，避免舒适档在 table_bottom_button 内绘制时产生半像素偏移。",
 ]
 
 [[component.interaction]]
 trigger = "load"
-precondition = "当前标签是表标签"
-result = "六个按钮的可用性与页内按钮同一条判定（直接读页内按钮的 sensitive，或用数据页的显式谓词，不重复判定）；「刷新」单独判定（已打开表、无 RPC 在途、无脏行、无未提交新行）；「取消」只在提交批次在途时可点（查询页是另一档，见下一条）；全部禁用时每个 tooltip 追加「（当前不可用：<原因>）」，原因取数据页当前状态（如「正在读取数据」「连接已断开」「没有可提交的更改」）"
-source = "src/shell.rs:1123、src/shell.rs:1133、src/data_page.rs:5043、src/data_page.rs:5076、src/data_page.rs:5134"
+precondition = "Objects 或未绑定工作区"
+result = "禁用行操作，提供当前状态原因。"
+source = "src/shell/workspace_operations.rs::apply_shared"
 
 [[component.interaction]]
 trigger = "load"
-precondition = "当前标签不是表标签（Objects 页 / 查询标签 / 启动态未连接）"
-result = "六个按钮全部禁用并给原因：Objects 页「Objects 页：在对象树里打开表或新建查询标签」；未连接「未连接：从左侧选择一个连接开始」；查询标签按结果可编辑性给原因（例如「结果只读：执行单表查询后才能编辑」）。唯一例外是「取消」（改动确认单 #7，两用）：查询标签上按**查询是否在途**给值——在途可点（点它取消查询），空闲置灰并写「当前没有执行中的查询」。同时分页摘要、选中数、Last Refresh 整格隐藏"
-source = "src/ui.rs::show_startup_workspace、src/ui.rs::apply_tab_status、src/sql_page.rs::SqlPage::row_ops"
+precondition = "查询标签"
+result = "共享行操作仍由查询结果可编辑性决定；在途查询允许停止，Esc 保持可用；表页读数隐藏。"
+source = "src/sql_page.rs::SqlPage::row_ops"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "d48af02fe71b"
-evidence = "tests/ui/linux/results/run.3jtK5EPM/report.json：已绑定 SQL 与行操作；tests/ui/linux/results/run.x16Mog9W/report.json：零连接和未绑定执行禁用；tests/ui/linux/results/run.d98WgmUQ/report.json 状态栏与断连用例通过。"
+spec_hash = "1333aac12df1"
+evidence = "原生 GTK 三档收纳复用 RowOp，命令及读数跟随标签。tests/ui/linux/results/run.BMEb1oFj/runner.log；tests/ui/linux/results/run.fVuUB5po/report.json S15-R1：七枚直接与 More 图标的 GTK 资源名、GResource URI、symbolic 标识以及命令分派通过。tests/ui/linux/results/run.zNbgzwkp/runner.log。tests/ui/linux/results/run.CBrTYHG4/report.json 三档均解析到七枚正式 GResource symbolic 图标，More 操作分派通过。tests/ui/linux/results/run.WAfTGHYJ/runner.log。三档窄窗口控件可达与详情切换通过。tests/ui/linux/results/run.XIcqUXic/report.json"
 
 [[component]]
 id = "status_bar.row1.ops.add"
 parent = "status_bar.row1.ops"
-display_name = "「新增」图标按钮"
+display_name = "新增行"
 kind = "control"
 status = "active"
+style.metrics = ["table_bottom_button", "table_bottom_icon"]
 style.icon = ["action.add"]
 a11y.name = "新增行：在当前表末尾新增一行"
-a11y.tab = "在行操作组内依次 Tab 可达"
-style.metrics = ["icon_button_width", "icon_button_height"]
+a11y.tab = "按当前直接按钮顺序，或经更多行操作到达"
 impl_notes = [
-  "工具条上已没有这个按钮（v0.2.4 删除）：它是状态栏 `+` 与 `win.add-row` 的唯一入口，可用性由数据页显式谓词给出。",
-  "禁用时 tooltip 变成「在当前表末尾新增一行（当前不可用：<原因>）」。",
+  "表页只保留一行新增草稿。",
 ]
-
 
 [[component.interaction]]
 trigger = "click"
-precondition = "可编辑的表标签，且没有在途请求、没有未提交的新行草稿"
-result = "在当前表末尾插入一行草稿（与页内新增同一条路径，不落库）：新行可逐格填值，填完要按「应用」才提交"
-source = "src/shell.rs:789、src/data_page.rs:5156"
-
-[[component.interaction]]
-trigger = "load"
-precondition = "表工作区有未确认输入"
-result = "当前动作暂不可用，先处理输入。"
-source = "src/data_page.rs::status_snapshot / row_ops_state"
+precondition = "可编辑且无在途操作、未确认输入或新行草稿"
+result = "新增一行本地草稿。表格视图自动滚动，使页尾草稿行完整可见，逐格编辑后可应用。"
+source = "src/data_page.rs::begin_insert"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "d72850dd833b"
+spec_hash = "f0614bc29e64"
 commit = ""
-evidence = "隔离 test_10_data_page_insert_editor.py 验证真实新增、三态及 SQLite 写入。test_unconfirmed_input_guards_and_two_table_tabs 验证未确认输入禁用新增。"
+evidence = "实际新增本地草稿，未确认输入期间禁用新增。tests/ui/linux/results/run.fVuUB5po/report.json；tests/ui/linux/results/run.xqdLSFiJ/report.json S15-R1：Add Row 控件解析 sqarvo-data-add-row-symbolic，直接与 More 同源。tests/ui/linux/results/run.zNbgzwkp/runner.log S15-R1：单页满 500 行时新增草稿后直接双击即可编辑，空表及事务内撤销通过。tests/ui/linux/results/run.Sv5FGjgX/report.json"
 
 [[component]]
 id = "status_bar.row1.ops.delete"
 parent = "status_bar.row1.ops"
-display_name = "「删除」图标按钮"
+display_name = "删除行"
 kind = "control"
 status = "active"
+style.metrics = ["table_bottom_button", "table_bottom_icon"]
 style.icon = ["action.delete"]
 a11y.name = "删除选中行：标记为待删除（提交前可撤销）"
-a11y.tab = "在行操作组内依次 Tab 可达"
-style.metrics = ["icon_button_width", "icon_button_height"]
+a11y.tab = "按当前直接按钮顺序，或经更多行操作到达"
 impl_notes = [
-  "v0.2.5 起工具条上的「删除」已删，入口在这里与数据行右键菜单；与窗口共享删除动作共用同一条可用性谓词。表数据页的删除以整行选择为前置条件。",
-  "只标记、不发 RPC：多条选中按批量语义一次标记。",
+  "与行菜单和共享删除命令使用同一判定。",
 ]
-
 
 [[component.interaction]]
 trigger = "click"
-precondition = "表标签具备写入资格且明确选中 Rows，无在途请求"
-result = "把选中行标记为待删除（提交前可「撤销」回来），不立即发请求"
-source = "src/data_page.rs::delete_available / delete_selected_row"
-
-[[component.interaction]]
-trigger = "load"
-precondition = "表工作区有未确认输入"
-result = "当前动作暂不可用，先处理输入。"
-source = "src/data_page.rs::status_snapshot / row_ops_state"
+precondition = "可编辑且明确选中可删除的整行，无在途操作或未确认输入"
+result = "批量标记待删除，可一次撤销。"
+source = "src/data_page.rs::delete_selected_row"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "2d09a39ad2e1"
+spec_hash = "80170c143e00"
 commit = ""
-evidence = "隔离 test_undo_insert_and_delete_and_discard_inside_transaction 验证 Rows 标删、Ctrl+Z 和 SQLite 零写入。test_actions_detail_and_page_identity 验证 Cells 无删除资格。"
+evidence = "真实 Rows 按钮标删、Apply 风险确认和批次取消；Cells 禁用。tests/ui/linux/results/run.fVuUB5po/report.json；tests/ui/linux/results/run.xqdLSFiJ/report.json S15-R1：Delete Rows 控件解析 sqarvo-data-delete-rows-symbolic，标删及下游批次回归通过。tests/ui/linux/results/run.zNbgzwkp/runner.log。tests/ui/linux/results/run.CBrTYHG4/report.json"
 
 [[component]]
 id = "status_bar.row1.ops.apply"
 parent = "status_bar.row1.ops"
-display_name = "「应用」图标按钮"
+display_name = "应用更改"
 kind = "control"
 status = "active"
+style.metrics = ["table_bottom_button", "table_bottom_icon"]
 style.icon = ["action.apply"]
-a11y.name = "应用：提交所有脏行的变更"
-a11y.tab = "在行操作组内依次 Tab 可达"
-style.metrics = ["icon_button_width", "icon_button_height"]
+a11y.name = "应用更改"
+a11y.tab = "按当前直接按钮顺序，或经更多行操作到达"
 impl_notes = [
-  "这是表数据页 / 单表查询结果**唯一**的提交入口：工具条「提交更改」已移除（data_page.toolbar.commit，removed_in v0.2.3.4），在途取消由同组「取消」承担。可用性由数据页显式谓词 `commit_available()` 给出（表页提交及取消在途均禁用，平时须可编辑、有可应用的草稿且无未确认输入，只读 / 失败 / 断连最后覆盖），状态栏不重复判定，也不再读页内按钮的 sensitive。",
-  "危险操作判定不在这里另写一套：本地判定（>100 行或含任何删除）与服务端 acknowledge_risk 都走数据页的同一条路径。",
+  "提交中与取消中禁用，提示显示待应用项数。",
 ]
 
 [[component.interaction]]
 trigger = "click"
-precondition = "有可应用的草稿、无未确认输入及无在途提交"
-result = "提交本批变更（全部成功后再 Commit）；变更 >100 行或含任何删除时先弹「确认提交变更？」（正文给更新 / 删除行数与删除警告，破坏性默认取消；取消 →「已取消提交（未发送任何变更）」），服务端要求 acknowledge_risk 时再走同一个对话框"
-source = "src/shell.rs:830、src/data_page.rs:5198（RowOp::Apply → on_commit_clicked）、src/data_page.rs:commit_available、src/table_data.rs:535"
+precondition = "有可应用的草稿，且无未确认输入或在途操作"
+result = "应用到当前数据库会话，保留显式事务。任意删除、超过风险阈值或服务端要求时确认，默认取消。确认框含新增时说明先提交新增行，新增失败则本次编辑和删除留在草稿中。"
+source = "src/data_page.rs::on_commit_clicked"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "7a41d3ea152c"
+spec_hash = "3b34dcdd16ee"
 commit = ""
-evidence = "隔离 test_inline_scroll_rebind_and_submit 与 test_real_partial_apply_retires_only_nonlocal_undo 核对 SQLite 实写。test_unconfirmed_input_guards_and_two_table_tabs 验证未确认输入禁用 Apply。"
+evidence = "真实 SQLite 行变更、风险确认默认取消以及批次在途时 Apply 禁用。tests/ui/linux/results/run.fVuUB5po/report.json S15-R1：Apply Changes 控件解析 sqarvo-data-apply-changes-symbolic，提交与风险确认回归通过。tests/ui/linux/results/run.zNbgzwkp/runner.log。tests/ui/linux/results/run.CBrTYHG4/report.json 混合提交确认框说明新增失败时保留待删草稿，SQLite 查询确认失败后原数据保留。独立删除确认与在途取消通过。tests/ui/linux/results/run.UekT3ERw/report.json"
+
+[[component]]
+id = "status_bar.row1.ops.undo"
+parent = "status_bar.row1.ops"
+display_name = "撤销最近一次更改"
+kind = "control"
+status = "active"
+style.metrics = ["table_bottom_button", "table_bottom_icon"]
+style.icon = ["action.undo"]
+a11y.name = "撤销最近一次更改"
+a11y.tab = "按当前直接按钮顺序，或经更多行操作到达"
+impl_notes = [
+  "使用表页已有历史与可用性谓词。",
+]
+
+[[component.interaction]]
+trigger = "click"
+precondition = "有当前表页有效的本地撤销历史，无未确认输入或冲突在途"
+result = "与 Ctrl+Z 同源，撤销最近一笔操作，整批粘贴一次恢复，无确认。"
+source = "src/data_page.rs::undo_local"
+
+[component.sync.linux]
+state = "done"
+spec_hash = "1262a3734615"
+evidence = "最近一次更改和多格粘贴可用底栏按钮及 Ctrl+Z 一次恢复，数据库未写入。tests/ui/linux/results/run.xqdLSFiJ/report.json S15-R1：Undo Last Change 控件解析 sqarvo-data-undo-change-symbolic，上一笔撤销通过。tests/ui/linux/results/run.zNbgzwkp/runner.log。tests/ui/linux/results/run.CBrTYHG4/report.json"
 
 [[component]]
 id = "status_bar.row1.ops.discard"
 parent = "status_bar.row1.ops"
-display_name = "「撤销」图标按钮"
+display_name = "放弃全部更改"
 kind = "control"
 status = "active"
+style.metrics = ["table_bottom_button", "table_bottom_icon"]
 style.icon = ["action.discard"]
-a11y.name = "撤销：放弃全部未提交的编辑与删除标记"
-a11y.tab = "在行操作组内依次 Tab 可达"
-style.metrics = ["icon_button_width", "icon_button_height"]
+a11y.name = "放弃全部更改"
+a11y.tab = "按当前直接按钮顺序，或经更多行操作到达"
 impl_notes = [
-  "表页清除本地输入、草稿、删除标记与撤销历史，保留显式事务状态。",
-  "与「取消」不是一回事：取消是中止在途批次并整批回滚（ADR 0018）。",
+  "关闭工作区使用自己的关闭确认。",
 ]
-
 
 [[component.interaction]]
 trigger = "click"
-precondition = "有未确认输入、未提交的编辑、删除标记或新行草稿，无在途请求"
-result = "放弃全部未提交的改动（含新行草稿与删除标记），数据回到最近一次已确认的会话状态，显式事务保持开启"
-source = "src/shell.rs:789、src/data_page.rs:5156"
+precondition = "有本地编辑、标删、新行或未确认输入，且无在途操作"
+result = "显示默认取消的确认框。确认清除本地草稿、输入及历史，保留已应用的数据库更改及当前显式事务。"
+source = "src/data_page.rs::confirm_discard"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "80af114120da"
+spec_hash = "8f34af1ad9c5"
 commit = ""
-evidence = "隔离 test_undo_insert_and_delete_and_discard_inside_transaction 验证 Discard 清本地草稿，SQLite 零写入，Commit 仍可用。"
+evidence = "X16.2：清除本地输入、标删及新增草稿并保留显式事务；SQLite 回读。tests/ui/linux/results/run.fVuUB5po/report.json S15-R1：Discard All Changes 控件解析 sqarvo-data-discard-all-symbolic，More 分派及对话框回归通过。tests/ui/linux/results/run.zNbgzwkp/runner.log。tests/ui/linux/results/run.CBrTYHG4/report.json"
+
+[[component]]
+id = "status_bar.row1.ops.discard.confirmation"
+parent = "status_bar.row1.ops.discard"
+display_name = "放弃全部本地更改确认"
+kind = "container"
+status = "active"
+a11y.name = "放弃全部本地更改？"
+
+[[component.interaction]]
+trigger = "click"
+precondition = "表页存在可放弃的本地更改"
+result = "取消为默认与关闭响应，原样保留编辑。确认仅丢弃该表页的本地更改和历史，保留已应用的会话更改与事务。"
+source = "src/data_page.rs::confirm_discard"
+
+[component.sync.linux]
+state = "done"
+spec_hash = "89fc785ceba4"
+evidence = "原生对话框默认取消保留原缓冲，显式确认执行放弃，事务仍可回滚。tests/ui/linux/results/run.fVuUB5po/report.json"
 
 [[component]]
 id = "status_bar.row1.ops.refresh"
 parent = "status_bar.row1.ops"
-display_name = "「刷新」图标按钮"
+display_name = "刷新当前页"
 kind = "control"
 status = "active"
+style.metrics = ["table_bottom_button", "table_bottom_icon"]
 style.icon = ["action.refresh"]
-a11y.name = "刷新：重新读取当前表的第一页"
-a11y.tab = "在行操作组内依次 Tab 可达"
-style.metrics = ["icon_button_width", "icon_button_height"]
+a11y.name = "刷新当前页"
+a11y.tab = "按当前直接按钮顺序，或经更多行操作到达"
 impl_notes = [
-  "可用性单独判定，不读页内按钮（页内没有对应的刷新按钮）：已打开表、没有 RPC 在途、没有未提交的更改与未提交的新行。",
-  "有未提交更改时不直接刷：走与翻页 / 排序 / 筛选同一条脏行守卫，先提示提交或放弃。",
-  "F5 在表标签上走的是同一件事；状态栏不提供第二个刷新入口。",
+  "F5 沿用 Inspector 联动；底栏只读取当前数据页。首次打开及事务结束后的重读为独立入口。",
 ]
-
 
 [[component.interaction]]
 trigger = "click"
-precondition = "已打开表、无 RPC 在途、无脏行与未提交新行"
-result = "重新读取当前表的第一页（保持当前排序与筛选，回到第 1 页）；有未提交更改时被守卫拦下并说明原因"
-source = "src/shell.rs:789、src/data_page.rs:5076、src/data_page.rs:5156"
-
-[[component.interaction]]
-trigger = "load"
-precondition = "表工作区有未确认输入"
-result = "当前动作暂不可用，先处理输入。"
-source = "src/data_page.rs::status_snapshot / row_ops_state"
+precondition = "表已绑定，状态安全且无正在处理的输入、草稿或冲突请求"
+result = "重读当前有效偏移，保留已应用筛选排序与每页大小、显隐及手动列宽。成功后清旧选区和详情并回页顶；失败保留上次有效页，允许重试。"
+source = "src/data_page.rs::refresh_current_page"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "0b7ebf0f7afa"
+spec_hash = "d32770449bb6"
 commit = ""
-evidence = "隔离 test_unconfirmed_input_guards_and_two_table_tabs 验证拒绝 F5 和 Inspector 不查询。test_actions_detail_and_page_identity 验证恢复网格后的实际刷新与选择失效。"
+evidence = "底栏和 F5 在第二、第三页读取当前偏移，核对实际 Filter/Sort、失败与回退、列显隐及手动宽度。tests/ui/linux/results/run.fVuUB5po/report.json；tests/ui/linux/results/run.G9udmaLT/report.json S15-R1：Refresh Current Page 控件解析 sqarvo-data-refresh-page-symbolic，当前页读和失败恢复回归通过。tests/ui/linux/results/run.zNbgzwkp/runner.log。tests/ui/linux/results/run.CBrTYHG4/report.json"
 
 [[component]]
 id = "status_bar.row1.ops.cancel"
 parent = "status_bar.row1.ops"
-display_name = "「取消」图标按钮（两用：取消查询 / 中止提交批次）"
+display_name = "停止（表提交或 SQL 查询）"
 kind = "control"
 status = "active"
+style.metrics = ["table_bottom_button", "table_bottom_icon"]
 style.icon = ["action.cancel"]
-a11y.name = "（随当前页切换：查询页「取消当前查询（Esc）」，数据页「取消在途的提交批次」）"
-a11y.tab = "在行操作组内依次 Tab 可达"
-style.metrics = ["icon_button_width", "icon_button_height"]
+a11y.name = "停止 / 取消当前查询（Esc）"
+a11y.tab = "按当前直接按钮顺序，或经更多行操作到达"
 impl_notes = [
-  "图标用实心方块：主题的 process-stop 在 Yaru 是八边形、在 Adwaita 是叉号，两套主题两种样子，也不是「停止」的通用形态。",
-  "**两用，按当前页分派动作、tooltip 与可访问名**（改动确认单 #7）——只改文案不改动作会让用户点了一枚说着「取消查询」却去回滚批次的按钮。",
-  "查询页：查询在途（Loading / Streaming）时可点，点击取消查询（与 `Esc` 同一个方法），重复点幂等；空闲时置灰，tooltip「取消当前查询（Esc）（当前不可用：当前没有执行中的查询）」。查询页内**没有**取消按钮，这里是唯一入口。",
-  "数据页：只在提交批次在途时可点，语义是中止本批并整批回滚（ADR 0018），不是撤销已提交的数据；置灰时的原因沿用 `RowOpsState.reason`，口径与改动前一致。",
-  "停在 `Objects` 页 / 启动态：两个语义都不成立，置灰并说明原因。",
+  "表页在途取消入口为停止，Apply 保持应用语义。",
 ]
 
-
 [[component.interaction]]
 trigger = "click"
-precondition = "当前页是查询标签，且查询在途（Loading / Streaming）"
-result = "取消这条查询（与 Esc、QA 脚本同一个方法）：发 Cancel 并立即进入「已取消 · 已保留 N 行」；重复点幂等（第二次起只记日志、不发 RPC）。查询结束（含取消）后按钮自行置灰"
-source = "src/sql_page.rs:1055、src/sql_page.rs:1100、src/sql_page.rs:521、src/shell.rs:1155、src/shell.rs:1221"
-
-[[component.interaction]]
-trigger = "click"
-precondition = "提交批次在途（Submitting）"
-result = "中止本批并整批回滚已执行的行；重复点幂等（只写日志），提交结束后按钮自行置灰"
-source = "src/shell.rs:1155、src/data_page.rs:5050、src/data_page.rs:5156"
-
-[[component.interaction]]
-trigger = "load"
-precondition = "当前页切换到查询标签 / 表数据标签 / Objects 页"
-result = "按钮的语义、tooltip 与可访问名跟着换：查询页「取消当前查询（Esc）」、数据页「取消在途的提交批次」、Objects 页两者都不成立（置灰 + 原因）；可用性各自按自己的在途状态给值"
-source = "src/shell.rs:792、src/shell.rs:1203、src/ui.rs:1931"
+precondition = "表页存在可取消的提交批次，或查询在当前标签执行中"
+result = "表页请求取消当前批次，等待真实终态；取消中禁用，重复停止幂等。查询页继续走查询取消。"
+source = "src/data_page.rs::request_cancel_submit"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "7484cd8f451a"
+spec_hash = "6365eb3b208e"
 commit = ""
-evidence = "真机 QA（独立 app id + 隔离 XDG_CONFIG_HOME，MariaDB 无默认库档案）：① `SELECT SLEEP(10)` 执行中 `cancel 1` → 日志「[qa] 点了状态栏的「取消」（第 1 个查询标签）」「[query] 点击取消」「[query] 状态行：已取消 · 已保留 0 行」，`expect-query 1 state=cancelled`、`rows=0` 通过；再点一次 →「[qa] 状态栏「取消」已置灰：第 2 次点击被忽略（幂等）」（置灰即幂等，不发 RPC）。② `--qa-cancel-after-ms 1200` 同一条路径：「[qa] 点状态栏的「取消」（第 1 次）」→ 同一状态行文案 → 150 ms 后第 2 次点击落到置灰按钮。③ 可用性：查询在途 `row_ops().cancel=true`、空闲与各终态 false（单测 status_bar_cancel_is_enabled_only_while_a_query_runs），查询页 tooltip / 可访问名由 `cancel_copy(Query)` 给出「取消当前查询（Esc）」+ 置灰原因「当前没有执行中的查询」（单测 cancel_button_is_two_purpose_and_says_which_one）。数据页口径未改：动作分派（`data.perform_row_op(RowOp::Cancel)`）与可用性（`RowOpsState.cancel`）一行未动，tooltip 仍按 `RowOpsState.reason` 拼装。"
+evidence = "真实 SQLite 批次重复 Stop 只发一次取消，回读触发器和目标行确认回滚；SQL Stop 和 Esc 获终态。tests/ui/linux/results/run.fVuUB5po/report.json S15-R1：Stop 控件解析 sqarvo-data-stop-symbolic，SQLite 批次和 SQL 取消回归通过。tests/ui/linux/results/run.zNbgzwkp/runner.log。tests/ui/linux/results/run.CBrTYHG4/report.json"
+
+[[component]]
+id = "status_bar.row1.ops.more"
+parent = "status_bar.row1.ops"
+display_name = "更多行操作"
+kind = "control"
+status = "active"
+style.metrics = ["table_bottom_button", "table_bottom_icon"]
+style.icon = ["tree.more"]
+a11y.name = "更多行操作"
+a11y.tab = "经行操作组到达，展开后可访问各条目"
+impl_notes = [
+  "依次将全部放弃、撤销、刷新、删除和新增收入原生弹层，按需要收纳。",
+  "收纳条目使用与直接按钮相同的 S15-R1 v2 symbolic 图标。",
+  "同一动作只有一个可见入口，展开期间保持条目，收起后按当前分配重新计算。",
+]
+
+[[component.interaction]]
+trigger = "click"
+precondition = "已收纳低频按钮"
+result = "展示被收纳命令，并沿用当前标签的同一可用性、名称及原因。"
+source = "src/shell/workspace_operations.rs::reflow"
+
+[component.sync.linux]
+state = "done"
+spec_hash = "72cfc8be762e"
+evidence = "隔离 GTK 三档核对读数先收起，More 中丢弃命令可用且复用原 RowOp，宽度恢复后回到直接按钮。tests/ui/linux/results/run.BMEb1oFj/runner.log S15-R1：所有收纳入口取与直接按钮相同的资源并按原 RowOp 分派。tests/ui/linux/results/run.zNbgzwkp/runner.log"
+
+[[component]]
+id = "status_bar.row1.position"
+parent = "status_bar.row1"
+display_name = "当前实际行范围与总数"
+kind = "control"
+status = "active"
+a11y.name = "当前实际行范围与总数"
+style.metrics = ["font_status", "table_bottom_group_gap"]
+impl_notes = [
+  "范围使用已读数据库行数和有效偏移，不包含新增草稿。",
+  "总数来源可能为精确、估计或未知，空页不构造行范围。",
+]
+
+[[component.interaction]]
+trigger = "load"
+precondition = "活动表页已经成功读取"
+result = "显示范围与总数；空间不足时并入页码摘要的 Tooltip 和无障碍说明。"
+source = "src/shell/workspace_operations.rs::apply_table"
+
+[component.sync.linux]
+state = "done"
+spec_hash = "4e63fd065d90"
+evidence = "第二页范围与总数一次呈现或进入摘要说明，新增草稿不计入，精确空表未编造区间。tests/ui/linux/results/run.fVuUB5po/report.json"
 
 [[component]]
 id = "status_bar.row1.selected"
 parent = "status_bar.row1"
-display_name = "选中行数或单元格数"
+display_name = "选择读数"
 kind = "control"
 status = "active"
-a11y.name = "已选中 N 行 / 已选中 N 个单元格"
-style.metrics = ["font_status", "gap_md"]
+style.metrics = ["font_status", "table_bottom_group_gap"]
+a11y.name = "已选中 N 行 / 已选中 N 个单元格 / 第 N 行"
 impl_notes = [
-  "当前工作区按互斥的 Rows / Cells 模式显示数量，切标签使用该表页的读数。",
-  "只在表标签上有效；Objects 页、查询标签、启动态一律隐藏，无选择时隐藏。",
+  "Cells 与 Rows 数量互斥，无选择时隐藏，详情可读真实结果行号。",
+  "范围与总数收纳后仍不足时，选择读数合并到页码提示及无障碍说明。",
 ]
 
 [[component.interaction]]
 trigger = "load"
-precondition = "表标签有选区"
-result = "显示「已选中 N 行」或「已选中 N 个单元格」。清空选区后隐藏。"
-source = "src/shell.rs::apply_snapshot + src/data_page/selection.rs::selection_summary"
+precondition = "当前表标签有选区"
+result = "按当前标签快照更新，切换后显示该标签自身的模式与数量。"
+source = "src/shell/workspace_operations.rs::apply_table"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "a04d8031f6f1"
+spec_hash = "b89aba6bf217"
 commit = ""
-evidence = "隔离 test_23_data_page_selection.py：真实鼠标和键盘操作由 AT-SPI 核对行数、格数及清空。两表标签各保留对应模式和数量。"
+evidence = "选择模式、数量、无选和双标签隔离经 AT-SPI 验证。tests/ui/linux/results/run.xqdLSFiJ/report.json"
 
 [[component]]
 id = "status_bar.row1.detail_toggle"
@@ -333,200 +387,186 @@ parent = "status_bar.row1"
 display_name = "展示形式切换（按行浏览 / 字段 · 值）"
 kind = "control"
 status = "active"
+style.metrics = ["table_bottom_button", "table_bottom_icon"]
 style.icon = ["view.detail_toggle"]
 a11y.name = "只看选中行 / 显示所有行"
 a11y.tab = "在行操作组之后、分页器之前"
-style.metrics = ["icon_button_width", "icon_button_height", "gap_md"]
 impl_notes = [
-  "位置在分页器**前方**（§7 / workspace-model §7 的同一处摆放）：选中数 → 展示形式 → 分页器。",
-  "它是 toggle，自己不记状态：按下只把「用户按了这一下」交给数据页，选中态由数据页快照推回，否则切标签 / 换表后按钮和屏幕会各说一套。",
-  "按下态沿用 Adwaita 的 flat toggle 外观（未单独写主题 token，P1 定色）。",
-  "只读连接也允许（它只是换一种看法，不写库）。",
+  "详情活动态及文案来自当前表页快照；窄窗口保留直接入口。",
+  "只读页仍可查看，未确认编辑按现有输入保护规则处理。",
 ]
 
 [[component.interaction]]
 trigger = "click"
-precondition = "表数据页的选区能解析出有效行；只读也可用"
-result = "按「只看选中行」打开字段/值视图，按「显示所有行」恢复网格。无有效目标时禁用并给出原因。"
-source = "src/shell.rs::apply_snapshot / apply_row_ops + src/data_page.rs::toggle_detail_view"
+precondition = "选区可解析有效目标，或详情已打开"
+result = "在当前表标签的网格与字段／值视图间切换，保留有效选区与本地草稿。"
+source = "src/data_page.rs::toggle_detail_view"
 
 [[component.interaction]]
 trigger = "load"
-precondition = "数据页推来新快照（切标签 / 换表 / 选中集被清空）"
-result = "选中态由快照的展示形式推回；选区清空或目标失效时自动复位到按行浏览，不复位成「上次按下的样子」"
-source = "src/shell.rs:1081、src/data_page.rs:2094"
-
-[[component.interaction]]
-trigger = "load"
-precondition = "表工作区有未确认输入"
-result = "当前动作暂不可用，先处理输入。"
-source = "src/data_page.rs::status_snapshot / row_ops_state"
+precondition = "成功重读、换表、清选或旧目标失效"
+result = "回到网格，更新同一切换入口。"
+source = "src/data_page/selection.rs::sync_selection_detail"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "905e3d7e18f0"
+spec_hash = "6009eb623f7b"
 commit = ""
-evidence = "隔离 test_actions_detail_and_page_identity 验证详情目标与字段编辑。test_unconfirmed_input_guards_and_two_table_tabs 验证禁用原因与输入保留。"
+evidence = "三档指针切换、双标签独立模式、失败保留和成功刷新复位。另验全部列隐藏仍可往返。tests/ui/linux/results/run.fVuUB5po/report.json。tests/ui/linux/results/run.5BWoPTC4/report.json"
 
 [[component]]
 id = "status_bar.row1.pager"
 parent = "status_bar.row1"
-display_name = "分页器（首页 / 上页 / 下页 / 末页 + 只读页码摘要）"
+display_name = "分页器（首页 / 上页 / 只读页码 / 下页 / 末页）"
 kind = "container"
 status = "active"
-style.metrics = ["pager_button_min_width", "min_target", "gap_sm", "pager_font"]
+style.metrics = ["table_bottom_button", "table_bottom_icon", "table_bottom_item_gap", "pager_font"]
 impl_notes = [
-  "四个翻页按钮连成一组（组内间距 0）+ 只读摘要，两者间距 6（gap_sm）；整组共用一条 tooltip。",
-  "整组 tooltip：「offset 分页（#118）：首页 / 上页 / 下页 / 末页；页码只读，跳转到远处页码不在本版提供」。",
-  "首页 / 末页用自有图标（`|<` / `>|`）：主题的双尖括号与相邻的单箭头只差一条线，压到小字号后读不出是两档不同动作。",
-  "没有表标签时摘要整格隐藏、四个按钮置灰但不隐藏（保持行 1 右组宽度不跳，避免切标签时整行抖动）。旧契约 §7 写「按钮整格隐藏」，2026-11-12 按实现定稿为置灰不隐藏（契约 §9.1 已收口）。",
-  "按钮动作只交给当前数据页，由数据页决定目标 offset 并在有未提交更改时拒绝——状态栏不自己算页码。",
+  "顺序：首页、上一页、只读页码、下一页、末页。无任意页码跳转。",
+  "真实 has_more 决定下一页；末页仅能由精确总数定位。无表页时保留禁用按钮并隐藏摘要。",
+  "主动刷新遇到最新精确总数确认越界时最多回退一次；估计或未知总数不增加计数或试探。",
 ]
 
-
 [[component.interaction]]
 trigger = "load"
-precondition = "当前标签不是表标签"
-result = "摘要整格隐藏（不留「未打开表」占位），四个翻页按钮一律置灰，不出现「看起来能点」的按钮"
-source = "src/shell.rs:1059、src/shell.rs:1077、src/shell.rs:1166"
-
-[[component.interaction]]
-trigger = "load"
-precondition = "表工作区有未确认输入"
-result = "当前动作暂不可用，先处理输入。"
-source = "src/data_page.rs::status_snapshot / row_ops_state"
+precondition = "浏览请求尚在途或未确认输入、草稿、失败事务、断连"
+result = "禁用危险导航。页码保持上一有效响应；失败允许在安全状态下重试。"
+source = "src/data_page.rs::status_snapshot"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "9893fbb7d65b"
+spec_hash = "c3bd36825d9e"
 commit = ""
-evidence = "隔离 test_unconfirmed_input_guards_and_two_table_tabs 验证下一页可访问名保留、禁用与零 BrowseTable。test_actions_detail_and_page_identity 验证原生翻页。"
+evidence = "GTK 控件顺序正确，真实 SQLite 和 MariaDB 页面及状态守卫通过。tests/ui/linux/results/run.BMEb1oFj/runner.log；tests/ui/linux/results/run.fVuUB5po/report.json；tests/ui/linux/results/run.5tRI2qsn/report.json"
 
 [[component]]
 id = "status_bar.row1.pager.first"
 parent = "status_bar.row1.pager"
-display_name = "「首页」按钮"
+display_name = "首页"
 kind = "control"
 status = "active"
+style.metrics = ["table_bottom_button", "table_bottom_icon"]
 style.icon = ["pager.first"]
 a11y.name = "首页（offset = 0）"
-a11y.tab = "在分页器组内依次 Tab 可达"
-style.metrics = ["pager_button_min_width", "min_target"]
-impl_notes = ["tooltip「首页（offset = 0）」；页码只读，按钮不显示页码数字。"]
+a11y.tab = "在分页器内按顺序到达"
+impl_notes = [
+  "无安全目标时保留按钮并说明禁用原因。",
+]
 
 [[component.interaction]]
 trigger = "click"
-precondition = "表标签，且不在第一页（无未提交更改）"
-result = "跳到第一页（offset 归零），排序 / 筛选保持；有未提交更改时由数据页拒绝并说明原因"
-source = "src/shell.rs:865、src/data_page.rs:331"
+precondition = "当前有效页偏移大于零，且状态允许翻页"
+result = "请求偏移零，沿用已应用的筛选排序与每页大小。"
+source = "src/data_page.rs::navigate"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "7e32268c5bf1"
+spec_hash = "1cb8b714cf5b"
 commit = ""
-evidence = "§7 行 1 分页器四按钮；PagerAction::First"
+evidence = "有效偏移的首页入口可访问；已回首页时禁用，实测 SQLite 当前页回退。tests/ui/linux/results/run.fVuUB5po/report.json；PagerState 单测。"
 
 [[component]]
 id = "status_bar.row1.pager.previous"
 parent = "status_bar.row1.pager"
-display_name = "「上一页」按钮"
+display_name = "上一页"
 kind = "control"
 status = "active"
+style.metrics = ["table_bottom_button", "table_bottom_icon"]
 style.icon = ["pager.previous"]
 a11y.name = "上一页"
-a11y.tab = "在分页器组内依次 Tab 可达"
-style.metrics = ["pager_button_min_width", "min_target"]
-impl_notes = ["tooltip「上一页」；第一页时置灰，不是隐藏。"]
+a11y.tab = "在分页器内按顺序到达"
+impl_notes = [
+  "无安全目标时保留按钮并说明禁用原因。",
+]
 
 [[component.interaction]]
 trigger = "click"
-precondition = "表标签且不在第一页（无未提交更改）"
-result = "退回上一页（offset 减一页），排序 / 筛选保持"
-source = "src/shell.rs:865、src/data_page.rs:331"
+precondition = "当前有效页偏移大于零，且状态允许翻页"
+result = "请求前一有效偏移，沿用已应用的筛选排序与每页大小。"
+source = "src/data_page.rs::navigate"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "57fa06558668"
+spec_hash = "845cff9f3106"
 commit = ""
-evidence = "§7 行 1 分页器四按钮；PagerAction::Previous"
+evidence = "MariaDB 估计总数下当前页空，按上一页恢复到真实首行。tests/ui/linux/results/run.5tRI2qsn/report.json"
 
 [[component]]
 id = "status_bar.row1.pager.next"
 parent = "status_bar.row1.pager"
-display_name = "「下一页」按钮"
+display_name = "下一页"
 kind = "control"
 status = "active"
+style.metrics = ["table_bottom_button", "table_bottom_icon"]
 style.icon = ["pager.next"]
 a11y.name = "下一页"
-a11y.tab = "在分页器组内依次 Tab 可达"
-style.metrics = ["pager_button_min_width", "min_target"]
-impl_notes = ["tooltip「下一页」；没有下一页时置灰，不靠「点了没反应」表达边界。"]
+a11y.tab = "在分页器内按顺序到达"
+impl_notes = [
+  "无安全目标时保留按钮并说明禁用原因。",
+]
 
 [[component.interaction]]
 trigger = "click"
-precondition = "表标签且还有下一页（无未提交更改）"
-result = "前进一页（offset 加一页），排序 / 筛选保持"
-source = "src/shell.rs:865、src/data_page.rs:331"
+precondition = "最近有效响应的 has_more 为 true，且状态允许翻页"
+result = "按实际每页大小请求下一页；估计页数不限制下一页。"
+source = "src/data_page.rs::navigate"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "0737f7aa02a8"
+spec_hash = "e9831bdbd42a"
 commit = ""
-evidence = "§7 行 1 分页器四按钮；PagerAction::Next"
+evidence = "SQLite/MariaDB 真实下一页，未确认输入和无 has_more 时禁用。tests/ui/linux/results/run.fVuUB5po/report.json；tests/ui/linux/results/run.5tRI2qsn/report.json；tests/ui/linux/results/run.xqdLSFiJ/report.json"
 
 [[component]]
 id = "status_bar.row1.pager.last"
 parent = "status_bar.row1.pager"
-display_name = "「末页」按钮"
+display_name = "末页"
 kind = "control"
 status = "active"
+style.metrics = ["table_bottom_button", "table_bottom_icon"]
 style.icon = ["pager.last"]
 a11y.name = "末页（需要总数）"
-a11y.tab = "在分页器组内依次 Tab 可达"
-style.metrics = ["pager_button_min_width", "min_target"]
+a11y.tab = "在分页器内按顺序到达"
 impl_notes = [
-  "tooltip「末页（需要总数）」：总数未知（驱动不报总数或计数超时）时置灰，不猜页数。",
-  "总数三态（共 N / 约 N / 共 ?）只体现在摘要里，按钮不显示总数。",
+  "无安全目标时保留按钮并说明禁用原因。",
 ]
 
 [[component.interaction]]
 trigger = "click"
-precondition = "表标签且已知总页数、不在末页（无未提交更改）"
-result = "跳到最后一页；总数未知时按钮置灰（不发请求、不编造页数）"
-source = "src/shell.rs:865、src/data_page.rs:331"
+precondition = "有精确总数、当前还可前进，且状态允许翻页"
+result = "按精确总数定位最后一页；估计和未知总数禁用。"
+source = "src/data_page.rs::navigate"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "7d490bfee694"
+spec_hash = "2e2fb0bcb558"
 commit = ""
-evidence = "§7 行 1 分页器四按钮；PagerAction::Last 需要总数"
+evidence = "SQLite 实际第三页，MariaDB 估计禁末页；未知和估计状态由分页单测验证。tests/ui/linux/results/run.fVuUB5po/report.json；tests/ui/linux/results/run.5tRI2qsn/report.json"
 
 [[component]]
 id = "status_bar.row1.pager.summary"
 parent = "status_bar.row1.pager"
-display_name = "只读页码摘要（第 N 页 / 共 M 页 · 总数）"
+display_name = "只读页码摘要"
 kind = "control"
 status = "active"
-a11y.name = "页码摘要"
 style.metrics = ["pager_font"]
+a11y.name = "当前页 / 总页数"
 impl_notes = [
-  "页码只读：本版没有页码输入框、没有跳转到远处页码。",
-  "总数只有服务端给的时候才追加（共 N 行 / 约 N 行），未知就只写页码，不写 `?` 冒充。",
-  "文案用拉丁数字与中文标点，字号按 pager_font 与翻页按钮的视觉高度对齐。",
+  "精确、估计和未知页数分别显示 P / M、P / ≈M、P / ?；精确空表显示 1 / 1。",
+  "首次打开未成功时显示读取中或读取失败，断开时显示已断开。",
 ]
-
 
 [[component.interaction]]
 trigger = "load"
-precondition = "表标签"
-result = "写「第 P 页」，已知页数时写「第 P / M 页」，有总数时追加「 · 共 N 行」式总数；读取中写「读取中…」、读取失败写「读取失败」、断连写「已断开」；没有表标签时整格隐藏"
-source = "src/shell.rs:1059、src/data_page.rs:1944"
+precondition = "有效表页响应"
+result = "更新只读页码；提示和无障碍说明保留当前读数。"
+source = "src/shell/workspace_operations.rs::apply_table"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "5f8c3d371068"
+spec_hash = "da5704445ba1"
 commit = ""
-evidence = "§7 行 1 分页器只读摘要；apply_snapshot 的 pager_text"
+evidence = "AT-SPI 读取精确、估计、空表、浏览失败的最后有效页；GTK 确认页码位于上页和下页之间。tests/ui/linux/results/run.fVuUB5po/report.json；tests/ui/linux/results/run.5tRI2qsn/report.json；tests/ui/linux/results/run.BMEb1oFj/runner.log"
 
 [[component]]
 id = "status_bar.row2"

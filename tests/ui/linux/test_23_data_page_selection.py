@@ -130,7 +130,7 @@ def test_mouse_keyboard_and_virtualized_drag(ui_instance):
 
 
 def test_actions_detail_and_page_identity(ui_instance):
-    """A08.S4–S7. data_page.row_menu, data_page.row_menu.delete,
+    """A08.S4–S7, A09.9–A09.11, X16.5. data_page.row_menu, data_page.row_menu.delete,
     data_page.row_menu.copy_insert, data_page.detail, status_bar.row1.ops.delete,
     status_bar.row1.detail_toggle."""
     inst, frame = open_fixture(ui_instance)
@@ -200,7 +200,7 @@ def test_actions_detail_and_page_identity(ui_instance):
         A.click(detail())
         wait_view_closed()
         row_cell(table_grid(frame), "detail-draft")
-        A.click(button(frame, "撤销：放弃全部未提交的编辑与删除标记"))
+        ops.discard_table_drafts(inst, frame)
         row_cell(table_grid(frame), "v-3")
         expect(rpc_count(inst) == before, "选择和详情切换零 RPC")
 
@@ -211,7 +211,7 @@ def test_actions_detail_and_page_identity(ui_instance):
         A.click(A.find_one(menu, role_in=("menu item",), name="删除行"))
         cell("×4")
         expect(rpc_count(inst) == before, "行菜单只写本地待删除草稿")
-        A.click(button(frame, "撤销：放弃全部未提交的编辑与删除标记"))
+        ops.discard_table_drafts(inst, frame)
         row_cell(table_grid(frame), "4")
 
     with step("column_and_page_invalidation"):
@@ -225,6 +225,12 @@ def test_actions_detail_and_page_identity(ui_instance):
         selected_count(frame, 0)
         A.press_keys("Control_L", "a")
         selected_count(frame, 500, rows=True)
+        A.click(detail())
+        detail_value("v-1")
+        detail_value("w-1")
+        A.click(detail())
+        wait_view_closed()
+        selected_count(frame, 500, rows=True)
         A.click(button(frame, "列显隐"))
         A.click(button(frame, "全部显示"))
         close_panel(frame)
@@ -237,12 +243,13 @@ def test_actions_detail_and_page_identity(ui_instance):
         A.mouse_click(cell("v-1001"))
         A.window_action(frame, "win.refresh-table")
         A.wait_until(lambda: rpc_count(inst) >= before + 2, 8, "刷新请求已派发")
-        cell("v-1")
+        cell("v-1001")
         selected_count(frame, 0)
 
 
 def test_selection_isolated_by_tab_and_read_only_row_menu(ui_instance):
-    """A08.S3/S5/S7. tabs.strip, data_page.grid, data_page.row_menu.copy_insert."""
+    """A08.S3/S5/S7, A09.9/A09.10. tabs.strip, data_page.grid, data_page.row_menu.copy_insert,
+    status_bar.row1.detail_toggle."""
     from test_14_inspector_no_cache import _clipboard_text
     from test_15_refresh_regressions import _browse_tables
     from test_19_workspace_tabs import expect_active
@@ -284,6 +291,19 @@ def test_selection_isolated_by_tab_and_read_only_row_menu(ui_instance):
         expect_active(frame, "selection_other @")
         selected_count(frame, 1, rows=True)
         expect(row_selected(row_cell(table_grid(frame), "1")), "第二标签仍是 Rows")
+        A.click(button(frame, "只看选中行"))
+        view = A.find_one(frame, role_in=("tree table",), name="字段 / 值视图", timeout=8)
+        row_cell(view, "v-1")
+        A.press_keys("Control_L", "Shift_L", "Tab")
+        expect_active(frame, "selection_grid @")
+        expect("pressed" not in A.states(button(frame, "只看选中行")),
+               "first tab stays in its grid view")
+        A.press_keys("Control_L", "Tab")
+        expect_active(frame, "selection_other @")
+        expect("pressed" in A.states(button(frame, "显示所有行")),
+               "second tab kept its own read-only detail")
+        A.click(button(frame, "显示所有行"))
+        row_cell(table_grid(frame), "v-1")
         expect(table_requests() == existing_table_requests, "切换不重读数据、不新开会话或改变事务")
 
     with step("search_and_sql_keep_native_text_selection"):

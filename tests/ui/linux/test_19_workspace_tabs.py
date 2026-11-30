@@ -432,7 +432,7 @@ def test_sort_during_transaction_edits_and_running_query(ui_instance):
     A.click(A.query(frame, role_in=("button",), name="开始事务")[-1])
     A.find_one(frame, role_in=("button",), name="回滚事务", timeout=15)
     A.click(A.find_one(frame, role_in=("button",), name="新增行：在当前表末尾新增一行"))
-    A.wait_enabled(A.find_one(frame, role_in=("button",), name="应用：提交所有脏行的变更"), 10)
+    A.wait_enabled(A.find_one(frame, role_in=("button",), name="应用更改"), 10)
     table_title = A.nm(A.find_one(frame, role_in=("page tab",), name_contains="widgets"))
     page = ops.open_sql_page(frame)
     query_title = A.nm(page)
@@ -460,7 +460,7 @@ def test_sort_during_transaction_edits_and_running_query(ui_instance):
         A.mouse_click(tab(frame, table_title), horizontal_fraction=0.3)
         expect_active(frame, "widgets")
         A.find_one(frame, role_in=("button",), name="回滚事务", timeout=8)
-        A.wait_enabled(A.find_one(frame, role_in=("button",), name="应用：提交所有脏行的变更"), 8)
+        A.wait_enabled(A.find_one(frame, role_in=("button",), name="应用更改"), 8)
         A.press_keys("Control_L", "w")
         cancel_close(inst)
 

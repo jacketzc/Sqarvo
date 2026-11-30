@@ -44,16 +44,16 @@ use crate::browse_view::{
     BrowseCapabilities, ColumnVisibility, Condition, Direction, FilterSet, Operator, PagerState,
     SortOrder, TotalInfo,
 };
+use crate::grid_style::{self, cell_text as grid_cell_text};
 use crate::l10n;
 use crate::layout::{Gap, Tier, current_tier, gap, metrics};
 use crate::proto::common::v1::ColumnValue;
 use crate::proto::services::v1::{
     ChangeOutcome, Filter, IsolationLevel, ObjectKind, ObjectRef, ReadOnlyReason, RowDelete,
-    RowOrder, RowUpdate, SortKey, TransactionState,
+    RowOrder, RowUpdate, SortKey, TotalKind, TransactionState,
 };
 use crate::submit_batch::{
-    CommitClick, SubmitPhase, SubmitSnapshot, commit_button_label, commit_click,
-    status_line as submit_status_line,
+    SubmitPhase, SubmitSnapshot, commit_button_label, status_line as submit_status_line,
 };
 use crate::table_data::{
     ChangeBatch, InsertDraft, InsertMode, IsolationOption, ReadOnlyCause, RiskAssessment,
@@ -108,14 +108,6 @@ const DIRTY_ROW_PREFIX: &str = "●";
 const DELETED_ROW_PREFIX: &str = "×";
 const GONE_ROW_PREFIX: &str = "!";
 const INSERT_ROW_MARKER: &str = "+";
-
-fn grid_cell_text(cell: &CellView) -> &str {
-    if cell.style == CellStyle::Empty {
-        "\"\""
-    } else {
-        &cell.text
-    }
-}
 
 /// 事务徽标可能带的 CSS 类：同步徽标时先全部摘掉再加当前状态的那一个。
 ///
@@ -292,9 +284,11 @@ pub enum RowOp {
     Delete,
     /// 应用已确认的本地草稿。
     Apply,
+    /// 撤销最后一笔本地操作。
+    Undo,
     /// 放弃更改。
     Discard,
-    /// 重新读取当前表的第一页。
+    /// 重新读取当前表的有效页。
     Refresh,
     /// 取消在途提交批次。
     Cancel,
@@ -314,6 +308,7 @@ pub struct RowOpsState {
     pub delete: bool,
     /// 提交更改。
     pub apply: bool,
+    pub undo: bool,
     /// 放弃更改。
     pub discard: bool,
     /// 刷新当前表。
@@ -339,6 +334,7 @@ impl RowOpsState {
         self.add
             || self.delete
             || self.apply
+            || self.undo
             || self.discard
             || self.refresh
             || self.cancel
@@ -391,6 +387,10 @@ pub struct StatusSnapshot {
     pub page_index: u64,
     /// 页数（总数未知时为 `None`）。
     pub page_count: Option<u64>,
+    pub total_kind: TotalKind,
+    /// A successfully read page remains displayed while a replacement is pending or fails.
+    pub has_page: bool,
+    pub browse_block_reason: Option<&'static str>,
     /// 总数文案（`共 N 行` / `约 N 行` / 未统计 / `None`）。
     pub total_text: Option<String>,
     /// 记录位置（`Record 1 of 1200 in page 1` / `第 1 页 · 共约 1200 行` …）。
@@ -425,6 +425,7 @@ pub struct StatusSnapshot {
     pub sort_filter_total: bool,
     /// 数据网格当前是否在「单行详情（字段 / 值）」视图。
     pub detail_mode: bool,
+    pub detail_row_number: Option<u64>,
 }
 
 /// 状态栏观察者：数据页每次刷新按钮/状态后回调一次。
@@ -434,6 +435,7 @@ pub type StatusObserver = Rc<dyn Fn(StatusSnapshot)>;
 pub struct DataCallbacks {
     /// 跳到指定 offset（分页器的首页/上页/下页/末页）。
     pub browse_to: Rc<dyn Fn(u64)>,
+    pub refresh_page: Rc<dyn Fn()>,
     /// 换排序 / 筛选（worker 会把 offset 清 0 再取第一页）。
     pub set_browse: Rc<dyn Fn(u64, ObjectRef, BrowseSpec)>,
     /// 提交行变更（updates / deletes / 风险确认）。
@@ -471,6 +473,13 @@ pub(crate) struct DataRow {
     missing: bool,
     /// 是否是「新增行」草稿（提交后才成为真正的行）。
     insert: bool,
+}
+
+struct DetailField {
+    name: String,
+    row: Rc<RefCell<DataRow>>,
+    column: usize,
+    value_label: glib::WeakRef<gtk::Label>,
 }
 
 mod data_row_store {
@@ -751,87 +760,97 @@ pub(crate) fn open_cell_editor(
     entry.set_position(-1);
 }
 
-/// 「字段 / 值」视图的单元格工厂：`index` 0 = 字段名，1 = 值。
-///
-/// 数据是 `(字段名, 值文本)` 元组；值与网格共用同一份显示文本（NULL 是 `NULL`、
-/// 空串是空白，口径与表格一致）。**值列可双击编辑**：走网格同一个 `open_editor`
-/// （行号 = 详情视图当前那一行，列号 = 元组下标），改完立刻回填详情。
-fn detail_cell_factory(page: &Rc<DataPage>, index: usize) -> gtk::SignalListItemFactory {
+/// Field names are plain text. Values share the grid's renderer and editor.
+fn detail_cell_factory(page: &Rc<DataPage>, is_value: bool) -> gtk::SignalListItemFactory {
     let factory = gtk::SignalListItemFactory::new();
-    factory.connect_setup(|_, item| {
+    let weak = Rc::downgrade(page);
+    factory.connect_setup(move |_, item| {
+        DataPage::setup_value_cell(item);
+        if !is_value {
+            return;
+        }
+        let Some(label) = DataPage::value_cell_label(item) else {
+            return;
+        };
         let Some(item) = item.downcast_ref::<gtk::ListItem>() else {
             return;
         };
-        let label = gtk::Label::new(None);
-        label.set_xalign(0.0);
-        label.set_single_line_mode(true);
-        label.set_ellipsize(gtk::pango::EllipsizeMode::End);
-        label.add_css_class("sqarvo-cell");
-        item.set_child(Some(&label));
-    });
-    factory.connect_bind(move |_, item| {
-        let Some(item) = item.downcast_ref::<gtk::ListItem>() else {
-            return;
-        };
-        let Some(label) = item
-            .child()
-            .and_then(|child| child.downcast::<gtk::Label>().ok())
-        else {
-            return;
-        };
-        let text = item
-            .item()
-            .and_then(|object| object.downcast::<glib::BoxedAnyObject>().ok())
-            .map(|boxed| {
-                let pair = boxed.borrow::<(String, String)>();
-                if index == 0 {
-                    pair.0.clone()
-                } else {
-                    pair.1.clone()
-                }
-            })
-            .unwrap_or_default();
-        label.set_text(&text);
-    });
-    if index == 1 {
-        let page = Rc::clone(page);
-        factory.connect_setup(move |_, item| {
-            let Some(item) = item.downcast_ref::<gtk::ListItem>() else {
+        let page = weak.clone();
+        let item = item.downgrade();
+        let gesture = gtk::GestureClick::new();
+        gesture.set_button(1);
+        gesture.connect_pressed(move |gesture, presses, _, _| {
+            if presses != 2 {
+                return;
+            }
+            let (Some(page), Some(item)) = (page.upgrade(), item.upgrade()) else {
                 return;
             };
-            let Some(label) = item
-                .child()
-                .and_then(|child| child.downcast::<gtk::Label>().ok())
-            else {
+            let Some(label) = DataPage::value_cell_label(item.upcast_ref()) else {
                 return;
             };
-            label.set_tooltip_text(Some(l10n::t("data_page.detail_edit_tip")));
-            let page = Rc::clone(&page);
-            let item = item.clone();
-            let anchor = label.clone();
-            let gesture = gtk::GestureClick::new();
-            gesture.set_button(1);
-            gesture.connect_pressed(move |gesture, presses, _, _| {
-                if presses < 2 {
-                    return;
-                }
-                gesture.set_state(gtk::EventSequenceState::Claimed);
-                let Some(row) = page
-                    .detail_row
-                    .get()
-                    .and_then(|id| page.resolve_detail_row(id))
-                else {
-                    return;
-                };
-                page.open_editor(
-                    row,
-                    usize::try_from(item.position()).unwrap_or(usize::MAX),
-                    anchor.upcast_ref(),
-                );
-            });
-            label.add_controller(gesture);
+            let Some(field) = item.item().and_downcast::<glib::BoxedAnyObject>() else {
+                return;
+            };
+            let (id, column) = {
+                let field = field.borrow::<DetailField>();
+                let id = field.row.borrow().id;
+                (id, field.column)
+            };
+            if page.detail_row.get() != Some(id) {
+                return;
+            }
+            let Some(row) = page.resolve_detail_row(id) else {
+                return;
+            };
+            gesture.set_state(gtk::EventSequenceState::Claimed);
+            page.start_grid_editor(row, column, &label);
         });
-    }
+        label.add_controller(gesture);
+    });
+    let weak = Rc::downgrade(page);
+    factory.connect_bind(move |_, item| {
+        let Some(label) = DataPage::value_cell_label(item) else {
+            return;
+        };
+        let Some(item) = item.downcast_ref::<gtk::ListItem>() else {
+            return;
+        };
+        let Some(field) = item.item().and_downcast::<glib::BoxedAnyObject>() else {
+            return;
+        };
+        let field = field.borrow::<DetailField>();
+        if !is_value {
+            label.set_text(&field.name);
+            return;
+        }
+        let row = field.row.borrow();
+        DataPage::bind_value_cell(&label, &row, field.column);
+        field.value_label.set(Some(&label));
+        if let Some(page) = weak.upgrade() {
+            page.schedule_edit_viewport();
+        }
+    });
+    let weak = Rc::downgrade(page);
+    factory.connect_unbind(move |_, item| {
+        let Some(label) = DataPage::value_cell_label(item) else {
+            return;
+        };
+        if is_value {
+            if let Some(field) = item
+                .downcast_ref::<gtk::ListItem>()
+                .and_then(gtk::ListItem::item)
+                .and_downcast::<glib::BoxedAnyObject>()
+            {
+                field.borrow::<DetailField>().value_label.set(None);
+            }
+            if let Some(page) = weak.upgrade() {
+                page.unmount_inline(Some(&label));
+                page.schedule_edit_viewport();
+            }
+        }
+        grid_style::reset_value(&label);
+    });
     factory
 }
 
@@ -1140,10 +1159,11 @@ pub struct DataPage {
     page_max_number: Cell<u64>,
     /// 表格区里的**视图切换栈**：`grid` = 按行浏览（默认），`detail` = 单行「字段 / 值」。
     view_stack: gtk::Stack,
-    /// 「字段 / 值」视图的数据源（`(字段名, 值文本)` 两列）。
+    /// Detail rows reference fields in the same data row as the browsing grid.
     detail_store: gio::ListStore,
     /// 「字段 / 值」视图的表格（列在 `Rc<Self>` 建好后才挂：编辑回调要持有页面）。
     detail_grid: gtk::ColumnView,
+    detail_scroll: gtk::ScrolledWindow,
     /// 当前字段/值视图的稳定行身份。
     detail_row: Cell<Option<RowId>>,
     /// 当前展示形式（false = 按行浏览，默认）。
@@ -1530,13 +1550,8 @@ impl DataPage {
         let store = DataRowStore::default();
         // GTK keeps its native row selection and accessibility model.
         let selection = gtk::MultiSelection::new(Some(store.clone()));
-        let grid = gtk::ColumnView::new(Some(selection.clone()));
-        grid.set_show_row_separators(true);
-        grid.set_show_column_separators(true);
-        grid.set_reorderable(false);
+        let grid = grid_style::view(selection.clone());
         grid.set_tab_behavior(gtk::ListTabBehavior::Item);
-        grid.add_css_class("sqarvo-grid");
-        grid.add_css_class("sqarvo-data-grid");
         grid.update_property(&[gtk::accessible::Property::Label(l10n::t(
             "data_page.grid_name",
         ))]);
@@ -1544,13 +1559,7 @@ impl DataPage {
         // 淡出，宽表在「默认窗口滚动到最右 → 最大化」后只剩几十像素可滚，用户既看
         // 不到条也回不到第一列（workspace-model §6 要求横向滚动条始终可用）。
         // 只在表格 / 结果容器上关闭 overlay，不影响侧栏、面板等系统惯例。
-        let scroll = gtk::ScrolledWindow::builder()
-            .hscrollbar_policy(gtk::PolicyType::Automatic)
-            .vscrollbar_policy(gtk::PolicyType::Automatic)
-            .overlay_scrolling(false)
-            .vexpand(true)
-            .child(&grid)
-            .build();
+        let scroll = grid_style::viewport(&grid);
 
         // 表头只有一行：「列名 · 原始类型」（列宽自动按内容测量，见
         // `auto_size_columns`）。GTK 4.22 的 `GtkColumnView` 没有「每列表头控件」的
@@ -1562,21 +1571,12 @@ impl DataPage {
         // 两种展示形式共用工作区；单行详情继续使用原有网格度量。
         let detail_store = gio::ListStore::new::<glib::BoxedAnyObject>();
         let detail_selection = gtk::NoSelection::new(Some(detail_store.clone()));
-        let detail_grid = gtk::ColumnView::new(Some(detail_selection));
-        detail_grid.set_show_row_separators(true);
-        detail_grid.set_show_column_separators(true);
-        detail_grid.set_reorderable(false);
-        detail_grid.add_css_class("sqarvo-grid");
+        let detail_grid = grid_style::view(detail_selection);
+        detail_grid.set_tab_behavior(gtk::ListTabBehavior::Item);
         detail_grid.update_property(&[gtk::accessible::Property::Label(l10n::t(
             "data_page.detail_grid_name",
         ))]);
-        let detail_scroll = gtk::ScrolledWindow::builder()
-            .hscrollbar_policy(gtk::PolicyType::Automatic)
-            .vscrollbar_policy(gtk::PolicyType::Automatic)
-            .overlay_scrolling(false)
-            .vexpand(true)
-            .child(&detail_grid)
-            .build();
+        let detail_scroll = grid_style::viewport(&detail_grid);
 
         let view_stack = gtk::Stack::new();
         view_stack.set_transition_type(gtk::StackTransitionType::Crossfade);
@@ -1589,16 +1589,10 @@ impl DataPage {
             .visible(false)
             .css_classes(["dim-label"])
             .build();
-        let grid_overlay = gtk::Overlay::builder().child(&scroll).build();
-        grid_overlay.add_css_class("sqarvo-data-grid-frame");
+        let grid_overlay = grid_style::frame(&scroll);
         grid_overlay.add_overlay(&grid_empty);
-        detail_scroll.add_css_class("sqarvo-table-frame");
-        detail_scroll.set_overflow(gtk::Overflow::Hidden);
-        detail_scroll.set_margin_start(gap(Gap::Xl));
-        detail_scroll.set_margin_end(gap(Gap::Xl));
-        detail_scroll.set_margin_bottom(gap(Gap::Sm));
         view_stack.add_named(&grid_overlay, Some("grid"));
-        view_stack.add_named(&detail_scroll, Some("detail"));
+        view_stack.add_named(&grid_style::frame(&detail_scroll), Some("detail"));
         view_stack.set_visible_child_name("grid");
         grid_page.append(&view_stack);
 
@@ -1767,6 +1761,7 @@ impl DataPage {
             view_stack,
             detail_store,
             detail_grid,
+            detail_scroll,
             detail_row: Cell::new(None),
             detail_mode: Cell::new(false),
             banner,
@@ -1997,17 +1992,18 @@ impl DataPage {
         {
             let column = gtk::ColumnViewColumn::new(
                 Some(l10n::t("data_page.detail_col_field")),
-                Some(detail_cell_factory(&page, 0)),
+                Some(detail_cell_factory(&page, false)),
             );
-            column.set_fixed_width(220);
+            column.set_fixed_width(metrics().table_grid_column_max);
             column.set_resizable(true);
             page.detail_grid.append_column(&column);
             let column = gtk::ColumnViewColumn::new(
                 Some(l10n::t("data_page.value_label")),
-                Some(detail_cell_factory(&page, 1)),
+                Some(detail_cell_factory(&page, true)),
             );
             column.set_resizable(true);
             page.detail_grid.append_column(&column);
+            Self::append_resize_sentinel(&page.detail_grid);
         }
 
         // 表头只有一行（「列名 · 原始类型」），排序只在筛选与排序面板里改，
@@ -2142,7 +2138,7 @@ impl DataPage {
     fn detail_available(&self) -> bool {
         !self.has_active_edit()
             && self.draft.borrow().is_some()
-            && self.selected_detail_row().is_some()
+            && (self.detail_mode() || self.selected_detail_row().is_some())
     }
 
     /// 当前是否在「字段 / 值」视图。
@@ -2198,36 +2194,46 @@ impl DataPage {
         self.notify_status();
     }
 
-    /// 把第 `index` 行的当前值填进「字段 / 值」视图（字段名 + 显示文本，与网格同一份）。
+    /// Rebind each field to the same current row used by the browsing grid.
     fn fill_detail(&self, index: usize) {
         self.detail_row.set(self.grid_row_id(index));
-        self.detail_store.remove_all();
-        let columns = self.columns.borrow().clone();
         let Some(row) = self.store.row(index) else {
+            self.detail_store.remove_all();
             return;
         };
-        let row = row.borrow();
-        for (position, column) in columns.iter().enumerate() {
-            let value = row
-                .cells
-                .get(position)
-                .map_or_else(|| "NULL".to_owned(), |cell| cell.text.clone());
-            self.detail_store
-                .append(&glib::BoxedAnyObject::new((column.name.clone(), value)));
-        }
-        // 详情内容是「当前值」——编辑后要能断言这一点，所以直接打出来（字段=值）。
-        let summary: Vec<String> = (0..self.detail_store.n_items())
-            .filter_map(|position| {
-                self.detail_store
-                    .item(position)
-                    .and_then(|object| object.downcast::<glib::BoxedAnyObject>().ok())
-                    .map(|boxed| {
-                        let pair = boxed.borrow::<(String, String)>();
-                        format!("{}={}", pair.0, pair.1)
-                    })
+        let columns = self.columns.borrow();
+        let fields: Vec<_> = columns
+            .iter()
+            .enumerate()
+            .map(|(column, spec)| {
+                glib::BoxedAnyObject::new(DetailField {
+                    name: spec.name.clone(),
+                    row: Rc::clone(&row),
+                    column,
+                    value_label: glib::WeakRef::new(),
+                })
             })
             .collect();
-        eprintln!("[data] 详情第 {} 行：{}", index + 1, summary.join(" · "));
+        self.detail_store
+            .splice(0, self.detail_store.n_items(), &fields);
+        if crate::qa::enabled() {
+            let row = row.borrow();
+            let summary: Vec<_> = columns
+                .iter()
+                .zip(&row.cells)
+                .map(|(column, cell)| format!("{}={}", column.name, grid_cell_text(cell)))
+                .collect();
+            eprintln!("[data] 详情第 {} 行：{}", index + 1, summary.join(" · "));
+        }
+    }
+
+    fn detail_value_label(&self, column: usize) -> Option<gtk::Label> {
+        self.detail_store
+            .item(u32::try_from(column).ok()?)
+            .and_downcast::<glib::BoxedAnyObject>()?
+            .borrow::<DetailField>()
+            .value_label
+            .upgrade()
     }
 
     /// QA：打开数据行右键菜单（`--qa-row-menu <行号>`）。选中该行后走用户同一条路径。
@@ -3344,7 +3350,7 @@ impl DataPage {
             PagerAction::First if pager.can_first() => Some(pager.first_offset()),
             PagerAction::Previous if pager.can_previous() => Some(pager.previous_offset()),
             PagerAction::Next if pager.can_next() => Some(pager.next_offset()),
-            PagerAction::Last => pager.last_offset(),
+            PagerAction::Last if pager.can_last() => pager.last_offset(),
             _ => None,
         };
         let Some(target) = target else {
@@ -3435,14 +3441,8 @@ impl DataPage {
             self.set_status(l10n::t("data_page.insert_no_table"), "warning");
             return;
         }
-        if let Some(index) = self.insert_index()
-            && let Ok(index) = u32::try_from(index)
-        {
-            self.select_only(usize::try_from(index).unwrap_or(usize::MAX));
-            self.grid
-                .scroll_to(index, None, gtk::ListScrollFlags::NONE, None);
-        }
-        if self.insert_index().is_some() {
+        if let Some(index) = self.insert_index() {
+            self.reveal_insert(index);
             self.set_status(l10n::t("data_page.insert_exists"), "warning");
             return;
         }
@@ -3453,12 +3453,8 @@ impl DataPage {
         let row = self.allocate_grid_row();
         self.append_insert(row, draft);
         self.record_delta(vec![Delta::Added { row }]);
-        if let Some(index) = self.insert_index()
-            && let Ok(index) = u32::try_from(index)
-        {
-            self.select_only(usize::try_from(index).unwrap_or(usize::MAX));
-            self.grid
-                .scroll_to(index, None, gtk::ListScrollFlags::NONE, None);
+        if let Some(index) = self.insert_index() {
+            self.reveal_insert(index);
         }
         eprintln!(
             "[data] t=+{}ms 新增行：{summary}{}",
@@ -3479,6 +3475,33 @@ impl DataPage {
         self.update_dirty_label();
         self.update_buttons();
         self.qa_fill_insert();
+    }
+
+    fn reveal_insert(self: &Rc<Self>, index: usize) {
+        let (Some(row), Ok(position)) = (self.grid_row_id(index), u32::try_from(index)) else {
+            return;
+        };
+        self.select_only(index);
+        self.grid
+            .scroll_to(position, None, gtk::ListScrollFlags::NONE, None);
+
+        // The virtual list can still be using the old end of the page after
+        // append. Read the updated vertical bounds after the frame allocation.
+        let page = Rc::downgrade(self);
+        self.grid.add_tick_callback(move |_, _| {
+            let page = page.clone();
+            glib::idle_add_local_once(move || {
+                if let Some(page) = page.upgrade()
+                    && page.grid.is_mapped()
+                    && page.insert_index() == Some(index)
+                    && page.grid_row_id(index) == Some(row)
+                {
+                    let scroll = page.grid_scroll.vadjustment();
+                    scroll.set_value((scroll.upper() - scroll.page_size()).max(scroll.lower()));
+                }
+            });
+            glib::ControlFlow::Break
+        });
     }
 
     fn append_insert(&self, row: RowId, draft: InsertDraft) {
@@ -3610,12 +3633,6 @@ impl DataPage {
     }
 
     fn after_insert_edit(self: &Rc<Self>, column: usize, shown: &str) {
-        if self.detail_mode.get()
-            && let Some(row) = self.selected_detail_row()
-            && self.insert_index() == Some(row)
-        {
-            self.fill_detail(row);
-        }
         let (name, summary) = {
             let guard = self.insert.borrow();
             let Some(draft) = guard.as_ref() else {
@@ -3725,7 +3742,8 @@ impl DataPage {
 
         if report.rolled_back {
             // 插入整批回滚：被挂起的脏行一条都不提交（否则用户以为「只有插入失败」）。
-            if let Some(batch) = self.after_insert_batch.borrow_mut().take() {
+            let pending_batch = self.after_insert_batch.borrow_mut().take();
+            if let Some(batch) = &pending_batch {
                 eprintln!(
                     "[data] 插入整批回滚：暂不提交同时登记的 {} 条行变更（脏行保留）",
                     batch.len()
@@ -3768,6 +3786,14 @@ impl DataPage {
                     )
                 },
             );
+            let full = if pending_batch.is_some() {
+                l10n::tf(
+                    "data_page.insert_failed_pending_changes",
+                    &[("failure", full)],
+                )
+            } else {
+                full
+            };
             // show_failures 先前按通用规则填了逐行列表；插入失败不在这里占位。
             while let Some(child) = self.errors.first_child() {
                 self.errors.remove(&child);
@@ -4629,6 +4655,7 @@ impl DataPage {
         ));
         self.read_only_cause.replace(None);
         self.table.replace(Some(table.clone()));
+        self.last_refresh.set(None);
         self.busy.set(false);
         self.set_state(DataState::Loading);
         self.placeholder
@@ -5317,7 +5344,37 @@ impl DataPage {
         self.cancel_active_edit();
     }
 
-    /// 丢弃未提交变更（用户点「放弃更改」）。
+    fn confirm_discard(self: &Rc<Self>) {
+        if !self.discard_available() {
+            return;
+        }
+        let dialog = adw::AlertDialog::new(
+            Some(l10n::t("status_bar.discard_title")),
+            Some(l10n::t("status_bar.discard_body")),
+        );
+        dialog.add_response("cancel", l10n::t("data_page.btn_cancel"));
+        dialog.add_response("discard", l10n::t("status_bar.discard_confirm"));
+        dialog.set_response_appearance("discard", adw::ResponseAppearance::Destructive);
+        dialog.set_default_response(Some("cancel"));
+        dialog.set_close_response("cancel");
+        let page = Rc::downgrade(self);
+        let object = self.table_reference();
+        let last_read = self.last_refresh.get();
+        dialog.connect_response(None, move |_, response| {
+            if response == "discard"
+                && let Some(page) = page.upgrade()
+                && page.table_reference() == object
+                && page.last_refresh.get() == last_read
+                && page.root.is_mapped()
+                && page.discard_available()
+            {
+                page.discard_changes();
+            }
+        });
+        dialog.present(Some(&self.root));
+    }
+
+    /// Discard local changes after the caller obtains user confirmation.
     pub fn discard_changes(self: &Rc<Self>) {
         if self.operation_in_flight() {
             return;
@@ -5335,6 +5392,7 @@ impl DataPage {
         for index in 0..usize::try_from(count).unwrap_or(0) {
             self.refresh_row(index);
         }
+        self.sync_selection_detail();
         self.errors_scroll.set_visible(false);
         // 结果（不是「正在…」）收进状态圆点的 tooltip：放弃是立刻生效的事实，
         // 脏行计数与圆点颜色已经说明「现在没有未提交的更改」。
@@ -5349,10 +5407,34 @@ impl DataPage {
 
     /// 重新加载当前表（提交/回滚后刷新真实数据）。
     pub fn reload(self: &Rc<Self>) {
-        if !self.dirty_guard() && self.refresh_available() {
+        if !self.dirty_guard()
+            && self.table.borrow().is_some()
+            && matches!(
+                self.state.get(),
+                DataState::Ready | DataState::Empty | DataState::Error
+            )
+            && !self.operation_in_flight()
+        {
             self.set_loading_page(true);
             self.set_status(l10n::t("data_page.browse_pending"), "normal");
             (self.callbacks.reload)();
+        }
+    }
+
+    fn refresh_current_page(self: &Rc<Self>) {
+        if !self.dirty_guard() {
+            if let Some(reason) = self.refresh_block_reason() {
+                self.set_status(reason, "warning");
+                return;
+            }
+            if self.draft.borrow().is_none() {
+                // Initial read failed. Retry the normal opening read, including metadata.
+                self.reload();
+                return;
+            }
+            self.set_loading_page(true);
+            self.set_status(l10n::t("data_page.browse_pending"), "normal");
+            (self.callbacks.refresh_page)();
         }
     }
 
@@ -5536,14 +5618,23 @@ impl DataPage {
         let pager = self.pager.get();
         let capabilities = self.capabilities.get();
         let (selection_mode, selected_count) = self.selection_summary();
+        let browse_block_reason = self.browse_block_reason();
+        let can_navigate = browse_block_reason.is_none();
         StatusSnapshot {
             state: self.state.get(),
             table: self.table.borrow().clone(),
             rows: self.row_count(),
             page_index: pager.page_index(),
             page_count: pager.page_count(),
+            total_kind: pager.total.kind,
+            has_page: self.last_refresh.get().is_some(),
+            browse_block_reason,
             total_text: capabilities.totals().then(|| pager.total.text()).flatten(),
-            position_text: pager.position_text(),
+            position_text: if pager.rows == 0 {
+                self.empty_grid_message()
+            } else {
+                pager.position_text()
+            },
             selection_mode,
             selected_count,
             dirty: self
@@ -5565,38 +5656,39 @@ impl DataPage {
             last_refresh: self.last_refresh.get(),
             status_text: self.status_or_load_note(),
             summary: self.summary(),
-            can_first: !self.has_active_edit() && !self.loading_page.get() && pager.can_first(),
-            can_previous: !self.has_active_edit()
-                && !self.loading_page.get()
-                && pager.can_previous(),
-            can_next: !self.has_active_edit() && !self.loading_page.get() && pager.can_next(),
-            can_last: !self.has_active_edit() && !self.loading_page.get() && pager.can_last(),
+            can_first: can_navigate && pager.can_first(),
+            can_previous: can_navigate && pager.can_previous(),
+            can_next: can_navigate && pager.can_next(),
+            can_last: can_navigate && pager.can_last(),
             sort_filter_total: capabilities.sort_filter_total,
             detail_mode: self.detail_mode(),
+            detail_row_number: self
+                .detail_row
+                .get()
+                .and_then(|id| self.resolve_detail_row(id))
+                .and_then(|index| self.store.row(index))
+                .and_then(|row| {
+                    let row = row.borrow();
+                    (!row.insert).then_some(row.number)
+                }),
         }
     }
 
-    /// 提交（状态栏行操作组「应用」）当前是否可用。
-    ///
-    /// 工具条「提交更改」按钮移除后，这里是唯一读数来源。判定逐条复刻原先按钮的
-    /// `sensitive`：在途提交可点（点了即取消）、取消中不可点，其余按「可编辑 +
-    /// 有待提交变更 + 不忙」；只读 / 失败 / 断连等原因最后再覆盖一次（与原按钮一致）。
-    #[must_use]
+    /// Apply is available only for a new submission of confirmed local changes.
     fn commit_available(&self) -> bool {
-        let submit_phase = self.submit.borrow().as_ref().map(|snapshot| snapshot.phase);
-        let base = match submit_phase {
-            Some(SubmitPhase::Submitting) => false,
-            Some(SubmitPhase::Cancelling) => false,
-            Some(SubmitPhase::Idle | SubmitPhase::Done) | None => {
-                let editing_enabled = !self.is_read_only()
-                    && matches!(
-                        self.state.get(),
-                        DataState::Ready | DataState::Empty | DataState::Error
-                    );
-                editing_enabled && self.pending_change_count() > 0 && !self.operation_in_flight()
-            }
-        };
-        base && !self.has_active_edit() && self.read_only_reason().is_none()
+        !self.operation_in_flight()
+            && !self
+                .submit
+                .borrow()
+                .as_ref()
+                .is_some_and(SubmitSnapshot::is_in_flight)
+            && !self.has_active_edit()
+            && !self.is_read_only()
+            && matches!(
+                self.state.get(),
+                DataState::Ready | DataState::Empty | DataState::Error
+            )
+            && self.pending_change_count() > 0
     }
 
     /// 行操作可用性：页内仍有按钮的动作读自身 `sensitive`，没有按钮的动作走显式谓词。
@@ -5610,13 +5702,14 @@ impl DataPage {
             add: self.add_row_available(),
             delete: self.delete_available(),
             apply: self.commit_available(),
+            undo: self.undo_available(),
             discard: self.discard_available(),
             refresh: self.refresh_available(),
             cancel: self
                 .submit
                 .borrow()
                 .as_ref()
-                .is_some_and(|snapshot| snapshot.phase == SubmitPhase::Submitting),
+                .is_some_and(SubmitSnapshot::can_cancel),
             begin_txn: self.buttons.begin.is_sensitive(),
             commit_txn: self.buttons.commit_txn.is_sensitive(),
             rollback_txn: self.buttons.rollback.is_sensitive(),
@@ -5626,6 +5719,16 @@ impl DataPage {
         if self.has_active_edit() {
             RowOpsState {
                 reason: Some(l10n::t("data_page.edit_pending").to_owned()),
+                ..state
+            }
+        } else if self.operation_in_flight() {
+            RowOpsState {
+                reason: Some(l10n::t("data_page.row_ops_busy").to_owned()),
+                ..state
+            }
+        } else if let Some(reason) = self.read_only_reason() {
+            RowOpsState {
+                reason: Some(reason),
                 ..state
             }
         } else if state.any() {
@@ -5638,29 +5741,25 @@ impl DataPage {
         }
     }
 
-    /// 「重新读取当前表」是否可用。
-    ///
-    /// 三条约束：已打开表、没有 RPC 在途（也不在读取中/已断开）、**没有未提交的更改**
-    /// （`begin_open` 会清空草稿，刷新等于丢掉编辑；与翻页/排序/筛选同一条规则）。
-    #[must_use]
+    /// Active refresh shares the paging guards and can retry a failed initial read.
     pub(crate) fn refresh_available(&self) -> bool {
-        let has_table = self.table.borrow().is_some();
-        let state_ok = matches!(
-            self.state.get(),
-            DataState::Ready | DataState::Empty | DataState::Error
-        );
-        let dirty = self
-            .draft
-            .borrow()
-            .as_ref()
-            .is_some_and(|draft| draft.dirty_rows() > 0);
-        let has_insert = self.insert.borrow().is_some();
-        has_table
-            && state_ok
+        self.refresh_block_reason().is_none()
+    }
+
+    fn refresh_block_reason(&self) -> Option<&'static str> {
+        if self.table.borrow().is_some()
+            && self.draft.borrow().is_none()
+            && self.state.get() == DataState::Error
             && !self.operation_in_flight()
-            && !dirty
-            && !has_insert
-            && !self.has_active_edit()
+            && !self.write_outcome_unknown.get()
+            && !matches!(
+                self.badge.borrow().status(),
+                TxnStatus::Failed { .. } | TxnStatus::Disconnected
+            )
+        {
+            return None;
+        }
+        self.browse_block_reason()
     }
 
     /// 「新增行」能否进入。
@@ -5679,24 +5778,15 @@ impl DataPage {
             && !self.has_active_edit()
     }
 
-    /// 「放弃更改（撤销）」是否可用（状态栏 `↶` 的唯一可用性来源）。
-    ///
-    /// v0.2.5 起工具条上的「撤销」按钮已删，判定不能再读按钮状态。
+    /// Discard can also resolve input retained after a disconnect or lost write outcome.
     #[must_use]
     pub fn discard_available(&self) -> bool {
-        let editing_enabled = !self.is_read_only()
+        !self.operation_in_flight()
             && matches!(
                 self.state.get(),
-                DataState::Ready | DataState::Empty | DataState::Error
-            );
-        let dirty = self
-            .draft
-            .borrow()
-            .as_ref()
-            .is_some_and(|draft| draft.dirty_rows() > 0);
-        (editing_enabled || self.write_outcome_unknown.get())
-            && (dirty || self.insert.borrow().is_some() || self.has_active_edit())
-            && !self.operation_in_flight()
+                DataState::Ready | DataState::Empty | DataState::Error | DataState::Disconnected
+            )
+            && (self.pending_change_count() > 0 || self.has_active_edit())
     }
 
     /// 「删除选中行」是否可用（状态栏 `−` 与数据行右键菜单「删除行」共用）。
@@ -5756,10 +5846,9 @@ impl DataPage {
             RowOp::Add => self.begin_insert(),
             RowOp::Delete => self.delete_selected_row(),
             RowOp::Apply => self.on_commit_clicked(),
-            RowOp::Discard => self.discard_changes(),
-            // 刷新会替换整页数据：与翻页/排序/筛选同一条守卫（有未提交更改时先提交或放弃）。
-            RowOp::Refresh if self.dirty_guard() => {}
-            RowOp::Refresh => self.reload(),
+            RowOp::Undo => self.undo_local(),
+            RowOp::Discard => self.confirm_discard(),
+            RowOp::Refresh => self.refresh_current_page(),
             RowOp::Cancel => self.request_cancel_submit(),
             // 展示形式切换不改数据、不受脏行守卫限制：它只是换一种看法。
             RowOp::ToggleDetail => self.toggle_detail_view(),
@@ -5787,11 +5876,7 @@ impl DataPage {
 
     /// 表数据页 Apply 只提交本地草稿，批次取消走独立 Stop。
     pub fn on_commit_clicked(self: &Rc<Self>) {
-        if self.guard_active_edit() || self.operation_in_flight() {
-            return;
-        }
-        let snapshot = self.submit.borrow().clone();
-        if commit_click(snapshot.as_ref(), self.pending_change_count()) == CommitClick::Submit {
+        if !self.guard_active_edit() && self.commit_available() {
             self.request_commit();
         }
     }
@@ -6328,10 +6413,6 @@ impl DataPage {
 
     fn publish_cell_edit(&self, row: usize, column: usize) {
         self.refresh_row(row);
-        // 详情视图正在讲这一行：改完立刻按当前值重填（否则屏幕还显示旧值）。
-        if self.detail_mode.get() && self.detail_row.get() == self.grid_row_id(row) {
-            self.fill_detail(row);
-        }
         if crate::qa::enabled() {
             let (number, column_name, text) = {
                 let draft = self.draft.borrow();
@@ -6521,11 +6602,7 @@ impl DataPage {
             let Some(list_item) = list_item.downcast_ref::<gtk::ListItem>() else {
                 return;
             };
-            let label = gtk::Label::new(None);
-            label.set_xalign(1.0);
-            label.set_single_line_mode(true);
-            label.add_css_class("sqarvo-row-number");
-            list_item.set_child(Some(&label));
+            list_item.set_child(Some(&grid_style::number_label()));
         });
         let page = Rc::downgrade(self);
         number_factory.connect_bind(move |_, list_item| {
@@ -6631,12 +6708,16 @@ impl DataPage {
             self.grid.append_column(&view_column);
             self.header_columns.borrow_mut().push(view_column);
         }
+        Self::append_resize_sentinel(&self.grid);
+    }
+
+    fn append_resize_sentinel(grid: &gtk::ColumnView) {
         // GTK 4.22 skips the final model column when handling resize gestures.
         // A hidden, factory-less column lets the final data column keep native resizing
         // without contributing a header, cell, selection target or scroll width.
         let sentinel = gtk::ColumnViewColumn::new(None, None::<gtk::ListItemFactory>);
         sentinel.set_visible(false);
-        self.grid.append_column(&sentinel);
+        grid.append_column(&sentinel);
     }
 
     fn on_column_width_changed(self: &Rc<Self>, index: usize, column: &gtk::ColumnViewColumn) {
@@ -6745,12 +6826,22 @@ impl DataPage {
     }
 
     /// Apply new metrics to existing controls, keeping the source of each manual width.
-    pub(crate) fn reapply_metrics(self: &Rc<Self>, _old: Tier, new: Tier) {
+    pub(crate) fn reapply_metrics(self: &Rc<Self>, old: Tier, new: Tier) {
         let m = crate::layout::Metrics::for_tier(new);
         self.apply_top_metrics(&m);
         self.status_dot.set_size_request(m.min_target, m.min_target);
         self.status_dot_core
             .set_size_request(m.status_dot_diameter, m.status_dot_diameter);
+        if let Some(field_column) = self
+            .detail_grid
+            .columns()
+            .item(0)
+            .and_downcast::<gtk::ColumnViewColumn>()
+            && field_column.fixed_width()
+                == crate::layout::Metrics::for_tier(old).table_grid_column_max
+        {
+            field_column.set_fixed_width(m.table_grid_column_max);
+        }
         self.size_row_number();
         for (index, entry) in self.user_widths.borrow().iter().enumerate() {
             if let Some(entry) = *entry {
@@ -6928,112 +7019,71 @@ impl DataPage {
         item.downcast_ref::<gtk::ListItem>()?.child().and_downcast()
     }
 
-    fn reset_grid_cell(label: &gtk::Label) {
-        for class in [
-            "sqarvo-cell-null",
-            "sqarvo-cell-empty",
-            "sqarvo-cell-mono",
-            "sqarvo-cell-number",
-            "sqarvo-cell-bool",
-            "sqarvo-cell-temporal",
-            "sqarvo-cell-structured",
-            "sqarvo-cell-unsupported",
-            "sqarvo-cell-dirty",
-            "sqarvo-row-deleted",
-        ] {
-            label.remove_css_class(class);
-        }
-        label.set_xalign(0.0);
-        label.set_text("");
-        label.set_tooltip_text(None);
-        label.reset_property(gtk::AccessibleProperty::Description);
+    fn setup_value_cell(item: &glib::Object) {
+        let Some(item) = item.downcast_ref::<gtk::ListItem>() else {
+            return;
+        };
+        let host = gtk::Overlay::builder()
+            .child(&grid_style::value_label())
+            .build();
+        item.set_child(Some(&host));
+    }
+
+    fn value_cell_label(item: &glib::Object) -> Option<gtk::Label> {
+        item.downcast_ref::<gtk::ListItem>()?
+            .child()
+            .and_downcast::<gtk::Overlay>()?
+            .child()
+            .and_downcast()
+    }
+
+    fn bind_value_cell(label: &gtk::Label, row: &DataRow, column: usize) {
+        let Some(cell) = row.cells.get(column) else {
+            label.set_text("");
+            return;
+        };
+        grid_style::bind_value(
+            label,
+            cell,
+            row.dirty.get(column).copied().unwrap_or(false),
+            row.removed || row.missing || row.deleted,
+        );
     }
 
     fn cell_factory(self: &Rc<Self>, column_index: usize) -> gtk::SignalListItemFactory {
         let factory = gtk::SignalListItemFactory::new();
-        factory.connect_setup(|_, list_item| {
-            let Some(list_item) = list_item.downcast_ref::<gtk::ListItem>() else {
-                return;
-            };
-            let label = gtk::Label::new(None);
-            label.set_xalign(0.0);
-            label.set_single_line_mode(true);
-            label.set_ellipsize(gtk::pango::EllipsizeMode::End);
-            label.add_css_class("sqarvo-cell");
-            let host = gtk::Overlay::builder().child(&label).build();
-            list_item.set_child(Some(&host));
-        });
+        factory.connect_setup(|_, item| Self::setup_value_cell(item));
         let page = Rc::downgrade(self);
-        factory.connect_bind(move |_, list_item| {
-            let Some(list_item) = list_item.downcast_ref::<gtk::ListItem>() else {
+        factory.connect_bind(move |_, item| {
+            let Some(label) = Self::value_cell_label(item) else {
                 return;
             };
-            let Some(label) = list_item
-                .child()
-                .and_downcast::<gtk::Overlay>()
-                .and_then(|host| host.child().and_downcast::<gtk::Label>())
-            else {
+            let Some(list_item) = item.downcast_ref::<gtk::ListItem>() else {
                 return;
             };
-            let Some(item) = list_item
-                .item()
-                .and_then(|object| object.downcast::<glib::BoxedAnyObject>().ok())
-            else {
+            let Some(item) = list_item.item().and_downcast::<glib::BoxedAnyObject>() else {
                 label.set_text("");
                 return;
             };
-            let row = item.borrow::<Rc<RefCell<DataRow>>>().clone();
-            drop(item);
+            let row = item.borrow::<Rc<RefCell<DataRow>>>();
             let row = row.borrow();
-
-            let Some(cell) = row.cells.get(column_index) else {
-                label.set_text("");
-                return;
-            };
-            label.set_text(grid_cell_text(cell));
-            if !matches!(cell.style, CellStyle::Normal) {
-                label.add_css_class(cell.style.css_class());
-            }
-            if cell.style.is_numeric() {
-                label.set_xalign(1.0);
-            }
-            if row.removed || row.missing || row.deleted {
-                label.add_css_class("sqarvo-row-deleted");
-            } else if row.dirty.get(column_index).copied().unwrap_or(false) {
-                label.add_css_class("sqarvo-cell-dirty");
-            }
-            if let Some(page) = page.upgrade() {
+            Self::bind_value_cell(&label, &row, column_index);
+            if row.cells.get(column_index).is_some()
+                && let Some(page) = page.upgrade()
+            {
                 page.bind_grid_selection(&label, row.id, Some(column_index));
                 page.schedule_edit_viewport();
-            }
-            let mut tooltip = cell.tooltip.clone();
-            if cell.truncated {
-                tooltip.push('\n');
-                tooltip.push_str(l10n::t("data_page.cell_truncated_tip"));
-            }
-            if row.dirty.get(column_index).copied().unwrap_or(false) {
-                tooltip.push('\n');
-                tooltip.push_str(l10n::t("data_page.cell_dirty_tip"));
-            }
-            if !tooltip.is_empty() {
-                label.set_tooltip_text(Some(&tooltip));
-                label.update_property(&[gtk::accessible::Property::Description(&tooltip)]);
             }
         });
         let page = Rc::downgrade(self);
         factory.connect_unbind(move |_, item| {
-            if let Some(label) = item
-                .downcast_ref::<gtk::ListItem>()
-                .and_then(gtk::ListItem::child)
-                .and_downcast::<gtk::Overlay>()
-                .and_then(|host| host.child().and_downcast::<gtk::Label>())
-            {
+            if let Some(label) = Self::value_cell_label(item) {
                 if let Some(page) = page.upgrade() {
                     page.unmount_inline(Some(&label));
                     page.unbind_grid_selection(&label);
                     page.schedule_edit_viewport();
                 }
-                Self::reset_grid_cell(&label);
+                grid_style::reset_value(&label);
             }
         });
         factory
@@ -7791,6 +7841,7 @@ mod top_toolbar_tests {
     fn test_page() -> Rc<DataPage> {
         DataPage::new(DataCallbacks {
             browse_to: Rc::new(|_| {}),
+            refresh_page: Rc::new(|| {}),
             set_browse: Rc::new(|_, _, _| {}),
             apply: Rc::new(|_, _, _| {}),
             cancel_submit: Rc::new(|| {}),

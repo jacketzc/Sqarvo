@@ -14,13 +14,13 @@ from test_22_data_page_grid import header, row_cell, rpc_count
 pytestmark = pytest.mark.sql
 
 
-def fixture(ui_instance):
+def fixture(ui_instance, rows=502):
     inst = ui_instance("table_editing")
     with closing(sqlite3.connect(inst.db)) as db:
         for table in ("edit_grid", "edit_other"):
             db.execute(f"CREATE TABLE {table} (id INTEGER PRIMARY KEY, qty INT, name VARCHAR(40), memo TEXT)")
             db.executemany(f"INSERT INTO {table} VALUES (?,?,?,?)",
-                           ((i, 1000 + i, f"name-{i}", f"memo-{i}") for i in range(1, 503)))
+                           ((i, 1000 + i, f"name-{i}", f"memo-{i}") for i in range(1, rows + 1)))
         db.commit()
     return inst, ops.open_table_for_qa(inst, "edit_grid")
 
@@ -138,7 +138,7 @@ def test_unconfirmed_input_guards_and_two_table_tabs(ui_instance):
         A.mouse_click(row_cell(frame, "1001"))
         A.press_keys("F2")
         A.set_text(entry(frame), "invalid first tab")
-        for name in ("开始事务", "应用：提交所有脏行的变更", "下一页",
+        for name in ("开始事务", "应用更改", "下一页",
                      "新增行：在当前表末尾新增一行",
                      "删除选中行：标记为待删除（提交前可撤销）"):
             expect("sensitive" not in A.states(button(frame, name)), f"{name} disabled")
@@ -263,9 +263,7 @@ def test_undo_insert_and_delete_and_discard_inside_transaction(ui_instance):
         A.wait_gone(lambda: A.query(frame, role_in=("table cell",), name="+"), 8, "Undo removes new row")
         A.click(button(frame, "新增行：在当前表末尾新增一行"))
         row_cell(frame, "+")
-        discard = button(frame, "撤销：放弃全部未提交的编辑与删除标记")
-        A.wait_enabled(discard, 8)
-        A.mouse_click(discard)
+        ops.discard_table_drafts(inst, frame)
         A.wait_gone(lambda: A.query(frame, role_in=("table cell",), name="+"), 8, "Discard removes drafts")
         expect("sensitive" in A.states(button(frame, "提交事务")), "explicit transaction remains active")
         expect(write_browse_counts(inst) == before, "Undo and Discard never write or roll back SQLite")
@@ -323,7 +321,7 @@ def test_complete_editors_keep_null_multiline_and_datetime(ui_instance):
         A.click(button(card, "应用"))
         row_cell(frame, "2026-11-05 10:30:56.123456789")
         expect(write_browse_counts(inst) == before, "all editor changes are still local")
-        A.click(button(frame, "应用：提交所有脏行的变更"))
+        A.click(button(frame, "应用更改"))
 
         def read_back():
             with closing(sqlite3.connect(inst.db)) as db:

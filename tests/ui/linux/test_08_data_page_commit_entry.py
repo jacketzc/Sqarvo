@@ -23,7 +23,7 @@ def test_commit_entry_is_status_bar_apply_only(ui_instance):
 
     with step("status_bar_apply_is_single_entry"):
         applies = A.query(frame, role_in=("button",),
-                          name="应用：提交所有脏行的变更")
+                          name="应用更改")
         expect(len(applies) == 1, "状态栏「应用」按钮在场且唯一",
                [A.nm(x) for x in applies])
         # 刚打开表、没有脏行：新谓词 commit_available() 应给出 false。

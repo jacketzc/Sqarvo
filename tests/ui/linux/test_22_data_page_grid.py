@@ -238,7 +238,7 @@ def edit_value(frame, name, value, *, editor_title="编辑 value", grid=None):
 
 
 def test_special_values_and_virtualized_rebinding(ui_instance):
-    """data_page.grid.cell, data_page.grid.row_number, data_page.editor."""
+    """A09.10. data_page.grid.cell, data_page.grid.row_number, data_page.editor, data_page.detail."""
     inst = ui_instance("grid_values")
     with closing(sqlite3.connect(inst.db)) as db:
         db.execute("CREATE TABLE grid_values (id INTEGER PRIMARY KEY, value TEXT, qty INT, raw BLOB)")
@@ -276,6 +276,35 @@ def test_special_values_and_virtualized_rebinding(ui_instance):
         # before clicking the next row underneath it on X11.
         A.mouse_move(header(frame, "value · TEXT"))
 
+    with step("detail_uses_the_same_null_and_truncation_guards"):
+        A.mouse_click(row_cell(frame, "0"))
+        A.click(button(frame, "只看选中行"))
+        view = A.find_one(frame, role_in=("tree table",), name="字段 / 值视图", timeout=8)
+        expect("SQL NULL" in cell_description(row_cell(view, "NULL")), "详情说明 SQL NULL")
+        A.find_one(view, role_in=("table cell",), name_contains="0x00 FF")
+        A.mouse_click(row_cell(view, "0"), count=2, vertical_fraction=0.8)
+        editor = A.find_one(view, role_in=("entry", "text"), name="格内值", timeout=8)
+        A.set_text(editor, "7")
+        A.press_keys("Return")
+        expect("尚未提交" in cell_description(row_cell(view, "7")), "详情数字格形成草稿")
+        A.click(button(frame, "撤销最近一次更改"))
+        expect("尚未提交" not in cell_description(row_cell(view, "0")), "详情同步撤销后的值")
+        A.click(button(frame, "显示所有行"))
+        A.wait_gone(lambda: A.query(frame, role_in=("tree table",), name="字段 / 值视图"),
+                    8, "return to the grid")
+        truncated = A.find_one(frame, role_in=("table cell",), name_contains="truncated-")
+        A.mouse_click(truncated, vertical_fraction=0.8)
+        A.click(button(frame, "只看选中行"))
+        view = A.find_one(frame, role_in=("tree table",), name="字段 / 值视图", timeout=8)
+        value = A.find_one(view, role_in=("table cell",), name_contains="truncated-", timeout=8)
+        expect("被截断" in cell_description(value), "详情说明服务端截断")
+        A.mouse_click(value, count=2, vertical_fraction=0.8)
+        A.find_one(frame, role_in=("label",), name_contains="被服务端截断", timeout=8)
+        A.click(button(frame, "显示所有行"))
+        A.wait_gone(lambda: A.query(frame, role_in=("tree table",), name="字段 / 值视图"),
+                    8, "return to the grid")
+        expect(rpc_count(inst) == before, "special-value detail round trip is entirely local")
+
     with step("dirty_and_pending_delete_survive_virtual_rebind"):
         edit_value(frame, "edit-me", "edited-locally")
         row_cell(frame, "●5")
@@ -288,6 +317,15 @@ def test_special_values_and_virtualized_rebinding(ui_instance):
         A.click(A.find_one(frame, role_in=("button",), name_contains="删除选中行"))
         pending = row_cell(frame, "×2")
         expect("已标记删除" in cell_description(pending), "标删说明")
+        A.click(button(frame, "只看选中行"))
+        view = A.find_one(frame, role_in=("tree table",), name="字段 / 值视图", timeout=8)
+        empty = row_cell(view, '""')
+        expect("空字符串" in cell_description(empty), "详情区分空字符串与 NULL")
+        A.mouse_click(empty, count=2, vertical_fraction=0.8)
+        A.find_one(frame, role_in=("label",), name_contains="撤销删除后才能编辑", timeout=8)
+        A.click(button(frame, "显示所有行"))
+        A.wait_gone(lambda: A.query(frame, role_in=("tree table",), name="字段 / 值视图"),
+                    8, "return to the grid without discarding drafts")
         A.mouse_scroll(header(frame, "value · TEXT"), 245)
         clean = row_cell(frame, "clean-499")
         expect("尚未提交" not in cell_description(clean) and "被截断" not in cell_description(clean),
@@ -304,14 +342,14 @@ def test_special_values_and_virtualized_rebinding(ui_instance):
                    == [(2, ""), (5, "edit-me")], "未提交操作保留原数据库值")
 
     with step("missing_row_reported_by_real_database"):
-        A.click(button(frame, "撤销：放弃全部未提交的编辑与删除标记"))
+        ops.discard_table_drafts(inst, frame)
         row_cell(frame, "edit-me")
         edit_value(frame, "edit-me", "no-longer-present")
         with closing(sqlite3.connect(inst.db)) as db:
             db.execute("DELETE FROM grid_values WHERE id=5")
             db.commit()
         row_cell(frame, "●5")
-        apply = button(frame, "应用：提交所有脏行的变更")
+        apply = button(frame, "应用更改")
         A.wait_enabled(apply, 8, "可提交当前行的变更")
         A.click(apply)
         missing = row_cell(frame, "!5")

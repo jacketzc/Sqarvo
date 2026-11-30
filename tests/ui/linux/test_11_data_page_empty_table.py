@@ -54,7 +54,7 @@ def test_empty_table_shows_grid_and_accepts_add_row():
             A.find_one(frame, role_in=("table cell",), name="+", timeout=8)
             A.wait_gone(lambda: A.query(frame, role_in=("label",), name="没有数据行"),
                         8, "新增草稿时清除空态提示")
-            applies = A.query(frame, role_in=("button",), name="应用：提交所有脏行的变更")
+            applies = A.query(frame, role_in=("button",), name="应用更改")
             A.wait_until(lambda: [b for b in applies if "sensitive" in A.states(b)],
                          10, "新增行后「应用」变为可用（草稿行已进入待提交）")
 

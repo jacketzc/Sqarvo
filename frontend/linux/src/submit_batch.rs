@@ -390,48 +390,7 @@ pub fn new_query_id() -> String {
     format!("query_{}", uuid::Uuid::new_v4())
 }
 
-/// 「提交更改 / 取消提交」按钮被点击时该做什么（同一个按钮，两种含义）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CommitClick {
-    /// 发起一次新的提交（有脏行时由 `request_commit` 继续做风险判定）。
-    Submit,
-    /// 取消在途批次。
-    Cancel,
-    /// 什么都不做：只记日志，不动界面。
-    ///
-    /// 用在两个「点了也不该有反应」的场景：取消请求已经发出（不重复发 RPC）、
-    /// 以及批次刚刚结束且没有待提交内容（迟到的取消点击不能把「已取消 / 已提交」
-    /// 的结果覆盖成别的话）。
-    Ignore(&'static str),
-}
-
-/// 根据批次状态与待提交条数决定按钮点击的含义。
-///
-/// 抽成纯函数是为了让「提交先结束再点取消」这条边界有确定的期望值：
-/// 批次在途 → 取消；批次已结束且没有待提交内容 → 忽略（不发 RPC、不改界面）；
-/// 其余情况 → 当作一次新的提交（有脏行时它就是「重试」）。
-#[must_use]
-pub fn commit_click(snapshot: Option<&SubmitSnapshot>, pending: usize) -> CommitClick {
-    let Some(snapshot) = snapshot else {
-        // 从未提交过：按钮只有一个含义。
-        return CommitClick::Submit;
-    };
-    if !snapshot.is_in_flight() {
-        // 批次刚结束：还有脏行就是「重试提交」，没有脏行就是一次迟到的取消点击。
-        return if snapshot.phase == SubmitPhase::Done && pending == 0 {
-            CommitClick::Ignore("批次已结束，没有待提交的更改")
-        } else {
-            CommitClick::Submit
-        };
-    }
-    if snapshot.can_cancel() {
-        CommitClick::Cancel
-    } else {
-        CommitClick::Ignore("取消请求已发出，等驱动在行边界停下")
-    }
-}
-
-/// 提交按钮的文案：在途时同一个按钮就是「取消提交」。
+/// Existing QA readout for submission progress and draft count.
 #[must_use]
 pub fn commit_button_label(snapshot: Option<&SubmitSnapshot>, pending: usize) -> String {
     match snapshot.map(|snapshot| snapshot.phase) {
@@ -779,36 +738,14 @@ mod tests {
         );
     }
 
-    /// 6. 提交先结束再点：迟到的取消点击不发 RPC、不改界面；有脏行时才是「重试」。
     #[test]
-    fn late_cancel_click_after_finish_is_ignored() {
-        let (mut registry, snapshot) = started(500);
+    fn stop_is_available_only_before_cancelling_or_finishing() {
+        let (mut registry, started) = started(500);
+        assert!(started.can_cancel());
+        let _ = registry.request_cancel();
+        assert!(!registry.snapshot().can_cancel());
         let done = registry.finish(SubmitOutcome::Cancelled, 128);
-        assert_eq!(done.phase, SubmitPhase::Done);
-        assert_eq!(
-            commit_click(Some(&done), 500),
-            CommitClick::Submit,
-            "被取消后还有 500 行脏行：这一下就是「重试提交」"
-        );
-
-        let (mut applied, _) = started(3);
-        let done = applied.finish(SubmitOutcome::Applied, 0);
-        assert_eq!(
-            commit_click(Some(&done), 0),
-            CommitClick::Ignore("批次已结束，没有待提交的更改"),
-            "批次已成功且没有脏行：迟到的取消点击不得覆盖结果文案"
-        );
-        // 在途 / 取消中：一个是取消，一个是不重复发 RPC。
-        assert_eq!(commit_click(Some(&snapshot), 500), CommitClick::Cancel);
-        let (mut cancelling, _) = started(500);
-        let _ = cancelling.request_cancel();
-        assert_eq!(
-            commit_click(Some(&cancelling.snapshot()), 500),
-            CommitClick::Ignore("取消请求已发出，等驱动在行边界停下")
-        );
-        // 从未提交过：按钮就是普通提交（没有脏行时由 request_commit 如实提示）。
-        assert_eq!(commit_click(None, 0), CommitClick::Submit);
-        assert_eq!(commit_click(None, 7), CommitClick::Submit);
+        assert!(!done.can_cancel());
     }
 
     #[test]

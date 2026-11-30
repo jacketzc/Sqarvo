@@ -33,6 +33,7 @@ use crate::backend::query::{
     CellStyle, CellView, ColumnView, PrefetchDecision, PrefetchInput, PrefetchPause, RowView,
     prefetch_decision,
 };
+use crate::grid_style;
 use crate::l10n;
 use crate::layout::{Gap, gap, metrics};
 
@@ -492,11 +493,7 @@ impl ResultsView {
         // v0.2.5：单表结果可编辑 → 需要行选中（删除按选中集）；只读结果里它只多出
         // 一层「选中一行」的高亮，不改其它行为。
         let selection = gtk::MultiSelection::new(Some(store.clone()));
-        let grid = gtk::ColumnView::new(Some(selection.clone()));
-        grid.set_show_row_separators(true);
-        grid.set_show_column_separators(true);
-        grid.set_reorderable(false);
-        grid.add_css_class("sqarvo-grid");
+        let grid = grid_style::view(selection.clone());
         // ESC 取消行选中（v0.2.5）：与表数据页同一行为，不劫持其它键。
         {
             let selection = selection.clone();
@@ -513,28 +510,11 @@ impl ResultsView {
 
         // 与数据页同一口径：宽结果集的横向滚动条不能因 overlay 自动淡出而失去
         // 回到左侧的入口（workspace-model §6）。
-        let scroll = gtk::ScrolledWindow::builder()
-            .hscrollbar_policy(gtk::PolicyType::Automatic)
-            .vscrollbar_policy(gtk::PolicyType::Automatic)
-            .overlay_scrolling(false)
-            .vexpand(true)
-            .child(&grid)
-            .build();
-
+        let scroll = grid_style::viewport(&grid);
         let stack = gtk::Stack::new();
         stack.set_vexpand(true);
         stack.add_named(&placeholder, Some("placeholder"));
-        // 网格外框：与表数据页 / Objects 列表同款（`.sqarvo-table-frame`：2px 边框、
-        // 8px 圆角），圆角靠 `overflow=hidden` 真正裁到内容。
-        let grid_frame = gtk::Box::new(gtk::Orientation::Vertical, gap(Gap::None));
-        grid_frame.add_css_class("sqarvo-table-frame");
-        grid_frame.set_overflow(gtk::Overflow::Hidden);
-        grid_frame.set_vexpand(true);
-        grid_frame.set_margin_start(gap(Gap::Xl));
-        grid_frame.set_margin_end(gap(Gap::Xl));
-        grid_frame.set_margin_bottom(gap(Gap::Sm));
-        grid_frame.append(&scroll);
-        stack.add_named(&grid_frame, Some("grid"));
+        stack.add_named(&grid_style::frame(&scroll), Some("grid"));
         stack.set_visible_child_name("placeholder");
 
         // ---- #231：消息页与摘要页 ----------------------------------------
@@ -1178,68 +1158,68 @@ impl ResultsView {
 
     /// 结果区单元格工厂：绑定文本 + 脏行样式 + 双击进入编辑（只读结果里双击不做事）。
     fn cell_factory(self: &Rc<Self>, column_index: usize) -> gtk::SignalListItemFactory {
-        let factory = text_factory(column_index, true);
-        // 脏行 / 标记删除 / 新行的视觉：与表数据页同一套 class（`theme.rs` 里定义），
-        // 因此底色、删除线、透明度完全一致（用户反馈查询结果「没有脏行交互」）。
-        {
-            let page = Rc::clone(self);
-            factory.connect_bind(move |_, list_item| {
-                let Some(list_item) = list_item.downcast_ref::<gtk::ListItem>() else {
-                    return;
-                };
-                let Some(label) = list_item
-                    .child()
-                    .and_then(|child| child.downcast::<gtk::Label>().ok())
-                else {
-                    return;
-                };
-                for class in ["sqarvo-cell-dirty", "sqarvo-row-deleted"] {
-                    label.remove_css_class(class);
-                }
-                let Some(edit) = page.edit() else {
-                    return;
-                };
-                let row = usize::try_from(list_item.position()).unwrap_or(usize::MAX);
-                if page.insert_row.get() == Some(row) {
-                    // 新行草稿：整行按「待提交」着色。
-                    label.add_css_class("sqarvo-cell-dirty");
-                    return;
-                }
-                match edit.row_flags(row) {
-                    Some((true, _)) => label.add_css_class("sqarvo-row-deleted"),
-                    Some((false, dirty)) if dirty.get(column_index).copied().unwrap_or(false) => {
-                        label.add_css_class("sqarvo-cell-dirty");
-                    }
-                    Some(_) | None => {}
+        let factory = gtk::SignalListItemFactory::new();
+        let page = Rc::downgrade(self);
+        factory.connect_bind(move |_, item| {
+            let Some(item) = item.downcast_ref::<gtk::ListItem>() else {
+                return;
+            };
+            let (Some(label), Some(boxed)) = (
+                item.child().and_downcast::<gtk::Label>(),
+                item.item().and_downcast::<glib::BoxedAnyObject>(),
+            ) else {
+                return;
+            };
+            let row = boxed.borrow::<Rc<RowView>>();
+            let Some(cell) = row.cells.get(column_index) else {
+                return;
+            };
+            let index = item.position() as usize;
+            let (dirty, deleted) = page.upgrade().map_or((false, false), |page| {
+                if page.insert_row.get() == Some(index) {
+                    (true, false)
+                } else {
+                    page.edit().and_then(|edit| edit.row_flags(index)).map_or(
+                        (false, false),
+                        |(deleted, fields)| {
+                            (fields.get(column_index).copied().unwrap_or(false), deleted)
+                        },
+                    )
                 }
             });
-        }
-        let page = Rc::clone(self);
-        factory.connect_setup(move |_, list_item| {
-            let Some(list_item) = list_item.downcast_ref::<gtk::ListItem>() else {
+            grid_style::bind_value(&label, cell, dirty, deleted);
+        });
+        factory.connect_unbind(|_, item| {
+            if let Some(label) = item
+                .downcast_ref::<gtk::ListItem>()
+                .and_then(gtk::ListItem::child)
+                .and_downcast::<gtk::Label>()
+            {
+                grid_style::reset_value(&label);
+            }
+        });
+        let page = Rc::downgrade(self);
+        factory.connect_setup(move |_, item| {
+            let Some(item) = item.downcast_ref::<gtk::ListItem>() else {
                 return;
             };
-            let Some(label) = list_item
-                .child()
-                .and_then(|child| child.downcast::<gtk::Label>().ok())
-            else {
-                return;
-            };
-            let page = Rc::clone(&page);
-            let item = list_item.clone();
-            let anchor = label.clone();
+            let label = grid_style::value_label();
+            item.set_child(Some(&label));
+            let page = page.clone();
+            let item = item.downgrade();
             let gesture = gtk::GestureClick::new();
             gesture.set_button(1);
             gesture.connect_pressed(move |gesture, presses, _, _| {
                 if presses < 2 {
                     return;
                 }
+                let (Some(page), Some(item), Some(anchor)) =
+                    (page.upgrade(), item.upgrade(), gesture.widget())
+                else {
+                    return;
+                };
                 gesture.set_state(gtk::EventSequenceState::Claimed);
-                page.open_cell_editor_at(
-                    usize::try_from(item.position()).unwrap_or(usize::MAX),
-                    column_index,
-                    anchor.upcast_ref(),
-                );
+                page.open_cell_editor_at(item.position() as usize, column_index, &anchor);
             });
             label.add_controller(gesture);
         });
@@ -1589,8 +1569,7 @@ impl ResultsView {
         self.column_views.replace(columns.to_vec());
 
         // 行号列：跨批次连续，便于对照「已加载到第几行」。
-        let number_factory = text_factory(usize::MAX, false);
-        let number_column = gtk::ColumnViewColumn::new(Some("#"), Some(number_factory));
+        let number_column = gtk::ColumnViewColumn::new(Some("#"), Some(number_factory()));
         number_column.set_fixed_width(72);
         number_column.set_resizable(false);
         self.grid.append_column(&number_column);
@@ -1914,81 +1893,28 @@ pub fn count_truncated(rows: &[RowView]) -> u64 {
         .sum()
 }
 
-/// 单元格工厂：一个 `GtkLabel`，按位置绑定该列的值与样式。
-/// `column_index == usize::MAX` 表示行号列。
-fn text_factory(column_index: usize, show_tooltip: bool) -> gtk::SignalListItemFactory {
+fn number_factory() -> gtk::SignalListItemFactory {
     let factory = gtk::SignalListItemFactory::new();
-    factory.connect_setup(|_, list_item| {
-        let Some(list_item) = list_item.downcast_ref::<gtk::ListItem>() else {
-            return;
-        };
-        let label = gtk::Label::new(None);
-        label.set_xalign(0.0);
-        label.set_single_line_mode(true);
-        label.set_ellipsize(gtk::pango::EllipsizeMode::End);
-        label.add_css_class("sqarvo-cell");
-        list_item.set_child(Some(&label));
+    factory.connect_setup(|_, item| {
+        if let Some(item) = item.downcast_ref::<gtk::ListItem>() {
+            item.set_child(Some(&grid_style::number_label()));
+        }
     });
-    factory.connect_bind(move |_, list_item| {
-        let Some(list_item) = list_item.downcast_ref::<gtk::ListItem>() else {
+    factory.connect_bind(|_, item| {
+        let Some(item) = item.downcast_ref::<gtk::ListItem>() else {
             return;
         };
-        let Some(label) = list_item
-            .child()
-            .and_then(|child| child.downcast::<gtk::Label>().ok())
-        else {
+        let (Some(label), Some(boxed)) = (
+            item.child().and_downcast::<gtk::Label>(),
+            item.item().and_downcast::<glib::BoxedAnyObject>(),
+        ) else {
             return;
         };
-        let Some(item) = list_item
-            .item()
-            .and_then(|object| object.downcast::<glib::BoxedAnyObject>().ok())
-        else {
-            label.set_text("");
-            return;
-        };
-        let row = item.borrow::<Rc<RowView>>();
-
-        for class in [
-            "sqarvo-cell-null",
-            "sqarvo-cell-empty",
-            "sqarvo-cell-mono",
-            "sqarvo-cell-number",
-            "sqarvo-cell-bool",
-            "sqarvo-cell-temporal",
-            "sqarvo-cell-structured",
-            "sqarvo-cell-unsupported",
-        ] {
-            label.remove_css_class(class);
-        }
-        label.set_xalign(0.0);
-        label.set_tooltip_text(None);
-
-        if column_index == usize::MAX {
-            label.set_text(&row.number.to_string());
-            label.add_css_class("sqarvo-cell-number");
-            label.set_xalign(1.0);
-            return;
-        }
-        let Some(cell) = row.cells.get(column_index) else {
-            label.set_text("");
-            return;
-        };
-        label.set_text(&cell.text);
-        label.add_css_class("sqarvo-cell");
-        if !matches!(cell.style, crate::backend::query::CellStyle::Normal) {
-            label.add_css_class(cell.style.css_class());
-        }
-        if cell.style.is_numeric() {
-            label.set_xalign(1.0);
-        }
-        if show_tooltip {
-            label.set_tooltip_text(Some(&cell.tooltip));
-        }
+        label.set_text(&boxed.borrow::<Rc<RowView>>().number.to_string());
     });
     factory
 }
 
-/// 安装结果区 CSS（等宽、NULL 灰色斜体、数字右对齐等）。
 fn install_css() {
     use std::sync::OnceLock;
     static INSTALLED: OnceLock<()> = OnceLock::new();
@@ -2002,11 +1928,6 @@ fn install_css() {
     provider.load_from_string(
         r#"
         .sqarvo-cell { font-feature-settings: "tnum"; }
-        .sqarvo-cell-null { font-style: italic; opacity: 0.55; }
-        .sqarvo-cell-empty { font-style: italic; opacity: 0.7; }
-        .sqarvo-cell-mono, .sqarvo-cell-number { font-family: monospace; }
-        .sqarvo-cell-temporal { font-family: monospace; }
-        .sqarvo-cell-structured { font-family: monospace; }
         .sqarvo-cell-unsupported { font-style: italic; }
         .sqarvo-sql-editor { font-family: monospace; }
         .sqarvo-note { font-style: italic; }

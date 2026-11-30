@@ -766,12 +766,6 @@ zh = "取消"
 en = "Cancel"
 status = "done"
 
-[[entry]]
-key = "data_page.detail_edit_tip"
-zh = "双击编辑这个字段的值（与网格同一个编辑器）"
-en = "Double-click to edit this field's value (the same editor as the grid)"
-status = "done"
-
 # -- 编辑拦截原因（edit_block_reason / 状态行） -----------------------------------
 
 [[entry]]
@@ -1056,6 +1050,12 @@ status = "done"
 key = "data_page.insert_failed_with_column"
 zh = "插入失败：列 {column} 不能为空；整批已回滚，库里 0 行变化{codes} · 草稿保留可重试"
 en = "Insert failed: column {column} cannot be empty; whole batch rolled back, 0 rows changed{codes} · draft kept for retry"
+status = "done"
+
+[[entry]]
+key = "data_page.insert_failed_pending_changes"
+zh = "本次更改未应用。{failure}"
+en = "No changes were applied. {failure}"
 status = "done"
 
 [[entry]]
@@ -1418,8 +1418,8 @@ status = "done"
 
 [[entry]]
 key = "data_page.risk_insert_note"
-zh = "\n\n另含 1 行新插入（InsertRows：整批原子，任一行失败则整批回滚）。"
-en = "\n\nIt also includes 1 new row to insert (InsertRows: atomic for the batch; if any row fails, the whole batch rolls back)."
+zh = "\n\n包含 1 行新增，将先提交新增行。新增失败时，本次编辑和删除仍留在草稿中。"
+en = "\n\nThe new row will be committed first. If it fails to insert, edits and deletions will stay in the draft."
 status = "done"
 
 [[entry]]

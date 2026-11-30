@@ -179,3 +179,54 @@ def test_mariadb_grid_preserves_decimal_date_and_json(ui_instance, monkeypatch):
         A.wait_until(lambda: "事务中（只读）" in inst.log_text(), 12, "MariaDB 接受只读事务")
         add = button(frame, "新增行：在当前表末尾新增一行")
         A.wait_until(lambda: "sensitive" not in A.states(add), 8, "只读事务不可新增")
+
+
+def test_mariadb_estimated_page_refresh_does_not_probe_for_last_page(ui_instance, monkeypatch):
+    """A09.5/A09.6. status_bar.row1.pager, status_bar.row1.ops.refresh."""
+    from test_19_workspace_tabs import tab
+    from test_21_data_page_top_toolbar import button, rpc_count
+    from test_22_data_page_grid import row_cell
+
+    monkeypatch.setenv("SQARVO_S15_FIXTURE_PASSWORD", "sqarvo_test_only")
+    inst = ui_instance("s15_mariadb_pager")
+    profile = inst.home / "profile.json"
+    profile.write_text(json.dumps({
+        "driver": "mariadb", "host": "127.0.0.1", "port": 55306,
+        "username": "sqarvo_test", "tls_mode": "disabled",
+    }))
+    inst.start(extra_args=("--qa-profile", str(profile), "--qa-password-env",
+                           "SQARVO_S15_FIXTURE_PASSWORD", "--lang", "zh",
+                           "--window-size", "1440x800"))
+    frame = inst.frame()
+    ops.wait_connected(frame, "127.0.0.1:55306", timeout=35)
+    nav = A.find_one(frame, role_in=("grouping",), name="导航")
+    database = ops.find_row(nav, "库", exact_name="sqarvo_test_b", timeout=12)
+    A.mouse_click(A.find_one(database, role_in=("label",), name="sqarvo_test_b"))
+    objects = A.find_one(frame, role_in=("grouping",), name="Objects", timeout=10)
+    A.mouse_click(A.find_one(objects, role_in=("label",), name="s15_pager", timeout=15), count=2)
+
+    with ops.step("real_estimate_disables_last_but_allows_next"):
+        row_cell(frame, "pager-1")
+        A.find_one(frame, role_in=("label",), name_contains="1 / ≈", timeout=8)
+        ops.expect("sensitive" not in A.states(button(frame, "末页（需要总数）")), "estimate cannot locate last")
+        A.click(button(frame, "下一页"))
+        row_cell(frame, "pager-501")
+        A.find_one(frame, role_in=("label",), name_contains="2 / ≈", timeout=8)
+
+    with ops.step("estimated_page_shrinks_externally_and_refresh_reads_once"):
+        query = ops.open_sql_page(frame)
+        ops.write_sql(query, "DELETE FROM sqarvo_test_b.s15_pager WHERE id > 1")
+        ops.execute_sql(query)
+        A.wait_until(lambda: "100509" in ops.messages_log_text(query), 15, "real fixture shrink")
+        A.mouse_click(tab(frame, "s15_pager"), horizontal_fraction=0.25)
+        row_cell(frame, "pager-501")
+        before = rpc_count(inst, "BrowseTable")
+        A.click(button(frame, "刷新当前页"))
+        A.find_one(frame, role_in=("label",), name="本页无数据（offset 500）", timeout=12)
+        A.find_one(frame, role_in=("label",), name_contains="2 / ≈", timeout=8)
+        ops.expect(rpc_count(inst, "BrowseTable") == before + 1
+                   and "offset=500，主动刷新=true，计数=false" in inst.log_text(),
+                   "estimated refresh reads this offset once without counting")
+        ops.expect("sensitive" not in A.states(button(frame, "下一页")), "has_more is false")
+        A.click(button(frame, "上一页"))
+        row_cell(frame, "pager-1")

@@ -13,16 +13,19 @@ from ops import expect, step
 pytestmark = pytest.mark.sql
 
 
-def test_insert_editor_preserves_default_and_cancel(ui_instance):
-    """data_page.editor、status_bar.row1.ops.add：双击打开、输入可用、取消保留草稿。"""
+@pytest.mark.parametrize("seed_rows", [0, 501], ids=["empty", "full_page"])
+def test_insert_editor_preserves_default_and_cancel(ui_instance, seed_rows):
+    """data_page.editor、status_bar.row1.ops.add：新增后无需手动滚动即可双击编辑。"""
     inst = ui_instance("insert_editor")
     with closing(sqlite3.connect(inst.db)) as db, db:
         db.execute("CREATE TABLE insert_probe (id INTEGER PRIMARY KEY, note TEXT DEFAULT 'probe_default')")
+        db.executemany("INSERT INTO insert_probe VALUES (?, ?)",
+                       ((idx, f"row-{idx}") for idx in range(1, seed_rows + 1)))
 
     with step("open_table_and_add_row"):
         frame = ops.open_table_for_qa(inst, "insert_probe")
         add = A.find_one(frame, role_in=("button",), name="新增行：在当前表末尾新增一行")
-        apply = A.find_one(frame, role_in=("button",), name="应用：提交所有脏行的变更")
+        apply = A.find_one(frame, role_in=("button",), name="应用更改")
         A.wait_enabled(add, 10)
         A.click(add)
         A.wait_enabled(apply, 10)
@@ -92,12 +95,12 @@ def test_insert_editor_preserves_default_and_cancel(ui_instance):
         editor, _ = open_editor()
         cancel_editor(editor)
         with closing(sqlite3.connect(f"{inst.db.as_uri()}?mode=ro", uri=True)) as db:
-            rows = db.execute("SELECT note FROM insert_probe").fetchall()
+            rows = db.execute("SELECT note FROM insert_probe WHERE id > ?", (seed_rows,)).fetchall()
         expect(not rows, "取消编辑保留界面草稿且没有写库", rows)
 
     def load_notes():
         with closing(sqlite3.connect(inst.db)) as db:
-            return db.execute("SELECT note FROM insert_probe ORDER BY id").fetchall()
+            return db.execute("SELECT note FROM insert_probe WHERE id > ? ORDER BY id", (seed_rows,)).fetchall()
 
     def apply_editor_and_commit(editor, expected):
         A.click(A.find_one(editor, role_in=("button",), name="应用"))

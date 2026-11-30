@@ -71,16 +71,16 @@ def fixture(ui_instance):
     return inst, ops.open_table_for_qa(inst, "cells")
 
 
-def hide_column(frame):
+def hide_column(frame, field="hidden", other="a"):
     A.mouse_click(button(frame, "列显隐"))
     search = A.find_one(frame, role_in=("text", "entry", "search box"), name="搜索字段", timeout=5)
-    A.set_text(search, "hidden")
+    A.set_text(search, field)
     A.wait_until(lambda: not any("showing" in A.states(check)
-                                  for check in A.query(frame, role_in=("check box",), name="a")),
+                                  for check in A.query(frame, role_in=("check box",), name=other)),
                  5, "列搜索完成")
-    check = A.find_one(frame, role_in=("check box",), name="hidden", timeout=5)
+    check = A.find_one(frame, role_in=("check box",), name=field, timeout=5)
     panel = button(frame, "关闭面板")
-    while panel is not None and not A.query(panel, role_in=("check box",), name="hidden"):
+    while panel is not None and not A.query(panel, role_in=("check box",), name=field):
         panel = panel.get_parent()
     expect(panel is not None, "定位列显隐弹层语义容器")
 
@@ -196,7 +196,8 @@ def no_writes(inst, before, *, switched_tabs=False):
 
 def test_visible_mapping_preview_atomic_undo(ui_instance):
     """A08.C2/C4–C7. data_page.paste_preview, data_page.paste_preview.stage,
-    data_page.paste_preview.cancel, data_page.grid, data_page.cell_menu.paste."""
+    data_page.paste_preview.cancel, data_page.grid, data_page.cell_menu.paste,
+    status_bar.row1.ops.undo (A09.3)."""
     inst, frame = fixture(ui_instance)
     hide_column(frame)
     before = rpc_count(inst)
@@ -225,6 +226,16 @@ def test_visible_mapping_preview_atomic_undo(ui_instance):
         A.wait_until(lambda: "focused" in A.states(row_cell(frame, "new-a").get_parent()),
                      5, "预览暂存后键盘焦点回到所选网格行")
         A.press_keys("Control_L", "z")
+        for value in ("a1", "11", "a2", "22"):
+            row_cell(frame, value)
+        select_cell(frame, "a1")
+        with clipboard_text("button-a\t301\nbutton-b\t302"):
+            A.press_keys("Control_L", "v")
+            A.click(button(preview(frame), "暂存"))
+            wait_preview_closed(frame)
+            row_cell(frame, "button-a")
+            row_cell(frame, "button-b")
+        A.click(button(frame, "撤销最近一次更改"))
         for value in ("a1", "11", "a2", "22"):
             row_cell(frame, value)
     with step("invalid_last_cell_leaves_whole_batch_unchanged"):

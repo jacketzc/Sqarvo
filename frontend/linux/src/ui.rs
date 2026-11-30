@@ -3180,7 +3180,7 @@ impl Workspace {
     /// 「视图 → 刷新」/ `F5`：有表标签时刷新当前表，否则重建对象树。
     ///
     /// 表标签下走 [`crate::data_page::DataPage::perform_row_op`] 的 `RowOp::Refresh`：
-    /// 与「表 → 刷新当前表」、状态栏 `⟳` 同一条入口，保持排序 / 筛选、回到第 1 页，
+    /// 与「表 → 刷新当前表」、状态栏 `⟳` 同一条入口，保持排序 / 筛选与当前页，
     /// 有未提交更改时照旧被脏行守卫拒绝。其它标签（查询 / `Objects` / 启动态）走整棵树。
     fn refresh(&self) {
         if let Some(data) = self.tabs.data_page()

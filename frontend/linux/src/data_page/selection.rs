@@ -496,8 +496,8 @@ impl DataPage {
         ));
         let holder = Rc::clone(&clock_handler);
         let page = Rc::downgrade(self);
-        self.grid.connect_realize(move |grid| {
-            let Some(clock) = grid.frame_clock() else {
+        self.view_stack.connect_realize(move |stack| {
+            let Some(clock) = stack.frame_clock() else {
                 return;
             };
             let page = page.clone();
@@ -510,28 +510,30 @@ impl DataPage {
             });
             holder.replace(Some((clock, signal)));
         });
-        self.grid.connect_unrealize(move |_| {
+        self.view_stack.connect_unrealize(move |_| {
             if let Some((clock, signal)) = clock_handler.take() {
                 clock.disconnect(signal);
             }
         });
-        let wheel = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::BOTH_AXES);
-        wheel.set_propagation_phase(gtk::PropagationPhase::Capture);
-        let page = Rc::downgrade(self);
-        wheel.connect_scroll(move |_, _, _| {
-            if let Some(page) = page.upgrade()
-                && page.inline_target().is_some()
-            {
-                if page.inline_preediting() {
-                    return glib::Propagation::Stop;
+        for grid in [&self.grid, &self.detail_grid] {
+            let wheel = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::BOTH_AXES);
+            wheel.set_propagation_phase(gtk::PropagationPhase::Capture);
+            let page = Rc::downgrade(self);
+            wheel.connect_scroll(move |_, _, _| {
+                if let Some(page) = page.upgrade()
+                    && page.inline_target().is_some()
+                {
+                    if page.inline_preediting() {
+                        return glib::Propagation::Stop;
+                    }
+                    page.park_inline_focus();
+                    page.unmount_inline(None);
+                    page.schedule_edit_viewport();
                 }
-                page.park_inline_focus();
-                page.unmount_inline(None);
-                page.schedule_edit_viewport();
-            }
-            glib::Propagation::Proceed
-        });
-        self.grid.add_controller(wheel);
+                glib::Propagation::Proceed
+            });
+            grid.add_controller(wheel);
+        }
         for adjustment in [
             self.grid_scroll.hadjustment(),
             self.grid_scroll.vadjustment(),
@@ -545,6 +547,17 @@ impl DataPage {
                     if has_menu {
                         page.invalidate_row_menu();
                     }
+                }
+            });
+        }
+        for adjustment in [
+            self.detail_scroll.hadjustment(),
+            self.detail_scroll.vadjustment(),
+        ] {
+            let page = Rc::downgrade(self);
+            adjustment.connect_value_changed(move |_| {
+                if let Some(page) = page.upgrade() {
+                    page.schedule_edit_viewport();
                 }
             });
         }
@@ -590,16 +603,18 @@ impl DataPage {
         });
         self.grid.add_controller(right_click);
 
-        let keys = gtk::EventControllerKey::builder()
-            .propagation_phase(gtk::PropagationPhase::Capture)
-            .build();
-        let page = Rc::downgrade(self);
-        keys.connect_key_pressed(move |_, key, _, modifiers| {
-            page.upgrade()
-                .is_some_and(|page| page.grid_key(key, modifiers))
-                .into()
-        });
-        self.grid_scroll.add_controller(keys);
+        for scroll in [&self.grid_scroll, &self.detail_scroll] {
+            let keys = gtk::EventControllerKey::builder()
+                .propagation_phase(gtk::PropagationPhase::Capture)
+                .build();
+            let page = Rc::downgrade(self);
+            keys.connect_key_pressed(move |_, key, _, modifiers| {
+                page.upgrade()
+                    .is_some_and(|page| page.grid_key(key, modifiers))
+                    .into()
+            });
+            scroll.add_controller(keys);
+        }
 
         let page = Rc::downgrade(self);
         self.selection
@@ -764,7 +779,8 @@ impl DataPage {
     }
 
     fn grid_key(self: &Rc<Self>, key: gdk::Key, modifiers: gdk::ModifierType) -> bool {
-        let Some(mut widget) = self.grid.root().and_then(|root| root.focus()) else {
+        let scroll = self.edit_scroll();
+        let Some(mut widget) = scroll.root().and_then(|root| root.focus()) else {
             return false;
         };
         if modifiers.intersects(
@@ -776,13 +792,15 @@ impl DataPage {
         }
         let control = modifiers.contains(gdk::ModifierType::CONTROL_MASK);
         let in_input = self.inline_contains(&widget);
-        if self.inline_target().is_some() && (in_input || widget == self.grid_scroll) {
+        if self.inline_target().is_some() && (in_input || widget == *scroll) {
             if control || self.inline_preediting() {
                 return false;
             }
             if key == gdk::Key::Escape {
                 self.cancel_active_edit();
-                self.focus_selected_grid_cell(false);
+                if !self.detail_mode() {
+                    self.focus_selected_grid_cell(false);
+                }
                 return true;
             }
             if !matches!(
@@ -796,6 +814,12 @@ impl DataPage {
             };
             let backwards =
                 key == gdk::Key::ISO_Left_Tab || modifiers.contains(gdk::ModifierType::SHIFT_MASK);
+            if self.detail_mode() {
+                if matches!(key, gdk::Key::Tab | gdk::Key::ISO_Left_Tab) {
+                    return self.advance_detail_edit(row, field, backwards);
+                }
+                return true;
+            }
             return self.advance_edit(row, field, key, backwards);
         }
         if self.state.get() == DataState::Disconnected {
@@ -803,8 +827,21 @@ impl DataPage {
         }
         if self.inline_target().is_some() && key == gdk::Key::Escape && !control {
             self.cancel_active_edit();
-            self.focus_selected_grid_cell(false);
+            if !self.detail_mode() {
+                self.focus_selected_grid_cell(false);
+            }
             return true;
+        }
+        if self.detail_mode() {
+            if control
+                && matches!(key, gdk::Key::z | gdk::Key::Z)
+                && !modifiers.contains(gdk::ModifierType::SHIFT_MASK)
+                && !self.has_active_edit()
+            {
+                self.undo_local();
+                return true;
+            }
+            return false;
         }
         while widget != self.grid && widget != self.grid_scroll {
             if widget.is::<gtk::Editable>()
@@ -1038,6 +1075,9 @@ impl DataPage {
     pub(super) fn refresh_grid_row_binding(&self, row: usize) {
         self.change_selection_model(|| self.store.notify_row(row));
         self.sync_native_rows();
+        if self.detail_row.get().is_some() && self.detail_row.get() == self.grid_row_id(row) {
+            self.fill_detail(row);
+        }
     }
 
     fn change_selection_model(&self, change: impl FnOnce()) {
@@ -1343,7 +1383,7 @@ impl DataPage {
             (row, field)
         };
         if target.insert != (self.insert_index() == Some(row))
-            || inline && (target.insert || !self.column_is_visible(field))
+            || inline && (target.insert || !self.detail_mode() && !self.column_is_visible(field))
         {
             return Err(stale());
         }
@@ -1471,10 +1511,31 @@ impl DataPage {
         }
     }
 
+    fn advance_detail_edit(&self, row: usize, field: usize, backwards: bool) -> bool {
+        let next = if backwards {
+            (0..field)
+                .rev()
+                .find(|&column| self.edit_block_reason(row, column).is_none())
+        } else {
+            (field + 1..self.detail_store.n_items() as usize)
+                .find(|&column| self.edit_block_reason(row, column).is_none())
+        };
+        if let Some(next) = next {
+            self.detail_grid
+                .scroll_to(next as u32, None, gtk::ListScrollFlags::FOCUS, None);
+            return true;
+        }
+        false
+    }
+
     pub(super) fn schedule_edit_viewport(self: &Rc<Self>) {
         if self.inline_target().is_some() {
             self.edit_viewport_pending.set(true);
-            self.grid.queue_draw();
+            if self.detail_mode() {
+                self.detail_grid.queue_draw();
+            } else {
+                self.grid.queue_draw();
+            }
         }
     }
 
@@ -1482,6 +1543,10 @@ impl DataPage {
         let Some(target) = self.inline_target() else {
             return;
         };
+        if self.detail_mode() {
+            self.reconcile_detail_editor(target);
+            return;
+        }
         if !self.grid.is_mapped() {
             return;
         }
@@ -1521,6 +1586,32 @@ impl DataPage {
                     .scroll_to(row as u32, None, gtk::ListScrollFlags::FOCUS, None)
             });
         }
+    }
+
+    fn reconcile_detail_editor(&self, target: EditTarget) {
+        if !self.detail_grid.is_mapped() {
+            return;
+        }
+        if self.detail_row.get() == Some(target.target.point.row)
+            && let Some(label) =
+                Self::edit_target_field(target).and_then(|field| self.detail_value_label(field))
+            && let Some(host) = label.parent()
+            && let Some(bounds) = host.compute_bounds(&self.detail_grid)
+            && self
+                .detail_grid
+                .pick(
+                    f64::from(bounds.x() + bounds.width() / 2.0),
+                    f64::from(bounds.y() + bounds.height() / 2.0),
+                    gtk::PickFlags::DEFAULT,
+                )
+                .is_some_and(|widget| widget == host || widget.is_ancestor(&host))
+        {
+            let focus = self.edit_parked_focus.replace(false);
+            self.mount_inline(&label, target, focus);
+            return;
+        }
+        self.park_inline_focus();
+        self.unmount_inline(None);
     }
 
     pub(super) fn edit_target_field(target: EditTarget) -> Option<usize> {

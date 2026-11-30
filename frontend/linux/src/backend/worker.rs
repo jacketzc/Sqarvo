@@ -296,8 +296,8 @@ pub enum Command {
     BrowseToOffset {
         /// 标签 ID。
         tab_id: TabId,
-        /// 起始行（0 起）。
-        offset: u64,
+        /// 起始行（0 起）；None 表示重读当前有效页。
+        offset: Option<u64>,
     },
     /// 下一页（QA 的滚行探测；界面翻页走 `BrowseToOffset`）。
     BrowseNextPage {
@@ -801,6 +801,7 @@ pub struct TableBrowse {
     request: Option<u64>,
     object: ObjectRef,
     query: BrowseQuery,
+    refresh_current: bool,
 }
 
 /// 表数据浏览的 worker 侧状态（cursor 只有这里持有，界面不接触）。
@@ -1220,7 +1221,15 @@ impl WorkerHandle {
     pub fn browse_to_offset(&self, tab_id: &str, offset: u64) {
         let _ = self.commands.send(Command::BrowseToOffset {
             tab_id: tab_id.to_owned(),
-            offset,
+            offset: Some(offset),
+        });
+    }
+
+    /// Read the last accepted offset and effective query in this tab's session.
+    pub fn refresh_table_page(&self, tab_id: &str) {
+        let _ = self.commands.send(Command::BrowseToOffset {
+            tab_id: tab_id.to_owned(),
+            offset: None,
         });
     }
 
@@ -2284,7 +2293,7 @@ async fn worker_loop(
                             active_session.client.clone(),
                             commands_tx.clone(),
                             tab_id.clone(),
-                            TableBrowse { generation, request: None, object, query },
+                            TableBrowse { generation, request: None, object, query, refresh_current: false },
                             None,
                         );
                     }
@@ -2314,7 +2323,7 @@ async fn worker_loop(
                             active_session.client.clone(),
                             commands_tx.clone(),
                             tab_id,
-                            TableBrowse { generation, request: None, object, query },
+                            TableBrowse { generation, request: None, object, query, refresh_current: false },
                             None,
                         );
                     }
@@ -2434,18 +2443,34 @@ async fn worker_loop(
                             eprintln!("[data] 忽略标签 {tab_id} 的跳页：{reason}");
                             continue;
                         }
+                        if tab.transaction.as_ref().is_some_and(|txn| txn.failed) {
+                            send_tab_table(&events, &tab_id, TableEvent::BrowseFailed(
+                                TableFailure::TransactionFailed {
+                                    message: crate::l10n::t("data_page.txn_failed_rollback_only").to_owned(),
+                                },
+                                None,
+                            )).await;
+                            continue;
+                        }
                         let Some(state) = tab.table.as_mut() else { continue };
                         browse_generation += 1;
                         let generation = browse_generation;
                         state.generation = generation;
                         state.loading = true;
                         let mut query = state.query.clone();
-                        query.offset = offset;
-                        query.include_total = offset == 0 && capabilities.totals();
+                        let refresh_current = offset.is_none();
+                        query.offset = offset.unwrap_or(state.query.offset);
+                        query.include_total = capabilities.totals() && if refresh_current {
+                            state.total_kind == crate::proto::services::v1::TotalKind::Exact as i32
+                        } else {
+                            query.offset == 0
+                        };
                         let object = state.object.clone();
                         let primary_key = state.primary_key.clone();
                         eprintln!(
-                            "[data] 标签 {tab_id} 跳页：offset={offset}，排序键 {} 个，筛选 {} 条",
+                            "[data] 标签 {tab_id} 浏览：offset={}，主动刷新={refresh_current}，计数={}，排序键 {} 个，筛选 {} 条",
+                            query.offset,
+                            query.include_total,
                             query.spec.sort.len(),
                             query.spec.filter.as_ref().map_or(0, |filter| filter.conditions.len())
                         );
@@ -2453,7 +2478,7 @@ async fn worker_loop(
                             active_session.client.clone(),
                             commands_tx.clone(),
                             tab_id,
-                            TableBrowse { generation, request: None, object, query },
+                            TableBrowse { generation, request: None, object, query, refresh_current },
                             Some(primary_key),
                         );
                     }
@@ -2467,7 +2492,7 @@ async fn worker_loop(
                         let next = state.query.offset + u64::from(state.query.page_size);
                         let _ = commands_tx.send(Command::BrowseToOffset {
                             tab_id: tab_id.clone(),
-                            offset: next,
+                            offset: Some(next),
                         });
                     }
                     Command::SetBrowse { tab_id, request, object, spec } => {
@@ -2518,7 +2543,7 @@ async fn worker_loop(
                             active_session.client.clone(),
                             commands_tx.clone(),
                             tab_id,
-                            TableBrowse { generation, request: Some(request), object: *object, query },
+                            TableBrowse { generation, request: Some(request), object: *object, query, refresh_current: false },
                             Some(primary_key),
                         );
                     }
@@ -3080,7 +3105,7 @@ async fn worker_loop(
                             let _ = events.send(Event::Tables(result)).await;
                         }
                         TaskUpdate::TableOpened { tab_id, browse, result } => {
-                            let TableBrowse { generation, object, mut query, request } = browse;
+                            let TableBrowse { generation, object, mut query, request, refresh_current } = browse;
                             let Some(tab) = tabs.get_mut(&tab_id) else { continue };
                             if !tab.is_ready() || !tab.table.as_ref().is_some_and(|state| {
                                 state.generation == generation && state.loading && state.object == object
@@ -3132,7 +3157,8 @@ async fn worker_loop(
                                         let mut skipped = opened.page.total_skipped;
                                         if kind == crate::proto::services::v1::TotalKind::Unknown as i32
                                             && !skipped
-                                            && query.offset > 0
+                                            && !query.include_total
+                                            && (query.offset > 0 || refresh_current)
                                             && let Some(state) = tab.table.as_ref()
                                                 && state.total_kind
                                                     != crate::proto::services::v1::TotalKind::Unknown as i32
@@ -4147,9 +4173,43 @@ fn spawn_open_table(
     tokio::spawn(async move {
         let first_number = browse.query.offset.saturating_add(1);
         let result = async {
-            let page = client
+            let mut page = client
                 .browse_table(&browse.object, &browse.query, first_number)
                 .await?;
+            if browse.refresh_current {
+                let pager = crate::browse_view::PagerState::new(
+                    page.offset,
+                    page.page_size,
+                    crate::browse_view::TotalInfo::from_proto(
+                        page.total_kind,
+                        page.total_rows,
+                        page.total_skipped,
+                    ),
+                    page.has_more,
+                    page.rows.len() as u64,
+                );
+                if let Some(offset) = pager.refresh_fallback() {
+                    eprintln!(
+                        "[data] 当前页越界：offset={}，仅回退一次到 {offset}",
+                        page.offset
+                    );
+                    let query = BrowseQuery {
+                        offset,
+                        include_total: false,
+                        ..browse.query.clone()
+                    };
+                    let mut fallback = client
+                        .browse_table(&browse.object, &query, offset.saturating_add(1))
+                        .await?;
+                    if fallback.rows.len() as u64 == page.total_rows.saturating_sub(offset)
+                        && !fallback.has_more
+                    {
+                        fallback.total_kind = page.total_kind;
+                        fallback.total_rows = page.total_rows;
+                    }
+                    page = fallback;
+                }
+            }
             let primary_key = match primary_key {
                 Some(primary_key) => primary_key,
                 None => client

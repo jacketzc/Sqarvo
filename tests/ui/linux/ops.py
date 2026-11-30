@@ -191,6 +191,14 @@ def open_table_for_qa(inst, name):
     return frame
 
 
+def discard_table_drafts(inst, frame):
+    """Confirm the active table's local discard through its native dialog."""
+    click(find_one(frame, role_in=("button",), name="放弃全部更改", timeout=8))
+    dialog = wait_dialog(inst.app, "放弃全部本地更改？")
+    click(find_one(dialog, role_in=("button",), name="放弃更改"))
+    wait_gone(lambda: find_dialog(inst.app, "放弃全部本地更改？"), 8, "discard confirmed")
+
+
 # ---------- SQL 页 ----------
 
 def query_tab_names(frame):

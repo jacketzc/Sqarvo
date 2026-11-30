@@ -2235,6 +2235,7 @@ impl TabSet {
             add: false,
             delete: false,
             apply: false,
+            undo: false,
             discard: false,
             refresh: false,
             cancel: false,
@@ -3182,6 +3183,11 @@ impl TabSet {
                 let worker = Rc::clone(&worker);
                 let id = id.clone();
                 Rc::new(move |offset: u64| worker.browse_to_offset(&id, offset))
+            },
+            refresh_page: {
+                let worker = Rc::clone(&worker);
+                let id = id.clone();
+                Rc::new(move || worker.refresh_table_page(&id))
             },
             set_browse: {
                 let worker = Rc::clone(&worker);
@@ -7568,6 +7574,9 @@ mod tests {
             rows: 3,
             page_index: 1,
             page_count: None,
+            total_kind: crate::proto::services::v1::TotalKind::Unknown,
+            has_page: true,
+            browse_block_reason: None,
             total_text: None,
             position_text: "第 1 页 · 本页 3 行".to_owned(),
             selection_mode: crate::data_page::SelectionMode::None,
@@ -7586,6 +7595,7 @@ mod tests {
             can_last: false,
             sort_filter_total: true,
             detail_mode: false,
+            detail_row_number: None,
         }
     }
 

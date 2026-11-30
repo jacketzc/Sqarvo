@@ -20,6 +20,7 @@ mod dialog;
 mod driver_form;
 mod export;
 mod export_ui;
+mod grid_style;
 mod icons;
 mod inspector;
 mod l10n;

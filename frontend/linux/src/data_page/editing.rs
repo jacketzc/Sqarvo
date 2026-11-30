@@ -199,15 +199,23 @@ impl DataPage {
             Some(ActiveEdit::Inline { input: InlineInput::Text { preedit, .. }, .. }) if preedit.get())
     }
 
+    pub(super) fn edit_scroll(&self) -> &gtk::ScrolledWindow {
+        if self.detail_mode() {
+            &self.detail_scroll
+        } else {
+            &self.grid_scroll
+        }
+    }
+
     pub(super) fn park_inline_focus(&self) {
-        if self
-            .grid
+        let scroll = self.edit_scroll();
+        if scroll
             .root()
             .and_then(|root| root.focus())
             .is_some_and(|focus| self.inline_contains(&focus))
         {
             self.edit_parked_focus.set(true);
-            self.grid_scroll.grab_focus();
+            scroll.grab_focus();
         }
     }
 

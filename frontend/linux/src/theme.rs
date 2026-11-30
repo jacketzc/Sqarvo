@@ -572,7 +572,7 @@ pub fn stylesheet_for(dark: bool, high_contrast: bool, tier: Tier) -> String {
             border-radius: {radius_md}px;
         }}
 
-        /* Only the table-browsing grid uses the lighter separators and S11 metrics. */
+        /* Table browsing, row details, and SQL results share the S11 grid theme. */
         @define-color sqarvo_data_grid_line {grid_line_color};
         window.{window_class} .sqarvo-data-grid-frame {{
             margin: 0 {grid_inset}px;
@@ -895,7 +895,6 @@ pub fn stylesheet_for(dark: bool, high_contrast: bool, tier: Tier) -> String {
             -gtk-icon-size: {objects_filter_icon}px;
             background-color: alpha(@sqarvo_navigation_fill, 0.5);
         }}
-        .sqarvo-workspace-ops {{ min-height: 0; }}
         .sqarvo-status-right {{ padding: 0 {gap_xl}px; }}
         .sqarvo-status-row {{ min-height: {tree_row}px; }}
         .sqarvo-status-bar button {{
@@ -916,6 +915,25 @@ pub fn stylesheet_for(dark: bool, high_contrast: bool, tier: Tier) -> String {
         }}
         window.{window_class} .sqarvo-pager-label {{
             font-size: {pager_font}px;
+        }}
+        window.{window_class} .sqarvo-workspace-ops {{
+            min-height: {table_bottom_height}px;
+            border-top: 0;
+            padding: 0 {table_bottom_padding}px;
+        }}
+        window.{window_class} .sqarvo-workspace-ops button.table-bottom-action,
+        window.{window_class} .sqarvo-workspace-ops menubutton.table-bottom-more > button {{
+            min-width: {table_bottom_button}px;
+            min-height: {table_bottom_button}px;
+            padding: 0;
+        }}
+        .sqarvo-workspace-ops button.table-bottom-apply:not(:disabled) {{
+            background-color: {tool_highlight_bg};
+            color: {tool_highlight_fg};
+        }}
+        .sqarvo-workspace-ops button.table-bottom-stop:not(:disabled) {{
+            background-color: alpha(@warning_color, 0.15);
+            color: @warning_color;
         }}
         .sqarvo-status-sep {{ min-height: {tree_row}px; }}
 
@@ -1262,6 +1280,9 @@ pub fn stylesheet_for(dark: bool, high_contrast: bool, tier: Tier) -> String {
         pager_button_min_width = m.pager_button_min_width,
         pager_font = m.pager_font,
         table_top_button = m.table_top_button,
+        table_bottom_height = m.table_bottom_height,
+        table_bottom_button = m.table_bottom_button,
+        table_bottom_padding = m.table_bottom_padding,
         table_tool_button_radius = m.table_tool_button_radius,
         table_tool_panel_radius = m.table_tool_panel_radius,
         table_tool_glyph = m.icon_box,

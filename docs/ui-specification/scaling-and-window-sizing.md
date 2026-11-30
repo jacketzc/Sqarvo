@@ -146,16 +146,23 @@ GTK 的逻辑坐标：
 三档内容宽分别为 332 / 415 / 498，Compact 外框目标约 358 个逻辑像素；工作区变窄时
 按可用空间收缩，字段名称可省略显示，选项保留完整名称。
 
+表数据工作区底栏独立使用 `table_bottom_height`、`table_bottom_button`、`table_bottom_icon`
+及 `table_bottom_item_gap`、`table_bottom_group_gap`、`table_bottom_padding`。底栏三档高度为
+32 / 40 / 48，按钮盒为 28 / 35 / 42，图标为 16 / 20 / 24。按中央区域实际分配先收纳读数，
+再将低频按钮移入更多行操作。行为见 [组件注册表](components/status_bar.toml)。
+
 表数据工作区的按行网格单独使用 `table_grid_row_height`、`table_grid_header_height`、
 `table_grid_font`、`table_grid_line` 和 `table_grid_inset`。行号基础宽度取
 `table_grid_row_number_width`，根据当前有效页的最大行号和状态前缀预留空间。
 自动列宽按 `table_grid_column_min` / `table_grid_column_max` 钳制并计入
 `table_grid_cell_padding`。`table_grid_resize_hit` 划定标题点击应避开的边缘区域，
 实际拖宽由 GTK 原生命中区处理。手动列宽可超过自动宽度上限，档位切换以最后一次
-用户设定的宽度及其原始档位为基准，切回原档恢复原值。Objects、查询结果及字段／值视图
-继续使用各自的原有度量。
+用户设定的宽度及其原始档位为基准，切回原档恢复原值。
 
-格内文本编辑沿用同一单元格的 `table_grid_font`、`font_weight_cell`、
+普通数据网格、单行字段／值和 SQL 查询结果共用上述 S11 网格的外围留白、表头、行高、字体、
+单元格内距和分隔线度量及主题 token。单行详情的字段列默认宽度取 `table_grid_column_max`。
+
+普通数据网格和单行详情的格内文本编辑沿用同一单元格的 `table_grid_font`、`font_weight_cell`、
 `table_grid_cell_padding` 与对齐规则，焦点仍用 `table_grid_line` 勾勒整格。
 
 导航标题、标题按钮与资源行使用 `navigation_header_height`、`navigation_header_button`、

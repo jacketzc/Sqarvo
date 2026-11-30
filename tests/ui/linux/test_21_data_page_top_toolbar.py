@@ -2,6 +2,7 @@
 
 from contextlib import closing
 import csv
+import re
 import sqlite3
 
 import pytest
@@ -115,7 +116,7 @@ def test_filter_sort_publish_only_success_and_retry(ui_instance):
                          10, "失败后原草稿可重试")
             A.window_action(frame, "win.refresh-table")
             A.wait_until(
-                lambda: any("重新浏览 s10_browse" in line and "排序键 0 个，筛选 1 条" in line
+                lambda: any("主动刷新=true" in line and "排序键 0 个，筛选 1 条" in line
                             for line in inst.log_text().splitlines())
                 and inst.log_text().count("数据页已就绪：offset=0，1 行") == 2,
                 15, "worker 重读使用失败之前的有效条件")
@@ -155,7 +156,9 @@ def test_columns_search_bulk_visibility_is_local(ui_instance):
 
 
 def rpc_count(inst, method):
-    return inst.log_text().splitlines().count(f"[qa.rpc] dispatch {method}")
+    # GLib can write a GTK warning to stderr in the middle of Rust's trace.
+    log = re.sub(r"\n\([^\n]+:\d+\): Gtk-WARNING \*\*:[^\n]*\n", "", inst.log_text())
+    return log.splitlines().count(f"[qa.rpc] dispatch {method}")
 
 
 def test_tx_configuration_read_only_and_rollback_default(ui_instance):
@@ -179,7 +182,7 @@ def test_tx_configuration_read_only_and_rollback_default(ui_instance):
         A.click(button(frame, "新增行：在当前表末尾新增一行"))
         A.wait_until(lambda: "sensitive" not in A.states(button(frame, "开始事务")),
                      5, "新行阻止 Begin")
-        A.click(button(frame, "撤销：放弃全部未提交的编辑与删除标记"))
+        ops.discard_table_drafts(inst, frame)
         A.wait_enabled(button(frame, "开始事务"), 8, "放弃后可配置事务")
         A.click(button(frame, "开始事务"))
         check = A.find_one(frame, role_in=("check box",), name="只读", timeout=8)

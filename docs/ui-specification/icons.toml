@@ -105,27 +105,38 @@ note = "空分组说明与提示"
 
 [[icon]]
 id = "action.add"
-linux = "list-add-symbolic"
+linux = "sqarvo-data-add-row-symbolic"
+note = "S15-R1 正式 v2 闭合填充轮廓，使用 GTK symbolic 主题前景。"
 
 [[icon]]
 id = "action.delete"
-linux = "list-remove-symbolic"
+linux = "sqarvo-data-delete-rows-symbolic"
+note = "S15-R1 正式 v2 闭合填充轮廓，使用 GTK symbolic 主题前景。"
 
 [[icon]]
 id = "action.apply"
-linux = "object-select-symbolic"
+linux = "sqarvo-data-apply-changes-symbolic"
+note = "S15-R1 正式 v2 闭合填充轮廓，使用 GTK symbolic 主题前景。"
+
+[[icon]]
+id = "action.undo"
+linux = "sqarvo-data-undo-change-symbolic"
+note = "S15-R1 正式 v2 闭合填充轮廓，使用 GTK symbolic 主题前景。"
 
 [[icon]]
 id = "action.discard"
-linux = "edit-undo-symbolic"
+linux = "sqarvo-data-discard-all-symbolic"
+note = "S15-R1 正式 v2 闭合填充轮廓，使用 GTK symbolic 主题前景。"
 
 [[icon]]
 id = "action.refresh"
-linux = "view-refresh-symbolic"
+linux = "sqarvo-data-refresh-page-symbolic"
+note = "S15-R1 正式 v2 闭合填充轮廓，使用 GTK symbolic 主题前景。"
 
 [[icon]]
 id = "action.cancel"
-linux = "media-playback-stop-symbolic"
+linux = "sqarvo-data-stop-symbolic"
+note = "S15-R1 正式 v2 闭合填充轮廓，使用 GTK symbolic 主题前景。"
 
 [[icon]]
 id = "action.filter"

@@ -6,6 +6,7 @@ import pytest
 import adapter as A
 import ops
 from ops import expect, step
+from test_22_data_page_grid import open_value_editor
 
 pytestmark = pytest.mark.sql
 
@@ -75,16 +76,29 @@ def test_selection_rerun_after_commit(ui_instance):
 
 
 def test_review_combined_close_keeps_sql_and_result_edits(ui_instance):
-    """tabs.strip.tab.close, tabs.close_dialog, tabs.close_dialog.cancel, shell.window."""
-    app = ui_instance("close_sql_result").start(
-        autoconnect=True, extra_args=("--qa-query-edit", "0:qty:91"),
-    )
+    """tabs.query.results.grid, tabs.strip.tab.close, tabs.close_dialog, shell.window."""
+    app = ui_instance("close_sql_result").start(autoconnect=True)
     frame = app.frame()
     ops.wait_connected(frame, "uitest.db")
     page = ops.open_sql_page(frame)
     editor = ops.write_sql(page, SQL)
     A.wait_enabled(A.find_one(page, role_in=("button",), name="执行"), 10)
     ops.execute_sql(page)
+    with step("edit_result_through_its_native_cell"):
+        A.wait_until(lambda: "结果可编辑：表 widgets" in app.log_text(), 12, "结果编辑已就绪")
+        name = A.find_one(page, role_in=("table cell",), name="nut")
+        row = name.get_parent()
+        A.mouse_click(A.find_one(name, role_in=("label",)))
+        A.wait_until(lambda: "selected" in A.states(row), 5, "结果行原生选中")
+        A.press_keys("Escape")
+        A.wait_until(lambda: "selected" not in A.states(row), 5, "Esc 清除结果选中")
+        card, field = open_value_editor(
+            frame, "10", editor_title="编辑 qty · INTEGER", grid=page,
+            activate=lambda cell: A.mouse_click(A.find_one(cell, role_in=("label",)), count=2),
+        )
+        A.set_text(field, "91")
+        A.click(A.find_one(card, role_in=("button",), name="应用"))
+        A.find_one(page, role_in=("table cell",), name="91", timeout=8)
     apply = A.find_one(frame, role_in=("button",), name="应用：提交所有脏行的变更", timeout=10)
     A.wait_enabled(apply, 12)
     before = ops.data_rows(page)
@@ -118,16 +132,52 @@ def test_execute_sql(app_connected):
 def test_query_result_values(app_connected):
     """结果值逐格核对：id/name/qty 与建库夹具一致。
 
-    注册表组件: tabs.query.results.grid。
+    注册表组件: tabs.query.results.grid, tabs.query.results.header。
     """
     frame, page = _run_query(app_connected, SQL)
     with step("verify_values"):
         rows = ops.wait_query_done(page, min_rows=3, timeout=20)
+        for title in ("id · INTEGER", "name · TEXT", "qty · INTEGER"):
+            A.find_one(page, role_in=("column header", "filler"), name=title)
         cells = {c for r in rows for c in r}
         expect({"bolt", "nut", "gear"} <= cells,
                "结果包含 bolt/nut/gear 三行", sorted(cells)[:12])
         expect({"10", "20", "5"} <= cells,
                "qty 值 10/20/5 出现在结果里", sorted(cells)[:12])
+
+    with step("query_preserves_typed_value_descriptions"):
+        ops.write_sql(page, "SELECT NULL AS v UNION ALL SELECT '' UNION ALL SELECT 'NULL' "
+                      "UNION ALL SELECT 123 UNION ALL SELECT x'00ff' "
+                      "UNION ALL SELECT 'truncated-' || hex(zeroblob(35000))")
+        ops.execute_sql(page)
+
+        def description(cell):
+            return A.find_one(cell, role_in=("label",)).get_description() or ""
+
+        truncated = A.find_one(page, role_in=("table cell",), name_contains="truncated-", timeout=20)
+        nulls = A.query(page, role_in=("table cell",), name="NULL")
+        expect(sorted("SQL NULL" in description(cell) for cell in nulls) == [False, True],
+               "结果网格区分 SQL NULL 与普通文本 NULL")
+        empty = A.find_one(page, role_in=("table cell",), name='""')
+        expect("空字符串" in description(empty), "结果网格保留空字符串语义")
+        A.find_one(page, role_in=("table cell",), name="123")
+        A.find_one(page, role_in=("table cell",), name_contains="0x00 FF")
+        expect("被截断" in description(truncated), "结果网格保留服务端截断说明")
+
+
+def test_query_result_scroll_loads_later_batches(ui_instance):
+    """tabs.query.results.grid, tabs.query.results.more: follow-up results remain scrollable."""
+    app = ui_instance("sql_stream")
+    script = app.home / "stream.sql"
+    script.write_text("WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL "
+                      "SELECT n+1 FROM seq WHERE n < 1201) SELECT 'stream-' || n FROM seq;")
+    app.start(autoconnect=True, extra_args=("--qa-sql-file", str(script), "--qa-execute",
+                                          "--qa-scroll-to-row", "1200"))
+    frame = app.frame()
+    with step("stream_scroll_to_later_result"):
+        A.wait_until(lambda: "已滚动到第 1200 行（已加载 1201 行）" in app.log_text(), 20,
+                     "按批读取后滚到最后一个结果")
+        A.find_one(frame, role_in=("table cell",), name="stream-1201", timeout=8)
 
 
 def test_error_query_shows_failure_state(app_connected):
@@ -203,7 +253,7 @@ def _require_width(acc, what):
 def test_results_view_tabs_exist_and_switch(app_connected):
     """三枚页签存在、可切；「结果」页回到网格时行数与 SELECT 一致；N=1 无结果集下拉。
 
-    注册表组件: tabs.query.results.views（a11y 组名「结果视图页签」）、
+    注册表组件: tabs.query.results、tabs.query.results.views（a11y 组名「结果视图页签」）、
     tabs.query.results.message、tabs.query.results.summary、
     tabs.query.results.result_picker（单个结果集时不出现）。
     """

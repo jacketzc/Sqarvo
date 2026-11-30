@@ -215,7 +215,7 @@ def test_table_layout_preserves_transaction_and_unsaved_edit(ui_instance):
         A.click(A.query(frame, role_in=("button",), name="开始事务")[-1])
         A.find_one(frame, role_in=("button",), name="回滚事务", timeout=15)
         A.click(button("新增行：在当前表末尾新增一行"))
-        apply = button("应用：提交所有脏行的变更")
+        apply = button("应用更改")
         A.wait_enabled(apply, 10, "unsaved row present")
         before = rpc_count()
         ops.expect(before > 0, "计数器已记录准备阶段 RPC", before)
@@ -230,7 +230,7 @@ def test_table_layout_preserves_transaction_and_unsaved_edit(ui_instance):
         A.window_action(frame, "win.reset-layout")
         ops.expect(client_size(frame) == (840, 600), "有活动事务的数据页支持 Compact 最小窗口", client_size(frame))
         ops.expect(button("回滚事务") is not None, "事务仍有效", ops.labels(frame))
-        ops.expect("sensitive" in A.states(button("应用：提交所有脏行的变更")),
+        ops.expect("sensitive" in A.states(button("应用更改")),
                    "未保存行仍在", ops.labels(frame))
         ops.expect(rpc_count() == before, "布局动作零新增数据库 RPC", (before, rpc_count()))
         center = group(frame, "工作区")
@@ -379,7 +379,8 @@ def test_bottom_state_follows_active_workspace(ui_instance):
         return A.find_one(center, role_in=("button",), name="下一页")
 
     def detail():
-        return A.find_one(center, role_in=("toggle button",), name_contains="字段 / 值")
+        return next(node for node in A.query(center, role_in=("toggle button",))
+                    if A.nm(node) in ("只看选中行", "显示所有行"))
 
     def add_row():
         return A.find_one(center, role_in=("button",), name="新增行：在当前表末尾新增一行")

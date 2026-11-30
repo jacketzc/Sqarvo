@@ -20,3 +20,8 @@ CREATE TABLE sqarvo_test_b.s11_grid_types (
 );
 INSERT INTO sqarvo_test_b.s11_grid_types
 VALUES (1, 12345678901234567890.1234567890, '2025-02-03', '{"ok":true}');
+
+-- MyISAM supplies a deterministic large TABLE_ROWS estimate for the pager.
+CREATE TABLE sqarvo_test_b.s15_pager (id INT PRIMARY KEY, payload VARCHAR(24)) ENGINE=MyISAM;
+INSERT INTO sqarvo_test_b.s15_pager
+SELECT seq, CONCAT('pager-', seq) FROM seq_1_to_100510;

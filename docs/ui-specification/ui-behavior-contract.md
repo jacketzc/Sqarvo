@@ -82,7 +82,7 @@ DDL 与表信息两页、状态与提示行）。表信息的显式刷新入口�
 | 下一个标签 | `Ctrl+Tab` | 选中 `AdwTabView` 的下一个标签；最后一个再往后**回绕到第一个**（`Objects` 也在循环里）。`AdwTabView` 自带的同名快捷键已摘掉，只剩这一条路径 | `src/ui.rs:305`、`src/ui.rs:4535`、`src/tabs.rs:2004` |
 | 上一个标签 | `Ctrl+Shift+Tab` | 与上一行反向：第一个再往前回绕到最后一个 | `src/ui.rs:306`、`src/ui.rs:4544`、`src/tabs.rs:2004` |
 | 直选第 N 个标签 | `Alt+1`…`Alt+9` | 选中第 N 个标签（1 起，`Objects` 算第 1 个）；超出当前标签数时**什么都不做**（不弹框、不崩），只记一行 `[tabs] Alt+3：只有 2 个标签，忽略` | `src/ui.rs:307-309`、`src/ui.rs:4554-4566`、`src/tabs.rs:2024` |
-| 刷新当前表 / 对象树 | `F5` | 当前标签是表数据页 → 刷当前表（保持排序 / 筛选、回到第 1 页；未确认输入或本地草稿阻止表与 Inspector 刷新）；否则刷整棵对象树；Objects 活动时也刷新其当前范围。**菜单里已不列「视图 → 刷新」**，只保留这条快捷键 | `src/ui.rs:296`、`src/ui.rs:2422-2457`、`src/ui.rs:4582` |
+| 刷新当前表 / 对象树 | `F5` | 当前标签是表数据页 → 读取当前有效页（保持已应用排序 / 筛选，每页大小与列视图；操作受阻时表与 Inspector 均不刷新）；否则刷整棵对象树；Objects 活动时也刷新其当前范围。**菜单里已不列「视图 → 刷新」**，只保留这条快捷键 | `src/ui.rs:296`、`src/ui.rs:2422-2457`、`src/ui.rs:4582` |
 | 聚焦导航搜索 | `Ctrl+F` | 工作区外壳中请求展开导航并聚焦对象树搜索框 | `src/ui.rs`（`win.focus-search`） |
 | 聚焦 Objects 检索 | `Ctrl+Shift+F` | 固定 Objects 页活动时聚焦页内检索框 | `src/ui.rs`（`win.focus-objects-filter`） |
 | 清除 Objects 检索 | `Esc` | 检索框内清空关键词，保持输入焦点 | `src/tabs.rs::ObjectsPage::new` |

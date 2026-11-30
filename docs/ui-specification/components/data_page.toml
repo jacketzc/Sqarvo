@@ -267,14 +267,14 @@ source = "src/data_page.rs:6663、src/data_page.rs:2844、src/data_page.rs:3241"
 [[component.interaction]]
 trigger = "load"
 precondition = "新增行提交失败（NOT NULL 字段留空，整批回滚）"
-result = "过程消息写全文「插入失败：列 X 不能为空；整批已回滚，库里 0 行变化（错误码）· 草稿保留可重试」（error 色调），窄时省略号缩略、悬停该文本给全文；不在工具条与编辑器之间新增横幅 / 逐行错误列表，不给「重启 Sqarvo」"
-source = "src/data_page.rs:3558、src/backend/table.rs:568"
+result = "过程消息写全文「插入失败：列 X 不能为空；整批已回滚，库里 0 行变化（错误码）· 草稿保留可重试」（error 色调）。同次应用还有编辑或删除时，消息以「本次更改未应用。」开头。窄时省略号缩略、悬停该文本给全文；不在工具条与编辑器之间新增横幅 / 逐行错误列表，不给「重启 Sqarvo」"
+source = "src/data_page.rs::show_inserted"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "995f8fc8b50e"
+spec_hash = "6d1ec48fa2f0"
 commit = ""
-evidence = "tests/ui/linux/test_09_data_page_status_cluster.py：最近操作留在状态圆点；tests/ui/linux/test_21_data_page_top_toolbar.py：旧结果与失败提示、状态解锁。"
+evidence = "tests/ui/linux/test_09_data_page_status_cluster.py：最近操作留在状态圆点；tests/ui/linux/test_21_data_page_top_toolbar.py：旧结果与失败提示、状态解锁。 单独新增与混合草稿回滚均在过程消息点名必填列，混合草稿明确本次更改未应用并保留新增与待删除行。tests/ui/linux/results/run.UekT3ERw/report.json"
 
 [[component]]
 id = "data_page.toolbar.status_dot"
@@ -1024,11 +1024,12 @@ kind = "container"
 status = "active"
 a11y.name = "字段 / 值视图"
 style.slot = "workspace.content"
-style.metrics = ["row_height_data", "frame_border_width", "radius_lg"]
+style.metrics = ["table_grid_row_height", "table_grid_header_height", "table_grid_font", "font_weight_cell", "font_weight_title", "table_grid_cell_padding", "table_grid_column_max", "table_grid_line", "table_grid_inset"]
+style.tokens = ["theme_bg_color", "theme_fg_color", "sqarvo_data_grid_line"]
 impl_notes = [
-  "与网格共用同一块表格外框（sqarvo-table-frame），由视图栈切换；进场是 120ms 交叉淡入。",
-  "两列：字段（220，可拖）与值（自适应）；行 = 该行的每个字段，值取**当前值**（含未提交编辑），显示文本与网格**同一份**（NULL 为 NULL；空串在 Linux 写空引号串、Windows 留空）。220 是代码常量，未进 metrics。",
-  "单格取所属行，多格取有效焦点行，整行选区取结果顺序中首个选中行。切换只读当前页和本地草稿。",
+  "与普通数据网格共用 S11 外围留白、背景、字体、表头、行高、单元格内距和分隔线；同一视图栈内切换。",
+  "字段列为普通文本，默认取 table_grid_column_max；值列自适应。两列均可调整列宽。每行对应记录的一个字段，值列读取同一 CellView，含数值对齐、NULL、空字符串、截断、当前草稿和标记删除状态。",
+  "单格取所属行，多格取有效焦点行，单行取该行，多行取结果顺序首个选中行。隐列仍显示当前值，切换零新增 RPC。",
   "入口包括状态栏分页器前的 toggle（status_bar.row1.detail_toggle）与原生行菜单的「行详情」（data_page.row_menu.details），共用同一动作。",
 ]
 
@@ -1047,13 +1048,13 @@ source = "src/data_page.rs:2074、src/data_page.rs:2094"
 [[component.interaction]]
 trigger = "double_click"
 precondition = "「值」列、该值可改（不是只读连接 / 只读事务 / 截断列 / 已标记删除的行）"
-result = "打开与网格同一个编辑器（按页内行身份和字段定位，应用时复核目标）；改完立即按当前值重填整页（日志「详情第 N 行：id=2 · name=…」），提交仍走「提交」与脏行守卫"
-source = "src/data_page.rs:700、src/data_page.rs:765"
+result = "按页内行身份和字段打开普通网格同款格内编辑器或完整弹层，应用时复核目标。确认输入、Undo 和标记删除后，值列更新当前草稿及状态，应用由现有草稿守卫控制。"
+source = "src/data_page.rs::detail_cell_factory / fill_detail；src/data_page/editing.rs::start_grid_editor"
 
 [[component.interaction]]
 trigger = "load"
-precondition = "无选区 / 换表 / 重新读取 / 旧目标失效"
-result = "没有有效目标时禁用切换，旧目标失效时回到按行浏览并清空详情"
+precondition = "无选区 / 换表 / 成功刷新或翻页 / 旧目标失效"
+result = "没有有效目标时禁用切换，旧目标失效时回到按行浏览并清空详情；读取失败保留最近一次有效详情"
 source = "src/data_page.rs:2074、src/data_page.rs:4304"
 
 [[component.interaction]]
@@ -1070,9 +1071,9 @@ source = "src/data_page/clipboard.rs::run_grid_command + src/data_page.rs::toggl
 
 [component.sync.linux]
 state = "done"
-spec_hash = "37571e669885"
+spec_hash = "0797900e7565"
 commit = ""
-evidence = "隔离 test_25_data_page_clipboard.py 验证只读行菜单进入字段 / 值视图。test_23_data_page_selection.py 验证现有状态栏入口、稳定焦点行、回切及本地详情编辑。"
+evidence = "X16.5：右击行和格、字段/值编辑、读写和只读往返及零表 RPC。另验全部隐藏、SQL NULL 和截断值。tests/ui/linux/results/run.xqdLSFiJ/report.json。tests/ui/linux/results/run.5BWoPTC4/report.json S15-R2：三档往返、数值格内编辑与撤销、完整弹层、草稿与只读保护、特殊值、标删保护及零额外 RPC 通过。tests/ui/linux/results/run.6sZRyalz/report.json"
 
 [[component]]
 id = "data_page.filter_panel"

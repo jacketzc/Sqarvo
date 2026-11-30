@@ -707,13 +707,13 @@ impl PagerState {
         self.has_more
     }
 
-    /// 是否能去末页（需要知道总数）。
+    /// 是否能去末页（需要精确总数）。
     #[must_use]
     pub fn can_last(self) -> bool {
-        let Some(count) = self.page_count() else {
-            return false;
-        };
-        count > self.page_index()
+        self.total.kind == TotalKind::Exact
+            && self
+                .page_count()
+                .is_some_and(|count| count > self.page_index())
     }
 
     /// 首页 offset。
@@ -734,11 +734,23 @@ impl PagerState {
         self.offset + u64::from(self.page_size)
     }
 
-    /// 末页 offset（总数未知时 `None`）。
+    /// 末页 offset（仅精确总数可定位）。
     #[must_use]
     pub fn last_offset(self) -> Option<u64> {
-        let count = self.page_count()?;
-        Some((count.saturating_sub(1)) * u64::from(self.page_size))
+        if self.total.kind != TotalKind::Exact {
+            return None;
+        }
+        Some(
+            self.total.rows.saturating_sub(1) / u64::from(self.page_size)
+                * u64::from(self.page_size),
+        )
+    }
+
+    /// A fresh exact total can establish that an empty non-first page no longer exists.
+    pub fn refresh_fallback(self) -> Option<u64> {
+        (self.rows == 0 && !self.has_more && self.offset > 0 && self.offset >= self.total.rows)
+            .then(|| self.last_offset())
+            .flatten()
     }
 
     /// 页码文案：`第 1 / 3 页`（页数未知时只给当前页）。
@@ -1321,6 +1333,21 @@ mod tests {
         assert!(!pager.can_last(), "总数未知时不给末页");
         assert_eq!(pager.last_offset(), None);
         assert_eq!(pager.position_text(), "第 1–500 行");
+    }
+
+    #[test]
+    fn refresh_fallback_requires_fresh_exact_evidence() {
+        let total = |kind, rows| TotalInfo::from_proto(kind as i32, rows, false);
+        let deep = |kind, rows| PagerState::new(1000, 500, total(kind, rows), false, 0);
+        assert_eq!(deep(TotalKind::Exact, 501).refresh_fallback(), Some(500));
+        assert_eq!(deep(TotalKind::Exact, 0).refresh_fallback(), Some(0));
+        assert_eq!(deep(TotalKind::Exact, 1001).refresh_fallback(), None);
+        for kind in [TotalKind::Estimate, TotalKind::Unknown] {
+            assert_eq!(deep(kind, 0).refresh_fallback(), None);
+            let page = PagerState::new(1000, 500, total(kind, 100), true, 500);
+            assert!(!page.can_last());
+            assert!(page.can_first() && page.can_previous() && page.can_next());
+        }
     }
 
     #[test]

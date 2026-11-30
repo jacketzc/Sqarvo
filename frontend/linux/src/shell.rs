@@ -14,6 +14,9 @@ use crate::l10n;
 use crate::layout::{self, Allocation, Gap, Panel, PanelLayout, gap};
 use crate::tabs::KindShortcut;
 
+mod workspace_operations;
+use workspace_operations::{OpsContext, WorkspaceOperations};
+
 // 区域 02 的按钮 tooltip：后端就绪与否两套文案（禁用时必须说明原因）都在
 // `l10n/shell.toml`（#199：文案进 catalog，`zh` 与迁移前逐字节相等）。
 
@@ -84,7 +87,7 @@ impl Shell {
                 "shell.layout_navigation",
             ))]);
         center.append(&handlers.work_area);
-        center.append(&status.row_one);
+        center.append(&status.operations.viewport);
         let work_pane = gtk::Paned::new(gtk::Orientation::Horizontal);
         work_pane.set_start_child(Some(&center));
         work_pane.set_end_child(Some(&inspector));
@@ -1010,24 +1013,8 @@ impl Toolbar {
 /// Window status and the existing workspace operation controls.
 pub struct StatusBar {
     root: gtk::Box,
-    add: gtk::Button,
-    delete: gtk::Button,
-    apply: gtk::Button,
-    discard: gtk::Button,
-    refresh: gtk::Button,
-    cancel: gtk::Button,
-    pager_summary: gtk::Label,
-    /// 展示形式切换（按行 / 单行「字段 · 值」）；选中态由快照同步。
-    detail_toggle: gtk::ToggleButton,
-    /// 分页器按钮（首页 / 上页 / 下页 / 末页），顺序与 `PagerAction` 对应。
-    pager_buttons: RefCell<Vec<gtk::Button>>,
-    /// 选中行数（`N selected`）。
-    selected_label: gtk::Label,
-    /// 最后刷新时刻（相对时间由定时器重算）。
+    operations: Rc<WorkspaceOperations>,
     last_refresh_at: Cell<Option<Instant>>,
-    row_one: gtk::Box,
-    row_one_middle: gtk::Box,
-    row_one_right: gtk::Box,
     row_two: gtk::Box,
     row_two_left: gtk::Box,
     row_two_right: gtk::Box,
@@ -1041,194 +1028,11 @@ pub struct StatusBar {
     idle_summary: RefCell<Option<String>>,
     /// 当前是否有表标签：决定 `session` 这一格要不要出现。
     has_table: Cell<bool>,
-    /// 行 1 现在挂在哪种页上：决定「取消」这枚两用按钮的语义、tooltip 与可访问名。
-    ops_context: Cell<OpsContext>,
-}
-
-/// 行操作组当前挂在哪种页上（行 1 的「取消」是两用的：数据页中止提交批次、查询页
-/// 取消查询；停在 Objects 页时两者都不成立）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum OpsContext {
-    /// 表数据页。
-    Table,
-    /// 查询标签页。
-    Query,
-    /// `Objects` 页 / 启动态：没有可取消的东西。
-    None,
-}
-
-/// 行 1「取消」的文案（纯函数，单测覆盖三种上下文）：
-/// `(按钮语义, 置灰原因)`。数据页保持原有口径（原因来自 `RowOpsState.reason`），
-/// 查询页用它自己的一句「当前没有执行中的查询」。
-#[must_use]
-fn cancel_copy(context: OpsContext) -> (&'static str, Option<&'static str>) {
-    match context {
-        OpsContext::Query => (
-            l10n::t("status_bar.cancel_query_tip"),
-            Some(l10n::t("status_bar.cancel_query_idle")),
-        ),
-        OpsContext::Table | OpsContext::None => (l10n::t("status_bar.cancel_batch_tip"), None),
-    }
 }
 
 impl StatusBar {
     fn new(on_row_op: Rc<dyn Fn(RowOp)>, on_page: Rc<dyn Fn(PagerAction)>) -> Rc<Self> {
-        // ---- 行 1 ------------------------------------------------------------
-        let ops_row = gtk::Box::new(gtk::Orientation::Horizontal, gap(Gap::None));
-        ops_row.add_css_class("linked");
-        ops_row.set_valign(gtk::Align::Center);
-
-        // v0.2.3.3：行操作只用图标 + tooltip（同一段文字同时登记为可访问名）。
-        // 六个动作语义固定：新增 / 删除 / 应用 / 撤销 / 刷新 / 取消。图标尺寸只有一个
-        // 来源：`layout::ICON_BOX`（基准就是这里的 `+`）——长宽都不超过它，且与它相等；
-        // 命中区统一，不按单个字形调大小。
-        let make_op = |icon: &str, tooltip: &str, op: RowOp| {
-            let button = crate::icons::button(icon, tooltip);
-            button.set_sensitive(false);
-            let handler = Rc::clone(&on_row_op);
-            button.connect_clicked(move |_| handler(op));
-            ops_row.append(&button);
-            button
-        };
-        let add = make_op(
-            "list-add-symbolic",
-            l10n::t("status_bar.op_add_tip"),
-            RowOp::Add,
-        );
-        let delete = make_op(
-            "list-remove-symbolic",
-            l10n::t("status_bar.op_delete_tip"),
-            RowOp::Delete,
-        );
-        let apply = make_op(
-            "object-select-symbolic",
-            l10n::t("status_bar.op_apply_tip"),
-            RowOp::Apply,
-        );
-        let discard = make_op(
-            "edit-undo-symbolic",
-            l10n::t("status_bar.op_discard_tip"),
-            RowOp::Discard,
-        );
-        let refresh = make_op(
-            "view-refresh-symbolic",
-            l10n::t("status_bar.op_refresh_tip"),
-            RowOp::Refresh,
-        );
-        let cancel = make_op(
-            // 「取消」用实心方块（原本的 `process-stop-symbolic` 在 Yaru 是八边形、
-            // 在 Adwaita 是叉号，两套主题两种样子，也不是「停止」的通用形态）。
-            "media-playback-stop-symbolic",
-            l10n::t("status_bar.op_cancel_tip"),
-            RowOp::Cancel,
-        );
-
-        let ops_separator = gtk::Separator::new(gtk::Orientation::Vertical);
-        ops_separator.set_size_request(-1, 18);
-        ops_separator.set_valign(gtk::Align::Center);
-        ops_separator.add_css_class("sqarvo-status-sep");
-
-        // 分页器（#118）：offset 分页 + 页码只读显示。按钮把动作交给当前数据页，
-        // 由数据页决定目标 offset（并在有未提交更改时拒绝）。
-        let pager_summary = gtk::Label::new(Some(l10n::t("status_bar.pager_idle")));
-        pager_summary.add_css_class("dim-label");
-        // 与 `+` 那一档按钮视觉对齐：字号 12（见 theme.rs 的 `.sqarvo-pager-label`）。
-        pager_summary.add_css_class("sqarvo-pager-label");
-        pager_summary.set_valign(gtk::Align::Center);
-        let pager = gtk::Box::new(gtk::Orientation::Horizontal, gap(Gap::None));
-        pager.add_css_class("linked");
-        // 翻页箭头按字号高度排版（见 theme.rs 的 `.sqarvo-pager button` 覆盖）。
-        pager.add_css_class("sqarvo-pager");
-        pager.set_valign(gtk::Align::Center);
-        let mut pager_buttons: Vec<gtk::Button> = Vec::new();
-        for (icon, action, tip) in [
-            // 首页 / 末页用自有图标 `|<` / `>|`：主题的双尖括号 `«` / `»` 与相邻的
-            // `‹` / `›` 只差一条线，压到 11px 后读不出是两档不同的动作。
-            (
-                crate::icons::FIRST_PAGE,
-                PagerAction::First,
-                l10n::t("status_bar.pager_first"),
-            ),
-            (
-                crate::icons::PAGE_PREV,
-                PagerAction::Previous,
-                l10n::t("status_bar.pager_previous"),
-            ),
-            (
-                crate::icons::PAGE_NEXT,
-                PagerAction::Next,
-                l10n::t("status_bar.pager_next"),
-            ),
-            (
-                crate::icons::LAST_PAGE,
-                PagerAction::Last,
-                l10n::t("status_bar.pager_last"),
-            ),
-        ] {
-            let button = gtk::Button::from_icon_name(icon);
-            button.add_css_class("flat");
-            button.set_sensitive(false);
-            button.set_tooltip_text(Some(tip));
-            let pager_handler = Rc::clone(&on_page);
-            button.connect_clicked(move |_| pager_handler(action));
-            pager.append(&button);
-            pager_buttons.push(button);
-        }
-        let pager_box = gtk::Box::new(gtk::Orientation::Horizontal, gap(Gap::Sm));
-        pager_box.set_valign(gtk::Align::Center);
-        pager_box.append(&pager);
-        pager_box.append(&pager_summary);
-        pager_box.set_tooltip_text(Some(l10n::t("status_bar.pager_note")));
-
-        // 展示形式切换（v0.2.5）：分页器**前方**。默认按行浏览；有行选中时可按下去，
-        // 数据网格换成「字段 | 值」两列（只讲选中的那一行）。再按一次切回。
-        // 它是 toggle：选中态由数据页的快照（`StatusSnapshot.detail_mode`）推回来，
-        // 不在这里自己记状态——否则切标签 / 换表后按钮和屏幕会各说一套。
-        let detail_toggle = gtk::ToggleButton::new();
-        detail_toggle.set_icon_name("view-dual-symbolic");
-        detail_toggle.add_css_class("flat");
-        detail_toggle.add_css_class("sqarvo-detail-toggle");
-        detail_toggle.set_valign(gtk::Align::Center);
-        detail_toggle.set_sensitive(false);
-        detail_toggle.set_tooltip_text(Some(l10n::t("status_bar.detail_tip")));
-        {
-            let handler = Rc::clone(&on_row_op);
-            // 只把「用户按了这一下」交给数据页；选中态由快照回来（可在回调里被纠正）。
-            detail_toggle.connect_clicked(move |_| handler(RowOp::ToggleDetail));
-        }
-
-        // 「N selected」：多选时必须能一眼看到选了几行（状态栏右）。
-        let selected_label = gtk::Label::new(None);
-        selected_label.add_css_class("dim-label");
-        selected_label.set_valign(gtk::Align::Center);
-        selected_label.set_visible(false);
-
-        // 行 1 分两组：行操作 │ 选中数 + 分页器。
-        //
-        // 「对象树 / 平铺」切换**不放这里**：平铺列表删除后它也随之移除；960×640
-        // 下把它放进状态栏也会把右组顶出窗口右边缘。状态栏只保留分页器。
-        // 行 1 从左起就是行操作：左侧那一列已经整块留给对象树（竖分割线延伸到底），
-        // 「连接过滤」与它前面的分割线在 v0.2.3.3 一并移除。
-        let row_one_middle = gtk::Box::new(gtk::Orientation::Horizontal, gap(Gap::None));
-        row_one_middle.append(&ops_row);
-
-        let row_one_right = gtk::Box::new(gtk::Orientation::Horizontal, gap(Gap::Md));
-        row_one_right.append(&selected_label);
-        row_one_right.append(&detail_toggle);
-        row_one_right.append(&pager_box);
-
-        let row_one = gtk::Box::builder()
-            .orientation(gtk::Orientation::Horizontal)
-            .spacing(gap(Gap::Md))
-            .accessible_role(gtk::AccessibleRole::Group)
-            .build();
-        row_one.add_css_class("sqarvo-status-row");
-        row_one.append(&row_one_middle);
-        let spacer_one = gtk::Box::new(gtk::Orientation::Horizontal, gap(Gap::None));
-        spacer_one.set_hexpand(true);
-        row_one.append(&spacer_one);
-        row_one.append(&row_one_right);
-
+        let operations = WorkspaceOperations::new(on_row_op, on_page);
         // ---- 行 2 ------------------------------------------------------------
         // 行 2 的左侧文案用 ASCII 冒号：全角「：」会带来中文字体的行盒高度，
         // 和右侧纯拉丁的「Last Refresh:」不在同一条基线上（实测偏高 2px）。
@@ -1292,28 +1096,10 @@ impl StatusBar {
         root.add_css_class("sqarvo-status-right");
         root.set_valign(gtk::Align::End);
         root.append(&row_two);
-        row_one.add_css_class("sqarvo-status-bar");
-        row_one.add_css_class("sqarvo-workspace-ops");
-        row_one.update_property(&[gtk::accessible::Property::Label(l10n::t(
-            "shell.layout_operations",
-        ))]);
-
         Rc::new(Self {
             root,
-            add,
-            delete,
-            apply,
-            discard,
-            refresh,
-            cancel,
-            pager_summary,
-            detail_toggle: detail_toggle.clone(),
-            pager_buttons: RefCell::new(pager_buttons),
-            selected_label,
+            operations,
             last_refresh_at: Cell::new(None),
-            row_one,
-            row_one_middle,
-            row_one_right,
             row_two,
             row_two_left,
             row_two_right,
@@ -1324,7 +1110,6 @@ impl StatusBar {
             connection: RefCell::new(None),
             idle_summary: RefCell::new(None),
             has_table: Cell::new(false),
-            ops_context: Cell::new(OpsContext::None),
         })
     }
 
@@ -1337,14 +1122,11 @@ impl StatusBar {
     /// 返回控件克隆，调用方只在布局稳定后读取几何，不参与显隐与业务逻辑。
     pub fn audit_groups(&self) -> Vec<(&'static str, gtk::Widget)> {
         vec![
-            ("状态栏 行1 整行", self.row_one.clone().upcast()),
-            (
-                "状态栏 行1 操作组(新增·删除·应用·撤销·刷新·取消)",
-                self.row_one_middle.clone().upcast(),
-            ),
+            ("状态栏 行1 整行", self.operations.row.clone().upcast()),
+            ("工作区底栏 行操作", self.operations.left.clone().upcast()),
             (
                 "状态栏 行1 右组(分页器)",
-                self.row_one_right.clone().upcast(),
+                self.operations.right.clone().upcast(),
             ),
             ("状态栏 行2 整行", self.row_two.clone().upcast()),
             (
@@ -1360,87 +1142,7 @@ impl StatusBar {
 
     /// 数据页快照：行操作可用性、记录位置、事务徽标、分页器与选中数。
     pub fn apply_snapshot(&self, snapshot: &StatusSnapshot) {
-        self.ops_context.set(OpsContext::Table);
-        self.detail_toggle.set_active(snapshot.detail_mode);
-        self.apply_row_ops(&snapshot.row_ops);
-        // 分页器只在有表时出现：没有表就整格隐藏，不用「未打开表」占位。
-        let pager_text = match (&snapshot.table, snapshot.state) {
-            (None, _) => None,
-            (Some(_), DataState::Loading) => Some(l10n::t("status_bar.pager_loading").to_owned()),
-            (Some(_), DataState::Error) => Some(l10n::t("status_bar.pager_error").to_owned()),
-            (Some(_), DataState::Disconnected) => {
-                Some(l10n::t("status_bar.pager_disconnected").to_owned())
-            }
-            (Some(_), _) => {
-                // 页码只读显示；总数按三态（共 N / 约 N / 无）——能力位为 false 时不显示总数。
-                let mut text = l10n::tf(
-                    "status_bar.pager_page",
-                    &[("page", snapshot.page_index.max(1).to_string())],
-                );
-                if let Some(count) = snapshot.page_count {
-                    text = l10n::tf(
-                        "status_bar.pager_page_of",
-                        &[
-                            ("page", snapshot.page_index.max(1).to_string()),
-                            ("total", count.max(1).to_string()),
-                        ],
-                    );
-                }
-                if let Some(total) = &snapshot.total_text {
-                    text.push_str(&format!(" · {total}"));
-                }
-                Some(text)
-            }
-        };
-        self.pager_summary
-            .set_text(pager_text.as_deref().unwrap_or(""));
-        self.pager_summary.set_visible(pager_text.is_some());
-        // 翻页按钮：只按快照里的可用性；没有表时全部禁用。
-        let pager_buttons = self.pager_buttons.borrow().clone();
-        for (button, enabled, tip) in [
-            (
-                &pager_buttons[0],
-                snapshot.can_first,
-                l10n::t("status_bar.pager_first"),
-            ),
-            (
-                &pager_buttons[1],
-                snapshot.can_previous,
-                l10n::t("status_bar.pager_previous"),
-            ),
-            (
-                &pager_buttons[2],
-                snapshot.can_next,
-                l10n::t("status_bar.pager_next"),
-            ),
-            (
-                &pager_buttons[3],
-                snapshot.can_last,
-                l10n::t("status_bar.pager_last"),
-            ),
-        ] {
-            button.set_sensitive(
-                enabled && snapshot.table.is_some() && snapshot.state != DataState::Disconnected,
-            );
-            button.update_property(&[gtk::accessible::Property::Label(tip)]);
-            button.set_tooltip_text(Some(if snapshot.unconfirmed_input {
-                l10n::t("data_page.edit_pending")
-            } else {
-                tip
-            }));
-        }
-        let selected = snapshot.selected_count;
-        let key = if snapshot.selection_mode == crate::data_page::SelectionMode::Cells {
-            "status_bar.selected_cell_count"
-        } else {
-            "status_bar.selected_row_count"
-        };
-        self.selected_label.set_text(&l10n::tf_n(
-            key,
-            selected as i64,
-            &[("n", selected.to_string())],
-        ));
-        self.selected_label.set_visible(selected > 0);
+        self.operations.apply_table(snapshot);
         self.has_table.set(snapshot.table.is_some());
         self.last_refresh_at.set(snapshot.last_refresh);
         self.last_refresh
@@ -1477,136 +1179,28 @@ impl StatusBar {
         ));
     }
 
-    /// 行操作按钮组：可用性与页内按钮完全一致，全部禁用时用 tooltip 说明原因。
-    ///
-    /// 「取消」是唯一一枚**两用**按钮（改动确认单 #7）：查询页取消查询、数据页中止提交
-    /// 批次、停在 `Objects` 页两者都不成立。语义、tooltip 与可访问名都按当前页切换——
-    /// 只改文案不改动作会让用户点了一枚说着「取消查询」却去回滚批次的按钮。
-    pub fn apply_row_ops(&self, ops: &RowOpsState) {
-        for (button, enabled, base) in [
-            (&self.add, ops.add, l10n::t("status_bar.row_op_add_base")),
-            (
-                &self.delete,
-                ops.delete,
-                l10n::t("status_bar.row_op_delete_base"),
-            ),
-            (
-                &self.apply,
-                ops.apply,
-                l10n::t("status_bar.row_op_apply_base"),
-            ),
-            (
-                &self.discard,
-                ops.discard,
-                l10n::t("status_bar.row_op_discard_base"),
-            ),
-            (
-                &self.refresh,
-                ops.refresh,
-                l10n::t("status_bar.row_op_refresh_base"),
-            ),
-        ] {
-            button.set_sensitive(enabled);
-            let tooltip = match &ops.reason {
-                Some(reason) if !enabled => l10n::tf(
-                    "status_bar.row_op_unavailable",
-                    &[("base", base.to_owned()), ("reason", reason.clone())],
-                ),
-                _ => base.to_owned(),
-            };
-            button.set_tooltip_text(Some(&tooltip));
-        }
-        {
-            let context = self.ops_context.get();
-            let (base, idle_reason) = cancel_copy(context);
-            self.cancel.set_sensitive(ops.cancel);
-            let tooltip = if ops.cancel {
-                base.to_owned()
-            } else {
-                // 查询页：原因固定是「当前没有执行中的查询」（与结果区五态无关）；
-                // 数据页 / Objects 页：沿用原有的 `RowOpsState.reason`，一字不改。
-                match idle_reason.or(ops.reason.as_deref()) {
-                    Some(reason) => l10n::tf(
-                        "status_bar.row_op_unavailable",
-                        &[("base", base.to_owned()), ("reason", reason.to_owned())],
-                    ),
-                    None => base.to_owned(),
-                }
-            };
-            self.cancel.set_tooltip_text(Some(&tooltip));
-            self.cancel
-                .update_property(&[gtk::accessible::Property::Label(tooltip.as_str())]);
-        }
-        // 展示形式切换：只跟「有没有选中行」走（只读连接也能看详情）。
-        self.detail_toggle.set_sensitive(ops.detail);
-        let toggle_tip = match &ops.reason {
-            Some(reason) if !ops.detail => l10n::tf(
-                "status_bar.detail_unavailable",
-                &[("reason", reason.clone())],
-            ),
-            _ if !ops.detail => l10n::t("status_bar.detail_need_selection").to_owned(),
-            _ if self.detail_toggle.is_active() => {
-                l10n::t("status_bar.detail_switch_back").to_owned()
-            }
-            _ => l10n::t("status_bar.detail_tip").to_owned(),
-        };
-        self.detail_toggle.set_tooltip_text(Some(&toggle_tip));
-        self.detail_toggle
-            .update_property(&[gtk::accessible::Property::Label(&toggle_tip)]);
-    }
-
-    /// 当前标签没有表格（Objects / 查询标签）：分页器与记录位置整格隐藏，
-    /// 行操作全部禁用并用 tooltip 说明原因——不留下「看起来能点」的按钮。
-    /// 查询标签：没有分页器，但行操作组按结果是否可编辑生效（v0.2.5）。
     pub fn show_query_ops(&self, ops: &RowOpsState) {
         self.clear_table_status();
-        // 查询页：行 1 的「取消」是「取消查询」而不是「中止提交批次」。
-        self.ops_context.set(OpsContext::Query);
-        self.apply_row_ops(ops);
+        self.operations.apply_shared(OpsContext::Query, ops);
         self.refresh_session();
     }
 
-    /// 点行 1 的「取消」（与用户手点同一枚）。返回 `false` = 按钮当时是置灰的。
-    ///
-    /// QA 的 `cancel <n>` 与 `--qa-cancel-after-ms` 走这里：置灰时**什么都不做**，
-    /// 与用户点一枚禁用按钮完全一样（幂等），不绕过可用性硬门。
+    /// QA invokes the same Stop control as the user.
     pub fn activate_cancel(&self) -> bool {
-        if !self.cancel.get_sensitive() {
-            return false;
-        }
-        self.cancel.emit_clicked();
-        true
+        self.operations.activate_stop()
     }
 
     fn clear_table_status(&self) {
-        self.pager_summary.set_visible(false);
         self.has_table.set(false);
         self.last_refresh_at.set(None);
         self.last_refresh.set_visible(false);
-        self.selected_label.set_visible(false);
-        self.detail_toggle.set_active(false);
-        for button in self.pager_buttons.borrow().iter() {
-            button.set_sensitive(false);
-        }
     }
 
     pub fn show_no_table(&self, reason: &str) {
         self.clear_table_status();
-        // Objects 页 / 启动态：两用的「取消」在这里两个语义都不成立。
-        self.ops_context.set(OpsContext::None);
-        self.apply_row_ops(&RowOpsState {
-            add: false,
-            delete: false,
-            apply: false,
-            discard: false,
-            refresh: false,
-            cancel: false,
-            begin_txn: false,
-            commit_txn: false,
-            rollback_txn: false,
-            detail: false,
-            reason: Some(reason.to_owned()),
-        });
+        let mut ops = crate::tabs::TabSet::empty_row_ops();
+        ops.reason = Some(reason.to_owned());
+        self.operations.apply_shared(OpsContext::None, &ops);
         self.refresh_session();
     }
 
@@ -1803,14 +1397,15 @@ mod tests {
 
     #[test]
     fn cancel_button_is_two_purpose_and_says_which_one() {
+        use workspace_operations::cancel_copy;
+
         // 查询页：取消查询（与 Esc 同一个方法）。
         let (base, idle) = cancel_copy(OpsContext::Query);
         assert_eq!(base, "取消当前查询（Esc）");
         assert_eq!(idle, Some("当前没有执行中的查询"));
-        // 数据页：仍是中止提交批次，置灰原因沿用 RowOpsState.reason（这里不给固定理由）。
         let (base, idle) = cancel_copy(OpsContext::Table);
-        assert_eq!(base, "取消在途的提交批次");
-        assert_eq!(idle, None);
+        assert_eq!(base, "停止");
+        assert_eq!(idle, Some("没有可停止的在途批次"));
         // Objects 页 / 启动态：两用的两个语义都不成立，文案仍是数据页那句。
         let (base, idle) = cancel_copy(OpsContext::None);
         assert_eq!(base, "取消在途的提交批次");

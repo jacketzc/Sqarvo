@@ -92,9 +92,9 @@ en = "Discard all uncommitted edits and delete marks"
 status = "done"
 
 [[entry]]
-key = "status_bar.row_op_refresh_base"
-zh = "重新读取当前表的第一页"
-en = "Reload the first page of the current table"
+key = "status_bar.query_refresh"
+zh = "刷新查询结果"
+en = "Refresh Query Results"
 status = "done"
 
 [[entry]]
@@ -265,4 +265,118 @@ status = "done"
 key = "status_bar.idle_summary"
 zh = "驱动 {drivers} · 浏览会话 {sessions}"
 en = "Drivers {drivers} · Browse sessions {sessions}"
+status = "done"
+
+[[entry]]
+key = "status_bar.table_add"
+zh = "新增行：在当前表末尾新增一行"
+en = "Add Row"
+status = "done"
+
+[[entry]]
+key = "status_bar.table_delete"
+zh = "删除选中行：标记为待删除（提交前可撤销）"
+en = "Delete Rows"
+status = "done"
+
+[[entry]]
+key = "status_bar.table_apply"
+zh = "应用更改"
+en = "Apply Changes"
+status = "done"
+
+[[entry]]
+key = "status_bar.table_undo"
+zh = "撤销最近一次更改"
+en = "Undo Last Change"
+status = "done"
+
+[[entry]]
+key = "status_bar.table_discard"
+zh = "放弃全部更改"
+en = "Discard All Changes"
+status = "done"
+
+[[entry]]
+key = "status_bar.table_refresh"
+zh = "刷新当前页"
+en = "Refresh Current Page"
+status = "done"
+
+[[entry]]
+key = "status_bar.table_stop"
+zh = "停止"
+en = "Stop"
+status = "done"
+
+[[entry]]
+key = "status_bar.table_more"
+zh = "更多行操作"
+en = "More row operations"
+status = "done"
+
+[[entry]]
+key = "status_bar.discard_title"
+zh = "放弃全部本地更改？"
+en = "Discard all local changes?"
+status = "done"
+
+[[entry]]
+key = "status_bar.discard_body"
+zh = "将丢弃此表标签中尚未应用的编辑、待删除标记、新行和未确认输入，并清除撤销历史。已应用的数据库更改和当前事务不受影响。"
+en = "Discard edits, deletion marks, new rows, unconfirmed input, and undo history in this table tab. Database changes already applied and the current transaction are unaffected."
+status = "done"
+
+[[entry]]
+key = "status_bar.discard_confirm"
+zh = "放弃更改"
+en = "Discard Changes"
+status = "done"
+
+[[entry]]
+key = "status_bar.undo_idle"
+zh = "没有可撤销的本地更改"
+en = "No local change to undo"
+status = "done"
+
+[[entry]]
+key = "status_bar.stop_idle"
+zh = "没有可停止的在途批次"
+en = "No running batch to stop"
+status = "done"
+
+[[entry]]
+key = "status_bar.add_blocked"
+zh = "已有一个新行草稿"
+en = "A new row draft already exists"
+status = "done"
+
+[[entry]]
+key = "status_bar.delete_blocked"
+zh = "请选择可删除的整行"
+en = "Select rows that can be deleted"
+status = "done"
+
+[[entry]]
+key = "status_bar.table_apply_pending"
+zh = "{base}（待应用 {count} 项）"
+en = "{base} ({count} pending)"
+status = "done"
+
+[[entry]]
+key = "status_bar.page_range_unavailable"
+zh = "总行数未知"
+en = "Total row count unknown"
+status = "done"
+
+[[entry]]
+key = "status_bar.detail_row"
+zh = "第 {row} 行"
+en = "Row {row}"
+status = "done"
+
+[[entry]]
+key = "status_bar.page_boundary"
+zh = "当前页已在边界，或缺少精确总数"
+en = "The current page is at a boundary, or the exact total is unavailable"
 status = "done"
