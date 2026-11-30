@@ -7,7 +7,7 @@
 
 前端状态（源：[frontend/platforms.toml](../../frontend/platforms.toml)）：Linux Active、Windows Rewriting、macOS Planned。同步列仅显示 Active 平台。
 
-共 241 个组件 / 11 个功能区。同步列：`done` 已实现并按本规范核对过，
+共 244 个组件 / 11 个功能区。同步列：`done` 已实现并按本规范核对过，
 `partial` 部分实现（差异见组件明细的「平台」），`—` 未实现，`na` 该平台不做，
 `blocked` 平台能力做不到；`已清` / `待清` 只用于退役组件，是该端「代码删了 / 界面隐藏了」
 与「还留着」的清理进度（见文末「待清理」）。旧平台的实现描述仅供历史参考。
@@ -21,19 +21,19 @@
 | `data_page` | 表数据页（整页） | area | active | done |
 | `data_page.toolbar` | 　单行工具条 | container | active | done |
 | `data_page.toolbar.commit` | 　　「提交」按钮（已移除；提交由状态栏「应用」承担） | control | removed | 已清 |
-| `data_page.toolbar.begin_txn` | 　　「开始事务」按钮 | control | active | done |
+| `data_page.toolbar.begin_txn` | 　　Tx（开始事务）按钮 | control | active | done |
 | `data_page.toolbar.commit_txn` | 　　「提交事务」按钮 | control | active | done |
 | `data_page.toolbar.rollback_txn` | 　　「回滚事务」按钮 | control | active | done |
-| `data_page.toolbar.status_cluster` | 　　工具条状态簇（spinner · 过程消息 · 状态圆点） | container | active | done |
-| `data_page.toolbar.status_dot` | 　　状态圆点（灰 / 事务棕 / 脏行强调色） | control | active | done |
+| `data_page.toolbar.status_cluster` | 　　工具条状态簇（spinner · 过程消息） | container | active | done |
+| `data_page.toolbar.status_dot` | 　　事务状态圆点 | control | active | done |
 | `data_page.toolbar.filter` | 　　「筛选」（漏斗）按钮 | control | active | done |
-| `data_page.toolbar.columns` | 　　「列显隐」（眼睛）按钮 | control | active | done |
-| `data_page.toolbar.columns.card` | 　　　列显隐弹层（复选清单 + 说明） | container | active | done |
-| `data_page.toolbar.export` | 　　「导出 ▾」菜单按钮 | control | active | done |
+| `data_page.toolbar.columns` | 　　「列显隐」按钮 | control | active | done |
+| `data_page.toolbar.columns.card` | 　　　列显隐弹层（搜索 · 复选 · 批量操作） | container | active | done |
+| `data_page.toolbar.export` | 　　「导出」按钮 | control | active | done |
 | `data_page.export_menu` | 　导出菜单（三项出口） | container | active | done |
-| `data_page.export_menu.csv` | 　　「导出 CSV…」 | item | active | done |
-| `data_page.export_menu.insert` | 　　「导出为 INSERT 语句…」 | item | active | done |
-| `data_page.export_menu.dump` | 　　「转储表…」 | item | active | done |
+| `data_page.export_menu.csv` | 　　CSV (.csv) | item | active | done |
+| `data_page.export_menu.insert` | 　　INSERT 语句 (.sql) | item | active | done |
+| `data_page.export_menu.dump` | 　　转储表 (.sql) | item | active | done |
 | `data_page.badges` | 　表头上方徽标行 | container | active | done |
 | `data_page.grid` | 　数据网格（表格外框 · 行号列 · 表头 · 数据行） | container | active | done |
 | `data_page.grid.header` | 　　列头（列名 · 原始类型 · 排序标记） | row | active | done |
@@ -44,11 +44,14 @@
 | `data_page.row_menu.delete` | 　　「删除行」 | item | active | done |
 | `data_page.row_menu.copy_insert` | 　　「复制为 ▸ 复制为 INSERT」 | item | active | done |
 | `data_page.detail` | 　单行「字段 · 值」展示形式 | container | active | done |
-| `data_page.filter_panel` | 　筛选与排序面板（草稿 · 应用 / 清空） | container | active | done |
-| `data_page.filter_panel.condition_composer` | 　　条件编辑组（列 · 算子 · 值 · 添加条件） | container | active | done |
-| `data_page.filter_panel.condition_row` | 　　条件行（列 · 算子 · 值，可就地编辑） | row | active | done |
-| `data_page.filter_panel.sort_composer` | 　　排序编辑组（列 · 方向 · 添加排序） | container | active | done |
+| `data_page.filter_panel` | 　独立筛选面板（草稿 · 清空 · 应用） | container | active | done |
+| `data_page.filter_panel.condition_composer` | 　　添加筛选条件 | container | active | done |
+| `data_page.filter_panel.condition_row` | 　　条件行（字段 · 算子 · 值 · 删除） | row | active | done |
+| `data_page.filter_panel.sort_composer` | 　　添加排序规则 | container | active | done |
 | `data_page.filter_panel.sort_row` | 　　排序键行（列名 · asc / desc · 上移 / 下移 / 删除） | row | active | done |
+| `data_page.toolbar.sort` | 　　「排序」按钮 | control | active | done |
+| `data_page.toolbar.more` | 　　更多表格工具 | control | active | done |
+| `data_page.sort_panel` | 　独立排序面板（草稿 · 清空 · 应用） | container | active | done |
 | `data_page.txn_chooser` | 　「开始事务」卡片（隔离级别 · 只读） | container | active | done |
 | `data_page.placeholder` | 　占位页（尚未打开 / 正在读取） | container | active | done |
 | `data_page.banner` | 　页首横幅（只读 / 断连 / 错误） | control | active | done |
@@ -59,21 +62,26 @@
 
 kind `area` · status `active`
 
-- 样式：槽位 `workspace.content`；尺寸 `table_actions_height`、`row_height_data`、`grid_padding_start`
+- 样式：槽位 `workspace.content`；尺寸 `table_top_height`、`row_height_data`、`grid_padding_start`
 - 同步：Linux done（v0.2.5 Linux 客户端；§5.1–§5.10 逐条对照 data_page.rs（begin_open / show_open / 四态））
-- 实现备注：自上而下：横幅 → 单行工具条 → 表头上方徽标行 → 逐行错误列表 → 表格外框（网格 / 字段 · 值）→ 占位页。页内浮层只有两块：列显隐卡片与「开始事务」卡片；筛选与排序面板是挂在漏斗按钮上的 popover（不进主窗口排版）。表格外框与 Objects 列表共用同一份 .sqarvo-table-frame（外框线宽 frame_border_width、圆角 radius_lg），圆角靠 overflow=hidden 真正裁到内容。行号列 32、表头 26、数据行 32 都只来自 metrics；页面本身不另存一份数字。
+- 实现备注：自上而下：横幅 → 单行工具条 → 表头上方徽标行 → 逐行错误列表 → 表格外框（网格 / 字段 · 值）→ 占位页。页内保留开始事务配置；筛选、排序、列显隐和导出使用各自的原生工具弹层。表格外框与 Objects 列表共用同一份 .sqarvo-table-frame（外框线宽 frame_border_width、圆角 radius_lg），圆角靠 overflow=hidden 真正裁到内容。行号列 32、表头 26、数据行 32 都只来自 metrics；页面本身不另存一份数字。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| load | 打开表 / 换表 / 重新读取 | 清空上一屏的草稿、选中、逐行错误与「最近一次操作」注记，退回按行浏览，占位页写「正在读取表数据」+「等待服务端返回第一页…」，工具条消息同步「正在读取表数据…」 | `src/data_page.rs:4304、src/data_page.rs:4339` |
+| load | 打开表 / 换表 | 清空上一屏的草稿、选中、逐行错误与「最近一次操作」注记，退回按行浏览，占位页写「正在读取表数据」+「等待服务端返回第一页…」，工具条消息同步「正在读取表数据…」 | `src/data_page.rs:4304、src/data_page.rs:4339` |
+| load | 同一工作区重新查询，且无未保存数据编辑 | 保留最后成功结果直到新页成功；匹配回执一次更新数据、分页和有效条件。失败保留已加载数据和有效条件 | `src/data_page.rs::show_browse / show_browse_failure` |
 
 ### `data_page.toolbar` 单行工具条
 
 kind `container` · status `active` · parent `data_page`
 
-- 样式：槽位 `workspace.content`；尺寸 `table_actions_height`、`row_height_data`
-- 同步：Linux done（§5.1 单行工具条；data_page.rs new() 的 controls 行 + --qa-layout-audit「表格工具条 / 状态簇」两项）
-- 实现备注：只有一行：开始事务（开事务后原位换成 提交事务 回滚事务）──弹性空白── [spinner · 过程消息 · 状态圆点] 筛选 列显隐 导出 ▾。这一行**没有**「撤销」「删除」「新增」「刷新」「提交更改」：撤销与删除在状态栏行操作组（↶ / −），删除另有行右键菜单，新增只有状态栏 +，刷新只有状态栏 ⟳，提交只有状态栏 ✓（status_bar.row1.ops.apply，与 Ctrl+S 同一路径）；在途取消提交也只有状态栏「取消」。三个动作按钮共用一套内距（按钮盒 36 宽 × 32 高）；「开始事务」是中性动作：不挂 flat，也不用 suggested-action / destructive-action。行内容高度钉在 row_height_data，上 8 / 下 6 留白；spinner、消息与圆点全部 valign=Center，与图标按钮同一垂直中线。状态簇紧贴漏斗左侧；960 宽下只有过程消息按省略号收缩，行本身不溢出。
+- 样式：槽位 `workspace.content`；尺寸 `table_top_height`、`table_top_button`、`table_top_tx_width`、`table_top_item_gap`、`table_top_group_gap`、`table_top_padding`、`table_tool_button_radius`、`icon_box`
+- 同步：Linux done（tests/ui/linux/test_21_data_page_top_toolbar.py：原生工具入口、配置、草稿及格式操作；隔离 GTK data_page::top_toolbar_tests::native_more_reuses_each_tool_and_its_anchor：三档工具可达。）
+- 实现备注：直接入口和更多菜单条目复用批准的 symbolic 图标、轮廓、圆角及悬停、按下、已应用和禁用状态。工具栏为单行。左侧是 Tx、状态圆点与事务动作，中间显示加载进度或错误，右侧依次是筛选、排序、列显隐、导出。过程消息随工作区变窄而省略。宽度不足时按导出、列显隐、排序、筛选的顺序收纳到更多表格工具。
+
+| 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
+|---|---|---|---|
+| load | 表数据工作区打开 | 保持事务动作与状态可达，工具可以直接打开或经更多入口打开 | `src/data_page.rs::update_tool_overflow` |
 
 ### `data_page.toolbar.commit` 「提交」按钮（已移除；提交由状态栏「应用」承担）
 
@@ -91,154 +99,154 @@ kind `control` · status `removed` · parent `data_page.toolbar` · → `status_
 | click | 提交在途 | 同一按钮变成「取消提交」且可点：请求取消后显示「正在取消…」，整批回滚、界面保留脏行与编辑文本（不采信任何部分结果），可再次点「提交」重试；取消中 / 已结束的重复点击幂等 | `src/data_page.rs:5222、src/submit_batch.rs:414、src/submit_batch.rs:454` |
 | load | 只读 / 已断开 / RPC 在途 / 没有待提交变更 | 按钮禁用（不弹错误）；只读与断连时过程消息的 tooltip 给同一句原因 | `src/data_page.rs:6743、src/data_page.rs:4289` |
 
-### `data_page.toolbar.begin_txn` 「开始事务」按钮
+### `data_page.toolbar.begin_txn` Tx（开始事务）按钮
 
 kind `control` · status `active` · parent `data_page.toolbar`
 
-- 样式：槽位 `workspace.content`；尺寸 `row_height_data`
+- 样式：槽位 `workspace.content`；尺寸 `table_top_tx_width`、`table_top_button`、`icon_box`
 - 无障碍：可访问名「开始事务」；Tab 工具条内第一枚动作按钮（「提交」移除后）
-- 同步：Linux done（§5.1 开始事务 / §5.2；begin_transaction + begin_tooltip；驱动不支持时落只读原因 capability.unsupported）
-- 实现备注：打开事务后**隐藏**（不是置灰）：同一位置换成「提交事务 / 回滚事务」。有未提交的更改时置灰，tooltip 给原因「还有 N 行未提交的更改：先提交或放弃它们再开事务」——最容易踩到的那一条优先。页内按钮、win.begin-txn 动作与 QA 都落到 begin_transaction 这同一条命令，被挡住时状态行写同一句话、不打开卡片。
+- 图标：`transaction.begin`
+- 同步：Linux done（tests/ui/linux/test_21_data_page_top_toolbar.py::test_tx_configuration_read_only_and_rollback_default；tests/ui/linux/mariadb_catalog_probe.py：配置与取消零 Begin、驱动等级、只读回执。）
+- 实现备注：正文显示 Tx，工具提示与可访问名称说明开始事务。事务活动时以 Tx 状态标识及提交、回滚按钮替代。使用当前驱动的事务能力与隔离级别，保留只读选项。待处理的本地变更和在途操作会阻止开始事务。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| click | 没有打开的事务、未断开、没有未提交的更改（脏行 / 标记删除 / 新行草稿） | 打开「开始事务」卡片（隔离级别 + 只读勾选），不直接发 RPC | `src/data_page.rs:5477、src/data_page.rs:3710` |
-| load | 有待提交的更改 | 按钮置灰，tooltip「还有 N 行未提交的更改：先提交或放弃它们再开事务」；点了不打开卡片，状态行同一句 | `src/data_page.rs:6725、src/data_page.rs:6743` |
-| load | 驱动未声明显式事务 / 行编辑能力 | 如实退回自动提交、不假装事务存在：状态圆点与 tooltip 首段仍是「自动提交」，日志与 tooltip 写明 capability.unsupported；Linux 侧同一能力位先落到只读原因上（横幅「只读：驱动未声明行编辑能力」+ 编辑类按钮禁用），事务棕只在事务真的打开时出现 | `src/table_data.rs:1027、src/data_page.rs:6883` |
+| click | 有效会话支持事务，当前无事务、无未提交更改及在途操作 | 打开开始事务配置。确认后才发送 BeginTransaction，取消关闭配置 | `src/data_page.rs::open_txn_chooser` |
 
 ### `data_page.toolbar.commit_txn` 「提交事务」按钮
 
 kind `control` · status `active` · parent `data_page.toolbar`
 
-- 样式：槽位 `workspace.content`；尺寸 `row_height_data`
+- 样式：槽位 `workspace.content`；尺寸 `table_top_button`、`icon_box`
 - 无障碍：可访问名「提交事务」；Tab 有事务时出现在工具条动作区
-- 同步：Linux done（§5.1 / §5.2 事务按钮互斥与失败态；commit_transaction + sync_badge）
-- 实现备注：只在有活动事务时可见（与「开始事务」原位互斥）；失败态**不可提交**，只剩回滚。有脏行时拒绝：先点状态栏「应用」提交或「放弃更改」，与提交入口同一套谓词（`commit_available()`）。
+- 图标：`transaction.commit`
+- 同步：Linux done（tests/ui/linux/test_21_data_page_top_toolbar.py::test_tx_configuration_read_only_and_rollback_default：草稿时禁用，实际 Commit 回执；隔离 GTK data_page::top_toolbar_tests::native_more_reuses_each_tool_and_its_anchor：注入失败禁用。）
+- 实现备注：活动事务显示短文案「提交」，完整可访问名称为「提交事务」。失败时只允许回滚。提交事务要求先处理全部本地变更，包括新增草稿。状态栏「应用」用于将本地编辑发送到会话。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| click | 有活动事务且没有脏行 | 提交事务；成功后丢弃尚未提交的界面更改并重新读取当前表，圆点从棕回到灰 | `src/data_page.rs:5495、src/data_page.rs:4694` |
-| click | 有活动事务但有脏行 | 拒绝并写「还有 N 行更改未提交：先点状态栏「应用」或「放弃更改」再提交事务」 | `src/data_page.rs:5495、src/data_page.rs:6743` |
+| click | 事务可提交、无本地待处理更改或在途操作 | 发出提交事务请求，收到成功回执后更新状态并安全重读 | `src/data_page.rs::commit_transaction` |
 
 ### `data_page.toolbar.rollback_txn` 「回滚事务」按钮
 
 kind `control` · status `active` · parent `data_page.toolbar`
 
-- 样式：槽位 `workspace.content`；尺寸 `row_height_data`
+- 样式：槽位 `workspace.content`；尺寸 `table_top_button`、`icon_box`
 - 无障碍：可访问名「回滚事务」；Tab 有事务时出现在「提交事务」右侧
-- 同步：Linux done（§5.1 回滚事务 / §8.2 回滚确认；rollback_transaction 的 AlertDialog）
-- 实现备注：破坏性动作（destructive-action）；失败态仍可用——「事务失败（只能回滚）」时这是唯一出口。回滚完成 = 事务结束：丢弃界面草稿并重新读取当前表，让屏幕回到数据库真实状态。
+- 图标：`transaction.rollback`
+- 同步：Linux done（tests/ui/linux/test_21_data_page_top_toolbar.py::test_tx_configuration_read_only_and_rollback_default：默认取消、风险说明与真实回滚；tests/ui/linux/mariadb_catalog_probe.py：MariaDB 只读事务回滚。）
+- 实现备注：活动或失败事务显示短文案「回滚」。回滚使用警示颜色并通过既有风险对话框，默认取消。有本地草稿时说明放弃范围。收到成功回执后丢弃草稿并安全重读。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
 | click | 有活动事务（含失败态） | 先确认「回滚事务？」（有脏行时正文写「回滚事务将丢弃数据库侧的变更，并放弃 N 行未提交的界面更改。」），按钮 取消 / 回滚（破坏性，默认取消）；确认后回滚，圆点回到灰 | `src/data_page.rs:5526、src/data_page.rs:4694` |
 
-### `data_page.toolbar.status_cluster` 工具条状态簇（spinner · 过程消息 · 状态圆点）
+### `data_page.toolbar.status_cluster` 工具条状态簇（spinner · 过程消息）
 
 kind `container` · status `active` · parent `data_page.toolbar`
 
-- 样式：槽位 `workspace.content`；尺寸 `row_height_data`、`status_dot_diameter`
+- 样式：槽位 `workspace.content`；尺寸 `table_top_height`、`table_top_group_gap`
 - 无障碍：可访问名「操作状态」
-- 同步：Linux done（§5.1 工具条状态簇与「操作结果收进圆点」；set_state / set_status / note_action）
-- 实现备注：自左向右：spinner（有 RPC 在途时可见）→ 本次操作的临时消息 → 状态圆点；整体在漏斗左侧，与图标按钮同一垂直中线。过程消息只留两类：①「正在…」进行中（正在提交… / 正在取消提交（批次 …）… / 正在读取表数据…，读取完成后擦掉）；② warning / error（权限不足、类型不可编辑、行已标记删除、提交逐行失败…）。已经发生的操作结果不占可见文案，只写进圆点 tooltip 末段「最近一次操作：…」：第 N 行已标记删除（提交前可撤销）、已放弃未提交的更改（含新增行），以及普通提示——「筛选与排序已应用（N 条条件 · M 个排序键）· 回到第 1 页」「条件与排序已清空」「筛选条件已清空」、新增行「新行：… · 双击单元格填值，填完点状态栏「应用」」与新行单元格改动摘要、「开始事务：<级别> · <模式>」。上述普通提示走 note_action（写圆点 tooltip 并清空可见过程消息位）；只有「正在…」进行中与 warning / error 才走 set_status 占可见文案。error 级提示的全文（含点名字段、整批回滚、草稿保留、错误码）都写进过程消息，不另造元素：这一行最多 24 个 CJK 字，窄时由 GtkLabel 省略号缩略，悬停同一处文本给全文（tooltip 取 status 完整文本，只读原因优先）。新增行因 NOT NULL 留空失败时不再弹页首横幅或逐行错误列表——工具条与编辑器之间不新增元素。这一处**不重复**行数 / 页码 / 总数：那些只在状态栏分页器显示一次。撤销（放弃未提交的更改，状态栏行操作组 ↶ / RowOp::Discard）与删除（−）的结果同样不占可见文案：前者把 ●N / ✕N / ＋ 清回普通行号，后者把行标删；两句都只写进圆点 tooltip 的「最近一次操作：…」。
+- 同步：Linux done（tests/ui/linux/test_09_data_page_status_cluster.py：最近操作留在状态圆点；tests/ui/linux/test_21_data_page_top_toolbar.py：旧结果与失败提示、状态解锁。）
+- 实现备注：工具栏中间承载加载 spinner 和过程消息。状态圆点位于事务组。加载新页时显示正在查询，旧数据保留并注明。失败显示错误及保留上次成功结果的说明。已完成操作的简报进入状态圆点。原有逐行提交失败及新行校验路径保持。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
 | load | 有 RPC 在途 | spinner 可见并转动，消息写「正在读取表数据…」/「正在提交 M 条变更（批次 …）：点「取消提交」可在行边界中止」/「正在取消提交（批次 …）：等驱动在行边界停下，已执行的行会整批回滚…」 | `src/data_page.rs:6570、src/submit_batch.rs:454` |
 | load | 读取完成 | 擦掉「正在读取…」，消息位留空（不写行数 / 页码）；最近一次读取摘要只进状态栏那格的 tooltip | `src/data_page.rs:6585、src/data_page.rs:6637` |
-| load | 普通操作完成（筛选应用 / 清空、新增行开始、新行单元格改动、开始事务、标记删除、放弃更改） | 提示写进圆点 tooltip 末段「最近一次操作：…」，可见过程消息位保持为空（note_action 先清空）；只有「正在…」进行中与 warning / error 才占可见文案 | `src/data_page.rs:6663、src/data_page.rs:2844、src/data_page.rs:3241` |
+| load | 普通操作完成（筛选或排序成功、新增行、更改或放弃草稿、开始事务） | 提示写进圆点 tooltip 末段「最近一次操作：…」，可见过程消息位保持为空（note_action 先清空）；只有「正在…」进行中与 warning / error 才占可见文案 | `src/data_page.rs:6663、src/data_page.rs:2844、src/data_page.rs:3241` |
 | load | 新增行提交失败（NOT NULL 字段留空，整批回滚） | 过程消息写全文「插入失败：列 X 不能为空；整批已回滚，库里 0 行变化（错误码）· 草稿保留可重试」（error 色调），窄时省略号缩略、悬停该文本给全文；不在工具条与编辑器之间新增横幅 / 逐行错误列表，不给「重启 Sqarvo」 | `src/data_page.rs:3558、src/backend/table.rs:568` |
 
-### `data_page.toolbar.status_dot` 状态圆点（灰 / 事务棕 / 脏行强调色）
+### `data_page.toolbar.status_dot` 事务状态圆点
 
 kind `control` · status `active` · parent `data_page.toolbar`
 
-- 样式：槽位 `workspace.content`；尺寸 `status_dot_diameter`；颜色 `warning_color`、`accent_bg_color`
+- 样式：槽位 `workspace.content`；尺寸 `status_dot_diameter`；颜色 `warning_color`、`accent_bg_color`、`error_color`
 - 无障碍：可访问名「事务与未提交更改的状态」；Tab 不可聚焦（不占 Tab 位），仍在无障碍树里
-- 自绘：没有原生等价物：GTK / Adw 没有「状态圆点」控件；用 GtkBox + CSS 画 7px 圆（尺寸走 metrics.status_dot_diameter，颜色走 token），命中区仍是 24×24 的 GtkButton。
-- 同步：Linux done（§5.1 状态圆点三态 / §5.2 事务状态的可见表达；sync_status_dot + update_dirty_label）
-- 实现备注：视觉是一枚 status_dot_diameter 的实心圆（约漏斗墨迹的一半），命中区仍是 24×24；focusable=false，但 tooltip 同时登记为可访问名。三态互斥、优先级自上而下：灰 = 没有未提交的更改、也没有打开的事务；@warning_color = 事务已打开（含只读 / 失败态）；@accent_bg_color = 有脏行 / 新行（压在事务态之上）。没有打开的表时整枚隐藏——圆点说的是「这张表格此刻怎样」。原来常驻的两段文字（自动提交徽标、脏行 N · 待提交 M 条）不再占可见文案，只作 tooltip 与 QA 断言的文案来源。
+- 自绘：没有原生等价物：GTK / Adw 没有「状态圆点」控件；用 GtkBox 与 CSS 按 status_dot_diameter 和主题 token 画圆，外层 GtkButton 提供命中区及可访问说明。
+- 同步：Linux done（tests/ui/linux/test_21_data_page_top_toolbar.py::test_tx_configuration_read_only_and_rollback_default：唯一、只读、待提交与最近动作；隔离 GTK data_page::top_toolbar_tests::native_more_reuses_each_tool_and_its_anchor：未确认回执文案。）
+- 实现备注：事务组仅一枚状态圆点，未开启时在 Tx 旁，活动时在 Tx 状态标识前。事务失败优先警示，其后是本地待提交编辑、活动事务及常态。完整可访问名称和提示包含实际事务状态、待提交条数及最近一次操作。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
 | hover | 已打开表 | tooltip 三段：第一段写事务状态 + 脏行 N · 待提交 M 条（含 K 个删除）· 新行 1 行，第二段是事务说明（「自动提交：每条语句自成一个事务」/「事务中：提交事务之前，改动只在当前会话可见」/「事务失败：只能回滚」/「已断开：事务已由后端回滚」），有已发生结果时第三段「最近一次操作：…」（如「第 2 行已标记删除（提交前可撤销）」「已放弃未提交的更改（含新增行）」） | `src/data_page.rs:6883、src/data_page.rs:6671` |
-| load | 状态变化（开始 / 提交 / 回滚 / 失败 / 标记删除 / 放弃） | 颜色随状态实时切换（有脏行即强调色，否则事务打开即棕，否则灰）；状态变化本身**不**在过程消息位写任何可见文字 | `src/data_page.rs:6883、src/data_page.rs:4694` |
+| load | 状态变化（开始 / 提交 / 回滚 / 失败 / 标记删除 / 放弃） | 圆点按失败、草稿、活动事务、常态更新；状态变化本身**不**在过程消息位写任何可见文字 | `src/data_page.rs:6883、src/data_page.rs:4694` |
 
 ### `data_page.toolbar.filter` 「筛选」（漏斗）按钮
 
 kind `control` · status `active` · parent `data_page.toolbar`
 
-- 样式：槽位 `workspace.content`；尺寸 `row_height_data`
-- 无障碍：可访问名「筛选与排序」；Tab 工具条次要动作组内第一枚
+- 样式：槽位 `workspace.content`；尺寸 `table_top_button`、`table_tool_button_radius`、`icon_box`
+- 无障碍：可访问名「筛选」；Tab 工具条次要动作组内第一枚
 - 图标：`action.filter`
-- 同步：Linux done（§5.1 / §5.3 能力位与面板开合；toggle_filter_panel + show_open）
-- 实现备注：图标是项目自有的 sqarvo-filter-symbolic：放大镜会被读成「搜索」，Adwaita / Yaru 都没有漏斗。驱动能力位 filtering=false 时按钮**隐藏**（不是点了报错）；没有列时一并禁用。面板是挂在它上面的 popover（autohide=false），锚点落在面板上沿偏右（0.618）。
+- 同步：Linux done（tests/ui/linux/test_21_data_page_top_toolbar.py::test_filter_sort_publish_only_success_and_retry：真实 SQLite 筛选、应用与失败重试；tests/ui/linux/mariadb_catalog_probe.py：MariaDB 筛选。 隔离 GTK native_more_reuses_each_tool_and_its_anchor：v2 内嵌资源解析及实际控件图标引用。）
+- 实现备注：原生筛选弹层从工具按钮或更多入口锚定。应用成功后入口提示条件数量和摘要。驱动不支持筛选时隐藏入口。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| click | 驱动声明支持筛选且已打开表 | 打开 / 收起筛选与排序面板；打开时把**已应用**的筛选与排序复制成草稿 | `src/data_page.rs:2416、src/data_page.rs:2425` |
-| load | 打开表时读到能力位 filtering=false | 漏斗隐藏；排序入口随之不生效；出现「驱动不支持排序/筛选」徽标 | `src/data_page.rs:4376、src/data_page.rs:4476` |
+| click | 驱动支持筛选且已加载字段 | 打开独立筛选草稿，保留最后成功的排序 | `src/data_page.rs::open_tool` |
 
-### `data_page.toolbar.columns` 「列显隐」（眼睛）按钮
+### `data_page.toolbar.columns` 「列显隐」按钮
 
 kind `control` · status `active` · parent `data_page.toolbar`
 
-- 样式：槽位 `workspace.content`；尺寸 `row_height_data`
-- 无障碍：可访问名「列显隐」；Tab 工具条次要动作组内第二枚
+- 样式：槽位 `workspace.content`；尺寸 `table_top_button`、`table_tool_button_radius`、`icon_box`
+- 无障碍：可访问名「列显隐」；Tab 工具组内第三枚，或经更多入口访问
 - 图标：`action.columns`
-- 同步：Linux done（§5.1 列显隐 / §5.3 列显隐卡片；open_column_visibility）
-- 实现备注：只影响渲染：不改变查询、复制与导出口径（导出始终包含全部列）。没有列时隐藏；有列时不依赖驱动能力位（与筛选取舍相反）。卡片是挂在它上面的 popover（autohide=false），锚点落在面板上沿偏右（0.618），与「筛选」同一形态。与漏斗互斥：打开一个就收起另一个（同一块区域不让两个弹层同时开）。
+- 同步：Linux done（tests/ui/linux/test_21_data_page_top_toolbar.py::test_columns_search_bulk_visibility_is_local：搜索、恢复与零 RPC；隔离 GTK data_page::top_toolbar_tests::native_more_reuses_each_tool_and_its_anchor：不依赖过滤排序。 隔离 GTK native_more_reuses_each_tool_and_its_anchor：v2 内嵌资源解析及实际控件图标引用。）
+- 实现备注：当前工作区有字段即可使用，筛选、排序和写入能力不影响可用性。入口提示可见列总数，隐藏任何数据列时标出当前状态。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| click | 当前表有列 | 打开 / 收起列显隐弹层（挂在眼睛按钮上的 popover，带指示箭头，锚点在上沿 0.618 处）；再点一次收起 | `src/data_page.rs:2373、src/data_page.rs:1788` |
+| click | 当前表有字段 | 打开原生列显隐弹层 | `src/data_page.rs::open_tool` |
 
-### `data_page.toolbar.columns.card` 列显隐弹层（复选清单 + 说明）
+### `data_page.toolbar.columns.card` 列显隐弹层（搜索 · 复选 · 批量操作）
 
 kind `container` · status `active` · parent `data_page.toolbar.columns`
 
-- 样式：槽位 `overlay`；尺寸 `column_panel_width`、`column_list_max_height`、`radius_lg`、`row_height_data`；颜色 `sqarvo_brand_mid`、`sqarvo_brand_on_mid`
+- 样式：槽位 `overlay`；尺寸 `table_tool_panel_width`、`table_tool_panel_radius`、`table_tool_button_radius`、`table_top_button`、`column_list_max_height`、`gap_xl`、`icon_box`；颜色 `popover_bg_color`、`popover_fg_color`、`sqarvo_separator`、`sqarvo_brand_mid`、`sqarvo_brand_on_mid`
 - 无障碍：可访问名「列显隐」
+- 图标：`action.columns`
 - 原生控件：gtk:GtkPopover
-- 同步：Linux done（§5.3 列显隐卡片；cc_card 构建 + on_column_choice_toggled）
-- 实现备注：挂在眼睛按钮上的 GtkPopover（与筛选面板同一形态）：带指示箭头，内容宽取 metrics 的 column_panel_width。标题「列显隐」+ 复选框清单 + ✕；清单最大高度取 metrics 的 column_list_max_height，超出滚动。勾选态是复选控件自己的 :checked 圆点：底色用中档品牌紫（theme.rs 的 .sqarvo-columns 规则），高对比模式退回系统 accent。说明行原文：「隐藏列只影响这张表格的渲染；查询、复制与即将提供的导出口径不变。」；复选标签是「列名 · 原始类型」，tooltip 追加「取消勾选只隐藏这一列，不影响数据与导出口径」。换表 / 刷新后按新列清单重建，隐藏状态复位（旧下标对新表没有意义）。
+- 同步：Linux done（tests/ui/linux/test_21_data_page_top_toolbar.py::test_columns_search_bulk_visibility_is_local：全字段隐藏恢复、行号及零 RPC；隔离 GTK data_page::top_toolbar_tests::native_more_reuses_each_tool_and_its_anchor：用户列状态。 隔离 GTK native_more_reuses_each_tool_and_its_anchor：v2 内嵌资源解析及实际控件图标引用。）
+- 实现备注：与筛选、排序、导出共用原生弹层外框和标题。字段名与勾选在左，类型在右，底栏显示可见总数与批量动作。搜索只匹配已加载字段的名称或原始类型。勾选立即更新网格。全部可见时按钮为「全部隐藏」，部分或全部隐藏时为「全部显示」。批量操作始终作用于所有字段。保留行号、当前页、列顺序及手动宽度。查询、整行复制、INSERT 和导出仍使用原字段口径。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| click | 卡片已打开、该列在清单里 | 勾选 = 显示该列、取消勾选 = 隐藏该列；只重排表头与单元格，数据与导出口径不变；可以隐藏到只剩行号 | `src/data_page.rs:2397、src/data_page.rs:2352` |
-| click | 弹层已打开 | 点 ✕ 收起弹层，隐藏选择保持不变 | `src/data_page.rs:1790` |
+| click | 面板打开 | 勾选更新单列。批量按钮按当前状态更新所有数据列，不发数据库请求 | `src/data_page.rs::toggle_all_columns` |
 
-### `data_page.toolbar.export` 「导出 ▾」菜单按钮
+### `data_page.toolbar.export` 「导出」按钮
 
 kind `control` · status `active` · parent `data_page.toolbar`
 
-- 样式：槽位 `workspace.content`；尺寸 `row_height_data`
-- 无障碍：可访问名「导出」；Tab 工具条次要动作组内第三枚（最右）
+- 样式：槽位 `workspace.content`；尺寸 `table_top_button`、`table_tool_button_radius`、`icon_box`
+- 无障碍：可访问名「导出」；Tab 工具组最后一枚，或经更多入口访问
 - 图标：`action.export`
-- 同步：Linux done（§5.1 导出 ▾ / §5.7 入口；MenuButton + 三个菜单项走 export_ui::begin）
-- 实现备注：图标 + 下拉箭头（always_show_arrow）：**一个入口三种出口**，不是单击即导出的图标；图标仍是 document-save-symbolic。tooltip：「导出：CSV / INSERT 语句（当前页或整张表）/ 转储表；本页已加载 N 行（Ctrl+Shift+E 直接导出 CSV）」。有已加载行且没有 RPC 在途时可用；在途时禁用（避免写出半套状态）。Ctrl+Shift+E 仍是**直接导出 CSV**（不弹格式菜单），与这一格不是同一条路径；主菜单「表 → 导出 CSV」已暂时隐藏（改动确认单 #1 / #198，注册表 shell.menu.export_csv 标 removed）。
+- 同步：Linux done（tests/ui/linux/test_21_data_page_top_toolbar.py::test_export_menu_table_and_empty_table_paths：格式入口、空表状态、取消并写出空表 SQL。 隔离 GTK native_more_reuses_each_tool_and_its_anchor：v2 内嵌资源解析及实际控件图标引用。）
+- 实现备注：工具入口只打开格式菜单。表分页与查询结果沿用原导出流程。没有数据行时仍可从已加载的空表转储 DDL。在途操作禁用导出。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| click | 有已加载行、没有 RPC 在途 | 展开三项菜单：「导出 CSV…」「导出为 INSERT 语句…」「转储表…」；单击图标先展开菜单，范围（当前页 / 整张表）仍由紧接着的对话框显式选择 | `src/data_page.rs:1087、src/data_page.rs:1715` |
-| load | 没有已加载行（或正在提交） | 按钮禁用；没有可导出内容时不弹菜单、只写一行日志 | `src/data_page.rs:6743` |
+| click | 当前工作区有可导出数据或是已加载的空表 | 打开格式菜单。文件流程从选择格式开始 | `src/data_page.rs::open_tool` |
 
 ### `data_page.export_menu` 导出菜单（三项出口）
 
 kind `container` · status `active` · parent `data_page`
 
-- 样式：槽位 `overlay`
-- 原生控件：gtk:GtkPopoverMenu
-- 同步：Linux done（§5.7 三种出口共用一条流程；data_page new() 的 export popover + export_ui::begin）
-- 实现备注：挂在「导出 ▾」按钮上的 GtkPopover（popup surface，窗口自渲染截图拍不到）；点任一项先收起菜单再执行。三项都进入 export_ui::begin 这同一条流程：范围 → 文件 → 确认 → 覆盖 → 进度 / 取消 → 完成，差别只在写出的格式与文件过滤器。菜单里没有第三条之外的路径（没有「复制到剪贴板」「导出全部结果」这类重复出口）。查询标签的结果区复用同一份「导出 ▾」（入口在 tabs 的查询结果区、由本区记录）：只有 CSV / INSERT 两项，**没有**「转储表」；范围固定为已加载行、没有「整张表」，不重跑 SQL；没有已加载行时提示「没有可导出的行」+「当前标签没有已加载的行：先执行查询，再导出。」。
+- 样式：槽位 `overlay`；尺寸 `table_tool_panel_width`、`table_tool_panel_radius`、`table_tool_button_radius`、`table_top_button`、`column_list_max_height`、`gap_xl`、`icon_box`
+- 图标：`action.export`
+- 原生控件：gtk:GtkPopover
+- 同步：Linux done（tests/ui/linux/test_21_data_page_top_toolbar.py::test_export_menu_table_and_empty_table_paths、test_query_export_menu_and_shortcut_reuse_loaded_results：三格式入口及原 SQL 两出口。 隔离 GTK native_more_reuses_each_tool_and_its_anchor：v2 内嵌资源解析及实际控件图标引用。）
+- 实现备注：表数据导出使用顶部工具的原生弹层外框、标题及关闭按钮。原生弹层列出 CSV (.csv)、INSERT 语句 (.sql)、转储表 (.sql)，每行左侧使用批准的导出图标和格式名，右侧独立显示扩展名与前进图标。选择格式后进入原范围、文件及确认流程；转储表使用整表流程。查询结果维持原有 CSV 与 INSERT 两项，范围为已加载结果。
 
-### `data_page.export_menu.csv` 「导出 CSV…」
+### `data_page.export_menu.csv` CSV (.csv)
 
 kind `item` · status `active` · parent `data_page.export_menu`
 
-- 样式：尺寸 `font_ui`
-- 无障碍：可访问名「导出 CSV…」
-- 同步：Linux done（§5.7 CSV 出口 / §6.1 导出口径与公式注入防护；export_ui::begin(ExportKind::Csv)）
+- 样式：尺寸 `font_ui`、`font_status`、`table_top_button`、`table_tool_button_radius`、`icon_box`
+- 无障碍：可访问名「CSV (.csv)」
+- 图标：`action.export`
+- 同步：Linux done（tests/ui/linux/test_21_data_page_top_toolbar.py::test_hidden_columns_still_export_all_fields：原生写出 CSV，包含全部数据字段。 隔离 GTK native_more_reuses_each_tool_and_its_anchor：v2 内嵌资源解析及实际控件图标引用。）
 - 实现备注：范围对话框问当前页与整张表，默认当前页，整张表必须显式选择。确认标题「导出已加载的 N 行为 CSV？」/「导出整张表为 CSV？」；正文给写出口径（空字段 = SQL NULL、空字符串写成空引号串、二进制写占位 (BLOB n bytes)、Decimal 保留原文、日期时间 ISO 8601）与截断警告。公式注入防护开关**只给 CSV**（文本值以等号 / 加号 / 减号 / at 号 / 制表符 / 回车开头时前置单引号），默认开启。文件对话框标题「导出为CSV」、过滤 *.csv、默认 sqarvo-export.csv；目标已存在时再确认一次，默认不覆盖。当前页导出的数据口径：写页面当前的值，含未提交编辑（对话框里写明）。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
@@ -246,26 +254,28 @@ kind `item` · status `active` · parent `data_page.export_menu`
 | click | 有已加载行 | 选范围 → 选文件 → 确认「导出已加载的 N 行为 CSV？」→ 写文件；完成提示写已写行数、截断数与防护开关状态；在文件对话框取消则不写文件、不报错 | `src/export_ui.rs:453、src/export_ui.rs:522、src/export_ui.rs:711` |
 | click | 计划为空或总数为 0（明确知道 0 行） | 提示「没有可导出的行」，不进入文件选择器（转储表例外：空表也允许，只写建表语句） | `src/export_ui.rs:453` |
 
-### `data_page.export_menu.insert` 「导出为 INSERT 语句…」
+### `data_page.export_menu.insert` INSERT 语句 (.sql)
 
 kind `item` · status `active` · parent `data_page.export_menu`
 
-- 样式：尺寸 `font_ui`
-- 无障碍：可访问名「导出为 INSERT 语句…」
-- 同步：Linux done（§5.7 INSERT 写出口径；export_ui::begin(ExportKind::Insert) + export 的 sql_literal / write_insert）
+- 样式：尺寸 `font_ui`、`font_status`、`table_top_button`、`table_tool_button_radius`、`icon_box`
+- 无障碍：可访问名「INSERT 语句 (.sql)」
+- 图标：`action.export`
+- 同步：Linux done（tests/ui/linux/test_21_data_page_top_toolbar.py::test_export_menu_table_and_empty_table_paths：INSERT 范围选择与取消；cargo test export::tests：SQL 写出口径。 隔离 GTK native_more_reuses_each_tool_and_its_anchor：v2 内嵌资源解析及实际控件图标引用。）
 - 实现备注：范围同样问当前页 / 整张表；确认标题「导出已加载的 N 行为 INSERT 语句？」/「导出整张表为 INSERT 语句？」。写出口径：一行一条 INSERT INTO 目标表 (列清单) VALUES (值清单);（LF 行尾）；NULL 写 NULL、空串写空引号串；数字 / Decimal 原文；日期时间加引号 ISO 8601；BLOB 写 NULL（客户端拿不到原始字节），文件末尾注释写明数量。标识符与字符串按驱动：SQLite 双引号，MariaDB 反引号 + 反斜杠转义。文件对话框标题「导出为INSERT 语句」、过滤 *.sql、默认 sqarvo-insert.sql。目标表名（查询结果导出时才需要推导）：只接受**唯一一个**顶层 FROM（跳过字符串 / 注释 / 括号）并取 `[库.]表` 的最后一段；JOIN 外的第二个 FROM、`FROM (`、没有 FROM 时推断不出，写占位名 `result` 并在文件头加注释「结果集不携带来源表名：目标表写成占位名 result，导入前请替换成真实表名。」。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
 | click | 有已加载行 | 选范围 → 选文件 → 确认 → 写 SQL 脚本；不做公式注入防护（SQL 不经过表格软件）；截断单元格在文件末尾追加一行注释 | `src/export_ui.rs:453、src/export_ui.rs:711、src/export.rs:348` |
 
-### `data_page.export_menu.dump` 「转储表…」
+### `data_page.export_menu.dump` 转储表 (.sql)
 
 kind `item` · status `active` · parent `data_page.export_menu`
 
-- 样式：尺寸 `font_ui`
-- 无障碍：可访问名「转储表…」
-- 同步：Linux done（§5.7 转储表内容；export_ui::begin_object_dump + run_whole_table_export）
+- 样式：尺寸 `font_ui`、`font_status`、`table_top_button`、`table_tool_button_radius`、`icon_box`
+- 无障碍：可访问名「转储表 (.sql)」
+- 图标：`action.export`
+- 同步：Linux done（tests/ui/linux/test_21_data_page_top_toolbar.py::test_export_menu_table_and_empty_table_paths：原生空表转储、确认、写出实际 DDL。 隔离 GTK native_more_reuses_each_tool_and_its_anchor：v2 内嵌资源解析及实际控件图标引用。）
 - 实现备注：**不问范围**（天然整表）：确认标题「转储表 <表名>？」。文件内容：文件头注释（Sqarvo 导出：表名与列数）→ 可选注释 → 建表语句（现场 GetDdl；exact=false 时注明「建表语句由客户端拼装」）→ 每行一条 INSERT；列名与建表语句在同一后台线程、同一会话里读。空表也允许导出，只写建表语句；默认文件名 <表名>.sql，文件对话框标题「导出为SQL 脚本」。同一个动作另有对象树表节点右键菜单入口（登记在 object_tree 区），两条入口共用 export_ui::begin_object_dump。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
@@ -309,15 +319,15 @@ kind `container` · status `active` · parent `data_page`
 
 kind `row` · status `active` · parent `data_page.grid`
 
-- 样式：尺寸 `column_header_min_height`、`column_width`、`font_ui`、`font_weight_title`；状态 hover=`sqarvo_brand_soft`
+- 样式：尺寸 `column_header_min_height`、`column_width`、`column_resize_hit`、`font_ui`、`font_weight_title`；状态 hover=`sqarvo_brand_soft`
 - 无障碍：可访问名「（行内容：列名 · 原始类型）」
-- 同步：Linux done（§5.3 表头排序标记 / §5.4 点列头；refresh_header_tooltips + header_title_text；Linux 表头无 PK 标记（见 impl_notes））
-- 实现备注：表头只有**一行**：标题文本是「列名 · 原始类型」（类型为空时只写列名）；整个标题可点，不是只有文字。主键标记只出现在声明了它的实现里（Windows 写「· PK」）；Linux 的表头不带主键标记，主键进信息面板的列页与徽标。拖宽把手在列右缘 6px 内，落在那里的松开不算「点击列头」。排序标记跟在标题末尾（▲ / ▼ / ▲2），与筛选面板共用同一份排序状态；表头本身不参与排序。
+- 同步：Linux done（tests/ui/linux/test_21_data_page_top_toolbar.py::test_browse_multi_key_and_filter_return_to_first_page：实际排序标记；tests/ui/linux/test_15_refresh_regressions.py::test_column_info_f5_reloads_that_column_not_another_object：列属性。）
+- 实现备注：表头只有**一行**：标题文本是「列名 · 原始类型」（类型为空时只写列名）；整个标题可点，不是只有文字。主键标记只出现在声明了它的实现里（Windows 写「· PK」）；Linux 的表头不带主键标记，主键进信息面板的列页与徽标。拖宽把手在列右缘的 column_resize_hit 命中区内，落在那里的松开不算「点击列头」。排序标记跟在标题末尾（▲ / ▼ / ▲2），取独立排序面板最后一次查询成功的排序；表头点击仍打开列属性。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| click | 该列存在（松开点不在列右缘 6px 内） | 信息面板切到该列的列页（与树上列节点同一个页面，不重发 RPC）；**不改排序** | `src/data_page.rs:4086、src/data_page.rs:4129` |
-| load | 打开表 / 排序变化 / 列显隐变化 | 标题写「列名 · 原始类型」，有排序键时追加 ▲ / ▼ / ▲2（数字是优先级）；tooltip「点击查看列属性：<列名>」 | `src/data_page.rs:775、src/data_page.rs:6335` |
+| click | 该列存在（松开点不在列右缘的 column_resize_hit 命中区内） | 信息面板切到该列的列页（与树上列节点同一个页面，不重发 RPC）；**不改排序** | `src/data_page.rs:4086、src/data_page.rs:4129` |
+| load | 打开表 / 排序成功生效 / 列显隐变化 | 标题写「列名 · 原始类型」，有排序键时追加 ▲ / ▼ / ▲2（数字是优先级）；tooltip「点击查看列属性：<列名>」 | `src/data_page.rs:775、src/data_page.rs:6335` |
 | drag | 指针落在列右缘的拖宽把手 | 改列宽并记为**用户宽度**（翻页 / 刷新 / 自动列宽都不再覆写）；双击把手按内容自适应同样记为用户宽度 | `src/data_page.rs:6051、src/data_page.rs:6072` |
 
 ### `data_page.grid.row_number` 行号列（行号 / 脏行 / 标删 / 新行）
@@ -378,8 +388,8 @@ kind `container` · status `active` · parent `data_page`
 - 样式：槽位 `overlay`
 - 无障碍：可访问名「数据行菜单」
 - 原生控件：gtk:GtkPopoverMenu
-- 同步：Linux done（§5.8 数据行右键菜单；show_row_menu + context_menu 模块）
-- 实现备注：原生 GtkPopoverMenu（与系统右键菜单同一外观与键盘操作）；每个条目一个 gio::SimpleAction，动作组挂在**菜单自己**身上，名字一定解析得到。手势挂在**行控件**上（label → cell → row 爬两层，一行只挂一次，用 sqarvo-row-menu-host 类标记）：单元格文字、列分隔线、行分隔线、末列右侧空白都算右键位置；表格下方空白不属于任何行、不响应。未选中的行先被选中，已多选时保留多选，菜单动作永远作用于当前选中集。「复制为」的二级菜单展开在条目**右侧**（默认向下会压住下方条目）。
+- 同步：Linux done（test_21_data_page_top_toolbar.py::test_hidden_columns_still_export_all_fields：全隐藏时右击行号，原生菜单选择当前行。）
+- 实现备注：从始终可见的行号列读取当前绑定位置。全隐藏数据列时，行号上的右键菜单仍面向该行。原生 GtkPopoverMenu（与系统右键菜单同一外观与键盘操作）；每个条目一个 gio::SimpleAction，动作组挂在**菜单自己**身上，名字一定解析得到。手势挂在**行控件**上（label → cell → row 爬两层，一行只挂一次，用 sqarvo-row-menu-host 类标记）：单元格文字、列分隔线、行分隔线、末列右侧空白都算右键位置；表格下方空白不属于任何行、不响应。未选中的行先被选中，已多选时保留多选，菜单动作永远作用于当前选中集。「复制为」的二级菜单展开在条目**右侧**（默认向下会压住下方条目）。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
@@ -405,8 +415,8 @@ kind `item` · status `active` · parent `data_page.row_menu`
 
 - 样式：尺寸 `font_ui`
 - 无障碍：可访问名「复制为 INSERT」
-- 同步：Linux done（§5.8 复制为 INSERT；copy_selected_as_insert + export 的 multi_row_insert）
-- 实现备注：把选中行合成**一条多值** INSERT（目标表 + 列清单 + 多组 VALUES，行间换行）写进系统剪贴板，用选中行的**当前值**（含未提交编辑）。BLOB / 非有限浮点写 NULL，并在末尾附一行 sqarvo 注释；标识符按该连接驱动引号。只读也要能导出数据：本条目在只读连接下仍可用。
+- 同步：Linux done（test_21_data_page_top_toolbar.py::test_hidden_columns_still_export_all_fields：通过行菜单复制，隔离 X11 剪贴板包含所有字段及行值。）
+- 实现备注：复制仍包含完整字段，包括隐藏列。全隐藏时可通过行号进入相同的复制子菜单。把选中行合成**一条多值** INSERT（目标表 + 列清单 + 多组 VALUES，行间换行）写进系统剪贴板，用选中行的**当前值**（含未提交编辑）。BLOB / 非有限浮点写 NULL，并在末尾附一行 sqarvo 注释；标识符按该连接驱动引号。只读也要能导出数据：本条目在只读连接下仍可用。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
@@ -428,83 +438,118 @@ kind `container` · status `active` · parent `data_page`
 | double_click | 「值」列、该值可改（不是只读连接 / 只读事务 / 截断列 / 已标记删除的行） | 打开与网格同一个编辑器（行号 = 详情当前行、列号 = 字段下标）；改完立即按当前值重填整页（日志「详情第 N 行：id=2 · name=…」），提交仍走「提交」与脏行守卫 | `src/data_page.rs:700、src/data_page.rs:765` |
 | load | 没有选中行 / 换表 / 重新读取 / 选中集清空 | 没有选中行时不切视图，状态行「先选中一行，再切换到「字段 / 值」视图」；换表与选中集清空**强制**回到按行浏览并清空详情数据 | `src/data_page.rs:2074、src/data_page.rs:4304` |
 
-### `data_page.filter_panel` 筛选与排序面板（草稿 · 应用 / 清空）
+### `data_page.filter_panel` 独立筛选面板（草稿 · 清空 · 应用）
 
 kind `container` · status `active` · parent `data_page`
 
-- 样式：槽位 `overlay`；尺寸 `filter_panel_width`、`filter_column_width`、`radius_lg`、`row_height_data`
-- 无障碍：可访问名「筛选与排序」
+- 样式：槽位 `overlay`；尺寸 `table_tool_panel_width`、`table_tool_panel_radius`、`table_tool_button_radius`、`table_top_button`、`column_list_max_height`、`gap_xl`、`icon_box`
+- 无障碍：可访问名「筛选」
+- 图标：`action.filter`
 - 原生控件：gtk:GtkPopover
-- 同步：Linux done（§5.3 打开 / 关闭 / 应用 / 清空 / 草稿模型；open_filter_panel + apply_browse_options + clear_filter）
-- 实现备注：挂在漏斗按钮上的 GtkPopover（autohide=false），锚点落在上沿的黄金分割点（0.618，偏右）；面板宽 filter_panel_width。面板里的改动是**草稿**：点「应用」才同时生效（筛选 + 排序一起提交，并回到第 1 页）；关闭面板丢弃草稿。标题右侧写「已应用」/「有未应用的更改」（warning + tooltip「点应用才生效；关闭会丢弃」）。面板里只有一种字号（12px，与对象树一致）：正文、按钮、下拉、输入框、说明字统一，层级只靠字重与颜色；列表行 24 高。底部只有一个调整区：分隔线 + 右对齐的「清空」「应用」；文案不带作用域，也不写说明段落。两个区：筛选条件（列 + 算子 + 值 → 条件行，多条按 AND）与排序（列 + 方向 → 排序键，列表顺序即优先级）。
+- 同步：Linux done（tests/ui/linux/test_21_data_page_top_toolbar.py::test_filter_sort_publish_only_success_and_retry：关闭、有效条件、真实失败解锁及重试。 隔离 GTK native_more_reuses_each_tool_and_its_anchor：v2 内嵌资源解析及实际控件图标引用。）
+- 实现备注：标题右侧提示已应用或已修改，底部左侧显示实际生效条件数量，右侧为清空和应用。打开从已生效筛选复制草稿。关闭时丢弃未应用修改。只清空本面板草稿。条件按 AND 组合。Apply 校验类型、算子及值，组合最后生效的排序，目标为第一页。浏览成功后一起更新条件、结果、分页和状态；失败保留旧结果、有效条件与打开面板中的重试草稿。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| load | 打开面板 | 把**已应用**的筛选与排序复制成草稿并重建列下拉；状态文案回到「已应用」；错误提示清除 | `src/data_page.rs:2425、src/data_page.rs:2960` |
-| click | 草稿与已应用状态不同 | 「应用」：未知列或算子缺值则面板内报错 + 状态行 error，不发请求；成功则写回唯一状态、回到第 1 页、重发浏览请求、状态行「筛选与排序已应用（N 条条件 · M 个排序键）· 回到第 1 页」；**面板不关闭** | `src/data_page.rs:2982` |
-| click | 有未提交更改 | 「应用」被拒绝，状态行「有未提交的更改：先提交或「放弃更改」再翻页/排序/筛选（翻页会替换整页数据）」，草稿保留 | `src/data_page.rs:2982、src/data_page.rs:3098` |
-| click | 面板已打开 | 「清空」只清**草稿**（条件与排序键），仍需点「应用」才生效；状态行「条件与排序已清空（点「应用筛选与排序」恢复全表）」 | `src/data_page.rs:3040` |
-| click | 面板已打开 | 点 ✕（或再点漏斗）关闭面板，未应用的改动丢弃 | `src/data_page.rs:2450、src/data_page.rs:1790` |
-| key Esc | 面板内有行内编辑态 | 先收起行内编辑；没有编辑态时才关面板（一个 Esc 不该把整张面板关掉） | `src/data_page.rs:1809` |
+| click | 有合法筛选草稿，且没有未保存表编辑及在途操作 | 仅发送一次候选查询。成功后应用筛选并回第一页，失败保留可重试草稿 | `src/data_page.rs::apply_browse_options` |
+| click | 筛选面板打开 | 清空只作用于筛选草稿，关闭放弃草稿，两者均不发查询 | `src/data_page.rs::clear_browse_draft` |
 
-### `data_page.filter_panel.condition_composer` 条件编辑组（列 · 算子 · 值 · 添加条件）
+### `data_page.filter_panel.condition_composer` 添加筛选条件
 
 kind `container` · status `active` · parent `data_page.filter_panel`
 
-- 样式：尺寸 `filter_column_width`、`row_height_data`
-- 无障碍：可访问名「添加筛选条件」
-- 同步：Linux done（§5.3 添加筛选条件；add_filter_condition + read_condition_editor）
-- 实现备注：列下拉固定 filter_column_width（不随面板拉伸）；算子下拉只写符号（= ≠ ≤ LIKE IS NULL 等）且**不显示下拉箭头**；值是单行输入框。算子选 IS NULL / IS NOT NULL 时不需要值：输入框禁用并清空。点「添加条件」把这一组追加到**草稿**（不改正在显示的数据），值输入框清空，条件出现在下方清单。校验先在本地说清楚：缺值报「<算子> 需要一个值（列 X · 类型）」，未知列同样在面板内报错，不发请求。
+- 样式：尺寸 `table_top_button`、`table_tool_button_radius`、`gap_xs`
+- 无障碍：可访问名「添加条件」
+- 同步：Linux done（tests/ui/linux/test_21_data_page_top_toolbar.py：筛选类型校验、非法输入零请求与多条件 AND。）
+- 实现备注：「添加条件」位于条件清单下方，左侧加号配文字。新增一行草稿并聚焦值输入。字段随可用宽度收缩，下拉展开可读取完整列名。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| click | 有列清单、算子需要值且值非空（或算子为 IS NULL 类） | 条件追加到草稿并渲染成条件行（多条按 AND 组合）；日志「筛选条件已加入草稿：<列> <算子> <值>（尚未应用）」 | `src/data_page.rs:2526、src/data_page.rs:2585` |
-| click | 算子下拉可见 | 只列出符号算子；选 IS NULL / IS NOT NULL 后值输入框禁用并清空（这两条不需要值） | `src/data_page.rs:1417、src/data_page.rs:2557` |
-| click | 算子需要值但值被清空 | 不加入条件，面板内红字「<算子> 需要一个值（列 X · 类型）」 | `src/data_page.rs:2557、src/data_page.rs:2569` |
+| click | 筛选弹层打开且草稿可编辑 | 在清单末尾追加可直接编辑的条件行。只更新草稿 | `src/data_page.rs::add_filter_condition` |
 
-### `data_page.filter_panel.condition_row` 条件行（列 · 算子 · 值，可就地编辑）
+### `data_page.filter_panel.condition_row` 条件行（字段 · 算子 · 值 · 删除）
 
 kind `row` · status `active` · parent `data_page.filter_panel`
 
-- 样式：尺寸 `row_height_data`；颜色 `sqarvo_brand_soft`；状态 hover=`sqarvo_brand_soft`
-- 无障碍：可访问名「（行内容：列 算子 值）」
-- 同步：Linux done（§5.3 编辑条件；condition_label_row / condition_editor_row / commit_condition_edit）
-- 实现备注：只读态是一行文字（列 + 符号算子 + 值）+ 行尾一个 ✗；点这一行**就地展开**为三件套编辑器，不弹二级对话框。编辑态与只读态同一套外观：同底色（不加强调色）、同行高、同字号，只把文字换成控件。已加的条件是淡底色 + 圆角的实体条（品牌浅档的 55%，悬停变成浅档实色）；行尾始终只有一个 ✗。
+- 样式：尺寸 `table_top_button`、`table_tool_button_radius`、`gap_xs`
+- 无障碍：可访问名「（字段及算子控件、值、删除条件）」
+- 同步：Linux done（tests/ui/linux/test_21_data_page_top_toolbar.py::test_filter_sort_publish_only_success_and_retry、test_browse_multi_key_and_filter_return_to_first_page：直接编辑、类型校验、多条件和删除。）
+- 实现备注：每行直接提供字段、算子、值与删除，控件排列与排序规则一致。IS NULL 与 IS NOT NULL 禁用并清空值输入。校验错误在弹层内提示，保留草稿。同字段同算子的重复条件采用最后一行的值。应用成功后显示实际生效的条件。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| click | 该条件行不是编辑态 | 就地展开为列 / 算子 / 值编辑器；回车或 ✓ 提交，✗ 或点面板空白处收起 | `src/data_page.rs:2722、src/data_page.rs:2642` |
-| key Enter | 条件行处于编辑态 | 提交这一行修改（只改草稿），收起编辑器；校验失败时不收起并在面板内报错 | `src/data_page.rs:2766` |
-| click | 条件行存在 | 点行尾 ✗ 从草稿里删掉这条条件（仍需点「应用」才影响数据） | `src/data_page.rs:2808、src/data_page.rs:2609` |
+| click | 条件行存在且草稿可编辑 | 直接修改该条件草稿，或用行尾按钮删除。Apply 成功后影响数据 | `src/data_page.rs::append_condition_row` |
+| key Enter | 值输入获得焦点 | 在当前弹层校验输入。错误就地提示，无数据库请求 | `src/data_page.rs::condition_draft` |
 
-### `data_page.filter_panel.sort_composer` 排序编辑组（列 · 方向 · 添加排序）
+### `data_page.filter_panel.sort_composer` 添加排序规则
 
 kind `container` · status `active` · parent `data_page.filter_panel`
 
-- 样式：尺寸 `filter_column_width`、`row_height_data`
-- 无障碍：可访问名「添加排序键」
-- 同步：Linux done（§5.3 排序键；add_sort_key）
-- 实现备注：列下拉与筛选同宽（filter_column_width）；方向下拉只写 asc / desc（SQL 词，不翻译、不加方向图标、不显示箭头）。点「添加排序」把键加入**草稿**；同一列再加一次只改方向，不产生重复键。驱动不支持排序时面板内报「当前驱动不支持排序」，不加入。
+- 样式：尺寸 `table_top_button`、`table_tool_button_radius`、`gap_xs`
+- 无障碍：可访问名「添加排序」
+- 同步：Linux done（tests/ui/linux/test_21_data_page_top_toolbar.py::test_browse_multi_key_and_filter_return_to_first_page：字段选择及 ASC 与 DESC。）
+- 实现备注：控件位于独立排序面板。保留历史组件 ID。「添加排序」位于规则清单下方，左侧加号配文字，依次使用尚未排序的字段，默认升序。全部字段已使用时停用追加入口。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| click | 有列清单且驱动支持排序 | 列 + 方向加入草稿的排序键列表（列表顺序即优先级）；日志「排序键已加入草稿：<列> <asc|desc>（尚未应用）」 | `src/data_page.rs:2821、src/data_page.rs:2851` |
-| click | 驱动排序能力位为 false | 不加入，面板内报「当前驱动不支持排序」 | `src/data_page.rs:2829` |
+| click | 排序弹层草稿可编辑且还有可用字段 | 追加一个可直接编辑的排序草稿，列表顺序为排序优先级 | `src/data_page.rs::add_sort_key` |
 
 ### `data_page.filter_panel.sort_row` 排序键行（列名 · asc / desc · 上移 / 下移 / 删除）
 
 kind `row` · status `active` · parent `data_page.filter_panel`
 
-- 样式：尺寸 `row_height_data`；颜色 `sqarvo_brand_soft`；状态 hover=`sqarvo_brand_soft`
-- 无障碍：可访问名「（行内容：列名 asc 或 desc）」
-- 同步：Linux done（§5.3 排序键行；render_sort_keys + toggle_sort_key_direction / move_sort_key / remove_sort_key）
-- 实现备注：行文本是「列名  asc|desc」，**不写序号**：从上到下就是优先级，序号与上移 / 下移表达的是同一件事。行尾三个线条图标按钮：上移（第一条禁用）、下移（最后一条禁用）、删除（✕）；与面板其它 ✗ 同一风格。改动只进草稿，仍需点「应用」；与表头的 ▲ / ▼ 标记共用同一份排序状态。
+- 样式：尺寸 `table_top_button`、`table_tool_button_radius`、`gap_xs`
+- 无障碍：可访问名「（优先级、字段、方向）」
+- 同步：Linux done（tests/ui/linux/test_21_data_page_top_toolbar.py::test_browse_multi_key_and_filter_return_to_first_page：多键与移动后的优先级和结果。）
+- 实现备注：控件位于独立排序面板。保留历史组件 ID。排序键显示从一开始的优先级、字段和方向。控件直接编辑字段与方向，行尾可以上移、下移或删除。表头只标记对应请求成功之后的生效排序。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| click | 排序键行存在 | 点列名切换 asc ↔ desc（只改草稿），列表重排并刷新标题状态 | `src/data_page.rs:2916、src/data_page.rs:2878` |
-| click | 该键不是第一条 / 不是最后一条 | 上移 / 下移把它在列表里挪一位，列表顺序即 SQL 的排序优先级 | `src/data_page.rs:2929` |
-| click | 排序键行存在 | 点 ✕ 删除这个排序键（仍需「应用」才生效） | `src/data_page.rs:2947` |
+| click | 排序键行存在 | 下拉选择当前字段或尚未排序的字段，以及 ASC / DESC；直接更新草稿并刷新标题状态 | `src/data_page.rs::render_sort_keys` |
+| click | 该键不是第一条 / 不是最后一条 | 上移 / 下移把它在列表里挪一位，列表顺序即 SQL 的排序优先级 | `src/data_page.rs::move_sort_key` |
+| click | 排序键行存在 | 点 ✕ 删除这个排序键（仍需「应用」才生效） | `src/data_page.rs::render_sort_keys` |
+
+### `data_page.toolbar.sort` 「排序」按钮
+
+kind `control` · status `active` · parent `data_page.toolbar`
+
+- 样式：尺寸 `table_top_button`、`table_tool_button_radius`、`icon_box`
+- 无障碍：可访问名「排序」
+- 图标：`action.sort`
+- 同步：Linux done（tests/ui/linux/test_21_data_page_top_toolbar.py::test_browse_multi_key_and_filter_return_to_first_page：多键优先级、真实回第一页及表头标记；tests/ui/linux/mariadb_catalog_probe.py：MariaDB 排序。 隔离 GTK native_more_reuses_each_tool_and_its_anchor：v2 内嵌资源解析及实际控件图标引用。）
+
+| 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
+|---|---|---|---|
+| click | 驱动支持排序且字段已加载 | 打开独立排序草稿面板 | `src/data_page.rs::open_tool` |
+
+### `data_page.toolbar.more` 更多表格工具
+
+kind `control` · status `active` · parent `data_page.toolbar`
+
+- 样式：尺寸 `table_top_button`、`table_top_group_gap`、`table_tool_button_radius`、`table_tool_panel_radius`、`icon_box`
+- 无障碍：可访问名「更多表格工具」
+- 图标：`tree.more`、`action.filter`、`action.sort`、`action.columns`、`action.export`
+- 同步：Linux done（scripts/run-ui-tests-isolated.sh --gtk-tests <当前测试二进制> data_page::top_toolbar_tests::native_more_reuses_each_tool_and_its_anchor --ignored --exact：三档实际分配、原生锚定、四工具可达。 隔离 GTK native_more_reuses_each_tool_and_its_anchor：v2 内嵌资源解析及实际控件图标引用。）
+
+| 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
+|---|---|---|---|
+| click | 可用宽度不足以显示所有表格工具 | 显示收纳的工具；选择条目后沿用对应工具弹层及可用性 | `src/data_page.rs::update_tool_overflow` |
+
+### `data_page.sort_panel` 独立排序面板（草稿 · 清空 · 应用）
+
+kind `container` · status `active` · parent `data_page`
+
+- 样式：槽位 `overlay`；尺寸 `table_tool_panel_width`、`table_tool_panel_radius`、`table_tool_button_radius`、`table_top_button`、`column_list_max_height`、`gap_xl`、`icon_box`
+- 无障碍：可访问名「排序」
+- 图标：`action.sort`
+- 原生控件：gtk:GtkPopover
+- 同步：Linux done（tests/ui/linux/test_21_data_page_top_toolbar.py：独立排序草稿、真实失败、重试及条件组合。 隔离 GTK native_more_reuses_each_tool_and_its_anchor：v2 内嵌资源解析及实际控件图标引用。）
+- 实现备注：排序复用筛选标题、原生规则控件和底栏布局。标题右侧提示草稿状态，底部左侧显示已生效规则数量，右侧为清空和应用。
+
+| 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
+|---|---|---|---|
+| click | 有合法排序草稿，且没有未保存表编辑及在途操作 | 结合已生效筛选请求第一页。成功后更新排序与表头，失败时保留旧排序及可重试草稿 | `src/data_page.rs::apply_browse_options` |
+| click | 排序面板打开 | 清空只作用于排序草稿，关闭放弃草稿，两者均不发查询 | `src/data_page.rs::clear_browse_draft` |
 
 ### `data_page.txn_chooser` 「开始事务」卡片（隔离级别 · 只读）
 
@@ -512,8 +557,8 @@ kind `container` · status `active` · parent `data_page`
 
 - 样式：槽位 `overlay`；尺寸 `radius_lg`
 - 无障碍：可访问名「开始事务」
-- 同步：Linux done（§5.2 打开「开始事务」卡片；open_txn_chooser + render_isolation_options + confirm_begin_transaction）
-- 实现备注：页内模态卡片（不是独立窗口，也不是 popover）：标题「开始事务」+ 隔离级别选项 +「只读」勾选 + 底部 取消 / 开始事务。不支持的隔离级别**在开始前**就禁用并标「· 不可用」，说明行给原因——不让用户点完才知道不支持。每次打开都按当前驱动重建选项（换库 / 换驱动后不能沿用旧能力表）；卡片宽 460 是代码常量，未进 metrics。打开卡片前已经过 begin_transaction 的自检（无事务、未断开、无未提交更改），被挡住时根本不打开。
+- 同步：Linux done（tests/ui/linux/test_21_data_page_top_toolbar.py::test_tx_configuration_read_only_and_rollback_default；tests/ui/linux/mariadb_catalog_probe.py：驱动隔离级别、只读键盘操作及真实回执。）
+- 实现备注：隔离级别选项可滚动，只读选项获得初始键盘焦点；取消及确认保持可达。页内模态卡片（不是独立窗口，也不是 popover）：标题「开始事务」+ 隔离级别选项 +「只读」勾选 + 底部 取消 / 开始事务。不支持的隔离级别**在开始前**就禁用并标「· 不可用」，说明行给原因——不让用户点完才知道不支持。每次打开都按当前驱动重建选项（换库 / 换驱动后不能沿用旧能力表）；卡片宽 460 是代码常量，未进 metrics。打开卡片前已经过 begin_transaction 的自检（无事务、未断开、无未提交更改），被挡住时根本不打开。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|

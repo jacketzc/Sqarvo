@@ -129,16 +129,18 @@ linux = "media-playback-stop-symbolic"
 
 [[icon]]
 id = "action.filter"
-linux = "sqarvo-filter-symbolic"
-note = "自有图标：Adwaita / Yaru 没有漏斗，用放大镜会被读成搜索"
+linux = "sqarvo-data-filter-symbolic"
+note = "S10 四工具图标 v2 原件。替换 Phase2 v1.0 的 filter.svg（原注册名 sqarvo-filter-symbolic）。直接入口、更多条目和弹层标题共用。"
 
 [[icon]]
 id = "action.columns"
-linux = "view-reveal-symbolic"
+linux = "sqarvo-data-columns-symbolic"
+note = "S10 四工具图标 v2 原件。替换 Phase2 v1.0 的 columns.svg（原注册名 sqarvo-columns-symbolic）。直接入口、更多条目和弹层标题共用。"
 
 [[icon]]
 id = "action.export"
-linux = "document-save-symbolic"
+linux = "sqarvo-data-export-symbolic"
+note = "S10 四工具图标 v2 原件。替换 Phase2 v1.0 的 export.svg（原注册名 sqarvo-export-symbolic）。直接入口、更多条目、弹层标题和表数据导出格式行共用。"
 
 [[icon]]
 id = "action.new_query"
@@ -210,3 +212,20 @@ linux = "view-fullscreen-symbolic"
 [[icon]]
 id = "layout.inspector"
 linux = "sidebar-show-right-symbolic"
+
+[[icon]]
+id = "action.sort"
+linux = "sqarvo-data-sort-symbolic"
+note = "S10 四工具图标 v2 原件。替换 Phase2 v1.0 的 sort.svg（原注册名 sqarvo-sort-symbolic）。直接入口、更多条目和弹层标题共用。"
+
+[[icon]]
+id = "transaction.begin"
+linux = "sqarvo-tx-begin-symbolic"
+
+[[icon]]
+id = "transaction.commit"
+linux = "sqarvo-txn-commit-symbolic"
+
+[[icon]]
+id = "transaction.rollback"
+linux = "sqarvo-txn-rollback-symbolic"

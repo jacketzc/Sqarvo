@@ -3174,7 +3174,7 @@ impl TabSet {
             set_browse: {
                 let worker = Rc::clone(&worker);
                 let id = id.clone();
-                Rc::new(move |sort, filter| worker.set_browse(&id, sort, filter))
+                Rc::new(move |request, object, spec| worker.set_browse(&id, request, object, spec))
             },
             apply: {
                 let worker = Rc::clone(&worker);
@@ -3830,7 +3830,7 @@ impl TabSet {
                     continue;
                 }
                 if let Some(data) = other.data.as_ref() {
-                    data.hide_filter_panel();
+                    data.hide_tool_panels();
                 }
             }
         }
@@ -3974,9 +3974,13 @@ impl TabSet {
             return;
         };
         match event {
-            TableEvent::Opened(open) => {
+            TableEvent::Opened(open, request) => {
                 eprintln!("[tabs] 标签 {tab_id} 已加载表 {}", open.table.display_name);
-                data.show_open(*open);
+                data.show_browse(*open, request);
+            }
+            TableEvent::BrowseFailed(failure, request) => {
+                self.abort_save_and_close(&tab);
+                data.show_browse_failure(&failure, request);
             }
             TableEvent::Submit(snapshot) => {
                 if matches!(
@@ -4352,7 +4356,7 @@ impl TabSet {
                 .filter(|message| !message.is_empty())
                 .unwrap_or_else(|| crate::l10n::t("object_tree.target_unavailable").to_owned())
         };
-        self.on_tab_lost(&tab.id, &reason);
+        self.on_tab_lost(&tab.id, &reason, false);
     }
 
     /// 把服务端真值落到标签与选择器上（只改显示）。
@@ -4884,7 +4888,7 @@ impl TabSet {
     }
 
     /// 标签会话失效（后端/数据库断开）：保留已加载行，只把状态标成已断开。
-    pub fn on_tab_lost(self: &Rc<Self>, tab_id: &str, reason: &str) {
+    pub fn on_tab_lost(self: &Rc<Self>, tab_id: &str, reason: &str, transaction_unconfirmed: bool) {
         let Some(tab) = self.by_id(tab_id) else {
             return;
         };
@@ -4896,7 +4900,7 @@ impl TabSet {
             if tab.close_phase.replace(ClosePhase::Idle) != ClosePhase::Idle {
                 self.finish_close_page(&tab, false);
             }
-            data.mark_disconnected(reason);
+            data.mark_disconnected(reason, transaction_unconfirmed);
         }
         if let Some(sql) = tab.sql.as_ref() {
             sql.set_connection_pending(None);
@@ -4948,7 +4952,7 @@ impl TabSet {
                 if tab.close_phase.replace(ClosePhase::Idle) != ClosePhase::Idle {
                     self.finish_close_page(&tab, false);
                 }
-                data.mark_disconnected(reason);
+                data.mark_disconnected(reason, false);
             }
             if let Some(sql) = tab.sql.as_ref() {
                 sql.set_connection_pending(None);
@@ -5258,7 +5262,7 @@ impl TabSet {
         // 筛选与排序面板是独立窗口：标签没了它必须跟着消失（页面回调持有 Rc，页面
         // 不会立刻析构，不显式隐藏就留一扇空窗在屏幕上）。
         if let Some(data) = removed.data.as_ref() {
-            data.hide_filter_panel();
+            data.hide_tool_panels();
             self.publish_rows(&removed, &data.status_snapshot());
         }
         // 关闭标签即释放它自己的会话：worker 的 `CloseTabSession` 先 Cancel 在途查询、

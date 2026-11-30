@@ -64,8 +64,8 @@ use crate::backend::query::{
 use crate::backend::routing::{CancelPlan, Delivery, QuerySlots};
 use crate::backend::supervisor::{BackendSupervisor, Stage};
 use crate::backend::table::{
-    ApplyReport, BrowsePage, BrowseQuery, InsertReport, TABLE_PAGE_SIZE, TableEntry, TableFailure,
-    TableOpen, TxnSnapshot,
+    ApplyReport, BrowsePage, BrowseQuery, BrowseSpec, InsertReport, TABLE_PAGE_SIZE, TableEntry,
+    TableFailure, TableOpen, TxnSnapshot,
 };
 use crate::browse_view::BrowseCapabilities;
 use crate::config::{self, SavedConnection};
@@ -73,8 +73,8 @@ use crate::export::{
     ExportProgress, ExportRow, ExportTally, FormatOptions, PageStep, SqlTable, TableExportCursor,
 };
 use crate::proto::services::v1::{
-    ConnectionParams, DisconnectRequest, Filter, InsertRow, IsolationLevel, ObjectRef, RowDelete,
-    RowUpdate, SortKey, TransactionState, connection_service_client::ConnectionServiceClient,
+    ConnectionParams, DisconnectRequest, InsertRow, IsolationLevel, ObjectRef, RowDelete,
+    RowUpdate, TransactionState, connection_service_client::ConnectionServiceClient,
 };
 use crate::submit_batch::{CancelRequest, SubmitOutcome, SubmitRegistry, SubmitSnapshot};
 
@@ -308,10 +308,9 @@ pub enum Command {
     SetBrowse {
         /// 标签 ID。
         tab_id: TabId,
-        /// 排序键（界面已按列清单校验）。
-        sort: Vec<SortKey>,
-        /// 筛选条件（`None` = 不过滤）。
-        filter: Option<Filter>,
+        request: u64,
+        object: Box<ObjectRef>,
+        spec: BrowseSpec,
     },
     /// 重新浏览当前表的第一页（保持排序/筛选；提交/回滚后刷新）。
     ReloadTable {
@@ -458,10 +457,7 @@ pub enum TaskUpdate {
     TableOpened {
         /// 标签 ID。
         tab_id: TabId,
-        /// 打开代数：与当前 `TableState` 不一致的结果直接丢弃。
-        generation: u64,
-        /// 目标对象（用于构造 `TableOpen`）。
-        object: ObjectRef,
+        browse: TableBrowse,
         /// 结果。
         result: Result<OpenedTable, TableFailure>,
     },
@@ -767,7 +763,9 @@ pub struct ConnectedSnapshot {
 #[derive(Debug)]
 pub enum TableEvent {
     /// 表已打开 / 已翻到新的一页：列、本页行、只读原因、排序与总数（#118）。
-    Opened(Box<TableOpen>),
+    Opened(Box<TableOpen>, Option<u64>),
+    /// 浏览请求失败，携带候选筛选/排序的请求代次（如果有）。
+    BrowseFailed(TableFailure, Option<u64>),
     /// 行变更已提交（逐行结果）。
     Applied(ApplyReport),
     /// 新行已插入（或整批回滚）：界面按 `rolled_back` 判定成败，逐行错误码逐条展示。
@@ -785,7 +783,8 @@ impl TableEvent {
     #[must_use]
     pub fn name(&self) -> &'static str {
         match self {
-            Self::Opened(_) => "opened",
+            Self::Opened(..) => "opened",
+            Self::BrowseFailed(..) => "failed",
             Self::Applied(_) => "applied",
             Self::Inserted(_) => "inserted",
             Self::Submit(_) => "submit",
@@ -795,12 +794,21 @@ impl TableEvent {
     }
 }
 
+/// 一次请求的不可变参数。只有匹配的成功回执能把候选查询发布到工作区。
+#[derive(Debug)]
+pub struct TableBrowse {
+    generation: u64,
+    request: Option<u64>,
+    object: ObjectRef,
+    query: BrowseQuery,
+}
+
 /// 表数据浏览的 worker 侧状态（cursor 只有这里持有，界面不接触）。
 #[derive(Debug)]
 struct TableState {
     /// 目标对象（含 session_id）。
     object: ObjectRef,
-    /// 打开代数：过期的后台结果据此丢弃。
+    /// 最新浏览请求的代次，过期回执直接丢弃。
     generation: u64,
     /// 是否还有下一页。
     has_more: bool,
@@ -808,7 +816,7 @@ struct TableState {
     loading: bool,
     /// 本页行数（offset 分页：每次只持有一页）。
     loaded: u64,
-    /// 当前浏览请求：offset + 排序 + 筛选 + 是否要总数（#118）。
+    /// 最后成功的浏览参数，供翻页、重读和整表导出使用。
     query: BrowseQuery,
     /// 最近一次拿到的总数三态（`offset > 0` 的页复用，不再重复计数）。
     total_rows: u64,
@@ -850,13 +858,13 @@ impl OpenTransaction {
 /// offset 分页下「没有更多页」不再是翻页前置条件：末页也允许回到首页/上页。
 fn table_block_reason(table: Option<&TableState>, session: Option<&str>) -> Option<&'static str> {
     if session.is_none() {
-        return Some("尚未连接数据库");
+        return Some(crate::l10n::t("data_page.browse_rejected"));
     }
     let Some(table) = table else {
-        return Some("尚未打开表");
+        return Some(crate::l10n::t("data_page.st_no_table"));
     };
     if table.loading {
-        return Some("上一页仍在途（单批背压）");
+        return Some(crate::l10n::t("data_page.pager_still_loading"));
     }
     None
 }
@@ -969,6 +977,8 @@ pub enum Event {
         tab_id: TabId,
         /// 可展示的原因。
         reason: String,
+        /// 事务请求缺少确定回执。
+        transaction_unconfirmed: bool,
     },
     /// 查询事件（执行 / 分批 / 取消 / 失败），按 `tab_id` 路由。
     Query {
@@ -1215,11 +1225,12 @@ impl WorkerHandle {
     }
 
     /// 请求换排序 / 筛选（worker 会把 offset 清 0 再取第一页）。
-    pub fn set_browse(&self, tab_id: &str, sort: Vec<SortKey>, filter: Option<Filter>) {
+    pub fn set_browse(&self, tab_id: &str, request: u64, object: ObjectRef, spec: BrowseSpec) {
         let _ = self.commands.send(Command::SetBrowse {
             tab_id: tab_id.to_owned(),
-            sort,
-            filter,
+            request,
+            object: Box::new(object),
+            spec,
         });
     }
 
@@ -1448,11 +1459,17 @@ async fn send_tab_table(events: &Sender<Event>, tab_id: &str, event: TableEvent)
 }
 
 /// 标签会话失效：界面把它标成 Disconnected 并保留已加载行（ADR 0021 §6）。
-async fn send_tab_lost(events: &Sender<Event>, tab_id: &str, reason: &str) {
+async fn send_tab_lost(
+    events: &Sender<Event>,
+    tab_id: &str,
+    reason: &str,
+    transaction_unconfirmed: bool,
+) {
     let _ = events
         .send(Event::TabLost {
             tab_id: tab_id.to_owned(),
             reason: reason.to_owned(),
+            transaction_unconfirmed,
         })
         .await;
 }
@@ -1549,6 +1566,7 @@ async fn worker_loop(
     let mut session: Option<Session> = None;
     // 标签 → 会话（一标签一会话）。所有会话级状态都在这里，不共享。
     let mut tabs: HashMap<TabId, TabSession> = HashMap::new();
+    let mut browse_generation = 0u64;
     let mut closing_connects: HashMap<TabId, (u32, u64, u64)> = HashMap::new();
     let mut unconfirmed_connects: HashMap<TabId, (u32, String)> = HashMap::new();
     let mut unreleased_backends = HashSet::new();
@@ -2237,10 +2255,8 @@ async fn worker_loop(
                         // 标签的会话是唯一归属：对象引用里带的浏览会话一律覆盖，
                         // 否则会把表读到浏览会话上，事务与编辑就落到别的连接里去了。
                         object.session_id.clone_from(&tab.session_id);
-                        let generation = match tab.table.as_mut() {
-                            Some(state) => state.generation + 1,
-                            None => 1,
-                        };
+                        browse_generation += 1;
+                        let generation = browse_generation;
                         eprintln!(
                             "[data] 标签 {tab_id} 打开表 {}（代号 {generation}，offset 分页）",
                             object.name
@@ -2268,51 +2284,37 @@ async fn worker_loop(
                             active_session.client.clone(),
                             commands_tx.clone(),
                             tab_id.clone(),
-                            generation,
-                            object,
-                            query,
+                            TableBrowse { generation, request: None, object, query },
                             None,
                         );
                     }
                     Command::ReloadTable { tab_id } => {
                         let Some(tab) = tabs.get_mut(&tab_id) else { continue };
-                        let Some(existing) = tab.table.as_ref() else { continue };
                         let Some(active_session) = session.as_ref() else { continue };
                         if !tab.is_ready() {
                             continue;
                         }
-                        let mut object = existing.object.clone();
-                        object.session_id.clone_from(&tab.session_id);
-                        let generation = existing.generation + 1;
-                        // 重新浏览：保留排序/筛选，回到第一页并重新统计总数。
+                        let Some(state) = tab.table.as_mut().filter(|state| !state.loading) else { continue };
+                        browse_generation += 1;
+                        let generation = browse_generation;
+                        let object = state.object.clone();
                         let capabilities = BrowseCapabilities::from_names(&tab.capabilities);
-                        let mut query = existing.query.clone();
+                        let mut query = state.query.clone();
                         query.offset = 0;
                         query.include_total = capabilities.totals();
-                        let primary_key = existing.primary_key.clone();
-                        tab.table = Some(TableState {
-                            object: object.clone(),
-                            generation,
-                            has_more: false,
-                            loading: true,
-                            loaded: 0,
-                            query: query.clone(),
-                            total_rows: 0,
-                            total_kind: crate::proto::services::v1::TotalKind::Unknown as i32,
-                            total_skipped: false,
-                            primary_key,
-                        });
+                        state.generation = generation;
+                        state.loading = true;
                         eprintln!(
-                            "[data] 标签 {tab_id} 重新浏览 {}（代号 {generation}，回到第一页）",
-                            object.name
+                            "[data] 标签 {tab_id} 重新浏览 {}（代号 {generation}，回到第一页）：排序键 {} 个，筛选 {} 条",
+                            object.name,
+                            query.spec.sort.len(),
+                            query.spec.filter.as_ref().map_or(0, |filter| filter.conditions.len())
                         );
                         spawn_open_table(
                             active_session.client.clone(),
                             commands_tx.clone(),
-                            tab_id.clone(),
-                            generation,
-                            object,
-                            query,
+                            tab_id,
+                            TableBrowse { generation, request: None, object, query },
                             None,
                         );
                     }
@@ -2412,8 +2414,8 @@ async fn worker_loop(
                                 .map_or_else(|| "对象树".to_owned(), |id| format!("标签 {id}")),
                             job.object.name,
                             if job.sql.is_some() { "INSERT" } else { "CSV" },
-                            job.base.sort.len(),
-                            job.base
+                            job.base.spec.sort.len(),
+                            job.base.spec
                                 .filter
                                 .as_ref()
                                 .map_or(0, |filter| filter.conditions.len()),
@@ -2424,44 +2426,34 @@ async fn worker_loop(
                     Command::BrowseToOffset { tab_id, offset } => {
                         let Some(tab) = tabs.get_mut(&tab_id) else { continue };
                         let Some(active_session) = session.as_ref() else { continue };
-                        let Some(generation) = tab.table.as_ref().map(|state| state.generation)
-                        else {
-                            continue;
-                        };
-                        let client = active_session.client.clone();
-                        let sender = commands_tx.clone();
                         let capabilities = BrowseCapabilities::from_names(&tab.capabilities);
-                        let session_id = if tab.is_ready() {
-                            Some(tab.session_id.clone())
-                        } else {
-                            None
-                        };
-                        if let Some(reason) =
-                            table_block_reason(tab.table.as_ref(), session_id.as_deref())
-                        {
+                        if let Some(reason) = table_block_reason(
+                            tab.table.as_ref(),
+                            tab.is_ready().then_some(tab.session_id.as_str()),
+                        ) {
                             eprintln!("[data] 忽略标签 {tab_id} 的跳页：{reason}");
                             continue;
                         }
                         let Some(state) = tab.table.as_mut() else { continue };
+                        browse_generation += 1;
+                        let generation = browse_generation;
+                        state.generation = generation;
                         state.loading = true;
-                        // 首页重新统计总数；其它页复用上一次的三态（不重复计数）。
-                        state.query.offset = offset;
-                        state.query.include_total = offset == 0 && capabilities.totals();
+                        let mut query = state.query.clone();
+                        query.offset = offset;
+                        query.include_total = offset == 0 && capabilities.totals();
                         let object = state.object.clone();
-                        let query = state.query.clone();
                         let primary_key = state.primary_key.clone();
                         eprintln!(
                             "[data] 标签 {tab_id} 跳页：offset={offset}，排序键 {} 个，筛选 {} 条",
-                            query.sort.len(),
-                            query.filter.as_ref().map_or(0, |filter| filter.conditions.len())
+                            query.spec.sort.len(),
+                            query.spec.filter.as_ref().map_or(0, |filter| filter.conditions.len())
                         );
                         spawn_open_table(
-                            client,
-                            sender,
+                            active_session.client.clone(),
+                            commands_tx.clone(),
                             tab_id,
-                            generation,
-                            object,
-                            query,
+                            TableBrowse { generation, request: None, object, query },
                             Some(primary_key),
                         );
                     }
@@ -2478,52 +2470,55 @@ async fn worker_loop(
                             offset: next,
                         });
                     }
-                    Command::SetBrowse {
-                        tab_id,
-                        sort,
-                        filter,
-                    } => {
+                    Command::SetBrowse { tab_id, request, object, spec } => {
                         let Some(tab) = tabs.get_mut(&tab_id) else { continue };
-                        let Some(active_session) = session.as_ref() else { continue };
-                        let Some(generation) = tab.table.as_ref().map(|state| state.generation)
-                        else {
-                            continue;
-                        };
                         let capabilities = BrowseCapabilities::from_names(&tab.capabilities);
-                        let client = active_session.client.clone();
-                        let sender = commands_tx.clone();
-                        let Some(state) = tab.table.as_mut() else { continue };
-                        if state.loading {
-                            eprintln!("[data] 忽略标签 {tab_id} 的排序/筛选变更：上一页仍在途");
+                        let reason = table_block_reason(
+                            tab.table.as_ref(),
+                            (tab.is_ready() && session.is_some()).then_some(tab.session_id.as_str()),
+                        ).or_else(|| {
+                            if tab.transaction.as_ref().is_some_and(|txn| txn.failed) {
+                                Some(crate::l10n::t("data_page.txn_failed_rollback_only"))
+                            } else if tab.table.as_ref().is_some_and(|state| state.object != *object) {
+                                Some(crate::l10n::t("data_page.browse_target_changed"))
+                            } else if (!spec.sort.is_empty() && !capabilities.sorting())
+                                || (spec.filter.is_some() && !capabilities.filtering())
+                            {
+                                Some(crate::l10n::t("data_page.browse_unsupported"))
+                            } else {
+                                None
+                            }
+                        });
+                        if let Some(reason) = reason {
+                            send_tab_table(&events, &tab_id, TableEvent::BrowseFailed(
+                                TableFailure::Other { code: "browse.unavailable".to_owned(), message: reason.to_owned() },
+                                Some(request),
+                            )).await;
                             continue;
                         }
+                        let (Some(active_session), Some(state)) = (session.as_ref(), tab.table.as_mut()) else { continue };
+                        browse_generation += 1;
+                        let generation = browse_generation;
+                        state.generation = generation;
                         state.loading = true;
-                        // 能力位为 false 时不接受排序/筛选（界面已经隐藏入口，这里是兜底）。
-                        state.query.sort = if capabilities.sorting() {
-                            sort
-                        } else {
-                            Vec::new()
+                        let query = BrowseQuery {
+                            offset: 0,
+                            page_size: state.query.page_size,
+                            spec,
+                            include_total: capabilities.totals(),
                         };
-                        state.query.filter = if capabilities.filtering() { filter } else { None };
-                        // 排序/筛选变了：**必须回到第一页**（旧 offset 没有意义）。
-                        state.query.offset = 0;
-                        state.query.include_total = capabilities.totals();
-                        let object = state.object.clone();
-                        let query = state.query.clone();
                         let primary_key = state.primary_key.clone();
                         eprintln!(
                             "[data] t=+{}ms 标签 {tab_id} 换排序/筛选：offset 重置为 0，排序键 {} 个，筛选 {} 条",
                             crate::qa::elapsed_ms(),
-                            query.sort.len(),
-                            query.filter.as_ref().map_or(0, |filter| filter.conditions.len())
+                            query.spec.sort.len(),
+                            query.spec.filter.as_ref().map_or(0, |filter| filter.conditions.len())
                         );
                         spawn_open_table(
-                            client,
-                            sender,
+                            active_session.client.clone(),
+                            commands_tx.clone(),
                             tab_id,
-                            generation,
-                            object,
-                            query,
+                            TableBrowse { generation, request: Some(request), object: *object, query },
                             Some(primary_key),
                         );
                     }
@@ -3005,7 +3000,7 @@ async fn worker_loop(
                             };
                             if let Some(reason) = lost {
                                 slots.close(&tab_id);
-                                send_tab_lost(&events, &tab_id, &reason).await;
+                                send_tab_lost(&events, &tab_id, &reason, false).await;
                             }
                         }
                         TaskUpdate::Fetched {
@@ -3040,7 +3035,7 @@ async fn worker_loop(
                             };
                             if let Some(reason) = lost {
                                 slots.close(&tab_id);
-                                send_tab_lost(&events, &tab_id, &reason).await;
+                                send_tab_lost(&events, &tab_id, &reason, false).await;
                             }
                         }
                         TaskUpdate::Cancelled {
@@ -3084,14 +3079,12 @@ async fn worker_loop(
                             }
                             let _ = events.send(Event::Tables(result)).await;
                         }
-                        TaskUpdate::TableOpened {
-                            tab_id,
-                            generation,
-                            object,
-                            result,
-                        } => {
+                        TaskUpdate::TableOpened { tab_id, browse, result } => {
+                            let TableBrowse { generation, object, mut query, request } = browse;
                             let Some(tab) = tabs.get_mut(&tab_id) else { continue };
-                            if tab.table.as_ref().map(|state| state.generation) != Some(generation) {
+                            if !tab.is_ready() || !tab.table.as_ref().is_some_and(|state| {
+                                state.generation == generation && state.loading && state.object == object
+                            }) {
                                 eprintln!(
                                     "[data] 丢弃过期的打开结果（标签 {tab_id}，代号 {generation}）"
                                 );
@@ -3139,6 +3132,7 @@ async fn worker_loop(
                                         let mut skipped = opened.page.total_skipped;
                                         if kind == crate::proto::services::v1::TotalKind::Unknown as i32
                                             && !skipped
+                                            && query.offset > 0
                                             && let Some(state) = tab.table.as_ref()
                                                 && state.total_kind
                                                     != crate::proto::services::v1::TotalKind::Unknown as i32
@@ -3170,6 +3164,9 @@ async fn worker_loop(
                                         total_skipped,
                                     };
                                     if let Some(state) = tab.table.as_mut() {
+                                        query.offset = opened.page.offset;
+                                        query.page_size = opened.page.page_size;
+                                        state.query = query;
                                         state.has_more = opened.page.has_more;
                                         state.loading = false;
                                         state.loaded = row_count;
@@ -3194,7 +3191,7 @@ async fn worker_loop(
                                     send_tab_table(
                                         &events,
                                         &tab_id,
-                                        TableEvent::Opened(Box::new(open)),
+                                        TableEvent::Opened(Box::new(open), request),
                                     )
                                     .await;
                                 }
@@ -3204,15 +3201,21 @@ async fn worker_loop(
                                     if let Some(state) = tab.table.as_mut() {
                                         state.loading = false;
                                     }
+                                    eprintln!("[data] 标签 {tab_id} 浏览失败（代号 {generation}）：[{}]", failure.code());
                                     if failure.is_session_lost() {
                                         tab.table = None;
                                         slots.close(&tab_id);
-                                        send_tab_lost(&events, &tab_id, &failure.message()).await;
+                                        send_tab_lost(&events, &tab_id, &failure.message(), false).await;
                                     } else {
+                                        if failure.is_transaction_failed()
+                                            && let Some(transaction) = tab.transaction.as_mut()
+                                        {
+                                            transaction.failed = true;
+                                        }
                                         send_tab_table(
                                             &events,
                                             &tab_id,
-                                            TableEvent::Failed(failure),
+                                            TableEvent::BrowseFailed(failure, request),
                                         )
                                         .await;
                                     }
@@ -3289,7 +3292,7 @@ async fn worker_loop(
                                     }
                                     if failure.is_session_lost() {
                                         slots.close(&tab_id);
-                                        send_tab_lost(&events, &tab_id, &failure.message()).await;
+                                        send_tab_lost(&events, &tab_id, &failure.message(), false).await;
                                     } else {
                                         send_tab_table(
                                             &events,
@@ -3357,7 +3360,7 @@ async fn worker_loop(
                                 Err(failure) => {
                                     if failure.is_session_lost() {
                                         slots.close(&tab_id);
-                                        send_tab_lost(&events, &tab_id, &failure.message()).await;
+                                        send_tab_lost(&events, &tab_id, &failure.message(), false).await;
                                     } else {
                                         send_tab_table(
                                             &events,
@@ -3391,6 +3394,11 @@ async fn worker_loop(
                                     )
                                     .await;
                                 }
+                                Err(failure) if tab.table.is_some() && failure.transaction_outcome_unconfirmed() => {
+                                    tab.table = None;
+                                    slots.close(&tab_id);
+                                    send_tab_lost(&events, &tab_id, &failure.message(), true).await;
+                                }
                                 Err(failure) => {
                                     send_tab_table(
                                         &events,
@@ -3416,6 +3424,11 @@ async fn worker_loop(
                                         TableEvent::Transaction(TxnSnapshot::none()),
                                     )
                                     .await;
+                                }
+                                Err(failure) if tab.table.is_some() && failure.transaction_outcome_unconfirmed() => {
+                                    tab.table = None;
+                                    slots.close(&tab_id);
+                                    send_tab_lost(&events, &tab_id, &failure.message(), true).await;
                                 }
                                 Err(failure) => {
                                     if failure.is_transaction_failed()
@@ -3454,6 +3467,11 @@ async fn worker_loop(
                                         TableEvent::Transaction(TxnSnapshot::none()),
                                     )
                                     .await;
+                                }
+                                Err(failure) if tab.table.is_some() && failure.transaction_outcome_unconfirmed() => {
+                                    tab.table = None;
+                                    slots.close(&tab_id);
+                                    send_tab_lost(&events, &tab_id, &failure.message(), true).await;
                                 }
                                 Err(failure) => {
                                     send_tab_table(
@@ -4123,19 +4141,19 @@ fn spawn_open_table(
     client: BackendClient,
     sender: UnboundedSender<Command>,
     tab_id: TabId,
-    generation: u64,
-    object: ObjectRef,
-    query: BrowseQuery,
+    browse: TableBrowse,
     primary_key: Option<Vec<String>>,
 ) {
     tokio::spawn(async move {
-        let first_number = query.offset.saturating_add(1);
+        let first_number = browse.query.offset.saturating_add(1);
         let result = async {
-            let page = client.browse_table(&object, &query, first_number).await?;
+            let page = client
+                .browse_table(&browse.object, &browse.query, first_number)
+                .await?;
             let primary_key = match primary_key {
                 Some(primary_key) => primary_key,
                 None => client
-                    .get_primary_key(&object)
+                    .get_primary_key(&browse.object)
                     .await?
                     .into_iter()
                     .map(|column| column.name)
@@ -4146,8 +4164,7 @@ fn spawn_open_table(
         .await;
         let _ = sender.send(Command::Task(TaskUpdate::TableOpened {
             tab_id,
-            generation,
-            object,
+            browse,
             result,
         }));
     });

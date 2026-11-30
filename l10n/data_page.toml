@@ -104,14 +104,14 @@ status = "done"
 
 [[entry]]
 key = "data_page.fs_label"
-zh = "筛选与排序"
-en = "Filter & Sort"
+zh = "筛选"
+en = "Filter"
 status = "done"
 
 [[entry]]
 key = "data_page.fs_tooltip"
-zh = "筛选与排序：列 + 算子 + 值，多个条件按 AND 组合"
-en = "Filter & sort: column + operator + value; multiple conditions combine with AND"
+zh = "筛选：多个条件按 AND 组合"
+en = "Filter: multiple conditions combine with AND"
 status = "done"
 
 [[entry]]
@@ -383,12 +383,6 @@ en = "Filter Conditions"
 status = "done"
 
 [[entry]]
-key = "data_page.fs_no_table_option"
-zh = "（未打开表）"
-en = "(no table open)"
-status = "done"
-
-[[entry]]
 key = "data_page.fs_column_tooltip"
 zh = "筛选列（来自 GetColumns 的列清单）"
 en = "Filter column (from the GetColumns column list)"
@@ -409,7 +403,7 @@ status = "done"
 [[entry]]
 key = "data_page.fs_add_condition"
 zh = "添加条件"
-en = "Add Condition"
+en = "Add condition"
 status = "done"
 
 [[entry]]
@@ -433,7 +427,7 @@ status = "done"
 [[entry]]
 key = "data_page.fs_add_sort"
 zh = "添加排序"
-en = "Add Sort"
+en = "Add sort rule"
 status = "done"
 
 [[entry]]
@@ -456,20 +450,34 @@ status = "done"
 
 [[entry]]
 key = "data_page.fs_state_applied_tooltip"
-zh = "面板里的筛选与排序就是表格正在用的那一套"
-en = "The filter and sort in this panel are exactly what the grid is using"
+zh = "表格正在使用此面板中的设置"
+en = "The table is using the settings shown here"
 status = "done"
 
 [[entry]]
 key = "data_page.fs_state_pending"
-zh = "有未应用的更改"
-en = "Unapplied changes"
+zh = "已修改"
+en = "Modified"
 status = "done"
 
 [[entry]]
 key = "data_page.fs_state_pending_tooltip"
-zh = "点「应用筛选与排序」才会生效；关闭面板会丢弃这些改动"
+zh = "点「应用」才会生效；关闭面板会丢弃这些改动"
 en = "They only take effect after you click Apply; closing the panel discards these changes"
+status = "done"
+
+[[entry]]
+key = "data_page.fs_summary"
+zh = "已应用 {count} 条条件"
+en = "{count} conditions applied"
+en_one = "1 condition applied"
+status = "done"
+
+[[entry]]
+key = "data_page.sort_summary"
+zh = "已应用 {count} 条排序规则"
+en = "{count} sort rules applied"
+en_one = "1 sort rule applied"
 status = "done"
 
 [[entry]]
@@ -485,12 +493,6 @@ en = "Default order (primary key)"
 status = "done"
 
 [[entry]]
-key = "data_page.condition_edit_tooltip"
-zh = "点击这一条可就地编辑（列 / 算子 / 值）"
-en = "Click this condition to edit it inline (column / operator / value)"
-status = "done"
-
-[[entry]]
 key = "data_page.condition_remove_tooltip"
 zh = "删除这条条件（仍需点「应用」才生效）"
 en = "Remove this condition (still needs Apply)"
@@ -500,24 +502,6 @@ status = "done"
 key = "data_page.condition_column_tooltip"
 zh = "筛选列"
 en = "Filter column"
-status = "done"
-
-[[entry]]
-key = "data_page.condition_save_tooltip"
-zh = "保存这条条件的修改（回车）"
-en = "Save this condition's changes (Enter)"
-status = "done"
-
-[[entry]]
-key = "data_page.condition_cancel_tooltip"
-zh = "放弃修改（Esc）"
-en = "Discard changes (Esc)"
-status = "done"
-
-[[entry]]
-key = "data_page.sort_toggle_tooltip"
-zh = "点击切换 asc / desc"
-en = "Click to switch asc / desc"
 status = "done"
 
 [[entry]]
@@ -2584,4 +2568,154 @@ key = "data_page.value_bytes_total_text"
 zh = "0x{shown}{ellipsis}（共 {bytes} 字节）"
 en = "0x{shown}{ellipsis} ({bytes} bytes total)"
 en_one = "0x{shown}{ellipsis} (1 byte total)"
+status = "done"
+
+[[entry]]
+key = "data_page.top_tx"
+zh = "Tx"
+en = "Tx"
+status = "done"
+
+[[entry]]
+key = "data_page.top_commit"
+zh = "提交"
+en = "Commit"
+status = "done"
+
+[[entry]]
+key = "data_page.top_rollback"
+zh = "回滚"
+en = "Rollback"
+status = "done"
+
+[[entry]]
+key = "data_page.top_more"
+zh = "更多表格工具"
+en = "More table tools"
+status = "done"
+
+[[entry]]
+key = "data_page.top_close"
+zh = "关闭面板"
+en = "Close panel"
+status = "done"
+
+[[entry]]
+key = "data_page.sort_label"
+zh = "排序"
+en = "Sort"
+status = "done"
+
+[[entry]]
+key = "data_page.sort_tip"
+zh = "排序：按指定顺序使用排序键"
+en = "Sort: use keys in priority order"
+status = "done"
+
+[[entry]]
+key = "data_page.export_label"
+zh = "导出"
+en = "Export"
+status = "done"
+
+[[entry]]
+key = "data_page.cc_search"
+zh = "搜索字段"
+en = "Search columns"
+status = "done"
+
+[[entry]]
+key = "data_page.cc_show_all"
+zh = "全部显示"
+en = "Show all"
+status = "done"
+
+[[entry]]
+key = "data_page.cc_show_none"
+zh = "全部隐藏"
+en = "Show none"
+status = "done"
+
+[[entry]]
+key = "data_page.cc_count"
+zh = "已显示 {shown} / {total} 列"
+en = "{shown} / {total} visible"
+status = "done"
+
+[[entry]]
+key = "data_page.browse_pending"
+zh = "正在查询，当前仍显示上次成功的结果…"
+en = "Querying… Showing the last successful result"
+status = "done"
+
+[[entry]]
+key = "data_page.browse_rejected"
+zh = "当前工作区暂不能重新查询。"
+en = "This workspace cannot be queried right now."
+status = "done"
+
+[[entry]]
+key = "data_page.browse_target_changed"
+zh = "浏览目标已变更。"
+en = "The browse target changed."
+status = "done"
+
+[[entry]]
+key = "data_page.browse_unsupported"
+zh = "此连接不支持所选筛选或排序。"
+en = "This connection does not support the selected filter or sort."
+status = "done"
+
+[[entry]]
+key = "data_page.browse_old_result"
+zh = "浏览失败，仍显示上次成功的结果。{error}"
+en = "Browse failed. Showing the last successful result. {error}"
+status = "done"
+
+[[entry]]
+key = "data_page.browse_applied_tip"
+zh = "{title} · {count} 项已应用：{summary}"
+en = "{title} · {count} applied: {summary}"
+status = "done"
+
+[[entry]]
+key = "data_page.txn_action_busy"
+zh = "当前工作区有操作正在进行。"
+en = "An operation is in progress in this workspace."
+status = "done"
+
+[[entry]]
+key = "data_page.export_no_rows"
+zh = "当前表格没有可导出的数据行。"
+en = "There are no rows to export."
+status = "done"
+
+[[entry]]
+key = "data_page.top_export_csv"
+zh = "CSV"
+en = "CSV"
+status = "done"
+
+[[entry]]
+key = "data_page.top_export_insert"
+zh = "INSERT 语句"
+en = "INSERT Statements"
+status = "done"
+
+[[entry]]
+key = "data_page.top_export_dump"
+zh = "转储表"
+en = "Dump Table"
+status = "done"
+
+[[entry]]
+key = "data_page.txn_unconfirmed"
+zh = "事务结果未确认"
+en = "Transaction outcome unconfirmed"
+status = "done"
+
+[[entry]]
+key = "data_page.txn_unconfirmed_notice"
+zh = "事务结果未确认，此工作区已断开。{reason}"
+en = "The transaction outcome could not be confirmed. This workspace was disconnected. {reason}"
 status = "done"

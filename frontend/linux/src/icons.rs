@@ -38,7 +38,15 @@ const GRESOURCE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/sqarvo-icons.
 pub const BUTTON_CLASS: &str = "sqarvo-icon-button";
 
 /// 「筛选」漏斗（自有图标；Adwaita / Yaru 都没有漏斗）。
-pub const FILTER: &str = "sqarvo-filter-symbolic";
+pub const FILTER: &str = "sqarvo-data-filter-symbolic";
+
+/// 表数据页顶部工具栏的共享语义图标。
+pub const TX_BEGIN: &str = "sqarvo-tx-begin-symbolic";
+pub const TX_COMMIT: &str = "sqarvo-txn-commit-symbolic";
+pub const TX_ROLLBACK: &str = "sqarvo-txn-rollback-symbolic";
+pub const SORT: &str = "sqarvo-data-sort-symbolic";
+pub const COLUMNS: &str = "sqarvo-data-columns-symbolic";
+pub const EXPORT: &str = "sqarvo-data-export-symbolic";
 
 /// 「第一页」`|<`（自有图标）：主题的 `go-first-symbolic` 是 `«`，与「上一页」的 `‹`
 /// 在 11px 下几乎一样，分不出是两档动作。

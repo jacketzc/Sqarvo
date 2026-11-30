@@ -54,7 +54,7 @@
 
 ## 5. 表数据页
 
-已迁入组件注册表 → [`components/data_page.toml`](components/data_page.toml)（36 个组件：工具条、
+已迁入组件注册表 → [`components/data_page.toml`](components/data_page.toml)（工具条、
 事务、筛选 / 排序 / 列显隐、网格与编辑、分页、导出、行右键、展示形式切换、查询结果单表编辑）。
 原 §5.1–§5.10 各小节都归到上面这个文件。
 
@@ -89,7 +89,7 @@ DDL 与表信息两页、状态与提示行）。表信息的显式刷新入口�
 | 导出当前标签 | `Ctrl+Shift+E` | CSV（表标签先选范围） | `src/ui.rs:329`、`src/ui.rs:4702` |
 | 执行 SQL | `Ctrl+Enter` | 有选区执行选区，无选区执行全文。快捷键、查询页按钮和编辑器上下文菜单遵循同一状态限制。见 `tabs.query.actions`、`tabs.query.editor`。 | `src/sql_page.rs`、`src/ui.rs`（`win.execute`） |
 | 取消查询 | `Esc` | 编辑器内生效；幂等（重复点不报错、不发 RPC）。**菜单「查询」整项不挂**，只保留快捷键与查询页按钮 | `src/sql_page.rs:239-245`、`src/sql_page.rs:308-325`、`src/ui.rs:4616`（`win.cancel`） |
-| 关闭筛选面板 / 收起条件编辑 | `Esc` | 只在筛选面板内生效：先收起行内编辑，没有编辑态时关面板 | `src/data_page.rs:1320-1339` |
+| 关闭表格工具面板 | `Esc` | 关闭当前原生弹层并放弃未应用草稿；下拉选项展开时先收起下拉选项。 | `src/data_page.rs::connect_top_toolbar` |
 | 列表移动 / 激活 | `↑` `↓` / `Enter` | GTK 默认；`Enter` 等同双击（树与 `Objects` 页三列表格） | `src/tree.rs:1813`、`src/tabs.rs:909-925` |
 | 界面密度升一档 | `Ctrl+Plus`（`Ctrl+KP_Add`、`Ctrl+=`） | 见组件 `shell.density`：目标档在当前显示器放不下时忽略并记日志，已在最高档时同样忽略 | `src/ui.rs:357-366`、`src/ui.rs:4859` |
 | 界面密度降一档 | `Ctrl+minus`（`Ctrl+KP_Subtract`） | 见组件 `shell.density`；已在 `compact` 时忽略 | `src/ui.rs:365`、`src/ui.rs:4868` |
@@ -172,9 +172,10 @@ AdwTabView 排序 API 实现同窗口重排。越界、Escape 或手势取消恢
 |---|---|---|
 | 多显示器、高 DPI、Wayland | 隔离 X11 已覆盖标题栏拖动、双击最大化、原生窗口按钮与菜单。跨显示器迁移、系统高 DPI 和 Wayland 合成器行为需要相应的隔离会话补测。 | 窗口尺寸与布局 |
 | 快捷键验收方式 | 当前隔离 X11 runner 可通过 XTEST 注入按键。部分既有用例复用 GApplication 绑定的同一动作 | §8.1 |
-| 事务失败态 | 与其它三态共用 `TransactionBadge::label()`，未单独截图 | §5.2 |
-| 960×640 下状态簇 | 动作行分配约 417px；两段常驻文字收成 24×24 的状态圆点后，整行需求 409 ≤ 分配 417、状态簇自身需求 38（`--qa-layout-audit` 实测，17 项 0 超限）；过程消息仍按省略号收缩，完整文案留在圆点 tooltip 与状态栏；删除 / 放弃的操作结果也只写在 tooltip 末段「最近一次操作：…」，可见过程消息为空（`--qa-expect-status-dot` + 「状态簇」需求 42px 实测，1400 宽） | §5.1 |
+| 表数据事务失败与未确认状态 | 使用事务状态和回执语义。Linux 隔离 GTK 功能用例验证失败时只有回滚可用，缺少确定回执时工作区停用事务动作。 | §5 |
+| 表数据顶部工具可达性 | 按中央工作区分配宽度压缩过程消息并收纳工具。Linux 隔离 GTK 功能用例覆盖三档 More 锚定，外观由人工确认。 | §5 |
 | 远程资源搜索的取数上限 | 用户显式触发后，目录层与每个库的搜索都只取第一页（`NODE_PAGE_SIZE = 500`），不翻页；库数量或单个库的命中数超过一页时结果不完整（日志写明「目录层还有下一页」），后续需要按库翻页或服务端子树搜索 | §2.4 |
+| 表格行菜单的可访问名称（Linux） | GTK 4.22 在隔离 AT-SPI 中将「复制为」子菜单与其中的「复制为 INSERT」导出为无名称的原生菜单项。当前用例以行目标、菜单角色、展开状态、唯一命令及实际剪贴板内容核对操作。组件保留既有同步缺口。 | §5 |
 | 结果集下拉的可访问名（Linux，#231） | **代码如此**：GTK 4.22 把 GtkDropDown 的 AT-SPI name 暴露为当前选中条目文本（实测「结果 1」），`update_property(Label, 「结果集」)` 不上 name、也没有 description（未设 tooltip）；展开后的弹层是 list box → list → list item，条目本身没有 click 动作，换条目只能靠「选中 list item + 对弹层容器发 default.activate」或指针。**文档如此**：注册表 `tabs.query.results.result_picker` 的 `a11y.name` 是产品口径「结果集」；功能用例按 role=combo box + name 前缀「结果 」定位，换条目走 Selection.select_child + default.activate（本环境合成按键无效，见上表「快捷键验收方式」）。**建议**：二选一——规范承认「下拉的名称由平台以选中值暴露」并把固定名移到区域标签 / 说明文字，或改用能承载固定名的其它原生控件；属产品口径，本轮按产品口径记 `a11y.name`，实测口径写进组件 impl_notes，不单方面改成实测值 | §7.1 |
 
 **裁定说明（2026-11-19，#231）**：上一轮登记的「GtkDropDown 可访问名（Linux，#231）」待决策已作废——它指向的语句切换控件 `tabs.query.results.statements` 整体退役（`status = "removed"`，v0.2.3.4 起不再渲染），产品不再需要为那个控件钉固定名，原「二选一」问题随之消解。同类平台行为在新控件 `tabs.query.results.result_picker` 上依然存在，已按同一格式重新登记为上表末行。

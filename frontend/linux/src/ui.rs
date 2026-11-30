@@ -930,10 +930,16 @@ pub fn activate(app: &adw::Application) {
                         workspace.tabs.on_session_closed(&tab_id, request, &result);
                     }
                 }
-                Event::TabLost { tab_id, reason } => {
+                Event::TabLost {
+                    tab_id,
+                    reason,
+                    transaction_unconfirmed,
+                } => {
                     let workspace = events_state.workspace.borrow().as_ref().cloned();
                     if let Some(workspace) = workspace {
-                        workspace.tabs.on_tab_lost(&tab_id, &reason);
+                        workspace
+                            .tabs
+                            .on_tab_lost(&tab_id, &reason, transaction_unconfirmed);
                         eprintln!("[tabs] 标签 {tab_id} 会话失效：{reason}");
                     }
                 }

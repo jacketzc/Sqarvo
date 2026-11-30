@@ -69,3 +69,68 @@ def test_mariadb_catalog_and_permission_refusal_preserve_sql_target(ui_instance,
                  10, "目标库被拒绝后保留未绑定草稿")
     assert inst.log_text().count("[db-rpc] ExecuteQuery") == before
     assert A.text_value(ops.editor(blocked)) == "SELECT DATABASE()"
+
+
+def test_mariadb_table_toolbar_reads_and_read_only_transaction(ui_instance, monkeypatch):
+    """data_page.toolbar.begin_txn, data_page.txn_chooser, data_page.toolbar.filter,
+    data_page.toolbar.sort, data_page.toolbar.columns: real read-only fixture connection.
+    """
+    from test_21_data_page_top_toolbar import button, close_panel, enter_filter, requests
+
+    monkeypatch.setenv("SQARVO_S10_FIXTURE_PASSWORD", "sqarvo_ui_scope_test_only")
+    inst = ui_instance("s10_mariadb_toolbar")
+    profile = inst.home / "profile.json"
+    profile.write_text(json.dumps({
+        "driver": "mariadb", "host": "127.0.0.1", "port": 55306,
+        "username": "sqarvo_ui_scope", "tls_mode": "disabled", "read_only": True,
+    }))
+    inst.start(extra_args=("--qa-profile", str(profile),
+                           "--qa-password-env", "SQARVO_S10_FIXTURE_PASSWORD",
+                           "--lang", "zh", "--window-size", "1440x800"))
+    frame = inst.frame()
+    ops.wait_connected(frame, "127.0.0.1:55306", timeout=35)
+    nav = A.find_one(frame, role_in=("grouping",), name="导航")
+    database = ops.find_row(nav, "库", exact_name="sqarvo_test_b", timeout=12)
+    A.mouse_click(A.find_one(database, role_in=("label",), name="sqarvo_test_b"))
+    objects = A.find_one(frame, role_in=("grouping",), name="Objects", timeout=10)
+    A.mouse_click(A.find_one(objects, role_in=("label",), name="s6_orders", timeout=15), count=2)
+    A.wait_until(lambda: any("peer-fixture" in cells for cells in ops.data_rows(frame)),
+                 15, "真实 MariaDB 表已经打开")
+    with ops.step("mariadb_sort_filter_on_read_only_connection"):
+        A.click(button(frame, "排序"))
+        A.click(button(frame, "添加排序"))
+        A.click(button(frame, "应用"))
+        A.wait_until(lambda: "排序键 1 个，筛选 0 条" in inst.log_text()
+                     and inst.log_text().count("数据页已就绪：offset=0，1 行") >= 2,
+                     15, "MariaDB 实际排序回执")
+        close_panel(frame)
+        A.click(button(frame, "筛选"))
+        enter_filter(frame, "1")
+        A.click(button(frame, "应用"))
+        A.wait_until(lambda: requests(inst) == 2
+                     and "排序键 1 个，筛选 1 条" in inst.log_text()
+                     and inst.log_text().count("数据页已就绪：offset=0，1 行") >= 3,
+                     15, "MariaDB 筛选保留排序并返回实际数据")
+        close_panel(frame)
+        A.click(button(frame, "列显隐"))
+        A.click(button(frame, "全部隐藏"))
+        A.wait_until(lambda: ["1"] in ops.data_rows(frame), 8, "只读连接保留行号")
+        close_panel(frame)
+    with ops.step("mariadb_isolation_matrix_and_read_only_begin"):
+        A.click(button(frame, "开始事务"))
+        button(frame, "取消（不开始事务）")
+        choices = [A.nm(choice).upper() for choice in A.query(frame, role_in=("check box", "radio button"))
+                   if "sensitive" in A.states(choice)]
+        assert all(any(level in name for name in choices)
+                   for level in ("SERIALIZABLE", "REPEATABLE READ", "READ COMMITTED", "READ UNCOMMITTED"))
+        readonly = A.find_one(frame, role_in=("check box",), name="只读", timeout=8)
+        if "checked" not in A.states(readonly):
+            A.wait_until(lambda: "focused" in A.states(readonly), 8, "只读选项已聚焦")
+            A.press_keys("space")
+            A.wait_until(lambda: "checked" in A.states(readonly), 8, "选中只读事务")
+        A.click(A.query(frame, role_in=("button",), name="开始事务")[-1])
+        A.wait_until(lambda: "事务中（只读）" in inst.log_text(), 12, "MariaDB 真实只读事务")
+        A.click(button(frame, "回滚事务"))
+        dialog = A.wait_dialog(inst.app, "回滚事务？")
+        A.click(button(dialog, "回滚"))
+        A.wait_until(lambda: "事务已回滚" in inst.log_text(), 12, "MariaDB 实际回滚")

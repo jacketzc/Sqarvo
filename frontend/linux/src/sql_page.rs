@@ -2131,7 +2131,7 @@ impl SqlPage {
                 // 事务状态决定选择器能不能用（事务中服务端拒绝切库）：先自己算一次。
                 self.set_transaction_open(snapshot.transaction_id.is_some());
             }
-            TableEvent::Opened(_) => {}
+            TableEvent::Opened(..) | TableEvent::BrowseFailed(..) => {}
         }
     }
 

@@ -21,8 +21,8 @@
 #   1. 间距阶梯 gap_none / gap_xxs / gap_xs / gap_sm / gap_md / gap_lg / gap_xl /
 #      gap_xxl / gap_page —— 界面里的 margin 与 Box spacing 只从这九档取；
 #   2. CSS 专用度量 radius_lg / pager_button_min_width / fs_button_min_height /
-#      fs_action_min_height / empty_icon_px / spinner_px / column_panel_width /
-#      column_list_max_height（列显隐弹层）。
+#      fs_action_min_height / empty_icon_px / spinner_px / table_tool_panel_width /
+#      column_list_max_height（顶部工具弹层）。
 #   这两组以前在代码里按「基准 × 倍率」算，现已全部展开成三档整数：任何一端都不许
 #   再自己乘一遍（取整规则不同会漂 1px）。
 
@@ -43,6 +43,16 @@ header_height = 44
 transaction_popover_top_margin = 64
 toolbar_height = 44   # 44 × 1.0 = 44
 toolbar_button_height = 32
+# 表数据页独立顶部工具栏
+table_top_height = 36
+table_top_button = 28
+table_tool_button_radius = 5
+table_tool_panel_radius = 10
+table_tool_panel_width = 332   # 弹层内容宽；外框另加两侧 gap_xl
+table_top_tx_width = 48
+table_top_item_gap = 4
+table_top_group_gap = 12
+table_top_padding = 8
 toolbar_layout_icon = 18
 status_height = 24
 min_window_width = 840
@@ -110,8 +120,6 @@ column_resize_hit = 6   # 列边界拖宽把手的命中热区（DIP）：6 × 1
 column_min_width = 64   # 列宽下限（DIP）：64 × 1.0 = 64
 column_cell_padding = 8   # 双击自适应时为单元格文字预留的左右内距（DIP，各一份）：8 × 1.0 = 8
 filter_panel_width = 430   # 430 × 1.0 = 430
-filter_column_width = 140   # 140 × 1.0 = 140
-column_panel_width = 300   # 300 × 1.0 = 300（列显隐弹层内容宽）
 column_list_max_height = 260   # 260 × 1.0 = 260（列显隐清单最大高度）
 # ---- 间距阶梯（`layout::Gap` 门面按这里取值；代码里不再算「基准 × 倍率」） ----
 gap_none = 0   # 0 × 1.0 = 0
@@ -146,6 +154,16 @@ header_height = 55
 transaction_popover_top_margin = 80
 toolbar_height = 55   # 44 × 1.25 = 55
 toolbar_button_height = 40
+# 表数据页独立顶部工具栏
+table_top_height = 45
+table_top_button = 35
+table_tool_button_radius = 6
+table_tool_panel_radius = 13
+table_tool_panel_width = 415   # 弹层内容宽；外框另加两侧 gap_xl
+table_top_tx_width = 60
+table_top_item_gap = 5
+table_top_group_gap = 15
+table_top_padding = 10
 toolbar_layout_icon = 23
 status_height = 30
 min_window_width = 1050
@@ -212,8 +230,6 @@ column_resize_hit = 8   # 6 × 1.25 = 7.5 → 8
 column_min_width = 80   # 64 × 1.25 = 80
 column_cell_padding = 10   # 8 × 1.25 = 10
 filter_panel_width = 538   # 430 × 1.25 = 537.5
-filter_column_width = 175   # 140 × 1.25 = 175
-column_panel_width = 375   # 300 × 1.25 = 375
 column_list_max_height = 325   # 260 × 1.25 = 325
 # ---- 间距阶梯（`layout::Gap` 门面按这里取值；代码里不再算「基准 × 倍率」） ----
 gap_none = 0   # 0 × 1.25 = 0
@@ -248,6 +264,16 @@ header_height = 66
 transaction_popover_top_margin = 96
 toolbar_height = 66   # 44 × 1.5 = 66
 toolbar_button_height = 48
+# 表数据页独立顶部工具栏
+table_top_height = 54
+table_top_button = 42
+table_tool_button_radius = 8
+table_tool_panel_radius = 15
+table_tool_panel_width = 498   # 弹层内容宽；外框另加两侧 gap_xl
+table_top_tx_width = 72
+table_top_item_gap = 6
+table_top_group_gap = 18
+table_top_padding = 12
 toolbar_layout_icon = 27
 status_height = 36
 min_window_width = 1260
@@ -314,8 +340,6 @@ column_resize_hit = 9   # 6 × 1.5 = 9
 column_min_width = 96   # 64 × 1.5 = 96
 column_cell_padding = 12   # 8 × 1.5 = 12
 filter_panel_width = 645   # 430 × 1.5 = 645
-filter_column_width = 210   # 140 × 1.5 = 210
-column_panel_width = 450   # 300 × 1.5 = 450
 column_list_max_height = 390   # 260 × 1.5 = 390
 # ---- 间距阶梯（`layout::Gap` 门面按这里取值；代码里不再算「基准 × 倍率」） ----
 gap_none = 0   # 0 × 1.5 = 0

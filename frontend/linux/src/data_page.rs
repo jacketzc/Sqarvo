@@ -36,8 +36,8 @@ use gtk::glib;
 
 use crate::backend::query::{CellStyle, CellView, format_cell};
 use crate::backend::table::{
-    ApplyReport, InsertReport, TableColumn, TableEntry, TableFailure, TableOpen, TableRow,
-    TxnSnapshot,
+    ApplyReport, BrowseSpec, InsertReport, TableColumn, TableEntry, TableFailure, TableOpen,
+    TableRow, TxnSnapshot,
 };
 use crate::backend::worker::{BeginOptions, SubmitOptions};
 use crate::browse_view::{
@@ -410,7 +410,7 @@ pub struct DataCallbacks {
     /// 跳到指定 offset（分页器的首页/上页/下页/末页）。
     pub browse_to: Rc<dyn Fn(u64)>,
     /// 换排序 / 筛选（worker 会把 offset 清 0 再取第一页）。
-    pub set_browse: Rc<dyn Fn(Vec<SortKey>, Option<Filter>)>,
+    pub set_browse: Rc<dyn Fn(u64, ObjectRef, BrowseSpec)>,
     /// 提交行变更（updates / deletes / 风险确认）。
     pub apply: ApplyCallback,
     /// 取消在途的行变更批次（worker 侧幂等：重复调用不会重复发 RPC）。
@@ -629,6 +629,7 @@ pub(crate) fn open_cell_editor(
     let error = gtk::Label::new(None);
     error.set_xalign(0.0);
     error.set_wrap(true);
+    error.set_wrap_mode(gtk::pango::WrapMode::WordChar);
     error.add_css_class("error");
     error.add_css_class("caption");
     error.set_visible(false);
@@ -811,25 +812,255 @@ fn header_title_text(column: &TableColumn, marker: &str) -> String {
     }
 }
 
-/// 图标按钮（v0.2.3.3）：尺寸与命中区走 [`crate::icons`] 的唯一标准；这里只做
-/// 「数据页次要动作」到图标的映射。
-///
-/// 为什么不用文字：工具条第 2 行在 960 宽下本来就挤，缩写只有看过文档的人认得出；
-/// 图标 + tooltip 更容易看懂，键盘与读屏也有名字。
-fn icon_button(icon: &str, label: &str) -> gtk::Button {
-    crate::icons::button(icon, label)
+fn top_button(icon: &str, name: &str, text: Option<&str>) -> gtk::Button {
+    let button = if let Some(text) = text {
+        gtk::Button::builder()
+            .child(&tool_label(icon, text, false))
+            .build()
+    } else {
+        let button = crate::icons::button(icon, name);
+        button.remove_css_class(crate::icons::BUTTON_CLASS);
+        button.add_css_class("table-top-icon");
+        button
+    };
+    button.add_css_class("table-top-action");
+    button.set_valign(gtk::Align::Center);
+    button.set_tooltip_text(Some(name));
+    button.update_property(&[gtk::accessible::Property::Label(name)]);
+    button
 }
 
-/// 筛选/排序面板的宽度（popover 内容宽，约 640 的 2/3；三档 430 / 538 / 645）。
-fn fs_panel_width() -> i32 {
-    metrics().filter_panel_width
+fn tool_trigger(icon: &str, name: &str) -> gtk::Button {
+    let button = top_button(icon, name, None);
+    button.add_css_class("flat");
+    button.add_css_class("table-tool-button");
+    button.add_css_class("table-tool-trigger");
+    button
 }
-/// 锚点在面板上的水平位置：黄金分割（0.618）。用户要的是「漏斗在上沿偏右处」，
-/// 不是正中对齐。
-const GOLDEN_RATIO_ANCHOR: f64 = 0.618;
-/// 筛选列 / 排序列下拉的固定宽度（面板收窄后同步压缩；三档 140 / 175 / 210）。
-fn fs_column_width() -> i32 {
-    metrics().filter_column_width
+
+fn tool_entry(icon: &str, name: &str, detail: Option<&str>) -> gtk::Button {
+    let row = tool_label(icon, name, true);
+    if let Some(detail) = detail {
+        let extension = gtk::Label::new(Some(detail));
+        extension.add_css_class("table-tool-caption");
+        row.append(&extension);
+        let next = gtk::Image::from_icon_name("go-next-symbolic");
+        next.add_css_class("table-tool-glyph");
+        next.add_css_class("table-tool-caption");
+        row.append(&next);
+    }
+    let button = gtk::Button::builder().child(&row).build();
+    button.add_css_class("flat");
+    button.add_css_class("table-tool-button");
+    button.add_css_class("table-tool-entry");
+    let accessible_name = detail.map_or_else(|| name.to_owned(), |ext| format!("{name} ({ext})"));
+    button.update_property(&[gtk::accessible::Property::Label(&accessible_name)]);
+    button
+}
+
+fn tool_icon_button(icon: &str, label: &str) -> gtk::Button {
+    let image = gtk::Image::from_icon_name(icon);
+    image.add_css_class("table-tool-glyph");
+    let button = gtk::Button::builder().child(&image).build();
+    button.add_css_class("flat");
+    button.add_css_class("table-tool-button");
+    button.add_css_class("table-tool-icon");
+    button.set_tooltip_text(Some(label));
+    button.update_property(&[gtk::accessible::Property::Label(label)]);
+    button
+}
+
+fn tool_label(icon: &str, text: &str, expand: bool) -> gtk::Box {
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, gap(Gap::Xs));
+    let image = gtk::Image::from_icon_name(icon);
+    image.set_pixel_size(metrics().icon_box);
+    let label = gtk::Label::new(Some(text));
+    label.set_xalign(0.0);
+    label.set_hexpand(expand);
+    if expand {
+        image.set_pixel_size(-1);
+        image.add_css_class("table-tool-glyph");
+        label.set_ellipsize(gtk::pango::EllipsizeMode::End);
+    }
+    row.append(&image);
+    row.append(&label);
+    row
+}
+
+/// Shared native popover frame. The header and footer stay available while its body scrolls.
+fn tool_panel(tool: TopTool, state: Option<&gtk::Label>) -> (gtk::Popover, gtk::Box) {
+    let card = gtk::Box::new(gtk::Orientation::Vertical, gap(Gap::Sm));
+    let header = gtk::Box::new(gtk::Orientation::Horizontal, gap(Gap::Sm));
+    let title = tool_label(tool.icon(), tool.label(), true);
+    title.set_hexpand(true);
+    title.add_css_class("table-tool-title");
+    header.append(&title);
+    if let Some(state) = state {
+        state.add_css_class("table-tool-caption");
+        header.append(state);
+    }
+    let close = tool_icon_button("window-close-symbolic", l10n::t("data_page.top_close"));
+    header.append(&close);
+    card.append(&header);
+    let popover = gtk::Popover::builder()
+        .autohide(true)
+        .position(gtk::PositionType::Bottom)
+        .child(&card)
+        .build();
+    popover.add_css_class("table-tool-panel");
+    popover.update_property(&[gtk::accessible::Property::Label(tool.label())]);
+    let panel = popover.downgrade();
+    close.connect_clicked(move |_| {
+        if let Some(panel) = panel.upgrade() {
+            panel.popdown();
+        }
+    });
+    (popover, card)
+}
+
+fn tool_scroll(child: &impl IsA<gtk::Widget>) -> gtk::ScrolledWindow {
+    gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .vscrollbar_policy(gtk::PolicyType::Automatic)
+        .propagate_natural_height(true)
+        .max_content_height(metrics().column_list_max_height)
+        .child(child)
+        .build()
+}
+
+fn tool_footer() -> (gtk::Box, gtk::Label) {
+    let footer = gtk::Box::new(gtk::Orientation::Horizontal, gap(Gap::Sm));
+    footer.add_css_class("table-tool-footer");
+    let summary = gtk::Label::new(None);
+    summary.add_css_class("table-tool-caption");
+    summary.set_hexpand(true);
+    summary.set_xalign(0.0);
+    summary.set_ellipsize(gtk::pango::EllipsizeMode::End);
+    footer.append(&summary);
+    (footer, summary)
+}
+
+fn tool_clear_action() -> gtk::Button {
+    let button = gtk::Button::new();
+    button.add_css_class("flat");
+    button.add_css_class("table-tool-button");
+    button.add_css_class("table-tool-secondary");
+    button
+}
+
+fn tool_actions(card: &gtk::Box) -> (gtk::Label, gtk::Button, gtk::Button) {
+    let (footer, summary) = tool_footer();
+    let clear = tool_clear_action();
+    clear.set_label(l10n::t("data_page.fs_clear"));
+    let apply = gtk::Button::with_label(l10n::t("data_page.fs_apply"));
+    apply.add_css_class("suggested-action");
+    apply.add_css_class("table-tool-button");
+    apply.add_css_class("table-tool-primary");
+    footer.append(&clear);
+    footer.append(&apply);
+    card.append(&footer);
+    (summary, clear, apply)
+}
+
+fn tool_add(name: &str) -> gtk::Button {
+    let button = tool_entry("list-add-symbolic", name, None);
+    button.remove_css_class("table-tool-entry");
+    button.add_css_class("table-tool-add");
+    button.set_halign(gtk::Align::Start);
+    button
+}
+
+fn tool_dropdown(values: &[&str], selected: usize, tooltip: &str, field: bool) -> gtk::DropDown {
+    let dropdown = gtk::DropDown::from_strings(values);
+    dropdown.set_selected(u32::try_from(selected).unwrap_or(gtk::INVALID_LIST_POSITION));
+    dropdown.set_tooltip_text(Some(tooltip));
+    dropdown.set_hexpand(field);
+    dropdown.add_css_class("table-tool-field");
+    if field {
+        // Use an ellipsized button label. The list retains the complete field names.
+        let factory = gtk::SignalListItemFactory::new();
+        factory.connect_setup(|_, object| {
+            let Some(item) = object.downcast_ref::<gtk::ListItem>() else {
+                return;
+            };
+            let label = gtk::Label::new(None);
+            label.set_xalign(0.0);
+            label.set_ellipsize(gtk::pango::EllipsizeMode::End);
+            label.set_width_chars(5);
+            label.set_max_width_chars(12);
+            item.set_child(Some(&label));
+        });
+        factory.connect_bind(|_, object| {
+            let Some(item) = object.downcast_ref::<gtk::ListItem>() else {
+                return;
+            };
+            if let (Some(label), Some(value)) = (
+                item.child().and_downcast::<gtk::Label>(),
+                item.item().and_downcast::<gtk::StringObject>(),
+            ) {
+                label.set_label(value.string().as_str());
+            }
+        });
+        dropdown.set_list_factory(dropdown.factory().as_ref());
+        dropdown.set_factory(Some(&factory));
+    }
+    dropdown
+}
+
+fn tool_error() -> gtk::Label {
+    let error = gtk::Label::new(None);
+    error.set_xalign(0.0);
+    error.set_wrap(true);
+    error.add_css_class("error");
+    error.set_visible(false);
+    error
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TopTool {
+    Filter,
+    Sort,
+    Columns,
+    Export,
+}
+
+impl TopTool {
+    const ALL: [Self; 4] = [Self::Filter, Self::Sort, Self::Columns, Self::Export];
+
+    fn icon(self) -> &'static str {
+        use crate::icons;
+        match self {
+            Self::Filter => icons::FILTER,
+            Self::Sort => icons::SORT,
+            Self::Columns => icons::COLUMNS,
+            Self::Export => icons::EXPORT,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        l10n::t(match self {
+            Self::Filter => "data_page.fs_label",
+            Self::Sort => "data_page.sort_label",
+            Self::Columns => "data_page.cc_label",
+            Self::Export => "data_page.export_label",
+        })
+    }
+}
+
+/// Candidate owned by this page until the worker acknowledges the same request.
+struct PendingBrowse {
+    request: u64,
+    tool: TopTool,
+    spec: BrowseSpec,
+    filter: FilterSet,
+    sort: SortOrder,
+}
+
+struct ConditionRow {
+    container: gtk::Box,
+    column: gtk::DropDown,
+    operator: gtk::DropDown,
+    value: gtk::Entry,
 }
 
 /// 空清单的说明行：不加这一行的话，用户分不清「没有条件」和「没渲染出来」。
@@ -837,30 +1068,26 @@ fn empty_hint(text: &str) -> gtk::Label {
     let label = gtk::Label::new(Some(text));
     label.set_xalign(0.0);
     label.add_css_class("dim-label");
-    label.set_margin_top(gap(Gap::Xs));
-    label.set_margin_bottom(gap(Gap::Xs));
-    label.set_margin_start(gap(Gap::Md));
-    label.set_margin_end(gap(Gap::Md));
+    label.add_css_class("table-tool-empty");
     label
 }
 
 /// 排序方向文案：`asc` / `desc`（SQL 词，不翻译、不加图标）。
-fn direction_text(direction: Direction) -> &'static str {
-    match direction {
-        Direction::Ascending => "asc",
-        Direction::Descending => "desc",
-    }
-}
-
 /// 数据页。
 pub struct DataPage {
     root: gtk::Box,
-    /// 表格工具条（行变更动作 + 事务动作 + 状态簇 + 右侧次要动作，**一行**）。
+    /// 单行表格工具条，由事务、过程状态和工具入口组成。
     controls_row: gtk::Box,
-    /// 工具条里漏斗左侧的状态簇（spinner / 过程消息 / 状态圆点）。
-    ///
-    /// 单独留一个句柄只为布局自检能定位「是状态簇撑了还是按钮撑了」；它已经是
-    /// `controls_row` 的子节点，不再另占一行。
+    txn_group: gtk::Box,
+    tool_group: gtk::Box,
+    toolbar_allocation: gtk::DrawingArea,
+    more_button: gtk::Button,
+    more_panel: gtk::Popover,
+    more_entries: Vec<gtk::Button>,
+    active_tool: Cell<Option<TopTool>>,
+    txn_indicator: gtk::Label,
+    top_images: Vec<gtk::Image>,
+    /// 工具条中间可缩放的过程状态，包含 spinner 与完整可访问消息。
     status_cluster: gtk::Box,
     /// 常驻**状态圆点**的命中区（24 × 24，§11）：tooltip 里是原来那两段文案。
     ///
@@ -933,57 +1160,58 @@ pub struct DataPage {
     sort: RefCell<SortOrder>,
     /// 筛选条件（界面清单）。
     filter: RefCell<FilterSet>,
-    /// 已校验的筛选 proto（发送给 worker 的那一份）。
-    filter_proto: RefCell<Option<Filter>>,
+    /// 与 worker 最后成功的查询对应的完整筛选和排序。
+    applied_browse: RefCell<BrowseSpec>,
+    pending_browse: RefCell<Option<PendingBrowse>>,
+    browse_request_id: Cell<u64>,
     /// 驱动能力位（false 时隐藏排序/筛选/总数入口）。
     capabilities: Cell<BrowseCapabilities>,
-    /// 列显隐（只影响渲染；导出/复制走同一份可见列清单）。
+    /// 列显隐只影响网格呈现，导出与整行复制仍使用完整字段。
     visibility: RefCell<ColumnVisibility>,
     /// 「CC」按钮：列显隐浮层。
     cc_button: gtk::Button,
     /// 列显隐浮层卡片。
     /// 列显隐弹层（挂在眼睛按钮上的 `GtkPopover`，与筛选面板同一形态）。
     cc_popover: gtk::Popover,
-    /// 列显隐弹层的内容（标题 / 说明 / 复选清单 / ✕）。
-    cc_card: gtk::Box,
     /// 列显隐浮层里的复选控件（顺序 = `columns`）。
     cc_checks: RefCell<Vec<gtk::CheckButton>>,
     /// 列显隐浮层里的清单容器。
     cc_list: gtk::Box,
+    cc_search: gtk::SearchEntry,
+    cc_count: gtk::Label,
+    cc_bulk: gtk::Button,
+    cc_syncing: Cell<bool>,
     /// 「FS」按钮：筛选与排序面板。
     fs_button: gtk::Button,
-    /// 筛选面板卡片（独立窗口的内容根）。
-    fs_card: gtk::Box,
+    sort_button: gtk::Button,
+    sort_panel: gtk::Popover,
+    sort_state: gtk::Label,
+    sort_summary: gtk::Label,
+    sort_add: gtk::Button,
+    sort_error: gtk::Label,
+    fs_body: gtk::Box,
+    sort_body: gtk::Box,
+    fs_apply: gtk::Button,
+    sort_apply: gtk::Button,
+    fs_clear: gtk::Button,
+    sort_clear: gtk::Button,
+    sort_draft_ready: Cell<bool>,
     /// 筛选面板的 popover（挂在漏斗按钮上）。
     fs_popover: gtk::Popover,
-    /// 筛选面板：列下拉。
-    fs_column: gtk::DropDown,
-    /// 筛选面板：算子下拉。
-    fs_operator: gtk::DropDown,
-    /// 筛选面板：值输入。
-    fs_value: gtk::Entry,
     /// 筛选面板：错误提示。
     fs_error: gtk::Label,
     /// 筛选面板：已添加条件列表（普通 Box：行高 24，与对象树一致）。
     fs_conditions: gtk::Box,
     /// 筛选面板标题条右侧的状态文案（`已应用` / `有未应用的更改`）。
     fs_state: gtk::Label,
-    /// 排序区：列下拉。
-    fs_sort_column: gtk::DropDown,
-    /// 排序区：方向下拉（0 = 升序，1 = 降序）。
-    fs_sort_direction: gtk::DropDown,
+    fs_summary: gtk::Label,
+    condition_rows: RefCell<Vec<ConditionRow>>,
+    condition_empty: gtk::Label,
+    tool_scrollers: [gtk::ScrolledWindow; 3],
     /// 排序区：排序键列表（同「条件列表」的密度）。
     fs_sort_list: gtk::Box,
-    /// 面板草稿：筛选条件（点「应用」才写回 [`Self::filter`]）。
-    fs_filter_draft: RefCell<FilterSet>,
     /// 面板草稿：排序键（点「应用」才写回 [`Self::sort`]）。
     fs_sort_draft: RefCell<SortOrder>,
-    /// 草稿是否已经从**已应用**状态初始化过（打开面板 / 首次编辑时初始化一次）。
-    fs_draft_ready: Cell<bool>,
-    /// 正在就地编辑的条件下标（`None` = 没有编辑态）。
-    fs_editing: Cell<Option<usize>>,
-    /// 正在编辑的那一行（点面板空白处时按它的 bounds 判断「点在外面」）。
-    fs_edited_row: RefCell<Option<gtk::Widget>>,
     /// 表头上方的常驻徽标（只读 / 无主键 / 视图 / 无权限 / 未统计）。
     badges_row: gtk::Box,
     /// 每列的表头按钮（GTK 的 `GtkColumnViewTitle`；点击 = 查看列属性）。
@@ -1012,6 +1240,8 @@ pub struct DataPage {
     after_insert_batch: RefCell<Option<ChangeBatch>>,
     /// 当前会话驱动 ID（隔离级别能力按驱动判定）。
     driver_id: RefCell<Option<String>>,
+    transactions_supported: Cell<bool>,
+    transaction_unconfirmed: Cell<bool>,
     /// 「开始事务」卡片（页内模态，见 [`DataPage::open_txn_chooser`]）。
     txn_card: gtk::Box,
     /// 卡片里的隔离级别选项容器（每次打开按驱动重建）。
@@ -1062,7 +1292,10 @@ struct DataButtons {
     /// 「撤销」「删除」两个文字按钮已从这一行删掉：两个动作仍在状态栏行操作组
     /// （`↶` / `−`），删除另有数据行右键菜单「删除行」。「提交更改」也已移除，
     /// 提交统一由状态栏行操作组「应用（✓）」承担，这一行只留事务动作。
-    export: gtk::MenuButton,
+    export: gtk::Button,
+    export_panel: gtk::Popover,
+    export_rows_buttons: [gtk::Button; 2],
+    export_dump: gtk::Button,
 }
 
 impl DataPage {
@@ -1074,60 +1307,59 @@ impl DataPage {
         banner.set_revealed(false);
         banner.set_button_label(Some(l10n::t("shell.recovery_btn_restart")));
 
-        // 「开始事务」是本行的中性动作：不挂 flat（那会丢掉背景框），也不用
-        // suggested-action / destructive-action 那种强调色——开事务不是主操作。
-        let begin = gtk::Button::with_label(l10n::t("data_page.txn_begin"));
-        begin.set_tooltip_text(Some(l10n::t("data_page.txn_begin_tip")));
-
+        let begin = top_button(
+            crate::icons::TX_BEGIN,
+            l10n::t("data_page.txn_begin"),
+            Some(l10n::t("data_page.top_tx")),
+        );
+        begin.set_visible(false);
         let readonly_check = gtk::CheckButton::with_label(l10n::t("data_page.txn_readonly_check"));
         readonly_check.set_tooltip_text(Some(l10n::t("data_page.txn_readonly_check_tip")));
-
-        let commit_txn = gtk::Button::with_label(l10n::t("data_page.txn_commit_btn"));
-        commit_txn.add_css_class("suggested-action");
-        commit_txn.set_tooltip_text(Some(l10n::t("data_page.txn_commit_btn_tip")));
-
-        let rollback = gtk::Button::with_label(l10n::t("data_page.txn_rollback_btn"));
-        rollback.add_css_class("destructive-action");
-        rollback.set_tooltip_text(Some(l10n::t("data_page.txn_rollback_btn_tip")));
-        // 事务动作与行变更动作同一行：默认只有「开始事务」；开事务后才出现
-        // 「提交事务 / 回滚事务」。事务在不在由状态圆点（灰 / 棕）+ tooltip 表达，
-        // 动作行上不再写「事务状态：…」这样的文字。
+        let commit_txn = top_button(
+            crate::icons::TX_COMMIT,
+            l10n::t("data_page.txn_commit_btn"),
+            Some(l10n::t("data_page.top_commit")),
+        );
+        let rollback = top_button(
+            crate::icons::TX_ROLLBACK,
+            l10n::t("data_page.txn_rollback_btn"),
+            Some(l10n::t("data_page.top_rollback")),
+        );
+        rollback.add_css_class("flat");
+        rollback.add_css_class("table-top-rollback");
         commit_txn.set_visible(false);
         rollback.set_visible(false);
-        // 列显隐（CC → 眼睛图标，#118）：只影响渲染，不影响导出/复制口径。
-        let cc_button = icon_button("view-reveal-symbolic", l10n::t("data_page.cc_label"));
-        cc_button.set_sensitive(false);
-        cc_button.set_tooltip_text(Some(l10n::t("data_page.cc_tooltip")));
+        let txn_indicator = gtk::Label::new(Some(l10n::t("data_page.top_tx")));
+        txn_indicator.set_visible(false);
 
-        // 筛选与排序（v0.2.3.3 → 漏斗）：放大镜（`system-search-symbolic`）会被读成
-        // 「搜索」。Adwaita / Yaru 都没有漏斗，因此用项目自有的
-        // `sqarvo-filter-symbolic`（`resources/icons/`，编成 GResource）。
-        let fs_button = icon_button(crate::icons::FILTER, l10n::t("data_page.fs_label"));
-        fs_button.set_sensitive(false);
-        fs_button.set_tooltip_text(Some(l10n::t("data_page.fs_tooltip")));
-
-        // 导出（v0.2.3.3 → 「下载成文件」）：`document-send-symbolic` 是纸飞机，
-        // 在这个位置会被读成「发送 / 分享」；导出写的是本地文件，用
-        // `document-save-symbolic`（向下箭头落到一条基线）语义更直接。
-        //
-        // v0.2.5：这一格变成**带下拉箭头的菜单按钮**（一个入口，三种出口）：
-        // 导出 CSV / 导出为 INSERT 语句 / 转储表。单击图标先展开菜单，范围
-        // （当前页 / 整张表）仍由紧接着的对话框显式选择。
-        let export = gtk::MenuButton::new();
-        export.set_icon_name("document-save-symbolic");
-        export.add_css_class("flat");
-        export.set_always_show_arrow(true);
-        export.set_sensitive(false);
-        export.set_valign(gtk::Align::Center);
-        export.set_tooltip_text(Some(l10n::t("data_page.export_tooltip")));
-
-        // 「提交更改」不在这一行：入口是状态栏行操作组的「应用（✓）」（`RowOp::Apply`），
-        // 与 `Ctrl+S` 走同一条路径。在途时取消提交也由状态栏的「取消」承担，按钮文案
-        // （提交（N）/ 取消提交 / 正在取消…）只作为 QA 观测量由纯函数计算，不再对应控件。
-        //
-        // 「新增行」（#88）不在这一行：入口是状态栏行操作组的 `+`（`RowOp::Add`）与
-        // `win.add-row` 动作（只保留快捷键，菜单里不再列）。两者都落到 `DataPage::begin_insert`。
-        // 工具条上再放一个同样的按钮只是第三个入口，还要和这一行的宽度预算抢像素。
+        let [fs_button, sort_button, cc_button, export] =
+            TopTool::ALL.map(|tool| tool_trigger(tool.icon(), tool.label()));
+        let more_button = tool_trigger("view-more-symbolic", l10n::t("data_page.top_more"));
+        for button in [&fs_button, &sort_button, &cc_button, &more_button] {
+            button.set_visible(false);
+        }
+        let more_list = gtk::Box::new(gtk::Orientation::Vertical, gap(Gap::Xxs));
+        let more_panel = gtk::Popover::builder().child(&more_list).build();
+        more_panel.add_css_class("table-tool-panel");
+        more_panel.add_css_class("table-tool-more");
+        more_panel.set_parent(&more_button);
+        let more_entries: Vec<gtk::Button> = TopTool::ALL
+            .into_iter()
+            .map(|tool| {
+                let item = tool_entry(tool.icon(), tool.label(), None);
+                more_list.append(&item);
+                item
+            })
+            .collect();
+        let top_images = [&begin, &commit_txn, &rollback]
+            .into_iter()
+            .filter_map(|button| button.child()?.first_child()?.downcast::<gtk::Image>().ok())
+            .chain(
+                [&fs_button, &sort_button, &cc_button, &export, &more_button]
+                    .into_iter()
+                    .filter_map(|button| button.child()?.downcast::<gtk::Image>().ok()),
+            )
+            .collect();
 
         let spinner = gtk::Spinner::new();
         spinner.set_visible(false);
@@ -1200,67 +1432,41 @@ impl DataPage {
         badges_row.set_margin_bottom(gap(Gap::Xs));
         badges_row.set_visible(false);
 
-        // 行变更按钮 + 事务按钮 + 状态簇 + 次要动作图标：960 宽下这一行要同时装下
-        // 4 个动作按钮、状态簇里的 spinner / 消息 / 状态圆点与 3 个图标。
-        // v0.2.3.3 把「开始事务」从上一行并进来之后，960×640 实测「需求 433 > 分配 417」
-        // （`--qa-layout-audit`）：行内间距收到 2、按钮横向 padding 收到 5 → 4px。
-        // v0.2.4 状态行并进本行、两段常驻文字收成一枚 24×24 圆点，需求降到 409。
-        // v0.2.4 末：工具条上的「新增」删掉（入口在状态栏行操作组），省下的宽度还给
-        // 剩下四个按钮的内距——`install_css` 里 padding 回到 4px 6px，需求仍在预算内。
-        let controls = gtk::Box::new(gtk::Orientation::Horizontal, gap(Gap::Xxs));
+        let controls = gtk::Box::new(gtk::Orientation::Horizontal, metrics().table_top_group_gap);
         controls.add_css_class("sqarvo-table-actions");
-        controls.set_margin_start(gap(Gap::Xl));
-        controls.set_margin_end(gap(Gap::Xl));
-        // 上边距 8：动作行不再紧贴标签条的下边线（原来只有 6 的下边距，上边是 0），
-        // 与下方表格外框之间仍留 6。
-        controls.set_margin_top(gap(Gap::Md));
-        controls.set_margin_bottom(gap(Gap::Sm));
-        // 行内容高度按 workspace-model §2.1 的口径钉在 32（46 = 上 8 + 内容 32 + 下 6）：
-        // 只靠按钮的自然高度时，按钮一长高就把下边距挤掉（实测按钮 32 高时留白只剩 2px）。
-        // 按钮渲染高度正好是 32（`padding: 4px 6px` + 13px 字号），不超过 24 的最小命中区
-        // 之外的任何余量都由这一行自己留出来。
-        controls.set_height_request(metrics().row_height_data);
-        // 状态簇整体与图标按钮同一垂直中线：标签 / spinner 各自 valign=CENTER，
-        // 容器本身也居中，行高由按钮决定时不会出现「字比图标低一行」。
-        controls.set_valign(gtk::Align::Center);
-        // 行变更提交不在这一行（统一由状态栏「应用」承担）；这一行以事务动作起头：
-        // 「开始事务」常驻，开事务后原位换成「提交事务 / 回滚事务」（互斥由 `sync_badge` 统一处理）。
-        controls.append(&begin);
-        controls.append(&commit_txn);
-        controls.append(&rollback);
-        // 次要动作（筛选 / 列显隐 / 导出）靠右：图标按钮不占按钮行左侧的动作位置。
-        //
-        // 「重新读取」不在这里：状态栏行 1 的行操作组和行 2「Last Refresh」旁的刷新
-        // 按钮都走同一个 `RowOp::Refresh`，工具条上是第三个入口，纯重复。
-        let controls_spacer = gtk::Box::new(gtk::Orientation::Horizontal, gap(Gap::None));
-        controls_spacer.set_hexpand(true);
-        controls_spacer.set_margin_start(gap(Gap::Sm));
-        controls.append(&controls_spacer);
-        // 状态簇（v0.2.4）：spinner + 本次操作的临时消息 + 常驻状态圆点。
-        // 放在漏斗**左侧**——它说的是「这张表格此刻怎样」，读的时候先看状态、再看
-        // 动表格的次要动作，和状态栏（会话级）分工清楚。
-        //
-        // 两段常驻文字（事务徽标 / 脏行计数）挂在 `status_sources` 里：宿主不可见，
-        // 所以不占布局、不参与测量；它们只当**文案来源**（状态圆点的 tooltip 由它们拼，
-        // QA 断言读同一份字符串）。可见性由圆点承担——注意 GTK4 的
-        // `is_visible()` 是递归的，父容器不可见时子控件也报不可见，所以
-        // `qa_observe().status_row_txn` 看的是 `status_dot.is_visible()`。
-        let status_sources = gtk::Box::new(gtk::Orientation::Horizontal, gap(Gap::None));
-        status_sources.set_visible(false);
-        status_sources.append(&txn_label);
-        status_sources.append(&dirty_label);
+        let txn_group = gtk::Box::new(gtk::Orientation::Horizontal, metrics().table_top_item_gap);
+        txn_group.set_valign(gtk::Align::Center);
+        for widget in [
+            begin.upcast_ref::<gtk::Widget>(),
+            status_dot.upcast_ref(),
+            txn_indicator.upcast_ref(),
+            commit_txn.upcast_ref(),
+            rollback.upcast_ref(),
+        ] {
+            txn_group.append(widget);
+        }
+        controls.append(&txn_group);
 
         let status_cluster = gtk::Box::new(gtk::Orientation::Horizontal, gap(Gap::Sm));
         status_cluster.add_css_class("sqarvo-table-status");
+        status_cluster.set_hexpand(true);
         status_cluster.set_valign(gtk::Align::Center);
         status_cluster.append(&spinner);
         status_cluster.append(&status);
-        status_cluster.append(&status_sources);
-        status_cluster.append(&status_dot);
         controls.append(&status_cluster);
-        controls.append(&fs_button);
-        controls.append(&cc_button);
-        controls.append(&export);
+
+        let tool_group = gtk::Box::new(gtk::Orientation::Horizontal, metrics().table_top_item_gap);
+        for button in [&fs_button, &sort_button, &cc_button, &export, &more_button] {
+            tool_group.append(button);
+        }
+        controls.append(&tool_group);
+        // Use allocated workspace width for overflow without feeding the four-tool size
+        // into the shell's minimum-width calculation.
+        let toolbar_allocation = gtk::DrawingArea::new();
+        toolbar_allocation.set_can_target(false);
+        let toolbar = gtk::Overlay::new();
+        toolbar.set_child(Some(&toolbar_allocation));
+        toolbar.add_overlay(&controls);
 
         let errors = gtk::ListBox::new();
         errors.set_selection_mode(gtk::SelectionMode::None);
@@ -1369,192 +1575,82 @@ impl DataPage {
         stack.add_named(&grid_page, Some("grid"));
         stack.set_visible_child_name("placeholder");
 
-        // 列显隐浮层（CC）：一个按钮 + 列清单。做成页内浮层而不是 Popover——与
-        // 列信息卡片同一取舍（无人值守截图只能渲染窗口自己的节点树）。
-        let cc_title = gtk::Label::new(Some(l10n::t("data_page.cc_label")));
-        cc_title.add_css_class("sqarvo-heading");
-        cc_title.set_xalign(0.0);
-        let cc_close = gtk::Button::from_icon_name("window-close-symbolic");
-        cc_close.add_css_class("flat");
-        cc_close.set_tooltip_text(Some(l10n::t("data_page.cc_close_tooltip")));
-        let cc_header = gtk::Box::new(gtk::Orientation::Horizontal, gap(Gap::Md));
-        cc_header.append(&cc_title);
-        cc_title.set_hexpand(true);
-        cc_header.append(&cc_close);
-        let cc_note = gtk::Label::new(Some(l10n::t("data_page.cc_panel_hint")));
-        cc_note.set_xalign(0.0);
-        cc_note.set_wrap(true);
-        cc_note.add_css_class("dim-label");
-        cc_note.add_css_class("caption");
+        let (cc_popover, cc_card) = tool_panel(TopTool::Columns, None);
+        let cc_search = gtk::SearchEntry::new();
+        cc_search.add_css_class("table-tool-field");
+        cc_search.set_placeholder_text(Some(l10n::t("data_page.cc_search")));
+        cc_search.update_property(&[gtk::accessible::Property::Label(l10n::t(
+            "data_page.cc_search",
+        ))]);
         let cc_list = gtk::Box::new(gtk::Orientation::Vertical, gap(Gap::Xxs));
-        let cc_scroll = gtk::ScrolledWindow::builder()
-            .hscrollbar_policy(gtk::PolicyType::Never)
-            .vscrollbar_policy(gtk::PolicyType::Automatic)
-            .propagate_natural_height(true)
-            .max_content_height(metrics().column_list_max_height)
-            .child(&cc_list)
-            .build();
-        let cc_card = gtk::Box::new(gtk::Orientation::Vertical, gap(Gap::Sm));
-        // 弹层内容：圆角与底色由 `GtkPopover` 自己画，这里只挂列显隐专用的类
-        // （勾选态配色在 theme.rs 的 `.sqarvo-columns` 里）。
-        cc_card.add_css_class("sqarvo-columns");
-        cc_card.set_size_request(metrics().column_panel_width, -1);
-        cc_card.append(&cc_header);
+        let (cc_footer, cc_count) = tool_footer();
+        let cc_bulk = tool_clear_action();
+        cc_footer.append(&cc_bulk);
+        cc_card.append(&cc_search);
+        let cc_scroll = tool_scroll(&cc_list);
         cc_card.append(&cc_scroll);
-        cc_card.append(&cc_note);
+        cc_card.append(&cc_footer);
 
-        // 形态与「筛选」一致（#175）：挂在眼睛按钮上的 `GtkPopover`，带指示箭头，
-        // 锚点落在上沿的黄金分割处。内容样式不变，只是不再是页内浮层——
-        // popover 是独立 surface，不会随网格重排出现拖影，位置也由 GTK 贴着按钮算。
-        let cc_popover = gtk::Popover::builder()
-            .autohide(false)
-            .has_arrow(true)
-            .position(gtk::PositionType::Bottom)
-            .child(&cc_card)
-            .build();
-        cc_popover.set_parent(&cc_button);
-
-        // 筛选与排序面板（FS）：两个区（筛选条件 / 排序键）+ 底部应用。
-        //
-        // 形态是挂在漏斗按钮上的 **`GtkPopover`（`autohide = false`）**：
-        // - 位置由 GTK 贴着按钮算，Wayland 下这是唯一能「靠近按钮」的做法（应用没有
-        //   权限给独立 top-level 定位，`present()` 只会被合成器居中）；
-        // - popover 是独立 popup surface，不是主窗口 render tree 里的浮层，所以不会
-        //   出现「改 margin 重排 → 底层不重绘」的拖影；
-        // - `autohide = false`：点应用之后不关闭，点按钮 / ✕ / Esc 才关。
-        // 截图仍可做：`WidgetPaintable` 取的是控件画面（见 `qa::save_widget`）。
-        let fs_title = gtk::Label::new(Some(l10n::t("data_page.fs_label")));
-        fs_title.set_xalign(0.0);
         let fs_state = gtk::Label::new(None);
-        fs_state.set_xalign(1.0);
-        fs_state.add_css_class("dim-label");
-        let fs_close = gtk::Button::from_icon_name("window-close-symbolic");
-        fs_close.add_css_class("flat");
-        fs_close.set_tooltip_text(Some(l10n::t("data_page.fs_close_tooltip")));
-        let fs_header = gtk::Box::new(gtk::Orientation::Horizontal, gap(Gap::Md));
-        fs_title.add_css_class("fs-title");
-        fs_title.set_hexpand(true);
-        fs_header.append(&fs_title);
-        fs_header.append(&fs_state);
-        fs_header.append(&fs_close);
-
-        // ---- 筛选条件区 ----
-        let fs_filter_title = gtk::Label::new(Some(l10n::t("data_page.fs_conditions_title")));
-        fs_filter_title.set_xalign(0.0);
-        fs_filter_title.add_css_class("fs-section");
-        fs_filter_title.add_css_class("dim-label");
-        fs_filter_title.set_margin_top(gap(Gap::Xs));
-        let fs_column = gtk::DropDown::from_strings(&[l10n::t("data_page.fs_no_table_option")]);
-        // 固定宽度：随 hexpand 拉伸会随窗口变宽变成一大条空白下拉，值输入框反而被挤小。
-        fs_column.set_size_request(fs_column_width(), -1);
-        fs_column.set_tooltip_text(Some(l10n::t("data_page.fs_column_tooltip")));
-        let fs_operator = gtk::DropDown::from_strings(&Operator::ALL.map(Operator::label));
-        fs_operator.add_css_class("fs-symbol");
-        fs_operator.set_tooltip_text(Some(l10n::t("data_page.fs_operator_tooltip")));
-        let fs_value = gtk::Entry::new();
-        fs_value.set_placeholder_text(Some(l10n::t("data_page.value_label")));
-        fs_value.set_hexpand(true);
-        let fs_add = gtk::Button::with_label(l10n::t("data_page.fs_add_condition"));
-        fs_add.add_css_class("flat");
-        let fs_row = gtk::Box::new(gtk::Orientation::Horizontal, gap(Gap::Sm));
-        fs_row.append(&fs_column);
-        fs_row.append(&fs_operator);
-        fs_row.append(&fs_value);
-        fs_row.append(&fs_add);
-
-        // 条件清单用普通 `GtkBox` 而不是 `GtkListBox`：`boxed-list` 的主题内边距会把
-        // 一行撑到 ~44px，跟对象树的 24px 行高差一截。这里自己排（行间距 2、行内
-        // 2px 横向留白），密度与树一致。
-        let fs_conditions = gtk::Box::new(gtk::Orientation::Vertical, gap(Gap::Xxs));
-        fs_conditions.add_css_class("fs-list");
-        let fs_conditions_scroll = fs_conditions.clone();
-
-        // ---- 排序区 ----
-        let fs_sort_title = gtk::Label::new(Some(l10n::t("data_page.fs_sort_title")));
-        fs_sort_title.set_xalign(0.0);
-        fs_sort_title.add_css_class("fs-section");
-        fs_sort_title.add_css_class("dim-label");
-        fs_sort_title.set_margin_top(gap(Gap::Md));
-        let fs_sort_column =
-            gtk::DropDown::from_strings(&[l10n::t("data_page.fs_no_table_option")]);
-        // 与筛选列同宽（左对齐的一小组控件，不铺满整行）。
-        fs_sort_column.set_size_request(fs_column_width(), -1);
-        fs_sort_column.set_tooltip_text(Some(l10n::t("data_page.fs_sort_column_tooltip")));
-        let fs_sort_direction = gtk::DropDown::from_strings(&["asc", "desc"]);
-        fs_sort_direction.add_css_class("fs-symbol");
-        fs_sort_direction.set_tooltip_text(Some(l10n::t("data_page.fs_sort_direction_tooltip")));
-        let fs_sort_add = gtk::Button::with_label(l10n::t("data_page.fs_add_sort"));
-        fs_sort_add.add_css_class("flat");
-        let fs_sort_row = gtk::Box::new(gtk::Orientation::Horizontal, gap(Gap::Sm));
-        fs_sort_row.append(&fs_sort_column);
-        fs_sort_row.append(&fs_sort_direction);
-        fs_sort_row.append(&fs_sort_add);
-        let fs_sort_row_spacer = gtk::Box::new(gtk::Orientation::Horizontal, gap(Gap::None));
-        fs_sort_row_spacer.set_hexpand(true);
-        fs_sort_row.append(&fs_sort_row_spacer);
-
-        let fs_sort_list = gtk::Box::new(gtk::Orientation::Vertical, gap(Gap::Xxs));
-        fs_sort_list.add_css_class("fs-list");
-        let fs_sort_scroll = fs_sort_list.clone();
-
-        let fs_error = gtk::Label::new(None);
-        fs_error.set_xalign(0.0);
-        fs_error.set_wrap(true);
-        fs_error.add_css_class("error");
-        fs_error.add_css_class("caption");
-        fs_error.set_visible(false);
-
-        // 动作区：一行分隔线 + 右对齐两个按钮。文案就是「清空 / 应用」——作用域由面板
-        // 本身说明（面板里只有筛选与排序），不必把对象再写进按钮。
-        let fs_sep = gtk::Separator::new(gtk::Orientation::Horizontal);
-        fs_sep.set_margin_top(gap(Gap::Sm));
-        let fs_apply = gtk::Button::with_label(l10n::t("data_page.fs_apply"));
-        fs_apply.add_css_class("suggested-action");
-        fs_apply.add_css_class("fs-action");
-        let fs_clear = gtk::Button::with_label(l10n::t("data_page.fs_clear"));
-        fs_clear.add_css_class("fs-action");
-        let fs_buttons = gtk::Box::new(gtk::Orientation::Horizontal, gap(Gap::Md));
-        fs_buttons.set_halign(gtk::Align::End);
-        fs_buttons.set_margin_top(gap(Gap::Xxs));
-        fs_buttons.append(&fs_clear);
-        fs_buttons.append(&fs_apply);
-
-        let fs_card = gtk::Box::new(gtk::Orientation::Vertical, gap(Gap::Sm));
-        fs_card.add_css_class("sqarvo-fs");
-        fs_card.set_size_request(fs_panel_width(), -1);
-        fs_card.append(&fs_header);
-        fs_card.append(&fs_filter_title);
-        fs_card.append(&fs_row);
-        fs_card.append(&fs_conditions_scroll);
-        fs_card.append(&fs_sort_title);
-        fs_card.append(&fs_sort_row);
-        fs_card.append(&fs_sort_scroll);
+        let (fs_popover, fs_card) = tool_panel(TopTool::Filter, Some(&fs_state));
+        let fs_add = tool_add(l10n::t("data_page.fs_add_condition"));
+        let fs_conditions = gtk::Box::new(gtk::Orientation::Vertical, gap(Gap::Xs));
+        let fs_body = gtk::Box::new(gtk::Orientation::Vertical, gap(Gap::Xs));
+        let condition_empty = empty_hint(l10n::t("data_page.fs_conditions_empty"));
+        fs_conditions.append(&condition_empty);
+        let condition_scroll = tool_scroll(&fs_conditions);
+        fs_body.append(&condition_scroll);
+        fs_body.append(&fs_add);
+        let fs_error = tool_error();
+        fs_card.append(&fs_body);
         fs_card.append(&fs_error);
-        fs_card.append(&fs_sep);
-        fs_card.append(&fs_buttons);
+        let (fs_summary, fs_clear, fs_apply) = tool_actions(&fs_card);
 
-        // 独立窗口：窗管负责搬移（没有拖影），可以拖到主窗口之外；`hide_on_close`
-        // 让 ✕ 只是隐藏（草稿在关闭时丢弃，见 `close_filter_panel`）。
-        // 挂在漏斗按钮上的 popover：位置贴着按钮（Wayland 下应用无法给独立窗口定位，
-        // `present()` 只会被合成器居中）；它同时是独立 popup surface，不在主窗口的
-        // render tree 里重排，所以不会出现拖影。
-        let fs_popover = gtk::Popover::builder()
-            .autohide(false)
-            .has_arrow(true)
-            .position(gtk::PositionType::Bottom)
-            .child(&fs_card)
-            .build();
-        fs_popover.set_parent(&fs_button);
+        let sort_state = gtk::Label::new(None);
+        let (sort_panel, sort_card) = tool_panel(TopTool::Sort, Some(&sort_state));
+        let sort_add = tool_add(l10n::t("data_page.fs_add_sort"));
+        let fs_sort_list = gtk::Box::new(gtk::Orientation::Vertical, gap(Gap::Xs));
+        let sort_body = gtk::Box::new(gtk::Orientation::Vertical, gap(Gap::Xs));
+        let sort_scroll = tool_scroll(&fs_sort_list);
+        sort_body.append(&sort_scroll);
+        sort_body.append(&sort_add);
+        let sort_error = tool_error();
+        sort_card.append(&sort_body);
+        sort_card.append(&sort_error);
+        let (sort_summary, sort_clear, sort_apply) = tool_actions(&sort_card);
+
+        let (export_panel, export_card) = tool_panel(TopTool::Export, None);
+        let export_list = gtk::Box::new(gtk::Orientation::Vertical, gap(Gap::Xxs));
+        let [csv, insert_export, export_dump] = [
+            (
+                ".csv",
+                "data_page.top_export_csv",
+                "data_page.export_menu_csv_desc",
+            ),
+            (
+                ".sql",
+                "data_page.top_export_insert",
+                "data_page.export_menu_insert_desc",
+            ),
+            (
+                ".sql",
+                "data_page.top_export_dump",
+                "data_page.export_menu_dump_desc",
+            ),
+        ]
+        .map(|(extension, name, tip)| {
+            let button = tool_entry(TopTool::Export.icon(), l10n::t(name), Some(extension));
+            button.set_tooltip_text(Some(l10n::t(tip)));
+            export_list.append(&button);
+            button
+        });
+        export_card.append(&export_list);
 
         let overlay = gtk::Overlay::new();
         overlay.set_vexpand(true);
         overlay.set_child(Some(&stack));
 
-        // 开始事务卡片（#88）：隔离级别只在**开始之前**选，不支持的项在这里就禁用
-        // 并给出原因，而不是提交后才被服务端拒绝。
-        //
-        // 做成页内浮层而不是独立 `GtkWindow`：Wayland 会话没有系统截屏权限，
-        // 独立 surface 无法用 `WidgetPaintable` 自渲染取证（与 #87 列信息浮层同一处理）。
+        // 保留既有事务配置和隔离级别行为。选项可滚动，确认与取消保持可达。
         let txn_title = gtk::Label::new(Some(l10n::t("data_page.txn_begin")));
         txn_title.add_css_class("sqarvo-heading");
         txn_title.set_xalign(0.0);
@@ -1585,16 +1681,18 @@ impl DataPage {
 
         let txn_card = gtk::Box::new(gtk::Orientation::Vertical, gap(Gap::Sm));
         txn_card.add_css_class("sqarvo-column-info");
-        txn_card.set_size_request(460, -1);
+        txn_card.set_size_request(metrics().filter_panel_width, -1);
         txn_card.set_halign(gtk::Align::Center);
         txn_card.set_valign(gtk::Align::Start);
         // 让开窗口外壳（64）：事务卡片留在数据区中部，不钻到工具条下面。
         txn_card.set_margin_top(metrics().transaction_popover_top_margin);
         txn_card.set_visible(false);
         txn_card.append(&txn_header);
-        txn_card.append(&txn_note);
-        txn_card.append(&txn_options);
         txn_card.append(&readonly_check);
+        let txn_body = gtk::Box::new(gtk::Orientation::Vertical, gap(Gap::Sm));
+        txn_body.append(&txn_note);
+        txn_body.append(&txn_options);
+        txn_card.append(&tool_scroll(&txn_body));
         txn_card.append(&txn_buttons);
         overlay.add_overlay(&txn_card);
 
@@ -1602,14 +1700,23 @@ impl DataPage {
         root.set_vexpand(true);
         root.set_valign(gtk::Align::Fill);
         root.append(&banner);
-        root.append(&controls);
+        root.append(&toolbar);
         root.append(&badges_row);
         root.append(&errors_scroll);
         root.append(&overlay);
 
         let page = Rc::new(Self {
             root,
-            controls_row: controls.clone(),
+            controls_row: controls,
+            txn_group,
+            tool_group,
+            toolbar_allocation: toolbar_allocation.clone(),
+            more_button,
+            more_panel,
+            more_entries,
+            active_tool: Cell::new(None),
+            txn_indicator,
+            top_images,
             status_cluster: status_cluster.clone(),
             status_dot,
             status_dot_core,
@@ -1636,6 +1743,9 @@ impl DataPage {
                 commit_txn,
                 rollback,
                 export,
+                export_panel,
+                export_rows_buttons: [csv, insert_export],
+                export_dump,
             },
 
             readonly_check,
@@ -1660,31 +1770,43 @@ impl DataPage {
             )),
             sort: RefCell::new(SortOrder::new()),
             filter: RefCell::new(FilterSet::new()),
-            filter_proto: RefCell::new(None),
+            applied_browse: RefCell::new(BrowseSpec::default()),
+            pending_browse: RefCell::new(None),
+            browse_request_id: Cell::new(0),
             capabilities: Cell::new(BrowseCapabilities::none()),
             visibility: RefCell::new(ColumnVisibility::new()),
             cc_button: cc_button.clone(),
             cc_popover: cc_popover.clone(),
-            cc_card: cc_card.clone(),
             cc_checks: RefCell::new(Vec::new()),
-            cc_list: cc_list.clone(),
-            fs_button: fs_button.clone(),
-            fs_card: fs_card.clone(),
+            cc_list,
+            cc_search: cc_search.clone(),
+            cc_count,
+            cc_bulk: cc_bulk.clone(),
+            cc_syncing: Cell::new(false),
+            fs_button,
+            sort_button,
+            sort_panel,
+            sort_state,
+            sort_summary,
+            sort_add: sort_add.clone(),
+            sort_error,
+            fs_body,
+            sort_body,
+            fs_apply: fs_apply.clone(),
+            sort_apply: sort_apply.clone(),
+            fs_clear: fs_clear.clone(),
+            sort_clear: sort_clear.clone(),
+            sort_draft_ready: Cell::new(false),
             fs_popover: fs_popover.clone(),
-            fs_column: fs_column.clone(),
-            fs_operator: fs_operator.clone(),
-            fs_value: fs_value.clone(),
             fs_error: fs_error.clone(),
             fs_conditions: fs_conditions.clone(),
-            fs_state: fs_state.clone(),
-            fs_sort_column: fs_sort_column.clone(),
-            fs_sort_direction: fs_sort_direction.clone(),
+            fs_state,
+            fs_summary,
+            condition_rows: RefCell::new(Vec::new()),
+            condition_empty,
+            tool_scrollers: [cc_scroll, condition_scroll, sort_scroll],
             fs_sort_list: fs_sort_list.clone(),
-            fs_filter_draft: RefCell::new(FilterSet::new()),
             fs_sort_draft: RefCell::new(SortOrder::new()),
-            fs_draft_ready: Cell::new(false),
-            fs_editing: Cell::new(None),
-            fs_edited_row: RefCell::new(None),
             badges_row: badges_row.clone(),
             header_wired: RefCell::new(Vec::new()),
             user_sized: RefCell::new(Vec::new()),
@@ -1696,6 +1818,8 @@ impl DataPage {
             insert: RefCell::new(None),
             after_insert_batch: RefCell::new(None),
             driver_id: RefCell::new(None),
+            transactions_supported: Cell::new(false),
+            transaction_unconfirmed: Cell::new(false),
             txn_card: txn_card.clone(),
             txn_options: txn_options.clone(),
             isolation_choices: RefCell::new(Vec::new()),
@@ -1734,53 +1858,7 @@ impl DataPage {
                 .clone()
                 .connect_clicked(move |_| page.rollback_transaction());
         }
-        {
-            // 导出菜单（v0.2.5）：一个入口三种出口。每一项都走 `export_ui::begin`
-            // 这同一条路径——范围选择 / 确认 / 进度 / 取消都与菜单项、QA 共用。
-            let page = Rc::clone(&page);
-            let popover = gtk::Popover::new();
-            let list = gtk::Box::new(gtk::Orientation::Vertical, gap(Gap::Xxs));
-            list.set_margin_top(gap(Gap::Xs));
-            list.set_margin_bottom(gap(Gap::Xs));
-            list.set_margin_start(gap(Gap::Xs));
-            list.set_margin_end(gap(Gap::Xs));
-            for (label, tooltip, kind) in [
-                (
-                    l10n::t("data_page.export_menu_csv"),
-                    l10n::t("data_page.export_menu_csv_desc"),
-                    crate::export_ui::ExportKind::Csv,
-                ),
-                (
-                    l10n::t("data_page.export_menu_insert"),
-                    l10n::t("data_page.export_menu_insert_desc"),
-                    crate::export_ui::ExportKind::Insert,
-                ),
-                (
-                    l10n::t("data_page.export_menu_dump"),
-                    l10n::t("data_page.export_menu_dump_desc"),
-                    crate::export_ui::ExportKind::Dump,
-                ),
-            ] {
-                let button = gtk::Button::with_label(label);
-                button.add_css_class("flat");
-                button.set_halign(gtk::Align::Fill);
-                button.set_tooltip_text(Some(tooltip));
-                let page_for_item = Rc::clone(&page);
-                let popover_for_item = popover.clone();
-                button.connect_clicked(move |_| {
-                    eprintln!("[data] 导出菜单：{label}");
-                    popover_for_item.popdown();
-                    crate::export_ui::begin(
-                        page_for_item.root.upcast_ref::<gtk::Widget>(),
-                        crate::export_ui::ExportSource::Table(Rc::clone(&page_for_item)),
-                        kind,
-                    );
-                });
-                list.append(&button);
-            }
-            popover.set_child(Some(&list));
-            page.buttons.export.set_popover(Some(&popover));
-        }
+        page.connect_top_toolbar();
         {
             let page = Rc::clone(&page);
             page.txn_confirm
@@ -1795,88 +1873,44 @@ impl DataPage {
             let card = txn_card.clone();
             txn_close.connect_clicked(move |_| card.set_visible(false));
         }
-        {
-            let page = Rc::clone(&page);
-            page.cc_button.clone().connect_clicked(move |_| {
-                page.open_column_visibility();
-            });
-        }
-        {
-            let page = Rc::clone(&page);
-            cc_close.connect_clicked(move |_| page.close_column_visibility());
-        }
-        {
-            let page = Rc::clone(&page);
-            page.fs_button.clone().connect_clicked(move |_| {
-                page.toggle_filter_panel();
-            });
-        }
-        {
-            let page = Rc::clone(&page);
-            fs_close.connect_clicked(move |_| page.close_filter_panel());
-        }
-        {
-            let page = Rc::clone(&page);
-            fs_add.connect_clicked(move |_| page.add_filter_condition());
-        }
-        {
-            let page = Rc::clone(&page);
-            fs_sort_add.connect_clicked(move |_| page.add_sort_key());
-        }
-        {
-            let page = Rc::clone(&page);
-            fs_apply.connect_clicked(move |_| page.apply_browse_options());
-        }
-        {
-            let page = Rc::clone(&page);
-            fs_clear.connect_clicked(move |_| page.clear_filter());
-        }
-        {
-            // Esc：先收起行内编辑，没有编辑态时才关面板（一个 Esc 不该把整张面板关掉）。
-            let page = Rc::downgrade(&page);
-            let key = gtk::EventControllerKey::new();
-            key.connect_key_pressed(move |_, keyval, _, _| {
-                if keyval != gtk::gdk::Key::Escape {
-                    return glib::Propagation::Proceed;
+        let weak = Rc::downgrade(&page);
+        cc_search.connect_search_changed(move |_| {
+            if let Some(page) = weak.upgrade() {
+                page.filter_column_choices();
+            }
+        });
+        let weak = Rc::downgrade(&page);
+        cc_bulk.connect_clicked(move |_| {
+            if let Some(page) = weak.upgrade() {
+                page.toggle_all_columns();
+            }
+        });
+        for (control, action) in [
+            (fs_add, Self::add_filter_condition as fn(&Rc<Self>)),
+            (sort_add, Self::add_sort_key),
+        ] {
+            let weak = Rc::downgrade(&page);
+            control.connect_clicked(move |_| {
+                if let Some(page) = weak.upgrade() {
+                    action(&page);
                 }
-                let Some(page) = page.upgrade() else {
-                    return glib::Propagation::Proceed;
-                };
-                if page.fs_editing.get().is_some() {
-                    page.cancel_condition_edit();
-                } else {
-                    page.close_filter_panel();
-                }
-                glib::Propagation::Stop
             });
-            fs_popover.add_controller(key);
         }
-        {
-            // 点面板空白处收起行内编辑态（点在被编辑的那一行里不算）。
-            let page = Rc::downgrade(&page);
-            let click = gtk::GestureClick::new();
-            click.connect_released(move |_, _, x, y| {
-                let Some(page) = page.upgrade() else {
-                    return;
-                };
-                page.collapse_condition_editor_at(x, y);
-            });
-            fs_card.add_controller(click);
-        }
-        {
-            // 算子切换：IS NULL / IS NOT NULL 不需要值，输入框随之禁用。
-            let page = Rc::downgrade(&page);
-            let value = fs_value.clone();
-            fs_operator.connect_selected_notify(move |dropdown| {
-                let Some(page) = page.upgrade() else {
-                    return;
-                };
-                let operator = Operator::from_index(dropdown.selected());
-                value.set_sensitive(operator.needs_value());
-                if !operator.needs_value() {
-                    value.set_text("");
+        for (tool, apply, clear) in [
+            (TopTool::Filter, fs_apply, fs_clear),
+            (TopTool::Sort, sort_apply, sort_clear),
+        ] {
+            let weak = Rc::downgrade(&page);
+            apply.connect_clicked(move |_| {
+                if let Some(page) = weak.upgrade() {
+                    let _ = page.apply_browse_options(tool);
                 }
-                page.fs_error.set_visible(false);
+            });
+            let weak = Rc::downgrade(&page);
+            clear.connect_clicked(move |_| {
+                if let Some(page) = weak.upgrade() {
+                    page.clear_browse_draft(tool);
+                }
             });
         }
         {
@@ -2385,33 +2419,274 @@ impl DataPage {
         }
     }
 
-    /// 开 / 关列显隐弹层：按当前列清单重建复选清单。
-    ///
-    /// 与「筛选」互斥：打开一个就收起另一个（两个面板盖在同一块区域上，同时开着
-    /// 用户分不清正在改哪个）。
-    pub fn open_column_visibility(self: &Rc<Self>) {
-        if self.columns.borrow().is_empty() {
-            return;
+    fn tool_button(&self, tool: TopTool) -> &gtk::Button {
+        match tool {
+            TopTool::Filter => &self.fs_button,
+            TopTool::Sort => &self.sort_button,
+            TopTool::Columns => &self.cc_button,
+            TopTool::Export => &self.buttons.export,
         }
-        if self.cc_popover.is_visible() {
-            self.close_column_visibility();
-            return;
-        }
-        self.publish_column_choices();
-        self.fs_popover.popdown();
-        // 锚点（眼睛按钮）落在弹层上沿的黄金分割点（偏右），与筛选面板同一算法。
-        let width = f64::from(metrics().column_panel_width);
-        let shift = -((width * GOLDEN_RATIO_ANCHOR - width / 2.0).round()) as i32;
-        self.cc_popover.set_offset(shift, 0);
-        self.cc_popover.popup();
     }
 
-    /// 收起列显隐弹层（勾选结果保留，只收起面板）。
-    pub fn close_column_visibility(&self) {
-        self.cc_popover.popdown();
+    fn tool_popover(&self, tool: TopTool) -> &gtk::Popover {
+        match tool {
+            TopTool::Filter => &self.fs_popover,
+            TopTool::Sort => &self.sort_panel,
+            TopTool::Columns => &self.cc_popover,
+            TopTool::Export => &self.buttons.export_panel,
+        }
     }
 
-    /// 列显隐弹层控件（可见时返回）：截图取证用它（与筛选面板同一条路径）。
+    fn tool_available(&self, tool: TopTool) -> bool {
+        match tool {
+            TopTool::Filter => self.capabilities.get().filtering(),
+            TopTool::Sort => self.capabilities.get().sorting(),
+            TopTool::Columns => !self.columns.borrow().is_empty(),
+            TopTool::Export => true,
+        }
+    }
+
+    fn connect_top_toolbar(self: &Rc<Self>) {
+        let panel = self.more_panel.downgrade();
+        self.more_button.connect_clicked(move |button| {
+            if let Some(panel) = panel.upgrade() {
+                button.add_css_class("table-top-open");
+                panel.popup();
+            }
+        });
+        let weak = Rc::downgrade(self);
+        self.more_panel.connect_closed(move |_| {
+            if let Some(page) = weak.upgrade() {
+                if page.active_tool.get().is_none() {
+                    page.more_button.remove_css_class("table-top-open");
+                }
+                page.update_tool_overflow();
+            }
+        });
+        for (tool, item) in TopTool::ALL.into_iter().zip(&self.more_entries) {
+            let weak = Rc::downgrade(self);
+            self.tool_button(tool).connect_clicked(move |button| {
+                if let Some(page) = weak.upgrade() {
+                    page.open_tool(tool, button);
+                }
+            });
+            let weak = Rc::downgrade(self);
+            item.connect_clicked(move |_| {
+                let Some(page) = weak.upgrade() else { return };
+                page.more_panel.popdown();
+                let weak = Rc::downgrade(&page);
+                glib::idle_add_local_once(move || {
+                    if let Some(page) = weak.upgrade().filter(|page| page.root.is_mapped()) {
+                        let anchor = if page.more_button.is_visible() {
+                            &page.more_button
+                        } else {
+                            page.tool_button(tool)
+                        };
+                        page.open_tool(tool, anchor);
+                    }
+                });
+            });
+            let weak = Rc::downgrade(self);
+            self.tool_popover(tool).connect_closed(move |_| {
+                let Some(page) = weak.upgrade() else { return };
+                if page.active_tool.get() == Some(tool) {
+                    page.active_tool.set(None);
+                }
+                match tool {
+                    TopTool::Filter => page.clear_condition_rows(),
+                    TopTool::Sort => page.sort_draft_ready.set(false),
+                    TopTool::Columns | TopTool::Export => {}
+                }
+                page.tool_button(tool).remove_css_class("table-top-open");
+                page.more_button.remove_css_class("table-top-open");
+                page.update_tool_overflow();
+            });
+        }
+        for (button, kind) in [
+            (
+                &self.buttons.export_rows_buttons[0],
+                crate::export_ui::ExportKind::Csv,
+            ),
+            (
+                &self.buttons.export_rows_buttons[1],
+                crate::export_ui::ExportKind::Insert,
+            ),
+            (
+                &self.buttons.export_dump,
+                crate::export_ui::ExportKind::Dump,
+            ),
+        ] {
+            let weak = Rc::downgrade(self);
+            button.connect_clicked(move |button| {
+                if let Some(page) = weak.upgrade().filter(|_| button.is_sensitive()) {
+                    page.buttons.export_panel.popdown();
+                    crate::export_ui::begin(
+                        page.root.upcast_ref(),
+                        crate::export_ui::ExportSource::Table(Rc::clone(&page)),
+                        kind,
+                    );
+                }
+            });
+        }
+        let weak = Rc::downgrade(self);
+        self.toolbar_allocation.connect_resize(move |_, width, _| {
+            if let Some(page) = weak.upgrade() {
+                page.update_panel_widths(&metrics(), width);
+                page.update_tool_overflow();
+            }
+        });
+        self.apply_top_metrics(&metrics());
+        self.update_buttons();
+    }
+
+    fn open_tool(self: &Rc<Self>, tool: TopTool, anchor: &gtk::Button) {
+        if !self.tool_available(tool)
+            || !self.tool_button(tool).is_sensitive()
+            || !anchor.is_mapped()
+        {
+            return;
+        }
+        let panel = self.tool_popover(tool);
+        if self.active_tool.get() == Some(tool) {
+            panel.popdown();
+            return;
+        }
+        self.hide_tool_panels();
+        match tool {
+            TopTool::Filter => {
+                self.reset_condition_rows();
+                self.fs_error.set_visible(false);
+            }
+            TopTool::Sort => {
+                self.sort_draft_ready.set(false);
+                self.ensure_sort_draft();
+                self.sort_error.set_visible(false);
+                self.render_sort_keys();
+            }
+            TopTool::Columns => {
+                self.cc_search.set_text("");
+                self.filter_column_choices();
+            }
+            TopTool::Export => {}
+        }
+        self.update_filter_state();
+        if panel.parent().as_ref() != Some(anchor.upcast_ref()) {
+            if panel.parent().is_some() {
+                panel.unparent();
+            }
+            panel.set_parent(anchor);
+        }
+        self.active_tool.set(Some(tool));
+        anchor.add_css_class("table-top-open");
+        panel.popup();
+    }
+
+    fn update_tool_overflow(&self) {
+        let m = metrics();
+        let width = self.toolbar_allocation.width();
+        if width <= 0 || self.active_tool.get().is_some() || self.more_panel.is_visible() {
+            return;
+        }
+        let txn = self.txn_group.measure(gtk::Orientation::Horizontal, -1).0;
+        let message = self
+            .status_cluster
+            .measure(gtk::Orientation::Horizontal, -1)
+            .0;
+        let available = width - txn - message - 2 * (m.table_top_group_gap + m.table_top_padding);
+        let button_width = |button: &gtk::Button| {
+            button
+                .measure(gtk::Orientation::Horizontal, -1)
+                .0
+                .max(m.table_top_button)
+        };
+        let widths = TopTool::ALL.map(|tool| button_width(self.tool_button(tool)));
+        let more_width = button_width(&self.more_button);
+        let mut direct = TopTool::ALL.map(|tool| self.tool_available(tool));
+        let mut more = false;
+        for index in (0..direct.len()).rev() {
+            let shown = direct
+                .iter()
+                .zip(widths)
+                .filter_map(|(visible, width)| visible.then_some(width));
+            let needed = shown.fold(0, |size, width| size + width + m.table_top_item_gap)
+                + if more {
+                    more_width + m.table_top_item_gap
+                } else {
+                    0
+                }
+                - m.table_top_item_gap;
+            if needed <= available {
+                break;
+            }
+            if direct[index] {
+                direct[index] = false;
+                more = true;
+            }
+        }
+        self.more_button.set_visible(more);
+        for ((tool, direct), item) in TopTool::ALL.into_iter().zip(direct).zip(&self.more_entries) {
+            let button = self.tool_button(tool);
+            let overflowed = !direct && self.tool_available(tool);
+            if overflowed && button.has_focus() {
+                self.more_button.grab_focus();
+            } else if direct && !more && self.more_button.has_focus() {
+                button.set_visible(true);
+                button.grab_focus();
+            }
+            button.set_visible(direct);
+            item.set_visible(overflowed);
+        }
+    }
+
+    fn update_panel_widths(&self, m: &crate::layout::Metrics, width: i32) {
+        let available = if width > 0 {
+            width
+        } else {
+            m.filter_panel_width
+        };
+        let panel_width = m
+            .table_tool_panel_width
+            .min((available - 2 * m.gap_px(Gap::Xl)).max(0));
+        for tool in TopTool::ALL {
+            if let Some(card) = self.tool_popover(tool).child() {
+                card.set_size_request(panel_width, -1);
+            }
+        }
+        self.txn_card
+            .set_size_request(m.filter_panel_width.min(available), -1);
+    }
+
+    fn apply_top_metrics(&self, m: &crate::layout::Metrics) {
+        self.update_panel_widths(m, self.toolbar_allocation.width());
+        for scroll in &self.tool_scrollers {
+            scroll.set_max_content_height(m.column_list_max_height);
+        }
+        self.toolbar_allocation
+            .set_content_height(m.table_top_height);
+        self.controls_row.set_spacing(m.table_top_group_gap);
+        self.controls_row.set_margin_start(m.table_top_padding);
+        self.controls_row.set_margin_end(m.table_top_padding);
+        self.txn_group.set_spacing(m.table_top_item_gap);
+        self.tool_group.set_spacing(m.table_top_item_gap);
+        self.buttons
+            .begin
+            .set_size_request(m.table_top_tx_width, m.table_top_button);
+        for button in [&self.buttons.commit_txn, &self.buttons.rollback] {
+            button.set_size_request(-1, m.table_top_button);
+        }
+        for button in TopTool::ALL
+            .map(|tool| self.tool_button(tool))
+            .into_iter()
+            .chain([&self.more_button])
+        {
+            button.set_size_request(m.table_top_button, m.table_top_button);
+        }
+        for image in &self.top_images {
+            image.set_pixel_size(m.icon_box);
+        }
+        self.update_tool_overflow();
+    }
+
     #[must_use]
     pub fn column_panel_widget(&self) -> Option<gtk::Popover> {
         self.cc_popover
@@ -2419,24 +2694,27 @@ impl DataPage {
             .then(|| self.cc_popover.clone())
     }
 
-    /// 重建列显隐清单（换表 / 刷新时调用）。
     fn publish_column_choices(self: &Rc<Self>) {
         while let Some(child) = self.cc_list.first_child() {
             self.cc_list.remove(&child);
         }
         self.cc_checks.borrow_mut().clear();
-        let columns = self.columns.borrow().clone();
-        for (index, column) in columns.iter().enumerate() {
-            let check =
-                gtk::CheckButton::with_label(&format!("{} · {}", column.name, column.type_label));
-            // 先设状态再接信号：避免重建时把用户的隐藏选择又切回去。
+        for (index, column) in self.columns.borrow().iter().enumerate() {
+            let check = gtk::CheckButton::new();
+            check.add_css_class("table-tool-check");
+            let row = gtk::Box::new(gtk::Orientation::Horizontal, gap(Gap::Sm));
+            let name = gtk::Label::new(Some(&column.name));
+            name.set_xalign(0.0);
+            name.set_hexpand(true);
+            name.set_ellipsize(gtk::pango::EllipsizeMode::End);
+            let kind = gtk::Label::new(Some(&column.type_label));
+            kind.add_css_class("table-tool-caption");
+            kind.set_ellipsize(gtk::pango::EllipsizeMode::End);
+            row.append(&name);
+            row.append(&kind);
+            check.set_child(Some(&row));
             check.set_active(self.visibility.borrow().is_visible(index));
-            {
-                let page = Rc::clone(self);
-                check.connect_toggled(move |check| {
-                    page.on_column_choice_toggled(index, check.is_active());
-                });
-            }
+            check.update_property(&[gtk::accessible::Property::Label(&column.name)]);
             check.set_tooltip_text(Some(&l10n::tf(
                 "data_page.cc_check_tooltip",
                 &[
@@ -2444,74 +2722,90 @@ impl DataPage {
                     ("type", column.type_label.clone()),
                 ],
             )));
+            let weak = Rc::downgrade(self);
+            check.connect_toggled(move |check| {
+                if let Some(page) = weak.upgrade().filter(|page| !page.cc_syncing.get()) {
+                    page.on_column_choice_toggled(index, check.is_active());
+                }
+            });
             self.cc_list.append(&check);
             self.cc_checks.borrow_mut().push(check);
         }
+        self.filter_column_choices();
+        self.update_columns_count();
     }
 
-    /// 列显隐勾选变化 → 应用到网格。
+    fn filter_column_choices(&self) {
+        let search = self.cc_search.text().to_lowercase();
+        for (column, check) in self
+            .columns
+            .borrow()
+            .iter()
+            .zip(self.cc_checks.borrow().iter())
+        {
+            check.set_visible(
+                column.name.to_lowercase().contains(&search)
+                    || column.type_label.to_lowercase().contains(&search),
+            );
+        }
+    }
+
+    fn toggle_all_columns(self: &Rc<Self>) {
+        let show = self.visibility.borrow().hidden_count() > 0;
+        self.cc_syncing.set(true);
+        for (index, check) in self.cc_checks.borrow().iter().enumerate() {
+            self.visibility.borrow_mut().set_visible(index, show);
+            check.set_active(show);
+        }
+        self.cc_syncing.set(false);
+        self.publish_column_visibility();
+    }
+
+    fn update_columns_count(&self) {
+        let total = self.columns.borrow().len();
+        let hidden = self.visibility.borrow().hidden_count();
+        let count = l10n::tf(
+            "data_page.cc_count",
+            &[
+                ("shown", total.saturating_sub(hidden).to_string()),
+                ("total", total.to_string()),
+            ],
+        );
+        self.cc_count.set_text(&count);
+        self.cc_bulk.set_label(l10n::t(if hidden > 0 {
+            "data_page.cc_show_all"
+        } else {
+            "data_page.cc_show_none"
+        }));
+        let tip = format!("{}\n{count}", l10n::t("data_page.cc_tooltip"));
+        self.set_tool_applied(TopTool::Columns, hidden > 0, &tip);
+    }
+
+    fn publish_column_visibility(self: &Rc<Self>) {
+        self.sync_column_visibility();
+        self.refresh_header_tooltips();
+        self.update_columns_count();
+    }
+
     fn on_column_choice_toggled(self: &Rc<Self>, index: usize, active: bool) {
         self.visibility.borrow_mut().set_visible(index, active);
-        self.sync_column_visibility();
-        // 列显隐会让 GTK 重建表头（标题控件是布局时创建的）：点击手势与 tooltip 要重新挂。
-        self.refresh_header_tooltips();
-        eprintln!(
-            "[data] 列显隐：第 {} 列 → {}（可见 {} 列）",
-            index + 1,
-            if active { "显示" } else { "隐藏" },
-            self.visible_column_indices().len()
-        );
+        self.publish_column_visibility();
     }
 
-    // ---- 筛选与排序面板（草稿模型） ----
-    //
-    // 面板里的改动是**草稿**：只有点「应用筛选与排序」才同时写回 `filter` / `sort`
-    // 并发一次请求。关闭面板丢弃草稿，所以草稿状态与「网格正在显示什么」永远分得开。
-
-    /// 「FS」按钮：开 / 关面板。
-    pub fn toggle_filter_panel(self: &Rc<Self>) {
-        if self.fs_popover.is_visible() {
-            self.close_filter_panel();
-        } else {
-            self.open_filter_panel();
-        }
-    }
-
-    /// 打开面板：按当前列清单重建下拉，并把已应用的状态复制成草稿。
+    /// 打开筛选面板。草稿只在本面板关闭前保留。
     pub fn open_filter_panel(self: &Rc<Self>) {
-        if !self.capabilities.get().filtering() {
-            return;
-        }
-        self.rebuild_filter_columns();
-        self.fs_draft_ready.set(false);
-        self.ensure_filter_draft();
-        self.fs_error.set_visible(false);
-        self.render_filter_conditions();
-        self.render_sort_keys();
-        self.update_filter_state();
-        // 与列显隐互斥（同一形态的两个弹层）。
-        self.cc_popover.popdown();
-        // 锚点（漏斗按钮）落在面板上沿的**黄金分割点**（0.618 处，偏右）。
-        // 默认 popover 把锚点放在正中（0.5），所以向左偏移 0.118 × 面板宽。
-        let shift = -((f64::from(fs_panel_width()) * GOLDEN_RATIO_ANCHOR
-            - f64::from(fs_panel_width()) / 2.0)
-            .round()) as i32;
-        self.fs_popover.set_offset(shift, 0);
-        self.fs_popover.popup();
+        let anchor = if self.fs_button.is_visible() {
+            &self.fs_button
+        } else {
+            &self.more_button
+        };
+        self.open_tool(TopTool::Filter, anchor);
     }
 
-    /// 关闭面板：未应用的改动丢弃（草稿模型的另一半）。
-    pub fn close_filter_panel(self: &Rc<Self>) {
+    pub fn close_filter_panel(&self) {
         self.fs_popover.popdown();
-        self.fs_editing.set(None);
-        self.fs_edited_row.replace(None);
-        self.fs_draft_ready.set(false);
-        self.fs_error.set_visible(false);
     }
 
-    /// 面板控件（可见时返回）：截图取证用它。
-    ///
-    /// `WidgetPaintable` 取的是控件画面，popover 自己的 popup surface 也能取到。
     #[must_use]
     pub fn filter_panel_widget(&self) -> Option<gtk::Popover> {
         self.fs_popover
@@ -2519,447 +2813,310 @@ impl DataPage {
             .then(|| self.fs_popover.clone())
     }
 
-    /// 标签被摘掉时收尾：面板窗口必须跟着消失。
-    ///
-    /// 页面里的控件回调持有 `Rc<DataPage>`（面板也一样），页面本身不会立刻析构；
-    /// 对**独立窗口**来说，那意味着关掉标签后它还会留在屏幕上——所以显式隐藏。
-    pub fn hide_filter_panel(&self) {
-        self.fs_popover.popdown();
-    }
-
-    /// 草稿 = 已应用状态的副本（打开面板 / 换表后做一次）。
-    fn reset_filter_draft(&self) {
-        self.fs_filter_draft.replace(self.filter.borrow().clone());
-        self.fs_sort_draft.replace(self.sort.borrow().clone());
-        self.fs_editing.set(None);
-        self.fs_edited_row.replace(None);
-        self.fs_draft_ready.set(true);
-    }
-
-    /// 确保草稿存在：QA 与快捷键路径不经过「打开面板」，也要能编辑。
-    fn ensure_filter_draft(&self) {
-        if !self.fs_draft_ready.get() {
-            self.reset_filter_draft();
+    /// 切换或关闭工作区时关闭全部入口及未应用草稿。
+    pub fn hide_tool_panels(&self) {
+        self.more_panel.popdown();
+        if let Some(tool) = self.active_tool.get() {
+            self.tool_popover(tool).popdown();
         }
     }
 
-    fn rebuild_filter_columns(&self) {
-        let names: Vec<String> = self
-            .columns
-            .borrow()
-            .iter()
-            .map(|column| column.name.clone())
-            .collect();
-        if names.is_empty() {
-            return;
-        }
-        let names: Vec<&str> = names.iter().map(String::as_str).collect();
-        // 两个下拉共用一份列清单（筛选列 / 排序列）：同一张表的列只取一次。
-        let model = gtk::StringList::new(&names);
-        for dropdown in [&self.fs_column, &self.fs_sort_column] {
-            dropdown.set_model(Some(&model));
-        }
-        self.fs_column
-            .set_selected(self.selected_or_default(&self.fs_column));
-        self.fs_sort_column
-            .set_selected(self.selected_or_default(&self.fs_sort_column));
-    }
-
-    /// 下拉当前下标；未选或越界时回到 0（列清单换了之后旧下标没有意义）。
-    fn selected_or_default(&self, dropdown: &gtk::DropDown) -> u32 {
-        let count = u32::try_from(self.columns.borrow().len()).unwrap_or(0);
-        let selected = dropdown.selected();
-        if selected == gtk::INVALID_LIST_POSITION || selected >= count {
-            0
-        } else {
-            selected
+    fn ensure_sort_draft(&self) {
+        if !self.sort_draft_ready.replace(true) {
+            self.fs_sort_draft.replace(self.sort.borrow().clone());
         }
     }
 
-    /// 「添加条件」：把编辑器里的列 + 算子 + 值追加到**草稿**。
-    pub fn add_filter_condition(self: &Rc<Self>) {
-        self.ensure_filter_draft();
-        let columns = self.columns.borrow().clone();
-        let condition = match Self::read_condition_editor(
-            &columns,
-            &self.fs_column,
-            &self.fs_operator,
-            &self.fs_value,
-        ) {
-            Ok(condition) => condition,
-            Err(error) => {
-                self.show_filter_error(&error);
-                return;
-            }
-        };
-        self.fs_filter_draft.borrow_mut().push(condition.clone());
-        self.fs_error.set_visible(false);
-        self.fs_value.set_text("");
-        self.render_filter_conditions();
-        self.update_filter_state();
-        eprintln!(
-            "[data] 筛选条件已加入草稿：{} {} {}（尚未应用）",
-            condition.column,
-            condition.operator.sql(),
-            condition.value.as_deref().unwrap_or("")
+    fn reset_condition_rows(self: &Rc<Self>) {
+        let applied = self.filter.borrow().clone();
+        self.set_condition_rows(&applied);
+    }
+
+    fn clear_condition_rows(&self) {
+        let rows = self.condition_rows.take();
+        for row in rows {
+            self.fs_conditions.remove(&row.container);
+        }
+        self.condition_empty.set_visible(true);
+    }
+
+    fn set_condition_rows(self: &Rc<Self>, conditions: &FilterSet) {
+        self.clear_condition_rows();
+        for condition in conditions.conditions() {
+            self.append_condition_row(Some(condition));
+        }
+    }
+
+    fn add_filter_condition(self: &Rc<Self>) {
+        self.append_condition_row(None).grab_focus();
+        self.condition_draft_changed();
+    }
+
+    fn append_condition_row(self: &Rc<Self>, condition: Option<&Condition>) -> gtk::Entry {
+        let columns = self.columns.borrow();
+        let names: Vec<&str> = columns.iter().map(|column| column.name.as_str()).collect();
+        let selected = condition.map_or(0, |condition| {
+            names
+                .iter()
+                .position(|name| *name == condition.column)
+                .unwrap_or(usize::MAX)
+        });
+        let column = tool_dropdown(
+            &names,
+            selected,
+            l10n::t("data_page.condition_column_tooltip"),
+            true,
         );
-    }
-
-    /// 读一组「列 + 算子 + 值」控件，按列类型与算子规则校验。
-    ///
-    /// 值不能为空（`IS NULL` 类算子除外）：先在本地说清楚，不把空值发给服务端。
-    fn read_condition_editor(
-        columns: &[TableColumn],
-        column_dropdown: &gtk::DropDown,
-        operator_dropdown: &gtk::DropDown,
-        value: &gtk::Entry,
-    ) -> Result<Condition, String> {
-        let index = usize::try_from(column_dropdown.selected()).unwrap_or(0);
-        let column = columns
-            .get(index)
-            .ok_or_else(|| l10n::t("data_page.filter_error_no_columns").to_owned())?;
-        let operator = Operator::from_index(operator_dropdown.selected());
-        let text = value.text().to_string();
-        if operator.needs_value() && text.trim().is_empty() {
-            return Err(l10n::tf(
-                "data_page.filter_error_needs_value",
-                &[
-                    ("operator", operator.label().to_owned()),
-                    ("column", column.name.clone()),
-                    ("type", column.type_label.clone()),
-                ],
-            ));
-        }
-        Ok(Condition {
-            column: column.name.clone(),
-            operator,
-            value: operator.needs_value().then(|| text.clone()),
-        })
-    }
-
-    /// 渲染条件清单：点某条进入**行内就地编辑**（列 / 算子 / 值三件套）。
-    fn render_filter_conditions(self: &Rc<Self>) {
-        while let Some(child) = self.fs_conditions.first_child() {
-            self.fs_conditions.remove(&child);
-        }
-        self.fs_edited_row.replace(None);
-        let editing = self.fs_editing.get();
-        let conditions = self.fs_filter_draft.borrow().clone();
-        if conditions.is_empty() {
-            let hint = empty_hint(l10n::t("data_page.fs_conditions_empty"));
-            hint.add_css_class("fs-row");
-            self.fs_conditions.append(&hint);
-            return;
-        }
-        for (index, condition) in conditions.conditions().iter().enumerate() {
-            let row = if editing == Some(index) {
-                self.condition_editor_row(index, condition)
-            } else {
-                self.condition_label_row(index, condition)
-            };
-            self.fs_conditions.append(&row);
-        }
-    }
-
-    /// 条件行（只读态）：点条件文本 / 铅笔图标进入编辑，右侧 ✕ 删除。
-    fn condition_label_row(self: &Rc<Self>, index: usize, condition: &Condition) -> gtk::Box {
-        let label = gtk::Label::new(Some(&condition.describe()));
-        label.set_xalign(0.0);
-        label.set_hexpand(true);
-        label.set_ellipsize(gtk::pango::EllipsizeMode::End);
-        label.set_tooltip_text(Some(l10n::t("data_page.condition_edit_tooltip")));
-        label.set_cursor_from_name(Some("text"));
-        {
-            let page = Rc::clone(self);
-            let click = gtk::GestureClick::new();
-            click.connect_released(move |_, _, _, _| page.start_condition_edit(index));
-            label.add_controller(click);
-        }
-        // 不再放铅笔图标：整行文字可点即编辑（多一个图标只增加噪音）。
-        let remove = gtk::Button::from_icon_name("window-close-symbolic");
-        remove.add_css_class("flat");
-        remove.set_tooltip_text(Some(l10n::t("data_page.condition_remove_tooltip")));
-        {
-            let page = Rc::clone(self);
-            remove.connect_clicked(move |_| page.remove_filter_condition(index));
-        }
-        let row = gtk::Box::new(gtk::Orientation::Horizontal, gap(Gap::Sm));
-        row.add_css_class("fs-row");
-        row.set_margin_start(gap(Gap::Xxs));
-        row.set_margin_end(gap(Gap::Xxs));
-        row.append(&label);
-        row.append(&remove);
-        row
-    }
-
-    /// 条件行（编辑态）：列 + 算子 + 值三件套，回车 / 「确定」提交，「取消」或点空白处收起。
-    fn condition_editor_row(self: &Rc<Self>, index: usize, condition: &Condition) -> gtk::Box {
-        let names: Vec<String> = self
-            .columns
-            .borrow()
-            .iter()
-            .map(|column| column.name.clone())
-            .collect();
-        let names: Vec<&str> = names.iter().map(String::as_str).collect();
-        let column_dropdown = gtk::DropDown::from_strings(&names);
-        column_dropdown.set_hexpand(true);
-        column_dropdown.set_tooltip_text(Some(l10n::t("data_page.condition_column_tooltip")));
-        if let Some(position) = names.iter().position(|name| *name == condition.column) {
-            column_dropdown.set_selected(u32::try_from(position).unwrap_or(0));
-        }
-        let operator_dropdown = gtk::DropDown::from_strings(&Operator::ALL.map(Operator::label));
-        operator_dropdown.add_css_class("fs-symbol");
-        operator_dropdown.set_tooltip_text(Some(l10n::t("data_page.fs_operator_tooltip")));
-        operator_dropdown.set_selected(condition.operator.index());
+        let operator = condition.map_or(Operator::Eq, |condition| condition.operator);
+        let operators = tool_dropdown(
+            &Operator::ALL.map(Operator::label),
+            operator.index() as usize,
+            l10n::t("data_page.fs_operator_tooltip"),
+            false,
+        );
         let value = gtk::Entry::new();
-        value.set_hexpand(true);
+        value.add_css_class("table-tool-field");
         value.set_placeholder_text(Some(l10n::t("data_page.value_label")));
-        value.set_text(condition.value.as_deref().unwrap_or(""));
-        value.set_sensitive(condition.operator.needs_value());
-        {
-            let value = value.clone();
-            let page = Rc::downgrade(self);
-            operator_dropdown.connect_selected_notify(move |dropdown| {
-                let operator = Operator::from_index(dropdown.selected());
-                value.set_sensitive(operator.needs_value());
-                if !operator.needs_value() {
-                    value.set_text("");
-                }
-                if let Some(page) = page.upgrade() {
-                    page.fs_error.set_visible(false);
-                }
-            });
-        }
-        // 勾 / 叉：与行尾的 × 同一套线条图标，行高不变（文字按钮会把行撑高）。
-        let confirm = gtk::Button::from_icon_name("object-select-symbolic");
-        confirm.add_css_class("flat");
-        confirm.set_tooltip_text(Some(l10n::t("data_page.condition_save_tooltip")));
-        let cancel = gtk::Button::from_icon_name("window-close-symbolic");
-        cancel.add_css_class("flat");
-        cancel.set_tooltip_text(Some(l10n::t("data_page.condition_cancel_tooltip")));
-        {
-            let page = Rc::clone(self);
-            let column = column_dropdown.clone();
-            let operator = operator_dropdown.clone();
-            let value = value.clone();
-            confirm.connect_clicked(move |_| {
-                page.commit_condition_edit(index, &column, &operator, &value);
-            });
-        }
-        {
-            let page = Rc::clone(self);
-            cancel.connect_clicked(move |_| page.cancel_condition_edit());
-        }
-        {
-            let page = Rc::clone(self);
-            let column = column_dropdown.clone();
-            let operator = operator_dropdown.clone();
-            value.connect_activate(move |entry| {
-                page.commit_condition_edit(index, &column, &operator, entry);
-            });
-        }
-        // 编辑态与只读态**同一套外观**（同底色、同行高）：只把文字换成控件，
-        // 不换颜色、不换字号，避免点一下整行「跳变」。
-        let row = gtk::Box::new(gtk::Orientation::Horizontal, gap(Gap::Sm));
-        row.add_css_class("fs-row");
-        row.set_margin_start(gap(Gap::Xxs));
-        row.set_margin_end(gap(Gap::Xxs));
-        row.append(&column_dropdown);
-        row.append(&operator_dropdown);
-        row.append(&value);
-        row.append(&confirm);
-        row.append(&cancel);
-        self.fs_edited_row.replace(Some(row.clone().upcast()));
-        row
-    }
+        value.update_property(&[gtk::accessible::Property::Label(l10n::t(
+            "data_page.value_label",
+        ))]);
+        value.set_width_chars(6);
+        value.set_max_width_chars(12);
+        value.set_hexpand(true);
+        value.set_text(
+            condition
+                .and_then(|condition| condition.value.as_deref())
+                .unwrap_or(""),
+        );
+        value.set_sensitive(operator.needs_value());
 
-    fn start_condition_edit(self: &Rc<Self>, index: usize) {
-        if self.fs_editing.get() == Some(index) {
-            return;
-        }
-        self.fs_editing.set(Some(index));
-        self.fs_error.set_visible(false);
-        self.render_filter_conditions();
-    }
+        let remove = tool_icon_button(
+            "window-close-symbolic",
+            l10n::t("data_page.condition_remove_tooltip"),
+        );
+        let container = gtk::Box::new(gtk::Orientation::Horizontal, gap(Gap::Xs));
+        container.append(&column);
+        container.append(&operators);
+        container.append(&value);
+        container.append(&remove);
 
-    fn cancel_condition_edit(self: &Rc<Self>) {
-        if self.fs_editing.get().is_none() {
-            return;
-        }
-        self.fs_editing.set(None);
-        self.fs_edited_row.replace(None);
-        self.render_filter_conditions();
-    }
-
-    /// 点面板空白处（不在正在编辑的那一行里）收起编辑态。
-    fn collapse_condition_editor_at(self: &Rc<Self>, x: f64, y: f64) {
-        if self.fs_editing.get().is_none() {
-            return;
-        }
-        let inside = self
-            .fs_edited_row
-            .borrow()
-            .as_ref()
-            .and_then(|row| row.compute_bounds(&self.fs_card))
-            .is_some_and(|bounds| {
-                bounds.contains_point(&gtk::graphene::Point::new(x as f32, y as f32))
-            });
-        if inside {
-            return;
-        }
-        // 在焦点 / 手势回调里重建整行控件容易踩 GTK 的「先销毁后发信号」，
-        // 推迟到下一个主循环迭代再做。
         let page = Rc::downgrade(self);
-        glib::idle_add_local_once(move || {
+        column.connect_selected_notify(move |_| {
             if let Some(page) = page.upgrade() {
-                page.cancel_condition_edit();
+                page.condition_draft_changed();
             }
         });
+        let page = Rc::downgrade(self);
+        let input = value.clone();
+        operators.connect_selected_notify(move |dropdown| {
+            let needs_value = Operator::from_index(dropdown.selected()).needs_value();
+            input.set_sensitive(needs_value);
+            if !needs_value {
+                input.set_text("");
+            }
+            if let Some(page) = page.upgrade() {
+                page.condition_draft_changed();
+            }
+        });
+        let page = Rc::downgrade(self);
+        value.connect_changed(move |_| {
+            if let Some(page) = page.upgrade() {
+                page.condition_draft_changed();
+            }
+        });
+        let page = Rc::downgrade(self);
+        value.connect_activate(move |_| {
+            if let Some(page) = page.upgrade() {
+                let result = page
+                    .condition_draft(&page.columns.borrow())
+                    .and_then(|draft| draft.to_proto(&page.columns.borrow()));
+                if let Err(error) = result {
+                    page.show_filter_error(&error);
+                }
+            }
+        });
+        let page = Rc::downgrade(self);
+        let row = container.downgrade();
+        remove.connect_clicked(move |_| {
+            if let (Some(page), Some(row)) = (page.upgrade(), row.upgrade()) {
+                page.remove_condition_row(&row);
+            }
+        });
+        self.condition_rows.borrow_mut().push(ConditionRow {
+            container: container.clone(),
+            column,
+            operator: operators,
+            value: value.clone(),
+        });
+        self.condition_empty.set_visible(false);
+        self.fs_conditions.append(&container);
+        value
     }
 
-    fn commit_condition_edit(
-        self: &Rc<Self>,
-        index: usize,
-        column_dropdown: &gtk::DropDown,
-        operator_dropdown: &gtk::DropDown,
-        value: &gtk::Entry,
-    ) {
-        let columns = self.columns.borrow().clone();
-        let condition = match Self::read_condition_editor(
-            &columns,
-            column_dropdown,
-            operator_dropdown,
-            value,
-        ) {
-            Ok(condition) => condition,
-            Err(error) => {
-                self.show_filter_error(&error);
-                return;
-            }
-        };
-        let replaced = self
-            .fs_filter_draft
-            .borrow_mut()
-            .replace(index, condition.clone());
-        match replaced {
-            Ok(()) => {
-                self.fs_editing.set(None);
-                self.fs_edited_row.replace(None);
-                self.fs_error.set_visible(false);
-                self.render_filter_conditions();
-                self.update_filter_state();
-                eprintln!(
-                    "[data] 筛选条件已就地修改：{} {} {}（尚未应用）",
-                    condition.column,
-                    condition.operator.sql(),
-                    condition.value.as_deref().unwrap_or("")
-                );
-            }
-            Err(error) => self.show_filter_error(&error),
-        }
-    }
-
-    fn remove_filter_condition(self: &Rc<Self>, index: usize) {
-        self.ensure_filter_draft();
-        self.fs_filter_draft.borrow_mut().remove(index);
-        self.fs_editing.set(None);
-        self.render_filter_conditions();
-        self.update_filter_state();
-        // 条件删光等于「清空筛选」：下一次应用即可恢复全表。
-        if self.fs_filter_draft.borrow().is_empty() {
+    fn remove_condition_row(&self, row: &gtk::Box) {
+        let mut rows = self.condition_rows.borrow_mut();
+        rows.retain(|condition| condition.container != *row);
+        let empty = rows.is_empty();
+        drop(rows);
+        self.fs_conditions.remove(row);
+        self.condition_empty.set_visible(empty);
+        self.condition_draft_changed();
+        if empty {
             self.note_action(l10n::t("data_page.filter_condition_removed"));
         }
     }
 
-    /// 「添加排序」：把排序列 + 方向加入草稿（同一列再次添加 = 就地改方向）。
-    pub fn add_sort_key(self: &Rc<Self>) {
-        self.ensure_filter_draft();
-        let index = usize::try_from(self.fs_sort_column.selected()).unwrap_or(0);
-        let Some(column) = self.columns.borrow().get(index).cloned() else {
-            self.show_filter_error(l10n::t("data_page.sort_error_no_columns"));
-            return;
-        };
-        if !self.capabilities.get().sorting() {
-            self.show_filter_error(l10n::t("data_page.sort_error_unsupported"));
-            return;
-        }
-        let direction = if self.fs_sort_direction.selected() == 1 {
-            Direction::Descending
-        } else {
-            Direction::Ascending
-        };
-        self.fs_sort_draft
-            .borrow_mut()
-            .set_key(&column.name, direction);
+    fn condition_draft_changed(&self) {
         self.fs_error.set_visible(false);
-        self.render_sort_keys();
-        self.update_filter_state();
-        eprintln!(
-            "[data] 排序键已加入草稿：{} {}（尚未应用）",
-            column.name,
-            direction.label()
-        );
+        self.update_condition_state();
     }
 
-    /// 渲染排序清单：序号 + 列 + 方向，↑/↓ 调次序、✕ 删除，点行切换方向。
+    fn condition_draft(&self, columns: &[TableColumn]) -> Result<FilterSet, String> {
+        let mut draft = FilterSet::new();
+        for row in self.condition_rows.borrow().iter() {
+            let column = row
+                .column
+                .selected_item()
+                .and_downcast::<gtk::StringObject>()
+                .ok_or_else(|| l10n::t("data_page.filter_error_no_columns").to_owned())?
+                .string();
+            let operator = Operator::from_index(row.operator.selected());
+            let value = row.value.text();
+            if operator.needs_value() && value.trim().is_empty() {
+                let kind = columns.iter().find(|meta| meta.name == column);
+                return Err(l10n::tf(
+                    "data_page.filter_error_needs_value",
+                    &[
+                        ("operator", operator.label().to_owned()),
+                        ("column", column.to_string()),
+                        (
+                            "type",
+                            kind.map_or_else(String::new, |meta| meta.type_label.clone()),
+                        ),
+                    ],
+                ));
+            }
+            draft.push(Condition {
+                column: column.to_string(),
+                operator,
+                value: operator.needs_value().then(|| value.to_string()),
+            });
+        }
+        Ok(draft)
+    }
+
+    fn add_sort_key(self: &Rc<Self>) {
+        self.ensure_sort_draft();
+        let first_unused = {
+            let columns = self.columns.borrow();
+            let draft = self.fs_sort_draft.borrow();
+            columns
+                .iter()
+                .find(|column| !draft.keys().iter().any(|key| key.column == column.name))
+                .map(|column| column.name.clone())
+        };
+        if let Some(column) = first_unused {
+            self.set_sort_key(&column, Direction::Ascending);
+        }
+    }
+
+    fn set_sort_key(self: &Rc<Self>, column: &str, direction: Direction) {
+        self.fs_sort_draft.borrow_mut().set_key(column, direction);
+        self.sort_error.set_visible(false);
+        self.render_sort_keys();
+        self.update_filter_state();
+    }
+
     fn render_sort_keys(self: &Rc<Self>) {
         while let Some(child) = self.fs_sort_list.first_child() {
             self.fs_sort_list.remove(&child);
         }
         let keys = self.fs_sort_draft.borrow().keys().to_vec();
+        let columns = self.columns.borrow();
+        self.sort_add.set_sensitive(keys.len() < columns.len());
         if keys.is_empty() {
-            let hint = empty_hint(l10n::t("data_page.fs_sort_default"));
-            hint.add_css_class("fs-row");
-            self.fs_sort_list.append(&hint);
-            return;
+            self.fs_sort_list
+                .append(&empty_hint(l10n::t("data_page.fs_sort_default")));
         }
         for (index, key) in keys.iter().enumerate() {
-            // 纯文本：列名 + asc/desc。不写序号——列表从上到下就是优先级，
-            // 序号与 ↑/↓ 表达的是同一件事，多一个数字只多一层噪音。
-            let label = gtk::Label::new(Some(&format!(
-                "{}  {}",
-                key.column,
-                direction_text(key.direction)
-            )));
-            label.set_xalign(0.0);
-            label.set_hexpand(true);
-            label.set_ellipsize(gtk::pango::EllipsizeMode::End);
-            label.set_tooltip_text(Some(l10n::t("data_page.sort_toggle_tooltip")));
-            label.set_cursor_from_name(Some("pointer"));
-            {
-                let page = Rc::clone(self);
-                let click = gtk::GestureClick::new();
-                click.connect_released(move |_, _, _, _| page.toggle_sort_key_direction(index));
-                label.add_controller(click);
-            }
-            let up = gtk::Button::from_icon_name("go-up-symbolic");
-            up.add_css_class("flat");
-            up.set_tooltip_text(Some(l10n::t("data_page.sort_move_up_tooltip")));
+            let names: Vec<&str> = columns
+                .iter()
+                .map(|column| column.name.as_str())
+                .filter(|name| {
+                    *name == key.column || !keys.iter().any(|other| other.column == *name)
+                })
+                .collect();
+            let current = names
+                .iter()
+                .position(|name| *name == key.column)
+                .unwrap_or(usize::MAX);
+            let column = tool_dropdown(
+                &names,
+                current,
+                l10n::t("data_page.fs_sort_column_tooltip"),
+                true,
+            );
+            let direction = tool_dropdown(
+                &["ASC", "DESC"],
+                usize::from(key.direction == Direction::Descending),
+                l10n::t("data_page.fs_sort_direction_tooltip"),
+                false,
+            );
+            let priority = gtk::Label::new(Some(&(index + 1).to_string()));
+            priority.add_css_class("table-tool-caption");
+            let up = tool_icon_button("go-up-symbolic", l10n::t("data_page.sort_move_up_tooltip"));
             up.set_sensitive(index > 0);
-            {
-                let page = Rc::clone(self);
-                up.connect_clicked(move |_| page.move_sort_key(index, true));
-            }
-            let down = gtk::Button::from_icon_name("go-down-symbolic");
-            down.add_css_class("flat");
-            down.set_tooltip_text(Some(l10n::t("data_page.sort_move_down_tooltip")));
+            let down = tool_icon_button(
+                "go-down-symbolic",
+                l10n::t("data_page.sort_move_down_tooltip"),
+            );
             down.set_sensitive(index + 1 < keys.len());
-            {
-                let page = Rc::clone(self);
-                down.connect_clicked(move |_| page.move_sort_key(index, false));
+            let remove = tool_icon_button(
+                "window-close-symbolic",
+                l10n::t("data_page.sort_remove_tooltip"),
+            );
+
+            let page = Rc::downgrade(self);
+            column.connect_selected_notify(move |dropdown| {
+                let Some(page) = page.upgrade() else { return };
+                if let Some(name) = dropdown.selected_item().and_downcast::<gtk::StringObject>() {
+                    page.change_sort_field(index, name.string().as_str());
+                }
+            });
+            let page = Rc::downgrade(self);
+            let name = key.column.clone();
+            direction.connect_selected_notify(move |dropdown| {
+                if let Some(page) = page.upgrade() {
+                    let direction = if dropdown.selected() == 1 {
+                        Direction::Descending
+                    } else {
+                        Direction::Ascending
+                    };
+                    page.fs_sort_draft.borrow_mut().set_key(&name, direction);
+                    page.sort_error.set_visible(false);
+                    page.update_filter_state();
+                }
+            });
+            for (button, move_up) in [(&up, true), (&down, false)] {
+                let page = Rc::downgrade(self);
+                button.connect_clicked(move |_| {
+                    if let Some(page) = page.upgrade() {
+                        page.move_sort_key(index, move_up);
+                    }
+                });
             }
-            let remove = gtk::Button::from_icon_name("window-close-symbolic");
-            remove.add_css_class("flat");
-            remove.set_tooltip_text(Some(l10n::t("data_page.sort_remove_tooltip")));
-            {
-                let page = Rc::clone(self);
-                remove.connect_clicked(move |_| page.remove_sort_key(index));
-            }
-            let row = gtk::Box::new(gtk::Orientation::Horizontal, gap(Gap::Sm));
-            row.add_css_class("fs-row");
-            row.set_margin_start(gap(Gap::Xxs));
-            row.set_margin_end(gap(Gap::Xxs));
-            row.append(&label);
+            let page = Rc::downgrade(self);
+            remove.connect_clicked(move |_| {
+                if let Some(page) = page.upgrade() {
+                    page.fs_sort_draft.borrow_mut().remove(index);
+                    page.render_sort_keys();
+                    page.update_filter_state();
+                }
+            });
+            let row = gtk::Box::new(gtk::Orientation::Horizontal, gap(Gap::Xs));
+            row.append(&priority);
+            row.append(&column);
+            row.append(&direction);
             row.append(&up);
             row.append(&down);
             row.append(&remove);
@@ -2967,20 +3124,20 @@ impl DataPage {
         }
     }
 
-    fn toggle_sort_key_direction(self: &Rc<Self>, index: usize) {
-        self.ensure_filter_draft();
-        let current = self
-            .fs_sort_draft
-            .borrow()
-            .keys()
-            .get(index)
-            .map(|key| (key.column.clone(), key.direction));
-        let Some((column, direction)) = current else {
-            return;
-        };
-        self.fs_sort_draft
-            .borrow_mut()
-            .set_key(&column, direction.flipped());
+    fn change_sort_field(self: &Rc<Self>, index: usize, column: &str) {
+        let mut draft = SortOrder::new();
+        for (position, key) in self.fs_sort_draft.borrow().keys().iter().enumerate() {
+            draft.set_key(
+                if position == index {
+                    column
+                } else {
+                    &key.column
+                },
+                key.direction,
+            );
+        }
+        self.fs_sort_draft.replace(draft);
+        self.sort_error.set_visible(false);
         self.render_sort_keys();
         self.update_filter_state();
     }
@@ -2998,114 +3155,214 @@ impl DataPage {
         self.update_filter_state();
     }
 
-    fn remove_sort_key(self: &Rc<Self>, index: usize) {
-        self.fs_sort_draft.borrow_mut().remove(index);
-        self.render_sort_keys();
-        self.update_filter_state();
-    }
-
     fn show_filter_error(&self, message: &str) {
-        eprintln!("[data] 筛选错误：{message}");
-        self.fs_error.set_text(message);
-        self.fs_error.set_visible(true);
+        self.show_browse_error(TopTool::Filter, message);
     }
 
-    /// 标题条右侧：草稿是否偏离已应用状态（用户必须能看出「点了应用才算数」）。
-    fn update_filter_state(&self) {
-        let same = *self.fs_filter_draft.borrow() == *self.filter.borrow()
-            && *self.fs_sort_draft.borrow() == *self.sort.borrow();
-        for class in ["dim-label", "warning"] {
-            self.fs_state.remove_css_class(class);
-        }
-        if same {
-            self.fs_state
-                .set_text(l10n::t("data_page.fs_state_applied"));
-            self.fs_state.add_css_class("dim-label");
-            self.fs_state
-                .set_tooltip_text(Some(l10n::t("data_page.fs_state_applied_tooltip")));
+    fn show_browse_error(&self, tool: TopTool, message: &str) {
+        let label = if tool == TopTool::Filter {
+            &self.fs_error
         } else {
-            self.fs_state
-                .set_text(l10n::t("data_page.fs_state_pending"));
-            self.fs_state.add_css_class("warning");
-            self.fs_state
-                .set_tooltip_text(Some(l10n::t("data_page.fs_state_pending_tooltip")));
-        }
-    }
-
-    /// 「应用筛选与排序」：按列类型校验草稿后**一次性**提交筛选 + 排序，回到第 1 页。
-    ///
-    /// 面板**不关闭**：用户要能连续微调条件（这正是这一版要解决的问题）。
-    pub fn apply_browse_options(self: &Rc<Self>) {
-        if self.dirty_guard() {
-            return;
-        }
-        self.ensure_filter_draft();
-        let columns = self.columns.borrow().clone();
-        let filter_draft = self.fs_filter_draft.borrow().clone();
-        let proto = match filter_draft.to_proto(&columns) {
-            Ok(proto) => proto,
-            Err(error) => {
-                self.show_filter_error(&error);
-                self.set_status(&error, "error");
-                return;
-            }
+            &self.sort_error
         };
-        let sort_draft = self.fs_sort_draft.borrow().clone();
-        // 未知列在这里就拦下（与筛选同一条口径：不发出去等数据库报语法错）。
-        if let Some(unknown) = sort_draft
-            .keys()
-            .iter()
-            .find(|key| !columns.iter().any(|column| column.name == key.column))
-        {
-            let error = l10n::tf(
-                "data_page.sort_error_unknown_column",
-                &[("column", unknown.column.clone())],
-            );
-            self.show_filter_error(&error);
-            self.set_status(&error, "error");
-            return;
-        }
-        let condition_count = filter_draft.conditions().len();
-        let sort_count = sort_draft.keys().len();
-        // 草稿写回唯一状态：网格、摘要、表头标记此后都以它为口径。
-        self.filter.replace(filter_draft);
-        self.sort.replace(sort_draft);
-        self.filter_proto.replace(proto.clone());
-        self.fs_error.set_visible(false);
-        self.fs_editing.set(None);
-        self.render_filter_conditions();
-        self.refresh_header_titles();
-        self.refresh_header_tooltips();
-        self.update_filter_state();
-        // 筛选/排序变了：回到第 1 页（与 worker 同一口径，界面先重置再请求）。
-        self.reset_pager_for_new_query();
-        let sort = self.sort.borrow().to_proto();
-        (self.callbacks.set_browse)(sort, proto);
-        eprintln!(
-            "[data] t=+{}ms 应用筛选与排序：{condition_count} 条条件（AND）· {sort_count} 个排序键 · 已回到第 1 页",
-            crate::qa::elapsed_ms()
-        );
-        self.note_action(&l10n::tf(
-            "data_page.filter_applied",
-            &[
-                ("condition_count", condition_count.to_string()),
-                ("sort_count", sort_count.to_string()),
-            ],
-        ));
+        label.set_text(message);
+        label.set_visible(true);
     }
 
-    /// 「清空条件与排序」：只清草稿，仍需点「应用」才生效（避免一按就改掉正在看的数据）。
-    pub fn clear_filter(self: &Rc<Self>) {
-        self.ensure_filter_draft();
-        self.fs_filter_draft.borrow_mut().clear();
-        self.fs_sort_draft.borrow_mut().clear();
-        self.fs_editing.set(None);
-        self.fs_edited_row.replace(None);
-        self.render_filter_conditions();
-        self.render_sort_keys();
+    fn set_tool_state(label: &gtk::Label, applied: bool) {
+        let (text, tip) = if applied {
+            (
+                "data_page.fs_state_applied",
+                "data_page.fs_state_applied_tooltip",
+            )
+        } else {
+            (
+                "data_page.fs_state_pending",
+                "data_page.fs_state_pending_tooltip",
+            )
+        };
+        label.set_text(l10n::t(text));
+        label.set_tooltip_text(Some(l10n::t(tip)));
+        set_class(label, "table-tool-modified", !applied);
+    }
+
+    fn update_condition_state(&self) {
+        let applied = self.filter.borrow();
+        let rows = self.condition_rows.borrow();
+        let matches = rows.len() == applied.conditions().len()
+            && rows
+                .iter()
+                .zip(applied.conditions())
+                .all(|(row, condition)| {
+                    row.operator.selected() == condition.operator.index()
+                        && row.value.text().as_str() == condition.value.as_deref().unwrap_or("")
+                        && row
+                            .column
+                            .selected_item()
+                            .and_downcast::<gtk::StringObject>()
+                            .is_some_and(|name| name.string().as_str() == condition.column)
+                });
+        Self::set_tool_state(&self.fs_state, matches);
+    }
+
+    fn update_filter_state(&self) {
+        self.update_condition_state();
+        Self::set_tool_state(
+            &self.sort_state,
+            *self.fs_sort_draft.borrow() == *self.sort.borrow(),
+        );
+        for (label, count, key) in [
+            (
+                &self.fs_summary,
+                self.filter.borrow().conditions().len(),
+                "data_page.fs_summary",
+            ),
+            (
+                &self.sort_summary,
+                self.sort.borrow().keys().len(),
+                "data_page.sort_summary",
+            ),
+        ] {
+            label.set_text(&l10n::tf_n(
+                key,
+                i64::try_from(count).unwrap_or(i64::MAX),
+                &[("count", count.to_string())],
+            ));
+        }
+        let filter = self.filter.borrow();
+        let sort = self.sort.borrow();
+        for (tool, count, summary, default) in [
+            (
+                TopTool::Filter,
+                filter.conditions().len(),
+                filter.describe(),
+                "data_page.fs_tooltip",
+            ),
+            (
+                TopTool::Sort,
+                sort.keys().len(),
+                sort.describe(),
+                "data_page.sort_tip",
+            ),
+        ] {
+            let tip = if count == 0 {
+                l10n::t(default).to_owned()
+            } else {
+                l10n::tf(
+                    "data_page.browse_applied_tip",
+                    &[
+                        ("title", tool.label().to_owned()),
+                        ("count", count.to_string()),
+                        ("summary", summary),
+                    ],
+                )
+            };
+            self.set_tool_applied(tool, count > 0, &tip);
+        }
+    }
+
+    fn set_tool_applied(&self, tool: TopTool, applied: bool, tip: &str) {
+        for button in [self.tool_button(tool), &self.more_entries[tool as usize]] {
+            set_class(button, "table-top-applied", applied);
+            button.set_tooltip_text(Some(tip));
+        }
+    }
+
+    fn browse_block_reason(&self) -> Option<&'static str> {
+        if self.operation_in_flight() {
+            return Some(l10n::t("data_page.txn_action_busy"));
+        }
+        if self.pending_change_count() > 0 {
+            return Some(l10n::t("data_page.pager_dirty_guard"));
+        }
+        if self.columns.borrow().is_empty()
+            || !matches!(
+                self.state.get(),
+                DataState::Ready | DataState::Empty | DataState::Error
+            )
+            || matches!(
+                self.badge.borrow().status(),
+                TxnStatus::Failed { .. } | TxnStatus::Disconnected
+            )
+        {
+            return Some(l10n::t("data_page.browse_rejected"));
+        }
+        None
+    }
+
+    fn apply_browse_options(self: &Rc<Self>, tool: TopTool) -> Result<(), String> {
+        if let Some(reason) = self.browse_block_reason() {
+            self.show_browse_error(tool, reason);
+            return Err(reason.to_owned());
+        }
+        let Some(object) = self
+            .table
+            .borrow()
+            .as_ref()
+            .map(|table| table.reference.clone())
+        else {
+            return Err(l10n::t("data_page.browse_rejected").to_owned());
+        };
+        let mut spec = self.applied_browse.borrow().clone();
+        let mut filter = self.filter.borrow().clone();
+        let mut sort = self.sort.borrow().clone();
+        let columns = self.columns.borrow();
+        if tool == TopTool::Filter {
+            filter = self
+                .condition_draft(&columns)
+                .inspect_err(|error| self.show_filter_error(error))?;
+            spec.filter = filter
+                .to_proto(&columns)
+                .inspect_err(|error| self.show_filter_error(error))?;
+        } else {
+            self.ensure_sort_draft();
+            sort = self.fs_sort_draft.borrow().clone();
+            if let Some(unknown) = sort
+                .keys()
+                .iter()
+                .find(|key| !columns.iter().any(|column| column.name == key.column))
+            {
+                let error = l10n::tf(
+                    "data_page.sort_error_unknown_column",
+                    &[("column", unknown.column.clone())],
+                );
+                self.show_browse_error(tool, &error);
+                return Err(error);
+            }
+            spec.sort = sort.to_proto();
+        }
+        drop(columns);
+        if !self.tool_available(tool) {
+            return Err(l10n::t("data_page.browse_unsupported").to_owned());
+        }
+        let request = self.browse_request_id.get() + 1;
+        self.browse_request_id.set(request);
+        self.pending_browse.replace(Some(PendingBrowse {
+            request,
+            tool,
+            spec: spec.clone(),
+            filter,
+            sort,
+        }));
         self.fs_error.set_visible(false);
+        self.sort_error.set_visible(false);
+        self.set_loading_page(true);
+        self.set_status(l10n::t("data_page.browse_pending"), "normal");
+        (self.callbacks.set_browse)(request, object, spec);
+        Ok(())
+    }
+
+    fn clear_browse_draft(self: &Rc<Self>, tool: TopTool) {
+        if tool == TopTool::Filter {
+            self.clear_condition_rows();
+            self.fs_error.set_visible(false);
+        } else {
+            self.ensure_sort_draft();
+            self.fs_sort_draft.borrow_mut().clear();
+            self.sort_error.set_visible(false);
+            self.render_sort_keys();
+        }
         self.update_filter_state();
-        self.note_action(l10n::t("data_page.filter_sort_cleared"));
     }
 
     /// 分页器动作（状态栏按钮 / 快捷键）。
@@ -3115,6 +3372,10 @@ impl DataPage {
             return;
         }
         if self.dirty_guard() {
+            return;
+        }
+        if let Some(reason) = self.browse_block_reason() {
+            self.set_status(reason, "warning");
             return;
         }
         let pager = self.pager.get();
@@ -3135,7 +3396,7 @@ impl DataPage {
             );
             return;
         };
-        self.loading_page.set(true);
+        self.set_loading_page(true);
         self.set_status(
             &l10n::tf(
                 "data_page.pager_reading",
@@ -3169,20 +3430,11 @@ impl DataPage {
         true
     }
 
-    /// 新查询（排序/筛选）开始前把界面分页器重置到第 1 页。
-    fn reset_pager_for_new_query(&self) {
-        let pager = self.pager.get();
-        self.pager
-            .set(PagerState::new(0, pager.page_size, pager.total, false, 0));
-    }
-
     /// 一个可查询的「当前排序 + 筛选」快照（QA 与状态栏共用）。
     #[must_use]
     pub fn browse_request(&self) -> (Vec<SortKey>, Option<Filter>) {
-        (
-            self.sort.borrow().to_proto(),
-            self.filter_proto.borrow().clone(),
-        )
+        let spec = self.applied_browse.borrow();
+        (spec.sort.clone(), spec.filter.clone())
     }
 
     // ---- 插入新行（#88） ----
@@ -3807,12 +4059,13 @@ impl DataPage {
     /// [`Self::begin_transaction`]（那里核「有未提交的更改不许开事务」），再落到这里；
     /// 隔离级别只在开始之前选。
     pub fn open_txn_chooser(self: &Rc<Self>) {
-        if !self.badge.borrow().can_begin() {
-            self.set_status(l10n::t("data_page.txn_already_open_disc"), "warning");
+        if !self.buttons.begin.is_sensitive() {
+            self.set_status(&self.begin_tooltip(), "warning");
             return;
         }
         self.render_isolation_options();
         self.txn_card.set_visible(true);
+        self.readonly_check.grab_focus();
     }
 
     /// 重建隔离级别选项（每次打开都重建：换库/换驱动后不能沿用旧能力表）。
@@ -3922,6 +4175,9 @@ impl DataPage {
 
     /// 确认开始事务（卡片里的「开始事务」按钮）。
     fn confirm_begin_transaction(self: &Rc<Self>) {
+        if !self.buttons.begin.is_sensitive() || !self.txn_card.is_visible() {
+            return;
+        }
         let isolation = self.isolation_selected.get();
         let available = self
             .isolation_choices
@@ -4265,21 +4521,15 @@ impl DataPage {
         operator: Operator,
         value: &str,
     ) -> Result<(), String> {
-        let index = self.column_index(column)?;
-        self.rebuild_filter_columns();
-        self.fs_column
-            .set_selected(u32::try_from(index).unwrap_or(0));
-        self.fs_operator.set_selected(operator.index());
-        self.fs_value.set_text(value);
-        self.add_filter_condition();
-        if self.fs_error.is_visible() {
-            return Err(self.fs_error.text().to_string());
-        }
-        self.apply_browse_options();
-        if self.filter_proto.borrow().is_none() {
-            return Err("筛选没有生效（filter_proto 为空）".to_owned());
-        }
-        Ok(())
+        self.column_index(column)?;
+        self.reset_condition_rows();
+        let condition = Condition {
+            column: column.to_owned(),
+            operator,
+            value: operator.needs_value().then(|| value.to_owned()),
+        };
+        self.append_condition_row(Some(&condition));
+        self.apply_browse_options(TopTool::Filter)
     }
 
     /// QA：走**面板的排序区**加一个排序键并应用（与点「添加排序 + 应用」同一条路径）。
@@ -4291,43 +4541,26 @@ impl DataPage {
         if !self.capabilities.get().sorting() {
             return Err("当前驱动不支持排序".to_owned());
         }
-        let index = self.column_index(column)?;
-        self.rebuild_filter_columns();
-        self.fs_sort_column
-            .set_selected(u32::try_from(index).unwrap_or(0));
-        self.fs_sort_direction
-            .set_selected(u32::from(direction == Direction::Descending));
-        self.add_sort_key();
-        if self.fs_error.is_visible() {
-            return Err(self.fs_error.text().to_string());
-        }
-        self.apply_browse_options();
-        let applied = self
-            .sort
-            .borrow()
-            .keys()
-            .iter()
-            .any(|key| key.column == column && key.direction == direction);
-        if !applied {
-            return Err(format!("排序没有生效（{column} {direction:?}）"));
-        }
-        Ok(())
+        self.column_index(column)?;
+        self.ensure_sort_draft();
+        self.set_sort_key(column, direction);
+        self.apply_browse_options(TopTool::Sort)
     }
 
-    /// QA：把第 `index` 条筛选条件切到行内编辑态（走与「点条件行」同一条路径）。
+    /// QA：将焦点移到第 `index` 条筛选条件的表单控件。
     pub fn qa_edit_condition(self: &Rc<Self>, index: usize) -> Result<(), String> {
-        self.ensure_filter_draft();
-        let count = self.fs_filter_draft.borrow().conditions().len();
-        if index >= count {
-            return Err(format!(
-                "没有第 {} 条筛选条件（当前 {count} 条）",
-                index + 1
-            ));
-        }
         if !self.fs_popover.is_visible() {
             self.open_filter_panel();
         }
-        self.start_condition_edit(index);
+        let rows = self.condition_rows.borrow();
+        let row = rows
+            .get(index)
+            .ok_or_else(|| format!("没有第 {} 条筛选条件（当前 {} 条）", index + 1, rows.len()))?;
+        if row.value.is_sensitive() {
+            row.value.grab_focus();
+        } else {
+            row.operator.grab_focus();
+        }
         Ok(())
     }
 
@@ -4352,11 +4585,12 @@ impl DataPage {
         visible: bool,
     ) -> Result<(), String> {
         let index = self.column_index(column)?;
-        self.visibility.borrow_mut().set_visible(index, visible);
-        self.sync_column_visibility();
+        self.cc_syncing.set(true);
         if let Some(check) = self.cc_checks.borrow().get(index) {
             check.set_active(visible);
         }
+        self.cc_syncing.set(false);
+        self.on_column_choice_toggled(index, visible);
         Ok(())
     }
 
@@ -4433,10 +4667,14 @@ impl DataPage {
         // 换表 / 重新读取：上一屏的「最近一次操作」不再成立。
         self.last_action_note.replace(String::new());
         self.txn_card.set_visible(false);
-        // 面板草稿绑定旧表的列：换表/刷新后必须重新从已应用状态复制。
-        self.fs_draft_ready.set(false);
-        self.fs_editing.set(None);
-        self.fs_edited_row.replace(None);
+        self.hide_tool_panels();
+        self.pending_browse.replace(None);
+        self.applied_browse.replace(BrowseSpec::default());
+        self.filter.replace(FilterSet::new());
+        self.sort.replace(SortOrder::new());
+        self.visibility.borrow_mut().reset();
+        self.sort_draft_ready.set(false);
+        self.clear_condition_rows();
         self.columns.borrow_mut().clear();
         self.has_more.set(false);
         self.loading_page.set(true);
@@ -4460,38 +4698,126 @@ impl DataPage {
         self.update_dirty_label();
     }
 
-    /// 打开（或翻到新的一页）：建列、建草稿、绑定本页行。
-    ///
-    /// offset 分页每次**替换**整页：先清空旧行与旧列，再按本页 offset 渲染行号。
-    pub fn show_open(self: &Rc<Self>, open: TableOpen) {
+    /// A page carries the same candidate ID the worker used to update its effective spec.
+    pub fn show_browse(self: &Rc<Self>, open: TableOpen, request: Option<u64>) {
+        if self
+            .pending_browse
+            .borrow()
+            .as_ref()
+            .map(|pending| pending.request)
+            != request
+            || self.state.get() == DataState::Disconnected
+        {
+            return;
+        }
+        let applied = self.pending_browse.take();
+        if let Some(pending) = &applied {
+            self.applied_browse.replace(pending.spec.clone());
+            self.filter.replace(pending.filter.clone());
+            self.sort.replace(pending.sort.clone());
+        }
+        self.show_open(open);
+        if let Some(pending) = applied {
+            if self.active_tool.get() == Some(pending.tool) {
+                match pending.tool {
+                    TopTool::Filter => {
+                        self.set_condition_rows(&pending.filter);
+                    }
+                    TopTool::Sort => {
+                        self.fs_sort_draft.replace(pending.sort);
+                        self.render_sort_keys();
+                    }
+                    TopTool::Columns | TopTool::Export => {}
+                }
+            }
+            self.note_action(&l10n::tf(
+                "data_page.filter_applied",
+                &[
+                    (
+                        "condition_count",
+                        self.filter.borrow().conditions().len().to_string(),
+                    ),
+                    ("sort_count", self.sort.borrow().keys().len().to_string()),
+                ],
+            ));
+        }
+        self.update_filter_state();
+    }
+
+    /// Failed browsing leaves the last page and effective spec intact.
+    pub fn show_browse_failure(self: &Rc<Self>, failure: &TableFailure, request: Option<u64>) {
+        if self
+            .pending_browse
+            .borrow()
+            .as_ref()
+            .map(|pending| pending.request)
+            != request
+            || self.state.get() == DataState::Disconnected
+        {
+            return;
+        }
+        let failed = self.pending_browse.take();
+        self.set_loading_page(false);
+        let has_page = self.draft.borrow().is_some();
+        if !has_page || failure.is_session_lost() || failure.is_transaction_failed() {
+            self.show_failure(failure);
+        } else {
+            let message = l10n::tf(
+                "data_page.browse_old_result",
+                &[("error", failure.message())],
+            );
+            self.set_status(&message, "error");
+        }
+        if let Some(pending) = failed.filter(|pending| self.active_tool.get() == Some(pending.tool))
+        {
+            // Reopening while the request was pending rebuilt from the applied spec.
+            // Restore the failed candidate whenever its panel is still open.
+            match pending.tool {
+                TopTool::Filter => {
+                    self.set_condition_rows(&pending.filter);
+                }
+                TopTool::Sort => {
+                    self.fs_sort_draft.replace(pending.sort);
+                    self.render_sort_keys();
+                }
+                TopTool::Columns | TopTool::Export => {}
+            }
+            self.show_browse_error(pending.tool, &failure.message());
+        }
+        self.update_filter_state();
+    }
+
+    /// Replace the rendered page. Reuse the native columns when their schema is unchanged
+    /// so view visibility, order and manual widths survive a successful query.
+    fn show_open(self: &Rc<Self>, open: TableOpen) {
+        let same_columns =
+            *self.columns.borrow() == open.columns && !self.header_columns.borrow().is_empty();
+        self.set_detail_mode(false);
         self.store.clear();
-        self.clear_columns();
         self.insert.replace(None);
         self.after_insert_batch.replace(None);
         self.driver_id.replace(open.driver_id.clone());
         self.capabilities
             .set(BrowseCapabilities::from_names(&open.capabilities));
+        self.transactions_supported.set(
+            open.capabilities
+                .iter()
+                .any(|capability| capability == "transactions"),
+        );
+        self.sync_badge();
         self.table.replace(Some(open.table.clone()));
-        self.columns.replace(open.columns.clone());
-        self.build_columns(&open.columns);
+        if !same_columns {
+            self.columns.replace(open.columns.clone());
+            self.visibility.borrow_mut().reset();
+            self.build_columns(&open.columns);
+            self.publish_column_choices();
+        }
         self.refresh_header_titles();
         self.refresh_header_tooltips();
-        // 列清单换了：显隐清单按新列重建（隐藏列下标对新表没有意义）。
-        if self.visibility.borrow().hidden_count() > 0 {
-            self.visibility.borrow_mut().reset();
-        }
-        self.publish_column_choices();
-        self.rebuild_filter_columns();
         self.sync_column_visibility();
-        self.cc_button
-            .set_sensitive(self.capabilities.get().filtering() && !open.columns.is_empty());
-        self.fs_button
-            .set_sensitive(self.capabilities.get().filtering() && !open.columns.is_empty());
-        // 能力位为 false：排序/筛选入口隐藏（不是点了报错），总数也不显示。
-        // 列显隐只影响渲染，与驱动能力无关，始终保留。
-        self.fs_button
-            .set_visible(self.capabilities.get().filtering());
-        self.cc_button.set_visible(!open.columns.is_empty());
+        self.update_filter_state();
+        self.banner.set_revealed(false);
+        self.banner_is_readonly.set(false);
 
         // 只读原因只认服务端给的枚举（`from_browse_reason`），不在界面层再猜一遍。
         let read_only_cause = ReadOnlyCause::from_browse_reason(open.read_only_reason);
@@ -4524,8 +4850,8 @@ impl DataPage {
         ));
         self.update_badges(&open, total);
 
-        if let Some(text) = &read_only_text {
-            self.show_read_only_banner(text);
+        if let Some(text) = self.read_only_reason() {
+            self.show_read_only_banner(&text);
             if crate::qa::enabled() {
                 // 只读原因必须在日志里可复核：截图看得到横幅，但自动化要能断言文案。
                 eprintln!("[data] 只读原因：{text}");
@@ -4543,6 +4869,7 @@ impl DataPage {
         });
         // 翻页后回到顶部（offset 分页的约定：新一页从第一行开始看）。
         self.scroll_to_top();
+        self.set_status("", "normal");
         self.set_status_ready(open.has_more);
         self.update_dirty_label();
         self.update_buttons();
@@ -4717,6 +5044,10 @@ impl DataPage {
 
     /// 表数据 / 事务失败：分类展示；事务失败态只允许回滚。
     pub fn show_failure(self: &Rc<Self>, failure: &TableFailure) {
+        if failure.is_session_lost() {
+            self.loading_page.set(false);
+            self.pending_browse.replace(None);
+        }
         self.set_busy(false);
         eprintln!("[data] 操作失败：[{}] {}", failure.code(), failure.detail());
         // 权限不足：表头上方常驻「无权限」徽标（不是只靠一句状态行）。
@@ -4840,7 +5171,7 @@ impl DataPage {
             self.pending_batch.replace(None);
             // 事务结束后这些界面更改已丢弃：「已标记删除 N 行」之类的结果不再成立。
             self.last_action_note.replace(String::new());
-            self.callbacks.reload.as_ref()();
+            self.reload();
         }
         // 事务状态**不再**写可见过程消息（v0.2.4）：原来这里 `set_status("事务状态：{label}")`
         // 会在动作行上留下「事务状态：事务中」/「事务状态：自动提交」两句文字，与圆点重复。
@@ -4868,8 +5199,13 @@ impl DataPage {
         self.update_buttons();
     }
 
-    /// 断连：丢弃未提交变更并明确说明事务已由后端清理。
-    pub fn mark_disconnected(self: &Rc<Self>, reason: &str) {
+    /// 断连后禁用写入，并保留事务回执是否明确的事实。
+    pub fn mark_disconnected(self: &Rc<Self>, reason: &str, transaction_unconfirmed: bool) {
+        let unconfirmed = self.transaction_unconfirmed.get() || transaction_unconfirmed;
+        self.transaction_unconfirmed.set(unconfirmed);
+        self.hide_tool_panels();
+        self.pending_browse.replace(None);
+        self.loading_page.set(false);
         self.set_busy(false);
         let discarded = self
             .draft
@@ -4886,7 +5222,12 @@ impl DataPage {
         self.sync_badge();
         self.has_more.set(false);
         self.set_state(DataState::Disconnected);
-        let text = if discarded > 0 {
+        let text = if unconfirmed {
+            l10n::tf(
+                "data_page.txn_unconfirmed_notice",
+                &[("reason", reason.to_owned())],
+            )
+        } else if discarded > 0 {
             l10n::tf_n(
                 "data_page.disconnect_dropped",
                 i64::try_from(discarded).unwrap_or(i64::MAX),
@@ -4901,7 +5242,7 @@ impl DataPage {
                 &[("reason", reason.to_owned())],
             )
         };
-        eprintln!("[data] 断连清理：丢弃 {discarded} 行未提交变更，事务由后端回滚");
+        eprintln!("[data] 断连清理：丢弃 {discarded} 行未提交变更；事务结果未确认={unconfirmed}");
         self.show_recovery_banner(&text);
         let loaded = self.row_count();
         self.set_status(
@@ -4945,8 +5286,9 @@ impl DataPage {
         // 先把表引用克隆出来：`begin_open` 会 `table.replace(..)`，在同一作用域
         // 持有 `borrow()` 会触发 RefCell 重复借用 panic。
         let table = self.table.borrow().clone();
-        if let Some(table) = table {
-            self.begin_open(table);
+        if table.is_some() && !self.operation_in_flight() {
+            self.set_loading_page(true);
+            self.set_status(l10n::t("data_page.browse_pending"), "normal");
             (self.callbacks.reload)();
         }
     }
@@ -5151,10 +5493,10 @@ impl DataPage {
             last_refresh: self.last_refresh.get(),
             status_text: self.status_or_load_note(),
             summary: self.summary(),
-            can_first: pager.can_first(),
-            can_previous: pager.can_previous(),
-            can_next: pager.can_next(),
-            can_last: pager.can_last(),
+            can_first: !self.loading_page.get() && pager.can_first(),
+            can_previous: !self.loading_page.get() && pager.can_previous(),
+            can_next: !self.loading_page.get() && pager.can_next(),
+            can_last: !self.loading_page.get() && pager.can_last(),
             sort_filter_total: capabilities.sort_filter_total,
             detail_mode: self.detail_mode(),
         }
@@ -5177,7 +5519,7 @@ impl DataPage {
                         self.state.get(),
                         DataState::Ready | DataState::Empty | DataState::Error
                     );
-                editing_enabled && self.pending_change_count() > 0 && !self.busy.get()
+                editing_enabled && self.pending_change_count() > 0 && !self.operation_in_flight()
             }
         };
         base && self.read_only_reason().is_none()
@@ -5234,7 +5576,7 @@ impl DataPage {
             .as_ref()
             .is_some_and(|draft| draft.dirty_rows() > 0);
         let has_insert = self.insert.borrow().is_some();
-        has_table && state_ok && !self.busy.get() && !dirty && !has_insert
+        has_table && state_ok && !self.operation_in_flight() && !dirty && !has_insert
     }
 
     /// 「新增行」能否进入。
@@ -5247,7 +5589,7 @@ impl DataPage {
                 self.state.get(),
                 DataState::Ready | DataState::Empty | DataState::Error
             );
-        editing_enabled && self.insert.borrow().is_none() && !self.busy.get()
+        editing_enabled && self.insert.borrow().is_none() && !self.operation_in_flight()
     }
 
     /// 「放弃更改（撤销）」是否可用（状态栏 `↶` 的唯一可用性来源）。
@@ -5265,7 +5607,7 @@ impl DataPage {
             .borrow()
             .as_ref()
             .is_some_and(|draft| draft.dirty_rows() > 0);
-        editing_enabled && (dirty || self.insert.borrow().is_some()) && !self.busy.get()
+        editing_enabled && (dirty || self.insert.borrow().is_some()) && !self.operation_in_flight()
     }
 
     /// 「删除选中行」是否可用（状态栏 `−` 与数据行右键菜单「删除行」共用）。
@@ -5276,7 +5618,7 @@ impl DataPage {
                 self.state.get(),
                 DataState::Ready | DataState::Empty | DataState::Error
             );
-        editing_enabled && !self.selected_rows().is_empty() && !self.busy.get()
+        editing_enabled && !self.selected_rows().is_empty() && !self.operation_in_flight()
     }
 
     /// 为什么行操作一个都不能点（状态栏 tooltip 用，按当前状态给具体原因）。
@@ -5658,20 +6000,19 @@ impl DataPage {
             self.set_status(reason, "warning");
             return;
         }
-        let dirty = self
-            .draft
-            .borrow()
-            .as_ref()
-            .map_or(0, TableDraft::dirty_rows);
-        if dirty > 0 {
+        let pending = self.pending_change_count();
+        if pending > 0 {
             self.set_status(
                 &l10n::tf_n(
                     "data_page.commit_txn_dirty",
-                    i64::try_from(dirty).unwrap_or(i64::MAX),
-                    &[("dirty", dirty.to_string())],
+                    i64::try_from(pending).unwrap_or(i64::MAX),
+                    &[("dirty", pending.to_string())],
                 ),
                 "warning",
             );
+            return;
+        }
+        if self.operation_in_flight() {
             return;
         }
         self.set_busy(true);
@@ -5685,11 +6026,10 @@ impl DataPage {
             self.set_status(l10n::t("data_page.txn_none_rollback"), "warning");
             return;
         }
-        let dirty = self
-            .draft
-            .borrow()
-            .as_ref()
-            .map_or(0, TableDraft::dirty_rows);
+        if self.operation_in_flight() {
+            return;
+        }
+        let dirty = self.pending_change_count();
         let message = if dirty > 0 {
             l10n::tf_n(
                 "data_page.rollback_confirm_dirty",
@@ -5715,7 +6055,7 @@ impl DataPage {
                 if handled.replace(true) {
                     return;
                 }
-                if response == "rollback" {
+                if response == "rollback" && page.buttons.rollback.is_sensitive() {
                     page.set_busy(true);
                     page.set_status(l10n::t("data_page.txn_rolling_back"), "normal");
                     (page.callbacks.rollback_txn)();
@@ -5803,6 +6143,9 @@ impl DataPage {
 
     /// 为什么这个单元格不能编辑（可编辑时为 `None`）。
     fn edit_block_reason(&self, row: usize, column: usize) -> Option<String> {
+        if self.operation_in_flight() {
+            return Some(l10n::t("data_page.txn_action_busy").to_owned());
+        }
         let draft = self.draft.borrow();
         let Some(draft) = draft.as_ref() else {
             return Some(l10n::t("data_page.st_no_table").to_owned());
@@ -6095,7 +6438,8 @@ impl DataPage {
             label.add_css_class("sqarvo-row-number");
             list_item.set_child(Some(&label));
         });
-        number_factory.connect_bind(|_, list_item| {
+        let page = Rc::downgrade(self);
+        number_factory.connect_bind(move |_, list_item| {
             let Some(list_item) = list_item.downcast_ref::<gtk::ListItem>() else {
                 return;
             };
@@ -6160,6 +6504,18 @@ impl DataPage {
                 label.add_css_class(class);
             }
             label.set_tooltip_text(Some(&tooltip));
+            // The first column binds while ColumnView is still assembling the row.
+            // Resolve and wire the native row only after that pass finishes.
+            let page = page.clone();
+            let item = list_item.downgrade();
+            glib::idle_add_local_once(move || {
+                if let (Some(page), Some(item)) = (page.upgrade(), item.upgrade())
+                    && item.position() < page.store.n_items()
+                    && let Some(label) = item.child().and_downcast::<gtk::Label>()
+                {
+                    page.wire_row_menu(&item, &label);
+                }
+            });
         });
         let number_column = gtk::ColumnViewColumn::new(
             Some(l10n::t("data_page.header_row_number")),
@@ -6308,7 +6664,7 @@ impl DataPage {
     /// 其余列按新字号重新自适应。
     pub(crate) fn reapply_metrics(&self, old: crate::layout::Tier, new: crate::layout::Tier) {
         let m = crate::layout::Metrics::for_tier(new);
-        self.controls_row.set_height_request(m.row_height_data);
+        self.apply_top_metrics(&m);
         self.status_dot.set_size_request(m.min_target, m.min_target);
         self.status_dot_core
             .set_size_request(m.status_dot_diameter, m.status_dot_diameter);
@@ -6334,11 +6690,7 @@ impl DataPage {
         // 其余列按新档位的字号重新测量（`auto_size_columns` 读 `metrics()`）。
         self.auto_size_columns();
         // 筛选面板的固定尺寸（浮层按需打开，但已建好的控件在切档后要跟上）。
-        self.cc_card.set_size_request(m.column_panel_width, -1);
-        self.fs_card.set_size_request(m.filter_panel_width, -1);
-        self.fs_column.set_size_request(m.filter_column_width, -1);
-        self.fs_sort_column
-            .set_size_request(m.filter_column_width, -1);
+
         eprintln!(
             "[tier] 数据页列宽已按 {} 重设（行号 {}，上限 {}）",
             new.id(),
@@ -6607,55 +6959,36 @@ impl DataPage {
                 label.set_tooltip_text(Some(&tooltip));
             }
         });
-        // 右键 → 数据行菜单（删除行 / 复制为 INSERT）。
-        //
-        // 挂在**行控件**上，而不是单元格的 label 上：单元格之间的列分隔线、行分隔线与
-        // 末列右侧的空白都属于行控件，挂 label 时那些位置右键什么都不会发生（用户报的
-        // 正是这一点）。`GtkListItem` 不是控件，所以只能在 bind 里从 label 往上爬两层
-        // （label → cell → row）；一行只挂一次，用 CSS 类做标记，否则 N 个单元格会往
-        // 同一行控件上叠 N 个控制器。
-        {
-            let page = Rc::clone(self);
-            factory.connect_bind(move |_, list_item| {
-                let Some(list_item) = list_item.downcast_ref::<gtk::ListItem>() else {
-                    return;
-                };
-                let Some(label) = list_item
-                    .child()
-                    .and_then(|child| child.downcast::<gtk::Label>().ok())
-                else {
-                    return;
-                };
-                let Some(row_widget) = label.parent().and_then(|cell| cell.parent()) else {
-                    return;
-                };
-                if row_widget.has_css_class("sqarvo-row-menu-host") {
-                    return;
-                }
-                row_widget.add_css_class("sqarvo-row-menu-host");
-                eprintln!(
-                    "[data] 行右键手势已挂：{}（行控件 {}）",
-                    row_widget.css_name(),
-                    row_widget.type_().name()
-                );
-                let page = Rc::clone(&page);
-                let item = list_item.clone();
-                let anchor = row_widget.clone();
-                let gesture = gtk::GestureClick::new();
-                gesture.set_button(3);
-                gesture.connect_pressed(move |gesture, _, x, y| {
-                    gesture.set_state(gtk::EventSequenceState::Claimed);
-                    page.show_row_menu(
-                        usize::try_from(item.position()).unwrap_or(usize::MAX),
-                        anchor.upcast_ref(),
-                        x,
-                        y,
-                    );
-                });
-                row_widget.add_controller(gesture);
-            });
-        }
         factory
+    }
+
+    /// Bind the row menu to the column that stays visible when all data columns are hidden.
+    fn wire_row_menu(self: &Rc<Self>, item: &gtk::ListItem, label: &gtk::Label) {
+        let Some(row) = label.parent().and_then(|cell| cell.parent()) else {
+            return;
+        };
+        if row.has_css_class("sqarvo-row-menu-host") {
+            return;
+        }
+        row.add_css_class("sqarvo-row-menu-host");
+        let page = Rc::downgrade(self);
+        let item = item.downgrade();
+        let gesture = gtk::GestureClick::new();
+        gesture.set_button(3);
+        gesture.connect_pressed(move |gesture, _, x, y| {
+            let (Some(page), Some(item), Some(anchor)) =
+                (page.upgrade(), item.upgrade(), gesture.widget())
+            else {
+                return;
+            };
+            let position = item.position();
+            if position >= page.store.n_items() {
+                return;
+            }
+            gesture.set_state(gtk::EventSequenceState::Claimed);
+            page.show_row_menu(position as usize, &anchor, x, y);
+        });
+        row.add_controller(gesture);
     }
 
     fn clear_columns(&self) {
@@ -6769,9 +7102,12 @@ impl DataPage {
     /// 过程消息的悬浮全文：正常显示当前文案（被省略时也有全文），
     /// 只读态则改为解释原因；两者都取 `status` 的完整文本，不依赖可见的省略形式。
     fn sync_status_tooltip(&self) {
-        let tooltip = self
-            .read_only_reason()
-            .unwrap_or_else(|| self.status.text().to_string());
+        let message = self.status.text();
+        let tooltip = match self.read_only_reason() {
+            Some(reason) if !message.is_empty() => format!("{message}\n{reason}"),
+            Some(reason) => reason,
+            None => message.to_string(),
+        };
         self.status
             .set_tooltip_text((!tooltip.is_empty()).then_some(tooltip.as_str()));
     }
@@ -6842,16 +7178,30 @@ impl DataPage {
         }
     }
 
+    fn operation_in_flight(&self) -> bool {
+        self.busy.get() || self.loading_page.get()
+    }
+
+    fn set_loading_page(&self, loading: bool) {
+        self.loading_page.set(loading);
+        self.update_spinner();
+        self.update_buttons();
+    }
+
     fn set_busy(&self, busy: bool) {
         self.busy.set(busy);
-        if busy {
-            self.spinner.set_visible(true);
+        self.update_spinner();
+        self.update_buttons();
+    }
+
+    fn update_spinner(&self) {
+        let spinning = self.operation_in_flight();
+        self.spinner.set_visible(spinning);
+        if spinning {
             self.spinner.start();
         } else {
             self.spinner.stop();
-            self.spinner.set_visible(false);
         }
-        self.update_buttons();
     }
 
     fn update_dirty_label(&self) {
@@ -6905,6 +7255,9 @@ impl DataPage {
     /// 因为那是最容易踩到的）。按钮与状态栏 / 菜单读的是同一份判定。
     fn begin_tooltip(&self) -> String {
         let pending = self.pending_change_count();
+        if self.operation_in_flight() {
+            return l10n::t("data_page.txn_action_busy").to_owned();
+        }
         if pending > 0 {
             return l10n::tf_n(
                 "data_page.begin_tip_pending",
@@ -6920,22 +7273,22 @@ impl DataPage {
     }
 
     fn update_buttons(&self) {
-        let busy = self.busy.get();
-        let (dirty, changes) = match self.draft.borrow().as_ref() {
-            Some(draft) => (draft.dirty_rows(), draft.risk().total()),
-            None => (0, 0),
-        };
-        let has_insert = self.insert.borrow().is_some();
-        let pending = changes + usize::from(has_insert);
+        let busy = self.operation_in_flight();
+        let pending = self.pending_change_count();
         let badge = self.badge.borrow();
         let disconnected = matches!(self.state.get(), DataState::Disconnected)
             || matches!(badge.status(), TxnStatus::Disconnected);
 
         // 「开始事务」在有待提交内容时禁用（不是靠点了之后报错）：脏行必须先提交或
         // 放弃，否则事务里混着上一轮的界面草稿，提交/回滚的语义会说不清。
-        self.buttons
-            .begin
-            .set_sensitive(badge.can_begin() && !disconnected && !busy && pending == 0);
+        self.buttons.begin.set_sensitive(
+            self.table.borrow().is_some()
+                && self.transactions_supported.get()
+                && badge.can_begin()
+                && !disconnected
+                && !busy
+                && pending == 0,
+        );
         self.buttons
             .begin
             .set_tooltip_text(Some(&self.begin_tooltip()));
@@ -6946,32 +7299,79 @@ impl DataPage {
                 eprintln!("[data] 开始事务恢复可用（没有未提交的更改）");
             }
         }
-        // 建议/破坏性按钮置灰时去掉染色 class：insensitive 的粉/红色底会让人误以为
-        // 按钮仍然可点（#113/#116 遗留）。
-        set_action(
-            &self.buttons.commit_txn,
-            "suggested-action",
-            badge.can_commit() && dirty == 0 && !busy,
-        );
-        set_action(
-            &self.buttons.rollback,
-            "destructive-action",
-            badge.can_rollback() && !busy,
-        );
+        self.buttons
+            .commit_txn
+            .set_sensitive(badge.can_commit() && pending == 0 && !busy);
+        self.buttons
+            .rollback
+            .set_sensitive(badge.can_rollback() && !busy);
+        let commit_tip = if matches!(badge.status(), TxnStatus::Failed { .. }) {
+            l10n::t("data_page.txn_failed_rollback_only")
+        } else if pending > 0 {
+            l10n::t("data_page.pager_dirty_guard")
+        } else if busy {
+            l10n::t("data_page.txn_action_busy")
+        } else {
+            l10n::t("data_page.txn_commit_btn_tip")
+        };
+        self.buttons.commit_txn.set_tooltip_text(Some(commit_tip));
+        self.buttons
+            .rollback
+            .set_tooltip_text(Some(l10n::t(if busy {
+                "data_page.txn_action_busy"
+            } else {
+                "data_page.txn_rollback_btn_tip"
+            })));
+        drop(badge);
         // 提交入口只剩状态栏行操作组「应用（✓）」：其可用性由 [`Self::commit_available`]
         // 给出（在途可点即取消、取消中不可点、其余按可编辑 + 有待提交变更 + 不忙），
         // 末尾 `notify_status()` 推给状态栏。这里不再维护页内提交按钮的状态。
         // v0.2.5：「撤销」「删除」两个按钮已从这一行删掉（动作仍在状态栏行操作组，
         // 删除另有数据行右键菜单）。它们的可用性由 [`Self::discard_available`] /
         // [`Self::delete_available`] 这两个谓词表达，状态栏与菜单读同一份判定。
-        // 导出菜单：有已加载行即可用；提交在途时避免写出半套状态。
+        let has_columns = !self.columns.borrow().is_empty();
         let export_rows = self.export_row_count();
-        self.buttons.export.set_sensitive(export_rows > 0 && !busy);
+        let dump = self.table.borrow().is_some() && has_columns && !disconnected;
+        self.buttons
+            .export
+            .set_sensitive(!busy && (export_rows > 0 || dump));
+        self.buttons.export_dump.set_sensitive(!busy && dump);
+        for button in &self.buttons.export_rows_buttons {
+            button.set_sensitive(!busy && export_rows > 0);
+            if export_rows == 0 {
+                button.set_tooltip_text(Some(l10n::t("data_page.export_no_rows")));
+            } else {
+                let key = if button == &self.buttons.export_rows_buttons[0] {
+                    "data_page.export_menu_csv_desc"
+                } else {
+                    "data_page.export_menu_insert_desc"
+                };
+                button.set_tooltip_text(Some(l10n::t(key)));
+            }
+        }
         self.buttons.export.set_tooltip_text(Some(&l10n::tf_n(
             "data_page.export_tooltip_rows",
             i64::try_from(export_rows).unwrap_or(i64::MAX),
             &[("export_rows", export_rows.to_string())],
         )));
+        self.fs_button.set_sensitive(has_columns && !disconnected);
+        self.sort_button.set_sensitive(has_columns && !disconnected);
+        self.cc_button.set_sensitive(has_columns);
+        let browse_reason = self.browse_block_reason();
+        for (apply, clear, body) in [
+            (&self.fs_apply, &self.fs_clear, &self.fs_body),
+            (&self.sort_apply, &self.sort_clear, &self.sort_body),
+        ] {
+            apply.set_sensitive(browse_reason.is_none());
+            apply.set_tooltip_text(browse_reason);
+            clear.set_sensitive(!self.loading_page.get());
+            body.set_sensitive(!self.loading_page.get());
+        }
+        for (tool, item) in TopTool::ALL.into_iter().zip(&self.more_entries) {
+            item.set_sensitive(self.tool_button(tool).is_sensitive());
+            item.set_tooltip_text(self.tool_button(tool).tooltip_text().as_deref());
+        }
+        self.update_tool_overflow();
         // 只读原因一旦成立，状态行 tooltip 给出具体原因（不是靠置灰暗示）；
         // 否则悬浮过程消息本身看全文（被 24 字上限省略时）。同一份口径见 sync_status_tooltip。
         self.sync_status_tooltip();
@@ -6987,7 +7387,11 @@ impl DataPage {
     /// 标签上，供调试与后续样式路径查看。
     fn sync_txn_label(&self) {
         let badge = self.badge.borrow();
-        self.txn_label.set_text(&badge.label());
+        let text = badge.label();
+        self.txn_label.set_text(&text);
+        self.txn_indicator.set_tooltip_text(Some(&text));
+        self.txn_indicator
+            .update_property(&[gtk::accessible::Property::Label(&text)]);
         for class in TXN_CSS_CLASSES {
             self.txn_label.remove_css_class(class);
         }
@@ -7028,6 +7432,9 @@ impl DataPage {
             } => l10n::t("data_page.dot_note_readonly_txn"),
             TxnStatus::Active { .. } => l10n::t("data_page.dot_note_active"),
             TxnStatus::Failed { .. } => l10n::t("data_page.dot_note_failed"),
+            TxnStatus::Disconnected if self.transaction_unconfirmed.get() => {
+                l10n::t("data_page.txn_unconfirmed")
+            }
             TxnStatus::Disconnected => l10n::t("data_page.txn_disconnected_rolled_back"),
         };
         // 第一行 = 原来的两段常驻文案（「事务中 · 脏行 3 · 待提交 2 条」），
@@ -7050,7 +7457,12 @@ impl DataPage {
             let badge = self.badge.borrow();
             badge.can_commit() || badge.can_rollback()
         };
-        let (dirty_on, txn_on) = if self.pending_change_count() > 0 {
+        let failed = matches!(self.badge.borrow().status(), TxnStatus::Failed { .. })
+            || self.transaction_unconfirmed.get();
+        set_class(&self.status_dot_core, "failed", failed);
+        let (dirty_on, txn_on) = if failed {
+            (false, false)
+        } else if self.pending_change_count() > 0 {
             (true, false)
         } else {
             (false, txn_open)
@@ -7074,7 +7486,10 @@ impl DataPage {
         // 时只看到「提交事务 / 回滚事务」。
         let status = badge.status();
         let in_transaction = matches!(status, TxnStatus::Active { .. } | TxnStatus::Failed { .. });
-        self.buttons.begin.set_visible(!in_transaction);
+        self.txn_indicator.set_visible(in_transaction);
+        self.buttons
+            .begin
+            .set_visible(self.transactions_supported.get() && !in_transaction);
         self.buttons.commit_txn.set_visible(in_transaction);
         self.buttons.rollback.set_visible(in_transaction);
         self.buttons
@@ -7193,15 +7608,11 @@ fn display_value(value: &ColumnValue) -> String {
 ///
 /// insensitive 的 `suggested-action` / `destructive-action` 在 Adwaita 下仍带粉/红底，
 /// 用户会以为按钮还能点。传空 `class` 表示该按钮没有染色 class。
-fn set_action(button: &gtk::Button, class: &str, sensitive: bool) {
-    button.set_sensitive(sensitive);
-    if class.is_empty() {
-        return;
-    }
-    if sensitive {
-        button.add_css_class(class);
+fn set_class(widget: &impl IsA<gtk::Widget>, class: &str, enabled: bool) {
+    if enabled {
+        widget.add_css_class(class);
     } else {
-        button.remove_css_class(class);
+        widget.remove_css_class(class);
     }
 }
 
@@ -7241,17 +7652,6 @@ fn stylesheet() -> String {
            `Objects` 页也用同一份，不能只装在数据页的附加样式里。
            表头已合并成一行（「列名 · 原始类型」，见 theme.rs 的
            `columnview.sqarvo-grid > header > button`），这里不再有第二行的类型条带。 */
-        /* #133：类型条带不再把最小宽度上报给外层后，窗口在 960 宽下不再被撑大，
-           这一行的控件必须真的放得进表格区（workspace-model 附录 A 第 8 条）。
-
-           v0.2.3.3 把「开始事务」并进这一行时，9 个控件在 960×640 下要求 433，
-           横向内距因此一路收到 4px。v0.2.4 末删掉工具条上的「新增」（入口在状态栏
-           行操作组）后，剩 4 个动作按钮，宽度还回来一点：内距改成 4px 6px，
-           按钮盒从 32 宽 × 28 高变成 36 宽 × 32 高
-           （32 正好是 §2.1 里这一行的内容高，工具条 46 的口径不变，控件行也显式
-           `set_height_request({row_height_data})` 把上下 8 / 6 的留白守住）。
-           960×640 实测「需求 407 ≤ 分配 417」（`--qa-layout-audit` 可复核）。 */
-        .sqarvo-table-actions button {{ padding: {gap_xs}px {gap_sm}px; }}
         /* 表头只有一行：「列名 · 原始类型」（合并后的标题文本）。列名与类型同一字号，
            靠中点分隔；底色与原来那条类型提示行一致（窗口底色），见 theme.rs 的
            `columnview.sqarvo-grid > header` 规则。 */
@@ -7275,11 +7675,8 @@ fn stylesheet() -> String {
         fw_title = m.font_weight_title,
         gap_xl = m.gap_px(Gap::Xl),
         gap_md = m.gap_px(Gap::Md),
-        gap_xs = m.gap_px(Gap::Xs),
-        gap_sm = m.gap_px(Gap::Sm),
         column_header_min_height = m.column_header_min_height,
         font_ui = m.font_ui,
-        row_height_data = m.row_height_data,
     )
 }
 
@@ -7310,4 +7707,211 @@ pub(crate) fn reload_css() {
             provider.load_from_string(&css);
         }
     });
+}
+
+#[cfg(test)]
+mod top_toolbar_tests {
+    use super::*;
+
+    fn wait_for_toolbar(predicate: impl Fn() -> bool) {
+        let context = glib::MainContext::default();
+        let deadline = Instant::now() + std::time::Duration::from_secs(4);
+        context.block_on(async {
+            while !predicate() {
+                assert!(
+                    Instant::now() < deadline,
+                    "toolbar did not reach the expected state"
+                );
+                glib::timeout_future(std::time::Duration::from_millis(10)).await;
+            }
+        });
+    }
+
+    #[test]
+    #[ignore = "requires the isolated GTK display"]
+    fn native_more_reuses_each_tool_and_its_anchor() {
+        gtk::test_synced(|| {
+            adw::init().unwrap();
+            crate::icons::install();
+            let theme = gtk::IconTheme::for_display(&gtk::gdk::Display::default().unwrap());
+            for icon in TopTool::ALL.map(TopTool::icon).into_iter().chain([
+                crate::icons::TX_BEGIN,
+                crate::icons::TX_COMMIT,
+                crate::icons::TX_ROLLBACK,
+            ]) {
+                assert!(theme.has_icon(icon), "missing symbolic resource: {icon}");
+            }
+            for icon in TopTool::ALL.map(TopTool::icon) {
+                let resolved = theme.lookup_icon(
+                    icon,
+                    &[],
+                    metrics().icon_box,
+                    1,
+                    gtk::TextDirection::None,
+                    gtk::IconLookupFlags::empty(),
+                );
+                let expected = format!(
+                    "resource://{}/scalable/actions/{icon}.svg",
+                    crate::icons::RESOURCE_PATH
+                );
+                assert_eq!(resolved.file().unwrap().uri().as_str(), expected);
+                assert!(
+                    resolved.is_symbolic(),
+                    "{icon} must use symbolic recoloring"
+                );
+            }
+            let page = DataPage::new(DataCallbacks {
+                browse_to: Rc::new(|_| {}),
+                set_browse: Rc::new(|_, _, _| {}),
+                apply: Rc::new(|_, _, _| {}),
+                cancel_submit: Rc::new(|| {}),
+                begin: Rc::new(|_| {}),
+                commit_txn: Rc::new(|| {}),
+                rollback_txn: Rc::new(|| {}),
+                reload: Rc::new(|| {}),
+                backend_failure: Rc::new(|| {}),
+                on_column: Rc::new(|_, _| {}),
+            });
+            for (tool, entry) in TopTool::ALL.into_iter().zip(&page.more_entries) {
+                let header = page
+                    .tool_popover(tool)
+                    .child()
+                    .unwrap()
+                    .first_child()
+                    .unwrap();
+                let title = header.first_child().unwrap();
+                for image in [
+                    page.tool_button(tool).child(),
+                    entry.child().and_then(|row| row.first_child()),
+                    title.first_child(),
+                ] {
+                    let image = image.and_downcast::<gtk::Image>().unwrap();
+                    assert_eq!(image.icon_name().as_deref(), Some(tool.icon()));
+                }
+            }
+            for button in page
+                .buttons
+                .export_rows_buttons
+                .iter()
+                .chain([&page.buttons.export_dump])
+            {
+                let image = button
+                    .child()
+                    .and_then(|row| row.first_child())
+                    .and_downcast::<gtk::Image>()
+                    .unwrap();
+                assert_eq!(image.icon_name().as_deref(), Some(TopTool::Export.icon()));
+            }
+            page.show_browse(
+                TableOpen {
+                    table: TableEntry {
+                        reference: ObjectRef::default(),
+                        display_name: "fixture".to_owned(),
+                        kind: ObjectKind::Table,
+                    },
+                    columns: vec![TableColumn::from_meta(
+                        &crate::proto::common::v1::ColumnMeta {
+                            name: "fixture_column".to_owned(),
+                            ..Default::default()
+                        },
+                    )],
+                    rows: Vec::new(),
+                    has_more: false,
+                    read_only: true,
+                    read_only_reason: ReadOnlyReason::DriverUnsupported,
+                    ordering: RowOrder::Unspecified,
+                    driver_id: Some("sqlite".to_owned()),
+                    capabilities: vec![
+                        BrowseCapabilities::CAPABILITY.to_owned(),
+                        "transactions".to_owned(),
+                    ],
+                    offset: 0,
+                    page_size: 500,
+                    total_rows: 0,
+                    total_kind: 0,
+                    total_skipped: false,
+                },
+                None,
+            );
+            // Constrain the window's content to the toolbar to exercise its real narrow
+            // allocation independently of the shell's supported window minimum.
+            page.content.set_visible(false);
+            page.banner.set_revealed(false);
+            page.badges_row.set_visible(false);
+            let window = gtk::Window::builder()
+                .default_width(192)
+                .default_height(144)
+                .child(&page.root)
+                .build();
+            window.present();
+            let previous = crate::layout::current_tier();
+            let mut tier = previous;
+            for next in [
+                crate::layout::Tier::Compact,
+                crate::layout::Tier::Comfortable,
+                crate::layout::Tier::Large,
+            ] {
+                crate::layout::set_current_tier(next);
+                page.reapply_metrics(tier, next);
+                tier = next;
+                wait_for_toolbar(|| page.more_button.is_mapped());
+                for (tool, entry) in TopTool::ALL.into_iter().zip(&page.more_entries) {
+                    let direct = page.tool_button(tool);
+                    let anchor = if direct.is_mapped() {
+                        direct.emit_clicked();
+                        direct
+                    } else {
+                        page.more_button.emit_clicked();
+                        wait_for_toolbar(|| entry.is_mapped());
+                        entry.emit_clicked();
+                        &page.more_button
+                    };
+                    let panel = page.tool_popover(tool);
+                    wait_for_toolbar(|| panel.is_mapped());
+                    assert_eq!(panel.parent().as_ref(), Some(anchor.upcast_ref()));
+                    assert_eq!(
+                        TopTool::ALL
+                            .into_iter()
+                            .filter(|&tool| page.tool_popover(tool).is_mapped())
+                            .count(),
+                        1
+                    );
+                    panel.popdown();
+                    wait_for_toolbar(|| !panel.is_mapped());
+                }
+            }
+            crate::layout::set_current_tier(previous);
+            page.reapply_metrics(tier, previous);
+            let column = page.header_columns.borrow()[0].clone();
+            page.user_sized.replace(vec![true]);
+            page.toggle_all_columns();
+            assert!(!column.is_visible());
+            page.toggle_all_columns();
+            assert!(column.is_visible());
+            assert_eq!(page.header_columns.borrow()[0], column);
+            assert!(page.user_sized.borrow()[0]);
+            page.capabilities.set(BrowseCapabilities::none());
+            page.update_buttons();
+            assert!(!page.fs_button.is_visible());
+            assert!(!page.sort_button.is_visible());
+            assert!(page.cc_button.is_sensitive());
+            page.show_transaction(&TxnSnapshot {
+                transaction_id: Some("fixture-transaction".to_owned()),
+                read_only: false,
+                state: TransactionState::Failed,
+            });
+            assert!(page.buttons.commit_txn.is_visible());
+            assert!(!page.buttons.commit_txn.is_sensitive());
+            assert!(page.buttons.rollback.is_sensitive());
+            page.mark_disconnected("fixture: missing reply", true);
+            assert!(!page.buttons.begin.is_sensitive());
+            assert!(
+                page.status_dot
+                    .tooltip_text()
+                    .unwrap()
+                    .contains(l10n::t("data_page.txn_unconfirmed"))
+            );
+            window.close();
+        });
+    }
 }

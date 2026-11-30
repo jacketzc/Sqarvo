@@ -14,10 +14,16 @@
 -->
 <gresources>
   <gresource prefix="/io/sqarvo/icons/scalable">
-    <file alias="actions/sqarvo-filter-symbolic.svg">icons/sqarvo-filter-symbolic.svg</file>
+    <file alias="actions/sqarvo-data-filter-symbolic.svg">icons/sqarvo-data-filter-symbolic.svg</file>
     <file alias="actions/sqarvo-first-page-symbolic.svg">icons/sqarvo-first-page-symbolic.svg</file>
     <file alias="actions/sqarvo-last-page-symbolic.svg">icons/sqarvo-last-page-symbolic.svg</file>
     <file alias="actions/sqarvo-page-prev-symbolic.svg">icons/sqarvo-page-prev-symbolic.svg</file>
     <file alias="actions/sqarvo-page-next-symbolic.svg">icons/sqarvo-page-next-symbolic.svg</file>
+    <file alias="actions/sqarvo-tx-begin-symbolic.svg">icons/sqarvo-tx-begin-symbolic.svg</file>
+    <file alias="actions/sqarvo-txn-commit-symbolic.svg">icons/sqarvo-txn-commit-symbolic.svg</file>
+    <file alias="actions/sqarvo-txn-rollback-symbolic.svg">icons/sqarvo-txn-rollback-symbolic.svg</file>
+    <file alias="actions/sqarvo-data-sort-symbolic.svg">icons/sqarvo-data-sort-symbolic.svg</file>
+    <file alias="actions/sqarvo-data-columns-symbolic.svg">icons/sqarvo-data-columns-symbolic.svg</file>
+    <file alias="actions/sqarvo-data-export-symbolic.svg">icons/sqarvo-data-export-symbolic.svg</file>
   </gresource>
 </gresources>

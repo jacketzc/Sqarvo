@@ -231,6 +231,13 @@ pub struct TableRow {
     pub edit_texts: Vec<String>,
 }
 
+/// 已生效或待尝试的筛选与排序组合，与分页位置无关。
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct BrowseSpec {
+    pub sort: Vec<SortKey>,
+    pub filter: Option<Filter>,
+}
+
 /// `BrowseTable` 的请求参数（#118）：offset 分页 + 排序 + 筛选 + 是否要总数。
 ///
 /// **与 `page_token` 互斥**：本版一律走 offset，`page_token` 留空。排序与筛选
@@ -241,10 +248,8 @@ pub struct BrowseQuery {
     pub offset: u64,
     /// 每页行数。
     pub page_size: u32,
-    /// 排序键（空 = 服务端默认主键升序）。
-    pub sort: Vec<SortKey>,
-    /// 筛选条件（`None` = 不过滤；本版只支持 AND）。
-    pub filter: Option<Filter>,
+    /// 筛选与排序。
+    pub spec: BrowseSpec,
     /// 是否请求总行数。
     pub include_total: bool,
 }
@@ -256,8 +261,7 @@ impl BrowseQuery {
         Self {
             offset: 0,
             page_size,
-            sort: Vec::new(),
-            filter: None,
+            spec: BrowseSpec::default(),
             include_total,
         }
     }
@@ -854,6 +858,24 @@ impl TableFailure {
         matches!(self, Self::SessionLost { .. } | Self::Unavailable { .. })
     }
 
+    /// A missing transaction reply cannot establish whether the database executed the action.
+    pub fn transaction_outcome_unconfirmed(&self) -> bool {
+        self.is_session_lost()
+            || matches!(
+                self.code(),
+                "deadline_exceeded" | "transaction.already_active" | "transaction.not_found"
+            )
+            || [
+                tonic::Code::Cancelled,
+                tonic::Code::Unknown,
+                tonic::Code::DeadlineExceeded,
+                tonic::Code::Internal,
+                tonic::Code::DataLoss,
+            ]
+            .iter()
+            .any(|code| self.code() == code.description())
+    }
+
     /// 服务端是否要求风险确认（界面确认后带 `acknowledge_risk` 重试）。
     #[must_use]
     pub fn requires_confirmation(&self) -> bool {
@@ -1096,8 +1118,8 @@ mod tests {
         let query = BrowseQuery::first_page(500, true);
         assert_eq!(query.offset, 0);
         assert_eq!(query.page_size, 500);
-        assert!(query.sort.is_empty());
-        assert!(query.filter.is_none());
+        assert!(query.spec.sort.is_empty());
+        assert!(query.spec.filter.is_none());
         assert!(query.include_total);
         assert!(!BrowseQuery::first_page(500, false).include_total);
     }
@@ -1107,18 +1129,20 @@ mod tests {
         let query = BrowseQuery {
             offset: 1_000,
             page_size: 100,
-            sort: vec![SortKey {
-                column: "name".to_owned(),
-                direction: crate::proto::services::v1::SortDirection::Desc as i32,
-            }],
-            filter: Some(Filter {
-                conditions: Vec::new(),
-            }),
+            spec: BrowseSpec {
+                sort: vec![SortKey {
+                    column: "name".to_owned(),
+                    direction: crate::proto::services::v1::SortDirection::Desc as i32,
+                }],
+                filter: Some(Filter {
+                    conditions: Vec::new(),
+                }),
+            },
             include_total: false,
         };
         assert_eq!(query.offset, 1_000);
-        assert_eq!(query.sort.len(), 1);
-        assert!(query.filter.is_some());
+        assert_eq!(query.spec.sort.len(), 1);
+        assert!(query.spec.filter.is_some());
     }
 
     #[test]

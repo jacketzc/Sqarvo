@@ -584,15 +584,6 @@ pub fn stylesheet_for(dark: bool, high_contrast: bool, tier: Tier) -> String {
             border: 1px solid @sqarvo_overlay;
         }}
 
-        /* 列显隐弹层里的勾选态（#175）：中档品牌紫 = 「当前选中」这一语义，与标签
-           选中态、文本选区同一对色。高对比模式退回系统 accent —— HC 主题靠描边与
-           系统色表达状态，品牌中间调在 HC 下对比不足。 */
-        .sqarvo-columns checkbutton:checked > check,
-        .sqarvo-columns check:checked {{
-            background-color: {checked_bg};
-            color: {checked_fg};
-        }}
-
         /* 图标按钮（v0.2.3.3）：命中区固定（§图标），内边距归零——图标自身的像素尺寸
            由 `icons::OpticalWeight` 决定，容器不再给默认内边距，否则同一档图标在不同
            容器里宽度会不一样。 */
@@ -602,6 +593,18 @@ pub fn stylesheet_for(dark: bool, high_contrast: bool, tier: Tier) -> String {
             min-height: {icon_button_height}px;
         }}
 
+        .sqarvo-table-actions button.table-top-action {{
+            min-height: {table_top_button}px;
+            padding: 0 {gap_xs}px;
+        }}
+        .sqarvo-table-actions button.table-top-icon {{
+            min-width: {table_top_button}px;
+            padding: 0;
+        }}
+        .sqarvo-table-actions button.table-top-rollback:not(:disabled) {{
+            color: @warning_color;
+        }}
+        .sqarvo-status-dot.failed {{ background-color: @error_color; }}
         /* 表格工具条状态圆点（v0.2.4）：原来那两段常驻文字（「自动提交」事务徽标 +
            「脏行 N · 待提交 M 条」）收成一枚直径 {status_dot}px 的实心圆点——约漏斗
            墨迹（12 × 11 @ 16px 图标盒）的一半。命中区仍是 {target} × {target}：
@@ -894,53 +897,122 @@ pub fn stylesheet_for(dark: bool, high_contrast: bool, tier: Tier) -> String {
             box-shadow: none;
         }}
 
-        /* 筛选与排序面板（popover）：密度跟对象树一致——12px 正文、24px 行高、
-           11px 说明字。面板里不用 13px 标题，否则它在表格旁边比树「大一号」。 */
-        .sqarvo-fs .fs-title {{ font-weight: {fw_title}; }}
-        /* 面板里**只有一种字号** = 12px（与对象树一致）：正文、按钮、下拉、输入框、
-           说明字统一，层级只靠字重与颜色。11/12/13/14 混用正是「看起来不统一」的来源。 */
-        .sqarvo-fs label,
-        .sqarvo-fs button,
-        .sqarvo-fs entry,
-        .sqarvo-fs dropdown {{ font-size: {ui}px; }}
-        .sqarvo-fs button {{ min-height: {fs_button_min_height}px; padding: {gap_xxs}px {gap_lg}px; }}
-        /* 纯符号下拉（算子 / 方向）不显示右侧箭头：旁边就是值，箭头只是噪音。
-           `arrow` 是 GTK 的下拉箭头 CSS **节点名**（`dropdown arrow`，见 GTK 默认主题
-           里的 `dropdown arrow {{ -gtk-icon-source: ... }}`），不是类名。 */
-        .sqarvo-fs dropdown.fs-symbol arrow {{
-            -gtk-icon-source: none;
-            min-width: 0;
-            min-height: 0;
+        .sqarvo-table-actions button.table-tool-trigger,
+        .table-tool-panel button.table-tool-button {{
+            background: transparent;
+            border: 0;
+            border-radius: {table_tool_button_radius}px;
+            box-shadow: none;
+            min-height: {table_top_button}px;
+            padding: 0 {gap_sm}px;
+        }}
+        .sqarvo-table-actions button.table-tool-trigger,
+        .table-tool-panel button.table-tool-icon {{
+            min-width: {table_top_button}px;
             padding: 0;
-            margin: 0;
         }}
-        /* 条件 / 排序清单的行：24px 行高（与对象树一致）。已加的条件 / 排序键是淡底色 +
-           圆角的「实体条」，点它展开编辑器时形态连续，不会一行文字突然炸成控件。
-           底色取浅档（55%）：条目是常驻的，实底浅档会盖过面板本身的层次。
-           描边（#161）用 `@sqarvo_overlay` 的 inset 环：面板底色与条件条只差一档浅紫，
-           暗色下几乎看不出是一条「条」；inset 环不占尺寸，24px 行高与切档口径都不动。 */
-        .sqarvo-fs .fs-row {{
-            min-height: {tree_row}px;
+        .sqarvo-table-actions button.table-tool-trigger:hover,
+        .table-tool-panel button.table-tool-button:hover,
+        .table-tool-panel checkbutton.table-tool-check:hover {{
+            background: alpha(@popover_fg_color, 0.08);
+        }}
+        .sqarvo-table-actions button.table-tool-trigger:active,
+        .table-tool-panel button.table-tool-button:active {{
+            background: alpha(@popover_fg_color, 0.14);
+        }}
+        .sqarvo-table-actions button.table-tool-trigger.table-top-open,
+        .sqarvo-table-actions button.table-tool-trigger.table-top-applied,
+        .table-tool-panel button.table-tool-entry.table-top-applied {{
+            color: {tool_highlight_fg};
+            background: {tool_highlight_bg};
+        }}
+        .sqarvo-table-actions button.table-tool-trigger.table-top-applied:hover,
+        .table-tool-panel button.table-tool-entry.table-top-applied:hover {{
+            background: mix({tool_highlight_bg}, @popover_fg_color, 0.06);
+        }}
+        .sqarvo-table-actions button.table-tool-trigger.table-top-open:hover,
+        .sqarvo-table-actions button.table-tool-trigger.table-top-applied:active,
+        .table-tool-panel button.table-tool-entry.table-top-applied:active {{
+            background: mix({tool_highlight_bg}, @popover_fg_color, 0.12);
+        }}
+        .sqarvo-table-actions button.table-tool-trigger.table-top-open {{
+            box-shadow: inset 0 0 0 1px {tool_outline};
+        }}
+        .sqarvo-table-actions button.table-tool-trigger:disabled,
+        .table-tool-panel button.table-tool-button:disabled {{
+            background: transparent;
+            box-shadow: none;
+            color: @popover_fg_color;
+            opacity: 0.42;
+        }}
+
+        popover.table-tool-panel > contents {{
+            padding: {gap_xl}px;
+            background: @popover_bg_color;
+            color: @popover_fg_color;
+            border: 1px solid @sqarvo_separator;
+            border-radius: {table_tool_panel_radius}px;
+            font-size: {ui}px;
+        }}
+        popover.table-tool-panel > arrow {{
+            background: @popover_bg_color;
+            border-color: @sqarvo_separator;
+        }}
+        popover.table-tool-more > contents {{ padding: {gap_xs}px; }}
+        .table-tool-panel .table-tool-title {{ font-weight: {fw_title}; }}
+        .table-tool-panel .table-tool-glyph {{ -gtk-icon-size: {table_tool_glyph}px; }}
+        .table-tool-panel .table-tool-caption {{
+            color: alpha(@popover_fg_color, 0.70);
+            font-size: {status_font}px;
+        }}
+        .table-tool-panel .table-tool-modified,
+        .table-tool-panel button.table-tool-add {{
+            color: {tool_highlight_fg};
+        }}
+        .table-tool-panel button.table-tool-add {{ padding: 0 {gap_xs}px; }}
+        .table-tool-panel .table-tool-empty {{ padding: {gap_xs}px 0; }}
+        .table-tool-panel .table-tool-footer {{
+            border-top: 1px solid @sqarvo_separator;
+            padding-top: {gap_sm}px;
+        }}
+        .table-tool-panel button.table-tool-secondary:not(:disabled) {{
+            box-shadow: inset 0 0 0 1px @sqarvo_separator;
+        }}
+        .table-tool-panel button.table-tool-primary:not(:disabled) {{
+            background: {tool_primary_bg};
+            color: {tool_primary_fg};
+        }}
+        .table-tool-panel button.table-tool-primary:hover:not(:disabled) {{
+            background: mix({tool_primary_bg}, {tool_primary_fg}, 0.10);
+        }}
+        .table-tool-panel button.table-tool-primary:active:not(:disabled) {{
+            background: shade({tool_primary_bg}, 0.88);
+        }}
+        .table-tool-panel entry.table-tool-field,
+        .table-tool-panel dropdown.table-tool-field > button {{
+            min-height: {table_top_button}px;
+            padding: 0 {gap_sm}px;
+            background: alpha(@popover_fg_color, 0.05);
+            border: 0;
+            border-radius: {table_tool_button_radius}px;
+            box-shadow: inset 0 0 0 1px @sqarvo_separator;
+        }}
+        .table-tool-panel dropdown.table-tool-field > button:hover {{
+            background: alpha(@popover_fg_color, 0.08);
+        }}
+        .table-tool-panel entry.table-tool-field:focus-within,
+        .table-tool-panel dropdown.table-tool-field > button:checked {{
+            box-shadow: inset 0 0 0 1px {tool_outline};
+        }}
+        .table-tool-panel checkbutton.table-tool-check {{
+            min-height: {table_top_button}px;
             padding: 0 {gap_xs}px;
-            border-radius: {radius_sm}px;
-            background: alpha(@sqarvo_brand_soft, 0.55);
-            box-shadow: inset 0 0 0 1px @sqarvo_overlay, 0 1px 2px alpha(black, 0.06);
+            border-radius: {table_tool_button_radius}px;
         }}
-        .sqarvo-fs .fs-row:hover {{ background: @sqarvo_brand_soft; }}
-        /* 行内控件 / 按钮都压在 24px：编辑态与只读态行高相同，点一下就换内容，
-           整行不跳高。 */
-        .sqarvo-fs .fs-row entry,
-        .sqarvo-fs .fs-row dropdown {{
-            min-height: {target}px;
-            padding-top: 0;
-            padding-bottom: 0;
+        .table-tool-panel checkbutton.table-tool-check > check:checked {{
+            background-color: {tool_outline};
+            color: {tool_checked_fg};
         }}
-        .sqarvo-fs .fs-row button {{
-            min-height: {secondary_min_height}px;
-            min-width: {secondary_min_height}px;
-            padding: 0 {gap_xxs}px;
-        }}
-        .sqarvo-fs .fs-action {{ min-height: {fs_action_min_height}px; padding: {gap_xxs}px {gap_xxl}px; }}
 
         /* 当前种类高亮：工具条上的种类入口（表 / 视图 / 函数 / 查询）不再禁用，
            高亮只表示「现在列的是这一类」（v0.2.3.3 起它们会打开 Objects 页）。
@@ -1021,16 +1093,6 @@ pub fn stylesheet_for(dark: bool, high_contrast: bool, tier: Tier) -> String {
         frame = tones.frame,
         overlay = tones.overlay,
         status_fg = tones.status_fg,
-        checked_bg = if high_contrast {
-            "@accent_bg_color"
-        } else {
-            "@sqarvo_brand_mid"
-        },
-        checked_fg = if high_contrast {
-            "@accent_fg_color"
-        } else {
-            "@sqarvo_brand_on_mid"
-        },
         window_class = WINDOW_CLASS,
         // 尺寸与字号一律从当前档位的度量取（#159）：样式表里不再写死像素值。
         // 例外只有两类：1px 描边 / 分隔线（§3.2：任何档位都保持 1px），
@@ -1086,15 +1148,46 @@ pub fn stylesheet_for(dark: bool, high_contrast: bool, tier: Tier) -> String {
         objects_min_width = m.objects_min_width,
         pager_button_min_width = m.pager_button_min_width,
         pager_font = m.pager_font,
-        fs_button_min_height = m.fs_button_min_height,
-        fs_action_min_height = m.fs_action_min_height,
-        secondary_min_height = m.secondary_min_height,
+        table_top_button = m.table_top_button,
+        table_tool_button_radius = m.table_tool_button_radius,
+        table_tool_panel_radius = m.table_tool_panel_radius,
+        table_tool_glyph = m.icon_box,
+        gap_sm = m.gap_px(Gap::Sm),
+        tool_highlight_bg = if high_contrast {
+            "alpha(@accent_bg_color, 0.20)"
+        } else {
+            "@sqarvo_brand_soft"
+        },
+        tool_highlight_fg = if high_contrast {
+            "@accent_color"
+        } else {
+            "@sqarvo_brand_on_soft"
+        },
+        tool_outline = if high_contrast {
+            "@accent_bg_color"
+        } else {
+            "@sqarvo_brand_mid"
+        },
+        tool_primary_bg = if high_contrast {
+            "@accent_bg_color"
+        } else {
+            "@sqarvo_brand_deep"
+        },
+        tool_primary_fg = if high_contrast {
+            "@accent_fg_color"
+        } else {
+            "@sqarvo_brand_on_deep"
+        },
+        tool_checked_fg = if high_contrast {
+            "@accent_fg_color"
+        } else {
+            "@sqarvo_brand_on_mid"
+        },
         gap_xxs = m.gap_px(Gap::Xxs),
         gap_xs = m.gap_px(Gap::Xs),
         gap_md = m.gap_px(Gap::Md),
         gap_lg = m.gap_px(Gap::Lg),
         gap_xl = m.gap_px(Gap::Xl),
-        gap_xxl = m.gap_px(Gap::Xxl),
         query_splitter_width = m.query_splitter_width,
         splitter_bg = if high_contrast {
             "@sqarvo_separator"

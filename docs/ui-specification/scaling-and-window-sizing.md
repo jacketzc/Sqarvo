@@ -138,6 +138,14 @@ GTK 的逻辑坐标：
 连接与新建查询的图文组居中，图文间距使用 `gap_sm`，文字以 `gap_xxs` 补偿视觉中线。
 空间分配取当前档位的实际控件测量与文字宽度，规则见 `shell.toolbar.more`。
 
+表数据顶部工具栏使用独立的 `table_top_height`、`table_top_button`、`table_top_tx_width`。
+工具组间距由 `table_top_item_gap`、`table_top_group_gap`、`table_top_padding` 提供，
+按当前档位及中央工作区实际分配收纳工具。工具按钮与 More 条目共用
+`table_tool_button_radius` 和 `icon_box`。筛选、排序、列显隐、导出四个弹层共用
+`table_tool_panel_width` 与 `table_tool_panel_radius`，外框两侧使用 `gap_xl`。
+三档内容宽分别为 332 / 415 / 498，Compact 外框目标约 358 个逻辑像素；工作区变窄时
+按可用空间收缩，字段名称可省略显示，选项保留完整名称。
+
 导航标题、标题按钮与资源行使用 `navigation_header_height`、`navigation_header_button`、
 `navigation_row_height`。导航与 Objects 搜索框共用 `objects_filter_height` 和 `radius_sm`。
 导航输入框水平内边距使用 `gap_xs`，搜索区外侧与下沿使用 `gap_sm`。

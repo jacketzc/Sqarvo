@@ -747,8 +747,8 @@ impl BackendClient {
             // offset 分页：绝不带 cursor（ADR 0022）。
             page_token: String::new(),
             offset: query.offset,
-            sort: query.sort.clone(),
-            filter: query.filter.clone(),
+            sort: query.spec.sort.clone(),
+            filter: query.spec.filter.clone(),
             include_total: query.include_total,
             // 0 = 服务端默认计数超时（2 s，上限由驱动钳制）。
             timeout_millis: 0,

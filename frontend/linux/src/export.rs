@@ -1437,8 +1437,7 @@ impl TableExportCursor {
         BrowseQuery {
             offset: self.offset,
             page_size: self.page_size,
-            sort: base.sort.clone(),
-            filter: base.filter.clone(),
+            spec: base.spec.clone(),
             include_total: false,
         }
     }
@@ -2151,25 +2150,27 @@ mod tests {
         let base = BrowseQuery {
             offset: 900,
             page_size: 20,
-            sort: vec![SortKey {
-                column: "created_at".to_owned(),
-                direction: SortDirection::Desc as i32,
-            }],
-            filter: Some(Filter {
-                conditions: vec![Condition {
-                    column: "status".to_owned(),
-                    operator: 1,
-                    value: Some(text("open")),
+            spec: crate::backend::table::BrowseSpec {
+                sort: vec![SortKey {
+                    column: "created_at".to_owned(),
+                    direction: SortDirection::Desc as i32,
                 }],
-            }),
+                filter: Some(Filter {
+                    conditions: vec![Condition {
+                        column: "status".to_owned(),
+                        operator: 1,
+                        value: Some(text("open")),
+                    }],
+                }),
+            },
             include_total: true,
         };
         let mut cursor = TableExportCursor::new(500);
         let first = cursor.query(&base);
         assert_eq!(first.offset, 0, "整表导出必须从第 0 行开始");
         assert_eq!(first.page_size, 500);
-        assert_eq!(first.sort, base.sort, "必须沿用当前排序");
-        assert_eq!(first.filter, base.filter, "必须沿用当前筛选");
+        assert_eq!(first.spec.sort, base.spec.sort, "必须沿用当前排序");
+        assert_eq!(first.spec.filter, base.spec.filter, "必须沿用当前筛选");
         assert!(
             !first.include_total,
             "逐页读到 has_more=false 即可，不再计数"
@@ -2178,7 +2179,7 @@ mod tests {
         cursor.on_page(500, true);
         let second = cursor.query(&base);
         assert_eq!(second.offset, 500);
-        assert_eq!(second.sort, base.sort);
+        assert_eq!(second.spec.sort, base.spec.sort);
     }
 
     #[test]
