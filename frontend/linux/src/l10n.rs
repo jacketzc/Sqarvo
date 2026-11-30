@@ -345,13 +345,21 @@ mod tests {
     fn tf_n_picks_plural_form_then_fills_placeholder() {
         // 状态栏「已选中 N 行」：登记了 en_one 的 key 才走 one 形态（#199 首批复数条目）。
         set_current(Lang::En);
-        let one = tf_n("status_bar.selected_rows", 1, &[("n", "1".to_owned())]);
+        let one = tf_n("status_bar.selected_row_count", 1, &[("n", "1".to_owned())]);
         assert!(one.starts_with("1 row selected"), "{one}");
-        let many = tf_n("status_bar.selected_rows", 12, &[("n", "12".to_owned())]);
+        let many = tf_n(
+            "status_bar.selected_row_count",
+            12,
+            &[("n", "12".to_owned())],
+        );
         assert!(many.starts_with("12 rows selected"), "{many}");
         // 中文恒单式：n 只填占位，不换形态。
         set_current(Lang::Zh);
-        let zh = tf_n("status_bar.selected_rows", 12, &[("n", "12".to_owned())]);
+        let zh = tf_n(
+            "status_bar.selected_row_count",
+            12,
+            &[("n", "12".to_owned())],
+        );
         assert!(zh.starts_with("已选中 12 行"), "{zh}");
     }
 

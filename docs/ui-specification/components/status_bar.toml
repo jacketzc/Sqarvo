@@ -140,22 +140,22 @@ a11y.name = "删除选中行：标记为待删除（提交前可撤销）"
 a11y.tab = "在行操作组内依次 Tab 可达"
 style.metrics = ["icon_button_width", "icon_button_height"]
 impl_notes = [
-  "v0.2.5 起工具条上的「删除」已删，入口在这里与数据行右键菜单；两处共用同一条可用性谓词。",
+  "v0.2.5 起工具条上的「删除」已删，入口在这里与数据行右键菜单；与窗口共享删除动作共用同一条可用性谓词。表数据页的删除以整行选择为前置条件。",
   "只标记、不发 RPC：多条选中按批量语义一次标记。",
 ]
 
 
 [[component.interaction]]
 trigger = "click"
-precondition = "可编辑的表标签且有选中行，无在途请求"
+precondition = "表标签具备写入资格且明确选中 Rows，无在途请求"
 result = "把选中行标记为待删除（提交前可「撤销」回来），不立即发请求"
-source = "src/shell.rs:789、src/data_page.rs:5156"
+source = "src/data_page.rs::delete_available / delete_selected_row"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "27fdf866d95e"
+spec_hash = "efcaeba85750"
 commit = ""
-evidence = "§7 行 1 六个按钮；RowOp::Delete → delete_selected_row"
+evidence = "隔离 test_23_data_page_selection.py：使用可访问状态核查 Cells/Rows 与窗口 GAction，真实 Delete 键无标删，只读表禁删。test_22_data_page_grid.py 验证底栏仅在明确行选择后标删。"
 
 [[component]]
 id = "status_bar.row1.ops.apply"
@@ -287,27 +287,27 @@ evidence = "真机 QA（独立 app id + 隔离 XDG_CONFIG_HOME，MariaDB 无默�
 [[component]]
 id = "status_bar.row1.selected"
 parent = "status_bar.row1"
-display_name = "选中行数（N selected）"
+display_name = "选中行数或单元格数"
 kind = "control"
 status = "active"
-a11y.name = "已选中行数"
+a11y.name = "已选中 N 行 / 已选中 N 个单元格"
 style.metrics = ["font_status", "gap_md"]
 impl_notes = [
-  "文案固定为 `N selected`（拉丁词，不写「已选 N 行」）：与行 2 的 `Last Refresh:` 同一套拉丁读数。",
-  "只在表标签上有效；Objects 页、查询标签、启动态一律隐藏，不显示 `0 selected`。",
+  "当前工作区按互斥的 Rows / Cells 模式显示数量，切标签使用该表页的读数。",
+  "只在表标签上有效；Objects 页、查询标签、启动态一律隐藏，无选择时隐藏。",
 ]
 
 [[component.interaction]]
 trigger = "load"
-precondition = "表标签且选中行数大于 0"
-result = "显示「N selected」（选中 1 行也出现，不只多选）；tooltip「已选中 N 行：Ctrl/Shift 可多选，删除按批量语义提交」；选中集清空时整格隐藏"
-source = "src/shell.rs:1084、src/data_page.rs:5043"
+precondition = "表标签有选区"
+result = "显示「已选中 N 行」或「已选中 N 个单元格」。清空选区后隐藏。"
+source = "src/shell.rs::apply_snapshot + src/data_page/selection.rs::selection_summary"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "95854745d262"
+spec_hash = "a04d8031f6f1"
 commit = ""
-evidence = "§7 行 1 选中数；apply_snapshot 的 selected_count"
+evidence = "隔离 test_23_data_page_selection.py：真实鼠标和键盘操作由 AT-SPI 核对行数、格数及清空。两表标签各保留对应模式和数量。"
 
 [[component]]
 id = "status_bar.row1.detail_toggle"
@@ -316,7 +316,7 @@ display_name = "展示形式切换（按行浏览 / 字段 · 值）"
 kind = "control"
 status = "active"
 style.icon = ["view.detail_toggle"]
-a11y.name = "字段 / 值：只看选中行的每个字段与它的值"
+a11y.name = "只看选中行 / 显示所有行"
 a11y.tab = "在行操作组之后、分页器之前"
 style.metrics = ["icon_button_width", "icon_button_height", "gap_md"]
 impl_notes = [
@@ -328,21 +328,21 @@ impl_notes = [
 
 [[component.interaction]]
 trigger = "click"
-precondition = "有表标签且选中了一行（不要求可编辑）"
-result = "数据网格在按行浏览与「字段 | 值」两列之间切换：按下后只讲选中的那一行（字段名 + 当前值，与网格同一份显示文本），再按一次切回按行浏览；不可用时置灰，tooltip 按场景给「字段 / 值：只看选中行的每个字段与它的值（先选中一行）」「…（当前不可用：<原因>）」「…（再点一次切回按行浏览）」"
-source = "src/shell.rs:891、src/data_page.rs:2074、src/shell.rs:1141"
+precondition = "表数据页的选区能解析出有效行；只读也可用"
+result = "按「只看选中行」打开字段/值视图，按「显示所有行」恢复网格。无有效目标时禁用并给出原因。"
+source = "src/shell.rs::apply_snapshot / apply_row_ops + src/data_page.rs::toggle_detail_view"
 
 [[component.interaction]]
 trigger = "load"
 precondition = "数据页推来新快照（切标签 / 换表 / 选中集被清空）"
-result = "选中态由快照的展示形式推回；选中集清空或换表时自动复位到按行浏览，不复位成「上次按下的样子」"
+result = "选中态由快照的展示形式推回；选区清空或目标失效时自动复位到按行浏览，不复位成「上次按下的样子」"
 source = "src/shell.rs:1081、src/data_page.rs:2094"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "b8d08ac0d60c"
+spec_hash = "f16a118beed2"
 commit = ""
-evidence = "§7 行 1 展示形式切换；v0.2.5 RowOp::ToggleDetail 与快照回推 收尾用例选择数据行并打开详情，切换 Objects / 查询后检查详情按下态复位。 tests/ui/linux/results/run.FlRhTuGR/report.json"
+evidence = "隔离 test_23_data_page_selection.py::test_actions_detail_and_page_identity：真实切换、字段/值回读、翻页复位与无有效目标禁用。切换零 RPC。"
 
 [[component]]
 id = "status_bar.row1.pager"

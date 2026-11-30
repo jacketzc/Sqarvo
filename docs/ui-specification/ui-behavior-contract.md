@@ -90,6 +90,7 @@ DDL 与表信息两页、状态与提示行）。表信息的显式刷新入口�
 | 执行 SQL | `Ctrl+Enter` | 有选区执行选区，无选区执行全文。快捷键、查询页按钮和编辑器上下文菜单遵循同一状态限制。见 `tabs.query.actions`、`tabs.query.editor`。 | `src/sql_page.rs`、`src/ui.rs`（`win.execute`） |
 | 取消查询 | `Esc` | 编辑器内生效；幂等（重复点不报错、不发 RPC）。**菜单「查询」整项不挂**，只保留快捷键与查询页按钮 | `src/sql_page.rs:239-245`、`src/sql_page.rs:308-325`、`src/ui.rs:4616`（`win.cancel`） |
 | 关闭表格工具面板 | `Esc` | 关闭当前原生弹层并放弃未应用草稿；下拉选项展开时先收起下拉选项。 | `src/data_page.rs::connect_top_toolbar` |
+| 表数据网格选择 | 方向键、`Shift`+方向键、`Ctrl+A`、`Esc` | 仅表数据网格浏览焦点，移动、扩展、全选当前页或清选区。文本输入保留原生快捷键，普通 Tab 沿用原生焦点链。 | `src/data_page/selection.rs::grid_key` |
 | 列表移动 / 激活 | `↑` `↓` / `Enter` | GTK 默认；`Enter` 等同双击（树与 `Objects` 页三列表格） | `src/tree.rs:1813`、`src/tabs.rs:909-925` |
 | 界面密度升一档 | `Ctrl+Plus`（`Ctrl+KP_Add`、`Ctrl+=`） | 见组件 `shell.density`：目标档在当前显示器放不下时忽略并记日志，已在最高档时同样忽略 | `src/ui.rs:357-366`、`src/ui.rs:4859` |
 | 界面密度降一档 | `Ctrl+minus`（`Ctrl+KP_Subtract`） | 见组件 `shell.density`；已在 `compact` 时忽略 | `src/ui.rs:365`、`src/ui.rs:4868` |

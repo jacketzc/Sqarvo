@@ -663,8 +663,8 @@ status = "done"
 
 [[entry]]
 key = "data_page.detail_need_selection"
-zh = "先选中一行，再切换到「字段 / 值」视图"
-en = "Select a row first, then switch to the Field / Value view"
+zh = "请先选择单元格或行，再切换到「字段 / 值」视图"
+en = "Select a cell or row before opening the Fields / Values view"
 status = "done"
 
 [[entry]]
@@ -2736,4 +2736,16 @@ status = "done"
 key = "data_page.txn_unconfirmed_notice"
 zh = "事务结果未确认，此工作区已断开。{reason}"
 en = "The transaction outcome could not be confirmed. This workspace was disconnected. {reason}"
+status = "done"
+
+[[entry]]
+key = "data_page.stale_edit_target"
+zh = "编辑目标已变更，请重新打开编辑器。"
+en = "The edit target changed. Reopen the editor."
+status = "done"
+
+[[entry]]
+key = "data_page.detail_grid_name"
+zh = "字段 / 值视图"
+en = "Fields / Values view"
 status = "done"

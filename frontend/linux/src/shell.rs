@@ -1377,6 +1377,7 @@ impl StatusBar {
     /// 数据页快照：行操作可用性、记录位置、事务徽标、分页器与选中数。
     pub fn apply_snapshot(&self, snapshot: &StatusSnapshot) {
         self.ops_context.set(OpsContext::Table);
+        self.detail_toggle.set_active(snapshot.detail_mode);
         self.apply_row_ops(&snapshot.row_ops);
         // 分页器只在有表时出现：没有表就整格隐藏，不用「未打开表」占位。
         let pager_text = match (&snapshot.table, snapshot.state) {
@@ -1439,18 +1440,18 @@ impl StatusBar {
             );
             button.set_tooltip_text(Some(tip));
         }
-        // 展示形式切换的选中态由页面推回来（切标签 / 换表 / 选中集清空后自动复位）。
-        self.detail_toggle.set_active(snapshot.detail_mode);
-        // `N selected`：只在多选时出现（单选与 0 选都不占位置）。
         let selected = snapshot.selected_count;
-        self.selected_label
-            .set_text(&format!("{selected} selected"));
-        self.selected_label.set_visible(selected > 0);
-        self.selected_label.set_tooltip_text(Some(&l10n::tf_n(
-            "status_bar.selected_rows",
+        let key = if snapshot.selection_mode == crate::data_page::SelectionMode::Cells {
+            "status_bar.selected_cell_count"
+        } else {
+            "status_bar.selected_row_count"
+        };
+        self.selected_label.set_text(&l10n::tf_n(
+            key,
             selected as i64,
             &[("n", selected.to_string())],
-        )));
+        ));
+        self.selected_label.set_visible(selected > 0);
         self.has_table.set(snapshot.table.is_some());
         self.last_refresh_at.set(snapshot.last_refresh);
         self.last_refresh
@@ -1555,9 +1556,14 @@ impl StatusBar {
                 &[("reason", reason.clone())],
             ),
             _ if !ops.detail => l10n::t("status_bar.detail_need_selection").to_owned(),
-            _ => l10n::t("status_bar.detail_switch_back").to_owned(),
+            _ if self.detail_toggle.is_active() => {
+                l10n::t("status_bar.detail_switch_back").to_owned()
+            }
+            _ => l10n::t("status_bar.detail_tip").to_owned(),
         };
         self.detail_toggle.set_tooltip_text(Some(&toggle_tip));
+        self.detail_toggle
+            .update_property(&[gtk::accessible::Property::Label(&toggle_tip)]);
     }
 
     /// 当前标签没有表格（Objects / 查询标签）：分页器与记录位置整格隐藏，

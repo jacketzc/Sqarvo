@@ -105,26 +105,26 @@ status = "done"
 
 [[entry]]
 key = "status_bar.detail_tip"
-zh = "字段 / 值：只看选中行的每个字段与它的值（先选中一行；再点一次切回按行浏览）"
-en = "Fields / Values: show only the selected row's fields and their values (select a row first; press again to switch back to row view)"
+zh = "只看选中行"
+en = "Show only the selected row"
 status = "done"
 
 [[entry]]
 key = "status_bar.detail_unavailable"
-zh = "字段 / 值：只看选中行的每个字段与它的值（当前不可用：{reason}）"
-en = "Fields / Values: show only the selected row's fields and their values (unavailable now: {reason})"
+zh = "只看选中行（当前不可用：{reason}）"
+en = "Show only the selected row (unavailable now: {reason})"
 status = "done"
 
 [[entry]]
 key = "status_bar.detail_need_selection"
-zh = "字段 / 值：只看选中行的每个字段与它的值（先选中一行）"
-en = "Fields / Values: show only the selected row's fields and their values (select a row first)"
+zh = "只看选中行（请先选择单元格或行）"
+en = "Show only the selected row (select a cell or row first)"
 status = "done"
 
 [[entry]]
 key = "status_bar.detail_switch_back"
-zh = "字段 / 值：只看选中行的每个字段与它的值（再点一次切回按行浏览）"
-en = "Fields / Values: show only the selected row's fields and their values (press again to switch back to row view)"
+zh = "显示所有行"
+en = "Show all rows"
 status = "done"
 
 [[entry]]
@@ -188,10 +188,17 @@ en = "Page {page} / {total}"
 status = "done"
 
 [[entry]]
-key = "status_bar.selected_rows"
-zh = "已选中 {n} 行：Ctrl/Shift 可多选，删除按批量语义提交"
-en = "{n} rows selected: Ctrl/Shift for multi-select; delete submits with batch semantics"
-en_one = "1 row selected: Ctrl/Shift for multi-select; delete submits with batch semantics"
+key = "status_bar.selected_row_count"
+zh = "已选中 {n} 行"
+en = "{n} rows selected"
+en_one = "1 row selected"
+status = "done"
+
+[[entry]]
+key = "status_bar.selected_cell_count"
+zh = "已选中 {n} 个单元格"
+en = "{n} cells selected"
+en_one = "1 cell selected"
 status = "done"
 
 [[entry]]

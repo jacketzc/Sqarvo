@@ -208,12 +208,12 @@ kind `container` · status `active` · parent `data_page.toolbar.columns`
 - 无障碍：可访问名「列显隐」
 - 图标：`action.columns`
 - 原生控件：gtk:GtkPopover
-- 同步：Linux done（tests/ui/linux/test_21_data_page_top_toolbar.py::test_columns_search_bulk_visibility_is_local：全字段隐藏恢复、行号及零 RPC；隔离 GTK data_page::top_toolbar_tests::native_more_reuses_each_tool_and_its_anchor：用户列状态。 隔离 GTK native_more_reuses_each_tool_and_its_anchor：v2 内嵌资源解析及实际控件图标引用。）
-- 实现备注：与筛选、排序、导出共用原生弹层外框和标题。字段名与勾选在左，类型在右，底栏显示可见总数与批量动作。搜索只匹配已加载字段的名称或原始类型。勾选立即更新网格。全部可见时按钮为「全部隐藏」，部分或全部隐藏时为「全部显示」。批量操作始终作用于所有字段。保留行号、当前页、列顺序及手动宽度。查询、整行复制、INSERT 和导出仍使用原字段口径。
+- 同步：Linux done（隔离 test_21_data_page_top_toolbar.py::test_columns_search_bulk_visibility_is_local 验证搜索、全量操作与零 RPC。test_23_data_page_selection.py::test_actions_detail_and_page_identity 验证 Cells 失效、全隐藏行号可选、恢复后 Rows 保留。）
+- 实现备注：与筛选、排序、导出共用原生弹层外框和标题。字段名与勾选在左，类型在右，底栏显示可见总数与批量动作。搜索只匹配已加载字段的名称或原始类型。勾选立即更新网格。全部可见时按钮为「全部隐藏」，部分或全部隐藏时为「全部显示」。批量操作始终作用于所有字段。保留行号、当前页、列顺序及手动宽度。当前单元格选区随可见字段变化而失效，仍有效的整行选区保留。整行复制、INSERT 和导出仍包含完整字段。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| click | 面板打开 | 勾选更新单列。批量按钮按当前状态更新所有数据列，不发数据库请求 | `src/data_page.rs::toggle_all_columns` |
+| click | 面板打开 | 勾选更新单列。批量按钮按当前状态更新所有数据列。可见字段变动清除单元格选择并保留仍有效的整行选择。列显隐零 RPC。 | `src/data_page.rs::toggle_all_columns` |
 
 ### `data_page.toolbar.export` 「导出」按钮
 
@@ -303,8 +303,8 @@ kind `container` · status `active` · parent `data_page`
 - 样式：槽位 `workspace.content`；尺寸 `table_grid_row_height`、`table_grid_header_height`、`table_grid_row_number_width`、`table_grid_column_min`、`table_grid_column_max`、`table_grid_line`、`table_grid_inset`；颜色 `theme_bg_color`、`theme_fg_color`、`sqarvo_data_grid_line`
 - 无障碍：可访问名「数据网格」
 - 原生控件：gtk:GtkColumnView + GtkMultiSelection + GListModel
-- 同步：Linux done（test_22_data_page_grid.py：原生拖宽与整页适配、深页与列显隐、虚拟化重绑及两种空页。test_11_data_page_empty_table.py：空表新增和可访问草稿行。）
-- 实现备注：原生单行表头、普通行号首列、虚拟化数据行。横纵分隔线用弱主题 token，网格独立度量。首载与双击列边界均按当前完整加载页的表头与单元格呈现文本、内距测量，在 table_grid_column_min 和 table_grid_column_max 内取值。拖动可以超过自动宽度上限。拖动和双击设置的用户宽度在翻页、排序、筛选、刷新和列显隐时保留。表身份或列定义变化时重建。切档从用户设定的原始档位换算。横向滚动条常驻可见（关掉 overlay 自动淡出），宽表只横向滚动、不挤压右侧信息面板；窗口最大化后横向滚动位置回到第一列。滚动到底**不**自动取下一页（与 offset 分页互斥），翻页只由状态栏分页器驱动。页码与总数只在状态栏分页器出现一次（status_bar.row1.pager / .summary）：三态是「共 N 行」/「约 N 行」（估计值必须带「约」）/「共 ? 行」（总数未知或计数超时写问号，不编造数字；Linux 未知时只写页码，Windows 写「共 ? 行」）；计数超预算时写「未统计（超出计数预算）」并出现「未统计」徽标。每页 500 行（TABLE_PAGE_SIZE，实际 page_size 随第一页返回）；翻页 = 整页替换 + 回到顶部。刷新（状态栏 ⟳ / 表菜单）走**同一条** dirty_guard：有脏行 / 标删 / 新行时被拒绝并说明原因，按钮禁用时 tooltip 附同一句——数据页只给谓词与文案，按钮本身在 status_bar。末页需要总页数：总数未知时 can_last = false（按钮禁用），点了也不发请求，状态行写「<动作>不可用（没有对应页）」；驱动不声明 totals 与非精确计数同一写法（不显示总数）。新行占位行是**网格里的最后一行**（行号列写 +，行号 0 = 尚未落库）：提交成功后按返回的主键定位再赋真实行号；整批全部省略时提交即 INSERT DEFAULT VALUES（自增 / 默认值列由数据库填）。空表、筛选无结果和深页返回空结果时照常显示表头，并分别提示「没有数据行」「没有匹配的数据行」或带 offset 的空页。新增草稿出现时收起提示。读取错误和断连沿用真实状态。
+- 同步：Linux done（隔离 test_23_data_page_selection.py：XTEST 鼠标、键盘、跨视口拖选、两标签、分页和刷新。test_22_data_page_grid.py 与 test_11_data_page_empty_table.py 验证原生列宽、虚拟化重绑、空态与新增行。）
+- 实现备注：原生单行表头、普通行号首列、虚拟化数据行。横纵分隔线用弱主题 token，网格独立度量。各表工作区独立持有 None / Cells / Rows、焦点和 Shift 锚点。选中目标绑定当前会话、表、页代次、稳定行列身份；原生 GtkMultiSelection 只呈现整行选择。工厂重绑恢复当前格状态。成功替换数据页、换表或断连时清除旧目标。列显隐变动使 Cells 失效，仍有效的 Rows 保留。已加载的无主键行与本地新行均有独立的页内身份，写入资格由草稿与原有写入保护决定。首载与双击列边界均按当前完整加载页的表头与单元格呈现文本、内距测量，在 table_grid_column_min 和 table_grid_column_max 内取值。拖动可以超过自动宽度上限。拖动和双击设置的用户宽度在翻页、排序、筛选、刷新和列显隐时保留。表身份或列定义变化时重建。切档从用户设定的原始档位换算。横向滚动条常驻可见（关掉 overlay 自动淡出），宽表只横向滚动、不挤压右侧信息面板；窗口最大化后横向滚动位置回到第一列。滚动到底**不**自动取下一页（与 offset 分页互斥），翻页只由状态栏分页器驱动。页码与总数只在状态栏分页器出现一次（status_bar.row1.pager / .summary）：三态是「共 N 行」/「约 N 行」（估计值必须带「约」）/「共 ? 行」（总数未知或计数超时写问号，不编造数字；Linux 未知时只写页码，Windows 写「共 ? 行」）；计数超预算时写「未统计（超出计数预算）」并出现「未统计」徽标。每页 500 行（TABLE_PAGE_SIZE，实际 page_size 随第一页返回）；翻页 = 整页替换 + 回到顶部。刷新（状态栏 ⟳ / 表菜单）走**同一条** dirty_guard：有脏行 / 标删 / 新行时被拒绝并说明原因，按钮禁用时 tooltip 附同一句——数据页只给谓词与文案，按钮本身在 status_bar。末页需要总页数：总数未知时 can_last = false（按钮禁用），点了也不发请求，状态行写「<动作>不可用（没有对应页）」；驱动不声明 totals 与非精确计数同一写法（不显示总数）。新行占位行是**网格里的最后一行**（行号列写 +，行号 0 = 尚未落库）：提交成功后按返回的主键定位再赋真实行号；整批全部省略时提交即 INSERT DEFAULT VALUES（自增 / 默认值列由数据库填）。空表、筛选无结果和深页返回空结果时照常显示表头，并分别提示「没有数据行」「没有匹配的数据行」或带 offset 的空页。新增草稿出现时收起提示。读取错误和断连沿用真实状态。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
@@ -313,6 +313,7 @@ kind `container` · status `active` · parent `data_page`
 | load | 打开表 / 翻页 / 刷新（无未提交更改） | 整页替换并写「正在读取 offset N …（<动作>）」；成功后回到第一行；翻页中再翻页写「上一页仍在读取：稍候再翻页」，不发第二次请求 | `src/data_page.rs::navigate / show_open / scroll_to_top` |
 | load | 有脏行、标记删除或新行草稿 | 翻页 / 排序 / 筛选 / 刷新一律拒绝，写「有未提交的更改：先提交或「放弃更改」再翻页/排序/筛选（翻页会替换整页数据）」 | `src/data_page.rs::dirty_guard / navigate / apply_browse_options` |
 | scroll | 滚到本页最后一行 | 不自动取下一页（offset 分页互斥），页脚不出现「加载更多」 | `src/data_page.rs::build_columns / navigate` |
+| key Up / Down / Left / Right / Shift+方向键 / Ctrl+A / Esc / Tab | 表数据网格获得焦点 | 方向键移动单元格焦点或整行模式的行焦点，Shift 扩展连续范围。Ctrl+A 按当前模式选满本页。无选区时默认选可见数据格，全隐藏时使用整行。Esc 清选区。普通 Tab 使用原生焦点导航。 | `src/data_page/selection.rs::grid_key` |
 
 ### `data_page.grid.header` 列头（列名 · 原始类型 · 排序标记）
 
@@ -335,28 +336,29 @@ kind `cell` · status `active` · parent `data_page.grid`
 
 - 样式：尺寸 `table_grid_row_number_width`、`table_grid_cell_padding`、`font_status`、`font_weight_heading`；颜色 `accent_bg_color`
 - 无障碍：可访问名「（行号或状态标记，说明含具体状态）」
-- 同步：Linux done（test_22_data_page_grid.py：offset=1000 的位置号、全隐藏后仍可选行、脏行和标删说明、实际 RowNotFound 的 !N 与编辑拒绝。test_11_data_page_empty_table.py：新增行 +。）
+- 同步：Linux done（隔离 test_23_data_page_selection.py：单击、Ctrl/Shift、方向键扩选、跨视口拖选及原生整行选中态。test_22_data_page_grid.py：深页位置号、全隐藏后 AT-SPI 选行、标删与 RowNotFound。test_11_data_page_empty_table.py：新增行 +。）
 - 实现备注：标题 #，右对齐等宽。宽度按当前有效页最大实际行号及所有标记预留，至少为 table_grid_row_number_width。同页稳定，无额外计数，不可拖宽，横滚时随其他列滚动。状态依次为服务端行不可用 !N、新行 +、本地标删 ×N、脏行 ●N、普通位置 N。行号使用有效页 offset 与页内位置，不使用主键。放弃本地改动会清除 ●N 和 ×N，并移除 + 草稿行。服务端报告行不存在时保留错误与草稿信息，提示该行已删除。●N 的颜色是系统强调色（语义色），脏单元格的浅底是品牌浅档——两者刻意不同：一个是「有未提交的更改」，一个是「改过的格子」。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
 | load | 行已加载 | 普通行写行号（tooltip「第 N 行」）；脏行写「●N」（「第 N 行 · 有未提交的更改」）；标删写「×N」（「第 N 行 · 已标记删除（提交前可撤销）」）；新行写「+」（「新行 · 尚未提交（双击单元格填值）」）；服务端报告该行已经不存在时写「!N」，提供不同的可访问说明，并禁止继续编辑 | `src/data_page.rs::build_columns / size_row_number / show_applied` |
 | hover | 行号格有标记 | tooltip 说明这一格为什么不是普通数字（有未提交的更改 / 已标记删除（提交前可撤销）/ 已删除 / 新行尚未提交） | `src/data_page.rs::build_columns` |
+| click | 真实可见行号 | 单击选一整行。Ctrl 可增减非连续的行，Shift 扩展连续区间，左键拖动可在当前页自动滚动继续扩展。选整行时清除单元格选择。全隐藏数据列时仍可选择行。 | `src/data_page/selection.rs::install_grid_selection` |
 
 ### `data_page.grid.cell` 数据单元格（值 · NULL / 空串 · 脏色）
 
 kind `cell` · status `active` · parent `data_page.grid`
 
-- 样式：尺寸 `table_grid_row_height`、`table_grid_font`、`table_grid_cell_padding`、`font_weight_cell`；颜色 `sqarvo_brand_soft`、`sqarvo_brand_on_soft`、`accent_bg_color`、`accent_fg_color`；状态 selected=`sqarvo_brand_soft`
+- 样式：尺寸 `table_grid_row_height`、`table_grid_font`、`table_grid_cell_padding`、`font_weight_cell`；颜色 `sqarvo_brand_soft`、`sqarvo_brand_on_soft`、`accent_bg_color`、`accent_fg_color`、`accent_color`；状态 selected=`sqarvo_brand_soft`、focus=`accent_color`
 - 无障碍：可访问名「（行内容：单元格值）」
-- 同步：Linux done（test_22_data_page_grid.py::test_special_values_and_virtualized_rebinding：特殊值说明、真实截断禁编辑、脏格和滚动重绑。mariadb_catalog_probe.py::test_mariadb_grid_preserves_decimal_date_and_json：真实 DECIMAL、DATE 与 JSON 别名。）
-- 实现备注：SQL NULL 写「NULL」并提供弱色斜体及可访问说明；文本 NULL 按普通文本显示并提供类型说明。空串显示一对双引号。新增行的默认表达式、显式 NULL 与省略状态分开。数值右对齐，文本左对齐，二进制沿用摘要。单行显示可省略，实际精度和类型保留在值模型。可编辑文本可在已有编辑器查看已加载全文。可用时也可按实际值导出。脏单元格是品牌浅档实底 + 对应深色前景（成对写，选中行里也不继承白字）；标记删除的行整行删除线 + 压暗。服务端截断的值在 Tooltip 与可访问说明追加「该值被截断：不能编辑（提交截断值会写坏数据）」，且不允许进入编辑。工厂解绑重置文本、说明、提示和状态类。
+- 同步：Linux done（隔离 test_23_data_page_selection.py：真实单击、Ctrl、Shift、右击、拖选和 AT-SPI 选中态随重绑恢复。test_22_data_page_grid.py 验证双击编辑、特殊值与截断保护。既有 MariaDB grid probe 验证 DECIMAL、DATE 与 JSON 别名。）
+- 实现备注：Cells 选区底色与焦点描边覆盖原生单元格容器及其内边距。标签保留值内容与可访问选中态。SQL NULL 写「NULL」并提供弱色斜体及可访问说明；文本 NULL 按普通文本显示并提供类型说明。空串显示一对双引号。新增行的默认表达式、显式 NULL 与省略状态分开。数值右对齐，文本左对齐，二进制沿用摘要。单行显示可省略，实际精度和类型保留在值模型。可编辑文本可在已有编辑器查看已加载全文。可用时也可按实际值导出。脏单元格是品牌浅档实底 + 对应深色前景（成对写，选中行里也不继承白字）；标记删除的行整行删除线 + 压暗。服务端截断的值在 Tooltip 与可访问说明追加「该值被截断：不能编辑（提交截断值会写坏数据）」，且不允许进入编辑。工厂解绑重置文本、说明、提示和状态类。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| click | 行存在 | 只选中行（Ctrl / Shift 多选），不改数据；状态栏选中数出现 N selected | `src/data_page.rs::cell_factory / selected_rows` |
-| double_click | 单元格可编辑 | 打开编辑（见 data_page.editor）；不可编辑时状态行给具体原因：「该行已标记删除：撤销删除后才能编辑」「列 X 的值被服务端截断…」等，不弹空编辑器 | `src/data_page.rs::cell_factory / open_editor / edit_block_reason` |
-| key Esc | 网格有焦点、有选中行 | 清空行选中（不影响 SQL 编辑器与对话框） | `src/data_page.rs::DataPage::new` |
+| click | 行存在 | 单击只选择该格。Ctrl 增减单格，Shift 按可见字段顺序扩展矩形。左键拖选可滚动当前页。选择不改数据、不发数据库请求。 | `src/data_page/selection.rs::install_grid_selection / grid_hit` |
+| double_click | 单元格可编辑 | 打开编辑（见 data_page.editor）；不可编辑时状态行给具体原因：「该行已标记删除：撤销删除后才能编辑」「列 X 的值被服务端截断…」等，不弹空编辑器 | `src/data_page/selection.rs::install_grid_selection + src/data_page.rs::open_editor / edit_block_reason` |
+| right_click | 真实可见数据格 | 右击选区外的格时只选该格。右击当前 Cells 选区内保留原范围并把该格设为焦点。数据格不会弹出整行命令菜单。 | `src/data_page/selection.rs::install_grid_selection` |
 
 ### `data_page.editor` 单元格编辑器（标题 · 输入框 / 日期时间选择器 · 设为 NULL · 应用 / 取消）
 
@@ -366,7 +368,7 @@ kind `container` · status `active` · parent `data_page`
 - 无障碍：可访问名「编辑单元格」
 - 原生控件：gtk:GtkPopover（编辑器）+ GtkEntry + GtkMenuButton + GtkPopover（选择面板）+ GtkCalendar + 3×GtkSpinButton
 - 自绘：GTK4 0.11 / libadwaita 0.9 没有时间选择器，也没有 AdwDateRow / AdwTimeRow / 日期选择对话框；日期用原生 GtkCalendar、时间用三个原生 GtkSpinButton 拼成复合件（L2，登记即可无需 ADR）。
-- 同步：Linux done（§5.4 双击单元格 / 编辑提示 / 应用失败就地显示；open_cell_editor + open_editor。tests/ui/linux/test_10_data_page_insert_editor.py::test_insert_editor_omit_unchecked_by_default：隔离 X11 双击合成表的草稿单元格，AT-SPI 核对省略默认未勾选及可输入，取消保留原草稿且零写入。）
+- 同步：Linux done（隔离 test_22_data_page_grid.py 与 test_10_data_page_insert_editor.py 验证真实双击、截断拒绝及新增行编辑。test_23_data_page_selection.py 验证详情字段编辑。隔离 GTK stale_grid_commands_reject_reused_positions 验证旧编辑目标失效。）
 - 实现备注：同一个编辑器被三处复用：数据网格、单行「字段 · 值」视图的值列、查询结果区的单表编辑（open_cell_editor 是唯一实现）。标题「编辑 <列> · <类型>」；输入框 +「设为 NULL（SQL 空值）」勾选 + 提示行 +「应用」/「取消」。编辑器内容宽 320 是代码常量，未进 metrics。进入编辑时值**不被全选**、光标停在末尾（双击的目的是改值；全选会让选中底色压住原值，误按一个字符就整段替换），Ctrl+A 仍可全选。可空列提示「空文本在文本列表示空字符串；要写 NULL 请勾选上方选项」；不可空列提示「该列不允许 NULL：请输入合法值」且 NULL 勾选禁用。值转换失败时错误就地显示、编辑框不关（可以在原处改）。写库时机：应用只改**界面草稿**，不落库；真正写库只有「提交」（ApplyRowChanges）。新行用**另一套**编辑器（open_insert_editor）：多一个「省略该列（交给数据库默认值 / 自增）」态，与「设为 NULL」/ 文本三态互斥，省略的列不出现在 InsertRows 请求里；有默认值的列在省略态显示默认值原文（dim 样式 + 提示），不猜实际值。新行编辑器打开时「省略该列」**默认不勾**（双击意在填值），输入框可用；从省略态进入但没输入任何值就点应用时仍维持省略，不悄悄写成空串 / NULL。提示行固定用可空 / 不可空那一条，不取省略态的长说明——后者换行会把弹层撑高，勾选前后大小不一致；长说明仍在网格单元格 tooltip 里。日期时间字段（强类型 Date/Time/Datetime/Timestamp，以及 SQLite 声明为这些类型、实际以 Text 返回的列）用 `GtkEntry` + `GtkMenuButton`（`linked` 组合）：点日历按钮弹出独立 `GtkPopover`，面板里 `GtkCalendar` 选年月日、分隔线下三个带 Hour / Minute / Second 标题的 `GtkSpinButton` 选时分秒、底部「现在 / 应用」。面板打开时按输入框文本同步控件；旋钮显示两位、范围 0–23/0–59；手动输入格式不合法时输入框就地标红（空文本例外，保留新行省略语义）。它只是文本框的另一入口，写回文本按字段投影 Date=YYYY-MM-DD / Time=HH:MM:SS / Datetime·Timestamp=YYYY-MM-DD HH:MM:SS，NULL / 省略 / 提交路径完全不变。面板没有额外说明文字；日历保持自然宽度并居中，时间行旋钮等宽，两者左右对齐。选择器精度到秒：原值带小数秒或时区时仍可直接编辑文本框保留；无法解析为日期时间的原值（SQLite 列里存了任意文本）会以当前时间初始化，并显示点名原值的警告说明应用会覆盖；新行空初值只初始化选择器、不写文本框，「省略该列」的默认语义不变。勾选「设为 NULL」/「省略该列」时选择器与文本框同步禁用。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
@@ -379,6 +381,7 @@ kind `container` · status `active` · parent `data_page`
 | click | 编辑框已打开、点了编辑框以外的任何位置 | Linux：popover 自动收起，等同取消（没点「应用」就什么都没改）；Windows：按「暂存」处理，输入进本地草稿 | `src/data_page.rs:590、src/data_page.rs:582` |
 | load | 日期时间字段的编辑器打开（含新行） | 点 GtkMenuButton 日历图标弹出选择面板：GtkCalendar 选日期、三个 GtkSpinButton 选时分秒（Hour / Minute / Second），底部「现在」填当前时间、「应用」写回文本框并收起；面板打开时按当前输入同步控件，手动输入格式错误就地标红；勾「设为 NULL」/「省略该列」时同步禁用 | `src/data_page.rs:590、src/data_page.rs:3587` |
 | load | 原值无法解析为日期时间 | 选择器填当前时间，文本框同步写规范文本；另显示点名原值的警告「原值「X」无法解析为日期时间，已填入当前时间；点「应用」将覆盖原值」，不静默覆盖 | `src/data_page.rs:627、l10n/data_page.toml:editor_picker_unparseable` |
+| click | 在已打开的完整编辑器中应用 | 应用时复核捕获的工作区、页、列和行身份及编辑资格。过期目标提示重新打开编辑器，当前草稿不变。 | `src/data_page/selection.rs::resolve_edit_target` |
 
 ### `data_page.row_menu` 数据行右键菜单
 
@@ -387,12 +390,12 @@ kind `container` · status `active` · parent `data_page`
 - 样式：槽位 `overlay`
 - 无障碍：可访问名「数据行菜单」
 - 原生控件：gtk:GtkPopoverMenu
-- 同步：Linux done（test_21_data_page_top_toolbar.py::test_hidden_columns_still_export_all_fields：全隐藏时右击行号，原生菜单选择当前行。）
-- 实现备注：从始终可见的行号列读取当前绑定位置。全隐藏数据列时，行号上的右键菜单仍面向该行。原生 GtkPopoverMenu（与系统右键菜单同一外观与键盘操作）；每个条目一个 gio::SimpleAction，动作组挂在**菜单自己**身上，名字一定解析得到。手势挂在**行控件**上（label → cell → row 爬两层，一行只挂一次，用 sqarvo-row-menu-host 类标记）：单元格文字、列分隔线、行分隔线、末列右侧空白都算右键位置；表格下方空白不属于任何行、不响应。未选中的行先被选中，已多选时保留多选，菜单动作永远作用于当前选中集。「复制为」的二级菜单展开在条目**右侧**（默认向下会压住下方条目）。
+- 同步：Linux done（隔离 test_23_data_page_selection.py：行号右击打开原生菜单，Cells 右击保留或替换格选择而无行菜单。test_21_data_page_top_toolbar.py::test_hidden_columns_still_export_all_fields 验证全隐藏后的菜单。隔离 GTK stale_grid_commands_reject_reused_positions 验证旧菜单动作失效。）
+- 实现备注：从行号的当前工厂绑定读取稳定行身份。全隐藏数据列时仍可从行号打开。原生 GtkPopoverMenu（与系统右键菜单同一外观与键盘操作）；每个条目一个 gio::SimpleAction，动作组挂在**菜单自己**身上，名字一定解析得到。只响应行号列的明确目标。数据格按格选择，网格空白不触发行命令。未选中的行先被单选，已选中时保留多行。动作校验打开时的工作区、页与选中集合，滚动、页面或选择变化后旧动作失效。「复制为」的二级菜单展开在条目**右侧**（默认向下会压住下方条目）。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| right_click | 已打开表 | 按点击位置弹出菜单：「删除行」、「复制为 ▸ 复制为 INSERT」；不可编辑时「删除行」灰掉（delete_available = false），「复制为 INSERT」仍可用 | `src/data_page.rs:2157、src/data_page.rs:2178、src/data_page.rs:2182、src/context_menu.rs:71` |
+| right_click | 当前已加载页的行号，进入 Rows 模式 | 打开现有原生行菜单：「删除行」、「复制为 ▸ 复制为 INSERT」；不可编辑时「删除行」灰掉（delete_available = false），「复制为 INSERT」仍可用 | `src/data_page/selection.rs::install_grid_selection + src/data_page.rs::show_row_menu` |
 | click | 菜单打开中 | 点菜单以外的任何地方（其它行、工具条、外面板）一律收起 | `src/context_menu.rs:77` |
 
 ### `data_page.row_menu.delete` 「删除行」
@@ -401,12 +404,12 @@ kind `item` · status `active` · parent `data_page.row_menu`
 
 - 样式：尺寸 `font_ui`
 - 无障碍：可访问名「删除行」
-- 同步：Linux done（§5.8 删除行；delete_selected_row + delete_note）
-- 实现备注：与状态栏 − / RowOp::Delete 完全同一方法（delete_selected_row），可用性同一谓词（delete_available）。只标记待删除，不立刻写库；新行占位行不在删除范围。结果不占可见文案，只写状态圆点 tooltip 末段「最近一次操作：…」。
+- 同步：Linux done（隔离 test_23_data_page_selection.py::test_actions_detail_and_page_identity：行号菜单真实激活后仅形成待删除草稿。Cells 下底栏和共享动作禁用，Delete 键无标删。只读限制见同文件第二表标签用例。）
+- 实现备注：状态栏、窗口共享删除动作、行菜单共用 Rows 选择和现有写入资格。Delete 键不执行行删除。只标记待删除，不立刻写库；新行占位行不在删除范围。结果不占可见文案，只写状态圆点 tooltip 末段「最近一次操作：…」。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| click | 可编辑且有选中行 | 把选中行标记为待删除：行号变「✕N」、整行删除线 + 压暗；圆点注记「第 N 行已标记删除（提交前可撤销）」或「已标记删除 N 行（批量提交前可撤销）」，一次「提交」才真正写库 | `src/data_page.rs:5380、src/data_page.rs:5124、src/data_page.rs:5442` |
+| click | 当前为 Rows，选区内有具备既有写入资格的数据行，无在途请求 | 把选中行标记为待删除：行号变「✕N」、整行删除线 + 压暗；圆点注记「第 N 行已标记删除（提交前可撤销）」或「已标记删除 N 行（批量提交前可撤销）」，一次「提交」才真正写库 | `src/data_page.rs::delete_available / delete_selected_row` |
 
 ### `data_page.row_menu.copy_insert` 「复制为 ▸ 复制为 INSERT」
 
@@ -414,12 +417,12 @@ kind `item` · status `active` · parent `data_page.row_menu`
 
 - 样式：尺寸 `font_ui`
 - 无障碍：可访问名「复制为 INSERT」
-- 同步：Linux done（test_21_data_page_top_toolbar.py::test_hidden_columns_still_export_all_fields：通过行菜单复制，隔离 X11 剪贴板包含所有字段及行值。）
+- 同步：Linux done（隔离 test_23_data_page_selection.py：仅明确 Rows 提供既有复制菜单，无主键只读表的 X11 剪贴板含正确表名及行值。test_21_data_page_top_toolbar.py 验证全隐藏时仍复制全部字段。）
 - 实现备注：复制仍包含完整字段，包括隐藏列。全隐藏时可通过行号进入相同的复制子菜单。把选中行合成**一条多值** INSERT（目标表 + 列清单 + 多组 VALUES，行间换行）写进系统剪贴板，用选中行的**当前值**（含未提交编辑）。BLOB / 非有限浮点写 NULL，并在末尾附一行 sqarvo 注释；标识符按该连接驱动引号。只读也要能导出数据：本条目在只读连接下仍可用。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| click | 有选中行 | 合成多值 INSERT 写入剪贴板；成功后圆点注记「已复制 N 行为 INSERT 语句」，失败写 warning 说明原因 | `src/data_page.rs:2031、src/data_page.rs:2182` |
+| click | 当前为 Rows，有可用于 INSERT 的已加载数据行 | 合成多值 INSERT 写入剪贴板；成功后圆点注记「已复制 N 行为 INSERT 语句」，失败写 warning 说明原因 | `src/data_page.rs::copy_insert_available / copy_selected_as_insert` |
 
 ### `data_page.detail` 单行「字段 · 值」展示形式
 
@@ -427,15 +430,15 @@ kind `container` · status `active` · parent `data_page`
 
 - 样式：槽位 `workspace.content`；尺寸 `row_height_data`、`frame_border_width`、`radius_lg`
 - 无障碍：可访问名「字段 / 值视图」
-- 同步：Linux done（§5.9 展示形式切换；toggle_detail_view / set_detail_mode / fill_detail / detail_cell_factory）
-- 实现备注：与网格共用同一块表格外框（sqarvo-table-frame），由视图栈切换；进场是 120ms 交叉淡入。两列：字段（220，可拖）与值（自适应）；行 = 该行的每个字段，值取**当前值**（含未提交编辑），显示文本与网格**同一份**（NULL 为 NULL；空串在 Linux 写空引号串、Windows 留空）。220 是代码常量，未进 metrics。只讲**第一个**选中的行（多选时）；日志「[data] 展示形式：字段 / 值（栈当前页 detail）」。入口是状态栏分页器**前方**的 toggle（登记在 status_bar.row1.detail_toggle，属状态栏区）；本条目只登记这块内容与它的编辑 / 复位语义。
+- 同步：Linux done（隔离 test_23_data_page_selection.py::test_actions_detail_and_page_identity：单格所属行、复数格焦点行、结果顺序第一行、实际字段编辑、清选与页替换回网格。用 RPC 计数核对视图切换。）
+- 实现备注：与网格共用同一块表格外框（sqarvo-table-frame），由视图栈切换；进场是 120ms 交叉淡入。两列：字段（220，可拖）与值（自适应）；行 = 该行的每个字段，值取**当前值**（含未提交编辑），显示文本与网格**同一份**（NULL 为 NULL；空串在 Linux 写空引号串、Windows 留空）。220 是代码常量，未进 metrics。单格取所属行，多格取有效焦点行，整行选区取结果顺序中首个选中行。切换只读当前页和本地草稿。入口是状态栏分页器**前方**的 toggle（登记在 status_bar.row1.detail_toggle，属状态栏区）；本条目只登记这块内容与它的编辑 / 复位语义。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| click | 有选中行、当前是按行浏览（入口：状态栏的展示形式 toggle） | 表格外框内换成「字段 | 值」两列，只讲第一个选中行；按钮呈按下态（选中态由数据页快照推回，不在按钮自己记） | `src/data_page.rs:2074、src/data_page.rs:2114、src/data_page.rs:1309` |
+| click | 选择能解析出有效行、当前是按行浏览 | 表格外框内换成「字段 | 值」两列，显示该行的全部字段；按钮呈按下态（选中态由数据页快照推回，不在按钮自己记） | `src/data_page.rs:2074、src/data_page.rs:2114、src/data_page.rs:1309` |
 | click | 已在「字段 / 值」视图 | 再按一次同一按钮切回按行浏览（同一动作幂等切换），网格原样回来，选中与脏行不变 | `src/data_page.rs:2074、src/data_page.rs:2094` |
-| double_click | 「值」列、该值可改（不是只读连接 / 只读事务 / 截断列 / 已标记删除的行） | 打开与网格同一个编辑器（行号 = 详情当前行、列号 = 字段下标）；改完立即按当前值重填整页（日志「详情第 N 行：id=2 · name=…」），提交仍走「提交」与脏行守卫 | `src/data_page.rs:700、src/data_page.rs:765` |
-| load | 没有选中行 / 换表 / 重新读取 / 选中集清空 | 没有选中行时不切视图，状态行「先选中一行，再切换到「字段 / 值」视图」；换表与选中集清空**强制**回到按行浏览并清空详情数据 | `src/data_page.rs:2074、src/data_page.rs:4304` |
+| double_click | 「值」列、该值可改（不是只读连接 / 只读事务 / 截断列 / 已标记删除的行） | 打开与网格同一个编辑器（按页内行身份和字段定位，应用时复核目标）；改完立即按当前值重填整页（日志「详情第 N 行：id=2 · name=…」），提交仍走「提交」与脏行守卫 | `src/data_page.rs:700、src/data_page.rs:765` |
+| load | 无选区 / 换表 / 重新读取 / 旧目标失效 | 没有有效目标时禁用切换，旧目标失效时回到按行浏览并清空详情 | `src/data_page.rs:2074、src/data_page.rs:4304` |
 
 ### `data_page.filter_panel` 独立筛选面板（草稿 · 清空 · 应用）
 
@@ -2702,7 +2705,7 @@ kind `container` · status `active` · parent `startup`
 | `status_bar.row1.ops.discard` | 　　　「撤销」图标按钮 | control | active | done |
 | `status_bar.row1.ops.refresh` | 　　　「刷新」图标按钮 | control | active | done |
 | `status_bar.row1.ops.cancel` | 　　　「取消」图标按钮（两用：取消查询 / 中止提交批次） | control | active | done |
-| `status_bar.row1.selected` | 　　选中行数（N selected） | control | active | done |
+| `status_bar.row1.selected` | 　　选中行数或单元格数 | control | active | done |
 | `status_bar.row1.detail_toggle` | 　　展示形式切换（按行浏览 / 字段 · 值） | control | active | done |
 | `status_bar.row1.pager` | 　　分页器（首页 / 上页 / 下页 / 末页 + 只读页码摘要） | container | active | done |
 | `status_bar.row1.pager.first` | 　　　「首页」按钮 | control | active | done |
@@ -2771,12 +2774,12 @@ kind `control` · status `active` · parent `status_bar.row1.ops`
 - 样式：尺寸 `icon_button_width`、`icon_button_height`
 - 无障碍：可访问名「删除选中行：标记为待删除（提交前可撤销）」；Tab 在行操作组内依次 Tab 可达
 - 图标：`action.delete`
-- 同步：Linux done（§7 行 1 六个按钮；RowOp::Delete → delete_selected_row）
-- 实现备注：v0.2.5 起工具条上的「删除」已删，入口在这里与数据行右键菜单；两处共用同一条可用性谓词。只标记、不发 RPC：多条选中按批量语义一次标记。
+- 同步：Linux done（隔离 test_23_data_page_selection.py：使用可访问状态核查 Cells/Rows 与窗口 GAction，真实 Delete 键无标删，只读表禁删。test_22_data_page_grid.py 验证底栏仅在明确行选择后标删。）
+- 实现备注：v0.2.5 起工具条上的「删除」已删，入口在这里与数据行右键菜单；与窗口共享删除动作共用同一条可用性谓词。表数据页的删除以整行选择为前置条件。只标记、不发 RPC：多条选中按批量语义一次标记。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| click | 可编辑的表标签且有选中行，无在途请求 | 把选中行标记为待删除（提交前可「撤销」回来），不立即发请求 | `src/shell.rs:789、src/data_page.rs:5156` |
+| click | 表标签具备写入资格且明确选中 Rows，无在途请求 | 把选中行标记为待删除（提交前可「撤销」回来），不立即发请求 | `src/data_page.rs::delete_available / delete_selected_row` |
 
 ### `status_bar.row1.ops.apply` 「应用」图标按钮
 
@@ -2836,33 +2839,33 @@ kind `control` · status `active` · parent `status_bar.row1.ops`
 | click | 提交批次在途（Submitting） | 中止本批并整批回滚已执行的行；重复点幂等（只写日志），提交结束后按钮自行置灰 | `src/shell.rs:1155、src/data_page.rs:5050、src/data_page.rs:5156` |
 | load | 当前页切换到查询标签 / 表数据标签 / Objects 页 | 按钮的语义、tooltip 与可访问名跟着换：查询页「取消当前查询（Esc）」、数据页「取消在途的提交批次」、Objects 页两者都不成立（置灰 + 原因）；可用性各自按自己的在途状态给值 | `src/shell.rs:792、src/shell.rs:1203、src/ui.rs:1931` |
 
-### `status_bar.row1.selected` 选中行数（N selected）
+### `status_bar.row1.selected` 选中行数或单元格数
 
 kind `control` · status `active` · parent `status_bar.row1`
 
 - 样式：尺寸 `font_status`、`gap_md`
-- 无障碍：可访问名「已选中行数」
-- 同步：Linux done（§7 行 1 选中数；apply_snapshot 的 selected_count）
-- 实现备注：文案固定为 `N selected`（拉丁词，不写「已选 N 行」）：与行 2 的 `Last Refresh:` 同一套拉丁读数。只在表标签上有效；Objects 页、查询标签、启动态一律隐藏，不显示 `0 selected`。
+- 无障碍：可访问名「已选中 N 行 / 已选中 N 个单元格」
+- 同步：Linux done（隔离 test_23_data_page_selection.py：真实鼠标和键盘操作由 AT-SPI 核对行数、格数及清空。两表标签各保留对应模式和数量。）
+- 实现备注：当前工作区按互斥的 Rows / Cells 模式显示数量，切标签使用该表页的读数。只在表标签上有效；Objects 页、查询标签、启动态一律隐藏，无选择时隐藏。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| load | 表标签且选中行数大于 0 | 显示「N selected」（选中 1 行也出现，不只多选）；tooltip「已选中 N 行：Ctrl/Shift 可多选，删除按批量语义提交」；选中集清空时整格隐藏 | `src/shell.rs:1084、src/data_page.rs:5043` |
+| load | 表标签有选区 | 显示「已选中 N 行」或「已选中 N 个单元格」。清空选区后隐藏。 | `src/shell.rs::apply_snapshot + src/data_page/selection.rs::selection_summary` |
 
 ### `status_bar.row1.detail_toggle` 展示形式切换（按行浏览 / 字段 · 值）
 
 kind `control` · status `active` · parent `status_bar.row1`
 
 - 样式：尺寸 `icon_button_width`、`icon_button_height`、`gap_md`
-- 无障碍：可访问名「字段 / 值：只看选中行的每个字段与它的值」；Tab 在行操作组之后、分页器之前
+- 无障碍：可访问名「只看选中行 / 显示所有行」；Tab 在行操作组之后、分页器之前
 - 图标：`view.detail_toggle`
-- 同步：Linux done（§7 行 1 展示形式切换；v0.2.5 RowOp::ToggleDetail 与快照回推 收尾用例选择数据行并打开详情，切换 Objects / 查询后检查详情按下态复位。 tests/ui/linux/results/run.FlRhTuGR/report.json）
+- 同步：Linux done（隔离 test_23_data_page_selection.py::test_actions_detail_and_page_identity：真实切换、字段/值回读、翻页复位与无有效目标禁用。切换零 RPC。）
 - 实现备注：位置在分页器**前方**（§7 / workspace-model §7 的同一处摆放）：选中数 → 展示形式 → 分页器。它是 toggle，自己不记状态：按下只把「用户按了这一下」交给数据页，选中态由数据页快照推回，否则切标签 / 换表后按钮和屏幕会各说一套。按下态沿用 Adwaita 的 flat toggle 外观（未单独写主题 token，P1 定色）。只读连接也允许（它只是换一种看法，不写库）。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| click | 有表标签且选中了一行（不要求可编辑） | 数据网格在按行浏览与「字段 | 值」两列之间切换：按下后只讲选中的那一行（字段名 + 当前值，与网格同一份显示文本），再按一次切回按行浏览；不可用时置灰，tooltip 按场景给「字段 / 值：只看选中行的每个字段与它的值（先选中一行）」「…（当前不可用：<原因>）」「…（再点一次切回按行浏览）」 | `src/shell.rs:891、src/data_page.rs:2074、src/shell.rs:1141` |
-| load | 数据页推来新快照（切标签 / 换表 / 选中集被清空） | 选中态由快照的展示形式推回；选中集清空或换表时自动复位到按行浏览，不复位成「上次按下的样子」 | `src/shell.rs:1081、src/data_page.rs:2094` |
+| click | 表数据页的选区能解析出有效行；只读也可用 | 按「只看选中行」打开字段/值视图，按「显示所有行」恢复网格。无有效目标时禁用并给出原因。 | `src/shell.rs::apply_snapshot / apply_row_ops + src/data_page.rs::toggle_detail_view` |
+| load | 数据页推来新快照（切标签 / 换表 / 选中集被清空） | 选中态由快照的展示形式推回；选区清空或目标失效时自动复位到按行浏览，不复位成「上次按下的样子」 | `src/shell.rs:1081、src/data_page.rs:2094` |
 
 ### `status_bar.row1.pager` 分页器（首页 / 上页 / 下页 / 末页 + 只读页码摘要）
 

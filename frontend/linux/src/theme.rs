@@ -633,6 +633,20 @@ pub fn stylesheet_for(dark: bool, high_contrast: bool, tier: Tier) -> String {
             color: {grid_deleted_fg};
         }}
 
+        window.{window_class} columnview.sqarvo-data-grid cell.sqarvo-cell-selected {{
+            background-color: {grid_selected};
+            color: {grid_selected_fg};
+        }}
+        window.{window_class} columnview.sqarvo-data-grid cell.sqarvo-cell-selection-dirty {{
+            background-color: @sqarvo_brand_soft;
+            color: @sqarvo_brand_on_soft;
+            box-shadow: inset 0 0 0 {grid_line}px @accent_color;
+        }}
+        window.{window_class} columnview.sqarvo-data-grid cell.sqarvo-cell-selection-focus {{
+            outline: {grid_line}px solid @accent_color;
+            outline-offset: -{grid_line}px;
+        }}
+
         /* 浮层边界（#161）：列显隐 / 事务卡片与筛选条件条都只靠
            `box-shadow: 0 8px 24px alpha(black, 0.25)` 划边界——阴影是**黑**的，叠在
            暗色底（#2c2c2c）上等于没有，卡片与表格糊成一片。阴影保留，另加一条 1px

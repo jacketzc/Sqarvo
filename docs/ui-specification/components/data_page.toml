@@ -367,20 +367,20 @@ impl_notes = [
   "与筛选、排序、导出共用原生弹层外框和标题。字段名与勾选在左，类型在右，底栏显示可见总数与批量动作。",
   "搜索只匹配已加载字段的名称或原始类型。勾选立即更新网格。",
   "全部可见时按钮为「全部隐藏」，部分或全部隐藏时为「全部显示」。批量操作始终作用于所有字段。",
-  "保留行号、当前页、列顺序及手动宽度。查询、整行复制、INSERT 和导出仍使用原字段口径。",
+  "保留行号、当前页、列顺序及手动宽度。当前单元格选区随可见字段变化而失效，仍有效的整行选区保留。整行复制、INSERT 和导出仍包含完整字段。",
 ]
 
 [[component.interaction]]
 trigger = "click"
 precondition = "面板打开"
-result = "勾选更新单列。批量按钮按当前状态更新所有数据列，不发数据库请求"
+result = "勾选更新单列。批量按钮按当前状态更新所有数据列。可见字段变动清除单元格选择并保留仍有效的整行选择。列显隐零 RPC。"
 source = "src/data_page.rs::toggle_all_columns"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "d9de11badc30"
+spec_hash = "4ac2e855e36d"
 commit = ""
-evidence = "tests/ui/linux/test_21_data_page_top_toolbar.py::test_columns_search_bulk_visibility_is_local：全字段隐藏恢复、行号及零 RPC；隔离 GTK data_page::top_toolbar_tests::native_more_reuses_each_tool_and_its_anchor：用户列状态。 隔离 GTK native_more_reuses_each_tool_and_its_anchor：v2 内嵌资源解析及实际控件图标引用。"
+evidence = "隔离 test_21_data_page_top_toolbar.py::test_columns_search_bulk_visibility_is_local 验证搜索、全量操作与零 RPC。test_23_data_page_selection.py::test_actions_detail_and_page_identity 验证 Cells 失效、全隐藏行号可选、恢复后 Rows 保留。"
 
 [[component]]
 id = "data_page.toolbar.export"
@@ -572,6 +572,8 @@ style.metrics = ["table_grid_row_height", "table_grid_header_height", "table_gri
 style.tokens = ["theme_bg_color", "theme_fg_color", "sqarvo_data_grid_line"]
 impl_notes = [
   "原生单行表头、普通行号首列、虚拟化数据行。横纵分隔线用弱主题 token，网格独立度量。",
+  "各表工作区独立持有 None / Cells / Rows、焦点和 Shift 锚点。选中目标绑定当前会话、表、页代次、稳定行列身份；原生 GtkMultiSelection 只呈现整行选择。工厂重绑恢复当前格状态。",
+  "成功替换数据页、换表或断连时清除旧目标。列显隐变动使 Cells 失效，仍有效的 Rows 保留。已加载的无主键行与本地新行均有独立的页内身份，写入资格由草稿与原有写入保护决定。",
   "首载与双击列边界均按当前完整加载页的表头与单元格呈现文本、内距测量，在 table_grid_column_min 和 table_grid_column_max 内取值。",
   "拖动可以超过自动宽度上限。拖动和双击设置的用户宽度在翻页、排序、筛选、刷新和列显隐时保留。表身份或列定义变化时重建。切档从用户设定的原始档位换算。",
   "横向滚动条常驻可见（关掉 overlay 自动淡出），宽表只横向滚动、不挤压右侧信息面板；窗口最大化后横向滚动位置回到第一列。",
@@ -614,11 +616,18 @@ precondition = "滚到本页最后一行"
 result = "不自动取下一页（offset 分页互斥），页脚不出现「加载更多」"
 source = "src/data_page.rs::build_columns / navigate"
 
+[[component.interaction]]
+trigger = "key"
+keys = ["Up", "Down", "Left", "Right", "Shift+方向键", "Ctrl+A", "Esc", "Tab"]
+precondition = "表数据网格获得焦点"
+result = "方向键移动单元格焦点或整行模式的行焦点，Shift 扩展连续范围。Ctrl+A 按当前模式选满本页。无选区时默认选可见数据格，全隐藏时使用整行。Esc 清选区。普通 Tab 使用原生焦点导航。"
+source = "src/data_page/selection.rs::grid_key"
+
 [component.sync.linux]
 state = "done"
-spec_hash = "7d866ea43483"
+spec_hash = "7d734dbeaebf"
 commit = ""
-evidence = "test_22_data_page_grid.py：原生拖宽与整页适配、深页与列显隐、虚拟化重绑及两种空页。test_11_data_page_empty_table.py：空表新增和可访问草稿行。"
+evidence = "隔离 test_23_data_page_selection.py：XTEST 鼠标、键盘、跨视口拖选、两标签、分页和刷新。test_22_data_page_grid.py 与 test_11_data_page_empty_table.py 验证原生列宽、虚拟化重绑、空态与新增行。"
 
 [[component]]
 id = "data_page.grid.header"
@@ -688,11 +697,17 @@ precondition = "行号格有标记"
 result = "tooltip 说明这一格为什么不是普通数字（有未提交的更改 / 已标记删除（提交前可撤销）/ 已删除 / 新行尚未提交）"
 source = "src/data_page.rs::build_columns"
 
+[[component.interaction]]
+trigger = "click"
+precondition = "真实可见行号"
+result = "单击选一整行。Ctrl 可增减非连续的行，Shift 扩展连续区间，左键拖动可在当前页自动滚动继续扩展。选整行时清除单元格选择。全隐藏数据列时仍可选择行。"
+source = "src/data_page/selection.rs::install_grid_selection"
+
 [component.sync.linux]
 state = "done"
-spec_hash = "fbaf3f440345"
+spec_hash = "76cfac58433c"
 commit = ""
-evidence = "test_22_data_page_grid.py：offset=1000 的位置号、全隐藏后仍可选行、脏行和标删说明、实际 RowNotFound 的 !N 与编辑拒绝。test_11_data_page_empty_table.py：新增行 +。"
+evidence = "隔离 test_23_data_page_selection.py：单击、Ctrl/Shift、方向键扩选、跨视口拖选及原生整行选中态。test_22_data_page_grid.py：深页位置号、全隐藏后 AT-SPI 选行、标删与 RowNotFound。test_11_data_page_empty_table.py：新增行 +。"
 
 [[component]]
 id = "data_page.grid.cell"
@@ -702,9 +717,10 @@ kind = "cell"
 status = "active"
 a11y.name = "（行内容：单元格值）"
 style.metrics = ["table_grid_row_height", "table_grid_font", "table_grid_cell_padding", "font_weight_cell"]
-style.tokens = ["sqarvo_brand_soft", "sqarvo_brand_on_soft", "accent_bg_color", "accent_fg_color"]
-style.states = { selected = "sqarvo_brand_soft" }
+style.tokens = ["sqarvo_brand_soft", "sqarvo_brand_on_soft", "accent_bg_color", "accent_fg_color", "accent_color"]
+style.states = { selected = "sqarvo_brand_soft", focus = "accent_color" }
 impl_notes = [
+  "Cells 选区底色与焦点描边覆盖原生单元格容器及其内边距。标签保留值内容与可访问选中态。",
   "SQL NULL 写「NULL」并提供弱色斜体及可访问说明；文本 NULL 按普通文本显示并提供类型说明。空串显示一对双引号。新增行的默认表达式、显式 NULL 与省略状态分开。",
   "数值右对齐，文本左对齐，二进制沿用摘要。单行显示可省略，实际精度和类型保留在值模型。可编辑文本可在已有编辑器查看已加载全文。可用时也可按实际值导出。",
   "脏单元格是品牌浅档实底 + 对应深色前景（成对写，选中行里也不继承白字）；标记删除的行整行删除线 + 压暗。",
@@ -714,27 +730,26 @@ impl_notes = [
 [[component.interaction]]
 trigger = "click"
 precondition = "行存在"
-result = "只选中行（Ctrl / Shift 多选），不改数据；状态栏选中数出现 N selected"
-source = "src/data_page.rs::cell_factory / selected_rows"
+result = "单击只选择该格。Ctrl 增减单格，Shift 按可见字段顺序扩展矩形。左键拖选可滚动当前页。选择不改数据、不发数据库请求。"
+source = "src/data_page/selection.rs::install_grid_selection / grid_hit"
 
 [[component.interaction]]
 trigger = "double_click"
 precondition = "单元格可编辑"
 result = "打开编辑（见 data_page.editor）；不可编辑时状态行给具体原因：「该行已标记删除：撤销删除后才能编辑」「列 X 的值被服务端截断…」等，不弹空编辑器"
-source = "src/data_page.rs::cell_factory / open_editor / edit_block_reason"
+source = "src/data_page/selection.rs::install_grid_selection + src/data_page.rs::open_editor / edit_block_reason"
 
 [[component.interaction]]
-trigger = "key"
-keys = ["Esc"]
-precondition = "网格有焦点、有选中行"
-result = "清空行选中（不影响 SQL 编辑器与对话框）"
-source = "src/data_page.rs::DataPage::new"
+trigger = "right_click"
+precondition = "真实可见数据格"
+result = "右击选区外的格时只选该格。右击当前 Cells 选区内保留原范围并把该格设为焦点。数据格不会弹出整行命令菜单。"
+source = "src/data_page/selection.rs::install_grid_selection"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "147e82cd9358"
+spec_hash = "5cd61d3f887e"
 commit = ""
-evidence = "test_22_data_page_grid.py::test_special_values_and_virtualized_rebinding：特殊值说明、真实截断禁编辑、脏格和滚动重绑。mariadb_catalog_probe.py::test_mariadb_grid_preserves_decimal_date_and_json：真实 DECIMAL、DATE 与 JSON 别名。"
+evidence = "隔离 test_23_data_page_selection.py：真实单击、Ctrl、Shift、右击、拖选和 AT-SPI 选中态随重绑恢复。test_22_data_page_grid.py 验证双击编辑、特殊值与截断保护。既有 MariaDB grid probe 验证 DECIMAL、DATE 与 JSON 别名。"
 
 [[component]]
 id = "data_page.editor"
@@ -815,11 +830,17 @@ platform_notes.linux = "编辑是弹层形态（GtkPopover + 应用 / 取消）�
 platform_notes.windows = "§7.1：双击单元格或 F2 进入格内就地编辑；Enter 提交到本地暂存（不落库）、Esc 取消、点到别处按暂存处理；Ctrl+S 提交、Ctrl+Z 撤销；超过 100 行或含删除时弹 ContentDialog 模态确认（破坏性按钮默认「取消」，frontend/windows/Sqarvo.Windows/Views/ShellView.Data.cs:1234）；日期时间字段仍用纯文本框，尚无原生选择器（Linux 侧为 Entry 日历图标 + 独立面板里的 GtkCalendar + 3×GtkSpinButton）；本机无 dotnet 未编译 / 未运行，交互待实机确认。"
 platform_notes.macos = "§7.1 未记录。"
 
+[[component.interaction]]
+trigger = "click"
+precondition = "在已打开的完整编辑器中应用"
+result = "应用时复核捕获的工作区、页、列和行身份及编辑资格。过期目标提示重新打开编辑器，当前草稿不变。"
+source = "src/data_page/selection.rs::resolve_edit_target"
+
 [component.sync.linux]
 state = "done"
-spec_hash = "d0c44be7dc7d"
+spec_hash = "8fae3c496329"
 commit = ""
-evidence = "§5.4 双击单元格 / 编辑提示 / 应用失败就地显示；open_cell_editor + open_editor。tests/ui/linux/test_10_data_page_insert_editor.py::test_insert_editor_omit_unchecked_by_default：隔离 X11 双击合成表的草稿单元格，AT-SPI 核对省略默认未勾选及可输入，取消保留原草稿且零写入。"
+evidence = "隔离 test_22_data_page_grid.py 与 test_10_data_page_insert_editor.py 验证真实双击、截断拒绝及新增行编辑。test_23_data_page_selection.py 验证详情字段编辑。隔离 GTK stale_grid_commands_reject_reused_positions 验证旧编辑目标失效。"
 
 [[component]]
 id = "data_page.row_menu"
@@ -831,18 +852,18 @@ native_control = "gtk:GtkPopoverMenu / winui:— / swift:—"
 a11y.name = "数据行菜单"
 style.slot = "overlay"
 impl_notes = [
-  "从始终可见的行号列读取当前绑定位置。全隐藏数据列时，行号上的右键菜单仍面向该行。",
+  "从行号的当前工厂绑定读取稳定行身份。全隐藏数据列时仍可从行号打开。",
   "原生 GtkPopoverMenu（与系统右键菜单同一外观与键盘操作）；每个条目一个 gio::SimpleAction，动作组挂在**菜单自己**身上，名字一定解析得到。",
-  "手势挂在**行控件**上（label → cell → row 爬两层，一行只挂一次，用 sqarvo-row-menu-host 类标记）：单元格文字、列分隔线、行分隔线、末列右侧空白都算右键位置；表格下方空白不属于任何行、不响应。",
-  "未选中的行先被选中，已多选时保留多选，菜单动作永远作用于当前选中集。",
+  "只响应行号列的明确目标。数据格按格选择，网格空白不触发行命令。",
+  "未选中的行先被单选，已选中时保留多行。动作校验打开时的工作区、页与选中集合，滚动、页面或选择变化后旧动作失效。",
   "「复制为」的二级菜单展开在条目**右侧**（默认向下会压住下方条目）。",
 ]
 
 [[component.interaction]]
 trigger = "right_click"
-precondition = "已打开表"
-result = "按点击位置弹出菜单：「删除行」、「复制为 ▸ 复制为 INSERT」；不可编辑时「删除行」灰掉（delete_available = false），「复制为 INSERT」仍可用"
-source = "src/data_page.rs:2157、src/data_page.rs:2178、src/data_page.rs:2182、src/context_menu.rs:71"
+precondition = "当前已加载页的行号，进入 Rows 模式"
+result = "打开现有原生行菜单：「删除行」、「复制为 ▸ 复制为 INSERT」；不可编辑时「删除行」灰掉（delete_available = false），「复制为 INSERT」仍可用"
+source = "src/data_page/selection.rs::install_grid_selection + src/data_page.rs::show_row_menu"
 
 [[component.interaction]]
 trigger = "click"
@@ -852,9 +873,9 @@ source = "src/context_menu.rs:77"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "a060853acbec"
+spec_hash = "eabaaa979a6b"
 commit = ""
-evidence = "test_21_data_page_top_toolbar.py::test_hidden_columns_still_export_all_fields：全隐藏时右击行号，原生菜单选择当前行。"
+evidence = "隔离 test_23_data_page_selection.py：行号右击打开原生菜单，Cells 右击保留或替换格选择而无行菜单。test_21_data_page_top_toolbar.py::test_hidden_columns_still_export_all_fields 验证全隐藏后的菜单。隔离 GTK stale_grid_commands_reject_reused_positions 验证旧菜单动作失效。"
 
 [[component]]
 id = "data_page.row_menu.delete"
@@ -865,22 +886,22 @@ status = "active"
 style.metrics = ["font_ui"]
 a11y.name = "删除行"
 impl_notes = [
-  "与状态栏 − / RowOp::Delete 完全同一方法（delete_selected_row），可用性同一谓词（delete_available）。",
+  "状态栏、窗口共享删除动作、行菜单共用 Rows 选择和现有写入资格。Delete 键不执行行删除。",
   "只标记待删除，不立刻写库；新行占位行不在删除范围。",
   "结果不占可见文案，只写状态圆点 tooltip 末段「最近一次操作：…」。",
 ]
 
 [[component.interaction]]
 trigger = "click"
-precondition = "可编辑且有选中行"
+precondition = "当前为 Rows，选区内有具备既有写入资格的数据行，无在途请求"
 result = "把选中行标记为待删除：行号变「✕N」、整行删除线 + 压暗；圆点注记「第 N 行已标记删除（提交前可撤销）」或「已标记删除 N 行（批量提交前可撤销）」，一次「提交」才真正写库"
-source = "src/data_page.rs:5380、src/data_page.rs:5124、src/data_page.rs:5442"
+source = "src/data_page.rs::delete_available / delete_selected_row"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "c1d666ff7ed9"
+spec_hash = "7a1d91068273"
 commit = ""
-evidence = "§5.8 删除行；delete_selected_row + delete_note"
+evidence = "隔离 test_23_data_page_selection.py::test_actions_detail_and_page_identity：行号菜单真实激活后仅形成待删除草稿。Cells 下底栏和共享动作禁用，Delete 键无标删。只读限制见同文件第二表标签用例。"
 
 [[component]]
 id = "data_page.row_menu.copy_insert"
@@ -899,15 +920,15 @@ impl_notes = [
 
 [[component.interaction]]
 trigger = "click"
-precondition = "有选中行"
+precondition = "当前为 Rows，有可用于 INSERT 的已加载数据行"
 result = "合成多值 INSERT 写入剪贴板；成功后圆点注记「已复制 N 行为 INSERT 语句」，失败写 warning 说明原因"
-source = "src/data_page.rs:2031、src/data_page.rs:2182"
+source = "src/data_page.rs::copy_insert_available / copy_selected_as_insert"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "71912e7913bd"
+spec_hash = "c64edbcb7a23"
 commit = ""
-evidence = "test_21_data_page_top_toolbar.py::test_hidden_columns_still_export_all_fields：通过行菜单复制，隔离 X11 剪贴板包含所有字段及行值。"
+evidence = "隔离 test_23_data_page_selection.py：仅明确 Rows 提供既有复制菜单，无主键只读表的 X11 剪贴板含正确表名及行值。test_21_data_page_top_toolbar.py 验证全隐藏时仍复制全部字段。"
 
 [[component]]
 id = "data_page.detail"
@@ -921,14 +942,14 @@ style.metrics = ["row_height_data", "frame_border_width", "radius_lg"]
 impl_notes = [
   "与网格共用同一块表格外框（sqarvo-table-frame），由视图栈切换；进场是 120ms 交叉淡入。",
   "两列：字段（220，可拖）与值（自适应）；行 = 该行的每个字段，值取**当前值**（含未提交编辑），显示文本与网格**同一份**（NULL 为 NULL；空串在 Linux 写空引号串、Windows 留空）。220 是代码常量，未进 metrics。",
-  "只讲**第一个**选中的行（多选时）；日志「[data] 展示形式：字段 / 值（栈当前页 detail）」。",
+  "单格取所属行，多格取有效焦点行，整行选区取结果顺序中首个选中行。切换只读当前页和本地草稿。",
   "入口是状态栏分页器**前方**的 toggle（登记在 status_bar.row1.detail_toggle，属状态栏区）；本条目只登记这块内容与它的编辑 / 复位语义。",
 ]
 
 [[component.interaction]]
 trigger = "click"
-precondition = "有选中行、当前是按行浏览（入口：状态栏的展示形式 toggle）"
-result = "表格外框内换成「字段 | 值」两列，只讲第一个选中行；按钮呈按下态（选中态由数据页快照推回，不在按钮自己记）"
+precondition = "选择能解析出有效行、当前是按行浏览"
+result = "表格外框内换成「字段 | 值」两列，显示该行的全部字段；按钮呈按下态（选中态由数据页快照推回，不在按钮自己记）"
 source = "src/data_page.rs:2074、src/data_page.rs:2114、src/data_page.rs:1309"
 
 [[component.interaction]]
@@ -940,20 +961,20 @@ source = "src/data_page.rs:2074、src/data_page.rs:2094"
 [[component.interaction]]
 trigger = "double_click"
 precondition = "「值」列、该值可改（不是只读连接 / 只读事务 / 截断列 / 已标记删除的行）"
-result = "打开与网格同一个编辑器（行号 = 详情当前行、列号 = 字段下标）；改完立即按当前值重填整页（日志「详情第 N 行：id=2 · name=…」），提交仍走「提交」与脏行守卫"
+result = "打开与网格同一个编辑器（按页内行身份和字段定位，应用时复核目标）；改完立即按当前值重填整页（日志「详情第 N 行：id=2 · name=…」），提交仍走「提交」与脏行守卫"
 source = "src/data_page.rs:700、src/data_page.rs:765"
 
 [[component.interaction]]
 trigger = "load"
-precondition = "没有选中行 / 换表 / 重新读取 / 选中集清空"
-result = "没有选中行时不切视图，状态行「先选中一行，再切换到「字段 / 值」视图」；换表与选中集清空**强制**回到按行浏览并清空详情数据"
+precondition = "无选区 / 换表 / 重新读取 / 旧目标失效"
+result = "没有有效目标时禁用切换，旧目标失效时回到按行浏览并清空详情"
 source = "src/data_page.rs:2074、src/data_page.rs:4304"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "04aa5ddb1ed8"
+spec_hash = "4195bafa5bcf"
 commit = ""
-evidence = "§5.9 展示形式切换；toggle_detail_view / set_detail_mode / fill_detail / detail_cell_factory"
+evidence = "隔离 test_23_data_page_selection.py::test_actions_detail_and_page_identity：单格所属行、复数格焦点行、结果顺序第一行、实际字段编辑、清选与页替换回网格。用 RPC 计数核对视图切换。"
 
 [[component]]
 id = "data_page.filter_panel"

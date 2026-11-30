@@ -7539,6 +7539,7 @@ mod tests {
             page_count: None,
             total_text: None,
             position_text: "第 1 页 · 本页 3 行".to_owned(),
+            selection_mode: crate::data_page::SelectionMode::None,
             selected_count: 0,
             dirty,
             pending: dirty,

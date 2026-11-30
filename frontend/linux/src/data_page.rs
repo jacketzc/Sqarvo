@@ -60,6 +60,11 @@ use crate::table_data::{
     TableDraft, TransactionBadge, TxnStatus, begin_summary, edit_text, isolation_options,
 };
 
+mod selection;
+
+pub use selection::SelectionMode;
+use selection::{EditTarget, GridSelection, RowId};
+
 /// 数据页的状态（界面必须能分辨加载 / 空 / 错误 / 只读 / 断连）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DataState {
@@ -380,7 +385,8 @@ pub struct StatusSnapshot {
     pub total_text: Option<String>,
     /// 记录位置（`Record 1 of 1200 in page 1` / `第 1 页 · 共约 1200 行` …）。
     pub position_text: String,
-    /// 选中的行数（多选）。
+    /// 选择模式与当前页的选中格数或行数。
+    pub selection_mode: SelectionMode,
     pub selected_count: usize,
     /// 脏行数。
     pub dirty: usize,
@@ -439,6 +445,7 @@ pub struct DataCallbacks {
 
 /// 一行在网格里的可编辑数据。
 pub(crate) struct DataRow {
+    id: RowId,
     /// 行号（1 起）。
     number: u64,
     /// 显示单元格。
@@ -798,7 +805,11 @@ fn detail_cell_factory(page: &Rc<DataPage>, index: usize) -> gtk::SignalListItem
                     return;
                 }
                 gesture.set_state(gtk::EventSequenceState::Claimed);
-                let Some(row) = page.detail_row.get() else {
+                let Some(row) = page
+                    .detail_row
+                    .get()
+                    .and_then(|id| page.resolve_detail_row(id))
+                else {
                     return;
                 };
                 page.open_editor(
@@ -1121,8 +1132,8 @@ pub struct DataPage {
     detail_store: gio::ListStore,
     /// 「字段 / 值」视图的表格（列在 `Rc<Self>` 建好后才挂：编辑回调要持有页面）。
     detail_grid: gtk::ColumnView,
-    /// 详情视图当前讲的是第几行（`None` = 不在详情视图 / 没有行）。
-    detail_row: Cell<Option<usize>>,
+    /// 当前字段/值视图的稳定行身份。
+    detail_row: Cell<Option<RowId>>,
     /// 当前展示形式（false = 按行浏览，默认）。
     detail_mode: Cell<bool>,
     banner: adw::Banner,
@@ -1144,8 +1155,10 @@ pub struct DataPage {
     /// 内容区：占位页 / 数据网格。
     content: gtk::Stack,
     placeholder: adw::StatusPage,
-    /// 多选（Ctrl/Shift）：选中行数 ≥ 1；删除按批量语义提交。
+    /// Native projection of an explicit Rows selection.
     selection: gtk::MultiSelection,
+    mixed: RefCell<GridSelection>,
+    syncing_selection: Cell<bool>,
     store: DataRowStore,
     errors: gtk::ListBox,
     errors_scroll: gtk::ScrolledWindow,
@@ -1495,31 +1508,18 @@ impl DataPage {
         errors_scroll.set_visible(false);
 
         let store = DataRowStore::default();
-        // 多选（Ctrl/Shift）：状态栏显示 `N selected`，删除按批量语义提交。
+        // GTK keeps its native row selection and accessibility model.
         let selection = gtk::MultiSelection::new(Some(store.clone()));
         let grid = gtk::ColumnView::new(Some(selection.clone()));
         grid.set_show_row_separators(true);
         grid.set_show_column_separators(true);
         grid.set_reorderable(false);
+        grid.set_tab_behavior(gtk::ListTabBehavior::Item);
         grid.add_css_class("sqarvo-grid");
         grid.add_css_class("sqarvo-data-grid");
         grid.update_property(&[gtk::accessible::Property::Label(l10n::t(
             "data_page.grid_name",
         ))]);
-        // ESC 取消行选中（v0.2.5）：与查询结果区同一行为。
-        {
-            let selection = selection.clone();
-            let keys = gtk::EventControllerKey::new();
-            keys.connect_key_pressed(move |_, keyval, _, _| {
-                if keyval == gtk::gdk::Key::Escape {
-                    selection.unselect_all();
-                    return glib::Propagation::Stop;
-                }
-                glib::Propagation::Proceed
-            });
-            grid.add_controller(keys);
-        }
-
         // 横向滚动条必须**常驻可见**：GTK4 默认的 overlay 滚动条会在指针离开后
         // 淡出，宽表在「默认窗口滚动到最右 → 最大化」后只剩几十像素可滚，用户既看
         // 不到条也回不到第一列（workspace-model §6 要求横向滚动条始终可用）。
@@ -1547,6 +1547,9 @@ impl DataPage {
         detail_grid.set_show_column_separators(true);
         detail_grid.set_reorderable(false);
         detail_grid.add_css_class("sqarvo-grid");
+        detail_grid.update_property(&[gtk::accessible::Property::Label(l10n::t(
+            "data_page.detail_grid_name",
+        ))]);
         let detail_scroll = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Automatic)
             .vscrollbar_policy(gtk::PolicyType::Automatic)
@@ -1755,6 +1758,8 @@ impl DataPage {
             content: stack.clone(),
             placeholder: placeholder.clone(),
             selection: selection.clone(),
+            mixed: RefCell::default(),
+            syncing_selection: Cell::new(false),
             store,
             errors,
             errors_scroll,
@@ -1947,19 +1952,7 @@ impl DataPage {
                 (page.callbacks.backend_failure)();
             });
         }
-        {
-            let page = Rc::clone(&page);
-            page.selection
-                .clone()
-                .connect_selection_changed(move |_, _, _| {
-                    page.update_buttons();
-                    // 「字段 / 值」视图说的是**某一行**：选中集空了就退回按行浏览，
-                    // 否则屏幕上会留着一份已经不属于任何一行的详情。
-                    if page.detail_mode.get() && page.selected_rows().is_empty() {
-                        page.set_detail_mode(false);
-                    }
-                });
-        }
+        page.install_grid_selection();
 
         // 「字段 / 值」视图的两列在这里挂：cell 工厂要捕获 `Rc<Self>`（双击编辑
         // 走的是网格同一个 `open_editor`），而 `Rc<Self>` 在构造函数末尾才存在。
@@ -2123,6 +2116,9 @@ impl DataPage {
     /// 与导出同一份字面量口径（NULL / 数字 / 带引号的文本 / BLOB 写 NULL），
     /// 差别只是多行合成一条语句——粘进编辑器就能执行。
     pub fn copy_selected_as_insert(&self) -> Result<usize, String> {
+        if !self.copy_insert_available() {
+            return Err(l10n::t("data_page.copy_no_selection").to_owned());
+        }
         let rows = self.selected_values();
         if rows.is_empty() {
             return Err(l10n::t("data_page.copy_no_selection").to_owned());
@@ -2141,12 +2137,23 @@ impl DataPage {
         Ok(rows.len())
     }
 
-    /// 「字段 / 值」视图是否可用：有数据且选中了行。
+    fn copy_insert_available(&self) -> bool {
+        self.state.get() != DataState::Disconnected
+            && self.selected_rows().into_iter().any(|index| {
+                self.draft
+                    .borrow()
+                    .as_ref()
+                    .and_then(|draft| draft.rows().get(index))
+                    .is_some_and(|row| !row.removed)
+            })
+    }
+
+    /// 「字段 / 值」视图是否可用：选择能解析出有效行。
     ///
     /// 只读连接也允许——它只是换一种看法，不写库。
     #[must_use]
     fn detail_available(&self) -> bool {
-        self.draft.borrow().is_some() && !self.selected_rows().is_empty()
+        self.draft.borrow().is_some() && self.selected_detail_row().is_some()
     }
 
     /// 当前是否在「字段 / 值」视图。
@@ -2157,7 +2164,7 @@ impl DataPage {
 
     /// 切换数据网格的展示形式（状态栏分页器左侧那枚按钮 / `RowOp::ToggleDetail` 同一入口）。
     ///
-    /// - 按行浏览 → 单行详情：需要**选中一行**，缺选中时状态行如实说明（不静默无视点击）。
+    /// - 按行浏览 → 单行详情：当前选择必须能解析出有效的行。
     /// - 单行详情 → 按行浏览：随时可切回，不动数据、不动选中。
     pub fn toggle_detail_view(self: &Rc<Self>) {
         if self.detail_mode.get() {
@@ -2165,7 +2172,7 @@ impl DataPage {
             self.note_action(l10n::t("data_page.detail_back"));
             return;
         }
-        let Some(index) = self.selected_rows().first().copied() else {
+        let Some(index) = self.selected_detail_row() else {
             self.set_status(l10n::t("data_page.detail_need_selection"), "warning");
             return;
         };
@@ -2183,6 +2190,7 @@ impl DataPage {
         if self.detail_mode.replace(on) == on {
             return;
         }
+        self.invalidate_grid_editor();
         self.view_stack
             .set_visible_child_name(if on { "detail" } else { "grid" });
         // 只打真实切换结果：截图看不出「栈里哪一页在显示」时，这行是唯一能断言的证据。
@@ -2200,22 +2208,18 @@ impl DataPage {
 
     /// 把第 `index` 行的当前值填进「字段 / 值」视图（字段名 + 显示文本，与网格同一份）。
     fn fill_detail(&self, index: usize) {
-        self.detail_row.set(Some(index));
+        self.detail_row.set(self.grid_row_id(index));
         self.detail_store.remove_all();
         let columns = self.columns.borrow().clone();
-        let draft = self.draft.borrow();
-        let Some(draft) = draft.as_ref() else {
+        let Some(row) = self.store.row(index) else {
             return;
         };
-        let Some(row) = draft.rows().get(index) else {
-            return;
-        };
+        let row = row.borrow();
         for (position, column) in columns.iter().enumerate() {
-            // 与网格同一份显示文本：NULL 是 `NULL`、空串留白、类型样式不影响文本。
             let value = row
-                .current
+                .cells
                 .get(position)
-                .map_or_else(|| "NULL".to_owned(), |cell| format_cell(cell).text);
+                .map_or_else(|| "NULL".to_owned(), |cell| cell.text.clone());
             self.detail_store
                 .append(&glib::BoxedAnyObject::new((column.name.clone(), value)));
         }
@@ -2234,35 +2238,18 @@ impl DataPage {
         eprintln!("[data] 详情第 {} 行：{}", index + 1, summary.join(" · "));
     }
 
-    /// 数据行右键菜单：删除行 / 复制为 ▸ 复制为 INSERT。
-    ///
-    /// 右键落在未选中的行上时先把它选中（与常见客户端一致）；已经多选时保留多选，
-    /// 菜单里的动作因此永远作用于**当前选中集**。
-    ///
-    /// 菜单用**纯控件**搭（不用 `gio::Menu` + action 名）：v0.2.5 首版用 `PopoverMenu`
-    /// 绑 `row.delete-row`，条目点下去没有任何反应——action 解析失败时 GTK 既不报错
-    /// 也不提示，界面上看不出区别。这里每个条目直接连闭包，与对象树右键菜单同一套做法。
-    fn show_row_menu(self: &Rc<Self>, position: usize, anchor: &gtk::Widget, x: f64, y: f64) {
-        if self.draft.borrow().is_none() {
+    /// Open the existing row actions for an explicit, current Rows selection.
+    fn show_row_menu(self: &Rc<Self>, position: usize, x: f64, y: f64) {
+        if self.draft.borrow().is_none() || self.selected_rows().is_empty() {
             return;
         }
-        if let Ok(position) = u32::try_from(position)
-            && !self.selection.is_selected(position)
-        {
-            self.select_only(position as usize);
-        }
-        // 同对象树：先让出槽位再 popdown；摘控件树交给 `ContextMenu` 在 idle 里做
-        // （closed 里同步 unparent 会让条目动作解析不到，见 context_menu 模块文档）。
-        let previous = self.row_menu.borrow_mut().take();
-        if let Some(previous) = previous {
-            previous.popdown();
-        }
+        self.close_row_menu();
 
         // 原生 `GtkPopoverMenu`（与系统右键菜单同一套外观与键盘操作）：
         // 「删除行」与「复制为 ▸ 复制为 INSERT」都是 action，禁用态由 `set_enabled` 交给
         // GTK 画灰——不再自绘按钮列表（那套样式与系统菜单不一致）。
         let delete_enabled = self.delete_available();
-        let copy_enabled = !self.selected_rows().is_empty();
+        let copy_enabled = self.copy_insert_available();
         {
             let page = Rc::clone(self);
             let delete = crate::context_menu::Entry::action(
@@ -2270,7 +2257,12 @@ impl DataPage {
                 delete_enabled,
                 {
                     let page = Rc::clone(&page);
-                    Rc::new(move || page.delete_selected_row())
+                    let guard = page.current_row_menu_guard();
+                    Rc::new(move || {
+                        if guard(&page) {
+                            page.delete_selected_row();
+                        }
+                    })
                 },
             );
             let copy = crate::context_menu::Entry::action(
@@ -2278,13 +2270,19 @@ impl DataPage {
                 copy_enabled,
                 {
                     let page = Rc::clone(&page);
-                    Rc::new(move || match page.copy_selected_as_insert() {
-                        Ok(rows) => page.note_action(&l10n::tf_n(
-                            "data_page.copy_copied",
-                            i64::try_from(rows).unwrap_or(i64::MAX),
-                            &[("rows", rows.to_string())],
-                        )),
-                        Err(reason) => page.set_status(&reason, "warning"),
+                    let guard = page.current_row_menu_guard();
+                    Rc::new(move || {
+                        if !guard(&page) {
+                            return;
+                        }
+                        match page.copy_selected_as_insert() {
+                            Ok(rows) => page.note_action(&l10n::tf_n(
+                                "data_page.copy_copied",
+                                i64::try_from(rows).unwrap_or(i64::MAX),
+                                &[("rows", rows.to_string())],
+                            )),
+                            Err(reason) => page.set_status(&reason, "warning"),
+                        }
                     })
                 },
             );
@@ -2296,16 +2294,7 @@ impl DataPage {
                     vec![copy],
                 ),
             ];
-            // 点击点换算到网格坐标系（popover 挂在网格上）。
-            let point = anchor
-                .compute_point(&self.grid, &gtk::graphene::Point::new(x as f32, y as f32))
-                .unwrap_or_else(|| gtk::graphene::Point::new(0.0, 0.0));
-            let menu = crate::context_menu::ContextMenu::popup(
-                &self.grid,
-                f64::from(point.x()),
-                f64::from(point.y()),
-                entries,
-            );
+            let menu = crate::context_menu::ContextMenu::popup(&self.grid, x, y, entries);
             let page = Rc::clone(self);
             let this = Rc::downgrade(&menu);
             menu.connect_closed(move || {
@@ -2338,12 +2327,7 @@ impl DataPage {
             return Err(format!("第 {row} 行不存在（共 {count} 行）"));
         }
         self.select_only(index);
-        self.show_row_menu(
-            index,
-            &self.grid.clone().upcast::<gtk::Widget>(),
-            40.0,
-            40.0,
-        );
+        self.show_row_menu(index, 40.0, 40.0);
         Ok(())
     }
 
@@ -2810,6 +2794,7 @@ impl DataPage {
     }
 
     fn publish_column_visibility(self: &Rc<Self>) {
+        self.change_grid_fields();
         self.sync_column_visibility();
         self.refresh_header_tooltips();
         self.update_columns_count();
@@ -3514,6 +3499,7 @@ impl DataPage {
         self.insert.replace(Some(draft));
         let cells = self.insert_cells();
         self.store.append(vec![DataRow {
+            id: self.allocate_grid_row(),
             // 行号 0 = 尚未落库；提交成功后按返回的主键定位再赋予真实行号。
             number: 0,
             cells,
@@ -3596,7 +3582,7 @@ impl DataPage {
             row.borrow_mut().cells = cells;
         }
         if index < usize::try_from(count).unwrap_or(0) {
-            self.store.notify_row(index);
+            self.refresh_grid_row_binding(index);
         }
     }
 
@@ -3643,6 +3629,12 @@ impl DataPage {
     }
 
     fn after_insert_edit(self: &Rc<Self>, column: usize, shown: &str) {
+        if self.detail_mode.get()
+            && let Some(row) = self.selected_detail_row()
+            && self.insert_index() == Some(row)
+        {
+            self.fill_detail(row);
+        }
         let (name, summary) = {
             let guard = self.insert.borrow();
             let Some(draft) = guard.as_ref() else {
@@ -3666,7 +3658,12 @@ impl DataPage {
     }
 
     /// 打开新行某列的编辑态（与已有行的编辑器分开：多了「省略」这一态）。
-    fn open_insert_editor(self: &Rc<Self>, column: usize, anchor: &gtk::Widget) {
+    fn open_insert_editor(
+        self: &Rc<Self>,
+        target: EditTarget,
+        column: usize,
+        anchor: &gtk::Widget,
+    ) {
         let (
             initial,
             column_name,
@@ -3832,7 +3829,9 @@ impl DataPage {
             let error = error.clone();
             apply.connect_clicked(move |_| {
                 let text = entry.text();
-                let result = if omit_check.is_active() {
+                let result = if let Err(error) = page.resolve_edit_target(target) {
+                    Err(error)
+                } else if omit_check.is_active() {
                     page.apply_insert_omit(column)
                 } else if null_check.is_active() {
                     page.apply_insert_null(column)
@@ -4029,7 +4028,7 @@ impl DataPage {
             self.size_row_number();
         }
         self.insert.replace(None);
-        self.store.notify_row(index);
+        self.refresh_grid_row_binding(index);
         self.select_only(index);
         if let Ok(index) = u32::try_from(index) {
             self.grid
@@ -4084,7 +4083,7 @@ impl DataPage {
             return;
         }
         self.insert.replace(None);
-        self.store.drop_last();
+        self.drop_grid_draft();
         self.after_insert_batch.replace(None);
     }
 
@@ -4661,10 +4660,7 @@ impl DataPage {
             return Err("当前没有可多选的行".to_owned());
         }
         let count = count.min(available);
-        for position in 0..count {
-            self.selection
-                .select_item(u32::try_from(position).unwrap_or(0), false);
-        }
+        self.select_grid_rows(0, count.checked_sub(1).unwrap_or(available));
         Ok(self.selected_rows().len())
     }
 
@@ -4747,7 +4743,7 @@ impl DataPage {
         self.set_detail_mode(false);
         self.banner.set_revealed(false);
         self.errors_scroll.set_visible(false);
-        self.store.clear();
+        self.replace_grid_page();
         self.clear_columns();
         self.draft.replace(None);
         self.pending_batch.replace(None);
@@ -4888,7 +4884,7 @@ impl DataPage {
             && *self.columns.borrow() == open.columns
             && !self.header_columns.borrow().is_empty();
         self.set_detail_mode(false);
-        self.store.clear();
+        self.replace_grid_page();
         self.insert.replace(None);
         self.after_insert_batch.replace(None);
         self.driver_id.replace(open.driver_id.clone());
@@ -4907,6 +4903,7 @@ impl DataPage {
             self.build_columns(&open.columns);
             self.publish_column_choices();
         }
+        self.change_grid_fields();
         self.sync_column_visibility();
         self.refresh_header_titles();
         self.refresh_header_tooltips();
@@ -4927,7 +4924,11 @@ impl DataPage {
         );
         self.draft.replace(Some(draft));
 
-        let rows: Vec<DataRow> = open.rows.iter().map(DataRow::from_table_row).collect();
+        let rows: Vec<DataRow> = open
+            .rows
+            .iter()
+            .map(|row| DataRow::from_table_row(self.allocate_grid_row(), row))
+            .collect();
         let count = rows.len();
         self.page_max_number
             .set(rows.last().map_or(0, |row| row.number));
@@ -5120,6 +5121,7 @@ impl DataPage {
                 self.refresh_row(target.row);
             }
         }
+        self.sync_selection_detail();
         self.show_failures(&failures);
 
         let dirty = self
@@ -5339,6 +5341,7 @@ impl DataPage {
         self.sync_badge();
         self.has_more.set(false);
         self.set_state(DataState::Disconnected);
+        self.invalidate_grid_targets();
         let text = if unconfirmed {
             l10n::tf(
                 "data_page.txn_unconfirmed_notice",
@@ -5583,6 +5586,7 @@ impl DataPage {
     pub fn status_snapshot(&self) -> StatusSnapshot {
         let pager = self.pager.get();
         let capabilities = self.capabilities.get();
+        let (selection_mode, selected_count) = self.selection_summary();
         StatusSnapshot {
             state: self.state.get(),
             table: self.table.borrow().clone(),
@@ -5591,7 +5595,8 @@ impl DataPage {
             page_count: pager.page_count(),
             total_text: capabilities.totals().then(|| pager.total.text()).flatten(),
             position_text: pager.position_text(),
-            selected_count: self.selected_rows().len(),
+            selection_mode,
+            selected_count,
             dirty: self
                 .draft
                 .borrow()
@@ -5735,7 +5740,24 @@ impl DataPage {
                 self.state.get(),
                 DataState::Ready | DataState::Empty | DataState::Error
             );
-        editing_enabled && !self.selected_rows().is_empty() && !self.operation_in_flight()
+        editing_enabled
+            && !self.operation_in_flight()
+            && self
+                .selected_rows()
+                .into_iter()
+                .any(|index| self.row_is_deletable(index))
+    }
+
+    fn row_is_deletable(&self, index: usize) -> bool {
+        self.draft
+            .borrow()
+            .as_ref()
+            .and_then(|draft| draft.rows().get(index))
+            .is_some_and(|row| !row.removed && !row.key.is_empty())
+            && self
+                .store
+                .row(index)
+                .is_some_and(|row| !row.borrow().missing)
     }
 
     /// 为什么行操作一个都不能点（状态栏 tooltip 用，按当前状态给具体原因）。
@@ -5997,21 +6019,22 @@ impl DataPage {
             self.set_status(&reason, "warning");
             return;
         }
+        if self.operation_in_flight() {
+            return;
+        }
         let mut selected = self.selected_rows();
         if selected.is_empty() {
             self.set_status(l10n::t("data_page.select_row_hint"), "warning");
             return;
         }
-        // 新行占位行不在删除范围内：它还没落库，只能「放弃更改」。
-        if let Some(insert) = self.insert_index() {
-            selected.retain(|index| *index != insert);
-        }
-        if selected.is_empty() {
+        if selected.len() == 1 && self.insert_index() == selected.first().copied() {
             self.set_status(l10n::t("data_page.insert_row_delete_hint"), "warning");
             return;
         }
-        // 从后往前删：`TableDraft` 的行下标在删除时不会重排，但从后往前更不容易错。
-        selected.sort_unstable();
+        if !self.delete_available() {
+            return;
+        }
+        selected.retain(|index| self.row_is_deletable(*index));
         let mut deleted = 0usize;
         let mut first_error: Option<String> = None;
         for index in selected.iter().rev() {
@@ -6065,21 +6088,15 @@ impl DataPage {
         l10n::tf("data_page.delete_note", &[("number", number.to_string())])
     }
 
-    /// 选中行（升序下标）；多选时状态栏显示 `N selected`。
+    /// Resolve explicit Rows members in the order of the currently loaded page.
     #[must_use]
     pub fn selected_rows(&self) -> Vec<usize> {
-        let count = self.selection.n_items();
-        (0..count)
-            .filter(|position| self.selection.is_selected(*position))
-            .filter_map(|position| usize::try_from(position).ok())
-            .collect()
+        self.selected_grid_rows()
     }
 
     /// 只选中一行（清掉其它选择）。
     fn select_only(&self, index: usize) {
-        if let Ok(position) = u32::try_from(index) {
-            self.selection.select_item(position, true);
-        }
+        self.select_grid_rows(index, index);
     }
 
     /// 开始事务（先选隔离级别，见 [`Self::open_txn_chooser`]）。
@@ -6196,9 +6213,12 @@ impl DataPage {
             self.set_status(&reason, "warning");
             return;
         }
+        let Some(target) = self.capture_edit_target(row, column) else {
+            return;
+        };
         // 新行用另一套编辑器：多一个「省略（交给数据库默认值）」态。
         if self.insert_index() == Some(row) {
-            self.open_insert_editor(column, anchor);
+            self.open_insert_editor(target, column, anchor);
             return;
         }
         let (initial, column_name, type_label, nullable, field) = {
@@ -6240,9 +6260,12 @@ impl DataPage {
 
         let page = Rc::clone(self);
         let on_apply: Rc<dyn Fn(Option<String>) -> Result<(), String>> =
-            Rc::new(move |value: Option<String>| match value {
-                None => page.apply_cell_null(row, column),
-                Some(text) => page.apply_cell_text(row, column, &text),
+            Rc::new(move |value: Option<String>| {
+                let (row, column) = page.resolve_edit_target(target)?;
+                match value {
+                    None => page.apply_cell_null(row, column),
+                    Some(text) => page.apply_cell_text(row, column, &text),
+                }
             });
         open_cell_editor(
             anchor,
@@ -6351,7 +6374,7 @@ impl DataPage {
 
     fn after_edit(self: &Rc<Self>, row: usize, column: usize) {
         // 详情视图正在讲这一行：改完立刻按当前值重填（否则屏幕还显示旧值）。
-        if self.detail_mode.get() && self.detail_row.get() == Some(row) {
+        if self.detail_mode.get() && self.detail_row.get() == self.grid_row_id(row) {
             self.fill_detail(row);
         }
         let (number, column_name, text) = {
@@ -6425,25 +6448,24 @@ impl DataPage {
         }
     }
 
-    /// QA：标记删除一行（与「删除选中行」同一条草稿路径）。
+    /// QA 显式指定数据行时，经同一选择和删除命令标记草稿。
     pub fn qa_delete_row(self: &Rc<Self>, row: usize) -> Result<(), String> {
         if self.is_read_only() {
             return Err(self
                 .read_only_reason()
-                .unwrap_or_else(|| "只读状态：不能删除".to_owned()));
+                .unwrap_or_else(|| l10n::t("data_page.delete_readonly").to_owned()));
         }
-        let mut guard = self.draft.borrow_mut();
-        let Some(draft) = guard.as_mut() else {
-            return Err("尚未打开表".to_owned());
-        };
-        draft.delete_row(row)?;
-        drop(guard);
-        self.refresh_row(row);
-        // 与用户点「删除」单行时同一条出口：结果收进状态圆点 tooltip，可见消息清空。
-        let note = self.delete_note(row);
-        self.note_action(&note);
-        self.update_dirty_label();
-        self.update_buttons();
+        if self.selection_summary().0 == SelectionMode::Cells {
+            return Err(l10n::t("data_page.select_row_hint").to_owned());
+        }
+        if self.operation_in_flight() {
+            return Err(l10n::t("data_page.txn_action_busy").to_owned());
+        }
+        if !self.row_is_deletable(row) {
+            return Err(l10n::t("data_page.row_missing").to_owned());
+        }
+        self.select_only(row);
+        self.delete_selected_row();
         Ok(())
     }
 
@@ -6612,21 +6634,16 @@ impl DataPage {
             }
             label.set_tooltip_text(Some(&tooltip));
             label.update_property(&[gtk::accessible::Property::Description(&tooltip)]);
-            // The first column binds while ColumnView is still assembling the row.
-            // Resolve and wire the native row only after that pass finishes.
-            let page = page.clone();
-            let item = list_item.downgrade();
-            glib::idle_add_local_once(move || {
-                if let (Some(page), Some(item)) = (page.upgrade(), item.upgrade())
-                    && item.position() < page.store.n_items()
-                    && let Some(label) = item.child().and_downcast::<gtk::Label>()
-                {
-                    page.wire_row_menu(&item, &label);
-                }
-            });
+            if let Some(page) = page.upgrade() {
+                page.bind_grid_selection(&label, row.id, None);
+            }
         });
-        number_factory.connect_unbind(|_, item| {
+        let page = Rc::downgrade(self);
+        number_factory.connect_unbind(move |_, item| {
             if let Some(label) = Self::grid_item_label(item) {
+                if let Some(page) = page.upgrade() {
+                    page.unbind_grid_selection(&label);
+                }
                 label.set_text("");
                 label.set_tooltip_text(None);
                 label.remove_css_class("sqarvo-dirty");
@@ -6974,48 +6991,18 @@ impl DataPage {
 
     fn cell_factory(self: &Rc<Self>, column_index: usize) -> gtk::SignalListItemFactory {
         let factory = gtk::SignalListItemFactory::new();
-        // 手势在 **setup** 里挂一次，位置在按下时读 `list_item.position()`：
-        // 挂到 bind 里会随每次重绑累积控制器，而且闭包捕获的是**旧的**行号
-        // （滚动后右键会打到别的行）。
-        {
-            let page = Rc::downgrade(self);
-            factory.connect_setup(move |_, list_item| {
-                let Some(list_item) = list_item.downcast_ref::<gtk::ListItem>() else {
-                    return;
-                };
-                let label = gtk::Label::new(None);
-                label.set_xalign(0.0);
-                label.set_single_line_mode(true);
-                label.set_ellipsize(gtk::pango::EllipsizeMode::End);
-                label.add_css_class("sqarvo-cell");
-                list_item.set_child(Some(&label));
-
-                // 双击 → 进入单元格编辑（单击只做「选中一行」）。
-                {
-                    let page = page.clone();
-                    let item = list_item.downgrade();
-                    let gesture = gtk::GestureClick::new();
-                    gesture.set_button(1);
-                    gesture.connect_pressed(move |gesture, presses, _, _| {
-                        let (Some(page), Some(item), Some(click_target)) =
-                            (page.upgrade(), item.upgrade(), gesture.widget())
-                        else {
-                            return;
-                        };
-                        if presses != 2 || item.position() >= page.store.n_items() {
-                            return;
-                        }
-                        gesture.set_state(gtk::EventSequenceState::Claimed);
-                        page.open_editor(
-                            usize::try_from(item.position()).unwrap_or(usize::MAX),
-                            column_index,
-                            &click_target,
-                        );
-                    });
-                    label.add_controller(gesture);
-                }
-            });
-        }
+        factory.connect_setup(|_, list_item| {
+            let Some(list_item) = list_item.downcast_ref::<gtk::ListItem>() else {
+                return;
+            };
+            let label = gtk::Label::new(None);
+            label.set_xalign(0.0);
+            label.set_single_line_mode(true);
+            label.set_ellipsize(gtk::pango::EllipsizeMode::End);
+            label.add_css_class("sqarvo-cell");
+            list_item.set_child(Some(&label));
+        });
+        let page = Rc::downgrade(self);
         factory.connect_bind(move |_, list_item| {
             let Some(list_item) = list_item.downcast_ref::<gtk::ListItem>() else {
                 return;
@@ -7053,6 +7040,9 @@ impl DataPage {
             } else if row.dirty.get(column_index).copied().unwrap_or(false) {
                 label.add_css_class("sqarvo-cell-dirty");
             }
+            if let Some(page) = page.upgrade() {
+                page.bind_grid_selection(&label, row.id, Some(column_index));
+            }
             let mut tooltip = cell.tooltip.clone();
             if cell.truncated {
                 tooltip.push('\n');
@@ -7067,41 +7057,16 @@ impl DataPage {
                 label.update_property(&[gtk::accessible::Property::Description(&tooltip)]);
             }
         });
-        factory.connect_unbind(|_, item| {
+        let page = Rc::downgrade(self);
+        factory.connect_unbind(move |_, item| {
             if let Some(label) = Self::grid_item_label(item) {
+                if let Some(page) = page.upgrade() {
+                    page.unbind_grid_selection(&label);
+                }
                 Self::reset_grid_cell(&label);
             }
         });
         factory
-    }
-
-    /// Bind the row menu to the column that stays visible when all data columns are hidden.
-    fn wire_row_menu(self: &Rc<Self>, item: &gtk::ListItem, label: &gtk::Label) {
-        let Some(row) = label.parent().and_then(|cell| cell.parent()) else {
-            return;
-        };
-        if row.has_css_class("sqarvo-row-menu-host") {
-            return;
-        }
-        row.add_css_class("sqarvo-row-menu-host");
-        let page = Rc::downgrade(self);
-        let item = item.downgrade();
-        let gesture = gtk::GestureClick::new();
-        gesture.set_button(3);
-        gesture.connect_pressed(move |gesture, _, x, y| {
-            let (Some(page), Some(item), Some(anchor)) =
-                (page.upgrade(), item.upgrade(), gesture.widget())
-            else {
-                return;
-            };
-            let position = item.position();
-            if position >= page.store.n_items() {
-                return;
-            }
-            gesture.set_state(gtk::EventSequenceState::Claimed);
-            page.show_row_menu(position as usize, &anchor, x, y);
-        });
-        row.add_controller(gesture);
     }
 
     fn clear_columns(&self) {
@@ -7167,7 +7132,7 @@ impl DataPage {
             }
         }
         if index < usize::try_from(count).unwrap_or(0) {
-            self.store.notify_row(index);
+            self.refresh_grid_row_binding(index);
         }
     }
 
@@ -7703,8 +7668,9 @@ impl DataPage {
 }
 
 impl DataRow {
-    fn from_table_row(row: &TableRow) -> Self {
+    fn from_table_row(id: RowId, row: &TableRow) -> Self {
         Self {
+            id,
             number: row.number,
             cells: row.cells.clone(),
             dirty: vec![false; row.cells.len()],
@@ -7835,6 +7801,21 @@ pub(crate) fn reload_css() {
 mod top_toolbar_tests {
     use super::*;
 
+    fn test_page() -> Rc<DataPage> {
+        DataPage::new(DataCallbacks {
+            browse_to: Rc::new(|_| {}),
+            set_browse: Rc::new(|_, _, _| {}),
+            apply: Rc::new(|_, _, _| {}),
+            cancel_submit: Rc::new(|| {}),
+            begin: Rc::new(|_| {}),
+            commit_txn: Rc::new(|| {}),
+            rollback_txn: Rc::new(|| {}),
+            reload: Rc::new(|| {}),
+            backend_failure: Rc::new(|| {}),
+            on_column: Rc::new(|_, _| {}),
+        })
+    }
+
     fn wait_for_toolbar(predicate: impl Fn() -> bool) {
         let context = glib::MainContext::default();
         let deadline = Instant::now() + std::time::Duration::from_secs(4);
@@ -7846,6 +7827,104 @@ mod top_toolbar_tests {
                 );
                 glib::timeout_future(std::time::Duration::from_millis(10)).await;
             }
+        });
+    }
+
+    #[test]
+    #[ignore = "requires the isolated GTK display"]
+    fn stale_grid_commands_reject_reused_positions() {
+        gtk::test_synced(|| {
+            adw::init().unwrap();
+            crate::icons::install();
+            let page = test_page();
+            let other = test_page();
+            let mut field = TableColumn::from_meta(&crate::proto::common::v1::ColumnMeta {
+                name: "value".to_owned(),
+                r#type: Some(crate::proto::common::v1::ColumnType {
+                    kind: crate::proto::common::v1::ColumnTypeKind::ColumnTypeText as i32,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            });
+            field.primary_key_position = Some(1);
+            let value = crate::table_data::parse_cell_input("first", &field).unwrap();
+            let mut open = TableOpen {
+                table: TableEntry {
+                    reference: ObjectRef {
+                        session_id: "test-session-first".to_owned(),
+                        name: "first_table".to_owned(),
+                        ..Default::default()
+                    },
+                    display_name: "first_table".to_owned(),
+                    kind: ObjectKind::Table,
+                },
+                columns: vec![field],
+                rows: vec![TableRow {
+                    number: 1,
+                    cells: vec![format_cell(&value)],
+                    edit_texts: vec!["first".to_owned()],
+                    values: vec![value],
+                }],
+                has_more: false,
+                read_only: false,
+                read_only_reason: ReadOnlyReason::Unspecified,
+                ordering: RowOrder::Unspecified,
+                driver_id: Some("sqlite".to_owned()),
+                capabilities: Vec::new(),
+                offset: 0,
+                page_size: 500,
+                total_rows: 1,
+                total_kind: 0,
+                total_skipped: false,
+            };
+            let root = gtk::Stack::new();
+            root.add_named(page.widget(), Some("first"));
+            root.add_named(other.widget(), Some("other"));
+            let window = gtk::Window::builder()
+                .default_width(960)
+                .default_height(600)
+                .child(&root)
+                .build();
+            page.show_browse(open.clone(), None);
+            other.show_browse(open.clone(), None);
+            window.present();
+            wait_for_toolbar(|| page.grid.is_mapped());
+
+            page.select_only(0);
+            let edit = page.capture_edit_target(0, 0).unwrap();
+            let row_menu = page.current_row_menu_guard();
+            assert_eq!(page.resolve_edit_target(edit), Ok((0, 0)));
+            assert!(row_menu(&page));
+            assert!(!row_menu(&other));
+
+            root.set_visible_child_name("other");
+            wait_for_toolbar(|| other.grid.is_mapped() && !page.grid.is_mapped());
+            assert!(other.resolve_edit_target(edit).is_err());
+            assert!(!row_menu(&page));
+            root.set_visible_child_name("first");
+            wait_for_toolbar(|| page.grid.is_mapped());
+            assert_eq!(page.selected_rows(), vec![0]);
+            assert!(page.resolve_edit_target(edit).is_err());
+            assert!(!row_menu(&page));
+
+            let edit = page.capture_edit_target(0, 0).unwrap();
+            let row_menu = page.current_row_menu_guard();
+            page.visibility.borrow_mut().set_visible(0, false);
+            page.change_grid_fields();
+            assert_eq!(page.selected_rows(), vec![0]);
+            assert!(page.resolve_edit_target(edit).is_err());
+            assert!(!row_menu(&page));
+
+            let edit = page.capture_edit_target(0, 0).unwrap();
+            let row_menu = page.current_row_menu_guard();
+            open.table.reference.session_id = "test-session-replaced".to_owned();
+            page.show_browse(open, None);
+            page.select_only(0);
+            assert_eq!(page.selected_rows(), vec![0]);
+            assert!(page.resolve_edit_target(edit).is_err());
+            assert!(!row_menu(&page));
+            assert_eq!(page.pending_change_count(), 0);
+            window.close();
         });
     }
 
@@ -7882,18 +7961,7 @@ mod top_toolbar_tests {
                     "{icon} must use symbolic recoloring"
                 );
             }
-            let page = DataPage::new(DataCallbacks {
-                browse_to: Rc::new(|_| {}),
-                set_browse: Rc::new(|_, _, _| {}),
-                apply: Rc::new(|_, _, _| {}),
-                cancel_submit: Rc::new(|| {}),
-                begin: Rc::new(|_| {}),
-                commit_txn: Rc::new(|| {}),
-                rollback_txn: Rc::new(|| {}),
-                reload: Rc::new(|| {}),
-                backend_failure: Rc::new(|| {}),
-                on_column: Rc::new(|_, _| {}),
-            });
+            let page = test_page();
             for (tool, entry) in TopTool::ALL.into_iter().zip(&page.more_entries) {
                 let header = page
                     .tool_popover(tool)

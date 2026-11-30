@@ -243,22 +243,35 @@ def _xtest_display():
         x11.XCloseDisplay(display)
 
 
-def press_keys(*names: str):
-    """Send a key chord to the focused control on the runner's private X server."""
-    with _xtest_display() as (x11, xtest, display):
-        x11.XStringToKeysym.argtypes = [C.c_char_p]
-        x11.XStringToKeysym.restype = C.c_ulong
-        x11.XKeysymToKeycode.argtypes = [C.c_void_p, C.c_ulong]
-        x11.XKeysymToKeycode.restype = C.c_ubyte
-        xtest.XTestFakeKeyEvent.argtypes = [C.c_void_p, C.c_uint, C.c_int, C.c_ulong]
-        codes = [x11.XKeysymToKeycode(display, x11.XStringToKeysym(name.encode()))
-                 for name in names]
-        if not all(codes):
-            raise UIError(f"unmapped key chord: {names}")
-        for code in codes:
-            xtest.XTestFakeKeyEvent(display, code, True, 0)
+def _keycodes(x11, xtest, display, names):
+    x11.XStringToKeysym.argtypes = [C.c_char_p]
+    x11.XStringToKeysym.restype = C.c_ulong
+    x11.XKeysymToKeycode.argtypes = [C.c_void_p, C.c_ulong]
+    x11.XKeysymToKeycode.restype = C.c_ubyte
+    xtest.XTestFakeKeyEvent.argtypes = [C.c_void_p, C.c_uint, C.c_int, C.c_ulong]
+    codes = [x11.XKeysymToKeycode(display, x11.XStringToKeysym(name.encode()))
+             for name in names]
+    if not all(codes):
+        raise UIError(f"unmapped key chord: {names}")
+    return codes
+
+
+@contextmanager
+def _held_keys(x11, xtest, display, names):
+    codes = _keycodes(x11, xtest, display, names)
+    for code in codes:
+        xtest.XTestFakeKeyEvent(display, code, True, 0)
+    try:
+        yield
+    finally:
         for code in reversed(codes):
             xtest.XTestFakeKeyEvent(display, code, False, 0)
+
+
+def press_keys(*names: str):
+    """Send a key chord to the focused control on the runner's private X server."""
+    with _xtest_display() as (x11, xtest, display), _held_keys(x11, xtest, display, names):
+        pass
 
 
 def _pointer_origin():
@@ -321,14 +334,21 @@ def _mouse_button(xtest, display, button, pressed):
 
 
 def mouse_click(acc, *, button: int = 1, horizontal_fraction: float = 0.5,
-                vertical_fraction: float = 0.5, count: int = 1, within=None):
+                vertical_fraction: float = 0.5, count: int = 1, within=None, modifiers=()):
     """Click the AT-SPI bounds of a semantically located control."""
-    with _xtest_display() as (_, xtest, display):
+    with _xtest_display() as (x11, xtest, display):
         target = _pointer_target(acc, horizontal_fraction, vertical_fraction, within=within)
         _mouse_motion(xtest, display, target)
-        for _ in range(count):
-            _mouse_button(xtest, display, button, True)
-            _mouse_button(xtest, display, button, False)
+        with _held_keys(x11, xtest, display, modifiers):
+            for _ in range(count):
+                _mouse_button(xtest, display, button, True)
+                _mouse_button(xtest, display, button, False)
+
+
+def mouse_move(acc):
+    """Move the pointer to a live target without clicking."""
+    with _xtest_display() as (_, xtest, display):
+        _mouse_motion(xtest, display, _pointer_target(acc, 0.5))
 
 
 def mouse_click_surface(point):

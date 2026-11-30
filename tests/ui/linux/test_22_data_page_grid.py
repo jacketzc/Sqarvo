@@ -183,7 +183,7 @@ def cell_description(cell):
     return label.get_description()
 
 
-def edit_value(frame, name, value):
+def edit_value(frame, name, value, *, editor_title="编辑 value · TEXT", grid=None):
     focused = []
     event = "object:state-changed:focused"
     listener = Atspi.EventListener.new(
@@ -199,11 +199,24 @@ def edit_value(frame, name, value):
                      if A.role(item) in ("entry", "text") and "focused" in A.states(item)), None)
 
     try:
-        A.mouse_click(row_cell(frame, name), count=2, vertical_fraction=0.8)
+        node = row_cell(grid or frame, name)
+        previous = None
+        consecutive = 0
+
+        def settled_hit_target():
+            nonlocal previous, consecutive
+            bounds = Atspi.Component.get_extents(node, Atspi.CoordType.WINDOW)
+            current = (bounds.x, bounds.y, bounds.width, bounds.height)
+            consecutive = consecutive + 1 if previous == current else 0
+            previous = current
+            return bounds.width > 0 and bounds.height > 0 and consecutive >= 2
+
+        A.wait_until(settled_hit_target, 5, "编辑单元格的指针目标已就绪")
+        A.mouse_click(node, count=2, vertical_fraction=0.8)
         field = A.wait_until(focused_entry, 8, "编辑输入框取得焦点")
     finally:
         listener.deregister(event)
-    A.find_one(field.get_parent(), role_in=("label",), name="编辑 value · TEXT")
+    A.find_one(field.get_parent(), role_in=("label",), name=editor_title)
     A.set_text(field, value)
     A.click(button(field.get_parent(), "应用"))
 
@@ -243,6 +256,9 @@ def test_special_values_and_virtualized_rebinding(ui_instance):
         A.mouse_click(truncated, count=2, vertical_fraction=0.8)
         A.find_one(frame, role_in=("label",), name_contains="被服务端截断")
         expect(rpc_count(inst) == before, "截断保护零 RPC")
+        # Move through the header to dismiss the truncated cell's native tooltip
+        # before clicking the next row underneath it on X11.
+        A.mouse_move(header(frame, "value · TEXT"))
 
     with step("dirty_and_pending_delete_survive_virtual_rebind"):
         edit_value(frame, "edit-me", "edited-locally")
@@ -252,7 +268,7 @@ def test_special_values_and_virtualized_rebinding(ui_instance):
         A.mouse_click(edited)
         expect("尚未提交" in cell_description(row_cell(frame, "edited-locally")),
                "选中后仍保留脏格说明")
-        A.mouse_click(row_cell(frame, '""'))
+        A.mouse_click(row_cell(frame, "2"))
         A.click(A.find_one(frame, role_in=("button",), name_contains="删除选中行"))
         pending = row_cell(frame, "×2")
         expect("已标记删除" in cell_description(pending), "标删说明")
