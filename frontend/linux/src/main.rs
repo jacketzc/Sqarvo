@@ -35,6 +35,9 @@ mod result_edit;
 mod results;
 mod shell;
 mod signals;
+mod sql_editor;
+#[cfg(test)]
+mod sql_editor_tests;
 mod sql_page;
 mod startup;
 mod statements;
@@ -282,6 +285,7 @@ fn register_qa_options(app: &adw::Application) {
         "qa-data-fail-txn",
         "qa-data-replay-cancelled",
         "qa-layout-audit",
+        "qa-sql-editor-probe",
         "qa-sql-layout-probe",
         "qa-sql-layout-container",
         "qa-export-hold",

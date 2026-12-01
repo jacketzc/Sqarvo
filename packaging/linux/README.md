@@ -22,8 +22,9 @@ Nightly 注入完整版本号；脚本内不再硬编码任何版本号（原默
 已移除）。
 
 产物 `dist/sqarvo_<VERSION>_<ARCH>.deb`（`dist/` 已在 `.gitignore` 里）。
-依赖由 `dpkg-shlibdeps` 从二进制实际链接的库算出，再把 GTK / libadwaita 的下限
-抬到编译期真实要求（GTK ≥ 4.16、libadwaita ≥ 1.6，见 `frontend/linux/README.md`）。
+依赖由 `dpkg-shlibdeps` 从二进制实际链接的库算出，打包时会确认 GtkSourceView 依赖。
+包声明 GTK ≥ 4.16、libadwaita ≥ 1.6 和 GtkSourceView ≥ 5.0。链接符号需要更高版本的
+GtkSourceView 时，保留该版本要求。
 
 安装：
 
@@ -51,7 +52,7 @@ install -m755 /tmp/sqarvo-pkg/usr/bin/sqarvo-* ~/.local/bin/
 ## CI（`.github/workflows/packaging.yml`）
 
 作业名 **`打包（Linux .deb）` / `Linux .deb 打包与安装校验`**（作业 id `deb`），
-`runs-on: ubuntu-26.04`（与 `ci.yml` 的前端作业同因：GTK ≥ 4.16、libadwaita ≥ 1.6）。
+`runs-on: ubuntu-26.04`（与 `ci.yml` 的前端作业同因：GTK ≥ 4.16、libadwaita ≥ 1.6、GtkSourceView ≥ 5.0）。
 
 触发条件：
 
@@ -67,12 +68,12 @@ install -m755 /tmp/sqarvo-pkg/usr/bin/sqarvo-* ~/.local/bin/
 作业步骤（按执行顺序）：
 
 1. `actions/checkout@v4`；
-2. 安装依赖 `libgtk-4-dev libadwaita-1-dev build-essential pkg-config dpkg-dev`
+2. 安装依赖 `libgtk-4-dev libadwaita-1-dev libgtksourceview-5-dev build-essential pkg-config dpkg-dev`
    （`dpkg-dev` 提供脚本算 `Depends` 用的 `dpkg-shlibdeps`）；
-3. 打印并校验 GTK / libadwaita 版本（低于 4.16 / 1.6 直接失败，而不是留一句 pkg-config 报错）；
+3. 打印并校验 GTK / libadwaita / GtkSourceView 版本（低于 4.16 / 1.6 / 5.0 直接失败）；
 4. `dtolnay/rust-toolchain@stable`；
 5. `Swatinem/rust-cache@v2`，`workspaces: backend` 与 `frontend/linux` 两行，两个 workspace 各缓存一份；
-6. `cargo build --release -p sqarvo-backend-service`（`backend/`）、`cargo build --release`（`frontend/linux/`）；
+6. `cargo build --release -p sqarvo-backend-service`（`backend/`）、`cargo build --locked --release`（`frontend/linux/`）；
 7. `BUILD=0 packaging/linux/build-deb.sh`；
 8. 打印 `ls -l dist/`、`dpkg-deb -I`、`dpkg-deb -c`；
 9. `sudo apt-get install -y ./dist/sqarvo_*_*.deb`，然后断言 `dpkg -s sqarvo` 为

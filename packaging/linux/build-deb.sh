@@ -48,7 +48,7 @@ if [ "$BUILD" = "1" ]; then
   step "构建后端（release）"
   ( cd "$REPO_ROOT/backend" && cargo build --release -p sqarvo-backend-service -p sqarvo-mcp )
   step "构建前端（release）"
-  ( cd "$REPO_ROOT/frontend/linux" && cargo build --release )
+  ( cd "$REPO_ROOT/frontend/linux" && cargo build --locked --release )
 else
   step "跳过构建（BUILD=0）"
 fi
@@ -87,6 +87,27 @@ You may obtain a copy of the License at
 
 On Debian systems the full text of the Apache-2.0 license is available at
 /usr/share/common-licenses/Apache-2.0.
+
+The sourceview5 and sourceview5-sys Rust bindings are MIT licensed.
+Upstream: https://gitlab.gnome.org/World/Rust/sourceview5-rs/
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
 EOF
 chmod 644 "$PKG/usr/share/doc/sqarvo/copyright"
 
@@ -120,6 +141,18 @@ case "$DEPS" in
   *) DEPS="$DEPS, libadwaita-1-0 (>= 1.6)" ;;
 esac
 
+# GtkSourceView must be in the real ELF dependency set. Keep a stronger
+# requirement inferred from linked symbols if the implementation needs one.
+SOURCEVIEW_MIN=$(tr ',' '\n' <<< "$SHLIBS" \
+  | sed -nE 's/^ *libgtksourceview-5-0 \(>= ([^)]+)\)$/\1/p')
+if [ -z "$SOURCEVIEW_MIN" ]; then
+  SOURCEVIEW_DEP=$(tr ',' '\n' <<< "$SHLIBS" | sed -nE 's/^ *(libgtksourceview-5-0)$/\1/p')
+  [ -n "$SOURCEVIEW_DEP" ] || die "前端没有实际链接 libgtksourceview-5-0"
+  DEPS=${DEPS/libgtksourceview-5-0/libgtksourceview-5-0 (>= 5.0)}
+elif dpkg --compare-versions "$SOURCEVIEW_MIN" lt 5.0; then
+  DEPS=${DEPS/"libgtksourceview-5-0 (>= $SOURCEVIEW_MIN)"/libgtksourceview-5-0 (>= 5.0)}
+fi
+
 INSTALLED_SIZE=$(du -sk --exclude=DEBIAN "$PKG" | cut -f1)
 
 # 高对比（无障碍）依赖 `gnome-accessibility-themes` 提供的 HighContrast 主题：
@@ -140,7 +173,7 @@ Depends: $DEPS
 Recommends: gnome-keyring, gnome-accessibility-themes
 Description: 轻量原生数据库客户端（GTK4 + libadwaita）
  Sqarvo is an open-source, lightweight, native desktop database client.
- The Linux frontend is written with GTK4 + libadwaita and talks to a local
+ The Linux frontend uses GTK4, libadwaita and GtkSourceView, and talks to a local
  Rust backend over a Unix domain socket (gRPC).
  .
  本包同时安装前端与后端；当前版本提供 SQLite 与 MariaDB 驱动、SQL 工作区、

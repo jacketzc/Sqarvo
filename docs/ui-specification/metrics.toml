@@ -90,7 +90,7 @@ column_header_min_height = 26   # 26 × 1.0 = 26
 font_ui = 12   # 12 × 1.0 = 12
 font_title = 13   # 13 × 1.0 = 13
 font_status = 11   # 11 × 1.0 = 11
-font_data_cell = 13   # 13 × 1.0 = 13
+font_data_cell = 13   # 数据单元格、SQL 等宽编辑文本
 font_panel = 10   # 10 × 1.0 = 10
 # ---- 字重（不随密度缩放：三端只有这几档语义，档位之间不插值） ----
 font_weight_ui = 400   # 正文 / 按钮 / 说明字
@@ -159,6 +159,7 @@ fs_action_min_height = 28   # 28 × 1.0 = 28（筛选面板「应用」按钮）
 empty_icon_px = 48   # 48 × 1.0 = 48（空态占位图标）
 spinner_px = 32   # 32 × 1.0 = 32（加载 spinner 请求边长）
 query_editor_min_height = 140   # 140 × 1.0 = 140（查询编辑器最小高度，#189）
+query_editor_status_height = 24   # SQL 编辑器局部状态栏完整高度
 query_results_min_height = 120   # 120 × 1.0 = 120（查询结果区最小高度，#189）
 query_splitter_width = 6   # 6 × 1.0 = 6（查询分隔把手厚度，#189）
 query_editor_ratio = 0.4   # 无量纲比值，三档同值（编辑器:结果区 = 2:3，#189）
@@ -218,7 +219,7 @@ column_header_min_height = 33   # 26 × 1.25 = 32.5
 font_ui = 15   # 12 × 1.25 = 15
 font_title = 16   # 13 × 1.25 = 16.25
 font_status = 14   # 11 × 1.25 = 13.75
-font_data_cell = 16   # 13 × 1.25 = 16.25
+font_data_cell = 16   # 数据单元格、SQL 等宽编辑文本
 font_panel = 13   # 10 × 1.25 = 12.5
 font_weight_ui = 400
 font_weight_cell = 500
@@ -286,6 +287,7 @@ fs_action_min_height = 35   # 28 × 1.25 = 35（筛选面板「应用」按钮�
 empty_icon_px = 60   # 48 × 1.25 = 60（空态占位图标）
 spinner_px = 40   # 32 × 1.25 = 40（加载 spinner 请求边长）
 query_editor_min_height = 175   # 140 × 1.25 = 175（查询编辑器最小高度，#189）
+query_editor_status_height = 30   # SQL 编辑器局部状态栏完整高度
 query_results_min_height = 150   # 120 × 1.25 = 150（查询结果区最小高度，#189）
 query_splitter_width = 8   # 6 × 1.25 = 8（查询分隔把手厚度，#189）
 query_editor_ratio = 0.4   # 无量纲比值，三档同值（编辑器:结果区 = 2:3，#189）
@@ -345,7 +347,7 @@ column_header_min_height = 39   # 26 × 1.5 = 39
 font_ui = 18   # 12 × 1.5 = 18
 font_title = 20   # 13 × 1.5 = 19.5
 font_status = 17   # 11 × 1.5 = 16.5
-font_data_cell = 20   # 13 × 1.5 = 19.5
+font_data_cell = 20   # 数据单元格、SQL 等宽编辑文本
 font_panel = 15   # 10 × 1.5 = 15
 font_weight_ui = 400
 font_weight_cell = 500
@@ -413,6 +415,7 @@ fs_action_min_height = 42   # 28 × 1.5 = 42（筛选面板「应用」按钮）
 empty_icon_px = 72   # 48 × 1.5 = 72（空态占位图标）
 spinner_px = 48   # 32 × 1.5 = 48（加载 spinner 请求边长）
 query_editor_min_height = 210   # 140 × 1.5 = 210（查询编辑器最小高度，#189）
+query_editor_status_height = 36   # SQL 编辑器局部状态栏完整高度
 query_results_min_height = 180   # 120 × 1.5 = 180（查询结果区最小高度，#189）
 query_splitter_width = 9   # 6 × 1.5 = 9（查询分隔把手厚度，#189）
 query_editor_ratio = 0.4   # 无量纲比值，三档同值（编辑器:结果区 = 2:3，#189）

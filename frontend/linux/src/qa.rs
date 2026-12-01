@@ -161,6 +161,7 @@ use std::cell::RefCell;
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
+pub(crate) mod sql_editor;
 mod sql_layout;
 pub(crate) use sql_layout::SqlLayoutContainer;
 use std::time::{Duration, Instant};
@@ -1117,6 +1118,7 @@ struct Args {
     isolation_confirm: bool,
     /// `--qa-layout-audit`：截图后在当前窗口尺寸上做「无裁切」量化自检。
     layout_audit: bool,
+    sql_editor_probe: bool,
     sql_layout_probe: bool,
     sql_layout_container: bool,
     // ---- #139 启动落地工作区 ----
@@ -1381,6 +1383,7 @@ pub fn enabled() -> bool {
             || args.isolation_dialog
             || args.isolation_confirm
             || args.layout_audit
+            || args.sql_editor_probe
             || args.sql_layout_probe
             || args.sql_layout_container
             || args.tier.is_some()
@@ -2006,6 +2009,10 @@ pub fn layout_audit() -> bool {
     ARGS.get().is_some_and(|args| args.layout_audit)
 }
 
+pub(crate) fn sql_editor_probe() -> bool {
+    ARGS.get().is_some_and(|args| args.sql_editor_probe)
+}
+
 pub(crate) fn sql_layout_probe() -> bool {
     ARGS.get().is_some_and(|args| args.sql_layout_probe)
 }
@@ -2614,6 +2621,10 @@ fn parse(args: &[String]) -> Result<Args, String> {
             }
             "--qa-layout-audit" => {
                 parsed.layout_audit = true;
+                index += 1;
+            }
+            "--qa-sql-editor-probe" => {
+                parsed.sql_editor_probe = true;
                 index += 1;
             }
             "--qa-sql-layout-probe" => {

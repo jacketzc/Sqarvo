@@ -58,7 +58,7 @@
 ## 3. 标签模型
 
 组件与行为见 [`components/tabs.toml`](components/tabs.toml)。查询标签按动作行、SQL 编辑器、分隔把手、
-结果区连续排列。编辑器滚动区直接接入纵向 GtkPaned，两端独立滚动。分栏可用高度为 GtkPaned
+结果区连续排列。编辑器将双向滚动区及局部状态行作为一个子区接入纵向 GtkPaned，分栏两端独立滚动。分栏可用高度为 GtkPaned
 的分配减去原生把手，两端最小高度目标由 `query_editor_min_height` / `query_results_min_height`
 给出。比例和布局操作分别见 `tabs.query.splitter` 与 `tabs.query.layout`。
 查询结果区的行结构（#231 定稿版式，自上而下）：状态行 → 说明行（左＝`tabs.query.results.views` 三页签

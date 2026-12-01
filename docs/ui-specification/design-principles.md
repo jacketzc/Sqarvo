@@ -167,6 +167,12 @@
 - 自动补全（基于元数据，渐进引入）；
 - 明确显示只读、事务中、已断开状态。
 
+Linux 的 SQL 词法配色由 [GtkSourceView 主题资源](../../frontend/linux/resources/styles/)
+定义。主题使用 `sql_keyword`、`sql_string`、`sql_number`、`sql_comment` 和
+`sql_function`，关键字采用常规字重，普通标识符继承正文色。语法类别由原生语言定义决定。
+行号、当前行、括号匹配、选区和光标沿用底层方案。高对比度以及无法加载嵌入资源时使用
+系统原有的原生深浅方案。
+
 ## 结果网格
 
 - 虚拟化渲染，禁止一次性创建全部行控件；

@@ -7,7 +7,7 @@
 
 前端状态（源：[frontend/platforms.toml](../../frontend/platforms.toml)）：Linux Active、Windows Rewriting、macOS Planned。同步列仅显示 Active 平台。
 
-共 263 个组件 / 11 个功能区。同步列：`done` 已实现并按本规范核对过，
+共 265 个组件 / 11 个功能区。同步列：`done` 已实现并按本规范核对过，
 `partial` 部分实现（差异见组件明细的「平台」），`—` 未实现，`na` 该平台不做，
 `blocked` 平台能力做不到；`已清` / `待清` 只用于退役组件，是该端「代码删了 / 界面隐藏了」
 与「还留着」的清理进度（见文末「待清理」）。旧平台的实现描述仅供历史参考。
@@ -3268,6 +3268,8 @@ kind `control` · status `active` · parent `status_bar.row2`
 | `tabs.query.database_picker` | 　　查询标签的库选择器 | control | active | done |
 | `tabs.query.layout` | 　　查询布局 | control | active | done |
 | `tabs.query.editor` | 　　SQL 编辑器 | control | active | done |
+| `tabs.query.editor.status` | 　　　编辑器状态 | control | active | done |
+| `tabs.query.editor.options` | 　　　编辑器选项 | control | active | done |
 | `tabs.query.state` | 　　结果区状态行（五态） | control | active | done |
 | `tabs.query.results` | 　　结果区 | container | active | done |
 | `tabs.query.results.views` | 　　　结果区页签（消息 / 摘要 / 结果） | control | active | done |
@@ -3521,18 +3523,48 @@ kind `control` · status `active` · parent `tabs.query`
 
 kind `control` · status `active` · parent `tabs.query`
 
-- 样式：尺寸 `gap_md`、`gap_sm`、`font_data_cell`、`query_editor_min_height`、`query_editor_ratio`
+- 样式：尺寸 `gap_md`、`gap_sm`、`font_data_cell`、`font_weight_ui`、`query_editor_min_height`、`query_editor_status_height`、`query_editor_ratio`
 - 无障碍：可访问名「SQL 编辑器」；Tab 新建查询标签后自动获得焦点
-- 原生控件：gtk:GtkTextView（等宽）
-- 同步：Linux done（隔离 AT-SPI：test_03_sql.py 的 test_execute_selection、test_execute_selection_exact_bounds 和 test_whitespace_selection_and_tab_independence 通过。通过原生 menu.popup 打开菜单，点击首项仅返回选中语句的两个结果集；取消选区后没有附加项，纯空白选区时首项禁用。覆盖多行、Unicode、正反选区、部分语句与全文选区。隔离 XTEST 的 test_execute_selection[mouse-menu] 通过：真实右击保留选区边界，反复开关只出现一个附加项，鼠标点击首项只执行选区，取消选区后恢复原生项数。 S18 test_28_sql_workspace_layout.py：原生鼠标和键盘输入、光标和同一实际选区、撤销历史、独立滚动、原生焦点恢复。）
-- 实现备注：连续式原生滚动编辑区，保留等宽文本、原生编辑及独立纵向滚动。最小高度随密度档（query_editor_min_height），没有固定上限：编辑器与结果区用可拖动 GtkPaned 分配页高（见 tabs.query.splitter）；新标签结果区隐藏时编辑器占满整页。Linux 的编辑器没有行号沟（只有等宽 TextView）；行号沟是 §7.1 记录的 Windows 口径，本端待收敛。编辑器上方不写「当前为纯文本编辑，语法高亮将在后续版本提供」（v0.2.5 去掉）：没有语法高亮不靠一句自称说明，编辑器就是等宽纯文本。
+- 原生控件：gtk:GtkSourceView
+- 平台差异：Linux：字体族跟随 GTK 系统等宽字体。SQL 语法色由 GtkSourceView 原生 StyleScheme 资源提供，编辑反馈继承底层方案，细则见设计原则的 SQL 编辑器一节。
+- 同步：Linux done（隔离 runner 的 test_29_sql_editor.py：原生键盘缩进、反缩进、行注释和撤销重做，反向逻辑行选择，独立横纵滚动，三档与深浅方案，查询标签历史隔离，ReadOnly 键鼠和 AT-SPI 拒绝编辑。Ctrl+Enter 与真实右键分别执行正反 Unicode 选区，独立 SQLite 回读仅命中两条选中语句，且本地编辑零额外业务 RPC。 S19-R1 定向复验原生编辑、深浅状态切换、双向滚动、真实 Unicode 选区执行及分屏专注恢复。）
+- 实现备注：连续式原生滚动编辑区，局部状态与选项属于编辑器一侧。分栏最小高度目标使用 query_editor_min_height。每实例拥有专用缓冲区和撤销历史。公共组件提供 Query、View、ReadOnly 三种配置，查询页使用 Query。ReadOnly 提供选择与复制，程序化加载走受控入口。实际绑定驱动提供方言身份。优先使用已安装的驱动语言定义，MariaDB 可采用 MySQL 定义。缺少适用定义时使用通用 SQL 高亮，状态栏保留真实方言并说明回退。高亮只用于编辑显示。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| load | 新建查询标签成功 | 键盘焦点直接落在编辑器上，可以马上输入 SQL | `src/tabs.rs:1915、src/sql_page.rs:339` |
-| key Ctrl+Enter | 编辑器有焦点 | 有选区仅执行选区，无选区执行全文；与动作行共用状态校验 | `src/sql_page.rs:SqlPage::execute` |
+| load | 新建查询标签成功 | 键盘焦点直接落在编辑器上。默认显示逻辑行号、当前行高亮和括号匹配，关闭自动折行，可独立横滚与纵滚。未绑定时采用通用 SQL。 | `src/sql_page.rs:SqlPage::new、src/sql_editor.rs:SqlEditor::new` |
+| key Ctrl+Enter | 编辑器有焦点 | 有选区仅执行精确原文，无选区执行全文；与动作行共用状态校验。原生编辑弹层和输入法组合优先处理按键。 | `src/sql_page.rs:SqlPage::execute` |
 | right_click | 编辑器存在非空文本选区 | 首项显示「执行选中内容」，原生编辑项保持原顺序；纯空白选区或不能执行时首项禁用。动作触发时重新读取选区，若选区已失效则忽略。无选区时不显示该项。 | `src/sql_page.rs:SqlPage::connect_execute_controls` |
-| load | 新建查询标签（尚无可用结果） | 编辑器占满整个内容区：结果区与分隔把手隐藏（GtkPaned 对隐藏子节点不测量也不绘制把手） | `src/sql_page.rs:273、src/sql_page.rs:1362` |
+| key Tab / Shift+Tab / Enter | 可编辑的 SQL 缓冲区有焦点 | Tab 按四空格的制表位缩进，Shift+Tab 反缩进，选区操作作用于相交的逻辑行并保留选区方向。Enter 沿用当前行缩进。 | `src/sql_editor.rs` |
+| key Ctrl+/ / Ctrl+Z / Ctrl+Shift+Z | 可编辑的 SQL 缓冲区有焦点 | 当前逻辑行或选中的逻辑行切换行注释，整次切换可撤销。撤销和重做作用于当前编辑器的原生历史。 | `src/sql_editor.rs` |
+| load | 新建查询标签（尚无可用结果） | 编辑器占满整个内容区：结果区与分隔把手隐藏（GtkPaned 对隐藏子节点不测量也不绘制把手） | `src/sql_page.rs:SqlPage::apply_workspace_layout` |
+
+### `tabs.query.editor.status` 编辑器状态
+
+kind `control` · status `active` · parent `tabs.query.editor`
+
+- 样式：尺寸 `query_editor_status_height`、`font_status`、`gap_sm`、`gap_md`
+- 无障碍：可访问名「编辑器状态」；Tab 状态标签不接受键盘焦点
+- 原生控件：gtk:GtkBox + GtkLabel
+- 同步：Linux done（隔离 runner 的 test_29_sql_editor.py：AT-SPI 读取分组「编辑器状态」及通用 SQL / SQLite、光标第 2 行第 41 列、Spaces:4 和 UTF-8，确认 SQLite 使用通用高亮时的可访问描述。 S19-R1 定向复验 SQLite 状态组、各字段及实际光标行列的可访问读取。）
+- 实现备注：状态栏两侧内容垂直居中，局部选项按钮的纵向自然尺寸受整行度量约束。
+
+| 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
+|---|---|---|---|
+| load | 编辑器可见 | 显示实际方言、以一为起点的逻辑光标行列、Spaces:4、UTF-8。UTF-8 表示内存缓冲区编码。 | `src/sql_editor.rs` |
+
+### `tabs.query.editor.options` 编辑器选项
+
+kind `control` · status `active` · parent `tabs.query.editor`
+
+- 样式：尺寸 `query_editor_status_height`
+- 无障碍：可访问名「编辑器选项」；Tab 编辑器之后的局部入口，编辑器有焦点时可按 F6 聚焦
+- 原生控件：gtk:GtkMenuButton + GtkPopover + GtkCheckButton
+- 同步：Linux done（隔离 runner 的 test_29_sql_editor.py：真实鼠标和 F6、Enter 均可进入选项，原生键盘操作 AT-SPI 命名的勾选控件，Escape 返回。折行收回横向滚动范围，行号可切换，逻辑行数与 SQL 内容保持，选项按标签独立。 S19-R1 定向复验三档可达，键盘与鼠标打开、原生选项切换及焦点恢复。）
+
+| 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
+|---|---|---|---|
+| click | 编辑器可见 | 弹出「自动折行」「显示行号」的原生勾选选项。更改仅作用于当前编辑器，保留 SQL、选区和撤销历史。 | `src/sql_editor.rs` |
 
 ### `tabs.query.state` 结果区状态行（五态）
 

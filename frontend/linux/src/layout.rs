@@ -458,6 +458,8 @@ pub struct Metrics {
     // ---- 查询标签布局（#189）：编辑器 / 结果区 / 分隔把手 ----
     /// 查询编辑器的最小高度：140 / 175 / 210。
     pub query_editor_min_height: i32,
+    /// 查询编辑器局部状态栏的完整逻辑高度。
+    pub query_editor_status_height: i32,
     /// 查询结果区的最小高度：120 / 150 / 180。
     pub query_results_min_height: i32,
     /// 查询分隔把手的厚度（GtkPaned separator 的 CSS min-height）：6 / 8 / 9。
@@ -667,6 +669,7 @@ struct RawTier {
     empty_icon_px: i32,
     spinner_px: i32,
     query_editor_min_height: i32,
+    query_editor_status_height: i32,
     query_results_min_height: i32,
     query_splitter_width: i32,
     query_editor_ratio: f64,
@@ -825,6 +828,7 @@ impl Metrics {
             spinner_px: raw.spinner_px,
             // 查询标签布局（#189）：三档值直接来自 metrics.toml，代码不做 base×scale。
             query_editor_min_height: raw.query_editor_min_height,
+            query_editor_status_height: raw.query_editor_status_height,
             query_results_min_height: raw.query_results_min_height,
             query_splitter_width: raw.query_splitter_width,
             query_editor_ratio: raw.query_editor_ratio,

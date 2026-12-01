@@ -24,7 +24,7 @@ MariaDB 是主机/端口/库/用户/TLS/密码，SQLite 是数据库文件路径
 错误按 `sqarvo-error-code` 分类展示（认证失败 / 凭据不存在 / 凭据库不可用 / 驱动缺失 /
 超时），不合并成一句「连接失败」。
 
-**SQL 执行已接入**（#28）：连接数据库后主区域是 SQL 工作区——多行等宽纯文本编辑器、
+**SQL 执行已接入**（#28）：连接数据库后主区域是 SQL 工作区——原生等宽 SQL 编辑器、
 `Ctrl+Enter` 执行、`Escape` 取消、`GtkColumnView` 虚拟化结果表格、`FetchBatch` 分批与
 接近末尾自动预取、取消/断连状态与游标释放。单元格按 `ColumnValue.kind` 分别显示
 （NULL、空串、二进制、Decimal、DATE/TIME/DATETIME/TIMESTAMP、截断标记、不支持类型）。
@@ -73,20 +73,17 @@ NULL 与空串严格区分）、脏行标记与批量 `ApplyRowChanges` 提交�
 「端点文件：…」，该信息移到「帮助 → 关于 Squarvo」（#139）。标签工作区（#116）、
 信息面板内容（#119）、多连接（#114）与页码分页（#118）已在 v0.2.3 落地，见下文各节。
 
-**语法高亮尚未实现**：编辑器是纯文本，编辑器上方如实标注「当前为纯文本编辑，语法高亮
-将在后续版本提供」，不用配色暗示已有高亮。
-
 ## 依赖
 
 ```bash
-sudo apt install libgtk-4-dev libadwaita-1-dev build-essential pkg-config
+sudo apt install libgtk-4-dev libadwaita-1-dev libgtksourceview-5-dev build-essential pkg-config
 ```
 
 `build.rs` 还会调用 `glib-compile-resources`（`libglib2.0-dev`，装 GTK 开发包时已一并装上）
 把 `resources/icons/*.svg` 编成 `.gresource` 嵌进二进制；缺这个工具时构建会直接报出可读原因。
 
-GTK 4.16 及以上（`gtk4` crate 的 `v4_16` feature），libadwaita 1.6 及以上。
-本机已验证版本（2026-11-04，Ubuntu resolute）：GTK 4.22.4、libadwaita 1.9.1。
+Linux 前端的锁定依赖要求 Rust 1.92 及以上。系统库要求 GTK 4.16 及以上（`gtk4` 的
+`v4_16` feature）、libadwaita 1.6 及以上、GtkSourceView 5.0 及以上。
 
 构建时**不需要**系统安装 `protoc`：`build.rs` 使用 `protoc-bin-vendored` 提供
 的 protoc 生成描述符，再交给 `tonic-prost-build` 生成客户端代码到 `OUT_DIR`。
@@ -100,8 +97,8 @@ cargo build
 cargo run
 ```
 
-CI 也跑这三项：`cargo fmt --all -- --check`、`cargo clippy --all-targets -- -D warnings`、
-`cargo test`（`.github/workflows/ci.yml` 的 `前端（Linux）` 作业）。该作业在 ubuntu-26.04 上
+CI 也跑这三项：`cargo fmt --all -- --check`、`cargo clippy --locked --all-targets -- -D warnings`、
+`cargo test --locked`（`.github/workflows/ci.yml` 的 `前端（Linux）` 作业）。该作业在 ubuntu-26.04 上
 运行——24.04 的 `libgtk-4-dev` 只有 4.14.2，低于 crate 要求的 GTK 4.16（下面「依赖」一节），
 构建期就会失败。测试不需要显示：本地 `env -u DISPLAY -u WAYLAND_DISPLAY cargo test` 同样 315 项全过
 （#139 之后；此前基线 311）。
@@ -302,7 +299,14 @@ Channel）和同一套命令/事件通道。
 ## SQL 工作区（#28）
 
 连接数据库后，主区域从「已连接」状态页切换为 SQL 工作区：顶部是连接信息与按钮，
-中间是编辑器（上方有纯文本提示），下方是状态行 + 虚拟化结果表格。
+中间是编辑器与局部状态栏，执行后可查看下方的查询结果。
+
+编辑器默认显示逻辑行号并关闭自动折行，可在「编辑器选项」中按标签切换。编辑器内按
+`F6` 可聚焦该菜单。状态栏显示当前方言、光标行列、四空格缩进和缓冲区 UTF-8 编码。
+未绑定时按通用 SQL 高亮。缺少连接方言定义时使用通用 SQL 高亮并标明回退。
+
+在编辑器内，`Tab` / `Shift+Tab` 缩进或反缩进，`Ctrl+/` 切换行注释，`Ctrl+Z` /
+`Ctrl+Shift+Z` 撤销或重做。编辑与撤销历史归各查询标签。
 
 ### 交互
 
@@ -948,7 +952,6 @@ podman exec -i sqarvo-mariadb-test mariadb -usqarvo_test -psqarvo_test_only sqar
 
 ## 已知限制
 
-- **语法高亮、多标签工作区、查询历史尚未实现**（编辑器是纯文本 `GtkTextView`）；
 - **结果集上限是近似估算**：按前端显示文本 + 固定开销计算，不含 GTK 渲染开销；
   200 列宽表 2000 行实测 RSS 603.4 MB，远高于估算的 40.0 MiB（见「性能实测」）；
 - **顺序分页**：`page_token` 只能向前推进，要看第 N 行必须加载前 N-1 行，「跳到末尾」必然

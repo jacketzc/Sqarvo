@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<gresources>
+  <gresource prefix="/io/sqarvo/sql-editor">
+    <file>styles/sqarvo-sql-light.xml</file>
+    <file>styles/sqarvo-sql-dark.xml</file>
+  </gresource>
+</gresources>

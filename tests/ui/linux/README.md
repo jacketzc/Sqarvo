@@ -18,7 +18,7 @@ Active 前端共同规范见 `../README.md`（伞层）；本文件只写 Linux 
 ```sh
 dpkg -l bash coreutils grep util-linux systemd dbus-user-session dbus-daemon \
   xvfb openbox xauth x11-utils libglib2.0-bin at-spi2-core gnome-keyring \
-  python3 python3-gi gir1.2-atspi-2.0 gir1.2-secret-1 libgtk-4-1 libadwaita-1-0
+  python3 python3-gi gir1.2-atspi-2.0 gir1.2-secret-1 libgtk-4-1 libadwaita-1-0 libgtksourceview-5-0
 command -v Xvfb openbox xauth xdpyinfo xprop xwininfo dbus-run-session gdbus gnome-keyring-daemon flock
 systemctl --user show -p ControlGroup -- -.slice
 /usr/bin/python3 -c 'import gi; gi.require_version("Atspi", "2.0"); gi.require_version("Secret", "1")'
@@ -32,7 +32,7 @@ sudo apt-get update
 sudo apt-get install --no-install-recommends bash coreutils grep util-linux systemd \
   dbus-user-session dbus-daemon xvfb openbox xauth x11-utils libglib2.0-bin \
   at-spi2-core gnome-keyring python3 python3-gi gir1.2-atspi-2.0 gir1.2-secret-1 \
-  libgtk-4-1 libadwaita-1-0
+  libgtk-4-1 libadwaita-1-0 libgtksourceview-5-0
 ```
 
 - 在 scope 外构建前端和后端、执行 `just ui-test-env`（需 `uv`）。入口依次查找仓库
@@ -137,6 +137,11 @@ SQL 分隔用例从产品页的公开子区边界和 GDK surface 变换取得当
 三档分别验证完整主窗口和启用 `--qa-sql-layout-container` 后实际分配为 840×600 的同一 SQL
 页面。分隔输入、有效比例、可访问性、业务 RPC 和独立 SQLite 回读均由场景记录。
 
+`scripts/run-ui-tests-isolated.sh tests/ui/linux/test_29_sql_editor.py` 运行 S19 编辑器验收。
+显式启用的 `--qa-sql-editor-probe` 读取产品编辑器的原生属性、光标和滚动状态，并允许
+打开装载合成 SQL 的 View 和 ReadOnly 验证窗口。查询选区与本地编辑由 AT-SPI、XTEST、
+业务 RPC 计数和独立 SQLite 回读验证。
+
 ## 隔离与确定性
 
 - 每次运行自动分配 Xvfb DISPLAY，禁止监听 X11 TCP，使用运行专属 Xauthority。
@@ -165,6 +170,8 @@ SQL 分隔用例从产品页的公开子区边界和 GDK surface 变换取得当
 - 新行编辑器用 X11 实际双击语义网格单元格，通过 AT-SPI 焦点事件定位弹层。用例核对
   默认省略状态、输入和取消，初始状态规则另由 Linux Rust 单测覆盖。
 - 功能验收范围为交互、状态及可访问性语义。
+- SQL 编辑器场景中的 Unicode 和组合码点是文本输入夹具。现有隔离入口使用 X11，不提供
+  系统 IME 候选上屏、原生 Wayland、跨显示器或分数系统缩放专项。
 - MCP HTTP 用例的端口由内核临时分配，释放后再交给应用绑定。并行时若被其他本机进程
   抢占，相关用例会报告失败。
 

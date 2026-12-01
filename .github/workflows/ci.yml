@@ -81,19 +81,22 @@ jobs:
       - name: 安装 GTK 依赖
         uses: awalsh128/cache-apt-pkgs-action@v1
         with:
-          packages: libgtk-4-dev libadwaita-1-dev build-essential pkg-config
-          version: 1.0
+          packages: libgtk-4-dev libadwaita-1-dev libgtksourceview-5-dev build-essential pkg-config
+          version: 1.1
 
-      - name: 校验 GTK 版本
+      - name: 校验 GTK、libadwaita 与 GtkSourceView 版本
         run: |
           set -euo pipefail
           GTK="$(pkg-config --modversion gtk4)"
           ADW="$(pkg-config --modversion libadwaita-1)"
-          echo "GTK ${GTK} / libadwaita ${ADW}"
+          SOURCEVIEW="$(pkg-config --modversion gtksourceview-5)"
+          echo "GTK ${GTK} / libadwaita ${ADW} / GtkSourceView ${SOURCEVIEW}"
           dpkg --compare-versions "${GTK}" ge 4.16 \
             || { echo "::error::GTK ${GTK} < 4.16，gtk4 的 v4_16 feature 无法构建"; exit 1; }
           dpkg --compare-versions "${ADW}" ge 1.6 \
             || { echo "::error::libadwaita ${ADW} < 1.6，adw 的 v1_6 feature 无法构建"; exit 1; }
+          dpkg --compare-versions "${SOURCEVIEW}" ge 5.0 \
+            || { echo "::error::GtkSourceView ${SOURCEVIEW} < 5.0，前端无法构建"; exit 1; }
 
       - name: 安装 Rust
         uses: dtolnay/rust-toolchain@stable
@@ -109,7 +112,7 @@ jobs:
         run: cargo fmt --all -- --check
 
       - name: Clippy
-        run: cargo clippy --all-targets -- -D warnings
+        run: cargo clippy --locked --all-targets -- -D warnings
 
       # 与 MariaDB 作业同一条原则：用例被过滤成 0 个也必须变红，
       # 不能让「cargo test 什么都没跑」冒充通过。
@@ -120,7 +123,7 @@ jobs:
           set -euo pipefail
           LOG=frontend-tests.log
           STATUS=0
-          cargo test 2>&1 | tee "${LOG}" || STATUS=$?
+          cargo test --locked 2>&1 | tee "${LOG}" || STATUS=$?
 
           PASSED="$(grep -o 'test result: ok\. [0-9]* passed' "${LOG}" \
             | tail -n1 | grep -o '[0-9]*' || true)"

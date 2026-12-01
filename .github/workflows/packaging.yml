@@ -56,7 +56,7 @@ jobs:
     needs: guard
     if: needs.guard.outputs.run == 'true'
     name: Linux .deb 打包与安装校验
-    # 与 ci.yml 的前端作业一致：crate 构建期要求 GTK ≥ 4.16 / libadwaita ≥ 1.6，
+    # 与 ci.yml 的前端作业一致：前端要求 GTK ≥ 4.16 / libadwaita ≥ 1.6 / GtkSourceView ≥ 5.0，
     # ubuntu-24.04 的 4.14.2 / 1.5.0 连 pkg-config 都过不了。
     runs-on: ubuntu-26.04
     timeout-minutes: 40
@@ -76,20 +76,23 @@ jobs:
           set -euo pipefail
           sudo apt-get update -o Acquire::Retries=3
           sudo apt-get install -y --no-install-recommends \
-            libgtk-4-dev libadwaita-1-dev build-essential pkg-config dpkg-dev
+            libgtk-4-dev libadwaita-1-dev libgtksourceview-5-dev build-essential pkg-config dpkg-dev
 
-      # 打包产物会链接 runner 上的 GTK/libadwaita，版本回退时直接失败，
+      # 打包产物会链接 runner 上的原生库，版本回退时直接失败，
       # 而不是留一句难懂的 pkg-config / 链接错误。
-      - name: 校验 GTK 版本
+      - name: 校验 GTK、libadwaita 与 GtkSourceView 版本
         run: |
           set -euo pipefail
           GTK="$(pkg-config --modversion gtk4)"
           ADW="$(pkg-config --modversion libadwaita-1)"
-          echo "GTK ${GTK} / libadwaita ${ADW}"
+          SOURCEVIEW="$(pkg-config --modversion gtksourceview-5)"
+          echo "GTK ${GTK} / libadwaita ${ADW} / GtkSourceView ${SOURCEVIEW}"
           dpkg --compare-versions "${GTK}" ge 4.16 \
             || { echo "::error::GTK ${GTK} < 4.16，前端无法构建"; exit 1; }
           dpkg --compare-versions "${ADW}" ge 1.6 \
             || { echo "::error::libadwaita ${ADW} < 1.6，前端无法构建"; exit 1; }
+          dpkg --compare-versions "${SOURCEVIEW}" ge 5.0 \
+            || { echo "::error::GtkSourceView ${SOURCEVIEW} < 5.0，前端无法构建"; exit 1; }
 
       - name: 安装 Rust
         uses: dtolnay/rust-toolchain@stable
@@ -108,7 +111,7 @@ jobs:
 
       - name: 构建前端（release）
         working-directory: frontend/linux
-        run: cargo build --release
+        run: cargo build --locked --release
 
       # BUILD=0：复用上面的 release 二进制，脚本只做暂存与 dpkg-deb 打包。
       # 脚本自身会打印 dpkg-deb -f 的 Package/Version/Architecture/Depends。

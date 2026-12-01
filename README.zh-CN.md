@@ -25,7 +25,7 @@
   （pre-release）。实验性构建，仅供提前试用与反馈，请勿用于生产数据。
 
   ```bash
-  sudo apt install ./sqarvo_<version>_amd64.deb   # 需 GTK ≥ 4.16 / libadwaita ≥ 1.6（Ubuntu 26.04 或同等库版本）
+  sudo apt install ./sqarvo_<version>_amd64.deb   # 需 GTK ≥ 4.16 / libadwaita ≥ 1.6 / GtkSourceView ≥ 5.0（Ubuntu 26.04 或同等库版本）
   ```
 
   每个 Nightly 条目都带对应 commit SHA、Debian 包版本与 SHA-256；版本与发布机制细节见
@@ -81,10 +81,11 @@ cargo run -p sqarvo-backend-service
 # --socket /tmp/sqarvo.sock   --listen 127.0.0.1:0（调试）   --log-filter debug
 ```
 
-运行 Linux 前端（GTK 4.16 / libadwaita 1.6+，会自行拉起后端并完成握手）：
+运行 Linux 前端需要 Rust 1.92+、GTK 4.16+、libadwaita 1.6+ 和 GtkSourceView 5.0+。
+前端会自行启动后端并完成握手。
 
 ```bash
-sudo apt install libgtk-4-dev libadwaita-1-dev build-essential pkg-config
+sudo apt install libgtk-4-dev libadwaita-1-dev libgtksourceview-5-dev build-essential pkg-config
 cd frontend/linux && cargo run
 ```
 

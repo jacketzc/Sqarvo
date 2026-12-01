@@ -32,7 +32,7 @@ concurrency:
 jobs:
   deb:
     name: Nightly .deb 构建与校验
-    # 与 packaging.yml `deb` 作业同因：crate 构建期要求 GTK ≥ 4.16 / libadwaita ≥ 1.6，
+    # 与 packaging.yml `deb` 作业同因：前端要求 GTK ≥ 4.16 / libadwaita ≥ 1.6 / GtkSourceView ≥ 5.0，
     # ubuntu-24.04 的 4.14.2 / 1.5.0 连 pkg-config 都过不了。
     runs-on: ubuntu-26.04
     timeout-minutes: 40
@@ -50,18 +50,21 @@ jobs:
           set -euo pipefail
           sudo apt-get update -o Acquire::Retries=3
           sudo apt-get install -y --no-install-recommends \
-            libgtk-4-dev libadwaita-1-dev build-essential pkg-config dpkg-dev
+            libgtk-4-dev libadwaita-1-dev libgtksourceview-5-dev build-essential pkg-config dpkg-dev
 
-      - name: 校验 GTK 版本
+      - name: 校验 GTK、libadwaita 与 GtkSourceView 版本
         run: |
           set -euo pipefail
           GTK="$(pkg-config --modversion gtk4)"
           ADW="$(pkg-config --modversion libadwaita-1)"
-          echo "GTK ${GTK} / libadwaita ${ADW}"
+          SOURCEVIEW="$(pkg-config --modversion gtksourceview-5)"
+          echo "GTK ${GTK} / libadwaita ${ADW} / GtkSourceView ${SOURCEVIEW}"
           dpkg --compare-versions "${GTK}" ge 4.16 \
             || { echo "::error::GTK ${GTK} < 4.16，前端无法构建"; exit 1; }
           dpkg --compare-versions "${ADW}" ge 1.6 \
             || { echo "::error::libadwaita ${ADW} < 1.6，前端无法构建"; exit 1; }
+          dpkg --compare-versions "${SOURCEVIEW}" ge 5.0 \
+            || { echo "::error::GtkSourceView ${SOURCEVIEW} < 5.0，前端无法构建"; exit 1; }
 
       - name: 安装 Rust
         uses: dtolnay/rust-toolchain@stable
@@ -79,7 +82,7 @@ jobs:
 
       - name: 构建前端（release）
         working-directory: frontend/linux
-        run: cargo build --release
+        run: cargo build --locked --release
 
       # Nightly 版本 = <仓库根 VERSION>~nightly.<main 头提交的 UTC 时间>.<短SHA 7 位>。
       # 用「提交时间 + 提交号」而不是「构建时间」：同一 commit 重复构建得到同一版本
@@ -350,7 +353,7 @@ jobs:
           - 构建时间（UTC）：${BUILT_UTC}
           - 对应 commit：[\`${SHA:0:7}\`](https://github.com/${REPO}/tree/${SHA})（\`main\` 分支）
           - Debian 包版本：\`${NV}\`
-          - 支持平台：Ubuntu 26.04 amd64（GTK ≥ 4.16 / libadwaita ≥ 1.6；Debian/Ubuntu 需同等库版本）
+          - 支持平台：Ubuntu 26.04 amd64（GTK ≥ 4.16 / libadwaita ≥ 1.6 / GtkSourceView ≥ 5.0；Debian/Ubuntu 需同等库版本）
           - SHA-256：\`${SHA256}\`
 
           安装：

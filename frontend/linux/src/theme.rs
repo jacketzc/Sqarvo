@@ -892,6 +892,18 @@ pub fn stylesheet_for(dark: bool, high_contrast: bool, tier: Tier) -> String {
            笔画（用户反馈「张三 / 王五」显示残缺）。13px 起完整；为在 1x 屏幕上
            避免 Regular 横画发虚，字号保持 13px、字重提升到 Medium（500）。 */
         .sqarvo-cell {{ font-size: {data_font}px; font-weight: {fw_cell}; }}
+        .sqarvo-sql-editor {{ font-size: {data_font}px; font-weight: {fw_ui}; }}
+        .sqarvo-sql-editor-status {{ font-size: {status_font}px; }}
+        /* Keep the status row's allocation under its layout metric. The native
+           MenuButton's inner button otherwise carries the theme's taller request. */
+        .sqarvo-sql-editor-status > menubutton,
+        .sqarvo-sql-editor-status > menubutton > button {{
+            min-height: 0;
+            padding-top: 0;
+            padding-bottom: 0;
+            margin-top: 0;
+            margin-bottom: 0;
+        }}
         /* 布尔值单元格（true / false）比普通值重一档标题字重，便于扫读。 */
         .sqarvo-cell-bool {{ font-weight: {fw_title}; }}
 

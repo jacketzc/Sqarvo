@@ -25,7 +25,7 @@
   (pre-release). Experimental builds for early testing; do not point them at production data.
 
   ```bash
-  sudo apt install ./sqarvo_<version>_amd64.deb   # needs GTK >= 4.16 / libadwaita >= 1.6 (Ubuntu 26.04 or equivalent)
+  sudo apt install ./sqarvo_<version>_amd64.deb   # needs GTK >= 4.16 / libadwaita >= 1.6 / GtkSourceView >= 5.0 (Ubuntu 26.04 or equivalent)
   ```
 
   Each Nightly entry carries its commit SHA, Debian version and SHA-256; versioning and publishing
@@ -88,10 +88,11 @@ cargo run -p sqarvo-backend-service
 # --socket /tmp/sqarvo.sock   --listen 127.0.0.1:0 (debugging)   --log-filter debug
 ```
 
-Run the Linux frontend (GTK 4.16 / libadwaita 1.6+; it starts the backend and performs the handshake):
+Run the Linux frontend. It requires Rust 1.92+, GTK 4.16+, libadwaita 1.6+, and GtkSourceView 5.0+.
+The frontend starts the backend and performs the handshake.
 
 ```bash
-sudo apt install libgtk-4-dev libadwaita-1-dev build-essential pkg-config
+sudo apt install libgtk-4-dev libadwaita-1-dev libgtksourceview-5-dev build-essential pkg-config
 cd frontend/linux && cargo run
 ```
 

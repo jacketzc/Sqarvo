@@ -317,6 +317,24 @@ pub fn activate(app: &adw::Application) {
         credential_binding: RefCell::new(None),
     });
 
+    if crate::qa::sql_editor_probe() {
+        let action = gio::SimpleAction::new("qa-sql-editor-probe", None);
+        let probe_state = Rc::downgrade(&state);
+        action.connect_activate(move |_, _| {
+            let Some(tab) = probe_state
+                .upgrade()
+                .and_then(|state| state.workspace.borrow().as_ref()?.tabs.current())
+            else {
+                return;
+            };
+            if let Some(sql) = tab.sql.as_ref() {
+                eprintln!("[qa.sql-editor] tab={} {}", tab.id, sql.qa_editor_probe());
+            }
+        });
+        app.add_action(&action);
+        crate::qa::sql_editor::install_fixtures(app, window.upcast_ref());
+    }
+
     if crate::qa::sql_layout_probe() {
         let action = gio::SimpleAction::new("qa-sql-layout-probe", None);
         let state = Rc::downgrade(&state);

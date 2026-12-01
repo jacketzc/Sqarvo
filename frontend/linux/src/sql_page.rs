@@ -1,4 +1,4 @@
-//! SQL 工作区：多行纯文本编辑器 + 执行/取消 + 结果区。
+//! SQL 工作区：原生 SQL 编辑器、执行/取消与结果区。
 //!
 //! # 状态机
 //!
@@ -12,7 +12,7 @@
 //!
 //! # 编辑器
 //!
-//! `GtkTextView` 提供等宽纯文本编辑。原生纵向分栏和专注模式只改变当前标签的布局。
+//! `SqlEditor` 持有本标签的文本和撤销历史。原生分栏与专注模式只改变布局。
 //! `Ctrl+Enter` 执行、`Escape` 取消（与状态栏行 1 的「取消」走**同一个方法**）。
 //!
 //! # 动作行左端（改动确认单 #7）
@@ -42,6 +42,7 @@ use crate::proto::services::v1::ObjectRef;
 use crate::qa;
 use crate::result_edit::ResultEdit;
 use crate::results::{ResultTab, ResultsView, RowStore, RunState};
+use crate::sql_editor::{EditorMode, SqlEditor};
 use crate::statements::{self, SlotState, StatementEntry};
 use crate::table_data::ChangeBatch;
 
@@ -188,9 +189,7 @@ struct StatementSlot {
 pub struct SqlPage {
     root: gtk::Box,
     banner: adw::Banner,
-    editor: gtk::TextView,
-    /// 编辑器的独立滚动容器。
-    editor_scroll: gtk::ScrolledWindow,
+    editor: SqlEditor,
     split: Rc<WorkspaceSplit>,
     layout_mode: Cell<LayoutMode>,
     results_available: Cell<bool>,
@@ -369,30 +368,14 @@ impl SqlPage {
             ACTION_ROW_PICKERS[0].0, ACTION_ROW_PICKERS[1].0
         );
 
-        let editor = gtk::TextView::new();
-        editor.set_monospace(true);
-        editor.set_wrap_mode(gtk::WrapMode::WordChar);
-        editor.set_left_margin(gap(Gap::Md));
-        editor.set_right_margin(gap(Gap::Md));
-        editor.set_top_margin(gap(Gap::Sm));
-        editor.set_bottom_margin(gap(Gap::Sm));
-        editor.add_css_class("sqarvo-sql-editor");
-        editor.update_property(&[gtk::accessible::Property::Label(l10n::t(
-            "tabs.query_editor_a11y",
-        ))]);
-        editor.set_accepts_tab(true);
-        let editor_children = editor.observe_children();
+        let editor = SqlEditor::new(EditorMode::Query);
+        let editor_children = editor.view().observe_children();
         let execute_selection_action = gio::SimpleAction::new("execute-selected", None);
         let editor_actions = gio::SimpleActionGroup::new();
         editor_actions.add_action(&execute_selection_action);
-        editor.insert_action_group("query", Some(&editor_actions));
-
-        // 编辑器使用连续布局，文字边距在 TextView 内部，滚动容器直接接到原生分栏。
-        let editor_scroll = gtk::ScrolledWindow::builder()
-            .hscrollbar_policy(gtk::PolicyType::Never)
-            .vscrollbar_policy(gtk::PolicyType::Automatic)
-            .child(&editor)
-            .build();
+        editor
+            .view()
+            .insert_action_group("query", Some(&editor_actions));
         let results = ResultsView::new({
             let fetch = Rc::clone(&callbacks.fetch);
             Rc::new(move || fetch())
@@ -405,7 +388,7 @@ impl SqlPage {
         split.update_property(&[gtk::accessible::Property::Label(l10n::t(
             "tabs.query_split_a11y",
         ))]);
-        split.set_start_child(Some(&editor_scroll));
+        split.set_start_child(Some(editor.widget()));
         split.set_end_child(Some(results.widget()));
         // 允许小工作区压缩自然尺寸，分栏状态按密度最小值约束正常分配。
         split.set_shrink_start_child(true);
@@ -429,7 +412,6 @@ impl SqlPage {
             root,
             banner,
             editor,
-            editor_scroll,
             split: WorkspaceSplit::new(split),
             layout_mode: Cell::new(LayoutMode::Split),
             results_available: Cell::new(false),
@@ -547,36 +529,43 @@ impl SqlPage {
             banner.connect_button_clicked(move |_| backend_failure());
         }
         {
-            // 只挂一个键盘控制器：捕获阶段先于 TextView 的默认处理，
-            // Ctrl+Enter 不会插入换行，Escape 也不会留在输入框里。
-            let page_for_keys = Rc::clone(&page);
+            // 编辑器临时输入优先，其余执行和取消继续沿用查询页作用域。
+            let weak = Rc::downgrade(&page);
             let keys = gtk::EventControllerKey::new();
             keys.set_propagation_phase(gtk::PropagationPhase::Capture);
             keys.connect_key_pressed(move |_, keyval, _, modifiers| {
-                let control = modifiers.contains(gtk::gdk::ModifierType::CONTROL_MASK);
-                if control && matches!(keyval, gtk::gdk::Key::Return | gtk::gdk::Key::KP_Enter) {
+                let execute = modifiers.contains(gtk::gdk::ModifierType::CONTROL_MASK)
+                    && matches!(keyval, gtk::gdk::Key::Return | gtk::gdk::Key::KP_Enter);
+                let cancel = keyval == gtk::gdk::Key::Escape;
+                if !execute && !cancel {
+                    return glib::Propagation::Proceed;
+                }
+                let Some(page_for_keys) = weak.upgrade() else {
+                    return glib::Propagation::Proceed;
+                };
+                if page_for_keys.editor.owns_transient_input() {
+                    return glib::Propagation::Proceed;
+                }
+                if execute {
                     page_for_keys.execute();
                     return glib::Propagation::Stop;
                 }
-                if keyval == gtk::gdk::Key::Escape {
-                    if page_for_keys.split.has_focus()
-                        || page_for_keys
-                            .layout_menu
-                            .popover()
-                            .is_some_and(|popover| popover.is_mapped())
-                    {
-                        return glib::Propagation::Proceed;
-                    }
-                    // 执行中：ESC 取消查询；空闲时：ESC 只取消行选中（v0.2.5）。
-                    if page_for_keys.state.get().is_active() {
-                        page_for_keys.request_cancel();
-                    } else {
-                        page_for_keys.results.clear_selection();
-                        (page_for_keys.callbacks.state_changed)();
-                    }
-                    return glib::Propagation::Stop;
+                if page_for_keys.split.has_focus()
+                    || page_for_keys
+                        .layout_menu
+                        .popover()
+                        .is_some_and(|popover| popover.is_mapped())
+                {
+                    return glib::Propagation::Proceed;
                 }
-                glib::Propagation::Proceed
+                // 执行中：ESC 取消查询；空闲时：ESC 只取消行选中（v0.2.5）。
+                if page_for_keys.state.get().is_active() {
+                    page_for_keys.request_cancel();
+                } else {
+                    page_for_keys.results.clear_selection();
+                    (page_for_keys.callbacks.state_changed)();
+                }
+                glib::Propagation::Stop
             });
             page.root.add_controller(keys);
         }
@@ -602,8 +591,9 @@ impl SqlPage {
         self.session_label.set_visible(message.is_some());
     }
 
-    /// 记录本标签连接的驱动（SQL 导出的引号风格按它选）。
+    /// 采用已确认的连接驱动更新编辑器方言和结果导出规则。
     pub fn set_driver(&self, driver: &str) {
+        self.editor.set_dialect(Some(driver));
         self.results.set_driver(Some(driver));
     }
 
@@ -710,7 +700,7 @@ impl SqlPage {
 
     /// 把 SQL 放进编辑器缓冲区（与用户输入同一个控件；QA 也走这里）。
     pub fn set_sql(&self, sql: &str) {
-        self.editor.buffer().set_text(sql);
+        self.editor.set_sql(sql);
     }
 
     /// 编辑器内容。
@@ -723,7 +713,7 @@ impl SqlPage {
 
     /// 让编辑器获得焦点。
     pub fn focus_editor(&self) {
-        self.editor.grab_focus();
+        self.editor.view().grab_focus();
     }
 
     fn connect_execute_controls(self: &Rc<Self>) {
@@ -2547,7 +2537,9 @@ impl SqlPage {
         let show_results = self.results_available.get() && mode != LayoutMode::Editor;
         self.results.set_workspace_visible(show_results);
         self.results.widget().set_visible(show_results);
-        self.editor_scroll.set_visible(mode != LayoutMode::Results);
+        self.editor
+            .widget()
+            .set_visible(mode != LayoutMode::Results);
         self.split.layout_changed();
         self.sync_layout_controls();
     }
@@ -2585,6 +2577,11 @@ impl SqlPage {
     }
 
     /// Read-only acceptance telemetry from the current product widgets and models.
+    pub(crate) fn qa_editor_probe(&self) -> String {
+        qa::sql_editor::describe(&self.editor)
+    }
+
+    /// Read-only acceptance telemetry from the current product widgets and models.
     pub(crate) fn qa_layout_probe(&self) -> String {
         let mode = match self.layout_mode.get() {
             LayoutMode::Split => "split",
@@ -2599,7 +2596,7 @@ impl SqlPage {
         };
         let focused = if self.split.has_focus() {
             "splitter"
-        } else if within(self.editor.upcast_ref()) {
+        } else if within(self.editor.view().upcast_ref()) {
             "editor"
         } else if within(self.results.widget().upcast_ref()) {
             "results"
@@ -2615,7 +2612,7 @@ impl SqlPage {
             .map_or((caret, caret), |(start, end)| {
                 (start.offset(), end.offset())
             });
-        let scroll = self.editor_scroll.vadjustment();
+        let scroll = self.editor.scroll().vadjustment();
         format!(
             "mode={mode} available={} focused={focused} width={} height={} selection_start={start} selection_end={end} caret={caret} editor_scroll={} editor_page={} editor_upper={} {} {}",
             u8::from(self.results_available.get()),
@@ -2638,6 +2635,7 @@ impl SqlPage {
     /// 密度档切换后重新计算列宽和原生分栏的有效分配。
     pub fn reapply_metrics(&self) {
         icons::apply_query_layout_icon(&self.layout_icon);
+        self.editor.reapply_metrics();
         self.results
             .set_workspace_visible(self.results.widget().is_visible());
         self.results.reapply_column_widths();

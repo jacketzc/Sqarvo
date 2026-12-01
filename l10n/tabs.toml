@@ -1150,3 +1150,87 @@ key = "tabs.query_close_tip_cancel_unconfirmed"
 zh = "服务端尚未确认查询已取消"
 en = "The server has not confirmed cancellation."
 status = "done"
+
+[[entry]]
+key = "tabs.query_editor_options"
+zh = "编辑器选项"
+en = "Editor options"
+status = "done"
+
+[[entry]]
+key = "tabs.query_editor_wrap"
+zh = "自动折行"
+en = "Word wrap"
+status = "done"
+
+[[entry]]
+key = "tabs.query_editor_line_numbers"
+zh = "显示行号"
+en = "Show line numbers"
+status = "done"
+
+[[entry]]
+key = "tabs.query_editor_status"
+zh = "编辑器状态"
+en = "Editor status"
+status = "done"
+
+[[entry]]
+key = "tabs.query_editor_dialect_generic"
+zh = "通用 SQL"
+en = "Generic SQL"
+status = "done"
+
+[[entry]]
+key = "tabs.query_editor_generic_highlighting"
+zh = "使用通用 SQL 语法高亮"
+en = "Using generic SQL syntax highlighting"
+status = "done"
+
+[[entry]]
+key = "tabs.query_editor_no_highlighting"
+zh = "无法加载 SQL 语法高亮"
+en = "SQL syntax highlighting is unavailable"
+status = "done"
+
+[[entry]]
+key = "tabs.query_editor_position"
+zh = "第 {line} 行，第 {column} 列"
+en = "Line {line}, Column {column}"
+status = "done"
+
+[[entry]]
+key = "tabs.query_editor_spaces"
+zh = "Spaces:{width}"
+en = "Spaces:{width}"
+status = "done"
+
+[[entry]]
+key = "tabs.query_editor_read_only"
+zh = "只读"
+en = "Read only"
+status = "done"
+
+[[entry]]
+key = "tabs.query_editor_encoding"
+zh = "缓冲区编码：{encoding}"
+en = "Buffer encoding: {encoding}"
+status = "done"
+
+[[entry]]
+key = "tabs.query_editor_dialect_sqlite"
+zh = "SQLite"
+en = "SQLite"
+status = "done"
+
+[[entry]]
+key = "tabs.query_editor_dialect_mariadb"
+zh = "MariaDB"
+en = "MariaDB"
+status = "done"
+
+[[entry]]
+key = "tabs.query_editor_dialect_mysql"
+zh = "MySQL"
+en = "MySQL"
+status = "done"

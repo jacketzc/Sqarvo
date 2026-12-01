@@ -1,0 +1,487 @@
+//! Native SQL text editing shared by query, view definition and read-only consumers.
+
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
+
+use adw::prelude::*;
+use gtk::{gdk, gio, glib, pango};
+use sourceview5::prelude::*;
+
+use crate::{
+    l10n,
+    layout::{Gap, Metrics, current_tier, gap},
+};
+
+mod scheme;
+
+const INDENT_WIDTH: u32 = 4;
+
+/// Capabilities for an editor instance. Only the query workspace is wired in S19.
+#[derive(Clone, Copy)]
+pub(crate) enum EditorMode {
+    Query,
+    View,
+    ReadOnly,
+}
+
+impl EditorMode {
+    fn editable(self) -> bool {
+        matches!(self, Self::Query | Self::View)
+    }
+}
+
+/// A self-contained GTK editor with its own text buffer, native history and local options.
+pub(crate) struct SqlEditor {
+    root: gtk::Box,
+    view: sourceview5::View,
+    buffer: sourceview5::Buffer,
+    scroll: gtk::ScrolledWindow,
+    status: gtk::Box,
+    status_details: gtk::Box,
+    dialect: gtk::Label,
+    driver: RefCell<Option<String>>,
+    options: gtk::MenuButton,
+    programmatic_load: Rc<Cell<bool>>,
+    preediting: Rc<Cell<bool>>,
+    requires_space_after_comment: Rc<Cell<bool>>,
+}
+
+impl SqlEditor {
+    pub(crate) fn new(mode: EditorMode) -> Self {
+        let editable = mode.editable();
+        let buffer = sourceview5::Buffer::new(None::<&gtk::TextTagTable>);
+        buffer.set_highlight_syntax(true);
+        buffer.set_highlight_matching_brackets(true);
+        buffer.set_enable_undo(editable);
+        let programmatic_load = Rc::new(Cell::new(false));
+        if !editable {
+            protect_read_only(&buffer, &programmatic_load);
+        }
+
+        let view = sourceview5::View::with_buffer(&buffer);
+        view.set_editable(editable);
+        view.set_accepts_tab(editable);
+        view.set_auto_indent(editable);
+        view.set_indent_on_tab(editable);
+        view.set_insert_spaces_instead_of_tabs(true);
+        view.set_tab_width(INDENT_WIDTH);
+        view.set_indent_width(INDENT_WIDTH as i32);
+        view.set_highlight_current_line(true);
+        view.set_show_line_numbers(true);
+        view.set_monospace(true);
+        view.set_wrap_mode(gtk::WrapMode::None);
+        view.add_css_class("sqarvo-sql-editor");
+        // SourceView adds a case-conversion submenu. Preserve the existing editing menu
+        // so its native actions and the query page's optional execution item keep their order.
+        view.set_extra_menu(None::<&gio::MenuModel>);
+        view.upcast_ref::<gtk::TextView>()
+            .update_property(&[gtk::accessible::Property::Label(l10n::t(
+                "tabs.query_editor_a11y",
+            ))]);
+
+        let scroll = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Automatic)
+            .vscrollbar_policy(gtk::PolicyType::Automatic)
+            .hexpand(true)
+            .vexpand(true)
+            .child(&view)
+            .build();
+        let preediting = Rc::new(Cell::new(false));
+        let requires_space_after_comment = Rc::new(Cell::new(false));
+        let options = editor_options(&view);
+        if editable {
+            view.connect_preedit_changed({
+                let preediting = preediting.clone();
+                move |_, text| preediting.set(!text.is_empty())
+            });
+        }
+        connect_editor_keys(
+            &scroll,
+            &view,
+            &options,
+            &preediting,
+            &requires_space_after_comment,
+        );
+
+        let status = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .accessible_role(gtk::AccessibleRole::Group)
+            .vexpand(false)
+            .build();
+        status.add_css_class("sqarvo-sql-editor-status");
+        status.update_property(&[gtk::accessible::Property::Label(l10n::t(
+            "tabs.query_editor_status",
+        ))]);
+        if !editable {
+            status.append(&gtk::Label::new(Some(l10n::t(
+                "tabs.query_editor_read_only",
+            ))));
+        }
+        let dialect = gtk::Label::new(None);
+        dialect.set_ellipsize(pango::EllipsizeMode::End);
+        status.append(&dialect);
+
+        let position = gtk::Label::new(None);
+        connect_caret_status(&buffer, &position);
+        status.append(&position);
+
+        let status_details = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        status_details.set_hexpand(true);
+        status_details.set_halign(gtk::Align::End);
+        status_details.set_valign(gtk::Align::Center);
+        let indentation = l10n::tf(
+            "tabs.query_editor_spaces",
+            &[("width", INDENT_WIDTH.to_string())],
+        );
+        let charset = sourceview5::Encoding::utf8().charset();
+        let encoding_description = l10n::tf(
+            "tabs.query_editor_encoding",
+            &[("encoding", charset.to_string())],
+        );
+        let encoding = gtk::Label::new(Some(&charset));
+        encoding.set_tooltip_text(Some(&encoding_description));
+        let indent = gtk::Label::new(Some(&indentation));
+        indent.set_ellipsize(pango::EllipsizeMode::End);
+        indent.set_tooltip_text(Some(&indentation));
+        status_details.append(&indent);
+        status_details.append(&encoding);
+        status.append(&status_details);
+        status.append(&options);
+
+        let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        root.append(&scroll);
+        root.append(&status);
+
+        scheme::bind(&adw::StyleManager::default(), &buffer);
+
+        let editor = Self {
+            root,
+            view,
+            buffer,
+            scroll,
+            status,
+            status_details,
+            dialect,
+            driver: RefCell::new(None),
+            options,
+            programmatic_load,
+            preediting,
+            requires_space_after_comment,
+        };
+        editor.set_dialect(None);
+        editor.reapply_metrics();
+        editor
+    }
+
+    pub(crate) fn widget(&self) -> &gtk::Box {
+        &self.root
+    }
+
+    /// Base text view for the query page's existing focus and menu wiring.
+    pub(crate) fn view(&self) -> &gtk::TextView {
+        self.source_view().upcast_ref()
+    }
+
+    pub(crate) fn source_view(&self) -> &sourceview5::View {
+        &self.view
+    }
+
+    pub(crate) fn buffer(&self) -> &sourceview5::Buffer {
+        &self.buffer
+    }
+
+    pub(crate) fn scroll(&self) -> &gtk::ScrolledWindow {
+        &self.scroll
+    }
+
+    /// Replace the document through GTK's irreversible loading path, including in ReadOnly mode.
+    pub(crate) fn set_sql(&self, sql: &str) {
+        let previous = self.programmatic_load.replace(true);
+        self.buffer.set_text(sql);
+        self.programmatic_load.set(previous);
+    }
+
+    /// Display the confirmed driver independently of the installed highlighter's capability.
+    pub(crate) fn set_dialect(&self, driver: Option<&str>) {
+        self.driver.replace(driver.map(str::to_owned));
+        let (name, language_ids) = match driver {
+            None => (l10n::t("tabs.query_editor_dialect_generic"), &[][..]),
+            Some("sqlite") => (l10n::t("tabs.query_editor_dialect_sqlite"), &["sqlite"][..]),
+            Some("mariadb") => (
+                l10n::t("tabs.query_editor_dialect_mariadb"),
+                &["mariadb", "mysql"][..],
+            ),
+            Some("mysql") => (l10n::t("tabs.query_editor_dialect_mysql"), &["mysql"][..]),
+            Some(driver) => (driver, &[][..]),
+        };
+        self.requires_space_after_comment
+            .set(matches!(driver, Some("mariadb" | "mysql")));
+        self.dialect.set_label(name);
+        let manager = sourceview5::LanguageManager::default();
+        let dialect_language = language_ids.iter().find_map(|id| manager.language(id));
+        let generic = dialect_language.is_none();
+        let language = dialect_language.or_else(|| manager.language("sql"));
+        self.buffer.set_language(language.as_ref());
+
+        let description = if language.is_none() {
+            Some(l10n::t("tabs.query_editor_no_highlighting"))
+        } else if generic && driver.is_some() {
+            Some(l10n::t("tabs.query_editor_generic_highlighting"))
+        } else {
+            None
+        };
+        self.dialect.set_tooltip_text(description);
+        if let Some(description) = description {
+            self.dialect
+                .update_property(&[gtk::accessible::Property::Description(description)]);
+        } else {
+            self.dialect
+                .reset_property(gtk::AccessibleProperty::Description);
+        }
+    }
+
+    pub(crate) fn dialect_id(&self) -> String {
+        self.driver
+            .borrow()
+            .as_deref()
+            .unwrap_or("generic")
+            .to_owned()
+    }
+
+    /// Reapply widget spacing after a density change. The global stylesheet owns the font sizes.
+    pub(crate) fn reapply_metrics(&self) {
+        self.view.set_left_margin(gap(Gap::Md));
+        self.view.set_right_margin(gap(Gap::Md));
+        self.view.set_top_margin(gap(Gap::Sm));
+        self.view.set_bottom_margin(gap(Gap::Sm));
+        self.status.set_size_request(
+            -1,
+            Metrics::for_tier(current_tier()).query_editor_status_height,
+        );
+        self.status.set_margin_start(gap(Gap::Md));
+        self.status.set_margin_end(gap(Gap::Md));
+        self.status.set_spacing(gap(Gap::Sm));
+        self.status_details.set_spacing(gap(Gap::Sm));
+    }
+
+    pub(crate) fn is_preediting(&self) -> bool {
+        self.view.has_focus() && self.preediting.get()
+    }
+
+    /// Give a composing IME or an open local menu first use of the page's shortcut keys.
+    pub(crate) fn owns_transient_input(&self) -> bool {
+        if self.is_preediting() || self.options.popover().is_some_and(|menu| menu.is_mapped()) {
+            return true;
+        }
+        let mut child = self.view.first_child();
+        while let Some(widget) = child {
+            if widget.is::<gtk::PopoverMenu>() && widget.is_mapped() {
+                return true;
+            }
+            child = widget.next_sibling();
+        }
+        false
+    }
+}
+
+fn protect_read_only(buffer: &sourceview5::Buffer, programmatic_load: &Rc<Cell<bool>>) {
+    // editable=false controls ordinary GTK input and menu availability. Guard the buffer too
+    // so any other path, such as a platform's accessible editing API, cannot edit the document.
+    for signal in [
+        "insert-text",
+        "delete-range",
+        "insert-paintable",
+        "insert-child-anchor",
+    ] {
+        let programmatic_load = programmatic_load.clone();
+        buffer.connect_local(signal, false, move |values| {
+            if !programmatic_load.get()
+                && let Ok(buffer) = values[0].get::<sourceview5::Buffer>()
+            {
+                buffer.stop_signal_emission_by_name(signal);
+            }
+            None
+        });
+    }
+}
+
+fn editor_options(view: &sourceview5::View) -> gtk::MenuButton {
+    let wrap = gtk::CheckButton::with_label(l10n::t("tabs.query_editor_wrap"));
+    wrap.set_active(view.wrap_mode() != gtk::WrapMode::None);
+    let weak_view = view.downgrade();
+    wrap.connect_toggled(move |control| {
+        let Some(view) = weak_view.upgrade() else {
+            return;
+        };
+        view.set_wrap_mode(if control.is_active() {
+            gtk::WrapMode::WordChar
+        } else {
+            gtk::WrapMode::None
+        });
+    });
+    let line_numbers = gtk::CheckButton::with_label(l10n::t("tabs.query_editor_line_numbers"));
+    line_numbers.set_active(view.shows_line_numbers());
+    let weak_view = view.downgrade();
+    line_numbers.connect_toggled(move |control| {
+        if let Some(view) = weak_view.upgrade() {
+            view.set_show_line_numbers(control.is_active());
+        }
+    });
+
+    // Use real check buttons so GTK exposes both the label and checked state to AT-SPI.
+    let controls = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    controls.append(&wrap);
+    controls.append(&line_numbers);
+    let popover = gtk::Popover::new();
+    popover.set_child(Some(&controls));
+    let button = gtk::MenuButton::builder()
+        .icon_name("view-more-symbolic")
+        .popover(&popover)
+        .build();
+    button.add_css_class("flat");
+    let label = l10n::t("tabs.query_editor_options");
+    button.set_tooltip_text(Some(label));
+    button.update_property(&[
+        gtk::accessible::Property::Label(label),
+        gtk::accessible::Property::KeyShortcuts("F6"),
+    ]);
+    button
+}
+
+fn connect_caret_status(buffer: &sourceview5::Buffer, label: &gtk::Label) {
+    fn update(label: &gtk::Label, line: i32, column: i32) {
+        label.set_label(&l10n::tf(
+            "tabs.query_editor_position",
+            &[("line", line.to_string()), ("column", column.to_string())],
+        ));
+    }
+
+    update(label, 1, 1);
+    let last = Cell::new((1, 1));
+    let weak_label = label.downgrade();
+    buffer.connect_cursor_position_notify(move |buffer| {
+        let caret = buffer.iter_at_mark(&buffer.get_insert());
+        let next = (caret.line() + 1, caret.line_offset() + 1);
+        if next != last.replace(next)
+            && let Some(label) = weak_label.upgrade()
+        {
+            update(&label, next.0, next.1);
+        }
+    });
+}
+
+fn connect_editor_keys(
+    scroll: &gtk::ScrolledWindow,
+    view: &sourceview5::View,
+    options: &gtk::MenuButton,
+    preediting: &Rc<Cell<bool>>,
+    requires_space_after_comment: &Rc<Cell<bool>>,
+) {
+    let keys = gtk::EventControllerKey::new();
+    // GtkSourceView has its own Capture controller on the TextView. Run this on the
+    // parent so a selected Tab or Shift+Tab uses the same range regardless of its direction.
+    keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let weak_view = view.downgrade();
+    let weak_options = options.downgrade();
+    let preediting = preediting.clone();
+    let requires_space_after_comment = requires_space_after_comment.clone();
+    keys.connect_key_pressed(move |_, key, _, modifiers| {
+        let Some(view) = weak_view.upgrade() else {
+            return glib::Propagation::Proceed;
+        };
+        if preediting.get() || !view.has_focus() {
+            return glib::Propagation::Proceed;
+        }
+
+        let modifiers = modifiers & gtk::accelerator_get_default_mod_mask();
+        if modifiers.is_empty()
+            && key == gdk::Key::F6
+            && weak_options
+                .upgrade()
+                .is_some_and(|options| options.grab_focus())
+        {
+            return glib::Propagation::Stop;
+        }
+        if !view.is_editable() {
+            return glib::Propagation::Proceed;
+        }
+        let buffer = view.buffer();
+        if modifiers == gdk::ModifierType::CONTROL_MASK && key == gdk::Key::slash {
+            toggle_line_comments(&buffer, requires_space_after_comment.get());
+            return glib::Propagation::Stop;
+        }
+        if matches!(
+            key,
+            gdk::Key::Tab | gdk::Key::KP_Tab | gdk::Key::ISO_Left_Tab
+        ) {
+            if modifiers == gdk::ModifierType::SHIFT_MASK
+                || (modifiers.is_empty() && key == gdk::Key::ISO_Left_Tab)
+            {
+                let (mut start, mut end) = selection_or_caret(&buffer);
+                view.unindent_lines(&mut start, &mut end);
+                return glib::Propagation::Stop;
+            }
+            if modifiers.is_empty()
+                && let Some((mut start, mut end)) = buffer.selection_bounds()
+            {
+                view.indent_lines(&mut start, &mut end);
+                return glib::Propagation::Stop;
+            }
+        }
+        glib::Propagation::Proceed
+    });
+    scroll.add_controller(keys);
+}
+
+fn selection_or_caret(buffer: &gtk::TextBuffer) -> (gtk::TextIter, gtk::TextIter) {
+    buffer.selection_bounds().unwrap_or_else(|| {
+        let caret = buffer.iter_at_mark(&buffer.get_insert());
+        (caret, caret)
+    })
+}
+
+fn toggle_line_comments(buffer: &gtk::TextBuffer, requires_space: bool) {
+    let (start, end) = selection_or_caret(buffer);
+    let first = start.line();
+    let mut last = end.line();
+    if last > first && end.starts_line() {
+        last -= 1;
+    }
+
+    let indentation_end = |line| {
+        let mut iter = buffer.iter_at_line(line)?;
+        while matches!(iter.char(), ' ' | '\t') && iter.forward_char() {}
+        (first == last || !iter.ends_line()).then_some(iter)
+    };
+    let comment_end = |start: gtk::TextIter| {
+        let mut end = start;
+        if end.char() != '-' || !end.forward_char() || end.char() != '-' {
+            return None;
+        }
+        end.forward_char();
+        if requires_space && !end.ends_line() && !end.char().is_ascii_whitespace() {
+            return None;
+        }
+        if end.char() == ' ' {
+            end.forward_char();
+        }
+        Some(end)
+    };
+    let remove = (first..=last)
+        .filter_map(indentation_end)
+        .all(|start| comment_end(start).is_some());
+
+    buffer.begin_user_action();
+    for mut start in (first..=last).filter_map(indentation_end) {
+        if remove {
+            if let Some(mut end) = comment_end(start) {
+                buffer.delete(&mut start, &mut end);
+            }
+        } else {
+            buffer.insert(&mut start, "-- ");
+        }
+    }
+    buffer.end_user_action();
+}

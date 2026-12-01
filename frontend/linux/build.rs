@@ -73,7 +73,8 @@ fn main() {
         .compile_fds(file_descriptor_set)
         .expect("gRPC 客户端代码生成失败");
 
-    compile_icon_resources(&manifest_dir, &out_dir);
+    compile_resources(&manifest_dir, &out_dir, "icons");
+    compile_resources(&manifest_dir, &out_dir, "sql-editor");
     generate_l10n_catalog(&manifest_dir, &out_dir);
 }
 
@@ -127,18 +128,14 @@ fn generate_l10n_catalog(manifest_dir: &Path, out_dir: &Path) {
     );
 }
 
-/// 把项目自有符号图标编成 `.gresource` 写进 `OUT_DIR`。
-///
-/// 图标只有一份来源（`resources/icons/*.svg`），由 [`crate::icons`] 在运行时注册成
-/// `GtkIconTheme` 的资源搜索路径；`.gresource` 通过 `include_bytes!` 进二进制，
-/// 安装包里不会多出需要维护的图标文件。
-fn compile_icon_resources(manifest_dir: &Path, out_dir: &Path) {
+/// 把项目图标与 SQL 编辑器主题编成各自的嵌入式资源。
+fn compile_resources(manifest_dir: &Path, out_dir: &Path, name: &str) {
     let source_dir = manifest_dir.join("resources");
-    let manifest = source_dir.join("icons.gresource.xml");
+    let manifest = source_dir.join(format!("{name}.gresource.xml"));
     println!("cargo:rerun-if-changed={}", manifest.display());
     println!("cargo:rerun-if-changed={}", source_dir.display());
 
-    let target = out_dir.join("sqarvo-icons.gresource");
+    let target = out_dir.join(format!("sqarvo-{name}.gresource"));
     let output = Command::new("glib-compile-resources")
         .arg("--sourcedir")
         .arg(&source_dir)
@@ -151,7 +148,7 @@ fn compile_icon_resources(manifest_dir: &Path, out_dir: &Path) {
         });
     assert!(
         output.status.success(),
-        "编译图标资源失败: {}",
+        "编译 {name} 资源失败: {}",
         String::from_utf8_lossy(&output.stderr)
     );
 }

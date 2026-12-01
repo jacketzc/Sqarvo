@@ -87,8 +87,9 @@ DDL 与表信息两页、状态与提示行）。表信息的显式刷新入口�
 | 聚焦 Objects 检索 | `Ctrl+Shift+F` | 固定 Objects 页活动时聚焦页内检索框 | `src/ui.rs`（`win.focus-objects-filter`） |
 | 清除 Objects 检索 | `Esc` | 检索框内清空关键词，保持输入焦点 | `src/tabs.rs::ObjectsPage::new` |
 | 导出当前标签 | `Ctrl+Shift+E` | CSV（表标签先选范围） | `src/ui.rs:329`、`src/ui.rs:4702` |
-| 执行 SQL | `Ctrl+Enter` | 有选区执行选区，无选区执行全文。快捷键、查询页按钮和编辑器上下文菜单遵循同一状态限制。见 `tabs.query.actions`、`tabs.query.editor`。 | `src/sql_page.rs`、`src/ui.rs`（`win.execute`） |
-| 取消查询 | `Esc` | 编辑器内生效；幂等（重复点不报错、不发 RPC）。**菜单「查询」整项不挂**，只保留快捷键与查询页按钮 | `src/sql_page.rs:239-245`、`src/sql_page.rs:308-325`、`src/ui.rs:4616`（`win.cancel`） |
+| 执行 SQL | `Ctrl+Enter` | 有选区执行选区，无选区执行全文。快捷键、查询页按钮和编辑器上下文菜单遵循同一状态限制。输入法组合及编辑器弹层优先处理按键。见 `tabs.query.actions`、`tabs.query.editor`。 | `src/sql_page.rs`、`src/ui.rs`（`win.execute`） |
+| 取消查询 | `Esc` | 输入法组合或原生弹层优先处理。查询取消幂等，入口为快捷键和状态栏取消按钮。 | `src/sql_page.rs`、`src/ui.rs`（`win.cancel`） |
+| SQL 编辑缓冲区命令 | `Tab`、`Shift+Tab`、`Ctrl+/`、`Ctrl+Z`、`Ctrl+Shift+Z`、`F6` | 焦点在 SQL 编辑器时使用本实例的缩进、行注释、历史和选项焦点。网格撤销仍归网格，有效的窗口导航和 Objects 检索快捷键保持原作用域。见 `tabs.query.editor`、`tabs.query.editor.options`。 | `src/sql_editor.rs` |
 | 关闭表格工具面板 | `Esc` | 关闭当前原生弹层并放弃未应用草稿；下拉选项展开时先收起下拉选项。 | `src/data_page.rs::connect_top_toolbar` |
 | 表数据网格选择 | 方向键、`Shift`+方向键、`Ctrl+A`、`Esc` | 仅表数据网格浏览焦点，移动、扩展、全选当前页或清选区。文本输入保留原生快捷键，普通 Tab 沿用原生焦点链。 | `src/data_page/selection.rs::grid_key` |
 | 表数据编辑 | `F2`、`Enter`、`Tab`、`Shift+Tab`、`Esc` | 详见 `data_page.editor`。输入法组合与文本自身的快捷键由原生控件处理。 | `src/data_page/selection.rs::grid_key` |

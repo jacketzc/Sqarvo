@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<style-scheme id="sqarvo-sql-light" name="Sqarvo SQL Light" parent-scheme="Adwaita" version="1.0">
+  <color name="sql_keyword" value="#2859AB"/>
+  <color name="sql_string" value="#397346"/>
+  <color name="sql_number" value="#9B6025"/>
+  <color name="sql_comment" value="#687568"/>
+  <color name="sql_function" value="#7855A6"/>
+
+  <style name="def:keyword" foreground="sql_keyword" bold="false"/>
+  <style name="def:statement" use-style="def:keyword"/>
+  <style name="def:string" foreground="sql_string"/>
+  <style name="def:number" foreground="sql_number"/>
+  <style name="def:decimal" use-style="def:number"/>
+  <style name="def:floating-point" use-style="def:number"/>
+  <style name="def:base-n-integer" use-style="def:number"/>
+  <style name="def:comment" foreground="sql_comment"/>
+  <style name="def:function" foreground="sql_function"/>
+  <style name="def:identifier"/>
+</style-scheme>
