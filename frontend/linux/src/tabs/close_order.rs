@@ -34,6 +34,7 @@ impl TabSet {
             batch.active = Some(id.clone());
             batch.active_position = self.current_position().unwrap_or(0);
         }
+        self.invalidate_editor_metadata();
         self.activated_tab.replace(Some(id.clone()));
         let mut mru = self.mru.borrow_mut();
         mru.retain(|previous| previous != &id);

@@ -460,6 +460,11 @@ pub struct Metrics {
     pub query_editor_min_height: i32,
     /// 查询编辑器局部状态栏的完整逻辑高度。
     pub query_editor_status_height: i32,
+    /// Minimum height of one native SQL completion proposal.
+    pub query_completion_row_height: i32,
+    /// Natural width limit of each proposal column, in average character widths.
+    pub query_completion_name_chars: i32,
+    pub query_completion_detail_chars: i32,
     /// 查询结果区的最小高度：120 / 150 / 180。
     pub query_results_min_height: i32,
     /// 查询分隔把手的厚度（GtkPaned separator 的 CSS min-height）：6 / 8 / 9。
@@ -670,6 +675,9 @@ struct RawTier {
     spinner_px: i32,
     query_editor_min_height: i32,
     query_editor_status_height: i32,
+    query_completion_row_height: i32,
+    query_completion_name_chars: i32,
+    query_completion_detail_chars: i32,
     query_results_min_height: i32,
     query_splitter_width: i32,
     query_editor_ratio: f64,
@@ -829,6 +837,9 @@ impl Metrics {
             // 查询标签布局（#189）：三档值直接来自 metrics.toml，代码不做 base×scale。
             query_editor_min_height: raw.query_editor_min_height,
             query_editor_status_height: raw.query_editor_status_height,
+            query_completion_row_height: raw.query_completion_row_height,
+            query_completion_name_chars: raw.query_completion_name_chars,
+            query_completion_detail_chars: raw.query_completion_detail_chars,
             query_results_min_height: raw.query_results_min_height,
             query_splitter_width: raw.query_splitter_width,
             query_editor_ratio: raw.query_editor_ratio,

@@ -1920,7 +1920,10 @@ pub enum TabSessionState {
     Disconnected,
 }
 
+mod assist;
+
 pub struct TabSet {
+    assist_epoch: Cell<u64>,
     root: gtk::Box,
     view: adw::TabView,
     bar: adw::TabBar,
@@ -2021,6 +2024,7 @@ impl TabSet {
         root.append(&strip);
         root.append(&view);
         let set = Rc::new(Self {
+            assist_epoch: Cell::new(0),
             root,
             view,
             bar,
@@ -2598,8 +2602,18 @@ impl TabSet {
         }
     }
 
-    /// Invalidate the existing list for its own profile following a query that may change metadata.
+    /// Invalidate issued proposals and dismiss the visible metadata snapshot.
+    pub(crate) fn invalidate_editor_metadata(&self) {
+        self.assist_epoch
+            .set(self.assist_epoch.get().wrapping_add(1));
+        if let Some(page) = self.current().and_then(|tab| tab.sql.clone()) {
+            use sourceview5::prelude::ViewExt;
+            page.completion_view().completion().hide();
+        }
+    }
+
     fn invalidate_objects_for_profile(&self, profile_id: &str) {
+        self.invalidate_editor_metadata();
         let Some(page) = self.objects.borrow().clone() else {
             return;
         };
@@ -3385,6 +3399,7 @@ impl TabSet {
             },
         };
         let page = SqlPage::new("", callbacks);
+        assist::install(self, tab_id, &page);
         {
             let weak = Rc::downgrade(self);
             page.connect_draft_changed(move || {

@@ -4,6 +4,7 @@ members = [
     "apps/backend-service",
     "apps/sqarvo-mcp",
     "crates/common",
+    "crates/sql-analysis",
     "crates/connection",
     "crates/driver-api",
     "crates/driver-testkit",

@@ -894,6 +894,53 @@ pub fn stylesheet_for(dark: bool, high_contrast: bool, tier: Tier) -> String {
         .sqarvo-cell {{ font-size: {data_font}px; font-weight: {fw_cell}; }}
         .sqarvo-sql-editor {{ font-size: {data_font}px; font-weight: {fw_ui}; }}
         .sqarvo-sql-editor-status {{ font-size: {status_font}px; }}
+
+        /* GtkSourceView's native assistant inherits the editor CSS node. Only the
+           proposal popup uses this palette; search and other editor popovers keep
+           their own native styling. */
+        .sqarvo-sql-editor GtkSourceAssistant.completion {{
+            background: transparent;
+            border: none;
+            box-shadow: none;
+        }}
+        .sqarvo-sql-editor GtkSourceAssistant.completion > contents {{
+            background: @popover_bg_color;
+            color: @popover_fg_color;
+            border: 1px solid @sqarvo_overlay;
+            border-radius: {radius_sm}px;
+            padding: {gap_xxs}px;
+        }}
+        .sqarvo-sql-editor GtkSourceAssistant.completion list row {{
+            min-height: {completion_row}px;
+            padding: 0 {gap_xs}px;
+            border-radius: {radius_sm}px;
+        }}
+        .sqarvo-sql-editor GtkSourceAssistant.completion list row cell.icon {{
+            padding: 0;
+            min-height: 0;
+            min-width: {completion_icon}px;
+            -gtk-icon-size: {completion_icon}px;
+        }}
+        .sqarvo-sql-editor GtkSourceAssistant.completion list row cell.typed-text {{
+            min-height: 0;
+            margin-left: {gap_xs}px;
+            margin-right: {gap_md}px;
+        }}
+        .sqarvo-sql-editor GtkSourceAssistant.completion list row cell.after {{
+            margin-right: {gap_xs}px;
+            font-size: {status_font}px;
+            color: {completion_detail_fg};
+        }}
+        .sqarvo-sql-editor GtkSourceAssistant.completion list row:hover {{
+            background: alpha(@sqarvo_brand_soft, 0.55);
+        }}
+        .sqarvo-sql-editor GtkSourceAssistant.completion list row:selected {{
+            background: {grid_selected};
+            color: {grid_selected_fg};
+        }}
+        .sqarvo-sql-editor GtkSourceAssistant.completion list row:selected cell.after {{
+            color: {grid_selected_fg};
+        }}
         /* Keep the status row's allocation under its layout metric. The native
            MenuButton's inner button otherwise carries the theme's taller request. */
         .sqarvo-sql-editor-status > menubutton,
@@ -1187,6 +1234,13 @@ pub fn stylesheet_for(dark: bool, high_contrast: bool, tier: Tier) -> String {
         status = m.status_height,
         status_font = m.font_status,
         data_font = m.font_data_cell,
+        completion_row = m.query_completion_row_height,
+        completion_icon = m.icon_box,
+        completion_detail_fg = if high_contrast {
+            "@popover_fg_color"
+        } else {
+            "alpha(@popover_fg_color, 0.70)"
+        },
         panel_font = m.font_panel,
         fw_ui = m.font_weight_ui,
         fw_cell = m.font_weight_cell,

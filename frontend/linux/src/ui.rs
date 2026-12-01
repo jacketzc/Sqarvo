@@ -3199,6 +3199,7 @@ impl Workspace {
 
     /// 刷新对象树（整棵树，全部连接）。
     fn refresh_all(&self) {
+        self.tabs.invalidate_editor_metadata();
         (self.refresh)();
     }
 

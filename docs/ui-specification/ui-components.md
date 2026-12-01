@@ -3523,11 +3523,11 @@ kind `control` · status `active` · parent `tabs.query`
 
 kind `control` · status `active` · parent `tabs.query`
 
-- 样式：尺寸 `gap_md`、`gap_sm`、`font_data_cell`、`font_weight_ui`、`query_editor_min_height`、`query_editor_status_height`、`query_editor_ratio`
+- 样式：尺寸 `gap_md`、`gap_sm`、`font_data_cell`、`font_weight_ui`、`query_editor_min_height`、`query_editor_status_height`、`query_editor_ratio`、`query_completion_row_height`、`query_completion_name_chars`、`query_completion_detail_chars`、`font_status`、`icon_box`、`gap_xs`、`gap_xxs`、`radius_sm`；颜色 `popover_bg_color`、`popover_fg_color`、`sqarvo_overlay`、`sqarvo_brand_soft`、`sqarvo_brand_on_soft`、`accent_bg_color`、`accent_fg_color`
 - 无障碍：可访问名「SQL 编辑器」；Tab 新建查询标签后自动获得焦点
 - 原生控件：gtk:GtkSourceView
 - 平台差异：Linux：字体族跟随 GTK 系统等宽字体。SQL 语法色由 GtkSourceView 原生 StyleScheme 资源提供，编辑反馈继承底层方案，细则见设计原则的 SQL 编辑器一节。
-- 同步：Linux done（隔离 runner 的 test_29_sql_editor.py：原生键盘缩进、反缩进、行注释和撤销重做，反向逻辑行选择，独立横纵滚动，三档与深浅方案，查询标签历史隔离，ReadOnly 键鼠和 AT-SPI 拒绝编辑。Ctrl+Enter 与真实右键分别执行正反 Unicode 选区，独立 SQLite 回读仅命中两条选中语句，且本地编辑零额外业务 RPC。 S19-R1 定向复验原生编辑、深浅状态切换、双向滚动、真实 Unicode 选区执行及分屏专注恢复。）
+- 同步：Linux done（隔离 runner 的 test_29_sql_editor.py：原生键盘缩进、反缩进、行注释和撤销重做，反向逻辑行选择，独立横纵滚动，三档与深浅方案，查询标签历史隔离，ReadOnly 键鼠和 AT-SPI 拒绝编辑。Ctrl+Enter 与真实右键分别执行正反 Unicode 选区，独立 SQLite 回读仅命中两条选中语句，且本地编辑零额外业务 RPC。 S19-R1 定向复验原生编辑、深浅状态切换、双向滚动、真实 Unicode 选区执行及分屏专注恢复。 S20 隔离 test_30_sql_completion.py、test_30_completion_lifecycle.py、test_30_editor_panel.py 和两个 MariaDB probe 核对原生键鼠与撤销、两类真实数据库、元数据迟到/失效、局部查找替换和跳行。S20-R1 在真实 SQLite 和 MariaDB 逐页对比原生候选名称与数量，核对投影、限定库及别名、JOIN ON 作用域、DISTINCT 替换边界、非首行鼠标接受和一次撤销。）
 - 实现备注：连续式原生滚动编辑区，局部状态与选项属于编辑器一侧。分栏最小高度目标使用 query_editor_min_height。每实例拥有专用缓冲区和撤销历史。公共组件提供 Query、View、ReadOnly 三种配置，查询页使用 Query。ReadOnly 提供选择与复制，程序化加载走受控入口。实际绑定驱动提供方言身份。优先使用已安装的驱动语言定义，MariaDB 可采用 MySQL 定义。缺少适用定义时使用通用 SQL 高亮，状态栏保留真实方言并说明回退。高亮只用于编辑显示。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
@@ -3538,6 +3538,8 @@ kind `control` · status `active` · parent `tabs.query`
 | key Tab / Shift+Tab / Enter | 可编辑的 SQL 缓冲区有焦点 | Tab 按四空格的制表位缩进，Shift+Tab 反缩进，选区操作作用于相交的逻辑行并保留选区方向。Enter 沿用当前行缩进。 | `src/sql_editor.rs` |
 | key Ctrl+/ / Ctrl+Z / Ctrl+Shift+Z | 可编辑的 SQL 缓冲区有焦点 | 当前逻辑行或选中的逻辑行切换行注释，整次切换可撤销。撤销和重做作用于当前编辑器的原生历史。 | `src/sql_editor.rs` |
 | load | 新建查询标签（尚无可用结果） | 编辑器占满整个内容区：结果区与分隔把手隐藏（GtkPaned 对隐藏子节点不测量也不绘制把手） | `src/sql_page.rs:SqlPage::apply_workspace_layout` |
+| key Ctrl+Space / Up / Down / Enter / Tab / Escape | 当前查询编辑器有焦点，光标处于可分析的 SQL 文本 | 普通输入两字符或显式请求显示原生候选；点号及关键子句后的空格按上下文触发。依据光标的语法位置筛选候选：语句起始给相符的关键字，SELECT 投影给通配符、适用的修饰词、函数及可靠字段，FROM/JOIN 给可用库、表和视图，谓词与排序按表达式位置提供候选。限定库后只列该库可见的对象，别名点号后只列可靠对应字段；上下文不足时不猜测远端对象。候选名称与次要的种类或字段类型说明分列，已明确的作用域不重复显示；方向键选择，Enter、Tab 或鼠标接受，一次撤销恢复原输入。弹层先处理 Escape。 | `src/sql_editor/completion.rs、src/tabs/assist.rs` |
+| key Ctrl+Alt+F / Ctrl+H / Ctrl+G / Escape | 编辑器内操作 | 编辑器右上角的浮动面板提供查找、替换和逻辑行跳转。查找支持大小写、全词、正则、计数和前后导航；可单次或全部替换。错误正则显示引擎原因，全部替换可一次撤销。Escape 关闭面板并归还焦点。 | `src/sql_editor/panel.rs` |
 
 ### `tabs.query.editor.status` 编辑器状态
 
@@ -3560,11 +3562,12 @@ kind `control` · status `active` · parent `tabs.query.editor`
 - 样式：尺寸 `query_editor_status_height`
 - 无障碍：可访问名「编辑器选项」；Tab 编辑器之后的局部入口，编辑器有焦点时可按 F6 聚焦
 - 原生控件：gtk:GtkMenuButton + GtkPopover + GtkCheckButton
-- 同步：Linux done（隔离 runner 的 test_29_sql_editor.py：真实鼠标和 F6、Enter 均可进入选项，原生键盘操作 AT-SPI 命名的勾选控件，Escape 返回。折行收回横向滚动范围，行号可切换，逻辑行数与 SQL 内容保持，选项按标签独立。 S19-R1 定向复验三档可达，键盘与鼠标打开、原生选项切换及焦点恢复。）
+- 同步：Linux done（隔离 runner 的 test_29_sql_editor.py：真实鼠标和 F6、Enter 均可进入选项，原生键盘操作 AT-SPI 命名的勾选控件，Escape 返回。折行收回横向滚动范围，行号可切换，逻辑行数与 SQL 内容保持，选项按标签独立。 S19-R1 定向复验三档可达，键盘与鼠标打开、原生选项切换及焦点恢复。 S20 隔离 test_30_editor_panel.py 通过格式化选区、全文、整次撤销和边界拒绝。）
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
 | click | 编辑器可见 | 弹出「自动折行」「显示行号」的原生勾选选项。更改仅作用于当前编辑器，保留 SQL、选区和撤销历史。 | `src/sql_editor.rs` |
+| click | 可编辑的 SQL 缓冲区 | 「格式化 SQL」优先处理选区，否则处理全文。基于完整原文检查边界，保留每个有效 token、字面、注释与相邻关系，验证成功且编辑上下文仍一致才执行一次可撤销替换。 | `src/sql_editor/format.rs` |
 
 ### `tabs.query.state` 结果区状态行（五态）
 

@@ -254,6 +254,13 @@ SQL 编辑器正文沿用 `font_data_cell` 的三档字号与 `font_weight_ui`�
 `font_status`，水平留白用 `gap_sm` 和 `gap_md`。两侧内容垂直居中，More 按钮的纵向尺寸
 受整行约束。最小高度目标 `query_editor_min_height` 包含该状态栏。
 
+SQL 补全沿用 GtkSourceView 光标旁的原生候选弹层。表面采用主题浮层背景、细描边与共享圆角 `radius_sm`，
+选中行采用网格选中态的前景和背景。对象类型图标、左对齐名称、次要说明各占一列；已限定库或
+对象时，说明只保留辨识当前候选所需的信息。名称与说明之间使用 `gap_md`（三档 8 / 10 / 12）。
+行最小高度来自 `query_completion_row_height`（24 / 30 / 36）。两列最大自然宽度分别按
+`query_completion_name_chars`、`query_completion_detail_chars` 个当前字体字符宽计算；
+较长文本以单行省略显示，候选保留完整名称供确认写入及辅助技术读取。
+
 ### 5.5 参考窗口不变
 
 `workspace-model.md` §1 的「参考窗口 1200×800」继续作为原型、截图基线与布局算术的基准，

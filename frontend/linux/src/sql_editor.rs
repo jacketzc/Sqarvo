@@ -14,6 +14,9 @@ use crate::{
     layout::{Gap, Metrics, current_tier, gap},
 };
 
+pub(crate) mod completion;
+mod format;
+mod panel;
 mod scheme;
 
 const INDENT_WIDTH: u32 = 4;
@@ -40,6 +43,8 @@ pub(crate) struct SqlEditor {
     scroll: gtk::ScrolledWindow,
     status: gtk::Box,
     status_details: gtk::Box,
+    panel: Rc<panel::Panel>,
+    formatter: Rc<format::FormatState>,
     dialect: gtk::Label,
     driver: RefCell<Option<String>>,
     options: gtk::MenuButton,
@@ -90,7 +95,13 @@ impl SqlEditor {
             .build();
         let preediting = Rc::new(Cell::new(false));
         let requires_space_after_comment = Rc::new(Cell::new(false));
-        let options = editor_options(&view);
+        let panel = panel::Panel::new(&view, &buffer);
+        let overlay = gtk::Overlay::new();
+        overlay.set_child(Some(&scroll));
+        overlay.add_overlay(&panel.container);
+        panel.bind_keys(&overlay, preediting.clone());
+        let formatter = Rc::new(format::FormatState::default());
+        let options = editor_options(&view, &formatter, &panel);
         if editable {
             view.connect_preedit_changed({
                 let preediting = preediting.clone();
@@ -151,7 +162,7 @@ impl SqlEditor {
         status.append(&options);
 
         let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        root.append(&scroll);
+        root.append(&overlay);
         root.append(&status);
 
         scheme::bind(&adw::StyleManager::default(), &buffer);
@@ -163,6 +174,8 @@ impl SqlEditor {
             scroll,
             status,
             status_details,
+            panel,
+            formatter,
             dialect,
             driver: RefCell::new(None),
             options,
@@ -205,6 +218,7 @@ impl SqlEditor {
 
     /// Display the confirmed driver independently of the installed highlighter's capability.
     pub(crate) fn set_dialect(&self, driver: Option<&str>) {
+        self.formatter.dialect(driver);
         self.driver.replace(driver.map(str::to_owned));
         let (name, language_ids) = match driver {
             None => (l10n::t("tabs.query_editor_dialect_generic"), &[][..]),
@@ -242,6 +256,14 @@ impl SqlEditor {
         }
     }
 
+    pub(crate) fn bind_analysis_context(
+        &self,
+        current: impl Fn() -> Option<String> + 'static,
+    ) -> std::sync::Arc<tokio::sync::Mutex<()>> {
+        self.formatter.set_context(current);
+        self.formatter.gate.clone()
+    }
+
     pub(crate) fn dialect_id(&self) -> String {
         self.driver
             .borrow()
@@ -272,18 +294,25 @@ impl SqlEditor {
 
     /// Give a composing IME or an open local menu first use of the page's shortcut keys.
     pub(crate) fn owns_transient_input(&self) -> bool {
-        if self.is_preediting() || self.options.popover().is_some_and(|menu| menu.is_mapped()) {
+        if self.panel.container.is_visible()
+            || self.is_preediting()
+            || self.options.popover().is_some_and(|menu| menu.is_mapped())
+        {
             return true;
         }
-        let mut child = self.view.first_child();
-        while let Some(widget) = child {
-            if widget.is::<gtk::PopoverMenu>() && widget.is_mapped() {
-                return true;
-            }
-            child = widget.next_sibling();
-        }
-        false
+        view_has_popup(&self.view)
     }
+}
+
+fn view_has_popup(view: &sourceview5::View) -> bool {
+    let mut child = view.first_child();
+    while let Some(widget) = child {
+        if widget.is::<gtk::Popover>() && widget.is_mapped() {
+            return true;
+        }
+        child = widget.next_sibling();
+    }
+    false
 }
 
 fn protect_read_only(buffer: &sourceview5::Buffer, programmatic_load: &Rc<Cell<bool>>) {
@@ -307,7 +336,11 @@ fn protect_read_only(buffer: &sourceview5::Buffer, programmatic_load: &Rc<Cell<b
     }
 }
 
-fn editor_options(view: &sourceview5::View) -> gtk::MenuButton {
+fn editor_options(
+    view: &sourceview5::View,
+    formatter: &Rc<format::FormatState>,
+    panel: &Rc<panel::Panel>,
+) -> gtk::MenuButton {
     let wrap = gtk::CheckButton::with_label(l10n::t("tabs.query_editor_wrap"));
     wrap.set_active(view.wrap_mode() != gtk::WrapMode::None);
     let weak_view = view.downgrade();
@@ -347,6 +380,11 @@ fn editor_options(view: &sourceview5::View) -> gtk::MenuButton {
         gtk::accessible::Property::Label(label),
         gtk::accessible::Property::KeyShortcuts("F6"),
     ]);
+    if view.is_editable() {
+        let format = gtk::Button::with_label(l10n::t("tabs.assist_format"));
+        controls.append(&format);
+        formatter.install(&format, &button, view, panel);
+    }
     button
 }
 
@@ -391,7 +429,7 @@ fn connect_editor_keys(
         let Some(view) = weak_view.upgrade() else {
             return glib::Propagation::Proceed;
         };
-        if preediting.get() || !view.has_focus() {
+        if preediting.get() || !view.has_focus() || view_has_popup(&view) {
             return glib::Propagation::Proceed;
         }
 

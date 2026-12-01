@@ -1234,3 +1234,183 @@ key = "tabs.query_editor_dialect_mysql"
 zh = "MySQL"
 en = "MySQL"
 status = "done"
+
+[[entry]]
+key = "tabs.assist_find"
+zh = "查找文本"
+en = "Find text"
+status = "done"
+
+[[entry]]
+key = "tabs.assist_prev"
+zh = "上一处"
+en = "Previous"
+status = "done"
+
+[[entry]]
+key = "tabs.assist_next"
+zh = "下一处"
+en = "Next"
+status = "done"
+
+[[entry]]
+key = "tabs.assist_case"
+zh = "区分大小写"
+en = "Match case"
+status = "done"
+
+[[entry]]
+key = "tabs.assist_word"
+zh = "全词"
+en = "Whole words"
+status = "done"
+
+[[entry]]
+key = "tabs.assist_regex"
+zh = "正则"
+en = "Regex"
+status = "done"
+
+[[entry]]
+key = "tabs.assist_replacement"
+zh = "替换文本"
+en = "Replacement text"
+status = "done"
+
+[[entry]]
+key = "tabs.assist_replace"
+zh = "替换"
+en = "Replace"
+status = "done"
+
+[[entry]]
+key = "tabs.assist_all"
+zh = "全部替换"
+en = "Replace all"
+status = "done"
+
+[[entry]]
+key = "tabs.assist_line"
+zh = "逻辑行号"
+en = "Line number"
+status = "done"
+
+[[entry]]
+key = "tabs.assist_go"
+zh = "跳转"
+en = "Go"
+status = "done"
+
+[[entry]]
+key = "tabs.assist_close"
+zh = "关闭面板"
+en = "Close panel"
+status = "done"
+
+[[entry]]
+key = "tabs.assist_regex_error"
+zh = "正则错误 · {error}"
+en = "Regex error · {error}"
+status = "done"
+
+[[entry]]
+key = "tabs.assist_count"
+zh = "{count} 处匹配"
+en = "Matches · {count}"
+status = "done"
+
+[[entry]]
+key = "tabs.assist_invalid_line"
+zh = "请输入 1 至 {max} 的行号"
+en = "Enter a line from 1 to {max}"
+status = "done"
+
+[[entry]]
+key = "tabs.assist_format"
+zh = "格式化 SQL"
+en = "Format SQL"
+status = "done"
+
+[[entry]]
+key = "tabs.assist_limit"
+zh = "SQL 超过格式化大小限制"
+en = "SQL exceeds the formatting size limit"
+status = "done"
+
+[[entry]]
+key = "tabs.assist_timeout"
+zh = "格式化超时"
+en = "Formatting timed out"
+status = "done"
+
+[[entry]]
+key = "tabs.assist_busy"
+zh = "分析正在进行，请稍后重试"
+en = "Analysis is busy. Try again shortly"
+status = "done"
+
+[[entry]]
+key = "tabs.assist_refused"
+zh = "无法安全格式化 · {reason}"
+en = "Unable to format safely · {reason}"
+status = "done"
+
+[[entry]]
+key = "tabs.query_completion_keyword"
+zh = "关键字"
+en = "Keyword"
+status = "done"
+
+[[entry]]
+key = "tabs.assist_cancelled"
+zh = "分析已取消"
+en = "Analysis cancelled"
+status = "done"
+
+[[entry]]
+key = "tabs.assist_compound"
+zh = "复合语句或会话命令"
+en = "Compound statement or session command"
+status = "done"
+
+[[entry]]
+key = "tabs.assist_empty"
+zh = "没有可识别的 SQL 语句"
+en = "No recognized SQL statement"
+status = "done"
+
+[[entry]]
+key = "tabs.assist_syntax"
+zh = "语句不完整或语法无法识别"
+en = "Incomplete or unrecognized syntax"
+status = "done"
+
+[[entry]]
+key = "tabs.assist_dialect"
+zh = "无法确定此方言或会话模式下的语义"
+en = "Ambiguous dialect or session mode"
+status = "done"
+
+[[entry]]
+key = "tabs.assist_span"
+zh = "无法确认原文或选区边界"
+en = "Uncertain source or selection boundaries"
+status = "done"
+
+[[entry]]
+key = "tabs.assist_drift"
+zh = "格式化后原始标记或语句发生变化"
+en = "Formatting changed tokens or statements"
+status = "done"
+
+[[entry]]
+key = "tabs.query_completion_wildcard"
+zh = "通配符"
+en = "Wildcard"
+status = "done"
+
+[[entry]]
+key = "tabs.query_completion_alias"
+zh = "别名"
+en = "Alias"
+status = "done"

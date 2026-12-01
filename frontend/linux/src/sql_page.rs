@@ -582,6 +582,17 @@ impl SqlPage {
     }
 
     /// 更新顶栏的会话信息（标签会话建立后调用；不改变按钮状态）。
+    pub(crate) fn bind_analysis_context(
+        &self,
+        current: impl Fn() -> Option<String> + 'static,
+    ) -> std::sync::Arc<tokio::sync::Mutex<()>> {
+        self.editor.bind_analysis_context(current)
+    }
+
+    pub(crate) fn completion_view(&self) -> &sourceview5::View {
+        self.editor.source_view()
+    }
+
     pub fn set_session_line(&self, text: &str) {
         self.session_label.set_text(text);
     }

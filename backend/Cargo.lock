@@ -2581,6 +2581,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "sqarvo-sql-analysis"
+version = "0.1.0"
+dependencies = [
+ "sqlparser",
+]
+
+[[package]]
 name = "sqarvo-transaction"
 version = "0.1.0"
 dependencies = [

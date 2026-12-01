@@ -182,6 +182,13 @@ pub struct TabSessionOpened {
 /// 处理完即丢弃，不会被存进任何长期结构。
 #[derive(Debug)]
 pub enum Command {
+    EditorMetadata {
+        tab_id: String,
+        session_id: String,
+        catalog: String,
+        scope: super::assist::Lookup,
+        reply: tokio::sync::oneshot::Sender<Result<super::assist::Rows, String>>,
+    },
     /// 读取共享 MCP 策略、统计档案或持久化用户已确认的策略变更。
     McpServer {
         request: super::mcp_server::Action,
@@ -1049,6 +1056,26 @@ impl WorkerHandle {
             }),
             events_rx,
         ))
+    }
+
+    pub async fn editor_metadata(
+        &self,
+        tab_id: String,
+        session_id: String,
+        catalog: String,
+        scope: super::assist::Lookup,
+    ) -> Option<Result<super::assist::Rows, String>> {
+        let (reply, rx) = tokio::sync::oneshot::channel();
+        self.commands
+            .send(Command::EditorMetadata {
+                tab_id,
+                session_id,
+                catalog,
+                scope,
+                reply,
+            })
+            .ok()?;
+        rx.await.ok()
     }
 
     pub fn mcp_server(
@@ -2191,6 +2218,24 @@ async fn worker_loop(
                                 }));
                             });
                         }
+                    }
+                    Command::EditorMetadata { tab_id, session_id, catalog, scope, mut reply } => {
+                        static LIMIT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+                        let Ok(permit) = LIMIT.try_acquire() else { continue };
+                        let Some(active) = session.as_ref() else { continue };
+                        if !tabs.get(&tab_id).is_some_and(|tab| tab.is_ready() && tab.session_id == session_id) {
+                            continue;
+                        }
+                        let client = active.client.clone();
+                        tokio::spawn(async move {
+                            let _permit = permit;
+                            tokio::select! {
+                                () = reply.closed() => (),
+                                result = super::assist::read(&client, &session_id, &catalog, &scope) => {
+                                    let _ = reply.send(result.map_err(|error| error.message().to_owned()));
+                                }
+                            }
+                        });
                     }
                     Command::ListTables { session_id } => {
                         let Some(active_session) = session.as_ref() else {

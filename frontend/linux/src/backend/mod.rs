@@ -13,6 +13,7 @@
 //! UI 层不得直接调用 socket、spawn 进程或读写端点文件，一律经 [`worker`]
 //! 与 [`metadata::MetadataWorker`]。
 
+pub mod assist;
 pub mod client;
 pub mod connection;
 pub mod endpoint;
