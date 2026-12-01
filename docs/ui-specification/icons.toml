@@ -167,8 +167,8 @@ linux = "open-menu-symbolic"
 
 [[icon]]
 id = "view.detail_toggle"
-linux = "view-dual-symbolic"
-note = "展示形式切换：按行浏览 ↔ 单行「字段 · 值」"
+linux = "sqarvo-row-detail-detail-16-symbolic"
+note = "两种展示状态共用 S15-R5 B-detail 原件。Compact 使用 linux 字段中的资源，Comfortable 使用 sqarvo-row-detail-detail-20-symbolic，Large 使用 sqarvo-row-detail-detail-24-symbolic。GtkImage 按 table_bottom_icon 请求逻辑尺寸，主题负责 symbolic 着色。"
 
 [[icon]]
 id = "pager.first"

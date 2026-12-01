@@ -3104,8 +3104,8 @@ kind `control` · status `active` · parent `status_bar.row1`
 - 样式：尺寸 `table_bottom_button`、`table_bottom_icon`
 - 无障碍：可访问名「只看选中行 / 显示所有行」；Tab 在行操作组之后、分页器之前
 - 图标：`view.detail_toggle`
-- 同步：Linux done（三档指针切换、双标签独立模式、失败保留和成功刷新复位。另验全部列隐藏仍可往返。tests/ui/linux/results/run.fVuUB5po/report.json。tests/ui/linux/results/run.5BWoPTC4/report.json）
-- 实现备注：详情活动态及文案来自当前表页快照；窄窗口保留直接入口。只读页仍可查看，未确认编辑按现有输入保护规则处理。
+- 同步：Linux done（S15-R5 隔离 GTK detail_toggle_keeps_the_symbolic_resource_for_each_density 核对三档独立 GResource URI、同一切换控件和两种 Tooltip。tests/ui/linux/results/run.LzbPGtwU/runner.log。隔离 UI 实测三档切换、跨标签独立、只读详情、失败保留和成功刷新复位、全部列隐藏时往返及零重新浏览。tests/ui/linux/results/run.ok5VuZJ8/report.json）
+- 实现备注：详情活动态及文案来自当前表页快照；窄窗口保留直接入口。Linux 同一切换按钮的两种状态共用 view.detail_toggle。切档按 table_bottom_icon 选用原生 symbolic 资源，沿用底栏行操作的整数定位。按下态和提示区分当前模式与返回操作。只读页仍可查看，未确认编辑按现有输入保护规则处理。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|

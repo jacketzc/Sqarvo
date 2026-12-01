@@ -32,5 +32,8 @@
     <file alias="actions/sqarvo-data-discard-all-symbolic.svg">icons/sqarvo-data-discard-all-symbolic.svg</file>
     <file alias="actions/sqarvo-data-refresh-page-symbolic.svg">icons/sqarvo-data-refresh-page-symbolic.svg</file>
     <file alias="actions/sqarvo-data-stop-symbolic.svg">icons/sqarvo-data-stop-symbolic.svg</file>
+    <file alias="actions/sqarvo-row-detail-detail-16-symbolic.svg">icons/sqarvo-row-detail-detail-16-symbolic.svg</file>
+    <file alias="actions/sqarvo-row-detail-detail-20-symbolic.svg">icons/sqarvo-row-detail-detail-20-symbolic.svg</file>
+    <file alias="actions/sqarvo-row-detail-detail-24-symbolic.svg">icons/sqarvo-row-detail-detail-24-symbolic.svg</file>
   </gresource>
 </gresources>

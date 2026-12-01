@@ -198,7 +198,9 @@ impl WorkspaceOperations {
         let detail = gtk::ToggleButton::new();
         detail.add_css_class("flat");
         detail.add_css_class("table-bottom-action");
-        detail.set_child(Some(&gtk::Image::from_icon_name("view-dual-symbolic")));
+        detail.set_child(Some(&operation_image(icons::detail_toggle(
+            layout::current_tier(),
+        ))));
         detail.set_sensitive(false);
         detail.connect_clicked(move |_| on_command(RowOp::ToggleDetail));
         right.append(&detail);
@@ -459,13 +461,6 @@ impl WorkspaceOperations {
         }
         let active = self.detail.is_active();
         self.detail.set_sensitive(ops.detail);
-        if let Some(image) = self.detail.child().and_downcast::<gtk::Image>() {
-            image.set_icon_name(Some(if active {
-                "view-grid-symbolic"
-            } else {
-                "view-dual-symbolic"
-            }));
-        }
         let base = l10n::t(if active {
             "status_bar.detail_switch_back"
         } else {
@@ -498,16 +493,16 @@ impl WorkspaceOperations {
             for group in &self.groups {
                 group.set_spacing(m.table_bottom_item_gap);
             }
+            if let Some(image) = self.detail.child().and_downcast::<gtk::Image>() {
+                image.set_icon_name(Some(icons::detail_toggle(tier)));
+                image.set_pixel_size(m.table_bottom_icon);
+            }
             for child in self
                 .buttons
                 .iter()
                 .chain(&self.pager_buttons)
                 .filter_map(gtk::Button::child)
-                .chain(
-                    [self.detail.child(), self.more.child()]
-                        .into_iter()
-                        .flatten(),
-                )
+                .chain(self.more.child())
             {
                 if let Ok(image) = child.downcast::<gtk::Image>() {
                     image.set_pixel_size(m.table_bottom_icon);
@@ -693,6 +688,64 @@ fn name_control(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires the isolated GTK display"]
+    fn detail_toggle_keeps_the_symbolic_resource_for_each_density() {
+        gtk::test_synced(|| {
+            adw::init().unwrap();
+            icons::install();
+            let toolbar = WorkspaceOperations::new(Rc::new(|_| {}), Rc::new(|_| {}));
+            let image = toolbar.detail.child().and_downcast::<gtk::Image>().unwrap();
+            let theme = gtk::IconTheme::for_display(&gtk::gdk::Display::default().unwrap());
+            let mut ops = crate::tabs::TabSet::empty_row_ops();
+            ops.detail = true;
+            for (tier, expected) in [
+                (
+                    layout::Tier::Compact,
+                    "sqarvo-row-detail-detail-16-symbolic",
+                ),
+                (
+                    layout::Tier::Comfortable,
+                    "sqarvo-row-detail-detail-20-symbolic",
+                ),
+                (layout::Tier::Large, "sqarvo-row-detail-detail-24-symbolic"),
+                (
+                    layout::Tier::Compact,
+                    "sqarvo-row-detail-detail-16-symbolic",
+                ),
+            ] {
+                toolbar.reflow_for_width(1000, tier);
+                for (active, tooltip) in [
+                    (false, "status_bar.detail_tip"),
+                    (true, "status_bar.detail_switch_back"),
+                ] {
+                    toolbar.detail.set_active(active);
+                    toolbar.update_commands(&ops, 0, None);
+                    assert_eq!(toolbar.detail.child().as_ref(), Some(image.upcast_ref()));
+                    assert_eq!(image.icon_name().as_deref(), Some(expected));
+                    assert_eq!(
+                        toolbar.detail.tooltip_text().as_deref(),
+                        Some(l10n::t(tooltip))
+                    );
+                    let resolved = theme.lookup_icon(
+                        expected,
+                        &[],
+                        image.pixel_size(),
+                        image.scale_factor(),
+                        gtk::TextDirection::None,
+                        gtk::IconLookupFlags::empty(),
+                    );
+                    let uri = format!(
+                        "resource://{}/scalable/actions/{expected}.svg",
+                        icons::RESOURCE_PATH
+                    );
+                    assert_eq!(resolved.file().unwrap().uri().as_str(), uri);
+                    assert!(resolved.is_symbolic());
+                }
+            }
+        });
+    }
 
     #[test]
     #[ignore = "requires the isolated GTK display"]

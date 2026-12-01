@@ -57,6 +57,15 @@ pub const DISCARD_ALL: &str = "sqarvo-data-discard-all-symbolic";
 pub const REFRESH_PAGE: &str = "sqarvo-data-refresh-page-symbolic";
 pub const STOP: &str = "sqarvo-data-stop-symbolic";
 
+/// The same detail command uses the original symbolic artwork for each density.
+pub(crate) fn detail_toggle(tier: layout::Tier) -> &'static str {
+    match tier {
+        layout::Tier::Compact => "sqarvo-row-detail-detail-16-symbolic",
+        layout::Tier::Comfortable => "sqarvo-row-detail-detail-20-symbolic",
+        layout::Tier::Large => "sqarvo-row-detail-detail-24-symbolic",
+    }
+}
+
 /// 「第一页」`|<`（自有图标）：主题的 `go-first-symbolic` 是 `«`，与「上一页」的 `‹`
 /// 在 11px 下几乎一样，分不出是两档动作。
 pub const FIRST_PAGE: &str = "sqarvo-first-page-symbolic";

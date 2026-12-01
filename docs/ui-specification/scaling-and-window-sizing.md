@@ -150,6 +150,8 @@ GTK 的逻辑坐标：
 及 `table_bottom_item_gap`、`table_bottom_group_gap`、`table_bottom_padding`。底栏三档高度为
 32 / 40 / 48，按钮盒为 28 / 35 / 42，图标为 16 / 20 / 24。按中央区域实际分配先收纳读数，
 再将低频按钮移入更多行操作。行为见 [组件注册表](components/status_bar.toml)。
+单行详情切换图标按档选择 [图标表](icons.toml) 中的独立 symbolic SVG。GtkImage 沿用底栏
+行操作的整数逻辑坐标定位，按 `table_bottom_icon` 请求原生逻辑尺寸。显示缩放由 GTK 处理。
 
 表数据工作区的按行网格单独使用 `table_grid_row_height`、`table_grid_header_height`、
 `table_grid_font`、`table_grid_line` 和 `table_grid_inset`。行号基础宽度取
