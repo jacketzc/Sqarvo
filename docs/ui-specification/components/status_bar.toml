@@ -174,14 +174,14 @@ impl_notes = [
 [[component.interaction]]
 trigger = "click"
 precondition = "有可应用的草稿，且无未确认输入或在途操作"
-result = "应用到当前数据库会话，保留显式事务。任意删除、超过风险阈值或服务端要求时确认，默认取消。确认框含新增时说明先提交新增行，新增失败则本次编辑和删除留在草稿中。"
+result = "按服务端实际权限应用到当前数据库会话，保留显式事务。权限拒绝显示真实错误，保留尚未成功应用的草稿。任意删除、超过风险阈值或服务端要求时确认，默认取消。确认框含新增时说明先提交新增行，新增失败则本次编辑和删除留在草稿中。"
 source = "src/data_page.rs::on_commit_clicked"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "3b34dcdd16ee"
+spec_hash = "6c5cf612e460"
 commit = ""
-evidence = "真实 SQLite 行变更、风险确认默认取消以及批次在途时 Apply 禁用。tests/ui/linux/results/run.fVuUB5po/report.json S15-R1：Apply Changes 控件解析 sqarvo-data-apply-changes-symbolic，提交与风险确认回归通过。tests/ui/linux/results/run.zNbgzwkp/runner.log。tests/ui/linux/results/run.CBrTYHG4/report.json 混合提交确认框说明新增失败时保留待删草稿，SQLite 查询确认失败后原数据保留。独立删除确认与在途取消通过。tests/ui/linux/results/run.UekT3ERw/report.json"
+evidence = "真实 SQLite 行变更、风险确认默认取消以及批次在途时 Apply 禁用。tests/ui/linux/results/run.fVuUB5po/report.json S15-R1：Apply Changes 控件解析 sqarvo-data-apply-changes-symbolic，提交与风险确认回归通过。tests/ui/linux/results/run.zNbgzwkp/runner.log。tests/ui/linux/results/run.CBrTYHG4/report.json 混合提交确认框说明新增失败时保留待删草稿，SQLite 查询确认失败后原数据保留。独立删除确认与在途取消通过。tests/ui/linux/results/run.UekT3ERw/report.json。S16-R2 真实 MariaDB 外部撤权后 Apply 收到 mariadb.permission_denied，两条草稿保留，独立管理会话回读原值及零审计。tests/ui/linux/results/run.aG5ujgfz/report.json"
 
 [[component]]
 id = "status_bar.row1.ops.undo"

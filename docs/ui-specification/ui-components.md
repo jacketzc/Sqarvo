@@ -438,7 +438,7 @@ kind `container` · status `active` · parent `data_page`
 - 样式：槽位 `overlay`
 - 无障碍：可访问名「数据行菜单」
 - 原生控件：gtk:GtkPopoverMenu
-- 同步：Linux done（隔离 test_25_data_page_clipboard.py 实际右击行号进入原生行菜单，含隐藏列、仅本地标删与还原。隔离 GTK stale_grid_commands_reject_reused_positions 验证旧菜单随滚动、切表、显隐、会话替换失效。同文件 test_read_only_and_preview_isolated_by_tab 验证对应只读菜单仅显示一条简明原因，且表页仍提供完整说明。）
+- 同步：Linux done（隔离 test_25_data_page_clipboard.py::test_real_right_click_and_complete_copy 实际右击行号，按 AT-SPI 名称定位「数据行菜单」及其中的「复制行」「复制为 INSERT」，核对含隐藏列的剪贴板结果、仅本地标删和还原。隔离 GTK stale_grid_commands_reject_reused_positions 验证旧菜单随滚动、切表、显隐、会话替换失效。test_read_only_and_preview_isolated_by_tab 验证只读菜单的简明原因。）
 - 实现备注：从行号的当前工厂绑定读取稳定行身份。全部列隐藏时仍可打开。使用原生 GtkPopoverMenu 和 gio::SimpleAction。动作再次核对捕获的工作区、表和会话、页及列布局、选择与草稿版本。滚动、切换选择或离开当前页后，旧动作失效。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
@@ -810,11 +810,11 @@ kind `control` · status `active` · parent `data_page.paste_preview`
 kind `control` · status `active` · parent `data_page.paste_preview`
 
 - 无障碍：可访问名「暂存」
-- 同步：Linux done（隔离 test_25_data_page_clipboard.py 验证实际确认原子暂存、单次 Undo、末格非法拒绝、已标删行、列映射、页代次及双标签失效，独立 SQLite 回读无修改。）
+- 同步：Linux done（隔离 test_25_data_page_clipboard.py 验证实际确认原子暂存、单次 Undo、末格非法或只读拒绝、已标删行、列映射、页代次及双标签失效，独立 SQLite 回读无修改。S16-R2 真实 MariaDB 预览存续时由独立会话撤销 UPDATE，确认只生成两条本地草稿且零写入 RPC。tests/ui/linux/results/run.aG5ujgfz/report.json）
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| click | 预览的工作区、会话、目标、可见列、选择和草稿版本仍有效 | 再次校验写权限和全部候选，原子暂存为一笔本地 Undo。失败、取消或过期时整批不修改，零数据库写入。 | `src/data_page/clipboard.rs::show_paste_preview + src/data_page/history.rs::apply_cell_candidates` |
+| click | 预览的工作区、会话、目标、可见列、选择和草稿版本仍有效 | 复核客户端当前已知的可编辑状态和全部候选。已知不可编辑、校验失败或预览过期时拒绝整批；取消时保留原草稿。外部撤权尚未被感知时，允许将有效预览原子暂存为一笔本地 Undo，零数据库写入 RPC。实际写入遵循 status_bar.row1.ops.apply 的服务端权限校验。 | `src/data_page/clipboard.rs::show_paste_preview + src/data_page/history.rs::apply_cell_candidates` |
 
 ## MCP 策略确认（`dialog`）
 
@@ -2984,12 +2984,12 @@ kind `control` · status `active` · parent `status_bar.row1.ops`
 - 样式：尺寸 `table_bottom_button`、`table_bottom_icon`
 - 无障碍：可访问名「应用更改」；Tab 按当前直接按钮顺序，或经更多行操作到达
 - 图标：`action.apply`
-- 同步：Linux done（真实 SQLite 行变更、风险确认默认取消以及批次在途时 Apply 禁用。tests/ui/linux/results/run.fVuUB5po/report.json S15-R1：Apply Changes 控件解析 sqarvo-data-apply-changes-symbolic，提交与风险确认回归通过。tests/ui/linux/results/run.zNbgzwkp/runner.log。tests/ui/linux/results/run.CBrTYHG4/report.json 混合提交确认框说明新增失败时保留待删草稿，SQLite 查询确认失败后原数据保留。独立删除确认与在途取消通过。tests/ui/linux/results/run.UekT3ERw/report.json）
+- 同步：Linux done（真实 SQLite 行变更、风险确认默认取消以及批次在途时 Apply 禁用。tests/ui/linux/results/run.fVuUB5po/report.json S15-R1：Apply Changes 控件解析 sqarvo-data-apply-changes-symbolic，提交与风险确认回归通过。tests/ui/linux/results/run.zNbgzwkp/runner.log。tests/ui/linux/results/run.CBrTYHG4/report.json 混合提交确认框说明新增失败时保留待删草稿，SQLite 查询确认失败后原数据保留。独立删除确认与在途取消通过。tests/ui/linux/results/run.UekT3ERw/report.json。S16-R2 真实 MariaDB 外部撤权后 Apply 收到 mariadb.permission_denied，两条草稿保留，独立管理会话回读原值及零审计。tests/ui/linux/results/run.aG5ujgfz/report.json）
 - 实现备注：提交中与取消中禁用，提示显示待应用项数。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| click | 有可应用的草稿，且无未确认输入或在途操作 | 应用到当前数据库会话，保留显式事务。任意删除、超过风险阈值或服务端要求时确认，默认取消。确认框含新增时说明先提交新增行，新增失败则本次编辑和删除留在草稿中。 | `src/data_page.rs::on_commit_clicked` |
+| click | 有可应用的草稿，且无未确认输入或在途操作 | 按服务端实际权限应用到当前数据库会话，保留显式事务。权限拒绝显示真实错误，保留尚未成功应用的草稿。任意删除、超过风险阈值或服务端要求时确认，默认取消。确认框含新增时说明先提交新增行，新增失败则本次编辑和删除留在草稿中。 | `src/data_page.rs::on_commit_clicked` |
 
 ### `status_bar.row1.ops.undo` 撤销最近一次更改
 

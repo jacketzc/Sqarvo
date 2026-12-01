@@ -961,7 +961,7 @@ source = "src/context_menu.rs:77"
 state = "done"
 spec_hash = "110d084ad3f2"
 commit = ""
-evidence = "隔离 test_25_data_page_clipboard.py 实际右击行号进入原生行菜单，含隐藏列、仅本地标删与还原。隔离 GTK stale_grid_commands_reject_reused_positions 验证旧菜单随滚动、切表、显隐、会话替换失效。同文件 test_read_only_and_preview_isolated_by_tab 验证对应只读菜单仅显示一条简明原因，且表页仍提供完整说明。"
+evidence = "隔离 test_25_data_page_clipboard.py::test_real_right_click_and_complete_copy 实际右击行号，按 AT-SPI 名称定位「数据行菜单」及其中的「复制行」「复制为 INSERT」，核对含隐藏列的剪贴板结果、仅本地标删和还原。隔离 GTK stale_grid_commands_reject_reused_positions 验证旧菜单随滚动、切表、显隐、会话替换失效。test_read_only_and_preview_isolated_by_tab 验证只读菜单的简明原因。"
 
 [[component]]
 id = "data_page.row_menu.delete"
@@ -1784,11 +1784,11 @@ a11y.name = "暂存"
 [[component.interaction]]
 trigger = "click"
 precondition = "预览的工作区、会话、目标、可见列、选择和草稿版本仍有效"
-result = "再次校验写权限和全部候选，原子暂存为一笔本地 Undo。失败、取消或过期时整批不修改，零数据库写入。"
+result = "复核客户端当前已知的可编辑状态和全部候选。已知不可编辑、校验失败或预览过期时拒绝整批；取消时保留原草稿。外部撤权尚未被感知时，允许将有效预览原子暂存为一笔本地 Undo，零数据库写入 RPC。实际写入遵循 status_bar.row1.ops.apply 的服务端权限校验。"
 source = "src/data_page/clipboard.rs::show_paste_preview + src/data_page/history.rs::apply_cell_candidates"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "008501c12bf6"
+spec_hash = "cebb7e768098"
 commit = ""
-evidence = "隔离 test_25_data_page_clipboard.py 验证实际确认原子暂存、单次 Undo、末格非法拒绝、已标删行、列映射、页代次及双标签失效，独立 SQLite 回读无修改。"
+evidence = "隔离 test_25_data_page_clipboard.py 验证实际确认原子暂存、单次 Undo、末格非法或只读拒绝、已标删行、列映射、页代次及双标签失效，独立 SQLite 回读无修改。S16-R2 真实 MariaDB 预览存续时由独立会话撤销 UPDATE，确认只生成两条本地草稿且零写入 RPC。tests/ui/linux/results/run.aG5ujgfz/report.json"
