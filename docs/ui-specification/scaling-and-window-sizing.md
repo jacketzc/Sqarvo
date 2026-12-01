@@ -166,13 +166,16 @@ GTK 的逻辑坐标：
 SQL 查询结果与普通数据网格共用自动列宽与行号测量。续拉时增量测量已加载的行，保留手动宽度。
 原生列头边缘双击基于当时已加载的完整结果，不请求下一批。手动宽度独立保存在所属结果集中，切档
 以最后一次调整的宽度和档位为基准。
+Objects 三列表格也使用 S11 网格的背景、行高、表头、字号、内距、分隔线和选中态。
+Objects 页的左右留白来自根容器的 `gap_xl`，标题、网格和统计信息共用该边距。
 
 普通数据网格和单行详情的格内文本编辑沿用同一单元格的 `table_grid_font`、`font_weight_cell`、
 `table_grid_cell_padding` 与对齐规则，焦点仍用 `table_grid_line` 勾勒整格。
 
 导航标题、标题按钮与资源行使用 `navigation_header_height`、`navigation_header_button`、
-`navigation_row_height`。导航与 Objects 搜索框共用 `objects_filter_height` 和 `radius_sm`。
-导航输入框水平内边距使用 `gap_xs`，搜索区外侧与下沿使用 `gap_sm`。
+`navigation_row_height`。导航与 Objects 共用搜索框视觉规则，使用 `font_ui`、
+`objects_filter_height`、`radius_sm`、`icon_box`、水平内距 `gap_xs` 和图文间距 `gap_sm`。
+导航搜索区外侧与下沿使用 `gap_sm`。
 连接标题、搜索区和两种资源列表共用 `window_bg_color`。
 顶层连接行以 `gap_xs` 行外缩和 `gap_sm` 起始内距对应搜索框的外距与内距，双方共用
 `icon_box` 图标列和 `gap_sm` 图文间距。顶层无箭头槽，子层仍按 `navigation_indent` 递进。
@@ -180,9 +183,8 @@ SQL 查询结果与普通数据网格共用自动列宽与行号测量。续拉�
 `gap_xs`、`radius_sm`、`tree_arrow_box`、
 `navigation_arrow_icon`、`status_dot_diameter`。箭头命中尺寸遵循 `min_target`。
 
-Objects 页首检索使用 `objects_filter_width`、`objects_filter_min_width`、
-`objects_filter_max_width` 与 `objects_filter_height`。原生布局在宽度不足时可收缩检索框；
-圆角和图标沿用 `radius_sm` 与 `icon_box`。
+Objects 页首检索以 `objects_filter_width` 为首选宽度及上限，空间不足时收至
+`objects_filter_min_width`。搜索框在标题行末端按自然高度垂直居中。
 
 三档之外不许新增档位；要新增必须先满足上表并回填 `metrics.toml`。
 

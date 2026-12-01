@@ -88,14 +88,6 @@ pub enum DataState {
     Disconnected,
 }
 
-/// 行号列宽度（规范 §6：行号列 32；三档 32 / 40 / 48，取 `metrics.toml`）。
-///
-/// `Objects` 固定页的三列表格复用同一份取值（`tabs::ObjectsPage`）：两块表格的
-/// 行号列必须是同一宽度，否则两张表的列起点会差几个像素。
-#[must_use]
-pub(crate) fn row_number_width() -> i32 {
-    metrics().row_number_width
-}
 /// 数据列的**最大**宽度：按内容自适应，长文本到此为止并省略（原固定宽度）。
 /// 三档 200 / 250 / 300（`metrics.toml` 的 `column_width`）。
 ///

@@ -406,32 +406,24 @@ pub fn stylesheet_for(dark: bool, high_contrast: bool, tier: Tier) -> String {
             color: @sqarvo_brand_on_deep;
         }}
 
-        /* 选中态（中档）：对象树节点、检索结果行、数据网格行、`Objects` 三列表格行
-           都是「当前选中的是哪一个」。原来这四处吃的是 Adwaita 默认
-           （`row:selected` = accent 25%），两张表因此会一个品牌色一个系统蓝 ——
-           这里把两张 `GtkColumnView` 与树写进同一条规则，四处的选中底色只有一份定义。
-           hover 在前、selected 在后：`:selected:hover` 同时命中两条，靠顺序让中档赢。 */
+        /* 树行和检索行使用品牌选中态。S11 网格的选中态在下方统一覆盖。 */
         window.{window_class} listview.sqarvo-tree > row:hover,
         window.{window_class} list.sqarvo-search-list > row:hover,
-        window.{window_class} columnview.sqarvo-grid > listview > row:hover,
-        window.{window_class} columnview.sqarvo-objects > listview > row:hover {{
+        window.{window_class} columnview.sqarvo-grid > listview > row:hover {{
             background-color: alpha(@sqarvo_brand_soft, 0.55);
         }}
         window.{window_class} listview.sqarvo-tree > row:selected,
         window.{window_class} list.sqarvo-search-list > row:selected,
         window.{window_class} columnview.sqarvo-grid > listview > row:selected,
-        window.{window_class} columnview.sqarvo-objects > listview > row:selected,
         window.{window_class} listview.sqarvo-tree > row:selected:hover,
-        window.{window_class} columnview.sqarvo-grid > listview > row:selected:hover,
-        window.{window_class} columnview.sqarvo-objects > listview > row:selected:hover {{
+        window.{window_class} columnview.sqarvo-grid > listview > row:selected:hover {{
             background-color: @sqarvo_brand_mid;
             color: @sqarvo_brand_on_mid;
         }}
         /* 选中行里的语义文字（行号列的 ●脏 / ✕删除）保留记号本身，但换前景色：
            原来的橙红 / 错误红压在中档选中底上只有 1.6–1.9:1，读不出来。 */
         window.{window_class} columnview.sqarvo-grid > listview > row:selected .sqarvo-dirty,
-        window.{window_class} columnview.sqarvo-grid > listview > row:selected .sqarvo-deleted,
-        window.{window_class} columnview.sqarvo-objects > listview > row:selected .sqarvo-dirty {{
+        window.{window_class} columnview.sqarvo-grid > listview > row:selected .sqarvo-deleted {{
             color: @sqarvo_brand_on_mid;
         }}
 
@@ -482,31 +474,16 @@ pub fn stylesheet_for(dark: bool, high_contrast: bool, tier: Tier) -> String {
            （实测：中文 63–74、拉丁 62–71，视觉中线差 2px），命中区不变。 */
         .sqarvo-toolbar button.sqarvo-kind label {{ margin-top: {gap_xxs}px; }}
 
-        /* 区域 03 / 04：树行 24，数据行 32，表头 24。
-           `Objects` 固定页（v0.2.4）与数据网格同一套渲染：同一个 `GtkColumnView`
-           口径（`columnview` + 行 / 列分隔线），所以这两条规则同时选中
-           `.sqarvo-objects`——两张表的行高、表头高度只有一份定义，改一处两边一起变。 */
         window.{window_class} listview > row {{ min-height: {tree_row}px; }}
-        window.{window_class} columnview.sqarvo-grid > listview > row,
-        window.{window_class} columnview.sqarvo-objects > listview > row {{
+        window.{window_class} columnview.sqarvo-grid > listview > row {{
             min-height: {data_row}px;
         }}
         /* 表头只有**一行**（「列名 · 原始类型」）。底色取原来那条类型提示行的实测色：
            `#fafafa` = `@theme_bg_color`（原 `sqarvo-type-row` 没有自己的底色，露出的
            就是窗口 / 表格底色）；表头按钮原本的白底（`@headerbar_bg_color`）因此被
            压平，表头与类型提示合成一条 30px 的条带（原来是 24px 类型行 + 30px 列名行
-           = 54px）。点击列头 = 查看列属性，hover 只做轻量反馈。
-           `Objects` 三列表格（行号 | 表名 | 类型）用同一组选择器——两张表头同一高度。 */
-        /* `Objects` 的单元格里是「[图标] + 名称」的 `GtkBox`（数据网格的单元格里只有一个
-           Label）：Adwaita 给 `cell` 的上下内距会把这一类行从 32 撑到 35（实测），
-           两张表格就此差 3px。上下内距归零后行高回到 `min-height`（32），与数据网格
-           逐像素同高；左右内距保留（列内距仍由 Adwaita 给）。 */
-        window.{window_class} columnview.sqarvo-objects > listview > row > cell {{
-            padding-top: 0;
-            padding-bottom: 0;
-        }}
-        window.{window_class} columnview.sqarvo-grid > header > button,
-        window.{window_class} columnview.sqarvo-objects > header > button {{
+           = 54px）。hover 只做轻量反馈。 */
+        window.{window_class} columnview.sqarvo-grid > header > button {{
             min-height: {column_header_min_height}px;
             padding: {gap_xxs}px {gap_md}px;
             font-size: {ui}px;
@@ -520,28 +497,22 @@ pub fn stylesheet_for(dark: bool, high_contrast: bool, tier: Tier) -> String {
         /* Adwaita 给列表头的是弱化前景色（实测 #b4b4b4 上下），而且套在**标题 label**
            这一层：只在按钮上给 `color` 不够。表头现在只剩这一行、又承载原始类型，
            必须与数据行同一档可读性（实测与数据行同为 #3d3d3d）。 */
-        window.{window_class} columnview.sqarvo-grid > header > button label,
-        window.{window_class} columnview.sqarvo-objects > header > button label {{
+        window.{window_class} columnview.sqarvo-grid > header > button label {{
             color: @theme_fg_color;
         }}
-        window.{window_class} columnview.sqarvo-grid > header > button:hover,
-        window.{window_class} columnview.sqarvo-objects > header > button:hover {{
+        window.{window_class} columnview.sqarvo-grid > header > button:hover {{
             background-color: alpha(@sqarvo_brand_soft, 0.55);
         }}
-        window.{window_class} columnview.sqarvo-grid > header > button:active,
-        window.{window_class} columnview.sqarvo-objects > header > button:active {{
+        window.{window_class} columnview.sqarvo-grid > header > button:active {{
             background-color: @sqarvo_brand_soft;
         }}
 
         /* 表格右边界：Adwaita 的列分隔线画在「每个单元格 / 表头按钮的 border-left」上，
            最后一列因此没有右边的竖线——窄表看起来像缺一条边，宽表被视口裁切时也看不出
            表格在哪里结束。这里给最后一列补一条右侧竖线，颜色与列分隔线一致；数据行与
-           表头在同一条竖线上收口（表头只剩一行，没有第二条类型条带要对齐）。
-           `Objects` 三列表格（行号 | 表名 | 类型）走同一组选择器。 */
+           表头在同一条竖线上收口。 */
         window.{window_class} columnview.sqarvo-grid > listview > row > cell:last-child,
-        window.{window_class} columnview.sqarvo-objects > listview > row > cell:last-child,
-        window.{window_class} columnview.sqarvo-grid > header > button:last-child,
-        window.{window_class} columnview.sqarvo-objects > header > button:last-child {{
+        window.{window_class} columnview.sqarvo-grid > header > button:last-child {{
             border-right: 1px solid @sqarvo_separator;
         }}
 
@@ -551,28 +522,11 @@ pub fn stylesheet_for(dark: bool, high_contrast: bool, tier: Tier) -> String {
            时才有 `:last-child`，长表滚到底也不会在视口中间凭空多出一条。
            `columnview` / `listview` 自己的 `border-bottom` 不会画出来（它们是滚动
            内容节点），所以这条线必须挂在行上。 */
-        window.{window_class} columnview.sqarvo-grid > listview > row:last-child,
-        window.{window_class} columnview.sqarvo-objects > listview > row:last-child {{
+        window.{window_class} columnview.sqarvo-grid > listview > row:last-child {{
             border-bottom: 1px solid @sqarvo_separator;
         }}
 
-        /* 表格外框（v0.2.4）：`Objects` 列表与表数据网格各套一圈 2px 线 + 8px 圆角，
-           让表格从页面底色里跳出来，两块表格同一份口径。颜色取 `@sqarvo_frame`
-           （比同档分隔线实一档，浅色 30% / 暗色 45% / 高对比 72%）：暗色下 30% 的
-           前景叠在窗口底色上只有 2.8:1，表格几乎看不出是个「块」。
-           线只画在**容器**上（`.sqarvo-table-frame` 挂在包住表格的盒子 /
-           `ScrolledWindow`），行与单元格不加线，避免与 `cell:last-child` 的右边界
-           叠成双线。
-           圆角靠 `GtkWidget:overflow = hidden`（`data_page.rs` / `tabs.rs` 各自在挂
-           class 的控件上设）：GTK4 默认不裁子节点，上一版因此只能退回直角——首行
-           选中底色会把左上角填成方角。现在容器的子节点按圆角裁切，首行 / 末行的
-           底色跟着边框收圆。 */
-        window.{window_class} .sqarvo-table-frame {{
-            border: {frame_border_width}px solid @sqarvo_frame;
-            border-radius: {radius_md}px;
-        }}
-
-        /* Table browsing, row details, and SQL results share the S11 grid theme. */
+        /* Objects, table browsing, row details, and SQL results share the S11 grid theme. */
         @define-color sqarvo_data_grid_line {grid_line_color};
         window.{window_class} .sqarvo-data-grid-frame {{
             margin: 0 {grid_inset}px;
@@ -810,13 +764,6 @@ pub fn stylesheet_for(dark: bool, high_contrast: bool, tier: Tier) -> String {
             padding: 0;
         }}
 
-        /* 区域 04：固定 `Objects` 页（v0.2.4 起与数据网格同一套三列表格）。
-           它的行高 / 表头高度 / 右边界 / 下边界直接由上面 `columnview.sqarvo-objects`
-           那组规则给出，与 `columnview.sqarvo-grid` 并列；hover（浅档）与选中（中档）
-           写在文件开头的品牌色板规则里——两张表和对象树共用同一条，不再各自吃
-           Adwaita 的 `row:hover` / `row:selected` 默认色（那是 accent 25%，会与
-           对象树的选中态不是一个颜色）。 */
-
         /* 全局状态栏和中央操作行共用文字及控件规则。 */
         .sqarvo-status-bar {{
             min-height: {status}px;
@@ -881,15 +828,10 @@ pub fn stylesheet_for(dark: bool, high_contrast: bool, tier: Tier) -> String {
             margin-bottom: {navigation_content_gap}px;
         }}
         .sqarvo-navigation entry.navigation-search,
-        .objects-filter {{
+        entry.objects-filter {{
             min-height: {objects_filter_height}px;
-            padding-top: 0;
-            padding-bottom: 0;
+            padding: 0 {gap_xs}px;
             border-radius: {radius_sm}px;
-        }}
-        .sqarvo-navigation entry.navigation-search {{
-            padding-left: {gap_xs}px;
-            padding-right: {gap_xs}px;
             border-width: 0;
             border-spacing: {navigation_content_gap}px;
             -gtk-icon-size: {objects_filter_icon}px;
@@ -967,8 +909,6 @@ pub fn stylesheet_for(dark: bool, high_contrast: bool, tier: Tier) -> String {
            次要信息，视觉重心在数据网格——字号和字重都不许跟表格抢注意力。分层只靠
            颜色（标签 dim）与分节间距，不再用 Medium / Semibold。 */
         .sqarvo-panel-text {{ font-size: {panel_font}px; font-weight: {fw_ui}; }}
-
-        .objects-filter > image {{ -gtk-icon-size: {objects_filter_icon}px; }}
 
         /* 信息面板的 [DDL] / [表信息]（v0.2.3.3）：两个独立 toggle，选中态是贴着
            文字的**小圆角块，四个角都圆**。不用 `.linked` 分段容器：分段样式只圆外侧
@@ -1270,11 +1210,9 @@ pub fn stylesheet_for(dark: bool, high_contrast: bool, tier: Tier) -> String {
         status_dot_dirty = STATUS_DOT_DIRTY_CLASS,
         status_dot_txn = STATUS_DOT_TXN_CLASS,
         column_header_min_height = m.column_header_min_height,
-        frame_border_width = m.frame_border_width,
         radius_sm = m.radius_sm,
         objects_filter_height = m.objects_filter_height,
         objects_filter_icon = m.icon_box,
-        radius_md = m.radius_md,
         pill_radius = m.pill_radius,
         objects_min_width = m.objects_min_width,
         pager_button_min_width = m.pager_button_min_width,
@@ -1502,10 +1440,8 @@ mod tests {
         let css = stylesheet();
         // 表头合并成一行（「列名 · 原始类型」）：底色取原来那条类型提示行的窗口底色，
         // 前景必须与数据行同档（Adwaita 的表头按钮默认是弱化前景色，实测 #b4b4b4）。
-        // 表头规则把数据网格与 `Objects` 两个选择器写在一起（组内以逗号结尾），
-        // 所以锚点取带逗号的那一行。
         let start = css
-            .find("columnview.sqarvo-grid > header > button,")
+            .find("columnview.sqarvo-grid > header > button {")
             .expect("缺少合并后表头按钮的规则");
         let rule = &css[start..start + css[start..].find('}').expect("规则应当是闭合的")];
         assert!(
@@ -1546,38 +1482,17 @@ mod tests {
     }
 
     #[test]
-    fn both_tables_share_one_frame_rule() {
-        // `Objects` 列表与表数据网格各自套一圈 2px / 8px 圆角外框，两块表格同一份口径：
-        // 线挂在容器上（`.sqarvo-table-frame`），行 / 单元格不加整圈边框，否则会和
-        // `cell:last-child` 的右边界叠成双线。
+    fn grid_rows_do_not_draw_an_outer_border() {
         let css = stylesheet();
-        let start = css.find(".sqarvo-table-frame {").expect("缺少表格外框规则");
+        let start = css
+            .find("columnview.sqarvo-grid > listview > row {")
+            .expect("缺少网格行规则");
         let end = start + css[start..].find('}').expect("规则应当闭合");
         let rule = &css[start..end];
         assert!(
-            rule.contains("border: 2px solid @sqarvo_frame"),
-            "外框要比分隔线实一档、粗一档（2px / 30%）：{rule}"
+            !rule.contains("\n            border: "),
+            "行上不能加整圈边框，会和最后一列的右边界叠成双线：{rule}"
         );
-        assert!(
-            rule.contains("border-radius: 8px"),
-            "外框用 8px 圆角（子节点由 `overflow: hidden` 裁切，不再是直角）：{rule}"
-        );
-        // 行级规则只允许分隔线方向（border-bottom / border-right），不能出现整圈边框。
-        for selector in [
-            "columnview.sqarvo-objects > listview > row {",
-            "columnview.sqarvo-grid > listview > row,",
-        ] {
-            let start = css
-                .find(selector)
-                .unwrap_or_else(|| panic!("缺少规则：{selector}"));
-            let brace = start + css[start..].find('{').expect("规则应当有块");
-            let end = brace + css[brace..].find('}').expect("规则应当闭合");
-            let rule = &css[start..end];
-            assert!(
-                !rule.contains("\n            border: "),
-                "行上不能加整圈边框，会和最后一列的右边界叠成双线：{rule}"
-            );
-        }
     }
 
     #[test]
@@ -1677,68 +1592,6 @@ mod tests {
             css.find(&format!(".sqarvo-status-dot.{STATUS_DOT_DIRTY_CLASS} {{"))
                 > css.find(&format!(".sqarvo-status-dot.{STATUS_DOT_TXN_CLASS} {{")),
             "脏行规则必须排在事务规则之后（accent 压过 warning）"
-        );
-    }
-
-    #[test]
-    fn objects_table_uses_the_grid_row_metrics() {
-        // 用户要求（v0.2.4）：`Objects` 页改成与数据网格同一套三列表格（行号 | 表名 | 类型）。
-        // 行高 / 表头高度不各写一份——两条规则必须把 `columnview.sqarvo-grid` 与
-        // `columnview.sqarvo-objects` 并列，改网格时两张表一起变。
-        let css = stylesheet();
-        // 返回「选择器组 + 规则体」：规则可能把数据网格与 `Objects` 两个选择器写在一起，
-        // 所以从命中的选择器向上把以逗号结尾的上一行也一起吃进来。
-        let rule = |selector: &str| -> String {
-            let mut start = css
-                .find(selector)
-                .unwrap_or_else(|| panic!("缺少规则：{selector}"));
-            while let Some(newline) = css[..start].rfind('\n') {
-                let line_start = css[..newline].rfind('\n').map_or(0, |i| i + 1);
-                if !css[line_start..newline].trim_end().ends_with(',') {
-                    break;
-                }
-                start = line_start;
-            }
-            let brace = start + css[start..].find('{').expect("规则应当有块");
-            let end = brace + css[brace..].find('}').expect("规则应当闭合");
-            css[start..end].to_owned()
-        };
-        let row = rule("columnview.sqarvo-objects > listview > row {");
-        assert!(
-            row.contains("columnview.sqarvo-grid > listview > row"),
-            "行高规则必须与数据网格共用同一条：{row}"
-        );
-        assert!(
-            row.contains(&format!("min-height: {}px;", layout::ROW_HEIGHT_DATA)),
-            "行高必须跟数据行同档：{row}"
-        );
-        let header = rule("columnview.sqarvo-objects > header > button");
-        assert!(
-            header.contains("columnview.sqarvo-grid > header > button"),
-            "表头高度必须与数据网格共用同一条：{header}"
-        );
-        // 表头已合并成一行（「列名 · 类型」），两张表都取同一条 26px 内容高
-        // （+ 上下 2px 内距 = 30px 条带），见 `grid_header_is_one_row_with_type_strip_background`。
-        assert!(
-            header.contains("min-height: 26px;"),
-            "表头必须跟网格的单行表头同档（26）：{header}"
-        );
-        // 单元格上下内距必须归零：`Objects` 的单元格是「图标 + 名称」的 Box，Adwaita
-        // 给的上下内距会把行撑到 35（实测），与网格的 32 差 3px。
-        let cell = rule("columnview.sqarvo-objects > listview > row > cell {");
-        assert!(
-            cell.contains("padding-top: 0") && cell.contains("padding-bottom: 0"),
-            "单元格上下内距要归零，行高才由 min-height 决定（32）：{cell}"
-        );
-        let bottom = rule("columnview.sqarvo-objects > listview > row:last-child");
-        assert!(
-            bottom.contains("border-bottom: 1px solid @sqarvo_separator"),
-            "不足一屏时表格下边界要与网格同色同宽：{bottom}"
-        );
-        // 旧单列列表（`GtkListView`）的规则已经删掉：留着就是第二套口径。
-        assert!(
-            !css.contains("listview.sqarvo-objects"),
-            "旧单列列表的 CSS 仍有残留"
         );
     }
 
@@ -1930,7 +1783,7 @@ mod tests {
             ),
             "主操作按钮要取深档实底"
         );
-        // 中档：五处「当前选中是哪个」写进同一条规则（两张表 / 树 / 检索结果）。
+        // 中档：树、检索行和旧网格基础规则。
         let start = css
             .find("listview.sqarvo-tree > row:selected,")
             .expect("缺少选中态规则（对象树）");
@@ -1943,7 +1796,6 @@ mod tests {
         for selector in [
             "list.sqarvo-search-list > row:selected",
             "columnview.sqarvo-grid > listview > row:selected",
-            "columnview.sqarvo-objects > listview > row:selected",
         ] {
             assert!(
                 mid_rule.contains(selector),

@@ -54,6 +54,7 @@ use crate::backend::worker::QueryEvent;
 use crate::backend::worker::{TabSessionOpened, TableEvent, WorkerHandle};
 use crate::browse::ConnectionRegistry;
 use crate::data_page::{DataCallbacks, DataPage, DataState, RowOpsState, StatusSnapshot};
+use crate::grid_style;
 use crate::layout::{Gap, gap};
 use crate::proto::services::v1::{ObjectKind, ObjectRef};
 use crate::workspace_context::{ActionTarget, ResourceIdentity, TargetState, object_scope};
@@ -76,8 +77,7 @@ pub const OBJECTS_TAB_ID: &str = "tab-objects";
 
 /// `Objects` 三列表格里「类型」列的宽度：表 / 视图 / 物化视图（最多四个汉字）。
 ///
-/// 行号列与数据列宽度不在这里另写一份——行号取 `data_page::ROW_NUMBER_WIDTH`，
-/// 表名初值取 `data_page::COLUMN_WIDTH`，与数据网格同一个来源。
+/// 行号列用 S11 网格的基础宽度，表名列沿用工作区的默认数据列宽。
 const OBJECTS_KIND_COLUMN_WIDTH: i32 = 120;
 
 /// 超限文案：必须含当前上限与关闭建议（不是静默失败）。
@@ -962,10 +962,8 @@ fn scope_name(parent: &ObjectRef) -> String {
 /// 主动 Browse 决定连接、库、Schema 与分类。页面用浏览会话发
 /// `ListNodes(filter.kinds)`，独立持有已加载页与分页 token；检索仅投影这些行。
 ///
-/// 呈现层是 `GtkColumnView` + `GtkSingleSelection`，列固定为 `行号 / 表名 / 类型`：
-/// 与数据网格（`data_page.rs`）同一套渲染——行号列宽度复用 `data_page::ROW_NUMBER_WIDTH`，
-/// 行高 / 分隔线 / 悬停与选中底色 / 外框全部走同一组 CSS（`theme::stylesheet` 里
-/// `columnview.sqarvo-objects` 与 `columnview.sqarvo-grid` 并列的规则）。
+/// 呈现复用 S11 网格的视图和滚动容器，保留 `GtkSingleSelection`
+/// 与 `行号 / 表名 / 类型` 三列。水平留白由页面根容器提供。
 pub struct ObjectsPage {
     root: gtk::Box,
     stack: gtk::Stack,
@@ -1021,7 +1019,7 @@ impl ObjectsPage {
             .item(0)
             .and_then(|object| object.downcast::<gtk::ColumnViewColumn>().ok())
         {
-            column.set_fixed_width(m.row_number_width);
+            column.set_fixed_width(m.table_grid_row_number_width);
         }
         if let Some(column) = columns
             .item(1)
@@ -1032,19 +1030,19 @@ impl ObjectsPage {
         eprintln!(
             "[tier] Objects 表列宽已按 {} 重设（行号 {}，表名上限 {}）",
             new.id(),
-            m.row_number_width,
+            m.table_grid_row_number_width,
             m.column_width
         );
     }
     fn apply_filter_width(&self, m: &crate::layout::Metrics) {
         self.filter_header.remove_all_constraints();
         let horizontal = format!(
-            "H:|[title]-{}-[search(>={},<={},{}@strong)]|",
-            m.gap_px(Gap::Md),
-            m.objects_filter_min_width,
-            m.objects_filter_max_width,
-            m.objects_filter_width,
+            "H:|[title]-{gap}-[search(>={min},<={preferred},{preferred}@strong)]|",
+            gap = m.gap_px(Gap::Md),
+            min = m.objects_filter_min_width,
+            preferred = m.objects_filter_width,
         );
+        // Vertically, the search entry centers itself at its natural height in this slot.
         self.filter_header
             .add_constraints_from_description(
                 [horizontal.as_str(), "V:|[title]|", "V:|[search]|"],
@@ -1067,6 +1065,7 @@ impl ObjectsPage {
         let filter_entry = gtk::SearchEntry::new();
         filter_entry.set_placeholder_text(Some(filter_name));
         filter_entry.update_property(&[gtk::accessible::Property::Label(filter_name)]);
+        filter_entry.set_valign(gtk::Align::Center);
         filter_entry.add_css_class("objects-filter");
         let header = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         let filter_header = gtk::ConstraintLayout::new();
@@ -1074,10 +1073,6 @@ impl ObjectsPage {
         header.append(&title);
         header.append(&filter_entry);
 
-        // 三列表格（v0.2.4）：与数据网格同一套渲染——`GtkColumnView` +
-        // `GtkSingleSelection`，列固定为 `行号 | 表名 | 类型`。
-        // 行高 / 分隔线 / 悬停与选中底色 / 外框来自 `theme::stylesheet` 里与
-        // `columnview.sqarvo-grid` 并列的那组规则（同一个 class 口径，见主题注释）。
         let store = gtk::gio::ListStore::new::<glib::BoxedAnyObject>();
         let filter_term = Rc::new(RefCell::new(glib::casefold("")));
         let filter = gtk::CustomFilter::new({
@@ -1099,17 +1094,13 @@ impl ObjectsPage {
         selection.set_autoselect(false);
         selection.set_can_unselect(true);
 
-        // 行号列（32，与数据网格同一个常量）：行号 = 模型位置 + 1，不可拖。
+        // 行号 = 模型位置 + 1，不可拖。
         let number_factory = gtk::SignalListItemFactory::new();
         number_factory.connect_setup(|_, item| {
             let Some(item) = item.downcast_ref::<gtk::ListItem>() else {
                 return;
             };
-            let label = gtk::Label::new(None);
-            label.set_xalign(1.0);
-            // 与数据网格同一份行号样式（11px monospace、右对齐、弱化）。
-            label.add_css_class("sqarvo-row-number");
-            item.set_child(Some(&label));
+            item.set_child(Some(&grid_style::number_label()));
         });
         number_factory.connect_bind(|_, item| {
             let Some(item) = item.downcast_ref::<gtk::ListItem>() else {
@@ -1142,17 +1133,9 @@ impl ObjectsPage {
             };
             let icon = gtk::Image::new();
             icon.set_pixel_size(crate::layout::ICON_BOX);
-            let name = gtk::Label::new(None);
-            name.set_xalign(0.0);
+            let name = grid_style::value_label();
             name.set_hexpand(true);
-            name.set_ellipsize(gtk::pango::EllipsizeMode::End);
-            // 与数据网格同一口径：13px / Medium（12px 会裁掉 CJK 笔画）。
-            name.add_css_class("sqarvo-cell");
             let cell = gtk::Box::new(gtk::Orientation::Horizontal, gap(Gap::Md));
-            cell.add_css_class("sqarvo-objects-cell");
-            // 单元格内距与网格一致（网格靠 `cell` 的 padding，这里显式写一份）。
-            cell.set_margin_start(gap(Gap::Sm));
-            cell.set_margin_end(gap(Gap::Sm));
             cell.append(&icon);
             cell.append(&name);
             item.set_child(Some(&cell));
@@ -1191,14 +1174,9 @@ impl ObjectsPage {
             let Some(item) = item.downcast_ref::<gtk::ListItem>() else {
                 return;
             };
-            let kind = gtk::Label::new(None);
-            kind.set_xalign(0.0);
-            kind.set_ellipsize(gtk::pango::EllipsizeMode::End);
-            kind.add_css_class("sqarvo-cell");
+            let kind = grid_style::value_label();
             // 类型是次要信息：字号与网格单元一致，颜色弱一档。
             kind.add_css_class("dim-label");
-            kind.set_margin_start(gap(Gap::Sm));
-            kind.set_margin_end(gap(Gap::Md));
             item.set_child(Some(&kind));
         });
         kind_factory.connect_bind(|_, item| {
@@ -1217,22 +1195,16 @@ impl ObjectsPage {
             kind.set_text(entry.kind_label());
         });
 
-        let grid = gtk::ColumnView::new(Some(selection.clone()));
-        // 分隔线与数据网格同一套（行分隔线、列分隔线都由 GTK 画，颜色同源）。
-        grid.set_show_row_separators(true);
-        grid.set_show_column_separators(true);
-        // 列顺序固定为 行号 | 表名 | 类型，不许拖乱。
-        grid.set_reorderable(false);
-        grid.add_css_class("sqarvo-objects");
+        let grid = grid_style::view(selection.clone());
         // 单击只选中、双击 / 回车才激活（与对象树统一，不打开 = 不新建会话）。
         grid.set_single_click_activate(false);
 
-        // 行号列宽度复用数据网格的常量（`data_page::ROW_NUMBER_WIDTH`），不可拖。
+        // 行号列按 S11 的基础宽度留出内距和对象列表的多位序号。
         let number_column = gtk::ColumnViewColumn::new(
             Some(crate::l10n::t("objects_page.header_row")),
             Some(number_factory),
         );
-        number_column.set_fixed_width(crate::data_page::row_number_width());
+        number_column.set_fixed_width(crate::layout::metrics().table_grid_row_number_width);
         number_column.set_resizable(false);
         grid.append_column(&number_column);
 
@@ -1276,21 +1248,8 @@ impl ObjectsPage {
         more.set_halign(gtk::Align::Start);
         more.set_visible(false);
 
-        // 与数据网格同一口径：横向滚动条常驻可见（`overlay_scrolling(false)`），
-        // 用户把「表名」列拖宽后仍能回到行号列。
-        let scroll = gtk::ScrolledWindow::builder()
-            .hscrollbar_policy(gtk::PolicyType::Automatic)
-            .vscrollbar_policy(gtk::PolicyType::Automatic)
-            .overlay_scrolling(false)
-            .vexpand(true)
-            .child(&grid)
-            .build();
-        // 表格外框：与表数据网格共用 `theme::stylesheet` 的 `.sqarvo-table-frame`
-        // （2px / currentColor 30% / 8px 圆角）。线挂在滚动容器上，行本身不加线。
-        // `GtkScrolledWindow` 默认就是 `overflow: hidden`，这里显式设一次：
-        // 圆角要裁到首行 / 末行的 hover 与选中底色，不能只圆边框线。
-        scroll.add_css_class("sqarvo-table-frame");
-        scroll.set_overflow(gtk::Overflow::Hidden);
+        // The page already provides the inset shared by the header, list and status.
+        let scroll = grid_style::viewport(&grid);
 
         let empty = adw::StatusPage::new();
         empty.set_vexpand(true);

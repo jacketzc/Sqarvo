@@ -323,10 +323,9 @@ impl Gap {
 /// 一个档位的全部布局度量（[`metrics`] 的返回值）。
 ///
 /// 字段名与 `docs/ui-specification/metrics.toml` 同名同义；**所有**数值都直接从 TOML 来，
-/// 包括末尾的间距阶梯 `gap_*` 与 CSS 专用度量（圆角、表格外框线宽、分页按钮最小宽度等）：
+/// 包括末尾的间距阶梯 `gap_*` 与 CSS 专用度量（圆角、分页按钮最小宽度等）：
 /// 三档全部写死整数，代码里不做「基准 × 倍率」。原因是各语言取整规则不同（Rust / Swift
 /// half-away-from-zero、C# half-to-even），同一份 26×1.25 会算成 33 与 32，三端静默漂移。
-/// 例外是**1px 描边与 2px 表格外框线宽**：TOML 里三档同值，本来就不随密度变（§3.2）。
 /// `query_editor_ratio` 是无量纲比值（f64，三档同值），因此本结构只派生 `PartialEq`
 /// 而不派生 `Eq`（浮点没有全等关系；没有任何容器拿 `Metrics` 当键）。
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -404,14 +403,12 @@ pub struct Metrics {
     pub badge_min_height: i32,
     pub secondary_min_height: i32,
     pub radius_sm: i32,
-    pub radius_md: i32,
     pub tree_arrow_box: i32,
     pub navigation_arrow_icon: i32,
     pub navigation_indent: i32,
     pub objects_filter_height: i32,
     pub objects_filter_width: i32,
     pub objects_filter_min_width: i32,
-    pub objects_filter_max_width: i32,
     pub navigation_row_height: i32,
     pub navigation_header_button: i32,
     pub navigation_header_height: i32,
@@ -443,8 +440,6 @@ pub struct Metrics {
     pub gap_page: i32,
 
     // ---- CSS 专用度量（`metrics.toml` 的圆角 / 线宽 / 按钮 / 空态与加载） ----
-    /// 表格外框线宽：2px 在**所有档位**保持 2px（描边不随密度变，§3.2 的同一条理由）。
-    pub frame_border_width: i32,
     /// 大圆角（列信息 / 事务卡片的浮层）：12 / 15 / 18。
     pub radius_lg: i32,
     /// 饱和圆角：给圆点用，等于半个盒子（任何档位都不需要更大）。
@@ -632,14 +627,12 @@ struct RawTier {
     badge_min_height: i32,
     secondary_min_height: i32,
     radius_sm: i32,
-    radius_md: i32,
     tree_arrow_box: i32,
     navigation_arrow_icon: i32,
     navigation_indent: i32,
     objects_filter_height: i32,
     objects_filter_width: i32,
     objects_filter_min_width: i32,
-    objects_filter_max_width: i32,
     navigation_row_height: i32,
     navigation_header_button: i32,
     navigation_header_height: i32,
@@ -666,7 +659,6 @@ struct RawTier {
     gap_xl: i32,
     gap_xxl: i32,
     gap_page: i32,
-    frame_border_width: i32,
     radius_lg: i32,
     pill_radius: i32,
     pager_button_min_width: i32,
@@ -788,14 +780,12 @@ impl Metrics {
             badge_min_height: raw.badge_min_height,
             secondary_min_height: raw.secondary_min_height,
             radius_sm: raw.radius_sm,
-            radius_md: raw.radius_md,
             tree_arrow_box: raw.tree_arrow_box,
             navigation_arrow_icon: raw.navigation_arrow_icon,
             navigation_indent: raw.navigation_indent,
             objects_filter_height: raw.objects_filter_height,
             objects_filter_width: raw.objects_filter_width,
             objects_filter_min_width: raw.objects_filter_min_width,
-            objects_filter_max_width: raw.objects_filter_max_width,
             navigation_row_height: raw.navigation_row_height,
             navigation_header_button: raw.navigation_header_button,
             navigation_header_height: raw.navigation_header_height,
@@ -826,7 +816,6 @@ impl Metrics {
             gap_xxl: raw.gap_xxl,
             gap_page: raw.gap_page,
             // 描边类不随档位（§3.2）：1px 分隔线由 CSS 常量固定，2px 外框同理。
-            frame_border_width: raw.frame_border_width,
             radius_lg: raw.radius_lg,
             pill_radius: raw.pill_radius,
             pager_button_min_width: raw.pager_button_min_width,

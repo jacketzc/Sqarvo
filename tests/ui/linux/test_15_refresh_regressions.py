@@ -325,6 +325,38 @@ def _expect_filter_rpc(inst, before, phase):
     print(f"Objects {phase}: dispatch={delta[0]} metadata={delta[1]}")
 
 
+def test_objects_filter_at_each_density_in_narrow_workspace(ui_instance):
+    """objects_page.filter, objects_page.table, objects_page.table.row: S16-R1."""
+    from test_10_layout import resize
+
+    inst = _start(ui_instance, "obj_filter_density")
+    frame = inst.frame()
+    _wait_list_loaded(inst)
+    before = _rpc_counts(inst)
+    for tier, size in (("comfortable", (1050, 750)), ("large", (1260, 900)),
+                       ("compact", (840, 600))):
+        with step(f"objects_filter_{tier}_in_narrow_workspace"):
+            offset = len(inst.log_text())
+            A.window_action(frame, f"win.tier-{tier}")
+            A.wait_until(lambda: f"[tier] 档位 {tier} 已记入" in inst.log_text()[offset:],
+                         10, "density action is applied")
+            resize(*size)
+            expect({"行号", "表名", "类型"} <= set(_objects_labels(frame)),
+                   "all three Objects columns remain accessible")
+            A.press_keys("Control_L", "Shift_L", "f")
+            entry = _objects_filter(frame)
+            A.wait_until(lambda: "focused" in A.states(entry), 5, "Objects filter has focus")
+            A.set_text(entry, "_EMPTY")
+            A.find_one(_objects_page(frame), role_in=("label",),
+                       name="显示 1 / 3 个已加载对象", timeout=10)
+            A.wait_until(lambda: "widgets_empty" in _objects_labels(frame)
+                         and "widgets" not in _objects_labels(frame), 10, "filtered object is reachable")
+            A.press_keys("Escape")
+            A.wait_until(lambda: A.text_value(entry) == "" and "widgets" in _objects_labels(frame),
+                         10, "clearing the filter restores the list")
+            _expect_filter_rpc(inst, before, tier)
+
+
 def test_objects_filter_keeps_selection_and_scope_local(ui_instance):
     """objects_page, objects_page.filter, objects_page.tab, objects_page.table.row,
     objects_page.table.row.menu, objects_page.table.row.menu.open,

@@ -2160,10 +2160,11 @@ kind `control` · status `active` · parent `objects_page`
 
 kind `control` · status `active` · parent `objects_page`
 
-- 样式：槽位 `workspace.content`；尺寸 `objects_filter_width`、`objects_filter_min_width`、`objects_filter_max_width`、`objects_filter_height`、`radius_sm`、`icon_box`
+- 样式：槽位 `workspace.content`；尺寸 `objects_filter_width`、`objects_filter_min_width`、`objects_filter_height`、`font_ui`、`radius_sm`、`icon_box`、`gap_xs`、`gap_sm`、`gap_md`；颜色 `sqarvo_navigation_fill`
 - 无障碍：可访问名「筛选对象…」；Tab 页首可聚焦，随后可进入列表
 - 原生控件：gtk:GtkSearchEntry
-- 同步：Linux done（test_15_refresh_regressions.py::test_objects_filter_keeps_selection_and_scope_local：输入、改词、程序化选中变化、清词的业务 RPC 增量均为零；方向键进入列表并保持当前页，Ctrl+F、Ctrl+Shift+F 分别聚焦导航和检索。test_objects_filter_is_not_restored_at_startup：同一配置重启检索词为空。test_10_layout.py::test_focus_and_navigation：最小窗口检索可用且 Ctrl+F 仍聚焦导航。）
+- 同步：Linux done（test_15_refresh_regressions.py::test_objects_filter_at_each_density_in_narrow_workspace：三档窄窗下可聚焦、过滤、清词，业务 RPC 增量为零。test_objects_filter_keeps_selection_and_scope_local 覆盖选中变化、方向键入列表及 Ctrl+F 与 Ctrl+Shift+F 的聚焦分流。test_objects_filter_is_not_restored_at_startup：同一配置重启检索词为空。）
+- 实现备注：Linux 与导航检索共用原生搜索框的字号、内距、图标尺寸、圆角与背景规则。Linux 搜索框在页首右侧按自然高度居中，objects_filter_width 同时是首选宽度和上限。工作区变窄时可收至 objects_filter_min_width。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
@@ -2178,12 +2179,12 @@ kind `control` · status `active` · parent `objects_page`
 
 kind `container` · status `active` · parent `objects_page`
 
-- 样式：槽位 `workspace.content`；尺寸 `row_height_data`、`row_number_width`、`column_width`、`column_header_min_height`、`frame_border_width`、`radius_md`、`font_ui`、`font_weight_title`；颜色 `sqarvo_frame`、`sqarvo_separator`
+- 样式：槽位 `workspace.content`；尺寸 `table_grid_row_height`、`table_grid_header_height`、`table_grid_font`、`table_grid_cell_padding`、`table_grid_line`、`table_grid_row_number_width`、`column_width`、`gap_xl`、`font_weight_title`；颜色 `theme_bg_color`、`theme_fg_color`、`sqarvo_data_grid_line`
 - 无障碍：可访问名「对象列表」；Tab 可聚焦；Tab 进入后 ↑ / ↓ 移动选中
 - 原生控件：gtk:GtkColumnView
 - 自绘：WinUI 3 没有等价的列式表格控件：GridView 不支持「虚拟化 + 可拖列宽 + 行号列」三者组合，ItemsControl 的虚拟化不带列宽状态；这里按 Linux 同口径自绘虚拟化三列表格（§7.1）。
-- 同步：Linux done（test_15_refresh_regressions.py：同范围重入和只选连接保持列表；F5、应用内 DDL、部分失败脚本、事务提交和回滚各触发一次适用的首页请求。test_16_workspace_context.py：A 的 DDL 不刷新 B 的列表，范围失效后不改投其它库。）
-- 实现备注：GtkColumnView + GtkSingleSelection：autoselect(false)、can_unselect(true) —— 进页不自动选中首行，选中是用户的动作、也是信息面板的输入。列序固定「行号 → 表名 → 类型」，set_reorderable(false)：拖不乱；表头文本就是这三个词，单行。行号列 fixed_width 取 row_number_width 且 resizable(false)（不可拖）；表名列 expand + 可拖，初值 column_width；「类型」列 fixed_width 120 是代码常量 OBJECTS_KIND_COLUMN_WIDTH，未进 metrics.toml（P1 补齐）。行高 row_height_data，行 / 列分隔线由 GTK 画（颜色同源 @sqarvo_separator）；外框挂在 ScrolledWindow 上（.sqarvo-table-frame：frame_border_width + radius_md，overflow hidden 裁首末行底色），行与单元格不加整线。横竖滚动条常驻可见（overlay_scrolling(false)）：把「表名」拖宽后仍能滚回行号列。换密度档时只重设行号 / 表名两列宽度（reapply_tier），不重建列表、不重发请求。整个表格与数据网格逐像素同口径：行高、表头高度、悬停 / 选中底色、外框都是同一组选择器（theme.stylesheet 里 .sqarvo-grid 与 .sqarvo-objects 并列）。
+- 同步：Linux done（test_15_refresh_regressions.py::test_objects_filter_at_each_density_in_narrow_workspace：三档窄窗可访问三列表头和过滤后的对象。test_objects_filter_manual_pagination_and_retry 覆盖分页、失败与重试；test_objects_row_selection_does_not_reload 覆盖选中后列表保持及准确 Inspector。既有 test_sql_editor_ddl_refreshes_objects_on_reentry 和 test_16_workspace_context.py 覆盖重入刷新及跨连接。）
+- 实现备注：GtkColumnView + GtkSingleSelection：autoselect(false)、can_unselect(true) —— 进页不自动选中首行，选中是用户的动作、也是信息面板的输入。列序固定「行号 → 表名 → 类型」，set_reorderable(false)：拖不乱；表头文本就是这三个词，单行。行号列使用 table_grid_row_number_width，固定且不可拖；表名列扩展、可拖，初值 column_width；类型列沿用 OBJECTS_KIND_COLUMN_WIDTH。Linux 复用 S11 网格的背景、行高、表头、字体、内距、分隔线和选中态。网格无独立外框，沿用页面根容器的 gap_xl 左右边距，与页首及统计信息对齐。横竖滚动条常驻可见（overlay_scrolling(false)）：把「表名」拖宽后仍能滚回行号列。换密度档时只重设行号 / 表名两列宽度（reapply_tier），不重建列表、不重发请求。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
@@ -2200,16 +2201,16 @@ kind `container` · status `active` · parent `objects_page`
 
 kind `row` · status `active` · parent `objects_page.table`
 
-- 样式：槽位 `workspace.content`；尺寸 `row_height_data`、`gap_sm`、`gap_md`、`icon_box`；颜色 `sqarvo_brand_soft`、`sqarvo_brand_mid`、`sqarvo_brand_on_mid`；状态 hover=`sqarvo_brand_soft`、selected=`sqarvo_brand_mid`
+- 样式：槽位 `workspace.content`；尺寸 `table_grid_row_height`、`table_grid_cell_padding`、`table_grid_line`、`gap_md`、`icon_box`；颜色 `sqarvo_brand_soft`、`sqarvo_brand_on_soft`、`accent_bg_color`、`accent_fg_color`；状态 hover=`sqarvo_brand_soft`、selected=`sqarvo_brand_soft`
 - 无障碍：可访问名「（行内容：行号 + 对象名 + 种类）」
 - 同步：Linux done（test_15_refresh_regressions.py：主动选择触发正确 Inspector DDL；过滤导致选中位移或消失的请求增量为零；双击打开匹配资源。）
-- 实现备注：hover 实际是 alpha(@sqarvo_brand_soft, 0.55)；选中 @sqarvo_brand_mid + 前景 @sqarvo_brand_on_mid，与对象树行、数据网格行同一条规则（三个选择器并列，选中在前、hover 在后靠顺序让中档赢）。行只由可见行创建控件（GtkColumnView 虚拟化），几百行也不卡主线程；模型里只放数据。单元格上下内距归零，行高才落在 row_height_data（否则「图标 + 名称」的格子会被 Adwaita 撑到 35）。
+- 实现备注：Linux 沿用 S11 网格的悬停与选中状态，高对比度使用系统强调色与对应前景。行只由可见行创建控件（GtkColumnView 虚拟化），几百行也不卡主线程；模型里只放数据。S11 网格的单元格上下内距为零，左右内距由 table_grid_cell_padding 提供。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
 | click | 行存在 | 用户选中可沿用 Inspector 预览请求；导航选择和当前范围保持。投影变动后的行位置只用于定位可见行，预览使用行的完整资源引用。 | `src/tabs.rs:917、src/tabs.rs:1011` |
 | double_click | 行存在 | 使用命中可见行的完整资源身份打开或复用数据标签（GtkColumnView::activate → open_table）。 | `src/tabs.rs:938、src/tabs.rs:1824` |
-| hover | 行存在 | 底色换成品牌浅档（alpha 55%），前景不动；已选中的行 hover 仍是中档，不会退回系统强调色 | `src/theme.rs:314` |
+| hover | 行存在 | 使用 S11 网格的悬停底色，已选中的行保留网格的选中状态。 | `src/theme.rs::stylesheet_for` |
 
 ### `objects_page.table.row.menu` 对象行菜单
 
@@ -2238,19 +2239,19 @@ kind `control` · status `active` · parent `objects_page.table.row.menu`
 
 kind `cell` · status `active` · parent `objects_page.table.row`
 
-- 样式：尺寸 `row_number_width`、`font_status`、`font_weight_ui`
+- 样式：尺寸 `table_grid_row_number_width`、`table_grid_cell_padding`、`font_status`、`font_weight_ui`
 - 无障碍：可访问名「（行内容：第 N 行）」
 - 同步：Linux done（§3 行内容（行号列）；number_factory 的 bind 与 tooltip）
-- 实现备注：行号 = 模型位置 + 1（不是主键）：右对齐、11px monospace、色弱一档（.sqarvo-row-number）；tooltip「第 N 行」。回收的行控件可能还挂着旧行：item() 为空时清空文本，不显示上一行的行号。
+- 实现备注：以模型位置从一开始编号，复用 S11 右对齐、弱化的等宽行号样式，保留行号提示。回收的行控件可能还挂着旧行：item() 为空时清空文本，不显示上一行的行号。
 
 ### `objects_page.table.row.name` 表名格（图标 + 名称）
 
 kind `cell` · status `active` · parent `objects_page.table.row`
 
-- 样式：尺寸 `column_width`、`icon_box`、`gap_md`、`gap_sm`、`font_data_cell`、`font_weight_cell`
+- 样式：尺寸 `column_width`、`icon_box`、`gap_md`、`table_grid_cell_padding`、`table_grid_font`、`font_weight_cell`
 - 无障碍：可访问名「（行内容：图标 + 对象名）」
 - 同步：Linux done（§3 行内容（表名列：图标 + 名称 + tooltip）；name_factory 的 bind）
-- 实现备注：GtkBox（图标 + Label）：图标与对象树共用 kind_icon 映射（表 view-grid、视图 view-reveal），尺寸取 icon_box；名称 xalign 0、hexpand、过长省略号。单元格内距与数据网格一致（左右各 gap_sm，图标与名称间距 gap_md）。
+- 实现备注：GtkBox（图标 + Label）：图标与对象树共用 kind_icon 映射（表 view-grid、视图 view-reveal），尺寸取 icon_box；名称 xalign 0、hexpand、过长省略号。左右内距由 S11 网格的 table_grid_cell_padding 提供，图标与名称间距使用 gap_md。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
@@ -2260,7 +2261,7 @@ kind `cell` · status `active` · parent `objects_page.table.row`
 
 kind `cell` · status `active` · parent `objects_page.table.row`
 
-- 样式：尺寸 `font_data_cell`、`font_weight_cell`、`gap_sm`、`gap_md`
+- 样式：尺寸 `table_grid_font`、`font_weight_cell`、`table_grid_cell_padding`
 - 无障碍：可访问名「（行内容：表 / 视图 / 物化视图）」
 - 同步：Linux done（§3 行内容（类型列）；kind_factory 的 setup / bind）
 - 实现备注：文案来自 TableEntry::kind_label，只有「表」「视图」「物化视图」三种；dim-label 次要信息色弱一档，过长省略号。「物化视图」四个汉字要放得下 —— 这也是该列固定宽度的来由（120，未进 metrics.toml）。
