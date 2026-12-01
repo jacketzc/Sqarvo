@@ -225,6 +225,11 @@ id = "layout.inspector"
 linux = "sidebar-show-right-symbolic"
 
 [[icon]]
+id = "query.layout.split"
+linux = "sqarvo-phase3-layout-split-16-symbolic"
+note = "S18-R1 查询布局入口使用第三批正式 layout-split symbolic 原件。Comfortable 使用 sqarvo-phase3-layout-split-20-symbolic，Large 使用 sqarvo-phase3-layout-split-24-symbolic。图标按 icon_box 请求，主题负责 symbolic 着色。"
+
+[[icon]]
 id = "action.sort"
 linux = "sqarvo-data-sort-symbolic"
 note = "S10 四工具图标 v2 原件。替换 Phase2 v1.0 的 sort.svg（原注册名 sqarvo-sort-symbolic）。直接入口、更多条目和弹层标题共用。"

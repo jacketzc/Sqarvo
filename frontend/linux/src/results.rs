@@ -373,6 +373,10 @@ pub struct ResultsView {
     on_fetch: RefCell<Option<Rc<dyn Fn()>>>,
     /// 预取请求是否在途：避免一次滚动连发多条命令。
     fetch_requested: Cell<bool>,
+    scroll_value: Cell<f64>,
+    scroll_geometry: Cell<(f64, f64)>,
+    settling_scroll_layout: Cell<bool>,
+    workspace_visible: Cell<bool>,
     /// 是否已触达客户端结果集上限（此后不再预取）。
     limit_reached: Cell<bool>,
     /// 上次发起预取时的滚动位置（消费门的基准）。
@@ -715,6 +719,10 @@ impl ResultsView {
         detail_row.insert_child_after(&tab_switcher, None::<&gtk::Widget>);
 
         let root = gtk::Box::new(gtk::Orientation::Vertical, gap(Gap::None));
+        root.set_accessible_role(gtk::AccessibleRole::Group);
+        root.update_property(&[gtk::accessible::Property::Label(l10n::t(
+            "tabs.results_workspace_a11y",
+        ))]);
         root.append(&status_row);
         root.append(&detail_row);
         root.append(&views);
@@ -756,6 +764,10 @@ impl ResultsView {
             has_more: Cell::new(false),
             on_fetch: RefCell::new(Some(on_fetch)),
             fetch_requested: Cell::new(false),
+            scroll_value: Cell::new(0.0),
+            scroll_geometry: Cell::new((0.0, 0.0)),
+            settling_scroll_layout: Cell::new(false),
+            workspace_visible: Cell::new(false),
             limit_reached: Cell::new(false),
             last_fetch_value: Cell::new(0.0),
             last_fetch_loaded: Cell::new(0),
@@ -804,21 +816,7 @@ impl ResultsView {
             }
         });
 
-        // 预取：滚动位置或内容高度变化时判断是否已接近末尾。
-        if let Some(adjustment) = grid.vadjustment() {
-            let weak = Rc::downgrade(&view);
-            adjustment.connect_value_changed(move |_| {
-                if let Some(view) = weak.upgrade() {
-                    view.maybe_prefetch();
-                }
-            });
-            let weak = Rc::downgrade(&view);
-            adjustment.connect_upper_notify(move |_| {
-                if let Some(view) = weak.upgrade() {
-                    view.maybe_prefetch();
-                }
-            });
-        }
+        view.connect_scroll_prefetch(&scroll);
 
         view.set_state(RunState::Idle, 0, false, None);
         view
@@ -827,6 +825,91 @@ impl ResultsView {
     /// 根控件。
     pub fn widget(&self) -> &gtk::Box {
         &self.root
+    }
+
+    pub(crate) fn set_workspace_visible(self: &Rc<Self>, visible: bool) {
+        self.workspace_visible.set(visible);
+        if visible {
+            self.settle_scroll_layout();
+        }
+    }
+
+    pub(crate) fn focus_workspace(self: &Rc<Self>) -> bool {
+        self.settle_scroll_layout();
+        (self.grid.is_mapped() && self.grid.grab_focus())
+            || self
+                .tab_switcher
+                .child_focus(gtk::DirectionType::TabForward)
+    }
+
+    pub(crate) fn qa_layout_state(&self) -> String {
+        let (value, page_size, upper) = self.grid.vadjustment().map_or((0.0, 0.0, 0.0), |adj| {
+            (adj.value(), adj.page_size(), adj.upper())
+        });
+        format!(
+            "result_scroll={value:.2} result_page={page_size:.2} result_upper={upper:.2} selected_rows={} dirty_rows={} rows={} result_state={}",
+            self.selected_rows().len(),
+            self.dirty_rows(),
+            self.row_count(),
+            self.state().name(),
+        )
+    }
+
+    fn connect_scroll_prefetch(self: &Rc<Self>, scroll: &gtk::ScrolledWindow) {
+        let adjustment = scroll.vadjustment();
+        let weak = Rc::downgrade(self);
+        adjustment.connect_changed(move |adjustment| {
+            if let Some(view) = weak.upgrade() {
+                view.scroll_value.set(adjustment.value());
+                view.scroll_geometry
+                    .set((adjustment.upper(), adjustment.page_size()));
+            }
+        });
+        let weak = Rc::downgrade(self);
+        adjustment.connect_value_changed(move |adjustment| {
+            if let Some(view) = weak.upgrade() {
+                let value = adjustment.value();
+                let previous = view.scroll_value.replace(value);
+                let geometry = (adjustment.upper(), adjustment.page_size());
+                // A native scrollbar, including its accessible Value interface,
+                // can scroll without a GDK input event. GTK reconfiguration
+                // changes the bounds as well as the value.
+                if view.scroll_geometry.replace(geometry) == geometry
+                    && !view.settling_scroll_layout.get()
+                    && value > previous
+                {
+                    view.maybe_prefetch(false);
+                }
+            }
+        });
+        let weak = Rc::downgrade(self);
+        self.grid.connect_map(move |_| {
+            if let Some(view) = weak.upgrade() {
+                view.settle_scroll_layout();
+            }
+        });
+        let weak = Rc::downgrade(self);
+        self.grid.connect_unmap(move |_| {
+            if let Some(view) = weak.upgrade() {
+                view.settling_scroll_layout.set(false);
+            }
+        });
+    }
+
+    fn settle_scroll_layout(self: &Rc<Self>) {
+        if !self.grid.is_mapped() || self.settling_scroll_layout.replace(true) {
+            return;
+        }
+        let weak = Rc::downgrade(self);
+        self.grid.add_tick_callback(move |_, _| {
+            let weak = weak.clone();
+            glib::idle_add_local_once(move || {
+                if let Some(view) = weak.upgrade() {
+                    view.settling_scroll_layout.set(false);
+                }
+            });
+            glib::ControlFlow::Break
+        });
     }
 
     /// 当前已加载行数。
@@ -857,9 +940,11 @@ impl ResultsView {
     /// 用户在最后一列改完值再提交，重绘后就停在了最后一列（用户报「刷新后跳到最后一列」）。
     /// 这里显式点名第一列，并在下一帧再兜一次横向 adjustment（焦点恢复发生在那之后）。
     pub fn scroll_home(&self) {
-        let first = self.columns.borrow().first().cloned();
-        self.grid
-            .scroll_to(0, first.as_ref(), gtk::ListScrollFlags::NONE, None);
+        if self.rows_len() != 0 {
+            let first = self.columns.borrow().first().cloned();
+            self.grid
+                .scroll_to(0, first.as_ref(), gtk::ListScrollFlags::NONE, None);
+        }
         let grid = self.grid.clone();
         glib::idle_add_local_once(move || {
             let Some(adjustment) = grid.hadjustment() else {
@@ -1641,7 +1726,11 @@ impl ResultsView {
             RunState::Complete
         };
         self.set_state(state, loaded, has_more, None);
-        self.maybe_prefetch();
+        // An actual batch may fill a visible, underfilled viewport. A change
+        // in its allocation alone never takes this path.
+        if !empty {
+            self.maybe_prefetch(true);
+        }
     }
 
     /// 只追加行、更新计数，不改状态（用于「触顶」时保留最后一批已接收的行）。
@@ -1855,13 +1944,19 @@ impl ResultsView {
     /// 决策本身是纯函数（`prefetch_decision`）：这里只负责取控件状态、记录日志并调用
     /// 回调。**没有滚动到新区域就不会继续拉取**，避免「停在末尾」把整个结果集吃进内存；
     /// 同一时刻最多一批在途（`fetch_requested` + worker 的 `loading`）。
-    pub fn maybe_prefetch(&self) {
-        if !matches!(self.state.get(), RunState::Streaming) {
+    fn maybe_prefetch(&self, filling: bool) {
+        if !self.workspace_visible.get()
+            || !self.grid.is_mapped()
+            || !matches!(self.state.get(), RunState::Streaming)
+        {
             return;
         }
         let Some(adjustment) = self.grid.vadjustment() else {
             return;
         };
+        if filling && adjustment.upper() > adjustment.page_size() + 0.5 {
+            return;
+        }
         let input = PrefetchInput {
             has_more: self.has_more.get(),
             in_flight: self.fetch_requested.get(),

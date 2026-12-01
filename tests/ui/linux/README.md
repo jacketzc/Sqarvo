@@ -130,6 +130,12 @@ outcome/duration/step/expected/actual，`runner.log` 记录资源读回与服务
 
 选择器命名一律对齐 `docs/ui-specification/components/*.toml` 的 `a11y.name`；不依赖
 硬编码坐标、颜色、字号、布局位置。鼠标手势用例从已定位控件的 AT-SPI 边界换算输入点。
+SQL 分隔用例从产品页的公开子区边界和 GDK surface 变换取得当前把手输入点，再由私有 Xvfb
+发送真实键鼠事件。`--qa-sql-layout-probe` 只读取状态和原生分配。
+
+`scripts/run-ui-tests-isolated.sh tests/ui/linux/test_28_sql_workspace_layout.py` 运行 A10 验收。
+三档分别验证完整主窗口和启用 `--qa-sql-layout-container` 后实际分配为 840×600 的同一 SQL
+页面。分隔输入、有效比例、可访问性、业务 RPC 和独立 SQLite 回读均由场景记录。
 
 ## 隔离与确定性
 

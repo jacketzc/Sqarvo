@@ -1084,3 +1084,69 @@ key = "tabs.tab_copy"
 zh = "复制名称"
 en = "Copy Name"
 status = "done"
+
+[[entry]]
+key = "tabs.query_layout_menu"
+zh = "查询布局"
+en = "Query layout"
+status = "done"
+
+[[entry]]
+key = "tabs.query_layout_focus_editor"
+zh = "专注编辑"
+en = "Focus editor"
+status = "done"
+
+[[entry]]
+key = "tabs.query_layout_focus_results"
+zh = "专注结果"
+en = "Focus results"
+status = "done"
+
+[[entry]]
+key = "tabs.query_layout_restore"
+zh = "恢复分屏"
+en = "Restore split"
+status = "done"
+
+[[entry]]
+key = "tabs.query_layout_no_results"
+zh = "当前没有可用的结果。"
+en = "No results available."
+status = "done"
+
+[[entry]]
+key = "tabs.query_layout_running"
+zh = "查询执行中，结果区可恢复"
+en = "Query running. Results can be shown."
+status = "done"
+
+[[entry]]
+key = "tabs.query_layout_results_ready"
+zh = "结果区可恢复"
+en = "Results can be shown."
+status = "done"
+
+[[entry]]
+key = "tabs.query_editor_a11y"
+zh = "SQL 编辑器"
+en = "SQL editor"
+status = "done"
+
+[[entry]]
+key = "tabs.results_workspace_a11y"
+zh = "结果区"
+en = "Results area"
+status = "done"
+
+[[entry]]
+key = "tabs.query_close_tip_cancelling"
+zh = "正在取消查询，请等待服务端确认"
+en = "Cancelling the query. Wait for server confirmation."
+status = "done"
+
+[[entry]]
+key = "tabs.query_close_tip_cancel_unconfirmed"
+zh = "服务端尚未确认查询已取消"
+en = "The server has not confirmed cancellation."
+status = "done"

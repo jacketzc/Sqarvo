@@ -351,21 +351,25 @@ def mouse_move(acc):
         _mouse_motion(xtest, display, _pointer_target(acc, 0.5))
 
 
-def mouse_click_surface(point):
+def mouse_click_surface(point, *, count=1):
     """Click a live native control point in client-surface coordinates."""
-    with _xtest_display() as (_, xtest, display):
+    with _xtest_display() as (x11, xtest, display):
         x, y = _pointer_origin()
         _mouse_motion(xtest, display, (x + point[0], y + point[1]))
-        _mouse_button(xtest, display, 1, True)
-        _mouse_button(xtest, display, 1, False)
+        for _ in range(count):
+            _mouse_button(xtest, display, 1, True)
+            _mouse_button(xtest, display, 1, False)
+            x11.XSync(display, False)
 
 
 @contextmanager
-def mouse_drag(source, *, horizontal_fraction=0.25):
+def mouse_drag(source=None, *, horizontal_fraction=0.25, start_surface=None):
     """Hold the primary button and move relative to accessible controls."""
     with _xtest_display() as (x11, xtest, display):
         client_origin = _pointer_origin()
-        origin = _pointer_target(source, horizontal_fraction, client_origin=client_origin)
+        origin = (_pointer_target(source, horizontal_fraction, client_origin=client_origin)
+                  if start_surface is None else
+                  (client_origin[0] + start_surface[0], client_origin[1] + start_surface[1]))
         _mouse_motion(xtest, display, origin)
         _mouse_button(xtest, display, 1, True)
         x11.XSync(display, False)
@@ -387,6 +391,7 @@ def mouse_drag(source, *, horizontal_fraction=0.25):
             yield move_to
         finally:
             _mouse_button(xtest, display, 1, False)
+            x11.XSync(display, False)
 
 
 def mouse_scroll(acc, notches, *, horizontal=False):

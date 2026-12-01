@@ -66,6 +66,18 @@ pub(crate) fn detail_toggle(tier: layout::Tier) -> &'static str {
     }
 }
 
+/// Each density uses the approved query layout artwork at its native size.
+pub(crate) fn apply_query_layout_icon(image: &gtk::Image) {
+    let tier = layout::current_tier();
+    let icon = match tier {
+        layout::Tier::Compact => "sqarvo-phase3-layout-split-16-symbolic",
+        layout::Tier::Comfortable => "sqarvo-phase3-layout-split-20-symbolic",
+        layout::Tier::Large => "sqarvo-phase3-layout-split-24-symbolic",
+    };
+    image.set_icon_name(Some(icon));
+    image.set_pixel_size(layout::Metrics::for_tier(tier).icon_box);
+}
+
 /// 「第一页」`|<`（自有图标）：主题的 `go-first-symbolic` 是 `«`，与「上一页」的 `‹`
 /// 在 11px 下几乎一样，分不出是两档动作。
 pub const FIRST_PAGE: &str = "sqarvo-first-page-symbolic";

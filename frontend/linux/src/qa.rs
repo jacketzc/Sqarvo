@@ -160,6 +160,9 @@
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::sync::OnceLock;
+
+mod sql_layout;
+pub(crate) use sql_layout::SqlLayoutContainer;
 use std::time::{Duration, Instant};
 
 use gtk::prelude::*;
@@ -1114,6 +1117,8 @@ struct Args {
     isolation_confirm: bool,
     /// `--qa-layout-audit`：截图后在当前窗口尺寸上做「无裁切」量化自检。
     layout_audit: bool,
+    sql_layout_probe: bool,
+    sql_layout_container: bool,
     // ---- #139 启动落地工作区 ----
     /// `--qa-startup-workspace`：截图时刻断言当前是未连接的启动工作区（Objects 空态）。
     startup_workspace: bool,
@@ -1376,6 +1381,8 @@ pub fn enabled() -> bool {
             || args.isolation_dialog
             || args.isolation_confirm
             || args.layout_audit
+            || args.sql_layout_probe
+            || args.sql_layout_container
             || args.tier.is_some()
             || args.tabs_script.is_some()
             || args.open_menu
@@ -1999,6 +2006,14 @@ pub fn layout_audit() -> bool {
     ARGS.get().is_some_and(|args| args.layout_audit)
 }
 
+pub(crate) fn sql_layout_probe() -> bool {
+    ARGS.get().is_some_and(|args| args.sql_layout_probe)
+}
+
+pub(crate) fn sql_layout_container() -> bool {
+    ARGS.get().is_some_and(|args| args.sql_layout_container)
+}
+
 /// 截图时刻是否断言「未连接的启动工作区」（`--qa-startup-workspace`，#139）。
 #[must_use]
 pub fn startup_workspace() -> bool {
@@ -2599,6 +2614,14 @@ fn parse(args: &[String]) -> Result<Args, String> {
             }
             "--qa-layout-audit" => {
                 parsed.layout_audit = true;
+                index += 1;
+            }
+            "--qa-sql-layout-probe" => {
+                parsed.sql_layout_probe = true;
+                index += 1;
+            }
+            "--qa-sql-layout-container" => {
+                parsed.sql_layout_container = true;
                 index += 1;
             }
             "--qa-startup-workspace" => {

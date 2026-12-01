@@ -12,8 +12,7 @@
 //!
 //! # 编辑器
 //!
-//! v0.1 **没有语法高亮**：`GtkTextView` + 等宽字体，编辑器上方如实标注
-//! 「当前为纯文本编辑，语法高亮将在后续版本提供」，不暗示已有高亮。
+//! `GtkTextView` 提供等宽纯文本编辑。原生纵向分栏和专注模式只改变当前标签的布局。
 //! `Ctrl+Enter` 执行、`Escape` 取消（与状态栏行 1 的「取消」走**同一个方法**）。
 //!
 //! # 动作行左端（改动确认单 #7）
@@ -36,14 +35,33 @@ use crate::backend::table::TableColumn;
 use crate::backend::table::{ApplyReport, InsertReport};
 use crate::backend::worker::{QueryEditMeta, SubmitOptions, TableEvent};
 use crate::data_page::{RowOp, RowOpsState};
+use crate::icons;
 use crate::l10n;
-use crate::layout::{Gap, gap, metrics};
+use crate::layout::{Gap, gap};
 use crate::proto::services::v1::ObjectRef;
 use crate::qa;
 use crate::result_edit::ResultEdit;
 use crate::results::{ResultTab, ResultsView, RowStore, RunState};
 use crate::statements::{self, SlotState, StatementEntry};
 use crate::table_data::ChangeBatch;
+
+mod split;
+
+use split::WorkspaceSplit;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LayoutMode {
+    Split,
+    Editor,
+    Results,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CancelProtection {
+    None,
+    Pending,
+    Unconfirmed,
+}
 
 /// 页面状态（与 [`RunState`] 分开：后者只管结果区，前者还管按钮可用性）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -171,17 +189,14 @@ pub struct SqlPage {
     root: gtk::Box,
     banner: adw::Banner,
     editor: gtk::TextView,
-    /// 编辑器滚动容器（最小高度随密度档，#189）。
+    /// 编辑器的独立滚动容器。
     editor_scroll: gtk::ScrolledWindow,
-    /// 编辑器 / 结果区的可拖动分隔（#189）：结果区隐藏时把手随之隐藏。
-    split: gtk::Paned,
-    /// 拖动回写的分隔位置（内存态，不持久化）；`None` = 用默认比例。
-    split_position: Cell<Option<i32>>,
-    /// 程序化应用分隔位置时的防回环标志。
-    applying_split: Cell<bool>,
-    /// 结果区刚显示、等首次分配完成（map）再应用比例；期间的 position 通知
-    /// 是 GtkPaned 的钳制不是用户拖动，不记录。
-    awaiting_first_allocate: Cell<bool>,
+    split: Rc<WorkspaceSplit>,
+    layout_mode: Cell<LayoutMode>,
+    results_available: Cell<bool>,
+    layout_menu: gtk::MenuButton,
+    layout_icon: gtk::Image,
+    focus_results_button: gtk::Button,
     execute_button: gtk::Button,
     execute_selection_action: gio::SimpleAction,
     selection_menu: gio::Menu,
@@ -192,6 +207,8 @@ pub struct SqlPage {
     state: Cell<PageState>,
     /// 本次执行是否已经点过取消（重复点击不再发命令，也不报错）。
     cancel_sent: Cell<bool>,
+    /// 取消已提交，仍需等待原查询停止和游标清理，期间禁止主动关闭结果区。
+    cancel_protection: Cell<CancelProtection>,
     /// 取消点击时刻，用于记录「点击 → Cancelled」耗时。
     cancel_clicked_at: Cell<Option<std::time::Instant>>,
     /// QA 导出（`--qa-export`）每次执行只触发一次。
@@ -310,8 +327,8 @@ impl SqlPage {
         let toolbar = gtk::Box::new(gtk::Orientation::Horizontal, gap(Gap::Md));
         toolbar.set_margin_top(gap(Gap::Sm));
         toolbar.set_margin_bottom(gap(Gap::Sm));
-        toolbar.set_margin_start(gap(Gap::Xl));
-        toolbar.set_margin_end(gap(Gap::Xl));
+        toolbar.set_margin_start(gap(Gap::Md));
+        toolbar.set_margin_end(gap(Gap::Md));
         // 动作行左端（改动确认单 #7）：连接选择器 → 库选择器（能力级不可用时整枚不渲染）
         // → 会话信息 → 执行。两枚选择器都没有可见文字，可访问名分别是「当前连接」/「当前库」。
         let connection = ConnectionPicker::new(ConnectionPickerCallbacks {
@@ -326,6 +343,26 @@ impl SqlPage {
         toolbar.append(catalog.widget());
         toolbar.append(&session_label);
         toolbar.append(&execute_button);
+
+        let layout_name = l10n::t("tabs.query_layout_menu");
+        let layout_icon = gtk::Image::new();
+        icons::apply_query_layout_icon(&layout_icon);
+        let layout_menu = gtk::MenuButton::builder().child(&layout_icon).build();
+        layout_menu.update_property(&[gtk::accessible::Property::Label(layout_name)]);
+        let layout_actions = gtk::Box::new(gtk::Orientation::Vertical, gap(Gap::Xxs));
+        let focus_editor_button =
+            gtk::Button::with_label(l10n::t("tabs.query_layout_focus_editor"));
+        let focus_results_button =
+            gtk::Button::with_label(l10n::t("tabs.query_layout_focus_results"));
+        let restore_button = gtk::Button::with_label(l10n::t("tabs.query_layout_restore"));
+        for button in [&focus_editor_button, &focus_results_button, &restore_button] {
+            button.add_css_class("flat");
+            layout_actions.append(button);
+        }
+        let layout_popover = gtk::Popover::new();
+        layout_popover.set_child(Some(&layout_actions));
+        layout_menu.set_popover(Some(&layout_popover));
+        toolbar.append(&layout_menu);
         // 顺序与可访问名取自同一张表（`ACTION_ROW_PICKERS`）：单测断言它，日志据此取证。
         eprintln!(
             "[query] 动作行左端：{}（可访问名）→ {}（可访问名），两枚都不带可见文字",
@@ -340,6 +377,9 @@ impl SqlPage {
         editor.set_top_margin(gap(Gap::Sm));
         editor.set_bottom_margin(gap(Gap::Sm));
         editor.add_css_class("sqarvo-sql-editor");
+        editor.update_property(&[gtk::accessible::Property::Label(l10n::t(
+            "tabs.query_editor_a11y",
+        ))]);
         editor.set_accepts_tab(true);
         let editor_children = editor.observe_children();
         let execute_selection_action = gio::SimpleAction::new("execute-selected", None);
@@ -347,20 +387,12 @@ impl SqlPage {
         editor_actions.add_action(&execute_selection_action);
         editor.insert_action_group("query", Some(&editor_actions));
 
-        // #189：编辑器最小高度随密度档（metrics）；去掉 220px 上限——编辑器与
-        // 结果区按可拖动分隔分配页高，编辑器不再固定封顶。
-        let m = metrics();
+        // 编辑器使用连续布局，文字边距在 TextView 内部，滚动容器直接接到原生分栏。
         let editor_scroll = gtk::ScrolledWindow::builder()
-            .min_content_height(m.query_editor_min_height)
             .hscrollbar_policy(gtk::PolicyType::Never)
             .vscrollbar_policy(gtk::PolicyType::Automatic)
             .child(&editor)
             .build();
-        editor_scroll.set_margin_start(gap(Gap::Xl));
-        editor_scroll.set_margin_end(gap(Gap::Xl));
-        editor_scroll.set_margin_bottom(gap(Gap::Md));
-        editor_scroll.add_css_class("card");
-
         let results = ResultsView::new({
             let fetch = Rc::clone(&callbacks.fetch);
             Rc::new(move || fetch())
@@ -375,15 +407,14 @@ impl SqlPage {
         ))]);
         split.set_start_child(Some(&editor_scroll));
         split.set_end_child(Some(results.widget()));
-        // GtkPaned 的 min/max-position 只读：两端最小高度由子控件自身最小尺寸 +
-        // shrink=false 保证（编辑器 min_content_height、结果区 size_request）。
-        split.set_shrink_start_child(false);
-        split.set_shrink_end_child(false);
+        // 允许小工作区压缩自然尺寸，分栏状态按密度最小值约束正常分配。
+        split.set_shrink_start_child(true);
+        split.set_shrink_end_child(true);
+        split.set_resize_start_child(true);
+        split.set_resize_end_child(true);
         split.set_vexpand(true);
-        results
-            .widget()
-            .set_size_request(-1, m.query_results_min_height);
-        // 新标签：结果区（含把手）隐藏，任何 Execute 响应后再显示。
+        // 新标签：结果区（含把手）在真正开始执行前隐藏。
+        results.set_workspace_visible(false);
         results.widget().set_visible(false);
 
         let root = gtk::Box::new(gtk::Orientation::Vertical, gap(Gap::None));
@@ -399,10 +430,12 @@ impl SqlPage {
             banner,
             editor,
             editor_scroll,
-            split,
-            split_position: Cell::new(None),
-            applying_split: Cell::new(false),
-            awaiting_first_allocate: Cell::new(false),
+            split: WorkspaceSplit::new(split),
+            layout_mode: Cell::new(LayoutMode::Split),
+            results_available: Cell::new(false),
+            layout_menu,
+            layout_icon,
+            focus_results_button: focus_results_button.clone(),
             execute_button,
             execute_selection_action,
             selection_menu: gio::Menu::new(),
@@ -411,6 +444,7 @@ impl SqlPage {
             results,
             state: Cell::new(PageState::Idle),
             cancel_sent: Cell::new(false),
+            cancel_protection: Cell::new(CancelProtection::None),
             cancel_clicked_at: Cell::new(None),
             qa_export_started: Cell::new(false),
             qa_auto_confirm: Cell::new(false),
@@ -451,32 +485,16 @@ impl SqlPage {
             let page = Rc::clone(&page);
             button.connect_clicked(move |_| page.request_close_results());
         }
-        {
-            // #189：拖动回写内存态（不持久化）。隐藏态或程序化应用位置时不记录，
-            // 否则隐藏时的钳制值会覆盖用户拖到的位置。
-            let split = page.split.clone();
-            let page = Rc::clone(&page);
-            split.connect_position_notify(move |_| {
-                if page.applying_split.get()
-                    || page.awaiting_first_allocate.get()
-                    || !page.results.widget().is_visible()
-                {
-                    return;
-                }
-                let position = page.split.position();
-                page.split_position.set(Some(position));
-                eprintln!("[query] 分隔拖动 position={position}（内存态，不持久化）");
-            });
-        }
-        {
-            // #189：分配就绪后应用默认比例（query_editor_ratio）；有拖动回写则恢复。
-            // GTK4 的 size-allocate 是虚函数不是信号（connect_local 会 panic），
-            // 用结果区的 map 信号：隐藏→可见时分配完成后触发，此时页高已就绪。
-            let results_widget = page.results.widget().clone();
-            let page = Rc::clone(&page);
-            results_widget.connect_map(move |_| {
-                if page.awaiting_first_allocate.replace(false) {
-                    page.apply_split_position();
+        for (button, mode) in [
+            (focus_editor_button, LayoutMode::Editor),
+            (focus_results_button, LayoutMode::Results),
+            (restore_button, LayoutMode::Split),
+        ] {
+            let weak = Rc::downgrade(&page);
+            button.connect_clicked(move |_| {
+                if let Some(page) = weak.upgrade() {
+                    page.layout_menu.popdown();
+                    page.set_layout_mode(mode);
                 }
             });
         }
@@ -541,6 +559,14 @@ impl SqlPage {
                     return glib::Propagation::Stop;
                 }
                 if keyval == gtk::gdk::Key::Escape {
+                    if page_for_keys.split.has_focus()
+                        || page_for_keys
+                            .layout_menu
+                            .popover()
+                            .is_some_and(|popover| popover.is_mapped())
+                    {
+                        return glib::Propagation::Proceed;
+                    }
                     // 执行中：ESC 取消查询；空闲时：ESC 只取消行选中（v0.2.5）。
                     if page_for_keys.state.get().is_active() {
                         page_for_keys.request_cancel();
@@ -851,6 +877,7 @@ impl SqlPage {
         // #231：客户端计时开始、消息/摘要数据源清空（控件本体由 results.reset 清）。
         self.begin_run_panels();
         self.cancel_sent.set(false);
+        self.cancel_protection.set(CancelProtection::None);
         self.cancel_clicked_at.set(None);
         self.banner.set_revealed(false);
         // 「导出为 INSERT 语句」要用这条语句推断目标表名（结果集本身不带来源表）。
@@ -863,6 +890,7 @@ impl SqlPage {
             Some(l10n::t("tabs.query_state_executing")),
         );
         self.set_state(PageState::Running, None);
+        self.show_results();
         let sql_len = sql.lines().count();
         eprintln!("[query] SQL 共 {sql_len} 行");
         qa::log_sql_preview(&sql);
@@ -904,10 +932,27 @@ impl SqlPage {
             return;
         }
         self.cancel_clicked_at.set(Some(std::time::Instant::now()));
+        self.cancel_protection.set(CancelProtection::Pending);
         eprintln!("[query] t=+{}ms 点击取消", qa::elapsed_ms());
         (self.callbacks.cancel)();
         // 界面不等 RPC：先进入 Cancelled（真实结论由 worker 事件补充说明）。
         self.mark_cancelled(None);
+    }
+
+    /// Refresh the close guard once the worker has the original query's cancellation outcome.
+    pub(crate) fn cancel_settled(&self, confirmed: bool) {
+        let current = self.cancel_protection.get();
+        if current == CancelProtection::None || (!confirmed && current != CancelProtection::Pending)
+        {
+            return;
+        }
+        self.cancel_protection.set(if confirmed {
+            CancelProtection::None
+        } else {
+            CancelProtection::Unconfirmed
+        });
+        self.sync_result_close();
+        self.sync_layout_controls();
     }
 
     /// QA 观测：已加载行数（与界面显示同一份计数）。
@@ -1320,6 +1365,7 @@ impl SqlPage {
         self.banner.set_title(reason);
         self.banner.set_revealed(true);
         self.query_id.replace(None);
+        self.cancel_protection.set(CancelProtection::None);
         self.set_state(
             PageState::Disconnected,
             Some(l10n::t("data_page.txn_disconnected_label")),
@@ -2423,18 +2469,10 @@ impl SqlPage {
 
     fn set_state(self: &Rc<Self>, state: PageState, _note: Option<&str>) {
         self.state.set(state);
-        let active = state.is_active();
         self.sync_execute_controls();
-        // #189：执行中（Loading/Streaming）结果区关闭按钮置灰——关闭会释放游标，
-        // 必须先取消；空闲时恢复可用，tooltip 说明动作。
-        let close = self.results.close_button();
-        close.set_sensitive(!active);
-        close.set_tooltip_text(Some(if active {
-            l10n::t("tabs.query_close_tip_running")
-        } else {
-            l10n::t("tabs.results_close_tip")
-        }));
-        if !active {
+        self.sync_result_close();
+        self.sync_layout_controls();
+        if !state.is_active() {
             self.cancel_sent.set(false);
         }
         // 顶栏只显示连接信息：状态备注放在结果区第二行，避免把按钮挤出窗口。
@@ -2446,59 +2484,149 @@ impl SqlPage {
         (self.callbacks.state_changed)();
     }
 
-    // ---- #189：结果区显隐与关闭按钮 -------------------------------------
-
-    /// 显示结果区（含分隔把手）：任何 Execute 响应（首批 / 续批 / 取消 / 失败 /
-    /// 触顶）后调用。已可见时幂等。
-    fn show_results(&self) {
-        if self.results.widget().is_visible() {
-            return;
-        }
-        self.awaiting_first_allocate.set(true);
-        self.results.widget().set_visible(true);
-        // 比例在首次分配完成（map）时应用；这里先试一次（已分配则立即生效）。
-        self.apply_split_position();
-        eprintln!("[query] 结果区显示（分隔把手可见）");
-    }
-
-    /// 隐藏结果区（含分隔把手），编辑器占满整页。GtkPaned 在子控件隐藏时
-    /// 不绘制把手，把手也不可拖动（L0 原生行为）。
-    fn hide_results(&self) {
-        if !self.results.widget().is_visible() {
-            return;
-        }
-        self.results.widget().set_visible(false);
-        eprintln!("[query] 结果区隐藏（编辑器占满整页）");
-    }
-
-    /// 应用分隔位置：优先拖动回写（内存态），否则按默认比例 query_editor_ratio。
-    /// applying_split 标志防止 position-notify 回写回环。
-    fn apply_split_position(&self) {
-        if !self.results.widget().is_visible() {
-            return;
-        }
-        let height = self.split.height();
-        if height <= 0 {
-            return;
-        }
-        let m = metrics();
-        let position = match self.split_position.get() {
-            Some(position) => position,
-            None => {
-                let usable = (height - m.query_splitter_width).max(1);
-                (f64::from(usable) * m.query_editor_ratio).round() as i32
+    fn result_close_reason(&self) -> Option<&'static str> {
+        match self.cancel_protection.get() {
+            CancelProtection::Pending => Some(l10n::t("tabs.query_close_tip_cancelling")),
+            CancelProtection::Unconfirmed => {
+                Some(l10n::t("tabs.query_close_tip_cancel_unconfirmed"))
             }
-        };
-        if self.split.position() == position {
+            CancelProtection::None if self.state.get().is_active() => {
+                Some(l10n::t("tabs.query_close_tip_running"))
+            }
+            CancelProtection::None => None,
+        }
+    }
+
+    fn sync_result_close(&self) {
+        let close = self.results.close_button();
+        let reason = self.result_close_reason();
+        close.set_sensitive(reason.is_none());
+        close.set_tooltip_text(Some(
+            reason.unwrap_or_else(|| l10n::t("tabs.results_close_tip")),
+        ));
+        if let Some(reason) = reason {
+            close.update_property(&[gtk::accessible::Property::Description(reason)]);
+        } else {
+            close.reset_property(gtk::AccessibleProperty::Description);
+        }
+    }
+
+    fn set_layout_mode(&self, mode: LayoutMode) {
+        if mode == LayoutMode::Results && !self.results_available.get() {
             return;
         }
-        self.applying_split.set(true);
-        self.split.set_position(position);
-        self.applying_split.set(false);
-        eprintln!(
-            "[query] 分隔位置应用 position={position}（页高 {height}，占比 {:.2}）",
-            f64::from(position) / f64::from(height)
-        );
+        if self.layout_mode.replace(mode) != mode {
+            self.apply_workspace_layout();
+        }
+        self.focus_workspace();
+    }
+
+    fn focus_workspace(&self) {
+        if !self.root.is_mapped() {
+            return;
+        }
+        if self.layout_mode.get() == LayoutMode::Results {
+            if !self.results.focus_workspace() {
+                self.layout_menu.grab_focus();
+            }
+        } else {
+            self.focus_editor();
+        }
+    }
+
+    /// A run makes results available immediately while preserving the selected focus mode.
+    fn show_results(&self) {
+        if !self.results_available.replace(true) {
+            self.apply_workspace_layout();
+            eprintln!("[query] 结果区可用");
+        }
+    }
+
+    fn apply_workspace_layout(&self) {
+        let mode = self.layout_mode.get();
+        let show_results = self.results_available.get() && mode != LayoutMode::Editor;
+        self.results.set_workspace_visible(show_results);
+        self.results.widget().set_visible(show_results);
+        self.editor_scroll.set_visible(mode != LayoutMode::Results);
+        self.split.layout_changed();
+        self.sync_layout_controls();
+    }
+
+    fn sync_layout_controls(&self) {
+        let available = self.results_available.get();
+        let no_results = (!available).then(|| l10n::t("tabs.query_layout_no_results"));
+        self.focus_results_button.set_sensitive(available);
+        self.focus_results_button.set_tooltip_text(no_results);
+        if let Some(reason) = no_results {
+            self.focus_results_button
+                .update_property(&[gtk::accessible::Property::Description(reason)]);
+        } else {
+            self.focus_results_button
+                .reset_property(gtk::AccessibleProperty::Description);
+        }
+
+        let status = (available && self.layout_mode.get() == LayoutMode::Editor).then(|| {
+            l10n::t(if self.state.get().is_active() {
+                "tabs.query_layout_running"
+            } else {
+                "tabs.query_layout_results_ready"
+            })
+        });
+        self.layout_menu.set_tooltip_text(Some(
+            status.unwrap_or_else(|| l10n::t("tabs.query_layout_menu")),
+        ));
+        if let Some(status) = status {
+            self.layout_menu
+                .update_property(&[gtk::accessible::Property::Description(status)]);
+        } else {
+            self.layout_menu
+                .reset_property(gtk::AccessibleProperty::Description);
+        }
+    }
+
+    /// Read-only acceptance telemetry from the current product widgets and models.
+    pub(crate) fn qa_layout_probe(&self) -> String {
+        let mode = match self.layout_mode.get() {
+            LayoutMode::Split => "split",
+            LayoutMode::Editor => "editor",
+            LayoutMode::Results => "results",
+        };
+        let focus = self.root.root().and_then(|root| root.focus());
+        let within = |widget: &gtk::Widget| {
+            focus
+                .as_ref()
+                .is_some_and(|current| current == widget || current.is_ancestor(widget))
+        };
+        let focused = if self.split.has_focus() {
+            "splitter"
+        } else if within(self.editor.upcast_ref()) {
+            "editor"
+        } else if within(self.results.widget().upcast_ref()) {
+            "results"
+        } else if within(self.layout_menu.upcast_ref()) {
+            "layout"
+        } else {
+            "other"
+        };
+        let buffer = self.editor.buffer();
+        let caret = buffer.cursor_position();
+        let (start, end) = buffer
+            .selection_bounds()
+            .map_or((caret, caret), |(start, end)| {
+                (start.offset(), end.offset())
+            });
+        let scroll = self.editor_scroll.vadjustment();
+        format!(
+            "mode={mode} available={} focused={focused} width={} height={} selection_start={start} selection_end={end} caret={caret} editor_scroll={} editor_page={} editor_upper={} {} {}",
+            u8::from(self.results_available.get()),
+            self.root.width(),
+            self.root.height(),
+            scroll.value(),
+            scroll.page_size(),
+            scroll.upper(),
+            self.split.qa_probe(),
+            self.results.qa_layout_state()
+        )
     }
 
     /// QA 钩子：关闭结果区的丢弃确认自动应答（与数据页同一口径，只在 QA
@@ -2507,24 +2635,20 @@ impl SqlPage {
         self.qa_auto_confirm.set(enabled);
     }
 
-    /// 密度档切换后重应用本页 metrics（两端最小高度 / 默认比例）；把手厚度
-    /// 随主题 CSS 重建自动更新。
+    /// 密度档切换后重新计算列宽和原生分栏的有效分配。
     pub fn reapply_metrics(&self) {
-        let m = metrics();
-        self.editor_scroll
-            .set_min_content_height(m.query_editor_min_height);
+        icons::apply_query_layout_icon(&self.layout_icon);
         self.results
-            .widget()
-            .set_size_request(-1, m.query_results_min_height);
+            .set_workspace_visible(self.results.widget().is_visible());
         self.results.reapply_column_widths();
-        self.apply_split_position();
+        self.split.layout_changed();
     }
 
     /// 结果区关闭按钮：执行中按钮置灰、这里也直接返回；有脏行先弹丢弃确认
     /// （与数据页 AlertDialog 同一口径：cancel/discard + destructive + 默认
     /// cancel + 只接受第一次 response），确认后才真正关闭。
     fn request_close_results(self: &Rc<Self>) {
-        if self.state.get().is_active() {
+        if !self.results_available.get() || self.result_close_reason().is_some() {
             return;
         }
         let dirty = self.results.dirty_rows();
@@ -2575,12 +2699,20 @@ impl SqlPage {
     /// 真正关闭结果区：释放游标（Close RPC）→ 清 query_id → 重置编辑态 →
     /// 重置结果区 → 隐藏并让编辑器占满。编辑器里的 SQL 文本保留。
     fn do_close_results(self: &Rc<Self>) {
+        if !self.results_available.get() || self.result_close_reason().is_some() {
+            return;
+        }
         self.close_query();
         self.query_id.replace(None);
         self.multi.replace(None);
         self.reset_edit();
         self.results.reset();
-        self.hide_results();
+        self.results_available.set(false);
+        if self.layout_mode.get() == LayoutMode::Results {
+            self.layout_mode.set(LayoutMode::Split);
+        }
+        self.apply_workspace_layout();
+        self.focus_workspace();
         // 断连后保持 Disconnected（不能把执行按钮误恢复成可用）。
         if !matches!(self.state.get(), PageState::Disconnected) {
             self.set_state(PageState::Idle, None);

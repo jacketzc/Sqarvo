@@ -433,14 +433,13 @@ pub enum TaskUpdate {
         /// 结果。
         result: Result<FetchOutcome, QueryFailure>,
     },
-    /// `Cancel` 的 RPC 结果（失败只记日志：界面已经进入 Cancelled，不该再弹错）。
+    /// 用户取消后的服务端结算。结果区关闭保护等待这条回执。
     Cancelled {
-        /// 标签 ID（日志归属用）。
         tab_id: TabId,
-        /// 被取消的服务端查询 ID。
+        epoch: u64,
         query_id: String,
-        /// 结果。
-        result: Result<(), QueryFailure>,
+        cancel: Option<Result<(), QueryFailure>>,
+        close: Result<(), QueryFailure>,
     },
     /// `Close` 的 RPC 结果（失败只记日志：游标随后端/会话一起消失，或已幂等结束）。
     Closed {
@@ -577,6 +576,8 @@ pub enum QueryEvent {
         /// 补充说明：例如查询 ID 尚未返回、无法通知服务端。
         note: Option<String>,
     },
+    /// 服务端确认取消或游标已关闭。初始取消反馈可早于这条事件。
+    CancelSettled { confirmed: bool },
     /// 达到客户端结果集上限：保留已接收的行，停止拉取（`result.limit_reached`）。
     Limited {
         /// #190：触顶时正在拉取的语句下标（0 起；单语句恒为 0）。
@@ -600,6 +601,7 @@ impl QueryEvent {
             Self::Started { .. } => "started",
             Self::Batch { .. } => "batch",
             Self::Cancelled { .. } => "cancelled",
+            Self::CancelSettled { .. } => "cancel-settled",
             Self::Limited { .. } => "limited",
             Self::Failed(_) => "failed",
         }
@@ -2139,35 +2141,17 @@ async fn worker_loop(
                             plan.name()
                         );
                         let Some(tab) = tabs.get_mut(&tab_id) else { continue };
-                        let Some(query) = tab.query.as_mut() else { continue };
+                        let Some(query) = tab.query.as_mut() else {
+                            send_tab_query(&events, &tab_id, QueryEvent::CancelSettled { confirmed: true }).await;
+                            continue;
+                        };
                         query.cancel_requested = true;
                         match plan {
                             CancelPlan::Send { query_id } => {
-                                let sender = commands_tx.clone();
-                                let client = session.as_ref().map(|session| session.client.clone());
-                                if let Some(client) = client {
-                                    let cancel_tab = tab_id.clone();
-                                    let close_tab = tab_id.clone();
-                                    tokio::spawn(async move {
-                                        let cancel = client.cancel_query(&query_id).await;
-                                        let close = client.close_query(&query_id).await;
-                                        if close.is_ok() {
-                                            eprintln!(
-                                                "[query] t=+{}ms 取消后已 Close 游标 {query_id}（标签 {close_tab}）",
-                                                crate::qa::elapsed_ms()
-                                            );
-                                        }
-                                        let _ = sender.send(Command::Task(TaskUpdate::Cancelled {
-                                            tab_id: cancel_tab,
-                                            query_id: query_id.clone(),
-                                            result: cancel,
-                                        }));
-                                        let _ = sender.send(Command::Task(TaskUpdate::Closed {
-                                            tab_id: close_tab,
-                                            query_id,
-                                            result: close,
-                                        }));
-                                    });
+                                if let (Some(session), Some(epoch)) = (session.as_ref(), slots.epoch(&tab_id)) {
+                                    settle_cancel_in_background(
+                                        &session.client, &tab_id, epoch, query_id, true, &commands_tx,
+                                    );
                                 }
                                 send_tab_query(&events, &tab_id, QueryEvent::Cancelled { note: None })
                                     .await;
@@ -3020,6 +3004,7 @@ async fn worker_loop(
                                     &commands_tx,
                                     client,
                                     &tab_id,
+                                    epoch,
                                 )
                                 .await
                             };
@@ -3065,15 +3050,34 @@ async fn worker_loop(
                         }
                         TaskUpdate::Cancelled {
                             tab_id,
+                            epoch,
                             query_id,
-                            result,
+                            cancel,
+                            close,
                         } => {
-                            if let Err(error) = result {
+                            if let Some(Err(error)) = &cancel {
                                 eprintln!(
-                                    "[query] 标签 {tab_id} 的 Cancel 失败（query_id={query_id}，界面已显示 Cancelled，忽略）：[{}] {}",
+                                    "[query] 标签 {tab_id} 的 Cancel 失败（query_id={query_id}）：[{}] {}",
                                     error.code(),
                                     error.detail()
                                 );
+                            }
+                            if let Err(error) = &close {
+                                eprintln!(
+                                    "[query] 标签 {tab_id} 取消后的 Close 失败（query_id={query_id}）：[{}] {}",
+                                    error.code(),
+                                    error.detail()
+                                );
+                            } else {
+                                eprintln!("[query] 取消后已 Close 游标 {query_id}（标签 {tab_id}）");
+                            }
+                            if matches!(slots.accepts(&tab_id, epoch), Delivery::Deliver) {
+                                let released = close.is_ok();
+                                if released && let Some(tab) = tabs.get_mut(&tab_id) {
+                                    tab.query = None;
+                                }
+                                let confirmed = released || cancel.is_some_and(|result| result.is_ok());
+                                send_tab_query(&events, &tab_id, QueryEvent::CancelSettled { confirmed }).await;
                             }
                         }
                         TaskUpdate::Closed {
@@ -3660,19 +3664,32 @@ async fn handle_executed(
     commands_tx: &UnboundedSender<Command>,
     client: Option<&BackendClient>,
     tab_id: &str,
+    epoch: u64,
 ) -> Option<String> {
     match result {
         Ok(outcome) => {
             let discarded = active.as_ref().is_none_or(|query| query.cancel_requested);
             if discarded {
-                // 用户已取消（或断连后迟到）：丢弃结果，只补发 Close 释放游标。
-                *active = None;
-                close_in_background(client, tab_id, &outcome.query_id, commands_tx);
+                // 取消发生在查询 ID 返回前。保留已取得的 ID 直到 Close 确认。
                 eprintln!(
                     "[query] 标签 {tab_id} 已取消/已失效的查询返回，丢弃 {} 行并补发 Close：{}",
                     outcome.rows.len(),
                     outcome.query_id
                 );
+                if let (Some(query), Some(client)) = (active.as_mut(), client) {
+                    query.query_id = Some(outcome.query_id.clone());
+                    query.loading = false;
+                    settle_cancel_in_background(
+                        client,
+                        tab_id,
+                        epoch,
+                        outcome.query_id,
+                        false,
+                        commands_tx,
+                    );
+                } else {
+                    close_in_background(client, tab_id, &outcome.query_id, commands_tx);
+                }
                 return None;
             }
             // 上限判定在首批就生效：放不下的行直接丢弃，保留已接收的前缀。
@@ -3766,6 +3783,19 @@ async fn handle_executed(
             *active = None;
             if cancelled || matches!(failure, QueryFailure::Cancelled { .. }) {
                 send_tab_query(events, tab_id, QueryEvent::Cancelled { note: None }).await;
+                if cancelled {
+                    let confirmed = matches!(
+                        failure,
+                        QueryFailure::Cancelled { .. }
+                            | QueryFailure::Execution { .. }
+                            | QueryFailure::LimitReached { .. }
+                            | QueryFailure::Unsupported { .. }
+                    );
+                    send_tab_query(events, tab_id, QueryEvent::CancelSettled { confirmed }).await;
+                    if failure.is_session_lost() {
+                        return Some(failure.message());
+                    }
+                }
                 return None;
             }
             if failure.is_session_lost() {
@@ -3775,6 +3805,34 @@ async fn handle_executed(
             None
         }
     }
+}
+
+fn settle_cancel_in_background(
+    client: &BackendClient,
+    tab_id: &str,
+    epoch: u64,
+    query_id: String,
+    send_cancel: bool,
+    commands: &UnboundedSender<Command>,
+) {
+    let client = client.clone();
+    let tab_id = tab_id.to_owned();
+    let commands = commands.clone();
+    tokio::spawn(async move {
+        let cancel = if send_cancel {
+            Some(client.cancel_query(&query_id).await)
+        } else {
+            None
+        };
+        let close = client.close_query(&query_id).await;
+        let _ = commands.send(Command::Task(TaskUpdate::Cancelled {
+            tab_id,
+            epoch,
+            query_id,
+            cancel,
+            close,
+        }));
+    });
 }
 
 /// 处理 `FetchBatch` 的返回（只动**这个标签**的查询状态）。

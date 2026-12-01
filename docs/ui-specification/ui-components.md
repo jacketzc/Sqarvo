@@ -7,7 +7,7 @@
 
 前端状态（源：[frontend/platforms.toml](../../frontend/platforms.toml)）：Linux Active、Windows Rewriting、macOS Planned。同步列仅显示 Active 平台。
 
-共 262 个组件 / 11 个功能区。同步列：`done` 已实现并按本规范核对过，
+共 263 个组件 / 11 个功能区。同步列：`done` 已实现并按本规范核对过，
 `partial` 部分实现（差异见组件明细的「平台」），`—` 未实现，`na` 该平台不做，
 `blocked` 平台能力做不到；`已清` / `待清` 只用于退役组件，是该端「代码删了 / 界面隐藏了」
 与「还留着」的清理进度（见文末「待清理」）。旧平台的实现描述仅供历史参考。
@@ -3266,7 +3266,8 @@ kind `control` · status `active` · parent `status_bar.row2`
 | `tabs.query.connection_picker` | 　　查询标签的连接选择器 | control | active | done |
 | `tabs.query.connection_picker.cancel_binding` | 　　　「取消绑定」 | control | active | done |
 | `tabs.query.database_picker` | 　　查询标签的库选择器 | control | active | done |
-| `tabs.query.editor` | 　　SQL 编辑器（行号沟 + 等宽文本） | control | active | done |
+| `tabs.query.layout` | 　　查询布局 | control | active | done |
+| `tabs.query.editor` | 　　SQL 编辑器 | control | active | done |
 | `tabs.query.state` | 　　结果区状态行（五态） | control | active | done |
 | `tabs.query.results` | 　　结果区 | container | active | done |
 | `tabs.query.results.views` | 　　　结果区页签（消息 / 摘要 / 结果） | control | active | done |
@@ -3277,7 +3278,7 @@ kind `control` · status `active` · parent `status_bar.row2`
 | `tabs.query.results.more` | 　　　续拉（滚动到末尾自动续拉 / 「加载更多」） | control | active | done |
 | `tabs.query.results.statements` | 　　　语句切换控件（多语句脚本） | control | removed | 已清 |
 | `tabs.query.results.result_picker` | 　　　结果集选择（多结果集折叠） | control | active | done |
-| `tabs.query.splitter` | 　　查询分隔把手（可拖动分隔） | control | active | done |
+| `tabs.query.splitter` | 　　查询分隔把手 | control | active | done |
 | `tabs.query.results.close` | 　　　关闭结果区按钮 | control | active | done |
 | `tabs.close_dialog` | 　关闭标签确认框 | control | active | done |
 | `tabs.close_dialog.discard` | 　　「放弃更改并关闭」/「回滚事务并关闭」 | item | active | done |
@@ -3432,8 +3433,8 @@ kind `control` · status `active` · parent `tabs`
 kind `container` · status `active` · parent `tabs`
 
 - 样式：槽位 `workspace.content`；尺寸 `gap_page`
-- 同步：Linux done（tests/ui/linux/test_18_unbound_query.py：草稿零 Connect/ExecuteQuery、首次连接后同一实例、SQLite 成功及失败、绑定取消、额度与真实释放。tests/ui/linux/mariadb_catalog_probe.py：首个查询确认目标库，初始库验证失败保留未绑定草稿。）
-- 实现备注：页内自上而下：动作行 → 编辑器（行号沟 + 等宽文本）→ 分隔线 → 结果区（五态一行 → 表头 → 行区 → 续拉）。动作行最左端是两枚下拉框：连接选择器（`tabs.query.connection_picker`）在前、库选择器（`tabs.query.database_picker`）在后；两枚都**没有可见文字**，可访问名分别是「当前连接」「当前库」。绑定请求可从连接选择器旁取消；查询执行期间的取消在状态栏行 1 的两用按钮上（`status_bar.row1.ops.cancel`），与 `Esc` 是同一个方法。标签提示中的库名和连接名取实际会话上下文。库确认、请求值和选择器见 tabs.query.database_picker。本区只登记查询标签里的编辑器与结果区；表数据页的工具条、筛选、网格、分页、导出归 data_page。查询标签可以先以草稿编辑 SQL，显式绑定成功后使用自己的独立会话；换连接时按固定顺序重绑（取消在途查询 → 关游标 → 断开旧会话 → 用目标连接 Connect），关标签时由 worker 先 Cancel 在途查询、再 Close 游标、最后 Disconnect（§7.1 游标的 Close 时机同口径）。v0.2.5 版面收敛：这一页不再常驻 `会话建立中…`（会话行空着就不占位）、`当前为纯文本编辑，语法高亮将在后续版本提供`、`图例：NULL=…`、`已完成 · 已加载 N 行 · 共 N 行`、`语句 1：… · 查询 query_xxx`（摘要改写进日志 `[query] 语句摘要：…`）。只有失败 / 触顶 / 取消 / 断连 / 执行中需要一句原因时，状态行才出现文字。游标的关停时机（§7.1 六条）：重新执行前先关上一个、取消后关、关页后关、读到底由服务端释放、离开页时若有在途执行则取消并关（空闲游标保留，切回来还能续拉）、页面重建 / 窗口关闭时逐个关。8 个独立标签会话限制并发游标的数量。
+- 同步：Linux done（tests/ui/linux/test_18_unbound_query.py：草稿零 Connect/ExecuteQuery、首次连接后同一实例、SQLite 成功及失败、绑定取消、额度与真实释放。tests/ui/linux/mariadb_catalog_probe.py：首个查询确认目标库，初始库验证失败保留未绑定草稿。 S18 test_28_sql_workspace_layout.py：新建标签、独立比例与专注状态，实际产品三档工作区可用。）
+- 实现备注：页内连续排列：查询动作行 → 原生滚动 SQL 编辑器 → 纵向原生分栏的水平把手 → 结果区。查询动作行承载本标签的查询布局入口。全局标题、导航、标签、信息面板和状态栏仍承担各自职责。编辑器与结果各自滚动。每个查询标签独立保留分栏比例、有效分配和专注模式，关闭标签或重启后由新标签默认值重建。动作行最左端是两枚下拉框：连接选择器（`tabs.query.connection_picker`）在前、库选择器（`tabs.query.database_picker`）在后；两枚都**没有可见文字**，可访问名分别是「当前连接」「当前库」。绑定请求可从连接选择器旁取消；查询执行期间的取消在状态栏行 1 的两用按钮上（`status_bar.row1.ops.cancel`），与 `Esc` 是同一个方法。标签提示中的库名和连接名取实际会话上下文。库确认、请求值和选择器见 tabs.query.database_picker。本区只登记查询标签里的编辑器与结果区；表数据页的工具条、筛选、网格、分页、导出归 data_page。查询标签可以先以草稿编辑 SQL，显式绑定成功后使用自己的独立会话；换连接时按固定顺序重绑（取消在途查询 → 关游标 → 断开旧会话 → 用目标连接 Connect），关标签时由 worker 先 Cancel 在途查询、再 Close 游标、最后 Disconnect（§7.1 游标的 Close 时机同口径）。v0.2.5 版面收敛：这一页不再常驻 `会话建立中…`（会话行空着就不占位）、`当前为纯文本编辑，语法高亮将在后续版本提供`、`图例：NULL=…`、`已完成 · 已加载 N 行 · 共 N 行`、`语句 1：… · 查询 query_xxx`（摘要改写进日志 `[query] 语句摘要：…`）。只有失败 / 触顶 / 取消 / 断连 / 执行中需要一句原因时，状态行才出现文字。游标的关停时机（§7.1 六条）：重新执行前先关上一个、取消后关、关页后关、读到底由服务端释放、离开页时若有在途执行则取消并关（空闲游标保留，切回来还能续拉）、页面重建 / 窗口关闭时逐个关。8 个独立标签会话限制并发游标的数量。
 
 ### `tabs.query.actions` 动作行（连接选择器 · 库选择器 · 执行）
 
@@ -3441,12 +3442,12 @@ kind `control` · status `active` · parent `tabs.query`
 
 - 样式：尺寸 `gap_md`、`gap_sm`、`min_target`
 - 无障碍：可访问名「查询动作」
-- 同步：Linux done（tests/ui/linux/results/run.3jtK5EPM/report.json：已绑定 SQL 与行操作；tests/ui/linux/results/run.x16Mog9W/report.json：零连接和未绑定执行禁用；tests/ui/linux/results/run.d98WgmUQ/report.json 状态栏与断连用例通过。）
-- 实现备注：页内用于执行 SQL 的按钮为「执行」：可执行时可点，执行中置灰（**不再变成「取消」**，也不再有并排的取消按钮——改动确认单 #7）。取消搬到状态栏行 1 的两用「取消」上（`status_bar.row1.ops.cancel`），与 `Esc`、QA 脚本是同一个方法，可重复点击（第二次起只记日志、不发 RPC）。同一按钮按当前标签的选区实时切换为「执行」或「执行选中内容」，可访问名和 tooltip 同步。有选区时严格执行选中的文本，无选区执行全文。执行后保留文本和选区。未绑定时 SQL 可编辑，执行、事务及会话操作禁用并说明需要绑定连接。会话未就绪、断开或查询执行中禁止执行。动作行左端依次是 `tabs.query.connection_picker`（连接选择器）与 `tabs.query.database_picker`（库选择器），两枚都**没有可见文字**（可访问名「当前连接」/「当前库」，Tab 位不变）；其后是会话信息（有真实会话信息时才占位），右端才是「执行」。执行时把标签的**请求** catalog 带进 `ExecuteQueryRequest.catalog`（空 = 不改变会话当前库）；执行成功后回读一次 `GetSessionContext` 刷新显示。
+- 同步：Linux done（tests/ui/linux/results/run.3jtK5EPM/report.json：已绑定 SQL 与行操作；tests/ui/linux/results/run.x16Mog9W/report.json：零连接和未绑定执行禁用；tests/ui/linux/results/run.d98WgmUQ/report.json 状态栏与断连用例通过。 S18 test_28_sql_workspace_layout.py：实际执行请求首批返回前开放结果，空白和未绑定不发送执行请求，专注编辑保留恢复入口。）
+- 实现备注：页内用于执行 SQL 的按钮为「执行」：可执行时可点，执行中置灰（**不再变成「取消」**，也不再有并排的取消按钮——改动确认单 #7）。取消搬到状态栏行 1 的两用「取消」上（`status_bar.row1.ops.cancel`），与 `Esc`、QA 脚本是同一个方法，可重复点击（第二次起只记日志、不发 RPC）。同一按钮按当前标签的选区实时切换为「执行」或「执行选中内容」，可访问名和 tooltip 同步。有选区时严格执行选中的文本，无选区执行全文。执行后保留文本和选区。未绑定时 SQL 可编辑，执行、事务及会话操作禁用并说明需要绑定连接。会话未就绪、断开或查询执行中禁止执行。动作行左端依次是 `tabs.query.connection_picker`（连接选择器）与 `tabs.query.database_picker`（库选择器），两枚都**没有可见文字**（可访问名「当前连接」/「当前库」，Tab 位不变）；其后是会话信息（有真实会话信息时才占位）、「执行」与本标签的「查询布局」。执行时把标签的**请求** catalog 带进 `ExecuteQueryRequest.catalog`（空 = 不改变会话当前库）；执行成功后回读一次 `GetSessionContext` 刷新显示。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| click | 会话就绪且空闲，待执行范围内有 SQL | 按选区或全文执行；按钮置灰，等待结果首批 | `src/sql_page.rs:SqlPage::execute_editor_sql` |
+| click | 会话就绪且空闲，待执行范围内有 SQL | 按选区或全文执行。进入执行状态时立即开放结果区，专注编辑下保留布局并提示结果可恢复。 | `src/sql_page.rs:SqlPage::execute_editor_sql` |
 | click | 待执行范围为空或只有空白 | 只写一行「SQL 不能为空：请输入后按 Ctrl+Enter」，保留已有结果，不发请求；空白选区也不会执行全文 | `src/sql_page.rs:SqlPage::execute_editor_sql` |
 | key Ctrl+Enter | 没有查询在跑 | 与查询页执行按钮使用同一执行范围和状态校验 | `src/sql_page.rs:SqlPage::execute` |
 | key Esc | 有查询在跑 | 取消查询：与状态栏行 1 的「取消」同一个方法（发 Cancel、立即进入「已取消」，已取到的行保留；重复按幂等）。空闲时同一按键分流为「清空结果区行选中」 | `src/sql_page.rs:521、src/sql_page.rs:69、src/results.rs:463` |
@@ -3499,22 +3500,39 @@ kind `control` · status `active` · parent `tabs.query`
 | click | 同上，但服务端拒绝切换（事务中 / 无权限 / 库不存在 / 后端未实现） | 查询页显示该失败（`QueryFailure` 的结论 + 后端错误码）；选择器显示恢复成原值（服务端真值），标签请求用的 catalog 不变——不回落、不假装切成功 | `src/tabs.rs:3076、src/sql_page.rs:1411、src/sql_page.rs:982` |
 | click | 选择器已渲染且可用，下拉首次展开（该连接还没有库列表缓存） | 按连接取一次 `ListNodes`（目录层）并缓存；取到后把库名填进列表，取不到就在浮层里留一行「取不到库列表：<原因>」，不摆假库名 | `src/tabs.rs:2943、src/tabs.rs:2975、src/sql_page.rs:1371、src/backend/metadata.rs:545` |
 
-### `tabs.query.editor` SQL 编辑器（行号沟 + 等宽文本）
+### `tabs.query.layout` 查询布局
+
+kind `control` · status `active` · parent `tabs.query`
+
+- 样式：槽位 `workspace.content`；尺寸 `gap_xxs`、`icon_box`、`min_target`
+- 无障碍：可访问名「查询布局」；Tab 查询动作行内，位于执行按钮之后
+- 图标：`query.layout.split`
+- 原生控件：gtk:GtkMenuButton + GtkPopover
+- 同步：Linux done（S18 与 S18-R1 的 test_28_sql_workspace_layout.py：三档通过 AT-SPI 名称「查询布局」定位，原生鼠标和键盘打开同一菜单，执行中与可恢复状态有无障碍描述。真实 SQLite 覆盖无结果禁用原因、两种专注和恢复、SQL 选区与撤销、已加载行和编辑草稿保留、布局零业务 RPC。）
+
+| 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
+|---|---|---|---|
+| click | 当前标签是查询标签 | 点按纯图标入口打开菜单。顺序为「专注编辑」、「专注结果」、「恢复分屏」。无可用结果时「专注结果」禁用并说明原因。 | `src/sql_page.rs:SqlPage` |
+| click | 选择「专注编辑」 | 只显示编辑器并将焦点放回编辑器，保留结果模型、游标、选择、草稿和进度。状态提示及无障碍描述说明查询正在运行或结果可恢复。 | `src/sql_page.rs:SqlPage` |
+| click | 有可用结果，选择「专注结果」 | 只显示结果区并将焦点移到结果区，保留 SQL、光标、选区和编辑历史。 | `src/sql_page.rs:SqlPage` |
+| click | 选择「恢复分屏」 | 恢复本标签的用户比例与编辑器焦点。结果区可用时同时显示结果和分隔把手。布局动作不发送业务请求，不触发结果续拉。 | `src/sql_page.rs:SqlPage` |
+
+### `tabs.query.editor` SQL 编辑器
 
 kind `control` · status `active` · parent `tabs.query`
 
 - 样式：尺寸 `gap_md`、`gap_sm`、`font_data_cell`、`query_editor_min_height`、`query_editor_ratio`
 - 无障碍：可访问名「SQL 编辑器」；Tab 新建查询标签后自动获得焦点
 - 原生控件：gtk:GtkTextView（等宽）
-- 同步：Linux done（隔离 AT-SPI：test_03_sql.py 的 test_execute_selection、test_execute_selection_exact_bounds 和 test_whitespace_selection_and_tab_independence 通过。通过原生 menu.popup 打开菜单，点击首项仅返回选中语句的两个结果集；取消选区后没有附加项，纯空白选区时首项禁用。覆盖多行、Unicode、正反选区、部分语句与全文选区。隔离 XTEST 的 test_execute_selection[mouse-menu] 通过：真实右击保留选区边界，反复开关只出现一个附加项，鼠标点击首项只执行选区，取消选区后恢复原生项数。）
-- 实现备注：等宽文本、不折行、自动竖向滚动条；没有语法高亮，也不假装有（纯文本）。最小高度随密度档（query_editor_min_height），没有固定上限：编辑器与结果区用可拖动 GtkPaned 分配页高（见 tabs.query.splitter）；新标签结果区隐藏时编辑器占满整页。Linux 的编辑器没有行号沟（只有等宽 TextView）；行号沟是 §7.1 记录的 Windows 口径，本端待收敛。编辑器上方不写「当前为纯文本编辑，语法高亮将在后续版本提供」（v0.2.5 去掉）：没有语法高亮不靠一句自称说明，编辑器就是等宽纯文本。
+- 同步：Linux done（隔离 AT-SPI：test_03_sql.py 的 test_execute_selection、test_execute_selection_exact_bounds 和 test_whitespace_selection_and_tab_independence 通过。通过原生 menu.popup 打开菜单，点击首项仅返回选中语句的两个结果集；取消选区后没有附加项，纯空白选区时首项禁用。覆盖多行、Unicode、正反选区、部分语句与全文选区。隔离 XTEST 的 test_execute_selection[mouse-menu] 通过：真实右击保留选区边界，反复开关只出现一个附加项，鼠标点击首项只执行选区，取消选区后恢复原生项数。 S18 test_28_sql_workspace_layout.py：原生鼠标和键盘输入、光标和同一实际选区、撤销历史、独立滚动、原生焦点恢复。）
+- 实现备注：连续式原生滚动编辑区，保留等宽文本、原生编辑及独立纵向滚动。最小高度随密度档（query_editor_min_height），没有固定上限：编辑器与结果区用可拖动 GtkPaned 分配页高（见 tabs.query.splitter）；新标签结果区隐藏时编辑器占满整页。Linux 的编辑器没有行号沟（只有等宽 TextView）；行号沟是 §7.1 记录的 Windows 口径，本端待收敛。编辑器上方不写「当前为纯文本编辑，语法高亮将在后续版本提供」（v0.2.5 去掉）：没有语法高亮不靠一句自称说明，编辑器就是等宽纯文本。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
 | load | 新建查询标签成功 | 键盘焦点直接落在编辑器上，可以马上输入 SQL | `src/tabs.rs:1915、src/sql_page.rs:339` |
 | key Ctrl+Enter | 编辑器有焦点 | 有选区仅执行选区，无选区执行全文；与动作行共用状态校验 | `src/sql_page.rs:SqlPage::execute` |
 | right_click | 编辑器存在非空文本选区 | 首项显示「执行选中内容」，原生编辑项保持原顺序；纯空白选区或不能执行时首项禁用。动作触发时重新读取选区，若选区已失效则忽略。无选区时不显示该项。 | `src/sql_page.rs:SqlPage::connect_execute_controls` |
-| load | 新建查询标签（尚无任何 Execute 响应） | 编辑器占满整个内容区：结果区与分隔把手隐藏（GtkPaned 对隐藏子节点不测量也不绘制把手） | `src/sql_page.rs:273、src/sql_page.rs:1362` |
+| load | 新建查询标签（尚无可用结果） | 编辑器占满整个内容区：结果区与分隔把手隐藏（GtkPaned 对隐藏子节点不测量也不绘制把手） | `src/sql_page.rs:273、src/sql_page.rs:1362` |
 
 ### `tabs.query.state` 结果区状态行（五态）
 
@@ -3535,12 +3553,13 @@ kind `control` · status `active` · parent `tabs.query`
 kind `container` · status `active` · parent `tabs.query`
 
 - 样式：槽位 `workspace.content`；尺寸 `gap_xl`、`gap_sm`、`table_grid_inset`、`query_results_min_height`
-- 同步：Linux done（§5.11 版面收敛；ResultsView::new 的装配（src/results.rs:730）与 `.sqarvo-table-frame`；#189 显隐 src/sql_page.rs:2252（show_results）/ 2265（hide_results）；#231 定稿版式由编排者亲跑 tests/ui/linux/test_03_sql.py 10/10 PASSED（dbus-run-session 私有会话总线 + SQARVO_UI_BIN=worktree debug 二进制 + SQARVO_BACKEND_BIN=backend debug 二进制 + GDK_BACKEND=x11 DISPLAY=:0，隔离 XDG；本次复核再跑一次仍 10/10 PASS）：4 语句脚本可见页签 ["messages","summary","results"]、「结果」页签只 1 枚、默认页 results；20 条多行 INSERT 可见页签 ["messages","summary"]（没有「结果」）、默认页 messages、窗口外框宽 1400 → 1400（`[layout-audit] 1200x800` 与 `960x640` 均「14 项中 0 项超限」，修复前基线 3472）；AT-SPI 子树每个节点恰好 1 份（换原生 gtk::Stack 后 3 refs / 3 distinct）；单测 cargo test 494 passed / clippy --all-targets -- -D warnings 0 警告 / fmt 通过 S15-R2：结果区显示，消息、摘要和结果页可切换，结果网格返回后保留行。tests/ui/linux/results/run.vO4zDNJo/report.json）
-- 实现备注：自上而下（#231 定稿版式）：状态行 → 说明行（左侧＝结果区页签 tabs.query.results.views「消息 / 摘要 / 结果」；右侧＝状态圆点 + 「导出 ▾」+ 关闭结果区 ✕，顺序与行为不变——圆点与导出归 data_page / status_bar 的记录，关闭见 tabs.query.results.close）→ 三页内容（消息页 tabs.query.results.message、摘要页 tabs.query.results.summary、「结果」页）。说明行下方**没有**独立控件行：语句切换控件已退役（tabs.query.results.statements，status=removed），语句级导航只剩页签与结果页内的结果集下拉。「结果」页＝改造前的结果区内容原样，顶部多一枚结果集下拉（tabs.query.results.result_picker，仅多结果集时出现）：没有已加载行时把表格换成占位页（标题 + 一句说明），有行时保留表格：取消 / 错误 / 断连之后已加载的行仍可查看；表头 → 行区结构不变（tabs.query.results.header / .grid）。页签不新增一行：gtk::StackSwitcher 插进既有说明行左端，结果区高度零增量（外层 gtk::Stack 以 vhomogeneous=false 按可见页定尺寸；实测说明行高 34，与改造前基线逐字一致，见 sync.linux evidence）；三页随结果区整体显隐（#189 口径），没有独立显示路径。结果页网格使用与表数据页一致的 S11 轻量外部布局及 table_grid_inset。不摆 `图例：NULL=…` 这类常驻说明（v0.2.5 去掉）：NULL 由单元格自己渲染（斜体 + 降透明度），不靠图例解释。语句摘要（`语句 1：… · 查询 query_xxx`）不常驻界面，改写进日志 `[query] 语句摘要：…（query_id=…）`，排障查日志。显隐（#189）：新标签结果区（含分隔把手）隐藏、编辑器占满整页；任何 Execute 响应（首批 / 续批 / 取消 / 失败 / 触顶）后显示；可用「关闭结果区」按钮主动关闭（见 tabs.query.results.close），关闭后回到隐藏态。显示后按默认页规则落页（见交互），用户之后手动切页不被续批覆盖。最小高度随密度档（query_results_min_height）；显示时编辑器:结果区默认 query_editor_ratio（0.4），可拖动调整（见 tabs.query.splitter）。「结果」页签按**有无结果集**显隐（#231）：任一语句带结果集才出现；全写脚本 / 脚本失败时整页 set_visible(false)，页签条上只剩 消息 / 摘要（不摆一枚永远空的页签）。「结果」页签**恒为 1 枚**，不按结果集拆页签——多结果集在页内折叠（tabs.query.results.result_picker）。多语句脚本（#190 / #231）：每个结果集一份独立网格状态（行模型 / 列 / 已加载行数 / 截断计数 / 游标），换入换出时已加载行不丢；续拉（FetchBatch）跟当前选中的结果集走。默认呈现**第一个**结果集（#190 的「最后一条 SELECT」在定稿版式下退役）。
+- 无障碍：可访问名「结果区」
+- 同步：Linux done（§5.11 版面收敛；ResultsView::new 的装配（src/results.rs:730）与 `.sqarvo-table-frame`；#189 显隐 src/sql_page.rs:2252（show_results）/ 2265（hide_results）；#231 定稿版式由编排者亲跑 tests/ui/linux/test_03_sql.py 10/10 PASSED（dbus-run-session 私有会话总线 + SQARVO_UI_BIN=worktree debug 二进制 + SQARVO_BACKEND_BIN=backend debug 二进制 + GDK_BACKEND=x11 DISPLAY=:0，隔离 XDG；本次复核再跑一次仍 10/10 PASS）：4 语句脚本可见页签 ["messages","summary","results"]、「结果」页签只 1 枚、默认页 results；20 条多行 INSERT 可见页签 ["messages","summary"]（没有「结果」）、默认页 messages、窗口外框宽 1400 → 1400（`[layout-audit] 1200x800` 与 `960x640` 均「14 项中 0 项超限」，修复前基线 3472）；AT-SPI 子树每个节点恰好 1 份（换原生 gtk::Stack 后 3 refs / 3 distinct）；单测 cargo test 494 passed / clippy --all-targets -- -D warnings 0 警告 / fmt 通过 S15-R2：结果区显示，消息、摘要和结果页可切换，结果网格返回后保留行。tests/ui/linux/results/run.vO4zDNJo/report.json S18 test_28_sql_workspace_layout.py：首批返回前可用、显隐与焦点、真实 SQL 查询、取消保留结果、未读结果显式 Close。）
+- 实现备注：自上而下（#231 定稿版式）：状态行 → 说明行（左侧＝结果区页签 tabs.query.results.views「消息 / 摘要 / 结果」；右侧＝状态圆点 + 「导出 ▾」+ 关闭结果区 ✕，顺序与行为不变——圆点与导出归 data_page / status_bar 的记录，关闭见 tabs.query.results.close）→ 三页内容（消息页 tabs.query.results.message、摘要页 tabs.query.results.summary、「结果」页）。说明行下方**没有**独立控件行：语句切换控件已退役（tabs.query.results.statements，status=removed），语句级导航只剩页签与结果页内的结果集下拉。「结果」页＝改造前的结果区内容原样，顶部多一枚结果集下拉（tabs.query.results.result_picker，仅多结果集时出现）：没有已加载行时把表格换成占位页（标题 + 一句说明），有行时保留表格：取消 / 错误 / 断连之后已加载的行仍可查看；表头 → 行区结构不变（tabs.query.results.header / .grid）。页签不新增一行：gtk::StackSwitcher 插进既有说明行左端，结果区高度零增量（外层 gtk::Stack 以 vhomogeneous=false 按可见页定尺寸；实测说明行高 34，与改造前基线逐字一致，见 sync.linux evidence）；三页随结果区整体显隐（#189 口径），没有独立显示路径。结果页网格使用与表数据页一致的 S11 轻量外部布局及 table_grid_inset。不摆 `图例：NULL=…` 这类常驻说明（v0.2.5 去掉）：NULL 由单元格自己渲染（斜体 + 降透明度），不靠图例解释。语句摘要（`语句 1：… · 查询 query_xxx`）不常驻界面，改写进日志 `[query] 语句摘要：…（query_id=…）`，排障查日志。新标签结果区隐藏。实际执行开始即开放，普通模式显示分栏，专注编辑模式保留用户选择并提供恢复入口。隐藏结果保留资源与编辑状态，关闭结果走 tabs.query.results.close。显示后按默认页规则落页，续批不改用户手动选择。最小高度随密度档（query_results_min_height）；显示时编辑器:结果区默认 query_editor_ratio（0.4），可拖动调整（见 tabs.query.splitter）。「结果」页签按**有无结果集**显隐（#231）：任一语句带结果集才出现；全写脚本 / 脚本失败时整页 set_visible(false)，页签条上只剩 消息 / 摘要（不摆一枚永远空的页签）。「结果」页签**恒为 1 枚**，不按结果集拆页签——多结果集在页内折叠（tabs.query.results.result_picker）。多语句脚本（#190 / #231）：每个结果集一份独立网格状态（行模型 / 列 / 已加载行数 / 截断计数 / 游标），换入换出时已加载行不丢；续拉（FetchBatch）跟当前选中的结果集走。默认呈现**第一个**结果集（#190 的「最后一条 SELECT」在定稿版式下退役）。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| load | 任何 Execute 响应（show_started / show_batch / mark_cancelled / show_failure / show_limited） | 结果区显示（含分隔把手），默认编辑器占比 query_editor_ratio；已可见时幂等 | `src/sql_page.rs:2252、src/sql_page.rs:840、src/sql_page.rs:950、src/sql_page.rs:1002、src/sql_page.rs:1025、src/sql_page.rs:1095` |
+| load | 查询通过校验并开始执行 | 立即使结果区可用。分屏模式同时显示编辑器和结果，专注模式保持并可随时恢复。空白或未绑定请求保留已有结果。 | `src/sql_page.rs:SqlPage::execute_sql` |
 | load | 新建标签，或「关闭结果区」完成 | 结果区隐藏：把手不可见也不可交互（GtkPaned 原生行为），编辑器占满整页；三页签与页内容随整体隐藏 | `src/sql_page.rs:376、src/sql_page.rs:2265、src/sql_page.rs:2378` |
 | load | Execute 终态响应到达（首批到达 / 单语句读完 / 写语句完成 / 失败）；取消（mark_cancelled）与触顶（show_limited）只刷新内容、不抢用户当前页 | 按 default_tab_for 落默认页：任意语句有结果集 → 「结果」；全写脚本 → 「消息」；执行失败 → 「消息」并写错误行；还没有任何逐语句结论（防御路径）→ 「结果」。默认页是「结果」但没有结果集时改落「消息」（「结果」页签此时不出现，不能把用户送到不可达的页）。用户之后手动切页不再被覆盖 | `src/sql_page.rs:274、src/sql_page.rs:1241、src/sql_page.rs:871、src/sql_page.rs:914、src/sql_page.rs:933、src/sql_page.rs:1036、src/sql_page.rs:1072` |
 | click | 结果区可见（页签在说明行左端） | 外层 gtk::Stack 换页（消息 / 摘要 / 结果）；只换显示内容，不触发查询、不改显隐、不动网格状态 | `src/results.rs:690、src/results.rs:723、src/results.rs:1489、src/results.rs:1495` |
@@ -3629,12 +3648,12 @@ kind `control` · status `active` · parent `tabs.query.results`
 
 - 样式：尺寸 `min_target`
 - 无障碍：可访问名「加载更多」
-- 同步：Linux done（§7.1 续拉口径的 Linux 实现（滚动预取 + 单批在飞）；maybe_prefetch）
-- 实现备注：每批行数由服务端分批返回；同一时刻最多一批在飞，触顶（客户端结果集上限）之后不再续拉。Linux 只有「滚动到接近末尾就自动续拉」这一条路径（没有单独的「加载更多」按钮）；§7.1 记录 Windows 另有可点按的「加载更多」入口。续拉是追加，不重跑 SQL、不换页；如果用户已经滚到底而服务端还有数据，状态行仍是「加载中 · 已加载 N 行」。多语句脚本（#190 / #231）：续拉按当前呈现的结果集（FetchBatch 带 statement_index）；每个结果集独立游标（page_token / has_more / 已加载行数），切走再切回从各自的游标继续；尚未首拉的结果集语句在选中时以空 page_token 发起第一批；整查询的 Close 等 FetchBatchResponse.complete（#187 语义：整查询交付完毕）。
+- 同步：Linux done（§7.1 续拉口径的 Linux 实现（滚动预取 + 单批在飞）；maybe_prefetch S18 test_28_sql_workspace_layout.py 与 test_03_sql.py::test_result_column_widths_follow_stream_and_keep_manual_width：隐藏与纯布局零 FetchBatch，原生滚动条可继续真实续拉。）
+- 实现备注：每批行数由服务端分批返回；同一时刻最多一批在飞，触顶（客户端结果集上限）之后不再续拉。Linux 只有「滚动到接近末尾就自动续拉」这一条路径（没有单独的「加载更多」按钮）；§7.1 记录 Windows 另有可点按的「加载更多」入口。续拉只针对正在显示的结果。真实向下滚动至末尾附近可续拉，新批次可填充未满的可见视口。隐藏、恢复、缩放和分栏布局动作不触发续拉。多语句脚本（#190 / #231）：续拉按当前呈现的结果集（FetchBatch 带 statement_index）；每个结果集独立游标（page_token / has_more / 已加载行数），切走再切回从各自的游标继续；尚未首拉的结果集语句在选中时以空 page_token 发起第一批；整查询的 Close 等 FetchBatchResponse.complete（#187 语义：整查询交付完毕）。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| scroll | 结果仍在分批读取（has_more），且滚动到接近末尾 | 自动发一次 FetchBatch 续拉下一批；同一时刻最多一批在飞，触顶后不再拉（暂停原因写日志） | `src/results.rs:1537、src/results.rs:1253` |
+| scroll | 结果区及其网格可见，结果仍在分批读取（has_more），用户向下滚动到接近末尾 | 自动发一次 FetchBatch 续拉下一批；同一时刻最多一批在飞，触顶后不再拉（暂停原因写日志） | `src/results.rs:ResultsView::connect_scroll_prefetch` |
 | load | 服务端返回的批次读到底（has_more=false） | 不再续拉：行区留在「已完成」，状态行回到正常态（不再常驻「已加载 N 行」） | `src/results.rs:1370、src/sql_page.rs:589` |
 
 ### `tabs.query.results.statements` 语句切换控件（多语句脚本）
@@ -3663,21 +3682,23 @@ kind `control` · status `active` · parent `tabs.query.results`
 | click | 在下拉里选中另一个结果集（弹层点选或键盘选择） | 换入该结果集的行模型与列（已加载行不丢），状态行随选中结果集；尚未首拉的结果集立即发起第一批（空 page_token + statement_index）；续拉跟当前选中结果集；日志「[query] 结果集下拉：选中结果 k」 | `src/results.rs:796、src/sql_page.rs:433、src/sql_page.rs:1459、src/sql_page.rs:1474、src/sql_page.rs:1506` |
 | load | 程序化同步（换入换出 / 重建条目后回写选中） | 下拉选中跟着当前呈现的结果集走，防回环标志挡住回调：不重复换模型、不重复发请求 | `src/results.rs:1336、src/sql_page.rs:1541` |
 
-### `tabs.query.splitter` 查询分隔把手（可拖动分隔）
+### `tabs.query.splitter` 查询分隔把手
 
 kind `control` · status `active` · parent `tabs.query`
 
 - 样式：尺寸 `query_splitter_width`、`query_editor_min_height`、`query_results_min_height`、`query_editor_ratio`；颜色 `sqarvo_separator`
-- 无障碍：可访问名「（原生 GtkPaned 分栏，无独立可访问名）」
+- 无障碍：可访问名「查询编辑器与结果区分栏」
 - 原生控件：gtk:GtkPaned（vertical）
-- 自绘：Linux 用原生 GtkPaned（vertical，L0）；WinUI 3 没有原生 splitter，Windows 自绘 Panel 把手（QuerySplitGrip，L2 复合件）：PointerPressed/Moved/Released 调 RowDefinition 高度，两端最小高度与默认比例读生成常量，同 #178 列宽拖拽口径。
-- 同步：Linux done（src/sql_page.rs:259-299（GtkPaned 装配，本轮未改）/ 383（拖动回写）/ 1856-1870（比例应用与日志）；src/theme.rs:905（把手 CSS，确认单 #1：普通模式 background: transparent、HC @sqarvo_separator，min-height=query_splitter_width 热区不变）；单测 theme::tests::query_splitter_is_invisible_except_in_high_contrast 通过（cargo test 479/479）；#189 隔离 QA 日志「分隔位置应用 position=239（页高 603，占比 0.40）」+ AT-SPI 只读遍历（分栏容器 role=generic 暴露 CurrentValue、把手 role=separator）；热区拖动为本机 GUI 实测（逻辑未改，显示由单测断言））
-- 实现备注：纵向 GtkPaned 替换旧固定 Separator（#189）：结果区隐藏时 GtkPaned 不测量也不绘制把手，编辑器占满整页；两端都可见时把手厚度来自主题 CSS（query_splitter_width）。确认单 #1（显示收敛）：普通模式把手**不绘制**——Linux CSS background 透明、Windows 中间 1px Rectangle Collapsed；query_splitter_width 厚度只作拖动热区，命中范围与改前逐像素一致。视觉边界只剩编辑器卡片底框与结果区的自然连接处；可发现性靠悬停热区时的系统 resize 光标（Linux GtkPaned 自带、Windows QuerySplitGrip 常驻 SizeNorthSouth），**不加 hover 显形**（决策已确认）。高对比例外保留静态分隔线（§8.6 HC 分支，HC 靠描边划区域边界）：Linux 按 stylesheet_for 的 high_contrast 参数出线；Windows 装配时按 ThemeService.HighContrast 决定 Rectangle 显隐，运行期切 HC 不即时刷新、重启生效（现有 SystemAppearanceChanged 链路只重设 RequestedTheme，覆盖不到该分支）。GtkPaned 的 min/max-position 只读：两端最小高度由子控件自身最小尺寸 + shrink=false 保证（编辑器 min_content_height=query_editor_min_height，结果区 size_request=query_results_min_height）。默认比例 query_editor_ratio（0.4，三档同值）；拖动回写只进内存（split_position），不持久化，下次显示时恢复；applying_split 防止程序化应用位置被记成拖动。GTK4 的 size-allocate 是虚函数不是信号：用结果区 map 信号 + 首次分配守卫在分配就绪后应用比例；首次分配前的 position 通知是 GtkPaned 钳制，不是用户拖动，不记录。密度档切换后 reapply_metrics 重应用两端最小高度与比例；把手厚度随主题 CSS 重建自动更新。可访问性现状（隔离 QA 只读 AT-SPI 遍历实测，GTK 4.20.3）：已按 §8.1 用 update_property 给 GtkPaned 容器挂 Label「查询编辑器与结果区分栏」，但该 GTK 版本的 AT-SPI 桥不暴露此名（容器 role=generic、Name 空）；容器实现 GtkAccessibleRange，暴露 CurrentValue=分隔位置（实测 239）；原生把手 role=separator、无独立名字。P1 跟进：分栏的可访问命名与键盘调节语义。
+- 平台差异：Linux：原生 GtkPaned 公开分隔位置和范围，AT-SPI 桥可能仅暴露原生 separator 角色。
+- 同步：Linux done（S18 test_28_sql_workspace_layout.py：私有 Xvfb 真实拖动及双击、原生 F8/方向键/Enter/Escape、跨标签释放、三档、临时约束与空间恢复。）
+- 实现备注：只有编辑器与结果同时可见才有分隔把手。普通主题使用原生调整光标，高对比主题使用分隔色。可用高度扣除原生分隔把手。两端以各档最小高度为首选约束，可用空间不足时临时收缩，空间恢复时重新应用该标签的用户比例。窗口尺寸、密度、显隐和程序化恢复只改变有效分配。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| drag | 结果区可见（热区可命中；普通模式不可见，HC 下可见静态线） | 调整编辑器 / 结果区高度占比，回写内存态（不持久化）；两端最小高度不被突破（shrink=false） | `src/sql_page.rs:386` |
-| load | 结果区首次显示（map 信号，分配就绪） | 应用默认比例 query_editor_ratio；有拖动回写则恢复用户拖到的位置 | `src/sql_page.rs:396、src/sql_page.rs:1916` |
+| drag | 两端可见且分隔把手可命中 | 原生拖动调整编辑器与结果分配。真实拖动完成后，将相对比例保存到当前标签内存。 | `src/sql_page/split.rs` |
+| double_click | 两端可见且双击实际分隔把手 | 立即恢复并保存默认比例 query_editor_ratio（编辑器 40%，结果 60%）。 | `src/sql_page/split.rs` |
+| key F8 / Up / Down / Enter / Escape | 分栏可见，焦点位于其中一个子区 | F8 进入原生分隔焦点，方向键调整，Enter 确认，Escape 回到原比例。 | `src/sql_page/split.rs` |
+| load | 进入分屏或可用分配发生变化 | 按标签首选比例计算有效分配，首次使用默认比例，可用空间临时约束不覆盖首选。 | `src/sql_page/split.rs` |
 
 ### `tabs.query.results.close` 关闭结果区按钮
 
@@ -3685,14 +3706,14 @@ kind `control` · status `active` · parent `tabs.query.results`
 
 - 无障碍：可访问名「关闭结果区」
 - 原生控件：gtk:GtkButton（window-close-symbolic，flat）
-- 同步：Linux done（src/results.rs:450-457（按钮构造 + a11y）；src/sql_page.rs:1277（执行中置灰）/ 1377（丢弃确认）/ 1424（关闭）；#189 隔离 QA AT-SPI 只读遍历 name='关闭结果区' role=button + 截图 189-04（说明行右端 ×））
-- 实现备注：位置：结果区说明行（detail_row）右端、「导出 ▾」右侧（#189）；原生 symbolic 图标 window-close-symbolic + flat（L0），无可见文字，可访问名「关闭结果区」，tooltip「关闭结果区（释放查询资源）」。语义 = Close RPC（幂等，复用既有客户端路径）+ 清 query_id + 重置编辑态 + 重置结果区 + 隐藏并让编辑器占满整页；编辑器里的 SQL 文本保留。状态性不可用保持可见（AGENTS.md §8.1）：执行中（Loading / Streaming）置灰 + tooltip「查询执行中，请先取消」；空闲恢复可用。有脏行（dirty_rows()>0）先弹丢弃确认：「放弃未提交的更改？」正文「关闭结果区将丢弃 N 行未提交的更改。」，按钮 取消 / 放弃更改（破坏性、默认取消、关闭=取消），只接受第一次 response——与数据页 AlertDialog 同一口径；QA 自动应答复用 respond_dialog（只在 QA 参数下启用，不是产品路径的后门）。
+- 同步：Linux done（src/results.rs:450-457（按钮构造 + a11y）；src/sql_page.rs:1277（执行中置灰）/ 1377（丢弃确认）/ 1424（关闭）；#189 隔离 QA AT-SPI 只读遍历 name='关闭结果区' role=button + 截图 189-04（说明行右端 ×） S18 test_28_sql_workspace_layout.py：脏行确认及真实 SQLite 回读，正式 Close RPC，执行及取消在途禁用，迟到查询 ID 经服务端 Close 释放后解锁。）
+- 实现备注：位置：结果区说明行（detail_row）右端、「导出 ▾」右侧（#189）；原生 symbolic 图标 window-close-symbolic + flat（L0），无可见文字，可访问名「关闭结果区」，tooltip「关闭结果区（释放查询资源）」。语义 = Close RPC（幂等，复用既有客户端路径）+ 清 query_id + 重置编辑态 + 重置结果区 + 隐藏并让编辑器占满整页；编辑器里的 SQL 文本保留。结果可见时保留关闭入口。执行和取消未确认期间禁用并说明原因，收到服务端确认后恢复可用。专注编辑仅隐藏结果区，不执行关闭。有脏行（dirty_rows()>0）先弹丢弃确认：「放弃未提交的更改？」正文「关闭结果区将丢弃 N 行未提交的更改。」，按钮 取消 / 放弃更改（破坏性、默认取消、关闭=取消），只接受第一次 response——与数据页 AlertDialog 同一口径；QA 自动应答复用 respond_dialog（只在 QA 参数下启用，不是产品路径的后门）。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
 | click | 结果区可见、非执行中、无脏行 | 释放游标（Close RPC）并隐藏结果区，编辑器占满整页；日志「结果区已关闭：游标已释放，编辑器占满整页」 | `src/sql_page.rs:1421、src/sql_page.rs:1468、src/sql_page.rs:1482` |
 | click | 有脏行（dirty_rows()>0） | 先弹「放弃未提交的更改？」（取消 / 放弃更改，破坏性、默认取消）；确认放弃才关闭，取消则保留结果区 | `src/sql_page.rs:1421、src/results.rs:1202、src/data_page.rs:5345` |
-| load | 查询执行中（Loading / Streaming） | 按钮置灰，tooltip「查询执行中，请先取消」；空闲恢复可用，tooltip 回到「关闭结果区（释放查询资源）」 | `src/sql_page.rs:1321` |
+| load | 查询执行中或取消尚未结算 | 关闭禁用并说明原因；执行结束或取消得到确认后可再次关闭。 | `src/sql_page.rs:1321` |
 
 ### `tabs.close_dialog` 关闭标签确认框
 

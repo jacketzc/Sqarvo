@@ -2974,7 +2974,12 @@ impl TabSet {
         let title = kind.title();
 
         let sql = self.build_sql_page(&tab_id);
-        let page = self.view.add_page(sql.widget(), None);
+        let page = if qa::sql_layout_container() {
+            self.view
+                .add_page(&qa::SqlLayoutContainer::new(sql.widget()), None)
+        } else {
+            self.view.add_page(sql.widget(), None)
+        };
         page.set_title(&title);
         page.set_icon(Some(&gtk::gio::ThemedIcon::new("text-x-generic-symbolic")));
         let handle = Rc::new(TabHandle {
@@ -4057,6 +4062,7 @@ impl TabSet {
             QueryEvent::Cancelled { .. } => Some("已取消".to_owned()),
             QueryEvent::Limited { loaded, .. } => Some(format!("达到上限 · 已返回 {loaded} 行")),
             QueryEvent::Failed(failure) => Some(format!("失败 [{}]", failure.code())),
+            QueryEvent::CancelSettled { .. } => None,
         };
         match &event {
             QueryEvent::Started { .. } => {
@@ -4073,6 +4079,7 @@ impl TabSet {
                     ));
                 }
             }
+            QueryEvent::CancelSettled { .. } => {}
         }
         if let Some(summary) = summary {
             tab.sql_summary.replace(Some(summary));
@@ -4109,6 +4116,7 @@ impl TabSet {
                 loaded,
             } => page.show_batch(statement_index, rows, has_more, loaded),
             QueryEvent::Cancelled { note } => page.show_cancelled(note.as_deref()),
+            QueryEvent::CancelSettled { confirmed } => page.cancel_settled(confirmed),
             QueryEvent::Limited {
                 statement_index,
                 rows,
@@ -4800,6 +4808,11 @@ impl TabSet {
             Ok(()) => {
                 self.session_slots.borrow_mut().remove(tab_id);
                 eprintln!("[tabs] 标签 {tab_id} 的会话已释放");
+                if let Some(tab) = self.by_id(tab_id)
+                    && let Some(sql) = tab.sql.as_ref()
+                {
+                    sql.cancel_settled(true);
+                }
                 if !self.resume_binding_after_release(tab_id) {
                     self.fill_connection_picker(tab_id);
                     if let Some(tab) = self.by_id(tab_id)

@@ -40,6 +40,11 @@ def test_transaction_paste_undo_apply_and_commit(ui_instance):
 
     def stage_matrix():
         select_cell(frame, "a1")
+        # Undo can disable its focused button while retaining the grid selection.
+        # Focus the selected row before sending the grid-scoped paste shortcut.
+        ops.click_tree_until(lambda: row_cell(frame, "a1"),
+                             lambda: "focused" in A.states(row_cell(frame, "a1").get_parent()),
+                             what="粘贴前选中的数据行获得键盘焦点")
         with clipboard_text(data):
             A.press_keys("Control_L", "v")
             A.click(button(preview(frame), "暂存"))
