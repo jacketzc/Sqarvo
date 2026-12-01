@@ -24,7 +24,9 @@ def row_cell(frame, value):
 
 
 def rpc_count(inst):
-    return inst.log_text().count("[qa.rpc] dispatch")
+    # GTK can emit a diagnostic between Rust stderr fragments in a QA trace line.
+    log = re.sub(r"\([^\n]+:\d+\): Gtk-WARNING \*\*:[^\n]*", "", inst.log_text())
+    return len(re.findall(r"\[qa\.rpc\]\s+dispatch\b", log))
 
 
 def widths(inst, field, action):

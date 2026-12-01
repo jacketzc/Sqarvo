@@ -2516,6 +2516,7 @@ impl SqlPage {
         self.results
             .widget()
             .set_size_request(-1, m.query_results_min_height);
+        self.results.reapply_column_widths();
         self.apply_split_position();
     }
 

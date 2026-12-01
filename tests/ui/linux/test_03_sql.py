@@ -6,7 +6,7 @@ import pytest
 import adapter as A
 import ops
 from ops import expect, step
-from test_22_data_page_grid import open_value_editor
+from test_22_data_page_grid import drag_edge, header, open_value_editor
 
 pytestmark = pytest.mark.sql
 
@@ -178,6 +178,117 @@ def test_query_result_scroll_loads_later_batches(ui_instance):
         A.wait_until(lambda: "已滚动到第 1200 行（已加载 1201 行）" in app.log_text(), 20,
                      "按批读取后滚到最后一个结果")
         A.find_one(frame, role_in=("table cell",), name="stream-1201", timeout=8)
+
+
+def test_result_column_widths_follow_stream_and_keep_manual_width(ui_instance):
+    """tabs.query.results.grid, tabs.query.results.header, tabs.query.results.more."""
+    app = ui_instance("sql_stream_width").start(
+        autoconnect=True, extra_args=("--tier", "compact", "--window-size", "1440x850"),
+    )
+    ops.wait_connected(app.frame(), "uitest.db")
+    _, page = _run_query(app, "WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL "
+                             "SELECT n+1 FROM seq WHERE n < 1201) "
+                             "SELECT CASE WHEN n=1201 THEN hex(zeroblob(80)) "
+                             "ELSE 'v-' || n END AS v, CASE WHEN n=1201 THEN hex(zeroblob(80)) "
+                             "ELSE 'w' END AS w FROM seq")
+    title = lambda: header(page, "v · unsupported")
+
+    def scroll_to_end(end):
+        pane = A.find_one(page, role_in=("tree table",), timeout=8).get_parent()
+        scrollbar = A.wait_until(lambda: next((bar for bar in A.query(pane, role_in=("scroll bar",))
+                                               if {"vertical", "showing"} <= A.states(bar)), None),
+                                 8, "result scrollbar")
+        limit = (A.Atspi.Value.get_maximum_value if end else A.Atspi.Value.get_minimum_value)
+        expect(A.Atspi.Value.set_current_value(scrollbar, limit(scrollbar)),
+               "the native scrollbar accepts the end position")
+
+    with step("drag_while_streaming_then_load_a_long_value_offscreen"):
+        initial = _wait_width(app, "v", "auto")
+        initial_w = _wait_width(app, "w", "auto")
+        before = _width_events(app, "v", "manual")
+        drag_edge(title())
+        manual = _wait_width(app, "v", "manual", len(before))
+        expect(manual > initial, "native edge drag records a manual override", manual)
+        for _ in range(4):
+            if "结果读完，共 1201 行" in app.log_text():
+                break
+            previous = app.log_text().count("批次到达：语句")
+            scroll_to_end(True)
+            A.wait_until(lambda: app.log_text().count("批次到达：语句") > previous
+                         or "结果读完，共 1201 行" in app.log_text(),
+                         10, "native scroll loads one more batch")
+        scroll_to_end(True)
+        A.wait_until(lambda: "结果读完，共 1201 行" in app.log_text(), 12, "all batches loaded")
+        A.find_one(page, role_in=("table cell",), name="1201", timeout=10)
+        expect(_wait_width(app, "w", "auto", 1) > initial_w,
+               "a later batch expands an automatic column")
+        expect(_width_events(app, "v", "auto") == [initial],
+               "a later batch leaves the manually resized column alone")
+
+    with step("fit_uses_all_loaded_rows_and_never_fetches"):
+        scroll_to_end(False)
+        A.find_one(page, role_in=("table cell",), name="v-1", timeout=8)
+        before = app.log_text().count("[qa.rpc] dispatch")
+        # Use the adjacent title's left edge, which owns the shared boundary
+        # even when the first column has been dragged far past the header text.
+        A.mouse_click(header(page, "w · unsupported"), horizontal_fraction=0.0, count=2)
+        fitted = _wait_width(app, "v", "fit")
+        expect(fitted == _width_events(app, "w", "auto")[-1] > initial,
+               "fit uses the long final row even when it is outside the viewport", fitted)
+        expect(app.log_text().count("[qa.rpc] dispatch") == before, "fit makes no RPC")
+
+
+def _width_events(app, column, event):
+    pattern = rf"\[query\.width\] {event} {re.escape(column)}=(\d+)"
+    return [int(width) for width in re.findall(pattern, app.log_text())]
+
+
+def _wait_width(app, column, event, previous=0):
+    return A.wait_until(lambda: _width_events(app, column, event)[previous:] or None,
+                        12, f"{column} has a new {event} width")[-1]
+
+
+def test_result_column_widths_are_isolated_and_restore_across_density(ui_instance):
+    """tabs.query.results.grid, tabs.query.results.header, tabs.query.results.result_picker."""
+    app = ui_instance("sql_width_identity").start(autoconnect=True, extra_args=("--tier", "compact"))
+    ops.wait_connected(app.frame(), "uitest.db")
+    frame, page = _run_query(app, "SELECT 'first' AS v, 'a' AS tail; "
+                             "SELECT 'second' AS v, 'b' AS tail")
+    with step("result_slots_own_their_manual_widths"):
+        A.find_one(page, role_in=("table cell",), name="first", timeout=12)
+        _wait_width(app, "v", "auto")
+        drag_edge(header(page, "v · unsupported"))
+        first = _wait_width(app, "v", "manual")
+        ops.pick_result(page, "结果 2")
+        A.find_one(page, role_in=("table cell",), name="second", timeout=12)
+        _wait_width(app, "v", "auto", 1)
+        count = len(_width_events(app, "v", "manual"))
+        drag_edge(header(page, "v · unsupported"), delta=35)
+        second = _wait_width(app, "v", "manual", count)
+        expect(first != second, "identical column names can have independent overrides")
+        ops.pick_result(page, "结果 1")
+        expect(_wait_width(app, "v", "restore") == first, "restores the first result's override")
+
+    with step("new_tab_and_density_round_trip"):
+        other = ops.open_sql_page(frame)
+        auto_count = len(_width_events(app, "v", "auto"))
+        ops.write_sql(other, "SELECT 'separate tab' AS v, 'c' AS tail")
+        ops.execute_sql(other)
+        A.find_one(other, role_in=("table cell",), name="separate tab", timeout=12)
+        _wait_width(app, "v", "auto", auto_count)
+        A.window_action(frame, "win.tab-prev")
+        A.find_one(page, role_in=("table cell",), name="first", timeout=12)
+        # Different tiers exercise width state and operation routing without comparing geometry.
+        for tier in ("comfortable", "large", "compact"):
+            count = len(_width_events(app, "v", f"density-{tier}"))
+            A.window_action(frame, f"win.tier-{tier}")
+            current = _wait_width(app, "v", f"density-{tier}", count)
+            if tier == "compact":
+                expect(current == first, "round trip restores the user's original width", current)
+        restored = len(_width_events(app, "v", "restore"))
+        ops.pick_result(page, "结果 2")
+        expect(_wait_width(app, "v", "restore", restored) == second,
+               "inactive result kept its own original width across tier changes")
 
 
 def test_error_query_shows_failure_state(app_connected):

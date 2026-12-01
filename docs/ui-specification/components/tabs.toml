@@ -804,11 +804,11 @@ display_name = "结果表头（列名 · 原始类型）"
 kind = "control"
 status = "active"
 a11y.name = "结果列头"
-style.metrics = ["table_grid_header_height", "table_grid_font", "font_weight_title", "table_grid_cell_padding", "table_grid_line"]
+style.metrics = ["table_grid_header_height", "table_grid_font", "font_weight_title", "table_grid_cell_padding", "table_grid_line", "table_grid_column_min", "table_grid_column_max"]
 style.tokens = ["theme_bg_color", "theme_fg_color", "sqarvo_data_grid_line"]
 impl_notes = [
   "一列一个字头「列名 · 原始类型」；没有类型信息时只写列名，不编造类型。",
-  "表头只作展示：点列头不改排序（排序只在表数据页的筛选面板里改，查询结果没有表头排序路径）。",
+  "点击列头不改变排序。列名、原始类型及内距纳入与数据表共用的列宽测量。",
   "多语句脚本（#190）：v0.1「只显示第 1 段」限制两端都已退役——表头随当前呈现结果集的列元数据重建，逐语句切换走 tabs.query.results.result_picker；Windows 说明位只保留「结果集 K 段」（见 platform_notes.windows）。",
 ]
 
@@ -816,13 +816,25 @@ impl_notes = [
 trigger = "load"
 precondition = "首批数据到达"
 result = "按列元数据重建列：每列一个表头「列名 · 原始类型」（无类型信息时只写列名）；多语句脚本按当前呈现结果集的列重建（Linux 见 tabs.query.results.result_picker）"
-source = "src/results.rs:1581、src/sql_page.rs:896、src/sql_page.rs:1532"
+source = "src/results.rs::ResultsView::set_columns、src/sql_page.rs::SqlPage::apply_selected_slot"
 platform_notes.windows = "说明位保留「结果集 K 段」（「只显示第 1 段」已在 #190 退役）；表头按当前选中语句的列元数据重建（frontend/windows/Sqarvo.Windows/Workspace/QueryModel.cs:526；frontend/windows/Sqarvo.Windows/Views/ShellView.Query.cs:1557）。"
+
+[[component.interaction]]
+trigger = "drag"
+precondition = "Linux 当前结果集存在数据列表头"
+result = "拖动列头边缘设置该结果集的手动列宽。"
+source = "src/results/widths.rs::ResultsView::watch_column_width"
+
+[[component.interaction]]
+trigger = "double_click"
+precondition = "Linux 当前结果集存在数据列表头"
+result = "双击列头边缘按当前已加载的所有行和表头自适应，不拉取额外数据。"
+source = "src/results/widths.rs::ResultsView::watch_column_width"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "b55ebf51a62c"
-evidence = "§7.1 结果网格的列头口径；results.rs set_columns 的标题拼装 S15-R2：SQLite 结果的 id · INTEGER、name · TEXT、qty · INTEGER 表头均可访问。tests/ui/linux/results/run.VhlXX123/report.json"
+spec_hash = "2967a61679eb"
+evidence = "tests/ui/linux/test_03_sql.py::test_query_result_values 核对类型化表头；S15-R3 test_result_column_widths_follow_stream_and_keep_manual_width 以原生边缘拖宽和双击验证 1201 行 SQLite 结果完整测宽和零额外 RPC。tests/ui/linux/results/run.xv9whUaG/report.json；最终候选复验见 tests/ui/linux/results/run.StK4AQvW/report.json"
 
 [[component]]
 id = "tabs.query.results.grid"
@@ -834,11 +846,12 @@ hand_drawn = true
 why_not_native = "WinUI 3 的 GridView 不支持「虚拟化 + 列宽 + 行号」三者组合，ItemsControl 的虚拟化不带列宽拖动；结果区用自绘虚拟化网格，只建视口内的行、行号跨批次连续（§7.1）。"
 a11y.name = "查询结果"
 a11y.tab = "可聚焦；Esc 清空行选中（执行中的 Esc 是取消查询）"
-style.metrics = ["table_grid_row_height", "table_grid_font", "font_status", "font_weight_cell", "table_grid_cell_padding", "table_grid_line", "table_grid_inset"]
+style.metrics = ["table_grid_row_height", "table_grid_font", "font_status", "font_weight_cell", "table_grid_cell_padding", "table_grid_line", "table_grid_inset", "table_grid_row_number_width", "table_grid_column_min", "table_grid_column_max"]
 style.tokens = ["theme_bg_color", "theme_fg_color", "sqarvo_data_grid_line"]
 impl_notes = [
   "虚拟化：只建视口内的行，滚动时不把整批行都做成控件；行号列跨批次连续（1 起、右对齐），宽表靠横向滚动而不是把列压碎。",
-  "Linux 与普通数据网格共用 S11 外围布局、背景、字体、行高、内距、分隔线及 CellView 展示。默认列宽仍由结果网格设定，用户可调整数据列。",
+  "Linux 与普通数据网格共用行号、表头和类型化单元格测量。行号按已加载行的最大编号保留空间。",
+  "Linux 自动宽度按已加载结果分批增量测量，每次扫描完成后只更新发生变化的列。拖宽和双击自适应后的宽度由各结果集独立保留，续拉不覆盖，切档从用户设定时的档位重新换算。",
   "取消 / 错误 / 断连之后不清空行区：已加载的行保留，状态行说明为什么停在这里。",
   "没有行级脏色 / 删除线之外的额外标记（查询标签的单表编辑归 §5.10，脏行数只在状态行与状态圆点）。",
 ]
@@ -849,12 +862,12 @@ keys = ["Esc"]
 precondition = "结果区有选中行、没有查询在跑"
 result = "清空行选中；执行中的 Esc 仍分流为「取消查询」"
 source = "src/results.rs::ResultsView::new"
-platform_notes.windows = "列宽固定（`column_width`）、超宽走横向滚动；Linux 的列同样固定宽、可拖动。"
+platform_notes.windows = "列宽固定（`column_width`）、超宽走横向滚动。"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "a1e98b874c7e"
-evidence = "§7.1 结果网格的虚拟化口径；GtkColumnView + RowStore 与 Esc 清选中 S15-R2：结果值含 SQL NULL、文本 NULL、空字符串、数字、二进制和截断。原生选中与 Esc、双击编辑、关闭保护、后续批次可达、真实取消、结果集切换和导出通过。tests/ui/linux/results/run.VhlXX123/report.json，tests/ui/linux/results/run.GvNMNvvn/report.json，tests/ui/linux/results/run.vO4zDNJo/report.json"
+spec_hash = "6d31e0f1609a"
+evidence = "S15-R3 tests/ui/linux/test_03_sql.py::test_result_column_widths_follow_stream_and_keep_manual_width：续拉后自动列响应完整本地数据，手动列保留，回首行双击使用离屏值；test_result_column_widths_are_isolated_and_restore_across_density：跨标签、结果集和三档独立保留。最终候选两项均通过，见 tests/ui/linux/results/run.StK4AQvW/report.json。S15-R2 原生选择、编辑、关闭保护、特殊值和取消证据见 tests/ui/linux/results/run.GvNMNvvn/report.json 与 tests/ui/linux/results/run.vO4zDNJo/report.json。"
 
 [[component]]
 id = "tabs.query.results.more"

@@ -2003,7 +2003,8 @@ impl DataPage {
             );
             column.set_resizable(true);
             page.detail_grid.append_column(&column);
-            Self::append_resize_sentinel(&page.detail_grid);
+            page.detail_grid
+                .append_column(&grid_style::resize_sentinel());
         }
 
         // 表头只有一行（「列名 · 原始类型」），排序只在筛选与排序面板里改，
@@ -4820,7 +4821,7 @@ impl DataPage {
         self.size_row_number();
         for (index, entry) in self.user_widths.borrow().iter().enumerate() {
             if let Some(entry) = *entry {
-                let width = Self::manual_width_for_tier(entry, current_tier());
+                let width = grid_style::manual_width_for_tier(entry, current_tier());
                 self.set_column_width(index, width);
                 self.log_column_width(index, width, "保留");
             }
@@ -6708,16 +6709,7 @@ impl DataPage {
             self.grid.append_column(&view_column);
             self.header_columns.borrow_mut().push(view_column);
         }
-        Self::append_resize_sentinel(&self.grid);
-    }
-
-    fn append_resize_sentinel(grid: &gtk::ColumnView) {
-        // GTK 4.22 skips the final model column when handling resize gestures.
-        // A hidden, factory-less column lets the final data column keep native resizing
-        // without contributing a header, cell, selection target or scroll width.
-        let sentinel = gtk::ColumnViewColumn::new(None, None::<gtk::ListItemFactory>);
-        sentinel.set_visible(false);
-        grid.append_column(&sentinel);
+        self.grid.append_column(&grid_style::resize_sentinel());
     }
 
     fn on_column_width_changed(self: &Rc<Self>, index: usize, column: &gtk::ColumnViewColumn) {
@@ -6777,24 +6769,18 @@ impl DataPage {
         else {
             return;
         };
-        let m = metrics();
-        let layout = self.text_layout(m.font_status, gtk::pango::Weight::Bold);
-        let mut font = layout.font_description().unwrap_or_default();
-        font.set_family("monospace");
-        layout.set_font_description(Some(&font));
         let max_number = self.page_max_number.get();
         // Reserve the widest possible marker for this page, even if nothing is dirty yet.
-        let mut width = m.table_grid_row_number_width;
-        for text in [
-            INSERT_ROW_MARKER.to_owned(),
-            format!("{DIRTY_ROW_PREFIX}{max_number}"),
-            format!("{DELETED_ROW_PREFIX}{max_number}"),
-            format!("{GONE_ROW_PREFIX}{max_number}"),
-        ] {
-            layout.set_text(&text);
-            width = width
-                .max(layout.pixel_size().0 + 2 * m.table_grid_cell_padding + m.table_grid_line);
-        }
+        let width = grid_style::row_number_width(
+            &self.grid,
+            &metrics(),
+            [
+                INSERT_ROW_MARKER.to_owned(),
+                format!("{DIRTY_ROW_PREFIX}{max_number}"),
+                format!("{DELETED_ROW_PREFIX}{max_number}"),
+                format!("{GONE_ROW_PREFIX}{max_number}"),
+            ],
+        );
         column.set_fixed_width(width);
     }
 
@@ -6845,7 +6831,7 @@ impl DataPage {
         self.size_row_number();
         for (index, entry) in self.user_widths.borrow().iter().enumerate() {
             if let Some(entry) = *entry {
-                let width = Self::manual_width_for_tier(entry, new);
+                let width = grid_style::manual_width_for_tier(entry, new);
                 self.set_column_width(index, width);
                 if crate::qa::enabled() {
                     self.log_column_width(index, width, &format!("密度 {}", new.id()));
@@ -6855,84 +6841,40 @@ impl DataPage {
         self.auto_size_columns();
     }
 
-    fn manual_width_for_tier((width, from): (i32, Tier), to: Tier) -> i32 {
-        if from == to {
-            width
-        } else {
-            crate::window_state::rescale(width, from, to).max(1)
-        }
-    }
-
     fn fitted_width(&self, index: usize) -> Option<i32> {
         if let Some(width) = self.fitted_widths.borrow().get(index).copied().flatten() {
             return Some(width);
         }
         let title = self.header_columns.borrow().get(index)?.title()?;
-        let m = metrics();
-        let header = self.text_layout(m.table_grid_font, gtk::pango::Weight::Semibold);
-        header.set_text(&title);
-        let padding = 2 * m.table_grid_cell_padding + m.table_grid_line;
-        let limit = m.table_grid_column_max - padding;
-        let title_width = header.pixel_size().0;
-        let widest = if title_width >= limit {
+        let measure = grid_style::ColumnMeasure::new(&self.grid, metrics());
+        let title_width = measure.header(&title);
+        let widest = if title_width >= measure.limit() {
             title_width
         } else {
-            title_width.max(self.widest_cell_text(index, limit))
+            title_width.max(self.widest_cell_text(index, measure.limit(), &measure))
         };
-        let width = (widest + padding).clamp(m.table_grid_column_min, m.table_grid_column_max);
+        let width = measure.fit(widest);
         self.fitted_widths.borrow_mut()[index] = Some(width);
         Some(width)
     }
 
-    fn widest_cell_text(&self, index: usize, limit: i32) -> i32 {
-        let layout = self.text_layout(metrics().table_grid_font, gtk::pango::Weight::Medium);
-        let Some(font) = layout.font_description() else {
-            return 0;
-        };
+    fn widest_cell_text(
+        &self,
+        index: usize,
+        limit: i32,
+        measure: &grid_style::ColumnMeasure,
+    ) -> i32 {
         let mut widest = 0;
-        // Read the plain model. Calling ListModel::item here would materialize
-        // boxed identities for every row and compete with GTK's virtualized bindings.
+        // Read the plain model without materializing GTK objects for unbound rows.
         for row in self.store.imp().rows.borrow().iter() {
-            let row = row.borrow();
-            let Some(cell) = row.cells.get(index) else {
-                continue;
-            };
-            let mut styled = font.clone();
-            match cell.style {
-                CellStyle::Binary
-                | CellStyle::Number
-                | CellStyle::Temporal
-                | CellStyle::Structured => styled.set_family("monospace"),
-                CellStyle::Null => styled.set_style(gtk::pango::Style::Italic),
-                CellStyle::Boolean => styled.set_weight(gtk::pango::Weight::Semibold),
-                CellStyle::Normal | CellStyle::Empty | CellStyle::Unsupported => {}
-            }
-            layout.set_font_description(Some(&styled));
-            layout.set_text(grid_cell_text(cell));
-            widest = widest.max(layout.pixel_size().0);
-            if widest >= limit {
-                break;
+            if let Some(cell) = row.borrow().cells.get(index) {
+                widest = widest.max(measure.cell(cell));
+                if widest >= limit {
+                    break;
+                }
             }
         }
         widest
-    }
-
-    /// 一份带显式字号 / 字重的 Pango 布局（与 `.sqarvo-cell` / 表头的 CSS 口径一致）。
-    ///
-    /// 字体族取 GTK 的系统字体（`gtk-font-name`），字号用 CSS 里的像素值——直接
-    /// `create_pango_layout` 会拿到窗口的界面字号，比单元格（13px Medium）小一档，
-    /// 量出来的列宽会偏窄。
-    fn text_layout(&self, pixel_size: i32, weight: gtk::pango::Weight) -> gtk::pango::Layout {
-        let base = gtk::Settings::default()
-            .and_then(|settings| settings.gtk_font_name())
-            .map_or_else(|| "Sans 11".to_owned(), |name| name.to_string());
-        let mut description = gtk::pango::FontDescription::from_string(&base);
-        description.set_absolute_size(f64::from(pixel_size) * f64::from(gtk::pango::SCALE));
-        description.set_weight(weight);
-        let layout = gtk::pango::Layout::new(&self.grid.pango_context());
-        layout.set_font_description(Some(&description));
-        layout.set_single_paragraph_mode(true);
-        layout
     }
 
     /// 第 `index` 列的**自然宽度**（读 GTK 表头行里对应标题控件的 measure 结果）。
@@ -6984,7 +6926,11 @@ impl DataPage {
                     .get(index)
                     .map_or(-1, gtk::ColumnViewColumn::fixed_width),
                 header_natural_width: self.header_column_natural_width(index).unwrap_or(0),
-                content_width: self.widest_cell_text(index, i32::MAX),
+                content_width: self.widest_cell_text(
+                    index,
+                    i32::MAX,
+                    &grid_style::ColumnMeasure::new(&self.grid, metrics()),
+                ),
             })
             .collect()
     }

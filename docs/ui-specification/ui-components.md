@@ -3597,24 +3597,26 @@ kind `container` · status `active` · parent `tabs.query.results`
 
 kind `control` · status `active` · parent `tabs.query.results`
 
-- 样式：尺寸 `table_grid_header_height`、`table_grid_font`、`font_weight_title`、`table_grid_cell_padding`、`table_grid_line`；颜色 `theme_bg_color`、`theme_fg_color`、`sqarvo_data_grid_line`
+- 样式：尺寸 `table_grid_header_height`、`table_grid_font`、`font_weight_title`、`table_grid_cell_padding`、`table_grid_line`、`table_grid_column_min`、`table_grid_column_max`；颜色 `theme_bg_color`、`theme_fg_color`、`sqarvo_data_grid_line`
 - 无障碍：可访问名「结果列头」
-- 同步：Linux done（§7.1 结果网格的列头口径；results.rs set_columns 的标题拼装 S15-R2：SQLite 结果的 id · INTEGER、name · TEXT、qty · INTEGER 表头均可访问。tests/ui/linux/results/run.VhlXX123/report.json）
-- 实现备注：一列一个字头「列名 · 原始类型」；没有类型信息时只写列名，不编造类型。表头只作展示：点列头不改排序（排序只在表数据页的筛选面板里改，查询结果没有表头排序路径）。多语句脚本（#190）：v0.1「只显示第 1 段」限制两端都已退役——表头随当前呈现结果集的列元数据重建，逐语句切换走 tabs.query.results.result_picker；Windows 说明位只保留「结果集 K 段」（见 platform_notes.windows）。
+- 同步：Linux done（tests/ui/linux/test_03_sql.py::test_query_result_values 核对类型化表头；S15-R3 test_result_column_widths_follow_stream_and_keep_manual_width 以原生边缘拖宽和双击验证 1201 行 SQLite 结果完整测宽和零额外 RPC。tests/ui/linux/results/run.xv9whUaG/report.json；最终候选复验见 tests/ui/linux/results/run.StK4AQvW/report.json）
+- 实现备注：一列一个字头「列名 · 原始类型」；没有类型信息时只写列名，不编造类型。点击列头不改变排序。列名、原始类型及内距纳入与数据表共用的列宽测量。多语句脚本（#190）：v0.1「只显示第 1 段」限制两端都已退役——表头随当前呈现结果集的列元数据重建，逐语句切换走 tabs.query.results.result_picker；Windows 说明位只保留「结果集 K 段」（见 platform_notes.windows）。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| load | 首批数据到达 | 按列元数据重建列：每列一个表头「列名 · 原始类型」（无类型信息时只写列名）；多语句脚本按当前呈现结果集的列重建（Linux 见 tabs.query.results.result_picker） | `src/results.rs:1581、src/sql_page.rs:896、src/sql_page.rs:1532` |
+| load | 首批数据到达 | 按列元数据重建列：每列一个表头「列名 · 原始类型」（无类型信息时只写列名）；多语句脚本按当前呈现结果集的列重建（Linux 见 tabs.query.results.result_picker） | `src/results.rs::ResultsView::set_columns、src/sql_page.rs::SqlPage::apply_selected_slot` |
+| drag | Linux 当前结果集存在数据列表头 | 拖动列头边缘设置该结果集的手动列宽。 | `src/results/widths.rs::ResultsView::watch_column_width` |
+| double_click | Linux 当前结果集存在数据列表头 | 双击列头边缘按当前已加载的所有行和表头自适应，不拉取额外数据。 | `src/results/widths.rs::ResultsView::watch_column_width` |
 
 ### `tabs.query.results.grid` 结果行区（虚拟化表格）
 
 kind `control` · status `active` · parent `tabs.query.results`
 
-- 样式：尺寸 `table_grid_row_height`、`table_grid_font`、`font_status`、`font_weight_cell`、`table_grid_cell_padding`、`table_grid_line`、`table_grid_inset`；颜色 `theme_bg_color`、`theme_fg_color`、`sqarvo_data_grid_line`
+- 样式：尺寸 `table_grid_row_height`、`table_grid_font`、`font_status`、`font_weight_cell`、`table_grid_cell_padding`、`table_grid_line`、`table_grid_inset`、`table_grid_row_number_width`、`table_grid_column_min`、`table_grid_column_max`；颜色 `theme_bg_color`、`theme_fg_color`、`sqarvo_data_grid_line`
 - 无障碍：可访问名「查询结果」；Tab 可聚焦；Esc 清空行选中（执行中的 Esc 是取消查询）
 - 自绘：WinUI 3 的 GridView 不支持「虚拟化 + 列宽 + 行号」三者组合，ItemsControl 的虚拟化不带列宽拖动；结果区用自绘虚拟化网格，只建视口内的行、行号跨批次连续（§7.1）。
-- 同步：Linux done（§7.1 结果网格的虚拟化口径；GtkColumnView + RowStore 与 Esc 清选中 S15-R2：结果值含 SQL NULL、文本 NULL、空字符串、数字、二进制和截断。原生选中与 Esc、双击编辑、关闭保护、后续批次可达、真实取消、结果集切换和导出通过。tests/ui/linux/results/run.VhlXX123/report.json，tests/ui/linux/results/run.GvNMNvvn/report.json，tests/ui/linux/results/run.vO4zDNJo/report.json）
-- 实现备注：虚拟化：只建视口内的行，滚动时不把整批行都做成控件；行号列跨批次连续（1 起、右对齐），宽表靠横向滚动而不是把列压碎。Linux 与普通数据网格共用 S11 外围布局、背景、字体、行高、内距、分隔线及 CellView 展示。默认列宽仍由结果网格设定，用户可调整数据列。取消 / 错误 / 断连之后不清空行区：已加载的行保留，状态行说明为什么停在这里。没有行级脏色 / 删除线之外的额外标记（查询标签的单表编辑归 §5.10，脏行数只在状态行与状态圆点）。
+- 同步：Linux done（S15-R3 tests/ui/linux/test_03_sql.py::test_result_column_widths_follow_stream_and_keep_manual_width：续拉后自动列响应完整本地数据，手动列保留，回首行双击使用离屏值；test_result_column_widths_are_isolated_and_restore_across_density：跨标签、结果集和三档独立保留。最终候选两项均通过，见 tests/ui/linux/results/run.StK4AQvW/report.json。S15-R2 原生选择、编辑、关闭保护、特殊值和取消证据见 tests/ui/linux/results/run.GvNMNvvn/report.json 与 tests/ui/linux/results/run.vO4zDNJo/report.json。）
+- 实现备注：虚拟化：只建视口内的行，滚动时不把整批行都做成控件；行号列跨批次连续（1 起、右对齐），宽表靠横向滚动而不是把列压碎。Linux 与普通数据网格共用行号、表头和类型化单元格测量。行号按已加载行的最大编号保留空间。Linux 自动宽度按已加载结果分批增量测量，每次扫描完成后只更新发生变化的列。拖宽和双击自适应后的宽度由各结果集独立保留，续拉不覆盖，切档从用户设定时的档位重新换算。取消 / 错误 / 断连之后不清空行区：已加载的行保留，状态行说明为什么停在这里。没有行级脏色 / 删除线之外的额外标记（查询标签的单表编辑归 §5.10，脏行数只在状态行与状态圆点）。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|

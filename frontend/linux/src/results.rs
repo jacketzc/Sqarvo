@@ -37,6 +37,8 @@ use crate::grid_style;
 use crate::l10n;
 use crate::layout::{Gap, gap, metrics};
 
+mod widths;
+
 mod row_store {
     use super::*;
     use gio::subclass::prelude::*;
@@ -44,6 +46,7 @@ mod row_store {
     #[derive(Default)]
     pub struct RowStore {
         pub rows: RefCell<Vec<Rc<RowView>>>,
+        pub(super) widths: RefCell<widths::ResultWidths>,
         /// 惰性创建的 `BoxedAnyObject` 缓存：同一位置必须返回同一个对象（选择状态依赖身份）。
         pub items: RefCell<Vec<Option<glib::Object>>>,
     }
@@ -178,6 +181,7 @@ impl RowStore {
         let removed = self.n_items();
         self.imp().rows.borrow_mut().clear();
         self.imp().items.borrow_mut().clear();
+        self.imp().widths.take();
         if removed > 0 {
             self.items_changed(0, removed, 0);
         }
@@ -345,6 +349,9 @@ pub struct ResultsView {
     spinner: gtk::Spinner,
     detail: gtk::Label,
     columns: RefCell<Vec<gtk::ColumnViewColumn>>,
+    width_pass: Cell<bool>,
+    width_generation: Cell<u64>,
+    setting_width: Cell<bool>,
     /// 导出的表头（不含行号列；`set_columns` 时记录）。
     column_names: RefCell<Vec<String>>,
     /// 列视图（名字 + 类型标签）：可编辑时据此构造 `TableColumn`。
@@ -734,6 +741,9 @@ impl ResultsView {
             spinner,
             detail,
             columns: RefCell::new(Vec::new()),
+            width_pass: Cell::new(false),
+            width_generation: Cell::new(0),
+            setting_width: Cell::new(false),
             column_names: RefCell::new(Vec::new()),
             column_views: RefCell::new(Vec::new()),
             statement: RefCell::new(String::new()),
@@ -1024,6 +1034,7 @@ impl ResultsView {
         let row = self.placeholder_row(&edit, index);
         let index = self.store.borrow().push(row);
         self.insert_row.set(Some(index));
+        self.size_row_number();
         eprintln!("[query] 新行草稿：第 {} 行（占位）", index + 1);
         Ok(index)
     }
@@ -1038,6 +1049,7 @@ impl ResultsView {
     pub fn remove_insert_row(&self) {
         if self.insert_row.take().is_some() {
             self.store.borrow().pop();
+            self.size_row_number();
         }
     }
 
@@ -1556,7 +1568,8 @@ impl ResultsView {
     }
 
     fn clear_columns(&self) {
-        for column in self.columns.borrow_mut().drain(..) {
+        self.invalidate_width_pass();
+        for column in self.columns.take() {
             self.grid.remove_column(&column);
         }
     }
@@ -1570,7 +1583,7 @@ impl ResultsView {
 
         // 行号列：跨批次连续，便于对照「已加载到第几行」。
         let number_column = gtk::ColumnViewColumn::new(Some("#"), Some(number_factory()));
-        number_column.set_fixed_width(72);
+        number_column.set_fixed_width(metrics().table_grid_row_number_width);
         number_column.set_resizable(false);
         self.grid.append_column(&number_column);
         self.columns.borrow_mut().push(number_column);
@@ -1586,9 +1599,16 @@ impl ResultsView {
             // 不设 expand：列宽固定、可拖动，宽表靠水平滚动，而不是把每列压成碎片。
             view_column.set_expand(false);
             view_column.set_resizable(true);
-            view_column.set_fixed_width(220);
+            view_column.set_fixed_width(metrics().table_grid_column_min);
+            self.watch_column_width(index, &view_column);
             self.grid.append_column(&view_column);
             self.columns.borrow_mut().push(view_column);
+        }
+        if !columns.is_empty() {
+            let sentinel = grid_style::resize_sentinel();
+            self.grid.append_column(&sentinel);
+            self.columns.borrow_mut().push(sentinel);
+            self.restore_column_widths("restore");
         }
         // 追加列时 `GtkColumnView` 会把视图滚到新加的列；结果列每次重跑都重建，
         // 不收回来就会「第二次执行后从最后一列开始」。布局稳定后再兜一次。
@@ -1596,12 +1616,14 @@ impl ResultsView {
     }
 
     /// 追加一批行并更新状态。
-    pub fn append_rows(&self, rows: Vec<RowView>, has_more: bool, loaded: u64) {
+    pub fn append_rows(self: &Rc<Self>, rows: Vec<RowView>, has_more: bool, loaded: u64) {
         self.truncated_cells
             .set(self.truncated_cells.get() + count_truncated(&rows));
         let empty = rows.is_empty();
         if !empty {
             self.store.borrow().append(rows);
+            self.size_row_number();
+            self.schedule_auto_widths();
         }
         self.loaded.set(loaded);
         self.has_more.set(has_more);
@@ -1623,11 +1645,13 @@ impl ResultsView {
     }
 
     /// 只追加行、更新计数，不改状态（用于「触顶」时保留最后一批已接收的行）。
-    pub fn append_rows_only(&self, rows: Vec<RowView>, loaded: u64) {
+    pub fn append_rows_only(self: &Rc<Self>, rows: Vec<RowView>, loaded: u64) {
         self.truncated_cells
             .set(self.truncated_cells.get() + count_truncated(&rows));
         if !rows.is_empty() {
             self.store.borrow().append(rows);
+            self.size_row_number();
+            self.schedule_auto_widths();
         }
         self.loaded.set(loaded);
         if loaded > 0 {
