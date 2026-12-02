@@ -46,7 +46,7 @@ use gtk::glib;
 
 use crate::backend::execution::{ExecutionSnapshot, RunInput, RunRequest};
 use crate::backend::metadata::{
-    MetadataError, MetadataHub, NodePage, catalog_layer_parent, kind_icon,
+    MetadataError, MetadataHub, NodePage, catalog_layer_parent, is_browsable, kind_icon,
 };
 use crate::backend::query::{CatalogKind, QueryFailure, SessionDatabaseContext};
 use crate::backend::routing::{self, Channel, Delivery, DropReason};
@@ -57,18 +57,21 @@ use crate::browse::ConnectionRegistry;
 use crate::data_page::{DataCallbacks, DataPage, DataState, RowOpsState, StatusSnapshot};
 use crate::grid_style;
 use crate::layout::{Gap, gap};
+use crate::object_commands::{Command, Commands, Guard, Target};
 use crate::proto::services::v1::{ObjectKind, ObjectRef};
 use crate::workspace_context::{ActionTarget, ResourceIdentity, TargetState, object_scope};
 
 mod close_order;
 mod objects_filter_layout;
 mod objects_grid;
+mod objects_toolbar;
 mod presentation;
 mod strip_input;
 mod strip_menu;
 
 use objects_filter_layout::ObjectsFilterLayout;
 use objects_grid::{ObjectRow, ObjectsColumns};
+use objects_toolbar::ObjectsToolbar;
 
 static NEXT_SESSION_ATTEMPT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
@@ -756,7 +759,7 @@ pub struct QaBridge {
     pub observe: Rc<dyn Fn() -> crate::inspector::InspectorObservation>,
 }
 
-/// 主工具条「表 / 视图 / 函数 / 查询」四个入口（v0.2.3.3）。
+/// 全局工具条的对象分类入口。
 ///
 /// 它同时表达「`Objects` 页现在列的是哪一类」：工具条高亮、页面内容、状态栏都按它对齐。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -765,21 +768,27 @@ pub enum KindShortcut {
     Tables,
     /// 视图（含物化视图）。
     Views,
-    /// 函数 / 过程（驱动未提供列表能力）。
+    /// 函数。
     Functions,
+    /// 存储过程。
+    Procedures,
+    /// 触发器。
+    Triggers,
     /// 已保存的查询（本版没有这一层）。
     Queries,
 }
 
 impl KindShortcut {
-    /// 打开 `Objects` 页时要列出的种类；`Functions` / `Queries` 还没有可用的拉取能力，
-    /// 返回 `None`（页面如实说明，不摆假数据）。
+    /// 打开 `Objects` 页时要列出的种类。调用方核对当前驱动能力。
     #[must_use]
     pub fn kinds(self) -> Option<Vec<ObjectKind>> {
         match self {
             Self::Tables => Some(vec![ObjectKind::Table]),
             Self::Views => Some(vec![ObjectKind::View, ObjectKind::MaterializedView]),
-            Self::Functions | Self::Queries => None,
+            Self::Functions => Some(vec![ObjectKind::Function]),
+            Self::Procedures => Some(vec![ObjectKind::Procedure]),
+            Self::Triggers => Some(vec![ObjectKind::Trigger]),
+            Self::Queries => None,
         }
     }
 
@@ -789,7 +798,9 @@ impl KindShortcut {
         match kind {
             ObjectKind::Table | ObjectKind::Catalog | ObjectKind::Schema => Some(Self::Tables),
             ObjectKind::View | ObjectKind::MaterializedView => Some(Self::Views),
-            ObjectKind::Function | ObjectKind::Procedure => Some(Self::Functions),
+            ObjectKind::Function => Some(Self::Functions),
+            ObjectKind::Procedure => Some(Self::Procedures),
+            ObjectKind::Trigger => Some(Self::Triggers),
             _ => None,
         }
     }
@@ -805,7 +816,7 @@ impl KindShortcut {
         } else if kinds.contains(&ObjectKind::Table) {
             Some(Self::Tables)
         } else {
-            None
+            kinds.iter().find_map(|kind| Self::of_kind(*kind))
         }
     }
 
@@ -814,6 +825,8 @@ impl KindShortcut {
             Self::Tables => "shell.kind_tables",
             Self::Views => "shell.kind_views",
             Self::Functions => "shell.kind_functions",
+            Self::Procedures => "shell.kind_procedures",
+            Self::Triggers => "shell.kind_triggers",
             Self::Queries => "shell.kind_queries",
         })
     }
@@ -825,38 +838,38 @@ impl KindShortcut {
             Self::Tables => "Tables",
             Self::Views => "Views",
             Self::Functions => "Functions",
+            Self::Procedures => "Procedures",
+            Self::Triggers => "Triggers",
             Self::Queries => "Queries",
         }
     }
 
-    /// `--qa-kind` 的取值（ASCII，方便脚本）：`tables|views|functions|queries`。
+    /// `--qa-kind` 的 ASCII 取值。
     #[must_use]
     pub fn parse(value: &str) -> Option<Self> {
         match value.trim().to_ascii_lowercase().as_str() {
             "tables" | "table" => Some(Self::Tables),
             "views" | "view" => Some(Self::Views),
             "functions" | "function" => Some(Self::Functions),
+            "procedures" | "procedure" => Some(Self::Procedures),
+            "triggers" | "trigger" => Some(Self::Triggers),
             "queries" | "query" => Some(Self::Queries),
             _ => None,
         }
     }
 }
 
-/// `Functions` / `Queries` 的如实说明文案（树分组与工具条入口共用，避免两处文案漂移）。
+/// `Queries` 的说明文案（兼容启动时显式请求该范围的 QA）。
 ///
 /// 有列表能力的入口返回 `None`——它们不该走到「尚未实现」这条路径上。
 #[must_use]
 pub fn unavailable_copy(shortcut: KindShortcut) -> Option<(&'static str, &'static str)> {
     match shortcut {
-        KindShortcut::Functions => Some((
-            crate::l10n::t("objects_page.unavailable_functions_title"),
-            crate::l10n::t("objects_page.unavailable_functions_body"),
-        )),
         KindShortcut::Queries => Some((
             crate::l10n::t("objects_page.unavailable_queries_title"),
             crate::l10n::t("objects_page.unavailable_queries_body"),
         )),
-        KindShortcut::Tables | KindShortcut::Views => None,
+        _ => None,
     }
 }
 
@@ -913,9 +926,6 @@ pub enum TabStatus {
 
 /// `Objects` 页的一次请求作用域：父对象（catalog）+ 要列出的种类。
 type ObjectsRequest = (ObjectRef, Vec<ObjectKind>);
-
-/// 双击 / 回车激活一行时的动作（打开表数据标签）。
-type OpenEntry = Rc<dyn Fn(TableEntry)>;
 
 /// The selection visible in the fixed Objects workspace.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -994,7 +1004,8 @@ pub struct ObjectsPage {
     /// The source inventory, in driver order. GTK binds widgets only for visible rows.
     store: gtk::gio::ListStore,
     filter_entry: gtk::SearchEntry,
-    header: gtk::Box,
+    toolbar: ObjectsToolbar,
+    footer: gtk::Box,
     filter_layout: ObjectsFilterLayout,
     filter: gtk::CustomFilter,
     visible_rows: gtk::SortListModel,
@@ -1005,6 +1016,7 @@ pub struct ObjectsPage {
     count_label: gtk::Label,
     no_match: gtk::Label,
     menu: RefCell<Option<Rc<crate::context_menu::ContextMenu>>>,
+    action_revision: Cell<u64>,
     selection: gtk::MultiSelection,
     grid: gtk::ColumnView,
     columns: ObjectsColumns,
@@ -1018,7 +1030,8 @@ pub struct ObjectsPage {
     loading: Cell<bool>,
     invalidated: Cell<bool>,
     retry: RefCell<Option<String>>,
-    open: RefCell<Option<OpenEntry>>,
+    commands: RefCell<Option<Rc<Commands>>>,
+    is_active: RefCell<Option<Guard>>,
     select: RefCell<Option<SelectEntry>>,
     /// 当前精确的请求作用域；工作区上下文只用已经确认的作用域。
     scope: RefCell<Option<ObjectsRequest>>,
@@ -1033,31 +1046,24 @@ impl ObjectsPage {
     /// Reapply the shared grid metrics and restore widths based on their source tier.
     pub(crate) fn reapply_tier(&self, _old: crate::layout::Tier, new: crate::layout::Tier) {
         let metrics = crate::layout::Metrics::for_tier(new);
-        self.header.set_spacing(metrics.gap_px(Gap::Md));
+        self.toolbar.apply_metrics(new, &metrics);
+        self.footer.set_spacing(metrics.gap_px(Gap::Sm));
         self.filter_layout.apply_metrics(&metrics);
         self.columns.reapply_tier(new);
     }
 
     pub(crate) fn new() -> Rc<Self> {
-        let title = gtk::Label::new(Some("Objects"));
-        title.set_xalign(0.0);
-        title.set_hexpand(true);
-        title.add_css_class("sqarvo-title");
-        title.set_ellipsize(gtk::pango::EllipsizeMode::End);
         let filter_name = crate::l10n::t("objects_page.filter_placeholder");
         let filter_entry = gtk::SearchEntry::new();
         filter_entry.set_placeholder_text(Some(filter_name));
         filter_entry.update_property(&[gtk::accessible::Property::Label(filter_name)]);
         filter_entry.set_valign(gtk::Align::Center);
         filter_entry.add_css_class("objects-filter");
-        let header = gtk::Box::new(gtk::Orientation::Horizontal, gap(Gap::Md));
         let filter_layout = ObjectsFilterLayout::new(&crate::layout::metrics());
         let filter_slot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         filter_slot.set_layout_manager(Some(filter_layout.clone()));
         filter_slot.set_hexpand(false);
         filter_slot.append(&filter_entry);
-        header.append(&title);
-        header.append(&filter_slot);
 
         let store = gtk::gio::ListStore::new::<glib::BoxedAnyObject>();
         let filter_term = Rc::new(RefCell::new(glib::casefold("")));
@@ -1128,7 +1134,11 @@ impl ObjectsPage {
             icon.set_icon_name(Some(kind_icon(entry.kind)));
             name.set_text(&entry.display_name);
             cell.set_tooltip_text(Some(&crate::l10n::tf(
-                "objects_page.tooltip_row",
+                if is_browsable(entry.kind) {
+                    "objects_page.tooltip_open_row"
+                } else {
+                    "objects_page.tooltip_row"
+                },
                 &[
                     ("name", entry.display_name.clone()),
                     ("kind", entry.kind_label().to_owned()),
@@ -1139,28 +1149,47 @@ impl ObjectsPage {
         let grid = grid_style::view(selection.clone());
         grid.set_single_click_activate(false);
         let columns = ObjectsColumns::new(&grid, number_factory, name_factory);
-        header.insert_child_after(&columns.button, Some(&title));
+        let toolbar = ObjectsToolbar::new(&columns.button, &filter_slot);
 
         let status = gtk::Label::new(None);
-        status.set_xalign(0.0);
-        status.set_wrap(true);
-        status.add_css_class("dim-label");
-        status.add_css_class("caption");
 
         let count_label = gtk::Label::new(None);
         let no_match = gtk::Label::new(Some(crate::l10n::t("objects_page.no_matches")));
-        for label in [&count_label, &no_match] {
+        for label in [&count_label, &no_match, &status] {
             label.set_xalign(0.0);
-            label.set_wrap(true);
+            label.set_ellipsize(gtk::pango::EllipsizeMode::End);
+            label.set_single_line_mode(true);
             label.add_css_class("dim-label");
             label.add_css_class("caption");
             label.set_visible(false);
         }
+        status.set_hexpand(true);
+        status.connect_label_notify(|label| {
+            let text = label.label();
+            label.set_visible(!text.is_empty());
+            label.set_tooltip_text((!text.is_empty()).then_some(text.as_str()));
+        });
 
         let more = gtk::Button::with_label(crate::l10n::t("objects_page.btn_load_more"));
         more.add_css_class("flat");
-        more.set_halign(gtk::Align::Start);
+        more.add_css_class("objects-paging-button");
         more.set_visible(false);
+        let footer = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(gap(Gap::Sm))
+            .accessible_role(gtk::AccessibleRole::Group)
+            .build();
+        footer.update_property(&[gtk::accessible::Property::Label(crate::l10n::t(
+            "objects_page.footer",
+        ))]);
+        no_match.set_tooltip_text(Some(crate::l10n::t("objects_page.no_matches")));
+        let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        spacer.set_hexpand(true);
+        footer.append(&count_label);
+        footer.append(&no_match);
+        footer.append(&status);
+        footer.append(&spacer);
+        footer.append(&more);
 
         // The page already provides the inset shared by the header, list and status.
         let scroll = grid_style::viewport(&grid);
@@ -1177,10 +1206,7 @@ impl ObjectsPage {
         let content = gtk::Box::new(gtk::Orientation::Vertical, gap(Gap::Sm));
         content.set_vexpand(true);
         content.append(&scroll);
-        content.append(&no_match);
-        content.append(&more);
-        content.append(&count_label);
-        content.append(&status);
+        content.append(&footer);
 
         let stack = gtk::Stack::new();
         stack.set_vexpand(true);
@@ -1198,7 +1224,7 @@ impl ObjectsPage {
         root.set_margin_start(gap(Gap::Xl));
         root.set_margin_end(gap(Gap::Xl));
         root.update_property(&[gtk::accessible::Property::Label("Objects")]);
-        root.append(&header);
+        root.append(&toolbar.root);
         root.append(&stack);
 
         let page = Rc::new(Self {
@@ -1209,7 +1235,8 @@ impl ObjectsPage {
             kind: RefCell::new(None),
             store,
             filter_entry,
-            header,
+            toolbar,
+            footer,
             filter_layout,
             filter,
             visible_rows,
@@ -1220,6 +1247,7 @@ impl ObjectsPage {
             count_label,
             no_match,
             menu: RefCell::new(None),
+            action_revision: Cell::new(0),
             selection,
             grid,
             columns,
@@ -1231,7 +1259,8 @@ impl ObjectsPage {
             loading: Cell::new(false),
             invalidated: Cell::new(false),
             retry: RefCell::new(None),
-            open: RefCell::new(None),
+            commands: RefCell::new(None),
+            is_active: RefCell::new(None),
             select: RefCell::new(None),
             scope: RefCell::new(None),
             confirmed_scope: RefCell::new(None),
@@ -1272,6 +1301,15 @@ impl ObjectsPage {
             page.filter_entry.add_controller(keys);
         }
         page.install_grid_input();
+        page.install_toolbar();
+        {
+            let weak = Rc::downgrade(&page);
+            page.root.connect_unmap(move |_| {
+                if let Some(page) = weak.upgrade() {
+                    page.close_row_menu();
+                }
+            });
+        }
         page.install_sort();
         page.columns.install_resizing(&page);
         {
@@ -1342,33 +1380,98 @@ impl ObjectsPage {
         ));
     }
 
-    fn open_row_menu(self: &Rc<Self>, entry: TableEntry, point: gtk::graphene::Point) {
-        self.close_row_menu();
+    fn install_toolbar(self: &Rc<Self>) {
         let weak = Rc::downgrade(self);
+        self.toolbar.refresh.connect_clicked(move |_| {
+            if let Some(page) = weak.upgrade() {
+                page.run_command(Command::Refresh);
+            }
+        });
+        let weak = Rc::downgrade(self);
+        self.toolbar.more.set_create_popup_func(move |button| {
+            let Some(page) = weak.upgrade() else {
+                return;
+            };
+            page.close_row_menu();
+            let entries = page.command_entries();
+            if !entries.is_empty() {
+                let menu = crate::context_menu::ContextMenu::dropdown(
+                    button,
+                    crate::l10n::t("objects_page.toolbar_more"),
+                    entries,
+                );
+                page.track_menu(menu);
+            }
+        });
+        self.update_toolbar();
+    }
+
+    fn update_toolbar(&self) {
+        let has_scope = self.scope.borrow().is_some() && self.commands.borrow().is_some();
+        self.toolbar.set_availability(
+            has_scope,
+            self.loading.get(),
+            !self.selected_refs.borrow().is_empty(),
+        );
+    }
+
+    fn capture_target(self: &Rc<Self>) -> Option<(Rc<Commands>, Target, Guard)> {
+        let commands = self.commands.borrow().clone()?;
+        let (scope, kinds) = self.saved_scope()?;
+        let is_active = self.is_active.borrow().clone()?;
+        if !is_active() {
+            return None;
+        }
+        let target = Target {
+            scope,
+            kinds,
+            objects: self.selected_objects(),
+        };
         let generation = self.generation.get();
-        let target = entry.reference;
-        let menu = crate::context_menu::ContextMenu::popup(
+        let revision = self.action_revision.get();
+        let weak = Rc::downgrade(self);
+        let refs = target.objects.clone();
+        let guard: Guard = Rc::new(move || {
+            is_active()
+                && weak.upgrade().is_some_and(|page| {
+                    page.generation.get() == generation
+                        && page.action_revision.get() == revision
+                        && page.selected_objects() == refs
+                })
+        });
+        Some((commands, target, guard))
+    }
+
+    fn command_entries(self: &Rc<Self>) -> Vec<crate::context_menu::Entry> {
+        self.capture_target()
+            .map_or_else(Vec::new, |(commands, target, guard)| {
+                commands.entries(target, guard)
+            })
+    }
+
+    fn run_command(self: &Rc<Self>, command: Command) {
+        if let Some((commands, target, guard)) = self.capture_target() {
+            commands.run(command, target, guard);
+        }
+    }
+
+    fn open_row_menu(self: &Rc<Self>, point: gtk::graphene::Point) {
+        self.close_row_menu();
+        let entries = self.command_entries();
+        if entries.is_empty() {
+            return;
+        }
+        let menu = crate::context_menu::ContextMenu::popup_sections(
             &self.grid,
             f64::from(point.x()),
             f64::from(point.y()),
-            vec![
-                crate::context_menu::Entry::action(
-                    crate::l10n::t("object_tree.ctx_menu_open"),
-                    true,
-                    Rc::new(move || {
-                        if let Some(page) = weak.upgrade()
-                            && page.generation.get() == generation
-                            && let Some(entry) = page.single_selected()
-                            && entry.reference == target
-                            && let Some(open) = page.open.borrow().clone()
-                        {
-                            open(entry);
-                        }
-                    }),
-                )
-                .with_id("open-object"),
-            ],
+            Some(crate::l10n::t("objects_page.row_menu")),
+            [entries],
         );
+        self.track_menu(menu);
+    }
+
+    fn track_menu(self: &Rc<Self>, menu: Rc<crate::context_menu::ContextMenu>) {
         let weak = Rc::downgrade(self);
         let handle = Rc::downgrade(&menu);
         menu.connect_closed(move || {
@@ -1423,11 +1526,6 @@ impl ObjectsPage {
         self.kind.replace(Some(shortcut));
     }
 
-    /// 双击 / 回车打开表数据标签（与树的双击同一条路径）。
-    pub fn set_open(&self, open: OpenEntry) {
-        self.open.replace(Some(open));
-    }
-
     /// 单击选中时同步信息面板（与对象树选中同一条语义）。
     ///
     /// 不反向改树的选中：「列表选中 → 树选中 → 按新选中重拉列表」会形成回环，
@@ -1452,6 +1550,7 @@ impl ObjectsPage {
         self.update_counts();
         self.status.set_text("");
         self.more.set_visible(false);
+        self.update_toolbar();
         self.apply_empty_text();
         self.kind.replace(None);
         self.columns.button.set_visible(false);
@@ -1501,10 +1600,12 @@ impl ObjectsPage {
 
     /// Known application-side data changes require a fresh first page on the next activation.
     fn invalidate(&self) {
+        self.close_row_menu();
         self.generation.set(self.generation.get() + 1);
         self.invalidated.set(true);
         self.loading.set(false);
         self.more.set_sensitive(false);
+        self.update_toolbar();
     }
 
     /// 当前作用域（分页与刷新都按它继续）。
@@ -1521,6 +1622,7 @@ impl ObjectsPage {
     ) {
         let generation = self.generation.get() + 1;
         self.generation.set(generation);
+        self.close_row_menu();
         self.retry.replace(None);
         let Some(hub) = hub else {
             self.loading.set(false);
@@ -1534,6 +1636,7 @@ impl ObjectsPage {
             self.filter_entry.set_text("");
             self.update_counts();
             self.more.set_visible(false);
+            self.update_toolbar();
             self.status
                 .set_text(crate::l10n::t("objects_page.status_no_session"));
             return;
@@ -1577,6 +1680,7 @@ impl ObjectsPage {
         self.hub_slot.replace(Some(Rc::clone(&hub)));
         self.loading.set(true);
         self.more.set_sensitive(false);
+        self.update_toolbar();
         let request_token = token.clone();
         let weak = Rc::downgrade(self);
         hub.request_objects(
@@ -1666,6 +1770,7 @@ impl ObjectsPage {
             }
         }
         self.update_counts();
+        self.update_toolbar();
     }
 
     fn clear_rows(&self) {
@@ -2513,6 +2618,32 @@ impl TabSet {
         self.sync_objects_status();
     }
 
+    pub(crate) fn set_object_commands(self: &Rc<Self>, commands: Rc<Commands>) {
+        if let Some(page) = self.objects.borrow().as_ref() {
+            let tabs = Rc::downgrade(self);
+            page.is_active.replace(Some(Rc::new(move || {
+                tabs.upgrade()
+                    .is_some_and(|tabs| tabs.current_id().as_deref() == Some(OBJECTS_TAB_ID))
+            })));
+            page.commands.replace(Some(commands));
+            page.update_toolbar();
+        }
+    }
+
+    /// Reload the fixed list only when an object action affects its saved scope.
+    pub(crate) fn refresh_objects_scope(&self, scope: &ObjectRef, kinds: &[ObjectKind]) {
+        let matches = self.objects.borrow().as_ref().is_some_and(|page| {
+            page.saved_scope()
+                .is_some_and(|(saved_scope, saved_kinds)| {
+                    crate::object_commands::same_scope(&saved_scope, scope)
+                        && kinds.iter().any(|kind| saved_kinds.contains(kind))
+                })
+        });
+        if matches {
+            self.reload_objects();
+        }
+    }
+
     /// 切到固定的 `Objects` 页（主工具条的种类入口点了以后走这里）。
     pub fn show_objects_page(&self) {
         self.select_index(0);
@@ -2676,17 +2807,6 @@ impl TabSet {
     /// 固定 `Objects` 页：钉在最左、只显示图标、没有关闭按钮。
     fn add_objects_page(self: &Rc<Self>) {
         let objects = ObjectsPage::new();
-        {
-            // 双击列表行 = 打开表标签（与树的双击同一条路径）。
-            let weak = Rc::downgrade(self);
-            objects.set_open(Rc::new(move |entry: TableEntry| {
-                if let Some(set) = weak.upgrade()
-                    && let Err(message) = set.open_table(entry)
-                {
-                    eprintln!("[tabs] 从 Objects 页打开表被拒绝：{message}");
-                }
-            }));
-        }
         self.objects.replace(Some(Rc::clone(&objects)));
 
         objects.scope_settled.replace(Some({

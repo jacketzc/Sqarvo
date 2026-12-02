@@ -155,13 +155,13 @@ pub fn activate(app: &adw::Application) {
         }
     );
 
-    // 主题偏好（视图 → 深色模式）：`--theme`（QA）> `window.json` 的 theme > 跟随系统。
+    // 主题偏好（视图 → 深色模式）：`--theme`（QA）> `window.json` 的有效 theme > 深色。
     // 必须先于 `theme::install()`：install 用 `AdwStyleManager::is_dark()` 生成第一份
     // 样式表，先定偏好才不会「先浅色再闪成深色」。
-    let saved_theme = crate::window_state::saved_theme();
-    let initial_theme = crate::qa::theme()
-        .or_else(|| saved_theme.as_deref().and_then(theme::Scheme::from_id))
-        .unwrap_or_default();
+    let saved_theme = crate::window_state::saved_theme()
+        .as_deref()
+        .and_then(theme::Scheme::from_id);
+    let initial_theme = crate::qa::theme().or(saved_theme).unwrap_or_default();
     theme::set_scheme(initial_theme);
     eprintln!(
         "[theme] 启动主题偏好 {}（{}；来源={}）",
@@ -1394,13 +1394,16 @@ fn supports_category(workspace: &Workspace, action: &TargetState, kind: KindShor
     let group = match kind {
         KindShortcut::Tables => KindGroup::Tables,
         KindShortcut::Views => KindGroup::Views,
+        KindShortcut::Functions => KindGroup::Functions,
+        KindShortcut::Procedures => KindGroup::Procedures,
+        KindShortcut::Triggers => KindGroup::Triggers,
         _ => return false,
     };
     match action {
         TargetState::Available(target) | TargetState::Unavailable(target) => {
             workspace.tree.supports_group(target, group)
         }
-        TargetState::None => true,
+        TargetState::None => matches!(kind, KindShortcut::Tables | KindShortcut::Views),
     }
 }
 
@@ -1898,7 +1901,7 @@ fn restart_software(state: &Rc<UiState>) {
 /// 规则（v0.2.3.2，按评审确认的口径）：
 /// - 选中库（catalog / schema）→ 该库的**表**；
 /// - 选中 `Tables` 或其下级 → 该库的表；
-/// - 选中 `Views` 或其下级 → 该库的视图；
+/// - 选中 `Views`、例程、触发器分类或其对象 → 对应分类；
 /// - 表下的 `Fields` / `Indexes` / `Foreign Keys` / `Triggers` → 该表所在库的表；
 /// - 连接、占位行 → `None`（页内回到空态）。
 ///
@@ -1916,29 +1919,25 @@ enum ObjectsTarget {
 
 fn objects_target(selection: &TreeSelection) -> ObjectsTarget {
     let tables = vec![ObjectKind::Table];
-    let views = vec![ObjectKind::View, ObjectKind::MaterializedView];
     match selection {
-        TreeSelection::Object { node, .. } => match node.kind {
+        TreeSelection::Object { node, parent } => match node.kind {
             ObjectKind::Catalog | ObjectKind::Schema => {
                 ObjectsTarget::List(node.reference.clone(), tables)
             }
-            ObjectKind::View | ObjectKind::MaterializedView => object_scope(&node.reference)
-                .map_or(ObjectsTarget::Empty, |scope| {
-                    ObjectsTarget::List(scope, views)
-                }),
             _ => object_scope(&node.reference).map_or(ObjectsTarget::Empty, |scope| {
-                ObjectsTarget::List(scope, tables)
+                let group = if node.kind == ObjectKind::Trigger && parent.is_some() {
+                    KindGroup::Tables
+                } else {
+                    KindGroup::for_object_kind(node.kind).unwrap_or(KindGroup::Tables)
+                };
+                ObjectsTarget::List(scope, group.kinds().unwrap_or_default())
             }),
         },
-        TreeSelection::Group { group, parent } => match group {
-            KindGroup::Views => ObjectsTarget::List(parent.clone(), views),
-            KindGroup::Tables => ObjectsTarget::List(parent.clone(), tables),
-            // 入口已画出、列表能力还没有：页内如实说明（与工具条入口同一套文案）。
-            KindGroup::Functions => {
-                ObjectsTarget::Unavailable(crate::tabs::KindShortcut::Functions)
-            }
-            KindGroup::Queries => ObjectsTarget::Unavailable(crate::tabs::KindShortcut::Queries),
-        },
+        TreeSelection::Group { group, parent } => group
+            .kinds()
+            .map_or(ObjectsTarget::Unavailable(KindShortcut::Queries), |kinds| {
+                ObjectsTarget::List(parent.clone(), kinds)
+            }),
         TreeSelection::Connection(_) | TreeSelection::None => ObjectsTarget::Empty,
     }
 }
@@ -2525,19 +2524,10 @@ impl Workspace {
             .expect("工作区建立时 worker 一定存在");
 
         // ---- 标签工作区（区域 04） -------------------------------------------
-        // 先占一个槽位：`open` 回调要能拿到 TabSet，而 TabSet 又要按表名回查平铺列表。
         let tabs_slot: Rc<RefCell<Option<Rc<crate::tabs::TabSet>>>> = Rc::new(RefCell::new(None));
-        let open: Rc<dyn Fn(TableEntry)> = {
-            let slot = Rc::clone(&tabs_slot);
-            Rc::new(move |entry: TableEntry| {
-                let Some(tabs) = slot.borrow().clone() else {
-                    return;
-                };
-                if let Err(message) = tabs.open_table(entry) {
-                    eprintln!("[tabs] 打开表标签被拒绝：{message}");
-                }
-            })
-        };
+        let object_commands = Rc::new(RefCell::new(std::rc::Weak::<
+            crate::object_commands::Commands,
+        >::new()));
 
         // ---- 信息面板（区域 06，#119）---------------------------------------
         // v0.2.3.2：面板常驻（没有折叠按钮、没有 Ctrl+I），因此不需要回指外壳的槽位。
@@ -2758,13 +2748,14 @@ impl Workspace {
 
         let tree = TreePanel::new(TreeCallbacks {
             open: {
-                let open = Rc::clone(&open);
+                let commands = Rc::clone(&object_commands);
                 Rc::new(move |node: NodeView| {
-                    (open)(TableEntry {
-                        reference: node.reference,
-                        display_name: node.display_name,
-                        kind: node.kind,
-                    });
+                    use crate::object_commands::{Command, Target};
+                    if let Some(commands) = commands.borrow().upgrade()
+                        && let Some(target) = Target::one(node.reference)
+                    {
+                        commands.run(Command::Open, target, Rc::new(|| true));
+                    }
                 })
             },
             select: Rc::clone(&render_selection),
@@ -3151,6 +3142,16 @@ impl Workspace {
         // 接线：树与信息面板都按「对象自己的会话」找通道（一个窗口里可以有多条连接）。
         match state.registry.borrow().clone() {
             Some(registry) => {
+                let commands = crate::object_commands::Commands::new(
+                    &registry,
+                    &tree,
+                    &tabs,
+                    &inspector,
+                    &state.window,
+                );
+                object_commands.replace(Rc::downgrade(&commands));
+                tree.set_object_commands(Rc::clone(&commands));
+                tabs.set_object_commands(commands);
                 inspector.attach_resolver(
                     {
                         let registry = Rc::clone(&registry);
@@ -3159,8 +3160,7 @@ impl Workspace {
                     {
                         let registry = Rc::clone(&registry);
                         Rc::new(move |session| {
-                            registry.driver_for_session(session).as_deref()
-                                == Some(crate::config::SQLITE_DRIVER_ID)
+                            registry.session_supports(session, "metadata_triggers")
                         })
                     },
                 );
@@ -3198,7 +3198,7 @@ impl Workspace {
             self.shell.toolbar().left_group().clone().upcast(),
         ));
         targets.push(Target::row(
-            "主工具条 种类入口(Tables·Views·Functions·Queries)",
+            "主工具条 种类入口(Tables·Views·Functions·Procedures·Triggers)",
             self.shell.toolbar().kinds_group().clone().upcast(),
         ));
         targets.push(Target::row("侧栏", self.shell.sidebar().clone().upcast()));
@@ -6838,12 +6838,7 @@ mod tests {
         assert_eq!(kinds, vec![ObjectKind::View, ObjectKind::MaterializedView]);
 
         // 选中表 / 列 / 索引 / 触发器 → 该表所在的库，列的是表。
-        for kind in [
-            ObjectKind::Table,
-            ObjectKind::Column,
-            ObjectKind::Index,
-            ObjectKind::Trigger,
-        ] {
+        for kind in [ObjectKind::Table, ObjectKind::Column, ObjectKind::Index] {
             let selection = TreeSelection::Object {
                 node: Box::new(node("orders", kind, "sqarvo_demo")),
                 parent: None,
@@ -6879,20 +6874,28 @@ mod tests {
         };
         assert_eq!(kinds, vec![ObjectKind::View, ObjectKind::MaterializedView]);
 
-        // Functions / Queries 只有入口：页内如实说明（不列假数据）。
-        for (group, expected) in [
-            (KindGroup::Functions, crate::tabs::KindShortcut::Functions),
-            (KindGroup::Queries, crate::tabs::KindShortcut::Queries),
+        for (group, kind) in [
+            (KindGroup::Functions, ObjectKind::Function),
+            (KindGroup::Procedures, ObjectKind::Procedure),
+            (KindGroup::Triggers, ObjectKind::Trigger),
         ] {
             let selection = TreeSelection::Group {
                 group,
                 parent: catalog.reference.clone(),
             };
-            let ObjectsTarget::Unavailable(shortcut) = objects_target(&selection) else {
-                panic!("{group:?} 组应落到「尚未实现」说明页");
+            let ObjectsTarget::List(parent, kinds) = objects_target(&selection) else {
+                panic!("{group:?} must resolve to its own list");
             };
-            assert_eq!(shortcut, expected);
+            assert_eq!(parent, catalog.reference);
+            assert_eq!(kinds, [kind]);
         }
+        assert!(matches!(
+            objects_target(&TreeSelection::Group {
+                group: KindGroup::Queries,
+                parent: catalog.reference.clone(),
+            }),
+            ObjectsTarget::Unavailable(KindShortcut::Queries)
+        ));
 
         // 连接与占位行没有作用域：Objects 页回到空态。
         assert!(matches!(

@@ -67,6 +67,9 @@ impl SqliteDriver {
                     // 没有「切当前库」这个概念——`main` / `temp` / ATTACH 是 catalog 列表。
                     session_context: true,
                     session_catalog_switch: false,
+                    metadata_functions: false,
+                    metadata_procedures: false,
+                    metadata_triggers: true,
                 },
             },
         }

@@ -111,6 +111,28 @@ pub fn ddl_supported(kind: ObjectKind) -> bool {
     )
 }
 
+/// Additional native catalog and definition capability for a stored object kind.
+pub fn stored_object_capability(kind: ObjectKind) -> Option<&'static str> {
+    match kind {
+        ObjectKind::Function => Some("metadata_functions"),
+        ObjectKind::Procedure => Some("metadata_procedures"),
+        ObjectKind::Trigger => Some("metadata_triggers"),
+        _ => None,
+    }
+}
+
+/// Driver capability for the live session. The database still decides whether the
+/// authenticated account may read an individual definition.
+pub fn ddl_supported_for(kind: ObjectKind, capabilities: &[String]) -> bool {
+    if let Some(capability) = stored_object_capability(kind) {
+        return capabilities.iter().any(|name| name == capability);
+    }
+    matches!(
+        kind,
+        ObjectKind::Table | ObjectKind::View | ObjectKind::Sequence
+    ) && capabilities.iter().any(|name| name == "ddl_generation")
+}
+
 /// 该种类能否在数据页里按行浏览。
 #[must_use]
 pub fn is_browsable(kind: ObjectKind) -> bool {

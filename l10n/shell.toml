@@ -211,8 +211,8 @@ status = "done"
 
 [[entry]]
 key = "shell.tooltip_kind_functions"
-zh = "函数列表：驱动尚未提供（点开看说明）"
-en = "Functions list: not provided by the driver (open for the explanation)"
+zh = "浏览当前数据库的函数"
+en = "Browse functions in the current database"
 status = "done"
 
 [[entry]]
@@ -489,4 +489,28 @@ status = "done"
 key = "shell.layout_exit_focus"
 zh = "退出专注模式并显示此面板"
 en = "Exit focus mode and show this panel"
+status = "done"
+
+[[entry]]
+key = "shell.kind_procedures"
+zh = "Procedures"
+en = "Procedures"
+status = "done"
+
+[[entry]]
+key = "shell.kind_triggers"
+zh = "Triggers"
+en = "Triggers"
+status = "done"
+
+[[entry]]
+key = "shell.tooltip_kind_procedures"
+zh = "浏览当前数据库的存储过程"
+en = "Browse procedures in the current database"
+status = "done"
+
+[[entry]]
+key = "shell.tooltip_kind_triggers"
+zh = "浏览当前数据库的触发器"
+en = "Browse triggers in the current database"
 status = "done"

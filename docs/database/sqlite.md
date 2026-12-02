@@ -145,7 +145,7 @@ MariaDB 没有「只读连接」概念，该原因在 MariaDB 上不会出现，
 |---|---|---|
 | 空（根） | 当前连接库（`main`）的表 / 视图 | `"main".sqlite_master`，`type IN ('table','view')`，排除 `sqlite_*` 内部表 |
 | `CATALOG`（名字为空 = 目录层本身） | 本连接可见的 database：`main` / `temp` / `ATTACH` | `PRAGMA database_list` |
-| `CATALOG`（名字为库名） | 该库的表 / 视图 | `"<库>".sqlite_master` |
+| `CATALOG`（名字为库名） | 该库的表 / 视图，以及显式筛选的触发器 | `"<库>".sqlite_master` |
 | `TABLE` | 列 / 索引 / 触发器 | `pragma_table_info` / `"<库>".sqlite_master`（`type` 为 `index` / `trigger`） |
 | `VIEW` | 列 | `pragma_table_info` |
 | 列 / 索引 / 触发器（叶子） | 无；请求子节点报 `metadata.object_kind_unsupported` | — |
@@ -153,8 +153,8 @@ MariaDB 没有「只读连接」概念，该原因在 MariaDB 上不会出现，
 - **SQLite 的 catalog 就是 database**：`main`、`temp`，以及本连接 `ATTACH` 进来的库。
   `temp` 在 `PRAGMA database_list` 里要等第一个临时对象创建后才出现，但 `temp.sqlite_master`
   随时可查，因此目录层永远列出它；`ATTACH` 的库也列出，否则用户会看到「表存在但在列表里找不到」。
-- **根节点没有变**：`parent = None` 仍然只返回当前连接库（`main`）的表/视图（v0.2.1 行为）。
-  目录层要显式请求：`parent.kind = CATALOG` 且不带名字（见 [grpc-conventions](../api/grpc-conventions.md)）。
+- 根节点在没有种类过滤时返回当前库（`main`）的表和视图。显式请求 `TRIGGER` 可列出库范围的触发器。
+  列出所有库使用无名字的 `CATALOG` 父节点（见 [grpc-conventions](../api/grpc-conventions.md)）。
 - **SQLite 没有 schema 层级，不伪造**：以 `SCHEMA` 为父节点、或对象引用里带 `schema`，
   一律 `capability.unsupported`（`UNIMPLEMENTED`）；也不会有空的 schema 节点。
   SQLite 同样没有序列，`SEQUENCE` 父节点一律报错。
@@ -176,7 +176,7 @@ MariaDB 没有「只读连接」概念，该原因在 MariaDB 上不会出现，
 
 ### 子节点顺序与分页
 
-每一层都由 `sqarvo_metadata::paginate_children` 分页，token 仍是 `v1:<offset>:<16 位指纹>`：
+目录对象按顺序扫描，驱动只保留请求页。各层共用快照指纹，未过滤列表的 token 仍是 `v1:<offset>:<16 位指纹>`：
 
 - **顺序**：先按种类（契约 `ObjectKind` 的声明顺序：表 → 视图 → 列 → 索引 → 触发器），
   再按限定名。**v0.2.1 的「只按名字排序」不再是规则**：视图现在排在所有表之后，
@@ -304,8 +304,7 @@ MariaDB 没有「只读连接」概念，该原因在 MariaDB 上不会出现，
 | `COLUMN` / `CATALOG` | `metadata.object_kind_unsupported`（种类用错，不是「不存在」） | — |
 | `SCHEMA` / `SEQUENCE` | `capability.unsupported`（SQLite 没有这一层） | — |
 
-- **索引、触发器也可取**：一个 database 内表/视图/索引/触发器共用一个命名空间，
-  因此 `name` 足以定位，不需要所属表；
+- 索引、触发器以 `catalog`、`kind`、`name` 定位。同名的表和触发器分别读取自己的原文。
 - **内部对象没有原文时明确报错**：`sqlite_autoindex_*`（`PRIMARY KEY` / `UNIQUE` 约束隐式
   创建的索引）的 `sql` 列是 NULL。此时返回 `capability.unsupported` 并说明「引擎内部对象
   没有保存的 DDL 原文」，**不返回空串、也不拼一段 `CREATE INDEX`**——这个名字是 SQLite
@@ -388,6 +387,7 @@ DDL **不截断**：`GetDdlResponse` 没有 `truncated` 字段，截断后调用
 | `schemas` | `false` | SQLite 没有 schema 层级 |
 | `row_editing` | `true` | `table_data()` 提供浏览、行编辑（update / delete）与插入（#85），见 ADR 0017 / 0019 |
 | `parameterized_statements` | `true` | `execute_parameterized`：值经 `rusqlite` 绑定，不拼进 SQL 文本 |
-| `ddl_generation` | `false` | 计划 v0.2.2 |
+| `ddl_generation` | `true` | 读取 `sqlite_master.sql` 原文 |
+| `metadata_triggers` | `true` | 目录级触发器列表和原文定义 |
 | `server_side_pagination` | `false` | 游标由驱动持有 |
 | `table_browse_sort_filter_total` | `true` | v0.2.3（#110）：排序 / 筛选 / offset / 精确计数已下推到 SQL，见「表浏览」与 ADR 0022 |

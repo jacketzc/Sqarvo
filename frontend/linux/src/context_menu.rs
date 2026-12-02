@@ -90,23 +90,8 @@ impl ContextMenu {
         label: Option<&str>,
         sections: impl IntoIterator<Item = Vec<Entry>>,
     ) -> Rc<Self> {
-        let group = gio::SimpleActionGroup::new();
-        let index: RefCell<Vec<(String, String)>> = RefCell::new(Vec::new());
-        let model = gio::Menu::new();
-        for entries in sections {
-            if label.is_none() {
-                fill(&model, &group, &index, entries);
-            } else if !entries.is_empty() {
-                let section = gio::Menu::new();
-                fill(&section, &group, &index, entries);
-                model.append_section(None, &section);
-            }
-        }
-
-        let popover = gtk::PopoverMenu::from_model(Some(&model));
-        if let Some(label) = label {
-            popover.update_property(&[gtk::accessible::Property::Label(label)]);
-        }
+        let menu = Self::build(label, sections);
+        let popover = &menu.popover;
         // 与系统右键菜单同一形态：无箭头、贴着点击点。
         popover.set_has_arrow(false);
         popover.set_parent(parent);
@@ -116,38 +101,88 @@ impl ContextMenu {
             1,
             1,
         )));
+        menu.detach_after_close(|popover| {
+            if popover.parent().is_some() {
+                popover.unparent();
+            }
+        });
+        popover.popup();
+        if label.is_some() {
+            label_native_menu_items(popover);
+        }
+        menu
+    }
+
+    /// Attach a compact command menu to a native dropdown trigger.
+    pub fn dropdown(button: &gtk::MenuButton, label: &str, entries: Vec<Entry>) -> Rc<Self> {
+        let menu = Self::build(Some(label), [entries]);
+        let popover = &menu.popover;
+        popover.set_has_arrow(false);
+        popover.set_position(gtk::PositionType::Bottom);
+        popover.add_css_class("table-tool-panel");
+        popover.add_css_class("table-tool-more");
+        popover.add_css_class("objects-action-dropdown");
+        button.set_popover(Some(popover));
+        let button = button.downgrade();
+        menu.detach_after_close(move |popover| {
+            if let Some(button) = button.upgrade()
+                && button.popover().as_ref() == Some(popover.upcast_ref())
+            {
+                button.set_popover(None::<&gtk::Popover>);
+            }
+        });
+        popover.connect_map(label_native_menu_items);
+        menu
+    }
+
+    fn build(label: Option<&str>, sections: impl IntoIterator<Item = Vec<Entry>>) -> Rc<Self> {
+        let group = gio::SimpleActionGroup::new();
+        let index: RefCell<Vec<(String, String)>> = RefCell::new(Vec::new());
+        let model = gio::Menu::new();
+        let popover = gtk::PopoverMenu::from_model(gio::MenuModel::NONE);
+        for entries in sections {
+            if label.is_none() {
+                fill(&model, &group, &index, &popover, entries);
+            } else if !entries.is_empty() {
+                let section = gio::Menu::new();
+                fill(&section, &group, &index, &popover, entries);
+                model.append_section(None, &section);
+            }
+        }
+
+        popover.set_menu_model(Some(&model));
+        if let Some(label) = label {
+            popover.update_property(&[gtk::accessible::Property::Label(label)]);
+        }
         // 动作只在这个菜单的解析范围里，名字一定找得到。
         popover.insert_action_group("ctx", Some(&group));
-        let menu = Rc::new(Self {
-            popover: popover.clone(),
+        Rc::new(Self {
+            popover,
             group,
             index: RefCell::new(index.into_inner()),
             closed_hooks: RefCell::new(Vec::new()),
-        });
-        {
-            let weak = Rc::downgrade(&menu);
-            popover.connect_closed(move |popover| {
-                // 见模块文档：closed 由 `gtk_popover_popdown()` 同步派发，此时条目还没
-                // 激活动作。摘控件树必须推迟到 idle，否则动作名解析不到（点了没反应）。
-                let popover = popover.clone();
-                let weak = weak.clone();
-                gtk::glib::idle_add_local_once(move || {
-                    popover.unparent();
-                    if let Some(menu) = weak.upgrade() {
-                        let hooks = menu.closed_hooks.borrow_mut().drain(..).collect::<Vec<_>>();
-                        drop(menu);
-                        for hook in hooks {
-                            hook();
-                        }
+        })
+    }
+
+    fn detach_after_close(self: &Rc<Self>, detach: impl Fn(&gtk::PopoverMenu) + 'static) {
+        let weak = Rc::downgrade(self);
+        let detach = Rc::new(detach);
+        self.popover.connect_closed(move |popover| {
+            // GTK closes the menu before dispatching the activated action.
+            let popover = popover.clone();
+            let weak = weak.clone();
+            let detach = Rc::clone(&detach);
+            gtk::glib::idle_add_local_once(move || {
+                detach(&popover);
+                if let Some(menu) = weak.upgrade() {
+                    let hooks = menu.closed_hooks.take();
+                    drop(menu);
+                    for hook in hooks {
+                        hook();
                     }
-                });
+                }
             });
-        }
-        popover.popup();
-        if label.is_some() {
-            label_native_menu_items(&popover);
-        }
-        menu
+        });
     }
 
     /// 菜单收起后的回调（在 idle 里执行；此时 popover 已经 `unparent`）。
@@ -206,6 +241,7 @@ fn fill(
     model: &gio::Menu,
     group: &gio::SimpleActionGroup,
     index: &RefCell<Vec<(String, String)>>,
+    popover: &gtk::PopoverMenu,
     entries: Vec<Entry>,
 ) {
     for entry in entries {
@@ -216,8 +252,16 @@ fn fill(
         action.set_enabled(entry.enabled);
         {
             let run = entry.run;
-            // 菜单收起由 `GtkPopoverMenu` 自己负责（原生行为），这里只执行动作。
-            action.connect_activate(move |_, _| run());
+            let popover = popover.downgrade();
+            action.connect_activate(move |_, _| {
+                // Activating the GAction directly bypasses GtkModelButton's dismissal.
+                if let Some(popover) = popover.upgrade()
+                    && popover.is_mapped()
+                {
+                    popover.popdown();
+                }
+                run();
+            });
         }
         group.add_action(&action);
         model.append_item(&gio::MenuItem::new(

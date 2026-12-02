@@ -385,10 +385,10 @@ MariaDB 在执行 DDL、`TRUNCATE` 和管理命令前会**先提交当前事务*
 |---|---|---|
 | 空（根） | 当前数据库的表 / 视图 / 序列 | `information_schema.TABLES`（`TABLE_SCHEMA = DATABASE()`） |
 | `CATALOG`（名字为空 = 目录层本身） | 本连接可见的库（database） | `information_schema.SCHEMATA` |
-| `CATALOG`（名字为库名） | 该库的表 / 视图 / 序列 | `information_schema.TABLES` |
+| `CATALOG`（名字为库名） | 该库的表 / 视图 / 序列，以及显式筛选的函数 / 过程 / 触发器 | `information_schema.TABLES` / `ROUTINES` / `TRIGGERS` |
 | `TABLE` | 列 / 索引 / 触发器 | `COLUMNS` / `STATISTICS`（按 `INDEX_NAME` 去重，含 `PRIMARY`）/ `TRIGGERS` |
 | `VIEW` | 列 | `COLUMNS` |
-| 列 / 索引 / 触发器 / 序列（叶子） | 无；请求子节点报 `metadata.object_kind_unsupported` | — |
+| 列 / 索引 / 触发器 / 序列 / 函数 / 过程（叶子） | 无；请求子节点报 `metadata.object_kind_unsupported` | — |
 
 - **`database` 就是 catalog**，**没有 schema 层级**：带 `schema` 的引用和 `SCHEMA` 父节点一律
   `capability.unsupported`，不伪造空 schema 层；
@@ -397,8 +397,8 @@ MariaDB 在执行 DDL、`TRUNCATE` 和管理命令前会**先提交当前事务*
   不需要额外的 `SHOW SEQUENCES`；
 - **触发器**：`information_schema.TRIGGERS` 只展示当前账号有 `TRIGGER` 权限的行，
   所以这里可能比真实触发器少，但不会伪造；
-- 根节点仍是「当前库的对象」（v0.2.1 行为），目录层要显式请求：`parent.kind = CATALOG`
-  且不带名字（见 [grpc-conventions](../api/grpc-conventions.md)）。
+- 根节点在没有种类过滤时返回当前库的表、视图和序列。函数、过程和目录级触发器通过
+  `filter.kinds` 显式请求。列出所有库使用无名字的 `CATALOG` 父节点（见 [grpc-conventions](../api/grpc-conventions.md)）。
 
 ### 跨库与权限
 
@@ -429,7 +429,7 @@ MariaDB 在执行 DDL、`TRUNCATE` 和管理命令前会**先提交当前事务*
 
 ### 子节点顺序与分页
 
-每一层都由 `sqarvo_metadata::paginate_children` 分页，token 仍是 `v1:<offset>:<16 位指纹>`：
+目录对象按顺序流式扫描，驱动只保留请求页。各层共用快照指纹，未过滤列表的 token 仍是 `v1:<offset>:<16 位指纹>`：
 
 - **顺序**：先按种类（表 → 视图 → 列 → 索引 → 序列/触发器…，即契约 `ObjectKind` 的声明顺序），
   再按限定名。**v0.2.1 的「只按名字排序」不再是规则**：视图排在表之后，前端不得假设全局字母序；
@@ -447,8 +447,8 @@ MariaDB 在执行 DDL、`TRUNCATE` 和管理命令前会**先提交当前事务*
 | 该数据库没有这一层（schema） | `capability.unsupported` | `UNIMPLEMENTED` |
 | 种类不适用于该操作（序列取列、叶子展开、视图当表展开） | `metadata.object_kind_unsupported` | `INVALID_ARGUMENT` |
 | `GetDdl` 对象不存在（`information_schema` 不可见） | `metadata.object_not_found` | `NOT_FOUND` |
-| `GetDdl` 的 `SHOW CREATE` 被服务端拒绝（1044/1142/1143） | `metadata.permission_denied` | `PERMISSION_DENIED` |
-| `GetDdl` 对索引 / 触发器 / 列等种类 | `metadata.object_kind_unsupported` | `INVALID_ARGUMENT` |
+| `GetDdl` 的 `SHOW CREATE` 被服务端拒绝，或不可见定义列为 NULL | `metadata.permission_denied` | `PERMISSION_DENIED` |
+| `GetDdl` 对索引 / 列等种类 | `metadata.object_kind_unsupported` | `INVALID_ARGUMENT` |
 
 元数据浏览用 `metadata.object_not_found`；表数据浏览/行编辑仍用
 `mariadb.object_not_found`（`BrowseTable` 的既有契约），两者由驱动显式翻译。
@@ -574,19 +574,19 @@ created TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 | `TABLE` | `SHOW CREATE TABLE` | 原文，2 列中的第 2 列（`Create Table`） |
 | `VIEW` | `SHOW CREATE VIEW` | 原文，**4 列**中的第 2 列（`Create View`）；第 3/4 列是 `character_set_client` / `collation_connection`，绝不能当 DDL |
 | `SEQUENCE` | `SHOW CREATE SEQUENCE` | 原文（MariaDB 10.3+ 序列以 `TABLE_TYPE='SEQUENCE'` 出现在 `TABLES`） |
+| `FUNCTION` / `PROCEDURE` / `TRIGGER` | 对应种类的 `SHOW CREATE` | 第 3 列的原文 |
 | `INDEX` | — | `metadata.object_kind_unsupported`：见下 |
-| `TRIGGER` / `COLUMN` / `CATALOG` | — | `metadata.object_kind_unsupported`（`SHOW CREATE TRIGGER` 的权限要求本版未覆盖） |
+| `COLUMN` / `CATALOG` | — | `metadata.object_kind_unsupported` |
 
-- **列的选择**：按**下标 1**（第 2 列）取，取完再校验文本以 `CREATE ` 开头且包含
-  ` TABLE ` / ` VIEW ` / ` SEQUENCE `——列错位（版本差异、误取字符集列）会报
-  `internal.error`，不会把非 DDL 文本当原文交付；
+- 驱动取定义列后校验 `CREATE` 前缀和对象种类。列错位或异常文本返回 `internal.error`。
 - **索引没有独立 DDL，本版明确报错而不拼装**：MariaDB 的索引定义是 `CREATE TABLE`
   的一部分，`ObjectRef` 又不携带所属表（`catalog` / `schema` / `name` / `kind`），
   无法唯一定位同库中重名的索引；拼出来的 `CREATE INDEX` 会丢前缀长度、索引类型、
   表达式索引、可见性等信息，比报错更危险。前端要展示索引定义时应读所属表的 DDL；
-- **权限与不存在**：先经 `information_schema` 判存在（不可见 → `metadata.object_not_found`），
-  库不可读（1044）→ `metadata.permission_denied`；`SHOW CREATE` 自身返回 1044/1142/1143
-  → `metadata.permission_denied`，1146/1051 → `metadata.object_not_found`；
+- 表、视图和序列先经 `information_schema` 校验具体种类。函数、过程和触发器直接用对应种类和库名
+  查询，定义权限由数据库校验。函数和过程即使可列出，也可能只返回 NULL 定义，此时报告
+  `metadata.permission_denied`。服务器按不存在结算的 1305、1360 等结果映射到
+  `metadata.object_not_found`。完整权限语义见 [SHOW CREATE PROCEDURE](https://mariadb.com/docs/server/reference/sql-statements/administrative-sql-statements/show/show-create-procedure) 和 [SHOW CREATE TRIGGER](https://mariadb.com/docs/server/reference/sql-statements/administrative-sql-statements/show/show-create-trigger)。
 - **长 DDL 不截断**：与 SQLite 一致，驱动原样返回；实际上限由 gRPC 消息上限（tonic 默认
   4 MiB）决定，超限时请求失败而不是返回半截文本。ADR 0007 的 64 KiB 是单元格规则，
   不适用于 DDL。
@@ -883,7 +883,8 @@ test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
 | `schemas` | `false` | MariaDB 没有独立 schema 层级 |
 | `row_editing` | `true` | `table_data()` 提供浏览、行编辑（update / delete）与插入（#85），见 ADR 0017 / 0019 |
 | `parameterized_statements` | `true` | `execute_parameterized`：值经协议绑定参数执行，不拼进 SQL 文本 |
-| `ddl_generation` | `false` | 计划用 `SHOW CREATE TABLE` 原文 |
+| `ddl_generation` | `true` | `SHOW CREATE` 原文 |
+| `metadata_functions` / `metadata_procedures` / `metadata_triggers` | `true` | 目录级列表和原文定义 |
 | `server_side_pagination` | `false` | 游标由驱动持有 |
 | `table_browse_sort_filter_total` | `true` | v0.2.3（#111）：排序 / 筛选 / offset / 总数下推到 SQL，见「表数据浏览」 |
 | `tls_verify_ca_chain_only` | `false` | 不支持「只校链、不校名」：`verify-ca` 归一化为 `verify-full`（ADR 0020） |
@@ -891,10 +892,7 @@ test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
 ## 未支持清单
 
 - 事务的隔离级别选择界面与 savepoint 对外 API（批内 savepoint 已用于行编辑）；
-- 元数据的 schema 层级（MariaDB 没有这一层，显式报 `capability.unsupported`）、
-  函数/存储过程/类型列表（`FUNCTION` / `PROCEDURE` / `TYPE` 父节点同样显式报错）；
-  DDL 查看（#83）按 v0.2.2 契约用 `SHOW CREATE TABLE` 原文
-  （`exact = true` + `source = DDL_SOURCE_DATABASE`，ADR 0019）；
+- 独立 schema 层级及用户自定义类型列表显式报 `capability.unsupported`。
 - 跨库的表数据**本版已支持**（#140 / ADR 0024）：`BrowseTable` / `ApplyRowChanges` /
   `InsertRows` 按请求里的 `ObjectRef.catalog` 拼限定名，`catalog` 缺省才回落会话默认库，
   驱动不执行 `USE`、不缓存「当前库」；

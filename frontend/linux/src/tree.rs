@@ -14,7 +14,7 @@ use gtk::glib::subclass::prelude::*;
 
 use crate::backend::metadata::{
     MetadataError, MetadataHub, NodePage, NodeView, PageSink, catalog_layer_parent, is_browsable,
-    kind_icon, kind_label,
+    kind_icon, kind_label, stored_object_capability,
 };
 use crate::browse::{ConnectionRegistry, ConnectionSnapshot, ConnectionState};
 use crate::l10n;
@@ -272,23 +272,32 @@ pub struct GroupCounts {
 
 /// 种类分组：客户端虚拟层（workspace-model §4）。
 ///
-/// 顺序固定为 `Tables` → `Views`；`Functions` / `Queries` 在 v0.2.3 不出现
-/// （没有驱动实现 / 没有已保存查询——不摆空分组）。
+/// Tables and Views are followed by the stored object classes supported by the session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum KindGroup {
     /// 表。
     Tables,
     /// 视图（含物化视图）。
     Views,
-    /// 函数 / 过程（后端还没有该种类的列表能力，v0.2.3.3 只画入口）。
+    /// Stored functions.
     Functions,
+    /// Stored procedures.
+    Procedures,
+    /// Catalog triggers.
+    Triggers,
     /// 已保存的查询（本版没有这一层，v0.2.3.3 只画入口）。
     Queries,
 }
 
 impl KindGroup {
     /// 分组的固定顺序（分组名是英文，与 `Tables` / `Views` 同一套写法）。
-    pub const ALL: [Self; 2] = [Self::Tables, Self::Views];
+    pub const ALL: [Self; 5] = [
+        Self::Tables,
+        Self::Views,
+        Self::Functions,
+        Self::Procedures,
+        Self::Triggers,
+    ];
 
     /// 分组名（与 workspace-model §4 的写法逐字一致；也是 QA 里的节点名）。
     #[must_use]
@@ -297,31 +306,51 @@ impl KindGroup {
             Self::Tables => "Tables",
             Self::Views => "Views",
             Self::Functions => "Functions",
+            Self::Procedures => "Procedures",
+            Self::Triggers => "Triggers",
             Self::Queries => "Queries",
         }
     }
 
     /// 该分组拉取时用的 `filter.kinds`；`None` = 后端还没有这个能力。
-    ///
-    /// `Functions` / `Queries` 只是**入口**（v0.2.3.3 先做 UI）：契约里没有对应
-    /// 种类的列表拉取，展开时如实写一行说明，不发请求、不摆假数据（§9）。
     #[must_use]
     pub fn kinds(self) -> Option<Vec<ObjectKind>> {
         match self {
             Self::Tables => Some(vec![ObjectKind::Table]),
             Self::Views => Some(vec![ObjectKind::View, ObjectKind::MaterializedView]),
-            Self::Functions | Self::Queries => None,
+            Self::Functions => Some(vec![ObjectKind::Function]),
+            Self::Procedures => Some(vec![ObjectKind::Procedure]),
+            Self::Triggers => Some(vec![ObjectKind::Trigger]),
+            Self::Queries => None,
         }
     }
 
     /// 某个对象种类是否属于该分组（搜索跳转的祖先判定用）。
     #[must_use]
     pub fn accepts(self, kind: ObjectKind) -> bool {
-        match self {
-            Self::Tables => kind == ObjectKind::Table,
-            Self::Views => matches!(kind, ObjectKind::View | ObjectKind::MaterializedView),
-            Self::Functions | Self::Queries => false,
+        Self::for_object_kind(kind) == Some(self)
+    }
+
+    /// Category for a concrete catalog object. Auxiliary child nodes have no category.
+    #[must_use]
+    pub fn for_object_kind(kind: ObjectKind) -> Option<Self> {
+        match kind {
+            ObjectKind::Table => Some(Self::Tables),
+            ObjectKind::View | ObjectKind::MaterializedView => Some(Self::Views),
+            ObjectKind::Function => Some(Self::Functions),
+            ObjectKind::Procedure => Some(Self::Procedures),
+            ObjectKind::Trigger => Some(Self::Triggers),
+            _ => None,
         }
+    }
+
+    fn required_capability(self) -> Option<&'static str> {
+        stored_object_capability(match self {
+            Self::Functions => ObjectKind::Function,
+            Self::Procedures => ObjectKind::Procedure,
+            Self::Triggers => ObjectKind::Trigger,
+            _ => return None,
+        })
     }
 
     /// 分组行的图标（与 `kind_icon` 的表 / 视图保持一致）。
@@ -330,7 +359,9 @@ impl KindGroup {
         match self {
             Self::Tables => "view-grid-symbolic",
             Self::Views => "view-reveal-symbolic",
-            Self::Functions => "system-run-symbolic",
+            Self::Functions => kind_icon(ObjectKind::Function),
+            Self::Procedures => kind_icon(ObjectKind::Procedure),
+            Self::Triggers => kind_icon(ObjectKind::Trigger),
             Self::Queries => "text-x-generic-symbolic",
         }
     }
@@ -342,6 +373,8 @@ impl KindGroup {
             Self::Tables => l10n::t("object_tree.kind_tables_empty"),
             Self::Views => l10n::t("object_tree.kind_views_empty"),
             Self::Functions => l10n::t("object_tree.kind_functions_empty"),
+            Self::Procedures => l10n::t("object_tree.kind_procedures_empty"),
+            Self::Triggers => l10n::t("object_tree.kind_triggers_empty"),
             Self::Queries => l10n::t("object_tree.kind_queries_empty"),
         }
     }
@@ -350,9 +383,8 @@ impl KindGroup {
     #[must_use]
     pub fn unsupported_note(self) -> Option<&'static str> {
         match self {
-            Self::Functions => Some(l10n::t("object_tree.kind_functions_unsupported")),
             Self::Queries => Some(l10n::t("object_tree.kind_queries_unsupported")),
-            Self::Tables | Self::Views => None,
+            _ => None,
         }
     }
 }
@@ -550,8 +582,6 @@ enum MenuItem {
     RefreshGroup,
     /// 重读该库 / schema 已展开的分组与子对象层。
     RefreshCatalog,
-    /// 打开表 / 视图。
-    Open,
     /// 转储表：建表语句 + 全部数据的 INSERT（只有表节点有）。
     DumpTable,
 }
@@ -566,7 +596,6 @@ impl MenuItem {
             Self::DeleteSaved => "delete-connection",
             Self::RefreshGroup => "refresh-group",
             Self::RefreshCatalog => "refresh-catalog",
-            Self::Open => "open-object",
             Self::DumpTable => "dump-table",
         }
     }
@@ -581,7 +610,6 @@ impl MenuItem {
             Self::DeleteSaved => l10n::t("object_tree.ctx_menu_delete_saved"),
             Self::RefreshGroup => l10n::t("object_tree.ctx_menu_refresh_group"),
             Self::RefreshCatalog => l10n::t("object_tree.ctx_menu_refresh_catalog"),
-            Self::Open => l10n::t("object_tree.ctx_menu_open"),
             Self::DumpTable => l10n::t("object_tree.ctx_menu_dump_table"),
         }
     }
@@ -898,6 +926,7 @@ pub struct TreePanel {
     search_errors: RefCell<Vec<String>>,
     /// 当前打开的右键菜单（同一时刻只有一个）。
     context_menu: RefCell<Option<Rc<crate::context_menu::ContextMenu>>>,
+    object_commands: RefCell<Option<Rc<crate::object_commands::Commands>>>,
     health: Cell<TreeHealth>,
     callbacks: TreeCallbacks,
     /// 最近一次展开一层的耗时（毫秒；QA 与 PR 里报告用）。
@@ -1379,6 +1408,7 @@ impl TreePanel {
             search_connections: Cell::new(0),
             search_errors: RefCell::new(Vec::new()),
             context_menu: RefCell::new(None),
+            object_commands: RefCell::new(None),
             health: Cell::new(TreeHealth::Idle),
             callbacks,
             last_expand_ms: Cell::new(0),
@@ -1890,7 +1920,16 @@ impl TreePanel {
     /// Reuse the tree's scoped group cache. Only an explicit unsupported response removes
     /// a group from a loaded container; empty or failed lists still have their group row.
     pub fn supports_group(&self, target: &ActionTarget, group: KindGroup) -> bool {
-        if group.kinds().is_none() {
+        if group == KindGroup::Queries {
+            return false;
+        }
+        if group.required_capability().is_some_and(|capability| {
+            !self.registry().is_some_and(|registry| {
+                registry
+                    .session_for_key(&target.profile_id)
+                    .is_some_and(|session| registry.session_supports(&session, capability))
+            })
+        }) {
             return false;
         }
         let Some(scope) = target.scope.as_ref() else {
@@ -2117,7 +2156,7 @@ impl TreePanel {
             match group {
                 KindGroup::Tables => tables = Some(loaded),
                 KindGroup::Views => views = Some(loaded),
-                KindGroup::Functions | KindGroup::Queries => continue,
+                _ => continue,
             }
             complete &= done;
         }
@@ -2353,7 +2392,8 @@ impl TreePanel {
                 && let Some((item, _)) = panel.pointer_row(x, y)
                 && let Some(tree_row) = panel.tree_row(item.position())
                 && let Some(row) = panel.row_of(&tree_row)
-                && !Self::menu_items(&row).is_empty()
+                && (!Self::menu_items(&row).is_empty()
+                    || Self::object_command_target(&row).is_some())
             {
                 gesture.set_state(gtk::EventSequenceState::Claimed);
                 panel.select_position(item.position(), SelectionOrigin::ContextMenu);
@@ -3453,7 +3493,14 @@ impl TreePanel {
                 // 分组行本身是静态的（0 次 RPC）。v0.2.3.3 起**不随 catalog 一起展开**：
                 // 双击库之后用户注意力在 `Objects` 页（那里已经列出表），树里的分组保持
                 // 收起，点哪一组才发那一次的 `filter.kinds`。
-                for group in KindGroup::ALL {
+                let registry = self.registry();
+                for group in KindGroup::ALL.into_iter().filter(|group| {
+                    group.required_capability().is_none_or(|capability| {
+                        registry.as_ref().is_some_and(|registry| {
+                            registry.session_supports(&parent.session_id, capability)
+                        })
+                    })
+                }) {
                     level.store.append(&NodeObject::in_level(
                         Row::Group(GroupRow {
                             key: level.key().to_owned(),
@@ -3465,7 +3512,7 @@ impl TreePanel {
                 }
                 level.exhausted.set(true);
                 eprintln!(
-                    "[tree] t=+{}ms 展开 {}：建立 {} 个分组（Tables / Views，保持收起）",
+                    "[tree] t=+{}ms 展开 {}：建立 {} 个分组（保持收起）",
                     crate::qa::elapsed_ms(),
                     level.label,
                     level.store.n_items()
@@ -4043,21 +4090,8 @@ impl TreePanel {
             Row::Group(_) => vec![MenuItem::RefreshGroup],
             Row::Object(node) => match node.kind {
                 ObjectKind::Catalog | ObjectKind::Schema => vec![MenuItem::RefreshCatalog],
-                ObjectKind::Table => {
-                    // 表：打开 + 转储表（v0.2.5）。转储读的是整表已提交的值，
-                    // 不依赖标签，也不需要先打开。
-                    vec![MenuItem::Open, MenuItem::DumpTable]
-                }
-                kind => {
-                    // 视图 / 其它对象只保留「打开」：DDL 由信息面板的 [DDL] 页查看
-                    // （v0.2.3.2，ADR 0025 动作目录同步）。视图没有「转储」：
-                    // 往视图 INSERT 的语义取决于数据库，不能假装成可重放的数据。
-                    if is_browsable(kind) {
-                        vec![MenuItem::Open]
-                    } else {
-                        Vec::new()
-                    }
-                }
+                ObjectKind::Table => vec![MenuItem::DumpTable],
+                _ => Vec::new(),
             },
             Row::Note(_) => Vec::new(),
         }
@@ -4119,11 +4153,6 @@ impl TreePanel {
                 let node = node.clone();
                 Rc::new(move || panel.reload_container(&node))
             }
-            (MenuItem::Open, Row::Object(node)) => {
-                let open = Rc::clone(&self.callbacks.open);
-                let node = node.clone();
-                Rc::new(move || open(node.clone()))
-            }
             (MenuItem::DumpTable, Row::Object(node)) => {
                 // 驱动 ID 从连接注册表按会话查（决定 SQL 的引号风格），
                 // 父控件用树自己的根：对话框由导出流程弹，属于这个窗口。
@@ -4144,6 +4173,18 @@ impl TreePanel {
             // `menu_items` 只给对应的行种类发条目（单测锁着）；这里是兜底。
             _ => Rc::new(|| {}),
         }
+    }
+
+    pub(crate) fn set_object_commands(&self, commands: Rc<crate::object_commands::Commands>) {
+        self.object_commands.replace(Some(commands));
+    }
+
+    fn object_command_target(row: &Row) -> Option<crate::object_commands::Target> {
+        let Row::Object(node) = row else { return None };
+        if !crate::backend::metadata::ddl_supported(node.kind) {
+            return None;
+        }
+        crate::object_commands::Target::one(node.reference.clone())
     }
 
     /// 按行种类显示右键菜单（workspace-model §4：行内不放工具按钮）。
@@ -4170,36 +4211,57 @@ impl TreePanel {
         }
         // 原生 `GtkPopoverMenu`：与系统右键菜单（SQL 编辑器那一套）同一外观与键盘操作。
         // 条目动作挂在本模块现建的 action group 上（`context_menu` 模块里解释过为什么）。
-        let entries: Vec<crate::context_menu::Entry> = Self::menu_items(&row)
-            .into_iter()
-            .map(|item| {
-                let label = item.label();
-                let action = self.menu_action(item, &row);
-                let owner = Rc::clone(&owner);
-                let path = Rc::clone(&path);
-                let panel = Rc::downgrade(self);
-                crate::context_menu::Entry::action(
-                    label,
-                    true,
-                    Rc::new(move || {
-                        let Some(panel) = panel.upgrade() else {
-                            return;
-                        };
-                        let menu = panel.context_menu.borrow().as_ref().cloned();
-                        if let Some(menu) = menu {
-                            menu.popdown();
-                        }
-                        if panel.captured_path_available(&owner, &path) {
-                            action();
-                        } else {
-                            panel.show_hint(l10n::t("object_tree.target_unavailable"));
-                        }
-                    }),
-                )
-                .with_id(item.action_id())
-            })
-            .collect();
-        let menu = crate::context_menu::ContextMenu::popup(anchor, x, y, entries);
+        let mut entries = Vec::new();
+        let mut label = None;
+        if let Some(target) = Self::object_command_target(&row)
+            && let Some(commands) = self.object_commands.borrow().as_ref()
+        {
+            label = Some(l10n::t("objects_page.row_menu"));
+            let panel = Rc::downgrade(self);
+            let (owner, path) = (Rc::clone(&owner), Rc::clone(&path));
+            let started = self.path_request_stamps(&path);
+            let search_generation = self.search_generation.get();
+            entries.extend(commands.entries(
+                target,
+                Rc::new(move || {
+                    panel.upgrade().is_some_and(|panel| {
+                        panel.search_generation.get() == search_generation
+                            && panel.captured_path_available(&owner, &path)
+                            && panel.path_request_stamps(&path) == started
+                    })
+                }),
+            ));
+        }
+        entries.extend(Self::menu_items(&row).into_iter().map(|item| {
+            let label = item.label();
+            let action = self.menu_action(item, &row);
+            let owner = Rc::clone(&owner);
+            let path = Rc::clone(&path);
+            let panel = Rc::downgrade(self);
+            crate::context_menu::Entry::action(
+                label,
+                true,
+                Rc::new(move || {
+                    let Some(panel) = panel.upgrade() else {
+                        return;
+                    };
+                    if panel.captured_path_available(&owner, &path) {
+                        action();
+                    } else {
+                        panel.show_hint(l10n::t("object_tree.target_unavailable"));
+                    }
+                }),
+            )
+            .with_id(item.action_id())
+        }));
+        if entries.is_empty() {
+            return;
+        }
+        let menu = if label.is_some() {
+            crate::context_menu::ContextMenu::popup_sections(anchor, x, y, label, [entries])
+        } else {
+            crate::context_menu::ContextMenu::popup(anchor, x, y, entries)
+        };
         eprintln!("[tree] 已打开资源菜单");
         {
             // 只清自己那一份：`closed` 是异步派发的，新菜单可能已经装进字段了。
@@ -4216,6 +4278,60 @@ impl TreePanel {
             });
         }
         self.context_menu.replace(Some(menu));
+    }
+
+    fn path_request_stamps(&self, path: &[NodeObject]) -> Vec<Option<Instant>> {
+        let levels = self.levels.borrow();
+        path.iter()
+            .map(|node| node.level().and_then(|id| levels.get(&id)?.started.get()))
+            .collect()
+    }
+
+    pub(crate) fn refresh_object_scope(
+        self: &Rc<Self>,
+        profile: &str,
+        target: &crate::object_commands::Target,
+    ) {
+        use crate::object_commands::same_scope;
+        let ids: Vec<_> = self
+            .levels
+            .borrow()
+            .values()
+            .filter_map(|level| {
+                if level.key() != profile
+                    || level.session.as_deref() != Some(&target.scope.session_id)
+                {
+                    return None;
+                }
+                let matches = match &level.source {
+                    LevelSource::Group { parent, group, .. } => {
+                        same_scope(parent, &target.scope)
+                            && group.kinds().is_some_and(|kinds| {
+                                kinds.iter().any(|kind| target.kinds.contains(kind))
+                            })
+                    }
+                    LevelSource::Children { parent, .. } => {
+                        // A trigger selected under a table can also be present in the catalog group.
+                        object_scope(parent).is_some_and(|scope| same_scope(&scope, &target.scope))
+                            && (0..level.store.n_items()).any(|position| {
+                                level
+                                    .store
+                                    .item(position)
+                                    .and_downcast::<NodeObject>()
+                                    .is_some_and(|node| {
+                                        matches!(node.row(), Row::Object(node)
+                                    if target.objects.contains(&node.reference))
+                                    })
+                            })
+                    }
+                    _ => false,
+                };
+                matches.then_some(level.id)
+            })
+            .collect();
+        for id in ids {
+            self.reload_level(id);
+        }
     }
 
     fn captured_path_available(&self, owner: &ConnectionSnapshot, path: &[NodeObject]) -> bool {
@@ -6087,19 +6203,26 @@ mod tests {
 
     #[test]
     fn group_kinds_follow_workspace_model() {
-        // 顺序固定 Tables → Views → Functions → Queries（v0.2.3.3 补齐后两个入口）。
-        assert_eq!(KindGroup::ALL.map(KindGroup::label), ["Tables", "Views"]);
+        assert_eq!(
+            KindGroup::ALL.map(KindGroup::label),
+            ["Tables", "Views", "Functions", "Procedures", "Triggers",]
+        );
         assert_eq!(KindGroup::Tables.kinds(), Some(vec![ObjectKind::Table]));
         assert_eq!(
             KindGroup::Views.kinds(),
             Some(vec![ObjectKind::View, ObjectKind::MaterializedView])
         );
-        // Functions / Queries 只有入口：没有列表能力，展开时是「尚未实现」的说明行。
-        for group in [KindGroup::Functions, KindGroup::Queries] {
-            assert!(group.kinds().is_none(), "{group:?}");
-            assert!(group.unsupported_note().is_some(), "{group:?}");
-            assert!(!group.accepts(ObjectKind::Table), "{group:?}");
-        }
+        assert_eq!(
+            KindGroup::Functions.kinds(),
+            Some(vec![ObjectKind::Function])
+        );
+        assert_eq!(
+            KindGroup::Procedures.kinds(),
+            Some(vec![ObjectKind::Procedure])
+        );
+        assert_eq!(KindGroup::Triggers.kinds(), Some(vec![ObjectKind::Trigger]));
+        assert!(KindGroup::Queries.kinds().is_none());
+        assert!(KindGroup::Queries.unsupported_note().is_some());
         assert!(KindGroup::Tables.accepts(ObjectKind::Table));
         assert!(!KindGroup::Tables.accepts(ObjectKind::View));
         assert!(KindGroup::Views.accepts(ObjectKind::MaterializedView));
@@ -6237,9 +6360,9 @@ mod tests {
         }
         // 表：打开 + 转储表（v0.2.5）；视图没有「转储」（往视图 INSERT 不可重放）。
         let table = view("orders", ObjectKind::Table, "db1", "");
-        assert_eq!(labels(&Row::Object(table)), ["打开", "转储表…"]);
+        assert_eq!(labels(&Row::Object(table)), ["转储表…"]);
         let view_node = view("v_orders", ObjectKind::View, "db1", "");
-        assert_eq!(labels(&Row::Object(view_node)), ["打开"]);
+        assert!(labels(&Row::Object(view_node)).is_empty());
         // 分组仍是「刷新这一组」。
         assert_eq!(
             labels(&group("k1", KindGroup::Tables, "db1")),

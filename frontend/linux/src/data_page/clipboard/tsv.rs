@@ -4,7 +4,7 @@ pub(crate) const MAX_BYTES: usize = 1024 * 1024;
 pub(crate) const MAX_ROWS: usize = 500;
 pub(crate) const MAX_COLUMNS: usize = 128;
 pub(crate) const MAX_CELLS: usize = 4096;
-pub(super) const MAX_FIELD: usize = 64 * 1024;
+pub(crate) const MAX_FIELD: usize = 64 * 1024;
 const NULL: &str = r"\N";
 
 #[derive(Debug, PartialEq, Eq)]

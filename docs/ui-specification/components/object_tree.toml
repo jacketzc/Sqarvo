@@ -203,12 +203,12 @@ evidence = "tests/ui/linux/test_04_tree.py::test_navigation_pointer_and_filter�
 [[component]]
 id = "object_tree.tree.row.group"
 parent = "object_tree.tree.row"
-display_name = "资源分类行（Tables / Views）"
+display_name = "资源分类行"
 kind = "row"
 status = "active"
-style.icon = ["tree.group.tables", "tree.group.views"]
+style.icon = ["tree.group.tables", "tree.group.views", "object.function", "object.trigger"]
 a11y.name = "（行内容：分组名）"
-impl_notes = ["在树中隐藏未实现的 Functions、Queries 和驱动明确返回能力不支持的分类。"]
+impl_notes = ["按 Tables、Views、Functions、Procedures、Triggers 顺序列出当前连接支持的分类。SQLite 包含触发器，MariaDB 包含函数、过程和触发器。"]
 
 [[component.interaction]]
 trigger = "click"
@@ -230,18 +230,18 @@ source = "src/tree.rs::TreePanel::finish_page"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "e84e410ff316"
-evidence = "tests/ui/linux/test_04_tree.py::test_navigation_pointer_and_filter：分类双击一次 Objects 请求；tests/ui/linux/test_04_tree.py::test_local_refresh_error_can_retry_while_filtered：未实现分类隐藏、可用空组、读取失败与重试。"
+spec_hash = "c60752b65aa6"
+evidence = "test_39_object_categories.py 与 s25_mariadb_objects_probe.py 验证两种驱动的分类能力、真实分类及数据库权限范围。"
 
 [[component]]
 id = "object_tree.tree.row.object"
 parent = "object_tree.tree.row"
-display_name = "表 / 视图行"
+display_name = "资源对象行"
 kind = "row"
 status = "active"
-style.icon = ["object.table", "object.view"]
+style.icon = ["object.table", "object.view", "object.function", "object.trigger"]
 a11y.name = "（行内容：对象名；可访问描述：种类）"
-impl_notes = ["表和视图是叶节点。表信息仍在 Inspector 中显示字段、索引和触发器；数据网格列菜单提供字段详情。"]
+impl_notes = ["表、视图、函数、过程和触发器在导航分类中均为叶节点。表信息在 Inspector 中显示字段、索引和触发器，数据网格列菜单提供字段详情。"]
 
 [[component.interaction]]
 trigger = "click"
@@ -257,8 +257,8 @@ source = "src/tree.rs::TreePanel::activate_row"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "14e25eb60c1e"
-evidence = "tests/ui/linux/test_16_workspace_context.py::test_navigation_target_and_clear_selection：不同档案的同名表、复用、刷新后新身份；table_and_view_remain_leaf_nodes_even_with_metadata_children 单测确认叶节点。"
+spec_hash = "8d91fbc4e50d"
+evidence = "s25_mariadb_objects_probe.py 验证同名函数、过程、触发器归属及实际 DDL，test_16_workspace_context.py 验证同名表的工作区归属。"
 
 [[component]]
 id = "object_tree.tree.row.field"
@@ -439,13 +439,13 @@ style.slot = "overlay"
 [[component.interaction]]
 trigger = "right_click"
 precondition = "资源行有可用动作"
-result = "先更新逻辑选择，再用捕获的档案、会话及完整资源路径显示相应菜单，不切换固定 Objects。执行时重新校验目标。"
+result = "先更新逻辑选择，再用捕获的档案、会话及完整资源路径显示相应菜单，不切换固定 Objects。对象行使用与 Objects 相同的命令及能力判断；执行与异步回执均重新校验目标。"
 source = "src/tree.rs::TreePanel::show_context_menu"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "6458470b0761"
-evidence = "tests/ui/linux/test_04_tree.py::test_navigation_pointer_and_filter：分类真实右键保留查询；tests/ui/linux/test_16_workspace_context.py::test_navigation_target_and_clear_selection：捕获菜单身份、失效后拒绝。"
+spec_hash = "fa4591f5eb63"
+evidence = "test_39_object_commands.py 验证树与 Objects 使用同源菜单及真实剪贴板，test_16_workspace_context.py 验证捕获旧菜单后按完整对象身份执行或拒绝。"
 
 [[component]]
 id = "object_tree.ctx_menu.connect_saved"
@@ -641,13 +641,13 @@ style.metrics = ["font_ui"]
 [[component.interaction]]
 trigger = "click"
 precondition = "表 / 视图节点"
-result = "与双击同一条路径打开数据标签"
-source = "src/tree.rs:3266、src/tree.rs:3305"
+result = "树、Objects、双击和回车经共享命令打开或复用完整对象身份对应的数据标签。"
+source = "src/object_commands.rs::Commands::execute"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "f9ef4e1e4ff3"
-evidence = "tests/ui/linux/test_16_workspace_context.py::test_navigation_target_and_clear_selection：真实表资源菜单打开、复用、两条同名表不串及旧目标拒绝。"
+spec_hash = "9a503ce675e7"
+evidence = "test_39_object_commands.py 与 test_16_workspace_context.py 验证同一对象重复打开复用、跨档案同名和旧对象拒绝。"
 
 [[component]]
 id = "object_tree.ctx_menu.dump_table"
@@ -808,3 +808,51 @@ source = "src/tree.rs::TreePanel::search_now"
 state = "done"
 spec_hash = "2de772b8ab1b"
 evidence = "test_04_tree.py::test_navigation_pointer_and_filter：空关键词禁用，显式菜单操作才派发 MetadataHub 请求，返回本地保留关键词。隔离 GTK 的 late_remote_responses_leave_new_local_projection_untouched 验证迟到回包。"
+
+[[component]]
+id = "object_tree.ctx_menu.commands"
+parent = "object_tree.ctx_menu"
+display_name = "公共对象命令"
+kind = "item"
+status = "active"
+a11y.name = "查看 DDL / 复制名称 / 复制限定名称 / 复制 DDL / 刷新"
+style.slot = "overlay"
+style.metrics = ["font_ui"]
+impl_notes = [
+  "按稳定的档案、会话、库、Schema、种类和原始对象名派发。DDL 命令随能力开放，实际读取由数据库权限控制。",
+  "批量复制仅使用 Objects 当前可见的已选行。限定名称按连接方言引用标识符。异步复制时验证捕获目标和最新复制动作，剪贴板超限时保留原值。",
+  "新建、设计、重命名、删除等待 SchemaService 与设计工作区接入。"
+]
+
+[[component.interaction]]
+trigger = "click"
+precondition = "对象身份仍有效；查看 DDL 或复制 DDL 需要单一对象及读取能力"
+result = "复制真实名称或 DDL，打开只读 DDL 对话框，或刷新该范围的 Objects、已展开树分类和相关 Inspector。实际权限拒绝保留原有剪贴板。"
+source = "src/object_commands.rs::Commands::execute"
+
+[component.sync.linux]
+state = "done"
+spec_hash = "58af497902a3"
+evidence = "test_39_object_commands.py 验证多选和过滤后的目标、剪贴板、真实 DDL、精确刷新与事务草稿保留。s25_mariadb_objects_probe.py 验证权限拒绝保留旧剪贴板。"
+
+[[component]]
+id = "object_tree.ctx_menu.commands.ddl"
+parent = "object_tree.ctx_menu.commands"
+display_name = "对象 DDL 对话框"
+kind = "container"
+status = "active"
+native_control = "gtk:AdwDialog / GtkTextView"
+style.slot = "dialogs"
+style.metrics = ["workspace_target_width", "workspace_target_height", "font_panel"]
+a11y.name = "查看 DDL"
+
+[[component.interaction]]
+trigger = "load"
+precondition = "从树或 Objects 明确请求查看单个对象的 DDL"
+result = "在只读面板显示真实数据库定义；显示加载、无内容或读取失败，过期回执不展示。"
+source = "src/object_commands.rs::Commands::view_ddl"
+
+[component.sync.linux]
+state = "done"
+spec_hash = "a79c831d877a"
+evidence = "test_39_object_commands.py 验证 SQLite DDL 原文，s25_mariadb_objects_probe.py 验证 MariaDB 受限账号查看 DDL 的真实拒绝。"

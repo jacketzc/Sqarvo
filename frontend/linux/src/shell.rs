@@ -476,6 +476,7 @@ impl ToolbarTarget {
 }
 
 type BrowseKind = Rc<dyn Fn(KindShortcut, ToolbarTarget)>;
+const CATEGORY_COUNT: usize = 5;
 
 pub struct Toolbar {
     layout_shell: Rc<RefCell<Weak<Shell>>>,
@@ -489,15 +490,15 @@ pub struct Toolbar {
     connect: gtk::Button,
     new_query: gtk::Button,
     action_labels: [gtk::Label; 2],
-    categories: [gtk::Button; 2],
+    categories: [gtk::Button; CATEGORY_COUNT],
     more: gtk::MenuButton,
     more_menu: gtk::PopoverMenu,
-    more_actions: [gio::SimpleAction; 2],
+    more_actions: [gio::SimpleAction; CATEGORY_COUNT],
     target_label: gtk::Label,
     target: RefCell<ToolbarTarget>,
     menu_target: RefCell<Option<ToolbarTarget>>,
-    supported: Cell<[bool; 2]>,
-    overflow: Cell<[bool; 2]>,
+    supported: Cell<[bool; CATEGORY_COUNT]>,
+    overflow: Cell<[bool; CATEGORY_COUNT]>,
     active: Cell<Option<KindShortcut>>,
     backend_ready: Cell<bool>,
     workspace_ready: Cell<bool>,
@@ -507,7 +508,13 @@ pub struct Toolbar {
 }
 
 impl Toolbar {
-    pub const KINDS: [KindShortcut; 2] = [KindShortcut::Tables, KindShortcut::Views];
+    pub const KINDS: [KindShortcut; CATEGORY_COUNT] = [
+        KindShortcut::Tables,
+        KindShortcut::Views,
+        KindShortcut::Functions,
+        KindShortcut::Procedures,
+        KindShortcut::Triggers,
+    ];
 
     pub fn new(on_connect: Rc<dyn Fn()>, on_kind: BrowseKind) -> Rc<Self> {
         let horizontal = gtk::Orientation::Horizontal;
@@ -585,7 +592,7 @@ impl Toolbar {
         more.set_popover(Some(&more_menu));
         kinds.append(&more);
         let menu_actions = gio::SimpleActionGroup::new();
-        let more_actions = ["tables", "views"].map(|name| {
+        let more_actions = ["tables", "views", "functions", "procedures", "triggers"].map(|name| {
             let action = gio::SimpleAction::new_stateful(name, None, &false.to_variant());
             menu_actions.add_action(&action);
             action
@@ -654,8 +661,8 @@ impl Toolbar {
             target_label,
             target: RefCell::default(),
             menu_target: RefCell::default(),
-            supported: Cell::new([true; 2]),
-            overflow: Cell::new([false; 2]),
+            supported: Cell::new([true, true, false, false, false]),
+            overflow: Cell::new([false; CATEGORY_COUNT]),
             active: Cell::new(None),
             backend_ready: Cell::new(false),
             workspace_ready: Cell::new(false),
@@ -761,7 +768,7 @@ impl Toolbar {
     pub fn update_target(
         &self,
         target: ToolbarTarget,
-        supported: [bool; 2],
+        supported: [bool; CATEGORY_COUNT],
         display: Option<&str>,
         details: Option<&str>,
     ) -> String {
@@ -819,9 +826,15 @@ impl Toolbar {
             }
             _ => Some(l10n::t("object_tree.target_database_required")),
         };
-        for (i, key) in ["shell.tooltip_kind_tables", "shell.tooltip_kind_views"]
-            .into_iter()
-            .enumerate()
+        for (i, key) in [
+            "shell.tooltip_kind_tables",
+            "shell.tooltip_kind_views",
+            "shell.tooltip_kind_functions",
+            "shell.tooltip_kind_procedures",
+            "shell.tooltip_kind_triggers",
+        ]
+        .into_iter()
+        .enumerate()
         {
             self.categories[i].set_sensitive(reason.is_none());
             let message = reason.unwrap_or_else(|| l10n::t(key));
@@ -941,7 +954,7 @@ impl Toolbar {
         self.apply_active();
     }
 
-    fn rebuild_more(&self, overflow: [bool; 2]) {
+    fn rebuild_more(&self, overflow: [bool; CATEGORY_COUNT]) {
         let model = gio::Menu::new();
         for (i, kind) in Self::KINDS
             .into_iter()
@@ -1351,7 +1364,7 @@ mod tests {
             let long_target = "long connection name ".repeat(50);
             toolbar.update_target(
                 ToolbarTarget::default(),
-                [true, true],
+                [true, true, false, false, false],
                 Some(&long_target),
                 None,
             );
@@ -1367,7 +1380,7 @@ mod tests {
 
             toolbar.update_target(
                 ToolbarTarget::default(),
-                [true, false],
+                [true, false, false, false, false],
                 Some(&long_target),
                 None,
             );
@@ -1384,7 +1397,7 @@ mod tests {
 
             toolbar.update_target(
                 ToolbarTarget::default(),
-                [false, false],
+                [false; CATEGORY_COUNT],
                 Some(&long_target),
                 None,
             );

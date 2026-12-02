@@ -43,7 +43,7 @@ header_height = 44
 transaction_popover_top_margin = 64
 toolbar_height = 44   # 44 × 1.0 = 44
 toolbar_button_height = 32
-# 表数据页独立顶部工具栏
+# 表数据页与 Objects 顶部工具栏共用高度和圆角
 table_top_height = 36
 table_top_button = 28
 table_tool_button_radius = 5

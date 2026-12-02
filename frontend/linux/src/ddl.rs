@@ -182,6 +182,27 @@ pub struct DdlPanel {
     trigger_actions: Option<TriggerDdlActions>,
 }
 
+/// A retired metadata route settles a dialog that was still waiting for its reply.
+struct GuardedLoad {
+    panel: std::rc::Weak<DdlPanel>,
+    token: LoadToken,
+}
+
+impl Drop for GuardedLoad {
+    fn drop(&mut self) {
+        if let Some(panel) = self.panel.upgrade()
+            && panel.epoch.accepts(self.token, panel.token.get())
+            && panel.state.get() == DdlState::Loading
+        {
+            panel.set_state(
+                DdlState::Error,
+                l10n::t("data_page.ddl_no_session_title"),
+                l10n::t("data_page.ddl_no_session_desc"),
+            );
+        }
+    }
+}
+
 struct TriggerDdlActions {
     copy: gtk::Button,
     retry: gtk::Button,
@@ -349,6 +370,15 @@ impl DdlPanel {
     /// `token` 由调用方从共用的 [`LoadEpoch`] 开启：换对象 / 换子页 / 刷新 / 断连后，
     /// 这条请求的成功与错误响应都会被 [`Self::finish`] 丢弃。
     pub fn show_for(self: &Rc<Self>, node: NodeView, token: LoadToken) {
+        self.show_guarded(node, token, None);
+    }
+
+    pub(crate) fn show_guarded(
+        self: &Rc<Self>,
+        node: NodeView,
+        token: LoadToken,
+        guard: Option<crate::object_commands::Guard>,
+    ) {
         self.warning.set_visible(false);
         self.warning.set_text("");
         self.buffer().set_text("");
@@ -374,11 +404,16 @@ impl DdlPanel {
             return;
         };
         let weak = Rc::downgrade(self);
+        let request = guard.as_ref().map(|_| GuardedLoad {
+            panel: weak.clone(),
+            token,
+        });
         hub.request_ddl(
             node.reference.clone(),
             Rc::new(move |result| {
+                let _request = &request;
                 if let Some(panel) = weak.upgrade() {
-                    panel.finish(&node, token, result);
+                    panel.finish(&node, token, result, guard.as_ref());
                 }
             }),
         );
@@ -405,6 +440,7 @@ impl DdlPanel {
         node: &NodeView,
         token: LoadToken,
         result: Result<DdlView, MetadataError>,
+        guard: Option<&crate::object_commands::Guard>,
     ) {
         // 有效性校验必须先于任何控件写入：迟到响应（含错误响应）不能污染当前面板。
         if !self.epoch.accepts(token, self.token.get())
@@ -416,6 +452,14 @@ impl DdlPanel {
                 token.0,
                 kind_label(node.kind),
                 node.path_label()
+            );
+            return;
+        }
+        if guard.is_some_and(|current| !current()) {
+            self.set_state(
+                DdlState::Error,
+                l10n::t("object_tree.target_unavailable"),
+                "",
             );
             return;
         }

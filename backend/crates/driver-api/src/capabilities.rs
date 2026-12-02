@@ -69,6 +69,12 @@ pub struct Capabilities {
     /// `catalog` 由驱动返回 `capability.unsupported`，**不静默忽略**。
     /// 文件型驱动（SQLite）为 `false`。
     pub session_catalog_switch: bool,
+    /// List stored functions by catalog and read their native definitions.
+    pub metadata_functions: bool,
+    /// List stored procedures by catalog and read their native definitions.
+    pub metadata_procedures: bool,
+    /// List triggers by catalog and read their native definitions.
+    pub metadata_triggers: bool,
 }
 
 impl Capabilities {
@@ -117,6 +123,15 @@ impl Capabilities {
         }
         if self.session_catalog_switch {
             names.push("session_catalog_switch");
+        }
+        if self.metadata_functions {
+            names.push("metadata_functions");
+        }
+        if self.metadata_procedures {
+            names.push("metadata_procedures");
+        }
+        if self.metadata_triggers {
+            names.push("metadata_triggers");
         }
         names
     }

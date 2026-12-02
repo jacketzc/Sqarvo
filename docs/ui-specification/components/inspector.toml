@@ -43,7 +43,7 @@ source = "src/shell.rs:249、src/shell.rs:230、src/window_state.rs:235"
 [[component.interaction]]
 trigger = "load"
 precondition = "对象树的选中发生变化"
-result = "按选中种类换页：连接 → 连接视图；库 / schema → 库视图；表 / 视图 / 物化视图 → 表视图；列 → 列视图；索引 / 触发器 → 状态页；序列 / 函数 / 过程 / 类型 → 只有 DDL；分组行或没有选中对象 → 空态"
+result = "按选中种类换页：连接 → 连接视图；库 / schema → 库视图；表 / 视图 / 物化视图 → 表视图；列 → 列视图；索引 → 状态页；序列 / 函数 / 过程 / 触发器 / 类型 → 只有 DDL；分组行或没有选中对象 → 空态"
 source = "src/ui.rs:2224、src/inspector.rs:723"
 
 [[component.interaction]]
@@ -90,8 +90,8 @@ source = "src/inspector.rs:958、src/ui.rs:4180"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "49c0f3787c8e"
-evidence = "test_10_layout.py 信息面板自动折叠、手动展开、相反侧首选宽度保留、把手拖动及双击。 tests/ui/linux/results/run.9ME2GefI/report.json"
+spec_hash = "6a97cd199125"
+evidence = "test_14_inspector_no_cache.py、test_15_refresh_regressions.py 验证对象切换、请求计数与页面；test_39_object_categories.py 和 s25_mariadb_objects_probe.py 验证实际触发器定义。"
 
 [[component]]
 id = "inspector.header"
@@ -363,13 +363,13 @@ impl_notes = [
 [[component.interaction]]
 trigger = "load"
 precondition = "切到表信息页（每次都重新查询列 / 主键 / 索引与触发器）"
-result = "查询当前表的列、主键和首批索引与触发器。后续页仅由显式操作读取，SQLite 触发器可在表信息中读取独立 DDL。过期响应不写入其他对象的展示。"
+result = "查询当前表的列、主键和首批索引与触发器。后续页仅由显式操作读取，支持触发器定义的 SQLite 与 MariaDB 可在表信息中读取触发器 DDL。过期响应不写入其他对象的展示。"
 source = "src/inspector.rs::Inspector::load_info"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "7d695d1bd9f7"
-evidence = "tests/ui/linux/test_14_inspector_no_cache.py 覆盖显式分页、重试、刷新、触发器查看和对象切换；test_15_refresh_regressions.py 验证行数更新不提交元数据请求。"
+spec_hash = "5e35ba28bdd8"
+evidence = "test_14_inspector_no_cache.py 验证 SQLite 分页、重试、刷新和触发器；s25_mariadb_objects_probe.py 验证 MariaDB 表信息读取触发器。"
 
 [[component]]
 id = "inspector.object.info.children"
@@ -467,14 +467,14 @@ style.slot = "inspector"
 
 [[component.interaction]]
 trigger = "click"
-precondition = "当前 SQLite 浏览会话中选中了触发器"
+precondition = "当前浏览会话声明触发器定义能力且已选中触发器"
 result = "按选中对象的完整引用请求一次 GetDdl，在表信息中打开触发器正文。"
 source = "src/inspector.rs::Inspector::open_trigger_ddl"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "62a50846f18d"
-evidence = "tests/ui/linux/test_14_inspector_no_cache.py::test_trigger_ddl_view_copy_and_object_isolation"
+spec_hash = "d44e1a84e2da"
+evidence = "test_14_inspector_no_cache.py::test_trigger_ddl_view_copy_and_object_isolation 与 s25_mariadb_objects_probe.py::test_mariadb_catalog_stored_object_commands 验证实际原文。"
 
 [[component]]
 id = "inspector.object.info.refresh"
@@ -533,14 +533,14 @@ style.slot = "inspector"
 
 [[component.interaction]]
 trigger = "load"
-precondition = "已明确请求当前 SQLite 触发器的 DDL"
+precondition = "已明确请求当前 SQLite 或 MariaDB 触发器的 DDL"
 result = "复用 DDL 面板显示数据库原文和所属触发器。切换对象或离开正文使在途结果失效。"
 source = "src/ddl.rs::DdlPanel::show_trigger"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "0a713ffc1fe8"
-evidence = "tests/ui/linux/test_14_inspector_no_cache.py::test_trigger_ddl_view_copy_and_object_isolation"
+spec_hash = "aadd39ca3643"
+evidence = "SQLite 与 MariaDB 真值：test_14_inspector_no_cache.py、s25_mariadb_objects_probe.py。"
 
 [[component]]
 id = "inspector.object.info.trigger_ddl.copy"
@@ -795,7 +795,7 @@ impl_notes = [
 
 [[component.interaction]]
 trigger = "load"
-precondition = "选中索引 / 触发器（MariaDB 没有独立 DDL）"
+precondition = "选中不提供独立 DDL 的对象（如索引）"
 result = "状态页「该对象种类不支持查看 DDL」+「<种类>没有独立的 DDL：定义在所属表的 DDL 里（metadata.object_kind_unsupported）。换一个表 / 视图再试。」；不是空面板"
 source = "src/inspector.rs:739、src/inspector.rs:286"
 
@@ -807,8 +807,8 @@ source = "src/inspector.rs:723"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "3201f0fc87a1"
-evidence = "§6 选中索引 / 触发器、选中列（无父表）；inspector.rs::StateText"
+spec_hash = "61a6ac606406"
+evidence = "inspector::tests 的稳定错误码分类；s25_mariadb_objects_probe.py 验证真实定义读取权限。"
 
 [[component]]
 id = "inspector.txn_hint"

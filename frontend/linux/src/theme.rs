@@ -159,18 +159,18 @@ const DARK_PALETTE: Palette = Palette {
 ///
 /// 三档与 Windows 的 `window.json` 同键同值（`system` / `light` / `dark`）：
 ///
-/// - `System`（默认）：不碰 `AdwStyleManager`，深浅色跟系统走（AGENTS §8.6）；
+/// - `System`：深浅色跟随系统。
 /// - `Light` / `Dark`：应用内覆盖，映射到 `AdwStyleManager::set_color_scheme` 的
 ///   `ForceLight` / `ForceDark`——用 `Force*` 而不是 `Prefer*`，因为用户在这里点的是
 ///   明确选择，不该再被系统偏好改回去。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Scheme {
     /// 跟随系统。
-    #[default]
     System,
     /// 浅色（覆盖系统）。
     Light,
-    /// 深色（覆盖系统）。
+    /// 深色（覆盖系统，也是未指定偏好时的默认值）。
+    #[default]
     Dark,
 }
 
@@ -188,7 +188,7 @@ impl Scheme {
         }
     }
 
-    /// 解析偏好 id；无法识别时返回 `None`（调用方回退到跟随系统，不静默改写文件）。
+    /// 解析偏好 id；无法识别时返回 `None`（调用方回退到默认深色，不静默改写文件）。
     #[must_use]
     pub fn from_id(id: &str) -> Option<Self> {
         match id.trim().to_ascii_lowercase().as_str() {
@@ -241,10 +241,10 @@ thread_local! {
     static DARK: Cell<bool> = const { Cell::new(false) };
     static HIGH_CONTRAST: Cell<bool> = const { Cell::new(false) };
     /// 主题偏好（主菜单「视图 → 深色模式」）；`System` = 没有应用内覆盖。
-    static SCHEME: Cell<Scheme> = const { Cell::new(Scheme::System) };
+    static SCHEME: Cell<Scheme> = const { Cell::new(Scheme::Dark) };
 }
 
-/// 当前主题偏好。是本进程设过的值（默认跟随系统），与 `DARK`（实际生效的明暗）
+/// 当前主题偏好。是本进程设过的值（默认深色），与 `DARK`（实际生效的明暗）
 /// 分开：跟随系统时 `SCHEME` 仍是 `System`，而 `DARK` 随系统变化。
 #[must_use]
 pub fn scheme() -> Scheme {
@@ -637,7 +637,7 @@ pub fn stylesheet_for(dark: bool, high_contrast: bool, tier: Tier) -> String {
             min-width: {table_top_button}px;
             padding: 0;
         }}
-        /* Query controls use the table-tool neutral steps, including native inner buttons. */
+        /* Workspace controls use the table-tool neutral steps, including native inner buttons. */
         button.query-control,
         menubutton.query-control > button,
         dropdown.query-control > button {{
@@ -671,14 +671,24 @@ pub fn stylesheet_for(dark: bool, high_contrast: bool, tier: Tier) -> String {
         }}
         .sqarvo-query-toolbar button.query-control,
         .sqarvo-query-toolbar menubutton.query-control > button,
-        .sqarvo-query-toolbar dropdown.query-control > button {{
+        .sqarvo-query-toolbar dropdown.query-control > button,
+        .objects-toolbar button.query-control,
+        .objects-toolbar menubutton.query-control > button {{
             min-height: {table_top_button}px;
             padding: 0 {query_toolbar_padding}px;
         }}
         .sqarvo-query-toolbar button.query-icon-button,
-        .sqarvo-query-toolbar menubutton.query-tool-trigger > button {{
+        .sqarvo-query-toolbar menubutton.query-tool-trigger > button,
+        .objects-toolbar menubutton.objects-action-icon > button {{
             min-width: {table_top_button}px;
             padding: 0;
+        }}
+        .objects-toolbar .table-tool-glyph {{
+            -gtk-icon-size: {table_tool_glyph}px;
+        }}
+        button.objects-paging-button {{
+            min-height: {query_result_toolbar_button_height}px;
+            padding: 0 {query_result_button_padding}px;
         }}
         .sqarvo-query-toolbar menubutton.query-tool-trigger > button:not(:hover):not(:active):not(:checked) {{
             background: transparent;
@@ -1233,13 +1243,17 @@ pub fn stylesheet_for(dark: bool, high_contrast: bool, tier: Tier) -> String {
         }}
         dropdown.sql-tool-picker > popover listview > row,
         .query-tool-menu button.table-tool-entry,
-        popover.query-tool-menu checkbutton.table-tool-check {{
+        popover.query-tool-menu checkbutton.table-tool-check,
+        popover.objects-action-dropdown modelbutton {{
             min-height: {table_top_button}px;
             padding: 0 {query_toolbar_padding}px;
             margin: 0;
             border: 0;
             border-radius: {table_tool_button_radius}px;
             font-weight: {fw_menu};
+        }}
+        popover.objects-action-dropdown modelbutton {{
+            margin-bottom: {gap_xxs}px;
         }}
         dropdown.sql-tool-picker > popover listview > row {{
             margin-bottom: {gap_xxs}px;
@@ -2227,14 +2241,14 @@ mod tests {
     /// 主题偏好的 id / 文案 / 默认值：`window.json`、`--theme`、菜单三处共用同一套
     /// 字符串，不能在某一处另写一份。
     #[test]
-    fn scheme_ids_round_trip_and_default_to_system() {
-        assert_eq!(Scheme::default(), Scheme::System);
+    fn scheme_ids_round_trip_and_default_to_dark() {
+        assert_eq!(Scheme::default(), Scheme::Dark);
         for scheme in Scheme::ALL {
             assert_eq!(Scheme::from_id(scheme.id()), Some(scheme));
         }
         // 文件 / 命令行的大小写与空白不影响解析。
         assert_eq!(Scheme::from_id(" DARK "), Some(Scheme::Dark));
-        // 认不出来的值回退跟随系统，而不是猜一个最接近的。
+        // 无法识别的配置回退到应用默认值。
         assert_eq!(Scheme::from_id("浅色"), None);
         assert_eq!(Scheme::from_id("auto"), None);
         assert_eq!(Scheme::ALL.map(Scheme::label), ["跟随系统", "浅色", "深色"]);

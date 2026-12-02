@@ -142,15 +142,21 @@ en = "(No functions in this group)"
 status = "done"
 
 [[entry]]
-key = "object_tree.kind_queries_empty"
-zh = "（还没有保存的查询）"
-en = "(No saved queries yet)"
+key = "object_tree.kind_procedures_empty"
+zh = "（这一组没有存储过程）"
+en = "(No procedures in this group)"
 status = "done"
 
 [[entry]]
-key = "object_tree.kind_functions_unsupported"
-zh = "函数列表尚未实现（点开看说明，不发请求）"
-en = "Function listing is not implemented yet (open it for the explanation; no request is sent)"
+key = "object_tree.kind_triggers_empty"
+zh = "（这一组没有触发器）"
+en = "(No triggers in this group)"
+status = "done"
+
+[[entry]]
+key = "object_tree.kind_queries_empty"
+zh = "（还没有保存的查询）"
+en = "(No saved queries yet)"
 status = "done"
 
 [[entry]]
@@ -956,4 +962,46 @@ status = "done"
 key = "object_tree.search_results_name"
 zh = "远程搜索结果"
 en = "Remote search results"
+status = "done"
+
+[[entry]]
+key = "object_tree.ctx_menu_view_ddl"
+zh = "查看 DDL"
+en = "View DDL"
+status = "done"
+
+[[entry]]
+key = "object_tree.ctx_menu_copy_name"
+zh = "复制名称"
+en = "Copy Name"
+status = "done"
+
+[[entry]]
+key = "object_tree.ctx_menu_copy_qualified_name"
+zh = "复制限定名称"
+en = "Copy Qualified Name"
+status = "done"
+
+[[entry]]
+key = "object_tree.ctx_menu_copy_ddl"
+zh = "复制 DDL"
+en = "Copy DDL"
+status = "done"
+
+[[entry]]
+key = "object_tree.ctx_menu_refresh_objects"
+zh = "刷新"
+en = "Refresh"
+status = "done"
+
+[[entry]]
+key = "object_tree.object_copied"
+zh = "已复制到剪贴板。"
+en = "Copied to the clipboard."
+status = "done"
+
+[[entry]]
+key = "object_tree.object_copy_in_progress"
+zh = "正在读取要复制的 DDL。"
+en = "Reading DDL to copy."
 status = "done"

@@ -155,6 +155,98 @@ fn root_reference(session_id: &str) -> ObjectRef {
 }
 
 #[tokio::test]
+async fn sqlite_advertises_catalog_trigger_list_and_preserves_ddl_identity() {
+    let server = MetadataServer::start();
+    let channel = server.channel().await;
+    let mut connections =
+        ConnectionServiceClient::with_interceptor(channel.clone(), auth(server.token.clone()));
+    let mut queries =
+        QueryServiceClient::with_interceptor(channel.clone(), auth(server.token.clone()));
+    let mut metadata = MetadataServiceClient::with_interceptor(channel, auth(server.token.clone()));
+    let connected = stage(
+        "Connect",
+        connections
+            .connect(ConnectRequest {
+                params: Some(server.params()),
+                display_name: "catalog-trigger".to_owned(),
+            })
+            .await,
+    );
+    assert!(
+        connected
+            .capabilities
+            .iter()
+            .any(|cap| cap == "metadata_triggers")
+    );
+    assert!(
+        !connected
+            .capabilities
+            .iter()
+            .any(|cap| cap == "metadata_functions" || cap == "metadata_procedures")
+    );
+
+    for sql in [
+        "CREATE TABLE fixture(id INTEGER PRIMARY KEY)",
+        "CREATE TRIGGER fixture BEFORE INSERT ON fixture BEGIN SELECT NEW.id; END",
+    ] {
+        stage(
+            "Create fixture",
+            queries
+                .execute(ExecuteQueryRequest {
+                    session_id: connected.session_id.clone(),
+                    sql: sql.to_owned(),
+                    ..Default::default()
+                })
+                .await,
+        );
+    }
+    let listing = stage(
+        "List catalog triggers",
+        metadata
+            .list_nodes(ListNodesRequest {
+                parent: Some(ObjectRef {
+                    session_id: connected.session_id.clone(),
+                    catalog: "main".to_owned(),
+                    name: "main".to_owned(),
+                    kind: ObjectKind::Catalog as i32,
+                    ..Default::default()
+                }),
+                filter: Some(NodeFilter {
+                    kinds: vec![ObjectKind::Trigger as i32],
+                    ..Default::default()
+                }),
+                ..Default::default()
+            })
+            .await,
+    );
+    assert_eq!(listing.nodes.len(), 1);
+    let reference = listing.nodes[0].reference.clone().unwrap();
+    assert_eq!(reference.session_id, connected.session_id);
+    assert_eq!(reference.catalog, "main");
+    assert_eq!(reference.name, "fixture");
+    assert_eq!(reference.kind, ObjectKind::Trigger as i32);
+    let ddl = stage(
+        "Get native trigger definition",
+        metadata
+            .get_ddl(GetDdlRequest {
+                object: Some(reference),
+            })
+            .await,
+    );
+    assert_eq!(ddl.source, DdlSource::Database as i32);
+    assert!(ddl.ddl.starts_with("CREATE TRIGGER fixture"));
+    stage(
+        "Disconnect",
+        connections
+            .disconnect(DisconnectRequest {
+                connection_id: connected.connection_id,
+            })
+            .await,
+    );
+    server.stop().await;
+}
+
+#[tokio::test]
 #[allow(clippy::too_many_lines)] // 端到端链路按阶段串行验证，拆分会丢失顺序
 async fn metadata_rpcs_are_wired_and_not_unimplemented() {
     let server = MetadataServer::start();

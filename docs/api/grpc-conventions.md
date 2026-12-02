@@ -173,6 +173,10 @@ token 来自端点描述文件（0600），详见 [本地 IPC](../architecture/l
 - **子节点顺序**：先按种类（`ObjectKind` 声明顺序）、再按名字。v0.2.1 的纯字母序不再是契约，
   客户端按原始回执顺序消费 token；Objects 可以对已加载页的合并结果做本地投影和排序。
 - Objects 对象页通过 `ListNodesRequest.include_list_metadata` 读取同页批量属性。`ListNodesResponse.list_capabilities` 按作用域声明表属性和统计能力，`ObjectNode.list_metadata` 携带能力范围内的实际返回值。旧客户端默认沿用原来的对象树请求。SQLite 不提供这些表级批量属性。MariaDB 的表属性来自批量目录读取。统计在服务端允许安全读取时提供。MyISAM 报告精确行数，其他引擎的报告值以估算量标记。单个值缺失代表未知，视图条目不使用表统计。
+- `ConnectResponse.capabilities` 中的 `metadata_functions`、`metadata_procedures`、
+  `metadata_triggers` 声明原生目录列表与定义读取能力。MariaDB 声明三项，SQLite 声明触发器。
+  目录级列表通过 `filter.kinds` 显式请求这些种类，无种类过滤时保留既有默认列表。
+  目录对象按种类和名称扫描快照，驱动只保留请求页。续页对集合变化和过滤条件变化仍使用已有错误语义。
 - 层级由 `ObjectKind` + `ObjectRef(catalog, schema, name)` 共同表达，展开规则写在
   `proto/services/v1/metadata.proto` 的 `ObjectKind` 注释里（CATALOG → SCHEMA/TABLE…，
   SCHEMA → TABLE/VIEW/…，TABLE → COLUMN/INDEX/TRIGGER，VIEW → COLUMN，其余为叶子）；
@@ -213,17 +217,20 @@ token 来自端点描述文件（0600），详见 [本地 IPC](../architecture/l
 | 来源 | `exact` | `source` | `source_detail` | `generator_version` |
 |---|---|---|---|---|
 | SQLite `sqlite_master.sql` | `true` | `DDL_SOURCE_DATABASE` | 必有，例如 `sqlite_master.sql` | 空 |
-| MariaDB `SHOW CREATE TABLE/VIEW/SEQUENCE` | `true` | `DDL_SOURCE_DATABASE` | 必有，例如 `SHOW CREATE TABLE` | 空 |
+| MariaDB `SHOW CREATE TABLE/VIEW/SEQUENCE/FUNCTION/PROCEDURE/TRIGGER` | `true` | `DDL_SOURCE_DATABASE` | 必有，例如 `SHOW CREATE PROCEDURE` | 空 |
 | 服务端按元数据拼装 | `false` | `DDL_SOURCE_SYNTHESIZED` | **必有**：说明缺了什么 | **必有**：生成器版本 |
 
 - 不变式：`exact == (source == DDL_SOURCE_DATABASE)`；拼装却说不清来源/版本的结果，rpc-server
   以 `internal.error` 拒绝返回（不能把「看不出是拼装的 DDL」当原文交给用户）；
 - `source = DDL_SOURCE_UNSPECIFIED` 表示**未说明**，客户端只能退回看 `exact`，不得假定原文；
 - 只有数据库给不出原文时才拼装；能拿到原文就必须给原文（拼装永远有信息损失）；
-- **v0.2.2 的实现没有拼装路径**：两驱动都只返回原文，因此 `exact` 恒为 `true`、
-  `generator_version` 恒为空。拿不到原文的对象（SQLite 隐式索引、MariaDB 索引/触发器）
+- **当前驱动实现只返回原文**：`exact` 恒为 `true`，`generator_version` 恒为空。
+  拿不到原文的对象（SQLite 隐式索引、MariaDB 索引）
   返回 `metadata.object_kind_unsupported` 或 `capability.unsupported`，**不返回空串、
   不伪造 DDL**——`Ddl::synthesized` 目前只有契约层用例覆盖；
+- MariaDB 函数、过程和触发器以目录、种类及名称读原文。列表按服务器权限返回可见对象。
+  服务器返回不可见的定义（如仅有 `EXECUTE` 权限时的空值）按 `metadata.permission_denied`
+  结算。服务器以不存在回应时保留其 `metadata.object_not_found` 语义。
 - **不截断**：`GetDdlResponse` 没有 `truncated` 字段，截断后调用方无法判断（不能截了还说
   `exact = true` 全量），因此 DDL 原样返回。ADR 0007 的 64 KiB 上限只约束单元格；
   实际可用长度由 gRPC 消息上限（tonic 默认 4 MiB）决定，超限时请求失败而非返回半截文本；

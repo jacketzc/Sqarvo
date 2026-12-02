@@ -7,7 +7,7 @@
 
 前端状态（源：[frontend/platforms.toml](../../frontend/platforms.toml)）：Linux Active、Windows Rewriting、macOS Planned。同步列仅显示 Active 平台。
 
-共 266 个组件 / 11 个功能区。同步列：`done` 已实现并按本规范核对过，
+共 273 个组件 / 11 个功能区。同步列：`done` 已实现并按本规范核对过，
 `partial` 部分实现（差异见组件明细的「平台」），`—` 未实现，`na` 该平台不做，
 `blocked` 平台能力做不到；`已清` / `待清` 只用于退役组件，是该端「代码删了 / 界面隐藏了」
 与「还留着」的清理进度（见文末「待清理」）。旧平台的实现描述仅供历史参考。
@@ -1267,13 +1267,13 @@ kind `area` · status `active`
 
 - 样式：槽位 `inspector`；尺寸 `inspector_width`、`inspector_min`、`inspector_max`、`inspector_gap`
 - 无障碍：可访问名「信息面板」
-- 同步：Linux done（test_10_layout.py 信息面板自动折叠、手动展开、相反侧首选宽度保留、把手拖动及双击。 tests/ui/linux/results/run.9ME2GefI/report.json）
+- 同步：Linux done（test_14_inspector_no_cache.py、test_15_refresh_regressions.py 验证对象切换、请求计数与页面；test_39_object_categories.py 和 s25_mariadb_objects_probe.py 验证实际触发器定义。）
 - 实现备注：区域 06：工作区与面板共用一条 GtkPaned，面板是 end child，显隐由 shell.layout 控制，保留原控件与已显示内容。分隔只由 Paned 自己的分栏线提供，面板不再画 border-left；面板只留内边距（inspector_gap）。宽度默认 inspector_width，钳在 inspector_min 与 inspector_max 之间；启动态、连接态、切换连接读同一个值。宽度落盘是窗口级记忆（独立窗口状态文件），不写进 connections.json。面板内容按当前标签钉住（#196）：切到表数据标签钉该标签的表、切到查询标签钉它当前选择的库（没有选择库 → 空态）、切到 Objects 固定页跟随树当前选中；旧的「切换标签只换表页记忆（Inspector::retarget）」已删除。钉住渲染链路：tabs.rs::TabSet::pin_target 产出 TabPin → ui.rs::apply_pin 按身份键（ui.rs::pin_identity = 标签|目标）去重 → inspector.rs::show_table_pinned / render_table 渲染；Objects 页的钉住走 ui.rs::render_selection。临时预览语义保留：树选中、Objects 行单击、数据网格列头点击仍立即驱动面板，预览不改钉住键；切走再回到某标签恢复该标签钉住的内容。鼠标经过不改面板。Inspector 不缓存跨访问的元数据：每次主动选中、切换子页、重新进入或 F5 刷新都按目标重新查库；已展示数据只服务本次渲染，面板不保证与数据库实时同步。按当前展示目标的会话处理断连。所属会话断开时清理展示及在途请求，其它连接断开时保留当前展示。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
 | drag | 面板可见 | 拖动调整该侧首选宽度并在松手时持久化；双击还原该侧默认首选宽度 | `src/shell.rs:249、src/shell.rs:230、src/window_state.rs:235` |
-| load | 对象树的选中发生变化 | 按选中种类换页：连接 → 连接视图；库 / schema → 库视图；表 / 视图 / 物化视图 → 表视图；列 → 列视图；索引 / 触发器 → 状态页；序列 / 函数 / 过程 / 类型 → 只有 DDL；分组行或没有选中对象 → 空态 | `src/ui.rs:2224、src/inspector.rs:723` |
+| load | 对象树的选中发生变化 | 按选中种类换页：连接 → 连接视图；库 / schema → 库视图；表 / 视图 / 物化视图 → 表视图；列 → 列视图；索引 → 状态页；序列 / 函数 / 过程 / 触发器 / 类型 → 只有 DDL；分组行或没有选中对象 → 空态 | `src/ui.rs:2224、src/inspector.rs:723` |
 | load | 切换到表数据标签 | 面板钉住该标签的表：进表视图；首进默认子页「表信息」，手动切过 [DDL] / [表信息] 之后按标签记住（树预览默认仍是 DDL）；每次进入按目标子页重新查库 | `src/inspector.rs:857、src/inspector.rs:878` |
 | load | 切换到查询标签且它已选择库 | 面板钉住它当前选择的库（服务端真值优先、其次选择器请求值）：进库视图；计数口径与树选中一致，按库名取自已展开分组（tree.group_counts_by_catalog），没展开过的不显示行 | `src/tabs.rs:1863、src/ui.rs:2335、src/tree.rs:1905` |
 | load | 切换到查询标签且没有选择库（真值与请求值都为空） | 面板落空态页，不编造库信息 | `src/ui.rs:2343、src/inspector.rs:669` |
@@ -1393,12 +1393,12 @@ kind `control` · status `active` · parent `inspector.pane_switch`
 kind `container` · status `active` · parent `inspector.object`
 
 - 样式：槽位 `inspector`；尺寸 `font_panel`、`gap_lg`、`gap_sm`
-- 同步：Linux done（tests/ui/linux/test_14_inspector_no_cache.py 覆盖显式分页、重试、刷新、触发器查看和对象切换；test_15_refresh_regressions.py 验证行数更新不提交元数据请求。）
+- 同步：Linux done（test_14_inspector_no_cache.py 验证 SQLite 分页、重试、刷新和触发器；s25_mariadb_objects_probe.py 验证 MariaDB 表信息读取触发器。）
 - 实现备注：分节提供列、主键、索引、触发器和行数。索引与触发器保留分页状态，显式刷新从表信息 More 菜单进入。按对象身份从有效的数据标签计算已加载行数。标签刷新、分页、关闭或失效时重算，最后一个有效来源消失后隐藏该节。这些行数事件不发送 Inspector 元数据请求。正文与 DDL 正文同字号同字重（font_panel、不加粗），层级只靠 dim 标签与分节间距。索引 / 触发器读取失败时显示错误及重试入口，已读回的本表资料仍然显示。内容多了纵向滚动，宽度不够时横向滚动，不把字段挤成两三字一行。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| load | 切到表信息页（每次都重新查询列 / 主键 / 索引与触发器） | 查询当前表的列、主键和首批索引与触发器。后续页仅由显式操作读取，SQLite 触发器可在表信息中读取独立 DDL。过期响应不写入其他对象的展示。 | `src/inspector.rs::Inspector::load_info` |
+| load | 切到表信息页（每次都重新查询列 / 主键 / 索引与触发器） | 查询当前表的列、主键和首批索引与触发器。后续页仅由显式操作读取，支持触发器定义的 SQLite 与 MariaDB 可在表信息中读取触发器 DDL。过期响应不写入其他对象的展示。 | `src/inspector.rs::Inspector::load_info` |
 
 ### `inspector.object.info.children` 索引与触发器
 
@@ -1459,11 +1459,11 @@ kind `control` · status `active` · parent `inspector.object.info.children`
 - 样式：槽位 `inspector`
 - 无障碍：可访问名「查看触发器 DDL」
 - 原生控件：gtk:GtkButton
-- 同步：Linux done（tests/ui/linux/test_14_inspector_no_cache.py::test_trigger_ddl_view_copy_and_object_isolation）
+- 同步：Linux done（test_14_inspector_no_cache.py::test_trigger_ddl_view_copy_and_object_isolation 与 s25_mariadb_objects_probe.py::test_mariadb_catalog_stored_object_commands 验证实际原文。）
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| click | 当前 SQLite 浏览会话中选中了触发器 | 按选中对象的完整引用请求一次 GetDdl，在表信息中打开触发器正文。 | `src/inspector.rs::Inspector::open_trigger_ddl` |
+| click | 当前浏览会话声明触发器定义能力且已选中触发器 | 按选中对象的完整引用请求一次 GetDdl，在表信息中打开触发器正文。 | `src/inspector.rs::Inspector::open_trigger_ddl` |
 
 ### `inspector.object.info.refresh` 刷新表信息
 
@@ -1499,11 +1499,11 @@ kind `container` · status `active` · parent `inspector.object.info`
 - 样式：槽位 `inspector`
 - 无障碍：可访问名「触发器 DDL」
 - 原生控件：gtk:GtkStack + GtkTextView
-- 同步：Linux done（tests/ui/linux/test_14_inspector_no_cache.py::test_trigger_ddl_view_copy_and_object_isolation）
+- 同步：Linux done（SQLite 与 MariaDB 真值：test_14_inspector_no_cache.py、s25_mariadb_objects_probe.py。）
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| load | 已明确请求当前 SQLite 触发器的 DDL | 复用 DDL 面板显示数据库原文和所属触发器。切换对象或离开正文使在途结果失效。 | `src/ddl.rs::DdlPanel::show_trigger` |
+| load | 已明确请求当前 SQLite 或 MariaDB 触发器的 DDL | 复用 DDL 面板显示数据库原文和所属触发器。切换对象或离开正文使在途结果失效。 | `src/ddl.rs::DdlPanel::show_trigger` |
 
 ### `inspector.object.info.trigger_ddl.copy` 复制触发器 DDL
 
@@ -1628,12 +1628,12 @@ kind `control` · status `active` · parent `inspector`
 
 - 样式：槽位 `inspector`；尺寸 `font_panel`、`gap_lg`、`gap_md`
 - 无障碍：可访问名「面板状态」
-- 同步：Linux done（§6 选中索引 / 触发器、选中列（无父表）；inspector.rs::StateText）
+- 同步：Linux done（inspector::tests 的稳定错误码分类；s25_mariadb_objects_probe.py 验证真实定义读取权限。）
 - 实现备注：权限不足、对象不存在、不支持种类都给可读文案 + 稳定错误码。状态页会挤掉 DDL 与表信息两页的可见性，切换条同时隐藏：面板不会出现「空页 + 切换条」这种半截状态。换对象时上一次的状态页文案要清掉，防止别的对象读到旧错误。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| load | 选中索引 / 触发器（MariaDB 没有独立 DDL） | 状态页「该对象种类不支持查看 DDL」+「<种类>没有独立的 DDL：定义在所属表的 DDL 里（metadata.object_kind_unsupported）。换一个表 / 视图再试。」；不是空面板 | `src/inspector.rs:739、src/inspector.rs:286` |
+| load | 选中不提供独立 DDL 的对象（如索引） | 状态页「该对象种类不支持查看 DDL」+「<种类>没有独立的 DDL：定义在所属表的 DDL 里（metadata.object_kind_unsupported）。换一个表 / 视图再试。」；不是空面板 | `src/inspector.rs:739、src/inspector.rs:286` |
 | load | 选中的列节点不在表 / 视图下面（拿不到父表） | 状态页「列的详细属性需要知道所属的表」+「从对象树里表的子节点进入列，才能读到 GetColumns 的完整属性。（metadata.object_not_found）」 | `src/inspector.rs:723` |
 
 ### `inspector.txn_hint` 跨标签事务提示行
@@ -1675,8 +1675,8 @@ kind `control` · status `active` · parent `inspector.object.info`
 | `object_tree.tree.row.expander` | 　　　行首箭头 | control | active | done |
 | `object_tree.tree.row.conn` | 　　　连接行 | row | active | done |
 | `object_tree.tree.row.catalog` | 　　　库 / Schema 行 | row | active | done |
-| `object_tree.tree.row.group` | 　　　资源分类行（Tables / Views） | row | active | done |
-| `object_tree.tree.row.object` | 　　　表 / 视图行 | row | active | done |
+| `object_tree.tree.row.group` | 　　　资源分类行 | row | active | done |
+| `object_tree.tree.row.object` | 　　　资源对象行 | row | active | done |
 | `object_tree.tree.row.field` | 　　　列 / 索引 / 触发器行 | row | removed | 已清 |
 | `object_tree.tree.row.placeholder` | 　　　辅助行（读取中 / 加载更多 / 重试 / 空说明） | row | active | done |
 | `object_tree.search` | 　对象树搜索区 | container | active | done |
@@ -1700,6 +1700,8 @@ kind `control` · status `active` · parent `inspector.object.info`
 | `object_tree.header.more` | 　　导航更多菜单 | control | active | done |
 | `object_tree.header.more.clear_selection` | 　　　清除选择 | item | active | done |
 | `object_tree.search.remote` | 　　搜索已连接的数据库 | item | active | done |
+| `object_tree.ctx_menu.commands` | 　　公共对象命令 | item | active | done |
+| `object_tree.ctx_menu.commands.ddl` | 　　　对象 DDL 对话框 | container | active | done |
 
 ### `object_tree` 对象树侧栏
 
@@ -1786,14 +1788,14 @@ kind `row` · status `active` · parent `object_tree.tree.row`
 | double_click | 主动双击正文 | 第一击浏览一次，第二击展开或收起。 | `src/tree.rs::TreePanel::activate_row` |
 | load | 展开库或 Schema | 无 Schema 层的库与 Schema 节点创建支持的分组；驱动声明 Schema 层时按需读取该层。 | `src/tree.rs::TreePanel::child_source` |
 
-### `object_tree.tree.row.group` 资源分类行（Tables / Views）
+### `object_tree.tree.row.group` 资源分类行
 
 kind `row` · status `active` · parent `object_tree.tree.row`
 
 - 无障碍：可访问名「（行内容：分组名）」
-- 图标：`tree.group.tables`、`tree.group.views`
-- 同步：Linux done（tests/ui/linux/test_04_tree.py::test_navigation_pointer_and_filter：分类双击一次 Objects 请求；tests/ui/linux/test_04_tree.py::test_local_refresh_error_can_retry_while_filtered：未实现分类隐藏、可用空组、读取失败与重试。）
-- 实现备注：在树中隐藏未实现的 Functions、Queries 和驱动明确返回能力不支持的分类。
+- 图标：`tree.group.tables`、`tree.group.views`、`object.function`、`object.trigger`
+- 同步：Linux done（test_39_object_categories.py 与 s25_mariadb_objects_probe.py 验证两种驱动的分类能力、真实分类及数据库权限范围。）
+- 实现备注：按 Tables、Views、Functions、Procedures、Triggers 顺序列出当前连接支持的分类。SQLite 包含触发器，MariaDB 包含函数、过程和触发器。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
@@ -1801,14 +1803,14 @@ kind `row` · status `active` · parent `object_tree.tree.row`
 | double_click | 主动双击分类正文 | 一次浏览，同一手势的第二击无额外请求。 | `src/tree.rs::TreePanel::activate_row` |
 | load | 通过独立箭头展开分类 | 逐组使用已有 ListNodes 请求和分页；空列表保留分组，权限或读取失败保留重试入口。 | `src/tree.rs::TreePanel::finish_page` |
 
-### `object_tree.tree.row.object` 表 / 视图行
+### `object_tree.tree.row.object` 资源对象行
 
 kind `row` · status `active` · parent `object_tree.tree.row`
 
 - 无障碍：可访问名「（行内容：对象名；可访问描述：种类）」
-- 图标：`object.table`、`object.view`
-- 同步：Linux done（tests/ui/linux/test_16_workspace_context.py::test_navigation_target_and_clear_selection：不同档案的同名表、复用、刷新后新身份；table_and_view_remain_leaf_nodes_even_with_metadata_children 单测确认叶节点。）
-- 实现备注：表和视图是叶节点。表信息仍在 Inspector 中显示字段、索引和触发器；数据网格列菜单提供字段详情。
+- 图标：`object.table`、`object.view`、`object.function`、`object.trigger`
+- 同步：Linux done（s25_mariadb_objects_probe.py 验证同名函数、过程、触发器归属及实际 DDL，test_16_workspace_context.py 验证同名表的工作区归属。）
+- 实现备注：表、视图、函数、过程和触发器在导航分类中均为叶节点。表信息在 Inspector 中显示字段、索引和触发器，数据网格列菜单提供字段详情。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
@@ -1898,11 +1900,11 @@ kind `container` · status `active` · parent `object_tree`
 
 - 样式：槽位 `overlay`
 - 原生控件：gtk:GtkPopoverMenu
-- 同步：Linux done（tests/ui/linux/test_04_tree.py::test_navigation_pointer_and_filter：分类真实右键保留查询；tests/ui/linux/test_16_workspace_context.py::test_navigation_target_and_clear_selection：捕获菜单身份、失效后拒绝。）
+- 同步：Linux done（test_39_object_commands.py 验证树与 Objects 使用同源菜单及真实剪贴板，test_16_workspace_context.py 验证捕获旧菜单后按完整对象身份执行或拒绝。）
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| right_click | 资源行有可用动作 | 先更新逻辑选择，再用捕获的档案、会话及完整资源路径显示相应菜单，不切换固定 Objects。执行时重新校验目标。 | `src/tree.rs::TreePanel::show_context_menu` |
+| right_click | 资源行有可用动作 | 先更新逻辑选择，再用捕获的档案、会话及完整资源路径显示相应菜单，不切换固定 Objects。对象行使用与 Objects 相同的命令及能力判断；执行与异步回执均重新校验目标。 | `src/tree.rs::TreePanel::show_context_menu` |
 
 ### `object_tree.ctx_menu.connect_saved` 「连接（使用已保存的凭据）」
 
@@ -2014,11 +2016,11 @@ kind `item` · status `active` · parent `object_tree.ctx_menu`
 
 - 样式：尺寸 `font_ui`
 - 无障碍：可访问名「打开」
-- 同步：Linux done（tests/ui/linux/test_16_workspace_context.py::test_navigation_target_and_clear_selection：真实表资源菜单打开、复用、两条同名表不串及旧目标拒绝。）
+- 同步：Linux done（test_39_object_commands.py 与 test_16_workspace_context.py 验证同一对象重复打开复用、跨档案同名和旧对象拒绝。）
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| click | 表 / 视图节点 | 与双击同一条路径打开数据标签 | `src/tree.rs:3266、src/tree.rs:3305` |
+| click | 表 / 视图节点 | 树、Objects、双击和回车经共享命令打开或复用完整对象身份对应的数据标签。 | `src/object_commands.rs::Commands::execute` |
 
 ### `object_tree.ctx_menu.dump_table` 「转储表…」
 
@@ -2106,14 +2108,43 @@ kind `item` · status `active` · parent `object_tree.search`
 |---|---|---|---|
 | click | 更多菜单打开且有非空白关键词；空白时禁用并提示输入关键词 | 本地模式下执行显式远程搜索。Tooltip 与状态说明目录和各库仅取第一页。远程模式下返回本地并保留关键词。返回本地、改词或清词会使旧请求失效。 | `src/tree.rs::TreePanel::search_now` |
 
+### `object_tree.ctx_menu.commands` 公共对象命令
+
+kind `item` · status `active` · parent `object_tree.ctx_menu`
+
+- 样式：槽位 `overlay`；尺寸 `font_ui`
+- 无障碍：可访问名「查看 DDL / 复制名称 / 复制限定名称 / 复制 DDL / 刷新」
+- 同步：Linux done（test_39_object_commands.py 验证多选和过滤后的目标、剪贴板、真实 DDL、精确刷新与事务草稿保留。s25_mariadb_objects_probe.py 验证权限拒绝保留旧剪贴板。）
+- 实现备注：按稳定的档案、会话、库、Schema、种类和原始对象名派发。DDL 命令随能力开放，实际读取由数据库权限控制。批量复制仅使用 Objects 当前可见的已选行。限定名称按连接方言引用标识符。异步复制时验证捕获目标和最新复制动作，剪贴板超限时保留原值。新建、设计、重命名、删除等待 SchemaService 与设计工作区接入。
+
+| 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
+|---|---|---|---|
+| click | 对象身份仍有效；查看 DDL 或复制 DDL 需要单一对象及读取能力 | 复制真实名称或 DDL，打开只读 DDL 对话框，或刷新该范围的 Objects、已展开树分类和相关 Inspector。实际权限拒绝保留原有剪贴板。 | `src/object_commands.rs::Commands::execute` |
+
+### `object_tree.ctx_menu.commands.ddl` 对象 DDL 对话框
+
+kind `container` · status `active` · parent `object_tree.ctx_menu.commands`
+
+- 样式：槽位 `dialogs`；尺寸 `workspace_target_width`、`workspace_target_height`、`font_panel`
+- 无障碍：可访问名「查看 DDL」
+- 原生控件：gtk:AdwDialog / GtkTextView
+- 同步：Linux done（test_39_object_commands.py 验证 SQLite DDL 原文，s25_mariadb_objects_probe.py 验证 MariaDB 受限账号查看 DDL 的真实拒绝。）
+
+| 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
+|---|---|---|---|
+| load | 从树或 Objects 明确请求查看单个对象的 DDL | 在只读面板显示真实数据库定义；显示加载、无内容或读取失败，过期回执不展示。 | `src/object_commands.rs::Commands::view_ddl` |
+
 ## Objects 固定页（`objects_page`）
 
-工作区最左侧的固定页：标题「Objects」、固定本地检索、三列表格、计数和分页。主动 Browse 决定连接、库、Schema 与分类；列表使用现有浏览会话并独立持有分页 token。
+工作区最左侧的固定页。页首提供对象操作、列显隐和本地检索，底部单行整合计数、状态和分页。主动 Browse 决定连接、库、Schema 与分类；列表使用现有浏览会话并独立持有分页 token。
 
 | 组件 | 名称 | kind | 状态 | Linux |
 |---|---|---|---|---|
 | `objects_page` | Objects 固定页 | area | active | done |
 | `objects_page.tab` | 　固定页页签（pinned，无关闭按钮） | control | active | done |
+| `objects_page.toolbar` | 　对象工具栏 | container | active | done |
+| `objects_page.toolbar.refresh` | 　　刷新对象范围 | control | active | done |
+| `objects_page.toolbar.more` | 　　更多对象操作 | control | active | done |
 | `objects_page.filter` | 　Objects 检索框 | control | active | done |
 | `objects_page.table` | 　三列表格（行号 · 表名 · 类型） | container | active | done |
 | `objects_page.table.columns` | 　　列显隐 | control | active | done |
@@ -2133,8 +2164,8 @@ kind `area` · status `active`
 
 - 样式：槽位 `workspace.content`；尺寸 `gap_xl`、`gap_md`
 - 无障碍：可访问名「Objects」
-- 同步：Linux done（test_15_refresh_regressions.py::test_objects_filter_keeps_selection_and_scope_local：Objects 分组、检索和列表独立可达。test_10_layout.py::test_focus_and_navigation：最小窗口下可聚焦、输入、清除。）
-- 实现备注：页首为静态标题和右侧检索框，列表独立滚动，列表下方呈现分页和状态。页面没有自己的数据库会话：列表读这条连接的浏览会话（MetadataHub），与标签会话无关；关掉标签也不会动它。启动态（未连接）用同一个 ObjectsPage 实现，只换空态文案（见 objects_page.empty）。页内距和元素间距分别取 gap_xl 与 gap_md。
+- 同步：Linux done（test_15_refresh_regressions.py::test_objects_filter_at_each_density_in_narrow_workspace，三档恢复侧栏后缩窗，仍可打开更多菜单、刷新和使用搜索。）
+- 实现备注：页首是对象工具栏，列表独立滚动，列表下方单行呈现分页和状态。页面没有自己的数据库会话：列表读这条连接的浏览会话（MetadataHub），与标签会话无关；关掉标签也不会动它。启动态（未连接）用同一个 ObjectsPage 实现，只换空态文案（见 objects_page.empty）。页内距和元素间距分别取 gap_xl 与 gap_md。
 
 ### `objects_page.tab` 固定页页签（pinned，无关闭按钮）
 
@@ -2153,6 +2184,43 @@ kind `control` · status `active` · parent `objects_page`
 | key Ctrl+W | 当前页是 Objects | 拒绝关闭（Propagation::Stop）并记一行「Objects 页固定存在，不可关闭」；页面不动、没有确认框 | `src/tabs.rs:2674、src/tabs.rs:2686` |
 | click | 中键点页签，或任何程序化 close_page 请求（当前页是 Objects） | 与 Ctrl+W 同一条 on_close_page：拒绝（Propagation::Stop）并记同一句日志；页面不动、不弹确认框——关闭请求的来源不影响结论 | `src/tabs.rs:1393、src/tabs.rs:2684` |
 
+### `objects_page.toolbar` 对象工具栏
+
+kind `container` · status `active` · parent `objects_page`
+
+- 样式：槽位 `workspace.content`；尺寸 `table_top_height`、`table_top_button`、`icon_box`、`table_top_padding`、`query_toolbar_item_gap`、`query_toolbar_icon_text_gap`、`table_tool_button_radius`
+- 无障碍：可访问名「对象操作」
+- 原生控件：gtk:GtkBox
+- 同步：Linux done（test_15_refresh_regressions.py::test_objects_filter_at_each_density_in_narrow_workspace，页首无重复标题，工具栏、刷新与列显隐可达。）
+- 实现备注：左侧从高频动作进入刷新和更多操作，右侧是列显隐和对象检索。弹性留白吸收宽度变化，检索框可在首选宽度与最小宽度间收缩。动作使用查询工具栏的中性按钮表面，图文间距和圆角沿用同一套度量。暂未提供的新建、设计、重命名和删除随 SchemaService 能力接入。
+
+### `objects_page.toolbar.refresh` 刷新对象范围
+
+kind `control` · status `active` · parent `objects_page.toolbar`
+
+- 无障碍：可访问名「刷新」
+- 图标：`action.refresh`
+- 原生控件：gtk:GtkButton
+- 同步：Linux done（test_15_refresh_regressions.py::test_objects_filter_at_each_density_in_narrow_workspace，工具栏刷新发出当前范围首页请求；test_39_object_commands.py::test_tree_and_objects_share_read_commands，同一公共动作精确刷新对象范围。）
+
+| 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
+|---|---|---|---|
+| click | 存在当前浏览范围且已无在途列表请求 | 刷新当前浏览范围和分类的首页，保留同范围检索、有效选择及失败前已加载的数据。经公共对象命令核对浏览会话。 | `src/tabs.rs::ObjectsPage::install_toolbar` |
+
+### `objects_page.toolbar.more` 更多对象操作
+
+kind `control` · status `active` · parent `objects_page.toolbar`
+
+- 样式：尺寸 `table_tool_panel_radius`、`table_top_button`、`gap_xxs`、`gap_xs`、`table_top_padding`
+- 无障碍：可访问名「更多对象操作」
+- 图标：`workspace.more`
+- 原生控件：gtk:GtkMenuButton
+- 同步：Linux done（test_15_refresh_regressions.py::test_objects_filter_at_each_density_in_narrow_workspace，选中对象后实际打开更多菜单，出现复制名称，Esc 收起。）
+
+| 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
+|---|---|---|---|
+| click | 浏览范围内存在可见选中的对象 | 原生紧凑菜单呈现当前选择的公共命令。选择、检索、范围或代次变化使旧命令失效。 | `src/tabs.rs::ObjectsPage::install_toolbar` |
+
 ### `objects_page.filter` Objects 检索框
 
 kind `control` · status `active` · parent `objects_page`
@@ -2160,8 +2228,8 @@ kind `control` · status `active` · parent `objects_page`
 - 样式：槽位 `workspace.content`；尺寸 `objects_filter_width`、`objects_filter_min_width`、`objects_filter_height`、`font_ui`、`radius_sm`、`icon_box`、`gap_xs`、`gap_sm`、`gap_md`；颜色 `sqarvo_navigation_fill`
 - 无障碍：可访问名「筛选对象…」；Tab 页首可聚焦，随后可进入列表
 - 原生控件：gtk:GtkSearchEntry
-- 同步：Linux done（test_15_refresh_regressions.py::test_objects_filter_at_each_density_in_narrow_workspace：三档窄窗下可聚焦、过滤、清词，业务 RPC 增量为零。test_objects_filter_keeps_selection_and_scope_local 覆盖选中变化、方向键入列表及 Ctrl+F 与 Ctrl+Shift+F 的聚焦分流。test_objects_filter_is_not_restored_at_startup：同一配置重启检索词为空。）
-- 实现备注：Linux 与导航检索共用原生搜索框的字号、内距、图标尺寸、圆角与背景规则。Linux 搜索框在页首右侧按自然高度居中，objects_filter_width 同时是首选宽度和上限。工作区变窄时可收至 objects_filter_min_width。可见的列显隐按钮紧邻检索框。页首增宽时由标题区吸收空余宽度，控件测量与上次窗口分配独立。
+- 同步：Linux done（test_15_refresh_regressions.py::test_objects_filter_at_each_density_in_narrow_workspace，三档缩窗后聚焦、检索、清词和零 RPC。）
+- 实现备注：Linux 与导航检索共用原生搜索框的字号、内距、图标尺寸、圆角与背景规则。Linux 搜索框在页首右侧按自然高度居中，objects_filter_width 同时是首选宽度和上限。工作区变窄时可收至 objects_filter_min_width。可见的列显隐按钮紧邻检索框。页首增宽时由弹性留白吸收空余宽度，控件测量与上次窗口分配独立。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
@@ -2200,12 +2268,12 @@ kind `container` · status `active` · parent `objects_page`
 
 kind `control` · status `active` · parent `objects_page.table`
 
-- 样式：槽位 `workspace.content`；尺寸 `gap_md`
+- 样式：槽位 `workspace.content`；尺寸 `query_toolbar_item_gap`、`table_top_button`、`icon_box`、`table_tool_button_radius`、`table_tool_panel_radius`
 - 无障碍：可访问名「列显隐」
 - 图标：`action.columns`
 - 原生控件：gtk:GtkMenuButton + GtkPopover + GtkCheckButton
-- 同步：Linux done（test_15_refresh_regressions.py::test_objects_columns_at_each_density_and_theme：三档、深浅主题、SQLite 能力及零 RPC。s24_mariadb_objects_probe.py：实库可选属性、估算行数、跨库选中身份、真实视图分类和专注模式缩窗后弹层可达。）
-- 实现备注：行号与名称固定可见。类型默认可见，可在原生弹层切换。存在同页批量能力时提供行数、存储大小、创建时间、修改时间和备注。未知属性显示「未知」，估算行数标注「约」。可选属性列初始隐藏。按钮位于页首检索框旁，间距来自 gap_md。弹层应用数据表的紧凑主题和交互语义。显隐、列宽拖动与双击适配使用已加载数据。
+- 同步：Linux done（test_15_refresh_regressions.py::test_objects_columns_at_each_density_and_theme 对三档深浅主题验证列显隐与零 RPC，s24_mariadb_objects_probe.py 检查真实列能力。）
+- 实现备注：行号与名称固定可见。类型默认可见，可在原生弹层切换。存在同页批量能力时提供行数、存储大小、创建时间、修改时间和备注。未知属性显示「未知」，估算行数标注「约」。可选属性列初始隐藏。按钮位于工具栏右侧，与检索框相邻。按钮复用中性工具栏表面，弹层应用数据表的紧凑主题和交互语义。显隐、列宽拖动与双击适配使用已加载数据。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
@@ -2217,37 +2285,37 @@ kind `row` · status `active` · parent `objects_page.table`
 
 - 样式：槽位 `workspace.content`；尺寸 `table_grid_row_height`、`table_grid_cell_padding`、`table_grid_line`、`gap_md`、`icon_box`；颜色 `sqarvo_brand_soft`、`sqarvo_brand_on_soft`、`accent_bg_color`、`accent_fg_color`；状态 hover=`sqarvo_brand_soft`、selected=`sqarvo_brand_soft`
 - 无障碍：可访问名「（行内容：行号 + 对象名 + 种类）」
-- 同步：Linux done（test_15_refresh_regressions.py：鼠标、Ctrl、Shift、Ctrl+A、Esc、双击和 Enter。主动单选显示准确 DDL，多选、筛选、排序与程序化收缩的请求增量为零。）
+- 同步：Linux done（test_15_refresh_regressions.py::test_objects_sorted_visible_row_selection_and_inspector，按名称与类型排序，Ctrl / Shift / Ctrl+A / Esc、Enter 和 Inspector 状态；test_objects_filter_keeps_selection_and_scope_local 验证双击。）
 - 实现备注：Linux 沿用 S11 网格的悬停与选中状态，高对比度使用系统强调色与对应前景。行只由可见行创建控件（GtkColumnView 虚拟化），几百行也不卡主线程；模型里只放数据。S11 网格的单元格上下内距为零，左右内距由 table_grid_cell_padding 提供。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
 | click | 行存在 | 单击整行，Ctrl 切换当前行，Shift 选择当前排序中从锚点到目标的可见行。主动单选可沿用 Inspector 预览，多选只显示数量。 | `src/tabs/objects_grid.rs::ObjectsPage::select_row` |
-| double_click | 行存在 | 使用当前唯一选中且命中的可见对象身份打开或复用数据标签。 | `src/tabs/objects_grid.rs::ObjectsPage::install_grid_input` |
+| double_click | 命中当前唯一选中且支持行浏览的对象 | 按可见对象完整身份，经公共命令打开或复用数据标签。 | `src/tabs/objects_grid.rs::ObjectsPage::install_grid_input` |
 | hover | 行存在 | 使用 S11 网格的悬停底色，已选中的行保留网格的选中状态。 | `src/theme.rs::stylesheet_for` |
 
 ### `objects_page.table.row.menu` 对象行菜单
 
 kind `container` · status `active` · parent `objects_page.table.row`
 
-- 无障碍：可访问名「（对象行的操作菜单）」
+- 无障碍：可访问名「对象菜单」
 - 原生控件：gtk:GtkPopoverMenu
-- 同步：Linux done（tests/ui/linux/test_15_refresh_regressions.py::test_objects_filter_keeps_selection_and_scope_local：鼠标右键定位已过滤行，改词隐藏目标时旧菜单动作失效，RPC 增量为零。）
+- 同步：Linux done（test_15_refresh_regressions.py::test_objects_sorted_visible_row_selection_and_inspector，右键维持已选集合且只呈现多选适用命令；test_39_object_commands.py::test_tree_and_objects_share_read_commands，复制当前可见目标并拒绝旧菜单。）
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| right_click | 可见对象行 | 右键未选中对象时改为单选。右键已选对象保留选择。存在唯一可见选中对象时打开既有对象菜单。 | `src/tabs.rs::ObjectsPage::open_row_menu` |
+| right_click | 可见对象行 | 右键未选中对象时改为单选，右键已选对象保留选择。菜单呈现公共命令。单选按驱动、对象类型和权限开放打开、查看 DDL、复制名称、限定名称及 DDL；多选按当前可见对象集合开放名称与限定名称复制。刷新使用捕获的范围与分类。 | `src/tabs.rs::ObjectsPage::open_row_menu` |
 
 ### `objects_page.table.row.menu.open` 打开
 
 kind `control` · status `active` · parent `objects_page.table.row.menu`
 
 - 无障碍：可访问名「打开」
-- 同步：Linux done（tests/ui/linux/test_16_workspace_context.py::test_navigation_target_and_clear_selection：过滤后右键打开 A 的同名资源、双击打开 B 的同名资源；test_objects_filter_keeps_selection_and_scope_local 验证不可打开已隐去目标。）
+- 同步：Linux done（test_39_object_commands.py::test_tree_and_objects_share_read_commands；test_16_workspace_context.py::test_navigation_target_and_clear_selection 验证同名跨库对象按正确身份打开。）
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| click | 对象菜单打开 | 沿用数据标签打开命令，使用菜单打开时捕获的对象身份。打开前核对范围、请求代次与当前可见选择。 | `src/tabs.rs::ObjectsPage::open_row_menu、TabSet::open_table` |
+| click | 对象菜单打开 | 使用共享对象打开命令，沿用数据标签复用规则，并在执行前核对完整对象身份、会话、范围、代次与当前可见选择。 | `src/object_commands.rs、src/tabs.rs::ObjectsPage::capture_target` |
 
 ### `objects_page.table.row.number` 行号格
 
@@ -2264,30 +2332,30 @@ kind `cell` · status `active` · parent `objects_page.table.row`
 
 - 样式：尺寸 `column_width`、`icon_box`、`gap_md`、`table_grid_cell_padding`、`table_grid_font`、`font_weight_cell`
 - 无障碍：可访问名「（行内容：图标 + 对象名）」
-- 同步：Linux done（§3 行内容（表名列：图标 + 名称 + tooltip）；name_factory 的 bind）
+- 同步：Linux done（test_38_objects_width.py::test_objects_native_column_drag_and_fit 验证可访问名称和原生列宽交互；test_39_object_categories.py 验证触发器名称、类型和菜单。）
 - 实现备注：GtkBox（图标 + Label）：图标与对象树共用 kind_icon 映射（表 view-grid、视图 view-reveal），尺寸取 icon_box；名称 xalign 0、hexpand、过长省略号。左右内距由 S11 网格的 table_grid_cell_padding 提供，图标与名称间距使用 gap_md。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| hover | 行存在 | 悬停显示 tooltip「<名称>（<种类>）· 双击打开」（tooltip 挂在整格上，不是只挂在文字上） | `src/tabs.rs:759` |
+| hover | 行存在 | 整格悬停显示「<名称>（<种类>）」。支持行浏览的对象附「双击打开」。 | `src/tabs.rs::ObjectsPage::new` |
 
 ### `objects_page.table.row.kind` 类型格
 
 kind `cell` · status `active` · parent `objects_page.table.row`
 
 - 样式：尺寸 `table_grid_font`、`font_weight_cell`、`table_grid_cell_padding`
-- 无障碍：可访问名「（行内容：表 / 视图 / 物化视图）」
-- 同步：Linux done（§3 行内容（类型列）；kind_factory 的 setup / bind）
-- 实现备注：文案来自 TableEntry::kind_label，只有「表」「视图」「物化视图」三种；dim-label 次要信息色弱一档，过长省略号。「物化视图」四个汉字要放得下 —— 这也是该列固定宽度的来由（120，未进 metrics.toml）。
+- 无障碍：可访问名「（行内容：对象类型）」
+- 同步：Linux done（test_39_object_categories.py 与 s25_mariadb_objects_probe.py 实库读回并断言语义类型；test_15_refresh_regressions.py::test_objects_sorted_visible_row_selection_and_inspector 验证类型排序。）
+- 实现备注：类型格与导航树共用本地化对象类型，包含表、视图、物化视图、函数、存储过程和触发器。过长时省略显示，排序使用同一套类型名称。
 
 ### `objects_page.status` 状态行
 
 kind `control` · status `active` · parent `objects_page`
 
-- 样式：槽位 `workspace.content`；尺寸 `font_status`、`gap_sm`
+- 样式：槽位 `workspace.content`；尺寸 `font_status`、`gap_sm`、`query_result_toolbar_button_height`
 - 无障碍：可访问名「对象列表状态」
-- 同步：Linux done（test_15_refresh_regressions.py::test_objects_filter_manual_pagination_and_retry：首批 0 / 500、锁定失败后保留 500 行、重试后 1 / 514。test_sql_editor_ddl_refreshes_objects_on_reentry：待刷新首页失败后检索零请求；重新进入时重试并保留关键词。）
-- 实现备注：分页下方显示已加载计数与列表状态。未匹配提示只说明已加载集合，分页在途或失败时仍保留有效计数。
+- 同步：Linux done（test_15_refresh_regressions.py::test_objects_filter_manual_pagination_and_retry，对象列表状态分组包含真实计数与重试，SQLite 锁测试保留失败前行数。）
+- 实现备注：已加载计数、列表状态、分页和重试共用单行区域。未匹配提示只说明已加载集合，分页在途或失败时仍保留有效计数。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
@@ -2301,9 +2369,9 @@ kind `control` · status `active` · parent `objects_page`
 
 kind `control` · status `active` · parent `objects_page`
 
-- 样式：槽位 `workspace.content`；尺寸 `min_target`、`font_ui`、`gap_sm`
+- 样式：槽位 `workspace.content`；尺寸 `query_result_toolbar_button_height`、`query_result_button_padding`、`font_ui`、`gap_sm`
 - 无障碍：可访问名「加载更多」
-- 同步：Linux done（test_15_refresh_regressions.py::test_objects_filter_manual_pagination_and_retry：无匹配仍可手动分页、失败保留数据和重试、重试只产生一个分页 RPC。隔离 GTK objects_pagination_preserves_retry_and_discards_stale_responses 验证失败后 token 保留且范围和会话的旧响应均丢弃。）
+- 同步：Linux done（test_15_refresh_regressions.py::test_objects_filter_manual_pagination_and_retry，无匹配仍可分页，失败保留数据，重试仅发一个分页请求。）
 - 实现备注：默认隐藏。有下一页 token 时显示「加载更多…」，请求失败时显示「重试」。分页是「接着取」而不是翻页：新行接在现有行后面，不跳页、不清已加载行、不改变滚动位置以外的状态。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
@@ -2348,7 +2416,9 @@ kind `control` · status `active` · parent `objects_page`
 | `shell.toolbar.new_query` | 　　「新建查询」 | control | active | done |
 | `shell.toolbar.tables` | 　　种类入口「Tables」 | control | active | done |
 | `shell.toolbar.views` | 　　种类入口「Views」 | control | active | done |
-| `shell.toolbar.functions` | 　　种类入口「Functions」 | control | removed | 已清 |
+| `shell.toolbar.functions` | 　　种类入口「Functions」 | control | active | done |
+| `shell.toolbar.procedures` | 　　种类入口「Procedures」 | control | active | done |
+| `shell.toolbar.triggers` | 　　种类入口「Triggers」 | control | active | done |
 | `shell.toolbar.queries` | 　　种类入口「Queries」 | control | removed | 已清 |
 | `shell.toolbar.target` | 　　操作目标 | control | active | done |
 | `shell.toolbar.more` | 　　更多分类 | control | active | done |
@@ -2521,7 +2591,7 @@ kind `container` · status `active` · parent `shell`
 - 无障碍：可访问名「主工具条」
 - 自绘：GTK 提供独立按钮与原生弹出菜单。此工具条组合了这些控件，以同一行呈现动作、响应式分类、目标和右侧布局控制。
 - 同步：Linux done（tests/ui/linux/results/run.cmSUm8oW/report.json：Compact 840×600 可达、原生 More、目标摘要与 零额外业务 RPC。 tests/ui/linux/results/run.kEQx6EUw/report.json：中英文三档可达，反复缩放无新增业务 RPC。）
-- 实现备注：窗口级单行工具条，位于标题栏下。左侧为连接、新建查询和分隔后的对象分类；弹性空间内显示实际目标，右侧为导航、专注、信息面板三个布局控制。GTK 原生按钮与标签的自然宽度决定分类收纳和动作图标化；始终保留实际可用范围内的关键入口。分类能力取 Action Context 和已实现能力。高亮读取活动工作区类型或 Objects 实际分类；普通 SQL 无分类高亮。
+- 实现备注：窗口级单行工具条，位于标题栏下。左侧为连接、新建查询和分隔后的对象分类；弹性空间内显示实际目标，右侧为导航、专注、信息面板三个布局控制。GTK 原生按钮与标签的自然宽度决定分类收纳和动作图标化；始终保留实际可用范围内的关键入口。分类按 Tables、Views、Functions、Procedures、Triggers 排列，以 Action Context 与浏览会话能力决定是否出现。高亮读取活动工作区类型或 Objects 实际分类；普通 SQL 无分类高亮。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
@@ -2585,9 +2655,42 @@ kind `control` · status `active` · parent `shell.toolbar`
 
 ### `shell.toolbar.functions` 种类入口「Functions」
 
-kind `control` · status `removed` · parent `shell.toolbar`
+kind `control` · status `active` · parent `shell.toolbar`
 
-- 同步：Linux removed（test_01_startup.py 与 test_15_refresh_regressions.py::test_objects_unimplemented_kind_hidden_after_refresh：启动与刷新后均隐藏 Functions。）
+- 样式：槽位 `toolbar`；尺寸 `toolbar_button_height`、`font_ui`
+- 无障碍：可访问名「Functions」
+- 原生控件：gtk:GtkButton / GtkPopoverMenu
+- 同步：Linux done（s25_mariadb_objects_probe.py::test_mariadb_global_more_preserves_narrow_window_target 验证窄窗口中的同名跨库函数读取；test_39_object_categories.py 验证 SQLite 隐藏例程分类。）
+
+| 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
+|---|---|---|---|
+| click | MariaDB 已连接且会话声明函数元数据能力；当前目标有数据库或 Schema 作用域 | 在固定 Objects 列出目标范围的 Functions。空间不足时从全局 More 进入同一指令；无会话能力不显示。 | `src/ui.rs::execute_toolbar_command` |
+
+### `shell.toolbar.procedures` 种类入口「Procedures」
+
+kind `control` · status `active` · parent `shell.toolbar`
+
+- 样式：槽位 `toolbar`；尺寸 `toolbar_button_height`、`font_ui`
+- 无障碍：可访问名「Procedures」
+- 原生控件：gtk:GtkButton / GtkPopoverMenu
+- 同步：Linux done（s25_mariadb_objects_probe.py::test_mariadb_catalog_stored_object_commands 从主工具条进入过程分类并复制真实定义。）
+
+| 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
+|---|---|---|---|
+| click | MariaDB 已连接且会话声明存储过程元数据能力；当前目标有数据库或 Schema 作用域 | 在固定 Objects 列出目标范围的 Procedures。空间不足时从全局 More 进入同一指令；无会话能力不显示。 | `src/ui.rs::execute_toolbar_command` |
+
+### `shell.toolbar.triggers` 种类入口「Triggers」
+
+kind `control` · status `active` · parent `shell.toolbar`
+
+- 样式：槽位 `toolbar`；尺寸 `toolbar_button_height`、`font_ui`
+- 无障碍：可访问名「Triggers」
+- 原生控件：gtk:GtkButton / GtkPopoverMenu
+- 同步：Linux done（s25_mariadb_objects_probe.py 从主工具条读取 MariaDB 触发器；test_39_object_categories.py 验证 SQLite 触发器分类与定义。）
+
+| 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
+|---|---|---|---|
+| click | SQLite 或 MariaDB 已连接且会话声明触发器元数据能力；当前目标有数据库或 Schema 作用域 | 在固定 Objects 列出目标范围的 Triggers。空间不足时从全局 More 进入同一指令；无会话能力不显示。 | `src/ui.rs::execute_toolbar_command` |
 
 ### `shell.toolbar.queries` 种类入口「Queries」
 
@@ -2626,12 +2729,12 @@ kind `container` · status `active` · parent `shell`
 
 - 样式：槽位 `overlay`；尺寸 `font_ui`、`font_weight_menu`
 - 无障碍：可访问名「深色模式」；Tab 菜单里三档为一组单选项，Tab 进入、↑ / ↓ 切换、Space 选择
-- 同步：Linux done（§1.5 菜单入口；build_main_menu 的「深色模式」子菜单、install_window_actions 的 win.theme-* 与 apply_theme_choice；--qa-open-menu 截出 -menu-view-theme.png）
-- 实现备注：位置：「视图 → 深色模式」的三级子菜单（与「界面密度」同级，排在它上面），三项各绑一个 stateful `win.theme-*` 动作，当前偏好打勾。生效方式是 `AdwStyleManager::set_color_scheme`：跟随系统 = `Default`，浅色 / 深色 = `ForceLight` / `ForceDark`（用户明确点了选择，不再被系统偏好改回去）。`dark` 通知重载样式表，四套 CSS 不各自监听主题。偏好写 `window.json` 的 `theme`（`system` / `light` / `dark`，与 Windows 同键同值）；启动优先级 `--theme`（QA）→ `window.json` → 跟随系统，并在 `theme::install()` 之前设定，避免先浅色再闪成深色。不做的事：不提供「浅色 / 深色 跟随系统但覆盖强调色」这类组合；系统强调色仍归平台（Windows 的强调色只用于系统绘制的部件）。
+- 同步：Linux done（test_10_layout.py::test_startup_theme_defaults_to_dark_without_explicit_preference 验证首次启动、缺字段、无效值、保存的浅色和跟随系统。）
+- 实现备注：位置：「视图 → 深色模式」的三级子菜单（与「界面密度」同级，排在它上面），三项各绑一个 stateful `win.theme-*` 动作，当前偏好打勾。生效方式是 `AdwStyleManager::set_color_scheme`：跟随系统 = `Default`，浅色 / 深色 = `ForceLight` / `ForceDark`（用户明确点了选择，不再被系统偏好改回去）。`dark` 通知重载样式表，四套 CSS 不各自监听主题。偏好写 `window.json` 的 `theme`（`system` / `light` / `dark`，与 Windows 同键同值）；启动优先级 `--theme`（QA）→ `window.json` 中有效的主题偏好 → 深色，并在 `theme::install()` 之前设定，避免先浅色再闪成深色。不做的事：不提供「浅色 / 深色 跟随系统但覆盖强调色」这类组合；系统强调色仍归平台（Windows 的强调色只用于系统绘制的部件）。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| click | 窗口存在 | 展开「视图 → 深色模式」：跟随系统（当前系统值打勾时无覆盖）/ 浅色 / 深色；点任一项即切换主题、写 `window.json` 并打勾，日志 `[theme] 主题偏好：浅色（light）` 与 `[theme] 主题偏好 light 已记入 <path>`；无后端依赖，握手前后都可用 | `src/ui.rs:5164、src/ui.rs:5315、src/theme.rs:239` |
+| click | 窗口存在 | 展开「视图 → 深色模式」：跟随系统 / 浅色 / 深色；无有效偏好时启动为深色，已保存的跟随系统、浅色或深色优先；点任一项即切换主题、写 `window.json` 并打勾，日志 `[theme] 主题偏好：浅色（light）` 与 `[theme] 主题偏好 light 已记入 <path>`；无后端依赖，握手前后都可用 | `src/ui.rs:5164、src/ui.rs:5315、src/theme.rs:239` |
 
 ### `shell.theme.system` 「跟随系统」单选项
 
@@ -3932,5 +4035,4 @@ kind `item` · status `active` · parent `workspace.mcp_management`
 | v0.2.4 | `status_bar.gutter` | 左边沟（分栏线左侧整块） | removed | 已清 | 导航搜索已移入导航侧栏，状态栏全宽。 |
 | v0.2.5 | `object_tree.tree.row.field` | 列 / 索引 / 触发器行 | removed | 已清 | 表和视图保留为导航叶节点。字段详情仍从数据表列头打开。索引和触发器的分页、重试和 SQLite 触发器原文 DDL 的查看与复制迁入 Inspector 表信息；原单组刷新由显式刷新表信息承接。 |
 | v0.2.5 | `shell.menu.export_csv` | 表 → 导出 CSV | removed | 已清 | 主菜单暂时隐藏（改动确认单 #1 / #198）：导出入口收敛到表工具条「导出 ▾」与 Ctrl+Shift+E；条目保留，恢复时翻回 active |
-| v0.2.5 | `shell.toolbar.functions` | 种类入口「Functions」 | removed | 已清 | 退役打开未实现说明页的 Functions 占位入口。已有实现且目标支持时可再引入实际管理命令。 |
 | v0.2.5 | `shell.toolbar.queries` | 种类入口「Queries」 | removed | 已清 | 退役打开未实现说明页的 Queries 占位入口。已有实现且目标支持时可再引入实际管理命令。 |

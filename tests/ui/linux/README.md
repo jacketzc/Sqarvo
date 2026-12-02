@@ -63,6 +63,12 @@ bash tests/integration/run_gtk_mcp_http.sh
 `scripts/run-ui-tests-isolated.sh tests/ui/linux/mariadb_catalog_probe.py`，验证初始库确认、权限拒绝、
 失败后的会话释放及同名表数据归属。
 
+S25 对象分类用例使用独立的 55307 回环实例。用本地管理员在新夹具实例加载
+[`mariadb_s25_objects_fixture.sql`](../../integration/mariadb_s25_objects_fixture.sql)，再运行
+`scripts/run-ui-tests-isolated.sh tests/ui/linux/s25_mariadb_objects_probe.py`。
+两位合成账号分别验证真实函数、过程和触发器原文，以及能列出过程却无法读取其定义的权限状态。
+SQLite 触发器目录用例使用 `tests/ui/linux/test_39_object_categories.py`。
+
 可一起运行 `test_14_inspector_no_cache.py` 与 `test_15_refresh_regressions.py`。
 后者通过 SQL 编辑器执行 CREATE、RENAME、DROP，用独立 SQLite 连接只读确认提交，
 再检查重入 Objects 的列表与请求次数。SQLite 场景从连接行建立 SQL 标签，再选回

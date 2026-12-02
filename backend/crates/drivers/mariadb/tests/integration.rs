@@ -16,7 +16,7 @@ use sqarvo_common::{ErrorCategory, ErrorCode, QueryId, StatementFailure, Transac
 use sqarvo_driver_api::{
     Cell, ChangeOutcome, ColumnChange, ColumnDefault, ColumnMeta, ColumnType, ConnectionParams,
     DEFAULT_MAX_CELL_BYTES, DdlSource, Driver, DriverSession, ExecuteRequest, IsolationLevel,
-    MAX_PAGE_SIZE, MetadataProvider, ObjectKind, ObjectNode, ObjectRef, PageRequest,
+    MAX_PAGE_SIZE, MetadataProvider, ObjectFilter, ObjectKind, ObjectNode, ObjectRef, PageRequest,
     ParameterizedExecuteRequest, QualifiedName, ReadOnlyReason, Row, RowChange, RowChangeCancel,
     RowChangeReport, RowChangeRequest, RowOrder, TableDataProvider, TlsMode, TransactionOptions,
     Value,
@@ -2861,6 +2861,76 @@ async fn metadata_ddl_supports_sequences() {
 }
 
 /// 索引 / 列 / 不存在 / 种类不符 / 无权限：各自的错误码（不是只看 `is_err`）。
+#[tokio::test]
+async fn metadata_catalog_paginates_stored_objects_and_reads_native_ddl() {
+    let Some(session) = session().await else {
+        return;
+    };
+    let name = "s25_`stored";
+    let quoted_name = "`s25_``stored`";
+    for statement in [
+        format!("CREATE OR REPLACE TABLE {quoted_name} (id INT PRIMARY KEY)"),
+        format!("CREATE OR REPLACE FUNCTION {quoted_name}() RETURNS INT DETERMINISTIC RETURN 19"),
+        format!("CREATE OR REPLACE PROCEDURE {quoted_name}() SELECT 23"),
+        format!(
+            "CREATE OR REPLACE TRIGGER {quoted_name} BEFORE INSERT ON {quoted_name} FOR EACH ROW SET NEW.id = 31"
+        ),
+    ] {
+        exec(&*session, &statement).await;
+    }
+    let provider = session.metadata().unwrap();
+    let catalog_name = session
+        .session_context()
+        .await
+        .unwrap()
+        .default_catalog
+        .unwrap();
+    let scope = Some(ObjectRef {
+        session_id: session.session_id(),
+        qualified_name: QualifiedName::new(Some(catalog_name.clone()), None, catalog_name),
+        kind: ObjectKind::Catalog,
+    });
+    let filter = ObjectFilter {
+        kinds: vec![
+            ObjectKind::Trigger,
+            ObjectKind::Procedure,
+            ObjectKind::Function,
+        ],
+        name: Some(sqarvo_driver_api::NameMatch::Exact(name.to_owned())),
+    };
+    let mut token = None;
+    for (kind, marker) in [
+        (ObjectKind::Function, "RETURN 19"),
+        (ObjectKind::Procedure, "SELECT 23"),
+        (ObjectKind::Trigger, "SET NEW.id = 31"),
+    ] {
+        let page = provider
+            .list_children_filtered(scope.clone(), &filter, &md_page(1, token))
+            .await
+            .unwrap();
+        assert_eq!(page.items.len(), 1);
+        let node = &page.items[0];
+        assert_eq!(node.kind, kind);
+        assert_eq!(node.qualified_name.name, name);
+        assert!(!node.has_children);
+        let ddl = provider
+            .ddl(&ObjectRef {
+                session_id: session.session_id(),
+                qualified_name: node.qualified_name.clone(),
+                kind,
+            })
+            .await
+            .unwrap();
+        assert_eq!(ddl.source, DdlSource::Database);
+        assert!(ddl.text.contains(marker), "{ddl:?}");
+        token = page.next_page_token;
+    }
+    assert!(token.is_none());
+    for kind in ["TRIGGER", "PROCEDURE", "FUNCTION", "TABLE"] {
+        exec(&*session, &format!("DROP {kind} {quoted_name}")).await;
+    }
+}
+
 #[tokio::test]
 async fn metadata_ddl_reports_unsupported_kinds_and_missing_objects() {
     let Some(session) = session().await else {

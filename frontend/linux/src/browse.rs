@@ -1012,6 +1012,15 @@ impl ConnectionRegistry {
         })
     }
 
+    /// Capabilities bound to the currently connected browsing session.
+    pub fn capabilities_for_session(&self, session_id: &str) -> Option<Vec<String>> {
+        self.entries
+            .borrow()
+            .iter()
+            .find(|entry| entry.state.is_connected() && entry.session_id == session_id)
+            .map(|entry| entry.capabilities.clone())
+    }
+
     /// 某条会话所在连接的驱动 ID（SQL 引号风格按它选）。
     #[must_use]
     pub fn driver_for_session(&self, session_id: &str) -> Option<String> {

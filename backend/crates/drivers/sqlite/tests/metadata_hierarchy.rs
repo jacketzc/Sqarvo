@@ -14,8 +14,8 @@ use std::collections::BTreeMap;
 
 use sqarvo_common::{ErrorCategory, ErrorCode, QueryId};
 use sqarvo_driver_api::{
-    ConnectionParams, Driver, DriverSession, ExecuteRequest, MetadataProvider, ObjectKind,
-    ObjectNode, ObjectRef, PageRequest, QualifiedName, TlsMode,
+    ConnectionParams, Driver, DriverSession, ExecuteRequest, MetadataProvider, ObjectFilter,
+    ObjectKind, ObjectNode, ObjectRef, PageRequest, QualifiedName, TlsMode,
 };
 use sqarvo_driver_sqlite::SqliteDriver;
 use tempfile::TempDir;
@@ -209,6 +209,59 @@ async fn root_still_lists_only_the_current_database() {
         Some("main"),
         "根节点列出的对象也必须带 catalog"
     );
+}
+
+#[tokio::test]
+async fn catalog_trigger_pages_keep_kind_and_catalog_in_ddl_identity() {
+    let (_dir, session) = session().await;
+    for sql in [
+        "CREATE TABLE shared(id INTEGER)",
+        "CREATE TRIGGER shared AFTER INSERT ON shared BEGIN SELECT 11; END",
+        "CREATE TRIGGER second AFTER INSERT ON shared BEGIN SELECT 22; END",
+        "CREATE TEMP TABLE shared(id INTEGER)",
+        "CREATE TEMP TRIGGER shared AFTER INSERT ON temp.shared BEGIN SELECT 33; END",
+    ] {
+        exec(&*session, sql).await;
+    }
+    let provider = provider(&*session);
+    let filter = ObjectFilter {
+        kinds: vec![ObjectKind::Trigger],
+        ..Default::default()
+    };
+    let main = Some(catalog(&*session, "main"));
+    let first = provider
+        .list_children_filtered(main.clone(), &filter, &page(1, None))
+        .await
+        .unwrap();
+    assert_eq!(names(&first.items), [("trigger", "second")]);
+    let second = provider
+        .list_children_filtered(main, &filter, &page(1, first.next_page_token))
+        .await
+        .unwrap();
+    assert_eq!(names(&second.items), [("trigger", "shared")]);
+    assert!(!second.items[0].has_children);
+    for (database, marker) in [("main", "SELECT 11"), ("temp", "SELECT 33")] {
+        let ddl = provider
+            .ddl(&object(
+                &*session,
+                Some(database),
+                "shared",
+                ObjectKind::Trigger,
+            ))
+            .await
+            .unwrap();
+        assert!(ddl.text.contains(marker), "database {database}: {ddl:?}");
+    }
+    let table = provider
+        .ddl(&object(
+            &*session,
+            Some("main"),
+            "shared",
+            ObjectKind::Table,
+        ))
+        .await
+        .unwrap();
+    assert!(table.text.starts_with("CREATE TABLE"));
 }
 
 // ---------------------------------------------------------------------------

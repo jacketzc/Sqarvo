@@ -58,7 +58,8 @@ use sqarvo_driver_api::{
     ObjectKind, ObjectNode, ObjectRef, Page, PageRequest, PrimaryKey, PrimaryKeyColumn,
     QualifiedName,
 };
-use sqarvo_metadata::{paginate_children_filtered, sqlite_name_condition};
+use sqarvo_metadata::pagination::SnapshotPage;
+use sqarvo_metadata::{child_key, filter_tag, paginate_children_filtered, sqlite_name_condition};
 
 use crate::error::map_sqlite_error;
 use crate::session::SqliteSession;
@@ -541,7 +542,7 @@ fn filtered_database_names(connection: &Connection, filter: &ObjectFilter) -> Re
     Ok(names)
 }
 
-/// 某个 database 里的表与视图（名称 / 种类都在 SQL 里过滤）。
+/// 某个 database 里的表、视图与显式请求的触发器（名称 / 种类在 SQL 里过滤）。
 fn list_database_objects(
     connection: &Connection,
     database: &str,
@@ -563,7 +564,7 @@ fn list_database_objects(
     let quoted: Vec<String> = types.iter().map(|kind| format!("'{kind}'")).collect();
     let sql = format!(
         "SELECT name, type FROM {} WHERE type IN ({}) AND name NOT GLOB 'sqlite_*'{extra} \
-         ORDER BY name",
+         ORDER BY CASE type WHEN 'table' THEN 3 WHEN 'view' THEN 4 ELSE 11 END, name COLLATE BINARY",
         master_table(database),
         quoted.join(",")
     );
@@ -577,22 +578,24 @@ fn list_database_objects(
         })
         .map_err(|error| map_sqlite_error(error, "Failed to read SQLite object list"))?;
 
-    let mut nodes = Vec::new();
+    let mut page = SnapshotPage::new(page, (!filter.is_empty()).then(|| filter_tag(filter)))?;
     for row in rows {
         let (name, raw_kind) =
             row.map_err(|error| map_sqlite_error(error, "Failed to read a SQLite object row"))?;
-        nodes.push(ObjectNode {
+        let kind = object_kind(&raw_kind);
+        let node = ObjectNode {
             qualified_name: QualifiedName::new(Some(database.to_owned()), None, name.clone()),
-            kind: object_kind(&raw_kind),
+            has_children: matches!(kind, ObjectKind::Table | ObjectKind::View),
+            kind,
             display_name: name,
-            // 表与视图都能再展开：列、索引、触发器。
-            has_children: true,
             comment: None,
             list_metadata: None,
-        });
+        };
+        let key = child_key(&scope, &node);
+        page.push(node, &key);
     }
 
-    paginate_children_filtered(nodes, &scope, filter, page)
+    page.finish()
 }
 
 /// `kinds` → 可下推的 `sqlite_master.type` 集合；`None` 表示这一层不会有匹配。
@@ -609,6 +612,9 @@ fn master_types(filter: &ObjectFilter) -> Option<Vec<&'static str>> {
     }
     if wants(filter, &ObjectKind::View) {
         types.push("view");
+    }
+    if wants(filter, &ObjectKind::Trigger) {
+        types.push("trigger");
     }
     (!types.is_empty()).then_some(types)
 }
@@ -1591,7 +1597,7 @@ fn read_ddl(
     let expected = ddl_master_type(&object.kind)?;
     let (database, name) = resolve_object(connection, object)?;
     let Some((stored, master_type, text, over_limit)) =
-        lookup_ddl_source(connection, &database, &name, max_bytes)?
+        lookup_ddl_source(connection, &database, &name, expected, max_bytes)?
     else {
         return Err(object_not_found(&database, &name));
     };
@@ -1645,24 +1651,25 @@ type DdlSourceRow = (String, String, Option<String>, bool);
 
 /// 在 `<库>.sqlite_master` 里按名字取「库里的规范名 + master 类型 + 原文」。
 ///
-/// 名字按 SQLite 的标识符语义大小写不敏感（`COLLATE NOCASE`）；一个 database 内
-/// 表/视图/索引/触发器共用一个命名空间，因此名字唯一确定一个对象。
+/// 名字按 SQLite 的标识符语义大小写不敏感（`COLLATE NOCASE`）。触发器可以和表同名，
+/// 所以优先读取匹配种类的记录；没有该种类时保留已有的类型不符错误。
 /// `sql` 列可以为 `NULL`（隐式索引），这里原样返回 `None`，由调用方决定如何报错。
 fn lookup_ddl_source(
     connection: &Connection,
     database: &str,
     name: &str,
+    expected: &str,
     max_bytes: Option<u32>,
 ) -> Result<Option<DdlSourceRow>> {
     let sql = format!(
         "SELECT name, type,
             CASE WHEN ?2 IS NULL OR length(CAST(sql AS BLOB)) <= ?2 THEN sql END,
             COALESCE(length(CAST(sql AS BLOB)) > ?2, 0)
-         FROM {} WHERE name = ?1 COLLATE NOCASE LIMIT 1",
+         FROM {} WHERE name = ?1 COLLATE NOCASE ORDER BY type <> ?3 LIMIT 1",
         master_table(database)
     );
     connection
-        .query_row(&sql, rusqlite::params![name, max_bytes], |row| {
+        .query_row(&sql, rusqlite::params![name, max_bytes, expected], |row| {
             Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
         })
         .optional()

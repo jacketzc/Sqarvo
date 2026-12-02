@@ -122,51 +122,104 @@ fn paginate_with_tag<T, F>(
 where
     F: Fn(&T) -> &str,
 {
-    let page_size = usize::try_from(request.effective_page_size()).map_err(|_| {
-        Error::invalid_argument(
-            ErrorCode::CONFIG_INVALID,
-            "The page size is outside the representable range",
-        )
-    })?;
-    let fingerprint = fingerprint(items.iter().map(key));
-
-    let offset = match request.page_token.as_deref() {
-        None | Some("") => 0,
-        Some(token) => parse_snapshot_token(token, fingerprint, items.len(), tag)?,
-    };
-
-    let mut items = items;
-    let remaining = items.split_off(offset);
-    let mut page_items = remaining;
-    let next_page_token = if page_items.len() > page_size {
-        page_items.truncate(page_size);
-        let next = offset + page_size;
-        Some(match tag {
-            Some(tag) => format!("{FILTERED_TOKEN_PREFIX}:{next}:{fingerprint:016x}:{tag}"),
-            None => format!("{SNAPSHOT_TOKEN_PREFIX}:{next}:{fingerprint:016x}"),
-        })
-    } else {
-        None
-    };
-
-    let truncated = next_page_token.is_some();
-    Ok(Page {
-        items: page_items,
-        next_page_token,
-        truncated,
-    })
+    let mut page = SnapshotPage::new(request, tag.map(str::to_owned))?;
+    for item in items {
+        if page.record_key(key(&item)) {
+            page.items.push(item);
+        }
+    }
+    page.finish()
 }
 
-/// 解析快照 token，失败时给出可区分的错误。
-///
-/// `tag == Some` 时要求 token 是 v2 且标签一致：标签不一致说明「换了过滤条件」，
-/// 是请求非法（`config.invalid`），不是对象集合变化。
-fn parse_snapshot_token(
-    token: &str,
+/// Retains just one page while fingerprinting an ordered snapshot. Rows must
+/// arrive in the contract's stable order with duplicate keys removed.
+pub struct SnapshotPage<T> {
+    tag: Option<String>,
+    expected: Option<u64>,
+    offset: usize,
+    page_size: usize,
+    count: usize,
     fingerprint: u64,
-    len: usize,
-    tag: Option<&str>,
-) -> Result<usize> {
+    items: Vec<T>,
+}
+
+impl<T> SnapshotPage<T> {
+    /// Validate the token format and filter before reading rows.
+    pub fn new(request: &PageRequest, tag: Option<String>) -> Result<Self> {
+        let page_size = usize::try_from(request.effective_page_size()).map_err(|_| {
+            Error::invalid_argument(
+                ErrorCode::CONFIG_INVALID,
+                "The page size is outside the representable range",
+            )
+        })?;
+        let (offset, expected) = match request.page_token.as_deref() {
+            None | Some("") => (0, None),
+            Some(token) => {
+                let (offset, fingerprint) = parse_snapshot_token(token, tag.as_deref())?;
+                (offset, Some(fingerprint))
+            }
+        };
+        Ok(Self {
+            tag,
+            expected,
+            offset,
+            page_size,
+            count: 0,
+            fingerprint: OFFSET_BASIS,
+            items: Vec::with_capacity(page_size),
+        })
+    }
+
+    /// Record an ordered row and retain it if it falls in the requested page.
+    pub fn push(&mut self, item: T, key: &str) {
+        if self.record_key(key) {
+            self.items.push(item);
+        }
+    }
+
+    fn record_key(&mut self, key: &str) -> bool {
+        self.fingerprint = hash_key(self.fingerprint, key);
+        let retain = self
+            .count
+            .checked_sub(self.offset)
+            .is_some_and(|index| index < self.page_size);
+        self.count += 1;
+        retain
+    }
+
+    /// Return the page only after validating the full snapshot.
+    pub fn finish(self) -> Result<Page<T>> {
+        if self.offset > self.count {
+            return Err(invalid_token(
+                "The pagination token is outside the data range",
+            ));
+        }
+        if self
+            .expected
+            .is_some_and(|expected| expected != self.fingerprint)
+        {
+            return Err(Error::new(
+                ErrorCode::from_static("metadata.snapshot_changed"),
+                sqarvo_common::ErrorCategory::FailedPrecondition,
+                "The object list changed during pagination. Restart from the first page",
+            ));
+        }
+        let next = self.offset + self.items.len();
+        let fingerprint = self.fingerprint;
+        let next_page_token = (next < self.count).then(|| match self.tag {
+            Some(tag) => format!("{FILTERED_TOKEN_PREFIX}:{next}:{fingerprint:016x}:{tag}"),
+            None => format!("{SNAPSHOT_TOKEN_PREFIX}:{next}:{fingerprint:016x}"),
+        });
+        Ok(Page {
+            items: self.items,
+            truncated: next_page_token.is_some(),
+            next_page_token,
+        })
+    }
+}
+
+/// A filtered token belongs to a single filter and a single snapshot.
+fn parse_snapshot_token(token: &str, tag: Option<&str>) -> Result<(usize, u64)> {
     let parts: Vec<&str> = token.split(':').collect();
     let (expected_prefix, expected_parts) = match tag {
         Some(_) => (FILTERED_TOKEN_PREFIX, 4),
@@ -195,19 +248,7 @@ fn parse_snapshot_token(
         .map_err(|_| invalid_token("Invalid pagination token offset"))?;
     let snapshot = u64::from_str_radix(snapshot, 16)
         .map_err(|_| invalid_token("Invalid pagination token snapshot fingerprint"))?;
-    if offset > len {
-        return Err(invalid_token(
-            "The pagination token is outside the data range",
-        ));
-    }
-    if snapshot != fingerprint {
-        return Err(Error::new(
-            ErrorCode::from_static("metadata.snapshot_changed"),
-            sqarvo_common::ErrorCategory::FailedPrecondition,
-            "The object list changed during pagination. Restart from the first page",
-        ));
-    }
-    Ok(offset)
+    Ok((offset, snapshot))
 }
 
 fn invalid_token(message: &'static str) -> Error {
@@ -215,15 +256,17 @@ fn invalid_token(message: &'static str) -> Error {
 }
 
 /// FNV-1a 64 位指纹，输入按 `\u{1f}` 分隔，避免 `ab`+`c` 与 `a`+`bc` 撞在一起。
+const OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
+
 fn fingerprint<'a>(keys: impl Iterator<Item = &'a str>) -> u64 {
-    const OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
+    keys.fold(OFFSET_BASIS, hash_key)
+}
+
+fn hash_key(mut hash: u64, key: &str) -> u64 {
     const PRIME: u64 = 0x0000_0100_0000_01b3;
-    let mut hash = OFFSET_BASIS;
-    for key in keys {
-        for byte in key.as_bytes().iter().copied().chain([0x1f]) {
-            hash ^= u64::from(byte);
-            hash = hash.wrapping_mul(PRIME);
-        }
+    for byte in key.as_bytes().iter().copied().chain([0x1f]) {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(PRIME);
     }
     hash
 }

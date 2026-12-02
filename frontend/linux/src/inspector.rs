@@ -1294,6 +1294,18 @@ impl Inspector {
         }
     }
 
+    /// Reload only the preview affected by a scoped object refresh.
+    pub(crate) fn refresh_object_scope(self: &Rc<Self>, scope: &ObjectRef, kinds: &[ObjectKind]) {
+        let affected = self.object.borrow().as_ref().is_some_and(|node| {
+            kinds.contains(&node.kind)
+                && crate::workspace_context::object_scope(&node.reference)
+                    .is_some_and(|parent| crate::object_commands::same_scope(&parent, scope))
+        });
+        if affected {
+            self.force_reload();
+        }
+    }
+
     /// 用户主动刷新：对象身份没变也强制重新查当前子页（不走钉住去重）。
     pub fn force_reload(self: &Rc<Self>) {
         let Some(node) = self.object.borrow().clone() else {

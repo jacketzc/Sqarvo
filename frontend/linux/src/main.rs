@@ -29,6 +29,7 @@ mod layout_audit;
 mod logs;
 mod mcp_access;
 mod mcp_management;
+mod object_commands;
 mod proto;
 mod qa;
 mod result_edit;

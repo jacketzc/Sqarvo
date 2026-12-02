@@ -1,7 +1,7 @@
 //! Width negotiation for the native Objects search entry.
 //!
 //! A horizontal box can allocate between the slot's minimum and preferred
-//! widths. Only the title expands, so the search stays alongside column controls.
+//! widths. A flexible spacer expands, so the search stays alongside column controls.
 
 use gtk::{glib, prelude::*, subclass::prelude::*};
 

@@ -34,7 +34,7 @@ service MetadataService {
 // |---|---|---|
 // | 未设置（根，只带 session_id） | TABLE / VIEW / SEQUENCE | 当前连接库的对象，既有行为不变 |
 // | CATALOG | SCHEMA | 有独立 schema 层的数据库（PostgreSQL） |
-// | CATALOG | TABLE / VIEW / SEQUENCE | 没有 schema 层的数据库（SQLite / MariaDB），不伪造空 schema 层 |
+// | CATALOG | TABLE / VIEW / SEQUENCE / FUNCTION / PROCEDURE / TRIGGER | 没有 schema 层的数据库。后 3 类仅在驱动能力允许且 filter.kinds 显式请求时返回 |
 // | SCHEMA | TABLE / VIEW / SEQUENCE / FUNCTION / PROCEDURE / TYPE | |
 // | TABLE | COLUMN / INDEX / TRIGGER | |
 // | VIEW | COLUMN | |
@@ -143,6 +143,8 @@ message NodeFilter {
   ObjectNameFilter name = 1;
   // 空表示不按种类过滤。重复取值或 `OBJECT_KIND_UNSPECIFIED` 非法
   // （`metadata.filter_invalid`）。排序无关：集合语义。
+  // SQLite / MariaDB 的目录对象列表保留原默认种类。函数、过程和目录级触发器
+  // 在驱动支持时由显式种类过滤启用。
   repeated ObjectKind kinds = 2;
 }
 
@@ -207,7 +209,7 @@ message GetDdlResponse {
 enum DdlSource {
   DDL_SOURCE_UNSPECIFIED = 0;
   // 数据库直接给出的原文：SQLite 的 `sqlite_master.sql`，MariaDB 的
-  // `SHOW CREATE TABLE` / `SHOW CREATE VIEW`。此时 `exact = true`。
+  // `SHOW CREATE TABLE` / `SHOW CREATE VIEW` 等原生定义命令。此时 `exact = true`。
   DDL_SOURCE_DATABASE = 1;
   // 数据库给不出原文，由服务端按元数据拼装。此时 `exact = false`，
   // 且 `source_detail` 与 `generator_version` 必须非空。

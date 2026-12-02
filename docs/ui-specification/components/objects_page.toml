@@ -13,7 +13,7 @@
 [area]
 id = "objects_page"
 display_name = "Objects 固定页"
-summary = "工作区最左侧的固定页：标题「Objects」、固定本地检索、三列表格、计数和分页。主动 Browse 决定连接、库、Schema 与分类；列表使用现有浏览会话并独立持有分页 token。"
+summary = "工作区最左侧的固定页。页首提供对象操作、列显隐和本地检索，底部单行整合计数、状态和分页。主动 Browse 决定连接、库、Schema 与分类；列表使用现有浏览会话并独立持有分页 token。"
 legacy_ref = "ui-behavior-contract.md §3（原章节已退役为指针，行为见本文件）"
 
 [[component]]
@@ -26,7 +26,7 @@ a11y.name = "Objects"
 style.slot = "workspace.content"
 style.metrics = ["gap_xl", "gap_md"]
 impl_notes = [
-  "页首为静态标题和右侧检索框，列表独立滚动，列表下方呈现分页和状态。",
+  "页首是对象工具栏，列表独立滚动，列表下方单行呈现分页和状态。",
   "页面没有自己的数据库会话：列表读这条连接的浏览会话（MetadataHub），与标签会话无关；关掉标签也不会动它。",
   "启动态（未连接）用同一个 ObjectsPage 实现，只换空态文案（见 objects_page.empty）。",
   "页内距和元素间距分别取 gap_xl 与 gap_md。",
@@ -35,7 +35,7 @@ impl_notes = [
 [component.sync.linux]
 state = "done"
 spec_hash = "2a572b7612b9"
-evidence = "test_15_refresh_regressions.py::test_objects_filter_keeps_selection_and_scope_local：Objects 分组、检索和列表独立可达。test_10_layout.py::test_focus_and_navigation：最小窗口下可聚焦、输入、清除。"
+evidence = "test_15_refresh_regressions.py::test_objects_filter_at_each_density_in_narrow_workspace，三档恢复侧栏后缩窗，仍可打开更多菜单、刷新和使用搜索。"
 
 [[component]]
 id = "objects_page.tab"
@@ -90,6 +90,69 @@ spec_hash = "9e549d552180"
 evidence = "test_19_workspace_tabs.py 验证固定 Objects 不可拖拽，支持键盘位次和溢出列表，显式 Browse 参与 MRU。test_15_refresh_regressions.py 验证普通重入保留列表和检索，F5 和已知失效才刷新。test_18_unbound_query.py 覆盖未绑定草稿和会话额度。"
 
 [[component]]
+id = "objects_page.toolbar"
+parent = "objects_page"
+display_name = "对象工具栏"
+kind = "container"
+status = "active"
+native_control = "gtk:GtkBox"
+style.slot = "workspace.content"
+style.metrics = ["table_top_height", "table_top_button", "icon_box", "table_top_padding", "query_toolbar_item_gap", "query_toolbar_icon_text_gap", "table_tool_button_radius"]
+a11y.name = "对象操作"
+impl_notes = [
+  "左侧从高频动作进入刷新和更多操作，右侧是列显隐和对象检索。弹性留白吸收宽度变化，检索框可在首选宽度与最小宽度间收缩。",
+  "动作使用查询工具栏的中性按钮表面，图文间距和圆角沿用同一套度量。暂未提供的新建、设计、重命名和删除随 SchemaService 能力接入。",
+]
+
+[component.sync.linux]
+state = "done"
+spec_hash = "5199e0947e3c"
+evidence = "test_15_refresh_regressions.py::test_objects_filter_at_each_density_in_narrow_workspace，页首无重复标题，工具栏、刷新与列显隐可达。"
+
+[[component]]
+id = "objects_page.toolbar.refresh"
+parent = "objects_page.toolbar"
+display_name = "刷新对象范围"
+kind = "control"
+status = "active"
+native_control = "gtk:GtkButton"
+style.icon = ["action.refresh"]
+a11y.name = "刷新"
+
+[[component.interaction]]
+trigger = "click"
+precondition = "存在当前浏览范围且已无在途列表请求"
+result = "刷新当前浏览范围和分类的首页，保留同范围检索、有效选择及失败前已加载的数据。经公共对象命令核对浏览会话。"
+source = "src/tabs.rs::ObjectsPage::install_toolbar"
+
+[component.sync.linux]
+state = "done"
+spec_hash = "c706b9a6b142"
+evidence = "test_15_refresh_regressions.py::test_objects_filter_at_each_density_in_narrow_workspace，工具栏刷新发出当前范围首页请求；test_39_object_commands.py::test_tree_and_objects_share_read_commands，同一公共动作精确刷新对象范围。"
+
+[[component]]
+id = "objects_page.toolbar.more"
+parent = "objects_page.toolbar"
+display_name = "更多对象操作"
+kind = "control"
+status = "active"
+native_control = "gtk:GtkMenuButton"
+style.icon = ["workspace.more"]
+style.metrics = ["table_tool_panel_radius", "table_top_button", "gap_xxs", "gap_xs", "table_top_padding"]
+a11y.name = "更多对象操作"
+
+[[component.interaction]]
+trigger = "click"
+precondition = "浏览范围内存在可见选中的对象"
+result = "原生紧凑菜单呈现当前选择的公共命令。选择、检索、范围或代次变化使旧命令失效。"
+source = "src/tabs.rs::ObjectsPage::install_toolbar"
+
+[component.sync.linux]
+state = "done"
+spec_hash = "37351c0522f1"
+evidence = "test_15_refresh_regressions.py::test_objects_filter_at_each_density_in_narrow_workspace，选中对象后实际打开更多菜单，出现复制名称，Esc 收起。"
+
+[[component]]
 id = "objects_page.filter"
 parent = "objects_page"
 display_name = "Objects 检索框"
@@ -104,7 +167,7 @@ a11y.tab = "页首可聚焦，随后可进入列表"
 impl_notes = [
   "Linux 与导航检索共用原生搜索框的字号、内距、图标尺寸、圆角与背景规则。",
   "Linux 搜索框在页首右侧按自然高度居中，objects_filter_width 同时是首选宽度和上限。工作区变窄时可收至 objects_filter_min_width。",
-  "可见的列显隐按钮紧邻检索框。页首增宽时由标题区吸收空余宽度，控件测量与上次窗口分配独立。",
+  "可见的列显隐按钮紧邻检索框。页首增宽时由弹性留白吸收空余宽度，控件测量与上次窗口分配独立。",
 ]
 
 [[component.interaction]]
@@ -149,7 +212,7 @@ source = "src/tabs.rs::ObjectsPage::show、TabSet::browse_objects"
 [component.sync.linux]
 state = "done"
 spec_hash = "fa9e649149de"
-evidence = "test_15_refresh_regressions.py::test_objects_filter_at_each_density_in_narrow_workspace：三档窄窗下可聚焦、过滤、清词，业务 RPC 增量为零。test_objects_filter_keeps_selection_and_scope_local 覆盖选中变化、方向键入列表及 Ctrl+F 与 Ctrl+Shift+F 的聚焦分流。test_objects_filter_is_not_restored_at_startup：同一配置重启检索词为空。"
+evidence = "test_15_refresh_regressions.py::test_objects_filter_at_each_density_in_narrow_workspace，三档缩窗后聚焦、检索、清词和零 RPC。"
 
 [[component]]
 id = "objects_page.table"
@@ -262,12 +325,12 @@ status = "active"
 native_control = "gtk:GtkMenuButton + GtkPopover + GtkCheckButton"
 style.slot = "workspace.content"
 style.icon = ["action.columns"]
-style.metrics = ["gap_md"]
+style.metrics = ["query_toolbar_item_gap", "table_top_button", "icon_box", "table_tool_button_radius", "table_tool_panel_radius"]
 a11y.name = "列显隐"
 impl_notes = [
   "行号与名称固定可见。类型默认可见，可在原生弹层切换。",
   "存在同页批量能力时提供行数、存储大小、创建时间、修改时间和备注。未知属性显示「未知」，估算行数标注「约」。可选属性列初始隐藏。",
-  "按钮位于页首检索框旁，间距来自 gap_md。弹层应用数据表的紧凑主题和交互语义。显隐、列宽拖动与双击适配使用已加载数据。",
+  "按钮位于工具栏右侧，与检索框相邻。按钮复用中性工具栏表面，弹层应用数据表的紧凑主题和交互语义。显隐、列宽拖动与双击适配使用已加载数据。",
 ]
 
 [[component.interaction]]
@@ -278,8 +341,8 @@ source = "src/tabs.rs::ObjectsPage"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "11501c95af5a"
-evidence = "test_15_refresh_regressions.py::test_objects_columns_at_each_density_and_theme：三档、深浅主题、SQLite 能力及零 RPC。s24_mariadb_objects_probe.py：实库可选属性、估算行数、跨库选中身份、真实视图分类和专注模式缩窗后弹层可达。"
+spec_hash = "9057a227ce22"
+evidence = "test_15_refresh_regressions.py::test_objects_columns_at_each_density_and_theme 对三档深浅主题验证列显隐与零 RPC，s24_mariadb_objects_probe.py 检查真实列能力。"
 
 [[component]]
 id = "objects_page.table.row"
@@ -306,8 +369,8 @@ source = "src/tabs/objects_grid.rs::ObjectsPage::select_row"
 
 [[component.interaction]]
 trigger = "double_click"
-precondition = "行存在"
-result = "使用当前唯一选中且命中的可见对象身份打开或复用数据标签。"
+precondition = "命中当前唯一选中且支持行浏览的对象"
+result = "按可见对象完整身份，经公共命令打开或复用数据标签。"
 source = "src/tabs/objects_grid.rs::ObjectsPage::install_grid_input"
 
 [[component.interaction]]
@@ -318,8 +381,8 @@ source = "src/theme.rs::stylesheet_for"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "c4fca7efee0d"
-evidence = "test_15_refresh_regressions.py：鼠标、Ctrl、Shift、Ctrl+A、Esc、双击和 Enter。主动单选显示准确 DDL，多选、筛选、排序与程序化收缩的请求增量为零。"
+spec_hash = "4821e76e1e1f"
+evidence = "test_15_refresh_regressions.py::test_objects_sorted_visible_row_selection_and_inspector，按名称与类型排序，Ctrl / Shift / Ctrl+A / Esc、Enter 和 Inspector 状态；test_objects_filter_keeps_selection_and_scope_local 验证双击。"
 
 [[component]]
 id = "objects_page.table.row.menu"
@@ -328,18 +391,18 @@ display_name = "对象行菜单"
 kind = "container"
 status = "active"
 native_control = "gtk:GtkPopoverMenu"
-a11y.name = "（对象行的操作菜单）"
+a11y.name = "对象菜单"
 
 [[component.interaction]]
 trigger = "right_click"
 precondition = "可见对象行"
-result = "右键未选中对象时改为单选。右键已选对象保留选择。存在唯一可见选中对象时打开既有对象菜单。"
+result = "右键未选中对象时改为单选，右键已选对象保留选择。菜单呈现公共命令。单选按驱动、对象类型和权限开放打开、查看 DDL、复制名称、限定名称及 DDL；多选按当前可见对象集合开放名称与限定名称复制。刷新使用捕获的范围与分类。"
 source = "src/tabs.rs::ObjectsPage::open_row_menu"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "53d89c879799"
-evidence = "tests/ui/linux/test_15_refresh_regressions.py::test_objects_filter_keeps_selection_and_scope_local：鼠标右键定位已过滤行，改词隐藏目标时旧菜单动作失效，RPC 增量为零。"
+spec_hash = "8900c86d8f54"
+evidence = "test_15_refresh_regressions.py::test_objects_sorted_visible_row_selection_and_inspector，右键维持已选集合且只呈现多选适用命令；test_39_object_commands.py::test_tree_and_objects_share_read_commands，复制当前可见目标并拒绝旧菜单。"
 
 [[component]]
 id = "objects_page.table.row.menu.open"
@@ -352,13 +415,13 @@ a11y.name = "打开"
 [[component.interaction]]
 trigger = "click"
 precondition = "对象菜单打开"
-result = "沿用数据标签打开命令，使用菜单打开时捕获的对象身份。打开前核对范围、请求代次与当前可见选择。"
-source = "src/tabs.rs::ObjectsPage::open_row_menu、TabSet::open_table"
+result = "使用共享对象打开命令，沿用数据标签复用规则，并在执行前核对完整对象身份、会话、范围、代次与当前可见选择。"
+source = "src/object_commands.rs、src/tabs.rs::ObjectsPage::capture_target"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "7e91cd413e1c"
-evidence = "tests/ui/linux/test_16_workspace_context.py::test_navigation_target_and_clear_selection：过滤后右键打开 A 的同名资源、双击打开 B 的同名资源；test_objects_filter_keeps_selection_and_scope_local 验证不可打开已隐去目标。"
+spec_hash = "cda90c4160b4"
+evidence = "test_39_object_commands.py::test_tree_and_objects_share_read_commands；test_16_workspace_context.py::test_navigation_target_and_clear_selection 验证同名跨库对象按正确身份打开。"
 
 [[component]]
 id = "objects_page.table.row.number"
@@ -394,13 +457,13 @@ impl_notes = [
 [[component.interaction]]
 trigger = "hover"
 precondition = "行存在"
-result = "悬停显示 tooltip「<名称>（<种类>）· 双击打开」（tooltip 挂在整格上，不是只挂在文字上）"
-source = "src/tabs.rs:759"
+result = "整格悬停显示「<名称>（<种类>）」。支持行浏览的对象附「双击打开」。"
+source = "src/tabs.rs::ObjectsPage::new"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "2415ca58e56a"
-evidence = "§3 行内容（表名列：图标 + 名称 + tooltip）；name_factory 的 bind"
+spec_hash = "8957bffc5238"
+evidence = "test_38_objects_width.py::test_objects_native_column_drag_and_fit 验证可访问名称和原生列宽交互；test_39_object_categories.py 验证触发器名称、类型和菜单。"
 
 [[component]]
 id = "objects_page.table.row.kind"
@@ -409,16 +472,15 @@ display_name = "类型格"
 kind = "cell"
 status = "active"
 style.metrics = ["table_grid_font", "font_weight_cell", "table_grid_cell_padding"]
-a11y.name = "（行内容：表 / 视图 / 物化视图）"
+a11y.name = "（行内容：对象类型）"
 impl_notes = [
-  "文案来自 TableEntry::kind_label，只有「表」「视图」「物化视图」三种；dim-label 次要信息色弱一档，过长省略号。",
-  "「物化视图」四个汉字要放得下 —— 这也是该列固定宽度的来由（120，未进 metrics.toml）。",
+  "类型格与导航树共用本地化对象类型，包含表、视图、物化视图、函数、存储过程和触发器。过长时省略显示，排序使用同一套类型名称。",
 ]
 
 [component.sync.linux]
 state = "done"
-spec_hash = "14d21c6cffe4"
-evidence = "§3 行内容（类型列）；kind_factory 的 setup / bind"
+spec_hash = "746913ffbde7"
+evidence = "test_39_object_categories.py 与 s25_mariadb_objects_probe.py 实库读回并断言语义类型；test_15_refresh_regressions.py::test_objects_sorted_visible_row_selection_and_inspector 验证类型排序。"
 
 [[component]]
 id = "objects_page.status"
@@ -427,10 +489,10 @@ display_name = "状态行"
 kind = "control"
 status = "active"
 style.slot = "workspace.content"
-style.metrics = ["font_status", "gap_sm"]
+style.metrics = ["font_status", "gap_sm", "query_result_toolbar_button_height"]
 a11y.name = "对象列表状态"
 impl_notes = [
-  "分页下方显示已加载计数与列表状态。未匹配提示只说明已加载集合，分页在途或失败时仍保留有效计数。",
+  "已加载计数、列表状态、分页和重试共用单行区域。未匹配提示只说明已加载集合，分页在途或失败时仍保留有效计数。",
 ]
 
 [[component.interaction]]
@@ -465,8 +527,8 @@ source = "src/tabs.rs:1065、src/tabs.rs:1067"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "0c962fad5437"
-evidence = "test_15_refresh_regressions.py::test_objects_filter_manual_pagination_and_retry：首批 0 / 500、锁定失败后保留 500 行、重试后 1 / 514。test_sql_editor_ddl_refreshes_objects_on_reentry：待刷新首页失败后检索零请求；重新进入时重试并保留关键词。"
+spec_hash = "1965d395d561"
+evidence = "test_15_refresh_regressions.py::test_objects_filter_manual_pagination_and_retry，对象列表状态分组包含真实计数与重试，SQLite 锁测试保留失败前行数。"
 
 [[component]]
 id = "objects_page.more"
@@ -475,7 +537,7 @@ display_name = "「加载更多…」与「重试」"
 kind = "control"
 status = "active"
 style.slot = "workspace.content"
-style.metrics = ["min_target", "font_ui", "gap_sm"]
+style.metrics = ["query_result_toolbar_button_height", "query_result_button_padding", "font_ui", "gap_sm"]
 a11y.name = "加载更多"
 impl_notes = [
   "默认隐藏。有下一页 token 时显示「加载更多…」，请求失败时显示「重试」。",
@@ -496,8 +558,8 @@ source = "src/tabs.rs::ObjectsPage::finish_page"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "e71946c45cf3"
-evidence = "test_15_refresh_regressions.py::test_objects_filter_manual_pagination_and_retry：无匹配仍可手动分页、失败保留数据和重试、重试只产生一个分页 RPC。隔离 GTK objects_pagination_preserves_retry_and_discards_stale_responses 验证失败后 token 保留且范围和会话的旧响应均丢弃。"
+spec_hash = "7c1bc59ffcdf"
+evidence = "test_15_refresh_regressions.py::test_objects_filter_manual_pagination_and_retry，无匹配仍可分页，失败保留数据，重试仅发一个分页请求。"
 
 [[component]]
 id = "objects_page.empty"

@@ -352,7 +352,7 @@ a11y.name = "主工具条"
 impl_notes = [
   "窗口级单行工具条，位于标题栏下。左侧为连接、新建查询和分隔后的对象分类；弹性空间内显示实际目标，右侧为导航、专注、信息面板三个布局控制。",
   "GTK 原生按钮与标签的自然宽度决定分类收纳和动作图标化；始终保留实际可用范围内的关键入口。",
-  "分类能力取 Action Context 和已实现能力。高亮读取活动工作区类型或 Objects 实际分类；普通 SQL 无分类高亮。",
+  "分类按 Tables、Views、Functions、Procedures、Triggers 排列，以 Action Context 与浏览会话能力决定是否出现。高亮读取活动工作区类型或 Objects 实际分类；普通 SQL 无分类高亮。",
 ]
 
 [[component.interaction]]
@@ -490,13 +490,66 @@ id = "shell.toolbar.functions"
 parent = "shell.toolbar"
 display_name = "种类入口「Functions」"
 kind = "control"
-status = "removed"
-removed_in = "v0.2.5"
-removed_reason = "退役打开未实现说明页的 Functions 占位入口。已有实现且目标支持时可再引入实际管理命令。"
+status = "active"
+native_control = "gtk:GtkButton / GtkPopoverMenu"
+a11y.name = "Functions"
+style.slot = "toolbar"
+style.metrics = ["toolbar_button_height", "font_ui"]
+
+[[component.interaction]]
+trigger = "click"
+precondition = "MariaDB 已连接且会话声明函数元数据能力；当前目标有数据库或 Schema 作用域"
+result = "在固定 Objects 列出目标范围的 Functions。空间不足时从全局 More 进入同一指令；无会话能力不显示。"
+source = "src/ui.rs::execute_toolbar_command"
 
 [component.sync.linux]
-state = "removed"
-evidence = "test_01_startup.py 与 test_15_refresh_regressions.py::test_objects_unimplemented_kind_hidden_after_refresh：启动与刷新后均隐藏 Functions。"
+state = "done"
+spec_hash = "9c9372ba6de6"
+evidence = "s25_mariadb_objects_probe.py::test_mariadb_global_more_preserves_narrow_window_target 验证窄窗口中的同名跨库函数读取；test_39_object_categories.py 验证 SQLite 隐藏例程分类。"
+
+[[component]]
+id = "shell.toolbar.procedures"
+parent = "shell.toolbar"
+display_name = "种类入口「Procedures」"
+kind = "control"
+status = "active"
+native_control = "gtk:GtkButton / GtkPopoverMenu"
+a11y.name = "Procedures"
+style.slot = "toolbar"
+style.metrics = ["toolbar_button_height", "font_ui"]
+
+[[component.interaction]]
+trigger = "click"
+precondition = "MariaDB 已连接且会话声明存储过程元数据能力；当前目标有数据库或 Schema 作用域"
+result = "在固定 Objects 列出目标范围的 Procedures。空间不足时从全局 More 进入同一指令；无会话能力不显示。"
+source = "src/ui.rs::execute_toolbar_command"
+
+[component.sync.linux]
+state = "done"
+spec_hash = "39f2deab27b0"
+evidence = "s25_mariadb_objects_probe.py::test_mariadb_catalog_stored_object_commands 从主工具条进入过程分类并复制真实定义。"
+
+[[component]]
+id = "shell.toolbar.triggers"
+parent = "shell.toolbar"
+display_name = "种类入口「Triggers」"
+kind = "control"
+status = "active"
+native_control = "gtk:GtkButton / GtkPopoverMenu"
+a11y.name = "Triggers"
+style.slot = "toolbar"
+style.metrics = ["toolbar_button_height", "font_ui"]
+
+[[component.interaction]]
+trigger = "click"
+precondition = "SQLite 或 MariaDB 已连接且会话声明触发器元数据能力；当前目标有数据库或 Schema 作用域"
+result = "在固定 Objects 列出目标范围的 Triggers。空间不足时从全局 More 进入同一指令；无会话能力不显示。"
+source = "src/ui.rs::execute_toolbar_command"
+
+[component.sync.linux]
+state = "done"
+spec_hash = "ff2f46679658"
+evidence = "s25_mariadb_objects_probe.py 从主工具条读取 MariaDB 触发器；test_39_object_categories.py 验证 SQLite 触发器分类与定义。"
 
 [[component]]
 id = "shell.toolbar.queries"
@@ -570,14 +623,14 @@ a11y.tab = "菜单里三档为一组单选项，Tab 进入、↑ / ↓ 切换、
 impl_notes = [
   "位置：「视图 → 深色模式」的三级子菜单（与「界面密度」同级，排在它上面），三项各绑一个 stateful `win.theme-*` 动作，当前偏好打勾。",
   "生效方式是 `AdwStyleManager::set_color_scheme`：跟随系统 = `Default`，浅色 / 深色 = `ForceLight` / `ForceDark`（用户明确点了选择，不再被系统偏好改回去）。`dark` 通知重载样式表，四套 CSS 不各自监听主题。",
-  "偏好写 `window.json` 的 `theme`（`system` / `light` / `dark`，与 Windows 同键同值）；启动优先级 `--theme`（QA）→ `window.json` → 跟随系统，并在 `theme::install()` 之前设定，避免先浅色再闪成深色。",
+  "偏好写 `window.json` 的 `theme`（`system` / `light` / `dark`，与 Windows 同键同值）；启动优先级 `--theme`（QA）→ `window.json` 中有效的主题偏好 → 深色，并在 `theme::install()` 之前设定，避免先浅色再闪成深色。",
   "不做的事：不提供「浅色 / 深色 跟随系统但覆盖强调色」这类组合；系统强调色仍归平台（Windows 的强调色只用于系统绘制的部件）。",
 ]
 
 [[component.interaction]]
 trigger = "click"
 precondition = "窗口存在"
-result = "展开「视图 → 深色模式」：跟随系统（当前系统值打勾时无覆盖）/ 浅色 / 深色；点任一项即切换主题、写 `window.json` 并打勾，日志 `[theme] 主题偏好：浅色（light）` 与 `[theme] 主题偏好 light 已记入 <path>`；无后端依赖，握手前后都可用"
+result = "展开「视图 → 深色模式」：跟随系统 / 浅色 / 深色；无有效偏好时启动为深色，已保存的跟随系统、浅色或深色优先；点任一项即切换主题、写 `window.json` 并打勾，日志 `[theme] 主题偏好：浅色（light）` 与 `[theme] 主题偏好 light 已记入 <path>`；无后端依赖，握手前后都可用"
 source = "src/ui.rs:5164、src/ui.rs:5315、src/theme.rs:239"
 
 platform_notes.windows = "「视图 → 深色模式」三档子菜单入口已接入（frontend/windows/Sqarvo.Windows/Views/ShellView.xaml:367 `MenuViewTheme`），`Theming/ThemeService.cs:118` 的 `SetPreference` setter + `MainWindow.xaml.cs:577` 的持久化已就位；代码已接入（锚点），本机无 dotnet 未运行/未编译，交互待 Windows 实机确认。"
@@ -585,8 +638,8 @@ platform_notes.macos = "macOS 未接入，没有「视图」小菜单。"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "c5e1391d398b"
-evidence = "§1.5 菜单入口；build_main_menu 的「深色模式」子菜单、install_window_actions 的 win.theme-* 与 apply_theme_choice；--qa-open-menu 截出 -menu-view-theme.png"
+spec_hash = "b4bb5590dc15"
+evidence = "test_10_layout.py::test_startup_theme_defaults_to_dark_without_explicit_preference 验证首次启动、缺字段、无效值、保存的浅色和跟随系统。"
 
 [[component]]
 id = "shell.theme.system"

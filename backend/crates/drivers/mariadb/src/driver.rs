@@ -73,6 +73,9 @@ impl MariaDbDriver {
                     // `use_catalog` 发 `USE` 切换（事务中拒绝）。
                     session_context: true,
                     session_catalog_switch: true,
+                    metadata_functions: true,
+                    metadata_procedures: true,
+                    metadata_triggers: true,
                 },
             },
         }

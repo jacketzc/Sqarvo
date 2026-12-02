@@ -453,3 +453,31 @@ def _backend_pidfd(pid, owner):
         yield fd
     finally:
         os.close(fd)
+
+
+@pytest.mark.parametrize(("document", "expected", "source"), [
+    (None, "dark", "默认"),
+    ({"version": 2}, "dark", "默认"),
+    ({"version": 2, "theme": "unknown"}, "dark", "默认"),
+    ({"version": 2, "theme": "light"}, "light", "记忆"),
+    ({"version": 2, "theme": "system"}, "system", "记忆"),
+])
+def test_startup_theme_defaults_to_dark_without_explicit_preference(
+    ui_instance, document, expected, source
+):
+    """shell.theme: startup fallback and explicit preferences in window.json."""
+    inst = ui_instance("startup_theme")
+    prefs = inst.home / "config" / "sqarvo" / "Sqarvo" / "window.json"
+    if document is not None:
+        prefs.parent.mkdir(parents=True)
+        prefs.write_text(json.dumps(document))
+
+    inst.start()
+    A.wait_until(lambda: f"（{expected}；来源={source}）" in inst.log_text(),
+                 10, f"启动应用 {expected} 主题偏好")
+    if expected == "dark":
+        A.wait_until(lambda: "[theme] 样式重载：dark=true " in inst.log_text(),
+                     10, "深色偏好生效")
+        if prefs.exists():
+            ops.expect(json.loads(prefs.read_text()).get("theme") ==
+                       (document or {}).get("theme"), "启动默认值保留原始偏好字段")

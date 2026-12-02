@@ -78,7 +78,7 @@ struct Document {
     tier: Option<String>,
     /// 主题偏好（`system` / `light` / `dark`）。
     ///
-    /// 缺字段时跟随系统。
+    /// 缺字段时由应用使用默认深色。
     /// 该字段兼容旧版设置，写回时原样保留。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     theme: Option<String>,
@@ -298,7 +298,7 @@ pub fn saved_tier() -> Option<Tier> {
 /// 上次保存的主题偏好（`window.json` 的 `theme`；缺字段 / 读不到文件时为 `None`）。
 ///
 /// 只做「文件里有没有值」，不认识的值由调用方（`theme::Scheme::from_id`）判成
-/// `None` 并回退跟随系统——这里不替用户改写文件。
+/// `None` 并回退深色——这里不替用户改写文件。
 #[must_use]
 pub fn saved_theme() -> Option<String> {
     let dir = crate::config::config_dir().ok()?;
@@ -873,7 +873,7 @@ mod tests {
         assert_eq!(document.theme.as_deref(), Some("dark"));
         assert_eq!(document.tier.as_deref(), Some("comfortable"));
 
-        // 缺字段 = 跟随系统；坏文件按默认值处理，不 panic。
+        // 主题字段缺失或文件不可读时，由启动流程选择默认深色。
         fs::write(&path, "{\"version\":2}").expect("写文件");
         assert_eq!(saved_theme_from(&path), None);
         fs::write(&path, "{ not json").expect("写坏文件");

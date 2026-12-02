@@ -53,6 +53,7 @@
 use std::fmt::Write as _;
 
 use async_trait::async_trait;
+use futures_util::StreamExt;
 use mysql_async::prelude::*;
 use mysql_async::{Conn, Params, Row as MyRow, Value as MyValue};
 use sqarvo_common::{Error, ErrorCategory, ErrorCode, Result, SessionId};
@@ -61,7 +62,8 @@ use sqarvo_driver_api::{
     ObjectKind, ObjectListCapabilities, ObjectListMetadata, ObjectListPage, ObjectNode, ObjectRef,
     Page, PageRequest, PrimaryKey, PrimaryKeyColumn, QualifiedName,
 };
-use sqarvo_metadata::{mariadb_name_condition, paginate_children_filtered};
+use sqarvo_metadata::pagination::SnapshotPage;
+use sqarvo_metadata::{child_key, filter_tag, mariadb_name_condition, paginate_children_filtered};
 
 use crate::error::{NO_DATABASE, map_error, server_code};
 use crate::session::MariaDbSession;
@@ -654,7 +656,7 @@ async fn catalog_nodes(conn: &mut Conn, filter: &ObjectFilter) -> Result<Vec<Obj
     Ok(nodes)
 }
 
-/// 某个库里的表 / 视图 / 序列（名称 / 种类都在 SQL 里过滤）。
+/// Catalog metadata, filtered in SQL and streamed through the snapshot paginator.
 async fn list_database_objects(
     conn: &mut Conn,
     database: &str,
@@ -662,46 +664,119 @@ async fn list_database_objects(
     page: &PageRequest,
 ) -> Result<Page<ObjectNode>> {
     let scope = format!("catalog:{database}");
-    let Some(types) = table_types(filter) else {
-        // `kinds` 里没有本层的种类：空列表是合法结果（没搜到），也不再查库。
-        return paginate_children_filtered(Vec::new(), &scope, filter, page);
-    };
-    let (clause, binding) = mariadb_name_condition(filter, "TABLE_NAME");
-    let extra = if clause.is_empty() {
-        String::new()
-    } else {
-        format!(" AND {clause}")
-    };
-    let quoted: Vec<String> = types.iter().map(|kind| format!("'{kind}'")).collect();
+    let mut pieces = Vec::new();
+    let mut params = Vec::new();
+    if let Some(types) = table_types(filter) {
+        let quoted: Vec<String> = types.iter().map(|kind| format!("'{kind}'")).collect();
+        let conditions = format!("TABLE_SCHEMA = ? AND TABLE_TYPE IN ({})", quoted.join(","));
+        pieces.push(catalog_projection(
+            "TABLE_NAME AS object_name, TABLE_TYPE AS object_type, TABLE_COMMENT AS object_comment,
+             CASE TABLE_TYPE WHEN 'BASE TABLE' THEN 3 WHEN 'SEQUENCE' THEN 8 ELSE 4 END AS kind_order
+             FROM information_schema.TABLES",
+            &conditions,
+            "TABLE_NAME",
+            database,
+            filter,
+            &mut params,
+        ));
+    }
+    if !filter.kinds.is_empty() {
+        for (kind, sql_kind, order) in [
+            (ObjectKind::Function, "FUNCTION", 9),
+            (ObjectKind::Procedure, "PROCEDURE", 10),
+        ] {
+            if wants(filter, &kind) {
+                pieces.push(catalog_projection(
+                    &format!(
+                        "ROUTINE_NAME AS object_name, ROUTINE_TYPE AS object_type,
+                         ROUTINE_COMMENT AS object_comment, {order} AS kind_order
+                         FROM information_schema.ROUTINES"
+                    ),
+                    &format!("BINARY ROUTINE_SCHEMA = BINARY ? AND ROUTINE_TYPE = '{sql_kind}'"),
+                    "ROUTINE_NAME",
+                    database,
+                    filter,
+                    &mut params,
+                ));
+            }
+        }
+        if wants(filter, &ObjectKind::Trigger) {
+            pieces.push(catalog_projection(
+                "TRIGGER_NAME AS object_name, 'TRIGGER' AS object_type, NULL AS object_comment,
+                 11 AS kind_order FROM information_schema.TRIGGERS",
+                "BINARY TRIGGER_SCHEMA = BINARY ?",
+                "TRIGGER_NAME",
+                database,
+                filter,
+                &mut params,
+            ));
+        }
+    }
+    let mut page = SnapshotPage::new(page, (!filter.is_empty()).then(|| filter_tag(filter)))?;
+    if pieces.is_empty() {
+        return page.finish();
+    }
     let sql = format!(
-        "SELECT TABLE_NAME, TABLE_TYPE, TABLE_COMMENT FROM information_schema.TABLES \
-         WHERE TABLE_SCHEMA = ? AND TABLE_TYPE IN ({}){extra} ORDER BY TABLE_NAME",
-        quoted.join(",")
+        "SELECT object_name, object_type, object_comment FROM ({}) objects
+         ORDER BY kind_order, BINARY object_name",
+        pieces.join(" UNION ALL ")
     );
-    let mut params = vec![MyValue::Bytes(database.as_bytes().to_vec())];
-    params.extend(params_of(binding));
-    let rows: Vec<MyRow> = conn
-        .exec(sql.as_str(), Params::Positional(params))
+    let mut result = conn
+        .exec_iter(sql, Params::Positional(params))
         .await
-        .map_err(|error| map_error(error, "Failed to read MariaDB table list"))?;
+        .map_err(|error| map_error(error, "Failed to read MariaDB object list"))?;
+    let mut rows = result
+        .stream::<MyRow>()
+        .await
+        .map_err(|error| map_error(error, "Failed to read MariaDB object list"))?
+        .ok_or_else(|| Error::internal("The MariaDB catalog query returned no row stream"))?;
 
-    let mut nodes = Vec::with_capacity(rows.len());
-    for row in &rows {
-        let name = required_text(row, 0, "TABLE_NAME")?;
-        let raw_kind = required_text(row, 1, "TABLE_TYPE")?;
-        let kind = table_kind(&raw_kind);
-        let comment = optional_text(row, 2).filter(|text| !text.trim().is_empty());
-        nodes.push(ObjectNode {
+    let mut previous_key = None;
+    while let Some(row) = rows.next().await {
+        let row = row.map_err(|error| map_error(error, "Failed to read MariaDB object list"))?;
+        let name = required_text(&row, 0, "object_name")?;
+        let kind = match required_text(&row, 1, "object_type")?.as_str() {
+            "FUNCTION" => ObjectKind::Function,
+            "PROCEDURE" => ObjectKind::Procedure,
+            "TRIGGER" => ObjectKind::Trigger,
+            raw => table_kind(raw),
+        };
+        let node = ObjectNode {
             qualified_name: QualifiedName::new(Some(database.to_owned()), None, name.clone()),
-            has_children: !matches!(kind, ObjectKind::Sequence),
+            has_children: matches!(kind, ObjectKind::Table | ObjectKind::View),
             kind,
             display_name: name,
-            comment,
+            comment: optional_text(&row, 2).filter(|text| !text.trim().is_empty()),
             list_metadata: None,
-        });
+        };
+        let key = child_key(&scope, &node);
+        // Multi-event triggers can contribute more than one system-table row.
+        if previous_key.as_ref() != Some(&key) {
+            page.push(node, &key);
+            previous_key = Some(key);
+        }
     }
 
-    paginate_children_filtered(nodes, &scope, filter, page)
+    page.finish()
+}
+
+/// Add one system-table projection with the same catalog and name-filter bindings.
+fn catalog_projection(
+    select: &str,
+    conditions: &str,
+    name_column: &str,
+    database: &str,
+    filter: &ObjectFilter,
+    params: &mut Vec<MyValue>,
+) -> String {
+    let (clause, binding) = mariadb_name_condition(filter, name_column);
+    params.push(MyValue::Bytes(database.as_bytes().to_vec()));
+    params.extend(params_of(binding));
+    if clause.is_empty() {
+        format!("SELECT {select} WHERE {conditions}")
+    } else {
+        format!("SELECT {select} WHERE {conditions} AND {clause}")
+    }
 }
 
 /// `kinds` → 可下推的 `information_schema.TABLES.TABLE_TYPE` 集合；
@@ -959,15 +1034,14 @@ async fn list_children(
         ObjectKind::Schema => Err(unsupported_level(
             "MariaDB exposes databases as catalogs and has no separate schema level",
         )),
-        ObjectKind::MaterializedView
-        | ObjectKind::Function
-        | ObjectKind::Procedure
-        | ObjectKind::Type => Err(unsupported_level(format!(
+        ObjectKind::MaterializedView | ObjectKind::Type => Err(unsupported_level(format!(
             "The MariaDB driver does not support listing {} objects at this level",
             parent.kind.as_str()
         ))),
         ObjectKind::Column
         | ObjectKind::Index
+        | ObjectKind::Function
+        | ObjectKind::Procedure
         | ObjectKind::Trigger
         | ObjectKind::Sequence
         | ObjectKind::Other(_) => Err(kind_not_applicable(&parent.kind, "Expand child nodes")),
@@ -1667,6 +1741,15 @@ pub(crate) async fn primary_key(conn: &mut Conn, object: &ObjectRef) -> Result<P
 pub(crate) async fn ddl(conn: &mut Conn, object: &ObjectRef) -> Result<Ddl> {
     check_ddl_kind(&object.kind)?;
     let (database, name) = resolve_object(conn, object).await?;
+    let stored_kind = match object.kind {
+        ObjectKind::Function => Some("FUNCTION"),
+        ObjectKind::Procedure => Some("PROCEDURE"),
+        ObjectKind::Trigger => Some("TRIGGER"),
+        _ => None,
+    };
+    if let Some(statement) = stored_kind {
+        return show_create(conn, statement, &database, &name).await;
+    }
     let Some(table) = find_table_entry(conn, &database, &name).await? else {
         return Err(metadata_not_found(&database, &name));
     };
@@ -1692,7 +1775,12 @@ pub(crate) async fn ddl(conn: &mut Conn, object: &ObjectRef) -> Result<Ddl> {
 /// `GetDdl` 支持的对象种类；其余种类显式分类，不退化成「拼一段文本」。
 fn check_ddl_kind(kind: &ObjectKind) -> Result<()> {
     match kind {
-        ObjectKind::Table | ObjectKind::View | ObjectKind::Sequence => Ok(()),
+        ObjectKind::Table
+        | ObjectKind::View
+        | ObjectKind::Sequence
+        | ObjectKind::Function
+        | ObjectKind::Procedure
+        | ObjectKind::Trigger => Ok(()),
         ObjectKind::Index => Err(Error::invalid_argument(
             ErrorCode::METADATA_OBJECT_KIND_UNSUPPORTED,
             "MariaDB defines indexes in the owning table's CREATE TABLE statement. The object reference lacks the table name, so the index cannot be identified uniquely. Read the table DDL instead",
@@ -1704,7 +1792,7 @@ fn check_ddl_kind(kind: &ObjectKind) -> Result<()> {
     }
 }
 
-/// 执行 `SHOW CREATE <KIND> <库>.<对象>` 并把第 2 列作为原文返回。
+/// 执行 `SHOW CREATE <KIND> <库>.<对象>` 并读回原文。
 ///
 /// `<KIND>` 只来自本模块的常量，库名/对象名一律按标识符引用（反引号 + 内部成对转义）。
 async fn show_create(
@@ -1727,13 +1815,22 @@ async fn show_create(
             "MariaDB `SHOW CREATE {statement}` returned no rows for {database}.{name}"
         ))
     })?;
-    let text = required_text(row, 1, "Create")?;
+    // Stored-object results include sql_mode before the definition column.
+    let index = if matches!(statement, "FUNCTION" | "PROCEDURE" | "TRIGGER") {
+        2
+    } else {
+        1
+    };
+    if row.as_ref(index) == Some(&MyValue::NULL) {
+        return Err(ddl_permission_denied(database, name));
+    }
+    let text = required_text(row, index, "Create")?;
     if text.trim().is_empty() {
         return Err(Error::internal(format!(
             "MariaDB `SHOW CREATE {statement}` returned blank DDL for {database}.{name}"
         )));
     }
-    // 列错位的防线：第二列必须是 `CREATE ... <KIND> ...`。
+    // 列错位的防线：定义列必须是 `CREATE ... <KIND> ...`。
     // 只看前 4096 个字符（视图的 ALGORITHM/DEFINER 前缀可能较长），避免大 DDL 复制。
     let head: String = text
         .chars()
@@ -1742,7 +1839,7 @@ async fn show_create(
         .to_ascii_uppercase();
     if !head.starts_with("CREATE ") || !head.contains(&format!(" {statement} ")) {
         return Err(Error::internal(format!(
-            "The second column returned by MariaDB `SHOW CREATE {statement}` for {database}.{name} does not contain the expected DDL statement"
+            "MariaDB `SHOW CREATE {statement}` returned an unexpected definition for {database}.{name}"
         )));
     }
     Ok(Ddl::from_database(
@@ -1759,15 +1856,24 @@ async fn show_create(
 fn ddl_error(error: mysql_async::Error, database: &str, name: &str) -> Error {
     let code = server_code(&error);
     match code {
-        Some(1142 | 1143 | 1044) => Error::new(
-            ErrorCode::METADATA_PERMISSION_DENIED,
-            ErrorCategory::PermissionDenied,
-            format!("The current connection cannot read DDL for {database}.{name}. The server denied metadata access"),
-        )
-        .with_source(error),
-        Some(1146 | 1051 | 1049) => metadata_not_found(database, name).with_source(error),
+        Some(1142 | 1143 | 1044 | 1227 | 1370) => {
+            ddl_permission_denied(database, name).with_source(error)
+        }
+        Some(1146 | 1051 | 1049 | 1305 | 1360) => {
+            metadata_not_found(database, name).with_source(error)
+        }
         _ => map_error(error, "Failed to read MariaDB DDL"),
     }
+}
+
+fn ddl_permission_denied(database: &str, name: &str) -> Error {
+    Error::new(
+        ErrorCode::METADATA_PERMISSION_DENIED,
+        ErrorCategory::PermissionDenied,
+        format!(
+            "The current connection cannot read DDL for {database}.{name}. The server denied metadata access"
+        ),
+    )
 }
 
 /// `information_schema.TABLES` 里找到的表/视图/序列。

@@ -7,7 +7,8 @@ use crate::backend::table::TableEntry;
 use crate::grid_style;
 use crate::l10n;
 use crate::layout::{self, Gap, Metrics, Tier, gap};
-use crate::proto::services::v1::{ObjectListCapabilities, ObjectListMetadata};
+use crate::object_commands::Command;
+use crate::proto::services::v1::{ObjectListCapabilities, ObjectListMetadata, ObjectRef};
 use gtk::{gdk, glib, prelude::*};
 use std::cell::Cell;
 use std::collections::HashSet;
@@ -218,7 +219,7 @@ impl ObjectsColumns {
         panel.add_css_class("table-tool-more");
         panel.update_property(&[gtk::accessible::Property::Label(label)]);
 
-        let icon = gtk::Image::from_icon_name("sqarvo-data-columns-symbolic");
+        let icon = gtk::Image::from_icon_name(crate::icons::COLUMNS);
         icon.add_css_class("table-tool-glyph");
         let button = gtk::MenuButton::builder()
             .child(&icon)
@@ -227,9 +228,8 @@ impl ObjectsColumns {
             .tooltip_text(label)
             .visible(false)
             .build();
-        button.add_css_class("flat");
-        button.add_css_class("table-tool-button");
-        button.add_css_class("table-tool-icon");
+        button.add_css_class("query-control");
+        button.add_css_class("objects-action-icon");
         button.update_property(&[gtk::accessible::Property::Label(label)]);
 
         let metrics = layout::metrics();
@@ -425,9 +425,9 @@ impl ObjectsPage {
                     let (Some(page), Some(item)) = (weak.upgrade(), item.upgrade()) else {
                         return;
                     };
-                    let Some(entry) = item_entry(&item) else {
+                    if item_entry(&item).is_none() {
                         return;
-                    };
+                    }
                     let position = item.position();
                     match gesture.current_button() {
                         gdk::BUTTON_PRIMARY => {
@@ -459,13 +459,10 @@ impl ObjectsPage {
                                 return;
                             };
                             gesture.set_state(gtk::EventSequenceState::Claimed);
-                            page.close_row_menu();
                             if !page.selection.is_selected(position) {
                                 page.select_row(position, gdk::ModifierType::empty());
                             }
-                            if page.selection.selection().size() == 1 {
-                                page.open_row_menu(entry, point);
-                            }
+                            page.open_row_menu(point);
                         }
                         _ => {}
                     }
@@ -486,8 +483,8 @@ impl ObjectsPage {
                 gdk::Key::Return | gdk::Key::KP_Enter
                     if modifiers.is_empty() && !page.focus_in_header() =>
                 {
-                    if let Some(entry) = page.single_selected() {
-                        page.activate_entry(entry);
+                    if page.single_selected().is_some() {
+                        page.run_command(Command::Open);
                     }
                 }
                 gdk::Key::Escape => {
@@ -522,7 +519,7 @@ impl ObjectsPage {
                     .entry_at(position)
                     .is_some_and(|entry| entry.reference == selected.reference)
             {
-                page.activate_entry(selected);
+                page.run_command(Command::Open);
             }
         });
     }
@@ -546,13 +543,6 @@ impl ObjectsPage {
                 page.finish_projection();
             }
         });
-    }
-
-    fn activate_entry(&self, entry: TableEntry) {
-        let open = self.open.borrow().clone();
-        if let Some(open) = open {
-            open(entry);
-        }
     }
 
     fn focus_in_header(&self) -> bool {
@@ -668,18 +658,14 @@ impl ObjectsPage {
     }
 
     fn publish_selection(&self, user_initiated: bool) {
-        let selection = self.selection.selection();
-        let identities = gtk::BitsetIter::init_first(&selection)
-            .into_iter()
-            .flat_map(|(rest, first)| std::iter::once(first).chain(rest))
-            .filter_map(|position| self.entry_at(position).map(|entry| entry.reference))
-            .collect::<HashSet<_>>();
+        let identities = self.selected_objects().into_iter().collect::<HashSet<_>>();
         if self.selected_refs.borrow().eq(&identities) {
             if !user_initiated || identities.len() != 1 {
                 return;
             }
         } else {
             self.selected_refs.replace(identities);
+            self.update_toolbar();
         }
         self.close_row_menu();
         let select = self.select.borrow().clone();
@@ -693,6 +679,15 @@ impl ObjectsPage {
         (selected.size() == 1)
             .then(|| self.entry_at(selected.minimum()))
             .flatten()
+    }
+
+    pub(super) fn selected_objects(&self) -> Vec<ObjectRef> {
+        let selection = self.selection.selection();
+        gtk::BitsetIter::init_first(&selection)
+            .into_iter()
+            .flat_map(|(rest, first)| std::iter::once(first).chain(rest))
+            .filter_map(|position| self.entry_at(position).map(|entry| entry.reference))
+            .collect()
     }
 
     pub(super) fn selection_state(&self, user_initiated: bool) -> ObjectsSelection {
@@ -709,6 +704,8 @@ impl ObjectsPage {
     }
 
     pub(super) fn close_row_menu(&self) {
+        self.action_revision
+            .set(self.action_revision.get().wrapping_add(1));
         if let Some(menu) = self.menu.take() {
             menu.popdown();
         }

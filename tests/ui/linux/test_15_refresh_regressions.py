@@ -326,13 +326,14 @@ def _expect_filter_rpc(inst, before, phase):
 
 
 def test_objects_filter_at_each_density_in_narrow_workspace(ui_instance):
-    """objects_page.filter, objects_page.table, objects_page.table.row: S16-R1."""
-    from test_10_layout import resize
+    """objects_page.toolbar, objects_page.toolbar.refresh, objects_page.toolbar.more,
+    objects_page.filter, objects_page.table, objects_page.table.row: S16-R1, A14.9.
+    """
+    from test_10_layout import client_size, layout_button, pressed, resize
 
     inst = _start(ui_instance, "obj_filter_density")
     frame = inst.frame()
     _wait_list_loaded(inst)
-    before = _rpc_counts(inst)
     for tier, size in (("comfortable", (1050, 750)), ("large", (1260, 900)),
                        ("compact", (840, 600))):
         with step(f"objects_filter_{tier}_in_narrow_workspace"):
@@ -340,9 +341,28 @@ def test_objects_filter_at_each_density_in_narrow_workspace(ui_instance):
             A.window_action(frame, f"win.tier-{tier}")
             A.wait_until(lambda: f"[tier] 档位 {tier} 已记入" in inst.log_text()[offset:],
                          10, "density action is applied")
+            resize(1450, size[1])
+            A.wait_until(lambda: pressed(frame, "导航"), 10, "navigation fits before focus")
+            A.click(layout_button(frame, "专注模式"))
+            A.wait_until(lambda: pressed(frame, "专注模式"), 5, "focus mode active")
+            A.click(layout_button(frame, "导航"))
+            A.wait_until(lambda: not pressed(frame, "专注模式") and pressed(frame, "导航"),
+                         5, "previous navigation layout restored")
             resize(*size)
+            A.wait_until(lambda: client_size(frame)[0] <= size[0], 10,
+                         "window can narrow after focus")
+            page = _objects_page(frame)
+            toolbar = A.find_one(page, role_in=("tool bar",), name="对象操作", timeout=5)
+            expect(not A.query(page, role_in=("label",), name="Objects"),
+                   "页签名称无需在页首重复")
+            refresh = A.find_one(toolbar, role_in=("button",), name="刷新")
+            columns = A.find_one(toolbar, role_in=("button", "toggle button", "menu button"),
+                                 name="列显隐")
+            expect("sensitive" in A.states(refresh) and "sensitive" in A.states(columns),
+                   "缩窄后工具栏和列显隐仍可操作")
             expect({"行号", "表名", "类型"} <= set(_objects_labels(frame)),
                    "all three Objects columns remain accessible")
+            before = _rpc_counts(inst)
             A.press_keys("Control_L", "Shift_L", "f")
             entry = _objects_filter(frame)
             A.wait_until(lambda: "focused" in A.states(entry), 5, "Objects filter has focus")
@@ -355,6 +375,23 @@ def test_objects_filter_at_each_density_in_narrow_workspace(ui_instance):
             A.wait_until(lambda: A.text_value(entry) == "" and "widgets" in _objects_labels(frame),
                          10, "clearing the filter restores the list")
             _expect_filter_rpc(inst, before, tier)
+            row = A.find_one(_objects_grid(frame), role_in=("label",), name="widgets")
+            A.mouse_click(row)
+            more = A.find_one(toolbar, role_in=("button", "toggle button", "menu button"),
+                              name="更多对象操作")
+            A.wait_enabled(more, 5)
+            A.mouse_click(more)
+            A.find_one(frame, role_in=("menu item",), name="复制名称", timeout=5)
+            A.press_keys("Escape")
+            A.wait_until(lambda: not any("showing" in A.states(item) for item in
+                             A.query(frame, role_in=("menu item",), name="复制名称")),
+                         5, "More menu closes with Escape")
+
+    with step("toolbar_refresh_reads_only_the_current_object_scope"):
+        before = _metadata_counts(inst)
+        A.click(refresh)
+        A.wait_until(lambda: _submit_count(inst, "objects.nodes") == before["objects.nodes"] + 1,
+                     10, "Objects 工具栏刷新当前范围")
 
 
 def test_objects_filter_keeps_selection_and_scope_local(ui_instance):
@@ -558,9 +595,12 @@ def test_objects_sorted_visible_row_selection_and_inspector(ui_instance):
         A.find_one(panel, role_in=("label",), name="已选中 2 个对象")
         A.mouse_click(cell("widgets_empty"), button=3)
         expect(selected() == {"events", "widgets_empty"}, "右键已有多选保留对象集合")
-        expect(not any("ctx.open-object" in A.action_names(menu)
-                       for menu in A.query(frame, role_in=("menu",))),
-               "多选不会出现单对象打开命令")
+        menu = A.find_one(frame, role_in=("menu",), name="对象菜单", timeout=5)
+        expect("ctx.copy-object-name" in A.action_names(menu)
+               and "ctx.open-object" not in A.action_names(menu),
+               "多选菜单提供集合复制，隐藏单对象打开")
+        A.press_keys("Escape")
+        A.wait_until(lambda: "showing" not in A.states(menu), 5, "多选菜单收起")
         _expect_filter_rpc(inst, before, "排序和多选")
 
     with step("visible_selection_does_not_revive_hidden_objects"):
@@ -669,20 +709,21 @@ def test_objects_filter_manual_pagination_and_retry(ui_instance):
     _wait_list_loaded(inst)
     entry = _objects_filter(frame)
     page = _objects_page(frame)
+    footer = A.find_one(page, role_in=("grouping",), name="对象列表状态")
     with step("no_match_can_page_explicitly"):
         before = _rpc_counts(inst)
         A.set_text(entry, "ZZ_S5_STRASSE")
         A.find_one(page, role_in=("label",), name="已加载的对象中没有匹配项", timeout=10)
-        A.find_one(page, role_in=("label",), name="显示 0 / 500 个已加载对象（还有更多）", timeout=10)
+        A.find_one(footer, role_in=("label",), name="显示 0 / 500 个已加载对象（还有更多）", timeout=10)
         _expect_filter_rpc(inst, before, "第一页无匹配")
-        more = A.find_one(page, role_in=("button",), name="加载更多…")
+        more = A.find_one(footer, role_in=("button",), name="加载更多…")
 
     with step("pagination_failure_preserves_loaded_rows_and_retry"):
         lock = sqlite3.connect(inst.db)
         try:
             lock.execute("BEGIN EXCLUSIVE")
             A.click(more)
-            A.find_one(page, role_in=("button",), name="重试", timeout=20)
+            A.find_one(footer, role_in=("button",), name="重试", timeout=20)
             expect(_submit_count(inst, "objects.nodes") == 2, "分页失败仅发一次请求")
             before = _rpc_counts(inst)
             A.set_text(entry, "a_s5_0000")
@@ -695,7 +736,7 @@ def test_objects_filter_manual_pagination_and_retry(ui_instance):
             lock.close()
 
         before = _rpc_counts(inst)
-        A.click(A.find_one(page, role_in=("button",), name="重试"))
+        A.click(A.find_one(footer, role_in=("button",), name="重试"))
         A.find_one(page, role_in=("label",), name="zz_s5_Straße", timeout=20)
         A.find_one(page, role_in=("label",), name="显示 1 / 514 个已加载对象", timeout=10)
         delta = tuple(after - old for after, old in zip(_rpc_counts(inst), before))

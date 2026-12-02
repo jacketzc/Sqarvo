@@ -195,7 +195,7 @@ SQL 查询结果与普通数据网格共用自动列宽与行号测量。续拉�
 原生列头边缘双击基于当时已加载的完整结果，不请求下一批。手动宽度独立保存在所属结果集中，切档
 以最后一次调整的宽度和档位为基准。
 Objects 三列表格也使用 S11 网格的背景、行高、表头、字号、内距、分隔线和选中态。
-Objects 页的左右留白来自根容器的 `gap_xl`，标题、网格和统计信息共用该边距。
+Objects 页的左右留白来自根容器的 `gap_xl`，工具栏、网格和统计信息共用该边距。
 
 普通数据网格和单行详情的格内文本编辑沿用同一单元格的 `table_grid_font`、`font_weight_cell`、
 `table_grid_cell_padding` 与对齐规则，焦点仍用 `table_grid_line` 勾勒整格。
@@ -211,8 +211,12 @@ Objects 页的左右留白来自根容器的 `gap_xl`，标题、网格和统计
 `gap_xs`、`radius_sm`、`tree_arrow_box`、
 `navigation_arrow_icon`、`status_dot_diameter`。箭头命中尺寸遵循 `min_target`。
 
-Objects 页首检索以 `objects_filter_width` 为首选宽度及上限，空间不足时收至
-`objects_filter_min_width`。搜索框在标题行末端按自然高度垂直居中。
+Objects 工具栏使用 `table_top_height`、`table_top_button`、`icon_box`、
+`query_toolbar_item_gap` 和 `query_toolbar_icon_text_gap`，按钮与下拉复用
+`table_tool_button_radius` 和 `table_tool_panel_radius`。
+列显隐和检索在工具栏右端垂直居中。检索以 `objects_filter_width` 为首选宽度及上限，
+空间不足时收至 `objects_filter_min_width`。底部单行状态使用 `gap_sm`，
+分页按钮共用 `query_result_toolbar_button_height` 和 `query_result_button_padding`。
 
 三档之外不许新增档位；要新增必须先满足上表并回填 `metrics.toml`。
 
@@ -357,9 +361,9 @@ surface 未就绪时读不到显示器。第一次 `relayout` 会改窗口尺寸
    | Linux（GTK4） | **无 API** | **无 API**（Wayland 明确不允许；X11 后端同样未暴露 `gtk_window_move` 的替代） | 尺寸 + 最大化；位置不恢复 |
 4. 写入用「临时文件 + rename」，进程崩溃不留半个 JSON；读失败一律回退默认值，不报错弹窗。
 5. 文件里不含任何凭据（这条与连接配置分离的原则见 `window_state.rs` 模块注释）。
-6. `theme`（`system` / `light` / `dark`）记主题偏好；**可缺**，缺 = 跟随系统。
+6. `theme`（`system` / `light` / `dark`）记主题偏好；**可缺**，缺失或无效时默认深色。
    它是加法字段，不升 `version`：读侧按「缺 = 默认」处理，写回时原样保留。启动优先级是
-   `--theme`（QA）→ `window.json` 的 `theme` → 跟随系统，且在装样式表之前定下来（否则先浅色再闪
+   `--theme`（QA）→ `window.json` 中有效的 `theme` → 深色，且在装样式表之前定下来（否则先浅色再闪
    成深色）。入口与行为见组件 `shell.theme`。
 
 ## 8. 平台适配
