@@ -5,8 +5,10 @@ import pytest
 import adapter as A
 import ops
 from ops import expect, step
+from test_22_data_page_grid import header
 from test_28_sql_workspace_layout import (
-    LONG_SQL, TIERS, _control, _open, _paused_backend, _record, _rpc, _snapshot, _wait_first_batch,
+    LONG_SQL, TIERS, _control, _open, _paused_backend, _record, _rpc, _snapshot,
+    _vertical_bar, _wait_first_batch, _wait_state,
 )
 
 pytestmark = pytest.mark.sql
@@ -45,6 +47,146 @@ def test_result_picker_visibility_follows_confirmed_results(ui_instance):
                    "只有两个或以上已确认结果集显示选择器")
             expect(_showing(bar, "page tab", "结果") == (active == "结果"),
                    "可返回列定义的空查询也有结果页")
+            if active == "结果":
+                header(page, "empty_col · unsupported")
+                _control(page, "空结果集 · 共 0 行", "label")
+
+
+def test_switching_results_keeps_grid_selection_scroll_and_visibility(ui_instance):
+    """tabs.query.results.grid, tabs.query.results.header, tabs.query.results.result_picker."""
+    inst = ui_instance("s22_result_grid_states")
+    frame, page = _open(inst)
+    query = (
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 160) "
+        "SELECT '{key}-' || i AS marker, i AS hidden_key FROM n"
+    )
+    _submit(page, query.format(key="alpha") + "; " + query.format(key="beta"))
+    bar = _toolbar(page)
+    grid = A.find_one(page, role_in=("tree table",), timeout=15)
+    scrollbar = _vertical_bar(grid.get_parent())
+
+    def set_hidden_key_visible(visible):
+        A.mouse_click(header(page, "marker · unsupported"), button=3)
+        choice = A.find_one(frame, role_in=("check box",), name="hidden_key · unsupported", timeout=8)
+        expect(("checked" in A.states(choice)) != visible, "菜单反映当前结果的列显隐")
+        focused = A.wait_until(lambda: next(
+            (box for box in A.query(frame, role_in=("check box",)) if "focused" in A.states(box)),
+            None), 8, "列显隐弹层聚焦一个原生选项")
+        if A.nm(focused) != A.nm(choice):
+            A.press_keys("Tab")
+        A.wait_until(lambda: "focused" in A.states(choice), 8, "Tab 到指定列")
+        A.press_keys("space")
+        A.wait_until(lambda: ("checked" in A.states(choice)) == visible, 8, "列显隐选项响应")
+        A.press_keys("Escape")
+        A.wait_gone(lambda: _showing(frame, "check box", "hidden_key · unsupported"),
+                    8, "关闭列显隐面板")
+
+    def is_hidden():
+        return not any("showing" in A.states(node) for node in A.query(
+            page, role_in=("column header", "filler"), name="hidden_key · unsupported"))
+
+    with step("capture_selection_scroll_and_column_visibility_in_first_result"):
+        first = A.find_one(page, role_in=("table cell",), name="alpha-2", timeout=12)
+        A.mouse_click(first)
+        _wait_state(inst, "查询网格原生选中一行", selected_rows="1")
+        set_hidden_key_visible(False)
+        A.wait_until(is_hidden, 8, "第一结果隐藏指定列")
+        first_scroll = A.Atspi.Value.get_maximum_value(scrollbar) // 2
+        expect(first_scroll > 0 and A.Atspi.Value.set_current_value(scrollbar, first_scroll),
+               "第一结果原生滚动条接受用户位置", first_scroll)
+        A.wait_until(lambda: A.Atspi.Value.get_current_value(scrollbar) == first_scroll,
+                     8, "第一结果可独立滚动")
+
+    with step("only_switching_to_the_unread_result_fetches_a_first_batch"):
+        before = len(_rpc(inst))
+        ops.pick_result(bar, "结果 2")
+        A.find_one(page, role_in=("table cell",), name="beta-2", timeout=12)
+        header(page, "hidden_key · unsupported")
+        _wait_state(inst, "第二结果没有继承第一结果的行选择", selected_rows="0")
+        expect(_rpc(inst)[before:].count("FetchBatch") == 1, "第二结果只读取一次首批")
+
+    with step("return_to_loaded_result_restores_its_own_state_without_fetching"):
+        before = len(_rpc(inst))
+        ops.switch_results_tab(bar, "摘要")
+        ops.pick_result(bar, "结果 1")
+        _wait_state(inst, "回到第一结果恢复行选择和滚动", selected_rows="1",
+                    check=lambda state: float(state["result_scroll"]) == first_scroll)
+        expect(is_hidden(), "第一结果仍隐藏指定列")
+        set_hidden_key_visible(True)
+        header(page, "hidden_key · unsupported")
+        expect(not {"Execute", "FetchBatch"}.intersection(_rpc(inst)[before:]),
+               "返回已读结果与列显隐都是本地操作")
+
+
+def test_messages_find_is_scoped_and_preserves_execution_state(ui_instance):
+    """tabs.query.results.message, tabs.query.editor: Ctrl+F from the message log."""
+    inst = ui_instance("s22_message_find")
+    _, page = _open(inst)
+    _submit(page, "SELECT 's22-needle first'; SELECT 's22-needle second';")
+    A.find_one(page, role_in=("table cell",), name="s22-needle first", timeout=15)
+    ops.switch_results_tab(_toolbar(page), "消息")
+
+    with step("open_local_find_and_navigate_between_confirmed_messages"):
+        before = _rpc(inst)
+        log = A.wait_until(lambda: next(
+            (node for node in A.query(page, role_in=("text",))
+             if {"read-only", "multi-line", "showing"} <= A.states(node)), None),
+            8, "消息页可达的只读日志")
+        A.mouse_click(log)
+        A.wait_until(lambda: "focused" in A.states(log), 8, "消息日志获得焦点")
+        A.press_keys("Control_L", "f")
+        field = A.find_one(
+            page, role_in=("entry", "text", "search box"), name="查找文本", timeout=8)
+        A.set_text(field, "s22-needle")
+
+        def first_match():
+            if A.Atspi.Text.get_n_selections(log) < 1:
+                return None
+            selection = A.Atspi.Text.get_selection(log, 0)
+            if selection and A.Atspi.Text.get_text(log, selection.start_offset,
+                                                  selection.end_offset) == "s22-needle":
+                return selection.start_offset + 1
+            return None
+
+        first = A.wait_until(first_match, 8, "消息查找选中第一处实际匹配")
+        A.click(A.find_one(page, role_in=("button",), name="下一处", timeout=8))
+        A.wait_until(lambda: (first_match() or 0) > first, 8, "下一处选择后续消息的实际匹配")
+        A.mouse_click(field)
+        A.press_keys("Escape")
+        A.wait_gone(lambda: _showing(page, A.role(field), "查找文本"), 8, "局部 Escape 关闭消息查找")
+        expect(ops.active_results_tab(page) == "消息" and _rpc(inst) == before,
+               "消息内查找、定位和关闭没有改变执行或游标")
+
+
+def test_explicit_unread_selection_waits_until_results_are_visible_again(ui_instance):
+    """tabs.query.results.result_picker, tabs.query.results.more: in-flight batch backpressure."""
+    inst = ui_instance("s22_deferred_first_batch")
+    _, page = _open(inst)
+    offset = len(inst.log_text())
+    _submit(page, LONG_SQL + " SELECT 's22-deferred' AS marker;")
+    _wait_first_batch(inst, offset, more=True)
+    A.find_one(page, role_in=("table cell",), name="s18-1", timeout=8)
+    bar = _toolbar(page)
+    grid = A.find_one(page, role_in=("tree table",))
+    scrollbar = _vertical_bar(grid.get_parent())
+    before = len(_rpc(inst))
+
+    with step("defer_second_result_while_the_first_fetch_is_in_flight"):
+        with _paused_backend(inst):
+            expect(A.Atspi.Value.set_current_value(scrollbar, A.Atspi.Value.get_maximum_value(scrollbar)),
+                   "第一结果滚动发出续批")
+            A.wait_until(lambda: _rpc(inst)[before:].count("FetchBatch") == 1, 8, "第一批在途")
+            ops.pick_result(bar, "结果 2")
+            ops.switch_results_tab(bar, "消息")
+            expect(_rpc(inst)[before:].count("FetchBatch") == 1, "第二结果等待唯一在途请求")
+        A.wait_until(lambda: "批次到达：" in inst.log_text()[offset:], 12, "第一结果的续批已结算")
+        expect(_rpc(inst)[before:].count("FetchBatch") == 1, "消息页不给隐藏结果首拉")
+
+    with step("returning_to_results_reads_the_already_selected_unread_result_once"):
+        ops.switch_results_tab(bar, "结果")
+        A.find_one(page, role_in=("table cell",), name="s22-deferred", timeout=12)
+        expect(_rpc(inst)[before:].count("FetchBatch") == 2,
+               "先前明确选择的第二集可见后只首拉一次", _rpc(inst)[before:])
 
 
 @pytest.mark.parametrize("tier", [name for name, _ in TIERS])

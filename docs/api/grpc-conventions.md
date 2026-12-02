@@ -136,10 +136,13 @@ token 来自端点描述文件（0600），详见 [本地 IPC](../architecture/l
 
 ## 结果集与分页
 
-- `QueryService.Execute` 只返回首批数据（默认 200 行，单批上限 5000 行）；
+- `QueryService.Execute` 返回语句摘要和第一组结果的首批数据（服务端默认 200 行，单批上限 5000 行）；
 - 后续批次通过 `FetchBatch(query_id, statement_index, page_token)` 拉取，token 不透明；
 - `ExecuteQueryRequest.timeout_millis` 为执行超时，0 表示由服务端默认策略决定；
-- `FetchBatchRequest.statement_index` 标识结果集所属语句，v0.1 恒为 0（单语句）；
+- `FetchBatchRequest.statement_index` 标识结果集所属语句。首次领取非首组结果使用空 token，
+  有列定义的空结果也需要一次领取。`has_more` 只描述该组，`complete` 确认整轮交付并释放。
+- 同一个 `query_id` 的 Cancel 与 Close 都覆盖整个查询。Close 确认驱动释放、游标不存在
+  或原会话已释放。其他驱动错误传给调用方，继续保留释放守卫。
 - `StatementSummary.elapsed_millis`（6 号，#238）是该语句**在数据库连接上执行**的毫秒数：
   从语句下发到该语句终态（结果集首批可读 / update count 已知），逐条分别计时，不含
   IPC、序列化与前端渲染；未知/未测量为 `0`，客户端按「不显示」处理（不得当 0 秒）。

@@ -1322,6 +1322,8 @@ async fn serve_script(
 
     // first_batch：第一个结果集的首批（批量大小沿用既有 max_rows 语义）；
     // 全是写语句时为 None，对齐既有单语句写行为。
+    // A result with columns needs one delivery even if its buffer is empty.
+    let mut pending_results: Vec<bool> = summaries.iter().map(|item| item.has_result_set).collect();
     let mut delivered = vec![0usize; buffers.len()];
     let first_batch = first_result_index.map(|statement_index| {
         let position = usize::try_from(statement_index).unwrap_or(usize::MAX);
@@ -1329,6 +1331,7 @@ async fn serve_script(
         let end = buffer.len().min(limit);
         delivered[position] = end;
         let has_more = end < buffer.len();
+        pending_results[position] = has_more;
         ResultBatch {
             statement_index,
             rows: buffer[..end].to_vec(),
@@ -1346,11 +1349,7 @@ async fn serve_script(
         state.clear_active();
         return false;
     }
-    if buffers
-        .iter()
-        .zip(&delivered)
-        .all(|(buffer, &read)| read >= buffer.len())
-    {
+    if !pending_results.iter().any(|pending| *pending) {
         state.clear_active();
         return false;
     }
@@ -1472,17 +1471,14 @@ async fn serve_script(
                 let end = buffer.len().min(start.saturating_add(fetch_limit));
                 let has_more = end < buffer.len();
                 delivered[position] = end;
+                pending_results[position] = has_more;
                 let _ = reply.send(Ok(ResultBatch {
                     statement_index,
                     rows: buffer[start..end].to_vec(),
                     next_cursor: has_more.then(|| end.to_string()),
                     has_more,
                 }));
-                if buffers
-                    .iter()
-                    .zip(&delivered)
-                    .all(|(buffer, &read)| read >= buffer.len())
-                {
+                if !pending_results.iter().any(|pending| *pending) {
                     state.clear_active();
                     return false;
                 }

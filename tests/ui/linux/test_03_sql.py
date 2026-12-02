@@ -313,7 +313,7 @@ def test_error_query_shows_failure_state(app_connected):
 #
 # 版式真值：Issue #231 维护者「范围修订（确认 #2）」。行为真值：注册表
 # tabs.query.results（默认页规则）、tabs.query.results.views（三页签）、
-# tabs.query.results.message（逐语句日志）、tabs.query.results.summary（两列三行）、
+# tabs.query.results.message（逐语句日志）、tabs.query.results.summary（运行摘要）、
 # tabs.query.results.result_picker（多结果集折叠）。
 # tabs.query.results.statements（语句切换控件）已退役（status=removed）：结果区不再有
 # 页签下方的独立控件行，「结果」页签恒为 1 枚，多结果集靠页内下拉折叠。
@@ -383,8 +383,8 @@ def test_results_view_tabs_exist_and_switch(app_connected):
                "只有 1 个结果集时没有「结果 N」下拉", triggers)
     with step("switch_summary"):
         ops.switch_results_tab(page, "摘要")
-        A.wait_until(lambda: "已执行语句" in ops.summary_pairs(page), 15,
-                     "摘要页键值对出现在可访问树")
+        A.wait_until(lambda: ops.summary_pairs(page).get("已执行语句") == "1", 15,
+                     "摘要页收到一条语句的真实回执")
         pairs = ops.summary_pairs(page)
         expect(pairs.get("成功") == "1" and pairs.get("失败") == "0",
                "摘要：成功 1 / 失败 0（单语句 SELECT）", pairs)
@@ -425,7 +425,11 @@ def test_multi_insert_message_and_summary(app_connected):
                    "全写脚本页签只有「消息」「摘要」（没有结果集就没有「结果」页签）",
                    tabs)
         with step("messages_20_blocks"):
-            text = ops.messages_log_text(page)
+            text = A.wait_until(
+                lambda: log if (log := ops.messages_log_text(page)).count("> Affected rows: 1") == 20
+                else None,
+                25, "二十条写入的真实回执",
+            )
             blocks = text.split("\n\n")
             expect(len(blocks) == 20, "消息页 20 段（语句之间空一行）",
                    f"{len(blocks)} blocks")
@@ -436,13 +440,16 @@ def test_multi_insert_message_and_summary(app_connected):
                    "20 条写语句各一行「> Affected rows: 1」", len(affected))
             expect(len(times) == 20 and all(MESSAGE_TIME_RE.match(t) for t in times),
                    "20 行「> Query Time: N.NNN seconds」（三位小数秒）", times[:3])
+            expect([line for line in lines if line.startswith("语句 ")]
+                   == [f"语句 {number}" for number in range(1, 21)],
+                   "20 个可靠语句序号，顺序与服务端响应一致")
             expect(not any("> Error:" in l for l in lines),
                    "成功脚本没有「> Error:」行",
                    [l for l in lines if "> Error:" in l][:3])
         with step("summary_counts"):
             ops.switch_results_tab(page, "摘要")
-            A.wait_until(lambda: "已执行语句" in ops.summary_pairs(page), 15,
-                         "摘要六项出现在可访问树")
+            A.wait_until(lambda: ops.summary_pairs(page).get("已执行语句") == "20", 15,
+                         "运行摘要收到真实执行计数")
             pairs = ops.summary_pairs(page)
             expect(pairs.get("已执行语句") == "20", "已执行语句 = 20", pairs)
             expect(pairs.get("成功") == "20", "成功 = 20", pairs)
@@ -522,6 +529,9 @@ def test_message_page_format(app_connected):
             expect(len(blocks) == 4, "4 条语句 → 消息页 4 段（语句之间空一行）",
                    f"{len(blocks)} blocks")
             expect(text.count("\n\n") == 3, "语句段之间正好 3 处空行", text.count("\n\n"))
+            expect([line for line in lines if line.startswith("语句 ")] == [
+                "语句 1", "语句 2", "语句 3 · 结果 1", "语句 4 · 结果 2",
+            ], "语句编号与结果编号对齐", lines)
             affected = [l.strip() for l in lines if l.strip() == "> Affected rows: 1"]
             expect(len(affected) == 2, "两条 INSERT 各一行「> Affected rows: 1」",
                    len(affected))
@@ -542,7 +552,7 @@ def test_message_page_format(app_connected):
 
 
 def test_summary_two_columns(app_connected):
-    """4 语句脚本：摘要页两列三行（左 已执行/成功/失败，右 开始/结束/总耗时）。
+    """4 语句脚本：摘要页保留两列（执行计数与计时）并等待真实回执。
 
     注册表组件: tabs.query.results.summary。
     """
@@ -552,8 +562,8 @@ def test_summary_two_columns(app_connected):
             A.wait_until(lambda: ops.results_tab_group(frame) is not None, 20,
                          "结果区出现")
             ops.switch_results_tab(page, "摘要")
-            A.wait_until(lambda: "已执行语句" in ops.summary_pairs(page), 20,
-                         "摘要六项出现在可访问树")
+            A.wait_until(lambda: ops.summary_pairs(page).get("已执行语句") == "4", 20,
+                         "摘要收到四条实际语句的执行结果")
             pairs = ops.summary_pairs(page)
             print(f"[231] 摘要取值：{pairs}")
             expect(set(pairs) >= set(ops.SUMMARY_KEYS),
@@ -587,13 +597,14 @@ def test_summary_two_columns(app_connected):
 def test_no_results_tab_when_all_writes(app_connected):
     """全写脚本：没有结果集 → 页签只有「消息」「摘要」，默认页「消息」。
 
-    注册表组件: tabs.query.results.views。
+    注册表组件: tabs.query.results.views、tabs.query.results.summary。
     """
     frame, page = _run_query(app_connected, ALL_WRITE)
     try:
         with step("wait_terminal"):
-            A.wait_until(lambda: "selected" in A.states(ops.results_tab(page, "消息")), 25,
-                         "全写脚本默认页签=消息")
+            A.wait_until(lambda: ops.active_results_tab(page) == "消息"
+                         and ops.messages_log_text(page).count("> Affected rows: 1") == 2, 25,
+                         "全写脚本收到真实回执并默认落消息")
         with step("no_results_tab"):
             tabs = [A.nm(t) for t in A.query(page, role_in=("page tab",))]
             print(f"[231] 全写脚本可见页签：{tabs}")
@@ -605,6 +616,10 @@ def test_no_results_tab_when_all_writes(app_connected):
             text = ops.messages_log_text(page)
             expect(text.count("> Affected rows: 1") == 2,
                    "两条写语句各一行「> Affected rows: 1」", text.splitlines())
+        with step("summary_reports_no_result_set_to_read"):
+            ops.switch_results_tab(page, "摘要")
+            status = A.find_one(page, role_in=("label",), name="读取状态")
+            A.find_one(status.get_parent(), role_in=("label",), name="无结果集")
     finally:
         _close(frame)
 

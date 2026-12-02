@@ -1963,19 +1963,6 @@ pub fn isolation_confirm() -> bool {
     ARGS.get().is_some_and(|args| args.isolation_confirm)
 }
 
-/// 日志里记一行 SQL 摘要：只在 QA 模式下记录，并截断到 100 字符。
-pub fn log_sql_preview(sql: &str) {
-    if !enabled() {
-        return;
-    }
-    let first = sql
-        .lines()
-        .find(|line| !line.trim().is_empty())
-        .unwrap_or("");
-    let preview: String = first.chars().take(100).collect();
-    eprintln!("[qa] SQL 首行：{preview}");
-}
-
 /// 取证用的初始窗口尺寸（`--window-size`）；未给出时为 `None`（用产品默认值）。
 ///
 /// 这个开关只用于在 1200×800 与 960×640 两档取截图与目检，不改变产品默认窗口大小。

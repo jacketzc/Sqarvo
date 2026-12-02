@@ -717,6 +717,7 @@ a11y.name = "查询状态"
 style.metrics = ["font_status", "gap_xl", "spinner_px"]
 style.tokens = ["warning_color"]
 impl_notes = [
+  "执行结论、全轮读取与当前结果的读取状态各有依据。触顶及读取失败后等待确认关闭。未确认关闭时保留数据和执行守卫，可重试关闭。",
   "状态具有稳定文案。执行中显示进度，取消中等待实际回执。取消无法确认时阻止继续执行，断开独立呈现。已取到的行保持可读。",
   "收到查询 ID 前登记取消意图。完整自然完成时保留实际结果；若仍有未读结果则对该 ID 发一次 Cancel，再等待游标关闭。同一轮次迟到回执只能更新该轮次。取消查询不回滚事务。",
   "正常完成不再常驻「已完成 · 已加载 N 行 · 共 N 行」（v0.2.5 去掉）：只有失败 / 触顶 / 取消 / 断连 / 执行中需要一句话时才对用户显示。",
@@ -735,14 +736,14 @@ source = "src/results.rs:1370、src/sql_page.rs:617、src/sql_page.rs:643"
 [[component.interaction]]
 trigger = "load"
 precondition = "语句没有结果集（UPDATE / INSERT / DDL）"
-result = "不假装有结果：写「影响 N 行」而不是画一张空表（Linux 写「语句 N 影响 N 行（无结果集）」）"
+result = "已确认 DML 影响行数时显示「影响 N 行」。其他无结果集语句显示已完成的执行结论。"
 source = "src/sql_page.rs:551、src/sql_page.rs:555"
 platform_notes.windows = "五态里多一个 `ReadOnly`（「只读结果：服务端声明该结果集只读」/「查询结果网格在本版不支持编辑」）；Linux 用「已达客户端上限」与「已断开」两态覆盖另外两种情况。"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "a63f14a3d198"
-evidence = "tests/ui/linux/test_18_unbound_query.py：绑定失败后 SQL 保留。tests/ui/linux/test_03_sql.py：查询错误、执行及结果状态。tests/ui/linux/mariadb_catalog_probe.py：拒绝库保留草稿、禁止执行，收到实际会话释放回执。 S21 test_31_sql_cancel.py：实库自然完成和失败、流式取消、取消期间动作禁用、事务存续与编辑器弹层优先。 S21-R2 tests/ui/linux/results/run.jz3FWLX7/report.json 核对等待首批时显示执行中、完成后消失，tests/ui/linux/results/run.7uLddtcR/report.json 核对取消状态。"
+spec_hash = "4126cca4d41c"
+evidence = "S22 tests/ui/linux/test_35_sql_result_lifecycle.py 与 test_31_sql_cancel.py：真实续批错误、限额、取消竞争、确认释放前的守卫及保留记录。 历史证据。 tests/ui/linux/test_18_unbound_query.py：绑定失败后 SQL 保留。tests/ui/linux/test_03_sql.py：查询错误、执行及结果状态。tests/ui/linux/mariadb_catalog_probe.py：拒绝库保留草稿、禁止执行，收到实际会话释放回执。 S21 test_31_sql_cancel.py：实库自然完成和失败、流式取消、取消期间动作禁用、事务存续与编辑器弹层优先。 S21-R2 tests/ui/linux/results/run.jz3FWLX7/report.json 核对等待首批时显示执行中、完成后消失，tests/ui/linux/results/run.7uLddtcR/report.json 核对取消状态。"
 
 [[component]]
 id = "tabs.query.results"
@@ -754,13 +755,14 @@ style.slot = "workspace.content"
 style.metrics = ["gap_xl", "gap_sm", "table_grid_inset", "query_results_min_height", "query_result_toolbar_height", "query_result_toolbar_padding", "table_top_padding", "query_result_toolbar_gap", "query_result_button_padding", "table_tool_panel_radius", "gap_xs"]
 a11y.name = "结果区"
 impl_notes = [
+  "每组保存独立行库、列定义、读取状态和呈现状态。在途批次使用发起时的结果身份、查询代次和游标；不随当前选择漂移。参见 docs/architecture/sql-result-lifecycle.md。",
   "查询导出持有原结果身份。目标文件确认或导出批次发现结果已换成其他轮次或结果集时停止并清理临时文件。",
   "查询结果工具栏是单行语义分组。左侧依次为结果集下拉、消息、摘要、结果，右侧为状态圆点、导出与关闭。弹性空间分隔两组；结果集文字可省略，工具栏保持单行。特殊状态和反馈可在内容上方显示。",
   "工具栏高度包含上下留白，外沿无额外边框或空行。结果状态及反馈只在有内容时独立显示。导出弹层沿用表数据工具弹层的紧凑样式。",
   "「结果」页显示原生网格或对应占位内容。取消、错误、断连之后已加载的行仍可查看；表头与网格尺寸沿用原规则。",
   "结果页网格使用与表数据页一致的 S11 轻量外部布局及 table_grid_inset。",
   "不摆 `图例：NULL=…` 这类常驻说明（v0.2.5 去掉）：NULL 由单元格自己渲染（斜体 + 降透明度），不靠图例解释。",
-  "语句摘要（`语句 1：… · 查询 query_xxx`）不常驻界面，改写进日志 `[query] 语句摘要：…（query_id=…）`，排障查日志。",
+  "逐语句文本只进入当前执行消息页。诊断日志记录摘要数量和内部查询 ID。",
   "新标签结果区隐藏。实际执行开始即开放，普通模式显示分栏，专注编辑模式保留用户选择并提供恢复入口。隐藏结果保留资源与编辑状态，关闭结果走 tabs.query.results.close。显示后按默认页规则落页，续批不改用户手动选择。",
   "最小高度随密度档（query_results_min_height）；显示时编辑器:结果区默认 query_editor_ratio（0.4），可拖动调整（见 tabs.query.splitter）。",
   "「结果」页签按**有无结果集**显隐（#231）：任一语句带结果集才出现；全写脚本 / 脚本失败时整页 set_visible(false)，页签条上只剩 消息 / 摘要（不摆一枚永远空的页签）。「结果」页签**恒为 1 枚**，不按结果集拆页签——多结果集通过共用工具栏的下拉访问（tabs.query.results.result_picker）。",
@@ -806,7 +808,7 @@ source = "src/results.rs:1377、src/sql_page.rs:886、src/sql_page.rs:1391、src
 [component.sync.linux]
 state = "done"
 spec_hash = "6c87784608fe"
-evidence = "§5.11 版面收敛；ResultsView::new 的装配（src/results.rs:730）与 `.sqarvo-table-frame`；#189 显隐 src/sql_page.rs:2252（show_results）/ 2265（hide_results）；#231 定稿版式由编排者亲跑 tests/ui/linux/test_03_sql.py 10/10 PASSED（dbus-run-session 私有会话总线 + SQARVO_UI_BIN=worktree debug 二进制 + SQARVO_BACKEND_BIN=backend debug 二进制 + GDK_BACKEND=x11 DISPLAY=:0，隔离 XDG；本次复核再跑一次仍 10/10 PASS）：4 语句脚本可见页签 [\"messages\",\"summary\",\"results\"]、「结果」页签只 1 枚、默认页 results；20 条多行 INSERT 可见页签 [\"messages\",\"summary\"]（没有「结果」）、默认页 messages、窗口外框宽 1400 → 1400（`[layout-audit] 1200x800` 与 `960x640` 均「14 项中 0 项超限」，修复前基线 3472）；AT-SPI 子树每个节点恰好 1 份（换原生 gtk::Stack 后 3 refs / 3 distinct）；单测 cargo test 494 passed / clippy --all-targets -- -D warnings 0 警告 / fmt 通过 S15-R2：结果区显示，消息、摘要和结果页可切换，结果网格返回后保留行。tests/ui/linux/results/run.vO4zDNJo/report.json S18 test_28_sql_workspace_layout.py：首批返回前可用、显隐与焦点、真实 SQL 查询、取消保留结果、未读结果显式 Close。 S21-R1 test_33_sql_result_toolbar.py 最终候选在三档深浅主题按语义核对查询结果工具栏、按钮、状态圆点、可用导出及关闭。 S21-R2 tests/ui/linux/results/run.jz3FWLX7/report.json 核对三档原生工具栏、状态行、导出及活动游标。 S21-R3 tests/ui/linux/results/run.eSQcLe8p/report.json 核对真实分屏、结果状态行、三档主题及导出和关闭。"
+evidence = "S22 tests/ui/linux/test_33_sql_result_toolbar.py 与 test_35_sql_result_lifecycle.py：独立网格、零行结果保留列头、延迟首拉和跨槽批次。 历史证据。 §5.11 版面收敛；ResultsView::new 的装配（src/results.rs:730）与 `.sqarvo-table-frame`；#189 显隐 src/sql_page.rs:2252（show_results）/ 2265（hide_results）；#231 定稿版式由编排者亲跑 tests/ui/linux/test_03_sql.py 10/10 PASSED（dbus-run-session 私有会话总线 + SQARVO_UI_BIN=worktree debug 二进制 + SQARVO_BACKEND_BIN=backend debug 二进制 + GDK_BACKEND=x11 DISPLAY=:0，隔离 XDG；本次复核再跑一次仍 10/10 PASS）：4 语句脚本可见页签 [\"messages\",\"summary\",\"results\"]、「结果」页签只 1 枚、默认页 results；20 条多行 INSERT 可见页签 [\"messages\",\"summary\"]（没有「结果」）、默认页 messages、窗口外框宽 1400 → 1400（`[layout-audit] 1200x800` 与 `960x640` 均「14 项中 0 项超限」，修复前基线 3472）；AT-SPI 子树每个节点恰好 1 份（换原生 gtk::Stack 后 3 refs / 3 distinct）；单测 cargo test 494 passed / clippy --all-targets -- -D warnings 0 警告 / fmt 通过 S15-R2：结果区显示，消息、摘要和结果页可切换，结果网格返回后保留行。tests/ui/linux/results/run.vO4zDNJo/report.json S18 test_28_sql_workspace_layout.py：首批返回前可用、显隐与焦点、真实 SQL 查询、取消保留结果、未读结果显式 Close。 S21-R1 test_33_sql_result_toolbar.py 最终候选在三档深浅主题按语义核对查询结果工具栏、按钮、状态圆点、可用导出及关闭。 S21-R2 tests/ui/linux/results/run.jz3FWLX7/report.json 核对三档原生工具栏、状态行、导出及活动游标。 S21-R3 tests/ui/linux/results/run.eSQcLe8p/report.json 核对真实分屏、结果状态行、三档主题及导出和关闭。"
 
 [[component]]
 id = "tabs.query.results.views"
@@ -857,36 +859,22 @@ a11y.name = "语句日志"
 native_control = "gtk:GtkTextView（只读、等宽）∈ GtkScrolledWindow（横向策略 Never） / winui:— / swift:—"
 style.metrics = ["gap_sm", "gap_xl"]
 impl_notes = [
-  "每条语句一段，段内顺序固定：**完整 SQL**（按分号切分实际执行的脚本得到的原文，末尾分号去掉）→ 结论行 → 耗时行；段与段之间空一行（`\\n\\n`）。文本由纯函数 message_log_text 组装，整段替换写进只读 GtkTextView（不按语句追加，避免残留上一轮结论）。",
-  "结论行三种：查询类 / 已执行成功 → `> OK`（l10n tabs.results_msg_ok）；写语句 → `> Affected rows: N`（l10n tabs.results_msg_affected；影响行数未知时写 `> OK`，不拿 0 冒充「影响 0 行」）；失败 → `> Error: <可安全展示文案>`（l10n tabs.results_msg_error_line，文案与状态行 / tooltip 同源 `QueryFailure::message()`，可诊断但不泄露凭据与连接串，根 §9）。",
-  "耗时行 `> Query Time: N.NNN seconds`（l10n tabs.results_msg_query_time；整数运算出三位小数，不经浮点）。数据源只有 `StatementSummary.elapsed_millis`（#238）：**0 = 未测量 → 整行不写**，绝不把未测量渲染成 0 秒。",
-  "语句文本用完整 SQL：前端 split_statements 按分号切分实际执行的脚本（跳过字符串 / 注释里的分号），与后端 statement_index 按位置对齐；切出的条数与 statements.len() 不一致时整条退回后端 sql_preview 并在行首加「（预览）」前缀——绝不错位显示别人的 SQL。已知边界：不处理 MySQL 反斜杠转义 `\\'`（按标准 `''` 计），含此类转义的脚本会退回预览。",
-  "横向策略 Never + 按词换行（WordChar）+ 等宽字体，长 SQL 在页内换行，宽度永不把窗口撑开——这就是本单存在的理由（不撑宽回归条款见 tabs.query.results.statements 的退役背景与本条 sync.linux evidence）。",
-  "页面可访问名「语句日志」挂在滚动容器上（GtkScrolledWindow 的 Label 属性），内层只读 TextView 不带名字：功能用例按「只读 + multi-line + 非 editable 的 text 节点」定位。",
+  "基于执行快照及服务端摘要。共享分析范围、服务端序号和预览逐项吻合时显示语句原文；否则标记服务端预览。失败位置无逐条原文证据时显示完整提交原文及确认序号。",
+  "逐条显示结论、已确认的结果编号、可验证的影响行数与已测驱动耗时。错误保留稳定错误码与安全展示文本，告警按返回内容展示。读取失败不改写已经确认的语句执行结论。",
+  "只读可选文本在页内换行。原生复制保留；焦点位于消息内容时 Ctrl+F 打开本地查找，Enter 前进，Escape 收起。"
 ]
 
 [[component.interaction]]
-trigger = "load"
-precondition = "Execute 终态响应到达（首批 / 完成 / 失败 / 取消 / 触顶）"
-result = "整段日志一次性重写（按已到达的逐语句结论组装）：每条语句一段「完整 SQL + 结论行 + 耗时行」，段间空一行；断连只刷新已到达结论，不写假终态"
-source = "src/sql_page.rs:1183、src/sql_page.rs:1187、src/results.rs:1476、src/statements.rs:442"
-
-[[component.interaction]]
-trigger = "load"
-precondition = "执行失败（单语句失败，或多语句失败位置两键齐全）"
-result = "失败语句写「> Error: …」行（同一段里跟在它的 SQL 后面），默认页落「消息」；成功脚本不出现任何错误行"
-source = "src/sql_page.rs:1017、src/sql_page.rs:1036、src/statements.rs:402"
-
-[[component.interaction]]
-trigger = "load"
-precondition = "某条语句的 StatementSummary.elapsed_millis = 0（未测量）"
-result = "该语句不写「> Query Time:」行（只有 SQL + 结论行），不显示 0 秒、也不估算"
-source = "src/statements.rs:458、src/statements.rs:397"
+trigger = "key"
+keys = ["Ctrl+F"]
+precondition = "消息页的只读日志拥有焦点"
+result = "查找当前执行日志，保留编辑器自己的 Ctrl+F 作用域"
+source = "src/results/messages.rs"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "441c830a22b3"
-evidence = "tests/ui/linux/test_03_sql.py::test_message_page_format PASS：4 语句脚本（2 多行 INSERT + 2 SELECT）消息页 4 段 / 17 行，首段逐字『INSERT INTO widgets (name, qty)\\nVALUES ('qa1', 1)\\n> Affected rows: 1\\n> Query Time: 0.008 seconds』；断言「> Affected rows: 1」2 处、「> OK」2 处、「> Query Time:」4 处且全部匹配 `^> Query Time: \\d+\\.\\d{3} seconds$`、段间正好 3 处空行、首段是完整 SQL 且全文无「（预览）」；tests/ui/linux/test_03_sql.py::test_multi_insert_message_and_summary PASS：20 条多行 INSERT → 20 段、20 行「> Affected rows: 1」、20 行耗时全部合规；QA 只读探针 `[qa] 消息页全文：…`；纯函数 message_log_text / seconds_text / split_statements 的单测在 src/statements.rs（cargo test 494 passed，编排者复核）；test_execute_selection 的按钮、快捷键和菜单用例均断言消息页只含实际执行的选中语句。"
+spec_hash = "0b828d70d37b"
+evidence = "S22 tests/ui/linux/test_34_sql_execution_report.py 与 test_33_sql_result_toolbar.py：不可变原文、可靠序号与结果关联、完整错误、Ctrl+F 和 Escape。 历史证据。 tests/ui/linux/test_03_sql.py::test_message_page_format PASS：4 语句脚本（2 多行 INSERT + 2 SELECT）消息页 4 段 / 17 行，首段逐字『INSERT INTO widgets (name, qty)\\nVALUES ('qa1', 1)\\n> Affected rows: 1\\n> Query Time: 0.008 seconds』；断言「> Affected rows: 1」2 处、「> OK」2 处、「> Query Time:」4 处且全部匹配 `^> Query Time: \\d+\\.\\d{3} seconds$`、段间正好 3 处空行、首段是完整 SQL 且全文无「（预览）」；tests/ui/linux/test_03_sql.py::test_multi_insert_message_and_summary PASS：20 条多行 INSERT → 20 段、20 行「> Affected rows: 1」、20 行耗时全部合规；QA 只读探针 `[qa] 消息页全文：…`；纯函数 message_log_text / seconds_text / split_statements 的单测在 src/statements.rs（cargo test 494 passed，编排者复核）；test_execute_selection 的按钮、快捷键和菜单用例均断言消息页只含实际执行的选中语句。"
 
 [[component]]
 id = "tabs.query.results.summary"
@@ -898,28 +886,20 @@ a11y.name = "执行摘要"
 native_control = "gtk:键值行 Box（键 Label + 值 selectable Label）∈ GtkScrolledWindow（横向策略 Never） / winui:— / swift:—"
 style.metrics = ["gap_sm", "gap_md", "gap_xl"]
 impl_notes = [
-  "**两列三行**，列内顺序固定：左列 已执行语句 / 成功 / 失败，右列 开始时间 / 结束时间 / 总耗时（两列等宽、值右对齐且 selectable，用户能取走时间文本）。键 dim-label，未到结论的项显示占位「—」（l10n tabs.results_summary_pending）。",
-  "计数由纯函数 totals：已执行 = 已有逐语句结论的条数（成功脚本 = 全量条目；失败脚本 = 到失败语句为止），失败 = 失败态条数，成功 = 其余。",
-  "计时口径（决策 D3，明示限制）：**客户端计时**（提交 Execute → 到达终态，含 IPC 与渲染），不代表数据库服务端执行时间；**逐语句**的数据库侧耗时是消息页的 `Query Time`（协议 `StatementSummary.elapsed_millis`，#238）。页面底部一行写明这条口径（l10n tabs.results_summary_timing_note）。",
-  "时间为本地墙钟 HH:MM:SS（秒精度），总耗时为 `HH:MM:SS` 之外的「N.NNN s」（l10n tabs.results_summary_duration_value，三位小数）；后到的终态覆盖先到的结束时刻；断连不改结束时间。",
+  "整个执行轮次的已执行、成功、失败、取消、未确认、已确认结果集、已加载记录和已确认影响行数。未知显示「—」。结果记录与 DML 影响行数分别统计。",
+  "保留开始、结束及客户端 Execute 观察耗时。另列服务端逐语句报告耗时、FetchBatch 累计观察耗时及当前读取状态。后台续拉仅更新对应读取数据。"
 ]
 
 [[component.interaction]]
 trigger = "load"
-precondition = "Execute 提交（客户端计时开始）"
-result = "记录开始时间；结束时间与总耗时保持占位「—」，直到终态到达"
-source = "src/sql_page.rs:1150、src/sql_page.rs:1183"
-
-[[component.interaction]]
-trigger = "load"
-precondition = "Execute 终态响应到达（首批 / 完成 / 失败 / 取消 / 触顶）"
-result = "六项一次性写入（计数取逐语句条目、时间取客户端钟），按两列三行落到固定位置；断连只刷新计数与已完成项，不改结束时间"
-source = "src/sql_page.rs:1164、src/sql_page.rs:1188、src/sql_page.rs:1211、src/results.rs:1482、src/statements.rs:486"
+precondition = "接收 Execute、FetchBatch、Cancel 或 Close 的实际状态"
+result = "更新当前执行轮次的摘要；切换结果不重置计数，也不请求 COUNT 或其他业务 SQL"
+source = "src/statements.rs::summary_values"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "4019dae23a27"
-evidence = "tests/ui/linux/test_03_sql.py::test_summary_two_columns PASS：4 语句脚本摘要六项 {已执行语句=4, 成功=4, 失败=0, 开始时间=12:08:21, 结束时间=12:08:21, 总耗时=0.017 s}；断言三行计数 4/4/0、开始/结束匹配 `^\\d{2}:\\d{2}:\\d{2}$`、总耗时匹配 `^\\d+\\.\\d{3} s$`，并用可访问性父容器 path 断言「已执行语句/成功/失败」同属一列、「开始时间/结束时间/总耗时」同属另一列（两列不同）；tests/ui/linux/test_03_sql.py::test_multi_insert_message_and_summary PASS：20 条 INSERT → 20 · 20 · 0、结束时间已写、总耗时「N.NNN s」、底部「客户端计时」口径行在；QA 只读探针 `[qa] 摘要取值：…`；纯函数 totals 的单测在 src/statements.rs（cargo test 494 passed，编排者复核）；test_execute_selection 的按钮、快捷键和菜单用例均断言消息页只含实际执行的选中语句。"
+spec_hash = "0d48f3854c29"
+evidence = "S22 tests/ui/linux/test_34_sql_execution_report.py 与 s22_mariadb_results_probe.py：整轮记录、已确认 DML、读取耗时及部分失败未知占位。 历史证据。 tests/ui/linux/test_03_sql.py::test_summary_two_columns PASS：4 语句脚本摘要六项 {已执行语句=4, 成功=4, 失败=0, 开始时间=12:08:21, 结束时间=12:08:21, 总耗时=0.017 s}；断言三行计数 4/4/0、开始/结束匹配 `^\\d{2}:\\d{2}:\\d{2}$`、总耗时匹配 `^\\d+\\.\\d{3} s$`，并用可访问性父容器 path 断言「已执行语句/成功/失败」同属一列、「开始时间/结束时间/总耗时」同属另一列（两列不同）；tests/ui/linux/test_03_sql.py::test_multi_insert_message_and_summary PASS：20 条 INSERT → 20 · 20 · 0、结束时间已写、总耗时「N.NNN s」、底部「客户端计时」口径行在；QA 只读探针 `[qa] 摘要取值：…`；纯函数 totals 的单测在 src/statements.rs（cargo test 494 passed，编排者复核）；test_execute_selection 的按钮、快捷键和菜单用例均断言消息页只含实际执行的选中语句。"
 
 [[component]]
 id = "tabs.query.results.header"
@@ -931,6 +911,7 @@ a11y.name = "结果列头"
 style.metrics = ["table_grid_header_height", "table_grid_font", "font_weight_title", "table_grid_cell_padding", "table_grid_line", "table_grid_column_min", "table_grid_column_max"]
 style.tokens = ["theme_bg_color", "theme_fg_color", "sqarvo_data_grid_line"]
 impl_notes = [
+  "原生表头菜单控制当前结果的列显隐，包含可用于恢复全部列的行号表头。空结果保留已确认列头。",
   "一列一个字头「列名 · 原始类型」；没有类型信息时只写列名，不编造类型。",
   "点击列头不改变排序。列名、原始类型及内距纳入与数据表共用的列宽测量。",
   "多语句脚本（#190）：v0.1「只显示第 1 段」限制两端都已退役——表头随当前呈现结果集的列元数据重建，逐语句切换走 tabs.query.results.result_picker；Windows 说明位只保留「结果集 K 段」（见 platform_notes.windows）。",
@@ -958,7 +939,7 @@ source = "src/results/widths.rs::ResultsView::watch_column_width"
 [component.sync.linux]
 state = "done"
 spec_hash = "2967a61679eb"
-evidence = "tests/ui/linux/test_03_sql.py::test_query_result_values 核对类型化表头；S15-R3 test_result_column_widths_follow_stream_and_keep_manual_width 以原生边缘拖宽和双击验证 1201 行 SQLite 结果完整测宽和零额外 RPC。tests/ui/linux/results/run.xv9whUaG/report.json；最终候选复验见 tests/ui/linux/results/run.StK4AQvW/report.json"
+evidence = "S22 tests/ui/linux/test_33_sql_result_toolbar.py：具名原生列显隐选项、空结果列头及两个结果独立恢复。 历史证据。 tests/ui/linux/test_03_sql.py::test_query_result_values 核对类型化表头；S15-R3 test_result_column_widths_follow_stream_and_keep_manual_width 以原生边缘拖宽和双击验证 1201 行 SQLite 结果完整测宽和零额外 RPC。tests/ui/linux/results/run.xv9whUaG/report.json；最终候选复验见 tests/ui/linux/results/run.StK4AQvW/report.json"
 
 [[component]]
 id = "tabs.query.results.grid"
@@ -973,6 +954,7 @@ a11y.tab = "可聚焦；Esc 清空行选中（执行中的 Esc 是取消查询�
 style.metrics = ["table_grid_row_height", "table_grid_font", "font_status", "font_weight_cell", "table_grid_cell_padding", "table_grid_line", "table_grid_inset", "table_grid_row_number_width", "table_grid_column_min", "table_grid_column_max"]
 style.tokens = ["theme_bg_color", "theme_fg_color", "sqarvo_data_grid_line"]
 impl_notes = [
+  "结果切换保存并恢复已有行选择、滚动位置和列显隐。恢复滚动位置不发送续拉。",
   "虚拟化：只建视口内的行，滚动时不把整批行都做成控件；行号列跨批次连续（1 起、右对齐），宽表靠横向滚动而不是把列压碎。",
   "Linux 与普通数据网格共用行号、表头和类型化单元格测量。行号按已加载行的最大编号保留空间。",
   "Linux 自动宽度按已加载结果分批增量测量，每次扫描完成后只更新发生变化的列。拖宽和双击自适应后的宽度由各结果集独立保留，续拉不覆盖，切档从用户设定时的档位重新换算。",
@@ -991,7 +973,7 @@ platform_notes.windows = "列宽固定（`column_width`）、超宽走横向滚�
 [component.sync.linux]
 state = "done"
 spec_hash = "6d31e0f1609a"
-evidence = "S15-R3 tests/ui/linux/test_03_sql.py::test_result_column_widths_follow_stream_and_keep_manual_width：续拉后自动列响应完整本地数据，手动列保留，回首行双击使用离屏值；test_result_column_widths_are_isolated_and_restore_across_density：跨标签、结果集和三档独立保留。最终候选两项均通过，见 tests/ui/linux/results/run.StK4AQvW/report.json。S15-R2 原生选择、编辑、关闭保护、特殊值和取消证据见 tests/ui/linux/results/run.GvNMNvvn/report.json 与 tests/ui/linux/results/run.vO4zDNJo/report.json。"
+evidence = "S22 tests/ui/linux/test_33_sql_result_toolbar.py 及 test_03_sql.py 的两项宽度用例：真实滚动、原生选择、列显隐持久化及流式宽度回归。 历史证据。 S15-R3 tests/ui/linux/test_03_sql.py::test_result_column_widths_follow_stream_and_keep_manual_width：续拉后自动列响应完整本地数据，手动列保留，回首行双击使用离屏值；test_result_column_widths_are_isolated_and_restore_across_density：跨标签、结果集和三档独立保留。最终候选两项均通过，见 tests/ui/linux/results/run.StK4AQvW/report.json。S15-R2 原生选择、编辑、关闭保护、特殊值和取消证据见 tests/ui/linux/results/run.GvNMNvvn/report.json 与 tests/ui/linux/results/run.vO4zDNJo/report.json。"
 
 [[component]]
 id = "tabs.query.results.more"
@@ -1060,10 +1042,11 @@ a11y.name = "结果集"
 a11y.description = "触发器暴露当前结果名称，弹层以「结果集」标识并暴露当前单选项"
 style.metrics = ["query_result_toolbar_button_height", "query_result_toolbar_gap", "query_result_picker_max_chars", "query_result_button_padding", "table_tool_button_radius", "table_tool_panel_radius", "table_top_button", "table_top_padding", "gap_xs", "gap_xxs", "query_menu_min_width", "query_menu_max_width", "query_menu_max_height"]
 impl_notes = [
+  "弹层条目保留结果名称，补充语句位置、已加载行数与读取状态。快速切换时最多一批在途，结算后只读取仍被选择的首批。",
   "位于共用结果工具栏最左侧。消息、摘要、结果三视图共用同一实例和当前选择，限制名称宽度并允许省略。",
   "原生紧凑选择浮层共用表数据工具弹层表面、描边、圆角和 More 内距。即选即关，标签靠起始侧，末端预留固定宽度的单色选中标记。支持键盘导航、Escape、外部关闭和焦点恢复。",
   "只在本轮已确认的真实结果集至少两组时呈现。具有列定义的零行结果计入，写语句及尚未返回的未来结果不计。",
-  "条目文案「结果 {number}」（l10n tabs.results_result_picker_item）按脚本中的真实结果集顺序编号。菜单虚拟化呈现，选项关联既有结果集索引，源游标与语句归属仍由查询结果模型管理。",
+  "条目可访问名称「结果 {number}」按实际结果集顺序编号，描述提供服务器确认的语句位置及当前读取进度。菜单虚拟化呈现。",
   "默认选中第一个结果集（#231 定稿版式；#190 的「最后一条 SELECT」已退役）。程序化同步选中带防回环标志，不触发用户回调。",
   "换入换出：每个结果集一份独立网格状态（行模型 / 列 / 列头 / 已加载行数 / 截断计数 / 游标），切换时换入换出、已加载行不丢；续拉（FetchBatch）带当前结果集的 statement_index，切走再切回从各自游标继续；尚未首拉的结果集选中时以空 page_token 发起第一批。",
   "可访问性口径：原生菜单按钮的触发区以当前结果名称标识，弹层命名「结果集」，条目为有选中状态的单选菜单项。",
@@ -1091,7 +1074,7 @@ source = "src/results.rs:1336、src/sql_page.rs:1541"
 [component.sync.linux]
 state = "done"
 spec_hash = "0f7f1ea5d744"
-evidence = "tests/ui/linux/test_03_sql.py::test_result_picker_folds_multiple_result_sets PASS（4 语句脚本 = 2 INSERT + 2 SELECT）：结果页出现 combo box「结果 1」，弹层条目恰为 ['结果 1', '结果 2']，默认结果 1 网格 1 行；切到「结果 2」后下拉 name='结果 2'、网格 2 行；切回「结果 1」仍只有它自己那 1 行（各自网格状态保留）。test_results_view_tabs_exist_and_switch 另断言单个结果集时没有这枚下拉。QA 只读探针 `[qa] 结果区版式：… 结果集下拉=True（2 项，选中 Some(1)）…`；AT-SPI 实测 name=选中条目文本、description 为空、combo box 无 action（换条目靠弹层 list 的 Selection + default.activate），定位口径与偏差见 impl_notes 与契约 §9.1 S21 test_31_sql_cancel.py 验证已取消的未读结果不再续拉，已加载的其他结果仍能切回。 S21-R1 test_33_sql_result_toolbar.py 与 s21_mariadb_execution_probe.py：真实结果集含空集计数、三视图始终保留选择、从消息或摘要点选新结果后仅按需首拉。 S21-R2 tests/ui/linux/results/run.jz3FWLX7/report.json 核对真实鼠标下拉、已确认结果集与按需续批。tests/ui/linux/results/run.yxUJ32u8/report.json 复验零行结果集。 S21-R3 tests/ui/linux/results/run.eSQcLe8p/report.json 核对真实选中态、键鼠、Escape、外部关闭、长列表与按需首拉。tests/ui/linux/results/run.oueCXu0Z/report.json 复验真实零行结果。"
+evidence = "S22 tests/ui/linux/test_33_sql_result_toolbar.py、test_35_sql_result_lifecycle.py、s22_mariadb_results_probe.py：三视图联动、乱序空结果、快速切换与只为可见目标首拉。 历史证据。 tests/ui/linux/test_03_sql.py::test_result_picker_folds_multiple_result_sets PASS（4 语句脚本 = 2 INSERT + 2 SELECT）：结果页出现 combo box「结果 1」，弹层条目恰为 ['结果 1', '结果 2']，默认结果 1 网格 1 行；切到「结果 2」后下拉 name='结果 2'、网格 2 行；切回「结果 1」仍只有它自己那 1 行（各自网格状态保留）。test_results_view_tabs_exist_and_switch 另断言单个结果集时没有这枚下拉。QA 只读探针 `[qa] 结果区版式：… 结果集下拉=True（2 项，选中 Some(1)）…`；AT-SPI 实测 name=选中条目文本、description 为空、combo box 无 action（换条目靠弹层 list 的 Selection + default.activate），定位口径与偏差见 impl_notes 与契约 §9.1 S21 test_31_sql_cancel.py 验证已取消的未读结果不再续拉，已加载的其他结果仍能切回。 S21-R1 test_33_sql_result_toolbar.py 与 s21_mariadb_execution_probe.py：真实结果集含空集计数、三视图始终保留选择、从消息或摘要点选新结果后仅按需首拉。 S21-R2 tests/ui/linux/results/run.jz3FWLX7/report.json 核对真实鼠标下拉、已确认结果集与按需续批。tests/ui/linux/results/run.yxUJ32u8/report.json 复验零行结果集。 S21-R3 tests/ui/linux/results/run.eSQcLe8p/report.json 核对真实选中态、键鼠、Escape、外部关闭、长列表与按需首拉。tests/ui/linux/results/run.oueCXu0Z/report.json 复验真实零行结果。"
 
 [[component]]
 id = "tabs.query.splitter"
@@ -1149,16 +1132,17 @@ a11y.name = "关闭结果区"
 native_control = "gtk:GtkButton（window-close-symbolic） / winui:— / swift:—"
 style.metrics = ["query_result_toolbar_button_height", "table_tool_button_radius", "icon_box"]
 impl_notes = [
+  "仍持有游标时等待 Close 确认后隐藏结果。失败保留结果和游标守卫，并允许重试释放。已完整读取的结果可直接关闭。",
   "位于结果工具栏右端导出右侧。使用低强调原生图标按钮，图标 window-close-symbolic，可访问名「关闭结果区」，tooltip「关闭结果区（释放查询资源）」。",
   "语义 = Close RPC（幂等，复用既有客户端路径）+ 清 query_id + 重置编辑态 + 重置结果区 + 隐藏并让编辑器占满整页；编辑器里的 SQL 文本保留。",
-  "结果可见时保留关闭入口。执行、取消中及无法确认期间禁用并说明原因。收到真实结算后恢复可用。专注编辑仅隐藏结果区，不执行关闭。",
+  "结果可见时保留关闭入口。执行、当前结果流式读取、取消待确认或 Close 在途时禁用并说明原因。关闭失败保留状态并提供重试。专注编辑只改变可见性。",
   "有脏行（dirty_rows()>0）先弹丢弃确认：「放弃未提交的更改？」正文「关闭结果区将丢弃 N 行未提交的更改。」，按钮 取消 / 放弃更改（破坏性、默认取消、关闭=取消），只接受第一次 response——与数据页 AlertDialog 同一口径；QA 自动应答复用 respond_dialog（只在 QA 参数下启用，不是产品路径的后门）。",
 ]
 
 [[component.interaction]]
 trigger = "click"
 precondition = "结果区可见、非执行中、无脏行"
-result = "释放游标（Close RPC）并隐藏结果区，编辑器占满整页；日志「结果区已关闭：已请求释放游标，编辑器占满整页」"
+result = "存在待交付结果时发送幂等 Close 并等待服务端确认。游标结算后隐藏结果，编辑器占满整页。"
 source = "src/sql_page.rs:1421、src/sql_page.rs:1468、src/sql_page.rs:1482"
 
 [[component.interaction]]
@@ -1175,8 +1159,8 @@ source = "src/sql_page.rs:1321"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "332092d92cfb"
-evidence = "src/results.rs:450-457（按钮构造 + a11y）；src/sql_page.rs:1277（执行中置灰）/ 1377（丢弃确认）/ 1424（关闭）；#189 隔离 QA AT-SPI 只读遍历 name='关闭结果区' role=button + 截图 189-04（说明行右端 ×） S18 test_28_sql_workspace_layout.py：脏行确认及真实 SQLite 回读，正式 Close RPC，执行及取消在途禁用，迟到查询 ID 经服务端 Close 释放后解锁。 S21 test_28_sql_workspace_layout.py 和 test_31_sql_cancel.py：结算前禁用、已加载结果与脏行保留、确认后关闭、实际 RPC。 S21-R1 test_33_sql_result_toolbar.py 复验由查询结果工具栏真实键盘关闭。 S21-R3 tests/ui/linux/results/run.eSQcLe8p/report.json 核对从导出菜单回焦后键盘关闭当前结果区。"
+spec_hash = "4a2faea7cd2b"
+evidence = "S22 tests/ui/linux/test_35_sql_result_lifecycle.py、test_31_sql_toolbar.py、test_28_sql_workspace_layout.py：Close 在 Execute 之前，取消准备不派发新 SQL，旧记录保留并正确释放。 历史证据。 src/results.rs:450-457（按钮构造 + a11y）；src/sql_page.rs:1277（执行中置灰）/ 1377（丢弃确认）/ 1424（关闭）；#189 隔离 QA AT-SPI 只读遍历 name='关闭结果区' role=button + 截图 189-04（说明行右端 ×） S18 test_28_sql_workspace_layout.py：脏行确认及真实 SQLite 回读，正式 Close RPC，执行及取消在途禁用，迟到查询 ID 经服务端 Close 释放后解锁。 S21 test_28_sql_workspace_layout.py 和 test_31_sql_cancel.py：结算前禁用、已加载结果与脏行保留、确认后关闭、实际 RPC。 S21-R1 test_33_sql_result_toolbar.py 复验由查询结果工具栏真实键盘关闭。 S21-R3 tests/ui/linux/results/run.eSQcLe8p/report.json 核对从导出菜单回焦后键盘关闭当前结果区。"
 
 [[component]]
 id = "tabs.close_dialog"

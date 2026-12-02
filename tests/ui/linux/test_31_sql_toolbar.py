@@ -62,10 +62,13 @@ def test_execute_scope_menu_and_smart_action_are_independent(ui_instance):
         A.wait_until(lambda: ops.data_rows(page) == [["1", "whole-before"]], 12,
                      "显式全文忽略有效选区")
         A.wait_enabled(run, 8, "已结算时保留原有选区按钮")
+        before_reexecute = len(_rpc(inst))
         A.mouse_click(run)
         A.wait_until(lambda: ops.data_rows(page) == [["1", "选区😀"]], 12,
                      "主按钮依然智能执行所选原文")
         expect(_rpc(inst).count("Execute") == 2, "两次动作分别产生一次 Execute", _rpc(inst))
+        expect(_rpc(inst)[before_reexecute:][:2] == ("Close", "Execute"),
+               "重新执行先关闭上一轮未读结果", _rpc(inst)[before_reexecute:])
 
     with step("explicit_selection_and_current_menu_actions"):
         _select_sql(editor, 0, len(prefix) - 1)

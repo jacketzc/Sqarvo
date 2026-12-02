@@ -139,7 +139,8 @@ pub struct StatementView {
 }
 
 impl StatementView {
-    /// 一句话描述，用于状态栏（无结果集时显示影响行数）。
+    /// Legacy summary formatting used by the mapping tests.
+    #[cfg(test)]
     #[must_use]
     pub fn summary_line(&self) -> String {
         if self.has_result_set {
@@ -1231,7 +1232,7 @@ impl LimitStop {
         };
         format!(
             "客户端上限：{reason} {unit}（{env}）。已保留 {rows} 行（估算 {bytes}），\
-             剩余行未拉取，数据库侧游标已释放",
+             已停止继续读取",
             reason = self.reason.label(),
             env = self.reason.env_name(),
             rows = self.rows,
@@ -1297,7 +1298,13 @@ impl ResultMeter {
     /// 一行的估算字节（显示文本 + tooltip + 固定开销）。
     #[must_use]
     pub fn estimated_row_bytes(row: &RowView) -> u64 {
+        use prost::Message as _;
         let mut total = ROW_OVERHEAD_BYTES;
+        for value in &row.values {
+            total = total
+                .saturating_add(std::mem::size_of::<ColumnValue>() as u64)
+                .saturating_add(value.encoded_len() as u64);
+        }
         for cell in &row.cells {
             total = total
                 .saturating_add(CELL_OVERHEAD_BYTES)
@@ -1339,6 +1346,18 @@ impl ResultMeter {
         }
         rows.truncate(accepted);
         accepted
+    }
+
+    /// Stop at an exact boundary only when the server still has undelivered results.
+    pub fn stop_at_capacity(&mut self) {
+        if self.is_stopped() {
+            return;
+        }
+        if self.rows == self.budget.row_limit {
+            self.stop = Some(self.snapshot(LimitReason::Rows));
+        } else if self.bytes == self.budget.byte_limit {
+            self.stop = Some(self.snapshot(LimitReason::Bytes));
+        }
     }
 
     fn snapshot(&self, reason: LimitReason) -> LimitStop {

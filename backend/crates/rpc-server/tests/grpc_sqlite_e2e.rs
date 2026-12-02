@@ -994,6 +994,36 @@ async fn multi_statement_script_over_uds() {
             .await,
     );
 
+    // Empty secondary results still need one FetchBatch acknowledgement.
+    let empty = stage(
+        "Execute(script with empty secondary results)",
+        queries
+            .execute(ExecuteQueryRequest {
+                session_id,
+                sql: "SELECT 1; SELECT v FROM t WHERE 0; SELECT v FROM t WHERE 0".to_owned(),
+                ..ExecuteQueryRequest::default()
+            })
+            .await,
+    );
+    assert!(!empty.has_more);
+    assert_eq!(empty.statements.len(), 3);
+    for (statement_index, complete) in [(2, false), (1, true)] {
+        let batch = stage(
+            "FetchBatch(empty)",
+            queries
+                .fetch_batch(FetchBatchRequest {
+                    query_id: empty.query_id.clone(),
+                    statement_index,
+                    ..FetchBatchRequest::default()
+                })
+                .await,
+        );
+        assert_eq!(batch.rows, []);
+        assert!(!batch.has_more);
+        assert_eq!(batch.complete, complete);
+    }
+    assert_eq!(server.queries.active(), 0);
+
     stage(
         "Disconnect",
         connections

@@ -95,6 +95,7 @@ impl ResultsView {
 
     pub(crate) fn reapply_column_widths(self: &Rc<Self>) {
         if !self.columns.borrow().is_empty() {
+            self.settle_scroll_layout();
             self.invalidate_width_pass();
             self.restore_column_widths(&format!("density-{}", current_tier().id()));
         }

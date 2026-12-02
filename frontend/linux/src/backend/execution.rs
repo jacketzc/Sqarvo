@@ -35,6 +35,7 @@ pub struct ExecutionSnapshot {
     pub(crate) requested_catalog: Option<String>,
     pub(crate) sql: String,
     pub(crate) range: Range<usize>,
+    pub(crate) profile: Profile,
 }
 
 impl RunRequest {
@@ -43,8 +44,10 @@ impl RunRequest {
         context: Option<&SessionDatabaseContext>,
         cancelled: &AtomicBool,
     ) -> Option<ExecutionSnapshot> {
-        let (sql, range) = match self.input {
-            RunInput::Exact { sql, range } => (sql, range),
+        let (sql, range, profile) = match self.input {
+            RunInput::Exact { sql, range } => {
+                (sql, range, Profile::from_driver(Some(&self.driver_id)))
+            }
             RunInput::Current { source, caret } => {
                 let context = context?;
                 if context.session_id != self.session_id {
@@ -60,7 +63,7 @@ impl RunRequest {
                 })??;
                 let start = character_at(&source, range.start)?;
                 let end = character_at(&source, range.end)?;
-                (source[range].to_owned(), start..end)
+                (source[range].to_owned(), start..end, profile)
             }
         };
         Some(ExecutionSnapshot {
@@ -72,6 +75,7 @@ impl RunRequest {
             requested_catalog: self.requested_catalog,
             sql,
             range,
+            profile,
         })
     }
 }

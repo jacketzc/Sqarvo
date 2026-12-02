@@ -33,13 +33,16 @@ use crate::layout::{Gap, gap};
 use crate::proto::services::v1::ObjectRef;
 use crate::qa;
 use crate::result_edit::ResultEdit;
-use crate::results::{ResultTab, ResultsView, RowStore, RunState};
+use crate::results::{ResultPresentation, ResultTab, ResultsView, RowStore, RunState};
 use crate::sql_editor::{EditorMode, SqlEditor};
 use crate::sql_toolbar::{ExecuteScope, LayoutMode, SqlToolbar};
-use crate::statements::{self, SlotState, StatementEntry};
+use crate::statements::{self, ExecutionStatus, ReportContext, SlotState, StatementEntry};
 use crate::table_data::ChangeBatch;
 
+pub(crate) mod result_access;
 mod split;
+
+use result_access::{EditEvidence, ResultAccess, ResultIdentity, ResultReadState};
 
 use split::WorkspaceSplit;
 
@@ -51,6 +54,8 @@ enum PageState {
     Streaming,
     Cancelling,
     CancelUnconfirmed,
+    Closing,
+    CloseUnconfirmed,
     Complete,
     Cancelled,
     Error,
@@ -67,7 +72,11 @@ impl PageState {
     }
 
     fn blocks_session_change(self) -> bool {
-        self.is_active() || self == Self::CancelUnconfirmed
+        self.is_active()
+            || matches!(
+                self,
+                Self::CancelUnconfirmed | Self::Closing | Self::CloseUnconfirmed
+            )
     }
 }
 
@@ -78,11 +87,9 @@ pub struct SqlPageCallbacks {
     /// 取消当前查询（幂等）。
     pub cancel: Rc<dyn Fn(u64)>,
     /// 预取下一批。
-    pub fetch: Rc<dyn Fn()>,
+    pub(crate) fetch: FetchResult,
     /// 释放游标。
     pub close: Rc<dyn Fn()>,
-    /// #190：把 worker 的续拉目标切到某条语句（只改当前语句，不发 RPC）。
-    pub select_statement: Rc<dyn Fn(u32)>,
     /// #190：多语句模式下窗口状态栏的 SQL 摘要随选中语句回写（单语句不调用）。
     pub sql_summary: Rc<dyn Fn(String)>,
     /// 后端失效横幅：「重启 Sqarvo / 查看日志」对话框（v0.2.3.2）。
@@ -100,6 +107,8 @@ pub struct SqlPageCallbacks {
     /// 动作行最左端的连接选择器（改动确认单 #7）。
     pub connection: SqlPageConnection,
 }
+
+pub(crate) type FetchResult = Rc<dyn Fn(u64, &str, u32) -> bool>;
 
 pub(crate) type ExecuteRun = Rc<dyn Fn(u64, RunInput, Option<&ExecutionSnapshot>) -> bool>;
 
@@ -144,8 +153,6 @@ struct MultiState {
     result_sets: Vec<u32>,
     /// 当前呈现的语句下标（0 起）。
     selected: u32,
-    /// 失败场景的位置信息（条目来自 trailing metadata，没有语句摘要）。
-    failure: Option<StatementPosition>,
     /// 失败错误码（状态栏「语句 K · 失败 [code]」用；成功脚本为 None）。
     failure_code: Option<String>,
 }
@@ -156,6 +163,7 @@ struct StatementSlot {
     summary: Option<StatementView>,
     /// 这条语句自己的行模型（与其它语句互不影响）。
     store: RowStore,
+    presentation: ResultPresentation,
     state: RunState,
     loaded: u64,
     has_more: bool,
@@ -196,6 +204,14 @@ pub struct SqlPage {
     scroll_queue: RefCell<VecDeque<u32>>,
     /// 当前查询 ID（仅用于状态栏展示，不含敏感信息）。
     query_id: RefCell<Option<String>>,
+    cursor_open: Cell<bool>,
+    result_session_live: Cell<bool>,
+    close_requested: Cell<bool>,
+    fetch_in_flight: Cell<Option<u32>>,
+    read_time: Cell<Option<std::time::Duration>>,
+    edit_evidence: RefCell<EditEvidence>,
+    run_execution: Cell<ExecutionStatus>,
+    run_warnings: RefCell<Vec<String>>,
     /// 会话信息的固定前缀（状态备注追加在后面，避免重复叠加）。
     session_base: String,
     /// worker 命令回调。
@@ -321,10 +337,7 @@ impl SqlPage {
         editor
             .view()
             .insert_action_group("query", Some(&editor_actions));
-        let results = ResultsView::new({
-            let fetch = Rc::clone(&callbacks.fetch);
-            Rc::new(move || fetch())
-        });
+        let results = ResultsView::new(Rc::new(|| {}));
 
         // #189：纵向 GtkPaned 替换固定分隔线；隐藏不绘把手，厚度见主题 CSS（query_splitter_width）。
         let split = gtk::Paned::new(gtk::Orientation::Vertical);
@@ -376,6 +389,14 @@ impl SqlPage {
             qa_auto_confirm: Cell::new(false),
             scroll_queue: RefCell::new(VecDeque::new()),
             query_id: RefCell::new(None),
+            cursor_open: Cell::new(false),
+            result_session_live: Cell::new(false),
+            close_requested: Cell::new(false),
+            fetch_in_flight: Cell::new(None),
+            read_time: Cell::new(None),
+            edit_evidence: RefCell::new(EditEvidence::Unverified),
+            run_execution: Cell::new(ExecutionStatus::Pending),
+            run_warnings: RefCell::new(Vec::new()),
             session_base: session_line.to_owned(),
             callbacks,
             edit_probe: Cell::new(false),
@@ -397,6 +418,19 @@ impl SqlPage {
         });
 
         page.connect_execute_controls();
+        {
+            let weak = Rc::downgrade(&page);
+            page.results.set_on_fetch(Rc::new(move || {
+                weak.upgrade()
+                    .is_some_and(|page| page.request_result_batch(false))
+            }));
+            let weak = Rc::downgrade(&page);
+            page.results.set_on_show_results(Rc::new(move || {
+                if let Some(page) = weak.upgrade() {
+                    page.try_selected_first_batch();
+                }
+            }));
+        }
         {
             // #231：结果集下拉的选中变化 → 换网格与列（与用户点选同一个入口）。
             let weak = Rc::downgrade(&page);
@@ -774,8 +808,11 @@ impl SqlPage {
     pub fn can_execute(&self) -> bool {
         let state = self.state.get();
         self.session_ready.get()
-            && !state.blocks_session_change()
             && state != PageState::Disconnected
+            && (!state.blocks_session_change()
+                || (state == PageState::Streaming
+                    && self.fetch_in_flight.get().is_none()
+                    && matches!(self.results.state(), RunState::Complete | RunState::Empty)))
     }
 
     fn sync_execute_controls(&self) {
@@ -921,6 +958,9 @@ impl SqlPage {
 
     pub(crate) fn reject_run(self: &Rc<Self>, cancelled: bool) {
         self.set_state(self.prior_state.get(), None);
+        if self.run_clock.borrow().is_some() {
+            self.refresh_run_panels();
+        }
         if let Some(object) = self.pending_target.borrow().clone() {
             (self.callbacks.read_query_edit)(self.ordinal.get(), object);
         }
@@ -933,8 +973,15 @@ impl SqlPage {
 
     pub(crate) fn accept_run(self: &Rc<Self>, snapshot: Arc<ExecutionSnapshot>) {
         self.query_id.replace(None);
+        self.cursor_open.set(false);
+        self.result_session_live.set(true);
+        self.close_requested.set(false);
+        self.fetch_in_flight.set(None);
+        self.read_time.set(None);
         self.multi.replace(None);
         self.begin_run_panels();
+        self.run_execution.set(ExecutionStatus::Pending);
+        self.run_warnings.borrow_mut().clear();
         self.transaction_verified.set(false);
         self.results.set_statement(&snapshot.sql);
         self.results.set_driver(Some(&snapshot.driver_id));
@@ -955,12 +1002,12 @@ impl SqlPage {
             snapshot.requested_catalog
         );
         eprintln!("[query] SQL 共 {} 行", snapshot.sql.lines().count());
-        qa::log_sql_preview(&snapshot.sql);
         self.snapshot.replace(Some(snapshot));
         self.show_results();
         if self.state.get() == PageState::Cancelling {
             self.results.set_state(RunState::Cancelling, 0, false, None);
         }
+        self.refresh_run_panels();
     }
 
     /// 提交后重跑这份结果的实际 SQL 和会话。
@@ -991,16 +1038,25 @@ impl SqlPage {
             .as_ref()
             .is_some_and(|run| self.owns_run(run.ordinal))
         {
-            self.results
-                .set_state(RunState::Cancelling, self.results.row_count(), false, None);
+            self.results.set_state(
+                RunState::Cancelling,
+                self.results.row_count(),
+                self.results.has_more_flag(),
+                None,
+            );
         }
         eprintln!("[query] t=+{}ms 点击取消", qa::elapsed_ms());
+        self.refresh_run_panels();
         (self.callbacks.cancel)(self.ordinal.get());
     }
 
     fn retain_cancelling_state(self: &Rc<Self>) {
-        self.results
-            .set_state(RunState::Cancelling, self.results.row_count(), false, None);
+        self.results.set_state(
+            RunState::Cancelling,
+            self.results.row_count(),
+            self.results.has_more_flag(),
+            None,
+        );
         self.set_state(PageState::Cancelling, None);
     }
 
@@ -1012,6 +1068,10 @@ impl SqlPage {
             None,
         );
         self.set_state(PageState::CancelUnconfirmed, None);
+        if self.run_execution.get() == ExecutionStatus::Pending {
+            self.run_execution.set(ExecutionStatus::Unconfirmed);
+        }
+        self.refresh_run_panels();
     }
 
     pub(crate) fn cancel_status(&self) -> Option<&'static str> {
@@ -1065,7 +1125,7 @@ impl SqlPage {
             }
             // 目标还没加载：像快速滚动一样继续预取；没有更多数据时如实报告。
             if matches!(self.results.state(), RunState::Streaming) {
-                (self.callbacks.fetch)();
+                self.request_result_batch(false);
                 return;
             }
             self.scroll_queue.borrow_mut().pop_front();
@@ -1098,7 +1158,12 @@ impl SqlPage {
             return;
         }
         let page = Rc::clone(self);
+        let ordinal = self.ordinal.get();
+        let revision = self.results.result_revision();
         glib::timeout_add_local_once(std::time::Duration::from_millis(500), move || {
+            if !page.owns_run(ordinal) || page.results.result_revision() != revision {
+                return;
+            }
             eprintln!(
                 "[qa] t=+{}ms 触发导出查询结果（--qa-export）",
                 qa::elapsed_ms()
@@ -1117,9 +1182,18 @@ impl SqlPage {
         query_id: &str,
         statements: &[StatementView],
         rows: Vec<RowView>,
-        has_more: bool,
-        loaded: u64,
+        delivery: (bool, u64, bool),
+        warnings: Vec<String>,
     ) {
+        let (has_more, loaded, limited) = delivery;
+        let results_count = statements
+            .iter()
+            .filter(|statement| statement.has_result_set)
+            .count();
+        self.cursor_open
+            .set(has_more || results_count > 1 || limited);
+        self.run_execution.set(ExecutionStatus::Reported);
+        self.run_warnings.replace(warnings);
         let cancelling = self.state.get() == PageState::Cancelling
             && (has_more
                 || statements
@@ -1140,20 +1214,15 @@ impl SqlPage {
 
         // v0.2.5：不再把「语句 1 … · 查询 query_xxx」常驻在结果区（用户要求去掉这些文字）。
         // 语句摘要仍写进日志，排障时查日志；界面只留真正需要说明的状态（失败 / 触顶 / 取消）。
-        let statement = statements.first().cloned();
+        let statement = statements.first();
         self.results.set_detail("");
         // 提交后自动重跑：结果区刚被重置，把「已提交 N 行」那句话补回来。
         if let Some(note) = self.pending_commit_note.borrow_mut().take() {
             self.results.set_detail(&note);
         }
-        // 语句摘要仍保留在日志里（排障要看），只是不再常驻界面。
         eprintln!(
-            "[query] 语句摘要：{}（query_id={query_id}）",
-            statements
-                .iter()
-                .map(StatementView::summary_line)
-                .collect::<Vec<_>>()
-                .join(" · ")
+            "[query] 语句摘要：{} 项（query_id={query_id}）",
+            statements.len()
         );
 
         // #190：多语句脚本 → 逐语句网格 + 结果集下拉（单语句路径保持现状）。
@@ -1175,6 +1244,7 @@ impl SqlPage {
             .replace(statements::entries_from_statements(
                 statements,
                 &self.results.statement(),
+                self.statement_profile(),
                 loaded,
                 has_more,
             ));
@@ -1183,7 +1253,7 @@ impl SqlPage {
             .set_results_tab_visible(statements.iter().any(|item| item.has_result_set));
         self.touch_run_finish();
 
-        if let Some(statement) = &statement {
+        if let Some(statement) = statement {
             eprintln!(
                 "[query] 语句 {}：{} 列（has_result_set={}）",
                 statement.index + 1,
@@ -1197,10 +1267,16 @@ impl SqlPage {
                     RunState::NoResultSet,
                     0,
                     false,
-                    Some(&statement_affected_note(
-                        statement.index,
-                        statement.rows_affected,
-                    )),
+                    self.run_entries
+                        .borrow()
+                        .first()
+                        .and_then(|entry| match entry.state {
+                            SlotState::Affected(rows) => {
+                                Some(statement_affected_note(statement.index + 1, rows))
+                            }
+                            _ => None,
+                        })
+                        .as_deref(),
                 );
                 self.set_state(
                     PageState::Complete,
@@ -1229,7 +1305,7 @@ impl SqlPage {
         self.refresh_run_panels();
         self.apply_default_tab(false);
         self.ensure_scroll_target();
-        if !has_more {
+        if !has_more && !limited {
             self.try_enable_edit();
             self.maybe_qa_export();
         }
@@ -1242,7 +1318,15 @@ impl SqlPage {
         rows: Vec<RowView>,
         has_more: bool,
         loaded: u64,
+        completion: (bool, std::time::Duration),
     ) {
+        let (complete, elapsed) = completion;
+        let cancelling = self.state.get() == PageState::Cancelling && !complete;
+        self.fetch_in_flight.set(None);
+        if complete {
+            self.cursor_open.set(false);
+        }
+        self.record_read_time(elapsed);
         // #189：续批也是 Execute 响应链的一部分（隐藏态下首批之前不会到这里）。
         self.show_results();
         eprintln!(
@@ -1253,15 +1337,16 @@ impl SqlPage {
         );
         if self.multi.borrow().is_some() {
             self.multi_batch(statement_index, rows, has_more, loaded);
+            if cancelling {
+                self.retain_cancelling_state();
+            } else {
+                self.try_selected_first_batch();
+            }
             return;
         }
         self.results.append_rows(rows, has_more, loaded);
         // #231：单语句续批——条目状态跟网格同步；完成（has_more=false）是终态。
         self.set_run_entry_state(statement_index, SlotState::Rows { loaded, has_more });
-        if !has_more {
-            self.touch_run_finish();
-        }
-        self.refresh_run_panels();
         self.set_state(
             if has_more {
                 PageState::Streaming
@@ -1270,11 +1355,14 @@ impl SqlPage {
             },
             None,
         );
-        if !has_more {
+        if cancelling {
+            self.retain_cancelling_state();
+        } else if !has_more {
             eprintln!("[query] t=+{}ms 结果读完，共 {loaded} 行", qa::elapsed_ms());
             self.try_enable_edit();
             self.maybe_qa_export();
         }
+        self.refresh_run_panels();
         self.ensure_scroll_target();
     }
 
@@ -1295,16 +1383,15 @@ impl SqlPage {
     }
 
     fn mark_cancelled(self: &Rc<Self>, note: Option<&str>) {
-        // #189：取消也是 Execute 响应：结果区（含已保留行）要可见。
+        self.fetch_in_flight.set(None);
+        self.cursor_open.set(false);
         self.show_results();
-        let loaded = self.results.row_count();
-        self.results
-            .set_state(RunState::Cancelled, loaded, false, note);
-        self.stop_unread_results(RunState::Cancelled);
-        self.sync_selected_slot(RunState::Cancelled, note.map(str::to_owned));
+        if self.run_execution.get() != ExecutionStatus::Reported {
+            self.run_execution.set(ExecutionStatus::Cancelled);
+            self.touch_run_finish();
+        }
+        self.stop_unread_results(RunState::Cancelled, note);
         self.set_state(PageState::Cancelled, note);
-        // #231：取消是终态——结束时间与逐语句结论刷新；页签不抢用户当前页。
-        self.touch_run_finish();
         self.refresh_run_panels();
     }
 
@@ -1319,15 +1406,31 @@ impl SqlPage {
             failure.code(),
             failure.detail()
         );
+        if !self
+            .snapshot
+            .borrow()
+            .as_ref()
+            .is_some_and(|run| self.owns_run(run.ordinal))
+        {
+            self.reject_run(false);
+            let message = failure.message();
+            self.banner.set_title(&message);
+            self.banner.set_revealed(true);
+            return;
+        }
+        self.run_execution.set(ExecutionStatus::Failed);
+        self.run_failure_note.replace(Some(failure.message()));
         // #189：失败也是 Execute 响应：错误说明与已保留行要可见。
         self.show_results();
         // #190：多语句脚本失败（trailing metadata 两键齐全，且至少有一条已执行）。
         // completed == 0 时无法与单语句失败区分，走单语句路径（现状不变）。
         if let Some(position) = failure.statement_position()
             && position.completed > 0
+            && !statements::entries_from_failure(position, &self.results.statement()).is_empty()
         {
             self.run_failure_note.replace(Some(failure.message()));
             self.show_multi_failure(failure, position);
+            self.set_state(PageState::Error, None);
             // #231：失败是终态；默认页落「消息」，错误行写进失败语句下面。
             self.touch_run_finish();
             self.refresh_run_panels();
@@ -1351,18 +1454,17 @@ impl SqlPage {
                 },
             );
         } else {
-            self.run_entries.replace(statements::entries_from_failure(
-                StatementPosition {
-                    failed_index: 0,
-                    completed: 0,
-                },
-                &self.results.statement(),
-            ));
+            self.run_entries.replace(
+                failure
+                    .statement_position()
+                    .map_or_else(Vec::new, |position| {
+                        statements::entries_from_failure(position, &self.results.statement())
+                    }),
+            );
             self.run_failure_note.replace(Some(failure.message()));
         }
         self.results
             .set_state(state, loaded, false, Some(&failure.message()));
-        self.sync_selected_slot(state, Some(failure.message()));
         self.set_state(PageState::Error, Some(failure.headline()));
         // #231：失败 → 「消息」+ 错误行；触顶保持按内容选页（结果集仍在）。
         self.touch_run_finish();
@@ -1380,7 +1482,17 @@ impl SqlPage {
         rows: Vec<RowView>,
         loaded: u64,
         stop: &crate::backend::query::LimitStop,
+        delivery: (Option<std::time::Duration>, bool),
     ) {
+        let (elapsed, has_more) = delivery;
+        self.fetch_in_flight.set(None);
+        if let Some(elapsed) = elapsed {
+            self.record_read_time(elapsed);
+        }
+        let cancelling = self.state.get() == PageState::Cancelling;
+        if !cancelling {
+            self.set_state(PageState::Closing, None);
+        }
         let failure = QueryFailure::ResultLimit { stop: stop.clone() };
         eprintln!(
             "[query] t=+{}ms 达到客户端结果集上限：语句 {}，已保留 {loaded} 行（{}），停止拉取 [{}]",
@@ -1392,22 +1504,18 @@ impl SqlPage {
         // #189：触顶也是 Execute 响应：已保留行与「已达客户端上限」要可见。
         self.show_results();
         if self.multi.borrow().is_some() {
-            self.multi_limited(statement_index, rows, loaded, &failure);
+            self.multi_limited(statement_index, rows, loaded, &failure, has_more);
             return;
         }
         self.results.append_rows_only(rows, loaded);
-        self.results
-            .set_state(RunState::Limited, loaded, false, Some(&failure.message()));
-        self.set_state(PageState::Error, Some(failure.headline()));
-        // #231：触顶是终态——条目按「N 行」记录（这不是失败，不写错误行）。
-        self.set_run_entry_state(
-            statement_index,
-            SlotState::Rows {
-                loaded,
-                has_more: false,
-            },
+        self.results.set_state(
+            RunState::Limited,
+            loaded,
+            has_more,
+            Some(&failure.message()),
         );
-        self.touch_run_finish();
+        // #231：触顶是终态——条目按「N 行」记录（这不是失败，不写错误行）。
+        self.set_run_entry_state(statement_index, SlotState::Rows { loaded, has_more });
         self.refresh_run_panels();
         self.ensure_scroll_target();
         self.maybe_qa_export();
@@ -1429,25 +1537,25 @@ impl SqlPage {
         // 会话没了就不能切库：选择器留在原位、可见但禁用，tooltip 说明原因。
         self.set_session_ready(false);
         self.set_transaction_open(false);
-        let loaded = self.results.row_count();
-        self.results
-            .set_state(RunState::Disconnected, loaded, false, Some(reason));
-        self.stop_unread_results(RunState::Disconnected);
-        self.sync_selected_slot(RunState::Disconnected, Some(reason.to_owned()));
-        // #231：断连不在决策 D3 的终态清单里——不改结束时间，只把消息页刷新到
-        // 已到达的逐语句结论（sync_selected_slot 已把网格终态写回条目）。
-        self.refresh_run_panels();
+        self.cursor_open.set(false);
+        self.result_session_live.set(false);
+        self.fetch_in_flight.set(None);
+        self.close_requested.set(false);
+        self.stop_unread_results(RunState::Disconnected, Some(reason));
+        if self.run_execution.get() == ExecutionStatus::Pending {
+            self.run_execution.set(ExecutionStatus::Unconfirmed);
+        }
         // reason 已经说明了原因，横幅不再重复前缀。
         // 后端失效横幅带「重启 Sqarvo」动作按钮（空 SQL 提示会去掉按钮，这里恢复）。
         self.banner
             .set_button_label(Some(l10n::t("shell.recovery_btn_restart")));
         self.banner.set_title(reason);
         self.banner.set_revealed(true);
-        self.query_id.replace(None);
         self.set_state(
             PageState::Disconnected,
             Some(l10n::t("data_page.txn_disconnected_label")),
         );
+        self.refresh_run_panels();
     }
 
     // ---- #231：消息页 / 摘要页数据（客户端计时，决策 D3） ---------------
@@ -1473,60 +1581,126 @@ impl SqlPage {
     /// 后到的终态覆盖先到的：首批之后完成到达时，结束时间取完成。
     fn touch_run_finish(&self) {
         let mut borrow = self.run_clock.borrow_mut();
-        if let Some(clock) = borrow.as_mut() {
+        if let Some(clock) = borrow.as_mut().filter(|clock| clock.finished_at.is_none()) {
             clock.finished_at = Some(std::time::Instant::now());
             clock.finished_text = Some(wall_clock_text());
         }
     }
 
-    /// 当前生效的逐语句条目：多语句路径取 `MultiState.entries`（消息页/摘要页同源），
-    /// 单语句路径取 `run_entries`。
-    fn current_run_entries(&self) -> Vec<StatementEntry> {
-        match self.multi.borrow().as_ref() {
-            Some(multi) => multi.entries.clone(),
-            None => self.run_entries.borrow().clone(),
-        }
+    fn statement_profile(&self) -> sqarvo_sql_analysis::Profile {
+        let snapshot = self.snapshot.borrow();
+        snapshot.as_ref().map_or_else(
+            || sqarvo_sql_analysis::Profile::from_driver(None),
+            |run| run.profile,
+        )
     }
 
-    /// 把消息日志与摘要六项写进结果区（纯读取组装，不做 IO；在事件到达后
-    /// 的 UI 线程调用）。
+    fn record_read_time(&self, elapsed: std::time::Duration) {
+        self.read_time.set(Some(
+            self.read_time
+                .get()
+                .unwrap_or_default()
+                .saturating_add(elapsed),
+        ));
+    }
+
     fn refresh_run_panels(self: &Rc<Self>) {
-        let entries = self.current_run_entries();
-        let note = self.run_failure_note.borrow().clone();
-        self.results
-            .set_messages_text(&statements::message_log_text(&entries, note.as_deref()));
-        let counts = statements::totals(&entries);
-        let pending = l10n::t("tabs.results_summary_pending").to_owned();
-        let (started, finished, duration) = match self.run_clock.borrow().as_ref() {
-            Some(clock) => {
-                let seconds = clock
-                    .finished_at
-                    .map(|finished| finished.duration_since(clock.started_at).as_secs_f64());
-                (
-                    clock.started_text.clone(),
-                    clock.finished_text.clone().unwrap_or(pending.clone()),
-                    seconds.map_or_else(
-                        || pending.clone(),
-                        |seconds| {
-                            l10n::tf(
-                                "tabs.results_summary_duration_value",
-                                &[("seconds", format!("{seconds:.3}"))],
-                            )
-                        },
-                    ),
+        let multi = self.multi.borrow();
+        let single = self.run_entries.borrow();
+        let entries = multi
+            .as_ref()
+            .map_or(single.as_slice(), |multi| multi.entries.as_slice());
+        let note = self.run_failure_note.borrow();
+        let warnings = self.run_warnings.borrow();
+        let clock = self.run_clock.borrow();
+        let snapshot = self.snapshot.borrow();
+        let context = ReportContext {
+            sql: snapshot.as_ref().map_or("", |run| run.sql.as_str()),
+            error: note.as_deref(),
+            warnings: &warnings,
+            execution: self.run_execution.get(),
+            started: clock.as_ref().map(|clock| clock.started_text.as_str()),
+            finished: clock
+                .as_ref()
+                .and_then(|clock| clock.finished_text.as_deref()),
+            execution_millis: clock.as_ref().and_then(|clock| {
+                Some(
+                    u64::try_from(
+                        clock
+                            .finished_at?
+                            .duration_since(clock.started_at)
+                            .as_millis(),
+                    )
+                    .unwrap_or(u64::MAX),
                 )
-            }
-            None => (pending.clone(), pending.clone(), pending),
+            }),
+            read_millis: self
+                .read_time
+                .get()
+                .map(|elapsed| u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)),
+            read_status: Some(l10n::t(self.run_read_state().label_key())),
         };
-        self.results.set_summary([
-            counts.executed.to_string(),
-            counts.success.to_string(),
-            counts.failed.to_string(),
-            started,
-            finished,
-            duration,
-        ]);
+        self.results
+            .set_messages_text(&statements::message_log_text(entries, &context));
+        self.results
+            .set_summary(statements::summary_values(entries, &context));
+        if let Some(multi) = multi.as_ref() {
+            let details: Vec<_> = multi
+                .result_sets
+                .iter()
+                .filter_map(|&index| {
+                    let slot = multi.slots.get(index as usize)?;
+                    Some(l10n::tf(
+                        "tabs.results_picker_status",
+                        &[
+                            ("statement", (index + 1).to_string()),
+                            ("rows", slot.loaded.to_string()),
+                            (
+                                "state",
+                                l10n::t(
+                                    ResultReadState::from_grid(slot.state, slot.has_more)
+                                        .label_key(),
+                                )
+                                .to_owned(),
+                            ),
+                        ],
+                    ))
+                })
+                .collect();
+            self.results.set_result_picker_details(&details);
+        }
+        drop(multi);
+        drop(single);
         self.schedule_qa_probe();
+    }
+
+    fn run_read_state(&self) -> ResultReadState {
+        match self.state.get() {
+            PageState::Running => ResultReadState::Waiting,
+            PageState::Cancelling => ResultReadState::Cancelling,
+            PageState::CancelUnconfirmed | PageState::CloseUnconfirmed => {
+                ResultReadState::Unconfirmed
+            }
+            PageState::Closing => ResultReadState::Closing,
+            PageState::Cancelled => ResultReadState::Cancelled,
+            PageState::Disconnected => ResultReadState::Invalidated,
+            _ if self.fetch_in_flight.get().is_some() => ResultReadState::Fetching,
+            PageState::Streaming if self.cursor_open.get() => ResultReadState::Available,
+            PageState::Complete
+                if self.multi.borrow().as_ref().is_some_and(|run| {
+                    run.slots
+                        .iter()
+                        .any(|slot| slot.state == RunState::Undelivered)
+                }) =>
+            {
+                ResultReadState::Closed
+            }
+            PageState::Error if self.run_failure_note.borrow().is_some() => ResultReadState::Failed,
+            PageState::Error if self.run_execution.get() == ExecutionStatus::Reported => {
+                ResultReadState::Limited
+            }
+            _ => ResultReadState::from_grid(self.results.state(), self.results.has_more_flag()),
+        }
     }
 
     /// 单语句路径：把本轮条目里某条语句的状态写回（防御：没有条目时不动）。
@@ -1552,8 +1726,12 @@ impl SqlPage {
         if self.results.user_selected_result_tab() {
             return;
         }
-        let entries = self.current_run_entries();
-        let mut tab = default_tab_for(&entries, failed);
+        let multi = self.multi.borrow();
+        let single = self.run_entries.borrow();
+        let entries = multi
+            .as_ref()
+            .map_or(single.as_slice(), |multi| multi.entries.as_slice());
+        let mut tab = default_tab_for(entries, failed);
         // 「结果」页在没有结果集时整页隐藏（页签都不出现）：默认页规则不能把
         // 用户送到一个不可达的页。
         if tab == ResultTab::Results && !entries.iter().any(|entry| entry.has_result_set) {
@@ -1583,9 +1761,6 @@ impl SqlPage {
             };
             eprintln!("[qa] 结果区版式：{}", page.results.qa_view_probe());
             eprintln!("[qa] 摘要取值：{}", page.results.qa_summary_text());
-            // 消息页全文是验收证据（逐语句 `> Query Time:` 的真实数值），只在 QA
-            // 模式打印；产品路径不写日志、不读缓冲区。
-            eprintln!("[qa] 消息页全文：\n{}", page.results.qa_messages_text());
             page.qa_pick_result_set_once();
         });
     }
@@ -1647,6 +1822,7 @@ impl SqlPage {
         let entries = statements::entries_from_statements(
             statements,
             &self.results.statement(),
+            self.statement_profile(),
             loaded,
             has_more,
         );
@@ -1667,31 +1843,36 @@ impl SqlPage {
                     0,
                     false,
                     true,
-                    Some(statement_affected_note(
-                        summary.index + 1,
-                        summary.rows_affected,
-                    )),
+                    entries
+                        .get(summary.index as usize)
+                        .and_then(|entry| match entry.state {
+                            SlotState::Affected(rows) => {
+                                Some(statement_affected_note(summary.index + 1, rows))
+                            }
+                            _ => None,
+                        }),
                 )
             } else if Some(summary.index) == first_result {
                 // 第一个结果集语句的首批行随 Execute 到达，直接进它自己的行模型。
                 let batch = std::mem::take(&mut rows);
                 truncated = crate::results::count_truncated(&batch);
                 store.append(batch);
-                let state = if loaded == 0 {
-                    RunState::Empty
-                } else if has_more {
+                let state = if has_more {
                     RunState::Streaming
+                } else if loaded == 0 {
+                    RunState::Empty
                 } else {
                     RunState::Complete
                 };
                 (state, loaded, has_more, true, None)
             } else {
-                // 其余结果集语句：尚未首拉，选中时才请求（has_more=true 表示有行可拉）。
-                (RunState::Idle, 0, true, false, None)
+                // Empty-token first delivery is valid even when no rows exist.
+                (RunState::Idle, 0, false, false, None)
             };
             slots.push(StatementSlot {
                 summary: Some(summary.clone()),
                 store,
+                presentation: ResultPresentation::default(),
                 state,
                 loaded: slot_loaded,
                 has_more: slot_has_more,
@@ -1708,7 +1889,6 @@ impl SqlPage {
             slots,
             result_sets: result_sets.clone(),
             selected,
-            failure: None,
             failure_code: None,
         }));
         eprintln!(
@@ -1717,6 +1897,7 @@ impl SqlPage {
             result_sets.len()
         );
         self.apply_selected_slot();
+        self.set_state(self.page_state_for_result(self.results.state()), None);
     }
 
     /// 多语句脚本失败：条目只能列到失败语句为止（失败响应不带摘要，也不保留
@@ -1737,6 +1918,7 @@ impl SqlPage {
                 StatementSlot {
                     summary: None,
                     store: RowStore::default(),
+                    presentation: ResultPresentation::default(),
                     state: if failed {
                         RunState::Error
                     } else {
@@ -1761,7 +1943,6 @@ impl SqlPage {
             slots,
             result_sets: Vec::new(),
             selected: position.failed_index,
-            failure: Some(position),
             failure_code: Some(failure.code().to_owned()),
         }));
         self.apply_selected_slot();
@@ -1773,7 +1954,7 @@ impl SqlPage {
         !matches!(
             self.state.get(),
             PageState::Running | PageState::Cancelling | PageState::CancelUnconfirmed
-        )
+        ) && !self.close_requested.get()
     }
 
     fn select_result_set(self: &Rc<Self>, ordinal: usize) {
@@ -1814,10 +1995,7 @@ impl SqlPage {
             // 行数据已在共享的行模型里；这里只回写状态 / 计数 / 截断数。
             let old = multi.selected as usize;
             if let Some(slot) = multi.slots.get_mut(old) {
-                slot.state = self.results.state();
-                slot.loaded = self.results.row_count();
-                slot.has_more = self.results.has_more_flag();
-                slot.truncated = self.results.truncated_cells();
+                slot.presentation = self.results.capture_presentation();
             }
             multi.selected = index;
         }
@@ -1827,11 +2005,12 @@ impl SqlPage {
             index + 1
         );
         self.apply_selected_slot();
+        self.try_selected_first_batch();
     }
 
     /// 把选中语句的网格状态呈现到结果区（换行模型 + 重建列 + 状态行）。
     fn apply_selected_slot(self: &Rc<Self>) {
-        let (index, store, columns, state, loaded, has_more, truncated, note, failure) = {
+        let (index, store, columns, state, loaded, has_more, truncated, note, presentation) = {
             let borrow = self.multi.borrow();
             let Some(multi) = borrow.as_ref() else {
                 return;
@@ -1851,7 +2030,7 @@ impl SqlPage {
                 slot.has_more,
                 slot.truncated,
                 slot.note.clone(),
-                multi.failure,
+                slot.presentation.clone(),
             )
         };
         // 换出的旧模型仍被旧语句槽持有：已加载行不丢。
@@ -1872,23 +2051,15 @@ impl SqlPage {
         // set_state 只在 note=Some 时写说明行；无备注的槽要显式清掉上一条语句
         // 留下的说明（例如首拉时的「正在拉取该语句的结果…」）。
         self.results.set_detail(note.as_deref().unwrap_or(""));
+        self.results.restore_presentation(&presentation);
         eprintln!(
             "[query] 呈现语句 {}：state={}，loaded={loaded}，has_more={has_more}",
             index + 1,
             state.name()
         );
-        let mut state = state;
-        if failure.is_none() {
-            // 同步 worker 的续拉目标（只改当前语句，不发 RPC）。
-            (self.callbacks.select_statement)(index);
-            // 结果集语句尚未首拉：选中即触发第一批请求。
-            if state == RunState::Idle && has_more {
-                self.begin_slot_fetch(index);
-                state = RunState::Loading;
-            }
-        }
-        self.set_state(Self::page_state_for(state), None);
         self.sync_sql_summary();
+        self.sync_execute_controls();
+        self.sync_result_close();
         self.ensure_scroll_target();
     }
 
@@ -1918,18 +2089,18 @@ impl SqlPage {
                 "tabs.query_summary_undelivered",
                 &[("number", number.to_string())],
             ),
-            RunState::NoResultSet => {
-                let rows = slot
-                    .summary
-                    .as_ref()
-                    .map(|summary| summary.rows_affected)
-                    .unwrap_or(0);
-                l10n::tf_n(
+            RunState::NoResultSet => match multi
+                .entries
+                .get(multi.selected as usize)
+                .map(|entry| entry.state)
+            {
+                Some(SlotState::Affected(rows)) => l10n::tf_n(
                     "tabs.query_summary_affected",
                     i64::try_from(rows).unwrap_or(i64::MAX),
                     &[("number", number.to_string()), ("rows", rows.to_string())],
-                )
-            }
+                ),
+                _ => l10n::t("tabs.query_no_result_set").to_owned(),
+            },
             RunState::Limited => l10n::tf_n(
                 "tabs.query_summary_limited",
                 i64::try_from(slot.loaded).unwrap_or(i64::MAX),
@@ -1950,9 +2121,86 @@ impl SqlPage {
         (self.callbacks.sql_summary)(text);
     }
 
-    /// 结果集语句的首拉（空 page_token + statement_index，worker 侧发起）。
-    fn begin_slot_fetch(self: &Rc<Self>, index: u32) {
-        let selected = {
+    fn try_selected_first_batch(self: &Rc<Self>) {
+        self.request_result_batch(true);
+    }
+
+    fn request_result_batch(self: &Rc<Self>, first: bool) -> bool {
+        if !self.cursor_open.get()
+            || self.fetch_in_flight.get().is_some()
+            || self.state.get() != PageState::Streaming
+            || self.layout_mode.get() == LayoutMode::Editor
+            || self.results.result_tab() != ResultTab::Results
+            || !self.results.widget().is_mapped()
+            || (!first && !self.results.is_grid_visible())
+        {
+            return false;
+        }
+        let index = {
+            let multi = self.multi.borrow();
+            if let Some(multi) = multi.as_ref() {
+                let Some(slot) = multi.slots.get(multi.selected as usize) else {
+                    return false;
+                };
+                if !(if first {
+                    !slot.fetched && slot.state == RunState::Idle
+                } else {
+                    slot.fetched && slot.has_more && slot.state == RunState::Streaming
+                }) {
+                    return false;
+                }
+                multi.selected
+            } else {
+                if first
+                    || self.results.state() != RunState::Streaming
+                    || !self.results.has_more_flag()
+                {
+                    return false;
+                }
+                0
+            }
+        };
+        let sent = self
+            .query_id
+            .borrow()
+            .as_ref()
+            .is_some_and(|id| (self.callbacks.fetch)(self.ordinal.get(), id, index));
+        if !sent {
+            return false;
+        }
+        self.fetch_in_flight.set(Some(index));
+        if first {
+            if let Some(slot) = self
+                .multi
+                .borrow_mut()
+                .as_mut()
+                .and_then(|multi| multi.slots.get_mut(index as usize))
+            {
+                slot.state = RunState::Loading;
+            }
+            self.results.set_state(
+                RunState::Loading,
+                0,
+                false,
+                Some(l10n::t("tabs.query_state_fetching")),
+            );
+        }
+        self.sync_execute_controls();
+        self.sync_result_close();
+        self.refresh_run_panels();
+        true
+    }
+
+    /// 某条语句的批次到达：更新它的槽与逐语句条目；选中语句的行直接进网格。
+    fn multi_batch(self: &Rc<Self>, index: u32, rows: Vec<RowView>, has_more: bool, loaded: u64) {
+        let state = if has_more {
+            RunState::Streaming
+        } else if loaded == 0 {
+            RunState::Empty
+        } else {
+            RunState::Complete
+        };
+        let (selected, store) = {
             let mut borrow = self.multi.borrow_mut();
             let Some(multi) = borrow.as_mut() else {
                 return;
@@ -1960,58 +2208,19 @@ impl SqlPage {
             let Some(slot) = multi.slots.get_mut(index as usize) else {
                 return;
             };
-            if slot.fetched || slot.state == RunState::Loading || !slot.has_more {
-                return;
-            }
-            slot.state = RunState::Loading;
-            slot.note = Some(l10n::t("tabs.query_state_fetching").to_owned());
-            multi.selected
-        };
-        if index == selected {
-            self.results.set_state(
-                RunState::Loading,
-                0,
-                true,
-                Some(l10n::t("tabs.query_state_fetching")),
-            );
-        }
-        eprintln!(
-            "[query] t=+{}ms 语句 {} 首拉（statement_index={index}）",
-            qa::elapsed_ms(),
-            index + 1
-        );
-        (self.callbacks.fetch)();
-    }
-
-    /// 某条语句的批次到达：更新它的槽与逐语句条目；选中语句的行直接进网格。
-    fn multi_batch(self: &Rc<Self>, index: u32, rows: Vec<RowView>, has_more: bool, loaded: u64) {
-        let state = if loaded == 0 {
-            RunState::Empty
-        } else if has_more {
-            RunState::Streaming
-        } else {
-            RunState::Complete
-        };
-        let selected = {
-            let mut borrow = self.multi.borrow_mut();
-            let Some(multi) = borrow.as_mut() else {
-                return;
-            };
-            if let Some(slot) = multi.slots.get_mut(index as usize) {
-                slot.state = state;
-                slot.loaded = loaded;
-                slot.has_more = has_more;
-                slot.fetched = true;
-                slot.note = None;
-            }
-            multi.selected
+            slot.state = state;
+            slot.loaded = loaded;
+            slot.has_more = has_more;
+            slot.fetched = true;
+            slot.note = None;
+            slot.truncated += crate::results::count_truncated(&rows);
+            (multi.selected, slot.store.clone())
         };
         self.note_entry_state(index, SlotState::Rows { loaded, has_more });
         if index == selected {
             // 选中语句的行模型就是网格当前持有的那个：直接 append。
             self.results.append_rows(rows, has_more, loaded);
             self.results.set_detail("");
-            self.set_state(Self::page_state_for(state), None);
             self.sync_sql_summary();
             if !has_more {
                 eprintln!(
@@ -2024,19 +2233,9 @@ impl SqlPage {
             }
             self.ensure_scroll_target();
         } else {
-            // 非选中语句：行进它自己的行模型，切回时原样呈现。
-            let mut borrow = self.multi.borrow_mut();
-            if let Some(multi) = borrow.as_mut()
-                && let Some(slot) = multi.slots.get_mut(index as usize)
-            {
-                slot.truncated += crate::results::count_truncated(&rows);
-                slot.store.append(rows);
-            }
+            store.append(rows);
         }
-        // #231：批次到达更新消息页；完成（has_more=false）是终态，覆盖结束时间。
-        if !has_more {
-            self.touch_run_finish();
-        }
+        self.set_state(self.page_state_for_result(self.results.state()), None);
         self.refresh_run_panels();
     }
 
@@ -2047,100 +2246,154 @@ impl SqlPage {
         rows: Vec<RowView>,
         loaded: u64,
         failure: &QueryFailure,
+        has_more: bool,
     ) {
-        let selected = {
+        self.stop_unread_results(RunState::Limited, Some(&failure.message()));
+        let (selected, store) = {
             let mut borrow = self.multi.borrow_mut();
             let Some(multi) = borrow.as_mut() else {
                 return;
             };
-            if let Some(slot) = multi.slots.get_mut(index as usize) {
-                slot.state = RunState::Limited;
-                slot.loaded = loaded;
-                slot.has_more = false;
-                slot.fetched = true;
-                slot.note = Some(failure.message());
-            }
-            multi.selected
+            let Some(slot) = multi.slots.get_mut(index as usize) else {
+                return;
+            };
+            slot.state = RunState::Limited;
+            slot.loaded = loaded;
+            slot.has_more = has_more;
+            slot.fetched = true;
+            slot.note = Some(failure.message());
+            slot.truncated += crate::results::count_truncated(&rows);
+            (multi.selected, slot.store.clone())
         };
-        self.note_entry_state(
-            index,
-            SlotState::Rows {
-                loaded,
-                has_more: false,
-            },
-        );
+        self.note_entry_state(index, SlotState::Rows { loaded, has_more });
         if index == selected {
             self.results.append_rows_only(rows, loaded);
-            self.results
-                .set_state(RunState::Limited, loaded, false, Some(&failure.message()));
-            self.set_state(PageState::Error, Some(failure.headline()));
+            self.results.set_state(
+                RunState::Limited,
+                loaded,
+                has_more,
+                Some(&failure.message()),
+            );
             self.sync_sql_summary();
             self.ensure_scroll_target();
             self.maybe_qa_export();
         } else {
-            let mut borrow = self.multi.borrow_mut();
-            if let Some(multi) = borrow.as_mut()
-                && let Some(slot) = multi.slots.get_mut(index as usize)
-            {
-                slot.truncated += crate::results::count_truncated(&rows);
-                slot.store.append(rows);
-            }
+            store.append(rows);
         }
         // #231：某条语句触顶是终态；条目由 update_entry 保持「N 行」口径。
-        self.touch_run_finish();
         self.refresh_run_panels();
     }
 
-    /// 网格进入终态（取消 / 断连 / 无位置信息的失败）：回写选中语句的槽。
-    ///
-    /// 失败场景的条目（Undelivered / Failed）与写语句条目不改文案：它们的状态
-    /// 不由网格终态决定。
-    fn stop_unread_results(&self, state: RunState) {
-        if let Some(multi) = self.multi.borrow_mut().as_mut() {
-            for slot in multi.slots.iter_mut().filter(|slot| slot.has_more) {
-                slot.has_more = false;
-                slot.state = state;
+    /// Mark only unread results. Completed sibling grids and their presentation remain intact.
+    fn stop_unread_results(&self, state: RunState, note: Option<&str>) {
+        let mut multi = self.multi.borrow_mut();
+        if let Some(multi) = multi.as_mut() {
+            for (index, slot) in multi.slots.iter_mut().enumerate() {
+                if (slot.has_more || !slot.fetched)
+                    && slot.state != RunState::Limited
+                    && slot
+                        .summary
+                        .as_ref()
+                        .is_some_and(|summary| summary.has_result_set)
+                {
+                    slot.state = state;
+                    slot.note = note.map(str::to_owned);
+                    if index == multi.selected as usize {
+                        self.results
+                            .set_state(state, slot.loaded, slot.has_more, note);
+                    }
+                }
             }
+        } else if !matches!(
+            self.results.state(),
+            RunState::Complete | RunState::Empty | RunState::NoResultSet | RunState::Limited
+        ) {
+            self.results.set_state(
+                state,
+                self.results.row_count(),
+                self.results.has_more_flag(),
+                note,
+            );
         }
     }
 
-    fn sync_selected_slot(&self, state: RunState, note: Option<String>) {
-        let selected = {
-            let mut borrow = self.multi.borrow_mut();
-            let Some(multi) = borrow.as_mut() else {
-                return;
-            };
-            if multi.failure.is_some() {
-                return;
+    pub(crate) fn show_read_failure(
+        self: &Rc<Self>,
+        index: u32,
+        elapsed: std::time::Duration,
+        failure: &QueryFailure,
+    ) {
+        self.fetch_in_flight.set(None);
+        self.record_read_time(elapsed);
+        let note = failure.message();
+        if self.run_execution.get() == ExecutionStatus::Pending {
+            self.run_execution.set(ExecutionStatus::Unconfirmed);
+            self.cursor_open.set(true);
+            self.touch_run_finish();
+        }
+        self.run_failure_note.replace(Some(note.clone()));
+        self.stop_unread_results(RunState::Undelivered, None);
+        if let Some(multi) = self.multi.borrow_mut().as_mut() {
+            if let Some(slot) = multi.slots.get_mut(index as usize) {
+                slot.state = RunState::Error;
+                slot.note = Some(note.clone());
+                if multi.selected == index {
+                    self.results.set_state(
+                        RunState::Error,
+                        slot.loaded,
+                        slot.has_more,
+                        Some(&note),
+                    );
+                }
             }
-            let selected = multi.selected;
-            let Some(slot) = multi.slots.get_mut(selected as usize) else {
-                return;
-            };
-            if !slot
-                .summary
-                .as_ref()
-                .map(|summary| summary.has_result_set)
-                .unwrap_or(false)
-            {
-                return;
-            }
-            slot.state = state;
-            slot.loaded = self.results.row_count();
-            slot.has_more = false;
-            slot.note = note;
-            selected
-        };
-        self.note_entry_state(
-            selected,
-            SlotState::Rows {
-                loaded: self.results.row_count(),
-                has_more: false,
-            },
-        );
+        } else {
+            self.results.set_state(
+                RunState::Error,
+                self.results.row_count(),
+                self.results.has_more_flag(),
+                Some(&note),
+            );
+        }
+        self.set_state(PageState::Closing, Some(&note));
+        self.refresh_run_panels();
+        self.apply_default_tab(true);
     }
 
-    /// 语句槽状态 → 页面状态（按钮可用性 / 滚动续拉判定用）。
+    pub(crate) fn prior_cursor_closed(&self) {
+        self.cursor_open.set(false);
+        self.stop_unread_results(RunState::Undelivered, None);
+        self.prior_state.set(PageState::Complete);
+    }
+
+    pub(crate) fn cursor_closed(self: &Rc<Self>) {
+        self.cursor_open.set(false);
+        if self.close_requested.replace(false) {
+            self.hide_closed_results();
+        } else if matches!(
+            self.state.get(),
+            PageState::Closing | PageState::CloseUnconfirmed | PageState::Cancelling
+        ) {
+            self.set_state(PageState::Error, None);
+            self.refresh_run_panels();
+        }
+    }
+
+    pub(crate) fn cursor_close_failed(self: &Rc<Self>, failure: &QueryFailure) {
+        self.close_requested.set(false);
+        let note = failure.message();
+        self.results.set_detail(&note);
+        self.set_state(PageState::CloseUnconfirmed, None);
+        self.refresh_run_panels();
+    }
+
+    fn page_state_for_result(&self, state: RunState) -> PageState {
+        if self.cursor_open.get() {
+            PageState::Streaming
+        } else {
+            Self::page_state_for(state)
+        }
+    }
+
     fn page_state_for(state: RunState) -> PageState {
         match state {
             RunState::Loading | RunState::Streaming => PageState::Streaming,
@@ -2158,6 +2411,7 @@ impl SqlPage {
         self.edit_probe.set(false);
         self.edit_note.replace(None);
         self.pending_target.replace(None);
+        self.edit_evidence.replace(EditEvidence::Unverified);
         self.last_batch.replace(None);
         self.results.clear_edit();
     }
@@ -2175,6 +2429,7 @@ impl SqlPage {
         // #190：多语句脚本的结果不能当表编辑——`editable_table_from_sql` 在第一个
         // ';' 处截断 SQL，解析出的「目标表」只属于其中一条语句，编辑会写错表。
         if self.multi.borrow().is_some() {
+            self.edit_evidence.replace(EditEvidence::Unsupported);
             self.edit_note
                 .replace(Some(l10n::t("tabs.query_edit_multi").to_owned()));
             eprintln!("[query] 结果不可编辑：多语句脚本");
@@ -2182,6 +2437,7 @@ impl SqlPage {
         }
         let statement = self.results.statement();
         let Some(table) = crate::export::editable_table_from_sql(&statement) else {
+            self.edit_evidence.replace(EditEvidence::Unsupported);
             self.edit_note
                 .replace(Some(l10n::t("tabs.query_edit_not_single_table").to_owned()));
             eprintln!("[query] 结果不可编辑：不是单表查询");
@@ -2216,6 +2472,21 @@ impl SqlPage {
                     eprintln!("[query] 结果不可编辑：{note}");
                     self.edit_note.replace(Some(note));
                     return;
+                }
+                let key_columns: Option<Vec<_>> = meta
+                    .primary_key
+                    .iter()
+                    .map(|key| {
+                        let mut matches = names.iter().enumerate().filter(|(_, name)| *name == key);
+                        let (index, _) = matches.next()?;
+                        matches.next().is_none().then_some(index)
+                    })
+                    .collect();
+                if let Some(key_columns) = key_columns {
+                    self.edit_evidence.replace(EditEvidence::MetadataCandidate {
+                        object: object.clone(),
+                        key_columns,
+                    });
                 }
                 let columns: Vec<TableColumn> = views
                     .iter()
@@ -2258,6 +2529,57 @@ impl SqlPage {
                 self.edit_note.replace(Some(note));
             }
         }
+    }
+
+    /// Borrow shared storage for a specific result. Consumers must revalidate identity
+    /// and evidence before writes; the current product edit guard remains independent.
+    #[allow(
+        dead_code,
+        reason = "S23 uses read-only access while preparing incrementally edited rows"
+    )]
+    pub(crate) fn result_access(&self, result_ordinal: usize) -> Option<ResultAccess> {
+        let run = self.snapshot.borrow().clone()?;
+        let query_id = self.query_id.borrow().clone()?;
+        let multi = self.multi.borrow();
+        let (index, store, mut read, edit) = if let Some(multi) = multi.as_ref() {
+            let index = *multi.result_sets.get(result_ordinal)?;
+            let slot = multi.slots.get(index as usize)?;
+            (
+                index,
+                slot.store.clone(),
+                ResultReadState::from_grid(slot.state, slot.has_more),
+                EditEvidence::Unsupported,
+            )
+        } else {
+            if result_ordinal != 0 || self.results.column_views().is_empty() {
+                return None;
+            }
+            (
+                0,
+                self.results.row_store(),
+                ResultReadState::from_grid(self.results.state(), self.results.has_more_flag()),
+                self.edit_evidence.borrow().clone(),
+            )
+        };
+        if self.fetch_in_flight.get() == Some(index) {
+            read = ResultReadState::Fetching;
+        }
+        if !self.result_session_live.get() {
+            read = ResultReadState::Invalidated;
+        }
+        Some(ResultAccess::new(
+            ResultIdentity {
+                run,
+                query_id,
+                statement_index: index,
+                result_ordinal,
+            },
+            read,
+            edit,
+            self.cursor_open.get(),
+            self.result_session_live.get(),
+            store,
+        ))
     }
 
     /// 表事件（提交状态 / 逐行结果）落到结果区。
@@ -2591,8 +2913,12 @@ impl SqlPage {
 
     fn set_state(self: &Rc<Self>, state: PageState, _note: Option<&str>) {
         if self.state.get() == PageState::Cancelling && state == PageState::Streaming {
-            self.results
-                .set_state(RunState::Cancelling, self.results.row_count(), false, None);
+            self.results.set_state(
+                RunState::Cancelling,
+                self.results.row_count(),
+                self.results.has_more_flag(),
+                None,
+            );
             return;
         }
         self.state.set(state);
@@ -2619,7 +2945,14 @@ impl SqlPage {
             PageState::CancelUnconfirmed => {
                 Some(l10n::t("tabs.query_close_tip_cancel_unconfirmed"))
             }
-            state if state.is_active() => Some(l10n::t("tabs.query_close_tip_running")),
+            PageState::Closing => Some(l10n::t("tabs.results_read_closing")),
+            PageState::Running => Some(l10n::t("tabs.query_close_tip_running")),
+            PageState::Streaming
+                if self.fetch_in_flight.get().is_some()
+                    || self.results.state() == RunState::Streaming =>
+            {
+                Some(l10n::t("tabs.query_close_tip_running"))
+            }
             _ => None,
         }
     }
@@ -2822,7 +3155,17 @@ impl SqlPage {
         if !self.results_available.get() || self.result_close_reason().is_some() {
             return;
         }
-        self.close_query();
+        if self.cursor_open.get() {
+            self.close_requested.set(true);
+            self.set_state(PageState::Closing, None);
+            self.close_query();
+            self.refresh_run_panels();
+            return;
+        }
+        self.hide_closed_results();
+    }
+
+    fn hide_closed_results(self: &Rc<Self>) {
         self.query_id.replace(None);
         self.multi.replace(None);
         self.reset_edit();
@@ -2837,13 +3180,15 @@ impl SqlPage {
         if !matches!(self.state.get(), PageState::Disconnected) {
             self.set_state(PageState::Idle, None);
         }
-        eprintln!("[query] 结果区已关闭：已请求释放游标，编辑器占满整页");
+        eprintln!("[query] 结果区已关闭：游标已结算，编辑器占满整页");
     }
 
     /// A replacement session cannot edit or fetch from the previous session's results.
     pub fn release_results_session(&self) {
         self.close_query();
-        self.query_id.replace(None);
+        self.cursor_open.set(false);
+        self.fetch_in_flight.set(None);
+        self.result_session_live.set(false);
         self.reset_edit();
         self.set_transaction_open(false);
         let state = self.results.state();
@@ -2851,7 +3196,9 @@ impl SqlPage {
             .set_state(state, self.results.row_count(), false, None);
         if let Some(multi) = self.multi.borrow_mut().as_mut() {
             for slot in &mut multi.slots {
-                slot.has_more = false;
+                if slot.has_more || !slot.fetched {
+                    slot.state = RunState::Disconnected;
+                }
             }
         }
     }
@@ -2866,7 +3213,7 @@ impl SqlPage {
 
     /// 页面离开时释放游标（调用方随后丢弃页面）。
     pub fn close_query(&self) {
-        if self.query_id.borrow().is_some() {
+        if self.cursor_open.get() {
             (self.callbacks.close)();
         }
     }
@@ -3595,6 +3942,8 @@ mod tests {
                 has_more: false,
             },
             elapsed_millis: 1,
+            result_ordinal: None,
+            reliable_index: true,
         };
         let write = StatementEntry {
             index: 0,
@@ -3603,6 +3952,8 @@ mod tests {
             has_result_set: false,
             state: SlotState::Affected(1),
             elapsed_millis: 1,
+            result_ordinal: None,
+            reliable_index: true,
         };
         let failed = StatementEntry {
             index: 0,
@@ -3611,6 +3962,8 @@ mod tests {
             has_result_set: false,
             state: SlotState::Failed,
             elapsed_millis: 0,
+            result_ordinal: None,
+            reliable_index: true,
         };
         // 有任意结果集语句 → 「结果」（单语句 SELECT 行为不变）。
         assert_eq!(

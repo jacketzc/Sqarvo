@@ -3250,34 +3250,17 @@ impl TabSet {
                 let worker = Rc::clone(&worker);
                 let id = id.clone();
                 let set = Rc::downgrade(self);
-                Rc::new(move || {
-                    if set
-                        .upgrade()
+                Rc::new(move |ordinal, query_id, index| {
+                    set.upgrade()
                         .and_then(|set| set.by_id(&id))
                         .is_some_and(|tab| tab.query_ready())
-                    {
-                        worker.fetch_next(&id);
-                    }
+                        && worker.fetch_next(&id, ordinal, query_id, index)
                 })
             },
             close: {
                 let worker = Rc::clone(&worker);
                 let id = id.clone();
                 Rc::new(move || worker.close_query(&id))
-            },
-            select_statement: {
-                let worker = Rc::clone(&worker);
-                let id = id.clone();
-                let set = Rc::downgrade(self);
-                Rc::new(move |index: u32| {
-                    if set
-                        .upgrade()
-                        .and_then(|set| set.by_id(&id))
-                        .is_some_and(|tab| tab.query_ready())
-                    {
-                        worker.select_statement(&id, index);
-                    }
-                })
             },
             sql_summary: {
                 let weak = Rc::downgrade(self);
@@ -4103,11 +4086,15 @@ impl TabSet {
             QueryEvent::Batch { loaded, .. } => Some(format!("已返回 {loaded} 行")),
             QueryEvent::Cancelled { .. } => Some("已取消".to_owned()),
             QueryEvent::Limited { loaded, .. } => Some(format!("达到上限 · 已返回 {loaded} 行")),
-            QueryEvent::Failed(failure) => Some(format!("失败 [{}]", failure.code())),
+            QueryEvent::Failed(failure)
+            | QueryEvent::ReadFailed { failure, .. }
+            | QueryEvent::CursorCloseFailed(failure) => Some(format!("失败 [{}]", failure.code())),
             QueryEvent::Accepted(_) => {
                 Some(crate::l10n::t("tabs.query_state_executing").to_owned())
             }
-            QueryEvent::Rejected { .. } | QueryEvent::CursorClosed => None,
+            QueryEvent::Rejected { .. }
+            | QueryEvent::CursorClosed
+            | QueryEvent::PriorCursorClosed => None,
             QueryEvent::CancelUnconfirmed => {
                 Some(crate::l10n::t("tabs.query_state_cancel_unconfirmed").to_owned())
             }
@@ -4120,7 +4107,8 @@ impl TabSet {
             QueryEvent::Batch { .. }
             | QueryEvent::Cancelled { .. }
             | QueryEvent::Limited { .. }
-            | QueryEvent::Failed(_) => {
+            | QueryEvent::Failed(_)
+            | QueryEvent::ReadFailed { .. } => {
                 if let Some(start) = tab.query_started.take() {
                     tab.query_timing.set(Some(
                         u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX),
@@ -4130,7 +4118,9 @@ impl TabSet {
             QueryEvent::Accepted(_)
             | QueryEvent::Rejected { .. }
             | QueryEvent::CancelUnconfirmed
-            | QueryEvent::CursorClosed => {}
+            | QueryEvent::CursorClosed
+            | QueryEvent::PriorCursorClosed
+            | QueryEvent::CursorCloseFailed(_) => {}
         }
         if let Some(summary) = summary {
             tab.sql_summary.replace(Some(summary));
@@ -4141,9 +4131,11 @@ impl TabSet {
             QueryEvent::Started {
                 statements,
                 has_more,
+                limited,
                 ..
             } => {
                 !has_more
+                    && !limited
                     && statements
                         .iter()
                         .filter(|statement| statement.has_result_set)
@@ -4179,25 +4171,43 @@ impl TabSet {
                 rows,
                 has_more,
                 loaded,
-            } => page.show_started(&query_id, &statements, rows, has_more, loaded),
+                limited,
+                warnings,
+            } => page.show_started(
+                &query_id,
+                &statements,
+                rows,
+                (has_more, loaded, limited),
+                warnings,
+            ),
             QueryEvent::Batch {
                 statement_index,
                 rows,
                 has_more,
                 loaded,
-                ..
-            } => page.show_batch(statement_index, rows, has_more, loaded),
+                complete,
+                elapsed,
+            } => page.show_batch(statement_index, rows, has_more, loaded, (complete, elapsed)),
             QueryEvent::Cancelled { note } => page.show_cancelled(note.as_deref()),
             QueryEvent::Accepted(snapshot) => page.accept_run(snapshot),
             QueryEvent::Rejected { cancelled } => page.reject_run(cancelled),
             QueryEvent::CancelUnconfirmed => page.cancel_unconfirmed(),
-            QueryEvent::CursorClosed => {}
+            QueryEvent::CursorClosed => page.cursor_closed(),
+            QueryEvent::PriorCursorClosed => page.prior_cursor_closed(),
+            QueryEvent::CursorCloseFailed(failure) => page.cursor_close_failed(&failure),
+            QueryEvent::ReadFailed {
+                statement_index,
+                elapsed,
+                failure,
+            } => page.show_read_failure(statement_index, elapsed, &failure),
             QueryEvent::Limited {
                 statement_index,
                 rows,
                 loaded,
                 stop,
-            } => page.show_limited(statement_index, rows, loaded, &stop),
+                elapsed,
+                has_more,
+            } => page.show_limited(statement_index, rows, loaded, &stop, (elapsed, has_more)),
             QueryEvent::Failed(failure) => {
                 page.show_failure(&failure);
                 if failure.is_session_lost() {

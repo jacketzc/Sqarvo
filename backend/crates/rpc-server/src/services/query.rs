@@ -268,9 +268,11 @@ impl QueryService for QueryServiceImpl {
 
         if let Some(session_id) = self.queries.session_of(&query_id)
             && let Ok(handle) = self.sessions.acquire(&session_id).await
+            && let Err(error) = handle.close_query(&query_id).await
+            && error.code() != ErrorCode::QUERY_NOT_FOUND
         {
-            // 会话可能已关闭；此时游标已随会话释放。
-            let _ = handle.close_query(&query_id).await;
+            // Keep the registration until the driver confirms release or absence.
+            return Err(to_status(error));
         }
         // 幂等：未知或已结束的查询同样返回成功。
         self.forget(&query_id);

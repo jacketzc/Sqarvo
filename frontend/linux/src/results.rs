@@ -29,10 +29,13 @@ use crate::backend::query::{
     CellStyle, CellView, ColumnView, PrefetchDecision, PrefetchInput, PrefetchPause, RowView,
     prefetch_decision,
 };
+use crate::browse_view::ColumnVisibility;
 use crate::grid_style;
 use crate::l10n;
 use crate::layout::{Gap, gap, metrics};
 
+mod columns;
+mod messages;
 mod widths;
 
 mod row_store {
@@ -43,6 +46,7 @@ mod row_store {
     pub struct RowStore {
         pub rows: RefCell<Vec<Rc<RowView>>>,
         pub(super) widths: RefCell<widths::ResultWidths>,
+        pub(super) visibility: RefCell<ColumnVisibility>,
         /// 惰性创建的 `BoxedAnyObject` 缓存：同一位置必须返回同一个对象（选择状态依赖身份）。
         pub items: RefCell<Vec<Option<glib::Object>>>,
     }
@@ -170,17 +174,6 @@ impl RowStore {
         self.imp().items.borrow_mut().clear();
         self.imp().items.borrow_mut().resize(new_len, None);
         self.items_changed(0, old_len as u32, new_len as u32);
-    }
-
-    /// 清空（新查询开始时调用）。
-    pub fn clear(&self) {
-        let removed = self.n_items();
-        self.imp().rows.borrow_mut().clear();
-        self.imp().items.borrow_mut().clear();
-        self.imp().widths.take();
-        if removed > 0 {
-            self.items_changed(0, removed, 0);
-        }
     }
 
     fn imp(&self) -> &row_store::RowStore {
@@ -312,26 +305,41 @@ impl ResultTab {
     }
 }
 
-/// 摘要页六项的显示值，顺序固定：已执行语句 / 成功 / 失败 / 开始时间 /
-/// 结束时间 / 总耗时。文案与计时口径由 `sql_page` 组装（客户端计时，见下）。
-pub type SummaryValues = [String; 6];
+/// 摘要页显示值，对应 `SUMMARY_KEYS` 的次序。
+pub type SummaryValues = [String; SUMMARY_KEYS.len()];
 
-/// 还没拿到任何 Execute 结论时的摘要占位值（六项同一条 dash 条目）。
+const SUMMARY_KEYS: [&str; 14] = [
+    "tabs.results_summary_executed",
+    "tabs.results_summary_success",
+    "tabs.results_summary_failed",
+    "tabs.results_summary_started",
+    "tabs.results_summary_ended",
+    "tabs.results_summary_duration",
+    "tabs.results_summary_result_sets",
+    "tabs.results_summary_cancelled",
+    "tabs.results_summary_unconfirmed",
+    "tabs.results_summary_loaded",
+    "tabs.results_summary_affected",
+    "tabs.results_summary_server_duration",
+    "tabs.results_summary_read_duration",
+    "tabs.results_summary_read_status",
+];
+
+/// 还没拿到 Execute 结论时的摘要占位值。
 #[must_use]
 pub fn summary_pending_values() -> SummaryValues {
-    let pending = l10n::t("tabs.results_summary_pending").to_owned();
-    [
-        pending.clone(),
-        pending.clone(),
-        pending.clone(),
-        pending.clone(),
-        pending.clone(),
-        pending,
-    ]
+    std::array::from_fn(|_| l10n::t("tabs.results_summary_pending").to_owned())
 }
 
 /// 结果集下拉的选中回调：参数是 0 起的结果集序号。
 pub type PickResult = Rc<dyn Fn(usize)>;
+
+fn picker_item_name(position: u32) -> String {
+    l10n::tf(
+        "tabs.results_result_picker_item",
+        &[("number", (u64::from(position) + 1).to_string())],
+    )
+}
 
 struct ResultPicker {
     button: gtk::MenuButton,
@@ -447,10 +455,16 @@ impl ResultPicker {
                 let Some(content) = row.child().and_downcast::<gtk::Box>() else {
                     return;
                 };
-                let name = value.string();
+                let name = picker_item_name(item.position());
+                let details = value.string();
+                let display = if details.is_empty() {
+                    name.clone()
+                } else {
+                    format!("{name} · {details}")
+                };
                 let current = Some(item.position()) == selected.get();
                 if let Some(text) = content.first_child().and_downcast::<gtk::Label>() {
-                    text.set_text(&name);
+                    text.set_text(&display);
                 }
                 if let Some(check) = content.last_child() {
                     check.set_opacity(if current { 1.0 } else { 0.0 });
@@ -460,8 +474,11 @@ impl ResultPicker {
                 } else {
                     row.remove_css_class("query-choice-selected");
                 }
-                row.set_tooltip_text(Some(&name));
-                row.update_property(&[gtk::accessible::Property::Label(&name)]);
+                row.set_tooltip_text(Some(&display));
+                row.update_property(&[
+                    gtk::accessible::Property::Label(&name),
+                    gtk::accessible::Property::Description(&details),
+                ]);
                 row.update_state(&[gtk::accessible::State::Checked(if current {
                     gtk::AccessibleTristate::True
                 } else {
@@ -524,10 +541,7 @@ impl ResultPicker {
     }
 
     fn update_label(&self) {
-        let current = self
-            .selected
-            .get()
-            .and_then(|position| self.model.string(position));
+        let current = self.selected.get().map(picker_item_name);
         let name = current
             .as_deref()
             .unwrap_or_else(|| l10n::t("tabs.results_result_picker_a11y"));
@@ -536,6 +550,16 @@ impl ResultPicker {
         self.button
             .update_property(&[gtk::accessible::Property::Label(name)]);
     }
+}
+
+/// Transient presentation of one result. Row data, widths and column visibility
+/// remain on its `RowStore`.
+#[derive(Default, Clone)]
+pub(crate) struct ResultPresentation {
+    selection: Option<gtk::Bitset>,
+    scroll: (f64, f64),
+    last_fetch_value: f64,
+    last_fetch_loaded: u64,
 }
 
 /// 结果区：状态栏 + 三页签（消息 / 摘要 / 结果）+ 虚拟化表格 + 占位页。
@@ -554,9 +578,8 @@ pub struct ResultsView {
     toolbar: gtk::Box,
     status_row: gtk::Box,
     /// #231：消息页缓冲区。
-    messages: gtk::TextBuffer,
-    /// #231：摘要页六项的值标签（顺序 = [`SummaryValues`]）。
-    summary_values: [gtk::Label; 6],
+    messages: messages::MessageLog,
+    summary_values: [gtk::Label; SUMMARY_KEYS.len()],
     /// #231：结果集下拉（多结果集折叠；`< 2` 个结果集时不出现）。
     result_picker: ResultPicker,
     /// 当前结果集个数（QA 取证与下拉显隐）。
@@ -572,6 +595,7 @@ pub struct ResultsView {
     spinner: gtk::Spinner,
     detail: gtk::Label,
     columns: RefCell<Vec<gtk::ColumnViewColumn>>,
+    column_picker: gtk::Popover,
     width_pass: Cell<bool>,
     width_generation: Cell<u64>,
     setting_width: Cell<bool>,
@@ -593,12 +617,16 @@ pub struct ResultsView {
     loaded: Cell<u64>,
     has_more: Cell<bool>,
     /// 预取回调（由 SQL 页接线到 `worker.fetch_next()`）。
-    on_fetch: RefCell<Option<Rc<dyn Fn()>>>,
+    on_fetch: RefCell<Rc<dyn Fn() -> bool>>,
+    on_show_results: RefCell<Option<Rc<dyn Fn()>>>,
+    show_results_pending: Cell<bool>,
     /// 预取请求是否在途：避免一次滚动连发多条命令。
     fetch_requested: Cell<bool>,
     scroll_value: Cell<f64>,
     scroll_geometry: Cell<(f64, f64)>,
     settling_scroll_layout: Cell<bool>,
+    scroll_layout_epoch: Cell<u64>,
+    pending_scroll: Cell<Option<(f64, f64)>>,
     workspace_visible: Cell<bool>,
     /// 是否已触达客户端结果集上限（此后不再预取）。
     limit_reached: Cell<bool>,
@@ -732,6 +760,8 @@ impl ResultsView {
         // 一层「选中一行」的高亮，不改其它行为。
         let selection = gtk::MultiSelection::new(Some(store.clone()));
         let grid = grid_style::view(selection.clone());
+        let column_picker = columns::column_picker();
+        column_picker.set_parent(&grid);
         // ESC 取消行选中（v0.2.5）：与表数据页同一行为，不劫持其它键。
         {
             let selection = selection.clone();
@@ -759,93 +789,41 @@ impl ResultsView {
         //
         // 消息页：只读 `GtkTextView` 放 `ScrolledWindow`，横向策略 `Never` +
         // 按词换行——日志永远不可能把窗口撑宽（本单存在的理由）。
-        let messages_buffer = gtk::TextBuffer::new(None);
-        let messages_view = gtk::TextView::with_buffer(&messages_buffer);
-        messages_view.set_editable(false);
-        messages_view.set_cursor_visible(false);
-        messages_view.set_wrap_mode(gtk::WrapMode::WordChar);
-        messages_view.set_monospace(true);
-        messages_view.set_top_margin(gap(Gap::Sm));
-        messages_view.set_bottom_margin(gap(Gap::Sm));
-        messages_view.set_left_margin(gap(Gap::Xl));
-        messages_view.set_right_margin(gap(Gap::Xl));
-        let messages_scroll = gtk::ScrolledWindow::builder()
-            .hscrollbar_policy(gtk::PolicyType::Never)
-            .vscrollbar_policy(gtk::PolicyType::Automatic)
-            .overlay_scrolling(false)
-            .vexpand(true)
-            .child(&messages_view)
-            .build();
-        messages_scroll.update_property(&[gtk::accessible::Property::Label(l10n::t(
-            "tabs.results_messages_a11y",
-        ))]);
+        let messages = messages::MessageLog::new();
 
-        // 摘要页（#231 定稿版式）：**两列三行**——左列 已执行语句 / 成功 / 失败，
-        // 右列 开始时间 / 结束时间 / 总耗时。值可选中复制。
-        //
-        // **计时口径**：开始/结束/总耗时由前端在提交 Execute 与到达终态
-        // （首批 / 完成 / 失败 / 取消 / 触顶）时记录（`sql_page::RunClock`），
-        // 含 IPC 与渲染，**不代表数据库服务端执行时间**；逐语句的数据库侧耗时是
-        // 消息页的 `Query Time`（协议 `StatementSummary.elapsed_millis`，#238）。
-        // 界面底部同句写明口径（`tabs.results_summary_timing_note`）。
-        let summary_keys_left = [
-            "tabs.results_summary_executed",
-            "tabs.results_summary_success",
-            "tabs.results_summary_failed",
-        ];
-        let summary_keys_right = [
-            "tabs.results_summary_started",
-            "tabs.results_summary_ended",
-            "tabs.results_summary_duration",
-        ];
+        // 保留计数与时间两列及现有六项的位置，补充整轮执行的读取进度和各项计时。
         let summary_columns = gtk::Box::new(gtk::Orientation::Horizontal, gap(Gap::Xl));
         summary_columns.set_valign(gtk::Align::Start);
-        // 两列等宽：左列计数、右列时间/耗时各自对齐，不会互相挤成锯齿。
         summary_columns.set_homogeneous(true);
-        // 一行「左标签右值」；值可选中复制（用户要能取走开始/结束时间）。
-        let value_row = |key: &'static str| -> (gtk::Box, gtk::Label) {
+        let left_column = gtk::Box::new(gtk::Orientation::Vertical, gap(Gap::Sm));
+        let right_column = gtk::Box::new(gtk::Orientation::Vertical, gap(Gap::Sm));
+        for column in [&left_column, &right_column] {
+            column.set_hexpand(true);
+            summary_columns.append(column);
+        }
+        let summary_values = std::array::from_fn(|index| {
             let row = gtk::Box::new(gtk::Orientation::Horizontal, gap(Gap::Md));
-            let label = gtk::Label::new(Some(l10n::t(key)));
+            let label = gtk::Label::new(Some(l10n::t(SUMMARY_KEYS[index])));
             label.set_xalign(0.0);
             label.add_css_class("dim-label");
             label.set_hexpand(true);
+            label.set_wrap(true);
+            label.set_wrap_mode(gtk::pango::WrapMode::WordChar);
             let value = gtk::Label::new(None);
             value.set_xalign(1.0);
             value.set_selectable(true);
+            value.set_wrap(true);
+            value.set_wrap_mode(gtk::pango::WrapMode::WordChar);
             value.set_text(l10n::t("tabs.results_summary_pending"));
             row.append(&label);
             row.append(&value);
-            (row, value)
-        };
-        let left_column = gtk::Box::new(gtk::Orientation::Vertical, gap(Gap::Sm));
-        left_column.set_hexpand(true);
-        let right_column = gtk::Box::new(gtk::Orientation::Vertical, gap(Gap::Sm));
-        right_column.set_hexpand(true);
-        let mut left_values = Vec::with_capacity(3);
-        let mut right_values = Vec::with_capacity(3);
-        for (column, values, keys) in [
-            (&left_column, &mut left_values, &summary_keys_left),
-            (&right_column, &mut right_values, &summary_keys_right),
-        ] {
-            for key in keys {
-                let (row, value) = value_row(key);
-                column.append(&row);
-                values.push(value);
-            }
-            summary_columns.append(column);
-        }
-        // 六项固定、顺序固定（[`SummaryValues`]）：左三 + 右三，缺一不可。
-        let (Some(a), Some(b), Some(c), Some(d), Some(e), Some(f)) = (
-            left_values.first().cloned(),
-            left_values.get(1).cloned(),
-            left_values.get(2).cloned(),
-            right_values.first().cloned(),
-            right_values.get(1).cloned(),
-            right_values.get(2).cloned(),
-        ) else {
-            unreachable!("摘要页固定六项");
-        };
-        let summary_values: [gtk::Label; 6] = [a, b, c, d, e, f];
+            let column = match index {
+                3..=5 | 11..=13 => &right_column,
+                _ => &left_column,
+            };
+            column.append(&row);
+            value
+        });
 
         let summary_box = gtk::Box::new(gtk::Orientation::Vertical, gap(Gap::Md));
         summary_box.set_margin_start(gap(Gap::Xl));
@@ -884,7 +862,7 @@ impl ResultsView {
         // AdwViewStack 按可见页定尺寸；gtk::Stack 默认 vhomogeneous 会按所有
         // 页的最大高度撑——关掉，保持「结果区高度零增量」口径（决策 D1）。
         views.set_vhomogeneous(false);
-        views.add_named(&messages_scroll, Some(ResultTab::Messages.page_id()));
+        views.add_named(messages.widget(), Some(ResultTab::Messages.page_id()));
         views.add_named(&summary_scroll, Some(ResultTab::Summary.page_id()));
         let results_page = views.add_named(&results_page_box, Some(ResultTab::Results.page_id()));
         // 初始（还没有任何 Execute 响应）：结果页不可见 → 页签只有 消息 / 摘要。
@@ -939,7 +917,7 @@ impl ResultsView {
             user_chose_view: Cell::new(false),
             toolbar,
             status_row,
-            messages: messages_buffer,
+            messages,
             summary_values,
             result_picker,
             result_sets: Cell::new(0),
@@ -951,6 +929,7 @@ impl ResultsView {
             spinner,
             detail,
             columns: RefCell::new(Vec::new()),
+            column_picker,
             width_pass: Cell::new(false),
             width_generation: Cell::new(0),
             setting_width: Cell::new(false),
@@ -964,11 +943,18 @@ impl ResultsView {
             state: Cell::new(RunState::Idle),
             loaded: Cell::new(0),
             has_more: Cell::new(false),
-            on_fetch: RefCell::new(Some(on_fetch)),
+            on_fetch: RefCell::new(Rc::new(move || {
+                on_fetch();
+                true
+            })),
+            on_show_results: RefCell::new(None),
+            show_results_pending: Cell::new(false),
             fetch_requested: Cell::new(false),
             scroll_value: Cell::new(0.0),
             scroll_geometry: Cell::new((0.0, 0.0)),
             settling_scroll_layout: Cell::new(false),
+            scroll_layout_epoch: Cell::new(0),
+            pending_scroll: Cell::new(None),
             workspace_visible: Cell::new(false),
             limit_reached: Cell::new(false),
             last_fetch_value: Cell::new(0.0),
@@ -1017,6 +1003,28 @@ impl ResultsView {
         });
 
         view.connect_scroll_prefetch(&scroll);
+        view.connect_column_picker();
+        let weak = Rc::downgrade(&view);
+        results_page_box.connect_map(move |_| {
+            let Some(view) = weak.upgrade() else {
+                return;
+            };
+            if view.show_results_pending.replace(true) {
+                return;
+            }
+            let weak = Rc::downgrade(&view);
+            glib::idle_add_local_once(move || {
+                if let Some(view) = weak.upgrade() {
+                    view.show_results_pending.set(false);
+                    if view.workspace_visible.get() && view.results_page.child().is_mapped() {
+                        let callback = view.on_show_results.borrow().clone();
+                        if let Some(callback) = callback {
+                            callback();
+                        }
+                    }
+                }
+            });
+        });
 
         view.set_state(RunState::Idle, 0, false, None);
         view
@@ -1190,20 +1198,44 @@ impl ResultsView {
         let weak = Rc::downgrade(self);
         self.grid.connect_unmap(move |_| {
             if let Some(view) = weak.upgrade() {
-                view.settling_scroll_layout.set(false);
+                view.invalidate_scroll_layout();
             }
         });
+    }
+
+    fn invalidate_scroll_layout(&self) {
+        self.scroll_layout_epoch
+            .set(self.scroll_layout_epoch.get().wrapping_add(1));
+        self.settling_scroll_layout.set(false);
     }
 
     fn settle_scroll_layout(self: &Rc<Self>) {
         if !self.grid.is_mapped() || self.settling_scroll_layout.replace(true) {
             return;
         }
+        let epoch = self.scroll_layout_epoch.get();
         let weak = Rc::downgrade(self);
         self.grid.add_tick_callback(move |_, _| {
+            if weak
+                .upgrade()
+                .is_none_or(|view| view.scroll_layout_epoch.get() != epoch)
+            {
+                return glib::ControlFlow::Break;
+            }
             let weak = weak.clone();
             glib::idle_add_local_once(move || {
-                if let Some(view) = weak.upgrade() {
+                if let Some(view) = weak
+                    .upgrade()
+                    .filter(|view| view.scroll_layout_epoch.get() == epoch && view.grid.is_mapped())
+                {
+                    if let Some((horizontal, vertical)) = view.pending_scroll.take() {
+                        if let Some(adjustment) = view.grid.hadjustment() {
+                            adjustment.set_value(horizontal);
+                        }
+                        if let Some(adjustment) = view.grid.vadjustment() {
+                            adjustment.set_value(vertical);
+                        }
+                    }
                     view.settling_scroll_layout.set(false);
                 }
             });
@@ -1233,31 +1265,15 @@ impl ResultsView {
         }
     }
 
-    /// 回到首行**首列**。
-    ///
-    /// 只传行号不够：`GtkColumnView` 会为了露出「当前焦点所在的那一列」而横向滚动，
-    /// 用户在最后一列改完值再提交，重绘后就停在了最后一列（用户报「刷新后跳到最后一列」）。
-    /// 这里显式点名第一列，并在下一帧再兜一次横向 adjustment（焦点恢复发生在那之后）。
-    pub fn scroll_home(&self) {
+    /// 回到首行首列。新列加入后 GTK 可能自动改变横向滚动位置，等布局稳定再复位。
+    fn scroll_home(self: &Rc<Self>) {
         if self.rows_len() != 0 {
             let first = self.columns.borrow().first().cloned();
             self.grid
                 .scroll_to(0, first.as_ref(), gtk::ListScrollFlags::NONE, None);
         }
-        let grid = self.grid.clone();
-        glib::idle_add_local_once(move || {
-            let Some(adjustment) = grid.hadjustment() else {
-                return;
-            };
-            let before = adjustment.value();
-            let lower = adjustment.lower();
-            if (before - lower).abs() > 0.5 {
-                adjustment.set_value(lower);
-                eprintln!(
-                    "[query] 水平滚动复位：{before:.0} → {lower:.0}（重绘/重建列后回到首列）"
-                );
-            }
-        });
+        self.pending_scroll.set(Some((0.0, 0.0)));
+        self.settle_scroll_layout();
     }
 
     /// 按草稿当前值整表重绘，并把视图回到第一行。
@@ -1691,14 +1707,68 @@ impl ResultsView {
         self.store.borrow().rows_len()
     }
 
-    /// #190：换入另一条语句的行模型，返回换出的旧模型（调用方持有它，行不丢）。
-    ///
-    /// 选择模型跟着换：选中集属于上一条语句，不能带到新语句的网格里。
-    pub fn swap_store(&self, store: RowStore) -> RowStore {
+    /// Clone the model handle for the current result, sharing the same row storage.
+    pub(crate) fn row_store(&self) -> RowStore {
+        self.store.borrow().clone()
+    }
+
+    /// 换入另一条语句的行模型，返回换出的旧模型。
+    pub fn swap_store(self: &Rc<Self>, store: RowStore) -> RowStore {
         self.result_revision.set(self.result_revision.get() + 1);
+        self.pending_scroll.set(None);
+        self.invalidate_scroll_layout();
+        self.settle_scroll_layout();
+        self.fetch_requested.set(false);
+        self.last_pause.set(None);
         let old = self.store.replace(store);
         self.selection.set_model(Some(&*self.store.borrow()));
         old
+    }
+
+    /// 结果切走前保留选中行及滚动状态。压缩位集避免逐行扫描或复制。
+    pub(crate) fn capture_presentation(&self) -> ResultPresentation {
+        let selection = self.selection.selection();
+        ResultPresentation {
+            selection: (!selection.is_empty()).then(|| selection.copy()),
+            scroll: self.pending_scroll.get().unwrap_or_else(|| {
+                (
+                    self.grid.hadjustment().map_or(0.0, |adj| adj.value()),
+                    self.grid.vadjustment().map_or(0.0, |adj| adj.value()),
+                )
+            }),
+            last_fetch_value: self.last_fetch_value.get(),
+            last_fetch_loaded: self.last_fetch_loaded.get(),
+        }
+    }
+
+    /// 换入对应结果行模型后恢复选中和滚动。后台追加不改变已有行下标。
+    pub(crate) fn restore_presentation(self: &Rc<Self>, presentation: &ResultPresentation) {
+        self.last_fetch_value.set(presentation.last_fetch_value);
+        self.last_fetch_loaded.set(presentation.last_fetch_loaded);
+        self.pending_scroll.set(Some(presentation.scroll));
+        self.settle_scroll_layout();
+        if let Some(selection) = &presentation.selection {
+            self.selection.set_selection(
+                selection,
+                &gtk::Bitset::new_range(0, self.selection.n_items()),
+            );
+        }
+    }
+
+    /// 在接近结果底部时请求读取，返回是否已接受这次读取。
+    pub(crate) fn set_on_fetch(&self, callback: Rc<dyn Fn() -> bool>) {
+        self.on_fetch.replace(callback);
+    }
+
+    /// When the result page is visible, resume an explicit first-batch choice
+    /// that had to wait for another result's in-flight request to settle.
+    pub(crate) fn set_on_show_results(&self, callback: Rc<dyn Fn()>) {
+        self.on_show_results.replace(Some(callback));
+    }
+
+    /// 当前网格是否实际可见。后台批次和切换布局不借此显示隐藏的网格。
+    pub(crate) fn is_grid_visible(&self) -> bool {
+        self.workspace_visible.get() && self.grid.is_mapped()
     }
 
     /// #231：接线「用户在下拉里选了另一个结果集」（参数是 0 起的结果集序号）。
@@ -1713,26 +1783,27 @@ impl ResultsView {
     pub fn set_result_sets(&self, count: usize, selected: usize) {
         let picker = &self.result_picker;
         picker.popover.popdown();
-        let labels = (1..=count)
-            .map(|number| {
-                l10n::tf(
-                    "tabs.results_result_picker_item",
-                    &[("number", number.to_string())],
-                )
-            })
-            .collect::<Vec<_>>();
         let selected = count
             .checked_sub(1)
             .and_then(|last| u32::try_from(selected.min(last)).ok());
         picker.selected.set(selected);
-        picker.model.splice(
-            0,
-            picker.model.n_items(),
-            &labels.iter().map(String::as_str).collect::<Vec<_>>(),
-        );
+        picker
+            .model
+            .splice(0, picker.model.n_items(), &vec![""; count]);
         picker.update_label();
         self.result_sets.set(count);
         picker.button.set_visible(count > 1);
+    }
+
+    /// 更新菜单条目详情，保留工具栏按钮和无障碍菜单项的固定结果序号名称。
+    pub(crate) fn set_result_picker_details(&self, details: &[String]) {
+        let model = &self.result_picker.model;
+        for (index, details) in (0..model.n_items()).zip(details) {
+            let existing = model.string(index);
+            if existing.as_deref() != Some(details.as_str()) {
+                model.splice(index, 1, &[details]);
+            }
+        }
     }
 
     /// Programmatically reflect the selected result without activating a menu action.
@@ -1769,6 +1840,8 @@ impl ResultsView {
     /// Let native result and export menus handle Escape before query actions.
     pub(crate) fn owns_transient_input(&self) -> bool {
         self.result_picker.popover.is_mapped()
+            || self.messages.owns_find_input()
+            || self.column_picker.is_mapped()
             || self
                 .ex_button
                 .popover()
@@ -1788,10 +1861,7 @@ impl ResultsView {
     #[must_use]
     pub fn result_picker_items(&self) -> Vec<String> {
         let model = &self.result_picker.model;
-        (0..model.n_items())
-            .filter_map(|index| model.string(index))
-            .map(|item| item.to_string())
-            .collect()
+        (0..model.n_items()).map(picker_item_name).collect()
     }
 
     /// #231：显示 / 隐藏「结果」页签。
@@ -1875,12 +1945,12 @@ impl ResultsView {
         self.result_revision.get()
     }
 
-    pub fn reset(&self) {
+    pub fn reset(self: &Rc<Self>) {
         self.user_chose_view.set(false);
-        self.result_revision.set(self.result_revision.get() + 1);
-        self.store.borrow().clear();
+        self.swap_store(RowStore::default());
         self.clear_columns();
         self.column_names.borrow_mut().clear();
+        self.column_views.borrow_mut().clear();
         self.truncated_cells.set(0);
         self.loaded.set(0);
         self.has_more.set(false);
@@ -1907,8 +1977,7 @@ impl ResultsView {
         self.messages.set_text(text);
     }
 
-    /// #231：写摘要页六项（顺序 = [`SummaryValues`]：已执行 / 成功 / 失败 /
-    /// 开始时间 / 结束时间 / 总耗时）。
+    /// 写入整轮执行摘要，顺序按 [`SummaryValues`]。
     pub fn set_summary(&self, values: SummaryValues) {
         for (label, value) in self.summary_values.iter().zip(values) {
             label.set_text(&value);
@@ -1940,7 +2009,7 @@ impl ResultsView {
         )
     }
 
-    /// #231 QA 取证（只读）：摘要六项当前文本（`·` 连接，进断言日志）。
+    /// QA 取证（只读）：摘要各项当前文本。
     #[must_use]
     pub fn qa_summary_text(&self) -> String {
         self.summary_values
@@ -1950,41 +2019,32 @@ impl ResultsView {
             .join(" · ")
     }
 
-    /// #231 QA 取证（只读）：消息页全文（逐语句日志的原始文本）。
-    #[must_use]
-    pub fn qa_messages_text(&self) -> String {
-        self.messages
-            .text(
-                &self.messages.start_iter(),
-                &self.messages.end_iter(),
-                false,
-            )
-            .to_string()
-    }
-
     /// QA 只读记录工具栏、可见页签、结果集选择及当前加载状态。
     #[must_use]
     pub fn qa_view_probe(&self) -> String {
         let (row_min, row_nat, _, _) = self.toolbar.measure(gtk::Orientation::Vertical, -1);
         let (tab_min, tab_nat, _, _) = self.tab_switcher.measure(gtk::Orientation::Vertical, -1);
-        let lines = if self.messages.char_count() == 0 {
-            0
-        } else {
-            self.messages.line_count().max(0)
-        };
-        // 每条语句恰好一行结论行（`> OK` / `> Affected rows: N` / `> Error: …`），
-        // `> Query Time:` 不算：消息段数据此可数（多行 SQL 里的空行不干扰）。
+        let lines = self.messages.line_count();
+        // 只统计结论文案。语句序号、结果集序号、警告及计时均不是结论。
         let statements = self
             .messages
-            .text(
-                &self.messages.start_iter(),
-                &self.messages.end_iter(),
-                false,
-            )
+            .text()
             .lines()
             .filter(|line| {
                 let line = line.trim_start();
-                line.starts_with("> ") && !line.starts_with("> Query Time")
+                [
+                    "tabs.results_msg_ok",
+                    "tabs.results_msg_affected",
+                    "tabs.results_msg_error_line",
+                    "tabs.results_msg_undelivered",
+                ]
+                .into_iter()
+                .any(|key| {
+                    let template = l10n::t(key);
+                    template
+                        .split_once('{')
+                        .map_or(line == template, |(prefix, _)| line.starts_with(prefix))
+                })
             })
             .count();
         format!(
@@ -2006,6 +2066,8 @@ impl ResultsView {
 
     fn clear_columns(&self) {
         self.invalidate_width_pass();
+        self.column_picker.popdown();
+        self.column_picker.set_child(None::<&gtk::Widget>);
         for column in self.columns.take() {
             self.grid.remove_column(&column);
         }
@@ -2038,6 +2100,14 @@ impl ResultsView {
             view_column.set_resizable(true);
             view_column.set_fixed_width(metrics().table_grid_column_min);
             self.watch_column_width(index, &view_column);
+            view_column.set_visible(
+                self.store
+                    .borrow()
+                    .imp()
+                    .visibility
+                    .borrow()
+                    .is_visible(index),
+            );
             self.grid.append_column(&view_column);
             self.columns.borrow_mut().push(view_column);
         }
@@ -2065,15 +2135,10 @@ impl ResultsView {
         self.loaded.set(loaded);
         self.has_more.set(has_more);
         self.fetch_requested.set(false);
-        if empty && loaded == 0 {
-            self.stack.set_visible_child_name("placeholder");
-        } else {
-            self.stack.set_visible_child_name("grid");
-        }
-        let state = if loaded == 0 {
-            RunState::Empty
-        } else if has_more {
+        let state = if has_more {
             RunState::Streaming
+        } else if loaded == 0 {
+            RunState::Empty
         } else {
             RunState::Complete
         };
@@ -2105,10 +2170,7 @@ impl ResultsView {
         self.state.set(state);
         self.loaded.set(loaded);
         self.has_more.set(has_more);
-        if matches!(state, RunState::Limited) {
-            // 触顶后再预取没有意义：由 `prefetch_decision` 的 AtLimit 分支统一拦住。
-            self.limit_reached.set(true);
-        }
+        self.limit_reached.set(state == RunState::Limited);
         self.spinner.set_visible(matches!(state, RunState::Loading));
         self.ex_button.set_sensitive(loaded > 0);
         self.ex_button.set_tooltip_text(Some(&l10n::tf_n(
@@ -2122,15 +2184,14 @@ impl ResultsView {
             self.spinner.stop();
         }
 
-        let total = if has_more {
-            l10n::t("tabs.results_total_unknown").to_owned()
-        } else {
-            // 「共 N 行」与对象树的精确计数逐字同句，直接复用同一条目。
+        let total = if matches!(state, RunState::Complete | RunState::Empty) {
             l10n::tf_n(
                 "object_tree.total_exact",
                 i64::try_from(loaded).unwrap_or(i64::MAX),
                 &[("rows", loaded.to_string())],
             )
+        } else {
+            l10n::t("tabs.results_total_unknown").to_owned()
         };
 
         let plural = i64::try_from(loaded).unwrap_or(i64::MAX);
@@ -2180,6 +2241,7 @@ impl ResultsView {
         self.status.set_visible(matches!(
             state,
             RunState::Loading
+                | RunState::Empty
                 | RunState::Error
                 | RunState::Limited
                 | RunState::Cancelling
@@ -2214,8 +2276,9 @@ impl ResultsView {
         }
         self.sync_status_row();
 
-        // 占位页只在没有数据时出现；有数据时保留表格（取消/断连后仍可查看已加载行）。
-        if loaded == 0 {
+        // 确认返回的空结果也有列定义。有数据时在取消、失败等状态保留网格。
+        let empty_grid = state == RunState::Empty && !self.column_views.borrow().is_empty();
+        if loaded == 0 && !empty_grid {
             self.stack.set_visible_child_name("placeholder");
             let (title, description) = match state {
                 RunState::Idle => (
@@ -2312,8 +2375,8 @@ impl ResultsView {
     /// 回调。**没有滚动到新区域就不会继续拉取**，避免「停在末尾」把整个结果集吃进内存；
     /// 同一时刻最多一批在途（`fetch_requested` + worker 的 `loading`）。
     fn maybe_prefetch(&self, filling: bool) {
-        if !self.workspace_visible.get()
-            || !self.grid.is_mapped()
+        if !self.is_grid_visible()
+            || self.settling_scroll_layout.get()
             || !matches!(self.state.get(), RunState::Streaming)
         {
             return;
@@ -2338,6 +2401,11 @@ impl ResultsView {
         match prefetch_decision(&input) {
             PrefetchDecision::Fetch => {
                 self.fetch_requested.set(true);
+                let fetch = Rc::clone(&self.on_fetch.borrow());
+                if !fetch() {
+                    self.fetch_requested.set(false);
+                    return;
+                }
                 self.last_fetch_value.set(input.value);
                 self.last_fetch_loaded.set(input.loaded);
                 self.last_pause.set(None);
@@ -2348,9 +2416,6 @@ impl ResultsView {
                     adjustment.page_size(),
                     self.loaded.get()
                 );
-                if let Some(handler) = self.on_fetch.borrow().as_ref() {
-                    handler();
-                }
             }
             PrefetchDecision::Pause(reason) => {
                 // 只在原因变化时打一行：滚动会连续触发 value_changed，逐次打印会刷屏，
@@ -2367,6 +2432,14 @@ impl ResultsView {
                     );
                 }
             }
+        }
+    }
+}
+
+impl Drop for ResultsView {
+    fn drop(&mut self) {
+        if self.column_picker.parent().is_some() {
+            self.column_picker.unparent();
         }
     }
 }

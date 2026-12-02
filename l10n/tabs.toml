@@ -869,8 +869,8 @@ status = "done"
 
 [[entry]]
 key = "tabs.results_summary_timing_note"
-zh = "总耗时为客户端计时（提交 Execute → 到达终态），含 IPC 与渲染；消息页的 Query Time 是数据库连接上的逐语句执行耗时。"
-en = "The total duration is measured on the client (Execute submitted → terminal state reached), including IPC and rendering; the Query Time on the Messages tab is the per-statement execution time on the database connection."
+zh = "总耗时由客户端计时，从提交 Execute 到收到回执。服务端语句耗时来自驱动报告。读取耗时累计客户端观测的续批请求。"
+en = "Total duration is the client-observed time from Execute submission to its reply. Statement duration comes from the driver. Reading duration sums client-observed fetch requests."
 status = "done"
 
 [[entry]]
@@ -1581,4 +1581,154 @@ status = "done"
 key = "tabs.results_toolbar_a11y"
 zh = "查询结果工具栏"
 en = "Query result toolbar"
+status = "done"
+
+[[entry]]
+key = "tabs.results_summary_result_sets"
+zh = "已确认结果集"
+en = "Confirmed result sets"
+status = "done"
+
+[[entry]]
+key = "tabs.results_summary_cancelled"
+zh = "取消"
+en = "Cancelled"
+status = "done"
+
+[[entry]]
+key = "tabs.results_summary_unconfirmed"
+zh = "未确认"
+en = "Unconfirmed"
+status = "done"
+
+[[entry]]
+key = "tabs.results_summary_loaded"
+zh = "已加载记录"
+en = "Loaded rows"
+status = "done"
+
+[[entry]]
+key = "tabs.results_summary_affected"
+zh = "已确认影响行数"
+en = "Confirmed affected rows"
+status = "done"
+
+[[entry]]
+key = "tabs.results_summary_server_duration"
+zh = "服务端语句耗时"
+en = "Driver-reported statement duration"
+status = "done"
+
+[[entry]]
+key = "tabs.results_summary_read_duration"
+zh = "读取耗时"
+en = "Reading duration"
+status = "done"
+
+[[entry]]
+key = "tabs.results_summary_read_status"
+zh = "读取状态"
+en = "Reading status"
+status = "done"
+
+[[entry]]
+key = "tabs.results_read_waiting"
+zh = "等待首批"
+en = "Waiting for first batch"
+status = "done"
+
+[[entry]]
+key = "tabs.results_read_fetching"
+zh = "正在读取"
+en = "Reading"
+status = "done"
+
+[[entry]]
+key = "tabs.results_read_available"
+zh = "还有后续记录"
+en = "More rows available"
+status = "done"
+
+[[entry]]
+key = "tabs.results_read_complete"
+zh = "读取完成"
+en = "Reading complete"
+status = "done"
+
+[[entry]]
+key = "tabs.results_read_limited"
+zh = "达到客户端读取上限"
+en = "Client reading limit reached"
+status = "done"
+
+[[entry]]
+key = "tabs.results_read_failed"
+zh = "读取失败"
+en = "Read failed"
+status = "done"
+
+[[entry]]
+key = "tabs.results_read_closed"
+zh = "游标已关闭或失效"
+en = "Cursor closed or expired"
+status = "done"
+
+[[entry]]
+key = "tabs.results_read_closing"
+zh = "等待游标关闭确认"
+en = "Waiting for cursor close confirmation"
+status = "done"
+
+[[entry]]
+key = "tabs.results_read_unconfirmed"
+zh = "读取状态未确认"
+en = "Reading status unconfirmed"
+status = "done"
+
+[[entry]]
+key = "tabs.results_picker_status"
+zh = "语句 {statement} · {rows} · {state}"
+en = "Statement {statement} · {rows} · {state}"
+status = "done"
+
+[[entry]]
+key = "tabs.results_msg_submitted"
+zh = "执行原文（整段）\n{sql}"
+en = "Submitted SQL (whole input)\n{sql}"
+status = "done"
+
+[[entry]]
+key = "tabs.results_msg_statement"
+zh = "语句 {statement}"
+en = "Statement {statement}"
+status = "done"
+
+[[entry]]
+key = "tabs.results_msg_statement_result"
+zh = "语句 {statement} · 结果 {result}"
+en = "Statement {statement} · Result {result}"
+status = "done"
+
+[[entry]]
+key = "tabs.results_msg_undelivered"
+zh = "> 已执行，服务端未返回逐语句结果"
+en = "> Executed. Individual statement result unavailable."
+status = "done"
+
+[[entry]]
+key = "tabs.results_msg_cancelled"
+zh = "> 执行已取消，逐语句结论未知"
+en = "> Execution cancelled. Individual statement outcomes are unknown."
+status = "done"
+
+[[entry]]
+key = "tabs.results_msg_unconfirmed"
+zh = "> 执行结论尚未确认"
+en = "> Execution outcome unconfirmed."
+status = "done"
+
+[[entry]]
+key = "tabs.results_msg_warning"
+zh = "> Warning: {warning}"
+en = "> Warning: {warning}"
 status = "done"
