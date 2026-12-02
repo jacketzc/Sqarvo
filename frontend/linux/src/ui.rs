@@ -529,6 +529,12 @@ pub fn activate(app: &adw::Application) {
             if !close_confirmed.get()
                 && let Some(workspace) = state.workspace.borrow().clone()
             {
+                if workspace.tabs.has_query_write_in_flight() {
+                    workspace
+                        .status()
+                        .set_sql_summary(l10n::t("tabs.query_apply_busy"));
+                    return glib::Propagation::Stop;
+                }
                 let dirty = workspace.tabs.dirty_tab_summaries();
                 let sql = workspace.tabs.unsaved_sql_tabs();
                 let active = workspace.tabs.active_close_titles();
@@ -976,19 +982,6 @@ pub fn activate(app: &adw::Application) {
                             .tabs
                             .on_tab_lost(&tab_id, &reason, transaction_unconfirmed);
                         eprintln!("[tabs] 标签 {tab_id} 会话失效：{reason}");
-                    }
-                }
-                Event::QueryEdit {
-                    tab_id,
-                    session_id,
-                    ordinal,
-                    result,
-                } => {
-                    let workspace = events_state.workspace.borrow().as_ref().cloned();
-                    if let Some(workspace) = workspace {
-                        workspace
-                            .tabs
-                            .route_query_edit(&tab_id, &session_id, ordinal, result);
                     }
                 }
                 Event::Query {
@@ -2416,8 +2409,13 @@ fn apply_tab_status(
             can_execute,
             bound,
             row_ops,
+            selection,
+            detail,
+            detail_row,
         } => {
-            shell.status().show_query_ops(row_ops);
+            shell
+                .status()
+                .show_query_ops(row_ops, *selection, *detail, *detail_row);
             shell.status().set_sql_summary(
                 summary
                     .as_deref()

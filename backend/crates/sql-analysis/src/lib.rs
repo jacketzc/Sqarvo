@@ -1,4 +1,7 @@
 //! Bounded SQL editing analysis. Byte ranges refer to the original UTF-8 source.
+mod direct_projection;
+pub use direct_projection::DirectProjection;
+
 use sqlparser::{
     ast::Statement,
     dialect::{AnsiDialect, Dialect, MySqlDialect, SQLiteDialect},

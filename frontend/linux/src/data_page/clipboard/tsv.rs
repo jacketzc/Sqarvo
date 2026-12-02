@@ -1,14 +1,14 @@
 //! The table grid's bounded, lossless text clipboard format.
 
-pub(super) const MAX_BYTES: usize = 1024 * 1024;
-pub(super) const MAX_ROWS: usize = 500;
-pub(super) const MAX_COLUMNS: usize = 128;
-pub(super) const MAX_CELLS: usize = 4096;
+pub(crate) const MAX_BYTES: usize = 1024 * 1024;
+pub(crate) const MAX_ROWS: usize = 500;
+pub(crate) const MAX_COLUMNS: usize = 128;
+pub(crate) const MAX_CELLS: usize = 4096;
 pub(super) const MAX_FIELD: usize = 64 * 1024;
 const NULL: &str = r"\N";
 
 #[derive(Debug, PartialEq, Eq)]
-pub(super) enum Error {
+pub(crate) enum Error {
     Bytes,
     Shape,
     FieldSize,
@@ -17,7 +17,7 @@ pub(super) enum Error {
 }
 
 impl Error {
-    pub(super) fn message(self) -> String {
+    pub(crate) fn message(self) -> String {
         crate::l10n::t(match self {
             Self::Bytes => "data_page.clipboard_bytes",
             Self::Shape => "data_page.clipboard_shape",
@@ -29,7 +29,7 @@ impl Error {
     }
 }
 
-pub(super) fn check_shape(rows: usize, columns: usize) -> Result<(), Error> {
+pub(crate) fn check_shape(rows: usize, columns: usize) -> Result<(), Error> {
     if rows > MAX_ROWS || columns > MAX_COLUMNS || rows.saturating_mul(columns) > MAX_CELLS {
         return Err(Error::Shape);
     }
@@ -37,18 +37,18 @@ pub(super) fn check_shape(rows: usize, columns: usize) -> Result<(), Error> {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub(super) struct Field {
+pub(crate) struct Field {
     text: String,
     quoted: bool,
 }
 
 impl Field {
-    pub(super) fn value(&self) -> Option<&str> {
+    pub(crate) fn value(&self) -> Option<&str> {
         (self.quoted || self.text != NULL).then_some(self.text.as_str())
     }
 }
 
-pub(super) fn append_field(
+pub(crate) fn append_field(
     output: &mut String,
     separator: &str,
     value: Option<&str>,
@@ -119,7 +119,7 @@ fn parse_field(input: &[u8], cursor: &mut usize) -> Result<Field, Error> {
     Ok(Field { text, quoted })
 }
 
-pub(super) fn parse(input: &[u8]) -> Result<Vec<Vec<Field>>, Error> {
+pub(crate) fn parse(input: &[u8]) -> Result<Vec<Vec<Field>>, Error> {
     if input.len() > MAX_BYTES {
         return Err(Error::Bytes);
     }

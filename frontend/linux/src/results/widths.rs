@@ -107,7 +107,13 @@ impl ResultsView {
             let last = store
                 .row_at(store.rows_len().saturating_sub(1))
                 .map_or(0, |row| row.number);
-            let width = grid_style::row_number_width(&self.grid, &metrics(), [last.to_string()]);
+            let labels = [
+                last.to_string(),
+                format!("●{last}"),
+                format!("×{last}"),
+                format!("!{last}"),
+            ];
+            let width = grid_style::row_number_width(&self.grid, &metrics(), labels);
             if column.fixed_width() != width {
                 column.set_fixed_width(width);
             }

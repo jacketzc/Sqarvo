@@ -35,6 +35,7 @@ use crate::l10n;
 use crate::layout::{Gap, gap, metrics};
 
 mod columns;
+mod grid;
 mod messages;
 mod widths;
 
@@ -45,6 +46,7 @@ mod row_store {
     #[derive(Default)]
     pub struct RowStore {
         pub rows: RefCell<Vec<Rc<RowView>>>,
+        pub(super) insert: RefCell<Option<(usize, glib::Object)>>,
         pub(super) widths: RefCell<widths::ResultWidths>,
         pub(super) visibility: RefCell<ColumnVisibility>,
         /// 惰性创建的 `BoxedAnyObject` 缓存：同一位置必须返回同一个对象（选择状态依赖身份）。
@@ -66,11 +68,18 @@ mod row_store {
         }
 
         fn n_items(&self) -> u32 {
-            u32::try_from(self.rows.borrow().len()).unwrap_or(u32::MAX)
+            u32::try_from(self.rows.borrow().len() + usize::from(self.insert.borrow().is_some()))
+                .unwrap_or(u32::MAX)
         }
 
         fn item(&self, position: u32) -> Option<glib::Object> {
-            let index = usize::try_from(position).ok()?;
+            let position = position as usize;
+            if let Some((index, object)) = self.insert.borrow().as_ref()
+                && position == *index
+            {
+                return Some(object.clone());
+            }
+            let index = self.obj().raw_index(position)?;
             let row = self.rows.borrow().get(index).cloned()?;
             let mut items = self.items.borrow_mut();
             if items.len() <= index {
@@ -121,59 +130,48 @@ impl RowStore {
         self.imp().rows.borrow().len()
     }
 
-    /// 换掉一行（编辑后用当前值重绘；通知只用一次 `items_changed`）。
-    pub fn replace(&self, index: usize, row: RowView) {
-        let replaced = {
-            let mut rows = self.imp().rows.borrow_mut();
-            match rows.get_mut(index) {
-                Some(slot) => {
-                    *slot = Rc::new(row);
-                    true
-                }
-                None => false,
+    /// Update a confirmed baseline; the grid invalidates all touched rows after settlement.
+    pub(crate) fn replace(&self, index: usize, row: RowView) {
+        if let Some(slot) = self.imp().rows.borrow_mut().get_mut(index) {
+            *slot = Rc::new(row);
+        }
+    }
+
+    fn raw_index(&self, index: usize) -> Option<usize> {
+        match self.insert_index() {
+            Some(insert) if index == insert => None,
+            Some(insert) if index > insert => Some(index - 1),
+            _ => Some(index),
+        }
+    }
+
+    fn visible_index(&self, index: usize) -> usize {
+        index + usize::from(self.insert_index().is_some_and(|insert| insert <= index))
+    }
+
+    pub(crate) fn invalidate(&self, index: usize) {
+        if index < self.rows_len() {
+            if let Some(item) = self.imp().items.borrow_mut().get_mut(index) {
+                *item = None;
             }
-        };
-        if !replaced {
-            return;
+            self.items_changed(self.visible_index(index) as u32, 1, 1);
         }
-        // 同一位置必须换一个新对象：`BoxedAnyObject` 的身份参与选择状态。
-        self.imp().items.borrow_mut()[index] = None;
-        self.items_changed(index as u32, 1, 1);
     }
 
-    /// 追加一行（新行草稿的占位行）。
-    pub fn push(&self, row: RowView) -> usize {
-        let index = self.rows_len();
-        self.append(std::iter::once(row));
-        index
+    fn insert_index(&self) -> Option<usize> {
+        self.imp().insert.borrow().as_ref().map(|(index, _)| *index)
     }
 
-    /// 删掉最后一行（放弃新行草稿时用）。
-    pub fn pop(&self) -> Option<Rc<RowView>> {
-        let removed = {
-            let mut rows = self.imp().rows.borrow_mut();
-            rows.pop()
-        };
-        if removed.is_some() {
-            let len = self.rows_len();
-            self.imp().items.borrow_mut().pop();
-            self.items_changed(len as u32, 1, 0);
-        }
-        removed
+    fn put_insert(&self, index: usize, row: RowView) {
+        let object = glib::BoxedAnyObject::new(Rc::new(row)).upcast();
+        let replaced = self.imp().insert.replace(Some((index, object))).is_some();
+        self.items_changed(index as u32, u32::from(replaced), 1);
     }
 
-    /// 整表换一批行（编辑后重绘用）：只发一次 `items_changed`。
-    pub fn replace_all(&self, rows: Vec<RowView>) {
-        let old_len = self.rows_len();
-        let new_len = rows.len();
-        {
-            let mut inner = self.imp().rows.borrow_mut();
-            inner.clear();
-            inner.extend(rows.into_iter().map(Rc::new));
+    fn remove_insert(&self) {
+        if let Some((index, _)) = self.imp().insert.take() {
+            self.items_changed(index as u32, 1, 0);
         }
-        self.imp().items.borrow_mut().clear();
-        self.imp().items.borrow_mut().resize(new_len, None);
-        self.items_changed(0, old_len as u32, new_len as u32);
     }
 
     fn imp(&self) -> &row_store::RowStore {
@@ -556,7 +554,8 @@ impl ResultPicker {
 /// remain on its `RowStore`.
 #[derive(Default, Clone)]
 pub(crate) struct ResultPresentation {
-    selection: Option<gtk::Bitset>,
+    selection: crate::data_page::selection::Selection,
+    detail: bool,
     scroll: (f64, f64),
     last_fetch_value: f64,
     last_fetch_loaded: u64,
@@ -640,8 +639,7 @@ pub struct ResultsView {
     edits_suspended: Cell<bool>,
     result_revision: Cell<u64>,
     edit: RefCell<Option<Rc<crate::result_edit::ResultEdit>>>,
-    /// 新行草稿占位行在网格里的下标（`None` = 没有新行）。
-    insert_row: Cell<Option<usize>>,
+    interaction: grid::Interaction,
     /// 行选中变化：状态栏「删除行」的可用性随它变化（v0.2.5）。
     on_selection_changed: RefCell<Option<Rc<dyn Fn()>>>,
     /// 编辑态圆点（有未提交更改时亮起）。
@@ -650,9 +648,6 @@ pub struct ResultsView {
     /// 圆点当前是否亮着（只在变化时打日志）。
     dot_on: Cell<bool>,
 }
-
-/// 编辑后整表重绘的行数上限：超过它只重绘被改的那一行（避免几十万行时逐行重建）。
-const RELOAD_ROW_LIMIT: usize = 5_000;
 
 impl ResultsView {
     /// 构建结果区；`on_fetch` 在接近末尾时被调用。
@@ -762,19 +757,9 @@ impl ResultsView {
         let grid = grid_style::view(selection.clone());
         let column_picker = columns::column_picker();
         column_picker.set_parent(&grid);
-        // ESC 取消行选中（v0.2.5）：与表数据页同一行为，不劫持其它键。
-        {
-            let selection = selection.clone();
-            let keys = gtk::EventControllerKey::new();
-            keys.connect_key_pressed(move |_, keyval, _, _| {
-                if keyval == gtk::gdk::Key::Escape {
-                    selection.unselect_all();
-                    return glib::Propagation::Stop;
-                }
-                glib::Propagation::Proceed
-            });
-            grid.add_controller(keys);
-        }
+        grid.update_property(&[gtk::accessible::Property::Label(l10n::t(
+            "tabs.results_grid_a11y",
+        ))]);
 
         // 与数据页同一口径：宽结果集的横向滚动条不能因 overlay 自动淡出而失去
         // 回到左侧的入口（workspace-model §6）。
@@ -782,7 +767,8 @@ impl ResultsView {
         let stack = gtk::Stack::new();
         stack.set_vexpand(true);
         stack.add_named(&placeholder, Some("placeholder"));
-        stack.add_named(&grid_style::frame(&scroll), Some("grid"));
+        let interaction = grid::Interaction::new(&scroll);
+        stack.add_named(interaction.widget(), Some("grid"));
         stack.set_visible_child_name("placeholder");
 
         // ---- #231：消息页与摘要页 ----------------------------------------
@@ -963,7 +949,7 @@ impl ResultsView {
             edits_suspended: Cell::new(false),
             result_revision: Cell::new(0),
             edit: RefCell::new(None),
-            insert_row: Cell::new(None),
+            interaction,
             on_selection_changed: RefCell::new(None),
             status_dot,
             status_dot_core,
@@ -990,18 +976,6 @@ impl ResultsView {
         view.sync_tab_buttons();
         view.reapply_toolbar_metrics();
 
-        // 行选中变化只用于「删除行」的可用性：把信号转给状态栏刷新。
-        view.selection.connect_selection_changed({
-            let weak = Rc::downgrade(&view);
-            move |_, _, _| {
-                if let Some(view) = weak.upgrade()
-                    && let Some(callback) = view.on_selection_changed.borrow().as_ref()
-                {
-                    callback();
-                }
-            }
-        });
-
         view.connect_scroll_prefetch(&scroll);
         view.connect_column_picker();
         let weak = Rc::downgrade(&view);
@@ -1026,6 +1000,7 @@ impl ResultsView {
             });
         });
 
+        view.connect_grid_interaction();
         view.set_state(RunState::Idle, 0, false, None);
         view
     }
@@ -1282,51 +1257,30 @@ impl ResultsView {
     /// 脏行底色 / 删除线 / 新行占位立刻正确，回到首行避免停在半屏残影的位置。
     /// 只发一次 `items_changed`（`replace_all`），不做逐行通知。
     pub fn reload_from_draft(&self) {
-        let Some(edit) = self.edit() else {
-            return;
-        };
-        let total = self.store.borrow().rows_len();
-        let mut rows = Vec::with_capacity(total);
-        for index in 0..total {
-            if self.insert_row.get() == Some(index) {
-                rows.push(self.placeholder_row(&edit, index));
-            } else if let Some(view) = edit.row_view(index) {
-                rows.push(view);
-            }
+        if let Some(edit) = self.edit() {
+            self.after_batch(&edit.dirty_indices());
         }
-        if !rows.is_empty() {
-            self.store.borrow().replace_all(rows);
-        }
-        self.grid
-            .scroll_to(0, None, gtk::ListScrollFlags::NONE, None);
     }
 
-    /// 一次编辑之后的重绘入口：小结果集整表重绘 + 回到首行，大结果集只重绘这一行
-    /// （整表重绘在几十万行时成本不可接受，但仍回到首行——用户要的是「回到开始位置」）。
     pub fn after_edit(&self, row: usize) {
-        if self.store.borrow().rows_len() <= RELOAD_ROW_LIMIT {
-            self.reload_from_draft();
-        } else {
-            self.refresh_row(row);
-            self.grid
-                .scroll_to(0, None, gtk::ListScrollFlags::NONE, None);
-        }
-        self.sync_edit_dot();
+        self.after_batch(&[row]);
     }
 
-    /// 一次批量变更（提交 / 放弃 / 多行标删）之后的重绘：小结果集整表重绘 + 回到首行，
-    /// 大结果集只重绘 `touched` 里的行（仍然回到首行）。
     pub fn after_batch(&self, touched: &[usize]) {
-        if self.store.borrow().rows_len() <= RELOAD_ROW_LIMIT {
-            self.reload_from_draft();
-        } else {
-            for row in touched {
-                self.refresh_row(*row);
+        let store = self.row_store();
+        self.with_native_selection_blocked(|| {
+            for &row in touched {
+                store.invalidate(row);
             }
-            self.grid
-                .scroll_to(0, None, gtk::ListScrollFlags::NONE, None);
-        }
+        });
+        self.sync_insert();
+        self.refresh_detail();
+        self.sync_native_rows();
         self.sync_edit_dot();
+        if self.edit().is_some_and(|edit| edit.take_history_evicted()) {
+            self.set_detail(l10n::t("data_page.undo_limit"));
+        }
+        self.notify_state_changed();
     }
 
     /// 通知外部「页面内的可编辑状态变了」（状态栏据此重算按钮可用性）。
@@ -1338,7 +1292,8 @@ impl ResultsView {
 
     /// 清空行选中（ESC）。
     pub fn clear_selection(&self) {
-        self.selection.unselect_all();
+        self.interaction.mixed.borrow_mut().clear();
+        self.publish_selection();
     }
 
     /// 编辑态圆点：有未提交的更改（含新行）时亮起，口径与表工具条一致。
@@ -1394,10 +1349,28 @@ impl ResultsView {
     /// 选中行下标（删除按选中集）。
     #[must_use]
     pub fn selected_rows(&self) -> Vec<usize> {
-        (0..self.selection.n_items())
-            .filter(|position| self.selection.is_selected(*position))
-            .filter_map(|position| usize::try_from(position).ok())
+        let store = self.row_store();
+        self.interaction
+            .mixed
+            .borrow()
+            .selected_rows()
+            .filter_map(|position| store.raw_index(position))
             .collect()
+    }
+
+    pub(crate) fn delete_available(&self) -> bool {
+        let Some(edit) = self.edit().filter(|_| !self.edits_suspended()) else {
+            return false;
+        };
+        let store = self.row_store();
+        let mixed = self.interaction.mixed.borrow();
+        let mut rows = mixed.selected_rows().peekable();
+        rows.peek().is_some()
+            && rows.all(|position| {
+                store
+                    .raw_index(position)
+                    .is_some_and(|row| edit.can_delete_row(row))
+            })
     }
 
     /// 启用编辑态（单表结果、终态、主键齐全时由 SQL 页调用）。
@@ -1425,233 +1398,188 @@ impl ResultsView {
         self.sync_edit_dot();
     }
 
-    /// 追加「新行」占位行（`+` 的入口；返回占位行下标）。
-    pub fn begin_insert_row(&self) -> Result<usize, String> {
-        let Some(edit) = self.edit() else {
+    pub fn begin_insert_row(self: &Rc<Self>) -> Result<usize, String> {
+        let Some(edit) = self.edit().filter(|_| !self.edits_suspended()) else {
             return Err(l10n::t("tabs.results_insert_not_single").to_owned());
         };
-        if !edit.can_insert() {
-            return Err(l10n::t("tabs.results_insert_dirty_exists").to_owned());
-        }
         edit.begin_insert()?;
-        let index = self.store.borrow().rows_len();
-        let row = self.placeholder_row(&edit, index);
-        let index = self.store.borrow().push(row);
-        self.insert_row.set(Some(index));
-        self.size_row_number();
-        eprintln!("[query] 新行草稿：第 {} 行（占位）", index + 1);
+        self.sync_insert();
+        let index = self
+            .insert_row_index()
+            .ok_or_else(|| l10n::t("data_page.stale_edit_target").to_owned())?;
+        self.settle_scroll_layout();
+        self.grid
+            .scroll_to(index as u32, None, gtk::ListScrollFlags::NONE, None);
         Ok(index)
     }
 
-    /// 新行占位行下标（没有新行时 `None`）。
-    #[must_use]
     pub fn insert_row_index(&self) -> Option<usize> {
-        self.insert_row.get()
+        self.store.borrow().insert_index()
     }
 
-    /// 去掉新行占位行（放弃 / 提交成功后调用）。
     pub fn remove_insert_row(&self) {
-        if self.insert_row.take().is_some() {
-            self.store.borrow().pop();
+        let store = self.row_store();
+        if let Some(index) = store.insert_index() {
+            self.interaction.mixed.borrow_mut().remove_row(index);
+            self.with_native_selection_blocked(|| store.remove_insert());
+            self.publish_selection();
             self.size_row_number();
         }
     }
 
-    /// 占位行（所有列显示「（默认）」）。
-    fn placeholder_row(&self, edit: &Rc<crate::result_edit::ResultEdit>, index: usize) -> RowView {
-        let mut cells = Vec::with_capacity(edit.columns.len());
-        let mut values = Vec::with_capacity(edit.columns.len());
-        for column in 0..edit.columns.len() {
-            if let Some(view) = edit.insert_cell_view(column) {
-                cells.push(CellView {
-                    text: view.text,
-                    style: CellStyle::Normal,
-                    tooltip: view.tooltip,
-                    truncated: false,
-                });
-                values.push(crate::table_data::null_value());
-            }
-        }
-        RowView {
-            // 行号按**位置**算：占位行是第 index+1 行（不读 store 长度，重绘时才不漂移）。
-            number: index as u64 + 1,
-            cells,
-            values,
-        }
-    }
-
-    /// 编辑后按当前值重绘一行（含占位行）。
-    pub fn refresh_row(&self, row: usize) {
-        self.sync_edit_dot();
-        if self.insert_row.get() == Some(row) {
-            if let Some(edit) = self.edit() {
-                let placeholder = self.placeholder_row(&edit, row);
-                self.store.borrow().replace(row, placeholder);
-            }
+    fn sync_insert(&self) {
+        let Some(edit) = self.edit().filter(|edit| edit.has_insert()) else {
+            self.remove_insert_row();
             return;
-        }
-        if let Some(edit) = self.edit()
-            && let Some(view) = edit.row_view(row)
-        {
-            self.store.borrow().replace(row, view);
-        }
+        };
+        let store = self.row_store();
+        let index = store.insert_index().unwrap_or_else(|| {
+            self.interaction.mixed.borrow_mut().append_rows(1);
+            store.rows_len()
+        });
+        let cells = (0..edit.columns.len())
+            .filter_map(|column| edit.insert_cell_view(column))
+            .map(|view| CellView {
+                text: view.text,
+                style: CellStyle::Normal,
+                tooltip: view.tooltip,
+                truncated: false,
+            })
+            .collect();
+        self.with_native_selection_blocked(|| {
+            store.put_insert(
+                index,
+                RowView {
+                    number: 0,
+                    cells,
+                    values: Vec::new(),
+                },
+            );
+        });
+        self.size_row_number();
     }
 
-    /// 双击单元格 → 编辑器（与数据网格共用同一份 UI）。
     pub(crate) fn suspend_edits(&self, suspended: bool) {
         self.edits_suspended.set(suspended);
     }
 
-    fn open_cell_editor_at(self: &Rc<Self>, row: usize, column: usize, anchor: &gtk::Widget) {
-        if self.edits_suspended.get() {
-            return;
-        }
-        let Some(edit) = self.edit() else {
-            return;
-        };
-        let is_insert = self.insert_row.get() == Some(row);
-        let (is_insert_draft, initial, is_null) = if is_insert {
-            let Some(view) = edit.insert_cell_view(column) else {
-                return;
-            };
-            (
-                true,
-                if view.hint { String::new() } else { view.text },
-                false,
-            )
-        } else {
-            let Some(values) = edit.current_values(row) else {
-                return;
-            };
-            let Some(value) = values.get(column) else {
-                return;
-            };
-            let null = crate::proto::common::v1::ValueKind::try_from(value.kind)
-                == Ok(crate::proto::common::v1::ValueKind::Null);
-            (false, crate::table_data::edit_text(value), null)
-        };
-        let Some(column_meta) = edit.columns.get(column) else {
-            return;
-        };
-        let nullable = column_meta.nullable;
-        // 在 edit 被闭包移动之前取出选择器字段类型（Copy，不借用 edit）。
-        let field = crate::table_data::DateTimeField::for_column(column_meta);
-        // 标题模板：编辑态与数据网格同一句（复用 data_page.editor_title），
-        // 新行草稿态是结果区自己的句式（「新行 列名 · 类型」，无前置间隔点）。
-        let title = if is_insert_draft {
-            l10n::tf(
-                "tabs.results_editor_insert_title",
-                &[
-                    ("column_name", column_meta.name.clone()),
-                    ("type_label", column_meta.type_label.clone()),
-                ],
-            )
-        } else {
-            l10n::tf(
-                "data_page.editor_title",
-                &[
-                    ("column_name", column_meta.name.clone()),
-                    ("type_label", column_meta.type_label.clone()),
-                ],
-            )
-        };
-        let page = Rc::clone(self);
-        let on_apply: Rc<dyn Fn(Option<String>) -> Result<(), String>> =
-            Rc::new(move |value: Option<String>| {
-                if page.edits_suspended.get()
-                    || page
-                        .edit()
-                        .is_none_or(|current| !Rc::ptr_eq(&current, &edit))
-                {
-                    return Err(l10n::t("tabs.query_execute_context_unavailable").to_owned());
-                }
-                if is_insert {
-                    match value {
-                        None => edit.set_insert_null(column)?,
-                        Some(text) => edit.set_insert_text(column, &text)?,
-                    }
-                } else {
-                    match value {
-                        None => edit.set_null(row, column)?,
-                        Some(text) => edit.set_text(row, column, &text)?,
-                    }
-                }
-                page.after_edit(row);
-                // 首次编辑也必须立刻让状态栏亮起 ✓（用户反馈：第一次改值按钮不变）。
-                page.notify_state_changed();
-                Ok(())
-            });
-        crate::data_page::open_cell_editor(
-            anchor, &title, &initial, is_null, nullable, field, on_apply,
-        );
+    pub(crate) fn edits_suspended(&self) -> bool {
+        self.edits_suspended.get()
     }
 
-    /// 结果区单元格工厂：绑定文本 + 脏行样式 + 双击进入编辑（只读结果里双击不做事）。
-    fn cell_factory(self: &Rc<Self>, column_index: usize) -> gtk::SignalListItemFactory {
+    fn cell_factory(self: &Rc<Self>, column: Option<usize>) -> gtk::SignalListItemFactory {
         let factory = gtk::SignalListItemFactory::new();
+        factory.connect_setup(move |_, item| {
+            if let Some(item) = item.downcast_ref::<gtk::ListItem>() {
+                let label = if column.is_some() {
+                    grid_style::value_label()
+                } else {
+                    grid_style::number_label()
+                };
+                let host = gtk::Overlay::builder().child(&label).build();
+                item.set_child(Some(&host));
+            }
+        });
         let page = Rc::downgrade(self);
         factory.connect_bind(move |_, item| {
-            let Some(item) = item.downcast_ref::<gtk::ListItem>() else {
+            let (Some(page), Some(item)) = (page.upgrade(), item.downcast_ref::<gtk::ListItem>())
+            else {
                 return;
             };
             let (Some(label), Some(boxed)) = (
-                item.child().and_downcast::<gtk::Label>(),
+                item.child()
+                    .and_downcast::<gtk::Overlay>()
+                    .and_then(|host| host.child().and_downcast::<gtk::Label>()),
                 item.item().and_downcast::<glib::BoxedAnyObject>(),
             ) else {
                 return;
             };
             let row = boxed.borrow::<Rc<RowView>>();
-            let Some(cell) = row.cells.get(column_index) else {
-                return;
-            };
             let index = item.position() as usize;
-            let (dirty, deleted) = page.upgrade().map_or((false, false), |page| {
-                if page.insert_row.get() == Some(index) {
-                    (true, false)
-                } else {
-                    page.edit().and_then(|edit| edit.row_flags(index)).map_or(
-                        (false, false),
-                        |(deleted, fields)| {
-                            (fields.get(column_index).copied().unwrap_or(false), deleted)
-                        },
-                    )
+            let raw = page.store.borrow().raw_index(index);
+            let edit = page.edit();
+            let flags = raw.and_then(|index| edit.as_ref()?.row_flags(index));
+            if let Some(column) = column {
+                let overlay = raw.and_then(|index| edit.as_ref()?.display_cell(index, column));
+                if let Some(cell) = overlay.as_ref().or_else(|| row.cells.get(column)) {
+                    let dirty = raw.is_none()
+                        || flags.as_ref().is_some_and(|(_, fields)| {
+                            fields.get(column).copied().unwrap_or(false)
+                        });
+                    let deleted = flags.as_ref().is_some_and(|(deleted, _)| *deleted);
+                    grid_style::bind_value(&label, cell, dirty, deleted);
                 }
-            });
-            grid_style::bind_value(&label, cell, dirty, deleted);
-        });
-        factory.connect_unbind(|_, item| {
-            if let Some(label) = item
-                .downcast_ref::<gtk::ListItem>()
-                .and_then(gtk::ListItem::child)
-                .and_downcast::<gtk::Label>()
-            {
-                grid_style::reset_value(&label);
+            } else {
+                // Recycled labels also pass through reset_value during unbind.
+                label.set_xalign(1.0);
+                let number = row.number;
+                let removed = raw
+                    .is_some_and(|index| edit.as_ref().is_some_and(|edit| edit.is_removed(index)));
+                let (text, key, class) = if raw.is_none() {
+                    (
+                        "+".to_owned(),
+                        "data_page.row_insert_tooltip",
+                        "sqarvo-dirty",
+                    )
+                } else if removed {
+                    (
+                        format!("!{number}"),
+                        "data_page.row_removed_tooltip",
+                        "sqarvo-deleted",
+                    )
+                } else if flags.as_ref().is_some_and(|(deleted, _)| *deleted) {
+                    (
+                        format!("×{number}"),
+                        "data_page.row_deleted_tooltip",
+                        "sqarvo-deleted",
+                    )
+                } else if flags
+                    .as_ref()
+                    .is_some_and(|(_, fields)| fields.contains(&true))
+                {
+                    (
+                        format!("●{number}"),
+                        "data_page.row_dirty_tooltip",
+                        "sqarvo-dirty",
+                    )
+                } else {
+                    (number.to_string(), "", "")
+                };
+                label.set_text(&text);
+                if !key.is_empty() {
+                    let tip = if raw.is_none() {
+                        l10n::t(key).to_owned()
+                    } else {
+                        l10n::tf(key, &[("number", number.to_string())])
+                    };
+                    label.set_tooltip_text(Some(&tip));
+                    label.update_property(&[gtk::accessible::Property::Description(&tip)]);
+                    label.add_css_class(class);
+                }
+            }
+            let mut mixed = page.interaction.mixed.borrow_mut();
+            if let Some(target) = mixed.capture(index, column) {
+                mixed.bind(&label, target);
+                drop(mixed);
+                page.mount_inline(target, &label, false);
             }
         });
         let page = Rc::downgrade(self);
-        factory.connect_setup(move |_, item| {
-            let Some(item) = item.downcast_ref::<gtk::ListItem>() else {
-                return;
-            };
-            let label = grid_style::value_label();
-            item.set_child(Some(&label));
-            let page = page.clone();
-            let item = item.downgrade();
-            let gesture = gtk::GestureClick::new();
-            gesture.set_button(1);
-            gesture.connect_pressed(move |gesture, presses, _, _| {
-                if presses < 2 {
-                    return;
+        factory.connect_unbind(move |_, item| {
+            if let Some(label) = item
+                .downcast_ref::<gtk::ListItem>()
+                .and_then(gtk::ListItem::child)
+                .and_downcast::<gtk::Overlay>()
+                .and_then(|host| host.child().and_downcast::<gtk::Label>())
+            {
+                if let Some(page) = page.upgrade() {
+                    page.unbind_inline(&label);
+                    page.interaction.mixed.borrow_mut().unbind(&label);
                 }
-                let (Some(page), Some(item), Some(anchor)) =
-                    (page.upgrade(), item.upgrade(), gesture.widget())
-                else {
-                    return;
-                };
-                gesture.set_state(gtk::EventSequenceState::Claimed);
-                page.open_cell_editor_at(item.position() as usize, column_index, &anchor);
-            });
-            label.add_controller(gesture);
+                grid_style::reset_value(&label);
+                label.remove_css_class("sqarvo-dirty");
+                label.remove_css_class("sqarvo-deleted");
+            }
         });
         factory
     }
@@ -1661,16 +1589,7 @@ impl ResultsView {
         self.state.get()
     }
 
-    /// 已加载的行（编辑态建立时的初始行）。
-    #[must_use]
-    pub fn loaded_rows(&self) -> Vec<RowView> {
-        (0..self.store.borrow().rows_len())
-            .filter_map(|index| self.store.borrow().row_at(index))
-            .map(|row| (*row).clone())
-            .collect()
-    }
-
-    /// 列视图（名字 + 类型标签）。
+    /// Result metadata in projection order.
     #[must_use]
     pub fn column_views(&self) -> Vec<ColumnView> {
         self.column_views.borrow().clone()
@@ -1720,16 +1639,24 @@ impl ResultsView {
         self.settle_scroll_layout();
         self.fetch_requested.set(false);
         self.last_pause.set(None);
+        self.clear_grid_transients();
+        self.interaction.detail_active.set(false);
+        self.interaction.reset_detail();
+        self.interaction
+            .mixed
+            .borrow_mut()
+            .reset_rows(store.n_items() as usize);
         let old = self.store.replace(store);
-        self.selection.set_model(Some(&*self.store.borrow()));
+        self.with_native_selection_blocked(|| {
+            self.selection.set_model(Some(&*self.store.borrow()));
+        });
         old
     }
 
-    /// 结果切走前保留选中行及滚动状态。压缩位集避免逐行扫描或复制。
     pub(crate) fn capture_presentation(&self) -> ResultPresentation {
-        let selection = self.selection.selection();
         ResultPresentation {
-            selection: (!selection.is_empty()).then(|| selection.copy()),
+            selection: self.interaction.mixed.borrow().save_selection(),
+            detail: self.interaction.detail_active.get(),
             scroll: self.pending_scroll.get().unwrap_or_else(|| {
                 (
                     self.grid.hadjustment().map_or(0.0, |adj| adj.value()),
@@ -1741,18 +1668,17 @@ impl ResultsView {
         }
     }
 
-    /// 换入对应结果行模型后恢复选中和滚动。后台追加不改变已有行下标。
     pub(crate) fn restore_presentation(self: &Rc<Self>, presentation: &ResultPresentation) {
         self.last_fetch_value.set(presentation.last_fetch_value);
         self.last_fetch_loaded.set(presentation.last_fetch_loaded);
         self.pending_scroll.set(Some(presentation.scroll));
         self.settle_scroll_layout();
-        if let Some(selection) = &presentation.selection {
-            self.selection.set_selection(
-                selection,
-                &gtk::Bitset::new_range(0, self.selection.n_items()),
-            );
-        }
+        self.interaction
+            .mixed
+            .borrow_mut()
+            .restore_selection(&presentation.selection);
+        self.interaction.detail_active.set(presentation.detail);
+        self.publish_selection();
     }
 
     /// 在接近结果底部时请求读取，返回是否已接受这次读取。
@@ -1839,7 +1765,8 @@ impl ResultsView {
 
     /// Let native result and export menus handle Escape before query actions.
     pub(crate) fn owns_transient_input(&self) -> bool {
-        self.result_picker.popover.is_mapped()
+        self.interaction.owns_input()
+            || self.result_picker.popover.is_mapped()
             || self.messages.owns_find_input()
             || self.column_picker.is_mapped()
             || self
@@ -1903,7 +1830,9 @@ impl ResultsView {
 
     /// 按位置取一行（导出按需读取；调用方只读）。
     pub fn row_at(&self, index: usize) -> Option<Rc<RowView>> {
-        self.store.borrow().row_at(index)
+        self.edit()
+            .and_then(|edit| edit.row_view(index))
+            .or_else(|| self.store.borrow().row_at(index))
     }
 
     /// 已加载行里被服务端截断的单元格数。
@@ -1933,10 +1862,7 @@ impl ResultsView {
     ///
     /// 只读一行，不实例化 widget：验收断言比对的是界面真实持有的行数据。
     pub fn first_cell_text(&self) -> Option<String> {
-        let item = self.store.borrow().item(0)?;
-        let boxed = item.downcast::<glib::BoxedAnyObject>().ok()?;
-        let row = boxed.borrow::<Rc<RowView>>().clone();
-        drop(boxed);
+        let row = self.row_at(0)?;
         row.cells.first().map(|cell| cell.text.clone())
     }
 
@@ -2081,14 +2007,14 @@ impl ResultsView {
         self.column_views.replace(columns.to_vec());
 
         // 行号列：跨批次连续，便于对照「已加载到第几行」。
-        let number_column = gtk::ColumnViewColumn::new(Some("#"), Some(number_factory()));
+        let number_column = gtk::ColumnViewColumn::new(Some("#"), Some(self.cell_factory(None)));
         number_column.set_fixed_width(metrics().table_grid_row_number_width);
         number_column.set_resizable(false);
         self.grid.append_column(&number_column);
         self.columns.borrow_mut().push(number_column);
 
         for (index, column) in columns.iter().enumerate() {
-            let factory = self.cell_factory(index);
+            let factory = self.cell_factory(Some(index));
             let title = if column.type_label.is_empty() {
                 column.name.clone()
             } else {
@@ -2117,6 +2043,7 @@ impl ResultsView {
             self.columns.borrow_mut().push(sentinel);
             self.restore_column_widths("restore");
         }
+        self.publish_visible_fields();
         // 追加列时 `GtkColumnView` 会把视图滚到新加的列；结果列每次重跑都重建，
         // 不收回来就会「第二次执行后从最后一列开始」。布局稳定后再兜一次。
         self.scroll_home();
@@ -2128,7 +2055,8 @@ impl ResultsView {
             .set(self.truncated_cells.get() + count_truncated(&rows));
         let empty = rows.is_empty();
         if !empty {
-            self.store.borrow().append(rows);
+            self.interaction.mixed.borrow_mut().append_rows(rows.len());
+            self.with_native_selection_blocked(|| self.store.borrow().append(rows));
             self.size_row_number();
             self.schedule_auto_widths();
         }
@@ -2155,7 +2083,8 @@ impl ResultsView {
         self.truncated_cells
             .set(self.truncated_cells.get() + count_truncated(&rows));
         if !rows.is_empty() {
-            self.store.borrow().append(rows);
+            self.interaction.mixed.borrow_mut().append_rows(rows.len());
+            self.with_native_selection_blocked(|| self.store.borrow().append(rows));
             self.size_row_number();
             self.schedule_auto_widths();
         }
@@ -2364,8 +2293,9 @@ impl ResultsView {
         if u64::from(row) >= self.loaded.get() {
             return false;
         }
+        let index = self.store.borrow().visible_index(row as usize) as u32;
         self.grid
-            .scroll_to(row, None, gtk::ListScrollFlags::NONE, None);
+            .scroll_to(index, None, gtk::ListScrollFlags::NONE, None);
         true
     }
 
@@ -2438,6 +2368,7 @@ impl ResultsView {
 
 impl Drop for ResultsView {
     fn drop(&mut self) {
+        self.clear_grid_transients();
         if self.column_picker.parent().is_some() {
             self.column_picker.unparent();
         }
@@ -2450,28 +2381,6 @@ pub fn count_truncated(rows: &[RowView]) -> u64 {
     rows.iter()
         .map(|row| row.cells.iter().filter(|cell| cell.truncated).count() as u64)
         .sum()
-}
-
-fn number_factory() -> gtk::SignalListItemFactory {
-    let factory = gtk::SignalListItemFactory::new();
-    factory.connect_setup(|_, item| {
-        if let Some(item) = item.downcast_ref::<gtk::ListItem>() {
-            item.set_child(Some(&grid_style::number_label()));
-        }
-    });
-    factory.connect_bind(|_, item| {
-        let Some(item) = item.downcast_ref::<gtk::ListItem>() else {
-            return;
-        };
-        let (Some(label), Some(boxed)) = (
-            item.child().and_downcast::<gtk::Label>(),
-            item.item().and_downcast::<glib::BoxedAnyObject>(),
-        ) else {
-            return;
-        };
-        label.set_text(&boxed.borrow::<Rc<RowView>>().number.to_string());
-    });
-    factory
 }
 
 fn install_css() {

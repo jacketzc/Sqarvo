@@ -460,6 +460,7 @@ impl BackendClient {
             .map_err(|status| failure_from_status(&status))?
             .into_inner();
         Ok(ExecuteOutcome {
+            edit_target: response.edit_target,
             query_id: response.query_id,
             statements: statements_from_proto(&response.statements),
             rows: rows_from_proto(&response.rows, 1),
@@ -519,6 +520,7 @@ impl BackendClient {
 
     /// 释放游标（幂等；未读完的结果集必须调用它，避免后端长期占用驱动游标）。
     pub async fn close_query(&self, query_id: &str) -> Result<(), QueryFailure> {
+        let fault = std::env::var("SQARVO_QA_QUERY_CLOSE").ok();
         let mut client = self.query_service().map_err(local_failure)?;
         let request = CloseQueryRequest {
             query_id: query_id.to_owned(),
@@ -527,6 +529,11 @@ impl BackendClient {
             .await
             .map_err(|_| failure_timeout("关闭查询", QUERY_RPC_TIMEOUT))?
             .map_err(|status| failure_from_status(&status))?;
+        if fault.as_deref() == Some("lost") {
+            let wait = std::time::Duration::from_secs(1);
+            let _ = tokio::time::timeout(wait, std::future::pending::<()>()).await;
+            return Err(failure_timeout("关闭查询", wait));
+        }
         Ok(())
     }
 
@@ -801,6 +808,7 @@ impl BackendClient {
         deletes: Vec<RowDelete>,
         acknowledge_risk: bool,
         query_id: &str,
+        source_query_id: &str,
     ) -> Result<ApplyReport, TableFailure> {
         let mut client = self.table_data_service().map_err(table_local_failure)?;
         let request = ApplyRowChangesRequest {
@@ -813,12 +821,19 @@ impl BackendClient {
             // 客户端生成的批次 ID：服务端据此登记取消令牌，`CancelRowChanges` 用同一个
             // ID 定位（响应里的 `query_id` 必须原样回显）。
             query_id: query_id.to_owned(),
+            source_query_id: source_query_id.to_owned(),
         };
         let response = tokio::time::timeout(QUERY_RPC_TIMEOUT, client.apply_row_changes(request))
             .await
             .map_err(|_| table_timeout("提交行变更"))?
             .map_err(|status| table_failure_from_status(&status))?
             .into_inner();
+        if !query_id.is_empty() && response.query_id != query_id {
+            return Err(TableFailure::Other {
+                code: "query.write_unconfirmed".to_owned(),
+                message: crate::l10n::t("tabs.query_edit_pending_unknown").to_owned(),
+            });
+        }
         Ok(ApplyReport {
             results: response.results,
             total_rows_affected: response.total_rows_affected,

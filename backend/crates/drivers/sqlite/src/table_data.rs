@@ -57,11 +57,11 @@ use sqarvo_common::{Error, ErrorCode, Result};
 use sqarvo_driver_api::{
     BrowseOptions, Cell, ColumnDefault, ColumnMeta, DriverSession, Filter, FilterCondition,
     FilterOperator, InsertOutcome, InsertReport, InsertRow, InsertRowResult, InsertRowsRequest,
-    MetadataProvider, ObjectKind, ObjectRef, PageRequest, PrimaryKey, ReadOnlyReason, Row,
-    RowChange, RowChangeCancel, RowChangeReport, RowChangeRequest, RowChangeResult, RowKey,
-    RowOrder, SortDirection, SortKey, TableDataProvider, TablePage, TotalKind, Value,
-    classify_rows_affected, invalid_change, no_primary_key, read_only_connection, read_only_object,
-    read_only_transaction,
+    MetadataProvider, ObjectKind, ObjectRef, PageRequest, PrimaryKey, QueryWriteGuard,
+    ReadOnlyReason, Row, RowChange, RowChangeCancel, RowChangeReport, RowChangeRequest,
+    RowChangeResult, RowKey, RowOrder, SortDirection, SortKey, TableDataProvider, TablePage,
+    TotalKind, Value, classify_rows_affected, invalid_change, no_primary_key, read_only_connection,
+    read_only_object, read_only_transaction,
 };
 use sqarvo_metadata::{decode_table_cursor, encode_table_cursor};
 use std::fmt::Write as _;
@@ -99,11 +99,13 @@ pub(crate) enum TableDataRequest {
         changes: Vec<RowChange>,
         /// 取消令牌（ADR 0018）：只在行与行之间读取，取消方不取会话执行锁。
         cancel: RowChangeCancel,
+        guard: Option<QueryWriteGuard>,
     },
     /// 插入一批新行（v0.2.2，#85）：列清单只含标识符，值全部走参数绑定。
     Insert {
         object: ObjectRef,
         rows: Vec<InsertRow>,
+        guard: Option<QueryWriteGuard>,
     },
 }
 
@@ -149,18 +151,25 @@ pub(crate) fn handle(
             object,
             changes,
             cancel,
+            guard,
         } => Ok(TableDataReply::Report(apply(
             connection,
             transaction,
             &object,
             &changes,
             &cancel,
+            guard.as_ref(),
         )?)),
-        TableDataRequest::Insert { object, rows } => Ok(TableDataReply::InsertReport(insert(
+        TableDataRequest::Insert {
+            object,
+            rows,
+            guard,
+        } => Ok(TableDataReply::InsertReport(insert(
             connection,
             transaction,
             &object,
             &rows,
+            guard.as_ref(),
         )?)),
     }
 }
@@ -241,6 +250,7 @@ impl TableDataProvider for SqliteSession {
                 object: request.object.clone(),
                 changes,
                 cancel: cancel.clone(),
+                guard: request.query_guard,
             })
             .await?
         {
@@ -271,6 +281,7 @@ impl TableDataProvider for SqliteSession {
             .table_data_call(TableDataRequest::Insert {
                 object: request.object.clone(),
                 rows,
+                guard: request.query_guard,
             })
             .await?
         {
@@ -903,6 +914,7 @@ fn apply(
     object: &ObjectRef,
     changes: &[RowChange],
     cancel: &RowChangeCancel,
+    guard: Option<&QueryWriteGuard>,
 ) -> Result<RowChangeReport> {
     if object.kind != ObjectKind::Table {
         return Err(read_only_object());
@@ -923,7 +935,7 @@ fn apply(
     }
 
     // 先把整批变更编译成「SQL 骨架 + 参数」；参数非法时一条语句都不执行。
-    let plan = EditPlan::new(&qualified, &columns, &primary_key, changes)?;
+    let plan = EditPlan::guarded(&qualified, &columns, &primary_key, changes, guard)?;
 
     match transaction {
         EditTransaction::Aborted => Err(Error::failed_precondition(
@@ -937,7 +949,7 @@ fn apply(
                 .map_err(|error| {
                     map_sqlite_error(error, "Failed to create SQLite line change savepoint")
                 })?;
-            match plan.execute(connection, cancel) {
+            match verify_target(connection, guard).and_then(|()| plan.execute(connection, cancel)) {
                 Ok(execution) if execution.cancelled => {
                     // 取消：回到本批 savepoint，外层事务原样保留（ADR 0018）。
                     rollback_savepoint(connection);
@@ -974,7 +986,7 @@ fn apply(
                 .map_err(|error| {
                     map_sqlite_error(error, "Failed to start the SQLite row change transaction")
                 })?;
-            match plan.execute(connection, cancel) {
+            match verify_target(connection, guard).and_then(|()| plan.execute(connection, cancel)) {
                 Ok(execution) if execution.cancelled => {
                     // 自动提交模式下取消 = 整批回滚：绝不留半批（ADR 0018）。
                     let _ = connection.execute_batch("ROLLBACK");
@@ -998,6 +1010,19 @@ fn apply(
             }
         }
     }
+}
+
+fn verify_target(connection: &Connection, guard: Option<&QueryWriteGuard>) -> Result<()> {
+    if let Some(guard) = guard {
+        crate::query_edit::verify(connection, &guard.target)?;
+        if connection
+            .pragma_query_value(None, "query_only", |r| r.get::<_, bool>(0))
+            .map_err(|error| map_sqlite_error(error, "Could not verify SQLite read-only mode"))?
+        {
+            return Err(read_only_connection());
+        }
+    }
+    Ok(())
 }
 
 /// 回滚到本批的 savepoint 并释放它；失败时只记日志，不掩盖原始错误。
@@ -1056,18 +1081,48 @@ struct EditStep {
     params: Vec<SqlValue>,
     /// 期望影响行数（`0` 已归一化为 1）。
     expected: u64,
+    compare: Option<(String, Vec<SqlValue>)>,
 }
 
 impl EditPlan {
-    fn new(
+    fn guarded(
         table: &str,
         columns: &[ColumnMeta],
         primary_key: &PrimaryKey,
         changes: &[RowChange],
+        guard: Option<&QueryWriteGuard>,
     ) -> Result<Self> {
         let mut steps = Vec::with_capacity(changes.len());
+        if let Some(guard) = guard {
+            guard.validate(changes)?;
+        }
         for (index, change) in changes.iter().enumerate() {
-            steps.push(EditStep::new(table, columns, primary_key, change, index)?);
+            let mut step = EditStep::new(table, columns, primary_key, change, index)?;
+            if let Some(guard) = guard {
+                let original = &guard.originals[index];
+                let mut params = change
+                    .key()
+                    .values
+                    .iter()
+                    .map(bind_cell)
+                    .collect::<Result<Vec<_>>>()?;
+                let mut predicates = Vec::with_capacity(original.len());
+                for value in original {
+                    params.push(bind_cell(&value.value)?);
+                    let column = quote_identifier(&value.column);
+                    let binding = params.len();
+                    predicates.push(format!("typeof({column}) = typeof(?{binding}) AND {column} COLLATE BINARY IS ?{binding}"));
+                }
+                step.compare = Some((
+                    format!(
+                        "SELECT ({}) FROM {table} WHERE {}",
+                        predicates.join(" AND "),
+                        key_condition(primary_key, 1)
+                    ),
+                    params,
+                ));
+            }
+            steps.push(step);
         }
         Ok(Self { steps })
     }
@@ -1084,6 +1139,26 @@ impl EditPlan {
                     results,
                     cancelled: true,
                 });
+            }
+            if let Some((sql, params)) = &step.compare {
+                let matched: Option<bool> = connection
+                    .query_row(sql, params_from_iter(params.iter()), |row| row.get(0))
+                    .optional()
+                    .map_err(|error| {
+                        map_sqlite_error(error, "Failed to verify original SQLite row values")
+                    })?;
+                let outcome = match matched {
+                    Some(true) => None,
+                    Some(false) => Some(sqarvo_driver_api::ChangeOutcome::Conflict {
+                        expected: 1,
+                        actual: 0,
+                    }),
+                    None => Some(sqarvo_driver_api::ChangeOutcome::RowNotFound),
+                };
+                if let Some(outcome) = outcome {
+                    results.push(RowChangeResult { index, outcome });
+                    continue;
+                }
             }
             let mut statement = connection.prepare_cached(&step.sql).map_err(|error| {
                 map_sqlite_error(error, "Failed to prepare SQLite line change statement")
@@ -1184,6 +1259,7 @@ impl EditStep {
             sql,
             params,
             expected: change.effective_expected_rows(),
+            compare: None,
         })
     }
 }
@@ -1868,6 +1944,7 @@ fn insert(
     transaction: EditTransaction,
     object: &ObjectRef,
     rows: &[InsertRow],
+    guard: Option<&QueryWriteGuard>,
 ) -> Result<InsertReport> {
     if object.kind != ObjectKind::Table {
         return Err(read_only_object());
@@ -1895,7 +1972,7 @@ fn insert(
                 .map_err(|error| {
                     map_sqlite_error(error, "Failed to create SQLite insert savepoint")
                 })?;
-            match plan.execute(connection) {
+            match verify_target(connection, guard).and_then(|()| plan.execute(connection)) {
                 Ok(results) if !has_failures(&results) => {
                     connection
                         .execute_batch("RELEASE sqarvo_row_insert")
@@ -1927,7 +2004,7 @@ fn insert(
                 .map_err(|error| {
                     map_sqlite_error(error, "Failed to start the SQLite insert transaction")
                 })?;
-            match plan.execute(connection) {
+            match verify_target(connection, guard).and_then(|()| plan.execute(connection)) {
                 Ok(results) if !has_failures(&results) => {
                     if let Err(error) = connection.execute_batch("COMMIT") {
                         let _ = connection.execute_batch("ROLLBACK");

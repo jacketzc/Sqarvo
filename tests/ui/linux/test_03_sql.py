@@ -6,7 +6,7 @@ import pytest
 import adapter as A
 import ops
 from ops import expect, step
-from test_22_data_page_grid import drag_edge, header, open_value_editor
+from test_22_data_page_grid import drag_edge, header
 
 pytestmark = pytest.mark.sql
 
@@ -64,12 +64,16 @@ def test_selection_rerun_after_commit(ui_instance):
             different = "SELECT 'different';"
             ops.write_sql(page, different)
             _select_sql(editor, 0, len(different))
-        with step("rerun_uses_last_executed_sql"):
-            A.wait_until(lambda: "提交后自动重跑" in app.log_text(), 12,
-                         "提交成功后自动重跑")
+        with step("apply_keeps_the_result_then_refresh_uses_last_executed_sql"):
+            A.wait_until(lambda: "行变更已提交：影响 1 行" in app.log_text(), 12, "实际写入成功")
+            expect(app.log_text().count("[query] SQL 共 ") == 1, "应用不自动重放 SQL")
+            refresh = A.find_one(frame, role_in=("button",), name="刷新查询结果")
+            A.wait_enabled(refresh, 10, "原结果刷新可用")
+            A.click(refresh)
+            A.wait_until(lambda: app.log_text().count("[query] SQL 共 ") == 2, 12, "显式执行原查询")
             A.wait_until(lambda: len(ops.data_rows(page)) == 3
                          and ops.data_rows(page)[0][-1] == "91", 15,
-                         "原结果集重跑后包含已提交的值")
+                         "从原执行快照重新读取的结果包含已提交的值")
             expect(A.text_value(editor) == different, "编辑器保留新的 SQL", A.text_value(editor))
     finally:
         _close(frame)
@@ -87,17 +91,17 @@ def test_review_combined_close_keeps_sql_and_result_edits(ui_instance):
     with step("edit_result_through_its_native_cell"):
         A.wait_until(lambda: "结果可编辑：表 widgets" in app.log_text(), 12, "结果编辑已就绪")
         name = A.find_one(page, role_in=("table cell",), name="nut")
-        row = name.get_parent()
-        A.mouse_click(A.find_one(name, role_in=("label",)))
-        A.wait_until(lambda: "selected" in A.states(row), 5, "结果行原生选中")
+        label = A.find_one(name, role_in=("label",))
+        A.mouse_click(label)
+        A.wait_until(lambda: "selected" in A.states(label), 5, "结果单元格原生选中")
         A.press_keys("Escape")
-        A.wait_until(lambda: "selected" not in A.states(row), 5, "Esc 清除结果选中")
-        card, field = open_value_editor(
-            frame, "10", editor_title="编辑 qty · INTEGER", grid=page,
-            activate=lambda cell: A.mouse_click(A.find_one(cell, role_in=("label",)), count=2),
-        )
+        A.wait_until(lambda: "selected" not in A.states(label), 5, "Esc 清除结果选中")
+        quantity = A.find_one(page, role_in=("table cell",), name="10")
+        A.mouse_click(quantity)
+        A.press_keys("F2")
+        field = A.find_one(page, role_in=("entry", "text"), name="格内值", timeout=8)
         A.set_text(field, "91")
-        A.click(A.find_one(card, role_in=("button",), name="应用"))
+        A.press_keys("Return")
         A.find_one(page, role_in=("table cell",), name="91", timeout=8)
     apply = A.find_one(frame, role_in=("button",), name="应用：提交所有脏行的变更", timeout=10)
     A.wait_enabled(apply, 12)

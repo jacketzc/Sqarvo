@@ -97,13 +97,13 @@ source = "src/shell/workspace_operations.rs::apply_shared"
 [[component.interaction]]
 trigger = "load"
 precondition = "查询标签"
-result = "共享行操作仍由查询结果可编辑性决定；在途查询允许停止，Esc 保持可用；表页读数隐藏。"
+result = "查询标签对当前网格提供行操作、选中数与 Field/Value 切换。续读期间按行身份允许本地编辑，等待显式 Apply。查询结果不显示传统分页器。"
 source = "src/sql_page.rs::SqlPage::row_ops"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "1333aac12df1"
-evidence = "原生 GTK 三档收纳复用 RowOp，命令及读数跟随标签。tests/ui/linux/results/run.BMEb1oFj/runner.log；tests/ui/linux/results/run.fVuUB5po/report.json S15-R1：七枚直接与 More 图标的 GTK 资源名、GResource URI、symbolic 标识以及命令分派通过。tests/ui/linux/results/run.zNbgzwkp/runner.log。tests/ui/linux/results/run.CBrTYHG4/report.json 三档均解析到七枚正式 GResource symbolic 图标，More 操作分派通过。tests/ui/linux/results/run.WAfTGHYJ/runner.log。三档窄窗口控件可达与详情切换通过。tests/ui/linux/results/run.XIcqUXic/report.json"
+spec_hash = "97eeb00f8357"
+evidence = "S23 最终 release 隔离功能用例 tests/ui/linux/results/run.nnIvHhIv/report.json，11 项通过。真实键鼠、草稿、续拉、确认、零写入及独立 SQLite 回读。 原生 GTK 三档收纳复用 RowOp，命令及读数跟随标签。tests/ui/linux/results/run.BMEb1oFj/runner.log；tests/ui/linux/results/run.fVuUB5po/report.json S15-R1：七枚直接与 More 图标的 GTK 资源名、GResource URI、symbolic 标识以及命令分派通过。tests/ui/linux/results/run.zNbgzwkp/runner.log。tests/ui/linux/results/run.CBrTYHG4/report.json 三档均解析到七枚正式 GResource symbolic 图标，More 操作分派通过。tests/ui/linux/results/run.WAfTGHYJ/runner.log。三档窄窗口控件可达与详情切换通过。tests/ui/linux/results/run.XIcqUXic/report.json"
 
 [[component]]
 id = "status_bar.row1.ops.add"
@@ -244,14 +244,14 @@ a11y.name = "放弃全部本地更改？"
 
 [[component.interaction]]
 trigger = "click"
-precondition = "表页存在可放弃的本地更改"
-result = "取消为默认与关闭响应，原样保留编辑。确认仅丢弃该表页的本地更改和历史，保留已应用的会话更改与事务。"
-source = "src/data_page.rs::confirm_discard"
+precondition = "表页或查询结果存在可放弃的本地更改"
+result = "取消为默认与关闭响应，原样保留编辑。确认仅丢弃当前表页或结果的本地更改和历史，保留已应用的会话更改与事务。"
+source = "src/data_page.rs::confirm_discard_all"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "89fc785ceba4"
-evidence = "原生对话框默认取消保留原缓冲，显式确认执行放弃，事务仍可回滚。tests/ui/linux/results/run.fVuUB5po/report.json"
+spec_hash = "3cf4280f3039"
+evidence = "S23 最终 release 隔离功能用例 tests/ui/linux/results/run.nnIvHhIv/report.json，11 项通过。真实键鼠、草稿、续拉、确认、零写入及独立 SQLite 回读。 原生对话框默认取消保留原缓冲，显式确认执行放弃，事务仍可回滚。tests/ui/linux/results/run.fVuUB5po/report.json"
 
 [[component]]
 id = "status_bar.row1.ops.refresh"

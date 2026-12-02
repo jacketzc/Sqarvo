@@ -900,6 +900,9 @@ pub enum TabStatus {
         bound: bool,
         /// 状态栏行操作（v0.2.5）：结果可编辑时 `+ - ✓ ↶` 才亮。
         row_ops: crate::data_page::RowOpsState,
+        selection: (crate::data_page::SelectionMode, usize),
+        detail: bool,
+        detail_row: Option<u64>,
     },
 }
 
@@ -3292,19 +3295,6 @@ impl TabSet {
                     }
                 })
             },
-            edit_target: {
-                let weak = Rc::downgrade(self);
-                let id = id.clone();
-                Rc::new(move |table: &str| {
-                    let set = weak.upgrade()?;
-                    set.edit_object_for(&id, table)
-                })
-            },
-            read_query_edit: {
-                let worker = Rc::clone(&worker);
-                let id = id.clone();
-                Rc::new(move |ordinal, object| worker.read_query_edit(&id, ordinal, object))
-            },
             state_changed: {
                 let weak = Rc::downgrade(self);
                 let id = id.clone();
@@ -3330,15 +3320,9 @@ impl TabSet {
                                 && tab.session().as_deref() == Some(object.session_id.as_str())
                         })
                     {
-                        return;
+                        return false;
                     }
-                    worker.apply_row_changes_for(
-                        &id,
-                        object,
-                        batch.updates,
-                        batch.deletes,
-                        options,
-                    );
+                    worker.apply_row_changes_for(&id, object, batch.updates, batch.deletes, options)
                 })
             },
             catalog: crate::sql_page::SqlPageCatalog {
@@ -3406,28 +3390,6 @@ impl TabSet {
             })
         });
         page
-    }
-
-    /// Resolve unqualified editable results only in the owning query session.
-    fn edit_object_for(self: &Rc<Self>, tab_id: &str, table: &str) -> Option<ObjectRef> {
-        let tab = self.by_id(tab_id).filter(|tab| tab.query_ready())?;
-        let session_id = tab.session()?;
-        let scope = tab
-            .sql
-            .as_ref()?
-            .result_catalog(&session_id)
-            .unwrap_or_default();
-        let (catalog, schema) = match tab.catalog.kind() {
-            CatalogKind::Schema => (String::new(), scope),
-            _ => (scope, String::new()),
-        };
-        Some(ObjectRef {
-            session_id,
-            catalog,
-            schema,
-            name: table.to_owned(),
-            kind: ObjectKind::Table as i32,
-        })
     }
 
     /// 把查询标签提交的 SQL 转发给其已就绪的会话。
@@ -3851,6 +3813,9 @@ impl TabSet {
                 can_execute: page.can_execute(),
                 bound: !tab.bound_connection().is_empty(),
                 row_ops: page.row_ops(),
+                selection: page.selection_summary(),
+                detail: page.detail_mode(),
+                detail_row: page.detail_row_number(),
             },
             _ => TabStatus::Objects,
         };
@@ -4022,28 +3987,6 @@ impl TabSet {
         }
     }
 
-    /// 查询结果的编辑元数据（v0.2.5）：投给该标签的 SQL 页。
-    pub fn route_query_edit(
-        self: &Rc<Self>,
-        tab_id: &str,
-        session_id: &str,
-        ordinal: u64,
-        result: Result<crate::backend::worker::QueryEditMeta, String>,
-    ) {
-        let Some(tab) = self
-            .by_id(tab_id)
-            .filter(|tab| tab.query_ready() && tab.session().as_deref() == Some(session_id))
-        else {
-            eprintln!("[query] 丢弃编辑元数据：未知标签 {tab_id}");
-            return;
-        };
-        let Some(page) = tab.sql.as_ref().filter(|page| page.owns_run(ordinal)) else {
-            eprintln!("[query] 丢弃编辑元数据：标签 {tab_id} 不是查询标签");
-            return;
-        };
-        page.on_query_edit(result);
-    }
-
     /// 查询事件：按 `tab_id` 投递到该标签自己的 SQL 页，并更新摘要。
     pub fn route_query(self: &Rc<Self>, tab_id: &str, ordinal: u64, event: QueryEvent) {
         let Some(tab) = self.by_id(tab_id) else {
@@ -4147,7 +4090,7 @@ impl TabSet {
             QueryEvent::Failed(failure) => !failure.is_session_lost(),
             _ => false,
         };
-        if context_can_be_read {
+        if context_can_be_read && !page.awaiting_apply_release() {
             page.set_session_ready(false);
             self.refresh_catalog_context(tab_id);
         }
@@ -4173,12 +4116,14 @@ impl TabSet {
                 loaded,
                 limited,
                 warnings,
+                edit_target,
             } => page.show_started(
                 &query_id,
                 &statements,
                 rows,
                 (has_more, loaded, limited),
                 warnings,
+                edit_target,
             ),
             QueryEvent::Batch {
                 statement_index,
@@ -5081,6 +5026,12 @@ impl TabSet {
         prompt
     }
 
+    pub(crate) fn has_query_write_in_flight(&self) -> bool {
+        self.tabs()
+            .iter()
+            .any(|tab| tab.sql.as_ref().is_some_and(|sql| sql.write_busy()))
+    }
+
     pub fn active_close_titles(&self) -> Vec<String> {
         self.tabs()
             .iter()
@@ -5104,6 +5055,12 @@ impl TabSet {
             self.view.close_page_finish(page, false);
             return glib::Propagation::Stop;
         };
+        if tab.sql.as_ref().is_some_and(|sql| sql.write_busy()) {
+            self.view.close_page_finish(page, false);
+            self.close_batch_result(&tab.id, false);
+            (self.context.command_feedback)(crate::l10n::t("tabs.query_apply_busy"));
+            return glib::Propagation::Stop;
+        }
         if matches!(tab.kind, TabKind::Objects) {
             eprintln!("[tabs] Objects 页固定存在，不可关闭");
             self.view.close_page_finish(page, false);

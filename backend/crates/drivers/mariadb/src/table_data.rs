@@ -54,10 +54,11 @@ use sqarvo_common::{Error, ErrorCode, Result};
 use sqarvo_driver_api::{
     BrowseOptions, Cell, ColumnDefault, ColumnMeta, DriverSession, Filter, FilterOperator,
     InsertOutcome, InsertReport, InsertRow, InsertRowResult, InsertRowsRequest, MetadataProvider,
-    ObjectKind, ObjectRef, PageRequest, PrimaryKey, ReadOnlyReason, Row, RowChange,
-    RowChangeCancel, RowChangeReport, RowChangeRequest, RowChangeResult, RowKey, RowOrder,
-    SortDirection, SortKey, TableDataProvider, TablePage, TotalKind, Value, classify_rows_affected,
-    invalid_change, no_primary_key, read_only_object, read_only_transaction,
+    ObjectKind, ObjectRef, PageRequest, PrimaryKey, QueryWriteGuard, ReadOnlyReason, Row,
+    RowChange, RowChangeCancel, RowChangeReport, RowChangeRequest, RowChangeResult, RowKey,
+    RowOrder, SortDirection, SortKey, TableDataProvider, TablePage, TotalKind, Value,
+    classify_rows_affected, invalid_change, no_primary_key, read_only_object,
+    read_only_transaction,
 };
 use sqarvo_metadata::{decode_table_cursor, encode_table_cursor};
 
@@ -93,11 +94,13 @@ pub(crate) enum TableDataRequest {
         changes: Vec<RowChange>,
         /// 取消令牌（ADR 0018）：只在行与行之间读取，取消方不取会话执行锁。
         cancel: RowChangeCancel,
+        guard: Option<QueryWriteGuard>,
     },
     /// 插入一批新行（v0.2.2，#85）：列清单只含标识符，值全部走二进制协议绑定。
     Insert {
         object: ObjectRef,
         rows: Vec<InsertRow>,
+        guard: Option<QueryWriteGuard>,
     },
 }
 
@@ -146,11 +149,24 @@ pub(crate) async fn handle(
             object,
             changes,
             cancel,
+            guard,
         } => Ok(TableDataReply::Report(
-            apply(conn, transaction, &object, &changes, &cancel).await?,
+            apply(
+                conn,
+                transaction,
+                &object,
+                &changes,
+                &cancel,
+                guard.as_ref(),
+            )
+            .await?,
         )),
-        TableDataRequest::Insert { object, rows } => Ok(TableDataReply::InsertReport(
-            insert(conn, transaction, &object, &rows).await?,
+        TableDataRequest::Insert {
+            object,
+            rows,
+            guard,
+        } => Ok(TableDataReply::InsertReport(
+            insert(conn, transaction, &object, &rows, guard.as_ref()).await?,
         )),
     }
 }
@@ -227,6 +243,7 @@ impl TableDataProvider for MariaDbSession {
                 object: request.object.clone(),
                 changes,
                 cancel: cancel.clone(),
+                guard: request.query_guard,
             })
             .await?
         {
@@ -255,6 +272,7 @@ impl TableDataProvider for MariaDbSession {
             .table_data_call(TableDataRequest::Insert {
                 object: request.object.clone(),
                 rows,
+                guard: request.query_guard,
             })
             .await?
         {
@@ -863,6 +881,7 @@ async fn apply(
     object: &ObjectRef,
     changes: &[RowChange],
     cancel: &RowChangeCancel,
+    guard: Option<&QueryWriteGuard>,
 ) -> Result<RowChangeReport> {
     if object.kind != ObjectKind::Table {
         return Err(read_only_object());
@@ -887,7 +906,7 @@ async fn apply(
         quote_identifier(&table)
     );
     // 先把整批变更编译成「SQL 骨架 + 参数」；参数非法时一条语句都不执行。
-    let plan = EditPlan::new(&qualified, &columns, &primary_key, changes)?;
+    let plan = EditPlan::guarded(&qualified, &columns, &primary_key, changes, guard)?;
 
     match transaction {
         EditTransaction::Failed => Err(transaction_failed()),
@@ -899,7 +918,7 @@ async fn apply(
                 .map_err(|error| {
                     map_error(error, "Failed to create the MariaDB row change savepoint")
                 })?;
-            match execute_plan(conn, &plan, cancel).await {
+            match execute_guarded(conn, &qualified, guard, &plan, cancel).await {
                 Ok(execution) if execution.cancelled => {
                     // 取消：回到本批 savepoint，外层事务原样保留（ADR 0018）。
                     rollback_savepoint(conn).await;
@@ -920,12 +939,15 @@ async fn apply(
             }
         }
         EditTransaction::None => {
+            if guard.is_some() {
+                crate::query_edit::verify_autocommit(conn).await?;
+            }
             conn.query_drop("START TRANSACTION")
                 .await
                 .map_err(|error| {
                     map_error(error, "Failed to start the MariaDB row change transaction")
                 })?;
-            match execute_plan(conn, &plan, cancel).await {
+            match execute_guarded(conn, &qualified, guard, &plan, cancel).await {
                 Ok(execution) if execution.cancelled => {
                     // 自动提交模式下取消 = 整批回滚：绝不留半批（ADR 0018）。
                     let _ = conn.query_drop("ROLLBACK").await;
@@ -1012,36 +1034,110 @@ struct EditRow {
     index: usize,
     params: Vec<MyValue>,
     expected: u64,
+    compare: Option<OriginalRow>,
+}
+
+struct OriginalRow {
+    sql: String,
+    keys: Vec<MyValue>,
+    values: Vec<Value>,
+}
+
+impl OriginalRow {
+    async fn conflict(&self, conn: &mut Conn) -> Result<Option<sqarvo_driver_api::ChangeOutcome>> {
+        use sqarvo_driver_api::ChangeOutcome;
+        let row: Option<mysql_async::Row> = conn
+            .exec_first(&self.sql, Params::Positional(self.keys.clone()))
+            .await
+            .map_err(|error| {
+                map_error(error, "Failed to lock and compare the original MariaDB row")
+            })?;
+        let Some(row) = row else {
+            return Ok(Some(ChangeOutcome::RowNotFound));
+        };
+        let (_, plans) = map_columns(row.columns_ref());
+        let actual = map_row(&row, &plans);
+        let matches = actual.len() == self.values.len()
+            && actual
+                .iter()
+                .zip(&self.values)
+                .all(|(cell, expected)| !cell.truncated && cell.value == *expected);
+        Ok((!matches).then_some(ChangeOutcome::Conflict {
+            expected: 1,
+            actual: 0,
+        }))
+    }
 }
 
 impl EditPlan {
-    fn new(
+    fn guarded(
         qualified: &str,
         columns: &[ColumnMeta],
         primary_key: &PrimaryKey,
         changes: &[RowChange],
+        guard: Option<&QueryWriteGuard>,
     ) -> Result<Self> {
         let mut groups: Vec<EditGroup> = Vec::new();
+        if let Some(guard) = guard {
+            guard.validate(changes)?;
+        }
         for (index, change) in changes.iter().enumerate() {
             let (sql, params, expected) = compile(qualified, columns, primary_key, change, index)?;
+            let compare = guard
+                .map(|guard| {
+                    let originals = &guard.originals[index];
+                    let select = originals
+                        .iter()
+                        .map(|original| quote_identifier(&original.column))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    Ok::<_, Error>(OriginalRow {
+                        sql: format!(
+                            "SELECT {select} FROM {qualified} WHERE {} FOR UPDATE",
+                            key_condition(primary_key)
+                        ),
+                        keys: change
+                            .key()
+                            .values
+                            .iter()
+                            .map(bind_cell)
+                            .collect::<Result<Vec<_>>>()?,
+                        values: originals
+                            .iter()
+                            .map(|original| original.value.clone())
+                            .collect(),
+                    })
+                })
+                .transpose()?;
+            let row = EditRow {
+                index,
+                params,
+                expected,
+                compare,
+            };
             match groups.last_mut() {
-                Some(group) if group.sql == sql => group.rows.push(EditRow {
-                    index,
-                    params,
-                    expected,
-                }),
+                Some(group) if group.sql == sql => group.rows.push(row),
                 _ => groups.push(EditGroup {
                     sql,
-                    rows: vec![EditRow {
-                        index,
-                        params,
-                        expected,
-                    }],
+                    rows: vec![row],
                 }),
             }
         }
         Ok(Self { groups })
     }
+}
+
+async fn execute_guarded(
+    conn: &mut Conn,
+    qualified: &str,
+    guard: Option<&QueryWriteGuard>,
+    plan: &EditPlan,
+    cancel: &RowChangeCancel,
+) -> Result<PlanExecution> {
+    if let Some(guard) = guard {
+        crate::query_edit::verify(conn, &guard.target, qualified).await?;
+    }
+    execute_plan(conn, plan, cancel).await
 }
 
 async fn execute_plan(
@@ -1064,6 +1160,15 @@ async fn execute_plan(
                     results,
                     cancelled: true,
                 });
+            }
+            if let Some(original) = &row.compare
+                && let Some(outcome) = original.conflict(conn).await?
+            {
+                results.push(RowChangeResult {
+                    index: row.index,
+                    outcome,
+                });
+                continue;
             }
             let result = conn
                 .exec_iter(&statement, Params::Positional(row.params.clone()))
@@ -1850,6 +1955,7 @@ async fn insert(
     transaction: EditTransaction,
     object: &ObjectRef,
     rows: &[InsertRow],
+    guard: Option<&QueryWriteGuard>,
 ) -> Result<InsertReport> {
     if object.kind != ObjectKind::Table {
         return Err(read_only_object());
@@ -1879,7 +1985,7 @@ async fn insert(
                 .map_err(|error| {
                     map_error(error, "Failed to create the MariaDB insert savepoint")
                 })?;
-            match plan.execute(conn).await {
+            match insert_guarded(conn, &qualified, guard, &plan).await {
                 Ok(results) if !has_failures(&results) => {
                     conn.query_drop("RELEASE SAVEPOINT sqarvo_row_insert")
                         .await
@@ -1900,12 +2006,15 @@ async fn insert(
             }
         }
         EditTransaction::None => {
+            if guard.is_some() {
+                crate::query_edit::verify_autocommit(conn).await?;
+            }
             conn.query_drop("START TRANSACTION")
                 .await
                 .map_err(|error| {
                     map_error(error, "Failed to start the MariaDB insert transaction")
                 })?;
-            match plan.execute(conn).await {
+            match insert_guarded(conn, &qualified, guard, &plan).await {
                 Ok(results) if !has_failures(&results) => {
                     if let Err(error) = conn.query_drop("COMMIT").await {
                         let _ = conn.query_drop("ROLLBACK").await;
@@ -1925,6 +2034,18 @@ async fn insert(
             }
         }
     }
+}
+
+async fn insert_guarded(
+    conn: &mut Conn,
+    qualified: &str,
+    guard: Option<&QueryWriteGuard>,
+    plan: &InsertPlan,
+) -> Result<Vec<InsertRowResult>> {
+    if let Some(guard) = guard {
+        crate::query_edit::verify(conn, &guard.target, qualified).await?;
+    }
+    plan.execute(conn).await
 }
 
 /// 回滚到插入批次的 savepoint 并释放它；失败只记日志，不掩盖原始错误。

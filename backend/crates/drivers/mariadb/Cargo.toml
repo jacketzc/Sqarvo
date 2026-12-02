@@ -12,6 +12,7 @@ futures-util.workspace = true
 mysql_async.workspace = true
 rustls.workspace = true
 sqlparser.workspace = true
+sqarvo-sql-analysis = { path = "../../sql-analysis" }
 sqarvo-common.workspace = true
 sqarvo-driver-api.workspace = true
 sqarvo-metadata.workspace = true

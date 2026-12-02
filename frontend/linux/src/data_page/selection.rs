@@ -19,9 +19,7 @@ pub enum SelectionMode {
     Rows,
 }
 
-/// One row incarnation in this workspace. Reloads and new drafts receive new IDs.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub(super) struct RowId(u64);
+pub(crate) use crate::table_data::history::RowId;
 
 /// Stable field slot within the schema of a loaded page, including hidden fields.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -45,7 +43,7 @@ impl Point {
 
 /// A target bound to the workspace, table/session's loaded page and field layout.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct GridTarget {
+pub(crate) struct GridTarget {
     scope: Scope,
     point: Point,
 }
@@ -67,13 +65,13 @@ pub(super) struct EditTarget {
 }
 
 /// A rectangle in visible-column order, resolved in the current page only.
-pub(super) struct CellRange {
-    pub(super) rows: Range<usize>,
-    pub(super) columns: Vec<usize>,
+pub(crate) struct CellRange {
+    pub(crate) rows: Range<usize>,
+    pub(crate) columns: Vec<usize>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) struct GridCommandStamp {
+pub(crate) struct GridCommandStamp {
     scope: Scope,
     selection: u64,
     view: u64,
@@ -106,8 +104,8 @@ impl Rectangle {
     }
 }
 
-#[derive(Default)]
-struct Selection {
+#[derive(Clone, Default)]
+pub(crate) struct Selection {
     // Ctrl toggles are exceptions to a single range. Ctrl+A/Shift/drag do not
     // allocate an entry for every selected cell of a wide page.
     area: Option<Rectangle>,
@@ -136,7 +134,7 @@ struct Press {
     dragging: bool,
 }
 
-pub(super) struct GridSelection {
+pub(crate) struct GridSelection {
     scope: Scope,
     next_row: u64,
     rows: Vec<RowId>,
@@ -191,7 +189,7 @@ impl GridSelection {
         })
     }
 
-    fn resolve(&self, target: GridTarget) -> Option<(usize, Option<usize>)> {
+    pub(crate) fn resolve(&self, target: GridTarget) -> Option<(usize, Option<usize>)> {
         if target.scope != self.scope {
             return None;
         }
@@ -315,7 +313,7 @@ impl GridSelection {
         }
     }
 
-    fn selected_rows(&self) -> impl Iterator<Item = usize> + '_ {
+    pub(crate) fn selected_rows(&self) -> impl Iterator<Item = usize> + '_ {
         let rows = if self.selection.mode() == SelectionMode::Rows {
             self.rows.as_slice()
         } else {
@@ -329,6 +327,346 @@ impl GridSelection {
                 })
                 .then_some(index)
         })
+    }
+}
+
+impl GridSelection {
+    pub(crate) fn navigate(
+        &mut self,
+        key: gdk::Key,
+        modifiers: gdk::ModifierType,
+    ) -> Result<Option<(u32, Option<usize>)>, ()> {
+        let focus = self.selection.focus;
+        let mut scroll_to = None;
+        match key {
+            gdk::Key::Escape if focus.is_some() => self.selection = Selection::default(),
+            gdk::Key::a | gdk::Key::A if modifiers.contains(gdk::ModifierType::CONTROL_MASK) => {
+                let (Some(first), Some(last)) = (self.rows.first(), self.rows.last()) else {
+                    return Ok(None);
+                };
+                let (field_first, field_last) = if self.selection.mode() == SelectionMode::Rows {
+                    (None, None)
+                } else {
+                    (self.fields.first().copied(), self.fields.last().copied())
+                };
+                let first = Point {
+                    row: *first,
+                    field: field_first,
+                };
+                let last = Point {
+                    row: *last,
+                    field: field_last,
+                };
+                self.range(first, last);
+                self.repair_focus(focus.or(Some(first)));
+                self.selection.anchor = self.selection.focus;
+            }
+            gdk::Key::Up | gdk::Key::Down | gdk::Key::Left | gdk::Key::Right
+                if !modifiers.contains(gdk::ModifierType::CONTROL_MASK) =>
+            {
+                let Some(first) = self.rows.first().copied() else {
+                    return Ok(None);
+                };
+                let start = focus.unwrap_or(Point {
+                    row: first,
+                    field: self.fields.first().copied(),
+                });
+                let row = self.rows.binary_search(&start.row).unwrap_or(0);
+                let row = match (focus, key) {
+                    (Some(_), gdk::Key::Up) => row.saturating_sub(1),
+                    (Some(_), gdk::Key::Down) => (row + 1).min(self.rows.len() - 1),
+                    _ => row,
+                };
+                let field = start.field.and_then(|field| {
+                    let index = self.fields.binary_search(&field).ok()?;
+                    let index = match (focus, key) {
+                        (Some(_), gdk::Key::Left) => index.saturating_sub(1),
+                        (Some(_), gdk::Key::Right) => (index + 1).min(self.fields.len() - 1),
+                        _ => index,
+                    };
+                    Some(self.fields[index])
+                });
+                let point = Point {
+                    row: self.rows[row],
+                    field,
+                };
+                self.choose(point, modifiers);
+                scroll_to = Some((row as u32, field.map(|field| field.0)));
+            }
+            _ => return Err(()),
+        }
+        self.press = None;
+        self.last_click = None;
+        Ok(scroll_to)
+    }
+
+    pub(crate) fn cell_range(&self) -> Option<CellRange> {
+        let selection = &self.selection;
+        if selection.mode() != SelectionMode::Cells {
+            return None;
+        }
+        // Most selections are an interval, including Ctrl+A. Only Ctrl toggles
+        // need enumeration to detect holes and to trim removed edge cells.
+        if selection.toggles.is_empty() {
+            let area = selection.area?;
+            return Some(CellRange {
+                rows: self.row_range(area),
+                columns: self.fields_in(area).iter().map(|field| field.0).collect(),
+            });
+        }
+        let mut rows = BTreeSet::new();
+        let mut fields = BTreeSet::new();
+        let mut count = 0;
+        let mut record = |point: Point| {
+            if selection.contains(point)
+                && let Some(field) = point.field
+            {
+                let row = self
+                    .rows
+                    .binary_search(&point.row)
+                    .expect("selected row exists");
+                rows.insert(row);
+                fields.insert(field);
+                count += 1;
+            }
+        };
+        if let Some(area) = selection.area {
+            for row in self.row_range(area) {
+                for &field in self.fields_in(area) {
+                    record(Point {
+                        row: self.rows[row],
+                        field: Some(field),
+                    });
+                }
+            }
+        }
+        for &point in &selection.toggles {
+            if !selection.area.is_some_and(|area| area.contains(point)) {
+                record(point);
+            }
+        }
+        let start = *rows.first()?;
+        let end = *rows.last()? + 1;
+        let first = self.fields.binary_search(fields.first()?).ok()?;
+        let last = self.fields.binary_search(fields.last()?).ok()? + 1;
+        if rows.len() != end - start
+            || fields.len() != last - first
+            || count != rows.len() * fields.len()
+        {
+            return None;
+        }
+        Some(CellRange {
+            rows: start..end,
+            columns: fields.into_iter().map(|field| field.0).collect(),
+        })
+    }
+
+    pub(crate) fn reset_rows(&mut self, count: usize) {
+        self.scope.page += 1;
+        self.selection = Selection::default();
+        self.rows.clear();
+        self.next_row = 0;
+        self.append_rows(count);
+        self.revision += 1;
+    }
+
+    pub(crate) fn append_rows(&mut self, count: usize) {
+        let end = self.next_row + count as u64;
+        self.rows.extend((self.next_row + 1..=end).map(RowId));
+        self.next_row = end;
+    }
+
+    pub(crate) fn remove_row(&mut self, index: usize) {
+        if index >= self.rows.len() {
+            return;
+        }
+        let id = self.rows.remove(index);
+        self.selection.toggles.retain(|point| point.row != id);
+        self.selection.anchor = self.selection.anchor.filter(|point| point.row != id);
+        let preferred = self.selection.focus.filter(|point| point.row != id);
+        self.repair_focus(preferred);
+        self.revision += 1;
+    }
+
+    pub(crate) fn set_visible_fields(&mut self, fields: Vec<usize>) {
+        self.fields = fields.into_iter().map(FieldId).collect();
+        self.scope.layout += 1;
+        if self.selection.mode() == SelectionMode::Cells {
+            self.selection = Selection::default();
+        }
+        self.revision += 1;
+    }
+
+    pub(crate) fn import_native_rows(&mut self, selection: &gtk::Bitset) {
+        let mut state = Selection::default();
+        for index in 0..selection.size() as u32 {
+            if let Some(point) = self.point_at(selection.nth(index) as usize, None) {
+                state.toggles.insert(point);
+            }
+        }
+        self.selection = state;
+        self.repair_focus(None);
+    }
+
+    pub(crate) fn visible_fields(&self) -> Vec<usize> {
+        self.fields.iter().map(|field| field.0).collect()
+    }
+
+    pub(crate) fn save_selection(&self) -> Selection {
+        self.selection.clone()
+    }
+
+    pub(crate) fn restore_selection(&mut self, selection: &Selection) {
+        self.selection = selection.clone();
+        self.revision += 1;
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.selection = Selection::default();
+    }
+
+    pub(crate) fn summary(&self) -> (SelectionMode, usize) {
+        (self.selection.mode(), self.count())
+    }
+
+    pub(crate) fn detail_row(&self) -> Option<usize> {
+        let point = match self.selection.mode() {
+            SelectionMode::None => return None,
+            SelectionMode::Cells => self.selection.focus?,
+            SelectionMode::Rows => self.first()?,
+        };
+        self.rows.binary_search(&point.row).ok()
+    }
+
+    pub(crate) fn capture(&self, row: usize, field: Option<usize>) -> Option<GridTarget> {
+        Some(self.target(self.point_at(row, field)?))
+    }
+
+    pub(crate) fn focused(&self) -> Option<GridTarget> {
+        self.selection.focus.map(|point| self.target(point))
+    }
+
+    pub(crate) fn select(&mut self, target: GridTarget, modifiers: gdk::ModifierType) {
+        if self.resolve(target).is_some() {
+            self.choose(target.point, modifiers);
+        }
+    }
+
+    pub(crate) fn selected(&self, target: GridTarget) -> bool {
+        self.resolve(target).is_some() && self.selection.contains(target.point)
+    }
+
+    pub(crate) fn select_range(&mut self, start: GridTarget, end: GridTarget) -> bool {
+        if self.resolve(start).is_none()
+            || self.resolve(end).is_none()
+            || start.point.mode() != end.point.mode()
+            || (self.selection.anchor == Some(start.point)
+                && self.selection.focus == Some(end.point)
+                && self.selection.toggles.is_empty())
+        {
+            return false;
+        }
+        self.range(start.point, end.point);
+        true
+    }
+
+    pub(crate) fn selected_row_bits(&self) -> gtk::Bitset {
+        let rows = gtk::Bitset::new_empty();
+        if self.selection.mode() != SelectionMode::Rows {
+            return rows;
+        }
+        if let Some(area) = self.selection.area {
+            let range = self.row_range(area);
+            rows.add_range(range.start as u32, range.len() as u32);
+        }
+        for point in &self.selection.toggles {
+            if let Ok(index) = self.rows.binary_search(&point.row)
+                && !rows.remove(index as u32)
+            {
+                rows.add(index as u32);
+            }
+        }
+        rows
+    }
+
+    pub(crate) fn hit(
+        &self,
+        grid: &gtk::ColumnView,
+        x: f64,
+        y: f64,
+    ) -> Option<(GridTarget, gtk::Widget)> {
+        let mut picked = grid.pick(x, y, gtk::PickFlags::DEFAULT)?;
+        while picked != *grid {
+            if let Some(target) = self.target_for_widget(&picked) {
+                return Some((target, picked));
+            }
+            if let Some(label) = picked
+                .downcast_ref::<gtk::Overlay>()
+                .and_then(gtk::Overlay::child)
+                && let Some(target) = self.target_for_widget(&label)
+            {
+                return Some((target, label));
+            }
+            if picked.css_name() == "cell"
+                && let Some(child) = picked.first_child().and_then(grid_cell_label)
+                && let Some(target) = self.target_for_widget(&child)
+            {
+                return Some((target, child));
+            }
+            picked = picked.parent()?;
+        }
+        None
+    }
+
+    pub(crate) fn command_stamp(&self) -> GridCommandStamp {
+        GridCommandStamp {
+            scope: self.scope,
+            selection: self.revision,
+            view: self.view_epoch,
+        }
+    }
+
+    pub(crate) fn bind(&mut self, label: &gtk::Label, target: GridTarget) {
+        self.bound.insert(label.clone().upcast(), target.point);
+        paint(
+            label.upcast_ref(),
+            target.point,
+            &self.selection,
+            &self.frame_updates,
+        );
+    }
+
+    pub(crate) fn unbind(&mut self, label: &gtk::Label) {
+        self.bound.remove(label.upcast_ref::<gtk::Widget>());
+        paint(
+            label.upcast_ref(),
+            Point {
+                row: RowId(0),
+                field: None,
+            },
+            &Selection::default(),
+            &self.frame_updates,
+        );
+    }
+
+    pub(crate) fn target_for_widget(&self, widget: &gtk::Widget) -> Option<GridTarget> {
+        let point = self.bound.get(widget).copied()?;
+        let target = self.target(point);
+        self.resolve(target).map(|_| target)
+    }
+
+    pub(crate) fn widget_for_target(&self, target: GridTarget) -> Option<gtk::Widget> {
+        self.resolve(target)?;
+        self.bound.iter().find_map(|(widget, point)| {
+            (*point == target.point && widget.is_mapped()).then(|| widget.clone())
+        })
+    }
+
+    pub(crate) fn publish(&mut self) {
+        self.revision += 1;
+        for (widget, point) in &self.bound {
+            paint(widget, *point, &self.selection, &self.frame_updates);
+        }
     }
 }
 
@@ -658,29 +996,7 @@ impl DataPage {
         {
             return None;
         }
-        let state = self.mixed.borrow();
-        let mut picked = self.grid.pick(x, y, gtk::PickFlags::DEFAULT)?;
-        while picked != self.grid {
-            if let Some(point) = state.bound.get(&picked) {
-                return Some((state.target(*point), picked));
-            }
-            if let Some(label) = picked
-                .downcast_ref::<gtk::Overlay>()
-                .and_then(gtk::Overlay::child)
-                && let Some(point) = state.bound.get(&label)
-            {
-                return Some((state.target(*point), label));
-            }
-            // Native cells can own their padding even when the label owns the text.
-            if picked.css_name() == "cell"
-                && let Some(child) = picked.first_child().and_then(grid_cell_label)
-                && let Some(point) = state.bound.get(&child)
-            {
-                return Some((state.target(*point), child));
-            }
-            picked = picked.parent()?;
-        }
-        None
+        self.mixed.borrow().hit(&self.grid, x, y)
     }
 
     fn update_drag(self: &Rc<Self>, dx: f64, dy: f64) {
@@ -900,72 +1216,14 @@ impl DataPage {
             return true;
         }
         let mut state = self.mixed.borrow_mut();
-        let focus = state.selection.focus;
-        let mut scroll_to = None;
-        match key {
-            gdk::Key::Escape if focus.is_some() => state.selection = Selection::default(),
-            gdk::Key::a | gdk::Key::A if modifiers.contains(gdk::ModifierType::CONTROL_MASK) => {
-                let (Some(first), Some(last)) = (state.rows.first(), state.rows.last()) else {
-                    return true;
-                };
-                let (field_first, field_last) = if state.selection.mode() == SelectionMode::Rows {
-                    (None, None)
-                } else {
-                    (state.fields.first().copied(), state.fields.last().copied())
-                };
-                let first = Point {
-                    row: *first,
-                    field: field_first,
-                };
-                let last = Point {
-                    row: *last,
-                    field: field_last,
-                };
-                state.range(first, last);
-                state.repair_focus(focus.or(Some(first)));
-                state.selection.anchor = state.selection.focus;
-            }
-            gdk::Key::Up | gdk::Key::Down | gdk::Key::Left | gdk::Key::Right
-                if !modifiers.contains(gdk::ModifierType::CONTROL_MASK) =>
-            {
-                let Some(first) = state.rows.first().copied() else {
-                    return true;
-                };
-                let start = focus.unwrap_or(Point {
-                    row: first,
-                    field: state.fields.first().copied(),
-                });
-                let row = state.rows.binary_search(&start.row).unwrap_or(0);
-                let row = match (focus, key) {
-                    (Some(_), gdk::Key::Up) => row.saturating_sub(1),
-                    (Some(_), gdk::Key::Down) => (row + 1).min(state.rows.len() - 1),
-                    _ => row,
-                };
-                let field = start.field.and_then(|field| {
-                    let index = state.fields.binary_search(&field).ok()?;
-                    let index = match (focus, key) {
-                        (Some(_), gdk::Key::Left) => index.saturating_sub(1),
-                        (Some(_), gdk::Key::Right) => (index + 1).min(state.fields.len() - 1),
-                        _ => index,
-                    };
-                    Some(state.fields[index])
-                });
-                let point = Point {
-                    row: state.rows[row],
-                    field,
-                };
-                state.choose(point, modifiers);
-                scroll_to = Some((row as u32, field));
-            }
-            _ => return false,
-        }
-        state.press = None;
-        state.last_click = None;
+        let Ok(scroll_to) = state.navigate(key, modifiers) else {
+            return false;
+        };
         drop(state);
         self.publish_selection();
         if let Some((row, field)) = scroll_to {
             let column = field
-                .and_then(|field| self.header_columns.borrow().get(field.0).cloned())
+                .and_then(|field| self.header_columns.borrow().get(field).cloned())
                 .or_else(|| self.grid.columns().item(0).and_downcast());
             self.grid
                 .scroll_to(row, column.as_ref(), gtk::ListScrollFlags::NONE, None);
@@ -1210,65 +1468,7 @@ impl DataPage {
     }
 
     pub(super) fn selected_cell_range(&self) -> Option<CellRange> {
-        let state = self.mixed.borrow();
-        let selection = &state.selection;
-        if selection.mode() != SelectionMode::Cells {
-            return None;
-        }
-        // Most selections are an interval, including Ctrl+A. Only Ctrl toggles
-        // need enumeration to detect holes and to trim removed edge cells.
-        if selection.toggles.is_empty() {
-            let area = selection.area?;
-            return Some(CellRange {
-                rows: state.row_range(area),
-                columns: state.fields_in(area).iter().map(|field| field.0).collect(),
-            });
-        }
-        let mut rows = BTreeSet::new();
-        let mut fields = BTreeSet::new();
-        let mut count = 0;
-        let mut record = |point: Point| {
-            if selection.contains(point)
-                && let Some(field) = point.field
-            {
-                let row = state
-                    .rows
-                    .binary_search(&point.row)
-                    .expect("selected row exists");
-                rows.insert(row);
-                fields.insert(field);
-                count += 1;
-            }
-        };
-        if let Some(area) = selection.area {
-            for row in state.row_range(area) {
-                for &field in state.fields_in(area) {
-                    record(Point {
-                        row: state.rows[row],
-                        field: Some(field),
-                    });
-                }
-            }
-        }
-        for &point in &selection.toggles {
-            if !selection.area.is_some_and(|area| area.contains(point)) {
-                record(point);
-            }
-        }
-        let start = *rows.first()?;
-        let end = *rows.last()? + 1;
-        let first = state.fields.binary_search(fields.first()?).ok()?;
-        let last = state.fields.binary_search(fields.last()?).ok()? + 1;
-        if rows.len() != end - start
-            || fields.len() != last - first
-            || count != rows.len() * fields.len()
-        {
-            return None;
-        }
-        Some(CellRange {
-            rows: start..end,
-            columns: fields.into_iter().map(|field| field.0).collect(),
-        })
+        self.mixed.borrow().cell_range()
     }
 
     pub(super) fn selected_grid_rows(&self) -> Vec<usize> {
@@ -1736,7 +1936,7 @@ fn grid_cell_frame(widget: &gtk::Widget) -> Option<gtk::Widget> {
     }
 }
 
-fn scroll_drag_edge(
+pub(crate) fn scroll_drag_edge(
     adjustment: &gtk::Adjustment,
     pointer: f64,
     first: f64,

@@ -141,8 +141,7 @@ token 来自端点描述文件（0600），详见 [本地 IPC](../architecture/l
 - `ExecuteQueryRequest.timeout_millis` 为执行超时，0 表示由服务端默认策略决定；
 - `FetchBatchRequest.statement_index` 标识结果集所属语句。首次领取非首组结果使用空 token，
   有列定义的空结果也需要一次领取。`has_more` 只描述该组，`complete` 确认整轮交付并释放。
-- 同一个 `query_id` 的 Cancel 与 Close 都覆盖整个查询。Close 确认驱动释放、游标不存在
-  或原会话已释放。其他驱动错误传给调用方，继续保留释放守卫。
+- 同一个 `query_id` 的 Cancel 与 Close 都覆盖整个查询。Close 确认驱动释放或游标已不存在。仍登记的查询如果无法访问原会话则返回错误，调用方保持释放守卫。
 - `StatementSummary.elapsed_millis`（6 号，#238）是该语句**在数据库连接上执行**的毫秒数：
   从语句下发到该语句终态（结果集首批可读 / update count 已知），逐条分别计时，不含
   IPC、序列化与前端渲染；未知/未测量为 `0`，客户端按「不显示」处理（不得当 0 秒）。
@@ -154,6 +153,13 @@ token 来自端点描述文件（0600），详见 [本地 IPC](../architecture/l
   `read_only=true` + `ordering=ROW_ORDER_UNSTABLE`（排序 / 筛选仍可用）；
 - 行变更单批上限 500 行，超限由服务端钳制并在响应里给出 `clamped` / `deferred_changes`；
 - 不允许通过提高 gRPC message 大小上限来解决大结果集问题。
+
+## 查询结果的写入证明
+
+- `ExecuteQueryResponse.edit_target` 为可选增量字段。它携带本会话内的限定基表、按结果顺序排列的原始列定义、按数据库顺序排列的完整主键与删除资格。缺字段表示驱动无法验证，包括旧服务端返回的结果。旧客户端忽略新增字段。
+- SQLite 使用已准备语句的原生库、表和列来源、`main` 的结构版本与同一连接上的表定义。普通基表须与直接投影匹配。临时、附加库、虚表和含生成列的表保守拒绝。MariaDB 使用结果协议的 schema、org_table、org_name，结合传输相同物理连接上锁定的 InnoDB 表 ID 和原生定义。需可读 `INNODB_SYS_TABLES`（MariaDB 的 PROCESS 权限）。无法证明表身份的实例、账号或存储引擎降级为只读查询结果。
+- `ApplyRowChangesRequest.source_query_id` 和 `InsertRowsRequest.source_query_id` 引用该会话最后签发的查询证明。传入后不得回退到普通表浏览的写入语义。缺失该字段保留既有表数据调用。更新和删除分别用 `original_values` 按输出顺序携带有类型的完整原值，使用原始主键定位。基表名、会话、事务代次、游标与命中列不匹配时拒绝。
+- 驱动在实际写入事务或保存点内验证结构与行原值。SQLite 使用带存储类型的二进制比较，MariaDB 用 `FOR UPDATE` 保护原值核对与写入。比较冲突的记录保持草稿。插入失败按现有整批回滚语义结算，更新/删除依据明确的逐行回执结算。分先后提交的新增和行变更分别结算。原值比较无法检测改回完全相同值的变化，部分投影的更新只核对可见于该投影的值。
 
 ## 对象树与搜索（v0.2.2，ADR 0019）
 

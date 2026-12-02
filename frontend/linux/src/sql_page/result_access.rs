@@ -73,14 +73,13 @@ impl ResultReadState {
     }
 }
 
-/// An object and PK reported by the existing metadata probe. SQL v1 column
-/// metadata has no column provenance, so name matches alone are advisory.
+/// Source columns and the complete original primary key verified by the server.
 #[derive(Clone, Debug, Default)]
 pub(crate) enum EditEvidence {
     #[default]
     Unverified,
     Unsupported,
-    MetadataCandidate {
+    Verified {
         object: ObjectRef,
         key_columns: Vec<usize>,
     },
@@ -138,10 +137,18 @@ impl ResultAccess {
         callback: impl Fn(u32, u32, u32) + 'static,
     ) -> gtk::glib::SignalHandlerId {
         use gtk::gio::prelude::ListModelExt;
-        self.store
-            .connect_items_changed(move |_, position, removed, added| {
-                callback(position, removed, added)
-            })
+        let mut_count = std::cell::Cell::new(self.store.rows_len());
+        self.store.connect_items_changed(move |store, _, _, _| {
+            let count = store.rows_len();
+            let previous = mut_count.replace(count);
+            if count > previous {
+                callback(
+                    u32::try_from(previous).unwrap_or(u32::MAX),
+                    0,
+                    u32::try_from(count - previous).unwrap_or(u32::MAX),
+                );
+            }
+        })
     }
 
     pub(crate) fn disconnect_rows(&self, handler: gtk::glib::SignalHandlerId) {
@@ -153,7 +160,7 @@ impl ResultAccess {
         &self,
         row: usize,
     ) -> Option<Vec<crate::proto::common::v1::ColumnValue>> {
-        let EditEvidence::MetadataCandidate {
+        let EditEvidence::Verified {
             key_columns,
             object,
         } = &self.edit
@@ -190,7 +197,7 @@ mod tests {
     #[test]
     fn reading_and_edit_evidence_are_independent() {
         let store = RowStore::default();
-        let evidence = EditEvidence::MetadataCandidate {
+        let evidence = EditEvidence::Verified {
             object: ObjectRef {
                 name: "items".to_owned(),
                 session_id: "session".to_owned(),
@@ -230,14 +237,8 @@ mod tests {
             true,
             store.clone(),
         );
-        assert!(matches!(
-            available.edit,
-            EditEvidence::MetadataCandidate { .. }
-        ));
-        assert!(matches!(
-            limited.edit,
-            EditEvidence::MetadataCandidate { .. }
-        ));
+        assert!(matches!(available.edit, EditEvidence::Verified { .. }));
+        assert!(matches!(limited.edit, EditEvidence::Verified { .. }));
         assert!(available.cursor_open && !limited.cursor_open);
         let changes = Rc::new(std::cell::Cell::new(None));
         let handler = available.observe_rows({

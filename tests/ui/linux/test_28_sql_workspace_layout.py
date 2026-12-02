@@ -15,7 +15,6 @@ import adapter as A
 import ops
 from ops import expect, step
 from test_10_layout import _backend_pidfd, client_size, group, layout_button, pressed, resize
-from test_22_data_page_grid import open_value_editor
 
 pytestmark = pytest.mark.sql
 
@@ -372,15 +371,15 @@ def test_sql_workspace_focus_keeps_live_result_and_drafts(ui_instance):
                "SQLite 返回 fixture 的三条明细", rows)
         A.wait_until(lambda: "结果可编辑：表 widgets" in inst.log_text(), 12, "编辑资格已确认")
     with step("physical_draft_and_selection_survive_both_focus_modes"):
-        card, field = open_value_editor(
-            frame, "10", editor_title="编辑 qty · INTEGER", grid=page,
-            activate=lambda cell: A.mouse_click(A.find_one(cell, role_in=("label",)), count=2),
-        )
+        quantity = A.find_one(page, role_in=("table cell",), name="10")
+        A.mouse_click(A.find_one(quantity, role_in=("label",)), count=2)
+        field = A.find_one(page, role_in=("entry", "text"), name="格内值", timeout=8)
         A.set_text(field, "91")
-        A.click(A.find_one(card, role_in=("button",), name="应用"))
+        A.press_keys("Return")
         edited = A.find_one(page, role_in=("table cell",), name="91", timeout=8)
         A.mouse_click(A.find_one(edited, role_in=("label",)))
-        A.wait_until(lambda: "selected" in A.states(edited.get_parent()), 8, "结果行已经选中")
+        A.wait_until(lambda: "selected" in A.states(A.find_one(edited, role_in=("label",))),
+                     8, "结果单元格已经选中")
         _focus_editor(editor)
         A.press_keys("End")
         A.press_keys("space")
@@ -406,13 +405,12 @@ def test_sql_workspace_focus_keeps_live_result_and_drafts(ui_instance):
         _change_mode(inst, page, RESTORE, "split")
         A.wait_until(lambda: ops.data_rows(page) == expected, 8, "草稿和结果集原样恢复")
         edited = A.find_one(page, role_in=("table cell",), name="91", timeout=8)
-        expect("selected" in A.states(edited.get_parent()), "恢复原结果选择",
-               A.states(edited.get_parent()))
+        expect("selected" in A.states(A.find_one(edited, role_in=("label",))), "恢复原结果选择")
         A.press_keys("Control_L", "z")
         A.wait_until(lambda: A.text_value(editor) == SQL, 8, "专注往返保留原生编辑器撤销历史")
         expect(_rpc(inst) == before, "隐藏结果及两种专注往返零业务 RPC",
                _rpc(inst)[len(before):])
-        _record(inst, "focus roundtrip", selection=selection, edited_qty="91", selected_rows=1,
+        _record(inst, "focus roundtrip", selection=selection, edited_qty="91", selected_cells=1,
                 rows=len(expected), rpc_delta=len(_rpc(inst)) - len(before))
 
     with step("blank_request_and_close_confirmation_preserve_existing_results"):

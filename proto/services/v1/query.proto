@@ -4,6 +4,7 @@ package sqarvo.services.v1;
 
 import "common/v1/common.proto";
 import "common/v1/value.proto";
+import "services/v1/metadata.proto";
 
 // 查询域：执行 SQL、分批取结果、取消、关闭。
 //
@@ -63,6 +64,16 @@ message ExecuteQueryResponse {
   string page_token = 4;
   bool has_more = 5;
   repeated sqarvo.common.v1.Warning warnings = 6;
+  // Omitted when the driver cannot prove a single writable source.
+  QueryEditTarget edit_target = 7;
+}
+
+message QueryEditTarget {
+  ObjectRef object = 1;
+  // Canonical source columns in result order, including actual table types.
+  repeated sqarvo.common.v1.ColumnMeta columns = 2;
+  repeated string primary_key = 3;
+  bool can_delete = 4;
 }
 
 message FetchBatchRequest {

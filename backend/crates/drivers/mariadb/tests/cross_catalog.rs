@@ -346,6 +346,7 @@ async fn row_changes_only_touch_the_requested_catalog() {
                     }],
                     expected_rows_affected: 0,
                 }],
+                query_guard: None,
             },
             &RowChangeCancel::new(),
         )
@@ -384,6 +385,7 @@ async fn inserts_only_touch_the_requested_catalog() {
                     value: Value::Text("b13".to_owned()),
                 },
             ])],
+            query_guard: None,
         })
         .await
         .expect("向 B 库插入一行");

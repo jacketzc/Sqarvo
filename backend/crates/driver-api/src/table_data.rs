@@ -487,6 +487,129 @@ impl RowChange {
     }
 }
 
+/// The driver-proven base table and projection of a specific query execution.
+#[derive(Debug, Clone, PartialEq)]
+pub struct QueryEditTarget {
+    /// Fully qualified table on the source session.
+    pub object: ObjectRef,
+    /// Source column metadata in projection order.
+    pub columns: Vec<ColumnMeta>,
+    /// All key columns in database key order.
+    pub primary_key: PrimaryKey,
+    /// Whether an original value is available for every base column.
+    pub can_delete: bool,
+    /// Driver-private table generation and definition. Never sent to the client.
+    pub version: String,
+}
+
+impl QueryEditTarget {
+    /// Intersect observed column origins with the real table schema.
+    #[must_use]
+    pub fn from_origins(
+        object: ObjectRef,
+        schema: &[ColumnMeta],
+        primary_key: PrimaryKey,
+        origins: &[String],
+        version: String,
+    ) -> Option<Self> {
+        let mut columns: Vec<ColumnMeta> = Vec::with_capacity(origins.len());
+        for name in origins {
+            let column = schema.iter().find(|column| column.name == *name)?;
+            if columns.iter().any(|seen| seen.name == column.name) {
+                return None;
+            }
+            columns.push(column.clone());
+        }
+        if primary_key.is_empty()
+            || primary_key
+                .columns
+                .iter()
+                .any(|key| !columns.iter().any(|column| column.name == key.name))
+        {
+            return None;
+        }
+        Some(Self {
+            object,
+            can_delete: columns.len() == schema.len(),
+            columns,
+            primary_key,
+            version,
+        })
+    }
+}
+
+/// Server-held proof and ordered original values for query-result writes.
+#[derive(Debug, Clone, PartialEq)]
+pub struct QueryWriteGuard {
+    /// The proof retained by the server.
+    pub target: QueryEditTarget,
+    /// Comparison values in projection order, for each update or delete.
+    pub originals: Vec<Vec<ColumnChange>>,
+}
+
+impl QueryWriteGuard {
+    /// Check the request against the issued projection before entering a driver.
+    pub fn validate(&self, changes: &[RowChange]) -> Result<()> {
+        if changes.len() != self.originals.len() {
+            return Err(invalid_change("Missing original query row values"));
+        }
+        for (change, originals) in changes.iter().zip(&self.originals) {
+            if originals.len() != self.target.columns.len()
+                || !originals
+                    .iter()
+                    .zip(&self.target.columns)
+                    .all(|(old, col)| old.column == col.name)
+                || !self
+                    .target
+                    .primary_key
+                    .columns
+                    .iter()
+                    .zip(&change.key().values)
+                    .all(|(key, value)| {
+                        originals
+                            .iter()
+                            .any(|original| original.column == key.name && original.value == *value)
+                    })
+            {
+                return Err(invalid_change(
+                    "Original values do not match the proven query projection and key",
+                ));
+            }
+            match change {
+                RowChange::Update { changes, .. } => self.validate_columns(changes)?,
+                RowChange::Delete { .. } if !self.target.can_delete => {
+                    return Err(invalid_change(
+                        "Deleting a query row requires its complete original record",
+                    ));
+                }
+                RowChange::Delete { .. } => {}
+            }
+            if change.effective_expected_rows() != 1 {
+                return Err(invalid_change(
+                    "A query edit must target exactly one record",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Accept writes only to columns of the proven projection.
+    pub fn validate_columns(&self, values: &[ColumnChange]) -> Result<()> {
+        if values.iter().all(|value| {
+            self.target
+                .columns
+                .iter()
+                .any(|col| col.name == value.column)
+        }) {
+            Ok(())
+        } else {
+            Err(invalid_change(
+                "Column is outside the proven query projection",
+            ))
+        }
+    }
+}
+
 /// 行变更请求。
 #[derive(Debug, Clone, PartialEq)]
 pub struct RowChangeRequest {
@@ -494,6 +617,8 @@ pub struct RowChangeRequest {
     pub object: ObjectRef,
     /// 变更列表，按提交顺序。
     pub changes: Vec<RowChange>,
+    /// Present only for a guarded query-result write.
+    pub query_guard: Option<QueryWriteGuard>,
 }
 
 impl RowChangeRequest {
@@ -739,13 +864,19 @@ pub struct InsertRowsRequest {
     pub object: ObjectRef,
     /// 按顺序插入的行。
     pub rows: Vec<InsertRow>,
+    /// Present only for a guarded query-result insert.
+    pub query_guard: Option<QueryWriteGuard>,
 }
 
 impl InsertRowsRequest {
     /// 构造请求。
     #[must_use]
     pub fn new(object: ObjectRef, rows: Vec<InsertRow>) -> Self {
-        Self { object, rows }
+        Self {
+            object,
+            rows,
+            query_guard: None,
+        }
     }
 
     /// 实际交给驱动的行（不超过 [`MAX_ROWS_PER_INSERT_BATCH`]）。
@@ -1269,6 +1400,7 @@ mod tests {
             changes: (0..MAX_ROW_CHANGES_PER_BATCH + 5)
                 .map(|index| change(u64::try_from(index).unwrap()))
                 .collect(),
+            query_guard: None,
         };
         assert!(request.is_clamped());
         assert_eq!(request.effective_changes().len(), MAX_ROW_CHANGES_PER_BATCH);

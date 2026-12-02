@@ -208,6 +208,7 @@ fn update_with_expected(key: RowKey, column: &str, value: ColumnValue, expected:
             value: Some(value),
         }],
         expected_rows_affected: expected,
+        original_values: Vec::new(),
     }
 }
 
@@ -215,6 +216,7 @@ fn delete_with_expected(key: RowKey, expected: u64) -> RowDelete {
     RowDelete {
         key: Some(key),
         expected_rows_affected: expected,
+        original_values: Vec::new(),
     }
 }
 

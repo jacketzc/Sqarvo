@@ -10,8 +10,9 @@ use sqarvo_driver_api::{
     BrowseOptions, ColumnMeta, ConnectionParams, ConnectionTestReport, Ddl, DriverId,
     DriverSession, ExecuteRequest, ExecutionStart, InsertReport, InsertRowsRequest, IsolationLevel,
     MetadataProvider, ObjectFilter, ObjectNode, ObjectRef, Page, PageRequest,
-    ParameterizedExecuteRequest, PrimaryKey, ResultBatch, RowChangeCancel, RowChangeReport,
-    RowChangeRequest, Secret, SessionContext, TableDataProvider, TablePage, TransactionOptions,
+    ParameterizedExecuteRequest, PrimaryKey, QueryEditTarget, QueryWriteGuard, ResultBatch,
+    RowChangeCancel, RowChangeReport, RowChangeRequest, Secret, SessionContext, TableDataProvider,
+    TablePage, TransactionOptions,
 };
 use sqarvo_drivers::DriverRegistry;
 use sqarvo_local_store::{CredentialStore, UnavailableCredentialStore};
@@ -87,6 +88,7 @@ struct Session {
     ddl: bool,
     /// 会话级执行锁：同一会话只允许一条在途语句（ADR 0008）。
     execution: Arc<Mutex<()>>,
+    query_edit: Arc<StdMutex<Option<QueryEdit>>>,
     /// 会话内唯一打开的事务（ADR 0017 §3）。
     ///
     /// 这里刻意使用标准库互斥锁：临界区只有「读/写一个 `Option`」，
@@ -125,6 +127,7 @@ impl Session {
             session: Arc::clone(&self.driver),
             ddl: self.ddl,
             execution: Arc::clone(&self.execution),
+            query_edit: Arc::clone(&self.query_edit),
             transaction: Arc::clone(&self.transaction),
         }
     }
@@ -141,7 +144,15 @@ pub struct SessionHandle {
     session: Arc<dyn DriverSession>,
     ddl: bool,
     execution: Arc<Mutex<()>>,
+    query_edit: Arc<StdMutex<Option<QueryEdit>>>,
     transaction: Arc<StdMutex<Option<Transaction>>>,
+}
+
+struct QueryEdit {
+    id: QueryId,
+    target: QueryEditTarget,
+    transaction: Option<TransactionId>,
+    released: bool,
 }
 
 impl SessionHandle {
@@ -229,6 +240,8 @@ impl SessionHandle {
         if let Some(catalog) = catalog.map(str::trim).filter(|name| !name.is_empty()) {
             self.session.use_catalog(catalog).await?;
         }
+        self.edit_slot().take();
+        let id = request.query_id;
         let result = if explain {
             self.session.execute_explain(request).await
         } else {
@@ -238,6 +251,26 @@ impl SessionHandle {
             // 驱动可能已经中止了事务（SQLite 自动回滚、MariaDB 事务丢失）：
             // 立刻把登记切到失败态，后续 Commit 不得再问驱动。
             self.observe_transaction_error(error);
+        }
+        let mut result = result;
+        if let Ok(start) = &mut result {
+            let transaction = self.transaction_status();
+            if transaction
+                .is_some_and(|open| open.read_only || open.state != TransactionState::Active)
+            {
+                start.edit_target = None;
+            }
+            if let Some(target) = start.edit_target.clone() {
+                *self.edit_slot() = Some(QueryEdit {
+                    id,
+                    target,
+                    transaction: transaction.map(|open| open.transaction_id),
+                    released: start
+                        .first_batch
+                        .as_ref()
+                        .is_none_or(|batch| !batch.has_more),
+                });
+            }
         }
         result
     }
@@ -312,6 +345,7 @@ impl SessionHandle {
         request: ParameterizedExecuteRequest,
     ) -> Result<ExecutionStart> {
         let _guard = self.execution.lock().await;
+        self.edit_slot().take();
         let result = self.session.execute_parameterized(request).await;
         if let Err(error) = &result {
             self.observe_transaction_error(error);
@@ -334,7 +368,9 @@ impl SessionHandle {
     /// 因此这里直接调用驱动，不能转调 `execute_in_catalog`（会自重入死锁）。
     pub async fn set_catalog(&self, catalog: &str) -> Result<()> {
         let _guard = self.execution.lock().await;
-        self.session.use_catalog(catalog).await
+        self.session.use_catalog(catalog).await?;
+        self.edit_slot().take();
+        Ok(())
     }
 
     /// 拉取指定语句的下一批结果。
@@ -353,6 +389,9 @@ impl SessionHandle {
         if let Err(error) = &result {
             self.observe_transaction_error(error);
         }
+        if result.as_ref().is_ok_and(|batch| !batch.has_more) {
+            self.release_edit_cursor(query_id);
+        }
         result
     }
 
@@ -363,7 +402,73 @@ impl SessionHandle {
 
     /// 释放查询游标与相关资源。
     pub async fn close_query(&self, query_id: &QueryId) -> Result<()> {
-        self.session.close_query(query_id).await
+        let _guard = self.execution.lock().await;
+        let result = self.session.close_query(query_id).await;
+        if result.is_ok()
+            || result
+                .as_ref()
+                .is_err_and(|error| error.code() == ErrorCode::QUERY_NOT_FOUND)
+        {
+            self.release_edit_cursor(query_id);
+        }
+        result
+    }
+
+    fn edit_slot(&self) -> MutexGuard<'_, Option<QueryEdit>> {
+        self.query_edit
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn release_edit_cursor(&self, id: &QueryId) {
+        if let Some(edit) = self.edit_slot().as_mut().filter(|edit| edit.id == *id) {
+            edit.released = true;
+        }
+    }
+
+    /// Retrieve the original source proof. The write path checks it again under the execution lock.
+    pub fn query_edit_target(
+        &self,
+        id: &QueryId,
+        object: &ObjectRef,
+        transaction: Option<&TransactionId>,
+    ) -> Result<QueryEditTarget> {
+        self.edit_slot()
+            .as_ref()
+            .filter(|edit| {
+                edit.released
+                    && edit.id == *id
+                    && edit.target.object == *object
+                    && edit.transaction.as_ref() == transaction
+            })
+            .map(|edit| edit.target.clone())
+            .ok_or_else(|| {
+                Error::failed_precondition(
+                    ErrorCode::TABLE_DATA_READ_ONLY,
+                    "The query target, transaction or cursor release could not be verified",
+                )
+            })
+    }
+
+    fn ensure_query_write(
+        &self,
+        source: Option<&QueryId>,
+        guard: Option<&QueryWriteGuard>,
+        object: &ObjectRef,
+        transaction: Option<&TransactionId>,
+    ) -> Result<()> {
+        match (source, guard) {
+            (None, None) => Ok(()),
+            (Some(id), Some(guard))
+                if self.query_edit_target(id, object, transaction)? == guard.target =>
+            {
+                Ok(())
+            }
+            _ => Err(Error::failed_precondition(
+                ErrorCode::TABLE_DATA_READ_ONLY,
+                "The query edit proof changed",
+            )),
+        }
     }
 
     /// 元数据能力；不支持的驱动返回 `None`。
@@ -819,10 +924,28 @@ impl SessionHandle {
         request: RowChangeRequest,
         cancel: &RowChangeCancel,
     ) -> Result<RowChangeReport> {
+        self.apply_row_changes_from_query(requested_transaction, request, cancel, None)
+            .await
+    }
+
+    /// Check an optional query source under the same execution lock as the write.
+    pub async fn apply_row_changes_from_query(
+        &self,
+        requested_transaction: Option<&TransactionId>,
+        request: RowChangeRequest,
+        cancel: &RowChangeCancel,
+        source: Option<&QueryId>,
+    ) -> Result<RowChangeReport> {
         let _guard = self.execution.lock().await;
 
         // 校验与写入必须同处一把锁：登记快照在 `.await` 前拷出，锁本身已释放。
         self.ensure_writable_transaction(requested_transaction)?;
+        self.ensure_query_write(
+            source,
+            request.query_guard.as_ref(),
+            &request.object,
+            requested_transaction,
+        )?;
 
         let provider = self.session.table_data().ok_or_else(|| {
             Error::unsupported(
@@ -865,9 +988,26 @@ impl SessionHandle {
         requested_transaction: Option<&TransactionId>,
         request: InsertRowsRequest,
     ) -> Result<InsertReport> {
+        self.insert_rows_from_query(requested_transaction, request, None)
+            .await
+    }
+
+    /// Check an optional query source under the same execution lock as the write.
+    pub async fn insert_rows_from_query(
+        &self,
+        requested_transaction: Option<&TransactionId>,
+        request: InsertRowsRequest,
+        source: Option<&QueryId>,
+    ) -> Result<InsertReport> {
         let _guard = self.execution.lock().await;
 
         self.ensure_writable_transaction(requested_transaction)?;
+        self.ensure_query_write(
+            source,
+            request.query_guard.as_ref(),
+            &request.object,
+            requested_transaction,
+        )?;
 
         let provider = self.session.table_data().ok_or_else(|| {
             Error::unsupported(
@@ -1139,6 +1279,7 @@ impl SessionManager {
             driver: Arc::from(session),
             ddl: ddl_preview.is_some(),
             execution: Arc::new(Mutex::new(())),
+            query_edit: Arc::new(StdMutex::new(None)),
             transaction: Arc::new(StdMutex::new(None)),
         })
     }
@@ -1709,6 +1850,7 @@ mod tests {
             session: Arc::clone(&counting) as Arc<dyn DriverSession>,
             ddl: false,
             execution: Arc::new(Mutex::new(())),
+            query_edit: Arc::new(StdMutex::new(None)),
             transaction: Arc::new(StdMutex::new(None)),
         };
 

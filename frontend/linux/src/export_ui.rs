@@ -116,6 +116,13 @@ pub enum ExportScope {
     Query {
         /// 结果集身份变更后停止读取旧导出计划。
         revision: u64,
+        /// Draft revision used to avoid exporting a mix of different local values.
+        draft_revision: Option<u64>,
+        /// Each exclusion is expressed in the numbering of exported rows.
+        /// Repeated offsets correspond to adjacent deleted source rows.
+        exclusions: Vec<usize>,
+        dirty_rows: usize,
+        has_insert: bool,
         /// 已加载行数。
         loaded: u64,
         /// 为什么不是全部（`None` = 已读完整个结果集）。
@@ -210,8 +217,12 @@ impl ExportScope {
     /// 表页 / 整表的编辑态说明（查询结果没有）。
     fn table_note(&self) -> Option<String> {
         match self {
-            Self::Query { .. } => None,
-            Self::TablePage {
+            Self::Query {
+                dirty_rows,
+                has_insert,
+                ..
+            }
+            | Self::TablePage {
                 dirty_rows,
                 has_insert,
                 ..
@@ -274,8 +285,16 @@ pub struct ExportPlan {
 impl ExportSource {
     fn same_query_result(&self, plan: &ExportPlan) -> bool {
         match (self, &plan.scope) {
-            (Self::Query(results), ExportScope::Query { revision, .. }) => {
+            (
+                Self::Query(results),
+                ExportScope::Query {
+                    revision,
+                    draft_revision,
+                    ..
+                },
+            ) => {
                 results.result_revision() == *revision
+                    && results.edit().map(|edit| edit.revision()) == *draft_revision
             }
             _ => true,
         }
@@ -286,7 +305,15 @@ impl ExportSource {
     pub fn plan(&self) -> ExportPlan {
         match self {
             Self::Query(results) => {
-                let loaded = results.rows_len() as u64;
+                let edit = results.edit();
+                let exclusions: Vec<_> = edit.as_ref().map_or_else(Vec::new, |edit| {
+                    edit.removed_indices()
+                        .into_iter()
+                        .enumerate()
+                        .map(|(skipped, source)| source - skipped)
+                        .collect()
+                });
+                let loaded = results.rows_len() - exclusions.len();
                 let partial = match results.state() {
                     RunState::Complete | RunState::Idle => None,
                     RunState::Limited => Some(l10n::t("dialogs.export_reason_limited")),
@@ -306,11 +333,15 @@ impl ExportSource {
                 };
                 ExportPlan {
                     titles: results.column_names(),
-                    row_count: results.rows_len(),
+                    row_count: loaded,
                     truncated_cells: results.truncated_cells(),
                     scope: ExportScope::Query {
                         revision: results.result_revision(),
-                        loaded,
+                        draft_revision: edit.as_ref().map(|edit| edit.revision()),
+                        exclusions,
+                        dirty_rows: edit.as_ref().map_or(0, |edit| edit.dirty_rows()),
+                        has_insert: edit.as_ref().is_some_and(|edit| edit.has_insert()),
+                        loaded: loaded as u64,
                         partial,
                     },
                     table_rows: None,
@@ -354,9 +385,15 @@ impl ExportSource {
         };
         let build = |values: &[ColumnValue]| ExportRow::from_values(values, width);
         match self {
-            Self::Query(results) => results
-                .row_at(index)
-                .map_or_else(empty, |row| build(&row.values)),
+            Self::Query(results) => {
+                let ExportScope::Query { exclusions, .. } = &plan.scope else {
+                    return empty();
+                };
+                let skipped = exclusions.partition_point(|offset| *offset <= index);
+                results
+                    .row_at(index + skipped)
+                    .map_or_else(empty, |row| build(&row.values))
+            }
             Self::Table(_) => plan.table_rows.as_ref().map_or_else(empty, |rows| {
                 rows.get(index).map_or_else(empty, |values| build(values))
             }),
@@ -421,8 +458,7 @@ impl ExportSource {
     /// SQL 导出的目标表（表名 + 方言 + 可选的文件头说明）。
     ///
     /// - 表数据：表名与驱动都来自这个标签，含义明确。
-    /// - 查询结果：结果集不携带来源表名，只从**唯一一个顶层 FROM** 推断；推断不出
-    ///   时用占位名 `result`，并在文件头写一行注释让用户替换（不猜错表）。
+    /// - 查询结果：使用驱动证实的目标。缺少证明时使用带说明的 `result` 占位名。
     #[must_use]
     pub fn sql_table(&self) -> Option<crate::export::SqlTable> {
         match self {
@@ -444,7 +480,7 @@ impl ExportSource {
                 prelude: None,
             }),
             Self::Query(results) => {
-                let detected = crate::export::table_from_sql(&results.statement());
+                let detected = results.edit().map(|edit| edit.object.name.clone());
                 let comment = detected
                     .is_none()
                     .then(|| l10n::t("dialogs.export_sql_table_comment").to_owned());
@@ -1002,7 +1038,21 @@ fn run_export(
             return;
         }
     };
-    if let Err(error) = sink.header(&plan.titles) {
+    let proven_titles;
+    let titles = if kind.format() == export::Format::InsertSql
+        && let ExportSource::Query(results) = &source
+        && let Some(edit) = results.edit()
+    {
+        proven_titles = edit
+            .columns
+            .iter()
+            .map(|column| column.name.clone())
+            .collect::<Vec<_>>();
+        &proven_titles
+    } else {
+        &plan.titles
+    };
+    if let Err(error) = sink.header(titles) {
         eprintln!("[export] 写表头失败：{}", error.message());
         show_notice(
             parent,

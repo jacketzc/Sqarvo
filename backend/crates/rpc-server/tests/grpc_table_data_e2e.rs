@@ -599,6 +599,7 @@ fn update_row(key: RowKey, column: &str, value: ColumnValue) -> RowUpdate {
             value: Some(value),
         }],
         expected_rows_affected: 0,
+        original_values: Vec::new(),
     }
 }
 
@@ -606,6 +607,7 @@ fn delete_row(key: RowKey) -> RowDelete {
     RowDelete {
         key: Some(key),
         expected_rows_affected: 0,
+        original_values: Vec::new(),
     }
 }
 
@@ -623,6 +625,7 @@ fn edit_request(
         updates,
         deletes,
         acknowledge_risk: false,
+        source_query_id: String::new(),
     }
 }
 
@@ -765,6 +768,7 @@ async fn apply_row_changes_edits_rows_and_enforces_guards() {
                         },
                     ],
                     expected_rows_affected: 1,
+                    original_values: Vec::new(),
                 }],
                 vec![],
             ))

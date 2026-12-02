@@ -177,6 +177,7 @@ async fn row_changes_target_the_requested_catalog() {
                     }],
                     expected_rows_affected: 0,
                 }],
+                query_guard: None,
             },
             &RowChangeCancel::new(),
         )
@@ -208,6 +209,7 @@ async fn inserts_target_the_requested_catalog() {
                 column: "name".to_owned(),
                 value: Value::Text("new".to_owned()),
             }])],
+            query_guard: None,
         })
         .await
         .expect("插入 temp.probe");
@@ -247,6 +249,7 @@ async fn unknown_catalog_is_unsupported_on_every_table_data_path() {
                         key: RowKey::new(vec![Value::Int(1)]),
                         expected_rows_affected: 0,
                     }],
+                    query_guard: None,
                 },
                 &RowChangeCancel::new(),
             )
@@ -259,6 +262,7 @@ async fn unknown_catalog_is_unsupported_on_every_table_data_path() {
                     column: "name".to_owned(),
                     value: Value::Text("x".to_owned()),
                 }])],
+                query_guard: None,
             })
             .await
             .expect_err("插入 other 必须报错"),

@@ -133,6 +133,7 @@ async fn insert_object(
         .insert_rows(InsertRowsRequest {
             object: object.clone(),
             rows,
+            query_guard: None,
         })
         .await
 }

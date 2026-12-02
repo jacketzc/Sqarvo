@@ -105,13 +105,13 @@
 use std::sync::Arc;
 
 use sqarvo_common::{Error, ErrorCode, QueryId, SessionId, TransactionId};
-use sqarvo_connection::{RowChangeBatches, SessionManager};
+use sqarvo_connection::{RowChangeBatches, SessionHandle, SessionManager};
 use sqarvo_driver_api::{
     BrowseOptions, ChangeOutcome, ColumnChange, DEFAULT_RISK_CONFIRMATION_ROWS, Filter,
     FilterCondition, FilterOperator, InsertRow, InsertRowsRequest as DomainInsertRowsRequest,
     MAX_ROW_CHANGES_PER_BATCH, MAX_ROWS_PER_INSERT_BATCH, ObjectKind, PageRequest, PrimaryKey,
-    ReadOnlyReason, RowChange, RowChangeCancel, RowChangeRequest, RowKey, RowOrder, SortDirection,
-    SortKey, TablePage, TotalKind,
+    QueryWriteGuard, ReadOnlyReason, RowChange, RowChangeCancel, RowChangeRequest, RowKey,
+    RowOrder, SortDirection, SortKey, TablePage, TotalKind,
 };
 use tonic::{Request, Response, Status};
 
@@ -294,37 +294,42 @@ impl TableDataService for TableDataServiceImpl {
         // 主键定义是行定位的唯一依据：列名与顺序都按它校验，绝不按客户端顺序猜。
         // 主键查询也走会话执行锁（#69）：它是同一条连接上的元数据语句，
         // 不能与浏览、执行或另一条写批次交错。仍走表数据能力，能力前提不变。
-        let primary_key = handle.table_primary_key(&object).await.map_err(to_status)?;
-        if primary_key.is_empty() {
-            return Err(to_status(Error::failed_precondition(
-                ErrorCode::TABLE_DATA_NO_PRIMARY_KEY,
-                "The table has no primary key to identify rows reliably for editing",
-            )));
-        }
+        let requested_transaction = requested_transaction(&request.transaction_id)?;
+        let source = source_query(&request.source_query_id)?;
+        let query_guard = match source {
+            Some(id) => Some(query_change_guard(
+                &handle,
+                &request,
+                &object,
+                &id,
+                requested_transaction.as_ref(),
+            )?),
+            None => None,
+        };
+        let primary_key = match &query_guard {
+            Some(guard) => guard.target.primary_key.clone(),
+            None => handle.table_primary_key(&object).await.map_err(to_status)?,
+        };
+        require_primary_key(&primary_key)?;
         // 批次上限：只把前 500 条转成领域变更，超出部分只计数——不为不会执行的
         // 变更分配对象（AGENTS.md §10：不无界分配），同时把钳制显式回报。
         let total_changes = request.updates.len() + request.deletes.len();
         let deferred_changes = total_changes.saturating_sub(MAX_ROW_CHANGES_PER_BATCH);
         let changes = row_changes_from_proto(&request, &primary_key)?;
 
-        // 事务语义：指定 transaction_id 时必须是会话当前打开且可用的那个；
-        // 未指定时不允许悄悄落进一个已打开的事务里（用户会以为已经提交）。
-        //
-        // 校验与驱动写入由 `SessionHandle::apply_row_changes` 收在同一把会话执行锁内
-        // （#61）：这里只解析参数，锁内的登记校验不可能被并发的 Commit / Rollback 跨过。
-        let requested_transaction = requested_transaction(&request.transaction_id)?;
-
         // 风险阈值：每条变更定位一行，因此「预计影响行数」= 本批实际执行的变更数。
         ensure_risk_acknowledged(changes.len(), request.acknowledge_risk)?;
 
         let report = handle
-            .apply_row_changes(
+            .apply_row_changes_from_query(
                 requested_transaction.as_ref(),
                 RowChangeRequest {
                     object: object.clone(),
                     changes,
+                    query_guard,
                 },
                 &cancel,
+                source.as_ref(),
             )
             .await
             .map_err(to_status)?;
@@ -460,15 +465,36 @@ impl TableDataService for TableDataServiceImpl {
 
         // 主键定义只用于给回传的主键值**命名**（顺序即主键顺序）。读取与插入分别在
         // 执行锁内各走一次，中间没有写路径能改变主键定义。
-        let primary_key = handle.table_primary_key(&object).await.map_err(to_status)?;
+        let source = source_query(&request.source_query_id)?;
+        let query_guard = source
+            .map(|id| {
+                let target = handle
+                    .query_edit_target(&id, &object, requested_transaction.as_ref())
+                    .map_err(to_status)?;
+                let guard = QueryWriteGuard {
+                    target,
+                    originals: Vec::new(),
+                };
+                for row in &rows {
+                    guard.validate_columns(&row.values).map_err(to_status)?;
+                }
+                Ok::<_, Status>(guard)
+            })
+            .transpose()?;
+        let primary_key = match &query_guard {
+            Some(guard) => guard.target.primary_key.clone(),
+            None => handle.table_primary_key(&object).await.map_err(to_status)?,
+        };
 
         let report = handle
-            .insert_rows(
+            .insert_rows_from_query(
                 requested_transaction.as_ref(),
                 DomainInsertRowsRequest {
                     object: object.clone(),
                     rows,
+                    query_guard,
                 },
+                source.as_ref(),
             )
             .await
             .map_err(to_status)?;
@@ -628,6 +654,53 @@ fn requested_transaction(raw: &str) -> Result<Option<TransactionId>, Status> {
     raw.parse()
         .map(Some)
         .map_err(|_| Status::invalid_argument("Invalid transaction ID format"))
+}
+
+fn source_query(raw: &str) -> Result<Option<QueryId>, Status> {
+    if raw.is_empty() {
+        Ok(None)
+    } else {
+        raw.parse()
+            .map(Some)
+            .map_err(|_| Status::invalid_argument("Invalid source query ID format"))
+    }
+}
+
+fn require_primary_key(primary_key: &PrimaryKey) -> Result<(), Status> {
+    if primary_key.is_empty() {
+        return Err(to_status(Error::failed_precondition(
+            ErrorCode::TABLE_DATA_NO_PRIMARY_KEY,
+            "The table has no primary key to identify rows reliably for editing",
+        )));
+    }
+    Ok(())
+}
+
+fn query_change_guard(
+    handle: &SessionHandle,
+    request: &ApplyRowChangesRequest,
+    object: &sqarvo_driver_api::ObjectRef,
+    id: &QueryId,
+    transaction: Option<&TransactionId>,
+) -> Result<QueryWriteGuard, Status> {
+    let target = handle
+        .query_edit_target(id, object, transaction)
+        .map_err(to_status)?;
+    let originals = request
+        .updates
+        .iter()
+        .map(|row| row.original_values.as_slice())
+        .chain(
+            request
+                .deletes
+                .iter()
+                .map(|row| row.original_values.as_slice()),
+        )
+        .take(MAX_ROW_CHANGES_PER_BATCH)
+        .enumerate()
+        .map(|(i, values)| column_changes_from_proto(values, i))
+        .collect::<Result<_, _>>()?;
+    Ok(QueryWriteGuard { target, originals })
 }
 
 /// Protobuf 的 updates + deletes → 驱动变更列表（顺序即 `change_index`）。
@@ -1062,6 +1135,7 @@ mod tests {
                 value: Some(text("sensitive_test_value")),
             }],
             expected_rows_affected: 0,
+            original_values: Vec::new(),
         }
     }
 

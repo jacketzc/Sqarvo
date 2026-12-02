@@ -87,7 +87,9 @@ def test_switching_results_keeps_grid_selection_scroll_and_visibility(ui_instanc
 
     with step("capture_selection_scroll_and_column_visibility_in_first_result"):
         first = A.find_one(page, role_in=("table cell",), name="alpha-2", timeout=12)
-        A.mouse_click(first)
+        row = first.get_parent()
+        number = A.find_one(row, role_in=("table cell",), name="2")
+        A.mouse_click(number)
         _wait_state(inst, "查询网格原生选中一行", selected_rows="1")
         set_hidden_key_visible(False)
         A.wait_until(is_hidden, 8, "第一结果隐藏指定列")

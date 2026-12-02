@@ -57,6 +57,27 @@ pub fn execute_response(
         page_token,
         has_more,
         warnings: Vec::new(),
+        edit_target: start.edit_target.as_ref().map(|target| {
+            use crate::proto::services::v1::{ObjectKind, ObjectRef, QueryEditTarget};
+            let name = &target.object.qualified_name;
+            QueryEditTarget {
+                object: Some(ObjectRef {
+                    session_id: target.object.session_id.to_string(),
+                    catalog: name.catalog.clone().unwrap_or_default(),
+                    schema: name.schema.clone().unwrap_or_default(),
+                    name: name.name.clone(),
+                    kind: ObjectKind::Table as i32,
+                }),
+                columns: target.columns.iter().map(column_to_proto).collect(),
+                primary_key: target
+                    .primary_key
+                    .column_names()
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect(),
+                can_delete: target.can_delete,
+            }
+        }),
     })
 }
 

@@ -950,30 +950,33 @@ status = "active"
 hand_drawn = true
 why_not_native = "WinUI 3 的 GridView 不支持「虚拟化 + 列宽 + 行号」三者组合，ItemsControl 的虚拟化不带列宽拖动；结果区用自绘虚拟化网格，只建视口内的行、行号跨批次连续（§7.1）。"
 a11y.name = "查询结果"
-a11y.tab = "可聚焦；Esc 清空行选中（执行中的 Esc 是取消查询）"
+a11y.tab = "可聚焦；Esc 优先结束编辑或清空网格选区"
 style.metrics = ["table_grid_row_height", "table_grid_font", "font_status", "font_weight_cell", "table_grid_cell_padding", "table_grid_line", "table_grid_inset", "table_grid_row_number_width", "table_grid_column_min", "table_grid_column_max"]
 style.tokens = ["theme_bg_color", "theme_fg_color", "sqarvo_data_grid_line"]
 impl_notes = [
   "结果切换保存并恢复已有行选择、滚动位置和列显隐。恢复滚动位置不发送续拉。",
   "虚拟化：只建视口内的行，滚动时不把整批行都做成控件；行号列跨批次连续（1 起、右对齐），宽表靠横向滚动而不是把列压碎。",
-  "Linux 与普通数据网格共用行号、表头和类型化单元格测量。行号按已加载行的最大编号保留空间。",
+  "Linux 与普通数据网格共用行号、表头和类型化单元格测量。行号按已加载行的最大编号保留空间，滚动复用控件时重新绑定当前行号及右对齐。",
   "Linux 自动宽度按已加载结果分批增量测量，每次扫描完成后只更新发生变化的列。拖宽和双击自适应后的宽度由各结果集独立保留，续拉不覆盖，切档从用户设定时的档位重新换算。",
   "取消 / 错误 / 断连之后不清空行区：已加载的行保留，状态行说明为什么停在这里。",
-  "没有行级脏色 / 删除线之外的额外标记（查询标签的单表编辑归 §5.10，脏行数只在状态行与状态圆点）。",
+  "单元格与行号提供互斥的 Cells、Rows 选择；支持 Ctrl、Shift、键盘选择与导航。Ctrl+A 仅选择当前已加载范围。",
+  "复制、TSV 及原生编辑按 data_page.grid、data_page.editor 和 data_page.paste_preview 的公共规则。整行复制含隐藏列。",
+  "列表与 Field/Value 详情沿用当前结果及局部草稿。切换呈现方式不清除草稿。",
+  "结果网格沿用普通表的脏单元格与待删除语义。行写入资格见 data_page.query_edit。",
 ]
 
 [[component.interaction]]
 trigger = "key"
 keys = ["Esc"]
-precondition = "结果区有选中行、没有查询在跑"
-result = "清空行选中；执行中的 Esc 仍分流为「取消查询」"
+precondition = "焦点在网格且有选区"
+result = "清除网格选区；查询页的其它焦点域沿用停止执行快捷键。"
 source = "src/results.rs::ResultsView::new"
 platform_notes.windows = "列宽固定（`column_width`）、超宽走横向滚动。"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "6d31e0f1609a"
-evidence = "S22 tests/ui/linux/test_33_sql_result_toolbar.py 及 test_03_sql.py 的两项宽度用例：真实滚动、原生选择、列显隐持久化及流式宽度回归。 历史证据。 S15-R3 tests/ui/linux/test_03_sql.py::test_result_column_widths_follow_stream_and_keep_manual_width：续拉后自动列响应完整本地数据，手动列保留，回首行双击使用离屏值；test_result_column_widths_are_isolated_and_restore_across_density：跨标签、结果集和三档独立保留。最终候选两项均通过，见 tests/ui/linux/results/run.StK4AQvW/report.json。S15-R2 原生选择、编辑、关闭保护、特殊值和取消证据见 tests/ui/linux/results/run.GvNMNvvn/report.json 与 tests/ui/linux/results/run.vO4zDNJo/report.json。"
+spec_hash = "a89225688f56"
+evidence = "S23 最终 release 隔离功能用例 tests/ui/linux/results/run.nnIvHhIv/report.json，11 项通过。真实键鼠、草稿、续拉、确认、零写入及独立 SQLite 回读。 S22 tests/ui/linux/test_33_sql_result_toolbar.py 及 test_03_sql.py 的两项宽度用例：真实滚动、原生选择、列显隐持久化及流式宽度回归。 历史证据。 S15-R3 tests/ui/linux/test_03_sql.py::test_result_column_widths_follow_stream_and_keep_manual_width：续拉后自动列响应完整本地数据，手动列保留，回首行双击使用离屏值；test_result_column_widths_are_isolated_and_restore_across_density：跨标签、结果集和三档独立保留。最终候选两项均通过，见 tests/ui/linux/results/run.StK4AQvW/report.json。S15-R2 原生选择、编辑、关闭保护、特殊值和取消证据见 tests/ui/linux/results/run.GvNMNvvn/report.json 与 tests/ui/linux/results/run.vO4zDNJo/report.json。 第 4 行取消编辑及虚拟化行号对应关系复验见 tests/ui/linux/results/run.OeR0D7fz/report.json。"
 
 [[component]]
 id = "tabs.query.results.more"

@@ -2,7 +2,7 @@
 
 use super::{DataPage, EditTarget, Gap, gap, l10n};
 use crate::backend::table::TableColumn;
-use crate::proto::common::v1::{ColumnTypeKind, ValueKind};
+use crate::proto::common::v1::{ColumnTypeKind, ColumnValue, ValueKind};
 use gtk::{gdk, glib, prelude::*};
 use std::cell::Cell;
 use std::rc::Rc;
@@ -18,7 +18,7 @@ pub(super) enum ActiveEdit {
     },
 }
 
-pub(super) enum InlineInput {
+pub(crate) enum InlineInput {
     Text {
         editor: gtk::Text,
         preedit: Rc<Cell<bool>>,
@@ -32,14 +32,108 @@ pub(super) enum InlineInput {
 }
 
 impl InlineInput {
-    fn widget(&self) -> &gtk::Widget {
+    pub(crate) fn build(
+        value: &ColumnValue,
+        column: &TableColumn,
+        label: &gtk::Label,
+    ) -> Option<Self> {
+        let text = crate::table_data::edit_text(value);
+        let kind = ValueKind::try_from(value.kind).ok()?;
+        use ColumnTypeKind::*;
+        let integer_affinity = column.kind == ColumnTypeInteger
+            && ["BOOL", "BOOLEAN"]
+                .iter()
+                .any(|name| column.type_label.eq_ignore_ascii_case(name));
+        if (column.kind == ColumnTypeBoolean || integer_affinity) && kind != ValueKind::Null {
+            use crate::proto::common::v1::column_value::Value;
+            let parsed = crate::table_data::parse_cell_input(&text, column).ok()?;
+            let active = match parsed.value? {
+                Value::BoolValue(value) => value,
+                Value::Int64Value(value @ (0 | 1)) if integer_affinity => value == 1,
+                Value::Uint64Value(value @ (0 | 1)) if integer_affinity => value == 1,
+                _ => return None,
+            };
+            return Some(InlineInput::Boolean {
+                check: gtk::CheckButton::builder().active(active).build(),
+                active,
+                original: text,
+                integer_affinity,
+            });
+        }
+        match (column.kind, kind) {
+            (
+                ColumnTypeInteger | ColumnTypeFloat | ColumnTypeDecimal | ColumnTypeText,
+                ValueKind::Int64
+                | ValueKind::Uint64
+                | ValueKind::Float64
+                | ValueKind::Decimal
+                | ValueKind::Text,
+            ) if crate::table_data::DateTimeField::for_column(column).is_none()
+                && !multiline(column, &text) =>
+            {
+                let editor = gtk::Text::builder()
+                    .text(text)
+                    .accessible_role(gtk::AccessibleRole::TextBox)
+                    .xalign(label.xalign())
+                    .width_chars(1)
+                    .max_width_chars(1)
+                    .enable_undo(true)
+                    .build();
+                editor.add_css_class("sqarvo-cell");
+                editor.add_css_class("sqarvo-inline-text");
+                for class in ["sqarvo-cell-mono", "sqarvo-cell-number"] {
+                    if label.has_css_class(class) {
+                        editor.add_css_class(class);
+                    }
+                }
+                editor.set_position(-1);
+                let preedit = Rc::new(Cell::new(false));
+                let composing = Rc::clone(&preedit);
+                editor.connect_preedit_changed(move |_, value| composing.set(!value.is_empty()));
+                Some(InlineInput::Text { editor, preedit })
+            }
+            _ => None,
+        }
+    }
+
+    pub(crate) fn composing(&self) -> bool {
+        matches!(self, Self::Text { preedit, .. } if preedit.get())
+    }
+
+    pub(crate) fn mount(&self, label: &gtk::Label, host: &gtk::Overlay) {
+        host.add_overlay(self.widget());
+        if matches!(self, Self::Text { .. })
+            && let Some(cell) = host.parent()
+        {
+            cell.add_css_class("sqarvo-cell-editing");
+        }
+        label.set_opacity(0.0);
+        label.update_state(&[gtk::accessible::State::Hidden(true)]);
+    }
+
+    pub(crate) fn unmount(&self) {
+        if let Some(host) = self.widget().parent().and_downcast::<gtk::Overlay>() {
+            if matches!(self, Self::Text { .. })
+                && let Some(cell) = host.parent()
+            {
+                cell.remove_css_class("sqarvo-cell-editing");
+            }
+            host.remove_overlay(self.widget());
+            if let Some(label) = host.child() {
+                label.set_opacity(1.0);
+                label.reset_state(gtk::AccessibleState::Hidden);
+            }
+        }
+    }
+
+    pub(crate) fn widget(&self) -> &gtk::Widget {
         match self {
             Self::Text { editor, .. } => editor.upcast_ref(),
             Self::Boolean { check, .. } => check.upcast_ref(),
         }
     }
 
-    fn text(&self) -> String {
+    pub(crate) fn text(&self) -> String {
         match self {
             Self::Text { editor, .. } => editor.text().to_string(),
             Self::Boolean {
@@ -59,7 +153,7 @@ impl InlineInput {
         }
     }
 
-    fn focus(&self) {
+    pub(crate) fn focus(&self) {
         match self {
             Self::Text { editor, .. } => {
                 editor.grab_focus_without_selecting();
@@ -110,64 +204,7 @@ impl DataPage {
         let inline = self.draft.borrow().as_ref().and_then(|draft| {
             let value = draft.rows().get(row)?.current.get(field)?;
             let column = draft.columns().get(field)?;
-            let text = crate::table_data::edit_text(value);
-            let kind = ValueKind::try_from(value.kind).ok()?;
-            use ColumnTypeKind::*;
-            let integer_affinity = column.kind == ColumnTypeInteger
-                && ["BOOL", "BOOLEAN"]
-                    .iter()
-                    .any(|name| column.type_label.eq_ignore_ascii_case(name));
-            if (column.kind == ColumnTypeBoolean || integer_affinity) && kind != ValueKind::Null {
-                use crate::proto::common::v1::column_value::Value;
-                let parsed = crate::table_data::parse_cell_input(&text, column).ok()?;
-                let active = match parsed.value? {
-                    Value::BoolValue(value) => value,
-                    Value::Int64Value(value @ (0 | 1)) if integer_affinity => value == 1,
-                    Value::Uint64Value(value @ (0 | 1)) if integer_affinity => value == 1,
-                    _ => return None,
-                };
-                return Some(InlineInput::Boolean {
-                    check: gtk::CheckButton::builder().active(active).build(),
-                    active,
-                    original: text,
-                    integer_affinity,
-                });
-            }
-            match (column.kind, kind) {
-                (
-                    ColumnTypeInteger | ColumnTypeFloat | ColumnTypeDecimal | ColumnTypeText,
-                    ValueKind::Int64
-                    | ValueKind::Uint64
-                    | ValueKind::Float64
-                    | ValueKind::Decimal
-                    | ValueKind::Text,
-                ) if crate::table_data::DateTimeField::for_column(column).is_none()
-                    && !multiline(column, &text) =>
-                {
-                    let editor = gtk::Text::builder()
-                        .text(text)
-                        .accessible_role(gtk::AccessibleRole::TextBox)
-                        .xalign(label.xalign())
-                        .width_chars(1)
-                        .max_width_chars(1)
-                        .enable_undo(true)
-                        .build();
-                    editor.add_css_class("sqarvo-cell");
-                    editor.add_css_class("sqarvo-inline-text");
-                    for class in ["sqarvo-cell-mono", "sqarvo-cell-number"] {
-                        if label.has_css_class(class) {
-                            editor.add_css_class(class);
-                        }
-                    }
-                    editor.set_position(-1);
-                    let preedit = Rc::new(Cell::new(false));
-                    let composing = Rc::clone(&preedit);
-                    editor
-                        .connect_preedit_changed(move |_, value| composing.set(!value.is_empty()));
-                    Some(InlineInput::Text { editor, preedit })
-                }
-                _ => None,
-            }
+            InlineInput::build(value, column, label)
         });
         let Some(input) = inline else {
             self.open_editor(row, field, label.upcast_ref());
@@ -240,32 +277,14 @@ impl DataPage {
         let Some(host) = label.parent().and_downcast::<gtk::Overlay>() else {
             return;
         };
-        host.add_overlay(input.widget());
-        if matches!(input, InlineInput::Text { .. })
-            && let Some(cell) = host.parent()
-        {
-            cell.add_css_class("sqarvo-cell-editing");
-        }
-        label.set_opacity(0.0);
-        label.update_state(&[gtk::accessible::State::Hidden(true)]);
+        input.mount(label, &host);
         if focus {
             input.focus();
         }
     }
 
     fn unmount_input(input: &InlineInput) {
-        if let Some(host) = input.widget().parent().and_downcast::<gtk::Overlay>() {
-            if matches!(input, InlineInput::Text { .. })
-                && let Some(cell) = host.parent()
-            {
-                cell.remove_css_class("sqarvo-cell-editing");
-            }
-            host.remove_overlay(input.widget());
-            if let Some(label) = host.child() {
-                label.set_opacity(1.0);
-                label.reset_state(gtk::AccessibleState::Hidden);
-            }
-        }
+        input.unmount();
     }
 
     pub(super) fn unmount_inline(&self, only: Option<&gtk::Label>) {
@@ -436,18 +455,18 @@ impl DataPage {
     }
 }
 
-pub(super) enum FullValue {
+pub(crate) enum FullValue {
     Text(String),
     Null,
     Default,
 }
 
-pub(super) struct FullEditor {
-    pub(super) initial: String,
-    pub(super) column: TableColumn,
-    pub(super) initial_null: bool,
+pub(crate) struct FullEditor {
+    pub(crate) initial: String,
+    pub(crate) column: TableColumn,
+    pub(crate) initial_null: bool,
     /// None for loaded rows, Some(true) for an omitted insert field.
-    pub(super) initial_default: Option<bool>,
+    pub(crate) initial_default: Option<bool>,
 }
 
 impl FullEditor {
@@ -458,6 +477,23 @@ impl FullEditor {
         anchor: &gtk::Widget,
         apply_value: impl Fn(FullValue) -> Result<(), String> + 'static,
     ) {
+        let weak = Rc::downgrade(page);
+        let (popover, focus) = self.build(page.root.width(), apply_value, move |popover| {
+            if let Some(page) = weak.upgrade() {
+                page.close_full_editor(popover);
+            }
+        });
+        page.install_full_editor(target, anchor, &popover);
+        focus();
+    }
+
+    /// Build the native Field/Value editor; each grid supplies its own target guard.
+    pub(crate) fn build(
+        self,
+        available_width: i32,
+        apply_value: impl Fn(FullValue) -> Result<(), String> + 'static,
+        close: impl Fn(&gtk::Popover) + 'static,
+    ) -> (gtk::Popover, impl FnOnce()) {
         let Self {
             initial,
             column,
@@ -565,7 +601,7 @@ impl FullEditor {
         buttons.append(&apply);
         let card = gtk::Box::new(gtk::Orientation::Vertical, gap(Gap::Sm));
         let m = super::metrics();
-        let available = page.root.width();
+        let available = available_width;
         let width = if available > 0 {
             available
         } else {
@@ -594,7 +630,8 @@ impl FullEditor {
         let keys = gtk::EventControllerKey::new();
         keys.set_propagation_phase(gtk::PropagationPhase::Bubble);
         let weak = popover.downgrade();
-        let page_for_keys = Rc::downgrade(page);
+        let close = Rc::new(close);
+        let close_for_keys = Rc::clone(&close);
         keys.connect_key_pressed(move |controller, key, _, modifiers| {
             let Some(popover) = weak.upgrade() else {
                 return glib::Propagation::Proceed;
@@ -602,24 +639,21 @@ impl FullEditor {
             let own_surface =
                 controller.current_event().and_then(|event| event.surface()) == popover.surface();
             if key == gdk::Key::Escape && modifiers.is_empty() && own_surface {
-                if let Some(page) = page_for_keys.upgrade() {
-                    page.close_full_editor(&popover);
-                }
+                close_for_keys(&popover);
                 return glib::Propagation::Stop;
             }
             glib::Propagation::Proceed
         });
         popover.add_controller(keys);
         let weak = popover.downgrade();
-        let page_for_cancel = Rc::downgrade(page);
+        let close_for_cancel = Rc::clone(&close);
         cancel.connect_clicked(move |_| {
-            if let (Some(page), Some(popover)) = (page_for_cancel.upgrade(), weak.upgrade()) {
-                page.close_full_editor(&popover);
+            if let Some(popover) = weak.upgrade() {
+                close_for_cancel(&popover);
             }
         });
 
         let weak = popover.downgrade();
-        let page_for_apply = Rc::downgrade(page);
         let input_entry = entry.clone();
         let mode_focus = if initial_null {
             Some(null.clone())
@@ -627,12 +661,9 @@ impl FullEditor {
             omit.clone()
         };
         apply.connect_clicked(move |_| {
-            let (Some(page), Some(popover)) = (page_for_apply.upgrade(), weak.upgrade()) else {
+            let Some(popover) = weak.upgrade().filter(|popover| popover.is_mapped()) else {
                 return;
             };
-            if !page.has_full_popover(&popover) {
-                return;
-            }
             let text = text_buffer.as_ref().map_or_else(
                 || input_entry.text().to_string(),
                 |buffer| {
@@ -649,24 +680,25 @@ impl FullEditor {
                 FullValue::Text(text)
             };
             match apply_value(value) {
-                Ok(()) => page.close_full_editor(&popover),
+                Ok(()) => close(&popover),
                 Err(message) => {
                     error.set_text(&message);
                     error.set_visible(true);
                 }
             }
         });
-        page.install_full_editor(target, anchor, &popover);
-        if input.is_sensitive() {
-            if let Some(view) = text_view {
-                view.grab_focus();
-            } else {
-                entry.grab_focus_without_selecting();
-                entry.set_position(-1);
+        (popover, move || {
+            if input.is_sensitive() {
+                if let Some(view) = text_view {
+                    view.grab_focus();
+                } else {
+                    entry.grab_focus_without_selecting();
+                    entry.set_position(-1);
+                }
+            } else if let Some(mode) = mode_focus {
+                mode.grab_focus();
             }
-        } else if let Some(mode) = mode_focus {
-            mode.grab_focus();
-        }
+        })
     }
 }
 

@@ -116,11 +116,20 @@ fn table_data_message_field_numbers_are_frozen() {
     assert_fields(&table_data["ColumnChange"], &[(1, "column"), (2, "value")]);
     assert_fields(
         &table_data["RowUpdate"],
-        &[(1, "key"), (2, "changes"), (3, "expected_rows_affected")],
+        &[
+            (1, "key"),
+            (2, "changes"),
+            (3, "expected_rows_affected"),
+            (4, "original_values"),
+        ],
     );
     assert_fields(
         &table_data["RowDelete"],
-        &[(1, "key"), (2, "expected_rows_affected")],
+        &[
+            (1, "key"),
+            (2, "expected_rows_affected"),
+            (3, "original_values"),
+        ],
     );
     assert_fields(
         &table_data["ApplyRowChangesRequest"],
@@ -133,6 +142,7 @@ fn table_data_message_field_numbers_are_frozen() {
             (6, "acknowledge_risk"),
             // #70：可取消批次的 ID，只能追加在既有字段之后。
             (7, "query_id"),
+            (8, "source_query_id"),
         ],
     );
     assert_fields(
@@ -903,6 +913,7 @@ async fn browse_cursor_is_opaque_and_round_trips_verbatim() {
                     key: RowKey::new(vec![Value::Int(1), Value::Int(2)]),
                     expected_rows_affected: 0,
                 }],
+                query_guard: None,
             },
             &RowChangeCancel::new(),
         )

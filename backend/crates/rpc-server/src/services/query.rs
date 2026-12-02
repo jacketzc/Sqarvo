@@ -223,13 +223,7 @@ impl QueryService for QueryServiceImpl {
             .await
         {
             Ok(batch) => batch,
-            Err(error) => {
-                if error.code() == ErrorCode::QUERY_NOT_FOUND {
-                    self.forget(&query_id);
-                    let _ = self.queries.complete(&query_id);
-                }
-                return Err(to_status(error));
-            }
+            Err(error) => return Err(to_status(error)),
         };
 
         let mut response = mapping::fetch_response(&batch)?;
@@ -265,14 +259,22 @@ impl QueryService for QueryServiceImpl {
 
     async fn close(&self, request: Request<CloseQueryRequest>) -> Result<Response<Empty>, Status> {
         let query_id = parse_query_id(&request.into_inner().query_id)?;
+        if std::env::var("SQARVO_QA_QUERY_CLOSE").as_deref() == Ok("fail") {
+            return Err(Status::failed_precondition("QA cursor release failure"));
+        }
 
-        if let Some(session_id) = self.queries.session_of(&query_id)
-            && let Ok(handle) = self.sessions.acquire(&session_id).await
-            && let Err(error) = handle.close_query(&query_id).await
-            && error.code() != ErrorCode::QUERY_NOT_FOUND
-        {
-            // Keep the registration until the driver confirms release or absence.
-            return Err(to_status(error));
+        if let Some(session_id) = self.queries.session_of(&query_id) {
+            let handle = self
+                .sessions
+                .acquire(&session_id)
+                .await
+                .map_err(to_status)?;
+            if let Err(error) = handle.close_query(&query_id).await
+                && error.code() != ErrorCode::QUERY_NOT_FOUND
+            {
+                // Keep the registration until the driver confirms release or absence.
+                return Err(to_status(error));
+            }
         }
         // 幂等：未知或已结束的查询同样返回成功。
         self.forget(&query_id);

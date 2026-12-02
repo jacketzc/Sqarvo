@@ -24,6 +24,7 @@ mod ddl;
 mod driver;
 pub mod error;
 mod metadata;
+mod query_edit;
 mod session;
 mod sql;
 mod table_data;

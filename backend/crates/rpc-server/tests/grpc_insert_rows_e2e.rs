@@ -191,6 +191,7 @@ fn insert_request(
         transaction_id: String::new(),
         rows,
         acknowledge_risk,
+        source_query_id: String::new(),
     }
 }
 

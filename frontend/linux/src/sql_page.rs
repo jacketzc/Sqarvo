@@ -26,11 +26,11 @@ use crate::backend::query::{
 };
 use crate::backend::table::TableColumn;
 use crate::backend::table::{ApplyReport, InsertReport};
-use crate::backend::worker::{QueryEditMeta, SubmitOptions, TableEvent};
+use crate::backend::worker::{SubmitOptions, TableEvent};
 use crate::data_page::{RowOp, RowOpsState};
 use crate::l10n;
 use crate::layout::{Gap, gap};
-use crate::proto::services::v1::ObjectRef;
+use crate::proto::services::v1::{ObjectRef, QueryEditTarget};
 use crate::qa;
 use crate::result_edit::ResultEdit;
 use crate::results::{ResultPresentation, ResultTab, ResultsView, RowStore, RunState};
@@ -94,10 +94,6 @@ pub struct SqlPageCallbacks {
     pub sql_summary: Rc<dyn Fn(String)>,
     /// 后端失效横幅：「重启 Sqarvo / 查看日志」对话框（v0.2.3.2）。
     pub backend_failure: Rc<dyn Fn()>,
-    /// 解析编辑目标：结果表的表名 → 该标签会话下的 `ObjectRef`（v0.2.5）。
-    pub edit_target: EditTarget,
-    /// 读主键：判断结果能不能当表来编辑（v0.2.5）。
-    pub read_query_edit: Rc<dyn Fn(u64, ObjectRef)>,
     /// 提交行变更：目标表由 SQL 页显式给出（v0.2.5）。
     pub apply_changes: ApplyChanges,
     /// 页面内的可编辑状态变了（脏行 / 选中 / 是否可编辑）：让状态栏重算按钮可用性。
@@ -130,14 +126,11 @@ pub struct SqlPageCatalog {
     pub request: Rc<dyn Fn()>,
 }
 
-/// 解析编辑目标的回调签名：结果表名 → 该标签会话下的对象引用。
-pub type EditTarget = Rc<dyn Fn(&str) -> Option<ObjectRef>>;
-
 /// 提交行变更的回调签名：目标表 + 批次 + 选项。
 ///
 /// 单独起名字是因为写在内联位置会触发 `clippy::type_complexity`（CI 用 `-D warnings`，
 /// 一条都不放过）。
-pub type ApplyChanges = Rc<dyn Fn(ObjectRef, ChangeBatch, SubmitOptions)>;
+pub type ApplyChanges = Rc<dyn Fn(ObjectRef, ChangeBatch, SubmitOptions) -> bool>;
 
 /// #190：多语句脚本的逐语句网格状态（单语句时为 `None`，现状完全不变）。
 ///
@@ -173,6 +166,13 @@ struct StatementSlot {
     truncated: u64,
     /// 状态备注（影响行数 / 失败详情 / 结果未返回说明）。
     note: Option<String>,
+}
+
+struct FrozenApply {
+    identity: ResultIdentity,
+    object: ObjectRef,
+    batch: ChangeBatch,
+    options: SubmitOptions,
 }
 
 /// SQL 工作区页面。
@@ -216,16 +216,13 @@ pub struct SqlPage {
     session_base: String,
     /// worker 命令回调。
     callbacks: SqlPageCallbacks,
-    /// 本轮执行是否已经问过「结果能不能当表编辑」（每次执行只问一次）。
-    edit_probe: Cell<bool>,
-    /// 不能编辑的原因（状态栏行操作 tooltip 用）。
     edit_note: RefCell<Option<String>>,
-    /// 正在等主键的目标表。
-    pending_target: RefCell<Option<ObjectRef>>,
-    /// 最近一次发出的提交批次（逐行结果回填要用同一份定位）。
+    pending_apply: RefCell<Option<FrozenApply>>,
+    confirming_apply: Cell<bool>,
     last_batch: RefCell<Option<ChangeBatch>>,
-    /// 提交后自动重跑要补在结果区的一句话（重跑会重置结果区，所以要跨过去）。
-    pending_commit_note: RefCell<Option<String>>,
+    writing_insert: Cell<bool>,
+    write_unconfirmed: Cell<bool>,
+    transaction_read_only: Cell<bool>,
     /// 动作行左端的库选择器（`tabs.query.database_picker`）。
     catalog: Rc<CatalogPicker>,
     /// 动作行最左端的连接选择器（`tabs.query.connection_picker`）。
@@ -399,11 +396,13 @@ impl SqlPage {
             run_warnings: RefCell::new(Vec::new()),
             session_base: session_line.to_owned(),
             callbacks,
-            edit_probe: Cell::new(false),
             edit_note: RefCell::new(None),
-            pending_target: RefCell::new(None),
+            pending_apply: RefCell::new(None),
+            confirming_apply: Cell::new(false),
             last_batch: RefCell::new(None),
-            pending_commit_note: RefCell::new(None),
+            writing_insert: Cell::new(false),
+            write_unconfirmed: Cell::new(false),
+            transaction_read_only: Cell::new(false),
             catalog,
             connection,
             session_ready: Cell::new(false),
@@ -532,6 +531,9 @@ impl SqlPage {
                 {
                     return glib::Propagation::Proceed;
                 }
+                if cancel && page_for_keys.results.grid_will_handle_escape() {
+                    return glib::Propagation::Proceed;
+                }
                 if cancel && page_for_keys.editor.dismiss_unfocused_panel() {
                     return glib::Propagation::Stop;
                 }
@@ -564,6 +566,14 @@ impl SqlPage {
 
         page.set_state(PageState::Idle, None);
         // 会话还没建立：选择器一开始就是「可见但禁用 + 说明原因」，不是灰块也不是可点。
+        page.results.set_on_apply({
+            let page = Rc::downgrade(&page);
+            Rc::new(move || {
+                if let Some(page) = page.upgrade() {
+                    page.perform_row_op(RowOp::Apply);
+                }
+            })
+        });
         page.apply_catalog_gate();
         page
     }
@@ -620,6 +630,7 @@ impl SqlPage {
     /// 会话就绪状态：未就绪时选择器可见但禁用，并说明原因。
     pub fn set_session_ready(&self, ready: bool) {
         self.session_ready.set(ready);
+        self.sync_edit_guard();
         self.apply_catalog_gate();
         self.sync_execute_controls();
     }
@@ -659,7 +670,7 @@ impl SqlPage {
     }
 
     pub fn has_active_query(&self) -> bool {
-        self.state.get().blocks_session_change()
+        self.state.get().blocks_session_change() || self.write_busy()
     }
 
     /// 重算选择器的可用性（会话就绪 + 没有未提交事务 + 读到过真值）。
@@ -808,6 +819,7 @@ impl SqlPage {
     pub fn can_execute(&self) -> bool {
         let state = self.state.get();
         self.session_ready.get()
+            && !self.write_busy()
             && state != PageState::Disconnected
             && (!state.blocks_session_change()
                 || (state == PageState::Streaming
@@ -830,8 +842,8 @@ impl SqlPage {
             selection_available,
             self.can_execute(),
             reason,
-            self.state.get().enables_cancel(),
-            (!self.state.get().enables_cancel())
+            self.state.get().enables_cancel() && !self.awaiting_apply_release(),
+            (!self.state.get().enables_cancel() || self.awaiting_apply_release())
                 .then_some(reason)
                 .flatten(),
         );
@@ -947,22 +959,10 @@ impl SqlPage {
         self.ordinal.get() == ordinal
     }
 
-    pub(crate) fn result_catalog(&self, session: &str) -> Option<String> {
-        let snapshot = self.snapshot.borrow();
-        let run = snapshot.as_ref().filter(|run| run.session_id == session)?;
-        run.requested_catalog
-            .as_ref()
-            .or(run.actual_catalog.as_ref())
-            .cloned()
-    }
-
     pub(crate) fn reject_run(self: &Rc<Self>, cancelled: bool) {
         self.set_state(self.prior_state.get(), None);
         if self.run_clock.borrow().is_some() {
             self.refresh_run_panels();
-        }
-        if let Some(object) = self.pending_target.borrow().clone() {
-            (self.callbacks.read_query_edit)(self.ordinal.get(), object);
         }
         if cancelled {
             self.execution_notice("tabs.results_ph_cancelled_title");
@@ -972,6 +972,7 @@ impl SqlPage {
     }
 
     pub(crate) fn accept_run(self: &Rc<Self>, snapshot: Arc<ExecutionSnapshot>) {
+        self.transaction_read_only.set(false);
         self.query_id.replace(None);
         self.cursor_open.set(false);
         self.result_session_live.set(true);
@@ -1010,23 +1011,14 @@ impl SqlPage {
         self.refresh_run_panels();
     }
 
-    /// 提交后重跑这份结果的实际 SQL 和会话。
-    fn rerun_after_commit(self: &Rc<Self>, note: &str) {
-        let Some(snapshot) = self.snapshot.borrow().clone() else {
-            return;
-        };
-        let input = RunInput::Exact {
-            sql: snapshot.sql.clone(),
-            range: snapshot.range.clone(),
-        };
-        if self.submit_run(input, Some(&snapshot)) {
-            eprintln!("[query] t=+{}ms 提交后自动重跑", qa::elapsed_ms());
-            self.pending_commit_note.replace(Some(note.to_owned()));
+    /// Stop、状态栏取消、Escape 与 QA 共用的入口。
+    pub fn request_cancel(self: &Rc<Self>) {
+        if !self.awaiting_apply_release() {
+            self.stop_remaining();
         }
     }
 
-    /// Stop、状态栏取消、Escape 与 QA 共用的入口。
-    pub fn request_cancel(self: &Rc<Self>) {
+    fn stop_remaining(self: &Rc<Self>) {
         if !self.state.get().enables_cancel() {
             return;
         }
@@ -1061,6 +1053,7 @@ impl SqlPage {
     }
 
     pub(crate) fn cancel_unconfirmed(self: &Rc<Self>) {
+        let applying = self.pending_apply.borrow_mut().take().is_some();
         self.results.set_state(
             RunState::CancelUnconfirmed,
             self.results.row_count(),
@@ -1072,6 +1065,9 @@ impl SqlPage {
             self.run_execution.set(ExecutionStatus::Unconfirmed);
         }
         self.refresh_run_panels();
+        if applying {
+            self.apply_feedback(l10n::t("tabs.query_apply_unconfirmed"));
+        }
     }
 
     pub(crate) fn cancel_status(&self) -> Option<&'static str> {
@@ -1184,6 +1180,7 @@ impl SqlPage {
         rows: Vec<RowView>,
         delivery: (bool, u64, bool),
         warnings: Vec<String>,
+        target: Option<QueryEditTarget>,
     ) {
         let (has_more, loaded, limited) = delivery;
         let results_count = statements
@@ -1216,10 +1213,6 @@ impl SqlPage {
         // 语句摘要仍写进日志，排障时查日志；界面只留真正需要说明的状态（失败 / 触顶 / 取消）。
         let statement = statements.first();
         self.results.set_detail("");
-        // 提交后自动重跑：结果区刚被重置，把「已提交 N 行」那句话补回来。
-        if let Some(note) = self.pending_commit_note.borrow_mut().take() {
-            self.results.set_detail(&note);
-        }
         eprintln!(
             "[query] 语句摘要：{} 项（query_id={query_id}）",
             statements.len()
@@ -1227,6 +1220,8 @@ impl SqlPage {
 
         // #190：多语句脚本 → 逐语句网格 + 结果集下拉（单语句路径保持现状）。
         if statements::is_multi(statements) {
+            self.edit_note
+                .replace(Some(l10n::t("tabs.query_edit_multi").to_owned()));
             self.start_multi(statements, rows, has_more, loaded);
             // #231：首批到达即终态（脚本已在服务端执行完，续拉只是取结果）。
             self.touch_run_finish();
@@ -1305,8 +1300,8 @@ impl SqlPage {
         self.refresh_run_panels();
         self.apply_default_tab(false);
         self.ensure_scroll_target();
+        self.install_edit_proof(target);
         if !has_more && !limited {
-            self.try_enable_edit();
             self.maybe_qa_export();
         }
     }
@@ -1359,11 +1354,17 @@ impl SqlPage {
             self.retain_cancelling_state();
         } else if !has_more {
             eprintln!("[query] t=+{}ms 结果读完，共 {loaded} 行", qa::elapsed_ms());
-            self.try_enable_edit();
             self.maybe_qa_export();
         }
         self.refresh_run_panels();
         self.ensure_scroll_target();
+        if self.awaiting_apply_release() {
+            if complete {
+                self.send_frozen_apply();
+            } else if self.state.get() == PageState::Streaming {
+                self.stop_remaining();
+            }
+        }
     }
 
     /// 已取消：保留已加载行，状态明确为 Cancelled。
@@ -1380,6 +1381,7 @@ impl SqlPage {
             None => eprintln!("[query] t=+{}ms 状态=Cancelled", qa::elapsed_ms()),
         }
         self.mark_cancelled(note);
+        self.send_frozen_apply();
     }
 
     fn mark_cancelled(self: &Rc<Self>, note: Option<&str>) {
@@ -1537,6 +1539,11 @@ impl SqlPage {
         // 会话没了就不能切库：选择器留在原位、可见但禁用，tooltip 说明原因。
         self.set_session_ready(false);
         self.set_transaction_open(false);
+        self.pending_apply.replace(None);
+        if self.last_batch.borrow_mut().take().is_some() {
+            self.write_unconfirmed.set(true);
+        }
+        self.writing_insert.set(false);
         self.cursor_open.set(false);
         self.result_session_live.set(false);
         self.fetch_in_flight.set(None);
@@ -2127,6 +2134,7 @@ impl SqlPage {
 
     fn request_result_batch(self: &Rc<Self>, first: bool) -> bool {
         if !self.cursor_open.get()
+            || self.awaiting_apply_release()
             || self.fetch_in_flight.get().is_some()
             || self.state.get() != PageState::Streaming
             || self.layout_mode.get() == LayoutMode::Editor
@@ -2228,7 +2236,6 @@ impl SqlPage {
                     qa::elapsed_ms(),
                     index + 1
                 );
-                self.try_enable_edit();
                 self.maybe_qa_export();
             }
             self.ensure_scroll_target();
@@ -2367,6 +2374,13 @@ impl SqlPage {
 
     pub(crate) fn cursor_closed(self: &Rc<Self>) {
         self.cursor_open.set(false);
+        if self.awaiting_apply_release() {
+            if self.state.get() == PageState::Closing {
+                self.set_state(Self::page_state_for(self.results.state()), None);
+            }
+            self.send_frozen_apply();
+            return;
+        }
         if self.close_requested.replace(false) {
             self.hide_closed_results();
         } else if matches!(
@@ -2380,10 +2394,14 @@ impl SqlPage {
 
     pub(crate) fn cursor_close_failed(self: &Rc<Self>, failure: &QueryFailure) {
         self.close_requested.set(false);
+        let applying = self.pending_apply.borrow_mut().take().is_some();
         let note = failure.message();
         self.results.set_detail(&note);
         self.set_state(PageState::CloseUnconfirmed, None);
         self.refresh_run_panels();
+        if applying {
+            self.apply_feedback(l10n::t("tabs.query_apply_unconfirmed"));
+        }
     }
 
     fn page_state_for_result(&self, state: RunState) -> PageState {
@@ -2408,126 +2426,257 @@ impl SqlPage {
 
     /// 执行开始：上一轮的编辑态作废（新查询的结果可能根本不是同一张表）。
     fn reset_edit(&self) {
-        self.edit_probe.set(false);
         self.edit_note.replace(None);
-        self.pending_target.replace(None);
         self.edit_evidence.replace(EditEvidence::Unverified);
+        self.pending_apply.replace(None);
         self.last_batch.replace(None);
+        self.writing_insert.set(false);
+        self.write_unconfirmed.set(false);
         self.results.clear_edit();
     }
 
-    /// 接线：结果区行选中变化时刷新状态栏（v0.2.5）。
+    /// 接线：结果区行选中变化时刷新状态栏。
     pub fn set_on_selection_changed(&self, callback: Rc<dyn Fn()>) {
         self.results.set_on_selection_changed(callback);
     }
 
-    /// 结果进入终态：试着把它接上编辑引擎（每次执行只问一次后端）。
-    fn try_enable_edit(&self) {
-        if self.edit_probe.replace(true) {
-            return;
-        }
-        // #190：多语句脚本的结果不能当表编辑——`editable_table_from_sql` 在第一个
-        // ';' 处截断 SQL，解析出的「目标表」只属于其中一条语句，编辑会写错表。
-        if self.multi.borrow().is_some() {
+    fn install_edit_proof(&self, target: Option<QueryEditTarget>) {
+        let proof = target.and_then(|target| {
+            let run = self.snapshot.borrow().clone()?;
+            let object = target.object?;
+            if object.session_id != run.session_id
+                || object.catalog.is_empty()
+                || target.columns.len() != self.results.column_views().len()
+                || target.primary_key.is_empty()
+            {
+                return None;
+            }
+            let keys = target
+                .primary_key
+                .iter()
+                .map(|key| target.columns.iter().position(|column| column.name == *key))
+                .collect::<Option<Vec<_>>>()?;
+            let mut columns: Vec<_> = target.columns.iter().map(TableColumn::from_meta).collect();
+            for (part, index) in keys.iter().copied().enumerate() {
+                columns[index].primary_key_position = u32::try_from(part + 1).ok();
+            }
+            let edit = Rc::new(ResultEdit::build(
+                object.clone(),
+                columns,
+                target.primary_key,
+                self.results.row_store(),
+            ));
+            edit.set_delete_allowed(target.can_delete);
+            Some((
+                edit,
+                EditEvidence::Verified {
+                    object,
+                    key_columns: keys,
+                },
+            ))
+        });
+        if let Some((edit, evidence)) = proof {
+            eprintln!("[query] 结果可编辑：表 {}", edit.object.name);
+            self.edit_evidence.replace(evidence);
+            self.results.enable_edit(edit);
+            self.sync_edit_guard();
+        } else {
             self.edit_evidence.replace(EditEvidence::Unsupported);
             self.edit_note
-                .replace(Some(l10n::t("tabs.query_edit_multi").to_owned()));
-            eprintln!("[query] 结果不可编辑：多语句脚本");
-            return;
+                .replace(Some(l10n::t("tabs.query_edit_no_proof").to_owned()));
         }
-        let statement = self.results.statement();
-        let Some(table) = crate::export::editable_table_from_sql(&statement) else {
-            self.edit_evidence.replace(EditEvidence::Unsupported);
-            self.edit_note
-                .replace(Some(l10n::t("tabs.query_edit_not_single_table").to_owned()));
-            eprintln!("[query] 结果不可编辑：不是单表查询");
-            return;
-        };
-        let Some(object) = (self.callbacks.edit_target)(&table) else {
-            self.edit_note.replace(Some(l10n::tf(
-                "tabs.query_edit_table_unresolved",
-                &[("table", table.to_owned())],
-            )));
-            eprintln!("[query] 结果不可编辑：解析不到表 {table}");
-            return;
-        };
-        self.pending_target.replace(Some(object.clone()));
-        (self.callbacks.read_query_edit)(self.ordinal.get(), object);
+        (self.callbacks.state_changed)();
     }
 
-    /// 主键回来了：结果列覆盖主键就装上编辑态，否则记下具体原因。
-    pub fn on_query_edit(self: &Rc<Self>, result: Result<QueryEditMeta, String>) {
-        let Some(object) = self.pending_target.borrow_mut().take() else {
+    pub(crate) fn selection_summary(&self) -> (crate::data_page::SelectionMode, usize) {
+        self.results.selection_summary()
+    }
+
+    pub(crate) fn detail_mode(&self) -> bool {
+        self.results.detail_mode()
+    }
+
+    pub(crate) fn detail_row_number(&self) -> Option<u64> {
+        self.results.detail_row_number()
+    }
+
+    pub(crate) fn awaiting_apply_release(&self) -> bool {
+        self.pending_apply.borrow().is_some()
+    }
+
+    pub(crate) fn write_busy(&self) -> bool {
+        self.confirming_apply.get()
+            || self.awaiting_apply_release()
+            || self.last_batch.borrow().is_some()
+    }
+
+    fn sync_edit_guard(&self) {
+        self.results.suspend_edits(
+            !self.session_ready.get()
+                || !self.result_session_live.get()
+                || self.transaction_read_only.get()
+                || self.write_busy()
+                || self.write_unconfirmed.get()
+                || matches!(
+                    self.state.get(),
+                    PageState::Running
+                        | PageState::CloseUnconfirmed
+                        | PageState::CancelUnconfirmed
+                        | PageState::Disconnected
+                ),
+        );
+    }
+
+    fn apply_feedback(&self, note: &str) {
+        self.results.set_detail(note);
+        self.sync_result_close();
+        self.sync_execute_controls();
+        self.sync_connection_gate();
+        self.apply_catalog_gate();
+        (self.callbacks.state_changed)();
+    }
+
+    fn request_apply(self: &Rc<Self>) {
+        if self.results.edits_suspended()
+            || self.results.owns_transient_input()
+            || self.state.get() == PageState::Cancelling
+        {
+            return;
+        }
+        let (Some(edit), Some(access)) = (self.results.edit(), self.result_access(0)) else {
             return;
         };
-        match result {
-            Ok(meta) if !meta.primary_key.is_empty() => {
-                let views = self.results.column_views();
-                let names: Vec<String> = views.iter().map(|view| view.name.clone()).collect();
-                if let Some(missing) = ResultEdit::pk_coverage_gap(&names, &meta.primary_key) {
-                    let note = l10n::tf(
-                        "tabs.query_edit_pk_missing",
-                        &[("missing", missing.to_owned())],
-                    );
-                    eprintln!("[query] 结果不可编辑：{note}");
-                    self.edit_note.replace(Some(note));
-                    return;
-                }
-                let key_columns: Option<Vec<_>> = meta
-                    .primary_key
-                    .iter()
-                    .map(|key| {
-                        let mut matches = names.iter().enumerate().filter(|(_, name)| *name == key);
-                        let (index, _) = matches.next()?;
-                        matches.next().is_none().then_some(index)
-                    })
-                    .collect();
-                if let Some(key_columns) = key_columns {
-                    self.edit_evidence.replace(EditEvidence::MetadataCandidate {
-                        object: object.clone(),
-                        key_columns,
-                    });
-                }
-                let columns: Vec<TableColumn> = views
-                    .iter()
-                    .map(|view| TableColumn {
-                        name: view.name.clone(),
-                        ordinal: view.ordinal,
-                        kind: view.kind,
-                        type_label: view.type_label.clone(),
-                        nullable: view.nullable,
-                        unsigned: false,
-                        with_time_zone: false,
-                        scale: None,
-                        default_value: crate::column_info::ColumnDefaultState::Unknown,
-                        character_set: None,
-                        collation: None,
-                        primary_key_position: meta
-                            .primary_key
-                            .iter()
-                            .position(|key| *key == view.name)
-                            .map(|position| position as u32 + 1),
-                    })
-                    .collect();
-                let rows = self.results.loaded_rows();
-                let edit = Rc::new(ResultEdit::build(object, columns, meta.primary_key, &rows));
-                self.results.enable_edit(edit);
-                self.edit_note.replace(None);
-                (self.callbacks.state_changed)();
-            }
-            Ok(_) => {
-                let note = l10n::t("tabs.query_edit_no_pk").to_owned();
-                eprintln!("[query] 结果不可编辑：{note}");
-                self.edit_note.replace(Some(note));
-            }
+        let EditEvidence::Verified { object, .. } = access.edit else {
+            return;
+        };
+        if !access.session_valid || object != edit.object {
+            return;
+        }
+        let (batch, insert) = match edit.batch() {
+            Ok(batch) => batch,
             Err(reason) => {
-                let note = l10n::tf(
-                    "tabs.query_edit_pk_read_failed",
-                    &[("reason", reason.clone())],
-                );
-                eprintln!("[query] 结果不可编辑：{note}");
-                self.edit_note.replace(Some(note));
+                self.apply_feedback(&reason);
+                return;
             }
+        };
+        if batch.is_empty() && insert.is_none() {
+            return;
+        }
+        let risk = edit.risk();
+        let needs_stop = access.cursor_open && self.state.get() == PageState::Streaming;
+        let mut options = SubmitOptions::changes(true);
+        options.inserts.extend(insert);
+        options
+            .source_query_id
+            .clone_from(&access.identity.query_id);
+        let frozen = FrozenApply {
+            identity: access.identity,
+            object,
+            batch,
+            options,
+        };
+        if !needs_stop && !risk.needs_confirmation() {
+            self.confirm_apply(frozen);
+            return;
+        }
+        let mut body = risk.summary();
+        if needs_stop {
+            body = format!("{}\n{body}", l10n::t("tabs.query_apply_stop_body"));
+        }
+        if !frozen.options.inserts.is_empty() && !frozen.batch.is_empty() {
+            body.push('\n');
+            body.push_str(l10n::t("tabs.query_apply_mixed"));
+        }
+        let dialog = adw::AlertDialog::new(Some(l10n::t("tabs.query_apply_confirm")), Some(&body));
+        dialog.add_response("cancel", l10n::t("tabs.close_btn_cancel"));
+        dialog.add_response("apply", l10n::t("tabs.query_apply_confirm"));
+        dialog.set_response_appearance("apply", adw::ResponseAppearance::Destructive);
+        dialog.set_default_response(Some("cancel"));
+        dialog.set_close_response("cancel");
+        let page = Rc::downgrade(self);
+        let frozen = RefCell::new(Some(frozen));
+        self.confirming_apply.set(true);
+        self.sync_edit_guard();
+        dialog.connect_response(None, move |_, response| {
+            if let Some(page) = page.upgrade() {
+                page.confirming_apply.set(false);
+                page.sync_edit_guard();
+                if response == "apply"
+                    && let Some(frozen) = frozen.borrow_mut().take()
+                {
+                    page.confirm_apply(frozen);
+                }
+                (page.callbacks.state_changed)();
+            }
+        });
+        dialog.present(Some(&self.root));
+    }
+
+    fn confirm_apply(self: &Rc<Self>, frozen: FrozenApply) {
+        self.pending_apply.replace(Some(frozen));
+        self.sync_edit_guard();
+        self.sync_execute_controls();
+        // Freeze local writes and block new fetches. Let an already dispatched
+        // batch settle before deciding whether a stop is needed.
+        if self.fetch_in_flight.get().is_some() {
+            return;
+        }
+        if !self.cursor_open.get() {
+            self.send_frozen_apply();
+        } else if self.state.get().enables_cancel() {
+            self.stop_remaining();
+        } else if !matches!(self.state.get(), PageState::Closing | PageState::Cancelling) {
+            self.pending_apply.replace(None);
+            self.sync_edit_guard();
+            self.apply_feedback(l10n::t("tabs.query_apply_unconfirmed"));
+        }
+    }
+
+    fn send_frozen_apply(&self) {
+        if self.cursor_open.get() || self.fetch_in_flight.get().is_some() {
+            return;
+        }
+        let Some(frozen) = self.pending_apply.borrow_mut().take() else {
+            return;
+        };
+        let valid = !self.transaction_read_only.get()
+            && self.session_ready.get()
+            && self.result_access(0).is_some_and(|access| {
+                access.session_valid
+                    && access.identity.query_id == frozen.identity.query_id
+                    && access.identity.statement_index == frozen.identity.statement_index
+                    && access.identity.result_ordinal == frozen.identity.result_ordinal
+                    && Arc::ptr_eq(&access.identity.run, &frozen.identity.run)
+                    && self.owns_run(access.identity.run.ordinal)
+                    && matches!(access.edit, EditEvidence::Verified { object, .. } if object == frozen.object)
+            });
+        if !valid {
+            self.sync_edit_guard();
+            self.apply_feedback(l10n::t("tabs.query_apply_unconfirmed"));
+            return;
+        }
+        let inserting = !frozen.options.inserts.is_empty();
+        self.writing_insert.set(inserting);
+        let batch = if inserting {
+            self.last_batch.replace(Some(frozen.batch));
+            ChangeBatch::default()
+        } else {
+            self.last_batch.replace(Some(frozen.batch.clone()));
+            frozen.batch
+        };
+        self.sync_edit_guard();
+        self.dispatch_frozen_write(frozen.object, batch, frozen.options);
+        self.sync_result_close();
+        self.sync_execute_controls();
+        (self.callbacks.state_changed)();
+    }
+
+    fn dispatch_frozen_write(&self, object: ObjectRef, batch: ChangeBatch, options: SubmitOptions) {
+        if !(self.callbacks.apply_changes)(object, batch, options) {
+            self.last_batch.replace(None);
+            self.writing_insert.set(false);
+            self.sync_edit_guard();
+            self.apply_feedback(l10n::t("tabs.query_apply_unconfirmed"));
         }
     }
 
@@ -2582,97 +2731,130 @@ impl SqlPage {
         ))
     }
 
-    /// 表事件（提交状态 / 逐行结果）落到结果区。
+    /// Settle only the frozen batch for this result.
     pub fn on_table_event(self: &Rc<Self>, event: TableEvent) {
         match event {
             TableEvent::Applied(report) => self.on_applied(&report),
             TableEvent::Inserted(report) => self.on_inserted(&report),
-            TableEvent::Submit(_) => {}
-            TableEvent::Failed(failure) => {
-                if !failure.transaction_outcome_unconfirmed() {
-                    self.last_batch.replace(None);
+            TableEvent::Failed(failure) if self.last_batch.borrow().is_some() => {
+                self.last_batch.replace(None);
+                self.writing_insert.set(false);
+                self.write_unconfirmed
+                    .set(failure.transaction_outcome_unconfirmed());
+                if matches!(
+                    failure,
+                    crate::backend::table::TableFailure::ReadOnly { .. }
+                ) {
+                    self.transaction_read_only.set(true);
+                    self.edit_note.replace(Some(failure.message()));
                 }
-                let message = failure.message();
-                eprintln!("[query] 提交失败：{message}");
-                self.set_state(
-                    PageState::Complete,
-                    Some(&l10n::tf(
-                        "tabs.query_submit_failed",
-                        &[("message", message.clone())],
-                    )),
-                );
+                self.sync_edit_guard();
+                let message = if self.write_unconfirmed.get() {
+                    format!(
+                        "{}\n{}",
+                        l10n::t("tabs.query_edit_pending_unknown"),
+                        failure.message()
+                    )
+                } else {
+                    failure.message()
+                };
+                self.apply_feedback(&message);
             }
             TableEvent::Transaction(snapshot) => {
-                // 事务状态决定选择器能不能用（事务中服务端拒绝切库）：先自己算一次。
+                let was_open = self.transaction_open.get();
                 self.set_transaction_open(snapshot.transaction_id.is_some());
+                self.transaction_read_only.set(
+                    snapshot.read_only
+                        || snapshot.state == crate::proto::services::v1::TransactionState::Failed
+                        || (was_open && !self.transaction_open.get()),
+                );
+                self.sync_edit_guard();
             }
-            TableEvent::Opened(..) | TableEvent::BrowseFailed(..) => {}
+            _ => {}
         }
     }
 
-    /// 更新 / 删除的逐行结果：成功的行摘掉脏标记，失败的留在草稿里。
-    fn on_applied(self: &Rc<Self>, report: &ApplyReport) {
+    fn on_applied(&self, report: &ApplyReport) {
+        let Some(batch) = self.last_batch.borrow_mut().take() else {
+            return;
+        };
         let Some(edit) = self.results.edit() else {
             return;
         };
-        // 先记下要重绘的行（apply_results 会把脏标记清掉），再回填结果。
         let touched = edit.dirty_indices();
-        let failures = match self.last_batch.borrow().as_ref() {
-            Some(batch) => edit.apply_results(batch, &report.results),
-            None => Vec::new(),
-        };
-        let touched = if touched.is_empty() {
-            edit.dirty_indices()
+        let failures = if report.cancelled {
+            Vec::new()
         } else {
-            touched
+            edit.apply_results(&batch, &report.results)
         };
         self.results.after_batch(&touched);
-        self.last_batch.replace(None);
-        if failures.is_empty() {
-            let note = l10n::tf_n(
-                "tabs.query_applied_rerun",
-                i64::try_from(report.total_rows_affected).unwrap_or(i64::MAX),
-                &[("rows", report.total_rows_affected.to_string())],
-            );
-            eprintln!("[query] {note}");
-            self.set_state(PageState::Complete, Some(&note));
-            (self.callbacks.state_changed)();
-            self.rerun_after_commit(&note);
-        } else {
-            // 有失败行时不重跑：重跑会把「哪几行没提交」这件事从界面上抹掉。
-            let note = l10n::tf_n(
-                "tabs.query_applied_partial",
-                i64::try_from(report.total_rows_affected).unwrap_or(i64::MAX),
-                &[
-                    ("rows", report.total_rows_affected.to_string()),
-                    ("failed", failures.len().to_string()),
-                ],
-            );
-            eprintln!("[query] {note}");
-            self.set_state(PageState::Complete, Some(&note));
-            (self.callbacks.state_changed)();
-        }
-    }
-
-    /// 新行插入结果。
-    fn on_inserted(self: &Rc<Self>, report: &InsertReport) {
-        self.last_batch.replace(None);
-        if report.rolled_back {
-            let note = l10n::t("tabs.query_insert_rolled_back").to_owned();
-            eprintln!("[query] {note}");
-            self.set_state(PageState::Complete, Some(&note));
+        self.sync_edit_guard();
+        if report.cancelled {
+            self.apply_feedback(l10n::t("tabs.query_apply_rolled_back"));
             return;
         }
-        self.results.remove_insert_row();
-        let note = l10n::tf_n(
-            "tabs.query_inserted_rerun",
-            i64::from(report.inserted_rows),
-            &[("rows", report.inserted_rows.to_string())],
+        let note = l10n::tf(
+            "tabs.query_apply_report",
+            &[
+                ("rows", report.total_rows_affected.to_string()),
+                ("left", edit.pending().to_string()),
+            ],
         );
-        eprintln!("[query] {note}");
-        self.set_state(PageState::Complete, Some(&note));
-        (self.callbacks.state_changed)();
-        self.rerun_after_commit(&note);
+        let mut message = if self.transaction_open.get() {
+            format!(
+                "{note}
+{}",
+                l10n::t("tabs.query_apply_in_transaction")
+            )
+        } else {
+            note
+        };
+        if let Some(failure) = failures.first() {
+            message.push_str(&format!(
+                "
+{}",
+                failure.message
+            ));
+        }
+        self.apply_feedback(&message);
+    }
+
+    fn on_inserted(&self, report: &InsertReport) {
+        if !self.writing_insert.replace(false) {
+            return;
+        }
+        let Some(batch) = self.last_batch.borrow_mut().take() else {
+            return;
+        };
+        let Some(edit) = self.results.edit() else {
+            return;
+        };
+        if !report.committed() || report.inserted_rows != 1 {
+            self.sync_edit_guard();
+            let failures = report.failures();
+            self.apply_feedback(
+                failures
+                    .first()
+                    .map_or(l10n::t("tabs.query_insert_rolled_back"), |failure| {
+                        failure.message.as_str()
+                    }),
+            );
+            return;
+        }
+        edit.settle_insert();
+        self.results.remove_insert_row();
+        if !batch.is_empty() {
+            let mut options = SubmitOptions::changes(true);
+            options.source_query_id = self.query_id.borrow().clone().unwrap_or_default();
+            self.last_batch.replace(Some(batch.clone()));
+            self.dispatch_frozen_write(edit.object.clone(), batch, options);
+        }
+        self.sync_edit_guard();
+        self.apply_feedback(l10n::t(if self.transaction_open.get() {
+            "tabs.query_apply_in_transaction"
+        } else {
+            "tabs.query_inserted_local"
+        }));
     }
 
     /// QA：把结果网格横向滚到 `px`（用于验证「重绘后回到首列」）。
@@ -2682,8 +2864,8 @@ impl SqlPage {
 
     /// QA：按列名改一格（与双击编辑器同一条路径）。
     pub fn qa_edit_named(&self, row: usize, column: &str, text: &str) -> Result<(), String> {
-        if self.has_active_query() {
-            return Err("本标签的查询尚未结算".to_owned());
+        if self.results.edits_suspended() {
+            return Err("本标签目前不可编辑".to_owned());
         }
         let edit = self
             .results
@@ -2703,8 +2885,8 @@ impl SqlPage {
 
     /// QA：给新行草稿填一格（与双击新行单元格同一条路径）。
     pub fn qa_insert_value(&self, column: &str, text: &str) -> Result<(), String> {
-        if self.has_active_query() {
-            return Err("本标签的查询尚未结算".to_owned());
+        if self.results.edits_suspended() {
+            return Err("本标签目前不可编辑".to_owned());
         }
         let edit = self
             .results
@@ -2725,8 +2907,8 @@ impl SqlPage {
 
     /// QA：标删一行（与「删除行」同一个入口）。
     pub fn qa_delete_row(&self, row: usize) -> Result<(), String> {
-        if self.has_active_query() {
-            return Err("本标签的查询尚未结算".to_owned());
+        if self.results.edits_suspended() {
+            return Err("本标签目前不可编辑".to_owned());
         }
         let edit = self
             .results
@@ -2761,6 +2943,9 @@ impl SqlPage {
             detail: false,
             reason: None,
         };
+        ops.detail = self.results.detail_available();
+        ops.discard = !self.write_busy()
+            && (self.results.dirty_rows() > 0 || self.results.owns_local_editor());
         if !self.session_ready.get() {
             ops.reason = Some(l10n::t("tabs.query_gate_no_session").to_owned());
             return ops;
@@ -2768,11 +2953,7 @@ impl SqlPage {
         // 刷新与编辑无关：只要有执行过的语句就能重跑（用户反馈「刷新按钮没用」）。
         ops.refresh = !self.results.statement().trim().is_empty() && self.can_execute();
         // 状态栏、Stop 和 Esc 共用同一取消入口。
-        ops.cancel = self.state.get().enables_cancel();
-        if self.has_active_query() {
-            ops.reason = self.result_close_reason().map(str::to_owned);
-            return ops;
-        }
+        ops.cancel = self.state.get().enables_cancel() && !self.awaiting_apply_release();
         let Some(edit) = self.results.edit() else {
             ops.reason = Some(
                 self.edit_note
@@ -2782,12 +2963,12 @@ impl SqlPage {
             );
             return ops;
         };
-        let selected = self.results.selected_rows().len();
         let dirty = edit.dirty_rows();
-        ops.add = edit.can_insert();
-        ops.delete = selected > 0 && !edit.has_insert();
-        ops.apply = dirty > 0;
-        ops.discard = dirty > 0;
+        let can_mutate = !self.results.edits_suspended() && !self.results.owns_transient_input();
+        ops.add = can_mutate && edit.can_insert();
+        ops.delete = can_mutate && self.results.delete_available();
+        ops.apply = can_mutate && self.state.get() != PageState::Cancelling && dirty > 0;
+        ops.undo = can_mutate && self.results.has_undo();
         if !ops.any() {
             ops.reason = Some(if edit.has_insert() {
                 l10n::t("tabs.query_row_ops_empty_insert").to_owned()
@@ -2800,10 +2981,18 @@ impl SqlPage {
 
     /// 行操作入口（查询标签）。
     pub fn perform_row_op(self: &Rc<Self>, op: RowOp) {
-        if !self.session_ready.get() {
-            return;
-        }
-        if self.has_active_query() && !matches!(op, RowOp::Cancel) {
+        let state = self.row_ops();
+        let enabled = match op {
+            RowOp::Add => state.add,
+            RowOp::Delete => state.delete,
+            RowOp::Apply => state.apply,
+            RowOp::Discard => state.discard,
+            RowOp::Refresh => state.refresh,
+            RowOp::Cancel => state.cancel,
+            RowOp::Undo => state.undo,
+            RowOp::ToggleDetail => state.detail,
+        };
+        if !enabled {
             return;
         }
         match op {
@@ -2811,12 +3000,12 @@ impl SqlPage {
                 Ok(_) => {
                     self.results.reload_from_draft();
                     let note = l10n::t("tabs.query_insert_note").to_owned();
-                    self.set_state(PageState::Complete, Some(&note));
+                    self.apply_feedback(&note);
                     (self.callbacks.state_changed)();
                 }
                 Err(reason) => {
                     eprintln!("[query] 新增行未开始：{reason}");
-                    self.set_state(PageState::Complete, Some(&reason));
+                    self.apply_feedback(&reason);
                 }
             },
             RowOp::Delete => {
@@ -2833,82 +3022,99 @@ impl SqlPage {
                             &[("count", count.to_string())],
                         );
                         eprintln!("[query] {note}");
-                        self.set_state(PageState::Complete, Some(&note));
+                        self.apply_feedback(&note);
                         (self.callbacks.state_changed)();
                     }
                     Err(reason) => {
                         eprintln!("[query] 标记删除失败：{reason}");
-                        self.set_state(PageState::Complete, Some(&reason));
+                        self.apply_feedback(&reason);
                     }
                 }
             }
-            RowOp::Apply => {
-                let Some(edit) = self.results.edit() else {
-                    return;
-                };
-                let (batch, insert) = match edit.batch() {
-                    Ok(batch) => batch,
-                    Err(reason) => {
-                        eprintln!("[query] 提交未发出：{reason}");
-                        self.set_state(PageState::Complete, Some(&reason));
-                        return;
-                    }
-                };
-                // 与数据页同一口径：超过阈值或含删除时需要「确认」；查询标签没有确认
-                // 对话框，把风险写在提交日志与状态行里（行数由用户自己框定，见契约 §5.10）。
-                let risk = edit.risk();
-                if risk.needs_confirmation() {
-                    eprintln!("[query] 风险提示：{}", risk.summary());
-                }
-                let mut options = SubmitOptions::changes(true);
-                if let Some(row) = insert {
-                    options.inserts.push(row);
-                }
-                eprintln!(
-                    "[query] 提交：更新 {} 行，删除 {} 行，插入 {} 行（待提交共 {} 项）",
-                    batch.updates.len(),
-                    batch.deletes.len(),
-                    options.inserts.len(),
-                    edit.pending()
-                );
-                self.last_batch.replace(Some(batch.clone()));
-                (self.callbacks.state_changed)();
-                (self.callbacks.apply_changes)(edit.object.clone(), batch, options);
-            }
-            RowOp::Discard => {
-                let Some(edit) = self.results.edit() else {
-                    return;
-                };
-                let touched = edit.dirty_indices();
-                edit.discard();
-                self.results.remove_insert_row();
-                self.results.after_batch(&touched);
-                self.set_state(PageState::Complete, Some(l10n::t("data_page.discard_all")));
-                (self.callbacks.state_changed)();
-            }
+            RowOp::Apply => self.request_apply(),
+            RowOp::Discard => self.confirm_discard(),
             RowOp::Refresh => {
-                // 「刷新」= 用编辑器里当前的 SQL 重跑（与「执行」同一个入口）。
-                // 有未提交的更改时先拒绝：重跑会换掉整个结果集，草稿留着也没有落点
-                // （与表数据页的刷新手卫同一口径，不静默丢弃编辑）。
-                if let Some(edit) = self.results.edit()
-                    && edit.dirty_rows() > 0
-                {
-                    let note = l10n::t("tabs.query_refresh_dirty");
-                    eprintln!("[query] 刷新未执行：{note}");
-                    self.set_state(PageState::Complete, Some(note));
-                    return;
-                }
-                eprintln!("[query] 刷新：重跑当前查询");
-                self.execute();
+                self.refresh_snapshot();
             }
             RowOp::Cancel => {
                 // 状态栏动作和工具栏 Stop 走同一轮次的取消保护。
                 self.request_cancel();
             }
-            RowOp::Undo | RowOp::ToggleDetail => {
-                eprintln!("[query] 行操作 {:?} 在查询标签里不适用（忽略）", op);
-            }
+            RowOp::Undo => self.results.undo_local(),
+            RowOp::ToggleDetail => self.results.toggle_detail(),
         }
+    }
+
+    fn confirm_discard(self: &Rc<Self>) {
+        let Some(edit) = self.results.edit() else {
+            return;
+        };
+        let edit = Rc::downgrade(&edit);
+        let page = Rc::downgrade(self);
+        crate::data_page::confirm_discard_all(
+            &self.root,
+            l10n::t("tabs.query_discard_body"),
+            move || {
+                let (Some(page), Some(edit)) = (page.upgrade(), edit.upgrade()) else {
+                    return;
+                };
+                if page.write_busy()
+                    || !page.root.is_mapped()
+                    || !page
+                        .results
+                        .edit()
+                        .is_some_and(|current| Rc::ptr_eq(&current, &edit))
+                {
+                    return;
+                }
+                let touched = edit.dirty_indices();
+                page.results.clear_grid_transients();
+                edit.discard();
+                page.results.remove_insert_row();
+                page.results.after_batch(&touched);
+                page.apply_feedback(l10n::t("data_page.discard_all"));
+            },
+        );
+    }
+
+    fn refresh_snapshot(self: &Rc<Self>) {
+        let Some(snapshot) = self.snapshot.borrow().clone() else {
+            return;
+        };
+        if !self.check_execute_guard() {
+            return;
+        }
+        let run = move |page: &Rc<Self>| {
+            page.submit_run(
+                RunInput::Exact {
+                    sql: snapshot.sql.clone(),
+                    range: snapshot.range.clone(),
+                },
+                Some(&snapshot),
+            );
+        };
+        if matches!(&*self.edit_evidence.borrow(), EditEvidence::Verified { .. }) {
+            run(self);
+            return;
+        }
+        let dialog = adw::AlertDialog::new(
+            Some(l10n::t("tabs.query_refresh_confirm_title")),
+            Some(l10n::t("tabs.query_refresh_confirm_body")),
+        );
+        dialog.add_response("cancel", l10n::t("tabs.close_btn_cancel"));
+        dialog.add_response("run", l10n::t("tabs.query_refresh_confirm_title"));
+        dialog.set_response_appearance("run", adw::ResponseAppearance::Destructive);
+        dialog.set_default_response(Some("cancel"));
+        dialog.set_close_response("cancel");
+        let page = Rc::downgrade(self);
+        dialog.connect_response(None, move |_, response| {
+            if response == "run"
+                && let Some(page) = page.upgrade()
+            {
+                run(&page);
+            }
+        });
+        dialog.present(Some(&self.root));
     }
 
     fn set_state(self: &Rc<Self>, state: PageState, _note: Option<&str>) {
@@ -2922,7 +3128,7 @@ impl SqlPage {
             return;
         }
         self.state.set(state);
-        self.results.suspend_edits(state.blocks_session_change());
+        self.sync_edit_guard();
         self.results
             .set_result_switching_enabled(self.can_switch_result_set());
         self.sync_execute_controls();
@@ -2940,6 +3146,9 @@ impl SqlPage {
     }
 
     fn result_close_reason(&self) -> Option<&'static str> {
+        if self.write_busy() {
+            return Some(l10n::t("tabs.query_apply_busy"));
+        }
         match self.state.get() {
             PageState::Cancelling => Some(l10n::t("tabs.query_close_tip_cancelling")),
             PageState::CancelUnconfirmed => {
@@ -3204,7 +3413,8 @@ impl SqlPage {
     }
 
     pub fn has_pending_result_edits(&self) -> bool {
-        self.last_batch.borrow().is_some()
+        self.write_busy()
+            || self.results.owns_transient_input()
             || self
                 .results
                 .edit()

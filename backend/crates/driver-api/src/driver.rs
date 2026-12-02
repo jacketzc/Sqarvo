@@ -341,6 +341,8 @@ pub struct ExecutionStart {
     pub statements: Vec<StatementSummary>,
     /// 首个结果集的首批数据；全部语句都没有结果集时为 `None`。
     pub first_batch: Option<ResultBatch>,
+    /// Optional driver proof for editing a direct projection on this physical session.
+    pub edit_target: Option<crate::QueryEditTarget>,
 }
 
 impl ExecutionStart {
@@ -350,6 +352,7 @@ impl ExecutionStart {
         Self {
             statements: vec![statement],
             first_batch,
+            edit_target: None,
         }
     }
 

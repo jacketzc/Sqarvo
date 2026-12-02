@@ -674,6 +674,7 @@ pub async fn insert_rows(
     transaction_id: Option<&str>,
     rows: Vec<InsertRow>,
     acknowledge_risk: bool,
+    source_query_id: &str,
 ) -> Result<InsertReport, TableFailure> {
     let mut client = client
         .table_data_service()
@@ -687,6 +688,7 @@ pub async fn insert_rows(
         transaction_id: transaction_id.unwrap_or_default().to_owned(),
         rows,
         acknowledge_risk,
+        source_query_id: source_query_id.to_owned(),
     };
     let response = tokio::time::timeout(INSERT_RPC_TIMEOUT, client.insert_rows(request))
         .await
@@ -863,7 +865,10 @@ impl TableFailure {
         self.is_session_lost()
             || matches!(
                 self.code(),
-                "deadline_exceeded" | "transaction.already_active" | "transaction.not_found"
+                "deadline_exceeded"
+                    | "query.write_unconfirmed"
+                    | "transaction.already_active"
+                    | "transaction.not_found"
             )
             || [
                 tonic::Code::Cancelled,

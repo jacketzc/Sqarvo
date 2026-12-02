@@ -1732,3 +1732,105 @@ key = "tabs.results_msg_warning"
 zh = "> Warning: {warning}"
 en = "> Warning: {warning}"
 status = "done"
+
+[[entry]]
+key = "tabs.results_grid_a11y"
+zh = "查询结果"
+en = "Query Results"
+status = "done"
+
+[[entry]]
+key = "tabs.query_edit_row_incomplete"
+zh = "该行的原始值或主键不完整，无法安全编辑"
+en = "The original values or primary key are incomplete, so this row cannot be edited safely"
+status = "done"
+
+[[entry]]
+key = "tabs.query_edit_delete_needs_full_row"
+zh = "删除需要读取并核对目标表的全部字段"
+en = "Deleting rows requires checking every column of the target table"
+status = "done"
+
+[[entry]]
+key = "tabs.query_edit_no_proof"
+zh = "无法确认结果来自可写单表、输出列来源和完整主键，结果仅供查看"
+en = "A writable base table, direct column origins and a complete primary key could not be verified"
+status = "done"
+
+[[entry]]
+key = "tabs.query_apply_stop_body"
+zh = "继续将停止本轮查询的剩余读取，包括同轮次的其他未读结果。已加载记录和草稿会保留。游标释放得到确认后才会写入。"
+en = "Continuing stops unread results for this execution, including its other result sets. Loaded rows and drafts are kept. Writes wait for confirmed cursor release."
+status = "done"
+
+[[entry]]
+key = "tabs.query_apply_confirm"
+zh = "应用更改"
+en = "Apply Changes"
+status = "done"
+
+[[entry]]
+key = "tabs.query_apply_busy"
+zh = "正在确认游标释放或写入结果"
+en = "Waiting for cursor release or write settlement"
+status = "done"
+
+[[entry]]
+key = "tabs.query_apply_unconfirmed"
+zh = "无法确认游标释放或原执行会话，未发送写入。草稿已保留。"
+en = "Cursor release or the original execution session could not be verified. No write was sent. Your draft is kept."
+status = "done"
+
+[[entry]]
+key = "tabs.query_apply_rolled_back"
+zh = "本次更改已回滚，草稿已保留。"
+en = "The changes were rolled back. Your draft is kept."
+status = "done"
+
+[[entry]]
+key = "tabs.query_apply_report"
+zh = "已应用 {rows} 行，剩余 {left} 项草稿。"
+en = "Applied {rows} rows. {left} draft changes remain."
+status = "done"
+
+[[entry]]
+key = "tabs.query_apply_in_transaction"
+zh = "更改已写入活动事务，等待提交或回滚。"
+en = "The changes are in the active transaction and await commit or rollback."
+status = "done"
+
+[[entry]]
+key = "tabs.query_inserted_local"
+zh = "新行已写入。刷新原查询可查看数据库实际默认值。"
+en = "The new row was inserted. Refresh the original query to see the database defaults."
+status = "done"
+
+[[entry]]
+key = "tabs.query_edit_pending_unknown"
+zh = "写入结果无法确认。草稿已保留，请先核对数据库。"
+en = "The write outcome could not be verified. Your draft is kept. Check the database before retrying."
+status = "done"
+
+[[entry]]
+key = "tabs.query_refresh_confirm_title"
+zh = "重新执行原查询"
+en = "Run Original SQL Again"
+status = "done"
+
+[[entry]]
+key = "tabs.query_refresh_confirm_body"
+zh = "刷新将重新执行生成当前结果的原始 SQL。请确认其中的语句可以重复执行，可能再次写入数据库。"
+en = "Refresh runs the SQL that produced this result. Check that the statements are safe to repeat. They may write to the database again."
+status = "done"
+
+[[entry]]
+key = "tabs.query_apply_mixed"
+zh = "先写入新行。若新增失败，修改和删除将保留为草稿。"
+en = "New rows are written first. If insertion fails, updates and deletions stay in the draft."
+status = "done"
+
+[[entry]]
+key = "tabs.query_discard_body"
+zh = "将丢弃此结果中尚未应用的编辑、待删除标记、新行和未确认输入，并清除撤销历史。已应用的数据库更改和当前事务不受影响。"
+en = "Discard edits, deletion marks, new rows, unconfirmed input, and undo history for this result. Applied database changes and the current transaction are unaffected."
+status = "done"

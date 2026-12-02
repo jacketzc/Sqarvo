@@ -60,10 +60,10 @@ use crate::table_data::{
     TableDraft, TransactionBadge, TxnStatus, begin_summary, edit_text, isolation_options,
 };
 
-mod clipboard;
-mod editing;
+pub(crate) mod clipboard;
+pub(crate) mod editing;
 mod history;
-mod selection;
+pub(crate) mod selection;
 
 use editing::{ActiveEdit, FullEditor, FullValue};
 use history::{Delta, History};
@@ -608,151 +608,6 @@ pub struct ColumnWidthObservation {
 ///
 /// 表头合并成一行后，列名与原始类型同处一个 `GtkColumnViewColumn` 标题文本里，
 /// 自动列宽与 `refresh_header_titles` 共用这一份拼法，量出来的宽度与实际显示一致。
-/// 单元格编辑器（数据网格与查询结果共用同一份 UI 与交互）。
-///
-/// 只管「弹一个编辑框、把结果交给 `on_apply`」：值转换由调用方走
-/// [`crate::table_data::parse_cell_input`]，两边口径因此是同一份。
-pub(crate) fn open_cell_editor(
-    anchor: &gtk::Widget,
-    title_text: &str,
-    initial: &str,
-    is_null: bool,
-    nullable: bool,
-    field: Option<crate::table_data::DateTimeField>,
-    on_apply: Rc<dyn Fn(Option<String>) -> Result<(), String>>,
-) {
-    let popover = gtk::Popover::new();
-    popover.set_parent(anchor);
-    popover.set_autohide(true);
-    popover.set_has_arrow(true);
-
-    let title = gtk::Label::new(Some(title_text));
-    title.set_xalign(0.0);
-    title.add_css_class("sqarvo-heading");
-
-    let entry = gtk::Entry::new();
-    entry.set_text(initial);
-    entry.set_hexpand(true);
-
-    // 原值无法解析为日期时间时点名原值的提示（不是校验错误，Apply 仍可用）。
-    let picker_warning = gtk::Label::new(None);
-    picker_warning.set_xalign(0.0);
-    picker_warning.set_wrap(true);
-    picker_warning.add_css_class("dim-label");
-    picker_warning.add_css_class("caption");
-    picker_warning.set_visible(false);
-
-    let null_check = gtk::CheckButton::with_label(l10n::t("data_page.editor_null_check"));
-    null_check.set_active(is_null);
-    entry.set_sensitive(!is_null);
-
-    let hint = gtk::Label::new(Some(l10n::t(if nullable {
-        "data_page.editor_hint_nullable"
-    } else {
-        "data_page.editor_hint_not_null"
-    })));
-    hint.set_xalign(0.0);
-    hint.set_wrap(true);
-    hint.add_css_class("dim-label");
-    hint.add_css_class("caption");
-    if !nullable {
-        null_check.set_sensitive(false);
-    }
-
-    let error = gtk::Label::new(None);
-    error.set_xalign(0.0);
-    error.set_wrap(true);
-    error.set_wrap_mode(gtk::pango::WrapMode::WordChar);
-    error.add_css_class("error");
-    error.add_css_class("caption");
-    error.set_visible(false);
-
-    let apply = gtk::Button::with_label(l10n::t("data_page.btn_apply"));
-    apply.add_css_class("suggested-action");
-    let cancel = gtk::Button::with_label(l10n::t("data_page.btn_cancel"));
-
-    let buttons = gtk::Box::new(gtk::Orientation::Horizontal, gap(Gap::Sm));
-    buttons.set_halign(gtk::Align::End);
-    buttons.append(&cancel);
-    buttons.append(&apply);
-
-    let content = gtk::Box::new(gtk::Orientation::Vertical, gap(Gap::Sm));
-    content.set_margin_top(gap(Gap::Md));
-    content.set_margin_bottom(gap(Gap::Md));
-    content.set_margin_start(gap(Gap::Md));
-    content.set_margin_end(gap(Gap::Md));
-    content.set_size_request(320, -1);
-    content.append(&title);
-    let picker_root =
-        field.map(|field| crate::datetime_picker::attach(field, &entry, &picker_warning));
-    match &picker_root {
-        Some(root) => content.append(root),
-        None => content.append(&entry),
-    }
-    content.append(&picker_warning);
-    content.append(&null_check);
-    content.append(&hint);
-    content.append(&error);
-    content.append(&buttons);
-    popover.set_child(Some(&content));
-
-    {
-        let entry = entry.clone();
-        match picker_root {
-            Some(picker_root) => {
-                null_check.connect_toggled(move |check| {
-                    entry.set_sensitive(!check.is_active());
-                    picker_root.set_sensitive(!check.is_active());
-                });
-            }
-            None => {
-                null_check.connect_toggled(move |check| {
-                    entry.set_sensitive(!check.is_active());
-                });
-            }
-        }
-    }
-
-    {
-        let popover_for_cancel = popover.clone();
-        cancel.connect_clicked(move |_| popover_for_cancel.popdown());
-    }
-    {
-        let popover_for_apply = popover.clone();
-        let entry = entry.clone();
-        let null_check = null_check.clone();
-        let error = error.clone();
-        let on_apply = Rc::clone(&on_apply);
-        apply.connect_clicked(move |_| {
-            let result = if null_check.is_active() {
-                on_apply(None)
-            } else {
-                on_apply(Some(entry.text().to_string()))
-            };
-            match result {
-                Ok(()) => popover_for_apply.popdown(),
-                Err(message) => {
-                    error.set_text(&message);
-                    error.set_visible(true);
-                }
-            }
-        });
-    }
-    popover.connect_closed(|popover| {
-        popover.unparent();
-    });
-    popover.popup();
-    // `GtkWidget::grab_focus()` 对输入框的语义是「聚焦并全选」（gtk_entry_grab_focus
-    // 内部就是 select_all）——这正是双击后值被选中底色盖住的原因，光去掉
-    // `select_region` 不够。这里用 `grab_focus_without_selecting`：只聚焦，不选。
-    entry.grab_focus_without_selecting();
-    // 再把光标放到末尾：双击是为了**改**这个值（多半只改其中几个字），全选会让
-    // 用户第一眼读不到原值，随手按一个字符还会把整段替换掉。追加、退格、
-    // Ctrl+A 全选都还在。
-    entry.set_position(-1);
-}
-
-/// Field names are plain text. Values share the grid's renderer and editor.
 fn detail_cell_factory(page: &Rc<DataPage>, is_value: bool) -> gtk::SignalListItemFactory {
     let factory = gtk::SignalListItemFactory::new();
     let weak = Rc::downgrade(page);
@@ -844,6 +699,25 @@ fn detail_cell_factory(page: &Rc<DataPage>, is_value: bool) -> gtk::SignalListIt
         grid_style::reset_value(&label);
     });
     factory
+}
+
+pub(crate) fn confirm_discard_all(
+    parent: &impl IsA<gtk::Widget>,
+    body: &str,
+    discard: impl Fn() + 'static,
+) {
+    let dialog = adw::AlertDialog::new(Some(l10n::t("status_bar.discard_title")), Some(body));
+    dialog.add_response("cancel", l10n::t("data_page.btn_cancel"));
+    dialog.add_response("discard", l10n::t("status_bar.discard_confirm"));
+    dialog.set_response_appearance("discard", adw::ResponseAppearance::Destructive);
+    dialog.set_default_response(Some("cancel"));
+    dialog.set_close_response("cancel");
+    dialog.connect_response(None, move |_, response| {
+        if response == "discard" {
+            discard();
+        }
+    });
+    dialog.present(Some(parent));
 }
 
 fn header_title_text(column: &TableColumn, marker: &str) -> String {
@@ -5341,21 +5215,11 @@ impl DataPage {
         if !self.discard_available() {
             return;
         }
-        let dialog = adw::AlertDialog::new(
-            Some(l10n::t("status_bar.discard_title")),
-            Some(l10n::t("status_bar.discard_body")),
-        );
-        dialog.add_response("cancel", l10n::t("data_page.btn_cancel"));
-        dialog.add_response("discard", l10n::t("status_bar.discard_confirm"));
-        dialog.set_response_appearance("discard", adw::ResponseAppearance::Destructive);
-        dialog.set_default_response(Some("cancel"));
-        dialog.set_close_response("cancel");
         let page = Rc::downgrade(self);
         let object = self.table_reference();
         let last_read = self.last_refresh.get();
-        dialog.connect_response(None, move |_, response| {
-            if response == "discard"
-                && let Some(page) = page.upgrade()
+        confirm_discard_all(&self.root, l10n::t("status_bar.discard_body"), move || {
+            if let Some(page) = page.upgrade()
                 && page.table_reference() == object
                 && page.last_refresh.get() == last_read
                 && page.root.is_mapped()
@@ -5364,7 +5228,6 @@ impl DataPage {
                 page.discard_changes();
             }
         });
-        dialog.present(Some(&self.root));
     }
 
     /// Discard local changes after the caller obtains user confirmation.

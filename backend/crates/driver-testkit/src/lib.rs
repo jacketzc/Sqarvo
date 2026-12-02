@@ -1714,6 +1714,7 @@ mod tests {
                 next_cursor: None,
                 has_more: false,
             }),
+            edit_target: None,
         };
         let session = ScriptedSession::new(
             start,
@@ -1794,6 +1795,7 @@ mod tests {
                     return Ok(ExecutionStart {
                         statements: Vec::new(),
                         first_batch: None,
+                        edit_target: None,
                     });
                 }
                 return Err(Error::failed_precondition(
@@ -1815,6 +1817,7 @@ mod tests {
             Ok(ExecutionStart {
                 statements: Vec::new(),
                 first_batch: None,
+                edit_target: None,
             })
         }
 
@@ -2179,6 +2182,7 @@ mod tests {
                             summary(2, "SELECT x FROM t", true, None),
                         ],
                         first_batch: Some(first_batch),
+                        edit_target: None,
                     })
                 }
                 FAILING_SCRIPT => {

@@ -122,8 +122,8 @@ impl OpenTransaction {
 }
 
 /// 会话与执行线程共享的查询状态，用于取消。
-#[derive(Default)]
 struct QueryState {
+    session_id: SessionId,
     active: Mutex<Option<QueryId>>,
     cancelled: AtomicBool,
 }
@@ -152,7 +152,12 @@ impl SqliteSession {
     async fn connect_with_mode(path: String, read_only: bool, existing: bool) -> Result<Self> {
         let (sender, receiver) = mpsc::unbounded_channel();
         let (ready_sender, ready_receiver) = oneshot::channel();
-        let state = Arc::new(QueryState::default());
+        let session_id = SessionId::new();
+        let state = Arc::new(QueryState {
+            session_id,
+            active: Mutex::new(None),
+            cancelled: AtomicBool::new(false),
+        });
         let thread_state = Arc::clone(&state);
 
         let join = std::thread::Builder::new()
@@ -192,7 +197,7 @@ impl SqliteSession {
         })??;
 
         Ok(Self {
-            session_id: SessionId::new(),
+            session_id,
             sender,
             closed: AtomicBool::new(false),
             join: Mutex::new(Some(join)),
@@ -715,6 +720,7 @@ fn serve_query(
         }
     }
 
+    let generation = crate::query_edit::generation(connection);
     let mut statement = match connection.prepare(&request.sql) {
         Ok(statement) => statement,
         Err(error) => {
@@ -757,6 +763,9 @@ fn serve_query(
         return false;
     }
 
+    let edit_target =
+        crate::query_edit::prove(connection, &statement, state.session_id, &request.sql)
+            .filter(|target| Some(&target.version) == generation.as_ref());
     // 有结果集：起点同样在 `sqlite3_step` 之前，终点取「首批可读」。
     let started = Instant::now();
     let mut rows = match statement.query(rusqlite::params_from_iter(bound.iter())) {
@@ -793,7 +802,11 @@ fn serve_query(
         has_more,
     };
     if reply
-        .send(Ok(ExecutionStart::single(summary, Some(first_batch))))
+        .send(Ok(ExecutionStart {
+            edit_target: edit_target
+                .filter(|target| crate::query_edit::verify(connection, target).is_ok()),
+            ..ExecutionStart::single(summary, Some(first_batch))
+        }))
         .is_err()
     {
         // 调用方已放弃该查询，释放语句与游标。
@@ -1121,6 +1134,7 @@ fn serve_script(
         .send(Ok(ExecutionStart {
             statements: summaries,
             first_batch,
+            edit_target: None,
         }))
         .is_err()
     {

@@ -95,6 +95,7 @@ pub struct SubmitOptions {
     pub acknowledge_risk: bool,
     /// 待插入的行（单行插入 = 一条；空表示本次只提交更新/删除）。
     pub inserts: Vec<InsertRow>,
+    pub source_query_id: String,
 }
 
 impl SubmitOptions {
@@ -104,6 +105,7 @@ impl SubmitOptions {
         Self {
             acknowledge_risk,
             inserts: Vec::new(),
+            source_query_id: String::new(),
         }
     }
 
@@ -113,6 +115,7 @@ impl SubmitOptions {
         Self {
             acknowledge_risk,
             inserts: rows,
+            source_query_id: String::new(),
         }
     }
 }
@@ -339,16 +342,6 @@ pub enum Command {
         /// QA：写满 N 行后走与「取消」相同的清理路径。
         cancel_after_rows: Option<u64>,
     },
-    /// 读取某个对象的元数据，判断查询结果能否当表来编辑（v0.2.5）。
-    ///
-    /// 只看主键：没有主键就没法 `WHERE 主键 = …`，编辑与删除必须整体禁用。
-    ReadQueryEdit {
-        ordinal: u64,
-        /// 标签 ID（会话归属）。
-        tab_id: TabId,
-        /// 目标表（`session_id` 由界面填成该标签自己的会话）。
-        object: Box<ObjectRef>,
-    },
     /// 提交一批行变更（值已按列类型转换；不带任何 SQL 文本）。
     ApplyRowChanges {
         /// 标签 ID。
@@ -565,6 +558,7 @@ pub enum QueryEvent {
     Started {
         /// 服务端查询 ID。
         query_id: String,
+        edit_target: Option<crate::proto::services::v1::QueryEditTarget>,
         /// 语句摘要。
         statements: Vec<StatementView>,
         warnings: Vec<String>,
@@ -1012,15 +1006,6 @@ pub enum Event {
         /// 结果。
         result: Result<(), String>,
     },
-    /// 查询结果能否当表编辑（v0.2.5）：成功时带回主键列名。
-    QueryEdit {
-        ordinal: u64,
-        /// 标签 ID。
-        tab_id: TabId,
-        session_id: String,
-        /// 结果。
-        result: Result<QueryEditMeta, String>,
-    },
     /// 某个标签的会话失效（例如数据库侧断开）：界面把它标成 Disconnected，保留已加载行。
     TabLost {
         /// 标签 ID。
@@ -1345,20 +1330,6 @@ impl WorkerHandle {
     }
 
     /// 请求取消在途的行变更批次（幂等：重复调用不会重复发 RPC）。
-    /// 查询标签：读主键，判断结果能不能当表编辑（v0.2.5）。
-    pub fn read_query_edit(
-        &self,
-        tab_id: &str,
-        ordinal: u64,
-        object: crate::proto::services::v1::ObjectRef,
-    ) {
-        let _ = self.commands.send(Command::ReadQueryEdit {
-            ordinal,
-            tab_id: tab_id.to_owned(),
-            object: Box::new(object),
-        });
-    }
-
     /// 查询标签提交行变更：目标表由调用方显式给出（没有浏览状态可用）。
     pub fn apply_row_changes_for(
         &self,
@@ -1367,14 +1338,16 @@ impl WorkerHandle {
         updates: Vec<RowUpdate>,
         deletes: Vec<RowDelete>,
         options: SubmitOptions,
-    ) {
-        let _ = self.commands.send(Command::ApplyRowChanges {
-            tab_id: tab_id.to_owned(),
-            object: Some(Box::new(object)),
-            updates,
-            deletes,
-            options,
-        });
+    ) -> bool {
+        self.commands
+            .send(Command::ApplyRowChanges {
+                tab_id: tab_id.to_owned(),
+                object: Some(Box::new(object)),
+                updates,
+                deletes,
+                options,
+            })
+            .is_ok()
     }
 
     pub fn cancel_row_changes(&self, tab_id: &str) {
@@ -1435,13 +1408,6 @@ struct Session {
     version_mismatch: bool,
     /// 后端注册的驱动（连接对话框的下拉数据源）。
     drivers: Vec<DriverSummary>,
-}
-
-/// 查询结果编辑的元数据（v0.2.5）：目前只有主键，够用来判断「能不能编」。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct QueryEditMeta {
-    /// 主键列名（按主键位置升序）。
-    pub primary_key: Vec<String>,
 }
 
 /// 一个标签的会话状态（一标签一会话，ADR 0021 §1）。
@@ -2529,54 +2495,6 @@ async fn worker_loop(
                             Some(primary_key),
                         );
                     }
-                    Command::ReadQueryEdit { tab_id, ordinal, object } => {
-                        let Some(tab) = tabs.get(&tab_id) else {
-                            eprintln!("[query] 忽略主键读取：标签 {tab_id} 不存在");
-                            continue;
-                        };
-                        if tab.session_id != object.session_id {
-                            continue;
-                        }
-                        let session_id = object.session_id.clone();
-                        let Some(active_session) = session.as_ref() else {
-                            let _ = events
-                                .send(Event::QueryEdit {
-                                    ordinal,
-                                    tab_id,
-                                    session_id,
-                                    result: Err("尚未连接数据库".to_string()),
-                                })
-                                .await;
-                            continue;
-                        };
-                        if !tab.is_ready() {
-                            let _ = events
-                                .send(Event::QueryEdit {
-                                    ordinal,
-                                    tab_id,
-                                    session_id,
-                                    result: Err("该标签的会话尚未建立".to_string()),
-                                })
-                                .await;
-                            continue;
-                        }
-                        let client = active_session.client.clone();
-                        let events_for_task = events.clone();
-                        tokio::spawn(async move {
-                            let result = match client.get_primary_key_metadata(&object).await {
-                                Ok(columns) => Ok(QueryEditMeta {
-                                    primary_key: columns
-                                        .iter()
-                                        .map(|column| column.name.clone())
-                                        .collect(),
-                                }),
-                                Err(error) => Err(error.message().to_string()),
-                            };
-                            let _ = events_for_task
-                                .send(Event::QueryEdit { tab_id, ordinal, session_id, result })
-                                .await;
-                        });
-                    }
                     Command::ApplyRowChanges {
                         tab_id,
                         object,
@@ -2631,6 +2549,13 @@ async fn worker_loop(
                                 object
                             }
                         };
+                        if !options.source_query_id.is_empty() && (tab.query.is_some() || object.session_id != tab.session_id) {
+                            send_tab_table(&events, &tab_id, TableEvent::Failed(TableFailure::Other {
+                                code: "query.edit_not_released".to_owned(),
+                                message: crate::l10n::t("tabs.query_apply_unconfirmed").to_owned(),
+                            })).await;
+                            continue;
+                        }
                         if let Some(open) = tab.transaction.as_ref()
                             && open.failed
                         {
@@ -2664,6 +2589,7 @@ async fn worker_loop(
                                     transaction_id.as_deref(),
                                     options.inserts,
                                     options.acknowledge_risk,
+                                    &options.source_query_id,
                                 )
                                 .await;
                                 let _ = sender.send(Command::Task(TaskUpdate::Inserted {
@@ -2709,6 +2635,7 @@ async fn worker_loop(
                                     deletes,
                                     options.acknowledge_risk,
                                     &query_id,
+                                    &options.source_query_id,
                                 )
                                 .await;
                             let _ = sender.send(Command::Task(TaskUpdate::Applied {
@@ -3890,6 +3817,7 @@ async fn handle_executed(
                 QueryEvent::Started {
                     query_id,
                     statements: outcome.statements,
+                    edit_target: outcome.edit_target,
                     warnings: outcome.warnings,
                     limited: stop.is_some(),
                     rows,

@@ -600,9 +600,11 @@ fn apply_request(session_id: &str, value: &str) -> ApplyRowChangesRequest {
                 value: Some(cell_text(value)),
             }],
             expected_rows_affected: 1,
+            original_values: Vec::new(),
         }],
         deletes: Vec::new(),
         acknowledge_risk: false,
+        source_query_id: String::new(),
     }
 }
 

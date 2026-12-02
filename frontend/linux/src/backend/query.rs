@@ -164,6 +164,7 @@ impl StatementView {
 /// `Execute` 的结果：语句摘要 + 首批行 + 分页 token。
 #[derive(Debug, Clone, PartialEq)]
 pub struct ExecuteOutcome {
+    pub edit_target: Option<crate::proto::services::v1::QueryEditTarget>,
     /// 服务端签发的查询 ID（`Cancel` / `Close` 都用它）。
     pub query_id: String,
     /// 服务端返回的语句摘要（多语句时如实全部展示）。

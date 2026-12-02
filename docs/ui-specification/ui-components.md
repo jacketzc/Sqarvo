@@ -58,7 +58,7 @@
 | `data_page.placeholder` | 　占位页（尚未打开 / 正在读取） | container | active | done |
 | `data_page.banner` | 　页首横幅（只读 / 断连 / 错误） | control | active | done |
 | `data_page.errors` | 　逐行提交失败列表 | container | active | done |
-| `data_page.query_edit` | 　查询结果的单表编辑（复用同一份草稿与提交路径） | container | active | done |
+| `data_page.query_edit` | 　查询结果的单表编辑（复用网格交互与提交流程） | container | active | done |
 | `data_page.cell_menu.copy` | 　　「复制」 | item | active | done |
 | `data_page.cell_menu.paste` | 　　「粘贴」 | item | active | done |
 | `data_page.cell_menu.edit` | 　　「编辑单元格」 | item | active | done |
@@ -665,24 +665,19 @@ kind `container` · status `active` · parent `data_page`
 | load | 提交批次里有失败行 | 逐行列出「第 N 行：[code] 原因」（如 table_data.row_deleted / table_data.rows_affected_mismatch）；块可见、已加载行保留；状态行与横幅同时给汇总 | `src/data_page.rs:6991、src/data_page.rs:4573` |
 | load | 收到批次应用结果 | 成功和已经不存在的行退出本地撤销；明确整批回滚时保留本地历史。结果不确定时停止写入和撤销，等待核对并重新读取。 | `src/data_page.rs::show_applied / show_failure` |
 
-### `data_page.query_edit` 查询结果的单表编辑（复用同一份草稿与提交路径）
+### `data_page.query_edit` 查询结果的单表编辑（复用网格交互与提交流程）
 
 kind `container` · status `active` · parent `data_page`
 
 - 无障碍：可访问名「查询结果编辑态」
-- 同步：Linux done（§5.10 查询结果的单表编辑（v0.2.5）；sql_page try_enable_edit / on_applied，result_edit，results 重绘）
-- 实现备注：查询标签的结果区默认只读；当结果**等价于一张表的当前页**时，状态栏的 + − ✓ ↶ 对它生效，口径与表数据页一致（同一份 TableDraft / InsertDraft / ApplyRowChanges）。三个条件同时成立才装上编辑态：结果终态、SQL 是唯一顶层 FROM 的简单 SELECT（无 JOIN / 集合运算 / GROUP BY / 多表逗号）、结果列覆盖目标表全部主键列。编辑用与网格同一个 open_cell_editor；提交目标表由 SQL 页显式给出，会话是本标签自己的会话。本版边界（仍成立）：新增行一次只有一行；限流（Limited）结果不启用编辑；查询标签没有提交确认对话框（风险只写进状态行与日志）。行级脏色与删除线在 v0.2.5 **已落地**：改过的单元格 `.sqarvo-cell-dirty`、标删的行 `.sqarvo-row-deleted`（删除线 + 0.55 透明度）、新行占位整行按「待提交」着色，与数据页同一套 class；`.sqarvo-row-deleted` 原先只定义在数据页自己的 provider 里，查询标签没打开过数据页时根本没加载，现搬到全局样式表（theme::stylesheet）两处共用。重绘不是重跑：编辑 / 标删 / 新增 / 提交 / 放弃之后按草稿重绘（重跑会丢掉未提交的草稿）；只有**提交成功**才自动重跑同一条语句。重绘范围：小结果集（≤ 5000 行，RELOAD_ROW_LIMIT）整表重绘、只发一次 items_changed；更大的结果集只重绘变过的行，但仍回到首行。提交落定后只重绘本批变过的行（dirty_indices），不再把已加载的每一行都 items_changed 一遍。回到的是**首行首列**（scroll_home）：只把行滚到 0 不够——GtkColumnView 会为露出「焦点所在的那一列」而横向滚动，在最后一列改完值再提交就会停在那里（用户报「刷新后跳到最后一列」）；做法是点名第一列 + 下一帧再兜一次横向 adjustment（焦点恢复发生在那之后），有变化时写日志「[query] 水平滚动复位：X → 0」。每次重跑重建列也走这条。状态圆点是**常驻**的（不是「有脏行才出现」）：没有未提交更改时是灰点、tooltip「没有未提交的更改」；有脏行 / 标删 / 新行时强调色，tooltip「自动提交 · 脏行 N · 待提交 M 条 ⏎ 自动提交：每条语句自成一个事务」口径同表工具条同一枚圆点（同一套 CSS 与文案）。表事件的归属：路由层先判「该标签没有浏览状态」再投给 SQL 页（tabs::route_table），**不能**让它撞上「通道不符」被整批丢弃——否则提交后既没有回填也不会自动重跑（日志「丢弃事件：标签 tab-q1 是查询标签，不接收表数据事件」就是这条路径走错了）。
+- 同步：Linux done（S23 最终 release 隔离功能用例 tests/ui/linux/results/run.nnIvHhIv/report.json，11 项通过。真实键鼠、草稿、续拉、确认、零写入及独立 SQLite 回读。 真实 MariaDB 结果见 tests/ui/linux/results/run.MyHg29Mg/report.json。 第 4 行真实鼠标取消及 Escape 后重新双击，零草稿、零写入，见 tests/ui/linux/results/run.OeR0D7fz/report.json。）
+- 实现备注：服务端验证实际 SQL 的单表直接列投影、限定对象、完整原始主键、会话与事务。首批、续拉期间及达到读取上限后均按已加载行的真实资格暂存。已加载完整行使用共享行库。编辑仅写稀疏草稿与公共 Undo 记录。续批保留草稿、编辑目标与选择。同一时间保留一笔新行。新行使用已有 Value、NULL、Default 三态。删除要求完整基表投影；只通过显式的整行选择标删。明确只读禁止本地编辑。未观察到的外部撤权由实际写入判定，失败保留草稿。已确认写入更新相应记录和删除状态。只读或在途保护使用既有状态与操作提示。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| load | 结果终态、唯一顶层 FROM 的简单 SELECT、覆盖全部主键列 | 装上编辑态：行操作组可用，日志「[query] 结果可编辑：表 users，3 行，主键 [id]」；状态圆点常驻（灰 = 没有未提交的更改，有脏行转强调色） | `src/sql_page.rs:716、src/result_edit.rs:46、src/results.rs:854` |
-| load | 上述任一不成立 | 行操作组整体置灰，tooltip 写明具体原因：「结果不是单表查询（JOIN / 聚合 / 子查询）：不能新增、编辑或删除」/「结果里没有主键列 X：定位不到要改的行，不能编辑」/「这张表没有主键：不能新增、编辑或删除」/「读取主键失败：…」——不静默灰掉 | `src/sql_page.rs:723、src/sql_page.rs:748、src/result_edit.rs:79` |
-| double_click | 结果可编辑、单元格可改 | 打开与网格同一个编辑器；确定后按当前值重绘该行（未提交前不写库），并立刻重算行操作可用性（第一次编辑后 ✓ 即可点） | `src/results.rs:975、src/sql_page.rs:739` |
-| click | 可编辑、没有未提交改动、没有待插入行（入口：状态栏 +） | 结果末尾追加一行占位，各列写「（默认）」；双击各列填值，提交时按「省略未填列、交给数据库默认值」生成单行 INSERT（日志「[query] 新行草稿：第 N 行（占位）」）；已有未提交改动时提示「已经有未提交的更改：先提交或放弃，再新增行」，有占位行时提示「已经有一行待插入的新行：先提交或放弃它」 | `src/results.rs:905、src/sql_page.rs:967、src/result_edit.rs:199` |
-| click | 可编辑且有选中行（入口：状态栏 −） | 把选中行标记待删除（不立刻写库），可 ↶ 放弃；重绘后整行删除线 + 压暗，状态行「已标记删除 N 行（提交前可以放弃）」 | `src/sql_page.rs:979、src/result_edit.rs:177` |
-| click | 有脏行 / 待插入行（入口：状态栏 ✓ / Ctrl+S） | 走 ApplyRowChanges；全部成功后**自动重跑同一条语句**（results.statement()，不是编辑器里的当前文本），结果区写「已提交 N 行 · 已自动重新执行查询」/「已插入 N 行 · 已自动重新执行查询」；有失败行时**不重跑**，失败行留在草稿里 | `src/sql_page.rs:809、src/sql_page.rs:852、src/sql_page.rs:383` |
-| click | 有脏行（入口：状态栏 ↶） | 全部编辑、删除标记与新行草稿一起清掉，按草稿重绘并回到首行首列，状态行「已放弃未提交的更改」 | `src/sql_page.rs:1034、src/results.rs:768` |
-| load | 有未提交的更改且点了刷新（⟳） | 拒绝并写「有未提交的更改：先提交或放弃，再刷新」（重跑会换掉整个结果集，草稿没有落点） | `src/sql_page.rs:965` |
+| double_click | 结果与该行具有编辑资格 | 原生格内或完整编辑器验证字段，成功时仅暂存本地变更。取消完整编辑器后焦点返回结果，仍可双击原单元格或其他单元格。 | `src/results/grid.rs` |
+| click | 存在可应用的草稿，入口为应用更改或网格焦点下 Ctrl+S | 冻结草稿。需停止读取时确认影响整轮剩余结果，等在途批次和游标结算后才写入。关闭未确认则保留草稿，写入失败或结算未知不自动重试。 | `src/sql_page.rs::request_apply` |
+| click | 刷新原结果且已处理未提交输入与草稿 | 显式重跑不可变执行快照。不能确认可安全重复时需确认。 | `src/sql_page.rs::refresh_snapshot` |
 
 ### `data_page.cell_menu.copy` 「复制」
 
@@ -2941,13 +2936,13 @@ kind `container` · status `active` · parent `status_bar`
 kind `container` · status `active` · parent `status_bar.row1`
 
 - 样式：尺寸 `table_bottom_button`、`table_bottom_icon`、`table_bottom_item_gap`、`table_bottom_group_gap`；颜色 `sqarvo_status_fg`、`sqarvo_brand_soft`、`sqarvo_brand_on_soft`、`warning_color`
-- 同步：Linux done（原生 GTK 三档收纳复用 RowOp，命令及读数跟随标签。tests/ui/linux/results/run.BMEb1oFj/runner.log；tests/ui/linux/results/run.fVuUB5po/report.json S15-R1：七枚直接与 More 图标的 GTK 资源名、GResource URI、symbolic 标识以及命令分派通过。tests/ui/linux/results/run.zNbgzwkp/runner.log。tests/ui/linux/results/run.CBrTYHG4/report.json 三档均解析到七枚正式 GResource symbolic 图标，More 操作分派通过。tests/ui/linux/results/run.WAfTGHYJ/runner.log。三档窄窗口控件可达与详情切换通过。tests/ui/linux/results/run.XIcqUXic/report.json）
+- 同步：Linux done（S23 最终 release 隔离功能用例 tests/ui/linux/results/run.nnIvHhIv/report.json，11 项通过。真实键鼠、草稿、续拉、确认、零写入及独立 SQLite 回读。 原生 GTK 三档收纳复用 RowOp，命令及读数跟随标签。tests/ui/linux/results/run.BMEb1oFj/runner.log；tests/ui/linux/results/run.fVuUB5po/report.json S15-R1：七枚直接与 More 图标的 GTK 资源名、GResource URI、symbolic 标识以及命令分派通过。tests/ui/linux/results/run.zNbgzwkp/runner.log。tests/ui/linux/results/run.CBrTYHG4/report.json 三档均解析到七枚正式 GResource symbolic 图标，More 操作分派通过。tests/ui/linux/results/run.WAfTGHYJ/runner.log。三档窄窗口控件可达与详情切换通过。tests/ui/linux/results/run.XIcqUXic/report.json）
 - 实现备注：表标签按 2 / 3 / 2 分组：新增、删除 / 应用、撤销、全部放弃 / 刷新、停止。组间用自然留白。应用可用时使用主题品牌强调，停止可用时用警示 token 强调。禁用保留名称并提供原因。直接按钮与更多条目读取同一 S15-R1 v2 symbolic 图标，分派同一 RowOp，读活动标签快照。v2 使用正式闭合填充轮廓，修正 GTK symbolic 对旧开放描边的渲染偏差。Linux 让原生布局按 table_bottom_icon 的自然尺寸居中分配图标，避免舒适档在 table_bottom_button 内绘制时产生半像素偏移。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
 | load | Objects 或未绑定工作区 | 禁用行操作，提供当前状态原因。 | `src/shell/workspace_operations.rs::apply_shared` |
-| load | 查询标签 | 共享行操作仍由查询结果可编辑性决定；在途查询允许停止，Esc 保持可用；表页读数隐藏。 | `src/sql_page.rs::SqlPage::row_ops` |
+| load | 查询标签 | 查询标签对当前网格提供行操作、选中数与 Field/Value 切换。续读期间按行身份允许本地编辑，等待显式 Apply。查询结果不显示传统分页器。 | `src/sql_page.rs::SqlPage::row_ops` |
 
 ### `status_bar.row1.ops.add` 新增行
 
@@ -3024,11 +3019,11 @@ kind `control` · status `active` · parent `status_bar.row1.ops`
 kind `container` · status `active` · parent `status_bar.row1.ops.discard`
 
 - 无障碍：可访问名「放弃全部本地更改？」
-- 同步：Linux done（原生对话框默认取消保留原缓冲，显式确认执行放弃，事务仍可回滚。tests/ui/linux/results/run.fVuUB5po/report.json）
+- 同步：Linux done（S23 最终 release 隔离功能用例 tests/ui/linux/results/run.nnIvHhIv/report.json，11 项通过。真实键鼠、草稿、续拉、确认、零写入及独立 SQLite 回读。 原生对话框默认取消保留原缓冲，显式确认执行放弃，事务仍可回滚。tests/ui/linux/results/run.fVuUB5po/report.json）
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| click | 表页存在可放弃的本地更改 | 取消为默认与关闭响应，原样保留编辑。确认仅丢弃该表页的本地更改和历史，保留已应用的会话更改与事务。 | `src/data_page.rs::confirm_discard` |
+| click | 表页或查询结果存在可放弃的本地更改 | 取消为默认与关闭响应，原样保留编辑。确认仅丢弃当前表页或结果的本地更改和历史，保留已应用的会话更改与事务。 | `src/data_page.rs::confirm_discard_all` |
 
 ### `status_bar.row1.ops.refresh` 刷新当前页
 
@@ -3667,14 +3662,14 @@ kind `control` · status `active` · parent `tabs.query.results`
 kind `control` · status `active` · parent `tabs.query.results`
 
 - 样式：尺寸 `table_grid_row_height`、`table_grid_font`、`font_status`、`font_weight_cell`、`table_grid_cell_padding`、`table_grid_line`、`table_grid_inset`、`table_grid_row_number_width`、`table_grid_column_min`、`table_grid_column_max`；颜色 `theme_bg_color`、`theme_fg_color`、`sqarvo_data_grid_line`
-- 无障碍：可访问名「查询结果」；Tab 可聚焦；Esc 清空行选中（执行中的 Esc 是取消查询）
+- 无障碍：可访问名「查询结果」；Tab 可聚焦；Esc 优先结束编辑或清空网格选区
 - 自绘：WinUI 3 的 GridView 不支持「虚拟化 + 列宽 + 行号」三者组合，ItemsControl 的虚拟化不带列宽拖动；结果区用自绘虚拟化网格，只建视口内的行、行号跨批次连续（§7.1）。
-- 同步：Linux done（S22 tests/ui/linux/test_33_sql_result_toolbar.py 及 test_03_sql.py 的两项宽度用例：真实滚动、原生选择、列显隐持久化及流式宽度回归。 历史证据。 S15-R3 tests/ui/linux/test_03_sql.py::test_result_column_widths_follow_stream_and_keep_manual_width：续拉后自动列响应完整本地数据，手动列保留，回首行双击使用离屏值；test_result_column_widths_are_isolated_and_restore_across_density：跨标签、结果集和三档独立保留。最终候选两项均通过，见 tests/ui/linux/results/run.StK4AQvW/report.json。S15-R2 原生选择、编辑、关闭保护、特殊值和取消证据见 tests/ui/linux/results/run.GvNMNvvn/report.json 与 tests/ui/linux/results/run.vO4zDNJo/report.json。）
-- 实现备注：结果切换保存并恢复已有行选择、滚动位置和列显隐。恢复滚动位置不发送续拉。虚拟化：只建视口内的行，滚动时不把整批行都做成控件；行号列跨批次连续（1 起、右对齐），宽表靠横向滚动而不是把列压碎。Linux 与普通数据网格共用行号、表头和类型化单元格测量。行号按已加载行的最大编号保留空间。Linux 自动宽度按已加载结果分批增量测量，每次扫描完成后只更新发生变化的列。拖宽和双击自适应后的宽度由各结果集独立保留，续拉不覆盖，切档从用户设定时的档位重新换算。取消 / 错误 / 断连之后不清空行区：已加载的行保留，状态行说明为什么停在这里。没有行级脏色 / 删除线之外的额外标记（查询标签的单表编辑归 §5.10，脏行数只在状态行与状态圆点）。
+- 同步：Linux done（S23 最终 release 隔离功能用例 tests/ui/linux/results/run.nnIvHhIv/report.json，11 项通过。真实键鼠、草稿、续拉、确认、零写入及独立 SQLite 回读。 S22 tests/ui/linux/test_33_sql_result_toolbar.py 及 test_03_sql.py 的两项宽度用例：真实滚动、原生选择、列显隐持久化及流式宽度回归。 历史证据。 S15-R3 tests/ui/linux/test_03_sql.py::test_result_column_widths_follow_stream_and_keep_manual_width：续拉后自动列响应完整本地数据，手动列保留，回首行双击使用离屏值；test_result_column_widths_are_isolated_and_restore_across_density：跨标签、结果集和三档独立保留。最终候选两项均通过，见 tests/ui/linux/results/run.StK4AQvW/report.json。S15-R2 原生选择、编辑、关闭保护、特殊值和取消证据见 tests/ui/linux/results/run.GvNMNvvn/report.json 与 tests/ui/linux/results/run.vO4zDNJo/report.json。 第 4 行取消编辑及虚拟化行号对应关系复验见 tests/ui/linux/results/run.OeR0D7fz/report.json。）
+- 实现备注：结果切换保存并恢复已有行选择、滚动位置和列显隐。恢复滚动位置不发送续拉。虚拟化：只建视口内的行，滚动时不把整批行都做成控件；行号列跨批次连续（1 起、右对齐），宽表靠横向滚动而不是把列压碎。Linux 与普通数据网格共用行号、表头和类型化单元格测量。行号按已加载行的最大编号保留空间，滚动复用控件时重新绑定当前行号及右对齐。Linux 自动宽度按已加载结果分批增量测量，每次扫描完成后只更新发生变化的列。拖宽和双击自适应后的宽度由各结果集独立保留，续拉不覆盖，切档从用户设定时的档位重新换算。取消 / 错误 / 断连之后不清空行区：已加载的行保留，状态行说明为什么停在这里。单元格与行号提供互斥的 Cells、Rows 选择；支持 Ctrl、Shift、键盘选择与导航。Ctrl+A 仅选择当前已加载范围。复制、TSV 及原生编辑按 data_page.grid、data_page.editor 和 data_page.paste_preview 的公共规则。整行复制含隐藏列。列表与 Field/Value 详情沿用当前结果及局部草稿。切换呈现方式不清除草稿。结果网格沿用普通表的脏单元格与待删除语义。行写入资格见 data_page.query_edit。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| key Esc | 结果区有选中行、没有查询在跑 | 清空行选中；执行中的 Esc 仍分流为「取消查询」 | `src/results.rs::ResultsView::new` |
+| key Esc | 焦点在网格且有选区 | 清除网格选区；查询页的其它焦点域沿用停止执行快捷键。 | `src/results.rs::ResultsView::new` |
 
 ### `tabs.query.results.more` 续拉（滚动到末尾自动续拉 / 「加载更多」）
 

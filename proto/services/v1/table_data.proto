@@ -273,6 +273,7 @@ message RowUpdate {
   // 实际行数与之不符时该行返回 CHANGE_OUTCOME_CONFLICT 与
   // `table_data.rows_affected_mismatch` 语义。
   uint64 expected_rows_affected = 3;
+  repeated ColumnChange original_values = 4;
 }
 
 message RowDelete {
@@ -280,6 +281,7 @@ message RowDelete {
   // 期望受影响行数；0 表示「未设置」，服务端按 1 处理。
   // 目标行已不存在时该行返回 CHANGE_OUTCOME_ROW_NOT_FOUND。
   uint64 expected_rows_affected = 2;
+  repeated ColumnChange original_values = 3;
 }
 
 message ApplyRowChangesRequest {
@@ -304,6 +306,8 @@ message ApplyRowChangesRequest {
   // 客户端必须自己提供。同一 ID 不得并发复用（`query.id_in_use`），避免把取消
   // 打到别人的批次上。
   string query_id = 7;
+  // Source query identity for guarded result editing. Empty for table browsing.
+  string source_query_id = 8;
 }
 
 enum ChangeOutcome {
@@ -402,6 +406,7 @@ message InsertRowsRequest {
   // `table_data.confirmation_required`（FAILED_PRECONDITION），一行都不执行。
   // 阈值沿用行变更的既有阈值，**不**另立一套。
   bool acknowledge_risk = 5;
+  string source_query_id = 6;
 }
 
 // 单行插入的结果（v0.2.2 追加，#81）。

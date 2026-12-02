@@ -299,6 +299,7 @@ impl WorkspaceOperations {
 
     pub fn apply_table(&self, snapshot: &StatusSnapshot) {
         self.context.set(OpsContext::Table);
+        self.pager.set_visible(true);
         let object = snapshot.table.as_ref().map(|table| &table.reference);
         if self.object.borrow().as_ref() != object {
             self.object.replace(object.cloned());
@@ -361,12 +362,40 @@ impl WorkspaceOperations {
                 String::new()
             },
         );
-        let count = snapshot.selected_count;
-        let key = match snapshot.selection_mode {
+        self.update_selection(
+            (snapshot.selection_mode, snapshot.selected_count),
+            snapshot.detail_row_number,
+        );
+        self.reflow();
+    }
+
+    pub fn apply_query(
+        &self,
+        ops: &RowOpsState,
+        selection: (SelectionMode, usize),
+        detail: bool,
+        detail_row: Option<u64>,
+    ) {
+        if self.context.replace(OpsContext::Query) != OpsContext::Query {
+            self.popup.popdown();
+        }
+        self.object.replace(None);
+        self.pager.set_visible(false);
+        self.range.set_text("");
+        self.summary.set_text("");
+        self.summary.set_visible(false);
+        self.detail.set_active(detail);
+        self.update_selection(selection, detail_row);
+        self.update_commands(ops, 0, None);
+        self.reflow();
+    }
+
+    fn update_selection(&self, (mode, count): (SelectionMode, usize), detail_row: Option<u64>) {
+        let key = match mode {
             SelectionMode::Cells => "status_bar.selected_cell_count",
             _ => "status_bar.selected_row_count",
         };
-        let selection = if let Some(row) = snapshot.detail_row_number {
+        let selection = if let Some(row) = detail_row {
             l10n::tf("status_bar.detail_row", &[("row", row.to_string())])
         } else if count > 0 {
             l10n::tf_n(key, count as i64, &[("n", count.to_string())])
@@ -374,11 +403,11 @@ impl WorkspaceOperations {
             String::new()
         };
         self.selected.set_text(&selection);
-        self.reflow();
     }
 
     pub fn apply_shared(&self, context: OpsContext, ops: &RowOpsState) {
         self.context.set(context);
+        self.pager.set_visible(true);
         self.object.replace(None);
         self.popup.popdown();
         self.detail.set_active(false);
@@ -521,7 +550,7 @@ impl WorkspaceOperations {
         }
         let mut direct = [true; COMMANDS.len()];
         let mut overflow = [false; COMMANDS.len()];
-        direct[UNDO] = self.context.get() == OpsContext::Table;
+        direct[UNDO] = self.context.get() != OpsContext::None;
         let mut range = !self.range.text().is_empty();
         let mut selected = !self.selected.text().is_empty();
         let text_width = |label: &gtk::Label| {
@@ -537,9 +566,12 @@ impl WorkspaceOperations {
         };
         let fixed = 2 * m.table_bottom_padding
             + 2 * m.table_bottom_group_gap
-            + 5 * m.table_bottom_button
-            + 3 * m.table_bottom_item_gap
-            + summary_width;
+            + m.table_bottom_button
+            + if self.pager.is_visible() {
+                4 * m.table_bottom_button + 3 * m.table_bottom_item_gap + summary_width
+            } else {
+                0
+            };
         let needed = |direct: &[bool; COMMANDS.len()], more: bool, range: bool, selected: bool| {
             let mut groups = [0, 0, 0];
             for (count, group) in groups

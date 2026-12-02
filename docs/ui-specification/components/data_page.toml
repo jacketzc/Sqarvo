@@ -1483,75 +1483,41 @@ evidence = "隔离 test_real_partial_apply_retires_only_nonlocal_undo 实测 SQL
 [[component]]
 id = "data_page.query_edit"
 parent = "data_page"
-display_name = "查询结果的单表编辑（复用同一份草稿与提交路径）"
+display_name = "查询结果的单表编辑（复用网格交互与提交流程）"
 kind = "container"
 status = "active"
 a11y.name = "查询结果编辑态"
 impl_notes = [
-  "查询标签的结果区默认只读；当结果**等价于一张表的当前页**时，状态栏的 + − ✓ ↶ 对它生效，口径与表数据页一致（同一份 TableDraft / InsertDraft / ApplyRowChanges）。",
-  "三个条件同时成立才装上编辑态：结果终态、SQL 是唯一顶层 FROM 的简单 SELECT（无 JOIN / 集合运算 / GROUP BY / 多表逗号）、结果列覆盖目标表全部主键列。",
-  "编辑用与网格同一个 open_cell_editor；提交目标表由 SQL 页显式给出，会话是本标签自己的会话。",
-  "本版边界（仍成立）：新增行一次只有一行；限流（Limited）结果不启用编辑；查询标签没有提交确认对话框（风险只写进状态行与日志）。行级脏色与删除线在 v0.2.5 **已落地**：改过的单元格 `.sqarvo-cell-dirty`、标删的行 `.sqarvo-row-deleted`（删除线 + 0.55 透明度）、新行占位整行按「待提交」着色，与数据页同一套 class；`.sqarvo-row-deleted` 原先只定义在数据页自己的 provider 里，查询标签没打开过数据页时根本没加载，现搬到全局样式表（theme::stylesheet）两处共用。",
-  "重绘不是重跑：编辑 / 标删 / 新增 / 提交 / 放弃之后按草稿重绘（重跑会丢掉未提交的草稿）；只有**提交成功**才自动重跑同一条语句。",
-  "重绘范围：小结果集（≤ 5000 行，RELOAD_ROW_LIMIT）整表重绘、只发一次 items_changed；更大的结果集只重绘变过的行，但仍回到首行。提交落定后只重绘本批变过的行（dirty_indices），不再把已加载的每一行都 items_changed 一遍。",
-  "回到的是**首行首列**（scroll_home）：只把行滚到 0 不够——GtkColumnView 会为露出「焦点所在的那一列」而横向滚动，在最后一列改完值再提交就会停在那里（用户报「刷新后跳到最后一列」）；做法是点名第一列 + 下一帧再兜一次横向 adjustment（焦点恢复发生在那之后），有变化时写日志「[query] 水平滚动复位：X → 0」。每次重跑重建列也走这条。",
-  "状态圆点是**常驻**的（不是「有脏行才出现」）：没有未提交更改时是灰点、tooltip「没有未提交的更改」；有脏行 / 标删 / 新行时强调色，tooltip「自动提交 · 脏行 N · 待提交 M 条 ⏎ 自动提交：每条语句自成一个事务」口径同表工具条同一枚圆点（同一套 CSS 与文案）。",
-  "表事件的归属：路由层先判「该标签没有浏览状态」再投给 SQL 页（tabs::route_table），**不能**让它撞上「通道不符」被整批丢弃——否则提交后既没有回填也不会自动重跑（日志「丢弃事件：标签 tab-q1 是查询标签，不接收表数据事件」就是这条路径走错了）。",
+  "服务端验证实际 SQL 的单表直接列投影、限定对象、完整原始主键、会话与事务。首批、续拉期间及达到读取上限后均按已加载行的真实资格暂存。",
+  "已加载完整行使用共享行库。编辑仅写稀疏草稿与公共 Undo 记录。续批保留草稿、编辑目标与选择。",
+  "同一时间保留一笔新行。新行使用已有 Value、NULL、Default 三态。删除要求完整基表投影；只通过显式的整行选择标删。",
+  "明确只读禁止本地编辑。未观察到的外部撤权由实际写入判定，失败保留草稿。",
+  "已确认写入更新相应记录和删除状态。只读或在途保护使用既有状态与操作提示。"
 ]
 
 [[component.interaction]]
-trigger = "load"
-precondition = "结果终态、唯一顶层 FROM 的简单 SELECT、覆盖全部主键列"
-result = "装上编辑态：行操作组可用，日志「[query] 结果可编辑：表 users，3 行，主键 [id]」；状态圆点常驻（灰 = 没有未提交的更改，有脏行转强调色）"
-source = "src/sql_page.rs:716、src/result_edit.rs:46、src/results.rs:854"
-
-[[component.interaction]]
-trigger = "load"
-precondition = "上述任一不成立"
-result = "行操作组整体置灰，tooltip 写明具体原因：「结果不是单表查询（JOIN / 聚合 / 子查询）：不能新增、编辑或删除」/「结果里没有主键列 X：定位不到要改的行，不能编辑」/「这张表没有主键：不能新增、编辑或删除」/「读取主键失败：…」——不静默灰掉"
-source = "src/sql_page.rs:723、src/sql_page.rs:748、src/result_edit.rs:79"
-
-[[component.interaction]]
 trigger = "double_click"
-precondition = "结果可编辑、单元格可改"
-result = "打开与网格同一个编辑器；确定后按当前值重绘该行（未提交前不写库），并立刻重算行操作可用性（第一次编辑后 ✓ 即可点）"
-source = "src/results.rs:975、src/sql_page.rs:739"
+precondition = "结果与该行具有编辑资格"
+result = "原生格内或完整编辑器验证字段，成功时仅暂存本地变更。取消完整编辑器后焦点返回结果，仍可双击原单元格或其他单元格。"
+source = "src/results/grid.rs"
 
 [[component.interaction]]
 trigger = "click"
-precondition = "可编辑、没有未提交改动、没有待插入行（入口：状态栏 +）"
-result = "结果末尾追加一行占位，各列写「（默认）」；双击各列填值，提交时按「省略未填列、交给数据库默认值」生成单行 INSERT（日志「[query] 新行草稿：第 N 行（占位）」）；已有未提交改动时提示「已经有未提交的更改：先提交或放弃，再新增行」，有占位行时提示「已经有一行待插入的新行：先提交或放弃它」"
-source = "src/results.rs:905、src/sql_page.rs:967、src/result_edit.rs:199"
+precondition = "存在可应用的草稿，入口为应用更改或网格焦点下 Ctrl+S"
+result = "冻结草稿。需停止读取时确认影响整轮剩余结果，等在途批次和游标结算后才写入。关闭未确认则保留草稿，写入失败或结算未知不自动重试。"
+source = "src/sql_page.rs::request_apply"
 
 [[component.interaction]]
 trigger = "click"
-precondition = "可编辑且有选中行（入口：状态栏 −）"
-result = "把选中行标记待删除（不立刻写库），可 ↶ 放弃；重绘后整行删除线 + 压暗，状态行「已标记删除 N 行（提交前可以放弃）」"
-source = "src/sql_page.rs:979、src/result_edit.rs:177"
-
-[[component.interaction]]
-trigger = "click"
-precondition = "有脏行 / 待插入行（入口：状态栏 ✓ / Ctrl+S）"
-result = "走 ApplyRowChanges；全部成功后**自动重跑同一条语句**（results.statement()，不是编辑器里的当前文本），结果区写「已提交 N 行 · 已自动重新执行查询」/「已插入 N 行 · 已自动重新执行查询」；有失败行时**不重跑**，失败行留在草稿里"
-source = "src/sql_page.rs:809、src/sql_page.rs:852、src/sql_page.rs:383"
-
-[[component.interaction]]
-trigger = "click"
-precondition = "有脏行（入口：状态栏 ↶）"
-result = "全部编辑、删除标记与新行草稿一起清掉，按草稿重绘并回到首行首列，状态行「已放弃未提交的更改」"
-source = "src/sql_page.rs:1034、src/results.rs:768"
-
-[[component.interaction]]
-trigger = "load"
-precondition = "有未提交的更改且点了刷新（⟳）"
-result = "拒绝并写「有未提交的更改：先提交或放弃，再刷新」（重跑会换掉整个结果集，草稿没有落点）"
-source = "src/sql_page.rs:965"
+precondition = "刷新原结果且已处理未提交输入与草稿"
+result = "显式重跑不可变执行快照。不能确认可安全重复时需确认。"
+source = "src/sql_page.rs::refresh_snapshot"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "84b4a963bda7"
+spec_hash = "26cb90309546"
 commit = ""
-evidence = "§5.10 查询结果的单表编辑（v0.2.5）；sql_page try_enable_edit / on_applied，result_edit，results 重绘"
+evidence = "S23 最终 release 隔离功能用例 tests/ui/linux/results/run.nnIvHhIv/report.json，11 项通过。真实键鼠、草稿、续拉、确认、零写入及独立 SQLite 回读。 真实 MariaDB 结果见 tests/ui/linux/results/run.MyHg29Mg/report.json。 第 4 行真实鼠标取消及 Escape 后重新双击，零草稿、零写入，见 tests/ui/linux/results/run.OeR0D7fz/report.json。"
 
 [[component]]
 id = "data_page.cell_menu.copy"

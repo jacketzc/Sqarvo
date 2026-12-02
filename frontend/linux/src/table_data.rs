@@ -14,6 +14,8 @@
 //! - 时间戳按 `unix_nanos + offset_seconds` 表达，可写 `+08:00` 指定偏移；
 //! - 转换失败返回中文原因（包含期望格式），界面直接展示，不静默丢弃编辑。
 
+pub(crate) mod history;
+
 use crate::backend::connection::DriverFamily;
 use crate::backend::table::TableColumn;
 use crate::column_info::ColumnDefaultState;
@@ -873,6 +875,7 @@ impl TableDraft {
     }
 
     /// 用文本修改单元格。
+    #[cfg(test)]
     pub fn set_cell_from_text(
         &mut self,
         row: usize,
@@ -891,34 +894,9 @@ impl TableDraft {
         self.set_cell(row, column, value)
     }
 
-    /// 显式设为 NULL。
-    pub fn set_cell_null(&mut self, row: usize, column: usize) -> Result<(), String> {
-        let nullable = self
-            .columns
-            .get(column)
-            .ok_or_else(|| {
-                l10n::tf(
-                    "data_page.col_index_missing",
-                    &[("index", column.to_string())],
-                )
-            })?
-            .nullable;
-        if !nullable {
-            return Err(l10n::tf(
-                "data_page.col_not_null_short",
-                &[("column", self.columns[column].name.clone())],
-            ));
-        }
-        self.set_cell(row, column, null_value())
-    }
-
     /// 用强类型值修改单元格。
-    pub fn set_cell(
-        &mut self,
-        row: usize,
-        column: usize,
-        value: ColumnValue,
-    ) -> Result<(), String> {
+    #[cfg(test)]
+    fn set_cell(&mut self, row: usize, column: usize, value: ColumnValue) -> Result<(), String> {
         self.validate_cell(row, column, &value)?;
         self.replace_cell(row, column, value);
         Ok(())
@@ -1033,6 +1011,7 @@ impl TableDraft {
                 batch.deletes.push(RowDelete {
                     key: Some(RowKey { values }),
                     expected_rows_affected: 1,
+                    original_values: Vec::new(),
                 });
                 batch.targets.push(ChangeTarget {
                     row: index,
@@ -1066,6 +1045,7 @@ impl TableDraft {
                 key: Some(RowKey { values }),
                 changes,
                 expected_rows_affected: 1,
+                original_values: Vec::new(),
             });
             batch.targets.push(ChangeTarget {
                 row: index,
@@ -1591,6 +1571,7 @@ impl InsertDraft {
     /// 用文本给某列赋值（按列类型解析；空文本在数值列表示 NULL，与单元格编辑同一口径）。
     ///
     /// 解析失败时**不改**草稿：错误提示与「什么都没发生」必须同时成立。
+    #[cfg(test)]
     pub fn set_text(&mut self, index: usize, text: &str) -> Result<(), String> {
         self.set_text_mode(index, text, false)
     }

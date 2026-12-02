@@ -189,3 +189,39 @@ fn unmeasured_statement_encodes_identically_to_old_payload() {
     let decoded = ProtoStatementSummary::decode(measured.as_slice()).expect("可解析");
     assert_eq!(decoded.elapsed_millis, 42);
 }
+
+#[test]
+fn query_edit_target_is_an_optional_execute_response_extension() {
+    use prost_types::field_descriptor_proto::Label;
+    let descriptor = FileDescriptorSet::decode(DESCRIPTOR_BYTES).expect("query descriptor");
+    let file = descriptor
+        .file
+        .iter()
+        .find(|file| file.name() == "services/v1/query.proto")
+        .unwrap();
+    let response = file
+        .message_type
+        .iter()
+        .find(|message| message.name() == "ExecuteQueryResponse")
+        .unwrap();
+    let fields = response
+        .field
+        .iter()
+        .map(|field| (field.number(), field.name()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        fields,
+        [
+            (1, "query_id"),
+            (2, "statements"),
+            (3, "rows"),
+            (4, "page_token"),
+            (5, "has_more"),
+            (6, "warnings"),
+            (7, "edit_target")
+        ]
+    );
+    let target = response.field.last().unwrap();
+    assert_eq!(target.label(), Label::Optional);
+    assert_eq!(target.type_name(), ".sqarvo.services.v1.QueryEditTarget");
+}

@@ -133,6 +133,7 @@ async fn apply(
             RowChangeRequest {
                 object: object(session, name),
                 changes,
+                query_guard: None,
             },
             &RowChangeCancel::new(),
         )
@@ -643,6 +644,7 @@ async fn read_only_targets_and_invalid_keys_are_rejected_before_writing() {
             RowChangeRequest {
                 object: view(session.as_ref(), "keyed_view"),
                 changes: vec![delete(1)],
+                query_guard: None,
             },
             &RowChangeCancel::new(),
         )

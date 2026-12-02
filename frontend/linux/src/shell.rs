@@ -1179,9 +1179,16 @@ impl StatusBar {
         ));
     }
 
-    pub fn show_query_ops(&self, ops: &RowOpsState) {
+    pub fn show_query_ops(
+        &self,
+        ops: &RowOpsState,
+        selection: (crate::data_page::SelectionMode, usize),
+        detail: bool,
+        detail_row: Option<u64>,
+    ) {
         self.clear_table_status();
-        self.operations.apply_shared(OpsContext::Query, ops);
+        self.operations
+            .apply_query(ops, selection, detail, detail_row);
         self.refresh_session();
     }
 

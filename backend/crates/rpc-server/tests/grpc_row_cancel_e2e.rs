@@ -329,11 +329,13 @@ fn update_request(
                     value: Some(text_value(value)),
                 }],
                 expected_rows_affected: 1,
+                original_values: Vec::new(),
             })
             .collect(),
         deletes: Vec::new(),
         acknowledge_risk,
         query_id: query_id.to_owned(),
+        source_query_id: String::new(),
     }
 }
 

@@ -634,6 +634,7 @@ async fn read_only_connection_reports_reason_and_rejects_edits() {
                     }],
                     expected_rows_affected: 0,
                 }],
+                query_guard: None,
             },
             &RowChangeCancel::new(),
         )

@@ -574,3 +574,5 @@ mod tests {
         assert!(batch.has_more);
     }
 }
+
+mod query_edit;

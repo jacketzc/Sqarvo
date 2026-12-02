@@ -156,6 +156,7 @@ enum CatalogCache {
 /// 会话与取消路径共享的查询状态。
 #[derive(Default)]
 struct SharedState {
+    session_id: Option<SessionId>,
     active: std::sync::Mutex<Option<QueryId>>,
     cancelled: AtomicBool,
     /// 是否有一个已开始交付、但尚未读完的结果游标（在两次 `fetch` 之间）。
@@ -351,7 +352,11 @@ impl MariaDbSession {
         });
 
         let (sender, receiver) = mpsc::channel(8);
-        let state = Arc::new(SharedState::default());
+        let session_id = SessionId::new();
+        let state = Arc::new(SharedState {
+            session_id: Some(session_id),
+            ..Default::default()
+        });
         // 连接时读一次会话当前库，作为 `USE` 跳过判断的起点（ADR 0030 第 4 条）。
         // 读不到就保持 Unknown：下一次带 catalog 的执行会先重读，不靠猜。
         if let Ok(current) = conn
@@ -370,7 +375,7 @@ impl MariaDbSession {
         ));
 
         Ok(Self {
-            session_id: SessionId::new(),
+            session_id,
             sender,
             closed: AtomicBool::new(false),
             join: AsyncMutex::new(Some(join)),
@@ -580,8 +585,7 @@ async fn run_session(
                 )));
             }
             Command::CloseQuery { reply, .. } => {
-                // 空闲时没有游标可释放，保持幂等。
-                let _ = reply.send(Ok(()));
+                let _ = reply.send(confirm_drained(&mut conn).await);
             }
             Command::Begin { id, options, reply } => {
                 let result =
@@ -1095,38 +1099,181 @@ async fn serve_query(
     // 两种协议返回不同的 `QueryResult` 类型（文本 / 二进制），因此分别取结果，
     // 取得之后统一交给 `serve_result`：游标、分批、取消路径只有一份实现。
     match params {
-        // 纯文本 SQL：语句里的值由调用方自己负责，驱动不碰。
-        // 逐语句计时（#238）：时钟在语句下发前起，随 QueryResult 交给 `serve_result`
-        // 算到该语句终态；传输与序列化都在之后，不计入。
         None => {
-            let started = Instant::now();
-            match conn.query_iter(&request.sql).await {
-                Ok(result) => {
-                    // 用户自己写的 `USE` 会改会话当前库：缓存立即失效（ADR 0030 第 4 条）。
-                    state.invalidate_catalog_after_statement(&request.sql);
-                    serve_result(result, &request, limit, started, reply, receiver, state).await
+            let candidate = if let Some(session_id) = state.session_id {
+                crate::query_edit::prepare(conn, session_id, &request.sql).await
+            } else {
+                None
+            };
+            let (candidate, owns_read) = prepare_query_edit(conn, state, candidate).await;
+            let mut close_reply = None;
+            let close = if state.is_cancelled() {
+                let _ = reply.send(Err(cancelled_error()));
+                state.clear_active();
+                false
+            } else {
+                let started = Instant::now();
+                match conn.query_iter(&request.sql).await {
+                    Ok(result) => {
+                        state.invalidate_catalog_after_statement(&request.sql);
+                        serve_result(
+                            result,
+                            &request,
+                            ResultRead {
+                                limit,
+                                candidate,
+                                close_reply: &mut close_reply,
+                            },
+                            started,
+                            reply,
+                            receiver,
+                            state,
+                        )
+                        .await
+                    }
+                    Err(error) => {
+                        fail_query(error, reply, state);
+                        false
+                    }
                 }
-                Err(error) => {
-                    fail_query(error, reply, state);
-                    false
-                }
-            }
+            };
+            finish_result(conn, state, control, owns_read, close_reply).await || close
         }
-        // 参数化：值走协议层的绑定参数，不进入 SQL 文本。
         Some(params) => {
+            let mut close_reply = None;
             let started = Instant::now();
-            match conn.exec_iter(&request.sql, params).await {
+            let close = match conn.exec_iter(&request.sql, params).await {
                 Ok(result) => {
                     state.invalidate_catalog_after_statement(&request.sql);
-                    serve_result(result, &request, limit, started, reply, receiver, state).await
+                    serve_result(
+                        result,
+                        &request,
+                        ResultRead {
+                            limit,
+                            candidate: None,
+                            close_reply: &mut close_reply,
+                        },
+                        started,
+                        reply,
+                        receiver,
+                        state,
+                    )
+                    .await
                 }
                 Err(error) => {
                     fail_query(error, reply, state);
                     false
                 }
-            }
+            };
+            finish_result(conn, state, control, false, close_reply).await || close
         }
     }
+}
+
+type EditCandidate = (
+    sqarvo_sql_analysis::DirectProjection,
+    sqarvo_driver_api::QueryEditTarget,
+);
+type CloseReply = oneshot::Sender<Result<()>>;
+
+struct ResultRead<'a> {
+    limit: usize,
+    candidate: Option<EditCandidate>,
+    close_reply: &'a mut Option<CloseReply>,
+}
+
+async fn prepare_query_edit(
+    conn: &mut Conn,
+    state: &SharedState,
+    candidate: Option<EditCandidate>,
+) -> (Option<EditCandidate>, bool) {
+    let Some(candidate) = candidate else {
+        return (None, false);
+    };
+    if !crate::query_edit::can_prove(conn, &candidate.1).await {
+        return (None, false);
+    }
+    let owns_read = match state.transaction() {
+        TransactionState::Active {
+            read_only: false, ..
+        } => false,
+        TransactionState::None => {
+            if crate::query_edit::verify_autocommit(conn).await.is_err()
+                || conn
+                    .query_drop("START TRANSACTION READ ONLY")
+                    .await
+                    .is_err()
+            {
+                return (None, false);
+            }
+            true
+        }
+        _ => return (None, false),
+    };
+    (
+        crate::query_edit::lock_source(conn, candidate).await,
+        owns_read,
+    )
+}
+
+async fn finish_result(
+    conn: &mut Conn,
+    state: &SharedState,
+    control: &ControlPlane,
+    owns_read: bool,
+    close_reply: Option<CloseReply>,
+) -> bool {
+    let result = async {
+        if close_reply.is_some() {
+            // Stop the server-side producer before releasing its pending packets.
+            // The read is on this actor's connection, so a new statement cannot be killed.
+            control.kill_query().await?;
+            confirm_drained(conn).await?;
+        }
+        if owns_read {
+            // End only our private read transaction, never the user's explicit transaction.
+            if let Err(error) = conn.query_drop("COMMIT").await {
+                if !crate::error::is_query_interrupted(&error) {
+                    return Err(map_error(
+                        error,
+                        "Failed to release the proof read transaction",
+                    ));
+                }
+                conn.query_drop("COMMIT").await.map_err(|error| {
+                    map_error(
+                        error,
+                        "Failed to finish the interrupted proof read transaction",
+                    )
+                })?;
+            }
+        }
+        Ok(())
+    }
+    .await;
+    state.clear_active();
+    if let Err(error) = &result {
+        note_transaction_failure(state, error);
+    }
+    let failed = result.is_err();
+    if let Some(reply) = close_reply {
+        let _ = reply.send(result);
+    }
+    failed
+}
+
+async fn confirm_drained(conn: &mut Conn) -> Result<()> {
+    if let Err(error) = conn.ping().await {
+        if !crate::error::is_query_interrupted(&error) {
+            return Err(map_error(
+                error,
+                "Failed to confirm cursor release on the MariaDB connection",
+            ));
+        }
+        conn.ping().await.map_err(|error| {
+            map_error(error, "Failed to confirm the interrupted cursor release")
+        })?;
+    }
+    Ok(())
 }
 
 /// 语句发送失败：记录事务失败信号、回错误、清活跃查询。
@@ -1343,6 +1490,7 @@ async fn serve_script(
         .send(Ok(ExecutionStart {
             statements: summaries,
             first_batch,
+            edit_target: None,
         }))
         .is_err()
     {
@@ -1617,7 +1765,7 @@ async fn switch_catalog(conn: &mut Conn, state: &SharedState, target: &str) -> R
 async fn serve_result<'a, 't: 'a, P>(
     mut result: mysql_async::QueryResult<'a, 't, P>,
     request: &ExecuteRequest,
-    limit: usize,
+    read: ResultRead<'_>,
     started: Instant,
     reply: oneshot::Sender<Result<ExecutionStart>>,
     receiver: &mut mpsc::Receiver<Command>,
@@ -1627,6 +1775,11 @@ where
     // `stream()` 还要求协议标记 `Unpin`（`TextProtocol` / `BinaryProtocol` 都是零大小类型）。
     P: mysql_async::prelude::Protocol + Unpin,
 {
+    let ResultRead {
+        limit,
+        candidate,
+        close_reply,
+    } = read;
     let query_id = request.query_id;
 
     // 空列表示该语句本来就不产生行（INSERT/DDL 等）。
@@ -1646,6 +1799,7 @@ where
         return false;
     };
 
+    let edit_target = crate::query_edit::prove(candidate, &columns);
     let (metas, plans) = map_columns(&columns);
     let mut summary = StatementSummary {
         index: 0,
@@ -1702,7 +1856,10 @@ where
         has_more,
     };
     if reply
-        .send(Ok(ExecutionStart::single(summary, Some(first_batch))))
+        .send(Ok(ExecutionStart {
+            edit_target,
+            ..ExecutionStart::single(summary, Some(first_batch))
+        }))
         .is_err()
     {
         // 调用方放弃该查询：释放游标。
@@ -1732,8 +1889,7 @@ where
                 reply,
             } => {
                 if requested == query_id {
-                    let _ = reply.send(Ok(()));
-                    state.clear_active();
+                    *close_reply = Some(reply);
                     return false;
                 }
                 let _ = reply.send(Err(query_not_found("The query does not exist")));

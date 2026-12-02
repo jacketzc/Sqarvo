@@ -185,6 +185,7 @@ fn insert_rows_field_numbers_are_frozen() {
             (3, "transaction_id"),
             (4, "rows"),
             (5, "acknowledge_risk"),
+            (6, "source_query_id"),
         ],
     );
     assert_eq!(

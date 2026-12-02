@@ -1,6 +1,6 @@
 //! Clipboard transfers and native context commands for the table grid.
 
-mod tsv;
+pub(crate) mod tsv;
 
 use super::history::{CandidateTarget, CellCandidate, ValidatedCells};
 use super::selection::{CellRange, GridCommandStamp, SelectionMode};
@@ -13,8 +13,8 @@ use std::rc::Rc;
 use std::time::Duration;
 use tsv::{MAX_BYTES, MAX_CELLS, MAX_COLUMNS, MAX_FIELD, MAX_ROWS};
 
-const TEXT_MIME: &str = "text/plain;charset=utf-8";
-const READ_TIMEOUT: Duration = Duration::from_secs(5);
+pub(crate) const TEXT_MIME: &str = "text/plain;charset=utf-8";
+pub(crate) const READ_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Default)]
 pub(super) struct ClipboardState {
@@ -917,7 +917,7 @@ fn message(key: &'static str) -> String {
     l10n::t(key).to_owned()
 }
 
-fn check_copy_value(value: &ColumnValue, insert: bool) -> Result<usize, String> {
+pub(crate) fn check_copy_value(value: &ColumnValue, insert: bool) -> Result<usize, String> {
     if value.truncated {
         return Err(message("data_page.clipboard_incomplete"));
     }
@@ -957,7 +957,7 @@ fn check_copy_value(value: &ColumnValue, insert: bool) -> Result<usize, String> 
     Ok(size)
 }
 
-fn clipboard_value(value: &ColumnValue) -> Result<Option<String>, String> {
+pub(crate) fn clipboard_value(value: &ColumnValue) -> Result<Option<String>, String> {
     check_copy_value(value, false)?;
     if value.kind == ValueKind::Null as i32 {
         return Ok(None);
@@ -969,7 +969,7 @@ fn clipboard_value(value: &ColumnValue) -> Result<Option<String>, String> {
     Ok(Some(text))
 }
 
-fn preview_value(value: &ColumnValue) -> String {
+pub(crate) fn preview_value(value: &ColumnValue) -> String {
     if value.kind == ValueKind::Null as i32 {
         return "NULL".to_owned();
     }
@@ -987,7 +987,7 @@ fn preview_value(value: &ColumnValue) -> String {
     }
 }
 
-async fn read_clipboard(clipboard: &gdk::Clipboard) -> Result<Vec<u8>, String> {
+pub(crate) async fn read_clipboard(clipboard: &gdk::Clipboard) -> Result<Vec<u8>, String> {
     let (stream, _) = clipboard
         .read_future(&[TEXT_MIME, "text/plain"], glib::Priority::DEFAULT)
         .await

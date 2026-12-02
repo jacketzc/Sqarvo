@@ -3463,6 +3463,7 @@ async fn re_apply(
             RowChangeRequest {
                 object: re_object(session, name),
                 changes,
+                query_guard: None,
             },
             &RowChangeCancel::new(),
         )
@@ -4003,6 +4004,7 @@ async fn row_edits_reject_read_only_targets_and_invalid_keys() {
                     key: re_key(vec![Value::Int(1)]),
                     expected_rows_affected: 0,
                 }],
+                query_guard: None,
             },
             &RowChangeCancel::new(),
         )
@@ -4956,6 +4958,7 @@ async fn ins_insert(
         .insert_rows(sqarvo_driver_api::InsertRowsRequest {
             object: object.clone(),
             rows,
+            query_guard: None,
         })
         .await
 }
