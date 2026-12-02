@@ -231,6 +231,52 @@ def test_real_partial_apply_retires_only_nonlocal_undo(ui_instance):
         expect(db_values(inst) == [(901,)], "successful or missing rows cannot be undone")
 
 
+@pytest.mark.parametrize("missing_id", [1, 2], ids=["delete-missing", "update-missing"])
+def test_mixed_apply_settles_by_operation_identity(ui_instance, missing_id):
+    """data_page.errors, data_page.grid.cell, status_bar.row1.ops.apply."""
+    inst, frame = fixture(ui_instance, rows=3)
+
+    def read_rows():
+        with closing(sqlite3.connect(inst.db)) as db:
+            return db.execute("SELECT id, qty FROM edit_grid ORDER BY id").fetchall()
+
+    with step("stage_delete_before_update_then_remove_one_target_in_sqlite"):
+        A.mouse_click(row_cell(frame, "1"))
+        A.click(button(frame, "删除选中行：标记为待删除（提交前可撤销）"))
+        row_cell(frame, "×1")
+        A.mouse_click(row_cell(frame, "1002"))
+        A.press_keys("F2")
+        A.set_text(entry(frame), "902")
+        A.press_keys("Return")
+        row_cell(frame, "902")
+        expect(read_rows() == [(1, 1001), (2, 1002), (3, 1003)], "drafts are local")
+        with closing(sqlite3.connect(inst.db)) as db, db:
+            db.execute("DELETE FROM edit_grid WHERE id = ?", (missing_id,))
+
+    with step("apply_only_settles_the_successful_operation"):
+        apply = button(frame, "应用更改")
+        A.click(apply)
+        dialog = A.wait_dialog(inst.app, "确认提交变更？")
+        A.click(button(dialog, "确认提交"))
+        expected = [(2, 902), (3, 1003)] if missing_id == 1 else [(3, 1003)]
+        failure = A.find_one(frame, role_in=("label",), name_contains="[table_data.row_deleted]", timeout=10)
+        expect(read_rows() == expected, "independent SQLite read sees exactly the successful write")
+        expect(A.nm(failure).startswith(f"第 {missing_id} 行："),
+               f"failure identifies row {missing_id}", A.nm(failure))
+        row_cell(frame, f"!{missing_id}")
+        if missing_id == 2:
+            row_cell(frame, "!1")
+        row_cell(frame, "902")
+        A.wait_enabled(apply, 8, "the failed change remains pending")
+        expect(method_count(inst, "ApplyRowChanges") == 1, "one batch with no automatic retry")
+
+    with step("discard_restores_only_the_failed_draft"):
+        ops.discard_table_drafts(inst, frame)
+        row_cell(frame, "902" if missing_id == 1 else "1002")
+        expect(read_rows() == expected, "discard does not undo committed data")
+        expect(method_count(inst, "ApplyRowChanges") == 1, "discard never writes")
+
+
 def test_undo_insert_and_delete_and_discard_inside_transaction(ui_instance):
     """A08.E8–E10. data_page.editor, status_bar.row1.ops.add, status_bar.row1.ops.delete,
     status_bar.row1.ops.discard, data_page.toolbar.commit_txn."""

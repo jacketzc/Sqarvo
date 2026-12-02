@@ -657,8 +657,8 @@ kind `container` · status `active` · parent `data_page`
 
 - 样式：槽位 `workspace.content`；尺寸 `row_height_data`、`gap_xs`
 - 无障碍：可访问名「提交失败的行」
-- 同步：Linux done（隔离 test_real_partial_apply_retires_only_nonlocal_undo 实测 SQLite 部分结果、逐行已删除错误和 Undo。隔离 GTK 正常取消与未知回执注入单列验证。）
-- 实现备注：位置在工具条下方、表格上方；一行一条「第 N 行：[错误码] 原因」，可选中复制。只列**这一次提交里失败的行**；成功的行变干净，失败的行保留在原处可重试。没有失败时整块隐藏（不占高度）；取消提交后整块清空（不采信任何部分结果）。
+- 同步：Linux done（隔离 test_real_partial_apply_retires_only_nonlocal_undo 实测 SQLite 部分结果、逐行已删除错误和 Undo。test_mixed_apply_settles_by_operation_identity 分别验证更新和删除失败时的错误行号、草稿保留与独立 SQLite 回读。隔离 GTK 正常取消与未知回执注入单列验证。）
+- 实现备注：位置在工具条下方、表格上方；一行一条「第 N 行：[错误码] 原因」，可选中复制。只列**这一次提交里失败的行**。按回执的操作下标定位提交时冻结的草稿行，更新在前，删除在后。成功的行变干净，失败的草稿留在对应行可重试。没有失败时整块隐藏（不占高度）；取消提交后整块清空（不采信任何部分结果）。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|

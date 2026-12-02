@@ -706,7 +706,7 @@ impl RiskAssessment {
 /// 单条变更在草稿里的位置（用于把逐行结果映射回行号）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ChangeTarget {
-    /// 草稿行下标。
+    /// 本批冻结的草稿槽位，提交期间不随网格展示变化。
     pub row: usize,
     /// 是否为删除。
     pub delete: bool,
@@ -994,6 +994,7 @@ impl TableDraft {
     #[must_use]
     pub fn build_batch(&self) -> ChangeBatch {
         let mut batch = ChangeBatch::default();
+        let mut delete_targets = Vec::new();
         for (index, row) in self.rows.iter().enumerate() {
             if row.removed {
                 continue;
@@ -1013,7 +1014,7 @@ impl TableDraft {
                     expected_rows_affected: 1,
                     original_values: Vec::new(),
                 });
-                batch.targets.push(ChangeTarget {
+                delete_targets.push(ChangeTarget {
                     row: index,
                     delete: true,
                 });
@@ -1052,6 +1053,8 @@ impl TableDraft {
                 delete: false,
             });
         }
+        // ApplyRowChanges 的 change_index 先编号 updates，再编号 deletes。
+        batch.targets.extend(delete_targets);
         batch
     }
 
@@ -2363,6 +2366,48 @@ mod tests {
         assert_eq!(failures[0].number, 2);
         assert_eq!(draft.dirty_rows(), 1);
         assert_eq!(draft.rows()[0].current[1].kind, ValueKind::Text as i32);
+    }
+
+    #[test]
+    fn mixed_results_use_request_indices_even_when_returned_out_of_order() {
+        use crate::proto::services::v1::{ChangeOutcome, RowChangeResult};
+
+        let mut draft = draft();
+        draft.delete_row(0).unwrap();
+        draft.set_cell_from_text(1, 0, "20").unwrap();
+        let batch = draft.build_batch();
+        assert_eq!(
+            batch.updates[0].key.as_ref().unwrap().values[0].value,
+            Some(int(2))
+        );
+        assert_eq!(
+            batch.deletes[0].key.as_ref().unwrap().values[0].value,
+            Some(int(1))
+        );
+
+        let results = [
+            RowChangeResult {
+                change_index: 1,
+                outcome: ChangeOutcome::RowNotFound as i32,
+                ..Default::default()
+            },
+            RowChangeResult {
+                change_index: 0,
+                outcome: ChangeOutcome::Applied as i32,
+                rows_affected: 1,
+                ..Default::default()
+            },
+        ];
+        let failures = draft.apply_results(&batch, &results);
+        assert_eq!(failures.len(), 1);
+        assert_eq!(failures[0].number, 1);
+        assert!(!draft.rows()[0].removed);
+        assert!(draft.rows()[0].deleted && draft.rows()[0].is_dirty());
+        assert!(!draft.rows()[1].is_dirty());
+        assert_eq!(draft.rows()[1].key, [int(20)]);
+        let pending = draft.build_batch();
+        assert!(pending.updates.is_empty());
+        assert_eq!(pending.deletes, batch.deletes);
     }
 
     #[test]

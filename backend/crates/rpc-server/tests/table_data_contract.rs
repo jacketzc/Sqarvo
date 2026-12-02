@@ -403,6 +403,9 @@ fn catalog_context_contract_is_additive() {
             (2, "driver_id"),
             (3, "default_catalog"),
             (4, "catalog_kind"),
+            // S21：追加实际会话的 SQL 模式和事务状态。
+            (5, "sql_mode"),
+            (6, "transaction_open"),
         ],
     );
 
