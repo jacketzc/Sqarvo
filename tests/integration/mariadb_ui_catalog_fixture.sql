@@ -25,3 +25,12 @@ VALUES (1, 12345678901234567890.1234567890, '2025-02-03', '{"ok":true}');
 CREATE TABLE sqarvo_test_b.s15_pager (id INT PRIMARY KEY, payload VARCHAR(24)) ENGINE=MyISAM;
 INSERT INTO sqarvo_test_b.s15_pager
 SELECT seq, CONCAT('pager-', seq) FROM seq_1_to_100510;
+
+-- S24 tests the same object name in two catalogs with distinct batch metadata.
+CREATE TABLE sqarvo_test.s24_sample (id INT PRIMARY KEY) ENGINE=InnoDB
+    COMMENT='Primary S24 fixture';
+CREATE TABLE sqarvo_test_b.s24_sample (id INT PRIMARY KEY) ENGINE=InnoDB
+    COMMENT='Peer S24 fixture';
+INSERT INTO sqarvo_test.s24_sample VALUES (1);
+INSERT INTO sqarvo_test_b.s24_sample VALUES (1), (2);
+CREATE VIEW sqarvo_test_b.s24_summary AS SELECT id FROM sqarvo_test_b.s24_sample;

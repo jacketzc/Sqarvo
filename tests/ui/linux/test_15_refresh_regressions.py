@@ -496,8 +496,164 @@ def test_objects_filter_keeps_selection_and_scope_local(ui_instance):
              if "ctx.open-object" in A.action_names(m)), None), 10, "匹配行的对象菜单")
         A.set_text(_objects_filter(frame), "events")
         A.wait_until(lambda: row("events") and not row("widgets_empty"), 10, "菜单打开期间改词")
-        A.window_action(menu, "ctx.open-object")
-        A.wait_until(lambda: "widgets_empty @" in A.nm(frame), 15, "右键使用打开菜单时的资源")
+        before = _rpc_counts(inst)
+        if any("ctx.open-object" in A.action_names(item)
+               for item in A.query(frame, role_in=("menu",))):
+            A.window_action(menu, "ctx.open-object")
+        expect(_objects_grid(frame) is not None, "隐藏对象不能通过旧菜单打开")
+        _expect_filter_rpc(inst, before, "失效的对象菜单")
+
+
+
+def test_objects_sorted_visible_row_selection_and_inspector(ui_instance):
+    """A14.3–A14.8: objects_page.table, objects_page.table.row, inspector.object."""
+    inst = _start(ui_instance, "s24_selection", "--qa-tree-select-group", "tables",
+                  "--window-size", "1440x850")
+    frame = inst.frame()
+    _wait_list_loaded(inst)
+    panel = _inspector(frame)
+
+    def names():
+        return [next(name for name in ("events", "widgets", "widgets_empty")
+                     if name in A.nm(row).split())
+                for row in A.query(_objects_grid(frame), role_in=("table row",))
+                if {"events", "widgets", "widgets_empty"} & set(A.nm(row).split())]
+
+    def cell(name):
+        return A.find_one(_objects_grid(frame), role_in=("label",), name=name)
+
+    def selected():
+        return {name for row in A.query(_objects_grid(frame), role_in=("table row",))
+                if "selected" in A.states(row)
+                for name in ("events", "widgets", "widgets_empty") if name in A.nm(row).split()}
+
+    with step("sort_loaded_rows_and_select_range"):
+        A.mouse_click(cell("events"))
+        A.wait_until(lambda: "events" in _status_texts(panel)
+                     and any("CREATE TABLE events" in A.text_value(text)
+                             for text in A.query(panel, role_in=("text",))),
+                     15, "主动单选取得真实 DDL")
+        before = _rpc_counts(inst)
+        header = A.find_one(_objects_grid(frame), role_in=("label",), name="表名")
+        A.mouse_click(header)
+        A.mouse_click(header)
+        A.wait_until(lambda: names() == ["widgets_empty", "widgets", "events"], 10,
+                     "按表名降序且仅排序已加载对象")
+        expect(selected() == {"events"}, "排序保留稳定对象身份")
+        type_header = A.find_one(_objects_grid(frame), role_in=("filler", "column header"),
+                                 name="类型")
+        A.mouse_click(type_header, horizontal_fraction=0.25)
+        A.wait_until(lambda: names() == ["events", "widgets", "widgets_empty"], 10,
+                     "按类型切换排序，同类型按名称排列")
+        A.mouse_click(header)
+        A.mouse_click(header)
+        A.wait_until(lambda: names() == ["widgets_empty", "widgets", "events"], 10,
+                     "切回名称降序后范围选择使用当前投影")
+        A.mouse_click(cell("widgets_empty"), modifiers=("Shift_L",))
+        A.wait_until(lambda: selected() == {"events", "widgets", "widgets_empty"}, 10,
+                     "Shift 选择当前排序范围")
+        A.find_one(panel, role_in=("label",), name="已选中 3 个对象")
+        A.mouse_click(cell("widgets"), modifiers=("Control_L",))
+        A.wait_until(lambda: selected() == {"events", "widgets_empty"}, 10, "Ctrl 切换整行")
+        A.find_one(panel, role_in=("label",), name="已选中 2 个对象")
+        A.mouse_click(cell("widgets_empty"), button=3)
+        expect(selected() == {"events", "widgets_empty"}, "右键已有多选保留对象集合")
+        expect(not any("ctx.open-object" in A.action_names(menu)
+                       for menu in A.query(frame, role_in=("menu",))),
+               "多选不会出现单对象打开命令")
+        _expect_filter_rpc(inst, before, "排序和多选")
+
+    with step("visible_selection_does_not_revive_hidden_objects"):
+        A.press_keys("Control_L", "Shift_L", "f")
+        entry = _objects_filter(frame)
+        A.set_text(entry, "widgets")
+        A.wait_until(lambda: names() == ["widgets_empty", "widgets"]
+                     and selected() == {"widgets_empty"}, 10, "已过滤选择按身份收缩")
+        A.press_keys("Down")
+        A.press_keys("Control_L", "a")
+        A.wait_until(lambda: selected() == {"widgets", "widgets_empty"}, 10, "全选仅包括可见对象")
+        A.find_one(panel, role_in=("label",), name="已选中 2 个对象")
+        A.press_keys("Return")
+        expect(_objects_grid(frame) is not None, "Enter 不打开多选对象")
+        A.press_keys("Escape")
+        A.wait_until(lambda: not selected(), 10, "Esc 清空网格选择")
+        A.press_keys("Control_L", "Shift_L", "f")
+        A.wait_until(lambda: "focused" in A.states(entry), 10, "回到搜索框")
+        A.press_keys("Escape")
+        A.wait_until(lambda: len(names()) == 3, 10, "清词恢复所有对象")
+        expect(not selected(), "清词后没有恢复隐藏时的选择")
+        _expect_filter_rpc(inst, before, "筛选、全选、清空")
+
+    with step("refresh_keeps_only_current_object_identities"):
+        A.mouse_click(cell("events"))
+        A.wait_until(lambda: selected() == {"events"}, 10, "刷新前单选 events")
+        _tab_action(frame, "win.refresh")
+        _wait_list_loaded(inst)
+        expect(selected() == {"events"}, "首批刷新保留同一完整对象身份")
+        _sql_tab_roundtrip(inst)
+        expect(selected() == {"events"}, "切回固定页保留仍有效的选择")
+        _external_ddl(inst, "DROP TABLE events")
+        _tab_action(frame, "win.refresh")
+        A.wait_until(lambda: names() == ["widgets_empty", "widgets"] and not selected(),
+                     15, "已移除的身份不再是后续动作的目标")
+
+    with step("enter_opens_one_object"):
+        A.mouse_click(cell("widgets_empty"))
+        A.wait_until(lambda: selected() == {"widgets_empty"}, 10, "单选待打开对象")
+        A.press_keys("Return")
+        A.wait_until(lambda: "widgets_empty @" in A.nm(frame), 15, "Enter 打开单一对象")
+
+
+
+def test_objects_columns_at_each_density_and_theme(ui_instance):
+    """A14.2–A14.4: objects_page.table.columns, objects_page.table.row.kind."""
+    from test_10_layout import resize
+
+    inst = ui_instance("s24_columns")
+    long_name = "s24_long_object_" + "extended_table_name_" * 8
+    with sqlite3.connect(inst.db) as db:
+        db.execute(f'CREATE TABLE "{long_name}"(id INTEGER PRIMARY KEY)')
+    inst.start(autoconnect=True, extra_args=(*EXPAND_ARGS, "--qa-tree-select-group", "tables"))
+    frame = inst.frame()
+    _wait_list_loaded(inst)
+    before = _rpc_counts(inst)
+    for tier, size in (("compact", (840, 600)), ("comfortable", (1050, 750)),
+                       ("large", (1260, 900))):
+        with step(f"columns_reachable_at_{tier}"):
+            offset = len(inst.log_text())
+            A.window_action(frame, f"win.tier-{tier}")
+            if tier != "compact":
+                A.wait_until(lambda: f"[tier] 档位 {tier} 已记入" in inst.log_text()[offset:],
+                             10, "density action is applied")
+            resize(*size)
+            for theme in ("light", "dark"):
+                A.window_action(frame, f"win.theme-{theme}")
+                page = _objects_page(frame)
+                button = A.find_one(page, role_in=("button", "toggle button", "menu button"),
+                                    name="列显隐")
+                A.mouse_click(button)
+                option = A.find_one(frame, role_in=("check box",), name="类型")
+                expect(not any("showing" in A.states(item)
+                               for item in A.query(frame, role_in=("check box",), name="行数")),
+                       "SQLite 未提供批量行数能力")
+                expect("checked" in A.states(option), "切换密度与主题后类型仍可见")
+                A.mouse_click(option)
+                A.wait_until(lambda: "类型" not in _objects_labels(frame), 8, "类型列隐藏")
+                expect({"行号", "表名", "widgets"} <= set(_objects_labels(frame)),
+                       "固定列和对象仍可访问")
+                A.mouse_click(option)
+                A.wait_until(lambda: "类型" in _objects_labels(frame), 8, "类型列恢复")
+                A.press_keys("Escape")
+                A.wait_until(lambda: not any("showing" in A.states(item) for item in
+                                            A.query(frame, role_in=("check box",), name="类型")),
+                             8, "Esc 收起列显隐")
+            A.press_keys("Control_L", "Shift_L", "f")
+            entry = _objects_filter(frame)
+            A.set_text(entry, "s24_long_object")
+            A.find_one(_objects_grid(frame), role_in=("label",), name=long_name)
+            A.press_keys("Escape")
+            A.find_one(_objects_grid(frame), role_in=("label",), name="widgets")
+            _expect_filter_rpc(inst, before, tier)
 
 
 def test_objects_filter_manual_pagination_and_retry(ui_instance):
@@ -506,7 +662,7 @@ def test_objects_filter_manual_pagination_and_retry(ui_instance):
     with sqlite3.connect(inst.db) as con:
         for index in range(510):
             con.execute(f"CREATE TABLE a_s5_{index:04d}(id INTEGER)")
-        con.execute("CREATE TABLE zz_s5_last(id INTEGER)")
+        con.execute("CREATE TABLE zz_s5_Straße(id INTEGER)")
     inst.start(autoconnect=True, extra_args=(*EXPAND_ARGS, "--qa-tree-select-group", "tables"))
     ops.wait_connected(inst.frame(), "uitest.db", timeout=40)
     frame = inst.frame()
@@ -515,7 +671,7 @@ def test_objects_filter_manual_pagination_and_retry(ui_instance):
     page = _objects_page(frame)
     with step("no_match_can_page_explicitly"):
         before = _rpc_counts(inst)
-        A.set_text(entry, "ZZ_S5_LAST")
+        A.set_text(entry, "ZZ_S5_STRASSE")
         A.find_one(page, role_in=("label",), name="已加载的对象中没有匹配项", timeout=10)
         A.find_one(page, role_in=("label",), name="显示 0 / 500 个已加载对象（还有更多）", timeout=10)
         _expect_filter_rpc(inst, before, "第一页无匹配")
@@ -532,7 +688,7 @@ def test_objects_filter_manual_pagination_and_retry(ui_instance):
             A.set_text(entry, "a_s5_0000")
             A.find_one(page, role_in=("label",), name="a_s5_0000")
             A.find_one(page, role_in=("label",), name="显示 1 / 500 个已加载对象（还有更多）", timeout=10)
-            A.set_text(entry, "ZZ_S5_LAST")
+            A.set_text(entry, "ZZ_S5_STRASSE")
             A.find_one(page, role_in=("label",), name="已加载的对象中没有匹配项", timeout=10)
             _expect_filter_rpc(inst, before, "分页失败后过滤")
         finally:
@@ -540,7 +696,7 @@ def test_objects_filter_manual_pagination_and_retry(ui_instance):
 
         before = _rpc_counts(inst)
         A.click(A.find_one(page, role_in=("button",), name="重试"))
-        A.find_one(page, role_in=("label",), name="zz_s5_last", timeout=20)
+        A.find_one(page, role_in=("label",), name="zz_s5_Straße", timeout=20)
         A.find_one(page, role_in=("label",), name="显示 1 / 514 个已加载对象", timeout=10)
         delta = tuple(after - old for after, old in zip(_rpc_counts(inst), before))
         expect(delta == (1, 1), "重试与应用过滤只发绑定的分页请求", delta)

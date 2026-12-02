@@ -352,6 +352,7 @@ pub struct InspectorObservation {
 
 /// 信息面板。
 pub struct Inspector {
+    objects_selection: Cell<bool>,
     root: gtk::Box,
     title: gtk::Label,
     subtitle: gtk::Label,
@@ -755,6 +756,7 @@ impl Inspector {
             connection_profile: RefCell::new(None),
             parent: RefCell::new(None),
             pane_memory: RefCell::new(HashMap::new()),
+            objects_selection: Cell::new(false),
             page: RefCell::new("empty".to_owned()),
             current_pane: Cell::new(TablePage::Ddl),
             column_count: Cell::new(0),
@@ -925,6 +927,7 @@ impl Inspector {
 
     /// 切换展示目标时清掉只属于上一次目标的状态。
     fn clear_target(&self, session: Option<&str>) {
+        self.objects_selection.set(false);
         self.owner_session
             .replace(session.filter(|id| !id.is_empty()).map(str::to_owned));
         self.connection_profile.replace(None);
@@ -967,6 +970,53 @@ impl Inspector {
         self.subtitle.set_text("");
         self.switch_bar.set_visible(false);
         self.set_page("empty");
+    }
+
+    pub(crate) fn clear_objects_selection(&self) {
+        if self.objects_selection.get() {
+            self.show_empty();
+            self.set_txn_hint(None);
+        }
+    }
+
+    pub(crate) fn show_objects_selection_count(&self, count: usize) {
+        self.show_empty();
+        self.set_txn_hint(None);
+        self.title.set_text(&l10n::tf(
+            "inspector.selected_objects",
+            &[("n", count.to_string())],
+        ));
+        self.objects_selection.set(true);
+    }
+
+    pub(crate) fn show_objects_selection(
+        self: &Rc<Self>,
+        node: NodeView,
+        loaded_rows: Option<usize>,
+        user_initiated: bool,
+    ) {
+        let same_target = self.objects_selection.get()
+            && self
+                .object
+                .borrow()
+                .as_ref()
+                .is_some_and(|current| current.reference == node.reference);
+        if user_initiated && (!same_target || self.page.borrow().as_str() == "empty") {
+            self.show_object(node, None, loaded_rows, crate::tabs::OBJECTS_TAB_ID);
+        } else if !same_target {
+            // A restored selection can show its identity without requesting metadata.
+            self.begin_load();
+            self.clear_target(Some(&node.reference.session_id));
+            self.tab_key.replace(crate::tabs::OBJECTS_TAB_ID.to_owned());
+            self.title.set_text(&node.display_name);
+            self.subtitle.set_text(kind_label(node.kind));
+            self.title.set_tooltip_text(Some(&node.path_label()));
+            self.info.borrow_mut().loaded_rows = loaded_rows;
+            self.object.replace(Some(node));
+            self.switch_bar.set_visible(false);
+            self.set_page("empty");
+        }
+        self.objects_selection.set(true);
     }
 
     /// 选中一条连接。
@@ -1132,6 +1182,7 @@ impl Inspector {
             kind: table.kind,
             has_children: crate::backend::metadata::is_container(table.kind),
             comment: String::new(),
+            list_metadata: None,
         });
         self.parent.replace(parent_node.clone());
         self.object.replace(parent_node.map(|table| NodeView {
@@ -1146,6 +1197,7 @@ impl Inspector {
             kind: ObjectKind::Column,
             has_children: false,
             comment: String::new(),
+            list_metadata: None,
         }));
         self.render_column(column);
         eprintln!(
@@ -1249,6 +1301,11 @@ impl Inspector {
         };
         let token = self.begin_load();
         let label = node.path_label();
+        if self.objects_selection.get() && self.page.borrow().as_str() == "empty" {
+            let loaded_rows = self.info.borrow().loaded_rows;
+            self.show_objects_selection(node, loaded_rows, true);
+            return;
+        }
         match node.kind {
             ObjectKind::Table | ObjectKind::View | ObjectKind::MaterializedView => {
                 self.load_pane(&node, token, self.current_pane.get());

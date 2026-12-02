@@ -207,6 +207,7 @@ async fn metadata_rpcs_are_wired_and_not_unimplemented() {
             "ListNodes",
             metadata
                 .list_nodes(ListNodesRequest {
+                    include_list_metadata: false,
                     parent: Some(root_reference(&session_id)),
                     page: Some(PageRequest {
                         page_size: 2,
@@ -360,6 +361,7 @@ async fn metadata_rpcs_are_wired_and_not_unimplemented() {
     // ---- 非法 token：显式报错 ----
     let bad_token = metadata
         .list_nodes(ListNodesRequest {
+            include_list_metadata: false,
             parent: Some(root_reference(&session_id)),
             page: Some(PageRequest {
                 page_size: 2,
@@ -380,6 +382,7 @@ async fn metadata_rpcs_are_wired_and_not_unimplemented() {
         "ListNodes(catalog layer)",
         metadata
             .list_nodes(ListNodesRequest {
+                include_list_metadata: false,
                 parent: Some(ObjectRef {
                     session_id: session_id.clone(),
                     kind: ObjectKind::Catalog as i32,
@@ -414,8 +417,19 @@ async fn metadata_rpcs_are_wired_and_not_unimplemented() {
                     page_token: String::new(),
                 }),
                 filter: None,
+                include_list_metadata: true,
             })
             .await,
+    );
+    let caps = expanded
+        .list_capabilities
+        .expect("opt-in projects scope capabilities");
+    assert!(!caps.table_properties && !caps.table_statistics);
+    assert!(
+        expanded
+            .nodes
+            .iter()
+            .all(|node| node.list_metadata.is_none())
     );
     assert_eq!(
         expanded.nodes.len(),
@@ -451,6 +465,7 @@ async fn metadata_rpcs_are_wired_and_not_unimplemented() {
     // ---- 不存在的层级：显式报错，绝不返回空列表 ----
     let schema_parent = metadata
         .list_nodes(ListNodesRequest {
+            include_list_metadata: false,
             parent: Some(ObjectRef {
                 session_id: session_id.clone(),
                 catalog: String::new(),
@@ -472,6 +487,7 @@ async fn metadata_rpcs_are_wired_and_not_unimplemented() {
     // 叶子节点不能再展开：种类不适用于该操作（不是「不存在」）。
     let leaf_parent = metadata
         .list_nodes(ListNodesRequest {
+            include_list_metadata: false,
             parent: Some(ObjectRef {
                 session_id: session_id.clone(),
                 catalog: "main".to_owned(),
@@ -493,6 +509,7 @@ async fn metadata_rpcs_are_wired_and_not_unimplemented() {
     // ---- 非空过滤：下推已实现（#84），服务端必须把条件交给驱动而不是静默忽略 ----
     let filtered = metadata
         .list_nodes(ListNodesRequest {
+            include_list_metadata: false,
             parent: Some(root_reference(&session_id)),
             page: Some(PageRequest::default()),
             filter: Some(NodeFilter {
@@ -519,6 +536,7 @@ async fn metadata_rpcs_are_wired_and_not_unimplemented() {
     // 种类过滤同样下推：只要 VIEW 时只剩视图 epsilon。
     let views_only = metadata
         .list_nodes(ListNodesRequest {
+            include_list_metadata: false,
             parent: Some(root_reference(&session_id)),
             page: Some(PageRequest::default()),
             filter: Some(NodeFilter {
@@ -539,6 +557,7 @@ async fn metadata_rpcs_are_wired_and_not_unimplemented() {
     // ---- 非法过滤条件：服务端先于驱动拒绝（metadata.filter_invalid） ----
     let invalid_filter = metadata
         .list_nodes(ListNodesRequest {
+            include_list_metadata: false,
             parent: Some(root_reference(&session_id)),
             page: Some(PageRequest::default()),
             filter: Some(NodeFilter {

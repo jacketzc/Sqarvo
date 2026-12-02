@@ -162,6 +162,7 @@ mod tests {
             display_name: name.to_owned(),
             has_children: false,
             comment: None,
+            list_metadata: None,
         }
     }
 

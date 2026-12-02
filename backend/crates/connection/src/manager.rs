@@ -9,7 +9,7 @@ use sqarvo_common::{ConnectionId, Error, ErrorCode, QueryId, Result, SessionId, 
 use sqarvo_driver_api::{
     BrowseOptions, ColumnMeta, ConnectionParams, ConnectionTestReport, Ddl, DriverId,
     DriverSession, ExecuteRequest, ExecutionStart, InsertReport, InsertRowsRequest, IsolationLevel,
-    MetadataProvider, ObjectFilter, ObjectNode, ObjectRef, Page, PageRequest,
+    MetadataProvider, ObjectFilter, ObjectListPage, ObjectNode, ObjectRef, Page, PageRequest,
     ParameterizedExecuteRequest, PrimaryKey, QueryEditTarget, QueryWriteGuard, ResultBatch,
     RowChangeCancel, RowChangeReport, RowChangeRequest, Secret, SessionContext, TableDataProvider,
     TablePage, TransactionOptions,
@@ -551,6 +551,23 @@ impl SessionHandle {
         let _guard = self.execution.lock().await;
         self.metadata_provider()?
             .list_children_filtered(parent, filter, page)
+            .await
+    }
+
+    /// Read a child page and its supported batch properties under the session lock.
+    ///
+    /// # Errors
+    ///
+    /// Returns the driver's listing or batch metadata error.
+    pub async fn list_children_with_metadata(
+        &self,
+        parent: Option<ObjectRef>,
+        filter: &ObjectFilter,
+        page: &PageRequest,
+    ) -> Result<ObjectListPage> {
+        let _guard = self.execution.lock().await;
+        self.metadata_provider()?
+            .list_children_with_metadata(parent, filter, page)
             .await
     }
 

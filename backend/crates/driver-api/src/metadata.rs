@@ -117,6 +117,43 @@ pub struct ObjectNode {
     pub has_children: bool,
     /// 数据库中的注释原文。
     pub comment: Option<String>,
+    /// Optional properties read in batch for a list page.
+    pub list_metadata: Option<ObjectListMetadata>,
+}
+
+/// Optional catalog properties. Absence means the engine did not report a value.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ObjectListMetadata {
+    /// Database-reported row count, which may be an estimate.
+    pub row_count: Option<u64>,
+    /// True only when the reported row count is exact.
+    pub row_count_exact: bool,
+    /// Storage allocated to the table and its indexes, in bytes.
+    pub size_bytes: Option<u64>,
+    /// Creation time in the database's calendar representation.
+    pub created_at: Option<String>,
+    /// Modification time in the database's calendar representation.
+    pub modified_at: Option<String>,
+    /// The reported comment, which may be explicitly empty.
+    pub comment: Option<String>,
+}
+
+/// Batch properties that can be offered for a list scope, even when it has no rows.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ObjectListCapabilities {
+    /// Tables can report creation time, modification time, and comments.
+    pub table_properties: bool,
+    /// Tables can report row counts and storage size.
+    pub table_statistics: bool,
+}
+
+/// An object page with the batch properties supported in the requested scope.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ObjectListPage {
+    /// The page in the original driver ordering.
+    pub page: Page<ObjectNode>,
+    /// The available column groups in the requested scope.
+    pub capabilities: ObjectListCapabilities,
 }
 
 /// 对象引用：会话 + 限定名 + 种类。
@@ -557,6 +594,27 @@ pub trait MetadataProvider: Send + Sync {
         _page: &PageRequest,
     ) -> Result<Page<ObjectNode>> {
         Err(unsupported_metadata_filtering())
+    }
+
+    /// List the same child page with any batch properties supported by the driver.
+    ///
+    /// The default preserves normal listing and explicitly reports that batch
+    /// properties are unavailable. Implementations must preserve page identity.
+    async fn list_children_with_metadata(
+        &self,
+        parent: Option<ObjectRef>,
+        filter: &ObjectFilter,
+        request: &PageRequest,
+    ) -> Result<ObjectListPage> {
+        let page = if filter.is_empty() {
+            self.list_children(parent, request).await?
+        } else {
+            self.list_children_filtered(parent, filter, request).await?
+        };
+        Ok(ObjectListPage {
+            page,
+            capabilities: ObjectListCapabilities::default(),
+        })
     }
 }
 

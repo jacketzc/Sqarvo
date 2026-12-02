@@ -479,3 +479,9 @@ key = "inspector.retry_trigger_ddl"
 zh = "重试读取触发器 DDL"
 en = "Retry Loading Trigger DDL"
 status = "done"
+
+[[entry]]
+key = "inspector.selected_objects"
+zh = "已选中 {n} 个对象"
+en = "{n} objects selected"
+status = "done"

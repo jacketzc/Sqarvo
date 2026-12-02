@@ -104,12 +104,13 @@ a11y.tab = "页首可聚焦，随后可进入列表"
 impl_notes = [
   "Linux 与导航检索共用原生搜索框的字号、内距、图标尺寸、圆角与背景规则。",
   "Linux 搜索框在页首右侧按自然高度居中，objects_filter_width 同时是首选宽度和上限。工作区变窄时可收至 objects_filter_min_width。",
+  "可见的列显隐按钮紧邻检索框。页首增宽时由标题区吸收空余宽度，控件测量与上次窗口分配独立。",
 ]
 
 [[component.interaction]]
 trigger = "load"
 precondition = "Objects 固定页活动"
-result = "页首右侧显示检索框，列表独立滚动。非空时提供原生清除入口。"
+result = "页首右侧显示检索框及可用的列显隐按钮，列表独立滚动。非空时提供原生清除入口。"
 source = "src/tabs.rs::ObjectsPage::new"
 
 [[component.interaction]]
@@ -147,7 +148,7 @@ source = "src/tabs.rs::ObjectsPage::show、TabSet::browse_objects"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "b33ac03f2e3e"
+spec_hash = "fa9e649149de"
 evidence = "test_15_refresh_regressions.py::test_objects_filter_at_each_density_in_narrow_workspace：三档窄窗下可聚焦、过滤、清词，业务 RPC 增量为零。test_objects_filter_keeps_selection_and_scope_local 覆盖选中变化、方向键入列表及 Ctrl+F 与 Ctrl+Shift+F 的聚焦分流。test_objects_filter_is_not_restored_at_startup：同一配置重启检索词为空。"
 
 [[component]]
@@ -173,29 +174,29 @@ style.metrics = [
 ]
 style.tokens = ["theme_bg_color", "theme_fg_color", "sqarvo_data_grid_line"]
 a11y.name = "对象列表"
-a11y.tab = "可聚焦；Tab 进入后 ↑ / ↓ 移动选中"
+a11y.tab = "可聚焦；Tab 进入后用方向键访问对象"
 impl_notes = [
-  "GtkColumnView + GtkSingleSelection：autoselect(false)、can_unselect(true) —— 进页不自动选中首行，选中是用户的动作、也是信息面板的输入。",
-  "列序固定「行号 → 表名 → 类型」，set_reorderable(false)：拖不乱；表头文本就是这三个词，单行。",
+  "GtkColumnView 复用公共网格呈现与 Rows 选择语义。初次加载和切换作用域时从空选择开始。选择以浏览会话、库、Schema、类型及名称核对。",
+  "默认列序「行号 → 表名 → 类型」，列顺序固定。驱动按作用域支持的可选元数据列位于默认列后方。",
   "行号列使用 table_grid_row_number_width，固定且不可拖；表名列扩展、可拖，初值 column_width；类型列沿用 OBJECTS_KIND_COLUMN_WIDTH。",
   "Linux 复用 S11 网格的背景、行高、表头、字体、内距、分隔线和选中态。网格无独立外框，沿用页面根容器的 gap_xl 左右边距，与页首及统计信息对齐。",
   "横竖滚动条常驻可见（overlay_scrolling(false)）：把「表名」拖宽后仍能滚回行号列。",
-  "换密度档时只重设行号 / 表名两列宽度（reapply_tier），不重建列表、不重发请求。",
+  "切换密度时按当前档恢复列宽，保留列显隐、对象与选择，本地操作零额外 RPC。",
 ]
 
 [[component.interaction]]
 trigger = "key"
 keys = ["↑", "↓"]
 precondition = "表格有焦点且已有行"
-result = "移动选中（SingleSelection 默认行为）；选中变化与单击同效 —— 同步右侧信息面板"
-source = "src/tabs.rs:680、src/tabs.rs:917"
+result = "移动网格焦点或选择，主动单选更新右侧信息面板"
+source = "src/tabs/objects_grid.rs::ObjectsPage::install_grid_input"
 
 [[component.interaction]]
 trigger = "key"
 keys = ["Enter"]
-precondition = "有选中行"
-result = "等同于双击：打开该表的数据标签（同一个 activate 信号，同一张表复用已有标签）"
-source = "src/tabs.rs:938、src/tabs.rs:1779"
+precondition = "恰有一个可见的选中对象"
+result = "打开或复用该对象的数据标签；多选时保持当前页面。"
+source = "src/tabs/objects_grid.rs::ObjectsPage::install_grid_input"
 
 [[component.interaction]]
 trigger = "load"
@@ -224,20 +225,61 @@ source = "src/tabs.rs:1035、src/tabs.rs:1047、src/tabs.rs:1050"
 [[component.interaction]]
 trigger = "load"
 precondition = "从别的标签切回本页"
-result = "保留有效列表与检索。非结果集 SQL（含提交、回滚）或已执行部分语句的失败脚本可能使同连接的元数据失效。重新进入时请求该范围的首页，在途时复用，成功后清除待刷新标记。右侧信息面板仍按现有工作区和导航契约更新。"
+result = "保留有效列表、检索及仍可见的选择。非结果集 SQL（含提交、回滚）或已执行部分语句的失败脚本可能使同连接的元数据失效。重新进入时请求该范围的首页，在途时复用，成功后清除待刷新标记。右侧信息面板仍按现有工作区和导航契约更新。"
 source = "src/tabs.rs::TabSet::enter_objects、TabSet::route_query"
 
 [[component.interaction]]
 trigger = "key"
 keys = ["F5"]
 precondition = "当前页是 Objects"
-result = "强制重查当前范围第一页并保留检索词。成功后替换数据；旧分页响应按请求代次丢弃。对象树与 Inspector 沿用 F5 原有刷新路径。"
+result = "强制重查当前范围第一页并保留检索词。成功后替换数据，选择与当前可见完整身份取交集。旧分页响应按请求代次丢弃。对象树与 Inspector 沿用 F5 原有刷新路径。"
 source = "src/ui.rs::Workspace::refresh、src/tabs.rs::ObjectsPage::reload"
+
+[[component.interaction]]
+trigger = "click"
+precondition = "单击名称或类型列头"
+result = "对当前已加载对象做本地排序。保留选择身份与手动分页，标题排序不派发请求。"
+source = "src/tabs.rs::ObjectsPage"
+
+[[component.interaction]]
+trigger = "key"
+keys = ["Ctrl+A", "Esc"]
+precondition = "网格有焦点"
+result = "Ctrl+A 选择当前筛选后全部已加载对象；Esc 清除选择。搜索框内 Esc 沿用清词。"
+source = "src/tabs.rs::ObjectsPage"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "d75bc08a3e90"
-evidence = "test_15_refresh_regressions.py::test_objects_filter_at_each_density_in_narrow_workspace：三档窄窗可访问三列表头和过滤后的对象。test_objects_filter_manual_pagination_and_retry 覆盖分页、失败与重试；test_objects_row_selection_does_not_reload 覆盖选中后列表保持及准确 Inspector。既有 test_sql_editor_ddl_refreshes_objects_on_reentry 和 test_16_workspace_context.py 覆盖重入刷新及跨连接。"
+spec_hash = "b3acd5b6e1a9"
+evidence = "test_15_refresh_regressions.py::test_objects_sorted_visible_row_selection_and_inspector：本地排序、选择、刷新、Enter 与 RPC 增量。test_objects_filter_at_each_density_in_narrow_workspace 验证三档检索。test_38_objects_width.py 验证原生列头拖动和双击适配。"
+
+[[component]]
+id = "objects_page.table.columns"
+parent = "objects_page.table"
+display_name = "列显隐"
+kind = "control"
+status = "active"
+native_control = "gtk:GtkMenuButton + GtkPopover + GtkCheckButton"
+style.slot = "workspace.content"
+style.icon = ["action.columns"]
+style.metrics = ["gap_md"]
+a11y.name = "列显隐"
+impl_notes = [
+  "行号与名称固定可见。类型默认可见，可在原生弹层切换。",
+  "存在同页批量能力时提供行数、存储大小、创建时间、修改时间和备注。未知属性显示「未知」，估算行数标注「约」。可选属性列初始隐藏。",
+  "按钮位于页首检索框旁，间距来自 gap_md。弹层应用数据表的紧凑主题和交互语义。显隐、列宽拖动与双击适配使用已加载数据。",
+]
+
+[[component.interaction]]
+trigger = "click"
+precondition = "正在浏览对象列表"
+result = "切换可用列的本地显隐，不请求数据库。"
+source = "src/tabs.rs::ObjectsPage"
+
+[component.sync.linux]
+state = "done"
+spec_hash = "11501c95af5a"
+evidence = "test_15_refresh_regressions.py::test_objects_columns_at_each_density_and_theme：三档、深浅主题、SQLite 能力及零 RPC。s24_mariadb_objects_probe.py：实库可选属性、估算行数、跨库选中身份、真实视图分类和专注模式缩窗后弹层可达。"
 
 [[component]]
 id = "objects_page.table.row"
@@ -259,14 +301,14 @@ impl_notes = [
 [[component.interaction]]
 trigger = "click"
 precondition = "行存在"
-result = "用户选中可沿用 Inspector 预览请求；导航选择和当前范围保持。投影变动后的行位置只用于定位可见行，预览使用行的完整资源引用。"
-source = "src/tabs.rs:917、src/tabs.rs:1011"
+result = "单击整行，Ctrl 切换当前行，Shift 选择当前排序中从锚点到目标的可见行。主动单选可沿用 Inspector 预览，多选只显示数量。"
+source = "src/tabs/objects_grid.rs::ObjectsPage::select_row"
 
 [[component.interaction]]
 trigger = "double_click"
 precondition = "行存在"
-result = "使用命中可见行的完整资源身份打开或复用数据标签（GtkColumnView::activate → open_table）。"
-source = "src/tabs.rs:938、src/tabs.rs:1824"
+result = "使用当前唯一选中且命中的可见对象身份打开或复用数据标签。"
+source = "src/tabs/objects_grid.rs::ObjectsPage::install_grid_input"
 
 [[component.interaction]]
 trigger = "hover"
@@ -276,8 +318,8 @@ source = "src/theme.rs::stylesheet_for"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "b2166b4b79d0"
-evidence = "test_15_refresh_regressions.py：主动选择触发正确 Inspector DDL；过滤导致选中位移或消失的请求增量为零；双击打开匹配资源。"
+spec_hash = "c4fca7efee0d"
+evidence = "test_15_refresh_regressions.py：鼠标、Ctrl、Shift、Ctrl+A、Esc、双击和 Enter。主动单选显示准确 DDL，多选、筛选、排序与程序化收缩的请求增量为零。"
 
 [[component]]
 id = "objects_page.table.row.menu"
@@ -291,13 +333,13 @@ a11y.name = "（对象行的操作菜单）"
 [[component.interaction]]
 trigger = "right_click"
 precondition = "可见对象行"
-result = "捕获点击行的对象引用和作用域请求代次，打开对象菜单。"
+result = "右键未选中对象时改为单选。右键已选对象保留选择。存在唯一可见选中对象时打开既有对象菜单。"
 source = "src/tabs.rs::ObjectsPage::open_row_menu"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "6f2ca0806254"
-evidence = "tests/ui/linux/test_15_refresh_regressions.py::test_objects_filter_keeps_selection_and_scope_local：鼠标右键定位已过滤行，打开菜单后改词仍使用此前捕获的资源。"
+spec_hash = "53d89c879799"
+evidence = "tests/ui/linux/test_15_refresh_regressions.py::test_objects_filter_keeps_selection_and_scope_local：鼠标右键定位已过滤行，改词隐藏目标时旧菜单动作失效，RPC 增量为零。"
 
 [[component]]
 id = "objects_page.table.row.menu.open"
@@ -310,13 +352,13 @@ a11y.name = "打开"
 [[component.interaction]]
 trigger = "click"
 precondition = "对象菜单打开"
-result = "沿用数据标签打开命令，使用菜单打开时捕获的对象身份。浏览范围或请求代次失效后旧菜单动作失效。"
+result = "沿用数据标签打开命令，使用菜单打开时捕获的对象身份。打开前核对范围、请求代次与当前可见选择。"
 source = "src/tabs.rs::ObjectsPage::open_row_menu、TabSet::open_table"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "e8ca6429f334"
-evidence = "tests/ui/linux/test_16_workspace_context.py::test_navigation_target_and_clear_selection：过滤后右键打开 A 的同名资源、双击打开 B 的同名资源。"
+spec_hash = "7e91cd413e1c"
+evidence = "tests/ui/linux/test_16_workspace_context.py::test_navigation_target_and_clear_selection：过滤后右键打开 A 的同名资源、双击打开 B 的同名资源；test_objects_filter_keeps_selection_and_scope_local 验证不可打开已隐去目标。"
 
 [[component]]
 id = "objects_page.table.row.number"
@@ -443,7 +485,7 @@ impl_notes = [
 [[component.interaction]]
 trigger = "click"
 precondition = "按钮可见（还有下一页）"
-result = "按当前范围和分页 token 读取下一页或重试失败页。续页成功后应用当前过滤并追加。在途同一 token 只提交一次。即使没有匹配，仍可使用适用的分页或重试入口。"
+result = "按当前范围和分页 token 读取下一页或重试失败页。续页成功后追加数据并应用当前过滤和排序。在途同一 token 只提交一次。即使没有匹配，仍可使用适用的分页或重试入口。"
 source = "src/tabs.rs::ObjectsPage::load"
 
 [[component.interaction]]
@@ -454,7 +496,7 @@ source = "src/tabs.rs::ObjectsPage::finish_page"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "b0e930b39aca"
+spec_hash = "e71946c45cf3"
 evidence = "test_15_refresh_regressions.py::test_objects_filter_manual_pagination_and_retry：无匹配仍可手动分页、失败保留数据和重试、重试只产生一个分页 RPC。隔离 GTK objects_pagination_preserves_retry_and_discards_stale_responses 验证失败后 token 保留且范围和会话的旧响应均丢弃。"
 
 [[component]]

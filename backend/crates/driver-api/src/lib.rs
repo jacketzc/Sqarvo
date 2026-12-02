@@ -37,9 +37,9 @@ pub use driver::{
 };
 pub use metadata::{
     DEFAULT_PAGE_SIZE, Ddl, DdlSource, MAX_PAGE_SIZE, MetadataProvider, NameMatch, ObjectFilter,
-    ObjectKind, ObjectNode, ObjectRef, Page, PageRequest, QualifiedName, filter_invalid,
-    metadata_permission_denied, object_kind_unsupported, object_not_found,
-    unsupported_metadata_filtering,
+    ObjectKind, ObjectListCapabilities, ObjectListMetadata, ObjectListPage, ObjectNode, ObjectRef,
+    Page, PageRequest, QualifiedName, filter_invalid, metadata_permission_denied,
+    object_kind_unsupported, object_not_found, unsupported_metadata_filtering,
 };
 pub use table_data::{
     BrowseOptions, ChangeOutcome, ColumnChange, DEFAULT_COUNT_TIMEOUT,

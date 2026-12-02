@@ -33,7 +33,8 @@ use crate::backend::endpoint;
 use crate::l10n;
 use crate::proto::common::v1::PageRequest;
 use crate::proto::services::v1::{
-    DdlSource, NodeFilter, ObjectKind, ObjectNameFilter, ObjectNode, ObjectRef, object_name_filter,
+    DdlSource, NodeFilter, ObjectKind, ObjectListCapabilities, ObjectListMetadata,
+    ObjectNameFilter, ObjectNode, ObjectRef, object_name_filter,
 };
 
 /// 元数据单页请求条数（契约上限 500）。
@@ -129,6 +130,8 @@ pub struct NodeView {
     pub has_children: bool,
     /// 数据库里的注释原文（可能为空）。
     pub comment: String,
+    /// Batch properties returned with an Objects page.
+    pub list_metadata: Option<Box<ObjectListMetadata>>,
 }
 
 impl NodeView {
@@ -160,6 +163,7 @@ impl NodeView {
             kind,
             has_children: node.has_children,
             comment: node.comment.clone(),
+            list_metadata: node.list_metadata.clone().map(Box::new),
         })
     }
 
@@ -203,6 +207,8 @@ pub struct NodePage {
     pub total_size: u64,
     /// 是否被上限截断。
     pub truncated: bool,
+    /// Columns available for the list scope, independent of the rows returned.
+    pub list_capabilities: ObjectListCapabilities,
 }
 
 impl NodePage {
@@ -232,6 +238,7 @@ impl NodePage {
             next_page_token,
             total_size,
             truncated,
+            list_capabilities: response.list_capabilities.unwrap_or_default(),
         }
     }
 
@@ -585,6 +592,7 @@ pub fn list_request(
     filter: Option<NodeFilter>,
 ) -> crate::proto::services::v1::ListNodesRequest {
     crate::proto::services::v1::ListNodesRequest {
+        include_list_metadata: false,
         parent: Some(parent),
         page: Some(PageRequest {
             page_size: NODE_PAGE_SIZE,
@@ -629,6 +637,8 @@ pub enum MetadataCommand {
         page_token: String,
         /// 种类过滤（空 = 不过滤）：原样进 `ListNodesRequest.filter.kinds`。
         kinds: Vec<ObjectKind>,
+        /// Request the optional batch projection for the page.
+        include_list_metadata: bool,
     },
     /// 搜索（根层 + 名称包含）。
     Search {
@@ -752,7 +762,7 @@ impl MetadataWorker {
 
     /// 列出一层子节点（非阻塞）。
     pub fn list_children(&self, id: u64, parent: Option<ObjectRef>, page_token: &str) {
-        self.list_group(id, parent, page_token, &[]);
+        self.list_group(id, parent, page_token, &[], false);
     }
 
     /// 按种类列出一层子节点（非阻塞；`kinds` 为空 = 不过滤）。
@@ -762,12 +772,14 @@ impl MetadataWorker {
         parent: Option<ObjectRef>,
         page_token: &str,
         kinds: &[ObjectKind],
+        include_list_metadata: bool,
     ) {
         let _ = self.commands.send(MetadataCommand::ListChildren {
             id,
             parent,
             page_token: page_token.to_owned(),
             kinds: kinds.to_vec(),
+            include_list_metadata,
         });
     }
 
@@ -823,12 +835,19 @@ async fn worker_loop(
                 parent,
                 page_token,
                 kinds,
+                include_list_metadata,
             } => {
                 let result = match client_for(&mut client, &endpoint_path).await {
                     Ok(client) => {
                         let parent = parent.unwrap_or_else(|| root_parent(&session_id));
                         client
-                            .list_nodes(&parent, &page_token, kinds_filter(&kinds), &session_id)
+                            .list_nodes_projected(
+                                &parent,
+                                &page_token,
+                                kinds_filter(&kinds),
+                                &session_id,
+                                include_list_metadata,
+                            )
                             .await
                     }
                     Err(error) => Err(error),
@@ -1029,7 +1048,21 @@ impl MetadataHub {
         sink: PageSink,
     ) {
         let id = self.take_id(Route::Page(sink, label));
-        self.worker.list_group(id, Some(parent), page_token, kinds);
+        self.worker
+            .list_group(id, Some(parent), page_token, kinds, false);
+    }
+
+    /// Request an Objects page with the batch columns available in its scope.
+    pub fn request_objects(
+        &self,
+        parent: ObjectRef,
+        kinds: &[ObjectKind],
+        page_token: &str,
+        sink: PageSink,
+    ) {
+        let id = self.take_id(Route::Page(sink, "objects.nodes"));
+        self.worker
+            .list_group(id, Some(parent), page_token, kinds, true);
     }
 
     /// 在指定父节点下请求搜索（树形搜索按库逐个发；`filter.name.contains`）。
@@ -1131,6 +1164,7 @@ mod tests {
             display_name: name.to_owned(),
             has_children: matches!(kind, ObjectKind::Table | ObjectKind::Catalog),
             comment: String::new(),
+            list_metadata: None,
         }
     }
 
@@ -1312,6 +1346,7 @@ mod tests {
             next_page_token: "v2:500:abc".to_owned(),
             total_size: 5000,
             truncated: false,
+            list_capabilities: Default::default(),
         };
         assert!(page.has_more());
         let last = NodePage {
@@ -1319,6 +1354,7 @@ mod tests {
             next_page_token: String::new(),
             total_size: 0,
             truncated: false,
+            list_capabilities: Default::default(),
         };
         assert!(!last.has_more());
     }
@@ -1332,6 +1368,7 @@ mod tests {
                 node("__broken", ObjectKind::Unspecified),
             ],
             page: None,
+            list_capabilities: None,
         };
         let page = NodePage::from_proto(&response, "sess");
         // 顺序是服务端给的（种类, 名字）：客户端不得重排。

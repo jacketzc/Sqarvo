@@ -584,6 +584,7 @@ impl BackendClient {
     pub async fn list_tables(&self, session_id: &str) -> Result<Vec<TableEntry>, TableFailure> {
         let mut client = self.metadata_service().map_err(table_local_failure)?;
         let request = ListNodesRequest {
+            include_list_metadata: false,
             parent: Some(ObjectRef {
                 session_id: session_id.to_owned(),
                 catalog: String::new(),
@@ -631,8 +632,21 @@ impl BackendClient {
         filter: Option<NodeFilter>,
         session_id: &str,
     ) -> Result<NodePage, MetadataError> {
+        self.list_nodes_projected(parent, page_token, filter, session_id, false)
+            .await
+    }
+
+    pub(crate) async fn list_nodes_projected(
+        &self,
+        parent: &ObjectRef,
+        page_token: &str,
+        filter: Option<NodeFilter>,
+        session_id: &str,
+        include_list_metadata: bool,
+    ) -> Result<NodePage, MetadataError> {
         let mut client = self.metadata_service().map_err(metadata_local_failure)?;
-        let request = metadata::list_request(parent.clone(), page_token, filter);
+        let mut request = metadata::list_request(parent.clone(), page_token, filter);
+        request.include_list_metadata = include_list_metadata;
         let response = tokio::time::timeout(METADATA_RPC_TIMEOUT, client.list_nodes(request))
             .await
             .map_err(|_| metadata_timeout("读取对象树"))?

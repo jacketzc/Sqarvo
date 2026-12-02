@@ -363,6 +363,7 @@ impl MetadataProvider for LockSession {
                 display_name: "items".to_owned(),
                 has_children: true,
                 comment: None,
+                list_metadata: None,
             }],
             next_page_token: None,
             truncated: false,
@@ -680,6 +681,7 @@ fn spawn_list_nodes(
         let mut client = MetadataServiceClient::with_interceptor(channel, auth(token));
         client
             .list_nodes(ListNodesRequest {
+                include_list_metadata: false,
                 parent: Some(ProtoObjectRef {
                     session_id,
                     ..ProtoObjectRef::default()

@@ -503,6 +503,7 @@ fn catalog_nodes(connection: &Connection, filter: &ObjectFilter) -> Result<Vec<O
             // 任何 database 都可能有表/视图，即使现在为空。
             has_children: true,
             comment: None,
+            list_metadata: None,
         })
         .collect())
 }
@@ -587,6 +588,7 @@ fn list_database_objects(
             // 表与视图都能再展开：列、索引、触发器。
             has_children: true,
             comment: None,
+            list_metadata: None,
         });
     }
 
@@ -774,6 +776,7 @@ fn child_node(database: &str, name: String, kind: ObjectKind) -> ObjectNode {
         has_children: false,
         // `comment` 是数据库里的注释原文；SQLite 不存对象注释，这里不塞自己的说明。
         comment: None,
+        list_metadata: None,
     }
 }
 
@@ -1046,6 +1049,7 @@ fn schema_objects(
                 display_name: name,
                 has_children: true,
                 comment: None,
+                list_metadata: None,
             })
         })
         .map_err(|error| map_sqlite_error(error, "Failed to read SQLite schema page"))?;

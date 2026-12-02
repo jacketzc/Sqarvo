@@ -37,7 +37,7 @@
 //!   `[tabs]` 记录，便于用 `ListSessions` 前后对比取证。
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::{Rc, Weak};
 use std::time::Duration;
 
@@ -61,9 +61,14 @@ use crate::proto::services::v1::{ObjectKind, ObjectRef};
 use crate::workspace_context::{ActionTarget, ResourceIdentity, TargetState, object_scope};
 
 mod close_order;
+mod objects_filter_layout;
+mod objects_grid;
 mod presentation;
 mod strip_input;
 mod strip_menu;
+
+use objects_filter_layout::ObjectsFilterLayout;
+use objects_grid::{ObjectRow, ObjectsColumns};
 
 static NEXT_SESSION_ATTEMPT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
@@ -912,8 +917,18 @@ type ObjectsRequest = (ObjectRef, Vec<ObjectKind>);
 /// 双击 / 回车激活一行时的动作（打开表数据标签）。
 type OpenEntry = Rc<dyn Fn(TableEntry)>;
 
-/// 单击选中一行时的动作（与对象树选中同一语义：同步信息面板）。
-type SelectEntry = Rc<dyn Fn(TableEntry)>;
+/// The selection visible in the fixed Objects workspace.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ObjectsSelection {
+    None,
+    Single {
+        entry: TableEntry,
+        user_initiated: bool,
+    },
+    Multiple(usize),
+}
+
+type SelectEntry = Rc<dyn Fn(ObjectsSelection)>;
 
 /// `Objects` 固定页的观察结果（读真实控件，QA 用）。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -936,10 +951,10 @@ impl ObjectsObservation {
     }
 }
 
-/// `GtkListItem` → 行数据（`BoxedAnyObject` 包着的 `TableEntry`）。
+/// Extract the underlying object from a currently bound native grid row.
 fn item_entry(item: &gtk::ListItem) -> Option<TableEntry> {
     let boxed = item.item()?.downcast::<glib::BoxedAnyObject>().ok()?;
-    Some(boxed.borrow::<TableEntry>().clone())
+    Some(boxed.borrow::<ObjectRow>().entry.clone())
 }
 
 /// 表名列单元格里的两件套（顺序在 `name_factory` 的 setup 里固定）：[图标] [名称]。
@@ -966,8 +981,7 @@ fn scope_name(parent: &ObjectRef) -> String {
 /// 主动 Browse 决定连接、库、Schema 与分类。页面用浏览会话发
 /// `ListNodes(filter.kinds)`，独立持有已加载页与分页 token；检索仅投影这些行。
 ///
-/// 呈现复用 S11 网格的视图和滚动容器，保留 `GtkSingleSelection`
-/// 与 `行号 / 表名 / 类型` 三列。水平留白由页面根容器提供。
+/// Grid presentation shares the native view, scrolling and sizing code with table data.
 pub struct ObjectsPage {
     root: gtk::Box,
     stack: gtk::Stack,
@@ -977,21 +991,23 @@ pub struct ObjectsPage {
     empty_text: RefCell<(String, String)>,
     /// 当前列的种类入口（工具条高亮读它；空态为 `None`）。
     kind: RefCell<Option<KindShortcut>>,
-    /// 行的数据模型：`BoxedAnyObject(TableEntry)`，只为可见行创建控件。
+    /// The source inventory, in driver order. GTK binds widgets only for visible rows.
     store: gtk::gio::ListStore,
     filter_entry: gtk::SearchEntry,
-    filter_header: gtk::ConstraintLayout,
-    heading: gtk::Label,
+    header: gtk::Box,
+    filter_layout: ObjectsFilterLayout,
     filter: gtk::CustomFilter,
-    visible_rows: gtk::FilterListModel,
+    visible_rows: gtk::SortListModel,
     filter_term: Rc<RefCell<glib::GString>>,
-    applying_filter: Cell<bool>,
+    applying_projection: Cell<bool>,
+    selected_refs: RefCell<HashSet<ObjectRef>>,
+    anchor: RefCell<Option<ObjectRef>>,
     count_label: gtk::Label,
     no_match: gtk::Label,
     menu: RefCell<Option<Rc<crate::context_menu::ContextMenu>>>,
-    /// 单选模型：单击选中、双击 / 回车激活（`single_click_activate(false)`）。
-    selection: gtk::SingleSelection,
+    selection: gtk::MultiSelection,
     grid: gtk::ColumnView,
+    columns: ObjectsColumns,
     status: gtk::Label,
     more: gtk::Button,
     token: RefCell<String>,
@@ -1014,55 +1030,18 @@ pub struct ObjectsPage {
 }
 
 impl ObjectsPage {
-    /// 切档后重设三列表格的固定列宽（重载 CSS 不会动列宽，否则「字变大了列没变」）。
+    /// Reapply the shared grid metrics and restore widths based on their source tier.
     pub(crate) fn reapply_tier(&self, _old: crate::layout::Tier, new: crate::layout::Tier) {
-        let m = crate::layout::Metrics::for_tier(new);
-        self.apply_filter_width(&m);
-        let columns = self.grid.columns();
-        if let Some(column) = columns
-            .item(0)
-            .and_then(|object| object.downcast::<gtk::ColumnViewColumn>().ok())
-        {
-            column.set_fixed_width(m.table_grid_row_number_width);
-        }
-        if let Some(column) = columns
-            .item(1)
-            .and_then(|object| object.downcast::<gtk::ColumnViewColumn>().ok())
-        {
-            column.set_fixed_width(m.column_width);
-        }
-        eprintln!(
-            "[tier] Objects 表列宽已按 {} 重设（行号 {}，表名上限 {}）",
-            new.id(),
-            m.table_grid_row_number_width,
-            m.column_width
-        );
-    }
-    fn apply_filter_width(&self, m: &crate::layout::Metrics) {
-        self.filter_header.remove_all_constraints();
-        let horizontal = format!(
-            "H:|[title]-{gap}-[search(>={min},<={preferred},{preferred}@strong)]|",
-            gap = m.gap_px(Gap::Md),
-            min = m.objects_filter_min_width,
-            preferred = m.objects_filter_width,
-        );
-        // Vertically, the search entry centers itself at its natural height in this slot.
-        self.filter_header
-            .add_constraints_from_description(
-                [horizontal.as_str(), "V:|[title]|", "V:|[search]|"],
-                0,
-                0,
-                [
-                    ("title", self.heading.upcast_ref::<gtk::Widget>()),
-                    ("search", self.filter_entry.upcast_ref::<gtk::Widget>()),
-                ],
-            )
-            .expect("Objects header constraints use fixed syntax and project metrics");
+        let metrics = crate::layout::Metrics::for_tier(new);
+        self.header.set_spacing(metrics.gap_px(Gap::Md));
+        self.filter_layout.apply_metrics(&metrics);
+        self.columns.reapply_tier(new);
     }
 
     pub(crate) fn new() -> Rc<Self> {
         let title = gtk::Label::new(Some("Objects"));
         title.set_xalign(0.0);
+        title.set_hexpand(true);
         title.add_css_class("sqarvo-title");
         title.set_ellipsize(gtk::pango::EllipsizeMode::End);
         let filter_name = crate::l10n::t("objects_page.filter_placeholder");
@@ -1071,11 +1050,14 @@ impl ObjectsPage {
         filter_entry.update_property(&[gtk::accessible::Property::Label(filter_name)]);
         filter_entry.set_valign(gtk::Align::Center);
         filter_entry.add_css_class("objects-filter");
-        let header = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        let filter_header = gtk::ConstraintLayout::new();
-        header.set_layout_manager(Some(filter_header.clone()));
+        let header = gtk::Box::new(gtk::Orientation::Horizontal, gap(Gap::Md));
+        let filter_layout = ObjectsFilterLayout::new(&crate::layout::metrics());
+        let filter_slot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        filter_slot.set_layout_manager(Some(filter_layout.clone()));
+        filter_slot.set_hexpand(false);
+        filter_slot.append(&filter_entry);
         header.append(&title);
-        header.append(&filter_entry);
+        header.append(&filter_slot);
 
         let store = gtk::gio::ListStore::new::<glib::BoxedAnyObject>();
         let filter_term = Rc::new(RefCell::new(glib::casefold("")));
@@ -1087,16 +1069,14 @@ impl ObjectsPage {
                     || item
                         .downcast_ref::<glib::BoxedAnyObject>()
                         .is_some_and(|item| {
-                            let entry = item.borrow::<TableEntry>();
-                            glib::casefold(&entry.reference.name).contains(term.as_str())
+                            let row = item.borrow::<ObjectRow>();
+                            row.search_name.contains(term.as_str())
                         })
             }
         });
-        let visible_rows = gtk::FilterListModel::new(Some(store.clone()), Some(filter.clone()));
-        let selection = gtk::SingleSelection::new(Some(visible_rows.clone()));
-        // 首行不自动选中：选中是用户的动作，也是信息面板的输入。
-        selection.set_autoselect(false);
-        selection.set_can_unselect(true);
+        let filtered = gtk::FilterListModel::new(Some(store.clone()), Some(filter.clone()));
+        let visible_rows = gtk::SortListModel::new(Some(filtered), None::<gtk::Sorter>);
+        let selection = gtk::MultiSelection::new(Some(visible_rows.clone()));
 
         // 行号 = 模型位置 + 1，不可拖。
         let number_factory = gtk::SignalListItemFactory::new();
@@ -1105,28 +1085,12 @@ impl ObjectsPage {
                 return;
             };
             item.set_child(Some(&grid_style::number_label()));
+            item.connect_position_notify(ObjectsPage::bind_row_number);
         });
         number_factory.connect_bind(|_, item| {
-            let Some(item) = item.downcast_ref::<gtk::ListItem>() else {
-                return;
-            };
-            let Some(label) = item
-                .child()
-                .and_then(|child| child.downcast::<gtk::Label>().ok())
-            else {
-                return;
-            };
-            // 回收的行控件可能还挂着旧行：`item()` 为空时不显示上一个行号。
-            if item.item().is_none() {
-                label.set_text("");
-                return;
+            if let Some(item) = item.downcast_ref::<gtk::ListItem>() {
+                Self::bind_row_number(item);
             }
-            let number = item.position() + 1;
-            label.set_text(&number.to_string());
-            label.set_tooltip_text(Some(&crate::l10n::tf(
-                "data_page.row_number_tooltip",
-                &[("number", number.to_string())],
-            )));
         });
 
         // 表名列：图标 + 名称（图标与对象树同一个 `kind_icon` 映射）。
@@ -1172,64 +1136,10 @@ impl ObjectsPage {
             )));
         });
 
-        // 类型列：表 / 视图（物化视图）三档，文案来自 `TableEntry::kind_label`。
-        let kind_factory = gtk::SignalListItemFactory::new();
-        kind_factory.connect_setup(|_, item| {
-            let Some(item) = item.downcast_ref::<gtk::ListItem>() else {
-                return;
-            };
-            let kind = grid_style::value_label();
-            // 类型是次要信息：字号与网格单元一致，颜色弱一档。
-            kind.add_css_class("dim-label");
-            item.set_child(Some(&kind));
-        });
-        kind_factory.connect_bind(|_, item| {
-            let Some(item) = item.downcast_ref::<gtk::ListItem>() else {
-                return;
-            };
-            let Some(entry) = item_entry(item) else {
-                return;
-            };
-            let Some(kind) = item
-                .child()
-                .and_then(|child| child.downcast::<gtk::Label>().ok())
-            else {
-                return;
-            };
-            kind.set_text(entry.kind_label());
-        });
-
         let grid = grid_style::view(selection.clone());
-        // 单击只选中、双击 / 回车才激活（与对象树统一，不打开 = 不新建会话）。
         grid.set_single_click_activate(false);
-
-        // 行号列按 S11 的基础宽度留出内距和对象列表的多位序号。
-        let number_column = gtk::ColumnViewColumn::new(
-            Some(crate::l10n::t("objects_page.header_row")),
-            Some(number_factory),
-        );
-        number_column.set_fixed_width(crate::layout::metrics().table_grid_row_number_width);
-        number_column.set_resizable(false);
-        grid.append_column(&number_column);
-
-        // 表名列吃掉剩余宽度（初值与网格数据列同宽，可拖）。
-        let name_column = gtk::ColumnViewColumn::new(
-            Some(crate::l10n::t("objects_page.header_name")),
-            Some(name_factory),
-        );
-        name_column.set_expand(true);
-        name_column.set_resizable(true);
-        name_column.set_fixed_width(crate::data_page::column_width());
-        grid.append_column(&name_column);
-
-        // 类型列固定窄宽（「物化视图」四个字放得下，可拖）。
-        let kind_column = gtk::ColumnViewColumn::new(
-            Some(crate::l10n::t("objects_page.header_type")),
-            Some(kind_factory),
-        );
-        kind_column.set_resizable(true);
-        kind_column.set_fixed_width(OBJECTS_KIND_COLUMN_WIDTH);
-        grid.append_column(&kind_column);
+        let columns = ObjectsColumns::new(&grid, number_factory, name_factory);
+        header.insert_child_after(&columns.button, Some(&title));
 
         let status = gtk::Label::new(None);
         status.set_xalign(0.0);
@@ -1299,17 +1209,20 @@ impl ObjectsPage {
             kind: RefCell::new(None),
             store,
             filter_entry,
-            filter_header,
-            heading: title,
+            header,
+            filter_layout,
             filter,
             visible_rows,
             filter_term,
-            applying_filter: Cell::new(false),
+            applying_projection: Cell::new(false),
+            selected_refs: RefCell::default(),
+            anchor: RefCell::default(),
             count_label,
             no_match,
             menu: RefCell::new(None),
             selection,
             grid,
+            columns,
             status,
             more,
             token: RefCell::new(String::new()),
@@ -1326,7 +1239,6 @@ impl ObjectsPage {
             scope_settled: RefCell::new(None),
             hub_slot: RefCell::new(None),
         });
-        page.apply_filter_width(&crate::layout::metrics());
         {
             let weak = Rc::downgrade(&page);
             page.filter_entry.connect_changed(move |entry| {
@@ -1348,7 +1260,10 @@ impl ObjectsPage {
                     gtk::gdk::Key::Down
                         if modifiers.is_empty() && page.visible_rows.n_items() > 0 =>
                     {
-                        page.grid.grab_focus();
+                        page.focus_row(
+                            gtk::BitsetIter::init_first(&page.selection.selection())
+                                .map_or(0, |(_, first)| first),
+                        );
                     }
                     _ => return glib::Propagation::Proceed,
                 }
@@ -1356,42 +1271,9 @@ impl ObjectsPage {
             });
             page.filter_entry.add_controller(keys);
         }
-        for factory in [
-            number_column.factory(),
-            name_column.factory(),
-            kind_column.factory(),
-        ] {
-            let Some(factory) = factory.and_downcast::<gtk::SignalListItemFactory>() else {
-                continue;
-            };
-            let weak = Rc::downgrade(&page);
-            factory.connect_setup(move |_, item| {
-                let Some(item) = item.downcast_ref::<gtk::ListItem>() else {
-                    return;
-                };
-                let Some(cell) = item.child() else {
-                    return;
-                };
-                let click = gtk::GestureClick::new();
-                click.set_button(gtk::gdk::BUTTON_SECONDARY);
-                let weak = weak.clone();
-                let item = item.downgrade();
-                click.connect_pressed(move |gesture, _, x, y| {
-                    if let (Some(page), Some(item), Some(cell)) =
-                        (weak.upgrade(), item.upgrade(), gesture.widget())
-                        && let Some(entry) = item_entry(&item)
-                        && let Some(point) = cell.compute_point(
-                            &page.grid,
-                            &gtk::graphene::Point::new(x as f32, y as f32),
-                        )
-                    {
-                        gesture.set_state(gtk::EventSequenceState::Claimed);
-                        page.open_row_menu(entry, point);
-                    }
-                });
-                cell.add_controller(click);
-            });
-        }
+        page.install_grid_input();
+        page.install_sort();
+        page.columns.install_resizing(&page);
         {
             let weak = Rc::downgrade(&page);
             page.more.connect_clicked(move |_| {
@@ -1408,58 +1290,30 @@ impl ObjectsPage {
                 }
             });
         }
-        {
-            // 单击选中 → 同步信息面板（与树选中的语义一致）。
-            let weak = Rc::downgrade(&page);
-            page.selection
-                .connect_selected_item_notify(move |selection| {
-                    let Some(page) = weak.upgrade() else {
-                        return;
-                    };
-                    if page.applying_filter.get() {
-                        return;
-                    }
-                    let Some(entry) = page.entry_at(selection.selected()) else {
-                        return;
-                    };
-                    let select = page.select.borrow().clone();
-                    if let Some(select) = select {
-                        eprintln!(
-                            "[objects] 选中行 {}（{}）",
-                            entry.display_name,
-                            entry.kind_label()
-                        );
-                        select(entry);
-                    }
-                });
-        }
-        {
-            // 双击 / 回车 → 打开表数据标签（与树的双击同一条路径）。
-            let weak = Rc::downgrade(&page);
-            page.grid.connect_activate(move |_, position| {
-                let Some(page) = weak.upgrade() else {
-                    return;
-                };
-                let Some(entry) = page.entry_at(position) else {
-                    return;
-                };
-                let open = page.open.borrow().clone();
-                if let Some(open) = open {
-                    eprintln!("[objects] 激活行 {}（双击 / 回车）", entry.display_name);
-                    open(entry);
-                }
-            });
-        }
         page
+    }
+
+    fn bind_row_number(item: &gtk::ListItem) {
+        let Some(label) = item.child().and_downcast::<gtk::Label>() else {
+            return;
+        };
+        let position = item.position();
+        if position == gtk::INVALID_LIST_POSITION {
+            label.set_text("");
+            label.set_tooltip_text(None);
+            return;
+        }
+        let number = position + 1;
+        label.set_text(&number.to_string());
+        label.set_tooltip_text(Some(&crate::l10n::tf(
+            "data_page.row_number_tooltip",
+            &[("number", number.to_string())],
+        )));
     }
 
     fn apply_filter(&self, text: &str) {
         self.filter_term.replace(glib::casefold(text));
-        // GtkSingleSelection can notify during items-changed, including when the selected
-        // object keeps its identity but moves to a different visible position.
-        self.applying_filter.set(true);
-        self.filter.changed(gtk::FilterChange::Different);
-        self.applying_filter.set(false);
+        self.update_projection(|| self.filter.changed(gtk::FilterChange::Different));
         self.update_counts();
     }
 
@@ -1489,12 +1343,10 @@ impl ObjectsPage {
     }
 
     fn open_row_menu(self: &Rc<Self>, entry: TableEntry, point: gtk::graphene::Point) {
-        let previous = self.menu.take();
-        if let Some(previous) = previous {
-            previous.popdown();
-        }
+        self.close_row_menu();
         let weak = Rc::downgrade(self);
         let generation = self.generation.get();
+        let target = entry.reference;
         let menu = crate::context_menu::ContextMenu::popup(
             &self.grid,
             f64::from(point.x()),
@@ -1506,9 +1358,11 @@ impl ObjectsPage {
                     Rc::new(move || {
                         if let Some(page) = weak.upgrade()
                             && page.generation.get() == generation
+                            && let Some(entry) = page.single_selected()
+                            && entry.reference == target
                             && let Some(open) = page.open.borrow().clone()
                         {
-                            open(entry.clone());
+                            open(entry);
                         }
                     }),
                 )
@@ -1600,6 +1454,7 @@ impl ObjectsPage {
         self.more.set_visible(false);
         self.apply_empty_text();
         self.kind.replace(None);
+        self.columns.button.set_visible(false);
         self.stack.set_visible_child_name("empty");
     }
 
@@ -1613,6 +1468,7 @@ impl ObjectsPage {
         let key = (parent.clone(), kinds.clone());
         let same_scope = self.scope.borrow().as_ref() == Some(&key);
         self.kind.replace(KindShortcut::of_kinds(&kinds));
+        self.columns.button.set_visible(hub.is_some());
         self.stack.set_visible_child_name("list");
         if !same_scope {
             self.loaded.set(false);
@@ -1723,8 +1579,7 @@ impl ObjectsPage {
         self.more.set_sensitive(false);
         let request_token = token.clone();
         let weak = Rc::downgrade(self);
-        hub.request_group_as(
-            "objects.nodes",
+        hub.request_objects(
             parent,
             &kinds,
             &token,
@@ -1750,28 +1605,37 @@ impl ObjectsPage {
         self.more.set_sensitive(true);
         match result {
             Ok(nodes) => {
+                let loaded = self.store.n_items();
+                let replace = request_token.is_empty();
+                let mut inventory = if replace {
+                    HashSet::new()
+                } else {
+                    (0..loaded)
+                        .filter_map(|position| self.store.item(position))
+                        .filter_map(|item| item.downcast::<glib::BoxedAnyObject>().ok())
+                        .map(|row| row.borrow::<ObjectRow>().entry.reference.clone())
+                        .collect()
+                };
                 let rows: Vec<_> = nodes
                     .nodes
                     .into_iter()
-                    .map(|node| {
-                        glib::BoxedAnyObject::new(TableEntry {
-                            reference: node.reference,
-                            display_name: node.display_name,
-                            kind: node.kind,
-                        })
-                    })
+                    .filter(|node| inventory.insert(node.reference.clone()))
+                    .map(|node| glib::BoxedAnyObject::new(ObjectRow::from_node(node)))
                     .collect();
-                let loaded = self.store.n_items();
-                if request_token.is_empty() {
+                self.update_projection(|| {
+                    if replace {
+                        self.store.splice(0, loaded, &rows);
+                    } else {
+                        self.store.splice(loaded, 0, &rows);
+                    }
+                    self.columns.set_capabilities(&nodes.list_capabilities);
+                });
+                if replace {
                     self.invalidated.set(false);
-                    self.clear_selection();
-                    self.store.splice(0, loaded, &rows);
                     self.confirmed_scope.replace(self.saved_scope());
                     if let Some(settled) = self.scope_settled.borrow().as_ref() {
                         settled();
                     }
-                } else {
-                    self.store.splice(loaded, 0, &rows);
                 }
                 self.token.replace(nodes.next_page_token);
                 self.loaded.set(true);
@@ -1805,12 +1669,15 @@ impl ObjectsPage {
     }
 
     fn clear_rows(&self) {
-        self.store.remove_all();
+        self.update_projection(|| {
+            self.store.remove_all();
+            self.columns.set_capabilities(&Default::default());
+        });
     }
 
     /// 第 `position` 行的数据（`u32::MAX` = 没有选中）。
     fn entry_at(&self, position: u32) -> Option<TableEntry> {
-        if position == u32::MAX {
+        if position == gtk::INVALID_LIST_POSITION {
             return None;
         }
         let boxed = self
@@ -1818,7 +1685,7 @@ impl ObjectsPage {
             .item(position)?
             .downcast::<glib::BoxedAnyObject>()
             .ok()?;
-        Some(boxed.borrow::<TableEntry>().clone())
+        Some(boxed.borrow::<ObjectRow>().entry.clone())
     }
 
     /// 按展示名找行号（QA 与「作用域未变」的定位用）。
@@ -1843,7 +1710,7 @@ impl ObjectsPage {
                 .map(|entry| entry.display_name)
                 .unwrap_or_default(),
             selected: self
-                .entry_at(self.selection.selected())
+                .single_selected()
                 .map(|entry| entry.display_name)
                 .unwrap_or_default(),
             status: if self.status.text().is_empty() && self.count_label.is_visible() {
@@ -1854,15 +1721,7 @@ impl ObjectsPage {
         }
     }
 
-    /// 首页替换前清除行选中。无选中项时不会触发 Inspector 预览。
-    fn clear_selection(&self) {
-        if self.selection.selected() != u32::MAX {
-            eprintln!("[objects] 清掉行选中");
-            self.selection.set_selected(u32::MAX);
-        }
-    }
-
-    /// QA：按名字选中一行（只走 `GtkSingleSelection`，与单击同一条路径）。
+    /// QA uses the same single-row selection as a click.
     pub fn qa_select(&self, name: &str) -> Result<String, String> {
         let position = self.position_of(name).ok_or_else(|| {
             format!(
@@ -1870,7 +1729,7 @@ impl ObjectsPage {
                 self.visible_rows.n_items()
             )
         })?;
-        self.selection.set_selected(position);
+        self.select_row(position, gtk::gdk::ModifierType::empty());
         Ok(format!(
             "Objects 页选中「{name}」（第 {} 行）",
             position + 1
@@ -1885,7 +1744,7 @@ impl ObjectsPage {
                 self.visible_rows.n_items()
             )
         })?;
-        self.selection.set_selected(position);
+        self.select_row(position, gtk::gdk::ModifierType::empty());
         self.grid.emit_by_name::<()>("activate", &[&position]);
         Ok(format!(
             "Objects 页激活「{name}」（双击 / 回车同一条 activate 信号）"
@@ -2688,10 +2547,18 @@ impl TabSet {
     ///
     /// 由 `ui.rs` 在信息面板建好之后接线：`TabSet` 不认识信息面板，回调里也不应该
     /// 出现第二套面板状态。
-    pub fn set_objects_select(&self, select: Rc<dyn Fn(TableEntry)>) {
+    pub(crate) fn set_objects_select(&self, select: SelectEntry) {
         if let Some(objects) = self.objects.borrow().clone() {
             objects.set_select(select);
         }
+    }
+
+    /// Restore the current Objects selection when re-entering its tab.
+    pub(crate) fn objects_selection(&self) -> ObjectsSelection {
+        self.objects
+            .borrow()
+            .as_ref()
+            .map_or(ObjectsSelection::None, |page| page.selection_state(false))
     }
 
     /// QA：`Objects` 页的文案（读真实控件；页面没建时是 `None`）。
@@ -2703,7 +2570,7 @@ impl TabSet {
             .map(|objects| objects.qa_observation())
     }
 
-    /// QA：选中 `Objects` 页的一行（走 `GtkSingleSelection`，与单击同一条路径）。
+    /// QA：选中 `Objects` 页的一行（与单击同一条路径）。
     pub fn qa_objects_select(&self, name: &str) -> Result<String, String> {
         let objects = self
             .objects
@@ -7656,7 +7523,9 @@ mod tests {
                     kind: ObjectKind::Table,
                     has_children: true,
                     comment: String::new(),
+                    list_metadata: None,
                 }],
+                list_capabilities: Default::default(),
                 next_page_token: next.to_owned(),
                 total_size: 2,
                 truncated: false,
@@ -7720,6 +7589,40 @@ mod tests {
             assert_eq!(page.entry_at(0).unwrap().display_name, "first");
             assert_eq!(page.entry_at(1).unwrap().display_name, "second");
 
+            let changes = Rc::new(RefCell::new(Vec::new()));
+            let changes_for_callback = Rc::clone(&changes);
+            page.set_select(Rc::new(move |selection| {
+                changes_for_callback.borrow_mut().push(selection);
+            }));
+            page.qa_select("second").unwrap();
+            let name_column = page
+                .grid
+                .columns()
+                .item(1)
+                .unwrap()
+                .downcast::<gtk::ColumnViewColumn>()
+                .unwrap();
+            page.grid
+                .sort_by_column(Some(&name_column), gtk::SortType::Descending);
+            assert_eq!(page.entry_at(0).unwrap().display_name, "second");
+            assert_eq!(page.single_selected().unwrap().display_name, "second");
+            assert_eq!(
+                changes.borrow().len(),
+                1,
+                "sorting cannot trigger a preview"
+            );
+
+            page.select_row(1, gtk::gdk::ModifierType::SHIFT_MASK);
+            assert_eq!(page.selection_state(false), ObjectsSelection::Multiple(2));
+            page.filter_entry.set_text("second");
+            assert!(matches!(
+                changes.borrow().last(),
+                Some(ObjectsSelection::Single { entry, user_initiated: false })
+                    if entry.display_name == "second"
+            ));
+            page.filter_entry.set_text("");
+            assert_eq!(page.single_selected().unwrap().display_name, "second");
+
             page.load("last".to_owned());
             page.filter_entry.set_text("second");
             page.reload(Some(Rc::clone(&hub)));
@@ -7782,6 +7685,24 @@ mod tests {
             assert_eq!(page.entry_at(0).unwrap().display_name, "replacement_row");
             assert!(!page.loading.get());
 
+            assert_eq!(page.selection_state(false), ObjectsSelection::None);
+            page.qa_select("replacement_row").unwrap();
+            let before_reload = changes.borrow().len();
+            page.reload(Some(Rc::clone(&replacement)));
+            replacement.dispatch(MetadataEvent::Children {
+                id: 2,
+                result: Ok(nodes("replacement_row", "")),
+            });
+            assert_eq!(
+                page.single_selected().unwrap().display_name,
+                "replacement_row"
+            );
+            assert_eq!(
+                changes.borrow().len(),
+                before_reload,
+                "same identity after successful refresh"
+            );
+
             page.invalidate();
             assert!(page.refresh_pending());
             page.show(
@@ -7793,7 +7714,7 @@ mod tests {
             page.show(Some(Rc::clone(&replacement)), scope, vec![ObjectKind::View]);
             assert_eq!(page.generation.get(), refreshing_generation);
             replacement.dispatch(MetadataEvent::Children {
-                id: 2,
+                id: 3,
                 result: Err(MetadataError::Unavailable {
                     message: "failed refresh".to_owned(),
                 }),
@@ -7804,7 +7725,7 @@ mod tests {
             assert_eq!(page.store.n_items(), 1);
             page.more.emit_clicked();
             replacement.dispatch(MetadataEvent::Children {
-                id: 3,
+                id: 4,
                 result: Ok(nodes("fresh", "")),
             });
             assert_eq!(page.entry_at(0).unwrap().display_name, "fresh");

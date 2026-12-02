@@ -263,10 +263,16 @@ precondition = "选中序列 / 函数 / 过程 / 类型（有 DDL 的种类）"
 result = "标题 = 对象名、副标题 = 种类（标题 tooltip 给完整路径）；只显示 DDL 正文一页，不出现 [DDL] / [表信息] 切换条，也没有表信息页"
 source = "src/inspector.rs:675、src/inspector.rs:732、src/inspector.rs:735"
 
+[[component.interaction]]
+trigger = "load"
+precondition = "在 Objects 页选择对象"
+result = "主动单选使用单对象预览；多选只显示选中数量。筛选、排序、分页和程序化恢复选择时沿用有效预览或显示当前单一身份，无逐对象读取。"
+source = "src/inspector.rs::Inspector::show_objects_selection、Inspector::show_objects_selection_count"
+
 [component.sync.linux]
 state = "done"
-spec_hash = "8419e9c1a27d"
-evidence = "§6 选中表 / 视图；inspector.rs::show_object 的 Table 分支"
+spec_hash = "2a5f39bb9b3f"
+evidence = "test_15_refresh_regressions.py：主动单选显示真实 DDL，多选显示数量，筛选、全选和 Esc 零元数据请求。test_14_inspector_no_cache.py::test_fast_a_b_a_switch_keeps_the_last_request 验证真实预览的请求归属。"
 
 [[component]]
 id = "inspector.pane_switch"

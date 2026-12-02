@@ -58,8 +58,8 @@ use mysql_async::{Conn, Params, Row as MyRow, Value as MyValue};
 use sqarvo_common::{Error, ErrorCategory, ErrorCode, Result, SessionId};
 use sqarvo_driver_api::{
     ColumnDefault, ColumnMeta, ColumnType, Ddl, DriverSession, MetadataProvider, ObjectFilter,
-    ObjectKind, ObjectNode, ObjectRef, Page, PageRequest, PrimaryKey, PrimaryKeyColumn,
-    QualifiedName,
+    ObjectKind, ObjectListCapabilities, ObjectListMetadata, ObjectListPage, ObjectNode, ObjectRef,
+    Page, PageRequest, PrimaryKey, PrimaryKeyColumn, QualifiedName,
 };
 use sqarvo_metadata::{mariadb_name_condition, paginate_children_filtered};
 
@@ -78,6 +78,7 @@ pub(crate) enum MetadataRequest {
         parent: Option<ObjectRef>,
         filter: ObjectFilter,
         page: PageRequest,
+        include_list_metadata: bool,
     },
     /// 列出列信息。
     Columns(ObjectRef),
@@ -96,7 +97,7 @@ pub(crate) enum MetadataRequest {
 
 /// 元数据回复，与 [`MetadataRequest`] 一一对应。
 pub(crate) enum MetadataReply {
-    Nodes(Page<ObjectNode>),
+    Nodes(ObjectListPage),
     Columns(Vec<ColumnMeta>),
     PrimaryKey(PrimaryKey),
     ForeignKeys(Vec<ForeignKey>),
@@ -116,9 +117,22 @@ pub(crate) async fn handle(conn: &mut Conn, request: MetadataRequest) -> Result<
             parent,
             filter,
             page,
-        } => Ok(MetadataReply::Nodes(
-            list_children(conn, parent.as_ref(), &filter, &page).await?,
-        )),
+            include_list_metadata,
+        } => {
+            let mut page = list_children(conn, parent.as_ref(), &filter, &page).await?;
+            let capabilities = if include_list_metadata
+                && wants(&filter, &ObjectKind::Table)
+                && parent.as_ref().is_none_or(|parent| {
+                    parent.kind == ObjectKind::Catalog
+                        && (parent.qualified_name.catalog.is_some()
+                            || !parent.qualified_name.name.is_empty())
+                }) {
+                load_list_metadata(conn, &mut page.items).await?
+            } else {
+                ObjectListCapabilities::default()
+            };
+            Ok(MetadataReply::Nodes(ObjectListPage { page, capabilities }))
+        }
         MetadataRequest::Columns(object) => {
             let counts = columns(conn, &object).await?;
             Ok(MetadataReply::Columns(counts))
@@ -151,6 +165,33 @@ pub(crate) async fn handle(conn: &mut Conn, request: MetadataRequest) -> Result<
     }
 }
 
+impl MariaDbSession {
+    async fn list_children_projected(
+        &self,
+        parent: Option<ObjectRef>,
+        filter: &ObjectFilter,
+        page: &PageRequest,
+        include_list_metadata: bool,
+    ) -> Result<ObjectListPage> {
+        if let Some(parent) = &parent {
+            validate_session(self.session_id(), parent)?;
+        }
+        filter.validate()?;
+        match self
+            .metadata_call(MetadataRequest::List {
+                parent,
+                filter: filter.clone(),
+                page: page.clone(),
+                include_list_metadata,
+            })
+            .await?
+        {
+            MetadataReply::Nodes(listing) => Ok(listing),
+            _ => Err(mismatched_reply()),
+        }
+    }
+}
+
 #[async_trait]
 impl MetadataProvider for MariaDbSession {
     async fn list_children(
@@ -172,22 +213,19 @@ impl MetadataProvider for MariaDbSession {
         filter: &ObjectFilter,
         page: &PageRequest,
     ) -> Result<Page<ObjectNode>> {
-        if let Some(parent) = &parent {
-            validate_session(self.session_id(), parent)?;
-        }
-        // 条件本身非法时不查库：`metadata.filter_invalid`，与「没搜到」区分开。
-        filter.validate()?;
-        match self
-            .metadata_call(MetadataRequest::List {
-                parent,
-                filter: filter.clone(),
-                page: page.clone(),
-            })
-            .await?
-        {
-            MetadataReply::Nodes(page) => Ok(page),
-            _ => Err(mismatched_reply()),
-        }
+        self.list_children_projected(parent, filter, page, false)
+            .await
+            .map(|listing| listing.page)
+    }
+
+    async fn list_children_with_metadata(
+        &self,
+        parent: Option<ObjectRef>,
+        filter: &ObjectFilter,
+        page: &PageRequest,
+    ) -> Result<ObjectListPage> {
+        self.list_children_projected(parent, filter, page, true)
+            .await
     }
 
     async fn columns(&self, object: &ObjectRef) -> Result<Vec<ColumnMeta>> {
@@ -610,6 +648,7 @@ async fn catalog_nodes(conn: &mut Conn, filter: &ObjectFilter) -> Result<Vec<Obj
             // 任何库都可能有表/视图，即使现在为空。
             has_children: true,
             comment: None,
+            list_metadata: None,
         });
     }
     Ok(nodes)
@@ -658,6 +697,7 @@ async fn list_database_objects(
             kind,
             display_name: name,
             comment,
+            list_metadata: None,
         });
     }
 
@@ -852,6 +892,7 @@ fn child_node(database: &str, name: String, kind: ObjectKind) -> ObjectNode {
         has_children: false,
         // `comment` 是数据库里的注释原文；列/索引这一层没有可展示的注释。
         comment: None,
+        list_metadata: None,
     }
 }
 
@@ -1078,6 +1119,7 @@ async fn schema_objects(
                 display_name: name,
                 has_children: true,
                 comment: None,
+                list_metadata: None,
             })
         })
         .collect()
@@ -1416,12 +1458,85 @@ fn is_local_table_definition(sql: &str) -> bool {
     local
 }
 
-async fn table_statistics(conn: &mut Conn, object: &ObjectRef) -> Result<TableStatistics> {
+/// Load properties only for base tables in the already selected page. Database
+/// collation applies to the identity listing, but the join back to rows is exact.
+async fn load_list_metadata(
+    conn: &mut Conn,
+    nodes: &mut [ObjectNode],
+) -> Result<ObjectListCapabilities> {
+    let capabilities = ObjectListCapabilities {
+        table_properties: true,
+        table_statistics: metadata_statistics_safe(conn).await?,
+    };
+    let mut tables: Vec<_> = nodes
+        .iter_mut()
+        .filter(|node| node.kind == ObjectKind::Table)
+        .collect();
+    let Some(database) = tables
+        .first()
+        .and_then(|node| node.qualified_name.catalog.as_deref())
+    else {
+        return Ok(capabilities);
+    };
+    let statistics_columns = if capabilities.table_statistics {
+        "TABLE_ROWS, DATA_LENGTH, INDEX_LENGTH, ENGINE"
+    } else {
+        "NULL, NULL, NULL, NULL"
+    };
+    let placeholders = vec!["?"; tables.len()].join(", ");
+    let sql = format!(
+        "SELECT TABLE_NAME, CAST(CREATE_TIME AS CHAR), CAST(UPDATE_TIME AS CHAR), TABLE_COMMENT,
+                {statistics_columns}
+         FROM information_schema.TABLES
+         WHERE TABLE_SCHEMA = ? AND TABLE_TYPE = 'BASE TABLE'
+           AND BINARY TABLE_SCHEMA = BINARY ? AND BINARY TABLE_NAME IN ({placeholders})"
+    );
+    let mut params = vec![MyValue::Bytes(database.as_bytes().to_vec()); 2];
+    params.extend(
+        tables
+            .iter()
+            .map(|node| MyValue::Bytes(node.qualified_name.name.as_bytes().to_vec())),
+    );
+    let rows: Vec<MyRow> = conn
+        .exec(sql, Params::Positional(params))
+        .await
+        .map_err(|error| map_error(error, "Failed to read MariaDB object list properties"))?;
+    let mut properties = std::collections::HashMap::with_capacity(rows.len());
+    for row in &rows {
+        let name = required_text(row, 0, "TABLE_NAME")?;
+        let row_count = optional_u64(row, 4);
+        let size_bytes = optional_u64(row, 5)
+            .zip(optional_u64(row, 6))
+            .and_then(|(data, index)| data.checked_add(index));
+        properties.insert(
+            name,
+            ObjectListMetadata {
+                row_count,
+                row_count_exact: row_count.is_some()
+                    && optional_text(row, 7).is_some_and(|engine| engine == "MyISAM"),
+                size_bytes,
+                created_at: optional_text(row, 1),
+                modified_at: optional_text(row, 2),
+                comment: optional_text(row, 3),
+            },
+        );
+    }
+    for node in &mut tables {
+        node.list_metadata = properties.remove(&node.qualified_name.name);
+    }
+    Ok(capabilities)
+}
+
+async fn metadata_statistics_safe(conn: &mut Conn) -> Result<bool> {
     let refresh: Option<u64> = conn
         .query_first("SELECT @@GLOBAL.innodb_stats_on_metadata")
         .await
         .map_err(|error| map_error(error, "Failed to read MariaDB metadata statistics settings"))?;
-    if refresh != Some(0) {
+    Ok(refresh == Some(0))
+}
+
+async fn table_statistics(conn: &mut Conn, object: &ObjectRef) -> Result<TableStatistics> {
+    if !metadata_statistics_safe(conn).await? {
         return Err(unsupported_level(
             "The MariaDB configuration may update statistics when reading metadata",
         ));

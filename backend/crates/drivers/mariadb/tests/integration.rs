@@ -2283,6 +2283,88 @@ async fn metadata_lists_tables_and_views_with_stable_pagination() {
 }
 
 #[tokio::test]
+async fn metadata_object_list_projects_only_real_page_properties() {
+    const TABLE: &str = "sqarvo_s24_list_table";
+    const VIEW: &str = "sqarvo_s24_list_view";
+    let Some(session) = session().await else {
+        return;
+    };
+    exec(&*session, &format!("DROP VIEW IF EXISTS {VIEW}")).await;
+    exec(&*session, &format!("DROP TABLE IF EXISTS {TABLE}")).await;
+    exec(
+        &*session,
+        &format!(
+            "CREATE TABLE {TABLE} (id INT PRIMARY KEY) ENGINE=MyISAM COMMENT='S24 catalog metadata'"
+        ),
+    )
+    .await;
+    exec(&*session, &format!("INSERT INTO {TABLE} VALUES (1), (2)")).await;
+    exec(
+        &*session,
+        &format!("CREATE VIEW {VIEW} AS SELECT id FROM {TABLE}"),
+    )
+    .await;
+
+    let provider = session.metadata().expect("MariaDB metadata");
+    let mut filter = sqarvo_driver_api::ObjectFilter {
+        name: Some(sqarvo_driver_api::NameMatch::Contains(
+            "sqarvo_s24_list_".into(),
+        )),
+        kinds: vec![ObjectKind::Table, ObjectKind::View],
+    };
+    let mut request = PageRequest {
+        page_size: 1,
+        page_token: None,
+    };
+    let ordinary = provider
+        .list_children_filtered(None, &filter, &request)
+        .await
+        .unwrap();
+    assert!(ordinary.items[0].list_metadata.is_none());
+    let projected = provider
+        .list_children_with_metadata(None, &filter, &request)
+        .await
+        .unwrap();
+    assert!(projected.capabilities.table_properties);
+    let table = &projected.page.items[0];
+    assert_eq!(table.display_name, TABLE);
+    let details = table.list_metadata.as_ref().expect("table metadata");
+    assert_eq!(details.comment.as_deref(), Some("S24 catalog metadata"));
+    assert!(details.created_at.is_some());
+    if projected.capabilities.table_statistics {
+        assert_eq!(details.row_count, Some(2));
+        assert!(details.row_count_exact);
+        assert!(details.size_bytes.is_some());
+    } else {
+        assert_eq!(details.row_count, None);
+        assert_eq!(details.size_bytes, None);
+        assert!(!details.row_count_exact);
+    }
+    assert_eq!(projected.page.next_page_token, ordinary.next_page_token);
+    request.page_token = projected.page.next_page_token;
+    let next = provider
+        .list_children_with_metadata(None, &filter, &request)
+        .await
+        .unwrap();
+    assert_eq!(next.page.items[0].display_name, VIEW);
+    assert!(next.page.items[0].list_metadata.is_none());
+
+    filter.name = Some(sqarvo_driver_api::NameMatch::Exact(
+        "sqarvo_s24_no_such_table".into(),
+    ));
+    request.page_token = None;
+    let empty = provider
+        .list_children_with_metadata(None, &filter, &request)
+        .await
+        .unwrap();
+    assert_eq!(empty.page.items, []);
+    assert_eq!(empty.capabilities, projected.capabilities);
+
+    exec(&*session, &format!("DROP VIEW {VIEW}")).await;
+    exec(&*session, &format!("DROP TABLE {TABLE}")).await;
+}
+
+#[tokio::test]
 async fn metadata_columns_keep_original_types_and_nullability() {
     let Some(session) = session().await else {
         return;

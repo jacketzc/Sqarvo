@@ -86,6 +86,27 @@ message ObjectNode {
   string display_name = 2;
   bool has_children = 3;
   string comment = 4;
+  // Batch properties attached to this node on an opt-in list request.
+  ObjectListMetadata list_metadata = 5;
+}
+
+message ObjectListMetadata {
+  // Missing values are unknown. A present zero is a real value.
+  optional uint64 row_count = 1;
+  bool row_count_exact = 2;
+  optional uint64 size_bytes = 3;
+  // Database-reported calendar timestamp text. No time zone is inferred.
+  optional string created_at = 4;
+  optional string modified_at = 5;
+  optional string comment = 6;
+}
+
+message ObjectListCapabilities {
+  // The requested scope supports batched creation time, modification time and
+  // comments for tables. Individual values can still be unknown.
+  bool table_properties = 1;
+  // The requested scope supports batched row counts and storage sizes for tables.
+  bool table_statistics = 2;
 }
 
 // 名称过滤（v0.2.2 追加，#81）。
@@ -135,11 +156,16 @@ message ListNodesRequest {
   // 名称 / 种类过滤（v0.2.2 追加）。未设置表示不过滤。
   // 服务端不得静默忽略非空过滤：驱动未实现下推时返回 `capability.unsupported`。
   NodeFilter filter = 3;
+  // Request optional batch properties for the returned page. This projection
+  // does not affect ordering, filtering or page tokens. Defaults to false.
+  bool include_list_metadata = 4;
 }
 
 message ListNodesResponse {
   repeated ObjectNode nodes = 1;
   sqarvo.common.v1.PageInfo page = 2;
+  // Present on opt-in responses, including empty pages. Older backends may omit it.
+  ObjectListCapabilities list_capabilities = 3;
 }
 
 message GetColumnsRequest {

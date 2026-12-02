@@ -41,9 +41,9 @@ use crate::proto::services::v1::{
     DdlSource as ProtoDdlSource, GetColumnsRequest, GetColumnsResponse, GetDdlRequest,
     GetDdlResponse, GetPrimaryKeyRequest, GetPrimaryKeyResponse, ListNodesRequest,
     ListNodesResponse, NodeFilter as ProtoNodeFilter, ObjectKind as ProtoObjectKind,
-    ObjectNode as ProtoObjectNode, ObjectRef as ProtoObjectRef,
-    PrimaryKeyColumn as ProtoPrimaryKeyColumn, metadata_service_server::MetadataService,
-    object_name_filter::Match as ProtoNameMatch,
+    ObjectListCapabilities, ObjectListMetadata, ObjectNode as ProtoObjectNode,
+    ObjectRef as ProtoObjectRef, PrimaryKeyColumn as ProtoPrimaryKeyColumn,
+    metadata_service_server::MetadataService, object_name_filter::Match as ProtoNameMatch,
 };
 use crate::services::mapping;
 
@@ -98,15 +98,31 @@ impl MetadataService for MetadataServiceImpl {
         // 元数据查询在会话执行锁内执行（#69）：与写入、浏览共用同一条连接。
         // 空过滤与 `list_children` 等价（SPI 约定），因此仍走原路径，避免让
         // 「没实现过滤」的驱动把普通浏览也一起拒掉。
-        let page = match filter {
-            Some(filter) if !filter.is_empty() => handle
-                .list_children_filtered(parent, &filter, &page_request)
+        let filter = filter.unwrap_or_default();
+        let (page, list_capabilities) = if request.include_list_metadata {
+            let listing = handle
+                .list_children_with_metadata(parent, &filter, &page_request)
                 .await
-                .map_err(to_status)?,
-            _ => handle
+                .map_err(to_status)?;
+            (
+                listing.page,
+                Some(ObjectListCapabilities {
+                    table_properties: listing.capabilities.table_properties,
+                    table_statistics: listing.capabilities.table_statistics,
+                }),
+            )
+        } else if filter.is_empty() {
+            let page = handle
                 .list_children(parent, &page_request)
                 .await
-                .map_err(to_status)?,
+                .map_err(to_status)?;
+            (page, None)
+        } else {
+            let page = handle
+                .list_children_filtered(parent, &filter, &page_request)
+                .await
+                .map_err(to_status)?;
+            (page, None)
         };
         Ok(Response::new(ListNodesResponse {
             nodes: page
@@ -115,6 +131,7 @@ impl MetadataService for MetadataServiceImpl {
                 .map(|node| node_to_proto(node, session_id))
                 .collect(),
             page: Some(page_info(&page)),
+            list_capabilities,
         }))
     }
 
@@ -352,6 +369,17 @@ fn node_to_proto(node: &ObjectNode, session_id: sqarvo_common::SessionId) -> Pro
         display_name: node.display_name.clone(),
         has_children: node.has_children,
         comment: node.comment.clone().unwrap_or_default(),
+        list_metadata: node
+            .list_metadata
+            .as_ref()
+            .map(|metadata| ObjectListMetadata {
+                row_count: metadata.row_count,
+                row_count_exact: metadata.row_count_exact,
+                size_bytes: metadata.size_bytes,
+                created_at: metadata.created_at.clone(),
+                modified_at: metadata.modified_at.clone(),
+                comment: metadata.comment.clone(),
+            }),
     }
 }
 

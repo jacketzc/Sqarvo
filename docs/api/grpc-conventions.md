@@ -171,7 +171,8 @@ token 来自端点描述文件（0600），详见 [本地 IPC](../architecture/l
   ⚠️ 这是本版实现取的读法：冻结的 `ObjectKind` 注释只写了「根 → 表/视图/序列」与
   「CATALOG → 表/视图/序列」，没有给「列出全部 Catalog」的独立表达方式；细节见 PR「待定」；
 - **子节点顺序**：先按种类（`ObjectKind` 声明顺序）、再按名字。v0.2.1 的纯字母序不再是契约，
-  客户端不要自己重排（会让分页顺序与 token 语义不一致）；
+  客户端按原始回执顺序消费 token；Objects 可以对已加载页的合并结果做本地投影和排序。
+- Objects 对象页通过 `ListNodesRequest.include_list_metadata` 读取同页批量属性。`ListNodesResponse.list_capabilities` 按作用域声明表属性和统计能力，`ObjectNode.list_metadata` 携带能力范围内的实际返回值。旧客户端默认沿用原来的对象树请求。SQLite 不提供这些表级批量属性。MariaDB 的表属性来自批量目录读取。统计在服务端允许安全读取时提供。MyISAM 报告精确行数，其他引擎的报告值以估算量标记。单个值缺失代表未知，视图条目不使用表统计。
 - 层级由 `ObjectKind` + `ObjectRef(catalog, schema, name)` 共同表达，展开规则写在
   `proto/services/v1/metadata.proto` 的 `ObjectKind` 注释里（CATALOG → SCHEMA/TABLE…，
   SCHEMA → TABLE/VIEW/…，TABLE → COLUMN/INDEX/TRIGGER，VIEW → COLUMN，其余为叶子）；

@@ -1196,6 +1196,7 @@ mod tests {
             display_name: "t".to_owned(),
             has_children: false,
             comment: String::new(),
+            list_metadata: None,
         };
         assert!(TableEntry::from_node(&node).is_none());
 

@@ -134,3 +134,57 @@ key = "objects_page.btn_retry"
 zh = "重试"
 en = "Retry"
 status = "done"
+
+[[entry]]
+key = "objects_page.columns"
+zh = "列显隐"
+en = "Column Visibility"
+status = "done"
+
+[[entry]]
+key = "objects_page.column_rows"
+zh = "行数"
+en = "Rows"
+status = "done"
+
+[[entry]]
+key = "objects_page.column_size"
+zh = "存储大小"
+en = "Storage size"
+status = "done"
+
+[[entry]]
+key = "objects_page.column_created"
+zh = "创建时间"
+en = "Created"
+status = "done"
+
+[[entry]]
+key = "objects_page.column_modified"
+zh = "修改时间"
+en = "Modified"
+status = "done"
+
+[[entry]]
+key = "objects_page.column_comment"
+zh = "备注"
+en = "Comment"
+status = "done"
+
+[[entry]]
+key = "objects_page.value_unknown"
+zh = "未知"
+en = "Unknown"
+status = "done"
+
+[[entry]]
+key = "objects_page.value_estimated"
+zh = "约 {count}"
+en = "About {count}"
+status = "done"
+
+[[entry]]
+key = "objects_page.value_size_bytes"
+zh = "{bytes} 字节"
+en = "{bytes} bytes"
+status = "done"

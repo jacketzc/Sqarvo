@@ -49,7 +49,7 @@ use crate::l10n;
 use crate::layout::{self, Gap, gap, metrics};
 use crate::proto::services::v1::ObjectRef;
 use crate::shell::{Shell, ShellHandlers, StatusBar, Toolbar, ToolbarTarget};
-use crate::tabs::KindShortcut;
+use crate::tabs::{KindShortcut, ObjectsSelection};
 use crate::theme;
 use crate::tree::{KindGroup, TreeCallbacks, TreeHealth, TreePanel, TreeSelection};
 use crate::workspace_context::{ActionTarget, TargetState, object_scope};
@@ -2389,6 +2389,32 @@ fn refresh_txn_hint(
     }
 }
 
+fn render_objects_selection(
+    inspector: &Rc<Inspector>,
+    tabs: &crate::tabs::TabSet,
+    selection: ObjectsSelection,
+) {
+    match selection {
+        ObjectsSelection::None => inspector.clear_objects_selection(),
+        ObjectsSelection::Multiple(count) => inspector.show_objects_selection_count(count),
+        ObjectsSelection::Single {
+            entry,
+            user_initiated,
+        } => {
+            let loaded = tabs.loaded_rows_for(&entry.reference);
+            let node = NodeView {
+                reference: entry.reference,
+                display_name: entry.display_name,
+                kind: entry.kind,
+                has_children: crate::backend::metadata::is_container(entry.kind),
+                comment: String::new(),
+                list_metadata: None,
+            };
+            inspector.show_objects_selection(node, loaded, user_initiated);
+        }
+    }
+}
+
 /// 当前标签的状态 → 状态栏 / 工具条 / `win.*` 动作。
 fn apply_tab_status(
     shell: &Rc<Shell>,
@@ -2658,11 +2684,14 @@ impl Workspace {
                 }
                 pinned.replace(Some(key));
                 match &pin {
-                    crate::tabs::TabPin::Tree => {
-                        if let Some(selection) = selection {
-                            (render_selection)(selection);
+                    crate::tabs::TabPin::Tree => match tabs.objects_selection() {
+                        ObjectsSelection::None => {
+                            if let Some(selection) = selection {
+                                (render_selection)(selection);
+                            }
                         }
-                    }
+                        selected => render_objects_selection(&inspector, &tabs, selected),
+                    },
                     crate::tabs::TabPin::Table { entry: Some(entry) } => {
                         let node = NodeView {
                             reference: entry.reference.clone(),
@@ -2670,6 +2699,7 @@ impl Workspace {
                             kind: entry.kind,
                             has_children: crate::backend::metadata::is_container(entry.kind),
                             comment: String::new(),
+                            list_metadata: None,
                         };
                         let loaded = tabs.loaded_rows_for(&entry.reference);
                         inspector.show_table_pinned(&tab_id, node, loaded);
@@ -3058,31 +3088,26 @@ impl Workspace {
             }));
         }
 
-        // `Objects` 页单击选中 → 信息面板（与树选中同一条语义）。
-        // 不反向改树的选中：树选中会驱动 `Objects` 页换作用域，形成「列表选中 → 树选中
-        // → 重拉列表」的回环，还会把用户正在浏览的位置跳走。
+        // List selection updates the Inspector without changing the navigation scope.
         {
-            let inspector = Rc::clone(&inspector);
-            let slot = Rc::clone(&tabs_slot);
-            let tree_for_hint = Rc::clone(&tree_slot);
-            tabs.set_objects_select(Rc::new(move |entry: TableEntry| {
-                let node = NodeView {
-                    reference: entry.reference.clone(),
-                    display_name: entry.display_name.clone(),
-                    kind: entry.kind,
-                    has_children: crate::backend::metadata::is_container(entry.kind),
-                    comment: String::new(),
+            let inspector = Rc::downgrade(&inspector);
+            let tab_ref = Rc::downgrade(&tabs);
+            let tree_for_hint = Rc::downgrade(&tree_slot);
+            let tabs_for_hint = Rc::downgrade(&tabs_slot);
+            tabs.set_objects_select(Rc::new(move |selection| {
+                let (Some(inspector), Some(tabs)) = (inspector.upgrade(), tab_ref.upgrade()) else {
+                    return;
                 };
-                let (tab_id, loaded) = match slot.borrow().as_ref() {
-                    Some(tabs) => (
-                        tabs.current_id()
-                            .unwrap_or_else(|| crate::tabs::OBJECTS_TAB_ID.to_owned()),
-                        tabs.loaded_rows_for(&node.reference),
-                    ),
-                    None => (crate::tabs::OBJECTS_TAB_ID.to_owned(), None),
-                };
-                inspector.show_object(node, None, loaded, &tab_id);
-                refresh_txn_hint(&inspector, &tree_for_hint, &slot);
+                if tabs.current_id().as_deref() == Some(crate::tabs::OBJECTS_TAB_ID) {
+                    let single = matches!(&selection, ObjectsSelection::Single { .. });
+                    render_objects_selection(&inspector, &tabs, selection);
+                    if single
+                        && let (Some(tree), Some(slot)) =
+                            (tree_for_hint.upgrade(), tabs_for_hint.upgrade())
+                    {
+                        refresh_txn_hint(&inspector, &tree, &slot);
+                    }
+                }
             }));
         }
 
@@ -6706,6 +6731,7 @@ mod tests {
             kind,
             has_children: true,
             comment: String::new(),
+            list_metadata: None,
         }
     }
 

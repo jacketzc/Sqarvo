@@ -7,7 +7,7 @@
 
 前端状态（源：[frontend/platforms.toml](../../frontend/platforms.toml)）：Linux Active、Windows Rewriting、macOS Planned。同步列仅显示 Active 平台。
 
-共 265 个组件 / 11 个功能区。同步列：`done` 已实现并按本规范核对过，
+共 266 个组件 / 11 个功能区。同步列：`done` 已实现并按本规范核对过，
 `partial` 部分实现（差异见组件明细的「平台」），`—` 未实现，`na` 该平台不做，
 `blocked` 平台能力做不到；`已清` / `待清` 只用于退役组件，是该端「代码删了 / 界面隐藏了」
 与「还留着」的清理进度（见文末「待清理」）。旧平台的实现描述仅供历史参考。
@@ -1343,7 +1343,7 @@ kind `container` · status `active` · parent `inspector`
 kind `container` · status `active` · parent `inspector`
 
 - 样式：槽位 `inspector`；尺寸 `gap_sm`、`gap_none`
-- 同步：Linux done（§6 选中表 / 视图；inspector.rs::show_object 的 Table 分支）
+- 同步：Linux done（test_15_refresh_regressions.py：主动单选显示真实 DDL，多选显示数量，筛选、全选和 Esc 零元数据请求。test_14_inspector_no_cache.py::test_fast_a_b_a_switch_keeps_the_last_request 验证真实预览的请求归属。）
 - 实现备注：标题 = 对象名、副标题 = 对象种类；标题 tooltip 给完整路径。顶部固定出现切换条，默认落在 DDL 页；两页共用一个 stack，同一时刻只有一页可见。只切面板内的页，不改标签与树的选中。对象名与种类来自选中节点，不等 GetDdl / GetColumns 返回：切换期间面板不会先空一下。序列 / 函数 / 过程 / 类型没有表信息页：只显示 DDL 正文一页，切换条整条隐藏（不是出现切换条却点不动）。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
@@ -1351,6 +1351,7 @@ kind `container` · status `active` · parent `inspector`
 | load | 选中表 / 视图 / 物化视图 | 标题 = 对象名、副标题 = 种类；显示 [DDL] / [表信息] 切换条，按当前标签记住的页恢复（默认 DDL） | `src/inspector.rs:665、src/inspector.rs:691` |
 | load | 切换标签（看的还是同一个对象） | 只换「表页选择」的记忆键，按新标签记住的页恢复 DDL / 表信息并按该页重新查库；不重建标签 | `src/inspector.rs:878、src/inspector.rs:924` |
 | load | 选中序列 / 函数 / 过程 / 类型（有 DDL 的种类） | 标题 = 对象名、副标题 = 种类（标题 tooltip 给完整路径）；只显示 DDL 正文一页，不出现 [DDL] / [表信息] 切换条，也没有表信息页 | `src/inspector.rs:675、src/inspector.rs:732、src/inspector.rs:735` |
+| load | 在 Objects 页选择对象 | 主动单选使用单对象预览；多选只显示选中数量。筛选、排序、分页和程序化恢复选择时沿用有效预览或显示当前单一身份，无逐对象读取。 | `src/inspector.rs::Inspector::show_objects_selection、Inspector::show_objects_selection_count` |
 
 ### `inspector.pane_switch` [DDL] / [表信息] 切换条
 
@@ -2115,6 +2116,7 @@ kind `item` · status `active` · parent `object_tree.search`
 | `objects_page.tab` | 　固定页页签（pinned，无关闭按钮） | control | active | done |
 | `objects_page.filter` | 　Objects 检索框 | control | active | done |
 | `objects_page.table` | 　三列表格（行号 · 表名 · 类型） | container | active | done |
+| `objects_page.table.columns` | 　　列显隐 | control | active | done |
 | `objects_page.table.row` | 　　行模板（行号 · 图标 + 名称 · 类型） | row | active | done |
 | `objects_page.table.row.menu` | 　　　对象行菜单 | container | active | done |
 | `objects_page.table.row.menu.open` | 　　　　打开 | control | active | done |
@@ -2159,11 +2161,11 @@ kind `control` · status `active` · parent `objects_page`
 - 无障碍：可访问名「筛选对象…」；Tab 页首可聚焦，随后可进入列表
 - 原生控件：gtk:GtkSearchEntry
 - 同步：Linux done（test_15_refresh_regressions.py::test_objects_filter_at_each_density_in_narrow_workspace：三档窄窗下可聚焦、过滤、清词，业务 RPC 增量为零。test_objects_filter_keeps_selection_and_scope_local 覆盖选中变化、方向键入列表及 Ctrl+F 与 Ctrl+Shift+F 的聚焦分流。test_objects_filter_is_not_restored_at_startup：同一配置重启检索词为空。）
-- 实现备注：Linux 与导航检索共用原生搜索框的字号、内距、图标尺寸、圆角与背景规则。Linux 搜索框在页首右侧按自然高度居中，objects_filter_width 同时是首选宽度和上限。工作区变窄时可收至 objects_filter_min_width。
+- 实现备注：Linux 与导航检索共用原生搜索框的字号、内距、图标尺寸、圆角与背景规则。Linux 搜索框在页首右侧按自然高度居中，objects_filter_width 同时是首选宽度和上限。工作区变窄时可收至 objects_filter_min_width。可见的列显隐按钮紧邻检索框。页首增宽时由标题区吸收空余宽度，控件测量与上次窗口分配独立。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| load | Objects 固定页活动 | 页首右侧显示检索框，列表独立滚动。非空时提供原生清除入口。 | `src/tabs.rs::ObjectsPage::new` |
+| load | Objects 固定页活动 | 页首右侧显示检索框及可用的列显隐按钮，列表独立滚动。非空时提供原生清除入口。 | `src/tabs.rs::ObjectsPage::new` |
 | key 文本输入 | 输入、改词或删除关键词 | 按对象名称做不区分大小写的普通子串匹配。当前范围的所有已加载页应用同一条件，继承原序、保留源行和分页 token。过滤和由此产生的选中变化发出零业务 RPC，导航选择和其他工作区绑定保持原样。 | `src/tabs.rs::ObjectsPage::apply_filter` |
 | click | 检索词非空 | 原生清除入口恢复全部已加载行与原顺序，业务 RPC 增量为零。 | `src/tabs.rs::ObjectsPage::apply_filter` |
 | key Ctrl+Shift+F | Objects 固定页活动 | 聚焦检索框。Ctrl+F 继续聚焦导航搜索。 | `src/ui.rs（win.focus-objects-filter）` |
@@ -2175,22 +2177,39 @@ kind `control` · status `active` · parent `objects_page`
 kind `container` · status `active` · parent `objects_page`
 
 - 样式：槽位 `workspace.content`；尺寸 `table_grid_row_height`、`table_grid_header_height`、`table_grid_font`、`table_grid_cell_padding`、`table_grid_line`、`table_grid_row_number_width`、`column_width`、`gap_xl`、`font_weight_title`；颜色 `theme_bg_color`、`theme_fg_color`、`sqarvo_data_grid_line`
-- 无障碍：可访问名「对象列表」；Tab 可聚焦；Tab 进入后 ↑ / ↓ 移动选中
+- 无障碍：可访问名「对象列表」；Tab 可聚焦；Tab 进入后用方向键访问对象
 - 原生控件：gtk:GtkColumnView
 - 自绘：WinUI 3 没有等价的列式表格控件：GridView 不支持「虚拟化 + 可拖列宽 + 行号列」三者组合，ItemsControl 的虚拟化不带列宽状态；这里按 Linux 同口径自绘虚拟化三列表格（§7.1）。
-- 同步：Linux done（test_15_refresh_regressions.py::test_objects_filter_at_each_density_in_narrow_workspace：三档窄窗可访问三列表头和过滤后的对象。test_objects_filter_manual_pagination_and_retry 覆盖分页、失败与重试；test_objects_row_selection_does_not_reload 覆盖选中后列表保持及准确 Inspector。既有 test_sql_editor_ddl_refreshes_objects_on_reentry 和 test_16_workspace_context.py 覆盖重入刷新及跨连接。）
-- 实现备注：GtkColumnView + GtkSingleSelection：autoselect(false)、can_unselect(true) —— 进页不自动选中首行，选中是用户的动作、也是信息面板的输入。列序固定「行号 → 表名 → 类型」，set_reorderable(false)：拖不乱；表头文本就是这三个词，单行。行号列使用 table_grid_row_number_width，固定且不可拖；表名列扩展、可拖，初值 column_width；类型列沿用 OBJECTS_KIND_COLUMN_WIDTH。Linux 复用 S11 网格的背景、行高、表头、字体、内距、分隔线和选中态。网格无独立外框，沿用页面根容器的 gap_xl 左右边距，与页首及统计信息对齐。横竖滚动条常驻可见（overlay_scrolling(false)）：把「表名」拖宽后仍能滚回行号列。换密度档时只重设行号 / 表名两列宽度（reapply_tier），不重建列表、不重发请求。
+- 同步：Linux done（test_15_refresh_regressions.py::test_objects_sorted_visible_row_selection_and_inspector：本地排序、选择、刷新、Enter 与 RPC 增量。test_objects_filter_at_each_density_in_narrow_workspace 验证三档检索。test_38_objects_width.py 验证原生列头拖动和双击适配。）
+- 实现备注：GtkColumnView 复用公共网格呈现与 Rows 选择语义。初次加载和切换作用域时从空选择开始。选择以浏览会话、库、Schema、类型及名称核对。默认列序「行号 → 表名 → 类型」，列顺序固定。驱动按作用域支持的可选元数据列位于默认列后方。行号列使用 table_grid_row_number_width，固定且不可拖；表名列扩展、可拖，初值 column_width；类型列沿用 OBJECTS_KIND_COLUMN_WIDTH。Linux 复用 S11 网格的背景、行高、表头、字体、内距、分隔线和选中态。网格无独立外框，沿用页面根容器的 gap_xl 左右边距，与页首及统计信息对齐。横竖滚动条常驻可见（overlay_scrolling(false)）：把「表名」拖宽后仍能滚回行号列。切换密度时按当前档恢复列宽，保留列显隐、对象与选择，本地操作零额外 RPC。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| key ↑ / ↓ | 表格有焦点且已有行 | 移动选中（SingleSelection 默认行为）；选中变化与单击同效 —— 同步右侧信息面板 | `src/tabs.rs:680、src/tabs.rs:917` |
-| key Enter | 有选中行 | 等同于双击：打开该表的数据标签（同一个 activate 信号，同一张表复用已有标签） | `src/tabs.rs:938、src/tabs.rs:1779` |
+| key ↑ / ↓ | 表格有焦点且已有行 | 移动网格焦点或选择，主动单选更新右侧信息面板 | `src/tabs/objects_grid.rs::ObjectsPage::install_grid_input` |
+| key Enter | 恰有一个可见的选中对象 | 打开或复用该对象的数据标签；多选时保持当前页面。 | `src/tabs/objects_grid.rs::ObjectsPage::install_grid_input` |
 | load | 单击库、Schema 或表分类正文，或主动点击 Tables 入口 | 列出该库的表（filter.kinds=[TABLE]）；页面自己请求，树没展开过也能看到完整列表 | `src/ui.rs:1346、src/ui.rs:1357、src/ui.rs:2093` |
 | load | 单击 Views 分组正文，或主动点击 Views 入口 | 列出该库的视图（[VIEW, MATERIALIZED_VIEW]） | `src/ui.rs:1354、src/ui.rs:1360、src/ui.rs:1366` |
 | load | 只选择连接、具体对象、辅助行或显式清除选择 | 维持已有的 Objects 浏览范围。单纯选择、程序化定位或重建不派发列表请求 | `src/ui.rs:1377、src/tabs.rs:1016` |
 | load | 重复主动浏览已加载的同一个库或 Schema 及分类 | 有效范围沿用已加载行、检索词与选中项。在途的相同请求不会叠加。 | `src/tabs.rs:1035、src/tabs.rs:1047、src/tabs.rs:1050` |
-| load | 从别的标签切回本页 | 保留有效列表与检索。非结果集 SQL（含提交、回滚）或已执行部分语句的失败脚本可能使同连接的元数据失效。重新进入时请求该范围的首页，在途时复用，成功后清除待刷新标记。右侧信息面板仍按现有工作区和导航契约更新。 | `src/tabs.rs::TabSet::enter_objects、TabSet::route_query` |
-| key F5 | 当前页是 Objects | 强制重查当前范围第一页并保留检索词。成功后替换数据；旧分页响应按请求代次丢弃。对象树与 Inspector 沿用 F5 原有刷新路径。 | `src/ui.rs::Workspace::refresh、src/tabs.rs::ObjectsPage::reload` |
+| load | 从别的标签切回本页 | 保留有效列表、检索及仍可见的选择。非结果集 SQL（含提交、回滚）或已执行部分语句的失败脚本可能使同连接的元数据失效。重新进入时请求该范围的首页，在途时复用，成功后清除待刷新标记。右侧信息面板仍按现有工作区和导航契约更新。 | `src/tabs.rs::TabSet::enter_objects、TabSet::route_query` |
+| key F5 | 当前页是 Objects | 强制重查当前范围第一页并保留检索词。成功后替换数据，选择与当前可见完整身份取交集。旧分页响应按请求代次丢弃。对象树与 Inspector 沿用 F5 原有刷新路径。 | `src/ui.rs::Workspace::refresh、src/tabs.rs::ObjectsPage::reload` |
+| click | 单击名称或类型列头 | 对当前已加载对象做本地排序。保留选择身份与手动分页，标题排序不派发请求。 | `src/tabs.rs::ObjectsPage` |
+| key Ctrl+A / Esc | 网格有焦点 | Ctrl+A 选择当前筛选后全部已加载对象；Esc 清除选择。搜索框内 Esc 沿用清词。 | `src/tabs.rs::ObjectsPage` |
+
+### `objects_page.table.columns` 列显隐
+
+kind `control` · status `active` · parent `objects_page.table`
+
+- 样式：槽位 `workspace.content`；尺寸 `gap_md`
+- 无障碍：可访问名「列显隐」
+- 图标：`action.columns`
+- 原生控件：gtk:GtkMenuButton + GtkPopover + GtkCheckButton
+- 同步：Linux done（test_15_refresh_regressions.py::test_objects_columns_at_each_density_and_theme：三档、深浅主题、SQLite 能力及零 RPC。s24_mariadb_objects_probe.py：实库可选属性、估算行数、跨库选中身份、真实视图分类和专注模式缩窗后弹层可达。）
+- 实现备注：行号与名称固定可见。类型默认可见，可在原生弹层切换。存在同页批量能力时提供行数、存储大小、创建时间、修改时间和备注。未知属性显示「未知」，估算行数标注「约」。可选属性列初始隐藏。按钮位于页首检索框旁，间距来自 gap_md。弹层应用数据表的紧凑主题和交互语义。显隐、列宽拖动与双击适配使用已加载数据。
+
+| 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
+|---|---|---|---|
+| click | 正在浏览对象列表 | 切换可用列的本地显隐，不请求数据库。 | `src/tabs.rs::ObjectsPage` |
 
 ### `objects_page.table.row` 行模板（行号 · 图标 + 名称 · 类型）
 
@@ -2198,13 +2217,13 @@ kind `row` · status `active` · parent `objects_page.table`
 
 - 样式：槽位 `workspace.content`；尺寸 `table_grid_row_height`、`table_grid_cell_padding`、`table_grid_line`、`gap_md`、`icon_box`；颜色 `sqarvo_brand_soft`、`sqarvo_brand_on_soft`、`accent_bg_color`、`accent_fg_color`；状态 hover=`sqarvo_brand_soft`、selected=`sqarvo_brand_soft`
 - 无障碍：可访问名「（行内容：行号 + 对象名 + 种类）」
-- 同步：Linux done（test_15_refresh_regressions.py：主动选择触发正确 Inspector DDL；过滤导致选中位移或消失的请求增量为零；双击打开匹配资源。）
+- 同步：Linux done（test_15_refresh_regressions.py：鼠标、Ctrl、Shift、Ctrl+A、Esc、双击和 Enter。主动单选显示准确 DDL，多选、筛选、排序与程序化收缩的请求增量为零。）
 - 实现备注：Linux 沿用 S11 网格的悬停与选中状态，高对比度使用系统强调色与对应前景。行只由可见行创建控件（GtkColumnView 虚拟化），几百行也不卡主线程；模型里只放数据。S11 网格的单元格上下内距为零，左右内距由 table_grid_cell_padding 提供。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| click | 行存在 | 用户选中可沿用 Inspector 预览请求；导航选择和当前范围保持。投影变动后的行位置只用于定位可见行，预览使用行的完整资源引用。 | `src/tabs.rs:917、src/tabs.rs:1011` |
-| double_click | 行存在 | 使用命中可见行的完整资源身份打开或复用数据标签（GtkColumnView::activate → open_table）。 | `src/tabs.rs:938、src/tabs.rs:1824` |
+| click | 行存在 | 单击整行，Ctrl 切换当前行，Shift 选择当前排序中从锚点到目标的可见行。主动单选可沿用 Inspector 预览，多选只显示数量。 | `src/tabs/objects_grid.rs::ObjectsPage::select_row` |
+| double_click | 行存在 | 使用当前唯一选中且命中的可见对象身份打开或复用数据标签。 | `src/tabs/objects_grid.rs::ObjectsPage::install_grid_input` |
 | hover | 行存在 | 使用 S11 网格的悬停底色，已选中的行保留网格的选中状态。 | `src/theme.rs::stylesheet_for` |
 
 ### `objects_page.table.row.menu` 对象行菜单
@@ -2213,22 +2232,22 @@ kind `container` · status `active` · parent `objects_page.table.row`
 
 - 无障碍：可访问名「（对象行的操作菜单）」
 - 原生控件：gtk:GtkPopoverMenu
-- 同步：Linux done（tests/ui/linux/test_15_refresh_regressions.py::test_objects_filter_keeps_selection_and_scope_local：鼠标右键定位已过滤行，打开菜单后改词仍使用此前捕获的资源。）
+- 同步：Linux done（tests/ui/linux/test_15_refresh_regressions.py::test_objects_filter_keeps_selection_and_scope_local：鼠标右键定位已过滤行，改词隐藏目标时旧菜单动作失效，RPC 增量为零。）
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| right_click | 可见对象行 | 捕获点击行的对象引用和作用域请求代次，打开对象菜单。 | `src/tabs.rs::ObjectsPage::open_row_menu` |
+| right_click | 可见对象行 | 右键未选中对象时改为单选。右键已选对象保留选择。存在唯一可见选中对象时打开既有对象菜单。 | `src/tabs.rs::ObjectsPage::open_row_menu` |
 
 ### `objects_page.table.row.menu.open` 打开
 
 kind `control` · status `active` · parent `objects_page.table.row.menu`
 
 - 无障碍：可访问名「打开」
-- 同步：Linux done（tests/ui/linux/test_16_workspace_context.py::test_navigation_target_and_clear_selection：过滤后右键打开 A 的同名资源、双击打开 B 的同名资源。）
+- 同步：Linux done（tests/ui/linux/test_16_workspace_context.py::test_navigation_target_and_clear_selection：过滤后右键打开 A 的同名资源、双击打开 B 的同名资源；test_objects_filter_keeps_selection_and_scope_local 验证不可打开已隐去目标。）
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| click | 对象菜单打开 | 沿用数据标签打开命令，使用菜单打开时捕获的对象身份。浏览范围或请求代次失效后旧菜单动作失效。 | `src/tabs.rs::ObjectsPage::open_row_menu、TabSet::open_table` |
+| click | 对象菜单打开 | 沿用数据标签打开命令，使用菜单打开时捕获的对象身份。打开前核对范围、请求代次与当前可见选择。 | `src/tabs.rs::ObjectsPage::open_row_menu、TabSet::open_table` |
 
 ### `objects_page.table.row.number` 行号格
 
@@ -2289,7 +2308,7 @@ kind `control` · status `active` · parent `objects_page`
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| click | 按钮可见（还有下一页） | 按当前范围和分页 token 读取下一页或重试失败页。续页成功后应用当前过滤并追加。在途同一 token 只提交一次。即使没有匹配，仍可使用适用的分页或重试入口。 | `src/tabs.rs::ObjectsPage::load` |
+| click | 按钮可见（还有下一页） | 按当前范围和分页 token 读取下一页或重试失败页。续页成功后追加数据并应用当前过滤和排序。在途同一 token 只提交一次。即使没有匹配，仍可使用适用的分页或重试入口。 | `src/tabs.rs::ObjectsPage::load` |
 | load | 首页或续页返回 | 成功时按是否还有下一页显示或隐藏；失败时保留重试入口。后到的旧范围或旧代次响应不更新当前列表。 | `src/tabs.rs::ObjectsPage::finish_page` |
 
 ### `objects_page.empty` 空态页
@@ -2770,7 +2789,7 @@ kind `container` · status `active` · parent `shell`
 
 - 样式：尺寸 `workspace_target_width`、`workspace_target_height`、`panel_handle`、`panel_recovery`、`sidebar_width`、`sidebar_min`、`sidebar_max`、`inspector_width`、`inspector_min`、`inspector_max`；颜色 `window_bg_color`、`sqarvo_separator`
 - 原生控件：gtk:GtkPaned
-- 同步：Linux done（test_10_layout.py 自动折叠恢复、两侧拖拽及双击、偏好持久化，活动事务与未保存编辑下 gRPC 派发计数零增加；layout 单测覆盖精确阈值。test_15_refresh_regressions.py 复验同一导航选择、Objects 范围、标题和业务 RPC 计数，证据 tests/ui/linux/results/run.zZWok5oY/report.json。 tests/ui/linux/results/run.9ME2GefI/report.json 收尾用例覆盖隐藏侧栏后的焦点转移、主动隐藏后扩宽、事务与 Objects 的业务 RPC 计数。 tests/ui/linux/results/run.FlRhTuGR/report.json）
+- 同步：Linux done（test_10_layout.py 自动折叠恢复、两侧拖拽及双击、偏好持久化，活动事务与未保存编辑下 gRPC 派发计数零增加；layout 单测覆盖精确阈值。test_15_refresh_regressions.py 复验同一导航选择、Objects 范围、标题和业务 RPC 计数，证据 tests/ui/linux/results/run.zZWok5oY/report.json。 tests/ui/linux/results/run.9ME2GefI/report.json 收尾用例覆盖隐藏侧栏后的焦点转移、主动隐藏后扩宽、事务与 Objects 的业务 RPC 计数。 tests/ui/linux/results/run.FlRhTuGR/report.json。 s24_mariadb_objects_probe.py 覆盖启用可选列后两侧布局入口、实际缩窗和恢复可访问区域。）
 - 实现备注：左中把手以窗口底色衔接标签栏，由分隔 token 绘制居中线。首选宽度和主动显示偏好持久化。实际分配和运行期专注、优先请求及折叠历史不落盘。优先留出中央目标宽度。先缩右再隐藏右，再缩左再隐藏左。仅可见侧栏占用把手，自动恢复须满足恢复余量。主动展开自动折叠栏时给予临时优先，必要时隐藏另一侧；重新容纳两侧时恢复正常优先级。显隐即时生效，保留导航选择、Objects 范围、会话、编辑与事务。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |

@@ -4411,6 +4411,7 @@ impl TreePanel {
                 kind,
                 has_children: false,
                 comment: String::new(),
+                list_metadata: None,
             };
             self.reveal_object(key, node);
         } else if let Some(row) = self.connection_row(&key) {
@@ -5570,6 +5571,7 @@ mod tests {
             kind,
             has_children: matches!(kind, ObjectKind::Catalog | ObjectKind::Schema),
             comment: String::new(),
+            list_metadata: None,
         }
     }
 
@@ -5618,6 +5620,7 @@ mod tests {
                     next_page_token: String::new(),
                     total_size: 1,
                     truncated: false,
+                    list_capabilities: Default::default(),
                 })
             };
             panel.finish_catalog_list("old", "old-session", "remote", old_generation, page());
@@ -5656,6 +5659,7 @@ mod tests {
                     next_page_token: String::new(),
                     total_size: 1,
                     truncated: false,
+                    list_capabilities: Default::default(),
                 })
             };
             let generation = panel.search_generation.get();
@@ -5776,6 +5780,7 @@ mod tests {
                     next_page_token: next.to_owned(),
                     total_size: 0,
                     truncated,
+                    list_capabilities: Default::default(),
                 })
             };
             panel.finish_page(id, true, page("next", true));
@@ -5845,6 +5850,7 @@ mod tests {
                     next_page_token: String::new(),
                     total_size: 0,
                     truncated: false,
+                    list_capabilities: Default::default(),
                 }),
             );
             assert!(matches!(note(0), Some(Row::Note(row)) if row.kind == NoteKind::Empty));
