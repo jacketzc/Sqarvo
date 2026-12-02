@@ -118,4 +118,9 @@ message GetSessionContextResponse {
   // 服务端实际生效的库；空串表示这条会话没有默认库——不得用连接配置里的值顶替。
   string default_catalog = 3;
   CatalogKind catalog_kind = 4;
+  // Native session SQL mode, read on the physical session. Unset if unavailable
+  // or unsuitable for source analysis. A present empty value is the native empty mode.
+  optional string sql_mode = 5;
+  // Physical session transaction state. Unset means the state was not observed.
+  optional bool transaction_open = 6;
 }

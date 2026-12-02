@@ -242,6 +242,11 @@ pub struct SessionContext {
     pub default_catalog: Option<String>,
     /// 「库」这一层叫什么。
     pub catalog_kind: CatalogKind,
+    /// Native SQL mode for source analysis, when observed on this physical session.
+    /// An empty string represents a confirmed empty mode.
+    pub sql_mode: Option<String>,
+    /// Whether the physical session has an open transaction, when observed.
+    pub transaction_open: Option<bool>,
 }
 
 /// 单次执行请求。

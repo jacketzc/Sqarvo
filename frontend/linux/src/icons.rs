@@ -66,16 +66,60 @@ pub(crate) fn detail_toggle(tier: layout::Tier) -> &'static str {
     }
 }
 
+pub(crate) const QUERY_LAYOUT_SPLIT: [&str; 3] = [
+    "sqarvo-phase3-layout-split-16-symbolic",
+    "sqarvo-phase3-layout-split-20-symbolic",
+    "sqarvo-phase3-layout-split-24-symbolic",
+];
+pub(crate) const QUERY_LAYOUT_EDITOR: [&str; 3] = [
+    "sqarvo-phase3-focus-editor-16-symbolic",
+    "sqarvo-phase3-focus-editor-20-symbolic",
+    "sqarvo-phase3-focus-editor-24-symbolic",
+];
+pub(crate) const QUERY_LAYOUT_RESULTS: [&str; 3] = [
+    "sqarvo-phase3-focus-results-16-symbolic",
+    "sqarvo-phase3-focus-results-20-symbolic",
+    "sqarvo-phase3-focus-results-24-symbolic",
+];
+
 /// Each density uses the approved query layout artwork at its native size.
-pub(crate) fn apply_query_layout_icon(image: &gtk::Image) {
+pub(crate) fn apply_query_layout_icon(image: &gtk::Image, names: [&str; 3]) {
     let tier = layout::current_tier();
-    let icon = match tier {
-        layout::Tier::Compact => "sqarvo-phase3-layout-split-16-symbolic",
-        layout::Tier::Comfortable => "sqarvo-phase3-layout-split-20-symbolic",
-        layout::Tier::Large => "sqarvo-phase3-layout-split-24-symbolic",
+    let [compact, comfortable, large] = names;
+    let name = match tier {
+        layout::Tier::Compact => compact,
+        layout::Tier::Comfortable => comfortable,
+        layout::Tier::Large => large,
     };
-    image.set_icon_name(Some(icon));
-    image.set_pixel_size(layout::Metrics::for_tier(tier).icon_box);
+    image.set_icon_name(Some(name));
+    image.set_pixel_size(layout::metrics().icon_box);
+}
+
+/// The toolbar uses the official Execute and More artwork for each density.
+pub(crate) fn query_toolbar_icons(tier: layout::Tier) -> (&'static str, &'static str) {
+    match tier {
+        layout::Tier::Compact => (
+            "sqarvo-phase3-execute-16-symbolic",
+            "sqarvo-phase3-more-16-symbolic",
+        ),
+        layout::Tier::Comfortable => (
+            "sqarvo-phase3-execute-20-symbolic",
+            "sqarvo-phase3-more-20-symbolic",
+        ),
+        layout::Tier::Large => (
+            "sqarvo-phase3-execute-24-symbolic",
+            "sqarvo-phase3-more-24-symbolic",
+        ),
+    }
+}
+
+/// Formatting uses the original Phase 3 glyph for the active density.
+pub(crate) fn query_format_icon(tier: layout::Tier) -> &'static str {
+    match tier {
+        layout::Tier::Compact => "sqarvo-phase3-format-16-symbolic",
+        layout::Tier::Comfortable => "sqarvo-phase3-format-20-symbolic",
+        layout::Tier::Large => "sqarvo-phase3-format-24-symbolic",
+    }
 }
 
 /// 「第一页」`|<`（自有图标）：主题的 `go-first-symbolic` 是 `«`，与「上一页」的 `‹`

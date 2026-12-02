@@ -305,6 +305,15 @@ token 来自端点描述文件（0600），详见 [本地 IPC](../architecture/l
 - 显示与请求分离：客户端刷新 `GetSessionContext` 只更新显示，不改写标签请求用的 `catalog`。
   否则用户自己在 SQL 里写的 `USE` 会把标签状态来回拉扯。
 
+`GetSessionContextResponse.sql_mode`（可选字段 5）是 MariaDB 驱动在同一条物理会话上读取的
+实际 `@@SESSION.sql_mode`。存在但为空表示服务器确认没有模式标志。旧服务端、不提供模式的驱动、
+无法读取模式或客户端字符集无法可靠分析时省略字段，仍可报告实际库。执行当前语句前读取该值，
+模式无法确认或超出分析库支持范围时拒绝该入口。全文和选区仍按原文提交。
+
+`GetSessionContextResponse.transaction_open`（可选字段 6）表示同一条物理会话的事务状态。
+SQLite 读取引擎 autocommit 标志，MariaDB 读取 `@@SESSION.in_transaction`。字段缺失表示
+状态未知，`false` 表示已确认没有打开的事务。客户端可以据此保护由编辑器中 SQL 发起的事务。
+
 ## 列元数据的存在性语义
 
 `common.v1.ColumnMeta` 的扩展字段（`default_value` / `character_set` / `collation`）

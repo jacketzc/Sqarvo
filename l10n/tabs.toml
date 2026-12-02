@@ -1308,6 +1308,12 @@ en = "Close panel"
 status = "done"
 
 [[entry]]
+key = "tabs.assist_advanced"
+zh = "高级搜索选项"
+en = "Advanced search options"
+status = "done"
+
+[[entry]]
 key = "tabs.assist_regex_error"
 zh = "正则错误 · {error}"
 en = "Regex error · {error}"
@@ -1413,4 +1419,166 @@ status = "done"
 key = "tabs.query_completion_alias"
 zh = "别名"
 en = "Alias"
+status = "done"
+
+[[entry]]
+key = "tabs.query_scope_menu"
+zh = "执行范围"
+en = "Execution scope"
+status = "done"
+
+[[entry]]
+key = "tabs.query_scope_smart"
+zh = "智能执行"
+en = "Smart Execute"
+status = "done"
+
+[[entry]]
+key = "tabs.query_scope_full"
+zh = "执行全文"
+en = "Execute All"
+status = "done"
+
+[[entry]]
+key = "tabs.query_scope_selection"
+zh = "执行选区"
+en = "Execute Selection"
+status = "done"
+
+[[entry]]
+key = "tabs.query_scope_current"
+zh = "执行当前语句"
+en = "Execute Current Statement"
+status = "done"
+
+[[entry]]
+key = "tabs.query_stop"
+zh = "停止执行"
+en = "Stop Execution"
+status = "done"
+
+[[entry]]
+key = "tabs.query_stop_idle"
+zh = "当前没有正在执行的查询"
+en = "No query is running"
+status = "done"
+
+[[entry]]
+key = "tabs.query_more_edit"
+zh = "更多编辑操作"
+en = "More Editing Actions"
+status = "done"
+
+[[entry]]
+key = "tabs.query_edit_undo"
+zh = "撤销"
+en = "Undo"
+status = "done"
+
+[[entry]]
+key = "tabs.query_edit_redo"
+zh = "重做"
+en = "Redo"
+status = "done"
+
+[[entry]]
+key = "tabs.query_edit_undo_empty"
+zh = "没有可撤销的编辑"
+en = "No edits to undo"
+status = "done"
+
+[[entry]]
+key = "tabs.query_edit_redo_empty"
+zh = "没有可重做的编辑"
+en = "No edits to redo"
+status = "done"
+
+[[entry]]
+key = "tabs.query_edit_find"
+zh = "查找"
+en = "Find"
+status = "done"
+
+[[entry]]
+key = "tabs.query_edit_replace"
+zh = "查找替换"
+en = "Find and Replace"
+status = "done"
+
+[[entry]]
+key = "tabs.query_edit_go_to_line"
+zh = "跳转到行"
+en = "Go to Line"
+status = "done"
+
+[[entry]]
+key = "tabs.query_edit_toggle_comment"
+zh = "切换行注释"
+en = "Toggle Line Comment"
+status = "done"
+
+[[entry]]
+key = "tabs.query_edit_show_editor"
+zh = "先恢复编辑器"
+en = "Show the editor first"
+status = "done"
+
+[[entry]]
+key = "tabs.query_state_cancelling"
+zh = "正在取消查询…"
+en = "Cancelling query…"
+status = "done"
+
+[[entry]]
+key = "tabs.query_state_cancel_unconfirmed"
+zh = "查询取消尚未确认"
+en = "Query cancellation is unconfirmed"
+status = "done"
+
+[[entry]]
+key = "tabs.query_execute_current_unavailable"
+zh = "无法可靠识别当前语句的范围"
+en = "The current statement's range cannot be determined safely"
+status = "done"
+
+[[entry]]
+key = "tabs.query_execute_dirty"
+zh = "结果有未提交的更改，请先提交或放弃更改"
+en = "The result has pending changes. Apply or discard them first"
+status = "done"
+
+[[entry]]
+key = "tabs.query_execute_context_unavailable"
+zh = "无法确认当前会话上下文"
+en = "The current session context could not be confirmed"
+status = "done"
+
+[[entry]]
+key = "tabs.query_toolbar"
+zh = "查询动作"
+en = "Query Actions"
+status = "done"
+
+[[entry]]
+key = "tabs.query_scope_selection_needed"
+zh = "请选择非空的 SQL"
+en = "Select non-empty SQL"
+status = "done"
+
+[[entry]]
+key = "tabs.query_stop_label"
+zh = "停止"
+en = "Stop"
+status = "done"
+
+[[entry]]
+key = "tabs.query_format_label"
+zh = "格式化"
+en = "Format"
+status = "done"
+
+[[entry]]
+key = "tabs.results_toolbar_a11y"
+zh = "查询结果工具栏"
+en = "Query result toolbar"
 status = "done"

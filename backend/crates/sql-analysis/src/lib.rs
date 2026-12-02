@@ -7,6 +7,7 @@ use sqlparser::{
     tokenizer::{Location, Token, Tokenizer, Whitespace},
 };
 use std::{
+    any::TypeId,
     ops::Range,
     sync::atomic::{AtomicBool, Ordering},
 };
@@ -18,6 +19,11 @@ pub enum Profile {
     SQLite,
     MariaDefault,
     MariaUnknown,
+    /// MariaDB source lexing with a known nondefault quote or escape rule.
+    MariaSession {
+        ansi_quotes: bool,
+        backslash_escapes: bool,
+    },
 }
 
 impl Profile {
@@ -28,11 +34,131 @@ impl Profile {
             _ => Self::Ansi,
         }
     }
+
+    /// Map the mode observed on the target MariaDB session to supported source rules.
+    /// Unknown and compatibility grammar modes require an explicit execution scope.
+    pub fn from_maria_mode(mode: &str) -> Result<Self, Refusal> {
+        let mut ansi_quotes = false;
+        let mut backslash_escapes = true;
+        for flag in mode.split(',').filter(|flag| !flag.is_empty()) {
+            match flag {
+                "ANSI_QUOTES" => ansi_quotes = true,
+                "NO_BACKSLASH_ESCAPES" => backslash_escapes = false,
+                "ALLOW_INVALID_DATES"
+                | "ERROR_FOR_DIVISION_BY_ZERO"
+                | "NO_AUTO_CREATE_USER"
+                | "NO_AUTO_VALUE_ON_ZERO"
+                | "NO_DIR_IN_CREATE"
+                | "NO_ENGINE_SUBSTITUTION"
+                | "NO_FIELD_OPTIONS"
+                | "NO_KEY_OPTIONS"
+                | "NO_TABLE_OPTIONS"
+                | "NO_UNSIGNED_SUBTRACTION"
+                | "NO_ZERO_DATE"
+                | "NO_ZERO_IN_DATE"
+                | "ONLY_FULL_GROUP_BY"
+                | "PAD_CHAR_TO_FULL_LENGTH"
+                | "REAL_AS_FLOAT"
+                | "STRICT_ALL_TABLES"
+                | "STRICT_TRANS_TABLES"
+                | "TIME_ROUND_FRACTIONAL"
+                | "TRADITIONAL" => {}
+                _ => return Err(Refusal::Dialect),
+            }
+        }
+        Ok(if ansi_quotes || !backslash_escapes {
+            Self::MariaSession {
+                ansi_quotes,
+                backslash_escapes,
+            }
+        } else {
+            Self::MariaDefault
+        })
+    }
+
+    fn is_maria(self) -> bool {
+        matches!(
+            self,
+            Self::MariaDefault | Self::MariaUnknown | Self::MariaSession { .. }
+        )
+    }
+
+    fn has_maria_mode(self) -> bool {
+        matches!(self, Self::MariaDefault | Self::MariaSession { .. })
+    }
+
     fn dialect(self) -> &'static dyn Dialect {
         match self {
             Self::Ansi => &AnsiDialect {},
             Self::SQLite => &SQLiteDialect {},
             _ => &MySqlDialect {},
+        }
+    }
+}
+
+/// The parser keeps MySQL grammar. Tokenization reads the observed session rules.
+#[derive(Debug)]
+struct MariaSourceDialect {
+    ansi_quotes: bool,
+    backslash_escapes: bool,
+}
+
+impl Dialect for MariaSourceDialect {
+    fn dialect(&self) -> TypeId {
+        TypeId::of::<MySqlDialect>()
+    }
+
+    fn is_delimited_identifier_start(&self, ch: char) -> bool {
+        ch == '`' || (ch == '"' && self.ansi_quotes)
+    }
+
+    fn is_identifier_start(&self, ch: char) -> bool {
+        MySqlDialect {}.is_identifier_start(ch)
+    }
+
+    fn is_identifier_part(&self, ch: char) -> bool {
+        MySqlDialect {}.is_identifier_part(ch)
+    }
+
+    fn supports_string_literal_backslash_escape(&self) -> bool {
+        self.backslash_escapes
+    }
+
+    fn ignores_wildcard_escapes(&self) -> bool {
+        self.backslash_escapes
+    }
+
+    fn supports_numeric_prefix(&self) -> bool {
+        true
+    }
+
+    fn supports_literal_prefix_in_qualified_name(&self) -> bool {
+        true
+    }
+
+    fn requires_single_line_comment_whitespace(&self) -> bool {
+        true
+    }
+
+    fn supports_hash_comment(&self) -> bool {
+        true
+    }
+}
+
+impl From<Profile> for MariaSourceDialect {
+    fn from(profile: Profile) -> Self {
+        match profile {
+            Profile::MariaSession {
+                ansi_quotes,
+                backslash_escapes,
+            } => Self {
+                ansi_quotes,
+                backslash_escapes,
+            },
+            _ => Self {
+                ansi_quotes: false,
+                backslash_escapes: true,
+            },
         }
     }
 }
@@ -87,10 +213,10 @@ pub fn lex(sql: &str, p: Profile, cancel: &AtomicBool) -> Result<Vec<SourceToken
     if sql.contains('\0') {
         return Err(Refusal::Dialect);
     }
-    if matches!(p, Profile::MariaDefault | Profile::MariaUnknown)
+    if p == Profile::MariaUnknown
         && (sql
             .match_indices("--")
-            .any(|(i, _)| !sql[i + 2..].starts_with(char::is_whitespace))
+            .any(|(i, _)| !sql[i + 2..].starts_with(|ch: char| ch.is_ascii_whitespace()))
             || ["/*!", "/*M!", "/*m!", "/*+"]
                 .iter()
                 .any(|marker| sql.contains(marker)))
@@ -108,7 +234,13 @@ pub fn lex(sql: &str, p: Profile, cancel: &AtomicBool) -> Result<Vec<SourceToken
             lines.last_mut().ok_or(Refusal::Span)?.push(next);
         }
     }
-    let tokens = Tokenizer::new(p.dialect(), sql)
+    let maria_dialect = MariaSourceDialect::from(p);
+    let dialect: &dyn Dialect = if p.has_maria_mode() {
+        &maria_dialect
+    } else {
+        p.dialect()
+    };
+    let tokens = Tokenizer::new(dialect, sql)
         .with_unescape(false)
         .tokenize_with_location()
         .map_err(|_| Refusal::Syntax)?;
@@ -134,15 +266,25 @@ pub fn lex(sql: &str, p: Profile, cancel: &AtomicBool) -> Result<Vec<SourceToken
         {
             return Err(Refusal::Dialect);
         }
-        if matches!(p, Profile::MariaDefault | Profile::MariaUnknown) {
+        if p == Profile::SQLite
+            && matches!(&item.token, Token::Word(word) if word.quote_style == Some('['))
+            && raw[1..raw.len() - 1].contains(']')
+        {
+            // SQLite closes a bracket identifier at the first closing bracket.
+            return Err(Refusal::Dialect);
+        }
+        if p.is_maria() {
             if raw
                 .strip_prefix("--")
-                .is_some_and(|body| !body.starts_with(char::is_whitespace))
+                .is_some_and(|body| !body.starts_with(|ch: char| ch.is_ascii_whitespace()))
                 || (p == Profile::MariaUnknown && matches!(raw, "||" | "&&" | "!"))
             {
                 return Err(Refusal::Dialect);
             }
-            if raw.starts_with("/*!") || raw.starts_with("/*M!") || raw.starts_with("/*+") {
+            if ["/*!", "/*M!", "/*m!", "/*+"]
+                .iter()
+                .any(|marker| raw.starts_with(marker))
+            {
                 return Err(Refusal::Dialect);
             }
             if p == Profile::MariaUnknown
@@ -173,10 +315,15 @@ fn is_gap(t: &Token) -> bool {
 }
 
 fn parse_one(text: &str, p: Profile) -> Result<Statement, Refusal> {
-    let mut parser = Parser::new(p.dialect())
-        .with_recursion_limit(32)
-        .try_with_sql(text)
-        .map_err(|_| Refusal::Syntax)?;
+    let parser = Parser::new(p.dialect()).with_recursion_limit(32);
+    let mut parser = if p.has_maria_mode() {
+        let tokens = Tokenizer::new(&MariaSourceDialect::from(p), text)
+            .tokenize_with_location()
+            .map_err(|_| Refusal::Syntax)?;
+        parser.with_tokens_with_locations(tokens)
+    } else {
+        parser.try_with_sql(text).map_err(|_| Refusal::Syntax)?
+    };
     let stmt = parser.parse_statement().map_err(|_| Refusal::Syntax)?;
     if parser.peek_token_ref().token != Token::EOF {
         return Err(Refusal::Syntax);
@@ -261,6 +408,37 @@ pub fn analyse(sql: &str, p: Profile, cancel: &AtomicBool) -> Result<Analysis, R
         statements.push((range.clone(), parse_one(&sql[range], p)?));
     }
     Ok((tokens, statements))
+}
+
+/// Identify the complete original statement under a UTF-8 byte caret. A terminator
+/// belongs to the preceding statement. Inter-statement trivia has no execution scope.
+/// Validation of the whole buffer prevents execution of fragments of compound SQL.
+pub fn current_statement(
+    sql: &str,
+    cursor_byte: usize,
+    profile: Profile,
+    cancel: &AtomicBool,
+) -> Result<Range<usize>, Refusal> {
+    if profile == Profile::MariaUnknown {
+        return Err(Refusal::Dialect);
+    }
+    if !sql.is_char_boundary(cursor_byte) {
+        return Err(Refusal::Span);
+    }
+    let (tokens, statements) = analyse(sql, profile, cancel)?;
+    let (mut range, _) = statements
+        .into_iter()
+        .find(|(range, _)| range.start <= cursor_byte && cursor_byte <= range.end)
+        .ok_or(Refusal::NoStatement)?;
+    if let Some(terminator) = tokens
+        .iter()
+        .find(|token| token.range.start == range.end && token.token == Token::SemiColon)
+    {
+        range.end = terminator.range.end;
+    } else if cursor_byte == range.end && cursor_byte != sql.len() {
+        return Err(Refusal::NoStatement);
+    }
+    Ok(range)
 }
 
 fn raw_significant<'a>(sql: &'a str, tokens: &[SourceToken]) -> Vec<&'a str> {
@@ -662,8 +840,7 @@ fn operand_terms(statement: &Statement, first: bool, profile: Profile) -> LocalT
             SelectItem::UnnamedExpr(Expr::Identifier(id)) if id.value == MARKER => {
                 return LocalTerms::Projection {
                     first,
-                    wildcard: index == 0
-                        || !matches!(profile, Profile::MariaDefault | Profile::MariaUnknown),
+                    wildcard: index == 0 || !profile.is_maria(),
                 };
             }
             SelectItem::UnnamedExpr(e) | SelectItem::ExprWithAlias { expr: e, .. } => e,
@@ -946,10 +1123,7 @@ pub fn identifier_sql(name: &str, profile: Profile) -> String {
     {
         return name.to_owned();
     }
-    let quote = match profile {
-        Profile::MariaUnknown | Profile::MariaDefault => '`',
-        _ => '"',
-    };
+    let quote = if profile.is_maria() { '`' } else { '"' };
     format!(
         "{quote}{}{quote}",
         name.replace(quote, &format!("{quote}{quote}"))

@@ -296,14 +296,14 @@ impl_notes = [
 [[component.interaction]]
 trigger = "click"
 precondition = "表页存在可取消的提交批次，或查询在当前标签执行中"
-result = "表页请求取消当前批次，等待真实终态；取消中禁用，重复停止幂等。查询页继续走查询取消。"
-source = "src/data_page.rs::request_cancel_submit"
+result = "表页请求取消当前批次，等待真实终态；取消中禁用，重复停止幂等。查询页与工具栏 Stop、Esc 共用查询取消。取消中禁用，等待该轮次的实际回执。"
+source = "src/data_page.rs::request_cancel_submit、src/sql_page.rs::SqlPage::request_cancel"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "6365eb3b208e"
+spec_hash = "e26d3483b937"
 commit = ""
-evidence = "真实 SQLite 批次重复 Stop 只发一次取消，回读触发器和目标行确认回滚；SQL Stop 和 Esc 获终态。tests/ui/linux/results/run.fVuUB5po/report.json S15-R1：Stop 控件解析 sqarvo-data-stop-symbolic，SQLite 批次和 SQL 取消回归通过。tests/ui/linux/results/run.zNbgzwkp/runner.log。tests/ui/linux/results/run.CBrTYHG4/report.json"
+evidence = "真实 SQLite 批次重复 Stop 只发一次取消，回读触发器和目标行确认回滚；SQL Stop 和 Esc 获终态。tests/ui/linux/results/run.fVuUB5po/report.json S15-R1：Stop 控件解析 sqarvo-data-stop-symbolic，SQLite 批次和 SQL 取消回归通过。tests/ui/linux/results/run.zNbgzwkp/runner.log。tests/ui/linux/results/run.CBrTYHG4/report.json S21 test_26_data_page_bottom_toolbar.py 与 test_31_sql_cancel.py 核对表数据与查询取消各自目标、实库回执与去重。"
 
 [[component]]
 id = "status_bar.row1.ops.more"

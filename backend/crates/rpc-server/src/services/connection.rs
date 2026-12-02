@@ -254,6 +254,8 @@ fn context_response(handle: &SessionHandle, context: SessionContext) -> GetSessi
         // 空串 = 这条会话没有默认库；绝不拿连接配置顶替。
         default_catalog: context.default_catalog.unwrap_or_default(),
         catalog_kind: mapping::catalog_kind_to_proto(context.catalog_kind) as i32,
+        sql_mode: context.sql_mode,
+        transaction_open: context.transaction_open,
     }
 }
 

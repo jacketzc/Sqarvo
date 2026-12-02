@@ -24,7 +24,7 @@ def test_tab_names_distinguish_different_workspace_types(ui_instance):
     for title in ("表数据 · 查询 1", "SQL 查询 · 查询 1"):
         A.find_one(frame, role_in=("page tab",), name=title, timeout=10)
     query = ops.active_query_page(frame, "SQL 查询 · 查询 1")
-    A.wait_enabled(A.find_one(query, role_in=("button",), name="执行"), 15)
+    A.wait_enabled(A.find_one(query, role_in=("button",), name="执行全文"), 15)
     A.wait_until(lambda: A.nm(frame) == "查询 1 @ uitest.db — Sqarvo", 8,
                  "窗口标题继续使用工作区原始名称")
     A.press_keys("Control_L", "w")
@@ -127,7 +127,7 @@ def test_navigation_target_and_clear_selection(ui_instance):
         A.window_action(capture_tree_menu(action, *labels), action)
 
     def query_owner(page, owner, suffix=""):
-        execute = A.find_one(page, role_in=("button",), name="执行")
+        execute = A.find_one(page, role_in=("button",), name="执行全文")
         A.wait_until(lambda: "sensitive" in A.states(execute), 15, "独立查询会话就绪")
         ops.write_sql(page, f"SELECT owner || '{suffix}' FROM orders")
         ops.execute_sql(page)

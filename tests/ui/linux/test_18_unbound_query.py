@@ -23,7 +23,7 @@ def test_unbound_queries_and_close_guards(ui_instance):
     with step("ready_without_connection"):
         page = ops.open_sql_page(frame)
         ops.write_sql(page, "SELECT 123;")
-        run = A.find_one(page, role_in=("button",), name="执行")
+        run = A.find_one(page, role_in=("button",), name="执行全文")
         expect("sensitive" not in A.states(run), "未绑定时禁用执行", A.states(run))
         actions = A.action_names(frame)
         expect(not {"win.execute", "win.begin-txn", "win.commit-txn", "win.rollback-txn", "win.export-csv"}
@@ -130,7 +130,7 @@ def test_first_connection_preserves_drafts_and_explicit_binding(ui_instance):
         A.press_keys("Return")
 
     def ready(page):
-        return "sensitive" in A.states(A.find_one(page, role_in=("button",), name="执行"))
+        return "sensitive" in A.states(A.find_one(page, role_in=("button",), name="执行全文"))
 
     with step("two_drafts_before_first_connection"):
         ops.find_row(frame, "DraftSQLite", timeout=20)
@@ -156,6 +156,17 @@ def test_first_connection_preserves_drafts_and_explicit_binding(ui_instance):
         A.wait_until(lambda: "showing" in A.states(first_editor), 10, "原第一草稿编辑器")
         expect(A.text_value(first_editor).startswith("SELECT 123;"), "第一草稿保持原内容")
         expect(inst.log_text().count("[db-rpc] Connect") == 1, "首次连接只建立浏览会话")
+
+    with step("connection_menu_dismiss_restores_focus_without_binding"):
+        picker = A.find_one(first, role_in=("combo box",))
+        toggle = A.find_one(picker, role_in=("toggle button",))
+        before = inst.log_text().count("[db-rpc] Connect")
+        A.mouse_click(picker, horizontal_fraction=0.65, vertical_fraction=0.8)
+        A.wait_until(lambda: "expanded" in A.states(picker), 8, "鼠标打开连接选择器")
+        A.press_keys("Escape")
+        A.wait_until(lambda: "expanded" not in A.states(picker) and "focused" in A.states(toggle),
+                     8, "关闭选择器并归还焦点")
+        expect(inst.log_text().count("[db-rpc] Connect") == before, "只开关弹层不连接数据库")
 
     with step("cancel_credentials_for_exact_profile"):
         before = inst.log_text().count("[db-rpc] Connect")
@@ -326,13 +337,13 @@ def test_forced_service_exit_releases_capacity_and_allows_explicit_retry(ui_inst
     A.mouse_click(A.find_one(row, name="RecoverySQLite"), count=2)
     ops.wait_connected(frame, "RecoverySQLite")
     page = ops.open_sql_page(frame)
-    run = A.find_one(page, role_in=("button",), name="执行")
+    run = A.find_one(page, role_in=("button",), name="执行全文")
     A.wait_enabled(run, 10)
     editor = ops.editor(page)
     ops.write_sql(page, "SELECT 789;")
     for _ in range(7):
         other = ops.open_sql_page(frame)
-        A.wait_enabled(A.find_one(other, role_in=("button",), name="执行"), 10)
+        A.wait_enabled(A.find_one(other, role_in=("button",), name="执行全文"), 10)
     A.window_action(frame, "win.tab-2")
     A.click(A.find_one(frame, role_in=("toggle button",), name="导航"))
     A.wait_gone(lambda: A.query(frame, role_in=("grouping",), name="导航"), 8,

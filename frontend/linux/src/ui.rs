@@ -419,7 +419,7 @@ pub fn activate(app: &adw::Application) {
     // Ctrl+Enter / Escape 由编辑器自己的按键控制器处理（见 sql_page），这里只给
     // 侧栏与信息面板这类没有输入焦点的动作配快捷键。
     app.set_accels_for_action("win.refresh", &["F5"]);
-    // 对象搜索（§10）：Ctrl+F 聚焦树的搜索框。
+    // The SQL editor handles Ctrl+F locally; the window shortcut serves other regions.
     app.set_accels_for_action("win.focus-search", &["<primary>f"]);
     app.set_accels_for_action("win.focus-objects-filter", &["<primary><shift>f"]);
     // 标签快捷键（§10）：Ctrl+T 新建查询标签、Ctrl+W 关闭当前标签。
@@ -981,22 +981,27 @@ pub fn activate(app: &adw::Application) {
                 Event::QueryEdit {
                     tab_id,
                     session_id,
+                    ordinal,
                     result,
                 } => {
                     let workspace = events_state.workspace.borrow().as_ref().cloned();
                     if let Some(workspace) = workspace {
                         workspace
                             .tabs
-                            .route_query_edit(&tab_id, &session_id, result);
+                            .route_query_edit(&tab_id, &session_id, ordinal, result);
                     }
                 }
-                Event::Query { tab_id, event } => {
+                Event::Query {
+                    tab_id,
+                    ordinal,
+                    event,
+                } => {
                     let workspace = events_state.workspace.borrow().as_ref().cloned();
                     let Some(workspace) = workspace else {
                         eprintln!("[sqarvo-desktop] 收到查询事件但没有工作区（忽略）");
                         continue;
                     };
-                    workspace.tabs.route_query(&tab_id, event);
+                    workspace.tabs.route_query(&tab_id, ordinal, event);
                 }
                 Event::ShutdownComplete => {
                     if let Some(window) = events_state.window.downgrade().upgrade() {
@@ -5866,6 +5871,13 @@ fn install_window_actions(
     {
         let state = Rc::clone(state);
         focus_search.connect_activate(move |_, _| {
+            if gtk::prelude::GtkWindowExt::focus(&state.window).is_some_and(|focus| {
+                focus
+                    .activate_action(crate::sql_editor::FIND_ACTION, None)
+                    .is_ok()
+            }) {
+                return;
+            }
             if let Some(workspace) = state.workspace.borrow().as_ref().cloned()
                 && workspace.shell.reveal_navigation()
             {

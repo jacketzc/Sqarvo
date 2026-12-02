@@ -498,3 +498,100 @@ async fn catalog_switch_moves_unqualified_statements() {
     fixture.drop_tables(&*session).await;
     session.close().await.expect("关闭会话");
 }
+
+#[tokio::test]
+async fn session_context_reports_the_live_physical_session_mode() {
+    let Some(dsn) = dsn() else {
+        return;
+    };
+    let first = connect(&dsn.params, &dsn.secret).await;
+    let second = connect(&dsn.params, &dsn.secret).await;
+    exec(&*first, "SET SESSION sql_mode = 'NO_BACKSLASH_ESCAPES'").await;
+    exec(&*second, "SET SESSION sql_mode = ''").await;
+    let read = |context: sqarvo_driver_api::SessionContext| {
+        assert_eq!(
+            context.default_catalog.as_deref(),
+            Some(dsn.database.as_str())
+        );
+        context.sql_mode
+    };
+    assert_eq!(
+        read(first.session_context().await.expect("first context")).as_deref(),
+        Some("NO_BACKSLASH_ESCAPES")
+    );
+    let sql = "SELECT '\\' AS slash, ';' AS semi;";
+    let outcome = first
+        .execute(ExecuteRequest {
+            query_id: QueryId::new(),
+            sql: sql.to_owned(),
+            max_rows: None,
+            timeout: None,
+        })
+        .await
+        .expect("server runs the exact single statement under its observed mode");
+    assert_eq!(outcome.statements.len(), 1);
+    assert_eq!(outcome.first_batch.expect("one row").rows.len(), 1);
+    assert_eq!(
+        read(second.session_context().await.expect("second context")).as_deref(),
+        Some("")
+    );
+    exec(&*first, "SET SESSION sql_mode = 'ANSI_QUOTES'").await;
+    assert_eq!(
+        read(
+            first
+                .session_context()
+                .await
+                .expect("updated first context")
+        )
+        .as_deref(),
+        Some("ANSI_QUOTES")
+    );
+    exec(&*first, "START TRANSACTION").await;
+    let active = first
+        .session_context()
+        .await
+        .expect("active physical transaction");
+    assert_eq!(active.transaction_open, Some(true));
+    let denied = first
+        .use_catalog(&format!("{}_b", dsn.database))
+        .await
+        .expect_err("raw SQL transaction must also block managed database switching");
+    assert_eq!(denied.category(), ErrorCategory::FailedPrecondition);
+    assert_eq!(
+        first
+            .session_context()
+            .await
+            .expect("catalog unchanged")
+            .default_catalog,
+        active.default_catalog
+    );
+    assert_eq!(
+        second
+            .session_context()
+            .await
+            .expect("unrelated session")
+            .transaction_open,
+        Some(false)
+    );
+    exec(&*first, "ROLLBACK").await;
+    assert_eq!(
+        first
+            .session_context()
+            .await
+            .expect("rolled back")
+            .transaction_open,
+        Some(false)
+    );
+    exec(&*first, "SET NAMES latin1").await;
+    assert_eq!(
+        read(
+            first
+                .session_context()
+                .await
+                .expect("catalog is still available")
+        ),
+        None
+    );
+    first.close().await.expect("close first session");
+    second.close().await.expect("close second session");
+}

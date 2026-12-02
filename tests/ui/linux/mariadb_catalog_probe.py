@@ -52,6 +52,35 @@ def test_mariadb_catalog_and_permission_refusal_preserve_sql_target(ui_instance,
     assert A.nm(frame) == title
     A.find_one(frame, role_in=("label",), name="MariaDB · sqarvo_test_b")
 
+    # Open and dismiss the SQL catalog popup before explicitly selecting its other real catalog.
+    picker = A.find_one(page, role_in=("combo box",), name="sqarvo_test_b", timeout=8)
+    toggle = A.find_one(picker, role_in=("toggle button",))
+    dispatch = "执行切库（SetSessionContext）"
+    before_switch = inst.log_text().count(dispatch)
+    A.mouse_click(picker, horizontal_fraction=0.65, vertical_fraction=0.8)
+    A.wait_until(lambda: "expanded" in A.states(picker), 8, "真实鼠标打开库下拉")
+    A.press_keys("Escape")
+    A.wait_until(lambda: "expanded" not in A.states(picker) and "focused" in A.states(toggle),
+                 8, "Esc 关闭库下拉并归还焦点")
+    assert inst.log_text().count(dispatch) == before_switch
+    A.press_keys("Return")
+    A.wait_until(lambda: "expanded" in A.states(picker), 8, "键盘重开库下拉")
+    entries = A.wait_until(lambda: [
+        A.nm(label) for item in A.query(picker, role_in=("list item",))
+        for label in A.query(item, role_in=("label",)) if "showing" in A.states(label)
+    ], 8, "读取真实库选项")
+    A.press_keys("Home")
+    for _ in range(entries.index("sqarvo_test")):
+        A.press_keys("Down")
+    A.press_keys("Return")
+    A.find_one(frame, role_in=("label",), name="MariaDB · sqarvo_test", timeout=12)
+    ops.write_sql(page, "SELECT DATABASE(), owner FROM s6_orders")
+    ops.execute_sql(page)
+    A.find_one(page, role_in=("table cell",), name="primary-fixture", timeout=15)
+    assert any({"sqarvo_test", "primary-fixture"} <= set(row)
+               for row in ops.wait_query_done(page))
+    assert inst.log_text().count(dispatch) == before_switch + 1
+
     # The fixture grants visibility of the database name but denies access to it.
     denied = ops.find_row(nav, "库", exact_name="sqarvo_s8_denied", timeout=12)
     A.mouse_click(A.find_one(denied, role_in=("label",), name="sqarvo_s8_denied"))
@@ -59,7 +88,7 @@ def test_mariadb_catalog_and_permission_refusal_preserve_sql_target(ui_instance,
     blocked = ops.open_sql_page(frame)
     A.wait_until(lambda: "标签 tab-q2 的会话失效" in inst.log_text(),
                  15, "目标库权限拒绝时关闭标签会话")
-    execute = A.find_one(blocked, role_in=("button",), name="执行")
+    execute = A.find_one(blocked, role_in=("button",), name="执行全文")
     assert "sensitive" not in A.states(execute)
     ops.write_sql(blocked, "SELECT DATABASE()")
     A.press_keys("Control_L", "Return")

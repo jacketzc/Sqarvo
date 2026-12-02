@@ -11,7 +11,6 @@ import time
 
 from adapter import (
     UIError,
-    action_names,
     description,
     click,
     find_dialog,
@@ -211,7 +210,7 @@ def active_query_page(frame, title: str):
     def probe():
         hits = [p for p in walk(frame)
                 if role(p) == "panel" and nm(p) == title
-                and any(role(x) == "button" and nm(x) in ("执行", "执行选中内容")
+                and any(role(x) == "button" and nm(x) in ("执行全文", "执行选区")
                         for x in query(p, role_in=("button",)))]
         return hits[0] if hits else None
     return wait_until(probe, 15, f"query page panel '{title}'")
@@ -247,7 +246,7 @@ def write_sql(page, sql):
 
 def execute_sql(page):
     """点页内「执行」按钮；成功返回后由调用方等待结果。"""
-    btn = find_one(page, role_in=("button",), name="执行", timeout=10)
+    btn = find_one(page, role_in=("button",), name="执行全文", timeout=10)
     wait_enabled(btn, 15, "查询会话就绪后「执行」可用")
     click(btn)
 
@@ -376,52 +375,46 @@ def widget_width(acc):
     return ext.width if ext.width > 0 else None
 
 
-# ---------- #231 定稿版式：结果集下拉 / 摘要两列（组件 tabs.query.results.result_picker、
-# tabs.query.results.summary） ----------
-#
-# GTK 4.22 的 GtkDropDown 在 AT-SPI 里是 1 枚 combo box，**name = 当前选中条目文本**
-# （实测「结果 1」；显式 update_property(Label) 不上 name），展开后的弹层是
-# list box → list → list item（条目文本在子 label 上）。条目本身没有 click 动作，
-# 本环境又不允许合成按键（编辑器里发字符无效，见契约 §9.1 快捷键验收口径），
-# 所以「换一个结果集」走可访问性激活路径：选中弹层条目（Selection.select_child）
-# 后对弹层容器发 default.activate——这与屏幕阅读器用户的选择路径一致，不用坐标。
+# ---------- 结果集菜单与摘要（tabs.query.results.result_picker / summary） ----------
 
 RESULT_PICKER_PREFIX = "结果 "
+RESULT_PICKER_ROLE = "toggle button"
+RESULT_CHOICE_ROLE = "radio menu item"
 
 
 def result_picker(page, timeout=15):
-    """结果集下拉（combo box，条目文案「结果 {number}」；N < 2 时不出现）。"""
+    """结果集触发器以当前结果命名，只有多个已确认结果时可见。"""
     def probe():
-        for a in query(page, role_in=("combo box",)):
-            if nm(a).startswith(RESULT_PICKER_PREFIX):
+        for a in query(page, role_in=(RESULT_PICKER_ROLE,)):
+            if nm(a).startswith(RESULT_PICKER_PREFIX) and "showing" in states(a):
                 return a
         return None
-    return wait_until(probe, timeout, "result set picker (combo box '结果 N')")
+    return wait_until(probe, timeout, "result set menu trigger '结果 N'")
+
+
+def visible_result_picker_menu(page):
+    return next((node for node in query(_popup_root(page), role_in=("menu",), name="结果集")
+                 if "showing" in states(node)), None)
+
+
+def result_picker_menu(page, timeout=10):
+    return wait_until(lambda: visible_result_picker_menu(page), timeout, "结果集菜单展开")
 
 
 def result_picker_labels(page, timeout=15):
-    """读下拉的全部条目文案（展开 → 读 list item 文本 → 原样收起）。"""
+    """读取结果集菜单显示的条目，按调用前状态还原菜单。"""
     picker = result_picker(page, timeout=timeout)
-    toggle = find_one(picker, role_in=("toggle button",))
-    opened = "expanded" not in states(picker)
+    opened = visible_result_picker_menu(page) is None
     if opened:
-        click(toggle)
-        wait_until(lambda: "expanded" in states(picker), 10, "结果集下拉展开")
+        click(picker)
     try:
-        items = [i for i in query(_popup_root(page), role_in=("list item",))
-                 if query(i, role_in=("label",), max_depth=3)]
-        labels = []
-        for item in items:
-            texts = [nm(l).strip() for l in query(item, role_in=("label",), max_depth=3)
-                     if nm(l).strip()]
-            # 只收本下拉的条目（「结果 {number}」）：同窗口里还有连接 / 库下拉的条目。
-            if texts and texts[0].startswith(RESULT_PICKER_PREFIX):
-                labels.append(texts[0])
-        return labels
+        menu = result_picker_menu(page, timeout=timeout)
+        return [nm(node) for node in query(menu, role_in=(RESULT_CHOICE_ROLE,))
+                if "showing" in states(node)]
     finally:
-        if opened and "expanded" in states(picker):
-            click(toggle)
-            wait_until(lambda: "expanded" not in states(picker), 10, "结果集下拉收起")
+        if opened and visible_result_picker_menu(page) is not None:
+            click(picker)
+            wait_until(lambda: visible_result_picker_menu(page) is None, 10, "结果集菜单收起")
 
 
 def pick_result(page, label, timeout=15):
@@ -429,32 +422,11 @@ def pick_result(page, label, timeout=15):
     picker = result_picker(page, timeout=timeout)
     if nm(picker).strip() == label:
         return nm(picker)
-    toggle = find_one(picker, role_in=("toggle button",))
-    if "expanded" not in states(picker):
-        click(toggle)
-        wait_until(lambda: "expanded" in states(picker), 10, "结果集下拉展开")
-    root = _popup_root(page)
-    target = None
-    for item in query(root, role_in=("list item",)):
-        if any(nm(l).strip() == label for l in query(item, role_in=("label",), max_depth=3)):
-            target = item
-            break
-    if target is None:
-        expect(False, f"下拉里有条目「{label}」",
-               [nm(l).strip() for l in query(root, role_in=("label",))][:12])
-        raise UIError(f"结果集下拉里没有条目「{label}」")
-    lst = target.get_parent()
-    index = Atspi.Accessible.get_index_in_parent(target)
-    expect(bool(Atspi.Selection.select_child(lst, index)),
-           f"选中弹层条目「{label}」", index)
-    node = lst.get_parent()
-    for _ in range(4):
-        if node is None:
-            break
-        if "default.activate" in action_names(node):
-            Atspi.Action.do_action(node, 0)
-            break
-        node = node.get_parent()
+    if visible_result_picker_menu(page) is None:
+        click(picker)
+    menu = result_picker_menu(page, timeout=timeout)
+    click(find_one(menu, role_in=(RESULT_CHOICE_ROLE,), name=label, timeout=timeout))
+    wait_until(lambda: visible_result_picker_menu(page) is None, timeout, "结果集菜单收起")
     return wait_until(lambda: nm(result_picker(page)).strip() == label, timeout,
                       f"结果集下拉切到「{label}」")
 

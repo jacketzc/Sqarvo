@@ -38,5 +38,20 @@
     <file alias="actions/sqarvo-phase3-layout-split-16-symbolic.svg">icons/sqarvo-phase3-layout-split-16-symbolic.svg</file>
     <file alias="actions/sqarvo-phase3-layout-split-20-symbolic.svg">icons/sqarvo-phase3-layout-split-20-symbolic.svg</file>
     <file alias="actions/sqarvo-phase3-layout-split-24-symbolic.svg">icons/sqarvo-phase3-layout-split-24-symbolic.svg</file>
+    <file alias="actions/sqarvo-phase3-execute-16-symbolic.svg">icons/sqarvo-phase3-execute-16-symbolic.svg</file>
+    <file alias="actions/sqarvo-phase3-execute-20-symbolic.svg">icons/sqarvo-phase3-execute-20-symbolic.svg</file>
+    <file alias="actions/sqarvo-phase3-execute-24-symbolic.svg">icons/sqarvo-phase3-execute-24-symbolic.svg</file>
+    <file alias="actions/sqarvo-phase3-format-16-symbolic.svg">icons/sqarvo-phase3-format-16-symbolic.svg</file>
+    <file alias="actions/sqarvo-phase3-format-20-symbolic.svg">icons/sqarvo-phase3-format-20-symbolic.svg</file>
+    <file alias="actions/sqarvo-phase3-format-24-symbolic.svg">icons/sqarvo-phase3-format-24-symbolic.svg</file>
+    <file alias="actions/sqarvo-phase3-more-16-symbolic.svg">icons/sqarvo-phase3-more-16-symbolic.svg</file>
+    <file alias="actions/sqarvo-phase3-more-20-symbolic.svg">icons/sqarvo-phase3-more-20-symbolic.svg</file>
+    <file alias="actions/sqarvo-phase3-more-24-symbolic.svg">icons/sqarvo-phase3-more-24-symbolic.svg</file>
+    <file alias="actions/sqarvo-phase3-focus-editor-16-symbolic.svg">icons/sqarvo-phase3-focus-editor-16-symbolic.svg</file>
+    <file alias="actions/sqarvo-phase3-focus-editor-20-symbolic.svg">icons/sqarvo-phase3-focus-editor-20-symbolic.svg</file>
+    <file alias="actions/sqarvo-phase3-focus-editor-24-symbolic.svg">icons/sqarvo-phase3-focus-editor-24-symbolic.svg</file>
+    <file alias="actions/sqarvo-phase3-focus-results-16-symbolic.svg">icons/sqarvo-phase3-focus-results-16-symbolic.svg</file>
+    <file alias="actions/sqarvo-phase3-focus-results-20-symbolic.svg">icons/sqarvo-phase3-focus-results-20-symbolic.svg</file>
+    <file alias="actions/sqarvo-phase3-focus-results-24-symbolic.svg">icons/sqarvo-phase3-focus-results-24-symbolic.svg</file>
   </gresource>
 </gresources>

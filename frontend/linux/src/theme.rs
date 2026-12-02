@@ -637,6 +637,122 @@ pub fn stylesheet_for(dark: bool, high_contrast: bool, tier: Tier) -> String {
             min-width: {table_top_button}px;
             padding: 0;
         }}
+        /* Query controls use the table-tool neutral steps, including native inner buttons. */
+        button.query-control,
+        menubutton.query-control > button,
+        dropdown.query-control > button {{
+            min-width: 0;
+            margin: 0;
+            border: 0;
+            border-radius: {table_tool_button_radius}px;
+            background: alpha(@popover_fg_color, 0.05);
+            color: {query_control_fg};
+            box-shadow: {query_control_outline};
+            font-size: {ui}px;
+            font-weight: {fw_ui};
+        }}
+        button.query-control:hover:not(:disabled),
+        menubutton.query-control > button:hover:not(:disabled),
+        dropdown.query-control > button:hover:not(:disabled),
+        menubutton.query-control > button:checked,
+        dropdown.sql-tool-picker.query-control > button:checked {{
+            background: alpha(@popover_fg_color, 0.08);
+        }}
+        button.query-control:active:not(:disabled),
+        menubutton.query-control > button:active:not(:disabled),
+        dropdown.query-control > button:active:not(:disabled),
+        button.query-control.query-result-tab:checked {{
+            background: alpha(@popover_fg_color, 0.14);
+        }}
+        button.query-control:disabled,
+        menubutton.query-control > button:disabled,
+        dropdown.query-control > button:disabled {{
+            {query_disabled_style}
+        }}
+        .sqarvo-query-toolbar button.query-control,
+        .sqarvo-query-toolbar menubutton.query-control > button,
+        .sqarvo-query-toolbar dropdown.query-control > button {{
+            min-height: {table_top_button}px;
+            padding: 0 {query_toolbar_padding}px;
+        }}
+        .sqarvo-query-toolbar button.query-icon-button,
+        .sqarvo-query-toolbar menubutton.query-tool-trigger > button {{
+            min-width: {table_top_button}px;
+            padding: 0;
+        }}
+        .sqarvo-query-toolbar menubutton.query-tool-trigger > button:not(:hover):not(:active):not(:checked) {{
+            background: transparent;
+        }}
+        .query-execute-split button.query-execute-main {{
+            border-radius: {table_tool_button_radius}px 0 0 {table_tool_button_radius}px;
+        }}
+        .sqarvo-query-toolbar menubutton.query-scope-trigger > button {{
+            min-width: {query_toolbar_scope_width}px;
+            padding: 0;
+            border-radius: 0 {table_tool_button_radius}px {table_tool_button_radius}px 0;
+            box-shadow: inset 1px 0 @sqarvo_separator;
+        }}
+        .query-execute-split button.query-execute-main:dir(rtl) {{
+            border-radius: 0 {table_tool_button_radius}px {table_tool_button_radius}px 0;
+        }}
+        .sqarvo-query-toolbar menubutton.query-scope-trigger > button:dir(rtl) {{
+            border-radius: {table_tool_button_radius}px 0 0 {table_tool_button_radius}px;
+            box-shadow: inset -1px 0 @sqarvo_separator;
+        }}
+        .sqarvo-query-toolbar dropdown.query-control arrow,
+        .sqarvo-query-toolbar menubutton.query-control arrow {{
+            -gtk-icon-size: {table_tool_glyph}px;
+        }}
+        .sqarvo-query-result-toolbar {{
+            padding: {query_result_toolbar_padding}px {query_toolbar_padding}px;
+            margin: 0;
+            border: 0;
+        }}
+        .sqarvo-query-result-toolbar button.query-result-tab,
+        .sqarvo-query-result-toolbar menubutton.query-result-picker > button,
+        .sqarvo-query-result-toolbar menubutton.query-result-export > button,
+        .sqarvo-query-result-toolbar button.query-result-icon-action {{
+            min-height: {query_result_toolbar_button_height}px;
+            padding: 0 {query_result_button_padding}px;
+            margin: 0;
+            border-width: 0;
+        }}
+        .sqarvo-query-result-toolbar menubutton.query-result-picker > button {{
+            box-shadow: inset 0 0 0 1px @sqarvo_separator;
+        }}
+        .sqarvo-query-result-toolbar button.query-result-icon-action {{
+            min-width: {query_result_toolbar_button_height}px;
+            padding: 0;
+        }}
+        .sqarvo-query-result-toolbar image,
+        .sqarvo-query-result-toolbar arrow {{
+            -gtk-icon-size: {table_tool_glyph}px;
+        }}
+        .sqarvo-query-result-toolbar button.query-result-tab image {{
+            margin-right: {query_result_icon_label_gap}px;
+        }}
+        .sqarvo-query-result-toolbar button.query-result-tab image:dir(rtl) {{
+            margin-right: 0;
+            margin-left: {query_result_icon_label_gap}px;
+        }}
+        .sql-find-panel {{
+            padding: {gap_xs}px;
+        }}
+        .sql-find-panel entry,
+        .sql-find-panel button {{
+            min-height: {table_top_button}px;
+            padding-top: 0;
+            padding-bottom: 0;
+        }}
+        .sql-find-panel button.sql-find-icon {{
+            min-width: {table_top_button}px;
+            padding: 0;
+            border: 0;
+            border-radius: {table_tool_button_radius}px;
+        }}
+        .sql-find-panel button.sql-find-icon image {{
+            -gtk-icon-size: {table_tool_glyph}px;
+        }}
         .sqarvo-table-actions button.table-top-rollback:not(:disabled) {{
             color: @warning_color;
         }}
@@ -1045,7 +1161,8 @@ pub fn stylesheet_for(dark: bool, high_contrast: bool, tier: Tier) -> String {
             opacity: 0.42;
         }}
 
-        popover.table-tool-panel > contents {{
+        popover.table-tool-panel > contents,
+        dropdown.sql-tool-picker > popover > contents {{
             padding: {gap_xl}px;
             background: @popover_bg_color;
             color: @popover_fg_color;
@@ -1053,11 +1170,15 @@ pub fn stylesheet_for(dark: bool, high_contrast: bool, tier: Tier) -> String {
             border-radius: {table_tool_panel_radius}px;
             font-size: {ui}px;
         }}
-        popover.table-tool-panel > arrow {{
+        popover.table-tool-panel > arrow,
+        dropdown.sql-tool-picker > popover > arrow {{
             background: @popover_bg_color;
             border-color: @sqarvo_separator;
         }}
-        popover.table-tool-more > contents {{ padding: {gap_xs}px; }}
+        popover.table-tool-more > contents,
+        dropdown.sql-tool-picker > popover > contents {{
+            padding: {gap_xs}px;
+        }}
         .table-tool-panel .table-tool-title {{ font-weight: {fw_title}; }}
         .table-tool-panel .table-tool-glyph {{ -gtk-icon-size: {table_tool_glyph}px; }}
         .table-tool-panel .table-tool-caption {{
@@ -1088,7 +1209,7 @@ pub fn stylesheet_for(dark: bool, high_contrast: bool, tier: Tier) -> String {
             background: shade({tool_primary_bg}, 0.88);
         }}
         .table-tool-panel entry.table-tool-field,
-        .table-tool-panel dropdown.table-tool-field > button {{
+        dropdown.table-tool-field > button {{
             min-height: {table_top_button}px;
             padding: 0 {gap_sm}px;
             background: alpha(@popover_fg_color, 0.05);
@@ -1096,12 +1217,59 @@ pub fn stylesheet_for(dark: bool, high_contrast: bool, tier: Tier) -> String {
             border-radius: {table_tool_button_radius}px;
             box-shadow: inset 0 0 0 1px @sqarvo_separator;
         }}
-        .table-tool-panel dropdown.table-tool-field > button:hover {{
+        dropdown.table-tool-field > button:hover {{
             background: alpha(@popover_fg_color, 0.08);
         }}
         .table-tool-panel entry.table-tool-field:focus-within,
-        .table-tool-panel dropdown.table-tool-field > button:checked {{
+        dropdown.table-tool-field > button:checked {{
             box-shadow: inset 0 0 0 1px {tool_outline};
+        }}
+        dropdown.sql-tool-picker.query-control > button:checked {{
+            box-shadow: inset 0 0 0 1px @sqarvo_separator;
+        }}
+        dropdown.sql-tool-picker > popover listview {{
+            padding: 0;
+            background: transparent;
+        }}
+        dropdown.sql-tool-picker > popover listview > row,
+        .query-tool-menu button.table-tool-entry,
+        popover.query-tool-menu checkbutton.table-tool-check {{
+            min-height: {table_top_button}px;
+            padding: 0 {query_toolbar_padding}px;
+            margin: 0;
+            border: 0;
+            border-radius: {table_tool_button_radius}px;
+            font-weight: {fw_menu};
+        }}
+        dropdown.sql-tool-picker > popover listview > row {{
+            margin-bottom: {gap_xxs}px;
+            background: transparent;
+            color: @popover_fg_color;
+            box-shadow: none;
+        }}
+        dropdown.sql-tool-picker > popover listview > row:last-child {{
+            margin-bottom: 0;
+        }}
+        dropdown.sql-tool-picker > popover listview > row:hover,
+        .query-tool-menu button.table-tool-entry:hover:not(:disabled) {{
+            background: alpha(@popover_fg_color, 0.08);
+        }}
+        dropdown.sql-tool-picker > popover listview > row:selected,
+        dropdown.sql-tool-picker > popover listview > row:active,
+        .query-tool-menu button.table-tool-entry.query-choice-selected,
+        .query-tool-menu button.table-tool-entry:active:not(:disabled) {{
+            background: alpha(@popover_fg_color, 0.14);
+        }}
+        .query-tool-menu listview.query-result-choices,
+        .query-tool-menu listview.query-result-choices > row {{
+            padding: 0;
+            margin: 0;
+            border: 0;
+            min-height: 0;
+            background: transparent;
+        }}
+        .query-tool-menu listview.query-result-choices > row:not(:last-child) {{
+            margin-bottom: {gap_xxs}px;
         }}
         .table-tool-panel checkbutton.table-tool-check {{
             min-height: {table_top_button}px;
@@ -1284,6 +1452,23 @@ pub fn stylesheet_for(dark: bool, high_contrast: bool, tier: Tier) -> String {
         pager_button_min_width = m.pager_button_min_width,
         pager_font = m.pager_font,
         table_top_button = m.table_top_button,
+        query_toolbar_padding = m.table_top_padding,
+        query_toolbar_scope_width = m.query_toolbar_scope_width,
+        query_result_toolbar_button_height = m.query_result_toolbar_button_height,
+        query_result_toolbar_padding = m.query_result_toolbar_padding,
+        query_result_button_padding = m.query_result_button_padding,
+        query_result_icon_label_gap = m.query_result_icon_label_gap,
+        query_control_fg = if high_contrast {
+            "@window_fg_color"
+        } else {
+            "alpha(@popover_fg_color, 0.86)"
+        },
+        query_control_outline = if high_contrast {
+            "inset 0 0 0 1px @sqarvo_separator"
+        } else {
+            "none"
+        },
+        query_disabled_style = if high_contrast { "" } else { "opacity: 0.42;" },
         table_bottom_height = m.table_bottom_height,
         table_bottom_button = m.table_bottom_button,
         table_bottom_padding = m.table_bottom_padding,

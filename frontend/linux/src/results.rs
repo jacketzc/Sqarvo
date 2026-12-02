@@ -1,11 +1,7 @@
 //! 结果表格：`GtkColumnView` + 自定义 `GListModel` 的虚拟化渲染。
 //!
-//! #231：结果区改为「消息 / 摘要 / 结果」三页签——页签切换器放进说明行
-//! （`detail_row`）左侧（不新增行），三页装在一个外层 `gtk::Stack`：
-//! 消息页 = 只读 `GtkTextView` 日志（逐语句完整 SQL + 结论行 + 耗时；横向
-//! `Never`，永不撑宽），摘要页 = 两列三行（计数 | 起止时间/总耗时），
-//! 结果页 = 既有网格 / 占位页 stack + **结果集下拉**（多个结果集折叠成
-//! 「结果 1 / 结果 2 …」；没有结果集时整页隐藏，页签条上不出现空页签）。
+//! 结果集下拉与三个视图按钮共用一行工具栏。消息、摘要和结果网格使用单一
+//! 外层 `GtkStack`，切换视图时保留结果集选择。
 //!
 //! # 为什么自定义 ListModel
 //!
@@ -214,6 +210,8 @@ pub enum RunState {
     Error,
     /// 达到客户端结果集上限（`result.limit_reached`）：已加载行保留，可继续新查询。
     Limited,
+    Cancelling,
+    CancelUnconfirmed,
     /// 用户取消。
     Cancelled,
     /// 后端/会话已断开。
@@ -234,17 +232,15 @@ impl RunState {
             Self::Undelivered => "undelivered",
             Self::Error => "error",
             Self::Limited => "limited",
+            Self::Cancelling => "cancelling",
+            Self::CancelUnconfirmed => "cancel_unconfirmed",
             Self::Cancelled => "cancelled",
             Self::Disconnected => "disconnected",
         }
     }
 }
 
-/// 结果区三页签（#231）：消息日志 / 执行摘要 / 结果网格。
-///
-/// 页签切换器放进说明行（`detail_row`）左侧，**不新增行**（维护者决策 D1：
-/// 结果区高度零增量）；「结果」页 = 既有的网格 / 占位页 stack，单语句 SELECT
-/// 行为完全不变。显隐时机沿用 #189：三页随结果区整体显隐，没有独立显示路径。
+/// 结果区三种视图：消息日志、执行摘要、结果网格。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ResultTab {
     /// 只读语句日志（每条语句一行，失败带错误行）。
@@ -256,6 +252,34 @@ pub enum ResultTab {
 }
 
 impl ResultTab {
+    const ALL: [Self; 3] = [Self::Messages, Self::Summary, Self::Results];
+
+    fn icon_name(self) -> &'static str {
+        match self {
+            Self::Messages => "mail-unread-symbolic",
+            Self::Summary => "dialog-information-symbolic",
+            Self::Results => "view-grid-symbolic",
+        }
+    }
+
+    fn toolbar_button(self) -> gtk::ToggleButton {
+        let label = self.label();
+        let content = gtk::Box::new(gtk::Orientation::Horizontal, gap(Gap::None));
+        content.set_halign(gtk::Align::Center);
+        content.append(&gtk::Image::from_icon_name(self.icon_name()));
+        content.append(&gtk::Label::new(Some(&label)));
+        let button = gtk::ToggleButton::builder()
+            .accessible_role(gtk::AccessibleRole::Tab)
+            .valign(gtk::Align::Center)
+            .child(&content)
+            .tooltip_text(&label)
+            .build();
+        button.add_css_class("query-result-tab");
+        button.add_css_class("query-control");
+        button.update_property(&[gtk::accessible::Property::Label(&label)]);
+        button
+    }
+
     /// 外层 stack 的页面 id（QA 断言与日志用；不是界面文案）。
     #[must_use]
     pub fn page_id(self) -> &'static str {
@@ -309,33 +333,232 @@ pub fn summary_pending_values() -> SummaryValues {
 /// 结果集下拉的选中回调：参数是 0 起的结果集序号。
 pub type PickResult = Rc<dyn Fn(usize)>;
 
+struct ResultPicker {
+    button: gtk::MenuButton,
+    label: gtk::Label,
+    popover: gtk::Popover,
+    scroller: gtk::ScrolledWindow,
+    choices: gtk::ListView,
+    model: gtk::StringList,
+    selected: Rc<Cell<Option<u32>>>,
+    on_pick: Rc<RefCell<Option<PickResult>>>,
+}
+
+impl ResultPicker {
+    fn new() -> Self {
+        let label = gtk::Label::new(None);
+        label.set_xalign(0.0);
+        label.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        let menu_name = l10n::t("tabs.results_result_picker_a11y");
+        let popover = gtk::Popover::builder()
+            .accessible_role(gtk::AccessibleRole::Menu)
+            .halign(gtk::Align::Start)
+            .position(gtk::PositionType::Bottom)
+            .has_arrow(false)
+            .autohide(true)
+            .build();
+        popover.update_property(&[gtk::accessible::Property::Label(menu_name)]);
+        for class in ["table-tool-panel", "table-tool-more", "query-tool-menu"] {
+            popover.add_css_class(class);
+        }
+        let button = gtk::MenuButton::builder()
+            .child(&label)
+            .popover(&popover)
+            .valign(gtk::Align::Center)
+            .always_show_arrow(true)
+            .visible(false)
+            .build();
+        for class in ["query-result-picker", "query-control"] {
+            button.add_css_class(class);
+        }
+        button.set_tooltip_text(Some(menu_name));
+
+        let model = gtk::StringList::new(&[]);
+        let selected = Rc::new(Cell::new(None));
+        let on_pick = Rc::new(RefCell::new(None::<PickResult>));
+        let activate = Rc::new({
+            let popover = popover.downgrade();
+            let model = model.downgrade();
+            let selected = Rc::clone(&selected);
+            let on_pick = Rc::clone(&on_pick);
+            move |position: u32| {
+                let (Some(popover), Some(model)) = (popover.upgrade(), model.upgrade()) else {
+                    return;
+                };
+                if !popover.is_mapped() || !popover.is_sensitive() || position >= model.n_items() {
+                    return;
+                }
+                popover.popdown();
+                if selected.get() != Some(position)
+                    && let Some(callback) = on_pick.borrow().clone()
+                {
+                    callback(position as usize);
+                }
+            }
+        });
+
+        let factory = gtk::SignalListItemFactory::new();
+        factory.connect_setup({
+            let activate = Rc::clone(&activate);
+            move |_, object| {
+                let Some(item) = object.downcast_ref::<gtk::ListItem>() else {
+                    return;
+                };
+                let text = gtk::Label::new(None);
+                text.set_hexpand(true);
+                text.set_xalign(0.0);
+                text.set_ellipsize(gtk::pango::EllipsizeMode::End);
+                let check = gtk::Image::from_icon_name("object-select-symbolic");
+                check.add_css_class("table-tool-glyph");
+                let content = gtk::Box::new(gtk::Orientation::Horizontal, gap(Gap::Xs));
+                content.append(&text);
+                content.append(&check);
+                let row = gtk::Button::builder()
+                    .accessible_role(gtk::AccessibleRole::MenuItemRadio)
+                    .focusable(false)
+                    .child(&content)
+                    .build();
+                for class in ["table-tool-button", "table-tool-entry", "query-choice"] {
+                    row.add_css_class(class);
+                }
+                let weak = item.downgrade();
+                let activate = Rc::clone(&activate);
+                row.connect_clicked(move |_| {
+                    if let Some(item) = weak.upgrade() {
+                        activate(item.position());
+                    }
+                });
+                item.set_selectable(false);
+                item.set_child(Some(&row));
+            }
+        });
+        factory.connect_bind({
+            let selected = Rc::clone(&selected);
+            move |_, object| {
+                let Some(item) = object.downcast_ref::<gtk::ListItem>() else {
+                    return;
+                };
+                let (Some(row), Some(value)) = (
+                    item.child().and_downcast::<gtk::Button>(),
+                    item.item().and_downcast::<gtk::StringObject>(),
+                ) else {
+                    return;
+                };
+                let Some(content) = row.child().and_downcast::<gtk::Box>() else {
+                    return;
+                };
+                let name = value.string();
+                let current = Some(item.position()) == selected.get();
+                if let Some(text) = content.first_child().and_downcast::<gtk::Label>() {
+                    text.set_text(&name);
+                }
+                if let Some(check) = content.last_child() {
+                    check.set_opacity(if current { 1.0 } else { 0.0 });
+                }
+                if current {
+                    row.add_css_class("query-choice-selected");
+                } else {
+                    row.remove_css_class("query-choice-selected");
+                }
+                row.set_tooltip_text(Some(&name));
+                row.update_property(&[gtk::accessible::Property::Label(&name)]);
+                row.update_state(&[gtk::accessible::State::Checked(if current {
+                    gtk::AccessibleTristate::True
+                } else {
+                    gtk::AccessibleTristate::False
+                })]);
+                item.set_accessible_label(&name);
+            }
+        });
+
+        let choices = gtk::ListView::builder()
+            .model(&gtk::NoSelection::new(Some(model.clone())))
+            .factory(&factory)
+            .build();
+        choices.add_css_class("query-result-choices");
+        choices.connect_activate(move |_, position| activate(position));
+        popover.connect_map({
+            let choices = choices.downgrade();
+            let selected = Rc::clone(&selected);
+            move |_| {
+                if let (Some(choices), Some(position)) = (choices.upgrade(), selected.get()) {
+                    choices.scroll_to(position, gtk::ListScrollFlags::FOCUS, None);
+                }
+            }
+        });
+        let scroller = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .vscrollbar_policy(gtk::PolicyType::Automatic)
+            .propagate_natural_width(true)
+            .propagate_natural_height(true)
+            .child(&choices)
+            .build();
+        popover.set_child(Some(&scroller));
+
+        Self {
+            button,
+            label,
+            popover,
+            scroller,
+            choices,
+            model,
+            selected,
+            on_pick,
+        }
+    }
+
+    fn reapply_metrics(&self, metrics: &crate::layout::Metrics) {
+        self.label
+            .set_max_width_chars(metrics.query_result_picker_max_chars);
+        // A non-horizontally-scrolling viewport follows its child requisition.
+        // Set the short menu's minimum on the framed popover itself.
+        self.popover
+            .set_size_request(metrics.query_menu_min_width, -1);
+        // The limits describe the outside of the popup. Reserve the shared
+        // compact padding and the native and CSS one-pixel edges on both sides.
+        let frame = 2 * (metrics.gap_px(Gap::Xs) + 2);
+        self.scroller
+            .set_max_content_width(metrics.query_menu_max_width - frame);
+        self.scroller
+            .set_max_content_height(metrics.query_menu_max_height - frame);
+    }
+
+    fn update_label(&self) {
+        let current = self
+            .selected
+            .get()
+            .and_then(|position| self.model.string(position));
+        let name = current
+            .as_deref()
+            .unwrap_or_else(|| l10n::t("tabs.results_result_picker_a11y"));
+        self.label.set_text(name);
+        self.button.set_tooltip_text(Some(name));
+        self.button
+            .update_property(&[gtk::accessible::Property::Label(name)]);
+    }
+}
+
 /// 结果区：状态栏 + 三页签（消息 / 摘要 / 结果）+ 虚拟化表格 + 占位页。
 pub struct ResultsView {
     root: gtk::Box,
     /// 「结果」页内部：网格 / 占位页。
     stack: gtk::Stack,
-    /// #231：三页签的外层 stack（messages / summary / results；配原生
-    /// `gtk::StackSwitcher`——不用 `adw::ViewStack`，实测它导致子树重复枚举）。
+    /// 外层 Stack 是当前视图的唯一状态来源。
     views: gtk::Stack,
     /// #231：「结果」页在 `views` 里的页对象。**没有结果集时整页 `set_visible(false)`**，
     /// 页签条上就不会出现空页签（定稿版式：全写脚本只有 消息 / 摘要 两枚）。
     results_page: gtk::StackPage,
-    /// #231：页签切换器（原生控件；测量与重挂用）。
-    tab_switcher: gtk::StackSwitcher,
-    /// #231：说明行本体（页签与右侧控件同一行）。
-    detail_row: gtk::Box,
+    tab_switcher: gtk::Box,
+    tab_buttons: [gtk::ToggleButton; 3],
+    user_chose_view: Cell<bool>,
+    toolbar: gtk::Box,
+    status_row: gtk::Box,
     /// #231：消息页缓冲区。
     messages: gtk::TextBuffer,
     /// #231：摘要页六项的值标签（顺序 = [`SummaryValues`]）。
     summary_values: [gtk::Label; 6],
     /// #231：结果集下拉（多结果集折叠；`< 2` 个结果集时不出现）。
-    result_picker: gtk::DropDown,
-    /// 结果集下拉的条目模型（`GtkStringList`：原生 DropDown 数据源）。
-    result_picker_model: gtk::StringList,
-    /// 用户在下拉里选了一个结果集（参数是 0 起的**结果集序号**，不是语句下标）。
-    on_pick_result: RefCell<Option<PickResult>>,
-    /// 程序化 `set_selected` 的防回环标志。
-    picker_suppress: Cell<bool>,
+    result_picker: ResultPicker,
     /// 当前结果集个数（QA 取证与下拉显隐）。
     result_sets: Cell<usize>,
     placeholder: adw::StatusPage,
@@ -386,6 +609,8 @@ pub struct ResultsView {
     /// 上一次记录的暂停原因：只在原因变化时打日志，避免滚动时刷屏。
     last_pause: Cell<Option<PrefetchPause>>,
     /// 编辑态（v0.2.5）：只有「唯一顶层 FROM + 结果含主键」的终态结果才有。
+    edits_suspended: Cell<bool>,
+    result_revision: Cell<u64>,
     edit: RefCell<Option<Rc<crate::result_edit::ResultEdit>>>,
     /// 新行草稿占位行在网格里的下标（`None` = 没有新行）。
     insert_row: Cell<Option<usize>>,
@@ -405,6 +630,7 @@ impl ResultsView {
     /// 构建结果区；`on_fetch` 在接近末尾时被调用。
     pub fn new(on_fetch: Rc<dyn Fn()>) -> Rc<Self> {
         install_css();
+        let toolbar_gap = metrics().query_result_toolbar_gap;
 
         let status = gtk::Label::new(Some(l10n::t("tabs.results_status_idle")));
         status.set_xalign(0.0);
@@ -422,22 +648,22 @@ impl ResultsView {
         detail.set_selectable(true);
 
         let status_row = gtk::Box::new(gtk::Orientation::Horizontal, gap(Gap::Md));
-        status_row.set_margin_top(gap(Gap::Sm));
-        status_row.set_margin_bottom(gap(Gap::None));
         status_row.set_margin_start(gap(Gap::Xl));
         status_row.set_margin_end(gap(Gap::Xl));
         status_row.append(&spinner);
         status_row.append(&status);
         status.set_hexpand(true);
 
-        // 第二行放语句摘要 / 列类型 / 查询 ID：与「已加载 N 行」分开，避免挤在一行互相截断。
-        let detail_row = gtk::Box::new(gtk::Orientation::Horizontal, gap(Gap::None));
-        detail_row.set_margin_start(gap(Gap::Xl));
-        detail_row.set_margin_end(gap(Gap::Xl));
-        detail_row.set_margin_bottom(gap(Gap::Sm));
-        detail_row.append(&detail);
-        // 弹性空白由后面的 spacer 独占：说明文字只按自然宽度占位（超出用省略号）。
-        detail.set_hexpand(false);
+        status_row.append(&detail);
+        let toolbar = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(toolbar_gap)
+            .accessible_role(gtk::AccessibleRole::Toolbar)
+            .build();
+        toolbar.add_css_class("sqarvo-query-result-toolbar");
+        toolbar.update_property(&[gtk::accessible::Property::Label(l10n::t(
+            "tabs.results_toolbar_a11y",
+        ))]);
 
         // 导出（v0.2.5）：与表工具条**同一个形态**——图标 + 下拉箭头，两项
         // （导出 CSV / 导出为 INSERT 语句），范围固定为「已加载的结果行」。
@@ -453,23 +679,30 @@ impl ResultsView {
         let status_dot = gtk::Button::new();
         status_dot.add_css_class("flat");
         status_dot.add_css_class(crate::theme::STATUS_DOT_BUTTON_CLASS);
+        status_dot.add_css_class("query-result-icon-action");
         status_dot.set_child(Some(&status_dot_core));
-        status_dot.set_size_request(crate::layout::MIN_TARGET, crate::layout::MIN_TARGET);
         status_dot.set_valign(gtk::Align::Center);
         status_dot.set_focusable(false);
         status_dot.set_focus_on_click(false);
         // 常驻（用户要求）：没有脏行时是灰点，有脏行时换成强调色——不是「有事才出现」。
         status_dot.set_visible(true);
         status_dot.set_tooltip_text(Some(l10n::t("tabs.results_dot_clean_tip")));
-        status_dot.set_margin_end(gap(Gap::Xs));
+        status_dot.update_property(&[gtk::accessible::Property::Label(l10n::t(
+            "tabs.results_dot_clean_tip",
+        ))]);
 
         let ex_button = gtk::MenuButton::new();
-        ex_button.set_icon_name("document-save-symbolic");
+        ex_button.set_icon_name(crate::icons::EXPORT);
         ex_button.add_css_class("flat");
+        ex_button.add_css_class("query-result-export");
+        ex_button.add_css_class("query-control");
         ex_button.set_always_show_arrow(true);
         ex_button.set_sensitive(false);
         ex_button.set_valign(gtk::Align::Center);
         ex_button.set_tooltip_text(Some(l10n::t("tabs.results_export_tip")));
+        ex_button.update_property(&[gtk::accessible::Property::Label(l10n::t(
+            "data_page.export_label",
+        ))]);
         // 关闭结果区（#189）：「导出 ▾」右侧，原生 symbolic 图标（L0）。语义 =
         // Close RPC（幂等，复用既有客户端路径）+ 隐藏结果区 + 编辑器占满 + 清网格态；
         // 有未提交脏行先弹丢弃确认（复用仓库既有确认口径）；执行中置灰 + tooltip
@@ -478,19 +711,13 @@ impl ResultsView {
         let close_button = gtk::Button::new();
         close_button.set_icon_name("window-close-symbolic");
         close_button.add_css_class("flat");
+        close_button.add_css_class("query-result-icon-action");
+        close_button.add_css_class("query-control");
         close_button.set_valign(gtk::Align::Center);
         close_button.set_tooltip_text(Some(l10n::t("tabs.results_close_tip")));
         close_button.update_property(&[gtk::accessible::Property::Label(l10n::t(
             "tabs.results_close_a11y",
         ))]);
-        // 说明文字被隐藏时行会向左塌缩，把圆点与导出甩到左边；用一枚可扩展的空盒占住
-        // 弹性空白，保持「右端是状态圆点 + 导出」这一版式（与表工具条同一侧）。
-        let detail_spacer = gtk::Box::new(gtk::Orientation::Horizontal, gap(Gap::None));
-        detail_spacer.set_hexpand(true);
-        detail_row.append(&detail_spacer);
-        detail_row.append(&status_dot);
-        detail_row.append(&ex_button);
-        detail_row.append(&close_button);
 
         let placeholder = adw::StatusPage::builder()
             .title(l10n::t("tabs.results_status_idle"))
@@ -645,86 +872,61 @@ impl ResultsView {
             "tabs.results_summary_a11y",
         ))]);
 
-        // ---- #231：结果页（网格 + 结果集下拉）--------------------------------
-        //
-        // 定稿版式：**「结果」页签恒为 1**（不是每个结果集一枚页签），多个结果集
-        // 用页内一枚原生下拉折叠（`结果 1 / 结果 2 …`）。没有结果集时整页隐藏，
-        // 页签条上只剩 消息 / 摘要。
-        let result_picker_model = gtk::StringList::new(&[]);
-        let result_picker = gtk::DropDown::builder().model(&result_picker_model).build();
-        result_picker.set_halign(gtk::Align::Start);
-        result_picker.set_margin_start(gap(Gap::Xl));
-        result_picker.set_margin_end(gap(Gap::Xl));
-        result_picker.set_margin_top(gap(Gap::Sm));
-        result_picker.set_margin_bottom(gap(Gap::Sm));
-        result_picker.set_visible(false);
-        result_picker.update_property(&[gtk::accessible::Property::Label(l10n::t(
-            "tabs.results_result_picker_a11y",
-        ))]);
+        let result_picker = ResultPicker::new();
 
         let results_page_box = gtk::Box::new(gtk::Orientation::Vertical, gap(Gap::None));
         results_page_box.set_vexpand(true);
-        results_page_box.append(&result_picker);
         results_page_box.append(&stack);
 
-        // 外层三页 stack：「结果」页 = 网格 / 占位页 stack + 结果集下拉。
-        //
-        // 可访问性修复（#231 回归）：这里必须用原生 `gtk::Stack` +
-        // `gtk::StackSwitcher`，不能用 `adw::ViewStack` + `adw::ViewSwitcher`。
-        // 实测（AT-SPI，libadwaita 1.9）：`AdwViewStack` 给每一页生成的页容器
-        // （`AdwViewStackPage`，三枚 panel）都会把**当前可见内容**再枚举一遍，
-        // 祖先子树遍历把同一 D-Bus path 计 3 次（3 行网格读成 9 行）——屏幕
-        // 阅读器同样被污染。两层 `gtk::Stack` 嵌套经对照实验不产生重复
-        // （distinct path == children 引用数），所以「结果」页里的内层
-        // `gtk::Stack`（placeholder/grid 切换）保持原样，`set_state` /
-        // `append_rows` 的路径一行都没改。
+        // GtkStack keeps one exposed content tree for each visible view.
         let views = gtk::Stack::new();
         views.set_vexpand(true);
         // AdwViewStack 按可见页定尺寸；gtk::Stack 默认 vhomogeneous 会按所有
         // 页的最大高度撑——关掉，保持「结果区高度零增量」口径（决策 D1）。
         views.set_vhomogeneous(false);
-        // 图标名是启动期一次性核对过的系统 symbolic 图标（缺失时页签会画
-        // missing-icon 占位）：消息=邮件样式、摘要=信息样式、结果=网格样式。
-        views
-            .add_titled(
-                &messages_scroll,
-                Some(ResultTab::Messages.page_id()),
-                &ResultTab::Messages.label(),
-            )
-            .set_icon_name("mail-unread-symbolic");
-        views
-            .add_titled(
-                &summary_scroll,
-                Some(ResultTab::Summary.page_id()),
-                &ResultTab::Summary.label(),
-            )
-            .set_icon_name("dialog-information-symbolic");
-        let results_page = views.add_titled(
-            &results_page_box,
-            Some(ResultTab::Results.page_id()),
-            &ResultTab::Results.label(),
-        );
-        results_page.set_icon_name("view-grid-symbolic");
+        views.add_named(&messages_scroll, Some(ResultTab::Messages.page_id()));
+        views.add_named(&summary_scroll, Some(ResultTab::Summary.page_id()));
+        let results_page = views.add_named(&results_page_box, Some(ResultTab::Results.page_id()));
         // 初始（还没有任何 Execute 响应）：结果页不可见 → 页签只有 消息 / 摘要。
         results_page.set_visible(false);
         views.set_visible_child_name(ResultTab::Messages.page_id());
 
-        // 页签切换器：原生 `GtkStackSwitcher`（决策 D1：放进说明行左侧）。
-        // `add_titled` 已给三页标题，切换器按可见页各出一枚 `page tab`。
-        let tab_switcher = gtk::StackSwitcher::new();
-        tab_switcher.set_stack(Some(&views));
+        let tab_switcher = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(toolbar_gap)
+            .accessible_role(gtk::AccessibleRole::TabList)
+            .build();
+        let tab_buttons = ResultTab::ALL.map(ResultTab::toolbar_button);
+        for (index, (tab, button)) in ResultTab::ALL.into_iter().zip(&tab_buttons).enumerate() {
+            if index != 0 {
+                button.set_group(Some(&tab_buttons[0]));
+            }
+            if let Some(child) = views.child_by_name(tab.page_id()) {
+                let panel = views.page(&child);
+                button
+                    .update_relation(&[gtk::accessible::Relation::Controls(&[panel.upcast_ref()])]);
+            }
+            tab_switcher.append(button);
+        }
         tab_switcher.update_property(&[gtk::accessible::Property::Label(l10n::t(
             "tabs.results_view_switcher_a11y",
         ))]);
-        detail_row.insert_child_after(&tab_switcher, None::<&gtk::Widget>);
+        toolbar.append(&result_picker.button);
+        toolbar.append(&tab_switcher);
+        let spacer = gtk::Box::new(gtk::Orientation::Horizontal, gap(Gap::None));
+        spacer.set_hexpand(true);
+        toolbar.append(&spacer);
+        toolbar.append(&status_dot);
+        toolbar.append(&ex_button);
+        toolbar.append(&close_button);
 
         let root = gtk::Box::new(gtk::Orientation::Vertical, gap(Gap::None));
         root.set_accessible_role(gtk::AccessibleRole::Group);
         root.update_property(&[gtk::accessible::Property::Label(l10n::t(
             "tabs.results_workspace_a11y",
         ))]);
+        root.append(&toolbar);
         root.append(&status_row);
-        root.append(&detail_row);
         root.append(&views);
 
         let view = Rc::new(Self {
@@ -733,13 +935,13 @@ impl ResultsView {
             views,
             results_page,
             tab_switcher,
-            detail_row,
+            tab_buttons,
+            user_chose_view: Cell::new(false),
+            toolbar,
+            status_row,
             messages: messages_buffer,
             summary_values,
             result_picker,
-            result_picker_model,
-            on_pick_result: RefCell::new(None),
-            picker_suppress: Cell::new(false),
             result_sets: Cell::new(0),
             placeholder,
             grid: grid.clone(),
@@ -772,6 +974,8 @@ impl ResultsView {
             last_fetch_value: Cell::new(0.0),
             last_fetch_loaded: Cell::new(0),
             last_pause: Cell::new(None),
+            edits_suspended: Cell::new(false),
+            result_revision: Cell::new(0),
             edit: RefCell::new(None),
             insert_row: Cell::new(None),
             on_selection_changed: RefCell::new(None),
@@ -779,6 +983,26 @@ impl ResultsView {
             status_dot_core,
             dot_on: Cell::new(false),
         });
+
+        view.views.connect_visible_child_name_notify({
+            let weak = Rc::downgrade(&view);
+            move |_| {
+                if let Some(view) = weak.upgrade() {
+                    view.sync_tab_buttons();
+                }
+            }
+        });
+        for (tab, button) in ResultTab::ALL.into_iter().zip(&view.tab_buttons) {
+            let weak = Rc::downgrade(&view);
+            button.connect_clicked(move |_| {
+                if let Some(view) = weak.upgrade() {
+                    view.set_user_result_tab(tab);
+                    view.sync_tab_buttons();
+                }
+            });
+        }
+        view.sync_tab_buttons();
+        view.reapply_toolbar_metrics();
 
         // 行选中变化只用于「删除行」的可用性：把信号转给状态栏刷新。
         view.selection.connect_selection_changed({
@@ -792,30 +1016,6 @@ impl ResultsView {
             }
         });
 
-        // #231：结果集下拉的选中变化 → 交给 `sql_page` 换网格与列（同一套
-        // `RowStore` 换入换出：已加载行、列、游标各自保留）。
-        // 程序化 `set_selected` 期间由 `picker_suppress` 挡住，不会自触发。
-        view.result_picker.connect_selected_notify({
-            let weak = Rc::downgrade(&view);
-            move |dropdown| {
-                let Some(view) = weak.upgrade() else {
-                    return;
-                };
-                if view.picker_suppress.get() {
-                    return;
-                }
-                let selected = dropdown.selected();
-                if selected == gtk::INVALID_LIST_POSITION {
-                    return;
-                }
-                let ordinal = selected as usize;
-                eprintln!("[query] 结果集下拉：选中结果 {}", ordinal + 1);
-                if let Some(callback) = view.on_pick_result.borrow().as_ref() {
-                    callback(ordinal);
-                }
-            }
-        });
-
         view.connect_scroll_prefetch(&scroll);
 
         view.set_state(RunState::Idle, 0, false, None);
@@ -825,6 +1025,40 @@ impl ResultsView {
     /// 根控件。
     pub fn widget(&self) -> &gtk::Box {
         &self.root
+    }
+
+    pub(crate) fn reapply_toolbar_metrics(&self) {
+        let metrics = metrics();
+        self.toolbar
+            .set_size_request(-1, metrics.query_result_toolbar_height);
+        for button in &self.tab_buttons {
+            if let Some(image) = button
+                .child()
+                .and_then(|content| content.first_child())
+                .and_downcast::<gtk::Image>()
+            {
+                image.set_pixel_size(metrics.icon_box);
+            }
+        }
+        self.result_picker.reapply_metrics(&metrics);
+        self.status_dot_core
+            .set_size_request(metrics.status_dot_diameter, metrics.status_dot_diameter);
+    }
+
+    fn sync_tab_buttons(&self) {
+        let visible = self.result_tab();
+        for (tab, button) in ResultTab::ALL.into_iter().zip(&self.tab_buttons) {
+            let selected = tab == visible;
+            button.set_active(selected);
+            button.update_state(&[gtk::accessible::State::Selected(Some(selected))]);
+            button.set_visible(tab != ResultTab::Results || self.results_page.is_visible());
+        }
+    }
+
+    fn sync_status_row(&self) {
+        // Each label's own visibility can reopen the row after an idle state.
+        self.status_row
+            .set_visible(self.status.get_visible() || self.detail.get_visible());
     }
 
     pub(crate) fn set_workspace_visible(self: &Rc<Self>, visible: bool) {
@@ -846,12 +1080,77 @@ impl ResultsView {
         let (value, page_size, upper) = self.grid.vadjustment().map_or((0.0, 0.0, 0.0), |adj| {
             (adj.value(), adj.page_size(), adj.upper())
         });
+        let (toolbar_top, toolbar_height) = self
+            .toolbar
+            .is_mapped()
+            .then(|| self.toolbar.compute_bounds(&self.root))
+            .flatten()
+            .map_or((0.0, 0.0), |bounds| (bounds.y(), bounds.height()));
+        let status_height = if self.status_row.is_mapped() {
+            self.status_row.height()
+        } else {
+            0
+        };
+        let views_top = self
+            .views
+            .compute_bounds(&self.root)
+            .map_or(0.0, |bounds| bounds.y());
+        let center_y = |widget: &gtk::Widget| {
+            if !widget.is_mapped() {
+                return 0.0;
+            }
+            widget
+                .compute_bounds(&self.toolbar)
+                .map_or(0.0, |bounds| bounds.y() + bounds.height() / 2.0)
+        };
+        let picker_center = center_y(self.result_picker.button.upcast_ref());
+        let [messages_center, summary_center, results_center] = self
+            .tab_buttons
+            .each_ref()
+            .map(|button| center_y(button.upcast_ref()));
+        let status_dot_center = center_y(self.status_dot.upcast_ref());
+        let export_center = center_y(self.ex_button.upcast_ref());
+        let close_center = center_y(self.close_button.upcast_ref());
+        let picker = &self.result_picker;
+        let size = |widget: &gtk::Widget| {
+            widget
+                .compute_bounds(widget)
+                .map_or((0.0, 0.0), |bounds| (bounds.width(), bounds.height()))
+        };
+        let (
+            popup_width,
+            popup_height,
+            popup_content_width,
+            popup_content_height,
+            popup_row_height,
+        ) = if picker.popover.is_mapped() {
+            let row =
+                std::iter::successors(picker.choices.first_child(), gtk::Widget::next_sibling)
+                    .find(gtk::Widget::is_mapped)
+                    .and_then(|row| row.first_child());
+            let (width, height) = size(picker.popover.upcast_ref());
+            let (content_width, content_height) = size(picker.scroller.upcast_ref());
+            (
+                width,
+                height,
+                content_width,
+                content_height,
+                row.map_or(0.0, |row| size(&row).1),
+            )
+        } else {
+            (0.0, 0.0, 0.0, 0.0, 0.0)
+        };
         format!(
-            "result_scroll={value:.2} result_page={page_size:.2} result_upper={upper:.2} selected_rows={} dirty_rows={} rows={} result_state={}",
+            "result_scroll={value:.2} result_page={page_size:.2} result_upper={upper:.2} selected_rows={} dirty_rows={} rows={} result_state={} result_toolbar_top={toolbar_top:.0} result_toolbar_height={toolbar_height:.0} result_toolbar_content_height={} result_tab_height={} result_picker_height={} result_export_height={} result_close_height={} result_status_height={status_height} result_views_top={views_top:.0} result_picker_center_y={picker_center:.1} result_messages_center_y={messages_center:.1} result_summary_center_y={summary_center:.1} result_results_center_y={results_center:.1} result_status_dot_center_y={status_dot_center:.1} result_export_center_y={export_center:.1} result_close_center_y={close_center:.1} result_picker_popup_width={popup_width:.0} result_picker_popup_height={popup_height:.0} result_picker_popup_content_width={popup_content_width:.0} result_picker_popup_content_height={popup_content_height:.0} result_picker_popup_row_height={popup_row_height:.0}",
             self.selected_rows().len(),
             self.dirty_rows(),
             self.row_count(),
             self.state().name(),
+            self.toolbar.height(),
+            self.tab_buttons[0].height(),
+            self.result_picker.button.height(),
+            self.ex_button.height(),
+            self.close_button.height(),
         )
     }
 
@@ -1069,6 +1368,10 @@ impl ResultsView {
                 .remove_css_class(crate::theme::STATUS_DOT_DIRTY_CLASS);
             self.status_dot
                 .set_tooltip_text(Some(l10n::t("tabs.results_dot_clean_tip")));
+            self.status_dot
+                .update_property(&[gtk::accessible::Property::Label(l10n::t(
+                    "tabs.results_dot_clean_tip",
+                ))]);
         }
     }
 
@@ -1179,7 +1482,14 @@ impl ResultsView {
     }
 
     /// 双击单元格 → 编辑器（与数据网格共用同一份 UI）。
+    pub(crate) fn suspend_edits(&self, suspended: bool) {
+        self.edits_suspended.set(suspended);
+    }
+
     fn open_cell_editor_at(self: &Rc<Self>, row: usize, column: usize, anchor: &gtk::Widget) {
+        if self.edits_suspended.get() {
+            return;
+        }
         let Some(edit) = self.edit() else {
             return;
         };
@@ -1232,6 +1542,13 @@ impl ResultsView {
         let page = Rc::clone(self);
         let on_apply: Rc<dyn Fn(Option<String>) -> Result<(), String>> =
             Rc::new(move |value: Option<String>| {
+                if page.edits_suspended.get()
+                    || page
+                        .edit()
+                        .is_none_or(|current| !Rc::ptr_eq(&current, &edit))
+                {
+                    return Err(l10n::t("tabs.query_execute_context_unavailable").to_owned());
+                }
                 if is_insert {
                     match value {
                         None => edit.set_insert_null(column)?,
@@ -1378,6 +1695,7 @@ impl ResultsView {
     ///
     /// 选择模型跟着换：选中集属于上一条语句，不能带到新语句的网格里。
     pub fn swap_store(&self, store: RowStore) -> RowStore {
+        self.result_revision.set(self.result_revision.get() + 1);
         let old = self.store.replace(store);
         self.selection.set_model(Some(&*self.store.borrow()));
         old
@@ -1385,7 +1703,7 @@ impl ResultsView {
 
     /// #231：接线「用户在下拉里选了另一个结果集」（参数是 0 起的结果集序号）。
     pub fn set_on_pick_result(&self, callback: PickResult) {
-        self.on_pick_result.replace(Some(callback));
+        self.result_picker.on_pick.replace(Some(callback));
     }
 
     /// #231：重建结果集下拉的条目（`结果 1 / 结果 2 …` 按结果集顺序编号）。
@@ -1393,81 +1711,106 @@ impl ResultsView {
     /// `count < 2` 时下拉不出现（一个结果集无需选择）；`selected` 是程序化选中
     /// 的结果集序号（越界时收敛到末项），不会触发 `on_pick_result`。
     pub fn set_result_sets(&self, count: usize, selected: usize) {
-        self.picker_suppress.set(true);
-        self.result_picker_model
-            .splice(0, self.result_picker_model.n_items(), &[]);
-        for number in 1..=count {
-            self.result_picker_model.append(&l10n::tf(
-                "tabs.results_result_picker_item",
-                &[("number", number.to_string())],
-            ));
-        }
-        if count == 0 {
-            self.result_picker.set_selected(gtk::INVALID_LIST_POSITION);
-        } else {
-            self.result_picker
-                .set_selected(u32::try_from(selected.min(count - 1)).unwrap_or(0));
-        }
-        self.picker_suppress.set(false);
+        let picker = &self.result_picker;
+        picker.popover.popdown();
+        let labels = (1..=count)
+            .map(|number| {
+                l10n::tf(
+                    "tabs.results_result_picker_item",
+                    &[("number", number.to_string())],
+                )
+            })
+            .collect::<Vec<_>>();
+        let selected = count
+            .checked_sub(1)
+            .and_then(|last| u32::try_from(selected.min(last)).ok());
+        picker.selected.set(selected);
+        picker.model.splice(
+            0,
+            picker.model.n_items(),
+            &labels.iter().map(String::as_str).collect::<Vec<_>>(),
+        );
+        picker.update_label();
         self.result_sets.set(count);
-        self.result_picker.set_visible(count > 1);
+        picker.button.set_visible(count > 1);
     }
 
-    /// #231：程序化同步下拉选中（换语句 / 用户点选后回写；不触发回调）。
+    /// Programmatically reflect the selected result without activating a menu action.
     pub fn set_result_picker_selected(&self, ordinal: usize) {
-        if self.result_sets.get() == 0 {
+        let picker = &self.result_picker;
+        let Ok(position) = u32::try_from(ordinal) else {
+            return;
+        };
+        if position >= picker.model.n_items() || picker.selected.get() == Some(position) {
             return;
         }
-        self.picker_suppress.set(true);
-        self.result_picker
-            .set_selected(u32::try_from(ordinal).unwrap_or(0));
-        self.picker_suppress.set(false);
+        let previous = picker.selected.replace(Some(position));
+        for index in previous.into_iter().chain([position]) {
+            if let Some(name) = picker.model.string(index) {
+                picker.model.splice(index, 1, &[name.as_str()]);
+            }
+        }
+        picker.update_label();
     }
 
-    /// #231：当前结果集个数（QA 取证用）。
+    /// Current number of result sets in this run.
     #[must_use]
     pub fn result_set_count(&self) -> usize {
         self.result_sets.get()
     }
 
-    /// #231：结果集下拉当前选中的序号（没有结果集时 `None`）。
-    #[must_use]
-    pub fn result_picker_selected(&self) -> Option<usize> {
-        let selected = self.result_picker.selected();
-        if selected == gtk::INVALID_LIST_POSITION {
-            None
-        } else {
-            usize::try_from(selected).ok()
+    pub(crate) fn set_result_switching_enabled(&self, enabled: bool) {
+        if !enabled {
+            self.result_picker.popover.popdown();
         }
+        self.result_picker.button.set_sensitive(enabled);
     }
 
-    /// #231：结果集下拉当前的条目文本（QA 断言「结果 1 / 结果 2」用）。
+    /// Let native result and export menus handle Escape before query actions.
+    pub(crate) fn owns_transient_input(&self) -> bool {
+        self.result_picker.popover.is_mapped()
+            || self
+                .ex_button
+                .popover()
+                .is_some_and(|popover| popover.is_mapped())
+    }
+
+    /// Current result ordinal. An empty run has no selected result.
+    #[must_use]
+    pub fn result_picker_selected(&self) -> Option<usize> {
+        self.result_picker
+            .selected
+            .get()
+            .and_then(|ordinal| usize::try_from(ordinal).ok())
+    }
+
+    /// Read-only result menu labels for acceptance diagnostics.
     #[must_use]
     pub fn result_picker_items(&self) -> Vec<String> {
-        (0..self.result_picker_model.n_items())
-            .filter_map(|index| self.result_picker_model.string(index))
+        let model = &self.result_picker.model;
+        (0..model.n_items())
+            .filter_map(|index| model.string(index))
             .map(|item| item.to_string())
             .collect()
     }
 
     /// #231：显示 / 隐藏「结果」页签。
     ///
-    /// 没有结果集（全写语句、失败）时连同页签一起隐藏——`GtkStackPage::visible`
-    /// 为 false 时 `GtkStackSwitcher` 不会为它出页签，页签条只剩 消息 / 摘要。
-    /// 隐藏时当前正停在该页则先把用户放到「消息」（不留下不可达的当前页）。
+    /// 没有结果集时只留下消息与摘要。隐藏当前结果页时先切回消息。
     pub fn set_results_tab_visible(&self, visible: bool) {
         if !visible && self.result_tab() == ResultTab::Results {
             self.views
                 .set_visible_child_name(ResultTab::Messages.page_id());
         }
         self.results_page.set_visible(visible);
+        self.sync_tab_buttons();
     }
 
     /// #231：当前可见的页签名（按 stack 里的顺序；QA 断言「全写脚本只有两枚」用）。
     #[must_use]
     pub fn visible_tab_ids(&self) -> Vec<&'static str> {
         let mut ids = Vec::new();
-        for tab in [ResultTab::Messages, ResultTab::Summary, ResultTab::Results] {
+        for tab in ResultTab::ALL {
             let Some(child) = self.views.child_by_name(tab.page_id()) else {
                 continue;
             };
@@ -1528,7 +1871,13 @@ impl ResultsView {
     }
 
     /// 清空表格与状态（新查询开始前）。
+    pub(crate) fn result_revision(&self) -> u64 {
+        self.result_revision.get()
+    }
+
     pub fn reset(&self) {
+        self.user_chose_view.set(false);
+        self.result_revision.set(self.result_revision.get() + 1);
         self.store.borrow().clear();
         self.clear_columns();
         self.column_names.borrow_mut().clear();
@@ -1571,6 +1920,15 @@ impl ResultsView {
         self.views.set_visible_child_name(tab.page_id());
     }
 
+    pub(crate) fn set_user_result_tab(&self, tab: ResultTab) {
+        self.user_chose_view.set(true);
+        self.set_result_tab(tab);
+    }
+
+    pub(crate) fn user_selected_result_tab(&self) -> bool {
+        self.user_chose_view.get()
+    }
+
     /// #231：当前页签。
     #[must_use]
     pub fn result_tab(&self) -> ResultTab {
@@ -1604,16 +1962,10 @@ impl ResultsView {
             .to_string()
     }
 
-    /// #231 QA 取证（只读）：说明行/页签控件的高度 + 可见页签 + 结果集下拉 +
-    /// 当前页 + 消息页语句段数/行数。
-    ///
-    /// 用于三条硬证据：①「不新增一行、结果区高度零增量」；②「多语句不再撑宽」
-    /// （独立一行的切换控件已删除，说明行是唯一承载页签的行）；③「全写脚本只有
-    /// 消息/摘要两枚页签、多结果集时结果页只有一枚页签且下拉可切换」。不参与
-    /// 产品路径。
+    /// QA 只读记录工具栏、可见页签、结果集选择及当前加载状态。
     #[must_use]
     pub fn qa_view_probe(&self) -> String {
-        let (row_min, row_nat, _, _) = self.detail_row.measure(gtk::Orientation::Vertical, -1);
+        let (row_min, row_nat, _, _) = self.toolbar.measure(gtk::Orientation::Vertical, -1);
         let (tab_min, tab_nat, _, _) = self.tab_switcher.measure(gtk::Orientation::Vertical, -1);
         let lines = if self.messages.char_count() == 0 {
             0
@@ -1636,15 +1988,15 @@ impl ResultsView {
             })
             .count();
         format!(
-            "说明行 高={} 需求(min/nat)={}/{}；页签控件 高={} 需求(min/nat)={}/{}；可见页签={:?}；结果集下拉={}（{} 项，选中 {:?}）；当前页={}；消息语句数={statements}；消息行数={lines}；网格已加载={}",
-            self.detail_row.height(),
+            "结果工具栏 高={} 需求(min/nat)={}/{}；页签控件 高={} 需求(min/nat)={}/{}；可见页签={:?}；结果集下拉={}（{} 项，选中 {:?}）；当前页={}；消息语句数={statements}；消息行数={lines}；网格已加载={}",
+            self.toolbar.height(),
             row_min,
             row_nat,
             self.tab_switcher.height(),
             tab_min,
             tab_nat,
             self.visible_tab_ids(),
-            self.result_picker.is_visible(),
+            self.result_picker.button.is_visible(),
             self.result_picker_items().len(),
             self.result_picker_selected(),
             self.result_tab().page_id(),
@@ -1809,6 +2161,10 @@ impl ResultsView {
                 plural,
                 &[("rows", rows.clone())],
             ),
+            RunState::Cancelling => l10n::t("tabs.query_state_cancelling").to_owned(),
+            RunState::CancelUnconfirmed => {
+                l10n::t("tabs.query_state_cancel_unconfirmed").to_owned()
+            }
             RunState::Cancelled => l10n::tf_n(
                 "tabs.results_state_cancelled",
                 plural,
@@ -1826,6 +2182,8 @@ impl ResultsView {
             RunState::Loading
                 | RunState::Error
                 | RunState::Limited
+                | RunState::Cancelling
+                | RunState::CancelUnconfirmed
                 | RunState::Cancelled
                 | RunState::Disconnected
                 | RunState::Undelivered
@@ -1841,7 +2199,9 @@ impl ResultsView {
         match state {
             RunState::Error => self.status.add_css_class("error"),
             RunState::Limited => self.status.add_css_class("warning"),
-            RunState::Cancelled | RunState::Disconnected => self.status.add_css_class("warning"),
+            RunState::CancelUnconfirmed | RunState::Cancelled | RunState::Disconnected => {
+                self.status.add_css_class("warning");
+            }
             RunState::Complete | RunState::NoResultSet => self.status.add_css_class("success"),
             _ => {}
         }
@@ -1852,6 +2212,7 @@ impl ResultsView {
         } else if matches!(state, RunState::Idle) {
             self.detail.set_visible(false);
         }
+        self.sync_status_row();
 
         // 占位页只在没有数据时出现；有数据时保留表格（取消/断连后仍可查看已加载行）。
         if loaded == 0 {
@@ -1889,6 +2250,11 @@ impl ResultsView {
                     note.unwrap_or(l10n::t("tabs.results_ph_undelivered_desc"))
                         .to_owned(),
                 ),
+                RunState::Cancelling => (l10n::t("tabs.query_state_cancelling"), String::new()),
+                RunState::CancelUnconfirmed => (
+                    l10n::t("tabs.query_state_cancel_unconfirmed"),
+                    String::new(),
+                ),
                 RunState::Cancelled => (
                     l10n::t("tabs.results_ph_cancelled_title"),
                     note.unwrap_or(l10n::t("tabs.results_ph_cancelled_desc"))
@@ -1914,6 +2280,7 @@ impl ResultsView {
     pub fn set_detail(&self, text: &str) {
         self.detail.set_text(text);
         self.detail.set_visible(!text.is_empty());
+        self.sync_status_row();
     }
 
     /// 把横向滚动位置回到最左（窗口最大化后调用；不重新执行查询）。

@@ -230,6 +230,31 @@ linux = "sqarvo-phase3-layout-split-16-symbolic"
 note = "S18-R1 查询布局入口使用第三批正式 layout-split symbolic 原件。Comfortable 使用 sqarvo-phase3-layout-split-20-symbolic，Large 使用 sqarvo-phase3-layout-split-24-symbolic。图标按 icon_box 请求，主题负责 symbolic 着色。"
 
 [[icon]]
+id = "query.layout.editor"
+linux = "sqarvo-phase3-focus-editor-16-symbolic"
+note = "查询布局处于专注编辑时使用第三批正式 focus-editor 原件。Comfortable 和 Large 使用同名的 20 和 24 尺寸。"
+
+[[icon]]
+id = "query.layout.results"
+linux = "sqarvo-phase3-focus-results-16-symbolic"
+note = "查询布局处于专注结果时使用第三批正式 focus-results 原件。Comfortable 和 Large 使用同名的 20 和 24 尺寸。"
+
+[[icon]]
+id = "query.execute"
+linux = "sqarvo-phase3-execute-16-symbolic"
+note = "S21 Execute 主按钮使用第三批正式 execute symbolic 原件。Comfortable 使用 sqarvo-phase3-execute-20-symbolic，Large 使用 sqarvo-phase3-execute-24-symbolic。"
+
+[[icon]]
+id = "query.format"
+linux = "sqarvo-phase3-format-16-symbolic"
+note = "查询格式化使用第三批正式 format symbolic 原件。Comfortable 使用 sqarvo-phase3-format-20-symbolic，Large 使用 sqarvo-phase3-format-24-symbolic。"
+
+[[icon]]
+id = "workspace.more"
+linux = "sqarvo-phase3-more-16-symbolic"
+note = "S21 SQL 编辑操作 More 使用第三批正式 more symbolic 原件。Comfortable 使用 sqarvo-phase3-more-20-symbolic，Large 使用 sqarvo-phase3-more-24-symbolic。"
+
+[[icon]]
 id = "action.sort"
 linux = "sqarvo-data-sort-symbolic"
 note = "S10 四工具图标 v2 原件。替换 Phase2 v1.0 的 sort.svg（原注册名 sqarvo-sort-symbolic）。直接入口、更多条目和弹层标题共用。"

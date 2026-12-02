@@ -114,6 +114,8 @@ impl ExportKind {
 pub enum ExportScope {
     /// 查询结果：`partial` 为 `Some(原因)` 时必须明说「不是全部结果」。
     Query {
+        /// 结果集身份变更后停止读取旧导出计划。
+        revision: u64,
         /// 已加载行数。
         loaded: u64,
         /// 为什么不是全部（`None` = 已读完整个结果集）。
@@ -190,6 +192,7 @@ impl ExportScope {
             Self::Query {
                 partial: Some(reason),
                 loaded,
+                ..
             } => Some(l10n::tf(
                 "dialogs.export_partial_query",
                 &[
@@ -269,6 +272,15 @@ pub struct ExportPlan {
 }
 
 impl ExportSource {
+    fn same_query_result(&self, plan: &ExportPlan) -> bool {
+        match (self, &plan.scope) {
+            (Self::Query(results), ExportScope::Query { revision, .. }) => {
+                results.result_revision() == *revision
+            }
+            _ => true,
+        }
+    }
+
     /// 建立导出计划（不写任何文件）。查询结果只读列名与计数，不复制行。
     #[must_use]
     pub fn plan(&self) -> ExportPlan {
@@ -279,6 +291,10 @@ impl ExportSource {
                     RunState::Complete | RunState::Idle => None,
                     RunState::Limited => Some(l10n::t("dialogs.export_reason_limited")),
                     RunState::Streaming => Some(l10n::t("dialogs.export_reason_streaming")),
+                    RunState::Cancelling => Some(l10n::t("tabs.query_state_cancelling")),
+                    RunState::CancelUnconfirmed => {
+                        Some(l10n::t("tabs.query_state_cancel_unconfirmed"))
+                    }
                     RunState::Cancelled => Some(l10n::t("dialogs.export_reason_cancelled")),
                     RunState::Error => Some(l10n::t("dialogs.export_reason_error")),
                     RunState::Disconnected => Some(l10n::t("dialogs.export_reason_disconnected")),
@@ -292,7 +308,11 @@ impl ExportSource {
                     titles: results.column_names(),
                     row_count: results.rows_len(),
                     truncated_cells: results.truncated_cells(),
-                    scope: ExportScope::Query { loaded, partial },
+                    scope: ExportScope::Query {
+                        revision: results.result_revision(),
+                        loaded,
+                        partial,
+                    },
                     table_rows: None,
                 }
             }
@@ -944,6 +964,14 @@ fn run_export(
     options: FormatOptions,
     kind: ExportKind,
 ) {
+    if !source.same_query_result(&plan) {
+        show_notice(
+            parent,
+            l10n::t("dialogs.export_cancelled_title"),
+            l10n::t("tabs.query_execute_context_unavailable"),
+        );
+        return;
+    }
     if plan.scope.is_whole_table() {
         // 整表：交给 worker 侧的后台线程（逐页读、流式写），界面只轮询进度。
         run_whole_table_export(
@@ -1074,6 +1102,10 @@ fn run_export(
         }
         if job_for_tick.cancelled.get() {
             job_for_tick.abort("用户取消");
+            return glib::ControlFlow::Break;
+        }
+        if !job_for_tick.source.same_query_result(&job_for_tick.plan) {
+            job_for_tick.abort("查询结果已变化");
             return glib::ControlFlow::Break;
         }
         let total = job_for_tick.plan.row_count;

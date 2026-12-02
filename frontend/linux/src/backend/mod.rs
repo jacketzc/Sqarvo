@@ -18,6 +18,7 @@ pub mod client;
 pub mod connection;
 pub mod endpoint;
 pub mod error;
+pub(crate) mod execution;
 pub mod mcp_access;
 pub mod mcp_server;
 pub mod metadata;

@@ -2,6 +2,91 @@ use sqarvo_sql_analysis::*;
 use std::sync::atomic::AtomicBool;
 
 static LIVE: AtomicBool = AtomicBool::new(false);
+
+#[test]
+fn current_statement_uses_original_bytes_and_keeps_the_delimiter() {
+    let target = "SELECT /* ; */ '它''s;😀e\u{301}\\' AS value;";
+    let sql = format!("SELECT 1;\n-- between;\n{target}\n SELECT 2");
+    let start = sql.find(target).unwrap();
+    for offset in [start, sql.find('😀').unwrap(), start + target.len() - 1] {
+        let range = current_statement(&sql, offset, Profile::SQLite, &LIVE).unwrap();
+        assert_eq!(&sql[range], target);
+    }
+    for offset in [
+        sql.find("between").unwrap(),
+        start - 1,
+        start + target.len(),
+    ] {
+        assert_eq!(
+            current_statement(&sql, offset, Profile::SQLite, &LIVE),
+            Err(Refusal::NoStatement)
+        );
+    }
+    assert_eq!(
+        current_statement(&sql, sql.find('😀').unwrap() + 1, Profile::SQLite, &LIVE),
+        Err(Refusal::Span)
+    );
+    assert_eq!(
+        &sql[current_statement(&sql, sql.len(), Profile::SQLite, &LIVE).unwrap()],
+        "SELECT 2"
+    );
+
+    for sql in [
+        "SELECT 1; CREATE TRIGGER t AFTER INSERT ON x BEGIN SELECT 2; END;",
+        "SELECT 1; DELIMITER $$\n SELECT 2;",
+        "SELECT 1; SELECT 'unterminated",
+        "SELECT 1; /* nested /* comment */ */ SELECT 2",
+    ] {
+        assert!(
+            current_statement(sql, 0, Profile::SQLite, &LIVE).is_err(),
+            "{sql}"
+        );
+    }
+}
+
+#[test]
+fn current_statement_obeys_confirmed_mariadb_mode() {
+    let default = Profile::from_maria_mode("STRICT_TRANS_TABLES,NO_ENGINE_SUBSTITUTION").unwrap();
+    let no_escape = Profile::from_maria_mode("NO_BACKSLASH_ESCAPES").unwrap();
+    let ansi = Profile::from_maria_mode("ANSI_QUOTES,NO_BACKSLASH_ESCAPES").unwrap();
+    let escaped = "SELECT 'that\\'; still quoted' AS value;";
+    let raw = "SELECT '\\' AS slash, ';' AS semi;";
+    for (target, profile, incompatible) in
+        [(escaped, default, no_escape), (raw, no_escape, default)]
+    {
+        let sql = format!("SELECT 0;\n{target}\nSELECT 3;");
+        let offset = sql.find("\nSELECT").unwrap() + 1;
+        assert_eq!(
+            &sql[current_statement(&sql, offset, profile, &LIVE).unwrap()],
+            target
+        );
+        assert!(current_statement(&sql, offset, incompatible, &LIVE).is_err());
+    }
+    let target = r#"SELECT 1 AS "a\;b";"#;
+    let sql = format!("SELECT 0;\n{target}\nSELECT 3;");
+    assert_eq!(
+        &sql[current_statement(&sql, 12, ansi, &LIVE).unwrap()],
+        target
+    );
+    assert_eq!(
+        current_statement("SELECT 1", 7, Profile::MariaUnknown, &LIVE),
+        Err(Refusal::Dialect)
+    );
+    assert_eq!(
+        Profile::from_maria_mode("ORACLE,ANSI_QUOTES"),
+        Err(Refusal::Dialect)
+    );
+    for sql in [
+        "SELECT 1; /*! DELETE FROM t */",
+        "SELECT 1; /*M! DELETE FROM t */",
+    ] {
+        assert_eq!(
+            current_statement(sql, 0, default, &LIVE),
+            Err(Refusal::Dialect)
+        );
+    }
+}
+
 #[test]
 fn ranges_and_unfinished_relations() {
     for (sql, needle, expected) in [

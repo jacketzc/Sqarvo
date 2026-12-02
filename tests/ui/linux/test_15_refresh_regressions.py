@@ -182,7 +182,7 @@ def test_sql_editor_ddl_refreshes_objects_on_reentry(ui_instance):
             page = ops.active_query_page(frame, ops.query_tab_names(frame)[-1])
             ops.write_sql(page, sql)
             A.wait_until(lambda: "sensitive" in A.states(A.find_one(
-                page, role_in=("button",), name="执行")), 15, "SQL 会话就绪")
+                page, role_in=("button",), name="执行全文")), 15, "SQL 会话就绪")
             before = _metadata_counts(inst)
             ops.execute_sql(page)
             ops.switch_results_tab(page, "消息")

@@ -684,6 +684,30 @@ async fn session_context_is_readable_and_catalog_switch_is_explicitly_unsupporte
     assert_eq!(context.driver_id, "sqlite");
     assert_eq!(context.default_catalog, "main");
     assert_eq!(context.catalog_kind, CatalogKind::Database as i32);
+    assert_eq!(context.sql_mode, None, "SQLite has no mutable SQL mode");
+    assert_eq!(context.transaction_open, Some(false));
+
+    for (sql, expected) in [("BEGIN", true), ("ROLLBACK", false)] {
+        stage(
+            sql,
+            queries
+                .execute(ExecuteQueryRequest {
+                    session_id: session_id.clone(),
+                    sql: sql.to_owned(),
+                    ..ExecuteQueryRequest::default()
+                })
+                .await,
+        );
+        let context = stage(
+            "raw SQL transaction context",
+            connections
+                .get_session_context(GetSessionContextRequest {
+                    session_id: session_id.clone(),
+                })
+                .await,
+        );
+        assert_eq!(context.transaction_open, Some(expected));
+    }
 
     // 未知会话：明确 NOT_FOUND + 稳定错误码，而不是「空库名」。
     let unknown = connections

@@ -57,6 +57,9 @@ enum Command {
         query_id: QueryId,
         reply: oneshot::Sender<Result<()>>,
     },
+    SessionContext {
+        reply: oneshot::Sender<SessionContext>,
+    },
     Begin {
         options: TransactionOptions,
         reply: oneshot::Sender<Result<TransactionId>>,
@@ -261,6 +264,9 @@ fn run_connection(
             return;
         };
         match command {
+            Command::SessionContext { reply } => {
+                let _ = reply.send(session_context(&connection));
+            }
             Command::Close { reply } => {
                 // 会话关闭等同断连：显式回滚，不依赖 `Connection` 析构时的隐式回滚。
                 let _ = rollback_if_open(&connection, &mut transaction);
@@ -369,6 +375,15 @@ fn run_connection(
                 }
             }
         }
+    }
+}
+
+fn session_context(connection: &Connection) -> SessionContext {
+    SessionContext {
+        default_catalog: Some(crate::metadata::MAIN_DATABASE.to_owned()),
+        catalog_kind: CatalogKind::Database,
+        sql_mode: None,
+        transaction_open: Some(!connection.is_autocommit()),
     }
 }
 
@@ -796,6 +811,9 @@ fn serve_query(
             return true;
         };
         match command {
+            Command::SessionContext { reply } => {
+                let _ = reply.send(session_context(connection));
+            }
             Command::Close { reply } => {
                 let _ = reply.send(());
                 return true;
@@ -1122,6 +1140,9 @@ fn serve_script(
             return true;
         };
         match command {
+            Command::SessionContext { reply } => {
+                let _ = reply.send(session_context(connection));
+            }
             Command::Close { reply } => {
                 let _ = reply.send(());
                 return true;
@@ -1476,10 +1497,11 @@ impl DriverSession for SqliteSession {
     /// `temp` / `ATTACH` 是另外的 catalog 名字，不是「当前库」。
     async fn session_context(&self) -> Result<SessionContext> {
         self.ensure_open()?;
-        Ok(SessionContext {
-            default_catalog: Some(crate::metadata::MAIN_DATABASE.to_owned()),
-            catalog_kind: CatalogKind::Database,
-        })
+        let (reply, wait) = oneshot::channel();
+        self.sender
+            .send(Command::SessionContext { reply })
+            .map_err(|_| Self::closed_error())?;
+        wait.await.map_err(|_| Self::closed_error())
     }
 
     /// SQLite 没有「切当前库」这个概念：显式拒绝，而不是静默忽略（ADR 0030 第 3 条）。

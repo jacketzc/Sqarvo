@@ -110,7 +110,7 @@ pub enum CancelPlan {
         /// 服务端查询 ID。
         query_id: String,
     },
-    /// 服务端尚未返回查询 ID：只能标记取消，等结果回来时丢弃。
+    /// 服务端尚未返回查询 ID：先登记取消意图，按实际回应结算。
     MarkOnly,
     /// 该标签已经取消过：重复点击不再发 RPC、不再发事件。
     AlreadyCancelled,

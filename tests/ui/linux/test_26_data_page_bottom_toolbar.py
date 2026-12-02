@@ -220,12 +220,16 @@ def test_stop_real_batch_and_keeps_query_cancel(ui_instance):
     with step("stop_and_escape_dispatch_to_active_query"):
         page = ops.open_sql_page(frame)
         sql = ("WITH RECURSIVE numbers(n) AS (VALUES(1) UNION ALL "
-               "SELECT n+1 FROM numbers WHERE n < 100000000) SELECT sum(n) FROM numbers")
+               "SELECT n+1 FROM numbers WHERE n < 1701) SELECT n FROM numbers")
         stop = button(frame, "取消当前查询（Esc）")
         expect("sensitive" not in A.states(stop), "SQL idle Stop disabled")
         ops.write_sql(page, sql)
         for i in range(2):
+            offset = len(inst.log_text())
             ops.execute_sql(page)
+            A.wait_until(lambda: "首批到达：" in inst.log_text()[offset:]
+                         and "has_more=true" in inst.log_text()[offset:], 10,
+                         "实际查询仍有未读游标")
             A.wait_enabled(stop, 8)
             if i == 0:
                 click_bottom(stop)
@@ -235,6 +239,7 @@ def test_stop_real_batch_and_keeps_query_cancel(ui_instance):
             A.wait_until(lambda: inst.log_text().count("状态=Cancelled") >= i + 1,
                          15, "query cancellation received")
             expect(rpc_count(inst, "CancelRowChanges") == 1, "query Stop never targets table batch")
+            expect(rpc_count(inst, "Cancel") == i + 1, "one actual Cancel for each query")
 
 
 def test_deep_refresh_keeps_applied_options_and_manual_column_state(ui_instance):

@@ -136,7 +136,7 @@ fn local_candidates(analysis: &Completion, profile: Profile) -> Vec<Candidate> {
             }
             let dialect = match profile {
                 Profile::SQLite => "DATE DATETIME HEX SQLITE_VERSION STRFTIME TYPEOF",
-                Profile::MariaDefault | Profile::MariaUnknown => {
+                Profile::MariaDefault | Profile::MariaUnknown | Profile::MariaSession { .. } => {
                     "CONCAT CURDATE DATE_FORMAT IF IFNULL NOW VERSION"
                 }
                 Profile::Ansi => "",

@@ -76,7 +76,7 @@ def test_sql_tab_unsaved_indicator_survives_execution(ui_instance):
     ops.wait_connected(frame, "uitest.db")
     page = ops.open_sql_page(frame)
     title = A.nm(page)
-    A.wait_enabled(A.find_one(page, role_in=("button",), name="执行"), 15)
+    A.wait_enabled(A.find_one(page, role_in=("button",), name="执行全文"), 15)
     name = "有未保存的更改"
 
     def dirty():
@@ -134,7 +134,7 @@ def test_explicit_browse_is_an_objects_activation(ui_instance):
     ops.wait_connected(frame, "uitest.db")
     for _ in range(2):
         page = ops.open_sql_page(frame)
-        A.wait_enabled(A.find_one(page, role_in=("button",), name="执行"), 15)
+        A.wait_enabled(A.find_one(page, role_in=("button",), name="执行全文"), 15)
     expect_active(frame, "查询 2")
     _browse_tables(frame)
     A.find_one(frame, role_in=("label",), name="widgets", timeout=15)
@@ -177,7 +177,7 @@ def test_search_lists_all_tabs_and_filters_locally(ui_instance):
     ops.wait_connected(frame, "uitest.db")
     for _ in range(8):
         page = ops.open_sql_page(frame)
-        A.wait_enabled(A.find_one(page, role_in=("button",), name="执行"), 15)
+        A.wait_enabled(A.find_one(page, role_in=("button",), name="执行全文"), 15)
     A.wait_until(lambda: inst.log_text().count("库上下文：main") >= 8, 15, "所有会话就绪")
     expect("showing" in A.states(tab(frame, "Objects")), "溢出时 Objects 可达")
     plus = A.find_one(frame, role_in=("button",), name_contains="新建查询标签")
@@ -271,7 +271,7 @@ def test_sort_and_close_with_eight_established_sessions(ui_instance):
     A.click(A.find_one(frame, role_in=("toggle button",), name="专注模式"))
     for _ in range(8):
         page = ops.open_sql_page(frame)
-        A.wait_enabled(A.find_one(page, role_in=("button",), name="执行"), 15)
+        A.wait_enabled(A.find_one(page, role_in=("button",), name="执行全文"), 15)
     A.wait_until(lambda: inst.log_text().count("库上下文：main") >= 8, 15, "八条会话已就绪")
     A.window_action(frame, "win.tab-2")
     expect_active(frame, "查询 1")
@@ -290,7 +290,7 @@ def test_sort_and_close_with_eight_established_sessions(ui_instance):
     A.wait_until(lambda: "标签 tab-q1 的会话已释放" in inst.log_text(), 15, "真实关闭释放一个额度")
     A.click(A.find_one(frame, role_in=("button",), name_contains="新建查询标签"))
     page = ops.active_query_page(frame, "查询 9")
-    A.wait_enabled(A.find_one(page, role_in=("button",), name="执行"), 15)
+    A.wait_enabled(A.find_one(page, role_in=("button",), name="执行全文"), 15)
     A.wait_until(lambda: "标签 tab-q9 的会话已建立" in inst.log_text(), 15, "额度恢复后新增独立查询")
 
 
@@ -341,7 +341,7 @@ def test_window_local_sort_and_cancellation(ui_instance):
     editors = {}
     for value in (123, 456, 789):
         page = ops.open_sql_page(frame)
-        A.wait_enabled(A.find_one(page, role_in=("button",), name="执行"), 15)
+        A.wait_enabled(A.find_one(page, role_in=("button",), name="执行全文"), 15)
         editors[A.nm(page)] = (ops.write_sql(page, f"SELECT {value};"), value)
     first, second, third = ops.query_tab_names(frame)
     q1, q2, q3 = ("tab-q1", "tab-q2", "tab-q3")
@@ -399,7 +399,7 @@ def test_window_local_sort_and_cancellation(ui_instance):
             expect_active(frame, title)
             expect(A.text_value(editor).startswith(f"SELECT {value};"), "原编辑器的 SQL 保留")
             page = ops.active_query_page(frame, title)
-            A.wait_enabled(A.find_one(page, role_in=("button",), name="执行"), 8)
+            A.wait_enabled(A.find_one(page, role_in=("button",), name="执行全文"), 8)
             ops.execute_sql(page)
             expect(len(ops.wait_query_done(page, min_rows=1)) == 1, "会话可继续执行 SQL")
         A.mouse_click(tab(frame, second), button=2, horizontal_fraction=0.3)
@@ -436,7 +436,7 @@ def test_sort_during_transaction_edits_and_running_query(ui_instance):
     table_title = A.nm(A.find_one(frame, role_in=("page tab",), name_contains="widgets"))
     page = ops.open_sql_page(frame)
     query_title = A.nm(page)
-    A.wait_enabled(A.find_one(page, role_in=("button",), name="执行"), 15)
+    A.wait_enabled(A.find_one(page, role_in=("button",), name="执行全文"), 15)
     ops.write_sql(page, "SELECT 123;")
     A.wait_until(lambda: "库上下文：main" in inst.log_text(), 15, "会话初始请求已完成")
 
@@ -475,7 +475,7 @@ def test_close_receipt_during_sort_preserves_surviving_order(ui_instance):
     A.click(A.find_one(frame, role_in=("toggle button",), name="专注模式"))
     for index in range(3):
         page = ops.open_sql_page(frame)
-        A.wait_enabled(A.find_one(page, role_in=("button",), name="执行"), 15)
+        A.wait_enabled(A.find_one(page, role_in=("button",), name="执行全文"), 15)
         if index == 0:
             edited = ops.write_sql(page, "SELECT 1;")
     first, second, third = ops.query_tab_names(frame)
@@ -492,7 +492,7 @@ def test_close_receipt_during_sort_preserves_surviving_order(ui_instance):
                          15, "后台任务回执在拖拽时到达")
             A.wait_until(lambda: third not in ops.query_tab_names(frame), 8, "关闭实例已销毁")
             page = ops.open_sql_page(frame)
-            A.wait_enabled(A.find_one(page, role_in=("button",), name="执行"), 15)
+            A.wait_enabled(A.find_one(page, role_in=("button",), name="执行全文"), 15)
             expect(A.nm(page) == "查询 4", "并发新建实例成功")
             move_to(frame, vertical_fraction=1.08)
             expect_order(inst, ["tab-q1", "tab-q2", "tab-q4"])

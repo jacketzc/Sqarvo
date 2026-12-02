@@ -6,28 +6,21 @@
 //! Idle ──执行──▶ Running ──首批──▶ Streaming ──读完──▶ Complete
 //!                   │                 │
 //!                   ├──失败───────────┴──▶ Error
-//!                   ├──取消──────────────▶ Cancelled（保留已加载行）
-//!                   └──断连──────────────▶ Disconnected（保留已加载行）
+//!                   ├──请求取消──▶ Cancelling ──实际回执──▶ 终态
+//!                   └──断连──────────────────────────────▶ Disconnected
 //! ```
 //!
-//! # 编辑器
-//!
-//! `SqlEditor` 持有本标签的文本和撤销历史。原生分栏与专注模式只改变布局。
-//! `Ctrl+Enter` 执行、`Escape` 取消（与状态栏行 1 的「取消」走**同一个方法**）。
-//!
-//! # 动作行左端（改动确认单 #7）
-//!
-//! 两枚原生 `GtkDropDown` 并排、**都不带可见文字**（可访问名是「当前连接」/「当前库」）：
-//! 连接选择器在前、库选择器在后。页内不再有「取消」按钮：取消在状态栏行 1 的那枚两用
-//! 按钮上（查询在途时可点，空闲时置灰并说明原因），Esc 仍是同一个入口。
+//! 执行范围、结果关闭、绑定保护和取消均使用本标签的会话及运行身份。
 
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use adw::prelude::*;
 use gtk::{gio, glib};
 
+use crate::backend::execution::{ExecutionSnapshot, RunInput};
 use crate::backend::query::{
     CatalogKind, QueryFailure, RowView, StatementPosition, StatementView, UNSPECIFIED_PICKER_LABEL,
 };
@@ -35,7 +28,6 @@ use crate::backend::table::TableColumn;
 use crate::backend::table::{ApplyReport, InsertReport};
 use crate::backend::worker::{QueryEditMeta, SubmitOptions, TableEvent};
 use crate::data_page::{RowOp, RowOpsState};
-use crate::icons;
 use crate::l10n;
 use crate::layout::{Gap, gap};
 use crate::proto::services::v1::ObjectRef;
@@ -43,6 +35,7 @@ use crate::qa;
 use crate::result_edit::ResultEdit;
 use crate::results::{ResultTab, ResultsView, RowStore, RunState};
 use crate::sql_editor::{EditorMode, SqlEditor};
+use crate::sql_toolbar::{ExecuteScope, LayoutMode, SqlToolbar};
 use crate::statements::{self, SlotState, StatementEntry};
 use crate::table_data::ChangeBatch;
 
@@ -50,26 +43,14 @@ mod split;
 
 use split::WorkspaceSplit;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum LayoutMode {
-    Split,
-    Editor,
-    Results,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum CancelProtection {
-    None,
-    Pending,
-    Unconfirmed,
-}
-
 /// 页面状态（与 [`RunState`] 分开：后者只管结果区，前者还管按钮可用性）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PageState {
     Idle,
     Running,
     Streaming,
+    Cancelling,
+    CancelUnconfirmed,
     Complete,
     Cancelled,
     Error,
@@ -78,25 +59,24 @@ enum PageState {
 
 impl PageState {
     fn is_active(self) -> bool {
+        matches!(self, Self::Running | Self::Streaming | Self::Cancelling)
+    }
+
+    fn enables_cancel(self) -> bool {
         matches!(self, Self::Running | Self::Streaming)
     }
 
-    /// 状态栏行 1 的「取消」在这条页面上是否可点（改动确认单 #7）。
-    ///
-    /// 只有查询在途（`Loading` / `Streaming`）才可点：空闲时那枚按钮置灰并说明
-    /// 「当前没有执行中的查询」，不是「看起来能点」。页内的取消按钮已删，这里就是
-    /// 唯一的可用性来源。
-    fn enables_cancel(self) -> bool {
-        self.is_active()
+    fn blocks_session_change(self) -> bool {
+        self.is_active() || self == Self::CancelUnconfirmed
     }
 }
 
 /// 页面与 worker 的接线（全部是非阻塞命令）。
 pub struct SqlPageCallbacks {
     /// 执行 SQL。
-    pub execute: Rc<dyn Fn(String)>,
+    pub(crate) execute: ExecuteRun,
     /// 取消当前查询（幂等）。
-    pub cancel: Rc<dyn Fn()>,
+    pub cancel: Rc<dyn Fn(u64)>,
     /// 预取下一批。
     pub fetch: Rc<dyn Fn()>,
     /// 释放游标。
@@ -110,7 +90,7 @@ pub struct SqlPageCallbacks {
     /// 解析编辑目标：结果表的表名 → 该标签会话下的 `ObjectRef`（v0.2.5）。
     pub edit_target: EditTarget,
     /// 读主键：判断结果能不能当表来编辑（v0.2.5）。
-    pub read_query_edit: Rc<dyn Fn(ObjectRef)>,
+    pub read_query_edit: Rc<dyn Fn(u64, ObjectRef)>,
     /// 提交行变更：目标表由 SQL 页显式给出（v0.2.5）。
     pub apply_changes: ApplyChanges,
     /// 页面内的可编辑状态变了（脏行 / 选中 / 是否可编辑）：让状态栏重算按钮可用性。
@@ -120,6 +100,8 @@ pub struct SqlPageCallbacks {
     /// 动作行最左端的连接选择器（改动确认单 #7）。
     pub connection: SqlPageConnection,
 }
+
+pub(crate) type ExecuteRun = Rc<dyn Fn(u64, RunInput, Option<&ExecutionSnapshot>) -> bool>;
 
 /// 连接选择器的接线（动作行最左端，改动确认单 #7）。
 ///
@@ -193,10 +175,7 @@ pub struct SqlPage {
     split: Rc<WorkspaceSplit>,
     layout_mode: Cell<LayoutMode>,
     results_available: Cell<bool>,
-    layout_menu: gtk::MenuButton,
-    layout_icon: gtk::Image,
-    focus_results_button: gtk::Button,
-    execute_button: gtk::Button,
+    toolbar: SqlToolbar,
     execute_selection_action: gio::SimpleAction,
     selection_menu: gio::Menu,
     // GTK only keeps a weak reference to the observer.
@@ -204,10 +183,9 @@ pub struct SqlPage {
     session_label: gtk::Label,
     results: Rc<ResultsView>,
     state: Cell<PageState>,
-    /// 本次执行是否已经点过取消（重复点击不再发命令，也不报错）。
-    cancel_sent: Cell<bool>,
-    /// 取消已提交，仍需等待原查询停止和游标清理，期间禁止主动关闭结果区。
-    cancel_protection: Cell<CancelProtection>,
+    ordinal: Cell<u64>,
+    prior_state: Cell<PageState>,
+    snapshot: RefCell<Option<Arc<ExecutionSnapshot>>>,
     /// 取消点击时刻，用于记录「点击 → Cancelled」耗时。
     cancel_clicked_at: Cell<Option<std::time::Instant>>,
     /// QA 导出（`--qa-export`）每次执行只触发一次。
@@ -240,6 +218,7 @@ pub struct SqlPage {
     session_ready: Cell<bool>,
     /// 这条会话是否有未提交事务（事务中切库会被服务端拒绝，选择器先禁用）。
     transaction_open: Cell<bool>,
+    transaction_verified: Cell<bool>,
     /// 读不到库上下文的原因（`GetSessionContext` 失败）：选择器禁用并说明原因。
     catalog_failure: RefCell<Option<String>>,
     /// #190：多语句脚本的逐语句状态（单语句 / 未执行时为 `None`）。
@@ -319,17 +298,6 @@ impl SqlPage {
         session_label.add_css_class("dim-label");
         session_label.add_css_class("caption");
 
-        let execute_button = gtk::Button::with_label(l10n::t("tabs.query_btn_execute"));
-        execute_button.add_css_class("suggested-action");
-        execute_button.set_focus_on_click(false);
-
-        let toolbar = gtk::Box::new(gtk::Orientation::Horizontal, gap(Gap::Md));
-        toolbar.set_margin_top(gap(Gap::Sm));
-        toolbar.set_margin_bottom(gap(Gap::Sm));
-        toolbar.set_margin_start(gap(Gap::Md));
-        toolbar.set_margin_end(gap(Gap::Md));
-        // 动作行左端（改动确认单 #7）：连接选择器 → 库选择器（能力级不可用时整枚不渲染）
-        // → 会话信息 → 执行。两枚选择器都没有可见文字，可访问名分别是「当前连接」/「当前库」。
         let connection = ConnectionPicker::new(ConnectionPickerCallbacks {
             select: Rc::clone(&callbacks.connection.select),
             cancel: Rc::clone(&callbacks.connection.cancel),
@@ -338,30 +306,6 @@ impl SqlPage {
             select: Rc::clone(&callbacks.catalog.select),
             request: Rc::clone(&callbacks.catalog.request),
         });
-        toolbar.append(connection.widget());
-        toolbar.append(catalog.widget());
-        toolbar.append(&session_label);
-        toolbar.append(&execute_button);
-
-        let layout_name = l10n::t("tabs.query_layout_menu");
-        let layout_icon = gtk::Image::new();
-        icons::apply_query_layout_icon(&layout_icon);
-        let layout_menu = gtk::MenuButton::builder().child(&layout_icon).build();
-        layout_menu.update_property(&[gtk::accessible::Property::Label(layout_name)]);
-        let layout_actions = gtk::Box::new(gtk::Orientation::Vertical, gap(Gap::Xxs));
-        let focus_editor_button =
-            gtk::Button::with_label(l10n::t("tabs.query_layout_focus_editor"));
-        let focus_results_button =
-            gtk::Button::with_label(l10n::t("tabs.query_layout_focus_results"));
-        let restore_button = gtk::Button::with_label(l10n::t("tabs.query_layout_restore"));
-        for button in [&focus_editor_button, &focus_results_button, &restore_button] {
-            button.add_css_class("flat");
-            layout_actions.append(button);
-        }
-        let layout_popover = gtk::Popover::new();
-        layout_popover.set_child(Some(&layout_actions));
-        layout_menu.set_popover(Some(&layout_popover));
-        toolbar.append(&layout_menu);
         // 顺序与可访问名取自同一张表（`ACTION_ROW_PICKERS`）：单测断言它，日志据此取证。
         eprintln!(
             "[query] 动作行左端：{}（可访问名）→ {}（可访问名），两枚都不带可见文字",
@@ -369,6 +313,7 @@ impl SqlPage {
         );
 
         let editor = SqlEditor::new(EditorMode::Query);
+        let toolbar = SqlToolbar::new(connection.widget(), catalog.widget(), &editor);
         let editor_children = editor.view().observe_children();
         let execute_selection_action = gio::SimpleAction::new("execute-selected", None);
         let editor_actions = gio::SimpleActionGroup::new();
@@ -405,7 +350,8 @@ impl SqlPage {
         root.set_vexpand(true);
         root.set_valign(gtk::Align::Fill);
         root.append(&banner);
-        root.append(&toolbar);
+        root.append(toolbar.widget());
+        root.append(&session_label);
         root.append(&split);
 
         let page = Rc::new(Self {
@@ -415,18 +361,16 @@ impl SqlPage {
             split: WorkspaceSplit::new(split),
             layout_mode: Cell::new(LayoutMode::Split),
             results_available: Cell::new(false),
-            layout_menu,
-            layout_icon,
-            focus_results_button: focus_results_button.clone(),
-            execute_button,
+            toolbar,
             execute_selection_action,
             selection_menu: gio::Menu::new(),
             editor_children,
             session_label,
             results,
             state: Cell::new(PageState::Idle),
-            cancel_sent: Cell::new(false),
-            cancel_protection: Cell::new(CancelProtection::None),
+            ordinal: Cell::new(0),
+            prior_state: Cell::new(PageState::Idle),
+            snapshot: RefCell::new(None),
             cancel_clicked_at: Cell::new(None),
             qa_export_started: Cell::new(false),
             qa_auto_confirm: Cell::new(false),
@@ -443,6 +387,7 @@ impl SqlPage {
             connection,
             session_ready: Cell::new(false),
             transaction_open: Cell::new(false),
+            transaction_verified: Cell::new(true),
             catalog_failure: RefCell::new(None),
             multi: RefCell::new(None),
             run_entries: RefCell::new(Vec::new()),
@@ -467,16 +412,12 @@ impl SqlPage {
             let page = Rc::clone(&page);
             button.connect_clicked(move |_| page.request_close_results());
         }
-        for (button, mode) in [
-            (focus_editor_button, LayoutMode::Editor),
-            (focus_results_button, LayoutMode::Results),
-            (restore_button, LayoutMode::Split),
-        ] {
+        {
             let weak = Rc::downgrade(&page);
-            button.connect_clicked(move |_| {
+            page.toolbar.layout_button().connect_clicked(move |_| {
                 if let Some(page) = weak.upgrade() {
-                    page.layout_menu.popdown();
-                    page.set_layout_mode(mode);
+                    let next = page.layout_mode.get().next(page.results_available.get());
+                    page.set_layout_mode(next);
                 }
             });
         }
@@ -486,11 +427,10 @@ impl SqlPage {
             let button = page.results.ex_button().clone();
             let page = Rc::clone(&page);
             let popover = gtk::Popover::new();
+            popover.add_css_class("table-tool-panel");
+            popover.add_css_class("table-tool-more");
+            popover.add_css_class("query-tool-menu");
             let list = gtk::Box::new(gtk::Orientation::Vertical, gap(Gap::Xxs));
-            list.set_margin_top(gap(Gap::Xs));
-            list.set_margin_bottom(gap(Gap::Xs));
-            list.set_margin_start(gap(Gap::Xs));
-            list.set_margin_end(gap(Gap::Xs));
             for (label, tooltip, kind) in [
                 (
                     l10n::t("data_page.export_menu_csv"),
@@ -503,8 +443,12 @@ impl SqlPage {
                     crate::export_ui::ExportKind::Insert,
                 ),
             ] {
-                let item = gtk::Button::with_label(label);
+                let caption = gtk::Label::new(Some(label));
+                caption.set_xalign(0.0);
+                let item = gtk::Button::builder().child(&caption).build();
                 item.add_css_class("flat");
+                item.add_css_class("table-tool-button");
+                item.add_css_class("table-tool-entry");
                 item.set_halign(gtk::Align::Fill);
                 item.set_tooltip_text(Some(tooltip));
                 let page = Rc::clone(&page);
@@ -534,8 +478,12 @@ impl SqlPage {
             let keys = gtk::EventControllerKey::new();
             keys.set_propagation_phase(gtk::PropagationPhase::Capture);
             keys.connect_key_pressed(move |_, keyval, _, modifiers| {
-                let execute = modifiers.contains(gtk::gdk::ModifierType::CONTROL_MASK)
-                    && matches!(keyval, gtk::gdk::Key::Return | gtk::gdk::Key::KP_Enter);
+                let mods = modifiers & gtk::accelerator_get_default_mod_mask();
+                let execute =
+                    matches!(
+                        mods - gtk::gdk::ModifierType::SHIFT_MASK,
+                        gtk::gdk::ModifierType::CONTROL_MASK
+                    ) && matches!(keyval, gtk::gdk::Key::Return | gtk::gdk::Key::KP_Enter);
                 let cancel = keyval == gtk::gdk::Key::Escape;
                 if !execute && !cancel {
                     return glib::Propagation::Proceed;
@@ -543,19 +491,29 @@ impl SqlPage {
                 let Some(page_for_keys) = weak.upgrade() else {
                     return glib::Propagation::Proceed;
                 };
+                if page_for_keys.toolbar.owns_transient_input()
+                    || page_for_keys.results.owns_transient_input()
+                    || dropdown_popup_mapped(&page_for_keys.connection.dropdown)
+                    || dropdown_popup_mapped(&page_for_keys.catalog.dropdown)
+                {
+                    return glib::Propagation::Proceed;
+                }
+                if cancel && page_for_keys.editor.dismiss_unfocused_panel() {
+                    return glib::Propagation::Stop;
+                }
                 if page_for_keys.editor.owns_transient_input() {
                     return glib::Propagation::Proceed;
                 }
                 if execute {
-                    page_for_keys.execute();
+                    let scope = if modifiers.contains(gtk::gdk::ModifierType::SHIFT_MASK) {
+                        ExecuteScope::Current
+                    } else {
+                        ExecuteScope::Smart
+                    };
+                    page_for_keys.execute_editor_sql(scope);
                     return glib::Propagation::Stop;
                 }
-                if page_for_keys.split.has_focus()
-                    || page_for_keys
-                        .layout_menu
-                        .popover()
-                        .is_some_and(|popover| popover.is_mapped())
-                {
+                if page_for_keys.split.has_focus() {
                     return glib::Propagation::Proceed;
                 }
                 // 执行中：ESC 取消查询；空闲时：ESC 只取消行选中（v0.2.5）。
@@ -667,7 +625,7 @@ impl SqlPage {
     }
 
     pub fn has_active_query(&self) -> bool {
-        self.state.get().is_active()
+        self.state.get().blocks_session_change()
     }
 
     /// 重算选择器的可用性（会话就绪 + 没有未提交事务 + 读到过真值）。
@@ -677,10 +635,10 @@ impl SqlPage {
             Some(failure)
         } else if !self.session_ready.get() {
             Some(l10n::t("tabs.query_gate_no_session").to_owned())
-        } else if self.transaction_open.get() {
-            Some(l10n::t("tabs.query_gate_transaction").to_owned())
+        } else if self.has_active_query() {
+            self.result_close_reason().map(str::to_owned)
         } else {
-            None
+            self.transaction_gate().map(str::to_owned)
         };
         self.catalog
             .set_enabled(reason.is_none(), reason.as_deref());
@@ -702,11 +660,28 @@ impl SqlPage {
     }
 
     /// 事务状态变化（`TableEvent::Transaction`）：事务中服务端会拒绝切库，选择器先禁用。
-    fn set_transaction_open(&self, open: bool) {
-        if self.transaction_open.replace(open) == open {
-            return;
-        }
+    pub(crate) fn set_transaction_open(&self, open: bool) {
+        self.transaction_open.set(open);
+        self.transaction_verified.set(true);
         self.apply_catalog_gate();
+        self.sync_connection_gate();
+    }
+
+    fn sync_connection_gate(&self) {
+        let reason = self
+            .result_close_reason()
+            .or_else(|| self.transaction_gate());
+        self.connection.set_run_lock(reason);
+    }
+
+    pub(crate) fn transaction_gate(&self) -> Option<&'static str> {
+        if !self.transaction_verified.get() {
+            Some(l10n::t("tabs.query_execute_context_unavailable"))
+        } else if self.transaction_open.get() {
+            Some(l10n::t("tabs.query_gate_transaction"))
+        } else {
+            None
+        }
     }
 
     /// 把 SQL 放进编辑器缓冲区（与用户输入同一个控件；QA 也走这里）。
@@ -729,15 +704,21 @@ impl SqlPage {
 
     fn connect_execute_controls(self: &Rc<Self>) {
         let weak = Rc::downgrade(self);
-        self.execute_button.connect_clicked(move |_| {
+        self.toolbar.connect_execute(move |scope| {
             if let Some(page) = weak.upgrade() {
-                page.execute();
+                page.execute_editor_sql(scope);
+            }
+        });
+        let weak = Rc::downgrade(self);
+        self.toolbar.connect_cancel(move || {
+            if let Some(page) = weak.upgrade() {
+                page.request_cancel();
             }
         });
         let weak = Rc::downgrade(self);
         self.execute_selection_action.connect_activate(move |_, _| {
             if let Some(page) = weak.upgrade() {
-                page.execute_editor_sql(true);
+                page.execute_editor_sql(ExecuteScope::Selection);
             }
         });
 
@@ -792,168 +773,253 @@ impl SqlPage {
 
     pub fn can_execute(&self) -> bool {
         let state = self.state.get();
-        self.session_ready.get() && !state.is_active() && state != PageState::Disconnected
+        self.session_ready.get()
+            && !state.blocks_session_change()
+            && state != PageState::Disconnected
     }
 
     fn sync_execute_controls(&self) {
         let selection = self.editor.buffer().selection_bounds();
-        let (label, tooltip) = if selection.is_some() {
-            (
-                "tabs.query_btn_execute_selected",
-                "tabs.query_btn_execute_selected_tip",
-            )
-        } else {
-            ("tabs.query_btn_execute", "tabs.query_btn_execute_tip")
-        };
-        let label = l10n::t(label);
-        if self.execute_button.label().as_deref() != Some(label)
-            || self.execute_button.tooltip_text().is_none()
-        {
-            self.execute_button.set_label(label);
-            // GtkButton derives its accessible name from this label.
-            self.execute_button.set_tooltip_text(Some(l10n::t(tooltip)));
-        }
-        self.execute_button
-            .set_tooltip_text(Some(l10n::t(if self.session_ready.get() {
-                tooltip
-            } else {
-                "tabs.query_unbound"
-            })));
-        self.execute_button.set_sensitive(self.can_execute());
-        self.execute_selection_action.set_enabled(
-            self.can_execute()
-                && selection.is_some_and(|(mut start, end)| {
-                    !start.char().is_whitespace()
-                        || start.forward_find_char(|ch| !ch.is_whitespace(), Some(&end))
-                }),
+        let has_selection = selection.is_some();
+        let selection_available = selection.is_some_and(|(mut start, end)| {
+            !start.char().is_whitespace()
+                || start.forward_find_char(|ch| !ch.is_whitespace(), Some(&end))
+        });
+        let reason = self
+            .result_close_reason()
+            .or_else(|| (!self.session_ready.get()).then(|| l10n::t("tabs.query_unbound")));
+        self.toolbar.sync_execute(
+            has_selection,
+            selection_available,
+            self.can_execute(),
+            reason,
+            self.state.get().enables_cancel(),
+            (!self.state.get().enables_cancel())
+                .then_some(reason)
+                .flatten(),
         );
-        if selection.is_some() && self.selection_menu.n_items() == 0 {
-            self.selection_menu
-                .append(Some(label), Some("query.execute-selected"));
-        } else if selection.is_none() && self.selection_menu.n_items() != 0 {
-            self.selection_menu.remove(0);
+        self.execute_selection_action
+            .set_enabled(self.can_execute() && selection_available);
+        if has_selection && self.selection_menu.n_items() == 0 {
+            self.selection_menu.append(
+                Some(l10n::t("tabs.query_btn_execute_selected")),
+                Some("query.execute-selected"),
+            );
+        } else if !has_selection {
+            self.selection_menu.remove_all();
         }
-    }
-
-    fn selected_sql(&self) -> Option<String> {
-        let buffer = self.editor.buffer();
-        let (start, end) = buffer.selection_bounds()?;
-        Some(buffer.text(&start, &end, false).to_string())
     }
 
     /// 执行按钮、快捷键和 QA 共用的入口。
     pub fn execute(self: &Rc<Self>) -> bool {
-        self.execute_editor_sql(false)
+        self.execute_editor_sql(ExecuteScope::Smart)
     }
 
-    fn execute_editor_sql(self: &Rc<Self>, selection_required: bool) -> bool {
+    fn execute_editor_sql(self: &Rc<Self>, scope: ExecuteScope) -> bool {
         if !self.can_execute() {
             return false;
         }
-        let sql = match self.selected_sql() {
-            Some(sql) => sql,
-            None if selection_required => return false,
-            None => self.sql(),
+        let buffer = self.editor.buffer();
+        let selection = buffer.selection_bounds();
+        let input = match scope {
+            ExecuteScope::Current => {
+                // UTF-8 may be wider than the character count. Check before and after the copy.
+                if buffer.char_count() as usize > sqarvo_sql_analysis::MAX_BYTES {
+                    self.execution_notice("tabs.query_execute_current_unavailable");
+                    return false;
+                }
+                let source = self.sql();
+                if source.len() > sqarvo_sql_analysis::MAX_BYTES {
+                    self.execution_notice("tabs.query_execute_current_unavailable");
+                    return false;
+                }
+                RunInput::Current {
+                    source,
+                    caret: buffer.cursor_position() as usize,
+                }
+            }
+            scope => {
+                let selected = match scope {
+                    ExecuteScope::Smart | ExecuteScope::Selection => selection,
+                    _ => None,
+                };
+                let input = if let Some((start, end)) = selected {
+                    let sql = buffer.text(&start, &end, false).to_string();
+                    let range = start.offset() as usize..end.offset() as usize;
+                    RunInput::Exact { sql, range }
+                } else if scope == ExecuteScope::Selection {
+                    self.execution_notice("tabs.query_banner_empty_sql");
+                    return false;
+                } else {
+                    let sql = self.sql();
+                    let range = 0..buffer.char_count() as usize;
+                    RunInput::Exact { sql, range }
+                };
+                if matches!(&input, RunInput::Exact { sql, .. } if sql.trim().is_empty()) {
+                    self.execution_notice("tabs.query_banner_empty_sql");
+                    return false;
+                }
+                input
+            }
         };
-        if sql.trim().is_empty() {
-            // 前端校验拒绝：不产生 Execute 响应，结果区保持隐藏（#189 编排者裁定）。
-            // 提示走页面 banner——写进隐藏的结果区用户看不见。此场景 banner 不带
-            // 动作按钮（「重启 Sqarvo」按钮属于后端失效场景，mark_disconnected 恢复）。
-            self.banner.set_button_label(None);
-            self.banner
-                .set_title(l10n::t("tabs.query_banner_empty_sql"));
-            self.banner.set_revealed(true);
+        self.submit_run(input, None)
+    }
+
+    fn check_execute_guard(&self) -> bool {
+        if !self.can_execute() {
             return false;
         }
-        eprintln!("[query] t=+{}ms 点击执行", qa::elapsed_ms());
-        self.execute_sql(sql);
+        if self.has_pending_result_edits() {
+            self.execution_notice("tabs.query_execute_dirty");
+            return false;
+        }
         true
     }
 
-    /// 真正发出一条 SQL（执行按钮、Ctrl+Enter、提交后自动重跑共用）。
-    fn execute_sql(self: &Rc<Self>, sql: String) {
-        self.query_id.replace(None);
-        // #190：上一轮的逐语句状态作废（results.reset 会同时清掉逐语句条目与结果集下拉）。
-        self.multi.replace(None);
-        // #231：客户端计时开始、消息/摘要数据源清空（控件本体由 results.reset 清）。
-        self.begin_run_panels();
-        self.cancel_sent.set(false);
-        self.cancel_protection.set(CancelProtection::None);
+    fn execution_notice(&self, key: &'static str) {
+        let notice = l10n::t(key);
+        eprintln!("[query] {notice}");
+        self.banner.set_button_label(None);
+        self.banner.set_title(notice);
+        self.banner.set_revealed(true);
+    }
+
+    fn submit_run(
+        self: &Rc<Self>,
+        input: RunInput,
+        expected_context: Option<&ExecutionSnapshot>,
+    ) -> bool {
+        if !self.check_execute_guard() {
+            return false;
+        }
+        let ordinal = self.ordinal.get() + 1;
+        if !(self.callbacks.execute)(ordinal, input, expected_context) {
+            self.execution_notice("tabs.query_execute_context_unavailable");
+            return false;
+        }
+        self.ordinal.set(ordinal);
+        self.prior_state.set(self.state.get());
         self.cancel_clicked_at.set(None);
         self.banner.set_revealed(false);
-        // 「导出为 INSERT 语句」要用这条语句推断目标表名（结果集本身不带来源表）。
-        self.results.set_statement(&sql);
+        eprintln!("[query] t=+{}ms 点击执行", qa::elapsed_ms());
+        self.set_state(PageState::Running, None);
+        true
+    }
+
+    pub(crate) fn owns_run(&self, ordinal: u64) -> bool {
+        self.ordinal.get() == ordinal
+    }
+
+    pub(crate) fn result_catalog(&self, session: &str) -> Option<String> {
+        let snapshot = self.snapshot.borrow();
+        let run = snapshot.as_ref().filter(|run| run.session_id == session)?;
+        run.requested_catalog
+            .as_ref()
+            .or(run.actual_catalog.as_ref())
+            .cloned()
+    }
+
+    pub(crate) fn reject_run(self: &Rc<Self>, cancelled: bool) {
+        self.set_state(self.prior_state.get(), None);
+        if let Some(object) = self.pending_target.borrow().clone() {
+            (self.callbacks.read_query_edit)(self.ordinal.get(), object);
+        }
+        if cancelled {
+            self.execution_notice("tabs.results_ph_cancelled_title");
+        } else {
+            self.execution_notice("tabs.query_execute_current_unavailable");
+        }
+    }
+
+    pub(crate) fn accept_run(self: &Rc<Self>, snapshot: Arc<ExecutionSnapshot>) {
+        self.query_id.replace(None);
+        self.multi.replace(None);
+        self.begin_run_panels();
+        self.transaction_verified.set(false);
+        self.results.set_statement(&snapshot.sql);
+        self.results.set_driver(Some(&snapshot.driver_id));
         self.results.reset();
+        self.reset_edit();
         self.results.set_state(
             RunState::Loading,
             0,
             false,
             Some(l10n::t("tabs.query_state_executing")),
         );
-        self.set_state(PageState::Running, None);
+        eprintln!(
+            "[query] 本轮 {} · SQL {} 行 · 原文范围 {:?} · 实际库 {:?} · 请求库 {:?}",
+            snapshot.ordinal,
+            snapshot.sql.lines().count(),
+            snapshot.range,
+            snapshot.actual_catalog,
+            snapshot.requested_catalog
+        );
+        eprintln!("[query] SQL 共 {} 行", snapshot.sql.lines().count());
+        qa::log_sql_preview(&snapshot.sql);
+        self.snapshot.replace(Some(snapshot));
         self.show_results();
-        let sql_len = sql.lines().count();
-        eprintln!("[query] SQL 共 {sql_len} 行");
-        qa::log_sql_preview(&sql);
-        (self.callbacks.execute)(sql);
+        if self.state.get() == PageState::Cancelling {
+            self.results.set_state(RunState::Cancelling, 0, false, None);
+        }
     }
 
-    /// 提交落定后自动重跑（用户要求「提交后自动重跑」）。
-    ///
-    /// 重跑的是**上一次执行的那条 SQL**（`results.statement()`），不是编辑器里的当前
-    /// 内容：提交的是那条语句的结果，用户可能已经在编辑器里改了别的 SQL，拿新文本重跑
-    /// 会答非所问。重跑会重建结果区，所以「已提交 N 行」这句话要跨过重置补回去。
+    /// 提交后重跑这份结果的实际 SQL 和会话。
     fn rerun_after_commit(self: &Rc<Self>, note: &str) {
-        if !self.can_execute() {
-            eprintln!("[query] 提交后重跑跳过：当前标签不可执行");
+        let Some(snapshot) = self.snapshot.borrow().clone() else {
             return;
+        };
+        let input = RunInput::Exact {
+            sql: snapshot.sql.clone(),
+            range: snapshot.range.clone(),
+        };
+        if self.submit_run(input, Some(&snapshot)) {
+            eprintln!("[query] t=+{}ms 提交后自动重跑", qa::elapsed_ms());
+            self.pending_commit_note.replace(Some(note.to_owned()));
         }
-        let sql = self.results.statement();
-        if sql.trim().is_empty() {
-            return;
-        }
-        self.pending_commit_note.replace(Some(note.to_owned()));
-        eprintln!("[query] t=+{}ms 提交后自动重跑", qa::elapsed_ms());
-        self.execute_sql(sql);
     }
 
-    /// 状态栏行 1 的「取消」、Escape 与 QA 共用的入口（幂等）。
-    ///
-    /// 页内不再有「取消」按钮（改动确认单 #7）：那个入口搬到状态栏，与 Esc、QA 脚本
-    /// 仍然是同一个方法——没有「只有某条路径能用」的第二套取消。
+    /// Stop、状态栏取消、Escape 与 QA 共用的入口。
     pub fn request_cancel(self: &Rc<Self>) {
-        if !self.state.get().is_active() {
-            // 已经取消/已结束：重复点击同样不报错、不发 RPC。
-            eprintln!("[query] 取消点击被忽略：当前没有执行中的查询（幂等）");
-            return;
-        }
-        // 第二次点击：不发命令、不弹错误（要求 7）。
-        if self.cancel_sent.replace(true) {
-            eprintln!("[query] 忽略重复的取消点击（幂等，不发 RPC）");
+        if !self.state.get().enables_cancel() {
             return;
         }
         self.cancel_clicked_at.set(Some(std::time::Instant::now()));
-        self.cancel_protection.set(CancelProtection::Pending);
+        self.set_state(PageState::Cancelling, None);
+        if self
+            .snapshot
+            .borrow()
+            .as_ref()
+            .is_some_and(|run| self.owns_run(run.ordinal))
+        {
+            self.results
+                .set_state(RunState::Cancelling, self.results.row_count(), false, None);
+        }
         eprintln!("[query] t=+{}ms 点击取消", qa::elapsed_ms());
-        (self.callbacks.cancel)();
-        // 界面不等 RPC：先进入 Cancelled（真实结论由 worker 事件补充说明）。
-        self.mark_cancelled(None);
+        (self.callbacks.cancel)(self.ordinal.get());
     }
 
-    /// Refresh the close guard once the worker has the original query's cancellation outcome.
-    pub(crate) fn cancel_settled(&self, confirmed: bool) {
-        let current = self.cancel_protection.get();
-        if current == CancelProtection::None || (!confirmed && current != CancelProtection::Pending)
-        {
-            return;
+    fn retain_cancelling_state(self: &Rc<Self>) {
+        self.results
+            .set_state(RunState::Cancelling, self.results.row_count(), false, None);
+        self.set_state(PageState::Cancelling, None);
+    }
+
+    pub(crate) fn cancel_unconfirmed(self: &Rc<Self>) {
+        self.results.set_state(
+            RunState::CancelUnconfirmed,
+            self.results.row_count(),
+            false,
+            None,
+        );
+        self.set_state(PageState::CancelUnconfirmed, None);
+    }
+
+    pub(crate) fn cancel_status(&self) -> Option<&'static str> {
+        match self.state.get() {
+            PageState::Cancelling => Some(l10n::t("tabs.query_state_cancelling")),
+            PageState::CancelUnconfirmed => Some(l10n::t("tabs.query_state_cancel_unconfirmed")),
+            _ => None,
         }
-        self.cancel_protection.set(if confirmed {
-            CancelProtection::None
-        } else {
-            CancelProtection::Unconfirmed
-        });
-        self.sync_result_close();
-        self.sync_layout_controls();
     }
 
     /// QA 观测：已加载行数（与界面显示同一份计数）。
@@ -1054,6 +1120,13 @@ impl SqlPage {
         has_more: bool,
         loaded: u64,
     ) {
+        let cancelling = self.state.get() == PageState::Cancelling
+            && (has_more
+                || statements
+                    .iter()
+                    .filter(|statement| statement.has_result_set)
+                    .count()
+                    > 1);
         self.query_id.replace(Some(query_id.to_owned()));
         self.qa_export_started.set(false);
         self.reset_edit();
@@ -1090,6 +1163,9 @@ impl SqlPage {
             self.touch_run_finish();
             self.refresh_run_panels();
             self.apply_default_tab(false);
+            if cancelling {
+                self.retain_cancelling_state();
+            }
             return;
         }
 
@@ -1224,6 +1300,7 @@ impl SqlPage {
         let loaded = self.results.row_count();
         self.results
             .set_state(RunState::Cancelled, loaded, false, note);
+        self.stop_unread_results(RunState::Cancelled);
         self.sync_selected_slot(RunState::Cancelled, note.map(str::to_owned));
         self.set_state(PageState::Cancelled, note);
         // #231：取消是终态——结束时间与逐语句结论刷新；页签不抢用户当前页。
@@ -1355,6 +1432,7 @@ impl SqlPage {
         let loaded = self.results.row_count();
         self.results
             .set_state(RunState::Disconnected, loaded, false, Some(reason));
+        self.stop_unread_results(RunState::Disconnected);
         self.sync_selected_slot(RunState::Disconnected, Some(reason.to_owned()));
         // #231：断连不在决策 D3 的终态清单里——不改结束时间，只把消息页刷新到
         // 已到达的逐语句结论（sync_selected_slot 已把网格终态写回条目）。
@@ -1366,7 +1444,6 @@ impl SqlPage {
         self.banner.set_title(reason);
         self.banner.set_revealed(true);
         self.query_id.replace(None);
-        self.cancel_protection.set(CancelProtection::None);
         self.set_state(
             PageState::Disconnected,
             Some(l10n::t("data_page.txn_disconnected_label")),
@@ -1472,6 +1549,9 @@ impl SqlPage {
     /// 按 #231 规则落本轮默认页（只在 Execute 响应到达时调用；用户之后手动
     /// 切页不再被覆盖）。
     fn apply_default_tab(&self, failed: bool) {
+        if self.results.user_selected_result_tab() {
+            return;
+        }
         let entries = self.current_run_entries();
         let mut tab = default_tab_for(&entries, failed);
         // 「结果」页在没有结果集时整页隐藏（页签都不出现）：默认页规则不能把
@@ -1689,7 +1769,17 @@ impl SqlPage {
 
     /// 用户在下拉里选了一个结果集（`ordinal` = 0 起的结果集序号）：
     /// 映射到语句下标后走同一条换入换出路径。
+    fn can_switch_result_set(&self) -> bool {
+        !matches!(
+            self.state.get(),
+            PageState::Running | PageState::Cancelling | PageState::CancelUnconfirmed
+        )
+    }
+
     fn select_result_set(self: &Rc<Self>, ordinal: usize) {
+        if !self.can_switch_result_set() || !self.results.widget().is_mapped() {
+            return;
+        }
         let index = {
             let borrow = self.multi.borrow();
             let Some(multi) = borrow.as_ref() else {
@@ -1698,8 +1788,12 @@ impl SqlPage {
             let Some(index) = multi.result_sets.get(ordinal).copied() else {
                 return;
             };
+            if index == multi.selected {
+                return;
+            }
             index
         };
+        self.results.set_user_result_tab(ResultTab::Results);
         self.select_statement(index);
     }
 
@@ -2001,6 +2095,15 @@ impl SqlPage {
     ///
     /// 失败场景的条目（Undelivered / Failed）与写语句条目不改文案：它们的状态
     /// 不由网格终态决定。
+    fn stop_unread_results(&self, state: RunState) {
+        if let Some(multi) = self.multi.borrow_mut().as_mut() {
+            for slot in multi.slots.iter_mut().filter(|slot| slot.has_more) {
+                slot.has_more = false;
+                slot.state = state;
+            }
+        }
+    }
+
     fn sync_selected_slot(&self, state: RunState, note: Option<String>) {
         let selected = {
             let mut borrow = self.multi.borrow_mut();
@@ -2093,7 +2196,7 @@ impl SqlPage {
             return;
         };
         self.pending_target.replace(Some(object.clone()));
-        (self.callbacks.read_query_edit)(object);
+        (self.callbacks.read_query_edit)(self.ordinal.get(), object);
     }
 
     /// 主键回来了：结果列覆盖主键就装上编辑态，否则记下具体原因。
@@ -2164,6 +2267,9 @@ impl SqlPage {
             TableEvent::Inserted(report) => self.on_inserted(&report),
             TableEvent::Submit(_) => {}
             TableEvent::Failed(failure) => {
+                if !failure.transaction_outcome_unconfirmed() {
+                    self.last_batch.replace(None);
+                }
                 let message = failure.message();
                 eprintln!("[query] 提交失败：{message}");
                 self.set_state(
@@ -2228,6 +2334,7 @@ impl SqlPage {
 
     /// 新行插入结果。
     fn on_inserted(self: &Rc<Self>, report: &InsertReport) {
+        self.last_batch.replace(None);
         if report.rolled_back {
             let note = l10n::t("tabs.query_insert_rolled_back").to_owned();
             eprintln!("[query] {note}");
@@ -2253,6 +2360,9 @@ impl SqlPage {
 
     /// QA：按列名改一格（与双击编辑器同一条路径）。
     pub fn qa_edit_named(&self, row: usize, column: &str, text: &str) -> Result<(), String> {
+        if self.has_active_query() {
+            return Err("本标签的查询尚未结算".to_owned());
+        }
         let edit = self
             .results
             .edit()
@@ -2271,6 +2381,9 @@ impl SqlPage {
 
     /// QA：给新行草稿填一格（与双击新行单元格同一条路径）。
     pub fn qa_insert_value(&self, column: &str, text: &str) -> Result<(), String> {
+        if self.has_active_query() {
+            return Err("本标签的查询尚未结算".to_owned());
+        }
         let edit = self
             .results
             .edit()
@@ -2290,6 +2403,9 @@ impl SqlPage {
 
     /// QA：标删一行（与「删除行」同一个入口）。
     pub fn qa_delete_row(&self, row: usize) -> Result<(), String> {
+        if self.has_active_query() {
+            return Err("本标签的查询尚未结算".to_owned());
+        }
         let edit = self
             .results
             .edit()
@@ -2328,10 +2444,13 @@ impl SqlPage {
             return ops;
         }
         // 刷新与编辑无关：只要有执行过的语句就能重跑（用户反馈「刷新按钮没用」）。
-        ops.refresh = !self.results.statement().trim().is_empty() && !self.state.get().is_active();
-        // 状态栏行 1 的「取消」在查询页只用一档：查询在途（Loading / Streaming）时可点，
-        // 点击取消查询（与 Esc 同一个方法）。页内的「取消」按钮已删（改动确认单 #7）。
+        ops.refresh = !self.results.statement().trim().is_empty() && self.can_execute();
+        // 状态栏、Stop 和 Esc 共用同一取消入口。
         ops.cancel = self.state.get().enables_cancel();
+        if self.has_active_query() {
+            ops.reason = self.result_close_reason().map(str::to_owned);
+            return ops;
+        }
         let Some(edit) = self.results.edit() else {
             ops.reason = Some(
                 self.edit_note
@@ -2360,6 +2479,9 @@ impl SqlPage {
     /// 行操作入口（查询标签）。
     pub fn perform_row_op(self: &Rc<Self>, op: RowOp) {
         if !self.session_ready.get() {
+            return;
+        }
+        if self.has_active_query() && !matches!(op, RowOp::Cancel) {
             return;
         }
         match op {
@@ -2458,8 +2580,7 @@ impl SqlPage {
                 self.execute();
             }
             RowOp::Cancel => {
-                // 状态栏行 1 的两用「取消」：查询在途时点它取消查询（与 Esc / 同一方法，
-                // 重复点幂等）。页内不再有第二枚取消按钮（改动确认单 #7）。
+                // 状态栏动作和工具栏 Stop 走同一轮次的取消保护。
                 self.request_cancel();
             }
             RowOp::Undo | RowOp::ToggleDetail => {
@@ -2469,13 +2590,20 @@ impl SqlPage {
     }
 
     fn set_state(self: &Rc<Self>, state: PageState, _note: Option<&str>) {
+        if self.state.get() == PageState::Cancelling && state == PageState::Streaming {
+            self.results
+                .set_state(RunState::Cancelling, self.results.row_count(), false, None);
+            return;
+        }
         self.state.set(state);
+        self.results.suspend_edits(state.blocks_session_change());
+        self.results
+            .set_result_switching_enabled(self.can_switch_result_set());
         self.sync_execute_controls();
         self.sync_result_close();
         self.sync_layout_controls();
-        if !state.is_active() {
-            self.cancel_sent.set(false);
-        }
+        self.apply_catalog_gate();
+        self.sync_connection_gate();
         // 顶栏只显示连接信息：状态备注放在结果区第二行，避免把按钮挤出窗口。
         if !self.session_label.is_visible() {
             self.session_label.set_text(&self.session_base);
@@ -2486,15 +2614,13 @@ impl SqlPage {
     }
 
     fn result_close_reason(&self) -> Option<&'static str> {
-        match self.cancel_protection.get() {
-            CancelProtection::Pending => Some(l10n::t("tabs.query_close_tip_cancelling")),
-            CancelProtection::Unconfirmed => {
+        match self.state.get() {
+            PageState::Cancelling => Some(l10n::t("tabs.query_close_tip_cancelling")),
+            PageState::CancelUnconfirmed => {
                 Some(l10n::t("tabs.query_close_tip_cancel_unconfirmed"))
             }
-            CancelProtection::None if self.state.get().is_active() => {
-                Some(l10n::t("tabs.query_close_tip_running"))
-            }
-            CancelProtection::None => None,
+            state if state.is_active() => Some(l10n::t("tabs.query_close_tip_running")),
+            _ => None,
         }
     }
 
@@ -2528,7 +2654,7 @@ impl SqlPage {
         }
         if self.layout_mode.get() == LayoutMode::Results {
             if !self.results.focus_workspace() {
-                self.layout_menu.grab_focus();
+                self.toolbar.layout_button().grab_focus();
             }
         } else {
             self.focus_editor();
@@ -2557,34 +2683,15 @@ impl SqlPage {
 
     fn sync_layout_controls(&self) {
         let available = self.results_available.get();
-        let no_results = (!available).then(|| l10n::t("tabs.query_layout_no_results"));
-        self.focus_results_button.set_sensitive(available);
-        self.focus_results_button.set_tooltip_text(no_results);
-        if let Some(reason) = no_results {
-            self.focus_results_button
-                .update_property(&[gtk::accessible::Property::Description(reason)]);
-        } else {
-            self.focus_results_button
-                .reset_property(gtk::AccessibleProperty::Description);
-        }
-
-        let status = (available && self.layout_mode.get() == LayoutMode::Editor).then(|| {
+        let mode = self.layout_mode.get();
+        let status = (available && mode == LayoutMode::Editor).then(|| {
             l10n::t(if self.state.get().is_active() {
                 "tabs.query_layout_running"
             } else {
                 "tabs.query_layout_results_ready"
             })
         });
-        self.layout_menu.set_tooltip_text(Some(
-            status.unwrap_or_else(|| l10n::t("tabs.query_layout_menu")),
-        ));
-        if let Some(status) = status {
-            self.layout_menu
-                .update_property(&[gtk::accessible::Property::Description(status)]);
-        } else {
-            self.layout_menu
-                .reset_property(gtk::AccessibleProperty::Description);
-        }
+        self.toolbar.sync_layout(mode, available, status);
     }
 
     /// Read-only acceptance telemetry from the current product widgets and models.
@@ -2611,7 +2718,7 @@ impl SqlPage {
             "editor"
         } else if within(self.results.widget().upcast_ref()) {
             "results"
-        } else if within(self.layout_menu.upcast_ref()) {
+        } else if within(self.toolbar.layout_button().upcast_ref()) {
             "layout"
         } else {
             "other"
@@ -2625,15 +2732,18 @@ impl SqlPage {
             });
         let scroll = self.editor.scroll().vadjustment();
         format!(
-            "mode={mode} available={} focused={focused} width={} height={} selection_start={start} selection_end={end} caret={caret} editor_scroll={} editor_page={} editor_upper={} {} {}",
+            "mode={mode} available={} focused={focused} width={} height={} selection_start={start} selection_end={end} caret={caret} editor_scroll={} editor_page={} editor_upper={} editor_status_h={} {} {} {} {}",
             u8::from(self.results_available.get()),
             self.root.width(),
             self.root.height(),
             scroll.value(),
             scroll.page_size(),
             scroll.upper(),
+            self.editor.status_height(),
             self.split.qa_probe(),
-            self.results.qa_layout_state()
+            self.results.qa_layout_state(),
+            self.toolbar.qa_dimensions(),
+            self.editor.qa_panel_dimensions()
         )
     }
 
@@ -2645,10 +2755,11 @@ impl SqlPage {
 
     /// 密度档切换后重新计算列宽和原生分栏的有效分配。
     pub fn reapply_metrics(&self) {
-        icons::apply_query_layout_icon(&self.layout_icon);
+        self.toolbar.reapply_metrics(self.layout_mode.get());
         self.editor.reapply_metrics();
         self.results
             .set_workspace_visible(self.results.widget().is_visible());
+        self.results.reapply_toolbar_metrics();
         self.results.reapply_column_widths();
         self.split.layout_changed();
     }
@@ -2726,7 +2837,7 @@ impl SqlPage {
         if !matches!(self.state.get(), PageState::Disconnected) {
             self.set_state(PageState::Idle, None);
         }
-        eprintln!("[query] 结果区已关闭：游标已释放，编辑器占满整页");
+        eprintln!("[query] 结果区已关闭：已请求释放游标，编辑器占满整页");
     }
 
     /// A replacement session cannot edit or fetch from the previous session's results.
@@ -2735,8 +2846,9 @@ impl SqlPage {
         self.query_id.replace(None);
         self.reset_edit();
         self.set_transaction_open(false);
+        let state = self.results.state();
         self.results
-            .set_state(RunState::Complete, self.results.row_count(), false, None);
+            .set_state(state, self.results.row_count(), false, None);
         if let Some(multi) = self.multi.borrow_mut().as_mut() {
             for slot in &mut multi.slots {
                 slot.has_more = false;
@@ -2745,9 +2857,11 @@ impl SqlPage {
     }
 
     pub fn has_pending_result_edits(&self) -> bool {
-        self.results
-            .edit()
-            .is_some_and(|edit| edit.pending() > 0 || edit.has_insert())
+        self.last_batch.borrow().is_some()
+            || self
+                .results
+                .edit()
+                .is_some_and(|edit| edit.pending() > 0 || edit.has_insert())
     }
 
     /// 页面离开时释放游标（调用方随后丢弃页面）。
@@ -2818,6 +2932,7 @@ impl CatalogPicker {
     /// 组装（默认隐藏：渲染与否由能力位决定，见 [`CatalogPicker::set_capability`]）。
     pub fn new(callbacks: CatalogPickerCallbacks) -> Rc<Self> {
         let dropdown = gtk::DropDown::from_strings(&[UNSPECIFIED_PICKER_LABEL]);
+        use_compact_dropdown(&dropdown);
         // 可访问名（a11y.name = 「当前库」）：读屏与自动化都靠它指认这枚控件。
         dropdown.update_property(&[gtk::accessible::Property::Label(l10n::t(
             "tabs.picker_catalog_a11y",
@@ -2942,6 +3057,8 @@ impl CatalogPicker {
         self.dropdown.set_sensitive(enabled);
         match (enabled, reason) {
             (false, Some(reason)) => {
+                self.dropdown
+                    .update_property(&[gtk::accessible::Property::Description(reason)]);
                 self.root.set_tooltip_text(Some(reason));
                 self.dropdown.set_tooltip_text(Some(reason));
             }
@@ -2956,6 +3073,8 @@ impl CatalogPicker {
                     "tabs.picker_catalog_truth_tip",
                     &[("layer", layer.to_owned()), ("truth", truth.clone())],
                 );
+                self.dropdown
+                    .update_property(&[gtk::accessible::Property::Description(&text)]);
                 self.root.set_tooltip_text(Some(&text));
                 self.dropdown.set_tooltip_text(Some(&text));
             }
@@ -3070,6 +3189,7 @@ pub struct ConnectionPicker {
     dropdown: gtk::DropDown,
     cancel: gtk::Button,
     available: Cell<bool>,
+    run_lock: Cell<Option<&'static str>>,
     /// `(连接键, 连接名)`：每一项都来自注册表，没有占位项。
     items: RefCell<Vec<(String, String)>>,
     /// 本标签实际绑定的连接键（只用于显示与「选的是不是同一条」的判断）。
@@ -3081,32 +3201,51 @@ pub struct ConnectionPicker {
     callbacks: ConnectionPickerCallbacks,
 }
 
+fn dropdown_popup_mapped(dropdown: &gtk::DropDown) -> bool {
+    let mut child = dropdown.first_child();
+    while let Some(widget) = child {
+        if let Some(popup) = widget.downcast_ref::<gtk::Popover>() {
+            return popup.is_mapped();
+        }
+        child = widget.next_sibling();
+    }
+    false
+}
+
+fn use_compact_dropdown(dropdown: &gtk::DropDown) {
+    dropdown.add_css_class("table-tool-field");
+    dropdown.add_css_class("sql-tool-picker");
+    dropdown.add_css_class("query-control");
+    // The popup keeps GTK's native selection and trailing check. Only the
+    // collapsed label uses an ellipsizing factory.
+    dropdown.set_list_factory(dropdown.factory().as_ref());
+    let factory = gtk::SignalListItemFactory::new();
+    factory.connect_setup(|_, item| {
+        if let Some(item) = item.downcast_ref::<gtk::ListItem>() {
+            let label = gtk::Label::new(None);
+            label.set_xalign(0.0);
+            label.set_ellipsize(gtk::pango::EllipsizeMode::End);
+            item.set_child(Some(&label));
+        }
+    });
+    factory.connect_bind(|_, item| {
+        if let Some(item) = item.downcast_ref::<gtk::ListItem>()
+            && let (Some(name), Some(label)) = (
+                item.item().and_downcast::<gtk::StringObject>(),
+                item.child().and_downcast::<gtk::Label>(),
+            )
+        {
+            label.set_label(&name.string());
+        }
+    });
+    dropdown.set_factory(Some(&factory));
+}
+
 impl ConnectionPicker {
     /// 组装（连接选择器一直渲染：查询标签总有绑定的一条连接）。
     pub fn new(callbacks: ConnectionPickerCallbacks) -> Rc<Self> {
         let dropdown = gtk::DropDown::new(None::<gtk::StringList>, None::<gtk::Expression>);
-        // Keep the native popup rows and let the collapsed name ellipsize.
-        dropdown.set_list_factory(dropdown.factory().as_ref());
-        let factory = gtk::SignalListItemFactory::new();
-        factory.connect_setup(|_, item| {
-            if let Some(item) = item.downcast_ref::<gtk::ListItem>() {
-                let label = gtk::Label::new(None);
-                label.set_xalign(0.0);
-                label.set_ellipsize(gtk::pango::EllipsizeMode::End);
-                item.set_child(Some(&label));
-            }
-        });
-        factory.connect_bind(|_, item| {
-            if let Some(item) = item.downcast_ref::<gtk::ListItem>()
-                && let (Some(name), Some(label)) = (
-                    item.item().and_downcast::<gtk::StringObject>(),
-                    item.child().and_downcast::<gtk::Label>(),
-                )
-            {
-                label.set_label(&name.string());
-            }
-        });
-        dropdown.set_factory(Some(&factory));
+        use_compact_dropdown(&dropdown);
         dropdown.update_property(&[gtk::accessible::Property::Label(l10n::t(
             "tabs.picker_connection_a11y",
         ))]);
@@ -3126,6 +3265,7 @@ impl ConnectionPicker {
         root.append(&dropdown);
 
         let cancel = gtk::Button::with_label(l10n::t("tabs.query_cancel_binding"));
+        cancel.add_css_class("query-control");
         cancel.set_visible(false);
         let on_cancel = Rc::clone(&callbacks.cancel);
         cancel.connect_clicked(move |_| on_cancel());
@@ -3136,6 +3276,7 @@ impl ConnectionPicker {
             dropdown,
             cancel,
             available: Cell::new(true),
+            run_lock: Cell::new(None),
             items: RefCell::new(Vec::new()),
             current: RefCell::new(None),
             updating: Cell::new(false),
@@ -3226,8 +3367,7 @@ impl ConnectionPicker {
 
     pub fn set_pending(&self, target: Option<&str>) {
         self.pending.set(target.is_some());
-        self.dropdown
-            .set_sensitive(target.is_none() && self.available.get());
+        self.update_sensitivity();
         if target.is_none() {
             self.set_cancellable(false);
         }
@@ -3249,11 +3389,24 @@ impl ConnectionPicker {
 
     pub fn set_available(&self, available: bool) {
         self.available.set(available);
-        self.dropdown
-            .set_sensitive(available && !self.pending.get());
+        self.update_sensitivity();
         if !available {
             self.set_cancellable(false);
         }
+    }
+
+    fn set_run_lock(&self, lock: Option<&'static str>) {
+        self.run_lock.set(lock);
+        self.update_sensitivity();
+        if !self.pending.get() {
+            self.refresh_tooltip();
+        }
+    }
+
+    fn update_sensitivity(&self) {
+        self.dropdown.set_sensitive(
+            self.available.get() && !self.pending.get() && self.run_lock.get().is_none(),
+        );
     }
 
     /// QA：在下拉里选中某条连接（`GtkDropDown::set_selected`，与用户点选同一条信号路径）。
@@ -3275,7 +3428,9 @@ impl ConnectionPicker {
     }
 
     fn refresh_tooltip(&self) {
-        let text = if self.display_text().is_empty() {
+        let text = if let Some(reason) = self.run_lock.get() {
+            reason.to_owned()
+        } else if self.display_text().is_empty() {
             l10n::t("tabs.picker_connection_tip").to_owned()
         } else {
             l10n::tf(
@@ -3283,6 +3438,8 @@ impl ConnectionPicker {
                 &[("name", self.display_text())],
             )
         };
+        self.dropdown
+            .update_property(&[gtk::accessible::Property::Description(&text)]);
         self.root.set_tooltip_text(Some(&text));
         self.dropdown.set_tooltip_text(Some(&text));
     }

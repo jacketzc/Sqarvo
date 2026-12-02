@@ -100,16 +100,23 @@ def _control(root, name, *roles, wait=8):
     return A.wait_until(lambda: _visible(root, name, *roles), wait, f"可见控件 {name}")
 
 
-def _layout_menu(page, command):
-    menu = _control(page, "查询布局", "toggle button")
-    A.click(menu)
-    return _control(page, command, "button", "menu item", "radio menu item")
-
-
 def _change_mode(inst, page, command, mode, **expected):
-    entry = _layout_menu(page, command)
-    A.wait_enabled(entry, 8, command)
-    A.click(entry)
+    """Reach a mode through the same cycle the toolbar offers."""
+    layout = _control(page, "查询布局", "button")
+    snapshot = _snapshot(inst)
+    for _ in range(3):
+        current = snapshot["mode"]
+        if current == mode:
+            break
+        next_mode, next_action = {
+            "split": ("editor", FOCUS_EDITOR),
+            "editor": ("results", FOCUS_RESULTS) if snapshot["available"] else ("split", RESTORE),
+            "results": ("split", RESTORE),
+        }[current]
+        A.wait_until(lambda: next_action in A.description(layout), 8,
+                     f"查询布局提示下一步「{next_action}」")
+        A.mouse_click(layout)
+        snapshot = _wait_state(inst, next_action, mode=next_mode)
     return _wait_state(inst, command, mode=mode, **expected)
 
 
@@ -353,12 +360,11 @@ def test_sql_workspace_focus_keeps_live_result_and_drafts(ui_instance):
         A.wait_until(lambda: "focused" in A.states(editor), 8, "新查询直接聚焦编辑器")
         fresh = _wait_state(inst, "新标签仅有编辑器", mode="split", available=0, writes=0)
         expect(fresh["surface_x"] == -1 and not _visible(page, RESULTS), "新标签没有结果及把手", fresh)
-        disabled = _layout_menu(page, FOCUS_RESULTS)
-        expect("sensitive" not in A.states(disabled), "无结果时不可专注结果", A.states(disabled))
-        expect(bool(A.description(disabled)) or any(
-            "结果" in name for name in ops.labels(disabled.get_parent()) if name != FOCUS_RESULTS),
-            "状态禁用有可访问理由", A.description(disabled))
-        A.press_keys("Escape")
+        before = _rpc(inst)
+        _change_mode(inst, page, FOCUS_EDITOR, "editor", available=0, focused="editor")
+        _change_mode(inst, page, RESTORE, "split", available=0, focused="editor")
+        expect(_visible(page, RESULTS) is None and _rpc(inst) == before,
+               "无结果时循环跳过专注结果，布局操作没有 RPC")
         ops.write_sql(page, SQL)
         ops.execute_sql(page)
         rows = ops.wait_query_done(page, min_rows=3)
@@ -462,7 +468,7 @@ def test_sql_workspace_unbound_draft_never_opens_results(ui_instance):
     inst = ui_instance("s18unbound")
     _, page = _open(inst, autoconnect=False)
     editor = ops.write_sql(page, "SELECT 'unbound';")
-    run = _control(page, "执行", "button")
+    run = _control(page, "执行全文", "button")
     before = _rpc(inst)
     expect("sensitive" not in A.states(run), "未绑定的真实执行控件禁用")
     A.mouse_click(editor)
@@ -477,7 +483,7 @@ def test_sql_workspace_start_and_cancel(ui_instance):
     inst = ui_instance("s18cancel")
     frame, page = _open(inst)
     ops.write_sql(page, LONG_SQL)
-    A.wait_enabled(_control(page, "执行", "button"), 15, "绑定 SQLite")
+    A.wait_enabled(_control(page, "执行全文", "button"), 15, "绑定 SQLite")
     A.wait_until(lambda: "库上下文：main" in inst.log_text(), 15, "连接初始化完成")
     with step("execute_enters_split_before_real_first_response"):
         offset = len(inst.log_text())
@@ -542,8 +548,8 @@ def test_sql_workspace_start_and_cancel(ui_instance):
 
 
 def _layout_hint(page, hint):
-    return any(hint == A.description(node)
-               for node in A.query(page, name="查询布局", role_in=("button", "toggle button"))
+    return any(hint in A.description(node)
+               for node in A.query(page, name="查询布局", role_in=("button",))
                if "showing" in A.states(node))
 
 
@@ -552,7 +558,7 @@ def test_sql_workspace_execute_respects_explicit_editor_focus(ui_instance):
     inst = ui_instance("s18startfocused")
     _, page = _open(inst)
     editor = ops.write_sql(page, "SELECT 's18-focused-before-response';")
-    A.wait_enabled(_control(page, "执行", "button"), 15, "绑定 SQLite")
+    A.wait_enabled(_control(page, "执行全文", "button"), 15, "绑定 SQLite")
     A.wait_until(lambda: "库上下文：main" in inst.log_text(), 15, "连接初始化完成")
     _change_mode(inst, page, FOCUS_EDITOR, "editor", available=0)
     with step("execution_enables_restore_with_editor_still_hidden"):
@@ -564,17 +570,21 @@ def test_sql_workspace_execute_respects_explicit_editor_focus(ui_instance):
             _wait_state(inst, "执行立即成为可恢复的结果但保存编辑专注",
                         mode="editor", available=1)
             A.wait_until(lambda: _layout_hint(page, "查询执行中，结果区可恢复"), 8,
-                         "菜单标出真实运行和恢复入口")
-            restore = _layout_menu(page, RESTORE)
-            expect("sensitive" in A.states(restore) and not _visible(page, RESULTS)
+                         "布局提示真实运行和恢复入口")
+            layout = _control(page, "查询布局", "button")
+            expect("sensitive" in A.states(layout) and FOCUS_RESULTS in A.description(layout)
+                   and not _visible(page, RESULTS)
                    and "首批到达：" not in inst.log_text()[offset:],
                    "恢复可达且不需要首批、无强制切到分屏")
+            more = _control(page, "更多编辑操作", "toggle button")
+            A.mouse_click(more)
+            _control(page, "跳转到行", "button")
             A.press_keys("Escape")
-            A.wait_gone(lambda: _visible(page, RESTORE), 8, "Esc 仅退出布局弹出框")
-            expect("点击取消" not in inst.log_text()[offset:], "关闭布局弹出框不会取消查询")
+            A.wait_gone(lambda: _visible(page, "跳转到行", "button"), 8, "Esc 仅退出更多操作")
+            expect("点击取消" not in inst.log_text()[offset:], "关闭更多操作不会取消查询")
         _wait_first_batch(inst, offset, more=False)
         _wait_state(inst, "真实结果到达后仍专注编辑", mode="editor", available=1)
-        A.wait_until(lambda: _layout_hint(page, "结果区可恢复"), 8, "完成后菜单标出结果可恢复")
+        A.wait_until(lambda: _layout_hint(page, "结果区可恢复"), 8, "完成后布局提示标出结果可恢复")
         _change_mode(inst, page, RESTORE, "split")
         A.find_one(page, role_in=("table cell",), name="s18-focused-before-response", timeout=8)
         expect(A.text_value(editor) == "SELECT 's18-focused-before-response';",
@@ -588,7 +598,7 @@ def test_sql_workspace_cancel_before_query_id_protects_result_close(ui_instance)
     inst = ui_instance("s18earlycancel")
     _, page = _open(inst)
     editor = ops.write_sql(page, LONG_SQL)
-    A.wait_enabled(_control(page, "执行", "button"), 15, "绑定 SQLite")
+    A.wait_enabled(_control(page, "执行全文", "button"), 15, "绑定 SQLite")
     A.wait_until(lambda: "库上下文：main" in inst.log_text(), 15, "连接初始化完成")
     with step("asynchronous_cancel_before_query_id"):
         offset = len(inst.log_text())
@@ -604,8 +614,8 @@ def test_sql_workspace_cancel_before_query_id_protects_result_close(ui_instance)
                    "等待真实查询 ID 时不能关闭结果、无错误 Cancel RPC", A.states(close))
         A.wait_until(lambda: _rpc(inst).count("Close") == 1, 15, "迟到的服务端游标被实际释放")
         A.wait_enabled(close, 10, "Close 回执后恢复关闭入口")
-        expect(not _visible(page, "s18-1", "table cell") and A.text_value(editor) == LONG_SQL,
-               "迟到首批没有覆盖取消状态，编辑器仍然完整")
+        expect(_rpc(inst).count("Cancel") == 1 and A.text_value(editor) == LONG_SQL,
+               "有未读结果的服务器游标只取消一次，编辑器仍然完整", _rpc(inst))
         _record(inst, "early cancel and late close", cancel_count=_rpc(inst).count("Cancel"),
                 close_count=_rpc(inst).count("Close"), late_rows=_snapshot(inst)["rows"])
 
@@ -634,32 +644,37 @@ def test_sql_workspace_rebind_settles_the_previous_cancel_guard(ui_instance):
     _wait_first_batch(inst, offset, more=True)
     A.find_one(page, role_in=("table cell",), name="s18-1", timeout=10)
     close = _close_button(page)
-    with step("rebind_while_previous_cancel_is_still_in_flight"):
+    with step("rebind_after_previous_cancel_settles"):
+        picker = A.find_one(page, role_in=("combo box",), name=inst.db.name, timeout=8)
+        toggle = A.find_one(picker, role_in=("toggle button",))
         with _paused_backend(inst):
             _focus_editor(editor)
             A.press_keys("Escape")
             A.wait_until(lambda: _rpc(inst).count("Cancel") == 1, 8, "原 SQLite 会话取消在途")
             expect("sensitive" not in A.states(close), "旧游标销毁前继续保护关闭入口")
-            picker = A.find_one(page, role_in=("combo box",), name=inst.db.name, timeout=8)
-            A.click(A.find_one(picker, role_in=("toggle button",)))
-            A.wait_until(lambda: "expanded" in A.states(picker), 8, "连接选择器已展开")
-            item = _control(picker, "Peer", "label").get_parent()
-            while item is not None and A.role(item) != "list item":
-                item = item.get_parent()
-            expect(item is not None, "Peer 属于原生连接列表")
-            options = item.get_parent()
-            expect(A.Atspi.Selection.select_child(options, item.get_index_in_parent()),
-                   "通过原生连接列表选择 Peer")
-            activation = options.get_parent()
-            while activation is not None and "default.activate" not in A.action_names(activation):
-                activation = activation.get_parent()
-            if activation is not None:
-                A.click(activation, A.action_names(activation).index("default.activate"))
-            else:
-                A.press_keys("Return")
-            A.wait_until(lambda: re.search(r"重绑连接：.+ → Peer", inst.log_text()[offset:]),
-                         8, "已执行真实重绑入口")
-            expect("sensitive" not in A.states(close), "重绑期间等待旧会话释放回执")
+            A.wait_until(lambda: "sensitive" not in A.states(picker), 3,
+                         "取消期间原生连接选择器禁用")
+            A.mouse_click(toggle)
+            expect("expanded" not in A.states(picker), "真实点击不能绕过禁用")
+        A.wait_enabled(picker, 8, "取消及旧游标释放结算后恢复选择器")
+        A.mouse_click(toggle)
+        A.wait_until(lambda: "expanded" in A.states(picker), 8, "连接选择器已展开")
+        item = _control(picker, "Peer", "label").get_parent()
+        while item is not None and A.role(item) != "list item":
+            item = item.get_parent()
+        expect(item is not None, "Peer 属于原生连接列表")
+        options = item.get_parent()
+        expect(A.Atspi.Selection.select_child(options, item.get_index_in_parent()),
+               "通过原生连接列表选择 Peer")
+        activation = options.get_parent()
+        while activation is not None and "default.activate" not in A.action_names(activation):
+            activation = activation.get_parent()
+        if activation is not None:
+            A.click(activation, A.action_names(activation).index("default.activate"))
+        else:
+            A.press_keys("Return")
+        A.wait_until(lambda: re.search(r"重绑连接：.+ → Peer", inst.log_text()[offset:]),
+                     8, "已执行真实重绑入口")
         A.wait_until(lambda: "重绑成功：Peer" in inst.log_text()[offset:], 15, "新 SQLite 会话已建立")
         A.wait_enabled(close, 8, "旧会话真实释放后可关闭保留结果")
         A.find_one(page, role_in=("table cell",), name="s18-1", timeout=8)
@@ -706,6 +721,11 @@ def test_sql_workspace_reachable_across_density(ui_instance, tier, size, constra
             panel = group(frame, label)
             expect("showing" in A.states(panel), f"{label} 的语义区域可见", A.states(panel))
             if label == "导航":
+                _focus_editor(ops.editor(page))
+                more = _control(page, "更多编辑操作", "toggle button")
+                A.press_keys("F6")
+                A.wait_until(lambda: "focused" in A.states(more), 8,
+                             "资源搜索由编辑器之外的焦点触发")
                 A.press_keys("Control_L", "f")
                 A.wait_until(lambda: any("focused" in A.states(entry) for entry in
                                          A.query(panel, role_in=("entry", "text"))),
@@ -724,19 +744,27 @@ def test_sql_workspace_reachable_across_density(ui_instance, tier, size, constra
             "SELECT 's18-viewport-' || n AS value FROM seq;"
         )
         _focus_editor(editor)
-        layout = _control(page, "查询布局", "toggle button")
-        run = _control(page, "执行", "button")
+        layout = _control(page, "查询布局", "button")
+        run = _control(page, "执行全文", "button")
         A.wait_enabled(run, 15, "执行控件已就绪")
-        A.mouse_click(layout)
-        _control(page, FOCUS_EDITOR, "button")
-        A.press_keys("Escape")
-        A.wait_until(lambda: "focused" in A.states(layout), 8, "布局可聚焦")
-        A.press_keys("Return")
-        for command in (FOCUS_EDITOR, FOCUS_RESULTS, RESTORE):
-            _control(page, command, "button")
-        A.press_keys("Escape")
-        A.wait_until(lambda: "focused" in A.states(layout), 8, "关闭布局菜单后焦点返回入口")
+        _change_mode(inst, page, FOCUS_EDITOR, "editor", available=0)
+        more = _control(page, "更多编辑操作", "toggle button")
+        A.press_keys("F6")
+        A.wait_until(lambda: "focused" in A.states(more), 8, "F6 聚焦更多操作")
         A.press_keys("Shift_L", "Tab")
+        A.wait_until(lambda: "focused" in A.states(layout), 8, "真实 Shift+Tab 聚焦布局")
+        A.press_keys("Return")
+        _wait_state(inst, "回车循环到分屏并恢复编辑器焦点",
+                    mode="split", available=0, focused="editor")
+        A.press_keys("F6")
+        A.wait_until(lambda: "focused" in A.states(more), 8, "重新聚焦更多操作")
+        for _ in range(9):
+            if "focused" in A.states(run):
+                break
+            previous_focus = _focus_is_visible(frame)
+            A.press_keys("Shift_L", "Tab")
+            A.wait_until(lambda: (current := _focus_is_visible(frame)) is not None
+                         and current != previous_focus, 5, "Shift+Tab 已切换焦点")
         A.wait_until(lambda: "focused" in A.states(run), 8, "真实 Shift+Tab 进入执行控件")
         A.press_keys("Return")
         _control(page, RESULTS, "page tab list")

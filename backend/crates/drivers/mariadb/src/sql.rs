@@ -18,13 +18,34 @@
 
 use sqarvo_common::{Error, ErrorCode, StatementFailure};
 
+/// Quote rules observed on the connection that will execute the statement.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct SplitMode {
+    ansi_quotes: bool,
+    no_backslash_escapes: bool,
+}
+
+impl SplitMode {
+    pub(crate) fn from_sql_mode(mode: &str) -> Self {
+        Self {
+            ansi_quotes: mode.split(',').any(|flag| flag == "ANSI_QUOTES"),
+            no_backslash_escapes: mode.split(',').any(|flag| flag == "NO_BACKSLASH_ESCAPES"),
+        }
+    }
+
+    fn backslash_escapes(self, state: State) -> bool {
+        !self.no_backslash_escapes
+            && (state == State::SingleQuote || (state == State::DoubleQuote && !self.ansi_quotes))
+    }
+}
+
 /// 按顶层分号把脚本切成语句段（去掉首尾空白；空段 / 纯注释段不计）。
 ///
 /// **不是执行用的切分器**：整段脚本原样发给服务端，由服务端切分执行
 /// （`CLIENT_MULTI_STATEMENTS`）。返回的段只用于摘要、逐条隐式提交守卫
 /// 与「是否多语句」判定，因此口径必须与服务端一致：引号 / 注释里的分号
 /// 不算分隔符，尾随分号不算第二条。
-pub(crate) fn split_statements(sql: &str) -> Vec<&str> {
+pub(crate) fn split_statements(sql: &str, mode: SplitMode) -> Vec<&str> {
     let bytes = sql.as_bytes();
     let mut state = State::Normal;
     let mut segments: Vec<&str> = Vec::new();
@@ -49,7 +70,7 @@ pub(crate) fn split_statements(sql: &str) -> Vec<&str> {
                     current_has_content = true;
                 }
                 b'#' => state = State::LineComment,
-                b'-' if bytes.get(index + 1) == Some(&b'-') => state = State::LineComment,
+                b'-' if is_dash_comment(bytes, index) => state = State::LineComment,
                 b'/' if bytes.get(index + 1) == Some(&b'*') => {
                     state = State::BlockComment;
                     index += 1;
@@ -70,7 +91,7 @@ pub(crate) fn split_statements(sql: &str) -> Vec<&str> {
                     State::DoubleQuote => b'"',
                     _ => b'`',
                 };
-                if byte == b'\\' {
+                if byte == b'\\' && mode.backslash_escapes(state) {
                     // 反斜杠转义：跳过下一个字节。
                     index += 1;
                 } else if byte == quote {
@@ -101,6 +122,13 @@ pub(crate) fn split_statements(sql: &str) -> Vec<&str> {
         push_segment(sql, start, bytes.len(), &mut segments);
     }
     segments
+}
+
+fn is_dash_comment(bytes: &[u8], index: usize) -> bool {
+    bytes.get(index + 1) == Some(&b'-')
+        && bytes
+            .get(index + 2)
+            .is_none_or(|byte| byte.is_ascii_control() || *byte == b' ')
 }
 
 /// 收一个语句段：去首尾空白，空段（含纯注释段）不计。
@@ -232,7 +260,7 @@ fn leading_words(sql: &str, limit: usize) -> Vec<&str> {
                     }
                     index = (index + 2).min(bytes.len());
                 }
-                Some(b'-') if bytes.get(index + 1) == Some(&b'-') => {
+                Some(b'-') if is_dash_comment(bytes, index) => {
                     while index < bytes.len() && bytes[index] != b'\n' {
                         index += 1;
                     }
@@ -259,7 +287,30 @@ fn leading_words(sql: &str, limit: usize) -> Vec<&str> {
 
 #[cfg(test)]
 mod tests {
-    use super::split_statements;
+    fn split_statements(sql: &str) -> Vec<&str> {
+        super::split_statements(sql, super::SplitMode::default())
+    }
+
+    #[test]
+    fn observed_session_modes_keep_quoted_semicolons_inside_one_statement() {
+        use super::SplitMode;
+
+        for (mode, raw) in [
+            ("NO_BACKSLASH_ESCAPES", "SELECT '\\' AS slash, ';' AS semi"),
+            ("ANSI_QUOTES", "SELECT 1 AS \"quote\\\", 2 AS \"a;b\""),
+            ("", "SELECT 1 AS `quote\\`, 2 AS `a;b`"),
+        ] {
+            let sql = format!("{raw}; SELECT 3");
+            assert_eq!(
+                super::split_statements(&sql, SplitMode::from_sql_mode(mode)),
+                [raw, "SELECT 3"]
+            );
+        }
+        assert_eq!(
+            split_statements("SELECT 4--2; CREATE TABLE x(y INT)"),
+            ["SELECT 4--2", "CREATE TABLE x(y INT)"]
+        );
+    }
 
     #[test]
     fn single_statements_stay_single() {

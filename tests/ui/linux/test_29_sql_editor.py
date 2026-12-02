@@ -25,7 +25,7 @@ def _start(inst, *, connected=True):
     frame = inst.wait_autoconnected() if connected else inst.frame()
     page = ops.open_sql_page(frame)
     if connected:
-        A.wait_enabled(_control(page, "执行", "button"), 15, "查询会话已绑定")
+        A.wait_enabled(_control(page, "执行全文", "button"), 15, "查询会话已绑定")
     return frame, page
 
 
@@ -45,10 +45,10 @@ def _caret(editor, offset):
 
 
 def _option_menu(page, *, keyboard=False):
-    button = _control(page, "编辑器选项", "toggle button")
+    button = _control(page, "更多编辑操作", "toggle button")
     if keyboard:
         A.press_keys("F6")
-        A.wait_until(lambda: "focused" in A.states(button), 5, "F6 移动焦点至编辑器选项")
+        A.wait_until(lambda: "focused" in A.states(button), 5, "F6 移动焦点至更多编辑操作")
         A.press_keys("Return")
     else:
         A.mouse_click(button)
@@ -60,7 +60,7 @@ def _option_item(page, name):
 
 def _close_options(page, name):
     A.press_keys("Escape")
-    A.wait_gone(lambda: _visible(page, name, "check box"), 5, "Escape 关闭编辑器选项")
+    A.wait_gone(lambda: _visible(page, name, "check box"), 5, "Escape 关闭更多编辑操作")
 
 
 def _option(page, name):
@@ -212,7 +212,7 @@ def test_sql_editor_properties_theme_and_independent_scroll(ui_instance):
         for tier in ("comfortable", "large", "compact"):
             A.window_action(frame, f"win.tier-{tier}")
             _wait_editor_state(inst, f"{tier} 当前密度", lambda state: state["tier"] == tier)
-            _control(page, "编辑器选项", "toggle button")
+            _control(page, "更多编辑操作", "toggle button")
             _has_text(editor, sql)
         expect(_rpc(inst) == before, "折行、行号、滚动和主题切换是纯本地操作", _rpc(inst))
         _record(inst, "theme and density", schemes=schemes, rpc=before)
@@ -273,19 +273,27 @@ def test_sql_editor_unicode_selection_sqlite_and_local_status(ui_instance):
                     return [row[0] for row in db.execute("SELECT v FROM s19_ranges ORDER BY rowid")]
 
             A.wait_until(lambda: value in rows(), 15, f"独立 SQLite 读到 {value!r}")
-            A.wait_enabled(_control(page, "执行选中内容", "button"), 15, "查询完成")
+            A.wait_enabled(_control(page, "执行选区", "button"), 15, "查询完成")
             expect(rows() == (["正向甲😀e\u0301"] if direction == "forward"
                               else ["正向甲😀e\u0301", "逆向乙🧪e\u0301"]),
                    "SQLite 只写入选区的原文，未执行两侧语句", rows())
             _has_text(editor, sql)
         _record(inst, "independent SQLite selection readback", rows=rows(), sql_state=state)
-    with step("frozen_global_search_routes"):
+    with step("scoped_control_f_and_frozen_objects_search"):
         _focus(editor)
+        A.press_keys("Control_L", "f")
+        find = _control(page, "查找文本", "entry", "text")
+        A.wait_until(lambda: "focused" in A.states(find), 8, "Ctrl+F 打开 SQL 局部查找")
+        A.press_keys("Escape")
+        A.wait_until(lambda: "focused" in A.states(editor), 8, "关闭查找归还焦点")
+        A.press_keys("F6")
+        more = _control(page, "更多编辑操作", "toggle button")
+        A.wait_until(lambda: "focused" in A.states(more), 8, "More 焦点位于编辑器之外")
         A.press_keys("Control_L", "f")
         nav = group(frame, "导航")
         A.wait_until(lambda: any("focused" in A.states(entry) for entry in
                                  A.query(nav, role_in=("entry", "text"))),
-                     8, "从 SQL 编辑器触发 Ctrl+F 聚焦资源导航搜索")
+                     8, "编辑器之外 Ctrl+F 聚焦资源导航搜索")
         _focus(editor)
         _caret(editor, 0)
         A.press_keys("Control_L", "Shift_L", "f")
@@ -314,7 +322,7 @@ def test_sql_editor_unbound_and_tab_local_history(ui_instance):
         first_state = _editor_state(inst)
         expect(first_state["dialect"] == "generic" and first_state["language"] == "sql",
                "未绑定时使用通用 SQL", first_state)
-        expect("sensitive" not in A.states(_control(first, "执行", "button")),
+        expect("sensitive" not in A.states(_control(first, "执行全文", "button")),
                "未绑定查询保持不可执行")
         _focus(first_editor)
         A.press_keys("a")

@@ -14,11 +14,13 @@ pub(super) struct Panel {
     search: gtk::Box,
     replace: gtk::Box,
     jump: gtk::Box,
+    advanced: gtk::ToggleButton,
     find: gtk::Entry,
     line: gtk::Entry,
     settings: SearchSettings,
     context: SearchContext,
-    feedback: gtk::Label,
+    count: gtk::Label,
+    notice: gtk::Label,
     view: glib::WeakRef<sourceview5::View>,
 }
 
@@ -35,26 +37,57 @@ fn button(key: &'static str) -> gtk::Button {
     gtk::Button::with_label(l10n::t(key))
 }
 
+fn configure_icon(control: &(impl IsA<gtk::Widget> + IsA<gtk::Accessible>), key: &'static str) {
+    let label = l10n::t(key);
+    control.add_css_class("flat");
+    control.add_css_class("sql-find-icon");
+    control.set_tooltip_text(Some(label));
+    control.update_property(&[gtk::accessible::Property::Label(label)]);
+}
+
+fn icon_button(icon: &str, key: &'static str) -> gtk::Button {
+    let control = gtk::Button::from_icon_name(icon);
+    configure_icon(&control, key);
+    control
+}
+
 impl Panel {
     pub fn new(view: &sourceview5::View, buffer: &sourceview5::Buffer) -> Rc<Self> {
         let settings = SearchSettings::new();
         settings.set_wrap_around(true);
         let context = SearchContext::new(buffer, Some(&settings));
-        let container = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        // The density switch remaps the standard gaps of the existing widget tree.
+        let spacing = gap(Gap::Xs);
+        let container = gtk::Box::new(gtk::Orientation::Vertical, spacing);
         container.set_halign(gtk::Align::End);
         container.set_valign(gtk::Align::Start);
+        container.set_margin_top(gap(Gap::Md));
+        container.set_margin_end(gap(Gap::Md));
         container.add_css_class("card");
+        container.add_css_class("sql-find-panel");
         container.set_visible(false);
-        let search = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        let query = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        let header = gtk::Box::new(gtk::Orientation::Horizontal, spacing);
+        let search = gtk::Box::new(gtk::Orientation::Horizontal, spacing);
+        search.set_hexpand(true);
+        let advanced = gtk::ToggleButton::builder()
+            .icon_name("pan-end-symbolic")
+            .build();
+        configure_icon(&advanced, "tabs.assist_advanced");
         let find = entry("tabs.assist_find");
-        let prev = button("tabs.assist_prev");
-        let next = button("tabs.assist_next");
-        query.append(&find);
-        query.append(&prev);
-        query.append(&next);
-        search.append(&query);
-        let options = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        let count = gtk::Label::new(None);
+        count.set_ellipsize(pango::EllipsizeMode::End);
+        count.set_max_width_chars(32);
+        count.add_css_class("dim-label");
+        count.add_css_class("caption");
+        let prev = icon_button("go-up-symbolic", "tabs.assist_prev");
+        let next = icon_button("go-down-symbolic", "tabs.assist_next");
+        search.append(&advanced);
+        search.append(&find);
+        search.append(&count);
+        search.append(&prev);
+        search.append(&next);
+        let options = gtk::Box::new(gtk::Orientation::Horizontal, spacing);
+        options.set_visible(false);
         for (key, property) in [
             ("tabs.assist_case", "case-sensitive"),
             ("tabs.assist_word", "at-word-boundaries"),
@@ -67,41 +100,57 @@ impl Panel {
                 .build();
             options.append(&check);
         }
-        search.append(&options);
-        let replace = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        advanced.connect_toggled({
+            let options = options.downgrade();
+            move |control| {
+                if let Some(options) = options.upgrade() {
+                    options.set_visible(control.is_active());
+                }
+                control.set_icon_name(if control.is_active() {
+                    "pan-down-symbolic"
+                } else {
+                    "pan-end-symbolic"
+                });
+            }
+        });
+        let replace = gtk::Box::new(gtk::Orientation::Horizontal, spacing);
         let replacement = entry("tabs.assist_replacement");
         let once = button("tabs.assist_replace");
         let all = button("tabs.assist_all");
         replace.append(&replacement);
         replace.append(&once);
         replace.append(&all);
-        let jump = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        let jump = gtk::Box::new(gtk::Orientation::Horizontal, spacing);
+        jump.set_hexpand(true);
         let line = entry("tabs.assist_line");
         line.set_input_purpose(gtk::InputPurpose::Digits);
         let go = button("tabs.assist_go");
         jump.append(&line);
         jump.append(&go);
-        let feedback = gtk::Label::new(None);
-        feedback.set_wrap(true);
-        feedback.set_max_width_chars(32);
-        let footer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        footer.append(&feedback);
-        let close = button("tabs.assist_close");
-        footer.append(&close);
-        container.append(&search);
+        let notice = gtk::Label::new(None);
+        notice.set_wrap(true);
+        notice.set_max_width_chars(32);
+        notice.set_visible(false);
+        let close = icon_button("window-close-symbolic", "tabs.assist_close");
+        header.append(&search);
+        header.append(&jump);
+        header.append(&close);
+        container.append(&header);
+        container.append(&options);
         container.append(&replace);
-        container.append(&jump);
-        container.append(&footer);
+        container.append(&notice);
         let panel = Rc::new(Self {
             container,
             search,
             replace,
             jump,
+            advanced,
             find,
             line,
             settings,
             context: context.clone(),
-            feedback,
+            count,
+            notice,
             view: view.downgrade(),
         });
         let weak = Rc::downgrade(&panel);
@@ -174,7 +223,7 @@ impl Panel {
                     result
                 };
                 if let Err(error) = result {
-                    panel.feedback.set_text(error.message());
+                    panel.show_notice(error.message());
                 }
             });
         }
@@ -198,7 +247,7 @@ impl Panel {
                 view.scroll_to_iter(&mut iter, 0., false, 0., 0.);
                 panel.close();
             } else {
-                panel.feedback.set_text(&l10n::tf(
+                panel.show_notice(&l10n::tf(
                     "tabs.assist_invalid_line",
                     &[("max", buffer.line_count().to_string())],
                 ));
@@ -217,15 +266,71 @@ impl Panel {
         } else {
             l10n::tf("tabs.assist_count", &[("count", count.to_string())])
         };
-        self.feedback.set_text(&message);
+        self.count.set_text(&message);
+        self.count
+            .set_tooltip_text((!message.is_empty()).then_some(&message));
+    }
+
+    fn show_notice(&self, text: &str) {
+        self.notice.set_text(text);
+        self.notice.set_visible(!text.is_empty());
+    }
+
+    pub fn qa_dimensions(&self) -> String {
+        let (top, end, height) = self
+            .container
+            .parent()
+            .filter(|_| self.container.is_mapped())
+            .and_then(|overlay| {
+                let panel = self.container.compute_bounds(&overlay)?;
+                let end = if self.container.direction() == gtk::TextDirection::Rtl {
+                    panel.x()
+                } else {
+                    overlay.width() as f32 - panel.x() - panel.width()
+                };
+                Some((panel.y(), end, panel.height()))
+            })
+            .unwrap_or_default();
+        format!("find_top={top:.0} find_end={end:.0} find_height={height:.0}")
+    }
+
+    fn focus_or_open_find(&self) {
+        if self.container.is_visible() && self.search.is_visible() {
+            self.find.grab_focus();
+        } else {
+            self.show(Mode::Find);
+        }
+    }
+
+    /// The editor overlay handles Escape itself when it owns the focus. A
+    /// focused result or toolbar can still dismiss this panel via the page.
+    pub fn dismiss_unfocused(&self) -> bool {
+        if !self.container.is_visible() {
+            return false;
+        }
+        let Some(overlay) = self.container.parent() else {
+            return false;
+        };
+        if overlay
+            .root()
+            .and_then(|root| root.focus())
+            .is_some_and(|focus| contains_focus(&overlay, &focus))
+        {
+            return false;
+        }
+        self.close();
+        true
     }
 
     pub fn show(&self, mode: Mode) {
+        if !self.container.is_visible() || !self.search.is_visible() || mode == Mode::Line {
+            self.advanced.set_active(false);
+        }
         self.search.set_visible(mode != Mode::Line);
         self.replace.set_visible(mode == Mode::Replace);
         self.jump.set_visible(mode == Mode::Line);
         self.container.set_visible(true);
-        self.feedback.set_text("");
+        self.show_notice("");
         if mode == Mode::Line {
             self.settings.set_search_text(None);
             self.line.grab_focus();
@@ -240,12 +345,13 @@ impl Panel {
     }
 
     pub fn message(&self, text: &str) {
+        self.advanced.set_active(false);
         self.search.set_visible(false);
         self.settings.set_search_text(None);
         self.replace.set_visible(false);
         self.jump.set_visible(false);
         self.container.set_visible(true);
-        self.feedback.set_text(text);
+        self.show_notice(text);
     }
 
     pub fn close(&self) {
@@ -257,6 +363,26 @@ impl Panel {
     }
 
     pub fn bind_keys(self: &Rc<Self>, overlay: &gtk::Overlay, preedit: Rc<Cell<bool>>) {
+        // GtkApplication handles its window accelerator before local key bubbling.
+        // Put the action on the two focus paths where the editor owns Ctrl+F.
+        let find = gio::SimpleAction::new("find", None);
+        let find_preedit = preedit.clone();
+        let weak = Rc::downgrade(self);
+        find.connect_activate(move |_, _| {
+            if !find_preedit.get()
+                && let Some(panel) = weak.upgrade()
+            {
+                panel.focus_or_open_find();
+            }
+        });
+        let actions = gio::SimpleActionGroup::new();
+        actions.add_action(&find);
+        self.container
+            .insert_action_group("sql-editor", Some(&actions));
+        if let Some(view) = self.view.upgrade() {
+            view.insert_action_group("sql-editor", Some(&actions));
+        }
+
         let keys = gtk::EventControllerKey::new();
         // Bubble on the overlay gives composing entries first use of Escape.
         let weak = Rc::downgrade(self);
@@ -264,11 +390,21 @@ impl Panel {
             let Some(panel) = weak.upgrade() else {
                 return glib::Propagation::Proceed;
             };
+            let mods = mods & gtk::accelerator_get_default_mod_mask();
+            let ctrl = gdk::ModifierType::CONTROL_MASK;
+            if mods == ctrl
+                && key == gdk::Key::f
+                && panel
+                    .container
+                    .root()
+                    .and_then(|root| root.focus())
+                    .is_some_and(|focus| focus.activate_action(FIND_ACTION, None).is_ok())
+            {
+                return glib::Propagation::Stop;
+            }
             if preedit.get() {
                 return glib::Propagation::Proceed;
             }
-            let mods = mods & gtk::accelerator_get_default_mod_mask();
-            let ctrl = gdk::ModifierType::CONTROL_MASK;
             if mods.is_empty() && key == gdk::Key::Escape && panel.container.is_visible() {
                 panel.close();
             } else if mods == (ctrl | gdk::ModifierType::ALT_MASK) && key == gdk::Key::f {
@@ -287,4 +423,8 @@ impl Panel {
         });
         overlay.add_controller(keys);
     }
+}
+
+fn contains_focus(region: &impl IsA<gtk::Widget>, focus: &gtk::Widget) -> bool {
+    focus == region.as_ref() || focus.is_ancestor(region)
 }

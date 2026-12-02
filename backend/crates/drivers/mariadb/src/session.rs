@@ -32,7 +32,9 @@ use crate::error::{
     STATEMENT_INDEX_INVALID, TRANSACTION_LOST, catalog_switch_in_transaction, connect_timeout,
     is_query_interrupted, map_error, server_code,
 };
-use crate::sql::{implicit_commit_statement, script_too_large, split_statements, starts_with_use};
+use crate::sql::{
+    SplitMode, implicit_commit_statement, script_too_large, split_statements, starts_with_use,
+};
 use crate::value::{ColumnPlan, map_columns, map_row};
 
 /// 默认每批行数。
@@ -514,13 +516,20 @@ async fn run_session(
     let default_isolation = default_isolation
         .as_deref()
         .and_then(isolation_sql_from_server);
+    let mut observed_sql_mode = None;
     while let Some(command) = receiver.recv().await {
         match command {
             Command::Execute { request, reply } => {
+                // Any user SQL can invalidate the previous observation. Metadata reads
+                // and a catalog-only USE leave the lexical mode of this connection intact.
+                let mode = observed_sql_mode.take().unwrap_or_default();
                 if serve_query(
                     &mut conn,
-                    request,
-                    None,
+                    QueryInput {
+                        request,
+                        params: None,
+                        mode,
+                    },
                     reply,
                     &mut receiver,
                     &state,
@@ -547,10 +556,14 @@ async fn run_session(
                     max_rows: request.max_rows,
                     timeout: request.timeout,
                 };
+                let mode = observed_sql_mode.take().unwrap_or_default();
                 if serve_query(
                     &mut conn,
-                    prepared,
-                    Some(params),
+                    QueryInput {
+                        request: prepared,
+                        params: Some(params),
+                        mode,
+                    },
                     reply,
                     &mut receiver,
                     &state,
@@ -658,6 +671,11 @@ async fn run_session(
             }
             Command::SessionContext { reply } => {
                 let result = read_session_context(&mut conn, &state).await;
+                observed_sql_mode = result
+                    .as_ref()
+                    .ok()
+                    .and_then(|context| context.sql_mode.as_deref())
+                    .map(SplitMode::from_sql_mode);
                 let _ = reply.send(result);
             }
             Command::UseCatalog { catalog, reply } => {
@@ -987,17 +1005,27 @@ fn unsupported_parameter(kind: &str) -> Error {
     )
 }
 
+struct QueryInput {
+    request: ExecuteRequest,
+    params: Option<Vec<mysql_async::Value>>,
+    mode: SplitMode,
+}
+
 /// 执行查询并服务后续 `Fetch`。返回 `true` 表示会话应关闭。
 #[allow(clippy::too_many_lines)]
 async fn serve_query(
     conn: &mut Conn,
-    request: ExecuteRequest,
-    params: Option<Vec<mysql_async::Value>>,
+    input: QueryInput,
     reply: oneshot::Sender<Result<ExecutionStart>>,
     receiver: &mut mpsc::Receiver<Command>,
     state: &SharedState,
     control: &ControlPlane,
 ) -> bool {
+    let QueryInput {
+        request,
+        params,
+        mode,
+    } = input;
     let query_id = request.query_id;
 
     if request.timeout.is_some() {
@@ -1010,7 +1038,7 @@ async fn serve_query(
     }
     // 多语句脚本（#188）：整段直发、服务端切分，走 `serve_script` 急执行 + 缓冲。
     // 扫描器只用来判定「是否脚本」与产出语句段（摘要 / 逐条守卫），不改写 SQL。
-    let segments = split_statements(&request.sql);
+    let segments = split_statements(&request.sql, mode);
     let is_script = segments.len() > 1;
     if is_script && params.is_some() {
         // 二进制协议 COM_STMT_EXECUTE 一次只执行一条语句：参数化脚本显式拒绝，
@@ -1512,10 +1540,27 @@ async fn read_current_catalog(conn: &mut Conn, state: &SharedState) -> Result<Op
 
 /// 读取会话的库上下文（`ConnectionService.GetSessionContext`）。
 async fn read_session_context(conn: &mut Conn, state: &SharedState) -> Result<SessionContext> {
-    let current = read_current_catalog(conn, state).await?;
+    // Read the lexer settings and live database in the same physical session. A
+    // legacy or restricted server can still report its catalog independently.
+    let observation = conn
+        .query_first::<(Option<String>, Option<String>, Option<String>, bool), _>(
+            "SELECT DATABASE(), @@SESSION.sql_mode, @@SESSION.character_set_client, @@SESSION.in_transaction",
+        )
+        .await;
+    let (current, sql_mode, transaction_open) = match observation {
+        Ok(Some((catalog, sql_mode, charset, transaction_open))) => {
+            let current = normalize_catalog(catalog);
+            state.set_catalog_cache(CatalogCache::Known(current.clone()));
+            let utf8 = matches!(charset.as_deref(), Some("utf8mb4" | "utf8mb3" | "utf8"));
+            (current, sql_mode.filter(|_| utf8), Some(transaction_open))
+        }
+        _ => (read_current_catalog(conn, state).await?, None, None),
+    };
     Ok(SessionContext {
         default_catalog: current,
         catalog_kind: CatalogKind::Database,
+        sql_mode,
+        transaction_open,
     })
 }
 
@@ -1544,6 +1589,21 @@ async fn switch_catalog(conn: &mut Conn, state: &SharedState, target: &str) -> R
     };
     if current.as_deref() == Some(target) {
         return Ok(());
+    }
+    // The bookkeeping above also covers failed managed transactions. SQL issued
+    // directly by the user can open a transaction outside that bookkeeping.
+    let in_transaction = conn
+        .query_first::<bool, _>("SELECT @@SESSION.in_transaction")
+        .await
+        .map_err(|error| map_error(error, "Failed to verify the MariaDB transaction state"))?;
+    match in_transaction {
+        Some(false) => {}
+        Some(true) => return Err(catalog_switch_in_transaction()),
+        None => {
+            return Err(Error::internal(
+                "The MariaDB transaction state is unavailable",
+            ));
+        }
     }
     conn.query_drop(format!("USE {}", crate::metadata::quote_identifier(target)))
         .await

@@ -20,9 +20,10 @@ mod panel;
 mod scheme;
 
 const INDENT_WIDTH: u32 = 4;
+pub(crate) const FIND_ACTION: &str = "sql-editor.find";
 
 /// Capabilities for an editor instance. Only the query workspace is wired in S19.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum EditorMode {
     Query,
     View,
@@ -101,7 +102,7 @@ impl SqlEditor {
         overlay.add_overlay(&panel.container);
         panel.bind_keys(&overlay, preediting.clone());
         let formatter = Rc::new(format::FormatState::default());
-        let options = editor_options(&view, &formatter, &panel);
+        let options = editor_options(mode, &view, &formatter, &panel);
         if editable {
             view.connect_preedit_changed({
                 let preediting = preediting.clone();
@@ -159,7 +160,9 @@ impl SqlEditor {
         status_details.append(&indent);
         status_details.append(&encoding);
         status.append(&status_details);
-        status.append(&options);
+        if mode != EditorMode::Query {
+            status.append(&options);
+        }
 
         let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
         root.append(&overlay);
@@ -288,8 +291,123 @@ impl SqlEditor {
         self.status_details.set_spacing(gap(Gap::Sm));
     }
 
+    pub(crate) fn qa_panel_dimensions(&self) -> String {
+        self.panel.qa_dimensions()
+    }
+
     pub(crate) fn is_preediting(&self) -> bool {
         self.view.has_focus() && self.preediting.get()
+    }
+
+    /// Query mode exposes its existing editor options in the workspace toolbar.
+    pub(crate) fn toolbar_options(&self) -> (&gtk::MenuButton, gtk::Box) {
+        let controls = self
+            .options
+            .popover()
+            .and_then(|menu| menu.child())
+            .and_downcast::<gtk::Box>()
+            .expect("editor options own a box");
+        (&self.options, controls)
+    }
+
+    pub(crate) fn connect_toolbar_edit(&self, [undo, redo, format, find]: [&gtk::Button; 4]) {
+        for (button, redo) in [(undo, false), (redo, true)] {
+            let update = |buffer: &gtk::TextBuffer, button: &gtk::Button, redo| {
+                let (available, label, empty) = if redo {
+                    (
+                        buffer.can_redo(),
+                        "tabs.query_edit_redo",
+                        "tabs.query_edit_redo_empty",
+                    )
+                } else {
+                    (
+                        buffer.can_undo(),
+                        "tabs.query_edit_undo",
+                        "tabs.query_edit_undo_empty",
+                    )
+                };
+                button.set_sensitive(available);
+                button.set_tooltip_text(Some(l10n::t(if available { label } else { empty })));
+            };
+            update(self.buffer.upcast_ref(), button, redo);
+            let weak = button.downgrade();
+            let refresh = move |buffer: &sourceview5::Buffer| {
+                if let Some(button) = weak.upgrade() {
+                    update(buffer.upcast_ref(), &button, redo);
+                }
+            };
+            if redo {
+                self.buffer.connect_can_redo_notify(refresh);
+            } else {
+                self.buffer.connect_can_undo_notify(refresh);
+            }
+            let view = self.view.downgrade();
+            let options = self.options.downgrade();
+            button.connect_clicked(move |_| {
+                let Some(view) = view.upgrade().filter(|view| view.is_editable()) else {
+                    return;
+                };
+                if let Some(options) = options.upgrade() {
+                    options.popdown();
+                }
+                let buffer = view.buffer();
+                if redo && buffer.can_redo() {
+                    buffer.redo();
+                } else if !redo && buffer.can_undo() {
+                    buffer.undo();
+                }
+                view.grab_focus();
+            });
+        }
+        self.formatter
+            .install(format, &self.options, &self.view, &self.panel);
+        self.connect_toolbar_panel(find, panel::Mode::Find);
+    }
+
+    pub(crate) fn connect_toolbar_more(
+        &self,
+        replace: &gtk::Button,
+        go_to: &gtk::Button,
+        comment: &gtk::Button,
+    ) {
+        self.connect_toolbar_panel(replace, panel::Mode::Replace);
+        self.connect_toolbar_panel(go_to, panel::Mode::Line);
+        let view = self.view.downgrade();
+        let options = self.options.downgrade();
+        let requires_space = self.requires_space_after_comment.clone();
+        comment.connect_clicked(move |_| {
+            let Some(view) = view.upgrade().filter(|view| view.is_editable()) else {
+                return;
+            };
+            if let Some(options) = options.upgrade() {
+                options.popdown();
+            }
+            toggle_line_comments(&view.buffer(), requires_space.get());
+            view.grab_focus();
+        });
+    }
+
+    fn connect_toolbar_panel(&self, button: &gtk::Button, mode: panel::Mode) {
+        let panel = Rc::downgrade(&self.panel);
+        let options = self.options.downgrade();
+        button.connect_clicked(move |_| {
+            if let Some(options) = options.upgrade() {
+                options.popdown();
+            }
+            if let Some(panel) = panel.upgrade() {
+                panel.show(mode);
+            }
+        });
+    }
+
+    pub(crate) fn status_height(&self) -> i32 {
+        self.status
+            .compute_bounds(&self.root)
+            .map_or(0, |bounds| bounds.height().round() as i32)
+    }
+
+    pub(crate) fn dismiss_unfocused_panel(&self) -> bool {
+        self.panel.dismiss_unfocused()
     }
 
     /// Give a composing IME or an open local menu first use of the page's shortcut keys.
@@ -337,6 +455,7 @@ fn protect_read_only(buffer: &sourceview5::Buffer, programmatic_load: &Rc<Cell<b
 }
 
 fn editor_options(
+    mode: EditorMode,
     view: &sourceview5::View,
     formatter: &Rc<format::FormatState>,
     panel: &Rc<panel::Panel>,
@@ -365,6 +484,10 @@ fn editor_options(
 
     // Use real check buttons so GTK exposes both the label and checked state to AT-SPI.
     let controls = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    if mode == EditorMode::Query {
+        wrap.add_css_class("table-tool-check");
+        line_numbers.add_css_class("table-tool-check");
+    }
     controls.append(&wrap);
     controls.append(&line_numbers);
     let popover = gtk::Popover::new();
@@ -374,13 +497,17 @@ fn editor_options(
         .popover(&popover)
         .build();
     button.add_css_class("flat");
-    let label = l10n::t("tabs.query_editor_options");
+    let label = l10n::t(if mode == EditorMode::Query {
+        "tabs.query_more_edit"
+    } else {
+        "tabs.query_editor_options"
+    });
     button.set_tooltip_text(Some(label));
     button.update_property(&[
         gtk::accessible::Property::Label(label),
         gtk::accessible::Property::KeyShortcuts("F6"),
     ]);
-    if view.is_editable() {
+    if view.is_editable() && mode != EditorMode::Query {
         let format = gtk::Button::with_label(l10n::t("tabs.assist_format"));
         controls.append(&format);
         formatter.install(&format, &button, view, panel);

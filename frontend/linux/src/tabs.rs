@@ -44,6 +44,7 @@ use std::time::Duration;
 use adw::prelude::*;
 use gtk::glib;
 
+use crate::backend::execution::{ExecutionSnapshot, RunInput, RunRequest};
 use crate::backend::metadata::{
     MetadataError, MetadataHub, NodePage, catalog_layer_parent, kind_icon,
 };
@@ -3234,16 +3235,16 @@ impl TabSet {
             execute: {
                 let weak = Rc::downgrade(self);
                 let id = id.clone();
-                Rc::new(move |sql: String| {
-                    if let Some(set) = weak.upgrade() {
-                        set.execute_in_tab(&id, sql);
-                    }
+                Rc::new(move |ordinal, input, expected_session| {
+                    weak.upgrade().is_some_and(|set| {
+                        set.execute_in_tab(&id, ordinal, input, expected_session)
+                    })
                 })
             },
             cancel: {
                 let worker = Rc::clone(&worker);
                 let id = id.clone();
-                Rc::new(move || worker.cancel_query(&id))
+                Rc::new(move |ordinal| worker.cancel_query(&id, ordinal))
             },
             fetch: {
                 let worker = Rc::clone(&worker);
@@ -3319,7 +3320,7 @@ impl TabSet {
             read_query_edit: {
                 let worker = Rc::clone(&worker);
                 let id = id.clone();
-                Rc::new(move |object| worker.read_query_edit(&id, object))
+                Rc::new(move |ordinal, object| worker.read_query_edit(&id, ordinal, object))
             },
             state_changed: {
                 let weak = Rc::downgrade(self);
@@ -3427,12 +3428,18 @@ impl TabSet {
     /// Resolve unqualified editable results only in the owning query session.
     fn edit_object_for(self: &Rc<Self>, tab_id: &str, table: &str) -> Option<ObjectRef> {
         let tab = self.by_id(tab_id).filter(|tab| tab.query_ready())?;
+        let session_id = tab.session()?;
+        let scope = tab
+            .sql
+            .as_ref()?
+            .result_catalog(&session_id)
+            .unwrap_or_default();
         let (catalog, schema) = match tab.catalog.kind() {
-            CatalogKind::Schema => (String::new(), tab.catalog.truth().unwrap_or_default()),
-            _ => (tab.catalog.truth().unwrap_or_default(), String::new()),
+            CatalogKind::Schema => (String::new(), scope),
+            _ => (scope, String::new()),
         };
         Some(ObjectRef {
-            session_id: tab.session()?,
+            session_id,
             catalog,
             schema,
             name: table.to_owned(),
@@ -3441,37 +3448,50 @@ impl TabSet {
     }
 
     /// 把查询标签提交的 SQL 转发给其已就绪的会话。
-    fn execute_in_tab(self: &Rc<Self>, tab_id: &str, sql: String) {
-        let Some(tab) = self.by_id(tab_id) else {
-            eprintln!("[tabs] 忽略执行：标签 {tab_id} 已关闭");
-            return;
+    fn execute_in_tab(
+        self: &Rc<Self>,
+        tab_id: &str,
+        ordinal: u64,
+        input: RunInput,
+        expected_context: Option<&ExecutionSnapshot>,
+    ) -> bool {
+        let Some(tab) = self.by_id(tab_id).filter(|tab| tab.query_ready()) else {
+            return false;
         };
-        if !tab.query_ready() {
-            eprintln!("[tabs] 忽略执行：标签 {tab_id} 的会话尚未建立");
-            return;
+        let Some(session_id) = tab.session() else {
+            return false;
+        };
+        let Some(page) = tab.sql.as_ref().filter(|page| page.can_execute()) else {
+            return false;
+        };
+        let actual_catalog = tab.catalog.truth();
+        let requested_catalog = tab.catalog.request();
+        if expected_context.is_some_and(|expected| {
+            expected.session_id != session_id
+                || expected.requested_catalog != requested_catalog
+                || expected
+                    .requested_catalog
+                    .as_ref()
+                    .or(expected.actual_catalog.as_ref())
+                    != actual_catalog.as_ref()
+        }) {
+            return false;
         }
-        // 用户意图（选择器 / 打开标签时的默认库）随请求一起走；空 = 不改会话当前库。
-        let mut catalog = tab.catalog.request();
-        if !tab.catalog.switchable() && catalog.is_some() {
-            if catalog == tab.catalog.truth() {
-                // The server already confirmed this scope (e.g. SQLite main).
-                catalog = None;
-            } else if tab.catalog.truth().is_none() && !tab.catalog.switching.get() {
-                // The initial read is still in flight. Show feedback without executing elsewhere.
-                if let Some(sql) = tab.sql.as_ref() {
-                    sql.show_failure(&QueryFailure::Other {
-                        code: "tab.context_unavailable".to_owned(),
-                        message: crate::l10n::t("object_tree.target_unavailable").to_owned(),
-                    });
-                }
-                return;
-            }
+        if requested_catalog.is_some()
+            && actual_catalog != requested_catalog
+            && (!tab.catalog.switchable() || page.transaction_gate().is_some())
+        {
+            return false;
         }
-        match catalog.as_deref() {
-            Some(catalog) => eprintln!("[tabs] 标签 {tab_id} 执行时带库：{catalog}"),
-            None => eprintln!("[tabs] 标签 {tab_id} 执行时不带库（不改变会话当前库）"),
-        }
-        self.context.worker.execute_sql(tab_id, sql, catalog);
+        self.context.worker.execute_sql(RunRequest {
+            tab_id: tab_id.to_owned(),
+            session_id,
+            driver_id: tab.driver().unwrap_or_default(),
+            ordinal,
+            actual_catalog,
+            requested_catalog,
+            input,
+        })
     }
 
     // -- 选中 / 标题 / 状态 -------------------------------------------------
@@ -3840,7 +3860,9 @@ impl TabSet {
                 summary: if page.is_disconnected() {
                     Some(crate::l10n::t("status_bar.sql_disconnected").to_owned())
                 } else {
-                    tab.sql_summary.borrow().clone()
+                    page.cancel_status()
+                        .map(str::to_owned)
+                        .or_else(|| tab.sql_summary.borrow().clone())
                 },
                 timing_ms: tab.query_timing.get(),
                 can_execute: page.can_execute(),
@@ -4022,6 +4044,7 @@ impl TabSet {
         self: &Rc<Self>,
         tab_id: &str,
         session_id: &str,
+        ordinal: u64,
         result: Result<crate::backend::worker::QueryEditMeta, String>,
     ) {
         let Some(tab) = self
@@ -4031,7 +4054,7 @@ impl TabSet {
             eprintln!("[query] 丢弃编辑元数据：未知标签 {tab_id}");
             return;
         };
-        let Some(page) = tab.sql.as_ref() else {
+        let Some(page) = tab.sql.as_ref().filter(|page| page.owns_run(ordinal)) else {
             eprintln!("[query] 丢弃编辑元数据：标签 {tab_id} 不是查询标签");
             return;
         };
@@ -4039,7 +4062,7 @@ impl TabSet {
     }
 
     /// 查询事件：按 `tab_id` 投递到该标签自己的 SQL 页，并更新摘要。
-    pub fn route_query(self: &Rc<Self>, tab_id: &str, event: QueryEvent) {
+    pub fn route_query(self: &Rc<Self>, tab_id: &str, ordinal: u64, event: QueryEvent) {
         let Some(tab) = self.by_id(tab_id) else {
             eprintln!("[tabs] {}", DropReason::UnknownTab.log_line(tab_id));
             return;
@@ -4052,11 +4075,15 @@ impl TabSet {
             eprintln!("[query] 丢弃查询事件：标签 {tab_id} 已无原会话");
             return;
         }
-        tab.record(event.name());
-        let Some(page) = tab.sql.as_ref() else {
-            eprintln!("[tabs] 丢弃查询事件：标签 {tab_id} 不是查询标签");
+        let Some(page) = tab.sql.as_ref().filter(|page| page.owns_run(ordinal)) else {
             return;
         };
+        if let QueryEvent::Accepted(snapshot) = &event
+            && (snapshot.tab_id != tab_id || tab.session().as_ref() != Some(&snapshot.session_id))
+        {
+            return;
+        }
+        tab.record(event.name());
         // 耗时只按事件算：Started → 最后一批 / 取消 / 失败。没有 Started 就没有耗时。
         let summary = match &event {
             QueryEvent::Started {
@@ -4077,7 +4104,13 @@ impl TabSet {
             QueryEvent::Cancelled { .. } => Some("已取消".to_owned()),
             QueryEvent::Limited { loaded, .. } => Some(format!("达到上限 · 已返回 {loaded} 行")),
             QueryEvent::Failed(failure) => Some(format!("失败 [{}]", failure.code())),
-            QueryEvent::CancelSettled { .. } => None,
+            QueryEvent::Accepted(_) => {
+                Some(crate::l10n::t("tabs.query_state_executing").to_owned())
+            }
+            QueryEvent::Rejected { .. } | QueryEvent::CursorClosed => None,
+            QueryEvent::CancelUnconfirmed => {
+                Some(crate::l10n::t("tabs.query_state_cancel_unconfirmed").to_owned())
+            }
         };
         match &event {
             QueryEvent::Started { .. } => {
@@ -4094,18 +4127,41 @@ impl TabSet {
                     ));
                 }
             }
-            QueryEvent::CancelSettled { .. } => {}
+            QueryEvent::Accepted(_)
+            | QueryEvent::Rejected { .. }
+            | QueryEvent::CancelUnconfirmed
+            | QueryEvent::CursorClosed => {}
         }
         if let Some(summary) = summary {
             tab.sql_summary.replace(Some(summary));
         }
-        // 执行成功后刷新一次库上下文（轻量 RPC）：用户可能刚在 SQL 里写了 `USE`。
-        // 只更新显示，不改写标签的请求值（ADR 0030 §8）。
-        // The contract has no DDL flag. Non-row-producing statements may change metadata.
-        // A failed script can also leave changes from statements that completed earlier.
+        // Only read physical session state when its cursor is exhausted or has been closed.
+        // In particular, a MariaDB session with an unread result cannot run the context probe.
+        let context_can_be_read = match &event {
+            QueryEvent::Started {
+                statements,
+                has_more,
+                ..
+            } => {
+                !has_more
+                    && statements
+                        .iter()
+                        .filter(|statement| statement.has_result_set)
+                        .count()
+                        <= 1
+            }
+            QueryEvent::Batch { complete, .. } => *complete,
+            QueryEvent::Cancelled { .. } | QueryEvent::CursorClosed => true,
+            QueryEvent::Failed(failure) => !failure.is_session_lost(),
+            _ => false,
+        };
+        if context_can_be_read {
+            page.set_session_ready(false);
+            self.refresh_catalog_context(tab_id);
+        }
+        // Scripts can change metadata before a later statement fails.
         let metadata_may_have_changed = match &event {
             QueryEvent::Started { statements, .. } => {
-                self.refresh_catalog_context(tab_id);
                 statements.iter().any(|statement| !statement.has_result_set)
             }
             QueryEvent::Failed(failure) => failure
@@ -4129,9 +4185,13 @@ impl TabSet {
                 rows,
                 has_more,
                 loaded,
+                ..
             } => page.show_batch(statement_index, rows, has_more, loaded),
             QueryEvent::Cancelled { note } => page.show_cancelled(note.as_deref()),
-            QueryEvent::CancelSettled { confirmed } => page.cancel_settled(confirmed),
+            QueryEvent::Accepted(snapshot) => page.accept_run(snapshot),
+            QueryEvent::Rejected { cancelled } => page.reject_run(cancelled),
+            QueryEvent::CancelUnconfirmed => page.cancel_unconfirmed(),
+            QueryEvent::CursorClosed => {}
             QueryEvent::Limited {
                 statement_index,
                 rows,
@@ -4251,7 +4311,7 @@ impl TabSet {
             tab.catalog.set_switchable(switchable);
             // A new or reused session must confirm the requested scope before it can run SQL.
             tab.catalog.switching.set(expected.is_some());
-            sql.session_opened(expected.is_none());
+            sql.session_opened(false);
             sql.catalog_picker().set_capability(switchable);
             if switchable {
                 self.ensure_catalogs(&opened.tab_id);
@@ -4367,6 +4427,9 @@ impl TabSet {
             let picker = sql.catalog_picker();
             picker.set_layer(context.catalog_kind);
             picker.set_truth(context.default_catalog.as_deref());
+            if let Some(open) = context.transaction_open {
+                sql.set_transaction_open(open);
+            }
             sql.clear_catalog_failure();
             sql.set_connection_pending(None);
             sql.set_session_ready(true);
@@ -4541,7 +4604,12 @@ impl TabSet {
             sql.catalog_picker().restore();
             return;
         }
-        let Some(session) = tab.session().filter(|_| tab.query_ready()) else {
+        let Some(session) = tab.session().filter(|_| {
+            tab.query_ready()
+                && !sql.has_active_query()
+                && sql.transaction_gate().is_none()
+                && !sql.has_pending_result_edits()
+        }) else {
             sql.catalog_picker().restore();
             return;
         };
@@ -4630,7 +4698,11 @@ impl TabSet {
             sql.connection_picker().restore_after_selection();
             return;
         }
-        if sql.has_pending_result_edits() || sql.has_open_transaction() {
+        if sql.has_active_query() {
+            sql.connection_picker().restore_after_selection();
+            return;
+        }
+        if sql.has_pending_result_edits() || sql.transaction_gate().is_some() {
             sql.connection_picker().restore_after_selection();
             (self.context.command_feedback)(crate::l10n::t("tabs.query_rebind_dirty"));
             return;
@@ -4667,8 +4739,6 @@ impl TabSet {
         let from_name = self.connection_name_for(&from);
         let target_name = self.connection_name_for(target);
         eprintln!("[tabs] 标签 {tab_id} 重绑连接：{from_name} → {target_name}");
-        // a. 在途查询先取消（重复点幂等；没有在途查询时只记一行日志）。
-        sql.request_cancel();
         // b. 关游标：页面只有在拿到过 query_id 时才发 Close。
         sql.release_results_session();
         // c. 断开旧会话（worker 侧 CloseTabSession 会先 Cancel 再 Close 再 Disconnect）。
@@ -4823,11 +4893,6 @@ impl TabSet {
             Ok(()) => {
                 self.session_slots.borrow_mut().remove(tab_id);
                 eprintln!("[tabs] 标签 {tab_id} 的会话已释放");
-                if let Some(tab) = self.by_id(tab_id)
-                    && let Some(sql) = tab.sql.as_ref()
-                {
-                    sql.cancel_settled(true);
-                }
                 if !self.resume_binding_after_release(tab_id) {
                     self.fill_connection_picker(tab_id);
                     if let Some(tab) = self.by_id(tab_id)
@@ -7346,6 +7411,17 @@ mod tests {
                         tabs.on_session(&reply, attempt + 1);
                         assert!(matches!(target.session(), Ok(None)));
                         tabs.on_session(&reply, attempt);
+                        tabs.apply_catalog_context(
+                            &tab,
+                            &SessionDatabaseContext {
+                                session_id: reply.session_id.clone(),
+                                driver_id: "sqlite".to_owned(),
+                                default_catalog: Some("main".to_owned()),
+                                sql_mode: None,
+                                transaction_open: Some(false),
+                                catalog_kind: CatalogKind::Database,
+                            },
+                        );
                     }
                     target.session()
                 }))
@@ -7383,10 +7459,18 @@ mod tests {
                     session_id: reply.session_id.clone(),
                     driver_id: "sqlite".to_owned(),
                     default_catalog: Some("main".to_owned()),
+                    sql_mode: None,
+                    transaction_open: None,
                     catalog_kind: CatalogKind::Database,
                 },
             );
             let actual_title = tabs.window_title_and_subtitle(&tab).0;
+            tabs.rebind_connection(&tab.id, &peer);
+            assert_eq!(
+                tabs.session_state(&tab.id),
+                Some(TabSessionState::Established)
+            );
+            tabs.route_query(&tab.id, 1, QueryEvent::Cancelled { note: None });
             tabs.rebind_connection(&tab.id, &peer);
             assert_eq!(tabs.session_state(&tab.id), Some(TabSessionState::Closing));
             assert!(tab.session_attempt.get().is_none());
@@ -7409,7 +7493,7 @@ mod tests {
             assert_eq!(tab.catalog.truth().as_deref(), Some("main"));
             assert!(!page.execute());
             let trace = tab.trace();
-            tabs.route_query(&tab.id, QueryEvent::Cancelled { note: None });
+            tabs.route_query(&tab.id, 1, QueryEvent::Cancelled { note: None });
             assert_eq!(tab.trace(), trace);
 
             let failure = TableFailure::SessionLost {
@@ -8266,6 +8350,8 @@ quit
             session_id: "sess-1".to_owned(),
             driver_id: "mariadb".to_owned(),
             default_catalog: None,
+            sql_mode: None,
+            transaction_open: None,
             catalog_kind: CatalogKind::Database,
         };
         state.apply(&context);

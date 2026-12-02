@@ -82,7 +82,7 @@ def test_review_combined_close_keeps_sql_and_result_edits(ui_instance):
     ops.wait_connected(frame, "uitest.db")
     page = ops.open_sql_page(frame)
     editor = ops.write_sql(page, SQL)
-    A.wait_enabled(A.find_one(page, role_in=("button",), name="执行"), 10)
+    A.wait_enabled(A.find_one(page, role_in=("button",), name="执行全文"), 10)
     ops.execute_sql(page)
     with step("edit_result_through_its_native_cell"):
         A.wait_until(lambda: "结果可编辑：表 widgets" in app.log_text(), 12, "结果编辑已就绪")
@@ -377,9 +377,10 @@ def test_results_view_tabs_exist_and_switch(app_connected):
         A.wait_until(lambda: ops.active_results_tab(page) == "结果", 15,
                      "单语句 SELECT 默认落「结果」页")
     with step("single_result_set_has_no_picker"):
-        combos = [A.nm(c) for c in A.query(page, role_in=("combo box",))]
-        expect(not any(n.startswith("结果 ") for n in combos),
-               "只有 1 个结果集时没有「结果 N」下拉", combos)
+        triggers = [A.nm(control) for control in A.query(page, role_in=(ops.RESULT_PICKER_ROLE,))
+                    if "showing" in A.states(control)]
+        expect(not any(name.startswith(ops.RESULT_PICKER_PREFIX) for name in triggers),
+               "只有 1 个结果集时没有「结果 N」下拉", triggers)
     with step("switch_summary"):
         ops.switch_results_tab(page, "摘要")
         A.wait_until(lambda: "已执行语句" in ops.summary_pairs(page), 15,
@@ -609,7 +610,7 @@ def test_no_results_tab_when_all_writes(app_connected):
 
 
 def test_result_picker_folds_multiple_result_sets(app_connected):
-    """2 个结果集：结果页内一枚下拉「结果 1 / 结果 2」，切到结果 2 后网格行数变。
+    """2 个结果集：结果工具栏一枚下拉「结果 1 / 结果 2」，切到结果 2 后网格行数变。
 
     注册表组件: tabs.query.results.result_picker（a11y 名称「结果集」、条目
     「结果 {number}」、N<2 不出现、切换换入换出各自网格状态）。
@@ -660,7 +661,7 @@ def _select_sql(editor, start, end):
 
 
 def _execute_selected_button(page):
-    return A.find_one(page, role_in=("button",), name="执行选中内容", timeout=5)
+    return A.find_one(page, role_in=("button",), name="执行选区", timeout=5)
 
 
 @pytest.mark.parametrize("entry", ["button", "shortcut", "menu", "mouse-button", "mouse-menu"])
@@ -681,7 +682,7 @@ def _execute_selection(app_connected, entry):
             _select_sql(editor, len(before), len(before + selected))
             _execute_selected_button(page)
             _select_sql(editor, 0, 0)
-            A.find_one(page, role_in=("button",), name="执行", timeout=5)
+            A.find_one(page, role_in=("button",), name="执行全文", timeout=5)
             mouse_menu = entry == "mouse-menu"
             if entry in ("menu", "mouse-menu"):
                 items = _open_editor_menu(editor, mouse=mouse_menu)
@@ -784,7 +785,7 @@ def test_whitespace_selection_and_tab_independence(app_connected):
         with step("independent_query_tabs"):
             other = ops.open_sql_page(frame)
             try:
-                A.find_one(other, role_in=("button",), name="执行", timeout=5)
+                A.find_one(other, role_in=("button",), name="执行全文", timeout=5)
             finally:
                 _close(frame)
             _execute_selected_button(page)

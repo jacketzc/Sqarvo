@@ -206,20 +206,13 @@ mod tests {
         let window = gtk::Window::builder().child(editor.widget()).build();
         window.present();
         pump_until(|| editor.view().is_mapped());
-        let format = editor
-            .options
-            .popover()
-            .unwrap()
-            .child()
-            .unwrap()
-            .last_child()
-            .unwrap()
-            .downcast::<gtk::Button>()
-            .unwrap();
-        assert_eq!(
-            format.label().as_deref(),
-            Some(l10n::t("tabs.assist_format"))
-        );
+        let format = gtk::Button::new();
+        editor.connect_toolbar_edit([
+            &gtk::Button::new(),
+            &gtk::Button::new(),
+            &format,
+            &gtk::Button::new(),
+        ]);
         let buffer = editor.buffer();
         let text = || buffer.text(&buffer.start_iter(), &buffer.end_iter(), true);
         let sql = "SELECT '汉' FROM widgets WHERE id=1;";

@@ -83,13 +83,13 @@ DDL 与表信息两页、状态与提示行）。表信息的显式刷新入口�
 | 上一个标签 | `Ctrl+Shift+Tab` | 与上一行反向：第一个再往前回绕到最后一个 | `src/ui.rs:306`、`src/ui.rs:4544`、`src/tabs.rs:2004` |
 | 直选第 N 个标签 | `Alt+1`…`Alt+9` | 选中第 N 个标签（1 起，`Objects` 算第 1 个）；超出当前标签数时**什么都不做**（不弹框、不崩），只记一行 `[tabs] Alt+3：只有 2 个标签，忽略` | `src/ui.rs:307-309`、`src/ui.rs:4554-4566`、`src/tabs.rs:2024` |
 | 刷新当前表 / 对象树 | `F5` | 当前标签是表数据页 → 读取当前有效页（保持已应用排序 / 筛选，每页大小与列视图；操作受阻时表与 Inspector 均不刷新）；否则刷整棵对象树；Objects 活动时也刷新其当前范围。**菜单里已不列「视图 → 刷新」**，只保留这条快捷键 | `src/ui.rs:296`、`src/ui.rs:2422-2457`、`src/ui.rs:4582` |
-| 聚焦导航搜索 | `Ctrl+F` | 工作区外壳中请求展开导航并聚焦对象树搜索框 | `src/ui.rs`（`win.focus-search`） |
+| 查找与导航搜索 | `Ctrl+F` | SQL 编辑器打开局部悬浮查找，查找面板内聚焦已有查找输入。其余区域沿用导航搜索。 | `src/sql_editor/panel.rs`、`src/ui.rs`（`win.focus-search`） |
 | 聚焦 Objects 检索 | `Ctrl+Shift+F` | 固定 Objects 页活动时聚焦页内检索框 | `src/ui.rs`（`win.focus-objects-filter`） |
 | 清除 Objects 检索 | `Esc` | 检索框内清空关键词，保持输入焦点 | `src/tabs.rs::ObjectsPage::new` |
 | 导出当前标签 | `Ctrl+Shift+E` | CSV（表标签先选范围） | `src/ui.rs:329`、`src/ui.rs:4702` |
-| 执行 SQL | `Ctrl+Enter` | 有选区执行选区，无选区执行全文。快捷键、查询页按钮和编辑器上下文菜单遵循同一状态限制。输入法组合及编辑器弹层优先处理按键。见 `tabs.query.actions`、`tabs.query.editor`。 | `src/sql_page.rs`、`src/ui.rs`（`win.execute`） |
-| 取消查询 | `Esc` | 输入法组合或原生弹层优先处理。查询取消幂等，入口为快捷键和状态栏取消按钮。 | `src/sql_page.rs`、`src/ui.rs`（`win.cancel`） |
-| 编辑辅助弹层 | `Ctrl+Space`、`Ctrl+Alt+F`、`Ctrl+H`、`Ctrl+G`、`Escape` | 焦点限定在当前编辑器；输入法或局部弹层先处理 Escape，其后沿用查询取消。全局资源导航和 Objects 检索保留原快捷键。 | `tabs.query.editor` |
+| 执行 SQL | `Ctrl+Enter`、`Ctrl+Shift+Enter` | 智能执行按当前选区或全文取原文。后者只执行光标所在、边界和会话模式可确认的当前语句。各入口共用执行守卫。输入法组合及局部弹层优先处理按键。见 `tabs.query.actions`。 | `src/sql_page.rs`、`src/ui.rs`（`win.execute`） |
+| 取消查询 | `Esc` | 输入法组合或原生弹层优先处理。查询工具栏和结果区的原生菜单先收起，再由后续 Esc 处理查询取消。查询取消幂等，工具栏 Stop、快捷键和状态栏取消按钮共用动作。结算取实际响应，已加载行保留，查询取消不改变事务语义。 | `src/sql_page.rs`、`src/ui.rs`（`win.cancel`） |
+| 编辑辅助弹层 | `Ctrl+Space`、`Ctrl+Alt+F`、`Ctrl+H`、`Ctrl+G`、`Escape` | Ctrl+Alt+F 保留局部查找，Ctrl+H 查找替换，Ctrl+G 跳行。输入法、当前原生候选及局部弹层先处理 Escape，其后沿用查询取消。一次 Escape 只处理最高优先级动作。 | `tabs.query.editor` |
 | SQL 编辑缓冲区命令 | `Tab`、`Shift+Tab`、`Ctrl+/`、`Ctrl+Z`、`Ctrl+Shift+Z`、`F6` | 焦点在 SQL 编辑器时使用本实例的缩进、行注释、历史和选项焦点。网格撤销仍归网格，有效的窗口导航和 Objects 检索快捷键保持原作用域。见 `tabs.query.editor`、`tabs.query.editor.options`。 | `src/sql_editor.rs` |
 | 关闭表格工具面板 | `Esc` | 关闭当前原生弹层并放弃未应用草稿；下拉选项展开时先收起下拉选项。 | `src/data_page.rs::connect_top_toolbar` |
 | 表数据网格选择 | 方向键、`Shift`+方向键、`Ctrl+A`、`Esc` | 仅表数据网格浏览焦点，移动、扩展、全选当前页或清选区。文本输入保留原生快捷键，普通 Tab 沿用原生焦点链。 | `src/data_page/selection.rs::grid_key` |
@@ -195,6 +195,5 @@ AdwTabView 排序 API 实现同窗口重排。越界、Escape 或手势取消恢
 | 表数据行号与表头（Linux） | 行号是原生第一列，随横向滚动，因为 GtkColumnView 的公开 API 未提供固定列。列宽手势使用 GTK 自带命中区，列头 Inspector 避开两侧边缘。GTK 4.22 的 AT-SPI 将原生列头导出为 filler，完整名称与说明仍可读取。 | §5 |
 | 表数据顶部工具可达性 | 按中央工作区分配宽度压缩过程消息并收纳工具。Linux 隔离 GTK 功能用例覆盖三档 More 锚定，外观由人工确认。 | §5 |
 | 远程资源搜索的取数上限 | 用户显式触发后，目录层与每个库的搜索都只取第一页（`NODE_PAGE_SIZE = 500`），不翻页；库数量或单个库的命中数超过一页时结果不完整（日志写明「目录层还有下一页」），后续需要按库翻页或服务端子树搜索 | §2.4 |
-| 结果集下拉的可访问名（Linux，#231） | **代码如此**：GTK 4.22 把 GtkDropDown 的 AT-SPI name 暴露为当前选中条目文本（实测「结果 1」），`update_property(Label, 「结果集」)` 不上 name、也没有 description（未设 tooltip）；展开后的弹层是 list box → list → list item，条目本身没有 click 动作，换条目只能靠「选中 list item + 对弹层容器发 default.activate」或指针。**文档如此**：注册表 `tabs.query.results.result_picker` 的 `a11y.name` 是产品口径「结果集」；功能用例按 role=combo box + name 前缀「结果 」定位，换条目走 Selection.select_child + default.activate（本环境合成按键无效，见上表「快捷键验收方式」）。**建议**：二选一——规范承认「下拉的名称由平台以选中值暴露」并把固定名移到区域标签 / 说明文字，或改用能承载固定名的其它原生控件；属产品口径，本轮按产品口径记 `a11y.name`，实测口径写进组件 impl_notes，不单方面改成实测值 | §7.1 |
 
-**裁定说明（2026-11-19，#231）**：上一轮登记的「GtkDropDown 可访问名（Linux，#231）」待决策已作废——它指向的语句切换控件 `tabs.query.results.statements` 整体退役（`status = "removed"`，v0.2.3.4 起不再渲染），产品不再需要为那个控件钉固定名，原「二选一」问题随之消解。同类平台行为在新控件 `tabs.query.results.result_picker` 上依然存在，已按同一格式重新登记为上表末行。
+查询结果选择器的可访问名称、角色和选中反馈见组件 `tabs.query.results.result_picker`。

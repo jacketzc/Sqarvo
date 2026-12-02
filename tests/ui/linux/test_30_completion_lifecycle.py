@@ -157,7 +157,7 @@ def test_completion_in_constrained_workspace_across_preferences(ui_instance, tie
     with sqlite3.connect(inst.db) as db:
         db.execute(f'CREATE TABLE "{table}" (order_id INTEGER)')
     frame, page = _open(inst, tier=tier, constrained=True)
-    A.wait_enabled(A.find_one(page, name="执行", role_in=("button",)), 12)
+    A.wait_enabled(A.find_one(page, name="执行全文", role_in=("button",)), 12)
     before = _rpc(inst)
     for theme in ("light", "dark"):
         A.window_action(frame, f"win.theme-{theme}")

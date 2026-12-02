@@ -239,6 +239,10 @@ pub struct SessionDatabaseContext {
     pub default_catalog: Option<String>,
     /// 这一层叫什么（决定文案「库」/「Schema」）。
     pub catalog_kind: CatalogKind,
+    /// Native SQL mode observed on this session. Presence distinguishes empty from unknown.
+    pub sql_mode: Option<String>,
+    /// True or false when observed on the physical session, unknown otherwise.
+    pub transaction_open: Option<bool>,
 }
 
 impl SessionDatabaseContext {
@@ -252,6 +256,8 @@ impl SessionDatabaseContext {
             driver_id: response.driver_id,
             default_catalog,
             catalog_kind: CatalogKind::from_proto(response.catalog_kind),
+            sql_mode: response.sql_mode,
+            transaction_open: response.transaction_open,
         }
     }
 
@@ -1968,6 +1974,8 @@ mod tests {
             session_id: "sess-1".to_owned(),
             driver_id: "mariadb".to_owned(),
             default_catalog: default_catalog.to_owned(),
+            sql_mode: None,
+            transaction_open: None,
             catalog_kind: match kind {
                 CatalogKind::Database => crate::proto::services::v1::CatalogKind::Database as i32,
                 CatalogKind::Schema => crate::proto::services::v1::CatalogKind::Schema as i32,

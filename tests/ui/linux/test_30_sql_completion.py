@@ -4,7 +4,7 @@ import pytest
 
 import adapter as A
 import ops
-from test_28_sql_workspace_layout import _record, _rpc
+from test_28_sql_workspace_layout import _record, _rpc, _visible
 from test_29_sql_editor import _caret, _focus, _has_text, _start
 
 pytestmark = pytest.mark.sql
@@ -59,9 +59,15 @@ def test_sqlite_real_objects_alias_and_mouse(ui_instance):
     A.press_keys("t")
     sql = sql.replace("i.due_", "i.due_t")
     _has_text(editor, sql)
-    # Open the settled revision explicitly and accept its current proposal.
+    # The earlier revision has the same visible proposal name. Ensure the native
+    # popup closes and publishes the requested revision before clicking that row.
+    A.press_keys("Escape")
+    A.wait_gone(lambda: _visible(editor, "due_total"), 5, "关闭旧前缀的候选")
+    published = inst.log_text().count("[qa.sql-completion] proposals=")
     A.press_keys("Control_L", "space")
-    item = A.find_one(editor, name="due_total", timeout=8)
+    A.wait_until(lambda: inst.log_text().count("[qa.sql-completion] proposals=") > published,
+                 8, "新前缀的候选发布完成")
+    item = A.wait_until(lambda: _visible(editor, "due_total"), 8, "新前缀的候选可点击")
     A.mouse_click(item)
     _has_text(editor, sql.replace("i.due_t", "i.due_total"))
     assert _rpc(inst) == metadata_calls, "同一会话/对象的前缀细化应复用实际元数据"
@@ -140,7 +146,7 @@ def test_two_sqlite_connections_same_named_objects(ui_instance):
         A.mouse_click(A.find_one(row, name=origin), count=2)
         ops.wait_connected(frame, origin)
         page = ops.open_sql_page(frame)
-        A.wait_enabled(A.find_one(page, name="执行", role_in=("button",)), 12)
+        A.wait_enabled(A.find_one(page, name="执行全文", role_in=("button",)), 12)
         sql = "SELECT o. FROM orders o"
         editor, _ = _suggest(inst, page, sql, sql.index(" FROM"), f"{origin}_amount")
         assert not [p for p in A.query(editor, name=f"{other}_amount")

@@ -336,7 +336,7 @@ style.tokens = ["window_bg_color", "sqarvo_navigation_fill"]
 style.slot = "sidebar"
 native_control = "gtk:GtkSearchEntry"
 a11y.name = "搜索资源…"
-a11y.tab = "Ctrl+F 请求显示导航并聚焦；Esc 清词"
+a11y.tab = "焦点在 SQL 编辑器及查找面板之外时，Ctrl+F 显示导航并聚焦；Esc 清词"
 
 [[component.interaction]]
 trigger = "key"
@@ -355,14 +355,14 @@ source = "src/tree.rs::TreePanel::install_handlers"
 [[component.interaction]]
 trigger = "key"
 keys = ["Ctrl+F"]
-precondition = "工作区存在"
+precondition = "工作区存在，焦点在 SQL 编辑器及其面板之外"
 result = "请求显示导航并聚焦输入框。"
 source = "src/ui.rs"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "6dd28a17f717"
-evidence = "test_04_tree.py::test_navigation_pointer_and_filter 与 test_10_layout.py::test_focus_and_navigation：Ctrl+F 聚焦，Enter 保持本地，输入、改词和清词业务计数不变。"
+spec_hash = "8b28449cc6f6"
+evidence = "test_04_tree.py::test_navigation_pointer_and_filter 与 test_10_layout.py::test_focus_and_navigation：Ctrl+F 聚焦，Enter 保持本地，输入、改词和清词业务计数不变。 S21-R1 test_30_editor_panel.py::test_control_f_routes_by_focus_and_reuses_local_panel 核对编辑器、面板及其他焦点地址，test_10_layout.py 保留其他区域的导航搜索。"
 
 [[component]]
 id = "object_tree.search.status"

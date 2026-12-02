@@ -138,13 +138,41 @@ GTK 的逻辑坐标：
 连接与新建查询的图文组居中，图文间距使用 `gap_sm`，文字以 `gap_xxs` 补偿视觉中线。
 空间分配取当前档位的实际控件测量与文字宽度，规则见 `shell.toolbar.more`。
 
-表数据顶部工具栏使用独立的 `table_top_height`、`table_top_button`、`table_top_tx_width`。
+表数据 Tx 所在工具栏与 SQL 执行工具栏共用 `table_top_height`、`table_top_button`、`icon_box`。
+表数据 Tx 的起始按钮另使用 `table_top_tx_width`。
 工具组间距由 `table_top_item_gap`、`table_top_group_gap`、`table_top_padding` 提供，
 按当前档位及中央工作区实际分配收纳工具。工具按钮与 More 条目共用
 `table_tool_button_radius` 和 `icon_box`。筛选、排序、列显隐、导出四个弹层共用
 `table_tool_panel_width` 与 `table_tool_panel_radius`，外框两侧使用 `gap_xl`。
 三档内容宽分别为 332 / 415 / 498，Compact 外框目标约 358 个逻辑像素；工作区变窄时
 按可用空间收缩，字段名称可省略显示，选项保留完整名称。
+
+SQL 工具栏共享 `table_top_padding` 与 `table_top_group_gap`，组内使用
+`query_toolbar_item_gap`，图文组使用 `query_toolbar_icon_text_gap`。组合执行按钮的独立
+下拉使用 `query_toolbar_scope_width`。连接组之后的执行、停止、格式化、布局为同一动作组，
+相邻动作等距，图文按钮按内容定宽，More 固定在右端。组合执行两片在普通态共用中性背景，
+以一条细线分隔点击区域。动作和选择器沿用 `table_tool_button_radius`、`font_ui`、
+`font_weight_ui` 与普通表工具的中性色阶。执行、格式化、More 和三种查询布局按档使用
+[图标表](icons.toml) 的原始 symbolic 资源，停止复用普通表的实心方块。
+
+结果区单行工具栏使用 `query_result_toolbar_height`、`query_result_toolbar_button_height`、
+`query_result_toolbar_padding`、`table_top_padding` 和 `query_result_toolbar_gap`，
+图标共用 `icon_box`。图文水平内距和间距分别用 `query_result_button_padding`、
+`query_result_icon_label_gap`。
+上下留白计入总高度，结果状态行单独分配且无上沿额外留白。消息、摘要、结果维持
+图标文字与独立圆角按钮，按文字自然定宽。三个视图和结果选择器共用高度、圆角、
+相邻间距及中线，当前视图用轻量中性选中填充。
+结果选择器在可用空间不足时按 `query_result_picker_max_chars` 限制文本。
+结果、连接和数据库下拉沿用普通表筛选、排序字段的圆角与轮廓；
+这些下拉和 SQL 执行范围、More、导出的弹层共用普通表工具弹层的主题、边框和
+`table_tool_panel_radius`。菜单的紧凑内距、行高、行间距及水平内距依次取
+`gap_xs`、`table_top_button`、`gap_xxs` 和 `table_top_padding`。
+结果列表按内容在 `query_menu_min_width`、`query_menu_max_width` 范围内取宽，
+达到 `query_menu_max_height` 时可滚动。选中标记固定在行末。
+编辑器状态栏继续取 `query_editor_status_height`，结果网格尺寸按原令牌。
+
+右上角查找悬浮层用 `gap_md` 设置与编辑器上沿、尾侧的距离。默认单行提供展开、查找输入、
+计数、上一处、下一处与关闭，操作图标使用 `icon_box`，高级选项展开后显示在下一行。
 
 表数据工作区底栏独立使用 `table_bottom_height`、`table_bottom_button`、`table_bottom_icon`
 及 `table_bottom_item_gap`、`table_bottom_group_gap`、`table_bottom_padding`。底栏三档高度为

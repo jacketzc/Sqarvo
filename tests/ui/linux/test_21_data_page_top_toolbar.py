@@ -389,10 +389,10 @@ def test_query_export_menu_and_shortcut_reuse_loaded_results(ui_instance):
         before = rpc_count(inst, "ExecuteQuery")
         for name in ("导出 CSV…", "导出为 INSERT 语句…"):
             export = A.find_one(query, role_in=("toggle button",),
-                                name_contains="导出已加载", timeout=8)
+                                name="导出", timeout=8)
             A.click(export)
             expect(not A.query(query, role_in=("button",), name="转储表…"), "查询无转储表入口")
-            A.click(button(query, name))
+            A.click(button(frame, name))
             A.wait_until(file_chooser, 12, "查询导出直接进入文件选择")
             A.press_keys("Escape")
             A.wait_gone(file_chooser, 10, "文件选择可取消")
@@ -404,12 +404,13 @@ def test_query_export_menu_and_shortcut_reuse_loaded_results(ui_instance):
 
 
     with step("sql_cancel_still_uses_the_current_query"):
-        before = inst.log_text().count("[db-rpc] ExecuteQuery")
+        before = len(inst.log_text())
         ops.write_sql(query, "WITH RECURSIVE numbers(n) AS (VALUES(1) UNION ALL "
-                      "SELECT n+1 FROM numbers WHERE n < 100000000) SELECT sum(n) FROM numbers")
+                      "SELECT n+1 FROM numbers WHERE n < 1701) SELECT n FROM numbers")
         ops.execute_sql(query)
-        A.wait_until(lambda: inst.log_text().count("[db-rpc] ExecuteQuery") == before + 1,
-                     8, "长只读 SQL 已发送")
+        A.wait_until(lambda: "首批到达：" in inst.log_text()[before:]
+                     and "has_more=true" in inst.log_text()[before:],
+                     8, "SQLite 已返回首批且仍有未读结果")
         A.window_action(frame, "win.cancel")
         A.wait_until(lambda: "状态=Cancelled" in inst.log_text(), 15, "SQL 取消获回执")
 

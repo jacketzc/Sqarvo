@@ -293,7 +293,7 @@ def test_query_text_survives_layout_at_minimum_size(ui_instance):
         A.wait_until(lambda: not pressed(frame, "专注模式"), 5, "focus cleared")
         ops.expect(A.text_value(editor) == sql, "布局操作保留 SQL 文本", A.text_value(editor))
         ops.expect(client_size(frame) == (840, 600), "SQL 工作区可在 840×600 使用", client_size(frame))
-        run = A.find_one(page, role_in=("button",), name="执行", timeout=10)
+        run = A.find_one(page, role_in=("button",), name="执行全文", timeout=10)
         A.click(run)
         rows = ops.wait_query_done(page, min_rows=3)
         ops.expect(len(rows) == 3, "最小窗口可执行并读到查询结果", rows)
