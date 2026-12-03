@@ -192,6 +192,7 @@ async fn browse_table_pages_over_grpc_without_duplicates() {
         "Connect",
         connections
             .connect(ConnectRequest {
+                schema_binding: None,
                 params: Some(server.params()),
                 display_name: "table-data".to_owned(),
             })
@@ -439,6 +440,7 @@ async fn browse_table_reports_a_skipped_total_after_the_count_timeout() {
         "Connect",
         connections
             .connect(ConnectRequest {
+                schema_binding: None,
                 params: Some(server.params()),
                 display_name: "table-data-count-timeout".to_owned(),
             })
@@ -663,6 +665,7 @@ async fn apply_row_changes_edits_rows_and_enforces_guards() {
         "Connect",
         connections
             .connect(ConnectRequest {
+                schema_binding: None,
                 params: Some(server.params()),
                 display_name: "row-edits".to_owned(),
             })

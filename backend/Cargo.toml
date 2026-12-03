@@ -16,6 +16,7 @@ members = [
     "crates/parent-watch",
     "crates/query-engine",
     "crates/rpc-server",
+    "crates/schema-engine",
     "crates/transaction",
 ]
 
@@ -39,6 +40,7 @@ sqarvo-metadata = { path = "crates/metadata" }
 sqarvo-parent-watch = { path = "crates/parent-watch" }
 sqarvo-query-engine = { path = "crates/query-engine" }
 sqarvo-rpc-server = { path = "crates/rpc-server" }
+sqarvo-schema-engine = { path = "crates/schema-engine" }
 sqarvo-transaction = { path = "crates/transaction" }
 
 anyhow = "1"

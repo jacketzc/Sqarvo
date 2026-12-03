@@ -103,6 +103,7 @@ impl Fixture {
     async fn connect_with(&self, params: ConnectionParams) -> ConnectResponse {
         ConnectionServiceClient::with_interceptor(self.channel.clone(), self.auth())
             .connect(ConnectRequest {
+                schema_binding: None,
                 params: Some(params),
                 display_name: "query-edit-fixture".to_owned(),
             })

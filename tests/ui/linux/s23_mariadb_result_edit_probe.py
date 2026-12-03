@@ -1,4 +1,4 @@
-"""Opt-in S23 probe for the disposable native MariaDB fixture on loopback 55323."""
+"""Opt-in S23 probe for the disposable native MariaDB fixture on loopback."""
 
 import json
 import os
@@ -22,8 +22,8 @@ NATIVE_CLIENT = Path(
 )
 
 
-def _fixture():
-    marker = Path("/tmp/sqarvo-s23-mariadb-run")
+def _fixture(marker):
+    marker = Path(marker)
     directory = Path(marker.read_text(encoding="utf-8").strip()).resolve()
     if (directory.parent != Path("/tmp")
             or not directory.name.startswith("sqarvo-s23-mariadb.")
@@ -35,15 +35,16 @@ def _fixture():
     if not socket.is_socket() or credentials.stat().st_mode & 0o077:
         raise RuntimeError("The disposable S23 MariaDB fixture is incomplete")
     config = dict(line.split("=", 1) for line in credentials.read_text(encoding="utf-8").splitlines())
-    if config.get("SQARVO_S23_MARIADB_PORT") != "55323":
-        raise RuntimeError("The disposable S23 MariaDB fixture port is unexpected")
-    return socket, config[WRITER_PASSWORD]
+    port = int(config["SQARVO_S23_MARIADB_PORT"])
+    admin = (socket, config.get("SQARVO_S23_MARIADB_ADMIN_USER", "root"))
+    return admin, port, config[WRITER_PASSWORD]
 
 
-def _admin(socket, sql):
+def _admin(connection, sql):
+    socket, username = connection
     result = subprocess.run(
         [str(NATIVE_CLIENT), "--no-defaults", "--protocol=SOCKET", f"--socket={socket}",
-         "--user=root", "--batch", "--skip-column-names", CATALOG],
+         f"--user={username}", "--batch", "--skip-column-names", CATALOG],
         input=sql,
         text=True,
         stdout=subprocess.PIPE,
@@ -56,8 +57,8 @@ def _admin(socket, sql):
     return result.stdout.strip()
 
 
-def _reader_name(socket):
-    return _admin(socket, f"SELECT name FROM {TABLE} WHERE id=1;")
+def _reader_name(connection):
+    return _admin(connection, f"SELECT name FROM {TABLE} WHERE id=1;")
 
 
 def _stage_varchar(frame, grid, previous, updated):
@@ -69,12 +70,12 @@ def _stage_varchar(frame, grid, previous, updated):
     row_cell(grid, updated)
 
 
-def test_mariadb_first_batch_apply_and_revoked_write(ui_instance, monkeypatch):
+def test_mariadb_first_batch_apply_and_revoked_write(ui_instance, monkeypatch, request):
     """data_page.query_edit, tabs.query.results.grid, status_bar.row1.ops.apply."""
-    socket, password = _fixture()
-    expect(_admin(socket, "SELECT @@bind_address, @@port;") == "127.0.0.1\t55323",
+    connection, port, password = _fixture(request.config.getoption("--s23-mariadb-fixture-marker"))
+    expect(_admin(connection, "SELECT @@bind_address, @@port;") == f"127.0.0.1\t{port}",
            "确认真实合成 MariaDB 只监听约定回环端口")
-    _admin(socket, f"""
+    _admin(connection, f"""
         DROP TABLE IF EXISTS {TABLE};
         CREATE TABLE {TABLE} (
           id INT NOT NULL PRIMARY KEY, name VARCHAR(64) NOT NULL
@@ -82,12 +83,12 @@ def test_mariadb_first_batch_apply_and_revoked_write(ui_instance, monkeypatch):
         INSERT INTO {TABLE} SELECT seq, CONCAT('maria-', seq) FROM seq_1_to_2500;
         GRANT UPDATE ON {CATALOG}.{TABLE} TO 's23_writer'@'127.0.0.1';
     """)
-    expect(_admin(socket, f"SELECT COUNT(*) FROM {TABLE};") == "2500", "准备 2500 条记录")
+    expect(_admin(connection, f"SELECT COUNT(*) FROM {TABLE};") == "2500", "准备 2500 条记录")
     monkeypatch.setenv(WRITER_PASSWORD, password)
     inst = ui_instance("s23_mariadb")
     profile = inst.home / "profile.json"
     profile.write_text(json.dumps({
-        "driver": "mariadb", "host": "127.0.0.1", "port": 55323,
+        "driver": "mariadb", "host": "127.0.0.1", "port": port,
         "username": "s23_writer", "database": CATALOG, "tls_mode": "disabled",
     }), encoding="utf-8")
     inst.start(extra_args=(
@@ -95,7 +96,7 @@ def test_mariadb_first_batch_apply_and_revoked_write(ui_instance, monkeypatch):
         "--lang", "zh", "--window-size", "1440x800", PROBE,
     ))
     frame = inst.frame()
-    ops.wait_connected(frame, "127.0.0.1:55323", timeout=35)
+    ops.wait_connected(frame, f"127.0.0.1:{port}", timeout=35)
     page = ops.open_sql_page(frame)
     A.find_one(frame, role_in=("label",), name=f"MariaDB · {CATALOG}", timeout=12)
 
@@ -110,7 +111,7 @@ def test_mariadb_first_batch_apply_and_revoked_write(ui_instance, monkeypatch):
         before = len(_rpc(inst))
         writes = _writes(inst)
         _stage_varchar(frame, grid, "maria-1", "maria-s23-applied")
-        expect(_writes(inst) == writes and _reader_name(socket) == "maria-1",
+        expect(_writes(inst) == writes and _reader_name(connection) == "maria-1",
                "独立连接确认首批暂存前后数据库值一致")
         expect("FetchBatch" not in _rpc(inst), "首批编辑无需续拉")
 
@@ -120,7 +121,7 @@ def test_mariadb_first_batch_apply_and_revoked_write(ui_instance, monkeypatch):
         expect(_writes(inst) == writes and "Close" not in _rpc(inst)[before:],
                "取消确认不停止读取也不写入")
         _confirm_apply(inst, frame, accept=True)
-        A.wait_until(lambda: _reader_name(socket) == "maria-s23-applied", 15, "独立 MariaDB 回读已写入值")
+        A.wait_until(lambda: _reader_name(connection) == "maria-s23-applied", 15, "独立 MariaDB 回读已写入值")
         ordered = _rpc(inst)[before:]
         write = next(method for method in ordered if method in ("SubmitTableChanges", "ApplyRowChanges"))
         expect("Close" in ordered and ordered.index("Close") < ordered.index(write),
@@ -129,7 +130,7 @@ def test_mariadb_first_batch_apply_and_revoked_write(ui_instance, monkeypatch):
         A.wait_until(lambda: "sensitive" not in A.states(_button(frame, "应用：提交所有脏行的变更")),
                      10, "确认成功后清理草稿")
         _record(inst, "mariadb_commit_readback", configured_rows=2500, initial_rows=500,
-                rpcs=ordered, independent_value=_reader_name(socket))
+                rpcs=ordered, independent_value=_reader_name(connection))
 
     with step("mariadb_revoke_after_loading_preserves_local_draft"):
         ops.write_sql(page, f"SELECT id, name FROM {TABLE} WHERE id=1")
@@ -138,14 +139,14 @@ def test_mariadb_first_batch_apply_and_revoked_write(ui_instance, monkeypatch):
         _wait_first_batch(inst, offset, more=False)
         grid = _grid(page)
         A.wait_until(lambda: f"结果可编辑：表 {TABLE}" in inst.log_text()[offset:], 12, "新结果身份及权限快照已确认")
-        _admin(socket, f"REVOKE UPDATE ON {CATALOG}.{TABLE} FROM 's23_writer'@'127.0.0.1';")
+        _admin(connection, f"REVOKE UPDATE ON {CATALOG}.{TABLE} FROM 's23_writer'@'127.0.0.1';")
         writes = _writes(inst)
         _stage_varchar(frame, grid, "maria-s23-applied", "maria-s23-denied")
         expect(_writes(inst) == writes, "外部撤权后仍可本地暂存且暂存零写入")
         A.click(_button(frame, "应用：提交所有脏行的变更"))
         A.find_one(page, role_in=("label",), name_contains="mariadb.permission_denied", timeout=15)
         row_cell(grid, "maria-s23-denied")
-        expect(_writes(inst) == writes + 1 and _reader_name(socket) == "maria-s23-applied",
+        expect(_writes(inst) == writes + 1 and _reader_name(connection) == "maria-s23-applied",
                "MariaDB 拒绝写入，独立回读保持已确认值")
         _record(inst, "mariadb_revoked_write", returned_code="mariadb.permission_denied",
-                independent_value=_reader_name(socket), draft="maria-s23-denied")
+                independent_value=_reader_name(connection), draft="maria-s23-denied")

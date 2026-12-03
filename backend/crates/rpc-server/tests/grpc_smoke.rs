@@ -261,6 +261,7 @@ async fn sqlite_query_roundtrip_over_uds() {
 
     let connected = connections
         .connect(ConnectRequest {
+            schema_binding: None,
             params: Some(params),
             display_name: "e2e".to_owned(),
         })
@@ -394,6 +395,7 @@ async fn execute_timeout_cancels_query_and_session_recovers() {
     };
     let connected = connections
         .connect(ConnectRequest {
+            schema_binding: None,
             params: Some(params),
             display_name: "timeout".to_owned(),
         })

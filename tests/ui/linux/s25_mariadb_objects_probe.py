@@ -11,8 +11,7 @@ from test_15_refresh_regressions import _objects_grid, _objects_page
 NARROW_CATALOG = "s25_peer_" + "窄窗复核" * 12
 
 
-def _connect(ui_instance, monkeypatch, account):
-    port = 55307
+def _connect(ui_instance, monkeypatch, account, port):
     monkeypatch.setenv("SQARVO_S25_FIXTURE_PASSWORD", "s25_test_only")
     inst = ui_instance(account)
     profile = inst.home / "profile.json"
@@ -45,11 +44,11 @@ def _activate(frame, widget, action, label):
     return actions
 
 
-def test_mariadb_catalog_stored_object_commands(ui_instance, monkeypatch):
+def test_mariadb_catalog_stored_object_commands(ui_instance, monkeypatch, request):
     """object_tree.tree.row.group, objects_page.table, objects_page.table.row.menu,
     shell.toolbar.procedures, shell.toolbar.triggers, inspector.object.info.children.view_ddl,
     inspector.object.info.trigger_ddl."""
-    frame = _connect(ui_instance, monkeypatch, "s25_owner")
+    frame = _connect(ui_instance, monkeypatch, "s25_owner", request.config.getoption("--s25-mariadb-port"))
     for category, kind, definition in (
         ("Functions", "函数", "RETURN 29"),
         ("Procedures", "存储过程", "SELECT 31"),
@@ -80,9 +79,9 @@ def test_mariadb_catalog_stored_object_commands(ui_instance, monkeypatch):
                      15, "表信息读取真实 MariaDB 触发器正文")
 
 
-def test_mariadb_global_more_preserves_narrow_window_target(ui_instance, monkeypatch):
+def test_mariadb_global_more_preserves_narrow_window_target(ui_instance, monkeypatch, request):
     """shell.toolbar.functions, shell.toolbar.more, shell.toolbar.target."""
-    frame = _connect(ui_instance, monkeypatch, "s25_owner")
+    frame = _connect(ui_instance, monkeypatch, "s25_owner", request.config.getoption("--s25-mariadb-port"))
     nav = A.find_one(frame, role_in=("grouping",), name="导航")
     toolbar = A.find_one(frame, role_in=("grouping",), name="主工具条")
     A.mouse_click(_group(frame, "Functions"))
@@ -112,9 +111,9 @@ def test_mariadb_global_more_preserves_narrow_window_target(ui_instance, monkeyp
                      "溢出菜单按另一个库的完整身份读取原文")
 
 
-def test_mariadb_routine_definition_permission_denied(ui_instance, monkeypatch):
+def test_mariadb_routine_definition_permission_denied(ui_instance, monkeypatch, request):
     """object_tree.tree.row.group, objects_page.table.row.menu, object_tree.ctx_menu.commands."""
-    frame = _connect(ui_instance, monkeypatch, "s25_limited")
+    frame = _connect(ui_instance, monkeypatch, "s25_limited", request.config.getoption("--s25-mariadb-port"))
     with ops.step("visible_routine_keeps_database_ddl_permissions"):
         A.mouse_click(_group(frame, "Procedures"))
         grid = A.wait_until(lambda: _objects_grid(frame), 15, "存储过程列表")

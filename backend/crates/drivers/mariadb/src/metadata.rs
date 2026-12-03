@@ -1442,22 +1442,7 @@ async fn native_table_ddl(conn: &mut Conn, object: &ObjectRef) -> Result<NativeT
         .query_first("SELECT @@SESSION.sql_mode")
         .await
         .map_err(|error| map_error(error, "Failed to read MariaDB SQL mode"))?;
-    let complete = mode.is_some_and(|mode| {
-        !mode.split(',').any(|flag| {
-            matches!(
-                flag,
-                "NO_TABLE_OPTIONS"
-                    | "NO_FIELD_OPTIONS"
-                    | "NO_KEY_OPTIONS"
-                    | "ANSI"
-                    | "DB2"
-                    | "POSTGRESQL"
-                    | "MSSQL"
-                    | "MAXDB"
-                    | "ORACLE"
-            )
-        })
-    });
+    let complete = mode.as_deref().is_some_and(native_definition_complete);
     let ddl = show_create(
         conn,
         if kind == "view" { "VIEW" } else { "TABLE" },
@@ -1486,9 +1471,26 @@ async fn native_table_ddl(conn: &mut Conn, object: &ObjectRef) -> Result<NativeT
     })
 }
 
+pub(crate) fn native_definition_complete(mode: &str) -> bool {
+    !mode.split(',').any(|flag| {
+        matches!(
+            flag,
+            "NO_TABLE_OPTIONS"
+                | "NO_FIELD_OPTIONS"
+                | "NO_KEY_OPTIONS"
+                | "ANSI"
+                | "DB2"
+                | "POSTGRESQL"
+                | "MSSQL"
+                | "MAXDB"
+                | "ORACLE"
+        )
+    })
+}
+
 /// Verify the actual SHOW CREATE response. Checking TABLES.ENGINE first would
 /// allow concurrent DDL to replace the table between the check and the read.
-fn is_local_table_definition(sql: &str) -> bool {
+pub(crate) fn is_local_table_definition(sql: &str) -> bool {
     use sqlparser::dialect::MySqlDialect;
     use sqlparser::tokenizer::{Token, Tokenizer};
     let Ok(tokens) = Tokenizer::new(&MySqlDialect {}, sql).tokenize() else {
@@ -1795,7 +1797,7 @@ fn check_ddl_kind(kind: &ObjectKind) -> Result<()> {
 /// 执行 `SHOW CREATE <KIND> <库>.<对象>` 并读回原文。
 ///
 /// `<KIND>` 只来自本模块的常量，库名/对象名一律按标识符引用（反引号 + 内部成对转义）。
-async fn show_create(
+pub(crate) async fn show_create(
     conn: &mut Conn,
     statement: &'static str,
     database: &str,

@@ -174,6 +174,7 @@ async fn connect_sqlite(
         "Connect",
         client
             .connect(ConnectRequest {
+                schema_binding: None,
                 params: Some(ConnectionParams {
                     driver_id: "sqlite".to_owned(),
                     host: database.display().to_string(),
@@ -866,6 +867,7 @@ async fn driver_without_transactions_reports_capability_unsupported() {
         "Connect(notx)",
         connections
             .connect(ConnectRequest {
+                schema_binding: None,
                 params: Some(ConnectionParams {
                     driver_id: "notx".to_owned(),
                     host: "unused".to_owned(),

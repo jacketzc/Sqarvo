@@ -220,6 +220,7 @@ async fn connect(
         "Connect",
         client
             .connect(ConnectRequest {
+                schema_binding: None,
                 params: Some(params),
                 display_name: name.to_owned(),
             })

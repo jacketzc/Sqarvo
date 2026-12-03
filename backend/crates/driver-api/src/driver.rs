@@ -397,6 +397,44 @@ pub enum ExplainFormat {
 /// - 不支持的能力使用默认实现返回 `capability.unsupported`，驱动必须按能力描述符如实声明。
 #[async_trait]
 pub trait DriverSession: Send + Sync {
+    /// Read one bounded structure on the current physical session.
+    async fn schema_snapshot(
+        &self,
+        _target: crate::schema::SchemaTarget,
+    ) -> Result<crate::schema::Snapshot> {
+        Err(crate::schema::unsupported())
+    }
+
+    /// Inspect the typed change without starting a DDL or changing session settings.
+    async fn schema_inspect(&self, _change: crate::ddl::Change) -> Result<crate::ddl::Inspection> {
+        Err(crate::schema::unsupported())
+    }
+
+    /// Execute server-compiled DDL with a native lock or equivalent native guard.
+    ///
+    /// A returned error proves that no step was dispatched. After dispatch an
+    /// uncertain effect must be returned as an unconfirmed receipt.
+    async fn schema_apply(
+        &self,
+        _steps: Vec<crate::schema::Step>,
+        _marker: crate::schema::RecoveryMarker,
+    ) -> Result<crate::schema::Execution> {
+        Err(crate::schema::unsupported())
+    }
+
+    /// Capture opaque database and physical worker evidence before dispatch.
+    async fn schema_recovery_marker(&self) -> Result<crate::schema::RecoveryMarker> {
+        Err(crate::schema::unsupported())
+    }
+
+    /// Check that the original physical worker is stopped on the same database.
+    async fn schema_recovery_stopped(
+        &self,
+        _marker: crate::schema::RecoveryMarker,
+    ) -> Result<bool> {
+        Err(crate::schema::unsupported())
+    }
+
     /// Hand a checked single DDL statement to an isolated session's worker.
     fn dispatch_ddl(&self, _request: ExecuteRequest) -> Result<crate::ddl::Dispatch> {
         Err(Error::unsupported(

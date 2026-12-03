@@ -15,6 +15,7 @@ pub mod mcp_server;
 pub mod metadata;
 pub mod profile;
 pub mod query;
+pub mod schema;
 pub mod system;
 pub mod table_data;
 pub mod transaction;
@@ -31,6 +32,7 @@ pub use credential::CredentialServiceImpl;
 pub use metadata::MetadataServiceImpl;
 pub use profile::ConnectionProfileServiceImpl;
 pub use query::QueryServiceImpl;
+pub use schema::SchemaServiceImpl;
 pub use system::SystemServiceImpl;
 pub use table_data::TableDataServiceImpl;
 pub use transaction::TransactionServiceImpl;
@@ -47,6 +49,8 @@ pub struct Services {
     pub profile: ConnectionProfileServiceImpl,
     /// 元数据域。
     pub metadata: MetadataServiceImpl,
+    /// 结构管理域。
+    pub schema: SchemaServiceImpl,
     /// 查询域。
     pub query: QueryServiceImpl,
     /// 事务域。
@@ -89,6 +93,7 @@ impl Services {
                 Arc::clone(&sessions),
                 Arc::clone(&batches),
             ),
+            schema: SchemaServiceImpl::new(Arc::clone(&sessions)),
             query: QueryServiceImpl::new(sessions, queries),
         }
     }
@@ -96,7 +101,15 @@ impl Services {
     /// 显式注入档案存储，使后端、测试与调用者可指定同一个配置根。
     #[must_use]
     pub fn with_profile_store(mut self, profiles: ProfileStore) -> Self {
-        self.profile = ConnectionProfileServiceImpl::new(profiles);
+        self.profile = ConnectionProfileServiceImpl::new(profiles.clone());
+        self.connection.with_profile_store(profiles);
+        self
+    }
+    /// Enable durable structure execution using the same authenticated app roots.
+    #[must_use]
+    pub fn with_schema_storage(mut self, paths: &sqarvo_local_store::AppPaths) -> Self {
+        let profiles = ProfileStore::new(paths);
+        self.schema.storage(profiles, paths);
         self
     }
 }

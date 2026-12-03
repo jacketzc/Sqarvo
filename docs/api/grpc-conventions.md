@@ -353,3 +353,8 @@ SQLite 读取引擎 autocommit 标志，MariaDB 读取 `@@SESSION.in_transaction
 - 前端启动时校验 `SystemService.GetVersion.protocol_version` 主版本；
 - 破坏性变更必须提升主版本并提供迁移说明；
 - 新增字段/服务必须补充契约测试与文档。
+
+## 结构管理
+
+`SchemaService` 与可选连接用途绑定的 v1 增量、短期快照、类型化计划、回执及恢复见
+[SchemaService](schema-service.md)。现有 MetadataService 继续服务普通对象浏览。

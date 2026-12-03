@@ -111,3 +111,7 @@ trailing metadata `sqarvo-error-code`；前端据此分支处理，而不是解�
 - MCP 通道（独立 stdio 进程、只读工具 / 资源、协议兼容矩阵）：[mcp.md](mcp.md)、
   [工具与配置参考](../api/mcp-tools.md)。
 - 第三方依赖的署名与许可义务（含 `sqlparser-rs` 的 NOTICE）：[licenses.md](../licenses.md)。
+
+## 公共结构变更
+
+SchemaService 经正常会话登记使用平台中立结构引擎与 Driver SPI。数据库回执与人工恢复结论分别持久化，MCP 沿用独立的授权与审计。详见 [ADR 0045](../decisions/0045-schema-service.md) 与 [RPC 约定](../api/schema-service.md)。

@@ -191,6 +191,7 @@ async fn browse_reports_connection_read_only_and_rejects_writes() {
         "Connect(可写)",
         connections
             .connect(ConnectRequest {
+                schema_binding: None,
                 params: Some(server.params(false)),
                 display_name: "rw".to_owned(),
             })
@@ -237,6 +238,7 @@ async fn browse_reports_connection_read_only_and_rejects_writes() {
         "Connect(只读)",
         connections
             .connect(ConnectRequest {
+                schema_binding: None,
                 params: Some(server.params(true)),
                 display_name: "ro".to_owned(),
             })

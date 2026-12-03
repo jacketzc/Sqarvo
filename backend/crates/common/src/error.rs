@@ -81,6 +81,14 @@ impl fmt::Display for ErrorCategory {
 pub struct ErrorCode(&'static str);
 
 impl ErrorCode {
+    /// Structure or session differs from the verified plan.
+    pub const SCHEMA_STALE: Self = Self("schema.stale");
+    /// Structure service resource budget exceeded.
+    pub const SCHEMA_LIMIT: Self = Self("schema.limit");
+    /// Structure operation guard or recovery evidence could not be established.
+    pub const SCHEMA_BLOCKED: Self = Self("schema.blocked");
+    /// An unresolved structure operation blocks new dispatch.
+    pub const SCHEMA_UNSETTLED: Self = Self("schema.unsettled");
     /// 请求的驱动未注册。
     pub const DRIVER_NOT_FOUND: Self = Self("driver.not_found");
     /// 会话不存在或已断开。

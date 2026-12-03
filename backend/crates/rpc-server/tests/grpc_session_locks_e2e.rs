@@ -533,6 +533,7 @@ async fn connect(
         "Connect",
         client
             .connect(ConnectRequest {
+                schema_binding: None,
                 params: Some(ConnectionParams {
                     driver_id: driver_id.to_owned(),
                     host: host.to_owned(),

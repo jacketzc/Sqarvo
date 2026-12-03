@@ -170,7 +170,8 @@ async fn run(cli: Cli) -> Result<()> {
         queries,
         credentials,
     )
-    .with_profile_store(ProfileStore::new(&paths));
+    .with_profile_store(ProfileStore::new(&paths))
+    .with_schema_storage(&paths);
     let mcp = sqarvo_rpc_server::services::mcp_server::McpServerManager::new(paths.config_dir());
     services.system.set_mcp_manager(Arc::clone(&mcp));
     if let Err(status) = services.profile.initialize().await {

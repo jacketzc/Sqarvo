@@ -209,6 +209,7 @@ async fn credential_reference_connects_and_queries() {
 
     let connected = connections
         .connect(ConnectRequest {
+            schema_binding: None,
             params: Some(params(&database, Some(&reference))),
             display_name: "credentialed".to_owned(),
         })
@@ -264,6 +265,7 @@ async fn wrong_password_maps_to_auth_failed() {
 
     let error = connections
         .connect(ConnectRequest {
+            schema_binding: None,
             params: Some(params(&database, Some(&reference))),
             display_name: "wrong-password".to_owned(),
         })
@@ -299,6 +301,7 @@ async fn unknown_reference_maps_to_credential_not_found() {
 
     let error = connections
         .connect(ConnectRequest {
+            schema_binding: None,
             params: Some(params(&database, Some(&reference))),
             display_name: "missing-credential".to_owned(),
         })
@@ -340,6 +343,7 @@ async fn unavailable_store_maps_to_credential_unavailable() {
     let reference = new_reference();
     let error = connections
         .connect(ConnectRequest {
+            schema_binding: None,
             params: Some(params(&database, Some(&reference))),
             display_name: "no-store".to_owned(),
         })
@@ -365,6 +369,7 @@ async fn unknown_driver_still_reports_driver_not_found() {
 
     let error = connections
         .connect(ConnectRequest {
+            schema_binding: None,
             params: Some(ConnectionParams {
                 driver_id: "postgres".to_owned(),
                 host: "127.0.0.1".to_owned(),

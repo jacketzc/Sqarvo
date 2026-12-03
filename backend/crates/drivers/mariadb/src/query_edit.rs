@@ -111,13 +111,7 @@ async fn current_version(conn: &mut Conn, object: &ObjectRef) -> Option<String> 
     let catalog = name.catalog.as_deref()?;
     // InnoDB's table ID distinguishes an identically named replacement. The
     // native definition additionally detects in-place schema changes.
-    let (table_id,): (u64,) = conn.exec_first(
-        "SELECT i.TABLE_ID FROM information_schema.INNODB_SYS_TABLES i
-          JOIN information_schema.TABLES t ON BINARY i.NAME = BINARY CONCAT(t.TABLE_SCHEMA, '/', t.TABLE_NAME)
-         WHERE BINARY t.TABLE_SCHEMA = BINARY ? AND BINARY t.TABLE_NAME = BINARY ?
-           AND t.TABLE_TYPE = 'BASE TABLE' AND t.ENGINE = 'InnoDB'",
-        (catalog, &name.name)
-    ).await.ok()??;
+    let table_id = table_id(conn, catalog, &name.name).await?;
     let qualified = format!(
         "{}.{}",
         quote_identifier(catalog),
@@ -133,24 +127,77 @@ async fn current_version(conn: &mut Conn, object: &ObjectRef) -> Option<String> 
     Some(format!("{table_id}\n{}", stable_definition(&definition)))
 }
 
+pub(crate) async fn table_id(conn: &mut Conn, catalog: &str, name: &str) -> Option<u64> {
+    conn.exec_first(
+        "SELECT i.TABLE_ID FROM information_schema.INNODB_SYS_TABLES i
+          JOIN information_schema.TABLES t ON BINARY i.NAME = BINARY CONCAT(t.TABLE_SCHEMA, '/', t.TABLE_NAME)
+         WHERE BINARY t.TABLE_SCHEMA = BINARY ? AND BINARY t.TABLE_NAME = BINARY ?
+           AND t.TABLE_TYPE = 'BASE TABLE' AND t.ENGINE = 'InnoDB'",
+        (catalog, name)
+    ).await.ok()?
+}
+
 // SHOW CREATE prints the next automatic ID as a table option. Its value
 // changes with ordinary inserts. Strip only the token immediately after ENGINE,
 // where MariaDB prints this option, and leave quoted defaults and comments alone.
-fn stable_definition(ddl: &str) -> String {
-    let Some((columns, options)) = ddl.split_once("\n) ENGINE=") else {
-        return ddl.to_owned();
-    };
-    let Some((engine, options)) = options.split_once(" AUTO_INCREMENT=") else {
-        return ddl.to_owned();
-    };
-    if engine != "InnoDB" {
-        return ddl.to_owned();
+pub(crate) fn stable_definition(ddl: &str) -> String {
+    let unchanged = || ddl.to_owned();
+    if !ddl.starts_with("CREATE TABLE ") || !ddl.contains(" AUTO_INCREMENT=") {
+        return unchanged();
     }
-    let digits = options.bytes().take_while(u8::is_ascii_digit).count();
-    if digits == 0 || !matches!(options.as_bytes().get(digits), Some(b' ') | None) {
-        return ddl.to_owned();
+    let Some(offset) = table_options_offset(ddl) else {
+        return unchanged();
+    };
+    let options = &ddl[offset..];
+    let Some((engine, value)) = options
+        .strip_prefix(") ENGINE=")
+        .and_then(|options| options.split_once(" AUTO_INCREMENT="))
+    else {
+        return unchanged();
+    };
+    if !matches!(engine, "InnoDB" | "Aria" | "MyISAM" | "MEMORY") {
+        return unchanged();
     }
-    format!("{columns}\n) ENGINE={engine}{}", &options[digits..])
+    let digits = value.bytes().take_while(u8::is_ascii_digit).count();
+    if digits == 0 || !matches!(value.as_bytes().get(digits), Some(b' ') | None) {
+        return unchanged();
+    }
+    format!("{}) ENGINE={engine}{}", &ddl[..offset], &value[digits..])
+}
+
+fn table_options_offset(ddl: &str) -> Option<usize> {
+    use sqlparser::dialect::MySqlDialect;
+    use sqlparser::tokenizer::{Token, Tokenizer};
+
+    // SHOW CREATE starts the definition's closing parenthesis in the first
+    // column. The tokenizer keeps lookalike text in a quoted name or literal opaque.
+    let tokens = Tokenizer::new(&MySqlDialect {}, ddl)
+        .tokenize_with_location()
+        .ok()?;
+    let mut depth = 0usize;
+    for token in tokens {
+        match token.token {
+            Token::LParen => depth += 1,
+            Token::RParen => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    let location = token.span.start;
+                    if location.column != 1 {
+                        return None;
+                    }
+                    let previous_lines = usize::try_from(location.line.checked_sub(1)?).ok()?;
+                    return Some(
+                        ddl.split_inclusive('\n')
+                            .take(previous_lines)
+                            .map(str::len)
+                            .sum(),
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 pub(crate) async fn verify(

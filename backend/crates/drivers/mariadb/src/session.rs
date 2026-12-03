@@ -32,6 +32,7 @@ use crate::error::{
     STATEMENT_INDEX_INVALID, TRANSACTION_LOST, catalog_switch_in_transaction, connect_timeout,
     is_query_interrupted, map_error, server_code,
 };
+use crate::schema::{self, Reply as SchemaReply, Request as SchemaRequest};
 use crate::sql::{
     SplitMode, implicit_commit_statement, script_too_large, split_statements, starts_with_use,
 };
@@ -112,6 +113,10 @@ enum Command {
     ExecuteDdl {
         request: ExecuteRequest,
         reply: oneshot::Sender<sqarvo_driver_api::ddl::Acknowledgment>,
+    },
+    Schema {
+        request: SchemaRequest,
+        reply: oneshot::Sender<Result<SchemaReply>>,
     },
     Close {
         reply: oneshot::Sender<()>,
@@ -431,6 +436,16 @@ impl MariaDbSession {
         wait.await.map_err(|_| Self::closed_error())?
     }
 
+    async fn schema_call(&self, request: SchemaRequest) -> Result<SchemaReply> {
+        self.ensure_open()?;
+        let (reply, wait) = oneshot::channel();
+        self.sender
+            .send(Command::Schema { request, reply })
+            .await
+            .map_err(|_| Self::closed_error())?;
+        wait.await.map_err(|_| Self::closed_error())?
+    }
+
     fn closed_error() -> Error {
         Error::failed_precondition(SESSION_CLOSED, "Session closed")
     }
@@ -629,6 +644,20 @@ async fn run_session(
                     sqarvo_driver_api::ddl::Acknowledgment::Rejected(crate::ddl::unsupported())
                 };
                 let _ = reply.send(result);
+            }
+            Command::Schema { request, reply } => {
+                if reply.is_closed() && !matches!(request, SchemaRequest::Apply(..)) {
+                    continue;
+                }
+                let (result, retire) = if state.transaction() == TransactionState::None {
+                    schema::handle(&mut conn, request).await
+                } else {
+                    (Err(schema::transaction_active()), false)
+                };
+                let _ = reply.send(result);
+                if retire {
+                    break;
+                }
             }
             Command::Metadata {
                 request,
@@ -1554,6 +1583,12 @@ async fn serve_script(
                     crate::ddl::unsupported(),
                 ));
             }
+            Command::Schema { reply, .. } => {
+                let _ = reply.send(Err(Error::failed_precondition(
+                    QUERY_ACTIVE,
+                    "Finish reading or close the current result set before using the structure service",
+                )));
+            }
             Command::Metadata { reply, .. } => {
                 let _ = reply.send(Err(Error::failed_precondition(
                     QUERY_ACTIVE,
@@ -1925,6 +1960,12 @@ where
                     crate::ddl::unsupported(),
                 ));
             }
+            Command::Schema { reply, .. } => {
+                let _ = reply.send(Err(Error::failed_precondition(
+                    QUERY_ACTIVE,
+                    "Finish reading or close the current result set before using the structure service",
+                )));
+            }
             Command::Metadata { reply, .. } => {
                 let _ = reply.send(Err(Error::failed_precondition(
                     QUERY_ACTIVE,
@@ -2140,6 +2181,86 @@ impl DriverSession for MariaDbSession {
             .await
             .map_err(|_| Self::closed_error())?;
         wait.await.map_err(|_| Self::closed_error())?
+    }
+
+    async fn schema_snapshot(
+        &self,
+        target: sqarvo_driver_api::schema::SchemaTarget,
+    ) -> Result<sqarvo_driver_api::schema::Snapshot> {
+        match self.schema_call(SchemaRequest::Snapshot(target)).await? {
+            SchemaReply::Snapshot(snapshot) => Ok(*snapshot),
+            _ => Err(Error::internal(
+                "MariaDB returned a mismatched structure response",
+            )),
+        }
+    }
+
+    async fn schema_inspect(
+        &self,
+        change: sqarvo_driver_api::ddl::Change,
+    ) -> Result<sqarvo_driver_api::ddl::Inspection> {
+        match self.schema_call(SchemaRequest::Inspect(change)).await? {
+            SchemaReply::Inspection(inspection) => Ok(inspection),
+            _ => Err(Error::internal(
+                "MariaDB returned a mismatched structure response",
+            )),
+        }
+    }
+
+    async fn schema_apply(
+        &self,
+        steps: Vec<sqarvo_driver_api::schema::Step>,
+        marker: sqarvo_driver_api::schema::RecoveryMarker,
+    ) -> Result<sqarvo_driver_api::schema::Execution> {
+        use sqarvo_driver_api::schema::{Execution, Outcome, StepResult, StepState};
+        self.ensure_open()?;
+        let count = steps.len();
+        let (reply, wait) = oneshot::channel();
+        self.sender
+            .send(Command::Schema {
+                request: SchemaRequest::Apply(steps, marker),
+                reply,
+            })
+            .await
+            .map_err(|_| Self::closed_error())?;
+        match wait.await {
+            Ok(Ok(SchemaReply::Execution(execution))) => Ok(execution),
+            Ok(Err(error)) => Err(error),
+            _ => Ok(Execution {
+                outcome: Outcome::Unknown,
+                steps: vec![
+                    StepResult {
+                        state: StepState::Unconfirmed,
+                        error: Some(SESSION_CLOSED.as_str().into()),
+                    };
+                    count
+                ],
+            }),
+        }
+    }
+
+    async fn schema_recovery_marker(&self) -> Result<sqarvo_driver_api::schema::RecoveryMarker> {
+        match self.schema_call(SchemaRequest::RecoveryMarker).await? {
+            SchemaReply::RecoveryMarker(marker) => Ok(marker),
+            _ => Err(Error::internal(
+                "MariaDB returned a mismatched structure response",
+            )),
+        }
+    }
+
+    async fn schema_recovery_stopped(
+        &self,
+        marker: sqarvo_driver_api::schema::RecoveryMarker,
+    ) -> Result<bool> {
+        match self
+            .schema_call(SchemaRequest::RecoveryStopped(marker))
+            .await?
+        {
+            SchemaReply::RecoveryStopped(stopped) => Ok(stopped),
+            _ => Err(Error::internal(
+                "MariaDB returned a mismatched structure response",
+            )),
+        }
     }
 
     fn ddl_syntax(&self) -> Option<sqarvo_driver_api::ddl::Syntax> {

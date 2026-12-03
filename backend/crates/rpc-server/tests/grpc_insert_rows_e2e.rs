@@ -234,6 +234,7 @@ async fn insert_rows_over_grpc_browse_reads_it_and_rollback_removes_it() {
         "Connect",
         connections
             .connect(ConnectRequest {
+                schema_binding: None,
                 params: Some(server.params()),
                 display_name: "insert".to_owned(),
             })
@@ -474,6 +475,7 @@ async fn insert_rows_rejects_invalid_requests_before_touching_the_database() {
         "Connect",
         connections
             .connect(ConnectRequest {
+                schema_binding: None,
                 params: Some(server.params()),
                 display_name: "insert-validation".to_owned(),
             })

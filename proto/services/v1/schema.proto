@@ -1,0 +1,302 @@
+syntax = "proto3";
+
+package sqarvo.services.v1;
+
+// Structure management over an authenticated local IPC channel. All writes
+// are server-compiled and require a registered structure-purpose session.
+service SchemaService {
+  rpc ReadSnapshot(ReadSnapshotRequest) returns (ReadSnapshotResponse);
+  rpc PreviewPlan(PreviewPlanRequest) returns (PreviewPlanResponse);
+  rpc ApplyPlan(ApplyPlanRequest) returns (SchemaOperation);
+  rpc GetOperation(GetOperationRequest) returns (SchemaOperation);
+  rpc ListUnsettledOperations(ListUnsettledOperationsRequest) returns (ListUnsettledOperationsResponse);
+  rpc InspectRecovery(GetOperationRequest) returns (InspectRecoveryResponse);
+  rpc ResolveRecovery(ResolveRecoveryRequest) returns (SchemaOperation);
+}
+
+message SchemaSessionBinding {
+  string profile_id = 1;
+  uint64 profile_revision = 2;
+  SchemaSessionPurpose purpose = 3;
+}
+
+enum SchemaSessionPurpose {
+  SCHEMA_SESSION_PURPOSE_UNSPECIFIED = 0;
+  SCHEMA_SESSION_PURPOSE_STRUCTURE = 1;
+}
+
+enum SchemaObjectKind {
+  SCHEMA_OBJECT_KIND_UNSPECIFIED = 0;
+  SCHEMA_OBJECT_KIND_TABLE = 1;
+  SCHEMA_OBJECT_KIND_VIEW = 2;
+}
+
+message SchemaTarget {
+  string catalog = 1;
+  optional string schema = 2;
+  SchemaObjectKind kind = 3;
+  string name = 4;
+}
+
+enum SchemaAvailability {
+  SCHEMA_AVAILABILITY_UNKNOWN = 0;
+  SCHEMA_AVAILABILITY_AVAILABLE = 1;
+  SCHEMA_AVAILABILITY_UNSUPPORTED = 2;
+  SCHEMA_AVAILABILITY_NOT_IMPLEMENTED = 3;
+  SCHEMA_AVAILABILITY_PERMISSION_DENIED = 4;
+}
+
+enum SchemaDefaultKind {
+  SCHEMA_DEFAULT_KIND_UNKNOWN = 0;
+  SCHEMA_DEFAULT_KIND_ABSENT = 1;
+  SCHEMA_DEFAULT_KIND_NULL = 2;
+  SCHEMA_DEFAULT_KIND_CONSTANT = 3;
+  SCHEMA_DEFAULT_KIND_EXPRESSION = 4;
+  SCHEMA_DEFAULT_KIND_NATIVE = 5;
+}
+
+message SchemaColumn {
+  string name = 1;
+  string declared_type = 2;
+  optional bool nullable = 3;
+  SchemaDefaultKind default_kind = 4;
+  optional string default_text = 5;
+  map<string, string> properties = 6;
+}
+
+message SchemaIndexPart {
+  optional string column = 1;
+  map<string, string> properties = 2;
+}
+
+message SchemaIndex {
+  string name = 1;
+  optional bool unique = 2;
+  map<string, string> properties = 3;
+  repeated SchemaIndexPart parts = 4;
+  optional string native_definition = 5;
+}
+
+message SchemaReferencedColumn {
+  optional string name = 1;
+}
+
+message SchemaConstraint {
+  string kind = 1;
+  optional string name = 2;
+  repeated string columns = 3;
+  repeated SchemaReferencedColumn referenced_columns = 4;
+  map<string, string> properties = 5;
+}
+
+message SchemaDependency {
+  string kind = 1;
+  string name = 2;
+  optional string native_definition = 3;
+}
+
+message ReadSnapshotRequest {
+  string session_id = 1;
+  SchemaTarget target = 2;
+}
+
+message ReadSnapshotResponse {
+  string snapshot_id = 1;
+  SchemaTarget target = 2;
+  bool exists = 3;
+  string fingerprint = 4;
+  repeated SchemaColumn columns = 5;
+  repeated string primary_key = 6;
+  repeated SchemaIndex indexes = 7;
+  repeated SchemaConstraint constraints = 8;
+  repeated SchemaDependency dependencies = 9;
+  map<string, string> options = 10;
+  optional string native_definition = 11;
+  map<string, SchemaAvailability> coverage = 12;
+  map<string, SchemaAvailability> actions = 13;
+}
+
+enum SchemaType {
+  SCHEMA_TYPE_UNSPECIFIED = 0;
+  SCHEMA_TYPE_INTEGER = 1;
+  SCHEMA_TYPE_BIGINT = 2;
+  SCHEMA_TYPE_VARCHAR = 3;
+  SCHEMA_TYPE_TEXT = 4;
+  SCHEMA_TYPE_DECIMAL = 5;
+  SCHEMA_TYPE_BOOLEAN = 6;
+  SCHEMA_TYPE_DATE = 7;
+  SCHEMA_TYPE_DATETIME = 8;
+  SCHEMA_TYPE_TIMESTAMP = 9;
+  SCHEMA_TYPE_BLOB = 10;
+}
+
+message SchemaLiteral {
+  oneof value {
+    bool null_value = 1;
+    bool boolean = 2;
+    sint64 integer = 3;
+    string decimal = 4;
+    string text = 5;
+  }
+}
+
+message SchemaDraftColumn {
+  string name = 1;
+  SchemaType type = 2;
+  uint32 length = 3;
+  uint32 precision = 4;
+  uint32 scale = 5;
+  bool nullable = 6;
+  SchemaLiteral default_value = 7;
+  bool identity = 8;
+}
+
+message SchemaKey {
+  repeated string columns = 1;
+}
+
+message SchemaCreateTable {
+  repeated SchemaDraftColumn columns = 1;
+  repeated string primary_key = 2;
+  repeated SchemaKey unique_constraints = 3;
+}
+
+message SchemaRenameColumn {
+  string column_name = 1;
+  string new_name = 2;
+}
+
+message SchemaCreateIndex {
+  string name = 1;
+  repeated string columns = 2;
+  bool unique = 3;
+}
+
+message SchemaDropTable {}
+
+message SchemaDraftStep {
+  string snapshot_id = 1;
+  oneof action {
+    SchemaCreateTable create_table = 2;
+    SchemaDraftColumn add_column = 3;
+    string drop_column = 4;
+    SchemaRenameColumn rename_column = 5;
+    string rename_table = 6;
+    SchemaDropTable drop_table = 7;
+    SchemaCreateIndex create_index = 8;
+    string drop_index = 9;
+  }
+}
+
+message PreviewPlanRequest {
+  string session_id = 1;
+  string draft_id = 2;
+  uint64 revision = 3;
+  repeated SchemaDraftStep steps = 4;
+}
+
+enum SchemaAtomicity {
+  SCHEMA_ATOMICITY_UNSPECIFIED = 0;
+  SCHEMA_ATOMICITY_TRANSACTIONAL = 1;
+  SCHEMA_ATOMICITY_IMPLICIT_COMMIT = 2;
+}
+
+enum SchemaRisk {
+  SCHEMA_RISK_UNSPECIFIED = 0;
+  SCHEMA_RISK_ADDITIVE = 1;
+  SCHEMA_RISK_STRUCTURAL = 2;
+  SCHEMA_RISK_DESTRUCTIVE = 3;
+}
+
+message SchemaPlanStep {
+  SchemaTarget target = 1;
+  string action = 2;
+  string sql = 3;
+  SchemaRisk risk = 4;
+  repeated SchemaDependency dependencies = 5;
+  repeated SchemaTarget affected_targets = 6;
+  string impact = 7;
+}
+
+message PreviewPlanResponse {
+  string plan_id = 1;
+  string operation_id = 2;
+  uint64 revision = 3;
+  uint32 valid_for_seconds = 4;
+  SchemaAtomicity atomicity = 5;
+  repeated SchemaPlanStep steps = 6;
+}
+
+message ApplyPlanRequest {
+  string session_id = 1;
+  string plan_id = 2;
+  string operation_id = 3;
+  uint64 revision = 4;
+}
+
+message GetOperationRequest {
+  string session_id = 1;
+  string operation_id = 2;
+}
+
+enum SchemaOperationState {
+  SCHEMA_OPERATION_STATE_UNSPECIFIED = 0;
+  SCHEMA_OPERATION_STATE_RUNNING = 1;
+  SCHEMA_OPERATION_STATE_SUCCEEDED = 2;
+  SCHEMA_OPERATION_STATE_FAILED = 3;
+  SCHEMA_OPERATION_STATE_PARTIAL = 4;
+  SCHEMA_OPERATION_STATE_UNKNOWN = 5;
+}
+
+enum SchemaStepState {
+  SCHEMA_STEP_STATE_NOT_RUN = 0;
+  SCHEMA_STEP_STATE_CONFIRMED = 1;
+  SCHEMA_STEP_STATE_REJECTED = 2;
+  SCHEMA_STEP_STATE_ROLLED_BACK = 3;
+  SCHEMA_STEP_STATE_UNCONFIRMED = 4;
+}
+
+message SchemaStepReceipt {
+  SchemaTarget target = 1;
+  SchemaStepState state = 2;
+  optional string error_code = 3;
+}
+
+message SchemaOperation {
+  string operation_id = 1;
+  SchemaOperationState state = 2;
+  repeated SchemaStepReceipt steps = 3;
+  string original_session_id = 4;
+  uint64 profile_revision = 5;
+  bool recovery_confirmed = 6;
+  bool refresh_required = 7;
+  repeated SchemaTarget affected_targets = 8;
+  repeated SchemaRecoveryEvidence readback = 9;
+}
+
+message ListUnsettledOperationsRequest {
+  string session_id = 1;
+}
+
+message ListUnsettledOperationsResponse {
+  repeated SchemaOperation operations = 1;
+}
+
+message SchemaRecoveryEvidence {
+  SchemaTarget target = 1;
+  bool exists = 2;
+  string fingerprint = 3;
+}
+
+message InspectRecoveryResponse {
+  string recovery_token = 1;
+  SchemaOperation operation = 2;
+  repeated SchemaRecoveryEvidence evidence = 3;
+}
+
+message ResolveRecoveryRequest {
+  string session_id = 1;
+  string operation_id = 2;
+  string recovery_token = 3;
+  bool confirmed = 4;
+}

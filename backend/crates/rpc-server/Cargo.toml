@@ -15,6 +15,7 @@ sqarvo-driver-api.workspace = true
 sqarvo-drivers.workspace = true
 sqarvo-local-store.workspace = true
 sqarvo-query-engine.workspace = true
+sqarvo-schema-engine.workspace = true
 sqarvo-transaction.workspace = true
 tempfile.workspace = true
 time.workspace = true
@@ -32,6 +33,7 @@ protoc-bin-vendored = "3"
 tonic-prost-build = "0.14"
 
 [dev-dependencies]
+rusqlite.workspace = true
 async-trait.workspace = true
 http.workspace = true
 hyper-util.workspace = true

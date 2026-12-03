@@ -26,6 +26,7 @@ pub struct ConnectionServiceImpl {
     queries: Arc<QueryRegistry>,
     /// 在途行变更批次（#70）：断连时让它们停下并清掉登记，避免悬挂项。
     batches: Arc<RowChangeBatches>,
+    profiles: Option<sqarvo_local_store::ProfileStore>,
 }
 
 impl ConnectionServiceImpl {
@@ -40,7 +41,11 @@ impl ConnectionServiceImpl {
             sessions,
             queries,
             batches,
+            profiles: None,
         }
+    }
+    pub(super) fn with_profile_store(&mut self, profiles: sqarvo_local_store::ProfileStore) {
+        self.profiles = Some(profiles);
     }
 }
 
@@ -94,11 +99,32 @@ impl ConnectionService for ConnectionServiceImpl {
             request.display_name
         };
 
-        let summary = self
-            .sessions
-            .connect(display_name, params)
-            .await
-            .map_err(to_status)?;
+        let summary = if let Some(binding) = request.schema_binding {
+            if binding.purpose != crate::proto::services::v1::SchemaSessionPurpose::Structure as i32
+                || binding.profile_revision == 0
+            {
+                return Err(Status::invalid_argument(
+                    "Invalid structure session purpose or profile revision",
+                ));
+            }
+            let id = uuid::Uuid::parse_str(&binding.profile_id)
+                .map_err(|_| Status::invalid_argument("Invalid structure profile ID"))?;
+            let profiles = self
+                .profiles
+                .clone()
+                .ok_or_else(|| Status::failed_precondition("Saved profiles are unavailable"))?;
+            let profile = tokio::task::spawn_blocking(move || profiles.get(id))
+                .await
+                .map_err(|_| Status::internal("Could not verify the saved profile"))?
+                .map_err(to_status)?;
+            if profile.revision != binding.profile_revision || profile.params != params {
+                return Err(to_status(sqarvo_driver_api::schema::stale()));
+            }
+            self.sessions.connect_schema(display_name, profile).await
+        } else {
+            self.sessions.connect(display_name, params).await
+        }
+        .map_err(to_status)?;
 
         Ok(Response::new(ConnectResponse {
             connection_id: summary.connection_id.to_string(),
@@ -186,7 +212,7 @@ impl ConnectionService for ConnectionServiceImpl {
             .map_err(|_| Status::invalid_argument("Invalid session ID format"))?;
         let handle = self
             .sessions
-            .acquire(&session_id)
+            .acquire_schema(&session_id)
             .await
             .map_err(to_status)?;
         // 能力声明先于调用：未声明就不问驱动，直接如实报不支持。
@@ -219,7 +245,7 @@ impl ConnectionService for ConnectionServiceImpl {
             .map_err(|_| Status::invalid_argument("Invalid session ID format"))?;
         let handle = self
             .sessions
-            .acquire(&session_id)
+            .acquire_schema(&session_id)
             .await
             .map_err(to_status)?;
         let catalog = request.catalog.trim().to_owned();

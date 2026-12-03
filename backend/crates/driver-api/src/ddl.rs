@@ -1,4 +1,6 @@
-//! Typed schema changes supported by the MCP DDL policy.
+//! Typed schema changes and shared compiler.
+
+pub mod compiler;
 
 use serde::{Deserialize, Serialize};
 

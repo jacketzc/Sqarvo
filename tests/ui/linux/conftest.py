@@ -45,6 +45,13 @@ def _atspi_usable():
         return f"{e!r}"
 
 
+def pytest_addoption(parser):
+    parser.addoption("--s25-mariadb-port", type=int, default=55307,
+                     help="Loopback port of the disposable S25 fixture")
+    parser.addoption("--s23-mariadb-fixture-marker", default="/tmp/sqarvo-s23-mariadb-run",
+                     help="Path to the marker for the disposable S23 fixture")
+
+
 def pytest_configure(config):
     if not (
         scope and run_dir

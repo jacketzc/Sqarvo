@@ -199,6 +199,7 @@ async fn sqlite_lifecycle_over_uds() {
         "Connect",
         connections
             .connect(ConnectRequest {
+                schema_binding: None,
                 params: Some(server.params()),
                 display_name: "e2e".to_owned(),
             })
@@ -415,6 +416,7 @@ async fn cancel_interrupts_running_fetch_within_deadline() {
         "Connect",
         connections
             .connect(ConnectRequest {
+                schema_binding: None,
                 params: Some(server.params()),
                 display_name: "cancel".to_owned(),
             })
@@ -547,6 +549,7 @@ async fn server_clamps_batch_rows_to_limit() {
         "Connect",
         connections
             .connect(ConnectRequest {
+                schema_binding: None,
                 params: Some(server.params()),
                 display_name: "clamp".to_owned(),
             })
@@ -650,6 +653,7 @@ async fn session_context_is_readable_and_catalog_switch_is_explicitly_unsupporte
         "Connect",
         connections
             .connect(ConnectRequest {
+                schema_binding: None,
                 params: Some(server.params()),
                 display_name: "ctx".to_owned(),
             })
@@ -766,6 +770,7 @@ async fn set_session_context_shares_catalog_switch_semantics() {
         "Connect",
         connections
             .connect(ConnectRequest {
+                schema_binding: None,
                 params: Some(server.params()),
                 display_name: "set-ctx".to_owned(),
             })
@@ -828,6 +833,7 @@ async fn multi_statement_script_over_uds() {
         "Connect",
         connections
             .connect(ConnectRequest {
+                schema_binding: None,
                 params: Some(server.params()),
                 display_name: "multi".to_owned(),
             })
@@ -1054,6 +1060,7 @@ async fn script_failure_position_metadata_over_uds() {
         "Connect",
         connections
             .connect(ConnectRequest {
+                schema_binding: None,
                 params: Some(server.params()),
                 display_name: "script-failure".to_owned(),
             })
@@ -1167,6 +1174,7 @@ async fn script_row_budget_metadata_over_uds() {
         "Connect",
         connections
             .connect(ConnectRequest {
+                schema_binding: None,
                 params: Some(server.params()),
                 display_name: "script-budget".to_owned(),
             })
@@ -1234,6 +1242,7 @@ async fn statement_elapsed_millis_is_measured_per_statement() {
         "Connect",
         connections
             .connect(ConnectRequest {
+                schema_binding: None,
                 params: Some(server.params()),
                 display_name: "statement-timing".to_owned(),
             })

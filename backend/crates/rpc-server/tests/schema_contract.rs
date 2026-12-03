@@ -1,0 +1,84 @@
+//! Additive v1 shape and ownership fields of the structure RPC contract.
+
+use prost::Message;
+use prost_types::{FileDescriptorSet, field_descriptor_proto::Type};
+use sqarvo_rpc_server::PROTOCOL_VERSION;
+
+#[test]
+fn schema_contract_is_additive_and_apply_has_no_sql_field() {
+    let bytes = include_bytes!(concat!(env!("OUT_DIR"), "/sqarvo-descriptor.bin"));
+    let descriptor = FileDescriptorSet::decode(bytes.as_slice()).unwrap();
+    assert_eq!(PROTOCOL_VERSION, "v1");
+    let file = descriptor
+        .file
+        .iter()
+        .find(|file| file.name() == "services/v1/schema.proto")
+        .unwrap();
+    assert_eq!(file.package(), "sqarvo.services.v1");
+    let service = &file.service[0];
+    assert_eq!(service.name(), "SchemaService");
+    assert_eq!(
+        service
+            .method
+            .iter()
+            .map(prost_types::MethodDescriptorProto::name)
+            .collect::<Vec<_>>(),
+        [
+            "ReadSnapshot",
+            "PreviewPlan",
+            "ApplyPlan",
+            "GetOperation",
+            "ListUnsettledOperations",
+            "InspectRecovery",
+            "ResolveRecovery",
+        ]
+    );
+    assert!(
+        service
+            .method
+            .iter()
+            .all(|method| !method.client_streaming() && !method.server_streaming())
+    );
+    assert_eq!(
+        service.method[2].output_type(),
+        ".sqarvo.services.v1.SchemaOperation"
+    );
+
+    let apply = file
+        .message_type
+        .iter()
+        .find(|msg| msg.name() == "ApplyPlanRequest")
+        .unwrap();
+    assert_eq!(
+        apply
+            .field
+            .iter()
+            .map(|f| (f.number(), f.name()))
+            .collect::<Vec<_>>(),
+        [
+            (1, "session_id"),
+            (2, "plan_id"),
+            (3, "operation_id"),
+            (4, "revision")
+        ]
+    );
+    let connect = descriptor
+        .file
+        .iter()
+        .flat_map(|file| &file.message_type)
+        .find(|msg| msg.name() == "ConnectRequest")
+        .unwrap();
+    assert_eq!(
+        connect
+            .field
+            .iter()
+            .map(|f| (f.number(), f.name()))
+            .collect::<Vec<_>>(),
+        [(1, "params"), (2, "display_name"), (3, "schema_binding")]
+    );
+    assert_eq!(connect.field[2].r#type(), Type::Message);
+    assert_eq!(
+        connect.field[2].type_name(),
+        ".sqarvo.services.v1.SchemaSessionBinding"
+    );
+}

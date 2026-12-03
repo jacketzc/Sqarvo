@@ -447,6 +447,7 @@ async fn stored_password_connects_to_mariadb() {
 
     let connected = connections
         .connect(ConnectRequest {
+            schema_binding: None,
             params: Some(params(&database, &reference)),
             display_name: "stored-credential".to_owned(),
         })
@@ -493,6 +494,7 @@ async fn wrong_stored_password_maps_to_auth_failed() {
         .expect("写入错误密码应成功（存储不校验内容）");
     let error = connections
         .connect(ConnectRequest {
+            schema_binding: None,
             params: Some(params(&database, &reference)),
             display_name: "wrong-stored".to_owned(),
         })
@@ -519,6 +521,7 @@ async fn unknown_reference_reports_credential_not_found() {
     let reference = new_reference();
     let error = connections
         .connect(ConnectRequest {
+            schema_binding: None,
             params: Some(params(&database, &reference)),
             display_name: "missing-credential".to_owned(),
         })

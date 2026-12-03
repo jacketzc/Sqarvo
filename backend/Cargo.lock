@@ -2407,7 +2407,10 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "serde",
+ "serde_json",
+ "sha2 0.11.1",
  "sqarvo-common",
+ "sqlparser",
  "time",
  "tokio",
  "uuid",
@@ -2563,12 +2566,14 @@ dependencies = [
  "prost",
  "prost-types",
  "protoc-bin-vendored",
+ "rusqlite",
  "sqarvo-common",
  "sqarvo-connection",
  "sqarvo-driver-api",
  "sqarvo-drivers",
  "sqarvo-local-store",
  "sqarvo-query-engine",
+ "sqarvo-schema-engine",
  "sqarvo-transaction",
  "tempfile",
  "time",
@@ -2579,6 +2584,21 @@ dependencies = [
  "tonic-prost-build",
  "tower",
  "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "sqarvo-schema-engine"
+version = "0.1.0"
+dependencies = [
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sqarvo-common",
+ "sqarvo-connection",
+ "sqarvo-driver-api",
+ "sqarvo-local-store",
+ "tokio",
  "uuid",
 ]
 

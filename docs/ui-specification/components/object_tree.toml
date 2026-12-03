@@ -821,7 +821,7 @@ style.metrics = ["font_ui"]
 impl_notes = [
   "按稳定的档案、会话、库、Schema、种类和原始对象名派发。DDL 命令随能力开放，实际读取由数据库权限控制。",
   "批量复制仅使用 Objects 当前可见的已选行。限定名称按连接方言引用标识符。异步复制时验证捕获目标和最新复制动作，剪贴板超限时保留原值。",
-  "新建、设计、重命名、删除等待 SchemaService 与设计工作区接入。"
+  "S26 提供后端结构快照和正式计划。新建、设计、重命名与删除等待设计工作区、目标复核和提交确认接入。"
 ]
 
 [[component.interaction]]
@@ -833,7 +833,7 @@ source = "src/object_commands.rs::Commands::execute"
 [component.sync.linux]
 state = "done"
 spec_hash = "58af497902a3"
-evidence = "test_39_object_commands.py 验证多选和过滤后的目标、剪贴板、真实 DDL、精确刷新与事务草稿保留。s25_mariadb_objects_probe.py 验证权限拒绝保留旧剪贴板。"
+evidence = "test_39_object_commands.py 验证多选和过滤后的目标、剪贴板、真实 DDL、精确刷新与事务草稿保留。s25_mariadb_objects_probe.py 验证权限拒绝保留旧剪贴板。两组用例均在 S26 候选通过定向隔离回归。"
 
 [[component]]
 id = "object_tree.ctx_menu.commands.ddl"

@@ -465,7 +465,7 @@ fn database_names(connection: &Connection) -> Result<Vec<String>> {
 }
 
 /// 把请求里的库名对上规范名（SQLite 的 database 名大小写不敏感）。
-fn canonical_database(connection: &Connection, requested: &str) -> Result<String> {
+pub(crate) fn canonical_database(connection: &Connection, requested: &str) -> Result<String> {
     let available = database_names(connection)?;
     available
         .iter()
@@ -478,7 +478,7 @@ fn canonical_database(connection: &Connection, requested: &str) -> Result<String
 ///
 /// 这里仍然走 [`quote_identifier`] 而不是直接拼接：`ATTACH` 的库名可以含空格、
 /// 反引号、中文甚至是 SQL 关键字。
-fn master_table(database: &str) -> String {
+pub(crate) fn master_table(database: &str) -> String {
     format!("{}.sqlite_master", quote_identifier(database))
 }
 
@@ -1298,7 +1298,7 @@ fn sql_offset(sql: &str, location: Location) -> Option<usize> {
         .map(|(start, _)| offset + start)
 }
 
-fn native_expression(sql: &str, expr: &Expr) -> Option<String> {
+pub(crate) fn native_expression(sql: &str, expr: &Expr) -> Option<String> {
     let span = expr.span();
     let text = sql.get(sql_offset(sql, span.start)?..sql_offset(sql, span.end)?)?;
     let mut parser = Parser::new(&SQLiteDialect {}).try_with_sql(text).ok()?;
@@ -1307,7 +1307,7 @@ fn native_expression(sql: &str, expr: &Expr) -> Option<String> {
         .then(|| text.to_owned())
 }
 
-fn sqlite_checks(ddl: &str, definition: &CreateTable) -> Vec<Constraint> {
+pub(crate) fn sqlite_checks(ddl: &str, definition: &CreateTable) -> Vec<Constraint> {
     let checks = definition.constraints.iter().filter_map(|constraint| {
         let TableConstraint::Check(check) = constraint else {
             return None;

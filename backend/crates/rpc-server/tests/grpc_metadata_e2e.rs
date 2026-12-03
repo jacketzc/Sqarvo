@@ -167,6 +167,7 @@ async fn sqlite_advertises_catalog_trigger_list_and_preserves_ddl_identity() {
         "Connect",
         connections
             .connect(ConnectRequest {
+                schema_binding: None,
                 params: Some(server.params()),
                 display_name: "catalog-trigger".to_owned(),
             })
@@ -261,6 +262,7 @@ async fn metadata_rpcs_are_wired_and_not_unimplemented() {
         "Connect",
         connections
             .connect(ConnectRequest {
+                schema_binding: None,
                 params: Some(server.params()),
                 display_name: "metadata".to_owned(),
             })
@@ -748,6 +750,7 @@ async fn sqlite_declared_boolean_columns_are_reported_as_editable_integer() {
         "Connect",
         connections
             .connect(ConnectRequest {
+                schema_binding: None,
                 params: Some(server.params()),
                 display_name: "boolean-column".to_owned(),
             })
@@ -825,6 +828,7 @@ async fn sqlite_declared_datetime_columns_are_reported_as_editable_text() {
         "Connect",
         connections
             .connect(ConnectRequest {
+                schema_binding: None,
                 params: Some(server.params()),
                 display_name: "datetime-column".to_owned(),
             })

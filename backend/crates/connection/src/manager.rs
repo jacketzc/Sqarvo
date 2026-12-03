@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::fmt;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, MutexGuard, PoisonError};
 
 use sqarvo_common::{ConnectionId, Error, ErrorCode, QueryId, Result, SessionId, TransactionId};
@@ -15,10 +15,13 @@ use sqarvo_driver_api::{
     TablePage, TransactionOptions,
 };
 use sqarvo_drivers::DriverRegistry;
-use sqarvo_local_store::{CredentialStore, UnavailableCredentialStore};
+use sqarvo_local_store::{ConnectionProfile, CredentialStore, UnavailableCredentialStore};
 use sqarvo_transaction::{Transaction, TransactionState};
 use time::OffsetDateTime;
-use tokio::sync::{Mutex, RwLock};
+use tokio::sync::{Mutex, MutexGuard as ExecutionGuard, OwnedSemaphorePermit, RwLock, Semaphore};
+
+use sqarvo_driver_api::ddl::{Change, Inspection, Syntax};
+use sqarvo_driver_api::schema::{Execution, RecoveryMarker, SchemaTarget, Snapshot, Step};
 
 use sqarvo_driver_api::metadata::{
     DescribedColumn, IndexDetail, MetadataRead, NativeTableDdl, TableConstraints, TableStatistics,
@@ -86,6 +89,7 @@ struct Session {
     summary: SessionSummary,
     driver: Arc<dyn DriverSession>,
     ddl: bool,
+    schema: Option<Arc<SchemaBinding>>,
     /// 会话级执行锁：同一会话只允许一条在途语句（ADR 0008）。
     execution: Arc<Mutex<()>>,
     query_edit: Arc<StdMutex<Option<QueryEdit>>>,
@@ -99,6 +103,12 @@ struct Session {
 /// 取事务登记锁；毒化只可能来自持锁期间 panic，登记表本身仍一致，按 inner 继续。
 fn lock_transactions(slot: &StdMutex<Option<Transaction>>) -> MutexGuard<'_, Option<Transaction>> {
     slot.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+async fn lock_structure_close(session: &Session) -> Option<ExecutionGuard<'_, ()>> {
+    let binding = session.schema.as_ref()?;
+    binding.closed.store(true, Ordering::Release);
+    Some(session.execution.lock().await)
 }
 
 impl Session {
@@ -126,6 +136,7 @@ impl Session {
             summary: self.summary.clone(),
             session: Arc::clone(&self.driver),
             ddl: self.ddl,
+            schema: self.schema.clone(),
             execution: Arc::clone(&self.execution),
             query_edit: Arc::clone(&self.query_edit),
             transaction: Arc::clone(&self.transaction),
@@ -143,9 +154,70 @@ pub struct SessionHandle {
     summary: SessionSummary,
     session: Arc<dyn DriverSession>,
     ddl: bool,
+    schema: Option<Arc<SchemaBinding>>,
     execution: Arc<Mutex<()>>,
     query_edit: Arc<StdMutex<Option<QueryEdit>>>,
     transaction: Arc<StdMutex<Option<Transaction>>>,
+}
+
+/// Verified profile ownership of a structure-purpose session.
+pub struct SchemaBinding {
+    profile: ConnectionProfile,
+    epoch: AtomicU64,
+    closed: AtomicBool,
+    _slot: OwnedSemaphorePermit,
+}
+
+impl SchemaBinding {
+    /// Profile as resolved by the local authenticated server.
+    pub fn profile(&self) -> &ConnectionProfile {
+        &self.profile
+    }
+
+    /// The current catalog context generation.
+    pub fn epoch(&self) -> u64 {
+        self.epoch.load(Ordering::Acquire)
+    }
+}
+
+/// A structure-only guard holding the existing physical-session execution lock.
+pub struct SchemaLease<'a> {
+    _guard: ExecutionGuard<'a, ()>,
+    session: &'a dyn DriverSession,
+}
+
+impl SchemaLease<'_> {
+    /// Read the target on the leased connection.
+    pub async fn snapshot(&self, target: SchemaTarget) -> Result<Snapshot> {
+        self.session.schema_snapshot(target).await
+    }
+
+    /// Check a typed action without any write dispatch.
+    pub async fn inspect(&self, change: Change) -> Result<Inspection> {
+        self.session.schema_inspect(change).await
+    }
+
+    /// The lease's typed DDL dialect.
+    pub fn syntax(&self) -> Result<Syntax> {
+        self.session
+            .ddl_syntax()
+            .ok_or_else(sqarvo_driver_api::schema::unsupported)
+    }
+
+    /// Capture the scope and physical worker identity.
+    pub async fn recovery_marker(&self) -> Result<RecoveryMarker> {
+        self.session.schema_recovery_marker().await
+    }
+
+    /// Require observable termination of the original worker.
+    pub async fn recovery_stopped(&self, marker: RecoveryMarker) -> Result<bool> {
+        self.session.schema_recovery_stopped(marker).await
+    }
+
+    /// Execute while holding the same physical session and generation.
+    pub async fn apply(&self, steps: Vec<Step>, marker: RecoveryMarker) -> Result<Execution> {
+        self.session.schema_apply(steps, marker).await
+    }
 }
 
 struct QueryEdit {
@@ -156,6 +228,50 @@ struct QueryEdit {
 }
 
 impl SessionHandle {
+    /// Profile binding, if this is a structure-purpose session.
+    pub fn schema_binding(&self) -> Option<&SchemaBinding> {
+        self.schema.as_deref()
+    }
+
+    /// Read a driver-consistent snapshot without changing the active catalog.
+    pub async fn schema_snapshot(&self, target: SchemaTarget) -> Result<(Snapshot, u64)> {
+        let _guard = self.execution.lock().await;
+        let epoch = match &self.schema {
+            Some(binding) if binding.closed.load(Ordering::Acquire) => {
+                return Err(sqarvo_driver_api::schema::stale());
+            }
+            Some(binding) => binding.epoch(),
+            None => 0,
+        };
+        Ok((self.session.schema_snapshot(target).await?, epoch))
+    }
+
+    /// Enter the structure-purpose session without making it usable by general SQL RPCs.
+    pub async fn schema_lease(&self, generation: Option<u64>) -> Result<SchemaLease<'_>> {
+        let guard = self.execution.lock().await;
+        let binding = self.schema_binding().ok_or_else(|| {
+            Error::failed_precondition(
+                ErrorCode::SCHEMA_BLOCKED,
+                "A validated structure session is required",
+            )
+        })?;
+        if binding.closed.load(Ordering::Acquire)
+            || generation.is_some_and(|current| binding.epoch() != current)
+        {
+            return Err(sqarvo_driver_api::schema::stale());
+        }
+        if self.transaction_status().is_some() {
+            return Err(Error::failed_precondition(
+                ErrorCode::SCHEMA_BLOCKED,
+                "A transaction is open",
+            ));
+        }
+        Ok(SchemaLease {
+            _guard: guard,
+            session: self.session.as_ref(),
+        })
+    }
+
     /// 会话摘要快照（含当前事务）。
     #[must_use]
     pub fn summary(&self) -> SessionSummary {
@@ -368,7 +484,16 @@ impl SessionHandle {
     /// 因此这里直接调用驱动，不能转调 `execute_in_catalog`（会自重入死锁）。
     pub async fn set_catalog(&self, catalog: &str) -> Result<()> {
         let _guard = self.execution.lock().await;
+        if self
+            .schema_binding()
+            .is_some_and(|binding| binding.closed.load(Ordering::Acquire))
+        {
+            return Err(sqarvo_driver_api::schema::stale());
+        }
         self.session.use_catalog(catalog).await?;
+        if let Some(binding) = &self.schema {
+            binding.epoch.fetch_add(1, Ordering::AcqRel);
+        }
         self.edit_slot().take();
         Ok(())
     }
@@ -1161,6 +1286,7 @@ pub struct SessionManager {
     credentials: Arc<dyn CredentialStore>,
     sessions: RwLock<HashMap<ConnectionId, Arc<Session>>>,
     cleanup: Arc<CleanupCounters>,
+    schema_slots: Arc<Semaphore>,
 }
 
 impl SessionManager {
@@ -1189,6 +1315,7 @@ impl SessionManager {
             credentials,
             sessions: RwLock::new(HashMap::new()),
             cleanup: Arc::new(CleanupCounters::default()),
+            schema_slots: Arc::new(Semaphore::new(8)),
         }
     }
 
@@ -1223,6 +1350,37 @@ impl SessionManager {
             .write()
             .await
             .insert(summary.connection_id, entry);
+        Ok(summary)
+    }
+
+    /// Register a normal physical connection with a validated structure purpose.
+    pub async fn connect_schema(
+        &self,
+        display_name: String,
+        profile: ConnectionProfile,
+    ) -> Result<SessionSummary> {
+        let slot = Arc::clone(&self.schema_slots)
+            .try_acquire_owned()
+            .map_err(|_| {
+                Error::resource_exhausted(
+                    ErrorCode::SCHEMA_LIMIT,
+                    "The structure session limit was reached",
+                )
+            })?;
+        let mut entry = self
+            .open_session(display_name, profile.params.clone(), None)
+            .await?;
+        entry.schema = Some(Arc::new(SchemaBinding {
+            profile,
+            epoch: AtomicU64::new(0),
+            closed: AtomicBool::new(false),
+            _slot: slot,
+        }));
+        let summary = entry.summary.clone();
+        self.sessions
+            .write()
+            .await
+            .insert(summary.connection_id, Arc::new(entry));
         Ok(summary)
     }
 
@@ -1295,6 +1453,7 @@ impl SessionManager {
             summary,
             driver: Arc::from(session),
             ddl: ddl_preview.is_some(),
+            schema: None,
             execution: Arc::new(Mutex::new(())),
             query_edit: Arc::new(StdMutex::new(None)),
             transaction: Arc::new(StdMutex::new(None)),
@@ -1316,6 +1475,7 @@ impl SessionManager {
         };
         // 摘要先取：调用方需要知道「断开时关闭了什么事务」。
         let summary = session.snapshot();
+        let _structure = lock_structure_close(&session).await;
         release_session(&session, &self.cleanup, "Disconnect").await;
         session.driver.close().await?;
         Ok(summary)
@@ -1325,6 +1485,18 @@ impl SessionManager {
     ///
     /// 句柄内部持有会话级执行锁，用于保证同一会话单条在途语句。
     pub async fn acquire(&self, session_id: &SessionId) -> Result<SessionHandle> {
+        let handle = self.acquire_schema(session_id).await?;
+        if handle.schema.is_some() {
+            return Err(Error::failed_precondition(
+                ErrorCode::SCHEMA_BLOCKED,
+                "This session only permits structure management",
+            ));
+        }
+        Ok(handle)
+    }
+
+    /// Resolve a registered session for structure or connection lifecycle operations only.
+    pub async fn acquire_schema(&self, session_id: &SessionId) -> Result<SessionHandle> {
         let sessions = self.sessions.read().await;
         sessions
             .values()
@@ -1443,6 +1615,7 @@ impl SessionManager {
         for session in sessions {
             let cleanup = Arc::clone(&self.cleanup);
             tasks.push(tokio::spawn(async move {
+                let _structure = lock_structure_close(&session).await;
                 release_session(&session, &cleanup, "Backend exiting").await;
                 if let Err(error) = session.driver.close().await {
                     tracing::warn!(session = %session.summary.session_id, %error, "Failed to close the session");
@@ -1866,6 +2039,7 @@ mod tests {
             summary,
             session: Arc::clone(&counting) as Arc<dyn DriverSession>,
             ddl: false,
+            schema: None,
             execution: Arc::new(Mutex::new(())),
             query_edit: Arc::new(StdMutex::new(None)),
             transaction: Arc::new(StdMutex::new(None)),

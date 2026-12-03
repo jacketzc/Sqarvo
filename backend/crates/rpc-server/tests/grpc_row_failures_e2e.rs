@@ -312,6 +312,7 @@ async fn row_deleted_by_other_session_is_reported_and_not_overwritten() {
         "Connect(A)",
         connections
             .connect(ConnectRequest {
+                schema_binding: None,
                 params: Some(server.params()),
                 display_name: "session-a".to_owned(),
             })
@@ -321,6 +322,7 @@ async fn row_deleted_by_other_session_is_reported_and_not_overwritten() {
         "Connect(B)",
         connections
             .connect(ConnectRequest {
+                schema_binding: None,
                 params: Some(server.params()),
                 display_name: "session-b".to_owned(),
             })
@@ -498,6 +500,7 @@ async fn rows_affected_mismatch_is_reported_as_conflict() {
         "Connect",
         connections
             .connect(ConnectRequest {
+                schema_binding: None,
                 params: Some(server.params()),
                 display_name: "conflicts".to_owned(),
             })
@@ -507,6 +510,7 @@ async fn rows_affected_mismatch_is_reported_as_conflict() {
         "Connect(B)",
         connections
             .connect(ConnectRequest {
+                schema_binding: None,
                 params: Some(server.params()),
                 display_name: "conflicts-b".to_owned(),
             })
@@ -733,6 +737,7 @@ async fn mixed_batch_totals_include_conflict_rows() {
         "Connect",
         connections
             .connect(ConnectRequest {
+                schema_binding: None,
                 params: Some(server.params()),
                 display_name: "mixed-totals".to_owned(),
             })
@@ -827,6 +832,7 @@ async fn oversized_text_cell_is_truncated_and_rejected_on_write_back() {
         "Connect",
         connections
             .connect(ConnectRequest {
+                schema_binding: None,
                 params: Some(server.params()),
                 display_name: "truncation".to_owned(),
             })

@@ -2114,8 +2114,8 @@ kind `item` · status `active` · parent `object_tree.ctx_menu`
 
 - 样式：槽位 `overlay`；尺寸 `font_ui`
 - 无障碍：可访问名「查看 DDL / 复制名称 / 复制限定名称 / 复制 DDL / 刷新」
-- 同步：Linux done（test_39_object_commands.py 验证多选和过滤后的目标、剪贴板、真实 DDL、精确刷新与事务草稿保留。s25_mariadb_objects_probe.py 验证权限拒绝保留旧剪贴板。）
-- 实现备注：按稳定的档案、会话、库、Schema、种类和原始对象名派发。DDL 命令随能力开放，实际读取由数据库权限控制。批量复制仅使用 Objects 当前可见的已选行。限定名称按连接方言引用标识符。异步复制时验证捕获目标和最新复制动作，剪贴板超限时保留原值。新建、设计、重命名、删除等待 SchemaService 与设计工作区接入。
+- 同步：Linux done（test_39_object_commands.py 验证多选和过滤后的目标、剪贴板、真实 DDL、精确刷新与事务草稿保留。s25_mariadb_objects_probe.py 验证权限拒绝保留旧剪贴板。两组用例均在 S26 候选通过定向隔离回归。）
+- 实现备注：按稳定的档案、会话、库、Schema、种类和原始对象名派发。DDL 命令随能力开放，实际读取由数据库权限控制。批量复制仅使用 Objects 当前可见的已选行。限定名称按连接方言引用标识符。异步复制时验证捕获目标和最新复制动作，剪贴板超限时保留原值。S26 提供后端结构快照和正式计划。新建、设计、重命名与删除等待设计工作区、目标复核和提交确认接入。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
@@ -2191,8 +2191,8 @@ kind `container` · status `active` · parent `objects_page`
 - 样式：槽位 `workspace.content`；尺寸 `table_top_height`、`table_top_button`、`icon_box`、`table_top_padding`、`query_toolbar_item_gap`、`query_toolbar_icon_text_gap`、`table_tool_button_radius`
 - 无障碍：可访问名「对象操作」
 - 原生控件：gtk:GtkBox
-- 同步：Linux done（test_15_refresh_regressions.py::test_objects_filter_at_each_density_in_narrow_workspace，页首无重复标题，工具栏、刷新与列显隐可达。）
-- 实现备注：左侧从高频动作进入刷新和更多操作，右侧是列显隐和对象检索。弹性留白吸收宽度变化，检索框可在首选宽度与最小宽度间收缩。动作使用查询工具栏的中性按钮表面，图文间距和圆角沿用同一套度量。暂未提供的新建、设计、重命名和删除随 SchemaService 能力接入。
+- 同步：Linux done（test_15_refresh_regressions.py::test_objects_filter_at_each_density_in_narrow_workspace，页首无重复标题，工具栏、刷新与列显隐可达。S26 隔离 test_objects_reentry_reuses_list_and_f5_refreshes_external_ddl 复核实际列表刷新。）
+- 实现备注：左侧从高频动作进入刷新和更多操作，右侧是列显隐和对象检索。弹性留白吸收宽度变化，检索框可在首选宽度与最小宽度间收缩。动作使用查询工具栏的中性按钮表面，图文间距和圆角沿用同一套度量。S26 已提供后端 SchemaService。新建、设计、重命名和删除随设计工作区及正式提交确认接入，当前菜单仅展示已接通的对象命令。
 
 ### `objects_page.toolbar.refresh` 刷新对象范围
 

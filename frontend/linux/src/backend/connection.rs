@@ -667,6 +667,7 @@ impl BackendClient {
             .connection_service()
             .map_err(|error| Self::map_local(&error))?;
         let request = ConnectRequest {
+            schema_binding: None,
             params: Some(params),
             display_name: display_name.to_owned(),
         };

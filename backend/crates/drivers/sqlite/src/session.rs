@@ -13,6 +13,10 @@ use rusqlite::{Connection, InterruptHandle, OpenFlags, Rows, Statement};
 use sqarvo_common::{
     Error, ErrorCategory, ErrorCode, QueryId, Result, SessionId, StatementFailure, TransactionId,
 };
+use sqarvo_driver_api::ddl::{Change as DdlChange, Inspection as DdlInspection};
+use sqarvo_driver_api::schema::{
+    Execution, Outcome, RecoveryMarker, SchemaTarget, Snapshot, Step, StepResult, StepState,
+};
 use sqarvo_driver_api::{
     CatalogKind, Cell, ColumnDefault, ColumnMeta, ColumnType, DEFAULT_MAX_CELL_BYTES,
     DriverSession, ExecuteRequest, ExecutionStart, IsolationLevel, MULTI_STATEMENT_ROW_BUDGET,
@@ -88,9 +92,89 @@ enum Command {
         change: sqarvo_driver_api::ddl::Change,
         reply: oneshot::Sender<Result<sqarvo_driver_api::ddl::Inspection>>,
     },
+    Schema(SchemaCommand),
     Close {
         reply: oneshot::Sender<()>,
     },
+}
+
+enum SchemaCommand {
+    Read(SchemaTarget, oneshot::Sender<Result<Snapshot>>),
+    Inspect(DdlChange, oneshot::Sender<Result<DdlInspection>>),
+    Apply(
+        Vec<Step>,
+        RecoveryMarker,
+        oneshot::Sender<Result<Execution>>,
+    ),
+    Marker(oneshot::Sender<Result<RecoveryMarker>>),
+    Stopped(RecoveryMarker, oneshot::Sender<Result<bool>>),
+}
+
+impl SchemaCommand {
+    fn reject(self, error: Error) {
+        match self {
+            Self::Read(_, reply) => {
+                let _ = reply.send(Err(error));
+            }
+            Self::Inspect(_, reply) => {
+                let _ = reply.send(Err(error));
+            }
+            Self::Apply(_, _, reply) => {
+                let _ = reply.send(Err(error));
+            }
+            Self::Marker(reply) => {
+                let _ = reply.send(Err(error));
+            }
+            Self::Stopped(_, reply) => {
+                let _ = reply.send(Err(error));
+            }
+        }
+    }
+
+    fn run(self, connection: &Connection, session_id: SessionId, uses_file_uri: bool) {
+        match self {
+            Self::Read(target, reply) => {
+                if !reply.is_closed() {
+                    let _ = reply.send(crate::schema::read(connection, target, uses_file_uri));
+                }
+            }
+            Self::Inspect(change, reply) => {
+                if !reply.is_closed() {
+                    let _ = reply.send(crate::schema::inspect(connection, &change, uses_file_uri));
+                }
+            }
+            Self::Apply(steps, expected, reply) => {
+                // The command owns execution even if the reply receiver goes away.
+                let result = crate::schema::recovery_marker(connection, session_id, uses_file_uri)
+                    .and_then(|current| {
+                        crate::schema::apply(connection, &steps, &current, &expected, uses_file_uri)
+                    });
+                let _ = reply.send(result);
+            }
+            Self::Marker(reply) => {
+                let _ = reply.send(crate::schema::recovery_marker(
+                    connection,
+                    session_id,
+                    uses_file_uri,
+                ));
+            }
+            Self::Stopped(original, reply) => {
+                if !reply.is_closed() {
+                    let result =
+                        crate::schema::recovery_marker(connection, session_id, uses_file_uri)
+                            .and_then(|current| {
+                                crate::schema::recovery_stopped(
+                                    connection,
+                                    &current,
+                                    &original,
+                                    uses_file_uri,
+                                )
+                            });
+                    let _ = reply.send(result);
+                }
+            }
+        }
+    }
 }
 
 /// 事务在连接上的真实阶段。
@@ -163,6 +247,7 @@ impl SqliteSession {
         let join = std::thread::Builder::new()
             .name("sqarvo-sqlite".to_owned())
             .spawn(move || {
+                let uses_file_uri = path.starts_with("file:");
                 let connection = if existing {
                     let flags = if read_only {
                         OpenFlags::SQLITE_OPEN_READ_ONLY
@@ -186,7 +271,7 @@ impl SqliteSession {
                 if ready_sender.send(Ok(Arc::clone(&interrupt))).is_err() {
                     return;
                 }
-                run_connection(connection, receiver, thread_state);
+                run_connection(connection, receiver, thread_state, uses_file_uri);
             })
             .map_err(|error| {
                 Error::internal("Could not start SQLite session thread").with_source(error)
@@ -251,6 +336,18 @@ impl SqliteSession {
         wait.await.map_err(|_| Self::closed_error())?
     }
 
+    fn send_schema<T>(
+        &self,
+        command: impl FnOnce(oneshot::Sender<Result<T>>) -> SchemaCommand,
+    ) -> Result<oneshot::Receiver<Result<T>>> {
+        self.ensure_open()?;
+        let (reply, wait) = oneshot::channel();
+        self.sender
+            .send(Command::Schema(command(reply)))
+            .map_err(|_| Self::closed_error())?;
+        Ok(wait)
+    }
+
     fn closed_error() -> Error {
         Error::failed_precondition(SESSION_CLOSED, "Session closed")
     }
@@ -262,6 +359,7 @@ fn run_connection(
     connection: Connection,
     mut receiver: mpsc::UnboundedReceiver<Command>,
     state: Arc<QueryState>,
+    uses_file_uri: bool,
 ) {
     let mut transaction: Option<OpenTransaction> = None;
     loop {
@@ -316,6 +414,18 @@ fn run_connection(
             }
             Command::InspectDdl { change, reply } => {
                 let _ = reply.send(crate::ddl::inspect(&connection, &change));
+            }
+            Command::Schema(command) => {
+                if transaction.is_some() || !connection.is_autocommit() {
+                    command.reject(crate::schema::active_transaction());
+                    continue;
+                }
+                command.run(&connection, state.session_id, uses_file_uri);
+                if !connection.is_autocommit() {
+                    // An unconfirmed internal transaction must never become
+                    // the transaction of a later command on this actor.
+                    return;
+                }
             }
             Command::Metadata {
                 request,
@@ -878,6 +988,10 @@ fn serve_query(
                     "The current session already has an in-flight query",
                 )));
             }
+            Command::Schema(command) => command.reject(Error::failed_precondition(
+                SQLITE_QUERY_ACTIVE,
+                "Close the in-flight query before using the SQLite structure service",
+            )),
             Command::Metadata { reply, .. } => {
                 let _ = reply.send(Err(Error::failed_precondition(
                     SQLITE_QUERY_ACTIVE,
@@ -1203,6 +1317,10 @@ fn serve_script(
                     "The current session already has an in-flight query",
                 )));
             }
+            Command::Schema(command) => command.reject(Error::failed_precondition(
+                SQLITE_QUERY_ACTIVE,
+                "Close the in-flight query before using the SQLite structure service",
+            )),
             Command::Metadata { reply, .. } => {
                 let _ = reply.send(Err(Error::failed_precondition(
                     SQLITE_QUERY_ACTIVE,
@@ -1489,6 +1607,48 @@ fn prepare_error(error: rusqlite::Error) -> Error {
 impl DriverSession for SqliteSession {
     fn session_id(&self) -> SessionId {
         self.session_id
+    }
+
+    async fn schema_snapshot(&self, target: SchemaTarget) -> Result<Snapshot> {
+        self.send_schema(|reply| SchemaCommand::Read(target, reply))?
+            .await
+            .map_err(|_| Self::closed_error())?
+    }
+
+    async fn schema_inspect(&self, change: DdlChange) -> Result<DdlInspection> {
+        self.send_schema(|reply| SchemaCommand::Inspect(change, reply))?
+            .await
+            .map_err(|_| Self::closed_error())?
+    }
+
+    async fn schema_apply(&self, steps: Vec<Step>, marker: RecoveryMarker) -> Result<Execution> {
+        let step_count = steps.len();
+        let reply = self.send_schema(|reply| SchemaCommand::Apply(steps, marker, reply))?;
+        match reply.await {
+            Ok(result) => result,
+            Err(_) => Ok(Execution {
+                outcome: Outcome::Unknown,
+                steps: vec![
+                    StepResult {
+                        state: StepState::Unconfirmed,
+                        error: Some(SESSION_CLOSED.to_string()),
+                    };
+                    step_count
+                ],
+            }),
+        }
+    }
+
+    async fn schema_recovery_marker(&self) -> Result<RecoveryMarker> {
+        self.send_schema(SchemaCommand::Marker)?
+            .await
+            .map_err(|_| Self::closed_error())?
+    }
+
+    async fn schema_recovery_stopped(&self, marker: RecoveryMarker) -> Result<bool> {
+        self.send_schema(|reply| SchemaCommand::Stopped(marker, reply))?
+            .await
+            .map_err(|_| Self::closed_error())?
     }
 
     fn explain_format(&self) -> Option<sqarvo_driver_api::driver::ExplainFormat> {

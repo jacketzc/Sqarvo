@@ -22,6 +22,7 @@ mod ddl;
 mod driver;
 mod error;
 mod metadata;
+mod schema;
 mod session;
 mod sql;
 mod table_data;

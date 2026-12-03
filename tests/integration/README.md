@@ -145,3 +145,28 @@ cargo test --locked -p sqarvo-driver-sqlite --lib ddl
 在同样的隔离密钥环环境置 `SQARVO_MCP_DDL_GUARD_REJECTION_FIXTURE=1`，运行
 `cargo test --locked -p sqarvo-mcp --test shared_access ddl_mariadb_hidden_dependency`。
 测试结束丢弃夹具。MCP 工具测试中的合成数据库账户与权限仅用于该回环实例。
+
+### SchemaService 实库与重启
+
+使用本机回环的专用 MariaDB 11.8.6 测试实例，由本地管理员加载
+[`mariadb_s26_schema_fixture.sql`](mariadb_s26_schema_fixture.sql)，使两个规范测试库与合成账号独立于其他用例。
+以下以测试实例端口 55326、回执代理端口 55327 为例。
+
+```sh
+cargo test --locked --manifest-path backend/Cargo.toml -p sqarvo-rpc-server \
+  --test schema_contract --test grpc_schema_e2e
+SQARVO_S26_MARIADB_PORT=55326 cargo test --locked --manifest-path backend/Cargo.toml \
+  -p sqarvo-driver-mariadb --test schema_service
+cargo build --locked --manifest-path backend/Cargo.toml -p sqarvo-backend-service
+python3 tests/integration/mcp_mariadb_terminal_proxy.py --ddl --upstream-port 55326 --listen-port 55327
+```
+
+代理运行期间在独立终端执行。测试关闭并重新启动专用伴生进程，复用本次测试的私有本地数据目录。
+回执代理只丢弃合成表 `ddl_ack_unknown` 的成功应答。
+
+```sh
+SQARVO_SCHEMA_TEST_BACKEND="$PWD/backend/target/debug/sqarvo-backend" \
+  SQARVO_SCHEMA_MARIA_PORT=55326 SQARVO_SCHEMA_PROXY_PORT=55327 \
+  cargo test --locked --manifest-path backend/Cargo.toml -p sqarvo-rpc-server \
+  --test grpc_schema_e2e mariadb_real_partial_loss_and_process_restart_recovery -- --ignored
+```

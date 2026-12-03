@@ -259,6 +259,7 @@ where
         credential,
         profile,
         metadata,
+        schema,
         query,
         transaction,
         table_data,
@@ -283,6 +284,10 @@ where
         ))
         .add_service(MetadataServiceServer::with_interceptor(
             metadata,
+            interceptor.clone(),
+        ))
+        .add_service(crate::proto::services::v1::schema_service_server::SchemaServiceServer::with_interceptor(
+            schema,
             interceptor.clone(),
         ))
         .add_service(QueryServiceServer::with_interceptor(

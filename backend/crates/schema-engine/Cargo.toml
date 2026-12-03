@@ -1,0 +1,21 @@
+[package]
+name = "sqarvo-schema-engine"
+description = "Registered-session structure plans and durable DDL settlement"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sqarvo-common.workspace = true
+sqarvo-connection.workspace = true
+sqarvo-driver-api.workspace = true
+sqarvo-local-store.workspace = true
+tokio.workspace = true
+uuid.workspace = true
+
+[lints]
+workspace = true

@@ -101,13 +101,13 @@ style.metrics = ["table_top_height", "table_top_button", "icon_box", "table_top_
 a11y.name = "对象操作"
 impl_notes = [
   "左侧从高频动作进入刷新和更多操作，右侧是列显隐和对象检索。弹性留白吸收宽度变化，检索框可在首选宽度与最小宽度间收缩。",
-  "动作使用查询工具栏的中性按钮表面，图文间距和圆角沿用同一套度量。暂未提供的新建、设计、重命名和删除随 SchemaService 能力接入。",
+  "动作使用查询工具栏的中性按钮表面，图文间距和圆角沿用同一套度量。S26 已提供后端 SchemaService。新建、设计、重命名和删除随设计工作区及正式提交确认接入，当前菜单仅展示已接通的对象命令。",
 ]
 
 [component.sync.linux]
 state = "done"
 spec_hash = "5199e0947e3c"
-evidence = "test_15_refresh_regressions.py::test_objects_filter_at_each_density_in_narrow_workspace，页首无重复标题，工具栏、刷新与列显隐可达。"
+evidence = "test_15_refresh_regressions.py::test_objects_filter_at_each_density_in_narrow_workspace，页首无重复标题，工具栏、刷新与列显隐可达。S26 隔离 test_objects_reentry_reuses_list_and_f5_refreshes_external_ddl 复核实际列表刷新。"
 
 [[component]]
 id = "objects_page.toolbar.refresh"

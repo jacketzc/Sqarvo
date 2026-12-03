@@ -66,6 +66,7 @@ bash tests/integration/run_gtk_mcp_http.sh
 S25 对象分类用例使用独立的 55307 回环实例。用本地管理员在新夹具实例加载
 [`mariadb_s25_objects_fixture.sql`](../../integration/mariadb_s25_objects_fixture.sql)，再运行
 `scripts/run-ui-tests-isolated.sh tests/ui/linux/s25_mariadb_objects_probe.py`。
+可使用 `--s25-mariadb-port` 选择另一个已加载同一夹具的回环实例。
 两位合成账号分别验证真实函数、过程和触发器原文，以及能列出过程却无法读取其定义的权限状态。
 SQLite 触发器目录用例使用 `tests/ui/linux/test_39_object_categories.py`。
 
@@ -192,3 +193,10 @@ grep 本目录找现有用例，该端缺失覆盖时**先补用例再验收**�
 frontend/AGENTS §13）。
 
 HTTP E2E 中，复制场景验收 GDK 接受内容后的界面反馈；实际复制文本另由 GTK 单测断言。
+
+S23 MariaDB 查询结果编辑的显式用例 `s23_mariadb_result_edit_probe.py` 可接受
+`--s23-mariadb-fixture-marker` 指定另一个私有合成夹具配置。标记指向专用目录，目录内的
+`fixture.env` 记录回环端口和合成账号口令，可用 `SQARVO_S23_MARIADB_ADMIN_USER`
+指定 Unix socket 所用的本地管理账号。
+`server.sock` 指向同一实例。运行前用例从
+Unix socket 核对实际绑定地址和端口。
