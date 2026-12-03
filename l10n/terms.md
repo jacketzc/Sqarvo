@@ -340,3 +340,11 @@
 | 复制路径 | Copy Path | 沿用 S2 `dialogs.logs_copy_btn` |
 | 已复制 | Copied | 沿用 S2 `dialogs.logs_copied_tooltip`（标签态与 tooltip 同句） |
 | 关闭 | Close | 提示 / 完成对话框按钮 |
+
+## S27 表结构设计
+
+| 中文 | English | 备注 |
+|---|---|---|
+| 表结构设计器 | Table Designer | 设计工作区的可访问名称 |
+| 结构草稿 | Design Draft | 当前标签的本地结构编辑 |
+| 字段属性 | Field Properties | 字段网格下方的属性区 |

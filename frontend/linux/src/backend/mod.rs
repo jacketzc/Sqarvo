@@ -27,3 +27,5 @@ pub mod routing;
 pub mod supervisor;
 pub mod table;
 pub mod worker;
+
+pub(crate) mod schema;

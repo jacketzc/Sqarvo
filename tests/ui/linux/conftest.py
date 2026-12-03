@@ -46,6 +46,8 @@ def _atspi_usable():
 
 
 def pytest_addoption(parser):
+    parser.addoption("--s27-mariadb-fixture", default="/tmp/s27-mariadb/fixture.json",
+                     help="Private S27 fixture JSON with client, socket and loopback port")
     parser.addoption("--s25-mariadb-port", type=int, default=55307,
                      help="Loopback port of the disposable S25 fixture")
     parser.addoption("--s23-mariadb-fixture-marker", default="/tmp/sqarvo-s23-mariadb-run",

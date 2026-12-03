@@ -20,7 +20,7 @@ use tonic::transport::Channel;
 use crate::backend::client::{BackendClient, TokenInterceptor};
 use crate::backend::error::BackendError;
 use crate::proto::services::v1::{
-    ConnectRequest, ConnectionParams, SessionSummary, StoreCredentialRequest,
+    ConnectRequest, ConnectionParams, SchemaSessionBinding, SessionSummary, StoreCredentialRequest,
     TestConnectionRequest, TlsMode as ProtoTlsMode,
     connection_service_client::ConnectionServiceClient,
     credential_service_client::CredentialServiceClient,
@@ -663,11 +663,21 @@ impl BackendClient {
         params: ConnectionParams,
         display_name: &str,
     ) -> Result<SessionOpen, ConnectionFailure> {
+        self.connect_bound_database(params, display_name, None)
+            .await
+    }
+
+    pub(crate) async fn connect_bound_database(
+        &self,
+        params: ConnectionParams,
+        display_name: &str,
+        schema_binding: Option<SchemaSessionBinding>,
+    ) -> Result<SessionOpen, ConnectionFailure> {
         let mut client: ConnectionClient = self
             .connection_service()
             .map_err(|error| Self::map_local(&error))?;
         let request = ConnectRequest {
-            schema_binding: None,
+            schema_binding,
             params: Some(params),
             display_name: display_name.to_owned(),
         };

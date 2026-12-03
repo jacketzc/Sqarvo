@@ -53,5 +53,11 @@
     <file alias="actions/sqarvo-phase3-focus-results-16-symbolic.svg">icons/sqarvo-phase3-focus-results-16-symbolic.svg</file>
     <file alias="actions/sqarvo-phase3-focus-results-20-symbolic.svg">icons/sqarvo-phase3-focus-results-20-symbolic.svg</file>
     <file alias="actions/sqarvo-phase3-focus-results-24-symbolic.svg">icons/sqarvo-phase3-focus-results-24-symbolic.svg</file>
+    <file alias="actions/sqarvo-phase3-object-create-16-symbolic.svg">icons/sqarvo-phase3-object-create-16-symbolic.svg</file>
+    <file alias="actions/sqarvo-phase3-object-create-20-symbolic.svg">icons/sqarvo-phase3-object-create-20-symbolic.svg</file>
+    <file alias="actions/sqarvo-phase3-object-create-24-symbolic.svg">icons/sqarvo-phase3-object-create-24-symbolic.svg</file>
+    <file alias="actions/sqarvo-phase3-object-design-16-symbolic.svg">icons/sqarvo-phase3-object-design-16-symbolic.svg</file>
+    <file alias="actions/sqarvo-phase3-object-design-20-symbolic.svg">icons/sqarvo-phase3-object-design-20-symbolic.svg</file>
+    <file alias="actions/sqarvo-phase3-object-design-24-symbolic.svg">icons/sqarvo-phase3-object-design-24-symbolic.svg</file>
   </gresource>
 </gresources>

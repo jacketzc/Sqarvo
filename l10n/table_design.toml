@@ -1,0 +1,461 @@
+[[entry]]
+key = "table_design.workspace"
+zh = "表结构设计器"
+en = "Table Designer"
+status = "done"
+
+[[entry]]
+key = "table_design.field_grid"
+zh = "字段网格"
+en = "Fields Grid"
+status = "done"
+
+[[entry]]
+key = "table_design.field_actions"
+zh = "字段操作"
+en = "Field Actions"
+status = "done"
+
+[[entry]]
+key = "table_design.table_name"
+zh = "表名称"
+en = "Table Name"
+status = "done"
+
+[[entry]]
+key = "table_design.fields"
+zh = "字段"
+en = "Fields"
+status = "done"
+
+[[entry]]
+key = "table_design.add"
+zh = "添加字段"
+en = "Add Field"
+status = "done"
+
+[[entry]]
+key = "table_design.remove"
+zh = "移除字段"
+en = "Remove Field"
+status = "done"
+
+[[entry]]
+key = "table_design.move_up"
+zh = "上移字段"
+en = "Move Field Up"
+status = "done"
+
+[[entry]]
+key = "table_design.move_down"
+zh = "下移字段"
+en = "Move Field Down"
+status = "done"
+
+[[entry]]
+key = "table_design.undo"
+zh = "撤销设计编辑"
+en = "Undo Design Edit"
+status = "done"
+
+[[entry]]
+key = "table_design.loading"
+zh = "正在读取表结构…"
+en = "Loading table structure…"
+status = "done"
+
+[[entry]]
+key = "table_design.empty"
+zh = "尚无字段"
+en = "No fields"
+status = "done"
+
+[[entry]]
+key = "table_design.clean"
+zh = "结构草稿"
+en = "Design Draft"
+status = "done"
+
+[[entry]]
+key = "table_design.dirty"
+zh = "未保存草稿"
+en = "Unsaved Draft"
+status = "done"
+
+[[entry]]
+key = "table_design.read_only"
+zh = "当前结构只读"
+en = "Table structure is read-only"
+status = "done"
+
+[[entry]]
+key = "table_design.disconnected"
+zh = "结构会话已断开"
+en = "Structure session disconnected"
+status = "done"
+
+[[entry]]
+key = "table_design.failed"
+zh = "无法读取表结构"
+en = "Unable to read table structure"
+status = "done"
+
+[[entry]]
+key = "table_design.select_field"
+zh = "选择字段进行编辑"
+en = "Select a field to edit"
+status = "done"
+
+[[entry]]
+key = "table_design.protected"
+zh = "此字段或顺序受到保护"
+en = "This field or position is protected"
+status = "done"
+
+[[entry]]
+key = "table_design.no_undo"
+zh = "没有可撤销的更改"
+en = "No edits to undo"
+status = "done"
+
+[[entry]]
+key = "table_design.edge"
+zh = "字段已在此方向的边界"
+en = "Field is already at this end"
+status = "done"
+
+[[entry]]
+key = "table_design.limit"
+zh = "当前无法添加字段"
+en = "Cannot add a field"
+status = "done"
+
+[[entry]]
+key = "table_design.inline_name"
+zh = "编辑字段名称"
+en = "Edit Field Name"
+status = "done"
+
+[[entry]]
+key = "table_design.field_name"
+zh = "名称"
+en = "Name"
+status = "done"
+
+[[entry]]
+key = "table_design.field_type"
+zh = "数据类型"
+en = "Data Type"
+status = "done"
+
+[[entry]]
+key = "table_design.field_pk"
+zh = "主键"
+en = "Primary Key"
+status = "done"
+
+[[entry]]
+key = "table_design.field_not_null"
+zh = "非空"
+en = "Not Null"
+status = "done"
+
+[[entry]]
+key = "table_design.field_identity"
+zh = "自增"
+en = "Auto Increment"
+status = "done"
+
+[[entry]]
+key = "table_design.field_default"
+zh = "默认值"
+en = "Default"
+status = "done"
+
+[[entry]]
+key = "table_design.field_index"
+zh = "#"
+en = "#"
+status = "done"
+
+[[entry]]
+key = "table_design.unknown"
+zh = "未知"
+en = "Unknown"
+status = "done"
+
+[[entry]]
+key = "table_design.yes"
+zh = "是"
+en = "Yes"
+status = "done"
+
+[[entry]]
+key = "table_design.no"
+zh = "否"
+en = "No"
+status = "done"
+
+[[entry]]
+key = "table_design.retry"
+zh = "重试读取结构"
+en = "Retry Reading Structure"
+status = "done"
+
+[[entry]]
+key = "table_design.cancelled"
+zh = "已取消读取表结构"
+en = "Table structure read cancelled"
+status = "done"
+
+[[entry]]
+key = "table_design.field_properties"
+zh = "字段属性"
+en = "Field Properties"
+status = "done"
+
+[[entry]]
+key = "table_design.field_length"
+zh = "长度"
+en = "Length"
+status = "done"
+
+[[entry]]
+key = "table_design.field_precision"
+zh = "精度"
+en = "Precision"
+status = "done"
+
+[[entry]]
+key = "table_design.field_scale"
+zh = "小数位"
+en = "Scale"
+status = "done"
+
+[[entry]]
+key = "table_design.field_charset"
+zh = "字符集"
+en = "Character Set"
+status = "done"
+
+[[entry]]
+key = "table_design.field_collation"
+zh = "排序规则"
+en = "Collation"
+status = "done"
+
+[[entry]]
+key = "table_design.field_comment"
+zh = "备注"
+en = "Comment"
+status = "done"
+
+[[entry]]
+key = "table_design.field_generated"
+zh = "生成表达式"
+en = "Generation Expression"
+status = "done"
+
+[[entry]]
+key = "table_design.field_native"
+zh = "原生属性"
+en = "Native Attributes"
+status = "done"
+
+[[entry]]
+key = "table_design.field_locked"
+zh = "保留原定义，此字段只读"
+en = "Original definition retained. This field is read-only."
+status = "done"
+
+[[entry]]
+key = "table_design.field_no_selection"
+zh = "选择字段以查看属性"
+en = "Select a field to view its properties"
+status = "done"
+
+[[entry]]
+key = "table_design.default_absent"
+zh = "无默认值"
+en = "No Default"
+status = "done"
+
+[[entry]]
+key = "table_design.default_null"
+zh = "NULL"
+en = "NULL"
+status = "done"
+
+[[entry]]
+key = "table_design.default_constant"
+zh = "常量"
+en = "Constant"
+status = "done"
+
+[[entry]]
+key = "table_design.default_expression"
+zh = "表达式"
+en = "Expression"
+status = "done"
+
+[[entry]]
+key = "table_design.default_unknown"
+zh = "未知"
+en = "Unknown"
+status = "done"
+
+[[entry]]
+key = "table_design.default_native"
+zh = "原生默认值"
+en = "Native Default"
+status = "done"
+
+[[entry]]
+key = "table_design.default_value"
+zh = "默认值内容"
+en = "Default Value"
+status = "done"
+
+[[entry]]
+key = "table_design.literal_text"
+zh = "文本"
+en = "Text"
+status = "done"
+
+[[entry]]
+key = "table_design.literal_integer"
+zh = "整数"
+en = "Integer"
+status = "done"
+
+[[entry]]
+key = "table_design.literal_decimal"
+zh = "小数"
+en = "Decimal"
+status = "done"
+
+[[entry]]
+key = "table_design.literal_boolean"
+zh = "布尔"
+en = "Boolean"
+status = "done"
+
+[[entry]]
+key = "table_design.literal_kind"
+zh = "常量类型"
+en = "Constant Type"
+status = "done"
+
+[[entry]]
+key = "table_design.literal_false"
+zh = "假"
+en = "False"
+status = "done"
+
+[[entry]]
+key = "table_design.literal_true"
+zh = "真"
+en = "True"
+status = "done"
+
+[[entry]]
+key = "table_design.error_read_only"
+zh = "此结构或属性为只读"
+en = "This structure or property is read-only"
+status = "done"
+
+[[entry]]
+key = "table_design.error_stale"
+zh = "字段已变更，请重新选择"
+en = "The field changed. Select it again."
+status = "done"
+
+[[entry]]
+key = "table_design.error_invalid"
+zh = "输入无效"
+en = "Invalid value"
+status = "done"
+
+[[entry]]
+key = "table_design.error_duplicate"
+zh = "字段名称重复"
+en = "Field name already exists"
+status = "done"
+
+[[entry]]
+key = "table_design.error_limit"
+zh = "已达到结构草稿上限"
+en = "Structure draft limit reached"
+status = "done"
+
+[[entry]]
+key = "table_design.new_table"
+zh = "新建表"
+en = "New Table"
+status = "done"
+
+[[entry]]
+key = "table_design.design_table"
+zh = "设计表"
+en = "Design Table"
+status = "done"
+
+[[entry]]
+key = "table_design.tab_type"
+zh = "设计"
+en = "Design"
+status = "done"
+
+[[entry]]
+key = "table_design.title"
+zh = "{name} · 设计"
+en = "{name} · Design"
+status = "done"
+
+[[entry]]
+key = "table_design.read_busy"
+zh = "结构读取繁忙，请重试"
+en = "Structure reads are busy. Try again."
+status = "done"
+
+[[entry]]
+key = "table_design.read_timeout"
+zh = "结构读取超时"
+en = "Structure read timed out"
+status = "done"
+
+[[entry]]
+key = "table_design.rpc_failed"
+zh = "结构读取失败（{code}）"
+en = "Structure read failed ({code})"
+status = "done"
+
+[[entry]]
+key = "table_design.context_changed"
+zh = "连接档案或浏览会话已变化，当前草稿已保留。"
+en = "The connection profile or browse session changed. The draft was kept."
+status = "done"
+
+[[entry]]
+key = "table_design.missing_table"
+zh = "此表已不存在"
+en = "The table no longer exists"
+status = "done"
+
+[[entry]]
+key = "table_design.close_body"
+zh = "“{title}”含未保存的结构草稿。关闭会丢弃本地更改。"
+en = "“{title}” has unsaved structure edits. Closing discards these local changes."
+status = "done"
+
+[[entry]]
+key = "table_design.close_window"
+zh = "关闭将丢弃以下标签的本地结构草稿：{titles}"
+en = "Closing discards the local structure drafts in these tabs: {titles}"
+status = "done"
+
+[[entry]]
+key = "table_design.default_origin_unknown"
+zh = "默认值声明来源未知"
+en = "Default declaration origin is unknown"
+status = "done"

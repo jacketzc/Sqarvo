@@ -56,6 +56,17 @@ fn uuid(value: &str) -> Result<Uuid, Status> {
 
 #[tonic::async_trait]
 impl pb::schema_service_server::SchemaService for SchemaServiceImpl {
+    async fn get_field_capabilities(
+        &self,
+        request: Request<pb::GetFieldCapabilitiesRequest>,
+    ) -> Result<Response<pb::SchemaFieldCapabilities>, Status> {
+        let session = self.session(&request.into_inner().session_id).await?;
+        let capabilities = session
+            .schema_field_capabilities()
+            .ok_or_else(|| to_status(model::unsupported()))?;
+        Ok(Response::new(field_capabilities(capabilities)))
+    }
+
     async fn read_snapshot(
         &self,
         request: Request<pb::ReadSnapshotRequest>,
@@ -68,7 +79,28 @@ impl pb::schema_service_server::SchemaService for SchemaServiceImpl {
             .read(&session, request_target)
             .await
             .map_err(to_status)?;
-        Ok(Response::new(snapshot_response(id, snapshot, fingerprint)))
+        let capabilities = session.schema_field_capabilities().map(|mut caps| {
+            caps.read_only |= !snapshot.exists
+                || snapshot.target.kind != model::SchemaKind::Table
+                || snapshot.coverage.get("columns") != Some(&model::Availability::Available)
+                || snapshot.coverage.get("native_definition")
+                    != Some(&model::Availability::Available)
+                || snapshot
+                    .actions
+                    .values()
+                    .any(|value| *value == model::Availability::PermissionDenied)
+                || snapshot
+                    .coverage
+                    .get("field_editing")
+                    .is_some_and(|value| *value != model::Availability::Available);
+            field_capabilities(caps)
+        });
+        Ok(Response::new(snapshot_response(
+            id,
+            snapshot,
+            fingerprint,
+            capabilities,
+        )))
     }
 
     async fn preview_plan(
@@ -238,13 +270,52 @@ fn availability(value: model::Availability) -> i32 {
     value as i32
 }
 
+fn field_capabilities(capabilities: model::FieldCapabilities) -> pb::SchemaFieldCapabilities {
+    fn strings(values: &[&str]) -> Vec<String> {
+        values.iter().map(|value| (*value).to_owned()).collect()
+    }
+
+    pb::SchemaFieldCapabilities {
+        read_only: capabilities.read_only,
+        editable_properties: strings(capabilities.properties),
+        types: capabilities
+            .types
+            .into_iter()
+            .map(|field| {
+                use ddl::ColumnType as T;
+                use pb::SchemaType as P;
+                let kind = match field.kind {
+                    T::Integer => P::Integer,
+                    T::Bigint => P::Bigint,
+                    T::Varchar(_) => P::Varchar,
+                    T::Text => P::Text,
+                    T::Decimal { .. } => P::Decimal,
+                    T::Boolean => P::Boolean,
+                    T::Date => P::Date,
+                    T::Datetime => P::Datetime,
+                    T::Timestamp => P::Timestamp,
+                    T::Blob => P::Blob,
+                };
+                pb::SchemaFieldType {
+                    kind: kind as i32,
+                    name: field.name.into(),
+                    aliases: strings(field.aliases),
+                    editable_properties: strings(field.properties),
+                }
+            })
+            .collect(),
+    }
+}
+
 fn snapshot_response(
     id: Uuid,
     snapshot: model::Snapshot,
     fingerprint: String,
+    field_capabilities: Option<pb::SchemaFieldCapabilities>,
 ) -> pb::ReadSnapshotResponse {
     pb::ReadSnapshotResponse {
         snapshot_id: id.to_string(),
+        field_capabilities,
         target: Some(target(snapshot.target)),
         fingerprint,
         exists: snapshot.exists,

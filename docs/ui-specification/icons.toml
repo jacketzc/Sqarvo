@@ -270,3 +270,13 @@ linux = "sqarvo-txn-commit-symbolic"
 [[icon]]
 id = "transaction.rollback"
 linux = "sqarvo-txn-rollback-symbolic"
+
+[[icon]]
+id = "objects.create"
+linux = "sqarvo-phase3-object-create-16-symbolic"
+note = "Phase3 正式符号图形，设计工作区沿用。"
+
+[[icon]]
+id = "objects.design"
+linux = "sqarvo-phase3-object-design-16-symbolic"
+note = "Phase3 正式符号图形，设计工作区沿用。"

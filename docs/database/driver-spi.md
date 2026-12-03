@@ -249,6 +249,12 @@ pub struct Ddl {
 `NOT_IMPLEMENTED` 表示当前阶段尚未实现，`PERMISSION_DENIED` 表示已观察到的权限限制，
 `UNKNOWN` 表示缺少安全证据。字段组与单动作分别报告。最终写入由数据库和驱动复核裁决。
 
+S27 的 `schema_table_design` 表示驱动通过 `DriverSession::schema_field_capabilities` 提供本地字段
+草稿描述。驱动返回规范类型、可识别的原生别名及每种类型的属性，已有表还以实际快照标明只读和
+字段保护。SQLite 保留 rowid 别名、AUTOINCREMENT 以及生成列原文。MariaDB 提供适用的自增、
+字符集、排序规则和备注，依据实际对象权限及元数据覆盖决定已有表能否起草。本地字段描述与正式
+DDL 动作矩阵独立。
+
 ## 事务实现现状（v0.2.1）
 
 两个内置驱动都通过会话自己的连接实现显式事务，`TransactionService` 已接线（不再返回

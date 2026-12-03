@@ -45,6 +45,7 @@ mod startup;
 mod statements;
 mod submit_batch;
 mod table_data;
+mod table_design;
 mod tabs;
 mod theme;
 mod tree;

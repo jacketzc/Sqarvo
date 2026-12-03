@@ -67,6 +67,9 @@
 标签 ↔ 会话的模型见 [ADR 0021](../decisions/0021-workspace-tab-session.md)，`Objects` 固定页宽度在
 [metrics.toml](metrics.toml)（`objects_min_width`）。本节不再维护第二份行为描述。
 
+表结构设计标签按中性动作行、表名称、字段区排列。表名称行先为标签文字预留空间，其余宽度由
+名称输入框与右对齐的库或 Schema 名按一比三分配。字段区使用纵向 GtkPaned，上方为可滚动字段网格与字段操作，下方为可滚动属性。交互见 [表结构设计器登记](components/table_design.toml)。
+
 ## 4. 对象树
 
 见 [`components/object_tree.toml`](components/object_tree.toml)。侧栏宽度的算术在本文

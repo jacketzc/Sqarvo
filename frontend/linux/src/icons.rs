@@ -66,6 +66,19 @@ pub(crate) fn detail_toggle(tier: layout::Tier) -> &'static str {
     }
 }
 
+pub(crate) const OBJECT_CREATE: [&str; 3] = [
+    "sqarvo-phase3-object-create-16-symbolic",
+    "sqarvo-phase3-object-create-20-symbolic",
+    "sqarvo-phase3-object-create-24-symbolic",
+];
+pub(crate) fn object_design(tier: layout::Tier) -> &'static str {
+    match tier {
+        layout::Tier::Compact => "sqarvo-phase3-object-design-16-symbolic",
+        layout::Tier::Comfortable => "sqarvo-phase3-object-design-20-symbolic",
+        layout::Tier::Large => "sqarvo-phase3-object-design-24-symbolic",
+    }
+}
+
 pub(crate) const QUERY_LAYOUT_SPLIT: [&str; 3] = [
     "sqarvo-phase3-layout-split-16-symbolic",
     "sqarvo-phase3-layout-split-20-symbolic",

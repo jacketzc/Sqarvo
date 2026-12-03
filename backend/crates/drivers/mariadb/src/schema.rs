@@ -360,7 +360,7 @@ async fn create_settings(
     Ok(Some(schema::hash(settings.mode.as_bytes())))
 }
 
-async fn create_privilege(conn: &mut Conn, target: &SchemaTarget) -> Result<Availability> {
+async fn privilege(conn: &mut Conn, target: &SchemaTarget, action: &str) -> Result<Availability> {
     let (account, role): (String, Option<String>) = conn
         .query_first("SELECT CURRENT_USER(), CURRENT_ROLE()")
         .await
@@ -373,31 +373,34 @@ async fn create_privilege(conn: &mut Conn, target: &SchemaTarget) -> Result<Avai
         return Ok(Availability::Unknown);
     }
     let grantee = format!("'{user}'@'{host}'");
-    let can_create: Option<bool> = conn
+    let has_privilege: Option<bool> = conn
         .exec_first(
             "SELECT EXISTS (
                SELECT 1 FROM information_schema.USER_PRIVILEGES
-                WHERE BINARY GRANTEE = ? AND PRIVILEGE_TYPE = 'CREATE'
+                WHERE BINARY GRANTEE = ? AND PRIVILEGE_TYPE = ?
                UNION ALL
                SELECT 1 FROM information_schema.SCHEMA_PRIVILEGES
-                WHERE BINARY GRANTEE = ? AND PRIVILEGE_TYPE = 'CREATE' AND BINARY TABLE_SCHEMA = ?
+                WHERE BINARY GRANTEE = ? AND PRIVILEGE_TYPE = ? AND BINARY TABLE_SCHEMA = ?
                UNION ALL
                SELECT 1 FROM information_schema.TABLE_PRIVILEGES
-                WHERE BINARY GRANTEE = ? AND PRIVILEGE_TYPE = 'CREATE'
+                WHERE BINARY GRANTEE = ? AND PRIVILEGE_TYPE = ?
                   AND BINARY TABLE_SCHEMA = ? AND BINARY TABLE_NAME = ?
              )",
             (
                 &grantee,
+                action,
                 &grantee,
+                action,
                 &target.catalog,
                 &grantee,
+                action,
                 &target.catalog,
                 &target.name,
             ),
         )
         .await
         .map_err(map)?;
-    Ok(match (can_create, role) {
+    Ok(match (has_privilege, role) {
         (Some(true), _) => Availability::Available,
         (Some(false), None) => Availability::PermissionDenied,
         _ => Availability::Unknown,
@@ -435,7 +438,7 @@ async fn absence(
     let availability = match create_settings(conn, &snapshot.target, settings).await? {
         Some(context) => {
             snapshot.concurrency = Some(context);
-            create_privilege(conn, &snapshot.target).await?
+            privilege(conn, &snapshot.target, "CREATE").await?
         }
         None => Availability::Unknown,
     };
@@ -548,6 +551,10 @@ async fn read_locked(conn: &mut Conn, target: SchemaTarget, complete: bool) -> R
     }
     if snapshot.target.kind == SchemaKind::Table {
         read_table_details(conn, &mut snapshot, &mut budget).await?;
+        let availability = privilege(conn, &snapshot.target, "ALTER").await?;
+        snapshot
+            .coverage
+            .insert("field_editing".into(), availability);
     } else {
         read_view_options(conn, &mut snapshot, &mut budget).await?;
     }
@@ -580,6 +587,30 @@ async fn read_columns(
         .await?
         .iter()
         .map(|row| {
+            let mut properties = properties(
+                row,
+                &[
+                    ("DATA_TYPE", "data_type"),
+                    ("CHARACTER_MAXIMUM_LENGTH", "character_length"),
+                    ("NUMERIC_PRECISION", "numeric_precision"),
+                    ("NUMERIC_SCALE", "numeric_scale"),
+                    ("DATETIME_PRECISION", "datetime_precision"),
+                    ("CHARACTER_SET_NAME", "character_set"),
+                    ("COLLATION_NAME", "collation"),
+                    ("COLUMN_COMMENT", "comment"),
+                    ("EXTRA", "extra"),
+                    ("IS_GENERATED", "is_generated"),
+                    ("GENERATION_EXPRESSION", "generation_expression"),
+                ],
+            )?;
+            let extra = value::<String>(row, "EXTRA")?;
+            let identity = extra.eq_ignore_ascii_case("auto_increment");
+            let generated = value::<String>(row, "IS_GENERATED")? != "NEVER";
+            properties.insert(
+                "design_locked".into(),
+                (generated || (!extra.is_empty() && !identity)).to_string(),
+            );
+            properties.insert("identity".into(), identity.to_string());
             Ok(SchemaColumn {
                 name: value(row, "COLUMN_NAME")?,
                 declared_type: value(row, "COLUMN_TYPE")?,
@@ -592,22 +623,7 @@ async fn read_columns(
                     value(row, "COLUMN_DEFAULT")?,
                     value::<String>(row, "IS_GENERATED")? == "ALWAYS",
                 ),
-                properties: properties(
-                    row,
-                    &[
-                        ("DATA_TYPE", "data_type"),
-                        ("CHARACTER_MAXIMUM_LENGTH", "character_length"),
-                        ("NUMERIC_PRECISION", "numeric_precision"),
-                        ("NUMERIC_SCALE", "numeric_scale"),
-                        ("DATETIME_PRECISION", "datetime_precision"),
-                        ("CHARACTER_SET_NAME", "character_set"),
-                        ("COLLATION_NAME", "collation"),
-                        ("COLUMN_COMMENT", "comment"),
-                        ("EXTRA", "extra"),
-                        ("IS_GENERATED", "is_generated"),
-                        ("GENERATION_EXPRESSION", "generation_expression"),
-                    ],
-                )?,
+                properties,
             })
         })
         .collect()

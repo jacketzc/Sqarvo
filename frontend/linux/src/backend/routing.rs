@@ -22,6 +22,8 @@ pub enum Channel {
     Objects,
     /// 查询标签。
     Query,
+    /// Table structure workspace.
+    Design,
     /// 表数据标签。
     Table,
 }
@@ -34,6 +36,7 @@ impl Channel {
             Self::Objects => "Objects",
             Self::Query => "查询",
             Self::Table => "表数据",
+            Self::Design => "表设计",
         }
     }
 }

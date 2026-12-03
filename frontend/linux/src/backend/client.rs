@@ -293,6 +293,21 @@ impl BackendClient {
         ))
     }
 
+    pub(crate) fn schema_service(
+        &self,
+    ) -> Result<
+        crate::proto::services::v1::schema_service_client::SchemaServiceClient<
+            InterceptedService<Channel, TokenInterceptor>,
+        >,
+        BackendError,
+    > {
+        let interceptor = TokenInterceptor::new(&self.token)?;
+        Ok(crate::proto::services::v1::schema_service_client::SchemaServiceClient::with_interceptor(
+            self.channel.clone(),
+            interceptor,
+        ))
+    }
+
     /// 带 token 认证的共享档案客户端。
     pub fn profile_service(
         &self,

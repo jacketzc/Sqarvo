@@ -12,6 +12,7 @@ service SchemaService {
   rpc ListUnsettledOperations(ListUnsettledOperationsRequest) returns (ListUnsettledOperationsResponse);
   rpc InspectRecovery(GetOperationRequest) returns (InspectRecoveryResponse);
   rpc ResolveRecovery(ResolveRecoveryRequest) returns (SchemaOperation);
+  rpc GetFieldCapabilities(GetFieldCapabilitiesRequest) returns (SchemaFieldCapabilities);
 }
 
 message SchemaSessionBinding {
@@ -114,6 +115,8 @@ message ReadSnapshotResponse {
   optional string native_definition = 11;
   map<string, SchemaAvailability> coverage = 12;
   map<string, SchemaAvailability> actions = 13;
+  // Controls available for local drafts. Independent of executable DDL actions.
+  SchemaFieldCapabilities field_capabilities = 14;
 }
 
 enum SchemaType {
@@ -128,6 +131,24 @@ enum SchemaType {
   SCHEMA_TYPE_DATETIME = 8;
   SCHEMA_TYPE_TIMESTAMP = 9;
   SCHEMA_TYPE_BLOB = 10;
+}
+
+message GetFieldCapabilitiesRequest {
+  // Registered browse or structure session; this call creates no session.
+  string session_id = 1;
+}
+
+message SchemaFieldType {
+  SchemaType kind = 1;
+  string name = 2;
+  repeated string aliases = 3;
+  repeated string editable_properties = 4;
+}
+
+message SchemaFieldCapabilities {
+  repeated SchemaFieldType types = 1;
+  repeated string editable_properties = 2;
+  bool read_only = 3;
 }
 
 message SchemaLiteral {

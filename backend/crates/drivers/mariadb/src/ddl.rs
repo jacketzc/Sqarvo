@@ -17,6 +17,59 @@ pub(crate) fn syntax() -> Syntax {
     }
 }
 
+pub(crate) fn field_capabilities(read_only: bool) -> sqarvo_driver_api::schema::FieldCapabilities {
+    use sqarvo_driver_api::schema::{FieldCapabilities, FieldType};
+
+    let text_properties: &'static [&str] = &["character_set", "collation"];
+    let text_parameters: &'static [&str] = &["length", "character_set", "collation"];
+    let types: [(ColumnType, &'static str, &'static [&str], &'static [&str]); 10] = [
+        (ColumnType::Integer, "INT", &["INTEGER"], &["identity"]),
+        (ColumnType::Bigint, "BIGINT", &[], &["identity"]),
+        (ColumnType::Varchar(1), "VARCHAR", &[], text_parameters),
+        (ColumnType::Text, "TEXT", &[], text_properties),
+        (
+            ColumnType::Decimal {
+                precision: 1,
+                scale: 0,
+            },
+            "DECIMAL",
+            &[],
+            &["precision", "scale"],
+        ),
+        (ColumnType::Boolean, "BOOLEAN", &[], &[]),
+        (ColumnType::Date, "DATE", &[], &[]),
+        (ColumnType::Datetime, "DATETIME", &[], &[]),
+        (ColumnType::Timestamp, "TIMESTAMP", &[], &[]),
+        (ColumnType::Blob, "BLOB", &[], &[]),
+    ];
+    FieldCapabilities {
+        types: types
+            .into_iter()
+            .map(|(kind, name, aliases, properties)| FieldType {
+                kind,
+                name,
+                aliases,
+                properties,
+            })
+            .collect(),
+        properties: &[
+            "name",
+            "primary_key",
+            "nullable",
+            "default",
+            "default_expression",
+            "length",
+            "precision",
+            "scale",
+            "collation",
+            "character_set",
+            "comment",
+            "identity",
+        ],
+        read_only,
+    }
+}
+
 fn column_type(kind: &ColumnType) -> String {
     match kind {
         ColumnType::Integer => "INT".into(),

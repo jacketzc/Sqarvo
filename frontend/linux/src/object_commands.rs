@@ -1,4 +1,4 @@
-//! Read-only object commands shared by the navigation tree and the fixed Objects page.
+//! Object commands shared by the navigation tree and the fixed Objects page.
 
 use std::borrow::Cow;
 use std::cell::Cell;
@@ -22,6 +22,8 @@ use crate::workspace_context::object_scope;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Command {
     Open,
+    NewTable,
+    DesignTable,
     ViewDdl,
     CopyName,
     CopyQualifiedName,
@@ -33,6 +35,8 @@ impl Command {
     pub(crate) fn label(self) -> &'static str {
         l10n::t(match self {
             Self::Open => "object_tree.ctx_menu_open",
+            Self::NewTable => "table_design.new_table",
+            Self::DesignTable => "table_design.design_table",
             Self::ViewDdl => "object_tree.ctx_menu_view_ddl",
             Self::CopyName => "object_tree.ctx_menu_copy_name",
             Self::CopyQualifiedName => "object_tree.ctx_menu_copy_qualified_name",
@@ -44,6 +48,8 @@ impl Command {
     fn id(self) -> &'static str {
         match self {
             Self::Open => "open-object",
+            Self::NewTable => "new-table",
+            Self::DesignTable => "design-table",
             Self::ViewDdl => "view-object-ddl",
             Self::CopyName => "copy-object-name",
             Self::CopyQualifiedName => "copy-object-qualified-name",
@@ -172,9 +178,27 @@ impl Commands {
         Some(Owner { profile, revision })
     }
 
+    fn design_supported(&self, scope: &ObjectRef, kinds: &[ObjectKind]) -> bool {
+        kinds.contains(&ObjectKind::Table)
+            && self
+                .registry
+                .upgrade()
+                .and_then(|registry| registry.capabilities_for_session(&scope.session_id))
+                .is_some_and(|names| names.iter().any(|name| name == "schema_table_design"))
+    }
+
+    pub(crate) fn can_create_draft(&self, scope: &ObjectRef, kinds: &[ObjectKind]) -> bool {
+        self.design_supported(scope, kinds)
+    }
+
     fn supported(&self, command: Command, target: &Target) -> bool {
         match command {
             Command::Open => target.single_kind().is_some_and(is_browsable),
+            Command::NewTable => self.design_supported(&target.scope, &target.kinds),
+            Command::DesignTable => {
+                target.single_kind() == Some(ObjectKind::Table)
+                    && self.design_supported(&target.scope, &target.kinds)
+            }
             Command::ViewDdl | Command::CopyDdl => target.single_kind().is_some_and(|kind| {
                 self.registry
                     .upgrade()
@@ -191,11 +215,13 @@ impl Commands {
         let target = Rc::new(target);
         [
             Command::Open,
+            Command::DesignTable,
             Command::ViewDdl,
             Command::CopyName,
             Command::CopyQualifiedName,
             Command::CopyDdl,
             Command::Refresh,
+            Command::NewTable,
         ]
         .into_iter()
         .filter(|&command| self.supported(command, &target))
@@ -244,6 +270,22 @@ impl Commands {
             return;
         }
         match command {
+            Command::NewTable | Command::DesignTable => {
+                let (Some(owner), Some(tabs)) = (owner, self.tabs.upgrade()) else {
+                    return;
+                };
+                let existing = command == Command::DesignTable;
+                let reference = if existing {
+                    &target.objects[0]
+                } else {
+                    &target.scope
+                };
+                if let Err(message) =
+                    tabs.open_design(&owner.profile, owner.revision, reference, existing)
+                {
+                    self.hint(&message);
+                }
+            }
             Command::Open => {
                 let reference = target.objects[0].clone();
                 let Some(tabs) = self.tabs.upgrade() else {

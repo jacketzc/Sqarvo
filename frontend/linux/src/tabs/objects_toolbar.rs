@@ -9,8 +9,11 @@ use crate::object_commands::Command;
 
 pub(super) struct ObjectsToolbar {
     pub(super) root: gtk::Box,
+    pub(super) new_table: gtk::Button,
     pub(super) refresh: gtk::Button,
     pub(super) more: gtk::MenuButton,
+    new_icon: gtk::Image,
+    new_content: gtk::Box,
     refresh_icon: gtk::Image,
     refresh_content: gtk::Box,
     more_icon: gtk::Image,
@@ -26,6 +29,18 @@ impl ObjectsToolbar {
         root.update_property(&[gtk::accessible::Property::Label(l10n::t(
             "objects_page.toolbar",
         ))]);
+
+        let new_label = Command::NewTable.label();
+        let new_icon = gtk::Image::new();
+        let new_content = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        new_content.append(&new_icon);
+        new_content.append(&gtk::Label::new(Some(new_label)));
+        let new_table = gtk::Button::builder().child(&new_content).build();
+        new_table.update_property(&[gtk::accessible::Property::Label(new_label)]);
+
+        new_table.set_valign(gtk::Align::Center);
+        new_table.add_css_class("query-control");
+        new_table.set_visible(false);
 
         let refresh_name = Command::Refresh.label();
         let refresh_icon = gtk::Image::from_icon_name(icons::REFRESH_PAGE);
@@ -53,6 +68,7 @@ impl ObjectsToolbar {
         // the last allocated search width back into window measurement.
         let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         spacer.set_hexpand(true);
+        root.append(&new_table);
         root.append(&refresh);
         root.append(&more);
         root.append(&spacer);
@@ -61,6 +77,9 @@ impl ObjectsToolbar {
 
         let toolbar = Self {
             root,
+            new_table,
+            new_icon,
+            new_content,
             refresh,
             more,
             refresh_icon,
@@ -72,6 +91,9 @@ impl ObjectsToolbar {
     }
 
     pub(super) fn apply_metrics(&self, tier: Tier, metrics: &Metrics) {
+        icons::apply_query_layout_icon(&self.new_icon, icons::OBJECT_CREATE);
+        self.new_content
+            .set_spacing(metrics.query_toolbar_icon_text_gap);
         self.root.set_height_request(metrics.table_top_height);
         self.root.set_spacing(metrics.query_toolbar_item_gap);
         self.refresh_content

@@ -200,3 +200,13 @@ S23 MariaDB 查询结果编辑的显式用例 `s23_mariadb_result_edit_probe.py`
 指定 Unix socket 所用的本地管理账号。
 `server.sock` 指向同一实例。运行前用例从
 Unix socket 核对实际绑定地址和端口。
+
+
+## S27 表结构设计器
+
+`scripts/run-ui-tests-isolated.sh tests/ui/linux/test_40_table_design.py tests/ui/linux/test_41_design_workspace_lease.py tests/ui/linux/test_41_table_design_properties.py`
+验证 SQLite 快照与草稿编辑、关闭、实际会话额度和重绑保护。MariaDB 用同一入口显式执行
+`tests/ui/linux/s27_mariadb_designer_probe.py`。在专用回环实例加载
+[合成夹具](../../integration/mariadb_s27_designer_fixture.sql)，用 `--s27-mariadb-fixture`
+传入私有 JSON，字段为 `client`（MariaDB CLI 的绝对路径）、`socket`（专用实例管理员 Unix socket）
+和 `port`（回环端口）。用例先核对实例监听范围，再通过独立客户端回读真实结构。

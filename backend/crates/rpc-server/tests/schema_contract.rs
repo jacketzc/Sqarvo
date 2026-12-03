@@ -31,6 +31,7 @@ fn schema_contract_is_additive_and_apply_has_no_sql_field() {
             "ListUnsettledOperations",
             "InspectRecovery",
             "ResolveRecovery",
+            "GetFieldCapabilities",
         ]
     );
     assert!(
@@ -42,6 +43,18 @@ fn schema_contract_is_additive_and_apply_has_no_sql_field() {
     assert_eq!(
         service.method[2].output_type(),
         ".sqarvo.services.v1.SchemaOperation"
+    );
+
+    let snapshot = file
+        .message_type
+        .iter()
+        .find(|msg| msg.name() == "ReadSnapshotResponse")
+        .unwrap();
+    let capabilities = snapshot.field.last().unwrap();
+    assert_eq!(capabilities.number(), 14);
+    assert_eq!(
+        capabilities.type_name(),
+        ".sqarvo.services.v1.SchemaFieldCapabilities"
     );
 
     let apply = file

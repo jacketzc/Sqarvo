@@ -78,7 +78,7 @@ style.tokens = ["window_fg_color", "accent_bg_color", "sqarvo_navigation_fill", 
 style.icon = ["tab.unsaved"]
 style.states = { hover = "window_fg_color", selected = "window_fg_color", active = "sqarvo_overlay" }
 impl_notes = [
-  "业务类型图标与未保存标记分别来自页面图标和原生 indicator。未保存状态来自 SQL、表数据及查询结果编辑，执行 SQL 或失败的保存不会清除编辑标记。",
+  "业务类型图标与未保存标记分别来自页面图标和原生 indicator。未保存状态来自 SQL、表数据、查询结果编辑及结构草稿，执行 SQL 或失败的保存不会清除编辑标记。",
   "原生标签在可访问名称和 Tooltip 暴露完整名称。右键菜单捕获实例 ID，关闭活动标签按 MRU 恢复，缺少有效历史时首先尝试右邻。",
 ]
 
@@ -91,7 +91,7 @@ source = "src/tabs.rs:1372、src/tabs.rs:2184、src/tabs.rs:2300、src/tabs.rs:2
 [[component.interaction]]
 trigger = "load"
 precondition = "当前页面的关闭请求已经过保护流程并确认销毁"
-result = "销毁该页面的工作区记录并收起筛选面板，释放其独占会话（Cancel 在途查询 → Close 游标 → Disconnect），会话名额在释放得到确认后更新。"
+result = "销毁该页面的工作区记录并收起筛选面板，释放其独占会话（Cancel 在途查询 → Close 游标 → Disconnect），会话名额在释放得到确认后更新。纯草稿没有待释放的会话。"
 source = "src/tabs.rs::TabSet::finish_approved_close、src/tabs.rs::TabSet::on_page_detached"
 
 [[component.interaction]]
@@ -102,8 +102,8 @@ source = "src/tabs/strip_input.rs"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "4eb722adc786"
-evidence = "test_19_workspace_tabs.py 验证两标签轻微移动仍单击、短水平移动启动拖拽后才换位、三标签及溢出排序、越界和 Escape 恢复、固定 Objects、零业务请求与零原生摘页。取消后可激活、执行和关闭。原生宽度分配限制见 tabs.strip。"
+spec_hash = "695053a29075"
+evidence = "test_19_workspace_tabs.py 验证两标签轻微移动仍单击、短水平移动启动拖拽后才换位、三标签及溢出排序、越界和 Escape 恢复、固定 Objects、零业务请求与零原生摘页。取消后可激活、执行和关闭。原生宽度分配限制见 tabs.strip。 test_40_table_design.py 验证结构草稿脏标、标签名称、关闭与 MRU。"
 
 [[component]]
 id = "tabs.strip.tab.table"
@@ -1175,7 +1175,8 @@ a11y.name = "关闭标签？"
 style.slot = "dialogs"
 style.metrics = ["badge_min_height"]
 impl_notes = [
-  "在有未保存 SQL、脏行、待提交结果、活动事务或执行中的查询时出现；默认响应与关闭响应都是「取消」（关闭窗口的叉不会变成放弃）。",
+  "结构草稿使用相同关闭守卫，提供放弃与取消响应。",
+  "在有未保存 SQL、结构草稿、脏行、待提交结果、活动事务或执行中的查询时出现；默认响应与关闭响应都是「取消」（关闭窗口的叉不会变成放弃）。",
   "正文列出关闭的实际影响；未绑定 SQL 的放弃确认只说明将丢失草稿。",
   "被 `close-page` 信号拦下的那次关闭必须由 `close_page_finish(page, confirm)` 收尾：不回话页面会停在「正在关闭」，之后再点关闭毫无反应。",
   "按钮的破坏性 / 建议档：放弃（或回滚）是破坏性、保存是建议、取消是默认；数据页只有事务没有脏行时只给「回滚事务并关闭」+「取消」。",
@@ -1185,12 +1186,12 @@ impl_notes = [
 trigger = "load"
 precondition = "关闭有需要保护的内容或活动会话操作的标签"
 result = "标题「关闭标签？」。查询页列出未保存 SQL、结果更改、事务和执行影响，提供取消与放弃。表数据页有未确认输入时明确列出并给取消与放弃。已确认草稿及事务使用原有确认分支。"
-source = "src/tabs.rs:256、src/tabs.rs:2729"
+source = "src/tabs.rs::TabSet::close_workspace_prompt"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "5ce70be4f3b7"
-evidence = "隔离 test_unconfirmed_input_guards_and_two_table_tabs 真实 Ctrl+W 显示未确认输入，取消后输入保留并可再关闭。test_review_combined_close_keeps_sql_and_result_edits 复验原有 SQL 保护。"
+spec_hash = "1ebecdad4ace"
+evidence = "隔离 test_unconfirmed_input_guards_and_two_table_tabs 真实 Ctrl+W 显示未确认输入，取消后输入保留并可再关闭。test_review_combined_close_keeps_sql_and_result_edits 复验原有 SQL 保护。 test_40_table_design.py 验证结构草稿取消保留，放弃才关闭。"
 
 [[component]]
 id = "tabs.close_dialog.discard"

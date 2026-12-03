@@ -304,6 +304,25 @@ async fn sqlite_schema_auth_preview_apply_and_atomicity() {
     );
 
     let ordinary = client.open(&profile, None).await.unwrap().session_id;
+    let capabilities = client
+        .schema()
+        .get_field_capabilities(p::GetFieldCapabilitiesRequest {
+            session_id: ordinary.clone(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(!capabilities.read_only);
+    assert!(
+        capabilities
+            .editable_properties
+            .contains(&"collation".to_owned())
+    );
+    assert!(
+        !capabilities
+            .editable_properties
+            .contains(&"character_set".to_owned())
+    );
     let flags = client.snapshot(&ordinary, "main", "indexed").await;
     assert_eq!(
         flags.actions["add_column"],
@@ -322,6 +341,8 @@ async fn sqlite_schema_auth_preview_apply_and_atomicity() {
 
     let original = client.snapshot(&session, "main", "indexed").await;
     assert_eq!(original.primary_key, ["id"]);
+    assert_eq!(original.columns[0].properties["identity_alias"], "true");
+    assert_eq!(original.field_capabilities.as_ref(), Some(&capabilities));
     assert!(
         original
             .native_definition

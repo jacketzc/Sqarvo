@@ -70,6 +70,7 @@ impl SqliteDriver {
                     metadata_functions: false,
                     metadata_procedures: false,
                     metadata_triggers: true,
+                    schema_table_design: true,
                 },
             },
         }

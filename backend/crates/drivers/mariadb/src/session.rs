@@ -2183,6 +2183,10 @@ impl DriverSession for MariaDbSession {
         wait.await.map_err(|_| Self::closed_error())?
     }
 
+    fn schema_field_capabilities(&self) -> Option<sqarvo_driver_api::schema::FieldCapabilities> {
+        Some(crate::ddl::field_capabilities(false))
+    }
+
     async fn schema_snapshot(
         &self,
         target: sqarvo_driver_api::schema::SchemaTarget,

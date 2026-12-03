@@ -99,6 +99,7 @@ fn additional_fields<'a>(names: impl Iterator<Item = &'a NameParts> + Clone) -> 
 impl TabKind {
     pub(super) fn type_name(&self) -> &'static str {
         match self {
+            Self::Design { .. } => l10n::t("table_design.tab_type"),
             Self::Table { .. } => l10n::t("tabs.tab_type_table"),
             Self::Query { .. } => l10n::t("tabs.tab_type_query"),
             Self::Objects => "Objects",
@@ -108,7 +109,8 @@ impl TabKind {
 
 impl TabHandle {
     pub(super) fn has_unsaved_changes(&self) -> bool {
-        self.has_unsaved_sql()
+        self.has_unsaved_design()
+            || self.has_unsaved_sql()
             || self
                 .sql
                 .as_ref()
@@ -123,9 +125,13 @@ impl TabHandle {
 impl TabSet {
     pub(super) fn refresh_tab_names(&self) {
         let mut groups: HashMap<String, Vec<(Rc<TabHandle>, NameParts)>> = HashMap::new();
-        for tab in self.tabs().into_iter().filter(|tab| tab.kind.has_session()) {
+        for tab in self
+            .tabs()
+            .into_iter()
+            .filter(|tab| !matches!(tab.kind, TabKind::Objects))
+        {
             let (catalog, schema) = match &tab.kind {
-                TabKind::Table { resource, .. } => (
+                TabKind::Table { resource, .. } | TabKind::Design { resource, .. } => (
                     resource.object.catalog.clone(),
                     resource.object.schema.clone(),
                 ),
@@ -139,7 +145,7 @@ impl TabSet {
                 }
                 TabKind::Objects => unreachable!("fixed page is excluded above"),
             };
-            let raw = tab.kind.raw_name();
+            let raw = tab.raw_title();
             let key = tab.bound_connection();
             let connection = if key.is_empty() {
                 String::new()

@@ -75,6 +75,8 @@ pub struct Capabilities {
     pub metadata_procedures: bool,
     /// List triggers by catalog and read their native definitions.
     pub metadata_triggers: bool,
+    /// Reports local table-design field capabilities via `SchemaService`.
+    pub schema_table_design: bool,
 }
 
 impl Capabilities {
@@ -132,6 +134,9 @@ impl Capabilities {
         }
         if self.metadata_triggers {
             names.push("metadata_triggers");
+        }
+        if self.schema_table_design {
+            names.push("schema_table_design");
         }
         names
     }

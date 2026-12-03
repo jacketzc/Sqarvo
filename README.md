@@ -54,6 +54,8 @@ and the [retirement decision](docs/decisions/0043-frontend-platform-scope.md).
 
 Table grids support TSV copy and staged paste. Select a cell or a rectangle, then use Ctrl+C or Ctrl+V. Review multi-cell pastes before staging and use Ctrl+Z to undo one local operation. Right-click a row number to copy complete rows, including hidden fields.
 
+In the Objects page, choose **New Table** or open a table’s context menu and choose **Design Table**. The designer opens in its own tab, where you can edit fields and undo changes. Draft changes stay local to the tab.
+
 ## Repository layout
 
 ```text

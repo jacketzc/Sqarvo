@@ -186,6 +186,10 @@ pub struct TabSessionOpened {
 /// 处理完即丢弃，不会被存进任何长期结构。
 #[derive(Debug)]
 pub enum Command {
+    ReadSchema {
+        read: super::schema::Read,
+        reply: tokio::sync::oneshot::Sender<Result<super::schema::Response, String>>,
+    },
     EditorMetadata {
         tab_id: String,
         session_id: String,
@@ -226,6 +230,7 @@ pub enum Command {
         params: Box<ConnectionParams>,
         /// 会话显示名（日志与诊断用）。
         display_name: String,
+        schema_binding: Option<crate::proto::services::v1::SchemaSessionBinding>,
     },
     /// 关闭标签会话：尽力取消在途查询 / 批次，再 `Disconnect`。
     CloseTabSession {
@@ -1163,6 +1168,7 @@ impl WorkerHandle {
         attempt: u64,
         params: ConnectionParams,
         display_name: &str,
+        schema_binding: Option<crate::proto::services::v1::SchemaSessionBinding>,
     ) -> bool {
         self.commands
             .send(Command::OpenTabSession {
@@ -1170,8 +1176,22 @@ impl WorkerHandle {
                 attempt,
                 params: Box::new(params),
                 display_name: display_name.to_owned(),
+                schema_binding,
             })
             .is_ok()
+    }
+
+    pub(crate) async fn read_schema(
+        &self,
+        read: super::schema::Read,
+    ) -> Result<super::schema::Response, String> {
+        let (reply, receive) = tokio::sync::oneshot::channel();
+        self.commands
+            .send(Command::ReadSchema { read, reply })
+            .map_err(|_| crate::l10n::t("table_design.disconnected").to_owned())?;
+        receive
+            .await
+            .map_err(|_| crate::l10n::t("table_design.disconnected").to_owned())?
     }
 
     /// 释放标签会话（未提交事务由服务端回滚）。
@@ -1762,6 +1782,7 @@ async fn worker_loop(
                         attempt,
                         params,
                         display_name,
+                        schema_binding,
                     } => {
                         if tabs.contains_key(&tab_id) || closing_connects.contains_key(&tab_id) {
                             eprintln!("[tabs] 标签 {tab_id} 已有会话，忽略重复建立");
@@ -1771,7 +1792,7 @@ async fn worker_loop(
                         slots.open(&tab_id);
                         let fingerprint = session_fingerprint(&params);
                         // 同参数且还没被领养：直接把那条会话交给这个标签。
-                        if let Some(adopt) = pooled.take_if(|pooled| pooled.fingerprint == fingerprint) {
+                        if let Some(adopt) = pooled.take_if(|pooled| schema_binding.is_none() && pooled.fingerprint == fingerprint) {
                             eprintln!(
                                 "[tabs] 标签 {tab_id} 领养「保存并连接」的会话 {}",
                                 short_session(&adopt.session_id)
@@ -1833,7 +1854,7 @@ async fn worker_loop(
                         tokio::spawn(async move {
                             let started = Instant::now();
                             let result = client
-                                .connect_database(*params, &display_name)
+                                .connect_bound_database(*params, &display_name, schema_binding)
                                 .await
                                 .map(|opened| ConnectedTab {
                                     connection_id: opened.connection_id,
@@ -2137,6 +2158,27 @@ async fn worker_loop(
                         }
                         request_cursor_close(session.as_ref().map(|session| &session.client),
                             &tab_id, query, &commands_tx);
+                    }
+                    Command::ReadSchema { read, mut reply } => {
+                        static LIMIT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+                        let Ok(permit) = LIMIT.try_acquire() else {
+                            let _ = reply.send(Err(crate::l10n::t("table_design.read_busy").to_owned()));
+                            continue;
+                        };
+                        let Some(active) = session.as_ref() else { continue };
+                        if let super::schema::Read::Snapshot { tab_id, request } = &read
+                            && !tabs.get(tab_id).is_some_and(|tab| tab.is_ready() && tab.session_id == request.session_id)
+                        {
+                            continue;
+                        }
+                        let client = active.client.clone();
+                        tokio::spawn(async move {
+                            let _permit = permit;
+                            tokio::select! {
+                                () = reply.closed() => (),
+                                result = super::schema::read(&client, read) => { let _ = reply.send(result); }
+                            }
+                        });
                     }
                     Command::EditorMetadata { tab_id, session_id, catalog, scope, mut reply } => {
                         static LIMIT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);

@@ -216,6 +216,7 @@ struct QueryState {
 ///
 /// 连接、语句与游标都由专用线程持有；异步侧只通过 channel 发送命令。
 pub struct SqliteSession {
+    read_only: bool,
     session_id: SessionId,
     sender: mpsc::UnboundedSender<Command>,
     closed: AtomicBool,
@@ -282,6 +283,7 @@ impl SqliteSession {
         })??;
 
         Ok(Self {
+            read_only,
             session_id,
             sender,
             closed: AtomicBool::new(false),
@@ -1607,6 +1609,10 @@ fn prepare_error(error: rusqlite::Error) -> Error {
 impl DriverSession for SqliteSession {
     fn session_id(&self) -> SessionId {
         self.session_id
+    }
+
+    fn schema_field_capabilities(&self) -> Option<sqarvo_driver_api::schema::FieldCapabilities> {
+        Some(crate::ddl::field_capabilities(self.read_only))
     }
 
     async fn schema_snapshot(&self, target: SchemaTarget) -> Result<Snapshot> {

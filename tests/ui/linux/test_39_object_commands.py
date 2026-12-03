@@ -135,9 +135,9 @@ def test_object_reads_preserve_related_transaction_and_draft(ui_instance):
             button=3, what="活动事务中对象菜单仍可读取")
         menu = menu[0]
         labels = {A.nm(item) for item in A.query(menu, role_in=("menu item",))}
-        expect({"查看 DDL", "复制名称", "刷新"} <= labels
-               and not {"新建", "设计", "删除", "重命名"} & labels,
-               "对象菜单只开放当前已实现的读取命令", labels)
+        expect({"查看 DDL", "复制名称", "刷新", "设计表"} <= labels
+               and not {"保存设计", "删除", "重命名"} & labels,
+               "活动事务保留读取与本地设计命令", labels)
         A.mouse_click(A.find_one(menu, role_in=("menu item",), name="复制名称"))
         A.wait_until(lambda: _clipboard_text() == "edit_grid", 10, "活动事务中仍可复制名称")
         before = _submit_count(inst, "objects.nodes")

@@ -477,7 +477,7 @@ kind = "item"
 a11y.name = "断开连接"
 status = "active"
 style.metrics = ["font_ui"]
-impl_notes = ["只关闭该连接的浏览会话（树 / 搜索 / DDL）；数据页用另一条会话，已加载数据仍可查看；其它连接的浏览会话不受影响。"]
+impl_notes = ["关闭该连接的浏览会话（树 / 搜索 / DDL）。设计工作区释放依赖此浏览身份的结构会话，并保留冻结草稿。数据页使用另一条会话，已加载数据仍可查看。"]
 
 [[component.interaction]]
 trigger = "click"
@@ -488,7 +488,7 @@ source = "src/tree.rs:3305、src/ui.rs:2954"
 [component.sync.linux]
 state = "done"
 spec_hash = "9ea91c17c175"
-evidence = "tests/ui/linux/test_05_disconnect.py::test_menu_driven_active_disconnect：隔离 X11 真实右击、菜单和确认、未连接后双击复连；tests/ui/linux/test_16_workspace_context.py::test_navigation_target_and_clear_selection：独立查询会话断开后实际执行 SQL。"
+evidence = "tests/ui/linux/test_05_disconnect.py::test_menu_driven_active_disconnect：隔离 X11 真实右击、菜单和确认、未连接后双击复连；tests/ui/linux/test_16_workspace_context.py::test_navigation_target_and_clear_selection：独立查询会话断开后实际执行 SQL。 test_41_design_workspace_lease.py 验证断开冻结结构草稿，复连后以新会话读原表。"
 
 [[component]]
 id = "object_tree.ctx_menu.refresh_connection"
@@ -599,13 +599,13 @@ impl_notes = [
 [[component.interaction]]
 trigger = "click"
 precondition = "连接已连接"
-result = "取消：什么都不做；「关闭并编辑」：复核原浏览会话，会话失效时提示，仍有效时关闭确认时捕获并且仍属于该连接的标签（正文列出将放弃的未保存 SQL 与未提交更改）→ 断开连接 → 打开已预填的「编辑连接」对话框"
+result = "取消：什么都不做；「关闭并编辑」：复核原浏览会话，会话失效时提示，仍有效时关闭确认时捕获并且仍属于该连接的标签（正文列出将放弃的未保存 SQL、结构草稿与未提交更改）→ 断开连接 → 打开已预填的「编辑连接」对话框"
 source = "src/ui.rs:3781、src/tabs.rs:2921"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "36ec3ad270e1"
-evidence = "tests/ui/linux/results/run.3jtK5EPM/report.json：已连接档案编辑确认列出待放弃 SQL；取消保留 SQL，确认后进入原档案编辑。"
+spec_hash = "5d248f1d2c3c"
+evidence = "tests/ui/linux/results/run.3jtK5EPM/report.json：已连接档案编辑确认列出待放弃 SQL；取消保留 SQL，确认后进入原档案编辑。 test_41_design_workspace_lease.py 验证档案编辑列出结构草稿，取消保留原字段。"
 
 [[component]]
 id = "object_tree.ctx_menu.delete_connection"
@@ -815,25 +815,25 @@ parent = "object_tree.ctx_menu"
 display_name = "公共对象命令"
 kind = "item"
 status = "active"
-a11y.name = "查看 DDL / 复制名称 / 复制限定名称 / 复制 DDL / 刷新"
+a11y.name = "设计表 / 新建表 / 查看 DDL / 复制名称 / 复制限定名称 / 复制 DDL / 刷新"
 style.slot = "overlay"
 style.metrics = ["font_ui"]
 impl_notes = [
   "按稳定的档案、会话、库、Schema、种类和原始对象名派发。DDL 命令随能力开放，实际读取由数据库权限控制。",
   "批量复制仅使用 Objects 当前可见的已选行。限定名称按连接方言引用标识符。异步复制时验证捕获目标和最新复制动作，剪贴板超限时保留原值。",
-  "S26 提供后端结构快照和正式计划。新建、设计、重命名与删除等待设计工作区、目标复核和提交确认接入。"
+  "设计表与新建表进入独立的本地设计工作区。只有声明表设计能力的表或 Tables 分组提供相应操作。"
 ]
 
 [[component.interaction]]
 trigger = "click"
 precondition = "对象身份仍有效；查看 DDL 或复制 DDL 需要单一对象及读取能力"
-result = "复制真实名称或 DDL，打开只读 DDL 对话框，或刷新该范围的 Objects、已展开树分类和相关 Inspector。实际权限拒绝保留原有剪贴板。"
+result = "复制真实名称或 DDL，打开只读 DDL 对话框，或刷新该范围的 Objects、已展开树分类和相关 Inspector。实际权限拒绝保留原有剪贴板。表设计命令打开或复用独立设计标签。"
 source = "src/object_commands.rs::Commands::execute"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "58af497902a3"
-evidence = "test_39_object_commands.py 验证多选和过滤后的目标、剪贴板、真实 DDL、精确刷新与事务草稿保留。s25_mariadb_objects_probe.py 验证权限拒绝保留旧剪贴板。两组用例均在 S26 候选通过定向隔离回归。"
+spec_hash = "0ac2a714206c"
+evidence = "test_39_object_commands.py 验证多选和过滤后的目标、剪贴板、真实 DDL、精确刷新与事务草稿保留。s25_mariadb_objects_probe.py 验证权限拒绝保留旧剪贴板。两组用例均在 S26 候选通过定向隔离回归。 test_40_table_design.py 验证树菜单与 Objects 行菜单进入并复用同一设计标签。"
 
 [[component]]
 id = "object_tree.ctx_menu.commands.ddl"

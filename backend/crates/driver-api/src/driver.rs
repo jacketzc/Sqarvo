@@ -397,6 +397,11 @@ pub enum ExplainFormat {
 /// - 不支持的能力使用默认实现返回 `capability.unsupported`，驱动必须按能力描述符如实声明。
 #[async_trait]
 pub trait DriverSession: Send + Sync {
+    /// Describe supported local field drafts for the physical driver's dialect.
+    fn schema_field_capabilities(&self) -> Option<crate::schema::FieldCapabilities> {
+        None
+    }
+
     /// Read one bounded structure on the current physical session.
     async fn schema_snapshot(
         &self,

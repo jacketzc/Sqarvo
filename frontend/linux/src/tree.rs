@@ -4180,6 +4180,15 @@ impl TreePanel {
     }
 
     fn object_command_target(row: &Row) -> Option<crate::object_commands::Target> {
+        if let Row::Group(group) = row
+            && group.group == KindGroup::Tables
+        {
+            return Some(crate::object_commands::Target {
+                scope: group.parent.clone(),
+                kinds: vec![ObjectKind::Table],
+                objects: Vec::new(),
+            });
+        }
         let Row::Object(node) = row else { return None };
         if !crate::backend::metadata::ddl_supported(node.kind) {
             return None;
@@ -4221,7 +4230,7 @@ impl TreePanel {
             let (owner, path) = (Rc::clone(&owner), Rc::clone(&path));
             let started = self.path_request_stamps(&path);
             let search_generation = self.search_generation.get();
-            entries.extend(commands.entries(
+            let menu_entries = commands.entries(
                 target,
                 Rc::new(move || {
                     panel.upgrade().is_some_and(|panel| {
@@ -4230,7 +4239,12 @@ impl TreePanel {
                             && panel.path_request_stamps(&path) == started
                     })
                 }),
-            ));
+            );
+            // The group already has its original refresh command.
+            entries.extend(menu_entries.into_iter().filter(|entry| {
+                !matches!(row, Row::Group(_))
+                    || entry.label == crate::object_commands::Command::NewTable.label()
+            }));
         }
         entries.extend(Self::menu_items(&row).into_iter().map(|item| {
             let label = item.label();

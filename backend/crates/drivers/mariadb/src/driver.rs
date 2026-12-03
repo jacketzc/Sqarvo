@@ -76,6 +76,7 @@ impl MariaDbDriver {
                     metadata_functions: true,
                     metadata_procedures: true,
                     metadata_triggers: true,
+                    schema_table_design: true,
                 },
             },
         }

@@ -233,6 +233,13 @@ impl SessionHandle {
         self.schema.as_deref()
     }
 
+    /// Describe local field drafts using the same registered physical session.
+    pub fn schema_field_capabilities(
+        &self,
+    ) -> Option<sqarvo_driver_api::schema::FieldCapabilities> {
+        self.session.schema_field_capabilities()
+    }
+
     /// Read a driver-consistent snapshot without changing the active catalog.
     pub async fn schema_snapshot(&self, target: SchemaTarget) -> Result<(Snapshot, u64)> {
         let _guard = self.execution.lock().await;

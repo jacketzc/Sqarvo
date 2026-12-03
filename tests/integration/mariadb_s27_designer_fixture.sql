@@ -1,0 +1,16 @@
+CREATE DATABASE IF NOT EXISTS s27_design CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci;
+CREATE USER IF NOT EXISTS 's27_designer'@'127.0.0.1' IDENTIFIED BY 's27_fixture_only';
+GRANT ALL PRIVILEGES ON s27_design.* TO 's27_designer'@'127.0.0.1';
+CREATE TABLE s27_design.field_samples (
+    id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    label VARCHAR(48) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL DEFAULT '' COMMENT 'Synthetic label',
+    amount DECIMAL(12,4) NOT NULL DEFAULT 1.2500,
+    flag TINYINT UNSIGNED DEFAULT NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    computed INT AS (flag + 1) STORED
+) ENGINE=InnoDB;
+
+CREATE TABLE s27_design.late_sample (
+    id INT NOT NULL PRIMARY KEY,
+    payload TEXT
+) ENGINE=InnoDB;

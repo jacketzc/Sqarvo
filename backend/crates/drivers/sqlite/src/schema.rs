@@ -162,6 +162,8 @@ fn snapshot(
     Ok(result)
 }
 
+// Native column attributes, generated expressions, and key order are projected in one pass.
+#[allow(clippy::too_many_lines)]
 fn read_columns(
     connection: &Connection,
     result: &mut Snapshot,
@@ -214,8 +216,14 @@ fn read_columns(
         column
             .properties
             .insert("sqlite.column_kind".into(), generated.into());
+        let attributes_known =
+            ordinary_table && read_column_attributes(connection, catalog, table, &mut column);
+        column.properties.insert(
+            "design_locked".into(),
+            (!attributes_known || hidden != 0).to_string(),
+        );
         if ordinary_table {
-            collation_known &= read_column_attributes(connection, catalog, table, &mut column);
+            collation_known &= attributes_known;
             let rowid_alias = !without_rowid
                 && !key_has_index
                 && single_primary
@@ -224,9 +232,11 @@ fn read_columns(
             if rowid_alias {
                 column.nullable = Some(false);
             }
-            column
-                .properties
-                .insert("sqlite.rowid_alias".into(), rowid_alias.to_string());
+            for property in ["sqlite.rowid_alias", "identity_alias"] {
+                column
+                    .properties
+                    .insert(property.into(), rowid_alias.to_string());
+            }
             if matches!(hidden, 2 | 3) {
                 let native = result
                     .native_definition
@@ -281,6 +291,9 @@ fn read_column_attributes(
     column
         .properties
         .insert("sqlite.autoincrement".into(), autoincrement.to_string());
+    column
+        .properties
+        .insert("identity".into(), autoincrement.to_string());
     let Some(name) = collation.and_then(|name| name.to_str().ok()) else {
         return false;
     };
@@ -687,6 +700,23 @@ fn stamp_snapshot(
         );
     }
     if snapshot.exists && snapshot.target.kind == SchemaKind::Table {
+        let editable = snapshot
+            .options
+            .get("sqlite.object_type")
+            .is_some_and(|kind| kind == "table")
+            && snapshot
+                .options
+                .get("sqlite.strict")
+                .is_some_and(|strict| strict == "false");
+        snapshot.coverage.insert(
+            "field_editing".into(),
+            if editable {
+                Availability::Available
+            } else {
+                Availability::Unsupported
+            },
+        );
+
         snapshot
             .coverage
             .insert("indexes".into(), Availability::Available);

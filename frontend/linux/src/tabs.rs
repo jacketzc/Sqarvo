@@ -62,6 +62,7 @@ use crate::proto::services::v1::{ObjectKind, ObjectRef};
 use crate::workspace_context::{ActionTarget, ResourceIdentity, TargetState, object_scope};
 
 mod close_order;
+mod design;
 mod objects_filter_layout;
 mod objects_grid;
 mod objects_toolbar;
@@ -395,6 +396,10 @@ pub enum TabKind {
         /// Stable object identity including profile, catalog, schema, and kind.
         resource: ResourceIdentity,
     },
+    Design {
+        resource: ResourceIdentity,
+        existing: bool,
+    },
     /// 查询标签（一个会话）。
     Query {
         /// 序号（`查询 N`）。
@@ -408,7 +413,14 @@ impl TabKind {
     /// 是否有自己的数据库会话（`Objects` 没有）。
     #[must_use]
     pub fn has_session(&self) -> bool {
-        !matches!(self, Self::Objects)
+        !matches!(
+            self,
+            Self::Objects
+                | Self::Design {
+                    existing: false,
+                    ..
+                }
+        )
     }
 
     /// 这条标签绑定的连接键（`Objects` 页没有）。
@@ -416,7 +428,9 @@ impl TabKind {
     pub fn connection_key(&self) -> Option<&str> {
         match self {
             Self::Objects => None,
-            Self::Table { resource, .. } => Some(&resource.profile_id),
+            Self::Table { resource, .. } | Self::Design { resource, .. } => {
+                Some(&resource.profile_id)
+            }
             Self::Query { connection_key, .. } => Some(connection_key),
         }
     }
@@ -427,6 +441,7 @@ impl TabKind {
         match self {
             Self::Objects => Channel::Objects,
             Self::Table { .. } => Channel::Table,
+            Self::Design { .. } => Channel::Design,
             Self::Query { .. } => Channel::Query,
         }
     }
@@ -434,6 +449,9 @@ impl TabKind {
     pub fn raw_name(&self) -> String {
         match self {
             Self::Table { name, .. } => name.clone(),
+            Self::Design { resource, existing } => {
+                design::raw_title(&resource.object.name, *existing)
+            }
             _ => self.title(),
         }
     }
@@ -444,6 +462,9 @@ impl TabKind {
         match self {
             Self::Objects => "Objects".to_owned(),
             Self::Table { name, resource } => table_tab_title(name, &scope_label(&resource.object)),
+            Self::Design { resource, .. } => {
+                table_tab_title(&self.raw_name(), &scope_label(&resource.object))
+            }
             Self::Query { number, .. } => query_tab_title(*number),
         }
     }
@@ -594,6 +615,7 @@ pub struct TabHandle {
     pub data: Option<Rc<DataPage>>,
     /// 查询页（查询标签）。
     pub sql: Option<Rc<SqlPage>>,
+    design: Option<design::DesignWorkspace>,
     /// 该标签的数据库会话 ID（建立前为 `None`）。
     session: RefCell<Option<String>>,
     /// 会话建立后要打开的表（表标签）。
@@ -1382,6 +1404,12 @@ impl ObjectsPage {
 
     fn install_toolbar(self: &Rc<Self>) {
         let weak = Rc::downgrade(self);
+        self.toolbar.new_table.connect_clicked(move |_| {
+            if let Some(page) = weak.upgrade() {
+                page.run_command(Command::NewTable);
+            }
+        });
+        let weak = Rc::downgrade(self);
         self.toolbar.refresh.connect_clicked(move |_| {
             if let Some(page) = weak.upgrade() {
                 page.run_command(Command::Refresh);
@@ -1408,6 +1436,16 @@ impl ObjectsPage {
 
     fn update_toolbar(&self) {
         let has_scope = self.scope.borrow().is_some() && self.commands.borrow().is_some();
+        let new_supported = self.saved_scope().is_some_and(|(scope, kinds)| {
+            self.commands
+                .borrow()
+                .as_ref()
+                .is_some_and(|commands| commands.can_create_draft(&scope, &kinds))
+        });
+        self.toolbar.new_table.set_visible(new_supported);
+        self.toolbar
+            .new_table
+            .set_sensitive(has_scope && !self.loading.get());
         self.toolbar.set_availability(
             has_scope,
             self.loading.get(),
@@ -2325,6 +2363,7 @@ impl TabSet {
                 }
                 TabPin::Table { entry }
             }
+            TabKind::Design { resource, existing } => self.design_pin(&tab, resource, *existing),
             TabKind::Query { .. } => {
                 let name = tab.catalog.truth().filter(|name| !name.is_empty());
                 TabPin::QueryCatalog {
@@ -2443,6 +2482,15 @@ impl TabSet {
                     object_scope(&resource.object).as_ref(),
                 ),
                 tab.session().is_some(),
+            ),
+            TabKind::Design { resource, .. } => (
+                ActionTarget::new(
+                    &resource.profile_id,
+                    object_scope(&resource.object).as_ref(),
+                ),
+                tab.design
+                    .as_ref()
+                    .is_some_and(|design| self.design_owner_current(resource, design)),
             ),
             TabKind::Query { .. } if tab.binding_settled.get() => {
                 let scope = tab.catalog.truth().map(|name| match tab.catalog.kind() {
@@ -2831,6 +2879,7 @@ impl TabSet {
             page: page.clone(),
             data: None,
             sql: None,
+            design: None,
             session: RefCell::new(None),
             pending_open: RefCell::new(None),
             close_phase: Cell::new(ClosePhase::Idle),
@@ -2907,6 +2956,7 @@ impl TabSet {
             page: page.clone(),
             data: Some(Rc::clone(&data)),
             sql: None,
+            design: None,
             session: RefCell::new(None),
             pending_open: RefCell::new(Some(entry)),
             close_phase: Cell::new(ClosePhase::Idle),
@@ -2993,6 +3043,7 @@ impl TabSet {
             page: page.clone(),
             data: None,
             sql: Some(Rc::clone(&sql)),
+            design: None,
             session: RefCell::new(None),
             pending_open: RefCell::new(None),
             close_phase: Cell::new(ClosePhase::Idle),
@@ -3120,6 +3171,7 @@ impl TabSet {
                 attempt,
                 params,
                 &self.connection_name_for(&key),
+                tab.design.as_ref().map(|design| design.binding(&key)),
             )
         {
             return;
@@ -3550,11 +3602,11 @@ impl TabSet {
     fn tooltip_text(&self, tab: &TabHandle, stage: &str) -> String {
         let title = tab.kind.title();
         match &tab.kind {
-            TabKind::Table { resource, .. } => {
+            TabKind::Table { resource, .. } | TabKind::Design { resource, .. } => {
                 let connection = self
                     .connection_label(tab, &resource.profile_id)
                     .unwrap_or_default();
-                let title = window_title_for(&tab.kind.raw_name(), &connection);
+                let title = window_title_for(&tab.raw_title(), &connection);
                 let scope = scope_label(&resource.object);
                 [title.as_str(), scope.as_str(), stage]
                     .into_iter()
@@ -3624,10 +3676,7 @@ impl TabSet {
                         .as_ref()
                         .is_some_and(|page| page.explicit_category.get())
             })
-            .map_or_else(
-                || tab.kind.raw_name(),
-                |kind| kind.display_label().to_owned(),
-            );
+            .map_or_else(|| tab.raw_title(), |kind| kind.display_label().to_owned());
         let title = window_title_for(&raw, &connection);
         let subtitle = [
             driver.as_deref().filter(|name| !name.trim().is_empty()),
@@ -3723,6 +3772,7 @@ impl TabSet {
                 }
             }
         }
+        self.invalidate_stale_designs();
         self.publish_title();
     }
 
@@ -4197,6 +4247,12 @@ impl TabSet {
         let restore = restoring.then(|| tab.catalog.truth()).flatten();
         tab.set_session(opened.session_id.clone());
         tab.set_driver(&opened.driver_id);
+        if tab.design.is_some() {
+            self.read_design(&tab);
+            self.publish_tab_tooltip(&tab);
+            self.refresh_current();
+            return;
+        }
         // 已绑定标签换连接时清掉旧库请求。新建查询保留捕获的目标库。
         if let Some(rebind) = tab.binding.pending() {
             let bound = tab.binding.finish(true);
@@ -4789,6 +4845,9 @@ impl TabSet {
             sql.mark_disconnected(&failure.message());
             self.fill_connection_picker(tab_id);
         }
+        if let Some(design) = tab.design.as_ref() {
+            design.page.failed(&failure.message());
+        }
         self.publish_tab_tooltip(&tab);
         self.refresh_current();
     }
@@ -4907,6 +4966,9 @@ impl TabSet {
         self.close_session(tab_id);
         tab.session.replace(None);
         tab.catalog.switching.set(false);
+        if let Some(design) = tab.design.as_ref() {
+            design.disconnect(reason);
+        }
         eprintln!("[tabs] 标签 {tab_id} 的会话失效：{reason}");
         if let Some(data) = tab.data.as_ref() {
             if tab.close_phase.replace(ClosePhase::Idle) != ClosePhase::Idle {
@@ -4960,6 +5022,9 @@ impl TabSet {
             tab.restore_after_close.set(false);
             tab.binding.finish(false);
             tab.catalog.switching.set(false);
+            if let Some(design) = tab.design.as_ref() {
+                design.disconnect(reason);
+            }
             if let Some(data) = tab.data.as_ref() {
                 if tab.close_phase.replace(ClosePhase::Idle) != ClosePhase::Idle {
                     self.finish_close_page(&tab, false);
@@ -5009,6 +5074,10 @@ impl TabSet {
                 .collect();
             prompt.query_loss = !lines.is_empty();
             prompt.body = lines.join("\n");
+        }
+        if tab.has_unsaved_design() {
+            prompt.query_loss = true;
+            prompt.body = crate::l10n::tf("table_design.close_body", &[("title", tab.raw_title())]);
         }
         prompt
     }
@@ -5311,6 +5380,9 @@ impl TabSet {
         // 关闭标签即释放它自己的会话：worker 的 `CloseTabSession` 先 Cancel 在途查询、
         // 再 Close 游标，最后 Disconnect。这里**不**单独发 `CloseQuery`——那会把游标
         // 提前摘掉，让 worker 看不到在途查询，从而跳过 Cancel。
+        if let Some(design) = removed.design.as_ref() {
+            design.cancel_read();
+        }
         self.close_session(&removed.id);
         eprintln!(
             "[tabs] 标签 {} 已移除：会话 {} 请求释放（剩余 {} 个标签）",
@@ -5338,7 +5410,10 @@ impl TabSet {
         if self.view.is_transferring_page() {
             return false;
         }
-        let Some(tab) = self.by_id(tab_id).filter(|tab| tab.kind.has_session()) else {
+        let Some(tab) = self
+            .by_id(tab_id)
+            .filter(|tab| !matches!(tab.kind, TabKind::Objects))
+        else {
             return false;
         };
         if self.pending_close.borrow().as_ref() == Some(&tab.page)
@@ -5467,6 +5542,12 @@ impl TabSet {
         let mut sql_pages = 0;
         for tab in self.tabs.borrow().iter() {
             self.publish_tab_indicator(tab);
+            if let Some(design) = tab.design.as_ref() {
+                design.page.apply_metrics(new, &crate::layout::metrics());
+                tab.page.set_icon(Some(&gtk::gio::ThemedIcon::new(
+                    crate::icons::object_design(new),
+                )));
+            }
             if let Some(data) = tab.data.as_ref() {
                 data.reapply_metrics(old, new);
                 pages += 1;
@@ -5906,6 +5987,23 @@ impl TabSet {
                 (bridge.select)(name)
             }
             QaStep::ObjectsSelect(name) => self.qa_objects_select(name),
+            QaStep::TableDesign(name) => {
+                let page = self
+                    .objects
+                    .borrow()
+                    .clone()
+                    .ok_or_else(|| "Objects".to_owned())?;
+                if let Some(name) = name {
+                    page.qa_select(name)?;
+                    page.run_command(Command::DesignTable);
+                } else {
+                    page.run_command(Command::NewTable);
+                }
+                self.current()
+                    .filter(|tab| tab.design.is_some())
+                    .map(|tab| tab.id.clone())
+                    .ok_or_else(|| "表设计工作区未打开".to_owned())
+            }
             QaStep::Disconnect(name) => {
                 let bridge = self
                     .context
@@ -6597,6 +6695,8 @@ pub enum QaStep {
     /// `objects-select <名字>`：选中固定 `Objects` 页里的某一行（与单击同一条路径；
     /// v0.2.4 三列表格）。
     ObjectsSelect(String),
+    /// Open a selected design or a new draft from the active Objects page.
+    TableDesign(Option<String>),
     /// `select-connection <名字>`：选中连接节点（信息面板切到「连接」态）。
     SelectConnection(String),
     /// `disconnect <名字>`：通过对象树动作打开确认框。
@@ -7008,6 +7108,8 @@ pub fn parse_script(text: &str) -> Result<Vec<QaStep>, String> {
             "expand" => QaStep::Expand(rest_of(&parts, 1, number, "节点名")?),
             "select-node" => QaStep::SelectNode(rest_of(&parts, 1, number, "节点名")?),
             "objects-select" => QaStep::ObjectsSelect(rest_of(&parts, 1, number, "对象名")?),
+            "design-table" => QaStep::TableDesign(Some(rest_of(&parts, 1, number, "表名")?)),
+            "new-table-design" => QaStep::TableDesign(None),
             "select-connection" => QaStep::SelectConnection(rest_of(&parts, 1, number, "连接名")?),
             "open-node" => {
                 let catalog = parts

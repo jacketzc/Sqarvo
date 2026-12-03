@@ -67,6 +67,28 @@ pub enum DefaultValue {
     Native(String),
 }
 
+/// A driver-approved type for local field drafts.
+pub struct FieldType {
+    /// Prototype passed through the normal dialect renderer to choose its base name.
+    pub kind: crate::ddl::ColumnType,
+    /// Canonical display name.
+    pub name: &'static str,
+    /// Native spellings with equivalent field parameters.
+    pub aliases: &'static [&'static str],
+    /// Editable type-dependent properties.
+    pub properties: &'static [&'static str],
+}
+
+/// Driver semantics available in the local field designer, independent of DDL eligibility.
+pub struct FieldCapabilities {
+    /// Available types and type-specific properties.
+    pub types: Vec<FieldType>,
+    /// Properties shared by all fields, plus declared type-dependent properties.
+    pub properties: &'static [&'static str],
+    /// The session is known to be read-only.
+    pub read_only: bool,
+}
+
 /// One ordered column with native attributes.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SchemaColumn {

@@ -537,13 +537,14 @@ pub fn activate(app: &adw::Application) {
                 }
                 let dirty = workspace.tabs.dirty_tab_summaries();
                 let sql = workspace.tabs.unsaved_sql_tabs();
+                let designs = workspace.tabs.unsaved_design_tabs();
                 let active = workspace.tabs.active_close_titles();
-                if !dirty.is_empty() || !sql.is_empty() || !active.is_empty() {
+                if !dirty.is_empty() || !sql.is_empty() || !designs.is_empty() || !active.is_empty()
+                {
                     confirm_close_with_dirty(
                         &state,
                         &dirty,
-                        &sql,
-                        &active,
+                        [&sql, &designs, &active],
                         &close_confirmed,
                         Rc::clone(&begin_shutdown),
                     );
@@ -1227,8 +1228,7 @@ pub fn activate(app: &adw::Application) {
 fn confirm_close_with_dirty(
     state: &Rc<UiState>,
     dirty: &[crate::data_page::DirtyTabSummary],
-    sql: &[String],
-    active: &[String],
+    [sql, designs, active]: [&[String]; 3],
     confirmed: &Rc<Cell<bool>>,
     on_discard: Rc<dyn Fn() -> glib::Propagation>,
 ) {
@@ -1238,6 +1238,7 @@ fn confirm_close_with_dirty(
     }
     for (titles, key) in [
         (sql, "dialogs.close_guard_sql"),
+        (designs, "table_design.close_window"),
         (active, "dialogs.close_guard_active"),
     ] {
         if !titles.is_empty() {
@@ -4613,6 +4614,18 @@ fn confirm_edit_saved(state: &Rc<UiState>, key: &str) {
         body.push_str(&l10n::tf(
             "object_tree.dlg_edit_sql_line",
             &[("titles", sql.join(", "))],
+        ));
+    }
+    let designs: Vec<_> = targets
+        .iter()
+        .filter(|tab| tab.has_unsaved_design())
+        .map(|tab| tab.page.title().to_string())
+        .collect();
+    if !designs.is_empty() {
+        body.push('\n');
+        body.push_str(&l10n::tf(
+            "table_design.close_window",
+            &[("titles", designs.join(", "))],
         ));
     }
     let dialog = adw::AlertDialog::new(Some(l10n::t("object_tree.dlg_edit_heading")), Some(&body));

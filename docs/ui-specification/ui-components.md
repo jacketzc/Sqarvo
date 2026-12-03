@@ -7,7 +7,7 @@
 
 前端状态（源：[frontend/platforms.toml](../../frontend/platforms.toml)）：Linux Active、Windows Rewriting、macOS Planned。同步列仅显示 Active 平台。
 
-共 273 个组件 / 11 个功能区。同步列：`done` 已实现并按本规范核对过，
+共 280 个组件 / 12 个功能区。同步列：`done` 已实现并按本规范核对过，
 `partial` 部分实现（差异见组件明细的「平台」），`—` 未实现，`na` 该平台不做，
 `blocked` 平台能力做不到；`已清` / `待清` 只用于退役组件，是该端「代码删了 / 界面隐藏了」
 与「还留着」的清理进度（见文末「待清理」）。旧平台的实现描述仅供历史参考。
@@ -1925,8 +1925,8 @@ kind `item` · status `active` · parent `object_tree.ctx_menu`
 
 - 样式：尺寸 `font_ui`
 - 无障碍：可访问名「断开连接」
-- 同步：Linux done（tests/ui/linux/test_05_disconnect.py::test_menu_driven_active_disconnect：隔离 X11 真实右击、菜单和确认、未连接后双击复连；tests/ui/linux/test_16_workspace_context.py::test_navigation_target_and_clear_selection：独立查询会话断开后实际执行 SQL。）
-- 实现备注：只关闭该连接的浏览会话（树 / 搜索 / DDL）；数据页用另一条会话，已加载数据仍可查看；其它连接的浏览会话不受影响。
+- 同步：Linux done（tests/ui/linux/test_05_disconnect.py::test_menu_driven_active_disconnect：隔离 X11 真实右击、菜单和确认、未连接后双击复连；tests/ui/linux/test_16_workspace_context.py::test_navigation_target_and_clear_selection：独立查询会话断开后实际执行 SQL。 test_41_design_workspace_lease.py 验证断开冻结结构草稿，复连后以新会话读原表。）
+- 实现备注：关闭该连接的浏览会话（树 / 搜索 / DDL）。设计工作区释放依赖此浏览身份的结构会话，并保留冻结草稿。数据页使用另一条会话，已加载数据仍可查看。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
@@ -1990,12 +1990,12 @@ kind `container` · status `active` · parent `object_tree.ctx_menu.edit_connect
 - 样式：槽位 `overlay`
 - 无障碍：可访问名「编辑连接？」
 - 原生控件：gtk:AdwAlertDialog
-- 同步：Linux done（tests/ui/linux/results/run.3jtK5EPM/report.json：已连接档案编辑确认列出待放弃 SQL；取消保留 SQL，确认后进入原档案编辑。）
+- 同步：Linux done（tests/ui/linux/results/run.3jtK5EPM/report.json：已连接档案编辑确认列出待放弃 SQL；取消保留 SQL，确认后进入原档案编辑。 test_41_design_workspace_lease.py 验证档案编辑列出结构草稿，取消保留原字段。）
 - 实现备注：只在连接**已连接**时弹：没有会话、没有标签可关的条目直接进编辑，不多一次点击。正文两句，第二句单独一行：「未提交的更改会一并丢弃。」；有脏行时换成「其中 N 个标签有未提交的更改，确认后一并丢弃。」；确认后才关标签、断连接，然后打开对话框；取消则连接与标签保持原样。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| click | 连接已连接 | 取消：什么都不做；「关闭并编辑」：复核原浏览会话，会话失效时提示，仍有效时关闭确认时捕获并且仍属于该连接的标签（正文列出将放弃的未保存 SQL 与未提交更改）→ 断开连接 → 打开已预填的「编辑连接」对话框 | `src/ui.rs:3781、src/tabs.rs:2921` |
+| click | 连接已连接 | 取消：什么都不做；「关闭并编辑」：复核原浏览会话，会话失效时提示，仍有效时关闭确认时捕获并且仍属于该连接的标签（正文列出将放弃的未保存 SQL、结构草稿与未提交更改）→ 断开连接 → 打开已预填的「编辑连接」对话框 | `src/ui.rs:3781、src/tabs.rs:2921` |
 
 ### `object_tree.ctx_menu.delete_connection` 「删除连接」
 
@@ -2113,13 +2113,13 @@ kind `item` · status `active` · parent `object_tree.search`
 kind `item` · status `active` · parent `object_tree.ctx_menu`
 
 - 样式：槽位 `overlay`；尺寸 `font_ui`
-- 无障碍：可访问名「查看 DDL / 复制名称 / 复制限定名称 / 复制 DDL / 刷新」
-- 同步：Linux done（test_39_object_commands.py 验证多选和过滤后的目标、剪贴板、真实 DDL、精确刷新与事务草稿保留。s25_mariadb_objects_probe.py 验证权限拒绝保留旧剪贴板。两组用例均在 S26 候选通过定向隔离回归。）
-- 实现备注：按稳定的档案、会话、库、Schema、种类和原始对象名派发。DDL 命令随能力开放，实际读取由数据库权限控制。批量复制仅使用 Objects 当前可见的已选行。限定名称按连接方言引用标识符。异步复制时验证捕获目标和最新复制动作，剪贴板超限时保留原值。S26 提供后端结构快照和正式计划。新建、设计、重命名与删除等待设计工作区、目标复核和提交确认接入。
+- 无障碍：可访问名「设计表 / 新建表 / 查看 DDL / 复制名称 / 复制限定名称 / 复制 DDL / 刷新」
+- 同步：Linux done（test_39_object_commands.py 验证多选和过滤后的目标、剪贴板、真实 DDL、精确刷新与事务草稿保留。s25_mariadb_objects_probe.py 验证权限拒绝保留旧剪贴板。两组用例均在 S26 候选通过定向隔离回归。 test_40_table_design.py 验证树菜单与 Objects 行菜单进入并复用同一设计标签。）
+- 实现备注：按稳定的档案、会话、库、Schema、种类和原始对象名派发。DDL 命令随能力开放，实际读取由数据库权限控制。批量复制仅使用 Objects 当前可见的已选行。限定名称按连接方言引用标识符。异步复制时验证捕获目标和最新复制动作，剪贴板超限时保留原值。设计表与新建表进入独立的本地设计工作区。只有声明表设计能力的表或 Tables 分组提供相应操作。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| click | 对象身份仍有效；查看 DDL 或复制 DDL 需要单一对象及读取能力 | 复制真实名称或 DDL，打开只读 DDL 对话框，或刷新该范围的 Objects、已展开树分类和相关 Inspector。实际权限拒绝保留原有剪贴板。 | `src/object_commands.rs::Commands::execute` |
+| click | 对象身份仍有效；查看 DDL 或复制 DDL 需要单一对象及读取能力 | 复制真实名称或 DDL，打开只读 DDL 对话框，或刷新该范围的 Objects、已展开树分类和相关 Inspector。实际权限拒绝保留原有剪贴板。表设计命令打开或复用独立设计标签。 | `src/object_commands.rs::Commands::execute` |
 
 ### `object_tree.ctx_menu.commands.ddl` 对象 DDL 对话框
 
@@ -2143,6 +2143,7 @@ kind `container` · status `active` · parent `object_tree.ctx_menu.commands`
 | `objects_page` | Objects 固定页 | area | active | done |
 | `objects_page.tab` | 　固定页页签（pinned，无关闭按钮） | control | active | done |
 | `objects_page.toolbar` | 　对象工具栏 | container | active | done |
+| `objects_page.toolbar.new_table` | 　　新建表 | control | active | done |
 | `objects_page.toolbar.refresh` | 　　刷新对象范围 | control | active | done |
 | `objects_page.toolbar.more` | 　　更多对象操作 | control | active | done |
 | `objects_page.filter` | 　Objects 检索框 | control | active | done |
@@ -2190,9 +2191,24 @@ kind `container` · status `active` · parent `objects_page`
 
 - 样式：槽位 `workspace.content`；尺寸 `table_top_height`、`table_top_button`、`icon_box`、`table_top_padding`、`query_toolbar_item_gap`、`query_toolbar_icon_text_gap`、`table_tool_button_radius`
 - 无障碍：可访问名「对象操作」
+- 图标：`objects.create`
 - 原生控件：gtk:GtkBox
-- 同步：Linux done（test_15_refresh_regressions.py::test_objects_filter_at_each_density_in_narrow_workspace，页首无重复标题，工具栏、刷新与列显隐可达。S26 隔离 test_objects_reentry_reuses_list_and_f5_refreshes_external_ddl 复核实际列表刷新。）
-- 实现备注：左侧从高频动作进入刷新和更多操作，右侧是列显隐和对象检索。弹性留白吸收宽度变化，检索框可在首选宽度与最小宽度间收缩。动作使用查询工具栏的中性按钮表面，图文间距和圆角沿用同一套度量。S26 已提供后端 SchemaService。新建、设计、重命名和删除随设计工作区及正式提交确认接入，当前菜单仅展示已接通的对象命令。
+- 同步：Linux done（test_15_refresh_regressions.py::test_objects_filter_at_each_density_in_narrow_workspace，页首无重复标题，工具栏、刷新与列显隐可达。S26 隔离 test_objects_reentry_reuses_list_and_f5_refreshes_external_ddl 复核实际列表刷新。 S27 隔离验证表作用域进入新建，设计和数据标签共存。）
+- 实现备注：左侧从高频动作进入新建表、刷新和更多操作，右侧是列显隐和对象检索。弹性留白吸收宽度变化，检索框可在首选宽度与最小宽度间收缩。动作使用查询工具栏的中性按钮表面，图文间距和圆角沿用同一套度量。支持表设计的表作用域显示新建表。更多菜单沿用公共设计表命令。重命名和删除等待正式提交确认。
+
+### `objects_page.toolbar.new_table` 新建表
+
+kind `control` · status `active` · parent `objects_page.toolbar`
+
+- 样式：尺寸 `table_top_button`、`query_toolbar_item_gap`、`query_toolbar_icon_text_gap`
+- 无障碍：可访问名「新建表」
+- 图标：`objects.create`
+- 原生控件：gtk:GtkButton
+- 同步：Linux done（test_40_table_design.py::test_new_drafts_are_independent_editable_and_guarded，原生按钮打开独立草稿；test_41_design_workspace_lease.py 核对 8 会话满额仍可新建。）
+
+| 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
+|---|---|---|---|
+| click | 已确认表作用域，驱动提供表设计能力 | 在独立工作区新建本地表结构草稿。 | `src/tabs.rs::ObjectsPage::install_toolbar` |
 
 ### `objects_page.toolbar.refresh` 刷新对象范围
 
@@ -2452,7 +2468,7 @@ kind `container` · status `active` · parent `shell`
 
 - 样式：尺寸 `min_window_width`、`min_window_height`
 - 无障碍：可访问名「Sqarvo 主窗口」
-- 同步：Linux done（隔离 test_unconfirmed_input_guards_and_two_table_tabs 使用 Ctrl+Shift+W 真实关窗，核对未确认输入列出、取消后输入保留。test_05_disconnect.py 验证正常退出资源回收。）
+- 同步：Linux done（隔离 test_unconfirmed_input_guards_and_two_table_tabs 使用 Ctrl+Shift+W 真实关窗，核对未确认输入列出、取消后输入保留。test_05_disconnect.py 验证正常退出资源回收。 test_41_design_workspace_lease.py::test_window_close_guard_lists_local_design_draft 验证关窗列出草稿及取消后保留。）
 - 实现备注：最小尺寸由 window_size::relayout 算出后交给 set_size_request，GTK 转成 toplevel 的最小尺寸（Wayland 走 xdg_toplevel.set_min_size，X11 走 WM normal hints）。位置不恢复是平台事实：GTK4 没有读写 toplevel 位置的 API，window_x / window_y 照常写入与校验但不拿来挪窗口（blocked 的替代口径见 README「同步」一节）。关闭是一次性的：确认过一次（`close_confirmed`）后再关不二次弹窗，已进入关闭流程时，重复请求继续等待同一次 worker 清理完成。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
@@ -2460,7 +2476,7 @@ kind `container` · status `active` · parent `shell`
 | load | 窗口创建 / 每次重排 | 最小窗口按显示器逻辑工作区收敛：min(该档最小宽, 工作区宽-32) × min(该档最小高, 工作区高-48)（该档基准取值来自 metrics.toml）；`--window-size` 给更小的值时被抬到当次下限并记 `[monitor] 目标窗口 … 低于最小窗口 …` | `src/window_size.rs:205、src/window_size.rs:136、src/ui.rs:171` |
 | load | window.json 里有记忆的尺寸 / 最大化 | 尺寸与最大化恢复、**位置不恢复**；记忆矩形不落在任何当前显示器几何内（±32 容差）时丢弃几何、改用分档推荐并记 `[monitor] 几何越界已丢弃：…` | `src/window_size.rs:365、src/window_state.rs:209` |
 | load | window.json 记的几何属于旧档（记忆尺寸的档位 ≠ 当前档） | 按当前档重算窗口并记 `[monitor] 档位导致窗口放大：1200x800 → 1888x1000（记忆尺寸属于 compact，当前 large）`；记忆矩形越界的校验规则不变（±32 容差内才恢复，否则丢弃改推荐尺寸） | `src/window_size.rs:365、src/window_size.rs:429` |
-| click | 点标题栏的关闭按钮 | 窗口关闭、应用退出和语言切换重启共用关闭守卫。逐表列出脏行和未确认输入，逐标签列出未保存 SQL 及活动事务、待提交结果或执行中的查询。选「取消」保留工作区和编辑；选「放弃更改并退出」才继续。等 worker 回报 `ShutdownComplete` 后销毁窗口 | `src/ui.rs:414、src/ui.rs:985、src/ui.rs:972` |
+| click | 点标题栏的关闭按钮 | 窗口关闭、应用退出和语言切换重启共用关闭守卫。逐表列出脏行和未确认输入，逐标签列出未保存的结构草稿、SQL 及活动事务、待提交结果或执行中的查询。选「取消」保留工作区和编辑；选「放弃更改并退出」才继续。等 worker 回报 `ShutdownComplete` 后销毁窗口 | `src/ui.rs:414、src/ui.rs:985、src/ui.rs:972` |
 | key Ctrl+Shift+W | 窗口存在 | 与标题栏关闭按钮同一条 `window.close()` → 同一个 close_request（脏行守卫照旧） | `src/ui.rs:204、src/ui.rs:414` |
 
 ### `shell.header` 标题栏（窗口外壳）
@@ -3362,6 +3378,82 @@ kind `control` · status `active` · parent `status_bar.row2`
 |---|---|---|---|
 | load | 没有表标签 | 显示连接名，或「未连接 · 驱动 N · 浏览会话 M」（N / M 来自启动态与连接注册表的真实计数）；有表标签时整格隐藏 | `src/shell.rs::StatusBar::refresh_session、src/startup.rs::idle_status_text、src/ui.rs::show_startup_workspace` |
 
+## 表结构设计器（`table_design`）
+
+独立工作区里的本地字段草稿，使用驱动快照和字段能力。
+
+| 组件 | 名称 | kind | 状态 | Linux |
+|---|---|---|---|---|
+| `table_design` | 表结构设计器 | area | active | done |
+| `table_design.workspace` | 　表设计标签 | container | active | done |
+| `table_design.fields` | 　字段 | container | active | done |
+| `table_design.fields.grid` | 　　字段网格 | container | active | done |
+| `table_design.fields.actions` | 　　字段操作 | container | active | done |
+| `table_design.fields.properties` | 　　字段属性 | container | active | done |
+
+### `table_design` 表结构设计器
+
+kind `area` · status `active`
+
+- 样式：槽位 `workspace.content`
+- 无障碍：可访问名「表结构设计器」
+- 同步：Linux done（test_40_table_design.py 全组通过，覆盖 SQLite 实际快照、原生字段网格与三档深浅主题的功能可达。）
+
+### `table_design.workspace` 表设计标签
+
+kind `container` · status `active` · parent `table_design`
+
+- 样式：槽位 `workspace.content`；尺寸 `table_top_height`、`table_top_button`、`query_toolbar_item_gap`、`query_toolbar_icon_text_gap`
+- 无障碍：可访问名「表结构设计器」
+- 图标：`objects.design`
+- 原生控件：gtk:GtkBox
+- 同步：Linux done（test_40_table_design.py 验证设计与数据共存、同对象复用、Inspector 归属和独立新建，紧凑档深浅主题窄窗可输入长表名；test_41_design_workspace_lease.py 验证 8 槽、迟到释放、重绑与关窗草稿保留。）
+- 实现备注：表名称行随工作区宽度调整，按 workspace-model.md §3 分配名称框与库或 Schema 名的空间。已有表与数据浏览身份独立。重复设计同一档案、库、Schema 和原名时复用标签。新建使用独立草稿身份。已有表通过统一租约建立用途受限的结构会话；纯新建草稿借现有浏览会话读取驱动能力。关闭在途标签仍等待释放回执。保留原始结构快照。档案修订、浏览会话更换或断开时保留草稿并标示失效。迟到响应校验归属。标题、脏标、邻近标签回退、窗口退出和 Inspector 复用工作区逻辑。索引、约束、选项、正式预览与保存入口以后续生效阶段为准。
+
+| 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
+|---|---|---|---|
+| click | 浏览作用域有效，连接声明表设计能力 | 在独立标签进入字段设计，状态说明读取中、失败、只读或断开。脏草稿关闭前需确认。 | `src/tabs/design.rs::TabSet::open_design` |
+
+### `table_design.fields` 字段
+
+kind `container` · status `active` · parent `table_design`
+
+- 样式：槽位 `workspace.content`；尺寸 `gap_sm`、`gap_md`
+- 无障碍：可访问名「字段」
+- 原生控件：gtk:GtkPaned
+- 同步：Linux done（test_40_table_design.py 验证原生「字段」容器包含字段网格和属性区，六组密度与主题下可添加、改名和撤销。）
+- 实现备注：字段网格在上，字段属性在下，分别可滚动。
+
+### `table_design.fields.grid` 字段网格
+
+kind `container` · status `active` · parent `table_design.fields`
+
+- 样式：槽位 `workspace.content`；尺寸 `table_grid_row_height`、`table_grid_header_height`、`table_grid_row_number_width`
+- 无障碍：可访问名「字段网格」
+- 原生控件：gtk:GtkColumnView
+- 同步：Linux done（test_40_table_design.py 验证真实 SQLite 字段顺序和原生内联编辑；s27_mariadb_designer_probe.py 验证实际 MariaDB 字段及虚拟网格末尾。）
+- 实现备注：按草稿顺序显示行号、名称、数据类型、主键次序、非空、自增和默认值。行以独立字段身份跟踪。可在网格内编辑可靠字段的名称，其他属性可由下方详情区编辑。生成列、未知类型和特殊字段保留原定义。
+
+### `table_design.fields.actions` 字段操作
+
+kind `container` · status `active` · parent `table_design.fields`
+
+- 样式：槽位 `workspace.content`；尺寸 `table_top_button`、`query_toolbar_item_gap`、`table_tool_button_radius`、`icon_box`
+- 无障碍：可访问名「字段操作」
+- 原生控件：gtk:GtkBox
+- 同步：Linux done（test_40_table_design.py 验证本地增删、调整顺序、撤销和生成列保护，数据库独立回读结构相同。RPC 记录无计划派发。）
+- 实现备注：添加、移除、上移、下移和撤销作用于当前标签的本地草稿。动作不可用时提供原因。字段次序和主键次序分别记录。Undo 按标签隔离，并复用已定的历史次数、标签字节与全局字节边界。草稿编辑期间没有 DDL 调用。
+
+### `table_design.fields.properties` 字段属性
+
+kind `container` · status `active` · parent `table_design.fields`
+
+- 样式：槽位 `workspace.content`；尺寸 `gap_xs`、`gap_sm`、`gap_md`、`table_top_button`
+- 无障碍：可访问名「字段属性」
+- 原生控件：gtk:GtkGrid
+- 同步：Linux done（test_41_table_design_properties.py 验证 SQLite 类型参数、非空、默认值各态与撤销；s27_mariadb_designer_probe.py 验证 MariaDB 字符集、备注、撤销和独立原文回读。）
+- 实现备注：驱动声明类型名称和每种类型的可编辑属性。可靠值可编辑，特殊列原生定义及未知属性按真实信息只读展示。分别显示无默认、SQL NULL、类型化常量、表达式、未知及仅有原文的默认值。支持的长度、精度、非空、主键次序、自增、字符集、排序规则和备注按驱动呈现。已有表的基础快照与本地差异分别保存。字段修改和撤销均不派发预览、提交或 SQL。
+
 ## 标签条与查询标签（`tabs`）
 
 工作区顶部的标签条，以及查询标签页里的动作行、编辑器与结果区：标签的新建 / 复用 / 上限 / 关闭守卫，查询的执行 / 取消、五态、结果表头与续拉。
@@ -3433,13 +3525,13 @@ kind `row` · status `active` · parent `tabs.strip`
 - 样式：尺寸 `tab_min_width`、`tab_max_width`、`tab_height`、`tab_radius`、`tab_padding_h`、`gap_xs`、`gap_xxs`、`status_dot_diameter`、`min_target`、`font_ui`；颜色 `window_fg_color`、`accent_bg_color`、`sqarvo_navigation_fill`、`sqarvo_status_fg`、`sqarvo_overlay`、`sqarvo_frame`；状态 hover=`window_fg_color`、selected=`window_fg_color`、active=`sqarvo_overlay`
 - 无障碍：可访问名「（按实例生成的完整标签名称）」；Tab 可聚焦；Ctrl+Tab / Ctrl+Shift+Tab 循环切换，Alt+1..9 直选第 N 个
 - 图标：`tab.unsaved`
-- 同步：Linux done（test_19_workspace_tabs.py 验证两标签轻微移动仍单击、短水平移动启动拖拽后才换位、三标签及溢出排序、越界和 Escape 恢复、固定 Objects、零业务请求与零原生摘页。取消后可激活、执行和关闭。原生宽度分配限制见 tabs.strip。）
-- 实现备注：业务类型图标与未保存标记分别来自页面图标和原生 indicator。未保存状态来自 SQL、表数据及查询结果编辑，执行 SQL 或失败的保存不会清除编辑标记。原生标签在可访问名称和 Tooltip 暴露完整名称。右键菜单捕获实例 ID，关闭活动标签按 MRU 恢复，缺少有效历史时首先尝试右邻。
+- 同步：Linux done（test_19_workspace_tabs.py 验证两标签轻微移动仍单击、短水平移动启动拖拽后才换位、三标签及溢出排序、越界和 Escape 恢复、固定 Objects、零业务请求与零原生摘页。取消后可激活、执行和关闭。原生宽度分配限制见 tabs.strip。 test_40_table_design.py 验证结构草稿脏标、标签名称、关闭与 MRU。）
+- 实现备注：业务类型图标与未保存标记分别来自页面图标和原生 indicator。未保存状态来自 SQL、表数据、查询结果编辑及结构草稿，执行 SQL 或失败的保存不会清除编辑标记。原生标签在可访问名称和 Tooltip 暴露完整名称。右键菜单捕获实例 ID，关闭活动标签按 MRU 恢复，缺少有效历史时首先尝试右邻。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
 | click | 标签存在且不是当前页 | 切到该标签：不重建会话、不发请求；窗口标题、状态栏、工具条高亮按新标签刷新；其它标签的筛选与排序面板被收起 | `src/tabs.rs:1372、src/tabs.rs:2184、src/tabs.rs:2300、src/tabs.rs:2313` |
-| load | 当前页面的关闭请求已经过保护流程并确认销毁 | 销毁该页面的工作区记录并收起筛选面板，释放其独占会话（Cancel 在途查询 → Close 游标 → Disconnect），会话名额在释放得到确认后更新。 | `src/tabs.rs::TabSet::finish_approved_close、src/tabs.rs::TabSet::on_page_detached` |
+| load | 当前页面的关闭请求已经过保护流程并确认销毁 | 销毁该页面的工作区记录并收起筛选面板，释放其独占会话（Cancel 在途查询 → Close 游标 → Disconnect），会话名额在释放得到确认后更新。纯草稿没有待释放的会话。 | `src/tabs.rs::TabSet::finish_approved_close、src/tabs.rs::TabSet::on_page_detached` |
 | drag | 按下主按钮时立即反馈。轻微移动仍可单击。普通标签的水平移动达到独立启动阈值且水平分量不小于垂直分量时进入拖拽。 | 进入拖拽即显示轮廓和抓取光标。实际水平移动或主动边缘滚动使移动边缘进入相邻标签的尺寸相关交换区后，通过原生模型换位并标出插入侧。反方向另有换位回差。保持活动页和历史。Escape、越界或手势取消恢复存续实例的相对顺序，须重新起拖。排序零业务请求、零页面转移。 | `src/tabs/strip_input.rs` |
 
 ### `tabs.strip.tab.table` 表数据标签（标题与 tooltip）
@@ -3873,12 +3965,12 @@ kind `control` · status `active` · parent `tabs`
 
 - 样式：槽位 `dialogs`；尺寸 `badge_min_height`
 - 无障碍：可访问名「关闭标签？」
-- 同步：Linux done（隔离 test_unconfirmed_input_guards_and_two_table_tabs 真实 Ctrl+W 显示未确认输入，取消后输入保留并可再关闭。test_review_combined_close_keeps_sql_and_result_edits 复验原有 SQL 保护。）
-- 实现备注：在有未保存 SQL、脏行、待提交结果、活动事务或执行中的查询时出现；默认响应与关闭响应都是「取消」（关闭窗口的叉不会变成放弃）。正文列出关闭的实际影响；未绑定 SQL 的放弃确认只说明将丢失草稿。被 `close-page` 信号拦下的那次关闭必须由 `close_page_finish(page, confirm)` 收尾：不回话页面会停在「正在关闭」，之后再点关闭毫无反应。按钮的破坏性 / 建议档：放弃（或回滚）是破坏性、保存是建议、取消是默认；数据页只有事务没有脏行时只给「回滚事务并关闭」+「取消」。
+- 同步：Linux done（隔离 test_unconfirmed_input_guards_and_two_table_tabs 真实 Ctrl+W 显示未确认输入，取消后输入保留并可再关闭。test_review_combined_close_keeps_sql_and_result_edits 复验原有 SQL 保护。 test_40_table_design.py 验证结构草稿取消保留，放弃才关闭。）
+- 实现备注：结构草稿使用相同关闭守卫，提供放弃与取消响应。在有未保存 SQL、结构草稿、脏行、待提交结果、活动事务或执行中的查询时出现；默认响应与关闭响应都是「取消」（关闭窗口的叉不会变成放弃）。正文列出关闭的实际影响；未绑定 SQL 的放弃确认只说明将丢失草稿。被 `close-page` 信号拦下的那次关闭必须由 `close_page_finish(page, confirm)` 收尾：不回话页面会停在「正在关闭」，之后再点关闭毫无反应。按钮的破坏性 / 建议档：放弃（或回滚）是破坏性、保存是建议、取消是默认；数据页只有事务没有脏行时只给「回滚事务并关闭」+「取消」。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| load | 关闭有需要保护的内容或活动会话操作的标签 | 标题「关闭标签？」。查询页列出未保存 SQL、结果更改、事务和执行影响，提供取消与放弃。表数据页有未确认输入时明确列出并给取消与放弃。已确认草稿及事务使用原有确认分支。 | `src/tabs.rs:256、src/tabs.rs:2729` |
+| load | 关闭有需要保护的内容或活动会话操作的标签 | 标题「关闭标签？」。查询页列出未保存 SQL、结果更改、事务和执行影响，提供取消与放弃。表数据页有未确认输入时明确列出并给取消与放弃。已确认草稿及事务使用原有确认分支。 | `src/tabs.rs::TabSet::close_workspace_prompt` |
 
 ### `tabs.close_dialog.discard` 「放弃更改并关闭」/「回滚事务并关闭」
 

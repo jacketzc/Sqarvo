@@ -672,6 +672,7 @@ pub fn stylesheet_for(dark: bool, high_contrast: bool, tier: Tier) -> String {
         .sqarvo-query-toolbar button.query-control,
         .sqarvo-query-toolbar menubutton.query-control > button,
         .sqarvo-query-toolbar dropdown.query-control > button,
+        .table-design-properties dropdown.query-control > button,
         .objects-toolbar button.query-control,
         .objects-toolbar menubutton.query-control > button {{
             min-height: {table_top_button}px;
@@ -709,6 +710,7 @@ pub fn stylesheet_for(dark: bool, high_contrast: bool, tier: Tier) -> String {
             border-radius: {table_tool_button_radius}px 0 0 {table_tool_button_radius}px;
             box-shadow: inset -1px 0 @sqarvo_separator;
         }}
+        .table-design-properties dropdown.query-control arrow,
         .sqarvo-query-toolbar dropdown.query-control arrow,
         .sqarvo-query-toolbar menubutton.query-control arrow {{
             -gtk-icon-size: {table_tool_glyph}px;

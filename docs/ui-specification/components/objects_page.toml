@@ -96,18 +96,40 @@ display_name = "对象工具栏"
 kind = "container"
 status = "active"
 native_control = "gtk:GtkBox"
+style.icon = ["objects.create"]
 style.slot = "workspace.content"
 style.metrics = ["table_top_height", "table_top_button", "icon_box", "table_top_padding", "query_toolbar_item_gap", "query_toolbar_icon_text_gap", "table_tool_button_radius"]
 a11y.name = "对象操作"
 impl_notes = [
-  "左侧从高频动作进入刷新和更多操作，右侧是列显隐和对象检索。弹性留白吸收宽度变化，检索框可在首选宽度与最小宽度间收缩。",
-  "动作使用查询工具栏的中性按钮表面，图文间距和圆角沿用同一套度量。S26 已提供后端 SchemaService。新建、设计、重命名和删除随设计工作区及正式提交确认接入，当前菜单仅展示已接通的对象命令。",
+  "左侧从高频动作进入新建表、刷新和更多操作，右侧是列显隐和对象检索。弹性留白吸收宽度变化，检索框可在首选宽度与最小宽度间收缩。",
+  "动作使用查询工具栏的中性按钮表面，图文间距和圆角沿用同一套度量。支持表设计的表作用域显示新建表。更多菜单沿用公共设计表命令。重命名和删除等待正式提交确认。",
 ]
 
 [component.sync.linux]
 state = "done"
-spec_hash = "5199e0947e3c"
-evidence = "test_15_refresh_regressions.py::test_objects_filter_at_each_density_in_narrow_workspace，页首无重复标题，工具栏、刷新与列显隐可达。S26 隔离 test_objects_reentry_reuses_list_and_f5_refreshes_external_ddl 复核实际列表刷新。"
+spec_hash = "3a0337494db4"
+evidence = "test_15_refresh_regressions.py::test_objects_filter_at_each_density_in_narrow_workspace，页首无重复标题，工具栏、刷新与列显隐可达。S26 隔离 test_objects_reentry_reuses_list_and_f5_refreshes_external_ddl 复核实际列表刷新。 S27 隔离验证表作用域进入新建，设计和数据标签共存。"
+
+[[component]]
+id = "objects_page.toolbar.new_table"
+parent = "objects_page.toolbar"
+display_name = "新建表"
+kind = "control"
+status = "active"
+native_control = "gtk:GtkButton"
+style.icon = ["objects.create"]
+style.metrics = ["table_top_button", "query_toolbar_item_gap", "query_toolbar_icon_text_gap"]
+a11y.name = "新建表"
+[[component.interaction]]
+trigger = "click"
+precondition = "已确认表作用域，驱动提供表设计能力"
+result = "在独立工作区新建本地表结构草稿。"
+source = "src/tabs.rs::ObjectsPage::install_toolbar"
+
+[component.sync.linux]
+state = "done"
+spec_hash = "d962e087dd19"
+evidence = "test_40_table_design.py::test_new_drafts_are_independent_editable_and_guarded，原生按钮打开独立草稿；test_41_design_workspace_lease.py 核对 8 会话满额仍可新建。"
 
 [[component]]
 id = "objects_page.toolbar.refresh"
