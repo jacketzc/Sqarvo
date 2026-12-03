@@ -1,7 +1,7 @@
 [area]
 id = "table_design"
 display_name = "表结构设计器"
-summary = "独立工作区里的本地字段草稿，使用驱动快照和字段能力。"
+summary = "独立工作区中的本地表结构草稿，使用 SchemaService 快照与驱动能力。"
 
 [[component]]
 id = "table_design"
@@ -26,25 +26,29 @@ status = "active"
 native_control = "gtk:GtkBox"
 style.icon = ["objects.design"]
 style.slot = "workspace.content"
-style.metrics = ["table_top_height", "table_top_button", "query_toolbar_item_gap", "query_toolbar_icon_text_gap"]
+style.metrics = ["table_top_height", "table_top_button", "query_toolbar_item_gap", "query_toolbar_icon_text_gap", "table_top_padding", "table_tool_button_radius"]
 a11y.name = "表结构设计器"
 impl_notes = [
   "表名称行随工作区宽度调整，按 workspace-model.md §3 分配名称框与库或 Schema 名的空间。",
+  "名称框在名称行内垂直居中，沿用数据表字段输入的中性填充与焦点反馈。可编辑名称使用主题前景，已有表等名称只读状态可聚焦和选取文字。",
   "已有表与数据浏览身份独立。重复设计同一档案、库、Schema 和原名时复用标签。新建使用独立草稿身份。",
   "已有表通过统一租约建立用途受限的结构会话；纯新建草稿借现有浏览会话读取驱动能力。关闭在途标签仍等待释放回执。",
   "保留原始结构快照。档案修订、浏览会话更换或断开时保留草稿并标示失效。迟到响应校验归属。",
-  "标题、脏标、邻近标签回退、窗口退出和 Inspector 复用工作区逻辑。索引、约束、选项、正式预览与保存入口以后续生效阶段为准。"
+  "标题、脏标、邻近标签回退、窗口退出和 Inspector 复用工作区逻辑。",
+  "状态与子页导航同行。依次排列独立的字段、索引、约束和选项按钮，字段默认选中。键鼠可切换子页，保留各页选中项及共享草稿。",
+  "设计焦点中的 Ctrl+Z 撤销上次本地草稿操作，文本焦点使用原生撤销。设计页使用各列表的局部操作行；数据、SQL、Objects 的底栏归各自页面。全局状态栏保留。",
+  "数据库可提交能力单独由驱动和结构服务判定。任意子页的本地修改受标签和窗口关闭保护。"
 ]
 [[component.interaction]]
 trigger = "click"
 precondition = "浏览作用域有效，连接声明表设计能力"
-result = "在独立标签进入字段设计，状态说明读取中、失败、只读或断开。脏草稿关闭前需确认。"
+result = "在独立标签进入表设计，状态说明读取中、失败、只读或断开。任意子页产生的脏草稿在关闭前需确认。"
 source = "src/tabs/design.rs::TabSet::open_design"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "71152fee0dc0"
-evidence = "test_40_table_design.py 验证设计与数据共存、同对象复用、Inspector 归属和独立新建，紧凑档深浅主题窄窗可输入长表名；test_41_design_workspace_lease.py 验证 8 槽、迟到释放、重绑与关窗草稿保留。"
+spec_hash = "b25c43cd81d8"
+evidence = "test_40_table_design.py 验证已有表名称可聚焦且拒绝键盘修改、窄工作区新建名称可编辑，以及关闭保护和视图变更后的草稿。test_43_design_chrome.py 验证键鼠互斥导航、名称焦点内文本撤销、跨页 Ctrl+Z、切回原工作区的底栏，以及零额外业务 RPC。test_41_design_workspace_lease.py 复验租约保护。"
 
 [[component]]
 id = "table_design.fields"
@@ -54,14 +58,17 @@ kind = "container"
 status = "active"
 native_control = "gtk:GtkPaned"
 style.slot = "workspace.content"
-style.metrics = ["gap_sm", "gap_md"]
+style.metrics = ["panel_handle", "design_split_list_percent", "table_top_height", "table_grid_row_height"]
 a11y.name = "字段"
-impl_notes = ["字段网格在上，字段属性在下，分别可滚动。"]
+impl_notes = [
+  "上方独立滚动的字段网格及局部操作行与下方属性区使用原生 GtkPaned。拖动或键盘调整分隔，双击分隔或聚焦后 Ctrl+Home 复位。",
+  "比例按设计标签和子页分别保留。窗口、主题与密度变化只约束当前分配。"
+]
 
 [component.sync.linux]
 state = "done"
-spec_hash = "50a66fe6cbf9"
-evidence = "test_40_table_design.py 验证原生「字段」容器包含字段网格和属性区，六组密度与主题下可添加、改名和撤销。"
+spec_hash = "a9cc5ec515d8"
+evidence = "test_43_design_chrome.py 验证真实鼠标拖动、双击复位、F8 和键盘调整及复位，隔离子页与设计标签偏好。test_40_table_design.py 复验三档深浅下原生子页和字段编辑可达。"
 
 [[component]]
 id = "table_design.fields.grid"
@@ -75,13 +82,13 @@ style.metrics = ["table_grid_row_height", "table_grid_header_height", "table_gri
 a11y.name = "字段网格"
 impl_notes = [
   "按草稿顺序显示行号、名称、数据类型、主键次序、非空、自增和默认值。行以独立字段身份跟踪。",
-  "可在网格内编辑可靠字段的名称，其他属性可由下方详情区编辑。生成列、未知类型和特殊字段保留原定义。"
+  "可在网格内编辑具备充分依赖证据的字段名称，索引和约束引用由稳定字段身份同步。生成列、未知类型和特殊字段保留原定义。"
 ]
 
 [component.sync.linux]
 state = "done"
 spec_hash = "bff448f32f85"
-evidence = "test_40_table_design.py 验证真实 SQLite 字段顺序和原生内联编辑；s27_mariadb_designer_probe.py 验证实际 MariaDB 字段及虚拟网格末尾。"
+evidence = "test_40_table_design.py 复验字段网格与内联编辑。test_42_design_dependencies.py 验证改名与复合键顺序。s27_mariadb_designer_probe.py 复验点击受保护字段名称后可读取实际属性。"
 
 [[component]]
 id = "table_design.fields.actions"
@@ -91,17 +98,19 @@ kind = "container"
 status = "active"
 native_control = "gtk:GtkBox"
 style.slot = "workspace.content"
-style.metrics = ["table_top_button", "query_toolbar_item_gap", "table_tool_button_radius", "icon_box"]
+style.metrics = ["table_top_height", "table_top_button", "query_toolbar_item_gap", "query_toolbar_icon_text_gap", "table_tool_button_radius", "icon_box"]
 a11y.name = "字段操作"
 impl_notes = [
-  "添加、移除、上移、下移和撤销作用于当前标签的本地草稿。动作不可用时提供原因。字段次序和主键次序分别记录。",
-  "Undo 按标签隔离，并复用已定的历史次数、标签字节与全局字节边界。草稿编辑期间没有 DDL 调用。"
+  "添加、移除、上移和下移作用于当前标签的本地草稿。字段、组合索引和组合主键次序分别记录。",
+  "图标和短文字动作紧邻网格下方，窄时在操作行内滚动。动作按驱动能力和当前选择启用。",
+  "字段被索引、主键或约束引用时，移除操作说明依赖并拒绝移除。依赖未知时保留原定义，禁止可能破坏关联的动作。",
+  "工作区 Undo 跨子页使用同一按标签隔离的有界历史。草稿编辑期间没有 DDL 调用。"
 ]
 
 [component.sync.linux]
 state = "done"
-spec_hash = "4a1c20e6aa7a"
-evidence = "test_40_table_design.py 验证本地增删、调整顺序、撤销和生成列保护，数据库独立回读结构相同。RPC 记录无计划派发。"
+spec_hash = "5780446731a9"
+evidence = "test_40_table_design.py、test_42_design_dependencies.py 和 test_43_design_chrome.py 验证原生局部动作、依赖拒绝、Ctrl+Z、本地草稿与零 DDL。"
 
 [[component]]
 id = "table_design.fields.properties"
@@ -111,15 +120,95 @@ kind = "container"
 status = "active"
 native_control = "gtk:GtkGrid"
 style.slot = "workspace.content"
-style.metrics = ["gap_xs", "gap_sm", "gap_md", "table_top_button"]
+style.metrics = ["design_property_row_gap", "design_property_col_gap", "design_property_padding", "design_property_label_width", "design_property_control_max", "design_two_column_min_width", "table_top_button"]
 a11y.name = "字段属性"
 impl_notes = [
   "驱动声明类型名称和每种类型的可编辑属性。可靠值可编辑，特殊列原生定义及未知属性按真实信息只读展示。",
+  "短属性随可用宽度重排为双列或单列，长值可跨列。重排保留控件身份、焦点与未完成输入。",
   "分别显示无默认、SQL NULL、类型化常量、表达式、未知及仅有原文的默认值。支持的长度、精度、非空、主键次序、自增、字符集、排序规则和备注按驱动呈现。",
-  "已有表的基础快照与本地差异分别保存。字段修改和撤销均不派发预览、提交或 SQL。"
+  "已有表的基础快照与本地差异分别保存。无法可靠分析的依赖限制改名及类型相关属性。字段修改和撤销均不派发预览、提交或 SQL。"
 ]
 
 [component.sync.linux]
 state = "done"
-spec_hash = "6469e0ab598e"
-evidence = "test_41_table_design_properties.py 验证 SQLite 类型参数、非空、默认值各态与撤销；s27_mariadb_designer_probe.py 验证 MariaDB 字符集、备注、撤销和独立原文回读。"
+spec_hash = "4e0afe165ae9"
+evidence = "test_43_design_details.py 验证尺寸变化保留原生编辑焦点和在途输入。test_41_table_design_properties.py 和 s27_mariadb_designer_probe.py 验证实际属性、只读状态、备注、默认值及撤销。"
+
+[[component]]
+id = "table_design.indexes"
+parent = "table_design"
+display_name = "索引"
+kind = "container"
+status = "active"
+native_control = "gtk:GtkColumnView"
+style.slot = "workspace.content"
+style.metrics = ["table_grid_row_height", "table_grid_header_height", "design_grid_name_min", "design_grid_parts_min", "design_grid_kind_min", "table_top_height", "panel_handle", "design_split_list_percent"]
+a11y.name = "索引"
+impl_notes = [
+  "索引列表显示名称、有序字段、唯一性和索引来源。详情包含键部件方向、受支持的附加属性和连接返回的原始索引定义。",
+  "选择索引后详情分组显示基本属性与有序键部件。列宽由文本测量，支持拖动调整和双击适配。列表、局部操作行和详情共享设计器的原生分屏操作。",
+  "区分独立索引和约束支撑索引。表达式、部分索引和缺乏可靠投影的定义保留，受保护的索引只读。",
+  "支持的独立索引经原生弹层选择字段和顺序，显式应用到本地草稿。按连接能力提供排序方向及排序规则。"
+]
+[[component.interaction]]
+trigger = "click"
+precondition = "索引元数据已读取或正在编辑新建表，且驱动提供所选本地能力"
+result = "添加、编辑或移除索引更新共享草稿。字段引用保持独立身份。"
+source = "src/table_design/indexes.rs::IndexPage"
+
+[component.sync.linux]
+state = "done"
+spec_hash = "a94a766e7d11"
+evidence = "test_43_design_details.py 验证真实拖动与双击适配、索引详情及零新增 RPC。test_42_design_indexes.py 复验实际键部件顺序、驱动差异、本地增删与撤销及零 DDL。"
+
+[[component]]
+id = "table_design.constraints"
+parent = "table_design"
+display_name = "约束"
+kind = "container"
+status = "active"
+native_control = "gtk:GtkColumnView"
+style.slot = "workspace.content"
+style.metrics = ["table_grid_row_height", "table_grid_header_height", "table_top_height", "panel_handle", "design_split_list_percent", "design_property_label_width"]
+a11y.name = "约束"
+impl_notes = [
+  "约束网格分别呈现主键、UNIQUE、外键和 CHECK。详情保留外键有序映射、更新与删除规则及 CHECK 表达式。原生声明覆盖不足时说明可在选项页查看原定义。",
+  "类型列显示「约束类型」。选中后在独立滚动的详情区按实际约束类型展示。局部操作行及分屏与字段、索引页一致。",
+  "按能力编辑可安全重排的主键和新建表的 UNIQUE。现有原生约束及不具备类型化编辑能力的项保留只读。移除或重排键字段须显式应用到同一草稿。"
+]
+[[component.interaction]]
+trigger = "click"
+precondition = "驱动支持所选本地键操作且字段及依赖可识别"
+result = "组合键顺序按显式选择更新，外键和 CHECK 的原生值保留。"
+source = "src/table_design/constraints.rs::ConstraintPage"
+
+[component.sync.linux]
+state = "done"
+spec_hash = "315280141a5c"
+evidence = "test_42_design_constraints_options.py 复验约束类型及真值、已知与未知引用、复合主键、UNIQUE、外键映射、CHECK、零 DDL 及共享 Undo。test_43_design_chrome.py 验证独立分屏。"
+
+[[component]]
+id = "table_design.options"
+parent = "table_design"
+display_name = "选项"
+kind = "container"
+status = "active"
+native_control = "gtk:GtkGrid"
+style.slot = "workspace.content"
+style.metrics = ["design_options_form_max", "design_section_gap", "design_property_row_gap", "design_property_col_gap", "design_property_label_width", "table_top_button", "query_menu_max_height"]
+a11y.name = "选项"
+impl_notes = [
+  "紧凑表单展示实际读取的引擎、字符集、排序规则、行格式与备注。原生属性与定义默认折叠，展开后可读取及复制，包括 SQLite STRICT、WITHOUT ROWID 和无法解读的原生定义。",
+  "仅在连接能力及覆盖支持时就地编辑表备注，按 Enter 或离开输入框更新本地草稿。引擎及字符集、排序规则等转换只读展示。"
+]
+[[component.interaction]]
+trigger = "key"
+keys = ["Enter"]
+precondition = "连接声明表备注编辑能力，且表选项覆盖充分"
+result = "更新本地备注，统一撤销恢复原值。折叠原生属性保留当前草稿。"
+source = "src/table_design/options.rs::OptionsPage"
+
+[component.sync.linux]
+state = "done"
+spec_hash = "4c9c56c7a0f5"
+evidence = "test_42_design_constraints_options.py 复验 SQLite 特殊原生选项与定义、MariaDB 真实属性和备注就地编辑、折叠保真及跨页撤销。独立回读原始结构一致。"

@@ -58,6 +58,7 @@ style.slot = "workspace.content"
 impl_notes = [
   "中央工作区底部单行。左侧为行操作，右侧依次为范围与总数、选择读数、单行详情、分页。",
   "按中央区实际分配先收纳范围与总数，再收纳选择读数；仍不足时启用更多行操作。",
+  "表结构设计标签活跃时隐藏中央操作行。切回数据页、查询或 Objects 时恢复该页适用的操作。全局状态行独立保留。",
 ]
 
 [[component.interaction]]
@@ -70,7 +71,7 @@ source = "src/shell/workspace_operations.rs::reflow"
 state = "done"
 spec_hash = "8dc53384ee79"
 commit = ""
-evidence = "三档活动表窗口通过真实指针切换详情，启动和 SQL 状态通过。tests/ui/linux/results/run.fVuUB5po/report.json"
+evidence = "test_43_design_chrome.py 验证设计标签隐藏中央操作行，切回数据页、SQL 与 Objects 时原有入口恢复。历史三档表数据功能证据见 tests/ui/linux/results/run.fVuUB5po/report.json。"
 
 [[component]]
 id = "status_bar.row1.ops"
@@ -578,7 +579,7 @@ status = "active"
 style.slot = "status_bar.row2"
 style.metrics = ["row_height_tree", "gap_xl", "gap_md"]
 impl_notes = [
-  "只有两段：左段 SQL 摘要（可省略），右段 Last Refresh，空态时右段换成一行启动摘要（连接名，或「未连接 · 驱动 N · 浏览会话 M」）。",
+  "左段为当前页面的 SQL 摘要或结构草稿状态，可省略。右段为 Last Refresh 或空态启动摘要，包含连接名或「未连接 · 驱动 N · 浏览会话 M」。",
   "全局状态行横跨窗口，独立于中央操作区。",
   "文案一律用 ASCII 冒号（`SQL:` / `Last Refresh:`）：全角冒号会把中文行盒高度带进来，两段不在同一基线（实测偏高 2px）。",
   "行号区间、连接名、库名、事务状态、上次耗时都不在这里：表名 / 库在标签名里，事务在表格工具条里。",
@@ -588,7 +589,7 @@ impl_notes = [
 state = "done"
 spec_hash = "55eecaa1bfe7"
 commit = ""
-evidence = "test_10_layout.py 全局状态语义容器内同时读到 SQL、Last Refresh 及 MCP 文案。 tests/ui/linux/results/run.9ME2GefI/report.json 收尾用例确认切到 Objects 或 SQL 后不显示前一个表的最后刷新。 tests/ui/linux/results/run.FlRhTuGR/report.json"
+evidence = "test_43_design_chrome.py 核对全局状态行在设计标签保留，并切换恢复正常摘要。SQL 与 Last Refresh 历史功能证据见 tests/ui/linux/results/run.9ME2GefI/report.json。"
 
 [[component]]
 id = "status_bar.row2.sql"
@@ -602,6 +603,7 @@ impl_notes = [
   "单行省略：长语句截断成一行，全文进 tooltip。",
   "冒号是 ASCII 的 `SQL:`，不是全角「：」。",
   "当前标签是「字段 | 值」视图或正在编辑时也照旧显示这一页的摘要——摘要讲的是取数语句，不是展示形式。",
+  "表结构设计标签使用本地结构草稿状态文案。切回其它标签后使用其当前状态。",
   "连接刚建立、还没有标签状态推送时，这一格会短暂显示「SQL: 已连接 · <服务端版本>」，首个标签状态到达后被覆盖。",
 ]
 
@@ -625,14 +627,20 @@ source = "src/ui.rs:1879、src/shell.rs:925"
 
 [[component.interaction]]
 trigger = "load"
+precondition = "当前标签是表结构设计"
+result = "显示「结构设计 · 本地草稿」。"
+source = "src/shell.rs::StatusBar::show_table_design"
+
+[[component.interaction]]
+trigger = "load"
 precondition = "连接断开 / 启动态未连接"
 result = "断连写「SQL: 连接已断开」；启动态写「SQL: 尚未连接」"
 source = "src/ui.rs::show_startup_workspace、src/ui.rs::activate"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "fff2b8c88b02"
-evidence = "tests/ui/linux/results/run.3jtK5EPM/report.json：已绑定 SQL 与行操作；tests/ui/linux/results/run.x16Mog9W/report.json：零连接和未绑定执行禁用；tests/ui/linux/results/run.d98WgmUQ/report.json 状态栏与断连用例通过。"
+spec_hash = "a5d5e8191c8b"
+evidence = "test_43_design_chrome.py 核对设计标签和数据、查询、Objects 间切换时的状态文本。历史断连状态见 tests/ui/linux/results/run.d98WgmUQ/report.json。"
 
 [[component]]
 id = "status_bar.row2.last_refresh"

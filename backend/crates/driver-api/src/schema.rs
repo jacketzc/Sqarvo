@@ -79,12 +79,14 @@ pub struct FieldType {
     pub properties: &'static [&'static str],
 }
 
-/// Driver semantics available in the local field designer, independent of DDL eligibility.
+/// Driver semantics available in the local table designer, independent of DDL eligibility.
 pub struct FieldCapabilities {
     /// Available types and type-specific properties.
     pub types: Vec<FieldType>,
     /// Properties shared by all fields, plus declared type-dependent properties.
     pub properties: &'static [&'static str],
+    /// Supported local index, constraint and table option controls and limits.
+    pub structure: &'static [&'static str],
     /// The session is known to be read-only.
     pub read_only: bool,
 }

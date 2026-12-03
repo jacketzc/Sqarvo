@@ -7,7 +7,7 @@ SchemaService 使用现有本地认证 IPC。接口与授权依据见 [ADR 0045]
 | 调用 | 服务端行为 |
 | --- | --- |
 | `ReadSnapshot` | 使用确切的会话、catalog、schema、种类与名称读取可信结构。返回原生定义、类型、默认值、主键、索引、约束、依赖、属性及覆盖度，附结构指纹和短期快照 ID。缺席快照表示驱动在该会话确认可用于新建的命名空间观察，最终冲突由引擎裁决。 |
-| `GetFieldCapabilities` | 读取已登记会话的驱动字段描述。纯新建草稿复用浏览会话，无需占用工作区租约。 |
+| `GetFieldCapabilities` | 读取已登记会话的驱动本地编辑能力。纯新建草稿复用浏览会话，无需占用工作区租约。 |
 | `PreviewPlan` | 采用同一结构会话签发的快照 ID 与类型化草稿，限制输入和依赖大小并复核现状。按请求顺序返回 SQL、风险、数据影响、逐步目标和原子性。每个步骤使用独立目标，重命名和删表单步执行。 |
 | `ApplyPlan` | 提交同一会话的 plan ID、operation ID 及草稿 revision。重复提交可读原结算或得到失效错误。类型化编译和派发均在服务端完成。 |
 | `GetOperation` | 读取当前执行、逐步回执及可能的数据库回读。原会话身份可查原操作，或用验证过的同一档案及数据库范围查看历史。 |
@@ -19,11 +19,24 @@ SchemaService 使用现有本地认证 IPC。接口与授权依据见 [ADR 0045]
 
 快照和计划有效期为 5 分钟。结构快照上限 1 MiB，每组最多 512 项。草稿单动作上限 32 KiB，单计划最多 8 步，总输入和生成 SQL 分别至多 128 KiB。现有编译器另有单条生成 SQL 16 KiB 限额。引用和类型的信息保真，例如空串、SQL NULL、无默认值、未知各自表达。权限及原生语法只覆盖部分字段时按组描述缺口。对已有表写操作，需要相应驱动证明相关字段与依赖完整。统计数据与引擎并发凭据独立于结构指纹。
 
-## 本地字段设计
+## 本地结构设计
 
 `ReadSnapshotResponse.field_capabilities`（字段 14）是可选增量。字段描述包含驱动支持的类型与属性、每个类型的可编辑属性及已知只读状态。缺少描述时按只读处理。已有表结合快照覆盖、属性可靠性和对象状态降级。标准化的 `design_locked`、`identity` 和 `identity_alias` 属性补充原生列元数据。生成列、未知属性和原始定义继续随快照保留。
 
 S27 设计器读取可信快照及字段能力，维护独立的本地差异和撤销历史。字段可编辑性描述本地草稿能力。执行资格仍由快照动作、服务端预检及数据库授权确定。纯新建草稿用 GetFieldCapabilities 读取类型，待正式流程为真实名称取得可信缺席快照。已有表通过已登记的结构用途会话读取。
+
+S28 添加 `SchemaFieldCapabilities.structure_capabilities`（字段 4）。缺省为空，旧客户端继续读取字段描述。快照的 `read_only` 与分组覆盖约束本地操作。各能力只描述草稿行为，快照的 `actions` 继续描述独立的 DDL 资格。
+
+| 能力 ID | 草稿语义 |
+| --- | --- |
+| `index.edit` | 添加和修改可识别的独立普通索引，字段部件依原生顺序返回。原生表达式、索引前缀及约束支撑索引继续保留。 |
+| `index.descending`、`index.collation` | 可设置降序键及驱动已知的键部件排序规则。 |
+| `index.prefix_for_large_values`、`constraint.key_requires_indexable_type` | 本地简单键排除需要前缀的 TEXT/BLOB 字段。 |
+| `constraint.primary_key`、`constraint.unique` | 已知安全的主键及新建表的 UNIQUE 草稿。外键和 CHECK 按驱动元数据和原文读取。 |
+| `constraint.unique_names_share_indexes` | UNIQUE 约束与索引在同一张表共享名称空间。 |
+| `option.comment` | 本地编辑表备注。 |
+
+SQLite 分别报告 `primary_key`、`constraints` 投影覆盖和 `constraint_declarations` 原生声明覆盖。MariaDB 从实际表排序规则读取相应字符集。原生定义和未覆盖属性随原始快照保留。设计器的本地操作调用范围为 `ReadSnapshot` 和 `GetFieldCapabilities`。
 
 ## 失败、结算和恢复
 

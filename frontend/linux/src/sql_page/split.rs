@@ -1,4 +1,4 @@
-//! Allocation and input routing for the native query workspace splitter.
+//! Allocation and input routing for native vertical workspace splitters.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -7,6 +7,33 @@ use adw::prelude::*;
 use gtk::{gdk, glib, graphene};
 
 use crate::layout::metrics;
+
+#[derive(Clone, Copy)]
+enum Workspace {
+    Query,
+    Design,
+}
+
+impl Workspace {
+    fn default_ratio(self) -> f64 {
+        let metrics = metrics();
+        match self {
+            Self::Query => metrics.query_editor_ratio,
+            Self::Design => f64::from(metrics.design_split_list_percent) / 100.0,
+        }
+    }
+
+    fn minimums(self) -> (i32, i32) {
+        let m = metrics();
+        match self {
+            Self::Query => (m.query_editor_min_height, m.query_results_min_height),
+            Self::Design => (
+                m.table_grid_header_height + m.table_grid_row_height + m.table_top_height,
+                m.table_top_height + m.table_grid_row_height,
+            ),
+        }
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Allocation {
@@ -42,8 +69,9 @@ struct Press {
 }
 
 /// Each pane owns a user preference and derives its effective position from the current allocation.
-pub(super) struct WorkspaceSplit {
+pub(crate) struct WorkspaceSplit {
     paned: gtk::Paned,
+    workspace: Workspace,
     preferred: Cell<f64>,
     pointer: Cell<Option<Press>>,
     last_click: Cell<Option<Click>>,
@@ -54,9 +82,18 @@ pub(super) struct WorkspaceSplit {
 
 impl WorkspaceSplit {
     pub(super) fn new(paned: gtk::Paned) -> Rc<Self> {
+        Self::with_workspace(paned, Workspace::Query)
+    }
+
+    pub(crate) fn for_design(paned: gtk::Paned) -> Rc<Self> {
+        Self::with_workspace(paned, Workspace::Design)
+    }
+
+    fn with_workspace(paned: gtk::Paned, workspace: Workspace) -> Rc<Self> {
         let split = Rc::new(Self {
             paned,
-            preferred: Cell::new(metrics().query_editor_ratio),
+            workspace,
+            preferred: Cell::new(workspace.default_ratio()),
             pointer: Cell::new(None),
             last_click: Cell::new(None),
             keyboard: Cell::new(None),
@@ -71,7 +108,7 @@ impl WorkspaceSplit {
         self.paned.has_focus()
     }
 
-    pub(super) fn layout_changed(self: &Rc<Self>) {
+    pub(crate) fn layout_changed(self: &Rc<Self>) {
         self.pointer.set(None);
         self.last_click.set(None);
         self.keyboard.set(None);
@@ -84,6 +121,9 @@ impl WorkspaceSplit {
         let weak = Rc::downgrade(self);
         controller.connect_event(move |_, event| {
             if let Some(split) = weak.upgrade() {
+                if split.reset_with_key(event) {
+                    return glib::Propagation::Stop;
+                }
                 split.observe_pointer(event);
             }
             glib::Propagation::Proceed
@@ -163,6 +203,28 @@ impl WorkspaceSplit {
         });
     }
 
+    fn reset_with_key(&self, event: &gdk::Event) -> bool {
+        // GtkPaned installs its own keyboard bindings. Observe the design reset
+        // from the window capture phase, before those bindings get the chord.
+        if matches!(self.workspace, Workspace::Design)
+            && self.paned.has_focus()
+            && event.event_type() == gdk::EventType::KeyPress
+            && event
+                .downcast_ref::<gdk::KeyEvent>()
+                .is_some_and(|key| key.keyval() == gdk::Key::Home)
+            && event.modifier_state() & gtk::accelerator_get_default_mod_mask()
+                == gdk::ModifierType::CONTROL_MASK
+        {
+            self.keyboard.set(None);
+            self.save(self.workspace.default_ratio());
+            self.apply();
+            self.keyboard.set(self.adjustment());
+            true
+        } else {
+            false
+        }
+    }
+
     fn allocation(&self) -> Option<Allocation> {
         let width = self.paned.width();
         let height = self.paned.height();
@@ -202,25 +264,22 @@ impl WorkspaceSplit {
         });
     }
 
-    fn limits(allocation: Allocation) -> (i32, i32) {
-        let m = metrics();
+    fn limits(&self, allocation: Allocation) -> (i32, i32) {
+        let (start, end) = self.workspace.minimums();
         // The density minima are soft when the combined requests exceed the available
         // workspace. Keep both children available, then restore the original proportion.
         let half = allocation.usable / 2;
-        let min = m.query_editor_min_height.min(half);
-        let max = allocation.usable - m.query_results_min_height.min(half);
-        if allocation.usable >= m.query_editor_min_height + m.query_results_min_height {
-            (
-                m.query_editor_min_height,
-                allocation.usable - m.query_results_min_height,
-            )
+        let min = start.min(half);
+        let max = allocation.usable - end.min(half);
+        if allocation.usable >= start + end {
+            (start, allocation.usable - end)
         } else {
             (min, max)
         }
     }
 
     fn target(&self, allocation: Allocation) -> i32 {
-        let (min, max) = Self::limits(allocation);
+        let (min, max) = self.limits(allocation);
         ((f64::from(allocation.usable) * self.preferred.get()).round() as i32).clamp(min, max)
     }
 
@@ -358,7 +417,7 @@ impl WorkspaceSplit {
                 press.click.time.wrapping_sub(last.time) <= time_limit
                     && last.within((press.click.x, press.click.y), distance)
             }) {
-                self.save(metrics().query_editor_ratio);
+                self.save(self.workspace.default_ratio());
             } else {
                 self.last_click.set(Some(press.click));
             }
@@ -366,9 +425,9 @@ impl WorkspaceSplit {
         self.schedule_apply();
     }
 
-    pub(super) fn qa_probe(&self) -> String {
+    pub(crate) fn qa_probe(&self) -> String {
         let (usable, min, max, target) = self.allocation().map_or((0, 0, 0, 0), |allocation| {
-            let (min, max) = Self::limits(allocation);
+            let (min, max) = self.limits(allocation);
             (allocation.usable, min, max, self.target(allocation))
         });
         let (surface_x, surface_y) = self.surface_anchor().unwrap_or((-1, -1));

@@ -33,6 +33,11 @@ impl ColumnMeasure {
         measure_text(&text_layout(&self.context, &font), title)
     }
 
+    pub(crate) fn plain(&self, text: &str) -> i32 {
+        self.cell.set_font_description(Some(&self.cell_font));
+        measure_text(&self.cell, text)
+    }
+
     pub(crate) fn cell(&self, cell: &CellView) -> i32 {
         let mut font = self.cell_font.clone();
         match cell.style {

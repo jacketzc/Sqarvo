@@ -366,8 +366,8 @@ status = "done"
 
 [[entry]]
 key = "table_design.error_stale"
-zh = "字段已变更，请重新选择"
-en = "The field changed. Select it again."
+zh = "草稿结构已变更，请重新选择"
+en = "The draft structure changed. Select it again."
 status = "done"
 
 [[entry]]
@@ -378,8 +378,8 @@ status = "done"
 
 [[entry]]
 key = "table_design.error_duplicate"
-zh = "字段名称重复"
-en = "Field name already exists"
+zh = "名称或引用重复"
+en = "Duplicate name or reference"
 status = "done"
 
 [[entry]]
@@ -458,4 +458,580 @@ status = "done"
 key = "table_design.default_origin_unknown"
 zh = "默认值声明来源未知"
 en = "Default declaration origin is unknown"
+status = "done"
+
+[[entry]]
+key = "table_design.sections"
+zh = "表设计子页"
+en = "Table Design Sections"
+status = "done"
+
+[[entry]]
+key = "table_design.local_scope"
+zh = "编辑保存在当前草稿。数据库的可提交能力由驱动和结构服务另行判定。"
+en = "Edits stay in this draft. The driver and SchemaService determine what can be submitted."
+status = "done"
+
+[[entry]]
+key = "table_design.error_dependency"
+zh = "字段被索引或约束引用，请先处理其依赖"
+en = "The field is referenced by an index or constraint. Resolve the dependency first."
+status = "done"
+
+[[entry]]
+key = "table_design.error_opaque_dependency"
+zh = "存在无法可靠分析的依赖，已保护原始定义"
+en = "Dependencies could not be verified. The original definition is protected."
+status = "done"
+
+[[entry]]
+key = "table_design.remove_dependency"
+zh = "字段被「{structure}」引用，请先处理该依赖"
+en = "The field is referenced by “{structure}”. Resolve the dependency first."
+status = "done"
+
+[[entry]]
+key = "table_design.constraints"
+zh = "约束"
+en = "Constraints"
+status = "done"
+
+[[entry]]
+key = "table_design.options"
+zh = "选项"
+en = "Options"
+status = "done"
+
+[[entry]]
+key = "table_design.constraint_grid"
+zh = "约束网格"
+en = "Constraints Grid"
+status = "done"
+
+[[entry]]
+key = "table_design.options_grid"
+zh = "表选项网格"
+en = "Table Options Grid"
+status = "done"
+
+[[entry]]
+key = "table_design.constraints_empty"
+zh = "尚无约束"
+en = "No constraints"
+status = "done"
+
+[[entry]]
+key = "table_design.options_empty"
+zh = "暂无表选项"
+en = "No table options"
+status = "done"
+
+[[entry]]
+key = "table_design.partial_constraints"
+zh = "约束声明可能未完整读取，原始声明见选项页"
+en = "Constraint declarations may be incomplete. See Options for the original definition."
+status = "done"
+
+[[entry]]
+key = "table_design.partial_options"
+zh = "表选项未完整读取"
+en = "Table options are incomplete"
+status = "done"
+
+[[entry]]
+key = "table_design.primary"
+zh = "主键"
+en = "Primary Key"
+status = "done"
+
+[[entry]]
+key = "table_design.unnamed"
+zh = "未命名"
+en = "Unnamed"
+status = "done"
+
+[[entry]]
+key = "table_design.add_unique"
+zh = "添加唯一约束"
+en = "Add Unique Constraint"
+status = "done"
+
+[[entry]]
+key = "table_design.edit_unique"
+zh = "编辑唯一约束"
+en = "Edit Unique Constraint"
+status = "done"
+
+[[entry]]
+key = "table_design.remove_unique"
+zh = "移除唯一约束"
+en = "Remove Unique Constraint"
+status = "done"
+
+[[entry]]
+key = "table_design.edit_primary"
+zh = "编辑主键"
+en = "Edit Primary Key"
+status = "done"
+
+[[entry]]
+key = "table_design.key_name"
+zh = "约束名称"
+en = "Constraint Name"
+status = "done"
+
+[[entry]]
+key = "table_design.key_fields"
+zh = "约束字段"
+en = "Constraint Field"
+status = "done"
+
+[[entry]]
+key = "table_design.key_add_field"
+zh = "添加键字段"
+en = "Add Key Field"
+status = "done"
+
+[[entry]]
+key = "table_design.key_order"
+zh = "键字段顺序"
+en = "Key Field Order"
+status = "done"
+
+[[entry]]
+key = "table_design.key_up"
+zh = "上移键字段"
+en = "Move Key Field Up"
+status = "done"
+
+[[entry]]
+key = "table_design.key_down"
+zh = "下移键字段"
+en = "Move Key Field Down"
+status = "done"
+
+[[entry]]
+key = "table_design.key_remove"
+zh = "移除键字段"
+en = "Remove Key Field"
+status = "done"
+
+[[entry]]
+key = "table_design.key_implicit"
+zh = "隐式主键"
+en = "Implicit Primary Key"
+status = "done"
+
+[[entry]]
+key = "table_design.key_mapping"
+zh = "字段映射"
+en = "Column Mapping"
+status = "done"
+
+[[entry]]
+key = "table_design.key_match"
+zh = "匹配规则"
+en = "Match Rule"
+status = "done"
+
+[[entry]]
+key = "table_design.referenced_table"
+zh = "引用表"
+en = "Referenced Table"
+status = "done"
+
+[[entry]]
+key = "table_design.check_expression"
+zh = "检查表达式"
+en = "Check Expression"
+status = "done"
+
+[[entry]]
+key = "table_design.on_update"
+zh = "更新规则"
+en = "On Update"
+status = "done"
+
+[[entry]]
+key = "table_design.on_delete"
+zh = "删除规则"
+en = "On Delete"
+status = "done"
+
+[[entry]]
+key = "table_design.option_name"
+zh = "属性"
+en = "Property"
+status = "done"
+
+[[entry]]
+key = "table_design.option_value"
+zh = "值"
+en = "Value"
+status = "done"
+
+[[entry]]
+key = "table_design.option_empty_value"
+zh = "空字符串"
+en = "Empty String"
+status = "done"
+
+[[entry]]
+key = "table_design.table_engine"
+zh = "引擎"
+en = "Engine"
+status = "done"
+
+[[entry]]
+key = "table_design.row_format"
+zh = "行格式"
+en = "Row Format"
+status = "done"
+
+[[entry]]
+key = "table_design.create_options"
+zh = "创建选项"
+en = "Create Options"
+status = "done"
+
+[[entry]]
+key = "table_design.object_type"
+zh = "对象类型"
+en = "Object Type"
+status = "done"
+
+[[entry]]
+key = "table_design.native_definition"
+zh = "原生定义"
+en = "Native Definition"
+status = "done"
+
+[[entry]]
+key = "table_design.table_native_definition"
+zh = "表原生定义"
+en = "Native Table Definition"
+status = "done"
+
+[[entry]]
+key = "table_design.edit_table_comment"
+zh = "编辑表备注"
+en = "Edit Table Comment"
+status = "done"
+
+[[entry]]
+key = "table_design.table_comment"
+zh = "表备注"
+en = "Table Comment"
+status = "done"
+
+[[entry]]
+key = "table_design.draft_apply"
+zh = "应用到草稿"
+en = "Apply to Draft"
+status = "done"
+
+[[entry]]
+key = "table_design.draft_cancel"
+zh = "取消"
+en = "Cancel"
+status = "done"
+
+[[entry]]
+key = "table_design.indexes"
+zh = "索引"
+en = "Indexes"
+status = "done"
+
+[[entry]]
+key = "table_design.index_actions"
+zh = "索引操作"
+en = "Index Actions"
+status = "done"
+
+[[entry]]
+key = "table_design.index_add"
+zh = "添加索引"
+en = "Add Index"
+status = "done"
+
+[[entry]]
+key = "table_design.index_add_field"
+zh = "添加索引字段"
+en = "Add Index Field"
+status = "done"
+
+[[entry]]
+key = "table_design.index_ascending"
+zh = "升序"
+en = "Ascending"
+status = "done"
+
+[[entry]]
+key = "table_design.index_backing_primary"
+zh = "主键支撑索引"
+en = "Primary Key Index"
+status = "done"
+
+[[entry]]
+key = "table_design.index_backing_unique"
+zh = "UNIQUE 约束索引"
+en = "UNIQUE Constraint Index"
+status = "done"
+
+[[entry]]
+key = "table_design.index_collation_inherit"
+zh = "继承字段排序规则"
+en = "Inherit Field Collation"
+status = "done"
+
+[[entry]]
+key = "table_design.index_descending"
+zh = "降序"
+en = "Descending"
+status = "done"
+
+[[entry]]
+key = "table_design.index_details"
+zh = "索引详情"
+en = "Index Details"
+status = "done"
+
+[[entry]]
+key = "table_design.index_direction"
+zh = "索引排序方向"
+en = "Index Sort Direction"
+status = "done"
+
+[[entry]]
+key = "table_design.index_duplicate"
+zh = "索引名称重复"
+en = "Duplicate index name"
+status = "done"
+
+[[entry]]
+key = "table_design.index_edit"
+zh = "编辑索引"
+en = "Edit Index"
+status = "done"
+
+[[entry]]
+key = "table_design.index_editor"
+zh = "索引属性"
+en = "Index Properties"
+status = "done"
+
+[[entry]]
+key = "table_design.index_empty"
+zh = "此草稿没有索引"
+en = "This draft has no indexes"
+status = "done"
+
+[[entry]]
+key = "table_design.index_field"
+zh = "索引字段"
+en = "Index Field"
+status = "done"
+
+[[entry]]
+key = "table_design.index_field_row"
+zh = "索引字段 {field}"
+en = "Index Field {field}"
+status = "done"
+
+[[entry]]
+key = "table_design.index_grid"
+zh = "索引列表"
+en = "Index List"
+status = "done"
+
+[[entry]]
+key = "table_design.index_move_down"
+zh = "下移索引字段"
+en = "Move Index Field Down"
+status = "done"
+
+[[entry]]
+key = "table_design.index_move_up"
+zh = "上移索引字段"
+en = "Move Index Field Up"
+status = "done"
+
+[[entry]]
+key = "table_design.index_name"
+zh = "索引名称"
+en = "Index Name"
+status = "done"
+
+[[entry]]
+key = "table_design.index_native_part"
+zh = "原生索引键"
+en = "Native Index Key"
+status = "done"
+
+[[entry]]
+key = "table_design.index_no_extra"
+zh = "没有额外索引属性"
+en = "No additional index properties"
+status = "done"
+
+[[entry]]
+key = "table_design.index_no_fields"
+zh = "没有可加入索引的字段"
+en = "No eligible fields for the index"
+status = "done"
+
+[[entry]]
+key = "table_design.index_ordered_fields"
+zh = "有序字段"
+en = "Ordered Fields"
+status = "done"
+
+[[entry]]
+key = "table_design.index_origin"
+zh = "索引来源"
+en = "Index Origin"
+status = "done"
+
+[[entry]]
+key = "table_design.index_original"
+zh = "原始索引定义"
+en = "Original Index Definition"
+status = "done"
+
+[[entry]]
+key = "table_design.index_predicate"
+zh = "部分索引条件 {expression}"
+en = "Partial index predicate {expression}"
+status = "done"
+
+[[entry]]
+key = "table_design.index_protected"
+zh = "此索引包含受保护的约束或原生属性"
+en = "This index has protected constraints or native properties"
+status = "done"
+
+[[entry]]
+key = "table_design.index_remove"
+zh = "移除索引"
+en = "Remove Index"
+status = "done"
+
+[[entry]]
+key = "table_design.index_remove_field"
+zh = "移除索引字段"
+en = "Remove Index Field"
+status = "done"
+
+[[entry]]
+key = "table_design.index_select"
+zh = "请选择索引"
+en = "Select an index"
+status = "done"
+
+[[entry]]
+key = "table_design.index_standalone"
+zh = "独立索引"
+en = "Standalone Index"
+status = "done"
+
+[[entry]]
+key = "table_design.index_unique"
+zh = "唯一"
+en = "Unique"
+status = "done"
+
+[[entry]]
+key = "table_design.index_unique_checkbox"
+zh = "唯一索引"
+en = "Unique Index"
+status = "done"
+
+[[entry]]
+key = "table_design.index_unknown"
+zh = "索引覆盖信息不完整"
+en = "Index coverage is incomplete"
+status = "done"
+
+[[entry]]
+key = "table_design.split_help"
+zh = "F8 聚焦分隔线，方向键调整，Ctrl+Home 或双击复位"
+en = "F8 focuses the divider. Use the arrow keys to adjust, or Ctrl+Home or double-click to reset."
+status = "done"
+
+[[entry]]
+key = "table_design.constraint_type"
+zh = "约束类型"
+en = "Constraint Type"
+status = "done"
+
+[[entry]]
+key = "table_design.index_parts_details"
+zh = "键部件"
+en = "Key Parts"
+status = "done"
+
+[[entry]]
+key = "table_design.index_property_details"
+zh = "索引属性"
+en = "Index Properties"
+status = "done"
+
+[[entry]]
+key = "table_design.options_native_group"
+zh = "原生属性与定义"
+en = "Native Attributes and Definition"
+status = "done"
+
+[[entry]]
+key = "table_design.options_basic"
+zh = "基本属性"
+en = "Basic Properties"
+status = "done"
+
+[[entry]]
+key = "table_design.constraint_select"
+zh = "请选择约束查看属性"
+en = "Select a constraint to view its properties"
+status = "done"
+
+[[entry]]
+key = "table_design.constraint_details"
+zh = "约束详情"
+en = "Constraint Details"
+status = "done"
+
+[[entry]]
+key = "table_design.constraint_actions"
+zh = "约束操作"
+en = "Constraint Actions"
+status = "done"
+
+[[entry]]
+key = "table_design.action_add_short"
+zh = "新增"
+en = "Add"
+status = "done"
+
+[[entry]]
+key = "table_design.action_remove_short"
+zh = "删除"
+en = "Delete"
+status = "done"
+
+[[entry]]
+key = "table_design.action_move_up_short"
+zh = "上移"
+en = "Move Up"
+status = "done"
+
+[[entry]]
+key = "table_design.action_move_down_short"
+zh = "下移"
+en = "Move Down"
+status = "done"
+
+[[entry]]
+key = "table_design.workspace_status"
+zh = "结构设计 · 本地草稿"
+en = "Table Design · Local Draft"
 status = "done"

@@ -17,7 +17,9 @@ pub(crate) fn syntax() -> Syntax {
     }
 }
 
-pub(crate) fn field_capabilities(read_only: bool) -> sqarvo_driver_api::schema::FieldCapabilities {
+pub(crate) fn field_capabilities(
+    descending_indexes: bool,
+) -> sqarvo_driver_api::schema::FieldCapabilities {
     use sqarvo_driver_api::schema::{FieldCapabilities, FieldType};
 
     let text_properties: &'static [&str] = &["character_set", "collation"];
@@ -66,7 +68,29 @@ pub(crate) fn field_capabilities(read_only: bool) -> sqarvo_driver_api::schema::
             "comment",
             "identity",
         ],
-        read_only,
+        structure: if descending_indexes {
+            &[
+                "index.edit",
+                "index.descending",
+                "index.prefix_for_large_values",
+                "constraint.primary_key",
+                "constraint.key_requires_indexable_type",
+                "constraint.unique",
+                "constraint.unique_names_share_indexes",
+                "option.comment",
+            ]
+        } else {
+            &[
+                "index.edit",
+                "index.prefix_for_large_values",
+                "constraint.primary_key",
+                "constraint.key_requires_indexable_type",
+                "constraint.unique",
+                "constraint.unique_names_share_indexes",
+                "option.comment",
+            ]
+        },
+        read_only: false,
     }
 }
 

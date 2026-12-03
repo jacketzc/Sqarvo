@@ -210,3 +210,25 @@ Unix socket 核对实际绑定地址和端口。
 [合成夹具](../../integration/mariadb_s27_designer_fixture.sql)，用 `--s27-mariadb-fixture`
 传入私有 JSON，字段为 `client`（MariaDB CLI 的绝对路径）、`socket`（专用实例管理员 Unix socket）
 和 `port`（回环端口）。用例先核对实例监听范围，再通过独立客户端回读真实结构。
+
+## S28 索引、约束和表选项
+
+在同一专用 MariaDB 实例依次加载 S27 夹具和
+[`mariadb_s28_designer_fixture.sql`](../../integration/mariadb_s28_designer_fixture.sql)，
+保留已有 `--s27-mariadb-fixture` 私有配置。通过隔离入口验证两种数据库的快照、结构草稿和跨页撤销。
+
+```sh
+scripts/run-ui-tests-isolated.sh tests/ui/linux/test_42_design_dependencies.py \
+  tests/ui/linux/test_42_design_indexes.py tests/ui/linux/test_42_design_constraints_options.py \
+  --s27-mariadb-fixture=/path/to/disposable-fixture.json
+```
+
+SQLite 用例各自创建独立样本。人工复核可用
+[`sqlite_s28_designer_fixture.sql`](../../integration/sqlite_s28_designer_fixture.sql)
+填充新的专用 SQLite 文件。
+
+S28-R1 的 `test_43_design_chrome.py` 和 `test_43_design_details.py` 验证原生导航、
+分隔拖动与复位、底栏恢复、列宽调整和字段输入保留。原有 S28 功能用例使用 `Ctrl+Z`
+撤销。 `test_40_table_design.py` 通过 `--qa-design-layout-container` 将设计内容分配到
+紧凑档的真实工作区尺寸，三档主窗口规则照常生效。测试报告附只读原生分配记录
+`s28-r1-allocations.jsonl`，供人工复核。

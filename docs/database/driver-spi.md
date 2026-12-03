@@ -255,6 +255,12 @@ S27 的 `schema_table_design` 表示驱动通过 `DriverSession::schema_field_ca
 字符集、排序规则和备注，依据实际对象权限及元数据覆盖决定已有表能否起草。本地字段描述与正式
 DDL 动作矩阵独立。
 
+S28 的本地结构能力由同一个驱动描述提供。SQLite 提供普通索引及内置键部件排序规则编辑，保留
+STRICT、WITHOUT ROWID 和其它原生选项。MariaDB 从实际表元数据读取字符集、排序规则、引擎、
+行格式及备注，开放表备注的本地编辑。MariaDB 10.8.1 起声明降序索引部件能力。现有复杂或约束支撑索引
+保留原值，需索引前缀的 TEXT/BLOB 不进入简单键。外键、CHECK、引擎转换及表字符集转换仍需
+对应的类型化操作及验证证据。 [MariaDB 10.8.1 版本说明](https://mariadb.com/docs/release-notes/community-server/old-releases/10.8/10.8.1)
+
 ## 事务实现现状（v0.2.1）
 
 两个内置驱动都通过会话自己的连接实现显式事务，`TransactionService` 已接线（不再返回

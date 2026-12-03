@@ -3,7 +3,7 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use gtk::{gio, glib, prelude::*};
+use gtk::{gdk, gio, glib, prelude::*};
 
 use super::draft::{Draft, FieldId};
 use crate::grid_style;
@@ -226,6 +226,18 @@ fn name_factory(
         label.update_property(&[gtk::accessible::Property::Description(l10n::t(
             TITLES[NAME],
         ))]);
+        // EditableLabel handles presses itself, including when its editor is disabled.
+        // Select the field so a protected name still opens the rest of its properties.
+        let select_row = gtk::GestureClick::new();
+        select_row.set_button(gdk::BUTTON_PRIMARY);
+        select_row.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let (select_item, select_model) = (item.downgrade(), selection.clone());
+        select_row.connect_pressed(move |_, _, _, _| {
+            if let (Some(item), Some(model)) = (select_item.upgrade(), select_model.upgrade()) {
+                model.set_selected(item.position());
+            }
+        });
+        label.add_controller(select_row);
         let (item_ref, selection, rename, pending, replacing) = (
             item.downgrade(),
             selection.clone(),

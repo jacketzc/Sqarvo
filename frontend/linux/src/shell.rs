@@ -1156,6 +1156,7 @@ impl StatusBar {
     /// 数据页快照：行操作可用性、记录位置、事务徽标、分页器与选中数。
     pub fn apply_snapshot(&self, snapshot: &StatusSnapshot) {
         self.operations.apply_table(snapshot);
+        self.operations.viewport.set_visible(true);
         self.has_table.set(snapshot.table.is_some());
         self.last_refresh_at.set(snapshot.last_refresh);
         self.last_refresh
@@ -1202,6 +1203,7 @@ impl StatusBar {
         self.clear_table_status();
         self.operations
             .apply_query(ops, selection, detail, detail_row);
+        self.operations.viewport.set_visible(true);
         self.refresh_session();
     }
 
@@ -1217,6 +1219,19 @@ impl StatusBar {
     }
 
     pub fn show_no_table(&self, reason: &str) {
+        self.clear_workspace_ops(reason);
+        self.operations.viewport.set_visible(true);
+    }
+
+    pub fn show_table_design(&self) {
+        self.clear_workspace_ops(l10n::t("status_bar.no_table_objects"));
+        self.operations.viewport.set_visible(false);
+        let text = l10n::t("table_design.workspace_status");
+        self.sql_summary.set_text(text);
+        self.sql_summary.set_tooltip_text(Some(text));
+    }
+
+    fn clear_workspace_ops(&self, reason: &str) {
         self.clear_table_status();
         let mut ops = crate::tabs::TabSet::empty_row_ops();
         ops.reason = Some(reason.to_owned());

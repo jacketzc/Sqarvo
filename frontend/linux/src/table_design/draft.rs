@@ -1,5 +1,8 @@
 //! Local table structure edits, with an immutable SchemaService snapshot.
 
+use super::constraints::{ConstraintEdit, Constraints};
+use super::indexes::{IndexEdit, Indexes};
+use super::options::{OptionEdit, Options};
 use crate::l10n;
 use crate::proto::services::v1::{
     ReadSnapshotResponse, SchemaAvailability, SchemaDefaultKind, SchemaFieldCapabilities,
@@ -11,6 +14,7 @@ use std::mem::size_of;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 const MAX_FIELDS: usize = 512;
+pub(super) const MAX_KEY_FIELDS: usize = 16;
 const MAX_DRAFT_TEXT: usize = 1024 * 1024;
 pub(super) const NAME_MAX_CHARS: i32 = 256;
 pub(super) const VALUE_MAX_CHARS: i32 = 16 * 1024;
@@ -222,6 +226,8 @@ pub(super) enum DraftError {
     Invalid,
     Duplicate,
     Limit,
+    Dependency,
+    OpaqueDependency,
 }
 
 impl DraftError {
@@ -232,14 +238,19 @@ impl DraftError {
             Self::Invalid => "table_design.error_invalid",
             Self::Duplicate => "table_design.error_duplicate",
             Self::Limit => "table_design.error_limit",
+            Self::Dependency => "table_design.error_dependency",
+            Self::OpaqueDependency => "table_design.error_opaque_dependency",
         })
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 struct DraftState {
     name: String,
     fields: Vec<Field>,
+    indexes: Indexes,
+    constraints: Constraints,
+    options: Options,
 }
 
 impl DraftState {
@@ -250,6 +261,9 @@ impl DraftState {
                 .iter()
                 .map(|field| field.text_bytes(capacity))
                 .sum::<usize>()
+            + self.indexes.bytes(capacity)
+            + self.constraints.bytes(capacity)
+            + self.options.bytes(capacity)
     }
 
     fn undo_bytes(&self) -> usize {
@@ -340,6 +354,9 @@ impl Draft {
             DraftState {
                 name: table_name,
                 fields: Vec::new(),
+                indexes: Indexes::default(),
+                constraints: Constraints::default(),
+                options: Options::default(),
             },
             None,
             capabilities,
@@ -351,7 +368,7 @@ impl Draft {
         let types = capabilities
             .as_ref()
             .map_or(&[][..], |capabilities| capabilities.types.as_slice());
-        let fields = snapshot
+        let fields: Vec<_> = snapshot
             .columns
             .iter()
             .enumerate()
@@ -389,7 +406,7 @@ impl Draft {
                     primary_key: snapshot
                         .primary_key
                         .iter()
-                        .position(|key| key == &column.name)
+                        .position(|key| key.eq_ignore_ascii_case(&column.name))
                         .map(|index| index + 1),
                     identity: properties.get("identity").and_then(|raw| raw.parse().ok()),
                     identity_alias: properties
@@ -428,7 +445,26 @@ impl Draft {
             .target
             .as_ref()
             .map_or_else(String::new, |target| target.name.clone());
-        Self::build(DraftState { name, fields }, Some(snapshot), capabilities)
+        let resolve = |name: &str| {
+            fields
+                .iter()
+                .find(|field| field.name.eq_ignore_ascii_case(name))
+                .map(|field| field.id)
+        };
+        let indexes = Indexes::from_snapshot(&snapshot, &resolve);
+        let constraints = Constraints::from_snapshot(&snapshot, &resolve);
+        let options = Options::from_snapshot(&snapshot);
+        Self::build(
+            DraftState {
+                name,
+                fields,
+                indexes,
+                constraints,
+                options,
+            },
+            Some(snapshot),
+            capabilities,
+        )
     }
 
     fn build(
@@ -511,7 +547,11 @@ impl Draft {
         // An already-full trusted snapshot must remain readable and may be
         // edited without exceeding its original footprint.
         let text_limit = MAX_DRAFT_TEXT.max(self.original.text_bytes(false));
-        if next.text_bytes(false) > text_limit || next.fields.len() > MAX_FIELDS {
+        if next.text_bytes(false) > text_limit
+            || next.fields.len() > MAX_FIELDS
+            || self.state.undo_bytes() > MAX_UNDO_WORKSPACE_BYTES
+            || next.undo_bytes() > MAX_UNDO_WORKSPACE_BYTES
+        {
             return Err(DraftError::Limit);
         }
         if self
@@ -530,6 +570,56 @@ impl Draft {
 
     pub(super) fn fields(&self) -> &[Field] {
         &self.state.fields
+    }
+
+    pub(super) fn indexes(&self) -> &Indexes {
+        &self.state.indexes
+    }
+
+    pub(super) fn constraints(&self) -> &Constraints {
+        &self.state.constraints
+    }
+
+    pub(super) fn options(&self) -> &Options {
+        &self.state.options
+    }
+
+    pub(super) fn snapshot(&self) -> Option<&ReadSnapshotResponse> {
+        self.original_snapshot.as_ref()
+    }
+
+    pub(super) fn coverage_available(&self, group: &str) -> bool {
+        self.snapshot().is_none_or(|snapshot| {
+            snapshot.coverage.get(group) == Some(&(SchemaAvailability::Available as i32))
+        })
+    }
+
+    pub(super) fn structure_capability(&self, capability: &str) -> bool {
+        self.capabilities
+            .structure_capabilities
+            .iter()
+            .any(|key| key == capability)
+    }
+
+    pub(super) fn edit_index(&mut self, edit: IndexEdit) -> Result<bool, DraftError> {
+        let mut next = self.state.clone();
+        next.indexes.edit(edit, self)?;
+        self.apply(next)
+    }
+
+    pub(super) fn edit_constraint(&mut self, edit: ConstraintEdit) -> Result<bool, DraftError> {
+        let mut next = self.state.clone();
+        match edit {
+            ConstraintEdit::PrimaryKey(ids) => self.set_primary_key(&mut next.fields, &ids)?,
+            edit => next.constraints.edit(edit, self)?,
+        }
+        self.apply(next)
+    }
+
+    pub(super) fn edit_option(&mut self, edit: OptionEdit) -> Result<bool, DraftError> {
+        let mut next = self.state.clone();
+        next.options.edit(edit, self)?;
+        self.apply(next)
     }
 
     fn position(&self, id: FieldId) -> Option<usize> {
@@ -555,13 +645,16 @@ impl Draft {
         let Some(field) = self.field(id) else {
             return false;
         };
-        if field.locked {
+        if field.locked || self.property_dependency(id, property).is_some() {
             return false;
         }
         let allowed = has_property(&self.capabilities.editable_properties, property);
         match property {
             Property::PrimaryKey => {
-                allowed && !self.fields().iter().any(|field| field.identity_alias)
+                allowed
+                    && self.can_set_primary_key()
+                    && self.primary_key_count() <= MAX_KEY_FIELDS
+                    && self.key_field(field)
             }
             Property::Nullable if field.identity_alias => false,
             Property::Type => {
@@ -702,31 +795,153 @@ impl Draft {
 
     pub(super) fn can_remove(&self, id: FieldId) -> bool {
         !self.read_only()
-            && self.field(id).is_some_and(|field| {
-                !field.locked
-                    && !field.identity_alias
-                    && field.primary_key.is_none_or(|position| {
-                        !self.fields().iter().any(|other| {
-                            other.locked && other.primary_key.is_some_and(|key| key > position)
-                        })
-                    })
-            })
+            && self
+                .field(id)
+                .is_some_and(|field| !field.locked && !field.identity_alias)
+            && self.field_dependency(id).is_none()
+            && !self.opaque_field_dependencies()
     }
 
     pub(super) fn remove(&mut self, id: FieldId) -> Result<bool, DraftError> {
         let index = self.position(id).ok_or(DraftError::Stale)?;
+        if self.field_dependency(id).is_some()
+            && !self.fields()[index].locked
+            && !self.fields()[index].identity_alias
+        {
+            return Err(DraftError::Dependency);
+        }
         if !self.can_remove(id) {
             return Err(DraftError::ReadOnly);
         }
         let mut next = self.state.clone();
-        if let Some(key) = next.fields.remove(index).primary_key {
-            for field in &mut next.fields {
-                if field.primary_key.is_some_and(|position| position > key) {
-                    field.primary_key = field.primary_key.map(|position| position - 1);
+        next.fields.remove(index);
+        self.apply(next)
+    }
+
+    fn field_dependency(&self, id: FieldId) -> Option<&str> {
+        if self
+            .field(id)
+            .is_some_and(|field| field.primary_key.is_some())
+        {
+            Some(l10n::t("table_design.primary_key"))
+        } else {
+            self.indexes()
+                .dependency(id)
+                .or_else(|| self.constraints().dependency(id))
+        }
+    }
+
+    pub(super) fn remove_dependency_message(&self, id: FieldId) -> Option<String> {
+        if let Some(structure) = self.field_dependency(id) {
+            Some(l10n::tf(
+                "table_design.remove_dependency",
+                &[("structure", structure.to_owned())],
+            ))
+        } else if self.opaque_field_dependencies() {
+            Some(DraftError::OpaqueDependency.message().to_owned())
+        } else {
+            None
+        }
+    }
+
+    fn opaque_field_dependencies(&self) -> bool {
+        self.snapshot().is_some_and(|snapshot| {
+            !self.coverage_available("dependencies")
+                || !self.coverage_available("indexes")
+                || !self.coverage_available("constraints")
+                || !self.coverage_available("primary_key")
+                || !snapshot.dependencies.is_empty()
+                || snapshot.primary_key.len()
+                    != self
+                        .original
+                        .fields
+                        .iter()
+                        .filter(|field| field.primary_key.is_some())
+                        .count()
+                || snapshot.columns.iter().any(|column| {
+                    column.properties.contains_key("generation_expression")
+                        || column
+                            .properties
+                            .get("sqlite.column_kind")
+                            .is_some_and(|kind| kind != "none")
+                        || column
+                            .properties
+                            .get("is_generated")
+                            .is_some_and(|kind| kind != "NEVER")
+                })
+        }) || self.indexes().opaque()
+            || self.constraints().opaque()
+    }
+
+    pub(super) fn property_dependency(
+        &self,
+        id: FieldId,
+        property: Property,
+    ) -> Option<DraftError> {
+        match property {
+            Property::Name
+            | Property::Type
+            | Property::Length
+            | Property::Precision
+            | Property::Scale
+            | Property::CharacterSet
+            | Property::Collation => {
+                if self.opaque_field_dependencies() {
+                    Some(DraftError::OpaqueDependency)
+                } else if property != Property::Name && self.field_dependency(id).is_some() {
+                    Some(DraftError::Dependency)
+                } else {
+                    None
                 }
             }
+            _ => None,
         }
-        self.apply(next)
+    }
+
+    pub(super) fn can_set_primary_key(&self) -> bool {
+        !self.read_only()
+            && self.structure_capability("constraint.primary_key")
+            && !self.opaque_field_dependencies()
+            && !self.constraints().protects_primary_key()
+            && !self.snapshot().is_some_and(|snapshot| {
+                snapshot
+                    .options
+                    .get("sqlite.without_rowid")
+                    .is_some_and(|value| value == "true")
+            })
+            && !self
+                .fields()
+                .iter()
+                .any(|field| field.identity_alias || (field.primary_key.is_some() && field.locked))
+    }
+
+    pub(super) fn key_field(&self, field: &Field) -> bool {
+        !field.locked
+            && (!self.structure_capability("constraint.key_requires_indexable_type")
+                || !matches!(
+                    field
+                        .type_kind
+                        .and_then(|kind| SchemaType::try_from(kind).ok()),
+                    Some(SchemaType::Blob | SchemaType::Text)
+                ))
+    }
+
+    fn set_primary_key(&self, fields: &mut [Field], ids: &[FieldId]) -> Result<(), DraftError> {
+        if !self.can_set_primary_key() {
+            return Err(DraftError::ReadOnly);
+        }
+        if ids.len() > MAX_KEY_FIELDS {
+            return Err(DraftError::Limit);
+        }
+        for (order, id) in ids.iter().enumerate() {
+            if ids[..order].contains(id)
+                || !self.field(*id).is_some_and(|field| self.key_field(field))
+            {
+                return Err(DraftError::Invalid);
+            }
+        }
+        assign_primary_key(fields, ids);
+        Ok(())
     }
 
     fn move_positions(&self, id: FieldId, offset: i32) -> Option<(usize, usize)> {
@@ -766,6 +981,12 @@ impl Draft {
 
     pub(super) fn edit(&mut self, id: FieldId, edit: FieldEdit) -> Result<bool, DraftError> {
         let index = self.position(id).ok_or(DraftError::Stale)?;
+        if !self.read_only()
+            && !self.fields()[index].locked
+            && let Some(error) = self.property_dependency(id, edit.property())
+        {
+            return Err(error);
+        }
         if !self.can_edit(id, edit.property()) {
             return Err(DraftError::ReadOnly);
         }
@@ -813,7 +1034,8 @@ impl Draft {
             }
             FieldEdit::Nullable(nullable) => field.nullable = Some(nullable),
             FieldEdit::PrimaryKey(key_position) => {
-                update_primary_key(&mut next.fields, id, key_position)?;
+                let ids = update_primary_key(&next.fields, id, key_position)?;
+                self.set_primary_key(&mut next.fields, &ids)?;
             }
             FieldEdit::Identity(identity) => field.identity = Some(identity),
             FieldEdit::Default(value) => {
@@ -884,10 +1106,10 @@ fn update_declared_type(types: &[SchemaFieldType], field: &mut Field) {
 }
 
 fn update_primary_key(
-    fields: &mut [Field],
+    fields: &[Field],
     id: FieldId,
     key_position: Option<usize>,
-) -> Result<(), DraftError> {
+) -> Result<Vec<FieldId>, DraftError> {
     let mut keys: Vec<_> = fields
         .iter()
         .filter_map(|field| field.primary_key.map(|order| (order, field.id)))
@@ -901,16 +1123,19 @@ fn update_primary_key(
         }
         ids.insert(position - 1, id);
     }
+    Ok(ids)
+}
+
+fn assign_primary_key(fields: &mut [Field], ids: &[FieldId]) {
     for field in fields {
         field.primary_key = ids
             .iter()
             .position(|key| *key == field.id)
             .map(|index| index + 1);
     }
-    Ok(())
 }
 
-fn validate_name(name: &str) -> Result<(), DraftError> {
+pub(super) fn validate_name(name: &str) -> Result<(), DraftError> {
     if name.trim().is_empty()
         || name.contains('\0')
         || name.chars().count() > NAME_MAX_CHARS as usize
@@ -1012,6 +1237,7 @@ mod tests {
             .into_iter()
             .map(str::to_owned)
             .collect(),
+            structure_capabilities: vec!["constraint.primary_key".to_owned()],
             read_only: false,
         }
     }
@@ -1041,7 +1267,16 @@ mod tests {
             }),
             exists: true,
             columns,
-            coverage: [("columns".to_owned(), SchemaAvailability::Available as i32)].into(),
+            coverage: [
+                "columns",
+                "dependencies",
+                "indexes",
+                "constraints",
+                "primary_key",
+            ]
+            .into_iter()
+            .map(|group| (group.to_owned(), SchemaAvailability::Available as i32))
+            .collect(),
             native_definition: Some("native definition".to_owned()),
             field_capabilities: Some(capabilities()),
             ..Default::default()
@@ -1177,10 +1412,9 @@ mod tests {
         assert_eq!(draft.remove(2), Err(DraftError::ReadOnly));
         assert_eq!(draft.move_field(1, 1), Err(DraftError::ReadOnly));
         assert!(!draft.dirty());
-        assert!(
-            draft
-                .edit(1, FieldEdit::Name("renamed".to_owned()))
-                .unwrap()
+        assert_eq!(
+            draft.edit(1, FieldEdit::Name("renamed".to_owned())),
+            Err(DraftError::OpaqueDependency)
         );
         assert_eq!(
             draft.native_attributes(2).unwrap(),
@@ -1208,10 +1442,13 @@ mod tests {
                 .collect::<Vec<_>>(),
             [(second, Some(1)), (first, Some(2))]
         );
+        assert_eq!(draft.remove(second), Err(DraftError::Dependency));
+        assert!(draft.edit(second, FieldEdit::PrimaryKey(None)).unwrap());
         assert!(draft.remove(second).unwrap());
         assert_eq!(draft.fields()[0].primary_key, Some(1));
         assert!(draft.undo());
         assert_eq!(draft.fields()[0].id, second);
+        assert!(draft.undo());
         assert_eq!(draft.fields()[1].primary_key, Some(2));
         let third = draft.add().unwrap();
         assert!(draft.undo());

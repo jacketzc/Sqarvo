@@ -98,6 +98,8 @@ DDL 与表信息两页、状态与提示行）。表信息的显式刷新入口�
 | 表数据编辑 | `F2`、`Enter`、`Tab`、`Shift+Tab`、`Esc` | 详见 `data_page.editor`。输入法组合与文本自身的快捷键由原生控件处理。 | `src/data_page/selection.rs::grid_key` |
 | 表数据剪贴板与右键菜单 | `Ctrl+C`、`Ctrl+V`、`Shift+F10` 或菜单键 | 表网格浏览焦点中按当前 Cells / Rows 选择调用共享命令。编辑器及 SQL 输入维持原生文本快捷键。 | `src/data_page/selection.rs::grid_key` |
 | 表数据撤销与应用 | `Ctrl+Z`、`Ctrl+S` | 网格浏览焦点中撤销本地工作区操作或应用已确认草稿。显式事务由 Commit 提交。 | `src/data_page/selection.rs::grid_key` |
+| 表结构草稿撤销 | `Ctrl+Z` | 表设计工作区焦点下撤销共享草稿中的最近一次修改。编辑文本时由原生文本缓冲处理。 | `src/table_design.rs::TableDesignPage` |
+| 表设计分隔 | `F8`、方向键、`Enter`、`Esc`、`Ctrl+Home` | 列表或详情内可聚焦当前原生分隔，确认或取消移动。分隔焦点中可恢复当前子页默认比例。 | `src/table_design/chrome.rs`、`src/sql_page/split.rs` |
 | 列表移动 / 激活 | `↑` `↓` / `Enter` | GTK 默认；`Enter` 等同双击（树与 `Objects` 页三列表格） | `src/tree.rs:1813`、`src/tabs.rs:909-925` |
 | 界面密度升一档 | `Ctrl+Plus`（`Ctrl+KP_Add`、`Ctrl+=`） | 见组件 `shell.density`：目标档在当前显示器放不下时忽略并记日志，已在最高档时同样忽略 | `src/ui.rs:357-366`、`src/ui.rs:4859` |
 | 界面密度降一档 | `Ctrl+minus`（`Ctrl+KP_Subtract`） | 见组件 `shell.density`；已在 `compact` 时忽略 | `src/ui.rs:365`、`src/ui.rs:4868` |

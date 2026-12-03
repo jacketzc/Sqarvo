@@ -7,7 +7,7 @@
 
 前端状态（源：[frontend/platforms.toml](../../frontend/platforms.toml)）：Linux Active、Windows Rewriting、macOS Planned。同步列仅显示 Active 平台。
 
-共 280 个组件 / 12 个功能区。同步列：`done` 已实现并按本规范核对过，
+共 283 个组件 / 12 个功能区。同步列：`done` 已实现并按本规范核对过，
 `partial` 部分实现（差异见组件明细的「平台」），`—` 未实现，`na` 该平台不做，
 `blocked` 平台能力做不到；`已清` / `待清` 只用于退役组件，是该端「代码删了 / 界面隐藏了」
 与「还留着」的清理进度（见文末「待清理」）。旧平台的实现描述仅供历史参考。
@@ -3062,8 +3062,8 @@ kind `container` · status `removed` · parent `status_bar`
 kind `container` · status `active` · parent `status_bar`
 
 - 样式：槽位 `workspace.content`；尺寸 `table_bottom_height`、`table_bottom_padding`、`table_bottom_item_gap`、`table_bottom_group_gap`
-- 同步：Linux done（三档活动表窗口通过真实指针切换详情，启动和 SQL 状态通过。tests/ui/linux/results/run.fVuUB5po/report.json）
-- 实现备注：中央工作区底部单行。左侧为行操作，右侧依次为范围与总数、选择读数、单行详情、分页。按中央区实际分配先收纳范围与总数，再收纳选择读数；仍不足时启用更多行操作。
+- 同步：Linux done（test_43_design_chrome.py 验证设计标签隐藏中央操作行，切回数据页、SQL 与 Objects 时原有入口恢复。历史三档表数据功能证据见 tests/ui/linux/results/run.fVuUB5po/report.json。）
+- 实现备注：中央工作区底部单行。左侧为行操作，右侧依次为范围与总数、选择读数、单行详情、分页。按中央区实际分配先收纳范围与总数，再收纳选择读数；仍不足时启用更多行操作。表结构设计标签活跃时隐藏中央操作行。切回数据页、查询或 Objects 时恢复该页适用的操作。全局状态行独立保留。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
@@ -3332,8 +3332,8 @@ kind `control` · status `active` · parent `status_bar.row1.pager`
 kind `container` · status `active` · parent `status_bar`
 
 - 样式：槽位 `status_bar.row2`；尺寸 `row_height_tree`、`gap_xl`、`gap_md`
-- 同步：Linux done（test_10_layout.py 全局状态语义容器内同时读到 SQL、Last Refresh 及 MCP 文案。 tests/ui/linux/results/run.9ME2GefI/report.json 收尾用例确认切到 Objects 或 SQL 后不显示前一个表的最后刷新。 tests/ui/linux/results/run.FlRhTuGR/report.json）
-- 实现备注：只有两段：左段 SQL 摘要（可省略），右段 Last Refresh，空态时右段换成一行启动摘要（连接名，或「未连接 · 驱动 N · 浏览会话 M」）。全局状态行横跨窗口，独立于中央操作区。文案一律用 ASCII 冒号（`SQL:` / `Last Refresh:`）：全角冒号会把中文行盒高度带进来，两段不在同一基线（实测偏高 2px）。行号区间、连接名、库名、事务状态、上次耗时都不在这里：表名 / 库在标签名里，事务在表格工具条里。
+- 同步：Linux done（test_43_design_chrome.py 核对全局状态行在设计标签保留，并切换恢复正常摘要。SQL 与 Last Refresh 历史功能证据见 tests/ui/linux/results/run.9ME2GefI/report.json。）
+- 实现备注：左段为当前页面的 SQL 摘要或结构草稿状态，可省略。右段为 Last Refresh 或空态启动摘要，包含连接名或「未连接 · 驱动 N · 浏览会话 M」。全局状态行横跨窗口，独立于中央操作区。文案一律用 ASCII 冒号（`SQL:` / `Last Refresh:`）：全角冒号会把中文行盒高度带进来，两段不在同一基线（实测偏高 2px）。行号区间、连接名、库名、事务状态、上次耗时都不在这里：表名 / 库在标签名里，事务在表格工具条里。
 
 ### `status_bar.row2.sql` SQL 摘要（左段）
 
@@ -3341,14 +3341,15 @@ kind `control` · status `active` · parent `status_bar.row2`
 
 - 样式：尺寸 `font_status`
 - 无障碍：可访问名「当前 SQL 摘要」
-- 同步：Linux done（tests/ui/linux/results/run.3jtK5EPM/report.json：已绑定 SQL 与行操作；tests/ui/linux/results/run.x16Mog9W/report.json：零连接和未绑定执行禁用；tests/ui/linux/results/run.d98WgmUQ/report.json 状态栏与断连用例通过。）
-- 实现备注：单行省略：长语句截断成一行，全文进 tooltip。冒号是 ASCII 的 `SQL:`，不是全角「：」。当前标签是「字段 | 值」视图或正在编辑时也照旧显示这一页的摘要——摘要讲的是取数语句，不是展示形式。连接刚建立、还没有标签状态推送时，这一格会短暂显示「SQL: 已连接 · <服务端版本>」，首个标签状态到达后被覆盖。
+- 同步：Linux done（test_43_design_chrome.py 核对设计标签和数据、查询、Objects 间切换时的状态文本。历史断连状态见 tests/ui/linux/results/run.d98WgmUQ/report.json。）
+- 实现备注：单行省略：长语句截断成一行，全文进 tooltip。冒号是 ASCII 的 `SQL:`，不是全角「：」。当前标签是「字段 | 值」视图或正在编辑时也照旧显示这一页的摘要——摘要讲的是取数语句，不是展示形式。表结构设计标签使用本地结构草稿状态文案。切回其它标签后使用其当前状态。连接刚建立、还没有标签状态推送时，这一格会短暂显示「SQL: 已连接 · <服务端版本>」，首个标签状态到达后被覆盖。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
 | load | 当前标签是表标签 | 写「SQL: <摘要>」：当前筛选 / 排序拼出的只读 `SELECT … LIMIT {offset}, {page_size}`（只展示、不执行，值以字面量呈现）；筛选或排序变化后跟着更新 | `src/shell.rs:1192、src/shell.rs:1105、src/data_page.rs:1944、src/browse_view.rs:821` |
 | load | 当前标签是查询标签 | 写「SQL: <最近一次查询摘要>」：沿用查询页自己的摘要（单行），没执行过时由查询页给文案 | `src/ui.rs:1865、src/ui.rs:1866` |
 | load | 当前标签是 Objects 页 | 重置为「SQL: 尚未执行」——Objects 页没有取数语句，不用上一张表的摘要蒙着 | `src/ui.rs:1879、src/shell.rs:925` |
+| load | 当前标签是表结构设计 | 显示「结构设计 · 本地草稿」。 | `src/shell.rs::StatusBar::show_table_design` |
 | load | 连接断开 / 启动态未连接 | 断连写「SQL: 连接已断开」；启动态写「SQL: 尚未连接」 | `src/ui.rs::show_startup_workspace、src/ui.rs::activate` |
 
 ### `status_bar.row2.last_refresh` Last Refresh（右段）
@@ -3380,7 +3381,7 @@ kind `control` · status `active` · parent `status_bar.row2`
 
 ## 表结构设计器（`table_design`）
 
-独立工作区里的本地字段草稿，使用驱动快照和字段能力。
+独立工作区中的本地表结构草稿，使用 SchemaService 快照与驱动能力。
 
 | 组件 | 名称 | kind | 状态 | Linux |
 |---|---|---|---|---|
@@ -3390,6 +3391,9 @@ kind `control` · status `active` · parent `status_bar.row2`
 | `table_design.fields.grid` | 　　字段网格 | container | active | done |
 | `table_design.fields.actions` | 　　字段操作 | container | active | done |
 | `table_design.fields.properties` | 　　字段属性 | container | active | done |
+| `table_design.indexes` | 　索引 | container | active | done |
+| `table_design.constraints` | 　约束 | container | active | done |
+| `table_design.options` | 　选项 | container | active | done |
 
 ### `table_design` 表结构设计器
 
@@ -3403,26 +3407,26 @@ kind `area` · status `active`
 
 kind `container` · status `active` · parent `table_design`
 
-- 样式：槽位 `workspace.content`；尺寸 `table_top_height`、`table_top_button`、`query_toolbar_item_gap`、`query_toolbar_icon_text_gap`
+- 样式：槽位 `workspace.content`；尺寸 `table_top_height`、`table_top_button`、`query_toolbar_item_gap`、`query_toolbar_icon_text_gap`、`table_top_padding`、`table_tool_button_radius`
 - 无障碍：可访问名「表结构设计器」
 - 图标：`objects.design`
 - 原生控件：gtk:GtkBox
-- 同步：Linux done（test_40_table_design.py 验证设计与数据共存、同对象复用、Inspector 归属和独立新建，紧凑档深浅主题窄窗可输入长表名；test_41_design_workspace_lease.py 验证 8 槽、迟到释放、重绑与关窗草稿保留。）
-- 实现备注：表名称行随工作区宽度调整，按 workspace-model.md §3 分配名称框与库或 Schema 名的空间。已有表与数据浏览身份独立。重复设计同一档案、库、Schema 和原名时复用标签。新建使用独立草稿身份。已有表通过统一租约建立用途受限的结构会话；纯新建草稿借现有浏览会话读取驱动能力。关闭在途标签仍等待释放回执。保留原始结构快照。档案修订、浏览会话更换或断开时保留草稿并标示失效。迟到响应校验归属。标题、脏标、邻近标签回退、窗口退出和 Inspector 复用工作区逻辑。索引、约束、选项、正式预览与保存入口以后续生效阶段为准。
+- 同步：Linux done（test_40_table_design.py 验证已有表名称可聚焦且拒绝键盘修改、窄工作区新建名称可编辑，以及关闭保护和视图变更后的草稿。test_43_design_chrome.py 验证键鼠互斥导航、名称焦点内文本撤销、跨页 Ctrl+Z、切回原工作区的底栏，以及零额外业务 RPC。test_41_design_workspace_lease.py 复验租约保护。）
+- 实现备注：表名称行随工作区宽度调整，按 workspace-model.md §3 分配名称框与库或 Schema 名的空间。名称框在名称行内垂直居中，沿用数据表字段输入的中性填充与焦点反馈。可编辑名称使用主题前景，已有表等名称只读状态可聚焦和选取文字。已有表与数据浏览身份独立。重复设计同一档案、库、Schema 和原名时复用标签。新建使用独立草稿身份。已有表通过统一租约建立用途受限的结构会话；纯新建草稿借现有浏览会话读取驱动能力。关闭在途标签仍等待释放回执。保留原始结构快照。档案修订、浏览会话更换或断开时保留草稿并标示失效。迟到响应校验归属。标题、脏标、邻近标签回退、窗口退出和 Inspector 复用工作区逻辑。状态与子页导航同行。依次排列独立的字段、索引、约束和选项按钮，字段默认选中。键鼠可切换子页，保留各页选中项及共享草稿。设计焦点中的 Ctrl+Z 撤销上次本地草稿操作，文本焦点使用原生撤销。设计页使用各列表的局部操作行；数据、SQL、Objects 的底栏归各自页面。全局状态栏保留。数据库可提交能力单独由驱动和结构服务判定。任意子页的本地修改受标签和窗口关闭保护。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| click | 浏览作用域有效，连接声明表设计能力 | 在独立标签进入字段设计，状态说明读取中、失败、只读或断开。脏草稿关闭前需确认。 | `src/tabs/design.rs::TabSet::open_design` |
+| click | 浏览作用域有效，连接声明表设计能力 | 在独立标签进入表设计，状态说明读取中、失败、只读或断开。任意子页产生的脏草稿在关闭前需确认。 | `src/tabs/design.rs::TabSet::open_design` |
 
 ### `table_design.fields` 字段
 
 kind `container` · status `active` · parent `table_design`
 
-- 样式：槽位 `workspace.content`；尺寸 `gap_sm`、`gap_md`
+- 样式：槽位 `workspace.content`；尺寸 `panel_handle`、`design_split_list_percent`、`table_top_height`、`table_grid_row_height`
 - 无障碍：可访问名「字段」
 - 原生控件：gtk:GtkPaned
-- 同步：Linux done（test_40_table_design.py 验证原生「字段」容器包含字段网格和属性区，六组密度与主题下可添加、改名和撤销。）
-- 实现备注：字段网格在上，字段属性在下，分别可滚动。
+- 同步：Linux done（test_43_design_chrome.py 验证真实鼠标拖动、双击复位、F8 和键盘调整及复位，隔离子页与设计标签偏好。test_40_table_design.py 复验三档深浅下原生子页和字段编辑可达。）
+- 实现备注：上方独立滚动的字段网格及局部操作行与下方属性区使用原生 GtkPaned。拖动或键盘调整分隔，双击分隔或聚焦后 Ctrl+Home 复位。比例按设计标签和子页分别保留。窗口、主题与密度变化只约束当前分配。
 
 ### `table_design.fields.grid` 字段网格
 
@@ -3431,28 +3435,70 @@ kind `container` · status `active` · parent `table_design.fields`
 - 样式：槽位 `workspace.content`；尺寸 `table_grid_row_height`、`table_grid_header_height`、`table_grid_row_number_width`
 - 无障碍：可访问名「字段网格」
 - 原生控件：gtk:GtkColumnView
-- 同步：Linux done（test_40_table_design.py 验证真实 SQLite 字段顺序和原生内联编辑；s27_mariadb_designer_probe.py 验证实际 MariaDB 字段及虚拟网格末尾。）
-- 实现备注：按草稿顺序显示行号、名称、数据类型、主键次序、非空、自增和默认值。行以独立字段身份跟踪。可在网格内编辑可靠字段的名称，其他属性可由下方详情区编辑。生成列、未知类型和特殊字段保留原定义。
+- 同步：Linux done（test_40_table_design.py 复验字段网格与内联编辑。test_42_design_dependencies.py 验证改名与复合键顺序。s27_mariadb_designer_probe.py 复验点击受保护字段名称后可读取实际属性。）
+- 实现备注：按草稿顺序显示行号、名称、数据类型、主键次序、非空、自增和默认值。行以独立字段身份跟踪。可在网格内编辑具备充分依赖证据的字段名称，索引和约束引用由稳定字段身份同步。生成列、未知类型和特殊字段保留原定义。
 
 ### `table_design.fields.actions` 字段操作
 
 kind `container` · status `active` · parent `table_design.fields`
 
-- 样式：槽位 `workspace.content`；尺寸 `table_top_button`、`query_toolbar_item_gap`、`table_tool_button_radius`、`icon_box`
+- 样式：槽位 `workspace.content`；尺寸 `table_top_height`、`table_top_button`、`query_toolbar_item_gap`、`query_toolbar_icon_text_gap`、`table_tool_button_radius`、`icon_box`
 - 无障碍：可访问名「字段操作」
 - 原生控件：gtk:GtkBox
-- 同步：Linux done（test_40_table_design.py 验证本地增删、调整顺序、撤销和生成列保护，数据库独立回读结构相同。RPC 记录无计划派发。）
-- 实现备注：添加、移除、上移、下移和撤销作用于当前标签的本地草稿。动作不可用时提供原因。字段次序和主键次序分别记录。Undo 按标签隔离，并复用已定的历史次数、标签字节与全局字节边界。草稿编辑期间没有 DDL 调用。
+- 同步：Linux done（test_40_table_design.py、test_42_design_dependencies.py 和 test_43_design_chrome.py 验证原生局部动作、依赖拒绝、Ctrl+Z、本地草稿与零 DDL。）
+- 实现备注：添加、移除、上移和下移作用于当前标签的本地草稿。字段、组合索引和组合主键次序分别记录。图标和短文字动作紧邻网格下方，窄时在操作行内滚动。动作按驱动能力和当前选择启用。字段被索引、主键或约束引用时，移除操作说明依赖并拒绝移除。依赖未知时保留原定义，禁止可能破坏关联的动作。工作区 Undo 跨子页使用同一按标签隔离的有界历史。草稿编辑期间没有 DDL 调用。
 
 ### `table_design.fields.properties` 字段属性
 
 kind `container` · status `active` · parent `table_design.fields`
 
-- 样式：槽位 `workspace.content`；尺寸 `gap_xs`、`gap_sm`、`gap_md`、`table_top_button`
+- 样式：槽位 `workspace.content`；尺寸 `design_property_row_gap`、`design_property_col_gap`、`design_property_padding`、`design_property_label_width`、`design_property_control_max`、`design_two_column_min_width`、`table_top_button`
 - 无障碍：可访问名「字段属性」
 - 原生控件：gtk:GtkGrid
-- 同步：Linux done（test_41_table_design_properties.py 验证 SQLite 类型参数、非空、默认值各态与撤销；s27_mariadb_designer_probe.py 验证 MariaDB 字符集、备注、撤销和独立原文回读。）
-- 实现备注：驱动声明类型名称和每种类型的可编辑属性。可靠值可编辑，特殊列原生定义及未知属性按真实信息只读展示。分别显示无默认、SQL NULL、类型化常量、表达式、未知及仅有原文的默认值。支持的长度、精度、非空、主键次序、自增、字符集、排序规则和备注按驱动呈现。已有表的基础快照与本地差异分别保存。字段修改和撤销均不派发预览、提交或 SQL。
+- 同步：Linux done（test_43_design_details.py 验证尺寸变化保留原生编辑焦点和在途输入。test_41_table_design_properties.py 和 s27_mariadb_designer_probe.py 验证实际属性、只读状态、备注、默认值及撤销。）
+- 实现备注：驱动声明类型名称和每种类型的可编辑属性。可靠值可编辑，特殊列原生定义及未知属性按真实信息只读展示。短属性随可用宽度重排为双列或单列，长值可跨列。重排保留控件身份、焦点与未完成输入。分别显示无默认、SQL NULL、类型化常量、表达式、未知及仅有原文的默认值。支持的长度、精度、非空、主键次序、自增、字符集、排序规则和备注按驱动呈现。已有表的基础快照与本地差异分别保存。无法可靠分析的依赖限制改名及类型相关属性。字段修改和撤销均不派发预览、提交或 SQL。
+
+### `table_design.indexes` 索引
+
+kind `container` · status `active` · parent `table_design`
+
+- 样式：槽位 `workspace.content`；尺寸 `table_grid_row_height`、`table_grid_header_height`、`design_grid_name_min`、`design_grid_parts_min`、`design_grid_kind_min`、`table_top_height`、`panel_handle`、`design_split_list_percent`
+- 无障碍：可访问名「索引」
+- 原生控件：gtk:GtkColumnView
+- 同步：Linux done（test_43_design_details.py 验证真实拖动与双击适配、索引详情及零新增 RPC。test_42_design_indexes.py 复验实际键部件顺序、驱动差异、本地增删与撤销及零 DDL。）
+- 实现备注：索引列表显示名称、有序字段、唯一性和索引来源。详情包含键部件方向、受支持的附加属性和连接返回的原始索引定义。选择索引后详情分组显示基本属性与有序键部件。列宽由文本测量，支持拖动调整和双击适配。列表、局部操作行和详情共享设计器的原生分屏操作。区分独立索引和约束支撑索引。表达式、部分索引和缺乏可靠投影的定义保留，受保护的索引只读。支持的独立索引经原生弹层选择字段和顺序，显式应用到本地草稿。按连接能力提供排序方向及排序规则。
+
+| 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
+|---|---|---|---|
+| click | 索引元数据已读取或正在编辑新建表，且驱动提供所选本地能力 | 添加、编辑或移除索引更新共享草稿。字段引用保持独立身份。 | `src/table_design/indexes.rs::IndexPage` |
+
+### `table_design.constraints` 约束
+
+kind `container` · status `active` · parent `table_design`
+
+- 样式：槽位 `workspace.content`；尺寸 `table_grid_row_height`、`table_grid_header_height`、`table_top_height`、`panel_handle`、`design_split_list_percent`、`design_property_label_width`
+- 无障碍：可访问名「约束」
+- 原生控件：gtk:GtkColumnView
+- 同步：Linux done（test_42_design_constraints_options.py 复验约束类型及真值、已知与未知引用、复合主键、UNIQUE、外键映射、CHECK、零 DDL 及共享 Undo。test_43_design_chrome.py 验证独立分屏。）
+- 实现备注：约束网格分别呈现主键、UNIQUE、外键和 CHECK。详情保留外键有序映射、更新与删除规则及 CHECK 表达式。原生声明覆盖不足时说明可在选项页查看原定义。类型列显示「约束类型」。选中后在独立滚动的详情区按实际约束类型展示。局部操作行及分屏与字段、索引页一致。按能力编辑可安全重排的主键和新建表的 UNIQUE。现有原生约束及不具备类型化编辑能力的项保留只读。移除或重排键字段须显式应用到同一草稿。
+
+| 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
+|---|---|---|---|
+| click | 驱动支持所选本地键操作且字段及依赖可识别 | 组合键顺序按显式选择更新，外键和 CHECK 的原生值保留。 | `src/table_design/constraints.rs::ConstraintPage` |
+
+### `table_design.options` 选项
+
+kind `container` · status `active` · parent `table_design`
+
+- 样式：槽位 `workspace.content`；尺寸 `design_options_form_max`、`design_section_gap`、`design_property_row_gap`、`design_property_col_gap`、`design_property_label_width`、`table_top_button`、`query_menu_max_height`
+- 无障碍：可访问名「选项」
+- 原生控件：gtk:GtkGrid
+- 同步：Linux done（test_42_design_constraints_options.py 复验 SQLite 特殊原生选项与定义、MariaDB 真实属性和备注就地编辑、折叠保真及跨页撤销。独立回读原始结构一致。）
+- 实现备注：紧凑表单展示实际读取的引擎、字符集、排序规则、行格式与备注。原生属性与定义默认折叠，展开后可读取及复制，包括 SQLite STRICT、WITHOUT ROWID 和无法解读的原生定义。仅在连接能力及覆盖支持时就地编辑表备注，按 Enter 或离开输入框更新本地草稿。引擎及字符集、排序规则等转换只读展示。
+
+| 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
+|---|---|---|---|
+| key Enter | 连接声明表备注编辑能力，且表选项覆盖充分 | 更新本地备注，统一撤销恢复原值。折叠原生属性保留当前草稿。 | `src/table_design/options.rs::OptionsPage` |
 
 ## 标签条与查询标签（`tabs`）
 

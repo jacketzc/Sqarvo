@@ -5,7 +5,7 @@ import pytest
 from ops import expect, step
 from test_15_refresh_regressions import _objects_page, _start, _wait_list_loaded
 from test_30_completion_lifecycle import select_item
-from test_40_table_design import button, designer, field_names, grid, properties, read_schema
+from test_40_table_design import button, designer, field_names, grid, properties, read_schema, undo_design
 
 pytestmark = pytest.mark.sql
 
@@ -70,8 +70,8 @@ def test_sqlite_draft_type_default_and_nullability(ui_instance):
         choose(page, "默认值", "常量", "表达式")
         set_property_text(page, "默认值内容", "CURRENT_TIMESTAMP")
         grid_value(page, "CURRENT_TIMESTAMP")
-        A.click(button(page, "撤销设计编辑"))
+        undo_design(page)
         grid_value(page, "表达式")
-        A.click(button(page, "撤销设计编辑"))
+        undo_design(page)
         grid_value(page, "'NULL'")
         expect(read_schema(inst.db) == before, "独立 SQLite 连接确认本地字段编辑期间未改结构")

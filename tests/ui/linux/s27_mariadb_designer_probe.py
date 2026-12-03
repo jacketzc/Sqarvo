@@ -7,7 +7,7 @@ import subprocess
 import adapter as A
 import ops
 from test_15_refresh_regressions import _objects_page, _wait_list_loaded
-from test_40_table_design import button, design_from_objects, designer, field_names, grid
+from test_40_table_design import button, design_from_objects, designer, field_names, grid, undo_design
 
 
 def test_mariadb_schema_snapshot_and_local_draft(ui_instance, monkeypatch, request):
@@ -26,6 +26,7 @@ def test_mariadb_schema_snapshot_and_local_draft(ui_instance, monkeypatch, reque
     before = readback("SHOW CREATE TABLE s27_design.field_samples")
     tables_before = readback("SHOW TABLES IN s27_design")
     monkeypatch.setenv("SQARVO_S27_FIXTURE_PASSWORD", "s27_fixture_only")
+    monkeypatch.setenv("SQARVO_QA_DESIGN_SPLIT", "1")
     inst = ui_instance("s27_mariadb")
     profile = inst.home / "s27-profile.json"
     profile.write_text(json.dumps({
@@ -44,9 +45,18 @@ def test_mariadb_schema_snapshot_and_local_draft(ui_instance, monkeypatch, reque
         A.wait_until(lambda: field_names(page)[:4] == ["id", "label", "amount", "flag"],
                      15, "MariaDB 快照返回前四个实际字段")
         pane = grid(page).get_parent()
-        scrollbar = A.wait_until(lambda: next(
-            (bar for bar in A.query(pane, role_in=("scroll bar",))
-             if {"vertical", "showing"} <= A.states(bar)), None), 8, "字段网格滚动条")
+        def visible_scrollbar():
+            return next((bar for bar in A.query(pane, role_in=("scroll bar",))
+                         if {"vertical", "showing"} <= A.states(bar)), None)
+
+        if not visible_scrollbar():
+            # The new default list pane can show the whole small fixture.
+            # Create a real scroll range with the native divider before testing it.
+            from test_43_design_chrome import _handle, _settled, _split
+            state = _split(inst, "字段", _settled)
+            with A.mouse_drag(start_surface=_handle(state)) as move:
+                move(offset=(0, -state["position"] // 2))
+        scrollbar = A.wait_until(visible_scrollbar, 8, "字段网格滚动条")
         assert A.Atspi.Value.set_current_value(scrollbar, A.Atspi.Value.get_maximum_value(scrollbar))
         A.wait_until(lambda: field_names(page)[-2:] == ["created_at", "computed"],
                      10, "末尾可滚动到表达式默认和生成列")
@@ -62,10 +72,11 @@ def test_mariadb_schema_snapshot_and_local_draft(ui_instance, monkeypatch, reque
         A.set_text(comment, "Local comment")
         A.press_keys("Return")
         A.find_one(page, name="未保存草稿", timeout=10)
-        A.click(button(page, "撤销设计编辑"))
-        A.wait_until(lambda: A.text_value(A.find_one(
-            detail, role_in=("entry", "text"), name="备注")) == "Synthetic label",
-            10, "撤销 MariaDB 字段备注")
+        undo_design(page)
+        A.wait_until(lambda: any(
+            A.text_value(entry) == "Synthetic label"
+            for entry in A.query(detail, role_in=("entry", "text"), name="备注")
+        ), 10, "撤销 MariaDB 字段备注")
     with ops.step("new_mariadb_draft_has_no_ddl_or_hidden_connection"):
         A.window_action(frame, "win.tab-1")
         count = inst.log_text().count("[db-rpc] Connect")

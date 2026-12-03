@@ -119,6 +119,8 @@ async fn step(session: &dyn DriverSession, change: Change) -> Step {
 fn assert_native_properties(before: &Snapshot) {
     assert_eq!(before.primary_key, ["id", "required_text"]);
     assert_eq!(before.options["engine"], "InnoDB");
+    assert_eq!(before.options["character_set"], "utf8mb4");
+    assert_eq!(before.options["collation"], "utf8mb4_uca1400_ai_ci");
     assert_eq!(before.options["comment"], "literal AUTO_INCREMENT=42");
     assert_eq!(before.columns[0].declared_type, "bigint(20) unsigned");
     assert_eq!(before.columns[2].default, DefaultValue::Absent);
@@ -224,7 +226,8 @@ async fn snapshot_preserves_native_properties_without_fingerprinting_row_statist
             CONSTRAINT check_size CHECK (CHAR_LENGTH(required_text) <= 20),
             CONSTRAINT fk_native FOREIGN KEY (parent) REFERENCES snapshot_parent(parent_id)
                 ON DELETE SET NULL ON UPDATE CASCADE
-        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='literal AUTO_INCREMENT=42'",
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci
+          COMMENT='literal AUTO_INCREMENT=42'",
     )
     .await;
     sql(&*a, "CREATE TRIGGER snapshot_trigger BEFORE INSERT ON snapshot_features FOR EACH ROW SET NEW.cost=COALESCE(NEW.cost,4.25)").await;

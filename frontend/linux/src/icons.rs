@@ -71,6 +71,11 @@ pub(crate) const OBJECT_CREATE: [&str; 3] = [
     "sqarvo-phase3-object-create-20-symbolic",
     "sqarvo-phase3-object-create-24-symbolic",
 ];
+pub(crate) const OBJECT_DELETE: [&str; 3] = [
+    "sqarvo-phase3-object-delete-16-symbolic",
+    "sqarvo-phase3-object-delete-20-symbolic",
+    "sqarvo-phase3-object-delete-24-symbolic",
+];
 pub(crate) fn object_design(tier: layout::Tier) -> &'static str {
     match tier {
         layout::Tier::Compact => "sqarvo-phase3-object-design-16-symbolic",

@@ -928,6 +928,8 @@ pub enum TabPin {
 pub enum TabStatus {
     /// The Objects page has no row operations.
     Objects,
+    /// The table designer owns its local structure actions inside the page.
+    Design,
     /// 表数据标签：完整的数据页快照（箱装：比其它变体大得多）。
     Table(Box<StatusSnapshot>),
     /// 查询标签：SQL 摘要与上一次查询耗时。
@@ -3031,7 +3033,7 @@ impl TabSet {
         let sql = self.build_sql_page(&tab_id);
         let page = if qa::sql_layout_container() {
             self.view
-                .add_page(&qa::SqlLayoutContainer::new(sql.widget()), None)
+                .add_page(&qa::WorkspaceLayoutContainer::new(sql.widget()), None)
         } else {
             self.view.add_page(sql.widget(), None)
         };
@@ -3837,6 +3839,7 @@ impl TabSet {
         self.publish_title();
         let status = match (&tab.kind, tab.data.as_ref(), tab.sql.as_ref()) {
             (TabKind::Objects, _, _) => TabStatus::Objects,
+            (TabKind::Design { .. }, _, _) => TabStatus::Design,
             (_, Some(data), _) => TabStatus::Table(Box::new(data.status_snapshot())),
             (_, _, Some(page)) => TabStatus::Query {
                 summary: if page.is_disconnected() {

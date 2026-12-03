@@ -149,6 +149,9 @@ message SchemaFieldCapabilities {
   repeated SchemaFieldType types = 1;
   repeated string editable_properties = 2;
   bool read_only = 3;
+  // Local structure editor operations and restrictions. Absent means none.
+  // DDL authorization is described separately by the snapshot actions.
+  repeated string structure_capabilities = 4;
 }
 
 message SchemaLiteral {

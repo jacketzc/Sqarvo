@@ -1,8 +1,8 @@
 //! Native property editors for one selected field of a local structure draft.
 
 use super::draft::{
-    Draft, DraftError, Field, FieldDefault, FieldEdit, FieldId, Literal, NAME_MAX_CHARS, Property,
-    VALUE_MAX_CHARS,
+    Draft, DraftError, Field, FieldDefault, FieldEdit, FieldId, Literal, MAX_KEY_FIELDS,
+    NAME_MAX_CHARS, Property, VALUE_MAX_CHARS,
 };
 use crate::{l10n, layout};
 use gtk::prelude::*;
@@ -21,6 +21,7 @@ struct Presentation {
     native: Vec<(String, String)>,
     read_only: bool,
     unknown_default_origin: bool,
+    name_dependency: Option<DraftError>,
 }
 
 impl Presentation {
@@ -34,6 +35,9 @@ pub(super) struct FieldProperties(Rc<Inner>);
 struct Inner {
     root: gtk::Box,
     form: gtk::Grid,
+    rows: RefCell<Vec<PropertyRow>>,
+    title: gtk::Label,
+    last_width: Cell<i32>,
     status: gtk::Label,
     presentation: RefCell<Option<Presentation>>,
     epoch: Cell<u64>,
@@ -67,6 +71,9 @@ impl FieldProperties {
         let this = Self(Rc::new(Inner {
             root,
             form,
+            rows: RefCell::new(Vec::new()),
+            title,
+            last_width: Cell::new(-1),
             status,
             presentation: RefCell::new(None),
             epoch: Cell::new(0),
@@ -76,6 +83,17 @@ impl FieldProperties {
         }));
         this.0.empty();
         this.apply_metrics();
+        let weak = Rc::downgrade(&this.0);
+        this.0.root.add_tick_callback(move |root, _| {
+            let Some(inner) = weak.upgrade() else {
+                return gtk::glib::ControlFlow::Break;
+            };
+            let width = root.width();
+            if inner.last_width.replace(width) != width {
+                inner.reflow(&layout::metrics());
+            }
+            gtk::glib::ControlFlow::Continue
+        });
         this
     }
 
@@ -84,15 +102,20 @@ impl FieldProperties {
     }
 
     pub(super) fn apply_metrics(&self) {
-        let gap = layout::gap(layout::Gap::Sm);
-        let margin = layout::gap(layout::Gap::Md);
-        self.0.root.set_spacing(gap);
+        let metrics = layout::metrics();
+        let margin = metrics.design_property_padding;
+        self.0.root.set_spacing(metrics.design_property_row_gap);
         self.0.root.set_margin_top(margin);
         self.0.root.set_margin_bottom(margin);
         self.0.root.set_margin_start(margin);
         self.0.root.set_margin_end(margin);
-        self.0.form.set_row_spacing(gap as u32);
-        self.0.form.set_column_spacing(margin as u32);
+        self.0
+            .form
+            .set_row_spacing(metrics.design_property_row_gap as u32);
+        self.0
+            .form
+            .set_column_spacing(metrics.design_property_col_gap as u32);
+        self.0.reflow(&metrics);
     }
 
     pub(super) fn has_pending_edit(&self) -> bool {
@@ -141,6 +164,7 @@ impl FieldProperties {
                     .collect(),
                 read_only: draft.read_only(),
                 unknown_default_origin: draft.unknown_default_origin(id),
+                name_dependency: draft.property_dependency(id, Property::Name),
             })
         });
         if *self.0.presentation.borrow() == next {
@@ -160,11 +184,20 @@ impl FieldProperties {
         }
         let focused_property = self
             .0
-            .form
-            .focus_child()
+            .root
+            .root()
+            .and_then(|root| root.focus())
             .filter(|_| same_field)
-            .map(|widget| widget.widget_name());
+            .and_then(|focus| {
+                self.0
+                    .rows
+                    .borrow()
+                    .iter()
+                    .find(|row| focus == row.control || focus.is_ancestor(&row.control))
+                    .map(|row| row.control.widget_name())
+            });
         self.0.epoch.set(self.0.epoch.get().wrapping_add(1));
+        self.0.rows.borrow_mut().clear();
         while let Some(child) = self.0.form.first_child() {
             self.0.form.remove(&child);
         }
@@ -172,20 +205,29 @@ impl FieldProperties {
         self.0.pending.borrow_mut().clear();
         self.0.set_status(None);
         if let Some(presentation) = &next {
+            self.0.title.set_label(&format!(
+                "{} · {}",
+                l10n::t("table_design.field_properties"),
+                presentation.field.name
+            ));
             self.0.render(presentation);
         } else {
+            self.0
+                .title
+                .set_label(l10n::t("table_design.field_properties"));
             self.0.empty();
         }
+        self.0.reflow(&layout::metrics());
         *self.0.presentation.borrow_mut() = next;
-        if let Some(property) = focused_property {
-            let mut child = self.0.form.first_child();
-            while let Some(widget) = child {
-                if widget.widget_name() == property {
-                    widget.grab_focus();
-                    break;
-                }
-                child = widget.next_sibling();
-            }
+        if let Some(property) = focused_property
+            && let Some(row) = self
+                .0
+                .rows
+                .borrow()
+                .iter()
+                .find(|row| row.control.widget_name() == property)
+        {
+            row.control.grab_focus();
         }
         if had_pending {
             (self.0.pending_changed)();
@@ -206,6 +248,38 @@ fn label(text: &str) -> gtk::Label {
     label
 }
 
+pub(super) fn property_label(text: &str) -> gtk::Label {
+    let label = label(text);
+    label.set_width_chars(1);
+    label.set_valign(gtk::Align::Center);
+    label.add_css_class("design-property-label");
+    label
+}
+
+pub(super) fn property_value(text: &str) -> gtk::Label {
+    let label = label(text);
+    label.set_width_chars(1);
+    label.set_selectable(true);
+    label.set_valign(gtk::Align::Center);
+    label.add_css_class("design-property-value");
+    label
+}
+
+struct PropertyRow {
+    title: Option<gtk::Label>,
+    control: gtk::Widget,
+    clamp: Option<adw::Clamp>,
+    wide: bool,
+}
+
+impl PropertyRow {
+    fn visible_control(&self) -> &gtk::Widget {
+        self.clamp
+            .as_ref()
+            .map_or(&self.control, |clamp| clamp.upcast_ref())
+    }
+}
+
 fn accessible(widget: &impl IsA<gtk::Widget>, text: &str) {
     widget
         .as_ref()
@@ -220,17 +294,81 @@ struct Form<'a> {
 
 impl Inner {
     fn empty(&self) {
-        let empty = label(l10n::t("table_design.field_no_selection"));
-        empty.add_css_class("dim-label");
-        self.form.attach(&empty, 0, 0, 2, 1);
+        let empty = property_label(l10n::t("table_design.field_no_selection"));
+        empty.add_css_class("design-property-note");
+        self.form.attach(&empty, 0, 0, 1, 1);
+        self.rows.borrow_mut().push(PropertyRow {
+            title: None,
+            control: empty.upcast(),
+            clamp: None,
+            wide: true,
+        });
+    }
+
+    fn reflow(&self, metrics: &layout::Metrics) {
+        let wide = self.root.width() >= metrics.design_two_column_min_width;
+        let columns = if wide { 4 } else { 2 };
+        let Some(layout) = self.form.layout_manager() else {
+            return;
+        };
+        let set_cell = |widget: &gtk::Widget, row, column, span| {
+            let child = layout
+                .layout_child(widget)
+                .downcast::<gtk::GridLayoutChild>();
+            if let Ok(child) = child {
+                child.set_row(row);
+                child.set_column(column);
+                child.set_column_span(span);
+            }
+        };
+        let (mut row, mut column) = (0, 0);
+        for property in &*self.rows.borrow() {
+            let full = property.wide || property.title.is_none();
+            if full && column != 0 {
+                row += 1;
+                column = 0;
+            }
+            if let Some(clamp) = &property.clamp {
+                clamp.set_maximum_size(metrics.design_property_control_max);
+                clamp.set_tightening_threshold(metrics.design_property_control_max);
+            }
+            if let Some(title) = &property.title {
+                title.set_width_request(metrics.design_property_label_width);
+                set_cell(title.upcast_ref(), row, column, 1);
+                set_cell(
+                    property.visible_control(),
+                    row,
+                    column + 1,
+                    if full { columns - 1 } else { 1 },
+                );
+            } else {
+                set_cell(property.visible_control(), row, 0, columns);
+            }
+            column += if full { columns } else { 2 };
+            if column >= columns {
+                row += 1;
+                column = 0;
+            }
+        }
     }
 
     fn commit_pending(&self) -> bool {
-        let pending: Vec<_> = self.pending.borrow().iter().copied().collect();
-        for row in pending {
-            if let Some(entry) = self.form.child_at(1, row).and_downcast::<gtk::Entry>() {
-                entry.emit_activate();
-            }
+        let entries: Vec<_> = {
+            let rows = self.rows.borrow();
+            self.pending
+                .borrow()
+                .iter()
+                .filter_map(|row| {
+                    rows.get(*row as usize)?
+                        .control
+                        .clone()
+                        .downcast::<gtk::Entry>()
+                        .ok()
+                })
+                .collect()
+        };
+        for entry in entries {
+            entry.emit_activate();
         }
         self.pending.borrow().is_empty()
     }
@@ -263,6 +401,8 @@ impl Inner {
         };
         if field.locked || view.read_only {
             form.note(l10n::t("table_design.field_locked"));
+        } else if let Some(error) = view.name_dependency {
+            form.note(error.message());
         }
         form.text(
             "table_design.field_name",
@@ -284,7 +424,8 @@ impl Inner {
             form.value("table_design.field_type", &field.declared_type);
         }
         if view.can_edit(Property::PrimaryKey) {
-            let slots = view.fields_in_key + usize::from(field.primary_key.is_none());
+            let slots =
+                (view.fields_in_key + usize::from(field.primary_key.is_none())).min(MAX_KEY_FIELDS);
             let mut items = vec![("—".to_owned(), Some(FieldEdit::PrimaryKey(None)))];
             items.extend(
                 (1..=slots)
@@ -407,29 +548,54 @@ impl Inner {
 impl Form<'_> {
     fn attach(&mut self, key: &'static str, control: &impl IsA<gtk::Widget>) {
         let name = l10n::t(key);
-        let title = label(name);
+        let title = property_label(name);
+        let control = control.as_ref().clone();
+        let wide = matches!(
+            key,
+            "table_design.field_comment"
+                | "table_design.field_native"
+                | "table_design.field_generated"
+                | "table_design.default_value"
+        );
         control.set_hexpand(true);
         control.set_widget_name(key);
-        accessible(control, name);
-        control
-            .as_ref()
-            .update_relation(&[gtk::accessible::Relation::LabelledBy(&[title.upcast_ref()])]);
+        accessible(&control, name);
+        control.update_relation(&[gtk::accessible::Relation::LabelledBy(&[title.upcast_ref()])]);
+        let clamp = (!wide).then(|| {
+            let clamp = adw::Clamp::new();
+            clamp.set_halign(gtk::Align::Start);
+            clamp.set_child(Some(&control));
+            clamp
+        });
+        let property = PropertyRow {
+            title: Some(title.clone()),
+            control,
+            clamp,
+            wide,
+        };
         self.inner.form.attach(&title, 0, self.row, 1, 1);
-        self.inner.form.attach(control, 1, self.row, 1, 1);
+        self.inner
+            .form
+            .attach(property.visible_control(), 1, self.row, 1, 1);
+        self.inner.rows.borrow_mut().push(property);
         self.row += 1;
     }
 
     fn note(&mut self, note: &str) {
-        let label = label(note);
-        label.add_css_class("dim-label");
-        self.inner.form.attach(&label, 0, self.row, 2, 1);
+        let label = property_label(note);
+        label.add_css_class("design-property-note");
+        self.inner.form.attach(&label, 0, self.row, 1, 1);
+        self.inner.rows.borrow_mut().push(PropertyRow {
+            title: None,
+            control: label.upcast(),
+            clamp: None,
+            wide: true,
+        });
         self.row += 1;
     }
 
     fn value(&mut self, key: &'static str, value: &str) {
-        let text = label(value);
-        text.set_selectable(true);
-        self.attach(key, &text);
+        self.attach(key, &property_value(value));
     }
 
     fn text(
@@ -447,7 +613,7 @@ impl Form<'_> {
         // Long source values are kept intact until an explicit replacement.
         // Assigning an entry limit before inserting the original can truncate it.
         let entry = gtk::Entry::new();
-        entry.set_width_chars(1);
+        entry.add_css_class("design-property-entry");
         entry.set_text(initial);
         if initial.chars().count() <= max_chars as usize {
             entry.set_max_length(max_chars);
@@ -507,8 +673,15 @@ impl Form<'_> {
         editable: bool,
         make_edit: impl Fn(bool) -> FieldEdit + 'static,
     ) {
-        if value.is_none() {
-            self.value(key, l10n::t("table_design.default_unknown"));
+        if !editable || value.is_none() {
+            self.value(
+                key,
+                l10n::t(match value {
+                    Some(true) => "table_design.yes",
+                    Some(false) => "table_design.no",
+                    None => "table_design.default_unknown",
+                }),
+            );
             return;
         }
         let button = gtk::CheckButton::new();
@@ -555,6 +728,7 @@ impl Form<'_> {
         let strings: Vec<_> = items.iter().map(|(label, _)| label.as_str()).collect();
         let dropdown = gtk::DropDown::from_strings(&strings);
         dropdown.add_css_class("query-control");
+        dropdown.add_css_class("sql-tool-picker");
         dropdown.set_selected(selected as u32);
         let weak = Rc::downgrade(self.inner);
         let epoch = self.inner.epoch.get();

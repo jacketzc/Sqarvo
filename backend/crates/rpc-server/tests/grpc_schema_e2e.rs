@@ -323,6 +323,10 @@ async fn sqlite_schema_auth_preview_apply_and_atomicity() {
             .editable_properties
             .contains(&"character_set".to_owned())
     );
+    let structure = &capabilities.structure_capabilities;
+    assert!(structure.iter().any(|key| key == "index.descending"));
+    assert!(structure.iter().any(|key| key == "index.collation"));
+    assert!(!structure.iter().any(|key| key == "option.comment"));
     let flags = client.snapshot(&ordinary, "main", "indexed").await;
     assert_eq!(
         flags.actions["add_column"],
@@ -341,6 +345,12 @@ async fn sqlite_schema_auth_preview_apply_and_atomicity() {
 
     let original = client.snapshot(&session, "main", "indexed").await;
     assert_eq!(original.primary_key, ["id"]);
+    for group in ["primary_key", "indexes", "constraints", "options"] {
+        assert_eq!(
+            original.coverage[group],
+            p::SchemaAvailability::Available as i32
+        );
+    }
     assert_eq!(original.columns[0].properties["identity_alias"], "true");
     assert_eq!(original.field_capabilities.as_ref(), Some(&capabilities));
     assert!(

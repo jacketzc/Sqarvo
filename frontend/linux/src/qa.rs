@@ -163,7 +163,7 @@ use std::sync::OnceLock;
 
 pub(crate) mod sql_editor;
 mod sql_layout;
-pub(crate) use sql_layout::SqlLayoutContainer;
+pub(crate) use sql_layout::WorkspaceLayoutContainer;
 use std::time::{Duration, Instant};
 
 use gtk::prelude::*;
@@ -1121,6 +1121,7 @@ struct Args {
     sql_editor_probe: bool,
     sql_layout_probe: bool,
     sql_layout_container: bool,
+    design_layout_container: bool,
     // ---- #139 启动落地工作区 ----
     /// `--qa-startup-workspace`：截图时刻断言当前是未连接的启动工作区（Objects 空态）。
     startup_workspace: bool,
@@ -1386,6 +1387,7 @@ pub fn enabled() -> bool {
             || args.sql_editor_probe
             || args.sql_layout_probe
             || args.sql_layout_container
+            || args.design_layout_container
             || args.tier.is_some()
             || args.tabs_script.is_some()
             || args.open_menu
@@ -2008,6 +2010,10 @@ pub(crate) fn sql_layout_container() -> bool {
     ARGS.get().is_some_and(|args| args.sql_layout_container)
 }
 
+pub(crate) fn design_layout_container() -> bool {
+    ARGS.get().is_some_and(|args| args.design_layout_container)
+}
+
 /// 截图时刻是否断言「未连接的启动工作区」（`--qa-startup-workspace`，#139）。
 #[must_use]
 pub fn startup_workspace() -> bool {
@@ -2620,6 +2626,10 @@ fn parse(args: &[String]) -> Result<Args, String> {
             }
             "--qa-sql-layout-container" => {
                 parsed.sql_layout_container = true;
+                index += 1;
+            }
+            "--qa-design-layout-container" => {
+                parsed.design_layout_container = true;
                 index += 1;
             }
             "--qa-startup-workspace" => {

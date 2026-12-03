@@ -1,4 +1,4 @@
-//! Hosts the real SQL page at the constraint used for the workspace acceptance.
+//! Hosts a real workspace at the size of the compact acceptance viewport.
 
 use gtk::glib;
 use gtk::prelude::*;
@@ -10,16 +10,16 @@ mod imp {
     use super::*;
 
     #[derive(Default)]
-    pub struct SqlLayoutContainer;
+    pub struct WorkspaceLayoutContainer;
 
     #[glib::object_subclass]
-    impl ObjectSubclass for SqlLayoutContainer {
-        const NAME: &'static str = "SqarvoQaSqlLayoutContainer";
-        type Type = super::SqlLayoutContainer;
+    impl ObjectSubclass for WorkspaceLayoutContainer {
+        const NAME: &'static str = "SqarvoQaWorkspaceLayoutContainer";
+        type Type = super::WorkspaceLayoutContainer;
         type ParentType = gtk::Widget;
     }
 
-    impl ObjectImpl for SqlLayoutContainer {
+    impl ObjectImpl for WorkspaceLayoutContainer {
         fn dispose(&self) {
             if let Some(child) = self.obj().first_child() {
                 child.unparent();
@@ -27,7 +27,7 @@ mod imp {
         }
     }
 
-    impl WidgetImpl for SqlLayoutContainer {
+    impl WidgetImpl for WorkspaceLayoutContainer {
         fn measure(&self, orientation: gtk::Orientation, _for_size: i32) -> (i32, i32, i32, i32) {
             let (width, height) = dimensions();
             let size = if orientation == gtk::Orientation::Horizontal {
@@ -56,11 +56,11 @@ mod imp {
 }
 
 glib::wrapper! {
-    pub struct SqlLayoutContainer(ObjectSubclass<imp::SqlLayoutContainer>)
+    pub struct WorkspaceLayoutContainer(ObjectSubclass<imp::WorkspaceLayoutContainer>)
         @extends gtk::Widget, @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
 }
 
-impl SqlLayoutContainer {
+impl WorkspaceLayoutContainer {
     pub(crate) fn new(child: &impl IsA<gtk::Widget>) -> Self {
         let container: Self = glib::Object::new();
         child.set_parent(&container);

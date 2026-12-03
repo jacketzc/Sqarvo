@@ -1,7 +1,10 @@
 //! Additive v1 shape and ownership fields of the structure RPC contract.
 
 use prost::Message;
-use prost_types::{FileDescriptorSet, field_descriptor_proto::Type};
+use prost_types::{
+    FileDescriptorSet,
+    field_descriptor_proto::{Label, Type},
+};
 use sqarvo_rpc_server::PROTOCOL_VERSION;
 
 #[test]
@@ -56,6 +59,18 @@ fn schema_contract_is_additive_and_apply_has_no_sql_field() {
         capabilities.type_name(),
         ".sqarvo.services.v1.SchemaFieldCapabilities"
     );
+    let local_structure = file
+        .message_type
+        .iter()
+        .find(|msg| msg.name() == "SchemaFieldCapabilities")
+        .unwrap()
+        .field
+        .iter()
+        .find(|field| field.name() == "structure_capabilities")
+        .unwrap();
+    assert_eq!(local_structure.number(), 4);
+    assert_eq!(local_structure.label(), Label::Repeated);
+    assert_eq!(local_structure.r#type(), Type::String);
 
     let apply = file
         .message_type

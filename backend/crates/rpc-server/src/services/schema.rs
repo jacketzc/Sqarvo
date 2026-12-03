@@ -278,6 +278,7 @@ fn field_capabilities(capabilities: model::FieldCapabilities) -> pb::SchemaField
     pb::SchemaFieldCapabilities {
         read_only: capabilities.read_only,
         editable_properties: strings(capabilities.properties),
+        structure_capabilities: strings(capabilities.structure),
         types: capabilities
             .types
             .into_iter()

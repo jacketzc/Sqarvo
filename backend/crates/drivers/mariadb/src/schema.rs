@@ -638,9 +638,16 @@ async fn read_table_details(
     let options = budget
         .rows(
             conn,
-            "SELECT ENGINE, ROW_FORMAT, TABLE_COLLATION, TABLE_COMMENT, CREATE_OPTIONS, TABLE_TYPE
-                FROM information_schema.TABLES
-               WHERE BINARY TABLE_SCHEMA = BINARY ? AND BINARY TABLE_NAME = BINARY ?",
+            "SELECT t.ENGINE, t.ROW_FORMAT, t.TABLE_COLLATION, t.TABLE_COMMENT, t.CREATE_OPTIONS,
+                    t.TABLE_TYPE,
+                    (SELECT MAX(c.CHARACTER_SET_NAME)
+                       FROM information_schema.COLLATION_CHARACTER_SET_APPLICABILITY AS c
+                      WHERE BINARY c.COLLATION_NAME = BINARY t.TABLE_COLLATION
+                         OR BINARY CONCAT(c.CHARACTER_SET_NAME, '_', c.COLLATION_NAME)
+                            = BINARY t.TABLE_COLLATION
+                     HAVING COUNT(DISTINCT c.CHARACTER_SET_NAME) = 1) AS CHARACTER_SET_NAME
+                FROM information_schema.TABLES AS t
+               WHERE BINARY t.TABLE_SCHEMA = BINARY ? AND BINARY t.TABLE_NAME = BINARY ?",
             target,
         )
         .await?;
@@ -658,6 +665,7 @@ async fn read_table_details(
         &[
             ("ENGINE", "engine"),
             ("ROW_FORMAT", "row_format"),
+            ("CHARACTER_SET_NAME", "character_set"),
             ("TABLE_COLLATION", "collation"),
             ("TABLE_COMMENT", "comment"),
             ("CREATE_OPTIONS", "create_options"),

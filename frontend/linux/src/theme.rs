@@ -640,7 +640,9 @@ pub fn stylesheet_for(dark: bool, high_contrast: bool, tier: Tier) -> String {
         /* Workspace controls use the table-tool neutral steps, including native inner buttons. */
         button.query-control,
         menubutton.query-control > button,
-        dropdown.query-control > button {{
+        dropdown.query-control > button,
+        .table-designer button.design-nav-button,
+        .table-designer button.design-action {{
             min-width: 0;
             margin: 0;
             border: 0;
@@ -654,6 +656,8 @@ pub fn stylesheet_for(dark: bool, high_contrast: bool, tier: Tier) -> String {
         button.query-control:hover:not(:disabled),
         menubutton.query-control > button:hover:not(:disabled),
         dropdown.query-control > button:hover:not(:disabled),
+        .table-designer button.design-nav-button:hover:not(:disabled),
+        .table-designer button.design-action:hover:not(:disabled),
         menubutton.query-control > button:checked,
         dropdown.sql-tool-picker.query-control > button:checked {{
             background: alpha(@popover_fg_color, 0.08);
@@ -661,22 +665,69 @@ pub fn stylesheet_for(dark: bool, high_contrast: bool, tier: Tier) -> String {
         button.query-control:active:not(:disabled),
         menubutton.query-control > button:active:not(:disabled),
         dropdown.query-control > button:active:not(:disabled),
+        .table-designer button.design-nav-button:checked,
+        .table-designer button.design-nav-button:active:not(:disabled),
+        .table-designer button.design-action:active:not(:disabled),
         button.query-control.query-result-tab:checked {{
             background: alpha(@popover_fg_color, 0.14);
         }}
         button.query-control:disabled,
         menubutton.query-control > button:disabled,
-        dropdown.query-control > button:disabled {{
+        dropdown.query-control > button:disabled,
+        .table-designer button.design-nav-button:disabled,
+        .table-designer button.design-action:disabled {{
             {query_disabled_style}
         }}
         .sqarvo-query-toolbar button.query-control,
         .sqarvo-query-toolbar menubutton.query-control > button,
         .sqarvo-query-toolbar dropdown.query-control > button,
+        .table-designer button.design-nav-button,
+        .table-designer button.design-action,
+        .table-designer dropdown.sql-tool-picker > button,
         .table-design-properties dropdown.query-control > button,
         .objects-toolbar button.query-control,
         .objects-toolbar menubutton.query-control > button {{
             min-height: {table_top_button}px;
             padding: 0 {query_toolbar_padding}px;
+        }}
+        .table-designer entry.design-property-entry {{
+            min-height: {table_top_button}px;
+            padding: 0 {query_icon_text_gap}px;
+            border: 0;
+            border-radius: {table_tool_button_radius}px;
+            background: alpha(@popover_fg_color, 0.05);
+            color: {query_control_fg};
+            box-shadow: inset 0 0 0 1px @sqarvo_separator;
+            font-size: {ui}px;
+        }}
+        .table-designer .design-name-row entry.design-table-name {{
+            min-height: {table_top_button}px;
+            padding: 0 {query_toolbar_padding}px;
+            border: 0;
+            border-radius: {table_tool_button_radius}px;
+            background: alpha(@popover_fg_color, 0.05);
+            color: @window_fg_color;
+            box-shadow: {query_control_outline};
+            font-size: {ui}px;
+        }}
+        .table-designer .design-name-row entry.design-table-name.read-only {{
+            color: {design_secondary_fg};
+        }}
+        .table-designer .design-name-row entry.design-table-name:focus-within {{
+            box-shadow: inset 0 0 0 1px {tool_outline};
+        }}
+        .table-designer .design-property-label,
+        .table-designer .design-property-note,
+        .table-designer .design-status {{
+            color: {design_secondary_fg};
+        }}
+        .table-designer .design-property-label,
+        .table-designer .design-property-value {{
+            font-size: {ui}px;
+        }}
+        .table-designer .design-property-note,
+        .table-designer .design-status {{
+            font-size: {status_font}px;
         }}
         .sqarvo-query-toolbar button.query-icon-button,
         .sqarvo-query-toolbar menubutton.query-tool-trigger > button,
@@ -1363,6 +1414,15 @@ pub fn stylesheet_for(dark: bool, high_contrast: bool, tier: Tier) -> String {
             min-height: {query_splitter_width}px;
             background: {splitter_bg};
         }}
+        .table-designer paned.design-split > separator {{
+            min-height: {panel_handle}px;
+            background: {splitter_bg};
+            box-shadow: inset 0 -1px @sqarvo_separator;
+        }}
+        .table-designer paned.design-split > separator:hover,
+        .table-designer paned.design-split > separator:active {{
+            background: alpha(@popover_fg_color, 0.08);
+        }}
         "#,
         deep = palette.deep,
         mid = palette.mid,
@@ -1483,6 +1543,12 @@ pub fn stylesheet_for(dark: bool, high_contrast: bool, tier: Tier) -> String {
             "inset 0 0 0 1px @sqarvo_separator"
         } else {
             "none"
+        },
+        query_icon_text_gap = m.query_toolbar_icon_text_gap,
+        design_secondary_fg = if high_contrast {
+            "@popover_fg_color"
+        } else {
+            "alpha(@popover_fg_color, 0.70)"
         },
         query_disabled_style = if high_contrast { "" } else { "opacity: 0.42;" },
         table_bottom_height = m.table_bottom_height,

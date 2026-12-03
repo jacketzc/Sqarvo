@@ -485,6 +485,20 @@ pub struct Metrics {
     /// 编辑器占「编辑器 + 结果区」总高度的默认比例（无量纲，三档同值 0.4 = 2:3）。
     /// 只作首次显示结果区时的默认分割；用户拖动后按标签内存态保持，不持久化。
     pub query_editor_ratio: f64,
+
+    // S28-R1 table designer property and split metrics.
+    pub design_property_row_gap: i32,
+    pub design_property_col_gap: i32,
+    pub design_property_padding: i32,
+    pub design_property_label_width: i32,
+    pub design_property_control_max: i32,
+    pub design_options_form_max: i32,
+    pub design_two_column_min_width: i32,
+    pub design_grid_name_min: i32,
+    pub design_grid_kind_min: i32,
+    pub design_grid_parts_min: i32,
+    pub design_section_gap: i32,
+    pub design_split_list_percent: i32,
 }
 
 impl Metrics {
@@ -707,6 +721,18 @@ struct RawTier {
     query_results_min_height: i32,
     query_splitter_width: i32,
     query_editor_ratio: f64,
+    design_property_row_gap: i32,
+    design_property_col_gap: i32,
+    design_property_padding: i32,
+    design_property_label_width: i32,
+    design_property_control_max: i32,
+    design_options_form_max: i32,
+    design_two_column_min_width: i32,
+    design_grid_name_min: i32,
+    design_grid_kind_min: i32,
+    design_grid_parts_min: i32,
+    design_section_gap: i32,
+    design_split_list_percent: i32,
 }
 
 /// 三档解析结果（顺序 = [`Tier::ALL`]）。
@@ -882,6 +908,18 @@ impl Metrics {
             query_results_min_height: raw.query_results_min_height,
             query_splitter_width: raw.query_splitter_width,
             query_editor_ratio: raw.query_editor_ratio,
+            design_property_row_gap: raw.design_property_row_gap,
+            design_property_col_gap: raw.design_property_col_gap,
+            design_property_padding: raw.design_property_padding,
+            design_property_label_width: raw.design_property_label_width,
+            design_property_control_max: raw.design_property_control_max,
+            design_options_form_max: raw.design_options_form_max,
+            design_two_column_min_width: raw.design_two_column_min_width,
+            design_grid_name_min: raw.design_grid_name_min,
+            design_grid_kind_min: raw.design_grid_kind_min,
+            design_grid_parts_min: raw.design_grid_parts_min,
+            design_section_gap: raw.design_section_gap,
+            design_split_list_percent: raw.design_split_list_percent,
         }
     }
 }

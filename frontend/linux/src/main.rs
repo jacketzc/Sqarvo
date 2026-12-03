@@ -291,6 +291,7 @@ fn register_qa_options(app: &adw::Application) {
         "qa-sql-editor-probe",
         "qa-sql-layout-probe",
         "qa-sql-layout-container",
+        "qa-design-layout-container",
         "qa-export-hold",
         "qa-export-raw-values",
         "qa-startup-workspace",

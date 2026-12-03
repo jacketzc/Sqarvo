@@ -321,6 +321,7 @@ pub(crate) struct MariaDbSession {
     join: AsyncMutex<Option<JoinHandle<()>>>,
     state: Arc<SharedState>,
     control: Arc<ControlPlane>,
+    descending_indexes: bool,
 }
 
 impl MariaDbSession {
@@ -341,6 +342,7 @@ impl MariaDbSession {
             crate::ddl::configure(&mut conn).await?;
         }
         let connection_id = conn.id();
+        let descending_indexes = conn.server_version() >= (10, 8, 1);
         // 记住会话默认隔离级别：`IsolationLevel::Unspecified` 要恢复到这个值。
         // 隔离级别用 SESSION 作用域下发（见 `open_transaction`），不记住默认值就没法
         // 在「显式 READ COMMITTED 事务」之后恢复服务端原本的默认级别。
@@ -381,6 +383,7 @@ impl MariaDbSession {
 
         Ok(Self {
             session_id,
+            descending_indexes,
             sender,
             closed: AtomicBool::new(false),
             join: AsyncMutex::new(Some(join)),
@@ -2184,7 +2187,7 @@ impl DriverSession for MariaDbSession {
     }
 
     fn schema_field_capabilities(&self) -> Option<sqarvo_driver_api::schema::FieldCapabilities> {
-        Some(crate::ddl::field_capabilities(false))
+        Some(crate::ddl::field_capabilities(self.descending_indexes))
     }
 
     async fn schema_snapshot(

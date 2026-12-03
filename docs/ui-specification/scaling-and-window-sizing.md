@@ -108,6 +108,14 @@ GTK 的逻辑坐标：
 实际宽高分配限制见[行为契约 §9](ui-behavior-contract.md#9-已知偏差与存疑)。
 左中接缝使用 `panel_handle` 命中区和居中细线，标签栏的边缘留白使用 `gap_xxs`。
 
+表设计器的名称、导航与局部操作行复用 `table_top_height`、`table_top_button` 和
+`query_toolbar_item_gap`。名称框在行内垂直居中，使用 `table_top_padding` 作为水平内距，
+圆角使用 `table_tool_button_radius`。局部操作的图标与文字使用 `query_toolbar_icon_text_gap`，
+分隔手柄复用 `panel_handle`。
+字段属性使用 `design_property_*` 控制间距和短控件宽度，并用 `design_two_column_min_width`
+根据可用宽度重排属性。选项表单上限为 `design_options_form_max`，索引初始列宽结合
+`design_grid_*` 与实际文字测量。分屏当前分配可钳制，每个设计标签内各列表页的首选比例保存在内存中。
+
 ### 3.2 不随档位缩放的量
 
 - **1px 描边**：`border: 1px` 在所有档位保持 1px。1.5× 的 1.5px 细线会被舍入成 1px 或 2px，

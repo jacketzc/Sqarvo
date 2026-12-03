@@ -2453,13 +2453,17 @@ fn apply_tab_status(
                 actions.apply_query_actions(*can_execute, row_ops.cancel, *bound);
             }
         }
-        crate::tabs::TabStatus::Objects => {
-            shell
-                .status()
-                .show_no_table(l10n::t("status_bar.no_table_objects"));
-            shell
-                .status()
-                .set_sql_summary(l10n::t("status_bar.sql_not_executed"));
+        crate::tabs::TabStatus::Objects | crate::tabs::TabStatus::Design => {
+            if matches!(status, crate::tabs::TabStatus::Design) {
+                shell.status().show_table_design();
+            } else {
+                shell
+                    .status()
+                    .show_no_table(l10n::t("status_bar.no_table_objects"));
+                shell
+                    .status()
+                    .set_sql_summary(l10n::t("status_bar.sql_not_executed"));
+            }
             if let Some(actions) = actions {
                 actions.apply_row_ops(&crate::tabs::TabSet::empty_row_ops());
                 actions.apply_query_actions(false, false, false);

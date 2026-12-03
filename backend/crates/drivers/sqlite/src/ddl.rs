@@ -61,6 +61,13 @@ pub(crate) fn field_capabilities(read_only: bool) -> sqarvo_driver_api::schema::
             "scale",
             "collation",
         ],
+        structure: &[
+            "index.edit",
+            "index.descending",
+            "index.collation",
+            "constraint.primary_key",
+            "constraint.unique",
+        ],
         read_only,
     }
 }

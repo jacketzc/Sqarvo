@@ -348,3 +348,6 @@
 | 表结构设计器 | Table Designer | 设计工作区的可访问名称 |
 | 结构草稿 | Design Draft | 当前标签的本地结构编辑 |
 | 字段属性 | Field Properties | 字段网格下方的属性区 |
+| 约束类型 | Constraint Type | 表设计器约束网格列名 |
+| 键部件 | Key Parts | 索引详情中具有顺序的字段及表达式 |
+| 原生属性与定义 | Native Attributes and Definition | 表选项的折叠组 |

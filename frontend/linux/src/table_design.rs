@@ -1,7 +1,11 @@
 //! Native table designer. Every edit goes to a local draft, with reads owned by the workspace.
 
+mod chrome;
+mod constraints;
 pub(crate) mod draft;
 mod grid;
+mod indexes;
+mod options;
 mod properties;
 
 use std::cell::{Cell, RefCell};
@@ -13,8 +17,12 @@ use crate::grid_style;
 use crate::icons;
 use crate::l10n;
 use crate::layout::{self, Metrics, Tier};
+use chrome::{ActionBar, ActionButton, DesignSplit};
+use constraints::{ConstraintEdit, ConstraintPage};
 use draft::{Draft, DraftError, FieldEdit, FieldId, NAME_MAX_CHARS};
 use grid::FieldGrid;
+use indexes::{IndexEdit, IndexPage};
+use options::{OptionEdit, OptionsPage};
 use properties::FieldProperties;
 
 #[derive(Default)]
@@ -36,13 +44,7 @@ enum Action {
 }
 
 impl Action {
-    const ALL: [Self; 5] = [
-        Self::Undo,
-        Self::Add,
-        Self::Remove,
-        Self::MoveUp,
-        Self::MoveDown,
-    ];
+    const FIELD_ACTIONS: [Self; 4] = [Self::Add, Self::Remove, Self::MoveUp, Self::MoveDown];
 
     fn label(self) -> &'static str {
         l10n::t(match self {
@@ -71,55 +73,67 @@ impl Action {
             _ => 0,
         }
     }
+
+    fn caption(self) -> &'static str {
+        l10n::t(match self {
+            Self::Add => "table_design.action_add_short",
+            Self::Remove => "table_design.action_remove_short",
+            Self::MoveUp => "table_design.action_move_up_short",
+            Self::MoveDown => "table_design.action_move_down_short",
+            Self::Undo => "table_design.undo",
+        })
+    }
 }
 
-struct ActionButton {
-    action: Action,
-    widget: gtk::Button,
-    icon: gtk::Image,
-}
+const SECTIONS: [(&str, &str); 4] = [
+    ("fields", "table_design.fields"),
+    ("indexes", "table_design.indexes"),
+    ("constraints", "table_design.constraints"),
+    ("options", "table_design.options"),
+];
 
-impl ActionButton {
-    fn new(action: Action) -> Self {
-        let icon = gtk::Image::from_icon_name(action.icon());
-        let widget = gtk::Button::builder()
-            .child(&icon)
-            .valign(gtk::Align::Center)
-            .build();
-        widget.add_css_class("query-control");
-        widget.add_css_class("objects-action-icon");
-        widget.update_property(&[gtk::accessible::Property::Label(action.label())]);
-        Self {
-            action,
-            widget,
-            icon,
-        }
+fn section_navigation() -> (gtk::Box, [gtk::ToggleButton; 4]) {
+    let group = accessible_box(
+        gtk::Orientation::Horizontal,
+        gtk::AccessibleRole::Group,
+        "table_design.sections",
+    );
+    let buttons = SECTIONS.map(|(_, key)| {
+        let button = gtk::ToggleButton::with_label(l10n::t(key));
+        button.add_css_class("design-nav-button");
+        button.set_valign(gtk::Align::Center);
+        group.append(&button);
+        button
+    });
+    for button in &buttons[1..] {
+        button.set_group(Some(&buttons[0]));
     }
-
-    fn set_reason(&self, reason: Option<&str>) {
-        self.widget.set_sensitive(reason.is_none());
-        self.widget
-            .set_tooltip_text(Some(reason.unwrap_or_else(|| self.action.label())));
-    }
+    buttons[0].set_active(true);
+    (group, buttons)
 }
 
 /// An independent workspace page with an immutable loaded baseline and an undoable local draft.
 pub(crate) struct TableDesignPage {
     root: gtk::Box,
-    toolbar: gtk::Box,
     heading: gtk::Box,
     name: gtk::Entry,
+    section_row: gtk::Box,
+    section_navigation: gtk::Box,
+    section_buttons: [gtk::ToggleButton; 4],
     status: gtk::Label,
     retry: gtk::Button,
     retry_action: RefCell<Option<Box<dyn Fn()>>>,
-    fields: gtk::Box,
     grid: FieldGrid,
     empty: gtk::Label,
-    field_actions: gtk::Box,
-    actions: [ActionButton; 5],
-    split: gtk::Paned,
+    field_actions: ActionBar,
+    actions: [ActionButton; 4],
+    sections: gtk::Stack,
+    split: DesignSplit,
     properties_scroll: gtk::ScrolledWindow,
     properties: FieldProperties,
+    indexes: IndexPage,
+    constraints: ConstraintPage,
+    options: OptionsPage,
     read_state: RefCell<ReadState>,
     draft: RefCell<Option<Draft>>,
     edit_error: Cell<Option<&'static str>>,
@@ -142,37 +156,50 @@ impl TableDesignPage {
                 "table_design.workspace",
             );
             root.set_vexpand(true);
-
-            let toolbar = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-            toolbar.add_css_class("objects-toolbar");
-            let actions = Action::ALL.map(ActionButton::new);
-            toolbar.append(&actions[0].widget);
+            root.add_css_class("table-designer");
+            let actions = Action::FIELD_ACTIONS.map(|action| {
+                ActionButton::with_caption(action.icon(), action.label(), action.caption())
+            });
+            let section_row = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+            section_row.add_css_class("design-section-row");
+            let (section_navigation, section_buttons) = section_navigation();
+            section_row.append(&section_navigation);
             let status = gtk::Label::new(None);
             status.set_xalign(1.0);
             status.set_hexpand(true);
-            status.set_wrap(true);
-            status.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+            status.set_ellipsize(gtk::pango::EllipsizeMode::End);
             status.set_width_chars(1);
+            status.add_css_class("design-status");
             status.add_css_class("dim-label");
-            toolbar.append(&status);
+            section_row.append(&status);
             let retry = gtk::Button::with_label(l10n::t("table_design.retry"));
-            retry.add_css_class("query-control");
+            retry.add_css_class("design-action");
             retry.set_valign(gtk::Align::Center);
             retry.set_visible(false);
-            toolbar.append(&retry);
-            root.append(&toolbar);
+            section_row.append(&retry);
 
             let heading = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+            heading.add_css_class("design-name-row");
             let name_label = gtk::Label::new(Some(l10n::t("table_design.table_name")));
             let name_and_scope = gtk::Grid::builder()
                 .column_homogeneous(true)
                 .hexpand(true)
+                .valign(gtk::Align::Center)
                 .build();
             let name = gtk::Entry::builder()
                 .text(name)
                 .width_chars(1)
                 .hexpand(true)
+                .valign(gtk::Align::Center)
                 .build();
+            name.add_css_class("design-table-name");
+            name.connect_editable_notify(|entry| {
+                if entry.is_editable() {
+                    entry.remove_css_class("read-only");
+                } else {
+                    entry.add_css_class("read-only");
+                }
+            });
             name.update_property(&[gtk::accessible::Property::Label(l10n::t(
                 "table_design.table_name",
             ))]);
@@ -188,6 +215,7 @@ impl TableDesignPage {
             name_and_scope.attach(&target, 1, 0, 3, 1);
             heading.append(&name_and_scope);
             root.append(&heading);
+            root.append(&section_row);
 
             let (rename_page, pending_page) = (weak.clone(), weak.clone());
             let grid = FieldGrid::new(
@@ -214,16 +242,11 @@ impl TableDesignPage {
             grid_frame.add_overlay(&empty);
             fields.append(&grid_frame);
 
-            let field_actions = accessible_box(
-                gtk::Orientation::Horizontal,
-                gtk::AccessibleRole::Toolbar,
-                "table_design.field_actions",
-            );
-            field_actions.add_css_class("objects-toolbar");
-            for action in &actions[1..] {
-                field_actions.append(&action.widget);
+            let field_actions = ActionBar::new(l10n::t("table_design.field_actions"));
+            for action in &actions {
+                field_actions.append(action.widget());
             }
-            fields.append(&field_actions);
+            fields.append(field_actions.widget());
 
             let (edit_page, pending_page) = (weak.clone(), weak.clone());
             let properties = FieldProperties::new(
@@ -245,39 +268,69 @@ impl TableDesignPage {
                 .propagate_natural_height(false)
                 .child(properties.widget())
                 .build();
-            let split = gtk::Paned::builder()
-                .orientation(gtk::Orientation::Vertical)
-                .accessible_role(gtk::AccessibleRole::Group)
-                .start_child(&fields)
-                .end_child(&properties_scroll)
-                .resize_start_child(true)
-                .resize_end_child(true)
-                .shrink_start_child(false)
-                .shrink_end_child(false)
-                .wide_handle(true)
+            let split =
+                DesignSplit::new(&fields, &properties_scroll, l10n::t("table_design.fields"));
+            let index_page = weak.clone();
+            let indexes = IndexPage::new(move |edit| {
+                index_page
+                    .upgrade()
+                    .ok_or(DraftError::ReadOnly)?
+                    .edit_structure(StructureEdit::Index(edit))
+            });
+            let constraint_page = weak.clone();
+            let constraints = ConstraintPage::new(move |edit| {
+                constraint_page
+                    .upgrade()
+                    .ok_or(DraftError::ReadOnly)?
+                    .edit_structure(StructureEdit::Constraint(edit))
+            });
+            let options_page = weak.clone();
+            let pending_options_page = weak.clone();
+            let options = OptionsPage::new(
+                move |edit| {
+                    options_page
+                        .upgrade()
+                        .ok_or(DraftError::ReadOnly)?
+                        .edit_structure(StructureEdit::Option(edit))
+                },
+                move || {
+                    if let Some(page) = pending_options_page.upgrade() {
+                        page.pending_changed();
+                    }
+                },
+            );
+            let sections = gtk::Stack::builder()
                 .vexpand(true)
+                .hhomogeneous(false)
+                .vhomogeneous(false)
                 .build();
-            split.update_property(&[gtk::accessible::Property::Label(l10n::t(
-                "table_design.fields",
-            ))]);
-            root.append(&split);
+            sections.add_named(split.widget(), Some("fields"));
+            sections.add_named(indexes.widget(), Some("indexes"));
+            sections.add_named(constraints.widget(), Some("constraints"));
+            sections.add_named(options.widget(), Some("options"));
+            root.append(&sections);
 
             Self {
                 root,
-                toolbar,
                 heading,
                 name,
+                section_row,
+                section_navigation,
+                section_buttons,
                 status,
                 retry,
                 retry_action: RefCell::new(None),
-                fields,
                 grid,
                 empty,
                 field_actions,
                 actions,
+                sections,
                 split,
                 properties_scroll,
                 properties,
+                indexes,
+                constraints,
+                options,
                 read_state: RefCell::new(ReadState::default()),
                 draft: RefCell::new(None),
                 edit_error: Cell::new(None),
@@ -315,6 +368,7 @@ impl TableDesignPage {
             .is_some_and(|draft| draft.dirty() || self.name.text().as_str() != draft.name())
             || self.pending_grid.get()
             || self.properties.has_pending_edit()
+            || self.options.has_pending_edit()
     }
 
     pub(crate) fn loading(&self) {
@@ -348,34 +402,30 @@ impl TableDesignPage {
     pub(crate) fn apply_metrics(&self, _tier: Tier, metrics: &Metrics) {
         self.root.set_margin_start(metrics.table_grid_inset);
         self.root.set_margin_end(metrics.table_grid_inset);
-        self.toolbar.set_height_request(metrics.table_top_height);
-        self.toolbar.set_spacing(metrics.query_toolbar_item_gap);
+        self.heading.set_height_request(metrics.table_top_height);
         self.heading.set_spacing(metrics.query_toolbar_item_gap);
-        self.heading.set_margin_bottom(metrics.gap_xs);
         self.name.set_height_request(metrics.table_top_button);
-        self.field_actions
-            .set_height_request(metrics.table_bottom_height);
-        self.field_actions
-            .set_spacing(metrics.table_bottom_item_gap);
+        self.retry.set_height_request(metrics.table_top_button);
+        self.section_row
+            .set_height_request(metrics.table_top_height);
+        self.section_row.set_spacing(metrics.query_toolbar_item_gap);
+        self.section_navigation
+            .set_spacing(metrics.query_toolbar_item_gap);
+        for button in &self.section_buttons {
+            button.set_height_request(metrics.table_top_button);
+        }
+        self.field_actions.apply_metrics(metrics);
+        self.split.apply_metrics(metrics);
         self.properties_scroll
             .set_min_content_height(metrics.table_grid_row_height);
-        self.fields.set_height_request(
-            metrics.table_grid_header_height
-                + metrics.table_grid_row_height
-                + metrics.table_bottom_height,
-        );
-        if !self.split.is_position_set() {
-            self.split.set_position(
-                metrics.table_grid_header_height
-                    + metrics.table_grid_row_height * 4
-                    + metrics.table_bottom_height,
-            );
-        }
         for button in &self.actions {
-            button.icon.set_pixel_size(metrics.icon_box);
+            button.apply_metrics(metrics);
         }
         self.grid.apply_metrics(metrics);
         self.properties.apply_metrics();
+        self.indexes.apply_metrics(metrics);
+        self.constraints.apply_metrics(metrics);
+        self.options.apply_metrics(metrics);
     }
 
     fn is_ready(&self) -> bool {
@@ -386,7 +436,9 @@ impl TableDesignPage {
         if self.is_ready() {
             self.grid.commit_inline();
             self.properties.commit_pending();
+            self.options.commit_pending();
         }
+        self.dismiss_structure_editors();
         self.read_state.replace(state);
         self.edit_error.set(None);
         self.render();
@@ -439,6 +491,21 @@ impl TableDesignPage {
         result
     }
 
+    fn edit_structure(self: &Rc<Self>, edit: StructureEdit) -> Result<bool, DraftError> {
+        if self.rendering.get() || !self.is_ready() {
+            return Err(DraftError::ReadOnly);
+        }
+        let mut draft = self.draft.borrow_mut();
+        let draft = draft.as_mut().ok_or(DraftError::ReadOnly)?;
+        let result = match edit {
+            StructureEdit::Index(edit) => draft.edit_index(edit),
+            StructureEdit::Constraint(edit) => draft.edit_constraint(edit),
+            StructureEdit::Option(edit) => draft.edit_option(edit),
+        };
+        self.report_edit(result);
+        result
+    }
+
     fn report_edit(self: &Rc<Self>, result: Result<bool, DraftError>) {
         self.edit_error
             .set(result.err().map(|error| error.message()));
@@ -450,32 +517,40 @@ impl TableDesignPage {
         draft: Option<&Draft>,
         selected: Option<FieldId>,
         action: Action,
-    ) -> Option<&'static str> {
+    ) -> Option<String> {
         if matches!(action, Action::Undo) {
-            return (!draft.is_some_and(Draft::can_undo)).then(|| l10n::t("table_design.no_undo"));
+            return (!draft.is_some_and(Draft::can_undo))
+                .then(|| l10n::t("table_design.no_undo").to_owned());
         }
         let Some(draft) = draft.filter(|draft| !draft.read_only() && self.is_ready()) else {
-            return Some(l10n::t("table_design.read_only"));
+            return Some(l10n::t("table_design.read_only").to_owned());
         };
         if matches!(action, Action::Add) {
-            return (!draft.can_add()).then(|| l10n::t("table_design.limit"));
+            return (!draft.can_add()).then(|| l10n::t("table_design.limit").to_owned());
         }
         let Some(id) = selected else {
-            return Some(l10n::t("table_design.select_field"));
+            return Some(l10n::t("table_design.select_field").to_owned());
         };
         match action {
-            Action::Remove if !draft.can_remove(id) => Some(l10n::t("table_design.protected")),
+            Action::Remove if !draft.can_remove(id) => Some(
+                draft
+                    .remove_dependency_message(id)
+                    .unwrap_or_else(|| l10n::t("table_design.protected").to_owned()),
+            ),
             Action::MoveUp | Action::MoveDown if !draft.can_move(id, action.direction()) => {
                 let at_edge = match action {
                     Action::MoveUp => draft.fields().first(),
                     _ => draft.fields().last(),
                 }
                 .is_some_and(|field| field.id == id);
-                Some(l10n::t(if at_edge {
-                    "table_design.edge"
-                } else {
-                    "table_design.protected"
-                }))
+                Some(
+                    l10n::t(if at_edge {
+                        "table_design.edge"
+                    } else {
+                        "table_design.protected"
+                    })
+                    .to_owned(),
+                )
             }
             _ => None,
         }
@@ -484,7 +559,8 @@ impl TableDesignPage {
     fn run_action(self: &Rc<Self>, action: Action) -> bool {
         self.grid.commit_inline();
         self.commit_name();
-        if self.is_ready() && !self.properties.commit_pending() {
+        if self.is_ready() && (!self.properties.commit_pending() || !self.options.commit_pending())
+        {
             return true;
         }
         let selected = self.grid.selected();
@@ -500,6 +576,7 @@ impl TableDesignPage {
         };
         let result = match (action, selected) {
             (Action::Undo, _) => {
+                self.dismiss_structure_editors();
                 let undone = draft.undo();
                 self.sync_name(draft.name());
                 Ok(undone)
@@ -542,15 +619,38 @@ impl TableDesignPage {
             }
         });
 
-        for control in &self.actions {
+        for (control, action) in self.actions.iter().zip(Action::FIELD_ACTIONS) {
             let weak = Rc::downgrade(self);
-            let action = control.action;
-            control.widget.connect_clicked(move |_| {
+            control.widget().connect_clicked(move |_| {
                 if let Some(page) = weak.upgrade() {
                     page.run_action(action);
                 }
             });
         }
+
+        for (button, (child, _)) in self.section_buttons.iter().zip(SECTIONS) {
+            let stack = self.sections.downgrade();
+            button.connect_toggled(move |button| {
+                if button.is_active()
+                    && let Some(stack) = stack.upgrade()
+                {
+                    stack.set_visible_child_name(child);
+                }
+            });
+        }
+
+        let weak = Rc::downgrade(self);
+        self.sections.connect_visible_child_name_notify(move |_| {
+            if let Some(page) = weak.upgrade() {
+                page.dismiss_structure_editors();
+                if page.is_ready() {
+                    page.grid.commit_inline();
+                    page.properties.commit_pending();
+                    page.options.commit_pending();
+                }
+                page.schedule_render();
+            }
+        });
 
         let weak = Rc::downgrade(self);
         self.retry.connect_clicked(move |_| {
@@ -583,22 +683,42 @@ impl TableDesignPage {
         self.name.add_controller(focus);
 
         let shortcuts = gtk::EventControllerKey::new();
+        shortcuts.set_propagation_phase(gtk::PropagationPhase::Capture);
         let weak = Rc::downgrade(self);
         shortcuts.connect_key_pressed(move |_, key, _, modifiers| {
-            // The native editor consumes its own text shortcuts before the grid's
-            // draft Undo. Grid and action focus use the same draft history.
             if key == gdk::Key::z
-                && modifiers == gdk::ModifierType::CONTROL_MASK
-                && weak
-                    .upgrade()
-                    .is_some_and(|page| page.run_action(Action::Undo))
+                && modifiers & gtk::accelerator_get_default_mod_mask()
+                    == gdk::ModifierType::CONTROL_MASK
+                && weak.upgrade().is_some_and(|page| {
+                    !page.text_editor_focused() && page.run_action(Action::Undo)
+                })
             {
                 glib::Propagation::Stop
             } else {
                 glib::Propagation::Proceed
             }
         });
-        self.grid.view().add_controller(shortcuts);
+        self.root.add_controller(shortcuts);
+    }
+
+    fn text_editor_focused(&self) -> bool {
+        self.root
+            .root()
+            .and_then(|root| root.focus())
+            .is_some_and(|focus| {
+                focus
+                    .clone()
+                    .dynamic_cast::<gtk::Editable>()
+                    .is_ok_and(|entry| entry.is_editable())
+                    || focus
+                        .downcast_ref::<gtk::TextView>()
+                        .is_some_and(gtk::TextView::is_editable)
+            })
+    }
+
+    fn dismiss_structure_editors(&self) {
+        self.indexes.dismiss_editor();
+        self.constraints.dismiss_editor();
     }
 
     fn schedule_render(self: &Rc<Self>) {
@@ -636,11 +756,20 @@ impl TableDesignPage {
             self.presented_field.set(selected);
             self.empty
                 .set_visible(ready && draft.is_some_and(|draft| draft.fields().is_empty()));
-            for control in &self.actions {
-                control.set_reason(self.action_reason(draft, selected, control.action));
+            for (control, action) in self.actions.iter().zip(Action::FIELD_ACTIONS) {
+                control.set_reason(self.action_reason(draft, selected, action).as_deref());
             }
             self.properties.set_field(draft, selected);
             self.properties.widget().set_sensitive(ready);
+            self.section_navigation.set_sensitive(draft.is_some());
+            if let Some(draft) = draft {
+                match self.sections.visible_child_name().as_deref() {
+                    Some("indexes") => self.indexes.render(draft, !ready),
+                    Some("constraints") => self.constraints.render(draft, !ready),
+                    Some("options") => self.options.render(draft, !ready),
+                    _ => {}
+                }
+            }
         }
         self.rendering.set(false);
         if let Some(id) = self.reveal.take() {
@@ -676,7 +805,18 @@ impl TableDesignPage {
             (Some(message), false) => self.status.set_text(message),
             (None, _) => self.status.set_text(draft_state),
         }
+        self.status.set_tooltip_text(Some(&format!(
+            "{}\n{}",
+            self.status.text(),
+            l10n::t("table_design.local_scope"),
+        )));
     }
+}
+
+enum StructureEdit {
+    Index(IndexEdit),
+    Constraint(ConstraintEdit),
+    Option(OptionEdit),
 }
 
 fn accessible_box(

@@ -120,6 +120,19 @@ fn snapshot(
     result
         .coverage
         .insert("native_definition".into(), Availability::Available);
+    read_structure(connection, &mut result, &master, &mut budget)?;
+    read_dependencies(connection, &mut result, &master, &mut budget)?;
+    stamp_snapshot(connection, &mut result, uses_file_uri)?;
+    result.check_budget()?;
+    Ok(result)
+}
+
+fn read_structure(
+    connection: &Connection,
+    result: &mut Snapshot,
+    master: &str,
+    budget: &mut TextBudget,
+) -> Result<()> {
     let (table_type, without_rowid, strict): (String, bool, bool) = connection
         .query_row(
             "SELECT type, wr, strict FROM pragma_table_list WHERE schema = ? AND name = ?",
@@ -140,26 +153,39 @@ fn snapshot(
         result
             .options
             .insert("sqlite.strict".into(), strict.to_string());
-        result.indexes = indexes(connection, &result.target, &master, &mut budget)?;
+        result.indexes = indexes(connection, &result.target, master, budget)?;
         result.coverage.insert(
             "index_expressions".into(),
             index_expression_coverage(&result.indexes),
         );
     }
+    let native = result
+        .native_definition
+        .as_deref()
+        .and_then(parse_table_definition);
     read_columns(
         connection,
-        &mut result,
+        result,
         &table_type,
         without_rowid,
-        &mut budget,
+        native.as_ref(),
+        budget,
     )?;
     if table_type == "table" {
-        result.constraints = constraints(connection, &result, &mut budget)?;
+        result.constraints = constraints(connection, result, native.as_ref(), budget)?;
+        result
+            .coverage
+            .insert("primary_key".into(), Availability::Available);
+        result.coverage.insert(
+            "constraints".into(),
+            if native.is_some() {
+                Availability::Available
+            } else {
+                Availability::Unknown
+            },
+        );
     }
-    read_dependencies(connection, &mut result, &master, &mut budget)?;
-    stamp_snapshot(connection, &mut result, uses_file_uri)?;
-    result.check_budget()?;
-    Ok(result)
+    Ok(())
 }
 
 // Native column attributes, generated expressions, and key order are projected in one pass.
@@ -169,6 +195,7 @@ fn read_columns(
     result: &mut Snapshot,
     table_type: &str,
     without_rowid: bool,
+    definition: Option<&CreateTable>,
     budget: &mut TextBudget,
 ) -> Result<()> {
     let catalog = result.target.catalog.as_str();
@@ -196,10 +223,6 @@ fn read_columns(
     });
     let single_primary = columns.iter().filter(|(_, order, _)| *order != 0).count() == 1;
     let mut primary = Vec::new();
-    let definition = result
-        .native_definition
-        .as_deref()
-        .and_then(parse_table_definition);
     let mut generated_expressions_known = true;
     let mut collation_known = true;
     for (mut column, key_order, hidden) in columns {
@@ -241,7 +264,7 @@ fn read_columns(
                 let native = result
                     .native_definition
                     .as_deref()
-                    .and_then(|sql| generation_expression(sql, definition.as_ref()?, &column.name));
+                    .and_then(|sql| generation_expression(sql, definition?, &column.name));
                 if let Some(expression) = native {
                     column
                         .properties
@@ -517,6 +540,7 @@ fn indexes(
 fn constraints(
     connection: &Connection,
     snapshot: &Snapshot,
+    parsed: Option<&CreateTable>,
     budget: &mut TextBudget,
 ) -> Result<Vec<SchemaConstraint>> {
     let mut result = foreign_keys(connection, &snapshot.target, budget)?;
@@ -545,9 +569,9 @@ fn constraints(
         }
     }));
     if let Some(ddl) = snapshot.native_definition.as_deref()
-        && let Some(parsed) = parse_table_definition(ddl)
+        && let Some(parsed) = parsed
     {
-        result.extend(sqlite_checks(ddl, &parsed).into_iter().map(|check| {
+        result.extend(sqlite_checks(ddl, parsed).into_iter().map(|check| {
             let mut constraint = constraint("check", check.columns.unwrap_or_default());
             constraint.name = check.name;
             if let Some(expression) = check.check_expression {

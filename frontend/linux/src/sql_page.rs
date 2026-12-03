@@ -40,7 +40,7 @@ use crate::statements::{self, ExecutionStatus, ReportContext, SlotState, Stateme
 use crate::table_data::ChangeBatch;
 
 pub(crate) mod result_access;
-mod split;
+pub(crate) mod split;
 
 use result_access::{EditEvidence, ResultAccess, ResultIdentity, ResultReadState};
 

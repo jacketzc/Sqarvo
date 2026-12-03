@@ -114,7 +114,12 @@ impl TabSet {
             },
         );
         let kind = TabKind::Design { resource, existing };
-        let tab_page = self.view.add_page(page.widget(), None);
+        let tab_page = if qa::design_layout_container() {
+            self.view
+                .add_page(&qa::WorkspaceLayoutContainer::new(page.widget()), None)
+        } else {
+            self.view.add_page(page.widget(), None)
+        };
         tab_page.set_title(&kind.title());
         tab_page.set_icon(Some(&gtk::gio::ThemedIcon::new(
             crate::icons::object_design(crate::layout::current_tier()),
