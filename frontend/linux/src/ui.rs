@@ -535,6 +535,12 @@ pub fn activate(app: &adw::Application) {
                         .set_sql_summary(l10n::t("table_design.waiting_receipt"));
                     return glib::Propagation::Stop;
                 }
+                if workspace.tabs.stop_running_view_previews() {
+                    workspace
+                        .status()
+                        .set_sql_summary(l10n::t("view_design.preview_await_close"));
+                    return glib::Propagation::Stop;
+                }
                 if workspace.tabs.has_query_write_in_flight() {
                     workspace
                         .status()

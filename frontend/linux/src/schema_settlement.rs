@@ -1,15 +1,11 @@
 //! Native presentation for structure operation progress and receipts.
 
-use std::cell::Cell;
-
 use adw::prelude::*;
 
 use crate::proto::services::v1::{
-    PreviewPlanResponse, ReadSnapshotResponse, SchemaOperation, SchemaOperationState,
-    SchemaStepState,
+    PreviewPlanResponse, SchemaOperation, SchemaOperationState, SchemaStepState,
 };
 use crate::schema_dialog::{SchemaDialog, Size};
-use crate::sql_editor::SqlEditor;
 use crate::table_design::plan::target_text;
 use crate::{l10n, layout};
 
@@ -100,81 +96,6 @@ fn progress(
     Progress(Some(window.clone()))
 }
 
-pub(crate) fn show_current_structure(
-    parent: &impl IsA<gtk::Widget>,
-    snapshot: &ReadSnapshotResponse,
-    driver: Option<&str>,
-) {
-    let title = l10n::t("table_design.current_structure_title");
-    let Some(dialog) = SchemaDialog::new(parent, title, Size::Settlement) else {
-        return;
-    };
-    if let Some(target) = snapshot.target.as_ref() {
-        dialog.context().append(&label(&target_text(target)));
-    }
-    if snapshot.exists
-        && let Some(ddl) = snapshot
-            .native_definition
-            .as_deref()
-            .filter(|ddl| !ddl.is_empty())
-    {
-        let editor = SqlEditor::new_plan_preview();
-        editor.set_dialect(driver);
-        editor.set_sql(ddl);
-        editor
-            .view()
-            .update_property(&[gtk::accessible::Property::Label(l10n::t(
-                "object_tree.schema_recovery_structure",
-            ))]);
-        dialog.content().append(editor.widget());
-    } else {
-        let key = if snapshot.exists {
-            "table_design.current_structure_unavailable"
-        } else {
-            "table_design.current_structure_missing"
-        };
-        dialog.content().append(&label(l10n::t(key)));
-    }
-    add_close(&dialog);
-    dialog.present();
-}
-
-pub(crate) fn readback_failure(
-    parent: &impl IsA<gtk::Widget>,
-    retry: Option<impl FnOnce() + 'static>,
-) {
-    let Some(dialog) = SchemaDialog::new(
-        parent,
-        l10n::t("table_design.operation_succeeded"),
-        Size::Settlement,
-    ) else {
-        return;
-    };
-    dialog
-        .content()
-        .append(&label(l10n::t("table_design.saved_structure_unavailable")));
-    add_close(&dialog);
-    if let Some(retry) = retry {
-        add_retry(&dialog, l10n::t("table_design.retry_readback"), retry);
-    }
-    dialog.present();
-}
-
-fn add_retry(dialog: &SchemaDialog, caption: &str, retry: impl FnOnce() + 'static) {
-    let button = SchemaDialog::button(caption);
-    let window = dialog.window().downgrade();
-    let retry = Cell::new(Some(retry));
-    button.connect_clicked(move |_| {
-        if let Some(window) = window.upgrade()
-            && let Some(retry) = retry.take()
-        {
-            window.close();
-            gtk::glib::idle_add_local_once(retry);
-        }
-    });
-    dialog.end_actions().append(&button);
-}
-
 fn add_close(dialog: &SchemaDialog) {
     let close = SchemaDialog::button(l10n::t("object_tree.schema_close"));
     dialog.end_actions().append(&close);
@@ -223,11 +144,22 @@ pub(crate) fn operation_feedback(operation: &SchemaOperation) -> String {
         )
 }
 
+pub(crate) fn confirmed_warning(operation: &SchemaOperation) -> Option<&'static str> {
+    operation.steps.iter().find_map(|step| {
+        (step.state == SchemaStepState::Confirmed as i32
+            && step.error_code.as_deref() == Some("schema.view_alter_warning"))
+        .then(|| l10n::t("view_design.alter_saved_warning"))
+    })
+}
+
 fn reason_key(code: &str) -> Option<&'static str> {
     match code {
         "schema.stale" => Some("table_design.plan_stale"),
         "schema.blocked" => Some("table_design.plan_evidence"),
-        "schema.unsettled" => Some("table_design.plan_unsettled"),
+        "schema.conflict_busy" => Some("table_design.operation_conflict"),
+        "schema.unsettled" => Some("table_design.operation_locked"),
+        "schema.name_conflict" => Some("table_design.target_exists"),
+        "schema.view_projection_changed" => Some("view_design.alter_projection_changed"),
         "schema.not_implemented" => Some("table_design.plan_unsupported"),
         "mariadb.permission_denied" | "sqlite.read_only" => Some("table_design.plan_permission"),
         "mariadb.object_not_found" | "sqlite.object_not_found" => {

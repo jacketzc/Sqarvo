@@ -572,7 +572,7 @@ pub fn statements_from_proto(
         .collect()
 }
 
-fn column_from_proto(column: &ColumnMeta) -> ColumnView {
+pub(super) fn column_from_proto(column: &ColumnMeta) -> ColumnView {
     let (type_label, kind) = match column.r#type.as_ref() {
         Some(column_type) => {
             let kind = ColumnTypeKind::try_from(column_type.kind)

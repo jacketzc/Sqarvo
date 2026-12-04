@@ -116,6 +116,11 @@ GTK 的逻辑坐标：
 根据可用宽度重排属性。选项表单上限为 `design_options_form_max`，索引初始列宽结合
 `design_grid_*` 与实际文字测量。分屏当前分配可钳制，每个设计标签内各列表页的首选比例保存在内存中。
 
+视图设计器与表设计器共用名称行的三档度量。局部操作按钮沿用 `table_top_button`、
+`query_toolbar_item_gap` 和 `query_toolbar_icon_text_gap`。结果区沿用查询结果操作行的
+`query_result_toolbar_*`、编辑器和结果区最小高度及 `query_splitter_width`。
+首次展开时按 `query_editor_ratio` 分配编辑器和预览网格，拖动得到的首选比例由各标签在内存中保存。
+
 ### 3.2 不随档位缩放的量
 
 - **1px 描边**：`border: 1px` 在所有档位保持 1px。1.5× 的 1.5px 细线会被舍入成 1px 或 2px，

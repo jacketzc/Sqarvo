@@ -1,4 +1,4 @@
-//! Preview, confirmation and readback for an individual table draft.
+//! Preview, confirmation and readback for an individual structure draft.
 
 use std::time::{Duration, Instant};
 
@@ -6,19 +6,18 @@ use super::*;
 use crate::backend::schema::{self, SettlementError};
 use crate::proto::services::v1::{
     PreviewPlanRequest, PreviewPlanResponse, ReadSnapshotResponse, SchemaDraftStep,
-    SchemaOperation, SchemaOperationState, SchemaRecoveryEvidence, SchemaStepState,
+    SchemaOperation, SchemaOperationState, SchemaRecoveryEvidence, schema_draft_step::Action,
 };
-use crate::schema_settlement::{
-    busy_dialog, message, operation_feedback, readback_failure, show_current_structure,
-};
+use crate::schema_settlement::{busy_dialog, confirmed_warning, message, operation_feedback};
 use crate::table_design::plan::present_plan;
-use crate::tabs::schema_commands::target_unavailable;
 
 #[derive(Clone)]
 pub(super) struct PendingReadback {
     target: SchemaTarget,
     expected: Option<ExpectedReadback>,
-    receipt: Option<SchemaOperation>,
+    partial_reason: Option<String>,
+    confirmed_warning: Option<&'static str>,
+    fresh_create: Option<Action>,
 }
 
 #[derive(Clone)]
@@ -28,19 +27,77 @@ struct ExpectedReadback {
 }
 
 impl PendingReadback {
-    fn matches(&self, snapshot: &ReadSnapshotResponse) -> bool {
-        self.expected.as_ref().is_some_and(|proof| {
-            snapshot.exists
-                && !snapshot.fingerprint.is_empty()
-                && snapshot.target.as_ref() == Some(&self.target)
-                && snapshot.fingerprint == proof.fingerprint
-                && snapshot
-                    .native_definition
-                    .as_ref()
-                    .is_some_and(|ddl| !ddl.is_empty())
-                && !snapshot.columns.is_empty()
-                && snapshot.identity_evidence == proof.identity_evidence
-        })
+    pub(super) fn interrupted_feedback(&self) -> (String, bool) {
+        self.partial_reason.as_ref().map_or_else(
+            || {
+                (
+                    l10n::t("table_design.committed_readback_failed").to_owned(),
+                    true,
+                )
+            },
+            |reason| (reason.clone(), false),
+        )
+    }
+
+    async fn matches(&self, snapshot: &ReadSnapshotResponse, driver: Option<&str>) -> bool {
+        let Some(native) = snapshot
+            .native_definition
+            .as_ref()
+            .filter(|ddl| !ddl.is_empty())
+        else {
+            return false;
+        };
+        if !snapshot.exists
+            || snapshot.fingerprint.is_empty()
+            || snapshot.target.as_ref() != Some(&self.target)
+            || snapshot.columns.is_empty()
+        {
+            return false;
+        }
+        if let Some(proof) = self.expected.as_ref() {
+            return snapshot.fingerprint == proof.fingerprint
+                && (proof.identity_evidence.is_none()
+                    || snapshot.identity_evidence == proof.identity_evidence);
+        }
+        // The receipt already confirms the create. A fully compatible current
+        // definition can seed a new baseline without claiming historical identity.
+        match self.fresh_create.as_ref() {
+            Some(Action::CreateTable(table)) => {
+                crate::table_design::draft::matches_plain_creation(snapshot, table)
+            }
+            Some(Action::CreateView(query))
+                if snapshot.coverage.get("native_definition")
+                    == Some(&(SchemaAvailability::Available as i32))
+                    && (driver == Some("sqlite")
+                        || (driver == Some("mariadb")
+                            && snapshot
+                                .options
+                                .get("security_type")
+                                .is_some_and(|security| security == "INVOKER"))) =>
+            {
+                use sqarvo_sql_analysis::{
+                    MAX_BYTES, Profile, matches_strict_create_view_definition, try_job,
+                };
+                if native.len() > MAX_BYTES || query.len() > MAX_BYTES {
+                    return false;
+                }
+                let profile = Profile::from_driver(driver);
+                let (native, query) = (native.clone(), query.clone());
+                gtk::gio::spawn_blocking(move || {
+                    try_job(|| {
+                        matches_strict_create_view_definition(
+                            &native,
+                            &query,
+                            profile,
+                            &std::sync::atomic::AtomicBool::new(false),
+                        )
+                    })
+                })
+                .await
+                .is_ok_and(|result| result == Some(true))
+            }
+            _ => false,
+        }
     }
 }
 
@@ -48,8 +105,7 @@ struct ConfirmedPlan {
     session: String,
     deadline: Instant,
     plan: PreviewPlanResponse,
-    submission: Submission,
-    renewable: bool,
+    action: Action,
 }
 
 fn resource_for_target(profile: &str, target: &SchemaTarget) -> ResourceIdentity {
@@ -60,13 +116,17 @@ fn resource_for_target(profile: &str, target: &SchemaTarget) -> ResourceIdentity
             catalog: target.catalog.clone(),
             schema: target.schema.clone().unwrap_or_default(),
             name: target.name.clone(),
-            kind: ObjectKind::Table as i32,
+            kind: if target.kind == SchemaObjectKind::View as i32 {
+                ObjectKind::View as i32
+            } else {
+                ObjectKind::Table as i32
+            },
         },
     )
 }
 
 impl TabSet {
-    pub(super) fn preview_design(self: &Rc<Self>, tab: &TabHandle) {
+    pub(super) fn save_design(self: &Rc<Self>, tab: &TabHandle) {
         let (TabKind::Design { resource, .. }, Some(design)) = (&tab.kind, &tab.design) else {
             return;
         };
@@ -79,7 +139,7 @@ impl TabSet {
             );
             return;
         }
-        let (revision, submission) = match design.page.prepare_submission() {
+        let (revision, submission) = match Rc::clone(&design.page).prepare_submission() {
             Ok(input) => input,
             Err(key) => {
                 design
@@ -88,7 +148,6 @@ impl TabSet {
                 return;
             }
         };
-        let save = design.page.requested_save();
         if tab.session().is_none() {
             if self.session_slots.borrow().contains_key(&tab.id) {
                 design.page.set_plan_feedback(
@@ -105,9 +164,7 @@ impl TabSet {
                     .set_plan_feedback(Some(error), false, false, false);
                 return;
             }
-            design
-                .pending_preview
-                .replace(Some((revision, submission, save)));
+            design.pending_preview.replace(Some((revision, submission)));
             design.page.set_plan_feedback(
                 Some(l10n::t("table_design.plan_working").to_owned()),
                 true,
@@ -116,7 +173,7 @@ impl TabSet {
             );
             self.request_session(&tab.id);
         } else {
-            self.request_design_plan(tab, revision, submission, save, None);
+            self.request_design_plan(tab, revision, submission);
         }
     }
 
@@ -125,8 +182,6 @@ impl TabSet {
         tab: &TabHandle,
         revision: u64,
         submission: Submission,
-        save: bool,
-        previous: Option<PreviewPlanResponse>,
     ) {
         let (TabKind::Design { resource, .. }, Some(design), Some(session)) =
             (&tab.kind, &tab.design, tab.session())
@@ -145,15 +200,13 @@ impl TabSet {
         let target = SchemaTarget {
             catalog: resource.object.catalog.clone(),
             schema: (!resource.object.schema.is_empty()).then(|| resource.object.schema.clone()),
-            kind: SchemaObjectKind::Table as i32,
+            kind: target_kind(resource.object.kind) as i32,
             name: submission.target_name.clone(),
         };
         let set = Rc::downgrade(self);
         let id = tab.id.clone();
         let request_id = design.draft_id.to_string();
         let worker = self.context.worker.clone();
-        let profile = resource.profile_id.clone();
-        let profile_revision = design.profile_revision;
         design.cancel_read();
         design.page.set_plan_feedback(
             Some(l10n::t("table_design.plan_working").to_owned()),
@@ -165,13 +218,6 @@ impl TabSet {
             .read
             .replace(Some(glib::spawn_future_local(async move {
                 let result = async {
-                    if save {
-                        let Some(set) = set.upgrade() else {
-                            return Err(target_unavailable());
-                        };
-                        set.prepare_schema_save(&session, &profile, profile_revision, true)
-                            .await?;
-                    }
                     let response = worker
                         .read_schema(Read::Snapshot {
                             tab_id: id.clone(),
@@ -252,9 +298,6 @@ impl TabSet {
                 let plan = match result {
                     Ok(plan) => plan,
                     Err(error) => {
-                        if previous.is_some() {
-                            set.present_design_message(&tab, &error);
-                        }
                         design
                             .page
                             .set_plan_feedback(Some(error), false, false, false);
@@ -263,21 +306,13 @@ impl TabSet {
                 };
                 design.page.set_plan_feedback(None, false, false, false);
                 let driver = tab.driver();
-                let unchanged = previous
-                    .as_ref()
-                    .is_some_and(|old| old.atomicity == plan.atomicity && old.steps == plan.steps);
                 let confirmation = ConfirmedPlan {
                     session,
                     deadline: Instant::now()
                         + Duration::from_secs(u64::from(plan.valid_for_seconds)),
                     plan: plan.clone(),
-                    submission,
-                    renewable: previous.is_none(),
+                    action: submission.action,
                 };
-                if unchanged {
-                    set.confirm_design_plan(&tab, confirmation);
-                    return;
-                }
                 let apply_set = Rc::downgrade(&set);
                 let copy_set = apply_set.clone();
                 present_plan(
@@ -305,8 +340,7 @@ impl TabSet {
             session,
             deadline,
             plan,
-            submission,
-            renewable,
+            action,
         } = confirmation;
         let (TabKind::Design { resource, .. }, Some(design)) = (&tab.kind, &tab.design) else {
             return;
@@ -328,7 +362,11 @@ impl TabSet {
             return;
         }
         if Instant::now() >= deadline {
-            self.renew_design_plan(tab, plan, submission, renewable);
+            let reason = l10n::t("table_design.plan_stale");
+            design
+                .page
+                .set_plan_feedback(Some(reason.to_owned()), false, false, false);
+            self.present_design_message(tab, reason);
             return;
         }
         if let Err(message) = self.guard_schema_plan(&tab.id, &resource.profile_id, &plan) {
@@ -353,63 +391,29 @@ impl TabSet {
             drop(busy);
             let Some(set) = set.upgrade() else { return };
             let Some(tab) = set.by_id(&id) else { return };
-            let Some(design) = tab.design.as_ref() else {
+            let (TabKind::Design { resource, .. }, Some(design)) = (&tab.kind, &tab.design) else {
                 return;
             };
             design.applying.set(false);
             match result {
-                Ok(operation)
-                    if renewable
-                        && operation.state == SchemaOperationState::Failed as i32
-                        && operation
-                            .steps
-                            .iter()
-                            .all(|step| step.state == SchemaStepState::NotRun as i32)
-                        && operation
-                            .steps
-                            .iter()
-                            .any(|step| step.error_code.as_deref() == Some("schema.stale")) =>
-                {
-                    set.renew_design_plan(&tab, plan, submission, true);
-                }
-                Ok(operation) => set.finish_design_operation(&tab, &plan, operation),
-                Err(SettlementError::NeedsRecovery | SettlementError::Stale) if renewable => {
-                    set.renew_design_plan(&tab, plan, submission, true);
-                }
-                Err(SettlementError::NeedsRecovery | SettlementError::Stale) => {
-                    set.renew_design_plan(&tab, plan, submission, false);
-                }
+                Ok(operation) => set.finish_design_operation(&tab, &plan, action, operation),
                 Err(SettlementError::Rejected(message)) => {
                     set.present_design_message(&tab, &message);
                     design
                         .page
                         .set_plan_feedback(Some(message), false, false, false);
                 }
-                Err(SettlementError::Unresolved(_)) => set.handle_unverified_design(&tab),
+                Err(SettlementError::Unresolved(_)) => {
+                    set.dispatch_uncertain_structure(
+                        &resource.profile_id,
+                        design.profile_revision,
+                        Some(&tab.id),
+                        &plan,
+                    );
+                    set.handle_unverified_design(&tab);
+                }
             }
         });
-    }
-
-    fn renew_design_plan(
-        self: &Rc<Self>,
-        tab: &TabHandle,
-        plan: PreviewPlanResponse,
-        submission: Submission,
-        renewable: bool,
-    ) {
-        let Some(design) = tab.design.as_ref() else {
-            return;
-        };
-        if renewable {
-            design.page.set_plan_feedback(None, false, false, false);
-            self.request_design_plan(tab, plan.revision, submission, true, Some(plan));
-        } else {
-            let reason = l10n::t("table_design.plan_stale");
-            design
-                .page
-                .set_plan_feedback(Some(reason.to_owned()), false, false, false);
-            self.present_design_message(tab, reason);
-        }
     }
 
     fn handle_unverified_design(&self, tab: &TabHandle) {
@@ -417,11 +421,11 @@ impl TabSet {
             let reason = l10n::t("table_design.save_result_unavailable");
             design
                 .page
-                .set_plan_feedback(Some(reason.to_owned()), false, true, false);
+                .set_plan_feedback(Some(reason.to_owned()), false, false, false);
             if self.current().is_some_and(|current| current.id == tab.id) {
                 message(
                     design.page.widget(),
-                    l10n::t("table_design.save_blocked"),
+                    l10n::t("table_design.save_unconfirmed"),
                     reason,
                 );
             }
@@ -432,12 +436,22 @@ impl TabSet {
         self: &Rc<Self>,
         tab: &TabHandle,
         plan: &PreviewPlanResponse,
+        action: Action,
         operation: SchemaOperation,
     ) {
         let Some(design) = tab.design.as_ref() else {
             return;
         };
+        let TabKind::Design { resource, .. } = &tab.kind else {
+            return;
+        };
         let state = SchemaOperationState::try_from(operation.state);
+        self.dispatch_structure_change(
+            &resource.profile_id,
+            design.profile_revision,
+            Some(&tab.id),
+            &operation,
+        );
         match state {
             Ok(SchemaOperationState::Failed) => {
                 design.page.set_plan_feedback(
@@ -466,10 +480,13 @@ impl TabSet {
                 true,
                 false,
             );
-            self.present_readback_failure(tab, false);
+            self.present_readback_failure(tab);
             return;
         };
         let partial = state == Ok(SchemaOperationState::Partial);
+        let fresh_create = !partial
+            && matches!(plan.steps.as_slice(), [step]
+            if matches!(step.action.as_str(), "create_table" | "create_view"));
         let expected = operation
             .readback
             .iter()
@@ -479,8 +496,6 @@ impl TabSet {
                 let identity_evidence = proof.identity_evidence.clone().filter(|id| !id.is_empty());
                 // A confirmed strict creation can start a new logical design from the
                 // current table. An unverified identity never authorizes continuity.
-                let fresh_create =
-                    matches!(plan.steps.as_slice(), [step] if step.action == "create_table");
                 (identity_evidence.is_some() || fresh_create).then(|| ExpectedReadback {
                     fingerprint: proof.fingerprint.clone(),
                     identity_evidence,
@@ -489,7 +504,9 @@ impl TabSet {
         design.pending_readback.replace(Some(PendingReadback {
             target,
             expected,
-            receipt: Some(operation.clone()),
+            partial_reason: partial.then(|| operation_feedback(&operation)),
+            confirmed_warning: confirmed_warning(&operation),
+            fresh_create: fresh_create.then_some(action),
         }));
         self.read_committed_design(tab);
     }
@@ -508,6 +525,7 @@ impl TabSet {
         let session = tab.session();
         let profile = resource.profile_id.clone();
         let revision = design.profile_revision;
+        let driver = tab.driver();
         Self::set_design_readback_pending(design);
         let set = Rc::downgrade(self);
         let worker = self.context.worker.clone();
@@ -516,9 +534,8 @@ impl TabSet {
         design
             .read
             .replace(Some(glib::spawn_future_local(async move {
-                let mut observed = None;
-                if let Some(session) = &session
-                    && let Ok(Response::Snapshot(snapshot)) = worker
+                let mut observed = match session.as_ref() {
+                    Some(session) => match worker
                         .read_schema(Read::Snapshot {
                             tab_id: id.clone(),
                             request: ReadSnapshotRequest {
@@ -527,14 +544,19 @@ impl TabSet {
                             },
                         })
                         .await
-                {
-                    observed = Some(*snapshot);
-                }
-                for delay in [250, 750] {
-                    if observed
-                        .as_ref()
-                        .is_some_and(|snapshot| expected.matches(snapshot))
                     {
+                        Ok(Response::Snapshot(snapshot)) => Some(*snapshot),
+                        _ => None,
+                    },
+                    None => None,
+                };
+                let needs_session = observed.is_none();
+                let mut matches = match observed.as_ref() {
+                    Some(snapshot) => expected.matches(snapshot, driver.as_deref()).await,
+                    None => false,
+                };
+                for delay in [250, 750] {
+                    if matches || (observed.is_some() && expected.partial_reason.is_some()) {
                         break;
                     }
                     glib::timeout_future(Duration::from_millis(delay)).await;
@@ -551,11 +573,12 @@ impl TabSet {
                         .read_schema_observation(&profile, revision, expected.target.clone())
                         .await
                     {
+                        matches = expected.matches(&snapshot, driver.as_deref()).await;
                         observed = Some(snapshot);
-                        if expected.expected.is_none() {
-                            break;
-                        }
                     }
+                }
+                if matches && let Some(snapshot) = observed.as_mut() {
+                    view::format_snapshot_query(snapshot, driver.as_deref()).await;
                 }
                 let Some(set) = set.upgrade() else { return };
                 let Some(tab) = set.by_id(&id) else { return };
@@ -566,100 +589,43 @@ impl TabSet {
                 if !set.design_owner_current(resource, design) {
                     return;
                 }
-                if let Some(snapshot) = observed
-                    && expected.matches(&snapshot)
+                if matches
+                    && let Some(snapshot) = observed
                     && set.install_committed_structure(
                         &tab,
                         &resource.profile_id,
                         &expected.target,
                         snapshot,
+                        expected.confirmed_warning,
                     )
                 {
+                    if needs_session && tab.session() == session {
+                        set.rebind_after_readback(&tab, session.is_some());
+                    }
                     return;
                 }
-                if expected
-                    .receipt
-                    .as_ref()
-                    .is_some_and(|receipt| receipt.state == SchemaOperationState::Partial as i32)
-                {
-                    let reason = l10n::t("table_design.save_partial");
+                if let Some(reason) = expected.partial_reason {
                     design
                         .page
-                        .set_plan_feedback(Some(reason.to_owned()), false, true, true);
-                    set.present_design_message(&tab, reason);
+                        .set_plan_feedback(Some(reason.clone()), false, true, false);
+                    set.present_design_message(&tab, &reason);
                 } else {
                     set.set_design_readback_failure(&tab);
                 }
             })));
     }
 
-    pub(super) fn retry_design_readback(self: &Rc<Self>, tab: &TabHandle) {
-        let (TabKind::Design { resource, .. }, Some(design)) = (&tab.kind, &tab.design) else {
-            return;
-        };
-        let Some(expected) = design.pending_readback.borrow().clone() else {
-            return;
-        };
-        if !self.design_owner_current(resource, design) {
-            return;
+    fn rebind_after_readback(self: &Rc<Self>, tab: &TabHandle, had_session: bool) {
+        if had_session || self.session_state(&tab.id) == Some(TabSessionState::Closing) {
+            tab.restore_after_close.set(true);
+            tab.session.replace(None);
+            tab.session_attempt.set(None);
+            if had_session {
+                self.close_session(&tab.id);
+            }
+        } else if self.reserve_session(&tab.id).is_ok() {
+            self.request_session(&tab.id);
         }
-        Self::set_design_readback_pending(design);
-        let owner = Rc::downgrade(self);
-        let id = tab.id.clone();
-        let profile = resource.profile_id.clone();
-        let revision = design.profile_revision;
-        design.cancel_read();
-        design
-            .read
-            .replace(Some(glib::spawn_future_local(async move {
-                let Some(set) = owner.upgrade() else { return };
-                let observed = set
-                    .read_schema_observation(&profile, revision, expected.target.clone())
-                    .await;
-                let Some(tab) = set.by_id(&id) else { return };
-                let (TabKind::Design { resource, .. }, Some(design)) = (&tab.kind, &tab.design)
-                else {
-                    return;
-                };
-                if !set.design_owner_current(resource, design) {
-                    return;
-                }
-                let snapshot = match observed {
-                    Ok(snapshot) => snapshot,
-                    Err(reason) => {
-                        design
-                            .page
-                            .set_plan_feedback(Some(reason.clone()), false, true, true);
-                        set.present_design_message(&tab, &reason);
-                        return;
-                    }
-                };
-                if expected.matches(&snapshot)
-                    && set.install_committed_structure(
-                        &tab,
-                        &profile,
-                        &expected.target,
-                        snapshot.clone(),
-                    )
-                {
-                    return;
-                }
-                // Observation of a current table does not establish that it is the
-                // outcome of a committed create or justify replaying a partial draft.
-                design.page.set_plan_feedback(
-                    Some(l10n::t("table_design.current_structure_observed").to_owned()),
-                    false,
-                    true,
-                    true,
-                );
-                if set.current().is_some_and(|current| current.id == tab.id) {
-                    show_current_structure(
-                        design.page.widget(),
-                        &snapshot,
-                        tab.driver().as_deref(),
-                    );
-                }
-            })));
     }
 
     fn install_committed_structure(
@@ -668,6 +634,7 @@ impl TabSet {
         profile: &str,
         target: &SchemaTarget,
         snapshot: ReadSnapshotResponse,
+        warning: Option<&'static str>,
     ) -> bool {
         let Some(design) = tab.design.as_ref() else {
             return false;
@@ -680,9 +647,15 @@ impl TabSet {
         }
         design.committed.replace(Some(identity));
         design.pending_readback.take();
-        design.page.install_readback(Draft::from_snapshot(snapshot));
+        design
+            .page
+            .install_readback(snapshot, tab.driver().as_deref());
         design.page.set_plan_feedback(
-            Some(l10n::t("table_design.operation_succeeded").to_owned()),
+            Some(
+                warning
+                    .unwrap_or_else(|| l10n::t("table_design.operation_succeeded"))
+                    .to_owned(),
+            ),
             false,
             false,
             false,
@@ -690,11 +663,6 @@ impl TabSet {
         self.refresh_tab_names();
         self.publish_tab_tooltip(tab);
         self.refresh_current();
-        self.refresh_schema_objects(
-            profile,
-            design.profile_revision,
-            std::slice::from_ref(target),
-        );
         true
     }
 
@@ -716,7 +684,7 @@ impl TabSet {
                 true,
             );
         }
-        self.present_readback_failure(tab, true);
+        self.present_readback_failure(tab);
     }
 
     fn present_design_message(&self, tab: &TabHandle, text: &str) {
@@ -731,7 +699,7 @@ impl TabSet {
         }
     }
 
-    fn present_readback_failure(self: &Rc<Self>, tab: &TabHandle, can_retry: bool) {
+    fn present_readback_failure(&self, tab: &TabHandle) {
         let Some(design) = tab
             .design
             .as_ref()
@@ -739,22 +707,11 @@ impl TabSet {
         else {
             return;
         };
-        readback_failure(
+        message(
             design.page.widget(),
-            can_retry.then(|| self.design_readback_action(tab)),
+            l10n::t("table_design.operation_succeeded"),
+            l10n::t("table_design.committed_readback_failed"),
         );
-    }
-
-    fn design_readback_action(self: &Rc<Self>, tab: &TabHandle) -> impl FnOnce() + 'static {
-        let owner = Rc::downgrade(self);
-        let id = tab.id.clone();
-        move || {
-            if let Some(owner) = owner.upgrade()
-                && let Some(tab) = owner.current().filter(|tab| tab.id == id)
-            {
-                owner.retry_design_readback(&tab);
-            }
-        }
     }
 
     pub(in crate::tabs) fn freeze_renamed_design(&self, profile: &str, source: &SchemaTarget) {
@@ -811,7 +768,9 @@ impl TabSet {
                     identity_evidence: Some(identity_evidence),
                 }
             }),
-            receipt: None,
+            partial_reason: None,
+            confirmed_warning: None,
+            fresh_create: None,
         }));
         self.read_committed_design(&tab);
     }

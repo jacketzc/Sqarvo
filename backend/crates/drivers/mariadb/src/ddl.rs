@@ -19,6 +19,7 @@ pub(crate) fn syntax() -> Syntax {
 
 pub(crate) fn field_capabilities(
     descending_indexes: bool,
+    view_preview: bool,
 ) -> sqarvo_driver_api::schema::FieldCapabilities {
     use sqarvo_driver_api::schema::{FieldCapabilities, FieldType};
 
@@ -78,6 +79,7 @@ pub(crate) fn field_capabilities(
                 "constraint.unique",
                 "constraint.unique_names_share_indexes",
                 "option.comment",
+                "view.create",
             ]
         } else {
             &[
@@ -88,8 +90,11 @@ pub(crate) fn field_capabilities(
                 "constraint.unique",
                 "constraint.unique_names_share_indexes",
                 "option.comment",
+                "view.create",
             ]
         },
+        view_preview,
+        view_preview_cancel: false,
         read_only: false,
     }
 }
@@ -232,6 +237,7 @@ pub(crate) async fn inspect(conn: &mut Conn, change: &Change, preview: bool) -> 
         None => None,
     };
     Ok(Inspection {
+        view_exists: None,
         native_additive: false,
         table,
         destination_exists,
@@ -300,6 +306,7 @@ async fn inspect_additive(conn: &mut Conn, change: &Change) -> Result<Inspection
         None
     };
     Ok(Inspection {
+        view_exists: None,
         table,
         destination_exists: kind.is_some(),
         dependencies_known: false,
@@ -432,9 +439,12 @@ async fn indexes(
     Ok(indexes)
 }
 
-pub(crate) async fn execute(conn: &mut Conn, sql: &str) -> Acknowledgment {
+pub(crate) async fn execute(conn: &mut Conn, sql: &str, strict_create: bool) -> Acknowledgment {
     match conn.query_drop(sql).await {
         Ok(()) => Acknowledgment::Confirmed,
+        Err(error) if strict_create && crate::error::server_code(&error) == Some(1050) => {
+            Acknowledgment::Rejected(sqarvo_driver_api::schema::name_conflict())
+        }
         Err(error @ mysql_async::Error::Server(_))
             if !crate::error::is_query_interrupted(&error) =>
         {

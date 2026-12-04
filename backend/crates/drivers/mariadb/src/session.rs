@@ -322,6 +322,7 @@ pub(crate) struct MariaDbSession {
     state: Arc<SharedState>,
     control: Arc<ControlPlane>,
     descending_indexes: bool,
+    view_preview: bool,
 }
 
 impl MariaDbSession {
@@ -343,6 +344,7 @@ impl MariaDbSession {
         }
         let connection_id = conn.id();
         let descending_indexes = conn.server_version() >= (10, 8, 1);
+        let view_preview = conn.server_version() == (11, 8, 6);
         // 记住会话默认隔离级别：`IsolationLevel::Unspecified` 要恢复到这个值。
         // 隔离级别用 SESSION 作用域下发（见 `open_transaction`），不记住默认值就没法
         // 在「显式 READ COMMITTED 事务」之后恢复服务端原本的默认级别。
@@ -384,6 +386,7 @@ impl MariaDbSession {
         Ok(Self {
             session_id,
             descending_indexes,
+            view_preview,
             sender,
             closed: AtomicBool::new(false),
             join: AsyncMutex::new(Some(join)),
@@ -640,7 +643,7 @@ async fn run_session(
                     && state.transaction() == TransactionState::None
                 {
                     state.set_active(request.query_id);
-                    let result = crate::ddl::execute(&mut conn, &request.sql).await;
+                    let result = crate::ddl::execute(&mut conn, &request.sql, false).await;
                     state.clear_active();
                     result
                 } else {
@@ -2187,7 +2190,10 @@ impl DriverSession for MariaDbSession {
     }
 
     fn schema_field_capabilities(&self) -> Option<sqarvo_driver_api::schema::FieldCapabilities> {
-        Some(crate::ddl::field_capabilities(self.descending_indexes))
+        Some(crate::ddl::field_capabilities(
+            self.descending_indexes,
+            self.view_preview,
+        ))
     }
 
     async fn schema_snapshot(
@@ -2202,10 +2208,22 @@ impl DriverSession for MariaDbSession {
         }
     }
 
+    async fn preview_view_data(
+        &self,
+        request: sqarvo_driver_api::view_preview::Request,
+    ) -> Result<sqarvo_driver_api::view_preview::Output> {
+        match self.schema_call(SchemaRequest::Preview(request)).await? {
+            SchemaReply::Preview(output) => Ok(output),
+            _ => Err(Error::internal(
+                "MariaDB returned a mismatched preview response",
+            )),
+        }
+    }
+
     async fn schema_inspect(
         &self,
         change: sqarvo_driver_api::ddl::Change,
-    ) -> Result<sqarvo_driver_api::ddl::Inspection> {
+    ) -> Result<sqarvo_driver_api::schema::ChangeInspection> {
         match self.schema_call(SchemaRequest::Inspect(change)).await? {
             SchemaReply::Inspection(inspection) => Ok(inspection),
             _ => Err(Error::internal(

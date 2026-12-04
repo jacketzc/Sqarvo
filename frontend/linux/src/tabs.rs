@@ -450,9 +450,11 @@ impl TabKind {
     pub fn raw_name(&self) -> String {
         match self {
             Self::Table { name, .. } => name.clone(),
-            Self::Design { resource, existing } => {
-                design::raw_title(&resource.object.name, *existing)
-            }
+            Self::Design { resource, existing } => design::raw_title(
+                &resource.object.name,
+                *existing,
+                resource.object.kind == ObjectKind::View as i32,
+            ),
             _ => self.title(),
         }
     }
@@ -1408,8 +1410,11 @@ impl ObjectsPage {
     fn install_toolbar(self: &Rc<Self>) {
         let weak = Rc::downgrade(self);
         self.toolbar.new_table.connect_clicked(move |_| {
-            if let Some(page) = weak.upgrade() {
-                page.run_command(Command::NewTable);
+            if let Some(page) = weak.upgrade()
+                && let Some((commands, target, guard)) = page.capture_target()
+                && let Some(command) = commands.create_command(&target)
+            {
+                commands.run(command, target, guard);
             }
         });
         let weak = Rc::downgrade(self);
@@ -1439,20 +1444,21 @@ impl ObjectsPage {
 
     fn update_toolbar(&self) {
         let has_scope = self.scope.borrow().is_some() && self.commands.borrow().is_some();
-        let new_supported = self.saved_scope().is_some_and(|(scope, kinds)| {
-            self.commands
-                .borrow()
-                .as_ref()
-                .is_some_and(|commands| commands.can_create_draft(&scope, &kinds))
+        let create = self.saved_scope().and_then(|(scope, kinds)| {
+            self.commands.borrow().as_ref()?.create_command(&Target {
+                scope,
+                kinds,
+                objects: Vec::new(),
+            })
         });
-        self.toolbar.new_table.set_visible(new_supported);
+        self.toolbar.set_create_command(create);
         self.toolbar
             .new_table
             .set_sensitive(has_scope && !self.loading.get());
         self.toolbar.set_availability(
             has_scope,
             self.loading.get(),
-            new_supported || !self.selected_refs.borrow().is_empty(),
+            create.is_some() || !self.selected_refs.borrow().is_empty(),
         );
     }
 
@@ -1930,6 +1936,7 @@ pub enum TabSessionState {
 }
 
 mod assist;
+pub(crate) mod structure;
 
 pub struct TabSet {
     assist_epoch: Cell<u64>,
@@ -2451,7 +2458,11 @@ impl TabSet {
                 tab.close_phase.get() == ClosePhase::Idle
                     && pending.as_ref() != Some(&tab.page)
                     && (tab.session().is_some() || tab.session_attempt.get().is_some())
-                    && matches!(&tab.kind, TabKind::Table { resource, .. } if resource == wanted)
+                    && tab
+                        .data
+                        .as_ref()
+                        .is_some_and(|data| !data.structure_is_missing())
+                    && tab.current_data_resource().as_ref() == Some(wanted)
             })
             .cloned()
     }
@@ -2635,25 +2646,6 @@ impl TabSet {
         }
     }
 
-    fn invalidate_objects_for_profile(&self, profile_id: &str) {
-        self.invalidate_editor_metadata();
-        let Some(page) = self.objects.borrow().clone() else {
-            return;
-        };
-        let registry = self.context.registry.as_ref();
-        if page.saved_scope().is_some_and(|(scope, _)| {
-            registry
-                .and_then(|registry| registry.key_for_session(&scope.session_id))
-                .as_deref()
-                == Some(profile_id)
-        }) {
-            page.invalidate();
-            if self.current_id().as_deref() == Some(OBJECTS_TAB_ID) {
-                self.reload_objects();
-            }
-        }
-    }
-
     /// Force a first-page read of the saved scope (F5 or known invalidation).
     pub fn reload_objects(&self) {
         let Some(objects) = self.objects.borrow().clone() else {
@@ -2682,6 +2674,21 @@ impl TabSet {
             })));
             page.commands.replace(Some(commands));
             page.update_toolbar();
+        }
+    }
+
+    pub(crate) fn invalidate_objects_scope(&self, scope: &ObjectRef, kinds: &[ObjectKind]) {
+        let page = self.objects.borrow().clone();
+        if let Some(page) = page
+            && page.saved_scope().is_some_and(|(saved, saved_kinds)| {
+                crate::object_commands::same_scope(&saved, scope)
+                    && kinds.iter().any(|kind| saved_kinds.contains(kind))
+            })
+        {
+            page.invalidate();
+            if self.current_id().as_deref() == Some(OBJECTS_TAB_ID) {
+                self.reload_objects();
+            }
         }
     }
 
@@ -3217,6 +3224,13 @@ impl TabSet {
                 let id = id.clone();
                 Rc::new(move || worker.refresh_table_page(&id))
             },
+            refresh_structure: {
+                let worker = Rc::clone(&worker);
+                let id = id.clone();
+                Rc::new(move |object, request| {
+                    worker.open_table_request(&id, object, Some(request))
+                })
+            },
             set_browse: {
                 let worker = Rc::clone(&worker);
                 let id = id.clone();
@@ -3474,7 +3488,18 @@ impl TabSet {
         {
             return false;
         }
+        let structure_owner = self.context.registry.as_ref().and_then(|registry| {
+            let profile = tab.binding.bound();
+            let revision = registry.saved(&profile)?.revision;
+            let browse_session = registry.session_for_key(&profile);
+            Some(crate::backend::execution::StructureOwner {
+                profile,
+                revision,
+                browse_session,
+            })
+        });
         self.context.worker.execute_sql(RunRequest {
+            structure_owner,
             tab_id: tab_id.to_owned(),
             session_id,
             driver_id: tab.driver().unwrap_or_default(),
@@ -4139,18 +4164,32 @@ impl TabSet {
             page.set_session_ready(false);
             self.refresh_catalog_context(tab_id);
         }
-        // Scripts can change metadata before a later statement fails.
-        let metadata_may_have_changed = match &event {
-            QueryEvent::Started { statements, .. } => {
-                statements.iter().any(|statement| !statement.has_result_set)
+        if let Some(run) = page.structure_run(ordinal)
+            && tab.session().as_ref() == Some(&run.session_id)
+        {
+            let affected = match &event {
+                QueryEvent::Started { statements, .. } => statements.len(),
+                QueryEvent::Failed(failure) => failure.statement_position().map_or_else(
+                    || {
+                        if failure.is_session_lost()
+                            || matches!(
+                                failure,
+                                crate::backend::query::QueryFailure::Timeout { .. }
+                            )
+                        {
+                            usize::MAX
+                        } else {
+                            0
+                        }
+                    },
+                    |position| position.completed as usize,
+                ),
+                QueryEvent::Cancelled { .. } | QueryEvent::CancelUnconfirmed => usize::MAX,
+                _ => 0,
+            };
+            if affected > 0 {
+                self.dispatch_query_structure(&run, affected);
             }
-            QueryEvent::Failed(failure) => failure
-                .statement_position()
-                .is_some_and(|position| position.completed > 0),
-            _ => false,
-        };
-        if metadata_may_have_changed {
-            self.invalidate_objects_for_profile(&tab.binding.bound());
         }
         match event {
             QueryEvent::Started {
@@ -4911,7 +4950,9 @@ impl TabSet {
             Ok(()) => {
                 self.session_slots.borrow_mut().remove(tab_id);
                 eprintln!("[tabs] 标签 {tab_id} 的会话已释放");
-                if !self.resume_binding_after_release(tab_id) {
+                if !self.resume_binding_after_release(tab_id)
+                    && !self.resume_design_after_release(tab_id)
+                {
                     self.fill_connection_picker(tab_id);
                     if let Some(tab) = self.by_id(tab_id)
                         && tab.bound_connection().is_empty()
@@ -5134,6 +5175,15 @@ impl TabSet {
             self.close_batch_result(&tab.id, false);
             (self.context.command_feedback)(crate::l10n::t("table_design.applying"));
             return glib::Propagation::Stop;
+        }
+        if tab.view_data_preview_in_flight() {
+            self.stop_view_data_preview(&tab);
+            if tab.view_data_preview_in_flight() {
+                self.view.close_page_finish(page, false);
+                self.close_batch_result(&tab.id, false);
+                (self.context.command_feedback)(crate::l10n::t("view_design.preview_await_close"));
+                return glib::Propagation::Stop;
+            }
         }
         if tab.sql.as_ref().is_some_and(|sql| sql.write_busy()) {
             self.view.close_page_finish(page, false);

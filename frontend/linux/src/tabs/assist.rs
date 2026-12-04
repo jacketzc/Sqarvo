@@ -21,11 +21,13 @@ struct Identity {
     tab: String,
     profile: String,
     session: Option<String>,
+    browse_metadata: bool,
     generation: u64,
     db_revision: u64,
     catalog: String,
     driver: Option<String>,
     epoch: u64,
+    schema_epoch: u64,
 }
 fn identity(set: &TabSet, id: &str) -> Option<Identity> {
     let tab = set.current()?;
@@ -40,11 +42,13 @@ fn identity(set: &TabSet, id: &str) -> Option<Identity> {
         tab: id.into(),
         profile: tab.binding.bound(),
         session: tab.session(),
+        browse_metadata: false,
         generation: tab.binding.generation.get(),
         db_revision: tab.catalog.revision.get(),
         catalog: tab.catalog.truth().unwrap_or_default(),
         driver: tab.session().and_then(|_| tab.driver.borrow().clone()),
         epoch: set.assist_epoch.get(),
+        schema_epoch: tab.sql.as_ref()?.completion_schema_epoch(),
     })
 }
 type Fetch = Shared<LocalBoxFuture<'static, Option<Result<crate::backend::assist::Rows, String>>>>;
@@ -192,16 +196,119 @@ pub(super) fn install(set: &Rc<TabSet>, id: &str, page: &Rc<SqlPage>) {
         let current = current.clone();
         move || current().map(|i| format!("{i:?}"))
     });
+    let weak_page = Rc::downgrade(page);
+    install_editor(
+        set.context.worker.clone(),
+        page.completion_view(),
+        current,
+        gate,
+        true,
+        |invalidate| page.bind_completion_invalidation(invalidate),
+        move |message| {
+            if let Some(page) = weak_page.upgrade() {
+                page.show_binding_status(Some(message));
+            }
+        },
+    );
+}
+
+pub(super) struct ViewCompletionContext {
+    pub profile: String,
+    pub browse_session: String,
+    pub catalog: String,
+    pub driver: Option<String>,
+    pub profile_revision: u64,
+    pub structure_epoch: u64,
+}
+
+pub(super) fn install_for_view(
+    set: &Rc<TabSet>,
+    tab_id: &str,
+    editor: &crate::sql_editor::SqlEditor,
+    context: impl Fn() -> Option<ViewCompletionContext> + 'static,
+) {
+    let id = tab_id.to_owned();
+    let current = Rc::new(move || {
+        let view = context()?;
+        Some(Identity {
+            tab: id.clone(),
+            profile: view.profile,
+            session: Some(view.browse_session),
+            browse_metadata: true,
+            generation: view.profile_revision,
+            db_revision: 0,
+            catalog: view.catalog,
+            driver: view.driver,
+            epoch: 0,
+            schema_epoch: view.structure_epoch,
+        })
+    });
+    let gate = editor.bind_analysis_context({
+        let current = current.clone();
+        move || current().map(|i| format!("{i:?}"))
+    });
+    install_editor(
+        set.context.worker.clone(),
+        editor.source_view(),
+        current,
+        gate,
+        false,
+        |_| {},
+        |_| {},
+    );
+}
+
+type Invalidate = Box<dyn Fn(&super::structure::Change) -> bool>;
+
+fn install_editor(
+    worker: Rc<crate::backend::worker::WorkerHandle>,
+    view: &sourceview5::View,
+    current: Rc<impl Fn() -> Option<Identity> + 'static>,
+    gate: Arc<tokio::sync::Mutex<()>>,
+    include_view_sources: bool,
+    bind_invalidation: impl FnOnce(Invalidate),
+    on_error: impl Fn(&str) + 'static,
+) {
     let sequence = Cell::new(0u64);
     let stamp = Rc::new(RefCell::new(None::<(u64, Identity)>));
     let cache = Rc::new(RefCell::new(None::<Cache>));
     let cancel = Rc::new(RefCell::new(None::<Arc<AtomicBool>>));
     let active = Rc::new(RefCell::new(None::<futures_util::future::AbortHandle>));
+    bind_invalidation(Box::new({
+        let cache = Rc::clone(&cache);
+        let active = Rc::clone(&active);
+        let cancel = Rc::clone(&cancel);
+        let stamp = Rc::clone(&stamp);
+        move |change| {
+            let affected = cache.borrow().as_ref().is_some_and(|cached| {
+                let (identity, lookup) = &cached.key;
+                let resolved = cached.fetch.peek().and_then(|result| {
+                    result
+                        .as_ref()?
+                        .as_ref()
+                        .ok()
+                        .map(|rows| rows.relations.as_slice())
+                });
+                change.affects_completion(&identity.catalog, lookup, resolved)
+            });
+            if affected {
+                cache.take();
+                stamp.take();
+                if let Some(job) = active.take() {
+                    job.abort();
+                }
+                if let Some(flag) = cancel.take() {
+                    flag.store(true, Ordering::Release);
+                }
+            }
+            affected
+        }
+    }));
     {
         let cache = cache.clone();
         let active = active.clone();
         let cancel = cancel.clone();
-        page.completion_view().connect_unmap(move |_| {
+        view.connect_unmap(move |_| {
             if let Some(job) = active.take() {
                 job.abort();
             }
@@ -214,7 +321,7 @@ pub(super) fn install(set: &Rc<TabSet>, id: &str, page: &Rc<SqlPage>) {
     {
         let active = active.clone();
         let cancel = cancel.clone();
-        page.completion_view().buffer().connect_changed(move |_| {
+        view.buffer().connect_changed(move |_| {
             if let Some(job) = active.take() {
                 job.abort();
             }
@@ -223,8 +330,7 @@ pub(super) fn install(set: &Rc<TabSet>, id: &str, page: &Rc<SqlPage>) {
             }
         });
     }
-    let weak_page = Rc::downgrade(page);
-    let worker = set.context.worker.clone();
+    let on_error = Rc::new(on_error);
     let valid = {
         let current = current.clone();
         let stamp = stamp.clone();
@@ -236,7 +342,7 @@ pub(super) fn install(set: &Rc<TabSet>, id: &str, page: &Rc<SqlPage>) {
         }
     };
     completion::install(
-        page.completion_view(),
+        view,
         move |request| {
             let (abort, registration) = futures_util::future::AbortHandle::new_pair();
             if let Some(old) = active.replace(Some(abort)) {
@@ -254,7 +360,7 @@ pub(super) fn install(set: &Rc<TabSet>, id: &str, page: &Rc<SqlPage>) {
             let cache = cache.clone();
             let worker = worker.clone();
             let current = current.clone();
-            let page = weak_page.clone();
+            let on_error = on_error.clone();
             Box::pin(async move {
                 futures_util::future::Abortable::new(
                     async move {
@@ -304,11 +410,18 @@ pub(super) fn install(set: &Rc<TabSet>, id: &str, page: &Rc<SqlPage>) {
                                     let scope = key.1.clone();
                                     let id = ident.tab.clone();
                                     let db = ident.catalog.clone();
+                                    let browse = ident.browse_metadata;
                                     *slot = Some(Cache {
                                         key,
                                         at: Instant::now(),
                                         fetch: async move {
-                                            worker.editor_metadata(id, session, db, scope).await
+                                            if browse {
+                                                worker
+                                                    .browse_editor_metadata(session, db, scope)
+                                                    .await
+                                            } else {
+                                                worker.editor_metadata(id, session, db, scope).await
+                                            }
                                         }
                                         .boxed_local()
                                         .shared(),
@@ -324,7 +437,15 @@ pub(super) fn install(set: &Rc<TabSet>, id: &str, page: &Rc<SqlPage>) {
                                 Ok(rows) => {
                                     let prefix = analysis.prefix.to_lowercase();
                                     let mut remote = rows
+                                        .candidates
                                         .into_iter()
+                                        .filter(|row| {
+                                            include_view_sources
+                                                || !matches!(
+                                                    row.kind,
+                                                    RowKind::Object(ObjectKind::View)
+                                                )
+                                        })
                                         .filter_map(|r| {
                                             metadata_candidate(r, profile, analysis.quote, &prefix)
                                         })
@@ -332,11 +453,7 @@ pub(super) fn install(set: &Rc<TabSet>, id: &str, page: &Rc<SqlPage>) {
                                     remote.append(&mut candidates);
                                     candidates = remote;
                                 }
-                                Err(message) => {
-                                    if let Some(page) = page.upgrade() {
-                                        page.show_binding_status(Some(&message))
-                                    }
-                                }
+                                Err(message) => on_error(&message),
                             }
                         }
                         let mut seen = std::collections::HashSet::new();

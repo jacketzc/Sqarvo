@@ -232,8 +232,18 @@ pub struct Ddl {
 ## 结构管理
 
 [SchemaService](../api/schema-service.md) 经 `DriverSession::schema_snapshot` 取得同一实际会话的一致结构。
-`schema_inspect` 核对类型化动作及依赖，`schema_apply` 在驱动原生保护下复核指纹并结算。
-`schema_recovery_marker` 与 `schema_recovery_stopped` 提供脱敏的实际引擎和工作者身份核查。
+`schema_inspect` 核对类型化动作及依赖，返回实际会话可兑现的 `ExecutionPolicy`。驱动通过 `schema_compile` 编译实际 SQL，可复用共享语法编译器。`Step` 绑定 SQL、目标、`SnapshotGuard` 与执行策略。`schema_apply` 须按策略复核并结算，策略或会话条件不匹配时在派发前拒绝。
+
+| 并发保护 | 驱动保证 | 当前场景 |
+| --- | --- | --- |
+| `Transaction` | 在原生写事务中复核并派发 | SQLite 已实现结构操作 |
+| `NativeLock` | 目标原生锁覆盖复核与派发 | MariaDB 已实现的既有表写入 |
+| `Optimistic` | 派发前复核，最终检查后仍可能受到外部客户端修改 | MariaDB 既有普通视图修改 |
+| `NativeConflict` | 由数据库的严格操作裁决冲突 | MariaDB 严格创建表或视图 |
+| `Unsupported` | 驱动无法提供所需策略 | 当前不可签发的结构操作 |
+
+`Atomicity` 独立表示整组原生事务或每步隐式提交，`SnapshotGuard` 只是原生结构观察证据，不提供并发保证。`schema_apply` 的顶层错误证明无步骤派发。已派发且回执不明以未确认步骤结算，保留已经确认的原生效果。新驱动实现以上 SPI 即可复用公共计划与保存流程。
+`schema_recovery_marker` 提供脱敏的实际引擎和工作者身份，用于绑定计划与诊断作用域。`schema_recovery_stopped` 仍可用于原生诊断，GUI 写入准入由当前租约、原生锁、快照和依赖检查决定。
 新驱动可以先提供快照读取，默认写入口返回不支持。结构数据中的分组覆盖、动态统计与并发证据分别表达。
 
 | 结构能力 | SQLite 3.54.1 | MariaDB 11.8.6 |
@@ -245,7 +255,9 @@ pub struct Ddl {
 | 普通列删除、改名 | 驱动验证列、索引和约束依赖。允许引擎自带的安全子集。 | 原生 DROP COLUMN、RENAME COLUMN。存在依赖、生成列或无法证明覆盖时拒绝。 |
 | 表重命名、表删除 | 原生 RENAME TABLE 或 DROP TABLE。多表删除共用写事务。 | 普通 InnoDB 表上使用限定名称的原生 ALTER TABLE RENAME TO 或 DROP TABLE。批量删除逐步提交。 |
 | 简单索引 | 可创建普通或唯一的顺序字段索引，可删除可证明独立的普通索引。表达式、部分索引、约束索引及未表示的键部件语义保留原文。 | 同一类型化简单索引子集。原生前缀、表达式、特殊排序及约束支撑索引受保护。 |
-| ALTER 类型、复杂约束、表选项、视图写入 | 通用 ALTER 类型缺少原生能力。仅提供保真读取和已登记的本地设计。 | 对应写动作尚未实现。视图写入留给后续阶段单独验证。 |
+| ALTER 类型、复杂约束、表选项 | 通用 ALTER 类型缺少原生能力。仅提供保真读取和已登记的本地设计。 | 对应写动作尚未实现。 |
+| 普通视图新建 | 严格 CREATE VIEW。写锁内派发，提交前编译零行读取以验证视图列解析。 | 严格 CREATE SQL SECURITY INVOKER VIEW。引擎裁决名称及 SELECT 权限，原生隐式提交。 |
+| 普通视图修改和删除 | 持久主库内修改在一个写事务中复核目标、检查可见依赖和触发器、严格替换、校验有序输出列名。旧定义和数据在确认回滚后仍可读取。删除沿用原有依赖保护。 | 普通视图通过乐观检查后执行原生 `ALTER VIEW`，保留属性和已发布列。显式锁内 ALTER 会被引擎拒绝，最后检查与派发之间留有外部变更窗口。删除不可用。 |
 | 写入结算 | 同一写事务确认整组提交或回滚。禁用不可靠的日志模式和文件身份，禁止自动重建。 | 每步隐式提交。后续拒绝时前序已确认提交仍生效。写入只在实际会话模式、目标归属及权限明确时启用。 |
 
 `AVAILABLE` 表示可进入正式预检，`UNSUPPORTED` 表示引擎没有对应能力或概念，
@@ -267,6 +279,10 @@ STRICT、WITHOUT ROWID 和其它原生选项。MariaDB 从实际表元数据读�
 行格式及备注，开放表备注的本地编辑。MariaDB 10.8.1 起声明降序索引部件能力。现有复杂或约束支撑索引
 保留原值，需索引前缀的 TEXT/BLOB 不进入简单键。外键、CHECK、引擎转换及表字符集转换仍需
 对应的类型化操作及验证证据。 [MariaDB 10.8.1 版本说明](https://mariadb.com/docs/release-notes/community-server/old-releases/10.8/10.8.1)
+
+S30 的 `schema_view_design` 和 `schema_view_drop` 是驱动级入口能力。结构用途的会话按对象报告实际执行资格。SQLite 在有界范围内保守检查视图与触发器声明。存在可能的引用、定义缺失或检查超限时拒绝相应操作。SQLite 保留原生 SELECT 和视图定义。MariaDB 保留 `SHOW CREATE VIEW` 与引擎选项，新建采用调用者权限语义。既有视图修改的原生属性、权限和锁边界见 [ADR 0051](../decisions/0051-schema-concurrency-policy.md)。
+
+S30-R1 补充 `DriverSession::preview_view_data`。SQLite 在主库普通表上应用原生授权、只读检查、执行进度停止及完整行预算。MariaDB 11.8.6 在当前库可证明为本地的普通 InnoDB 表上，通过实际 SELECT 和 LOCK TABLES 权限及锁内验证执行有界预览。SQLite 返回有证据的中断，MariaDB 派发后等待真实结果或原生语句超时。双方按真实回执处理清理，保留结构写入原约束。 [预览安全边界](../decisions/0048-view-data-preview.md)
 
 ## 事务实现现状（v0.2.1）
 

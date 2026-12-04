@@ -243,7 +243,7 @@ scripts/run-ui-tests-isolated.sh tests/ui/linux/test_44_schema_designer.py \
   tests/ui/linux/test_44_schema_object_commands.py
 ```
 
-MariaDB 恢复验证需要一个新建的专用回环实例。通过本地管理员加载
+MariaDB 结算与回读验证需要一个新建的专用回环实例。通过本地管理员加载
 [`mariadb_s29_recovery_fixture.sql`](../../integration/mariadb_s29_recovery_fixture.sql)，
 用 `tests/integration/mcp_mariadb_terminal_proxy.py --ddl --upstream-port <port> --listen-port <reply_loss_port>`
 启动回环回执丢失代理。fixture JSON 沿用 S27 的字段，再添加 `reply_loss_port`。
@@ -253,6 +253,44 @@ scripts/run-ui-tests-isolated.sh tests/ui/linux/s29_mariadb_recovery_probe.py \
   --s27-mariadb-fixture=/path/to/disposable-fixture.json
 ```
 
-代理抑制合成表 `ddl_ack_unknown` 的真实服务端成功回执。S29-R3 探针独立回读已提交结构、重启 GUI 和伴生进程，
-验证新草稿一次保存与确认，以及受限 MariaDB 账号下建立逻辑基线。另验证真正部分生效、保存成功后回读失败，
-并用只读操作登记和独立数据库读回确认保存前核查、原 UNKNOWN 保留及防重放。
+代理抑制合成表 `ddl_ack_unknown` 的真实服务端成功回执。探针独立回读已提交结构、重启 GUI 和伴生进程，
+验证无关表和视图在同一工作区都能一次保存与确认，重启后可继续操作，旧记录在保存和刷新前后相同。
+另验证真正部分生效，以及表或视图收到成功回执后连接失效时的有界重新读取、正式标签转换和单次 DDL 派发。
+
+## S30 视图与结构失效
+
+SQLite 使用每条用例的独立夹具，验证新建视图、原生定义、删除、失败回滚、SQL 部分执行和受影响标签的写入保护。
+
+```sh
+scripts/run-ui-tests-isolated.sh tests/ui/linux/test_45_view_design.py \
+  tests/ui/linux/test_45_structure_linkage.py
+```
+
+MariaDB 在专用回环实例加载 [合成夹具](../../integration/mariadb_s30_view_fixture.sql)，
+通过现有 `--s27-mariadb-fixture` 传入 `client`（专用 CLI）、`socket`、`port` 及可选的 `admin_user`。
+探针用普通账号提交唯一命名的视图，通过本地管理员连接核对原文和实际可查询结果。
+
+```sh
+scripts/run-ui-tests-isolated.sh tests/ui/linux/s30_mariadb_view_probe.py \
+  --s27-mariadb-fixture=/path/to/disposable-fixture.json
+```
+
+### S30-R1 视图真实数据预览
+
+SQLite 功能用例各自创建独立的真实源表及视图。使用冻结 release 前后端运行。
+停止与超时用例执行有预算的递归查询。断连用例只操作当前隔离用例的伴生进程。
+分隔栏与受限工作区用例通过原生输入和可访问树验证操作，记录实际尺寸供人工核对。
+
+```sh
+scripts/run-ui-tests-isolated.sh tests/ui/linux/test_46_view_data_preview.py \
+  tests/ui/linux/test_45_view_design.py tests/ui/linux/test_45_structure_linkage.py
+```
+
+MariaDB 在专用回环实例加载 [预览夹具](../../integration/mariadb_s30r1_preview_fixture.sql)。
+正向账号在该库具有锁表权限，受限账号能读取测试 DEFINER 视图，但没有底层私有源表的读取权限。
+使用上文相同的私有夹具 JSON。用例独立核对读取权限、源表值、原生定义和确认保存。
+
+```sh
+scripts/run-ui-tests-isolated.sh tests/ui/linux/s30r1_mariadb_preview_probe.py \
+  --s27-mariadb-fixture=/path/to/disposable-fixture.json
+```

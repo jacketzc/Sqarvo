@@ -14,6 +14,13 @@ pub(crate) enum RunInput {
 }
 
 #[derive(Debug)]
+pub(crate) struct StructureOwner {
+    pub profile: String,
+    pub revision: u64,
+    pub browse_session: Option<String>,
+}
+
+#[derive(Debug)]
 pub struct RunRequest {
     pub(crate) tab_id: String,
     pub(crate) session_id: String,
@@ -22,6 +29,7 @@ pub struct RunRequest {
     pub(crate) actual_catalog: Option<String>,
     pub(crate) requested_catalog: Option<String>,
     pub(crate) input: RunInput,
+    pub(crate) structure_owner: Option<StructureOwner>,
 }
 
 /// A validated run. The session ID is the generation, and the range is in GTK character offsets.
@@ -36,6 +44,8 @@ pub struct ExecutionSnapshot {
     pub(crate) sql: String,
     pub(crate) range: Range<usize>,
     pub(crate) profile: Profile,
+    pub(crate) structure_owner: Option<StructureOwner>,
+    pub(crate) structure_hints: Vec<sqarvo_sql_analysis::structure::StructureHint>,
 }
 
 impl RunRequest {
@@ -66,16 +76,31 @@ impl RunRequest {
                 (source[range].to_owned(), start..end, profile)
             }
         };
+        let actual_catalog = context.map_or(self.actual_catalog, |ctx| ctx.default_catalog.clone());
+        let catalog = self
+            .requested_catalog
+            .as_deref()
+            .or(actual_catalog.as_deref())
+            .unwrap_or_default();
+        let structure_hints =
+            sqarvo_sql_analysis::structure::structure_hints(&sql, profile, catalog, cancelled)
+                .unwrap_or_else(|_| {
+                    vec![sqarvo_sql_analysis::structure::StructureHint::Catalogs(
+                        vec![catalog.to_owned()],
+                    )]
+                });
         Some(ExecutionSnapshot {
             tab_id: self.tab_id,
             session_id: self.session_id,
             driver_id: self.driver_id,
             ordinal: self.ordinal,
-            actual_catalog: context.map_or(self.actual_catalog, |ctx| ctx.default_catalog.clone()),
+            actual_catalog,
             requested_catalog: self.requested_catalog,
             sql,
             range,
             profile,
+            structure_hints,
+            structure_owner: self.structure_owner,
         })
     }
 }

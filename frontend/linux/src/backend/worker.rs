@@ -191,7 +191,7 @@ pub enum Command {
         reply: tokio::sync::oneshot::Sender<Result<super::schema::Response, String>>,
     },
     EditorMetadata {
-        tab_id: String,
+        tab_id: Option<String>,
         session_id: String,
         catalog: String,
         scope: super::assist::Lookup,
@@ -290,7 +290,10 @@ pub enum Command {
         tab_id: TabId,
         /// 目标对象。
         reference: Box<ObjectRef>,
+        request: Option<u64>,
     },
+    /// Retire the object, its pending responses and its cached write evidence.
+    InvalidateTable { tab_id: TabId },
     /// 跳到指定 offset（分页器的首页/上页/下页/末页）。
     BrowseToOffset {
         /// 标签 ID。
@@ -1096,6 +1099,29 @@ impl WorkerHandle {
         catalog: String,
         scope: super::assist::Lookup,
     ) -> Option<Result<super::assist::Rows, String>> {
+        self.read_editor_metadata(Some(tab_id), session_id, catalog, scope)
+            .await
+    }
+
+    /// Read from the registry's already open browsing session. Design
+    /// sessions remain reserved for structure service calls.
+    pub(crate) async fn browse_editor_metadata(
+        &self,
+        session_id: String,
+        catalog: String,
+        scope: super::assist::Lookup,
+    ) -> Option<Result<super::assist::Rows, String>> {
+        self.read_editor_metadata(None, session_id, catalog, scope)
+            .await
+    }
+
+    async fn read_editor_metadata(
+        &self,
+        tab_id: Option<String>,
+        session_id: String,
+        catalog: String,
+        scope: super::assist::Lookup,
+    ) -> Option<Result<super::assist::Rows, String>> {
         let (reply, rx) = tokio::sync::oneshot::channel();
         self.commands
             .send(Command::EditorMetadata {
@@ -1283,9 +1309,20 @@ impl WorkerHandle {
 
     /// 请求打开（或重新打开）一张表，非阻塞。
     pub fn open_table(&self, tab_id: &str, reference: ObjectRef) {
+        self.open_table_request(tab_id, reference, None);
+    }
+
+    pub fn open_table_request(&self, tab_id: &str, reference: ObjectRef, request: Option<u64>) {
         let _ = self.commands.send(Command::OpenTable {
             tab_id: tab_id.to_owned(),
             reference: Box::new(reference),
+            request,
+        });
+    }
+
+    pub fn invalidate_table(&self, tab_id: &str) {
+        let _ = self.commands.send(Command::InvalidateTable {
+            tab_id: tab_id.to_owned(),
         });
     }
 
@@ -2161,17 +2198,26 @@ async fn worker_loop(
                     }
                     Command::ReadSchema { read, mut reply } => {
                         static LIMIT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+                        static PREVIEWS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+                        static PREVIEW_STOPS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
                         let refusal = |key| {
                             let message = crate::l10n::t(key).to_owned();
-                            if matches!(read, super::schema::Read::Apply(_)) {
-                                Ok(super::schema::Response::ApplyRejected(
+                            match read {
+                                super::schema::Read::Apply(_) => Ok(super::schema::Response::ApplyRejected(
                                     super::schema::SettlementError::Rejected(message),
-                                ))
-                            } else {
-                                Err(message)
+                                )),
+                                super::schema::Read::ViewData { .. } => {
+                                    Ok(super::schema::Response::ViewDataRejected(message))
+                                }
+                                _ => Err(message),
                             }
                         };
-                        let Ok(permit) = LIMIT.try_acquire() else {
+                        let limit = match &read {
+                            super::schema::Read::ViewData { .. } => &PREVIEWS,
+                            super::schema::Read::CancelViewData { .. } => &PREVIEW_STOPS,
+                            _ => &LIMIT,
+                        };
+                        let Ok(permit) = limit.try_acquire() else {
                             let _ = reply.send(refusal("table_design.read_busy"));
                             continue;
                         };
@@ -2179,9 +2225,10 @@ async fn worker_loop(
                             let _ = reply.send(refusal("table_design.disconnected"));
                             continue;
                         };
-                        if let super::schema::Read::Snapshot { tab_id, request } = &read
-                            && !tabs.get(tab_id).is_some_and(|tab| tab.is_ready() && tab.session_id == request.session_id)
+                        if let Some((tab_id, session_id)) = read.tab_session()
+                            && !tabs.get(tab_id).is_some_and(|tab| tab.is_ready() && tab.session_id == session_id)
                         {
+                            let _ = reply.send(refusal("table_design.disconnected"));
                             continue;
                         }
                         let client = active.client.clone();
@@ -2197,7 +2244,9 @@ async fn worker_loop(
                         static LIMIT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
                         let Ok(permit) = LIMIT.try_acquire() else { continue };
                         let Some(active) = session.as_ref() else { continue };
-                        if !tabs.get(&tab_id).is_some_and(|tab| tab.is_ready() && tab.session_id == session_id) {
+                        if tab_id.as_ref().is_some_and(|id|
+                            !tabs.get(id).is_some_and(|tab| tab.is_ready() && tab.session_id == session_id)
+                        ) {
                             continue;
                         }
                         let client = active.client.clone();
@@ -2236,7 +2285,13 @@ async fn worker_loop(
                             let _ = sender.send(Command::Task(TaskUpdate::TablesListed(result)));
                         });
                     }
-                    Command::OpenTable { tab_id, reference } => {
+                    Command::InvalidateTable { tab_id } => {
+                        if let Some(tab) = tabs.get_mut(&tab_id) {
+                            tab.table.take();
+                            tab.exports.cancel_all();
+                        }
+                    }
+                    Command::OpenTable { tab_id, reference, request } => {
                         let Some(tab) = tabs.get_mut(&tab_id) else {
                             eprintln!("[data] 忽略打开表请求：标签 {tab_id} 不存在（可能已关闭）");
                             continue;
@@ -2296,7 +2351,7 @@ async fn worker_loop(
                             active_session.client.clone(),
                             commands_tx.clone(),
                             tab_id.clone(),
-                            TableBrowse { generation, request: None, object, query, refresh_current: false },
+                            TableBrowse { generation, request, object, query, refresh_current: false },
                             None,
                         );
                     }
@@ -2482,7 +2537,7 @@ async fn worker_loop(
                             commands_tx.clone(),
                             tab_id,
                             TableBrowse { generation, request: None, object, query, refresh_current },
-                            Some(primary_key),
+                            (!refresh_current).then_some(primary_key),
                         );
                     }
                     Command::BrowseNextPage { tab_id } => {

@@ -133,6 +133,7 @@ impl FormatState {
                 if cancel.load(Ordering::Acquire)
                     || state.identity().as_ref() != Some(&identity)
                     || !view.is_mapped()
+                    || !view.is_editable()
                     || selection
                         != buffer
                             .selection_bounds()

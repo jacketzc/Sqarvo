@@ -1,0 +1,461 @@
+//! Fan out observed structure changes to the workspaces sharing their profile and scope.
+use super::*;
+use crate::backend::execution::ExecutionSnapshot;
+use crate::proto::services::v1::{
+    PreviewPlanResponse, SchemaObjectKind, SchemaOperation, SchemaOperationState, SchemaStepState,
+    SchemaTarget,
+};
+use sqarvo_sql_analysis::{
+    Scope,
+    structure::{StructureHint, StructureKind},
+};
+
+pub(crate) fn reference(target: &SchemaTarget) -> Option<ObjectRef> {
+    let kind = match SchemaObjectKind::try_from(target.kind).ok()? {
+        SchemaObjectKind::Table => ObjectKind::Table,
+        SchemaObjectKind::View => ObjectKind::View,
+        SchemaObjectKind::Unspecified => return None,
+    };
+    Some(ObjectRef {
+        catalog: target.catalog.clone(),
+        schema: target.schema.clone().unwrap_or_default(),
+        name: target.name.clone(),
+        kind: kind as i32,
+        ..Default::default()
+    })
+}
+
+#[derive(Default)]
+pub(crate) struct Change {
+    pub(crate) objects: Vec<ObjectRef>,
+    pub(crate) catalogs: Vec<String>,
+    pub(crate) views_in_catalogs: Vec<String>,
+    deleted: Vec<ObjectRef>,
+    rename: Option<(ObjectRef, ObjectRef)>,
+    // SQL can resolve differently cased identifiers. Service receipts retain exact names.
+    sql_names: bool,
+}
+
+impl Change {
+    /// An unresolved preview may read any source table in its bound catalog.
+    pub(super) fn affects_view_data_preview(
+        &self,
+        catalog: &str,
+        source_tables: Option<&[String]>,
+        sqlite: bool,
+    ) -> bool {
+        let same_catalog = |candidate: &str| {
+            catalog == candidate
+                || ((sqlite || self.sql_names) && catalog.eq_ignore_ascii_case(candidate))
+        };
+        self.catalogs
+            .iter()
+            .any(|candidate| same_catalog(candidate))
+            || self.objects.iter().any(|target| {
+                same_catalog(&target.catalog)
+                    && source_tables.is_none_or(|tables| {
+                        target.kind == ObjectKind::Table as i32
+                            && tables.iter().any(|source| {
+                                source == &target.name
+                                    || (sqlite && source.eq_ignore_ascii_case(&target.name))
+                            })
+                    })
+            })
+    }
+
+    pub(crate) fn matches(&self, reference: &ObjectRef) -> bool {
+        self.catalogs.iter().any(|catalog| {
+            catalog == &reference.catalog
+                || (self.sql_names && catalog.eq_ignore_ascii_case(&reference.catalog))
+        }) || (reference.kind == ObjectKind::View as i32
+            && self.views_in_catalogs.iter().any(|catalog| {
+                catalog == &reference.catalog
+                    || (self.sql_names && catalog.eq_ignore_ascii_case(&reference.catalog))
+            }))
+            || self.objects.iter().any(|target| {
+                target.kind == reference.kind
+                    && target.schema == reference.schema
+                    && ((target.catalog == reference.catalog && target.name == reference.name)
+                        || (self.sql_names
+                            && target.catalog.eq_ignore_ascii_case(&reference.catalog)
+                            && target.name.eq_ignore_ascii_case(&reference.name)))
+            })
+    }
+
+    pub(crate) fn affects_completion(
+        &self,
+        catalog: &str,
+        lookup: &crate::backend::assist::Lookup,
+        resolved: Option<&[ObjectRef]>,
+    ) -> bool {
+        let same_catalog = |candidate: &str, target: &str| {
+            candidate == target || (self.sql_names && candidate.eq_ignore_ascii_case(target))
+        };
+        let broad = |candidate: &str| {
+            self.catalogs
+                .iter()
+                .any(|target| same_catalog(candidate, target))
+        };
+        match &lookup.scope {
+            Scope::Local => false,
+            Scope::Objects(qualified) => {
+                let candidate = qualified.as_deref().unwrap_or(catalog);
+                broad(candidate)
+                    || self.objects.iter().any(|object| {
+                        same_catalog(candidate, &object.catalog)
+                            && object
+                                .name
+                                .to_lowercase()
+                                .contains(&lookup.stem.to_lowercase())
+                    })
+            }
+            Scope::Fields { relations, .. } => {
+                resolved.is_some_and(|objects| objects.iter().any(|object| self.matches(object)))
+                    || relations.iter().any(|relation| {
+                        let candidate = relation.catalog.as_deref().unwrap_or(catalog);
+                        broad(candidate)
+                            || self.objects.iter().any(|object| {
+                                same_catalog(candidate, &object.catalog)
+                                    && (object.name == relation.name
+                                        || (self.sql_names
+                                            && object.name.eq_ignore_ascii_case(&relation.name)))
+                            })
+                            || (resolved.is_none()
+                                && self
+                                    .views_in_catalogs
+                                    .iter()
+                                    .any(|target| same_catalog(candidate, target)))
+                    })
+            }
+        }
+    }
+
+    fn confirmed_missing(&self, object: &ObjectRef) -> bool {
+        let identity = ResourceIdentity::new("", object);
+        self.deleted.contains(&identity.object)
+    }
+}
+
+impl TabHandle {
+    pub(super) fn current_data_resource(&self) -> Option<ResourceIdentity> {
+        let TabKind::Table { resource, .. } = &self.kind else {
+            return None;
+        };
+        let reference = self.data.as_ref()?.table_reference()?;
+        Some(ResourceIdentity::new(&resource.profile_id, &reference))
+    }
+}
+
+impl TabSet {
+    /// A SchemaService receipt carries authoritative exact or conservative scope.
+    pub(in crate::tabs) fn dispatch_structure_change(
+        self: &Rc<Self>,
+        profile: &str,
+        revision: u64,
+        owner_tab: Option<&str>,
+        operation: &SchemaOperation,
+    ) {
+        self.dispatch_structure_receipt(profile, revision, owner_tab, operation, None, None);
+    }
+
+    pub(super) fn dispatch_structure_receipt(
+        self: &Rc<Self>,
+        profile: &str,
+        revision: u64,
+        owner_tab: Option<&str>,
+        operation: &SchemaOperation,
+        rename: Option<(&SchemaTarget, &SchemaTarget)>,
+        plan: Option<&PreviewPlanResponse>,
+    ) {
+        if !matches!(
+            SchemaOperationState::try_from(operation.state),
+            Ok(SchemaOperationState::Succeeded
+                | SchemaOperationState::Partial
+                | SchemaOperationState::Unknown)
+        ) {
+            return;
+        }
+        let targets: Vec<&SchemaTarget> = if let Some(plan) = plan {
+            plan.steps
+                .iter()
+                .zip(&operation.steps)
+                .filter(|(_, receipt)| {
+                    matches!(
+                        SchemaStepState::try_from(receipt.state),
+                        Ok(SchemaStepState::Confirmed | SchemaStepState::Unconfirmed)
+                    )
+                })
+                .flat_map(|(step, _)| step.affected_targets.iter())
+                .collect()
+        } else {
+            operation.affected_targets.iter().collect()
+        };
+        let mut views_in_catalogs: Vec<_> = targets
+            .iter()
+            .filter(|target| target.kind == SchemaObjectKind::Table as i32)
+            .map(|target| target.catalog.clone())
+            .collect();
+        views_in_catalogs.sort();
+        views_in_catalogs.dedup();
+        let mut deleted: Vec<_> = operation
+            .readback
+            .iter()
+            .filter(|item| !item.exists)
+            .filter_map(|item| reference(item.target.as_ref()?))
+            .collect();
+        if let Some(plan) = plan {
+            deleted.extend(
+                plan.steps
+                    .iter()
+                    .zip(&operation.steps)
+                    .filter(|(step, receipt)| {
+                        matches!(step.action.as_str(), "drop_table" | "drop_view")
+                            && receipt.state == SchemaStepState::Confirmed as i32
+                    })
+                    .filter_map(|(step, _)| reference(step.target.as_ref()?)),
+            );
+        }
+        let change = Change {
+            objects: targets
+                .iter()
+                .filter_map(|target| reference(target))
+                .collect(),
+            views_in_catalogs,
+            deleted,
+            rename: rename.and_then(|(a, b)| Some((reference(a)?, reference(b)?))),
+            ..Default::default()
+        };
+        self.publish_structure_change(profile, revision, owner_tab, &change);
+    }
+
+    pub(in crate::tabs) fn dispatch_uncertain_structure(
+        self: &Rc<Self>,
+        profile: &str,
+        revision: u64,
+        owner_tab: Option<&str>,
+        plan: &PreviewPlanResponse,
+    ) {
+        let change = Change {
+            objects: plan
+                .steps
+                .iter()
+                .flat_map(|step| &step.affected_targets)
+                .filter_map(reference)
+                .collect(),
+            ..Default::default()
+        };
+        self.publish_structure_change(profile, revision, owner_tab, &change);
+    }
+
+    pub(super) fn dispatch_query_structure(self: &Rc<Self>, run: &ExecutionSnapshot, count: usize) {
+        let Some(owner) = run.structure_owner.as_ref() else {
+            return;
+        };
+        let Some(registry) = self.context.registry.as_ref() else {
+            return;
+        };
+        if registry.session_for_key(&owner.profile) != owner.browse_session {
+            return;
+        }
+        let mut change = Change {
+            sql_names: true,
+            ..Default::default()
+        };
+        for hint in run.structure_hints.iter().take(count) {
+            match hint {
+                StructureHint::None => (),
+                StructureHint::Catalogs(catalogs) => {
+                    for catalog in catalogs.iter().filter(|catalog| !catalog.is_empty()) {
+                        if !change.catalogs.contains(catalog) {
+                            change.catalogs.push(catalog.clone());
+                        }
+                    }
+                }
+                StructureHint::Objects(targets) => {
+                    for target in targets.iter().filter(|target| !target.catalog.is_empty()) {
+                        let kind = match target.kind {
+                            StructureKind::Table => ObjectKind::Table,
+                            StructureKind::View => ObjectKind::View,
+                        };
+                        let object = ObjectRef {
+                            catalog: target.catalog.clone(),
+                            kind: kind as i32,
+                            name: target.name.clone(),
+                            ..Default::default()
+                        };
+                        if !change.views_in_catalogs.contains(&target.catalog) {
+                            change.views_in_catalogs.push(target.catalog.clone());
+                        }
+                        if !change.objects.contains(&object) {
+                            change.objects.push(object);
+                        }
+                    }
+                }
+            }
+        }
+        self.publish_structure_change(&owner.profile, owner.revision, Some(&run.tab_id), &change);
+    }
+
+    fn publish_structure_change(
+        self: &Rc<Self>,
+        profile: &str,
+        revision: u64,
+        owner_tab: Option<&str>,
+        change: &Change,
+    ) {
+        if (change.catalogs.is_empty() && change.objects.is_empty())
+            || self
+                .context
+                .registry
+                .as_ref()
+                .and_then(|registry| registry.saved(profile))
+                .is_none_or(|saved| saved.revision != revision)
+        {
+            return;
+        }
+        for tab in self.tabs() {
+            if tab.bound_connection() != profile {
+                continue;
+            }
+            if let Some(page) = &tab.sql {
+                page.invalidate_completion_scope(change);
+            }
+            self.invalidate_view_data_preview(&tab, change);
+            if owner_tab == Some(tab.id.as_str()) {
+                continue;
+            }
+            if let (Some(data), Some(resource)) = (&tab.data, tab.current_data_resource())
+                && tab.session().is_some()
+                && !data.structure_is_missing()
+                && change.matches(&resource.object)
+            {
+                let renamed = change
+                    .rename
+                    .as_ref()
+                    .filter(|(old, new)| {
+                        &resource.object == old
+                            && !data.schema_has_pending_edits()
+                            && self
+                                .find_table_tab(&ResourceIdentity::new(profile, new))
+                                .is_none()
+                    })
+                    .map(|(_, new)| new);
+                self.context.worker.invalidate_table(&tab.id);
+                data.invalidate_structure(
+                    renamed,
+                    renamed.is_none() && change.confirmed_missing(&resource.object),
+                );
+                data.retry_structure();
+            }
+            if let Some(design) = tab.current_design_resource()
+                && change.matches(&design.object)
+                && change
+                    .rename
+                    .as_ref()
+                    .is_none_or(|(old, _)| &design.object != old)
+            {
+                self.invalidate_design_snapshot(&tab, change.confirmed_missing(&design.object));
+            }
+            if let Some(page) = &tab.sql
+                && page
+                    .schema_edit_target()
+                    .is_some_and(|object| change.matches(&object))
+            {
+                page.invalidate_result_structure();
+            }
+        }
+        self.refresh_tab_names();
+        if let Some(commands) = self
+            .objects
+            .borrow()
+            .as_ref()
+            .and_then(|page| page.commands.borrow().clone())
+        {
+            commands.refresh_structure_scopes(profile, revision, change);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::backend::assist::Lookup;
+    use sqarvo_sql_analysis::{Profile, Relation};
+
+    fn fields(catalog: &str, name: &str) -> Lookup {
+        Lookup::new(
+            Scope::Fields {
+                relations: vec![Relation {
+                    catalog: Some(catalog.to_owned()),
+                    name: name.to_owned(),
+                    alias: None,
+                }],
+                dotted: false,
+                profile: Profile::MariaDefault,
+            },
+            "",
+        )
+    }
+
+    #[test]
+    fn view_preview_invalidation_uses_verified_table_sources() {
+        let table = ObjectRef {
+            catalog: "north".to_owned(),
+            name: "supply".to_owned(),
+            kind: ObjectKind::Table as i32,
+            ..Default::default()
+        };
+        let sources = ["SUPPLY".to_owned()];
+        let change = Change {
+            objects: vec![table.clone()],
+            ..Default::default()
+        };
+        assert!(change.affects_view_data_preview("north", Some(&sources), true));
+        assert!(!change.affects_view_data_preview("north", Some(&sources), false));
+        assert!(!change.affects_view_data_preview("south", None, true));
+        assert!(!change.affects_view_data_preview("north", Some(&[]), true));
+        assert!(change.affects_view_data_preview("north", None, true));
+
+        let change = Change {
+            objects: vec![ObjectRef {
+                kind: ObjectKind::View as i32,
+                ..table
+            }],
+            ..Default::default()
+        };
+        assert!(!change.affects_view_data_preview("north", Some(&sources), true));
+
+        let change = Change {
+            catalogs: vec!["north".to_owned()],
+            ..Default::default()
+        };
+        assert!(change.affects_view_data_preview("north", Some(&sources), false));
+    }
+
+    #[test]
+    fn completion_invalidation_respects_qualified_relations_and_view_dependencies() {
+        let table = |catalog: &str, name: &str| ObjectRef {
+            catalog: catalog.to_owned(),
+            name: name.to_owned(),
+            kind: ObjectKind::Table as i32,
+            ..Default::default()
+        };
+        let change = Change {
+            objects: vec![table("north", "supply")],
+            views_in_catalogs: vec!["north".to_owned()],
+            ..Default::default()
+        };
+        assert!(change.affects_completion("south", &fields("north", "supply"), None));
+        assert!(!change.affects_completion("north", &fields("south", "supply"), None));
+        assert!(!change.affects_completion(
+            "north",
+            &fields("north", "peer"),
+            Some(&[table("north", "peer")]),
+        ));
+        let view = ObjectRef {
+            kind: ObjectKind::View as i32,
+            ..table("north", "peer")
+        };
+        assert!(change.affects_completion("north", &fields("north", "peer"), Some(&[view])));
+    }
+}

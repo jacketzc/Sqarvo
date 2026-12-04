@@ -77,6 +77,10 @@ pub struct Capabilities {
     pub metadata_triggers: bool,
     /// Reports local table-design field capabilities via `SchemaService`.
     pub schema_table_design: bool,
+    /// Supports native view definitions and view draft capabilities.
+    pub schema_view_design: bool,
+    /// Can prove safe view removal for some targets.
+    pub schema_view_drop: bool,
 }
 
 impl Capabilities {
@@ -137,6 +141,12 @@ impl Capabilities {
         }
         if self.schema_table_design {
             names.push("schema_table_design");
+        }
+        if self.schema_view_design {
+            names.push("schema_view_design");
+        }
+        if self.schema_view_drop {
+            names.push("schema_view_drop");
         }
         names
     }

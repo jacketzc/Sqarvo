@@ -67,7 +67,10 @@ pub(crate) fn field_capabilities(read_only: bool) -> sqarvo_driver_api::schema::
             "index.collation",
             "constraint.primary_key",
             "constraint.unique",
+            "view.create",
         ],
+        view_preview: true,
+        view_preview_cancel: true,
         read_only,
     }
 }
@@ -145,6 +148,7 @@ pub(crate) fn inspect(connection: &Connection, change: &Change) -> Result<Inspec
         (table_change, table, name),
     )?;
     Ok(Inspection {
+        view_exists: None,
         native_additive: false,
         table: target,
         destination_exists,

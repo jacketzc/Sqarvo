@@ -56,6 +56,8 @@ Table grids support TSV copy and staged paste. Select a cell or a rectangle, the
 
 In the Objects page, choose **New Table** or open a table’s context menu and choose **Design Table**. The designer opens in its own tab, where you can edit fields and undo changes. Draft changes stay local to the tab.
 
+In the current Linux development build, choose **New View** in Objects and enter a SELECT. **Preview Data** reads up to 100 rows using your database account before the view exists. In both designers, **Save** shows the actual SQL and its risks, with options to copy, cancel, or confirm execution. Eligible existing SQLite and MariaDB views can be edited while retaining their published column names and order. MariaDB checks the structure before sending `ALTER VIEW`, and another client can still change it in between. Read-only views show the reason. Open **DDL** in the Inspector to see or copy the existing view's exact database definition.
+
 ## Repository layout
 
 ```text

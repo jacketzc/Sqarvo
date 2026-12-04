@@ -7,6 +7,24 @@ use prost_types::{
 };
 use sqarvo_rpc_server::PROTOCOL_VERSION;
 
+fn assert_step_concurrency(file: &prost_types::FileDescriptorProto) {
+    let protection = file
+        .message_type
+        .iter()
+        .find(|msg| msg.name() == "SchemaPlanStep")
+        .unwrap()
+        .field
+        .iter()
+        .find(|field| field.name() == "concurrency_protection")
+        .unwrap();
+    assert_eq!(protection.number(), 8);
+    assert_eq!(protection.r#type(), Type::Enum);
+    assert_eq!(
+        protection.type_name(),
+        ".sqarvo.services.v1.SchemaConcurrencyProtection"
+    );
+}
+
 #[test]
 fn schema_contract_is_additive_and_apply_has_no_sql_field() {
     let bytes = include_bytes!(concat!(env!("OUT_DIR"), "/sqarvo-descriptor.bin"));
@@ -36,6 +54,8 @@ fn schema_contract_is_additive_and_apply_has_no_sql_field() {
             "ResolveRecovery",
             "GetFieldCapabilities",
             "PrepareSave",
+            "PreviewViewData",
+            "CancelViewPreview",
         ]
     );
     assert!(
@@ -68,6 +88,8 @@ fn schema_contract_is_additive_and_apply_has_no_sql_field() {
     assert_eq!(local_structure.number(), 4);
     assert_eq!(local_structure.label(), Label::Repeated);
     assert_eq!(local_structure.r#type(), Type::String);
+
+    assert_step_concurrency(file);
 
     let apply = file
         .message_type
@@ -105,6 +127,37 @@ fn schema_contract_is_additive_and_apply_has_no_sql_field() {
     assert_eq!(
         connect.field[2].type_name(),
         ".sqarvo.services.v1.SchemaSessionBinding"
+    );
+}
+
+#[test]
+fn legacy_schema_wire_paths_are_deprecated() {
+    let descriptor = FileDescriptorSet::decode(
+        include_bytes!(concat!(env!("OUT_DIR"), "/sqarvo-descriptor.bin")).as_slice(),
+    )
+    .unwrap();
+    let service = descriptor
+        .file
+        .iter()
+        .find(|file| file.name() == "services/v1/schema.proto")
+        .unwrap()
+        .service
+        .first()
+        .unwrap();
+    let deprecated = service
+        .method
+        .iter()
+        .filter(|method| {
+            method
+                .options
+                .as_ref()
+                .is_some_and(prost_types::MethodOptions::deprecated)
+        })
+        .map(prost_types::MethodDescriptorProto::name)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        deprecated,
+        ["InspectRecovery", "ResolveRecovery", "PrepareSave"]
     );
 }
 
@@ -148,5 +201,32 @@ fn identity_observation_is_optional_and_additive() {
         assert_eq!(evidence.number(), number);
         assert!(evidence.proto3_optional());
         assert_eq!(evidence.r#type(), Type::String);
+    }
+    let view_query = snapshot
+        .field
+        .iter()
+        .find(|field| field.name() == "view_query")
+        .unwrap();
+    assert_eq!(view_query.number(), 16);
+    assert!(view_query.proto3_optional());
+    assert_eq!(view_query.r#type(), Type::String);
+    let draft = file
+        .message_type
+        .iter()
+        .find(|message| message.name() == "SchemaDraftStep")
+        .unwrap();
+    for (name, number, kind) in [
+        ("create_view", 10, Type::String),
+        ("alter_view", 11, Type::String),
+        ("drop_view", 12, Type::Message),
+    ] {
+        let field = draft
+            .field
+            .iter()
+            .find(|field| field.name() == name)
+            .unwrap();
+        assert_eq!(field.number(), number);
+        assert_eq!(field.r#type(), kind);
+        assert_eq!(field.oneof_index, Some(0));
     }
 }

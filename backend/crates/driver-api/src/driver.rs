@@ -402,6 +402,14 @@ pub trait DriverSession: Send + Sync {
         None
     }
 
+    /// Dispatch a bounded, driver-verified read on this physical connection.
+    async fn preview_view_data(
+        &self,
+        _request: crate::view_preview::Request,
+    ) -> Result<crate::view_preview::Output> {
+        Err(crate::schema::unsupported())
+    }
+
     /// Read one bounded structure on the current physical session.
     async fn schema_snapshot(
         &self,
@@ -410,12 +418,41 @@ pub trait DriverSession: Send + Sync {
         Err(crate::schema::unsupported())
     }
 
-    /// Inspect the typed change without starting a DDL or changing session settings.
-    async fn schema_inspect(&self, _change: crate::ddl::Change) -> Result<crate::ddl::Inspection> {
+    /// Inspect the typed change and declare the guarantees of this physical session.
+    /// Inspection must not execute DDL or affect caller transactions.
+    async fn schema_inspect(
+        &self,
+        _change: crate::ddl::Change,
+    ) -> Result<crate::schema::ChangeInspection> {
         Err(crate::schema::unsupported())
     }
 
-    /// Execute server-compiled DDL with a native lock or equivalent native guard.
+    /// Compile exact SQL from the bounded structure and change evidence. Drivers
+    /// can override the shared managed-DDL compiler for their native grammar.
+    fn schema_compile(
+        &self,
+        change: &crate::ddl::Change,
+        observed: &crate::schema::Snapshot,
+        inspection: &crate::schema::ChangeInspection,
+    ) -> Result<crate::ddl::compiler::Compiled> {
+        use crate::ddl::{Action, compiler, view};
+
+        let syntax = self.ddl_syntax().ok_or_else(crate::schema::unsupported)?;
+        if compiler::check_inspection(change, &inspection.metadata, &syntax)?
+            != compiler::Effect::Apply
+        {
+            return Err(crate::schema::stale());
+        }
+        if matches!(change.action, Action::AlterView { .. }) {
+            view::compile_snapshot_alter(change, &syntax, observed)
+        } else {
+            compiler::compile(change, &syntax)
+        }
+    }
+
+    /// Execute immutable steps under their declared transaction and concurrency policy.
+    /// Revalidate the policy, session, permissions, identity and SQL before dispatch.
+    /// Optimistic protection allows external mutations after the last successful check.
     ///
     /// A returned error proves that no step was dispatched. After dispatch an
     /// uncertain effect must be returned as an unconfirmed receipt.

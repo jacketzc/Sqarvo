@@ -56,19 +56,67 @@ fn uuid(value: &str) -> Result<Uuid, Status> {
 
 #[tonic::async_trait]
 impl pb::schema_service_server::SchemaService for SchemaServiceImpl {
+    async fn preview_view_data(
+        &self,
+        request: Request<pb::PreviewViewDataRequest>,
+    ) -> Result<Response<pb::PreviewViewDataResponse>, Status> {
+        use sqarvo_driver_api::view_preview::State;
+        let input = request.into_inner();
+        let handle = self.session(&input.session_id).await?;
+        let output = self
+            .engine
+            .preview_view_data(handle, uuid(&input.request_id)?, input.catalog, input.sql)
+            .await
+            .map_err(to_status)?;
+        let state = match output.state {
+            State::Complete => pb::ViewPreviewState::Complete,
+            State::RowLimit => pb::ViewPreviewState::RowLimit,
+            State::ByteLimit => pb::ViewPreviewState::ByteLimit,
+            State::Cancelled => pb::ViewPreviewState::Cancelled,
+            State::TimedOut => pb::ViewPreviewState::TimedOut,
+        };
+        let result = pb::PreviewViewDataResponse {
+            result_meta: output
+                .columns
+                .map(|columns| crate::proto::common::v1::ResultSetMeta {
+                    columns: columns
+                        .iter()
+                        .map(super::mapping::column_to_proto)
+                        .collect(),
+                    read_only: true,
+                }),
+            rows: super::mapping::rows_to_proto(&output.rows)?,
+            state: state as i32,
+            source_tables: output.source_tables,
+        };
+        if result.encoded_len() > 2 * sqarvo_driver_api::view_preview::MAX_BYTES {
+            return Err(to_status(sqarvo_driver_api::view_preview::limit()));
+        }
+        Ok(Response::new(result))
+    }
+
+    async fn cancel_view_preview(
+        &self,
+        request: Request<pb::CancelViewPreviewRequest>,
+    ) -> Result<Response<crate::proto::common::v1::Empty>, Status> {
+        let input = request.into_inner();
+        let handle = self.session(&input.session_id).await?;
+        self.engine
+            .cancel_view_preview(&handle, uuid(&input.request_id)?)
+            .map_err(to_status)?;
+        Ok(Response::new(crate::proto::common::v1::Empty {}))
+    }
+
     async fn prepare_save(
         &self,
         request: Request<pb::PrepareSaveRequest>,
     ) -> Result<Response<pb::PrepareSaveResponse>, Status> {
         let session = self.session(&request.into_inner().session_id).await?;
-        let reconciled = self
-            .engine
-            .prepare_save(&session)
+        self.engine
+            .validate_save_session(&session)
             .await
             .map_err(to_status)?;
-        Ok(Response::new(pb::PrepareSaveResponse {
-            reconciled: reconciled.map(operation),
-        }))
+        Ok(Response::new(pb::PrepareSaveResponse::default()))
     }
 
     async fn get_field_capabilities(
@@ -217,39 +265,20 @@ impl pb::schema_service_server::SchemaService for SchemaServiceImpl {
 
     async fn inspect_recovery(
         &self,
-        request: Request<pb::GetOperationRequest>,
+        _request: Request<pb::GetOperationRequest>,
     ) -> Result<Response<pb::InspectRecoveryResponse>, Status> {
-        let request = request.into_inner();
-        let session = self.session(&request.session_id).await?;
-        let recovery = self
-            .engine
-            .inspect_recovery(&session, uuid(&request.operation_id)?)
-            .await
-            .map_err(to_status)?;
-        Ok(Response::new(pb::InspectRecoveryResponse {
-            recovery_token: recovery.token.to_string(),
-            operation: Some(operation(recovery.operation)),
-            evidence: recovery.evidence.into_iter().map(evidence).collect(),
-        }))
+        Err(Status::unimplemented(
+            "Historical recovery has been retired",
+        ))
     }
 
     async fn resolve_recovery(
         &self,
-        request: Request<pb::ResolveRecoveryRequest>,
+        _request: Request<pb::ResolveRecoveryRequest>,
     ) -> Result<Response<pb::SchemaOperation>, Status> {
-        let request = request.into_inner();
-        let session = self.session(&request.session_id).await?;
-        let result = self
-            .engine
-            .resolve(
-                &session,
-                uuid(&request.operation_id)?,
-                uuid(&request.recovery_token)?,
-                request.confirmed,
-            )
-            .await
-            .map_err(to_status)?;
-        Ok(Response::new(operation(result)))
+        Err(Status::unimplemented(
+            "Historical recovery has been retired",
+        ))
     }
 }
 
@@ -297,10 +326,17 @@ fn field_capabilities(capabilities: model::FieldCapabilities) -> pb::SchemaField
         values.iter().map(|value| (*value).to_owned()).collect()
     }
 
+    let mut structure_capabilities = strings(capabilities.structure);
+    if capabilities.view_preview {
+        structure_capabilities.push("view.preview".into());
+    }
+    if capabilities.view_preview_cancel {
+        structure_capabilities.push("view.preview.cancel".into());
+    }
     pb::SchemaFieldCapabilities {
         read_only: capabilities.read_only,
         editable_properties: strings(capabilities.properties),
-        structure_capabilities: strings(capabilities.structure),
+        structure_capabilities,
         types: capabilities
             .types
             .into_iter()
@@ -404,6 +440,7 @@ fn snapshot_response(
         dependencies: snapshot.dependencies.into_iter().map(dependency).collect(),
         options: snapshot.options.into_iter().collect(),
         native_definition: snapshot.native_definition,
+        view_query: snapshot.view_query,
         coverage: snapshot
             .coverage
             .into_iter()
@@ -461,6 +498,9 @@ fn draft_step(step: pb::SchemaDraftStep) -> Result<engine::DraftStep, Status> {
             unique: index.unique,
         },
         PbAction::DropIndex(index) => ddl::Action::DropIndex { index },
+        PbAction::CreateView(query) => ddl::Action::CreateView { query },
+        PbAction::AlterView(query) => ddl::Action::AlterView { query },
+        PbAction::DropView(_) => ddl::Action::DropView,
     };
     Ok(engine::DraftStep {
         snapshot: uuid(&step.snapshot_id)?,
@@ -515,13 +555,18 @@ fn draft_column(column: pb::SchemaDraftColumn) -> Result<ddl::Column, Status> {
 }
 
 fn preview_step(preview: engine::PreviewStep) -> pb::SchemaPlanStep {
+    use model::ConcurrencyProtection as Protection;
+    use pb::SchemaConcurrencyProtection as WireProtection;
+
     let (risk, impact) = match preview.step.change.action {
-        ddl::Action::CreateTable { .. } | ddl::Action::AddColumn { .. } => {
-            (pb::SchemaRisk::Additive, "adds_structure")
-        }
+        ddl::Action::CreateTable { .. }
+        | ddl::Action::AddColumn { .. }
+        | ddl::Action::CreateView { .. } => (pb::SchemaRisk::Additive, "adds_structure"),
         ddl::Action::DropColumn { .. } | ddl::Action::DropTable { .. } => {
             (pb::SchemaRisk::Destructive, "removes_stored_data")
         }
+        ddl::Action::DropView => (pb::SchemaRisk::Destructive, "removes_view"),
+        ddl::Action::AlterView { .. } => (pb::SchemaRisk::Structural, "changes_view_definition"),
         _ => (pb::SchemaRisk::Structural, "changes_identifiers_or_indexes"),
     };
     pb::SchemaPlanStep {
@@ -530,6 +575,13 @@ fn preview_step(preview: engine::PreviewStep) -> pb::SchemaPlanStep {
         sql: preview.step.sql,
         risk: risk as i32,
         impact: impact.to_owned(),
+        concurrency_protection: match preview.step.policy.protection {
+            Protection::Transaction => WireProtection::Transaction,
+            Protection::NativeLock => WireProtection::NativeLock,
+            Protection::Optimistic => WireProtection::Optimistic,
+            Protection::NativeConflict => WireProtection::NativeConflict,
+            Protection::Unsupported => WireProtection::Unsupported,
+        } as i32,
         dependencies: preview.dependencies.into_iter().map(dependency).collect(),
         affected_targets: preview.affected.into_iter().map(target).collect(),
     }

@@ -22,6 +22,9 @@ pub struct Compiled {
 
 /// Render and independently validate a single typed DDL statement.
 pub fn compile(change: &Change, syntax: &crate::ddl::Syntax) -> Result<Compiled> {
+    if change.action.is_view() {
+        return super::view::compile(change, syntax);
+    }
     let delimiter = syntax.delimiter;
     let (dialect, backslash): (&dyn sqlparser::dialect::Dialect, bool) = match delimiter {
         '"' if change.database == "main" => (&sqlparser::dialect::SQLiteDialect {}, false),
@@ -152,7 +155,7 @@ fn expected_statement(change: &Change, statement: &sqlparser::ast::Statement) ->
     }
 }
 
-fn ast_name(name: &sqlparser::ast::ObjectName, expected: &[&str]) -> bool {
+pub(super) fn ast_name(name: &sqlparser::ast::ObjectName, expected: &[&str]) -> bool {
     name.0.len() == expected.len()
         && name.0.iter().zip(expected).all(|(part, expected)| {
             part.as_ident()
@@ -329,6 +332,7 @@ fn render(
                 IndexScope::Table => format!("ALTER TABLE {qualified} DROP INDEX {index}"),
             }
         }
+        _ => return Err(unsupported("Unsupported table schema action")),
     };
     if sql.len() > 16 * 1024 {
         return Err(invalid("The generated DDL exceeds the size limit"));
@@ -406,6 +410,9 @@ pub fn check_inspection(
     syntax: &crate::ddl::Syntax,
 ) -> Result<Effect> {
     use crate::ddl::Table;
+    if change.action.is_view() {
+        return super::view::check_inspection(change, inspection);
+    }
     let unverified = || unsupported("Could not verify the DDL target schema or dependencies");
     let missing = || {
         Error::not_found(

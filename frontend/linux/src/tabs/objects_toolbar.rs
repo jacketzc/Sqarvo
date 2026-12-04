@@ -13,6 +13,7 @@ pub(super) struct ObjectsToolbar {
     pub(super) refresh: gtk::Button,
     pub(super) more: gtk::MenuButton,
     new_icon: gtk::Image,
+    new_caption: gtk::Label,
     new_content: gtk::Box,
     refresh_icon: gtk::Image,
     refresh_content: gtk::Box,
@@ -34,7 +35,8 @@ impl ObjectsToolbar {
         let new_icon = gtk::Image::new();
         let new_content = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         new_content.append(&new_icon);
-        new_content.append(&gtk::Label::new(Some(new_label)));
+        let new_caption = gtk::Label::new(Some(new_label));
+        new_content.append(&new_caption);
         let new_table = gtk::Button::builder().child(&new_content).build();
         new_table.update_property(&[gtk::accessible::Property::Label(new_label)]);
 
@@ -79,6 +81,7 @@ impl ObjectsToolbar {
             root,
             new_table,
             new_icon,
+            new_caption,
             new_content,
             refresh,
             more,
@@ -102,6 +105,16 @@ impl ObjectsToolbar {
         let (_, more) = icons::query_toolbar_icons(tier);
         self.more_icon.set_icon_name(Some(more));
         self.more_icon.set_pixel_size(metrics.icon_box);
+    }
+
+    pub(super) fn set_create_command(&self, command: Option<Command>) {
+        if let Some(command) = command {
+            let title = command.label();
+            self.new_caption.set_text(title);
+            self.new_table
+                .update_property(&[gtk::accessible::Property::Label(title)]);
+        }
+        self.new_table.set_visible(command.is_some());
     }
 
     pub(super) fn set_availability(&self, has_scope: bool, loading: bool, has_commands: bool) {

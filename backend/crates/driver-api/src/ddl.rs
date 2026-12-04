@@ -1,6 +1,7 @@
 //! Typed schema changes and shared compiler.
 
 pub mod compiler;
+pub mod view;
 
 use serde::{Deserialize, Serialize};
 
@@ -51,6 +52,17 @@ pub enum Action {
     DropIndex {
         index: String,
     },
+    // The MCP typed DDL input contract does not accept desktop view actions.
+    #[serde(skip_deserializing)]
+    CreateView {
+        query: String,
+    },
+    #[serde(skip_deserializing)]
+    AlterView {
+        query: String,
+    },
+    #[serde(skip_deserializing)]
+    DropView,
 }
 
 /// Normalized column definition. Table-level primary and unique constraints
@@ -148,6 +160,8 @@ pub type Dispatch = std::pin::Pin<Box<dyn std::future::Future<Output = Acknowled
 pub struct Inspection {
     /// Table metadata, absent if the target name is unused.
     pub table: Option<Table>,
+    /// View existence, supplied only when the driver verified a view target.
+    pub view_exists: Option<bool>,
     /// Whether the destination table or index name is occupied.
     pub destination_exists: bool,
     /// Whether the driver can establish the dependency boundary.
@@ -204,7 +218,30 @@ impl Action {
             Self::DropTable { .. } => "drop_table",
             Self::CreateIndex { .. } => "create_index",
             Self::DropIndex { .. } => "drop_index",
+            Self::CreateView { .. } => "create_view",
+            Self::AlterView { .. } => "alter_view",
+            Self::DropView => "drop_view",
         }
+    }
+
+    /// Whether this action addresses a view.
+    pub const fn is_view(&self) -> bool {
+        matches!(
+            self,
+            Self::CreateView { .. } | Self::AlterView { .. } | Self::DropView
+        )
+    }
+
+    /// Create a fresh object with the database's normal name-conflict semantics.
+    #[must_use]
+    pub const fn is_strict_create(&self) -> bool {
+        matches!(
+            self,
+            Self::CreateTable {
+                if_not_exists: false,
+                ..
+            } | Self::CreateView { .. }
+        )
     }
 
     /// Index affected by the action, if any.

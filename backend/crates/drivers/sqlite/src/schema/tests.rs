@@ -50,12 +50,13 @@ async fn plan(session: &SqliteSession, table: &str, action: Action) -> Step {
     let syntax = session.ddl_syntax().unwrap();
     let inspection = session.schema_inspect(change.clone()).await.unwrap();
     assert!(matches!(
-        check_inspection(&change, &inspection, &syntax).unwrap(),
+        check_inspection(&change, &inspection.metadata, &syntax).unwrap(),
         Effect::Apply
     ));
     let sql = compile(&change, &syntax).unwrap().sql;
     Step {
         guard: original.guard().unwrap(),
+        policy: inspection.policy,
         target: original.target,
         change,
         sql,
@@ -685,5 +686,469 @@ async fn schema_read_rejects_oversize_instead_of_returning_truncated_structure()
             .unwrap_err()
             .code(),
         ErrorCode::SCHEMA_LIMIT
+    );
+}
+
+fn view_target(name: &str) -> SchemaTarget {
+    SchemaTarget {
+        kind: SchemaKind::View,
+        ..target(name)
+    }
+}
+
+#[cfg(unix)]
+async fn alter_view_plan(session: &SqliteSession, name: &str, query: &str) -> Step {
+    let original = session.schema_snapshot(view_target(name)).await.unwrap();
+    assert_eq!(original.actions["alter_view"], Availability::Available);
+    let change = Change {
+        database: original.target.catalog.clone(),
+        table: original.target.name.clone(),
+        action: Action::AlterView {
+            query: query.into(),
+        },
+    };
+    let syntax = session.ddl_syntax().unwrap();
+    let inspection = session.schema_inspect(change.clone()).await.unwrap();
+    assert!(matches!(
+        check_inspection(&change, &inspection.metadata, &syntax).unwrap(),
+        Effect::Apply
+    ));
+    let sql = sqarvo_driver_api::ddl::view::compile_alter(
+        &change,
+        &syntax,
+        original.native_definition.as_deref().unwrap(),
+    )
+    .unwrap()
+    .sql;
+    Step {
+        guard: original.guard().unwrap(),
+        policy: inspection.policy,
+        target: original.target,
+        change,
+        sql,
+    }
+}
+
+#[cfg(unix)]
+fn view_ddl(observer: &Connection, name: &str) -> String {
+    observer
+        .query_row(
+            "SELECT sql FROM main.sqlite_schema WHERE type = 'view' AND name = ?",
+            [name],
+            |row| row.get(0),
+        )
+        .unwrap()
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn alter_view_preserves_explicit_columns_and_reads_new_rows() {
+    let (_directory, observer, session) = fixture(
+        r#"
+        CREATE TABLE source(id INTEGER PRIMARY KEY);
+        INSERT INTO source VALUES (7), (17);
+        CREATE VIEW "Report View" ("Output ID") AS SELECT id FROM source WHERE id = 7;
+        "#,
+        false,
+    )
+    .await;
+    let query = "SELECT id * 2 FROM source WHERE id = 17";
+    let before = session
+        .schema_snapshot(view_target("Report View"))
+        .await
+        .unwrap()
+        .identity_evidence()
+        .unwrap();
+    let plan = sqarvo_driver_testkit::schema_policy_is_enforced(
+        &session,
+        view_target("Report View"),
+        Action::AlterView {
+            query: query.into(),
+        },
+        EXECUTION_POLICY,
+    )
+    .await
+    .unwrap();
+    assert!(
+        plan.sql
+            .starts_with("DROP VIEW \"main\".\"Report View\";\nCREATE VIEW ")
+    );
+    let row = || {
+        observer
+            .query_row(r#"SELECT "Output ID" FROM "Report View""#, [], |row| {
+                row.get::<_, i64>(0)
+            })
+            .unwrap()
+    };
+    assert_eq!(row(), 7);
+    let marker = session.schema_recovery_marker().await.unwrap();
+    let execution = session.schema_apply(vec![plan], marker).await.unwrap();
+    assert_eq!(execution.outcome, Outcome::Succeeded);
+    assert_eq!(execution.steps[0].state, StepState::Confirmed);
+    assert_eq!(row(), 34);
+
+    let readback = session
+        .schema_snapshot(view_target("Report View"))
+        .await
+        .unwrap();
+    assert_eq!(readback.view_query.as_deref(), Some(query));
+    assert_eq!(readback.columns[0].name, "Output ID");
+    assert_eq!(readback.actions["alter_view"], Availability::Available);
+    assert_ne!(
+        readback.identity_evidence().as_deref(),
+        Some(before.as_str())
+    );
+    let native = view_ddl(&observer, "Report View");
+    assert_eq!(readback.native_definition.as_deref(), Some(native.as_str()));
+    assert!(native.contains(r#"("Output ID")"#));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn rejected_view_resolution_and_blocked_commit_restore_exact_sqlite_definition() {
+    let (_directory, observer, session) =
+        fixture("CREATE VIEW report(value) AS SELECT 7;", false).await;
+    let original = view_ddl(&observer, "report");
+    let marker = session.schema_recovery_marker().await.unwrap();
+    let bad_plan = alter_view_plan(&session, "report", "SELECT id FROM missing").await;
+    let execution = session
+        .schema_apply(vec![bad_plan], marker.clone())
+        .await
+        .unwrap();
+    assert_eq!(execution.outcome, Outcome::Failed);
+    assert_eq!(execution.steps[0].state, StepState::RolledBack);
+    assert_eq!(
+        execution.steps[0].error.as_deref(),
+        Some("schema.statement_rejected")
+    );
+    assert_eq!(view_ddl(&observer, "report"), original);
+
+    raw(&session, "PRAGMA busy_timeout = 0").await;
+    let blocked_commit = alter_view_plan(&session, "report", "SELECT 9").await;
+    observer.execute_batch("BEGIN DEFERRED").unwrap();
+    assert_eq!(view_ddl(&observer, "report"), original);
+    let execution = session
+        .schema_apply(vec![blocked_commit], marker.clone())
+        .await
+        .unwrap();
+    assert_eq!(execution.outcome, Outcome::Failed);
+    assert_eq!(execution.steps[0].state, StepState::RolledBack);
+    assert_eq!(
+        execution.steps[0].error.as_deref(),
+        Some(crate::error::SQLITE_BUSY.as_str())
+    );
+    observer.execute_batch("ROLLBACK").unwrap();
+    assert_eq!(view_ddl(&observer, "report"), original);
+    assert_eq!(
+        session.session_context().await.unwrap().transaction_open,
+        Some(false)
+    );
+    let fresh = alter_view_plan(&session, "report", "SELECT 9").await;
+    let execution = session.schema_apply(vec![fresh], marker).await.unwrap();
+    assert_eq!(execution.outcome, Outcome::Succeeded);
+    assert_eq!(
+        observer
+            .query_row("SELECT value FROM report", [], |row| row.get::<_, i64>(0))
+            .unwrap(),
+        9
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn concurrent_view_dependencies_and_recreated_identity_preclude_alteration() {
+    let (_directory, observer, session) = fixture(
+        "CREATE TABLE source(id); INSERT INTO source VALUES (7);
+         CREATE VIEW report AS SELECT id FROM source;",
+        false,
+    )
+    .await;
+    let original = view_ddl(&observer, "report");
+    let marker = session.schema_recovery_marker().await.unwrap();
+    let plan = alter_view_plan(&session, "report", "SELECT 9 AS id").await;
+    observer
+        .execute_batch("CREATE VIEW dependent AS SELECT id FROM main.[report]")
+        .unwrap();
+    assert_eq!(
+        session
+            .schema_apply(vec![plan], marker.clone())
+            .await
+            .unwrap_err()
+            .code(),
+        ErrorCode::SCHEMA_STALE
+    );
+    let dependent = session
+        .schema_snapshot(view_target("report"))
+        .await
+        .unwrap();
+    assert_eq!(dependent.actions["alter_view"], Availability::Unknown);
+    assert_eq!(dependent.options["alter_view_reason"], "dependencies");
+    assert_eq!(view_ddl(&observer, "report"), original);
+    assert_eq!(
+        observer
+            .query_row("SELECT id FROM dependent", [], |row| row.get::<_, i64>(0))
+            .unwrap(),
+        7
+    );
+    observer.execute_batch("DROP VIEW dependent").unwrap();
+
+    let plan = alter_view_plan(&session, "report", "SELECT 9 AS id").await;
+    observer
+        .execute_batch(&format!("DROP VIEW report; {original};"))
+        .unwrap();
+    assert_eq!(
+        session
+            .schema_apply(vec![plan], marker)
+            .await
+            .unwrap_err()
+            .code(),
+        ErrorCode::SCHEMA_STALE
+    );
+    assert_eq!(view_ddl(&observer, "report"), original);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn sqlite_alter_refuses_trigger_dependencies_and_read_only_sessions() {
+    let (directory, observer, session) = fixture(
+        "CREATE TABLE source(id); INSERT INTO source VALUES (7);
+         CREATE VIEW report AS SELECT id FROM source;",
+        false,
+    )
+    .await;
+    let original = view_ddl(&observer, "report");
+    let marker = session.schema_recovery_marker().await.unwrap();
+    let plan = alter_view_plan(&session, "report", "SELECT 9 AS id").await;
+    let installed = "CREATE TRIGGER relay INSTEAD OF UPDATE ON report
+            BEGIN UPDATE source SET id = NEW.id WHERE id = OLD.id; END";
+    observer.execute_batch(installed).unwrap();
+    let current = session
+        .schema_snapshot(view_target("report"))
+        .await
+        .unwrap();
+    assert_eq!(current.actions["alter_view"], Availability::Unknown);
+    assert_eq!(current.options["alter_view_reason"], "dependencies");
+    assert_eq!(
+        session
+            .schema_apply(vec![plan], marker)
+            .await
+            .unwrap_err()
+            .code(),
+        ErrorCode::SCHEMA_STALE
+    );
+    assert_eq!(view_ddl(&observer, "report"), original);
+    assert_eq!(
+        observer
+            .query_row(
+                "SELECT sql FROM sqlite_schema WHERE type = 'trigger' AND name = 'relay'",
+                [],
+                |row| row.get::<_, String>(0),
+            )
+            .unwrap(),
+        installed
+    );
+    observer.execute_batch("UPDATE report SET id = 17").unwrap();
+    assert_eq!(
+        observer
+            .query_row("SELECT id FROM report", [], |row| row.get::<_, i64>(0))
+            .unwrap(),
+        17
+    );
+    observer.execute_batch("DROP TRIGGER relay").unwrap();
+    raw(
+        &session,
+        "CREATE TEMP TRIGGER shadow INSTEAD OF UPDATE ON main.report BEGIN SELECT 1; END",
+    )
+    .await;
+    let temp = session
+        .schema_snapshot(view_target("report"))
+        .await
+        .unwrap();
+    assert_eq!(temp.options["alter_view_reason"], "dependencies");
+
+    let readonly = SqliteSession::connect(
+        directory
+            .path()
+            .join("schema.sqlite")
+            .to_str()
+            .unwrap()
+            .into(),
+        true,
+    )
+    .await
+    .unwrap();
+    let view = readonly
+        .schema_snapshot(view_target("report"))
+        .await
+        .unwrap();
+    assert_eq!(view.actions["alter_view"], Availability::PermissionDenied);
+    assert_eq!(view.actions["preview_view"], Availability::Available);
+    assert_eq!(
+        readonly
+            .schema_inspect(Change {
+                database: MAIN_DATABASE.into(),
+                table: "report".into(),
+                action: Action::AlterView {
+                    query: "SELECT 99".into(),
+                },
+            })
+            .await
+            .err()
+            .unwrap()
+            .category(),
+        ErrorCategory::PermissionDenied,
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn sqlite_alter_preserves_projection_used_by_peer_temp_trigger() {
+    let (_directory, observer, session) = fixture(
+        "CREATE TABLE source(id, label); INSERT INTO source VALUES (7, 'x');
+         CREATE VIEW report AS SELECT id AS published, label FROM source;",
+        false,
+    )
+    .await;
+    let original = view_ddl(&observer, "report");
+    observer
+        .execute_batch(
+            "CREATE TEMP TRIGGER relay INSTEAD OF UPDATE ON main.report
+             BEGIN UPDATE source SET id = NEW.published; END",
+        )
+        .unwrap();
+    let marker = session.schema_recovery_marker().await.unwrap();
+    for invalid in [
+        "SELECT id AS renamed, label FROM source",
+        "SELECT label, id AS published FROM source",
+    ] {
+        let plan = alter_view_plan(&session, "report", invalid).await;
+        let execution = session
+            .schema_apply(vec![plan], marker.clone())
+            .await
+            .unwrap();
+        assert_eq!(execution.outcome, Outcome::Failed);
+        assert_eq!(execution.steps[0].state, StepState::RolledBack);
+        assert_eq!(
+            execution.steps[0].error.as_deref(),
+            Some("schema.view_projection_changed")
+        );
+        assert_eq!(view_ddl(&observer, "report"), original);
+    }
+
+    let query = "SELECT id * 2 AS published, label FROM source";
+    let mut tampered = alter_view_plan(&session, "report", query).await;
+    tampered.sql.push_str("; DROP TABLE main.source");
+    let rejected = session
+        .schema_apply(vec![tampered], marker.clone())
+        .await
+        .unwrap();
+    assert_eq!(rejected.outcome, Outcome::Failed);
+    assert_eq!(rejected.steps[0].state, StepState::Rejected);
+    assert_eq!(view_ddl(&observer, "report"), original);
+
+    let correct = alter_view_plan(&session, "report", query).await;
+    let execution = session.schema_apply(vec![correct], marker).await.unwrap();
+    assert_eq!(execution.outcome, Outcome::Succeeded);
+    observer
+        .execute_batch("UPDATE report SET published = 11")
+        .unwrap();
+    assert_eq!(
+        observer
+            .query_row("SELECT published FROM report", [], |row| row
+                .get::<_, i64>(0))
+            .unwrap(),
+        22
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn sqlite_alter_detects_dependencies_with_unicode_and_quoted_spelling() {
+    let (_directory, observer, session) = fixture(
+        r#"CREATE VIEW "R报告""页" AS SELECT 7 AS value;
+           CREATE VIEW "R清单`页" AS SELECT 9 AS value;"#,
+        false,
+    )
+    .await;
+    for (name, reference) in [
+        (r#"R报告"页"#, r#""r报告""页""#),
+        ("R清单`页", "`r清单``页`"),
+    ] {
+        alter_view_plan(&session, name, "SELECT 11 AS value").await;
+        observer
+            .execute_batch(&format!(
+                "CREATE VIEW dependent AS SELECT value FROM main.{reference}"
+            ))
+            .unwrap();
+        let snapshot = session.schema_snapshot(view_target(name)).await.unwrap();
+        assert_eq!(snapshot.options["alter_view_reason"], "dependencies");
+        assert_eq!(snapshot.actions["alter_view"], Availability::Unknown);
+        observer.execute_batch("DROP VIEW dependent").unwrap();
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn sqlite_alter_distinguishes_unrelated_fts_from_external_content_dependency() {
+    let (_directory, observer, session) = fixture(
+        "CREATE TABLE source(id INTEGER PRIMARY KEY, body);
+         INSERT INTO source VALUES (7, 'alpha');
+         CREATE VIEW report AS SELECT id, body FROM source;
+         create virtual\n table unrelated using fts5(body);",
+        false,
+    )
+    .await;
+    let marker = session.schema_recovery_marker().await.unwrap();
+    let allowed = alter_view_plan(
+        &session,
+        "report",
+        "SELECT id, body FROM source WHERE id >= 7",
+    )
+    .await;
+    assert_eq!(
+        session
+            .schema_apply(vec![allowed], marker.clone())
+            .await
+            .unwrap()
+            .outcome,
+        Outcome::Succeeded,
+    );
+    let original = view_ddl(&observer, "report");
+    let plan = alter_view_plan(
+        &session,
+        "report",
+        "SELECT id, upper(body) AS body FROM source",
+    )
+    .await;
+    observer
+        .execute_batch(
+            "CREATE VIRTUAL TABLE search USING fts5(body, content='report', content_rowid='id');
+             INSERT INTO search(search) VALUES('rebuild');",
+        )
+        .unwrap();
+    let snapshot = session
+        .schema_snapshot(view_target("report"))
+        .await
+        .unwrap();
+    assert_eq!(snapshot.options["alter_view_reason"], "dependencies");
+    assert_eq!(snapshot.actions["alter_view"], Availability::Unknown);
+    assert_eq!(
+        session
+            .schema_apply(vec![plan], marker)
+            .await
+            .unwrap_err()
+            .code(),
+        ErrorCode::SCHEMA_STALE
+    );
+    assert_eq!(view_ddl(&observer, "report"), original);
+    assert_eq!(
+        observer
+            .query_row(
+                "SELECT body FROM search WHERE search MATCH 'alpha'",
+                [],
+                |row| { row.get::<_, String>(0) }
+            )
+            .unwrap(),
+        "alpha"
     );
 }

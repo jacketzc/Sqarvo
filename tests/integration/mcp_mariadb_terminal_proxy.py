@@ -5,9 +5,9 @@ Only the terminal command names and connection closure are logged.
 
 With --ddl, forward from loopback 53431 to 53429 and close the socket
 after the server acknowledges one of the synthetic CREATE TABLE or ALTER TABLE
-commands selected below.
+commands selected below, or after the selected S30 CREATE VIEW.
 
-For ddl_readback_failure the proxy forwards the real CREATE acknowledgment
+For ddl_readback_failure and ddl_view_readback_failure the proxy forwards the real CREATE acknowledgment
 before closing the session. The client can observe the commit but cannot read
 back the new structure over that session.
 """
@@ -69,6 +69,17 @@ async def relay(incoming, client):
                 ):
                     held = 'DDL'
                     print('forwarded synthetic ALTER DDL', flush=True)
+                elif payload.startswith(
+                    b'\x03CREATE SQL SECURITY INVOKER VIEW `s30_schema_rpc`.`view_ack_unknown` AS\n'
+                ):
+                    held = 'DDL'
+                    print('forwarded synthetic CREATE VIEW', flush=True)
+                elif payload == (
+                    b'\x03CREATE SQL SECURITY INVOKER VIEW `s29_recovery`.`ddl_view_readback_failure` AS\n'
+                    b'SELECT 7 AS `observed_value`'
+                ):
+                    held = 'DDL_READBACK'
+                    print('forwarded synthetic CREATE VIEW before readback loss', flush=True)
             elif payload in (b'\x03COMMIT', b'\x03ROLLBACK'):
                 held = payload[1:].decode()
                 print(f'forwarded {held}', flush=True)

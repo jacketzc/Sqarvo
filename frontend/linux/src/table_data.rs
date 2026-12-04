@@ -1138,6 +1138,8 @@ pub(crate) fn same_value(left: &ColumnValue, right: &ColumnValue) -> bool {
 pub enum ReadOnlyCause {
     /// 表没有主键：无稳定排序、无法稳定定位行。
     NoPrimaryKey,
+    /// 视图数据页不支持直接编辑行。
+    View,
     /// 驱动未声明行编辑能力。
     DriverUnsupported,
     /// 连接以只读方式打开：写入一定被数据库拒绝。
@@ -1168,6 +1170,7 @@ impl ReadOnlyCause {
     pub fn headline(self) -> &'static str {
         match self {
             Self::NoPrimaryKey => l10n::t("data_page.ro_no_pk_head"),
+            Self::View => l10n::t("data_page.ro_view_head"),
             Self::DriverUnsupported => l10n::t("data_page.ro_driver_head"),
             Self::ConnectionReadOnly => l10n::t("data_page.ro_conn_head"),
             Self::ReadOnlyTransaction => l10n::t("data_page.ro_txn_head"),
@@ -1179,6 +1182,7 @@ impl ReadOnlyCause {
     pub fn explanation(self) -> &'static str {
         match self {
             Self::NoPrimaryKey => l10n::t("data_page.ro_no_pk_expl"),
+            Self::View => l10n::t("data_page.ro_view_expl"),
             Self::DriverUnsupported => l10n::t("data_page.ro_driver_expl"),
             Self::ConnectionReadOnly => l10n::t("data_page.ro_conn_expl"),
             Self::ReadOnlyTransaction => l10n::t("data_page.ro_txn_expl"),
@@ -1192,8 +1196,9 @@ impl ReadOnlyCause {
         match self {
             Self::NoPrimaryKey => "table_data.no_primary_key",
             Self::DriverUnsupported => "capability.unsupported",
-            Self::ConnectionReadOnly => "table_data.read_only",
-            Self::ReadOnlyTransaction => "table_data.read_only",
+            Self::View | Self::ConnectionReadOnly | Self::ReadOnlyTransaction => {
+                "table_data.read_only"
+            }
         }
     }
 
@@ -2453,6 +2458,7 @@ mod tests {
     fn read_only_reasons_explain_why() {
         for cause in [
             ReadOnlyCause::NoPrimaryKey,
+            ReadOnlyCause::View,
             ReadOnlyCause::DriverUnsupported,
             ReadOnlyCause::ConnectionReadOnly,
             ReadOnlyCause::ReadOnlyTransaction,

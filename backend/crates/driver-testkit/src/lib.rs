@@ -43,6 +43,8 @@
 //!   [`switching_catalog_moves_unqualified_statements`]）：`session_context()` 报的是服务端
 //!   真值而不是连接配置；声明 `session_catalog_switch` 的驱动切库后，未限定表名的语句必须
 //!   落到目标库；未声明的驱动必须以 `Unsupported` 显式拒绝切库。
+//! - 结构执行策略不变量（[`schema_policy_is_enforced`]）：可用的类型化变更采用驱动声明的原子性和
+//!   并发保护，伪造任一保证时在派发前拒绝，目标结构保持原样。
 //!
 //! 真实驱动接入时，在集成测试中构造会话并调用 `smoke` 与上述五项检查，再补充该驱动
 //! 特有的类型往返测试。检查失败一律返回 **`INTERNAL`** 错误（文案说明违反了哪条不变量），
@@ -55,9 +57,11 @@
 
 mod browse;
 mod catalog;
+mod schema;
 
 pub use browse::{BrowseFixture, BrowseTable, browse_invariants};
 pub use catalog::{CatalogTable, catalog_scoping_is_session_independent};
+pub use schema::schema_policy_is_enforced;
 
 use std::collections::VecDeque;
 use std::sync::Mutex;

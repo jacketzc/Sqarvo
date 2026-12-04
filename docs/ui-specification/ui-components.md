@@ -7,7 +7,7 @@
 
 前端状态（源：[frontend/platforms.toml](../../frontend/platforms.toml)）：Linux Active、Windows Rewriting、macOS Planned。同步列仅显示 Active 平台。
 
-共 288 个组件 / 12 个功能区。同步列：`done` 已实现并按本规范核对过，
+共 293 个组件 / 13 个功能区。同步列：`done` 已实现并按本规范核对过，
 `partial` 部分实现（差异见组件明细的「平台」），`—` 未实现，`na` 该平台不做，
 `blocked` 平台能力做不到；`已清` / `待清` 只用于退役组件，是该端「代码删了 / 界面隐藏了」
 与「还留着」的清理进度（见文末「待清理」）。旧平台的实现描述仅供历史参考。
@@ -306,8 +306,8 @@ kind `container` · status `active` · parent `data_page`
 
 - 样式：槽位 `workspace.content`；尺寸 `row_height_data`、`gap_sm`；颜色 `sqarvo_brand_soft`、`sqarvo_brand_on_soft`
 - 无障碍：可访问名「表状态徽标」
-- 同步：Linux done（§5.1 表头上方徽标行 / §5.6 权限不足；update_badges + show_failure）
-- 实现备注：六类徽标：只读 / 无主键 / 视图（写种类名）/ 无权限 / 未统计 / 驱动不支持排序筛选；每枚带解释性 tooltip，有任意一枚时整行可见。不随状态变化消失：用户不用去看禁用的按钮猜为什么不能编辑。「无权限」在读取或提交返回 permission 类错误码时置上，不只靠一句状态行。
+- 同步：Linux done（§5.1 表头上方徽标行 / §5.6 权限不足；update_badges + show_failure。隔离 test_open_view_data_explains_why_rows_are_read_only 验证真实 SQLite 视图没有无主键徽标。）
+- 实现备注：六类徽标：只读 / 无主键 / 视图（写种类名）/ 无权限 / 未统计 / 驱动不支持排序筛选；每枚带解释性 tooltip，有任意一枚时整行可见。「无主键」徽标用于无主键表。视图和物化视图使用对象类型徽标。不随状态变化消失：用户不用去看禁用的按钮猜为什么不能编辑。「无权限」在读取或提交返回 permission 类错误码时置上，不只靠一句状态行。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
@@ -321,8 +321,8 @@ kind `container` · status `active` · parent `data_page`
 - 样式：槽位 `workspace.content`；尺寸 `table_grid_row_height`、`table_grid_header_height`、`table_grid_row_number_width`、`table_grid_column_min`、`table_grid_column_max`、`table_grid_line`、`table_grid_inset`；颜色 `theme_bg_color`、`theme_fg_color`、`sqarvo_data_grid_line`
 - 无障碍：可访问名「数据网格」
 - 原生控件：gtk:GtkColumnView + GtkMultiSelection + GListModel
-- 同步：Linux done（隔离 test_25_data_page_clipboard.py 验证网格 Ctrl+C/V、Shift+F10、Esc 与整批暂存后原生焦点和单次 Ctrl+Z。test_23_data_page_selection.py 验证选区、拖动、翻页、详情与双标签。）
-- 实现备注：原生单行表头、普通行号首列、虚拟化数据行。横纵分隔线用弱主题 token，网格独立度量。各表工作区独立持有 None / Cells / Rows、焦点和 Shift 锚点。选中目标绑定当前会话、表、页代次、稳定行列身份；原生 GtkMultiSelection 只呈现整行选择。工厂重绑恢复当前格状态。成功替换数据页、换表或断连时清除旧目标。列显隐变动使 Cells 失效，仍有效的 Rows 保留。已加载的无主键行与本地新行均有独立的页内身份，写入资格由草稿与原有写入保护决定。首载与双击列边界均按当前完整加载页的表头与单元格呈现文本、内距测量，在 table_grid_column_min 和 table_grid_column_max 内取值。拖动可以超过自动宽度上限。拖动和双击设置的用户宽度在翻页、排序、筛选、刷新和列显隐时保留。表身份或列定义变化时重建。切档从用户设定的原始档位换算。横向滚动条常驻可见（关掉 overlay 自动淡出），宽表只横向滚动、不挤压右侧信息面板；窗口最大化后横向滚动位置回到第一列。滚动到底**不**自动取下一页（与 offset 分页互斥），翻页只由状态栏分页器驱动。页码与总数只在状态栏分页器出现一次（status_bar.row1.pager / .summary）：三态是「共 N 行」/「约 N 行」（估计值必须带「约」）/「共 ? 行」（总数未知或计数超时写问号，不编造数字；Linux 未知时只写页码，Windows 写「共 ? 行」）；计数超预算时写「未统计（超出计数预算）」并出现「未统计」徽标。每页 500 行（TABLE_PAGE_SIZE，实际 page_size 随第一页返回）；翻页 = 整页替换 + 回到顶部。刷新（状态栏 ⟳ / 表菜单）走**同一条** dirty_guard：有脏行 / 标删 / 新行时被拒绝并说明原因，按钮禁用时 tooltip 附同一句——数据页只给谓词与文案，按钮本身在 status_bar。末页需要总页数：总数未知时 can_last = false（按钮禁用），点了也不发请求，状态行写「<动作>不可用（没有对应页）」；驱动不声明 totals 与非精确计数同一写法（不显示总数）。新行占位行是**网格里的最后一行**（行号列写 +，行号 0 = 尚未落库）：提交成功后按返回的主键定位再赋真实行号；整批全部省略时提交即 INSERT DEFAULT VALUES（自增 / 默认值列由数据库填）。空表、筛选无结果和深页返回空结果时照常显示表头，并分别提示「没有数据行」「没有匹配的数据行」或带 offset 的空页。新增草稿出现时收起提示。读取错误和断连沿用真实状态。
+- 同步：Linux done（隔离 test_25_data_page_clipboard.py 验证网格 Ctrl+C/V、Shift+F10、Esc 与整批暂存后原生焦点和单次 Ctrl+Z。test_23_data_page_selection.py 验证选区、拖动、翻页、详情与双标签。 S30 test_45_structure_linkage.py 核对脚本部分执行、脏草稿保护、已确认改名复用标签和删除留存失效标签。）
+- 实现备注：原生单行表头、普通行号首列、虚拟化数据行。横纵分隔线用弱主题 token，网格独立度量。各表工作区独立持有 None / Cells / Rows、焦点和 Shift 锚点。选中目标绑定当前会话、表、页代次、稳定行列身份；原生 GtkMultiSelection 只呈现整行选择。工厂重绑恢复当前格状态。成功替换数据页、换表或断连时清除旧目标。列显隐变动使 Cells 失效，仍有效的 Rows 保留。已加载的无主键行与本地新行均有独立的页内身份，写入资格由草稿与原有写入保护决定。精确结构变更使旧列与主键证据失效。干净页重新读取，含未提交草稿的页保留原数据并停止写入。已确认改名迁移原数据标签，已确认删除保留失效标签及其草稿。首载与双击列边界均按当前完整加载页的表头与单元格呈现文本、内距测量，在 table_grid_column_min 和 table_grid_column_max 内取值。拖动可以超过自动宽度上限。拖动和双击设置的用户宽度在翻页、排序、筛选、刷新和列显隐时保留。表身份或列定义变化时重建。切档从用户设定的原始档位换算。横向滚动条常驻可见（关掉 overlay 自动淡出），宽表只横向滚动、不挤压右侧信息面板；窗口最大化后横向滚动位置回到第一列。滚动到底**不**自动取下一页（与 offset 分页互斥），翻页只由状态栏分页器驱动。页码与总数只在状态栏分页器出现一次（status_bar.row1.pager / .summary）：三态是「共 N 行」/「约 N 行」（估计值必须带「约」）/「共 ? 行」（总数未知或计数超时写问号，不编造数字；Linux 未知时只写页码，Windows 写「共 ? 行」）；计数超预算时写「未统计（超出计数预算）」并出现「未统计」徽标。每页 500 行（TABLE_PAGE_SIZE，实际 page_size 随第一页返回）；翻页 = 整页替换 + 回到顶部。刷新（状态栏 ⟳ / 表菜单）走**同一条** dirty_guard：有脏行 / 标删 / 新行时被拒绝并说明原因，按钮禁用时 tooltip 附同一句——数据页只给谓词与文案，按钮本身在 status_bar。末页需要总页数：总数未知时 can_last = false（按钮禁用），点了也不发请求，状态行写「<动作>不可用（没有对应页）」；驱动不声明 totals 与非精确计数同一写法（不显示总数）。新行占位行是**网格里的最后一行**（行号列写 +，行号 0 = 尚未落库）：提交成功后按返回的主键定位再赋真实行号；整批全部省略时提交即 INSERT DEFAULT VALUES（自增 / 默认值列由数据库填）。空表、筛选无结果和深页返回空结果时照常显示表头，并分别提示「没有数据行」「没有匹配的数据行」或带 offset 的空页。新增草稿出现时收起提示。读取错误和断连沿用真实状态。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
@@ -640,8 +640,8 @@ kind `control` · status `active` · parent `data_page`
 
 - 样式：槽位 `workspace.content`；颜色 `warning_color`、`sqarvo_brand_soft`、`sqarvo_brand_on_soft`
 - 无障碍：可访问名「数据页横幅」
-- 同步：Linux done（隔离 test_losing_workspace_session_preserves_unconfirmed_input 实际终止合成伴生进程后核对横幅、原输入及独立 SQLite 零写入。）
-- 实现备注：只读横幅常驻（直到刷新事务状态）：正文是「<标题>：<解释>」，例如「只读：该表没有主键：无主键表只有无稳定排序的浏览顺序，无法稳定定位行，因此不能编辑…」。断连横幅写明「未提交的 N 行变更已丢弃；数据库事务已由后端强制回滚」（无脏行时省略中间一句），已加载数据**保留**为只读。仅后端失效 / 断连横幅带一枚「重启 Sqarvo」按钮（重启确认属 shell 区）；插入回滚、单批钳制、只读、行已删除等普通失败只给一次性说明，不提供重启按钮——重启后端并不能解决这些失败。横幅不替代徽标行与状态行：三者同时在，各自说明不同的层级（原因 / 能力 / 这一刻的动作结果）。
+- 同步：Linux done（隔离 test_losing_workspace_session_preserves_unconfirmed_input 实际终止合成伴生进程后核对横幅、原输入及独立 SQLite 零写入。test_open_view_data_explains_why_rows_are_read_only 验证真实 SQLite 视图数据、视图专用原因及提交禁用。）
+- 实现备注：只读横幅常驻（直到刷新事务状态）：正文是「<标题>：<解释>」，例如「只读：该表没有主键：无主键表只有无稳定排序的浏览顺序，无法稳定定位行，因此不能编辑…」。浏览回执对视图给出无主键原因时，横幅为「只读：视图数据」，说明数据来自查询定义，可浏览和复制，不能在此数据页直接编辑行。断连横幅写明「未提交的 N 行变更已丢弃；数据库事务已由后端强制回滚」（无脏行时省略中间一句），已加载数据**保留**为只读。仅后端失效 / 断连横幅带一枚「重启 Sqarvo」按钮（重启确认属 shell 区）；插入回滚、单批钳制、只读、行已删除等普通失败只给一次性说明，不提供重启按钮——重启后端并不能解决这些失败。横幅不替代徽标行与状态行：三者同时在，各自说明不同的层级（原因 / 能力 / 这一刻的动作结果）。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
@@ -1498,12 +1498,12 @@ kind `container` · status `active` · parent `inspector.object.info`
 
 - 样式：槽位 `inspector`
 - 无障碍：可访问名「触发器 DDL」
-- 原生控件：gtk:GtkStack + GtkTextView
-- 同步：Linux done（SQLite 与 MariaDB 真值：test_14_inspector_no_cache.py、s25_mariadb_objects_probe.py。）
+- 原生控件：gtk:GtkStack + GtkSourceView
+- 同步：Linux done（隔离用例 test_14_inspector_no_cache.py 验证复用只读面板中的真实触发器原文、复制、隔离及重试。）
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| load | 已明确请求当前 SQLite 或 MariaDB 触发器的 DDL | 复用 DDL 面板显示数据库原文和所属触发器。切换对象或离开正文使在途结果失效。 | `src/ddl.rs::DdlPanel::show_trigger` |
+| load | 已明确请求当前 SQLite 或 MariaDB 触发器的 DDL | 复用具有公共只读 SQL 编辑器的 DDL 面板显示数据库原文和所属触发器。切换对象或离开正文使在途结果失效。 | `src/ddl.rs::DdlPanel::show_trigger` |
 
 ### `inspector.object.info.trigger_ddl.copy` 复制触发器 DDL
 
@@ -1586,15 +1586,16 @@ kind `control` · status `active` · parent `inspector.object.info`
 kind `container` · status `active` · parent `inspector.object`
 
 - 样式：槽位 `inspector`；尺寸 `font_panel`、`gap_md`、`gap_lg`、`gap_none`
-- 原生控件：gtk:GtkTextView
+- 无障碍：可访问名「DDL 原文」
+- 原生控件：gtk:GtkSourceView（公共只读 SQL 编辑器）
 - 平台差异：Linux：Linux 侧不单独设等宽字族：§5 要求 DDL 正文与表信息同字体同字号，正文走 .sqarvo-panel-text。
-- 同步：Linux done（§6 DDL 页；ddl.rs::DdlPanel::new 的 TextView 与 ScrolledWindow）
-- 实现备注：正文与表信息同字号同字重（font_panel）、不折行；长语句横向滚动，滚动条常驻（关掉 overlay 自动淡出，能滚到的地方要看得见）。正文可选中，复制走选中 + Ctrl+C；页内不画来源徽标、来源说明行与「复制」按钮。服务端返回空 DDL 时正文区写「服务端返回了空 DDL」+ 说明，不当成对象没有结构。没有浏览会话时正文区换状态页「这条连接没有浏览会话」+「对象所属连接的会话已断开：在对象树里点该连接重新连接后再试。」
+- 同步：Linux done（隔离用例 test_45_view_design.py 在视图设计标签核对并复制真实 SQLite 原文。test_46_view_data_preview.py 和 s30r1_mariadb_preview_probe.py 对照 SQLite、MariaDB 的保存前及保存后原文。test_14_inspector_no_cache.py 验证局部读取、重新加载和拒绝迟到回执。）
+- 实现备注：正文与表信息同字号同字重（font_panel）、不折行；长语句横向滚动，滚动条常驻（关掉 overlay 自动淡出，能滚到的地方要看得见）。正文可选中，复制走选中 + Ctrl+C；页内不画来源徽标、来源说明行与「复制」按钮。在已有视图的设计标签中，Inspector 跟随该标签的视图，DDL 页显示数据库当前返回的完整原文。服务端返回空 DDL 时正文区写「服务端返回了空 DDL」+ 说明，不当成对象没有结构。没有浏览会话时正文区换状态页「这条连接没有浏览会话」+「对象所属连接的会话已断开：在对象树里点该连接重新连接后再试。」
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| load | 切到 DDL 页（选中表 / 视图时默认落在这一页） | 每次进入 / 切回都发一次 GetDdl 并只显示正文：不折行、横向滚动且滚动条常驻、可选中复制；读取中写「正在读取 DDL…」+「等待 GetDdl 返回」；迟到响应在碰控件前按加载令牌丢弃 | `src/ddl.rs:281、src/ddl.rs:337` |
-| load | GetDdl 失败 | 正文区换状态页：标题给错误 headline、说明行给「<文案>（<稳定错误码>）」；§7.1 的文案口径为「DDL 读取失败：<文案>（<错误码>）」，不是空面板 | `src/ddl.rs:307、src/ddl.rs:317` |
+| load | 切到 DDL 页（选中表 / 视图时默认落在这一页） | 每次进入 / 切回都发一次 GetDdl 并只显示正文：不折行、横向滚动且滚动条常驻、可选中复制；读取中写「正在读取 DDL…」+「等待 GetDdl 返回」；迟到响应在碰控件前按加载令牌丢弃 | `src/ddl.rs::DdlPanel::show_for、src/sql_editor.rs::SqlEditor::new_ddl_panel` |
+| load | GetDdl 失败 | 正文区换状态页：标题给错误 headline、说明行给「<文案>（<稳定错误码>）」；§7.1 的文案口径为「DDL 读取失败：<文案>（<错误码>）」，不是空面板 | `src/ddl.rs::DdlPanel::finish` |
 
 ### `inspector.object.ddl.warning` DDL 琥珀警示（exact=false）
 
@@ -1723,7 +1724,7 @@ kind `container` · status `active` · parent `object_tree`
 - 样式：槽位 `sidebar`；尺寸 `navigation_row_height`；颜色 `window_bg_color`
 - 无障碍：可访问名「对象树」；Tab 可聚焦，方向键移动或展开，Enter 激活
 - 原生控件：gtk:GtkListView + GtkTreeListModel
-- 同步：Linux done（tests/ui/linux/test_04_tree.py::test_navigation_pointer_and_filter：真实方向键、Enter、筛选与清词恢复当前选择；tests/ui/linux/test_16_workspace_context.py::test_navigation_target_and_clear_selection：隐藏目标、失效资源与固定页；隔离 GTK reveal_failure_preserves_search_and_newer_explicit_selection、reveal_distinguishes_page_limit_complete_absence_and_incomplete_data。）
+- 同步：Linux done（tests/ui/linux/test_04_tree.py::test_navigation_pointer_and_filter：真实方向键、Enter、筛选与清词恢复当前选择；tests/ui/linux/test_16_workspace_context.py::test_navigation_target_and_clear_selection：隐藏目标、失效资源与固定页；隔离 GTK reveal_failure_preserves_search_and_newer_explicit_selection、reveal_distinguishes_page_limit_complete_absence_and_incomplete_data。 S30 test_15_refresh_regressions.py::test_sql_editor_ddl_refreshes_objects_on_reentry 核对实库创建、改名、删除和脚本部分执行后同一树分类单次重读。）
 - 实现备注：层级为连接 → 库 → 可选 Schema → 分类 → 对象。GTK 虚拟化列表复用会话内缓存。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
@@ -1732,6 +1733,7 @@ kind `container` · status `active` · parent `object_tree`
 | key Enter | 资源或可操作的辅助行有焦点 | 库、Schema、分类主动浏览固定 Objects；其他行激活其对应动作。 | `src/tree.rs::TreePanel::activate_row` |
 | load | 显示的模型折叠、过滤或重建 | 保留逻辑选择。失效目标持续拦截动作；明确重新选择或清除后更新目标。 | `src/tree.rs::TreePanel::restore_visible_selection` |
 | load | 显式定位命令给出完整资源身份 | 在捕获档案的现有浏览会话内沿目标路径每层最多追加两页。成功后定位并在必要时清词；失败保留选择、检索词和搜索模式。达到上限、完整路径找不到资源与读取未完成分别提示。后续定位、主动选择或更改搜索使旧定位失效。 | `src/tree.rs::TreePanel::reveal_target` |
+| load | 当前档案和浏览会话收到结构变更范围 | 只重读命中的已展开分类或对象子层。未加载层等待首次展开，过期响应由原加载代次丢弃。 | `src/tree.rs::TreePanel::refresh_object_scope` |
 
 ### `object_tree.tree.row` 行模板（箭头 · 图标 · 名称 · 状态）
 
@@ -2114,13 +2116,13 @@ kind `item` · status `active` · parent `object_tree.search`
 kind `item` · status `active` · parent `object_tree.ctx_menu`
 
 - 样式：槽位 `overlay`；尺寸 `font_ui`
-- 无障碍：可访问名「设计表 / 新建表 / 查看 DDL / 复制名称 / 复制限定名称 / 复制 DDL / 重命名表 / 删除表 / 刷新」
-- 同步：Linux done（test_39_object_commands.py 验证多选、剪贴板、真实 DDL、精确刷新与事务草稿保留。test_40_table_design.py 验证共享设计标签。test_44_schema_object_commands.py 在 S29 release 隔离 runner 中验证正式计划、改名身份迁移、精确删除以及数据、SQL 结果和事务游标冲突。）
-- 实现备注：按稳定的档案、会话、库、Schema、种类和原始对象名派发。DDL 命令随能力开放，实际读取由数据库权限控制。批量复制仅使用 Objects 当前可见的已选行。限定名称按连接方言引用标识符。异步复制时验证捕获目标和最新复制动作，剪贴板超限时保留原值。设计表与新建表进入独立的本地设计工作区。只有声明表设计能力的表或 Tables 分组提供相应操作。重命名通过小型桌面模态输入目标名称。删除仅使用当前仍可见且明确选择的同一命名空间表集合。两者均用宽屏只读计划核对服务端确切目标，默认取消。
+- 无障碍：可访问名「设计表 / 新建表 / 设计视图 / 新建视图 / 查看 DDL / 复制名称 / 复制限定名称 / 复制 DDL / 重命名表 / 删除表 / 删除视图 / 刷新」
+- 同步：Linux done（test_39_object_commands.py 验证多选、剪贴板、真实 DDL、精确刷新与事务草稿保留。test_40_table_design.py 验证共享设计标签。test_44_schema_object_commands.py 在 S29 release 隔离 runner 中验证正式计划、改名身份迁移、精确删除以及数据、SQL 结果和事务游标冲突。 S30 test_45_view_design.py 核对普通视图对象入口及可用删除；test_45_structure_linkage.py 核对表改名、删除与工作区联动。）
+- 实现备注：按稳定的档案、会话、库、Schema、种类和原始对象名派发。DDL 命令随能力开放，实际读取由数据库权限控制。批量复制仅使用 Objects 当前可见的已选行。限定名称按连接方言引用标识符。异步复制时验证捕获目标和最新复制动作，剪贴板超限时保留原值。设计表与新建表进入独立的本地设计工作区。只有声明表设计能力的表或 Tables 分组提供相应操作。普通视图以独立标签读取或设计。新建和删除入口按驱动及连接能力开放，删除仍由作用域快照复核。重命名通过小型桌面模态输入目标名称。表与视图批量删除分别限于当前可见、同一命名空间且明确选中的同种对象，缺少驱动安全能力时隐藏。各动作使用只读计划核对服务端确切目标，默认取消。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| click | 对象身份仍有效；查看 DDL 或复制 DDL 需要单一对象及读取能力 | 复制真实名称或 DDL，打开只读 DDL 对话框，或刷新该范围的 Objects、已展开树分类和相关 Inspector。实际权限拒绝保留原有剪贴板。表设计命令打开或复用独立设计标签。表改名与删除先展示完整计划，再校验草稿、结构身份、事务和游标。明确确认后派发。成功自动刷新，失败或无法继续时显示原因。 | `src/object_commands.rs::Commands::execute` |
+| click | 对象身份仍有效；查看 DDL 或复制 DDL 需要单一对象及读取能力 | 复制真实名称或 DDL，打开只读 DDL 对话框，或刷新该范围的 Objects、已展开树分类和相关 Inspector。实际权限拒绝保留原有剪贴板。表设计命令打开或复用独立设计标签。表改名与删除先展示完整计划，再校验草稿、结构身份、事务和游标。明确确认后派发。成功、部分生效及未知按实际结算范围刷新。失败或无法继续时显示原因。 | `src/object_commands.rs::Commands::execute` |
 
 ### `object_tree.ctx_menu.commands.ddl` 对象 DDL 对话框
 
@@ -2128,12 +2130,12 @@ kind `container` · status `active` · parent `object_tree.ctx_menu.commands`
 
 - 样式：槽位 `dialogs`；尺寸 `workspace_target_width`、`workspace_target_height`、`font_panel`
 - 无障碍：可访问名「查看 DDL」
-- 原生控件：gtk:AdwDialog / GtkTextView
-- 同步：Linux done（test_39_object_commands.py 验证 SQLite DDL 原文，s25_mariadb_objects_probe.py 验证 MariaDB 受限账号查看 DDL 的真实拒绝。）
+- 原生控件：gtk:AdwDialog / GtkSourceView（公共只读 SqlEditor）
+- 同步：Linux done（test_39_object_commands.py 验证 SQLite DDL 原文，s25_mariadb_objects_probe.py 验证 MariaDB 受限账号查看 DDL 的真实拒绝。 S30 test_39_object_commands.py 使用对象菜单实际读取 SQLite 原文并验证复制；test_45_view_design.py 核对原生只读 SQL 编辑器。）
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| load | 从树或 Objects 明确请求查看单个对象的 DDL | 在只读面板显示真实数据库定义；显示加载、无内容或读取失败，过期回执不展示。 | `src/object_commands.rs::Commands::view_ddl` |
+| load | 从树或 Objects 明确请求查看单个对象的 DDL | 公共只读 SQL 编辑器呈现原生定义并支持选择、复制和查找。加载、无内容及读取失败保留真实状态，过期回执不展示。 | `src/object_commands.rs::Commands::view_ddl` |
 
 ### `object_tree.ctx_menu.commands.recovery` 结构操作恢复
 
@@ -2200,8 +2202,8 @@ kind `container` · status `active` · parent `objects_page`
 - 无障碍：可访问名「对象操作」
 - 图标：`objects.create`
 - 原生控件：gtk:GtkBox
-- 同步：Linux done（test_15_refresh_regressions.py 验证工具栏、刷新与列显隐。S27 隔离验证表作用域进入新建。test_44_schema_object_commands.py 验证结构结算和更多菜单。）
-- 实现备注：左侧从高频动作进入新建表、刷新和更多操作，右侧是列显隐和对象检索。弹性留白吸收宽度变化，检索框可在首选宽度与最小宽度间收缩。动作使用查询工具栏的中性按钮表面，图文间距和圆角沿用同一套度量。支持表设计的表作用域显示新建表。更多菜单沿用公共对象命令，提供表重命名和删除。
+- 同步：Linux done（test_15_refresh_regressions.py 验证工具栏、刷新与列显隐。S27 隔离验证表作用域进入新建。test_44_schema_object_commands.py 验证结构结算和更多菜单。 S30 test_45_view_design.py 在 Views 选中源验证新建视图按钮及独立设计标签。）
+- 实现备注：左侧从高频动作进入新建表、刷新和更多操作，右侧是列显隐和对象检索。弹性留白吸收宽度变化，检索框可在首选宽度与最小宽度间收缩。动作使用查询工具栏的中性按钮表面，图文间距和圆角沿用同一套度量。表作用域按驱动能力显示新建表，视图作用域按连接能力显示新建视图。更多菜单沿用公共对象命令，提供表重命名、表删除及驱动可安全执行的视图删除。
 
 ### `objects_page.toolbar.new_table` 新建表
 
@@ -2238,11 +2240,11 @@ kind `control` · status `active` · parent `objects_page.toolbar`
 - 无障碍：可访问名「更多对象操作」
 - 图标：`workspace.more`
 - 原生控件：gtk:GtkMenuButton
-- 同步：Linux done（test_15_refresh_regressions.py 验证选中对象后出现复制名称。S29 release 隔离 test_44_schema_object_commands.py 与 s29_mariadb_recovery_probe.py 验证范围内无选中对象也能进入恢复并读取真实记录。）
+- 同步：Linux done（test_15_refresh_regressions.py 验证选中对象后出现复制名称。test_44_schema_object_commands.py 验证范围级菜单只提供当前对象逻辑，并核对事务、游标和草稿保护。）
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| click | 存在有效浏览范围 | 原生紧凑菜单呈现当前选择的公共命令和范围命令。支持结构会话的表范围可发现该档案未结算操作。选择、检索、范围或代次变化使旧命令失效。 | `src/tabs.rs::ObjectsPage::install_toolbar` |
+| click | 存在有效浏览范围 | 原生紧凑菜单呈现当前选择的公共命令和范围命令。选择、检索、范围或代次变化使旧命令失效。 | `src/tabs.rs::ObjectsPage::install_toolbar` |
 
 ### `objects_page.filter` Objects 检索框
 
@@ -2271,7 +2273,7 @@ kind `container` · status `active` · parent `objects_page`
 - 无障碍：可访问名「对象列表」；Tab 可聚焦；Tab 进入后用方向键访问对象
 - 原生控件：gtk:GtkColumnView
 - 自绘：WinUI 3 没有等价的列式表格控件：GridView 不支持「虚拟化 + 可拖列宽 + 行号列」三者组合，ItemsControl 的虚拟化不带列宽状态；这里按 Linux 同口径自绘虚拟化三列表格（§7.1）。
-- 同步：Linux done（test_15_refresh_regressions.py::test_objects_sorted_visible_row_selection_and_inspector：本地排序、选择、刷新、Enter 与 RPC 增量。test_objects_filter_at_each_density_in_narrow_workspace 验证三档检索。test_38_objects_width.py 验证原生列头拖动和双击适配。）
+- 同步：Linux done（test_15_refresh_regressions.py::test_objects_sorted_visible_row_selection_and_inspector：本地排序、选择、刷新、Enter 与 RPC 增量。test_objects_filter_at_each_density_in_narrow_workspace 验证三档检索。test_38_objects_width.py 验证原生列头拖动和双击适配。 S30 test_15_refresh_regressions.py::test_sql_editor_ddl_refreshes_objects_on_reentry 验证 SQL DDL 联动单次重载。）
 - 实现备注：GtkColumnView 复用公共网格呈现与 Rows 选择语义。初次加载和切换作用域时从空选择开始。选择以浏览会话、库、Schema、类型及名称核对。默认列序「行号 → 表名 → 类型」，列顺序固定。驱动按作用域支持的可选元数据列位于默认列后方。行号列使用 table_grid_row_number_width，固定且不可拖；表名列扩展、可拖，初值 column_width；类型列沿用 OBJECTS_KIND_COLUMN_WIDTH。Linux 复用 S11 网格的背景、行高、表头、字体、内距、分隔线和选中态。网格无独立外框，沿用页面根容器的 gap_xl 左右边距，与页首及统计信息对齐。横竖滚动条常驻可见（overlay_scrolling(false)）：把「表名」拖宽后仍能滚回行号列。切换密度时按当前档恢复列宽，保留列显隐、对象与选择，本地操作零额外 RPC。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
@@ -2286,6 +2288,7 @@ kind `container` · status `active` · parent `objects_page`
 | key F5 | 当前页是 Objects | 强制重查当前范围第一页并保留检索词。成功后替换数据，选择与当前可见完整身份取交集。旧分页响应按请求代次丢弃。对象树与 Inspector 沿用 F5 原有刷新路径。 | `src/ui.rs::Workspace::refresh、src/tabs.rs::ObjectsPage::reload` |
 | click | 单击名称或类型列头 | 对当前已加载对象做本地排序。保留选择身份与手动分页，标题排序不派发请求。 | `src/tabs.rs::ObjectsPage` |
 | key Ctrl+A / Esc | 网格有焦点 | Ctrl+A 选择当前筛选后全部已加载对象；Esc 清除选择。搜索框内 Esc 沿用清词。 | `src/tabs.rs::ObjectsPage` |
+| load | 结构变更命中已保存的档案、库、Schema 和分类 | 活动时重读该范围首页，后台页在重入时读取。保留检索及仍有效的选择，拒收失效代次，失败保留最后有效数据并可重试。 | `src/tabs.rs::TabSet::invalidate_objects_scope` |
 
 ### `objects_page.table.columns` 列显隐
 
@@ -2323,11 +2326,11 @@ kind `container` · status `active` · parent `objects_page.table.row`
 
 - 无障碍：可访问名「对象菜单」
 - 原生控件：gtk:GtkPopoverMenu
-- 同步：Linux done（test_15_refresh_regressions.py 验证右键维持已选集合。test_39_object_commands.py 验证只对当前可见目标执行命令。S29 release 隔离 test_44_schema_object_commands.py 验证过滤后删除计划排除隐藏对象，独立实库回读显示其它表保留。）
+- 同步：Linux done（test_15_refresh_regressions.py 验证右键维持已选集合。test_39_object_commands.py 验证只对当前可见目标执行命令。S29 release 隔离 test_44_schema_object_commands.py 验证过滤后删除计划排除隐藏对象，独立实库回读显示其它表保留。 S30 test_45_view_design.py 从对象菜单进入视图设计及驱动确认的删除。）
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| right_click | 可见对象行 | 右键未选中对象时改为单选，右键已选对象保留选择。菜单呈现公共命令。单选可查看 DDL、复制名称或对表计划改名。删除计划只接收当前可见且选中的表，每步列出准确目标。刷新使用捕获的范围与分类。 | `src/tabs.rs::ObjectsPage::open_row_menu` |
+| right_click | 可见对象行 | 右键未选中对象时改为单选，右键已选对象保留选择。菜单呈现公共命令。单选可查看 DDL、复制名称、独立设计普通视图或对表计划改名。删除计划只接收当前可见且选中的同种对象，每步列出准确目标。刷新使用捕获的范围与分类。 | `src/tabs.rs::ObjectsPage::open_row_menu` |
 
 ### `objects_page.table.row.menu.open` 打开
 
@@ -3423,7 +3426,7 @@ kind `container` · status `active` · parent `table_design`
 - 图标：`objects.design`
 - 原生控件：gtk:GtkBox
 - 同步：Linux done（test_40_table_design.py 验证已有表名称可聚焦且拒绝键盘修改、窄工作区新建名称可编辑，以及关闭保护和视图变更后的草稿。test_43_design_chrome.py 验证键鼠互斥导航、名称焦点内文本撤销、跨页 Ctrl+Z、切回原工作区的底栏，以及零额外业务 RPC。test_41_design_workspace_lease.py 复验租约保护。test_44_schema_designer.py 验证实际新建后的正式标签和只读名称，以及外部结构变更后的草稿保留。）
-- 实现备注：表名称行随工作区宽度调整，按 workspace-model.md §3 分配名称框与库或 Schema 名的空间。名称框在名称行内垂直居中，沿用数据表字段输入的中性填充与焦点反馈。可编辑名称使用主题前景，已有表等名称只读状态可聚焦和选取文字。已有表与数据浏览身份独立。重复设计同一档案、库、Schema 和原名时复用标签。新建使用独立草稿身份。已有表通过统一租约建立用途受限的结构会话；纯新建草稿借现有浏览会话读取驱动能力。关闭在途标签仍等待释放回执。保留原始结构快照。档案修订、浏览会话更换或断开时保留草稿并标示失效。迟到响应校验归属。标题、脏标、邻近标签回退、窗口退出和 Inspector 复用工作区逻辑。状态与子页导航同行。依次排列独立的字段、索引、约束和选项按钮，字段默认选中。键鼠可切换子页，保留各页选中项及共享草稿。设计焦点中的 Ctrl+Z 撤销上次本地草稿操作，文本焦点使用原生撤销。设计页使用各列表的局部操作行；数据、SQL、Objects 的底栏归各自页面。全局状态栏保留。数据库可提交能力单独由驱动和结构服务判定。任意子页的本地修改受标签和窗口关闭保护。四个子页与原有表名称框继续使用同一草稿。状态行提供预览 SQL 与保存结构动作。新建草稿首次预览时申请正常结构租约，计入实际会话额度。提交成功后回读 SchemaService 结构作为下一版可信基线。新建草稿只有在确认目标和回读之后才转换为正式设计身份。已提交但回读未确认时提供重新回读动作。
+- 实现备注：表名称行随工作区宽度调整，按 workspace-model.md §3 分配名称框与库或 Schema 名的空间。名称框在名称行内垂直居中，沿用数据表字段输入的中性填充与焦点反馈。可编辑名称使用主题前景，已有表等名称只读状态可聚焦和选取文字。已有表与数据浏览身份独立。重复设计同一档案、库、Schema 和原名时复用标签。新建使用独立草稿身份。已有表通过统一租约建立用途受限的结构会话；纯新建草稿借现有浏览会话读取驱动能力。关闭在途标签仍等待释放回执。保留原始结构快照。档案修订、浏览会话更换或断开时保留草稿并标示失效。迟到响应校验归属。标题、脏标、邻近标签回退、窗口退出和 Inspector 复用工作区逻辑。状态与子页导航同行。依次排列独立的字段、索引、约束和选项按钮，字段默认选中。键鼠可切换子页，保留各页选中项及共享草稿。设计焦点中的 Ctrl+Z 撤销上次本地草稿操作，文本焦点使用原生撤销。设计页使用各列表的局部操作行；数据、SQL、Objects 的底栏归各自页面。全局状态栏保留。数据库可提交能力单独由驱动和结构服务判定。任意子页的本地修改受标签和窗口关闭保护。四个子页与表名称框使用同一草稿。状态行提供保存结构动作。新建草稿开始保存时申请结构租约，计入实际会话额度。提交成功后回读 SchemaService 结构作为下一版可信基线。新建草稿只有在确认目标和回读之后才转换为正式设计身份。已提交但回读未确认时提供重新回读动作。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
@@ -3519,8 +3522,8 @@ kind `container` · status `active` · parent `table_design`
 - 无障碍：可访问名「结构变更计划 / 变更详情 / SQL 预览 / 计划 SQL / 查找 / 复制 SQL / 复制到新建查询 / 取消 / 确认执行」
 - 图标：`schema.preview.find`
 - 原生控件：gtk:GtkWindow / GtkExpander / GtkScrolledWindow / GtkSourceView
-- 同步：Linux done（隔离 runner 的 test_44_schema_designer.py 验证三档深浅、长限定名、驱动与步数、长 Unicode SQL、预览专用状态、折叠、只读拒绝粘贴、完整复制、查找与 Escape、默认 Enter 取消、独立查询草稿与预览零写入。test_44_schema_object_commands.py 核对批量计划摘要的确切可见目标。）
-- 实现备注：预览使用 SchemaService PreviewPlan。确认前数据库结构保持未修改。使用公共 SQL 编辑器的 ReadOnly 模式完整呈现服务端 SQL。相对于父窗口的原生可调整模态窗口。真实限定目标、驱动及步骤数优先同行显示，使用正常前景色并可自然换行、滚动和选择。标题、目标信息和风险说明采用 schema_dialog_item_gap。变更详情可独立滚动与折叠，辅助说明使用主题次级前景。破坏性目标始终可核对。预览工具与共享只读编辑器组成同一区域，获得正文剩余高度并独立滚动。预览专用状态行只显示方言、只读和编码。查找由编辑器局部处理，Escape 先关闭查找。底部左侧复制到新建查询，右侧取消及确认。默认动作和关闭响应为取消。确认依赖明确激活，生成的独立查询草稿只接收 SQL 文本。
+- 同步：Linux done（隔离 runner 的 test_44_schema_designer.py 验证长限定名、驱动与步数、长 Unicode SQL、预览专用状态、折叠、只读拒绝粘贴、完整复制、查找与 Escape、默认 Enter 取消、独立查询草稿与预览零写入。test_44_schema_object_commands.py 核对批量计划摘要的确切可见目标。MariaDB 实库 test_mariadb_existing_view_edit_previews_saves_and_refreshes 核对真实 ALTER 和乐观并发提示。）
+- 实现备注：表与视图设计器从保存打开此窗口，对象结构命令共用相同窗口。SchemaService PreviewPlan 生成只读计划。确认前数据库结构保持未修改。公共 SQL 编辑器完整呈现服务端 SQL。相对于父窗口的原生可调整模态窗口。真实限定目标、驱动及步骤数优先同行显示，使用正常前景色并可自然换行、滚动和选择。标题、目标信息和风险说明采用 schema_dialog_item_gap。事务边界与并发保护分别表达。计划包含乐观检查步骤时，提示最终结构检查后仍可能发生外部变更。变更详情可独立滚动与折叠，辅助说明使用主题次级前景。破坏性目标始终可核对。预览工具与共享只读编辑器组成同一区域，获得正文剩余高度并独立滚动。预览专用状态行只显示方言、只读和编码。查找由编辑器局部处理，Escape 先关闭查找。底部左侧复制到新建查询，右侧取消及确认。默认动作和关闭响应为取消。确认依赖明确激活，生成的独立查询草稿只接收 SQL 文本。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
@@ -3534,7 +3537,7 @@ kind `control` · status `active` · parent `table_design`
 - 无障碍：可访问名「保存结构」
 - 原生控件：gtk:GtkButton
 - 同步：Linux done（隔离 runner 的 test_44_schema_designer.py 验证确认后真实新建与身份转换、简单索引建立与删除、数据库数据保留、同表不支持组合与外部 DDL 导致旧计划拒绝。）
-- 实现备注：保存先检查上一笔结构操作，再自动复核当前结构并展示绑定当前草稿的实际计划。主动预览保持只读。确认后按原守卫派发。计划失效时有界地读取和重新生成，SQL、目标或风险变化需要重新确认。当前结构无法安全匹配原基线时保留草稿。成功后自动回读，更新设计器和受影响的对象信息。新建得到可靠逻辑基线后转为正式设计标签。保存成功但无法加载结构时只提供重新读取。
+- 实现备注：保存读取当前数据库结构并展示绑定当前草稿的实际计划。历史操作记录不参与普通保存准入。确认后按当前结构、对象、权限和工作区保护复核，单次派发固定计划。计划失效时保留草稿，下次保存重新生成并明确确认。成功后自动有界回读，更新设计器和受影响的对象信息。新建得到可信当前基线后转为正式设计标签。已知保存成功但无法加载结构时，工作区只提供重新读取。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
@@ -3545,13 +3548,13 @@ kind `control` · status `active` · parent `table_design`
 kind `container` · status `active` · parent `table_design`
 
 - 样式：槽位 `dialogs`；尺寸 `schema_dialog_settlement_width`、`schema_dialog_settlement_height`、`schema_dialog_section_gap`、`schema_dialog_item_gap`、`schema_dialog_step_height`
-- 无障碍：可访问名「正在保存 / 保存成功 / 保存失败 / 无法继续保存 / 重新读取结构 / 关闭」
+- 无障碍：可访问名「正在保存 / 保存成功 / 保存失败 / 无法确认本次保存 / 无法继续保存 / 关闭」
 - 原生控件：gtk:GtkWindow / GtkListBox / AdwSpinner
 - 同步：Linux done（隔离 runner 的 test_44_schema_designer.py 和 test_44_schema_object_commands.py 覆盖真实执行及明确失败。s29_mariadb_recovery_probe.py 核对实际部分成功、丢回执、已提交后回读失败及独立数据库读回。）
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| load | 真实结构操作正在派发、等待回执或已结算 | 保存成功后有界回读并返回工作区。失败显示具体原因，已部分生效时自动刷新实际结构。已知保存成功但结构无法加载时允许重新读取。实际结果无法核实时保留操作及草稿保护，提示查看当前结构。 | `src/schema_settlement.rs` |
+| load | 真实结构操作正在派发、等待回执或已结算 | 按本次回执报告保存成功、失败或无法确认。部分生效时重新读取当前结构并显示未完成原因。已知保存成功但结构无法加载时保留成功，在工作区可再次读取。刷新反映当前结构，历史结果独立记录。 | `src/schema_settlement.rs` |
 
 ### `table_design.recovery` 无法确认结构变更结果
 
@@ -3842,11 +3845,12 @@ kind `control` · status `active` · parent `tabs.query`
 - 无障碍：可访问名「SQL 编辑器」；Tab 新建查询标签后自动获得焦点
 - 原生控件：gtk:GtkSourceView
 - 平台差异：Linux：字体族跟随 GTK 系统等宽字体。SQL 语法色由 GtkSourceView 原生 StyleScheme 资源提供，编辑反馈继承底层方案，细则见设计原则的 SQL 编辑器一节。
-- 同步：Linux done（隔离 runner 的 test_29_sql_editor.py：原生键盘缩进、反缩进、行注释和撤销重做，反向逻辑行选择，独立横纵滚动，三档与深浅方案，查询标签历史隔离，ReadOnly 键鼠和 AT-SPI 拒绝编辑。Ctrl+Enter 与真实右键分别执行正反 Unicode 选区，独立 SQLite 回读仅命中两条选中语句，且本地编辑零额外业务 RPC。 S19-R1 定向复验原生编辑、深浅状态切换、双向滚动、真实 Unicode 选区执行及分屏专注恢复。 S20 隔离 test_30_sql_completion.py、test_30_completion_lifecycle.py、test_30_editor_panel.py 和两个 MariaDB probe 核对原生键鼠与撤销、两类真实数据库、元数据迟到/失效、局部查找替换和跳行。S20-R1 在真实 SQLite 和 MariaDB 逐页对比原生候选名称与数量，核对投影、限定库及别名、JOIN ON 作用域、DISTINCT 替换边界、非首行鼠标接受和一次撤销。 S21-R1 test_30_editor_panel.py 和 test_31_sql_cancel.py 核对 Ctrl+F 焦点分派、已有查找回焦、Esc 先处理局部对象及 S20 保真格式化。 S21-R2 tests/ui/linux/results/run.7uLddtcR/report.json 核对查找默认折叠、鼠标导航、正则及替换、焦点及 Escape。 S21-R3 tests/ui/linux/results/run.Z9pTX62i/report.json 复验 Ctrl+F 焦点分派、查找 Escape 与格式化撤销。）
+- 同步：Linux done（隔离 runner 的 test_29_sql_editor.py：原生键盘缩进、反缩进、行注释和撤销重做，反向逻辑行选择，独立横纵滚动，三档与深浅方案，查询标签历史隔离，ReadOnly 键鼠和 AT-SPI 拒绝编辑。Ctrl+Enter 与真实右键分别执行正反 Unicode 选区，独立 SQLite 回读仅命中两条选中语句，且本地编辑零额外业务 RPC。 S19-R1 定向复验原生编辑、深浅状态切换、双向滚动、真实 Unicode 选区执行及分屏专注恢复。 S20 隔离 test_30_sql_completion.py、test_30_completion_lifecycle.py、test_30_editor_panel.py 和两个 MariaDB probe 核对原生键鼠与撤销、两类真实数据库、元数据迟到/失效、局部查找替换和跳行。S20-R1 在真实 SQLite 和 MariaDB 逐页对比原生候选名称与数量，核对投影、限定库及别名、JOIN ON 作用域、DISTINCT 替换边界、非首行鼠标接受和一次撤销。 S21-R1 test_30_editor_panel.py 和 test_31_sql_cancel.py 核对 Ctrl+F 焦点分派、已有查找回焦、Esc 先处理局部对象及 S20 保真格式化。 S21-R2 tests/ui/linux/results/run.7uLddtcR/report.json 核对查找默认折叠、鼠标导航、正则及替换、焦点及 Escape。 S21-R3 tests/ui/linux/results/run.Z9pTX62i/report.json 复验 Ctrl+F 焦点分派、查找 Escape 与格式化撤销。 S30 test_45_structure_linkage.py::test_other_query_tabs_get_fresh_completion_after_structure_change 核对 SQL 改列后另一查询标签取得新字段；completion_invalidation_respects_qualified_relations_and_view_dependencies 验证跨库限定、同库其它表及依赖视图匹配。）
 - 实现备注：连续式原生滚动编辑区，局部状态与选项属于编辑器一侧。分栏最小高度目标使用 query_editor_min_height。每实例拥有专用缓冲区和撤销历史。公共组件提供 Query、View、ReadOnly 三种配置，查询页使用 Query。ReadOnly 提供选择与复制，程序化加载走受控入口。实际绑定驱动提供方言身份。优先使用已安装的驱动语言定义，MariaDB 可采用 MySQL 定义。缺少适用定义时使用通用 SQL 高亮，状态栏保留真实方言并说明回退。高亮只用于编辑显示。默认查找行依次显示高级选项展开图标、查找输入、匹配计数、上一处、下一处、关闭。搜索选项默认折叠，展开、替换或跳行各按当前操作显示所需控件。浮层从编辑器上沿及尾侧内缩 gap_md。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
+| load | 已收到同连接的受影响结构范围 | 按元数据请求的库、限定对象和已解析视图依赖淘汰旧候选，忽略过期回包。其它连接、库及已证实不受影响的关系保持原缓存。 | `src/tabs/structure.rs、src/tabs/assist.rs` |
 | load | 新建查询标签成功 | 键盘焦点直接落在编辑器上。默认显示逻辑行号、当前行高亮和括号匹配，关闭自动折行，可独立横滚与纵滚。未绑定时采用通用 SQL。 | `src/sql_page.rs:SqlPage::new、src/sql_editor.rs:SqlEditor::new` |
 | key Ctrl+Enter | 编辑器有焦点 | 有选区仅执行精确原文，无选区执行全文；与动作行共用状态校验。原生编辑弹层和输入法组合优先处理按键。 | `src/sql_page.rs:SqlPage::execute` |
 | right_click | 编辑器存在非空文本选区 | 首项显示「执行选中内容」，原生编辑项保持原顺序；纯空白选区或不能执行时首项禁用。动作触发时重新读取选区，若选区已失效则忽略。无选区时不显示该项。 | `src/sql_page.rs:SqlPage::connect_execute_controls` |
@@ -3983,11 +3987,12 @@ kind `control` · status `active` · parent `tabs.query.results`
 - 样式：尺寸 `table_grid_row_height`、`table_grid_font`、`font_status`、`font_weight_cell`、`table_grid_cell_padding`、`table_grid_line`、`table_grid_inset`、`table_grid_row_number_width`、`table_grid_column_min`、`table_grid_column_max`；颜色 `theme_bg_color`、`theme_fg_color`、`sqarvo_data_grid_line`
 - 无障碍：可访问名「查询结果」；Tab 可聚焦；Esc 优先结束编辑或清空网格选区
 - 自绘：WinUI 3 的 GridView 不支持「虚拟化 + 列宽 + 行号」三者组合，ItemsControl 的虚拟化不带列宽拖动；结果区用自绘虚拟化网格，只建视口内的行、行号跨批次连续（§7.1）。
-- 同步：Linux done（S23 最终 release 隔离功能用例 tests/ui/linux/results/run.nnIvHhIv/report.json，11 项通过。真实键鼠、草稿、续拉、确认、零写入及独立 SQLite 回读。 S22 tests/ui/linux/test_33_sql_result_toolbar.py 及 test_03_sql.py 的两项宽度用例：真实滚动、原生选择、列显隐持久化及流式宽度回归。 历史证据。 S15-R3 tests/ui/linux/test_03_sql.py::test_result_column_widths_follow_stream_and_keep_manual_width：续拉后自动列响应完整本地数据，手动列保留，回首行双击使用离屏值；test_result_column_widths_are_isolated_and_restore_across_density：跨标签、结果集和三档独立保留。最终候选两项均通过，见 tests/ui/linux/results/run.StK4AQvW/report.json。S15-R2 原生选择、编辑、关闭保护、特殊值和取消证据见 tests/ui/linux/results/run.GvNMNvvn/report.json 与 tests/ui/linux/results/run.vO4zDNJo/report.json。 第 4 行取消编辑及虚拟化行号对应关系复验见 tests/ui/linux/results/run.OeR0D7fz/report.json。）
+- 同步：Linux done（S23 最终 release 隔离功能用例 tests/ui/linux/results/run.nnIvHhIv/report.json，11 项通过。真实键鼠、草稿、续拉、确认、零写入及独立 SQLite 回读。 S22 tests/ui/linux/test_33_sql_result_toolbar.py 及 test_03_sql.py 的两项宽度用例：真实滚动、原生选择、列显隐持久化及流式宽度回归。 历史证据。 S15-R3 tests/ui/linux/test_03_sql.py::test_result_column_widths_follow_stream_and_keep_manual_width：续拉后自动列响应完整本地数据，手动列保留，回首行双击使用离屏值；test_result_column_widths_are_isolated_and_restore_across_density：跨标签、结果集和三档独立保留。最终候选两项均通过，见 tests/ui/linux/results/run.StK4AQvW/report.json。S15-R2 原生选择、编辑、关闭保护、特殊值和取消证据见 tests/ui/linux/results/run.GvNMNvvn/report.json 与 tests/ui/linux/results/run.vO4zDNJo/report.json。 第 4 行取消编辑及虚拟化行号对应关系复验见 tests/ui/linux/results/run.OeR0D7fz/report.json。 S30 test_45_structure_linkage.py::test_structure_change_retires_query_result_write_evidence 校验列改名后草稿保留、旧主键证据停止派发和独立 SQLite 读回。）
 - 实现备注：结果切换保存并恢复已有行选择、滚动位置和列显隐。恢复滚动位置不发送续拉。虚拟化：只建视口内的行，滚动时不把整批行都做成控件；行号列跨批次连续（1 起、右对齐），宽表靠横向滚动而不是把列压碎。Linux 与普通数据网格共用行号、表头和类型化单元格测量。行号按已加载行的最大编号保留空间，滚动复用控件时重新绑定当前行号及右对齐。Linux 自动宽度按已加载结果分批增量测量，每次扫描完成后只更新发生变化的列。拖宽和双击自适应后的宽度由各结果集独立保留，续拉不覆盖，切档从用户设定时的档位重新换算。取消 / 错误 / 断连之后不清空行区：已加载的行保留，状态行说明为什么停在这里。单元格与行号提供互斥的 Cells、Rows 选择；支持 Ctrl、Shift、键盘选择与导航。Ctrl+A 仅选择当前已加载范围。复制、TSV 及原生编辑按 data_page.grid、data_page.editor 和 data_page.paste_preview 的公共规则。整行复制含隐藏列。列表与 Field/Value 详情沿用当前结果及局部草稿。切换呈现方式不清除草稿。结果网格沿用普通表的脏单元格与待删除语义。行写入资格见 data_page.query_edit。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
+| load | 查询结果的实际编辑目标收到结构失效 | 保留现有结果及其未提交草稿，撤销旧列及主键证据，禁止继续派发行写入。 | `src/sql_page.rs::invalidate_result_structure` |
 | key Esc | 焦点在网格且有选区 | 清除网格选区；查询页的其它焦点域沿用停止执行快捷键。 | `src/results.rs::ResultsView::new` |
 
 ### `tabs.query.results.more` 续拉（滚动到末尾自动续拉 / 「加载更多」）
@@ -4112,6 +4117,88 @@ kind `item` · status `active` · parent `tabs.close_dialog`
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
 | click | 确认框在显示 | 标签与会话都保留，SQL、脏行与事务原样；这次被拦下的关闭请求收尾为「不关」（`close_page_finish(page, false)`） | `src/tabs.rs:2790、src/tabs.rs:2799、src/tabs.rs:2713` |
+
+## 视图设计器（`view_design`）
+
+独立工作区中的视图查询草稿、原生定义、真实数据预览和结构保存。
+
+| 组件 | 名称 | kind | 状态 | Linux |
+|---|---|---|---|---|
+| `view_design` | 视图设计器 | area | active | done |
+| `view_design.workspace` | 　视图设计器 | container | active | done |
+| `view_design.toolbar` | 　视图设计器工具栏 | container | active | done |
+| `view_design.preview_results` | 　视图预览结果 | container | active | done |
+| `view_design.splitter` | 　视图预览分隔栏 | control | active | done |
+
+### `view_design` 视图设计器
+
+kind `area` · status `active`
+
+- 样式：槽位 `workspace.content`
+- 无障碍：可访问名「视图设计器」
+- 同步：Linux done（test_45_view_design.py 与 s30_mariadb_view_probe.py 通过隔离功能测试，独立数据库连接核对两种驱动的原文与真实提交。）
+
+### `view_design.workspace` 视图设计器
+
+kind `container` · status `active` · parent `view_design`
+
+- 样式：尺寸 `table_grid_inset`、`table_top_height`、`table_top_button`、`table_top_padding`、`table_tool_button_radius`、`query_editor_status_height`
+- 无障碍：可访问名「视图设计器 / 视图名称 / 视图查询」
+- 原生控件：gtk:AdwTabView / GtkEntry / GtkSourceView / GtkPaned
+- 同步：Linux done（隔离 test_45_view_design.py 与 test_46_view_data_preview.py 验证新建、已有和特殊视图共用一个编辑器，Inspector 独立显示原文，实际保存和预览可用。s30r1_mariadb_preview_probe.py 核对单编辑器、原生属性、一次确认、刷新和已检测并发拒绝。）
+- 实现备注：普通视图数据页与设计标签各自独立。正式视图设计标签按连接档案、浏览会话和完整对象身份复用。新建草稿按独立标识建标签，确认保存并回读后采用真实身份。新建草稿在需要结构会话时才申请工作区额度。已有视图设计沿用独占结构会话、标签脏标记和关闭保护。名称行与表设计器共用原生控件、度量和名称及连接范围的排列。新建和已有视图共用一个 SQL 编辑器。已有视图默认显示格式化 SELECT，名称保持原样。工作区没有编辑器子页切换。状态信息或重试动作可用时显示一行。已有视图按当前对象和会话判断编辑资格。不能修改时显示只读 SELECT 和原因。无法可靠提取 SELECT 时，同一编辑器只读显示原生 DDL，并说明原因。右侧 Inspector 的 DDL 显示数据库返回的完整原文。保存确认窗口显示即将执行的 SQL。补全使用当前连接浏览会话和目标范围内的元数据缓存。结构变更后失效，迟到候选不得进入已更换目标的编辑器。视图设计器的 FROM 对象候选省略现有视图，包括库名限定的候选。来源是否可预览由后端执行时校验。保存使用公共结构计划与确认窗口。按本次回执结算，可信回读和失效通知沿用结构设计工作区。数据库带警告确认修改时，保存仍按成功结算，并提示核对刷新后的定义与属性。
+
+| 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
+|---|---|---|---|
+| click | 在所选视图范围新建，或设计选中的普通视图 | 在独立标签读取能力和真实定义，在同一编辑器显示可编辑或只读的 SELECT。无法可靠提取时显示只读原文。 | `src/tabs/design.rs::TabSet::open_design、src/tabs/design/view.rs::ViewDesignPage` |
+| click | 视图草稿有可提交的查询，驱动和实际会话支持该目标动作 | 保存显示实际 SQL，确认后自动执行、读取真实结果并刷新。已有视图修改成功后复用当前设计标签并刷新已打开的数据页。失败保留草稿。确认删除后原标签保留内容，显示对象已不存在并释放会话。重建的同名视图另开标签。 | `src/tabs/design/submission.rs::TabSet::request_design_plan` |
+
+### `view_design.toolbar` 视图设计器工具栏
+
+kind `container` · status `active` · parent `view_design`
+
+- 样式：尺寸 `table_top_height`、`table_top_button`、`query_toolbar_item_gap`、`query_toolbar_icon_text_gap`、`table_tool_button_radius`、`icon_box`
+- 无障碍：可访问名「视图设计操作 / 预览数据 / 停止 / 格式化 / 保存 / 更多」
+- 原生控件：gtk:GtkBox / GtkButton / GtkMenuButton / GtkPopover / GtkScrolledWindow
+- 同步：Linux done（test_46_view_data_preview.py 验证唯一保存入口、三档深浅中的格式化入口、撤销及 SQLite 真实停止。test_existing_sqlite_view_edits_previews_saves_and_refreshes 验证旧定义受预览约束时仍可独立预览新的 SELECT，保存仅派发一次。MariaDB 实库探针验证数据预览与一次 SQL 确认分离。）
+- 实现备注：预览数据、停止、格式化和保存均用中性图文按钮。空间不足时格式化归入更多，必要时操作行可横向滚动。只读定义可按真实能力预览。没有可验证 SELECT 定义时，预览不可用并提供原因。执行期间只能对支持有效取消的会话请求停止，等待额度的预览可在发出前撤销。已有视图的可编辑草稿采用当前结构会话的预览能力。原定义不可预览时，修改后的可验证 SELECT 可独立发起预览。
+
+| 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
+|---|---|---|---|
+| click | 当前草稿有可用的查询且后端报告支持预览 | 捕获当前定义和范围，使用该设计标签的结构会话预览数据。新草稿在首次使用会话时占用共享八槽额度。 | `src/tabs/design/view_data.rs::TabSet::start_view_data_preview` |
+| click | 预览待派发，或已派发且驱动支持有效取消 | 撤销待派发请求，或请求取消当前预览并等到服务端结算。 | `src/tabs/design/view_data.rs::TabSet::stop_view_data_preview` |
+| click | SELECT 定义可编辑且 SQL 编辑器允许格式化 | 格式化当前定义并可一步撤销。 | `src/sql_editor/format.rs` |
+| click | 当前草稿具备所选结构操作能力 | 保存显示实际 SQL、风险、复制、取消与确认执行。确认后按同一计划单次派发，完成后自动刷新结构。 | `src/tabs/design/submission.rs::TabSet::request_design_plan` |
+
+### `view_design.preview_results` 视图预览结果
+
+kind `container` · status `active` · parent `view_design`
+
+- 样式：尺寸 `query_result_toolbar_height`、`query_result_toolbar_button_height`、`query_result_toolbar_gap`、`query_results_min_height`、`table_grid_row_height`、`table_grid_header_height`
+- 无障碍：可访问名「预览结果 / 视图预览结果网格 / 关闭预览结果 / 显示预览结果」
+- 原生控件：gtk:GtkBox / GtkStack / GtkColumnView / GtkButton
+- 同步：Linux done（冻结 release 的 test_46_view_data_preview.py 与 s30r1_mariadb_preview_probe.py 验证真实值、空列头、行与载荷预算、只读复制、无关对象结构保持、依赖失效及跨标签隔离。）
+- 实现备注：真实列和值沿用 SQL 查询的只读结果网格，可选择和复制。空结果保留元数据；界面区分运行、完成、截断、失败、取消、超时及结果过期。每次执行最多显示 100 行，后端也按读取字节和时间预算结算。结果为执行当时的快照，未取得总行数时仅报告返回或已显示的数量。查询定义、名称或已确认来源表的结构变更后保留旧结果，显示过期并等待用户主动重跑。预览仍在执行或结构目标只能定位到数据库时，按当前数据库范围判定。
+
+| 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
+|---|---|---|---|
+| click | 已有预览结果 | 关闭可收起结果区。工具栏更多中的显示预览结果恢复现有快照及分栏位置，关闭和恢复均只操作本地工作区。 | `src/tabs/design/view/chrome.rs::PreviewPane` |
+
+### `view_design.splitter` 视图预览分隔栏
+
+kind `control` · status `active` · parent `view_design`
+
+- 样式：尺寸 `query_splitter_width`、`query_editor_min_height`、`query_results_min_height`、`query_editor_ratio`；颜色 `sqarvo_separator`
+- 无障碍：可访问名「视图预览分隔栏」
+- 原生控件：gtk:GtkPaned（vertical）
+- 同步：Linux done（隔离 test_46_view_data_preview.py 原生功能验证实际拖动、F8 键盘、双击复位、关闭恢复的标签内偏好和主题切换无业务 RPC。）
+- 实现备注：沿用查询分栏的原生把手。编辑器与结果同时可见才显示把手，默认编辑器与结果比例为 40:60。将手动首选比例记在当前标签，临时空间约束和关闭结果保留首选比例。
+
+| 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
+|---|---|---|---|
+| drag | 编辑器与结果区同时可见 | 调整编辑器与结果区的垂直分配并记录该标签的首选比例。 | `src/sql_page/split.rs::WorkspaceSplit` |
+| double_click | 编辑器与结果区同时可见，双击实际分隔把手 | 恢复并记录默认分屏比例。 | `src/sql_page/split.rs::WorkspaceSplit` |
+| key F8 / Up / Down / Enter / Escape | 分栏可见，焦点位于分栏子区或把手 | F8 聚焦把手。方向键调整，Enter 确认，Escape 回到调整前的比例。 | `src/sql_page/split.rs::WorkspaceSplit` |
 
 ## 工作区 MCP 策略（`workspace`）
 

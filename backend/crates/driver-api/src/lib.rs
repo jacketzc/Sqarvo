@@ -20,6 +20,7 @@ pub mod metadata;
 pub mod schema;
 pub mod table_data;
 pub mod value;
+pub mod view_preview;
 
 /// 多语句脚本全部结果集的缓冲行数合计预算（ADR 0006 修订，#187）。
 ///

@@ -207,6 +207,8 @@ mod tests {
         };
         let identity = ResultIdentity {
             run: Arc::new(ExecutionSnapshot {
+                structure_hints: Vec::new(),
+                structure_owner: None,
                 tab_id: "tab".to_owned(),
                 session_id: "session".to_owned(),
                 driver_id: "sqlite".to_owned(),

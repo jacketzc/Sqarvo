@@ -1,5 +1,7 @@
 //! MariaDB structure reads and guarded DDL on an existing session actor.
 
+mod preview;
+mod views;
 mod writes;
 
 use std::collections::BTreeMap;
@@ -8,11 +10,11 @@ use std::time::Duration;
 use mysql_async::prelude::Queryable;
 use mysql_async::{Conn, Row, Value};
 use sqarvo_common::{Error, ErrorCode, Result};
-use sqarvo_driver_api::ddl::{Change, Inspection};
+use sqarvo_driver_api::ddl::Change;
 use sqarvo_driver_api::schema::{
-    self, ACTIONS, Availability, DefaultValue, Dependency, Execution, IndexPart, MAX_GROUP_ITEMS,
-    MAX_SNAPSHOT_BYTES, RecoveryMarker, SchemaColumn, SchemaConstraint, SchemaIndex, SchemaKind,
-    SchemaTarget, Snapshot, Step,
+    self, ACTIONS, Availability, ChangeInspection, DefaultValue, Dependency, Execution, IndexPart,
+    MAX_GROUP_ITEMS, MAX_SNAPSHOT_BYTES, RecoveryMarker, SchemaColumn, SchemaConstraint,
+    SchemaIndex, SchemaKind, SchemaTarget, Snapshot, Step, VIEW_ACTIONS,
 };
 
 use crate::error::{map_error, server_code};
@@ -25,6 +27,7 @@ const CREATE: &str = "create_table";
 const READ_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub(crate) enum Request {
+    Preview(sqarvo_driver_api::view_preview::Request),
     Snapshot(SchemaTarget),
     Inspect(Change),
     Apply(Vec<Step>, RecoveryMarker),
@@ -33,8 +36,9 @@ pub(crate) enum Request {
 }
 
 pub(crate) enum Reply {
+    Preview(sqarvo_driver_api::view_preview::Output),
     Snapshot(Box<Snapshot>),
-    Inspection(Inspection),
+    Inspection(ChangeInspection),
     Execution(Execution),
     RecoveryMarker(RecoveryMarker),
     RecoveryStopped(bool),
@@ -42,6 +46,7 @@ pub(crate) enum Reply {
 
 pub(crate) async fn handle(conn: &mut Conn, request: Request) -> (Result<Reply>, bool) {
     let result = match request {
+        Request::Preview(request) => preview::run(conn, &request).await.map(Reply::Preview),
         Request::Snapshot(target) => snapshot(conn, target)
             .await
             .map(|snapshot| Reply::Snapshot(Box::new(snapshot))),
@@ -203,6 +208,7 @@ fn is_decimal_literal(raw: &str) -> bool {
 enum Definition {
     Absent,
     Present(String),
+    DifferentKind(Error),
 }
 
 async fn show_definition(conn: &mut Conn, target: &SchemaTarget) -> Result<Definition> {
@@ -224,13 +230,14 @@ async fn show_definition(conn: &mut Conn, target: &SchemaTarget) -> Result<Defin
                 return Err(limit());
             }
             if target.kind == SchemaKind::Table && !definition.starts_with("CREATE TABLE ") {
-                return Err(schema::unsupported());
+                return Ok(Definition::DifferentKind(schema::unsupported()));
             }
             Ok(Definition::Present(definition))
         }
         Ok(None) => Err(Error::internal("MariaDB returned no native definition")),
-        Err(error) if server_code(&error) == Some(1146) && target.kind == SchemaKind::Table => {
-            Ok(Definition::Absent)
+        Err(error) if server_code(&error) == Some(1146) => Ok(Definition::Absent),
+        Err(error) if server_code(&error) == Some(1347) => {
+            Ok(Definition::DifferentKind(map(error)))
         }
         Err(error) => Err(map(error)),
     }
@@ -311,8 +318,7 @@ async fn verified_write_settings(
         bool,
         bool,
     );
-    if target.kind != SchemaKind::Table
-        || settings.catalog.as_deref() != Some(target.catalog.as_str())
+    if settings.catalog.as_deref() != Some(target.catalog.as_str())
         || settings.case != 0
         || !settings.version.starts_with("11.8.6-MariaDB")
         || !settings.verified_write_mode()
@@ -441,15 +447,24 @@ async fn absence(
     snapshot
         .coverage
         .insert("dependencies".into(), Availability::Unknown);
-    snapshot.actions = actions(Availability::Unsupported);
+    let (action, grant) = match snapshot.target.kind {
+        SchemaKind::Table => (CREATE, "CREATE"),
+        SchemaKind::View => {
+            snapshot.actions = view_actions();
+            ("create_view", "CREATE VIEW")
+        }
+    };
+    if snapshot.target.kind == SchemaKind::Table {
+        snapshot.actions = actions(Availability::Unsupported);
+    }
     let availability = match verified_write_settings(conn, &snapshot.target, settings).await? {
         Some(context) => {
             snapshot.concurrency = Some(context);
-            privilege(conn, &snapshot.target, "CREATE").await?
+            privilege(conn, &snapshot.target, grant).await?
         }
         None => Availability::Unknown,
     };
-    snapshot.actions.insert(CREATE.into(), availability);
+    snapshot.actions.insert(action.into(), availability);
     snapshot.check_budget()?;
     Ok(snapshot)
 }
@@ -461,30 +476,50 @@ fn actions(availability: Availability) -> BTreeMap<String, Availability> {
         .collect()
 }
 
+fn view_actions() -> BTreeMap<String, Availability> {
+    let mut actions = actions(Availability::NotImplemented);
+    actions.extend(VIEW_ACTIONS.map(|action| (action.into(), Availability::Unsupported)));
+    actions
+}
+
 async fn snapshot(conn: &mut Conn, target: SchemaTarget) -> Result<Snapshot> {
+    snapshot_for_step(conn, target, false).await
+}
+
+async fn snapshot_for_step(
+    conn: &mut Conn,
+    target: SchemaTarget,
+    strict_create: bool,
+) -> Result<Snapshot> {
     validate_target(&target)?;
     let settings = SessionSettings::read(conn).await?;
     settings.idle()?;
-    tokio::time::timeout(READ_TIMEOUT, read_snapshot(conn, target, &settings))
-        .await
-        .map_err(|_| {
-            // The actor has proved that any transaction belongs to this read.
-            // Close the connection if the protocol cannot finish in time.
-            Error::new(
-                RETIRE,
-                sqarvo_common::ErrorCategory::Timeout,
-                "MariaDB structure reading exceeded its deadline",
-            )
-        })?
+    tokio::time::timeout(
+        READ_TIMEOUT,
+        read_snapshot(conn, target, &settings, strict_create),
+    )
+    .await
+    .map_err(|_| {
+        // The actor has proved that any transaction belongs to this read.
+        // Close the connection if the protocol cannot finish in time.
+        Error::new(
+            RETIRE,
+            sqarvo_common::ErrorCategory::Timeout,
+            "MariaDB structure reading exceeded its deadline",
+        )
+    })?
 }
 
 async fn read_snapshot(
     conn: &mut Conn,
     target: SchemaTarget,
     settings: &SessionSettings,
+    strict_create: bool,
 ) -> Result<Snapshot> {
     match show_definition(conn, &target).await? {
         Definition::Absent => return absence(conn, target, settings).await,
+        Definition::DifferentKind(_) if strict_create => return Err(schema::name_conflict()),
+        Definition::DifferentKind(error) => return Err(error),
         Definition::Present(ref definition)
             if target.kind == SchemaKind::Table
                 && !crate::metadata::is_local_table_definition(definition) =>
@@ -539,11 +574,11 @@ async fn read_locked(
     let mut budget = Budget::default();
     budget.account(definition.len())?;
     let mut snapshot = Snapshot::new(target, true);
-    snapshot.actions = actions(if snapshot.target.kind == SchemaKind::Table {
-        Availability::Unknown
+    snapshot.actions = if snapshot.target.kind == SchemaKind::Table {
+        actions(Availability::Unknown)
     } else {
-        Availability::NotImplemented
-    });
+        view_actions()
+    };
     snapshot.coverage = [
         ("existence".into(), Availability::Available),
         ("coherence".into(), Availability::Available),
@@ -572,11 +607,35 @@ async fn read_locked(
             .insert("field_editing".into(), availability);
     } else {
         read_view_options(conn, &mut snapshot, &mut budget).await?;
+        if complete {
+            snapshot.view_query = sqarvo_driver_api::ddl::view::native_query(
+                &definition,
+                &sqlparser::dialect::MySqlDialect {},
+            );
+        }
+        if preview::supports_mode(settings, &snapshot.target.catalog)
+            && snapshot.view_query.as_deref().is_some_and(|sql| {
+                sqarvo_driver_api::view_preview::check_sql(
+                    sql,
+                    &snapshot.target.catalog,
+                    sqarvo_driver_api::view_preview::Flavor::MariaDb,
+                )
+                .is_ok()
+            })
+        {
+            snapshot
+                .actions
+                .insert("preview_view".into(), Availability::Available);
+        }
     }
-    snapshot.stable_definition = Some(crate::query_edit::stable_definition(&definition));
+    if snapshot.target.kind == SchemaKind::Table {
+        snapshot.stable_definition = Some(crate::query_edit::stable_definition(&definition));
+    }
     snapshot.native_definition = Some(definition);
     if snapshot.target.kind == SchemaKind::Table {
         writes::stamp_existing(conn, &mut snapshot, settings, &mut budget).await?;
+    } else {
+        views::stamp(conn, &mut snapshot, settings).await?;
     }
     snapshot.check_budget()?;
     Ok(snapshot)
@@ -779,7 +838,7 @@ async fn read_view_options(
     let rows = budget
         .rows(
             conn,
-            "SELECT CHECK_OPTION, IS_UPDATABLE, SECURITY_TYPE,
+            "SELECT CHECK_OPTION, IS_UPDATABLE, SECURITY_TYPE, DEFINER,
                     CHARACTER_SET_CLIENT, COLLATION_CONNECTION, ALGORITHM
                FROM information_schema.VIEWS
               WHERE BINARY TABLE_SCHEMA = BINARY ? AND BINARY TABLE_NAME = BINARY ?",
@@ -793,6 +852,7 @@ async fn read_view_options(
                 ("CHECK_OPTION", "check_option"),
                 ("IS_UPDATABLE", "is_updatable"),
                 ("SECURITY_TYPE", "security_type"),
+                ("DEFINER", "definer"),
                 ("CHARACTER_SET_CLIENT", "character_set_client"),
                 ("COLLATION_CONNECTION", "collation_connection"),
                 ("ALGORITHM", "algorithm"),

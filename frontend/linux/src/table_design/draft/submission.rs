@@ -2,8 +2,9 @@
 
 use super::{Draft, Field, FieldDefault, Literal, validate_name};
 use crate::proto::services::v1::{
-    SchemaAvailability, SchemaCreateTable, SchemaDraftColumn, SchemaLiteral, SchemaRenameColumn,
-    schema_draft_step::Action, schema_literal::Value,
+    ReadSnapshotResponse, SchemaAvailability, SchemaCreateTable, SchemaDefaultKind,
+    SchemaDraftColumn, SchemaLiteral, SchemaRenameColumn, SchemaType, schema_draft_step::Action,
+    schema_literal::Value,
 };
 
 const UNSUPPORTED: &str = "table_design.draft_unsupported";
@@ -20,6 +21,89 @@ pub(crate) struct Submission {
 pub(crate) struct StructureBaseline {
     pub fingerprint: String,
     pub identity_evidence: String,
+}
+
+/// Identify a fresh logical baseline for a confirmed simple creating operation
+/// when the original write session lost its readback. Anything outside the
+/// fully represented shape waits for stronger evidence.
+pub(crate) fn matches_plain_creation(
+    snapshot: &ReadSnapshotResponse,
+    expected: &SchemaCreateTable,
+) -> bool {
+    let observed = snapshot;
+    if !expected.primary_key.is_empty()
+        || !expected.unique_constraints.is_empty()
+        || !observed.primary_key.is_empty()
+        || !observed.indexes.is_empty()
+        || !observed.constraints.is_empty()
+        || !observed.dependencies.is_empty()
+        || observed.columns.len() != expected.columns.len()
+        || [
+            "columns",
+            "native_definition",
+            "indexes",
+            "primary_key",
+            "constraints",
+            "options",
+        ]
+        .iter()
+        .any(|key| observed.coverage.get(*key) != Some(&(SchemaAvailability::Available as i32)))
+        || observed
+            .options
+            .get("engine")
+            .is_some_and(|engine| engine != "InnoDB")
+        || ["create_options", "comment"].iter().any(|key| {
+            observed
+                .options
+                .get(*key)
+                .is_some_and(|value| !value.is_empty())
+        })
+    {
+        return false;
+    }
+    let Some(capabilities) = observed.field_capabilities.as_ref() else {
+        return false;
+    };
+    observed
+        .columns
+        .iter()
+        .zip(&expected.columns)
+        .all(|(actual, wanted)| {
+            let (base_type, _) = super::split_declared_type(&actual.declared_type);
+            wanted.default_value.is_none()
+                && !wanted.identity
+                && matches!(
+                    SchemaType::try_from(wanted.r#type),
+                    Ok(SchemaType::Integer | SchemaType::Bigint)
+                )
+                && wanted.length == 0
+                && wanted.precision == 0
+                && wanted.scale == 0
+                && actual.name == wanted.name
+                && actual.nullable == Some(wanted.nullable)
+                && (actual.default_kind == SchemaDefaultKind::Absent as i32
+                    || (wanted.nullable && actual.default_kind == SchemaDefaultKind::Null as i32))
+                && capabilities.types.iter().any(|kind| {
+                    kind.kind == wanted.r#type
+                        && (kind.name.eq_ignore_ascii_case(base_type)
+                            || kind
+                                .aliases
+                                .iter()
+                                .any(|alias| alias.eq_ignore_ascii_case(base_type)))
+                })
+                && actual
+                    .properties
+                    .get("identity")
+                    .is_some_and(|identity| identity == "false")
+                && actual
+                    .properties
+                    .get("design_locked")
+                    .is_none_or(|locked| locked == "false")
+                && actual
+                    .properties
+                    .get("comment")
+                    .is_none_or(String::is_empty)
+        })
 }
 
 impl Draft {

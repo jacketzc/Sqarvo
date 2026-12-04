@@ -159,7 +159,7 @@ def test_objects_reentry_reuses_list_and_f5_refreshes_external_ddl(ui_instance):
 
 
 def test_sql_editor_ddl_refreshes_objects_on_reentry(ui_instance):
-    """tabs.query.editor, tabs.query.actions, objects_page.table: 提交 DDL 后重入。"""
+    """tabs.query.editor, tabs.query.actions, object_tree.tree, objects_page.table: 提交 DDL 后重入。"""
     inst = _start(ui_instance, "obj_editor_ddl")
     frame = inst.frame()
     _wait_list_loaded(inst)
@@ -207,7 +207,13 @@ def test_sql_editor_ddl_refreshes_objects_on_reentry(ui_instance):
                    and (absent is None or absent not in labels),
                    "重入后列表反映 DDL 且保留原表", labels)
             _expect_submit(inst, "objects.nodes", before["objects.nodes"] + 1)
-            _expect_submit(inst, "nodes", before["nodes"])
+            _expect_submit(inst, "nodes", before["nodes"] + 1)
+            if present:
+                A.wait_until(lambda: ops.find_row(frame, "表", exact_name=present),
+                             15, "已展开的对象树收到同一结构变更")
+            if absent:
+                A.wait_gone(lambda: ops.find_row(frame, "表", exact_name=absent),
+                            15, "旧对象离开已展开的对象树")
 
     for action, exists in (("COMMIT", True), ("ROLLBACK", False)):
         name = f"txn_{action.lower()}_ddl"
@@ -251,7 +257,9 @@ def test_sql_editor_ddl_refreshes_objects_on_reentry(ui_instance):
         A.find_one(_objects_page(frame), role_in=("label",), name="partially_applied", timeout=15)
         _wait_list_loaded(inst)
         _expect_submit(inst, "objects.nodes", before["objects.nodes"] + 1)
-        _expect_submit(inst, "nodes", before["nodes"])
+        _expect_submit(inst, "nodes", before["nodes"] + 1)
+        A.wait_until(lambda: ops.find_row(frame, "表", exact_name="partially_applied"),
+                     15, "对象树看到部分执行中已提交的表")
 
 
     with step("invalidated_first_page_failure_remains_pending"):

@@ -85,10 +85,14 @@ impl ErrorCode {
     pub const SCHEMA_STALE: Self = Self("schema.stale");
     /// Structure service resource budget exceeded.
     pub const SCHEMA_LIMIT: Self = Self("schema.limit");
-    /// Structure operation guard or recovery evidence could not be established.
+    /// The current structure operation could not establish a required guard.
     pub const SCHEMA_BLOCKED: Self = Self("schema.blocked");
-    /// An unresolved structure operation blocks new dispatch.
+    /// Legacy code for an unresolved structure operation admission failure.
     pub const SCHEMA_UNSETTLED: Self = Self("schema.unsettled");
+    /// A live structure worker or native resource prevents concurrent dispatch.
+    pub const SCHEMA_CONFLICT_BUSY: Self = Self("schema.conflict_busy");
+    /// The database namespace already contains the requested creation name.
+    pub const SCHEMA_NAME_CONFLICT: Self = Self("schema.name_conflict");
     /// The engine supports the action, but its structure workflow has no implementation.
     pub const SCHEMA_NOT_IMPLEMENTED: Self = Self("schema.not_implemented");
     /// 请求的驱动未注册。

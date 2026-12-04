@@ -1,4 +1,4 @@
-"""Real MariaDB partial settlement, readback loss, and recovery after restart."""
+"""Real MariaDB partial settlement, readback loss, and independent saves after restart."""
 
 import json
 from pathlib import Path
@@ -7,13 +7,15 @@ import subprocess
 
 import adapter as A
 import ops
-from test_15_refresh_regressions import _browse_tables, _objects_page, _wait_list_loaded
+import pytest
+from test_15_refresh_regressions import _browse_tables, _objects_page, _select_tree_row, _wait_list_loaded
 from test_40_table_design import button, designer, field_names, table_name
 from test_44_schema_object_commands import _cell, _command
+from test_45_view_design import view_query, view_workspace
 
 
 _DESKTOP_ARGS = ("--lang", "zh", "--window-size", "1440x850")
-_BLOCKED_TITLE = "无法继续保存"
+_UNCONFIRMED_TITLE = "无法确认本次保存"
 
 
 def _fixture(request):
@@ -28,7 +30,16 @@ def _fixture(request):
     return fixture, native
 
 
-def _connected(ui_instance, monkeypatch, tag, port, username, database):
+@pytest.fixture
+def recovery_views(request):
+    fixture, native = _fixture(request)
+    created = []
+    yield fixture, native, created
+    for name in created:
+        native(f"DROP VIEW IF EXISTS s29_recovery.`{name}`")
+
+
+def _connected(ui_instance, monkeypatch, tag, port, username, database, *, group="tables"):
     inst = ui_instance(tag)
     monkeypatch.setenv("SQARVO_S29_FIXTURE_PASSWORD", "s29_fixture_only")
     profile = inst.home / "s29-profile.json"
@@ -38,7 +49,7 @@ def _connected(ui_instance, monkeypatch, tag, port, username, database):
     }))
     inst.start(extra_args=(*_DESKTOP_ARGS, "--qa-profile", str(profile),
                            "--qa-password-env", "SQARVO_S29_FIXTURE_PASSWORD",
-                           "--qa-tree-expand", database, "--qa-tree-select-group", "tables"))
+                           "--qa-tree-expand", database, "--qa-tree-select-group", group))
     frame = inst.frame()
     display = f"127.0.0.1:{port}"
     ops.wait_connected(frame, display, timeout=40)
@@ -65,6 +76,17 @@ def _new_table_plan(inst, frame, name):
     return page, A.wait_dialog(inst.app, "结构变更计划")
 
 
+def _new_view_plan(inst, frame, name):
+    A.click(button(_objects_page(frame), "新建视图"))
+    page = view_workspace(frame)
+    editor = view_query(page)
+    A.wait_until(lambda: "editable" in A.states(editor), 15, "视图查询可编辑")
+    A.set_text(A.find_one(page, role_in=("entry", "text"), name="视图名称"), name)
+    A.set_text(editor, "SELECT 7 AS `observed_value`")
+    A.click(button(page, "保存"))
+    return page, A.wait_dialog(inst.app, "结构变更计划")
+
+
 def _journal_operation(inst, target):
     journal = Path(inst.env["XDG_DATA_HOME"]) / "sqarvo/schema/operations.sqlite"
     matching = []
@@ -78,17 +100,20 @@ def _journal_operation(inst, target):
     return matching[0] if matching else None
 
 
-def test_recover_unsettled_after_desktop_and_companion_restart(ui_instance, request, monkeypatch):
+def test_unknown_receipt_does_not_block_unrelated_save_after_restart(recovery_views, ui_instance, monkeypatch):
     """table_design.save: real lost reply and one save for a separate qualified target."""
-    fixture, native = _fixture(request)
+    fixture, native, created = recovery_views
     assert native("SHOW TABLES IN s29_recovery LIKE 'ddl_ack_unknown'") == ""
+    assert native("SHOW TABLES IN s29_recovery LIKE 'ddl_other_after_loss'") == ""
+    assert native("SHOW FULL TABLES IN s29_recovery LIKE 'ddl_view_after_loss'") == ""
+    created.append("ddl_view_after_loss")
     inst, frame, display = _connected(ui_instance, monkeypatch, "s29_maria_restart",
                                       fixture["reply_loss_port"], "s29_recovery", "s29_recovery")
 
     with ops.step("real_server_reply_lost_after_commit"):
         page, plan = _new_table_plan(inst, frame, "ddl_ack_unknown")
         A.click(button(plan, "确认执行"))
-        notice = A.wait_dialog(inst.app, _BLOCKED_TITLE, timeout=40)
+        notice = A.wait_dialog(inst.app, _UNCONFIRMED_TITLE, timeout=40)
         assert not A.query(notice, role_in=("button",), name="确认执行")
         A.click(button(notice, "关闭"))
         assert "CREATE TABLE" in native("SHOW CREATE TABLE s29_recovery.ddl_ack_unknown")
@@ -96,7 +121,26 @@ def test_recover_unsettled_after_desktop_and_companion_restart(ui_instance, requ
         assert pending == 1 and operation["state"] == "Unknown" and operation["resolved"] is None
         assert inst.log_text().count("[db-rpc] ApplyPlan") == 1
 
-    with ops.step("new_save_prepares_before_showing_the_only_confirmation"):
+    with ops.step("unrelated_save_in_the_same_workspace"):
+        A.window_action(frame, "win.tab-1")
+        page, plan = _new_table_plan(inst, frame, "ddl_other_after_loss")
+        A.click(button(plan, "确认执行"))
+        A.find_one(page, role_in=("label",), name_contains="保存成功", timeout=25)
+        assert "field_1" in native("SHOW CREATE TABLE s29_recovery.ddl_other_after_loss")
+        assert _journal_operation(inst, "ddl_ack_unknown") == (pending, operation)
+        assert inst.log_text().count("[db-rpc] ApplyPlan") == 2
+        assert "[db-rpc] PrepareSave" not in inst.log_text()
+        A.window_action(frame, "win.tab-1")
+        _select_tree_row(frame, "Views")
+        _wait_list_loaded(inst)
+        view, view_plan = _new_view_plan(inst, frame, "ddl_view_after_loss")
+        A.click(button(view_plan, "确认执行"))
+        A.find_one(view, role_in=("label",), name_contains="保存成功", timeout=25)
+        assert native("SELECT observed_value FROM s29_recovery.ddl_view_after_loss").strip() == "7"
+        assert _journal_operation(inst, "ddl_ack_unknown") == (pending, operation)
+        assert inst.log_text().count("[db-rpc] ApplyPlan") == 3
+
+    with ops.step("unrelated_save_confirms_without_rewriting_previous_receipt"):
         first_companion = json.loads(Path(inst.env["SQARVO_ENDPOINT_FILE"]).read_text())["pid"]
         inst.stop()
         inst.start(extra_args=_DESKTOP_ARGS)
@@ -110,17 +154,17 @@ def test_recover_unsettled_after_desktop_and_companion_restart(ui_instance, requ
         _browse_tables(frame)
         _wait_list_loaded(inst)
         page, plan = _new_table_plan(inst, frame, "ddl_pending_after_recovery")
-        assert _journal_operation(inst, "ddl_ack_unknown")[0] == 0
+        assert _journal_operation(inst, "ddl_ack_unknown") == (pending, operation)
         assert native("SHOW TABLES IN s29_recovery LIKE 'ddl_pending_after_recovery'") == ""
         assert "[db-rpc] ApplyPlan" not in inst.log_text()
         A.click(button(plan, "确认执行"))
         A.wait_until(lambda: "editable" not in A.states(table_name(page)), 25, "新建草稿转为正式设计")
         A.find_one(frame, role_in=("page tab",), name_contains="ddl_pending_after_recovery · 设计")
         assert "field_1" in native("SHOW CREATE TABLE s29_recovery.ddl_pending_after_recovery")
-        pending, old = _journal_operation(inst, "ddl_ack_unknown")
-        assert pending == 0 and old["state"] == "Unknown" and old["id"] == operation["id"]
+        assert _journal_operation(inst, "ddl_ack_unknown") == (pending, operation)
         assert inst.log_text().count("[db-rpc] ApplyPlan") == 1
-        assert A.find_dialog(inst.app, _BLOCKED_TITLE) is None
+        assert "[db-rpc] PrepareSave" not in inst.log_text()
+        assert A.find_dialog(inst.app, _UNCONFIRMED_TITLE) is None
 
 
 def test_confirmed_commit_with_lost_structure_readback(ui_instance, request, monkeypatch):
@@ -131,20 +175,42 @@ def test_confirmed_commit_with_lost_structure_readback(ui_instance, request, mon
     inst, frame, _ = _connected(ui_instance, monkeypatch, "s29_maria_readback",
                                   fixture["reply_loss_port"], "s29_recovery", "s29_recovery")
     with ops.step("server_ok_reaches_client_before_connection_loses_readback"):
-        _, plan = _new_table_plan(inst, frame, "ddl_readback_failure")
+        page, plan = _new_table_plan(inst, frame, "ddl_readback_failure")
         assert native("SHOW TABLES IN s29_recovery LIKE 'ddl_readback_failure'") == ""
+        reads_before = inst.log_text().count("[db-rpc] ReadSnapshot")
         A.click(button(plan, "确认执行"))
-        receipt = A.wait_dialog(inst.app, "保存成功", timeout=40)
-        A.find_one(receipt, role_in=("label",), name_contains="暂时无法加载结构")
+        A.find_one(page, role_in=("label",), name_contains="保存成功", timeout=40)
+        A.find_one(frame, role_in=("page tab",), name="ddl_readback_failure · 设计", timeout=25)
         assert "CREATE TABLE" in native("SHOW CREATE TABLE s29_recovery.ddl_readback_failure")
-        A.click(button(receipt, "重新读取结构"))
-        current = A.wait_dialog(inst.app, "当前数据库表结构", timeout=25)
-        observation = A.find_one(current, role_in=("text", "entry"), name="当前数据库结构")
-        assert "CREATE TABLE" in A.text_value(observation)
-        assert "ddl_readback_failure" in A.text_value(observation)
-        assert "editable" not in A.states(observation)
-        A.click(button(current, "关闭"))
+        assert "editable" not in A.states(table_name(page))
+        assert inst.log_text().count("[db-rpc] ReadSnapshot") > reads_before + 1
+        assert A.find_dialog(inst.app, "当前数据库表结构") is None
         pending, record = _journal_operation(inst, "ddl_readback_failure")
+        assert pending == 0 and record["state"] == "Succeeded"
+        assert record["steps"][0]["state"] == "Confirmed"
+        assert inst.log_text().count("[db-rpc] ApplyPlan") == 1
+
+
+def test_confirmed_view_commit_with_lost_structure_readback(recovery_views, ui_instance, monkeypatch):
+    """S30-R2 view_design.workspace, view_design.toolbar and table_design.settlement."""
+    fixture, native, created = recovery_views
+    name = "ddl_view_readback_failure"
+    assert native(f"SHOW FULL TABLES IN s29_recovery LIKE '{name}'") == ""
+    created.append(name)
+    inst, frame, _ = _connected(ui_instance, monkeypatch, "s30r2_maria_view_readback",
+                                  fixture["reply_loss_port"], "s29_recovery", "s29_recovery",
+                                  group="views")
+    with ops.step("confirmed_view_resumes_with_a_fresh_current_definition"):
+        page, plan = _new_view_plan(inst, frame, name)
+        reads_before = inst.log_text().count("[db-rpc] ReadSnapshot")
+        A.click(button(plan, "确认执行"))
+        A.find_one(page, role_in=("label",), name_contains="保存成功", timeout=40)
+        A.find_one(frame, role_in=("page tab",), name=f"{name} · 设计", timeout=25)
+        entry = A.find_one(page, role_in=("entry", "text"), name="视图名称")
+        assert "editable" not in A.states(entry)
+        assert native(f"SELECT observed_value FROM s29_recovery.{name}").strip() == "7"
+        assert inst.log_text().count("[db-rpc] ReadSnapshot") > reads_before + 1
+        pending, record = _journal_operation(inst, name)
         assert pending == 0 and record["state"] == "Succeeded"
         assert record["steps"][0]["state"] == "Confirmed"
         assert inst.log_text().count("[db-rpc] ApplyPlan") == 1

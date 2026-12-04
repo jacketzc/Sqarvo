@@ -76,10 +76,16 @@ precondition = "显式定位命令给出完整资源身份"
 result = "在捕获档案的现有浏览会话内沿目标路径每层最多追加两页。成功后定位并在必要时清词；失败保留选择、检索词和搜索模式。达到上限、完整路径找不到资源与读取未完成分别提示。后续定位、主动选择或更改搜索使旧定位失效。"
 source = "src/tree.rs::TreePanel::reveal_target"
 
+[[component.interaction]]
+trigger = "load"
+precondition = "当前档案和浏览会话收到结构变更范围"
+result = "只重读命中的已展开分类或对象子层。未加载层等待首次展开，过期响应由原加载代次丢弃。"
+source = "src/tree.rs::TreePanel::refresh_object_scope"
+
 [component.sync.linux]
 state = "done"
-spec_hash = "21454eadc5e2"
-evidence = "tests/ui/linux/test_04_tree.py::test_navigation_pointer_and_filter：真实方向键、Enter、筛选与清词恢复当前选择；tests/ui/linux/test_16_workspace_context.py::test_navigation_target_and_clear_selection：隐藏目标、失效资源与固定页；隔离 GTK reveal_failure_preserves_search_and_newer_explicit_selection、reveal_distinguishes_page_limit_complete_absence_and_incomplete_data。"
+spec_hash = "b08b025fb6a7"
+evidence = "tests/ui/linux/test_04_tree.py::test_navigation_pointer_and_filter：真实方向键、Enter、筛选与清词恢复当前选择；tests/ui/linux/test_16_workspace_context.py::test_navigation_target_and_clear_selection：隐藏目标、失效资源与固定页；隔离 GTK reveal_failure_preserves_search_and_newer_explicit_selection、reveal_distinguishes_page_limit_complete_absence_and_incomplete_data。 S30 test_15_refresh_regressions.py::test_sql_editor_ddl_refreshes_objects_on_reentry 核对实库创建、改名、删除和脚本部分执行后同一树分类单次重读。"
 
 [[component]]
 id = "object_tree.tree.row"
@@ -815,26 +821,27 @@ parent = "object_tree.ctx_menu"
 display_name = "公共对象命令"
 kind = "item"
 status = "active"
-a11y.name = "设计表 / 新建表 / 查看 DDL / 复制名称 / 复制限定名称 / 复制 DDL / 重命名表 / 删除表 / 刷新"
+a11y.name = "设计表 / 新建表 / 设计视图 / 新建视图 / 查看 DDL / 复制名称 / 复制限定名称 / 复制 DDL / 重命名表 / 删除表 / 删除视图 / 刷新"
 style.slot = "overlay"
 style.metrics = ["font_ui"]
 impl_notes = [
   "按稳定的档案、会话、库、Schema、种类和原始对象名派发。DDL 命令随能力开放，实际读取由数据库权限控制。",
   "批量复制仅使用 Objects 当前可见的已选行。限定名称按连接方言引用标识符。异步复制时验证捕获目标和最新复制动作，剪贴板超限时保留原值。",
   "设计表与新建表进入独立的本地设计工作区。只有声明表设计能力的表或 Tables 分组提供相应操作。",
-  "重命名通过小型桌面模态输入目标名称。删除仅使用当前仍可见且明确选择的同一命名空间表集合。两者均用宽屏只读计划核对服务端确切目标，默认取消。"
+  "普通视图以独立标签读取或设计。新建和删除入口按驱动及连接能力开放，删除仍由作用域快照复核。",
+  "重命名通过小型桌面模态输入目标名称。表与视图批量删除分别限于当前可见、同一命名空间且明确选中的同种对象，缺少驱动安全能力时隐藏。各动作使用只读计划核对服务端确切目标，默认取消。"
 ]
 
 [[component.interaction]]
 trigger = "click"
 precondition = "对象身份仍有效；查看 DDL 或复制 DDL 需要单一对象及读取能力"
-result = "复制真实名称或 DDL，打开只读 DDL 对话框，或刷新该范围的 Objects、已展开树分类和相关 Inspector。实际权限拒绝保留原有剪贴板。表设计命令打开或复用独立设计标签。表改名与删除先展示完整计划，再校验草稿、结构身份、事务和游标。明确确认后派发。成功自动刷新，失败或无法继续时显示原因。"
+result = "复制真实名称或 DDL，打开只读 DDL 对话框，或刷新该范围的 Objects、已展开树分类和相关 Inspector。实际权限拒绝保留原有剪贴板。表设计命令打开或复用独立设计标签。表改名与删除先展示完整计划，再校验草稿、结构身份、事务和游标。明确确认后派发。成功、部分生效及未知按实际结算范围刷新。失败或无法继续时显示原因。"
 source = "src/object_commands.rs::Commands::execute"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "7cf1de03c15a"
-evidence = "test_39_object_commands.py 验证多选、剪贴板、真实 DDL、精确刷新与事务草稿保留。test_40_table_design.py 验证共享设计标签。test_44_schema_object_commands.py 在 S29 release 隔离 runner 中验证正式计划、改名身份迁移、精确删除以及数据、SQL 结果和事务游标冲突。"
+spec_hash = "e4c4ec4264fb"
+evidence = "test_39_object_commands.py 验证多选、剪贴板、真实 DDL、精确刷新与事务草稿保留。test_40_table_design.py 验证共享设计标签。test_44_schema_object_commands.py 在 S29 release 隔离 runner 中验证正式计划、改名身份迁移、精确删除以及数据、SQL 结果和事务游标冲突。 S30 test_45_view_design.py 核对普通视图对象入口及可用删除；test_45_structure_linkage.py 核对表改名、删除与工作区联动。"
 
 [[component]]
 id = "object_tree.ctx_menu.commands.ddl"
@@ -842,7 +849,7 @@ parent = "object_tree.ctx_menu.commands"
 display_name = "对象 DDL 对话框"
 kind = "container"
 status = "active"
-native_control = "gtk:AdwDialog / GtkTextView"
+native_control = "gtk:AdwDialog / GtkSourceView（公共只读 SqlEditor）"
 style.slot = "dialogs"
 style.metrics = ["workspace_target_width", "workspace_target_height", "font_panel"]
 a11y.name = "查看 DDL"
@@ -850,13 +857,13 @@ a11y.name = "查看 DDL"
 [[component.interaction]]
 trigger = "load"
 precondition = "从树或 Objects 明确请求查看单个对象的 DDL"
-result = "在只读面板显示真实数据库定义；显示加载、无内容或读取失败，过期回执不展示。"
+result = "公共只读 SQL 编辑器呈现原生定义并支持选择、复制和查找。加载、无内容及读取失败保留真实状态，过期回执不展示。"
 source = "src/object_commands.rs::Commands::view_ddl"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "a79c831d877a"
-evidence = "test_39_object_commands.py 验证 SQLite DDL 原文，s25_mariadb_objects_probe.py 验证 MariaDB 受限账号查看 DDL 的真实拒绝。"
+spec_hash = "48648e3eefa4"
+evidence = "test_39_object_commands.py 验证 SQLite DDL 原文，s25_mariadb_objects_probe.py 验证 MariaDB 受限账号查看 DDL 的真实拒绝。 S30 test_39_object_commands.py 使用对象菜单实际读取 SQLite 原文并验证复制；test_45_view_design.py 核对原生只读 SQL 编辑器。"
 
 [[component]]
 id = "object_tree.ctx_menu.commands.recovery"

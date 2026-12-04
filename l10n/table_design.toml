@@ -1037,12 +1037,6 @@ en = "Table Design · Local Draft"
 status = "done"
 
 [[entry]]
-key = "table_design.preview"
-zh = "预览 SQL"
-en = "Preview SQL"
-status = "done"
-
-[[entry]]
 key = "table_design.save"
 zh = "保存结构"
 en = "Save Structure"
@@ -1088,6 +1082,12 @@ status = "done"
 key = "table_design.implicit_commit"
 zh = "DDL 每步隐式提交。后续步骤失败时，已提交的步骤仍然生效。"
 en = "Each DDL step commits implicitly. Earlier commits remain effective if a later step fails."
+status = "done"
+
+[[entry]]
+key = "table_design.plan_optimistic"
+zh = "执行前会再次检查结构。其他客户端仍可能在检查后、执行前修改对象。"
+en = "The structure is checked again before execution. Other clients can still change the object between that check and execution."
 status = "done"
 
 [[entry]]
@@ -1283,6 +1283,12 @@ en = "The database is busy with another operation. Wait for it to finish before 
 status = "done"
 
 [[entry]]
+key = "table_design.operation_conflict"
+zh = "相关结构操作仍可能影响当前对象。请等待相关操作结束后重试。"
+en = "A structure operation may still affect this object. Wait for it to finish before retrying."
+status = "done"
+
+[[entry]]
 key = "table_design.operation_unverified"
 zh = "结构变更结算未确认。操作编号：{id}。请先核查恢复，勿重试提交。"
 en = "Structure change settlement is unverified. Operation ID: {id}. Review recovery before any new submission."
@@ -1321,7 +1327,7 @@ status = "done"
 [[entry]]
 key = "table_design.target_exists"
 zh = "目标名称已经存在。已保留新建草稿。"
-en = "The target name already exists. The new table draft is preserved."
+en = "The target name already exists. The draft is preserved."
 status = "done"
 
 [[entry]]
@@ -1472,8 +1478,14 @@ status = "done"
 
 [[entry]]
 key = "table_design.save_result_unavailable"
-zh = "连接中断，无法核实这次保存是否生效。请查看数据库当前结构。"
-en = "The connection was interrupted before this save could be verified. Check the current database structure."
+zh = "未收到这次保存的最终结果。你可以查看数据库当前定义。"
+en = "The final result of this save is unavailable. You can check the current database definition."
+status = "done"
+
+[[entry]]
+key = "table_design.save_unconfirmed"
+zh = "无法确认本次保存"
+en = "Could not confirm this save"
 status = "done"
 
 [[entry]]

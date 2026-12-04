@@ -428,6 +428,7 @@ pub struct DataCallbacks {
     /// 跳到指定 offset（分页器的首页/上页/下页/末页）。
     pub browse_to: Rc<dyn Fn(u64)>,
     pub refresh_page: Rc<dyn Fn()>,
+    pub refresh_structure: Rc<dyn Fn(ObjectRef, u64)>,
     /// 换排序 / 筛选（worker 会把 offset 清 0 再取第一页）。
     pub set_browse: Rc<dyn Fn(u64, ObjectRef, BrowseSpec)>,
     /// 提交行变更（updates / deletes / 风险确认）。
@@ -1096,6 +1097,10 @@ pub struct DataPage {
     applied_browse: RefCell<BrowseSpec>,
     pending_browse: RefCell<Option<PendingBrowse>>,
     browse_request_id: Cell<u64>,
+    structure_stale: Cell<bool>,
+    structure_missing: Cell<bool>,
+    structure_request: Cell<Option<u64>>,
+    checking_structure: Cell<bool>,
     /// 驱动能力位（false 时隐藏排序/筛选/总数入口）。
     capabilities: Cell<BrowseCapabilities>,
     /// 列显隐只影响网格呈现，导出与整行复制仍使用完整字段。
@@ -1685,6 +1690,10 @@ impl DataPage {
             applied_browse: RefCell::new(BrowseSpec::default()),
             pending_browse: RefCell::new(None),
             browse_request_id: Cell::new(0),
+            structure_stale: Cell::new(false),
+            structure_missing: Cell::new(false),
+            structure_request: Cell::new(None),
+            checking_structure: Cell::new(false),
             capabilities: Cell::new(BrowseCapabilities::none()),
             visibility: RefCell::new(ColumnVisibility::new()),
             cc_button: cc_button.clone(),
@@ -3097,6 +3106,9 @@ impl DataPage {
     }
 
     fn browse_block_reason(&self) -> Option<&'static str> {
+        if self.structure_stale.get() {
+            return Some(l10n::t(self.structure_reason()));
+        }
         if self.operation_in_flight() {
             return Some(l10n::t("data_page.txn_action_busy"));
         }
@@ -4447,7 +4459,8 @@ impl DataPage {
 
     /// 是否只读（表级或只读事务）。
     pub fn is_read_only(&self) -> bool {
-        self.write_outcome_unknown.get()
+        self.structure_stale.get()
+            || self.write_outcome_unknown.get()
             || self.read_only_cause.borrow().is_some()
             || !self.badge.borrow().edits_allowed()
     }
@@ -4471,6 +4484,9 @@ impl DataPage {
 
     /// 只读原因的完整说明（可读性优先；没有只读时为 `None`）。
     pub fn read_only_reason(&self) -> Option<String> {
+        if self.structure_stale.get() {
+            return Some(l10n::t(self.structure_reason()).to_owned());
+        }
         if self.write_outcome_unknown.get() {
             return Some(l10n::t("data_page.edit_result_unknown").to_owned());
         }
@@ -4488,6 +4504,9 @@ impl DataPage {
 
     /// 进入「正在打开表」状态：清空旧数据（旧表的草稿不能带到新表上）。
     pub fn begin_open(&self, table: TableEntry) {
+        self.structure_stale.set(false);
+        self.structure_missing.set(false);
+        self.structure_request.set(None);
         // 换表 / 重新读取：详情视图讲的是上一屏的那一行，必须退回按行浏览。
         self.set_detail_mode(false);
         self.banner.set_revealed(false);
@@ -4536,6 +4555,20 @@ impl DataPage {
 
     /// A page carries the same candidate ID the worker used to update its effective spec.
     pub fn show_browse(self: &Rc<Self>, open: TableOpen, request: Option<u64>) {
+        if self.structure_stale.get() {
+            if request.is_some() && request == self.structure_request.get() {
+                self.structure_request.set(None);
+                self.structure_stale.set(false);
+                self.structure_missing.set(false);
+                self.applied_browse.replace(BrowseSpec::default());
+                self.filter.replace(FilterSet::new());
+                self.sort.replace(SortOrder::new());
+                self.sort_draft_ready.set(false);
+                self.clear_condition_rows();
+                self.show_open(open);
+            }
+            return;
+        }
         if self
             .pending_browse
             .borrow()
@@ -4546,6 +4579,7 @@ impl DataPage {
         {
             return;
         }
+        self.checking_structure.set(false);
         let applied = self.pending_browse.take();
         if let Some(pending) = &applied {
             self.applied_browse.replace(pending.spec.clone());
@@ -4582,6 +4616,17 @@ impl DataPage {
 
     /// Failed browsing leaves the last page and effective spec intact.
     pub fn show_browse_failure(self: &Rc<Self>, failure: &TableFailure, request: Option<u64>) {
+        if self.structure_stale.get() {
+            if request.is_some() && request == self.structure_request.get() {
+                self.structure_request.set(None);
+                self.set_loading_page(false);
+                if failure.code().ends_with(".object_not_found") {
+                    self.structure_missing.set(true);
+                }
+                self.show_failure(failure);
+            }
+            return;
+        }
         if self
             .pending_browse
             .borrow()
@@ -4592,11 +4637,15 @@ impl DataPage {
         {
             return;
         }
+        let structure_failed = self.checking_structure.replace(false);
         let failed = self.pending_browse.take();
         self.set_loading_page(false);
         let has_page = self.draft.borrow().is_some();
         if !has_page || failure.is_session_lost() || failure.is_transaction_failed() {
             self.show_failure(failure);
+        } else if structure_failed || failure.code().ends_with(".object_not_found") {
+            self.invalidate_structure(None, failure.code().ends_with(".object_not_found"));
+            self.show_notice(&failure.message());
         } else {
             let message = l10n::tf(
                 "data_page.browse_old_result",
@@ -4662,8 +4711,18 @@ impl DataPage {
         self.banner.set_revealed(false);
         self.banner_is_readonly.set(false);
 
-        // 只读原因只认服务端给的枚举（`from_browse_reason`），不在界面层再猜一遍。
-        let read_only_cause = ReadOnlyCause::from_browse_reason(open.read_only_reason);
+        // 浏览协议对视图和无主键表返回相同的无主键原因，按对象类型显示说明。
+        let read_only_cause = match ReadOnlyCause::from_browse_reason(open.read_only_reason) {
+            Some(ReadOnlyCause::NoPrimaryKey)
+                if matches!(
+                    open.table.kind,
+                    ObjectKind::View | ObjectKind::MaterializedView
+                ) =>
+            {
+                Some(ReadOnlyCause::View)
+            }
+            cause => cause,
+        };
         self.read_only_cause.replace(read_only_cause);
 
         let read_only_text = read_only_cause.map(ReadOnlyCause::banner);
@@ -4786,13 +4845,6 @@ impl DataPage {
                 ),
             ));
         }
-        if open.read_only_reason == ReadOnlyReason::NoPrimaryKey {
-            chips.push((
-                l10n::t("data_page.badge_no_primary_key").to_owned(),
-                "sqarvo-badge-nokey",
-                l10n::t("data_page.badge_no_primary_key_tip").to_owned(),
-            ));
-        }
         if matches!(
             open.table.kind,
             ObjectKind::View | ObjectKind::MaterializedView
@@ -4801,6 +4853,12 @@ impl DataPage {
                 open.table.kind_label().to_owned(),
                 "sqarvo-badge-view",
                 l10n::t("data_page.badge_view_tip").to_owned(),
+            ));
+        } else if open.read_only_reason == ReadOnlyReason::NoPrimaryKey {
+            chips.push((
+                l10n::t("data_page.badge_no_primary_key").to_owned(),
+                "sqarvo-badge-nokey",
+                l10n::t("data_page.badge_no_primary_key_tip").to_owned(),
             ));
         }
         if self.permission_denied.get() {
@@ -5263,6 +5321,10 @@ impl DataPage {
 
     /// 重新加载当前表（提交/回滚后刷新真实数据）。
     pub fn reload(self: &Rc<Self>) {
+        if self.structure_stale.get() {
+            self.retry_structure();
+            return;
+        }
         if !self.dirty_guard()
             && self.table.borrow().is_some()
             && matches!(
@@ -5278,6 +5340,10 @@ impl DataPage {
     }
 
     fn refresh_current_page(self: &Rc<Self>) {
+        if self.structure_stale.get() {
+            self.retry_structure();
+            return;
+        }
         if !self.dirty_guard() {
             if let Some(reason) = self.refresh_block_reason() {
                 self.set_status(reason, "warning");
@@ -5288,6 +5354,7 @@ impl DataPage {
                 self.reload();
                 return;
             }
+            self.checking_structure.set(true);
             self.set_loading_page(true);
             self.set_status(l10n::t("data_page.browse_pending"), "normal");
             (self.callbacks.refresh_page)();
@@ -5458,7 +5525,10 @@ impl DataPage {
     #[must_use]
     pub fn loaded_table_rows(&self) -> Option<(TableEntry, usize)> {
         // 完成装载后才有草稿模型（空表和只读表也有）；重新打开时会先清除它。
-        if self.state.get() == DataState::Disconnected || self.draft.borrow().is_none() {
+        if self.structure_stale.get()
+            || self.state.get() == DataState::Disconnected
+            || self.draft.borrow().is_none()
+        {
             return None;
         }
         let table = self.table.borrow().clone()?;
@@ -5528,6 +5598,65 @@ impl DataPage {
                     (!row.insert).then_some(row.number)
                 }),
         }
+    }
+
+    pub(crate) fn structure_is_missing(&self) -> bool {
+        self.structure_missing.get()
+    }
+
+    fn structure_reason(&self) -> &'static str {
+        if self.structure_missing.get() {
+            "data_page.structure_missing"
+        } else {
+            "data_page.structure_stale"
+        }
+    }
+
+    /// Keep the displayed rows and drafts until a fresh open is both allowed and verified.
+    pub(crate) fn invalidate_structure(&self, renamed: Option<&ObjectRef>, missing: bool) {
+        self.structure_stale.set(true);
+        self.structure_missing.set(missing);
+        self.structure_request.set(None);
+        self.checking_structure.set(false);
+        self.pending_browse.take();
+        if let Some(target) = renamed
+            && let Some(table) = self.table.borrow_mut().as_mut()
+        {
+            table.display_name.clone_from(&target.name);
+            table.reference.catalog.clone_from(&target.catalog);
+            table.reference.schema.clone_from(&target.schema);
+            table.reference.name.clone_from(&target.name);
+        }
+        self.set_loading_page(false);
+        if self.state.get() == DataState::Loading {
+            self.set_state(DataState::Error);
+            self.placeholder.set_title(l10n::t(self.structure_reason()));
+            self.placeholder.set_description(None);
+        }
+        self.show_notice(l10n::t(self.structure_reason()));
+        self.set_status(l10n::t(self.structure_reason()), "warning");
+        self.update_buttons();
+    }
+
+    pub(crate) fn retry_structure(&self) {
+        if self.structure_refresh_blocked() {
+            return;
+        }
+        let Some(target) = self.table_reference() else {
+            return;
+        };
+        let request = self.browse_request_id.get().wrapping_add(1);
+        self.browse_request_id.set(request);
+        self.structure_request.set(Some(request));
+        self.set_loading_page(true);
+        (self.callbacks.refresh_structure)(target, request);
+    }
+
+    fn structure_refresh_blocked(&self) -> bool {
+        self.structure_missing.get()
+            || self.schema_has_pending_edits()
+            || self.schema_has_activity()
+            || self.state.get() == DataState::Disconnected
     }
 
     pub(crate) fn schema_has_pending_edits(&self) -> bool {
@@ -5613,6 +5742,11 @@ impl DataPage {
     }
 
     fn refresh_block_reason(&self) -> Option<&'static str> {
+        if self.structure_stale.get() {
+            return self
+                .structure_refresh_blocked()
+                .then(|| l10n::t(self.structure_reason()));
+        }
         if self.table.borrow().is_some()
             && self.draft.borrow().is_none()
             && self.state.get() == DataState::Error
@@ -7653,6 +7787,7 @@ mod top_toolbar_tests {
         DataPage::new(DataCallbacks {
             browse_to: Rc::new(|_| {}),
             refresh_page: Rc::new(|| {}),
+            refresh_structure: Rc::new(|_, _| {}),
             set_browse: Rc::new(|_, _, _| {}),
             apply: Rc::new(|_, _, _| {}),
             cancel_submit: Rc::new(|| {}),

@@ -1341,6 +1341,18 @@ en = "A table without a primary key only has the unordered browsing order; rows 
 status = "done"
 
 [[entry]]
+key = "data_page.ro_view_head"
+zh = "只读：视图数据"
+en = "Read-Only: view data"
+status = "done"
+
+[[entry]]
+key = "data_page.ro_view_expl"
+zh = "视图数据来自查询定义，可以浏览和复制。此数据页不支持直接编辑视图中的行。"
+en = "The view shows results from its query definition. You can browse and copy these results. Row editing is unavailable on this data page."
+status = "done"
+
+[[entry]]
 key = "data_page.ro_driver_head"
 zh = "只读：驱动未声明行编辑能力"
 en = "Read-Only: the driver does not declare row-editing capability"
@@ -3036,4 +3048,16 @@ status = "done"
 key = "data_page.paste_values"
 zh = "目标列及新旧值"
 en = "Target columns and before/after values"
+status = "done"
+
+[[entry]]
+key = "data_page.structure_stale"
+zh = "对象结构已更改。请保留或放弃草稿，再读取当前结构。"
+en = "Object structure changed. Keep or discard the draft, then read the current structure."
+status = "done"
+
+[[entry]]
+key = "data_page.structure_missing"
+zh = "对象已不存在。未提交的更改仍保留在此标签。"
+en = "The object no longer exists. Unsubmitted changes remain in this tab."
 status = "done"

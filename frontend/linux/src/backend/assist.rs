@@ -38,7 +38,11 @@ pub struct Row {
     pub kind: RowKind,
 }
 
-pub type Rows = Vec<Row>;
+#[derive(Clone, Debug, Default)]
+pub struct Rows {
+    pub candidates: Vec<Row>,
+    pub relations: Vec<ObjectRef>,
+}
 
 pub async fn read(
     client: &BackendClient,
@@ -46,7 +50,7 @@ pub async fn read(
     catalog: &str,
     lookup: &Lookup,
 ) -> Result<Rows, MetadataError> {
-    let mut rows = Rows::new();
+    let mut rows = Rows::default();
     let objects = |catalog: &str| ObjectRef {
         session_id: session.into(),
         catalog: catalog.into(),
@@ -71,7 +75,7 @@ pub async fn read(
                 for _ in 0..4 {
                     let filter = super::metadata::contains_filter(&lookup.stem);
                     let page = client.list_nodes(&parent, &token, filter, session).await?;
-                    rows.extend(
+                    rows.candidates.extend(
                         page.nodes
                             .into_iter()
                             .filter(|n| {
@@ -139,9 +143,10 @@ pub async fn read(
                 if matches.next().is_some() {
                     continue;
                 }
+                rows.relations.push(node.reference.clone());
                 let label = r.alias.as_ref().unwrap_or(&r.name);
                 if !dotted && let Some(alias) = &r.alias {
-                    rows.push(Row {
+                    rows.candidates.push(Row {
                         name: alias.clone(),
                         detail: format!(
                             "{} · {}",
@@ -158,7 +163,7 @@ pub async fn read(
                     .into_iter()
                     .take(500)
                 {
-                    rows.push(Row {
+                    rows.candidates.push(Row {
                         name: col.name,
                         detail: if *dotted {
                             col.type_label

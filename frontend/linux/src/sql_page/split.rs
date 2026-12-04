@@ -89,6 +89,11 @@ impl WorkspaceSplit {
         Self::with_workspace(paned, Workspace::Design)
     }
 
+    /// View data preview uses the same pane allocation and reset as a query workspace.
+    pub(crate) fn for_view_preview(paned: gtk::Paned) -> Rc<Self> {
+        Self::new(paned)
+    }
+
     fn with_workspace(paned: gtk::Paned, workspace: Workspace) -> Rc<Self> {
         let split = Rc::new(Self {
             paned,

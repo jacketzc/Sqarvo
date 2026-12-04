@@ -1203,3 +1203,21 @@ key = "object_tree.schema_recovery_recording"
 zh = "正在记录核查结论…"
 en = "Recording the recovery review…"
 status = "done"
+
+[[entry]]
+key = "object_tree.schema_new_view"
+zh = "新建视图"
+en = "New View"
+status = "done"
+
+[[entry]]
+key = "object_tree.schema_design_view"
+zh = "设计视图"
+en = "Design View"
+status = "done"
+
+[[entry]]
+key = "object_tree.schema_drop_views"
+zh = "删除视图"
+en = "Drop Views"
+status = "done"

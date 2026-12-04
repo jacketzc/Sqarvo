@@ -15,7 +15,8 @@ use sqarvo_common::{
 };
 use sqarvo_driver_api::ddl::{Change as DdlChange, Inspection as DdlInspection};
 use sqarvo_driver_api::schema::{
-    Execution, Outcome, RecoveryMarker, SchemaTarget, Snapshot, Step, StepResult, StepState,
+    ChangeInspection, Execution, Outcome, RecoveryMarker, SchemaTarget, Snapshot, Step, StepResult,
+    StepState,
 };
 use sqarvo_driver_api::{
     CatalogKind, Cell, ColumnDefault, ColumnMeta, ColumnType, DEFAULT_MAX_CELL_BYTES,
@@ -99,6 +100,10 @@ enum Command {
 }
 
 enum SchemaCommand {
+    Preview(
+        sqarvo_driver_api::view_preview::Request,
+        oneshot::Sender<Result<sqarvo_driver_api::view_preview::Output>>,
+    ),
     Read(SchemaTarget, oneshot::Sender<Result<Snapshot>>),
     Inspect(DdlChange, oneshot::Sender<Result<DdlInspection>>),
     Apply(
@@ -113,6 +118,9 @@ enum SchemaCommand {
 impl SchemaCommand {
     fn reject(self, error: Error) {
         match self {
+            Self::Preview(_, reply) => {
+                let _ = reply.send(Err(error));
+            }
             Self::Read(_, reply) => {
                 let _ = reply.send(Err(error));
             }
@@ -131,8 +139,12 @@ impl SchemaCommand {
         }
     }
 
-    fn run(self, connection: &Connection, session_id: SessionId, uses_file_uri: bool) {
+    fn run(self, connection: &mut Connection, session_id: SessionId, uses_file_uri: bool) {
         match self {
+            Self::Preview(request, reply) => {
+                let result = crate::schema::preview::run(connection, &request);
+                let _ = reply.send(result);
+            }
             Self::Read(target, reply) => {
                 if !reply.is_closed() {
                     let _ = reply.send(crate::schema::read(connection, target, uses_file_uri));
@@ -358,7 +370,7 @@ impl SqliteSession {
 // Keep the actor commands in one dispatch loop so session ownership stays visible.
 #[allow(clippy::needless_pass_by_value, clippy::too_many_lines)]
 fn run_connection(
-    connection: Connection,
+    mut connection: Connection,
     mut receiver: mpsc::UnboundedReceiver<Command>,
     state: Arc<QueryState>,
     uses_file_uri: bool,
@@ -422,7 +434,7 @@ fn run_connection(
                     command.reject(crate::schema::active_transaction());
                     continue;
                 }
-                command.run(&connection, state.session_id, uses_file_uri);
+                command.run(&mut connection, state.session_id, uses_file_uri);
                 if !connection.is_autocommit() {
                     // An unconfirmed internal transaction must never become
                     // the transaction of a later command on this actor.
@@ -1511,7 +1523,7 @@ fn bytes_cell(bytes: &[u8]) -> Cell {
     }
 }
 
-fn column_metadata(statement: &Statement<'_>) -> Vec<ColumnMeta> {
+pub(crate) fn column_metadata(statement: &Statement<'_>) -> Vec<ColumnMeta> {
     statement
         .columns()
         .enumerate()
@@ -1615,16 +1627,30 @@ impl DriverSession for SqliteSession {
         Some(crate::ddl::field_capabilities(self.read_only))
     }
 
+    async fn preview_view_data(
+        &self,
+        request: sqarvo_driver_api::view_preview::Request,
+    ) -> Result<sqarvo_driver_api::view_preview::Output> {
+        self.send_schema(|reply| SchemaCommand::Preview(request, reply))?
+            .await
+            .map_err(|_| Self::closed_error())?
+    }
+
     async fn schema_snapshot(&self, target: SchemaTarget) -> Result<Snapshot> {
         self.send_schema(|reply| SchemaCommand::Read(target, reply))?
             .await
             .map_err(|_| Self::closed_error())?
     }
 
-    async fn schema_inspect(&self, change: DdlChange) -> Result<DdlInspection> {
-        self.send_schema(|reply| SchemaCommand::Inspect(change, reply))?
+    async fn schema_inspect(&self, change: DdlChange) -> Result<ChangeInspection> {
+        let metadata = self
+            .send_schema(|reply| SchemaCommand::Inspect(change, reply))?
             .await
-            .map_err(|_| Self::closed_error())?
+            .map_err(|_| Self::closed_error())??;
+        Ok(ChangeInspection {
+            metadata,
+            policy: crate::schema::EXECUTION_POLICY,
+        })
     }
 
     async fn schema_apply(&self, steps: Vec<Step>, marker: RecoveryMarker) -> Result<Execution> {

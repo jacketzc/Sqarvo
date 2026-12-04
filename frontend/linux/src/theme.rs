@@ -716,6 +716,15 @@ pub fn stylesheet_for(dark: bool, high_contrast: bool, tier: Tier) -> String {
         .table-designer .design-name-row entry.design-table-name:focus-within {{
             box-shadow: inset 0 0 0 1px {tool_outline};
         }}
+        .view-design-actions menubutton.view-design-more > button {{
+            min-height: {table_top_button}px;
+            min-width: {table_top_button}px;
+            padding: 0;
+        }}
+        .view-preview-toolbar button {{
+            min-height: {query_result_toolbar_button_height}px;
+            padding: 0 {query_result_button_padding}px;
+        }}
         .table-designer .design-property-label,
         .table-designer .design-property-note,
         .table-designer .design-status {{
@@ -1413,6 +1422,9 @@ pub fn stylesheet_for(dark: bool, high_contrast: bool, tier: Tier) -> String {
         paned.sqarvo-query-split > separator {{
             min-height: {query_splitter_width}px;
             background: {splitter_bg};
+        }}
+        paned.view-preview-split > separator {{
+            box-shadow: inset 0 -1px @sqarvo_separator;
         }}
         .table-designer paned.design-split > separator {{
             min-height: {panel_handle}px;

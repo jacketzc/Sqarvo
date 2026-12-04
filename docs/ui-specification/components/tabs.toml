@@ -599,6 +599,12 @@ platform_notes.linux = "字体族跟随 GTK 系统等宽字体。SQL 语法色�
 
 [[component.interaction]]
 trigger = "load"
+precondition = "已收到同连接的受影响结构范围"
+result = "按元数据请求的库、限定对象和已解析视图依赖淘汰旧候选，忽略过期回包。其它连接、库及已证实不受影响的关系保持原缓存。"
+source = "src/tabs/structure.rs、src/tabs/assist.rs"
+
+[[component.interaction]]
+trigger = "load"
 precondition = "新建查询标签成功"
 result = "键盘焦点直接落在编辑器上。默认显示逻辑行号、当前行高亮和括号匹配，关闭自动折行，可独立横滚与纵滚。未绑定时采用通用 SQL。"
 source = "src/sql_page.rs:SqlPage::new、src/sql_editor.rs:SqlEditor::new"
@@ -652,8 +658,8 @@ source = "src/sql_editor/panel.rs"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "d303affa96ae"
-evidence = "隔离 runner 的 test_29_sql_editor.py：原生键盘缩进、反缩进、行注释和撤销重做，反向逻辑行选择，独立横纵滚动，三档与深浅方案，查询标签历史隔离，ReadOnly 键鼠和 AT-SPI 拒绝编辑。Ctrl+Enter 与真实右键分别执行正反 Unicode 选区，独立 SQLite 回读仅命中两条选中语句，且本地编辑零额外业务 RPC。 S19-R1 定向复验原生编辑、深浅状态切换、双向滚动、真实 Unicode 选区执行及分屏专注恢复。 S20 隔离 test_30_sql_completion.py、test_30_completion_lifecycle.py、test_30_editor_panel.py 和两个 MariaDB probe 核对原生键鼠与撤销、两类真实数据库、元数据迟到/失效、局部查找替换和跳行。S20-R1 在真实 SQLite 和 MariaDB 逐页对比原生候选名称与数量，核对投影、限定库及别名、JOIN ON 作用域、DISTINCT 替换边界、非首行鼠标接受和一次撤销。 S21-R1 test_30_editor_panel.py 和 test_31_sql_cancel.py 核对 Ctrl+F 焦点分派、已有查找回焦、Esc 先处理局部对象及 S20 保真格式化。 S21-R2 tests/ui/linux/results/run.7uLddtcR/report.json 核对查找默认折叠、鼠标导航、正则及替换、焦点及 Escape。 S21-R3 tests/ui/linux/results/run.Z9pTX62i/report.json 复验 Ctrl+F 焦点分派、查找 Escape 与格式化撤销。"
+spec_hash = "ba954fc6b6ad"
+evidence = "隔离 runner 的 test_29_sql_editor.py：原生键盘缩进、反缩进、行注释和撤销重做，反向逻辑行选择，独立横纵滚动，三档与深浅方案，查询标签历史隔离，ReadOnly 键鼠和 AT-SPI 拒绝编辑。Ctrl+Enter 与真实右键分别执行正反 Unicode 选区，独立 SQLite 回读仅命中两条选中语句，且本地编辑零额外业务 RPC。 S19-R1 定向复验原生编辑、深浅状态切换、双向滚动、真实 Unicode 选区执行及分屏专注恢复。 S20 隔离 test_30_sql_completion.py、test_30_completion_lifecycle.py、test_30_editor_panel.py 和两个 MariaDB probe 核对原生键鼠与撤销、两类真实数据库、元数据迟到/失效、局部查找替换和跳行。S20-R1 在真实 SQLite 和 MariaDB 逐页对比原生候选名称与数量，核对投影、限定库及别名、JOIN ON 作用域、DISTINCT 替换边界、非首行鼠标接受和一次撤销。 S21-R1 test_30_editor_panel.py 和 test_31_sql_cancel.py 核对 Ctrl+F 焦点分派、已有查找回焦、Esc 先处理局部对象及 S20 保真格式化。 S21-R2 tests/ui/linux/results/run.7uLddtcR/report.json 核对查找默认折叠、鼠标导航、正则及替换、焦点及 Escape。 S21-R3 tests/ui/linux/results/run.Z9pTX62i/report.json 复验 Ctrl+F 焦点分派、查找 Escape 与格式化撤销。 S30 test_45_structure_linkage.py::test_other_query_tabs_get_fresh_completion_after_structure_change 核对 SQL 改列后另一查询标签取得新字段；completion_invalidation_respects_qualified_relations_and_view_dependencies 验证跨库限定、同库其它表及依赖视图匹配。"
 
 [[component]]
 id = "tabs.query.editor.status"
@@ -966,6 +972,12 @@ impl_notes = [
 ]
 
 [[component.interaction]]
+trigger = "load"
+precondition = "查询结果的实际编辑目标收到结构失效"
+result = "保留现有结果及其未提交草稿，撤销旧列及主键证据，禁止继续派发行写入。"
+source = "src/sql_page.rs::invalidate_result_structure"
+
+[[component.interaction]]
 trigger = "key"
 keys = ["Esc"]
 precondition = "焦点在网格且有选区"
@@ -975,8 +987,8 @@ platform_notes.windows = "列宽固定（`column_width`）、超宽走横向滚�
 
 [component.sync.linux]
 state = "done"
-spec_hash = "a89225688f56"
-evidence = "S23 最终 release 隔离功能用例 tests/ui/linux/results/run.nnIvHhIv/report.json，11 项通过。真实键鼠、草稿、续拉、确认、零写入及独立 SQLite 回读。 S22 tests/ui/linux/test_33_sql_result_toolbar.py 及 test_03_sql.py 的两项宽度用例：真实滚动、原生选择、列显隐持久化及流式宽度回归。 历史证据。 S15-R3 tests/ui/linux/test_03_sql.py::test_result_column_widths_follow_stream_and_keep_manual_width：续拉后自动列响应完整本地数据，手动列保留，回首行双击使用离屏值；test_result_column_widths_are_isolated_and_restore_across_density：跨标签、结果集和三档独立保留。最终候选两项均通过，见 tests/ui/linux/results/run.StK4AQvW/report.json。S15-R2 原生选择、编辑、关闭保护、特殊值和取消证据见 tests/ui/linux/results/run.GvNMNvvn/report.json 与 tests/ui/linux/results/run.vO4zDNJo/report.json。 第 4 行取消编辑及虚拟化行号对应关系复验见 tests/ui/linux/results/run.OeR0D7fz/report.json。"
+spec_hash = "1a898ba7858c"
+evidence = "S23 最终 release 隔离功能用例 tests/ui/linux/results/run.nnIvHhIv/report.json，11 项通过。真实键鼠、草稿、续拉、确认、零写入及独立 SQLite 回读。 S22 tests/ui/linux/test_33_sql_result_toolbar.py 及 test_03_sql.py 的两项宽度用例：真实滚动、原生选择、列显隐持久化及流式宽度回归。 历史证据。 S15-R3 tests/ui/linux/test_03_sql.py::test_result_column_widths_follow_stream_and_keep_manual_width：续拉后自动列响应完整本地数据，手动列保留，回首行双击使用离屏值；test_result_column_widths_are_isolated_and_restore_across_density：跨标签、结果集和三档独立保留。最终候选两项均通过，见 tests/ui/linux/results/run.StK4AQvW/report.json。S15-R2 原生选择、编辑、关闭保护、特殊值和取消证据见 tests/ui/linux/results/run.GvNMNvvn/report.json 与 tests/ui/linux/results/run.vO4zDNJo/report.json。 第 4 行取消编辑及虚拟化行号对应关系复验见 tests/ui/linux/results/run.OeR0D7fz/report.json。 S30 test_45_structure_linkage.py::test_structure_change_retires_query_result_write_evidence 校验列改名后草稿保留、旧主键证据停止派发和独立 SQLite 读回。"
 
 [[component]]
 id = "tabs.query.results.more"

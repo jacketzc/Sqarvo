@@ -612,6 +612,7 @@ pub struct ResultsView {
     ex_button: gtk::MenuButton,
     /// 「关闭结果区」按钮（#189）：可用性由 sql_page 按执行状态同步。
     close_button: gtk::Button,
+    preview_read_only: bool,
     state: Cell<RunState>,
     loaded: Cell<u64>,
     has_more: Cell<bool>,
@@ -652,6 +653,10 @@ pub struct ResultsView {
 impl ResultsView {
     /// 构建结果区；`on_fetch` 在接近末尾时被调用。
     pub fn new(on_fetch: Rc<dyn Fn()>) -> Rc<Self> {
+        Self::with_presentation(on_fetch, false)
+    }
+
+    fn with_presentation(on_fetch: Rc<dyn Fn()>, preview_read_only: bool) -> Rc<Self> {
         install_css();
         let toolbar_gap = metrics().query_result_toolbar_gap;
 
@@ -926,6 +931,7 @@ impl ResultsView {
             truncated_cells: Cell::new(0),
             ex_button,
             close_button,
+            preview_read_only,
             state: Cell::new(RunState::Idle),
             loaded: Cell::new(0),
             has_more: Cell::new(false),
@@ -1008,6 +1014,24 @@ impl ResultsView {
     /// 根控件。
     pub fn widget(&self) -> &gtk::Box {
         &self.root
+    }
+
+    /// Use the native result grid and its interaction behavior in an independent
+    /// read-only surface. The caller supplies its own result toolbar.
+    pub(crate) fn for_view_preview() -> (Rc<Self>, gtk::Stack) {
+        let view = Self::with_presentation(Rc::new(|| {}), true);
+        let page = view
+            .results_page
+            .child()
+            .downcast::<gtk::Box>()
+            .expect("the results page owns the grid stack in a box");
+        page.remove(&view.stack);
+        view.grid
+            .update_property(&[gtk::accessible::Property::Label(l10n::t(
+                "view_design.preview_grid",
+            ))]);
+        let body = view.stack.clone();
+        (view, body)
     }
 
     pub(crate) fn reapply_toolbar_metrics(&self) {

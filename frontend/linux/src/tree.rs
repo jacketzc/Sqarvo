@@ -4327,16 +4327,18 @@ impl TreePanel {
                     LevelSource::Children { parent, .. } => {
                         // A trigger selected under a table can also be present in the catalog group.
                         object_scope(parent).is_some_and(|scope| same_scope(&scope, &target.scope))
-                            && (0..level.store.n_items()).any(|position| {
-                                level
-                                    .store
-                                    .item(position)
-                                    .and_downcast::<NodeObject>()
-                                    .is_some_and(|node| {
-                                        matches!(node.row(), Row::Object(node)
+                            && (target.objects.is_empty()
+                                || target.objects.contains(parent)
+                                || (0..level.store.n_items()).any(|position| {
+                                    level
+                                        .store
+                                        .item(position)
+                                        .and_downcast::<NodeObject>()
+                                        .is_some_and(|node| {
+                                            matches!(node.row(), Row::Object(node)
                                     if target.objects.contains(&node.reference))
-                                    })
-                            })
+                                        })
+                                }))
                     }
                     _ => false,
                 };

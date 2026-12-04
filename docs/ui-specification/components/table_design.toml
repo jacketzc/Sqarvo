@@ -38,7 +38,7 @@ impl_notes = [
   "状态与子页导航同行。依次排列独立的字段、索引、约束和选项按钮，字段默认选中。键鼠可切换子页，保留各页选中项及共享草稿。",
   "设计焦点中的 Ctrl+Z 撤销上次本地草稿操作，文本焦点使用原生撤销。设计页使用各列表的局部操作行；数据、SQL、Objects 的底栏归各自页面。全局状态栏保留。",
   "数据库可提交能力单独由驱动和结构服务判定。任意子页的本地修改受标签和窗口关闭保护。",
-  "四个子页与原有表名称框继续使用同一草稿。状态行提供预览 SQL 与保存结构动作。新建草稿首次预览时申请正常结构租约，计入实际会话额度。",
+  "四个子页与表名称框使用同一草稿。状态行提供保存结构动作。新建草稿开始保存时申请结构租约，计入实际会话额度。",
   "提交成功后回读 SchemaService 结构作为下一版可信基线。新建草稿只有在确认目标和回读之后才转换为正式设计身份。已提交但回读未确认时提供重新回读动作。"
 ]
 [[component.interaction]]
@@ -227,8 +227,9 @@ style.metrics = ["schema_dialog_plan_width", "schema_dialog_plan_height", "schem
 style.icon = ["schema.preview.find"]
 a11y.name = "结构变更计划 / 变更详情 / SQL 预览 / 计划 SQL / 查找 / 复制 SQL / 复制到新建查询 / 取消 / 确认执行"
 impl_notes = [
-  "预览使用 SchemaService PreviewPlan。确认前数据库结构保持未修改。使用公共 SQL 编辑器的 ReadOnly 模式完整呈现服务端 SQL。",
+  "表与视图设计器从保存打开此窗口，对象结构命令共用相同窗口。SchemaService PreviewPlan 生成只读计划。确认前数据库结构保持未修改。公共 SQL 编辑器完整呈现服务端 SQL。",
   "相对于父窗口的原生可调整模态窗口。真实限定目标、驱动及步骤数优先同行显示，使用正常前景色并可自然换行、滚动和选择。标题、目标信息和风险说明采用 schema_dialog_item_gap。",
+  "事务边界与并发保护分别表达。计划包含乐观检查步骤时，提示最终结构检查后仍可能发生外部变更。",
   "变更详情可独立滚动与折叠，辅助说明使用主题次级前景。破坏性目标始终可核对。",
   "预览工具与共享只读编辑器组成同一区域，获得正文剩余高度并独立滚动。预览专用状态行只显示方言、只读和编码。查找由编辑器局部处理，Escape 先关闭查找。",
   "底部左侧复制到新建查询，右侧取消及确认。默认动作和关闭响应为取消。确认依赖明确激活，生成的独立查询草稿只接收 SQL 文本。"
@@ -242,7 +243,7 @@ source = "src/tabs/design/submission.rs::TabSet::request_design_plan"
 [component.sync.linux]
 state = "done"
 spec_hash = "345f758c45f8"
-evidence = "隔离 runner 的 test_44_schema_designer.py 验证三档深浅、长限定名、驱动与步数、长 Unicode SQL、预览专用状态、折叠、只读拒绝粘贴、完整复制、查找与 Escape、默认 Enter 取消、独立查询草稿与预览零写入。test_44_schema_object_commands.py 核对批量计划摘要的确切可见目标。"
+evidence = "隔离 runner 的 test_44_schema_designer.py 验证长限定名、驱动与步数、长 Unicode SQL、预览专用状态、折叠、只读拒绝粘贴、完整复制、查找与 Escape、默认 Enter 取消、独立查询草稿与预览零写入。test_44_schema_object_commands.py 核对批量计划摘要的确切可见目标。MariaDB 实库 test_mariadb_existing_view_edit_previews_saves_and_refreshes 核对真实 ALTER 和乐观并发提示。"
 
 [[component]]
 id = "table_design.save"
@@ -254,9 +255,9 @@ native_control = "gtk:GtkButton"
 style.metrics = ["table_top_button", "query_toolbar_item_gap"]
 a11y.name = "保存结构"
 impl_notes = [
-  "保存先检查上一笔结构操作，再自动复核当前结构并展示绑定当前草稿的实际计划。主动预览保持只读。",
-  "确认后按原守卫派发。计划失效时有界地读取和重新生成，SQL、目标或风险变化需要重新确认。当前结构无法安全匹配原基线时保留草稿。",
-  "成功后自动回读，更新设计器和受影响的对象信息。新建得到可靠逻辑基线后转为正式设计标签。保存成功但无法加载结构时只提供重新读取。"
+  "保存读取当前数据库结构并展示绑定当前草稿的实际计划。历史操作记录不参与普通保存准入。",
+  "确认后按当前结构、对象、权限和工作区保护复核，单次派发固定计划。计划失效时保留草稿，下次保存重新生成并明确确认。",
+  "成功后自动有界回读，更新设计器和受影响的对象信息。新建得到可信当前基线后转为正式设计标签。已知保存成功但无法加载结构时，工作区只提供重新读取。"
 ]
 [[component.interaction]]
 trigger = "click"
@@ -278,17 +279,17 @@ status = "active"
 native_control = "gtk:GtkWindow / GtkListBox / AdwSpinner"
 style.slot = "dialogs"
 style.metrics = ["schema_dialog_settlement_width", "schema_dialog_settlement_height", "schema_dialog_section_gap", "schema_dialog_item_gap", "schema_dialog_step_height"]
-a11y.name = "正在保存 / 保存成功 / 保存失败 / 无法继续保存 / 重新读取结构 / 关闭"
+a11y.name = "正在保存 / 保存成功 / 保存失败 / 无法确认本次保存 / 无法继续保存 / 关闭"
 
 [[component.interaction]]
 trigger = "load"
 precondition = "真实结构操作正在派发、等待回执或已结算"
-result = "保存成功后有界回读并返回工作区。失败显示具体原因，已部分生效时自动刷新实际结构。已知保存成功但结构无法加载时允许重新读取。实际结果无法核实时保留操作及草稿保护，提示查看当前结构。"
+result = "按本次回执报告保存成功、失败或无法确认。部分生效时重新读取当前结构并显示未完成原因。已知保存成功但结构无法加载时保留成功，在工作区可再次读取。刷新反映当前结构，历史结果独立记录。"
 source = "src/schema_settlement.rs"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "d956b5fecdc5"
+spec_hash = "102659eb67e0"
 evidence = "隔离 runner 的 test_44_schema_designer.py 和 test_44_schema_object_commands.py 覆盖真实执行及明确失败。s29_mariadb_recovery_probe.py 核对实际部分成功、丢回执、已提交后回读失败及独立数据库读回。"
 
 [[component]]

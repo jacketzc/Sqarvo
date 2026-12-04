@@ -425,7 +425,7 @@ fn timestamp_parts(value: OffsetDateTime) -> Result<ProtoTimestampValue, Status>
     })
 }
 
-fn column_to_proto(meta: &ColumnMeta) -> ProtoColumnMeta {
+pub(super) fn column_to_proto(meta: &ColumnMeta) -> ProtoColumnMeta {
     ProtoColumnMeta {
         name: meta.name.clone(),
         ordinal: meta.ordinal,

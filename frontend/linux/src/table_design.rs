@@ -1,6 +1,6 @@
 //! Native table designer. Every edit goes to a local draft, with reads owned by the workspace.
 
-mod chrome;
+pub(crate) mod chrome;
 mod constraints;
 pub(crate) mod draft;
 mod grid;
@@ -125,8 +125,7 @@ pub(crate) struct TableDesignPage {
     retry: gtk::Button,
     retry_action: RefCell<Option<Box<dyn Fn()>>>,
     plan_action: RefCell<Option<Box<dyn Fn()>>>,
-    plan_buttons: [gtk::Button; 2],
-    plan_origin: Cell<Option<glib::WeakRef<gtk::Button>>>,
+    save_button: gtk::Button,
     plan_message: RefCell<Option<String>>,
     plan_pending: Cell<bool>,
     plan_blocked: Cell<bool>,
@@ -187,50 +186,13 @@ impl TableDesignPage {
             retry.set_valign(gtk::Align::Center);
             retry.set_visible(false);
             section_row.append(&retry);
-            let plan_buttons = ["table_design.preview", "table_design.save"].map(|key| {
-                let button = gtk::Button::with_label(l10n::t(key));
-                button.add_css_class("design-action");
-                button.set_valign(gtk::Align::Center);
-                section_row.append(&button);
-                button
-            });
+            let save_button = gtk::Button::with_label(l10n::t("table_design.save"));
+            save_button.add_css_class("design-action");
+            save_button.set_valign(gtk::Align::Center);
+            section_row.append(&save_button);
 
-            let heading = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-            heading.add_css_class("design-name-row");
-            let name_label = gtk::Label::new(Some(l10n::t("table_design.table_name")));
-            let name_and_scope = gtk::Grid::builder()
-                .column_homogeneous(true)
-                .hexpand(true)
-                .valign(gtk::Align::Center)
-                .build();
-            let name = gtk::Entry::builder()
-                .text(name)
-                .width_chars(1)
-                .hexpand(true)
-                .valign(gtk::Align::Center)
-                .build();
-            name.add_css_class("design-table-name");
-            name.connect_editable_notify(|entry| {
-                if entry.is_editable() {
-                    entry.remove_css_class("read-only");
-                } else {
-                    entry.add_css_class("read-only");
-                }
-            });
-            name.update_property(&[gtk::accessible::Property::Label(l10n::t(
-                "table_design.table_name",
-            ))]);
-            heading.append(&name_label);
-            name_and_scope.attach(&name, 0, 0, 1, 1);
-            let target = gtk::Label::new(Some(target_label));
-            target.set_ellipsize(gtk::pango::EllipsizeMode::End);
-            target.set_width_chars(1);
-            target.set_hexpand(true);
-            target.set_xalign(1.0);
-            target.set_tooltip_text(Some(target_label));
-            target.add_css_class("dim-label");
-            name_and_scope.attach(&target, 1, 0, 3, 1);
-            heading.append(&name_and_scope);
+            let (heading, name) =
+                chrome::name_row(l10n::t("table_design.table_name"), name, target_label);
             root.append(&heading);
             root.append(&section_row);
 
@@ -338,8 +300,7 @@ impl TableDesignPage {
                 retry,
                 retry_action: RefCell::new(None),
                 plan_action: RefCell::new(None),
-                plan_buttons,
-                plan_origin: Cell::new(None),
+                save_button,
                 plan_message: RefCell::new(None),
                 plan_pending: Cell::new(false),
                 plan_blocked: Cell::new(false),
@@ -429,18 +390,7 @@ impl TableDesignPage {
     }
 
     pub(crate) fn take_plan_parent(&self) -> gtk::Widget {
-        self.plan_origin
-            .take()
-            .and_then(|origin| origin.upgrade())
-            .map_or_else(|| self.root.clone().upcast(), Cast::upcast)
-    }
-
-    pub(crate) fn requested_save(&self) -> bool {
-        let origin = self.plan_origin.take();
-        let save = origin.as_ref().and_then(glib::WeakRef::upgrade).as_ref()
-            == Some(&self.plan_buttons[1]);
-        self.plan_origin.set(origin);
-        save
+        self.save_button.clone().upcast()
     }
 
     pub(crate) fn prepare_submission(self: &Rc<Self>) -> Result<(u64, Submission), &'static str> {
@@ -521,9 +471,8 @@ impl TableDesignPage {
         self.heading.set_spacing(metrics.query_toolbar_item_gap);
         self.name.set_height_request(metrics.table_top_button);
         self.retry.set_height_request(metrics.table_top_button);
-        for button in &self.plan_buttons {
-            button.set_height_request(metrics.table_top_button);
-        }
+        self.save_button
+            .set_height_request(metrics.table_top_button);
         self.section_row
             .set_height_request(metrics.table_top_height);
         self.section_row.set_spacing(metrics.query_toolbar_item_gap);
@@ -793,17 +742,14 @@ impl TableDesignPage {
             }
         });
 
-        for button in &self.plan_buttons {
-            let weak = Rc::downgrade(self);
-            button.connect_clicked(move |button| {
-                if let Some(page) = weak.upgrade()
-                    && let Some(action) = page.plan_action.borrow().as_ref()
-                {
-                    page.plan_origin.set(Some(button.downgrade()));
-                    action();
-                }
-            });
-        }
+        let weak = Rc::downgrade(self);
+        self.save_button.connect_clicked(move |_| {
+            if let Some(page) = weak.upgrade()
+                && let Some(action) = page.plan_action.borrow().as_ref()
+            {
+                action();
+            }
+        });
 
         let weak = Rc::downgrade(self);
         self.name.connect_changed(move |_| {
@@ -958,11 +904,9 @@ impl TableDesignPage {
         } else {
             None
         };
-        for button in &self.plan_buttons {
-            button.set_visible(writable);
-            button.set_sensitive(writable && reason.is_none());
-            button.set_tooltip_text(reason);
-        }
+        self.save_button.set_visible(writable);
+        self.save_button.set_sensitive(writable && reason.is_none());
+        self.save_button.set_tooltip_text(reason);
         let plan_message = self.plan_message.borrow();
         let message = self
             .edit_error

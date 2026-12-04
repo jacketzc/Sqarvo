@@ -20,8 +20,10 @@ use sqarvo_transaction::{Transaction, TransactionState};
 use time::OffsetDateTime;
 use tokio::sync::{Mutex, MutexGuard as ExecutionGuard, OwnedSemaphorePermit, RwLock, Semaphore};
 
-use sqarvo_driver_api::ddl::{Change, Inspection, Syntax};
-use sqarvo_driver_api::schema::{Execution, RecoveryMarker, SchemaTarget, Snapshot, Step};
+use sqarvo_driver_api::ddl::{Change, compiler::Compiled};
+use sqarvo_driver_api::schema::{
+    ChangeInspection, Execution, RecoveryMarker, SchemaTarget, Snapshot, Step,
+};
 
 use sqarvo_driver_api::metadata::{
     DescribedColumn, IndexDetail, MetadataRead, NativeTableDdl, TableConstraints, TableStatistics,
@@ -187,31 +189,37 @@ pub struct SchemaLease<'a> {
 }
 
 impl SchemaLease<'_> {
+    /// Preview proven read-only SQL on the same leased physical session.
+    pub async fn preview_view_data(
+        &self,
+        request: sqarvo_driver_api::view_preview::Request,
+    ) -> Result<sqarvo_driver_api::view_preview::Output> {
+        self.session.preview_view_data(request).await
+    }
+
     /// Read the target on the leased connection.
     pub async fn snapshot(&self, target: SchemaTarget) -> Result<Snapshot> {
         self.session.schema_snapshot(target).await
     }
 
     /// Check a typed action without any write dispatch.
-    pub async fn inspect(&self, change: Change) -> Result<Inspection> {
+    pub async fn inspect(&self, change: Change) -> Result<ChangeInspection> {
         self.session.schema_inspect(change).await
     }
 
-    /// The lease's typed DDL dialect.
-    pub fn syntax(&self) -> Result<Syntax> {
-        self.session
-            .ddl_syntax()
-            .ok_or_else(sqarvo_driver_api::schema::unsupported)
+    /// Compile executable SQL with the leased driver's dialect.
+    pub fn compile(
+        &self,
+        change: &Change,
+        snapshot: &Snapshot,
+        inspection: &ChangeInspection,
+    ) -> Result<Compiled> {
+        self.session.schema_compile(change, snapshot, inspection)
     }
 
     /// Capture the scope and physical worker identity.
     pub async fn recovery_marker(&self) -> Result<RecoveryMarker> {
         self.session.schema_recovery_marker().await
-    }
-
-    /// Require observable termination of the original worker.
-    pub async fn recovery_stopped(&self, marker: RecoveryMarker) -> Result<bool> {
-        self.session.schema_recovery_stopped(marker).await
     }
 
     /// Execute while holding the same physical session and generation.

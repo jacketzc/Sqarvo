@@ -48,6 +48,18 @@ fn sql_editor_controlled_load_and_buffer_isolation() {
     assert_eq!(contents(&read_only), "SELECT '新的定义';");
     assert!(!buffer.can_undo());
 
+    // A view editor switches between editable and read-only snapshots in place.
+    let view_buffer = view.buffer();
+    view.view().set_editable(false);
+    view_buffer.insert(&mut view_buffer.start_iter(), "blocked");
+    view_buffer.delete(&mut view_buffer.start_iter(), &mut view_buffer.end_iter());
+    assert_eq!(contents(&view), "SELECT '视图é';");
+    view.set_sql("CREATE VIEW sample AS VALUES (7)");
+    assert_eq!(contents(&view), "CREATE VIEW sample AS VALUES (7)");
+    view.view().set_editable(true);
+    view_buffer.insert(&mut view_buffer.end_iter(), ";");
+    assert_eq!(contents(&view), "CREATE VIEW sample AS VALUES (7);");
+
     query.set_sql("SELECT 42;");
     assert_eq!(contents(&query), "SELECT 42;");
     assert!(!query.buffer().can_undo());

@@ -15,8 +15,7 @@ use crate::ddl::{DdlPanel, LoadEpoch};
 use crate::inspector::Inspector;
 use crate::l10n;
 use crate::proto::services::v1::{
-    ObjectKind, ObjectRef, SchemaDropTable, SchemaObjectKind, SchemaTarget,
-    schema_draft_step::Action,
+    ObjectKind, ObjectRef, SchemaDropTable, SchemaDropView, schema_draft_step::Action,
 };
 use crate::tabs::TabSet;
 use crate::tree::{KindGroup, TreePanel};
@@ -27,6 +26,9 @@ pub(crate) enum Command {
     Open,
     NewTable,
     DesignTable,
+    NewView,
+    DesignView,
+    DropViews,
     RenameTable,
     DropTables,
     ViewDdl,
@@ -42,6 +44,9 @@ impl Command {
             Self::Open => "object_tree.ctx_menu_open",
             Self::NewTable => "table_design.new_table",
             Self::DesignTable => "table_design.design_table",
+            Self::NewView => "object_tree.schema_new_view",
+            Self::DesignView => "object_tree.schema_design_view",
+            Self::DropViews => "object_tree.schema_drop_views",
             Self::RenameTable => "object_tree.schema_rename_table",
             Self::DropTables => "object_tree.schema_drop_tables",
             Self::ViewDdl => "object_tree.ctx_menu_view_ddl",
@@ -57,6 +62,9 @@ impl Command {
             Self::Open => "open-object",
             Self::NewTable => "new-table",
             Self::DesignTable => "design-table",
+            Self::NewView => "new-view",
+            Self::DesignView => "design-view",
+            Self::DropViews => "drop-views",
             Self::RenameTable => "rename-table",
             Self::DropTables => "drop-tables",
             Self::ViewDdl => "view-object-ddl",
@@ -187,26 +195,56 @@ impl Commands {
         Some(Owner { profile, revision })
     }
 
-    fn design_supported(&self, scope: &ObjectRef, kinds: &[ObjectKind]) -> bool {
-        kinds.contains(&ObjectKind::Table)
-            && self
-                .registry
-                .upgrade()
-                .and_then(|registry| registry.capabilities_for_session(&scope.session_id))
-                .is_some_and(|names| names.iter().any(|name| name == "schema_table_design"))
+    fn structure_supported(&self, scope: &ObjectRef, feature: &str) -> bool {
+        self.registry
+            .upgrade()
+            .and_then(|registry| registry.capabilities_for_session(&scope.session_id))
+            .is_some_and(|names| names.iter().any(|name| name == feature))
     }
 
-    pub(crate) fn can_create_draft(&self, scope: &ObjectRef, kinds: &[ObjectKind]) -> bool {
-        self.design_supported(scope, kinds)
+    fn writable_profile(&self, target: &Target) -> bool {
+        self.owner(target).is_some_and(|owner| {
+            self.registry
+                .upgrade()
+                .and_then(|registry| registry.saved(&owner.profile))
+                .is_some_and(|saved| !saved.read_only)
+        })
+    }
+
+    pub(crate) fn create_command(&self, target: &Target) -> Option<Command> {
+        [Command::NewTable, Command::NewView]
+            .into_iter()
+            .find(|command| self.supported(*command, target))
     }
 
     fn supported(&self, command: Command, target: &Target) -> bool {
         match command {
             Command::Open => target.single_kind().is_some_and(is_browsable),
-            Command::NewTable => self.design_supported(&target.scope, &target.kinds),
+            Command::NewTable => {
+                target.kinds.contains(&ObjectKind::Table)
+                    && self.structure_supported(&target.scope, "schema_table_design")
+            }
+            Command::NewView => {
+                target.kinds.contains(&ObjectKind::View)
+                    && self.structure_supported(&target.scope, "schema_view_design")
+                    && self.writable_profile(target)
+            }
+            Command::DesignView => {
+                target.single_kind() == Some(ObjectKind::View)
+                    && self.structure_supported(&target.scope, "schema_view_design")
+            }
+            Command::DropViews => {
+                !target.objects.is_empty()
+                    && target
+                        .objects
+                        .iter()
+                        .all(|object| object.kind == ObjectKind::View as i32)
+                    && self.structure_supported(&target.scope, "schema_view_drop")
+                    && self.writable_profile(target)
+            }
             Command::DesignTable => {
                 target.single_kind() == Some(ObjectKind::Table)
-                    && self.design_supported(&target.scope, &target.kinds)
+                    && self.structure_supported(&target.scope, "schema_table_design")
             }
             Command::RenameTable | Command::DropTables => {
                 !target.objects.is_empty()
@@ -215,13 +253,8 @@ impl Commands {
                         .objects
                         .iter()
                         .all(|object| object.kind == ObjectKind::Table as i32)
-                    && self.design_supported(&target.scope, &target.kinds)
-                    && self.owner(target).is_some_and(|owner| {
-                        self.registry
-                            .upgrade()
-                            .and_then(|registry| registry.saved(&owner.profile))
-                            .is_some_and(|saved| !saved.read_only)
-                    })
+                    && self.structure_supported(&target.scope, "schema_table_design")
+                    && self.writable_profile(target)
             }
             Command::ViewDdl | Command::CopyDdl => target.single_kind().is_some_and(|kind| {
                 self.registry
@@ -240,14 +273,17 @@ impl Commands {
         [
             Command::Open,
             Command::DesignTable,
+            Command::DesignView,
             Command::ViewDdl,
             Command::CopyName,
             Command::CopyQualifiedName,
             Command::CopyDdl,
             Command::RenameTable,
             Command::DropTables,
+            Command::DropViews,
             Command::Refresh,
             Command::NewTable,
+            Command::NewView,
         ]
         .into_iter()
         .filter(|&command| self.supported(command, &target))
@@ -306,7 +342,7 @@ impl Commands {
             return;
         }
         match command {
-            Command::RenameTable | Command::DropTables => {
+            Command::RenameTable | Command::DropTables | Command::DropViews => {
                 let Some(owner) = owner else { return };
                 self.schema_command(
                     command,
@@ -315,16 +351,16 @@ impl Commands {
                     owner.clone(),
                 );
             }
-            Command::NewTable | Command::DesignTable => {
+            Command::NewTable | Command::DesignTable | Command::NewView | Command::DesignView => {
                 let (Some(owner), Some(tabs)) = (owner, self.tabs.upgrade()) else {
                     return;
                 };
-                let existing = command == Command::DesignTable;
-                let reference = if existing {
-                    &target.objects[0]
-                } else {
-                    &target.scope
-                };
+                let existing = matches!(command, Command::DesignTable | Command::DesignView);
+                let mut scope = target.scope.clone();
+                if command == Command::NewView {
+                    scope.kind = ObjectKind::View as i32;
+                }
+                let reference = if existing { &target.objects[0] } else { &scope };
                 if let Err(message) =
                     tabs.open_design(&owner.profile, owner.revision, reference, existing)
                 {
@@ -396,32 +432,29 @@ impl Commands {
         }
     }
 
-    pub(crate) fn refresh_recovered_structure(
+    /// Refresh each affected loaded tree/list group once. The Inspector keeps its
+    /// own exact pinned object or column parent, and ignores unrelated changes.
+    pub(crate) fn refresh_structure_scopes(
         &self,
-        profile: String,
+        profile: &str,
         revision: u64,
-        affected: &[SchemaTarget],
+        change: &crate::tabs::structure::Change,
     ) {
         let Some(registry) = self.registry.upgrade() else {
             return;
         };
-        let owner = Owner { profile, revision };
-        let Some(session_id) = registry.session_for_key(&owner.profile) else {
+        let Some(session_id) = registry.session_for_key(profile) else {
             return;
         };
+        let owner = Owner {
+            profile: profile.to_owned(),
+            revision,
+        };
         let mut scopes: Vec<Target> = Vec::new();
-        for item in affected {
-            let kind = match SchemaObjectKind::try_from(item.kind) {
-                Ok(SchemaObjectKind::Table) => ObjectKind::Table,
-                Ok(SchemaObjectKind::View) => ObjectKind::View,
-                _ => continue,
-            };
+        for item in &change.objects {
             let reference = ObjectRef {
                 session_id: session_id.clone(),
-                catalog: item.catalog.clone(),
-                schema: item.schema.clone().unwrap_or_default(),
-                kind: kind as i32,
-                name: item.name.clone(),
+                ..item.clone()
             };
             let Some(target) = Target::one(reference) else {
                 continue;
@@ -434,10 +467,45 @@ impl Commands {
                 scopes.push(target);
             }
         }
+        for catalog in &change.catalogs {
+            let scope = ObjectRef {
+                session_id: session_id.clone(),
+                catalog: catalog.clone(),
+                name: catalog.clone(),
+                kind: ObjectKind::Catalog as i32,
+                ..Default::default()
+            };
+            let kinds = [
+                ObjectKind::Table,
+                ObjectKind::View,
+                ObjectKind::MaterializedView,
+                ObjectKind::Function,
+                ObjectKind::Procedure,
+                ObjectKind::Trigger,
+            ]
+            .to_vec();
+            scopes.retain(|target| !same_scope(&target.scope, &scope));
+            scopes.push(Target {
+                scope,
+                kinds,
+                objects: Vec::new(),
+            });
+        }
+        let tabs = self.tabs.upgrade();
+        let tree = self.tree.upgrade();
         for target in scopes {
-            if self.owner(&target).as_ref() == Some(&owner) {
-                self.refresh_scope(&owner, &target);
+            if self.owner(&target).as_ref() != Some(&owner) {
+                continue;
             }
+            if let Some(tree) = &tree {
+                tree.refresh_object_scope(profile, &target);
+            }
+            if let Some(tabs) = &tabs {
+                tabs.invalidate_objects_scope(&target.scope, &target.kinds);
+            }
+        }
+        if let Some(inspector) = self.inspector.upgrade() {
+            inspector.refresh_structure_change(&session_id, change);
         }
     }
 
@@ -451,7 +519,6 @@ impl Commands {
         let (Some(tabs), Some(window)) = (self.tabs.upgrade(), self.window.upgrade()) else {
             return;
         };
-        let commands = Rc::downgrade(self);
         let target = target.clone();
         let driver = self
             .registry
@@ -465,27 +532,20 @@ impl Commands {
                     return;
                 };
                 Action::RenameTable(new_name)
+            } else if command == Command::DropViews {
+                Action::DropView(SchemaDropView {})
             } else {
                 Action::DropTable(SchemaDropTable {})
             };
             if !current() {
                 return;
             }
-            let complete_owner = owner.clone();
-            let complete_target = target.clone();
             tabs.review_object_schema(
                 owner.profile,
                 owner.revision,
                 target.objects,
                 action,
                 current,
-                move || {
-                    if let Some(commands) = commands.upgrade()
-                        && commands.owner(&complete_target).as_ref() == Some(&complete_owner)
-                    {
-                        commands.refresh_scope(&complete_owner, &complete_target);
-                    }
-                },
             );
         });
     }

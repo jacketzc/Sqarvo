@@ -127,12 +127,13 @@ async fn plan(writer: &dyn DriverSession, table: &str, action: Action) -> Step {
     let inspection = writer.schema_inspect(change.clone()).await.unwrap();
     let syntax = writer.ddl_syntax().unwrap();
     assert_eq!(
-        check_inspection(&change, &inspection, &syntax).unwrap(),
+        check_inspection(&change, &inspection.metadata, &syntax).unwrap(),
         Effect::Apply
     );
     Step {
         target,
         guard: observed.guard().unwrap(),
+        policy: inspection.policy,
         sql: compile(&change, &syntax)
             .unwrap_or_else(|error| panic!("{}: {error}", change.action.operation()))
             .sql,

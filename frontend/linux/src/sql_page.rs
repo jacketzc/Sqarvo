@@ -176,6 +176,8 @@ struct FrozenApply {
 }
 
 /// SQL 工作区页面。
+type CompletionInvalidation = dyn Fn(&crate::tabs::structure::Change) -> bool;
+
 pub struct SqlPage {
     root: gtk::Box,
     banner: adw::Banner,
@@ -210,6 +212,8 @@ pub struct SqlPage {
     fetch_in_flight: Cell<Option<u32>>,
     read_time: Cell<Option<std::time::Duration>>,
     edit_evidence: RefCell<EditEvidence>,
+    completion_schema_epoch: Cell<u64>,
+    completion_invalidation: RefCell<Option<Box<CompletionInvalidation>>>,
     run_execution: Cell<ExecutionStatus>,
     run_warnings: RefCell<Vec<String>>,
     /// 会话信息的固定前缀（状态备注追加在后面，避免重复叠加）。
@@ -392,6 +396,8 @@ impl SqlPage {
             fetch_in_flight: Cell::new(None),
             read_time: Cell::new(None),
             edit_evidence: RefCell::new(EditEvidence::Unverified),
+            completion_schema_epoch: Cell::new(0),
+            completion_invalidation: RefCell::new(None),
             run_execution: Cell::new(ExecutionStatus::Pending),
             run_warnings: RefCell::new(Vec::new()),
             session_base: session_line.to_owned(),
@@ -2517,6 +2523,7 @@ impl SqlPage {
                 || self.transaction_read_only.get()
                 || self.write_busy()
                 || self.write_unconfirmed.get()
+                || matches!(*self.edit_evidence.borrow(), EditEvidence::Unsupported)
                 || matches!(
                     self.state.get(),
                     PageState::Running
@@ -3419,6 +3426,51 @@ impl SqlPage {
                 .results
                 .edit()
                 .is_some_and(|edit| edit.pending() > 0 || edit.has_insert())
+    }
+
+    pub(crate) fn completion_schema_epoch(&self) -> u64 {
+        self.completion_schema_epoch.get()
+    }
+
+    pub(crate) fn invalidate_completion_schema(&self) {
+        use sourceview5::prelude::ViewExt;
+        self.completion_schema_epoch
+            .set(self.completion_schema_epoch.get().wrapping_add(1));
+        self.completion_view().completion().hide();
+    }
+
+    pub(crate) fn bind_completion_invalidation(
+        &self,
+        invalidate: impl Fn(&crate::tabs::structure::Change) -> bool + 'static,
+    ) {
+        self.completion_invalidation
+            .replace(Some(Box::new(invalidate)));
+    }
+
+    pub(crate) fn invalidate_completion_scope(&self, change: &crate::tabs::structure::Change) {
+        if self
+            .completion_invalidation
+            .borrow()
+            .as_ref()
+            .is_some_and(|invalidate| invalidate(change))
+        {
+            self.invalidate_completion_schema();
+        }
+    }
+
+    pub(crate) fn structure_run(&self, ordinal: u64) -> Option<Arc<ExecutionSnapshot>> {
+        self.snapshot
+            .borrow()
+            .as_ref()
+            .filter(|run| run.ordinal == ordinal)
+            .cloned()
+    }
+
+    pub(crate) fn invalidate_result_structure(&self) {
+        self.edit_evidence.replace(EditEvidence::Unsupported);
+        self.pending_apply.take();
+        self.sync_edit_guard();
+        self.apply_feedback(l10n::t("data_page.structure_stale"));
     }
 
     pub(crate) fn schema_edit_target(&self) -> Option<ObjectRef> {

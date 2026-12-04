@@ -7,9 +7,9 @@ use super::*;
 use crate::backend::schema::{self, Read, Response, SettlementError};
 use crate::l10n;
 use crate::proto::services::v1::{
-    PrepareSaveRequest, PreviewPlanRequest, PreviewPlanResponse, ReadSnapshotRequest,
-    ReadSnapshotResponse, SchemaDraftStep, SchemaObjectKind, SchemaOperation, SchemaOperationState,
-    SchemaSessionBinding, SchemaSessionPurpose, SchemaTarget, schema_draft_step::Action,
+    PreviewPlanRequest, PreviewPlanResponse, ReadSnapshotRequest, ReadSnapshotResponse,
+    SchemaDraftStep, SchemaObjectKind, SchemaOperation, SchemaOperationState, SchemaSessionBinding,
+    SchemaSessionPurpose, SchemaTarget, schema_draft_step::Action,
 };
 use crate::schema_settlement::{busy_dialog, loading, message, operation_feedback};
 use crate::table_design::plan::present_plan;
@@ -43,7 +43,11 @@ fn target_of(reference: &ObjectRef) -> SchemaTarget {
         catalog: reference.catalog.clone(),
         schema: (!reference.schema.is_empty()).then(|| reference.schema.clone()),
         name: reference.name.clone(),
-        kind: SchemaObjectKind::Table as i32,
+        kind: if reference.kind == ObjectKind::View as i32 {
+            SchemaObjectKind::View
+        } else {
+            SchemaObjectKind::Table
+        } as i32,
     }
 }
 
@@ -236,7 +240,12 @@ impl TabSet {
                 continue;
             }
             let reason = match (&tab.kind, &tab.data, &tab.sql) {
-                (TabKind::Table { resource, .. }, Some(data), _) if related(&resource.object) => {
+                (TabKind::Table { .. }, Some(data), _)
+                    if !data.structure_is_missing()
+                        && tab
+                            .current_data_resource()
+                            .is_some_and(|resource| related(&resource.object)) =>
+                {
                     if data.schema_has_pending_edits() {
                         Some("object_tree.schema_conflict_data")
                     } else if data.schema_has_activity() {
@@ -284,7 +293,6 @@ impl TabSet {
         objects: Vec<ObjectRef>,
         action: Action,
         current: Guard,
-        refresh: impl Fn() + 'static,
     ) {
         if objects.is_empty() || objects.len() > MAX_OBJECTS {
             self.schema_message(
@@ -357,17 +365,22 @@ impl TabSet {
                         drop(lease);
                         match result {
                             Ok(operation) => {
+                                let rename = owner.migrate_confirmed_rename(
+                                    &profile,
+                                    &apply_plan,
+                                    &operation,
+                                );
+                                owner.dispatch_structure_receipt(
+                                    &profile,
+                                    revision,
+                                    None,
+                                    &operation,
+                                    rename,
+                                    Some(&apply_plan),
+                                );
                                 match SchemaOperationState::try_from(operation.state) {
-                                    Ok(SchemaOperationState::Succeeded) => {
-                                        owner.migrate_confirmed_rename(
-                                            &profile,
-                                            &apply_plan,
-                                            &operation,
-                                        );
-                                        refresh();
-                                    }
+                                    Ok(SchemaOperationState::Succeeded) => (),
                                     Ok(SchemaOperationState::Partial) => {
-                                        refresh();
                                         owner.schema_message(
                                             l10n::t("table_design.save_failed"),
                                             &operation_feedback(&operation),
@@ -378,15 +391,23 @@ impl TabSet {
                                         &operation_feedback(&operation),
                                     ),
                                     _ => owner.schema_message(
-                                        l10n::t("table_design.save_blocked"),
+                                        l10n::t("table_design.save_unconfirmed"),
                                         l10n::t("table_design.save_result_unavailable"),
                                     ),
                                 }
                             }
-                            Err(SettlementError::Unresolved(_)) => owner.schema_message(
-                                l10n::t("table_design.save_blocked"),
-                                l10n::t("table_design.save_result_unavailable"),
-                            ),
+                            Err(SettlementError::Unresolved(_)) => {
+                                owner.dispatch_uncertain_structure(
+                                    &profile,
+                                    revision,
+                                    None,
+                                    &apply_plan,
+                                );
+                                owner.schema_message(
+                                    l10n::t("table_design.save_unconfirmed"),
+                                    l10n::t("table_design.save_result_unavailable"),
+                                );
+                            }
                             Err(error) => owner.schema_message(
                                 l10n::t("table_design.save_failed"),
                                 &error.to_string(),
@@ -401,46 +422,6 @@ impl TabSet {
                 },
             );
         });
-    }
-
-    /// Reconcile prior work only along the explicit Save path, through the existing lease.
-    pub(in crate::tabs) async fn prepare_schema_save(
-        &self,
-        session: &str,
-        profile: &str,
-        revision: u64,
-        refresh_reconciled: bool,
-    ) -> Result<(), String> {
-        let response = self
-            .context
-            .worker
-            .read_schema(Read::PrepareSave(PrepareSaveRequest {
-                session_id: session.to_owned(),
-            }))
-            .await?;
-        let Response::Prepared(operation) = response else {
-            return Err(target_unavailable());
-        };
-        if refresh_reconciled && let Some(operation) = operation {
-            self.refresh_schema_objects(profile, revision, &operation.affected_targets);
-        }
-        Ok(())
-    }
-
-    pub(in crate::tabs) fn refresh_schema_objects(
-        &self,
-        profile: &str,
-        revision: u64,
-        targets: &[SchemaTarget],
-    ) {
-        let commands = self
-            .objects
-            .borrow()
-            .as_ref()
-            .and_then(|page| page.commands.borrow().clone());
-        if let Some(commands) = commands {
-            commands.refresh_recovered_structure(profile.to_owned(), revision, targets);
-        }
     }
 
     pub(in crate::tabs) async fn read_schema_observation(
@@ -461,14 +442,16 @@ impl TabSet {
         action: Action,
     ) -> Result<(Lease, PreviewPlanResponse), String> {
         let lease = self.open_schema_lease(profile, revision).await?;
-        // Refreshing the tree here would invalidate the selection captured by the command.
-        self.prepare_schema_save(&lease.session, profile, revision, false)
-            .await?;
         let mut steps = Vec::with_capacity(objects.len());
         for object in objects {
             let snapshot = lease.read_snapshot(self, target_of(&object)).await?;
             if !snapshot.exists {
-                return Err(l10n::t("table_design.missing_table").to_owned());
+                let key = if object.kind == ObjectKind::View as i32 {
+                    "data_page.structure_missing"
+                } else {
+                    "table_design.missing_table"
+                };
+                return Err(l10n::t(key).to_owned());
             }
             steps.push(SchemaDraftStep {
                 snapshot_id: snapshot.snapshot_id,
@@ -491,22 +474,22 @@ impl TabSet {
         }
     }
 
-    fn migrate_confirmed_rename(
+    fn migrate_confirmed_rename<'a>(
         self: &Rc<Self>,
         profile: &str,
-        plan: &PreviewPlanResponse,
+        plan: &'a PreviewPlanResponse,
         operation: &SchemaOperation,
-    ) {
+    ) -> Option<(&'a SchemaTarget, &'a SchemaTarget)> {
         let [step] = plan.steps.as_slice() else {
-            return;
+            return None;
         };
         if operation.state != SchemaOperationState::Succeeded as i32
             || step.action != "rename_table"
         {
-            return;
+            return None;
         }
         let [source, destination] = step.affected_targets.as_slice() else {
-            return;
+            return None;
         };
         let proof = operation.readback.iter().find(|proof| {
             proof.exists
@@ -520,8 +503,10 @@ impl TabSet {
                 .any(|proof| !proof.exists && proof.target.as_ref() == Some(source))
         {
             self.refresh_renamed_design(profile, source, destination, proof);
+            Some((source, destination))
         } else {
             self.freeze_renamed_design(profile, source);
+            None
         }
     }
 

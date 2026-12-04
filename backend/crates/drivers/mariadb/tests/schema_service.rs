@@ -6,12 +6,14 @@ use sqarvo_common::{ErrorCategory, ErrorCode, QueryId};
 use sqarvo_driver_api::ddl::compiler::compile;
 use sqarvo_driver_api::ddl::{Action, Change, Column, ColumnType, Literal};
 use sqarvo_driver_api::schema::{
-    Availability, DefaultValue, Outcome, SchemaKind, SchemaTarget, Snapshot, Step, StepState,
+    Atomicity, Availability, ConcurrencyProtection, DefaultValue, ExecutionPolicy, Outcome,
+    SchemaKind, SchemaTarget, Snapshot, Step, StepState,
 };
 use sqarvo_driver_api::{
     ConnectionParams, Driver, DriverId, DriverSession, ExecuteRequest, TlsMode, Value,
 };
 use sqarvo_driver_mariadb::MariaDbDriver;
+use sqarvo_driver_testkit::schema_policy_is_enforced;
 
 const DATABASE: &str = "s26_schema_driver";
 const OWNER: &str = "s26_schema_fixture";
@@ -96,9 +98,9 @@ async fn step(session: &dyn DriverSession, change: Change) -> Step {
     assert!(!before.exists);
     assert_eq!(before.actions["create_table"], Availability::Available);
     let inspection = session.schema_inspect(change.clone()).await.unwrap();
-    assert!(inspection.native_additive);
-    assert!(!inspection.dependencies_known);
-    assert!(!inspection.destination_exists);
+    assert!(inspection.metadata.native_additive);
+    assert!(!inspection.metadata.dependencies_known);
+    assert!(!inspection.metadata.destination_exists);
     let syntax = session.ddl_syntax().unwrap();
     let sql = compile(&change, &syntax).unwrap().sql;
     assert!(
@@ -111,6 +113,7 @@ async fn step(session: &dyn DriverSession, change: Change) -> Step {
     Step {
         target,
         guard: before.guard().unwrap(),
+        policy: inspection.policy,
         change,
         sql,
     }
@@ -334,7 +337,7 @@ async fn strict_create_receipts_report_partial_and_external_name_race() {
     assert_eq!(stale.steps[0].state, StepState::NotRun);
     assert_eq!(
         stale.steps[0].error.as_deref(),
-        Some(ErrorCode::SCHEMA_STALE.as_str())
+        Some(ErrorCode::SCHEMA_NAME_CONFLICT.as_str())
     );
     assert_eq!(
         b.schema_snapshot(table("s26_raced"))
@@ -455,6 +458,99 @@ async fn native_modes_block_ddl_and_verified_modes_preserve_literals() {
     sql(&*b, "DROP TABLE s26_named, s26_tx_data").await;
     a.close().await.unwrap();
     b.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn native_view_alter_uses_optimistic_policy_and_rejects_forged_native_lock() {
+    let Some(port) = fixture_port() else { return };
+    let writer = session(port, OWNER).await;
+    let observer = session(port, OWNER).await;
+    sql(
+        &*writer,
+        "DROP VIEW IF EXISTS s30_guard_dependent, s30_guard_view",
+    )
+    .await;
+    sql(&*writer, "DROP TABLE IF EXISTS s30_guard_source").await;
+    sql(
+        &*writer,
+        "CREATE TABLE s30_guard_source (id INT PRIMARY KEY) ENGINE=InnoDB",
+    )
+    .await;
+    sql(&*writer, "INSERT INTO s30_guard_source VALUES (7), (12)").await;
+    sql(
+        &*writer,
+        "CREATE ALGORITHM=MERGE SQL SECURITY INVOKER VIEW s30_guard_view (kept_id) AS
+         SELECT id FROM s30_guard_source WHERE id=7 WITH LOCAL CHECK OPTION",
+    )
+    .await;
+    sql(
+        &*writer,
+        "CREATE VIEW s30_guard_dependent AS SELECT kept_id FROM s30_guard_view",
+    )
+    .await;
+    let target = SchemaTarget {
+        catalog: DATABASE.into(),
+        schema: None,
+        kind: SchemaKind::View,
+        name: "s30_guard_view".into(),
+    };
+    let original = observer.schema_snapshot(target.clone()).await.unwrap();
+    let plan = schema_policy_is_enforced(
+        &*writer,
+        target.clone(),
+        Action::AlterView {
+            query: format!("SELECT id AS kept_id FROM {DATABASE}.s30_guard_source WHERE id=12"),
+        },
+        ExecutionPolicy {
+            atomicity: Atomicity::ImplicitCommit,
+            protection: ConcurrencyProtection::Optimistic,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(plan.sql.starts_with("ALTER "));
+    assert!(plan.sql.contains("WITH LOCAL CHECK OPTION"));
+    let marker = writer.schema_recovery_marker().await.unwrap();
+    let unchanged = observer.schema_snapshot(target.clone()).await.unwrap();
+    assert_eq!(unchanged.native_definition, original.native_definition);
+    let rows = observer
+        .execute(request("SELECT kept_id FROM s30_guard_view"))
+        .await
+        .unwrap()
+        .first_batch
+        .unwrap()
+        .rows;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0][0].value, Value::Int(7));
+
+    let applied = writer.schema_apply(vec![plan], marker).await.unwrap();
+    assert_eq!(applied.outcome, Outcome::Succeeded, "{applied:?}");
+    assert_eq!(applied.steps[0].state, StepState::Confirmed);
+    let current = observer.schema_snapshot(target).await.unwrap();
+    assert_ne!(current.native_definition, original.native_definition);
+    assert_eq!(current.columns[0].name, "kept_id");
+    for property in [
+        "algorithm",
+        "security_type",
+        "check_option",
+        "character_set_client",
+        "collation_connection",
+    ] {
+        assert_eq!(current.options[property], original.options[property]);
+    }
+    let rows = observer
+        .execute(request("SELECT kept_id FROM s30_guard_dependent"))
+        .await
+        .unwrap()
+        .first_batch
+        .unwrap()
+        .rows;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0][0].value, Value::Int(12));
+    sql(&*writer, "DROP VIEW s30_guard_dependent, s30_guard_view").await;
+    sql(&*writer, "DROP TABLE s30_guard_source").await;
+    writer.close().await.unwrap();
+    observer.close().await.unwrap();
 }
 
 #[tokio::test]

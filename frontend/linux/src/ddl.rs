@@ -31,6 +31,7 @@ use crate::backend::metadata::{DdlView, MetadataError, MetadataHub, NodeView, ki
 use crate::l10n;
 use crate::layout::{Gap, gap};
 use crate::proto::services::v1::ObjectRef;
+use crate::sql_editor::SqlEditor;
 
 /// 按对象的会话找元数据通道（多连接下 DDL 走对象**自己**那条浏览会话）。
 pub type HubResolver = Rc<dyn Fn(&ObjectRef) -> Option<Rc<MetadataHub>>>;
@@ -168,7 +169,7 @@ pub struct DdlPanel {
     spinner: gtk::Spinner,
     /// 只在 `exact = false`（客户端拼装）时出现的警示行。
     warning: gtk::Label,
-    text_view: gtk::TextView,
+    editor: SqlEditor,
     /// 按对象自己的会话找元数据通道：两条连接各看各的 DDL（#114）。
     hub_of: RefCell<Option<HubResolver>>,
     current: RefCell<Option<NodeView>>,
@@ -231,28 +232,7 @@ impl DdlPanel {
         warning.add_css_class("caption");
         warning.add_css_class("sqarvo-ddl-synth");
 
-        let text_view = gtk::TextView::new();
-        text_view.set_editable(false);
-        text_view.set_cursor_visible(false);
-        // DDL 是代码：不折行，宽语句横向滚动（与数据网格同一读法）。
-        text_view.set_wrap_mode(gtk::WrapMode::None);
-        text_view.set_top_margin(gap(Gap::Md));
-        text_view.set_bottom_margin(gap(Gap::Md));
-        // 左端贴内容区边缘：面板只有一条左基准线（与分隔线左顶点、标题同一列）。
-        text_view.set_left_margin(gap(Gap::None));
-        text_view.set_right_margin(gap(Gap::Lg));
-        text_view.add_css_class("sqarvo-panel-text");
-
-        // DDL 不折行：长语句必须能横向滚到，滚动条不能靠悬停才出现——这里关掉
-        // overlay 自动淡出（与数据网格同一口径：能滚到的地方要看得见）。
-        let scroll = gtk::ScrolledWindow::builder()
-            .hscrollbar_policy(gtk::PolicyType::Automatic)
-            .vscrollbar_policy(gtk::PolicyType::Automatic)
-            .overlay_scrolling(false)
-            .vexpand(true)
-            .hexpand(true)
-            .child(&text_view)
-            .build();
+        let editor = SqlEditor::new_ddl_panel();
 
         let spinner = gtk::Spinner::new();
         spinner.set_visible(false);
@@ -265,7 +245,7 @@ impl DdlPanel {
 
         let stack = gtk::Stack::new();
         stack.set_vexpand(true);
-        stack.add_named(&scroll, Some("text"));
+        stack.add_named(editor.widget(), Some("text"));
         stack.add_named(&state_page, Some("state"));
         stack.set_visible_child_name("state");
 
@@ -288,7 +268,7 @@ impl DdlPanel {
             state_page,
             spinner,
             warning,
-            text_view,
+            editor,
             hub_of: RefCell::new(None),
             current: RefCell::new(None),
             state: Cell::new(DdlState::Idle),
@@ -381,7 +361,7 @@ impl DdlPanel {
     ) {
         self.warning.set_visible(false);
         self.warning.set_text("");
-        self.buffer().set_text("");
+        self.editor.set_sql("");
         self.current.replace(Some(node.clone()));
         self.token.replace(Some(token));
         self.set_state(
@@ -423,7 +403,7 @@ impl DdlPanel {
     pub fn clear(&self) {
         self.token.set(None);
         self.current.replace(None);
-        self.buffer().set_text("");
+        self.editor.set_sql("");
         self.warning.set_text("");
         self.warning.set_visible(false);
         self.state.set(DdlState::Idle);
@@ -474,7 +454,7 @@ impl DdlPanel {
                     );
                     return;
                 }
-                self.buffer().set_text(&view.ddl);
+                self.editor.set_sql(&view.ddl);
                 let warning = if view.exact {
                     // 原文：不再写「数据库原文（DDL_SOURCE_DATABASE）」这类说明行。
                     None
@@ -554,7 +534,7 @@ impl DdlPanel {
     }
 
     fn buffer(&self) -> gtk::TextBuffer {
-        self.text_view.buffer()
+        self.editor.view().buffer()
     }
 
     /// QA：面板快照（全部来自真实控件文本）。

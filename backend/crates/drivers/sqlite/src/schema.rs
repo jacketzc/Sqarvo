@@ -1,5 +1,8 @@
 //! Structure reads and guarded DDL on the SQLite connection actor.
 
+pub(crate) mod preview;
+mod views;
+
 use std::collections::BTreeMap;
 
 use rusqlite::{Connection, Params, Row};
@@ -7,9 +10,10 @@ use sqarvo_common::{Error, ErrorCategory, ErrorCode, Result, SessionId};
 use sqarvo_driver_api::ddl::compiler::{Effect, check_inspection, compile};
 use sqarvo_driver_api::ddl::{Action, Change, Inspection};
 use sqarvo_driver_api::schema::{
-    ACTIONS, Availability, DefaultValue, Dependency, Execution, IndexPart, MAX_GROUP_ITEMS,
-    MAX_SNAPSHOT_BYTES, Outcome, RecoveryMarker, SchemaColumn, SchemaConstraint, SchemaIndex,
-    SchemaKind, SchemaTarget, Snapshot, Step, StepResult, StepState, stale, unsupported,
+    ACTIONS, Atomicity, Availability, ConcurrencyProtection, DefaultValue, Dependency, Execution,
+    ExecutionPolicy, IndexPart, MAX_GROUP_ITEMS, MAX_SNAPSHOT_BYTES, Outcome, RecoveryMarker,
+    SchemaColumn, SchemaConstraint, SchemaIndex, SchemaKind, SchemaTarget, Snapshot, Step,
+    StepResult, StepState, stale, unsupported,
 };
 use sqlparser::ast::{ColumnOption, CreateTable, Expr, Statement, UnaryOperator, Value};
 use sqlparser::dialect::SQLiteDialect;
@@ -24,6 +28,10 @@ use crate::metadata::{
 const MAX_STEPS: usize = 8;
 const MAX_PLAN_SQL: usize = 128 * 1024;
 const MAX_BUSY_MILLIS: i64 = 5000;
+pub(super) const EXECUTION_POLICY: ExecutionPolicy = ExecutionPolicy {
+    atomicity: Atomicity::Transactional,
+    protection: ConcurrencyProtection::Transaction,
+};
 
 pub(crate) fn read(
     connection: &Connection,
@@ -94,6 +102,9 @@ fn snapshot(
     )?;
     let Some((name, kind, definition, root_page)) = definitions.pop() else {
         let mut result = Snapshot::new(target, false);
+        result
+            .coverage
+            .insert("existence".into(), Availability::Available);
         stamp_snapshot(connection, &mut result, uses_file_uri)?;
         result.check_budget()?;
         return Ok(result);
@@ -718,6 +729,13 @@ fn stamp_snapshot(
         .map_err(db_error)?;
     snapshot.concurrency = Some(sequence.to_string());
     snapshot.catalog_sequence = Some(u32::from_ne_bytes(sequence.to_ne_bytes()));
+    if snapshot.target.kind == SchemaKind::View {
+        snapshot
+            .actions
+            .extend(ACTIONS.map(|action| (action.into(), Availability::Unsupported)));
+        views::stamp(connection, snapshot, uses_file_uri);
+        return Ok(());
+    }
     let write = write_availability(connection, snapshot, uses_file_uri);
     for action in ACTIONS {
         let applicable = snapshot.target.kind == SchemaKind::Table
@@ -810,6 +828,9 @@ fn write_availability(
 }
 
 fn inspect_locked(connection: &Connection, change: &Change) -> Result<Inspection> {
+    if change.action.is_view() {
+        return views::inspect(connection, change);
+    }
     let mut inspection = crate::ddl::inspect(connection, change)?;
     let temp_dependencies: bool = connection
         .query_row(
@@ -987,6 +1008,9 @@ pub(crate) fn apply(
     {
         return Err(limit());
     }
+    if steps.iter().any(|step| step.policy != EXECUTION_POLICY) {
+        return Err(unsupported());
+    }
     check_write_context(connection, uses_file_uri)?;
     connection
         .execute_batch("BEGIN IMMEDIATE")
@@ -1008,16 +1032,26 @@ pub(crate) fn apply(
         });
     }
     for (index, step) in steps.iter().enumerate() {
+        let altering_view = matches!(step.change.action, Action::AlterView { .. });
         let execution = validate_step(connection, step).and_then(|()| {
-            connection
-                .execute(&step.sql, [])
-                .map(|_| ())
-                .map_err(statement_error)
+            if altering_view {
+                views::replace(connection, step, &mut receipts[index].state)
+            } else {
+                connection
+                    .execute(&step.sql, [])
+                    .map(|_| ())
+                    .map_err(statement_error)
+            }
         });
         if let Err(error) = execution {
             return Ok(finish_without_commit(connection, receipts, index, &error));
         }
         receipts[index].state = StepState::Confirmed;
+        if matches!(step.change.action, Action::CreateView { .. })
+            && let Err(error) = views::validate_created(connection, step)
+        {
+            return Ok(finish_without_commit(connection, receipts, index, &error));
+        }
     }
     match connection.execute_batch("COMMIT") {
         Ok(()) => Ok(Execution {
@@ -1058,6 +1092,18 @@ fn verify_baselines(
         return Err(stale());
     }
     for step in steps {
+        if step.change.action.is_strict_create()
+            && connection
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM main.sqlite_schema
+                     WHERE name=?1 COLLATE NOCASE AND type IN ('table','view','index'))",
+                    [&step.target.name],
+                    |row| row.get::<_, bool>(0),
+                )
+                .map_err(db_error)?
+        {
+            return Err(sqarvo_driver_api::schema::name_conflict());
+        }
         let current = snapshot(connection, step.target.clone(), uses_file_uri)?;
         if current.target != step.target || current.guard()? != step.guard {
             return Err(stale());
@@ -1072,7 +1118,7 @@ fn verify_baselines(
 fn validate_step(connection: &Connection, step: &Step) -> Result<()> {
     if step.target.catalog != MAIN_DATABASE
         || step.target.schema.is_some()
-        || step.target.kind != SchemaKind::Table
+        || (step.target.kind == SchemaKind::View) != step.change.action.is_view()
         || step.change.database != MAIN_DATABASE
         || step.change.table != step.target.name
         || matches!(
@@ -1090,8 +1136,15 @@ fn validate_step(connection: &Connection, step: &Step) -> Result<()> {
     if !matches!(
         check_inspection(&step.change, &inspection, &syntax)?,
         Effect::Apply
-    ) || compile(&step.change, &syntax)?.sql != step.sql
-    {
+    ) {
+        return Err(unsupported());
+    }
+    let compiled = if matches!(step.change.action, Action::AlterView { .. }) {
+        views::compile_locked(connection, &step.change)?
+    } else {
+        compile(&step.change, &syntax)?
+    };
+    if compiled.sql != step.sql {
         return Err(unsupported());
     }
     Ok(())
@@ -1113,7 +1166,11 @@ fn finish_without_commit(
         };
     }
     receipts[rejected] = StepResult {
-        state: StepState::Rejected,
+        state: match (receipts[rejected].state, rolled_back) {
+            (StepState::Confirmed, true) => StepState::RolledBack,
+            (StepState::Confirmed, false) => StepState::Unconfirmed,
+            _ => StepState::Rejected,
+        },
         error: Some(error.code().to_string()),
     };
     Execution {

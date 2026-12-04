@@ -6,7 +6,8 @@ use adw::prelude::*;
 use gtk::{gdk, glib, pango};
 
 use crate::proto::services::v1::{
-    PreviewPlanResponse, SchemaAtomicity, SchemaPlanStep, SchemaRisk, SchemaTarget,
+    PreviewPlanResponse, SchemaAtomicity, SchemaConcurrencyProtection, SchemaPlanStep, SchemaRisk,
+    SchemaTarget,
 };
 use crate::schema_dialog::{SchemaDialog, Size};
 use crate::sql_editor::SqlEditor;
@@ -218,6 +219,13 @@ fn plan_risk(plan: &PreviewPlanResponse, destructive: bool) -> gtk::Box {
         description.append(&readable_label(l10n::t("table_design.impact_remove")));
     }
     description.append(&readable_label(l10n::t(details)));
+    if plan
+        .steps
+        .iter()
+        .any(|step| step.concurrency_protection == SchemaConcurrencyProtection::Optimistic as i32)
+    {
+        description.append(&readable_label(l10n::t("table_design.plan_optimistic")));
+    }
     notice.append(&icon);
     notice.append(&description);
     notice
@@ -259,6 +267,9 @@ fn plan_steps(steps: &[SchemaPlanStep]) -> gtk::Expander {
             "rename_column" => "table_design.plan_rename_column",
             "rename_table" => "table_design.plan_rename_table",
             "drop_table" => "table_design.plan_drop_table",
+            "create_view" => "view_design.plan_create",
+            "alter_view" => "view_design.plan_alter",
+            "drop_view" => "view_design.plan_drop",
             "create_index" => "table_design.plan_create_index",
             "drop_index" => "table_design.plan_drop_index",
             _ => "table_design.unknown",

@@ -264,7 +264,7 @@ impl ResultsView {
     }
 
     fn log_width(&self, index: usize, event: &str, width: i32) {
-        if crate::qa::enabled() {
+        if !self.preview_read_only && crate::qa::enabled() {
             eprintln!(
                 "[query.width] {event} {}={width}",
                 self.column_views.borrow()[index].name

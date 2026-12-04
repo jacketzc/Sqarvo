@@ -22,7 +22,7 @@ mod scheme;
 const INDENT_WIDTH: u32 = 4;
 pub(crate) const FIND_ACTION: &str = "sql-editor.find";
 
-/// Capabilities for an editor instance. Only the query workspace is wired in S19.
+/// Capabilities for query, view definition and read-only editors.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum EditorMode {
     Query,
@@ -65,6 +65,31 @@ impl SqlEditor {
         Self::with_presentation(EditorMode::ReadOnly, true)
     }
 
+    /// Keep the Inspector's existing compact text presentation around the shared buffer.
+    pub(crate) fn new_ddl_panel() -> Self {
+        let editor = Self::new(EditorMode::ReadOnly);
+        editor.status.set_visible(false);
+        editor.scroll.set_overlay_scrolling(false);
+        editor.view.set_cursor_visible(false);
+        editor.view.set_highlight_current_line(false);
+        editor.view.set_show_line_numbers(false);
+        editor.view.set_monospace(false);
+        editor.view.remove_css_class("sqarvo-sql-editor");
+        editor.view.add_css_class("sqarvo-panel-text");
+        editor.view.set_top_margin(gap(Gap::Md));
+        editor.view.set_bottom_margin(gap(Gap::Md));
+        editor.view.set_left_margin(gap(Gap::None));
+        editor.view.set_right_margin(gap(Gap::Lg));
+        editor.buffer.set_highlight_syntax(false);
+        editor.buffer.set_highlight_matching_brackets(false);
+        editor
+            .view()
+            .update_property(&[gtk::accessible::Property::Label(l10n::t(
+                "view_design.native_definition",
+            ))]);
+        editor
+    }
+
     fn with_presentation(mode: EditorMode, plan_preview: bool) -> Self {
         let editable = mode.editable();
         let buffer = sourceview5::Buffer::new(None::<&gtk::TextTagTable>);
@@ -72,12 +97,11 @@ impl SqlEditor {
         buffer.set_highlight_matching_brackets(true);
         buffer.set_enable_undo(editable);
         let programmatic_load = Rc::new(Cell::new(false));
-        if !editable {
-            protect_read_only(&buffer, &programmatic_load);
-        }
-
         let view = sourceview5::View::with_buffer(&buffer);
         view.set_editable(editable);
+        if mode != EditorMode::Query {
+            protect_read_only(&view, &buffer, &programmatic_load);
+        }
         view.set_accepts_tab(editable);
         view.set_auto_indent(editable);
         view.set_indent_on_tab(editable);
@@ -404,9 +428,13 @@ impl SqlEditor {
                 view.grab_focus();
             });
         }
-        self.formatter
-            .install(format, &self.options, &self.view, &self.panel);
+        self.connect_format(format);
         self.connect_toolbar_panel(find, panel::Mode::Find);
+    }
+
+    pub(crate) fn connect_format(&self, button: &gtk::Button) {
+        self.formatter
+            .install(button, &self.options, &self.view, &self.panel);
     }
 
     pub(crate) fn connect_toolbar_more(
@@ -478,7 +506,11 @@ fn view_has_popup(view: &sourceview5::View) -> bool {
     false
 }
 
-fn protect_read_only(buffer: &sourceview5::Buffer, programmatic_load: &Rc<Cell<bool>>) {
+fn protect_read_only(
+    view: &sourceview5::View,
+    buffer: &sourceview5::Buffer,
+    programmatic_load: &Rc<Cell<bool>>,
+) {
     // editable=false controls ordinary GTK input and menu availability. Guard the buffer too
     // so any other path, such as a platform's accessible editing API, cannot edit the document.
     for signal in [
@@ -487,9 +519,11 @@ fn protect_read_only(buffer: &sourceview5::Buffer, programmatic_load: &Rc<Cell<b
         "insert-paintable",
         "insert-child-anchor",
     ] {
+        let view = view.downgrade();
         let programmatic_load = programmatic_load.clone();
         buffer.connect_local(signal, false, move |values| {
             if !programmatic_load.get()
+                && !view.upgrade().is_some_and(|view| view.is_editable())
                 && let Ok(buffer) = values[0].get::<sourceview5::Buffer>()
             {
                 buffer.stop_signal_emission_by_name(signal);
@@ -554,6 +588,9 @@ fn editor_options(
     ]);
     if view.is_editable() && mode != EditorMode::Query {
         let format = gtk::Button::with_label(l10n::t("tabs.assist_format"));
+        view.bind_property("editable", &format, "visible")
+            .sync_create()
+            .build();
         controls.append(&format);
         formatter.install(&format, &button, view, panel);
     }

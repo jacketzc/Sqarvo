@@ -71,6 +71,8 @@ impl SqliteDriver {
                     metadata_procedures: false,
                     metadata_triggers: true,
                     schema_table_design: true,
+                    schema_view_design: true,
+                    schema_view_drop: true,
                 },
             },
         }

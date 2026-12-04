@@ -7,14 +7,15 @@ use sqarvo_driver_api::ddl::{
     Acknowledgment, Action, Change, Index, Inspection, Table, TableColumn,
 };
 use sqarvo_driver_api::schema::{
-    self, Availability, Dependency, Execution, MAX_GROUP_ITEMS, Outcome, RecoveryMarker,
-    SchemaKind, SchemaTarget, Snapshot, Step, StepResult, StepState,
+    self, Atomicity, Availability, ChangeInspection, ConcurrencyProtection, Dependency, Execution,
+    ExecutionPolicy, MAX_GROUP_ITEMS, Outcome, RecoveryMarker, SchemaKind, SchemaTarget, Snapshot,
+    Step, StepResult, StepState,
 };
 
 use super::{
     Budget, CREATE, READ_TIMEOUT, RETIRE, SessionSettings, current_grantee, limit, map, privilege,
-    read_locked, recovery_marker, retired, snapshot, target_name, validate_target,
-    verified_write_settings,
+    read_locked, recovery_marker, retired, snapshot, snapshot_for_step, target_name,
+    validate_target, verified_write_settings, views,
 };
 
 const EXISTING: [(&str, &[&str]); 7] = [
@@ -113,6 +114,25 @@ impl Grants {
                 .iter()
                 .all(|grant| self.global.contains(*grant))
     }
+}
+
+pub(super) async fn view_alter_rights(
+    conn: &mut Conn,
+    target: &SchemaTarget,
+) -> Result<Availability> {
+    let grants = Grants::read(conn, target).await?;
+    Ok(
+        if ["CREATE VIEW", "DROP"]
+            .iter()
+            .all(|grant| grants.target.contains(*grant))
+        {
+            Availability::Available
+        } else if grants.permissions_complete {
+            Availability::PermissionDenied
+        } else {
+            Availability::Unknown
+        },
+    )
 }
 
 pub(super) async fn stamp_existing(
@@ -267,21 +287,15 @@ async fn verify_trigger_visibility(conn: &mut Conn) -> Result<()> {
     Ok(())
 }
 
-fn strict_create(change: &Change) -> bool {
-    matches!(
-        change.action,
-        Action::CreateTable {
-            if_not_exists: false,
-            ..
-        }
-    )
-}
-
 fn target(change: &Change) -> SchemaTarget {
     SchemaTarget {
         catalog: change.database.clone(),
         schema: None,
-        kind: SchemaKind::Table,
+        kind: if change.action.is_view() {
+            SchemaKind::View
+        } else {
+            SchemaKind::Table
+        },
         name: change.table.clone(),
     }
 }
@@ -306,8 +320,11 @@ fn require(availability: Availability) -> Result<()> {
     }
 }
 
-fn require_action(snapshot: &Snapshot, change: &Change) -> Result<()> {
-    if snapshot.exists == strict_create(change) {
+pub(super) fn require_action(snapshot: &Snapshot, change: &Change) -> Result<()> {
+    if change.action.is_strict_create() && snapshot.exists {
+        return Err(schema::name_conflict());
+    }
+    if !snapshot.exists && !change.action.is_strict_create() {
         return Err(schema::stale());
     }
     require(
@@ -319,9 +336,26 @@ fn require_action(snapshot: &Snapshot, change: &Change) -> Result<()> {
     )
 }
 
-pub(super) async fn inspect(conn: &mut Conn, change: Change) -> Result<Inspection> {
+fn execution_policy(action: &Action) -> ExecutionPolicy {
+    let protection = match action {
+        Action::AlterView { .. } => ConcurrencyProtection::Optimistic,
+        Action::DropView => ConcurrencyProtection::Unsupported,
+        action if action.is_strict_create() => ConcurrencyProtection::NativeConflict,
+        _ => ConcurrencyProtection::NativeLock,
+    };
+    ExecutionPolicy {
+        atomicity: Atomicity::ImplicitCommit,
+        protection,
+    }
+}
+
+pub(super) async fn inspect(conn: &mut Conn, change: Change) -> Result<ChangeInspection> {
     let observed = snapshot(conn, target(&change)).await?;
-    inspect_observed(conn, &change, &observed).await
+    let metadata = inspect_observed(conn, &change, &observed).await?;
+    Ok(ChangeInspection {
+        metadata,
+        policy: execution_policy(&change.action),
+    })
 }
 
 async fn inspect_observed(
@@ -330,9 +364,32 @@ async fn inspect_observed(
     observed: &Snapshot,
 ) -> Result<Inspection> {
     require_action(observed, change)?;
-    if strict_create(change) {
+    if matches!(change.action, Action::AlterView { .. }) {
+        views::inspect_candidate(conn, change, observed).await?;
+        return Ok(Inspection {
+            table: None,
+            view_exists: Some(true),
+            destination_exists: false,
+            // The native ALTER keeps the name and explicit published column list.
+            // The server resolves references in the new query before writing it.
+            dependencies_known: true,
+            native_additive: false,
+        });
+    }
+    if matches!(change.action, Action::CreateView { .. }) {
+        // Strict CREATE lets MariaDB arbitrate the vacant view name atomically.
+        return Ok(Inspection {
+            table: None,
+            view_exists: Some(false),
+            destination_exists: false,
+            dependencies_known: true,
+            native_additive: false,
+        });
+    }
+    if change.action.is_strict_create() {
         // The engine arbitrates the name of a new, independent table.
         return Ok(Inspection {
+            view_exists: None,
             table: None,
             destination_exists: false,
             dependencies_known: false,
@@ -386,6 +443,7 @@ async fn inspect_observed(
         _ => false,
     };
     Ok(Inspection {
+        view_exists: None,
         table: Some(table_evidence(observed)?),
         destination_exists,
         dependencies_known: true,
@@ -461,6 +519,13 @@ pub(super) async fn apply(
     {
         return Err(limit());
     }
+    if steps.iter().any(|step| {
+        step.policy != execution_policy(&step.change.action)
+            || step.policy.protection == ConcurrencyProtection::Unsupported
+            || (step.policy.protection == ConcurrencyProtection::Optimistic && steps.len() != 1)
+    }) {
+        return Err(schema::unsupported());
+    }
     SessionSettings::read(conn).await?.idle()?;
     if recovery_marker(conn).await? != marker {
         return Err(schema::stale());
@@ -525,14 +590,32 @@ async fn execute_steps(conn: &mut Conn, steps: Vec<Step>) -> Applied {
 }
 
 async fn execute_step(conn: &mut Conn, step: Step) -> (StepState, Option<Error>, bool) {
-    let syntax = crate::ddl::syntax();
-    let well_formed = target(&step.change) == step.target
-        && compile(&step.change, &syntax).is_ok_and(|compiled| compiled.sql == step.sql);
-    if !well_formed {
+    if target(&step.change) != step.target {
         return (StepState::NotRun, Some(schema::unsupported()), false);
     }
-    let lock_existing = !strict_create(&step.change);
-    let observed = match snapshot(conn, step.target.clone()).await {
+    if step.policy.protection == ConcurrencyProtection::Optimistic {
+        if let Err(error) = views::verify_before_dispatch(conn, &step).await {
+            let retire = error.code() == RETIRE;
+            return (StepState::NotRun, Some(error), retire);
+        }
+        let (state, mut error, retire) = settle(crate::ddl::execute(conn, &step.sql, false).await);
+        if state == StepState::Confirmed
+            && conn.last_ok_packet().is_some_and(|ok| ok.warnings() > 0)
+        {
+            error = Some(Error::failed_precondition(
+                ErrorCode::from_static("schema.view_alter_warning"),
+                "MariaDB confirmed the change with warnings about the view definition",
+            ));
+        }
+        return (state, error, retire);
+    }
+    let syntax = crate::ddl::syntax();
+    if !compile(&step.change, &syntax).is_ok_and(|compiled| compiled.sql == step.sql) {
+        return (StepState::NotRun, Some(schema::unsupported()), false);
+    }
+    let strict_create = step.change.action.is_strict_create();
+    let lock_existing = step.policy.protection == ConcurrencyProtection::NativeLock;
+    let observed = match snapshot_for_step(conn, step.target.clone(), strict_create).await {
         Ok(observed) => observed,
         Err(error) => {
             let retire = error.code() == RETIRE;
@@ -594,15 +677,22 @@ async fn execute_step(conn: &mut Conn, step: Step) -> (StepState, Option<Error>,
         }
     }
 
-    let (state, error) = match crate::ddl::execute(conn, &step.sql).await {
-        Acknowledgment::Confirmed => (StepState::Confirmed, None),
-        Acknowledgment::Rejected(error) => (StepState::Rejected, Some(error)),
-        Acknowledgment::Unconfirmed(error) => return (StepState::Unconfirmed, Some(error), true),
-    };
+    let (state, error, retire) = settle(crate::ddl::execute(conn, &step.sql, strict_create).await);
+    if retire {
+        return (state, error, retire);
+    }
     // RENAME and DROP may have released the original target as part of DDL.
     // UNLOCK releases any remaining system or table locks either way.
     let cleanup_failed = lock_existing && conn.query_drop("UNLOCK TABLES").await.is_err();
     (state, error, cleanup_failed)
+}
+
+fn settle(acknowledgment: Acknowledgment) -> (StepState, Option<Error>, bool) {
+    match acknowledgment {
+        Acknowledgment::Confirmed => (StepState::Confirmed, None, false),
+        Acknowledgment::Rejected(error) => (StepState::Rejected, Some(error), false),
+        Acknowledgment::Unconfirmed(error) => (StepState::Unconfirmed, Some(error), true),
+    }
 }
 
 async fn verify_step(conn: &mut Conn, step: &Step, observed: &Snapshot) -> Result<()> {

@@ -257,6 +257,7 @@
 | 控制字符 | Control Character | FilterInvalid hint |
 | 客户端拼装 | Synthesized by the client | DDL 警示行；`exact = false` 的界面说法 |
 | 数据库原文 | The database's original text | DDL 警示行 |
+| 视图定义 SQL | View Definition SQL | 视图设计器格式化定义 |
 | 信息有损失 | Information is lossy | DDL 警示行 |
 | 行内编辑 | Inline editing | `type_not_editable_reason`；网格语境与「编辑 Edit」区分 |
 | 未映射类型 | Unmapped type | 「二进制 / 数组 / 未映射类型」族 |

@@ -1306,6 +1306,25 @@ impl Inspector {
         }
     }
 
+    pub(crate) fn refresh_structure_change(
+        self: &Rc<Self>,
+        session_id: &str,
+        change: &crate::tabs::structure::Change,
+    ) {
+        let affected = self.object.borrow().as_ref().is_some_and(|node| {
+            let parent = self.parent.borrow();
+            let object = if node.kind == ObjectKind::Column {
+                parent.as_ref().map(|parent| &parent.reference)
+            } else {
+                Some(&node.reference)
+            };
+            object.is_some_and(|object| object.session_id == session_id && change.matches(object))
+        });
+        if affected {
+            self.force_reload();
+        }
+    }
+
     /// 用户主动刷新：对象身份没变也强制重新查当前子页（不走钉住去重）。
     pub fn force_reload(self: &Rc<Self>) {
         let Some(node) = self.object.borrow().clone() else {

@@ -4,6 +4,69 @@ use std::sync::atomic::AtomicBool;
 static LIVE: AtomicBool = AtomicBool::new(false);
 
 #[test]
+fn native_view_display_preserves_mariadb_properties_and_sqlite_literals() {
+    let maria = "CREATE ALGORITHM=MERGE DEFINER=`user`@`localhost` SQL SECURITY INVOKER VIEW `v` AS select `id` from `t` where `id` = 7 WITH LOCAL CHECK OPTION";
+    assert_eq!(
+        format_view_definition(maria, Profile::MariaUnknown, &LIVE).unwrap(),
+        maria
+            .replace(" from ", "\nfrom ")
+            .replace(" where ", "\nwhere ")
+    );
+    let sqlite = "CREATE VIEW v AS SELECT 'a  FROM t', [field] FROM t WHERE [field] > 1;";
+    assert_eq!(
+        format_view_definition(sqlite, Profile::SQLite, &LIVE).unwrap(),
+        "CREATE VIEW v AS SELECT 'a  FROM t', [field]\nFROM t\nWHERE [field] > 1;"
+    );
+    assert!(
+        format_view_definition(
+            "CREATE VIEW v AS SELECT 1; DROP VIEW v",
+            Profile::SQLite,
+            &LIVE
+        )
+        .is_err()
+    );
+    assert!(
+        format_view_definition(
+            r#"CREATE VIEW v AS SELECT "incompatible modes" FROM t"#,
+            Profile::MariaUnknown,
+            &LIVE
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn view_readback_accepts_plain_equivalent_definitions_only() {
+    let maria = "CREATE ALGORITHM=UNDEFINED DEFINER=`user`@`localhost` SQL SECURITY INVOKER VIEW `v` AS select 7 AS `visible_id`";
+    assert!(matches_strict_create_view_definition(
+        maria,
+        "SELECT 7 AS visible_id;",
+        Profile::MariaUnknown,
+        &LIVE,
+    ));
+    for changed in [
+        maria.replace("UNDEFINED", "TEMPTABLE"),
+        maria.replace("INVOKER", "DEFINER"),
+        maria.replace("`v` AS", "`v` (`another_name`) AS"),
+        format!("{maria} WITH LOCAL CHECK OPTION"),
+        maria.replace("select 7", "select 2"),
+    ] {
+        assert!(!matches_strict_create_view_definition(
+            &changed,
+            "SELECT 7 AS visible_id",
+            Profile::MariaUnknown,
+            &LIVE,
+        ));
+    }
+    assert!(matches_strict_create_view_definition(
+        "CREATE VIEW v AS select id from t",
+        "SELECT id FROM t;",
+        Profile::SQLite,
+        &LIVE,
+    ));
+}
+
+#[test]
 fn current_statement_uses_original_bytes_and_keeps_the_delimiter() {
     let target = "SELECT /* ; */ '它''s;😀e\u{301}\\' AS value;";
     let sql = format!("SELECT 1;\n-- between;\n{target}\n SELECT 2");

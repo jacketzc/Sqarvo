@@ -8,7 +8,9 @@ use sqarvo_common::{Error, ErrorCode, Result};
 use sqarvo_local_store::file_lock::{LockMode, try_lock};
 use uuid::Uuid;
 
-use crate::{MAX_UNSETTLED, Operation, OperationState, blocked, limit};
+use crate::{Operation, OperationState, blocked};
+
+const MAX_DIAGNOSTICS_PER_DRIVER: i64 = 64;
 
 #[derive(Clone)]
 pub(crate) struct Journal {
@@ -73,7 +75,10 @@ impl Journal {
         blocking(move || journal.lock(&driver))
             .await?
             .ok_or_else(|| {
-                blocked("A structure operation or recovery is already running for this driver")
+                Error::failed_precondition(
+                    ErrorCode::SCHEMA_CONFLICT_BUSY,
+                    "Another structure operation on this driver is still in progress",
+                )
             })
     }
 
@@ -84,29 +89,6 @@ impl Journal {
             let tx = conn
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(unavailable)?;
-            let pending: i64 = tx
-                .query_row(
-                    "SELECT COUNT(*) FROM operation WHERE unsettled=1",
-                    [],
-                    |r| r.get(0),
-                )
-                .map_err(unavailable)?;
-            if pending >= MAX_UNSETTLED {
-                return Err(limit());
-            }
-            let contested: bool = tx
-                .query_row(
-                    "SELECT EXISTS(SELECT 1 FROM operation WHERE driver=?1 AND unsettled=1)",
-                    [&operation.driver],
-                    |r| r.get(0),
-                )
-                .map_err(unavailable)?;
-            if contested {
-                return Err(Error::failed_precondition(
-                    ErrorCode::SCHEMA_UNSETTLED,
-                    "Resolve the previous structure operation before writing",
-                ));
-            }
             tx.execute(
                 "INSERT INTO operation(id,driver,unsettled,body) VALUES(?1,?2,1,?3)",
                 params![
@@ -114,6 +96,15 @@ impl Journal {
                     operation.driver,
                     encode(&operation)?
                 ],
+            )
+            .map_err(unavailable)?;
+            // The caller owns the live driver lock. Any older in-progress rows
+            // for this driver have no local worker and are historical diagnostics.
+            tx.execute(
+                "DELETE FROM operation WHERE driver=?1 AND unsettled=1 AND serial NOT IN
+                 (SELECT serial FROM operation WHERE driver=?1 AND unsettled=1
+                  ORDER BY serial DESC LIMIT ?2)",
+                params![operation.driver, MAX_DIAGNOSTICS_PER_DRIVER],
             )
             .map_err(unavailable)?;
             tx.commit().map_err(unavailable)
@@ -173,27 +164,36 @@ impl Journal {
         .await
     }
 
-    /// If no process owns the driver, a running record can only be a lost receipt.
+    /// Report a lost worker without modifying the historical record.
     pub(crate) async fn observe(&self, mut record: Operation) -> Result<Operation> {
         if record.state != OperationState::Running {
             return Ok(record);
         }
         let journal = self.clone();
         blocking(move || {
-            if let Some(_ownership) = journal.lock(&record.driver)? {
-                // A writer may have finished between reading the record and acquiring ownership.
-                let conn = journal.database()?;
-                record = decode(
-                    conn.query_row(
-                        "SELECT body FROM operation WHERE id=?1",
-                        [record.id.to_string()],
-                        |r| r.get(0),
-                    )
-                    .map_err(unavailable)?,
-                )?;
-                if record.state == OperationState::Running {
+            let ownership = journal.lock(&record.driver)?;
+            let conn = journal.database()?;
+            // A newer operation on this driver could only reserve its row after
+            // the older worker released the cross-process ownership lock.
+            let current: Option<(String, bool)> = conn
+                .query_row(
+                    "SELECT old.body, EXISTS(SELECT 1 FROM operation AS newer
+                     WHERE newer.driver=old.driver AND newer.serial>old.serial)
+                     FROM operation AS old WHERE old.id=?1",
+                    [record.id.to_string()],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()
+                .map_err(unavailable)?;
+            if let Some((body, newer_operation)) = current {
+                record = decode(body)?;
+                if record.state == OperationState::Running
+                    && (ownership.is_some() || newer_operation)
+                {
                     record.state = OperationState::Unknown;
                 }
+            } else {
+                record.state = OperationState::Unknown;
             }
             Ok(record)
         })

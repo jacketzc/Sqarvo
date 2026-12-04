@@ -1,7 +1,7 @@
 //! Local table structure edits, with an immutable SchemaService snapshot.
 
 mod submission;
-pub(crate) use submission::Submission;
+pub(crate) use submission::{StructureBaseline, Submission, matches_plain_creation};
 
 use super::constraints::{ConstraintEdit, Constraints};
 use super::indexes::{IndexEdit, Indexes};
@@ -223,7 +223,7 @@ impl FieldEdit {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum DraftError {
+pub(crate) enum DraftError {
     ReadOnly,
     Stale,
     Invalid,
@@ -1138,7 +1138,7 @@ fn assign_primary_key(fields: &mut [Field], ids: &[FieldId]) {
     }
 }
 
-pub(super) fn validate_name(name: &str) -> Result<(), DraftError> {
+pub(crate) fn validate_name(name: &str) -> Result<(), DraftError> {
     if name.trim().is_empty()
         || name.contains('\0')
         || name.chars().count() > NAME_MAX_CHARS as usize

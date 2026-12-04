@@ -561,6 +561,7 @@ style.metrics = ["row_height_data", "gap_sm"]
 style.tokens = ["sqarvo_brand_soft", "sqarvo_brand_on_soft"]
 impl_notes = [
   "六类徽标：只读 / 无主键 / 视图（写种类名）/ 无权限 / 未统计 / 驱动不支持排序筛选；每枚带解释性 tooltip，有任意一枚时整行可见。",
+  "「无主键」徽标用于无主键表。视图和物化视图使用对象类型徽标。",
   "不随状态变化消失：用户不用去看禁用的按钮猜为什么不能编辑。",
   "「无权限」在读取或提交返回 permission 类错误码时置上，不只靠一句状态行。",
 ]
@@ -579,9 +580,9 @@ source = "src/data_page.rs:4609"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "efc84d117a14"
+spec_hash = "6837d37638ad"
 commit = ""
-evidence = "§5.1 表头上方徽标行 / §5.6 权限不足；update_badges + show_failure"
+evidence = "§5.1 表头上方徽标行 / §5.6 权限不足；update_badges + show_failure。隔离 test_open_view_data_explains_why_rows_are_read_only 验证真实 SQLite 视图没有无主键徽标。"
 
 [[component]]
 id = "data_page.grid"
@@ -598,6 +599,7 @@ impl_notes = [
   "原生单行表头、普通行号首列、虚拟化数据行。横纵分隔线用弱主题 token，网格独立度量。",
   "各表工作区独立持有 None / Cells / Rows、焦点和 Shift 锚点。选中目标绑定当前会话、表、页代次、稳定行列身份；原生 GtkMultiSelection 只呈现整行选择。工厂重绑恢复当前格状态。",
   "成功替换数据页、换表或断连时清除旧目标。列显隐变动使 Cells 失效，仍有效的 Rows 保留。已加载的无主键行与本地新行均有独立的页内身份，写入资格由草稿与原有写入保护决定。",
+  "精确结构变更使旧列与主键证据失效。干净页重新读取，含未提交草稿的页保留原数据并停止写入。已确认改名迁移原数据标签，已确认删除保留失效标签及其草稿。",
   "首载与双击列边界均按当前完整加载页的表头与单元格呈现文本、内距测量，在 table_grid_column_min 和 table_grid_column_max 内取值。",
   "拖动可以超过自动宽度上限。拖动和双击设置的用户宽度在翻页、排序、筛选、刷新和列显隐时保留。表身份或列定义变化时重建。切档从用户设定的原始档位换算。",
   "横向滚动条常驻可见（关掉 overlay 自动淡出），宽表只横向滚动、不挤压右侧信息面板；窗口最大化后横向滚动位置回到第一列。",
@@ -672,7 +674,7 @@ source = "src/data_page/selection.rs::grid_key"
 state = "done"
 spec_hash = "fa13ce1cc242"
 commit = ""
-evidence = "隔离 test_25_data_page_clipboard.py 验证网格 Ctrl+C/V、Shift+F10、Esc 与整批暂存后原生焦点和单次 Ctrl+Z。test_23_data_page_selection.py 验证选区、拖动、翻页、详情与双标签。"
+evidence = "隔离 test_25_data_page_clipboard.py 验证网格 Ctrl+C/V、Shift+F10、Esc 与整批暂存后原生焦点和单次 Ctrl+Z。test_23_data_page_selection.py 验证选区、拖动、翻页、详情与双标签。 S30 test_45_structure_linkage.py 核对脚本部分执行、脏草稿保护、已确认改名复用标签和删除留存失效标签。"
 
 [[component]]
 id = "data_page.grid.header"
@@ -1406,6 +1408,7 @@ style.slot = "workspace.content"
 style.tokens = ["warning_color", "sqarvo_brand_soft", "sqarvo_brand_on_soft"]
 impl_notes = [
   "只读横幅常驻（直到刷新事务状态）：正文是「<标题>：<解释>」，例如「只读：该表没有主键：无主键表只有无稳定排序的浏览顺序，无法稳定定位行，因此不能编辑…」。",
+  "浏览回执对视图给出无主键原因时，横幅为「只读：视图数据」，说明数据来自查询定义，可浏览和复制，不能在此数据页直接编辑行。",
   "断连横幅写明「未提交的 N 行变更已丢弃；数据库事务已由后端强制回滚」（无脏行时省略中间一句），已加载数据**保留**为只读。",
   "仅后端失效 / 断连横幅带一枚「重启 Sqarvo」按钮（重启确认属 shell 区）；插入回滚、单批钳制、只读、行已删除等普通失败只给一次性说明，不提供重启按钮——重启后端并不能解决这些失败。",
   "横幅不替代徽标行与状态行：三者同时在，各自说明不同的层级（原因 / 能力 / 这一刻的动作结果）。",
@@ -1445,7 +1448,7 @@ source = "src/data_page.rs::mark_disconnected"
 state = "done"
 spec_hash = "62f81a9a12c3"
 commit = ""
-evidence = "隔离 test_losing_workspace_session_preserves_unconfirmed_input 实际终止合成伴生进程后核对横幅、原输入及独立 SQLite 零写入。"
+evidence = "隔离 test_losing_workspace_session_preserves_unconfirmed_input 实际终止合成伴生进程后核对横幅、原输入及独立 SQLite 零写入。test_open_view_data_explains_why_rows_are_read_only 验证真实 SQLite 视图数据、视图专用原因及提交禁用。"
 
 [[component]]
 id = "data_page.errors"

@@ -1,0 +1,347 @@
+[[entry]]
+key = "view_design.workspace"
+zh = "视图设计器"
+en = "View Designer"
+status = "done"
+
+[[entry]]
+key = "view_design.new_view"
+zh = "新建视图"
+en = "New View"
+status = "done"
+
+[[entry]]
+key = "view_design.name"
+zh = "视图名称"
+en = "View Name"
+status = "done"
+
+[[entry]]
+key = "view_design.query"
+zh = "视图查询"
+en = "View Query"
+status = "done"
+
+[[entry]]
+key = "view_design.native_definition"
+zh = "DDL 原文"
+en = "Original DDL"
+status = "done"
+
+[[entry]]
+key = "view_design.loading"
+zh = "正在读取视图定义…"
+en = "Loading view definition…"
+status = "done"
+
+[[entry]]
+key = "view_design.missing"
+zh = "此视图已不存在。"
+en = "This view no longer exists."
+status = "done"
+
+[[entry]]
+key = "view_design.definition_unavailable"
+zh = "无法读取视图原文。"
+en = "The original view definition is unavailable."
+status = "done"
+
+[[entry]]
+key = "view_design.select_unavailable"
+zh = "无法可靠提取 SELECT 定义，当前显示只读的 DDL 原文。"
+en = "The SELECT definition could not be extracted reliably. The original DDL is shown read-only."
+status = "done"
+
+[[entry]]
+key = "view_design.read_only"
+zh = "当前连接无法安全修改此视图。"
+en = "This connection cannot safely alter this view."
+status = "done"
+
+[[entry]]
+key = "view_design.alter_permission"
+zh = "当前连接没有修改此视图的权限。"
+en = "This connection lacks permission to alter the view."
+status = "done"
+
+[[entry]]
+key = "view_design.alter_native_definition"
+zh = "无法保真读取此视图的原生定义或属性，当前只能查看。"
+en = "The original definition or properties could not be read accurately. This view is read-only here."
+status = "done"
+
+[[entry]]
+key = "view_design.alter_dependencies"
+zh = "无法确认修改会保留依赖或触发器，当前只能查看。"
+en = "Sqarvo could not verify that editing would preserve dependencies and triggers. This view is read-only here."
+status = "done"
+
+[[entry]]
+key = "view_design.alter_concurrency"
+zh = "当前会话无法为此视图提供所需的并发保护，当前只能查看。"
+en = "This session cannot provide the concurrency protection required to edit this view."
+status = "done"
+
+[[entry]]
+key = "view_design.alter_session"
+zh = "当前会话或数据库范围不满足安全修改条件。"
+en = "This session or database scope does not meet the conditions for safely altering the view."
+status = "done"
+
+[[entry]]
+key = "view_design.alter_projection_changed"
+zh = "请保留视图原有的输出列名称和顺序，以保护可能引用这些列的依赖。"
+en = "Keep the view's existing output column names and order to protect objects that may reference them."
+status = "done"
+
+[[entry]]
+key = "view_design.alter_saved_warning"
+zh = "已保存。数据库报告了视图修改警告，请核对刷新后的定义和属性。"
+en = "Saved. The database reported a view alteration warning. Review the refreshed definition and properties."
+status = "done"
+
+[[entry]]
+key = "view_design.create_unavailable"
+zh = "当前连接无法新建视图。"
+en = "This connection cannot create views."
+status = "done"
+
+[[entry]]
+key = "view_design.missing_query"
+zh = "请输入视图查询。"
+en = "Enter the view query."
+status = "done"
+
+[[entry]]
+key = "view_design.missing_name"
+zh = "请输入有效的视图名称。"
+en = "Enter a valid view name."
+status = "done"
+
+[[entry]]
+key = "view_design.changed"
+zh = "结构已变化。请核对数据库中的定义，原草稿已保留。"
+en = "The structure changed. Check the database definition. Your draft is preserved."
+status = "done"
+
+[[entry]]
+key = "view_design.plan_create"
+zh = "新建视图"
+en = "Create View"
+status = "done"
+
+[[entry]]
+key = "view_design.plan_alter"
+zh = "修改视图"
+en = "Alter View"
+status = "done"
+
+[[entry]]
+key = "view_design.plan_drop"
+zh = "删除视图"
+en = "Drop View"
+status = "done"
+
+[[entry]]
+key = "view_design.toolbar"
+zh = "视图设计操作"
+en = "View design actions"
+status = "done"
+
+[[entry]]
+key = "view_design.run"
+zh = "预览数据"
+en = "Preview Data"
+status = "done"
+
+[[entry]]
+key = "view_design.stop"
+zh = "停止"
+en = "Stop"
+status = "done"
+
+[[entry]]
+key = "view_design.format"
+zh = "格式化"
+en = "Format"
+status = "done"
+
+[[entry]]
+key = "view_design.save"
+zh = "保存"
+en = "Save"
+status = "done"
+
+[[entry]]
+key = "view_design.more"
+zh = "更多"
+en = "More"
+status = "done"
+
+[[entry]]
+key = "view_design.preview_split"
+zh = "视图预览分隔栏"
+en = "View Preview Divider"
+status = "done"
+
+[[entry]]
+key = "view_design.preview_result"
+zh = "预览结果"
+en = "Preview Results"
+status = "done"
+
+[[entry]]
+key = "view_design.preview_grid"
+zh = "视图预览结果网格"
+en = "View Preview Result Grid"
+status = "done"
+
+[[entry]]
+key = "view_design.preview_limit"
+zh = "最多预览{rows}行"
+en = "Preview up to {rows} rows"
+status = "done"
+
+[[entry]]
+key = "view_design.preview_close"
+zh = "关闭预览结果"
+en = "Close Preview Results"
+status = "done"
+
+[[entry]]
+key = "view_design.preview_restore"
+zh = "显示预览结果"
+en = "Show Preview Results"
+status = "done"
+
+[[entry]]
+key = "view_design.preview_running"
+zh = "正在预览数据…"
+en = "Previewing data…"
+status = "done"
+
+[[entry]]
+key = "view_design.preview_stopping"
+zh = "正在停止预览…"
+en = "Stopping preview…"
+status = "done"
+
+[[entry]]
+key = "view_design.preview_stop_unconfirmed"
+zh = "尚未确认停止，仍在等待数据库结算。"
+en = "Stop is unconfirmed. Waiting for the database to finish."
+status = "done"
+
+[[entry]]
+key = "view_design.preview_stop_idle"
+zh = "没有正在运行的数据预览。"
+en = "No data preview is running."
+status = "done"
+
+[[entry]]
+key = "view_design.preview_stop_unsupported"
+zh = "此会话将等待数据库完成预览或达到执行时限。"
+en = "This session waits for the database to finish previewing or reach its execution deadline."
+status = "done"
+
+[[entry]]
+key = "view_design.preview_returned"
+zh = "已返回 {rows} 行"
+en = "Returned {rows} rows"
+status = "done"
+
+[[entry]]
+key = "view_design.preview_shown"
+zh = "已显示 {rows} 行"
+en = "Showing {rows} rows"
+status = "done"
+
+[[entry]]
+key = "view_design.preview_capped"
+zh = "已显示 {rows} 行 · 达到预览上限"
+en = "Showing {rows} rows · Preview limit reached"
+status = "done"
+
+[[entry]]
+key = "view_design.preview_payload_capped"
+zh = "已显示 {rows} 行 · 达到预览字节上限"
+en = "Showing {rows} rows · Preview byte limit reached"
+status = "done"
+
+[[entry]]
+key = "view_design.preview_cancelled"
+zh = "预览已停止"
+en = "Preview stopped"
+status = "done"
+
+[[entry]]
+key = "view_design.preview_timed_out"
+zh = "数据预览已超时。"
+en = "The data preview timed out."
+status = "done"
+
+[[entry]]
+key = "view_design.preview_failed"
+zh = "数据预览失败"
+en = "Data preview failed"
+status = "done"
+
+[[entry]]
+key = "view_design.preview_stale"
+zh = "预览已过期 · 请重新预览"
+en = "Preview is out of date · Run it again"
+status = "done"
+
+[[entry]]
+key = "view_design.preview_unavailable"
+zh = "此定义没有可验证的只读预览查询。"
+en = "This definition has no verifiable read-only preview query."
+status = "done"
+
+[[entry]]
+key = "view_design.preview_context"
+zh = "当前会话无法预览数据。请检查连接、事务或正在执行的结构操作。"
+en = "This session cannot preview data. Check the connection, transaction or active structure operation."
+status = "done"
+
+[[entry]]
+key = "view_design.preview_permission"
+zh = "当前账号缺少预览所需的读取权限。"
+en = "The current account lacks read permissions for the preview."
+status = "done"
+
+[[entry]]
+key = "view_design.preview_budget"
+zh = "预览数据超过允许的行、列或字节预算。"
+en = "Preview data exceeds its row, column or byte limit."
+status = "done"
+
+[[entry]]
+key = "view_design.preview_source_missing"
+zh = "预览查询引用的对象或字段不存在。"
+en = "The preview query references a missing object or field."
+status = "done"
+
+[[entry]]
+key = "view_design.preview_unsafe"
+zh = "无法验证此查询可安全只读预览。"
+en = "The query could not be verified for safe read-only preview."
+status = "done"
+
+[[entry]]
+key = "view_design.preview_error_with_code"
+zh = "{reason}（{code}）"
+en = "{reason} ({code})"
+status = "done"
+
+[[entry]]
+key = "view_design.preview_unverified"
+zh = "无法确认预览结果。正在释放原会话。"
+en = "The preview result is unconfirmed. Releasing the original session."
+status = "done"
+
+[[entry]]
+key = "view_design.preview_await_close"
+zh = "等待数据预览完成或停止后再关闭标签。"
+en = "Wait for the data preview to finish or stop before closing the tab."
+status = "done"

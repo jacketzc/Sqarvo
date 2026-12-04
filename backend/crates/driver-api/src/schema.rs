@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use sqarvo_common::{Error, ErrorCode, Result};
+use sqarvo_common::{Error, ErrorCategory, ErrorCode, Result};
 
 use crate::ddl::Change;
 
@@ -87,6 +87,10 @@ pub struct FieldCapabilities {
     pub properties: &'static [&'static str],
     /// Supported local index, constraint and table option controls and limits.
     pub structure: &'static [&'static str],
+    /// The physical driver version supports the dedicated view preview path.
+    pub view_preview: bool,
+    /// A dispatched preview can be interrupted without another connection.
+    pub view_preview_cancel: bool,
     /// The session is known to be read-only.
     pub read_only: bool,
 }
@@ -177,6 +181,9 @@ pub struct Snapshot {
     pub options: BTreeMap<String, String>,
     /// Raw definition; may include dynamic engine properties.
     pub native_definition: Option<String>,
+    /// SELECT body extracted from a verified native view definition.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view_query: Option<String>,
     /// Engine-normalized definition excluding dynamic statistics.
     pub stable_definition: Option<String>,
     /// Extra native revision or object-identity evidence, separate from the fingerprint.
@@ -184,6 +191,9 @@ pub struct Snapshot {
     /// An opaque physical-table identity that survives a native rename.
     #[serde(default)]
     pub object_identity: Option<String>,
+    /// Opaque evidence for a logical object at one native revision, without rename continuity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision_identity: Option<String>,
     /// Native catalog sequence advanced once by a supported rename, if available.
     #[serde(default)]
     pub catalog_sequence: Option<u32>,
@@ -205,6 +215,9 @@ pub const ACTIONS: [&str; 8] = [
     "drop_index",
 ];
 
+/// View write capabilities, scoped independently of table capabilities.
+pub const VIEW_ACTIONS: [&str; 3] = ["create_view", "alter_view", "drop_view"];
+
 impl Snapshot {
     /// Start with empty fields and unverified coverage for a resolved identity.
     pub fn new(target: SchemaTarget, exists: bool) -> Self {
@@ -218,9 +231,11 @@ impl Snapshot {
             dependencies: Vec::new(),
             options: BTreeMap::new(),
             native_definition: None,
+            view_query: None,
             stable_definition: None,
             concurrency: None,
             object_identity: None,
+            revision_identity: None,
             catalog_sequence: None,
             coverage: BTreeMap::new(),
             actions: BTreeMap::new(),
@@ -261,8 +276,11 @@ impl Snapshot {
         Ok(())
     }
 
-    /// Produce opaque physical identity evidence for a caller retaining this observation.
+    /// Produce opaque identity evidence for a caller retaining this observation.
     pub fn identity_evidence(&self) -> Option<String> {
+        if let Some(identity) = &self.revision_identity {
+            return Some(identity.clone());
+        }
         let identity = self.object_identity.as_deref()?;
         let sequence = self
             .catalog_sequence
@@ -294,7 +312,10 @@ impl Snapshot {
         .map_err(|_| Error::internal("Invalid structure encoding"))?;
         Ok(SnapshotGuard {
             fingerprint: hash(&bytes),
-            concurrency: self.concurrency.clone(),
+            concurrency: self
+                .revision_identity
+                .clone()
+                .or_else(|| self.concurrency.clone()),
             object_identity: self.object_identity.clone(),
             catalog_sequence: self.catalog_sequence,
         })
@@ -312,7 +333,7 @@ pub fn hash(bytes: &[u8]) -> String {
     encoded
 }
 
-/// Evidence signed by the service and rechecked by the acting driver.
+/// Evidence bound to the plan and rechecked under its driver's concurrency policy.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SnapshotGuard {
     /// Stable structure digest.
@@ -332,8 +353,10 @@ pub struct SnapshotGuard {
 pub struct Step {
     /// Target matched against the original snapshot.
     pub target: SchemaTarget,
-    /// Independent optimistic concurrency evidence.
+    /// Original structure and identity evidence.
     pub guard: SnapshotGuard,
+    /// Execution guarantees declared for this change and bound at confirmation.
+    pub policy: ExecutionPolicy,
     /// Validated typed change.
     pub change: Change,
     /// Exact driver-dialect statement.
@@ -347,6 +370,38 @@ pub enum Atomicity {
     Transactional,
     /// Each step reaches its own implicit commit boundary.
     ImplicitCommit,
+}
+
+/// How the driver protects a change against concurrent database operations.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConcurrencyProtection {
+    /// Recheck and dispatch while holding the native write transaction.
+    Transaction,
+    /// Recheck and dispatch under a native lock that covers the target change.
+    NativeLock,
+    /// Recheck immediately before dispatch. External changes can still race with dispatch.
+    Optimistic,
+    /// Use the database's strict operation to decide conflicts at execution.
+    NativeConflict,
+    /// The driver cannot establish a supported protection strategy.
+    Unsupported,
+}
+
+/// Independent transaction and concurrency guarantees for one typed step.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ExecutionPolicy {
+    /// Engine settlement boundary.
+    pub atomicity: Atomicity,
+    /// Scope and timing of concurrency checks.
+    pub protection: ConcurrencyProtection,
+}
+
+/// Evidence and guarantees observed for this operation on the current session.
+pub struct ChangeInspection {
+    /// Verified eligibility and dependency information used by the dialect compiler.
+    pub metadata: crate::ddl::Inspection,
+    /// Guarantees the driver can honor for this typed operation.
+    pub policy: ExecutionPolicy,
 }
 
 /// Settlement independent of request transport success.
@@ -382,7 +437,7 @@ pub enum StepState {
 pub struct StepResult {
     /// Statement effect.
     pub state: StepState,
-    /// Stable sanitized error code, if available.
+    /// Stable sanitized diagnostic code, including warnings on confirmed steps.
     pub error: Option<String>,
 }
 
@@ -417,5 +472,14 @@ pub fn stale() -> Error {
     Error::failed_precondition(
         ErrorCode::SCHEMA_STALE,
         "The database structure or session has changed",
+    )
+}
+
+/// A native namespace observation or engine reply confirms an occupied name.
+pub fn name_conflict() -> Error {
+    Error::new(
+        ErrorCode::SCHEMA_NAME_CONFLICT,
+        ErrorCategory::AlreadyExists,
+        "An object already uses this name in the database",
     )
 }

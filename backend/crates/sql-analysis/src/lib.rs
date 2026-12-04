@@ -1,9 +1,10 @@
 //! Bounded SQL editing analysis. Byte ranges refer to the original UTF-8 source.
 mod direct_projection;
+pub mod structure;
 pub use direct_projection::DirectProjection;
 
 use sqlparser::{
-    ast::Statement,
+    ast::{CreateViewAlgorithm, CreateViewSecurity, Statement},
     dialect::{AnsiDialect, Dialect, MySqlDialect, SQLiteDialect},
     keywords::Keyword,
     parser::Parser,
@@ -452,6 +453,161 @@ fn raw_significant<'a>(sql: &'a str, tokens: &[SourceToken]) -> Vec<&'a str> {
         .collect()
 }
 
+/// Reflow a complete native view definition for display, preserving every
+/// significant token, including clauses outside the parsed query body.
+pub fn format_view_definition(
+    sql: &str,
+    p: Profile,
+    cancel: &AtomicBool,
+) -> Result<String, Refusal> {
+    let tokens = lex(sql, p, cancel)?;
+    let (statement, _) = native_view_statement(sql, &tokens, p)?;
+    let out = reflow(sql, &tokens, &(0..sql.len()));
+    let new_tokens = lex(&out, p, cancel)?;
+    let (new_statement, _) = native_view_statement(&out, &new_tokens, p)?;
+    if raw_significant(sql, &tokens) != raw_significant(&out, &new_tokens)
+        || statement.to_string() != new_statement.to_string()
+    {
+        return Err(Refusal::Drift);
+    }
+    Ok(out)
+}
+
+/// Check a fresh native definition before installing the logical baseline for
+/// an acknowledged strict CREATE VIEW whose original readback was unavailable.
+pub fn matches_strict_create_view_definition(
+    native: &str,
+    query: &str,
+    profile: Profile,
+    cancelled: &AtomicBool,
+) -> bool {
+    let Ok(tokens) = lex(native, profile, cancelled) else {
+        return false;
+    };
+    let Ok((Statement::CreateView(view), false)) = native_view_statement(native, &tokens, profile)
+    else {
+        return false;
+    };
+    if view.or_replace
+        || view.or_alter
+        || view.temporary
+        || view.materialized
+        || view.if_not_exists
+        || !view.columns.is_empty()
+        || (profile.is_maria()
+            && !view.params.is_some_and(|options| {
+                options.security == Some(CreateViewSecurity::Invoker)
+                    && matches!(
+                        options.algorithm,
+                        None | Some(CreateViewAlgorithm::Undefined)
+                    )
+            }))
+    {
+        return false;
+    }
+    let Ok((_, statements)) = analyse(query, profile, cancelled) else {
+        return false;
+    };
+    let [(_, Statement::Query(draft))] = statements.as_slice() else {
+        return false;
+    };
+    let expected = draft.to_string();
+    let observed = view.query.to_string();
+    if expected == observed {
+        return true;
+    }
+    if !profile.is_maria() {
+        return false;
+    }
+    let (Ok(expected), Ok(observed)) = (
+        lex(&expected, profile, cancelled),
+        lex(&observed, profile, cancelled),
+    ) else {
+        return false;
+    };
+    let mut expected = expected
+        .iter()
+        .filter(|item| !is_gap(&item.token))
+        .map(|item| &item.token);
+    observed
+        .iter()
+        .filter(|item| !is_gap(&item.token))
+        .all(|item| {
+            expected
+                .next()
+                .is_some_and(|token| same_native_query_token(token, &item.token))
+        })
+        && expected.next().is_none()
+}
+
+fn same_native_query_token(left: &Token, right: &Token) -> bool {
+    if left == right {
+        return true;
+    }
+    let (Token::Word(left), Token::Word(right)) = (left, right) else {
+        return false;
+    };
+    let (quoted, unquoted) = if left.quote_style == Some('`') {
+        (left, right)
+    } else {
+        (right, left)
+    };
+    quoted.quote_style == Some('`')
+        && unquoted.quote_style.is_none()
+        && unquoted.keyword == Keyword::NoKeyword
+        && quoted.value == unquoted.value
+}
+
+fn native_view_statement(
+    sql: &str,
+    tokens: &[SourceToken],
+    p: Profile,
+) -> Result<(Statement, bool), Refusal> {
+    let code: Vec<_> = tokens
+        .iter()
+        .filter(|item| !matches!(item.token, Token::Whitespace(_)))
+        .collect();
+    let code = if let [code @ .., terminator] = code.as_slice()
+        && terminator.token == Token::SemiColon
+    {
+        code
+    } else {
+        &code
+    };
+    let keyword = |token: &SourceToken, key| matches!(&token.token, Token::Word(word) if word.quote_style.is_none() && word.keyword == key);
+    // sqlparser leaves MariaDB's native check option unconsumed. Preserve
+    // the validated trailing tokens verbatim and compare the full token stream.
+    let (statement_tokens, check_option) = if p.is_maria()
+        && let [head @ .., check, option] = code
+        && keyword(check, Keyword::CHECK)
+        && keyword(option, Keyword::OPTION)
+    {
+        let prefix = match head {
+            [prefix @ .., with, mode]
+                if keyword(with, Keyword::WITH)
+                    && (keyword(mode, Keyword::LOCAL) || keyword(mode, Keyword::CASCADED)) =>
+            {
+                prefix
+            }
+            [prefix @ .., with] if keyword(with, Keyword::WITH) => prefix,
+            _ => return Err(Refusal::Syntax),
+        };
+        (prefix, true)
+    } else {
+        (code, false)
+    };
+    let end = statement_tokens
+        .last()
+        .ok_or(Refusal::NoStatement)?
+        .range
+        .end;
+    let statement = parse_one(&sql[..end], p)?;
+    if !matches!(statement, Statement::CreateView(_)) {
+        return Err(Refusal::Syntax);
+    }
+    Ok((statement, check_option))
+}
+
 /// Return only the replacement for the given byte range after validating the entire buffer.
 pub fn format_range(
     sql: &str,
@@ -471,13 +627,27 @@ pub fn format_range(
     {
         return Err(Refusal::Span);
     }
+    let out = reflow(sql, &tokens, &range);
+    let (new_tokens, new_statements) = analyse(&out, p, cancel)?;
+    if raw_significant(sql, &tokens) != raw_significant(&out, &new_tokens)
+        || statements
+            .iter()
+            .map(|(_, stmt)| stmt.to_string())
+            .ne(new_statements.iter().map(|(_, stmt)| stmt.to_string()))
+    {
+        return Err(Refusal::Drift);
+    }
+    Ok(out[range.start..out.len() - (sql.len() - range.end)].to_owned())
+}
+
+fn reflow(sql: &str, tokens: &[SourceToken], range: &Range<usize>) -> String {
     let mut out = String::with_capacity(sql.len());
     let mut depth: u32 = 0;
     let mut last = 0;
     let mut prev_gap = false;
     // Put top-level clauses on new lines only across an existing
     // whitespace gap. Preserve raw tokens, comment terminators and adjacency.
-    for item in &tokens {
+    for item in tokens {
         let is_clause = depth == 0
             && matches!(&item.token, Token::Word(word) if word.quote_style.is_none() &&
             matches!(word.keyword, Keyword::FROM | Keyword::WHERE | Keyword::GROUP | Keyword::ORDER | Keyword::HAVING | Keyword::LIMIT | Keyword::JOIN | Keyword::VALUES));
@@ -502,16 +672,7 @@ pub fn format_range(
         prev_gap = false;
     }
     out.push_str(&sql[last..]);
-    let (new_tokens, new_statements) = analyse(&out, p, cancel)?;
-    if raw_significant(sql, &tokens) != raw_significant(&out, &new_tokens)
-        || statements
-            .iter()
-            .map(|(_, stmt)| stmt.to_string())
-            .ne(new_statements.iter().map(|(_, stmt)| stmt.to_string()))
-    {
-        return Err(Refusal::Drift);
-    }
-    Ok(out[range.start..out.len() - (sql.len() - range.end)].to_owned())
+    out
 }
 
 /// Limit simultaneous background analysis across editors.

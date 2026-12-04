@@ -1,7 +1,7 @@
 -- Use a fresh test-only instance bound to 127.0.0.1, with TLS disabled for the proxy.
 CREATE DATABASE s29_recovery;
 CREATE USER 's29_recovery'@'127.0.0.1' IDENTIFIED BY 's29_fixture_only';
-GRANT SELECT, CREATE, ALTER, DROP ON s29_recovery.* TO 's29_recovery'@'127.0.0.1';
+GRANT SELECT, CREATE, ALTER, DROP, CREATE VIEW, SHOW VIEW ON s29_recovery.* TO 's29_recovery'@'127.0.0.1';
 CREATE TABLE s29_recovery.recovery_seed (id INT PRIMARY KEY) ENGINE=InnoDB;
 INSERT INTO s29_recovery.recovery_seed VALUES (7);
 

@@ -2,6 +2,9 @@ syntax = "proto3";
 
 package sqarvo.services.v1;
 
+import "common/v1/common.proto";
+import "common/v1/value.proto";
+
 // Structure management over an authenticated local IPC channel. All writes
 // are server-compiled and require a registered structure-purpose session.
 service SchemaService {
@@ -9,11 +12,46 @@ service SchemaService {
   rpc PreviewPlan(PreviewPlanRequest) returns (PreviewPlanResponse);
   rpc ApplyPlan(ApplyPlanRequest) returns (SchemaOperation);
   rpc GetOperation(GetOperationRequest) returns (SchemaOperation);
+  // Read-only diagnostics. Historical operations do not grant or block new plans.
   rpc ListUnsettledOperations(ListUnsettledOperationsRequest) returns (ListUnsettledOperationsResponse);
-  rpc InspectRecovery(GetOperationRequest) returns (InspectRecoveryResponse);
-  rpc ResolveRecovery(ResolveRecoveryRequest) returns (SchemaOperation);
+  // Legacy wire paths. The service returns UNIMPLEMENTED without changing records.
+  rpc InspectRecovery(GetOperationRequest) returns (InspectRecoveryResponse) { option deprecated = true; }
+  rpc ResolveRecovery(ResolveRecoveryRequest) returns (SchemaOperation) { option deprecated = true; }
   rpc GetFieldCapabilities(GetFieldCapabilitiesRequest) returns (SchemaFieldCapabilities);
-  rpc PrepareSave(PrepareSaveRequest) returns (PrepareSaveResponse);
+  // Compatibility no-op after validation of the current structure session.
+  rpc PrepareSave(PrepareSaveRequest) returns (PrepareSaveResponse) { option deprecated = true; }
+  rpc PreviewViewData(PreviewViewDataRequest) returns (PreviewViewDataResponse);
+  rpc CancelViewPreview(CancelViewPreviewRequest) returns (sqarvo.common.v1.Empty);
+}
+
+// Bounded read on the existing structure-purpose physical session.
+message PreviewViewDataRequest {
+  string session_id = 1;
+  string request_id = 2;
+  string catalog = 3;
+  string sql = 4;
+}
+
+message CancelViewPreviewRequest {
+  string session_id = 1;
+  string request_id = 2;
+}
+
+enum ViewPreviewState {
+  VIEW_PREVIEW_STATE_UNSPECIFIED = 0;
+  VIEW_PREVIEW_STATE_COMPLETE = 1;
+  VIEW_PREVIEW_STATE_ROW_LIMIT = 2;
+  VIEW_PREVIEW_STATE_BYTE_LIMIT = 3;
+  VIEW_PREVIEW_STATE_CANCELLED = 4;
+  VIEW_PREVIEW_STATE_TIMED_OUT = 5;
+}
+
+message PreviewViewDataResponse {
+  sqarvo.common.v1.ResultSetMeta result_meta = 1;
+  repeated sqarvo.common.v1.Row rows = 2;
+  ViewPreviewState state = 3;
+  // Driver-verified base table names within the request catalog. Valid with result_meta.
+  repeated string source_tables = 4;
 }
 
 message SchemaSessionBinding {
@@ -120,6 +158,8 @@ message ReadSnapshotResponse {
   SchemaFieldCapabilities field_capabilities = 14;
   // Opaque native object observation, independent of the structural fingerprint.
   optional string identity_evidence = 15;
+  // Native SELECT body, when the driver can safely separate it from view DDL.
+  optional string view_query = 16;
 }
 
 enum SchemaType {
@@ -200,6 +240,7 @@ message SchemaCreateIndex {
 }
 
 message SchemaDropTable {}
+message SchemaDropView {}
 
 message SchemaDraftStep {
   string snapshot_id = 1;
@@ -212,6 +253,9 @@ message SchemaDraftStep {
     SchemaDropTable drop_table = 7;
     SchemaCreateIndex create_index = 8;
     string drop_index = 9;
+    string create_view = 10;
+    string alter_view = 11;
+    SchemaDropView drop_view = 12;
   }
 }
 
@@ -226,6 +270,15 @@ enum SchemaAtomicity {
   SCHEMA_ATOMICITY_UNSPECIFIED = 0;
   SCHEMA_ATOMICITY_TRANSACTIONAL = 1;
   SCHEMA_ATOMICITY_IMPLICIT_COMMIT = 2;
+}
+
+enum SchemaConcurrencyProtection {
+  SCHEMA_CONCURRENCY_PROTECTION_UNSPECIFIED = 0;
+  SCHEMA_CONCURRENCY_PROTECTION_TRANSACTION = 1;
+  SCHEMA_CONCURRENCY_PROTECTION_NATIVE_LOCK = 2;
+  SCHEMA_CONCURRENCY_PROTECTION_OPTIMISTIC = 3;
+  SCHEMA_CONCURRENCY_PROTECTION_NATIVE_CONFLICT = 4;
+  SCHEMA_CONCURRENCY_PROTECTION_UNSUPPORTED = 5;
 }
 
 enum SchemaRisk {
@@ -243,6 +296,8 @@ message SchemaPlanStep {
   repeated SchemaDependency dependencies = 5;
   repeated SchemaTarget affected_targets = 6;
   string impact = 7;
+  // Independent of atomicity. Optimistic checks leave a race before native dispatch.
+  SchemaConcurrencyProtection concurrency_protection = 8;
 }
 
 message PreviewPlanResponse {
@@ -286,6 +341,7 @@ enum SchemaStepState {
 message SchemaStepReceipt {
   SchemaTarget target = 1;
   SchemaStepState state = 2;
+  // Diagnostic code. A confirmed step may carry a warning without changing settlement.
   optional string error_code = 3;
 }
 
@@ -295,9 +351,11 @@ message SchemaOperation {
   repeated SchemaStepReceipt steps = 3;
   string original_session_id = 4;
   uint64 profile_revision = 5;
+  // Indicates that an older implementation recorded a historical review.
   bool recovery_confirmed = 6;
   bool refresh_required = 7;
   repeated SchemaTarget affected_targets = 8;
+  // Optional current structure observations. These do not change settlement.
   repeated SchemaRecoveryEvidence readback = 9;
 }
 
@@ -329,11 +387,12 @@ message ResolveRecoveryRequest {
   bool confirmed = 4;
 }
 
-// Checks prior work before a new Save. This RPC never executes DDL or authorizes a plan.
+// Legacy request retained for older clients. Does not check historical operations.
 message PrepareSaveRequest {
   string session_id = 1;
 }
 
 message PrepareSaveResponse {
+  // Retained for wire compatibility. New servers leave this field absent.
   SchemaOperation reconciled = 1;
 }

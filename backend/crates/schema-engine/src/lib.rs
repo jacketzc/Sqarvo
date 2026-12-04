@@ -1,21 +1,22 @@
-//! Platform-neutral schema planning, guarded execution, and durable recovery.
+//! Platform-neutral schema planning, guarded execution, and durable receipts.
 
 #![warn(missing_docs)]
 
 mod journal;
 mod validation;
+mod view_preview;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use sqarvo_common::{Error, ErrorCategory, ErrorCode, Result};
 use sqarvo_connection::{SchemaLease, SessionHandle};
-use sqarvo_driver_api::ddl::{Action, Change, compiler};
+use sqarvo_driver_api::ddl::{Action, Change};
 use sqarvo_driver_api::schema::{
-    self, Atomicity, Availability, Dependency, Execution, Outcome, RecoveryMarker, SchemaKind,
-    SchemaTarget, Snapshot, SnapshotGuard, Step, StepResult, StepState,
+    self, Atomicity, Availability, ConcurrencyProtection, Dependency, Execution, Outcome,
+    RecoveryMarker, SchemaKind, SchemaTarget, Snapshot, SnapshotGuard, Step, StepResult, StepState,
 };
 use sqarvo_local_store::{AppPaths, ConnectionProfile, ProfileStore};
 use tokio::sync::Semaphore;
@@ -29,7 +30,6 @@ const APPLY_WAIT: Duration = Duration::from_secs(30);
 const MAX_SNAPSHOTS: usize = 256;
 const MAX_PLANS: usize = 64;
 const MAX_DRAFTS: usize = 128;
-const MAX_UNSETTLED: i64 = 64;
 const MAX_STEPS: usize = 8;
 const MAX_STEP_INPUT: usize = 32 * 1024;
 const MAX_PLAN_BYTES: usize = 128 * 1024;
@@ -78,19 +78,11 @@ struct DraftRef {
     expires: Instant,
 }
 
-struct RecoveryRef {
-    id: Uuid,
-    owner: Owner,
-    expires: Instant,
-    evidence: String,
-}
-
 #[derive(Default)]
 struct Pending {
     snapshots: HashMap<Uuid, SnapshotRef>,
     plans: HashMap<Uuid, Plan>,
     drafts: HashMap<(Owner, Uuid), DraftRef>,
-    recovery: HashMap<Uuid, RecoveryRef>,
 }
 
 impl Pending {
@@ -99,7 +91,6 @@ impl Pending {
         self.snapshots.retain(|_, item| item.expires > now);
         self.plans.retain(|_, item| item.expires > now);
         self.drafts.retain(|_, item| item.expires > now);
-        self.recovery.retain(|_, item| item.expires > now);
     }
 }
 
@@ -163,7 +154,7 @@ pub struct Receipt {
     pub error: Option<String>,
 }
 
-/// Structure evidence captured after dispatch or during recovery.
+/// Structure observation captured after dispatch.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Evidence {
     /// Driver-verified object identity.
@@ -212,7 +203,7 @@ pub struct Operation {
 }
 
 impl Operation {
-    /// Whether the unknown operation was reviewed and released.
+    /// Whether an older version recorded a legacy review.
     pub fn recovery_confirmed(&self) -> bool {
         self.resolved.is_some()
     }
@@ -226,22 +217,13 @@ impl Operation {
     }
 }
 
-/// Evidence requiring explicit human review before freeing a durable barrier.
-pub struct Recovery {
-    /// Short-lived token that binds the current observations.
-    pub token: Uuid,
-    /// Unsettled operation.
-    pub operation: Operation,
-    /// Real database structure observations, in reference order.
-    pub evidence: Vec<Evidence>,
-}
-
 /// Independent GUI plan engine. Existing MCP authorization and ledger are separate.
 #[derive(Clone)]
 pub struct Engine {
     pending: Arc<Mutex<Pending>>,
     reads: Arc<Semaphore>,
     writes: Arc<Semaphore>,
+    view_previews: view_preview::Registry,
     persistent: Option<(ProfileStore, Journal)>,
 }
 
@@ -251,6 +233,7 @@ impl Default for Engine {
             pending: Arc::new(Mutex::new(Pending::default())),
             reads: Arc::new(Semaphore::new(4)),
             writes: Arc::new(Semaphore::new(2)),
+            view_previews: view_preview::Registry::default(),
             persistent: None,
         }
     }
@@ -545,17 +528,19 @@ impl Engine {
             }
         }
         if operation.state != OperationState::Failed {
-            // Readback is observational. The engine acknowledgment is authoritative
-            // even if an external writer changed the structure again before readback.
-            let check = if operation.state == OperationState::Succeeded {
-                readback_check
-            } else {
-                ReadbackCheck::Current
-            };
-            operation.readback = bounded(readback(&lease, &operation.affected, check))
+            self.invalidate(&operation)?;
+        }
+        let check = match operation.state {
+            OperationState::Succeeded => Some(readback_check),
+            OperationState::Partial => Some(ReadbackCheck::Current),
+            _ => None,
+        };
+        if let Some(check) = check {
+            // Settlement was already persisted. These observations cannot
+            // change the receipt or dispatch the statement again.
+            operation.readback = bounded(readback_with_retry(&lease, &operation.affected, &check))
                 .await
                 .unwrap_or_default();
-            self.invalidate(&operation)?;
         }
         journal.store(operation.clone()).await?;
         Ok(operation)
@@ -605,133 +590,10 @@ impl Engine {
         Ok((verified.profile_id, marker))
     }
 
-    /// Recheck the stopped worker and return database evidence for explicit review.
-    pub async fn inspect_recovery(&self, handle: &SessionHandle, id: Uuid) -> Result<Recovery> {
-        let _permit = self.reads.try_acquire().map_err(|_| limit())?;
-        let (_ownership, _lease, operation, evidence, owner) =
-            self.check_recovery(handle, id).await?;
-        let token = Uuid::new_v4();
-        let mut pending = self.pending()?;
-        pending.expire();
-        pending
-            .recovery
-            .retain(|_, entry| entry.id != id || entry.owner != owner);
-        if pending.recovery.len() >= MAX_PLANS {
-            return Err(limit());
-        }
-        pending.recovery.insert(
-            token,
-            RecoveryRef {
-                id,
-                owner,
-                expires: Instant::now() + TTL,
-                evidence: evidence_digest(&evidence)?,
-            },
-        );
-        Ok(Recovery {
-            token,
-            operation,
-            evidence,
-        })
-    }
-
-    /// Resolve a reviewed barrier with no retry and no assertion about the original DDL.
-    pub async fn resolve(
-        &self,
-        handle: &SessionHandle,
-        id: Uuid,
-        token: Uuid,
-        confirmed: bool,
-    ) -> Result<Operation> {
-        let _permit = self.reads.try_acquire().map_err(|_| limit())?;
-        if !confirmed {
-            return Err(blocked("Explicit recovery confirmation is required"));
-        }
-        let (_ownership, _lease, operation, evidence, owner) =
-            self.check_recovery(handle, id).await?;
-        let verified = {
-            let mut pending = self.pending()?;
-            pending.expire();
-            pending
-                .recovery
-                .remove(&token)
-                .filter(|entry| entry.id == id && entry.owner == owner)
-        }
-        .ok_or_else(schema::stale)?;
-        let digest = evidence_digest(&evidence)?;
-        if digest != verified.evidence {
-            return Err(schema::stale());
-        }
-        self.record_recovery(handle, operation, evidence, digest, false)
-            .await
-    }
-
-    /// On an explicit new Save, finish observation of older work without executing DDL.
-    pub async fn prepare_save(&self, handle: &SessionHandle) -> Result<Option<Operation>> {
-        let _permit = self.reads.try_acquire().map_err(|_| limit())?;
+    /// Validate the original session for the legacy no-op `PrepareSave` RPC.
+    pub async fn validate_save_session(&self, handle: &SessionHandle) -> Result<()> {
         let profile = handle.schema_binding().ok_or_else(missing)?.profile();
-        let (profiles, journal) = self.persistence()?;
-        verify_profile(profiles, profile).await?;
-        let records = journal
-            .pending(handle.summary().driver_id.as_str().to_owned())
-            .await?;
-        let item = match records.as_slice() {
-            [] => return Ok(None),
-            [item]
-                if item.profile == profile.profile_id
-                    && item.profile_revision == profile.revision =>
-            {
-                item
-            }
-            _ => {
-                return Err(Error::failed_precondition(
-                    ErrorCode::SCHEMA_UNSETTLED,
-                    "A previous structure change could not be verified from this connection",
-                ));
-            }
-        };
-        let (_ownership, _lease, operation, evidence, _) =
-            self.check_recovery(handle, item.id).await?;
-        if evidence.is_empty()
-            || operation
-                .affected
-                .iter()
-                .zip(&evidence)
-                .any(|(target, proof)| target != &proof.target)
-        {
-            return Err(blocked(
-                "Complete native structure could not be verified for recovery",
-            ));
-        }
-        let digest = evidence_digest(&evidence)?;
-        self.record_recovery(handle, operation, evidence, digest, true)
-            .await
-            .map(Some)
-    }
-
-    async fn record_recovery(
-        &self,
-        handle: &SessionHandle,
-        mut operation: Operation,
-        evidence: Vec<Evidence>,
-        digest: String,
-        automatic: bool,
-    ) -> Result<Operation> {
-        let profile = handle.schema_binding().ok_or_else(missing)?.profile();
-        let (profiles, _) = self.persistence()?;
-        let _profile = lock_profile(profiles, profile).await?;
-        operation.readback = evidence;
-        operation.resolved = Some(Resolved {
-            evidence_digest: digest,
-            automatic,
-            confirmed_at: SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_secs(),
-        });
-        self.invalidate(&operation)?;
-        self.persistence()?.1.store(operation.clone()).await?;
-        Ok(operation)
+        verify_profile(&self.persistence()?.0, profile).await
     }
 
     fn invalidate(&self, operation: &Operation) -> Result<()> {
@@ -742,61 +604,12 @@ impl Engine {
         });
         pending.plans.retain(|_, plan| {
             (plan.profile != operation.profile && plan.marker.scope != operation.marker.scope)
-                || !plan
-                    .steps
-                    .iter()
-                    .any(|step| operation.affected.contains(&step.target))
+                || !plan.steps.iter().any(|step| {
+                    operation.affected.contains(&step.target)
+                        && !step.change.action.is_strict_create()
+                })
         });
         Ok(())
-    }
-
-    async fn check_recovery<'a>(
-        &self,
-        handle: &'a SessionHandle,
-        id: Uuid,
-    ) -> Result<(
-        std::fs::File,
-        SchemaLease<'a>,
-        Operation,
-        Vec<Evidence>,
-        Owner,
-    )> {
-        let (profiles, journal) = self.persistence()?;
-        let binding = handle.schema_binding().ok_or_else(missing)?;
-        let profile = binding.profile();
-        let driver = handle.summary().driver_id.as_str().to_owned();
-        let ownership = journal.ownership(driver.clone()).await?;
-        let mut operation = journal
-            .get(id)
-            .await?
-            .filter(|item| {
-                item.driver == driver && item.profile == profile.profile_id && item.unsettled()
-            })
-            .ok_or_else(missing)?;
-        let owner = Owner::new(handle, binding.epoch());
-        if operation.session == owner.session {
-            return Err(blocked(
-                "Use a new validated session to verify the original worker has stopped",
-            ));
-        }
-        verify_profile(profiles, profile).await?;
-        let lease = bounded(handle.schema_lease(Some(owner.epoch))).await?;
-        if bounded(lease.recovery_marker()).await?.scope != operation.marker.scope {
-            return Err(missing());
-        }
-        if !bounded(lease.recovery_stopped(operation.marker.clone())).await? {
-            return Err(blocked(
-                "The original database worker could still be running",
-            ));
-        }
-        let evidence = bounded(readback(
-            &lease,
-            &operation.affected,
-            ReadbackCheck::Recovery,
-        ))
-        .await?;
-        operation.state = OperationState::Unknown;
-        Ok((ownership, lease, operation, evidence, owner))
     }
 }
 
@@ -840,9 +653,8 @@ async fn compile_plan(
     inputs: Vec<DraftStep>,
 ) -> Result<(RecoveryMarker, Atomicity, Vec<PreviewStep>)> {
     let lease = handle.schema_lease(Some(owner.epoch)).await?;
-    let syntax = lease.syntax()?;
     let marker = lease.recovery_marker().await?;
-    let atomicity = atomicity(&syntax);
+    let mut atomicity = None;
     let mut steps = Vec::with_capacity(refs.len());
     let mut seen = HashSet::new();
     let mut input_bytes = 0;
@@ -866,6 +678,9 @@ async fn compile_plan(
         }
         validation::action(&draft.action)?;
         let live = lease.snapshot(base.target.clone()).await?;
+        if live.exists && draft.action.is_strict_create() {
+            return Err(schema::name_conflict());
+        }
         if live.target != base.target || live.guard()? != base.guard {
             return Err(schema::stale());
         }
@@ -876,12 +691,22 @@ async fn compile_plan(
             action: draft.action,
         };
         let inspection = lease.inspect(change.clone()).await?;
-        if compiler::check_inspection(&change, &inspection, &syntax).map_err(plan_error)?
-            != compiler::Effect::Apply
-        {
-            return Err(schema::stale());
+        let policy = inspection.policy;
+        if policy.protection == ConcurrencyProtection::Unsupported {
+            return Err(schema::unsupported());
         }
-        let sql = compiler::compile(&change, &syntax).map_err(plan_error)?.sql;
+        if atomicity
+            .replace(policy.atomicity)
+            .is_some_and(|mode| mode != policy.atomicity)
+        {
+            return Err(blocked(
+                "The plan mixes incompatible transaction boundaries",
+            ));
+        }
+        let sql = lease
+            .compile(&change, &live, &inspection)
+            .map_err(plan_error)?
+            .sql;
         sql_bytes += sql.len();
         if sql_bytes > MAX_PLAN_BYTES {
             return Err(limit());
@@ -889,6 +714,7 @@ async fn compile_plan(
         let step = Step {
             target: live.target,
             guard: base.guard,
+            policy,
             change,
             sql,
         };
@@ -906,11 +732,11 @@ async fn compile_plan(
         });
     }
     check_batch_shape(&steps)?;
-    Ok((marker, atomicity, steps))
+    Ok((marker, atomicity.ok_or_else(schema::unsupported)?, steps))
 }
 
 fn check_action(snapshot: &Snapshot, action: &Action) -> Result<()> {
-    if snapshot.target.kind != SchemaKind::Table {
+    if (snapshot.target.kind == SchemaKind::View) != action.is_view() {
         return Err(schema::unsupported());
     }
     match snapshot.actions.get(action.operation()) {
@@ -946,6 +772,19 @@ fn check_batch_shape(steps: &[PreviewStep]) -> Result<()> {
     if rest.is_empty() {
         return Ok(());
     }
+    if steps.iter().any(|step| step.step.change.action.is_view())
+        && (!steps
+            .iter()
+            .all(|step| matches!(step.step.change.action, Action::DropView))
+            || rest.iter().any(|step| {
+                step.step.target.catalog != first.step.target.catalog
+                    || step.step.target.schema != first.step.target.schema
+            }))
+    {
+        return Err(blocked(
+            "A view batch may only drop views in one exact namespace",
+        ));
+    }
     if steps
         .iter()
         .any(|step| matches!(step.step.change.action, Action::RenameTable { .. }))
@@ -965,14 +804,6 @@ fn check_batch_shape(steps: &[PreviewStep]) -> Result<()> {
         }
     }
     Ok(())
-}
-
-fn atomicity(syntax: &sqarvo_driver_api::ddl::Syntax) -> Atomicity {
-    if syntax.transactional {
-        Atomicity::Transactional
-    } else {
-        Atomicity::ImplicitCommit
-    }
 }
 
 fn draft_digest(steps: &[PreviewStep]) -> Result<String> {
@@ -1073,7 +904,7 @@ async fn run_batch(
             };
         }
     }
-    // A confirmed intermediate implicit-commit step may not remove the barrier.
+    // An intermediate receipt leaves the executing plan in progress.
     let mut persisted = operation.clone();
     if operation.state == OperationState::Succeeded && end < operation.steps.len() {
         persisted.state = OperationState::Running;
@@ -1083,19 +914,36 @@ async fn run_batch(
 
 enum ReadbackCheck {
     Current,
-    Recovery,
     Created {
         sequence: Option<u32>,
         fields: Vec<(String, bool)>,
         primary_key: Vec<String>,
     },
     Rename(SnapshotGuard),
+    CreatedView {
+        sequence: Option<u32>,
+    },
+    AlteredView {
+        sequence: Option<u32>,
+    },
 }
 
 impl ReadbackCheck {
     fn for_plan(steps: &[Step]) -> Self {
         let [step] = steps else { return Self::Current };
         match &step.change.action {
+            Action::CreateView { .. } => Self::CreatedView {
+                sequence: step
+                    .guard
+                    .catalog_sequence
+                    .map(|sequence| sequence.wrapping_add(1)),
+            },
+            Action::AlterView { .. } => Self::AlteredView {
+                sequence: step
+                    .guard
+                    .catalog_sequence
+                    .map(|sequence| sequence.wrapping_add(2)),
+            },
             Action::RenameTable { .. } => Self::Rename(step.guard.clone()),
             Action::CreateTable {
                 columns,
@@ -1120,24 +968,46 @@ impl ReadbackCheck {
 async fn readback(
     lease: &SchemaLease<'_>,
     targets: &[SchemaTarget],
-    check: ReadbackCheck,
+    check: &ReadbackCheck,
 ) -> Result<Vec<Evidence>> {
     let mut evidence = Vec::with_capacity(targets.len());
     for (index, target) in targets.iter().enumerate() {
         let snapshot = lease.snapshot(target.clone()).await?;
         if matches!(
             check,
-            ReadbackCheck::Recovery | ReadbackCheck::Created { .. }
+            ReadbackCheck::Created { .. }
+                | ReadbackCheck::CreatedView { .. }
+                | ReadbackCheck::AlteredView { .. }
         ) && snapshot.exists
             && (snapshot.native_definition.is_none()
                 || snapshot.coverage.get("native_definition") != Some(&Availability::Available)
                 || snapshot.columns.is_empty())
         {
             return Err(blocked(
-                "Complete native structure could not be verified for recovery",
+                "Complete native structure could not be verified on readback",
             ));
         }
-        if let ReadbackCheck::Rename(source) = &check {
+        if let ReadbackCheck::CreatedView { sequence } = check
+            && (!snapshot.exists
+                || snapshot.target != *target
+                || snapshot.view_query.is_none()
+                || sequence.is_some_and(|sequence| snapshot.catalog_sequence != Some(sequence))
+                || (sequence.is_none()
+                    && snapshot.options.get("security_type").map(String::as_str)
+                        != Some("INVOKER")))
+        {
+            return Err(schema::stale());
+        }
+        if let ReadbackCheck::AlteredView { sequence } = check
+            && (!snapshot.exists
+                || snapshot.target != *target
+                || snapshot.view_query.is_none()
+                || snapshot.revision_identity.is_none()
+                || sequence.is_some_and(|sequence| snapshot.catalog_sequence != Some(sequence)))
+        {
+            return Err(schema::stale());
+        }
+        if let ReadbackCheck::Rename(source) = check {
             let matches = if index == 0 {
                 !snapshot.exists
             } else {
@@ -1158,7 +1028,7 @@ async fn readback(
             sequence,
             fields,
             primary_key,
-        } = &check
+        } = check
             && (!snapshot.exists
                 || sequence.is_some_and(|sequence| {
                     snapshot.object_identity.is_none()
@@ -1187,10 +1057,20 @@ async fn readback(
     Ok(evidence)
 }
 
-fn evidence_digest(evidence: &[Evidence]) -> Result<String> {
-    let encoded =
-        serde_json::to_vec(evidence).map_err(|_| blocked("Could not encode recovery evidence"))?;
-    Ok(schema::hash(&encoded))
+async fn readback_with_retry(
+    lease: &SchemaLease<'_>,
+    targets: &[SchemaTarget],
+    check: &ReadbackCheck,
+) -> Result<Vec<Evidence>> {
+    let mut result = readback(lease, targets, check).await;
+    for delay in [100, 250] {
+        if result.is_ok() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(delay)).await;
+        result = readback(lease, targets, check).await;
+    }
+    result
 }
 
 async fn bounded<T>(future: impl Future<Output = Result<T>>) -> Result<T> {
@@ -1228,12 +1108,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn expired_plan_and_recovery_evidence_are_removed_together() {
+    fn expired_plans_and_snapshots_leave_the_current_draft_revision() {
         let mut pending = Pending::default();
         let plan = Uuid::new_v4();
         let operation = Uuid::new_v4();
         let snapshot = Uuid::new_v4();
-        let recovery = Uuid::new_v4();
         let draft = Uuid::new_v4();
         let profile = Uuid::new_v4();
         let owner = Owner {
@@ -1279,15 +1158,6 @@ mod tests {
                 },
             },
         );
-        pending.recovery.insert(
-            recovery,
-            RecoveryRef {
-                id: operation,
-                owner: owner.clone(),
-                expires,
-                evidence: "fixture".to_owned(),
-            },
-        );
         // Consuming or expiring a plan leaves the latest accepted draft revision
         // available for comparison until its own lifetime expires.
         pending.drafts.insert(
@@ -1301,7 +1171,6 @@ mod tests {
         pending.expire();
         assert_eq!(pending.plans.len(), 0);
         assert_eq!(pending.snapshots.len(), 0);
-        assert_eq!(pending.recovery.len(), 0);
         assert_eq!(pending.drafts.len(), 1);
     }
 }

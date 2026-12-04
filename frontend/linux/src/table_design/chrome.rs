@@ -14,6 +14,44 @@ use crate::{
 
 static NEXT_SPLIT_PROBE_ID: AtomicU64 = AtomicU64::new(1);
 
+/// Shared short name field and trailing namespace for structure designers.
+pub(crate) fn name_row(name_label: &str, name: &str, scope: &str) -> (gtk::Box, gtk::Entry) {
+    let heading = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    heading.add_css_class("design-name-row");
+    heading.append(&gtk::Label::new(Some(name_label)));
+    let fields = gtk::Grid::builder()
+        .column_homogeneous(true)
+        .hexpand(true)
+        .valign(gtk::Align::Center)
+        .build();
+    let entry = gtk::Entry::builder()
+        .text(name)
+        .width_chars(1)
+        .hexpand(true)
+        .valign(gtk::Align::Center)
+        .build();
+    entry.add_css_class("design-table-name");
+    entry.connect_editable_notify(|entry| {
+        if entry.is_editable() {
+            entry.remove_css_class("read-only");
+        } else {
+            entry.add_css_class("read-only");
+        }
+    });
+    entry.update_property(&[gtk::accessible::Property::Label(name_label)]);
+    fields.attach(&entry, 0, 0, 1, 1);
+    let target = gtk::Label::new(Some(scope));
+    target.set_ellipsize(gtk::pango::EllipsizeMode::End);
+    target.set_width_chars(1);
+    target.set_hexpand(true);
+    target.set_xalign(1.0);
+    target.set_tooltip_text(Some(scope));
+    target.add_css_class("dim-label");
+    fields.attach(&target, 1, 0, 3, 1);
+    heading.append(&fields);
+    (heading, entry)
+}
+
 pub(super) struct DesignSplit {
     paned: gtk::Paned,
     controller: Rc<WorkspaceSplit>,
@@ -122,7 +160,7 @@ impl ActionBar {
     }
 }
 
-pub(super) struct ActionButton {
+pub(crate) struct ActionButton {
     widget: gtk::Button,
     content: gtk::Box,
     icon: gtk::Image,
@@ -131,7 +169,7 @@ pub(super) struct ActionButton {
 }
 
 impl ActionButton {
-    pub(super) fn new(icon_name: &'static str, label: &'static str) -> Self {
+    pub(crate) fn new(icon_name: &'static str, label: &'static str) -> Self {
         Self::with_caption(icon_name, label, label)
     }
 
@@ -159,11 +197,11 @@ impl ActionButton {
         }
     }
 
-    pub(super) fn widget(&self) -> &gtk::Button {
+    pub(crate) fn widget(&self) -> &gtk::Button {
         &self.widget
     }
 
-    pub(super) fn set_reason(&self, reason: Option<&str>) {
+    pub(crate) fn set_reason(&self, reason: Option<&str>) {
         self.widget.set_sensitive(reason.is_none());
         self.widget
             .set_tooltip_text(Some(reason.unwrap_or(self.label)));
@@ -176,12 +214,16 @@ impl ActionButton {
         }
     }
 
-    pub(super) fn apply_metrics(&self, metrics: &Metrics) {
+    pub(crate) fn apply_metrics(&self, metrics: &Metrics) {
         self.content
             .set_spacing(metrics.query_toolbar_icon_text_gap);
         self.icon.set_icon_name(Some(action_icon(self.icon_name)));
         self.icon.set_pixel_size(metrics.icon_box);
         self.widget.set_height_request(metrics.table_top_button);
+    }
+
+    pub(crate) fn set_icon(&self, icon: &'static str) {
+        self.icon.set_icon_name(Some(icon));
     }
 }
 

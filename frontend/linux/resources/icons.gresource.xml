@@ -47,6 +47,12 @@
     <file alias="actions/sqarvo-phase3-find-16-symbolic.svg">icons/sqarvo-phase3-find-16-symbolic.svg</file>
     <file alias="actions/sqarvo-phase3-find-20-symbolic.svg">icons/sqarvo-phase3-find-20-symbolic.svg</file>
     <file alias="actions/sqarvo-phase3-find-24-symbolic.svg">icons/sqarvo-phase3-find-24-symbolic.svg</file>
+    <file alias="actions/sqarvo-phase3-ddl-preview-16-symbolic.svg">icons/sqarvo-phase3-ddl-preview-16-symbolic.svg</file>
+    <file alias="actions/sqarvo-phase3-ddl-preview-20-symbolic.svg">icons/sqarvo-phase3-ddl-preview-20-symbolic.svg</file>
+    <file alias="actions/sqarvo-phase3-ddl-preview-24-symbolic.svg">icons/sqarvo-phase3-ddl-preview-24-symbolic.svg</file>
+    <file alias="actions/sqarvo-phase3-designer-save-16-symbolic.svg">icons/sqarvo-phase3-designer-save-16-symbolic.svg</file>
+    <file alias="actions/sqarvo-phase3-designer-save-20-symbolic.svg">icons/sqarvo-phase3-designer-save-20-symbolic.svg</file>
+    <file alias="actions/sqarvo-phase3-designer-save-24-symbolic.svg">icons/sqarvo-phase3-designer-save-24-symbolic.svg</file>
     <file alias="actions/sqarvo-phase3-more-16-symbolic.svg">icons/sqarvo-phase3-more-16-symbolic.svg</file>
     <file alias="actions/sqarvo-phase3-more-20-symbolic.svg">icons/sqarvo-phase3-more-20-symbolic.svg</file>
     <file alias="actions/sqarvo-phase3-more-24-symbolic.svg">icons/sqarvo-phase3-more-24-symbolic.svg</file>

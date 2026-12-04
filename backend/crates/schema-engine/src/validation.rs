@@ -50,12 +50,17 @@ pub(crate) fn action(action: &Action) -> Result<()> {
             identifier(new_name)
         }
         Action::RenameTable { new_table } => identifier(new_table),
-        Action::DropTable { if_exists: false } => Ok(()),
+        Action::DropTable { if_exists: false } | Action::DropView => Ok(()),
         Action::CreateIndex { index, columns, .. } => {
             identifier(index)?;
             key(columns)
         }
         Action::DropIndex { index } => identifier(index),
+        Action::CreateView { query } | Action::AlterView { query }
+            if !query.trim().is_empty() && query.len() <= 16 * 1024 =>
+        {
+            Ok(())
+        }
         _ => Err(unsupported()),
     }
 }

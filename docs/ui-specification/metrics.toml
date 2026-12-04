@@ -2,6 +2,7 @@
 #
 # 这是 Active 前端共享的唯一尺寸来源，适用范围见 frontend/platforms.toml。
 # 规范文字见 scaling-and-window-sizing.md；本文件只放数字，数字改动必须与本文件同 PR。
+# 视图设计器共用 table_top_* 名称行与按钮度量，以及 query_* 编辑器、分栏与结果区度量。
 #
 # 为什么三档都写死整数、而不是「基准 × 缩放系数」：
 #   Rust 的 f64::round 是 half-away-from-zero，C# 的 Math.Round 默认是 half-to-even，

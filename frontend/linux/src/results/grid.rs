@@ -961,7 +961,26 @@ impl ResultsView {
             self.copy_available(false),
             |view| view.copy_grid(false),
         );
-        if cells {
+        if !cells {
+            if !self.preview_read_only {
+                add(
+                    &mut entries,
+                    "data_page.menu_copy_insert",
+                    self.copy_available(true),
+                    |view| view.copy_grid(true),
+                );
+            }
+            add(
+                &mut entries,
+                "data_page.menu_row_details",
+                self.detail_available(),
+                |view| {
+                    view.toggle_detail();
+                    Ok(())
+                },
+            );
+        }
+        if cells && !self.preview_read_only {
             add(
                 &mut entries,
                 "data_page.menu_paste_cell",
@@ -1020,22 +1039,7 @@ impl ResultsView {
                     Ok(())
                 },
             );
-        } else {
-            add(
-                &mut entries,
-                "data_page.menu_copy_insert",
-                self.copy_available(true),
-                |view| view.copy_grid(true),
-            );
-            add(
-                &mut entries,
-                "data_page.menu_row_details",
-                self.detail_available(),
-                |view| {
-                    view.toggle_detail();
-                    Ok(())
-                },
-            );
+        } else if !self.preview_read_only {
             add(
                 &mut entries,
                 "data_page.menu_revert_rows",
