@@ -118,6 +118,32 @@ pub(super) enum ConstraintEdit {
 }
 
 impl Constraints {
+    pub(super) fn create_keys(
+        &self,
+        draft: &Draft,
+    ) -> Result<Vec<crate::proto::services::v1::SchemaKey>, DraftError> {
+        self.0
+            .iter()
+            .map(|item| {
+                if item.kind != Kind::Unique || item.name.is_some() || item.local_id.is_none() {
+                    return Err(DraftError::Invalid);
+                }
+                let columns = item
+                    .columns
+                    .iter()
+                    .map(|column| {
+                        column
+                            .id
+                            .and_then(|id| draft.field(id))
+                            .map(|field| field.name.clone())
+                            .ok_or(DraftError::Invalid)
+                    })
+                    .collect::<Result<_, _>>()?;
+                Ok(crate::proto::services::v1::SchemaKey { columns })
+            })
+            .collect()
+    }
+
     pub(super) fn from_snapshot(
         snapshot: &crate::proto::services::v1::ReadSnapshotResponse,
         resolve: &dyn Fn(&str) -> Option<FieldId>,

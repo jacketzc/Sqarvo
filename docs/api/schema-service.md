@@ -8,7 +8,7 @@ SchemaService 使用现有本地认证 IPC。接口与授权依据见 [ADR 0045]
 | --- | --- |
 | `ReadSnapshot` | 使用确切的会话、catalog、schema、种类与名称读取可信结构。返回原生定义、类型、默认值、主键、索引、约束、依赖、属性及覆盖度，附结构指纹和短期快照 ID。缺席快照表示驱动在该会话确认可用于新建的命名空间观察，最终冲突由引擎裁决。 |
 | `GetFieldCapabilities` | 读取已登记会话的驱动本地编辑能力。纯新建草稿复用浏览会话，无需占用工作区租约。 |
-| `PreviewPlan` | 采用同一结构会话签发的快照 ID 与类型化草稿，限制输入和依赖大小并复核现状。按请求顺序返回 SQL、风险、数据影响、逐步目标和原子性。每个步骤使用独立目标，重命名和删表单步执行。 |
+| `PreviewPlan` | 采用同一结构会话签发的快照 ID 与类型化草稿，限制输入和依赖大小并复核现状。按请求顺序返回 SQL、风险、数据影响、逐步目标和原子性。重命名使用单独计划；批量删除最多 8 张同一命名空间内的独立表。 |
 | `ApplyPlan` | 提交同一会话的 plan ID、operation ID 及草稿 revision。重复提交可读原结算或得到失效错误。类型化编译和派发均在服务端完成。 |
 | `GetOperation` | 读取当前执行、逐步回执及可能的数据库回读。原会话身份可查原操作，或用验证过的同一档案及数据库范围查看历史。 |
 | `ListUnsettledOperations` | 从新验证的结构会话发现同一档案、实际引擎作用域的未结算操作。无需原 operation ID。 |
@@ -38,6 +38,10 @@ S28 添加 `SchemaFieldCapabilities.structure_capabilities`（字段 4）。缺�
 
 SQLite 分别报告 `primary_key`、`constraints` 投影覆盖和 `constraint_declarations` 原生声明覆盖。MariaDB 从实际表排序规则读取相应字符集。原生定义和未覆盖属性随原始快照保留。设计器的本地操作调用范围为 `ReadSnapshot` 和 `GetFieldCapabilities`。
 
+提交时由本地稳定字段 ID 生成服务端认可的类型化差分。已有表的设计草稿在预览前用原物理会话读取新快照，并核对原始结构指纹与身份凭据。匹配后用新快照 ID 生成计划。结构或身份变化时保留原草稿并拒绝签发计划。一个设计计划提交一项经验证的表变更。组合改动、有依赖的原生对象及无法准确表示的属性保持草稿，以明确理由拒绝生成计划。公共对象命令可对一个表改名，或将当前可见的明确选择生成同一命名空间的删表批次。两者都只对最后确认的服务端计划调用一次 Apply。把 SQL 复制到新查询时只传递文本。
+
+`ReadSnapshotResponse.identity_evidence`（字段 15）和 `SchemaRecoveryEvidence.identity_evidence`（字段 4）是可选原生观察凭据。凭据不含数据库路径或原生内部 ID。它与结构指纹独立，用于核对重命名后读回的目的表仍是原对象，以及恢复时展示的结构仍与核查时一致。SQLite 普通表以文件域和根页身份为基础，并要求单步表改名使 catalog 序列增加一次。MariaDB 使用同一引擎域内的 InnoDB 表身份。缺少连续证据时，数据库成功回执仍保留，身份迁移等待可靠回读。
+
 ## 失败、结算和恢复
 
 | 条件 | gRPC 或结算 |
@@ -45,6 +49,7 @@ SQLite 分别报告 `primary_key`、`constraints` 投影覆盖和 `constraint_de
 | 快照、会话、档案、草稿或计划失效 | FAILED_PRECONDITION，`schema.stale`，或已登记操作的对应步骤码 |
 | 未知依赖、事务、游标、绑定或恢复证据无效 | FAILED_PRECONDITION，`schema.blocked` |
 | 驱动不支持 | UNIMPLEMENTED，`capability.unsupported` |
+| 引擎有相应概念，驱动流程尚未实现 | UNIMPLEMENTED，`schema.not_implemented` |
 | 数据库权限不足 | PERMISSION_DENIED 或实际逐步数据库权限码 |
 | 请求超限 | RESOURCE_EXHAUSTED，`schema.limit` |
 | 同驱动作用域需要人工恢复 | FAILED_PRECONDITION，`schema.unsettled` |
@@ -56,3 +61,5 @@ Apply 请求返回或超时与数据库最终提交分别处理。最终回执�
 同一用户 Sqarvo 数据目录内，GUI SchemaService 按驱动串行取得派发和恢复所有权。未结算屏障对同驱动其它档案和别名同样生效。授权可见性按原档案及实际数据库范围判断，权限不足或数据库无法证明原工作者停止时保持屏障。MCP、普通 SQL、外部客户端以及使用不同本地数据目录的应用遵循其各自原生授权和锁。MariaDB 的单步原生名称检查不能排除其它客户端在预检与派发之间替换整个 catalog，S26 严格建表的影响限于当前数据库裁定的新对象创建。
 
 恢复需要新验证的同档案物理会话、停止证明、引擎回读和显式确认。未知状态不会按结构猜测原请求的提交结果，已确认恢复保留该结果和非重放记录。计划 ID 只在签发进程的有界内存中有效，消费、过期、进程重启或历史回收均不能恢复旧授权。
+
+S29-R3 桌面在明确保存时调用 `PrepareSave`。借用同一 verified structure session 的资格，匹配历史操作的原档案及修订、验证引擎范围和原工作者已停止，并读取完整的精确目标结构。证据不足、其它档案或仍活动的原工作者阻止后续派发。通过时持久化自动核查来源，失效相关计划，并保留原 UNKNOWN 及步骤回执。RPC 只更新本地登记，不执行数据库 DDL、不签发计划；`ApplyPlan` 仍独立校验全部保护。原有显式授权接口保留原令牌和确认条件。`recovery_confirmed` 表示核查已经持久接受，来源保存在私有登记内。

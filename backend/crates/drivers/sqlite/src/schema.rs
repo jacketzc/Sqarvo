@@ -79,7 +79,7 @@ fn snapshot(
     let mut definitions = bounded(
         connection,
         &format!(
-            "SELECT name, type, sql FROM {master}
+            "SELECT name, type, sql, rootpage FROM {master}
              WHERE name = ? COLLATE NOCASE AND type IN ('table', 'view')"
         ),
         [&target.name],
@@ -88,10 +88,11 @@ fn snapshot(
                 budget.text(row, 0)?,
                 budget.text(row, 1)?,
                 budget.optional_text(row, 2)?,
+                row.get::<_, i64>(3).map_err(db_error)?,
             ))
         },
     )?;
-    let Some((name, kind, definition)) = definitions.pop() else {
+    let Some((name, kind, definition, root_page)) = definitions.pop() else {
         let mut result = Snapshot::new(target, false);
         stamp_snapshot(connection, &mut result, uses_file_uri)?;
         result.check_budget()?;
@@ -123,6 +124,18 @@ fn snapshot(
     read_structure(connection, &mut result, &master, &mut budget)?;
     read_dependencies(connection, &mut result, &master, &mut budget)?;
     stamp_snapshot(connection, &mut result, uses_file_uri)?;
+    if root_page > 0
+        && result.target.catalog == MAIN_DATABASE
+        && result
+            .options
+            .get("sqlite.object_type")
+            .is_some_and(|kind| kind == "table")
+        && let Ok(scope) = file_scope(connection)
+    {
+        result.object_identity = Some(sqarvo_driver_api::schema::hash(
+            format!("sqlite-table-v1:{scope}:{root_page}").as_bytes(),
+        ));
+    }
     result.check_budget()?;
     Ok(result)
 }
@@ -698,14 +711,13 @@ fn stamp_snapshot(
     snapshot: &mut Snapshot,
     uses_file_uri: bool,
 ) -> Result<()> {
-    snapshot.concurrency = Some(
-        connection
-            .pragma_query_value(Some(&snapshot.target.catalog), "schema_version", |row| {
-                row.get::<_, i64>(0)
-            })
-            .map_err(db_error)?
-            .to_string(),
-    );
+    let sequence: i32 = connection
+        .pragma_query_value(Some(&snapshot.target.catalog), "schema_version", |row| {
+            row.get(0)
+        })
+        .map_err(db_error)?;
+    snapshot.concurrency = Some(sequence.to_string());
+    snapshot.catalog_sequence = Some(u32::from_ne_bytes(sequence.to_ne_bytes()));
     let write = write_availability(connection, snapshot, uses_file_uri);
     for action in ACTIONS {
         let applicable = snapshot.target.kind == SchemaKind::Table

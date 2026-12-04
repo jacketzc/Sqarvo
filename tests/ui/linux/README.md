@@ -217,6 +217,7 @@ Unix socket 核对实际绑定地址和端口。
 [`mariadb_s28_designer_fixture.sql`](../../integration/mariadb_s28_designer_fixture.sql)，
 保留已有 `--s27-mariadb-fixture` 私有配置。通过隔离入口验证两种数据库的快照、结构草稿和跨页撤销。
 
+
 ```sh
 scripts/run-ui-tests-isolated.sh tests/ui/linux/test_42_design_dependencies.py \
   tests/ui/linux/test_42_design_indexes.py tests/ui/linux/test_42_design_constraints_options.py \
@@ -232,3 +233,26 @@ S28-R1 的 `test_43_design_chrome.py` 和 `test_43_design_details.py` 验证原�
 撤销。 `test_40_table_design.py` 通过 `--qa-design-layout-container` 将设计内容分配到
 紧凑档的真实工作区尺寸，三档主窗口规则照常生效。测试报告附只读原生分配记录
 `s28-r1-allocations.jsonl`，供人工复核。
+
+## S29 结构计划、对象命令与恢复
+
+SQLite 功能用例使用各自的合成数据库，并通过独立 SQLite 连接回读结构和行数据。
+
+```sh
+scripts/run-ui-tests-isolated.sh tests/ui/linux/test_44_schema_designer.py \
+  tests/ui/linux/test_44_schema_object_commands.py
+```
+
+MariaDB 恢复验证需要一个新建的专用回环实例。通过本地管理员加载
+[`mariadb_s29_recovery_fixture.sql`](../../integration/mariadb_s29_recovery_fixture.sql)，
+用 `tests/integration/mcp_mariadb_terminal_proxy.py --ddl --upstream-port <port> --listen-port <reply_loss_port>`
+启动回环回执丢失代理。fixture JSON 沿用 S27 的字段，再添加 `reply_loss_port`。
+
+```sh
+scripts/run-ui-tests-isolated.sh tests/ui/linux/s29_mariadb_recovery_probe.py \
+  --s27-mariadb-fixture=/path/to/disposable-fixture.json
+```
+
+代理抑制合成表 `ddl_ack_unknown` 的真实服务端成功回执。S29-R3 探针独立回读已提交结构、重启 GUI 和伴生进程，
+验证新草稿一次保存与确认，以及受限 MariaDB 账号下建立逻辑基线。另验证真正部分生效、保存成功后回读失败，
+并用只读操作登记和独立数据库读回确认保存前核查、原 UNKNOWN 保留及防重放。

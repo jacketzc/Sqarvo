@@ -1005,3 +1005,201 @@ key = "object_tree.object_copy_in_progress"
 zh = "正在读取要复制的 DDL。"
 en = "Reading DDL to copy."
 status = "done"
+
+[[entry]]
+key = "object_tree.schema_rename_table"
+zh = "重命名表"
+en = "Rename table"
+status = "done"
+
+[[entry]]
+key = "object_tree.schema_drop_tables"
+zh = "删除表"
+en = "Drop tables"
+status = "done"
+
+[[entry]]
+key = "object_tree.schema_session"
+zh = "结构操作会话"
+en = "Structure operation session"
+status = "done"
+
+[[entry]]
+key = "object_tree.schema_preview"
+zh = "预览计划"
+en = "Preview plan"
+status = "done"
+
+[[entry]]
+key = "object_tree.schema_result"
+zh = "结构操作结算"
+en = "Structure operation result"
+status = "done"
+
+[[entry]]
+key = "object_tree.schema_new_name"
+zh = "新表名称"
+en = "New table name"
+status = "done"
+
+[[entry]]
+key = "object_tree.schema_rename_body"
+zh = "预览会生成服务端计划。请在执行前核对原始目标和新名称。"
+en = "Preview generates a server plan. Review the original target and new name before executing."
+status = "done"
+
+[[entry]]
+key = "object_tree.schema_operation_id"
+zh = "操作编号：{id}"
+en = "Operation ID: {id}"
+status = "done"
+
+[[entry]]
+key = "object_tree.schema_cancel"
+zh = "取消"
+en = "Cancel"
+status = "done"
+
+[[entry]]
+key = "object_tree.schema_close"
+zh = "关闭"
+en = "Close"
+status = "done"
+
+[[entry]]
+key = "object_tree.schema_batch_limit"
+zh = "单次计划可删除 1 至 8 张已选择并仍然可见的表。"
+en = "Select 1 to 8 visible tables for a single drop plan."
+status = "done"
+
+[[entry]]
+key = "object_tree.schema_conflict_data"
+zh = "工作区「{tab}」有待提交或待确认的数据更改。"
+en = "Workspace “{tab}” has pending or unconfirmed data changes."
+status = "done"
+
+[[entry]]
+key = "object_tree.schema_conflict_results"
+zh = "工作区「{tab}」有待提交的结果更改。"
+en = "Workspace “{tab}” has pending result edits."
+status = "done"
+
+[[entry]]
+key = "object_tree.schema_conflict_activity"
+zh = "工作区「{tab}」有活动事务、游标或尚未完成的数据库操作。"
+en = "Workspace “{tab}” has an active transaction, an open cursor, or unfinished database work."
+status = "done"
+
+[[entry]]
+key = "object_tree.schema_conflict_design"
+zh = "同一结构范围已在工作区「{tab}」中打开。"
+en = "Workspace “{tab}” already has this structure open."
+status = "done"
+
+[[entry]]
+key = "object_tree.schema_recovery_empty"
+zh = "此连接找不到对应的未确认操作。请检查是否使用原连接档案和原数据库。"
+en = "No matching unsettled operation is available on this connection. Check the original connection profile and database."
+status = "done"
+
+[[entry]]
+key = "object_tree.schema_recovery_title"
+zh = "无法确认结构变更结果"
+en = "Could not confirm the structure change"
+status = "done"
+
+[[entry]]
+key = "object_tree.schema_recovery_notice"
+zh = "数据库连接异常，部分变更可能已经生效。请核查当前表结构后再继续操作。"
+en = "The database connection was interrupted. Some changes may already have taken effect. Review the current table structure before continuing."
+status = "done"
+
+[[entry]]
+key = "object_tree.schema_recovery_review"
+zh = "核查结果"
+en = "Review results"
+status = "done"
+
+[[entry]]
+key = "object_tree.schema_recovery_running"
+zh = "数据库仍可能在执行上一次操作。请等待执行结束后再核查。"
+en = "The database may still be running the previous operation. Wait for it to finish before reviewing again."
+status = "done"
+
+[[entry]]
+key = "object_tree.schema_recovery_incomplete"
+zh = "无法取得完整的结构核查证据，结构变更限制仍然有效。"
+en = "The evidence needed to review the current structure is incomplete. The structure change restriction is still in place."
+status = "done"
+
+[[entry]]
+key = "object_tree.schema_recovery_ambiguous"
+zh = "存在多项待核查的操作，无法安全确定本次应核查哪一项。"
+en = "More than one operation awaits review. Sqarvo could not safely identify the operation to review."
+status = "done"
+
+[[entry]]
+key = "object_tree.schema_recovery_confirmed_steps"
+zh = "已收到执行确认的目标：{targets}"
+en = "Targets with confirmed execution: {targets}"
+status = "done"
+
+[[entry]]
+key = "object_tree.schema_recovery_inspect"
+zh = "核查并刷新结构"
+en = "Review and refresh structure"
+status = "done"
+
+[[entry]]
+key = "object_tree.schema_recovery_changed"
+zh = "核查后表结构已变化或核查已过期。请重新核查。"
+en = "The structure changed after review or the review expired. Review it again."
+status = "done"
+
+[[entry]]
+key = "object_tree.schema_recovery_exists"
+zh = "{object} 存在"
+en = "{object} exists"
+status = "done"
+
+[[entry]]
+key = "object_tree.schema_recovery_absent"
+zh = "{object} 不存在"
+en = "{object} is absent"
+status = "done"
+
+[[entry]]
+key = "object_tree.schema_recovery_confirm_body"
+zh = "请核对以下当前结构。确认后将解除这次操作的结构变更限制并刷新结构，原执行结果仍无法确认。"
+en = "Review the current structure below. Confirmation clears the structure change restriction for this operation and refreshes the structure. The original outcome remains unknown."
+status = "done"
+
+[[entry]]
+key = "object_tree.schema_recovery_confirm"
+zh = "确认并刷新"
+en = "Confirm and refresh"
+status = "done"
+
+[[entry]]
+key = "object_tree.schema_recovery_structure"
+zh = "当前数据库结构"
+en = "Current database structure"
+status = "done"
+
+[[entry]]
+key = "object_tree.schema_preparing"
+zh = "正在读取结构并准备计划…"
+en = "Reading the structure and preparing the plan…"
+status = "done"
+
+[[entry]]
+key = "object_tree.schema_recovery_loading"
+zh = "正在核查当前数据库结构…"
+en = "Checking the current database structure…"
+status = "done"
+
+[[entry]]
+key = "object_tree.schema_recovery_recording"
+zh = "正在记录核查结论…"
+en = "Recording the recovery review…"
+status = "done"

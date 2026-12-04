@@ -194,6 +194,26 @@ design_grid_parts_min = 170
 design_section_gap = 12
 design_split_list_percent = 55
 
+# S29-R1 structure management dialogs
+schema_dialog_plan_width = 760
+schema_dialog_plan_height = 520
+schema_dialog_small_width = 480
+schema_dialog_small_height = 300
+schema_dialog_settlement_width = 680
+schema_dialog_settlement_height = 460
+schema_dialog_parent_margin = 12
+schema_dialog_content_padding = 16
+schema_dialog_section_gap = 12
+schema_dialog_item_gap = 8
+schema_dialog_button_height = 28
+schema_dialog_button_radius = 5
+schema_dialog_corner_radius = 10
+schema_dialog_title_size = 16
+schema_dialog_step_height = 28
+schema_dialog_steps_max_height = 120
+schema_dialog_sql_min_height = 144
+schema_dialog_sql_status_height = 24
+
 [tier.comfortable]
 id = "comfortable"
 label = "舒适（125%）"
@@ -352,6 +372,26 @@ design_grid_parts_min = 213
 design_section_gap = 15
 design_split_list_percent = 55
 
+# S29-R1 structure management dialogs
+schema_dialog_plan_width = 950
+schema_dialog_plan_height = 650
+schema_dialog_small_width = 600
+schema_dialog_small_height = 375
+schema_dialog_settlement_width = 850
+schema_dialog_settlement_height = 575
+schema_dialog_parent_margin = 15
+schema_dialog_content_padding = 20
+schema_dialog_section_gap = 15
+schema_dialog_item_gap = 10
+schema_dialog_button_height = 35
+schema_dialog_button_radius = 6
+schema_dialog_corner_radius = 13
+schema_dialog_title_size = 20
+schema_dialog_step_height = 35
+schema_dialog_steps_max_height = 150
+schema_dialog_sql_min_height = 180
+schema_dialog_sql_status_height = 30
+
 [tier.large]
 id = "large"
 label = "大（150%）"
@@ -509,4 +549,24 @@ design_grid_kind_min = 162
 design_grid_parts_min = 255
 design_section_gap = 18
 design_split_list_percent = 55
+
+# S29-R1 structure management dialogs
+schema_dialog_plan_width = 1140
+schema_dialog_plan_height = 780
+schema_dialog_small_width = 720
+schema_dialog_small_height = 450
+schema_dialog_settlement_width = 1020
+schema_dialog_settlement_height = 690
+schema_dialog_parent_margin = 18
+schema_dialog_content_padding = 24
+schema_dialog_section_gap = 18
+schema_dialog_item_gap = 12
+schema_dialog_button_height = 42
+schema_dialog_button_radius = 8
+schema_dialog_corner_radius = 15
+schema_dialog_title_size = 24
+schema_dialog_step_height = 42
+schema_dialog_steps_max_height = 180
+schema_dialog_sql_min_height = 216
+schema_dialog_sql_status_height = 36
 

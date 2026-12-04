@@ -172,12 +172,17 @@ pub struct Evidence {
     pub exists: bool,
     /// Structure fingerprint of that observation.
     pub fingerprint: String,
+    /// Opaque observation for a driver that can prove physical object continuity.
+    #[serde(default)]
+    pub identity_evidence: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct Resolved {
     evidence_digest: String,
     confirmed_at: u64,
+    #[serde(default)]
+    automatic: bool,
 }
 
 /// Durable operation summary. SQL and draft values are intentionally excluded.
@@ -266,7 +271,7 @@ impl Engine {
     fn pending(&self) -> Result<std::sync::MutexGuard<'_, Pending>> {
         self.pending
             .lock()
-            .map_err(|_| blocked("Structure request state is unavailable"))
+            .map_err(|_| Error::internal("Structure request state is unavailable"))
     }
 
     /// Read a bounded observation and retain its server-side evidence.
@@ -450,9 +455,8 @@ impl Engine {
             engine.run(&handle, plan).await
         });
         match tokio::time::timeout(APPLY_WAIT, &mut worker).await {
-            Ok(result) => {
-                result.map_err(|_| blocked("The operation worker did not return a receipt"))?
-            }
+            Ok(result) => result
+                .map_err(|_| Error::internal("The operation worker did not return a receipt"))?,
             Err(_) => journal.get(operation_id).await?.ok_or_else(|| {
                 Error::new(
                     ErrorCode::SCHEMA_BLOCKED,
@@ -508,6 +512,7 @@ impl Engine {
         };
         journal.reserve(operation.clone()).await?;
 
+        let readback_check = ReadbackCheck::for_plan(&plan.steps);
         match plan.atomicity {
             Atomicity::Transactional => {
                 run_batch(
@@ -542,7 +547,12 @@ impl Engine {
         if operation.state != OperationState::Failed {
             // Readback is observational. The engine acknowledgment is authoritative
             // even if an external writer changed the structure again before readback.
-            operation.readback = bounded(readback(&lease, &operation.affected, false))
+            let check = if operation.state == OperationState::Succeeded {
+                readback_check
+            } else {
+                ReadbackCheck::Current
+            };
+            operation.readback = bounded(readback(&lease, &operation.affected, check))
                 .await
                 .unwrap_or_default();
             self.invalidate(&operation)?;
@@ -637,7 +647,7 @@ impl Engine {
         if !confirmed {
             return Err(blocked("Explicit recovery confirmation is required"));
         }
-        let (_ownership, _lease, mut operation, evidence, owner) =
+        let (_ownership, _lease, operation, evidence, owner) =
             self.check_recovery(handle, id).await?;
         let verified = {
             let mut pending = self.pending()?;
@@ -652,12 +662,68 @@ impl Engine {
         if digest != verified.evidence {
             return Err(schema::stale());
         }
+        self.record_recovery(handle, operation, evidence, digest, false)
+            .await
+    }
+
+    /// On an explicit new Save, finish observation of older work without executing DDL.
+    pub async fn prepare_save(&self, handle: &SessionHandle) -> Result<Option<Operation>> {
+        let _permit = self.reads.try_acquire().map_err(|_| limit())?;
+        let profile = handle.schema_binding().ok_or_else(missing)?.profile();
+        let (profiles, journal) = self.persistence()?;
+        verify_profile(profiles, profile).await?;
+        let records = journal
+            .pending(handle.summary().driver_id.as_str().to_owned())
+            .await?;
+        let item = match records.as_slice() {
+            [] => return Ok(None),
+            [item]
+                if item.profile == profile.profile_id
+                    && item.profile_revision == profile.revision =>
+            {
+                item
+            }
+            _ => {
+                return Err(Error::failed_precondition(
+                    ErrorCode::SCHEMA_UNSETTLED,
+                    "A previous structure change could not be verified from this connection",
+                ));
+            }
+        };
+        let (_ownership, _lease, operation, evidence, _) =
+            self.check_recovery(handle, item.id).await?;
+        if evidence.is_empty()
+            || operation
+                .affected
+                .iter()
+                .zip(&evidence)
+                .any(|(target, proof)| target != &proof.target)
+        {
+            return Err(blocked(
+                "Complete native structure could not be verified for recovery",
+            ));
+        }
+        let digest = evidence_digest(&evidence)?;
+        self.record_recovery(handle, operation, evidence, digest, true)
+            .await
+            .map(Some)
+    }
+
+    async fn record_recovery(
+        &self,
+        handle: &SessionHandle,
+        mut operation: Operation,
+        evidence: Vec<Evidence>,
+        digest: String,
+        automatic: bool,
+    ) -> Result<Operation> {
         let profile = handle.schema_binding().ok_or_else(missing)?.profile();
         let (profiles, _) = self.persistence()?;
         let _profile = lock_profile(profiles, profile).await?;
         operation.readback = evidence;
         operation.resolved = Some(Resolved {
             evidence_digest: digest,
+            automatic,
             confirmed_at: SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .unwrap_or_default()
@@ -723,7 +789,12 @@ impl Engine {
                 "The original database worker could still be running",
             ));
         }
-        let evidence = bounded(readback(&lease, &operation.affected, true)).await?;
+        let evidence = bounded(readback(
+            &lease,
+            &operation.affected,
+            ReadbackCheck::Recovery,
+        ))
+        .await?;
         operation.state = OperationState::Unknown;
         Ok((ownership, lease, operation, evidence, owner))
     }
@@ -798,25 +869,7 @@ async fn compile_plan(
         if live.target != base.target || live.guard()? != base.guard {
             return Err(schema::stale());
         }
-        if live.target.kind != SchemaKind::Table {
-            return Err(schema::unsupported());
-        }
-        match live.actions.get(draft.action.operation()) {
-            Some(Availability::Available) => {}
-            Some(Availability::PermissionDenied) => {
-                return Err(Error::new(
-                    ErrorCode::SCHEMA_BLOCKED,
-                    ErrorCategory::PermissionDenied,
-                    "The session cannot perform this structure action",
-                ));
-            }
-            Some(Availability::Unknown) => {
-                return Err(blocked(
-                    "Necessary structure or dependency evidence is missing",
-                ));
-            }
-            _ => return Err(schema::unsupported()),
-        }
+        check_action(&live, &draft.action)?;
         let change = Change {
             database: live.target.catalog.clone(),
             table: live.target.name.clone(),
@@ -852,17 +905,66 @@ async fn compile_plan(
             affected,
         });
     }
-    if steps.len() > 1
-        && steps.iter().any(|step| {
-            matches!(
-                step.step.change.action,
-                Action::RenameTable { .. } | Action::DropTable { .. }
-            )
-        })
-    {
-        return Err(blocked("Table rename and drop require their own plans"));
-    }
+    check_batch_shape(&steps)?;
     Ok((marker, atomicity, steps))
+}
+
+fn check_action(snapshot: &Snapshot, action: &Action) -> Result<()> {
+    if snapshot.target.kind != SchemaKind::Table {
+        return Err(schema::unsupported());
+    }
+    match snapshot.actions.get(action.operation()) {
+        Some(Availability::Available)
+            if matches!(action, Action::RenameTable { .. })
+                && snapshot.object_identity.is_none() =>
+        {
+            Err(blocked(
+                "The original physical table identity could not be verified",
+            ))
+        }
+        Some(Availability::Available) => Ok(()),
+        Some(Availability::PermissionDenied) => Err(Error::new(
+            ErrorCode::SCHEMA_BLOCKED,
+            ErrorCategory::PermissionDenied,
+            "The session cannot perform this structure action",
+        )),
+        Some(Availability::Unknown) => Err(blocked(
+            "Necessary structure or dependency evidence is missing",
+        )),
+        Some(Availability::NotImplemented) => Err(Error::unsupported(
+            ErrorCode::SCHEMA_NOT_IMPLEMENTED,
+            "This structure action is not implemented for the selected driver",
+        )),
+        _ => Err(schema::unsupported()),
+    }
+}
+
+fn check_batch_shape(steps: &[PreviewStep]) -> Result<()> {
+    let [first, rest @ ..] = steps else {
+        return Ok(());
+    };
+    if rest.is_empty() {
+        return Ok(());
+    }
+    if steps
+        .iter()
+        .any(|step| matches!(step.step.change.action, Action::RenameTable { .. }))
+    {
+        return Err(blocked("A table rename requires its own plan"));
+    }
+    let is_drop = |step: &PreviewStep| matches!(step.step.change.action, Action::DropTable { .. });
+    if steps.iter().any(is_drop) {
+        if !steps.iter().all(is_drop) {
+            return Err(blocked("A table drop batch can only contain table drops"));
+        }
+        if rest.iter().any(|step| {
+            step.step.target.catalog != first.step.target.catalog
+                || step.step.target.schema != first.step.target.schema
+        }) {
+            return Err(blocked("A table drop batch must have one exact namespace"));
+        }
+    }
+    Ok(())
 }
 
 fn atomicity(syntax: &sqarvo_driver_api::ddl::Syntax) -> Atomicity {
@@ -979,16 +1081,54 @@ async fn run_batch(
     journal.store(persisted).await
 }
 
+enum ReadbackCheck {
+    Current,
+    Recovery,
+    Created {
+        sequence: Option<u32>,
+        fields: Vec<(String, bool)>,
+        primary_key: Vec<String>,
+    },
+    Rename(SnapshotGuard),
+}
+
+impl ReadbackCheck {
+    fn for_plan(steps: &[Step]) -> Self {
+        let [step] = steps else { return Self::Current };
+        match &step.change.action {
+            Action::RenameTable { .. } => Self::Rename(step.guard.clone()),
+            Action::CreateTable {
+                columns,
+                primary_key,
+                ..
+            } => Self::Created {
+                sequence: step
+                    .guard
+                    .catalog_sequence
+                    .map(|sequence| sequence.wrapping_add(1)),
+                fields: columns
+                    .iter()
+                    .map(|field| (field.name.clone(), field.nullable))
+                    .collect(),
+                primary_key: primary_key.clone(),
+            },
+            _ => Self::Current,
+        }
+    }
+}
+
 async fn readback(
     lease: &SchemaLease<'_>,
     targets: &[SchemaTarget],
-    recovery: bool,
+    check: ReadbackCheck,
 ) -> Result<Vec<Evidence>> {
     let mut evidence = Vec::with_capacity(targets.len());
-    for target in targets {
+    for (index, target) in targets.iter().enumerate() {
         let snapshot = lease.snapshot(target.clone()).await?;
-        if recovery
-            && snapshot.exists
+        if matches!(
+            check,
+            ReadbackCheck::Recovery | ReadbackCheck::Created { .. }
+        ) && snapshot.exists
             && (snapshot.native_definition.is_none()
                 || snapshot.coverage.get("native_definition") != Some(&Availability::Available)
                 || snapshot.columns.is_empty())
@@ -997,10 +1137,51 @@ async fn readback(
                 "Complete native structure could not be verified for recovery",
             ));
         }
+        if let ReadbackCheck::Rename(source) = &check {
+            let matches = if index == 0 {
+                !snapshot.exists
+            } else {
+                index == 1
+                    && snapshot.exists
+                    && snapshot.object_identity.is_some()
+                    && snapshot.object_identity == source.object_identity
+                    && snapshot.catalog_sequence
+                        == source
+                            .catalog_sequence
+                            .map(|sequence| sequence.wrapping_add(1))
+            };
+            if !matches {
+                return Err(schema::stale());
+            }
+        }
+        if let ReadbackCheck::Created {
+            sequence,
+            fields,
+            primary_key,
+        } = &check
+            && (!snapshot.exists
+                || sequence.is_some_and(|sequence| {
+                    snapshot.object_identity.is_none()
+                        || snapshot.catalog_sequence != Some(sequence)
+                })
+                || (snapshot.object_identity.is_none()
+                    && (&snapshot.primary_key != primary_key
+                        || !snapshot
+                            .columns
+                            .iter()
+                            .map(|field| (&field.name, field.nullable))
+                            .eq(fields
+                                .iter()
+                                .map(|(name, nullable)| (name, Some(*nullable)))))))
+        {
+            return Err(schema::stale());
+        }
+        let identity_evidence = snapshot.identity_evidence();
         evidence.push(Evidence {
             fingerprint: snapshot.guard()?.fingerprint,
             target: snapshot.target,
             exists: snapshot.exists,
+            identity_evidence,
         });
     }
     Ok(evidence)
@@ -1093,6 +1274,8 @@ mod tests {
                 guard: SnapshotGuard {
                     fingerprint: "fixture".to_owned(),
                     concurrency: None,
+                    object_identity: None,
+                    catalog_sequence: None,
                 },
             },
         );

@@ -176,8 +176,10 @@ def wait_window(app, name_glob: str, timeout: float = 15.0):
 
 
 def find_dialog(app, name: str):
-    """AdwDialog 是窗口内 role=dialog 的后代节点，不是顶层窗口。"""
+    """Locate an in-window dialog or a native transient dialog by its title."""
     for w in windows(app):
+        if nm(w) == name and "showing" in states(w):
+            return w
         for d in query(w, role_in=("dialog", "alert"), name=name):
             if "showing" in states(d):
                 return d

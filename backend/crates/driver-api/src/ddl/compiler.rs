@@ -173,7 +173,26 @@ fn expected_alter(action: &Action, operations: &[sqlparser::ast::AlterTableOpera
                     ..
                 },
             ],
-        ) => column_def.name.value == column.name && column_def.options.is_empty(),
+        ) => {
+            use sqlparser::ast::ColumnOption;
+            !column.identity
+                && (column.nullable
+                    || column
+                        .default
+                        .as_ref()
+                        .is_some_and(|value| *value != Literal::Null))
+                && column_def.name.value == column.name
+                && column_def.options.len()
+                    == usize::from(!column.nullable) + usize::from(column.default.is_some())
+                && column_def
+                    .options
+                    .iter()
+                    .all(|option| match &option.option {
+                        ColumnOption::NotNull => !column.nullable,
+                        ColumnOption::Default(value) => column.default.is_some() && literal(value),
+                        _ => false,
+                    })
+        }
         (
             Action::DropColumn { column_name },
             [
@@ -481,7 +500,8 @@ pub fn check_inspection(
     Ok(Effect::Apply)
 }
 
-fn ordinary_definition(sql: &str, delimiter: char) -> bool {
+/// Check the native definition against the supported ordinary table shape.
+pub fn ordinary_definition(sql: &str, delimiter: char) -> bool {
     use sqlparser::ast::Statement;
     use sqlparser::dialect::{Dialect, MySqlDialect, SQLiteDialect};
     use sqlparser::parser::Parser;
@@ -499,22 +519,25 @@ fn ordinary_definition(sql: &str, delimiter: char) -> bool {
     ddl_table_shape(table)
 }
 
-fn ddl_table_shape(table: &sqlparser::ast::CreateTable) -> bool {
-    use sqlparser::ast::{ColumnOption, Expr, TableConstraint, UnaryOperator};
+fn literal(expr: &sqlparser::ast::Expr) -> bool {
+    use sqlparser::ast::{Expr, UnaryOperator, Value};
 
-    fn literal(expr: &Expr) -> bool {
-        match expr {
-            Expr::Value(_) => true,
-            Expr::Nested(value) => literal(value),
-            Expr::UnaryOp {
-                op: UnaryOperator::Plus | UnaryOperator::Minus,
-                expr,
-            } => {
-                matches!(expr.as_ref(), Expr::Value(value) if matches!(&value.value, sqlparser::ast::Value::Number(..)))
-            }
-            _ => false,
+    match expr {
+        Expr::Value(_) => true,
+        Expr::Nested(value) => literal(value),
+        Expr::UnaryOp {
+            op: UnaryOperator::Plus | UnaryOperator::Minus,
+            expr,
+        } => {
+            matches!(expr.as_ref(), Expr::Value(value) if matches!(&value.value, Value::Number(..)))
         }
+        _ => false,
     }
+}
+
+fn ddl_table_shape(table: &sqlparser::ast::CreateTable) -> bool {
+    use sqlparser::ast::{ColumnOption, TableConstraint};
+
     !table.temporary
         && !table.external
         && !table.or_replace

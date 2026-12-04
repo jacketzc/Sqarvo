@@ -366,7 +366,7 @@ pub fn stylesheet_for(dark: bool, high_contrast: bool, tier: Tier) -> String {
     };
     // 尺寸 / 字号 / 圆角 / 间距一律按档位取（`metrics.toml`），样式表里不再写死像素值。
     let m = layout::Metrics::for_tier(tier);
-    format!(
+    let mut css = format!(
         r#"
         /* 品牌三档色板：界面上**所有**强调底色只从这里取，别处不许写 hex。
            深 = 实底强调（主操作按钮）；中 = 选中态（哪一行 / 哪一个当前选中）；
@@ -1599,6 +1599,118 @@ pub fn stylesheet_for(dark: bool, high_contrast: bool, tier: Tier) -> String {
         } else {
             "transparent"
         },
+    );
+    css.push_str(&schema_dialog_css(&m, high_contrast));
+    css
+}
+
+fn schema_dialog_css(m: &layout::Metrics, high_contrast: bool) -> String {
+    let (secondary, neutral, disabled, outline) = if high_contrast {
+        (
+            "@popover_fg_color",
+            "@window_fg_color",
+            "",
+            "inset 0 0 0 1px @sqarvo_separator",
+        )
+    } else {
+        (
+            "alpha(@popover_fg_color, 0.72)",
+            "alpha(@popover_fg_color, 0.86)",
+            "opacity: 0.42;",
+            "none",
+        )
+    };
+    format!(
+        r#"
+        window.schema-dialog {{
+            background-color: @popover_bg_color;
+            color: @popover_fg_color;
+            border-radius: {corner}px;
+            font-size: {ui}px;
+        }}
+        .schema-dialog headerbar.schema-dialog-header {{
+            background: none;
+            box-shadow: none;
+            border: 0;
+            min-height: 0;
+            padding: {item_gap}px {padding}px;
+        }}
+        .schema-dialog-plan headerbar.schema-dialog-header {{
+            padding-top: {title_top}px;
+        }}
+        .schema-dialog .schema-dialog-header windowcontrols button {{
+            min-width: {button}px;
+            min-height: {button}px;
+            padding: 0;
+        }}
+        .schema-dialog .schema-dialog-title {{
+            font-size: {title}px;
+            font-weight: {weight};
+        }}
+        .schema-dialog .schema-dialog-summary {{
+            color: {secondary};
+        }}
+        .schema-dialog-plan .schema-dialog-plan-context {{ color: @popover_fg_color; }}
+        .schema-dialog-plan .schema-dialog-step-note {{ color: {secondary}; }}
+        .schema-dialog .schema-dialog-risk.warning {{ color: @warning_color; }}
+        .schema-dialog .schema-dialog-risk.error {{ color: @error_color; }}
+        .schema-dialog .schema-dialog-step-list {{
+            border: 1px solid @sqarvo_separator;
+            border-radius: {button_radius}px;
+        }}
+        .schema-dialog .schema-dialog-step {{
+            min-height: {step}px;
+            padding: 0 {item_gap}px;
+        }}
+        .schema-dialog .schema-dialog-footer {{
+            border-top: 1px solid @sqarvo_separator;
+            padding-top: {item_gap}px;
+        }}
+        .schema-dialog .schema-dialog-footer > flowboxchild {{
+            padding: 0;
+        }}
+        .schema-dialog button.schema-dialog-action {{
+            min-height: {button}px;
+            min-width: {button}px;
+            padding: 0 {item_gap}px;
+            border-radius: {button_radius}px;
+            font-size: {ui}px;
+            font-weight: {regular};
+        }}
+        .schema-dialog button.schema-dialog-action:not(.destructive-action) {{
+            border: 0;
+            box-shadow: {outline};
+            background: alpha(@popover_fg_color, 0.05);
+            color: {neutral};
+        }}
+        .schema-dialog button.schema-dialog-action:not(.destructive-action):hover:not(:disabled) {{
+            background: alpha(@popover_fg_color, 0.08);
+        }}
+        .schema-dialog button.schema-dialog-action:not(.destructive-action):active:not(:disabled) {{
+            background: alpha(@popover_fg_color, 0.14);
+        }}
+        .schema-dialog button.schema-dialog-action:not(.destructive-action):disabled {{
+            {disabled}
+        }}
+        .schema-dialog button.schema-dialog-action image {{ -gtk-icon-size: {glyph}px; }}
+        .schema-dialog .schema-dialog-sql-status {{
+            font-size: {status}px;
+            color: {secondary};
+        }}
+        "#,
+        corner = m.schema_dialog_corner_radius,
+        title = m.schema_dialog_title_size,
+        weight = m.font_weight_title,
+        regular = m.font_weight_ui,
+        ui = m.font_ui,
+        status = m.font_status,
+        padding = m.schema_dialog_content_padding,
+        item_gap = m.schema_dialog_item_gap,
+        title_top = m.gap_xs,
+        button = m.schema_dialog_button_height,
+        button_radius = m.schema_dialog_button_radius,
+        step = m.schema_dialog_step_height,
+        glyph = m.icon_box,
     )
 }
 

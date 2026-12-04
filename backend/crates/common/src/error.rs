@@ -89,6 +89,8 @@ impl ErrorCode {
     pub const SCHEMA_BLOCKED: Self = Self("schema.blocked");
     /// An unresolved structure operation blocks new dispatch.
     pub const SCHEMA_UNSETTLED: Self = Self("schema.unsettled");
+    /// The engine supports the action, but its structure workflow has no implementation.
+    pub const SCHEMA_NOT_IMPLEMENTED: Self = Self("schema.not_implemented");
     /// 请求的驱动未注册。
     pub const DRIVER_NOT_FOUND: Self = Self("driver.not_found");
     /// 会话不存在或已断开。

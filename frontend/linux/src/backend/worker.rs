@@ -2161,11 +2161,24 @@ async fn worker_loop(
                     }
                     Command::ReadSchema { read, mut reply } => {
                         static LIMIT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+                        let refusal = |key| {
+                            let message = crate::l10n::t(key).to_owned();
+                            if matches!(read, super::schema::Read::Apply(_)) {
+                                Ok(super::schema::Response::ApplyRejected(
+                                    super::schema::SettlementError::Rejected(message),
+                                ))
+                            } else {
+                                Err(message)
+                            }
+                        };
                         let Ok(permit) = LIMIT.try_acquire() else {
-                            let _ = reply.send(Err(crate::l10n::t("table_design.read_busy").to_owned()));
+                            let _ = reply.send(refusal("table_design.read_busy"));
                             continue;
                         };
-                        let Some(active) = session.as_ref() else { continue };
+                        let Some(active) = session.as_ref() else {
+                            let _ = reply.send(refusal("table_design.disconnected"));
+                            continue;
+                        };
                         if let super::schema::Read::Snapshot { tab_id, request } = &read
                             && !tabs.get(tab_id).is_some_and(|tab| tab.is_ready() && tab.session_id == request.session_id)
                         {

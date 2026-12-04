@@ -35,6 +35,7 @@ fn schema_contract_is_additive_and_apply_has_no_sql_field() {
             "InspectRecovery",
             "ResolveRecovery",
             "GetFieldCapabilities",
+            "PrepareSave",
         ]
     );
     assert!(
@@ -47,18 +48,14 @@ fn schema_contract_is_additive_and_apply_has_no_sql_field() {
         service.method[2].output_type(),
         ".sqarvo.services.v1.SchemaOperation"
     );
-
-    let snapshot = file
+    let prepare = file
         .message_type
         .iter()
-        .find(|msg| msg.name() == "ReadSnapshotResponse")
+        .find(|message| message.name() == "PrepareSaveRequest")
         .unwrap();
-    let capabilities = snapshot.field.last().unwrap();
-    assert_eq!(capabilities.number(), 14);
-    assert_eq!(
-        capabilities.type_name(),
-        ".sqarvo.services.v1.SchemaFieldCapabilities"
-    );
+    assert_eq!(prepare.field.len(), 1);
+    assert_eq!(prepare.field[0].name(), "session_id");
+
     let local_structure = file
         .message_type
         .iter()
@@ -109,4 +106,47 @@ fn schema_contract_is_additive_and_apply_has_no_sql_field() {
         connect.field[2].type_name(),
         ".sqarvo.services.v1.SchemaSessionBinding"
     );
+}
+
+#[test]
+fn identity_observation_is_optional_and_additive() {
+    let descriptor = FileDescriptorSet::decode(
+        include_bytes!(concat!(env!("OUT_DIR"), "/sqarvo-descriptor.bin")).as_slice(),
+    )
+    .unwrap();
+    let file = descriptor
+        .file
+        .iter()
+        .find(|file| file.name() == "services/v1/schema.proto")
+        .unwrap();
+    let snapshot = file
+        .message_type
+        .iter()
+        .find(|msg| msg.name() == "ReadSnapshotResponse")
+        .unwrap();
+    let capabilities = snapshot
+        .field
+        .iter()
+        .find(|f| f.name() == "field_capabilities")
+        .unwrap();
+    assert_eq!(capabilities.number(), 14);
+    assert_eq!(
+        capabilities.type_name(),
+        ".sqarvo.services.v1.SchemaFieldCapabilities"
+    );
+    let recovery = file
+        .message_type
+        .iter()
+        .find(|m| m.name() == "SchemaRecoveryEvidence")
+        .unwrap();
+    for (message, number) in [(snapshot, 15), (recovery, 4)] {
+        let evidence = message
+            .field
+            .iter()
+            .find(|field| field.name() == "identity_evidence")
+            .unwrap();
+        assert_eq!(evidence.number(), number);
+        assert!(evidence.proto3_optional());
+        assert_eq!(evidence.r#type(), Type::String);
+    }
 }

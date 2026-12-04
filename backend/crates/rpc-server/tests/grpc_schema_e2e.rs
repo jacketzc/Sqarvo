@@ -456,8 +456,123 @@ async fn sqlite_schema_auth_preview_apply_and_atomicity() {
         &client.apply(&session, &wrong).await.unwrap_err(),
         "schema.stale",
     );
+    native
+        .execute("INSERT INTO committed VALUES (23)", [])
+        .unwrap();
+    let original = client.snapshot(&session, "main", "committed").await;
+    let rename = client
+        .preview(
+            &session,
+            &id(),
+            vec![p::SchemaDraftStep {
+                snapshot_id: original.snapshot_id,
+                action: Some(p::schema_draft_step::Action::RenameTable("renamed".into())),
+            }],
+        )
+        .await;
+    assert!(client.snapshot(&session, "main", "committed").await.exists);
+    let renamed = client.apply(&session, &rename).await.unwrap();
+    assert_eq!(renamed.state, p::SchemaOperationState::Succeeded as i32);
+    assert_eq!(
+        renamed.affected_targets,
+        [target("main", "committed"), target("main", "renamed")]
+    );
+    assert!(!renamed.readback[0].exists);
+    let proof = &renamed.readback[1];
+    assert!(proof.identity_evidence.is_some());
+    let actual = client.snapshot(&session, "main", "renamed").await;
+    assert_eq!(actual.identity_evidence, proof.identity_evidence);
+    assert_eq!(actual.fingerprint, proof.fingerprint);
+    let ddl = actual.native_definition.unwrap();
+    native.execute_batch("DROP TABLE renamed").unwrap();
+    native.execute_batch(&ddl).unwrap();
+    let replacement = client.snapshot(&session, "main", "renamed").await;
+    assert_eq!(replacement.fingerprint, proof.fingerprint);
+    assert_ne!(replacement.identity_evidence, proof.identity_evidence);
 
     drop(client);
+    stop.send(()).unwrap();
+    worker.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn sqlite_batch_drop_has_exact_targets_and_rejects_stale_members() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("batch.sqlite");
+    let native = rusqlite::Connection::open(&path).unwrap();
+    native
+        .execute_batch(
+            "CREATE TABLE one (id INTEGER);
+         CREATE TABLE two (id INTEGER);
+         CREATE TABLE omitted (id INTEGER);
+         INSERT INTO one VALUES (1);
+         INSERT INTO omitted VALUES (9);",
+        )
+        .unwrap();
+    let (client, stop, worker) = sqlite_service(dir.path()).await;
+    let profile = client
+        .profile(
+            "Batch fixture",
+            p::ConnectionParams {
+                driver_id: "sqlite".into(),
+                host: path.display().to_string(),
+                ..Default::default()
+            },
+        )
+        .await;
+    let session = client.session(&profile).await;
+    let make_preview = || async {
+        let mut steps = Vec::new();
+        for name in ["one", "two"] {
+            let snapshot = client.snapshot(&session, "main", name).await;
+            steps.push(p::SchemaDraftStep {
+                snapshot_id: snapshot.snapshot_id,
+                action: Some(p::schema_draft_step::Action::DropTable(
+                    p::SchemaDropTable {},
+                )),
+            });
+        }
+        client.preview(&session, &id(), steps).await
+    };
+    let exists = |name| {
+        native
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name=?1 AND type='table')",
+                [name],
+                |row| row.get::<_, bool>(0),
+            )
+            .unwrap()
+    };
+    let preview = make_preview().await;
+    assert_eq!(preview.atomicity, p::SchemaAtomicity::Transactional as i32);
+    assert_eq!(
+        preview
+            .steps
+            .iter()
+            .map(|step| step.target.as_ref().unwrap().name.as_str())
+            .collect::<Vec<_>>(),
+        ["one", "two"]
+    );
+    assert!(exists("one") && exists("two") && exists("omitted"));
+    native
+        .execute_batch("ALTER TABLE two ADD COLUMN external_change TEXT")
+        .unwrap();
+    let receipt = client.apply(&session, &preview).await.unwrap();
+    assert_eq!(receipt.state, p::SchemaOperationState::Failed as i32);
+    assert!(exists("one") && exists("two") && exists("omitted"));
+
+    let current = make_preview().await;
+    let receipt = client.apply(&session, &current).await.unwrap();
+    assert_eq!(receipt.state, p::SchemaOperationState::Succeeded as i32);
+    assert_eq!(receipt.readback.len(), 2);
+    assert!(receipt.readback.iter().all(|proof| !proof.exists));
+    assert!(!exists("one") && !exists("two") && exists("omitted"));
+    assert_eq!(
+        native
+            .query_row("SELECT id FROM omitted", [], |row| row.get::<_, i64>(0))
+            .unwrap(),
+        9
+    );
     stop.send(()).unwrap();
     worker.await.unwrap().unwrap();
 }
@@ -695,6 +810,21 @@ async fn mariadb_real_partial_loss_and_process_restart_recovery() {
     let recovered_id = records[0].operation_id.clone();
     assert_eq!(recovered_id, lost.operation_id);
 
+    // Saving from an alias or a revised profile cannot implicitly release old work.
+    for session in [&other, &rebound] {
+        assert_code(
+            &client
+                .schema()
+                .prepare_save(p::PrepareSaveRequest {
+                    session_id: session.clone(),
+                })
+                .await
+                .unwrap_err(),
+            "schema.unsettled",
+        );
+    }
+    assert_eq!(pending(&client, &rebound).await.len(), 1);
+
     let absent = client.snapshot(&other, "s26_schema_rpc", "s26_after").await;
     let blocked = client.preview(&other, &id(), vec![create(&absent)]).await;
     assert_code(
@@ -724,6 +854,21 @@ async fn mariadb_real_partial_loss_and_process_restart_recovery() {
         "schema.blocked",
     );
     resolve.confirmed = true;
+    let refreshed = client
+        .schema()
+        .inspect_recovery(get(&rebound, &recovered_id))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_code(
+        &client
+            .schema()
+            .resolve_recovery(resolve.clone())
+            .await
+            .unwrap_err(),
+        "schema.stale",
+    );
+    resolve.recovery_token = refreshed.recovery_token;
     sql(
         &client,
         &external,

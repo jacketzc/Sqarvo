@@ -162,7 +162,7 @@ python3 tests/integration/mcp_mariadb_terminal_proxy.py --ddl --upstream-port 55
 ```
 
 代理运行期间在独立终端执行。测试关闭并重新启动专用伴生进程，复用本次测试的私有本地数据目录。
-回执代理只丢弃合成表 `ddl_ack_unknown` 的成功应答。
+S26 重启用例由回执代理丢弃合成表 `ddl_ack_unknown` 的建表成功应答。
 
 ```sh
 SQARVO_SCHEMA_TEST_BACKEND="$PWD/backend/target/debug/sqarvo-backend" \
@@ -170,3 +170,20 @@ SQARVO_SCHEMA_TEST_BACKEND="$PWD/backend/target/debug/sqarvo-backend" \
   cargo test --locked --manifest-path backend/Cargo.toml -p sqarvo-rpc-server \
   --test grpc_schema_e2e mariadb_real_partial_loss_and_process_restart_recovery -- --ignored
 ```
+
+### S29 现存表 DDL
+
+在专用 MariaDB 11.8.6 实例运行驱动验证。测试通过回环使用该测试实例的本地管理员准备
+合成库、表和权限，并用独立连接回读结构和行数据。测试环境需要允许该合成管理员无密码连接。
+不要与同时创建用户视图、触发器、例程或事件的测试共享实例。
+
+```sh
+SQARVO_S29_MARIADB_PORT=55326 cargo test --locked --manifest-path backend/Cargo.toml \
+  -p sqarvo-driver-mariadb --test schema_existing
+SQARVO_S29_MARIADB_PORT=55326 SQARVO_S29_MARIADB_PROXY_PORT=55327 \
+  cargo test --locked --manifest-path backend/Cargo.toml -p sqarvo-driver-mariadb \
+  --test schema_existing lost_existing_table_ddl_acknowledgment_reports_unknown -- --ignored
+```
+
+第二条命令复用上文的 `--ddl` 代理，丢弃合成表 `s29_alter_ack_unknown` 的
+`ALTER TABLE` 成功应答，验证同一操作不被重放并独立读取新增字段。

@@ -4,7 +4,12 @@ The test instance listens on loopback port 53387. Point the test DSN at port 533
 Only the terminal command names and connection closure are logged.
 
 With --ddl, forward from loopback 53431 to 53429 and close the socket
-after the server acknowledges the synthetic ddl_ack_unknown CREATE TABLE.
+after the server acknowledges one of the synthetic CREATE TABLE or ALTER TABLE
+commands selected below.
+
+For ddl_readback_failure the proxy forwards the real CREATE acknowledgment
+before closing the session. The client can observe the commit but cannot read
+back the new structure over that session.
 """
 
 import argparse
@@ -53,9 +58,17 @@ async def relay(incoming, client):
                     if b'`ddl_ack_unknown`' in payload:
                         held = 'DDL'
                         print('forwarded DDL', flush=True)
+                    elif b'`s29_recovery`.`ddl_readback_failure`' in payload:
+                        held = 'DDL_READBACK'
+                        print('forwarded synthetic CREATE before readback loss', flush=True)
                     elif b'`ddl_cancel_inflight`' in payload:
                         held = 'DDL_CANCEL'
                         print('forwarded cancellable DDL', flush=True)
+                elif payload.startswith(
+                    b'\x03ALTER TABLE `s29_schema_driver`.`s29_alter_ack_unknown` ADD COLUMN '
+                ):
+                    held = 'DDL'
+                    print('forwarded synthetic ALTER DDL', flush=True)
             elif payload in (b'\x03COMMIT', b'\x03ROLLBACK'):
                 held = payload[1:].decode()
                 print(f'forwarded {held}', flush=True)
@@ -74,6 +87,13 @@ async def relay(incoming, client):
                     print(f'case {case}: withheld {held} reply packet', flush=True)
                     continue
                 assert payload[0] == 0, f'{held} did not receive server OK'
+                if held == 'DDL_READBACK':
+                    client.write(header + payload)
+                    await client.drain()
+                    print('forwarded CREATE server OK before closing the structure session', flush=True)
+                    client.close()
+                    await client.wait_closed()
+                    return
                 print(f'withheld {held} server OK', flush=True)
                 if held == 'DDL':
                     client.close()

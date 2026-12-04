@@ -1,5 +1,8 @@
 //! Local table structure edits, with an immutable SchemaService snapshot.
 
+mod submission;
+pub(crate) use submission::Submission;
+
 use super::constraints::{ConstraintEdit, Constraints};
 use super::indexes::{IndexEdit, Indexes};
 use super::options::{OptionEdit, Options};

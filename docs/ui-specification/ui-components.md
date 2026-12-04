@@ -7,7 +7,7 @@
 
 前端状态（源：[frontend/platforms.toml](../../frontend/platforms.toml)）：Linux Active、Windows Rewriting、macOS Planned。同步列仅显示 Active 平台。
 
-共 283 个组件 / 12 个功能区。同步列：`done` 已实现并按本规范核对过，
+共 288 个组件 / 12 个功能区。同步列：`done` 已实现并按本规范核对过，
 `partial` 部分实现（差异见组件明细的「平台」），`—` 未实现，`na` 该平台不做，
 `blocked` 平台能力做不到；`已清` / `待清` 只用于退役组件，是该端「代码删了 / 界面隐藏了」
 与「还留着」的清理进度（见文末「待清理」）。旧平台的实现描述仅供历史参考。
@@ -1702,6 +1702,7 @@ kind `control` · status `active` · parent `inspector.object.info`
 | `object_tree.search.remote` | 　　搜索已连接的数据库 | item | active | done |
 | `object_tree.ctx_menu.commands` | 　　公共对象命令 | item | active | done |
 | `object_tree.ctx_menu.commands.ddl` | 　　　对象 DDL 对话框 | container | active | done |
+| `object_tree.ctx_menu.commands.recovery` | 　　　结构操作恢复 | container | removed | 已清 |
 
 ### `object_tree` 对象树侧栏
 
@@ -2113,13 +2114,13 @@ kind `item` · status `active` · parent `object_tree.search`
 kind `item` · status `active` · parent `object_tree.ctx_menu`
 
 - 样式：槽位 `overlay`；尺寸 `font_ui`
-- 无障碍：可访问名「设计表 / 新建表 / 查看 DDL / 复制名称 / 复制限定名称 / 复制 DDL / 刷新」
-- 同步：Linux done（test_39_object_commands.py 验证多选和过滤后的目标、剪贴板、真实 DDL、精确刷新与事务草稿保留。s25_mariadb_objects_probe.py 验证权限拒绝保留旧剪贴板。两组用例均在 S26 候选通过定向隔离回归。 test_40_table_design.py 验证树菜单与 Objects 行菜单进入并复用同一设计标签。）
-- 实现备注：按稳定的档案、会话、库、Schema、种类和原始对象名派发。DDL 命令随能力开放，实际读取由数据库权限控制。批量复制仅使用 Objects 当前可见的已选行。限定名称按连接方言引用标识符。异步复制时验证捕获目标和最新复制动作，剪贴板超限时保留原值。设计表与新建表进入独立的本地设计工作区。只有声明表设计能力的表或 Tables 分组提供相应操作。
+- 无障碍：可访问名「设计表 / 新建表 / 查看 DDL / 复制名称 / 复制限定名称 / 复制 DDL / 重命名表 / 删除表 / 刷新」
+- 同步：Linux done（test_39_object_commands.py 验证多选、剪贴板、真实 DDL、精确刷新与事务草稿保留。test_40_table_design.py 验证共享设计标签。test_44_schema_object_commands.py 在 S29 release 隔离 runner 中验证正式计划、改名身份迁移、精确删除以及数据、SQL 结果和事务游标冲突。）
+- 实现备注：按稳定的档案、会话、库、Schema、种类和原始对象名派发。DDL 命令随能力开放，实际读取由数据库权限控制。批量复制仅使用 Objects 当前可见的已选行。限定名称按连接方言引用标识符。异步复制时验证捕获目标和最新复制动作，剪贴板超限时保留原值。设计表与新建表进入独立的本地设计工作区。只有声明表设计能力的表或 Tables 分组提供相应操作。重命名通过小型桌面模态输入目标名称。删除仅使用当前仍可见且明确选择的同一命名空间表集合。两者均用宽屏只读计划核对服务端确切目标，默认取消。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| click | 对象身份仍有效；查看 DDL 或复制 DDL 需要单一对象及读取能力 | 复制真实名称或 DDL，打开只读 DDL 对话框，或刷新该范围的 Objects、已展开树分类和相关 Inspector。实际权限拒绝保留原有剪贴板。表设计命令打开或复用独立设计标签。 | `src/object_commands.rs::Commands::execute` |
+| click | 对象身份仍有效；查看 DDL 或复制 DDL 需要单一对象及读取能力 | 复制真实名称或 DDL，打开只读 DDL 对话框，或刷新该范围的 Objects、已展开树分类和相关 Inspector。实际权限拒绝保留原有剪贴板。表设计命令打开或复用独立设计标签。表改名与删除先展示完整计划，再校验草稿、结构身份、事务和游标。明确确认后派发。成功自动刷新，失败或无法继续时显示原因。 | `src/object_commands.rs::Commands::execute` |
 
 ### `object_tree.ctx_menu.commands.ddl` 对象 DDL 对话框
 
@@ -2133,6 +2134,12 @@ kind `container` · status `active` · parent `object_tree.ctx_menu.commands`
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
 | load | 从树或 Objects 明确请求查看单个对象的 DDL | 在只读面板显示真实数据库定义；显示加载、无内容或读取失败，过期回执不展示。 | `src/object_commands.rs::Commands::view_ddl` |
+
+### `object_tree.ctx_menu.commands.recovery` 结构操作恢复
+
+kind `container` · status `removed` · parent `object_tree.ctx_menu.commands` · → `table_design.save`
+
+- 同步：Linux removed（test_44_schema_object_commands.py 验证更多菜单已移除独立入口。）
 
 ## Objects 固定页（`objects_page`）
 
@@ -2193,8 +2200,8 @@ kind `container` · status `active` · parent `objects_page`
 - 无障碍：可访问名「对象操作」
 - 图标：`objects.create`
 - 原生控件：gtk:GtkBox
-- 同步：Linux done（test_15_refresh_regressions.py::test_objects_filter_at_each_density_in_narrow_workspace，页首无重复标题，工具栏、刷新与列显隐可达。S26 隔离 test_objects_reentry_reuses_list_and_f5_refreshes_external_ddl 复核实际列表刷新。 S27 隔离验证表作用域进入新建，设计和数据标签共存。）
-- 实现备注：左侧从高频动作进入新建表、刷新和更多操作，右侧是列显隐和对象检索。弹性留白吸收宽度变化，检索框可在首选宽度与最小宽度间收缩。动作使用查询工具栏的中性按钮表面，图文间距和圆角沿用同一套度量。支持表设计的表作用域显示新建表。更多菜单沿用公共设计表命令。重命名和删除等待正式提交确认。
+- 同步：Linux done（test_15_refresh_regressions.py 验证工具栏、刷新与列显隐。S27 隔离验证表作用域进入新建。test_44_schema_object_commands.py 验证结构结算和更多菜单。）
+- 实现备注：左侧从高频动作进入新建表、刷新和更多操作，右侧是列显隐和对象检索。弹性留白吸收宽度变化，检索框可在首选宽度与最小宽度间收缩。动作使用查询工具栏的中性按钮表面，图文间距和圆角沿用同一套度量。支持表设计的表作用域显示新建表。更多菜单沿用公共对象命令，提供表重命名和删除。
 
 ### `objects_page.toolbar.new_table` 新建表
 
@@ -2231,11 +2238,11 @@ kind `control` · status `active` · parent `objects_page.toolbar`
 - 无障碍：可访问名「更多对象操作」
 - 图标：`workspace.more`
 - 原生控件：gtk:GtkMenuButton
-- 同步：Linux done（test_15_refresh_regressions.py::test_objects_filter_at_each_density_in_narrow_workspace，选中对象后实际打开更多菜单，出现复制名称，Esc 收起。）
+- 同步：Linux done（test_15_refresh_regressions.py 验证选中对象后出现复制名称。S29 release 隔离 test_44_schema_object_commands.py 与 s29_mariadb_recovery_probe.py 验证范围内无选中对象也能进入恢复并读取真实记录。）
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| click | 浏览范围内存在可见选中的对象 | 原生紧凑菜单呈现当前选择的公共命令。选择、检索、范围或代次变化使旧命令失效。 | `src/tabs.rs::ObjectsPage::install_toolbar` |
+| click | 存在有效浏览范围 | 原生紧凑菜单呈现当前选择的公共命令和范围命令。支持结构会话的表范围可发现该档案未结算操作。选择、检索、范围或代次变化使旧命令失效。 | `src/tabs.rs::ObjectsPage::install_toolbar` |
 
 ### `objects_page.filter` Objects 检索框
 
@@ -2316,11 +2323,11 @@ kind `container` · status `active` · parent `objects_page.table.row`
 
 - 无障碍：可访问名「对象菜单」
 - 原生控件：gtk:GtkPopoverMenu
-- 同步：Linux done（test_15_refresh_regressions.py::test_objects_sorted_visible_row_selection_and_inspector，右键维持已选集合且只呈现多选适用命令；test_39_object_commands.py::test_tree_and_objects_share_read_commands，复制当前可见目标并拒绝旧菜单。）
+- 同步：Linux done（test_15_refresh_regressions.py 验证右键维持已选集合。test_39_object_commands.py 验证只对当前可见目标执行命令。S29 release 隔离 test_44_schema_object_commands.py 验证过滤后删除计划排除隐藏对象，独立实库回读显示其它表保留。）
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| right_click | 可见对象行 | 右键未选中对象时改为单选，右键已选对象保留选择。菜单呈现公共命令。单选按驱动、对象类型和权限开放打开、查看 DDL、复制名称、限定名称及 DDL；多选按当前可见对象集合开放名称与限定名称复制。刷新使用捕获的范围与分类。 | `src/tabs.rs::ObjectsPage::open_row_menu` |
+| right_click | 可见对象行 | 右键未选中对象时改为单选，右键已选对象保留选择。菜单呈现公共命令。单选可查看 DDL、复制名称或对表计划改名。删除计划只接收当前可见且选中的表，每步列出准确目标。刷新使用捕获的范围与分类。 | `src/tabs.rs::ObjectsPage::open_row_menu` |
 
 ### `objects_page.table.row.menu.open` 打开
 
@@ -3381,7 +3388,7 @@ kind `control` · status `active` · parent `status_bar.row2`
 
 ## 表结构设计器（`table_design`）
 
-独立工作区中的本地表结构草稿，使用 SchemaService 快照与驱动能力。
+独立工作区中的表结构草稿、服务端 SQL 计划、确认与真实结算。
 
 | 组件 | 名称 | kind | 状态 | Linux |
 |---|---|---|---|---|
@@ -3394,6 +3401,10 @@ kind `control` · status `active` · parent `status_bar.row2`
 | `table_design.indexes` | 　索引 | container | active | done |
 | `table_design.constraints` | 　约束 | container | active | done |
 | `table_design.options` | 　选项 | container | active | done |
+| `table_design.plan` | 　结构变更计划 | container | active | done |
+| `table_design.save` | 　保存结构 | control | active | done |
+| `table_design.settlement` | 　结构操作结算 | container | active | done |
+| `table_design.recovery` | 　无法确认结构变更结果 | container | removed | 已清 |
 
 ### `table_design` 表结构设计器
 
@@ -3411,8 +3422,8 @@ kind `container` · status `active` · parent `table_design`
 - 无障碍：可访问名「表结构设计器」
 - 图标：`objects.design`
 - 原生控件：gtk:GtkBox
-- 同步：Linux done（test_40_table_design.py 验证已有表名称可聚焦且拒绝键盘修改、窄工作区新建名称可编辑，以及关闭保护和视图变更后的草稿。test_43_design_chrome.py 验证键鼠互斥导航、名称焦点内文本撤销、跨页 Ctrl+Z、切回原工作区的底栏，以及零额外业务 RPC。test_41_design_workspace_lease.py 复验租约保护。）
-- 实现备注：表名称行随工作区宽度调整，按 workspace-model.md §3 分配名称框与库或 Schema 名的空间。名称框在名称行内垂直居中，沿用数据表字段输入的中性填充与焦点反馈。可编辑名称使用主题前景，已有表等名称只读状态可聚焦和选取文字。已有表与数据浏览身份独立。重复设计同一档案、库、Schema 和原名时复用标签。新建使用独立草稿身份。已有表通过统一租约建立用途受限的结构会话；纯新建草稿借现有浏览会话读取驱动能力。关闭在途标签仍等待释放回执。保留原始结构快照。档案修订、浏览会话更换或断开时保留草稿并标示失效。迟到响应校验归属。标题、脏标、邻近标签回退、窗口退出和 Inspector 复用工作区逻辑。状态与子页导航同行。依次排列独立的字段、索引、约束和选项按钮，字段默认选中。键鼠可切换子页，保留各页选中项及共享草稿。设计焦点中的 Ctrl+Z 撤销上次本地草稿操作，文本焦点使用原生撤销。设计页使用各列表的局部操作行；数据、SQL、Objects 的底栏归各自页面。全局状态栏保留。数据库可提交能力单独由驱动和结构服务判定。任意子页的本地修改受标签和窗口关闭保护。
+- 同步：Linux done（test_40_table_design.py 验证已有表名称可聚焦且拒绝键盘修改、窄工作区新建名称可编辑，以及关闭保护和视图变更后的草稿。test_43_design_chrome.py 验证键鼠互斥导航、名称焦点内文本撤销、跨页 Ctrl+Z、切回原工作区的底栏，以及零额外业务 RPC。test_41_design_workspace_lease.py 复验租约保护。test_44_schema_designer.py 验证实际新建后的正式标签和只读名称，以及外部结构变更后的草稿保留。）
+- 实现备注：表名称行随工作区宽度调整，按 workspace-model.md §3 分配名称框与库或 Schema 名的空间。名称框在名称行内垂直居中，沿用数据表字段输入的中性填充与焦点反馈。可编辑名称使用主题前景，已有表等名称只读状态可聚焦和选取文字。已有表与数据浏览身份独立。重复设计同一档案、库、Schema 和原名时复用标签。新建使用独立草稿身份。已有表通过统一租约建立用途受限的结构会话；纯新建草稿借现有浏览会话读取驱动能力。关闭在途标签仍等待释放回执。保留原始结构快照。档案修订、浏览会话更换或断开时保留草稿并标示失效。迟到响应校验归属。标题、脏标、邻近标签回退、窗口退出和 Inspector 复用工作区逻辑。状态与子页导航同行。依次排列独立的字段、索引、约束和选项按钮，字段默认选中。键鼠可切换子页，保留各页选中项及共享草稿。设计焦点中的 Ctrl+Z 撤销上次本地草稿操作，文本焦点使用原生撤销。设计页使用各列表的局部操作行；数据、SQL、Objects 的底栏归各自页面。全局状态栏保留。数据库可提交能力单独由驱动和结构服务判定。任意子页的本地修改受标签和窗口关闭保护。四个子页与原有表名称框继续使用同一草稿。状态行提供预览 SQL 与保存结构动作。新建草稿首次预览时申请正常结构租约，计入实际会话额度。提交成功后回读 SchemaService 结构作为下一版可信基线。新建草稿只有在确认目标和回读之后才转换为正式设计身份。已提交但回读未确认时提供重新回读动作。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
@@ -3499,6 +3510,54 @@ kind `container` · status `active` · parent `table_design`
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
 | key Enter | 连接声明表备注编辑能力，且表选项覆盖充分 | 更新本地备注，统一撤销恢复原值。折叠原生属性保留当前草稿。 | `src/table_design/options.rs::OptionsPage` |
+
+### `table_design.plan` 结构变更计划
+
+kind `container` · status `active` · parent `table_design`
+
+- 样式：尺寸 `schema_dialog_plan_width`、`schema_dialog_plan_height`、`schema_dialog_parent_margin`、`schema_dialog_content_padding`、`schema_dialog_title_size`、`gap_xs`、`schema_dialog_item_gap`、`schema_dialog_step_height`、`schema_dialog_steps_max_height`、`schema_dialog_sql_min_height`、`schema_dialog_sql_status_height`、`schema_dialog_button_height`、`schema_dialog_button_radius`
+- 无障碍：可访问名「结构变更计划 / 变更详情 / SQL 预览 / 计划 SQL / 查找 / 复制 SQL / 复制到新建查询 / 取消 / 确认执行」
+- 图标：`schema.preview.find`
+- 原生控件：gtk:GtkWindow / GtkExpander / GtkScrolledWindow / GtkSourceView
+- 同步：Linux done（隔离 runner 的 test_44_schema_designer.py 验证三档深浅、长限定名、驱动与步数、长 Unicode SQL、预览专用状态、折叠、只读拒绝粘贴、完整复制、查找与 Escape、默认 Enter 取消、独立查询草稿与预览零写入。test_44_schema_object_commands.py 核对批量计划摘要的确切可见目标。）
+- 实现备注：预览使用 SchemaService PreviewPlan。确认前数据库结构保持未修改。使用公共 SQL 编辑器的 ReadOnly 模式完整呈现服务端 SQL。相对于父窗口的原生可调整模态窗口。真实限定目标、驱动及步骤数优先同行显示，使用正常前景色并可自然换行、滚动和选择。标题、目标信息和风险说明采用 schema_dialog_item_gap。变更详情可独立滚动与折叠，辅助说明使用主题次级前景。破坏性目标始终可核对。预览工具与共享只读编辑器组成同一区域，获得正文剩余高度并独立滚动。预览专用状态行只显示方言、只读和编码。查找由编辑器局部处理，Escape 先关闭查找。底部左侧复制到新建查询，右侧取消及确认。默认动作和关闭响应为取消。确认依赖明确激活，生成的独立查询草稿只接收 SQL 文本。
+
+| 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
+|---|---|---|---|
+| click | 当前设计草稿可转换为类型化变更，保存档案和实际结构会话匹配 | 核对结构身份及原始指纹后显示可调整的只读计划。查找、折叠、选择与复制保留原 SQL 与确认授权。取消保留草稿并恢复父窗口焦点。 | `src/tabs/design/submission.rs::TabSet::request_design_plan` |
+
+### `table_design.save` 保存结构
+
+kind `control` · status `active` · parent `table_design`
+
+- 样式：尺寸 `table_top_button`、`query_toolbar_item_gap`
+- 无障碍：可访问名「保存结构」
+- 原生控件：gtk:GtkButton
+- 同步：Linux done（隔离 runner 的 test_44_schema_designer.py 验证确认后真实新建与身份转换、简单索引建立与删除、数据库数据保留、同表不支持组合与外部 DDL 导致旧计划拒绝。）
+- 实现备注：保存先检查上一笔结构操作，再自动复核当前结构并展示绑定当前草稿的实际计划。主动预览保持只读。确认后按原守卫派发。计划失效时有界地读取和重新生成，SQL、目标或风险变化需要重新确认。当前结构无法安全匹配原基线时保留草稿。成功后自动回读，更新设计器和受影响的对象信息。新建得到可靠逻辑基线后转为正式设计标签。保存成功但无法加载结构时只提供重新读取。
+
+| 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
+|---|---|---|---|
+| click | 用户确认确切计划，档案、会话、草稿修订和工作区保护均复核成功 | 按基线校验后的原计划单次派发。窗口生命周期与数据库执行结算独立，已确认效果通过实际数据库回读验证。 | `src/tabs/design/submission.rs::TabSet::confirm_design_plan` |
+
+### `table_design.settlement` 结构操作结算
+
+kind `container` · status `active` · parent `table_design`
+
+- 样式：槽位 `dialogs`；尺寸 `schema_dialog_settlement_width`、`schema_dialog_settlement_height`、`schema_dialog_section_gap`、`schema_dialog_item_gap`、`schema_dialog_step_height`
+- 无障碍：可访问名「正在保存 / 保存成功 / 保存失败 / 无法继续保存 / 重新读取结构 / 关闭」
+- 原生控件：gtk:GtkWindow / GtkListBox / AdwSpinner
+- 同步：Linux done（隔离 runner 的 test_44_schema_designer.py 和 test_44_schema_object_commands.py 覆盖真实执行及明确失败。s29_mariadb_recovery_probe.py 核对实际部分成功、丢回执、已提交后回读失败及独立数据库读回。）
+
+| 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
+|---|---|---|---|
+| load | 真实结构操作正在派发、等待回执或已结算 | 保存成功后有界回读并返回工作区。失败显示具体原因，已部分生效时自动刷新实际结构。已知保存成功但结构无法加载时允许重新读取。实际结果无法核实时保留操作及草稿保护，提示查看当前结构。 | `src/schema_settlement.rs` |
+
+### `table_design.recovery` 无法确认结构变更结果
+
+kind `container` · status `removed` · parent `table_design` · → `table_design.save`
+
+- 同步：Linux removed
 
 ## 标签条与查询标签（`tabs`）
 
@@ -4171,6 +4230,8 @@ kind `item` · status `active` · parent `workspace.mcp_management`
 | v0.2.3.4 | `data_page.toolbar.commit` | 「提交」按钮（已移除；提交由状态栏「应用」承担） | removed | 已清 | 提交入口收敛到状态栏行 1「应用（✓）」（status_bar.row1.ops.apply，与 Ctrl+S 同一路径），工具条不再放第二个提交按钮；在途取消也由状态栏「取消」承担。条目保留到三端清理完成。 |
 | v0.2.3.4 | `tabs.query.results.statements` | 语句切换控件（多语句脚本） | removed | 已清 | 整体并入消息页：逐条语句的完整 SQL + 结论行 + 耗时行写在「消息」页，结果集切换改由结果页内的下拉承担，独立控件行随之删除，避免额外一行与横向撑宽风险（维护者范围修订「确认 #2」，Issue #231） |
 | v0.2.4 | `status_bar.gutter` | 左边沟（分栏线左侧整块） | removed | 已清 | 导航搜索已移入导航侧栏，状态栏全宽。 |
+| v0.2.5 | `object_tree.ctx_menu.commands.recovery` | 结构操作恢复 | removed | 已清 | S29-R2 结构提交直接引导用户核查，退役对象菜单的独立恢复入口。 |
 | v0.2.5 | `object_tree.tree.row.field` | 列 / 索引 / 触发器行 | removed | 已清 | 表和视图保留为导航叶节点。字段详情仍从数据表列头打开。索引和触发器的分页、重试和 SQLite 触发器原文 DDL 的查看与复制迁入 Inspector 表信息；原单组刷新由显式刷新表信息承接。 |
 | v0.2.5 | `shell.menu.export_csv` | 表 → 导出 CSV | removed | 已清 | 主菜单暂时隐藏（改动确认单 #1 / #198）：导出入口收敛到表工具条「导出 ▾」与 Ctrl+Shift+E；条目保留，恢复时翻回 active |
 | v0.2.5 | `shell.toolbar.queries` | 种类入口「Queries」 | removed | 已清 | 退役打开未实现说明页的 Queries 占位入口。已有实现且目标支持时可再引入实际管理命令。 |
+| v0.2.5 | `table_design.recovery` | 无法确认结构变更结果 | removed | 已清 | S29-R3 将核查内置于保存前，前端只反馈无法继续的具体原因。 |

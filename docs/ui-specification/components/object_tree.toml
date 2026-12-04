@@ -815,25 +815,26 @@ parent = "object_tree.ctx_menu"
 display_name = "公共对象命令"
 kind = "item"
 status = "active"
-a11y.name = "设计表 / 新建表 / 查看 DDL / 复制名称 / 复制限定名称 / 复制 DDL / 刷新"
+a11y.name = "设计表 / 新建表 / 查看 DDL / 复制名称 / 复制限定名称 / 复制 DDL / 重命名表 / 删除表 / 刷新"
 style.slot = "overlay"
 style.metrics = ["font_ui"]
 impl_notes = [
   "按稳定的档案、会话、库、Schema、种类和原始对象名派发。DDL 命令随能力开放，实际读取由数据库权限控制。",
   "批量复制仅使用 Objects 当前可见的已选行。限定名称按连接方言引用标识符。异步复制时验证捕获目标和最新复制动作，剪贴板超限时保留原值。",
-  "设计表与新建表进入独立的本地设计工作区。只有声明表设计能力的表或 Tables 分组提供相应操作。"
+  "设计表与新建表进入独立的本地设计工作区。只有声明表设计能力的表或 Tables 分组提供相应操作。",
+  "重命名通过小型桌面模态输入目标名称。删除仅使用当前仍可见且明确选择的同一命名空间表集合。两者均用宽屏只读计划核对服务端确切目标，默认取消。"
 ]
 
 [[component.interaction]]
 trigger = "click"
 precondition = "对象身份仍有效；查看 DDL 或复制 DDL 需要单一对象及读取能力"
-result = "复制真实名称或 DDL，打开只读 DDL 对话框，或刷新该范围的 Objects、已展开树分类和相关 Inspector。实际权限拒绝保留原有剪贴板。表设计命令打开或复用独立设计标签。"
+result = "复制真实名称或 DDL，打开只读 DDL 对话框，或刷新该范围的 Objects、已展开树分类和相关 Inspector。实际权限拒绝保留原有剪贴板。表设计命令打开或复用独立设计标签。表改名与删除先展示完整计划，再校验草稿、结构身份、事务和游标。明确确认后派发。成功自动刷新，失败或无法继续时显示原因。"
 source = "src/object_commands.rs::Commands::execute"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "0ac2a714206c"
-evidence = "test_39_object_commands.py 验证多选和过滤后的目标、剪贴板、真实 DDL、精确刷新与事务草稿保留。s25_mariadb_objects_probe.py 验证权限拒绝保留旧剪贴板。两组用例均在 S26 候选通过定向隔离回归。 test_40_table_design.py 验证树菜单与 Objects 行菜单进入并复用同一设计标签。"
+spec_hash = "7cf1de03c15a"
+evidence = "test_39_object_commands.py 验证多选、剪贴板、真实 DDL、精确刷新与事务草稿保留。test_40_table_design.py 验证共享设计标签。test_44_schema_object_commands.py 在 S29 release 隔离 runner 中验证正式计划、改名身份迁移、精确删除以及数据、SQL 结果和事务游标冲突。"
 
 [[component]]
 id = "object_tree.ctx_menu.commands.ddl"
@@ -856,3 +857,17 @@ source = "src/object_commands.rs::Commands::view_ddl"
 state = "done"
 spec_hash = "a79c831d877a"
 evidence = "test_39_object_commands.py 验证 SQLite DDL 原文，s25_mariadb_objects_probe.py 验证 MariaDB 受限账号查看 DDL 的真实拒绝。"
+
+[[component]]
+id = "object_tree.ctx_menu.commands.recovery"
+parent = "object_tree.ctx_menu.commands"
+display_name = "结构操作恢复"
+kind = "container"
+status = "removed"
+removed_in = "v0.2.5"
+removed_reason = "S29-R2 结构提交直接引导用户核查，退役对象菜单的独立恢复入口。"
+superseded_by = "table_design.save"
+
+[component.sync.linux]
+state = "removed"
+evidence = "test_44_schema_object_commands.py 验证更多菜单已移除独立入口。"

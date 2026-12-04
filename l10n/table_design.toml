@@ -1035,3 +1035,461 @@ key = "table_design.workspace_status"
 zh = "结构设计 · 本地草稿"
 en = "Table Design · Local Draft"
 status = "done"
+
+[[entry]]
+key = "table_design.preview"
+zh = "预览 SQL"
+en = "Preview SQL"
+status = "done"
+
+[[entry]]
+key = "table_design.save"
+zh = "保存结构"
+en = "Save Structure"
+status = "done"
+
+[[entry]]
+key = "table_design.plan_title"
+zh = "结构变更计划"
+en = "Structure Change Plan"
+status = "done"
+
+[[entry]]
+key = "table_design.plan_sql"
+zh = "计划 SQL"
+en = "Plan SQL"
+status = "done"
+
+[[entry]]
+key = "table_design.plan_cancel"
+zh = "取消"
+en = "Cancel"
+status = "done"
+
+[[entry]]
+key = "table_design.plan_copy"
+zh = "复制到新建查询"
+en = "Copy to New Query"
+status = "done"
+
+[[entry]]
+key = "table_design.plan_apply"
+zh = "确认执行"
+en = "Confirm Execution"
+status = "done"
+
+[[entry]]
+key = "table_design.atomic"
+zh = "这些步骤在同一数据库事务中提交。失败时会核查回滚结果。"
+en = "These steps commit in one database transaction. Rollback is verified on failure."
+status = "done"
+
+[[entry]]
+key = "table_design.implicit_commit"
+zh = "DDL 每步隐式提交。后续步骤失败时，已提交的步骤仍然生效。"
+en = "Each DDL step commits implicitly. Earlier commits remain effective if a later step fails."
+status = "done"
+
+[[entry]]
+key = "table_design.plan_dependencies"
+zh = "依赖对象：{objects}"
+en = "Dependencies: {objects}"
+status = "done"
+
+[[entry]]
+key = "table_design.risk_additive"
+zh = "新增"
+en = "Additive"
+status = "done"
+
+[[entry]]
+key = "table_design.risk_structural"
+zh = "结构变更"
+en = "Structural"
+status = "done"
+
+[[entry]]
+key = "table_design.risk_destructive"
+zh = "破坏性变更"
+en = "Destructive"
+status = "done"
+
+[[entry]]
+key = "table_design.plan_stale"
+zh = "结构计划已失效。请核对当前结构后重新保存并确认新计划。"
+en = "This plan is no longer valid. Check the current structure, then save and confirm a new plan."
+status = "done"
+
+[[entry]]
+key = "table_design.plan_unsettled"
+zh = "有一项结构变更尚未确认结果。请先核查并刷新结构。"
+en = "A structure change is still unverified. Check and refresh the structure before continuing."
+status = "done"
+
+[[entry]]
+key = "table_design.plan_permission"
+zh = "当前数据库账号没有所需的结构变更权限。"
+en = "The current database account lacks the required structure privileges."
+status = "done"
+
+[[entry]]
+key = "table_design.plan_unsupported"
+zh = "当前版本尚未开放这项结构操作。已保留草稿。"
+en = "This structure operation is not implemented in this version. The draft is preserved."
+status = "done"
+
+[[entry]]
+key = "table_design.engine_unsupported"
+zh = "当前数据库引擎不支持这项结构操作。已保留草稿。"
+en = "The current database engine does not support this operation. The draft is preserved."
+status = "done"
+
+[[entry]]
+key = "table_design.plan_evidence"
+zh = "无法确认安全执行所需的结构、依赖或会话状态。"
+en = "The required structure, dependency, or session evidence could not be verified."
+status = "done"
+
+[[entry]]
+key = "table_design.draft_missing_name"
+zh = "请先输入有效的表名称。"
+en = "Enter a valid table name."
+status = "done"
+
+[[entry]]
+key = "table_design.draft_missing_columns"
+zh = "请先为新表添加字段。"
+en = "Add a field to the new table first."
+status = "done"
+
+[[entry]]
+key = "table_design.draft_unsupported"
+zh = "提交无法完整保留当前草稿中的属性。已保留草稿。"
+en = "The current draft includes properties that cannot be submitted faithfully. The draft is preserved."
+status = "done"
+
+[[entry]]
+key = "table_design.draft_combination"
+zh = "当前版本只支持对同一个表提交一项变更。已保留草稿。"
+en = "This version supports one change per table in each submission. The draft is preserved."
+status = "done"
+
+[[entry]]
+key = "table_design.draft_invalid_input"
+zh = "请先修正当前未完成的字段或表名称输入。"
+en = "Correct the pending field or table name input first."
+status = "done"
+
+[[entry]]
+key = "table_design.no_changes"
+zh = "没有可预览的草稿改动。"
+en = "There are no draft changes to preview."
+status = "done"
+
+[[entry]]
+key = "table_design.plan_working"
+zh = "正在读取结构或生成计划…"
+en = "Reading structure or generating a plan…"
+status = "done"
+
+[[entry]]
+key = "table_design.applying"
+zh = "正在保存"
+en = "Saving"
+status = "done"
+
+[[entry]]
+key = "table_design.waiting_receipt"
+zh = "正在保存并刷新当前表结构。"
+en = "Saving and refreshing the current table structure."
+status = "done"
+
+[[entry]]
+key = "table_design.operation_succeeded"
+zh = "保存成功"
+en = "Saved"
+status = "done"
+
+[[entry]]
+key = "table_design.committed_readback_failed"
+zh = "保存成功，暂时无法加载结构。"
+en = "Saved. The structure could not be loaded yet."
+status = "done"
+
+[[entry]]
+key = "table_design.retry_readback"
+zh = "重新读取结构"
+en = "Read Structure Again"
+status = "done"
+
+[[entry]]
+key = "table_design.operation_failed"
+zh = "结构变更失败。已保留草稿。"
+en = "The structure change failed. The draft is preserved."
+status = "done"
+
+[[entry]]
+key = "table_design.operation_rolled_back"
+zh = "结构变更失败，数据库已确认回滚。"
+en = "The structure change failed and the database confirmed rollback."
+status = "done"
+
+[[entry]]
+key = "table_design.operation_partial"
+zh = "结构变更部分成功，部分变更已生效。请刷新结构后核对剩余变更。"
+en = "Some structure changes took effect. Refresh the structure, then check the remaining changes."
+status = "done"
+
+[[entry]]
+key = "table_design.refresh_structure"
+zh = "刷新结构"
+en = "Refresh Structure"
+status = "done"
+
+[[entry]]
+key = "table_design.recovery_required"
+zh = "无法确认结构变更结果。请点击保存结构以核查当前表结构。"
+en = "The result is unverified. Click Save Structure to check the current table structure."
+status = "done"
+
+[[entry]]
+key = "table_design.current_structure_title"
+zh = "当前数据库表结构"
+en = "Current Database Table Structure"
+status = "done"
+
+[[entry]]
+key = "table_design.current_structure_observed"
+zh = "已读取当前表结构。原草稿仍保留，可根据当前结构重新设计。"
+en = "The current structure has been read. Your original draft is preserved. Use the current structure when designing the next change."
+status = "done"
+
+[[entry]]
+key = "table_design.current_structure_missing"
+zh = "当前数据库中没有这张表。"
+en = "This table is absent from the current database."
+status = "done"
+
+[[entry]]
+key = "table_design.current_structure_unavailable"
+zh = "已找到当前表，但数据库没有返回可显示的结构定义。"
+en = "The table exists, but the database did not return a structure definition to display."
+status = "done"
+
+[[entry]]
+key = "table_design.operation_locked"
+zh = "数据库正在被其他操作占用。请结束相关操作后重试。"
+en = "The database is busy with another operation. Wait for it to finish before retrying."
+status = "done"
+
+[[entry]]
+key = "table_design.operation_unverified"
+zh = "结构变更结算未确认。操作编号：{id}。请先核查恢复，勿重试提交。"
+en = "Structure change settlement is unverified. Operation ID: {id}. Review recovery before any new submission."
+status = "done"
+
+[[entry]]
+key = "table_design.step_confirmed"
+zh = "已确认"
+en = "Confirmed"
+status = "done"
+
+[[entry]]
+key = "table_design.step_rejected"
+zh = "已拒绝"
+en = "Rejected"
+status = "done"
+
+[[entry]]
+key = "table_design.step_rolled_back"
+zh = "已回滚"
+en = "Rolled Back"
+status = "done"
+
+[[entry]]
+key = "table_design.step_not_run"
+zh = "未派发"
+en = "Not Dispatched"
+status = "done"
+
+[[entry]]
+key = "table_design.step_unverified"
+zh = "未确认"
+en = "Unverified"
+status = "done"
+
+[[entry]]
+key = "table_design.target_exists"
+zh = "目标名称已经存在。已保留新建草稿。"
+en = "The target name already exists. The new table draft is preserved."
+status = "done"
+
+[[entry]]
+key = "table_design.impact_add"
+zh = "新增结构。"
+en = "Adds structure."
+status = "done"
+
+[[entry]]
+key = "table_design.impact_remove"
+zh = "将移除目标结构及其存储的数据。"
+en = "Removes the target structure and its stored data."
+status = "done"
+
+[[entry]]
+key = "table_design.impact_change"
+zh = "将变更标识符或索引。"
+en = "Changes identifiers or indexes."
+status = "done"
+
+[[entry]]
+key = "table_design.plan_no_dependencies"
+zh = "计划未报告依赖对象。"
+en = "The plan reported no dependencies."
+status = "done"
+
+[[entry]]
+key = "table_design.operation_affected"
+zh = "受影响对象：{objects}"
+en = "Affected objects: {objects}"
+status = "done"
+
+[[entry]]
+key = "table_design.recovery_matches"
+zh = "已核查当前结构，原操作结果仍未知。当前结构与原始结构一致，可重新保存并确认新计划。"
+en = "The current structure matches the original. The prior outcome remains unknown. You can save and confirm a new plan."
+status = "done"
+
+[[entry]]
+key = "table_design.recovery_reconcile"
+zh = "原操作结果仍未知。已保留草稿，请查看当前结构后重新设计。"
+en = "The prior outcome remains unknown. Your draft is preserved. Check the current structure before making further changes."
+status = "done"
+
+
+[[entry]]
+key = "table_design.operation_recovered"
+zh = "恢复已确认。原操作 {id} 的结算仍未知。"
+en = "Recovery was confirmed. The original settlement for operation {id} remains unknown."
+status = "done"
+
+[[entry]]
+key = "table_design.operation_running"
+zh = "操作 {id} 仍在执行，尚无最终结算。"
+en = "Operation {id} is still running and has no final settlement."
+status = "done"
+
+[[entry]]
+key = "table_design.plan_step_count"
+zh = "{count} 项变更"
+en = "{count} changes"
+en_one = "{count} change"
+status = "done"
+
+[[entry]]
+key = "table_design.plan_steps"
+zh = "变更详情"
+en = "Change Details"
+status = "done"
+
+[[entry]]
+key = "table_design.plan_sql_caption"
+zh = "SQL 预览"
+en = "SQL Preview"
+status = "done"
+
+[[entry]]
+key = "table_design.plan_copy_sql"
+zh = "复制 SQL"
+en = "Copy SQL"
+status = "done"
+
+[[entry]]
+key = "table_design.plan_transaction"
+zh = "事务执行"
+en = "Transactional Execution"
+status = "done"
+
+[[entry]]
+key = "table_design.plan_implicit_title"
+zh = "DDL 隐式提交"
+en = "Implicit DDL Commits"
+status = "done"
+
+[[entry]]
+key = "table_design.plan_add_column"
+zh = "添加字段"
+en = "Add Column"
+status = "done"
+
+[[entry]]
+key = "table_design.plan_drop_column"
+zh = "删除字段"
+en = "Drop Column"
+status = "done"
+
+[[entry]]
+key = "table_design.plan_rename_column"
+zh = "重命名字段"
+en = "Rename Column"
+status = "done"
+
+[[entry]]
+key = "table_design.plan_rename_table"
+zh = "重命名表"
+en = "Rename Table"
+status = "done"
+
+[[entry]]
+key = "table_design.plan_drop_table"
+zh = "删除表"
+en = "Drop Table"
+status = "done"
+
+[[entry]]
+key = "table_design.plan_create_index"
+zh = "创建索引"
+en = "Create Index"
+status = "done"
+
+[[entry]]
+key = "table_design.plan_drop_index"
+zh = "删除索引"
+en = "Drop Index"
+status = "done"
+
+[[entry]]
+key = "table_design.save_failed"
+zh = "保存失败"
+en = "Could not save"
+status = "done"
+
+[[entry]]
+key = "table_design.save_blocked"
+zh = "无法继续保存"
+en = "Cannot continue saving"
+status = "done"
+
+[[entry]]
+key = "table_design.save_result_unavailable"
+zh = "连接中断，无法核实这次保存是否生效。请查看数据库当前结构。"
+en = "The connection was interrupted before this save could be verified. Check the current database structure."
+status = "done"
+
+[[entry]]
+key = "table_design.save_previous_connection"
+zh = "无法核实之前的结构变更。请使用原连接，或检查连接设置后再保存。"
+en = "The earlier structure change could not be verified. Use the original connection or check its settings before saving."
+status = "done"
+
+[[entry]]
+key = "table_design.saved_structure_unavailable"
+zh = "保存成功，暂时无法加载结构。请重新读取结构。"
+en = "Saved. The structure could not be loaded yet. Read the structure again."
+status = "done"
+
+[[entry]]
+key = "table_design.save_partial"
+zh = "部分变更已生效。请查看当前结构，再编辑剩余变更。"
+en = "Some changes took effect. Review the current structure before editing the remaining changes."
+status = "done"

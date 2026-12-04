@@ -67,6 +67,7 @@ mod objects_filter_layout;
 mod objects_grid;
 mod objects_toolbar;
 mod presentation;
+mod schema_commands;
 mod strip_input;
 mod strip_menu;
 
@@ -1451,7 +1452,7 @@ impl ObjectsPage {
         self.toolbar.set_availability(
             has_scope,
             self.loading.get(),
-            !self.selected_refs.borrow().is_empty(),
+            new_supported || !self.selected_refs.borrow().is_empty(),
         );
     }
 
@@ -1940,6 +1941,8 @@ pub struct TabSet {
     backend_ready: Cell<bool>,
     // Entries survive page detachment until the worker confirms release.
     session_slots: RefCell<HashMap<String, (u32, TabSessionState)>>,
+    schema_opening: RefCell<HashMap<String, schema_commands::Opening>>,
+    schema_applying: Cell<bool>,
     backend_pid: Cell<u32>,
     close_requests: RefCell<HashMap<String, u64>>,
     tabs: RefCell<Vec<Rc<TabHandle>>>,
@@ -2040,6 +2043,8 @@ impl TabSet {
             plus: plus.clone(),
             backend_ready: Cell::new(true),
             session_slots: RefCell::new(HashMap::new()),
+            schema_opening: RefCell::new(HashMap::new()),
+            schema_applying: Cell::new(false),
             backend_pid: Cell::new(0),
             close_requests: RefCell::new(HashMap::new()),
             tabs: RefCell::new(Vec::new()),
@@ -2237,7 +2242,7 @@ impl TabSet {
             .map(|(_, state)| *state)
             .or_else(|| {
                 let tab = self.by_id(tab_id)?;
-                tab.kind.has_session().then(|| {
+                (tab.kind.has_session() || tab.current_design_resource().is_some()).then(|| {
                     if tab.bound_connection().is_empty() {
                         TabSessionState::Unbound
                     } else {
@@ -2365,7 +2370,7 @@ impl TabSet {
                 }
                 TabPin::Table { entry }
             }
-            TabKind::Design { resource, existing } => self.design_pin(&tab, resource, *existing),
+            TabKind::Design { resource, .. } => self.design_pin(&tab, resource),
             TabKind::Query { .. } => {
                 let name = tab.catalog.truth().filter(|name| !name.is_empty());
                 TabPin::QueryCatalog {
@@ -4207,6 +4212,9 @@ impl TabSet {
 
     /// 标签会话已建立：表标签接着打开表，查询标签允许执行。
     pub fn on_session(self: &Rc<Self>, opened: &TabSessionOpened, attempt: u64) {
+        if self.deliver_schema_session(&opened.tab_id, attempt, Ok(opened.session_id.clone())) {
+            return;
+        }
         let Some(tab) = self.by_id(&opened.tab_id) else {
             eprintln!(
                 "[tabs] 会话已建立但标签已关闭：{}",
@@ -4781,6 +4789,9 @@ impl TabSet {
 
     /// 标签会话建立失败：保留标签（用户可关闭或重试），但把原因写在页面上。
     pub fn on_session_failed(self: &Rc<Self>, tab_id: &str, attempt: u64, failure: &TableFailure) {
+        if self.deliver_schema_session(tab_id, attempt, Err(failure.message())) {
+            return;
+        }
         let Some(tab) = self.by_id(tab_id) else {
             return;
         };
@@ -4849,7 +4860,7 @@ impl TabSet {
             self.fill_connection_picker(tab_id);
         }
         if let Some(design) = tab.design.as_ref() {
-            design.page.failed(&failure.message());
+            design.session_failed(&failure.message());
         }
         self.publish_tab_tooltip(&tab);
         self.refresh_current();
@@ -4869,6 +4880,9 @@ impl TabSet {
         attempt: u64,
         error: String,
     ) {
+        if self.schema_release_uncertain(tab_id, attempt, &error) {
+            return;
+        }
         if self
             .by_id(tab_id)
             .is_some_and(|tab| tab.session_attempt.get() == Some(attempt))
@@ -5011,6 +5025,7 @@ impl TabSet {
     }
 
     pub fn mark_disconnected(self: &Rc<Self>, reason: &str) {
+        self.schema_opening.borrow_mut().clear();
         for (pid, state) in self.session_slots.borrow_mut().values_mut() {
             if *pid == self.backend_pid.get() {
                 *state = TabSessionState::Closing;
@@ -5114,6 +5129,12 @@ impl TabSet {
             self.view.close_page_finish(page, false);
             return glib::Propagation::Stop;
         };
+        if tab.schema_design_busy() {
+            self.view.close_page_finish(page, false);
+            self.close_batch_result(&tab.id, false);
+            (self.context.command_feedback)(crate::l10n::t("table_design.applying"));
+            return glib::Propagation::Stop;
+        }
         if tab.sql.as_ref().is_some_and(|sql| sql.write_busy()) {
             self.view.close_page_finish(page, false);
             self.close_batch_result(&tab.id, false);

@@ -3421,6 +3421,14 @@ impl SqlPage {
                 .is_some_and(|edit| edit.pending() > 0 || edit.has_insert())
     }
 
+    pub(crate) fn schema_edit_target(&self) -> Option<ObjectRef> {
+        self.results.edit().map(|edit| edit.object.clone())
+    }
+
+    pub(crate) fn schema_has_cursor(&self) -> bool {
+        self.cursor_open.get() || self.has_active_query() || self.write_unconfirmed.get()
+    }
+
     /// 页面离开时释放游标（调用方随后丢弃页面）。
     pub fn close_query(&self) {
         if self.cursor_open.get() {

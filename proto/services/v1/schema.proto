@@ -13,6 +13,7 @@ service SchemaService {
   rpc InspectRecovery(GetOperationRequest) returns (InspectRecoveryResponse);
   rpc ResolveRecovery(ResolveRecoveryRequest) returns (SchemaOperation);
   rpc GetFieldCapabilities(GetFieldCapabilitiesRequest) returns (SchemaFieldCapabilities);
+  rpc PrepareSave(PrepareSaveRequest) returns (PrepareSaveResponse);
 }
 
 message SchemaSessionBinding {
@@ -117,6 +118,8 @@ message ReadSnapshotResponse {
   map<string, SchemaAvailability> actions = 13;
   // Controls available for local drafts. Independent of executable DDL actions.
   SchemaFieldCapabilities field_capabilities = 14;
+  // Opaque native object observation, independent of the structural fingerprint.
+  optional string identity_evidence = 15;
 }
 
 enum SchemaType {
@@ -310,6 +313,7 @@ message SchemaRecoveryEvidence {
   SchemaTarget target = 1;
   bool exists = 2;
   string fingerprint = 3;
+  optional string identity_evidence = 4;
 }
 
 message InspectRecoveryResponse {
@@ -323,4 +327,13 @@ message ResolveRecoveryRequest {
   string operation_id = 2;
   string recovery_token = 3;
   bool confirmed = 4;
+}
+
+// Checks prior work before a new Save. This RPC never executes DDL or authorizes a plan.
+message PrepareSaveRequest {
+  string session_id = 1;
+}
+
+message PrepareSaveResponse {
+  SchemaOperation reconciled = 1;
 }

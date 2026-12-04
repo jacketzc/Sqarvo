@@ -354,6 +354,47 @@ pub(super) enum IndexEdit {
 }
 
 impl Indexes {
+    pub(super) fn plan_changes(
+        &self,
+        draft: &Draft,
+        original: &Self,
+    ) -> Result<Vec<crate::proto::services::v1::schema_draft_step::Action>, DraftError> {
+        use crate::proto::services::v1::{SchemaCreateIndex, schema_draft_step::Action};
+        let mut actions = Vec::new();
+        for old in &original.0 {
+            if self.0.iter().all(|index| index != old) {
+                if !old.available_for_edit(draft) {
+                    return Err(DraftError::ReadOnly);
+                }
+                actions.push(Action::DropIndex(old.name.clone()));
+            }
+        }
+        for index in &self.0 {
+            if original.0.iter().any(|old| old == index) {
+                continue;
+            }
+            let columns = index
+                .parts
+                .iter()
+                .map(|part| {
+                    if part.direction != Some(Direction::Ascending) || part.collation.is_some() {
+                        return Err(DraftError::Invalid);
+                    }
+                    part.field
+                        .and_then(|id| draft.field(id))
+                        .map(|field| field.name.clone())
+                        .ok_or(DraftError::Invalid)
+                })
+                .collect::<Result<_, _>>()?;
+            actions.push(Action::CreateIndex(SchemaCreateIndex {
+                name: index.name.clone(),
+                columns,
+                unique: index.unique.ok_or(DraftError::Invalid)?,
+            }));
+        }
+        Ok(actions)
+    }
+
     pub(super) fn from_snapshot(
         snapshot: &ReadSnapshotResponse,
         resolve_field: &dyn Fn(&str) -> Option<FieldId>,

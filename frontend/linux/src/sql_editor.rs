@@ -52,10 +52,20 @@ pub(crate) struct SqlEditor {
     programmatic_load: Rc<Cell<bool>>,
     preediting: Rc<Cell<bool>>,
     requires_space_after_comment: Rc<Cell<bool>>,
+    plan_preview: bool,
 }
 
 impl SqlEditor {
     pub(crate) fn new(mode: EditorMode) -> Self {
+        Self::with_presentation(mode, false)
+    }
+
+    /// Use the shared read-only editor with the structure plan's local status row.
+    pub(crate) fn new_plan_preview() -> Self {
+        Self::with_presentation(EditorMode::ReadOnly, true)
+    }
+
+    fn with_presentation(mode: EditorMode, plan_preview: bool) -> Self {
         let editable = mode.editable();
         let buffer = sourceview5::Buffer::new(None::<&gtk::TextTagTable>);
         buffer.set_highlight_syntax(true);
@@ -109,13 +119,15 @@ impl SqlEditor {
                 move |_, text| preediting.set(!text.is_empty())
             });
         }
-        connect_editor_keys(
-            &scroll,
-            &view,
-            &options,
-            &preediting,
-            &requires_space_after_comment,
-        );
+        if !plan_preview {
+            connect_editor_keys(
+                &scroll,
+                &view,
+                &options,
+                &preediting,
+                &requires_space_after_comment,
+            );
+        }
 
         let status = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
@@ -126,27 +138,35 @@ impl SqlEditor {
         status.update_property(&[gtk::accessible::Property::Label(l10n::t(
             "tabs.query_editor_status",
         ))]);
-        if !editable {
+        if !editable && !plan_preview {
             status.append(&gtk::Label::new(Some(l10n::t(
                 "tabs.query_editor_read_only",
             ))));
         }
         let dialect = gtk::Label::new(None);
-        dialect.set_ellipsize(pango::EllipsizeMode::End);
+        if plan_preview {
+            dialect.set_wrap(true);
+            dialect.set_wrap_mode(pango::WrapMode::WordChar);
+        } else {
+            dialect.set_ellipsize(pango::EllipsizeMode::End);
+        }
         status.append(&dialect);
 
-        let position = gtk::Label::new(None);
-        connect_caret_status(&buffer, &position);
-        status.append(&position);
+        if plan_preview {
+            status.add_css_class("schema-dialog-sql-status");
+            status.append(&gtk::Label::new(Some(l10n::t(
+                "tabs.query_editor_read_only",
+            ))));
+        } else {
+            let position = gtk::Label::new(None);
+            connect_caret_status(&buffer, &position);
+            status.append(&position);
+        }
 
         let status_details = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         status_details.set_hexpand(true);
         status_details.set_halign(gtk::Align::End);
         status_details.set_valign(gtk::Align::Center);
-        let indentation = l10n::tf(
-            "tabs.query_editor_spaces",
-            &[("width", INDENT_WIDTH.to_string())],
-        );
         let charset = sourceview5::Encoding::utf8().charset();
         let encoding_description = l10n::tf(
             "tabs.query_editor_encoding",
@@ -154,13 +174,19 @@ impl SqlEditor {
         );
         let encoding = gtk::Label::new(Some(&charset));
         encoding.set_tooltip_text(Some(&encoding_description));
-        let indent = gtk::Label::new(Some(&indentation));
-        indent.set_ellipsize(pango::EllipsizeMode::End);
-        indent.set_tooltip_text(Some(&indentation));
-        status_details.append(&indent);
+        if !plan_preview {
+            let indentation = l10n::tf(
+                "tabs.query_editor_spaces",
+                &[("width", INDENT_WIDTH.to_string())],
+            );
+            let indent = gtk::Label::new(Some(&indentation));
+            indent.set_ellipsize(pango::EllipsizeMode::End);
+            indent.set_tooltip_text(Some(&indentation));
+            status_details.append(&indent);
+        }
         status_details.append(&encoding);
         status.append(&status_details);
-        if mode != EditorMode::Query {
+        if !plan_preview && mode != EditorMode::Query {
             status.append(&options);
         }
 
@@ -185,6 +211,7 @@ impl SqlEditor {
             programmatic_load,
             preediting,
             requires_space_after_comment,
+            plan_preview,
         };
         editor.set_dialect(None);
         editor.reapply_metrics();
@@ -281,14 +308,32 @@ impl SqlEditor {
         self.view.set_right_margin(gap(Gap::Md));
         self.view.set_top_margin(gap(Gap::Sm));
         self.view.set_bottom_margin(gap(Gap::Sm));
+        let metrics = Metrics::for_tier(current_tier());
         self.status.set_size_request(
             -1,
-            Metrics::for_tier(current_tier()).query_editor_status_height,
+            if self.plan_preview {
+                metrics.schema_dialog_sql_status_height
+            } else {
+                metrics.query_editor_status_height
+            },
         );
         self.status.set_margin_start(gap(Gap::Md));
         self.status.set_margin_end(gap(Gap::Md));
         self.status.set_spacing(gap(Gap::Sm));
         self.status_details.set_spacing(gap(Gap::Sm));
+    }
+
+    pub(crate) fn connect_preview_toolbar(&self, find: &gtk::Button, copy: &gtk::Button) {
+        self.connect_toolbar_panel(find, panel::Mode::Find);
+        let view = self.view.downgrade();
+        copy.connect_clicked(move |_| {
+            let Some(view) = view.upgrade() else {
+                return;
+            };
+            let buffer = view.buffer();
+            let (start, end) = buffer.selection_bounds().unwrap_or_else(|| buffer.bounds());
+            view.clipboard().set_text(&buffer.text(&start, &end, true));
+        });
     }
 
     pub(crate) fn qa_panel_dimensions(&self) -> String {

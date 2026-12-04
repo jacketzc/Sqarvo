@@ -104,7 +104,7 @@ impl ObjectsToolbar {
         self.more_icon.set_pixel_size(metrics.icon_box);
     }
 
-    pub(super) fn set_availability(&self, has_scope: bool, loading: bool, selected: bool) {
+    pub(super) fn set_availability(&self, has_scope: bool, loading: bool, has_commands: bool) {
         let no_scope = l10n::t("objects_page.toolbar_no_scope");
         self.refresh.set_sensitive(has_scope && !loading);
         self.refresh.set_tooltip_text(Some(if !has_scope {
@@ -114,10 +114,10 @@ impl ObjectsToolbar {
         } else {
             Command::Refresh.label()
         }));
-        self.more.set_sensitive(has_scope && selected);
+        self.more.set_sensitive(has_scope && has_commands);
         self.more.set_tooltip_text(Some(if !has_scope {
             no_scope
-        } else if !selected {
+        } else if !has_commands {
             l10n::t("objects_page.toolbar_no_selection")
         } else {
             l10n::t("objects_page.toolbar_more")

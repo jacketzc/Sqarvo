@@ -5530,6 +5530,16 @@ impl DataPage {
         }
     }
 
+    pub(crate) fn schema_has_pending_edits(&self) -> bool {
+        self.pending_change_count() > 0
+            || self.has_active_edit()
+            || self.write_outcome_unknown.get()
+    }
+
+    pub(crate) fn schema_has_activity(&self) -> bool {
+        self.badge.borrow().can_rollback() || self.operation_in_flight() || self.loading_page.get()
+    }
+
     /// Apply is available only for a new submission of confirmed local changes.
     fn commit_available(&self) -> bool {
         !self.operation_in_flight()

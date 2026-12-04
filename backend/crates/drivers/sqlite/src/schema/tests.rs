@@ -369,6 +369,62 @@ async fn supported_typed_actions_change_the_real_database_in_order() {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn native_add_backfills_literal_and_rename_preserves_table_evidence() {
+    let (_directory, observer, session) = fixture(
+        "CREATE TABLE t(id INTEGER PRIMARY KEY); INSERT INTO t VALUES (21);",
+        false,
+    )
+    .await;
+    let marker = session.schema_recovery_marker().await.unwrap();
+    let add = plan(
+        &session,
+        "t",
+        Action::AddColumn {
+            column: Column {
+                nullable: false,
+                ..column("extra", Some(Literal::Text("existing ' row".into())))
+            },
+        },
+    )
+    .await;
+    assert!(!has_column(&observer, "t", "extra"));
+    let applied = session
+        .schema_apply(vec![add], marker.clone())
+        .await
+        .unwrap();
+    assert_eq!(applied.outcome, Outcome::Succeeded);
+
+    let rename = plan(
+        &session,
+        "t",
+        Action::RenameTable {
+            new_table: "renamed".into(),
+        },
+    )
+    .await;
+    let before = rename.guard.clone();
+    let applied = session.schema_apply(vec![rename], marker).await.unwrap();
+    assert_eq!(applied.outcome, Outcome::Succeeded);
+    let renamed = session.schema_snapshot(target("renamed")).await.unwrap();
+    assert!(before.object_identity.is_some());
+    assert_eq!(renamed.object_identity, before.object_identity);
+    assert_eq!(
+        renamed.catalog_sequence,
+        before
+            .catalog_sequence
+            .map(|sequence| sequence.wrapping_add(1))
+    );
+    assert!(!has_table(&observer, "t"));
+    let row: (i64, String) = observer
+        .query_row("SELECT id, extra FROM renamed", [], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
+        .unwrap();
+    assert_eq!(row, (21, "existing ' row".into()));
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn sqlite_rolls_back_a_successful_statement_after_native_rejection() {
     let (_directory, observer, session) = fixture(
         "CREATE TABLE t(value TEXT); INSERT INTO t VALUES ('dupe'), ('dupe');",

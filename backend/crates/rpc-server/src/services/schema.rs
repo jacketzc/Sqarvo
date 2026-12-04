@@ -56,6 +56,21 @@ fn uuid(value: &str) -> Result<Uuid, Status> {
 
 #[tonic::async_trait]
 impl pb::schema_service_server::SchemaService for SchemaServiceImpl {
+    async fn prepare_save(
+        &self,
+        request: Request<pb::PrepareSaveRequest>,
+    ) -> Result<Response<pb::PrepareSaveResponse>, Status> {
+        let session = self.session(&request.into_inner().session_id).await?;
+        let reconciled = self
+            .engine
+            .prepare_save(&session)
+            .await
+            .map_err(to_status)?;
+        Ok(Response::new(pb::PrepareSaveResponse {
+            reconciled: reconciled.map(operation),
+        }))
+    }
+
     async fn get_field_capabilities(
         &self,
         request: Request<pb::GetFieldCapabilitiesRequest>,
@@ -80,15 +95,22 @@ impl pb::schema_service_server::SchemaService for SchemaServiceImpl {
             .await
             .map_err(to_status)?;
         let capabilities = session.schema_field_capabilities().map(|mut caps| {
+            let permission_only = snapshot
+                .actions
+                .values()
+                .any(|value| *value == model::Availability::PermissionDenied)
+                && !snapshot.actions.values().any(|value| {
+                    matches!(
+                        value,
+                        model::Availability::Available | model::Availability::Unknown
+                    )
+                });
             caps.read_only |= !snapshot.exists
                 || snapshot.target.kind != model::SchemaKind::Table
                 || snapshot.coverage.get("columns") != Some(&model::Availability::Available)
                 || snapshot.coverage.get("native_definition")
                     != Some(&model::Availability::Available)
-                || snapshot
-                    .actions
-                    .values()
-                    .any(|value| *value == model::Availability::PermissionDenied)
+                || permission_only
                 || snapshot
                     .coverage
                     .get("field_editing")
@@ -316,6 +338,7 @@ fn snapshot_response(
 ) -> pb::ReadSnapshotResponse {
     pb::ReadSnapshotResponse {
         snapshot_id: id.to_string(),
+        identity_evidence: snapshot.identity_evidence(),
         field_capabilities,
         target: Some(target(snapshot.target)),
         fingerprint,
@@ -560,5 +583,6 @@ fn evidence(record: engine::Evidence) -> pb::SchemaRecoveryEvidence {
         target: Some(target(record.target)),
         exists: record.exists,
         fingerprint: record.fingerprint,
+        identity_evidence: record.identity_evidence,
     }
 }

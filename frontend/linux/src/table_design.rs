@@ -6,6 +6,7 @@ pub(crate) mod draft;
 mod grid;
 mod indexes;
 mod options;
+pub(crate) mod plan;
 mod properties;
 
 use std::cell::{Cell, RefCell};
@@ -19,7 +20,7 @@ use crate::l10n;
 use crate::layout::{self, Metrics, Tier};
 use chrome::{ActionBar, ActionButton, DesignSplit};
 use constraints::{ConstraintEdit, ConstraintPage};
-use draft::{Draft, DraftError, FieldEdit, FieldId, NAME_MAX_CHARS};
+use draft::{Draft, DraftError, FieldEdit, FieldId, NAME_MAX_CHARS, Submission};
 use grid::FieldGrid;
 use indexes::{IndexEdit, IndexPage};
 use options::{OptionEdit, OptionsPage};
@@ -123,6 +124,15 @@ pub(crate) struct TableDesignPage {
     status: gtk::Label,
     retry: gtk::Button,
     retry_action: RefCell<Option<Box<dyn Fn()>>>,
+    plan_action: RefCell<Option<Box<dyn Fn()>>>,
+    plan_buttons: [gtk::Button; 2],
+    plan_origin: Cell<Option<glib::WeakRef<gtk::Button>>>,
+    plan_message: RefCell<Option<String>>,
+    plan_pending: Cell<bool>,
+    plan_blocked: Cell<bool>,
+    retry_readback: Cell<bool>,
+    write_acknowledged: Cell<bool>,
+    revision: Cell<u64>,
     grid: FieldGrid,
     empty: gtk::Label,
     field_actions: ActionBar,
@@ -177,6 +187,13 @@ impl TableDesignPage {
             retry.set_valign(gtk::Align::Center);
             retry.set_visible(false);
             section_row.append(&retry);
+            let plan_buttons = ["table_design.preview", "table_design.save"].map(|key| {
+                let button = gtk::Button::with_label(l10n::t(key));
+                button.add_css_class("design-action");
+                button.set_valign(gtk::Align::Center);
+                section_row.append(&button);
+                button
+            });
 
             let heading = gtk::Box::new(gtk::Orientation::Horizontal, 0);
             heading.add_css_class("design-name-row");
@@ -320,6 +337,15 @@ impl TableDesignPage {
                 status,
                 retry,
                 retry_action: RefCell::new(None),
+                plan_action: RefCell::new(None),
+                plan_buttons,
+                plan_origin: Cell::new(None),
+                plan_message: RefCell::new(None),
+                plan_pending: Cell::new(false),
+                plan_blocked: Cell::new(false),
+                retry_readback: Cell::new(false),
+                write_acknowledged: Cell::new(false),
+                revision: Cell::new(0),
                 grid,
                 empty,
                 field_actions,
@@ -362,6 +388,9 @@ impl TableDesignPage {
     }
 
     pub(crate) fn dirty(&self) -> bool {
+        if self.write_acknowledged.get() {
+            return false;
+        }
         let draft = self.draft.borrow();
         draft
             .as_ref()
@@ -395,8 +424,94 @@ impl TableDesignPage {
         self.set_state(ReadState::Disconnected(message.to_owned()));
     }
 
+    pub(crate) fn set_plan_action(&self, action: impl Fn() + 'static) {
+        self.plan_action.replace(Some(Box::new(action)));
+    }
+
+    pub(crate) fn take_plan_parent(&self) -> gtk::Widget {
+        self.plan_origin
+            .take()
+            .and_then(|origin| origin.upgrade())
+            .map_or_else(|| self.root.clone().upcast(), Cast::upcast)
+    }
+
+    pub(crate) fn requested_save(&self) -> bool {
+        let origin = self.plan_origin.take();
+        let save = origin.as_ref().and_then(glib::WeakRef::upgrade).as_ref()
+            == Some(&self.plan_buttons[1]);
+        self.plan_origin.set(origin);
+        save
+    }
+
+    pub(crate) fn prepare_submission(self: &Rc<Self>) -> Result<(u64, Submission), &'static str> {
+        if !self.is_ready() || self.plan_pending.get() || self.plan_blocked.get() {
+            return Err("table_design.plan_stale");
+        }
+        self.grid.commit_inline();
+        self.commit_name();
+        if !self.properties.commit_pending()
+            || !self.options.commit_pending()
+            || self.pending_grid.get()
+            || self.name() != self.name.text()
+        {
+            return Err("table_design.draft_invalid_input");
+        }
+        let draft = self.draft.borrow();
+        let submission = draft
+            .as_ref()
+            .ok_or("table_design.plan_stale")?
+            .submission()?;
+        self.revision.set(self.revision.get().saturating_add(1));
+        Ok((self.revision.get(), submission))
+    }
+
+    pub(crate) fn revision_is(&self, revision: u64) -> bool {
+        self.is_ready() && !self.plan_blocked.get() && self.revision.get() == revision
+    }
+
+    pub(crate) fn set_plan_feedback(
+        &self,
+        message: Option<String>,
+        pending: bool,
+        blocked: bool,
+        allow_readback: bool,
+    ) {
+        self.update_plan_feedback(message, pending, blocked, allow_readback);
+    }
+
+    fn update_plan_feedback(
+        &self,
+        message: Option<String>,
+        pending: bool,
+        blocked: bool,
+        allow_readback: bool,
+    ) {
+        self.plan_message.replace(message);
+        self.plan_pending.set(pending);
+        self.plan_blocked.set(blocked);
+        self.retry_readback.set(allow_readback);
+        self.render();
+    }
+
+    pub(crate) fn install_readback(&self, draft: Draft) {
+        self.write_acknowledged.set(false);
+        self.sync_name(draft.name());
+        self.selection_override
+            .set(Some(draft.fields().first().map(|field| field.id)));
+        self.draft.replace(Some(draft));
+        self.plan_blocked.set(false);
+        self.plan_pending.set(false);
+        self.retry_readback.set(false);
+        self.revision.set(self.revision.get().saturating_add(1));
+        self.set_state(ReadState::Ready);
+    }
+
     pub(crate) fn set_retry(&self, retry: impl Fn() + 'static) {
         self.retry_action.replace(Some(Box::new(retry)));
+    }
+
+    pub(crate) fn acknowledge_saved_structure(&self) {
+        self.write_acknowledged.set(true);
     }
 
     pub(crate) fn apply_metrics(&self, _tier: Tier, metrics: &Metrics) {
@@ -406,6 +521,9 @@ impl TableDesignPage {
         self.heading.set_spacing(metrics.query_toolbar_item_gap);
         self.name.set_height_request(metrics.table_top_button);
         self.retry.set_height_request(metrics.table_top_button);
+        for button in &self.plan_buttons {
+            button.set_height_request(metrics.table_top_button);
+        }
         self.section_row
             .set_height_request(metrics.table_top_height);
         self.section_row.set_spacing(metrics.query_toolbar_item_gap);
@@ -429,7 +547,7 @@ impl TableDesignPage {
     }
 
     fn is_ready(&self) -> bool {
-        matches!(*self.read_state.borrow(), ReadState::Ready)
+        !self.plan_blocked.get() && matches!(*self.read_state.borrow(), ReadState::Ready)
     }
 
     fn set_state(&self, state: ReadState) {
@@ -447,6 +565,7 @@ impl TableDesignPage {
 
     fn pending_changed(&self) {
         if !self.syncing_name.get() && !self.rendering.get() {
+            self.note_edit();
             self.update_status();
             (self.changed)();
         }
@@ -506,7 +625,17 @@ impl TableDesignPage {
         result
     }
 
+    fn note_edit(&self) {
+        self.revision.set(self.revision.get().saturating_add(1));
+        if !self.plan_blocked.get() && !self.plan_pending.get() {
+            self.plan_message.replace(None);
+        }
+    }
+
     fn report_edit(self: &Rc<Self>, result: Result<bool, DraftError>) {
+        if matches!(result, Ok(true)) {
+            self.note_edit();
+        }
         self.edit_error
             .set(result.err().map(|error| error.message()));
         self.schedule_render();
@@ -518,6 +647,9 @@ impl TableDesignPage {
         selected: Option<FieldId>,
         action: Action,
     ) -> Option<String> {
+        if !self.is_ready() {
+            return Some(l10n::t("table_design.read_only").to_owned());
+        }
         if matches!(action, Action::Undo) {
             return (!draft.is_some_and(Draft::can_undo))
                 .then(|| l10n::t("table_design.no_undo").to_owned());
@@ -661,6 +793,18 @@ impl TableDesignPage {
             }
         });
 
+        for button in &self.plan_buttons {
+            let weak = Rc::downgrade(self);
+            button.connect_clicked(move |button| {
+                if let Some(page) = weak.upgrade()
+                    && let Some(action) = page.plan_action.borrow().as_ref()
+                {
+                    page.plan_origin.set(Some(button.downgrade()));
+                    action();
+                }
+            });
+        }
+
         let weak = Rc::downgrade(self);
         self.name.connect_changed(move |_| {
             if let Some(page) = weak.upgrade() {
@@ -789,12 +933,46 @@ impl TableDesignPage {
             }
             ReadState::Ready => None,
         };
+        let allow_readback = self.retry_readback.get();
+        self.retry.set_label(l10n::t(if allow_readback {
+            "table_design.retry_readback"
+        } else {
+            "table_design.retry"
+        }));
         self.retry.set_visible(
-            !dirty
+            !self.plan_pending.get()
                 && self.retry_action.borrow().is_some()
-                && matches!(*state, ReadState::Failed(_)),
+                && (allow_readback || (!dirty && matches!(*state, ReadState::Failed(_)))),
         );
-        let message = self.edit_error.get().or(description);
+        let draft = self.draft.borrow();
+        let writable = draft.as_ref().is_some_and(|draft| !draft.read_only());
+        drop(draft);
+        let reason = if self.plan_blocked.get() {
+            Some(l10n::t("table_design.plan_evidence"))
+        } else if self.plan_pending.get() {
+            Some(l10n::t("table_design.plan_working"))
+        } else if !matches!(*state, ReadState::Ready) {
+            description
+        } else if !dirty {
+            Some(l10n::t("table_design.no_changes"))
+        } else {
+            None
+        };
+        for button in &self.plan_buttons {
+            button.set_visible(writable);
+            button.set_sensitive(writable && reason.is_none());
+            button.set_tooltip_text(reason);
+        }
+        let plan_message = self.plan_message.borrow();
+        let message = self
+            .edit_error
+            .get()
+            .or_else(|| {
+                plan_message
+                    .as_deref()
+                    .and_then(|message| message.lines().next())
+            })
+            .or(description);
         let draft_state = l10n::t(if dirty {
             "table_design.dirty"
         } else {
@@ -807,7 +985,9 @@ impl TableDesignPage {
         }
         self.status.set_tooltip_text(Some(&format!(
             "{}\n{}",
-            self.status.text(),
+            plan_message
+                .as_deref()
+                .unwrap_or(self.status.text().as_str()),
             l10n::t("table_design.local_scope"),
         )));
     }

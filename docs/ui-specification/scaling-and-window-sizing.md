@@ -306,6 +306,17 @@ SQL 补全沿用 GtkSourceView 光标旁的原生候选弹层。表面采用主�
 `workspace-model.md` §1 的「参考窗口 1200×800」继续作为原型、截图基线与布局算术的基准，
 **不改**。改的只是「默认窗口」——它现在由 §5.2 的规则决定。
 
+### 5.6 结构管理模态窗口
+
+结构计划采用可调整的原生桌面模态窗口，三档首选 760×520、950×650、1140×780
+逻辑像素。重命名和结算分别使用 `schema_dialog_small_*` 和 `schema_dialog_settlement_*`。
+窗口请求按父窗口及当前显示器逻辑工作区收敛，边缘留白取 `schema_dialog_parent_margin`。
+计划标题上方使用 `gap_xs`。标题、目标摘要和风险说明之间使用 `schema_dialog_item_gap`。
+目标、驱动和步数优先同行，过长时自然换行。标题与底部操作保持可达。
+正文缩小时独立滚动，步骤详情可折叠。SQL 区优先使用剩余高度，
+其首选最小区和局部状态行分别取 `schema_dialog_sql_min_height` 和 `schema_dialog_sql_status_height`。
+对应交互见 [结构变更计划](components/table_design.toml)。
+
 ## 6. 显示器识别与重算
 
 ### 6.1 GTK 取值方式

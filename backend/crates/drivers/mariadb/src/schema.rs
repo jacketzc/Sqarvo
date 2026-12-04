@@ -1,4 +1,6 @@
-//! MariaDB structure reads and strict CREATE on an existing session actor.
+//! MariaDB structure reads and guarded DDL on an existing session actor.
+
+mod writes;
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -6,12 +8,11 @@ use std::time::Duration;
 use mysql_async::prelude::Queryable;
 use mysql_async::{Conn, Row, Value};
 use sqarvo_common::{Error, ErrorCode, Result};
-use sqarvo_driver_api::ddl::compiler::compile;
-use sqarvo_driver_api::ddl::{Acknowledgment, Action, Change, Inspection};
+use sqarvo_driver_api::ddl::{Change, Inspection};
 use sqarvo_driver_api::schema::{
     self, ACTIONS, Availability, DefaultValue, Dependency, Execution, IndexPart, MAX_GROUP_ITEMS,
-    MAX_SNAPSHOT_BYTES, Outcome, RecoveryMarker, SchemaColumn, SchemaConstraint, SchemaIndex,
-    SchemaKind, SchemaTarget, Snapshot, Step, StepResult, StepState,
+    MAX_SNAPSHOT_BYTES, RecoveryMarker, SchemaColumn, SchemaConstraint, SchemaIndex, SchemaKind,
+    SchemaTarget, Snapshot, Step,
 };
 
 use crate::error::{map_error, server_code};
@@ -44,8 +45,8 @@ pub(crate) async fn handle(conn: &mut Conn, request: Request) -> (Result<Reply>,
         Request::Snapshot(target) => snapshot(conn, target)
             .await
             .map(|snapshot| Reply::Snapshot(Box::new(snapshot))),
-        Request::Inspect(change) => inspect(conn, change).await.map(Reply::Inspection),
-        Request::Apply(steps, marker) => match apply(conn, steps, marker).await {
+        Request::Inspect(change) => writes::inspect(conn, change).await.map(Reply::Inspection),
+        Request::Apply(steps, marker) => match writes::apply(conn, steps, marker).await {
             Ok(applied) => return (Ok(Reply::Execution(applied.execution)), applied.retire),
             Err(error) => Err(error),
         },
@@ -272,7 +273,7 @@ impl SessionSettings {
         Ok(())
     }
 
-    fn verified_create_mode(&self) -> bool {
+    fn verified_write_mode(&self) -> bool {
         // The shared compiler emits MySQL string escapes and an explicit InnoDB option.
         let flags: Vec<_> = self.mode.split(',').collect();
         flags.contains(&"NO_ENGINE_SUBSTITUTION")
@@ -293,7 +294,7 @@ impl SessionSettings {
     }
 }
 
-async fn create_settings(
+async fn verified_write_settings(
     conn: &mut Conn,
     target: &SchemaTarget,
     settings: &SessionSettings,
@@ -314,7 +315,7 @@ async fn create_settings(
         || settings.catalog.as_deref() != Some(target.catalog.as_str())
         || settings.case != 0
         || !settings.version.starts_with("11.8.6-MariaDB")
-        || !settings.verified_create_mode()
+        || !settings.verified_write_mode()
     {
         return Ok(None);
     }
@@ -361,18 +362,9 @@ async fn create_settings(
 }
 
 async fn privilege(conn: &mut Conn, target: &SchemaTarget, action: &str) -> Result<Availability> {
-    let (account, role): (String, Option<String>) = conn
-        .query_first("SELECT CURRENT_USER(), CURRENT_ROLE()")
-        .await
-        .map_err(map)?
-        .ok_or_else(schema::unsupported)?;
-    let Some((user, host)) = account.rsplit_once('@') else {
+    let Some((grantee, role)) = current_grantee(conn).await? else {
         return Ok(Availability::Unknown);
     };
-    if user.is_empty() || [user, host].iter().any(|part| part.contains(['\'', '\\'])) {
-        return Ok(Availability::Unknown);
-    }
-    let grantee = format!("'{user}'@'{host}'");
     let has_privilege: Option<bool> = conn
         .exec_first(
             "SELECT EXISTS (
@@ -407,6 +399,21 @@ async fn privilege(conn: &mut Conn, target: &SchemaTarget, action: &str) -> Resu
     })
 }
 
+async fn current_grantee(conn: &mut Conn) -> Result<Option<(String, Option<String>)>> {
+    let (account, role): (String, Option<String>) = conn
+        .query_first("SELECT CURRENT_USER(), CURRENT_ROLE()")
+        .await
+        .map_err(map)?
+        .ok_or_else(schema::unsupported)?;
+    let Some((user, host)) = account.rsplit_once('@') else {
+        return Ok(None);
+    };
+    if user.is_empty() || [user, host].iter().any(|part| part.contains(['\'', '\\'])) {
+        return Ok(None);
+    }
+    Ok(Some((format!("'{user}'@'{host}'"), role)))
+}
+
 async fn absence(
     conn: &mut Conn,
     target: SchemaTarget,
@@ -434,8 +441,8 @@ async fn absence(
     snapshot
         .coverage
         .insert("dependencies".into(), Availability::Unknown);
-    snapshot.actions = actions();
-    let availability = match create_settings(conn, &snapshot.target, settings).await? {
+    snapshot.actions = actions(Availability::Unsupported);
+    let availability = match verified_write_settings(conn, &snapshot.target, settings).await? {
         Some(context) => {
             snapshot.concurrency = Some(context);
             privilege(conn, &snapshot.target, "CREATE").await?
@@ -447,10 +454,10 @@ async fn absence(
     Ok(snapshot)
 }
 
-fn actions() -> BTreeMap<String, Availability> {
+fn actions(availability: Availability) -> BTreeMap<String, Availability> {
     ACTIONS
         .into_iter()
-        .map(|action| (action.into(), Availability::NotImplemented))
+        .map(|action| (action.into(), availability))
         .collect()
 }
 
@@ -494,7 +501,7 @@ async fn read_snapshot(
             snapshot
                 .coverage
                 .insert("coherence".into(), Availability::Unknown);
-            snapshot.actions = actions();
+            snapshot.actions = actions(Availability::Unknown);
             return Ok(snapshot);
         }
         Definition::Present(_) => {}
@@ -504,13 +511,16 @@ async fn read_snapshot(
     conn.query_drop("START TRANSACTION READ ONLY")
         .await
         .map_err(retired)?;
-    let complete = crate::metadata::native_definition_complete(&settings.mode);
-    let result = read_locked(conn, target, complete).await;
+    let result = read_locked(conn, target, settings).await;
     conn.query_drop("ROLLBACK").await.map_err(retired)?;
     result
 }
 
-async fn read_locked(conn: &mut Conn, target: SchemaTarget, complete: bool) -> Result<Snapshot> {
+async fn read_locked(
+    conn: &mut Conn,
+    target: SchemaTarget,
+    settings: &SessionSettings,
+) -> Result<Snapshot> {
     conn.query_drop(format!(
         "SET STATEMENT lock_wait_timeout=5 FOR SELECT * FROM {} LIMIT 0",
         target_name(&target)
@@ -525,10 +535,15 @@ async fn read_locked(conn: &mut Conn, target: SchemaTarget, complete: bool) -> R
         return Err(schema::stale());
     }
 
+    let complete = crate::metadata::native_definition_complete(&settings.mode);
     let mut budget = Budget::default();
     budget.account(definition.len())?;
     let mut snapshot = Snapshot::new(target, true);
-    snapshot.actions = actions();
+    snapshot.actions = actions(if snapshot.target.kind == SchemaKind::Table {
+        Availability::Unknown
+    } else {
+        Availability::NotImplemented
+    });
     snapshot.coverage = [
         ("existence".into(), Availability::Available),
         ("coherence".into(), Availability::Available),
@@ -560,6 +575,9 @@ async fn read_locked(conn: &mut Conn, target: SchemaTarget, complete: bool) -> R
     }
     snapshot.stable_definition = Some(crate::query_edit::stable_definition(&definition));
     snapshot.native_definition = Some(definition);
+    if snapshot.target.kind == SchemaKind::Table {
+        writes::stamp_existing(conn, &mut snapshot, settings, &mut budget).await?;
+    }
     snapshot.check_budget()?;
     Ok(snapshot)
 }
@@ -716,12 +734,41 @@ async fn read_table_details(
         .options
         .get("engine")
         .is_some_and(|engine| engine == "InnoDB")
+        && let Some(id) = crate::query_edit::table_id(conn, &target.catalog, &target.name).await
     {
-        snapshot.concurrency = crate::query_edit::table_id(conn, &target.catalog, &target.name)
-            .await
-            .map(|id| id.to_string());
+        snapshot.concurrency = Some(id.to_string());
+        snapshot.object_identity = table_identity(conn, id).await?;
     }
     Ok(())
+}
+
+async fn table_identity(conn: &mut Conn, table_id: u64) -> Result<Option<String>> {
+    type Server = (Option<String>, String, String, u32, u32);
+    let server: Option<Server> = match conn
+        .query_first(
+            "SELECT @@GLOBAL.server_uid, @@GLOBAL.hostname, @@GLOBAL.datadir,
+                    @@GLOBAL.port, @@GLOBAL.server_id",
+        )
+        .await
+    {
+        Ok(server) => server,
+        Err(error) if server_code(&error) == Some(1193) => return Ok(None),
+        Err(error) => return Err(map(error)),
+    };
+    Ok(server.and_then(|(uid, host, dir, port, server_id)| {
+        let uid = uid.filter(|value| !value.is_empty())?;
+        let evidence = [
+            "mariadb-table-v1",
+            &uid,
+            &host,
+            &dir,
+            &port.to_string(),
+            &server_id.to_string(),
+            &table_id.to_string(),
+        ]
+        .join("\0");
+        Some(schema::hash(evidence.as_bytes()))
+    }))
 }
 
 async fn read_view_options(
@@ -884,150 +931,6 @@ async fn read_constraints(
         }
     }
     Ok(constraints)
-}
-
-fn strict_create(change: &Change) -> bool {
-    matches!(
-        change.action,
-        Action::CreateTable {
-            if_not_exists: false,
-            ..
-        }
-    )
-}
-
-fn destination(change: &Change) -> SchemaTarget {
-    SchemaTarget {
-        catalog: change.database.clone(),
-        schema: None,
-        kind: SchemaKind::Table,
-        name: change.table.clone(),
-    }
-}
-
-fn require_create(snapshot: &Snapshot) -> Result<()> {
-    if snapshot.exists {
-        return Err(schema::stale());
-    }
-    match snapshot.actions.get(CREATE) {
-        Some(Availability::Available) => Ok(()),
-        Some(Availability::PermissionDenied) => Err(Error::new(
-            ErrorCode::METADATA_PERMISSION_DENIED,
-            sqarvo_common::ErrorCategory::PermissionDenied,
-            "MariaDB has not granted CREATE on the target",
-        )),
-        _ => Err(schema::unsupported()),
-    }
-}
-
-async fn inspect(conn: &mut Conn, change: Change) -> Result<Inspection> {
-    if !strict_create(&change) {
-        return Err(schema::unsupported());
-    }
-    let snapshot = snapshot(conn, destination(&change)).await?;
-    require_create(&snapshot)?;
-    Ok(Inspection {
-        table: None,
-        destination_exists: false,
-        // This statement adds an independent table under native name arbitration.
-        // Database-wide views and routines that might use its name remain unknown.
-        dependencies_known: false,
-        native_additive: true,
-    })
-}
-
-struct Applied {
-    execution: Execution,
-    retire: bool,
-}
-
-async fn apply(conn: &mut Conn, steps: Vec<Step>, marker: RecoveryMarker) -> Result<Applied> {
-    const MAX_STEPS: usize = 8;
-    const MAX_PLAN_SQL: usize = 128 * 1024;
-    if steps.is_empty()
-        || steps.len() > MAX_STEPS
-        || steps.iter().map(|step| step.sql.len()).sum::<usize>() > MAX_PLAN_SQL
-    {
-        return Err(limit());
-    }
-    SessionSettings::read(conn).await?.idle()?;
-    if recovery_marker(conn).await? != marker {
-        return Err(schema::stale());
-    }
-    let previous: u64 = conn
-        .query_first("SELECT @@SESSION.lock_wait_timeout")
-        .await
-        .map_err(map)?
-        .ok_or_else(schema::unsupported)?;
-    if previous > 5 {
-        conn.query_drop("SET SESSION lock_wait_timeout=5")
-            .await
-            .map_err(retired)?;
-    }
-    let execution = execute_steps(conn, steps).await;
-    let retire = execution.outcome == Outcome::Unknown
-        || execution
-            .steps
-            .iter()
-            .any(|step| step.error.as_deref() == Some(RETIRE.as_str()))
-        || (previous > 5
-            && conn
-                .exec_drop("SET SESSION lock_wait_timeout = ?", (previous,))
-                .await
-                .is_err());
-    Ok(Applied { execution, retire })
-}
-
-async fn execute_steps(conn: &mut Conn, steps: Vec<Step>) -> Execution {
-    let count = steps.len();
-    let mut results = Vec::with_capacity(count);
-    let mut outcome = Outcome::Succeeded;
-    for step in steps {
-        let (state, error) = match check_step(conn, &step).await {
-            Err(error) => (StepState::NotRun, Some(error)),
-            Ok(()) => match crate::ddl::execute(conn, &step.sql).await {
-                Acknowledgment::Confirmed => (StepState::Confirmed, None),
-                Acknowledgment::Rejected(error) => (StepState::Rejected, Some(error)),
-                Acknowledgment::Unconfirmed(error) => (StepState::Unconfirmed, Some(error)),
-            },
-        };
-        let done = results.len();
-        results.push(StepResult {
-            state,
-            error: error.map(|error| error.code().as_str().into()),
-        });
-        if state != StepState::Confirmed {
-            outcome = match state {
-                StepState::Unconfirmed => Outcome::Unknown,
-                _ if done == 0 => Outcome::Failed,
-                _ => Outcome::Partial,
-            };
-            break;
-        }
-    }
-    results.resize_with(count, || StepResult {
-        state: StepState::NotRun,
-        error: None,
-    });
-    Execution {
-        outcome,
-        steps: results,
-    }
-}
-
-async fn check_step(conn: &mut Conn, step: &Step) -> Result<()> {
-    if !strict_create(&step.change)
-        || destination(&step.change) != step.target
-        || compile(&step.change, &crate::ddl::syntax())?.sql != step.sql
-    {
-        return Err(schema::unsupported());
-    }
-    let observed = snapshot(conn, step.target.clone()).await?;
-    require_create(&observed)?;
-    if step.guard != observed.guard()? {
-        return Err(schema::stale());
-    }
-    Ok(())
 }
 
 async fn recovery_marker(conn: &mut Conn) -> Result<RecoveryMarker> {

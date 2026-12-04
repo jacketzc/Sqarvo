@@ -1,5 +1,7 @@
 //! Table design workspace identity, leases, and read delivery.
 
+mod submission;
+
 use super::*;
 use crate::backend::schema::{Read, Response};
 use crate::l10n;
@@ -7,7 +9,11 @@ use crate::proto::services::v1::{
     GetFieldCapabilitiesRequest, ReadSnapshotRequest, SchemaObjectKind, SchemaSessionBinding,
     SchemaSessionPurpose, SchemaTarget,
 };
-use crate::table_design::{TableDesignPage, draft::Draft};
+use crate::table_design::{
+    TableDesignPage,
+    draft::{Draft, Submission},
+};
+use submission::PendingReadback;
 
 pub(super) struct DesignWorkspace {
     pub(super) page: Rc<TableDesignPage>,
@@ -15,6 +21,11 @@ pub(super) struct DesignWorkspace {
     profile_revision: u64,
     invalidated: Cell<bool>,
     read: RefCell<Option<glib::JoinHandle<()>>>,
+    committed: RefCell<Option<ResourceIdentity>>,
+    draft_id: uuid::Uuid,
+    pending_preview: RefCell<Option<(u64, Submission, bool)>>,
+    pending_readback: RefCell<Option<PendingReadback>>,
+    applying: Cell<bool>,
 }
 
 impl DesignWorkspace {
@@ -32,8 +43,21 @@ impl DesignWorkspace {
         }
     }
 
+    pub(super) fn session_failed(&self, reason: &str) {
+        if self.pending_preview.take().is_some() {
+            self.page
+                .set_plan_feedback(Some(reason.to_owned()), false, false, false);
+        } else {
+            self.page.failed(reason);
+        }
+    }
+
     pub(super) fn disconnect(&self, reason: &str) {
         self.cancel_read();
+        self.pending_preview.take();
+        if !self.applying.get() {
+            self.page.set_plan_feedback(None, false, false, false);
+        }
         self.page.disconnected(reason);
     }
 }
@@ -51,11 +75,21 @@ pub(super) fn raw_title(name: &str, existing: bool) -> String {
 impl TabHandle {
     pub(super) fn raw_title(&self) -> String {
         match (&self.kind, &self.design) {
-            (TabKind::Design { existing, .. }, Some(design)) => {
-                raw_title(&design.page.name(), *existing)
+            (TabKind::Design { .. }, Some(design)) => {
+                raw_title(&design.page.name(), design.committed.borrow().is_some())
             }
             _ => self.kind.raw_name(),
         }
+    }
+
+    pub(super) fn current_design_resource(&self) -> Option<ResourceIdentity> {
+        self.design.as_ref()?.committed.borrow().clone()
+    }
+
+    pub(super) fn schema_design_busy(&self) -> bool {
+        self.design
+            .as_ref()
+            .is_some_and(|design| design.applying.get())
     }
 
     pub(crate) fn has_unsaved_design(&self) -> bool {
@@ -77,8 +111,11 @@ impl TabSet {
         let resource = ResourceIdentity::new(profile, reference);
         if existing
             && let Some(tab) = self.tabs().into_iter().find(|tab| {
-                matches!(&tab.kind, TabKind::Design { resource: current, existing: true } if current == &resource)
-                    && tab.design.as_ref().is_some_and(|design| self.design_owner_current(&resource, design))
+                tab.current_design_resource().as_ref() == Some(&resource)
+                    && tab
+                        .design
+                        .as_ref()
+                        .is_some_and(|design| self.design_owner_current(&resource, design))
             })
         {
             self.select_page(&tab.page);
@@ -113,6 +150,7 @@ impl TabSet {
                 }
             },
         );
+        let committed = existing.then(|| resource.clone());
         let kind = TabKind::Design { resource, existing };
         let tab_page = if qa::design_layout_container() {
             self.view
@@ -136,6 +174,11 @@ impl TabSet {
                 profile_revision: revision,
                 invalidated: Cell::new(false),
                 read: RefCell::new(None),
+                committed: RefCell::new(committed),
+                draft_id: uuid::Uuid::new_v4(),
+                pending_preview: RefCell::new(None),
+                pending_readback: RefCell::new(None),
+                applying: Cell::new(false),
             }),
             session: RefCell::new(None),
             pending_open: RefCell::new(None),
@@ -160,7 +203,14 @@ impl TabSet {
             move || {
                 let Some(set) = set.upgrade() else { return };
                 let Some(tab) = set.by_id(&id) else { return };
-                if existing && tab.session().is_none() {
+                let Some(design) = tab.design.as_ref() else {
+                    return;
+                };
+                if design.pending_readback.borrow().is_some() {
+                    set.retry_design_readback(&tab);
+                    return;
+                }
+                if tab.current_design_resource().is_some() && tab.session().is_none() {
                     if set.backend_ready.get()
                         && !set.session_slots.borrow().contains_key(&id)
                         && set.reserve_session(&id).is_ok()
@@ -172,6 +222,17 @@ impl TabSet {
                     }
                 } else {
                     set.read_design(&tab);
+                }
+            }
+        });
+        page.set_plan_action({
+            let set = Rc::downgrade(self);
+            let id = id.clone();
+            move || {
+                if let Some(set) = set.upgrade()
+                    && let Some(tab) = set.by_id(&id)
+                {
+                    set.preview_design(&tab);
                 }
             }
         });
@@ -218,12 +279,7 @@ impl TabSet {
         }
     }
 
-    pub(super) fn design_pin(
-        &self,
-        tab: &TabHandle,
-        resource: &ResourceIdentity,
-        existing: bool,
-    ) -> TabPin {
+    pub(super) fn design_pin(&self, tab: &TabHandle, resource: &ResourceIdentity) -> TabPin {
         let Some(design) = tab
             .design
             .as_ref()
@@ -231,8 +287,8 @@ impl TabSet {
         else {
             return TabPin::Table { entry: None };
         };
-        if existing {
-            let mut reference = resource.object.clone();
+        if let Some(actual) = tab.current_design_resource() {
+            let mut reference = actual.object;
             reference.session_id.clone_from(&design.browse_session);
             TabPin::Table {
                 entry: Some(TableEntry {
@@ -258,19 +314,29 @@ impl TabSet {
     }
 
     pub(super) fn read_design(self: &Rc<Self>, tab: &TabHandle) {
-        let (TabKind::Design { resource, existing }, Some(design)) = (&tab.kind, &tab.design)
-        else {
+        let (TabKind::Design { resource, .. }, Some(design)) = (&tab.kind, &tab.design) else {
             return;
         };
-        if !self.design_owner_current(resource, design) || design.page.dirty() {
+        if !self.design_owner_current(resource, design) {
+            return;
+        }
+        if let Some((revision, submission, save)) = design.pending_preview.take() {
+            self.request_design_plan(tab, revision, submission, save, None);
+            return;
+        }
+        if design.pending_readback.borrow().is_some() {
+            self.read_committed_design(tab);
+            return;
+        }
+        if design.page.dirty() {
             return;
         }
         let session = tab.session();
-        let read = if *existing {
+        let read = if let Some(actual) = tab.current_design_resource() {
             let Some(session_id) = session.clone() else {
                 return;
             };
-            let reference = &resource.object;
+            let reference = &actual.object;
             Read::Snapshot {
                 tab_id: tab.id.clone(),
                 request: ReadSnapshotRequest {
@@ -319,6 +385,7 @@ impl TabSet {
                             .ready(Draft::new(String::new(), Some(capabilities)));
                     }
                     Err(error) => design.page.failed(&error),
+                    Ok(_) => design.page.failed(l10n::t("table_design.plan_evidence")),
                 }
                 set.refresh_current();
             })));

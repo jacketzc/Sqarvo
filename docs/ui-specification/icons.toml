@@ -250,6 +250,11 @@ linux = "sqarvo-phase3-format-16-symbolic"
 note = "查询格式化使用第三批正式 format symbolic 原件。Comfortable 使用 sqarvo-phase3-format-20-symbolic，Large 使用 sqarvo-phase3-format-24-symbolic。"
 
 [[icon]]
+id = "schema.preview.find"
+linux = "sqarvo-phase3-find-16-symbolic"
+note = "结构计划的只读查找使用第三批正式 Find 原件，三档分别使用 16、20 和 24 变体。"
+
+[[icon]]
 id = "workspace.more"
 linux = "sqarvo-phase3-more-16-symbolic"
 note = "S21 SQL 编辑操作 More 使用第三批正式 more symbolic 原件。Comfortable 使用 sqarvo-phase3-more-20-symbolic，Large 使用 sqarvo-phase3-more-24-symbolic。"

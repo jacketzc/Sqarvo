@@ -181,6 +181,12 @@ pub struct Snapshot {
     pub stable_definition: Option<String>,
     /// Extra native revision or object-identity evidence, separate from the fingerprint.
     pub concurrency: Option<String>,
+    /// An opaque physical-table identity that survives a native rename.
+    #[serde(default)]
+    pub object_identity: Option<String>,
+    /// Native catalog sequence advanced once by a supported rename, if available.
+    #[serde(default)]
+    pub catalog_sequence: Option<u32>,
     /// Coverage by property group.
     pub coverage: BTreeMap<String, Availability>,
     /// Per-operation write capability in this session.
@@ -214,6 +220,8 @@ impl Snapshot {
             native_definition: None,
             stable_definition: None,
             concurrency: None,
+            object_identity: None,
+            catalog_sequence: None,
             coverage: BTreeMap::new(),
             actions: BTreeMap::new(),
         }
@@ -253,6 +261,18 @@ impl Snapshot {
         Ok(())
     }
 
+    /// Produce opaque physical identity evidence for a caller retaining this observation.
+    pub fn identity_evidence(&self) -> Option<String> {
+        let identity = self.object_identity.as_deref()?;
+        let sequence = self
+            .catalog_sequence
+            .map(|sequence| sequence.to_string())
+            .unwrap_or_default();
+        Some(hash(
+            format!("schema-object-evidence-v1:{identity}:{sequence}").as_bytes(),
+        ))
+    }
+
     /// Compute the structural digest and independent concurrency evidence.
     pub fn guard(&self) -> Result<SnapshotGuard> {
         self.check_budget()?;
@@ -275,6 +295,8 @@ impl Snapshot {
         Ok(SnapshotGuard {
             fingerprint: hash(&bytes),
             concurrency: self.concurrency.clone(),
+            object_identity: self.object_identity.clone(),
+            catalog_sequence: self.catalog_sequence,
         })
     }
 }
@@ -297,6 +319,12 @@ pub struct SnapshotGuard {
     pub fingerprint: String,
     /// Additional native revision evidence.
     pub concurrency: Option<String>,
+    /// Driver-derived physical-table identity when available.
+    #[serde(default)]
+    pub object_identity: Option<String>,
+    /// Native catalog sequence when the driver can verify it.
+    #[serde(default)]
+    pub catalog_sequence: Option<u32>,
 }
 
 /// One server-compiled step. SQL and action are never accepted from a raw SQL RPC.

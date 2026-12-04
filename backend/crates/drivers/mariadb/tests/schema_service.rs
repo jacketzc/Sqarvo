@@ -170,7 +170,7 @@ fn assert_native_properties(before: &Snapshot) {
             .unwrap()
             .contains("BEFORE INSERT")
     );
-    assert_eq!(before.actions["add_column"], Availability::NotImplemented);
+    assert_eq!(before.actions["add_column"], Availability::Unknown);
 }
 
 async fn assert_suppressed_options_are_unknown(session: &dyn DriverSession, target: SchemaTarget) {

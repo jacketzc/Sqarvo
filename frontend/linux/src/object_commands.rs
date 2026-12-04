@@ -14,7 +14,10 @@ use crate::data_page::clipboard::tsv::{MAX_BYTES, MAX_FIELD, MAX_ROWS};
 use crate::ddl::{DdlPanel, LoadEpoch};
 use crate::inspector::Inspector;
 use crate::l10n;
-use crate::proto::services::v1::{ObjectKind, ObjectRef};
+use crate::proto::services::v1::{
+    ObjectKind, ObjectRef, SchemaDropTable, SchemaObjectKind, SchemaTarget,
+    schema_draft_step::Action,
+};
 use crate::tabs::TabSet;
 use crate::tree::{KindGroup, TreePanel};
 use crate::workspace_context::object_scope;
@@ -24,6 +27,8 @@ pub(crate) enum Command {
     Open,
     NewTable,
     DesignTable,
+    RenameTable,
+    DropTables,
     ViewDdl,
     CopyName,
     CopyQualifiedName,
@@ -37,6 +42,8 @@ impl Command {
             Self::Open => "object_tree.ctx_menu_open",
             Self::NewTable => "table_design.new_table",
             Self::DesignTable => "table_design.design_table",
+            Self::RenameTable => "object_tree.schema_rename_table",
+            Self::DropTables => "object_tree.schema_drop_tables",
             Self::ViewDdl => "object_tree.ctx_menu_view_ddl",
             Self::CopyName => "object_tree.ctx_menu_copy_name",
             Self::CopyQualifiedName => "object_tree.ctx_menu_copy_qualified_name",
@@ -50,6 +57,8 @@ impl Command {
             Self::Open => "open-object",
             Self::NewTable => "new-table",
             Self::DesignTable => "design-table",
+            Self::RenameTable => "rename-table",
+            Self::DropTables => "drop-tables",
             Self::ViewDdl => "view-object-ddl",
             Self::CopyName => "copy-object-name",
             Self::CopyQualifiedName => "copy-object-qualified-name",
@@ -199,6 +208,21 @@ impl Commands {
                 target.single_kind() == Some(ObjectKind::Table)
                     && self.design_supported(&target.scope, &target.kinds)
             }
+            Command::RenameTable | Command::DropTables => {
+                !target.objects.is_empty()
+                    && (command == Command::DropTables || target.objects.len() == 1)
+                    && target
+                        .objects
+                        .iter()
+                        .all(|object| object.kind == ObjectKind::Table as i32)
+                    && self.design_supported(&target.scope, &target.kinds)
+                    && self.owner(target).is_some_and(|owner| {
+                        self.registry
+                            .upgrade()
+                            .and_then(|registry| registry.saved(&owner.profile))
+                            .is_some_and(|saved| !saved.read_only)
+                    })
+            }
             Command::ViewDdl | Command::CopyDdl => target.single_kind().is_some_and(|kind| {
                 self.registry
                     .upgrade()
@@ -220,6 +244,8 @@ impl Commands {
             Command::CopyName,
             Command::CopyQualifiedName,
             Command::CopyDdl,
+            Command::RenameTable,
+            Command::DropTables,
             Command::Refresh,
             Command::NewTable,
         ]
@@ -252,6 +278,16 @@ impl Commands {
         owner.is_some() && self.owner(target).as_ref() == owner && guard()
     }
 
+    fn captured_guard(self: &Rc<Self>, target: &Target, guard: &Guard, owner: &Owner) -> Guard {
+        let commands = Rc::downgrade(self);
+        let (target, guard, owner) = (target.clone(), Rc::clone(guard), owner.clone());
+        Rc::new(move || {
+            commands
+                .upgrade()
+                .is_some_and(|commands| commands.valid(&target, &guard, Some(&owner)))
+        })
+    }
+
     fn hint(&self, message: &str) {
         if let Some(tree) = self.tree.upgrade() {
             tree.show_hint(message);
@@ -270,6 +306,15 @@ impl Commands {
             return;
         }
         match command {
+            Command::RenameTable | Command::DropTables => {
+                let Some(owner) = owner else { return };
+                self.schema_command(
+                    command,
+                    target,
+                    self.captured_guard(target, guard, owner),
+                    owner.clone(),
+                );
+            }
             Command::NewTable | Command::DesignTable => {
                 let (Some(owner), Some(tabs)) = (owner, self.tabs.upgrade()) else {
                     return;
@@ -334,17 +379,115 @@ impl Commands {
             }
             Command::Refresh => {
                 let Some(owner) = owner else { return };
-                if let Some(tree) = self.tree.upgrade() {
-                    tree.refresh_object_scope(&owner.profile, target);
-                }
-                if let Some(tabs) = self.tabs.upgrade() {
-                    tabs.refresh_objects_scope(&target.scope, &target.kinds);
-                }
-                if let Some(inspector) = self.inspector.upgrade() {
-                    inspector.refresh_object_scope(&target.scope, &target.kinds);
-                }
+                self.refresh_scope(owner, target);
             }
         }
+    }
+
+    fn refresh_scope(&self, owner: &Owner, target: &Target) {
+        if let Some(tree) = self.tree.upgrade() {
+            tree.refresh_object_scope(&owner.profile, target);
+        }
+        if let Some(tabs) = self.tabs.upgrade() {
+            tabs.refresh_objects_scope(&target.scope, &target.kinds);
+        }
+        if let Some(inspector) = self.inspector.upgrade() {
+            inspector.refresh_object_scope(&target.scope, &target.kinds);
+        }
+    }
+
+    pub(crate) fn refresh_recovered_structure(
+        &self,
+        profile: String,
+        revision: u64,
+        affected: &[SchemaTarget],
+    ) {
+        let Some(registry) = self.registry.upgrade() else {
+            return;
+        };
+        let owner = Owner { profile, revision };
+        let Some(session_id) = registry.session_for_key(&owner.profile) else {
+            return;
+        };
+        let mut scopes: Vec<Target> = Vec::new();
+        for item in affected {
+            let kind = match SchemaObjectKind::try_from(item.kind) {
+                Ok(SchemaObjectKind::Table) => ObjectKind::Table,
+                Ok(SchemaObjectKind::View) => ObjectKind::View,
+                _ => continue,
+            };
+            let reference = ObjectRef {
+                session_id: session_id.clone(),
+                catalog: item.catalog.clone(),
+                schema: item.schema.clone().unwrap_or_default(),
+                kind: kind as i32,
+                name: item.name.clone(),
+            };
+            let Some(target) = Target::one(reference) else {
+                continue;
+            };
+            if let Some(scope) = scopes.iter_mut().find(|scope| {
+                same_scope(&scope.scope, &target.scope) && scope.kinds == target.kinds
+            }) {
+                scope.objects.extend(target.objects);
+            } else {
+                scopes.push(target);
+            }
+        }
+        for target in scopes {
+            if self.owner(&target).as_ref() == Some(&owner) {
+                self.refresh_scope(&owner, &target);
+            }
+        }
+    }
+
+    fn schema_command(
+        self: &Rc<Self>,
+        command: Command,
+        target: &Target,
+        current: Guard,
+        owner: Owner,
+    ) {
+        let (Some(tabs), Some(window)) = (self.tabs.upgrade(), self.window.upgrade()) else {
+            return;
+        };
+        let commands = Rc::downgrade(self);
+        let target = target.clone();
+        let driver = self
+            .registry
+            .upgrade()
+            .and_then(|registry| registry.driver_for_session(&target.scope.session_id));
+        gtk::glib::spawn_future_local(async move {
+            let action = if command == Command::RenameTable {
+                let Some(new_name) =
+                    ask_rename(&window, &target.objects[0], driver.as_deref()).await
+                else {
+                    return;
+                };
+                Action::RenameTable(new_name)
+            } else {
+                Action::DropTable(SchemaDropTable {})
+            };
+            if !current() {
+                return;
+            }
+            let complete_owner = owner.clone();
+            let complete_target = target.clone();
+            tabs.review_object_schema(
+                owner.profile,
+                owner.revision,
+                target.objects,
+                action,
+                current,
+                move || {
+                    if let Some(commands) = commands.upgrade()
+                        && commands.owner(&complete_target).as_ref() == Some(&complete_owner)
+                    {
+                        commands.refresh_scope(&complete_owner, &complete_target);
+                    }
+                },
+            );
+        });
     }
 
     fn view_ddl(&self, reference: ObjectRef, still_current: Guard) {
@@ -447,6 +590,63 @@ impl Commands {
             }
         }
     }
+}
+
+async fn ask_rename(
+    parent: &gtk::Widget,
+    reference: &ObjectRef,
+    driver: Option<&str>,
+) -> Option<String> {
+    use crate::schema_dialog::{SchemaDialog, Size};
+    use crate::schema_settlement::{driver_name, label};
+
+    let dialog = SchemaDialog::new(parent, Command::RenameTable.label(), Size::Small)?;
+    let object = qualified_name(reference, sqarvo_sql_analysis::Profile::from_driver(driver));
+    let context = driver.map_or(object.clone(), |id| {
+        format!("{object} · {}", driver_name(id))
+    });
+    let summary = label(&context);
+    summary.add_css_class("schema-dialog-summary");
+    dialog.content().append(&summary);
+    dialog
+        .content()
+        .append(&label(l10n::t("object_tree.schema_rename_body")));
+
+    let name = l10n::t("object_tree.schema_new_name");
+    let entry = gtk::Entry::new();
+    entry.set_hexpand(true);
+    entry.set_activates_default(false);
+    entry.update_property(&[gtk::accessible::Property::Label(name)]);
+    let field_name = gtk::Label::new(Some(name));
+    field_name.set_xalign(0.0);
+    let fields = gtk::Box::new(
+        gtk::Orientation::Horizontal,
+        crate::layout::metrics().schema_dialog_item_gap,
+    );
+    fields.append(&field_name);
+    fields.append(&entry);
+    dialog.content().append(&fields);
+
+    let cancel = SchemaDialog::button(l10n::t("object_tree.schema_cancel"));
+    let preview = SchemaDialog::button(l10n::t("object_tree.schema_preview"));
+    dialog.end_actions().append(&cancel);
+    dialog.end_actions().append(&preview);
+    dialog.set_cancel(&cancel);
+    preview.set_sensitive(false);
+    entry.connect_changed({
+        let preview = preview.downgrade();
+        let old = reference.name.clone();
+        move |entry| {
+            if let Some(preview) = preview.upgrade() {
+                let text = entry.text();
+                preview.set_sensitive(!text.trim().is_empty() && text.as_str() != old);
+            }
+        }
+    });
+    dialog
+        .choose(&preview)
+        .await
+        .then(|| entry.text().to_string())
 }
 
 fn names_for_clipboard(

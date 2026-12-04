@@ -529,6 +529,12 @@ pub fn activate(app: &adw::Application) {
             if !close_confirmed.get()
                 && let Some(workspace) = state.workspace.borrow().clone()
             {
+                if workspace.tabs.has_schema_apply_in_flight() {
+                    workspace
+                        .status()
+                        .set_sql_summary(l10n::t("table_design.waiting_receipt"));
+                    return glib::Propagation::Stop;
+                }
                 if workspace.tabs.has_query_write_in_flight() {
                     workspace
                         .status()

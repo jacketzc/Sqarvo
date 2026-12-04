@@ -102,13 +102,13 @@ style.metrics = ["table_top_height", "table_top_button", "icon_box", "table_top_
 a11y.name = "对象操作"
 impl_notes = [
   "左侧从高频动作进入新建表、刷新和更多操作，右侧是列显隐和对象检索。弹性留白吸收宽度变化，检索框可在首选宽度与最小宽度间收缩。",
-  "动作使用查询工具栏的中性按钮表面，图文间距和圆角沿用同一套度量。支持表设计的表作用域显示新建表。更多菜单沿用公共设计表命令。重命名和删除等待正式提交确认。",
+  "动作使用查询工具栏的中性按钮表面，图文间距和圆角沿用同一套度量。支持表设计的表作用域显示新建表。更多菜单沿用公共对象命令，提供表重命名和删除。",
 ]
 
 [component.sync.linux]
 state = "done"
 spec_hash = "3a0337494db4"
-evidence = "test_15_refresh_regressions.py::test_objects_filter_at_each_density_in_narrow_workspace，页首无重复标题，工具栏、刷新与列显隐可达。S26 隔离 test_objects_reentry_reuses_list_and_f5_refreshes_external_ddl 复核实际列表刷新。 S27 隔离验证表作用域进入新建，设计和数据标签共存。"
+evidence = "test_15_refresh_regressions.py 验证工具栏、刷新与列显隐。S27 隔离验证表作用域进入新建。test_44_schema_object_commands.py 验证结构结算和更多菜单。"
 
 [[component]]
 id = "objects_page.toolbar.new_table"
@@ -165,14 +165,14 @@ a11y.name = "更多对象操作"
 
 [[component.interaction]]
 trigger = "click"
-precondition = "浏览范围内存在可见选中的对象"
-result = "原生紧凑菜单呈现当前选择的公共命令。选择、检索、范围或代次变化使旧命令失效。"
+precondition = "存在有效浏览范围"
+result = "原生紧凑菜单呈现当前选择的公共命令和范围命令。支持结构会话的表范围可发现该档案未结算操作。选择、检索、范围或代次变化使旧命令失效。"
 source = "src/tabs.rs::ObjectsPage::install_toolbar"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "37351c0522f1"
-evidence = "test_15_refresh_regressions.py::test_objects_filter_at_each_density_in_narrow_workspace，选中对象后实际打开更多菜单，出现复制名称，Esc 收起。"
+spec_hash = "98d5053e9e90"
+evidence = "test_15_refresh_regressions.py 验证选中对象后出现复制名称。S29 release 隔离 test_44_schema_object_commands.py 与 s29_mariadb_recovery_probe.py 验证范围内无选中对象也能进入恢复并读取真实记录。"
 
 [[component]]
 id = "objects_page.filter"
@@ -418,13 +418,13 @@ a11y.name = "对象菜单"
 [[component.interaction]]
 trigger = "right_click"
 precondition = "可见对象行"
-result = "右键未选中对象时改为单选，右键已选对象保留选择。菜单呈现公共命令。单选按驱动、对象类型和权限开放打开、查看 DDL、复制名称、限定名称及 DDL；多选按当前可见对象集合开放名称与限定名称复制。刷新使用捕获的范围与分类。"
+result = "右键未选中对象时改为单选，右键已选对象保留选择。菜单呈现公共命令。单选可查看 DDL、复制名称或对表计划改名。删除计划只接收当前可见且选中的表，每步列出准确目标。刷新使用捕获的范围与分类。"
 source = "src/tabs.rs::ObjectsPage::open_row_menu"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "8900c86d8f54"
-evidence = "test_15_refresh_regressions.py::test_objects_sorted_visible_row_selection_and_inspector，右键维持已选集合且只呈现多选适用命令；test_39_object_commands.py::test_tree_and_objects_share_read_commands，复制当前可见目标并拒绝旧菜单。"
+spec_hash = "bec0fd82679d"
+evidence = "test_15_refresh_regressions.py 验证右键维持已选集合。test_39_object_commands.py 验证只对当前可见目标执行命令。S29 release 隔离 test_44_schema_object_commands.py 验证过滤后删除计划排除隐藏对象，独立实库回读显示其它表保留。"
 
 [[component]]
 id = "objects_page.table.row.menu.open"

@@ -31,7 +31,7 @@ pub(crate) fn action(action: &Action) -> Result<()> {
         } => create(columns, primary_key, unique_constraints),
         Action::AddColumn { column } => {
             validate_column(column, false)?;
-            if column.default.is_some() || column.identity || !column.nullable {
+            if !column.nullable && column.default.is_none() {
                 return Err(unsupported());
             }
             Ok(())
