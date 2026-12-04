@@ -358,8 +358,9 @@ def test_forced_service_exit_releases_capacity_and_allows_explicit_retry(ui_inst
                 signal.pidfd_send_signal(backend, signal.SIGCONT)
             except ProcessLookupError:
                 pass
-    recover = A.find_one(page, role_in=("button",), name="重启 Sqarvo", timeout=10)
-    A.find_one(page, role_in=("label",), name_contains="已断开", timeout=10)
+    actions = A.find_one(page, role_in=("grouping",), name="查询动作", timeout=10)
+    recover = A.find_one(actions, role_in=("button",), name="重启 Sqarvo", timeout=10)
+    A.find_one(actions, role_in=("label",), name_contains="已断开", timeout=10)
     expect("sensitive" not in A.states(run), "导航隐藏时失连原因仍可见，旧会话禁用执行")
     A.wait_until(lambda: A.nm(frame) == "查询 1 @ RecoverySQLite — Sqarvo",
                  10, "后端失效后存续查询保留实际绑定标题")
@@ -367,7 +368,7 @@ def test_forced_service_exit_releases_capacity_and_allows_explicit_retry(ui_inst
     A.click(recover)
     dialog = A.wait_dialog(inst.app, "Sqarvo 需要重启")
     A.click(A.find_one(dialog, role_in=("button",), name="重启 Sqarvo"))
-    reconnect = A.find_one(page, role_in=("button",), name="重新连接", timeout=20)
+    reconnect = A.find_one(actions, role_in=("button",), name="重新连接", timeout=20)
     before = inst.log_text().count("[db-rpc] Connect")
     A.click(reconnect)
     A.wait_enabled(run, 15)

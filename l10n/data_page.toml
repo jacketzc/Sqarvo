@@ -14,14 +14,14 @@
 # 失败就地报错）、detail_cell_factory 编辑提示、编辑受限原因（edit_block_reason）、
 # 新增行草稿（begin_insert / submit_insert / show_inserted / committed_insert_cells 与
 # table_data.rs 的 InsertDraft）、table_data.rs 用户可见面（ReadOnlyCause 的 headline /
-# explanation / banner、parse_cell_input 各族值校验错误、列/行下标越界、影响行数与期望
+# explanation / description、parse_cell_input 各族值校验错误、列/行下标越界、影响行数与期望
 # 不符、提交批次摘要与风险确认文案、事务四态徽标与开始/提交/回滚原因、隔离级别卡片），
 # 提交面按钮与脏行计数标签（update_dirty_label 的 one/other 两态）、标记删除与
 # delete_note、放弃更改、事务三按钮与隔离级别卡片、begin_tooltip、sync_status_dot 事务
 # 说明、show_failures 失败摘要、数据行右键菜单条目（删除行 / 复制为 INSERT / 复制为 ▸）、
 # result_edit.rs（新增行草稿态三条）、submit_batch.rs（批次状态、失败摘要、重放/取消）、
 # tabs.rs 关窗守卫消费的 DirtyTabSummary::line 逐表摘要模板。
-# 跨区复用：数据页「Sqarvo 需要重启」横幅按钮取既有 shell.recovery_btn_restart，不新建
+# 跨区复用：数据页「Sqarvo 需要重启」工具栏入口取既有 shell.recovery_btn_restart，不新建
 # 重复条目（见 Issue #202 汇报）。
 # Lane C 覆盖表面（状态页副文本收口）：DDL 面板（ddl.rs）的读取中 / 无浏览会话 /
 # 空 DDL 状态页标题与副文本、拼装警示行（{detail} 命名占位）；MetadataError 的
@@ -709,7 +709,7 @@ status = "done"
 # 在途批次状态行（submit_batch.rs）、失败行摘要、事务三按钮与状态徽标、状态圆
 # tooltip 事务说明、隔离级别卡片（table_data.rs）、数据行右键菜单条目、关窗守卫
 # 逐表摘要（DirtyTabSummary::line）。
-# 复用不新建：数据页「Sqarvo 需要重启」横幅按钮取 shell.recovery_btn_restart；
+# 复用不新建：数据页「Sqarvo 需要重启」工具栏入口取 shell.recovery_btn_restart；
 # 留在代码：eprintln! 日志行（含 qa_* 错误串与 SubmitBlocked/CancelRequest/
 # CommitClick 的日志原因）、parse_bool 的输入 token（是/真/否/假，行为契约）、
 # rows_summary/log_rows 的 QA 证据行、context_menu.rs 的激活错误串、
@@ -1077,7 +1077,13 @@ en = "This insert produced no net change: no row landed in the database. The dra
 status = "done"
 
 [[entry]]
-key = "data_page.inserted_banner"
+key = "data_page.toolbar_status"
+zh = "操作状态"
+en = "Operation status"
+status = "done"
+
+[[entry]]
+key = "data_page.inserted_notice"
 zh = "已插入 1 行{key}：该行已按返回的主键定位到表末尾（未整表重刷）。其余列由数据库填充，点「刷新」可回读实际值。"
 en = "Inserted 1 row{key}: the row was placed at the end of the table via the returned primary key (the table was not reloaded). The other columns were filled by the database; click Refresh to read the actual values."
 status = "done"
@@ -1326,7 +1332,7 @@ zh = "{text} 的时区偏移超出范围"
 en = "the UTC offset of {text} is out of range"
 status = "done"
 
-# -- 只读原因（ReadOnlyCause headline / explanation / banner） ---------------
+# -- 只读原因（ReadOnlyCause headline / explanation / description） ---------------
 
 [[entry]]
 key = "data_page.ro_no_pk_head"
@@ -1632,7 +1638,7 @@ en_one = "1 change ran before the whole batch was rolled back"
 status = "done"
 
 [[entry]]
-key = "data_page.clamped_banner"
+key = "data_page.clamped_notice"
 zh = "单批上限 500 行：本次只执行了前 {affected} 条，还有 {deferred} 条未提交——请点状态栏「应用」续传。"
 en = "Single-batch limit is 500 rows: only the first {affected} changes ran; {deferred} uncommitted changes remain — click Apply in the status bar to resume."
 en_one = "Single-batch limit is 500 rows: only the first {affected} changes ran; 1 uncommitted change remains — click Apply in the status bar to resume."
@@ -2268,7 +2274,7 @@ status = "done"
 # ==== S8 收口（确认单 #8，#202 遗留）：失败结论标题 / 类型兜底 / 批次·插入摘要 / DDL 来源说明 ====
 #
 # 覆盖表面：backend/table.rs 的 TableFailure::headline() 14 条结论标题（经
-# message() 进数据页失败横幅与状态行主标题；detail()/message() 直出后端 message
+# message() 进数据页操作状态和状态栏主标题；detail()/message() 直出后端 message
 # 的行为不变，归 S8）；类型标签兜底 type_fallback() 与 TableColumn::from_meta
 # 缺类型分支的「未知类型」（两处调用点共用一个条目，其余 type_fallback 条目是
 # proto 枚举的类型名 token，两种语言下原样显示，留在代码）；

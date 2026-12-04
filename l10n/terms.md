@@ -272,8 +272,8 @@
 | 被截断的值 | Truncated value | 「不能提交被截断的值」与编辑器禁用提示同词 |
 | 影响行数 | affected-row count | 结论标题句中写 "Affected-Row Count Mismatch"；Lane B `affected_mismatch` 同族 |
 | 批次 | Batch | 「批次已取消」；submit_batch 语境同词 |
-| 单批上限 | single-batch limit | 沿用 `clamped_banner` 的 "Single-batch limit" |
-| 续传 | resume | 「请续传」沿用 `clamped_banner` 的 "click Commit Changes again to resume" |
+| 单批上限 | single-batch limit | 沿用 `clamped_notice` 的 "Single-batch limit" |
+| 续传 | resume | 「请续传」沿用 `clamped_notice` 的 "click Apply in the status bar to resume" |
 | 净影响 | net effect | 「已插入 N 行 · 净影响 M 行」 |
 | 目标行 | Target row | 「目标行已不存在」；「行号 Row」沿用 S3 |
 | 未知类型 | unknown type | 类型标签兜底 token，小写（与 boolean/integer 等类型名 token 同档） |

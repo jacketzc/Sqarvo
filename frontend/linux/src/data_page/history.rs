@@ -47,7 +47,7 @@ impl ValidatedCells {
 impl DataPage {
     pub(super) fn record_delta(&self, changes: Vec<Delta>) {
         if self.history.record(changes) {
-            self.show_notice(l10n::t("data_page.undo_limit"));
+            self.show_warning(l10n::t("data_page.undo_limit"));
         }
     }
 

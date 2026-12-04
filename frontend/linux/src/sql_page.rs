@@ -92,7 +92,7 @@ pub struct SqlPageCallbacks {
     pub close: Rc<dyn Fn()>,
     /// #190：多语句模式下窗口状态栏的 SQL 摘要随选中语句回写（单语句不调用）。
     pub sql_summary: Rc<dyn Fn(String)>,
-    /// 后端失效横幅：「重启 Sqarvo / 查看日志」对话框（v0.2.3.2）。
+    /// 重新绑定查询会话，或打开「重启 Sqarvo / 查看日志」对话框。
     pub backend_failure: Rc<dyn Fn()>,
     /// 提交行变更：目标表由 SQL 页显式给出（v0.2.5）。
     pub apply_changes: ApplyChanges,
@@ -180,7 +180,7 @@ type CompletionInvalidation = dyn Fn(&crate::tabs::structure::Change) -> bool;
 
 pub struct SqlPage {
     root: gtk::Box,
-    banner: adw::Banner,
+    disconnect_reason: RefCell<Option<String>>,
     editor: SqlEditor,
     split: Rc<WorkspaceSplit>,
     layout_mode: Cell<LayoutMode>,
@@ -190,7 +190,6 @@ pub struct SqlPage {
     selection_menu: gio::Menu,
     // GTK only keeps a weak reference to the observer.
     editor_children: gio::ListModel,
-    session_label: gtk::Label,
     results: Rc<ResultsView>,
     state: Cell<PageState>,
     ordinal: Cell<u64>,
@@ -216,8 +215,6 @@ pub struct SqlPage {
     completion_invalidation: RefCell<Option<Box<CompletionInvalidation>>>,
     run_execution: Cell<ExecutionStatus>,
     run_warnings: RefCell<Vec<String>>,
-    /// 会话信息的固定前缀（状态备注追加在后面，避免重复叠加）。
-    session_base: String,
     /// worker 命令回调。
     callbacks: SqlPageCallbacks,
     edit_note: RefCell<Option<String>>,
@@ -301,20 +298,7 @@ fn default_tab_for(entries: &[StatementEntry], failed: bool) -> ResultTab {
 
 impl SqlPage {
     /// 构建页面（不改变任何后端状态）。
-    pub fn new(session_line: &str, callbacks: SqlPageCallbacks) -> Rc<Self> {
-        let banner = adw::Banner::new("");
-        banner.set_revealed(false);
-        banner.set_button_label(Some(l10n::t("shell.recovery_btn_restart")));
-
-        // v0.2.5：不再显示「会话建立中…」这类占位文案；有真实会话信息时才显示。
-        let session_label = gtk::Label::new(Some(session_line));
-        session_label.set_visible(!session_line.trim().is_empty());
-        session_label.set_xalign(0.0);
-        session_label.set_hexpand(true);
-        session_label.set_ellipsize(gtk::pango::EllipsizeMode::End);
-        session_label.add_css_class("dim-label");
-        session_label.add_css_class("caption");
-
+    pub fn new(callbacks: SqlPageCallbacks) -> Rc<Self> {
         let connection = ConnectionPicker::new(ConnectionPickerCallbacks {
             select: Rc::clone(&callbacks.connection.select),
             cancel: Rc::clone(&callbacks.connection.cancel),
@@ -363,14 +347,12 @@ impl SqlPage {
         // 必须可扩展：否则页面按自然高度布局，结果表会溢出到窗口外（被底部状态行遮住）。
         root.set_vexpand(true);
         root.set_valign(gtk::Align::Fill);
-        root.append(&banner);
         root.append(toolbar.widget());
-        root.append(&session_label);
         root.append(&split);
 
         let page = Rc::new(Self {
             root,
-            banner,
+            disconnect_reason: RefCell::new(None),
             editor,
             split: WorkspaceSplit::new(split),
             layout_mode: Cell::new(LayoutMode::Split),
@@ -379,7 +361,6 @@ impl SqlPage {
             execute_selection_action,
             selection_menu: gio::Menu::new(),
             editor_children,
-            session_label,
             results,
             state: Cell::new(PageState::Idle),
             ordinal: Cell::new(0),
@@ -400,7 +381,6 @@ impl SqlPage {
             completion_invalidation: RefCell::new(None),
             run_execution: Cell::new(ExecutionStatus::Pending),
             run_warnings: RefCell::new(Vec::new()),
-            session_base: session_line.to_owned(),
             callbacks,
             edit_note: RefCell::new(None),
             pending_apply: RefCell::new(None),
@@ -507,9 +487,10 @@ impl SqlPage {
             button.set_popover(Some(&popover));
         }
         {
-            let banner = page.banner.clone();
             let backend_failure = Rc::clone(&page.callbacks.backend_failure);
-            banner.connect_button_clicked(move |_| backend_failure());
+            page.toolbar
+                .recovery
+                .connect_clicked(move |_| backend_failure());
         }
         {
             // 编辑器临时输入优先，其余执行和取消继续沿用查询页作用域。
@@ -580,6 +561,10 @@ impl SqlPage {
                 }
             })
         });
+        page.results.set_on_edit_blocked({
+            let page = Rc::downgrade(&page);
+            Rc::new(move || page.upgrade().map(|page| page.edit_block_reason()))
+        });
         page.apply_catalog_gate();
         page
     }
@@ -589,7 +574,6 @@ impl SqlPage {
         &self.root
     }
 
-    /// 更新顶栏的会话信息（标签会话建立后调用；不改变按钮状态）。
     pub(crate) fn bind_analysis_context(
         &self,
         current: impl Fn() -> Option<String> + 'static,
@@ -601,13 +585,10 @@ impl SqlPage {
         self.editor.source_view()
     }
 
-    pub fn set_session_line(&self, text: &str) {
-        self.session_label.set_text(text);
-    }
-
     pub fn show_binding_status(&self, message: Option<&str>) {
-        self.session_label.set_text(message.unwrap_or_default());
-        self.session_label.set_visible(message.is_some());
+        if !self.toolbar.recovery.is_visible() {
+            self.toolbar.show_notice(message);
+        }
     }
 
     /// 采用已确认的连接驱动更新编辑器方言和结果导出规则。
@@ -644,19 +625,18 @@ impl SqlPage {
     pub fn session_opened(&self, ready: bool) {
         if self.state.get() == PageState::Disconnected {
             self.state.set(PageState::Idle);
-            self.banner.set_revealed(false);
+            self.disconnect_reason.take();
+            self.toolbar.show_recovery(None);
         }
         self.set_transaction_open(false);
         self.set_session_ready(ready);
     }
 
     pub fn set_unbound_backend_status(&self, reason: Option<&str>) {
-        if let Some(reason) = reason {
-            self.banner
-                .set_button_label(Some(l10n::t("shell.recovery_btn_restart")));
-            self.banner.set_title(reason);
+        self.toolbar.show_recovery(reason);
+        if reason.is_none() {
+            self.show_binding_status(Some(l10n::t("tabs.query_unbound")));
         }
-        self.banner.set_revealed(reason.is_some());
     }
 
     pub fn has_unsaved_sql(&self) -> bool {
@@ -814,10 +794,14 @@ impl SqlPage {
     }
 
     /// For QA waiting on this tab's own connection, surface a terminal failure
-    /// with the same display-safe reason as the disconnected banner.
+    /// with the same display-safe reason as the toolbar.
     pub(crate) fn qa_session_ready(&self) -> Result<bool, String> {
         if self.state.get() == PageState::Disconnected {
-            return Err(format!("查询标签会话不可用：{}", self.banner.title()));
+            let reason = self.disconnect_reason.borrow();
+            return Err(format!(
+                "查询标签会话不可用：{}",
+                reason.as_deref().unwrap_or_default()
+            ));
         }
         Ok(self.session_ready.get())
     }
@@ -840,8 +824,10 @@ impl SqlPage {
             !start.char().is_whitespace()
                 || start.forward_find_char(|ch| !ch.is_whitespace(), Some(&end))
         });
-        let reason = self
-            .result_close_reason()
+        let disconnected = self.disconnect_reason.borrow();
+        let reason = disconnected
+            .as_deref()
+            .or_else(|| self.result_close_reason())
             .or_else(|| (!self.session_ready.get()).then(|| l10n::t("tabs.query_unbound")));
         self.toolbar.sync_execute(
             has_selection,
@@ -903,7 +889,7 @@ impl SqlPage {
                     let range = start.offset() as usize..end.offset() as usize;
                     RunInput::Exact { sql, range }
                 } else if scope == ExecuteScope::Selection {
-                    self.execution_notice("tabs.query_banner_empty_sql");
+                    self.execution_notice("tabs.query_empty_sql");
                     return false;
                 } else {
                     let sql = self.sql();
@@ -911,7 +897,7 @@ impl SqlPage {
                     RunInput::Exact { sql, range }
                 };
                 if matches!(&input, RunInput::Exact { sql, .. } if sql.trim().is_empty()) {
-                    self.execution_notice("tabs.query_banner_empty_sql");
+                    self.execution_notice("tabs.query_empty_sql");
                     return false;
                 }
                 input
@@ -934,9 +920,7 @@ impl SqlPage {
     fn execution_notice(&self, key: &'static str) {
         let notice = l10n::t(key);
         eprintln!("[query] {notice}");
-        self.banner.set_button_label(None);
-        self.banner.set_title(notice);
-        self.banner.set_revealed(true);
+        self.toolbar.show_notice(Some(notice));
     }
 
     fn submit_run(
@@ -955,7 +939,7 @@ impl SqlPage {
         self.ordinal.set(ordinal);
         self.prior_state.set(self.state.get());
         self.cancel_clicked_at.set(None);
-        self.banner.set_revealed(false);
+        self.toolbar.show_notice(None);
         eprintln!("[query] t=+{}ms 点击执行", qa::elapsed_ms());
         self.set_state(PageState::Running, None);
         true
@@ -1422,8 +1406,7 @@ impl SqlPage {
         {
             self.reject_run(false);
             let message = failure.message();
-            self.banner.set_title(&message);
-            self.banner.set_revealed(true);
+            self.toolbar.show_notice(Some(&message));
             return;
         }
         self.run_execution.set(ExecutionStatus::Failed);
@@ -1531,11 +1514,11 @@ impl SqlPage {
 
     pub fn set_reconnect_available(&self, available: bool) {
         if self.state.get() == PageState::Disconnected {
-            self.banner.set_button_label(Some(l10n::t(if available {
+            self.toolbar.set_recovery_label(if available {
                 "shell.error_disconnected_reconnect"
             } else {
                 "shell.recovery_btn_restart"
-            })));
+            });
         }
     }
 
@@ -1558,12 +1541,8 @@ impl SqlPage {
         if self.run_execution.get() == ExecutionStatus::Pending {
             self.run_execution.set(ExecutionStatus::Unconfirmed);
         }
-        // reason 已经说明了原因，横幅不再重复前缀。
-        // 后端失效横幅带「重启 Sqarvo」动作按钮（空 SQL 提示会去掉按钮，这里恢复）。
-        self.banner
-            .set_button_label(Some(l10n::t("shell.recovery_btn_restart")));
-        self.banner.set_title(reason);
-        self.banner.set_revealed(true);
+        self.disconnect_reason.replace(Some(reason.to_owned()));
+        self.toolbar.show_recovery(Some(reason));
         self.set_state(
             PageState::Disconnected,
             Some(l10n::t("data_page.txn_disconnected_label")),
@@ -2534,6 +2513,31 @@ impl SqlPage {
         );
     }
 
+    fn edit_block_reason(&self) -> String {
+        if let Some(reason) = self.disconnect_reason.borrow().as_deref() {
+            return reason.to_owned();
+        }
+        if !self.session_ready.get() {
+            return l10n::t("tabs.query_unbound").to_owned();
+        }
+        if let Some(reason) = self.edit_note.borrow().as_deref() {
+            return reason.to_owned();
+        }
+        if self.transaction_read_only.get() {
+            return crate::table_data::ReadOnlyCause::ReadOnlyTransaction.description();
+        }
+        if self.write_unconfirmed.get() {
+            return l10n::t("data_page.edit_result_unknown").to_owned();
+        }
+        if let Some(reason) = self.result_close_reason() {
+            return reason.to_owned();
+        }
+        if self.query_id.borrow().is_some() && !self.result_session_live.get() {
+            return l10n::t("tabs.query_edit_detached").to_owned();
+        }
+        l10n::t("tabs.query_row_ops_readonly").to_owned()
+    }
+
     fn apply_feedback(&self, note: &str) {
         self.results.set_detail(note);
         self.sync_result_close();
@@ -2954,7 +2958,7 @@ impl SqlPage {
         ops.discard = !self.write_busy()
             && (self.results.dirty_rows() > 0 || self.results.owns_local_editor());
         if !self.session_ready.get() {
-            ops.reason = Some(l10n::t("tabs.query_gate_no_session").to_owned());
+            ops.reason = Some(self.edit_block_reason());
             return ops;
         }
         // 刷新与编辑无关：只要有执行过的语句就能重跑（用户反馈「刷新按钮没用」）。
@@ -2962,12 +2966,7 @@ impl SqlPage {
         // 状态栏、Stop 和 Esc 共用同一取消入口。
         ops.cancel = self.state.get().enables_cancel() && !self.awaiting_apply_release();
         let Some(edit) = self.results.edit() else {
-            ops.reason = Some(
-                self.edit_note
-                    .borrow()
-                    .clone()
-                    .unwrap_or_else(|| l10n::t("tabs.query_row_ops_readonly").to_owned()),
-            );
+            ops.reason = Some(self.edit_block_reason());
             return ops;
         };
         let dirty = edit.dirty_rows();
@@ -2976,7 +2975,9 @@ impl SqlPage {
         ops.delete = can_mutate && self.results.delete_available();
         ops.apply = can_mutate && self.state.get() != PageState::Cancelling && dirty > 0;
         ops.undo = can_mutate && self.results.has_undo();
-        if !ops.any() {
+        if self.results.edits_suspended() {
+            ops.reason = Some(self.edit_block_reason());
+        } else if !ops.any() {
             ops.reason = Some(if edit.has_insert() {
                 l10n::t("tabs.query_row_ops_empty_insert").to_owned()
             } else {
@@ -3000,6 +3001,11 @@ impl SqlPage {
             RowOp::ToggleDetail => state.detail,
         };
         if !enabled {
+            if matches!(op, RowOp::Add | RowOp::Delete | RowOp::Apply)
+                && (self.results.edits_suspended() || self.results.edit().is_none())
+            {
+                self.apply_feedback(&self.edit_block_reason());
+            }
             return;
         }
         match op {
@@ -3143,10 +3149,6 @@ impl SqlPage {
         self.sync_layout_controls();
         self.apply_catalog_gate();
         self.sync_connection_gate();
-        // 顶栏只显示连接信息：状态备注放在结果区第二行，避免把按钮挤出窗口。
-        if !self.session_label.is_visible() {
-            self.session_label.set_text(&self.session_base);
-        }
         // 状态一变（尤其是 Idle → Running）就要让状态栏重算：行 1 的「取消」按在途状态
         // 给值，晚一拍才刷新会让用户在长查询期间看到一枚点不动的取消。
         (self.callbacks.state_changed)();
@@ -3469,8 +3471,10 @@ impl SqlPage {
     pub(crate) fn invalidate_result_structure(&self) {
         self.edit_evidence.replace(EditEvidence::Unsupported);
         self.pending_apply.take();
+        let reason = l10n::t("data_page.structure_stale");
+        self.edit_note.replace(Some(reason.to_owned()));
         self.sync_edit_guard();
-        self.apply_feedback(l10n::t("data_page.structure_stale"));
+        self.apply_feedback(reason);
     }
 
     pub(crate) fn schema_edit_target(&self) -> Option<ObjectRef> {

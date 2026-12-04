@@ -186,8 +186,8 @@ impl ResultsView {
         if self.owns_local_editor() {
             return Err(message("data_page.clipboard_busy"));
         }
-        if self.edits_suspended() || self.edit().is_none() {
-            return Err(message("tabs.query_row_ops_readonly"));
+        if let Some(reason) = self.edit_block_reason() {
+            return Err(reason);
         }
         let mixed = self.interaction.mixed.borrow();
         if mixed.summary().1 > tsv::MAX_CELLS {

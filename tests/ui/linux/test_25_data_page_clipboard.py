@@ -453,7 +453,7 @@ def test_rectangles_limits_and_stale_preview(ui_instance):
 
 def test_read_only_and_preview_isolated_by_tab(ui_instance):
     """A08.C5/C7/C10. data_page.row_menu, data_page.row_menu.details, data_page.detail,
-    data_page.paste_preview, data_page.cell_menu."""
+    data_page.paste_preview, data_page.cell_menu, data_page.banner, data_page.badges."""
     from test_15_refresh_regressions import _browse_tables
     from test_19_workspace_tabs import expect_active
 
@@ -472,6 +472,10 @@ def test_read_only_and_preview_isolated_by_tab(ui_instance):
     A.mouse_click(other, count=2)
     expect_active(frame, "read_cells @")
     row_cell(frame, "a1")
+    data = A.find_one(frame, role_in=("panel",), name="read_cells", timeout=10)
+    chip = A.find_one(data, role_in=("label",), name="只读", timeout=8)
+    assert "无法稳定定位行" in A.description(chip)
+    assert not A.query(data, role_in=("grouping",), name_contains="只读：")
     before = rpc_count(inst)
     with step("readonly_copies_and_opens_details"):
         A.mouse_click(row_cell(frame, "1"), button=3)

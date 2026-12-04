@@ -30,8 +30,8 @@ impl_notes = [
   "普通视图数据页与设计标签各自独立。正式视图设计标签按连接档案、浏览会话和完整对象身份复用。新建草稿按独立标识建标签，确认保存并回读后采用真实身份。",
   "新建草稿在需要结构会话时才申请工作区额度。已有视图设计沿用独占结构会话、标签脏标记和关闭保护。",
   "名称行与表设计器共用原生控件、度量和名称及连接范围的排列。",
-  "新建和已有视图共用一个 SQL 编辑器。已有视图默认显示格式化 SELECT，名称保持原样。工作区没有编辑器子页切换。状态信息或重试动作可用时显示一行。",
-  "已有视图按当前对象和会话判断编辑资格。不能修改时显示只读 SELECT 和原因。无法可靠提取 SELECT 时，同一编辑器只读显示原生 DDL，并说明原因。",
+  "新建和已有视图共用一个 SQL 编辑器。已有视图默认显示格式化 SELECT，名称保持原样。工作区使用同一套界面结构，局部状态与重试沿用工具栏。",
+  "已有视图按当前对象和会话判断编辑资格。不能修改时显示只读 SELECT。无法可靠提取 SELECT 时，同一编辑器只读显示原生 DDL。原因见工具栏及编辑器 tooltip。",
   "右侧 Inspector 的 DDL 显示数据库返回的完整原文。保存确认窗口显示即将执行的 SQL。",
   "补全使用当前连接浏览会话和目标范围内的元数据缓存。结构变更后失效，迟到候选不得进入已更换目标的编辑器。",
   "视图设计器的 FROM 对象候选省略现有视图，包括库名限定的候选。来源是否可预览由后端执行时校验。",
@@ -54,7 +54,7 @@ source = "src/tabs/design/submission.rs::TabSet::request_design_plan"
 [component.sync.linux]
 state = "done"
 spec_hash = "715eda34a012"
-evidence = "隔离 test_45_view_design.py 与 test_46_view_data_preview.py 验证新建、已有和特殊视图共用一个编辑器，Inspector 独立显示原文，实际保存和预览可用。s30r1_mariadb_preview_probe.py 核对单编辑器、原生属性、一次确认、刷新和已检测并发拒绝。"
+evidence = "隔离 test_existing_sqlite_view_shows_readonly_select_and_inspector_ddl、test_view_without_select_definition_uses_readonly_editor、test_existing_sqlite_view_edits_previews_saves_and_refreshes 核对只读原因、原生定义、可编辑视图及真实保存。 隔离 test_45_view_design.py 与 test_46_view_data_preview.py 验证新建、已有和特殊视图共用一个编辑器，Inspector 独立显示原文，实际保存和预览可用。s30r1_mariadb_preview_probe.py 核对单编辑器、原生属性、一次确认、刷新和已检测并发拒绝。"
 
 [[component]]
 id = "view_design.toolbar"
@@ -69,6 +69,7 @@ impl_notes = [
   "预览数据、停止、格式化和保存均用中性图文按钮。空间不足时格式化归入更多，必要时操作行可横向滚动。",
   "只读定义可按真实能力预览。没有可验证 SELECT 定义时，预览不可用并提供原因。执行期间只能对支持有效取消的会话请求停止，等待额度的预览可在发出前撤销。",
   "已有视图的可编辑草稿采用当前结构会话的预览能力。原定义不可预览时，修改后的可验证 SELECT 可独立发起预览。",
+  "读写限制、保存反馈及适用的重试入口位于原有单行工具栏。状态文本可省略，tooltip 给全文。",
 ]
 
 [[component.interaction]]
@@ -98,7 +99,7 @@ source = "src/tabs/design/submission.rs::TabSet::request_design_plan"
 [component.sync.linux]
 state = "done"
 spec_hash = "3db248ecef6a"
-evidence = "test_46_view_data_preview.py 验证唯一保存入口、三档深浅中的格式化入口、撤销及 SQLite 真实停止。test_existing_sqlite_view_edits_previews_saves_and_refreshes 验证旧定义受预览约束时仍可独立预览新的 SELECT，保存仅派发一次。MariaDB 实库探针验证数据预览与一次 SQL 确认分离。"
+evidence = "隔离 test_45_view_design.py 核对只读原因位于工具栏。test_narrow_view_toolbar_actions_are_reachable 在三档验证原生动作、真实预览和一次保存确认。MariaDB s30r1_mariadb_preview_probe.py 核对原生属性、预览权限、保存与自动刷新。 test_46_view_data_preview.py 验证唯一保存入口、三档深浅中的格式化入口、撤销及 SQLite 真实停止。test_existing_sqlite_view_edits_previews_saves_and_refreshes 验证旧定义受预览约束时仍可独立预览新的 SELECT，保存仅派发一次。MariaDB 实库探针验证数据预览与一次 SQL 确认分离。"
 
 [[component]]
 id = "view_design.preview_results"

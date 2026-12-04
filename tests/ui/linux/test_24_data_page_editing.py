@@ -1,6 +1,7 @@
 """S13 editing and local Undo on the native table workspace."""
 
 from contextlib import closing
+import json
 import sqlite3
 
 import pytest
@@ -41,6 +42,36 @@ def write_browse_counts(inst):
 def db_values(inst):
     with closing(sqlite3.connect(inst.db)) as db:
         return db.execute("SELECT qty FROM edit_grid WHERE id IN (1,2) ORDER BY id").fetchall()
+
+
+def test_read_only_connection_explains_blocked_cell_edit_in_toolbar(ui_instance):
+    """data_page.banner, data_page.badges, data_page.toolbar.status_cluster."""
+    inst = ui_instance("s30_read_only_connection")
+    with closing(sqlite3.connect(inst.db)) as db:
+        db.execute("CREATE TABLE read_sample (id INTEGER PRIMARY KEY, name TEXT)")
+        db.execute("INSERT INTO read_sample VALUES (1, 'immutable-sample')")
+        db.commit()
+    profile = inst.home / "readonly.json"
+    profile.write_text(json.dumps({
+        "driver": "sqlite", "path": str(inst.db), "read_only": True,
+    }), encoding="utf-8")
+    inst.start(extra_args=("--qa-profile", str(profile), "--qa-tree-expand", "main",
+                           "--qa-tree-activate", "read_sample"))
+    frame = inst.frame()
+    data = A.find_one(frame, role_in=("panel",), name="read_sample", timeout=20)
+    chip = A.find_one(data, role_in=("label",), name="只读", timeout=10)
+    assert "连接以只读方式打开" in A.description(chip)
+    assert not A.query(data, role_in=("grouping",), name_contains="只读：")
+    with step("real_read_only_profile_keeps_rows_and_blocks_edits"):
+        before = write_browse_counts(inst)
+        A.mouse_click(row_cell(data, "immutable-sample"))
+        A.press_keys("F2")
+        status = A.find_one(data, role_in=("grouping",), name="操作状态")
+        A.find_one(status, role_in=("label",), name_contains="连接以只读方式打开")
+        assert not A.query(data, role_in=("entry", "text"), name="格内值")
+        assert write_browse_counts(inst) == before
+        with closing(sqlite3.connect(inst.db)) as db:
+            assert db.execute("SELECT * FROM read_sample").fetchall() == [(1, "immutable-sample")]
 
 
 def test_inline_validation_navigation_and_undo(ui_instance):
@@ -383,8 +414,7 @@ def test_complete_editors_keep_null_multiline_and_datetime(ui_instance):
 
 
 def test_losing_workspace_session_preserves_unconfirmed_input(ui_instance):
-    """A08.E7. data_page.editor, data_page.banner, shell.window."""
-    import json
+    """A08.E7. data_page.editor, data_page.toolbar.status_cluster, shell.backend_failure."""
     from pathlib import Path
     import signal
     from test_10_layout import _backend_pidfd
@@ -397,7 +427,10 @@ def test_losing_workspace_session_preserves_unconfirmed_input(ui_instance):
         meta = json.loads(Path(inst.env["SQARVO_ENDPOINT_FILE"]).read_text())
         with _backend_pidfd(meta["pid"], inst.proc.pid) as backend:
             signal.pidfd_send_signal(backend, signal.SIGTERM)
-        A.find_one(frame, role_in=("label",), name_contains="当前输入仍保留在此标签", timeout=25)
+        toolbar_status = A.find_one(frame, role_in=("grouping",), name="操作状态", timeout=25)
+        recovery = A.find_one(toolbar_status, role_in=("button",), name="重启 Sqarvo", timeout=25)
+        assert "当前输入仍保留在此标签" in A.description(recovery)
+        assert not A.query(frame, role_in=("grouping",), name_contains="当前输入仍保留在此标签")
         expect(A.text_value(entry(frame)) == "keep this while disconnected", "same unconfirmed input after loss")
         A.press_keys("Return")
         expect(A.text_value(entry(frame)) == "keep this while disconnected", "session loss blocks staging")

@@ -21,6 +21,8 @@ pub(super) struct Toolbar {
     pub format: ActionButton,
     pub save: ActionButton,
     pub restore: gtk::Button,
+    pub retry: gtk::Button,
+    status: gtk::Label,
     format_item: gtk::Button,
     menu: gtk::Popover,
     more: gtk::MenuButton,
@@ -52,9 +54,24 @@ impl Toolbar {
         for action in [&run, &stop, &format] {
             row.append(action.widget());
         }
-        let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        spacer.set_hexpand(true);
-        row.append(&spacer);
+        let status = gtk::Label::builder()
+            .xalign(0.0)
+            .hexpand(true)
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .single_line_mode(true)
+            .width_chars(1)
+            .max_width_chars(1)
+            .build();
+        status.add_css_class("design-status");
+        status.add_css_class("dim-label");
+        let retry = gtk::Button::builder()
+            .label(l10n::t("table_design.retry"))
+            .valign(gtk::Align::Center)
+            .visible(false)
+            .build();
+        retry.add_css_class("design-action");
+        row.append(&status);
+        row.append(&retry);
 
         let options = gtk::Box::new(gtk::Orientation::Vertical, 0);
         options.add_css_class("query-tools-menu");
@@ -99,6 +116,8 @@ impl Toolbar {
             format,
             save,
             restore,
+            retry,
+            status,
             format_item,
             menu,
             more,
@@ -128,6 +147,14 @@ impl Toolbar {
             gtk::glib::ControlFlow::Continue
         });
         toolbar
+    }
+
+    pub(super) fn set_status(&self, message: &str) {
+        self.status.set_text(message);
+        self.status
+            .set_tooltip_text((!message.is_empty()).then_some(message));
+        self.status
+            .update_property(&[gtk::accessible::Property::Description(message)]);
     }
 
     pub(super) fn widget(&self) -> &gtk::ScrolledWindow {
@@ -171,6 +198,7 @@ impl Toolbar {
         self.row.set_spacing(metrics.query_toolbar_item_gap);
         self.row.set_height_request(metrics.table_top_height);
         self.scroll.set_min_content_height(metrics.table_top_height);
+        self.retry.set_height_request(metrics.table_top_button);
         for button in [&self.run, &self.stop, &self.format, &self.save] {
             button.apply_metrics(metrics);
         }

@@ -123,7 +123,7 @@ def test_create_view_uses_real_plan_readback_and_close_guard(ui_instance):
 
 
 def test_existing_sqlite_view_shows_readonly_select_and_inspector_ddl(ui_instance):
-    """view_design.workspace, objects_page.table.row.menu, inspector.object.ddl."""
+    """view_design.workspace, view_design.toolbar, objects_page.table.row.menu, inspector.object.ddl."""
     inst = start_views(ui_instance, "s30_view_readonly", attached_trigger=True)
     frame = inst.frame()
     native = view_definition(inst, "s30_present")
@@ -131,7 +131,8 @@ def test_existing_sqlite_view_shows_readonly_select_and_inspector_ddl(ui_instanc
         page = design_view(frame, "s30_present")
         query = formatted_view_query(page)
         expect("editable" not in A.states(query), "带触发器的视图在单一编辑器显示只读 SELECT")
-        A.find_one(page, role_in=("label",), name_contains="依赖", timeout=10)
+        actions = A.find_one(page, role_in=("tool bar",), name="视图设计操作", timeout=10)
+        A.find_one(actions, role_in=("label",), name_contains="依赖", timeout=10)
         assert view_definition(inst, "s30_present") == native
 
     with step("copy_native_ddl_from_the_inspector_while_designing"):
@@ -165,14 +166,15 @@ def test_existing_sqlite_view_shows_readonly_select_and_inspector_ddl(ui_instanc
 
 
 def test_view_without_select_definition_uses_readonly_editor(ui_instance):
-    """view_design.workspace. A real SQLite VALUES definition has no verified SELECT body."""
+    """view_design.workspace, view_design.toolbar. SQLite VALUES has no verified SELECT body."""
     inst = start_views(ui_instance, "s30_view_opaque", query="VALUES (7)")
     frame = inst.frame()
     page = design_view(frame, "s30_present")
     editor = single_view_editor(page)
     native = view_definition(inst, "s30_present")
     A.wait_until(lambda: A.text_value(editor) == native, 10, "单一编辑器显示原生定义")
-    A.find_one(page, role_in=("label",), name_contains="无法可靠提取 SELECT")
+    actions = A.find_one(page, role_in=("tool bar",), name="视图设计操作")
+    A.find_one(actions, role_in=("label",), name_contains="无法可靠提取 SELECT")
     assert "editable" not in A.states(editor)
     assert "sensitive" not in A.states(button(page, "预览数据"))
     A.mouse_click(editor)

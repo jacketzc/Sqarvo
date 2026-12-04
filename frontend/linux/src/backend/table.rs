@@ -800,7 +800,7 @@ impl TableFailure {
     }
 
     /// 结论（界面主标题；文案在 `l10n/data_page.toml`，#202 遗留随确认单 #8 收口——
-    /// 这族标题经 [`Self::message()`] 进数据页失败横幅与状态行主标题。
+    /// 这族标题经 [`Self::message()`] 进数据页操作状态和状态栏主标题。
     /// `detail()` / `message()` 直出后端 message 的行为不变，归 S8）。
     #[must_use]
     pub fn headline(&self) -> &'static str {

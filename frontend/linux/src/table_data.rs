@@ -1202,9 +1202,9 @@ impl ReadOnlyCause {
         }
     }
 
-    /// 界面横幅文案。
+    /// 适用于状态详情和操作反馈的完整说明。
     #[must_use]
-    pub fn banner(self) -> String {
+    pub fn description(self) -> String {
         l10n::tf(
             "data_page.ro_compose",
             &[
@@ -2337,7 +2337,7 @@ mod tests {
             columns,
             Vec::new(),
             &rows,
-            Some(ReadOnlyCause::NoPrimaryKey.banner()),
+            Some(ReadOnlyCause::NoPrimaryKey.description()),
         );
         assert!(!draft.editable());
         let error = draft.set_cell_from_text(0, 0, "x").unwrap_err();
@@ -2463,9 +2463,9 @@ mod tests {
             ReadOnlyCause::ConnectionReadOnly,
             ReadOnlyCause::ReadOnlyTransaction,
         ] {
-            let banner = cause.banner();
-            assert!(banner.starts_with("只读"));
-            assert!(banner.len() > 20, "{banner}");
+            let description = cause.description();
+            assert!(description.starts_with("只读"));
+            assert!(description.len() > 20, "{description}");
             assert!(!cause.code().is_empty());
             // 文案必须说清原因，不能只有一句「只读」。
             assert!(!cause.explanation().is_empty(), "{cause:?}");

@@ -5291,9 +5291,9 @@ fn verify_expectations(state: &Rc<UiState>) -> Result<String, String> {
         let actual = data_state_name(observed.state);
         if actual != expected.name() {
             return Err(format!(
-                "数据页状态期望 {}，实际 {actual}；横幅={:?}，徽标={:?}",
+                "数据页状态期望 {}，实际 {actual}；操作状态={:?}，徽标={:?}",
                 expected.name(),
-                observed.banner,
+                observed.status_text,
                 observed.badge_text
             ));
         }

@@ -83,6 +83,8 @@ pub(crate) struct SqlToolbar {
     format: TextAction,
     scopes: gtk::MenuButton,
     scope_actions: [(ExecuteScope, gtk::Button); 4],
+    notice: gtk::Label,
+    pub(crate) recovery: gtk::Button,
     layout: gtk::Button,
     layout_icon: gtk::Image,
     more: gtk::MenuButton,
@@ -206,7 +208,21 @@ impl SqlToolbar {
             .build();
         name(&row, l10n::t("tabs.query_toolbar"));
         row.add_css_class("sqarvo-query-toolbar");
+        let notice = gtk::Label::builder()
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .single_line_mode(true)
+            .max_width_chars(24)
+            .visible(false)
+            .build();
+        notice.add_css_class("caption");
+        let recovery = gtk::Button::builder()
+            .valign(gtk::Align::Center)
+            .visible(false)
+            .build();
+        recovery.add_css_class("flat");
         row.append(&scroll);
+        row.append(&notice);
+        row.append(&recovery);
         row.append(more);
         more.set_valign(gtk::Align::Center);
 
@@ -242,6 +258,8 @@ impl SqlToolbar {
             format,
             scopes,
             scope_actions,
+            notice,
+            recovery,
             layout,
             layout_icon,
             more: more.clone(),
@@ -280,6 +298,25 @@ impl SqlToolbar {
 
     pub(crate) fn layout_button(&self) -> &gtk::Button {
         &self.layout
+    }
+
+    pub(crate) fn show_notice(&self, message: Option<&str>) {
+        self.notice.set_text(message.unwrap_or_default());
+        self.notice.set_tooltip_text(message);
+        describe(&self.notice, message);
+        self.notice.set_visible(message.is_some());
+    }
+
+    pub(crate) fn show_recovery(&self, reason: Option<&str>) {
+        self.set_recovery_label("shell.recovery_btn_restart");
+        self.recovery.set_tooltip_text(reason);
+        describe(&self.recovery, reason);
+        self.recovery.set_visible(reason.is_some());
+        self.show_notice(reason);
+    }
+
+    pub(crate) fn set_recovery_label(&self, key: &'static str) {
+        self.recovery.set_label(l10n::t(key));
     }
 
     pub(crate) fn sync_layout(

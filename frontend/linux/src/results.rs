@@ -2295,6 +2295,8 @@ impl ResultsView {
     /// 状态栏第二行（语句摘要、列类型、查询 ID…）。
     pub fn set_detail(&self, text: &str) {
         self.detail.set_text(text);
+        self.detail
+            .set_tooltip_text((!text.is_empty()).then_some(text));
         self.detail.set_visible(!text.is_empty());
         self.sync_status_row();
     }

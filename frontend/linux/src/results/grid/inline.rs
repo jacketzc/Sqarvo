@@ -17,6 +17,10 @@ impl ResultsView {
         if self.owns_local_editor() {
             return;
         }
+        if let Some(reason) = self.edit_block_reason() {
+            self.set_detail(&reason);
+            return;
+        }
         let Some((edit, row, column)) = self.resolve_edit(target) else {
             return;
         };

@@ -731,7 +731,7 @@ pub struct TabContext {
     pub driver_name: DriverName,
     /// 连接注册表（解析标签属于哪条连接、取连接参数）。
     pub registry: Option<Rc<ConnectionRegistry>>,
-    /// 后端失效横幅的接线（「重启 Sqarvo / 查看日志」对话框）。
+    /// 后端失效时打开「重启 Sqarvo / 查看日志」对话框。
     /// 「重新连接后端」。
     pub backend_failure: Rc<dyn Fn()>,
     /// 按表名解析一个对象（QA 脚本与「打开指定表」共用平铺列表的同一条路径）。
@@ -3426,7 +3426,7 @@ impl TabSet {
                 },
             },
         };
-        let page = SqlPage::new("", callbacks);
+        let page = SqlPage::new(callbacks);
         assist::install(self, tab_id, &page);
         {
             let weak = Rc::downgrade(self);
@@ -3948,7 +3948,7 @@ impl TabSet {
                             tab.id, snapshot.txn_label
                         );
                         if let Some(data) = tab.data.as_ref() {
-                            data.show_notice(&format!(
+                            data.show_warning(&format!(
                                 "保存失败：事务处于「{}」，标签未关闭。请处理事务后再关闭。",
                                 snapshot.txn_label
                             ));
@@ -4346,12 +4346,6 @@ impl TabSet {
                 .map(|_| self.connection_name_for(&tab.binding.bound()));
             sql.set_connection_pending(pending.as_deref());
             sql.show_binding_status(None);
-            sql.set_session_line(&format!(
-                "会话 {} · 驱动 {} · 标签 {}",
-                short_id(&opened.session_id),
-                opened.driver_id,
-                tab.kind.title()
-            ));
             // SQL 导出的引号风格按驱动选（MariaDB 反引号 / SQLite 双引号）。
             sql.set_driver(&opened.driver_id);
             // 能力位来自服务端：没声明 `session_catalog_switch` 的驱动，选择器**整枚不渲染**。

@@ -207,7 +207,7 @@ en = "A transaction is open: commit or roll it back before switching database"
 status = "done"
 
 [[entry]]
-key = "tabs.query_banner_empty_sql"
+key = "tabs.query_empty_sql"
 zh = "SQL 不能为空：请输入后按 Ctrl+Enter"
 en = "SQL is empty: type a statement, then press Ctrl+Enter"
 status = "done"
@@ -1749,6 +1749,12 @@ status = "done"
 key = "tabs.query_edit_delete_needs_full_row"
 zh = "删除需要读取并核对目标表的全部字段"
 en = "Deleting rows requires checking every column of the target table"
+status = "done"
+
+[[entry]]
+key = "tabs.query_edit_detached"
+zh = "此结果的执行会话已失效，请重新执行查询后再编辑。"
+en = "The session that produced this result is unavailable. Rerun the query before editing."
 status = "done"
 
 [[entry]]

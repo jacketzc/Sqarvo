@@ -31,9 +31,6 @@ pub(super) struct ViewDesignPage {
     data_preview: PreviewPane,
     name: gtk::Entry,
     query: SqlEditor,
-    status_row: gtk::Box,
-    status: gtk::Label,
-    retry: gtk::Button,
     state: RefCell<State>,
     revision: Cell<u64>,
     completion_epoch: Cell<u64>,
@@ -94,20 +91,6 @@ impl ViewDesignPage {
         let toolbar = Toolbar::new();
         query.connect_format(toolbar.format.widget());
         root.append(toolbar.widget());
-        let status_row = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        let status = gtk::Label::new(None);
-        status.set_xalign(0.0);
-        status.set_hexpand(true);
-        status.set_ellipsize(gtk::pango::EllipsizeMode::End);
-        status.set_width_chars(1);
-        status.add_css_class("design-status");
-        status.add_css_class("dim-label");
-        status_row.append(&status);
-        let retry = gtk::Button::with_label(l10n::t("table_design.retry"));
-        retry.add_css_class("design-action");
-        retry.set_valign(gtk::Align::Center);
-        status_row.append(&retry);
-        root.append(&status_row);
 
         let data_preview = PreviewPane::new();
         let paned = gtk::Paned::builder()
@@ -156,9 +139,6 @@ impl ViewDesignPage {
             data_preview,
             name: name_field,
             query,
-            status_row,
-            status,
-            retry,
             state: RefCell::new(State::Loading),
             revision: Cell::new(0),
             completion_epoch: Cell::new(0),
@@ -209,7 +189,7 @@ impl ViewDesignPage {
             }
         });
         let weak = Rc::downgrade(&page);
-        page.retry.connect_clicked(move |_| {
+        page.toolbar.retry.connect_clicked(move |_| {
             if let Some(page) = weak.upgrade()
                 && let Some(action) = page.retry_action.borrow().as_ref()
             {
@@ -400,12 +380,14 @@ impl ViewDesignPage {
             .set_actions(editable, writable, self.data_preview.restorable());
         let retry_visible = !self.pending.get()
             && (self.retry_readback.get() || matches!(*state, State::Failed(_)));
-        self.retry.set_visible(retry_visible);
-        self.retry.set_label(l10n::t(if self.retry_readback.get() {
-            "table_design.retry_readback"
-        } else {
-            "table_design.retry"
-        }));
+        self.toolbar.retry.set_visible(retry_visible);
+        self.toolbar
+            .retry
+            .set_label(l10n::t(if self.retry_readback.get() {
+                "table_design.retry_readback"
+            } else {
+                "table_design.retry"
+            }));
         let default = match &*state {
             State::Loading => l10n::t("view_design.loading"),
             State::Failed(reason) | State::Disconnected(reason) => reason,
@@ -414,12 +396,10 @@ impl ViewDesignPage {
         };
         let feedback = self.feedback.borrow();
         let message = feedback.as_deref().unwrap_or(default);
-        self.status.set_text(message);
-        self.status
-            .set_tooltip_text((!message.is_empty()).then_some(message));
-        self.status.set_visible(!message.is_empty());
-        self.status_row
-            .set_visible(retry_visible || !message.is_empty());
+        self.toolbar.set_status(message);
+        self.query
+            .view()
+            .set_tooltip_text((ready && !writable).then(|| l10n::t(self.read_only_reason.get())));
         (self.changed)();
     }
 
@@ -688,7 +668,6 @@ impl DesignPage for ViewDesignPage {
         self.heading.set_spacing(metrics.query_toolbar_item_gap);
         self.toolbar.apply_metrics(tier, metrics);
         self.name.set_height_request(metrics.table_top_button);
-        self.retry.set_height_request(metrics.table_top_button);
         self.data_preview.apply_metrics(metrics);
         self.split.layout_changed();
         self.query.reapply_metrics();

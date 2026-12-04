@@ -5,7 +5,7 @@
 //! ```text
 //! ┌ 表列表（MetadataService.ListNodes）┐ ┌ 数据页 ────────────────────────────┐
 //! │ demo_items  表                      │ │ 提交 · 开始事务                    │
-//! │ demo_notes  表                      │ │ 只读/断连横幅                      │
+//! │ demo_notes  表                      │ │                                    │
 //! └─────────────────────────────────────┘ │ ● ──── 漏斗 眼睛 导出▾       │
 //!                                          │ GtkColumnView（虚拟化，cursor 翻页）│
 //!                                          │ 逐行错误列表                       │
@@ -118,7 +118,7 @@ pub type ApplyCallback = Rc<dyn Fn(Vec<RowUpdate>, Vec<RowDelete>, SubmitOptions
 
 /// QA 从控件上读回的可见状态（[`DataPage::qa_observe`]）。
 ///
-/// 只读快照：字段全部来自真实控件（徽标文本、按钮 `sensitive`、横幅），
+/// 只读快照：字段来自真实控件（徽标、状态文案、按钮 `sensitive`），
 /// 断言用它而不是直接读状态机字段，才能证明「界面被更新了」。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DataPageObservation {
@@ -161,8 +161,6 @@ pub struct DataPageObservation {
     pub rollback_enabled: bool,
     /// 是否允许继续编辑。
     pub edits_allowed: bool,
-    /// 横幅文本（未显示时为 `None`）。
-    pub banner: Option<String>,
     /// 「提交更改 / 取消提交」按钮的可见文案。
     pub commit_button_label: String,
     /// 状态行文本（提交/取消的进度与结果都在这句里）。
@@ -443,7 +441,7 @@ pub struct DataCallbacks {
     pub rollback_txn: Rc<dyn Fn()>,
     /// 重新浏览当前表。
     pub reload: Rc<dyn Fn()>,
-    /// 后端失效横幅：「重启 Sqarvo / 查看日志」对话框（v0.2.3.2）。
+    /// 打开「重启 Sqarvo / 查看日志」对话框。
     pub backend_failure: Rc<dyn Fn()>,
     /// 表头（类型行）点击的列 → 右侧信息面板（#119）。
     pub on_column: Rc<dyn Fn(TableColumn, Option<TableEntry>)>,
@@ -1035,7 +1033,7 @@ pub struct DataPage {
     detail_row: Cell<Option<RowId>>,
     /// 当前展示形式（false = 按行浏览，默认）。
     detail_mode: Cell<bool>,
-    banner: adw::Banner,
+    recovery: gtk::Button,
     status: gtk::Label,
     /// 脏行计数文案（`脏行 N · 待提交 M 条`）。
     ///
@@ -1085,8 +1083,6 @@ pub struct DataPage {
     loading_page: Cell<bool>,
     /// 是否有 RPC 在途（提交/事务按钮忙碌态）。
     busy: Cell<bool>,
-    /// 当前横幅是否是只读说明（刷新事务状态时据此决定是否收起）。
-    banner_is_readonly: Cell<bool>,
     /// 分页器状态（offset / 总数三态 / 本页行数）。
     pager: Cell<PagerState>,
     /// 排序状态（列头点击 / 筛选面板共用）。
@@ -1238,10 +1234,6 @@ impl DataPage {
     pub fn new(callbacks: DataCallbacks) -> Rc<Self> {
         install_css();
 
-        let banner = adw::Banner::new("");
-        banner.set_revealed(false);
-        banner.set_button_label(Some(l10n::t("shell.recovery_btn_restart")));
-
         let begin = top_button(
             crate::icons::TX_BEGIN,
             l10n::t("data_page.txn_begin"),
@@ -1304,6 +1296,7 @@ impl DataPage {
         status.set_xalign(0.0);
         status.add_css_class("caption");
         status.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        status.set_single_line_mode(true);
         // 过程消息只是「这一刻在做什么」：放宽到 24 字（CJK）就够读，再长就让位给
         // 事务徽标与脏行计数——960×640 下这一行还要放 5 个动作按钮 + 3 个图标。
         status.set_max_width_chars(24);
@@ -1382,12 +1375,23 @@ impl DataPage {
         }
         controls.append(&txn_group);
 
-        let status_cluster = gtk::Box::new(gtk::Orientation::Horizontal, gap(Gap::Sm));
+        let recovery = gtk::Button::with_label(l10n::t("shell.recovery_btn_restart"));
+        recovery.add_css_class("flat");
+        recovery.set_visible(false);
+        let status_cluster = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(gap(Gap::Sm))
+            .accessible_role(gtk::AccessibleRole::Group)
+            .build();
+        status_cluster.update_property(&[gtk::accessible::Property::Label(l10n::t(
+            "data_page.toolbar_status",
+        ))]);
         status_cluster.add_css_class("sqarvo-table-status");
         status_cluster.set_hexpand(true);
         status_cluster.set_valign(gtk::Align::Center);
         status_cluster.append(&spinner);
         status_cluster.append(&status);
+        status_cluster.append(&recovery);
         controls.append(&status_cluster);
 
         let tool_group = gtk::Box::new(gtk::Orientation::Horizontal, metrics().table_top_item_gap);
@@ -1605,7 +1609,6 @@ impl DataPage {
         let root = gtk::Box::new(gtk::Orientation::Vertical, gap(Gap::None));
         root.set_vexpand(true);
         root.set_valign(gtk::Align::Fill);
-        root.append(&banner);
         root.append(&toolbar);
         root.append(&badges_row);
         root.append(&errors_scroll);
@@ -1635,7 +1638,7 @@ impl DataPage {
             detail_scroll,
             detail_row: Cell::new(None),
             detail_mode: Cell::new(false),
-            banner,
+            recovery,
             status,
             dirty_label,
             txn_label,
@@ -1677,7 +1680,6 @@ impl DataPage {
             has_more: Cell::new(false),
             loading_page: Cell::new(false),
             busy: Cell::new(false),
-            banner_is_readonly: Cell::new(false),
             pager: Cell::new(PagerState::new(
                 0,
                 crate::backend::table::TABLE_PAGE_SIZE,
@@ -1845,10 +1847,8 @@ impl DataPage {
             });
         }
         {
-            let page = Rc::clone(&page);
-            page.banner.clone().connect_button_clicked(move |_| {
-                (page.callbacks.backend_failure)();
-            });
+            let recover = Rc::clone(&page.callbacks.backend_failure);
+            page.recovery.connect_clicked(move |_| recover());
         }
         page.install_grid_selection();
         let actions = gio::SimpleActionGroup::new();
@@ -3693,8 +3693,10 @@ impl DataPage {
                 "[data] 插入未产生净变化：语句成功 {} 行，净影响 0 行",
                 report.inserted_rows
             );
-            self.show_notice(l10n::t("data_page.insert_no_net_change"));
-            self.set_status(&status.text, status.tone.css_class());
+            self.set_status(
+                l10n::t("data_page.insert_no_net_change"),
+                status.tone.css_class(),
+            );
             self.update_dirty_label();
             self.update_buttons();
             return;
@@ -3709,16 +3711,18 @@ impl DataPage {
         let key_label = report.key_label();
         self.finish_insert_row(report.inserted_key());
         let pending = self.after_insert_batch.borrow_mut().take();
-        self.set_status(&status.text, status.tone.css_class());
-        self.show_notice(&l10n::tf(
-            "data_page.inserted_banner",
-            &[(
-                "key",
-                key_label.as_ref().map_or_else(String::new, |label| {
-                    l10n::tf("data_page.key_suffix", &[("label", label.clone())])
-                }),
-            )],
-        ));
+        self.set_status(
+            &l10n::tf(
+                "data_page.inserted_notice",
+                &[(
+                    "key",
+                    key_label.as_ref().map_or_else(String::new, |label| {
+                        l10n::tf("data_page.key_suffix", &[("label", label.clone())])
+                    }),
+                )],
+            ),
+            status.tone.css_class(),
+        );
         eprintln!(
             "[data] t=+{}ms 新行已插入{}：净影响 {} 行（未整表重刷）",
             crate::qa::elapsed_ms(),
@@ -4491,7 +4495,7 @@ impl DataPage {
             return Some(l10n::t("data_page.edit_result_unknown").to_owned());
         }
         if let Some(cause) = self.active_read_only_cause() {
-            return Some(cause.banner());
+            return Some(cause.description());
         }
         match self.badge.borrow().status() {
             TxnStatus::Failed { .. } => Some(l10n::t("data_page.txn_failed_no_edit").to_owned()),
@@ -4509,7 +4513,7 @@ impl DataPage {
         self.structure_request.set(None);
         // 换表 / 重新读取：详情视图讲的是上一屏的那一行，必须退回按行浏览。
         self.set_detail_mode(false);
-        self.banner.set_revealed(false);
+        self.recovery.set_visible(false);
         self.errors_scroll.set_visible(false);
         self.replace_grid_page();
         self.clear_columns();
@@ -4645,7 +4649,7 @@ impl DataPage {
             self.show_failure(failure);
         } else if structure_failed || failure.code().ends_with(".object_not_found") {
             self.invalidate_structure(None, failure.code().ends_with(".object_not_found"));
-            self.show_notice(&failure.message());
+            self.set_status(&failure.message(), "error");
         } else {
             let message = l10n::tf(
                 "data_page.browse_old_result",
@@ -4708,8 +4712,7 @@ impl DataPage {
         self.refresh_header_titles();
         self.refresh_header_tooltips();
         self.update_filter_state();
-        self.banner.set_revealed(false);
-        self.banner_is_readonly.set(false);
+        self.recovery.set_visible(false);
 
         // 浏览协议对视图和无主键表返回相同的无主键原因，按对象类型显示说明。
         let read_only_cause = match ReadOnlyCause::from_browse_reason(open.read_only_reason) {
@@ -4725,7 +4728,7 @@ impl DataPage {
         };
         self.read_only_cause.replace(read_only_cause);
 
-        let read_only_text = read_only_cause.map(ReadOnlyCause::banner);
+        let read_only_text = read_only_cause.map(ReadOnlyCause::description);
         let draft = TableDraft::new(
             open.columns.clone(),
             open.primary_key(),
@@ -4765,12 +4768,10 @@ impl DataPage {
         ));
         self.update_badges(&open, total);
 
-        if let Some(text) = self.read_only_reason() {
-            self.show_read_only_banner(&text);
-            if crate::qa::enabled() {
-                // 只读原因必须在日志里可复核：截图看得到横幅，但自动化要能断言文案。
-                eprintln!("[data] 只读原因：{text}");
-            }
+        if crate::qa::enabled()
+            && let Some(text) = self.read_only_reason()
+        {
+            eprintln!("[data] 只读原因：{text}");
         }
         // 表一旦打开就一律走网格：0 行时表头照常绘制，只是没有数据行。
         // 空表若改走占位页，GtkColumnView 不被 realize，新增行的草稿行会被挡住看不见
@@ -4833,15 +4834,7 @@ impl DataPage {
                 "sqarvo-badge-readonly",
                 self.read_only_cause.borrow().map_or_else(
                     || l10n::t("data_page.badge_readonly_fallback").to_owned(),
-                    |cause| {
-                        l10n::tf(
-                            "data_page.ro_compose",
-                            &[
-                                ("headline", cause.headline().to_owned()),
-                                ("explanation", cause.explanation().to_owned()),
-                            ],
-                        )
-                    },
+                    |cause| cause.description(),
                 ),
             ));
         }
@@ -4887,6 +4880,7 @@ impl DataPage {
             label.add_css_class("pill");
             label.add_css_class(class);
             label.set_tooltip_text(Some(&tooltip));
+            label.update_property(&[gtk::accessible::Property::Description(&tooltip)]);
             self.badges_row.append(&label);
         }
         self.badges_row
@@ -4919,7 +4913,6 @@ impl DataPage {
         if !reply_matches || !valid_coverage {
             self.history.clear();
             self.write_outcome_unknown.set(true);
-            self.show_notice(l10n::t("data_page.edit_result_unknown"));
             self.set_status(l10n::t("data_page.edit_result_unknown"), "error");
             self.update_buttons();
             return;
@@ -4989,21 +4982,22 @@ impl DataPage {
             .borrow()
             .as_ref()
             .map_or(0, TableDraft::dirty_rows);
-        // 钳制只是本次提交被限流，不是后端失效；与取消一样不弹带「重启 Sqarvo」按钮的横幅。
-        if !report.cancelled && (report.clamped || report.deferred_changes > 0) {
-            self.show_notice(&l10n::tf_n(
-                "data_page.clamped_banner",
+        let status = report.status_line(failures.len(), dirty);
+        if self.write_outcome_unknown.get() {
+            self.set_status(l10n::t("data_page.edit_result_unknown"), "error");
+        } else if !report.cancelled && (report.clamped || report.deferred_changes > 0) {
+            let detail = l10n::tf_n(
+                "data_page.clamped_notice",
                 i64::from(report.deferred_changes),
                 &[
                     ("affected", report.total_rows_affected.to_string()),
                     ("deferred", report.deferred_changes.to_string()),
                 ],
-            ));
-        }
-        let status = report.status_line(failures.len(), dirty);
-        if self.write_outcome_unknown.get() {
-            self.show_notice(l10n::t("data_page.edit_result_unknown"));
-            self.set_status(l10n::t("data_page.edit_result_unknown"), "error");
+            );
+            self.set_status(
+                &format!("{} · {detail}", status.text),
+                status.tone.css_class(),
+            );
         } else {
             self.set_status(&status.text, status.tone.css_class());
         }
@@ -5108,16 +5102,13 @@ impl DataPage {
                 ReadOnlyCause::DriverUnsupported
             };
             self.read_only_cause.replace(Some(cause));
-            self.show_read_only_banner(&cause.banner());
         } else if matches!(failure, TableFailure::CursorInvalid { .. }) {
             self.has_more.set(false);
         }
         // 只有会话失效/后端不可用才提供「重启 Sqarvo」；无主键、只读、行已删除等
         // 普通失败给一次性说明即可，重启后端并不能解决这些失败。
         if failure.is_session_lost() {
-            self.show_recovery_banner(&failure.message());
-        } else {
-            self.show_notice(&failure.message());
+            self.show_recovery(&failure.message());
         }
         if self.write_outcome_unknown.get() {
             self.set_status(l10n::t("data_page.edit_result_unknown"), "error");
@@ -5249,7 +5240,7 @@ impl DataPage {
         } else {
             text
         };
-        self.show_recovery_banner(&text);
+        self.show_recovery(&text);
         let loaded = self.row_count();
         self.set_status(
             &l10n::tf_n(
@@ -5418,7 +5409,7 @@ impl DataPage {
         });
     }
 
-    /// QA 观察点：从控件上读回用户真正看到的东西（徽标文案/CSS、按钮可用性、横幅）。
+    /// QA 观察点：从控件读回徽标、状态及按钮可用性。
     ///
     /// 断言必须基于渲染结果而不是状态机内部字段：状态机单测已经覆盖字段，
     /// 这里要证明的是「界面真的跟着变了」。
@@ -5462,11 +5453,6 @@ impl DataPage {
             commit_enabled: self.buttons.commit_txn.is_sensitive(),
             rollback_enabled: self.buttons.rollback.is_sensitive(),
             edits_allowed: self.badge.borrow().edits_allowed(),
-            banner: if self.banner.is_revealed() {
-                Some(self.banner.title().to_string())
-            } else {
-                None
-            },
             // QA 观测量：工具条「提交」按钮已移除，文案改由纯函数按同一口径计算
             // （`--qa-expect-submit button=` 仍可断言在途文案，不依赖控件是否渲染）。
             commit_button_label: commit_button_label(
@@ -5633,7 +5619,6 @@ impl DataPage {
             self.placeholder.set_title(l10n::t(self.structure_reason()));
             self.placeholder.set_description(None);
         }
-        self.show_notice(l10n::t(self.structure_reason()));
         self.set_status(l10n::t(self.structure_reason()), "warning");
         self.update_buttons();
     }
@@ -7176,6 +7161,8 @@ impl DataPage {
         };
         self.status
             .set_tooltip_text((!tooltip.is_empty()).then_some(tooltip.as_str()));
+        self.status
+            .update_property(&[gtk::accessible::Property::Description(&tooltip)]);
     }
 
     /// 一次**已经发生**的操作结果（不是「正在…」）：收进状态圆点的 tooltip，
@@ -7308,6 +7295,7 @@ impl DataPage {
         self.dirty_label.set_tooltip_text(Some(&text));
         // 常驻事务徽标与脏行计数同一行：换表 / 首次打开时也要立刻出现（不等状态变化）。
         self.sync_txn_label();
+        self.sync_status_tooltip();
         // 提交 / 取消文案由 QA 观测量按批次状态计算（见 status_snapshot），不在这里拼给按钮。
     }
 
@@ -7572,50 +7560,19 @@ impl DataPage {
         self.buttons
             .begin
             .set_tooltip_text(Some(&self.begin_tooltip()));
-        // 只读事务要显式说明原因（不能只靠按钮置灰）。
-        if matches!(
-            badge.status(),
-            TxnStatus::Active {
-                read_only: true,
-                ..
-            }
-        ) {
-            self.show_read_only_banner(&ReadOnlyCause::ReadOnlyTransaction.banner());
-        } else if self.read_only_cause.borrow().is_none() && self.banner_is_readonly.get() {
-            // 只读事务结束后收起只读说明；错误/断连横幅不受影响。
-            self.banner.set_revealed(false);
-            self.banner_is_readonly.set(false);
-        }
         self.sync_txn_label();
+        self.sync_status_tooltip();
     }
 
-    /// 恢复横幅：仅用于后端失效 / 断连这类「重启后端才能恢复」的场景。
-    /// 按钮会触发 `backend_failure` 回调（重启并重新连接后端），普通行操作失败
-    /// 一律走 [`Self::show_notice`]，不要在这里加按钮，否则会误导用户重启。
-    fn show_recovery_banner(&self, text: &str) {
-        self.banner_is_readonly.set(false);
-        self.banner
-            .set_button_label(Some(l10n::t("shell.recovery_btn_restart")));
-        self.banner.set_title(text);
-        self.banner.set_revealed(true);
+    fn show_recovery(&self, text: &str) {
+        self.recovery.set_tooltip_text(Some(text));
+        self.recovery
+            .update_property(&[gtk::accessible::Property::Description(text)]);
+        self.recovery.set_visible(true);
     }
 
-    /// 一条常驻提示（不断连、不改状态页）：用文案说明「为什么现在是这样」，
-    /// 而不是假装成功。例如「保存失败：事务处于失败态，标签未关闭」。
-    pub fn show_notice(&self, text: &str) {
-        self.banner_is_readonly.set(false);
-        self.banner.set_button_label(None::<&str>);
-        self.banner.set_title(text);
-        self.banner.set_revealed(true);
-    }
-
-    /// 只读说明横幅：事务状态变化时只在「不再是只读」时收起，避免误收起错误横幅。
-    fn show_read_only_banner(&self, text: &str) {
-        self.banner_is_readonly.set(true);
-        // 只读说明不是断连：不提供「重新连接后端」按钮，避免误导。
-        self.banner.set_button_label(None::<&str>);
-        self.banner.set_title(text);
-        self.banner.set_revealed(true);
+    pub fn show_warning(&self, text: &str) {
+        self.set_status(text, "warning");
     }
 
     fn show_failures(&self, failures: &[crate::table_data::RowFailure]) {
@@ -8118,6 +8075,23 @@ mod top_toolbar_tests {
 
     #[test]
     #[ignore = "requires the isolated GTK display"]
+    fn workspace_root_starts_with_the_existing_toolbar() {
+        gtk::test_synced(|| {
+            adw::init().unwrap();
+            let page = test_page();
+            let first = page.root.first_child().unwrap();
+            assert_eq!(Some(first.clone()), page.controls_row.parent());
+            assert_eq!(first.next_sibling(), Some(page.badges_row.clone().upcast()));
+            assert_eq!(page.recovery.parent(), page.status.parent());
+            assert!(!page.recovery.is_visible());
+            page.show_recovery("synthetic session loss");
+            assert!(page.recovery.is_visible());
+            assert_eq!(page.root.first_child(), Some(first));
+        });
+    }
+
+    #[test]
+    #[ignore = "requires the isolated GTK display"]
     fn native_more_reuses_each_tool_and_its_anchor() {
         gtk::test_synced(|| {
             adw::init().unwrap();
@@ -8214,7 +8188,6 @@ mod top_toolbar_tests {
             // Constrain the window's content to the toolbar to exercise its real narrow
             // allocation independently of the shell's supported window minimum.
             page.content.set_visible(false);
-            page.banner.set_revealed(false);
             page.badges_row.set_visible(false);
             let window = gtk::Window::builder()
                 .default_width(192)

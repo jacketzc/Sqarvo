@@ -153,10 +153,13 @@ def test_structure_change_retires_query_result_write_evidence(ui_instance):
 
     _run(frame, writer, "ALTER TABLE s23_users RENAME COLUMN name TO revised_name")
     A.mouse_click(tab(frame, ops.query_tab_names(frame)[0]), horizontal_fraction=0.25)
-    row_cell(grid, "saved-local")
+    stale_cell = row_cell(grid, "saved-local")
     A.wait_until(lambda: "sensitive" not in A.states(_button(frame, "应用更改")),
                  10, "旧列和主键证据不能提交 SQL 结果草稿")
     before = _writes(inst)
+    A.mouse_click(stale_cell)
+    A.press_keys("F2")
+    A.find_one(first, role_in=("label",), name_contains="结构已更改", timeout=8)
     A.press_keys("Control_L", "s")
     assert _writes(inst) == before
     with sqlite3.connect(inst.db) as con:

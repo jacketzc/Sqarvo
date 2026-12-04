@@ -157,7 +157,7 @@ def test_view_source_completion_omits_existing_views(ui_instance):
 
 
 def test_open_view_data_explains_why_rows_are_read_only(ui_instance):
-    """data_page.banner, data_page.badges. A view over a keyed table is browsable and read-only."""
+    """data_page.banner, data_page.toolbar.status_cluster, data_page.badges."""
     _, frame = sqlite_preview_fixture(ui_instance, "s30r1_read_only_view_data")
     entry = A.find_one(_objects_page(frame), role_in=("label",), name="s30r1_existing", timeout=10)
     A.mouse_click(entry, count=2)
@@ -165,10 +165,11 @@ def test_open_view_data_explains_why_rows_are_read_only(ui_instance):
     row_cell(data, "7")
 
     with step("view_has_its_own_read_only_reason"):
-        banner = A.find_one(data, role_in=("grouping",), name_contains="只读：视图数据", timeout=10)
-        assert "可以浏览和复制" in A.nm(banner)
-        assert not any("showing" in A.states(node)
-                       for node in A.query(data, role_in=("label",), name_contains="该表没有主键"))
+        chip = A.find_one(data, role_in=("label",), name="只读", timeout=10)
+        assert "只读：视图数据" in A.description(chip)
+        assert "可以浏览和复制" in A.description(chip)
+        assert "该表没有主键" not in A.description(chip)
+        assert not A.query(data, role_in=("grouping",), name_contains="只读：")
         assert _visible(data, "视图", "label")
         assert not _visible(data, "无主键", "label")
         assert "sensitive" not in A.states(button(frame, "应用更改"))

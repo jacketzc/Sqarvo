@@ -359,14 +359,14 @@ impl_notes = [
   "标签提示中的库名和连接名取实际会话上下文。库确认、请求值和选择器见 tabs.query.database_picker。",
   "本区只登记查询标签里的编辑器与结果区；表数据页的工具条、筛选、网格、分页、导出归 data_page。",
   "查询标签可以先以草稿编辑 SQL，显式绑定成功后使用自己的独立会话；查询执行、取消未结算或事务活动时禁止重绑；允许重绑时依次关游标、断开旧会话、再连接目标，关标签时由 worker 先 Cancel 在途查询、再 Close 游标、最后 Disconnect（§7.1 游标的 Close 时机同口径）。",
-  "v0.2.5 版面收敛：这一页不再常驻 `会话建立中…`（会话行空着就不占位）、`当前为纯文本编辑，语法高亮将在后续版本提供`、`图例：NULL=…`、`已完成 · 已加载 N 行 · 共 N 行`、`语句 1：… · 查询 query_xxx`（摘要改写进日志 `[query] 语句摘要：…`）。只有失败 / 触顶 / 取消 / 断连 / 执行中需要一句原因时，状态行才出现文字。",
+  "绑定提示、执行前拒绝和断开恢复使用既有查询工具栏。执行进度与结果详情保留在结果区及状态栏。",
   "游标的关停时机（§7.1 六条）：重新执行前先关上一个、取消后关、关页后关、读到底由服务端释放、切换标签保留执行归属及游标，隐藏结果不会预取、页面重建 / 窗口关闭时逐个关。8 个独立标签会话限制并发游标的数量。",
 ]
 
 [component.sync.linux]
 state = "done"
 spec_hash = "5e420c7f2c60"
-evidence = "tests/ui/linux/test_18_unbound_query.py：草稿零 Connect/ExecuteQuery、首次连接后同一实例、SQLite 成功及失败、绑定取消、额度与真实释放。tests/ui/linux/mariadb_catalog_probe.py：首个查询确认目标库，初始库验证失败保留未绑定草稿。 S18 test_28_sql_workspace_layout.py：新建标签、独立比例与专注状态，实际产品三档工作区可用。 S21 隔离运行验证真实 SQLite 查询守卫、MariaDB 会话上下文，以及查询完成才解锁重绑。"
+evidence = "隔离 test_18_unbound_query.py 核对草稿、会话限制、断开与恢复。test_error_query_shows_failure_state 核对查询错误详情。 tests/ui/linux/test_18_unbound_query.py：草稿零 Connect/ExecuteQuery、首次连接后同一实例、SQLite 成功及失败、绑定取消、额度与真实释放。tests/ui/linux/mariadb_catalog_probe.py：首个查询确认目标库，初始库验证失败保留未绑定草稿。 S18 test_28_sql_workspace_layout.py：新建标签、独立比例与专注状态，实际产品三档工作区可用。 S21 隔离运行验证真实 SQLite 查询守卫、MariaDB 会话上下文，以及查询完成才解锁重绑。"
 
 [[component]]
 id = "tabs.query.actions"
@@ -374,7 +374,7 @@ parent = "tabs.query"
 display_name = "查询执行工具栏"
 kind = "control"
 status = "active"
-a11y.name = "查询工具栏"
+a11y.name = "查询动作"
 a11y.description = "执行主按钮的可访问名称为「执行全文」或「执行选区」"
 native_control = "gtk:GtkButton + GtkMenuButton + GtkPopover + GtkBox"
 style.metrics = ["table_top_height", "table_top_button", "icon_box", "table_top_padding", "table_top_group_gap", "query_toolbar_item_gap", "query_toolbar_icon_text_gap", "query_toolbar_scope_width", "table_tool_button_radius", "table_tool_panel_radius", "gap_xs"]
@@ -388,6 +388,7 @@ impl_notes = [
   "所有执行入口先检查标签会话、运行状态、脏结果及在途提交。全文和选区的 SQL 原样发送。当前语句基于同一会话的实际方言和原文边界。范围不明确、选区为空白或无法确认会话时保留旧结果。",
   "执行接受后保存标签、会话代次、运行序号、实际与请求库、执行原文和原缓冲区字符区间。后续编辑、续拉、跨标签、消息及编辑提交后重跑始终使用该运行归属。",
   "「停止」使用已冻结的实心方块与本地化文本，沿用普通主题按钮状态。执行中禁用执行主按钮和下拉，Stop 可用。取消中三者均禁用，等待该轮次的实际结算。",
+  "绑定反馈、空 SQL 等操作提示和适用的重启或重新连接入口与操作按钮同一行，tooltip 提供全文。禁用的执行入口保留会话原因。",
 ]
 
 [[component.interaction]]
@@ -419,8 +420,8 @@ source = "src/sql_page.rs::SqlPage::request_cancel"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "5a1d831c1ab8"
-evidence = "tests/ui/linux/results/run.3jtK5EPM/report.json：已绑定 SQL 与行操作；tests/ui/linux/results/run.x16Mog9W/report.json：零连接和未绑定执行禁用；tests/ui/linux/results/run.d98WgmUQ/report.json 状态栏与断连用例通过。 S18 test_28_sql_workspace_layout.py：实际执行请求首批返回前开放结果，空白和未绑定不发送执行请求，专注编辑保留恢复入口。 S21 test_31_sql_toolbar.py、test_31_sql_cancel.py、test_32_sql_execution_range.py、s21_mariadb_execution_probe.py：动态可访问名、真实键鼠和四种执行范围、不可变原文、同会话模式与取消。 S21-R1 test_31_sql_toolbar.py 最终候选核对带文案执行、停止及格式化、真实独立执行范围、三档长名控制和一键布局。 S21-R2 tests/ui/linux/results/run.j794buvm/report.json 核对四种执行范围、Stop 和三档布局，tests/ui/linux/results/run.7uLddtcR/report.json 核对 Escape 和真实取消。 S21-R3 tests/ui/linux/results/run.fqOo1FZG/report.json 核对四种范围、真实鼠标、Scope 与 More Escape、Stop 和三档可达。"
+spec_hash = "9b0a6f2ce8c0"
+evidence = "隔离 test_forced_service_exit_releases_capacity_and_allows_explicit_retry 核对查询操作行的恢复与断开详情。test_whitespace_selection_and_tab_independence 核对执行范围。 tests/ui/linux/results/run.3jtK5EPM/report.json：已绑定 SQL 与行操作；tests/ui/linux/results/run.x16Mog9W/report.json：零连接和未绑定执行禁用；tests/ui/linux/results/run.d98WgmUQ/report.json 状态栏与断连用例通过。 S18 test_28_sql_workspace_layout.py：实际执行请求首批返回前开放结果，空白和未绑定不发送执行请求，专注编辑保留恢复入口。 S21 test_31_sql_toolbar.py、test_31_sql_cancel.py、test_32_sql_execution_range.py、s21_mariadb_execution_probe.py：动态可访问名、真实键鼠和四种执行范围、不可变原文、同会话模式与取消。 S21-R1 test_31_sql_toolbar.py 最终候选核对带文案执行、停止及格式化、真实独立执行范围、三档长名控制和一键布局。 S21-R2 tests/ui/linux/results/run.j794buvm/report.json 核对四种执行范围、Stop 和三档布局，tests/ui/linux/results/run.7uLddtcR/report.json 核对 Escape 和真实取消。 S21-R3 tests/ui/linux/results/run.fqOo1FZG/report.json 核对四种范围、真实鼠标、Scope 与 More Escape、Stop 和三档可达。"
 
 [[component]]
 id = "tabs.query.connection_picker"
@@ -469,13 +470,13 @@ source = "src/tabs.rs::TabSet::rebind_connection、src/sql_page.rs::SqlPage::has
 [[component.interaction]]
 trigger = "click"
 precondition = "已绑定查询的会话已失效，服务就绪且原会话额度已确认释放"
-result = "页内横幅「重新连接」可申请该标签原档案的会话，按服务端真值恢复库上下文。保留 SQL，需要用户显式执行。"
+result = "查询工具栏「重新连接」可申请该标签原档案的会话，按服务端真值恢复库上下文。保留 SQL，需要用户显式执行。"
 source = "src/sql_page.rs::SqlPage::set_reconnect_available、src/tabs.rs::TabSet::rebind_connection"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "96074683d30d"
-evidence = "tests/ui/linux/results/run.cmSUm8oW/report.json：超长已绑定名可读且窗口仍可缩至 840×600；test_18_unbound_query.py：原生下拉绑定和取消流程。 S21 test_31_sql_toolbar.py 通过三档长连接语义操作；test_28_sql_workspace_layout.py 断言取消中拒绝真实重绑，结算后绑定并独立回读新会话。 S21-R2 tests/ui/linux/results/run.j794buvm/report.json 核对长名与真实绑定，tests/ui/linux/results/run.7uLddtcR/report.json 核对取消期间的绑定守卫。 S21-R3 tests/ui/linux/results/run.Z9pTX62i/report.json 核对原生连接菜单的鼠标打开、Escape、焦点返回及真实重绑。"
+spec_hash = "e4c0e98a14d6"
+evidence = "隔离 test_first_connection_preserves_drafts_and_explicit_binding 和 test_forced_service_exit_releases_capacity_and_allows_explicit_retry 核对原档案绑定、恢复和 SQL 草稿。 tests/ui/linux/results/run.cmSUm8oW/report.json：超长已绑定名可读且窗口仍可缩至 840×600；test_18_unbound_query.py：原生下拉绑定和取消流程。 S21 test_31_sql_toolbar.py 通过三档长连接语义操作；test_28_sql_workspace_layout.py 断言取消中拒绝真实重绑，结算后绑定并独立回读新会话。 S21-R2 tests/ui/linux/results/run.j794buvm/report.json 核对长名与真实绑定，tests/ui/linux/results/run.7uLddtcR/report.json 核对取消期间的绑定守卫。 S21-R3 tests/ui/linux/results/run.Z9pTX62i/report.json 核对原生连接菜单的鼠标打开、Escape、焦点返回及真实重绑。"
 
 [[component]]
 id = "tabs.query.connection_picker.cancel_binding"
@@ -728,6 +729,7 @@ impl_notes = [
   "收到查询 ID 前登记取消意图。完整自然完成时保留实际结果；若仍有未读结果则对该 ID 发一次 Cancel，再等待游标关闭。同一轮次迟到回执只能更新该轮次。取消查询不回滚事务。",
   "正常完成不再常驻「已完成 · 已加载 N 行 · 共 N 行」（v0.2.5 去掉）：只有失败 / 触顶 / 取消 / 断连 / 执行中需要一句话时才对用户显示。",
   "状态或反馈更新可以从隐藏状态重新显示该行。状态行紧接单行工具栏，工具栏高度不受状态切换影响。",
+  "结果不可编辑时，状态栏编辑入口保留具体原因。尝试编辑格子或粘贴后，结果区既有状态详情显示当前原因。",
   "Error / Cancelled 下保留已加载行——状态说「失败」不等于把数据抹掉；触顶（客户端结果集上限）单独一态，不能显示成「查询失败」。",
   "Linux 同一状态集合的措辞：「执行中…」/「空结果集 · 共 0 行」/「错误 · 已保留 N 行」/「已取消 · 已保留 N 行」/「已达客户端上限 · 已保留 N 行」/「已断开 · 已保留 N 行」。",
   "多语句脚本（#190 / #231）：失败且 trailing metadata 两键齐全时，错误说明前加「前 N-1 条已执行，第 N 条失败」口径（失败语句的错误行写在消息页，见 tabs.query.results.message）；已执行但结果未返回的语句用独立占位态「已执行 · 结果未返回」（Undelivered，与「无结果集」区分：前者本有结果集但后端未保留游标）。每条语句的状态独立回写，切换结果集时状态行随当前呈现的那一个变。",
@@ -736,7 +738,7 @@ impl_notes = [
 [[component.interaction]]
 trigger = "load"
 precondition = "结果区状态变化（含连接申请失败）"
-result = "写一句状态：执行中「正在执行…（等待首批数据）」/ 空「尚未执行」或「空结果集…」/ 错误「查询失败：<文案>（<错误码>）」/ 取消请求「正在取消查询…」、取消确认「已取消：保留已取的 N 行」或缺少回执「查询取消尚未确认」/ 只读「只读结果：服务端声明该结果集只读」；错误与取消下保留已加载行；连接申请失败保留 SQL、未保存状态与此前确认的绑定。初始库验证失败时说明原因，保留不可执行的未绑定草稿。收到真实关闭回执后归还会话额度。"
+result = "显示执行进度、结果为空、具体失败、取消回执、断开或用户尝试编辑时的只读原因。错误与取消下保留已加载行。连接申请失败的原因进入查询工具栏，保留原 SQL、未保存状态与此前确认的绑定。收到真实关闭回执后归还会话额度。"
 source = "src/results.rs:1370、src/sql_page.rs:617、src/sql_page.rs:643"
 
 [[component.interaction]]
@@ -748,8 +750,8 @@ platform_notes.windows = "五态里多一个 `ReadOnly`（「只读结果：服�
 
 [component.sync.linux]
 state = "done"
-spec_hash = "4126cca4d41c"
-evidence = "S22 tests/ui/linux/test_35_sql_result_lifecycle.py 与 test_31_sql_cancel.py：真实续批错误、限额、取消竞争、确认释放前的守卫及保留记录。 历史证据。 tests/ui/linux/test_18_unbound_query.py：绑定失败后 SQL 保留。tests/ui/linux/test_03_sql.py：查询错误、执行及结果状态。tests/ui/linux/mariadb_catalog_probe.py：拒绝库保留草稿、禁止执行，收到实际会话释放回执。 S21 test_31_sql_cancel.py：实库自然完成和失败、流式取消、取消期间动作禁用、事务存续与编辑器弹层优先。 S21-R2 tests/ui/linux/results/run.jz3FWLX7/report.json 核对等待首批时显示执行中、完成后消失，tests/ui/linux/results/run.7uLddtcR/report.json 核对取消状态。"
+spec_hash = "9694770180db"
+evidence = "隔离 test_unverified_result_edit_reports_reason_in_existing_result_status 与 test_error_query_shows_failure_state 核对结果区原因、运行错误与零编辑写入。 S22 tests/ui/linux/test_35_sql_result_lifecycle.py 与 test_31_sql_cancel.py：真实续批错误、限额、取消竞争、确认释放前的守卫及保留记录。 历史证据。 tests/ui/linux/test_18_unbound_query.py：绑定失败后 SQL 保留。tests/ui/linux/test_03_sql.py：查询错误、执行及结果状态。tests/ui/linux/mariadb_catalog_probe.py：拒绝库保留草稿、禁止执行，收到实际会话释放回执。 S21 test_31_sql_cancel.py：实库自然完成和失败、流式取消、取消期间动作禁用、事务存续与编辑器弹层优先。 S21-R2 tests/ui/linux/results/run.jz3FWLX7/report.json 核对等待首批时显示执行中、完成后消失，tests/ui/linux/results/run.7uLddtcR/report.json 核对取消状态。"
 
 [[component]]
 id = "tabs.query.results"
@@ -974,8 +976,15 @@ impl_notes = [
 [[component.interaction]]
 trigger = "load"
 precondition = "查询结果的实际编辑目标收到结构失效"
-result = "保留现有结果及其未提交草稿，撤销旧列及主键证据，禁止继续派发行写入。"
+result = "保留现有结果及其未提交草稿，撤销旧列及主键证据，禁止继续派发行写入。再次尝试编辑显示具体结构失效原因。"
 source = "src/sql_page.rs::invalidate_result_structure"
+
+[[component.interaction]]
+trigger = "key"
+keys = ["F2"]
+precondition = "结果列或会话不满足编辑条件，当前网格单元格有焦点"
+result = "保留网格、选择和草稿。在结果区现有状态详情显示原因，并通过 tooltip 提供全文。"
+source = "src/results/grid/inline.rs::ResultsView::start_grid_editor"
 
 [[component.interaction]]
 trigger = "key"
@@ -987,7 +996,7 @@ platform_notes.windows = "列宽固定（`column_width`）、超宽走横向滚�
 
 [component.sync.linux]
 state = "done"
-spec_hash = "1a898ba7858c"
+spec_hash = "a8528ece14e6"
 evidence = "S23 最终 release 隔离功能用例 tests/ui/linux/results/run.nnIvHhIv/report.json，11 项通过。真实键鼠、草稿、续拉、确认、零写入及独立 SQLite 回读。 S22 tests/ui/linux/test_33_sql_result_toolbar.py 及 test_03_sql.py 的两项宽度用例：真实滚动、原生选择、列显隐持久化及流式宽度回归。 历史证据。 S15-R3 tests/ui/linux/test_03_sql.py::test_result_column_widths_follow_stream_and_keep_manual_width：续拉后自动列响应完整本地数据，手动列保留，回首行双击使用离屏值；test_result_column_widths_are_isolated_and_restore_across_density：跨标签、结果集和三档独立保留。最终候选两项均通过，见 tests/ui/linux/results/run.StK4AQvW/report.json。S15-R2 原生选择、编辑、关闭保护、特殊值和取消证据见 tests/ui/linux/results/run.GvNMNvvn/report.json 与 tests/ui/linux/results/run.vO4zDNJo/report.json。 第 4 行取消编辑及虚拟化行号对应关系复验见 tests/ui/linux/results/run.OeR0D7fz/report.json。 S30 test_45_structure_linkage.py::test_structure_change_retires_query_result_write_evidence 校验列改名后草稿保留、旧主键证据停止派发和独立 SQLite 读回。"
 
 [[component]]

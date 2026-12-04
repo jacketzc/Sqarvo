@@ -14,6 +14,8 @@ use std::rc::Rc;
 mod clipboard;
 mod inline;
 
+type EditBlockReason = Rc<dyn Fn() -> Option<String>>;
+
 pub(super) struct Interaction {
     pub(super) mixed: RefCell<GridSelection>,
     native_sync: Cell<bool>,
@@ -26,6 +28,7 @@ pub(super) struct Interaction {
     paste_read: RefCell<Option<glib::JoinHandle<()>>>,
     paste_preview: glib::WeakRef<gtk::Window>,
     on_apply: RefCell<Option<Rc<dyn Fn()>>>,
+    on_edit_blocked: RefCell<Option<EditBlockReason>>,
     view: gtk::Stack,
     detail_store: gio::ListStore,
     detail_view: gtk::ColumnView,
@@ -105,6 +108,7 @@ impl Interaction {
             paste_read: RefCell::new(None),
             paste_preview: glib::WeakRef::new(),
             on_apply: RefCell::new(None),
+            on_edit_blocked: RefCell::new(None),
             view,
             detail_store,
             detail_view,
@@ -565,6 +569,21 @@ impl ResultsView {
         self.interaction.on_apply.replace(Some(callback));
     }
 
+    pub(crate) fn set_on_edit_blocked(&self, reason: EditBlockReason) {
+        self.interaction.on_edit_blocked.replace(Some(reason));
+    }
+
+    fn edit_block_reason(&self) -> Option<String> {
+        (self.edits_suspended() || self.edit().is_none()).then(|| {
+            self.interaction
+                .on_edit_blocked
+                .borrow()
+                .as_ref()
+                .and_then(|reason| reason())
+                .unwrap_or_else(|| l10n::t("tabs.query_row_ops_readonly").to_owned())
+        })
+    }
+
     pub(crate) fn has_undo(&self) -> bool {
         !self.edits_suspended()
             && !self.owns_local_editor()
@@ -659,6 +678,10 @@ impl ResultsView {
 
     fn open_editor(self: &Rc<Self>, target: GridTarget, anchor: &gtk::Widget) {
         if self.owns_local_editor() {
+            return;
+        }
+        if let Some(reason) = self.edit_block_reason() {
+            self.set_detail(&reason);
             return;
         }
         let Some((edit, row, column)) = self.resolve_edit(target) else {

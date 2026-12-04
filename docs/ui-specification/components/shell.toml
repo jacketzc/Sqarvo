@@ -11,7 +11,7 @@
 # - 关闭窗口守卫的确认框本体（「有未提交的更改」）不在这里登记 —— 它跟随「关闭 / 退出」这个动作，
 #   但条目本身是独立表面，按 README 的边界留在触发方；这里只登记「入口被拦下」这件事。
 # - 关于对话框本体归 dialogs 区；这里只登记「帮助 → 关于 Squarvo」这个入口。
-# - 后端失效横幅的横幅控件画在标签页（SQL 编辑器）与数据页里，本区只登记窗口级的恢复入口：
+# - 后端失效按钮放在查询和数据页工具栏里，本区登记窗口级的恢复入口：
 #   「Sqarvo 需要重启」对话框与「重启 Sqarvo」。
 
 [area]
@@ -894,13 +894,13 @@ style.slot = "overlay"
 style.metrics = ["min_target", "font_ui"]
 a11y.name = "Sqarvo 需要重启"
 impl_notes = [
-  "横幅控件本身画在标签页（SQL 编辑器条）与数据页里，按钮文案「重启 Sqarvo」；本组件只登记窗口级的对话框与重启流程，横幅的位置归各自区的组件。",
+  "查询和数据页从现有工具栏的「重启 Sqarvo」按钮打开窗口级的恢复对话框。",
   "对话框文案不写「后端进程已退出」这类内部细节，只说「本地服务已失效」—— 进程死活不是用户能判断的事。",
 ]
 
 [[component.interaction]]
 trigger = "click"
-precondition = "点任一标签的后端失效横幅「重启 Sqarvo」，或数据页错误横幅"
+precondition = "点查询或数据页工具栏的「重启 Sqarvo」"
 result = "弹 AdwAlertDialog「Sqarvo 需要重启」+「本地服务已失效，Sqarvo 无法继续读写数据库。重启本地服务会保留当前标签和 SQL 草稿。」；按钮：取消 / 查看日志 / 重启 Sqarvo（破坏性，默认取消）"
 source = "src/ui.rs:1379、src/sql_page.rs:128"
 
@@ -918,8 +918,8 @@ source = "src/ui.rs:1393"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "5d69a248304a"
-evidence = "tests/ui/linux/results/run.DmA8Fxr9/report.json：Objects 单页恢复、草稿编辑器保留、旧服务强制回收及原档案显式重连，SQL 未自动执行。"
+spec_hash = "03264c6de5d2"
+evidence = "隔离 test_forced_service_exit_releases_capacity_and_allows_explicit_retry 核对查询工具栏入口、已有确认对话框、真实服务重启、原会话恢复与 SQL 保留。 tests/ui/linux/results/run.DmA8Fxr9/report.json：Objects 单页恢复、草稿编辑器保留、旧服务强制回收及原档案显式重连，SQL 未自动执行。"
 
 [[component]]
 id = "shell.menu.mcp"

@@ -50,6 +50,24 @@ def _writes(inst):
                for method in _rpc(inst))
 
 
+def test_unverified_result_edit_reports_reason_in_existing_result_status(ui_instance):
+    """data_page.query_edit, tabs.query.results.grid, tabs.query.state."""
+    inst, frame, page = open_result(ui_instance, "s30_readonly_result_feedback")
+    ops.write_sql(page, "SELECT upper(name) AS label FROM s23_users WHERE id = 1")
+    ops.execute_sql(page)
+    grid = _grid(page)
+    cell = row_cell(grid, "NAME-1")
+    before = _writes(inst)
+    with step("read_only_edit_stays_in_the_result_area"):
+        assert "sensitive" not in A.states(_button(frame, "应用更改"))
+        A.mouse_click(cell)
+        A.press_keys("F2")
+        A.find_one(page, role_in=("label",), name_contains="结果仅供查看", timeout=8)
+        assert not A.query(page, role_in=("grouping",), name_contains="结果仅供查看")
+        assert not A.query(grid, role_in=("text",), name="编辑值")
+        assert _writes(inst) == before and _read_name(inst) == ("name-1",)
+
+
 @pytest.mark.parametrize("limit", [None, 550])
 def test_loaded_draft_survives_another_batch(ui_instance, limit):
     """data_page.query_edit, tabs.query.results.grid, status_bar.row1.ops.undo."""
