@@ -101,6 +101,7 @@ class UiInstance:
         self._log_handle = None
         self.profile = None
         self.proc = None
+        self._app_pid = None
         self.app = None
         self.runtime = None
 
@@ -134,7 +135,8 @@ class UiInstance:
         self.proc = subprocess.Popen(args, cwd=self.home, env=env, start_new_session=True,
                                      stdout=subprocess.DEVNULL,
                                      stderr=self._log_handle)
-        self.app = A.wait_app("sqarvo-desktop", timeout=READY_TIMEOUT)
+        self._app_pid = self.proc.pid
+        self.app = A.wait_app("sqarvo-desktop", timeout=READY_TIMEOUT, pid=self._app_pid)
         return self
 
     def log_text(self):
@@ -170,9 +172,10 @@ class UiInstance:
             self._log_handle.close()
             self._log_handle = None
         # 后端由桌面进程 PDEATHSIG 清理；等待本实例从可访问性总线注销。
-        if self.app is not None:
-            A.wait_gone(lambda: A.find_app("sqarvo-desktop"), 5,
+        if self._app_pid is not None:
+            A.wait_gone(lambda: A.find_app("sqarvo-desktop", pid=self._app_pid), 5,
                         f"实例 {self.tag} 的 AT-SPI 根退出")
+            self._app_pid = None
 
     def dispose(self):
         self.stop()

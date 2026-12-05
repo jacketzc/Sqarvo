@@ -25,10 +25,9 @@ def test_mariadb_catalog_and_permission_refusal_preserve_sql_target(ui_instance,
     objects = A.find_one(frame, role_in=("grouping",), name="Objects", timeout=10)
     A.find_one(objects, role_in=("label",), name="s6_orders", timeout=15)
     toolbar = A.find_one(frame, role_in=("grouping", "tool bar"), name="主工具条")
-    for category in ("Tables", "Views"):
+    for category in ("Tables", "Views", "Functions"):
         A.find_one(toolbar, role_in=("button", "toggle button"), name=category, timeout=8)
-    for unavailable in ("Functions", "Queries"):
-        assert not A.query(toolbar, role_in=("button", "toggle button"), name=unavailable)
+    assert not A.query(toolbar, role_in=("button", "toggle button"), name="Queries")
 
     page = ops.open_sql_page(frame)
     A.find_one(frame, role_in=("label",), name="MariaDB · sqarvo_test_b", timeout=12)

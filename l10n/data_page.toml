@@ -3063,6 +3063,12 @@ en = "Object structure changed. Keep or discard the draft, then read the current
 status = "done"
 
 [[entry]]
+key = "data_page.structure_refresh_locked"
+zh = "数据库被锁定，本页结构尚未核验。请重试刷新当前页。"
+en = "The database was locked and the page structure could not be checked. Refresh the current page to retry."
+status = "done"
+
+[[entry]]
 key = "data_page.structure_missing"
 zh = "对象已不存在。未提交的更改仍保留在此标签。"
 en = "The object no longer exists. Unsubmitted changes remain in this tab."

@@ -262,7 +262,12 @@ def pick_export_target(inst, initial_name, target):
                       if "editable" in A.states(entry) and A.text_value(entry) == initial_name), None),
         8, "文件名输入")
     A.set_text(filename, str(target))
-    save = A.find_one(picker, role_in=("button",), name_glob="*Save*", timeout=8)
+    save = A.wait_until(
+        lambda: next((node for node in A.query(picker, role_in=("button",))
+                      if {"showing", "sensitive"} <= A.states(node)
+                      and any(label in A.nm(node) for label in ("保存", "Save"))), None),
+        8, "系统语言的保存按钮",
+    )
     A.click(save)
 
 

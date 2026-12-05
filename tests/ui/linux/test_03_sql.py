@@ -1,5 +1,7 @@
 """SQL 编辑执行与结果校验（任务 §6.4、§6.5）。"""
+from contextlib import closing
 import re
+import sqlite3
 
 import pytest
 
@@ -46,9 +48,7 @@ def test_qa_execute_and_followup(ui_instance):
 
 def test_selection_rerun_after_commit(ui_instance):
     """注册表组件: tabs.query.actions, tabs.query.editor。"""
-    app = ui_instance("selection_commit").start(
-        autoconnect=True, extra_args=("--qa-query-edit", "0:qty:91", "--qa-query-apply"),
-    )
+    app = ui_instance("selection_commit").start(autoconnect=True)
     frame = app.frame()
     ops.wait_connected(frame, "uitest.db")
     page = ops.open_sql_page(frame)
@@ -65,7 +65,21 @@ def test_selection_rerun_after_commit(ui_instance):
             ops.write_sql(page, different)
             _select_sql(editor, 0, len(different))
         with step("apply_keeps_the_result_then_refresh_uses_last_executed_sql"):
+            A.wait_until(lambda: "结果可编辑：表 widgets" in app.log_text(), 12, "结果编辑已就绪")
+            quantity = A.find_one(page, role_in=("table cell",), name="10")
+            A.mouse_click(quantity)
+            A.press_keys("F2")
+            field = A.find_one(page, role_in=("entry", "text"), name="格内值", timeout=8)
+            A.set_text(field, "91")
+            A.press_keys("Return")
+            A.find_one(page, role_in=("table cell",), name="91", timeout=8)
+            apply = A.find_one(frame, role_in=("button",), name="应用：提交所有脏行的变更")
+            A.wait_enabled(apply, 10, "结果草稿可提交")
+            A.click(apply)
             A.wait_until(lambda: "行变更已提交：影响 1 行" in app.log_text(), 12, "实际写入成功")
+            with closing(sqlite3.connect(app.db)) as db:
+                expect(db.execute("SELECT qty FROM widgets WHERE id=1").fetchone() == (91,),
+                       "独立 SQLite 连接读取已提交值")
             expect(app.log_text().count("[query] SQL 共 ") == 1, "应用不自动重放 SQL")
             refresh = A.find_one(frame, role_in=("button",), name="刷新查询结果")
             A.wait_enabled(refresh, 10, "原结果刷新可用")

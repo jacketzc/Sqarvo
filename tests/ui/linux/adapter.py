@@ -143,19 +143,21 @@ def desktop() -> Atspi.Accessible:
     return Atspi.get_desktop(0)
 
 
-def find_app(name_contains: str) -> object:
-    """按应用名（不区分大小写包含匹配）找 AT-SPI 应用根。"""
+def find_app(name_contains: str, *, pid: int | None = None) -> Atspi.Accessible | None:
+    """按应用名和可选的进程身份查找 AT-SPI 应用根。"""
     d = desktop()
     for i in range(d.get_child_count()):
         c = d.get_child_at_index(i)
         if c is not None and name_contains.lower() in (c.get_name() or "").lower():
-            return c
+            if pid is None or c.get_process_id() == pid:
+                return c
     return None
 
 
-def wait_app(name_contains: str, timeout: float = 30.0):
-    return wait_until(lambda: find_app(name_contains), timeout,
-                      f"app matching '{name_contains}' on AT-SPI bus")
+def wait_app(name_contains: str, timeout: float = 30.0, *, pid: int | None = None):
+    identity = f" PID {pid}" if pid is not None else ""
+    return wait_until(lambda: find_app(name_contains, pid=pid), timeout,
+                      f"app matching '{name_contains}'{identity} on AT-SPI bus")
 
 
 def windows(app) -> list:

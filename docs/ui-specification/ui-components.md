@@ -3169,12 +3169,12 @@ kind `control` · status `active` · parent `status_bar.row1.ops`
 - 样式：尺寸 `table_bottom_button`、`table_bottom_icon`
 - 无障碍：可访问名「刷新当前页」；Tab 按当前直接按钮顺序，或经更多行操作到达
 - 图标：`action.refresh`
-- 同步：Linux done（底栏和 F5 在第二、第三页读取当前偏移，核对实际 Filter/Sort、失败与回退、列显隐及手动宽度。tests/ui/linux/results/run.fVuUB5po/report.json；tests/ui/linux/results/run.G9udmaLT/report.json S15-R1：Refresh Current Page 控件解析 sqarvo-data-refresh-page-symbolic，当前页读和失败恢复回归通过。tests/ui/linux/results/run.zNbgzwkp/runner.log。tests/ui/linux/results/run.CBrTYHG4/report.json）
+- 同步：Linux done（底栏和 F5 在第二、第三页读取当前偏移，核对实际 Filter/Sort、失败与回退、列显隐及手动宽度。tests/ui/linux/results/run.fVuUB5po/report.json；tests/ui/linux/results/run.G9udmaLT/report.json S15-R1：Refresh Current Page 控件解析 sqarvo-data-refresh-page-symbolic，当前页读和失败恢复回归通过。tests/ui/linux/results/run.zNbgzwkp/runner.log。tests/ui/linux/results/run.CBrTYHG4/report.json。S31 隔离 test_26_data_page_bottom_toolbar.py::test_current_page_and_exact_fallback 实际 SQLite 独占锁中保留第 2 页和详情、禁用新增，锁释放后 F5 在原偏移读取独立写入的新值，截短数据后按精确总行数最多回退一次。tests/ui/linux/results/run.bPv77XHs/report.json）
 - 实现备注：F5 沿用 Inspector 联动；底栏只读取当前数据页。首次打开及事务结束后的重读为独立入口。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| click | 表已绑定，状态安全且无正在处理的输入、草稿或冲突请求 | 重读当前有效偏移，保留已应用筛选排序与每页大小、显隐及手动列宽。成功后清旧选区和详情并回页顶；失败保留上次有效页，允许重试。 | `src/data_page.rs::refresh_current_page` |
+| click | 表已绑定，状态安全且无正在处理的输入、草稿或冲突请求 | 重读当前有效偏移，保留已应用筛选排序与每页大小、显隐及手动列宽。成功后清旧选区和详情并回页顶；失败保留上次有效页。SQLite 读锁冲突时保留当前页和选区，重试验证同一偏移的结构和数据。在重新核验前禁用编辑。已知结构变化时读取当前结构。 | `src/data_page.rs::refresh_current_page` |
 
 ### `status_bar.row1.ops.cancel` 停止（表提交或 SQL 查询）
 

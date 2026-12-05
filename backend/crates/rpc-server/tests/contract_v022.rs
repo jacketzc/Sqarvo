@@ -89,10 +89,20 @@ fn enum_values(file_name: &str, enum_name: &str) -> Vec<(i32, String)> {
 fn metadata_v022_field_numbers_are_frozen() {
     let metadata = messages("services/v1/metadata.proto");
 
-    // 既有字段 1/2 不动，过滤只能是 3。
+    // 既有字段 1–3 不动，列表附加元数据请求只追加到 4。
     assert_fields(
         &metadata["ListNodesRequest"],
-        &[(1, "parent"), (2, "page"), (3, "filter")],
+        &[
+            (1, "parent"),
+            (2, "page"),
+            (3, "filter"),
+            (4, "include_list_metadata"),
+        ],
+    );
+    assert_eq!(
+        field(&metadata["ListNodesRequest"], "include_list_metadata").r#type(),
+        prost_types::field_descriptor_proto::Type::Bool,
+        "列表附加元数据默认关闭，必须显式请求"
     );
     assert_fields(&metadata["NodeFilter"], &[(1, "name"), (2, "kinds")]);
     // 新 message 字段从 1 开始（不是 3、不是 7）。

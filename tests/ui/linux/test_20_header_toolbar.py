@@ -56,14 +56,19 @@ def test_native_header_window_controls(ui_instance):
         A.wait_until(maximized, 10, "native title double-click maximized")
 
     with ops.step("native_controls_and_application_menu"):
-        def control(label):
-            return A.find_one(frame, role_in=("button",), name=label, timeout=10)
+        def control(*names):
+            # The application language and native GTK controls use separate locales.
+            return A.wait_until(lambda: next(
+                (button for button in A.query(frame, role_in=("button",))
+                 if A.nm(button) in names and "showing" in A.states(button)), None),
+                10, "native window control " + " / ".join(names))
 
-        A.click(control("Maximize"))
+        maximize_names = ("Maximize", "Restore", "最大化", "还原")
+        A.click(control(*maximize_names))
         A.wait_until(lambda: not maximized(), 10, "restore button")
-        A.click(control("Maximize"))
+        A.click(control(*maximize_names))
         A.wait_until(maximized, 10, "maximize button")
-        A.click(control("Maximize"))
+        A.click(control(*maximize_names))
         A.wait_until(lambda: not maximized(), 10, "restore button")
         A.click(menu)
         A.find_one(frame, role_in=("menu",), timeout=8)
@@ -74,14 +79,15 @@ def test_native_header_window_controls(ui_instance):
         A.press_keys("Escape")
         A.wait_gone(lambda: A.query(frame, role_in=("menu",)), 8, "native title menu dismissed")
 
-        A.click(control("Minimize"))
+        A.click(control("Minimize", "最小化"))
         A.wait_until(lambda: active_client() != window, 8, "minimize button")
         with A._xtest_display() as (x11, _, display):
             x11.XMapRaised.argtypes = [C.c_void_p, C.c_ulong]
             x11.XMapRaised(display, int(window, 16))
         A.wait_until(lambda: "showing" in A.states(frame), 8, "window restored after minimize")
-        A.click(control("Close"))
-        A.wait_gone(lambda: A.find_app("sqarvo-desktop"), 15, "native close button")
+        A.click(control("Close", "关闭"))
+        A.wait_gone(lambda: A.find_app("sqarvo-desktop", pid=inst.proc.pid),
+                    15, "native close button")
 
 
 def start_on_named_database(inst, alias):

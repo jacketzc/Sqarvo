@@ -1097,6 +1097,7 @@ pub struct DataPage {
     structure_missing: Cell<bool>,
     structure_request: Cell<Option<u64>>,
     checking_structure: Cell<bool>,
+    retry_structure_at_current_offset: Cell<bool>,
     /// 驱动能力位（false 时隐藏排序/筛选/总数入口）。
     capabilities: Cell<BrowseCapabilities>,
     /// 列显隐只影响网格呈现，导出与整行复制仍使用完整字段。
@@ -1696,6 +1697,7 @@ impl DataPage {
             structure_missing: Cell::new(false),
             structure_request: Cell::new(None),
             checking_structure: Cell::new(false),
+            retry_structure_at_current_offset: Cell::new(false),
             capabilities: Cell::new(BrowseCapabilities::none()),
             visibility: RefCell::new(ColumnVisibility::new()),
             cc_button: cc_button.clone(),
@@ -4511,6 +4513,8 @@ impl DataPage {
         self.structure_stale.set(false);
         self.structure_missing.set(false);
         self.structure_request.set(None);
+        self.checking_structure.set(false);
+        self.retry_structure_at_current_offset.set(false);
         // 换表 / 重新读取：详情视图讲的是上一屏的那一行，必须退回按行浏览。
         self.set_detail_mode(false);
         self.recovery.set_visible(false);
@@ -4559,7 +4563,7 @@ impl DataPage {
 
     /// A page carries the same candidate ID the worker used to update its effective spec.
     pub fn show_browse(self: &Rc<Self>, open: TableOpen, request: Option<u64>) {
-        if self.structure_stale.get() {
+        if self.structure_stale.get() && !self.checking_structure.get() {
             if request.is_some() && request == self.structure_request.get() {
                 self.structure_request.set(None);
                 self.structure_stale.set(false);
@@ -4583,7 +4587,10 @@ impl DataPage {
         {
             return;
         }
-        self.checking_structure.set(false);
+        if self.checking_structure.replace(false) {
+            self.structure_stale.set(false);
+            self.retry_structure_at_current_offset.set(false);
+        }
         let applied = self.pending_browse.take();
         if let Some(pending) = &applied {
             self.applied_browse.replace(pending.spec.clone());
@@ -4620,7 +4627,7 @@ impl DataPage {
 
     /// Failed browsing leaves the last page and effective spec intact.
     pub fn show_browse_failure(self: &Rc<Self>, failure: &TableFailure, request: Option<u64>) {
-        if self.structure_stale.get() {
+        if self.structure_stale.get() && !self.checking_structure.get() {
             if request.is_some() && request == self.structure_request.get() {
                 self.structure_request.set(None);
                 self.set_loading_page(false);
@@ -4648,7 +4655,11 @@ impl DataPage {
         if !has_page || failure.is_session_lost() || failure.is_transaction_failed() {
             self.show_failure(failure);
         } else if structure_failed || failure.code().ends_with(".object_not_found") {
-            self.invalidate_structure(None, failure.code().ends_with(".object_not_found"));
+            self.set_structure_stale(
+                None,
+                failure.code().ends_with(".object_not_found"),
+                structure_failed && failure.code() == "sqlite.busy",
+            );
             self.set_status(&failure.message(), "error");
         } else {
             let message = l10n::tf(
@@ -5593,6 +5604,8 @@ impl DataPage {
     fn structure_reason(&self) -> &'static str {
         if self.structure_missing.get() {
             "data_page.structure_missing"
+        } else if self.retry_structure_at_current_offset.get() {
+            "data_page.structure_refresh_locked"
         } else {
             "data_page.structure_stale"
         }
@@ -5600,10 +5613,21 @@ impl DataPage {
 
     /// Keep the displayed rows and drafts until a fresh open is both allowed and verified.
     pub(crate) fn invalidate_structure(&self, renamed: Option<&ObjectRef>, missing: bool) {
+        self.set_structure_stale(renamed, missing, false);
+    }
+
+    fn set_structure_stale(
+        &self,
+        renamed: Option<&ObjectRef>,
+        missing: bool,
+        retry_current_page: bool,
+    ) {
         self.structure_stale.set(true);
         self.structure_missing.set(missing);
         self.structure_request.set(None);
         self.checking_structure.set(false);
+        self.retry_structure_at_current_offset
+            .set(retry_current_page);
         self.pending_browse.take();
         if let Some(target) = renamed
             && let Some(table) = self.table.borrow_mut().as_mut()
@@ -5625,6 +5649,15 @@ impl DataPage {
 
     pub(crate) fn retry_structure(&self) {
         if self.structure_refresh_blocked() {
+            return;
+        }
+        if self.retry_structure_at_current_offset.get() {
+            // A locked read establishes no structural change. Keep editing blocked while
+            // retrying BrowseTable and its fresh primary-key lookup at the current offset.
+            self.checking_structure.set(true);
+            self.set_loading_page(true);
+            self.set_status(l10n::t("data_page.browse_pending"), "normal");
+            (self.callbacks.refresh_page)();
             return;
         }
         let Some(target) = self.table_reference() else {

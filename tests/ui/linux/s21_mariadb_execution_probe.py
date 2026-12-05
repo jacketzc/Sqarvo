@@ -148,7 +148,7 @@ def test_mariadb_result_toolbar_keeps_empty_result_and_switches_from_other_views
 
         ops.pick_result(bar, "结果 2")
         A.wait_until(lambda: ops.active_results_tab(bar) == "结果", 8, "empty result switches to Results")
-        A.find_one(page, role_in=("label",), name="空结果集", timeout=10)
+        A.find_one(page, role_in=("label",), name="空结果集 · 共 0 行", timeout=10)
         ops.switch_results_tab(bar, "摘要")
         expect(A.nm(ops.result_picker(bar)) == "结果 2", "Summary retains the empty result identity")
         ops.pick_result(bar, "结果 3")

@@ -61,6 +61,8 @@ def test_current_page_and_exact_fallback(ui_instance):
                 A.find_one(frame, role_in=("label",), name="2 / 2")
                 expect("pressed" in A.states(button(frame, "显示所有行")),
                        "failed refresh retains the real detail and selection")
+                expect("sensitive" not in A.states(button(frame, "新增行：在当前表末尾新增一行")),
+                       "editing is blocked until the current structure is verified")
             finally:
                 db.rollback()
         A.wait_enabled(button(frame, "刷新当前页"), 8, "failed refresh can retry")
@@ -247,7 +249,7 @@ def test_deep_refresh_keeps_applied_options_and_manual_column_state(ui_instance)
     from test_21_data_page_top_toolbar import (
         choose_dropdown, close_panel, enter_filter, tool_row,
     )
-    from test_22_data_page_grid import drag_edge, header, widths
+    from test_22_data_page_grid import header, widths
     from test_25_data_page_clipboard import hide_column
 
     inst, frame = fixture(ui_instance, rows=1006)
@@ -265,8 +267,11 @@ def test_deep_refresh_keeps_applied_options_and_manual_column_state(ui_instance)
         row_cell(frame, "2006")
         close_panel(frame)
 
-        title = header(frame, "qty · INT")
-        drag_edge(title)
+        # GTK owns the resize handle at the shared boundary of the two titles.
+        next_title = header(frame, "name · VARCHAR(40)")
+        with A.mouse_drag(next_title, horizontal_fraction=0.0) as drag:
+            drag(offset=(30, 0))
+            drag(offset=(90, 0))
         manual = A.wait_until(lambda: widths(inst, "qty", "用户调整"), 8, "manual width")[-1]
         hide_column(frame, "memo", "id")
         expect(not A.query(frame, role_in=("column header", "filler"), name="memo · TEXT"),

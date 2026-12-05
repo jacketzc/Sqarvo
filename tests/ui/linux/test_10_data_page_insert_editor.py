@@ -36,6 +36,18 @@ def test_insert_editor_preserves_default_and_cancel(ui_instance, seed_rows):
     omit_name = "省略该列（交给数据库默认值 / 自增）"
 
     def open_editor(mode="value"):
+        previous_location = None
+
+        def settled_cell():
+            nonlocal previous_location
+            cell = draft_cell()
+            bounds = Atspi.Component.get_extents(cell, Atspi.CoordType.WINDOW)
+            location = (bounds.x, bounds.y, bounds.width, bounds.height)
+            settled = (location == previous_location and bounds.width > 0 and bounds.height > 0
+                       and "showing" in A.states(cell))
+            previous_location = location
+            return cell if settled else None
+
         focused = []
         event = "object:state-changed:focused"
         listener = Atspi.EventListener.new(
@@ -51,7 +63,8 @@ def test_insert_editor_preserves_default_and_cancel(ui_instance, seed_rows):
                          if A.nm(node) == omit_name and "focused" in A.states(node)), None)
 
         try:
-            A.mouse_click(draft_cell(), count=2, vertical_fraction=0.8)
+            cell = A.wait_until(settled_cell, 8, "新行单元格的指针目标已稳定")
+            A.mouse_click(cell, count=2, vertical_fraction=0.8)
             omit = A.wait_until(focused_omit, 8, "新行完整编辑器的省略模式取得焦点")
         finally:
             listener.deregister(event)

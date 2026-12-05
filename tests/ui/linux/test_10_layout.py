@@ -385,8 +385,12 @@ def test_bottom_state_follows_active_workspace(ui_instance):
     def add_row():
         return A.find_one(center, role_in=("button",), name="新增行：在当前表末尾新增一行")
 
-    def inactive_controls():
-        ops.expect("sensitive" not in A.states(next_page()), "当前页面分页按钮禁用")
+    def inactive_controls(*, uses_pager=True):
+        if uses_pager:
+            ops.expect("sensitive" not in A.states(next_page()), "当前页面分页按钮禁用")
+        else:
+            ops.expect(not A.query(center, role_in=("button",), name="下一页"),
+                       "SQL 工作区通过滚动增量读取，不暴露传统分页按钮")
         ops.expect("sensitive" not in A.states(add_row()), "当前页面新增行禁用")
         ops.expect("pressed" not in A.states(detail()), "当前页面详情开关复位")
         ops.expect(not any(s.startswith("Last Refresh:") for s in status()),
@@ -422,10 +426,12 @@ def test_bottom_state_follows_active_workspace(ui_instance):
     with ops.step("blank_and_executed_query"):
         page = ops.open_sql_page(frame)
         wait_sql("尚未执行")
-        inactive_controls()
+        inactive_controls(uses_pager=False)
         ops.write_sql(page, "SELECT 42")
         ops.execute_sql(page)
         ops.wait_query_done(page, min_rows=1)
+        ops.expect(not A.query(center, role_in=("button",), name="下一页"),
+                   "SQL 返回结果后仍不暴露传统分页按钮")
         ops.expect(any(s.startswith("SQL:") and "尚未执行" not in s and "widgets" not in s
                        for s in status()), "全局状态跟随当前 SQL 页", status())
 
@@ -440,7 +446,11 @@ def test_bottom_state_follows_active_workspace(ui_instance):
         for tab in ("win.tab-1", "win.tab-2", "win.tab-3", "win.tab-4"):
             A.window_action(frame, tab)
             wait_sql("连接已断开")
-            ops.expect("sensitive" not in A.states(next_page()), "失连页分页禁用", tab)
+            if tab == "win.tab-4":
+                ops.expect(not A.query(center, role_in=("button",), name="下一页"),
+                           "失连 SQL 工作区仍无分页按钮")
+            else:
+                ops.expect("sensitive" not in A.states(next_page()), "失连页分页禁用", tab)
 
 
 @contextmanager

@@ -129,7 +129,10 @@ def _focus_editor(editor):
 
 
 def _rpc(inst):
-    return tuple(re.findall(r"^\[qa\.rpc\] dispatch (\w+)$", inst.log_text(), re.M))
+    # GTK can write a warning between the Rust log prefix and the RPC name.
+    warning = r"(?:\n\(sqarvo-desktop:\d+\): Gtk-WARNING [^\n]*\n)?"
+    return tuple(re.findall(r"^\[qa\.rpc\] dispatch " + warning + r"(\w+)$",
+                            inst.log_text(), re.M))
 
 
 def _record(inst, label, **values):
