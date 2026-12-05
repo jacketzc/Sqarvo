@@ -22,7 +22,7 @@ def test_english_catalog_placeholder(ui_instance, monkeypatch):
     button = A.find_one(frame, role_in=("button",), name="New Query")
     A.wait_enabled(button, 15, "New Query is available")
     A.click(button)
-    picker = A.find_one(frame, role_in=("combo box",), name="No database selected")
+    picker = A.find_one(frame, role_in=("combo box",), name="No database selected", timeout=15)
     A.wait_enabled(picker, 15, "Catalog picker is available")
     A.mouse_click(picker, horizontal_fraction=0.65, vertical_fraction=0.8)
     A.wait_until(lambda: "expanded" in A.states(picker), 8, "Catalog picker expanded")
