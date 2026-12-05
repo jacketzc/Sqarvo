@@ -3153,7 +3153,7 @@ impl TabSet {
             .unwrap_or_else(|| crate::l10n::t("object_tree.connection_unnamed").to_owned())
     }
 
-    /// 为标签请求一条会话（worker 负责 `Connect`；同参数的「保存并连接」会话会被领养）。
+    /// 为标签请求一条会话（worker 负责 `Connect`；同一档案且参数相同的会话可复用）。
     ///
     /// 连接键取 [`TabHandle::bound_connection`]：查询标签在连接选择器里换过连接后，
     /// 这里连的是**目标连接**（重绑的 Connect 与「新建标签」走同一条路，没有第二套）。
@@ -3183,6 +3183,7 @@ impl TabSet {
             && self.context.worker.open_tab_session(
                 tab_id,
                 attempt,
+                &key,
                 params,
                 &self.connection_name_for(&key),
                 tab.design.as_ref().map(|design| design.binding(&key)),

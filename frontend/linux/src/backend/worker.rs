@@ -226,6 +226,8 @@ pub enum Command {
         tab_id: TabId,
         /// Frontend attempt that owns the session.
         attempt: u64,
+        /// UUID of the saved profile bound to this tab.
+        profile_id: String,
         /// 连接参数（只带凭据引用，不含密码）。
         params: Box<ConnectionParams>,
         /// 会话显示名（日志与诊断用）。
@@ -1192,6 +1194,7 @@ impl WorkerHandle {
         &self,
         tab_id: &str,
         attempt: u64,
+        profile_id: &str,
         params: ConnectionParams,
         display_name: &str,
         schema_binding: Option<crate::proto::services::v1::SchemaSessionBinding>,
@@ -1200,6 +1203,7 @@ impl WorkerHandle {
             .send(Command::OpenTabSession {
                 tab_id: tab_id.to_owned(),
                 attempt,
+                profile_id: profile_id.to_owned(),
                 params: Box::new(params),
                 display_name: display_name.to_owned(),
                 schema_binding,
@@ -1518,29 +1522,23 @@ impl TabSession {
     }
 }
 
-/// 「保存并连接」留下的会话：等第一个**同参数**的标签来领养。
+/// 「保存并连接」留下的会话：等使用同一档案和参数的标签来领养。
 ///
 /// 不留着的话，连接对话框会多出一条没人用的会话，验收里的「1 条浏览 + N 个标签」
-/// 就永远差一条；随意领养又会把标签的 SQL 发到别的连接上，所以用指纹比对。
+/// 就永远差一条。档案与参数都匹配才能复用，以保留档案各自的会话设置。
 struct PooledSession {
-    fingerprint: String,
+    profile_id: String,
+    params: ConnectionParams,
     connection_id: String,
     session_id: String,
     driver: String,
     capabilities: Vec<String>,
 }
 
-/// 会话指纹：驱动 + 地址 + 库 + 凭据引用（不含密码）。
-fn session_fingerprint(params: &ConnectionParams) -> String {
-    format!(
-        "{}|{}|{}|{}|{}|{}",
-        params.driver_id,
-        params.host,
-        params.port,
-        params.database,
-        params.username,
-        params.credential_ref
-    )
+impl PooledSession {
+    fn matches(&self, profile_id: &str, params: &ConnectionParams) -> bool {
+        self.profile_id == profile_id && self.params == *params
+    }
 }
 
 /// 把会话级的失败事件发出去（会话失效 = 只影响这个标签）。
@@ -1762,7 +1760,9 @@ async fn worker_loop(
                             }
                             None => Err(ConnectionFailure::backend_unavailable()),
                         };
-                        if let Ok(outcome) = &outcome {
+                        if let Ok(outcome) = &outcome
+                            && let Some(saved) = &outcome.saved_profile
+                        {
                             // 上一个「保存并连接」留下的会话如果还没被领养，也要还回去。
                             if let Some(previous) = pooled.take()
                                 && let Some(active_session) = session.as_ref()
@@ -1775,9 +1775,8 @@ async fn worker_loop(
                                 eprintln!("[tabs] 释放未领养的会话失败：{error}");
                             }
                             pooled = Some(PooledSession {
-                                fingerprint: session_fingerprint(
-                                    &draft.params(&outcome.credential_ref),
-                                ),
+                                profile_id: saved.profile_id.clone(),
+                                params: draft.params(&outcome.credential_ref),
                                 connection_id: outcome.connection_id.clone(),
                                 session_id: outcome.session_id.clone(),
                                 driver: outcome.driver_id.clone(),
@@ -1817,6 +1816,7 @@ async fn worker_loop(
                     Command::OpenTabSession {
                         tab_id,
                         attempt,
+                        profile_id,
                         params,
                         display_name,
                         schema_binding,
@@ -1827,9 +1827,9 @@ async fn worker_loop(
                         }
                         // 归属先登记：之后到达的关闭 / 执行 / 取消请求都能按 tab_id 命中。
                         slots.open(&tab_id);
-                        let fingerprint = session_fingerprint(&params);
-                        // 同参数且还没被领养：直接把那条会话交给这个标签。
-                        if let Some(adopt) = pooled.take_if(|pooled| schema_binding.is_none() && pooled.fingerprint == fingerprint) {
+                        if let Some(adopt) = pooled.take_if(|pooled| {
+                            schema_binding.is_none() && pooled.matches(&profile_id, &params)
+                        }) {
                             eprintln!(
                                 "[tabs] 标签 {tab_id} 领养「保存并连接」的会话 {}",
                                 short_session(&adopt.session_id)
@@ -4964,6 +4964,31 @@ fn snapshot(supervisor: &BackendSupervisor, session: &Session) -> ConnectedSnaps
 mod tests {
     use super::*;
     use crate::backend::query::{CellStyle, CellView, LimitReason};
+
+    #[test]
+    fn pooled_session_requires_the_saved_profile_and_its_connection_options() {
+        let params = ConnectionParams {
+            driver_id: "sqlite".to_owned(),
+            host: ":memory:".to_owned(),
+            properties: [("read_only".to_owned(), "false".to_owned())].into(),
+            ..ConnectionParams::default()
+        };
+        let session = PooledSession {
+            profile_id: "original".to_owned(),
+            params: params.clone(),
+            connection_id: String::new(),
+            session_id: String::new(),
+            driver: params.driver_id.clone(),
+            capabilities: Vec::new(),
+        };
+        assert!(session.matches("original", &params));
+        assert!(!session.matches("copy", &params));
+        let mut read_only = params;
+        read_only
+            .properties
+            .insert("read_only".to_owned(), "true".to_owned());
+        assert!(!session.matches("original", &read_only));
+    }
 
     // ---- 整表导出：取消登记（纯逻辑） ----
 

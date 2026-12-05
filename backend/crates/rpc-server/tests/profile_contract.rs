@@ -106,6 +106,7 @@ fn profile_fields_and_presence_are_frozen() {
             &[
                 (1, "profile", Message, false),
                 (2, "expected_revision", Uint64, true),
+                (3, "allow_duplicate_target", Bool, false),
             ],
         ),
         (

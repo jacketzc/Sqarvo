@@ -330,19 +330,22 @@ impl ProfileStore {
     /// 当前修订，显式 UUID 只更新已存在的档案。
     pub fn save(
         &self,
+        profile: ConnectionProfile,
+        expected_revision: Option<u64>,
+    ) -> Result<ConnectionProfile> {
+        self.save_with_options(profile, expected_revision, false)
+    }
+
+    /// 创建或按 UUID 更新档案。允许同一目标时，仅以 UUID 标识档案。
+    pub fn save_with_options(
+        &self,
         mut profile: ConnectionProfile,
         expected_revision: Option<u64>,
+        allow_duplicate_target: bool,
     ) -> Result<ConnectionProfile> {
         profile.normalize_sqlite_path()?;
         self.update(|doc| {
-            let existing = if profile.profile_id.is_nil() {
-                unique_match(
-                    doc.profiles
-                        .iter()
-                        .enumerate()
-                        .filter_map(|(index, saved)| saved.same_target(&profile).then_some(index)),
-                )?
-            } else {
+            let existing = if !profile.profile_id.is_nil() {
                 if !ConnectionProfile::valid_id(profile.profile_id) {
                     return Err(invalid("Invalid connection profile identifier"));
                 }
@@ -352,6 +355,15 @@ impl ProfileStore {
                         .position(|saved| saved.profile_id == profile.profile_id)
                         .ok_or_else(not_found)?,
                 )
+            } else if allow_duplicate_target {
+                None
+            } else {
+                unique_match(
+                    doc.profiles
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(index, saved)| saved.same_target(&profile).then_some(index)),
+                )?
             };
 
             if let Some(index) = existing {
@@ -359,7 +371,8 @@ impl ProfileStore {
                 if expected_revision != Some(saved.revision) {
                     return Err(revision_conflict());
                 }
-                if !saved.same_target(&profile)
+                if !allow_duplicate_target
+                    && !saved.same_target(&profile)
                     && doc.profiles.iter().any(|other| other.same_target(&profile))
                 {
                     return Err(Error::already_exists(

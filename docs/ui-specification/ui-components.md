@@ -1122,13 +1122,13 @@ kind `control` · status `active` · parent `dialogs.connection.actions`
 
 - 样式：槽位 `dialogs`；尺寸 `fs_action_min_height`、`min_target`；颜色 `sqarvo_brand_deep`、`sqarvo_brand_on_deep`
 - 无障碍：可访问名「保存并连接（新建）/ 保存（编辑）」
-- 同步：Linux done（GTK --qa-profile --qa-action save 验证新建；tests/ui/linux/test_06_mcp_access.py 验证编辑、UUID 与 revision。）
+- 同步：Linux done（tests/ui/linux/test_01_startup.py::test_save_and_connect_creates_another_profile_for_the_same_target 覆盖同目标双档案；tests/ui/linux/test_06_mcp_access.py 覆盖按 UUID 编辑及 revision。）
 - 实现备注：建议动作：实底用品牌深档 + 深档前景（与工具条「连接」同一条 token），hover / active 只叠半透明，不退回系统强调色。两种入口两种语义：新建 = 保存并立即连接；编辑 = **只保存**（写配置与凭据，不建会话、不重连），下次连接时生效。档案由 SaveProfile 写入，密码保存在系统凭据库；档案仅保存凭据引用。新建保存成功即建立会话并关闭对话框，落到工作区；编辑保存成功只关闭对话框并刷新树上那一行；保存失败则对话框留着、状态行给原因。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| click | 新建态（工具条「连接」进入）、本地校验通过、驱动可用 | 整体置为禁用、状态行写「正在保存密码并建立会话…」→ 密码写入系统凭据库 → 配置只落 credential_ref → 连接成功后关闭对话框并落入工作区 | `src/dialog.rs:738、src/ui.rs:1391、src/ui.rs:641` |
-| click | 编辑态（「编辑连接…」进入）、本地校验通过 | 按钮文案是「保存」：按 UUID 与 revision 写共享档案。成功后关闭对话框，连接行按新名称或目标重绘。编辑保存不建立会话。 | `src/config.rs:204、src/backend/worker.rs:4284` |
+| click | 新建态（工具条「连接」进入）、本地校验通过、驱动可用 | 整体置为禁用，状态行写「正在保存密码并建立会话…」。密码写入系统凭据库，档案仅保存凭据引用。每次新建成功都保存一个独立 UUID，即使目标或别名相同；连接新档案后关闭对话框并进入工作区。 | `src/dialog.rs::request、src/config.rs::save_request、src/backend/worker.rs::run_save_and_connect` |
+| click | 编辑态（「编辑连接…」进入）、本地校验通过 | 按钮文案是「保存」。按 UUID 与 revision 更新所选档案，允许与其它档案指向同一目标。成功后关闭对话框，连接行按新名称或目标重绘。编辑保存不建立会话。 | `src/config.rs::save_request、src/backend/worker.rs::run_save_only` |
 | click | 本地校验不通过 | 不提交：状态行给原因，对话框保持打开，用户改正后可再点 | `src/dialog.rs:739` |
 | click | 后端 worker 不可用（已退出或未握手） | 状态行写「本地后端未连接」（错误码 backend.unavailable），按钮恢复可点，不假装已保存 | `src/ui.rs:1408、src/ui.rs:1410、src/backend/connection.rs:489` |
 

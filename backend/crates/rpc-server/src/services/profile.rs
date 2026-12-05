@@ -124,7 +124,13 @@ impl ConnectionProfileService for ConnectionProfileServiceImpl {
             .ok_or_else(|| profile_invalid("Missing connection profile"))?;
         let profile = to_stored_profile(profile)?;
         let stored = self
-            .call(move |store| store.save(profile, request.expected_revision))
+            .call(move |store| {
+                store.save_with_options(
+                    profile,
+                    request.expected_revision,
+                    request.allow_duplicate_target,
+                )
+            })
             .await?;
         Ok(Response::new(to_proto_profile(stored)?))
     }

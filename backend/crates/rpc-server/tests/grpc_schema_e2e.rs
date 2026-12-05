@@ -85,6 +85,7 @@ impl Client {
                     ..Default::default()
                 }),
                 expected_revision: None,
+                allow_duplicate_target: false,
             })
             .await
             .unwrap()
@@ -2005,6 +2006,7 @@ async fn mariadb_real_partial_loss_and_process_restart_allow_fresh_plans() {
     .save_profile(p::SaveProfileRequest {
         profile: Some(edited),
         expected_revision: Some(profile.revision),
+        allow_duplicate_target: false,
     })
     .await
     .unwrap()

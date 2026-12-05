@@ -508,7 +508,7 @@ source = "src/dialog.rs:457、src/dialog.rs:599"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "918d0445abcb"
+spec_hash = "389ad4cff383"
 commit = "7436cd5"
 evidence = "§7.1 失败三段文案口径 + dialog.rs show_status / show_failure / show_test_report"
 
@@ -586,14 +586,14 @@ impl_notes = [
 [[component.interaction]]
 trigger = "click"
 precondition = "新建态（工具条「连接」进入）、本地校验通过、驱动可用"
-result = "整体置为禁用、状态行写「正在保存密码并建立会话…」→ 密码写入系统凭据库 → 配置只落 credential_ref → 连接成功后关闭对话框并落入工作区"
-source = "src/dialog.rs:738、src/ui.rs:1391、src/ui.rs:641"
+result = "整体置为禁用，状态行写「正在保存密码并建立会话…」。密码写入系统凭据库，档案仅保存凭据引用。每次新建成功都保存一个独立 UUID，即使目标或别名相同；连接新档案后关闭对话框并进入工作区。"
+source = "src/dialog.rs::request、src/config.rs::save_request、src/backend/worker.rs::run_save_and_connect"
 
 [[component.interaction]]
 trigger = "click"
 precondition = "编辑态（「编辑连接…」进入）、本地校验通过"
-result = "按钮文案是「保存」：按 UUID 与 revision 写共享档案。成功后关闭对话框，连接行按新名称或目标重绘。编辑保存不建立会话。"
-source = "src/config.rs:204、src/backend/worker.rs:4284"
+result = "按钮文案是「保存」。按 UUID 与 revision 更新所选档案，允许与其它档案指向同一目标。成功后关闭对话框，连接行按新名称或目标重绘。编辑保存不建立会话。"
+source = "src/config.rs::save_request、src/backend/worker.rs::run_save_only"
 
 [[component.interaction]]
 trigger = "click"
@@ -609,9 +609,9 @@ source = "src/ui.rs:1408、src/ui.rs:1410、src/backend/connection.rs:489"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "98c6cad015aa"
+spec_hash = "e86a43ae1314"
 commit = "7436cd5"
-evidence = "GTK --qa-profile --qa-action save 验证新建；tests/ui/linux/test_06_mcp_access.py 验证编辑、UUID 与 revision。"
+evidence = "tests/ui/linux/test_01_startup.py::test_save_and_connect_creates_another_profile_for_the_same_target 覆盖同目标双档案；tests/ui/linux/test_06_mcp_access.py 覆盖按 UUID 编辑及 revision。"
 
 [[component]]
 id = "dialogs.connection.actions.cancel"

@@ -93,14 +93,20 @@ Windows v1 使用 `{"version":1,"connections":[...]}`，条目含 `driver`、`na
 | `GetMcpAccessPolicy` | 返回两个开关和对应的文档 revision |
 | `SetMcpAccessPolicy` | 指定一个或两个字段，在锁内应用到当前策略，返回提交值和文档 revision。显式关闭访问时恢复只读 |
 
-重复新建遇到同一连接目标时，服务端返回冲突或歧义。客户端应重新读取档案并用当前 ID、revision
-处理更新。连接目标以驱动及服务器连接身份，或驱动及文件路径判断。Linux SQLite 文件路径按原始拼写比较。
+GTK 保存档案时设置 `allow_duplicate_target=true`。新建请求省略 ID 和 `expected_revision`，
+每次成功都生成独立 UUID，即使连接目标和名称完全相同。编辑请求按显式 UUID 与
+`expected_revision` 更新所选档案，允许与其它档案指向同一目标。MCP 按名称查找遇到同名档案时，
+可使用档案 UUID 选择。
+
+省略 `allow_duplicate_target` 或设为 `false` 时，沿用旧客户端的目标匹配规则。重复新建命中已有
+连接目标时，服务端返回冲突或歧义。连接目标以驱动及服务器连接身份，或驱动及文件路径判断。
+Linux SQLite 文件路径按原始拼写比较。
 
 | 子码 | gRPC 状态 | 语义 |
 |---|---|---|
 | `profile.not_found` | `NOT_FOUND` | 档案不存在 |
-| `profile.revision_conflict` | `FAILED_PRECONDITION` | 预期 revision 与当前档案不匹配 |
-| `profile.ambiguous_name` | `FAILED_PRECONDITION` | 同一目标匹配多个档案，须指定 UUID |
+| `profile.revision_conflict` | `FAILED_PRECONDITION` | 预期 revision 与当前档案不匹配，或旧客户端的新建请求命中一个已有目标 |
+| `profile.ambiguous_name` | `FAILED_PRECONDITION` | 旧客户端按目标匹配到多个档案，须指定 UUID |
 | `profile.locked` | `DEADLINE_EXCEEDED` | 等待共享档案锁超时 |
 | `profile.invalid` | 依错误分类 | 例如非法请求、损坏文档或当前状态不允许的策略更新 |
 
