@@ -272,9 +272,6 @@ impl SessionDatabaseContext {
     }
 }
 
-/// 选择器里「没有默认库」那一项的文字（比 tooltip 的「未指定」更明确一点）。
-pub const UNSPECIFIED_PICKER_LABEL: &str = "未指定库";
-
 /// 去掉首尾空白；全空白视作「没有值」。
 ///
 /// `ExecuteQueryRequest.catalog` 与 `SetSessionContextRequest.catalog` 的契约都是

@@ -735,6 +735,7 @@ mod tests {
         );
         assert_eq!(t("tabs.results_status_idle"), "尚未执行查询");
         assert_eq!(t("tabs.picker_catalog_a11y"), "当前库");
+        assert_eq!(t("tabs.picker_catalog_unspecified"), "未指定库");
         assert_eq!(
             tf(
                 "tabs.query_stmt_affected",
@@ -785,6 +786,7 @@ mod tests {
         );
         set_current(Lang::En);
         assert_eq!(t("tabs.query_btn_execute"), "Execute");
+        assert_eq!(t("tabs.picker_catalog_unspecified"), "No database selected");
         assert_eq!(
             t("tabs.results_ph_limited_title"),
             "Result Set Hit the Client Limit"

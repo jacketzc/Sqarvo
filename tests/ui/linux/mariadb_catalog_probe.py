@@ -5,6 +5,36 @@ import adapter as A
 import ops
 
 
+def test_english_catalog_placeholder(ui_instance, monkeypatch):
+    """tabs.query.database_picker: the first item follows the English UI language."""
+    monkeypatch.setenv("SQARVO_S8_FIXTURE_PASSWORD", "sqarvo_ui_scope_test_only")
+    inst = ui_instance("s8_english_catalog")
+    profile = inst.home / "profile.json"
+    profile.write_text(json.dumps({
+        "driver": "mariadb", "host": "127.0.0.1", "port": 55306,
+        "username": "sqarvo_ui_scope", "tls_mode": "disabled", "read_only": True,
+    }))
+    inst.start(extra_args=("--qa-profile", str(profile),
+                           "--qa-password-env", "SQARVO_S8_FIXTURE_PASSWORD",
+                           "--lang", "en", "--window-size", "1440x800"))
+    frame = inst.frame()
+    ops.wait_connected(frame, "127.0.0.1:55306", timeout=35, status="Connected")
+    button = A.find_one(frame, role_in=("button",), name="New Query")
+    A.wait_enabled(button, 15, "New Query is available")
+    A.click(button)
+    picker = A.find_one(frame, role_in=("combo box",), name="No database selected", timeout=15)
+    A.wait_enabled(picker, 15, "Catalog picker is available")
+    A.mouse_click(picker, horizontal_fraction=0.65, vertical_fraction=0.8)
+    A.wait_until(lambda: "expanded" in A.states(picker), 8, "Catalog picker expanded")
+
+    def entries():
+        labels = [A.nm(label) for item in A.query(picker, role_in=("list item",))
+                  for label in A.query(item, role_in=("label",)) if "showing" in A.states(label)]
+        return labels if "sqarvo_test_b" in labels else None
+
+    assert A.wait_until(entries, 12, "Catalog entries loaded")[0] == "No database selected"
+
+
 def test_mariadb_catalog_and_permission_refusal_preserve_sql_target(ui_instance, monkeypatch):
     """shell.title, shell.toolbar.target, tabs.query.database_picker, tabs.query.state, objects_page.table."""
     monkeypatch.setenv("SQARVO_S8_FIXTURE_PASSWORD", "sqarvo_ui_scope_test_only")
