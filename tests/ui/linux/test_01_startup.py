@@ -1,4 +1,6 @@
 """启动态与主窗口可访问性（任务 §6.1、§6.2）。"""
+import json
+
 import pytest
 
 import adapter as A
@@ -66,3 +68,40 @@ def test_connection_dialog_open_and_cancel(app_bare):
         ops.close_connection_dialog_via_cancel(dlg)
         expect(A.find_dialog(app_bare.app, "新建连接") is None,
                "取消后对话框关闭", A.find_dialog(app_bare.app, "新建连接"))
+
+
+def test_save_and_connect_creates_another_profile_for_the_same_target(ui_instance):
+    """注册表组件: dialogs.connection.actions.save。"""
+    inst = ui_instance("duplicate_connection")
+    legacy = inst.home / "config" / "sqarvo" / "Sqarvo" / "connections.json"
+    legacy.parent.mkdir(parents=True)
+    legacy.write_text(json.dumps({"version": 1, "connections": [{
+        "name": inst.db.name, "driver": "sqlite", "host": "", "port": 0,
+        "database": "", "username": "", "file_path": str(inst.db), "read_only": False,
+        "tls_mode": "disabled", "credential_ref": "",
+    }]}), encoding="utf-8")
+    profile = inst.home / "profile.json"
+    profile.write_text(json.dumps({"driver": "sqlite", "path": str(inst.db)}), encoding="utf-8")
+    store = legacy.parent.parent / "connections.json"
+
+    with step("test_existing_target_from_new_dialog"):
+        inst.start(extra_args=("--qa-profile", str(profile), "--qa-action", "test"))
+        frame = inst.frame()
+        dialog = A.wait_dialog(inst.app, "新建连接")
+        A.find_one(dialog, role_in=("label",), name_contains="连接成功：延迟", timeout=15)
+
+    with step("save_duplicate_target"):
+        original, = json.loads(store.read_text(encoding="utf-8"))["profiles"]
+        alias = A.find_one(dialog, role_in=("text", "entry"), name="别名（可选）")
+        A.set_text(alias, "同目标连接")
+        A.click(A.find_one(dialog, role_in=("button",), name="保存并连接"))
+        A.wait_gone(lambda: A.find_dialog(inst.app, "新建连接"), 15, "新档案保存后关闭对话框")
+        ops.wait_connected(frame, "同目标连接")
+        ops.find_row(frame, inst.db.name, exact_name=inst.db.name, timeout=10)
+        profiles = json.loads(store.read_text(encoding="utf-8"))["profiles"]
+        expect(len(profiles) == 2, "同一目标保存为两份档案", len(profiles))
+        expect(original in profiles, "已有档案保留原 UUID 和内容")
+        saved = next(item for item in profiles if item.get("display_name") == "同目标连接")
+        expect(saved["profile_id"] != original["profile_id"] and saved["revision"] == 1,
+               "新档案使用独立 UUID，初始 revision 为 1")
+        expect(saved["host"] == original["host"], "两份档案指向同一 SQLite 文件")

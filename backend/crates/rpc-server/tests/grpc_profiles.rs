@@ -154,6 +154,7 @@ async fn profile_create_update_delete_and_revision_conflicts() {
         .save_profile(SaveProfileRequest {
             profile: Some(requested.clone()),
             expected_revision: None,
+            allow_duplicate_target: false,
         })
         .await
         .expect("创建档案")
@@ -167,6 +168,7 @@ async fn profile_create_update_delete_and_revision_conflicts() {
         .save_profile(SaveProfileRequest {
             profile: Some(requested),
             expected_revision: None,
+            allow_duplicate_target: false,
         })
         .await
         .expect_err("同一连接身份不能无条件覆盖");
@@ -190,6 +192,7 @@ async fn profile_create_update_delete_and_revision_conflicts() {
     let request = SaveProfileRequest {
         profile: Some(edited),
         expected_revision: Some(fetched.revision),
+        allow_duplicate_target: false,
     };
     let updated = first
         .save_profile(request.clone())
@@ -244,6 +247,63 @@ async fn profile_create_update_delete_and_revision_conflicts() {
 }
 
 #[tokio::test]
+async fn allow_duplicate_target_creates_independent_profiles_and_preserves_revision_checks() {
+    let server = TestServer::start();
+    let mut first = server.client().await;
+    let mut second = server.client().await;
+    let create = SaveProfileRequest {
+        profile: Some(profile()),
+        allow_duplicate_target: true,
+        ..SaveProfileRequest::default()
+    };
+    let (original, duplicate) = tokio::join!(
+        first.save_profile(create.clone()),
+        second.save_profile(create)
+    );
+    let original = original.unwrap().into_inner();
+    let duplicate = duplicate.unwrap().into_inner();
+    assert_ne!(original.profile_id, duplicate.profile_id);
+    assert_eq!(original.name, duplicate.name);
+    assert_eq!(original.params, duplicate.params);
+    assert_eq!((original.revision, duplicate.revision), (1, 1));
+    let listed = first.list_profiles(Empty {}).await.unwrap().into_inner();
+    assert_eq!(listed.profiles.len(), 2);
+    assert!(listed.profiles.contains(&original));
+    assert!(listed.profiles.contains(&duplicate));
+
+    let mut edited = duplicate.clone();
+    edited.name = "第二份连接".to_owned();
+    let update = SaveProfileRequest {
+        profile: Some(edited),
+        expected_revision: Some(duplicate.revision),
+        allow_duplicate_target: true,
+    };
+    let updated = first
+        .save_profile(update.clone())
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(updated.profile_id, duplicate.profile_id);
+    assert_eq!(updated.revision, duplicate.revision + 1);
+    assert_eq!(updated.name, "第二份连接");
+    let stale = second.save_profile(update).await.unwrap_err();
+    assert_error(
+        &stale,
+        Code::FailedPrecondition,
+        "profile.revision_conflict",
+    );
+    let fetched = second
+        .get_profile(GetProfileRequest {
+            profile_id: original.profile_id.clone(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(fetched, original);
+    server.stop().await;
+}
+
+#[tokio::test]
 async fn sqlite_profile_uses_one_path_and_rejects_conflicting_fields() {
     let server = TestServer::start();
     let mut client = server.client().await;
@@ -260,6 +320,7 @@ async fn sqlite_profile_uses_one_path_and_rejects_conflicting_fields() {
         .save_profile(SaveProfileRequest {
             profile: Some(sqlite.clone()),
             expected_revision: None,
+            allow_duplicate_target: false,
         })
         .await
         .expect_err("a profile must not point to two files");
@@ -273,6 +334,7 @@ async fn sqlite_profile_uses_one_path_and_rejects_conflicting_fields() {
         .save_profile(SaveProfileRequest {
             profile: Some(sqlite),
             expected_revision: None,
+            allow_duplicate_target: false,
         })
         .await
         .unwrap()
@@ -287,6 +349,7 @@ async fn sqlite_profile_uses_one_path_and_rejects_conflicting_fields() {
         .save_profile(SaveProfileRequest {
             profile: Some(path_only),
             expected_revision: Some(revision),
+            allow_duplicate_target: false,
         })
         .await
         .unwrap()
@@ -433,6 +496,7 @@ async fn tokens_and_passwords_are_not_returned_or_persisted_in_profiles() {
         .save_profile(SaveProfileRequest {
             profile: Some(with_credential.clone()),
             expected_revision: None,
+            allow_duplicate_target: false,
         })
         .await
         .expect_err("拒绝 properties 中的凭据");
@@ -449,6 +513,7 @@ async fn tokens_and_passwords_are_not_returned_or_persisted_in_profiles() {
         .save_profile(SaveProfileRequest {
             profile: Some(with_credential),
             expected_revision: None,
+            allow_duplicate_target: false,
         })
         .await
         .expect("只保存引用")

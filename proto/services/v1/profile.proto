@@ -47,9 +47,13 @@ message GetProfileRequest {
 message SaveProfileRequest {
   ConnectionProfile profile = 1;
   // 创建时省略；更新时须提交所读取的档案 revision。
-  // 值过期或创建命中已有连接身份时，返回 FAILED_PRECONDITION +
-  // profile.revision_conflict。命中已有身份时，使用该档案的 UUID 更新。
+  // 值过期时返回 FAILED_PRECONDITION + profile.revision_conflict。
+  // 旧版目标匹配模式下，创建命中已有身份时也可能返回此错误。
   optional uint64 expected_revision = 2;
+  // 为 true 时，仅按 profile_id 定位档案。空 ID 始终创建新档案；
+  // 非空 ID 仍须通过 revision 校验，允许与其他档案指向同一目标。
+  // 省略或为 false 时沿用旧版连接目标匹配和冲突规则。
+  bool allow_duplicate_target = 3;
 }
 
 message DeleteProfileRequest {

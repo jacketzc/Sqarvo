@@ -179,6 +179,7 @@ impl TabSet {
         if !self.context.worker.open_tab_session(
             &lease.id,
             attempt,
+            profile,
             params,
             l10n::t("object_tree.schema_session"),
             Some(binding),

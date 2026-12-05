@@ -287,6 +287,7 @@ fn save_request(draft: &ConnectionDraft, reference: &str) -> SaveProfileRequest 
     SaveProfileRequest {
         profile: Some(profile),
         expected_revision,
+        allow_duplicate_target: true,
     }
 }
 
@@ -376,6 +377,7 @@ mod tests {
         };
         let request = save_request(&draft, "sqarvo:conn/991cd063-94a2-47e0-8cd2-043b0a53706c");
         assert_eq!(request.expected_revision, Some(5));
+        assert!(request.allow_duplicate_target);
         let profile = request.profile.unwrap();
         assert_eq!(profile.profile_id, profile_id);
         assert_eq!(profile.name, "New name");
