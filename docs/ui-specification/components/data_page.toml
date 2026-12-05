@@ -1453,6 +1453,7 @@ a11y.name = "查询结果编辑态"
 impl_notes = [
   "服务端验证实际 SQL 的单表直接列投影、限定对象、完整原始主键、会话与事务。首批、续拉期间及达到读取上限后均按已加载行的真实资格暂存。",
   "已加载完整行使用共享行库。编辑仅写稀疏草稿与公共 Undo 记录。续批保留草稿、编辑目标与选择。",
+  "格内编辑失焦或切到消息、摘要页时校验输入。有效改动立即暂存并更新结果工具栏状态圆点，校验失败保留输入并显示原因。",
   "同一时间保留一笔新行。新行使用已有 Value、NULL、Default 三态。删除要求完整基表投影；只通过显式的整行选择标删。",
   "明确只读禁止本地编辑。未观察到的外部撤权由实际写入判定，失败保留草稿。",
   "已确认写入更新相应记录和删除状态。只读或在途保护使用既有工具栏、状态栏与结果详情。尝试编辑、粘贴或应用时显示当前具体原因。"
@@ -1480,7 +1481,7 @@ source = "src/sql_page.rs::refresh_snapshot"
 state = "done"
 spec_hash = "26cb90309546"
 commit = ""
-evidence = "隔离 test_unverified_result_edit_reports_reason_in_existing_result_status 核对真实结果的编辑拒绝、显示原因与零写入。test_loaded_draft_survives_another_batch、test_structure_change_retires_query_result_write_evidence 核对仍可暂存合格行和失效保护。 S23 最终 release 隔离功能用例 tests/ui/linux/results/run.nnIvHhIv/report.json，11 项通过。真实键鼠、草稿、续拉、确认、零写入及独立 SQLite 回读。 真实 MariaDB 结果见 tests/ui/linux/results/run.MyHg29Mg/report.json。 第 4 行真实鼠标取消及 Escape 后重新双击，零草稿、零写入，见 tests/ui/linux/results/run.OeR0D7fz/report.json。"
+evidence = "隔离 test_unverified_result_edit_reports_reason_in_existing_result_status 核对真实结果的编辑拒绝、显示原因与零写入。test_loaded_draft_survives_another_batch、test_structure_change_retires_query_result_write_evidence 核对仍可暂存合格行和失效保护。 S23 最终 release 隔离功能用例 tests/ui/linux/results/run.nnIvHhIv/report.json，11 项通过。真实键鼠、草稿、续拉、确认、零写入及独立 SQLite 回读。 真实 MariaDB 结果见 tests/ui/linux/results/run.MyHg29Mg/report.json。 第 4 行真实鼠标取消及 Escape 后重新双击，零草稿、零写入，见 tests/ui/linux/results/run.OeR0D7fz/report.json。 test_inline_edit_stages_on_blur 隔离用例 3 项通过（run.kRhiZMON），核对真实鼠标点击 SQL 编辑区、消息及摘要后圆点读出待提交数量、草稿保留与 SQLite 原值。"
 
 [[component]]
 id = "data_page.cell_menu.copy"

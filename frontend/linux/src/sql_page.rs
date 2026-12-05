@@ -21,9 +21,7 @@ use adw::prelude::*;
 use gtk::{gio, glib};
 
 use crate::backend::execution::{ExecutionSnapshot, RunInput};
-use crate::backend::query::{
-    CatalogKind, QueryFailure, RowView, StatementPosition, StatementView, UNSPECIFIED_PICKER_LABEL,
-};
+use crate::backend::query::{CatalogKind, QueryFailure, RowView, StatementPosition, StatementView};
 use crate::backend::table::TableColumn;
 use crate::backend::table::{ApplyReport, InsertReport};
 use crate::backend::worker::{SubmitOptions, TableEvent};
@@ -3552,7 +3550,8 @@ pub struct CatalogPicker {
 impl CatalogPicker {
     /// 组装（默认隐藏：渲染与否由能力位决定，见 [`CatalogPicker::set_capability`]）。
     pub fn new(callbacks: CatalogPickerCallbacks) -> Rc<Self> {
-        let dropdown = gtk::DropDown::from_strings(&[UNSPECIFIED_PICKER_LABEL]);
+        let placeholder = l10n::t("tabs.picker_catalog_unspecified");
+        let dropdown = gtk::DropDown::from_strings(&[placeholder]);
         use_compact_dropdown(&dropdown);
         // 可访问名（a11y.name = 「当前库」）：读屏与自动化都靠它指认这枚控件。
         dropdown.update_property(&[gtk::accessible::Property::Label(l10n::t(
@@ -3575,7 +3574,7 @@ impl CatalogPicker {
             root,
             dropdown,
             items: RefCell::new(Vec::new()),
-            placeholder: RefCell::new(UNSPECIFIED_PICKER_LABEL.to_owned()),
+            placeholder: RefCell::new(placeholder.to_owned()),
             updating: Cell::new(false),
             truth: RefCell::new(None),
             layer: Cell::new(CatalogKind::Unknown),
@@ -3659,7 +3658,7 @@ impl CatalogPicker {
     pub fn set_items(&self, items: &[String]) {
         self.items.replace(items.to_vec());
         self.placeholder
-            .replace(UNSPECIFIED_PICKER_LABEL.to_owned());
+            .replace(l10n::t("tabs.picker_catalog_unspecified").to_owned());
         self.rebuild();
     }
 
@@ -3688,7 +3687,7 @@ impl CatalogPicker {
                     .truth
                     .borrow()
                     .clone()
-                    .unwrap_or_else(|| UNSPECIFIED_PICKER_LABEL.to_owned());
+                    .unwrap_or_else(|| l10n::t("tabs.picker_catalog_unspecified").to_owned());
                 let layer = self.layer.get().label();
                 let text = l10n::tf(
                     "tabs.picker_catalog_truth_tip",

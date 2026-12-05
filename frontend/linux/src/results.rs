@@ -1940,6 +1940,10 @@ impl ResultsView {
     }
 
     pub(crate) fn set_user_result_tab(&self, tab: ResultTab) {
+        // A tab activation can hide the grid before the deferred focus handler runs.
+        if tab != ResultTab::Results && self.result_tab() == ResultTab::Results {
+            self.finish_inline_blur();
+        }
         self.user_chose_view.set(true);
         self.set_result_tab(tab);
     }

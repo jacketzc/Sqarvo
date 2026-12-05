@@ -50,6 +50,42 @@ def _writes(inst):
                for method in _rpc(inst))
 
 
+@pytest.mark.parametrize("destination", ["SQL editor", "消息", "摘要"])
+def test_inline_edit_stages_on_blur(ui_instance, destination):
+    """data_page.query_edit: clicking outside the grid stages input and lights the status dot."""
+    inst = ui_instance("s23_inline_blur")
+    with closing(sqlite3.connect(inst.db)) as db:
+        db.execute("CREATE TABLE items (id INTEGER PRIMARY KEY, qty INTEGER)")
+        db.execute("INSERT INTO items VALUES (1, 10)")
+        db.commit()
+    frame, page = _open(inst)
+    sql_editor = ops.editor(page)
+    ops.write_sql(page, "SELECT id, qty FROM items")
+    ops.execute_sql(page)
+    grid = _grid(page)
+    A.wait_until(lambda: "结果可编辑：表 items" in inst.log_text(), 8, "查询可编辑")
+    before = _writes(inst)
+    with step("stage_inline_value_when_clicking_outside_the_grid"):
+        A.mouse_click(row_cell(grid, "10"))
+        A.press_keys("F2")
+        field = A.find_one(grid, role_in=("entry", "text"), name="格内值")
+        A.set_text(field, "42")
+        expect(_snapshot(inst)["dirty_rows"] == "0", "格内编辑尚未暂存")
+        if destination == "SQL editor":
+            A.mouse_click(sql_editor)
+        else:
+            A.mouse_click(ops.results_tab(page, destination), vertical_fraction=0.8)
+            A.wait_until(lambda: ops.active_results_tab(page) == destination, 8, "结果页签已切换")
+        A.find_one(page, role_in=("button",), name_contains="脏行 1 · 待提交 1 条", timeout=8)
+        A.wait_enabled(_button(frame, "应用更改"), 8, "修改可应用")
+        if destination != "SQL editor":
+            ops.switch_results_tab(page, "结果")
+        row_cell(grid, "42")
+        with closing(sqlite3.connect(inst.db)) as db:
+            expect(_writes(inst) == before and db.execute("SELECT qty FROM items").fetchone() == (10,),
+                   "失焦仅暂存，无数据库写入")
+
+
 def test_unverified_result_edit_reports_reason_in_existing_result_status(ui_instance):
     """data_page.query_edit, tabs.query.results.grid, tabs.query.state."""
     inst, frame, page = open_result(ui_instance, "s30_readonly_result_feedback")

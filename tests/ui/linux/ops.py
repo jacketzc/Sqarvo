@@ -276,15 +276,15 @@ def sql_summary(frame):
 
 # ---------- 连接状态 / 窗口 ----------
 
-def wait_connected(frame, display_label: str, timeout=30):
+def wait_connected(frame, display_label: str, timeout=30, *, status="已连接"):
     """Wait for the resolved tree label to report its exact connection status."""
     def probe():
         matches = [label for row in query(frame, role_in=("list item",))
                    for label in query(row, role_in=("label",), name=display_label, max_depth=8)
-                   if description(label) == "已连接"]
+                   if description(label) == status]
         expect(len(matches) <= 1, "连接行显示名唯一", len(matches))
         return bool(matches)
-    wait_until(probe, timeout, f"tree shows '{display_label}' with status '已连接'")
+    wait_until(probe, timeout, f"tree shows '{display_label}' with status '{status}'")
 
 
 def close_window(frame):

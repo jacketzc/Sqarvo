@@ -514,6 +514,7 @@ impl_notes = [
   "原生下拉沿用表数据筛选及排序字段的中性触发区。紧凑弹层沿用普通表工具的框与行高，当前项在末端呈现原生选中标记。",
   "**没有可见文字**（改动确认单 #7）：原来那行「库」caption 已删，界面上只有下拉框本身；层名（库 / Schema）只出现在 tooltip 与可访问名「当前库」里。",
   "显示以 `ConnectionService` 返回的实际库上下文为准。没有默认库时显示「未指定库」（ADR 0030 §7）。执行成功后回读真值，刷新不改写请求用的 catalog（§8）。",
+  "列表首项「未指定库」及当前库未指定时的显示和提示跟随界面语言，文案见 `tabs.picker_catalog_unspecified`。",
   "能力级不可用：驱动未在 `ConnectResponse.capabilities` 里声明 `session_catalog_switch` 时**整枚不渲染**（SQLite 的 main / temp / ATTACH 没有「切当前库」这个概念）——不是灰块、不是禁用，是根本没有这枚控件。",
   "会话未就绪、执行中、取消未结算或有未提交事务时**可见但禁用**，并用 tooltip 说明原因（「会话尚未建立：等标签会话就绪后才能切换库」/「事务已打开：先提交或回滚，再切换库」）。事务中切库由服务端返回 FAILED_PRECONDITION（`mariadb.catalog_switch_in_transaction`）。",
   "选中后走 `SetSessionContext`，用返回的上下文回读真值并刷新选择器与标签 tooltip；失败走查询页既有的失败提示路径，并把选择器恢复原值——切库失败时语句是按旧库跑的，绝不假装切成功（§6）。",

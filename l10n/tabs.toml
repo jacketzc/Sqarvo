@@ -414,6 +414,12 @@ en = "Current Database"
 status = "done"
 
 [[entry]]
+key = "tabs.picker_catalog_unspecified"
+zh = "未指定库"
+en = "No database selected"
+status = "done"
+
+[[entry]]
 key = "tabs.picker_catalog_tip"
 zh = "这条会话的当前库（服务端真值）"
 en = "This session's current database (server-side truth)"

@@ -4,7 +4,7 @@ use super::{ResultsView, stale_edit};
 use crate::data_page::editing::InlineInput;
 use crate::data_page::selection::GridTarget;
 use crate::l10n;
-use gtk::{gdk, prelude::*};
+use gtk::{gdk, glib, prelude::*};
 use std::rc::Rc;
 
 pub(super) struct Edit {
@@ -37,6 +37,28 @@ impl ResultsView {
                 .update_property(&[gtk::accessible::Property::Label(l10n::t(
                     "data_page.inline_value",
                 ))]);
+            let focus = gtk::EventControllerFocus::new();
+            let weak = Rc::downgrade(self);
+            focus.connect_leave(move |focus| {
+                let Some(host) = focus.widget().and_then(|widget| widget.parent()) else {
+                    return;
+                };
+                let weak = weak.clone();
+                let focus = focus.downgrade();
+                let host = host.downgrade();
+                // GTK may emit leave while recycling or removing the input. Wait
+                // for the transition, then stage only if that input is still hosted.
+                glib::idle_add_local_once(move || {
+                    if let (Some(view), Some(focus), Some(host)) =
+                        (weak.upgrade(), focus.upgrade(), host.upgrade())
+                        && !focus.contains_focus()
+                        && focus.widget().and_then(|widget| widget.parent()) == Some(host)
+                    {
+                        view.finish_inline_blur();
+                    }
+                });
+            });
+            input.widget().add_controller(focus);
             self.interaction
                 .inline_editor
                 .replace(Some(Edit { target, input }));
@@ -83,7 +105,8 @@ impl ResultsView {
             .as_ref()
             .map(|edit| (edit.target, edit.input.text()))
             .ok_or_else(stale_edit)?;
-        let (edit, Some(row), column) = self.resolve_edit(target).ok_or_else(stale_edit)? else {
+        let (edit, Some(row), column) = self.resolve_edit_target(target).ok_or_else(stale_edit)?
+        else {
             return Err(stale_edit());
         };
         edit.set_text(row, column, &value)?;
@@ -105,6 +128,22 @@ impl ResultsView {
             return false;
         }
         drop(active);
+        self.try_stage_inline()
+    }
+
+    pub(in crate::results) fn finish_inline_blur(&self) {
+        let ready = self
+            .interaction
+            .inline_editor
+            .borrow()
+            .as_ref()
+            .is_some_and(|edit| !edit.input.composing());
+        if ready {
+            self.try_stage_inline();
+        }
+    }
+
+    fn try_stage_inline(&self) -> bool {
         match self.stage_inline() {
             Ok(_) => true,
             Err(error) => {

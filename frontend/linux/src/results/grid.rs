@@ -666,11 +666,22 @@ impl ResultsView {
         &self,
         target: GridTarget,
     ) -> Option<(Rc<crate::result_edit::ResultEdit>, Option<usize>, usize)> {
+        if !self.root.is_mapped() {
+            return None;
+        }
+        self.resolve_edit_target(target)
+    }
+
+    // A focus transition can hide the view while its active input is still hosted.
+    fn resolve_edit_target(
+        &self,
+        target: GridTarget,
+    ) -> Option<(Rc<crate::result_edit::ResultEdit>, Option<usize>, usize)> {
         let edit = self.edit().filter(|_| !self.edits_suspended())?;
         let (position, column) = self.interaction.mixed.borrow().resolve(target)?;
         let raw = self.store.borrow().raw_index(position);
         let column = column?;
-        if raw.is_some_and(|row| !edit.can_edit_row(row)) || !self.root.is_mapped() {
+        if raw.is_some_and(|row| !edit.can_edit_row(row)) {
             return None;
         }
         Some((edit, raw, column))
