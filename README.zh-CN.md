@@ -16,7 +16,11 @@
 - **低占用** — 空载常驻约 70 MB
 - **简洁** — 只留日常要用的：连接数据库、写 SQL、看数据、MCP 控制。
 
-![Sqarvo 主窗口：对象树、表数据网格与信息面板 DDL（Linux / GTK4）](docs/assets/screenshots/linux-main-window.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/linux-main-window-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/screenshots/linux-main-window.png">
+  <img alt="Sqarvo 原生数据库客户端，展示订单表格、对象树和表结构信息面板" src="docs/assets/screenshots/linux-main-window.png">
+</picture>
 
 ## 下载
 

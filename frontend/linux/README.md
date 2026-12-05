@@ -1047,41 +1047,31 @@ DISPLAY=:0 WAYLAND_DISPLAY=wayland-0 ./target/debug/sqarvo-desktop \
 [shell] 布局 1200x800：工具条 44，状态栏 48（y=752），内容 963x644，表格 652x574，侧栏 237，信息面板 280
 ```
 
-### README 首图怎么重现
+### README 展示图怎么重现
 
-仓库根 `README.md` 的首图是 `docs/assets/screenshots/linux-main-window.png`（1200×800），由本前端
-自渲染（不是桌面截图）。自包含：`sqlite3` 造一个 5 张表 + 2 个视图的演示库，不需要 MariaDB 与密码；
-`--qa-tree-activate main` 让库行展开出四个分组（产品行为：分组保持收起），
-`--qa-tree-select main` 把 `Objects` 页切到该库的表，`--qa-objects-select orders` 选中一行并让
-信息面板同步到该表，延迟 9 s 等目录层、列表与 DDL 都就绪后写盘：
+从仓库根目录构建当前前后端，然后以普通用户启动 [演示环境](../../scripts/readme-demo.py)。
+运行依赖 MariaDB 服务端及客户端工具、Xvfb、Openbox、xauth、xdpyinfo、xprop、D-Bus、
+AT-SPI、GNOME Keyring、Python 3 和系统 Python 的 GI/Secret 1.0 绑定。
 
 ```bash
-W=$(mktemp -d); mkdir -p "$W/cfg" "$W/run/sqarvo"
-sqlite3 "$W/demo.db" <<'SQL'
-CREATE TABLE users(id INTEGER PRIMARY KEY, name TEXT NOT NULL, email TEXT, created_at TEXT);
-CREATE TABLE orders(id INTEGER PRIMARY KEY, user_id INTEGER, total INTEGER, note TEXT);
-CREATE TABLE order_items(id INTEGER PRIMARY KEY, order_id INTEGER, sku TEXT);
-CREATE TABLE products(id INTEGER PRIMARY KEY, title TEXT, price INTEGER);
-CREATE TABLE audit_log(id INTEGER PRIMARY KEY, at TEXT, what TEXT);
-CREATE VIEW v_active_users AS SELECT id, name FROM users;
-CREATE VIEW v_order_totals AS SELECT user_id, count(*) FROM orders;
-SQL
-cat > "$W/profile.json" <<JSON
-{"driver":"sqlite","path":"$W/demo.db","read_only":false,"name":"sqarvo-demo"}
-JSON
-env GDK_BACKEND=x11 XDG_CONFIG_HOME="$W/cfg" \
-    SQARVO_ENDPOINT_FILE="$W/run/sqarvo/backend-endpoint.json" \
-    SQARVO_QA_APP_ID=io.sqarvo.Sqarvo.ReadmeShot \
-  ./target/debug/sqarvo-desktop --window-size 1200x800 \
-    --qa-profile "$W/profile.json" \
-    --qa-tree-activate main --qa-tree-select main --qa-objects-select orders \
-    --screenshot ../docs/assets/screenshots/linux-main-window.png \
-    --screenshot-delay-ms 9000 --qa-exit-after-ms 11000
+(cd backend && cargo build --locked -p sqarvo-backend-service --bin sqarvo-backend)
+(cd frontend/linux && cargo build --locked)
+/usr/bin/python3 scripts/readme-demo.py --icon-theme Yaru-dark
 ```
 
-`GDK_BACKEND=x11` 是必需的：Wayland 会话下窗口 `mapped` 却拿不到渲染节点，截图会报「控件快照为空」。
-换成 MariaDB 演示库时改 `profile.json`（`driver` / `host` / `port` / `database` / `username` /
-`name`）并加 `--qa-password-env SQARVO_QA_PASSWORD`——密码只走环境变量，命令行里不出现明文。
+脚本在独立的临时 HOME 和 XDG 目录中生成 MariaDB 与 SQLite 数据、三份连接档案和凭据。
+`--icon-theme` 在该会话中使用指定的系统图标主题，本组截图使用 Ubuntu 的 Yaru-dark。
+MariaDB 只在随机回环端口接受连接，管理操作通过私有 Unix Socket 执行。
+`--mariadb-basedir` 和 `--mariadb-libdir` 可指定解包的 MariaDB。
+`--print-seed-sql` 只输出固定种子 SQL，适合检验生成结果。关闭 Sqarvo 或在脚本前台按
+Ctrl+C 会停止隔离会话并删除其临时目录。
+
+脚本会打印会话目录。使用其中的 `session.env` 将 X11 取图工具或 AT-SPI 客户端指向私有会话。
+在 Commerce 下展开 `commerce → Tables`，依次打开 `orders`、`customers`，再创建查询标签。
+回到 `orders`，选中树中的对应行，在 Inspector 的 **Table Info** 查看表结构。保持紧凑档
+默认分区宽度（导航栏 260、Inspector 280），窗口为 1660 × 1000。通过主菜单 **View** 切换主题，在同一工作区
+分别采集浅色和深色窗口。仅在窗口外合成背景、阴影及四边 30 像素留白，按原尺寸无损保存到
+`docs/assets/screenshots/linux-main-window.png` 和 `docs/assets/screenshots/linux-main-window-dark.png`。
 
 ### SQL 执行的无人值守验证（`--qa-sql-file` / `--qa-execute` / `--qa-scroll-to-row` / `--qa-cancel-after-ms`）
 

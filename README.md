@@ -16,7 +16,11 @@
 - **Low footprint** — about 70 MB idle.
 - **Minimal UI** — only what daily work needs: connect, write SQL, browse data, MCP control.
 
-![Sqarvo main window: object tree, table data grid and inspector DDL (Linux / GTK4)](docs/assets/screenshots/linux-main-window.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/linux-main-window-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/screenshots/linux-main-window.png">
+  <img alt="Sqarvo native database client showing the orders grid, object tree, and table structure Inspector" src="docs/assets/screenshots/linux-main-window.png">
+</picture>
 
 ## Download
 
