@@ -2376,30 +2376,51 @@ mod tests {
             "浅色状态栏前景要比暗色深"
         );
 
-        // 状态栏三处（容器 / label / 不可用按钮）都取 token，不再写死 55%。
         for css in [&light, &dark] {
-            assert!(
-                !css.contains("alpha(@window_fg_color, 0.55)"),
-                "状态栏前景不该再写死 55%"
-            );
+            let declaration = |selector: &str, property: &str| {
+                css.split('}')
+                    .filter_map(|rule| rule.rsplit("*/").next()?.split_once('{'))
+                    .filter(|(selectors, _)| {
+                        selectors.split(',').any(|part| part.trim() == selector)
+                    })
+                    .flat_map(|(_, declarations)| declarations.split(';'))
+                    .filter_map(|entry| entry.split_once(':'))
+                    .filter(|(name, _)| name.trim() == property)
+                    .map(|(_, value)| value.trim())
+                    .next_back()
+            };
+            // 按状态栏选择器核对前景，其他组件也可以使用同一个 token。
+            for suffix in [
+                "",
+                " label",
+                " button:disabled",
+                " button.flat:disabled",
+                " button.sqarvo-icon-button:disabled",
+            ] {
+                let selector = format!("window.{WINDOW_CLASS} .sqarvo-status-bar{suffix}");
+                assert_eq!(
+                    declaration(&selector, "color"),
+                    Some("@sqarvo_status_fg"),
+                    "{selector} 的前景"
+                );
+            }
             assert_eq!(
-                css.matches("color: @sqarvo_status_fg;").count(),
-                3,
-                "状态栏三处前景（容器 / label / :disabled 按钮）都要取同一个 token"
-            );
-            // 浮层边界：卡片给 1px 描边，条件条给不占尺寸的 inset 环。
-            assert!(
-                css.contains(
-                    ".sqarvo-column-info {\n            border: 1px solid @sqarvo_overlay;"
-                ),
+                declaration(".sqarvo-column-info", "border"),
+                Some("1px solid @sqarvo_overlay"),
                 "浮层卡片缺少描边（暗底下黑色阴影等于没有边界）"
             );
-            assert!(
-                css.contains(
-                    "box-shadow: inset 0 0 0 1px @sqarvo_overlay, 0 1px 2px alpha(black, 0.06);"
-                ),
-                "筛选条件条缺少 inset 描边（不能把 24px 行高撑大）"
-            );
+            // 筛选条件直接使用共享工具控件。inset 描边保留控件的内容高度。
+            for selector in [
+                ".table-tool-panel entry.table-tool-field",
+                "dropdown.table-tool-field > button",
+            ] {
+                assert_eq!(declaration(selector, "border"), Some("0"), "{selector}");
+                assert_eq!(
+                    declaration(selector, "box-shadow"),
+                    Some("inset 0 0 0 1px @sqarvo_separator"),
+                    "{selector} 缺少 inset 描边"
+                );
+            }
             // 外框与分隔线只从 token 取，样式表里不该再有 currentColor 派生的线。
             assert!(
                 !css.contains("alpha(currentColor"),
