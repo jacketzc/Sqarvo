@@ -924,6 +924,27 @@ def test_closing_background_data_tab_clears_only_its_rows(ui_instance):
                (_metadata_counts(inst), before))
 
 
+def test_catalog_overview_shows_loaded_counts(ui_instance):
+    """inspector.catalog: known table and view counts remain available on demand."""
+    inst = ui_instance("catalog_known_counts")
+    script = inst.home / "tabs.txt"
+    script.write_text("expand main\nselect-node main\n", encoding="utf-8")
+    inst.start(autoconnect=True, extra_args=("--qa-tabs-file", str(script)))
+    frame = inst.frame()
+    ops.wait_connected(frame, "uitest.db", timeout=40)
+    panel = _inspector(frame)
+
+    with step("open_catalog_overview"):
+        identity = A.find_one(panel, role_in=("grouping",), name="对象身份", timeout=15)
+        A.find_one(identity, role_in=("label",), name="main", timeout=15)
+        overview = A.find_one(panel, role_in=("button",), name="对象概况", timeout=15)
+        expect("expanded" not in A.states(overview), "对象概况默认折叠")
+        A.click(overview)
+        for name in ("表", "3 个", "视图", "0 个"):
+            A.find_one(overview, role_in=("label",), name=name, timeout=15)
+        expect(not A.query(panel, role_in=("label",), name="名称"), "库名只出现于对象身份")
+
+
 @pytest.mark.parametrize("disconnect", ["UITestDB", "Peer"])
 def test_query_catalog_tracks_rebind_and_disconnect(ui_instance, disconnect):
     """inspector.catalog, tabs.query.connection_picker, tabs.strip.tab.query, shell.title:
@@ -949,7 +970,6 @@ def test_query_catalog_tracks_rebind_and_disconnect(ui_instance, disconnect):
         "expand Peer",
         "select-node widgets",
         "query-tab",
-        "expect-inspector facts=表=3 个",
         "connection 1 Peer",
         "expect-connection 1 Peer",
         "connection 1 Unavailable",
@@ -961,12 +981,6 @@ def test_query_catalog_tracks_rebind_and_disconnect(ui_instance, disconnect):
     with step("rebind_and_roll_back"):
         frame = inst.frame()
         ops.wait_connected(frame, "uitest.db", timeout=40)
-        original_facts = A.wait_until(
-            lambda: next((line for line in inst.log_text().splitlines()
-                          if "断言 OK：信息面板 facts=" in line and "（期望 表=3 个）" in line), None),
-            15, "原连接 main 的已展开表计数为 3",
-        )
-        expect("名称=main" not in original_facts, "库名只出现于对象身份", original_facts)
         A.wait_until(lambda: "重绑成功：Peer" in inst.log_text(), 15, "SQL 标签重绑 Peer")
         A.wait_until(lambda: "重绑失败（保留 Peer）" in inst.log_text(), 15,
                      "不可用目标失败，标签恢复 Peer")
