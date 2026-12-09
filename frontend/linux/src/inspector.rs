@@ -593,7 +593,8 @@ impl Inspector {
         heading.add_css_class("sqarvo-inspector-heading");
         let info_more = gtk::MenuButton::builder()
             .icon_name("view-more-symbolic")
-            .tooltip_text(l10n::t("inspector.no_target"))
+            .tooltip_text(l10n::t("inspector.more"))
+            .visible(false)
             .build();
         info_more.add_css_class("flat");
         info_more.add_css_class("sqarvo-inspector-more");
@@ -943,7 +944,6 @@ impl Inspector {
         self.root.insert_action_group("inspector", Some(&actions));
 
         let refresh = gio::SimpleAction::new("refresh", None);
-        refresh.set_enabled(false);
         let weak = Rc::downgrade(self);
         refresh.connect_activate(move |_, _| {
             if let Some(panel) = weak.upgrade()
@@ -961,18 +961,13 @@ impl Inspector {
                 return;
             };
             let model = gio::Menu::new();
-            let page = panel.page.borrow();
-            let can_refresh = panel.can_refresh();
-            refresh.set_enabled(can_refresh);
-            model.append(
-                Some(l10n::t("inspector.refresh")),
-                Some("inspector.refresh"),
-            );
-            if panel.identity.is_visible()
-                && *page != "state"
-                && !panel.title.text().is_empty()
-                && (*page != "empty" || panel.object.borrow().is_some())
-            {
+            if panel.can_refresh() {
+                model.append(
+                    Some(l10n::t("inspector.refresh")),
+                    Some("inspector.refresh"),
+                );
+            }
+            if panel.has_object_actions() {
                 let (qualified, target) = panel.resolve_actions(&resolve_for_menu);
                 model.append(
                     Some(l10n::t("inspector.copy_name")),
@@ -1000,11 +995,6 @@ impl Inspector {
             }
             let menu = gtk::PopoverMenu::from_model(Some(&model));
             menu.update_property(&[gtk::accessible::Property::Label(l10n::t("inspector.more"))]);
-            if !can_refresh {
-                menu.update_property(&[gtk::accessible::Property::Description(l10n::t(
-                    "inspector.no_target",
-                ))]);
-            }
             menu.connect_map(crate::context_menu::label_native_menu_items);
             button.set_popover(Some(&menu));
         });
@@ -1022,6 +1012,9 @@ impl Inspector {
             let reveal = Rc::clone(&reveal);
             action.connect_activate(move |_, _| {
                 let Some(panel) = weak.upgrade() else { return };
+                if !panel.has_object_actions() {
+                    return;
+                }
                 match name {
                     "copy-name" => {
                         let name = panel.actual_name();
@@ -1803,16 +1796,13 @@ impl Inspector {
     }
 
     fn set_page(&self, name: &str) {
+        self.info_more.popdown();
         self.identity.set_visible(
             !self.title.text().is_empty() && (name != "empty" || self.object.borrow().is_some()),
         );
         self.page.replace(name.to_owned());
         self.info_more
-            .set_tooltip_text(Some(l10n::t(if self.can_refresh() {
-                "inspector.more"
-            } else {
-                "inspector.no_target"
-            })));
+            .set_visible(self.can_refresh() || self.has_object_actions());
 
         self.stack.set_visible_child_name(name);
         // 面板换了对象：上一次的状态页文案不该留在别的页上。
@@ -1820,6 +1810,14 @@ impl Inspector {
             self.state_page.set_title(" ");
             self.state_page.set_description(None);
         }
+    }
+
+    fn has_object_actions(&self) -> bool {
+        let page = self.page.borrow();
+        self.identity.is_visible()
+            && !self.title.text().is_empty()
+            && page.as_str() != "state"
+            && (page.as_str() != "empty" || self.object.borrow().is_some())
     }
 
     fn can_refresh(&self) -> bool {

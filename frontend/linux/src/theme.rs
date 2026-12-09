@@ -1074,7 +1074,7 @@ pub fn stylesheet_for(dark: bool, high_contrast: bool, tier: Tier) -> String {
         .sqarvo-inspector-content {{ font-size: {ui}px; font-weight: {fw_ui}; }}
         .sqarvo-inspector-heading {{ min-height: {icon_button_height}px; }}
         .sqarvo-inspector-object-name {{ font-weight: {fw_cell}; }}
-        .sqarvo-inspector-group > title {{ font-weight: {fw_title}; }}
+        .sqarvo-inspector-group > box > title {{ font-weight: {fw_title}; }}
         .sqarvo-inspector-command,
         .sqarvo-inspector-field {{
             min-height: {target}px;

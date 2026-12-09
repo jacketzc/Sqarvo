@@ -1276,7 +1276,7 @@ kind `container` · status `active` · parent `inspector`
 - 样式：槽位 `inspector`；尺寸 `gap_xl`、`gap_sm`、`gap_xxs`、`font_title`、`font_ui`、`font_weight_title`、`font_weight_cell`、`font_weight_ui`、`icon_box`
 - 无障碍：可访问名「对象身份」
 - 同步：Linux done（test_14_inspector_no_cache.py::test_phase4_info_detail_and_ddl_snapshot 断言固定身份、切换与内容语义容器；test_14_inspector_no_cache.py::test_table_info_pages_retry_and_refresh 断言刷新入口。）
-- 实现备注：固定标题栏包含「信息面板」和更多操作，刷新位于更多菜单。对象身份单列显示对象图标、名称、类型、所属连接、库或 Schema 及适用的父对象。标题、身份、切换条和内容共享面板内边距。面板标题与对象名分层，类型、路径和预览提示使用常规正文字号。长名称和路径省略并保留完整 tooltip。临时预览显示提示；有有效默认对象时可恢复。
+- 实现备注：固定标题栏显示「信息面板」，有适用动作时才显示更多操作。对象身份单列显示对象图标、名称、类型、所属连接、库或 Schema 及适用的父对象。标题、身份、切换条和内容共享面板内边距。面板标题与对象名分层，类型、路径和预览提示使用常规正文字号。长名称和路径省略并保留完整 tooltip。临时预览显示提示；有有效默认对象时可恢复。
 
 ### `inspector.empty` 空态（内容区留白）
 
@@ -1284,11 +1284,11 @@ kind `container` · status `active` · parent `inspector`
 
 - 样式：槽位 `inspector`；尺寸 `gap_xl`
 - 同步：Linux done（test_14_inspector_no_cache.py::test_table_info_pages_retry_and_refresh 清除选择后的空态外壳与菜单关闭。）
-- 实现备注：空页的内容区留白，保留「信息面板」标题、分隔线和更多菜单。菜单中的刷新禁用并说明原因。启动态还没有连上任何数据库时也走这一页，与连接态共用同一份实现，不存在「启动态无面板」这一档。分组行被选中时同样落到这一页：分组没有对象信息，面板不另立一套空白文案。
+- 实现备注：空页的内容区留白，保留「信息面板」标题与分隔线。没有可操作的对象时隐藏更多操作。启动态还没有连上任何数据库时也走这一页，与连接态共用同一份实现，不存在「启动态无面板」这一档。分组行被选中时同样落到这一页：分组没有对象信息，面板不另立一套空白文案。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| load | 选中分组行，或树里没有任何选中对象 | 保留「信息面板」标题、分隔线和更多菜单。内容区留白，菜单会说明刷新不可用的原因。 | `src/inspector.rs::show_empty` |
+| load | 选中分组行，或树里没有任何选中对象 | 无有效展示目标且无适用动作时，保留「信息面板」标题和分隔线，隐藏更多操作，内容区留白。 | `src/inspector.rs::show_empty` |
 
 ### `inspector.connection` 连接信息
 
@@ -1364,7 +1364,7 @@ kind `container` · status `active` · parent `inspector.object`
 
 - 样式：槽位 `inspector`；尺寸 `font_ui`、`font_weight_title`、`gap_md`、`gap_xxs`
 - 同步：Linux done（test_14_inspector_no_cache.py::test_phase4_info_detail_and_ddl_snapshot 和 test_14_inspector_no_cache.py::test_phase4_preview_restore_and_more 断言信息分组显示、下钻、折叠。）
-- 实现备注：基本信息及字段或输出字段默认展开，主键、索引、触发器和子对象分页默认折叠。折叠按键盘或指针操作。各信息页共用原生可折叠分组、分组标题字重与组内间距。已加载行数来自匹配完整引用的有效数据标签，包含读取成功返回零行；后台数据读取、关闭与失效只更新相关行数，不读元数据。列、主键、索引与触发器独立结算。读取失败留住其他成功数据，页内反馈错误并可刷新或按分组重试。
+- 实现备注：基本信息及字段或输出字段默认展开，主键、索引、触发器和子对象分页默认折叠。折叠按键盘或指针操作。各信息页共用原生可折叠分组；标题字重作用于原生标题节点。已加载行数来自匹配完整引用的有效数据标签，包含读取成功返回零行；后台数据读取、关闭与失效只更新相关行数，不读元数据。列、主键、索引与触发器独立结算。读取失败留住其他成功数据，页内反馈错误并可刷新或按分组重试。
 
 ### `inspector.object.info.children` 索引与触发器分组
 
@@ -1435,11 +1435,11 @@ kind `control` · status `active` · parent `inspector.object.info`
 - 无障碍：可访问名「刷新信息面板」
 - 原生控件：gtk:GtkPopoverMenu + GSimpleAction
 - 同步：Linux done（test_14_inspector_no_cache.py::test_table_info_pages_retry_and_refresh 断言仅派发 GetColumns、GetPrimaryKey、ListNodes；隐藏恢复用例核对只读取当前 DDL。）
-- 实现备注：唯一入口位于标题栏的「信息面板更多操作」菜单。当前内容无需重新读取时菜单项禁用，更多按钮提示与菜单可访问说明提供原因。按当前对象和页刷新。字段重读父对象必要列信息；连接和库复用本地可得信息。
+- 实现备注：适用时出现在标题栏的「信息面板更多操作」菜单。无父表的结果集列可使用其他适用动作；有效父表的列读取失败时，现有错误页仍说明原因，并可通过刷新重试。按当前对象和页刷新。字段重读父对象必要列信息；连接和库复用本地可得信息。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| click | 当前展示可刷新 | 仅重读面板，显示读取状态或错误。保留独立的失败重试。中央数据页、绑定、树和全局状态栏保持独立 | `src/inspector.rs::force_reload` |
+| click | 当前展示可刷新；否则菜单省略此项 | 仅重读面板，显示读取状态或错误。保留独立的失败重试。中央数据页、绑定、树和全局状态栏保持独立 | `src/inspector.rs::force_reload` |
 
 ### `inspector.object.info.more` 信息面板更多操作
 
@@ -1449,11 +1449,11 @@ kind `control` · status `active` · parent `inspector.object.info`
 - 无障碍：可访问名「信息面板更多操作」
 - 原生控件：gtk:GtkMenuButton + GtkPopoverMenu
 - 同步：Linux done（test_14_inspector_no_cache.py::test_phase4_preview_restore_and_more 断言菜单语义、展开折叠、精确复制和导航定位；test_14_inspector_no_cache.py::test_table_info_pages_retry_and_refresh 断言目标失效时关闭。）
-- 实现备注：首项是刷新信息面板，随后按原对象及页面的适用性提供复制名称、复制限定名称、在导航树中定位、展开全部分组、折叠全部分组。限定名称依现有方言与引用工具生成。定位复用树的 Reveal，不打开中央标签或修改绑定。触发器正文的操作使用实际触发器。不适用动作省略。
+- 实现备注：按当前对象及页面的适用性依次提供刷新信息面板、复制名称、复制限定名称、在导航树中定位、展开全部分组、折叠全部分组。限定名称依现有方言与引用工具生成。定位复用树的 Reveal，不打开中央标签或修改绑定。触发器正文的操作使用实际触发器。不适用动作省略。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| click | 信息面板可见 | 展开针对当前实际页面的菜单，切换对象关闭旧菜单 | `src/inspector.rs::attach_actions` |
+| click | 信息面板可见且至少一项动作适用 | 展开针对当前实际页面的菜单。切换目标或页面、离开字段详情及异步进入错误页均关闭旧菜单。 | `src/inspector.rs::attach_actions` |
 
 ### `inspector.object.info.trigger_ddl` 触发器 DDL 正文
 

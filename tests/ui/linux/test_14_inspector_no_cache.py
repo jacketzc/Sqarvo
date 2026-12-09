@@ -245,14 +245,15 @@ def _expand_group(panel, label):
     return group
 
 
+def _visible_inspector_menu(panel):
+    return next((menu for menu in A.query(panel, role_in=("menu",), name="信息面板更多操作")
+                 if "showing" in A.states(menu)), None)
+
+
 def _inspector_more(panel):
-    toggle = A.find_one(panel, role_in=("toggle button",),
-                        name="信息面板更多操作", timeout=10)
-    A.click(toggle)
+    A.click(A.find_one(panel, role_in=("toggle button",), name="信息面板更多操作", timeout=10))
     return A.wait_until(
-        lambda: next((menu for menu in A.query(panel, role_in=("menu",),
-                                               name="信息面板更多操作")
-                      if "showing" in A.states(menu)), None),
+        lambda: _visible_inspector_menu(panel),
         10, "信息面板更多菜单已打开",
     )
 
@@ -339,8 +340,10 @@ def test_phase4_field_refresh_replaces_parent_snapshot(ui_instance):
     before = _counts(inst)
     _refresh_inspector(panel)
     A.find_one(panel, role_in=("label",), name="这一列已不存在", timeout=15)
+    _inspector_more(panel)
     A.click(button("返回对象信息"))
     button("refreshed_s4 · TEXT")
+    A.wait_gone(lambda: _visible_inspector_menu(panel), 8, "返回父对象时关闭字段菜单")
     expect(not A.query(panel, role_in=("button",), name="expires_s4 · TEXT"),
            "返回时无法从父页重新打开已删除的字段")
     expect(_counts(inst) == {**before, "columns": before["columns"] + 1},
@@ -505,19 +508,54 @@ def test_table_info_pages_retry_and_refresh(ui_instance):
     with step("changing_the_target_dismisses_more_menu"):
         _inspector_more(panel)
         before = _counts(inst)
+        rpc_before = inst.log_text().count("[qa.rpc] dispatch ")
         A.window_action(frame, "win.clear-selection")
-        A.wait_gone(
-            lambda: any("showing" in A.states(menu) for menu in
-                        A.query(panel, role_in=("menu",), name="信息面板更多操作")),
-            8, "清除预览目标后关闭旧操作菜单",
-        )
+        A.wait_gone(lambda: _visible_inspector_menu(panel), 8, "清除预览目标后关闭旧操作菜单")
         expect(_counts(inst) == before, "失效的菜单不发送元数据请求")
 
-    with step("refresh_is_disabled_when_there_is_no_target"):
-        menu, item = _inspector_refresh_item(panel)
-        expect("sensitive" not in A.states(item), "空态仍可看到刷新，但该操作不可用")
-        expect(A.description(menu) == "当前内容无需重新读取", "菜单说明刷新不可用的原因")
-        expect(_counts(inst) == before, "查看不可用的刷新操作不发送元数据请求")
+    with step("no_more_or_refresh_when_there_is_no_target"):
+        expect(not A.query(panel, role_in=("button", "toggle button", "menu button"),
+                           name="信息面板更多操作"), "空态隐藏更多按钮")
+        expect(not A.query(panel, role_in=("button", "toggle button", "menu item"),
+                           name="刷新信息面板"), "空态没有刷新入口")
+        expect(_counts(inst) == before, "进入空态不发送元数据请求")
+        expect(inst.log_text().count("[qa.rpc] dispatch ") == rpc_before,
+               "进入空态不发送业务请求")
+
+
+def test_column_load_error_dismisses_more_menu(ui_instance):
+    """inspector.column, inspector.state, inspector.object.info.more, inspector.object.info.refresh."""
+    inst = _start(ui_instance, "inspector_column_menu_error", "--qa-data-table", "widgets",
+                  "--qa-column-info", "qty")
+    frame = inst.frame()
+    panel = _inspector(frame)
+    A.find_one(panel, role_in=("label",), name="原始类型", timeout=20)
+
+    with step("open_more_while_the_column_request_is_pending"):
+        before = _counts(inst)
+        log_start = len(inst.log_text())
+        with sqlite3.connect(inst.db) as lock:
+            lock.execute("BEGIN EXCLUSIVE")
+            lock.execute("ALTER TABLE widgets RENAME COLUMN qty TO renamed_qty")
+            _refresh_inspector(panel)
+            A.wait_until(lambda: "[qa.rpc] dispatch GetColumns" in inst.log_text()[log_start:],
+                         10, "列刷新已派发，被 SQLite 写锁暂时阻挡")
+            menu = _inspector_more(panel)
+            A.find_one(menu, role_in=("menu item",), name="复制名称", timeout=5)
+            lock.commit()
+
+    with step("column_error_dismisses_the_previous_menu"):
+        A.find_one(panel, role_in=("label",), name="这一列已不存在", timeout=15)
+        A.wait_gone(lambda: _visible_inspector_menu(panel), 8, "列失效后关闭旧操作菜单")
+        menu, retry = _inspector_refresh_item(panel)
+        A.wait_enabled(retry, 5)
+        expect(not A.query(menu, role_in=("menu item",), name="复制名称"),
+               "错误页保留可重试的刷新入口，隐藏失效列的复制操作")
+        calls = [line.removeprefix("[qa.rpc] dispatch ") for line in
+                 inst.log_text()[log_start:].splitlines() if line.startswith("[qa.rpc] dispatch ")]
+        expect(calls == ["GetColumns"], "仅发送一次列刷新请求", calls)
+        expect(_counts(inst) == {**before, "columns": before["columns"] + 1},
+               "错误页和菜单不额外读取元数据")
 
 
 def test_trigger_ddl_view_copy_and_object_isolation(ui_instance):
