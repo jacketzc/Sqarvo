@@ -474,11 +474,14 @@ def test_table_info_pages_retry_and_refresh(ui_instance):
                "旧分页的数据没有写入新表")
 
     with step("changing_the_target_dismisses_more_menu"):
-        menu = _inspector_more(panel)
+        _inspector_more(panel)
         before = _counts(inst)
         A.window_action(frame, "win.clear-selection")
-        A.wait_gone(lambda: "showing" in A.states(menu), 8,
-                    "清除预览目标后关闭旧操作菜单")
+        A.wait_gone(
+            lambda: any("showing" in A.states(menu) for menu in
+                        A.query(panel, role_in=("menu",), name="信息面板更多操作")),
+            8, "清除预览目标后关闭旧操作菜单",
+        )
         expect(_counts(inst) == before, "失效的菜单不发送元数据请求")
 
 
@@ -675,6 +678,7 @@ def test_fast_a_b_a_switch_keeps_the_last_request(ui_instance):
     """inspector.object.ddl: A 的迟到 DDL 无法覆盖 B 或最后一次 A。"""
     inst = _start(ui_instance, "insp_fast", "--qa-tree-select", "widgets")
     frame = inst.frame()
+    _wait_counts(inst, columns=1)
     with sqlite3.connect(inst.db) as lock:
         lock.execute("BEGIN EXCLUSIVE")
         A.click(_pane_button(frame, "DDL"))

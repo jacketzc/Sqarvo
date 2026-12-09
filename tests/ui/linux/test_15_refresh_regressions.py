@@ -899,7 +899,8 @@ def test_closing_background_data_tab_clears_only_its_rows(ui_instance):
     A.wait_until(lambda: "3 行" in _status_texts(panel), 20, "A 的数据页已加载")
     A.mouse_click(A.find_one(ops.find_row(frame, "Tables", timeout=15), role_in=("label",), name="Tables"))
     _wait_list_loaded(inst)
-    _select_tree_row(frame, "widgets", "表")
+    grid = _objects_grid(frame)
+    A.mouse_click(A.find_one(grid, role_in=("label",), name="widgets", timeout=15))
     info = A.find_one(panel, role_in=("toggle button",), name="信息", timeout=15)
     if "pressed" not in A.states(info):
         A.click(info)
