@@ -189,6 +189,27 @@ pub fn column_info_rows(column: &TableColumn) -> [(&'static str, String); 6] {
     ]
 }
 
+/// Properties available in the current metadata snapshot, grouped for Inspector.
+pub(crate) fn column_info_sections(column: &TableColumn) -> [Vec<(&'static str, String)>; 3] {
+    let [name, original_type, nullable, default, charset, collation] = column_info_rows(column);
+    let basic = vec![name, original_type];
+    let mut type_properties: Vec<_> = [charset, collation]
+        .into_iter()
+        .filter(|(_, value)| value != not_applicable())
+        .collect();
+    if let Some(scale) = column.scale {
+        type_properties.push((l10n::t("inspector.column_scale"), scale.to_string()));
+    }
+    let mut constraints = vec![nullable, default];
+    if let Some(position) = column.primary_key_position {
+        constraints.push((
+            l10n::t("inspector.column_pk_position"),
+            position.to_string(),
+        ));
+    }
+    [basic, type_properties, constraints]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

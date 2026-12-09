@@ -727,6 +727,8 @@ pub struct TabContext {
     pub on_column: Rc<dyn Fn(crate::backend::table::TableColumn, Option<TableEntry>, String)>,
     /// 任一数据标签的有效行数变化（分页 / 刷新 / 关闭）→ 信息面板只更新展示，不发元数据 RPC。
     pub on_rows: Rc<dyn Fn(ObjectRef, Option<usize>)>,
+    /// Forget Inspector page preferences when a workspace is closed.
+    pub on_inspector_tab_closed: Rc<dyn Fn(&str)>,
     /// Driver display names from the existing ListDrivers snapshot.
     pub driver_name: DriverName,
     /// 连接注册表（解析标签属于哪条连接、取连接参数）。
@@ -5437,6 +5439,7 @@ impl TabSet {
         if matches!(removed.kind, TabKind::Objects) {
             return;
         }
+        (self.context.on_inspector_tab_closed)(&removed.id);
         self.cancel_strip_drag_for(&removed.id);
         self.mru.borrow_mut().retain(|id| id != &removed.id);
         // 筛选与排序面板是独立窗口：标签没了它必须跟着消失（页面回调持有 Rc，页面
@@ -7492,6 +7495,7 @@ mod tests {
                 worker,
                 on_column: Rc::new(|_, _, _| {}),
                 on_rows: Rc::new(|_, _| {}),
+                on_inspector_tab_closed: Rc::new(|_| {}),
                 driver_name: Rc::new(|_| Some("SQLite".to_owned())),
                 registry: Some(Rc::clone(&registry)),
                 backend_failure: Rc::new(|| {}),

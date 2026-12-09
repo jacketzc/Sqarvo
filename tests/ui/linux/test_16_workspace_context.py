@@ -68,7 +68,8 @@ def test_navigation_target_and_clear_selection(ui_instance):
     object_tree.ctx_menu.delete_connection, object_tree.hint,
     objects_page.table, objects_page.filter, objects_page.table.row, objects_page.empty,
     objects_page.table.row.menu, objects_page.table.row.menu.open,
-    inspector.connection, status_bar.row2.sql, tabs.strip.tab.table, object_tree.tree.row.object,
+    inspector.connection, inspector.object, inspector.header, status_bar.row2.sql,
+    tabs.strip.tab.table, object_tree.tree.row.object,
     object_tree.ctx_menu.open, object_tree.ctx_menu.edit_connection.confirm.
     """
     inst = ui_instance("workspace_context")
@@ -184,6 +185,12 @@ def test_navigation_target_and_clear_selection(ui_instance):
                          10, f"数据工作区属于 {label}")
 
         open_orders("uitest.db")
+        inspector = A.find_one(frame, role_in=("grouping",), name="信息面板", timeout=10)
+        identity = A.find_one(inspector, role_in=("grouping",), name="对象身份", timeout=10)
+        A.find_one(identity, role_in=("label",), name="uitest.db / main", timeout=10)
+        ddl = A.find_one(inspector, role_in=("toggle button",), name="DDL")
+        A.mouse_click(ddl)
+        A.find_one(inspector, role_in=("text", "entry"), name="DDL 原文", timeout=10)
         A.find_one(frame, role_in=("page tab",), name="orders", timeout=10)
         tree_menu("ctx.open-object", "orders", "表")
         A.wait_until(lambda: "复用已有表标签" in inst.log_text(), 10, "重复打开复用工作区")
@@ -191,9 +198,15 @@ def test_navigation_target_and_clear_selection(ui_instance):
         ops.activate_connection_row(ops.find_row(frame, "uitest.db", "已连接"))
         A.wait_gone(lambda: ops.find_row(frame, "main", "库"), 10, "A 的库已经隐藏")
         open_orders("Peer")
+        A.find_one(identity, role_in=("label",), name="Peer / main", timeout=10)
+        info = A.find_one(inspector, role_in=("toggle button",), name="信息")
+        expect("pressed" in A.states(info), "不同连接的同名表从独立默认信息页开始")
         expect(inst.log_text().count("新建表标签") == 2, "同名表按档案区分为两个工作区")
         for title in ("orders @ uitest.db", "orders @ Peer"):
             A.find_one(frame, role_in=("page tab",), name=title, timeout=10)
+        A.mouse_click(A.find_one(frame, role_in=("page tab",), name="orders @ uitest.db"))
+        A.find_one(identity, role_in=("label",), name="uitest.db / main", timeout=10)
+        A.find_one(inspector, role_in=("text", "entry"), name="DDL 原文", timeout=10)
         A.window_action(frame, "win.tab-2")
 
     with step("objects_filter_never_crosses_profile_or_category"):

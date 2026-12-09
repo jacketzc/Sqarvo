@@ -168,6 +168,12 @@ impl Shell {
         self.actual.get().panels[1] > 0
     }
 
+    pub(crate) fn on_inspector_visibility(&self, changed: impl Fn(bool) + 'static) {
+        changed(self.inspector.is_visible());
+        self.inspector
+            .connect_visible_notify(move |panel| changed(panel.is_visible()));
+    }
+
     pub fn inspector_width(&self) -> i32 {
         self.layout.get().preferred(layout::current_tier())[1]
     }

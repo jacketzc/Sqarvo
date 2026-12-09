@@ -14,6 +14,7 @@ import pytest
 from gi.repository import Atspi
 from conftest import UiInstance
 from ops import expect, step
+from test_14_inspector_no_cache import _pane_button
 
 pytestmark = pytest.mark.sql
 
@@ -309,6 +310,7 @@ def test_objects_row_selection_does_not_reload(ui_instance):
         _select_row(row.get_parent(), row)
         A.wait_until(lambda: "selected" in A.states(row), 15, "Objects 行已选中")
         panel = _inspector(frame)
+        A.mouse_click(_pane_button(frame, "DDL"))
         A.wait_until(lambda: "widgets_empty" in _status_texts(panel)
                      and any("CREATE TABLE widgets_empty" in A.text_value(control)
                              for control in A.query(panel, role_in=("text",))),
@@ -574,6 +576,7 @@ def test_objects_sorted_visible_row_selection_and_inspector(ui_instance):
 
     with step("sort_loaded_rows_and_select_range"):
         A.mouse_click(cell("events"))
+        A.mouse_click(_pane_button(frame, "DDL"))
         A.wait_until(lambda: "events" in _status_texts(panel)
                      and any("CREATE TABLE events" in A.text_value(text)
                              for text in A.query(panel, role_in=("text",))),
@@ -868,7 +871,7 @@ def test_loaded_rows_do_not_leak_between_tables(ui_instance):
     panel = _inspector(frame)
     A.wait_until(lambda: "500 行" in _status_texts(panel), 20, "A 的第一页")
     _select_tree_row(frame, "widgets_empty")
-    info = A.find_one(panel, role_in=("toggle button",), name="表信息", timeout=15)
+    info = A.find_one(panel, role_in=("toggle button",), name="信息", timeout=15)
     if "pressed" not in A.states(info):
         A.click(info)
     A.wait_until(lambda: {"widgets_empty", "qty · INTEGER"} <= set(_status_texts(panel)),
@@ -897,7 +900,7 @@ def test_closing_background_data_tab_clears_only_its_rows(ui_instance):
     A.mouse_click(A.find_one(ops.find_row(frame, "Tables", timeout=15), role_in=("label",), name="Tables"))
     _wait_list_loaded(inst)
     _select_tree_row(frame, "widgets", "表")
-    info = A.find_one(panel, role_in=("toggle button",), name="表信息", timeout=15)
+    info = A.find_one(panel, role_in=("toggle button",), name="信息", timeout=15)
     if "pressed" not in A.states(info):
         A.click(info)
     A.wait_until(lambda: {"widgets", "qty · INTEGER", "3 行"} <= set(_status_texts(panel)),

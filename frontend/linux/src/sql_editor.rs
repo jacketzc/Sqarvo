@@ -80,7 +80,7 @@ impl SqlEditor {
         editor.view.set_bottom_margin(gap(Gap::Md));
         editor.view.set_left_margin(gap(Gap::None));
         editor.view.set_right_margin(gap(Gap::Lg));
-        editor.buffer.set_highlight_syntax(false);
+        editor.set_dialect(None);
         editor.buffer.set_highlight_matching_brackets(false);
         editor
             .view()

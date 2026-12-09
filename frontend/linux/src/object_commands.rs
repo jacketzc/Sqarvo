@@ -742,7 +742,7 @@ fn names_for_clipboard(
     Some(text)
 }
 
-fn qualified_name(object: &ObjectRef, profile: sqarvo_sql_analysis::Profile) -> String {
+pub(crate) fn qualified_name(object: &ObjectRef, profile: sqarvo_sql_analysis::Profile) -> String {
     [&object.catalog, &object.schema, &object.name]
         .into_iter()
         .filter(|part| !part.is_empty())
