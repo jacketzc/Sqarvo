@@ -63,13 +63,13 @@
 
 ## 6. 信息面板（Inspector）
 
-已迁入组件注册表 → [`components/inspector.toml`](components/inspector.toml)（标题块、四种视图、
-DDL 与表信息两页、状态与提示行）。表信息的显式刷新入口见
-`inspector.object.info.more` 与 `inspector.object.info.refresh`。
+见组件注册表 [`components/inspector.toml`](components/inspector.toml)，涵盖对象身份、临时预览、
+信息分组、字段详情、顶部刷新与 DDL 快照。
 
 ## 7. 状态栏
 
-已迁入组件注册表 → [`components/status_bar.toml`](components/status_bar.toml)（全局状态行与中央行操作、分页器）。
+见组件注册表 [`components/status_bar.toml`](components/status_bar.toml)（全局状态行与中央行操作、分页器）
+和 [`components/workspace.toml`](components/workspace.toml)（MCP 权限及管理入口）。
 
 ## 8. 全局规则
 
