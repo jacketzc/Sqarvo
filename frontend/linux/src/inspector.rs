@@ -2627,6 +2627,7 @@ fn add_groups<const N: usize>(
     specs
         .into_iter()
         .map(|(label, rows, expanded)| {
+            rows.add_css_class("sqarvo-inspector-group-content");
             rows.set_margin_top(gap(Gap::Xxs));
             let group = gtk::Expander::builder()
                 .label(l10n::t(label))
