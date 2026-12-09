@@ -15,7 +15,7 @@ def test_mariadb_preview_keeps_data_and_native_ddl_separate(ui_instance, monkeyp
     inst = ui_instance("phase4_mariadb")
     profile = inst.home / "phase4-profile.json"
     profile.write_text(json.dumps({
-        "driver": "mariadb", "host": "127.0.0.1", "port": 55306,
+        "driver": "mariadb", "name": "Phase 4 MariaDB", "host": "127.0.0.1", "port": 55306,
         "database": "sqarvo_test", "username": "sqarvo_test",
         "tls_mode": "disabled", "read_only": True,
     }), encoding="utf-8")
@@ -25,7 +25,7 @@ def test_mariadb_preview_keeps_data_and_native_ddl_separate(ui_instance, monkeyp
         "--lang", "zh", "--window-size", "1500x850",
     ))
     frame = inst.frame()
-    ops.wait_connected(frame, "127.0.0.1:55306", timeout=35)
+    ops.wait_connected(frame, "Phase 4 MariaDB", timeout=35)
     nav = A.find_one(frame, role_in=("grouping",), name="导航")
     panel = _inspector(frame)
     status = A.find_one(frame, role_in=("grouping",), name="全局状态栏")
