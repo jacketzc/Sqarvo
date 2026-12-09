@@ -956,34 +956,50 @@ def test_query_catalog_tracks_rebind_and_disconnect(ui_instance, disconnect):
         "expect-connection 1 Peer",
         "expect-inspector page=catalog",
         "expect-inspector title=main",
-        "expect-inspector facts=",
-        f"disconnect {disconnect}",
     ]), encoding="utf-8")
     inst.start(autoconnect=True, extra_args=("--qa-tabs-file", str(script)))
     with step("rebind_and_roll_back"):
         frame = inst.frame()
         ops.wait_connected(frame, "uitest.db", timeout=40)
-        def fact_assertion(expected):
-            return next((line for line in inst.log_text().splitlines()
-                         if "断言 OK：信息面板 facts=" in line
-                         and f"（期望 {expected}）" in line), None)
-
-        original_facts = A.wait_until(lambda: fact_assertion("表=3 个"), 15,
-                                      "原连接 main 的已展开表计数为 3")
+        original_facts = A.wait_until(
+            lambda: next((line for line in inst.log_text().splitlines()
+                          if "断言 OK：信息面板 facts=" in line and "（期望 表=3 个）" in line), None),
+            15, "原连接 main 的已展开表计数为 3",
+        )
         expect("名称=main" not in original_facts, "库名只出现于对象身份", original_facts)
         A.wait_until(lambda: "重绑成功：Peer" in inst.log_text(), 15, "SQL 标签重绑 Peer")
         A.wait_until(lambda: "重绑失败（保留 Peer）" in inst.log_text(), 15,
                      "不可用目标失败，标签恢复 Peer")
         A.wait_until(lambda: "断言 OK：信息面板 title=main（期望 main）" in inst.log_text(),
                      15, "重绑失败后保留 Peer 的 main")
-        fact_line = A.wait_until(lambda: fact_assertion(""), 15, "读取 Peer 的库属性")
-        expect("名称=main" not in fact_line and "表=3 个" not in fact_line,
-               "Peer 的库属性没有重复名称或借用原连接的表数", fact_line)
+        panel = _inspector(frame)
+        identity = A.find_one(panel, role_in=("grouping",), name="对象身份", timeout=15)
+        A.find_one(identity, role_in=("label",), name="main", timeout=15)
+        A.find_one(identity, role_in=("label",), name="Peer", timeout=15)
+        expect(not A.query(panel, name="对象概况"), "计数未知时不显示对象概况")
+        labels = _status_texts(panel)
+        count_labels = {"名称", "表", "视图", "计数说明", "按已展开的结果统计（该层还有下一页）"}
+        expect(not count_labels.intersection(labels) and not any(label.endswith(" 个") for label in labels),
+               "Peer 的库属性没有重复名称、表或视图计数及部分计数说明", labels)
 
     with step("disconnect_" + disconnect):
+        target = "uitest.db" if disconnect == "UITestDB" else disconnect
+
+        def connection_label():
+            row = ops.find_row(frame, "已连接", exact_name=target)
+            return A.find_one(row, role_in=("label",), name=target) if row else None
+
+        def disconnect_menu():
+            return next((menu for menu in A.query(frame, role_in=("menu",))
+                         if "ctx.disconnect" in A.action_names(menu)), None)
+
+        menu = ops.click_tree_until(connection_label, disconnect_menu, button=3,
+                                    what="打开目标连接的断开菜单")
+        A.window_action(menu, "ctx.disconnect")
+        dialog = A.wait_dialog(inst.app, "断开连接？")
+        A.click(A.find_one(dialog, role_in=("button",), name="断开连接"))
         A.wait_until(lambda: f"连接「{disconnect}」的浏览会话已断开" in inst.log_text(),
                      15, f"{disconnect} 的浏览会话已断开")
-        target = "uitest.db" if disconnect == "UITestDB" else disconnect
         def disconnected_row():
             row = ops.find_row(frame, target)
             return row if row is not None and not any(
