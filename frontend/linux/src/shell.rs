@@ -2,20 +2,19 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
-use std::time::Instant;
 
 use adw::prelude::*;
 use gtk::glib::variant::ToVariant;
 use gtk::{gio, glib};
 
-use crate::browse_view::relative_age;
-use crate::data_page::{DataState, PagerAction, RowOp, RowOpsState, StatusSnapshot};
+use crate::data_page::{PagerAction, RowOp};
 use crate::l10n;
 use crate::layout::{self, Allocation, Gap, Panel, PanelLayout, gap};
 use crate::tabs::KindShortcut;
 
+mod status_bar;
 mod workspace_operations;
-use workspace_operations::{OpsContext, WorkspaceOperations};
+pub use status_bar::StatusBar;
 
 // 区域 02 的按钮 tooltip：后端就绪与否两套文案（禁用时必须说明原因）都在
 // `l10n/shell.toml`（#199：文案进 catalog，`zh` 与迁移前逐字节相等）。
@@ -87,7 +86,7 @@ impl Shell {
                 "shell.layout_navigation",
             ))]);
         center.append(&handlers.work_area);
-        center.append(&status.operations.viewport);
+        center.append(status.workspace_operations());
         let work_pane = gtk::Paned::new(gtk::Orientation::Horizontal);
         work_pane.set_start_child(Some(&center));
         work_pane.set_end_child(Some(&inspector));
@@ -132,6 +131,7 @@ impl Shell {
             };
             if root.width() > 0 && root.width() != shell.last_width.get() {
                 shell.relayout(root.width());
+                shell.status.reflow();
             }
             glib::ControlFlow::Continue
         });
@@ -1029,304 +1029,6 @@ impl Toolbar {
     }
 }
 
-/// Window status and the existing workspace operation controls.
-pub struct StatusBar {
-    root: gtk::Box,
-    operations: Rc<WorkspaceOperations>,
-    last_refresh_at: Cell<Option<Instant>>,
-    row_two: gtk::Box,
-    row_two_left: gtk::Box,
-    row_two_right: gtk::Box,
-    sql_summary: gtk::Label,
-    last_refresh: gtk::Label,
-    mcp_indicator: gtk::Label,
-    /// 连接名 / 启动态摘要：**只在没有表标签时**出现（有表时这一行只留 SQL + Last Refresh）。
-    session: gtk::Label,
-    connection: RefCell<Option<String>>,
-    /// 启动态补充信息（驱动数 / 浏览会话数）；连接数据库后清空。
-    idle_summary: RefCell<Option<String>>,
-    /// 当前是否有表标签：决定 `session` 这一格要不要出现。
-    has_table: Cell<bool>,
-}
-
-impl StatusBar {
-    fn new(on_row_op: Rc<dyn Fn(RowOp)>, on_page: Rc<dyn Fn(PagerAction)>) -> Rc<Self> {
-        let operations = WorkspaceOperations::new(on_row_op, on_page);
-        // ---- 行 2 ------------------------------------------------------------
-        // 行 2 的左侧文案用 ASCII 冒号：全角「：」会带来中文字体的行盒高度，
-        // 和右侧纯拉丁的「Last Refresh:」不在同一条基线上（实测偏高 2px）。
-        let sql_summary = gtk::Label::new(Some(&format!(
-            "SQL: {}",
-            l10n::t("status_bar.sql_not_executed")
-        )));
-        sql_summary.set_xalign(0.0);
-        sql_summary.set_hexpand(true);
-        sql_summary.set_ellipsize(gtk::pango::EllipsizeMode::End);
-        sql_summary.set_valign(gtk::Align::Center);
-        sql_summary.add_css_class("dim-label");
-
-        let last_refresh = gtk::Label::new(None);
-        last_refresh.set_valign(gtk::Align::Center);
-        last_refresh.add_css_class("dim-label");
-        last_refresh.set_visible(false);
-
-        // v0.2.3.3：右下角那个「刷新」删掉了——行操作里的 `⟳` 是同一个动作，
-        // 同一屏出现两个刷新按钮只会让人猜它们有什么区别（没有区别）。
-
-        let session = gtk::Label::new(None);
-        session.set_valign(gtk::Align::Center);
-        session.set_ellipsize(gtk::pango::EllipsizeMode::End);
-        session.set_max_width_chars(48);
-        // 窗口变窄时这一格最先被压：留出右边距，别让最后一个字贴着窗口边。
-        session.set_margin_end(gap(Gap::Sm));
-        session.add_css_class("dim-label");
-        session.set_visible(false);
-
-        // v0.2.3.3：行 2 只留两段——左「SQL 摘要」，右「Last Refresh」。记录位置
-        // （第 N–M 行）与会话摘要（连接 / 库 / 事务 / 耗时）都拿掉了：页码在行 1 的
-        // 分页器里，表名 / 库 / 事务在表格工具条里，同一屏重复三遍只会挤。
-        // 空态（没有表标签）时才让 `session` 出来显示「未连接 / 驱动数」这类启动摘要。
-        let row_two_left = gtk::Box::new(gtk::Orientation::Horizontal, gap(Gap::None));
-        row_two_left.set_hexpand(true);
-        row_two_left.append(&sql_summary);
-
-        let row_two_right = gtk::Box::new(gtk::Orientation::Horizontal, gap(Gap::Md));
-        row_two_right.append(&last_refresh);
-        row_two_right.append(&session);
-
-        let mcp_indicator = gtk::Label::new(None);
-        mcp_indicator.set_ellipsize(gtk::pango::EllipsizeMode::End);
-        mcp_indicator.set_valign(gtk::Align::Center);
-        row_two_right.append(&mcp_indicator);
-
-        let row_two = gtk::Box::new(gtk::Orientation::Horizontal, gap(Gap::Xl));
-        row_two.add_css_class("sqarvo-status-row");
-        row_two.append(&row_two_left);
-        row_two.append(&row_two_right);
-
-        let root = gtk::Box::builder()
-            .orientation(gtk::Orientation::Vertical)
-            .accessible_role(gtk::AccessibleRole::Group)
-            .build();
-        root.update_property(&[gtk::accessible::Property::Label(l10n::t(
-            "shell.layout_status",
-        ))]);
-        root.add_css_class("sqarvo-status-bar");
-        root.add_css_class("sqarvo-status-right");
-        root.set_valign(gtk::Align::End);
-        root.append(&row_two);
-        Rc::new(Self {
-            root,
-            operations,
-            last_refresh_at: Cell::new(None),
-            row_two,
-            row_two_left,
-            row_two_right,
-            sql_summary,
-            last_refresh,
-            mcp_indicator,
-            session,
-            connection: RefCell::new(None),
-            idle_summary: RefCell::new(None),
-            has_table: Cell::new(false),
-        })
-    }
-
-    fn widget(&self) -> &gtk::Box {
-        &self.root
-    }
-
-    /// 布局自检用的两行与三组（行 1：行操作 / 分页器；行 2：SQL 摘要 / 记录 / 右组）。
-    ///
-    /// 返回控件克隆，调用方只在布局稳定后读取几何，不参与显隐与业务逻辑。
-    pub fn audit_groups(&self) -> Vec<(&'static str, gtk::Widget)> {
-        vec![
-            ("状态栏 行1 整行", self.operations.row.clone().upcast()),
-            ("工作区底栏 行操作", self.operations.left.clone().upcast()),
-            (
-                "状态栏 行1 右组(分页器)",
-                self.operations.right.clone().upcast(),
-            ),
-            ("状态栏 行2 整行", self.row_two.clone().upcast()),
-            (
-                "状态栏 行2 左组(SQL 摘要)",
-                self.row_two_left.clone().upcast(),
-            ),
-            (
-                "状态栏 行2 右组(最后刷新/空态摘要)",
-                self.row_two_right.clone().upcast(),
-            ),
-        ]
-    }
-
-    /// 数据页快照：行操作可用性、记录位置、事务徽标、分页器与选中数。
-    pub fn apply_snapshot(&self, snapshot: &StatusSnapshot) {
-        self.operations.apply_table(snapshot);
-        self.operations.viewport.set_visible(true);
-        self.has_table.set(snapshot.table.is_some());
-        self.last_refresh_at.set(snapshot.last_refresh);
-        self.last_refresh
-            .set_visible(snapshot.last_refresh.is_some());
-        if let Some(instant) = snapshot.last_refresh {
-            self.last_refresh.set_text(&format!(
-                "Last Refresh: {}",
-                relative_age(instant.elapsed().as_secs())
-            ));
-            self.last_refresh.set_tooltip_text(Some(&l10n::tf(
-                "status_bar.last_refresh_tip",
-                &[("time", clock_time(instant))],
-            )));
-        }
-        // 表标签的 SQL 摘要 = 当前筛选/排序拼出的只读 `SELECT … LIMIT …`（不执行）。
-        self.set_sql_summary(if snapshot.state == DataState::Disconnected {
-            l10n::t("status_bar.sql_disconnected")
-        } else if snapshot.summary.is_empty() {
-            l10n::t("status_bar.sql_not_executed")
-        } else {
-            &snapshot.summary
-        });
-        self.refresh_session();
-    }
-
-    /// 定时重算「Last Refresh」的相对时间（<1m / Nm）；数据页推送新快照时也会重算。
-    pub fn tick_relative_time(&self) {
-        let Some(instant) = self.last_refresh_at.get() else {
-            return;
-        };
-        self.last_refresh.set_text(&format!(
-            "Last Refresh: {}",
-            relative_age(instant.elapsed().as_secs())
-        ));
-    }
-
-    pub fn show_query_ops(
-        &self,
-        ops: &RowOpsState,
-        selection: (crate::data_page::SelectionMode, usize),
-        detail: bool,
-        detail_row: Option<u64>,
-    ) {
-        self.clear_table_status();
-        self.operations
-            .apply_query(ops, selection, detail, detail_row);
-        self.operations.viewport.set_visible(true);
-        self.refresh_session();
-    }
-
-    /// QA invokes the same Stop control as the user.
-    pub fn activate_cancel(&self) -> bool {
-        self.operations.activate_stop()
-    }
-
-    fn clear_table_status(&self) {
-        self.has_table.set(false);
-        self.last_refresh_at.set(None);
-        self.last_refresh.set_visible(false);
-    }
-
-    pub fn show_no_table(&self, reason: &str) {
-        self.clear_workspace_ops(reason);
-        self.operations.viewport.set_visible(true);
-    }
-
-    pub fn show_table_design(&self) {
-        self.clear_workspace_ops(l10n::t("status_bar.no_table_objects"));
-        self.operations.viewport.set_visible(false);
-        let text = l10n::t("table_design.workspace_status");
-        self.sql_summary.set_text(text);
-        self.sql_summary.set_tooltip_text(Some(text));
-    }
-
-    fn clear_workspace_ops(&self, reason: &str) {
-        self.clear_table_status();
-        let mut ops = crate::tabs::TabSet::empty_row_ops();
-        ops.reason = Some(reason.to_owned());
-        self.operations.apply_shared(OpsContext::None, &ops);
-        self.refresh_session();
-    }
-
-    /// SQL 摘要（行 2 左段）：来自查询事件，不推测。
-    pub fn set_sql_summary(&self, text: &str) {
-        let text = if self.connection.borrow().is_none() {
-            l10n::t("status_bar.sql_disconnected")
-        } else {
-            text
-        };
-        self.sql_summary.set_text(&format!("SQL: {text}"));
-        self.sql_summary.set_tooltip_text(Some(text));
-    }
-
-    /// MCP 策略在启动态和已连接工作区的常驻状态指示。
-    pub fn mcp_indicator(&self) -> &gtk::Label {
-        &self.mcp_indicator
-    }
-
-    /// 当前连接名（连接建立后设置；断连时清空）。
-    pub fn set_connection(&self, name: Option<&str>) {
-        self.connection.replace(name.map(str::to_owned));
-        self.refresh_session();
-    }
-
-    /// 启动态补充信息（`驱动 N · 浏览会话 M`）：只在未连接时出现。
-    pub fn set_idle_summary(&self, text: Option<&str>) {
-        self.idle_summary.replace(text.map(str::to_owned));
-        self.refresh_session();
-    }
-
-    /// 连接名 / 启动态摘要：只在**没有表标签**时显示。
-    ///
-    /// 有表时这一行只留「SQL 摘要 + Last Refresh」——表名、库、事务、耗时在表格工具条
-    /// 里已经有了，状态栏再写一遍就是重复（v0.2.3.3）。
-    fn refresh_session(&self) {
-        let mut parts: Vec<String> = Vec::new();
-        if let Some(name) = self.connection.borrow().as_ref() {
-            parts.push(name.clone());
-        }
-        if let Some(summary) = self.idle_summary.borrow().as_ref() {
-            parts.push(summary.clone());
-        }
-        let text = parts.join(" · ");
-        self.session.set_text(&text);
-        self.session.set_tooltip_text(Some(&text));
-        self.session
-            .set_visible(session_row_visible(self.has_table.get(), parts.is_empty()));
-    }
-}
-
-/// 行 2 右侧的会话摘要要不要出现：**有表标签时一律不出现**（v0.2.3.3）。
-///
-/// 有表时这一行只留「SQL 摘要 + Last Refresh」——表名 / 库 / 事务在表格工具条里，
-/// 状态栏再写一遍就是重复；空态（没有表标签）才需要一行「未连接 · 驱动 N」这样的落点。
-fn session_row_visible(has_table: bool, parts_empty: bool) -> bool {
-    !has_table && !parts_empty
-}
-
-/// 把「某个 `Instant` 的墙上时间」格式化成 `HH:MM:SS`（本地时区）。
-///
-/// `Instant` 本身没有日历语义，因此用「现在」减去它已经过去的时长反推墙上时间；
-/// 时区转换用 `libc::localtime_r`（`libc` 已是本工程的依赖），不引第三方时间库。
-/// 万一转换失败，退回「N 秒前」——状态栏宁可显示相对时间，也不显示错误的时间戳。
-fn clock_time(instant: Instant) -> String {
-    let wall = std::time::SystemTime::now()
-        .checked_sub(instant.elapsed())
-        .unwrap_or_else(std::time::SystemTime::now);
-    let seconds = wall
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |duration| duration.as_secs());
-    let stamp = libc::time_t::try_from(seconds).unwrap_or(libc::time_t::MAX);
-    // SAFETY: `localtime_r` 只写我们提供的 `tm`（POD），不返回指向静态区的指针，
-    // 因此可以安全地在多线程进程里使用。
-    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    let converted = unsafe { libc::localtime_r(&stamp, &mut tm) };
-    if converted.is_null() {
-        return l10n::tf(
-            "status_bar.seconds_ago",
-            &[("n", instant.elapsed().as_secs().to_string())],
-        );
-    }
-    format!("{:02}:{:02}:{:02}", tm.tm_hour, tm.tm_min, tm.tm_sec)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1428,17 +1130,8 @@ mod tests {
     }
 
     #[test]
-    fn bottom_row_keeps_only_sql_and_last_refresh_when_a_table_is_open() {
-        // 有表标签：会话摘要（连接 / 库 / 事务 / 耗时）一律不出现。
-        assert!(!session_row_visible(true, false));
-        // 空态：只有真的有内容时才占位，不用空串撑一格。
-        assert!(session_row_visible(false, false));
-        assert!(!session_row_visible(false, true));
-    }
-
-    #[test]
     fn cancel_button_is_two_purpose_and_says_which_one() {
-        use workspace_operations::cancel_copy;
+        use workspace_operations::{OpsContext, cancel_copy};
 
         // 查询页：取消查询（与 Esc 同一个方法）。
         let (base, idle) = cancel_copy(OpsContext::Query);
@@ -1451,12 +1144,5 @@ mod tests {
         let (base, idle) = cancel_copy(OpsContext::None);
         assert_eq!(base, "取消在途的提交批次");
         assert_eq!(idle, None);
-    }
-
-    #[test]
-    fn clock_time_formats_as_a_wall_clock_stamp() {
-        let text = clock_time(Instant::now());
-        assert_eq!(text.len(), 8, "应为 HH:MM:SS：{text}");
-        assert_eq!(text.matches(':').count(), 2);
     }
 }

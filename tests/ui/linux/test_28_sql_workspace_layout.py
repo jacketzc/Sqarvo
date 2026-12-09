@@ -622,7 +622,7 @@ def test_sql_workspace_cancel_before_query_id_protects_result_close(ui_instance)
 
 
 def test_sql_workspace_rebind_settles_the_previous_cancel_guard(ui_instance):
-    """tabs.query.results.close, tabs.query.connection_picker: protect old session ownership."""
+    """tabs.query.results.close, tabs.query.connection_picker, status_bar.row2.sql. G17.06/G17.16."""
     inst = ui_instance("s18cancelrebind")
     peer = inst.db.with_name("peer-s18.db")
     with sqlite3.connect(peer) as conn:
@@ -638,7 +638,7 @@ def test_sql_workspace_rebind_settles_the_previous_cancel_guard(ui_instance):
             "tls_mode": "disabled", "credential_ref": "",
         }],
     }), encoding="utf-8")
-    _, page = _open(inst)
+    frame, page = _open(inst)
     editor = ops.write_sql(page, LONG_SQL)
     offset = len(inst.log_text())
     ops.execute_sql(page)
@@ -680,9 +680,11 @@ def test_sql_workspace_rebind_settles_the_previous_cancel_guard(ui_instance):
         A.wait_enabled(close, 8, "旧会话真实释放后可关闭保留结果")
         A.find_one(page, role_in=("table cell",), name="s18-1", timeout=8)
         expect(A.text_value(editor) == LONG_SQL, "重绑和释放回执保留旧 SQL 和最近结果")
+        expect(not ops.sql_summary(frame), "新连接不显示旧连接曾派发的 SQL")
         ops.write_sql(page, "SELECT id FROM peer_only;")
         ops.execute_sql(page)
         A.find_one(page, role_in=("table cell",), name="99", timeout=8)
+        expect(any("peer_only" in text for text in ops.sql_summary(frame)), "新派发归属新连接")
         _record(inst, "cancel then rebind", previous_session_released=True, new_sqlite_row=99)
 
 

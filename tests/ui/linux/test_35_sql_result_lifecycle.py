@@ -117,13 +117,15 @@ def test_read_failure_keeps_delivered_rows_and_releases_cursor(ui_instance):
 
 
 def test_stop_while_reexecute_waits_for_prior_cursor_close(ui_instance):
-    """tabs.query.actions, tabs.query.results.close, tabs.query.results.result_picker."""
+    """tabs.query.actions, tabs.query.results.close, tabs.query.results.result_picker, status_bar.row2.sql. G17.09."""
     inst = ui_instance("s22_close_before_run")
-    _, page = _open(inst)
+    frame, page = _open(inst)
     ops.write_sql(page, "SELECT 's22-old-first'; SELECT 's22-old-unread'")
     ops.execute_sql(page)
     A.find_one(page, role_in=("table cell",), name="s22-old-first", timeout=12)
     old_bar = _toolbar(page)
+    previous_sql = ops.sql_summary(frame)
+    expect(any("s22-old-first" in text for text in previous_sql), "首轮派发已记录")
     before = len(_rpc(inst))
     run = A.find_one(page, role_in=("button",), name="执行全文", timeout=10)
     stop = A.find_one(page, role_in=("button",), name="停止执行", timeout=10)
@@ -140,6 +142,7 @@ def test_stop_while_reexecute_waits_for_prior_cursor_close(ui_instance):
         A.find_one(page, role_in=("table cell",), name="s22-old-first", timeout=10)
         ops.pick_result(old_bar, "结果 2")
         A.find_one(page, role_in=("label",), name="已执行 · 结果未返回", timeout=10)
+        expect(ops.sql_summary(frame) == previous_sql, "派发前取消保留旧 SQL 摘要")
         calls = _rpc(inst)[before:]
         expect(calls == ("Close",), "旧行保留，未读集失去游标，新 SQL 未执行", calls)
         _record(inst, "stop before prior cursor close", rpc_delta=calls)

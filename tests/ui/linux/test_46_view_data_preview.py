@@ -157,12 +157,14 @@ def test_view_source_completion_omits_existing_views(ui_instance):
 
 
 def test_open_view_data_explains_why_rows_are_read_only(ui_instance):
-    """data_page.banner, data_page.toolbar.status_cluster, data_page.badges."""
+    """data_page.banner, data_page.toolbar.status_cluster, data_page.badges, status_bar.row2.sql. G17.05."""
     _, frame = sqlite_preview_fixture(ui_instance, "s30r1_read_only_view_data")
     entry = A.find_one(_objects_page(frame), role_in=("label",), name="s30r1_existing", timeout=10)
     A.mouse_click(entry, count=2)
     data = A.find_one(frame, role_in=("panel",), name="s30r1_existing", timeout=15)
     row_cell(data, "7")
+    A.wait_until(lambda: any("s30r1_existing" in text for text in ops.sql_summary(frame)),
+                 10, "视图数据读取后显示对应摘要")
 
     with step("view_has_its_own_read_only_reason"):
         chip = A.find_one(data, role_in=("label",), name="只读", timeout=10)

@@ -10,6 +10,7 @@ from ops import expect, step
 from test_28_sql_workspace_layout import _record, _rpc
 from test_32_sql_execution_range import REFUSED, _current
 from test_33_sql_result_toolbar import _toolbar
+from test_47_global_status import QUERY, close_summary, open_summary
 
 
 def _mariadb_query_page(ui_instance, monkeypatch, tag):
@@ -39,7 +40,7 @@ def _execute_and_wait(inst, page, sql):
 
 
 def test_current_statement_uses_the_bound_mariadb_session_mode(ui_instance, monkeypatch):
-    """tabs.query.actions, tabs.query.editor, tabs.query.database_picker. A12.3 and A12.9."""
+    """tabs.query.actions, tabs.query.editor, tabs.query.database_picker, status_bar.row2.sql. G17.06/G17.08/X4.06."""
     inst, page = _mariadb_query_page(ui_instance, monkeypatch, "s21_maria_range")
 
     def set_mode(mode):
@@ -56,6 +57,12 @@ def test_current_statement_uses_the_bound_mariadb_session_mode(ui_instance, monk
         expect(calls.count("Execute") == 1 and "GetSessionContext" in calls,
                "current execution sends one slice after fetching actual session mode", calls)
         expect(not A.query(page, role_in=("table cell",), name="guard-before"), "neighbor was not run")
+        frame = inst.frame()
+        before_popover = _rpc(inst)
+        popup, actual = open_summary(frame, QUERY)
+        expect(actual == query.splitlines()[1], "现有 MariaDB 会话模式下实际派发的原文")
+        close_summary(frame, popup, QUERY)
+        expect(_rpc(inst) == before_popover, "只读弹层无需 MariaDB 请求")
         _record(inst, "actual NO_BACKSLASH_ESCAPES", rpc=calls, values=ops.data_rows(page))
 
     with step("current_statement_matches_ansi_quoted_identifier_mode"):

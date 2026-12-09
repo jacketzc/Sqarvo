@@ -76,11 +76,6 @@ def _frame(app):
     return None
 
 
-def status_text(frame):
-    """状态栏摘要（含「未连接/已连接 · 驱动 N · 浏览会话 M」）。"""
-    return [l for l in labels(frame) if "驱动" in l]
-
-
 # ---------- 连接对话框 ----------
 
 def open_connection_dialog(app, frame):
@@ -177,13 +172,14 @@ def activate_connection_row(row):
     press_keys("Return")
 
 
-def open_table_for_qa(inst, name):
+def open_table_for_qa(inst, name, *, extra_args=()):
     """走与双击 / 回车同一个 GtkListView::activate 信号准备表数据页。"""
     inst.start(autoconnect=True, extra_args=(
         "--qa-tree-expand", "UITestDB",
         "--qa-tree-expand", "main",
         "--qa-tree-expand", "main",
         "--qa-tree-activate", name,
+        *extra_args,
     ))
     frame = inst.frame()
     find_one(frame, role_in=("button",), name="开始事务", timeout=15)
@@ -271,7 +267,9 @@ def wait_query_done(page, min_rows=1, timeout=20):
 
 def sql_summary(frame):
     """窗口状态栏「SQL: …」摘要（活动页专属表面）。"""
-    return [nm(l) for l in query(frame, role_in=("label",)) if nm(l).startswith("SQL:")]
+    return [nm(button) for group in query(frame, role_in=("grouping",), name="全局状态栏")
+            for button in query(group, role_in=("button",))
+            if "showing" in states(button) and nm(button).startswith("SQL:")]
 
 
 # ---------- 连接状态 / 窗口 ----------

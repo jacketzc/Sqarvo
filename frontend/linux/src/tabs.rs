@@ -39,6 +39,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::{Rc, Weak};
+use std::sync::Arc;
 use std::time::Duration;
 
 use adw::prelude::*;
@@ -633,10 +634,9 @@ pub struct TabHandle {
     name_fields: Cell<u8>,
     /// 查询标签最近一次摘要（状态栏行 2 左段）。
     sql_summary: RefCell<Option<String>>,
+    dispatched_sql: RefCell<Option<Arc<ExecutionSnapshot>>>,
     /// 查询标签上一次执行的开始时刻（用于算耗时）。
-    query_started: Cell<Option<std::time::Instant>>,
     /// 查询标签上一次执行的耗时（毫秒；结束时写入）。
-    query_timing: Cell<Option<u64>>,
     /// 该标签实际收到的会话级事件名（按到达顺序；QA 断言与日志证据）。
     trace: RefCell<Vec<String>>,
     /// 查询标签的库上下文（请求值 / 真值 / 能力）；非查询标签保持默认。
@@ -937,12 +937,9 @@ pub enum TabStatus {
     Design,
     /// 表数据标签：完整的数据页快照（箱装：比其它变体大得多）。
     Table(Box<StatusSnapshot>),
-    /// 查询标签：SQL 摘要与上一次查询耗时。
+    /// Query controls and the last SQL actually dispatched for this binding.
     Query {
-        /// 最近一次查询摘要。
-        summary: Option<String>,
-        /// 上一次查询耗时（毫秒；没有就是 `None`）。
-        timing_ms: Option<u64>,
+        dispatched_sql: Option<Arc<ExecutionSnapshot>>,
         can_execute: bool,
         bound: bool,
         /// 状态栏行操作（v0.2.5）：结果可编辑时 `+ - ✓ ↶` 才亮。
@@ -2903,8 +2900,7 @@ impl TabSet {
             connection_label: RefCell::new(None),
             name_fields: Cell::new(0),
             sql_summary: RefCell::new(None),
-            query_started: Cell::new(None),
-            query_timing: Cell::new(None),
+            dispatched_sql: RefCell::new(None),
             trace: RefCell::new(Vec::new()),
             catalog: QueryCatalog::new(None),
             binding: QueryBinding::new(""),
@@ -2980,8 +2976,7 @@ impl TabSet {
             connection_label: RefCell::new(None),
             name_fields: Cell::new(0),
             sql_summary: RefCell::new(None),
-            query_started: Cell::new(None),
-            query_timing: Cell::new(None),
+            dispatched_sql: RefCell::new(None),
             trace: RefCell::new(Vec::new()),
             catalog: QueryCatalog::new(None),
             binding,
@@ -3067,8 +3062,7 @@ impl TabSet {
             connection_label: RefCell::new(None),
             name_fields: Cell::new(0),
             sql_summary: RefCell::new(None),
-            query_started: Cell::new(None),
-            query_timing: Cell::new(None),
+            dispatched_sql: RefCell::new(None),
             trace: RefCell::new(Vec::new()),
             catalog: QueryCatalog::new(request_catalog.clone()),
             binding,
@@ -3872,14 +3866,11 @@ impl TabSet {
             (TabKind::Design { .. }, _, _) => TabStatus::Design,
             (_, Some(data), _) => TabStatus::Table(Box::new(data.status_snapshot())),
             (_, _, Some(page)) => TabStatus::Query {
-                summary: if page.is_disconnected() {
-                    Some(crate::l10n::t("status_bar.sql_disconnected").to_owned())
+                dispatched_sql: if page.is_disconnected() {
+                    None
                 } else {
-                    page.cancel_status()
-                        .map(str::to_owned)
-                        .or_else(|| tab.sql_summary.borrow().clone())
+                    tab.dispatched_sql.borrow().clone()
                 },
-                timing_ms: tab.query_timing.get(),
                 can_execute: page.can_execute(),
                 bound: !tab.bound_connection().is_empty(),
                 row_ops: page.row_ops(),
@@ -4074,13 +4065,14 @@ impl TabSet {
         let Some(page) = tab.sql.as_ref().filter(|page| page.owns_run(ordinal)) else {
             return;
         };
-        if let QueryEvent::Accepted(snapshot) = &event
-            && (snapshot.tab_id != tab_id || tab.session().as_ref() != Some(&snapshot.session_id))
-        {
-            return;
+        if let QueryEvent::Accepted(snapshot) = &event {
+            if snapshot.tab_id != tab_id || tab.session().as_ref() != Some(&snapshot.session_id) {
+                return;
+            }
+            tab.dispatched_sql.replace(Some(Arc::clone(snapshot)));
         }
         tab.record(event.name());
-        // 耗时只按事件算：Started → 最后一批 / 取消 / 失败。没有 Started 就没有耗时。
+        // Preserve the existing result summary for the QA query assertions.
         let summary = match &event {
             QueryEvent::Started {
                 statements,
@@ -4112,29 +4104,6 @@ impl TabSet {
                 Some(crate::l10n::t("tabs.query_state_cancel_unconfirmed").to_owned())
             }
         };
-        match &event {
-            QueryEvent::Started { .. } => {
-                tab.query_started.set(Some(std::time::Instant::now()));
-                tab.query_timing.set(None);
-            }
-            QueryEvent::Batch { .. }
-            | QueryEvent::Cancelled { .. }
-            | QueryEvent::Limited { .. }
-            | QueryEvent::Failed(_)
-            | QueryEvent::ReadFailed { .. } => {
-                if let Some(start) = tab.query_started.take() {
-                    tab.query_timing.set(Some(
-                        u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX),
-                    ));
-                }
-            }
-            QueryEvent::Accepted(_)
-            | QueryEvent::Rejected { .. }
-            | QueryEvent::CancelUnconfirmed
-            | QueryEvent::CursorClosed
-            | QueryEvent::PriorCursorClosed
-            | QueryEvent::CursorCloseFailed(_) => {}
-        }
         if let Some(summary) = summary {
             tab.sql_summary.replace(Some(summary));
         }
@@ -4689,6 +4658,11 @@ impl TabSet {
             match result {
                 Ok(Ok(context)) => {
                     // 用户意图成立后才改请求值：执行时会带上它（ADR 0030 §8 的另一半）。
+                    if tab.catalog.request().as_deref() != Some(target.as_str())
+                        && tab.catalog.truth().as_deref() != Some(target.as_str())
+                    {
+                        tab.dispatched_sql.replace(None);
+                    }
                     tab.catalog.set_request(Some(target.clone()));
                     set.apply_catalog_context(&tab, &context);
                     eprintln!(
@@ -4784,6 +4758,7 @@ impl TabSet {
         // b. 关游标：页面只有在拿到过 query_id 时才发 Close。
         sql.release_results_session();
         // c. 断开旧会话（worker 侧 CloseTabSession 会先 Cancel 再 Close 再 Disconnect）。
+        tab.dispatched_sql.replace(None);
         let had_session = tab.session.replace(None).is_some();
         sql.set_session_ready(false);
         // 库选择器属于旧连接：能力位、候选列表与真值全部作废，等新会话回话。
@@ -5017,6 +4992,7 @@ impl TabSet {
         };
         self.close_session(tab_id);
         tab.session.replace(None);
+        tab.dispatched_sql.replace(None);
         tab.catalog.switching.set(false);
         if let Some(design) = tab.design.as_ref() {
             design.disconnect(reason);
@@ -5071,6 +5047,7 @@ impl TabSet {
         }
         for tab in self.tabs() {
             tab.session.replace(None);
+            tab.dispatched_sql.replace(None);
             tab.session_attempt.set(None);
             tab.restore_after_close.set(false);
             tab.binding.finish(false);
@@ -7795,9 +7772,9 @@ mod tests {
             unconfirmed_input: false,
             txn_label: txn.to_owned(),
             row_ops: TabSet::empty_row_ops(),
-            last_refresh: None,
+            data_read: None,
+            data_read_stale: false,
             status_text: String::new(),
-            summary: String::new(),
             can_first: false,
             can_previous: false,
             can_next: false,

@@ -28,7 +28,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::time::Instant;
+use std::time::{Instant, SystemTime};
 
 use adw::prelude::*;
 use gtk::gio;
@@ -361,6 +361,15 @@ impl PagerAction {
     }
 }
 
+/// Provenance of the retained grid, captured together after a successful read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DataRead {
+    pub summary: Rc<str>,
+    pub driver: Option<String>,
+    pub completed_at: Instant,
+    pub wall_time: SystemTime,
+}
+
 /// 状态栏要展示的数据页摘要。
 ///
 /// 全部字段来自已渲染的状态（按钮可用性 / 徽标文本 / 已加载行数），
@@ -397,12 +406,11 @@ pub struct StatusSnapshot {
     pub txn_label: String,
     /// 行操作可用性。
     pub row_ops: RowOpsState,
-    /// 最后一次成功读取数据的时间（未读过为 `None`）。
-    pub last_refresh: Option<Instant>,
+    /// Last successful read of the data still in this grid.
+    pub data_read: Option<DataRead>,
+    pub data_read_stale: bool,
     /// 数据页状态行文本（提交/取消的进度与结果都在这句里）。
     pub status_text: String,
-    /// 当前筛选/排序拼出的只读 `SELECT … LIMIT` 摘要。
-    pub summary: String,
     /// 分页器可用性（首页 / 上页 / 下页 / 末页）。
     pub can_first: bool,
     /// 上一页可用。
@@ -1191,7 +1199,8 @@ pub struct DataPage {
     /// 状态栏观察者：数据页每次刷新按钮/状态后回调一次（六区域外壳用）。
     status_observer: RefCell<Option<StatusObserver>>,
     /// 最后一次成功读取数据的时间（状态栏「最后刷新」）。
-    last_refresh: Cell<Option<Instant>>,
+    last_read: RefCell<Option<DataRead>>,
+    read_failed: Cell<bool>,
     /// 最近一次读取完成时的摘要（`本页 500 行 · 还有下一页` / `空表`）。
     ///
     /// 它**不占可见文案**（行数/页码/总数只在状态栏出现一次），只进状态栏那格
@@ -1755,7 +1764,8 @@ impl DataPage {
             qa_auto_confirm: Cell::new(false),
             qa_steps_done: Cell::new(false),
             status_observer: RefCell::new(None),
-            last_refresh: Cell::new(None),
+            last_read: RefCell::new(None),
+            read_failed: Cell::new(false),
             last_load_note: RefCell::new(String::new()),
             last_action_note: RefCell::new(String::new()),
             row_menu: RefCell::new(None),
@@ -4549,7 +4559,8 @@ impl DataPage {
         ));
         self.read_only_cause.replace(None);
         self.table.replace(Some(table.clone()));
-        self.last_refresh.set(None);
+        self.last_read.replace(None);
+        self.read_failed.set(false);
         self.busy.set(false);
         self.set_state(DataState::Loading);
         self.placeholder
@@ -4648,6 +4659,7 @@ impl DataPage {
         {
             return;
         }
+        self.read_failed.set(true);
         let structure_failed = self.checking_structure.replace(false);
         let failed = self.pending_browse.take();
         self.set_loading_page(false);
@@ -4790,6 +4802,13 @@ impl DataPage {
         // 0 行守卫，避免 gtk_column_view_scroll_to 的 `pos < n_items` 断言。
         self.grid_empty.set_label(&self.empty_grid_message());
         self.content.set_visible_child_name("grid");
+        self.last_read.replace(Some(DataRead {
+            summary: self.summary().into(),
+            driver: self.driver_id(),
+            completed_at: Instant::now(),
+            wall_time: SystemTime::now(),
+        }));
+        self.read_failed.set(false);
         self.set_state(if count == 0 {
             DataState::Empty
         } else {
@@ -5277,11 +5296,20 @@ impl DataPage {
         }
         let page = Rc::downgrade(self);
         let object = self.table_reference();
-        let last_read = self.last_refresh.get();
+        let last_read = self
+            .last_read
+            .borrow()
+            .as_ref()
+            .map(|read| read.completed_at);
         confirm_discard_all(&self.root, l10n::t("status_bar.discard_body"), move || {
             if let Some(page) = page.upgrade()
                 && page.table_reference() == object
-                && page.last_refresh.get() == last_read
+                && page
+                    .last_read
+                    .borrow()
+                    .as_ref()
+                    .map(|read| read.completed_at)
+                    == last_read
                 && page.root.is_mapped()
                 && page.discard_available()
             {
@@ -5550,7 +5578,7 @@ impl DataPage {
             page_index: pager.page_index(),
             page_count: pager.page_count(),
             total_kind: pager.total.kind,
-            has_page: self.last_refresh.get().is_some(),
+            has_page: self.last_read.borrow().is_some(),
             browse_block_reason,
             total_text: capabilities.totals().then(|| pager.total.text()).flatten(),
             position_text: if pager.rows == 0 {
@@ -5576,9 +5604,11 @@ impl DataPage {
                 }
             },
             row_ops: self.row_ops_state(),
-            last_refresh: self.last_refresh.get(),
+            data_read: self.last_read.borrow().clone(),
+            data_read_stale: self.read_failed.get()
+                || self.structure_stale.get()
+                || self.state.get() == DataState::Disconnected,
             status_text: self.status_or_load_note(),
-            summary: self.summary(),
             can_first: can_navigate && pager.can_first(),
             can_previous: can_navigate && pager.can_previous(),
             can_next: can_navigate && pager.can_next(),
@@ -7228,8 +7258,6 @@ impl DataPage {
     }
 
     fn set_status_ready(&self, has_more: bool) {
-        // 能走到这里说明数据确实读到了：这就是状态栏「最后刷新」的口径。
-        self.last_refresh.set(Some(Instant::now()));
         self.loading_page.set(false);
         let rows = self.row_count();
         let suffix = if has_more {

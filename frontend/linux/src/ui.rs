@@ -530,21 +530,15 @@ pub fn activate(app: &adw::Application) {
                 && let Some(workspace) = state.workspace.borrow().clone()
             {
                 if workspace.tabs.has_schema_apply_in_flight() {
-                    workspace
-                        .status()
-                        .set_sql_summary(l10n::t("table_design.waiting_receipt"));
+                    show_message(&state, l10n::t("table_design.waiting_receipt"), "");
                     return glib::Propagation::Stop;
                 }
                 if workspace.tabs.stop_running_view_previews() {
-                    workspace
-                        .status()
-                        .set_sql_summary(l10n::t("view_design.preview_await_close"));
+                    show_message(&state, l10n::t("view_design.preview_await_close"), "");
                     return glib::Propagation::Stop;
                 }
                 if workspace.tabs.has_query_write_in_flight() {
-                    workspace
-                        .status()
-                        .set_sql_summary(l10n::t("tabs.query_apply_busy"));
+                    show_message(&state, l10n::t("tabs.query_apply_busy"), "");
                     return glib::Propagation::Stop;
                 }
                 let dirty = workspace.tabs.dirty_tab_summaries();
@@ -702,7 +696,6 @@ pub fn activate(app: &adw::Application) {
                             .filter(|workspace| workspace.widget().parent().is_some())
                         {
                             workspace.tabs.set_backend_ready(false);
-                            workspace.status().set_idle_summary(Some(&message));
                             show_backend_failure_dialog(&events_state);
                         } else {
                             show_error(
@@ -742,10 +735,6 @@ pub fn activate(app: &adw::Application) {
                                 // 旧会话的展示状态与在途响应一并作废，重连后按新会话重查。
                                 workspace.inspector.mark_disconnected();
                                 events_state.inspector_pin.replace(None);
-                                workspace.status().set_connection(None);
-                                workspace
-                                    .status()
-                                    .set_sql_summary(l10n::t("status_bar.sql_disconnected"));
                                 // Without a business tab there is no in-page recovery button.
                                 if workspace.tabs.tabs().len() == 1 {
                                     show_disconnected(
@@ -800,7 +789,7 @@ pub fn activate(app: &adw::Application) {
                                 &[("error", failure.detail().to_owned())],
                             );
                             if let Some(workspace) = events_state.workspace.borrow().as_ref() {
-                                workspace.status().set_idle_summary(Some(&message));
+                                workspace.tree.show_hint(&message);
                             }
                             eprintln!("[connections] {message} [{}]", failure.code());
                         }
@@ -850,7 +839,7 @@ pub fn activate(app: &adw::Application) {
                             }
                             let message = l10n::tf("status_bar.idle_saved", &[("name", name)]);
                             if let Some(workspace) = events_state.workspace.borrow().as_ref() {
-                                workspace.status().set_idle_summary(Some(&message));
+                                workspace.tree.show_hint(&message);
                             }
                             eprintln!("[connections] {message}");
                         }
@@ -2329,7 +2318,7 @@ fn show_loading(slot: &gtk::Box, title: &adw::WindowTitle, stage: &str) {
 /// Connected：握手成功即落到工作区外壳（#139）。
 ///
 /// 侧栏是对象树（已保存连接全部未连接），主区域是固定 `Objects` 标签的空态，
-/// 状态栏显示「未连接」、驱动数与浏览会话数。后端诊断信息不在这里：见 [`show_about`]。
+/// 全局状态行仅显示 MCP 访问策略。
 fn show_startup_workspace(state: &Rc<UiState>, snapshot: &ConnectedSnapshot) {
     let existing = state.workspace.borrow().clone();
     let workspace = existing.unwrap_or_else(|| {
@@ -2355,23 +2344,6 @@ fn show_startup_workspace(state: &Rc<UiState>, snapshot: &ConnectedSnapshot) {
             .status()
             .show_no_table(l10n::t("status_bar.no_table_startup"));
     }
-    workspace
-        .status()
-        .set_connection(Some(l10n::t("status_bar.not_connected")));
-    let browse_sessions = state
-        .registry
-        .borrow()
-        .as_ref()
-        .map_or(0, |registry| registry.connected_count());
-    workspace
-        .status()
-        .set_idle_summary(Some(&crate::startup::idle_status_text(
-            snapshot.drivers.len(),
-            browse_sessions,
-        )));
-    workspace
-        .status()
-        .set_sql_summary(l10n::t("status_bar.sql_not_connected"));
     eprintln!(
         "[bench] t=+{}ms state=StartupWorkspace",
         crate::qa::elapsed_ms()
@@ -2472,13 +2444,6 @@ fn workspace_connected(state: &Rc<UiState>, outcome: &ConnectOutcome, profile_id
     {
         workspace.tree.select_initial_connection(profile_id);
     }
-    let name = profile_id.and_then(|key| state.registry.borrow().as_ref()?.label_for_key(key));
-    workspace.status().set_connection(name.as_deref());
-    workspace.status().set_idle_summary(None);
-    workspace.status().set_sql_summary(&l10n::tf(
-        "status_bar.sql_connected",
-        &[("version", outcome.server_version.clone())],
-    ));
     workspace.expand_connected_layers();
     workspace.tabs.refresh_current();
     eprintln!(
@@ -2555,8 +2520,7 @@ fn apply_tab_status(
             }
         }
         crate::tabs::TabStatus::Query {
-            summary,
-            timing_ms,
+            dispatched_sql,
             can_execute,
             bound,
             row_ops,
@@ -2564,15 +2528,13 @@ fn apply_tab_status(
             detail,
             detail_row,
         } => {
-            shell
-                .status()
-                .show_query_ops(row_ops, *selection, *detail, *detail_row);
-            shell.status().set_sql_summary(
-                summary
-                    .as_deref()
-                    .unwrap_or_else(|| l10n::t("status_bar.sql_not_executed")),
+            shell.status().show_query_ops(
+                row_ops,
+                *selection,
+                *detail,
+                *detail_row,
+                dispatched_sql.clone(),
             );
-            let _ = timing_ms;
             if let Some(actions) = actions {
                 actions.apply_row_ops(row_ops);
                 actions.apply_query_actions(*can_execute, row_ops.cancel, *bound);
@@ -2585,9 +2547,6 @@ fn apply_tab_status(
                 shell
                     .status()
                     .show_no_table(l10n::t("status_bar.no_table_objects"));
-                shell
-                    .status()
-                    .set_sql_summary(l10n::t("status_bar.sql_not_executed"));
             }
             if let Some(actions) = actions {
                 actions.apply_row_ops(&crate::tabs::TabSet::empty_row_ops());

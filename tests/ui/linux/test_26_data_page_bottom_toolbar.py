@@ -23,7 +23,8 @@ def click_bottom(control, *, count=1):
 
 def test_current_page_and_exact_fallback(ui_instance):
     """A09.4–A09.8. status_bar.row1.pager, status_bar.row1.position,
-    status_bar.row1.ops.refresh, status_bar.row1.detail_toggle."""
+    status_bar.row1.ops.refresh, status_bar.row1.detail_toggle, status_bar.row2.sql,
+    status_bar.row2.last_refresh. G17.04–05, G17.14–15."""
     inst, frame = fixture(ui_instance)
     with step("navigate_to_second_page_and_refresh_current_offset"):
         A.wait_enabled(button(frame, "下一页"), 10)
@@ -48,6 +49,9 @@ def test_current_page_and_exact_fallback(ui_instance):
     with step("failed_refresh_keeps_page_and_detail_until_success"):
         A.mouse_click(row_cell(frame, "2601"))
         A.click(button(frame, "只看选中行"))
+        status_before = ops.sql_summary(frame)
+        time_before = A.description(A.find_one(frame, role_in=("label",), name_contains="Last Refresh:"))
+        expect(any("LIMIT 500," in text for text in status_before), "摘要来自第二页成功读取")
         before = rpc_count(inst, "BrowseTable")
         with closing(sqlite3.connect(inst.db)) as db:
             db.execute("BEGIN EXCLUSIVE")
@@ -59,6 +63,9 @@ def test_current_page_and_exact_fallback(ui_instance):
                 A.find_one(frame, role_in=("label",), name="2 / 2")
                 A.wait_until(lambda: "浏览失败" in inst.log_text(), 18, "database read failed")
                 A.find_one(frame, role_in=("label",), name="2 / 2")
+                expect(ops.sql_summary(frame) == status_before, "G17.15 保留上次成功摘要")
+                time_after = A.description(A.find_one(frame, role_in=("label",), name_contains="Last Refresh:"))
+                expect(time_after.splitlines()[0] == time_before, "G17.15 保留上次成功读取的绝对时间")
                 expect("pressed" in A.states(button(frame, "显示所有行")),
                        "failed refresh retains the real detail and selection")
                 expect("sensitive" not in A.states(button(frame, "新增行：在当前表末尾新增一行")),

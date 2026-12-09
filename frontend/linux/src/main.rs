@@ -43,7 +43,6 @@ mod sql_editor;
 mod sql_editor_tests;
 mod sql_page;
 mod sql_toolbar;
-mod startup;
 mod statements;
 mod submit_batch;
 mod table_data;
