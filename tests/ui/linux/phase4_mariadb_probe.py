@@ -8,7 +8,9 @@ from test_14_inspector_no_cache import _clipboard_text, _ddl_text, _inspector, _
 
 
 def test_mariadb_preview_keeps_data_and_native_ddl_separate(ui_instance, monkeypatch):
-    """inspector.object, inspector.object.ddl, status_bar.row2.sql, status_bar.row2.last_refresh."""
+    """inspector.object, inspector.object.ddl, inspector.object.info.refresh,
+    status_bar.row2.sql, status_bar.row2.last_refresh.
+    """
     monkeypatch.setenv("SQARVO_PHASE4_FIXTURE_PASSWORD", "sqarvo_test_only")
     inst = ui_instance("phase4_mariadb")
     profile = inst.home / "phase4-profile.json"
@@ -26,6 +28,10 @@ def test_mariadb_preview_keeps_data_and_native_ddl_separate(ui_instance, monkeyp
     ops.wait_connected(frame, "127.0.0.1:55306", timeout=35)
     nav = A.find_one(frame, role_in=("grouping",), name="导航")
     panel = _inspector(frame)
+    status = A.find_one(frame, role_in=("grouping",), name="全局状态栏")
+
+    def read_time():
+        return A.description(A.find_one(status, role_in=("label",), name_contains="Last Refresh:"))
 
     def row(name, *, timeout=15):
         return ops.find_row(nav, exact_name=name, timeout=timeout)
@@ -49,6 +55,8 @@ def test_mariadb_preview_keeps_data_and_native_ddl_separate(ui_instance, monkeyp
         primary_ddl = ddl_definition("`name` varchar(80)")
         assert "Phase 4 synthetic primary catalog" in primary_ddl
         summary = A.wait_until(lambda: ops.sql_summary(frame), 12, "successful table summary")
+        stamp = read_time()
+        assert stamp
         title = A.nm(frame)
 
     with ops.step("same_named_catalog_preview"):
@@ -65,6 +73,18 @@ def test_mariadb_preview_keeps_data_and_native_ddl_separate(ui_instance, monkeyp
         assert "Phase 4 synthetic peer catalog" in peer_ddl and peer_ddl != primary_ddl
         A.mouse_click(A.find_one(panel, role_in=("button",), name="复制 DDL"))
         assert A.wait_until(_clipboard_text, 10, "copy native MariaDB DDL") == peer_ddl
+
+    with ops.step("refresh_inspector_without_reloading_the_active_table"):
+        before = len(inst.log_text())
+        A.click(A.find_one(panel, role_in=("button",), name="刷新信息面板"))
+        A.wait_until(
+            lambda: "exact=true" in inst.log_text()[before:] and _ddl_text(frame) == peer_ddl,
+            15, "refresh completes a real read of the preview DDL",
+        )
+        calls = [line for line in inst.log_text()[before:].splitlines()
+                 if line.startswith("[qa.rpc] dispatch ")]
+        assert calls == ["[qa.rpc] dispatch GetDdl"]
+        assert ops.sql_summary(frame) == summary and read_time() == stamp
 
     with ops.step("restore_primary_object_and_its_ddl_preference"):
         A.mouse_click(restore)
