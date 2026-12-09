@@ -1067,9 +1067,12 @@ pub fn stylesheet_for(dark: bool, high_contrast: bool, tier: Tier) -> String {
         }}
         .sqarvo-status-sep {{ min-height: {tree_row}px; }}
 
-        /* 区域 06：外壳为整个信息面板提供一次内边距，分隔由 GtkPaned 提供。 */
+        /* Inspector 标题栏沿用 Connections 的横向内缩，正文保留面板内缩。 */
         .sqarvo-inspector {{
-            padding: {gap_xl}px;
+            padding: {gap_xl}px 0;
+        }}
+        .sqarvo-inspector-body {{
+            padding: 0 {gap_xl}px;
         }}
         .sqarvo-inspector-content {{ font-size: {ui}px; font-weight: {fw_ui}; }}
         .sqarvo-inspector-identity,

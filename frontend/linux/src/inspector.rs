@@ -188,13 +188,8 @@ pub fn connection_facts(saved: &SavedConnection, live: &ConnectionLive) -> Vec<F
 /// 打开一个库不该顺带把整库对象扫一遍（§4 的懒加载契约）。某个分组还没展开过时
 /// 传 `None`——那一行不出现，而不是写 0。
 #[must_use]
-pub fn catalog_facts(
-    name: &str,
-    tables: Option<usize>,
-    views: Option<usize>,
-    complete: bool,
-) -> Vec<Fact> {
-    let mut facts = vec![Fact::new(l10n::t("inspector.fact_name"), name)];
+fn catalog_facts(tables: Option<usize>, views: Option<usize>, complete: bool) -> Vec<Fact> {
+    let mut facts = Vec::new();
     if let Some(tables) = tables {
         facts.push(Fact::new(
             l10n::t("inspector.label_tables_count"),
@@ -374,7 +369,7 @@ pub struct Inspector {
     ddl: Rc<DdlPanel>,
     info_groups: TableGroups,
     connection_groups: Vec<gtk::Expander>,
-    catalog_groups: Vec<gtk::Expander>,
+    catalog_overview: gtk::Expander,
     column_groups: Vec<gtk::Expander>,
     info_pending: Cell<usize>,
     info_failures: RefCell<Vec<String>>,
@@ -603,6 +598,7 @@ impl Inspector {
         info_more.update_property(&[gtk::accessible::Property::Label(l10n::t("inspector.more"))]);
         let header = gtk::Box::new(gtk::Orientation::Horizontal, gap(Gap::None));
         header.add_css_class("navigation-heading");
+        header.add_css_class("navigation-search-controls");
         header.append(&heading);
         header.append(&info_more);
 
@@ -741,10 +737,11 @@ impl Inspector {
             ("inspector.section_connection", &fact_container(), false),
             ("inspector.section_server", &fact_container(), false),
         ]);
-        let (catalog_page, catalog_groups) = grouped_page([
-            ("inspector.section_basic", &catalog_rows, true),
-            ("inspector.section_overview", &fact_container(), false),
-        ]);
+        let (catalog_page, catalog_groups) =
+            grouped_page([("inspector.section_overview", &catalog_rows, false)]);
+        let [catalog_overview] = catalog_groups
+            .try_into()
+            .expect("one Inspector catalog group");
         let column_box = information_page();
         let back_name = l10n::t("inspector.back_to_object_info");
         let back_icon = gtk::Image::from_icon_name("go-previous-symbolic");
@@ -808,16 +805,17 @@ impl Inspector {
             .spacing(gap(Gap::Sm))
             .accessible_role(gtk::AccessibleRole::Group)
             .build();
-        // The shell supplies one shared outer inset for all Inspector sections.
         root.add_css_class("sqarvo-inspector-content");
         root.update_property(&[gtk::accessible::Property::Label(l10n::t(
             "inspector.title_panel",
         ))]);
         root.append(&header);
-        root.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-        root.append(&identity);
-        root.append(&txn_hint);
-        root.append(&switch_bar);
+        let body = gtk::Box::new(gtk::Orientation::Vertical, gap(Gap::Sm));
+        body.add_css_class("sqarvo-inspector-body");
+        body.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+        body.append(&identity);
+        body.append(&txn_hint);
+        body.append(&switch_bar);
         let content = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .accessible_role(gtk::AccessibleRole::Group)
@@ -826,7 +824,8 @@ impl Inspector {
             "inspector.content",
         ))]);
         content.append(&stack);
-        root.append(&content);
+        body.append(&content);
+        root.append(&body);
 
         let panel = Rc::new(Self {
             root,
@@ -859,7 +858,7 @@ impl Inspector {
             ddl,
             info_groups,
             connection_groups,
-            catalog_groups,
+            catalog_overview,
             column_groups,
             info_pending: Cell::new(0),
             info_failures: RefCell::new(Vec::new()),
@@ -1151,7 +1150,7 @@ impl Inspector {
                 self.info_groups.expanders().into()
             }
             "connection" => self.connection_groups.clone(),
-            "catalog" => self.catalog_groups.clone(),
+            "catalog" => vec![self.catalog_overview.clone()],
             "column" => self.column_groups.clone(),
             _ => Vec::new(),
         }
@@ -1224,7 +1223,8 @@ impl Inspector {
         self.field_status.set_visible(false);
         self.info_groups.reset();
         reset_groups(&self.connection_groups);
-        reset_groups(&self.catalog_groups);
+        self.catalog_overview.set_expanded(false);
+        self.catalog_overview.set_visible(false);
         reset_groups(&self.column_groups);
         self.identity_icon.set_visible(false);
         self.identity_icon.set_icon_name(None);
@@ -1440,22 +1440,16 @@ impl Inspector {
         self.clear_target(Some(&node.reference.session_id));
         self.switch_bar.set_visible(false);
         self.set_node_identity(&node, None);
-        self.fill_catalog(&node.display_name, tables, views, complete);
+        self.fill_catalog(tables, views, complete);
         self.object.replace(Some(node));
         self.set_page("catalog");
     }
 
-    fn fill_catalog(
-        &self,
-        name: &str,
-        tables: Option<usize>,
-        views: Option<usize>,
-        complete: bool,
-    ) {
-        let facts = catalog_facts(name, tables, views, complete);
-        let (basic, overview) = facts.split_at(1);
-        fill_group(&self.catalog_groups[0], basic);
-        fill_group(&self.catalog_groups[1], overview);
+    fn fill_catalog(&self, tables: Option<usize>, views: Option<usize>, complete: bool) {
+        fill_group(
+            &self.catalog_overview,
+            &catalog_facts(tables, views, complete),
+        );
     }
 
     /// 选中一个服务端对象：按种类分派到表 / 列 / 仅 DDL / 状态页。
@@ -1477,7 +1471,7 @@ impl Inspector {
         match node.kind {
             ObjectKind::Catalog | ObjectKind::Schema => {
                 self.switch_bar.set_visible(false);
-                self.fill_catalog(&node.display_name, None, None, false);
+                self.fill_catalog(None, None, false);
                 self.set_page("catalog");
             }
             ObjectKind::Table | ObjectKind::View | ObjectKind::MaterializedView => {
@@ -1712,12 +1706,7 @@ impl Inspector {
         if matches!(node.kind, ObjectKind::Catalog | ObjectKind::Schema) {
             if let Some(read) = self.read_catalog.borrow().as_ref() {
                 let counts = read(&node.reference);
-                self.fill_catalog(
-                    &node.display_name,
-                    counts.tables,
-                    counts.views,
-                    counts.complete,
-                );
+                self.fill_catalog(counts.tables, counts.views, counts.complete);
             }
             return;
         }
@@ -2465,11 +2454,14 @@ impl Inspector {
         let fields = &self.info_groups.fields;
         let rows = group_rows(fields);
         clear_rows(&rows);
-        fields.set_label(Some(l10n::t(if node.kind == ObjectKind::Table {
-            "inspector.section_columns"
-        } else {
-            "inspector.section_output_columns"
-        })));
+        set_group_label(
+            fields,
+            if node.kind == ObjectKind::Table {
+                "inspector.section_columns"
+            } else {
+                "inspector.section_output_columns"
+            },
+        );
         fields.set_visible(info.columns.is_some());
         if let Some(columns) = info.columns.as_ref() {
             if self.field_detail.borrow().is_none() {
@@ -2708,6 +2700,12 @@ pub(crate) fn icon_button(icon: &str, label: &'static str) -> gtk::Button {
     button
 }
 
+fn set_group_label(group: &gtk::Expander, label: &'static str) {
+    let caption = l10n::t(label);
+    group.set_label(Some(caption));
+    group.update_property(&[gtk::accessible::Property::Label(caption)]);
+}
+
 fn add_groups<const N: usize>(
     container: &gtk::Box,
     specs: [(&'static str, &gtk::Box, bool); N],
@@ -2718,10 +2716,10 @@ fn add_groups<const N: usize>(
             rows.add_css_class("sqarvo-inspector-group-content");
             rows.set_margin_top(gap(Gap::Xxs));
             let group = gtk::Expander::builder()
-                .label(l10n::t(label))
                 .child(rows)
                 .expanded(expanded)
                 .build();
+            set_group_label(&group, label);
             group.add_css_class("sqarvo-inspector-group");
             group.set_hexpand(true);
             container.append(&group);
@@ -3021,22 +3019,22 @@ mod tests {
 
     #[test]
     fn catalog_counts_are_reported_only_when_the_layer_is_loaded() {
-        let facts = catalog_facts("shop", None, None, false);
-        assert_eq!(facts.len(), 1);
-        assert_eq!(facts[0].value, "shop");
+        assert!(catalog_facts(None, None, false).is_empty());
 
-        let facts = catalog_facts("shop", Some(12), Some(3), true);
-        assert_eq!(facts[1].value, "12 个");
-        assert_eq!(facts[2].value, "3 个");
+        let facts = catalog_facts(Some(12), Some(3), true);
+        assert_eq!(facts.len(), 2);
+        assert_eq!(facts[0].value, "12 个");
+        assert_eq!(facts[1].value, "3 个");
         assert!(!facts.iter().any(|fact| fact.label == "计数说明"));
 
         // 只展开了 Tables：视图那一行不出现（不是 0）。
-        let facts = catalog_facts("shop", Some(12), None, false);
+        let facts = catalog_facts(Some(12), None, false);
         assert!(!facts.iter().any(|fact| fact.label == "视图"));
         assert!(facts.iter().any(|fact| fact.label == "计数说明"));
 
         // 还有下一页：必须说明这是「已展开」的计数，不能冒充总数。
-        let facts = catalog_facts("shop", Some(500), Some(0), false);
+        let facts = catalog_facts(Some(500), Some(0), false);
+        assert_eq!(facts[1].value, "0 个");
         assert!(facts.iter().any(|fact| fact.label == "计数说明"));
     }
 

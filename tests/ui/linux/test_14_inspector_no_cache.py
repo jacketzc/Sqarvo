@@ -179,6 +179,8 @@ def test_phase4_info_detail_and_ddl_snapshot(ui_instance):
         before = _counts(inst)
         A.click(key)
         A.find_one(key, role_in=("label",), name="id（1）", timeout=15)
+        expect(A.nm(key) == "主键" and "expanded" in A.states(key),
+               "展开后保留主键分组的可访问名称和展开状态", A.nm(key))
         expect(_counts(inst) == before, "展开主键复用真实已读取的主键列")
 
     with step("I16.23–26: copy and enlarge the native DDL"):
@@ -499,8 +501,11 @@ def test_table_info_pages_retry_and_refresh(ui_instance):
                "表信息区域没有常驻刷新按钮")
         rpc_before = len(inst.log_text())
         _refresh_inspector(panel)
-        A.wait_until(lambda: has_name("refreshed_s4 · TEXT") and has_name("idx_s4_0500")
-                     and not has_name("idx_s4_0000"), 15, "按当前表的新定义刷新列和索引")
+        button("refreshed_s4 · TEXT")
+        A.wait_until(lambda: has_name("idx_s4_0500") and not has_name("idx_s4_0000"),
+                     15, "按当前表的新定义刷新索引")
+        indexes = button("索引")
+        expect("expanded" in A.states(indexes), "刷新索引保留分组名称和展开状态")
         after = _counts(inst)
         expect(after == {**before, "columns": before["columns"] + 1,
                          "primary_key": before["primary_key"] + 1,

@@ -875,7 +875,8 @@ def test_loaded_rows_do_not_leak_between_tables(ui_instance):
     info = A.find_one(panel, role_in=("toggle button",), name="信息", timeout=15)
     if "pressed" not in A.states(info):
         A.click(info)
-    A.wait_until(lambda: {"widgets_empty", "qty · INTEGER"} <= set(_status_texts(panel)),
+    A.wait_until(lambda: "widgets_empty" in _status_texts(panel)
+                 and A.query(panel, role_in=("button",), name="qty · INTEGER"),
                  15, "表标签仍活动，Inspector 预览 B 的表信息")
     expect("已加载行数" not in _status_texts(panel), "B 未打开数据标签",
            _status_texts(panel))
@@ -905,7 +906,8 @@ def test_closing_background_data_tab_clears_only_its_rows(ui_instance):
     info = A.find_one(panel, role_in=("toggle button",), name="信息", timeout=15)
     if "pressed" not in A.states(info):
         A.click(info)
-    A.wait_until(lambda: {"widgets", "qty · INTEGER", "3 行"} <= set(_status_texts(panel)),
+    A.wait_until(lambda: {"widgets", "3 行"} <= set(_status_texts(panel))
+                 and A.query(panel, role_in=("button",), name="qty · INTEGER"),
                  15, "Objects 预览 A 仍显示其后台数据页行数")
     before = _metadata_counts(inst)
 
@@ -915,7 +917,8 @@ def test_closing_background_data_tab_clears_only_its_rows(ui_instance):
         A.click(close)
         A.wait_until(lambda: "[tabs] 标签 tab-t1 已移除" in inst.log_text(), 15, "后台数据页关闭")
         labels = _status_texts(panel)
-        expect({"widgets", "qty · INTEGER"} <= set(labels) and "3 行" not in labels,
+        expect("widgets" in labels and "3 行" not in labels
+               and A.query(panel, role_in=("button",), name="qty · INTEGER"),
                "A 仍展示表信息，已加载行数退场", labels)
         expect(_metadata_counts(inst) == before, "关闭后台数据页不提交元数据请求",
                (_metadata_counts(inst), before))
@@ -952,24 +955,30 @@ def test_query_catalog_tracks_rebind_and_disconnect(ui_instance, disconnect):
         "connection 1 Unavailable",
         "expect-connection 1 Peer",
         "expect-inspector page=catalog",
-        "expect-inspector facts=名称=main",
+        "expect-inspector title=main",
+        "expect-inspector facts=",
         f"disconnect {disconnect}",
     ]), encoding="utf-8")
     inst.start(autoconnect=True, extra_args=("--qa-tabs-file", str(script)))
     with step("rebind_and_roll_back"):
         frame = inst.frame()
         ops.wait_connected(frame, "uitest.db", timeout=40)
-        A.wait_until(lambda: "断言 OK：信息面板 facts=" in inst.log_text(), 15,
-                     "原连接 main 的已展开表计数为 3")
+        def fact_assertion(expected):
+            return next((line for line in inst.log_text().splitlines()
+                         if "断言 OK：信息面板 facts=" in line
+                         and f"（期望 {expected}）" in line), None)
+
+        original_facts = A.wait_until(lambda: fact_assertion("表=3 个"), 15,
+                                      "原连接 main 的已展开表计数为 3")
+        expect("名称=main" not in original_facts, "库名只出现于对象身份", original_facts)
         A.wait_until(lambda: "重绑成功：Peer" in inst.log_text(), 15, "SQL 标签重绑 Peer")
         A.wait_until(lambda: "重绑失败（保留 Peer）" in inst.log_text(), 15,
                      "不可用目标失败，标签恢复 Peer")
-        A.wait_until(lambda: any("断言 OK：信息面板 facts=" in line and "名称=main" in line and "（期望 名称=main）" in line
-                                 for line in inst.log_text().splitlines()), 15,
-                     "重绑失败后保留 Peer 的 main")
-        fact_line = next(line for line in inst.log_text().splitlines()
-                         if "断言 OK：信息面板 facts=" in line and "名称=main" in line and "（期望 名称=main）" in line)
-        expect("3 个" not in fact_line, "Peer 的 main 没有借用原连接的表数", fact_line)
+        A.wait_until(lambda: "断言 OK：信息面板 title=main（期望 main）" in inst.log_text(),
+                     15, "重绑失败后保留 Peer 的 main")
+        fact_line = A.wait_until(lambda: fact_assertion(""), 15, "读取 Peer 的库属性")
+        expect("名称=main" not in fact_line and "表=3 个" not in fact_line,
+               "Peer 的库属性没有重复名称或借用原连接的表数", fact_line)
 
     with step("disconnect_" + disconnect):
         A.wait_until(lambda: f"连接「{disconnect}」的浏览会话已断开" in inst.log_text(),

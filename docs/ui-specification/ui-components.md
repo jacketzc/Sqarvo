@@ -1276,7 +1276,7 @@ kind `container` · status `active` · parent `inspector`
 - 样式：槽位 `inspector`；尺寸 `navigation_header_height`、`navigation_header_button`、`font_weight_heading`、`gap_xl`、`gap_md`、`gap_sm`、`font_title`、`font_ui`、`font_weight_title`、`font_weight_ui`、`icon_box`、`radius_sm`；颜色 `card_bg_color`、`card_fg_color`、`sqarvo_frame`、`sqarvo_navigation_fill`、`sqarvo_status_fg`
 - 无障碍：可访问名「对象身份」
 - 同步：Linux done（test_14_inspector_no_cache.py::test_phase4_info_detail_and_ddl_snapshot 断言固定身份、切换与内容语义容器；test_14_inspector_no_cache.py::test_table_info_pages_retry_and_refresh 断言刷新入口。）
-- 实现备注：固定标题栏复用连接面板的高度、标题字重和更多操作按钮规格，有适用动作时才显示更多操作。对象身份同一行显示图标、对象名和次级类型徽标，第二行显示所属路径及适用的临时预览提示。长名称和路径省略并保留完整 tooltip。临时预览显示提示；有有效默认对象时可恢复。
+- 实现备注：固定标题栏复用连接面板的高度、横向内缩、标题字重和更多操作按钮规格，有适用动作时才显示更多操作。面板正文保留统一横向内缩。对象身份同一行显示图标、对象名和次级类型徽标，第二行显示所属路径及适用的临时预览提示。长名称和路径省略并保留完整 tooltip。临时预览显示提示；有有效默认对象时可恢复。
 
 ### `inspector.empty` 空态（内容区留白）
 
@@ -1315,7 +1315,7 @@ kind `container` · status `active` · parent `inspector`
 - 样式：槽位 `inspector`
 - 原生控件：gtk:GtkExpander
 - 同步：Linux done（test_15_refresh_regressions.py::test_query_catalog_tracks_rebind_and_disconnect 验证库绑定、断连和重连。）
-- 实现备注：基本信息默认展开；已知对象概况默认折叠。双列属性中的计数与树的已展开分组一致，标明分页或部分读取。未知数量省略，已成功读取的零数量保留；刷新复用已加载分组，不扫描全库。
+- 实现备注：库名只在对象身份区显示。存在已知计数时显示默认折叠的「对象概况」分组，双列属性中的计数与树的已展开分组一致，标明分页或部分读取。未知数量省略，已成功读取的零数量保留；刷新复用已加载分组，不扫描全库。
 
 ### `inspector.object` 表与视图信息
 
@@ -1368,7 +1368,7 @@ kind `container` · status `active` · parent `inspector.object`
 - 样式：槽位 `inspector`；尺寸 `font_ui`、`font_weight_title`、`min_target`、`gap_md`、`gap_xxs`、`radius_sm`；颜色 `card_bg_color`、`card_fg_color`、`sqarvo_navigation_fill`
 - 原生控件：gtk:GtkExpander
 - 同步：Linux done（test_14_inspector_no_cache.py::test_phase4_info_detail_and_ddl_snapshot 和 test_14_inspector_no_cache.py::test_phase4_preview_restore_and_more 断言信息分组显示、下钻、折叠。）
-- 实现备注：基本信息及字段或输出字段默认展开，主键、索引、触发器和子对象分页默认折叠。折叠按键盘或指针操作。各信息页共用原生可折叠分组，标题行与内容区有明确区分，折叠指示沿用平台位置。基本信息展示现有注释和行数，有事实时才显示分组；名称由身份区提供。已加载行数来自匹配完整引用的有效数据标签，包含读取成功返回零行；后台数据读取、关闭与失效只更新相关行数，不读元数据。列、主键、索引与触发器独立结算。读取失败留住其他成功数据，页内反馈错误并可刷新或按分组重试。
+- 实现备注：基本信息及字段或输出字段默认展开，主键、索引、触发器和子对象分页默认折叠。折叠按键盘或指针操作。各信息页共用原生可折叠分组。可访问名称与当前本地化标题一致，折叠或内容更新时保持稳定。标题行与内容区有明确区分，折叠指示沿用平台位置。基本信息展示现有注释和行数，有事实时才显示分组；名称由身份区提供。已加载行数来自匹配完整引用的有效数据标签，包含读取成功返回零行；后台数据读取、关闭与失效只更新相关行数，不读元数据。列、主键、索引与触发器独立结算。读取失败留住其他成功数据，页内反馈错误并可刷新或按分组重试。
 
 ### `inspector.object.info.children` 索引与触发器分组
 
