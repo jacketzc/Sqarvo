@@ -175,6 +175,7 @@ style.slot = "inspector"
 style.metrics = ["gap_sm", "gap_xs", "gap_xxs", "font_ui", "font_weight_title", "min_target", "radius_sm"]
 impl_notes = [
   "顺序为信息、DDL。两页均适用才出现，单一适用内容直接展示。切到不同页只读取该页所需数据。",
+  "信息和 DDL 按钮的标签共用一条文字基线。",
 ]
 
 [component.sync.linux]

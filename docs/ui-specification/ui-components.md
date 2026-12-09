@@ -1330,7 +1330,7 @@ kind `container` · status `active` · parent `inspector`
 - 样式：槽位 `inspector`；尺寸 `gap_sm`、`gap_xs`、`gap_xxs`、`font_ui`、`font_weight_title`、`min_target`、`radius_sm`
 - 无障碍：可访问名「信息面板页面」
 - 同步：Linux done（test_14_inspector_no_cache.py::test_phase4_info_detail_and_ddl_snapshot 验证默认信息，切换 DDL，字段下钻时隐藏切换区。）
-- 实现备注：顺序为信息、DDL。两页均适用才出现，单一适用内容直接展示。切到不同页只读取该页所需数据。
+- 实现备注：顺序为信息、DDL。两页均适用才出现，单一适用内容直接展示。切到不同页只读取该页所需数据。信息和 DDL 按钮的标签共用一条文字基线。
 
 ### `inspector.pane_switch.ddl` 「DDL」按钮
 

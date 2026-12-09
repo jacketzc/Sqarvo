@@ -650,10 +650,17 @@ impl Inspector {
         let info_toggle = gtk::ToggleButton::with_label(l10n::t("inspector.toggle_info"));
         info_toggle.add_css_class("flat");
         info_toggle.set_tooltip_text(Some(l10n::t("inspector.tooltip_info")));
+        for toggle in [&info_toggle, &ddl_toggle] {
+            toggle.set_valign(gtk::Align::BaselineFill);
+            if let Some(label) = toggle.child() {
+                label.set_valign(gtk::Align::BaselineCenter);
+            }
+        }
         info_toggle.set_group(Some(&ddl_toggle));
         info_toggle.set_active(true);
         let switch_bar = gtk::Box::builder()
             .spacing(gap(Gap::Xxs))
+            .baseline_position(gtk::BaselinePosition::Center)
             .accessible_role(gtk::AccessibleRole::Group)
             .build();
         switch_bar.add_css_class("sqarvo-pane-switch");
