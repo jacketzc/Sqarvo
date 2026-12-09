@@ -3339,11 +3339,11 @@ kind `container` · status `active` · parent `status_bar`
 
 kind `control` · status `active` · parent `status_bar.row2`
 
-- 样式：尺寸 `font_status`、`schema_dialog_small_width`、`schema_dialog_sql_min_height`
+- 样式：尺寸 `font_status`、`schema_dialog_small_width`、`schema_dialog_sql_min_height`、`query_editor_status_height`、`gap_sm`、`gap_md`
 - 无障碍：可访问名「SQL: <当前摘要>」
 - 原生控件：gtk:GtkButton + GtkPopover + GtkSourceView
 - 同步：Linux done（test_47_global_status.py、test_31_sql_toolbar.py、s21_mariadb_execution_probe.py：精确原文、复制、关闭及零额外 RPC。test_19_workspace_tabs.py 验证批量关闭等待真实回执时恢复当前标签摘要，并立即显示同一活动页新派发的 SQL。）
-- 实现备注：表或视图只有成功读取后才显示取数摘要，零行同样有效，失败保留旧数据时仍使用旧摘要。查询使用已经派发进入执行流程的原文。编辑和选区变化、派发前拒绝或取消不改快照，派发后的执行结果继续在查询页表达。无读取或派发记录、Objects、未连接和结构设计页没有摘要。按标签实例和实际绑定归属，Inspector 的临时目标不改变归属。批量关闭等待回执期间，状态栏随活动标签和该标签的新快照更新；旧弹层在来源变化时收起。
+- 实现备注：表或视图只有成功读取后才显示取数摘要，零行同样有效，失败保留旧数据时仍使用旧摘要。查询使用已经派发进入执行流程的原文。编辑和选区变化、派发前拒绝或取消不改快照，派发后的执行结果继续在查询页表达。无读取或派发记录、Objects、未连接和结构设计页没有摘要。按标签实例和实际绑定归属，Inspector 的临时目标不改变归属。批量关闭等待回执期间，状态栏随活动标签和该标签的新快照更新；旧弹层在来源变化时收起。弹层编辑器状态行中，只读、方言、光标位置、缩进和编码共用文本基线。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
@@ -4253,9 +4253,11 @@ kind `container` · status `active` · parent `workspace`
 
 kind `control` · status `active` · parent `workspace.mcp_management`
 
+- 样式：尺寸 `gap_sm`、`gap_xxl`
 - 无障碍：可访问名「HTTP 端口 / 复制 MCP 地址 / 保存端口 / 启动 HTTP 服务 / 停止 HTTP 服务」；Tab 管理页第一组，端口和地址复制同一设置行
 - 原生控件：gtk:AdwActionRow + GtkEntry + GtkButton + GtkLabel
 - 同步：Linux done（AT-SPI test_06_mcp_access.py 验证端口冲突；test_07_mcp_http.py 验证端口保存、启停和停服时禁用地址复制。）
+- 实现备注：状态与回环地址使用同一原生设置行的标题和副标题。服务状态、端口图标与行内控件使用原生设置行对齐。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|

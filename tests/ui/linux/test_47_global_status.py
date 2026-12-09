@@ -138,6 +138,10 @@ def test_status_controls_at_narrow_window(ui_instance, tier, minimum):
     A.find_one(status(frame), role_in=("button",), name="MCP · 已禁用")
     popup, actual = open_summary(frame, BROWSE, mouse=True)
     expect("widgets" in actual and "LIMIT 0," in actual, "取数弹层显示完整表和分页摘要")
+    metadata = group(popup, "编辑器状态")
+    for name in ("只读", "SQLite", "Spaces:4", "UTF-8"):
+        A.find_one(metadata, role_in=("label",), name=name)
+    A.find_one(metadata, role_in=("label",), name_contains="第 1 行，第")
     A.find_one(popup, name_contains="上次读取时间", timeout=8)
     close_summary(frame, popup, BROWSE)
 
@@ -177,8 +181,15 @@ def test_status_popover_copies_exact_sql(ui_instance):
     """status_bar.row2.sql. G17.12/G17.13 through the isolated X11 clipboard."""
     if not shutil.which("xclip"):
         pytest.skip("SQL 原文剪贴板回读需要 xclip")
-    inst = ui_instance("phase4_status_clipboard").start(autoconnect=True)
-    frame = inst.wait_autoconnected()
+    inst = ui_instance("phase4_status_clipboard")
+    frame = ops.open_table_for_qa(inst, "widgets")
+    with step("copy_browse_sql_and_close"):
+        before = _rpc(inst)
+        popup, actual = open_summary(frame, BROWSE)
+        A.click(A.find_one(popup, role_in=("button",), name="复制 SQL"))
+        expect_clipboard(actual)
+        close_summary(frame, popup, BROWSE)
+        expect(_rpc(inst) == before, "取数摘要的查看、复制和关闭无 RPC")
     page = ops.open_sql_page(frame)
     sql = "SELECT '复制😀' AS marker;\n-- keep trailing spaces  "
     ops.write_sql(page, sql)
