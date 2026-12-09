@@ -169,12 +169,16 @@ def test_batch_cancel_stops_at_dirty_instance(ui_instance):
 
 
 def test_batch_close_switch_invalidates_sql_before_release_receipt(ui_instance):
-    """tabs.strip.menu, tabs.strip.tab.close, status_bar.row2.sql. G17.12/G17.16."""
-    from test_28_sql_workspace_layout import _paused_backend
-    from test_47_global_status import QUERY, open_summary
+    """tabs.strip.menu, tabs.strip.tab.close, status_bar.row2.sql, status_bar.row2.last_refresh. G17.12/G17.16."""
+    from test_28_sql_workspace_layout import _paused_backend, _rpc
+    from test_47_global_status import BROWSE, QUERY, open_summary, status, summary_button
 
-    inst = ui_instance("batch_status_guard").start(autoconnect=True)
-    frame = inst.wait_autoconnected()
+    inst = ui_instance("batch_status_guard")
+    frame = ops.open_table_for_qa(inst, "widgets")
+    table_summary = A.nm(summary_button(frame))
+    table_time = A.description(
+        A.find_one(status(frame), role_in=("label",), name_contains="Last Refresh:", timeout=8))
+    expect("widgets" in table_summary and bool(table_time), "表页已收到取数摘要及读取时刻")
     first_page = ops.open_sql_page(frame)
     A.wait_enabled(A.find_one(first_page, role_in=("button",), name="执行全文"), 15)
     active_page = ops.open_sql_page(frame)
@@ -186,11 +190,11 @@ def test_batch_close_switch_invalidates_sql_before_release_receipt(ui_instance):
 
     with step("wait_for_first_release_and_switch_away_from_open_sql"):
         with _paused_backend(inst):
-            A.mouse_click(tab(frame, active), button=3, horizontal_fraction=0.3)
+            A.mouse_click(tab(frame, "widgets"), button=3, horizontal_fraction=0.3)
             menu = A.wait_until(lambda: next((widget for widget in A.walk(frame)
-                                             if "tab.close-all" in A.action_names(widget)), None),
+                                             if "tab.close-right" in A.action_names(widget)), None),
                                 8, "原生标签右键菜单")
-            A.window_action(menu, "tab.close-all")
+            A.window_action(menu, "tab.close-right")
             A.wait_until(lambda: "标签 tab-q1 已移除" in inst.log_text(), 8,
                          "首个标签已摘页并等待会话释放")
             _, actual = open_summary(frame, QUERY)
@@ -199,6 +203,24 @@ def test_batch_close_switch_invalidates_sql_before_release_receipt(ui_instance):
             A.wait_gone(lambda: A.query(frame, role_in=("grouping",), name=QUERY), 8,
                         "释放回执到达前已关闭旧弹层")
             expect(not ops.sql_summary(frame), "Objects 页无法重新打开旧标签的 SQL")
+            before = _rpc(inst)
+            A.window_action(frame, "win.tab-2")
+            A.wait_until(lambda: ops.sql_summary(frame) == [table_summary], 8,
+                         "释放回执到达前恢复表页自己的 SQL")
+            reading = A.find_one(status(frame), role_in=("label",), name_contains="Last Refresh:", timeout=8)
+            expect(A.description(reading) == table_time, "表页恢复原准确读取时间")
+            _, actual = open_summary(frame, BROWSE)
+            expect("widgets" in actual and sql != actual, "弹层显示当前数据页完整取数 SQL")
+            A.window_action(frame, "win.tab-3")
+            A.wait_gone(lambda: A.query(frame, role_in=("grouping",), name=BROWSE), 8,
+                        "切到查询时关闭表页旧弹层")
+            expect(any("batch-status-snapshot" in text for text in ops.sql_summary(frame)),
+                   "批量关闭期间恢复查询自己的派发快照")
+            expect(not A.query(status(frame), role_in=("label",), name_contains="Last Refresh:"),
+                   "查询不沿用表页读取时间")
+            A.window_action(frame, "win.tab-1")
+            expect(not ops.sql_summary(frame), "再次回到 Objects 保持留白")
+            expect(_rpc(inst) == before, "切换只读取已有快照，不新增 RPC")
             expect("标签 tab-q1 的会话已释放" not in inst.log_text(),
                    "摘要失效早于会话释放回执")
             expect(first not in ops.query_tab_names(frame) and active in ops.query_tab_names(frame),
@@ -206,7 +228,7 @@ def test_batch_close_switch_invalidates_sql_before_release_receipt(ui_instance):
         cancel_close(inst)
         expect("showing" in A.states(_objects_page(frame)), "批次取消保留 Objects 为活动工作区")
         expect(active in ops.query_tab_names(frame), "取消批量关闭保留未保存的查询")
-        A.window_action(frame, "win.tab-2")
+        A.window_action(frame, "win.tab-3")
         A.wait_until(lambda: any("batch-status-snapshot" in text for text in ops.sql_summary(frame)),
                      8, "回到原实例恢复它自己的派发快照")
 

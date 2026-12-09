@@ -11,19 +11,14 @@ use gtk::glib;
 use super::workspace_operations::{OpsContext, WorkspaceOperations};
 use crate::backend::execution::ExecutionSnapshot;
 use crate::browse_view::relative_age;
-use crate::data_page::{DataRead, PagerAction, RowOp, RowOpsState, SelectionMode, StatusSnapshot};
+use crate::data_page::{PagerAction, RowOp, RowOpsState, SelectionMode, StatusSnapshot};
 use crate::l10n;
 use crate::layout::{Gap, gap, metrics};
 use crate::sql_editor::{EditorMode, SqlEditor};
+use crate::tabs::GlobalSummary as Summary;
 
 const SQL_PREFIX: &str = "status_bar.sql_prefix";
 const PREVIEW_CHARS: usize = 160;
-
-#[derive(Clone)]
-enum Summary {
-    Browse { read: DataRead, stale: bool },
-    Query(Arc<ExecutionSnapshot>),
-}
 
 impl Summary {
     fn same_source(&self, other: &Self) -> bool {
@@ -234,12 +229,8 @@ impl StatusBar {
         self.operations.viewport.set_visible(false);
     }
 
-    pub fn clear_summary(&self) {
-        self.set_summary(None);
-    }
-
     fn clear_workspace_ops(&self, reason: &str) {
-        self.clear_summary();
+        self.set_summary(None);
         let mut ops = crate::tabs::TabSet::empty_row_ops();
         ops.reason = Some(reason.to_owned());
         self.operations.apply_shared(OpsContext::None, &ops);
@@ -249,7 +240,7 @@ impl StatusBar {
         &self.mcp_indicator
     }
 
-    fn set_summary(&self, summary: Option<Summary>) {
+    pub fn set_summary(&self, summary: Option<Summary>) {
         match (self.summary.borrow().as_ref(), summary.as_ref()) {
             (None, None) => return,
             (Some(old), Some(new)) if old.same_source(new) => return,
@@ -418,6 +409,7 @@ fn format_read_time(time: SystemTime) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::data_page::DataRead;
     use std::time::Instant;
 
     #[test]

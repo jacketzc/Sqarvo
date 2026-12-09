@@ -602,7 +602,7 @@ impl_notes = [
   "表或视图只有成功读取后才显示取数摘要，零行同样有效，失败保留旧数据时仍使用旧摘要。",
   "查询使用已经派发进入执行流程的原文。编辑和选区变化、派发前拒绝或取消不改快照，派发后的执行结果继续在查询页表达。",
   "无读取或派发记录、Objects、未连接和结构设计页没有摘要。",
-  "按标签实例和实际绑定归属，Inspector 的临时目标不改变归属。批量关闭等待回执时切走标签，旧摘要和弹层立即失效，批次结算后恢复活动标签的摘要。",
+  "按标签实例和实际绑定归属，Inspector 的临时目标不改变归属。批量关闭等待回执时切换标签，旧弹层立即收起，仍有效的当前标签摘要立即恢复。",
 ]
 
 [[component.interaction]]
@@ -621,7 +621,7 @@ source = "src/shell/status_bar.rs::StatusBar::set_summary"
 [component.sync.linux]
 state = "none"
 note = "本地核验通过，集成后统一记录同步标记。"
-evidence = "test_47_global_status.py、test_31_sql_toolbar.py、s21_mariadb_execution_probe.py：精确原文、复制、关闭及零额外 RPC。test_19_workspace_tabs.py 验证批量关闭等待真实回执时切换标签即失效。"
+evidence = "test_47_global_status.py、test_31_sql_toolbar.py、s21_mariadb_execution_probe.py：精确原文、复制、关闭及零额外 RPC。test_19_workspace_tabs.py 验证批量关闭等待真实回执时关闭旧弹层并恢复当前标签摘要。"
 
 [[component]]
 id = "status_bar.row2.last_refresh"
@@ -634,7 +634,7 @@ style.metrics = ["font_status", "gap_md"]
 impl_notes = [
   "仅代表活动数据页当前保留数据的最后一次成功读取，包含成功读取零行。未成功读取时隐藏。",
   "每 30 秒更新相对显示，提示给出记录时的准确本地时间和偏移分页说明。失败及断开后仍保留旧数据时说明数据仍是上次成功读取的结果。",
-  "其他标签读取和 Inspector 刷新不改变当前值。批量关闭期间切换标签时，读取时间与旧摘要一并失效。空间不足时可通过 SQL 摘要的提示、可访问说明和弹层查看。",
+  "其他标签读取和 Inspector 刷新不改变当前值。批量关闭期间切换标签时，有效时间随当前数据页的摘要立即恢复。空间不足时可通过 SQL 摘要的提示、可访问说明和弹层查看。",
 ]
 
 [component.sync.linux]

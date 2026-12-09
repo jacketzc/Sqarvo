@@ -5563,6 +5563,13 @@ impl DataPage {
         ))
     }
 
+    pub(crate) fn status_read(&self) -> (Option<DataRead>, bool) {
+        let stale = self.read_failed.get()
+            || self.structure_stale.get()
+            || self.state.get() == DataState::Disconnected;
+        (self.last_read.borrow().clone(), stale)
+    }
+
     /// 当前数据页摘要（状态栏与菜单的读数）。
     #[must_use]
     pub fn status_snapshot(&self) -> StatusSnapshot {
@@ -5571,6 +5578,7 @@ impl DataPage {
         let (selection_mode, selected_count) = self.selection_summary();
         let browse_block_reason = self.browse_block_reason();
         let can_navigate = browse_block_reason.is_none();
+        let (data_read, data_read_stale) = self.status_read();
         StatusSnapshot {
             state: self.state.get(),
             table: self.table.borrow().clone(),
@@ -5578,7 +5586,7 @@ impl DataPage {
             page_index: pager.page_index(),
             page_count: pager.page_count(),
             total_kind: pager.total.kind,
-            has_page: self.last_read.borrow().is_some(),
+            has_page: data_read.is_some(),
             browse_block_reason,
             total_text: capabilities.totals().then(|| pager.total.text()).flatten(),
             position_text: if pager.rows == 0 {
@@ -5604,10 +5612,8 @@ impl DataPage {
                 }
             },
             row_ops: self.row_ops_state(),
-            data_read: self.last_read.borrow().clone(),
-            data_read_stale: self.read_failed.get()
-                || self.structure_stale.get()
-                || self.state.get() == DataState::Disconnected,
+            data_read,
+            data_read_stale,
             status_text: self.status_or_load_note(),
             can_first: can_navigate && pager.can_first(),
             can_previous: can_navigate && pager.can_previous(),

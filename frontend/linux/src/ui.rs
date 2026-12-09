@@ -2523,8 +2523,8 @@ fn apply_tab_status(
     status: crate::tabs::TabStatus,
 ) {
     match &status {
-        crate::tabs::TabStatus::InvalidateGlobalSummary => {
-            shell.status().clear_summary();
+        crate::tabs::TabStatus::SummaryOnly(summary) => {
+            shell.status().set_summary(summary.clone());
         }
         crate::tabs::TabStatus::Table(snapshot) => {
             shell.status().apply_snapshot(snapshot);
@@ -3148,8 +3148,7 @@ impl Workspace {
                 let actions = state.actions.borrow().clone();
                 Rc::new(move |status: crate::tabs::TabStatus| {
                     if let Some(shell) = shell_slot.borrow().as_ref() {
-                        let summary_only =
-                            matches!(status, crate::tabs::TabStatus::InvalidateGlobalSummary);
+                        let summary_only = matches!(status, crate::tabs::TabStatus::SummaryOnly(_));
                         apply_tab_status(shell, actions.as_ref(), status);
                         if summary_only {
                             return;

@@ -3,7 +3,7 @@ use std::rc::Rc;
 
 use gtk::glib;
 
-use super::{OBJECTS_TAB_ID, TabSet, TabStatus};
+use super::{OBJECTS_TAB_ID, TabSet};
 
 #[derive(Clone, Copy)]
 pub(super) enum CloseRange {
@@ -38,14 +38,16 @@ impl TabSet {
             }
             batch.is_some()
         };
-        if closing_batch {
-            (self.context.on_status)(TabStatus::InvalidateGlobalSummary);
-        }
         self.invalidate_editor_metadata();
         self.activated_tab.replace(Some(id.clone()));
-        let mut mru = self.mru.borrow_mut();
-        mru.retain(|previous| previous != &id);
-        mru.push(id);
+        {
+            let mut mru = self.mru.borrow_mut();
+            mru.retain(|previous| previous != &id);
+            mru.push(id);
+        }
+        if closing_batch {
+            self.publish_current_summary();
+        }
         true
     }
 

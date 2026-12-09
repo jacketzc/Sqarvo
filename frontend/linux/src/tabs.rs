@@ -55,7 +55,7 @@ use crate::backend::table::{TableEntry, TableFailure};
 use crate::backend::worker::QueryEvent;
 use crate::backend::worker::{TabSessionOpened, TableEvent, WorkerHandle};
 use crate::browse::ConnectionRegistry;
-use crate::data_page::{DataCallbacks, DataPage, DataState, RowOpsState, StatusSnapshot};
+use crate::data_page::{DataCallbacks, DataPage, DataRead, DataState, RowOpsState, StatusSnapshot};
 use crate::grid_style;
 use crate::layout::{Gap, gap};
 use crate::object_commands::{Command, Commands, Guard, Target};
@@ -648,6 +648,11 @@ pub struct TabHandle {
 }
 
 impl TabHandle {
+    fn dispatched_for_status(&self) -> Option<Arc<ExecutionSnapshot>> {
+        self.sql.as_ref().filter(|page| !page.is_disconnected())?;
+        self.dispatched_sql.borrow().clone()
+    }
+
     /// 会话 ID（建立后才有）。
     #[must_use]
     pub fn session(&self) -> Option<String> {
@@ -928,11 +933,18 @@ pub enum TabPin {
     },
 }
 
+/// Last successful read or actual SQL dispatch shown in the global status bar.
+#[derive(Debug, Clone)]
+pub enum GlobalSummary {
+    Browse { read: DataRead, stale: bool },
+    Query(Arc<ExecutionSnapshot>),
+}
+
 /// 当前标签推给外壳的状态。
 #[derive(Debug, Clone)]
 pub enum TabStatus {
-    /// Invalidate the displayed SQL and time while a close batch still owns the workspace.
-    InvalidateGlobalSummary,
+    /// Update only the global summary while a close batch owns the workspace controls.
+    SummaryOnly(Option<GlobalSummary>),
     /// The Objects page has no row operations.
     Objects,
     /// The table designer owns its local structure actions inside the page.
@@ -3868,11 +3880,7 @@ impl TabSet {
             (TabKind::Design { .. }, _, _) => TabStatus::Design,
             (_, Some(data), _) => TabStatus::Table(Box::new(data.status_snapshot())),
             (_, _, Some(page)) => TabStatus::Query {
-                dispatched_sql: if page.is_disconnected() {
-                    None
-                } else {
-                    tab.dispatched_sql.borrow().clone()
-                },
+                dispatched_sql: tab.dispatched_for_status(),
                 can_execute: page.can_execute(),
                 bound: !tab.bound_connection().is_empty(),
                 row_ops: page.row_ops(),
@@ -3890,6 +3898,18 @@ impl TabSet {
             tab.session().unwrap_or_else(|| "无会话".to_owned()),
             self.tabs.borrow().len()
         );
+    }
+
+    fn publish_current_summary(&self) {
+        let summary = self.current().and_then(|tab| {
+            if let Some(page) = &tab.data {
+                let (read, stale) = page.status_read();
+                read.map(|read| GlobalSummary::Browse { read, stale })
+            } else {
+                tab.dispatched_for_status().map(GlobalSummary::Query)
+            }
+        });
+        (self.context.on_status)(TabStatus::SummaryOnly(summary));
     }
 
     fn on_tab_snapshot(self: &Rc<Self>, tab_id: &str, snapshot: StatusSnapshot) {
@@ -5269,7 +5289,7 @@ impl TabSet {
         self.approved_close.take();
         if selected && self.close_batch.borrow().is_some() {
             self.hold_selection_during_batch();
-            (self.context.on_status)(TabStatus::InvalidateGlobalSummary);
+            self.publish_current_summary();
         }
         self.switching.set(switching);
         if self.close_batch.borrow().is_none() {
