@@ -161,7 +161,7 @@ impl_notes = [
 [component.sync.linux]
 state = "done"
 spec_hash = "e4bae5361823"
-evidence = "test_14_inspector_no_cache.py::test_phase4_info_detail_and_ddl_snapshot 断言表的名称、类型、路径及语义容器。"
+evidence = "test_14_inspector_no_cache.py::test_phase4_info_detail_and_ddl_snapshot 断言表的图标、名称、类型、路径及语义容器。"
 
 [[component]]
 id = "inspector.pane_switch"
@@ -529,8 +529,9 @@ impl_notes = [
 ]
 
 [component.sync.linux]
-state = "none"
-evidence = "tests/ui/linux/test_14_inspector_no_cache.py 隔离入口未启动，待实际验收。"
+state = "done"
+spec_hash = "79deb450fca0"
+evidence = "test_14_inspector_no_cache.py::test_phase4_info_detail_and_ddl_snapshot 核对真实主键列 id（1）、默认折叠及展开零额外请求。"
 
 [[component]]
 id = "inspector.object.ddl"

@@ -145,6 +145,7 @@ def test_phase4_info_detail_and_ddl_snapshot(ui_instance):
         identity = A.find_one(panel, role_in=("grouping",), name="对象身份", timeout=15)
         A.find_one(identity, role_in=("label",), name="widgets", timeout=15)
         A.find_one(identity, role_in=("label",), name="表")
+        A.find_one(identity, role_in=("image",), name="表")
         A.find_one(identity, role_in=("label",), name="uitest.db / main")
         A.find_one(panel, role_in=("grouping",), name="信息面板页面")
         A.find_one(panel, role_in=("grouping",), name="信息面板内容")
@@ -158,6 +159,14 @@ def test_phase4_info_detail_and_ddl_snapshot(ui_instance):
         A.click(button("返回对象信息"))
         A.find_one(panel, role_in=("button",), name="qty · INTEGER", timeout=10)
         expect(_counts(inst) == before, "字段下钻和返回复用字段快照", _counts(inst))
+
+        key = A.find_one(panel, role_in=("button",), name="主键", timeout=15)
+        expect("expanded" not in A.states(key), "主键默认折叠")
+        _wait_counts(inst, primary_key=1)
+        before = _counts(inst)
+        A.click(key)
+        A.find_one(key, role_in=("label",), name="id（1）", timeout=15)
+        expect(_counts(inst) == before, "展开主键复用真实已读取的主键列")
 
     with step("I16.23–26: copy and enlarge the native DDL"):
         A.click(_pane_button(frame, "DDL"))

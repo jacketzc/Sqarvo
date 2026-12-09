@@ -1242,7 +1242,7 @@ kind `control` · status `active` · parent `dialogs.about`
 | `inspector.object.info.trigger_ddl.retry` | 　　　　重试读取触发器 DDL | control | active | done |
 | `inspector.object.info.columns` | 　　　字段与输出字段 | container | active | done |
 | `inspector.object.info.columns.row` | 　　　　字段入口 | control | active | done |
-| `inspector.object.info.pk` | 　　　主键分组 | container | active | — |
+| `inspector.object.info.pk` | 　　　主键分组 | container | active | done |
 | `inspector.object.ddl` | 　　DDL 正文 | container | active | done |
 | `inspector.object.ddl.warning` | 　　　DDL 琥珀警示（exact=false） | control | active | done |
 | `inspector.column` | 　列详情 | container | active | done |
@@ -1320,7 +1320,7 @@ kind `container` · status `active` · parent `inspector`
 kind `container` · status `active` · parent `inspector`
 
 - 样式：槽位 `inspector`
-- 同步：Linux done（test_14_inspector_no_cache.py::test_phase4_info_detail_and_ddl_snapshot 断言表的名称、类型、路径及语义容器。）
+- 同步：Linux done（test_14_inspector_no_cache.py::test_phase4_info_detail_and_ddl_snapshot 断言表的图标、名称、类型、路径及语义容器。）
 - 实现备注：信息与 DDL 均适用时显示切换条。新进入的默认对象或临时预览从信息页开始。默认目标的手动切页按标签实例记忆且核对对象身份，临时预览切页不写标签偏好。关闭标签清理记忆。面板不保存跨访问元数据缓存。
 
 ### `inspector.pane_switch` 信息／DDL 切换条
@@ -1531,7 +1531,7 @@ kind `control` · status `active` · parent `inspector.object.info.columns`
 kind `container` · status `active` · parent `inspector.object.info`
 
 - 样式：槽位 `inspector`
-- 同步：Linux none（tests/ui/linux/test_14_inspector_no_cache.py 隔离入口未启动，待实际验收。）
+- 同步：Linux done（test_14_inspector_no_cache.py::test_phase4_info_detail_and_ddl_snapshot 核对真实主键列 id（1）、默认折叠及展开零额外请求。）
 - 实现备注：默认折叠。主键列按驱动报告位置排序。真实空主键与读取失败分别表达。
 
 ### `inspector.object.ddl` DDL 正文
