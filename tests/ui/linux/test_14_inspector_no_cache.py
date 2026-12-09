@@ -8,6 +8,7 @@ inspector.pane_switch.ddl, inspector.pane_switch.info, inspector.object.info。
 """
 from __future__ import annotations
 
+import json
 import os
 import sqlite3
 import time
@@ -50,14 +51,20 @@ def _wait_counts(inst: UiInstance, **minimum: int) -> dict[str, int]:
 def _select_tree_row(inst: UiInstance, name: str) -> None:
     """走对象树的单选模型（与用户点击行同一语义）。"""
     frame = inst.frame()
-    def target():
-        for row in A.query(frame, role_in=("list item",)):
-            if A.query(row, role_in=("label",), name=name, max_depth=6):
-                return row
-        return None
+    navigation = A.find_one(frame, role_in=("grouping",), name="导航", timeout=15)
 
-    row = A.wait_until(target, 15, f"树行 {name}")
-    A.mouse_click(A.find_one(row, role_in=("label",), name=name))
+    def row():
+        return ops.find_row(navigation, exact_name=name)
+
+    def label():
+        item = row()
+        return A.find_one(item, role_in=("label",), name=name) if item else None
+
+    def selected():
+        item = row()
+        return item and "selected" in A.states(item)
+
+    ops.click_tree_until(label, selected, timeout=15, what=f"树已选中 {name}")
 
 
 def _inspector(frame):
@@ -124,7 +131,7 @@ def test_phase4_info_detail_and_ddl_snapshot(ui_instance):
     with step("I16.01–04 I16.09–10 I16.13–15: identity, default information and field drilldown"):
         A.find_one(panel, role_in=("label",), name="信息面板", timeout=15)
         identity = A.find_one(panel, role_in=("grouping",), name="对象身份", timeout=15)
-        A.find_one(identity, role_in=("label",), name="widgets")
+        A.find_one(identity, role_in=("label",), name="widgets", timeout=15)
         A.find_one(identity, role_in=("label",), name="表")
         A.find_one(identity, role_in=("label",), name="uitest.db / main")
         A.find_one(panel, role_in=("grouping",), name="信息面板页面")
@@ -132,25 +139,25 @@ def test_phase4_info_detail_and_ddl_snapshot(ui_instance):
         A.wait_until(lambda: "qty · INTEGER" in _labels(frame), 15, "默认信息页展示字段")
         expect("pressed" in A.states(_pane_button(frame, "信息")), "默认选中信息页")
         before = _counts(inst)
-        A.mouse_click(button("qty · INTEGER"))
+        A.click(button("qty · INTEGER"))
         A.find_one(panel, role_in=("label",), name="原始类型", timeout=10)
         expect(not A.query(panel, role_in=("toggle button",), name="DDL"),
                "字段详情只有信息时隐藏切换条")
-        A.mouse_click(button("返回对象信息"))
+        A.click(button("返回对象信息"))
         A.find_one(panel, role_in=("button",), name="qty · INTEGER", timeout=10)
         expect(_counts(inst) == before, "字段下钻和返回复用字段快照", _counts(inst))
 
     with step("I16.23–26: copy and enlarge the native DDL"):
-        A.mouse_click(_pane_button(frame, "DDL"))
+        A.click(_pane_button(frame, "DDL"))
         ddl = A.wait_until(lambda: _ddl_text(frame), 15, "DDL 显示")
         with sqlite3.connect(inst.db) as db:
             expected = db.execute("SELECT sql FROM sqlite_schema WHERE name='widgets'").fetchone()[0]
         expect(ddl == expected, "DDL 与 SQLite 原文完全一致", ddl)
         before = _counts(inst)
         rpc_before = inst.log_text().count("[qa.rpc] dispatch ")
-        A.mouse_click(button("复制 DDL"))
-        expect(A.wait_until(_clipboard_text, 10, "读取真实剪贴板") == expected, "复制保存完整原文")
-        A.mouse_click(button("扩大查看 DDL"))
+        A.click(button("复制 DDL"))
+        A.wait_until(lambda: _clipboard_text() == expected, 10, "真实剪贴板保存完整原文")
+        A.click(button("扩大查看 DDL"))
         snapshot = A.wait_window(inst.app, "DDL 只读快照")
         expect(snapshot != frame, "扩大查看独立于主工作区")
         editor = A.find_one(snapshot, role_in=("text", "entry"), name="DDL 原文", timeout=15)
@@ -170,21 +177,34 @@ def test_phase4_hidden_inspector_uses_latest_tree_target(ui_instance):
     """inspector, inspector.object, inspector.header. I16.16–18 I16.28–30."""
     inst = _start(ui_instance, "insp_phase4_hidden", "--qa-tree-select", "widgets")
     frame = inst.frame()
-    _wait_counts(inst, columns=1)
+    panel = _inspector(frame)
+    A.find_one(panel, role_in=("button",), name="qty · INTEGER", timeout=15)
+    _wait_counts(inst, columns=1, primary_key=1, **{"inspector.nodes": 1})
     toggle = A.find_one(frame, role_in=("toggle button",), name="信息面板")
-    A.mouse_click(toggle)
+    expect("pressed" in A.states(toggle), "切换前信息面板已显示")
+    A.click(toggle)
     A.wait_until(lambda: "pressed" not in A.states(toggle), 10, "信息面板隐藏")
     before = _counts(inst)
+    log_start = len(inst.log_text())
     _select_tree_row(inst, "widgets_empty")
+    A.wait_until(lambda: "[inspector] 面板隐藏，延迟读取 info：main.widgets_empty"
+                 in inst.log_text()[log_start:], 10, "面板已处理隐藏期间的树选中")
     expect(_counts(inst) == before, "隐藏时不为新目标发起元数据请求")
-    A.mouse_click(toggle)
+    A.click(toggle)
+    A.wait_until(lambda: "pressed" in A.states(toggle), 10, "信息面板恢复显示")
     A.wait_until(lambda: "widgets_empty" in _labels(frame), 15, "重新显示最新目标")
-    _wait_counts(inst, columns=before["columns"] + 1)
+    counts = _wait_counts(inst, columns=before["columns"] + 1,
+                          primary_key=before["primary_key"] + 1,
+                          **{"inspector.nodes": before["inspector.nodes"] + 1})
+    expect(counts == {**before, "columns": before["columns"] + 1,
+                      "primary_key": before["primary_key"] + 1,
+                      "inspector.nodes": before["inspector.nodes"] + 1},
+           "目标恢复只提交一次信息页请求", counts)
     panel = _inspector(frame)
-    A.mouse_click(_pane_button(frame, "DDL"))
+    A.click(_pane_button(frame, "DDL"))
     A.wait_until(lambda: "widgets_empty" in _ddl_text(frame), 15, "新对象 DDL 已加载")
     before = _counts(inst)
-    A.mouse_click(A.find_one(panel, role_in=("button",), name="刷新信息面板"))
+    A.click(A.find_one(panel, role_in=("button",), name="刷新信息面板"))
     counts = _wait_counts(inst, ddl=before["ddl"] + 1)
     expect(counts == {**before, "ddl": before["ddl"] + 1}, "顶部刷新只请求当前页", counts)
 
@@ -192,13 +212,14 @@ def test_phase4_hidden_inspector_uses_latest_tree_target(ui_instance):
 def _expand_group(panel, label):
     group = A.find_one(panel, role_in=("button", "toggle button"), name=label, timeout=15)
     if "expanded" not in A.states(group) and "pressed" not in A.states(group):
-        A.mouse_click(group)
+        A.click(group)
     return group
 
 
 def _inspector_more(panel):
-    A.mouse_click(A.find_one(panel, role_in=("toggle button", "button"),
-                             name="信息面板更多操作", timeout=10))
+    toggle = A.find_one(panel, role_in=("toggle button",),
+                        name="信息面板更多操作", timeout=10)
+    A.click(toggle)
     return A.find_one(panel, role_in=("menu",), name="信息面板更多操作", timeout=10)
 
 
@@ -207,8 +228,10 @@ def test_phase4_preview_restore_and_more(ui_instance):
     inst = _start(ui_instance, "insp_phase4_restore", "--qa-tree-open", "widgets")
     frame = inst.frame()
     panel = _inspector(frame)
-    A.wait_until(lambda: "widgets" in _labels(frame), 20, "活动表标签的默认对象")
-    A.mouse_click(_pane_button(frame, "DDL"))
+    A.wait_until(lambda: A.nm(frame) == "widgets @ uitest.db — Sqarvo", 20,
+                 "活动表标签已打开")
+    A.find_one(panel, role_in=("label",), name="已加载行数", timeout=20)
+    A.click(_pane_button(frame, "DDL"))
     A.wait_until(lambda: "CREATE TABLE widgets" in _ddl_text(frame), 15, "活动表默认目标手动切到 DDL")
 
     _select_tree_row(inst, "widgets_empty")
@@ -216,29 +239,122 @@ def test_phase4_preview_restore_and_more(ui_instance):
                  "显示另一个表的临时预览")
     expect("pressed" in A.states(_pane_button(frame, "信息")), "预览独立从信息页开始")
     menu = _inspector_more(panel)
-    A.mouse_click(A.find_one(menu, role_in=("menu item",), name="折叠全部分组"))
+    A.click(A.find_one(menu, role_in=("menu item",), name="折叠全部分组"))
     A.wait_gone(lambda: any("showing" in A.states(row) for row in
                             A.query(panel, role_in=("button",), name="qty · INTEGER")),
                 10, "折叠所有分组隐藏字段")
     menu = _inspector_more(panel)
     before = _counts(inst)
-    A.mouse_click(A.find_one(menu, role_in=("menu item",), name="展开全部分组"))
-    A.find_one(panel, role_in=("button",), name="qty · INTEGER", timeout=15)
+    A.click(A.find_one(menu, role_in=("menu item",), name="展开全部分组"))
+    A.wait_until(lambda: any("showing" in A.states(row) for row in
+                            A.query(panel, role_in=("button",), name="qty · INTEGER")),
+                 15, "展开全部后字段可见")
     expect(_counts(inst) == before, "展开组只展示已读取信息")
 
     menu = _inspector_more(panel)
-    A.mouse_click(A.find_one(menu, role_in=("menu item",), name="复制限定名称"))
-    expect(A.wait_until(_clipboard_text, 10, "读取 SQLite 限定名称") == "main.widgets_empty",
-           "限定名称由实际连接的 SQLite 引号规则生成")
-    menu = _inspector_more(panel)
-    A.mouse_click(A.find_one(menu, role_in=("menu item",), name="在导航树中定位"))
-    tab = A.find_one(frame, role_in=("page tab",), name="widgets")
-    expect("selected" in A.states(tab), "定位保留中央数据标签")
+    A.click(A.find_one(menu, role_in=("menu item",), name="复制限定名称"))
+    A.wait_until(lambda: _clipboard_text() == "main.widgets_empty", 10,
+                 "真实剪贴板收到 SQLite 限定名称")
+    navigation = A.find_one(frame, role_in=("grouping",), name="导航")
+    def target_selected():
+        row = ops.find_row(navigation, exact_name="widgets_empty")
+        return row and "selected" in A.states(row)
 
-    A.mouse_click(A.find_one(panel, role_in=("button",), name="返回当前对象"))
+    A.window_action(frame, "win.clear-selection")
+    A.wait_gone(target_selected, 10, "定位前先清除树选中")
+    menu = _inspector_more(panel)
+    A.click(A.find_one(menu, role_in=("menu item",), name="在导航树中定位"))
+    A.wait_until(target_selected, 10, "导航树定位目标已确认")
+    expect(A.nm(frame) == "widgets @ uitest.db — Sqarvo", "定位保留中央数据标签", A.nm(frame))
+
+    A.click(A.find_one(panel, role_in=("button",), name="返回当前对象"))
     A.wait_until(lambda: "CREATE TABLE widgets" in _ddl_text(frame)
                  and "widgets_empty" not in _ddl_text(frame), 15, "恢复原表及其 DDL 偏好")
     expect("临时预览" not in _labels(frame), "恢复后退出预览")
+
+
+def test_phase4_field_refresh_replaces_parent_snapshot(ui_instance):
+    """inspector.column, inspector.column.back, inspector.object.info.columns.row."""
+    inst = ui_instance("insp_phase4_field_gone")
+    with sqlite3.connect(inst.db) as db:
+        db.execute("ALTER TABLE widgets ADD COLUMN expires_s4 TEXT")
+    inst.start(autoconnect=True, extra_args=(*EXPAND_ARGS, "--qa-tree-select", "widgets"))
+    panel = _inspector(inst.frame())
+
+    def button(name):
+        return A.find_one(panel, role_in=("button",), name=name, timeout=15)
+
+    A.click(button("expires_s4 · TEXT"))
+    A.find_one(panel, role_in=("label",), name="原始类型", timeout=10)
+    with sqlite3.connect(inst.db) as db:
+        db.execute("ALTER TABLE widgets DROP COLUMN expires_s4")
+        db.execute("ALTER TABLE widgets ADD COLUMN refreshed_s4 TEXT")
+    before = _counts(inst)
+    A.click(button("刷新信息面板"))
+    A.find_one(panel, role_in=("label",), name="这一列已不存在", timeout=15)
+    A.click(button("返回对象信息"))
+    button("refreshed_s4 · TEXT")
+    expect(not A.query(panel, role_in=("button",), name="expires_s4 · TEXT"),
+           "返回时无法从父页重新打开已删除的字段")
+    expect(_counts(inst) == {**before, "columns": before["columns"] + 1},
+           "返回使用已经刷新的字段清单，不再请求元数据")
+
+
+def test_phase4_restore_recovers_transaction_hint_for_displayed_scope(ui_instance):
+    """inspector.txn_hint, inspector.header.restore: same catalog on another profile is independent."""
+    inst = ui_instance("insp_phase4_transaction_scope")
+    peer = inst.db.with_name("peer.db")
+    with sqlite3.connect(peer) as db:
+        db.execute("CREATE TABLE peer_only(id INTEGER)")
+    legacy = inst.home / "config" / "sqarvo" / "Sqarvo" / "connections.json"
+    legacy.parent.mkdir(parents=True)
+    legacy.write_text(json.dumps({
+        "version": 1,
+        "connections": [{
+            "name": "Peer", "alias": "Peer", "driver": "sqlite", "file_path": str(peer),
+            "host": "", "port": 0, "database": "", "username": "", "read_only": True,
+            "tls_mode": "disabled", "credential_ref": "",
+        }],
+    }), encoding="utf-8")
+    script = inst.home / "inspector-peer.txt"
+    script.write_text("expand Peer\n", encoding="utf-8")
+    inst.start(autoconnect=True, extra_args=(*EXPAND_ARGS, "--qa-tree-open", "widgets",
+                                          "--qa-tabs-file", str(script)))
+    frame = inst.frame()
+    panel = _inspector(frame)
+    nav = A.find_one(frame, role_in=("grouping",), name="导航")
+    ops.wait_connected(frame, "Peer", timeout=40)
+    controls = ("button",)
+    A.click(A.find_one(frame, role_in=controls, name="开始事务", timeout=20))
+    A.find_one(frame, role_in=("check box",), name="只读", timeout=10)
+    A.click(A.query(frame, role_in=controls, name="开始事务")[-1])
+    A.find_one(frame, role_in=controls, name="回滚事务", timeout=15)
+
+    def other_table():
+        row = ops.find_row(nav, exact_name="widgets_empty")
+        return A.find_one(row, role_in=("label",), name="widgets_empty") if row else None
+
+    ops.click_tree_until(other_table, lambda: A.nm(frame) == "widgets_empty @ uitest.db — Sqarvo",
+                         count=2, what="打开同范围的第二张表，原事务留在后台")
+    def hint():
+        return A.query(panel, role_in=("label",), name_contains="其它标签还有未提交事务")
+
+    A.wait_until(hint, 15, "同一连接和范围显示后台事务提示")
+    ops.expand_tree_row(ops.find_row(nav, "uitest.db", "已连接", timeout=10))
+    ops.expand_tree_row(ops.find_row(nav, "main", "库", timeout=10))
+    ops.expand_tree_row(ops.find_row(nav, "Tables", timeout=10))
+    _select_tree_row(inst, "peer_only")
+    A.find_one(panel, role_in=("label",), name="Peer / main", timeout=15)
+    expect(not hint(), "另一连接的同名库不借用 A 的事务提示")
+    A.click(A.find_one(panel, role_in=controls, name="返回当前对象"))
+    A.wait_until(hint, 15, "恢复默认表时立即重算实际展示范围的事务提示")
+    expect("selected" in A.states(ops.find_row(nav, exact_name="peer_only")),
+           "恢复提示没有改变导航树的临时选中")
+
+    A.window_action(frame, "win.tab-2")
+    A.click(A.find_one(frame, role_in=controls, name="回滚事务", timeout=15))
+    dialog = A.wait_dialog(inst.app, "回滚事务？")
+    A.click(A.find_one(dialog, role_in=controls, name="回滚"))
 
 
 def test_table_info_pages_retry_and_refresh(ui_instance):
@@ -391,14 +507,32 @@ def test_trigger_ddl_view_copy_and_object_isolation(ui_instance):
                      10, "提交非首个触发器的选择")
         A.click(view)
         A.wait_until(lambda: first in texts(), 15, "显示 widgets 触发器的完整 SQLite 原文")
+        menu = _inspector_more(panel)
+        A.click(A.find_one(menu, role_in=("menu item",), name="复制名称"))
+        A.wait_until(lambda: _clipboard_text() == "trg_s4_a", 10, "More 复制正文所属的触发器")
+        menu = _inspector_more(panel)
+        A.click(A.find_one(menu, role_in=("menu item",), name="复制限定名称"))
+        A.wait_until(lambda: _clipboard_text() == "main.trg_s4_a", 10, "More 使用触发器的限定名称")
         expect(_counts(inst) == {**before, "ddl": before["ddl"] + 1},
                "查看触发器只提交一个 GetDdl", (_counts(inst), before))
+
+    with step("more_reveals_the_trigger_instead_of_its_parent"):
+        title = A.nm(frame)
+        menu = _inspector_more(panel)
+        A.click(A.find_one(menu, role_in=("menu item",), name="在导航树中定位"))
+
+        def trigger_selected():
+            row = ops.find_row(navigation, exact_name="trg_s4_a")
+            return row and "selected" in A.states(row)
+
+        A.wait_until(trigger_selected, 15, "定位选中正在显示 DDL 的触发器")
+        expect(A.nm(frame) == title and first in texts(), "定位保留工作区和触发器正文")
 
     with step("copy_and_passive_actions_have_no_rpc"):
         before = rpc_count()
         A.click(button("复制触发器 DDL"))
-        copied = A.wait_until(_clipboard_text, 10, "系统剪贴板提供文本")
-        expect(copied == first, "系统剪贴板包含选中触发器的完整原文", copied)
+        A.wait_until(lambda: _clipboard_text() == first, 10,
+                     "系统剪贴板包含选中触发器的完整原文")
         A.window_action(frame, "win.focus-search")
         entry = A.find_one(navigation, role_in=("entry",), name="搜索资源…")
         A.set_text(entry, "s4_no_match")
@@ -457,16 +591,16 @@ def test_first_visit_is_on_demand_and_pane_switches_requery(ui_instance):
                "首次选中 widgets 只读取信息页", counts)
 
     with step("switch_to_ddl"):
-        A.mouse_click(_pane_button(frame, "DDL"))
+        A.click(_pane_button(frame, "DDL"))
         counts = _wait_counts(inst, ddl=1)
         expect(counts == {"ddl": 1, "columns": 1, "primary_key": 1, "inspector.nodes": 1},
                "切到 DDL 不重发表信息请求", counts)
         A.wait_until(lambda: "CREATE TABLE widgets" in _ddl_text(frame), 15, "DDL 已加载")
-        A.mouse_click(_pane_button(frame, "DDL"))
+        A.click(_pane_button(frame, "DDL"))
         expect(_counts(inst) == counts, "重复点已选中的子页不重复请求", _counts(inst))
 
     with step("reenter_info"):
-        A.mouse_click(_pane_button(frame, "信息"))
+        A.click(_pane_button(frame, "信息"))
         A.wait_until(lambda: "qty · INTEGER" in _labels(frame), 15, "重新进入信息页显示 qty")
         counts = _counts(inst)
         expect(counts == {"ddl": 1, "columns": 2, "primary_key": 2, "inspector.nodes": 2},
@@ -512,7 +646,7 @@ def test_fast_a_b_a_switch_keeps_the_last_request(ui_instance):
     frame = inst.frame()
     with sqlite3.connect(inst.db) as lock:
         lock.execute("BEGIN EXCLUSIVE")
-        A.mouse_click(_pane_button(frame, "DDL"))
+        A.click(_pane_button(frame, "DDL"))
         _wait_counts(inst, ddl=1)
         _select_tree_row(inst, "widgets_empty")
         A.wait_until(lambda: "widgets_empty" in _labels(frame), 10, "切换到 B")
@@ -524,20 +658,51 @@ def test_fast_a_b_a_switch_keeps_the_last_request(ui_instance):
 
 
 def test_disconnect_clears_display_and_invalidates_requests(ui_instance):
-    """断开浏览会话后，旧对象的正文不再展示，在途响应也不会回填。"""
-    inst = _start(ui_instance, "insp_disc", "--qa-tree-select", "widgets",
-                  "--qa-tree-disconnect", "UITestDB")
-    with step("disconnect"):
-        A.wait_until(lambda: "浏览会话已断开" in inst.log_text(), 20,
-                     "浏览会话已断开")
-        expect("CREATE TABLE" not in _ddl_text(inst.frame()),
-               "断连后 DDL 正文已清空", _ddl_text(inst.frame())[:80])
+    """inspector.object.ddl, inspector.header.restore: 同连接的默认表不能恢复，旧响应须作废。"""
+    inst = _start(ui_instance, "insp_disc", "--qa-tree-open", "widgets")
+    frame = inst.frame()
+    panel = _inspector(frame)
+    A.find_one(panel, role_in=("label",), name="已加载行数", timeout=20)
+    _select_tree_row(inst, "widgets_empty")
+    A.find_one(panel, role_in=("button",), name="返回当前对象", timeout=10)
+    A.click(_pane_button(frame, "DDL"))
+    A.wait_until(lambda: "CREATE TABLE widgets_empty" in _ddl_text(frame), 15,
+                 "断连前该预览确实已有 DDL 正文")
 
-    with step("no_requests_after_disconnect"):
-        before = _counts(inst)
-        time.sleep(1.5)
-        expect(_counts(inst) == before, "断连后不应继续发起元数据请求",
-               (before, _counts(inst)))
+    def connection_label():
+        tree = A.find_one(frame, role_in=("grouping",), name="导航")
+        row = ops.find_row(tree, "uitest.db", "已连接")
+        return A.find_one(row, role_in=("label",), name="uitest.db") if row else None
+
+    def disconnect_menu():
+        return next((menu for menu in A.query(frame, role_in=("menu",))
+                     if "ctx.disconnect" in A.action_names(menu)), None)
+
+    with step("disconnect_while_ddl_pending"):
+        with sqlite3.connect(inst.db) as lock:
+            lock.execute("BEGIN EXCLUSIVE")
+            before = _counts(inst)
+            log_start = len(inst.log_text())
+            A.click(A.find_one(panel, role_in=("button",), name="刷新信息面板"))
+            _wait_counts(inst, ddl=before["ddl"] + 1)
+            A.wait_until(lambda: "[qa.rpc] dispatch GetDdl" in inst.log_text()[log_start:],
+                         10, "DDL 刷新请求已真实派发")
+            menu = ops.click_tree_until(connection_label, disconnect_menu, button=3,
+                                        what="连接右键菜单可断开")
+            A.window_action(menu, "ctx.disconnect")
+            dialog = A.wait_dialog(inst.app, "断开连接？")
+            A.click(A.find_one(dialog, role_in=("button",), name="断开连接"))
+            A.wait_until(lambda: "[inspector] 会话断开" in inst.log_text()[log_start:],
+                         10, "已有请求的会话失效")
+        A.wait_until(lambda: "[ddl] 丢弃过期响应" in inst.log_text()[log_start:],
+                     15, "真实 DDL 响应到达后被丢弃")
+        A.wait_until(lambda: "浏览会话已断开" in inst.log_text()[log_start:],
+                     20, "浏览会话已断开")
+        expect(not _ddl_text(frame), "断连后旧 DDL 正文无法回填")
+        expect(not {"widgets", "widgets_empty"}.intersection(_labels(frame)),
+               "断连不恢复同连接的失效默认表")
+        expect(_counts(inst) == {**before, "ddl": before["ddl"] + 1},
+               "发出在途刷新后，断连不再请求已失效的对象", _counts(inst))
 
 
 def test_external_ddl_change_is_visible_on_next_visit(ui_instance):

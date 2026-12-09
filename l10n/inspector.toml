@@ -128,8 +128,8 @@ status = "done"
 
 [[entry]]
 key = "inspector.txn_hint"
-zh = "同一 catalog 的其它标签还有未提交事务：{names}"
-en = "Other tabs on the same catalog still have uncommitted transactions: {names}"
+zh = "此范围的其它标签还有未提交事务：{names}"
+en = "Other tabs in this scope have uncommitted transactions: {names}"
 status = "done"
 
 # -- 连接视图字段（connection_facts） ---------------------------------------

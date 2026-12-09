@@ -2407,37 +2407,34 @@ impl TabSet {
         })
     }
 
-    /// 同一 catalog 里**其它标签**还有未提交事务的标题（#119 面板顶部提示）。
-    ///
-    /// 事务是会话级的（状态栏只说当前标签）：切到另一个标签时，前一个标签的
-    /// 事务仍然开着，用户必须能在面板上一眼看到这个跨标签事实。
-    #[must_use]
-    pub fn uncommitted_elsewhere(&self, catalog: Option<&str>) -> Vec<String> {
+    /// Other data tabs with open transactions in the Inspector's displayed scope.
+    pub(crate) fn uncommitted_elsewhere(&self, scope: &ObjectRef) -> Vec<String> {
+        let tabs = self.tabs.borrow();
+        let profile = self
+            .context
+            .registry
+            .as_ref()
+            .and_then(|registry| registry.key_for_session(&scope.session_id))
+            .or_else(|| {
+                tabs.iter()
+                    .find(|tab| tab.session().as_deref() == Some(&scope.session_id))
+                    .map(|tab| tab.bound_connection())
+            });
+        let Some(profile) = profile.filter(|profile| !profile.is_empty()) else {
+            return Vec::new();
+        };
         let current = self.current_id();
-        let mut titles = Vec::new();
-        for tab in self.tabs.borrow().iter() {
-            if current.as_deref() == Some(tab.id.as_str()) {
-                continue;
-            }
-            let Some(data) = tab.data.as_ref() else {
-                continue;
-            };
-            let snapshot = data.status_snapshot();
-            if !is_transaction_open(&snapshot.txn_label) {
-                continue;
-            }
-            if let Some(catalog) = catalog {
-                let tab_catalog = match &tab.kind {
-                    TabKind::Table { resource, .. } => resource.object.catalog.as_str(),
-                    _ => "",
-                };
-                if !catalog.is_empty() && tab_catalog != catalog {
-                    continue;
+        tabs.iter()
+            .filter(|tab| current.as_deref() != Some(tab.id.as_str()))
+            .filter_map(|tab| {
+                let resource = tab.current_data_resource()?;
+                if !in_inspector_scope(&profile, scope, &resource) {
+                    return None;
                 }
-            }
-            titles.push(tab.kind.title());
-        }
-        titles
+                let snapshot = tab.data.as_ref()?.status_snapshot();
+                is_transaction_open(&snapshot.txn_label).then(|| tab.kind.title())
+            })
+            .collect()
     }
 
     /// 按 ID 找标签。
@@ -6603,6 +6600,18 @@ fn schedule_qa_step(set: Weak<TabSet>, step: QaStep, attempts: u32) {
     );
 }
 
+fn in_inspector_scope(profile: &str, scope: &ObjectRef, resource: &ResourceIdentity) -> bool {
+    if resource.profile_id != profile {
+        return false;
+    }
+    let target = &resource.object;
+    match ObjectKind::try_from(scope.kind).ok() {
+        Some(ObjectKind::Catalog) => target.catalog == scope.name,
+        Some(ObjectKind::Schema) => target.catalog == scope.catalog && target.schema == scope.name,
+        _ => false,
+    }
+}
+
 /// 事务是否处于「有未提交事务」的状态（自动提交 / 已断开都不算）。
 #[must_use]
 pub fn is_transaction_open(label: &str) -> bool {
@@ -8194,6 +8203,36 @@ mod tests {
         let prompt = close_prompt("items @ shop", Some(&snapshot(0, "已断开")));
         assert!(!prompt.is_needed());
         assert_eq!(prompt.transaction, None);
+    }
+
+    #[test]
+    fn inspector_transaction_scope_matches_profile_catalog_and_schema() {
+        let table = ObjectRef {
+            catalog: "shop".to_owned(),
+            schema: "sales".to_owned(),
+            name: "orders".to_owned(),
+            kind: ObjectKind::Table as i32,
+            ..ObjectRef::default()
+        };
+        let resource = ResourceIdentity::new("primary", &table);
+        let catalog = ObjectRef {
+            name: "shop".to_owned(),
+            kind: ObjectKind::Catalog as i32,
+            ..ObjectRef::default()
+        };
+        let schema = crate::workspace_context::object_scope(&table).unwrap();
+
+        assert!(in_inspector_scope("primary", &catalog, &resource));
+        assert!(in_inspector_scope("primary", &schema, &resource));
+        assert!(!in_inspector_scope("peer", &catalog, &resource));
+        assert!(!in_inspector_scope(
+            "primary",
+            &ObjectRef {
+                name: "billing".to_owned(),
+                ..schema
+            },
+            &resource,
+        ));
     }
 
     #[test]

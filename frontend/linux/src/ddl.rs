@@ -350,6 +350,13 @@ impl DdlPanel {
         self.identity.replace(identity);
     }
 
+    pub(crate) fn current_reference(&self) -> Option<ObjectRef> {
+        self.current
+            .borrow()
+            .as_ref()
+            .map(|node| node.reference.clone())
+    }
+
     pub(crate) fn reload_trigger(self: &Rc<Self>) {
         let node = self.current.borrow().clone();
         if let Some(node) = node {

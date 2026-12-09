@@ -1986,12 +1986,29 @@ enum InspectorPinTarget {
     },
 }
 
-fn inspector_has_default(pin: &crate::tabs::TabPin) -> bool {
-    matches!(
-        pin,
-        crate::tabs::TabPin::Table { entry: Some(_) }
-            | crate::tabs::TabPin::QueryCatalog { name: Some(_), .. }
-    )
+fn inspector_default_available(
+    pin: &crate::tabs::TabPin,
+    registry: Option<&ConnectionRegistry>,
+) -> bool {
+    use crate::tabs::TabPin;
+    let Some(registry) = registry else {
+        return false;
+    };
+    match pin {
+        TabPin::Table { entry: Some(entry) } => registry
+            .hub_for_session(&entry.reference.session_id)
+            .is_some(),
+        TabPin::QueryCatalog {
+            connection_key,
+            query_session,
+            name: Some(_),
+            ..
+        } => registry.snapshot(connection_key).is_some_and(|connection| {
+            connection.state != ConnectionState::Disconnecting
+                && (query_session.is_some() || registry.hub_for_key(connection_key).is_some())
+        }),
+        _ => false,
+    }
 }
 
 fn inspector_actions(
@@ -2464,31 +2481,14 @@ fn workspace_connected(state: &Rc<UiState>, outcome: &ConnectOutcome, profile_id
 ///
 /// 事务是会话级的：切到另一个标签后，原标签的事务仍在。面板顶部常驻一行，
 /// 说明「同一 catalog 里还有谁的没提交」；没有就整行隐藏。
-fn refresh_txn_hint(
-    inspector: &Rc<Inspector>,
-    tree_slot: &Rc<RefCell<Option<Rc<TreePanel>>>>,
-    tabs_slot: &Rc<RefCell<Option<Rc<crate::tabs::TabSet>>>>,
-) {
-    let Some(tabs) = tabs_slot.borrow().clone() else {
-        inspector.set_txn_hint(None);
-        return;
-    };
-    let catalog = tree_slot
-        .borrow()
-        .as_ref()
-        .and_then(|tree| match tree.current_selection() {
-            TreeSelection::Object { node, .. } => Some(node.reference.catalog),
-            _ => None,
-        });
-    let titles = tabs.uncommitted_elsewhere(catalog.as_deref());
-    if titles.is_empty() {
-        inspector.set_txn_hint(None);
-    } else {
-        inspector.set_txn_hint(Some(l10n::tf(
-            "inspector.txn_hint",
-            &[("names", titles.join("、"))],
-        )));
-    }
+fn refresh_txn_hint(inspector: &Inspector, tabs: &crate::tabs::TabSet) {
+    let titles = inspector
+        .transaction_scope()
+        .map_or_else(Vec::new, |scope| tabs.uncommitted_elsewhere(&scope));
+    inspector.set_txn_hint(
+        (!titles.is_empty())
+            .then(|| l10n::tf("inspector.txn_hint", &[("names", titles.join("、"))])),
+    );
 }
 
 fn render_objects_selection(
@@ -2683,7 +2683,10 @@ impl Workspace {
                     {
                         return;
                     }
-                    inspector.begin_preview(inspector_has_default(&tabs.pin_target()));
+                    inspector.begin_preview(inspector_default_available(
+                        &tabs.pin_target(),
+                        state.registry.borrow().as_deref(),
+                    ));
                 }
                 match selection {
                     TreeSelection::Connection(snapshot) => {
@@ -2728,7 +2731,9 @@ impl Workspace {
                                 .and_then(|tabs| tabs.loaded_rows_for(&node.reference));
                             inspector.show_object(*node, parent.as_deref(), loaded);
                         }
-                        refresh_txn_hint(&inspector, &tree_slot, &tabs_slot);
+                        if let Some(tabs) = tabs_slot.borrow().as_ref() {
+                            refresh_txn_hint(&inspector, tabs);
+                        }
                     }
                     TreeSelection::Group { .. } => {
                         // 分组行没有对象信息：面板回到空态，内容由 Objects 页联动承接。
@@ -2766,6 +2771,28 @@ impl Workspace {
                 });
                 let key = pin_identity(&tab_id, &pin, selection.as_ref());
                 if pinned.borrow().as_ref() == Some(&key) {
+                    return;
+                }
+                let has_target = matches!(
+                    pin,
+                    crate::tabs::TabPin::Table { entry: Some(_) }
+                        | crate::tabs::TabPin::QueryCatalog { name: Some(_), .. }
+                );
+                if has_target
+                    && !inspector_default_available(&pin, state.registry.borrow().as_deref())
+                {
+                    if inspector.is_preview()
+                        && pinned
+                            .borrow()
+                            .as_ref()
+                            .is_some_and(|old| old.tab == tab_id)
+                    {
+                        inspector.set_restore_available(false);
+                        return;
+                    }
+                    pinned.replace(Some(key));
+                    inspector.set_default(&tab_id);
+                    inspector.mark_disconnected();
                     return;
                 }
                 pinned.replace(Some(key));
@@ -2869,16 +2896,33 @@ impl Workspace {
                     crate::tabs::TabPin::QueryCatalog { name: None, .. }
                     | crate::tabs::TabPin::None => inspector.show_empty(),
                 }
+                refresh_txn_hint(&inspector, &tabs);
             })
         };
 
         inspector.connect_restore({
             let apply_pin = Rc::downgrade(&apply_pin);
             let pinned = Rc::clone(&pinned);
+            let tabs_slot = Rc::downgrade(&tabs_slot);
+            let registry = state.registry.borrow().as_ref().map(Rc::downgrade);
+            let inspector = Rc::downgrade(&inspector);
             move || {
-                if let Some(apply_pin) = apply_pin.upgrade() {
+                let (Some(apply_pin), Some(slot), Some(inspector)) = (
+                    apply_pin.upgrade(),
+                    tabs_slot.upgrade(),
+                    inspector.upgrade(),
+                ) else {
+                    return;
+                };
+                let tabs = slot.borrow().as_ref().cloned();
+                let registry = registry.as_ref().and_then(|registry| registry.upgrade());
+                if tabs.is_some_and(|tabs| {
+                    inspector_default_available(&tabs.pin_target(), registry.as_deref())
+                }) {
                     pinned.replace(None);
                     apply_pin();
+                } else {
+                    inspector.set_restore_available(false);
                 }
             }
         });
@@ -3001,12 +3045,20 @@ impl Workspace {
                             .as_ref()
                             .and_then(|registry| registry.session_for_key(&connection_key));
                         let has_default = tabs_slot.upgrade().is_some_and(|slot| {
-                            slot.borrow()
-                                .as_ref()
-                                .is_some_and(|tabs| inspector_has_default(&tabs.pin_target()))
+                            slot.borrow().as_ref().is_some_and(|tabs| {
+                                inspector_default_available(
+                                    &tabs.pin_target(),
+                                    state.registry.borrow().as_deref(),
+                                )
+                            })
                         });
                         inspector.begin_preview(has_default);
                         inspector.show_column(&column, parent.as_ref(), session.as_deref());
+                        if let Some(slot) = tabs_slot.upgrade()
+                            && let Some(tabs) = slot.borrow().as_ref()
+                        {
+                            refresh_txn_hint(&inspector, tabs);
+                        }
                     },
                 )
             },
@@ -3072,17 +3124,17 @@ impl Workspace {
             on_status: {
                 let shell_slot = Rc::clone(&shell_slot);
                 let inspector = Rc::clone(&inspector);
-                let tree_slot = Rc::clone(&tree_slot);
                 let tabs_slot = Rc::clone(&tabs_slot);
                 let apply_pin = Rc::clone(&apply_pin);
                 let actions = state.actions.borrow().clone();
                 Rc::new(move |status: crate::tabs::TabStatus| {
                     if let Some(shell) = shell_slot.borrow().as_ref() {
                         apply_tab_status(shell, actions.as_ref(), status);
-                        // 事务状态变了：跨标签提示跟着重算（#119）。
-                        refresh_txn_hint(&inspector, &tree_slot, &tabs_slot);
-                        // 只有活动标签或绑定改变时才结束临时预览。
+                        // 先应用新展示目标，再按该目标范围更新事务提示。
                         apply_pin();
+                        if let Some(tabs) = tabs_slot.borrow().as_ref() {
+                            refresh_txn_hint(&inspector, tabs);
+                        }
                     }
                 })
             },
@@ -3223,13 +3275,14 @@ impl Workspace {
                     if owner.as_deref() == Some(connection.session_id.as_str()) || owns_query_session {
                         let was_preview = inspector.is_preview();
                         inspector.mark_disconnected();
-                        if was_preview && inspector_has_default(&tabs.pin_target()) && let Some(apply_pin) = apply_pin.upgrade() {
+                        if was_preview && inspector_default_available(&tabs.pin_target(), Some(&registry)) && let Some(apply_pin) = apply_pin.upgrade() {
                             pinned.replace(None);
                             apply_pin();
                         }
                     }
                     tabs.clear_objects_for_session(&connection.session_id);
                 }
+                inspector.set_restore_available(inspector_default_available(&tabs.pin_target(), Some(&registry)));
                 tabs.refresh_connection_labels();
                 inspector.refresh_connection_label(|key| registry.label_for_key(key));
             }));
@@ -3239,21 +3292,13 @@ impl Workspace {
         {
             let inspector = Rc::downgrade(&inspector);
             let tab_ref = Rc::downgrade(&tabs);
-            let tree_for_hint = Rc::downgrade(&tree_slot);
-            let tabs_for_hint = Rc::downgrade(&tabs_slot);
             tabs.set_objects_select(Rc::new(move |selection| {
                 let (Some(inspector), Some(tabs)) = (inspector.upgrade(), tab_ref.upgrade()) else {
                     return;
                 };
                 if tabs.current_id().as_deref() == Some(crate::tabs::OBJECTS_TAB_ID) {
-                    let single = matches!(&selection, ObjectsSelection::Single { .. });
                     render_objects_selection(&inspector, &tabs, selection);
-                    if single
-                        && let (Some(tree), Some(slot)) =
-                            (tree_for_hint.upgrade(), tabs_for_hint.upgrade())
-                    {
-                        refresh_txn_hint(&inspector, &tree, &slot);
-                    }
+                    refresh_txn_hint(&inspector, &tabs);
                 }
             }));
         }

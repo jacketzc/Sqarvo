@@ -960,6 +960,10 @@ impl Inspector {
         self.restore.set_visible(has_default);
     }
 
+    pub(crate) fn set_restore_available(&self, available: bool) {
+        self.restore.set_visible(self.preview.get() && available);
+    }
+
     fn sync_preview(&self) {
         self.preview_hint.set_visible(self.preview.get());
         if !self.preview.get() {
@@ -1068,9 +1072,39 @@ impl Inspector {
         }
     }
 
+    fn trigger_reference(&self) -> Option<ObjectRef> {
+        if self.page.borrow().as_str() == "table"
+            && self.table_stack.visible_child_name().as_deref() == Some("trigger-ddl")
+        {
+            return self.trigger_ddl.current_reference();
+        }
+        None
+    }
+
+    /// Scope of the displayed object, including the parent of a field detail.
+    pub(crate) fn transaction_scope(&self) -> Option<ObjectRef> {
+        self.trigger_reference()
+            .or_else(|| {
+                self.parent
+                    .borrow()
+                    .as_ref()
+                    .map(|node| node.reference.clone())
+            })
+            .or_else(|| {
+                self.object
+                    .borrow()
+                    .as_ref()
+                    .map(|node| node.reference.clone())
+            })
+            .and_then(|reference| crate::workspace_context::object_scope(&reference))
+    }
+
     fn actual_name(&self) -> String {
         if let Some(name) = self.field_detail.borrow().as_ref() {
             return name.clone();
+        }
+        if let Some(trigger) = self.trigger_reference() {
+            return trigger.name;
         }
         self.object.borrow().as_ref().map_or_else(
             || self.title.text().to_string(),
@@ -1087,6 +1121,9 @@ impl Inspector {
     ) {
         if self.field_detail.borrow().is_some() {
             return (None, None);
+        }
+        if let Some(trigger) = self.trigger_reference() {
+            return resolve(Some(&trigger), None);
         }
         resolve(
             self.object.borrow().as_ref().map(|node| &node.reference),
@@ -1568,6 +1605,11 @@ impl Inspector {
     fn load_pane(self: &Rc<Self>, node: &NodeView, token: LoadToken, pane: TablePage) {
         if !self.visible.get() {
             self.deferred.set(true);
+            eprintln!(
+                "[inspector] 面板隐藏，延迟读取 {}：{}",
+                pane.name(),
+                node.path_label()
+            );
             self.ddl.clear();
             self.render_table_info();
             self.render_fields(node);
@@ -1859,6 +1901,7 @@ impl Inspector {
 
     fn close_trigger_ddl(&self) {
         if self.table_stack.visible_child_name().as_deref() == Some("trigger-ddl") {
+            self.info_more.popdown();
             self.trigger_ddl.clear();
             self.trigger_heading.set_text("");
             self.table_stack.set_visible_child_name("info");
@@ -1907,6 +1950,7 @@ impl Inspector {
         {
             return;
         }
+        self.info_more.popdown();
         self.trigger_heading.set_text(&trigger.path_label());
         self.table_stack.set_visible_child_name("trigger-ddl");
         self.trigger_ddl
@@ -2337,28 +2381,17 @@ impl Inspector {
                 }
                 match result {
                     Ok(columns) => {
-                        if let Some(mut column) =
-                            columns.into_iter().find(|column| column.name == name)
-                        {
-                            let mut info = panel.info.borrow_mut();
-                            column.primary_key_position = info
-                                .primary_key
-                                .as_ref()
-                                .and_then(|key| key.iter().find(|(_, name)| name == &column.name))
-                                .map(|(position, _)| *position);
-                            if let Some(previous) = info.columns.as_mut().and_then(|columns| {
-                                columns.iter_mut().find(|column| column.name == name)
-                            }) {
-                                *previous = column.clone();
-                            }
-                            drop(info);
-                            panel.render_fields(&table);
-                            panel.render_column(&column);
+                        let exists = columns.iter().any(|column| column.name == name);
+                        panel.info.borrow_mut().columns = Some(columns);
+                        panel.render_fields(&table);
+                        if exists {
+                            panel.present_field_detail(&name);
                         } else {
                             panel.clear_column_display();
                             panel
                                 .field_status
                                 .set_text(l10n::t("inspector.state_column_gone_head"));
+                            panel.field_status.set_visible(true);
                         }
                     }
                     Err(error) => {
