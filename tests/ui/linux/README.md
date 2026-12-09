@@ -70,6 +70,11 @@ S25 对象分类用例使用独立的 55307 回环实例。用本地管理员在
 两位合成账号分别验证真实函数、过程和触发器原文，以及能列出过程却无法读取其定义的权限状态。
 SQLite 触发器目录用例使用 `tests/ui/linux/test_39_object_categories.py`。
 
+第四批联合回归复用 55306 专用回环实例和 `sqarvo_test` 合成账号。先在该实例加载
+[`mariadb_phase4_fixture.sql`](../../integration/mariadb_phase4_fixture.sql)。
+然后运行 `scripts/run-ui-tests-isolated.sh tests/ui/linux/phase4_mariadb_probe.py`，
+核对跨库同名表的 Inspector 预览、真实 DDL、恢复页面偏好和活动数据页状态栏的归属。
+
 可一起运行 `test_14_inspector_no_cache.py` 与 `test_15_refresh_regressions.py`。
 后者通过 SQL 编辑器执行 CREATE、RENAME、DROP，用独立 SQLite 连接只读确认提交，
 再检查重入 Objects 的列表与请求次数。SQLite 场景从连接行建立 SQL 标签，再选回
