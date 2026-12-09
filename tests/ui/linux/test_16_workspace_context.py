@@ -68,7 +68,7 @@ def test_navigation_target_and_clear_selection(ui_instance):
     object_tree.ctx_menu.delete_connection, object_tree.hint,
     objects_page.table, objects_page.filter, objects_page.table.row, objects_page.empty,
     objects_page.table.row.menu, objects_page.table.row.menu.open,
-    inspector.connection, tabs.strip.tab.table, object_tree.tree.row.object,
+    inspector.connection, status_bar.row2.sql, tabs.strip.tab.table, object_tree.tree.row.object,
     object_tree.ctx_menu.open, object_tree.ctx_menu.edit_connection.confirm.
     """
     inst = ui_instance("workspace_context")
@@ -139,10 +139,13 @@ def test_navigation_target_and_clear_selection(ui_instance):
         first = ops.open_sql_page(frame)
         query_owner(first, "A")
         title_a = A.nm(frame)
+        summary_a = A.wait_until(
+            lambda: ops.sql_summary(frame), 10, "连接 A 的已派发 SQL 摘要")
         select_row("Peer", "已连接")
         panel = A.find_one(frame, role_in=("grouping",), name="信息面板", timeout=10)
         A.find_one(panel, role_in=("label",), name="Peer", timeout=10)
         expect(A.nm(frame) == title_a, "选中 B 时窗口标题仍属于 A", A.nm(frame))
+        expect(ops.sql_summary(frame) == summary_a, "跨连接预览保留活动 SQL 的摘要")
         A.find_one(frame, role_in=("label",), name="目标：Peer", timeout=10)
         tables = A.find_one(frame, role_in=("button",), name="Tables")
         expect("sensitive" not in A.states(tables), "只选择连接时分类不可用")
