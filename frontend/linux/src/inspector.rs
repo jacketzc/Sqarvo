@@ -961,7 +961,8 @@ impl Inspector {
                 return;
             };
             let model = gio::Menu::new();
-            if panel.can_refresh() {
+            let can_refresh = panel.can_refresh();
+            if can_refresh {
                 model.append(
                     Some(l10n::t("inspector.refresh")),
                     Some("inspector.refresh"),
@@ -995,6 +996,11 @@ impl Inspector {
             }
             let menu = gtk::PopoverMenu::from_model(Some(&model));
             menu.update_property(&[gtk::accessible::Property::Label(l10n::t("inspector.more"))]);
+            if !can_refresh {
+                menu.update_property(&[gtk::accessible::Property::Description(l10n::t(
+                    "inspector.no_target",
+                ))]);
+            }
             menu.connect_map(crate::context_menu::label_native_menu_items);
             button.set_popover(Some(&menu));
         });
