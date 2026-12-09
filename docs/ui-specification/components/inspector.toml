@@ -43,8 +43,9 @@ result = "停止面板主动元数据请求，重新显示时读取最新目标"
 source = "src/inspector.rs::set_panel_visible"
 
 [component.sync.linux]
-state = "none"
-evidence = "tests/ui/linux/test_14_inspector_no_cache.py 隔离入口未启动，待实际验收。"
+state = "done"
+spec_hash = "30e8e00417ab"
+evidence = "test_14_inspector_no_cache.py::test_phase4_hidden_inspector_uses_latest_tree_target 验证隐藏停发请求、恢复最新目标。"
 
 [[component]]
 id = "inspector.header"
@@ -61,8 +62,9 @@ impl_notes = [
 ]
 
 [component.sync.linux]
-state = "none"
-evidence = "tests/ui/linux/test_14_inspector_no_cache.py 隔离入口未启动，待实际验收。"
+state = "done"
+spec_hash = "9b00d1590833"
+evidence = "test_14_inspector_no_cache.py::test_phase4_info_detail_and_ddl_snapshot 断言固定身份、切换与内容语义容器；test_14_inspector_no_cache.py::test_table_info_pages_retry_and_refresh 断言刷新入口。"
 
 [[component]]
 id = "inspector.empty"
@@ -86,8 +88,8 @@ source = "src/inspector.rs:611、src/ui.rs:2152"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "33fc2281fe42"
-evidence = "§6 没有选中对象；§5 空态与选中态共用外壳（inspector.rs::show_empty）"
+spec_hash = "24b0be8588af"
+evidence = "test_14_inspector_no_cache.py::test_table_info_pages_retry_and_refresh 清除选择后的空态外壳与菜单关闭。"
 
 [[component]]
 id = "inspector.connection"
@@ -102,8 +104,9 @@ impl_notes = [
 ]
 
 [component.sync.linux]
-state = "none"
-evidence = "tests/ui/linux/test_16_workspace_context.py 隔离入口未启动，待实际验收。"
+state = "done"
+spec_hash = "63edee40806f"
+evidence = "test_14_inspector_no_cache.py::test_phase4_restore_recovers_transaction_hint_for_displayed_scope 验证连接会话和身份归属。"
 
 [[component]]
 id = "inspector.field"
@@ -139,8 +142,9 @@ impl_notes = [
 ]
 
 [component.sync.linux]
-state = "none"
-evidence = "tests/ui/linux/test_15_refresh_regressions.py 隔离入口未启动，待实际验收。"
+state = "done"
+spec_hash = "eac632fde84e"
+evidence = "test_15_refresh_regressions.py::test_query_catalog_tracks_rebind_and_disconnect 验证库绑定、断连和重连。"
 
 [[component]]
 id = "inspector.object"
@@ -155,8 +159,9 @@ impl_notes = [
 ]
 
 [component.sync.linux]
-state = "none"
-evidence = "tests/ui/linux/test_14_inspector_no_cache.py 隔离入口未启动，待实际验收。"
+state = "done"
+spec_hash = "e4bae5361823"
+evidence = "test_14_inspector_no_cache.py::test_phase4_info_detail_and_ddl_snapshot 断言表的名称、类型、路径及语义容器。"
 
 [[component]]
 id = "inspector.pane_switch"
@@ -172,8 +177,9 @@ impl_notes = [
 ]
 
 [component.sync.linux]
-state = "none"
-evidence = "tests/ui/linux/test_14_inspector_no_cache.py 隔离入口未启动，待实际验收。"
+state = "done"
+spec_hash = "bda5b48548d4"
+evidence = "test_14_inspector_no_cache.py::test_phase4_info_detail_and_ddl_snapshot 验证默认信息，切换 DDL，字段下钻时隐藏切换区。"
 
 [[component]]
 id = "inspector.pane_switch.ddl"
@@ -194,8 +200,9 @@ result = "按需读取当前对象 DDL 并在独立滚动内容区展示"
 source = "src/inspector.rs::set_pane"
 
 [component.sync.linux]
-state = "none"
-evidence = "tests/ui/linux/test_14_inspector_no_cache.py 隔离入口未启动，待实际验收。"
+state = "done"
+spec_hash = "e854aacba548"
+evidence = "test_14_inspector_no_cache.py::test_phase4_info_detail_and_ddl_snapshot 断言 SQLite 正文源和按需展示。"
 
 [[component]]
 id = "inspector.pane_switch.info"
@@ -216,8 +223,9 @@ result = "显示信息页，按当前目标读取元数据"
 source = "src/inspector.rs::set_pane"
 
 [component.sync.linux]
-state = "none"
-evidence = "tests/ui/linux/test_14_inspector_no_cache.py 隔离入口未启动，待实际验收。"
+state = "done"
+spec_hash = "dcd5acff68b7"
+evidence = "test_14_inspector_no_cache.py::test_phase4_preview_restore_and_more 验证预览默认信息与恢复默认对象的记忆页。"
 
 [[component]]
 id = "inspector.object.info"
@@ -233,8 +241,9 @@ impl_notes = [
 ]
 
 [component.sync.linux]
-state = "none"
-evidence = "tests/ui/linux/test_14_inspector_no_cache.py 隔离入口未启动，待实际验收。"
+state = "done"
+spec_hash = "b17c65e1e64c"
+evidence = "test_14_inspector_no_cache.py::test_phase4_info_detail_and_ddl_snapshot 和 test_14_inspector_no_cache.py::test_phase4_preview_restore_and_more 断言信息分组显示、下钻、折叠。"
 
 [[component]]
 id = "inspector.object.info.children"
@@ -250,8 +259,9 @@ impl_notes = [
 ]
 
 [component.sync.linux]
-state = "none"
-evidence = "tests/ui/linux/test_14_inspector_no_cache.py 隔离入口未启动，待实际验收。"
+state = "done"
+spec_hash = "a3b662c63334"
+evidence = "test_14_inspector_no_cache.py::test_table_info_pages_retry_and_refresh 断言真实页读回、失败保留、重试及过期结果丢弃。"
 
 [[component]]
 id = "inspector.object.info.children.trigger_picker"
@@ -356,8 +366,9 @@ result = "仅重读面板，显示读取状态或错误。保留独立的失败�
 source = "src/inspector.rs::force_reload"
 
 [component.sync.linux]
-state = "none"
-evidence = "tests/ui/linux/test_14_inspector_no_cache.py 隔离入口未启动，待实际验收。"
+state = "done"
+spec_hash = "3a23ba9be131"
+evidence = "test_14_inspector_no_cache.py::test_table_info_pages_retry_and_refresh 断言仅派发 GetColumns、GetPrimaryKey、ListNodes；隐藏恢复用例核对只读取当前 DDL。"
 
 [[component]]
 id = "inspector.object.info.more"
@@ -379,8 +390,9 @@ result = "展开针对当前实际页面的菜单，切换对象关闭旧菜单"
 source = "src/inspector.rs::attach_actions"
 
 [component.sync.linux]
-state = "none"
-evidence = "tests/ui/linux/test_14_inspector_no_cache.py 隔离入口未启动，待实际验收。"
+state = "done"
+spec_hash = "533185bc047a"
+evidence = "test_14_inspector_no_cache.py::test_phase4_preview_restore_and_more 断言菜单语义、展开折叠、精确复制和导航定位；test_14_inspector_no_cache.py::test_table_info_pages_retry_and_refresh 断言目标失效时关闭。"
 
 [[component]]
 id = "inspector.object.info.trigger_ddl"
@@ -478,8 +490,9 @@ impl_notes = [
 ]
 
 [component.sync.linux]
-state = "none"
-evidence = "tests/ui/linux/test_14_inspector_no_cache.py 隔离入口未启动，待实际验收。"
+state = "done"
+spec_hash = "d54fd341fd3b"
+evidence = "test_14_inspector_no_cache.py::test_phase4_info_detail_and_ddl_snapshot 验证字段快照，test_phase4_field_refresh_replaces_parent_snapshot 验证删除后的父页更新。"
 
 [[component]]
 id = "inspector.object.info.columns.row"
@@ -500,8 +513,9 @@ result = "复用当前字段快照进入字段详情，不重复 GetColumns"
 source = "src/inspector.rs::open_field_detail"
 
 [component.sync.linux]
-state = "none"
-evidence = "tests/ui/linux/test_14_inspector_no_cache.py 隔离入口未启动，待实际验收。"
+state = "done"
+spec_hash = "dbfc25973473"
+evidence = "test_14_inspector_no_cache.py::test_phase4_info_detail_and_ddl_snapshot 字段下钻和返回均无额外请求。"
 
 [[component]]
 id = "inspector.object.info.pk"
@@ -531,8 +545,9 @@ impl_notes = [
 ]
 
 [component.sync.linux]
-state = "none"
-evidence = "tests/ui/linux/test_14_inspector_no_cache.py 隔离入口未启动，待实际验收。"
+state = "done"
+spec_hash = "d12e1f688f48"
+evidence = "test_14_inspector_no_cache.py::test_phase4_info_detail_and_ddl_snapshot 验证原文与 SQLite 独立读取一致，只读复制。"
 
 [[component]]
 id = "inspector.object.ddl.warning"
@@ -575,8 +590,9 @@ impl_notes = [
 ]
 
 [component.sync.linux]
-state = "none"
-evidence = "tests/ui/linux/test_14_inspector_no_cache.py 隔离入口未启动，待实际验收。"
+state = "done"
+spec_hash = "76121aff9d5b"
+evidence = "test_14_inspector_no_cache.py::test_phase4_info_detail_and_ddl_snapshot 和 test_phase4_field_refresh_replaces_parent_snapshot 验证详情来源、返回、删除失效。"
 
 [[component]]
 id = "inspector.state"
@@ -590,8 +606,9 @@ impl_notes = [
 ]
 
 [component.sync.linux]
-state = "none"
-evidence = "tests/ui/linux/test_14_inspector_no_cache.py 隔离入口未启动，待实际验收。"
+state = "done"
+spec_hash = "28195f2e0c3a"
+evidence = "test_14_inspector_no_cache.py::test_disconnect_clears_display_and_invalidates_requests 验证断连及在途响应丢弃。"
 
 [[component]]
 id = "inspector.txn_hint"
@@ -616,8 +633,8 @@ source = "src/inspector.rs:847、src/ui.rs:1832"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "c3e589348227"
-evidence = "§6 跨标签事务提示；inspector.rs::set_txn_hint"
+spec_hash = "719aae14924f"
+evidence = "test_14_inspector_no_cache.py::test_phase4_restore_recovers_transaction_hint_for_displayed_scope 验证不同连接预览及恢复原对象的后台事务提示。"
 
 [[component]]
 id = "inspector.object.info.status"
@@ -631,8 +648,9 @@ impl_notes = [
 ]
 
 [component.sync.linux]
-state = "none"
-evidence = "tests/ui/linux/test_14_inspector_no_cache.py 隔离入口未启动，待实际验收。"
+state = "done"
+spec_hash = "8b44afb6f2c3"
+evidence = "test_14_inspector_no_cache.py::test_table_info_pages_retry_and_refresh 断言索引读取错误、部分内容保留与重试。"
 
 [[component]]
 id = "inspector.header.restore"
@@ -653,8 +671,9 @@ result = "恢复活动标签默认对象与该标签记忆的子页，保留树�
 source = "src/ui.rs"
 
 [component.sync.linux]
-state = "none"
-evidence = "tests/ui/linux/test_14_inspector_no_cache.py 隔离入口未启动，待实际验收。"
+state = "done"
+spec_hash = "4dd2b18367d4"
+evidence = "test_14_inspector_no_cache.py::test_phase4_preview_restore_and_more 断言恢复对象及页偏好、树选中与活动工作区。"
 
 [[component]]
 id = "inspector.column.back"
@@ -675,8 +694,9 @@ result = "返回父对象信息页，复用已读取数据"
 source = "src/inspector.rs::finish_field_detail"
 
 [component.sync.linux]
-state = "none"
-evidence = "tests/ui/linux/test_14_inspector_no_cache.py 隔离入口未启动，待实际验收。"
+state = "done"
+spec_hash = "02c3fe27eec3"
+evidence = "test_14_inspector_no_cache.py::test_phase4_info_detail_and_ddl_snapshot 和字段删除后返回用例断言字段快照复用和已删字段清理。"
 
 [[component]]
 id = "inspector.object.ddl.copy"
@@ -697,8 +717,9 @@ result = "只复制当前正文，不读取数据库"
 source = "src/ddl.rs::snapshot"
 
 [component.sync.linux]
-state = "none"
-evidence = "tests/ui/linux/test_14_inspector_no_cache.py 隔离入口未启动，待实际验收。"
+state = "done"
+spec_hash = "a7430282a805"
+evidence = "test_14_inspector_no_cache.py::test_phase4_info_detail_and_ddl_snapshot 断言真实剪贴板与原文完全一致且零 RPC。"
 
 [[component]]
 id = "inspector.object.ddl.enlarge"
@@ -719,8 +740,9 @@ result = "打开只读快照；操作不创建会话、发请求或改变中央�
 source = "src/ddl.rs::open_snapshot"
 
 [component.sync.linux]
-state = "none"
-evidence = "tests/ui/linux/test_14_inspector_no_cache.py 隔离入口未启动，待实际验收。"
+state = "done"
+spec_hash = "df6990286d4a"
+evidence = "test_14_inspector_no_cache.py::test_phase4_info_detail_and_ddl_snapshot 验证独立窗口、只读和零额外 RPC。"
 
 [[component]]
 id = "inspector.object.ddl.snapshot"
@@ -736,5 +758,6 @@ impl_notes = [
 ]
 
 [component.sync.linux]
-state = "none"
-evidence = "tests/ui/linux/test_14_inspector_no_cache.py 隔离入口未启动，待实际验收。"
+state = "done"
+spec_hash = "8a3f78744315"
+evidence = "test_14_inspector_no_cache.py::test_phase4_info_detail_and_ddl_snapshot 验证切换工作区后旧快照正文不变。"
