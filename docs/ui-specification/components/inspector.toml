@@ -65,7 +65,7 @@ impl_notes = [
 
 [component.sync.linux]
 state = "done"
-spec_hash = "8c092ae997a8"
+spec_hash = "5eb22c85143d"
 evidence = "test_14_inspector_no_cache.py::test_phase4_info_detail_and_ddl_snapshot 断言固定身份、切换与内容语义容器；test_14_inspector_no_cache.py::test_table_info_pages_retry_and_refresh 断言刷新入口。"
 
 [[component]]
@@ -108,7 +108,7 @@ impl_notes = [
 
 [component.sync.linux]
 state = "done"
-spec_hash = "63edee40806f"
+spec_hash = "bf1798965029"
 evidence = "test_14_inspector_no_cache.py::test_phase4_restore_recovers_transaction_hint_for_displayed_scope 验证连接会话和身份归属。"
 
 [[component]]
@@ -130,7 +130,7 @@ impl_notes = [
 
 [component.sync.linux]
 state = "done"
-spec_hash = "70dff3a87b93"
+spec_hash = "a9c9eee6d1da"
 evidence = "§5 拿不到的字段不出现；inspector.rs::fill_facts"
 
 [[component]]
@@ -148,8 +148,8 @@ impl_notes = [
 
 [component.sync.linux]
 state = "done"
-spec_hash = "eac632fde84e"
-evidence = "test_15_refresh_regressions.py::test_query_catalog_tracks_rebind_and_disconnect 验证库绑定、断连和重连。"
+spec_hash = "25608d0f01cd"
+evidence = "test_15_refresh_regressions.py::test_catalog_overview_shows_loaded_counts 验证展开后可读到已知计数；test_query_catalog_tracks_rebind_and_disconnect 验证未知计数、重绑回滚、断连和重连。"
 
 [[component]]
 id = "inspector.object"
@@ -186,7 +186,7 @@ impl_notes = [
 
 [component.sync.linux]
 state = "done"
-spec_hash = "3592149d6c4b"
+spec_hash = "67bb93470dbe"
 evidence = "test_14_inspector_no_cache.py::test_phase4_info_detail_and_ddl_snapshot 验证默认信息，切换 DDL，字段下钻时隐藏切换区。"
 
 [[component]]
@@ -254,7 +254,7 @@ impl_notes = [
 
 [component.sync.linux]
 state = "done"
-spec_hash = "c40a4170c0c7"
+spec_hash = "72f7906bba91"
 evidence = "test_14_inspector_no_cache.py::test_phase4_info_detail_and_ddl_snapshot 和 test_14_inspector_no_cache.py::test_phase4_preview_restore_and_more 断言信息分组显示、下钻、折叠。"
 
 [[component]]
@@ -431,7 +431,7 @@ source = "src/ddl.rs::DdlPanel::show_trigger"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "04cf7f197907"
+spec_hash = "32f1fea1529f"
 evidence = "隔离用例 test_14_inspector_no_cache.py 验证复用只读面板中的真实触发器原文、复制、隔离及重试。"
 
 [[component]]
@@ -454,7 +454,7 @@ source = "src/ddl.rs::DdlPanel::build"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "be191c3ea065"
+spec_hash = "ad9787f7afe9"
 evidence = "tests/ui/linux/test_14_inspector_no_cache.py::test_trigger_ddl_view_copy_and_object_isolation"
 
 [[component]]
@@ -540,7 +540,7 @@ source = "src/inspector.rs::open_field_detail"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "ff4105403f78"
+spec_hash = "d4d752f4430f"
 evidence = "test_14_inspector_no_cache.py::test_phase4_info_detail_and_ddl_snapshot 字段下钻和返回均无额外请求。"
 
 [[component]]
@@ -575,7 +575,7 @@ impl_notes = [
 
 [component.sync.linux]
 state = "done"
-spec_hash = "dfafafd22148"
+spec_hash = "9d4dba8d1a0c"
 evidence = "test_14_inspector_no_cache.py::test_phase4_info_detail_and_ddl_snapshot 验证原文与 SQLite 独立读取一致，只读复制。"
 
 [[component]]
@@ -621,7 +621,7 @@ impl_notes = [
 
 [component.sync.linux]
 state = "done"
-spec_hash = "76121aff9d5b"
+spec_hash = "26d9784e1415"
 evidence = "test_14_inspector_no_cache.py::test_phase4_info_detail_and_ddl_snapshot 和 test_phase4_field_refresh_replaces_parent_snapshot 验证详情来源、返回、删除失效。"
 
 [[component]]
@@ -727,7 +727,7 @@ source = "src/inspector.rs::finish_field_detail"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "f33bd9650c21"
+spec_hash = "0d0540657d36"
 evidence = "test_14_inspector_no_cache.py::test_phase4_info_detail_and_ddl_snapshot 和字段删除后返回用例断言字段快照复用和已删字段清理。"
 
 [[component]]
@@ -752,7 +752,7 @@ source = "src/ddl.rs::snapshot"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "ef44acd302ba"
+spec_hash = "5591a21d5e33"
 evidence = "test_14_inspector_no_cache.py::test_phase4_info_detail_and_ddl_snapshot 断言真实剪贴板与原文完全一致且零 RPC。"
 
 [[component]]
@@ -777,7 +777,7 @@ source = "src/ddl.rs::open_snapshot"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "9ef9266439fc"
+spec_hash = "6224dccab355"
 evidence = "test_14_inspector_no_cache.py::test_phase4_info_detail_and_ddl_snapshot 验证独立窗口、只读和零额外 RPC。"
 
 [[component]]

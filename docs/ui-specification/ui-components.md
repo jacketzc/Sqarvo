@@ -1314,7 +1314,7 @@ kind `container` · status `active` · parent `inspector`
 
 - 样式：槽位 `inspector`
 - 原生控件：gtk:GtkExpander
-- 同步：Linux done（test_15_refresh_regressions.py::test_query_catalog_tracks_rebind_and_disconnect 验证库绑定、断连和重连。）
+- 同步：Linux done（test_15_refresh_regressions.py::test_catalog_overview_shows_loaded_counts 验证展开后可读到已知计数；test_query_catalog_tracks_rebind_and_disconnect 验证未知计数、重绑回滚、断连和重连。）
 - 实现备注：库名只在对象身份区显示。存在已知计数时显示默认折叠的「对象概况」分组，双列属性中的计数与树的已展开分组一致，标明分页或部分读取。未知数量省略，已成功读取的零数量保留；刷新复用已加载分组，不扫描全库。
 
 ### `inspector.object` 表与视图信息

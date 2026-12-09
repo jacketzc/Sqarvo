@@ -899,7 +899,7 @@ def test_closing_background_data_tab_clears_only_its_rows(ui_instance):
     frame = inst.frame()
     panel = _inspector(frame)
     A.wait_until(lambda: "3 行" in _status_texts(panel), 20, "A 的数据页已加载")
-    A.mouse_click(A.find_one(ops.find_row(frame, "Tables", timeout=15), role_in=("label",), name="Tables"))
+    _browse_tables(frame)
     _wait_list_loaded(inst)
     grid = _objects_grid(frame)
     A.mouse_click(A.find_one(grid, role_in=("label",), name="widgets", timeout=15))
