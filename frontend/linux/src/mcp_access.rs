@@ -5,6 +5,7 @@ use std::rc::{Rc, Weak};
 use std::time::Duration;
 
 use adw::prelude::*;
+use directories::ProjectDirs;
 use gtk::{gio, glib};
 
 use crate::backend::mcp_access::{Policy, PolicyReply, PolicyRequest};
@@ -51,6 +52,8 @@ pub struct McpAccess {
     read_only: gio::SimpleAction,
     policy: Cell<Option<Policy>>,
     busy: Cell<bool>,
+    policy_monitor: RefCell<Option<gio::FileMonitor>>,
+    refresh_pending: Cell<bool>,
     generation: Cell<u64>,
     failure: Cell<Option<&'static str>>,
     qa_response: Cell<Option<&'static str>>,
@@ -72,6 +75,8 @@ impl McpAccess {
             read_only: gio::SimpleAction::new_stateful(READ_ONLY, None, &true.to_variant()),
             policy: Cell::new(None),
             busy: Cell::new(false),
+            policy_monitor: RefCell::new(None),
+            refresh_pending: Cell::new(false),
             generation: Cell::new(0),
             failure: Cell::new(None),
             qa_response: Cell::new(None),
@@ -131,12 +136,17 @@ impl McpAccess {
 
     pub fn connect(self: &Rc<Self>, worker: &Rc<WorkerHandle>) {
         self.worker.replace(Rc::downgrade(worker));
+        self.watch_policy_changes();
         self.refresh();
     }
 
     pub fn disconnect(&self) {
         self.generation.set(self.generation.get().wrapping_add(1));
         self.worker.replace(Weak::new());
+        if let Some(monitor) = self.policy_monitor.take() {
+            monitor.cancel();
+        }
+        self.refresh_pending.set(false);
         self.policy.set(None);
         self.busy.set(false);
         self.failure.set(None);
@@ -144,6 +154,40 @@ impl McpAccess {
             dialog.force_close();
         }
         self.render();
+    }
+
+    /// The companion and CLI replace this file atomically. Observe its directory
+    /// so the subscription survives renames; the notification only invalidates
+    /// the last gRPC read, and GTK never parses or trusts the file contents.
+    fn watch_policy_changes(self: &Rc<Self>) {
+        let Some(paths) = ProjectDirs::from("io", "sqarvo", "Sqarvo") else {
+            return;
+        };
+        let dir = gio::File::for_path(paths.config_dir());
+        let target = dir.child("connections.json");
+        let Ok(monitor) =
+            dir.monitor_directory(gio::FileMonitorFlags::WATCH_MOVES, gio::Cancellable::NONE)
+        else {
+            eprintln!("[mcp] 无法订阅共享档案变更");
+            return;
+        };
+        let weak = Rc::downgrade(self);
+        let generation = self.generation.get();
+        monitor.connect_changed(move |_, path, other, _| {
+            if (path.equal(&target) || other.is_some_and(|path| path.equal(&target)))
+                && let Some(controller) = weak.upgrade()
+                && controller.generation.get() == generation
+            {
+                if controller.busy.get() {
+                    controller.refresh_pending.set(true);
+                } else {
+                    controller.refresh();
+                }
+            }
+        });
+        if let Some(previous) = self.policy_monitor.replace(Some(monitor)) {
+            previous.cancel();
+        }
     }
 
     pub fn refresh(self: &Rc<Self>) {
@@ -199,13 +243,22 @@ impl McpAccess {
         self.generation.get()
     }
 
-    fn finish(&self, generation: u64, policy: Option<Policy>, error: &'static str) -> bool {
+    fn finish(
+        self: &Rc<Self>,
+        generation: u64,
+        policy: Option<Policy>,
+        error: &'static str,
+    ) -> bool {
         if generation != self.generation.get() {
             return false;
         }
         self.policy.set(policy);
         self.failure.set(policy.is_none().then_some(error));
         self.busy.set(false);
+        if self.refresh_pending.replace(false) {
+            self.refresh();
+            return false;
+        }
         self.render();
         true
     }

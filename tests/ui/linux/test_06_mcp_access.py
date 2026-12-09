@@ -147,7 +147,7 @@ def test_mcp_read_only_confirmation(app_with_profile):
     ("on", DISABLED, READABLE),
     ("off", READABLE, DISABLED),
 ])
-def test_external_mcp_policy_refresh_on_menu_open(app_with_profile, direction, before, after):
+def test_external_mcp_policy_refreshes_without_opening_menu(app_with_profile, direction, before, after):
     """注册表组件: workspace.status.mcp_indicator, workspace.manage.menu.mcp_access。"""
     backend = os.environ.get("SQARVO_BACKEND_BIN")
     configured = os.environ.get("SQARVO_MCP_BIN")
@@ -170,23 +170,32 @@ def test_external_mcp_policy_refresh_on_menu_open(app_with_profile, direction, b
                             timeout=10)
     expect(f"enabled={str(direction == 'on').lower()}" in result.stdout, "CLI 提交策略",
            result.stdout)
-    policy_status(frame, before)
-    menu = A.find_one(frame, role_in=("toggle button",), name="主菜单（文件 / 视图 / MCP / 帮助）")
-    A.click(menu)
     policy_status(frame, after)
 
 
-def test_malformed_profile_store_shows_error_without_reset():
-    """注册表组件: object_tree.tree, workspace.status.mcp_indicator。"""
+@pytest.mark.parametrize("navigation_hidden", [False, True])
+def test_malformed_profile_store_shows_error_without_reset(navigation_hidden):
+    """startup.workspace, object_tree.tree, workspace.status.mcp_indicator."""
     inst = UiInstance("broken_profiles")
     try:
         document = inst.home / "config" / "sqarvo" / "connections.json"
         document.parent.mkdir()
         document.write_text("{broken document", encoding="utf-8")
+        if navigation_hidden:
+            layout = document.parent / "Sqarvo" / "window.json"
+            layout.parent.mkdir()
+            layout.write_text(json.dumps({"version": 2, "sidebar_shown": False}), encoding="utf-8")
         inst.start()
         frame = inst.frame()
         with step("stored_profiles_unavailable"):
-            A.find_one(frame, role_in=("label",), name_contains="无法加载共享连接档案", timeout=15)
+            if navigation_hidden:
+                notice = A.wait_dialog(inst.app, "无法加载共享连接档案", timeout=15)
+                expect(not any("showing" in A.states(group) for group in
+                               A.query(frame, role_in=("grouping",), name="导航")),
+                       "档案读取失败没有擅自展开导航")
+                respond(notice, "知道了")
+            else:
+                A.find_one(frame, role_in=("label",), name_contains="无法加载共享连接档案", timeout=15)
             policy_status(frame, "MCP · 不可用")
             expect(not ops.find_row(frame, "uitest.db"), "档案不可读时对象树保持空", ops.tree_rows(frame))
             expect(document.read_text(encoding="utf-8") == "{broken document",

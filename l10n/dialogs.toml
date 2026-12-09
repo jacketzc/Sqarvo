@@ -1197,6 +1197,12 @@ en = "Invalid shared connection profile response"
 status = "done"
 
 [[entry]]
+key = "dialogs.profile_load_failed_title"
+zh = "无法加载共享连接档案"
+en = "Could Not Load Shared Connection Profiles"
+status = "done"
+
+[[entry]]
 key = "dialogs.profile_load_failed"
 zh = "无法加载共享连接档案：{error}"
 en = "Could not load shared connection profiles: {error}"

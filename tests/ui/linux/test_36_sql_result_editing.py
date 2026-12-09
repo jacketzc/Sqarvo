@@ -216,7 +216,7 @@ def _read_name(inst, id=1):
 
 
 def test_apply_with_fetch_in_flight_after_rejected_stop(ui_instance):
-    """data_page.query_edit, tabs.query.results.more, status_bar.row1.ops.apply."""
+    """data_page.query_edit, tabs.query.results.more, status_bar.row1.ops.apply, shell.window."""
     inst, frame, _, grid = _staged_stream(ui_instance, "s23_apply_fetch")
     writes = _writes(inst)
     before = len(_rpc(inst))
@@ -233,12 +233,24 @@ def test_apply_with_fetch_in_flight_after_rejected_stop(ui_instance):
             A.wait_until(lambda: "FetchBatch" in _rpc(inst)[before:], 8, "FetchBatch 在途")
             _confirm_apply(inst, frame, accept=True)
             expect(_writes(inst) == writes, "在途请求尚无释放回执，不能写入")
+            active_sql = ops.sql_summary(frame)
+            expect(bool(active_sql), "本标签保留实际派发的 SQL")
+            A.press_keys("Control_L", "Shift_L", "w")
+            notice = A.wait_dialog(inst.app, "正在确认游标释放或写入结果", timeout=8)
+            expect(inst.proc.poll() is None and _writes(inst) == writes,
+                   "查询提交保护在释放回执前阻止关窗及写入")
+            A.click(A.find_one(notice, role_in=("button",), name="知道了"))
+            expect(ops.sql_summary(frame) == active_sql, "关窗等待提示不覆盖派发快照")
         A.wait_until(lambda: _read_name(inst) == ("s23-applied",), 15, "独立 SQLite 回读已落库修改")
         after = _rpc(inst)[before:]
         expect(after.count("FetchBatch") == 1 and "Close" in after, "停止后无后续 FetchBatch", after)
         expected_write = next(method for method in after if method in ("SubmitTableChanges", "ApplyRowChanges"))
         expect(after.index("Close") < after.index(expected_write), "关闭回执后才发 DML", after)
         expect(_writes(inst) == writes + 1, "单次真实写入")
+        A.press_keys("Control_L", "Shift_L", "w")
+        guard = A.wait_dialog(inst.app, "有未提交的更改", timeout=12)
+        A.click(A.find_one(guard, role_in=("button",), name="取消"))
+        A.wait_gone(lambda: A.find_dialog(inst.app, "有未提交的更改"), 8, "回执落定后恢复常规关窗保护")
 
 
 @pytest.mark.parametrize("fault", ["fail", "lost"])

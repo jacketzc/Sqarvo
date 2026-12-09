@@ -10,7 +10,7 @@ import adapter as A
 import ops
 from ops import expect, step
 from test_10_layout import _backend_pidfd
-from test_15_refresh_regressions import _browse_tables, _rpc_counts
+from test_15_refresh_regressions import _browse_tables, _objects_page, _rpc_counts
 
 
 def tab_rpc_counts(inst):
@@ -166,6 +166,49 @@ def test_batch_cancel_stops_at_dirty_instance(ui_instance):
            "取消保留当前及后续目标")
     expect_active(frame, third)
     expect(A.text_value(editor).startswith("SELECT 55;"), "批量取消保留 SQL")
+
+
+def test_batch_close_switch_invalidates_sql_before_release_receipt(ui_instance):
+    """tabs.strip.menu, tabs.strip.tab.close, status_bar.row2.sql. G17.12/G17.16."""
+    from test_28_sql_workspace_layout import _paused_backend
+    from test_47_global_status import QUERY, open_summary
+
+    inst = ui_instance("batch_status_guard").start(autoconnect=True)
+    frame = inst.wait_autoconnected()
+    first_page = ops.open_sql_page(frame)
+    A.wait_enabled(A.find_one(first_page, role_in=("button",), name="执行全文"), 15)
+    active_page = ops.open_sql_page(frame)
+    sql = "SELECT 'batch-status-snapshot';"
+    ops.write_sql(active_page, sql)
+    ops.execute_sql(active_page)
+    A.find_one(active_page, role_in=("table cell",), name="batch-status-snapshot", timeout=15)
+    first, active = ops.query_tab_names(frame)
+
+    with step("wait_for_first_release_and_switch_away_from_open_sql"):
+        with _paused_backend(inst):
+            A.mouse_click(tab(frame, active), button=3, horizontal_fraction=0.3)
+            menu = A.wait_until(lambda: next((widget for widget in A.walk(frame)
+                                             if "tab.close-all" in A.action_names(widget)), None),
+                                8, "原生标签右键菜单")
+            A.window_action(menu, "tab.close-all")
+            A.wait_until(lambda: "标签 tab-q1 已移除" in inst.log_text(), 8,
+                         "首个标签已摘页并等待会话释放")
+            _, actual = open_summary(frame, QUERY)
+            expect(actual == sql, "切换前弹层属于仍活动的标签")
+            A.window_action(frame, "win.tab-1")
+            A.wait_gone(lambda: A.query(frame, role_in=("grouping",), name=QUERY), 8,
+                        "释放回执到达前已关闭旧弹层")
+            expect(not ops.sql_summary(frame), "Objects 页无法重新打开旧标签的 SQL")
+            expect("标签 tab-q1 的会话已释放" not in inst.log_text(),
+                   "摘要失效早于会话释放回执")
+            expect(first not in ops.query_tab_names(frame) and active in ops.query_tab_names(frame),
+                   "后续有草稿的标签尚未处理")
+        cancel_close(inst)
+        expect("showing" in A.states(_objects_page(frame)), "批次取消保留 Objects 为活动工作区")
+        expect(active in ops.query_tab_names(frame), "取消批量关闭保留未保存的查询")
+        A.window_action(frame, "win.tab-2")
+        A.wait_until(lambda: any("batch-status-snapshot" in text for text in ops.sql_summary(frame)),
+                     8, "回到原实例恢复它自己的派发快照")
 
 
 def test_search_lists_all_tabs_and_filters_locally(ui_instance):

@@ -72,7 +72,7 @@ a11y.tab = "位于全局状态栏可用的 SQL 摘要之后"
 [[component.interaction]]
 trigger = "load"
 precondition = "启动态或已连接工作区"
-result = "使用服务确认的全局数据库访问策略显示四种权限文字。策略未能确认时显示不可用。HTTP 服务状态独立于访问策略。"
+result = "使用服务确认的全局数据库访问策略显示四种权限文字。共享档案的原生变更通知触发服务策略读回。策略未能确认时显示不可用。HTTP 服务状态独立于访问策略。"
 source = "src/shell/status_bar.rs、src/mcp_access.rs::indicator_key"
 
 [[component.interaction]]
@@ -84,7 +84,7 @@ source = "src/mcp_management.rs::install"
 [component.sync.linux]
 state = "none"
 note = "本地已核验策略读回及管理入口，集成后统一记录同步标记。"
-evidence = "test_06_mcp_access.py：权限四态、确认及取消、HTTP 停止时的权限语义、进入管理时策略与 revision 保持不变。"
+evidence = "test_06_mcp_access.py：权限四态、确认及取消、HTTP 停止时的权限语义、CLI 修改后自动读回，以及进入管理时策略与 revision 保持不变。"
 
 [[component]]
 id = "workspace.mcp_management"

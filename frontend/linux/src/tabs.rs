@@ -931,6 +931,8 @@ pub enum TabPin {
 /// 当前标签推给外壳的状态。
 #[derive(Debug, Clone)]
 pub enum TabStatus {
+    /// Invalidate the displayed SQL and time while a close batch still owns the workspace.
+    InvalidateGlobalSummary,
     /// The Objects page has no row operations.
     Objects,
     /// The table designer owns its local structure actions inside the page.
@@ -5267,6 +5269,7 @@ impl TabSet {
         self.approved_close.take();
         if selected && self.close_batch.borrow().is_some() {
             self.hold_selection_during_batch();
+            (self.context.on_status)(TabStatus::InvalidateGlobalSummary);
         }
         self.switching.set(switching);
         if self.close_batch.borrow().is_none() {

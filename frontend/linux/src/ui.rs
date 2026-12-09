@@ -788,8 +788,19 @@ pub fn activate(app: &adw::Application) {
                                 "dialogs.profile_load_failed",
                                 &[("error", failure.detail().to_owned())],
                             );
-                            if let Some(workspace) = events_state.workspace.borrow().as_ref() {
+                            if let Some(workspace) = events_state
+                                .workspace
+                                .borrow()
+                                .as_ref()
+                                .filter(|workspace| workspace.shell.sidebar().is_mapped())
+                            {
                                 workspace.tree.show_hint(&message);
+                            } else {
+                                show_message(
+                                    &events_state,
+                                    l10n::t("dialogs.profile_load_failed_title"),
+                                    failure.detail(),
+                                );
                             }
                             eprintln!("[connections] {message} [{}]", failure.code());
                         }
@@ -2512,6 +2523,9 @@ fn apply_tab_status(
     status: crate::tabs::TabStatus,
 ) {
     match &status {
+        crate::tabs::TabStatus::InvalidateGlobalSummary => {
+            shell.status().clear_summary();
+        }
         crate::tabs::TabStatus::Table(snapshot) => {
             shell.status().apply_snapshot(snapshot);
             if let Some(actions) = actions {
@@ -3134,7 +3148,12 @@ impl Workspace {
                 let actions = state.actions.borrow().clone();
                 Rc::new(move |status: crate::tabs::TabStatus| {
                     if let Some(shell) = shell_slot.borrow().as_ref() {
+                        let summary_only =
+                            matches!(status, crate::tabs::TabStatus::InvalidateGlobalSummary);
                         apply_tab_status(shell, actions.as_ref(), status);
+                        if summary_only {
+                            return;
+                        }
                         // 先应用新展示目标，再按该目标范围更新事务提示。
                         apply_pin();
                         if let Some(tabs) = tabs_slot.borrow().as_ref() {

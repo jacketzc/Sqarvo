@@ -234,8 +234,12 @@ impl StatusBar {
         self.operations.viewport.set_visible(false);
     }
 
-    fn clear_workspace_ops(&self, reason: &str) {
+    pub fn clear_summary(&self) {
         self.set_summary(None);
+    }
+
+    fn clear_workspace_ops(&self, reason: &str) {
+        self.clear_summary();
         let mut ops = crate::tabs::TabSet::empty_row_ops();
         ops.reason = Some(reason.to_owned());
         self.operations.apply_shared(OpsContext::None, &ops);
@@ -468,12 +472,16 @@ mod tests {
                     .contains(&expected_time)
             );
             let body = status.summary_content().unwrap();
-            assert!(body.observe_children().iter::<glib::Object>().any(|widget| {
-                widget
-                    .ok()
-                    .and_downcast::<gtk::Label>()
-                    .is_some_and(|label| label.text().as_str() == expected_time)
-            }));
+            assert!(
+                body.observe_children()
+                    .iter::<glib::Object>()
+                    .any(|widget| {
+                        widget
+                            .ok()
+                            .and_downcast::<gtk::Label>()
+                            .is_some_and(|label| label.text().as_str() == expected_time)
+                    })
+            );
         });
     }
 

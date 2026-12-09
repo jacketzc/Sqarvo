@@ -296,7 +296,7 @@ def test_sqlite_preview_rejects_unsafe_sql_and_keeps_draft(ui_instance):
 
 
 def test_sqlite_preview_stop_then_retry_isolated_from_ddl(ui_instance):
-    """F4 view_design.toolbar, view_design.preview_results cancel one bounded recursive query."""
+    """view_design.toolbar, view_design.preview_results, shell.window. Real preview cancellation."""
     inst, frame = sqlite_preview_fixture(ui_instance, "s30r1_preview_stop")
     before = len(_rpc(inst))
     page, editor = new_view_draft(frame, "s30r1_stop_draft", SLOW_QUERY)
@@ -316,18 +316,29 @@ def test_sqlite_preview_stop_then_retry_isolated_from_ddl(ui_instance):
         assert _rpc(inst)[before:].count("Connect") == 1
         assert_no_ddl(_rpc(inst)[before:])
 
-    with step("request_stop_before_receiving_any_backend_response"):
+    with step("window_close_waits_for_the_preview_cancellation_receipt"):
         A.set_text(editor, SLOW_QUERY)
         with _paused_backend(inst):
             results = preview(page)
             A.wait_until(lambda: _rpc(inst)[before:].count(PREVIEW_RPC) == 3, 8,
                          "预览请求已发送，测试伴生进程尚未应答")
             assert "sensitive" not in A.states(button(results, "关闭预览结果"))
-            A.click(button(page, "停止"))
+            A.press_keys("Control_L", "Shift_L", "w")
+            notice = A.wait_dialog(inst.app, "等待数据预览完成或停止后再关闭标签。")
+            assert inst.proc.poll() is None
+            assert A.text_value(editor) == SLOW_QUERY
+            A.click(button(notice, "知道了"))
+            A.wait_gone(lambda: A.find_dialog(inst.app, "等待数据预览完成或停止后再关闭标签。"),
+                        8, "关窗等待提示已经关闭")
             A.wait_until(lambda: _rpc(inst)[before:].count(CANCEL_RPC) == 2, 8,
-                         "停止请求已发送，未依赖查询结果")
+                         "关窗请求只派发一次预览停止")
         wait_visible_text(results, "已停止|已取消")
         assert _rpc(inst)[before:].count("Connect") == 1
+        A.window_action(frame, "window.close")
+        guard = A.wait_dialog(inst.app, "有未提交的更改")
+        A.click(button(guard, "取消"))
+        A.wait_gone(lambda: A.find_dialog(inst.app, "有未提交的更改"), 8, "结算后保留草稿保护")
+        assert A.text_value(editor) == SLOW_QUERY
 
 
 def test_sqlite_preview_timeout_completion_and_disconnect_keep_the_draft(ui_instance):
