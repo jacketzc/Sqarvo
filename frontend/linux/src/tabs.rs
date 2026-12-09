@@ -3855,6 +3855,7 @@ impl TabSet {
     /// 切换标签：换窗口标题与状态栏，**不**重建会话、不改树的展开状态。
     pub fn refresh_current(&self) {
         if self.close_batch.borrow().is_some() {
+            self.publish_current_summary();
             return;
         }
         let Some(tab) = self.current() else {
@@ -3918,8 +3919,12 @@ impl TabSet {
         };
         self.publish_tab_indicator(&tab);
         self.advance_close(&tab, &snapshot);
-        if self.close_batch.borrow().is_none() && self.current_id().as_deref() == Some(tab_id) {
-            (self.context.on_status)(TabStatus::Table(Box::new(snapshot.clone())));
+        if self.current_id().as_deref() == Some(tab_id) {
+            if self.close_batch.borrow().is_some() {
+                self.publish_current_summary();
+            } else {
+                (self.context.on_status)(TabStatus::Table(Box::new(snapshot.clone())));
+            }
         }
         self.publish_rows(&tab, &snapshot);
     }
@@ -5289,7 +5294,7 @@ impl TabSet {
         self.approved_close.take();
         if selected && self.close_batch.borrow().is_some() {
             self.hold_selection_during_batch();
-            self.publish_current_summary();
+            self.refresh_current();
         }
         self.switching.set(switching);
         if self.close_batch.borrow().is_none() {

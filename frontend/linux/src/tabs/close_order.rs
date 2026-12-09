@@ -29,25 +29,16 @@ impl TabSet {
         if self.activated_tab.borrow().as_ref() == Some(&id) {
             return false;
         }
-        let closing_batch = {
-            let mut batch = self.close_batch.borrow_mut();
-            if let Some(batch) = batch.as_mut() {
-                // Explicit navigation can occur while an earlier release is pending.
-                batch.active = Some(id.clone());
-                batch.active_position = self.current_position().unwrap_or(0);
-            }
-            batch.is_some()
-        };
+        if let Some(batch) = self.close_batch.borrow_mut().as_mut() {
+            // Explicit navigation can occur while an earlier release is pending.
+            batch.active = Some(id.clone());
+            batch.active_position = self.current_position().unwrap_or(0);
+        }
         self.invalidate_editor_metadata();
         self.activated_tab.replace(Some(id.clone()));
-        {
-            let mut mru = self.mru.borrow_mut();
-            mru.retain(|previous| previous != &id);
-            mru.push(id);
-        }
-        if closing_batch {
-            self.publish_current_summary();
-        }
+        let mut mru = self.mru.borrow_mut();
+        mru.retain(|previous| previous != &id);
+        mru.push(id);
         true
     }
 

@@ -187,6 +187,7 @@ def test_batch_close_switch_invalidates_sql_before_release_receipt(ui_instance):
     ops.execute_sql(active_page)
     A.find_one(active_page, role_in=("table cell",), name="batch-status-snapshot", timeout=15)
     first, active = ops.query_tab_names(frame)
+    A.wait_enabled(A.find_one(active_page, role_in=("button",), name="执行全文"), 15)
 
     with step("wait_for_first_release_and_switch_away_from_open_sql"):
         with _paused_backend(inst):
@@ -218,19 +219,35 @@ def test_batch_close_switch_invalidates_sql_before_release_receipt(ui_instance):
                    "批量关闭期间恢复查询自己的派发快照")
             expect(not A.query(status(frame), role_in=("label",), name_contains="Last Refresh:"),
                    "查询不沿用表页读取时间")
-            A.window_action(frame, "win.tab-1")
-            expect(not ops.sql_summary(frame), "再次回到 Objects 保持留白")
             expect(_rpc(inst) == before, "切换只读取已有快照，不新增 RPC")
+
+            next_sql = "SELECT 'batch-status-new-dispatch';"
+            ops.write_sql(active_page, next_sql)
+            expect(any("batch-status-snapshot" in text for text in ops.sql_summary(frame)),
+                   "编辑器草稿尚未改变已派发快照")
+            ops.execute_sql(active_page)
+            A.wait_until(lambda: _rpc(inst).count("Execute") == before.count("Execute") + 1,
+                         8, "仍在同一活动页且新 SQL 已实际派发")
+            A.wait_until(lambda: any("batch-status-new-dispatch" in text for text in ops.sql_summary(frame)),
+                         8, "批量等待期间同一活动页消费新派发快照")
+            _, actual = open_summary(frame, QUERY)
+            expect(actual == next_sql, "同一标签的弹层立即使用新派发原文")
             expect("标签 tab-q1 的会话已释放" not in inst.log_text(),
-                   "摘要失效早于会话释放回执")
+                   "新摘要出现时首个释放回执尚未到达")
+            expect(not A.query(active_page, role_in=("table cell",), name="batch-status-new-dispatch"),
+                   "派发快照先于查询结果")
+            A.window_action(frame, "win.tab-1")
+            A.wait_gone(lambda: A.query(frame, role_in=("grouping",), name=QUERY), 8,
+                        "再次切到 Objects 时关闭新 SQL 弹层")
+            expect(not ops.sql_summary(frame), "再次回到 Objects 保持留白")
             expect(first not in ops.query_tab_names(frame) and active in ops.query_tab_names(frame),
                    "后续有草稿的标签尚未处理")
         cancel_close(inst)
         expect("showing" in A.states(_objects_page(frame)), "批次取消保留 Objects 为活动工作区")
         expect(active in ops.query_tab_names(frame), "取消批量关闭保留未保存的查询")
         A.window_action(frame, "win.tab-3")
-        A.wait_until(lambda: any("batch-status-snapshot" in text for text in ops.sql_summary(frame)),
-                     8, "回到原实例恢复它自己的派发快照")
+        A.wait_until(lambda: any("batch-status-new-dispatch" in text for text in ops.sql_summary(frame)),
+                     8, "回到原实例保留新派发快照")
 
 
 def test_search_lists_all_tabs_and_filters_locally(ui_instance):
