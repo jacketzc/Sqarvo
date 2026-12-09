@@ -17,6 +17,17 @@ use crate::layout::{Gap, gap};
 use crate::proto::services::v1::ObjectRef;
 use crate::sql_editor::SqlEditor;
 
+fn inspector_editor() -> SqlEditor {
+    let editor = SqlEditor::new_ddl_panel();
+    let view = editor.view();
+    view.set_monospace(true);
+    view.remove_css_class("sqarvo-panel-text");
+    view.add_css_class("sqarvo-inspector-ddl-text");
+    view.set_left_margin(gap(Gap::Md));
+    view.set_right_margin(gap(Gap::Md));
+    editor
+}
+
 /// 按对象的会话找元数据通道（多连接下 DDL 走对象**自己**那条浏览会话）。
 pub type HubResolver = Rc<dyn Fn(&ObjectRef) -> Option<Rc<MetadataHub>>>;
 
@@ -218,18 +229,24 @@ impl DdlPanel {
     }
 
     fn build(epoch: Rc<LoadEpoch>, mode: Mode) -> Rc<Self> {
+        let plain = matches!(mode, Mode::Plain);
         let warning = gtk::Label::new(None);
         warning.set_xalign(0.0);
         warning.set_wrap(true);
         warning.set_visible(false);
-        warning.set_margin_top(gap(Gap::Sm));
-        warning.set_margin_bottom(gap(Gap::Xxs));
-        warning.set_margin_start(gap(Gap::None));
-        warning.set_margin_end(gap(Gap::Lg));
-        warning.add_css_class("caption");
+        if plain {
+            warning.set_margin_top(gap(Gap::Sm));
+            warning.set_margin_bottom(gap(Gap::Xxs));
+            warning.set_margin_end(gap(Gap::Lg));
+            warning.add_css_class("caption");
+        }
         warning.add_css_class("sqarvo-ddl-synth");
 
-        let editor = SqlEditor::new_ddl_panel();
+        let editor = if plain {
+            SqlEditor::new_ddl_panel()
+        } else {
+            inspector_editor()
+        };
 
         let spinner = gtk::Spinner::new();
         spinner.set_visible(false);
@@ -246,15 +263,21 @@ impl DdlPanel {
         stack.add_named(&state_page, Some("state"));
         stack.set_visible_child_name("state");
 
-        let root = gtk::Box::new(gtk::Orientation::Vertical, gap(Gap::None));
-        let actions = (!matches!(mode, Mode::Plain)).then(|| {
+        let root = gtk::Box::new(
+            gtk::Orientation::Vertical,
+            gap(if plain { Gap::None } else { Gap::Sm }),
+        );
+        let actions = (!plain).then(|| {
             let trigger = matches!(mode, Mode::Trigger);
             let copy = gtk::Button::with_label(l10n::t(if trigger {
                 "inspector.copy_trigger_ddl"
             } else {
                 "inspector.copy_ddl"
             }));
+            copy.add_css_class("sqarvo-inspector-command");
             let enlarge = gtk::Button::from_icon_name("view-fullscreen-symbolic");
+            enlarge.add_css_class("flat");
+            enlarge.add_css_class("sqarvo-inspector-icon");
             let enlarge_label = l10n::t("inspector.enlarge_ddl");
             enlarge.set_tooltip_text(Some(enlarge_label));
             enlarge.update_property(&[gtk::accessible::Property::Label(enlarge_label)]);
@@ -264,6 +287,8 @@ impl DdlPanel {
             root.append(&toolbar);
             let retry = trigger.then(|| {
                 let retry = gtk::Button::with_label(l10n::t("inspector.retry_trigger_ddl"));
+                retry.add_css_class("sqarvo-inspector-command");
+                retry.set_halign(gtk::Align::Start);
                 retry.set_visible(false);
                 root.append(&retry);
                 retry
@@ -616,7 +641,7 @@ impl DdlPanel {
         let copy = gtk::Button::with_label(l10n::t("inspector.copy_ddl"));
         header.pack_start(&copy);
 
-        let editor = SqlEditor::new_ddl_panel();
+        let editor = inspector_editor();
         editor.set_sql(&sql);
         copy.connect_clicked(move |button| button.clipboard().set_text(&sql));
 
@@ -625,6 +650,8 @@ impl DdlPanel {
             let label = gtk::Label::new(Some(&warning));
             label.set_xalign(0.0);
             label.set_wrap(true);
+            label.set_margin_start(gap(Gap::Md));
+            label.set_margin_end(gap(Gap::Md));
             label.add_css_class("sqarvo-ddl-synth");
             body.append(&label);
         }

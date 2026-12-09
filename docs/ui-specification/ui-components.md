@@ -1273,10 +1273,10 @@ kind `area` · status `active`
 
 kind `container` · status `active` · parent `inspector`
 
-- 样式：槽位 `inspector`；尺寸 `gap_sm`、`gap_xs`、`font_panel`
+- 样式：槽位 `inspector`；尺寸 `gap_xl`、`gap_sm`、`gap_xxs`、`font_title`、`font_ui`、`font_weight_title`、`font_weight_cell`、`font_weight_ui`、`icon_box`
 - 无障碍：可访问名「对象身份」
 - 同步：Linux done（test_14_inspector_no_cache.py::test_phase4_info_detail_and_ddl_snapshot 断言固定身份、切换与内容语义容器；test_14_inspector_no_cache.py::test_table_info_pages_retry_and_refresh 断言刷新入口。）
-- 实现备注：固定标题栏包含「信息面板」、统一刷新和更多操作。对象身份单列显示对象图标、名称、类型、所属连接、库或 Schema 及适用的父对象。长名称和路径省略并保留完整 tooltip。临时预览显示提示；有有效默认对象时可恢复。
+- 实现备注：固定标题栏包含「信息面板」和更多操作，刷新位于更多菜单。对象身份单列显示对象图标、名称、类型、所属连接、库或 Schema 及适用的父对象。标题、身份、切换条和内容共享面板内边距。面板标题与对象名分层，类型、路径和预览提示使用常规正文字号。长名称和路径省略并保留完整 tooltip。临时预览显示提示；有有效默认对象时可恢复。
 
 ### `inspector.empty` 空态（内容区留白）
 
@@ -1284,11 +1284,11 @@ kind `container` · status `active` · parent `inspector`
 
 - 样式：槽位 `inspector`；尺寸 `gap_xl`
 - 同步：Linux done（test_14_inspector_no_cache.py::test_table_info_pages_retry_and_refresh 清除选择后的空态外壳与菜单关闭。）
-- 实现备注：空页是一个不带子控件的盒子：标题仍写「信息面板」、分隔线仍在，内容区留白；说明文字由标题承担（§5）。启动态还没有连上任何数据库时也走这一页，与连接态共用同一份实现，不存在「启动态无面板」这一档。分组行被选中时同样落到这一页：分组没有对象信息，面板不另立一套空白文案。
+- 实现备注：空页的内容区留白，保留「信息面板」标题、分隔线和更多菜单。菜单中的刷新禁用并说明原因。启动态还没有连上任何数据库时也走这一页，与连接态共用同一份实现，不存在「启动态无面板」这一档。分组行被选中时同样落到这一页：分组没有对象信息，面板不另立一套空白文案。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| load | 选中分组行，或树里没有任何选中对象 | 保留面板外壳（标题「信息面板」+ 分隔线），副标题清空，内容区留白 | `src/inspector.rs:611、src/ui.rs:2152` |
+| load | 选中分组行，或树里没有任何选中对象 | 保留「信息面板」标题、分隔线和更多菜单。内容区留白，菜单会说明刷新不可用的原因。 | `src/inspector.rs::show_empty` |
 
 ### `inspector.connection` 连接信息
 
@@ -1302,10 +1302,10 @@ kind `container` · status `active` · parent `inspector`
 
 kind `row` · status `active` · parent `inspector`
 
-- 样式：槽位 `inspector`；尺寸 `font_panel`、`gap_sm`、`gap_none`
+- 样式：槽位 `inspector`；尺寸 `font_ui`、`font_weight_ui`、`gap_xs`、`gap_none`
 - 无障碍：可访问名「（行内容：字段标签 + 值）」
 - 同步：Linux done（§5 拿不到的字段不出现；inspector.rs::fill_facts）
-- 实现备注：两行垂直布局：标签 dim-label、值同字号同字重（font_panel，不加粗）；值逐字折行、可选中复制。值是长 token（如凭据引用）时按字符折行：按词折行会把面板的最小宽度顶大，面板就拖不回 inspector_width。值为空白时整行不渲染，所以「拿不到」表现为这一行不出现（§5），不用占位符号冒充。连接、库、列三种视图共用这一份行模板，不各自拼一套。
+- 实现备注：两行垂直布局：标签 dim-label、值同字号同字重（font_ui、font_weight_ui）；值逐字折行、可选中复制。值是长 token（如凭据引用）时按字符折行：按词折行会把面板的最小宽度顶大，面板就拖不回 inspector_width。值为空白时整行不渲染，所以「拿不到」表现为这一行不出现（§5），不用占位符号冒充。连接、库、列三种视图共用这一份行模板，不各自拼一套。
 
 ### `inspector.catalog` 库与 Schema 信息
 
@@ -1327,7 +1327,7 @@ kind `container` · status `active` · parent `inspector`
 
 kind `container` · status `active` · parent `inspector`
 
-- 样式：槽位 `inspector`；尺寸 `gap_sm`、`gap_xxs`
+- 样式：槽位 `inspector`；尺寸 `gap_sm`、`gap_xs`、`gap_xxs`、`font_ui`、`font_weight_title`、`min_target`、`radius_sm`
 - 无障碍：可访问名「信息面板页面」
 - 同步：Linux done（test_14_inspector_no_cache.py::test_phase4_info_detail_and_ddl_snapshot 验证默认信息，切换 DDL，字段下钻时隐藏切换区。）
 - 实现备注：顺序为信息、DDL。两页均适用才出现，单一适用内容直接展示。切到不同页只读取该页所需数据。
@@ -1362,9 +1362,9 @@ kind `control` · status `active` · parent `inspector.pane_switch`
 
 kind `container` · status `active` · parent `inspector.object`
 
-- 样式：槽位 `inspector`
+- 样式：槽位 `inspector`；尺寸 `font_ui`、`font_weight_title`、`gap_md`、`gap_xxs`
 - 同步：Linux done（test_14_inspector_no_cache.py::test_phase4_info_detail_and_ddl_snapshot 和 test_14_inspector_no_cache.py::test_phase4_preview_restore_and_more 断言信息分组显示、下钻、折叠。）
-- 实现备注：基本信息及字段或输出字段默认展开，主键、索引、触发器和子对象分页默认折叠。折叠按键盘或指针操作。已加载行数来自匹配完整引用的有效数据标签，包含读取成功返回零行；后台数据读取、关闭与失效只更新相关行数，不读元数据。列、主键、索引与触发器独立结算。读取失败留住其他成功数据，页内反馈错误并可刷新或按分组重试。
+- 实现备注：基本信息及字段或输出字段默认展开，主键、索引、触发器和子对象分页默认折叠。折叠按键盘或指针操作。各信息页共用原生可折叠分组、分组标题字重与组内间距。已加载行数来自匹配完整引用的有效数据标签，包含读取成功返回零行；后台数据读取、关闭与失效只更新相关行数，不读元数据。列、主键、索引与触发器独立结算。读取失败留住其他成功数据，页内反馈错误并可刷新或按分组重试。
 
 ### `inspector.object.info.children` 索引与触发器分组
 
@@ -1433,8 +1433,9 @@ kind `control` · status `active` · parent `inspector.object.info`
 
 - 样式：槽位 `inspector`
 - 无障碍：可访问名「刷新信息面板」
+- 原生控件：gtk:GtkPopoverMenu + GSimpleAction
 - 同步：Linux done（test_14_inspector_no_cache.py::test_table_info_pages_retry_and_refresh 断言仅派发 GetColumns、GetPrimaryKey、ListNodes；隐藏恢复用例核对只读取当前 DDL。）
-- 实现备注：头部唯一刷新按钮，按当前对象和页刷新。字段重读父对象必要列信息；连接和库复用本地可得信息。
+- 实现备注：唯一入口位于标题栏的「信息面板更多操作」菜单。当前内容无需重新读取时菜单项禁用，更多按钮提示与菜单可访问说明提供原因。按当前对象和页刷新。字段重读父对象必要列信息；连接和库复用本地可得信息。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
@@ -1444,20 +1445,21 @@ kind `control` · status `active` · parent `inspector.object.info`
 
 kind `control` · status `active` · parent `inspector.object.info`
 
-- 样式：槽位 `inspector`
+- 样式：槽位 `inspector`；尺寸 `icon_box`、`icon_button_width`、`icon_button_height`、`radius_sm`
 - 无障碍：可访问名「信息面板更多操作」
+- 原生控件：gtk:GtkMenuButton + GtkPopoverMenu
 - 同步：Linux done（test_14_inspector_no_cache.py::test_phase4_preview_restore_and_more 断言菜单语义、展开折叠、精确复制和导航定位；test_14_inspector_no_cache.py::test_table_info_pages_retry_and_refresh 断言目标失效时关闭。）
-- 实现备注：动态提供复制名称、复制限定名称、在导航树中定位、展开全部分组、折叠全部分组。限定名称依现有方言与引用工具生成。定位复用树的 Reveal，不打开中央标签或修改绑定。触发器正文的操作使用实际触发器。不适用动作省略。
+- 实现备注：首项是刷新信息面板，随后按原对象及页面的适用性提供复制名称、复制限定名称、在导航树中定位、展开全部分组、折叠全部分组。限定名称依现有方言与引用工具生成。定位复用树的 Reveal，不打开中央标签或修改绑定。触发器正文的操作使用实际触发器。不适用动作省略。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| click | 有对象身份或信息分组 | 展开针对当前实际页面的菜单，切换对象关闭旧菜单 | `src/inspector.rs::attach_actions` |
+| click | 信息面板可见 | 展开针对当前实际页面的菜单，切换对象关闭旧菜单 | `src/inspector.rs::attach_actions` |
 
 ### `inspector.object.info.trigger_ddl` 触发器 DDL 正文
 
 kind `container` · status `active` · parent `inspector.object.info`
 
-- 样式：槽位 `inspector`
+- 样式：槽位 `inspector`；尺寸 `font_data_cell`、`font_weight_ui`、`gap_md`、`gap_sm`、`gap_xs`
 - 无障碍：可访问名「触发器 DDL」
 - 原生控件：gtk:GtkStack + GtkSourceView
 - 同步：Linux done（隔离用例 test_14_inspector_no_cache.py 验证复用只读面板中的真实触发器原文、复制、隔离及重试。）
@@ -1470,7 +1472,7 @@ kind `container` · status `active` · parent `inspector.object.info`
 
 kind `control` · status `active` · parent `inspector.object.info.trigger_ddl`
 
-- 样式：槽位 `inspector`
+- 样式：槽位 `inspector`；尺寸 `font_ui`、`font_weight_ui`、`min_target`、`gap_xs`
 - 无障碍：可访问名「复制触发器 DDL」
 - 原生控件：gtk:GtkButton
 - 同步：Linux done（tests/ui/linux/test_14_inspector_no_cache.py::test_trigger_ddl_view_copy_and_object_isolation）
@@ -1483,7 +1485,7 @@ kind `control` · status `active` · parent `inspector.object.info.trigger_ddl`
 
 kind `control` · status `active` · parent `inspector.object.info.trigger_ddl`
 
-- 样式：槽位 `inspector`
+- 样式：槽位 `inspector`；尺寸 `font_ui`、`font_weight_ui`、`min_target`、`gap_xs`
 - 无障碍：可访问名「返回表信息」
 - 原生控件：gtk:GtkButton
 - 同步：Linux done（tests/ui/linux/test_14_inspector_no_cache.py::test_trigger_ddl_view_copy_and_object_isolation）
@@ -1496,7 +1498,7 @@ kind `control` · status `active` · parent `inspector.object.info.trigger_ddl`
 
 kind `control` · status `active` · parent `inspector.object.info.trigger_ddl`
 
-- 样式：槽位 `inspector`
+- 样式：槽位 `inspector`；尺寸 `font_ui`、`font_weight_ui`、`min_target`、`gap_xs`
 - 无障碍：可访问名「重试读取触发器 DDL」
 - 原生控件：gtk:GtkButton
 - 同步：Linux done（tests/ui/linux/test_14_inspector_no_cache.py::test_trigger_ddl_view_copy_and_object_isolation）
@@ -1517,7 +1519,7 @@ kind `container` · status `active` · parent `inspector.object.info`
 
 kind `control` · status `active` · parent `inspector.object.info.columns`
 
-- 样式：槽位 `inspector`
+- 样式：槽位 `inspector`；尺寸 `font_ui`、`font_weight_ui`、`min_target`、`gap_xs`
 - 无障碍：可访问名「（字段名 · 原生类型）」
 - 同步：Linux done（test_14_inspector_no_cache.py::test_phase4_info_detail_and_ddl_snapshot 字段下钻和返回均无额外请求。）
 - 实现备注：使用名称和原生类型作为可访问名称，截断文字可用 tooltip 读取。
@@ -1538,15 +1540,15 @@ kind `container` · status `active` · parent `inspector.object.info`
 
 kind `container` · status `active` · parent `inspector.object`
 
-- 样式：槽位 `inspector`
+- 样式：槽位 `inspector`；尺寸 `font_data_cell`、`font_weight_ui`、`gap_md`、`gap_sm`、`gap_xs`
 - 同步：Linux done（test_14_inspector_no_cache.py::test_phase4_info_detail_and_ddl_snapshot 验证原文与 SQLite 独立读取一致，只读复制。）
-- 实现备注：共用只读 GtkSourceView，语法高亮、选择、横纵滚动和 Ctrl+C。数据库原文逐字保留。加载、空响应、权限不足、不支持、对象失效和无会话分别表达。非精确结果附可靠性警告。
+- 实现备注：共用只读 GtkSourceView，使用等宽 SQL 字体、语法高亮、选择、横纵滚动和 Ctrl+C。数据库原文逐字保留。加载、空响应、权限不足、不支持、对象失效和无会话分别表达。非精确结果附可靠性警告。
 
 ### `inspector.object.ddl.warning` DDL 琥珀警示（exact=false）
 
 kind `control` · status `active` · parent `inspector.object.ddl`
 
-- 样式：槽位 `inspector`；尺寸 `font_status`、`gap_sm`、`gap_xxs`；颜色 `warning_color`
+- 样式：槽位 `inspector`；尺寸 `font_ui`、`font_weight_ui`、`gap_sm`；颜色 `warning_color`
 - 无障碍：可访问名「DDL 来源警示」
 - 同步：Linux done（§6 exact=false 时正文上方有琥珀警示；ddl.rs 的 warning 标签与样式表）
 - 实现备注：警示行在正文上方、可折行，颜色只走 @warning_color（与状态行的警告文字同源）。exact=true（数据库原文）时整行不出现：原文不再另写来源说明。文案里带来源说明（拼装器版本与缺失项），用户能看出这份 DDL 缺了什么。
@@ -1575,7 +1577,7 @@ kind `container` · status `active` · parent `inspector`
 
 kind `control` · status `active` · parent `inspector`
 
-- 样式：槽位 `inspector`；尺寸 `font_status`、`gap_md`
+- 样式：槽位 `inspector`；尺寸 `font_ui`、`font_weight_ui`、`gap_sm`
 - 无障碍：可访问名「未提交事务提示」
 - 同步：Linux done（test_14_inspector_no_cache.py::test_phase4_restore_recovers_transaction_hint_for_displayed_scope 验证不同连接预览及恢复原对象的后台事务提示。）
 - 实现备注：一行可折行的 caption，没有未提交事务时整行隐藏（不占位）。位置在标题块与分隔线之间：读面板内容之前先看到「别处还有没提交的事务」。当前挂的 sqarvo-inspector-warning 类在 theme.rs 里还没有对应规则，颜色随正文色——警示色待补（未进 theme.rs 的 token）。
@@ -1596,7 +1598,7 @@ kind `container` · status `active` · parent `inspector.object.info`
 
 kind `control` · status `active` · parent `inspector.header`
 
-- 样式：槽位 `inspector`
+- 样式：槽位 `inspector`；尺寸 `icon_box`、`icon_button_width`、`icon_button_height`、`radius_sm`
 - 无障碍：可访问名「返回当前对象」
 - 同步：Linux done（test_14_inspector_no_cache.py::test_phase4_preview_restore_and_more 断言恢复对象及页偏好、树选中与活动工作区。）
 - 实现备注：有有效默认对象的临时预览才显示。
@@ -1609,7 +1611,7 @@ kind `control` · status `active` · parent `inspector.header`
 
 kind `control` · status `active` · parent `inspector.column`
 
-- 样式：槽位 `inspector`
+- 样式：槽位 `inspector`；尺寸 `font_ui`、`font_weight_ui`、`min_target`、`gap_xs`
 - 无障碍：可访问名「返回对象信息」
 - 同步：Linux done（test_14_inspector_no_cache.py::test_phase4_info_detail_and_ddl_snapshot 和字段删除后返回用例断言字段快照复用和已删字段清理。）
 - 实现备注：仅对象的字段下钻显示。回到该父对象的信息页并保留分组、尽可能恢复字段焦点与滚动位置。
@@ -1622,7 +1624,7 @@ kind `control` · status `active` · parent `inspector.column`
 
 kind `control` · status `active` · parent `inspector.object.ddl`
 
-- 样式：槽位 `inspector`
+- 样式：槽位 `inspector`；尺寸 `font_ui`、`font_weight_ui`、`min_target`、`gap_xs`
 - 无障碍：可访问名「复制 DDL」
 - 同步：Linux done（test_14_inspector_no_cache.py::test_phase4_info_detail_and_ddl_snapshot 断言真实剪贴板与原文完全一致且零 RPC。）
 - 实现备注：就绪时将数据库返回的完整原文写入剪贴板。
@@ -1635,7 +1637,7 @@ kind `control` · status `active` · parent `inspector.object.ddl`
 
 kind `control` · status `active` · parent `inspector.object.ddl`
 
-- 样式：槽位 `inspector`
+- 样式：槽位 `inspector`；尺寸 `icon_box`、`icon_button_width`、`icon_button_height`、`radius_sm`
 - 无障碍：可访问名「扩大查看 DDL」
 - 同步：Linux done（test_14_inspector_no_cache.py::test_phase4_info_detail_and_ddl_snapshot 验证独立窗口、只读和零额外 RPC。）
 - 实现备注：正文就绪时打开独立原生窗口。捕获当前身份、DDL 原文和可靠性警告。
@@ -1648,7 +1650,7 @@ kind `control` · status `active` · parent `inspector.object.ddl`
 
 kind `container` · status `active` · parent `inspector.object.ddl`
 
-- 样式：槽位 `inspector`；尺寸 `workspace_target_width`、`workspace_target_height`
+- 样式：槽位 `inspector`；尺寸 `workspace_target_width`、`workspace_target_height`、`font_data_cell`、`font_weight_ui`、`gap_md`、`gap_xs`
 - 无障碍：可访问名「DDL 只读快照」
 - 同步：Linux done（test_14_inspector_no_cache.py::test_phase4_info_detail_and_ddl_snapshot 验证切换工作区后旧快照正文不变。）
 - 实现备注：独立原生只读窗口，支持选择、复制及关闭。对象切换、面板刷新和断连不改变已打开快照。

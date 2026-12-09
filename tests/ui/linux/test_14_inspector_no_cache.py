@@ -198,7 +198,7 @@ def test_phase4_info_detail_and_ddl_snapshot(ui_instance):
 
 
 def test_phase4_hidden_inspector_uses_latest_tree_target(ui_instance):
-    """inspector, inspector.object, inspector.header. I16.16–18 I16.28–30."""
+    """inspector, inspector.object, inspector.header, inspector.object.info.refresh. I16.16–18 I16.28–30."""
     inst = _start(ui_instance, "insp_phase4_hidden", "--qa-tree-select", "widgets")
     frame = inst.frame()
     panel = _inspector(frame)
@@ -228,9 +228,14 @@ def test_phase4_hidden_inspector_uses_latest_tree_target(ui_instance):
     A.click(_pane_button(frame, "DDL"))
     A.wait_until(lambda: "widgets_empty" in _ddl_text(frame), 15, "新对象 DDL 已加载")
     before = _counts(inst)
-    A.click(A.find_one(panel, role_in=("button",), name="刷新信息面板"))
+    rpc_before = len(inst.log_text())
+    _refresh_inspector(panel)
     counts = _wait_counts(inst, ddl=before["ddl"] + 1)
-    expect(counts == {**before, "ddl": before["ddl"] + 1}, "顶部刷新只请求当前页", counts)
+    A.wait_until(lambda: "widgets_empty" in _ddl_text(frame), 15, "当前 DDL 刷新完成")
+    expect(counts == {**before, "ddl": before["ddl"] + 1}, "菜单刷新只请求当前页", counts)
+    calls = [line.removeprefix("[qa.rpc] dispatch ") for line in
+             inst.log_text()[rpc_before:].splitlines() if line.startswith("[qa.rpc] dispatch ")]
+    expect(calls == ["GetDdl"], "菜单刷新只发送当前对象的 DDL 请求", calls)
 
 
 def _expand_group(panel, label):
@@ -244,7 +249,25 @@ def _inspector_more(panel):
     toggle = A.find_one(panel, role_in=("toggle button",),
                         name="信息面板更多操作", timeout=10)
     A.click(toggle)
-    return A.find_one(panel, role_in=("menu",), name="信息面板更多操作", timeout=10)
+    return A.wait_until(
+        lambda: next((menu for menu in A.query(panel, role_in=("menu",),
+                                               name="信息面板更多操作")
+                      if "showing" in A.states(menu)), None),
+        10, "信息面板更多菜单已打开",
+    )
+
+
+def _inspector_refresh_item(panel):
+    expect(not A.query(panel, role_in=("button", "toggle button"), name="刷新信息面板"),
+           "信息面板没有独立刷新按钮")
+    menu = _inspector_more(panel)
+    return menu, A.find_one(menu, role_in=("menu item",), name="刷新信息面板", timeout=10)
+
+
+def _refresh_inspector(panel):
+    _, item = _inspector_refresh_item(panel)
+    A.wait_enabled(item, 5)
+    A.click(item)
 
 
 def test_phase4_preview_restore_and_more(ui_instance):
@@ -298,7 +321,7 @@ def test_phase4_preview_restore_and_more(ui_instance):
 
 
 def test_phase4_field_refresh_replaces_parent_snapshot(ui_instance):
-    """inspector.column, inspector.column.back, inspector.object.info.columns.row."""
+    """inspector.column, inspector.column.back, inspector.object.info.columns.row, inspector.object.info.refresh."""
     inst = ui_instance("insp_phase4_field_gone")
     with sqlite3.connect(inst.db) as db:
         db.execute("ALTER TABLE widgets ADD COLUMN expires_s4 TEXT")
@@ -314,7 +337,7 @@ def test_phase4_field_refresh_replaces_parent_snapshot(ui_instance):
         db.execute("ALTER TABLE widgets DROP COLUMN expires_s4")
         db.execute("ALTER TABLE widgets ADD COLUMN refreshed_s4 TEXT")
     before = _counts(inst)
-    A.click(button("刷新信息面板"))
+    _refresh_inspector(panel)
     A.find_one(panel, role_in=("label",), name="这一列已不存在", timeout=15)
     A.click(button("返回对象信息"))
     button("refreshed_s4 · TEXT")
@@ -416,9 +439,6 @@ def test_table_info_pages_retry_and_refresh(ui_instance):
     def button(name):
         return A.find_one(panel, role_in=("button",), name=name, timeout=15)
 
-    def refresh_command():
-        return A.find_one(panel, role_in=("button",), name="刷新信息面板", timeout=10)
-
     def has_name(name):
         return any(name in label for label in _labels(frame))
 
@@ -451,7 +471,7 @@ def test_table_info_pages_retry_and_refresh(ui_instance):
         expect(not A.query(panel, role_in=("button",), name="刷新表信息"),
                "表信息区域没有常驻刷新按钮")
         rpc_before = len(inst.log_text())
-        A.click(refresh_command())
+        _refresh_inspector(panel)
         A.wait_until(lambda: has_name("refreshed_s4 · TEXT") and has_name("idx_s4_0500")
                      and not has_name("idx_s4_0000"), 15, "按当前表的新定义刷新列和索引")
         after = _counts(inst)
@@ -468,7 +488,7 @@ def test_table_info_pages_retry_and_refresh(ui_instance):
         expect(not has_name("trg_s4_tail"), "刷新后的分页只显示当前触发器")
 
     with step("late_page_cannot_replace_another_table"):
-        A.click(refresh_command())
+        _refresh_inspector(panel)
         more = button("加载更多索引和触发器")
         before = _counts(inst)["inspector.nodes"]
         with sqlite3.connect(inst.db) as lock:
@@ -492,6 +512,12 @@ def test_table_info_pages_retry_and_refresh(ui_instance):
             8, "清除预览目标后关闭旧操作菜单",
         )
         expect(_counts(inst) == before, "失效的菜单不发送元数据请求")
+
+    with step("refresh_is_disabled_when_there_is_no_target"):
+        menu, item = _inspector_refresh_item(panel)
+        expect("sensitive" not in A.states(item), "空态仍可看到刷新，但该操作不可用")
+        expect(A.description(menu) == "当前内容无需重新读取", "菜单说明刷新不可用的原因")
+        expect(_counts(inst) == before, "查看不可用的刷新操作不发送元数据请求")
 
 
 def test_trigger_ddl_view_copy_and_object_isolation(ui_instance):
@@ -702,7 +728,7 @@ def test_fast_a_b_a_switch_keeps_the_last_request(ui_instance):
 
 
 def test_disconnect_clears_display_and_invalidates_requests(ui_instance):
-    """inspector.object.ddl, inspector.header.restore: 同连接的默认表不能恢复，旧响应须作废。"""
+    """inspector.object.ddl, inspector.header.restore, inspector.object.info.refresh: 断连后旧响应须作废。"""
     inst = _start(ui_instance, "insp_disc", "--qa-tree-open", "widgets")
     frame = inst.frame()
     panel = _inspector(frame)
@@ -727,7 +753,7 @@ def test_disconnect_clears_display_and_invalidates_requests(ui_instance):
             lock.execute("BEGIN EXCLUSIVE")
             before = _counts(inst)
             log_start = len(inst.log_text())
-            A.click(A.find_one(panel, role_in=("button",), name="刷新信息面板"))
+            _refresh_inspector(panel)
             _wait_counts(inst, ddl=before["ddl"] + 1)
             A.wait_until(lambda: "[qa.rpc] dispatch GetDdl" in inst.log_text()[log_start:],
                          10, "DDL 刷新请求已真实派发")

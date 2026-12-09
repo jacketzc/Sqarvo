@@ -349,7 +349,6 @@ pub struct Inspector {
     identity_path: gtk::Label,
     preview_hint: gtk::Label,
     restore: gtk::Button,
-    refresh: gtk::Button,
     field_back: gtk::Button,
     field_status: gtk::Label,
     field_detail: RefCell<Option<String>>,
@@ -490,7 +489,6 @@ impl ChildControls {
         status.set_xalign(0.0);
         status.set_wrap(true);
         status.add_css_class("dim-label");
-        status.add_css_class("sqarvo-panel-text");
         let more = gtk::Button::with_label(l10n::t("inspector.load_more_children"));
         let retry = gtk::Button::with_label(l10n::t("inspector.retry_children"));
         let trigger_rows = gio::ListStore::new::<glib::BoxedAnyObject>();
@@ -571,16 +569,6 @@ fn requests_for(pane: TablePage) -> &'static [MetadataRequest] {
     }
 }
 
-/// 面板内容列的左边距。
-///
-/// 分隔线是 root 的直接子控件，从左端铺满内容区；标题块 / 切换条 / 表信息 / DDL 正文
-/// 原先各自留 10px，读起来像每一块都被单独缩进，而且都比横线左顶点右移一格。统一贴到
-/// 内容区左端（0）后，整块面板只有一条左基准线。
-///
-/// 切换按钮自身还有 4px 横向内边距（CSS），所以选中块的**左边缘**贴基准线、标签文字
-/// 在块内缩进 4px——这是块状选中态无法避免的一点内缩。
-const PANEL_CONTENT_LEFT: i32 = 0;
-
 impl Inspector {
     /// 构建面板。
     pub fn new() -> Rc<Self> {
@@ -589,56 +577,52 @@ impl Inspector {
         title.set_xalign(0.0);
         title.set_hexpand(true);
         title.set_ellipsize(gtk::pango::EllipsizeMode::End);
-        title.add_css_class("sqarvo-heading");
+        title.add_css_class("sqarvo-inspector-object-name");
 
         let subtitle = gtk::Label::new(None);
         subtitle.set_xalign(0.0);
         subtitle.set_ellipsize(gtk::pango::EllipsizeMode::End);
         subtitle.add_css_class("dim-label");
-        subtitle.add_css_class("caption");
+        subtitle.set_visible(false);
 
         let heading = gtk::Label::new(Some(l10n::t("inspector.title_panel")));
         heading.set_xalign(0.0);
         heading.set_hexpand(true);
         heading.set_ellipsize(gtk::pango::EllipsizeMode::End);
-        heading.add_css_class("sqarvo-heading");
-        let refresh = icon_button("view-refresh-symbolic", "inspector.refresh");
-        refresh.set_sensitive(false);
-        refresh.set_tooltip_text(Some(l10n::t("inspector.no_target")));
+        heading.add_css_class("sqarvo-title");
+        heading.add_css_class("sqarvo-inspector-heading");
         let info_more = gtk::MenuButton::builder()
             .icon_name("view-more-symbolic")
-            .tooltip_text(l10n::t("inspector.more"))
-            .visible(false)
+            .tooltip_text(l10n::t("inspector.no_target"))
             .build();
         info_more.add_css_class("flat");
         info_more.add_css_class("sqarvo-inspector-more");
         info_more.update_property(&[gtk::accessible::Property::Label(l10n::t("inspector.more"))]);
         let header = gtk::Box::new(gtk::Orientation::Horizontal, gap(Gap::Xs));
-        header.set_margin_top(gap(Gap::Sm));
-        header.set_margin_end(gap(Gap::Sm));
         header.append(&heading);
-        header.append(&refresh);
         header.append(&info_more);
 
         let identity_path = gtk::Label::new(None);
         identity_path.set_xalign(0.0);
         identity_path.set_ellipsize(gtk::pango::EllipsizeMode::End);
         identity_path.add_css_class("dim-label");
-        identity_path.add_css_class("caption");
-        let identity_text = gtk::Box::new(gtk::Orientation::Vertical, gap(Gap::None));
+        let identity_text = gtk::Box::new(gtk::Orientation::Vertical, gap(Gap::Xxs));
         identity_text.set_hexpand(true);
         identity_text.append(&title);
         identity_text.append(&subtitle);
         identity_text.append(&identity_path);
         let identity_icon = gtk::Image::new();
+        identity_icon.add_css_class("sqarvo-inspector-identity-icon");
+        identity_icon.set_valign(gtk::Align::Start);
+        identity_icon.set_visible(false);
         let restore = icon_button("go-previous-symbolic", "inspector.restore_target");
+        restore.set_valign(gtk::Align::Start);
         restore.set_visible(false);
         let identity = gtk::Box::builder()
-            .spacing(gap(Gap::Xs))
+            .spacing(gap(Gap::Sm))
             .accessible_role(gtk::AccessibleRole::Group)
             .visible(false)
             .build();
-        identity.set_margin_end(gap(Gap::Sm));
         identity.update_property(&[gtk::accessible::Property::Label(l10n::t(
             "inspector.identity",
         ))]);
@@ -649,7 +633,6 @@ impl Inspector {
         let preview_hint = gtk::Label::new(Some(l10n::t("inspector.preview")));
         preview_hint.set_xalign(0.0);
         preview_hint.set_ellipsize(gtk::pango::EllipsizeMode::End);
-        preview_hint.add_css_class("caption");
         preview_hint.add_css_class("dim-label");
         preview_hint.set_visible(false);
 
@@ -657,10 +640,6 @@ impl Inspector {
         let txn_hint = gtk::Label::new(None);
         txn_hint.set_xalign(0.0);
         txn_hint.set_wrap(true);
-        txn_hint.set_margin_start(PANEL_CONTENT_LEFT);
-        txn_hint.set_margin_end(gap(Gap::Lg));
-        txn_hint.set_margin_bottom(gap(Gap::Md));
-        txn_hint.add_css_class("caption");
         txn_hint.add_css_class("sqarvo-inspector-warning");
         txn_hint.set_visible(false);
 
@@ -677,10 +656,6 @@ impl Inspector {
             .accessible_role(gtk::AccessibleRole::Group)
             .build();
         switch_bar.add_css_class("sqarvo-pane-switch");
-        switch_bar.set_margin_top(gap(Gap::Sm));
-        switch_bar.set_margin_start(PANEL_CONTENT_LEFT);
-        switch_bar.set_margin_end(gap(Gap::Lg));
-        switch_bar.set_margin_bottom(gap(Gap::Sm));
         switch_bar.append(&info_toggle);
         switch_bar.append(&ddl_toggle);
         switch_bar.update_property(&[gtk::accessible::Property::Label(l10n::t("inspector.pages"))]);
@@ -697,14 +672,8 @@ impl Inspector {
         info_status.set_xalign(0.0);
         info_status.set_wrap(true);
         info_status.add_css_class("dim-label");
-        info_status.add_css_class("sqarvo-panel-text");
         info_status.set_visible(false);
-        let info_box = gtk::Box::new(gtk::Orientation::Vertical, gap(Gap::Lg));
-        info_box.set_hexpand(true);
-        info_box.set_margin_top(gap(Gap::Sm));
-        info_box.set_margin_bottom(gap(Gap::Lg));
-        info_box.set_margin_start(PANEL_CONTENT_LEFT);
-        info_box.set_margin_end(gap(Gap::Lg));
+        let info_box = information_page();
         info_box.append(&info_status);
         let child_controls = ChildControls::new();
         let info_groups = TableGroups::new(&info_box, &child_controls.section);
@@ -724,6 +693,8 @@ impl Inspector {
         trigger_heading.set_xalign(0.0);
         trigger_heading.set_wrap(true);
         let back = gtk::Button::with_label(l10n::t("inspector.back_to_table_info"));
+        back.add_css_class("sqarvo-inspector-command");
+        back.set_halign(gtk::Align::Start);
         let trigger_view = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .spacing(gap(Gap::Xs))
@@ -740,27 +711,16 @@ impl Inspector {
 
         let (connection_page, connection_groups) = grouped_page([
             ("inspector.section_basic", &connection_rows, true),
-            (
-                "inspector.section_connection",
-                &gtk::Box::new(gtk::Orientation::Vertical, gap(Gap::Xs)),
-                false,
-            ),
-            (
-                "inspector.section_server",
-                &gtk::Box::new(gtk::Orientation::Vertical, gap(Gap::Xs)),
-                false,
-            ),
+            ("inspector.section_connection", &fact_container(), false),
+            ("inspector.section_server", &fact_container(), false),
         ]);
         let (catalog_page, catalog_groups) = grouped_page([
             ("inspector.section_basic", &catalog_rows, true),
-            (
-                "inspector.section_overview",
-                &gtk::Box::new(gtk::Orientation::Vertical, gap(Gap::Xs)),
-                false,
-            ),
+            ("inspector.section_overview", &fact_container(), false),
         ]);
-        let column_box = fact_container();
+        let column_box = information_page();
         let field_back = gtk::Button::with_label(l10n::t("inspector.back_to_object_info"));
+        field_back.add_css_class("sqarvo-inspector-command");
         field_back.set_visible(false);
         field_back.set_halign(gtk::Align::Start);
         column_box.append(&field_back);
@@ -773,16 +733,8 @@ impl Inspector {
             &column_box,
             [
                 ("inspector.section_basic", &column_rows, true),
-                (
-                    "inspector.section_type",
-                    &gtk::Box::new(gtk::Orientation::Vertical, gap(Gap::Xs)),
-                    false,
-                ),
-                (
-                    "inspector.section_constraints",
-                    &gtk::Box::new(gtk::Orientation::Vertical, gap(Gap::Xs)),
-                    false,
-                ),
+                ("inspector.section_type", &fact_container(), false),
+                ("inspector.section_constraints", &fact_container(), false),
             ],
         );
         let column_page = scrolled(&column_box);
@@ -812,9 +764,11 @@ impl Inspector {
 
         let root = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
+            .spacing(gap(Gap::Sm))
             .accessible_role(gtk::AccessibleRole::Group)
             .build();
-        root.add_css_class("sqarvo-inspector");
+        // The shell supplies one shared outer inset for all Inspector sections.
+        root.add_css_class("sqarvo-inspector-content");
         root.update_property(&[gtk::accessible::Property::Label(l10n::t(
             "inspector.title_panel",
         ))]);
@@ -843,7 +797,6 @@ impl Inspector {
             identity_path,
             preview_hint,
             restore,
-            refresh,
             field_back,
             field_status,
             field_detail: RefCell::new(None),
@@ -892,12 +845,6 @@ impl Inspector {
             object: RefCell::new(None),
         });
         panel.install_toggles();
-        let weak = Rc::downgrade(&panel);
-        panel.refresh.connect_clicked(move |_| {
-            if let Some(panel) = weak.upgrade() {
-                panel.force_reload();
-            }
-        });
         let weak = Rc::downgrade(&panel);
         panel.field_back.connect_clicked(move |_| {
             if let Some(panel) = weak.upgrade() {
@@ -995,6 +942,18 @@ impl Inspector {
         let actions = gio::SimpleActionGroup::new();
         self.root.insert_action_group("inspector", Some(&actions));
 
+        let refresh = gio::SimpleAction::new("refresh", None);
+        refresh.set_enabled(false);
+        let weak = Rc::downgrade(self);
+        refresh.connect_activate(move |_, _| {
+            if let Some(panel) = weak.upgrade()
+                && panel.can_refresh()
+            {
+                panel.force_reload();
+            }
+        });
+        actions.add_action(&refresh);
+
         let weak = Rc::downgrade(self);
         let resolve_for_menu = Rc::clone(&resolve);
         self.info_more.set_create_popup_func(move |button| {
@@ -1002,34 +961,50 @@ impl Inspector {
                 return;
             };
             let model = gio::Menu::new();
-            let (qualified, target) = panel.resolve_actions(&resolve_for_menu);
-            if panel.identity.is_visible() && !panel.title.text().is_empty() {
+            let page = panel.page.borrow();
+            let can_refresh = panel.can_refresh();
+            refresh.set_enabled(can_refresh);
+            model.append(
+                Some(l10n::t("inspector.refresh")),
+                Some("inspector.refresh"),
+            );
+            if panel.identity.is_visible()
+                && *page != "state"
+                && !panel.title.text().is_empty()
+                && (*page != "empty" || panel.object.borrow().is_some())
+            {
+                let (qualified, target) = panel.resolve_actions(&resolve_for_menu);
                 model.append(
                     Some(l10n::t("inspector.copy_name")),
                     Some("inspector.copy-name"),
                 );
-            }
-            if qualified.is_some() {
-                model.append(
-                    Some(l10n::t("object_tree.ctx_menu_copy_qualified_name")),
-                    Some("inspector.copy-qualified"),
-                );
-            }
-            if target.is_some() {
-                model.append(Some(l10n::t("inspector.reveal")), Some("inspector.reveal"));
-            }
-            if panel.groups().iter().any(WidgetExt::is_visible) {
-                model.append(
-                    Some(l10n::t("inspector.expand_groups")),
-                    Some("inspector.expand"),
-                );
-                model.append(
-                    Some(l10n::t("inspector.collapse_groups")),
-                    Some("inspector.collapse"),
-                );
+                if qualified.is_some() {
+                    model.append(
+                        Some(l10n::t("object_tree.ctx_menu_copy_qualified_name")),
+                        Some("inspector.copy-qualified"),
+                    );
+                }
+                if target.is_some() {
+                    model.append(Some(l10n::t("inspector.reveal")), Some("inspector.reveal"));
+                }
+                if panel.groups().iter().any(WidgetExt::is_visible) {
+                    model.append(
+                        Some(l10n::t("inspector.expand_groups")),
+                        Some("inspector.expand"),
+                    );
+                    model.append(
+                        Some(l10n::t("inspector.collapse_groups")),
+                        Some("inspector.collapse"),
+                    );
+                }
             }
             let menu = gtk::PopoverMenu::from_model(Some(&model));
             menu.update_property(&[gtk::accessible::Property::Label(l10n::t("inspector.more"))]);
+            if !can_refresh {
+                menu.update_property(&[gtk::accessible::Property::Description(l10n::t(
+                    "inspector.no_target",
+                ))]);
+            }
             menu.connect_map(crate::context_menu::label_native_menu_items);
             button.set_popover(Some(&menu));
         });
@@ -1213,7 +1188,10 @@ impl Inspector {
         reset_groups(&self.connection_groups);
         reset_groups(&self.catalog_groups);
         reset_groups(&self.column_groups);
+        self.identity_icon.set_visible(false);
         self.identity_icon.set_icon_name(None);
+        self.subtitle.set_visible(false);
+        self.identity_path.set_visible(false);
         self.identity_path.set_text("");
         self.identity_path.set_tooltip_text(None);
         self.objects_selection.set(false);
@@ -1254,7 +1232,9 @@ impl Inspector {
         self.title.set_tooltip_text(Some(title));
         self.subtitle.set_text(kind);
         self.subtitle.set_tooltip_text(Some(kind));
+        self.subtitle.set_visible(!kind.is_empty());
         self.identity_icon.set_icon_name(Some(icon));
+        self.identity_icon.set_visible(true);
         self.identity_icon
             .update_property(&[gtk::accessible::Property::Label(kind)]);
         self.identity_path.set_text(path);
@@ -1826,28 +1806,31 @@ impl Inspector {
         self.identity.set_visible(
             !self.title.text().is_empty() && (name != "empty" || self.object.borrow().is_some()),
         );
-        let more = self.identity.is_visible() && name != "state";
-        self.info_more.set_visible(more);
-        let can_refresh = matches!(name, "connection" | "catalog")
-            || self.field_detail.borrow().is_some()
-            || self.object.borrow().as_ref().is_some_and(|node| {
-                matches!(name, "table" | "ddl-only" | "empty")
-                    || (node.kind == ObjectKind::Column && self.parent.borrow().is_some())
-            });
-        self.refresh.set_sensitive(can_refresh);
-        self.refresh.set_tooltip_text(Some(l10n::t(if can_refresh {
-            "inspector.refresh"
-        } else {
-            "inspector.no_target"
-        })));
-
         self.page.replace(name.to_owned());
+        self.info_more
+            .set_tooltip_text(Some(l10n::t(if self.can_refresh() {
+                "inspector.more"
+            } else {
+                "inspector.no_target"
+            })));
+
         self.stack.set_visible_child_name(name);
         // 面板换了对象：上一次的状态页文案不该留在别的页上。
         if name != "state" {
             self.state_page.set_title(" ");
             self.state_page.set_description(None);
         }
+    }
+
+    fn can_refresh(&self) -> bool {
+        let page = self.page.borrow();
+        let page = page.as_str();
+        matches!(page, "connection" | "catalog")
+            || self.field_detail.borrow().is_some()
+            || self.object.borrow().as_ref().is_some_and(|node| {
+                matches!(page, "table" | "ddl-only" | "empty")
+                    || (node.kind == ObjectKind::Column && self.parent.borrow().is_some())
+            })
     }
 
     fn set_state(&self, text: &StateText) {
@@ -2469,14 +2452,16 @@ impl Inspector {
                 ))));
             }
             for column in columns {
-                let heading = gtk::Label::new(Some(&header_title(column)));
-                heading.set_ellipsize(gtk::pango::EllipsizeMode::End);
-                heading.set_xalign(0.0);
-                let button = gtk::Button::builder().child(&heading).build();
+                let title = header_title(column);
+                let label = gtk::Label::new(Some(&title));
+                label.set_ellipsize(gtk::pango::EllipsizeMode::End);
+                label.set_xalign(0.0);
+                let button = gtk::Button::builder().child(&label).build();
                 button.add_css_class("flat");
+                button.add_css_class("sqarvo-inspector-field");
                 button.set_widget_name(&column.name);
-                button.set_tooltip_text(Some(&header_title(column)));
-                button.update_property(&[gtk::accessible::Property::Label(&header_title(column))]);
+                button.set_tooltip_text(Some(&title));
+                button.update_property(&[gtk::accessible::Property::Label(&title)]);
                 let weak = Rc::downgrade(self);
                 let name = column.name.clone();
                 button.connect_clicked(move |_| {
@@ -2567,15 +2552,15 @@ impl Inspector {
     }
 }
 
-/// 字段行容器（可滚动、右内边距 10）。
 fn fact_container() -> gtk::Box {
-    let rows = gtk::Box::new(gtk::Orientation::Vertical, gap(Gap::Sm));
-    rows.set_margin_top(gap(Gap::Md));
-    rows.set_margin_bottom(gap(Gap::Md));
-    rows.set_margin_start(PANEL_CONTENT_LEFT);
-    rows.set_margin_end(gap(Gap::Lg));
-    rows.set_valign(gtk::Align::Start);
-    rows
+    gtk::Box::new(gtk::Orientation::Vertical, gap(Gap::Xs))
+}
+
+fn information_page() -> gtk::Box {
+    let page = gtk::Box::new(gtk::Orientation::Vertical, gap(Gap::Md));
+    page.set_hexpand(true);
+    page.set_margin_bottom(gap(Gap::Sm));
+    page
 }
 
 fn scrolled(child: &impl IsA<gtk::Widget>) -> gtk::ScrolledWindow {
@@ -2599,7 +2584,6 @@ fn fill_facts(container: &gtk::Box, facts: &[Fact]) {
         label.set_xalign(0.0);
         label.add_css_class("dim-label");
         label.add_css_class("sqarvo-fact-label");
-        label.add_css_class("sqarvo-panel-text");
         let value = gtk::Label::new(Some(&fact.value));
         value.set_xalign(0.0);
         value.set_wrap(true);
@@ -2608,7 +2592,6 @@ fn fill_facts(container: &gtk::Box, facts: &[Fact]) {
         value.set_wrap_mode(gtk::pango::WrapMode::WordChar);
         value.set_selectable(true);
         value.set_hexpand(true);
-        value.add_css_class("sqarvo-panel-text");
         row.append(&label);
         row.append(&value);
         container.append(&row);
@@ -2628,6 +2611,7 @@ fn icon_button(icon: &str, label: &'static str) -> gtk::Button {
         .tooltip_text(name)
         .build();
     button.add_css_class("flat");
+    button.add_css_class("sqarvo-inspector-icon");
     button.update_property(&[gtk::accessible::Property::Label(name)]);
     button
 }
@@ -2639,11 +2623,13 @@ fn add_groups<const N: usize>(
     specs
         .into_iter()
         .map(|(label, rows, expanded)| {
+            rows.set_margin_top(gap(Gap::Xxs));
             let group = gtk::Expander::builder()
                 .label(l10n::t(label))
                 .child(rows)
                 .expanded(expanded)
                 .build();
+            group.add_css_class("sqarvo-inspector-group");
             group.set_hexpand(true);
             container.append(&group);
             group
@@ -2654,7 +2640,7 @@ fn add_groups<const N: usize>(
 fn grouped_page<const N: usize>(
     specs: [(&'static str, &gtk::Box, bool); N],
 ) -> (gtk::ScrolledWindow, Vec<gtk::Expander>) {
-    let container = fact_container();
+    let container = information_page();
     let groups = add_groups(&container, specs);
     (scrolled(&container), groups)
 }
@@ -2691,26 +2677,10 @@ impl TableGroups {
         let groups = add_groups(
             container,
             [
-                (
-                    "inspector.section_basic",
-                    &gtk::Box::new(gtk::Orientation::Vertical, gap(Gap::Xs)),
-                    true,
-                ),
-                (
-                    "inspector.section_columns",
-                    &gtk::Box::new(gtk::Orientation::Vertical, gap(Gap::Xs)),
-                    true,
-                ),
-                (
-                    "inspector.section_primary_key",
-                    &gtk::Box::new(gtk::Orientation::Vertical, gap(Gap::Xs)),
-                    false,
-                ),
-                (
-                    "inspector.section_indexes",
-                    &gtk::Box::new(gtk::Orientation::Vertical, gap(Gap::Xs)),
-                    false,
-                ),
+                ("inspector.section_basic", &fact_container(), true),
+                ("inspector.section_columns", &fact_container(), true),
+                ("inspector.section_primary_key", &fact_container(), false),
+                ("inspector.section_indexes", &fact_container(), false),
                 ("inspector.section_children", children, false),
             ],
         );

@@ -4,7 +4,9 @@ import json
 
 import adapter as A
 import ops
-from test_14_inspector_no_cache import _clipboard_text, _ddl_text, _inspector, _pane_button
+from test_14_inspector_no_cache import (
+    _clipboard_text, _ddl_text, _inspector, _pane_button, _refresh_inspector,
+)
 
 
 def test_mariadb_preview_keeps_data_and_native_ddl_separate(ui_instance, monkeypatch):
@@ -76,7 +78,7 @@ def test_mariadb_preview_keeps_data_and_native_ddl_separate(ui_instance, monkeyp
 
     with ops.step("refresh_inspector_without_reloading_the_active_table"):
         before = len(inst.log_text())
-        A.click(A.find_one(panel, role_in=("button",), name="刷新信息面板"))
+        _refresh_inspector(panel)
         A.wait_until(
             lambda: "exact=true" in inst.log_text()[before:] and _ddl_text(frame) == peer_ddl,
             15, "refresh completes a real read of the preview DDL",

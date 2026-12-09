@@ -1067,13 +1067,22 @@ pub fn stylesheet_for(dark: bool, high_contrast: bool, tier: Tier) -> String {
         }}
         .sqarvo-status-sep {{ min-height: {tree_row}px; }}
 
-        /* 区域 06：信息面板（空槽，内容由 #119 填）
-           v0.2.5：不再画 `border-left`。工作区与面板之间是 `GtkPaned`，它自己就有一条
-           1px 分栏线；面板上再加一条，两条并排就是一堵双线（用户：「有点多余」）。
-           分隔只由 Paned 提供，面板只留内边距。 */
+        /* 区域 06：外壳为整个信息面板提供一次内边距，分隔由 GtkPaned 提供。 */
         .sqarvo-inspector {{
             padding: {gap_xl}px;
         }}
+        .sqarvo-inspector-content {{ font-size: {ui}px; font-weight: {fw_ui}; }}
+        .sqarvo-inspector-heading {{ min-height: {icon_button_height}px; }}
+        .sqarvo-inspector-object-name {{ font-weight: {fw_cell}; }}
+        .sqarvo-inspector-group > title {{ font-weight: {fw_title}; }}
+        .sqarvo-inspector-command,
+        .sqarvo-inspector-field {{
+            min-height: {target}px;
+            padding: 0 {gap_xs}px;
+            font-size: {ui}px;
+            font-weight: {fw_ui};
+        }}
+        .sqarvo-inspector-ddl-text {{ font-size: {data_font}px; font-weight: {fw_ui}; }}
         .sqarvo-slot-note {{ font-size: {status_font}px; }}
 
         /* 数据网格单元格（结果表 / 表数据）：12px 下 GTK4 会裁掉部分 CJK 字形
@@ -1152,9 +1161,7 @@ pub fn stylesheet_for(dark: bool, high_contrast: bool, tier: Tier) -> String {
             padding-right: {gap_xs}px;
         }}
 
-        /* 信息面板正文（[DDL] 与 [表信息] 两页**同一口径**）：10px、不加粗。面板是
-           次要信息，视觉重心在数据网格——字号和字重都不许跟表格抢注意力。分层只靠
-           颜色（标签 dim）与分节间距，不再用 Medium / Semibold。 */
+        /* 通用对象命令的独立 DDL 对话框保留原有字号。 */
         .sqarvo-panel-text {{ font-size: {panel_font}px; font-weight: {fw_ui}; }}
 
         /* 信息面板的 [DDL] / [表信息]（v0.2.3.3）：两个独立 toggle，选中态是贴着
@@ -1164,21 +1171,26 @@ pub fn stylesheet_for(dark: bool, high_contrast: bool, tier: Tier) -> String {
             min-height: {target}px;
             min-width: {target}px;
             padding: 0 {gap_xs}px;
+            font-weight: {fw_title};
             border: none;
             border-radius: {radius_sm}px;
             background: transparent;
             box-shadow: none;
         }}
         .sqarvo-pane-switch > button:hover {{ background: alpha(@sqarvo_brand_soft, 0.55); }}
+        button.sqarvo-inspector-icon,
         .sqarvo-inspector-more > button {{
-            min-height: {target}px;
-            min-width: {target}px;
+            min-height: {icon_button_height}px;
+            min-width: {icon_button_width}px;
             padding: 0;
             border-radius: {radius_sm}px;
         }}
-        /* 选中态用中档的**半透明**（45%）：这是 10px 正文旁边的小切换块，
-           实底中档会重演一次「比文字大一圈的砖」。色相仍只来自 `sqarvo_brand_mid`，
-           不引入第四种颜色。 */
+        image.sqarvo-inspector-identity-icon,
+        button.sqarvo-inspector-icon image,
+        .sqarvo-inspector-more > button image {{
+            -gtk-icon-size: {inspector_icon}px;
+        }}
+        /* 切换选中态沿用品牌中调。 */
         .sqarvo-pane-switch > button:checked {{
             background: alpha(@sqarvo_brand_mid, 0.45);
             box-shadow: none;
@@ -1498,6 +1510,7 @@ pub fn stylesheet_for(dark: bool, high_contrast: bool, tier: Tier) -> String {
             "alpha(@popover_fg_color, 0.70)"
         },
         panel_font = m.font_panel,
+        inspector_icon = m.icon_box,
         fw_ui = m.font_weight_ui,
         fw_cell = m.font_weight_cell,
         fw_menu = m.font_weight_menu,
@@ -1818,9 +1831,7 @@ mod tests {
     }
 
     #[test]
-    fn panel_text_is_one_metric() {
-        // 用户要求：DDL 正文与「表信息」内容的字体 / 字号 / 格式一致，不加粗、10px——
-        // 视觉重心在数据网格，面板文字不许抢注意力。
+    fn plain_ddl_uses_panel_metric() {
         let css = stylesheet();
         let text = format!(
             ".sqarvo-panel-text {{ font-size: {}px; font-weight: {}; }}",
@@ -1828,13 +1839,6 @@ mod tests {
             layout::Metrics::for_tier(Tier::Compact).font_weight_ui
         );
         assert!(css.contains(&text), "面板正文类缺失：{css}");
-        assert_eq!(layout::FONT_PANEL, 10, "面板正文是 10px 档");
-        // 面板里不能再出现更大 / 更粗的正文类，也不再用数据网格的类。
-        assert!(!css.contains(".sqarvo-panel-heading"));
-        assert!(
-            !css.contains(".sqarvo-ddl-text"),
-            "面板不应再挂数据网格的类"
-        );
     }
 
     #[test]
