@@ -25,7 +25,7 @@ def test_mariadb_preview_keeps_data_and_native_ddl_separate(ui_instance, monkeyp
         "--lang", "zh", "--window-size", "1500x850",
     ))
     frame = inst.frame()
-    ops.wait_connected(frame, "Phase 4 MariaDB", timeout=35)
+    ops.wait_connected(frame, "127.0.0.1:55306", timeout=35)
     nav = A.find_one(frame, role_in=("grouping",), name="导航")
     panel = _inspector(frame)
     status = A.find_one(frame, role_in=("grouping",), name="全局状态栏")
@@ -40,7 +40,7 @@ def test_mariadb_preview_keeps_data_and_native_ddl_separate(ui_instance, monkeyp
         A.mouse_click(A.find_one(row(name), role_in=("label",), name=name), count=count)
 
     def ddl_definition(column):
-        A.mouse_click(_pane_button(frame, "DDL"))
+        A.click(_pane_button(frame, "DDL"))
         return A.wait_until(
             lambda: text if (text := _ddl_text(frame)) and column in text else None,
             15, f"MariaDB returns DDL for {column}",
@@ -71,7 +71,7 @@ def test_mariadb_preview_keeps_data_and_native_ddl_separate(ui_instance, monkeyp
         assert any("MariaDB demo 1" in cells for cells in ops.data_rows(frame))
         peer_ddl = ddl_definition("`peer_only` varchar(80)")
         assert "Phase 4 synthetic peer catalog" in peer_ddl and peer_ddl != primary_ddl
-        A.mouse_click(A.find_one(panel, role_in=("button",), name="复制 DDL"))
+        A.click(A.find_one(panel, role_in=("button",), name="复制 DDL"))
         assert A.wait_until(_clipboard_text, 10, "copy native MariaDB DDL") == peer_ddl
 
     with ops.step("refresh_inspector_without_reloading_the_active_table"):
@@ -87,6 +87,6 @@ def test_mariadb_preview_keeps_data_and_native_ddl_separate(ui_instance, monkeyp
         assert ops.sql_summary(frame) == summary and read_time() == stamp
 
     with ops.step("restore_primary_object_and_its_ddl_preference"):
-        A.mouse_click(restore)
+        A.click(restore)
         A.wait_until(lambda: _ddl_text(frame) == primary_ddl, 15, "restore primary DDL page")
         assert A.nm(frame) == title and ops.sql_summary(frame) == summary

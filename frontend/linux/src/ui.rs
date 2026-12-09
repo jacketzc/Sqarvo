@@ -3148,12 +3148,8 @@ impl Workspace {
                 let actions = state.actions.borrow().clone();
                 Rc::new(move |status: crate::tabs::TabStatus| {
                     if let Some(shell) = shell_slot.borrow().as_ref() {
-                        let summary_only = matches!(status, crate::tabs::TabStatus::SummaryOnly(_));
                         apply_tab_status(shell, actions.as_ref(), status);
-                        if summary_only {
-                            return;
-                        }
-                        // 先应用新展示目标，再按该目标范围更新事务提示。
+                        // 批量关闭等待回执时，中央操作保持冻结，Inspector 仍跟随当前标签。
                         apply_pin();
                         if let Some(tabs) = tabs_slot.borrow().as_ref() {
                             refresh_txn_hint(&inspector, tabs);

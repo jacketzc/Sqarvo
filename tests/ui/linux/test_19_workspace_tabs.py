@@ -169,12 +169,16 @@ def test_batch_cancel_stops_at_dirty_instance(ui_instance):
 
 
 def test_batch_close_switch_invalidates_sql_before_release_receipt(ui_instance):
-    """tabs.strip.menu, tabs.strip.tab.close, status_bar.row2.sql, status_bar.row2.last_refresh. G17.12/G17.16."""
+    """tabs.strip.menu, tabs.strip.tab.close, inspector.object, status_bar.row2.sql,
+    status_bar.row2.last_refresh. G17.12/G17.16/X4.01.
+    """
+    from test_14_inspector_no_cache import _inspector
     from test_28_sql_workspace_layout import _paused_backend, _rpc
     from test_47_global_status import BROWSE, QUERY, open_summary, status, summary_button
 
     inst = ui_instance("batch_status_guard")
-    frame = ops.open_table_for_qa(inst, "widgets")
+    frame = ops.open_table_for_qa(inst, "widgets", extra_args=("--window-size", "1440x800"))
+    identity = A.find_one(_inspector(frame), role_in=("grouping",), name="对象身份")
     table_summary = A.nm(summary_button(frame))
     table_time = A.description(
         A.find_one(status(frame), role_in=("label",), name_contains="Last Refresh:", timeout=8))
@@ -208,6 +212,7 @@ def test_batch_close_switch_invalidates_sql_before_release_receipt(ui_instance):
             A.window_action(frame, "win.tab-2")
             A.wait_until(lambda: ops.sql_summary(frame) == [table_summary], 8,
                          "释放回执到达前恢复表页自己的 SQL")
+            A.find_one(identity, role_in=("label",), name="widgets", timeout=8)
             reading = A.find_one(status(frame), role_in=("label",), name_contains="Last Refresh:", timeout=8)
             expect(A.description(reading) == table_time, "表页恢复原准确读取时间")
             _, actual = open_summary(frame, BROWSE)
@@ -215,11 +220,15 @@ def test_batch_close_switch_invalidates_sql_before_release_receipt(ui_instance):
             A.window_action(frame, "win.tab-3")
             A.wait_gone(lambda: A.query(frame, role_in=("grouping",), name=BROWSE), 8,
                         "切到查询时关闭表页旧弹层")
+            A.find_one(identity, role_in=("label",), name="main", timeout=8)
             expect(any("batch-status-snapshot" in text for text in ops.sql_summary(frame)),
                    "批量关闭期间恢复查询自己的派发快照")
             expect(not A.query(status(frame), role_in=("label",), name_contains="Last Refresh:"),
                    "查询不沿用表页读取时间")
-            expect(_rpc(inst) == before, "切换只读取已有快照，不新增 RPC")
+            inspector_reads = {"GetColumns", "GetPrimaryKey", "ListNodes"}
+            new_calls = _rpc(inst)[len(before):]
+            expect(set(new_calls) <= inspector_reads,
+                   "切换只允许新对象所需的 Inspector 元数据读取", new_calls)
 
             next_sql = "SELECT 'batch-status-new-dispatch';"
             ops.write_sql(active_page, next_sql)

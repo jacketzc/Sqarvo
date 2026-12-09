@@ -189,7 +189,7 @@ def test_navigation_target_and_clear_selection(ui_instance):
         identity = A.find_one(inspector, role_in=("grouping",), name="对象身份", timeout=10)
         A.find_one(identity, role_in=("label",), name="uitest.db / main", timeout=10)
         ddl = A.find_one(inspector, role_in=("toggle button",), name="DDL")
-        A.mouse_click(ddl)
+        A.click(ddl)
         A.find_one(inspector, role_in=("text", "entry"), name="DDL 原文", timeout=10)
         A.find_one(frame, role_in=("page tab",), name="orders", timeout=10)
         tree_menu("ctx.open-object", "orders", "表")
