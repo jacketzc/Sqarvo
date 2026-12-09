@@ -64,7 +64,7 @@ impl_notes = [
 
 [component.sync.linux]
 state = "done"
-spec_hash = "9b00d1590833"
+spec_hash = "8c092ae997a8"
 evidence = "test_14_inspector_no_cache.py::test_phase4_info_detail_and_ddl_snapshot 断言固定身份、切换与内容语义容器；test_14_inspector_no_cache.py::test_table_info_pages_retry_and_refresh 断言刷新入口。"
 
 [[component]]
@@ -89,7 +89,7 @@ source = "src/inspector.rs::show_empty"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "24b0be8588af"
+spec_hash = "0775ee685d4d"
 evidence = "test_14_inspector_no_cache.py::test_table_info_pages_retry_and_refresh 清除选择后的空态外壳与菜单关闭。"
 
 [[component]]
@@ -127,7 +127,7 @@ impl_notes = [
 
 [component.sync.linux]
 state = "done"
-spec_hash = "0e099676cda2"
+spec_hash = "70dff3a87b93"
 evidence = "§5 拿不到的字段不出现；inspector.rs::fill_facts"
 
 [[component]]
@@ -179,7 +179,7 @@ impl_notes = [
 
 [component.sync.linux]
 state = "done"
-spec_hash = "bda5b48548d4"
+spec_hash = "3592149d6c4b"
 evidence = "test_14_inspector_no_cache.py::test_phase4_info_detail_and_ddl_snapshot 验证默认信息，切换 DDL，字段下钻时隐藏切换区。"
 
 [[component]]
@@ -245,7 +245,7 @@ impl_notes = [
 
 [component.sync.linux]
 state = "done"
-spec_hash = "b17c65e1e64c"
+spec_hash = "c40a4170c0c7"
 evidence = "test_14_inspector_no_cache.py::test_phase4_info_detail_and_ddl_snapshot 和 test_14_inspector_no_cache.py::test_phase4_preview_restore_and_more 断言信息分组显示、下钻、折叠。"
 
 [[component]]
@@ -372,8 +372,8 @@ source = "src/inspector.rs::force_reload"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "3a23ba9be131"
-evidence = "test_14_inspector_no_cache.py::test_table_info_pages_retry_and_refresh 断言仅派发 GetColumns、GetPrimaryKey、ListNodes；隐藏恢复用例核对只读取当前 DDL。"
+spec_hash = "6bf01f991d64"
+evidence = "test_14_inspector_no_cache.py::test_table_info_pages_retry_and_refresh 从菜单触发刷新并断言仅派发 GetColumns、GetPrimaryKey、ListNodes；test_phase4_hidden_inspector_uses_latest_tree_target 核对只读取当前 DDL；phase4_mariadb_probe.py 验证跨库预览且中央数据不重读。"
 
 [[component]]
 id = "inspector.object.info.more"
@@ -398,8 +398,8 @@ source = "src/inspector.rs::attach_actions"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "533185bc047a"
-evidence = "test_14_inspector_no_cache.py::test_phase4_preview_restore_and_more 断言菜单语义、展开折叠、精确复制和导航定位；test_14_inspector_no_cache.py::test_table_info_pages_retry_and_refresh 断言目标失效时关闭。"
+spec_hash = "ccc59276a0be"
+evidence = "test_14_inspector_no_cache.py::test_phase4_preview_restore_and_more 断言展开折叠、精确复制和导航定位；test_table_info_pages_retry_and_refresh 验证空态隐藏菜单；test_column_load_error_dismisses_more_menu 验证异步失效关闭旧菜单并保留适用的刷新。"
 
 [[component]]
 id = "inspector.object.info.trigger_ddl"
@@ -420,7 +420,7 @@ source = "src/ddl.rs::DdlPanel::show_trigger"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "ae9711ccf1b6"
+spec_hash = "04cf7f197907"
 evidence = "隔离用例 test_14_inspector_no_cache.py 验证复用只读面板中的真实触发器原文、复制、隔离及重试。"
 
 [[component]]
@@ -442,7 +442,7 @@ source = "src/ddl.rs::DdlPanel::build"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "d46586b19156"
+spec_hash = "be191c3ea065"
 evidence = "tests/ui/linux/test_14_inspector_no_cache.py::test_trigger_ddl_view_copy_and_object_isolation"
 
 [[component]]
@@ -464,7 +464,7 @@ source = "src/inspector.rs::Inspector::close_trigger_ddl"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "36cafa201593"
+spec_hash = "8c1e0200c2a1"
 evidence = "tests/ui/linux/test_14_inspector_no_cache.py::test_trigger_ddl_view_copy_and_object_isolation"
 
 [[component]]
@@ -486,7 +486,7 @@ source = "src/ddl.rs::DdlPanel::show_trigger"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "83af3fc81d31"
+spec_hash = "8930f785ae4d"
 evidence = "tests/ui/linux/test_14_inspector_no_cache.py::test_trigger_ddl_view_copy_and_object_isolation"
 
 [[component]]
@@ -526,7 +526,7 @@ source = "src/inspector.rs::open_field_detail"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "dbfc25973473"
+spec_hash = "ff4105403f78"
 evidence = "test_14_inspector_no_cache.py::test_phase4_info_detail_and_ddl_snapshot 字段下钻和返回均无额外请求。"
 
 [[component]]
@@ -560,7 +560,7 @@ impl_notes = [
 
 [component.sync.linux]
 state = "done"
-spec_hash = "d12e1f688f48"
+spec_hash = "dfafafd22148"
 evidence = "test_14_inspector_no_cache.py::test_phase4_info_detail_and_ddl_snapshot 验证原文与 SQLite 独立读取一致，只读复制。"
 
 [[component]]
@@ -647,7 +647,7 @@ source = "src/inspector.rs:847、src/ui.rs:1832"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "719aae14924f"
+spec_hash = "a11cd6e2af70"
 evidence = "test_14_inspector_no_cache.py::test_phase4_restore_recovers_transaction_hint_for_displayed_scope 验证不同连接预览及恢复原对象的后台事务提示。"
 
 [[component]]
@@ -687,7 +687,7 @@ source = "src/ui.rs"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "4dd2b18367d4"
+spec_hash = "b37e9f7c1c02"
 evidence = "test_14_inspector_no_cache.py::test_phase4_preview_restore_and_more 断言恢复对象及页偏好、树选中与活动工作区。"
 
 [[component]]
@@ -711,7 +711,7 @@ source = "src/inspector.rs::finish_field_detail"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "02c3fe27eec3"
+spec_hash = "f33bd9650c21"
 evidence = "test_14_inspector_no_cache.py::test_phase4_info_detail_and_ddl_snapshot 和字段删除后返回用例断言字段快照复用和已删字段清理。"
 
 [[component]]
@@ -735,7 +735,7 @@ source = "src/ddl.rs::snapshot"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "a7430282a805"
+spec_hash = "ef44acd302ba"
 evidence = "test_14_inspector_no_cache.py::test_phase4_info_detail_and_ddl_snapshot 断言真实剪贴板与原文完全一致且零 RPC。"
 
 [[component]]
@@ -759,7 +759,7 @@ source = "src/ddl.rs::open_snapshot"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "df6990286d4a"
+spec_hash = "9ef9266439fc"
 evidence = "test_14_inspector_no_cache.py::test_phase4_info_detail_and_ddl_snapshot 验证独立窗口、只读和零额外 RPC。"
 
 [[component]]
@@ -777,5 +777,5 @@ impl_notes = [
 
 [component.sync.linux]
 state = "done"
-spec_hash = "8a3f78744315"
+spec_hash = "032d56f83b28"
 evidence = "test_14_inspector_no_cache.py::test_phase4_info_detail_and_ddl_snapshot 验证切换工作区后旧快照正文不变。"

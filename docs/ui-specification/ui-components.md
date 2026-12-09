@@ -1434,7 +1434,7 @@ kind `control` · status `active` · parent `inspector.object.info`
 - 样式：槽位 `inspector`
 - 无障碍：可访问名「刷新信息面板」
 - 原生控件：gtk:GtkPopoverMenu + GSimpleAction
-- 同步：Linux done（test_14_inspector_no_cache.py::test_table_info_pages_retry_and_refresh 断言仅派发 GetColumns、GetPrimaryKey、ListNodes；隐藏恢复用例核对只读取当前 DDL。）
+- 同步：Linux done（test_14_inspector_no_cache.py::test_table_info_pages_retry_and_refresh 从菜单触发刷新并断言仅派发 GetColumns、GetPrimaryKey、ListNodes；test_phase4_hidden_inspector_uses_latest_tree_target 核对只读取当前 DDL；phase4_mariadb_probe.py 验证跨库预览且中央数据不重读。）
 - 实现备注：适用时出现在标题栏的「信息面板更多操作」菜单。无父表的结果集列仍可使用其他适用动作，菜单的可访问说明为「当前内容无需重新读取」。有有效父表的列读取失败时，现有错误页说明原因，并可通过刷新重试。按当前对象和页刷新。字段重读父对象必要列信息；连接和库复用本地可得信息。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
@@ -1448,7 +1448,7 @@ kind `control` · status `active` · parent `inspector.object.info`
 - 样式：槽位 `inspector`；尺寸 `icon_box`、`icon_button_width`、`icon_button_height`、`radius_sm`
 - 无障碍：可访问名「信息面板更多操作」
 - 原生控件：gtk:GtkMenuButton + GtkPopoverMenu
-- 同步：Linux done（test_14_inspector_no_cache.py::test_phase4_preview_restore_and_more 断言菜单语义、展开折叠、精确复制和导航定位；test_14_inspector_no_cache.py::test_table_info_pages_retry_and_refresh 断言目标失效时关闭。）
+- 同步：Linux done（test_14_inspector_no_cache.py::test_phase4_preview_restore_and_more 断言展开折叠、精确复制和导航定位；test_table_info_pages_retry_and_refresh 验证空态隐藏菜单；test_column_load_error_dismisses_more_menu 验证异步失效关闭旧菜单并保留适用的刷新。）
 - 实现备注：按当前对象及页面的适用性依次提供刷新信息面板、复制名称、复制限定名称、在导航树中定位、展开全部分组、折叠全部分组。限定名称依现有方言与引用工具生成。定位复用树的 Reveal，不打开中央标签或修改绑定。触发器正文的操作使用实际触发器。不适用动作省略。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |

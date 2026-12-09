@@ -576,7 +576,8 @@ def test_objects_sorted_visible_row_selection_and_inspector(ui_instance):
 
     with step("sort_loaded_rows_and_select_range"):
         A.mouse_click(cell("events"))
-        A.mouse_click(_pane_button(frame, "DDL"))
+        A.wait_until(lambda: selected() == {"events"}, 10, "单选已交给信息面板")
+        A.click(_pane_button(frame, "DDL"))
         A.wait_until(lambda: "events" in _status_texts(panel)
                      and any("CREATE TABLE events" in A.text_value(text)
                              for text in A.query(panel, role_in=("text",))),
