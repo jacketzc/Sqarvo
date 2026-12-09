@@ -1072,17 +1072,68 @@ pub fn stylesheet_for(dark: bool, high_contrast: bool, tier: Tier) -> String {
             padding: {gap_xl}px;
         }}
         .sqarvo-inspector-content {{ font-size: {ui}px; font-weight: {fw_ui}; }}
-        .sqarvo-inspector-heading {{ min-height: {icon_button_height}px; }}
-        .sqarvo-inspector-object-name {{ font-weight: {fw_cell}; }}
-        .sqarvo-inspector-group > box > title {{ font-weight: {fw_title}; }}
-        .sqarvo-inspector-group-content:dir(ltr) {{ padding-left: {gap_md}px; }}
-        .sqarvo-inspector-group-content:dir(rtl) {{ padding-right: {gap_md}px; }}
+        .sqarvo-inspector-identity,
+        .sqarvo-inspector-toolbar,
+        .sqarvo-pane-switch {{
+            background-color: @card_bg_color;
+            color: @card_fg_color;
+            border-radius: {radius_sm}px;
+        }}
+        .sqarvo-inspector-identity {{
+            border: 1px solid @sqarvo_frame;
+            padding: {gap_md}px;
+        }}
+        .sqarvo-inspector-object-name {{
+            font-size: {title}px;
+            font-weight: {fw_title};
+        }}
+        .sqarvo-inspector-content .dim-label,
+        .sqarvo-inspector-badge {{
+            color: @sqarvo_status_fg;
+            opacity: 1;
+        }}
+        .sqarvo-inspector-badge {{
+            background-color: @sqarvo_navigation_fill;
+            border-radius: {radius_sm}px;
+            padding: 0 {gap_sm}px;
+        }}
+        .sqarvo-inspector-section-title,
+        .sqarvo-inspector-group > box > title {{
+            font-weight: {fw_title};
+        }}
+        .sqarvo-inspector-group > box > title {{
+            min-height: {target}px;
+            padding: 0 {gap_md}px;
+            background-color: @sqarvo_navigation_fill;
+            border-radius: {radius_sm}px;
+        }}
+        .sqarvo-inspector-group > box > title:hover {{
+            background-color: {inspector_hover_bg};
+        }}
+        .sqarvo-inspector-group-content {{
+            background-color: @card_bg_color;
+            color: @card_fg_color;
+            border-radius: {radius_sm}px;
+            padding: {gap_xxs}px {gap_md}px;
+        }}
+        .sqarvo-inspector-fact,
         .sqarvo-inspector-command,
         .sqarvo-inspector-field {{
             min-height: {target}px;
-            padding: 0 {gap_xs}px;
+        }}
+        .sqarvo-inspector-command,
+        .sqarvo-inspector-field {{
+            padding: 0;
             font-size: {ui}px;
             font-weight: {fw_ui};
+        }}
+        .sqarvo-inspector-toolbar {{
+            padding: {gap_xxs}px {gap_md}px;
+        }}
+        .sqarvo-inspector-field-name {{ font-weight: {fw_cell}; }}
+        .sqarvo-inspector-ddl-frame {{
+            border: 1px solid @sqarvo_frame;
+            border-radius: {radius_sm}px;
         }}
         .sqarvo-inspector-ddl-text {{ font-size: {data_font}px; font-weight: {fw_ui}; }}
         .sqarvo-slot-note {{ font-size: {status_font}px; }}
@@ -1166,22 +1217,26 @@ pub fn stylesheet_for(dark: bool, high_contrast: bool, tier: Tier) -> String {
         /* 通用对象命令的独立 DDL 对话框保留原有字号。 */
         .sqarvo-panel-text {{ font-size: {panel_font}px; font-weight: {fw_ui}; }}
 
-        /* 信息面板的 [DDL] / [表信息]（v0.2.3.3）：两个独立 toggle，选中态是贴着
-           文字的**小圆角块，四个角都圆**。不用 `.linked` 分段容器：分段样式只圆外侧
-           两个角、命中块比文字大一圈。命中区仍不小于 24（§11），缩的是内边距。 */
+        /* The grouped native toggles share an inset track and keep their own focus. */
+        .sqarvo-pane-switch {{
+            padding: {gap_xxs}px;
+            border: 1px solid @sqarvo_separator;
+        }}
         .sqarvo-pane-switch > button {{
             min-height: {target}px;
             min-width: {target}px;
             padding: 0 {gap_xs}px;
             font-weight: {fw_title};
-            border: none;
             border-radius: {radius_sm}px;
-            background: transparent;
-            box-shadow: none;
         }}
-        .sqarvo-pane-switch > button:hover {{ background: alpha(@sqarvo_brand_soft, 0.55); }}
-        button.sqarvo-inspector-icon,
-        .sqarvo-inspector-more > button {{
+        .sqarvo-pane-switch > button:not(:checked):hover {{
+            background-color: {inspector_hover_bg};
+        }}
+        .sqarvo-pane-switch > button:checked {{
+            background-color: {inspector_checked_bg};
+            color: {inspector_checked_fg};
+        }}
+        button.sqarvo-inspector-icon {{
             min-height: {icon_button_height}px;
             min-width: {icon_button_width}px;
             padding: 0;
@@ -1189,13 +1244,9 @@ pub fn stylesheet_for(dark: bool, high_contrast: bool, tier: Tier) -> String {
         }}
         image.sqarvo-inspector-identity-icon,
         button.sqarvo-inspector-icon image,
-        .sqarvo-inspector-more > button image {{
+        button.sqarvo-inspector-command image,
+        button.sqarvo-inspector-field image {{
             -gtk-icon-size: {inspector_icon}px;
-        }}
-        /* 切换选中态沿用品牌中调。 */
-        .sqarvo-pane-switch > button:checked {{
-            background: alpha(@sqarvo_brand_mid, 0.45);
-            box-shadow: none;
         }}
 
         .sqarvo-table-actions button.table-tool-trigger,
@@ -1512,6 +1563,21 @@ pub fn stylesheet_for(dark: bool, high_contrast: bool, tier: Tier) -> String {
             "alpha(@popover_fg_color, 0.70)"
         },
         panel_font = m.font_panel,
+        inspector_hover_bg = if high_contrast {
+            "alpha(@accent_bg_color, 0.20)"
+        } else {
+            "@sqarvo_brand_soft"
+        },
+        inspector_checked_bg = if high_contrast {
+            "@accent_bg_color"
+        } else {
+            "@sqarvo_brand_mid"
+        },
+        inspector_checked_fg = if high_contrast {
+            "@accent_fg_color"
+        } else {
+            "@sqarvo_brand_on_mid"
+        },
         inspector_icon = m.icon_box,
         fw_ui = m.font_weight_ui,
         fw_cell = m.font_weight_cell,
@@ -1841,43 +1907,6 @@ mod tests {
             layout::Metrics::for_tier(Tier::Compact).font_weight_ui
         );
         assert!(css.contains(&text), "面板正文类缺失：{css}");
-    }
-
-    #[test]
-    fn pane_switch_is_a_small_round_block() {
-        // 用户要求：选中态环绕文字、四个圆角、更小更贴近字体。分段容器（`.linked`）
-        // 只圆外侧两个角，所以规则必须挂在独立 toggle 上。
-        let css = stylesheet();
-        let start = css
-            .find(".sqarvo-pane-switch > button {")
-            .expect("缺少 [DDL] / [表信息] 切换的按钮规则");
-        let rule = &css[start..start + css[start..].find('}').expect("规则应当是闭合的")];
-        assert!(
-            rule.contains("border-radius: 6px;"),
-            "选中块要有圆角：{rule}"
-        );
-        assert!(
-            rule.contains("padding: 0 4px;"),
-            "内边距要收小（贴着文字）：{rule}"
-        );
-        assert!(
-            rule.contains(&format!("min-height: {}px;", layout::MIN_TARGET)),
-            "命中区不能低于最小点击区：{rule}"
-        );
-        let checked = css
-            .find(".sqarvo-pane-switch > button:checked {")
-            .expect("缺少选中态规则");
-        let checked_rule = &css[checked..checked + css[checked..].find('}').unwrap_or(0)];
-        // Adwaita 的 `button:checked` 是 30% 的整块底色，在 280 宽的面板里像一块砖。
-        // 选中态现在是中档品牌色的 45%（色相只来自 `sqarvo_brand_mid`，不引入第四种颜色）。
-        assert!(
-            checked_rule.contains("background: alpha(@sqarvo_brand_mid, 0.45);"),
-            "选中态应是中档品牌色的半透明底：{checked_rule}"
-        );
-        assert!(
-            checked_rule.contains("box-shadow: none;"),
-            "不要整块阴影：{checked_rule}"
-        );
     }
 
     #[test]

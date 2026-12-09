@@ -12,6 +12,7 @@ use std::rc::Rc;
 use adw::prelude::*;
 
 use crate::backend::metadata::{DdlView, MetadataError, MetadataHub, NodeView, kind_label};
+use crate::inspector::icon_button;
 use crate::l10n;
 use crate::layout::{Gap, gap};
 use crate::proto::services::v1::ObjectRef;
@@ -208,7 +209,9 @@ enum Mode {
 }
 
 struct DdlActions {
+    heading: gtk::Label,
     copy: gtk::Button,
+    copy_tooltip: &'static str,
     retry: Option<gtk::Button>,
     enlarge: gtk::Button,
 }
@@ -259,7 +262,13 @@ impl DdlPanel {
 
         let stack = gtk::Stack::new();
         stack.set_vexpand(true);
-        stack.add_named(editor.widget(), Some("text"));
+        if plain {
+            stack.add_named(editor.widget(), Some("text"));
+        } else {
+            let frame = gtk::Frame::builder().child(editor.widget()).build();
+            frame.add_css_class("sqarvo-inspector-ddl-frame");
+            stack.add_named(&frame, Some("text"));
+        }
         stack.add_named(&state_page, Some("state"));
         stack.set_visible_child_name("state");
 
@@ -269,19 +278,21 @@ impl DdlPanel {
         );
         let actions = (!plain).then(|| {
             let trigger = matches!(mode, Mode::Trigger);
-            let copy = gtk::Button::with_label(l10n::t(if trigger {
+            let copy_key = if trigger {
                 "inspector.copy_trigger_ddl"
             } else {
                 "inspector.copy_ddl"
-            }));
-            copy.add_css_class("sqarvo-inspector-command");
-            let enlarge = gtk::Button::from_icon_name("view-fullscreen-symbolic");
-            enlarge.add_css_class("flat");
-            enlarge.add_css_class("sqarvo-inspector-icon");
-            let enlarge_label = l10n::t("inspector.enlarge_ddl");
-            enlarge.set_tooltip_text(Some(enlarge_label));
-            enlarge.update_property(&[gtk::accessible::Property::Label(enlarge_label)]);
+            };
+            let copy = icon_button("edit-copy-symbolic", copy_key);
+            let enlarge = icon_button("view-fullscreen-symbolic", "inspector.enlarge_ddl");
+            let heading = gtk::Label::new(Some(l10n::t("inspector.toggle_ddl")));
+            heading.set_xalign(0.0);
+            heading.set_hexpand(true);
+            heading.set_ellipsize(gtk::pango::EllipsizeMode::End);
+            heading.add_css_class("sqarvo-inspector-section-title");
             let toolbar = gtk::Box::new(gtk::Orientation::Horizontal, gap(Gap::Xs));
+            toolbar.add_css_class("sqarvo-inspector-toolbar");
+            toolbar.append(&heading);
             toolbar.append(&copy);
             toolbar.append(&enlarge);
             root.append(&toolbar);
@@ -294,7 +305,9 @@ impl DdlPanel {
                 retry
             });
             DdlActions {
+                heading,
                 copy,
+                copy_tooltip: l10n::t(copy_key),
                 retry,
                 enlarge,
             }
@@ -528,7 +541,12 @@ impl DdlPanel {
                         self.warning.set_visible(false);
                     }
                 }
-                if self.actions.is_some() {
+                if let Some(actions) = &self.actions {
+                    actions.heading.set_text(l10n::t(if view.exact {
+                        "table_design.native_definition"
+                    } else {
+                        "inspector.toggle_ddl"
+                    }));
                     self.original.replace(Some(Rc::from(view.ddl.as_str())));
                 }
                 self.stack.set_visible_child_name("text");
@@ -587,9 +605,17 @@ impl DdlPanel {
             let ready = state == DdlState::Ready;
             actions.copy.set_sensitive(ready);
             actions.enlarge.set_sensitive(ready);
-            actions
-                .copy
-                .set_tooltip_text((!ready).then(|| l10n::t("inspector.ddl_unavailable")));
+            if ready {
+                actions.copy.set_tooltip_text(Some(actions.copy_tooltip));
+                actions
+                    .enlarge
+                    .set_tooltip_text(Some(l10n::t("inspector.enlarge_ddl")));
+            } else {
+                let unavailable = l10n::t("inspector.ddl_unavailable");
+                actions.heading.set_text(l10n::t("inspector.toggle_ddl"));
+                actions.copy.set_tooltip_text(Some(unavailable));
+                actions.enlarge.set_tooltip_text(Some(unavailable));
+            }
             if let Some(retry) = &actions.retry {
                 retry.set_visible(state == DdlState::Error);
             }

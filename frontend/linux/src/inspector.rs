@@ -576,42 +576,65 @@ impl Inspector {
         let title = gtk::Label::new(Some(l10n::t("inspector.title_panel")));
         title.set_xalign(0.0);
         title.set_hexpand(true);
+        title.set_single_line_mode(true);
         title.set_ellipsize(gtk::pango::EllipsizeMode::End);
         title.add_css_class("sqarvo-inspector-object-name");
 
         let subtitle = gtk::Label::new(None);
         subtitle.set_xalign(0.0);
+        subtitle.set_single_line_mode(true);
         subtitle.set_ellipsize(gtk::pango::EllipsizeMode::End);
-        subtitle.add_css_class("dim-label");
+        subtitle.add_css_class("sqarvo-inspector-badge");
+        subtitle.set_valign(gtk::Align::BaselineCenter);
         subtitle.set_visible(false);
 
         let heading = gtk::Label::new(Some(l10n::t("inspector.title_panel")));
         heading.set_xalign(0.0);
         heading.set_hexpand(true);
         heading.set_ellipsize(gtk::pango::EllipsizeMode::End);
-        heading.add_css_class("sqarvo-title");
-        heading.add_css_class("sqarvo-inspector-heading");
+        heading.add_css_class("sqarvo-heading");
         let info_more = gtk::MenuButton::builder()
             .icon_name("view-more-symbolic")
             .tooltip_text(l10n::t("inspector.more"))
             .visible(false)
             .build();
         info_more.add_css_class("flat");
-        info_more.add_css_class("sqarvo-inspector-more");
+        info_more.add_css_class("navigation-header-button");
         info_more.update_property(&[gtk::accessible::Property::Label(l10n::t("inspector.more"))]);
-        let header = gtk::Box::new(gtk::Orientation::Horizontal, gap(Gap::Xs));
+        let header = gtk::Box::new(gtk::Orientation::Horizontal, gap(Gap::None));
+        header.add_css_class("navigation-heading");
         header.append(&heading);
         header.append(&info_more);
 
         let identity_path = gtk::Label::new(None);
         identity_path.set_xalign(0.0);
+        identity_path.set_hexpand(true);
+        identity_path.set_single_line_mode(true);
         identity_path.set_ellipsize(gtk::pango::EllipsizeMode::End);
         identity_path.add_css_class("dim-label");
-        let identity_text = gtk::Box::new(gtk::Orientation::Vertical, gap(Gap::Xxs));
+
+        let preview_hint = gtk::Label::new(Some(l10n::t("inspector.preview")));
+        preview_hint.set_xalign(0.0);
+        preview_hint.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        preview_hint.set_tooltip_text(Some(l10n::t("inspector.preview")));
+        preview_hint.add_css_class("dim-label");
+        preview_hint.set_visible(false);
+
+        let identity_meta = gtk::Box::new(gtk::Orientation::Horizontal, gap(Gap::Sm));
+        identity_meta.append(&identity_path);
+        identity_meta.append(&preview_hint);
+        let identity_text = gtk::Box::new(gtk::Orientation::Vertical, gap(Gap::None));
         identity_text.set_hexpand(true);
-        identity_text.append(&title);
-        identity_text.append(&subtitle);
-        identity_text.append(&identity_path);
+        let identity_title = gtk::Box::builder()
+            .spacing(gap(Gap::Sm))
+            .baseline_position(gtk::BaselinePosition::Center)
+            .build();
+        title.set_valign(gtk::Align::BaselineCenter);
+        identity_title.append(&title);
+        identity_title.append(&subtitle);
+        identity_text.append(&identity_title);
+        identity_text.append(&identity_meta);
+
         let identity_icon = gtk::Image::new();
         identity_icon.add_css_class("sqarvo-inspector-identity-icon");
         identity_icon.set_valign(gtk::Align::Start);
@@ -624,18 +647,13 @@ impl Inspector {
             .accessible_role(gtk::AccessibleRole::Group)
             .visible(false)
             .build();
+        identity.add_css_class("sqarvo-inspector-identity");
         identity.update_property(&[gtk::accessible::Property::Label(l10n::t(
             "inspector.identity",
         ))]);
         identity.append(&identity_icon);
         identity.append(&identity_text);
         identity.append(&restore);
-
-        let preview_hint = gtk::Label::new(Some(l10n::t("inspector.preview")));
-        preview_hint.set_xalign(0.0);
-        preview_hint.set_ellipsize(gtk::pango::EllipsizeMode::End);
-        preview_hint.add_css_class("dim-label");
-        preview_hint.set_visible(false);
 
         // 跨标签事务提示：同一 catalog 里别的标签还有未提交事务时出现（#116 待定项）。
         let txn_hint = gtk::Label::new(None);
@@ -659,6 +677,7 @@ impl Inspector {
         info_toggle.set_group(Some(&ddl_toggle));
         info_toggle.set_active(true);
         let switch_bar = gtk::Box::builder()
+            .homogeneous(true)
             .spacing(gap(Gap::Xxs))
             .baseline_position(gtk::BaselinePosition::Center)
             .accessible_role(gtk::AccessibleRole::Group)
@@ -727,11 +746,25 @@ impl Inspector {
             ("inspector.section_overview", &fact_container(), false),
         ]);
         let column_box = information_page();
-        let field_back = gtk::Button::with_label(l10n::t("inspector.back_to_object_info"));
+        let back_name = l10n::t("inspector.back_to_object_info");
+        let back_icon = gtk::Image::from_icon_name("go-previous-symbolic");
+        back_icon.set_accessible_role(gtk::AccessibleRole::Presentation);
+        let back_content = gtk::Box::new(gtk::Orientation::Horizontal, gap(Gap::Xs));
+        back_content.append(&back_icon);
+        back_content.append(&gtk::Label::new(Some(back_name)));
+        let field_back = gtk::Button::builder().child(&back_content).build();
+        field_back.update_property(&[gtk::accessible::Property::Label(back_name)]);
         field_back.add_css_class("sqarvo-inspector-command");
         field_back.set_visible(false);
         field_back.set_halign(gtk::Align::Start);
-        column_box.append(&field_back);
+        let field_toolbar = gtk::Box::new(gtk::Orientation::Horizontal, gap(Gap::None));
+        field_toolbar.add_css_class("sqarvo-inspector-toolbar");
+        field_back
+            .bind_property("visible", &field_toolbar, "visible")
+            .sync_create()
+            .build();
+        field_toolbar.append(&field_back);
+        column_box.append(&field_toolbar);
         let field_status = gtk::Label::new(None);
         field_status.set_xalign(0.0);
         field_status.set_wrap(true);
@@ -740,7 +773,7 @@ impl Inspector {
         let column_groups = add_groups(
             &column_box,
             [
-                ("inspector.section_basic", &column_rows, true),
+                ("inspector.section_field_detail", &column_rows, true),
                 ("inspector.section_type", &fact_container(), false),
                 ("inspector.section_constraints", &fact_container(), false),
             ],
@@ -781,10 +814,9 @@ impl Inspector {
             "inspector.title_panel",
         ))]);
         root.append(&header);
-        root.append(&identity);
-        root.append(&preview_hint);
-        root.append(&txn_hint);
         root.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+        root.append(&identity);
+        root.append(&txn_hint);
         root.append(&switch_bar);
         let content = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
@@ -1509,10 +1541,6 @@ impl Inspector {
             kind_icon(ObjectKind::Column),
             "",
         );
-        self.subtitle.set_text(&l10n::tf(
-            "inspector.subtitle_column_type",
-            &[("type", column.type_label.clone())],
-        ));
         // 上一次目标的父表 / 行数 / 错误状态已由 clear_target 清掉。
         let parent_node = parent.map(|table| NodeView {
             reference: table.reference.clone(),
@@ -2018,6 +2046,7 @@ impl Inspector {
                                 .collect(),
                         );
                         panel.render_table_info();
+                        panel.refresh_field_key_icons();
                         let detail = panel.field_detail.borrow().clone();
                         if let Some(name) = detail {
                             panel.present_field_detail(&name);
@@ -2250,13 +2279,6 @@ impl Inspector {
                     });
                     return;
                 };
-                self.subtitle.set_text(&l10n::tf(
-                    "inspector.subtitle_column_table",
-                    &[
-                        ("table", table.display_name.clone()),
-                        ("type", column.type_label.clone()),
-                    ],
-                ));
                 self.render_column(column);
             }
             Err(error) => self.show_state_error(&error),
@@ -2430,16 +2452,12 @@ impl Inspector {
     fn render_basic_info(&self) {
         let mut facts = Vec::new();
         if let Some(node) = self.object.borrow().as_ref() {
-            facts.push(Fact::new(
-                l10n::t("inspector.fact_name"),
-                &node.display_name,
-            ));
             facts.push(Fact::new(l10n::t("inspector.fact_comment"), &node.comment));
         }
         if let Some(fact) = loaded_rows_fact(self.info.borrow().loaded_rows) {
             facts.push(fact);
         }
-        fill_group(&self.info_groups.basic, &facts);
+        fill_group(&self.info_groups.basic, &Fact::keep(facts));
     }
 
     fn render_fields(self: &Rc<Self>, node: &NodeView) {
@@ -2464,10 +2482,44 @@ impl Inspector {
             }
             for column in columns {
                 let title = header_title(column);
-                let label = gtk::Label::new(Some(&title));
-                label.set_ellipsize(gtk::pango::EllipsizeMode::End);
-                label.set_xalign(0.0);
-                let button = gtk::Button::builder().child(&label).build();
+                let name_label = gtk::Label::new(Some(&column.name));
+                name_label.set_single_line_mode(true);
+                name_label.set_ellipsize(gtk::pango::EllipsizeMode::End);
+                name_label.set_xalign(0.0);
+                name_label.set_hexpand(true);
+                name_label.add_css_class("sqarvo-inspector-field-name");
+
+                let type_label = gtk::Label::new(Some(&column.type_label));
+                type_label.set_single_line_mode(true);
+                type_label.set_ellipsize(gtk::pango::EllipsizeMode::End);
+                type_label.set_xalign(1.0);
+                type_label.add_css_class("dim-label");
+
+                let key_icon = gtk::Image::from_icon_name("dialog-password-symbolic");
+                let key_label = l10n::t("inspector.section_primary_key");
+                key_icon.update_property(&[gtk::accessible::Property::Label(key_label)]);
+                key_icon.set_tooltip_text(Some(key_label));
+                key_icon.set_visible(false);
+
+                let disclosure = gtk::Image::from_icon_name("go-next-symbolic");
+                disclosure.set_accessible_role(gtk::AccessibleRole::Presentation);
+                disclosure.add_css_class("dim-label");
+
+                let labels = gtk::Box::builder()
+                    .hexpand(true)
+                    .homogeneous(true)
+                    .spacing(gap(Gap::Sm))
+                    .baseline_position(gtk::BaselinePosition::Center)
+                    .build();
+                name_label.set_valign(gtk::Align::BaselineCenter);
+                type_label.set_valign(gtk::Align::BaselineCenter);
+                labels.append(&name_label);
+                labels.append(&type_label);
+                let content = gtk::Box::new(gtk::Orientation::Horizontal, gap(Gap::Sm));
+                content.append(&labels);
+                content.append(&key_icon);
+                content.append(&disclosure);
+                let button = gtk::Button::builder().child(&content).build();
                 button.add_css_class("flat");
                 button.add_css_class("sqarvo-inspector-field");
                 button.set_widget_name(&column.name);
@@ -2482,6 +2534,31 @@ impl Inspector {
                 });
                 rows.append(&button);
             }
+        }
+        drop(info);
+        self.refresh_field_key_icons();
+    }
+
+    // Update existing buttons when GetPrimaryKey arrives after GetColumns, keeping focus intact.
+    fn refresh_field_key_icons(&self) {
+        let info = self.info.borrow();
+        let rows = group_rows(&self.info_groups.fields);
+        let mut row = rows.first_child();
+        while let Some(widget) = row {
+            if let Some(button) = widget.downcast_ref::<gtk::Button>()
+                && let Some(key_icon) = button
+                    .child()
+                    .and_then(|content| content.last_child())
+                    .and_then(|disclosure| disclosure.prev_sibling())
+            {
+                let name = button.widget_name();
+                key_icon.set_visible(
+                    info.primary_key
+                        .as_ref()
+                        .is_some_and(|key| key.iter().any(|(_, column)| column == name.as_str())),
+                );
+            }
+            row = widget.next_sibling();
         }
     }
 
@@ -2590,19 +2667,23 @@ fn fill_facts(container: &gtk::Box, facts: &[Fact]) {
         if fact.value.trim().is_empty() {
             continue;
         }
-        let row = gtk::Box::new(gtk::Orientation::Vertical, gap(Gap::None));
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, gap(Gap::Sm));
+        row.set_homogeneous(true);
+        row.add_css_class("sqarvo-inspector-fact");
         let label = gtk::Label::new(Some(fact.label));
         label.set_xalign(0.0);
+        label.set_valign(gtk::Align::Start);
+        label.set_wrap(true);
+        label.set_wrap_mode(gtk::pango::WrapMode::WordChar);
         label.add_css_class("dim-label");
-        label.add_css_class("sqarvo-fact-label");
         let value = gtk::Label::new(Some(&fact.value));
-        value.set_xalign(0.0);
+        value.set_xalign(1.0);
+        value.set_justify(gtk::Justification::Right);
+        value.set_valign(gtk::Align::Start);
         value.set_wrap(true);
-        // 逐字折行：凭据引用这种长 token 没有空格，按词折行会把面板的最小宽度
-        // 顶到 299px（面板本该 280）——那 19px 是标签的最小宽度，不是用户拖的。
+        // Break long unspaced values at character boundaries at the minimum panel width.
         value.set_wrap_mode(gtk::pango::WrapMode::WordChar);
         value.set_selectable(true);
-        value.set_hexpand(true);
         row.append(&label);
         row.append(&value);
         container.append(&row);
@@ -2615,7 +2696,7 @@ fn clear_rows(container: &gtk::Box) {
     }
 }
 
-fn icon_button(icon: &str, label: &'static str) -> gtk::Button {
+pub(crate) fn icon_button(icon: &str, label: &'static str) -> gtk::Button {
     let name = l10n::t(label);
     let button = gtk::Button::builder()
         .icon_name(icon)
@@ -2732,14 +2813,13 @@ fn collect_facts(root: &gtk::Widget) -> Vec<String> {
 
 fn walk(widget: &gtk::Widget, facts: &mut Vec<String>) {
     if let Some(box_) = widget.downcast_ref::<gtk::Box>()
-        && box_.orientation() == gtk::Orientation::Vertical
+        && box_.has_css_class("sqarvo-inspector-fact")
         && let (Some(first), Some(second)) = (box_.first_child(), box_.last_child())
         && first != second
         && let (Some(label), Some(value)) = (
             first.downcast_ref::<gtk::Label>(),
             second.downcast_ref::<gtk::Label>(),
         )
-        && label.has_css_class("sqarvo-fact-label")
     {
         facts.push(format!("{}={}", label.text(), value.text()));
         return;

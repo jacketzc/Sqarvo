@@ -159,7 +159,7 @@ def test_existing_table_design_keeps_browse_and_reuses_workspace(ui_instance):
                "数据标签仍存在")
         inspector = _inspector(frame)
         A.find_one(inspector, role_in=("label",), name="widgets", timeout=10)
-        A.find_one(inspector, role_in=("label",), name="qty · INTEGER", timeout=10)
+        A.find_one(inspector, role_in=("button",), name="qty · INTEGER", timeout=10)
 
     with step("reopen_same_table_from_tree"):
         row = ops.find_row(frame, "widgets", "表", timeout=15)

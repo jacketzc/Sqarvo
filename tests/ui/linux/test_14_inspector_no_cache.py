@@ -120,7 +120,9 @@ def _clipboard_text():
 
 
 def test_phase4_info_detail_and_ddl_snapshot(ui_instance):
-    """inspector.header, inspector.object.info, inspector.column, inspector.object.ddl."""
+    """inspector.header, inspector.field, inspector.object.info, inspector.object.info.columns.row,
+    inspector.column, inspector.object.ddl, inspector.object.ddl.copy, inspector.object.ddl.enlarge.
+    """
     inst = _start(ui_instance, "insp_phase4_snapshot", "--qa-tree-open", "widgets_empty")
     frame = inst.frame()
     panel = _inspector(frame)
@@ -149,11 +151,18 @@ def test_phase4_info_detail_and_ddl_snapshot(ui_instance):
         A.find_one(identity, role_in=("label",), name="uitest.db / main")
         A.find_one(panel, role_in=("grouping",), name="信息面板页面")
         A.find_one(panel, role_in=("grouping",), name="信息面板内容")
-        A.wait_until(lambda: "qty · INTEGER" in _labels(frame), 15, "默认信息页展示字段")
+        basic = A.find_one(panel, role_in=("button",), name="基本信息", timeout=15)
+        A.find_one(basic, role_in=("label",), name="已加载行数", timeout=15)
+        expect(not A.query(basic, role_in=("label",), name="名称"),
+               "表的基本信息不重复对象身份中的名称")
+        field = button("qty · INTEGER")
+        A.find_one(field, role_in=("label",), name="qty", timeout=15)
+        A.find_one(field, role_in=("label",), name="INTEGER", timeout=15)
         expect("pressed" in A.states(_pane_button(frame, "信息")), "默认选中信息页")
         before = _counts(inst)
-        A.click(button("qty · INTEGER"))
-        A.find_one(panel, role_in=("label",), name="原始类型", timeout=10)
+        A.click(field)
+        detail = A.find_one(panel, role_in=("button",), name="字段详情", timeout=10)
+        A.find_one(detail, role_in=("label",), name="原始类型", timeout=10)
         expect(not A.query(panel, role_in=("toggle button",), name="DDL"),
                "字段详情只有信息时隐藏切换条")
         A.click(button("返回对象信息"))
@@ -163,6 +172,10 @@ def test_phase4_info_detail_and_ddl_snapshot(ui_instance):
         key = A.find_one(panel, role_in=("button",), name="主键", timeout=15)
         expect("expanded" not in A.states(key), "主键默认折叠")
         _wait_counts(inst, primary_key=1)
+        key_field = button("id · INTEGER")
+        A.find_one(key_field, role_in=("image",), name="主键", timeout=15)
+        expect(not A.query(button("qty · INTEGER"), role_in=("image",), name="主键"),
+               "普通字段不显示主键标识")
         before = _counts(inst)
         A.click(key)
         A.find_one(key, role_in=("label",), name="id（1）", timeout=15)
@@ -170,6 +183,7 @@ def test_phase4_info_detail_and_ddl_snapshot(ui_instance):
 
     with step("I16.23–26: copy and enlarge the native DDL"):
         A.click(_pane_button(frame, "DDL"))
+        A.find_one(panel, role_in=("label",), name="原生定义", timeout=15)
         ddl = A.wait_until(lambda: _ddl_text(frame), 15, "DDL 显示")
         with sqlite3.connect(inst.db) as db:
             expected = db.execute("SELECT sql FROM sqlite_schema WHERE name='widgets'").fetchone()[0]
@@ -283,8 +297,9 @@ def test_phase4_preview_restore_and_more(ui_instance):
     A.wait_until(lambda: "CREATE TABLE widgets" in _ddl_text(frame), 15, "活动表默认目标手动切到 DDL")
 
     _select_tree_row(inst, "widgets_empty")
-    A.wait_until(lambda: "临时预览" in _labels(frame) and "widgets_empty" in _labels(frame), 15,
-                 "显示另一个表的临时预览")
+    identity = A.find_one(panel, role_in=("grouping",), name="对象身份", timeout=15)
+    A.find_one(identity, role_in=("label",), name="widgets_empty", timeout=15)
+    A.find_one(identity, role_in=("label",), name="临时预览", timeout=15)
     expect("pressed" in A.states(_pane_button(frame, "信息")), "预览独立从信息页开始")
     menu = _inspector_more(panel)
     A.click(A.find_one(menu, role_in=("menu item",), name="折叠全部分组", timeout=10))
@@ -351,7 +366,7 @@ def test_phase4_field_refresh_replaces_parent_snapshot(ui_instance):
 
 
 def test_phase4_restore_recovers_transaction_hint_for_displayed_scope(ui_instance):
-    """inspector.txn_hint, inspector.header.restore: same catalog on another profile is independent."""
+    """inspector.connection, inspector.txn_hint, inspector.header.restore: profiles remain independent."""
     inst = ui_instance("insp_phase4_transaction_scope")
     peer = inst.db.with_name("peer.db")
     with sqlite3.connect(peer) as db:
@@ -409,6 +424,15 @@ def test_phase4_restore_recovers_transaction_hint_for_displayed_scope(ui_instanc
     ensure_child("Peer", "main")
     ensure_child("main", "Tables")
     ensure_child("Tables", "peer_only")
+    _select_tree_row(inst, "Peer")
+    identity = A.find_one(panel, role_in=("grouping",), name="对象身份", timeout=15)
+    A.find_one(identity, role_in=("label",), name="Peer", timeout=15)
+    A.find_one(identity, role_in=("label",), name="sqlite", timeout=15)
+    A.find_one(identity, role_in=("label",), name="临时预览", timeout=15)
+    basic = A.find_one(panel, role_in=("button",), name="基本信息", timeout=15)
+    A.find_one(basic, role_in=("label",), name="驱动", timeout=15)
+    expect(not A.query(panel, role_in=("toggle button",), name="DDL"),
+           "连接信息不显示 DDL 切换")
     _select_tree_row(inst, "peer_only")
     A.find_one(panel, role_in=("label",), name="Peer / main", timeout=15)
     expect(not hint(), "另一连接的同名库不借用 A 的事务提示")
@@ -708,7 +732,7 @@ def test_first_visit_is_on_demand_and_pane_switches_requery(ui_instance):
 
     with step("reenter_info"):
         A.click(_pane_button(frame, "信息"))
-        A.wait_until(lambda: "qty · INTEGER" in _labels(frame), 15, "重新进入信息页显示 qty")
+        A.find_one(_inspector(frame), role_in=("button",), name="qty · INTEGER", timeout=15)
         counts = _counts(inst)
         expect(counts == {"ddl": 1, "columns": 2, "primary_key": 2, "inspector.nodes": 2},
                "重新进入信息页只提交各一个元数据请求", counts)
@@ -818,8 +842,7 @@ def test_external_ddl_change_is_visible_on_next_visit(ui_instance):
     inst = _start(ui_instance, "insp_ddl_change", "--qa-tree-select", "widgets")
     with step("load_columns"):
         _wait_counts(inst, columns=1)
-        A.wait_until(lambda: "qty · INTEGER" in _labels(inst.frame()),
-                     15, "表信息页出现原有列 qty")
+        A.find_one(_inspector(inst.frame()), role_in=("button",), name="qty · INTEGER", timeout=15)
         before = _counts(inst)
 
     with step("alter_table_externally"):
@@ -833,8 +856,8 @@ def test_external_ddl_change_is_visible_on_next_visit(ui_instance):
     with step("refresh_and_read_new_column"):
         A.window_action(inst.frame(), "win.refresh")
         _wait_counts(inst, columns=before["columns"] + 1)
-        A.wait_until(lambda: "new_marker · TEXT" in _labels(inst.frame()),
-                     15, "表信息页出现新增列 new_marker")
-        expect("qty · INTEGER" in _labels(inst.frame()), "原有列仍在展示", _labels(inst.frame()))
+        panel = _inspector(inst.frame())
+        A.find_one(panel, role_in=("button",), name="new_marker · TEXT", timeout=15)
+        A.find_one(panel, role_in=("button",), name="qty · INTEGER", timeout=15)
         expected = {kind: count + (kind != "ddl") for kind, count in before.items()}
         expect(_counts(inst) == expected, "F5 各提交一个表信息请求", _counts(inst))

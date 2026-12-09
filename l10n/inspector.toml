@@ -252,20 +252,6 @@ zh = "{rows} 行"
 en = "{rows}"
 status = "done"
 
-# -- 列页副标题（show_column / load_columns_for_column） ---------------------
-
-[[entry]]
-key = "inspector.subtitle_column_type"
-zh = "列 · {type}"
-en = "Column · {type}"
-status = "done"
-
-[[entry]]
-key = "inspector.subtitle_column_table"
-zh = "列 · {table} · {type}"
-en = "Column · {table} · {type}"
-status = "done"
-
 # -- 表信息页分节与行标签（render_table_info） --------------------------------
 
 [[entry]]
@@ -568,6 +554,12 @@ status = "done"
 key = "inspector.section_constraints"
 zh = "约束属性"
 en = "Constraint properties"
+status = "done"
+
+[[entry]]
+key = "inspector.section_field_detail"
+zh = "字段详情"
+en = "Column details"
 status = "done"
 
 [[entry]]

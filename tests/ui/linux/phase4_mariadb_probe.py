@@ -73,6 +73,7 @@ def test_mariadb_preview_keeps_data_and_native_ddl_separate(ui_instance, monkeyp
         assert any("MariaDB demo 1" in cells for cells in ops.data_rows(frame))
         peer_ddl = ddl_definition("`peer_only` varchar(80)")
         assert "Phase 4 synthetic peer catalog" in peer_ddl and peer_ddl != primary_ddl
+        A.find_one(panel, role_in=("label",), name="原生定义", timeout=15)
         A.click(A.find_one(panel, role_in=("button",), name="复制 DDL"))
         assert A.wait_until(_clipboard_text, 10, "copy native MariaDB DDL") == peer_ddl
 
