@@ -983,6 +983,29 @@ def test_query_catalog_tracks_rebind_and_disconnect(ui_instance, disconnect):
         expect(("main" in labels) == (disconnect == "UITestDB"),
                "只在当前展示所属连接断开时清除库视图", labels)
 
+    if disconnect == "Peer":
+        with step("reconnect_active_query_browse_session"):
+            frame_title = A.nm(frame)
+            nav = A.find_one(frame, role_in=("grouping",), name="导航")
+
+            def peer_label():
+                row = ops.find_row(nav, exact_name="Peer")
+                return A.find_one(row, role_in=("label",), name="Peer") if row else None
+
+            def connect_menu():
+                return next((menu for menu in A.query(frame, role_in=("menu",))
+                             if "ctx.connect-saved" in A.action_names(menu)), None)
+
+            menu = ops.click_tree_until(peer_label, connect_menu, button=3,
+                                        what="打开 Peer 自身的重新连接菜单")
+            A.window_action(menu, "ctx.connect-saved")
+            ops.wait_connected(frame, "Peer", timeout=40)
+            panel = _inspector(frame)
+            identity = A.find_one(panel, role_in=("grouping",), name="对象身份", timeout=15)
+            A.find_one(identity, role_in=("label",), name="main", timeout=15)
+            A.find_one(identity, role_in=("label",), name="Peer")
+            expect(A.nm(frame) == frame_title, "浏览会话重连后 SQL 标签原地恢复 Inspector")
+
 
 def test_navigation_selection_survives_projection_without_requests(ui_instance):
     """object_tree.tree, object_tree.tree.row.expander, objects_page.table, inspector.object:

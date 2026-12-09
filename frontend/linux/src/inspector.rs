@@ -1030,6 +1030,7 @@ impl Inspector {
             }
             let menu = gtk::PopoverMenu::from_model(Some(&model));
             menu.update_property(&[gtk::accessible::Property::Label(l10n::t("inspector.more"))]);
+            menu.connect_map(crate::context_menu::label_native_menu_items);
             button.set_popover(Some(&menu));
         });
 

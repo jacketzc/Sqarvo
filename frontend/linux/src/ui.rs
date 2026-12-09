@@ -1979,11 +1979,30 @@ enum InspectorPinTarget {
     },
     Table(Option<ObjectRef>),
     Catalog {
-        profile: String,
-        session: Option<String>,
-        kind: crate::backend::query::CatalogKind,
-        name: Option<String>,
+        binding: InspectorCatalogBinding,
+        browse_session: Option<String>,
     },
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct InspectorCatalogBinding {
+    profile: String,
+    query_session: Option<String>,
+    kind: crate::backend::query::CatalogKind,
+    name: Option<String>,
+}
+
+impl InspectorPin {
+    fn same_catalog_binding(&self, next: &Self) -> bool {
+        self.tab == next.tab
+            && matches!(
+                (&self.target, &next.target),
+                (
+                    InspectorPinTarget::Catalog { binding: previous, .. },
+                    InspectorPinTarget::Catalog { binding: current, .. },
+                ) if previous == current
+            )
+    }
 }
 
 fn inspector_default_available(
@@ -2084,6 +2103,7 @@ fn pin_identity(
     tab_id: &str,
     pin: &crate::tabs::TabPin,
     selection: Option<&TreeSelection>,
+    browse_session: Option<&str>,
 ) -> InspectorPin {
     use crate::tabs::TabPin;
     let target = match pin {
@@ -2112,10 +2132,13 @@ fn pin_identity(
             kind,
             name,
         } => InspectorPinTarget::Catalog {
-            profile: connection_key.clone(),
-            session: query_session.clone(),
-            kind: *kind,
-            name: name.clone(),
+            binding: InspectorCatalogBinding {
+                profile: connection_key.clone(),
+                query_session: query_session.clone(),
+                kind: *kind,
+                name: name.clone(),
+            },
+            browse_session: browse_session.map(str::to_owned),
         },
     };
     InspectorPin {
@@ -2676,6 +2699,7 @@ impl Workspace {
                         crate::tabs::OBJECTS_TAB_ID,
                         &crate::tabs::TabPin::Tree,
                         Some(&selection),
+                        None,
                     )));
                 } else if let Some(tabs) = tabs_slot.borrow().as_ref() {
                     if matches!(selection, TreeSelection::Group { .. } | TreeSelection::None)
@@ -2769,9 +2793,38 @@ impl Workspace {
                         .as_ref()
                         .map_or_else(|| TreeSelection::None, |tree| tree.current_selection())
                 });
-                let key = pin_identity(&tab_id, &pin, selection.as_ref());
+                let browse_session = match &pin {
+                    crate::tabs::TabPin::QueryCatalog {
+                        connection_key,
+                        name: Some(_),
+                        ..
+                    } => state
+                        .registry
+                        .borrow()
+                        .as_ref()
+                        .and_then(|registry| registry.session_for_key(connection_key)),
+                    _ => None,
+                };
+                let key =
+                    pin_identity(&tab_id, &pin, selection.as_ref(), browse_session.as_deref());
                 if pinned.borrow().as_ref() == Some(&key) {
                     return;
+                }
+                let same_catalog_binding = pinned
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|previous| previous.same_catalog_binding(&key));
+                if same_catalog_binding {
+                    // A browse disconnect must remain visible for this binding until it reconnects.
+                    if browse_session.is_none() {
+                        return;
+                    }
+                    // A browse reconnect can update the return target without ending a preview.
+                    if inspector.is_preview() {
+                        pinned.replace(Some(key));
+                        inspector.set_restore_available(true);
+                        return;
+                    }
                 }
                 let has_target = matches!(
                     pin,
@@ -2830,13 +2883,6 @@ impl Workspace {
                         kind,
                         name: Some(name),
                     } => {
-                        let browse_session =
-                            state.registry.borrow().as_ref().and_then(|registry| {
-                                registry
-                                    .snapshot(connection_key)
-                                    .filter(|snapshot| snapshot.state.is_connected())
-                                    .map(|snapshot| snapshot.session_id)
-                            });
                         let counts = browse_session
                             .as_deref()
                             .and_then(|session| {
@@ -3282,9 +3328,18 @@ impl Workspace {
                     }
                     tabs.clear_objects_for_session(&connection.session_id);
                 }
-                inspector.set_restore_available(inspector_default_available(&tabs.pin_target(), Some(&registry)));
+                let pin = tabs.pin_target();
+                inspector.set_restore_available(inspector_default_available(&pin, Some(&registry)));
                 tabs.refresh_connection_labels();
                 inspector.refresh_connection_label(|key| registry.label_for_key(key));
+                if let crate::tabs::TabPin::QueryCatalog { connection_key, name: Some(_), .. } = &pin
+                    && registry.session_for_key(connection_key).is_some()
+                    && let Some(apply_pin) = apply_pin.upgrade()
+                {
+                    // Only the active query is eligible. Its browse-session key
+                    // coalesces unrelated registry events and preserves a preview.
+                    apply_pin();
+                }
             }));
         }
 
@@ -7034,6 +7089,7 @@ mod tests {
                 entry: Some(entry.clone()),
             },
             None,
+            None,
         );
         assert_eq!(table.tab, "tab-t1");
         assert_eq!(
@@ -7048,31 +7104,62 @@ mod tests {
                 &TabPin::Table {
                     entry: Some(entry.clone())
                 },
-                None
+                None,
+                None,
             )
         );
         // 身份未定 / 已定 → 键不同：会话快照到达后要重新钉一次并渲染。
         assert_ne!(
             table,
-            pin_identity("tab-t1", &TabPin::Table { entry: None }, None)
+            pin_identity("tab-t1", &TabPin::Table { entry: None }, None, None)
         );
-        let query_pin = |connection: &str, session: &str, name: Option<&str>| {
-            pin_identity(
-                "tab-q1",
-                &TabPin::QueryCatalog {
-                    connection_key: connection.to_owned(),
-                    query_session: Some(session.to_owned()),
-                    kind: crate::backend::query::CatalogKind::Database,
-                    name: name.map(str::to_owned),
-                },
-                None,
-            )
-        };
-        let main = query_pin("a", "session", Some("main"));
-        assert_ne!(main, query_pin("b", "session", Some("main")));
-        assert_ne!(main, query_pin("a", "new-session", Some("main")));
-        assert_ne!(main, query_pin("a", "session", Some("temp")));
-        assert_ne!(main, query_pin("a", "session", None));
+        let query_pin =
+            |connection: &str, session: &str, name: Option<&str>, browse: Option<&str>| {
+                pin_identity(
+                    "tab-q1",
+                    &TabPin::QueryCatalog {
+                        connection_key: connection.to_owned(),
+                        query_session: Some(session.to_owned()),
+                        kind: crate::backend::query::CatalogKind::Database,
+                        name: name.map(str::to_owned),
+                    },
+                    None,
+                    browse,
+                )
+            };
+        let main = query_pin("a", "session", Some("main"), Some("browse-a"));
+        assert_ne!(
+            main,
+            query_pin("b", "session", Some("main"), Some("browse-a"))
+        );
+        assert_ne!(
+            main,
+            query_pin("a", "new-session", Some("main"), Some("browse-a"))
+        );
+        assert_ne!(
+            main,
+            query_pin("a", "session", Some("temp"), Some("browse-a"))
+        );
+        assert_ne!(main, query_pin("a", "session", None, None));
+
+        let disconnected = query_pin("a", "session", Some("main"), None);
+        let reconnected = query_pin("a", "session", Some("main"), Some("browse-b"));
+        assert_ne!(main, disconnected);
+        assert_ne!(main, reconnected);
+        assert!(main.same_catalog_binding(&disconnected));
+        assert!(main.same_catalog_binding(&reconnected));
+        assert!(!main.same_catalog_binding(&query_pin(
+            "b",
+            "session",
+            Some("main"),
+            Some("browse-b")
+        )));
+        assert!(!main.same_catalog_binding(&query_pin(
+            "a",
+            "new-session",
+            Some("main"),
+            Some("browse-b")
+        )));
     }
 
     #[test]
@@ -7105,17 +7192,17 @@ mod tests {
         let pin = TabPin::Tree;
         // 同一选中 → 同一键：重复的标签状态事件不重渲染、不重发请求。
         assert_eq!(
-            pin_identity(crate::tabs::OBJECTS_TAB_ID, &pin, Some(&sel_a)),
-            pin_identity(crate::tabs::OBJECTS_TAB_ID, &pin, Some(&sel_a))
+            pin_identity(crate::tabs::OBJECTS_TAB_ID, &pin, Some(&sel_a), None),
+            pin_identity(crate::tabs::OBJECTS_TAB_ID, &pin, Some(&sel_a), None)
         );
         // 选中换行 → 键变化；选中从有到无同样变化。
         assert_ne!(
-            pin_identity(crate::tabs::OBJECTS_TAB_ID, &pin, Some(&sel_a)),
-            pin_identity(crate::tabs::OBJECTS_TAB_ID, &pin, Some(&sel_b))
+            pin_identity(crate::tabs::OBJECTS_TAB_ID, &pin, Some(&sel_a), None),
+            pin_identity(crate::tabs::OBJECTS_TAB_ID, &pin, Some(&sel_b), None)
         );
         assert_ne!(
-            pin_identity(crate::tabs::OBJECTS_TAB_ID, &pin, Some(&sel_a)),
-            pin_identity(crate::tabs::OBJECTS_TAB_ID, &pin, None)
+            pin_identity(crate::tabs::OBJECTS_TAB_ID, &pin, Some(&sel_a), None),
+            pin_identity(crate::tabs::OBJECTS_TAB_ID, &pin, None, None)
         );
     }
 
