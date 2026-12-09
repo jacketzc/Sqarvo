@@ -161,6 +161,6 @@ result = "可适用的分类入口保持禁用，tooltip 说明需要选择数�
 source = "src/shell.rs::Toolbar::update_buttons"
 
 [component.sync.linux]
-state = "none"
-note = "本地已核验启动态与首次连接，集成后统一记录同步标记。"
+state = "done"
+spec_hash = "b8b807e8e891"
 evidence = "test_01_startup.py、test_02_connection.py：启动态和首次连接后的常驻 MCP 与无 SQL 占位。"

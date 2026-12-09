@@ -87,8 +87,8 @@ source = "src/ui.rs:204、src/ui.rs:414"
 platform_notes.windows = "位置可恢复（Linux 不可）：记忆矩形先钳到「最小窗口 ≤ 尺寸 ≤ 工作区−32 / −48」再还原，记忆点不在任何显示器工作区内（容差 32px）时丢弃几何、改用分档推荐并记 `[layout]` 日志；`maximized=true` 时先还原这个矩形再最大化，关窗写的是**还原边界**（非最大化矩形）而不是最大化后的屏幕尺寸。拖动 / 改尺寸只记账不重算（不会被拉回屏幕中央、也不会改回推荐尺寸），下限由 `OverlappedPresenter.PreferredMinimumWidth/Height`（物理像素）守住。DPI 与工作区变化合并成同一个入口：缩放取 `XamlRoot.Changed` 的 `RasterizationScale`（`DisplayInformation` 在 WinUI 3 抛异常），保留当前 DIP 矩形、不居中，`[monitor]` 的来源写「记忆 / 记忆+最大化 / 保留」（§1.6）。"
 
 [component.sync.linux]
-state = "none"
-note = "待 Proxy 集成后统一登记同步标记。"
+state = "done"
+spec_hash = "79f0abda5778"
 evidence = "隔离 test_unconfirmed_input_guards_and_two_table_tabs 使用 Ctrl+Shift+W 真实关窗，核对未确认输入列出、取消后输入保留。test_05_disconnect.py 验证正常退出资源回收。 test_41_design_workspace_lease.py::test_window_close_guard_lists_local_design_draft 验证关窗列出草稿及取消后保留。 test_36_sql_result_editing.py、test_46_view_data_preview.py 核对回执未到时阻止关窗并保留原有保护。"
 
 [[component]]

@@ -2467,7 +2467,7 @@ kind `container` · status `active` · parent `shell`
 
 - 样式：尺寸 `min_window_width`、`min_window_height`
 - 无障碍：可访问名「Sqarvo 主窗口」
-- 同步：Linux done（隔离 test_unconfirmed_input_guards_and_two_table_tabs 使用 Ctrl+Shift+W 真实关窗，核对未确认输入列出、取消后输入保留。test_05_disconnect.py 验证正常退出资源回收。 test_41_design_workspace_lease.py::test_window_close_guard_lists_local_design_draft 验证关窗列出草稿及取消后保留。）
+- 同步：Linux done（隔离 test_unconfirmed_input_guards_and_two_table_tabs 使用 Ctrl+Shift+W 真实关窗，核对未确认输入列出、取消后输入保留。test_05_disconnect.py 验证正常退出资源回收。 test_41_design_workspace_lease.py::test_window_close_guard_lists_local_design_draft 验证关窗列出草稿及取消后保留。 test_36_sql_result_editing.py、test_46_view_data_preview.py 核对回执未到时阻止关窗并保留原有保护。）
 - 实现备注：最小尺寸由 window_size::relayout 算出后交给 set_size_request，GTK 转成 toplevel 的最小尺寸（Wayland 走 xdg_toplevel.set_min_size，X11 走 WM normal hints）。位置不恢复是平台事实：GTK4 没有读写 toplevel 位置的 API，window_x / window_y 照常写入与校验但不拿来挪窗口（blocked 的替代口径见 README「同步」一节）。关闭是一次性的：确认过一次（`close_confirmed`）后再关不二次弹窗，已进入关闭流程时，重复请求继续等待同一次 worker 清理完成。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
@@ -2475,7 +2475,7 @@ kind `container` · status `active` · parent `shell`
 | load | 窗口创建 / 每次重排 | 最小窗口按显示器逻辑工作区收敛：min(该档最小宽, 工作区宽-32) × min(该档最小高, 工作区高-48)（该档基准取值来自 metrics.toml）；`--window-size` 给更小的值时被抬到当次下限并记 `[monitor] 目标窗口 … 低于最小窗口 …` | `src/window_size.rs:205、src/window_size.rs:136、src/ui.rs:171` |
 | load | window.json 里有记忆的尺寸 / 最大化 | 尺寸与最大化恢复、**位置不恢复**；记忆矩形不落在任何当前显示器几何内（±32 容差）时丢弃几何、改用分档推荐并记 `[monitor] 几何越界已丢弃：…` | `src/window_size.rs:365、src/window_state.rs:209` |
 | load | window.json 记的几何属于旧档（记忆尺寸的档位 ≠ 当前档） | 按当前档重算窗口并记 `[monitor] 档位导致窗口放大：1200x800 → 1888x1000（记忆尺寸属于 compact，当前 large）`；记忆矩形越界的校验规则不变（±32 容差内才恢复，否则丢弃改推荐尺寸） | `src/window_size.rs:365、src/window_size.rs:429` |
-| click | 点标题栏的关闭按钮 | 窗口关闭、应用退出和语言切换重启共用关闭守卫。逐表列出脏行和未确认输入，逐标签列出未保存的结构草稿、SQL 及活动事务、待提交结果或执行中的查询。选「取消」保留工作区和编辑；选「放弃更改并退出」才继续。等 worker 回报 `ShutdownComplete` 后销毁窗口 | `src/ui.rs:414、src/ui.rs:985、src/ui.rs:972` |
+| click | 点标题栏的关闭按钮 | 窗口关闭、应用退出和语言切换重启共用关闭守卫。正在等待结构保存、数据预览停止或查询写入结算时，主窗口显示等待提示并阻止退出。逐表列出脏行和未确认输入，逐标签列出未保存的结构草稿、SQL 及活动事务、待提交结果或执行中的查询。选「取消」保留工作区和编辑；选「放弃更改并退出」才继续。等 worker 回报 `ShutdownComplete` 后销毁窗口 | `src/ui.rs:414、src/ui.rs:985、src/ui.rs:972` |
 | key Ctrl+Shift+W | 窗口存在 | 与标题栏关闭按钮同一条 `window.close()` → 同一个 close_request（脏行守卫照旧） | `src/ui.rs:204、src/ui.rs:414` |
 
 ### `shell.header` 标题栏（窗口外壳）
@@ -2999,12 +2999,12 @@ kind `control` · status `active` · parent `startup.loading`
 kind `container` · status `active` · parent `startup`
 
 - 样式：槽位 `startup`；尺寸 `sidebar_width`、`inspector_width`、`status_height`、`tab_strip_height`
-- 同步：Linux done（tests/ui/linux/results/run.TJeqNMo1/report.json：未连接时固定 Objects 及布局入口；test_18_unbound_query.py：未绑定草稿和首个数据库连接。）
-- 实现备注：握手成功即整体替换 Loading，不再停在旧版诊断页；窗口标题为 `Sqarvo` 且副标题为空（标题归 shell 区）。侧栏是与连接态同一个对象树（同一份连接注册表）：启动态所有连接都处于「未连接」，点一下即按保存的凭据连接（行级语义见 object_tree 区）。握手完成创建一个 Workspace、TabSet 和 Shell；首次数据库连接更新同一实例。保留布局、标签顺序、活动页和草稿的未绑定状态。握手完成后可从标签行、工具条、菜单和快捷键新建草稿。主区域落地就是固定 Objects 页的空态：标题「没有选中对象」，说明「从左侧选择一个连接开始：双击一条已保存的连接即可连接。」。页面本体（页签、三列表格、状态行）与这一档文案已由 objects_page 区登记（objects_page.tab / objects_page.empty），本区保证无普通标签时显示这一页。由 TabSet 建立单个固定 Objects 页，首次连接保留这一页。信息面板是同一套外壳：未选中对象时内容区留白；选中一条已保存的连接时按 inspector 区显示连接卡片，只是没有服务端版本 / 延迟两行（未连接时省略）。启动态摘要不属于本区：状态栏把连接名「未连接」与「驱动 N · 浏览会话 M」拼成一行「未连接 · 驱动 0 · 浏览会话 0」，登记在 status_bar 区（status_bar.row2.session）；本区只把 N / M 的真实取值（驱动数照抄握手快照、浏览会话数为 0）交给它。启动态没有表标签：中央操作行的行操作全部禁用并给原因「未连接：从左侧选择一个连接开始」，SQL 摘要写「尚未连接」——行 1 的结构与原因文案归 status_bar 区。
+- 同步：Linux done（test_01_startup.py、test_02_connection.py：启动态和首次连接后的常驻 MCP 与无 SQL 占位。）
+- 实现备注：握手成功即整体替换 Loading，不再停在旧版诊断页；窗口标题为 `Sqarvo` 且副标题为空（标题归 shell 区）。侧栏是与连接态同一个对象树（同一份连接注册表）：启动态所有连接都处于「未连接」，点一下即按保存的凭据连接（行级语义见 object_tree 区）。握手完成创建一个 Workspace、TabSet 和 Shell；首次数据库连接更新同一实例。保留布局、标签顺序、活动页和草稿的未绑定状态。握手完成后可从标签行、工具条、菜单和快捷键新建草稿。主区域落地就是固定 Objects 页的空态：标题「没有选中对象」，说明「从左侧选择一个连接开始：双击一条已保存的连接即可连接。」。页面本体（页签、三列表格、状态行）与这一档文案已由 objects_page 区登记（objects_page.tab / objects_page.empty），本区保证无普通标签时显示这一页。由 TabSet 建立单个固定 Objects 页，首次连接保留这一页。信息面板是同一套外壳：未选中对象时内容区留白；选中一条已保存的连接时按 inspector 区显示连接卡片，只是没有服务端版本 / 延迟两行（未连接时省略）。启动态没有表标签，全局状态栏显示常驻 MCP 访问状态。中央操作行继续禁用行操作，并说明「未连接：从左侧选择一个连接开始」。共享连接档案加载失败时，导航可见则在导航提示，导航隐藏则用窗口提示说明失败。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| load | 握手成功（Event::Connected） | 外壳落地：侧栏换成对象树（已保存连接全部「未连接」）、主区域放固定 Objects 页、信息面板按布局状态显隐，未选中对象时内容区留白、状态栏写「未连接」；连上数据库前不存在表标签 | `src/ui.rs::show_startup_workspace` |
+| load | 握手成功（Event::Connected） | 外壳落地：侧栏换成对象树（已保存连接全部「未连接」）、主区域放固定 Objects 页、信息面板按布局状态显隐，未选中对象时内容区留白、全局状态栏仅显示 MCP 访问状态；连上数据库前不存在表标签 | `src/ui.rs::show_startup_workspace` |
 | load | 主工具条是窗口级控件（不随外壳重建） | 握手后可连接或新建未绑定查询；分类需要可用数据库目标。三个布局按钮随工作区可用 | `src/ui.rs::show_startup_workspace、src/shell.rs::Toolbar::set_backend_ready` |
 | load | 连接注册表为空（没有已保存的连接） | 侧栏不列行，显示状态页：标题「还没有保存的连接」，说明「用工具条的「连接」保存一条连接。保存后可在导航中找到它。」；树状态行写「连接注册表为空」。树本体与行模板不在本区重复登记，本条目只记启动态会看到什么 | `src/tree.rs:1520、src/tree.rs:3179` |
 | load | 后端已握手但没有可用浏览目标 | 可适用的分类入口保持禁用，tooltip 说明需要选择数据库或 Schema | `src/shell.rs::Toolbar::update_buttons` |
@@ -3037,18 +3037,18 @@ kind `container` · status `active` · parent `startup`
 | `status_bar.row1.pager.next` | 　　　下一页 | control | active | done |
 | `status_bar.row1.pager.last` | 　　　末页 | control | active | done |
 | `status_bar.row1.pager.summary` | 　　　只读页码摘要 | control | active | done |
-| `status_bar.row2` | 　全局状态行（SQL 摘要 · Last Refresh / 空态摘要 / MCP） | container | active | done |
+| `status_bar.row2` | 　全局状态行（SQL 摘要 · Last Refresh · MCP） | container | active | done |
 | `status_bar.row2.sql` | 　　SQL 摘要（左段） | control | active | done |
 | `status_bar.row2.last_refresh` | 　　Last Refresh（右段） | control | active | done |
-| `status_bar.row2.session` | 　　空态摘要（连接名 / 未连接 · 驱动 N · 浏览会话 M） | control | active | done |
+| `status_bar.row2.session` | 　　空态摘要（连接名 / 驱动数 / 会话数） | control | removed | 已清 |
 
 ### `status_bar` 状态栏
 
 kind `area` · status `active`
 
 - 样式：尺寸 `status_height`、`row_height_tree`；颜色 `sqarvo_separator`、`sqarvo_status_fg`、`window_fg_color`
-- 同步：Linux done（test_10_layout.py 验证全局状态和中央工作区语义容器及原有读数；test_01_startup.py 验证启动摘要。 tests/ui/linux/results/run.9ME2GefI/report.json）
-- 实现备注：全宽贴窗口底部，展示 SQL 摘要、最后刷新、启动态连接摘要及 MCP 状态。行操作和分页属于中央工作区，保留原有控件与命令。导航搜索及反馈归 object_tree.search。
+- 同步：Linux done（test_10_layout.py、test_26_data_page_bottom_toolbar.py：中央操作、分页及状态跟随活动页。）
+- 实现备注：全宽贴窗口底部，含当前工作区的 SQL 摘要、最近成功读取时间及 MCP 访问状态。行操作和分页属于中央工作区，保留原有控件与命令。导航搜索及反馈归 object_tree.search。
 
 ### `status_bar.gutter` 左边沟（分栏线左侧整块）
 
@@ -3326,57 +3326,44 @@ kind `control` · status `active` · parent `status_bar.row1.pager`
 |---|---|---|---|
 | load | 有效表页响应 | 更新只读页码；提示和无障碍说明保留当前读数。 | `src/shell/workspace_operations.rs::apply_table` |
 
-### `status_bar.row2` 全局状态行（SQL 摘要 · Last Refresh / 空态摘要 / MCP）
+### `status_bar.row2` 全局状态行（SQL 摘要 · Last Refresh · MCP）
 
 kind `container` · status `active` · parent `status_bar`
 
-- 样式：槽位 `status_bar.row2`；尺寸 `row_height_tree`、`gap_xl`、`gap_md`
-- 同步：Linux done（test_43_design_chrome.py 核对全局状态行在设计标签保留，并切换恢复正常摘要。SQL 与 Last Refresh 历史功能证据见 tests/ui/linux/results/run.9ME2GefI/report.json。）
-- 实现备注：左段为当前页面的 SQL 摘要或结构草稿状态，可省略。右段为 Last Refresh 或空态启动摘要，包含连接名或「未连接 · 驱动 N · 浏览会话 M」。全局状态行横跨窗口，独立于中央操作区。文案一律用 ASCII 冒号（`SQL:` / `Last Refresh:`）：全角冒号会把中文行盒高度带进来，两段不在同一基线（实测偏高 2px）。行号区间、连接名、库名、事务状态、上次耗时都不在这里：表名 / 库在标签名里，事务在表格工具条里。
+- 样式：槽位 `status_bar.row2`；尺寸 `status_height`、`row_height_tree`、`gap_xl`、`gap_md`
+- 无障碍：可访问名「全局状态栏」
+- 同步：Linux done（test_47_global_status.py、test_43_design_chrome.py：三档最小窗口的控制可达性与设计器、数据页、查询的切换。）
+- 实现备注：全宽单行，独立于中央操作区。左侧仅显示活动工作区的有效 SQL 摘要，右侧显示适用的 Last Refresh 和 MCP 访问状态。无有效 SQL 或时间时各自隐藏。MCP 权限文字保留完整，按实际宽度先省略 SQL 摘要，空间仍不足时把时间收纳到摘要提示和弹层。界面上的连接、查询和写入异常仍在对应工作区反馈，应用服务异常沿用已有提示、恢复与日志入口。
 
 ### `status_bar.row2.sql` SQL 摘要（左段）
 
 kind `control` · status `active` · parent `status_bar.row2`
 
-- 样式：尺寸 `font_status`
-- 无障碍：可访问名「当前 SQL 摘要」
-- 同步：Linux done（test_43_design_chrome.py 核对设计标签和数据、查询、Objects 间切换时的状态文本。历史断连状态见 tests/ui/linux/results/run.d98WgmUQ/report.json。）
-- 实现备注：单行省略：长语句截断成一行，全文进 tooltip。冒号是 ASCII 的 `SQL:`，不是全角「：」。当前标签是「字段 | 值」视图或正在编辑时也照旧显示这一页的摘要——摘要讲的是取数语句，不是展示形式。表结构设计标签使用本地结构草稿状态文案。切回其它标签后使用其当前状态。连接刚建立、还没有标签状态推送时，这一格会短暂显示「SQL: 已连接 · <服务端版本>」，首个标签状态到达后被覆盖。
+- 样式：尺寸 `font_status`、`schema_dialog_small_width`、`schema_dialog_sql_min_height`
+- 无障碍：可访问名「SQL: <当前摘要>」
+- 原生控件：gtk:GtkButton + GtkPopover + GtkSourceView
+- 同步：Linux done（test_47_global_status.py、test_31_sql_toolbar.py、s21_mariadb_execution_probe.py：精确原文、复制、关闭及零额外 RPC。test_19_workspace_tabs.py 验证批量关闭等待真实回执时恢复当前标签摘要，并立即显示同一活动页新派发的 SQL。）
+- 实现备注：表或视图只有成功读取后才显示取数摘要，零行同样有效，失败保留旧数据时仍使用旧摘要。查询使用已经派发进入执行流程的原文。编辑和选区变化、派发前拒绝或取消不改快照，派发后的执行结果继续在查询页表达。无读取或派发记录、Objects、未连接和结构设计页没有摘要。按标签实例和实际绑定归属，Inspector 的临时目标不改变归属。批量关闭等待回执期间，状态栏随活动标签和该标签的新快照更新；旧弹层在来源变化时收起。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| load | 当前标签是表标签 | 写「SQL: <摘要>」：当前筛选 / 排序拼出的只读 `SELECT … LIMIT {offset}, {page_size}`（只展示、不执行，值以字面量呈现）；筛选或排序变化后跟着更新 | `src/shell.rs:1192、src/shell.rs:1105、src/data_page.rs:1944、src/browse_view.rs:821` |
-| load | 当前标签是查询标签 | 写「SQL: <最近一次查询摘要>」：沿用查询页自己的摘要（单行），没执行过时由查询页给文案 | `src/ui.rs:1865、src/ui.rs:1866` |
-| load | 当前标签是 Objects 页 | 重置为「SQL: 尚未执行」——Objects 页没有取数语句，不用上一张表的摘要蒙着 | `src/ui.rs:1879、src/shell.rs:925` |
-| load | 当前标签是表结构设计 | 显示「结构设计 · 本地草稿」。 | `src/shell.rs::StatusBar::show_table_design` |
-| load | 连接断开 / 启动态未连接 | 断连写「SQL: 连接已断开」；启动态写「SQL: 尚未连接」 | `src/ui.rs::show_startup_workspace、src/ui.rs::activate` |
+| click | 有适用的 SQL 摘要 | 打开原生弹层「取数 SQL 摘要」或「最近派发的 SQL」，显示相应完整可用文本，支持选中及一键复制。表或视图弹层注明摘要的展示语义。查看、复制与关闭均为本地操作。 | `src/shell/status_bar.rs::StatusBar::summary_content` |
+| key Esc | 弹层打开 | Esc、外部点击、关闭按钮、切换标签或快照失效时收起。 | `src/shell/status_bar.rs::StatusBar::set_summary` |
 
 ### `status_bar.row2.last_refresh` Last Refresh（右段）
 
 kind `control` · status `active` · parent `status_bar.row2`
 
 - 样式：尺寸 `font_status`、`gap_md`
-- 无障碍：可访问名「上次读取时间」
-- 同步：Linux done（test_10_layout.py 有事务的数据页在全局状态容器内读取 Last Refresh；Shell::apply_snapshot 与 tick_relative_time 处理不变。 tests/ui/linux/results/run.9ME2GefI/report.json）
-- 实现备注：相对时间只到分钟：`<1m` / `Nm` / `Nh` / `Nd`，与文件列表同一套格式化函数。没有刷新过（从未读到数据）时整格隐藏，不写 `Last Refresh: —`。tooltip 给墙上时间 `HH:MM:SS` 并提示「offset 分页不保证跨页稳定」——相对时间只是一句提示，精确时刻在 tooltip 里。墙上时间由「现在减去已经过去的时长」反推（Instant 没有日历语义），转换失败时退回相对时间，不显示错误时间戳。
+- 无障碍：可访问名「Last Refresh: <相对时间>」
+- 同步：Linux done（test_10_layout.py、test_26_data_page_bottom_toolbar.py、test_47_global_status.py：成功零行、失败保留、三档最小窗口可访问。隔离 GTK 用例 compressed_status_keeps_the_read_time_in_the_sql_entry 验证极窄时的时间收纳。）
+- 实现备注：仅代表活动数据页当前保留数据的最后一次成功读取，包含成功读取零行。未成功读取时隐藏。每 30 秒更新相对显示，提示给出记录时的准确本地时间和偏移分页说明。失败及断开后仍保留旧数据时说明数据仍是上次成功读取的结果。其他标签读取和 Inspector 刷新不改变当前值。批量关闭期间切换标签时，有效时间随当前数据页的摘要立即恢复。空间不足时可通过 SQL 摘要的提示、可访问说明和弹层查看。
 
-| 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
-|---|---|---|---|
-| load | 读到过数据（有上次刷新时刻） | 写「Last Refresh: <相对时间>」；每 30 秒重算一次，数据页推送新快照时也重算 | `src/shell.rs:1094、src/shell.rs:1112、src/shell.rs:62、src/browse_view.rs:918` |
-| hover | 该格可见 | tooltip 给墙上时间与分页提示：「上次读取时间：HH:MM:SS（offset 分页不保证跨页稳定，必要时点旁边的刷新）」 | `src/shell.rs:1099、src/shell.rs:1242` |
+### `status_bar.row2.session` 空态摘要（连接名 / 驱动数 / 会话数）
 
-### `status_bar.row2.session` 空态摘要（连接名 / 未连接 · 驱动 N · 浏览会话 M）
+kind `control` · status `removed` · parent `status_bar.row2`
 
-kind `control` · status `active` · parent `status_bar.row2`
-
-- 样式：尺寸 `font_status`、`gap_sm`
-- 无障碍：可访问名「连接与会话摘要」
-- 同步：Linux done（tests/ui/linux/results/run.x16Mog9W/report.json：真实握手和首次数据库连接，驱动摘要与连接状态。）
-- 实现备注：只在**没有表标签**时出现：有表标签时这一行只留 SQL 摘要与 Last Refresh（表名 / 库 / 事务在别处已经有了）。启动态把连接名「未连接」与「驱动 N · 浏览会话 M」用「 · 」拼成一行，读作「未连接 · 驱动 0 · 浏览会话 0」。连接后显示连接名；断连后连接名被清空，只剩驱动与浏览会话计数。单行省略、最多 48 个字符宽，窗口变窄时这一格最先被压（右侧留 6 的边距，最后一个字不贴窗口边）。
-
-| 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
-|---|---|---|---|
-| load | 没有表标签 | 显示连接名，或「未连接 · 驱动 N · 浏览会话 M」（N / M 来自启动态与连接注册表的真实计数）；有表标签时整格隐藏 | `src/shell.rs::StatusBar::refresh_session、src/startup.rs::idle_status_text、src/ui.rs::show_startup_workspace` |
+- 同步：Linux removed（test_01_startup.py、test_43_design_chrome.py：空态和设计器的全局状态栏仅显示 MCP。）
 
 ## 表结构设计器（`table_design`）
 
@@ -4240,14 +4227,14 @@ kind `item` · status `active` · parent `workspace`
 kind `control` · status `active` · parent `workspace`
 
 - 样式：槽位 `status_bar.row2`
-- 无障碍：可访问名「根据策略读取结果显示的状态文本」；Tab 状态文本不进入 Tab 顺序
-- 原生控件：gtk:GtkLabel
-- 同步：Linux done（tests/ui/linux/test_06_mcp_access.py 验证状态的可访问名称，以及 CLI 开关变更后打开主菜单刷新状态。）
+- 无障碍：可访问名「MCP · 已禁用 / MCP · 只读 / MCP · 读写 / MCP · 不可用」；Tab 位于全局状态栏可用的 SQL 摘要之后
+- 原生控件：gtk:GtkButton
+- 同步：Linux done（test_06_mcp_access.py：权限四态、确认及取消、HTTP 停止时的权限语义、CLI 修改后自动读回，以及进入管理时策略与 revision 保持不变。）
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| load | 启动态或已连接工作区 | 常驻显示访问关闭、仅允许读取或只读已关闭，并反映加载、策略错误和断开状态。只读关闭时明确提示已授权的 Agent 可执行受控写入。 | `src/shell.rs:1271、src/mcp_access.rs:271` |
-| click | GTK 窗口已连接后端，用户打开主菜单 | 从 gRPC 重新读取访问和只读策略，更新菜单及状态；反映外部 CLI 已提交的变更。 | `src/ui.rs:338、src/mcp_access.rs:123` |
+| load | 启动态或已连接工作区 | 使用服务确认的全局数据库访问策略显示四种权限文字。共享档案的原生变更通知触发服务策略读回。策略未能确认时显示不可用。HTTP 服务状态独立于访问策略。 | `src/shell/status_bar.rs、src/mcp_access.rs::indicator_key` |
+| click | 全局状态栏可用 | 打开现有 MCP 管理并查询策略。访问权限修改仍走管理页或主菜单及既有风险确认。 | `src/mcp_management.rs::install` |
 
 ### `workspace.mcp_management` MCP 管理
 
@@ -4312,4 +4299,5 @@ kind `item` · status `active` · parent `workspace.mcp_management`
 | v0.2.5 | `object_tree.tree.row.field` | 列 / 索引 / 触发器行 | removed | 已清 | 表和视图保留为导航叶节点。字段详情仍从数据表列头打开。索引和触发器的分页、重试和 SQLite 触发器原文 DDL 的查看与复制迁入 Inspector 表信息；原单组刷新由显式刷新表信息承接。 |
 | v0.2.5 | `shell.menu.export_csv` | 表 → 导出 CSV | removed | 已清 | 主菜单暂时隐藏（改动确认单 #1 / #198）：导出入口收敛到表工具条「导出 ▾」与 Ctrl+Shift+E；条目保留，恢复时翻回 active |
 | v0.2.5 | `shell.toolbar.queries` | 种类入口「Queries」 | removed | 已清 | 退役打开未实现说明页的 Queries 占位入口。已有实现且目标支持时可再引入实际管理命令。 |
+| v0.2.5 | `status_bar.row2.session` | 空态摘要（连接名 / 驱动数 / 会话数） | removed | 已清 | 第四批全局状态栏移除内部状态和重复的连接摘要。 |
 | v0.2.5 | `table_design.recovery` | 无法确认结构变更结果 | removed | 已清 | S29-R3 将核查内置于保存前，前端只反馈无法继续的具体原因。 |

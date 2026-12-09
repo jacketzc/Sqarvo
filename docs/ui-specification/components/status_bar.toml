@@ -29,8 +29,8 @@ impl_notes = [
 ]
 
 [component.sync.linux]
-state = "none"
-note = "本地核验通过，集成后统一记录同步标记。"
+state = "done"
+spec_hash = "65e45bcbacb2"
 evidence = "test_10_layout.py、test_26_data_page_bottom_toolbar.py：中央操作、分页及状态跟随活动页。"
 
 [[component]]
@@ -585,8 +585,8 @@ impl_notes = [
 ]
 
 [component.sync.linux]
-state = "none"
-note = "本地核验通过，集成后统一记录同步标记。"
+state = "done"
+spec_hash = "5a27159dd30b"
 evidence = "test_47_global_status.py、test_43_design_chrome.py：三档最小窗口的控制可达性与设计器、数据页、查询的切换。"
 
 [[component]]
@@ -619,8 +619,8 @@ result = "Esc、外部点击、关闭按钮、切换标签或快照失效时收�
 source = "src/shell/status_bar.rs::StatusBar::set_summary"
 
 [component.sync.linux]
-state = "none"
-note = "本地核验通过，集成后统一记录同步标记。"
+state = "done"
+spec_hash = "e207ef8c8b23"
 evidence = "test_47_global_status.py、test_31_sql_toolbar.py、s21_mariadb_execution_probe.py：精确原文、复制、关闭及零额外 RPC。test_19_workspace_tabs.py 验证批量关闭等待真实回执时恢复当前标签摘要，并立即显示同一活动页新派发的 SQL。"
 
 [[component]]
@@ -638,8 +638,8 @@ impl_notes = [
 ]
 
 [component.sync.linux]
-state = "none"
-note = "本地已核验成功、失败和活动页切换；集成后统一记录同步标记。"
+state = "done"
+spec_hash = "0ba5b5467ca0"
 evidence = "test_10_layout.py、test_26_data_page_bottom_toolbar.py、test_47_global_status.py：成功零行、失败保留、三档最小窗口可访问。隔离 GTK 用例 compressed_status_keeps_the_read_time_in_the_sql_entry 验证极窄时的时间收纳。"
 
 [[component]]

@@ -82,8 +82,8 @@ result = "打开现有 MCP 管理并查询策略。访问权限修改仍走管�
 source = "src/mcp_management.rs::install"
 
 [component.sync.linux]
-state = "none"
-note = "本地已核验策略读回及管理入口，集成后统一记录同步标记。"
+state = "done"
+spec_hash = "19e709d909ab"
 evidence = "test_06_mcp_access.py：权限四态、确认及取消、HTTP 停止时的权限语义、CLI 修改后自动读回，以及进入管理时策略与 revision 保持不变。"
 
 [[component]]
