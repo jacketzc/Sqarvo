@@ -268,7 +268,7 @@ def test_phase4_preview_restore_and_more(ui_instance):
 
     menu = _inspector_more(panel)
     A.click(A.find_one(menu, role_in=("menu item",), name="复制限定名称", timeout=10))
-    A.wait_until(lambda: _clipboard_text() == "main.widgets_empty", 10,
+    A.wait_until(lambda: _clipboard_text() == '"main".widgets_empty', 10,
                  "真实剪贴板收到 SQLite 限定名称")
     navigation = A.find_one(frame, role_in=("grouping",), name="导航")
     def target_selected():
@@ -366,8 +366,9 @@ def test_phase4_restore_recovers_transaction_hint_for_displayed_scope(ui_instanc
         return A.query(panel, role_in=("label",), name_contains="其它标签还有未提交事务")
 
     A.wait_until(hint, 15, "同一连接和范围显示后台事务提示")
-    ops.expand_tree_row(ops.find_row(nav, "uitest.db", "已连接", timeout=10))
-    A.wait_gone(lambda: ops.find_row(nav, exact_name="widgets_empty"), 10, "连接 A 的子树收起")
+    ops.activate_connection_row(ops.find_row(nav, "uitest.db", "已连接", timeout=10))
+    A.wait_gone(lambda: ops.find_row(nav, "main", "库", exact_name="main"),
+                10, "连接 A 的子树收起")
     ops.activate_connection_row(ops.find_row(nav, exact_name="Peer", timeout=10))
     ops.wait_connected(frame, "Peer", timeout=40)
     ensure_child("Peer", "main")
@@ -542,7 +543,7 @@ def test_trigger_ddl_view_copy_and_object_isolation(ui_instance):
         A.wait_until(lambda: _clipboard_text() == "trg_s4_a", 10, "More 复制正文所属的触发器")
         menu = _inspector_more(panel)
         A.click(A.find_one(menu, role_in=("menu item",), name="复制限定名称", timeout=10))
-        A.wait_until(lambda: _clipboard_text() == "main.trg_s4_a", 10, "More 使用触发器的限定名称")
+        A.wait_until(lambda: _clipboard_text() == '"main".trg_s4_a', 10, "More 使用触发器的限定名称")
         expect(_counts(inst) == {**before, "ddl": before["ddl"] + 1},
                "查看触发器只提交一个 GetDdl", (_counts(inst), before))
 
