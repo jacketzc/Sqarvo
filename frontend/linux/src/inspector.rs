@@ -227,13 +227,12 @@ pub fn primary_key_label(columns: &[(u32, String)]) -> String {
         .join(" · ")
 }
 
-/// 列表类事实（索引 / 触发器）：空列表是「确实没有」，不是「不知道」。
-#[must_use]
-pub fn list_fact(label: &'static str, names: &[String], empty: &str) -> Fact {
+/// 列表内容复用分组名，只在实际读到空列表时显示空说明。
+fn list_text(names: &[String], empty: &str) -> String {
     if names.is_empty() {
-        Fact::new(label, empty.to_owned())
+        empty.to_owned()
     } else {
-        Fact::new(label, names.join(" · "))
+        names.join(" · ")
     }
 }
 
@@ -342,6 +341,7 @@ pub struct Inspector {
     identity: gtk::Box,
     identity_icon: gtk::Image,
     identity_path: gtk::Label,
+    identity_full_path: RefCell<String>,
     preview_hint: gtk::Label,
     restore: gtk::Button,
     field_back: gtk::Button,
@@ -464,7 +464,10 @@ struct ChildPageError {
 }
 
 struct ChildControls {
-    section: gtk::Box,
+    index_names: gtk::Label,
+    trigger_section: gtk::Box,
+    trigger_empty: gtk::Label,
+    paging: gtk::Box,
     status: gtk::Label,
     more: gtk::Button,
     retry: gtk::Button,
@@ -475,11 +478,18 @@ struct ChildControls {
 
 impl ChildControls {
     fn new() -> Self {
-        let section = gtk::Box::new(gtk::Orientation::Vertical, gap(Gap::Xs));
-        section.set_accessible_role(gtk::AccessibleRole::Group);
-        section.update_property(&[gtk::accessible::Property::Label(l10n::t(
-            "inspector.section_children",
-        ))]);
+        let index_names = gtk::Label::new(None);
+        index_names.set_xalign(0.0);
+        index_names.set_wrap(true);
+        index_names.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+        index_names.set_selectable(true);
+        let trigger_section = gtk::Box::new(gtk::Orientation::Vertical, gap(Gap::Xs));
+        let trigger_empty = gtk::Label::new(Some(l10n::t("inspector.value_no_triggers")));
+        trigger_empty.set_xalign(0.0);
+        trigger_empty.set_wrap(true);
+        trigger_empty.add_css_class("dim-label");
+        let paging = gtk::Box::new(gtk::Orientation::Vertical, gap(Gap::Xs));
+        paging.set_visible(false);
         let status = gtk::Label::new(None);
         status.set_xalign(0.0);
         status.set_wrap(true);
@@ -513,13 +523,17 @@ impl ChildControls {
         trigger_choices.set_factory(Some(&factory));
         trigger_choices.set_list_factory(Some(&factory));
         let view_trigger = gtk::Button::with_label(l10n::t("inspector.view_trigger_ddl"));
-        section.append(&status);
-        section.append(&more);
-        section.append(&retry);
-        section.append(&trigger_choices);
-        section.append(&view_trigger);
+        paging.append(&status);
+        paging.append(&more);
+        paging.append(&retry);
+        trigger_section.append(&trigger_empty);
+        trigger_section.append(&trigger_choices);
+        trigger_section.append(&view_trigger);
         Self {
-            section,
+            index_names,
+            trigger_section,
+            trigger_empty,
+            paging,
             status,
             more,
             retry,
@@ -570,6 +584,7 @@ impl Inspector {
         let epoch = Rc::new(LoadEpoch::default());
         let title = gtk::Label::new(Some(l10n::t("inspector.title_panel")));
         title.set_xalign(0.0);
+        title.set_hexpand(true);
         title.set_single_line_mode(true);
         title.set_ellipsize(gtk::pango::EllipsizeMode::End);
         title.add_css_class("sqarvo-inspector-object-name");
@@ -579,7 +594,6 @@ impl Inspector {
         subtitle.set_single_line_mode(true);
         subtitle.set_ellipsize(gtk::pango::EllipsizeMode::End);
         subtitle.add_css_class("dim-label");
-        subtitle.set_valign(gtk::Align::BaselineCenter);
         subtitle.set_visible(false);
 
         let heading = gtk::Label::new(Some(l10n::t("inspector.title_panel")));
@@ -597,9 +611,11 @@ impl Inspector {
         info_more.update_property(&[gtk::accessible::Property::Label(l10n::t("inspector.more"))]);
         let header = gtk::Box::new(gtk::Orientation::Horizontal, gap(Gap::None));
         header.add_css_class("navigation-heading");
-        header.add_css_class("navigation-search-controls");
         header.append(&heading);
         header.append(&info_more);
+        let header_inset = gtk::Box::new(gtk::Orientation::Vertical, gap(Gap::None));
+        header_inset.add_css_class("navigation-search-controls");
+        header_inset.append(&header);
 
         let identity_path = gtk::Label::new(None);
         identity_path.set_xalign(0.0);
@@ -615,30 +631,18 @@ impl Inspector {
         preview_hint.add_css_class("dim-label");
         preview_hint.set_visible(false);
 
-        let identity_meta = gtk::Box::new(gtk::Orientation::Horizontal, gap(Gap::Sm));
-        identity_meta.append(&identity_path);
-        identity_meta.append(&preview_hint);
-        let identity_text = gtk::Box::new(gtk::Orientation::Vertical, gap(Gap::None));
-        identity_text.set_hexpand(true);
-        let identity_title = gtk::Box::builder()
-            .spacing(gap(Gap::Sm))
-            .baseline_position(gtk::BaselinePosition::Center)
-            .build();
-        title.set_valign(gtk::Align::BaselineCenter);
-        identity_title.append(&title);
-        identity_title.append(&subtitle);
-        identity_text.append(&identity_title);
-        identity_text.append(&identity_meta);
-
         let identity_icon = gtk::Image::new();
         identity_icon.add_css_class("sqarvo-inspector-identity-icon");
-        identity_icon.set_valign(gtk::Align::Start);
         identity_icon.set_visible(false);
         let restore = icon_button("go-previous-symbolic", "inspector.restore_target");
-        restore.set_valign(gtk::Align::Start);
         restore.set_visible(false);
+        let identity_title = gtk::Box::new(gtk::Orientation::Horizontal, gap(Gap::Sm));
+        identity_title.append(&identity_icon);
+        identity_title.append(&title);
+        identity_title.append(&restore);
         let identity = gtk::Box::builder()
-            .spacing(gap(Gap::Sm))
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(gap(Gap::Xxs))
             .accessible_role(gtk::AccessibleRole::Group)
             .visible(false)
             .build();
@@ -646,9 +650,10 @@ impl Inspector {
         identity.update_property(&[gtk::accessible::Property::Label(l10n::t(
             "inspector.identity",
         ))]);
-        identity.append(&identity_icon);
-        identity.append(&identity_text);
-        identity.append(&restore);
+        identity.append(&identity_title);
+        identity.append(&subtitle);
+        identity.append(&identity_path);
+        identity.append(&preview_hint);
 
         // 跨标签事务提示：同一 catalog 里别的标签还有未提交事务时出现（#116 待定项）。
         let txn_hint = gtk::Label::new(None);
@@ -697,9 +702,9 @@ impl Inspector {
         let info_box = information_page();
         info_box.append(&info_status);
         let child_controls = ChildControls::new();
-        let info_groups = TableGroups::new(&info_box, &child_controls.section);
+        let info_groups = TableGroups::new(&info_box, &child_controls);
         let info_scroll = gtk::ScrolledWindow::builder()
-            .hscrollbar_policy(gtk::PolicyType::Automatic)
+            .hscrollbar_policy(gtk::PolicyType::Never)
             .vscrollbar_policy(gtk::PolicyType::Automatic)
             .vexpand(true)
             .child(&info_box)
@@ -809,10 +814,9 @@ impl Inspector {
         root.update_property(&[gtk::accessible::Property::Label(l10n::t(
             "inspector.title_panel",
         ))]);
-        root.append(&header);
+        root.append(&header_inset);
         let body = gtk::Box::new(gtk::Orientation::Vertical, gap(Gap::Sm));
         body.add_css_class("sqarvo-inspector-body");
-        body.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
         body.append(&identity);
         body.append(&txn_hint);
         body.append(&switch_bar);
@@ -834,6 +838,7 @@ impl Inspector {
             identity,
             identity_icon,
             identity_path,
+            identity_full_path: RefCell::default(),
             preview_hint,
             restore,
             field_back,
@@ -913,6 +918,14 @@ impl Inspector {
                 }
             });
         }
+        for group in [&panel.info_groups.indexes, &panel.info_groups.triggers] {
+            let weak = Rc::downgrade(&panel);
+            group.connect_expanded_notify(move |_| {
+                if let Some(panel) = weak.upgrade() {
+                    panel.sync_child_paging();
+                }
+            });
+        }
         panel
     }
 
@@ -935,9 +948,13 @@ impl Inspector {
     }
 
     pub(crate) fn set_connection_path(&self, label: &str) {
+        self.identity_full_path.replace(label.to_owned());
         self.identity_path.set_text(label);
-        self.identity_path.set_tooltip_text(Some(label));
-        self.identity_path.set_visible(true);
+        self.identity_path
+            .set_tooltip_text((!label.is_empty()).then_some(label));
+        self.identity_path
+            .update_property(&[gtk::accessible::Property::Description(label)]);
+        self.identity_path.set_visible(!label.is_empty());
     }
 
     pub(crate) fn begin_preview(&self, has_default: bool) {
@@ -1229,9 +1246,7 @@ impl Inspector {
         self.identity_icon.set_visible(false);
         self.identity_icon.set_icon_name(None);
         self.subtitle.set_visible(false);
-        self.identity_path.set_visible(false);
-        self.identity_path.set_text("");
-        self.identity_path.set_tooltip_text(None);
+        self.set_connection_path("");
         self.objects_selection.set(false);
         self.owner_session
             .replace(session.filter(|id| !id.is_empty()).map(str::to_owned));
@@ -1265,20 +1280,24 @@ impl Inspector {
         self.render_basic_info();
     }
 
-    fn set_identity(&self, title: &str, kind: &str, icon: &str, path: &str) {
+    fn set_identity(&self, title: &str, kind: &str, icon: &str, qualifier: &str, path: &str) {
         self.title.set_text(title);
         self.title.set_tooltip_text(Some(title));
-        self.subtitle.set_text(kind);
-        self.subtitle.set_tooltip_text(Some(kind));
-        self.subtitle.set_visible(!kind.is_empty());
+        let subtitle = if qualifier.is_empty() {
+            kind.to_owned()
+        } else {
+            format!("{kind} · {qualifier}")
+        };
+        self.subtitle.set_text(&subtitle);
+        self.subtitle.set_tooltip_text(Some(&subtitle));
+        self.subtitle
+            .reset_property(gtk::AccessibleProperty::Description);
+        self.subtitle.set_visible(!subtitle.is_empty());
         self.identity_icon.set_icon_name(Some(icon));
         self.identity_icon.set_visible(true);
         self.identity_icon
             .update_property(&[gtk::accessible::Property::Label(kind)]);
-        self.identity_path.set_text(path);
-        self.identity_path
-            .set_tooltip_text((!path.is_empty()).then_some(path));
-        self.identity_path.set_visible(!path.is_empty());
+        self.set_connection_path(path);
     }
 
     fn set_node_identity(&self, node: &NodeView, parent: Option<&NodeView>) {
@@ -1289,26 +1308,52 @@ impl Inspector {
             .as_ref()
             .and_then(|label| label(&reference.session_id))
             .unwrap_or_default();
-        let mut path = vec![connection.as_str()];
-        if node.kind != ObjectKind::Catalog {
-            path.push(&reference.catalog);
-        }
-        if node.kind != ObjectKind::Schema && reference.schema != reference.catalog {
-            path.push(&reference.schema);
-        }
-        if let Some(parent) = parent {
-            path.push(&parent.display_name);
-        }
-        path.retain(|part| !part.is_empty());
+        let scope = [
+            (node.kind != ObjectKind::Catalog).then_some(reference.catalog.as_str()),
+            (node.kind != ObjectKind::Schema && reference.schema != reference.catalog)
+                .then_some(reference.schema.as_str()),
+        ]
+        .into_iter()
+        .flatten()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" / ");
+        let parent = parent.map_or("", |parent| parent.display_name.as_str());
+        let (qualifier, rest) = if node.kind == ObjectKind::Column && !parent.is_empty() {
+            (parent, scope.as_str())
+        } else {
+            (scope.as_str(), parent)
+        };
+        let join_path = |parts: &[&str]| {
+            parts
+                .iter()
+                .copied()
+                .filter(|part| !part.is_empty())
+                .collect::<Vec<_>>()
+                .join(" / ")
+        };
+        let path = join_path(&[connection.as_str(), rest]);
         self.set_identity(
             &node.display_name,
             kind_label(node.kind),
             kind_icon(node.kind),
-            &path.join(" / "),
+            qualifier,
+            &path,
         );
+        let full_path = join_path(&[connection.as_str(), &scope, parent]);
+        if !full_path.is_empty() {
+            let path_label = if path.is_empty() {
+                &self.subtitle
+            } else {
+                &self.identity_path
+            };
+            path_label.set_tooltip_text(Some(&full_path));
+            path_label.update_property(&[gtk::accessible::Property::Description(&full_path)]);
+        }
+        self.identity_full_path.replace(full_path);
     }
 
-    /// 设为「没有选中对象」：保留面板头部（标题「信息面板」+ 分隔线），内容区留白。
+    /// 设为「没有选中对象」：保留面板标题，内容区留白。
     pub fn show_empty(&self) {
         self.begin_load();
         self.clear_target(None);
@@ -1385,7 +1430,13 @@ impl Inspector {
             return;
         };
         self.connection_profile.replace(Some(saved.key()));
-        self.set_identity(display_name, &saved.driver, "network-server-symbolic", "");
+        self.set_identity(
+            display_name,
+            l10n::t("inspector.title_connection"),
+            crate::tree::connection_icon(&saved.driver),
+            "",
+            "",
+        );
         self.render_connection_facts(saved, live);
         self.set_page("connection");
     }
@@ -1425,6 +1476,7 @@ impl Inspector {
             && self.title.text() != label
         {
             self.title.set_text(&label);
+            self.title.set_tooltip_text(Some(&label));
         }
     }
 
@@ -1533,6 +1585,7 @@ impl Inspector {
             &column.name,
             kind_label(ObjectKind::Column),
             kind_icon(ObjectKind::Column),
+            "",
             "",
         );
         // 上一次目标的父表 / 行数 / 错误状态已由 clear_target 清掉。
@@ -1903,7 +1956,7 @@ impl Inspector {
     }
 
     fn ddl_identity(&self, node: &NodeView) -> String {
-        let path = self.identity_path.text();
+        let path = self.identity_full_path.borrow();
         if path.is_empty() {
             node.display_name.clone()
         } else {
@@ -2169,9 +2222,12 @@ impl Inspector {
     fn render_child_controls(&self, node: &NodeView) {
         let info = self.info.borrow();
         let pages = &info.children;
-        self.info_groups
-            .children
-            .set_visible(pages.loading || pages.error.is_some() || pages.indexes.is_some());
+        let groups = &self.info_groups;
+        let visible = pages.loading || pages.error.is_some() || pages.indexes.is_some();
+        groups.child_region.set_visible(visible);
+        groups.indexes.set_visible(visible);
+        groups.triggers.set_visible(visible);
+        groups.sync_divider();
         let controls = &self.child_controls;
         let has_more = !pages.next_token.is_empty();
         let trigger_count = controls.trigger_rows.n_items() as usize;
@@ -2181,14 +2237,28 @@ impl Inspector {
             .as_ref()
             .filter(|_| !pages.loading && pages.error.is_none() && !has_more && !pages.truncated)
             .map(Vec::len);
-        set_group_summary(&self.info_groups.indexes, index_count);
-        set_group_summary(
-            &self.info_groups.children,
-            index_count.map(|n| n + trigger_count),
-        );
+        set_group_summary(&groups.indexes, index_count);
+        set_group_summary(&groups.triggers, index_count.map(|_| trigger_count));
+        let index_text = pages
+            .indexes
+            .as_ref()
+            .filter(|names| !names.is_empty() || index_count == Some(0))
+            .map(|names| list_text(names, l10n::t("inspector.value_no_indexes")));
+        controls
+            .index_names
+            .set_text(index_text.as_deref().unwrap_or_default());
+        controls.index_names.set_visible(index_text.is_some());
+        if index_count == Some(0) {
+            controls.index_names.add_css_class("dim-label");
+        } else {
+            controls.index_names.remove_css_class("dim-label");
+        }
         controls.more.set_visible(has_more && pages.error.is_none());
         controls.more.set_sensitive(!pages.loading);
         controls.retry.set_visible(pages.error.is_some());
+        controls
+            .trigger_empty
+            .set_visible(index_count.is_some() && !has_triggers);
         controls.trigger_choices.set_visible(has_triggers);
         controls
             .view_trigger
@@ -2203,13 +2273,25 @@ impl Inspector {
             l10n::t("inspector.loading_children").to_owned()
         } else if has_more || pages.truncated {
             l10n::t("inspector.note_children_partial").to_owned()
-        } else if pages.indexes.is_some() && !has_triggers {
-            l10n::t("inspector.value_no_triggers").to_owned()
         } else {
             String::new()
         };
         controls.status.set_visible(!status.is_empty());
         controls.status.set_text(&status);
+        self.sync_child_paging();
+    }
+
+    fn sync_child_paging(&self) {
+        let controls = &self.child_controls;
+        let viewing_children = [&self.info_groups.indexes, &self.info_groups.triggers]
+            .into_iter()
+            .any(|group| group.is_visible() && group.is_expanded());
+        controls.paging.set_visible(
+            viewing_children
+                && (controls.status.is_visible()
+                    || controls.more.is_visible()
+                    || controls.retry.is_visible()),
+        );
     }
 
     /// 列节点：读父表的列清单，再挑出这一列（`GetColumns` 的粒度是表，不是列）。
@@ -2458,6 +2540,7 @@ impl Inspector {
             facts.push(fact);
         }
         fill_group(&self.info_groups.basic, &Fact::keep(facts));
+        self.info_groups.sync_divider();
     }
 
     fn render_fields(self: &Rc<Self>, node: &NodeView) {
@@ -2475,6 +2558,7 @@ impl Inspector {
         );
         set_group_summary(fields, info.columns.as_ref().map(Vec::len));
         fields.set_visible(info.columns.is_some());
+        self.info_groups.sync_divider();
         if let Some(columns) = info.columns.as_ref() {
             if self.field_detail.borrow().is_none() {
                 self.column_count.set(columns.len());
@@ -2491,7 +2575,6 @@ impl Inspector {
                 name_label.set_single_line_mode(true);
                 name_label.set_ellipsize(gtk::pango::EllipsizeMode::End);
                 name_label.set_xalign(0.0);
-                name_label.add_css_class("sqarvo-inspector-field-name");
 
                 let type_label = gtk::Label::new(Some(&column.type_label));
                 type_label.set_single_line_mode(true);
@@ -2507,9 +2590,7 @@ impl Inspector {
                 key_icon.add_css_class("dim-label");
                 key_icon.set_visible(false);
 
-                let disclosure = gtk::Image::from_icon_name("go-next-symbolic");
-                disclosure.set_accessible_role(gtk::AccessibleRole::Presentation);
-                disclosure.add_css_class("dim-label");
+                let disclosure = chevron(false);
 
                 let name = gtk::Box::new(gtk::Orientation::Horizontal, gap(Gap::Xs));
                 name.append(&name_label);
@@ -2579,20 +2660,7 @@ impl Inspector {
             info.primary_key.as_ref().map(Vec::len),
         );
         fill_group(&self.info_groups.primary_key, primary_key.as_slice());
-        let pages = &info.children;
-        let indexes = pages.indexes.as_ref().and_then(|indexes| {
-            (!indexes.is_empty() || (pages.next_token.is_empty() && !pages.truncated)).then(|| {
-                list_fact(
-                    l10n::t("inspector.section_indexes"),
-                    indexes,
-                    l10n::t("inspector.value_no_indexes"),
-                )
-            })
-        });
-        fill_group(&self.info_groups.indexes, indexes.as_slice());
-        self.info_groups
-            .children
-            .set_visible(pages.loading || pages.error.is_some() || pages.indexes.is_some());
+        self.info_groups.sync_divider();
     }
 
     /// QA：面板快照（全部来自真实控件）。
@@ -2717,6 +2785,22 @@ pub(crate) fn icon_button(icon: &str, label: &'static str) -> gtk::Button {
     button
 }
 
+fn chevron_name(expanded: bool) -> &'static str {
+    if expanded {
+        "inspector-chevron-down-symbolic"
+    } else {
+        "inspector-chevron-right-symbolic"
+    }
+}
+
+fn chevron(expanded: bool) -> gtk::Image {
+    let image = gtk::Image::from_icon_name(chevron_name(expanded));
+    image.set_accessible_role(gtk::AccessibleRole::Presentation);
+    image.set_valign(gtk::Align::Center);
+    image.add_css_class("sqarvo-inspector-chevron");
+    image
+}
+
 fn set_group_label(group: &gtk::Expander, label: &'static str) {
     let caption = l10n::t(label);
     if let Some(title) = group
@@ -2735,18 +2819,12 @@ fn set_group_summary(group: &gtk::Expander, count: Option<usize>) {
         .label_widget()
         .and_downcast::<gtk::CenterBox>()
         .and_then(|heading| heading.end_widget())
+        .and_then(|tail| tail.first_child())
         .and_downcast::<gtk::Label>()
     {
-        let text = count
-            .filter(|n| *n > 0)
-            .map(|n| l10n::tf("inspector.value_count", &[("n", n.to_string())]));
+        let text = count.map(|n| n.to_string());
         summary.set_text(text.as_deref().unwrap_or_default());
         summary.set_visible(text.is_some());
-    }
-    if count == Some(0) {
-        group.add_css_class("sqarvo-inspector-group-empty");
-    } else {
-        group.remove_css_class("sqarvo-inspector-group-empty");
     }
 }
 
@@ -2758,17 +2836,20 @@ fn add_groups<const N: usize>(
         .into_iter()
         .map(|(label, rows, expanded)| {
             rows.add_css_class("sqarvo-inspector-group-content");
-            rows.set_margin_start(gap(Gap::Xl));
             let title = gtk::Label::new(None);
             title.set_xalign(0.0);
             title.set_ellipsize(gtk::pango::EllipsizeMode::End);
             let summary = gtk::Label::new(None);
             summary.add_css_class("sqarvo-inspector-group-count");
             summary.set_visible(false);
+            let arrow = chevron(expanded);
+            let tail = gtk::Box::new(gtk::Orientation::Horizontal, gap(Gap::Sm));
+            tail.append(&summary);
+            tail.append(&arrow);
             let heading = gtk::CenterBox::builder()
                 .hexpand(true)
                 .start_widget(&title)
-                .end_widget(&summary)
+                .end_widget(&tail)
                 .build();
             let group = gtk::Expander::builder()
                 .child(rows)
@@ -2776,6 +2857,9 @@ fn add_groups<const N: usize>(
                 .label_widget(&heading)
                 .build();
             set_group_label(&group, label);
+            group.connect_expanded_notify(move |group| {
+                arrow.set_icon_name(Some(chevron_name(group.is_expanded())));
+            });
             group.add_css_class("sqarvo-inspector-group");
             group.set_hexpand(true);
             container.append(&group);
@@ -2817,30 +2901,70 @@ struct TableGroups {
     fields: gtk::Expander,
     primary_key: gtk::Expander,
     indexes: gtk::Expander,
-    children: gtk::Expander,
+    triggers: gtk::Expander,
+    child_region: gtk::Box,
+    divider: gtk::Separator,
 }
 
 impl TableGroups {
-    fn new(container: &gtk::Box, children: &gtk::Box) -> Self {
-        let groups = add_groups(
+    fn new(container: &gtk::Box, controls: &ChildControls) -> Self {
+        let index_rows = fact_container();
+        index_rows.append(&controls.index_names);
+        let [basic, fields, primary_key] = add_groups(
             container,
             [
                 ("inspector.section_basic", &fact_container(), true),
                 ("inspector.section_columns", &fact_container(), true),
                 ("inspector.section_primary_key", &fact_container(), false),
-                ("inspector.section_indexes", &fact_container(), false),
-                ("inspector.section_children", children, false),
             ],
-        );
-        let [basic, fields, primary_key, indexes, children] =
-            groups.try_into().expect("five Inspector groups");
+        )
+        .try_into()
+        .expect("three Inspector overview groups");
+        let child_region = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(gap(Gap::Xxs))
+            .accessible_role(gtk::AccessibleRole::Group)
+            .visible(false)
+            .build();
+        child_region.update_property(&[gtk::accessible::Property::Label(l10n::t(
+            "inspector.section_children",
+        ))]);
+        let [indexes, triggers] = add_groups(
+            &child_region,
+            [
+                ("inspector.section_indexes", &index_rows, false),
+                (
+                    "inspector.section_triggers",
+                    &controls.trigger_section,
+                    false,
+                ),
+            ],
+        )
+        .try_into()
+        .expect("two shared Inspector child groups");
+        let divider = gtk::Separator::new(gtk::Orientation::Horizontal);
+        divider.add_css_class("sqarvo-inspector-section-divider");
+        divider.set_visible(false);
+        container.insert_child_after(&divider, Some(&fields));
+        child_region.append(&controls.paging);
+        container.append(&child_region);
         Self {
             basic,
             fields,
             primary_key,
             indexes,
-            children,
+            triggers,
+            child_region,
+            divider,
         }
+    }
+
+    fn sync_divider(&self) {
+        let overview = self.basic.is_visible() || self.fields.is_visible();
+        let structure = self.primary_key.is_visible()
+            || self.indexes.is_visible()
+            || self.triggers.is_visible();
+        self.divider.set_visible(overview && structure);
     }
 
     fn expanders(&self) -> [gtk::Expander; 5] {
@@ -2849,13 +2973,15 @@ impl TableGroups {
             self.fields.clone(),
             self.primary_key.clone(),
             self.indexes.clone(),
-            self.children.clone(),
+            self.triggers.clone(),
         ]
     }
 
     fn reset(&self) {
         reset_groups(&self.expanders());
         self.fields.set_expanded(true);
+        self.child_region.set_visible(false);
+        self.sync_divider();
     }
 }
 
@@ -3104,12 +3230,9 @@ mod tests {
 
     #[test]
     fn empty_index_and_trigger_lists_are_said_out_loud() {
-        assert_eq!(list_fact("索引", &[], "无索引").value, "无索引");
+        assert_eq!(list_text(&[], "无索引"), "无索引");
         let names = vec!["idx_name".to_owned(), "idx_created".to_owned()];
-        assert_eq!(
-            list_fact("索引", &names, "无索引").value,
-            "idx_name · idx_created"
-        );
+        assert_eq!(list_text(&names, "无索引"), "idx_name · idx_created");
     }
 
     #[test]

@@ -146,9 +146,10 @@ def test_phase4_info_detail_and_ddl_snapshot(ui_instance):
         A.find_one(panel, role_in=("label",), name="信息面板", timeout=15)
         identity = A.find_one(panel, role_in=("grouping",), name="对象身份", timeout=15)
         A.find_one(identity, role_in=("label",), name="widgets", timeout=15)
-        A.find_one(identity, role_in=("label",), name="表")
+        A.find_one(identity, role_in=("label",), name="表 · main")
         A.find_one(identity, role_in=("image",), name="表")
-        A.find_one(identity, role_in=("label",), name="uitest.db / main")
+        path = A.find_one(identity, role_in=("label",), name="uitest.db")
+        expect(A.description(path) == "uitest.db / main", "可访问描述保留完整对象路径")
         A.find_one(panel, role_in=("grouping",), name="信息面板页面")
         A.find_one(panel, role_in=("grouping",), name="信息面板内容")
         basic = A.find_one(panel, role_in=("button",), name="基本信息", timeout=15)
@@ -156,19 +157,25 @@ def test_phase4_info_detail_and_ddl_snapshot(ui_instance):
         expect(not A.query(basic, role_in=("label",), name="名称"),
                "表的基本信息不重复对象身份中的名称")
         fields = A.find_one(panel, role_in=("button",), name="列", timeout=15)
-        A.find_one(fields, role_in=("label",), name="3 个", timeout=15)
+        A.find_one(fields, role_in=("label",), name="3", timeout=15)
+        expect("expanded" in A.states(basic) and "expanded" in A.states(fields),
+               "基本信息与列默认展开")
         field = button("qty · INTEGER")
         A.find_one(field, role_in=("label",), name="qty", timeout=15)
         A.find_one(field, role_in=("label",), name="INTEGER", timeout=15)
         expect("pressed" in A.states(_pane_button(frame, "信息")), "默认选中信息页")
         before = _counts(inst)
-        A.click(field)
+        A.mouse_click(field, horizontal_fraction=0.2)
         detail = A.find_one(panel, role_in=("button",), name="字段详情", timeout=10)
         A.find_one(detail, role_in=("label",), name="原始类型", timeout=10)
         expect(not A.query(panel, role_in=("toggle button",), name="DDL"),
                "字段详情只有信息时隐藏切换条")
         A.click(button("返回对象信息"))
-        A.find_one(panel, role_in=("button",), name="qty · INTEGER", timeout=10)
+        restored = A.find_one(panel, role_in=("button",), name="qty · INTEGER", timeout=10)
+        A.wait_until(lambda: "focused" in A.states(restored), 5, "返回后恢复字段按钮焦点")
+        A.press_keys("space")
+        A.find_one(panel, role_in=("button",), name="字段详情", timeout=10)
+        A.click(button("返回对象信息"))
         expect(_counts(inst) == before, "字段下钻和返回复用字段快照", _counts(inst))
 
         key = A.find_one(panel, role_in=("button",), name="主键", timeout=15)
@@ -176,15 +183,24 @@ def test_phase4_info_detail_and_ddl_snapshot(ui_instance):
         _wait_counts(inst, primary_key=1)
         key_field = button("id · INTEGER")
         A.find_one(key_field, role_in=("image",), name="主键", timeout=15)
-        A.find_one(key, role_in=("label",), name="1 个", timeout=15)
+        A.find_one(key, role_in=("label",), name="1", timeout=15)
+        for group, empty in (("索引", "无索引"), ("触发器", "无触发器")):
+            section = button(group)
+            expect("expanded" not in A.states(section), f"{group}默认折叠")
+            A.find_one(section, role_in=("label",), name="0", timeout=15)
+            A.click(section)
+            A.find_one(section, role_in=("label",), name=empty, timeout=15)
         expect(not A.query(button("qty · INTEGER"), role_in=("image",), name="主键"),
                "普通字段不显示主键标识")
         before = _counts(inst)
-        A.click(key)
+        A.mouse_click(key, horizontal_fraction=0.2)
         A.find_one(key, role_in=("label",), name="id（1）", timeout=15)
         expect(A.nm(key) == "主键" and "expanded" in A.states(key),
                "展开后保留主键分组的可访问名称和展开状态", A.nm(key))
         expect(_counts(inst) == before, "展开主键复用真实已读取的主键列")
+        A.wait_until(lambda: "focused" in A.states(key), 5, "分组标题整行可取得焦点")
+        A.press_keys("space")
+        A.wait_until(lambda: "expanded" not in A.states(key), 5, "键盘折叠主键分组")
 
     with step("I16.23–26: copy and enlarge the native DDL"):
         A.click(_pane_button(frame, "DDL"))
@@ -465,8 +481,10 @@ def test_table_info_pages_retry_and_refresh(ui_instance):
     ops.wait_connected(frame, "uitest.db", timeout=40)
     _wait_counts(inst, columns=1)
     panel = _inspector(frame)
-    children = _expand_group(panel, "索引与触发器")
     indexes = _expand_group(panel, "索引")
+    triggers = A.find_one(panel, role_in=("button",), name="触发器", timeout=15)
+    expect(not A.query(panel, role_in=("button",), name="索引与触发器"),
+           "独立索引和触发器分组没有重复标题")
 
     def button(name):
         return A.find_one(panel, role_in=("button",), name=name, timeout=15)
@@ -478,9 +496,11 @@ def test_table_info_pages_retry_and_refresh(ui_instance):
         more = button("加载更多索引和触发器")
         A.wait_until(lambda: has_name("idx_s4_0000"), 15, "第一批索引已显示")
         expect(not has_name("idx_s4_0500") and not has_name("trg_s4_tail"), "后续页尚未读取")
-        for group in (indexes, children):
-            expect(not any(A.nm(label).endswith(" 个") for label in A.query(group, role_in=("label",))),
+        for group in (indexes, triggers):
+            expect(not any(A.nm(label).isdecimal() for label in A.query(group, role_in=("label",))),
                    "分页中的数量不作为分组总数显示", A.nm(group))
+        expect(not A.query(indexes, role_in=("label",), name="无索引"),
+               "已知部分结果从索引组操作共用分页")
         before = _counts(inst)
         with sqlite3.connect(inst.db) as lock:
             lock.execute("BEGIN EXCLUSIVE")
@@ -492,9 +512,10 @@ def test_table_info_pages_retry_and_refresh(ui_instance):
                    "一次手动分页只提交一个请求")
         A.click(retry)
         A.wait_until(lambda: has_name("idx_s4_0500"), 15, "重试后可见后续索引")
+        _expand_group(panel, "触发器")
         A.find_one(panel, role_in=("button",), name="查看触发器 DDL", timeout=10)
-        A.find_one(indexes, role_in=("label",), name="501 个", timeout=10)
-        A.find_one(children, role_in=("label",), name="502 个", timeout=10)
+        A.find_one(indexes, role_in=("label",), name="501", timeout=10)
+        A.find_one(triggers, role_in=("label",), name="1", timeout=10)
         expect(_counts(inst)["inspector.nodes"] == before["inspector.nodes"] + 2,
                "手动重试只提交一个请求，后续触发器已可操作")
 
@@ -514,6 +535,8 @@ def test_table_info_pages_retry_and_refresh(ui_instance):
                      15, "按当前表的新定义刷新索引")
         indexes = button("索引")
         expect("expanded" in A.states(indexes), "刷新索引保留分组名称和展开状态")
+        expect("expanded" in A.states(button("触发器")), "刷新保留触发器分组展开状态")
+        expect(not A.query(indexes, role_in=("label",), name="501"), "刷新时不保留旧总数")
         after = _counts(inst)
         expect(after == {**before, "columns": before["columns"] + 1,
                          "primary_key": before["primary_key"] + 1,
@@ -525,6 +548,7 @@ def test_table_info_pages_retry_and_refresh(ui_instance):
                "显式刷新只发送当前表信息的三个业务请求", calls)
         A.click(button("加载更多索引和触发器"))
         A.find_one(panel, role_in=("label",), name="trg_s4_refreshed", timeout=15)
+        A.find_one(indexes, role_in=("label",), name="500", timeout=10)
         expect(not has_name("trg_s4_tail"), "刷新后的分页只显示当前触发器")
 
     with step("late_page_cannot_replace_another_table"):
@@ -537,7 +561,7 @@ def test_table_info_pages_retry_and_refresh(ui_instance):
             _wait_counts(inst, **{"inspector.nodes": before + 1})
             _select_tree_row(inst, "widgets_empty")
             A.wait_until(lambda: "widgets_empty" in _labels(frame), 10, "切到另一个表")
-        _expand_group(panel, "索引与触发器")
+        _expand_group(panel, "触发器")
         A.wait_until(lambda: "无触发器" in _labels(frame), 15, "新表的元数据已返回")
         expect(not has_name("idx_s4_0500") and not has_name("trg_s4_refreshed"),
                "旧分页的数据没有写入新表")
@@ -628,7 +652,7 @@ def test_trigger_ddl_view_copy_and_object_isolation(ui_instance):
         row = ops.find_row(navigation, exact_name="widgets", timeout=10)
         expect(not A.query(row, role_in=("button",), name="展开或折叠"),
                "表保持叶节点")
-        _expand_group(panel, "索引与触发器")
+        _expand_group(panel, "触发器")
         view = button("查看触发器 DDL")
         before = _counts(inst)
         picker = A.find_one(panel, role_in=("combo box",), timeout=10)
@@ -707,7 +731,7 @@ def test_trigger_ddl_view_copy_and_object_isolation(ui_instance):
             _wait_counts(inst, ddl=before + 1)
             _select_tree_row(inst, "widgets_empty")
             A.wait_until(lambda: "widgets_empty" in _labels(frame), 10, "切到另一个表")
-        _expand_group(panel, "索引与触发器")
+        _expand_group(panel, "触发器")
         A.click(button("查看触发器 DDL"))
         A.wait_until(lambda: second in texts(), 15, "只显示新表触发器的原文")
         expect(first not in texts(), "旧表触发器的迟到响应未覆盖新目标")
