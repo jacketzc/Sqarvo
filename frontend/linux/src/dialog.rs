@@ -584,6 +584,7 @@ impl ConnectionDialog {
         self.save_button.set_sensitive(sensitive && supported);
         self.driver_row
             .set_sensitive(sensitive && !self.choices.is_empty());
+        self.alias_row.set_sensitive(sensitive);
         self.host_row.set_sensitive(sensitive);
         self.port_row.set_sensitive(sensitive);
         self.database_row.set_sensitive(sensitive);
@@ -730,7 +731,12 @@ impl ConnectionDialog {
         self.name_override
             .replace(saved.alias.is_empty().then(|| saved.name.clone()));
         self.existing_profile.replace(Some(saved.clone()));
-        if saved.credential_ref.is_empty() {
+        if !self
+            .selected_family()
+            .is_some_and(DriverFamily::needs_credential)
+        {
+            self.clear_status();
+        } else if saved.credential_ref.is_empty() {
             self.show_status(
                 crate::l10n::t("dialogs.prefill_needs_password"),
                 StatusKind::Info,
@@ -924,7 +930,10 @@ fn open_file_chooser(path_row: &adw::EntryRow) {
             }
             Err(error) => {
                 // 用户取消不算错误：只有真的失败才记一行。
-                if !error.matches(gio::IOErrorEnum::Cancelled) {
+                if !error.matches(gtk::DialogError::Dismissed)
+                    && !error.matches(gtk::DialogError::Cancelled)
+                    && !error.matches(gio::IOErrorEnum::Cancelled)
+                {
                     eprintln!("[sqarvo-desktop] 选择数据库文件失败");
                 }
             }

@@ -495,3 +495,37 @@ def test_startup_theme_defaults_to_dark_without_explicit_preference(
         if prefs.exists():
             ops.expect(json.loads(prefs.read_text()).get("theme") ==
                        (document or {}).get("theme"), "启动默认值保留原始偏好字段")
+
+
+def test_density_shortcuts_and_saved_preference(ui_instance):
+    """shell.density: 快捷键逐档切换、上下限与重启恢复。"""
+    inst = ui_instance("density_preference").start(extra_args=("--lang", "zh"))
+    frame = inst.frame()
+    prefs = inst.home / "config" / "sqarvo" / "Sqarvo" / "window.json"
+    A.find_one(frame, role_in=("grouping",), name="导航", timeout=15)
+
+    def saved(tier):
+        A.wait_until(lambda: prefs.exists() and json.loads(prefs.read_text()).get("tier") == tier,
+                     8, f"保存 {tier} 密度")
+
+    with ops.step("density_shortcuts_stop_at_bounds_and_reset"):
+        A.wait_until(lambda: "win.tier-down" not in A.action_names(frame), 8, "最低档禁用降档")
+        for tier in ("comfortable", "large"):
+            A.press_keys("Control_L", "equal")
+            saved(tier)
+        A.wait_until(lambda: "win.tier-up" not in A.action_names(frame), 8, "最高档禁用升档")
+        A.press_keys("Control_L", "minus")
+        saved("comfortable")
+        A.press_keys("Control_L", "0")
+        saved("compact")
+        A.press_keys("Control_L", "equal")
+        saved("comfortable")
+
+    with ops.step("restore_saved_density_on_restart"):
+        ops.close_window(frame)
+        A.wait_until(lambda: not inst.app_alive(), 15, "原应用退出")
+        inst.stop()
+        inst.start(extra_args=("--lang", "zh"))
+        A.wait_until(lambda: "启动档位 comfortable（125%；来源=记忆）" in inst.log_text(),
+                     10, "重启读回已保存密度")
+        saved("comfortable")

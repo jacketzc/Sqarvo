@@ -726,41 +726,41 @@ impl_notes = [
 trigger = "key"
 keys = ["Ctrl+Plus", "Ctrl+KP_Add", "Ctrl+="]
 precondition = "窗口存在"
-result = "升一档（`win.tier-up`）：目标档可用就切；已经在「大（150%）」时什么都不做并记「[tier] 已经是最高档（large），Ctrl+Plus 忽略」；目标档在当前显示器放不下时不切换、不写盘并记「[tier] … 不可用（需要 W×H），未切换」"
-source = "src/ui.rs:361、src/ui.rs:4978"
+result = "升一档（`win.tier-up`）。到达「大（150%）」或下一档在当前工作区放不下时，禁用该动作"
+source = "src/ui.rs::refresh_tier_actions、src/density.rs::switch"
 
 [[component.interaction]]
 trigger = "key"
 keys = ["Ctrl+minus", "Ctrl+KP_Subtract"]
 precondition = "窗口存在"
-result = "降一档（`win.tier-down`）；已在「紧凑（100%）」时记「[tier] 已经是最低档（compact），Ctrl+minus 忽略」"
-source = "src/ui.rs:365、src/ui.rs:4987"
+result = "降一档（`win.tier-down`）。已在「紧凑（100%）」或下一档在当前工作区放不下时，禁用该动作"
+source = "src/ui.rs::refresh_tier_actions、src/density.rs::switch"
 
 [[component.interaction]]
 trigger = "key"
 keys = ["Ctrl+0"]
 precondition = "窗口存在"
 result = "直接切到「紧凑（100%）」（`win.tier-reset`，不是「回退一个可用档」）；已经是紧凑时该项禁用"
-source = "src/ui.rs:366、src/ui.rs:4996、src/ui.rs:5091"
+source = "src/ui.rs::refresh_tier_actions、src/density.rs::switch"
 
 [[component.interaction]]
 trigger = "load"
 precondition = "启动"
 result = "启动档位优先级：`--tier`（QA，取证用）→ `window.json` 的 `tier` → 紧凑（100%）；日志 `[tier] 启动档位 …（来源=默认/记忆/QA）`。已保存的档位当前放不下时**回退到下一个可用档**并记 `[tier] … 在当前工作区 … 不可用（需要 W×H），回退 …`，不静默钳到紧凑；连紧凑都放不下时保留紧凑、窗口收敛到工作区"
-source = "src/ui.rs:135、src/density.rs:33、src/window_size.rs:237"
+source = "src/ui.rs、src/density.rs::ensure_startup_tier、src/window_size.rs::first_available_from"
 
 [[component.interaction]]
 trigger = "load"
 precondition = "切档成功"
-result = "同一次动作里：① 四套样式表（主壳 / 数据页 / 对象树 / DDL）用同一个 provider 重载；② 窗口按新档重算并钳到工作区（日志「[monitor] 档位导致窗口放大：…」）；③ 侧栏 / 信息面板按 **compact 归一值 × 新档**换算（往返不漂移），新窗口放不下表格区下限时收到各自下限并记日志；④ 已建列的固定宽度、行高、字号与图标按钮命中区按新档重设；⑤ 档位写入 `window.json`"
-source = "src/density.rs:78、src/shell.rs:591、src/theme.rs:241"
+result = "在原工作区内应用新档的样式与控件尺寸，按工作区重新计算窗口和面板的有效尺寸。保留打开的标签、草稿及面板首选设置，将新档写入 `window.json`"
+source = "src/density.rs::switch、src/shell.rs::Shell::reapply_tier、src/tabs.rs::Tabs::reapply_tier"
 
 platform_notes.windows = "「视图 → 界面密度」三档菜单入口已接入（frontend/windows/Sqarvo.Windows/Views/ShellView.xaml:384 `MenuViewDensity`；frontend/windows/Sqarvo.Windows/Views/ShellView.xaml.cs:166,1059-1061 切档事件；frontend/windows/Sqarvo.Windows/MainWindow.xaml.cs:592 切档处理），代码已接入（锚点），本机无 dotnet 未运行/未编译，交互待 Windows 实机确认。菜单行高度按档位推出、面板宽度按归一值跨档往返（§1.6）；切密度档会重建外壳，数据页不随快照恢复（§7.1 #173 已知边界）；「表格区优先保留 600」本轮未实现——只按 `sidebar_min..max` / `inspector_min..max` 钳制，600 未进 metrics.toml（§1.6 已知边界）。"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "ca07508afe8b"
-evidence = "§1.5 全部行为；density::switch 的六步、ensure_startup_tier 的守卫、fill_density_section 的「放不下」文字"
+spec_hash = "cb971f2b016d"
+evidence = "隔离 X11 test_10_layout.py::test_density_shortcuts_and_saved_preference 验证快捷键升降、上下限禁用、重置和从记忆恢复。test_40_table_design.py::test_design_live_view_changes_keep_draft_and_split 验证三档切换保留设计草稿，未发结构请求。"
 
 [[component]]
 id = "shell.density.compact"

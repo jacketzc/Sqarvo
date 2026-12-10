@@ -81,7 +81,7 @@ def _frame(app):
 def open_connection_dialog(app, frame):
     """点主工具条「连接」→ 返回新建连接对话框。"""
     btn = find_one(frame, role_in=("button",), name="连接", timeout=15)
-    expect("sensitive" in states(btn), "「连接」按钮可用", "sensitive" in states(btn))
+    wait_enabled(btn, 15)
     click(btn)
     return wait_dialog(app, "新建连接", timeout=15)
 

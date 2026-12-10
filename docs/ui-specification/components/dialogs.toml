@@ -47,11 +47,11 @@ status = "active"
 native_control = "gtk:AdwDialog + AdwPreferencesPage / winui:待核 / swift:—"
 style.slot = "dialogs"
 style.metrics = ["gap_md", "gap_page"]
-a11y.name = "新建连接"
-a11y.tab = "默认动作是「保存并连接」（Enter 即保存并连接）"
+a11y.name = "新建连接 / 编辑连接"
+a11y.tab = "Enter 触发当前对话框的默认保存动作"
 impl_notes = [
   "宽度 560 是代码常量，未进 metrics（P1 补齐）。",
-  "标题始终是「新建连接」，编辑模式不改标题：两种模式的差异只在预填的字段与凭据引用上，不在措辞上。",
+  "新建和编辑各用自己的标题与保存动作。编辑已有档案时保留 UUID；编辑保存仅更新档案，不发起连接。",
   "标题栏左侧只有「取消」；主体是「连接参数」表单 + 凭据说明两块；底部是状态行与两个提交按钮。",
   "字段显隐由 driver_form 的一张描述表决定，界面代码里没有按驱动 ID 分支：加驱动不改界面代码。",
   "系统凭据库不可用或密码写入失败时如实报错，不回退明文保存；对话框只收集输入与展示结果，RPC 在 worker 线程执行。",
@@ -60,26 +60,25 @@ impl_notes = [
 [[component.interaction]]
 trigger = "load"
 precondition = "后端已握手（未握手时工具条「连接」与菜单项禁用；动作本身也直接返回，只记日志「后端尚未连接，忽略「新建连接」」，不发任何请求）"
-result = "打开对话框：标题「新建连接」、副标题「未选择驱动」，驱动下拉默认选中 MariaDB（存在时）；已打开时只把它前置，不叠第二个"
-source = "src/ui.rs:1109、src/ui.rs:1111、src/ui.rs:1114、src/dialog.rs:133"
+result = "打开「新建连接」。驱动下拉默认选中 MariaDB（存在时），副标题显示当前驱动；驱动清单为空时显示「未选择驱动」。已打开时将其前置"
+source = "src/ui.rs::open_connection_dialog_for、src/dialog.rs::ConnectionDialog::build"
 
 [[component.interaction]]
 trigger = "load"
 precondition = "从对象树右键「编辑连接…」进入，或按保存凭据连接时发现缺密码"
-result = "用已保存连接预填非敏感字段（驱动、主机、端口、库、用户名、文件路径、只读、TLS 档位）；密码行留空，已有 credential_ref 时复用它并在状态行提示「已填入保存的连接：密码将从系统凭据库读取」，引用为空时提示「已填入保存的连接；请输入密码后连接」；不自动连接，用户仍需点「测试连接」或「保存并连接」"
-source = "src/dialog.rs:614、src/dialog.rs:643、src/dialog.rs:646、src/ui.rs:1128"
+result = "打开「编辑连接」并预填已保存的非敏感字段。需要凭据的驱动保留空密码行并按引用是否存在提示从凭据库读取或重新输入。文件型驱动无需凭据。用户可测试连接或保存档案，保存编辑只更新档案"
+source = "src/dialog.rs::ConnectionDialog::apply_saved、src/ui.rs::submit"
 
 [[component.interaction]]
 trigger = "load"
 precondition = "从对象树 / 启动态按保存的凭据连接时凭据缺失（配置里没有引用，或后端回 credential.not_found）"
-result = "打开预填对话框，并在状态行写「这条连接缺少密码，请编辑后重试（<原因>）」：原因分别是「配置里没有凭据引用」或「<stage>: <message>（credential.not_found）」；不发连接 RPC，真正的失败分类由用户重新提交后的结果给出"
-source = "src/ui.rs:490、src/ui.rs:1199、src/ui.rs:1226、src/dialog.rs:574"
+result = "打开预填对话框，状态行写「这条连接缺少密码，请编辑后重试（<原因>）」。引用缺失时先验证配置并跳过连接请求；引用已失效时显示本次连接返回的 credential.not_found"
+source = "src/browse.rs::saved_click_action、src/ui.rs::prompt_for_saved_credentials"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "1b573b8cebd3"
-commit = "7436cd5"
-evidence = "§2.3 编辑连接 + dialog.rs build / apply_saved 复核"
+spec_hash = "3c09ba4a0b76"
+evidence = "隔离 X11 test_01_startup.py::test_connection_dialog_open_and_cancel 验证新建与取消；test_save_and_connect_creates_another_profile_for_the_same_target 验证新建并连接；test_06_mcp_access.py::test_edit_profile_preserves_id_and_increments_revision 验证编辑预填路径、免密码与保存后保留 UUID 且不建立会话。"
 
 [[component]]
 id = "dialogs.connection.header"
@@ -100,25 +99,24 @@ impl_notes = [
 trigger = "load"
 precondition = "对话框构建或驱动切换"
 result = "副标题 = 当前驱动的显示名（后端 ListDrivers 返回的 display_name）；没有可选驱动时写「未选择驱动」"
-source = "src/dialog.rs:450、src/dialog.rs:138"
+source = "src/dialog.rs::ConnectionDialog::apply_selection"
 
 [[component.interaction]]
 trigger = "load"
 precondition = "从「编辑连接…」进入"
 result = "标题改「编辑连接」；对话框标题属性与标题栏同步改"
-source = "src/dialog.rs:408、src/ui.rs:3838"
+source = "src/dialog.rs::ConnectionDialog::set_editing"
 
 [[component.interaction]]
 trigger = "load"
-precondition = "「测试连接」或「保存并连接」的请求在飞"
+precondition = "「测试连接」「保存并连接」或「保存」的请求在途"
 result = "副标题改为「正在与数据库握手…」；回包后恢复为驱动显示名"
-source = "src/dialog.rs:510、src/dialog.rs:529"
+source = "src/dialog.rs::ConnectionDialog::set_pending"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "bb3d90788ea7"
-commit = "7436cd5"
-evidence = "dialog.rs apply_selection / set_pending 复核"
+spec_hash = "05ae5ddf0f0d"
+evidence = "隔离 X11 test_01_startup.py::test_connection_form_switch_validation_and_pending 读取驱动副标题和在途握手提示，并验证回包恢复驱动名；test_06_mcp_access.py::test_edit_profile_preserves_id_and_increments_revision 核对编辑标题。"
 
 [[component]]
 id = "dialogs.connection.driver"
@@ -149,9 +147,8 @@ source = "src/dialog.rs:408、src/dialog.rs:312、src/dialog.rs:461"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "63fe1d7cd5c6"
-commit = "7436cd5"
-evidence = "dialog.rs apply_selection 与 DriverChoice::from_summary 复核"
+spec_hash = "7b1b985288a1"
+evidence = "隔离 X11 test_01_startup.py::test_connection_dialog_open_and_cancel 验证驱动下拉和默认 MariaDB；同文件 test_save_and_connect_creates_another_profile_for_the_same_target 通过原生下拉切换到 SQLite，以同一个合成文件测试连接并保存独立档案。Rust dialog::tests::driver_choice_labels_mark_unsupported_drivers 验证未支持驱动的标签。"
 
 [[component]]
 id = "dialogs.connection.fields"
@@ -162,7 +159,7 @@ status = "active"
 style.slot = "dialogs"
 style.metrics = ["gap_xs", "gap_md"]
 impl_notes = [
-  "服务器型驱动显示主机 / 端口 / 库 / 用户名 / TLS / 密码；文件型驱动只显示数据库文件与只读打开。",
+  "驱动与别名为公共行。服务器型驱动显示主机 / 端口 / 库 / 用户名 / TLS / 密码；文件型驱动显示数据库文件与只读打开。",
   "隐藏的字段不进入 ConnectionParams：不是「显示了但不填」。",
   "分组标题「连接参数」；顺序固定，不随驱动重排。",
 ]
@@ -175,9 +172,8 @@ source = "src/dialog.rs:214、src/driver_form.rs:91、src/dialog.rs:436"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "00cc1cbf684d"
-commit = "7436cd5"
-evidence = "driver_form.rs fields_for 描述表 + dialog.rs 显隐接线"
+spec_hash = "3e5b8ee6f283"
+evidence = "隔离 X11 test_01_startup.py::test_connection_form_switch_validation_and_pending 操作原生驱动下拉，验证服务器/文件字段显隐及切回服务器后恢复空主机和端口的默认值。"
 
 [[component]]
 id = "dialogs.connection.fields.host"
@@ -204,9 +200,8 @@ source = "src/driver_form.rs:169、src/dialog.rs:738"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "0332ac1f48a8"
-commit = "7436cd5"
-evidence = "dialog.rs 默认值 + driver_form.rs 校验文案"
+spec_hash = "80ebf6bc931e"
+evidence = "隔离 X11 test_01_startup.py::test_connection_form_switch_validation_and_pending 验证空主机提示、默认值及切换驱动后恢复。"
 
 [[component]]
 id = "dialogs.connection.fields.alias"
@@ -267,9 +262,8 @@ source = "src/driver_form.rs:176、src/driver_form.rs:181"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "e2745ea241c8"
-commit = "7436cd5"
-evidence = "driver_form.rs 端口解析与两条文案"
+spec_hash = "a570152d4c12"
+evidence = "隔离 X11 test_01_startup.py::test_connection_form_switch_validation_and_pending 读取空端口与超范围端口的不同提示，并验证默认端口恢复。"
 
 [[component]]
 id = "dialogs.connection.fields.username"
@@ -289,9 +283,8 @@ source = "src/driver_form.rs:193、src/dialog.rs:738"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "e17b4b593516"
-commit = "7436cd5"
-evidence = "driver_form.rs 用户名校验"
+spec_hash = "c5bbb7b95ebc"
+evidence = "隔离 X11 test_01_startup.py::test_connection_form_switch_validation_and_pending 验证缺少用户名时的提示及输入后的校验推进。"
 
 [[component]]
 id = "dialogs.connection.fields.database"
@@ -301,7 +294,7 @@ kind = "control"
 status = "active"
 style.metrics = ["font_ui", "secondary_min_height"]
 style.slot = "dialogs"
-a11y.name = "数据库"
+a11y.name = "数据库（可选：留空则连接后浏览所有库）"
 impl_notes = [
   "行标题本身就是说明：「数据库（可选：留空则连接后浏览所有库）」，不靠 tooltip 才说清可选。",
   "空库名是合法值：语义是「没有默认库」，不是缺必填项。",
@@ -315,9 +308,8 @@ source = "src/dialog.rs:175、src/driver_form.rs:189、src/driver_form.rs:250"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "c12f15394c07"
-commit = "7436cd5"
-evidence = "dialog.rs 行标题 + driver_form.rs default_name"
+spec_hash = "b76a0ca8e5dc"
+evidence = "隔离 X11 test_01_startup.py::test_connection_form_switch_validation_and_pending 读取说明可选且默认留空的数据库输入，验证留空可继续校验。Rust driver_form::tests::mariadb_accepts_an_empty_database_as_no_default_catalog 和 name_degrades_to_user_at_host_without_a_default_database 验证草稿及无尾随斜杠的会话名。"
 
 [[component]]
 id = "dialogs.connection.fields.password"
@@ -348,9 +340,8 @@ source = "src/driver_form.rs:203、src/dialog.rs:738"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "94b3a2af8827"
-commit = "7436cd5"
-evidence = "dialog.rs apply_saved（留空 + 复用引用）+ driver_form.rs 密码校验"
+spec_hash = "05cf3d90dcb3"
+evidence = "隔离 X11 test_01_startup.py::test_connection_form_switch_validation_and_pending 验证无引用时空密码提示及文件驱动隐藏密码。Rust driver_form::tests::mariadb_validation_blocks_empty_host_port_and_username 验证已有引用时可留空。"
 
 [[component]]
 id = "dialogs.connection.fields.tls"
@@ -381,9 +372,8 @@ source = "src/dialog.rs:502、src/dialog.rs:788"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "fa339da22914"
-commit = "7436cd5"
-evidence = "dialog.rs rebuild_tls_model / tls_subtitle_for + TlsMode::label_for"
+spec_hash = "49371f5bcaec"
+evidence = "隔离 X11 test_01_startup.py::test_connection_form_switch_validation_and_pending 验证默认「优先」、MariaDB 证书链限制提示、跨驱动保留 TLS 选项和切换档位后提示消失。Rust dialog::tests 验证能力与标签映射。"
 
 [[component]]
 id = "dialogs.connection.fields.file_path"
@@ -414,9 +404,8 @@ source = "src/driver_form.rs:210、src/driver_form.rs:217"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "f1d9c74ef524"
-commit = "7436cd5"
-evidence = "dialog.rs open_file_chooser + driver_form.rs 路径校验"
+spec_hash = "221898cb35d9"
+evidence = "隔离 X11 test_01_startup.py::test_connection_form_switch_validation_and_pending 验证空路径与缺文件提示和真实 SQLite 连接。test_sqlite_file_chooser_cancel_and_select 验证原生选择器取消保留路径且无错误日志，接受已有文件后回填路径。"
 
 [[component]]
 id = "dialogs.connection.fields.read_only"
@@ -437,9 +426,8 @@ source = "src/driver_form.rs:225、src/dialog.rs:205"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "e5a1f6718b82"
-commit = "7436cd5"
-evidence = "driver_form.rs 只读 + 内存库互斥规则"
+spec_hash = "b00a96c86ff1"
+evidence = "隔离 X11 test_01_startup.py::test_connection_form_switch_validation_and_pending 验证原生只读开关、只读内存库的拒绝提示及只读打开实际合成 SQLite 文件。"
 
 [[component]]
 id = "dialogs.connection.credential_note"
@@ -463,9 +451,8 @@ source = "src/dialog.rs:228、src/dialog.rs:430"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "d00e93235e45"
-commit = "7436cd5"
-evidence = "dialog.rs credential_note 构建与显隐"
+spec_hash = "6cd8ff5516b9"
+evidence = "隔离 X11 test_01_startup.py::test_connection_form_switch_validation_and_pending 验证凭据说明在 MariaDB 表单出现，切为 SQLite 时消失，切回 MariaDB 时恢复。"
 
 [[component]]
 id = "dialogs.connection.status"
@@ -527,15 +514,14 @@ impl_notes = [
 
 [[component.interaction]]
 trigger = "load"
-precondition = "「测试连接」或「保存并连接」的请求在飞"
-result = "两个按钮、驱动下拉与全部输入行一并禁用（sensitive=false），避免重复提交；回包后按驱动与能力恢复可用性"
-source = "src/dialog.rs:510、src/dialog.rs:755"
+precondition = "「测试连接」「保存并连接」或「保存」的请求在途"
+result = "两个提交按钮、驱动下拉与全部输入行（包含别名）一并禁用，避免重复提交或编辑。回包后按驱动与能力恢复可用性"
+source = "src/dialog.rs::ConnectionDialog::set_pending"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "99f3f0eab301"
-commit = "7436cd5"
-evidence = "dialog.rs actions 布局 + set_pending 禁用清单"
+spec_hash = "349b7e9f320e"
+evidence = "隔离 X11 test_01_startup.py::test_connection_form_switch_validation_and_pending 暂停本用例伴生进程，验证提交按钮与输入行在途禁用、真实键鼠无法改变输入，回包后恢复。"
 
 [[component]]
 id = "dialogs.connection.actions.test"
@@ -546,7 +532,7 @@ status = "active"
 style.slot = "dialogs"
 style.metrics = ["fs_button_min_height", "min_target"]
 a11y.name = "测试连接"
-impl_notes = ["不落盘：测试成功只把凭据引用留在对话框里，配置与凭据都不写（写盘只发生在「保存并连接」）。"]
+impl_notes = ["测试不会保存档案或建立持久会话。输入了新密码时，worker 临时写入系统凭据库，收到测试结果后尝试清理该临时引用；已有凭据按引用读取。"]
 
 [[component.interaction]]
 trigger = "click"
@@ -558,12 +544,12 @@ source = "src/dialog.rs::request、src/dialog.rs::finish_test、src/ui.rs 的 Ev
 trigger = "click"
 precondition = "没有可用驱动（后端未返回驱动，或前端没有该驱动的表单）"
 result = "按钮禁用，点不动：不发测试请求，也不退回一份写死的 MariaDB 表单"
-source = "src/dialog.rs:445、src/dialog.rs:159"
+source = "src/dialog.rs::ConnectionDialog::apply_selection"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "6a59d4c2389f"
-evidence = "scripts/run-ui-tests-isolated.sh --gtk-tests <测试二进制> --ignored --test-threads=1 test_reply：2 PASS。当前槽位被替换后，匹配的失败回包仍恢复原对话框输入并显示错误码；原对话框关闭后的迟到回包不影响当前保存或测试的控件和状态行。"
+spec_hash = "4e65a399f912"
+evidence = "隔离 X11 test_01_startup.py::test_connection_form_switch_validation_and_pending 验证提交、在途禁用、回包和空档案。原生 GTK test_reply 验证按 UUID 恢复原窗口，迟到回包不改变当前保存或测试。"
 
 [[component]]
 id = "dialogs.connection.actions.save"
@@ -610,7 +596,7 @@ source = "src/ui.rs:1408、src/ui.rs:1410、src/backend/connection.rs:489"
 state = "done"
 spec_hash = "e86a43ae1314"
 commit = "7436cd5"
-evidence = "tests/ui/linux/test_01_startup.py::test_save_and_connect_creates_another_profile_for_the_same_target 覆盖同目标双档案；tests/ui/linux/test_06_mcp_access.py 覆盖按 UUID 编辑及 revision。"
+evidence = "隔离 X11 test_01_startup.py::test_save_and_connect_creates_another_profile_for_the_same_target 从普通连接对话框测试后保存并连接，核对同目标双档案、原 UUID 与内容保留、新档案 UUID 和初始 revision。test_06_mcp_access.py 验证按 UUID 编辑及 revision。"
 
 [[component]]
 id = "dialogs.connection.actions.cancel"
@@ -631,9 +617,8 @@ source = "src/dialog.rs:141、src/dialog.rs:305"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "ed87dc8ff640"
-commit = "7436cd5"
-evidence = "dialog.rs cancel 接线与注释"
+spec_hash = "2add026726e1"
+evidence = "隔离 X11 test_01_startup.py::test_connection_dialog_open_and_cancel 验证取消关闭对话框，重开时丢弃未提交编辑并恢复默认主机。"
 
 [[component]]
 id = "dialogs.about"
@@ -655,19 +640,18 @@ impl_notes = [
 trigger = "load"
 precondition = "帮助 → 关于 Squarvo（任意状态，不依赖后端）"
 result = "打开对话框；已打开时只把它前置，不叠第二个"
-source = "src/ui.rs:5301、src/ui.rs:5302、src/ui.rs:4635"
+source = "src/ui.rs::show_about、src/ui.rs（win.about）"
 
 [[component.interaction]]
 trigger = "load"
 precondition = "内容高于可视区"
 result = "纵向滚动，横向永不滚动；长路径按字符折行，不让一个没有空格的长字符串把对话框顶宽"
-source = "src/ui.rs:5377、src/ui.rs:5363"
+source = "src/ui.rs::show_about（ScrolledWindow、WrapMode::WordChar）"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "5d6291ee129b"
-commit = "7436cd5"
-evidence = "§1.4 帮助 → 关于 + ui.rs show_about 逐行对照"
+spec_hash = "d49ea6e38c4f"
+evidence = "隔离 X11 test_01_startup.py::test_handshake_stage_and_about 验证握手前和握手后均可打开、重复触发只有一个关于对话框，以及原生关闭。"
 
 [[component]]
 id = "dialogs.about.app_info"
@@ -684,13 +668,12 @@ impl_notes = ["版本号取编译期包版本，不写死文案；字号来自 A
 trigger = "load"
 precondition = "对话框打开"
 result = "三行：「Sqarvo」、「版本 <包版本>」、「轻量级原生数据库客户端（Linux 前端：GTK4 + libadwaita）」"
-source = "src/ui.rs:5313、src/ui.rs:5316、src/ui.rs:5319"
+source = "src/ui.rs::show_about（CARGO_PKG_VERSION）"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "dab9db0aba6d"
-commit = "7436cd5"
-evidence = "ui.rs show_about 应用信息三行"
+spec_hash = "b242c9154e98"
+evidence = "隔离 X11 test_01_startup.py::test_handshake_stage_and_about 读取应用名、当前候选构建所用的包版本和应用说明。"
 
 [[component]]
 id = "dialogs.about.protocol"
@@ -706,19 +689,18 @@ a11y.name = "后端版本与协议"
 trigger = "load"
 precondition = "后端已握手"
 result = "写「后端版本：<service_version>（协议 <protocol_version>，<build_profile> 构建）」"
-source = "src/ui.rs:5255"
+source = "src/ui.rs::backend_diagnostic_lines"
 
 [[component.interaction]]
 trigger = "load"
 precondition = "后端未握手"
 result = "不写版本与协议行，诊断区块改写「端点文件：<路径>」与「后端：尚未握手完成」——不编造版本号"
-source = "src/ui.rs:5338"
+source = "src/ui.rs::show_about"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "4a8b0ceaf7d2"
-commit = "7436cd5"
-evidence = "ui.rs backend_diagnostic_lines 首行与未握手分支"
+spec_hash = "30eb67b8cef6"
+evidence = "隔离 X11 test_01_startup.py::test_handshake_stage_and_about 验证等待时无版本行，真实后端握手后显示实际服务版本与协议 v1。"
 
 [[component]]
 id = "dialogs.about.diagnostics"
@@ -738,19 +720,18 @@ impl_notes = [
 trigger = "load"
 precondition = "后端已握手"
 result = "逐行给：传输方式、后端进程 PID（由前端启动：是 / 否）、端点文件、版本不一致时「注意：端点记录的后端版本 … 与 GetVersion 返回的 … 不一致。」、已注册驱动「显示名（driver_id）」清单（无驱动时写「已注册驱动：（后端未返回任何驱动）」）"
-source = "src/ui.rs:5255、src/ui.rs:5273、src/ui.rs:5280"
+source = "src/ui.rs::backend_diagnostic_lines"
 
 [[component.interaction]]
 trigger = "load"
 precondition = "有工作区"
-result = "追加连接名、初始会话短 ID（「连接对话框建立的初始会话：…（未领养时随退出释放）」）与逐条标签会话行"
-source = "src/ui.rs:5343、src/ui.rs:5346"
+result = "有连接名或初始会话时追加相应信息（初始会话只展示短 ID）；展示标签会话总数及逐条会话行"
+source = "src/ui.rs::show_about、src/tabs.rs::session_lines"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "f1e04163a20b"
-commit = "7436cd5"
-evidence = "ui.rs backend_diagnostic_lines + 会话行拼装"
+spec_hash = "942f8572a6db"
+evidence = "隔离 X11 test_01_startup.py::test_handshake_stage_and_about 对照本次伴生进程的 PID、端点、传输、已注册驱动及工作区会话行。"
 
 [[component]]
 id = "dialogs.about.privacy_note"
@@ -766,10 +747,9 @@ a11y.name = "保密说明"
 trigger = "load"
 precondition = "对话框打开"
 result = "写「本对话框只在本机显示，不含密码、凭据引用与 token。」（诊断字段里也确实没有这三样）"
-source = "src/ui.rs:5369"
+source = "src/ui.rs::show_about、src/ui.rs::backend_diagnostic_lines"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "5d6546bb291c"
-commit = "7436cd5"
-evidence = "ui.rs show_about 结尾说明行"
+spec_hash = "cc4bf42b0987"
+evidence = "隔离 X11 test_01_startup.py::test_handshake_stage_and_about 读取握手前后的保密说明，断言所有关于标签均未包含本次隔离端点的令牌。"

@@ -76,20 +76,19 @@ a11y.name = "正在连接后端"
 style.metrics = ["spinner_px"]
 impl_notes = [
   "GtkSpinner：边长取 spinner_px（请求值，由 GTK 决定实际绘制），构造后立即 start()。",
-  "阶段推进走同一个 show_loading：set_page 先清空页面槽位再挂新的 StatusPage 与 spinner（ui.rs:1532-1554），上一帧的动画状态不保留；两帧之间只差一行说明，视觉上仍是同一处居中 spinner、没有静止帧。",
+  "阶段推进时 show_loading 重新创建 StatusPage 与原生 spinner，并在呈现前启动它。",
 ]
 
 [[component.interaction]]
 trigger = "load"
 precondition = "Loading 页出现"
-result = "立即开始旋转（无静止帧）；阶段推进只换说明行，spinner 一直在转（整页替换时不出现静止帧、不闪）"
-source = "src/ui.rs:1558、src/ui.rs:1561"
+result = "加载页呈现时原生 spinner 已启动，可访问名称是「正在连接后端」，状态为忙碌。握手结束后移除加载指示"
+source = "src/ui.rs::show_loading、src/ui.rs::show_startup_workspace"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "ccc3a5d0e62f"
-commit = "7436cd5"
-evidence = "show_loading 的 GtkSpinner + set_size_request(spinner_px) + start()"
+spec_hash = "069301d8c375"
+evidence = "隔离 X11 test_01_startup.py::test_handshake_stage_and_about 读取名为「正在连接后端」的原生 progress bar，断言忙碌及握手成功后退出加载页。"
 
 [[component]]
 id = "startup.loading.stage"
@@ -108,13 +107,12 @@ impl_notes = [
 trigger = "load"
 precondition = "收到 Event::Stage（握手推进）"
 result = "说明行改写为当前语言的阶段文案（zh = 六条原文之一，界面不拼接）；只有文本变化，不出现进度百分比、不加按钮、不改标题"
-source = "src/backend/supervisor.rs:56、src/ui.rs:504、src/ui.rs:1556"
+source = "src/backend/supervisor.rs::Stage::message、src/ui.rs::show_loading"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "464b9fe809d3"
-commit = "7436cd5"
-evidence = "Event::Stage 带枚举、显示边界按 `startup.stage_*` 取文案（zh 六条逐字节同迁移前）；supervisor 夹具断言照旧；cargo test 494 passed；`--lang=en --qa-layout-audit --screenshot` 960×640、1200×800 均 14 项 0 超限"
+spec_hash = "319ee4286975"
+evidence = "隔离 X11 test_01_startup.py::test_handshake_stage_and_about 暂缓真实伴生进程发布端点，读取等待阶段本地化文案，并断言握手完成后进入可连接的工作区。"
 
 [[component]]
 id = "startup.workspace"

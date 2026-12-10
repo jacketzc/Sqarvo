@@ -244,25 +244,25 @@ impl_notes = [
   "普通标签末端的原生动作槽。溢出时位于滚动视口之外。超限时弹 tabs.limit，连点保持单个提示框。",
 ]
 
-platform_notes.linux = "当前加号固定在原生滚动区末端的动作槽。非溢出时该槽可能与最后标签之间有留白，尚未达到紧随标签的目标。见行为契约 §9。"
+platform_notes.linux = "加号使用原生末端动作槽。行为契约 §9 允许非溢出时槽位与最后标签之间留白。"
 
 [[component.interaction]]
 trigger = "click"
 precondition = "后端就绪、工作区已建立"
 result = "按导航优先、活动工作区回退解析目标。两者均无目标时可新建独立草稿，无需会话额度；明确不可用时提示。申请独立会话才检查 tabs.limit。新建后聚焦编辑器"
-source = "src/tabs.rs:1363、src/tabs.rs:1867、src/tabs.rs:1915、src/ui.rs:263、src/ui.rs:4607"
+source = "src/tabs.rs、src/ui.rs（win.new-tab）"
 
 [[component.interaction]]
 trigger = "key"
 keys = ["Ctrl+T"]
 precondition = "后端就绪、工作区已建立"
 result = "与点 ＋ 同一条 `win.new-tab`：新建「查询 N」并聚焦编辑器；需要申请会话且超限时提示"
-source = "src/ui.rs:327、src/ui.rs:4769、src/tabs.rs:1867"
+source = "src/ui.rs（Ctrl+T → win.new-tab）、src/tabs.rs"
 
 [component.sync.linux]
-state = "partial"
-spec_hash = "5dca3c8e9280"
-evidence = "tests/ui/linux/results/run.cmSUm8oW/report.json：加号可达、目标完整可读、取消确认不创建工作区。非溢出时沿用已接受的原生动作槽留白。 tests/ui/linux/results/run.kEQx6EUw/report.json：与工具条提供同一份完整目标描述，失效确认保留原工作区。"
+state = "done"
+spec_hash = "f15835ef1ff4"
+evidence = "隔离 X11 test_18_unbound_query.py::test_unbound_queries_and_close_guards 验证加号与 Ctrl+T 创建未绑定草稿且不申请会话。test_20_header_toolbar.py::test_truncated_target_requires_confirmation_for_the_plus 验证可访问描述、确认/取消、失效目标保护与 Ctrl+T 绑定。非溢出时原生动作槽的留白按行为契约 §9 验收。"
 
 [[component]]
 id = "tabs.strip.menu"

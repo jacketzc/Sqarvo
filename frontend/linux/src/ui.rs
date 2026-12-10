@@ -2362,6 +2362,9 @@ fn show_loading(slot: &gtk::Box, title: &adw::WindowTitle, stage: &str) {
         .description(stage)
         .build();
     let spinner = gtk::Spinner::new();
+    spinner.update_property(&[gtk::accessible::Property::Label(l10n::t(
+        "startup.loading_title",
+    ))]);
     spinner.set_size_request(metrics().spinner_px, metrics().spinner_px);
     spinner.set_margin_top(gap(Gap::Xl));
     spinner.start();

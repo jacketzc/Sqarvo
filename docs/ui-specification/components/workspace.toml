@@ -112,7 +112,7 @@ source = "frontend/linux/src/mcp_management.rs"
 state = "partial"
 note = "已接入原生关闭按钮，待在 GNOME Wayland 会话中完成 AT-SPI 验收。"
 spec_hash = "64ec7ae0d6a6"
-evidence = "AT-SPI 用例 test_06_mcp_access.py 和 test_07_mcp_http.py 断言关闭按钮唯一且可关闭管理页。"
+evidence = "隔离 X11 test_06_mcp_access.py::test_mcp_access_menu_and_live_status 读取服务和权限状态并断言关闭按钮唯一且可关闭管理页。test_01_startup.py::test_handshake_stage_and_about 验证后端未连接时显示状态不可用并可关闭。"
 
 [[component]]
 id = "workspace.mcp_management.service"

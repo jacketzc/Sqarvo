@@ -6,6 +6,8 @@ inspector.pane_switch.info。只验证交互与状态，不做样式 / 截图断
 from __future__ import annotations
 
 import json
+from pathlib import Path
+import signal
 import sqlite3
 
 import adapter as A
@@ -14,6 +16,7 @@ import pytest
 from gi.repository import Atspi
 from conftest import UiInstance
 from ops import expect, step
+from test_10_layout import _backend_pidfd
 from test_14_inspector_no_cache import _pane_button
 
 pytestmark = pytest.mark.sql
@@ -947,7 +950,8 @@ def test_catalog_overview_shows_loaded_counts(ui_instance):
 
 @pytest.mark.parametrize("disconnect", ["UITestDB", "Peer"])
 def test_query_catalog_tracks_rebind_and_disconnect(ui_instance, disconnect):
-    """inspector.catalog, tabs.query.connection_picker, tabs.strip.tab.query, shell.title:
+    """inspector.catalog, tabs.query.connection_picker, tabs.strip.tab.query, shell.title,
+    object_tree.ctx_menu.connect_saved:
     同名库重绑、失败回滚和断连归属。"""
     inst = ui_instance(f"catalog_{disconnect}")
     peer_db = inst.db.with_name("peer.db")
@@ -1041,7 +1045,28 @@ def test_query_catalog_tracks_rebind_and_disconnect(ui_instance, disconnect):
 
             menu = ops.click_tree_until(peer_label, connect_menu, button=3,
                                         what="打开 Peer 自身的重新连接菜单")
-            A.window_action(menu, "ctx.connect-saved")
+            endpoint = Path(inst.env["SQARVO_ENDPOINT_FILE"])
+            pid = json.loads(endpoint.read_text(encoding="utf-8"))["pid"]
+            with _backend_pidfd(pid, inst.proc.pid) as backend:
+                signal.pidfd_send_signal(backend, signal.SIGSTOP)
+                try:
+                    A.window_action(menu, "ctx.connect-saved")
+                    ops.find_row(nav, "连接中", exact_name="Peer", timeout=5)
+                    A.wait_gone(connect_menu, 5, "已提交的连接菜单关闭")
+                    pending_menu = ops.click_tree_until(
+                        peer_label,
+                        lambda: next((item for item in A.query(frame, role_in=("menu",))
+                                      if "ctx.edit-connection" in A.action_names(item)), None),
+                        button=3, timeout=5, what="打开连接在途时的原生菜单",
+                    )
+                    expect("ctx.connect-saved" not in A.action_names(pending_menu),
+                           "连接在途时禁用重新连接动作")
+                    expect(A.description(pending_menu) == "连接（使用已保存的凭据） · 连接中…",
+                           "原生菜单的可访问描述说明连接中的禁用原因",
+                           A.description(pending_menu))
+                    A.press_keys("Escape")
+                finally:
+                    signal.pidfd_send_signal(backend, signal.SIGCONT)
             ops.wait_connected(frame, "Peer", timeout=40)
             panel = _inspector(frame)
             identity = A.find_one(panel, role_in=("grouping",), name="对象身份", timeout=15)
