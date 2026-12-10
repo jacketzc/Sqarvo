@@ -65,7 +65,7 @@ impl_notes = [
 
 [component.sync.linux]
 state = "done"
-spec_hash = "1bf18c63bd60"
+spec_hash = "57432d1accde"
 evidence = "test_14_inspector_no_cache.py::test_phase4_info_detail_and_ddl_snapshot 断言固定身份、完整路径说明和切换语义；test_phase4_preview_restore_and_more 验证临时预览恢复。"
 
 [[component]]
@@ -90,7 +90,7 @@ source = "src/inspector.rs::show_empty"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "0775ee685d4d"
+spec_hash = "76fa209a4a97"
 evidence = "test_14_inspector_no_cache.py::test_table_info_pages_retry_and_refresh 清除选择后的空态外壳与菜单关闭。"
 
 [[component]]
@@ -186,7 +186,7 @@ impl_notes = [
 
 [component.sync.linux]
 state = "done"
-spec_hash = "fd57f5d45998"
+spec_hash = "97cfb05aeb4a"
 evidence = "test_14_inspector_no_cache.py::test_phase4_info_detail_and_ddl_snapshot 验证默认信息，切换 DDL，字段下钻时隐藏切换区。"
 
 [[component]]
@@ -255,7 +255,7 @@ impl_notes = [
 
 [component.sync.linux]
 state = "done"
-spec_hash = "aab491c55750"
+spec_hash = "82a0a89307de"
 evidence = "test_14_inspector_no_cache.py::test_phase4_info_detail_and_ddl_snapshot 核对分组名称、列与主键计数及下钻；test_table_info_pages_retry_and_refresh 核对分页期间省略总数和完整读取后显示真实总数。"
 
 [[component]]
@@ -273,7 +273,7 @@ impl_notes = [
 
 [component.sync.linux]
 state = "done"
-spec_hash = "a3b662c63334"
+spec_hash = "bc3478c6a4e1"
 evidence = "test_14_inspector_no_cache.py::test_table_info_pages_retry_and_refresh 核对真实页读回、失败保留、重试、完整计数及过期响应丢弃。"
 
 [[component]]
@@ -315,7 +315,7 @@ source = "src/inspector.rs::Inspector::continue_info_children"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "bbdb6973fe82"
+spec_hash = "f87f4c2b44d3"
 evidence = "tests/ui/linux/test_14_inspector_no_cache.py::test_table_info_pages_retry_and_refresh"
 
 [[component]]
@@ -336,7 +336,7 @@ source = "src/inspector.rs::Inspector::continue_info_children"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "6570414ea4ab"
+spec_hash = "869bb7db9e6e"
 evidence = "tests/ui/linux/test_14_inspector_no_cache.py::test_table_info_pages_retry_and_refresh"
 
 [[component]]
@@ -542,7 +542,7 @@ source = "src/inspector.rs::open_field_detail"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "d9c16540f585"
+spec_hash = "4eea60f376d7"
 evidence = "test_14_inspector_no_cache.py::test_phase4_info_detail_and_ddl_snapshot 字段下钻和返回均无额外请求。"
 
 [[component]]

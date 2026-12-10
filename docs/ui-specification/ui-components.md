@@ -1229,7 +1229,7 @@ kind `control` · status `active` · parent `dialogs.about`
 | `inspector.pane_switch.ddl` | 　　「DDL」按钮 | control | active | done |
 | `inspector.pane_switch.info` | 　　「信息」按钮 | control | active | done |
 | `inspector.object.info` | 　　对象信息分组 | container | active | done |
-| `inspector.object.info.children` | 　　　索引与触发器分组 | container | active | done |
+| `inspector.object.info.children` | 　　　索引、触发器与共同分页 | container | active | done |
 | `inspector.object.info.children.trigger_picker` | 　　　　触发器选择 | control | active | done |
 | `inspector.object.info.children.load_more` | 　　　　加载更多索引和触发器 | control | active | done |
 | `inspector.object.info.children.retry` | 　　　　重试读取索引和触发器 | control | active | done |
@@ -1273,10 +1273,10 @@ kind `area` · status `active`
 
 kind `container` · status `active` · parent `inspector`
 
-- 样式：槽位 `inspector`；尺寸 `navigation_header_height`、`navigation_header_button`、`font_weight_heading`、`gap_xl`、`gap_sm`、`gap_xs`、`font_title`、`font_ui`、`font_weight_title`、`font_weight_ui`、`icon_box`；颜色 `sqarvo_status_fg`
+- 样式：槽位 `inspector`；尺寸 `navigation_header_height`、`navigation_header_button`、`font_weight_heading`、`gap_xl`、`gap_sm`、`gap_xs`、`gap_xxs`、`font_inspector_identity`、`font_ui`、`font_weight_title`、`font_weight_ui`、`icon_box`；颜色 `sqarvo_status_fg`
 - 无障碍：可访问名「对象身份」
-- 同步：Linux done（test_14_inspector_no_cache.py::test_phase4_info_detail_and_ddl_snapshot 断言固定身份、切换与内容语义容器；test_14_inspector_no_cache.py::test_table_info_pages_retry_and_refresh 断言刷新入口。）
-- 实现备注：固定标题栏复用连接面板的高度、横向内缩、标题字重和更多操作按钮规格，有适用动作时才显示更多操作。面板正文保留统一横向内缩。对象身份直接呈现在面板表面。第一行突出对象名，图标和次级类型文字与名称相邻；第二行弱化所属路径及适用的临时预览提示。长名称和路径省略并保留完整 tooltip。临时预览显示提示；有有效默认对象时可恢复。
+- 同步：Linux done（test_14_inspector_no_cache.py::test_phase4_info_detail_and_ddl_snapshot 断言固定身份、完整路径说明和切换语义；test_phase4_preview_restore_and_more 验证临时预览恢复。）
+- 实现备注：固定标题栏复用连接面板的高度、顶边和基线、横向内缩、标题字重和更多操作按钮规格，有适用动作时才显示更多操作。面板正文保留统一横向内缩。对象名和导航树的对象图标同行。次级行显示类型与已知库或父表，下面单列连接及剩余路径。没有值的行省略。连接驱动在基本信息中展示一次。长名称和路径省略并保留完整 tooltip 和可访问说明。临时预览显示独立提示；有有效默认对象时可恢复。
 
 ### `inspector.empty` 空态（内容区留白）
 
@@ -1284,11 +1284,11 @@ kind `container` · status `active` · parent `inspector`
 
 - 样式：槽位 `inspector`；尺寸 `gap_xl`
 - 同步：Linux done（test_14_inspector_no_cache.py::test_table_info_pages_retry_and_refresh 清除选择后的空态外壳与菜单关闭。）
-- 实现备注：空页的内容区留白，保留「信息面板」标题与分隔线。没有可操作的对象时隐藏更多操作。启动态还没有连上任何数据库时也走这一页，与连接态共用同一份实现，不存在「启动态无面板」这一档。分组行被选中时同样落到这一页：分组没有对象信息，面板不另立一套空白文案。
+- 实现备注：空页的内容区留白，保留「信息面板」标题。没有可操作的对象时隐藏更多操作。启动态还没有连上任何数据库时也走这一页，与连接态共用同一份实现，不存在「启动态无面板」这一档。分组行被选中时同样落到这一页：分组没有对象信息，面板不另立一套空白文案。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| load | 选中分组行，或树里没有任何选中对象 | 无有效展示目标且无适用动作时，保留「信息面板」标题和分隔线，隐藏更多操作，内容区留白。 | `src/inspector.rs::show_empty` |
+| load | 选中分组行，或树里没有任何选中对象 | 无有效展示目标且无适用动作时，保留「信息面板」标题，隐藏更多操作，内容区留白。 | `src/inspector.rs::show_empty` |
 
 ### `inspector.connection` 连接信息
 
@@ -1329,11 +1329,11 @@ kind `container` · status `active` · parent `inspector`
 
 kind `container` · status `active` · parent `inspector`
 
-- 样式：槽位 `inspector`；尺寸 `gap_xs`、`font_ui`、`font_weight_ui`、`font_weight_title`、`min_target`；颜色 `sqarvo_separator`、`sqarvo_brand_mid`、`sqarvo_brand_soft`、`accent_bg_color`、`accent_fg_color`、`window_fg_color`
+- 样式：槽位 `inspector`；尺寸 `gap_xs`、`gap_xxs`、`font_ui`、`font_weight_ui`、`font_weight_title`、`min_target`、`tab_radius`、`radius_sm`；颜色 `sqarvo_navigation_fill`、`sqarvo_inspector_switch_selected`、`sqarvo_overlay`、`sqarvo_frame`、`window_fg_color`
 - 无障碍：可访问名「信息面板页面」
 - 原生控件：gtk:GtkBox + GtkToggleButton
 - 同步：Linux done（test_14_inspector_no_cache.py::test_phase4_info_detail_and_ddl_snapshot 验证默认信息，切换 DDL，字段下钻时隐藏切换区。）
-- 实现备注：顺序为信息、DDL。两页均适用才出现，单一适用内容直接展示。切到不同页只读取该页所需数据。两个原生互斥按钮等宽并共用文字基线，选中页由下划线和字重标示。高对比度下保留系统强调色填充。
+- 实现备注：顺序为信息、DDL。两页均适用才出现，单一适用内容直接展示。切到不同页只读取该页所需数据。两个原生互斥按钮满宽等分同一轨道并共用文字基线。选中页沿用中央活动标签的中性填充和字重，高对比度下增加描边。
 
 ### `inspector.pane_switch.ddl` 「DDL」按钮
 
@@ -1365,19 +1365,19 @@ kind `control` · status `active` · parent `inspector.pane_switch`
 
 kind `container` · status `active` · parent `inspector.object`
 
-- 样式：槽位 `inspector`；尺寸 `font_ui`、`font_weight_cell`、`font_weight_ui`、`min_target`、`gap_xl`、`gap_sm`、`gap_xs`、`gap_xxs`；颜色 `sqarvo_separator`、`sqarvo_status_fg`、`sqarvo_brand_soft`、`accent_bg_color`
+- 样式：槽位 `inspector`；尺寸 `font_title`、`font_weight_title`、`font_ui`、`font_weight_ui`、`min_target`、`gap_sm`、`gap_xxs`、`icon_box`；颜色 `sqarvo_separator`、`sqarvo_status_fg`、`sqarvo_navigation_fill`
 - 原生控件：gtk:GtkExpander
 - 同步：Linux done（test_14_inspector_no_cache.py::test_phase4_info_detail_and_ddl_snapshot 核对分组名称、列与主键计数及下钻；test_table_info_pages_retry_and_refresh 核对分页期间省略总数和完整读取后显示真实总数。）
-- 实现备注：基本信息及字段或输出字段默认展开，主键、索引、触发器和子对象分页默认折叠。折叠按键盘或指针操作。各信息页共用原生可折叠分组。标题行左侧为原生箭头和标题，有可确认的非零数量时在右侧显示摘要。分组以细线分隔，内容缩进；确认是空分组时弱化标题和空说明。可访问名称保持为当前本地化标题。基本信息展示现有注释和行数，有事实时才显示分组；名称由身份区提供。已加载行数来自匹配完整引用的有效数据标签，包含读取成功返回零行；后台数据读取、关闭与失效只更新相关行数，不读元数据。列、主键、索引与触发器独立结算。读取失败留住其他成功数据，页内反馈错误并可刷新或按分组重试。
+- 实现备注：基本信息及列或输出字段默认展开，主键、索引与触发器分别默认折叠。保留指针、键盘和菜单的展开折叠语义。各信息页共用 GtkExpander。整行标题透明，左侧为标题，右侧依次为已知数量和固定图标槽。正式 symbolic Chevron 右向表示折叠、下向表示展开，使用同一 icon_box。未知数量省略，可靠零数量显示，空说明用次级前景。分隔线只用于表信息的概览与结构分组之间。基本信息展示现有注释和行数，有事实时才显示分组；名称由身份区提供。已加载行数来自匹配完整引用的有效数据标签，包含读取成功返回零行；后台数据读取、关闭与失效只更新相关行数，不读元数据。列和主键分别结算；索引与触发器共用一次分页读取。读取失败留住其他成功数据，页内反馈错误并可刷新或重试。
 
-### `inspector.object.info.children` 索引与触发器分组
+### `inspector.object.info.children` 索引、触发器与共同分页
 
 kind `container` · status `active` · parent `inspector.object.info`
 
 - 样式：槽位 `inspector`
 - 无障碍：可访问名「索引与触发器」
 - 同步：Linux done（test_14_inspector_no_cache.py::test_table_info_pages_retry_and_refresh 核对真实页读回、失败保留、重试、完整计数及过期响应丢弃。）
-- 实现备注：默认折叠。原分页、部分读取、失败重试、触发器选择及 DDL 查看控件保留。展开只展示当前读取的内容，进一步分页由用户明确触发。索引分组与索引和触发器分组只在完整成功读取后显示非零总数，空列表保留弱化说明。
+- 实现备注：索引与触发器各有独立标题，默认折叠。两组共用一个分页、状态及重试入口，任一组展开时均可访问该入口。触发器选择和 DDL 查看保留在触发器分组内。进一步分页由用户明确触发。仅完整成功读取后各自显示真实总数，空列表使用次级说明。
 
 ### `inspector.object.info.children.trigger_picker` 触发器选择
 
@@ -1403,7 +1403,7 @@ kind `control` · status `active` · parent `inspector.object.info.children`
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| click | 当前表还有有效分页令牌 | 显式读取一页索引与触发器，追加到当前表的结果。正在读取时禁止重复派发。 | `src/inspector.rs::Inspector::continue_info_children` |
+| click | 索引或触发器分组已展开，当前对象还有有效分页令牌 | 显式读取一页索引与触发器，追加到当前表的结果。正在读取时禁止重复派发。 | `src/inspector.rs::Inspector::continue_info_children` |
 
 ### `inspector.object.info.children.retry` 重试读取索引和触发器
 
@@ -1416,7 +1416,7 @@ kind `control` · status `active` · parent `inspector.object.info.children`
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| click | 当前表的索引或触发器读取失败 | 重试失败页。分页状态失效时从第一页重读，成功前保留已显示数据。 | `src/inspector.rs::Inspector::continue_info_children` |
+| click | 索引或触发器分组已展开，当前对象的共同分页读取失败 | 重试失败页。分页状态失效时从第一页重读，成功前保留已显示数据。 | `src/inspector.rs::Inspector::continue_info_children` |
 
 ### `inspector.object.info.children.view_ddl` 查看触发器 DDL
 
@@ -1526,11 +1526,11 @@ kind `container` · status `active` · parent `inspector.object.info`
 
 kind `control` · status `active` · parent `inspector.object.info.columns`
 
-- 样式：槽位 `inspector`；尺寸 `font_ui`、`font_weight_ui`、`font_weight_cell`、`min_target`、`gap_sm`、`gap_xs`、`icon_box`；颜色 `sqarvo_status_fg`
+- 样式：槽位 `inspector`；尺寸 `font_ui`、`font_weight_ui`、`min_target`、`gap_sm`、`gap_xs`、`icon_box`；颜色 `sqarvo_status_fg`
 - 无障碍：可访问名「（字段名 · 原生类型）」
 - 原生控件：gtk:GtkButton
 - 同步：Linux done（test_14_inspector_no_cache.py::test_phase4_info_detail_and_ddl_snapshot 字段下钻和返回均无额外请求。）
-- 实现备注：紧凑的原生整行按钮以字段名为主，弱化右对齐的原生类型和末端详情符号。仅已读主键明确包含该字段时，在字段名旁显示主键标识。组合可访问名称和 tooltip 保持「字段名 · 原生类型」。
+- 实现备注：透明原生按钮整行可操作，左列为字段名，右列末端对齐原始类型，右向正式 symbolic Chevron 与分组共用固定尾槽。已确认主键标识紧邻字段名。组合可访问名称和 tooltip 保持「字段名 · 原生类型」。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
@@ -1542,7 +1542,7 @@ kind `container` · status `active` · parent `inspector.object.info`
 
 - 样式：槽位 `inspector`
 - 同步：Linux done（test_14_inspector_no_cache.py::test_phase4_info_detail_and_ddl_snapshot 核对主键列数量、真实主键列 id（1）、默认折叠及展开零额外请求。）
-- 实现备注：默认折叠。主键列按驱动报告位置排序，标题显示已确认的非零主键列数。真实空主键与读取失败分别表达。
+- 实现备注：默认折叠。主键列按驱动报告位置排序，标题显示已确认的主键列数，包含零。真实空主键与读取失败分别表达。
 
 ### `inspector.object.ddl` DDL 正文
 
