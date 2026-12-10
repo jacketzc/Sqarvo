@@ -1047,6 +1047,7 @@ def test_query_catalog_tracks_rebind_and_disconnect(ui_instance, disconnect):
                                         what="打开 Peer 自身的重新连接菜单")
             endpoint = Path(inst.env["SQARVO_ENDPOINT_FILE"])
             pid = json.loads(endpoint.read_text(encoding="utf-8"))["pid"]
+            connect_calls = inst.log_text().splitlines().count("[db-rpc] Connect")
             with _backend_pidfd(pid, inst.proc.pid) as backend:
                 signal.pidfd_send_signal(backend, signal.SIGSTOP)
                 try:
@@ -1064,6 +1065,9 @@ def test_query_catalog_tracks_rebind_and_disconnect(ui_instance, disconnect):
                     expect(A.description(pending_menu) == "连接（使用已保存的凭据） · 连接中…",
                            "原生菜单的可访问描述说明连接中的禁用原因",
                            A.description(pending_menu))
+                    disabled, = [item for item in A.query(pending_menu, role_in=("menu item",))
+                                 if "sensitive" not in A.states(item)]
+                    A.mouse_click(disabled, within=pending_menu)
                     A.press_keys("Escape")
                 finally:
                     signal.pidfd_send_signal(backend, signal.SIGCONT)
@@ -1073,6 +1077,8 @@ def test_query_catalog_tracks_rebind_and_disconnect(ui_instance, disconnect):
             A.find_one(identity, role_in=("label",), name="main", timeout=15)
             A.find_one(identity, role_in=("label",), name="Peer")
             expect(A.nm(frame) == frame_title, "浏览会话重连后 SQL 标签原地恢复 Inspector")
+            expect(inst.log_text().splitlines().count("[db-rpc] Connect") == connect_calls + 1,
+                   "点击禁用的重连项未重复派发连接")
 
 
 def test_navigation_selection_survives_projection_without_requests(ui_instance):

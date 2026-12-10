@@ -91,6 +91,7 @@ def test_disconnect_in_flight_disables_saved_connection(ui_instance):
     dialog = disconnect_confirmation(inst, frame, "已连接")
     endpoint = Path(inst.env["SQARVO_ENDPOINT_FILE"])
     pid = json.loads(endpoint.read_text(encoding="utf-8"))["pid"]
+    connect_calls = inst.log_text().splitlines().count("[db-rpc] Connect")
 
     def disconnecting_label():
         row = ops.find_row(frame, "断开中", exact_name=inst.db.name)
@@ -111,10 +112,15 @@ def test_disconnect_in_flight_disables_saved_connection(ui_instance):
                        "断开在途时禁用重新连接动作")
                 expect(A.description(menu) == "连接（使用已保存的凭据） · 断开中…",
                        "原生菜单的可访问描述说明断开中的禁用原因", A.description(menu))
+                disabled, = [item for item in A.query(menu, role_in=("menu item",))
+                             if "sensitive" not in A.states(item)]
+                A.mouse_click(disabled, within=menu)
                 A.press_keys("Escape")
             finally:
                 signal.pidfd_send_signal(backend, signal.SIGCONT)
         ops.find_row(frame, "未连接", exact_name=inst.db.name, timeout=15)
+        expect(inst.log_text().splitlines().count("[db-rpc] Connect") == connect_calls,
+               "点击禁用的重连项未派发新连接")
 
 
 def test_menu_disconnect_retries_original_browse_session_without_closing_tabs(ui_instance, monkeypatch):

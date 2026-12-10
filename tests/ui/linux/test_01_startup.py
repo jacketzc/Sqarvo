@@ -161,7 +161,8 @@ def test_connection_dialog_open_and_cancel(app_bare):
         dlg = ops.open_connection_dialog(app_bare.app, frame)
         host = A.find_one(dlg, role_in=("text", "entry"), name="主机")
         expect(A.text_value(host) == "127.0.0.1", "取消后新建对话框恢复默认值")
-        ops.close_connection_dialog_via_cancel(dlg)
+        A.press_keys("Escape")
+        A.wait_gone(lambda: A.find_dialog(app_bare.app, "新建连接"), 5, "提交前可用 Escape 关闭")
 
 
 def _select_form_option(combo, label):
@@ -187,6 +188,8 @@ def test_connection_form_switch_validation_and_pending(ui_instance):
     """
     inst = ui_instance("connection_form").start(extra_args=("--lang", "zh"))
     dialog = ops.open_connection_dialog(inst.app, inst.frame())
+    store = Path(inst.env["XDG_CONFIG_HOME"]) / "sqarvo" / "connections.json"
+    original_store = store.read_bytes() if store.exists() else None
     test = A.find_one(dialog, role_in=("button",), name="测试连接")
     save = A.find_one(dialog, role_in=("button",), name="保存并连接")
     driver = A.find_one(dialog, role_in=("combo box",), name="驱动")
@@ -292,6 +295,8 @@ def test_connection_form_switch_validation_and_pending(ui_instance):
         navigation = A.find_one(inst.frame(), role_in=("grouping",), name="导航")
         A.find_one(navigation, role_in=("label",),
                    name="用工具条的「连接」保存一条连接。保存后可在导航中找到它。", timeout=5)
+        expect((store.read_bytes() if store.exists() else None) == original_store,
+               "测试连接未写入私有档案存储")
 
     with step("switch_back_restores_server_defaults"):
         _select_form_option(driver, "MariaDB（mariadb）")
@@ -308,7 +313,7 @@ def test_connection_form_switch_validation_and_pending(ui_instance):
 
 
 def test_save_and_connect_creates_another_profile_for_the_same_target(ui_instance):
-    """注册表组件: dialogs.connection.actions.save。"""
+    """注册表组件: dialogs.connection.actions.save, dialogs.connection.actions.cancel。"""
     inst = ui_instance("duplicate_connection")
     legacy = inst.home / "config" / "sqarvo" / "Sqarvo" / "connections.json"
     legacy.parent.mkdir(parents=True)
@@ -331,11 +336,29 @@ def test_save_and_connect_creates_another_profile_for_the_same_target(ui_instanc
         A.set_text(path, str(inst.db))
         A.click(A.find_one(dialog, role_in=("button",), name="测试连接"))
         A.find_one(dialog, role_in=("label",), name_contains="连接成功：延迟", timeout=15)
+        expect(json.loads(store.read_text(encoding="utf-8"))["profiles"] == [original],
+               "测试连接后私有存储仍只有原档案")
 
     with step("save_duplicate_target"):
         alias = A.find_one(dialog, role_in=("text", "entry"), name="别名（可选）")
         A.set_text(alias, "同目标连接")
-        A.click(A.find_one(dialog, role_in=("button",), name="保存并连接"))
+        cancel = A.find_one(dialog, role_in=("button",), name="取消")
+        endpoint = Path(inst.env["SQARVO_ENDPOINT_FILE"])
+        pid = json.loads(endpoint.read_text(encoding="utf-8"))["pid"]
+        with _backend_pidfd(pid, inst.proc.pid) as backend:
+            signal.pidfd_send_signal(backend, signal.SIGSTOP)
+            try:
+                A.click(A.find_one(dialog, role_in=("button",), name="保存并连接"))
+                A.find_one(dialog, role_in=("label",), name="正在保存密码并建立会话…", timeout=5)
+                expect("sensitive" not in A.states(cancel), "保存结果未确认期间禁用取消")
+                A.mouse_click(cancel)
+                A.press_keys("Escape")
+                with pytest.raises(A.UIError, match="timeout waiting for disappearance"):
+                    A.wait_gone(lambda: A.find_dialog(inst.app, "新建连接"), 1, "在途保存关闭")
+                expect(json.loads(store.read_text(encoding="utf-8"))["profiles"] == [original],
+                       "伴生进程尚未结算时仍只有原档案")
+            finally:
+                signal.pidfd_send_signal(backend, signal.SIGCONT)
         A.wait_gone(lambda: A.find_dialog(inst.app, "新建连接"), 15, "新档案保存后关闭对话框")
         ops.wait_connected(frame, "同目标连接")
         ops.find_row(frame, inst.db.name, exact_name=inst.db.name, timeout=10)

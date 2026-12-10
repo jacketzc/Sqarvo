@@ -154,6 +154,10 @@ impl ConnectionDialog {
         header.set_title_widget(Some(&title));
         let cancel = gtk::Button::with_label(crate::l10n::t("dialogs.btn_cancel"));
         header.pack_start(&cancel);
+        dialog
+            .bind_property("can-close", &cancel, "sensitive")
+            .sync_create()
+            .build();
 
         let choices: Vec<DriverChoice> = drivers.iter().map(DriverChoice::from_summary).collect();
         let labels: Vec<String> = if choices.is_empty() {
@@ -330,7 +334,7 @@ impl ConnectionDialog {
         {
             let dialog = this.dialog.clone();
             cancel.connect_clicked(move |_| {
-                // 取消：什么都没写过，直接关闭。
+                // 与原生关闭共用同一个 can-close 守卫。
                 dialog.close();
             });
         }
@@ -597,6 +601,7 @@ impl ConnectionDialog {
             self.title
                 .set_subtitle(crate::l10n::t("startup.desc_handshake"));
         } else {
+            self.dialog.set_can_close(true);
             let subtitle = self.subtitle.borrow().clone();
             self.title.set_subtitle(&subtitle);
         }
@@ -731,10 +736,10 @@ impl ConnectionDialog {
         self.name_override
             .replace(saved.alias.is_empty().then(|| saved.name.clone()));
         self.existing_profile.replace(Some(saved.clone()));
-        if !self
-            .selected_family()
-            .is_some_and(DriverFamily::needs_credential)
-        {
+        let Some(family) = self.selected_family() else {
+            return Ok(());
+        };
+        if !family.needs_credential() {
             self.clear_status();
         } else if saved.credential_ref.is_empty() {
             self.show_status(
@@ -856,6 +861,8 @@ impl ConnectionDialog {
             return;
         };
         self.pending_test.set((!save).then(Uuid::new_v4));
+        // Preserve the dialog until the worker settles a dispatched save.
+        self.dialog.set_can_close(!save);
         self.set_pending(true);
         self.show_status(
             if save {
@@ -1053,6 +1060,36 @@ mod tests {
         assert_eq!(choice.family, None);
         // 后端列出的驱动即使前端不认识也要出现，但标签必须说明「暂无表单」。
         assert!(choice.label.contains("前端暂无表单"), "{}", choice.label);
+    }
+
+    #[test]
+    #[ignore = "requires the isolated GTK display"]
+    fn apply_saved_keeps_the_unsupported_driver_status() {
+        gtk::test_synced(|| {
+            adw::init().unwrap();
+            let dialog = ConnectionDialog::build(&[
+                driver("postgresql", "PostgreSQL", &[]),
+                driver("sqlite", "SQLite", &[]),
+            ]);
+            let mut saved = SavedConnection {
+                driver: "postgresql".to_owned(),
+                ..Default::default()
+            };
+            dialog.apply_saved(&saved).unwrap();
+            assert_eq!(
+                dialog.observed_status(),
+                crate::l10n::tf(
+                    "dialogs.driver_no_form_status",
+                    &[("driver", saved.driver.clone())],
+                )
+            );
+            assert!(!dialog.test_button.is_sensitive());
+            assert!(!dialog.save_button.is_sensitive());
+
+            saved.driver = "sqlite".to_owned();
+            dialog.apply_saved(&saved).unwrap();
+            assert!(dialog.observed_status().is_empty());
+        });
     }
 
     #[test]

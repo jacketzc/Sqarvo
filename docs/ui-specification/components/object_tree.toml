@@ -478,7 +478,7 @@ source = "src/tree.rs::TreePanel::show_context_menu、src/context_menu.rs::Conte
 [component.sync.linux]
 state = "done"
 spec_hash = "f0f17d1fe5bd"
-evidence = "隔离 X11 run.xiSlWkuW 的两条用例均通过。test_15_refresh_regressions.py::test_query_catalog_tracks_rebind_and_disconnect[Peer] 验证连接中的原生菜单描述、禁用重连和回包后保留原 SQL 标签；test_05_disconnect.py::test_disconnect_in_flight_disables_saved_connection 验证断开中的原生菜单描述、禁用重连和断开结算。"
+evidence = "隔离 X11 test_15_refresh_regressions.py::test_query_catalog_tracks_rebind_and_disconnect[Peer] 和 test_05_disconnect.py::test_disconnect_in_flight_disables_saved_connection 分别验证连接中和断开中的原生菜单描述。真实点击禁用项后，核对 Connect RPC 派发数不增加。"
 
 [[component]]
 id = "object_tree.ctx_menu.disconnect"
