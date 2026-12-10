@@ -14,8 +14,10 @@
 `Depends` 解析依赖。Ubuntu 24.04 自带的 GTK 和 libadwaita 低于构建要求。其他发行版、
 架构和桌面环境需有各自的安装证据。候选版本状态见 [v0.2.3.3 发布说明](../../docs/releases/v0.2.3.3.md)。
 
-桌面启动器启动 `sqarvo-desktop`，前端从同一目录启动伴生后端。保存数据库密码和使用 MCP
-HTTP 认证需要桌面会话中的 Secret Service。包也提供独立的 `sqarvo-mcp` stdio 入口。
+桌面启动器启动 `sqarvo-desktop`，前端从同一目录启动伴生后端。包也提供独立的
+`sqarvo-mcp` stdio 入口。保存数据库密码、MCP HTTP 认证和执行 MCP 受控 DDL 均要求
+Secret Service 可用并已解锁。受控 DDL 使用它保护本地去重密钥，即使通过 stdio 操作无密码的
+SQLite 档案也需要该服务。[MCP 受控 DDL](../../docs/api/mcp-tools.md#v22-controlled-ddl)
 
 ## 构建 .deb
 
@@ -126,10 +128,9 @@ workflow 复用步骤的机制，两处改动要同步）：同用 `packaging/li
 发布策略（只用内置 `GITHUB_TOKEN` + 预装的 `gh`，无第三方动作；`deb` 作业只读，
 写权限仅 `publish` 作业持有且只在 `main` 上运行）：
 
-- 固定入口 `releases/tag/nightly` 永远指向最新通过验证的构建。
-- GitHub 的 Release 不允许改写 `target_commitish`，"tag、源码 commit、.deb 来源
-  三者一致"只能靠**删旧建新**实现：删除旧 Release/tag（删除失败则旧状态原样保留），
-  用本次 commit 创建新 Release 并上传产物，创建失败重试一次。
+- 工作流通过固定入口 `releases/tag/nightly` 提供 Nightly。
+- 发布作业先删除已有 Release，再检查并删除遗留的 `nightly` tag，随后用本次 commit
+  创建新 Release 并上传产物，创建失败重试一次。
 - 两道守卫：`nightly` tag 已指向本次 commit → 幂等跳过（不重复发布相同 commit）；
   已发布 Nightly 的提交时间不比本次旧 → 跳过并保留旧 Nightly（旧构建/重跑的 run
   绝不覆盖新 Nightly）。`force_republish` 可越过两道守卫。
@@ -153,8 +154,13 @@ Release 说明由工作流自动生成：构建时间（UTC）、commit 链接�
 全部通过；`VERSION=0.2.3.3~nightly.20261118094549.eb5c4e1 BUILD=0 packaging/linux/build-deb.sh`
 实际产出 `.deb`（元数据 `Package/Version/Architecture/Depends` 正确），`dpkg-deb -x` 解包后用
 包内 `sqarvo-backend` 跑通与 CI 同款的启动冒烟（端点 0600 / 套接字 0600 / SIGTERM 后清理），
-`sha256sum -c` 匹配；发布步骤的 `notes.md` 模板经离线渲染核对。**GitHub 发布链
-（gh api、删旧建新、回读断言）尚未经真实 run 验证**，见「已知限制」。
+`sha256sum -c` 匹配；发布步骤的 `notes.md` 模板经离线渲染核对。
+
+历史远端发布 run `44283050136` 未通过完整发布校验。GitHub 将资产文件名中的 `~` 改写为
+`.`，旧校验文件仍引用原名。旧发布脚本又因使用了 `gh api` 不支持的 `--quiet` 而跳过
+tag 删除，新 Release 挂到了旧 tag。提交 `2b75de3` 统一了下载资产名称与校验文件，
+`3625561` 修正了 tag 存在性检查。修复后的完整远端发布链和最终候选仍需各自的验证记录。
+[Nightly 工作流](../../.github/workflows/nightly.yml)
 
 ## 本地验证记录（2026-11-06，Ubuntu 26.04）
 
@@ -228,12 +234,8 @@ flock -w 900 /tmp/sqarvo-agent-gui.lock -c '
   与「退出清理」），包内不含 systemd 单元或 D-Bus 服务；
 - 基线源码中，包版本取根 `VERSION`，界面、后端握手和 MCP 的实现版本取各自编译时的
   Cargo 包版本。最终候选的版本显示须按实际产物回读；
-- 上文 Nightly 实测记录覆盖 2026-11-18 的本地构建和校验。远端工作流或正式发布的结果需看
-  对应候选的运行记录；
-- Nightly 发布采用「删旧 Release → 建新 Release」：新旧交替之间存在数秒的入口空窗，且
-  若删除成功而创建失败（已重试一次仍失败），固定入口会临时缺失——产物完整保留在当次
-  run 的 Artifact 里，可按上文「失败恢复」手工重建；不存在「发布了一半」的 Release，
-  回读断言不齐即作业失败；
+- Nightly 新旧 Release 交替期间，固定入口可能暂时缺失。创建或回读失败时，先核对实际
+  Release、资产和 tag，再根据工作流产物决定恢复方式。当次 run 的 Artifact 保留 14 天；
 - CI 覆盖范围只有 Linux / Ubuntu 26.04 的 .deb；没有 GUI 冒烟（原因见「CI」节），
   也没做从旧版本升级（`dpkg -i` 覆盖安装）与卸载后残留检查；
 - 后端退出时删除 socket 与端点文件，但保留运行时目录本身（`$XDG_RUNTIME_DIR/sqarvo/`
