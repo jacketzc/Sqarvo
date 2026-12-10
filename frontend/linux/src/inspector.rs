@@ -2285,12 +2285,12 @@ impl Inspector {
         let controls = &self.child_controls;
         let viewing_children = [&self.info_groups.indexes, &self.info_groups.triggers]
             .into_iter()
-            .any(|group| group.is_visible() && group.is_expanded());
+            .any(|group| group.get_visible() && group.is_expanded());
         controls.paging.set_visible(
             viewing_children
-                && (controls.status.is_visible()
-                    || controls.more.is_visible()
-                    || controls.retry.is_visible()),
+                && (controls.status.get_visible()
+                    || controls.more.get_visible()
+                    || controls.retry.get_visible()),
         );
     }
 
@@ -2946,7 +2946,7 @@ impl TableGroups {
         divider.add_css_class("sqarvo-inspector-section-divider");
         divider.set_visible(false);
         container.insert_child_after(&divider, Some(&fields));
-        child_region.append(&controls.paging);
+        child_region.prepend(&controls.paging);
         container.append(&child_region);
         Self {
             basic,
@@ -2960,10 +2960,10 @@ impl TableGroups {
     }
 
     fn sync_divider(&self) {
-        let overview = self.basic.is_visible() || self.fields.is_visible();
-        let structure = self.primary_key.is_visible()
-            || self.indexes.is_visible()
-            || self.triggers.is_visible();
+        let overview = self.basic.get_visible() || self.fields.get_visible();
+        let structure = self.primary_key.get_visible()
+            || self.indexes.get_visible()
+            || self.triggers.get_visible();
         self.divider.set_visible(overview && structure);
     }
 

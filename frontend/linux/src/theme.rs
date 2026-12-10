@@ -1085,8 +1085,7 @@ pub fn stylesheet_for(dark: bool, high_contrast: bool, tier: Tier) -> String {
         }}
         .sqarvo-inspector-content .dim-label,
         .sqarvo-inspector-group-count,
-        image.sqarvo-inspector-chevron,
-        .sqarvo-inspector-group-empty .sqarvo-inspector-group-content {{
+        image.sqarvo-inspector-chevron {{
             color: @sqarvo_status_fg;
             opacity: 1;
         }}
@@ -1117,7 +1116,6 @@ pub fn stylesheet_for(dark: bool, high_contrast: bool, tier: Tier) -> String {
         .sqarvo-inspector-group-content {{
             padding: {gap_xxs}px 0 {gap_sm}px;
         }}
-        .sqarvo-inspector-body > separator,
         separator.sqarvo-inspector-section-divider {{
             background-color: @sqarvo_separator;
         }}
