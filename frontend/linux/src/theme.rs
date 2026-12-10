@@ -396,6 +396,7 @@ pub fn stylesheet_for(dark: bool, high_contrast: bool, tier: Tier) -> String {
         @define-color sqarvo_overlay alpha(@window_fg_color, {overlay});
         @define-color sqarvo_status_fg alpha(@window_fg_color, {status_fg});
         @define-color sqarvo_navigation_fill alpha(@window_fg_color, {tab_hover});
+        @define-color sqarvo_inspector_switch_selected alpha(@window_fg_color, {tab_selected});
 
         /* 主操作按钮（「连接」/「新建连接」/「保存」/「提交」/「提交事务」/「执行」）：
            实底 = 深档。libadwaita 的 hover / active 是用 `background-image` 叠一层
@@ -1069,7 +1070,7 @@ pub fn stylesheet_for(dark: bool, high_contrast: bool, tier: Tier) -> String {
 
         /* Inspector 标题栏沿用 Connections 的横向内缩，正文保留面板内缩。 */
         .sqarvo-inspector {{
-            padding: {gap_xl}px 0;
+            padding: 0 0 {gap_xl}px;
         }}
         .sqarvo-inspector-body {{
             padding: 0 {gap_xl}px;
@@ -1079,33 +1080,46 @@ pub fn stylesheet_for(dark: bool, high_contrast: bool, tier: Tier) -> String {
             padding: {gap_xs}px 0;
         }}
         .sqarvo-inspector-object-name {{
-            font-size: {title}px;
+            font-size: {inspector_identity}px;
             font-weight: {fw_title};
         }}
         .sqarvo-inspector-content .dim-label,
         .sqarvo-inspector-group-count,
-        .sqarvo-inspector-group-empty > box > title,
+        image.sqarvo-inspector-chevron,
         .sqarvo-inspector-group-empty .sqarvo-inspector-group-content {{
             color: @sqarvo_status_fg;
             opacity: 1;
         }}
-        .sqarvo-inspector-section-title,
-        .sqarvo-inspector-group > box > title {{
+        .sqarvo-inspector-section-title {{
             font-weight: {fw_cell};
-        }}
-        .sqarvo-inspector-group {{
-            border-bottom: 1px solid @sqarvo_separator;
         }}
         .sqarvo-inspector-group > box > title {{
             min-height: {target}px;
-            padding: 0 {gap_xs}px;
+            padding: 0;
+            border-spacing: 0;
+            font-size: {title}px;
+            font-weight: {fw_title};
+        }}
+        /* The native title still handles pointer and keyboard activation. */
+        .sqarvo-inspector-group > box > title > expander {{
+            -gtk-icon-source: none;
+            -gtk-icon-size: 0;
+            min-width: 0;
+            min-height: 0;
+            margin: 0;
+            padding: 0;
+            border: 0;
         }}
         .sqarvo-inspector-group > box > title:hover {{
-            background-color: {inspector_hover_bg};
+            background-color: @sqarvo_navigation_fill;
         }}
-        .sqarvo-inspector-group-count {{ font-weight: {fw_ui}; }}
+        .sqarvo-inspector-group-count {{ font-size: {ui}px; font-weight: {fw_ui}; }}
         .sqarvo-inspector-group-content {{
-            padding: {gap_xxs}px {gap_xs}px {gap_sm}px;
+            padding: {gap_xxs}px 0 {gap_sm}px;
+        }}
+        .sqarvo-inspector-body > separator,
+        separator.sqarvo-inspector-section-divider {{
+            background-color: @sqarvo_separator;
         }}
         .sqarvo-inspector-fact {{
             padding: {gap_xxs}px 0;
@@ -1123,8 +1137,8 @@ pub fn stylesheet_for(dark: bool, high_contrast: bool, tier: Tier) -> String {
         .sqarvo-inspector-toolbar {{
             border-bottom: 1px solid @sqarvo_separator;
         }}
-        .sqarvo-inspector-field-name {{ font-weight: {fw_cell}; }}
         .sqarvo-inspector-field {{
+            border-width: 0;
             border-radius: 0;
         }}
         .sqarvo-inspector-ddl-text {{ font-size: {data_font}px; font-weight: {fw_ui}; }}
@@ -1209,25 +1223,32 @@ pub fn stylesheet_for(dark: bool, high_contrast: bool, tier: Tier) -> String {
         /* 通用对象命令的独立 DDL 对话框保留原有字号。 */
         .sqarvo-panel-text {{ font-size: {panel_font}px; font-weight: {fw_ui}; }}
 
-        /* The grouped native toggles share a baseline and a bottom rule. */
+        /* The grouped native toggles use the workspace tabs' neutral tones. */
+        .sqarvo-pane-switch {{
+            background-color: @sqarvo_navigation_fill;
+            border-radius: {tab_radius}px;
+            padding: {gap_xxs}px;
+        }}
         .sqarvo-pane-switch > button {{
             min-height: {target}px;
             min-width: {target}px;
             padding: 0 {gap_xs}px;
             background: transparent;
             border: 0;
-            border-radius: 0;
-            border-bottom: 1px solid @sqarvo_separator;
+            border-radius: {radius_sm}px;
+            color: @window_fg_color;
             font-weight: {fw_ui};
         }}
         .sqarvo-pane-switch > button:not(:checked):hover {{
-            background-color: {inspector_hover_bg};
+            background-color: @sqarvo_navigation_fill;
         }}
         .sqarvo-pane-switch > button:checked {{
-            border-bottom-color: {inspector_checked_line};
-            background-color: {inspector_checked_fill};
-            color: {inspector_checked_fg};
+            background-color: @sqarvo_inspector_switch_selected;
+            box-shadow: {inspector_switch_selected_shadow};
             font-weight: {fw_title};
+        }}
+        .sqarvo-pane-switch > button:active {{
+            background-color: @sqarvo_overlay;
         }}
         button.sqarvo-inspector-icon {{
             min-height: {icon_button_height}px;
@@ -1240,6 +1261,12 @@ pub fn stylesheet_for(dark: bool, high_contrast: bool, tier: Tier) -> String {
         button.sqarvo-inspector-command image,
         button.sqarvo-inspector-field image {{
             -gtk-icon-size: {inspector_icon}px;
+        }}
+        image.sqarvo-inspector-chevron {{
+            -gtk-icon-size: {inspector_icon}px;
+            -gtk-icon-style: symbolic;
+            min-width: {inspector_icon}px;
+            min-height: {inspector_icon}px;
         }}
 
         .sqarvo-table-actions button.table-tool-trigger,
@@ -1556,25 +1583,11 @@ pub fn stylesheet_for(dark: bool, high_contrast: bool, tier: Tier) -> String {
             "alpha(@popover_fg_color, 0.70)"
         },
         panel_font = m.font_panel,
-        inspector_hover_bg = if high_contrast {
-            "alpha(@accent_bg_color, 0.20)"
+        inspector_identity = m.font_inspector_identity,
+        inspector_switch_selected_shadow = if high_contrast {
+            "inset 0 0 0 1px @sqarvo_frame"
         } else {
-            "@sqarvo_brand_soft"
-        },
-        inspector_checked_line = if high_contrast {
-            "@accent_bg_color"
-        } else {
-            "@sqarvo_brand_mid"
-        },
-        inspector_checked_fill = if high_contrast {
-            "@accent_bg_color"
-        } else {
-            "transparent"
-        },
-        inspector_checked_fg = if high_contrast {
-            "@accent_fg_color"
-        } else {
-            "@window_fg_color"
+            "none"
         },
         inspector_icon = m.icon_box,
         fw_ui = m.font_weight_ui,

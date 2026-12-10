@@ -71,5 +71,7 @@
     <file alias="actions/sqarvo-phase3-object-design-16-symbolic.svg">icons/sqarvo-phase3-object-design-16-symbolic.svg</file>
     <file alias="actions/sqarvo-phase3-object-design-20-symbolic.svg">icons/sqarvo-phase3-object-design-20-symbolic.svg</file>
     <file alias="actions/sqarvo-phase3-object-design-24-symbolic.svg">icons/sqarvo-phase3-object-design-24-symbolic.svg</file>
+    <file alias="actions/inspector-chevron-right-symbolic.svg">icons/inspector-chevron-right-symbolic.svg</file>
+    <file alias="actions/inspector-chevron-down-symbolic.svg">icons/inspector-chevron-down-symbolic.svg</file>
   </gresource>
 </gresources>
