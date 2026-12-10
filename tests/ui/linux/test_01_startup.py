@@ -11,7 +11,7 @@ pytestmark = pytest.mark.smoke
 
 
 def test_startup_readiness(app_bare):
-    """应用启动：AT-SPI 可见 + 主窗口出现 + 后端握手完成的状栏摘要。
+    """G17.01–03. 应用启动后仅显示 MCP 权限。
 
     注册表组件: startup, startup.workspace, status_bar。
     """
@@ -19,9 +19,10 @@ def test_startup_readiness(app_bare):
         expect(app_bare.app is not None, "应用出现在 AT-SPI 总线", app_bare.app)
         frame = app_bare.frame()
         expect(A.nm(frame).startswith("Sqarvo"), "主窗口标题以 Sqarvo 开头", A.nm(frame))
-        lines = A.wait_until(lambda: [l for l in ops.status_text(frame) if "驱动" in l],
-                             30, "状态栏驱动摘要（后端握手完成）")
-        expect(len(lines) >= 1, "状态栏给出「… 驱动 N …」摘要行", lines)
+        status = A.find_one(frame, role_in=("grouping",), name="全局状态栏", timeout=30)
+        A.find_one(status, role_in=("button",), name="MCP · 已禁用", timeout=15)
+        expect(set(ops.labels(status)) <= {"MCP · 已禁用"}, "未连接时状态栏仅显示 MCP", ops.labels(status))
+        expect(not ops.sql_summary(frame), "未连接时 SQL 摘要自然留白")
         navigation = A.find_one(frame, role_in=("grouping",), name="导航", timeout=10)
         A.find_one(navigation, role_in=("label",), name="连接")
         A.find_one(navigation, role_in=("label",),

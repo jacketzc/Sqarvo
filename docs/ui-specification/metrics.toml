@@ -103,6 +103,7 @@ row_height_data = 32   # 32 × 1.0 = 32
 column_header_min_height = 26   # 26 × 1.0 = 26
 font_ui = 12   # 12 × 1.0 = 12
 font_title = 13   # 13 × 1.0 = 13
+font_inspector_identity = 16   # 信息面板对象名
 font_status = 11   # 11 × 1.0 = 11
 font_data_cell = 13   # 数据单元格、SQL 等宽编辑文本
 font_panel = 10   # 10 × 1.0 = 10
@@ -282,6 +283,7 @@ row_height_data = 40   # 32 × 1.25 = 40
 column_header_min_height = 33   # 26 × 1.25 = 32.5
 font_ui = 15   # 12 × 1.25 = 15
 font_title = 16   # 13 × 1.25 = 16.25
+font_inspector_identity = 20
 font_status = 14   # 11 × 1.25 = 13.75
 font_data_cell = 16   # 数据单元格、SQL 等宽编辑文本
 font_panel = 13   # 10 × 1.25 = 12.5
@@ -460,6 +462,7 @@ row_height_data = 48   # 32 × 1.5 = 48
 column_header_min_height = 39   # 26 × 1.5 = 39
 font_ui = 18   # 12 × 1.5 = 18
 font_title = 20   # 13 × 1.5 = 19.5
+font_inspector_identity = 24
 font_status = 17   # 11 × 1.5 = 16.5
 font_data_cell = 20   # 数据单元格、SQL 等宽编辑文本
 font_panel = 15   # 10 × 1.5 = 15

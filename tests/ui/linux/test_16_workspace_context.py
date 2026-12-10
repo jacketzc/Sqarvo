@@ -68,7 +68,8 @@ def test_navigation_target_and_clear_selection(ui_instance):
     object_tree.ctx_menu.delete_connection, object_tree.hint,
     objects_page.table, objects_page.filter, objects_page.table.row, objects_page.empty,
     objects_page.table.row.menu, objects_page.table.row.menu.open,
-    inspector.connection, tabs.strip.tab.table, object_tree.tree.row.object,
+    inspector.connection, inspector.object, inspector.header, status_bar.row2.sql,
+    tabs.strip.tab.table, object_tree.tree.row.object,
     object_tree.ctx_menu.open, object_tree.ctx_menu.edit_connection.confirm.
     """
     inst = ui_instance("workspace_context")
@@ -139,10 +140,13 @@ def test_navigation_target_and_clear_selection(ui_instance):
         first = ops.open_sql_page(frame)
         query_owner(first, "A")
         title_a = A.nm(frame)
+        summary_a = A.wait_until(
+            lambda: ops.sql_summary(frame), 10, "连接 A 的已派发 SQL 摘要")
         select_row("Peer", "已连接")
         panel = A.find_one(frame, role_in=("grouping",), name="信息面板", timeout=10)
         A.find_one(panel, role_in=("label",), name="Peer", timeout=10)
         expect(A.nm(frame) == title_a, "选中 B 时窗口标题仍属于 A", A.nm(frame))
+        expect(ops.sql_summary(frame) == summary_a, "跨连接预览保留活动 SQL 的摘要")
         A.find_one(frame, role_in=("label",), name="目标：Peer", timeout=10)
         tables = A.find_one(frame, role_in=("button",), name="Tables")
         expect("sensitive" not in A.states(tables), "只选择连接时分类不可用")
@@ -181,6 +185,16 @@ def test_navigation_target_and_clear_selection(ui_instance):
                          10, f"数据工作区属于 {label}")
 
         open_orders("uitest.db")
+        inspector = A.find_one(frame, role_in=("grouping",), name="信息面板", timeout=10)
+        identity = A.find_one(inspector, role_in=("grouping",), name="对象身份", timeout=10)
+        def inspector_location(label):
+            path = A.find_one(identity, role_in=("label",), name=label, timeout=10)
+            expect(A.description(path) == f"{label} / main", "Inspector 保留完整连接和库路径")
+
+        inspector_location("uitest.db")
+        ddl = A.find_one(inspector, role_in=("toggle button",), name="DDL")
+        A.click(ddl)
+        A.find_one(inspector, role_in=("text", "entry"), name="DDL 原文", timeout=10)
         A.find_one(frame, role_in=("page tab",), name="orders", timeout=10)
         tree_menu("ctx.open-object", "orders", "表")
         A.wait_until(lambda: "复用已有表标签" in inst.log_text(), 10, "重复打开复用工作区")
@@ -188,9 +202,15 @@ def test_navigation_target_and_clear_selection(ui_instance):
         ops.activate_connection_row(ops.find_row(frame, "uitest.db", "已连接"))
         A.wait_gone(lambda: ops.find_row(frame, "main", "库"), 10, "A 的库已经隐藏")
         open_orders("Peer")
+        inspector_location("Peer")
+        info = A.find_one(inspector, role_in=("toggle button",), name="信息")
+        expect("pressed" in A.states(info), "不同连接的同名表从独立默认信息页开始")
         expect(inst.log_text().count("新建表标签") == 2, "同名表按档案区分为两个工作区")
         for title in ("orders @ uitest.db", "orders @ Peer"):
             A.find_one(frame, role_in=("page tab",), name=title, timeout=10)
+        A.mouse_click(A.find_one(frame, role_in=("page tab",), name="orders @ uitest.db"))
+        inspector_location("uitest.db")
+        A.find_one(inspector, role_in=("text", "entry"), name="DDL 原文", timeout=10)
         A.window_action(frame, "win.tab-2")
 
     with step("objects_filter_never_crosses_profile_or_category"):

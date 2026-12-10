@@ -42,8 +42,8 @@
 | 02 主工具条 | `toolbar_height` | 全宽单行，左侧动作和分类，中间弹性目标区，右侧布局控制。控件行为见注册表 `shell.toolbar` | `GtkBox` + 原生按钮及弹出菜单 |
 | 03 对象树 | 自适应 | 连接标题、固定搜索、反馈、独立滚动对象树 | 外层 `GtkPaned` 起始侧 |
 | 04 工作区 | 自适应 | 标签、业务内容、行操作和分页 | 内层 `GtkPaned` 起始侧 |
-| 05 状态栏 | `status_height` | 全宽 SQL 摘要、最后刷新、启动态连接摘要及 MCP 状态 | 窗口底部 `GtkBox` |
-| 06 信息面板 | 自适应 | Inspector 内容 | 内层 `GtkPaned` 末端侧 |
+| 05 状态栏 | `status_height` | 全宽单行，左侧 SQL 摘要，右侧最近成功读取时间与 MCP 权限 | 窗口底部 `GtkBox` |
+| 06 信息面板 | 自适应 | 固定标题、身份和内容切换区，内容独立滚动 | 内层 `GtkPaned` 末端侧 |
 
 
 ### 2.1 布局算术
@@ -80,8 +80,8 @@
 
 ## 5. 信息面板（Inspector）
 
-见 [`components/inspector.toml`](components/inspector.toml)。表信息承接导航叶节点的索引与触发器分页、
-刷新和 SQLite 触发器独立 DDL 操作。宽度与钳制规则在 §2.1 与 metrics.toml。
+布局为固定标题、身份和内容切换区，下方内容独立滚动。宽度与钳制规则在 §2.1 与
+metrics.toml。交互见 [`components/inspector.toml`](components/inspector.toml)。
 
 ## 6. 表格浏览
 

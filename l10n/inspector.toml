@@ -13,13 +13,13 @@
 [[entry]]
 key = "inspector.title_panel"
 zh = "信息面板"
-en = "Info Panel"
+en = "Inspector"
 status = "done"
 
 [[entry]]
 key = "inspector.toggle_info"
-zh = "表信息"
-en = "Table Info"
+zh = "信息"
+en = "Info"
 status = "done"
 
 [[entry]]
@@ -30,8 +30,8 @@ status = "done"
 
 [[entry]]
 key = "inspector.tooltip_info"
-zh = "列、主键、索引与触发器、已加载行数"
-en = "Columns, primary key, indexes and triggers, loaded rows"
+zh = "显示该对象的信息"
+en = "Show information about this object"
 status = "done"
 
 # -- 标题与状态页：连接不在配置里 -------------------------------------------
@@ -114,8 +114,8 @@ status = "done"
 
 [[entry]]
 key = "inspector.info_loading"
-zh = "正在读取列、主键与索引…"
-en = "Reading columns, primary key and indexes…"
+zh = "正在读取对象信息…"
+en = "Reading object information…"
 status = "done"
 
 [[entry]]
@@ -128,8 +128,8 @@ status = "done"
 
 [[entry]]
 key = "inspector.txn_hint"
-zh = "同一 catalog 的其它标签还有未提交事务：{names}"
-en = "Other tabs on the same catalog still have uncommitted transactions: {names}"
+zh = "此范围的其它标签还有未提交事务：{names}"
+en = "Other tabs in this scope have uncommitted transactions: {names}"
 status = "done"
 
 # -- 连接视图字段（connection_facts） ---------------------------------------
@@ -250,20 +250,6 @@ status = "done"
 key = "inspector.value_rows"
 zh = "{rows} 行"
 en = "{rows}"
-status = "done"
-
-# -- 列页副标题（show_column / load_columns_for_column） ---------------------
-
-[[entry]]
-key = "inspector.subtitle_column_type"
-zh = "列 · {type}"
-en = "Column · {type}"
-status = "done"
-
-[[entry]]
-key = "inspector.subtitle_column_table"
-zh = "列 · {table} · {type}"
-en = "Column · {table} · {type}"
 status = "done"
 
 # -- 表信息页分节与行标签（render_table_info） --------------------------------
@@ -484,4 +470,184 @@ status = "done"
 key = "inspector.selected_objects"
 zh = "已选中 {n} 个对象"
 en = "{n} objects selected"
+status = "done"
+
+[[entry]]
+key = "inspector.toggle_ddl"
+zh = "DDL"
+en = "DDL"
+status = "done"
+
+[[entry]]
+key = "inspector.refresh"
+zh = "刷新信息面板"
+en = "Refresh Inspector"
+status = "done"
+
+[[entry]]
+key = "inspector.more"
+zh = "信息面板更多操作"
+en = "More Inspector actions"
+status = "done"
+
+[[entry]]
+key = "inspector.identity"
+zh = "对象身份"
+en = "Object identity"
+status = "done"
+
+[[entry]]
+key = "inspector.pages"
+zh = "信息面板页面"
+en = "Inspector pages"
+status = "done"
+
+[[entry]]
+key = "inspector.preview"
+zh = "临时预览"
+en = "Preview"
+status = "done"
+
+[[entry]]
+key = "inspector.restore_target"
+zh = "返回当前对象"
+en = "Return to current object"
+status = "done"
+
+[[entry]]
+key = "inspector.no_target"
+zh = "当前内容无需重新读取"
+en = "No data to refresh"
+status = "done"
+
+[[entry]]
+key = "inspector.section_basic"
+zh = "基本信息"
+en = "General"
+status = "done"
+
+[[entry]]
+key = "inspector.section_connection"
+zh = "连接参数"
+en = "Connection parameters"
+status = "done"
+
+[[entry]]
+key = "inspector.section_server"
+zh = "服务端信息"
+en = "Server information"
+status = "done"
+
+[[entry]]
+key = "inspector.section_overview"
+zh = "对象概况"
+en = "Object overview"
+status = "done"
+
+[[entry]]
+key = "inspector.section_type"
+zh = "类型属性"
+en = "Type properties"
+status = "done"
+
+[[entry]]
+key = "inspector.section_constraints"
+zh = "约束属性"
+en = "Constraint properties"
+status = "done"
+
+[[entry]]
+key = "inspector.section_field_detail"
+zh = "字段详情"
+en = "Column details"
+status = "done"
+
+[[entry]]
+key = "inspector.section_output_columns"
+zh = "输出字段"
+en = "Output columns"
+status = "done"
+
+[[entry]]
+key = "inspector.back_to_object_info"
+zh = "返回对象信息"
+en = "Back to object information"
+status = "done"
+
+[[entry]]
+key = "inspector.column_pk_position"
+zh = "主键位置"
+en = "Primary key position"
+status = "done"
+
+[[entry]]
+key = "inspector.column_scale"
+zh = "小数位数"
+en = "Scale"
+status = "done"
+
+[[entry]]
+key = "inspector.copy_name"
+zh = "复制名称"
+en = "Copy name"
+status = "done"
+
+[[entry]]
+key = "inspector.reveal"
+zh = "在导航树中定位"
+en = "Reveal in navigation"
+status = "done"
+
+[[entry]]
+key = "inspector.expand_groups"
+zh = "展开全部分组"
+en = "Expand all groups"
+status = "done"
+
+[[entry]]
+key = "inspector.collapse_groups"
+zh = "折叠全部分组"
+en = "Collapse all groups"
+status = "done"
+
+[[entry]]
+key = "inspector.copy_ddl"
+zh = "复制 DDL"
+en = "Copy DDL"
+status = "done"
+
+[[entry]]
+key = "inspector.enlarge_ddl"
+zh = "扩大查看 DDL"
+en = "Open DDL in a separate window"
+status = "done"
+
+[[entry]]
+key = "inspector.ddl_snapshot"
+zh = "DDL 只读快照"
+en = "Read-only DDL snapshot"
+status = "done"
+
+[[entry]]
+key = "inspector.ddl_unavailable"
+zh = "尚未取得 DDL 正文"
+en = "DDL text is unavailable"
+status = "done"
+
+[[entry]]
+key = "inspector.not_updated"
+zh = "内容未更新。"
+en = "The displayed information was not updated."
+status = "done"
+
+[[entry]]
+key = "inspector.content"
+zh = "信息面板内容"
+en = "Inspector content"
+status = "done"
+
+[[entry]]
+key = "inspector.fact_comment"
+zh = "备注"
+en = "Comment"
 status = "done"

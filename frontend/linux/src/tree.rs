@@ -464,11 +464,7 @@ impl Row {
     /// 行首图标。
     fn icon(&self) -> &'static str {
         match self {
-            Self::Connection(snapshot) => match snapshot.driver.as_str() {
-                "sqlite" => "drive-harddisk-symbolic",
-                "mariadb" | "mysql" => "network-server-symbolic",
-                _ => "folder-remote-symbolic",
-            },
+            Self::Connection(snapshot) => connection_icon(&snapshot.driver),
             Self::Group(group) => group.group.icon(),
             Self::Object(node) => kind_icon(node.kind),
             Self::Note(note) => match note.kind {
@@ -5401,6 +5397,15 @@ const ROW_DEPTH_CLASSES: [&str; 5] = [
     "navigation-depth-category",
     "navigation-depth-object",
 ];
+
+/// 树和 Inspector 共用连接行的实际驱动图标映射。
+pub(crate) fn connection_icon(driver: &str) -> &'static str {
+    match driver {
+        "sqlite" => "drive-harddisk-symbolic",
+        "mariadb" | "mysql" => "network-server-symbolic",
+        _ => "folder-remote-symbolic",
+    }
+}
 
 fn set_row_depth(row: &gtk::Box, depth: u32) {
     let index = (depth as usize).min(ROW_DEPTH_CLASSES.len() - 1);

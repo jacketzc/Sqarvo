@@ -352,3 +352,11 @@
 | 约束类型 | Constraint Type | 表设计器约束网格列名 |
 | 键部件 | Key Parts | 索引详情中具有顺序的字段及表达式 |
 | 原生属性与定义 | Native Attributes and Definition | 表选项的折叠组 |
+
+## 第四批全局状态栏
+
+| 中文 | English | 备注 |
+|---|---|---|
+| 取数 SQL 摘要 | Data SQL Summary | 数据页成功读取的摘要 |
+| 最近派发的 SQL | Last Dispatched SQL | 查询页派发时的原文 |
+| SQL 原文 | SQL Text | 弹层内只读文本的可访问名称 |

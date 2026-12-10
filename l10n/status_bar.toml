@@ -203,20 +203,8 @@ status = "done"
 
 [[entry]]
 key = "status_bar.last_refresh_tip"
-zh = "上次读取时间：{time}（offset 分页不保证跨页稳定，必要时点旁边的刷新）"
-en = "Last read at {time} (offset paging does not guarantee stability across pages; hit Refresh next to it when needed)"
-status = "done"
-
-[[entry]]
-key = "status_bar.seconds_ago"
-zh = "{n} 秒前"
-en = "{n}s ago"
-status = "done"
-
-[[entry]]
-key = "status_bar.sql_disconnected"
-zh = "连接已断开"
-en = "Connection closed"
+zh = "上次读取时间：{time}（偏移分页不保证跨页稳定，必要时使用数据页的刷新）"
+en = "Last read at {time} (offset paging does not guarantee stability across pages; use Refresh in the data workspace when needed)"
 status = "done"
 
 [[entry]]
@@ -226,45 +214,15 @@ en = 'Saved connection "{name}" (no reconnect; takes effect on the next connect)
 status = "done"
 
 [[entry]]
-key = "status_bar.sql_not_executed"
-zh = "尚未执行"
-en = "Not executed yet"
-status = "done"
-
-[[entry]]
-key = "status_bar.sql_connected"
-zh = "已连接 · {version}"
-en = "Connected · {version}"
-status = "done"
-
-[[entry]]
 key = "status_bar.no_table_objects"
 zh = "Objects 页：在对象树里打开表或新建查询标签"
 en = "Objects page: open a table in the object tree or start a new query tab"
 status = "done"
 
 [[entry]]
-key = "status_bar.not_connected"
-zh = "未连接"
-en = "Not connected"
-status = "done"
-
-[[entry]]
-key = "status_bar.sql_not_connected"
-zh = "尚未连接"
-en = "Not connected yet"
-status = "done"
-
-[[entry]]
 key = "status_bar.no_table_startup"
 zh = "未连接：从左侧选择一个连接开始"
 en = "Not connected: pick a connection on the left to start"
-status = "done"
-
-[[entry]]
-key = "status_bar.idle_summary"
-zh = "驱动 {drivers} · 浏览会话 {sessions}"
-en = "Drivers {drivers} · Browse sessions {sessions}"
 status = "done"
 
 [[entry]]
@@ -379,4 +337,88 @@ status = "done"
 key = "status_bar.page_boundary"
 zh = "当前页已在边界，或缺少精确总数"
 en = "The current page is at a boundary, or the exact total is unavailable"
+status = "done"
+
+[[entry]]
+key = "status_bar.sql_prefix"
+zh = "SQL:"
+en = "SQL:"
+status = "done"
+
+[[entry]]
+key = "status_bar.browse_sql_title"
+zh = "取数 SQL 摘要"
+en = "Data SQL Summary"
+status = "done"
+
+[[entry]]
+key = "status_bar.dispatched_sql_title"
+zh = "最近派发的 SQL"
+en = "Last Dispatched SQL"
+status = "done"
+
+[[entry]]
+key = "status_bar.browse_sql_note"
+zh = "此摘要描述当前保留数据的读取条件。驱动执行的 SQL 和参数可能不同。"
+en = "This summary describes how the displayed data was read. SQL and parameters sent by the driver may differ."
+status = "done"
+
+[[entry]]
+key = "status_bar.sql_text"
+zh = "SQL 原文"
+en = "SQL Text"
+status = "done"
+
+[[entry]]
+key = "status_bar.copy_sql"
+zh = "复制 SQL"
+en = "Copy SQL"
+status = "done"
+
+[[entry]]
+key = "status_bar.close_sql"
+zh = "关闭"
+en = "Close"
+status = "done"
+
+[[entry]]
+key = "status_bar.last_refresh"
+zh = "Last Refresh: {age}"
+en = "Last Refresh: {age}"
+status = "done"
+
+[[entry]]
+key = "status_bar.last_refresh_stale"
+zh = "当前仍显示上次成功读取的数据。"
+en = "The workspace is still showing data from the last successful read."
+status = "done"
+
+[[entry]]
+key = "status_bar.mcp_disabled"
+zh = "MCP · 已禁用"
+en = "MCP · Disabled"
+status = "done"
+
+[[entry]]
+key = "status_bar.mcp_read_only"
+zh = "MCP · 只读"
+en = "MCP · Read-only"
+status = "done"
+
+[[entry]]
+key = "status_bar.mcp_writable"
+zh = "MCP · 读写"
+en = "MCP · Read/write"
+status = "done"
+
+[[entry]]
+key = "status_bar.mcp_unavailable"
+zh = "MCP · 不可用"
+en = "MCP · Unavailable"
+status = "done"
+
+[[entry]]
+key = "status_bar.mcp_management_tip"
+zh = "{policy} 打开 MCP 管理。"
+en = "{policy} Open MCP Management."
 status = "done"

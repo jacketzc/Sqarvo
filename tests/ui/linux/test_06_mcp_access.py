@@ -14,9 +14,9 @@ from ops import expect, step
 
 pytestmark = pytest.mark.smoke
 
-DISABLED = "MCP：访问关闭"
-READABLE = "MCP：仅允许读取"
-WRITABLE = "MCP：只读已关闭。已授权的 Agent 可执行受控写入。"
+DISABLED = "MCP · 已禁用"
+READABLE = "MCP · 只读"
+WRITABLE = "MCP · 读写"
 WRITE_SCOPE = "受控插入、更新和删除"
 
 
@@ -31,8 +31,8 @@ def app_with_profile():
         inst.dispose()
 
 
-def status(frame, caption):
-    return A.find_one(frame, role_in=("label",), name=caption, timeout=15)
+def policy_status(frame, caption):
+    return A.find_one(frame, role_in=("button",), name=caption, timeout=15)
 
 
 def snapshot(inst):
@@ -56,20 +56,22 @@ def confirm_scope(dialog, *, write):
 
 
 def test_mcp_access_menu_and_live_status(app_with_profile):
-    """注册表组件: shell.menu, workspace.manage.menu.mcp_access,
+    """G17.17–19. 注册表组件: shell.menu, workspace.manage.menu.mcp_access,
     workspace.status.mcp_indicator, dialog.mcp_enable_confirm, workspace.mcp_management。
     """
     inst = app_with_profile
     frame = inst.frame()
     with step("access_menu"):
-        status(frame, DISABLED)
+        policy_status(frame, DISABLED)
         A.find_one(frame, role_in=("toggle button",), name="主菜单（文件 / 视图 / MCP / 帮助）")
-        A.window_action(frame, "win.mcp-management")
+        original = snapshot(inst)
+        A.click(policy_status(frame, DISABLED))
         panel = A.wait_dialog(inst.app, "MCP 管理")
         A.find_one(panel, role_in=("button",), name="复制提示词（http方式）", timeout=10)
         A.find_one(panel, role_in=("button",), name="复制提示词（stdio方式）", timeout=10)
         expect(not A.query(panel, name="复制 Codex 客户端配置"), "旧 Codex 配置入口已移除")
         ops.close_mcp_management(inst.app, panel)
+        expect(snapshot(inst) == original, "G17.18–19. 状态栏打开管理不改变策略或 revision")
         # GTK exposes unnamed AT-SPI menu items. The window action is the same
         # action bound to the native menu, whose labels are checked by Rust tests.
         actions = A.action_names(frame)
@@ -83,17 +85,25 @@ def test_mcp_access_menu_and_live_status(app_with_profile):
         confirm_scope(dialog, write=False)
         respond(dialog, "取消")
         A.wait_gone(lambda: A.find_dialog(inst.app, "启用 MCP 数据访问？"), 10, "启用确认框关闭")
-        status(frame, DISABLED)
+        policy_status(frame, DISABLED)
         expect(snapshot(inst) == original, "取消启用时策略与 revision 不变", snapshot(inst))
 
     with step("enable_and_revoke"):
         A.window_action(frame, "win.mcp-access")
         respond(A.wait_dialog(inst.app, "启用 MCP 数据访问？"), "启用 MCP 数据访问")
-        status(frame, READABLE)
+        policy_status(frame, READABLE)
         expect(snapshot(inst) == (original[0] + 1, {"enabled": True, "read_only": True}),
                "启用后以只读方式访问且 revision 推进一次", snapshot(inst))
+        A.click(policy_status(frame, READABLE))
+        panel = A.wait_dialog(inst.app, "MCP 管理")
+        A.find_one(panel, role_in=("label",), name="HTTP 服务已停止", timeout=10)
+        A.find_one(panel, role_in=("label",), name="MCP：仅允许读取", timeout=10)
+        ops.close_mcp_management(inst.app, panel)
+        policy_status(frame, READABLE)
+        expect(snapshot(inst) == (original[0] + 1, {"enabled": True, "read_only": True}),
+               "HTTP 停止与管理入口不改变已确认的访问策略")
         A.window_action(frame, "win.mcp-access")
-        status(frame, DISABLED)
+        policy_status(frame, DISABLED)
         expect(snapshot(inst) == (original[0] + 2, {"enabled": False, "read_only": True}),
                "撤销访问恢复安全默认值", snapshot(inst))
 
@@ -105,10 +115,10 @@ def test_mcp_read_only_confirmation(app_with_profile):
     inst = app_with_profile
     frame = inst.frame()
     with step("enable_access"):
-        status(frame, DISABLED)
+        policy_status(frame, DISABLED)
         A.window_action(frame, "win.mcp-access")
         respond(A.wait_dialog(inst.app, "启用 MCP 数据访问？"), "启用 MCP 数据访问")
-        status(frame, READABLE)
+        policy_status(frame, READABLE)
         original = snapshot(inst)
 
     with step("cancel_read_only_change"):
@@ -117,18 +127,18 @@ def test_mcp_read_only_confirmation(app_with_profile):
         confirm_scope(dialog, write=True)
         respond(dialog, "取消")
         A.wait_gone(lambda: A.find_dialog(inst.app, "关闭 MCP 只读模式？"), 10, "只读确认框关闭")
-        status(frame, READABLE)
+        policy_status(frame, READABLE)
         expect(snapshot(inst) == original, "取消关闭只读时策略与 revision 不变", snapshot(inst))
 
     with step("disable_and_restore_read_only"):
         A.window_action(frame, "win.mcp-read-only")
         respond(A.wait_dialog(inst.app, "关闭 MCP 只读模式？"), "关闭 MCP 只读")
-        warning = status(frame, WRITABLE)
+        warning = policy_status(frame, WRITABLE)
         expect("showing" in A.states(warning), "只读关闭时状态提示可见", A.states(warning))
         expect(snapshot(inst) == (original[0] + 1, {"enabled": True, "read_only": False}),
                "关闭只读经 gRPC 提交并回读", snapshot(inst))
         A.window_action(frame, "win.mcp-read-only")
-        status(frame, READABLE)
+        policy_status(frame, READABLE)
         expect(snapshot(inst) == (original[0] + 2, {"enabled": True, "read_only": True}),
                "恢复只读时访问继续启用", snapshot(inst))
 
@@ -137,7 +147,7 @@ def test_mcp_read_only_confirmation(app_with_profile):
     ("on", DISABLED, READABLE),
     ("off", READABLE, DISABLED),
 ])
-def test_external_mcp_policy_refresh_on_menu_open(app_with_profile, direction, before, after):
+def test_external_mcp_policy_refreshes_without_opening_menu(app_with_profile, direction, before, after):
     """注册表组件: workspace.status.mcp_indicator, workspace.manage.menu.mcp_access。"""
     backend = os.environ.get("SQARVO_BACKEND_BIN")
     configured = os.environ.get("SQARVO_MCP_BIN")
@@ -148,10 +158,10 @@ def test_external_mcp_policy_refresh_on_menu_open(app_with_profile, direction, b
     inst = app_with_profile
     frame = inst.frame()
     if direction == "off":
-        status(frame, DISABLED)
+        policy_status(frame, DISABLED)
         A.window_action(frame, "win.mcp-access")
         respond(A.wait_dialog(inst.app, "启用 MCP 数据访问？"), "启用 MCP 数据访问")
-    status(frame, before)
+    policy_status(frame, before)
 
     command = [str(cli), "access", direction]
     if direction == "on":
@@ -160,24 +170,33 @@ def test_external_mcp_policy_refresh_on_menu_open(app_with_profile, direction, b
                             timeout=10)
     expect(f"enabled={str(direction == 'on').lower()}" in result.stdout, "CLI 提交策略",
            result.stdout)
-    status(frame, before)
-    menu = A.find_one(frame, role_in=("toggle button",), name="主菜单（文件 / 视图 / MCP / 帮助）")
-    A.click(menu)
-    status(frame, after)
+    policy_status(frame, after)
 
 
-def test_malformed_profile_store_shows_error_without_reset():
-    """注册表组件: object_tree.tree, workspace.status.mcp_indicator。"""
+@pytest.mark.parametrize("navigation_hidden", [False, True])
+def test_malformed_profile_store_shows_error_without_reset(navigation_hidden):
+    """startup.workspace, object_tree.tree, workspace.status.mcp_indicator."""
     inst = UiInstance("broken_profiles")
     try:
         document = inst.home / "config" / "sqarvo" / "connections.json"
         document.parent.mkdir()
         document.write_text("{broken document", encoding="utf-8")
+        if navigation_hidden:
+            layout = document.parent / "Sqarvo" / "window.json"
+            layout.parent.mkdir()
+            layout.write_text(json.dumps({"version": 2, "sidebar_shown": False}), encoding="utf-8")
         inst.start()
         frame = inst.frame()
         with step("stored_profiles_unavailable"):
-            A.find_one(frame, role_in=("label",), name_contains="无法加载共享连接档案", timeout=15)
-            status(frame, "MCP：无法读取状态")
+            if navigation_hidden:
+                notice = A.wait_dialog(inst.app, "无法加载共享连接档案", timeout=15)
+                expect(not any("showing" in A.states(group) for group in
+                               A.query(frame, role_in=("grouping",), name="导航")),
+                       "档案读取失败没有擅自展开导航")
+                respond(notice, "知道了")
+            else:
+                A.find_one(frame, role_in=("label",), name_contains="无法加载共享连接档案", timeout=15)
+            policy_status(frame, "MCP · 不可用")
             expect(not ops.find_row(frame, "uitest.db"), "档案不可读时对象树保持空", ops.tree_rows(frame))
             expect(document.read_text(encoding="utf-8") == "{broken document",
                    "档案加载失败不会重置文件")
@@ -242,9 +261,9 @@ def test_mcp_management_reports_port_conflict(app_with_profile):
         config.write_text(f"{port}\n", encoding="ascii")
         A.window_action(frame, "win.mcp-management")
         panel = A.wait_dialog(inst.app, "MCP 管理")
-        status(panel, f"http://127.0.0.1:{port}/mcp")
+        A.find_one(panel, role_in=("label",), name=f"http://127.0.0.1:{port}/mcp", timeout=15)
         respond(panel, "启动 HTTP 服务")
-        status(panel, "HTTP 端口已被占用")
+        A.find_one(panel, role_in=("label",), name="HTTP 端口已被占用", timeout=15)
         with socket.create_connection(("127.0.0.1", port), timeout=3):
             pass
         ops.close_mcp_management(inst.app, panel)

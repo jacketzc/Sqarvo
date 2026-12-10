@@ -27,8 +27,7 @@ pub fn install(window: &adw::ApplicationWindow, access: &Rc<McpAccess>) {
 
 struct Panel {
     access: std::rc::Weak<McpAccess>,
-    status: gtk::Label,
-    endpoint: gtk::Label,
+    service_status: adw::ActionRow,
     result: gtk::Label,
     port: gtk::Entry,
     start: gtk::Button,
@@ -104,19 +103,14 @@ fn show(window: &adw::ApplicationWindow, access: &Rc<McpAccess>) {
     let service = group(&page, "workspace.mcp.service");
     service.set_description(Some(l10n::t("workspace.mcp.service_description")));
     let result = label();
-    let service_status = adw::ActionRow::new();
-    service_status.add_prefix(&gtk::Image::from_icon_name("network-server-symbolic"));
-    let status = label();
-    let endpoint = label();
-    let summary = gtk::Box::new(gtk::Orientation::Vertical, crate::layout::metrics().gap_xxs);
-    summary.append(&status);
-    summary.append(&endpoint);
-    service_status.add_suffix(&summary);
-    summary.set_hexpand(true);
-    service.add(&service_status);
-    let port_row = adw::ActionRow::builder()
-        .title(l10n::t("workspace.mcp.port"))
+    let service_status = adw::ActionRow::builder()
+        .title_selectable(true)
+        .subtitle_selectable(true)
+        .use_markup(false)
         .build();
+    service_status.add_prefix(&gtk::Image::from_icon_name("network-server-symbolic"));
+    service.add(&service_status);
+    let port_row = setting_row(&service, "workspace.mcp.port", "network-wired-symbolic");
     let port = gtk::Entry::builder()
         .input_purpose(gtk::InputPurpose::Digits)
         .max_length(5)
@@ -130,13 +124,13 @@ fn show(window: &adw::ApplicationWindow, access: &Rc<McpAccess>) {
     let copy_url = gtk::Button::with_label(l10n::t("workspace.mcp.copy_url"));
     copy_url.set_valign(gtk::Align::Center);
     port_row.add_suffix(&copy_url);
-    service.add(&port_row);
     service.add(&result);
     let actions = gtk::Box::new(
         gtk::Orientation::Horizontal,
         crate::layout::metrics().gap_sm,
     );
     actions.set_halign(gtk::Align::End);
+    actions.set_margin_end(crate::layout::metrics().gap_xxl);
     let save = gtk::Button::with_label(l10n::t("workspace.mcp.save"));
     let start = gtk::Button::with_label(l10n::t("workspace.mcp.start"));
     let stop = gtk::Button::with_label(l10n::t("workspace.mcp.stop"));
@@ -183,8 +177,7 @@ fn show(window: &adw::ApplicationWindow, access: &Rc<McpAccess>) {
 
     let panel = Rc::new(Panel {
         access: Rc::downgrade(access),
-        status,
-        endpoint,
+        service_status,
         result,
         port,
         start,
@@ -317,7 +310,8 @@ impl Panel {
         }
         let Some(worker) = self.access.upgrade().and_then(|access| access.worker()) else {
             self.snapshot.replace(None);
-            self.status.set_label(l10n::t("workspace.mcp.disconnected"));
+            self.service_status
+                .set_title(l10n::t("workspace.mcp.disconnected"));
             self.render();
             return;
         };
@@ -357,7 +351,7 @@ impl Panel {
                         panel.result.set_label(error_caption(error));
                     } else {
                         panel.snapshot.replace(None);
-                        panel.status.set_label(error_caption(error));
+                        panel.service_status.set_title(error_caption(error));
                     }
                 }
             }
@@ -376,9 +370,10 @@ impl Panel {
             .map_or(State::Unspecified, |s| s.status.state());
         let stopped = matches!(state, State::Stopped | State::Failed);
         let endpoint = snapshot.as_ref().map(endpoint).unwrap_or_default();
-        self.endpoint.set_label(&endpoint);
+        self.service_status.set_subtitle(&endpoint);
         if let Some(snapshot) = snapshot.as_ref() {
-            self.status.set_label(status_caption(&snapshot.status));
+            self.service_status
+                .set_title(status_caption(&snapshot.status));
         }
         self.port.set_sensitive(ready && stopped);
         let changed = snapshot.as_ref().is_some_and(|s| {

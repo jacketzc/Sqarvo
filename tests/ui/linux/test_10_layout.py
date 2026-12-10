@@ -240,10 +240,8 @@ def test_table_layout_preserves_transaction_and_unsaved_edit(ui_instance):
             pager = A.find_one(center, role_in=("button",), name=name)
             ops.expect("showing" in A.states(pager), "分页控件挂在中央工作区", name)
         status = group(frame, "全局状态栏")
-        labels = ops.labels(status)
-        for prefix in ("SQL:", "Last Refresh:", "MCP："):
-            ops.expect(any(label.startswith(prefix) for label in labels),
-                       f"全局状态栏保留 {prefix} 信息", labels)
+        ops.expect(ops.sql_summary(frame), "数据摘要仍可访问")
+        A.find_one(status, role_in=("button",), name="MCP · 已禁用")
         ops.expect("widgets" in A.nm(frame), "保留活动数据表工作区", A.nm(frame))
 
 
@@ -372,8 +370,11 @@ def test_bottom_state_follows_active_workspace(ui_instance):
         return ops.labels(group(frame, "全局状态栏"))
 
     def wait_sql(text):
-        A.wait_until(lambda: any(line.startswith("SQL:") and text in line for line in status()),
+        A.wait_until(lambda: any(text in line for line in ops.sql_summary(frame)),
                      15, f"active SQL status contains {text}")
+
+    def no_sql():
+        A.wait_until(lambda: not ops.sql_summary(frame), 15, "无适用的 SQL 摘要")
 
     def next_page():
         return A.find_one(center, role_in=("button",), name="下一页")
@@ -407,7 +408,7 @@ def test_bottom_state_follows_active_workspace(ui_instance):
         A.click(detail())
         A.wait_until(lambda: "pressed" in A.states(detail()), 5, "table detail active")
         A.window_action(frame, "win.tab-1")
-        wait_sql("尚未执行")
+        no_sql()
         inactive_controls()
         A.window_action(frame, "win.tab-2")
         wait_sql("widgets")
@@ -415,9 +416,10 @@ def test_bottom_state_follows_active_workspace(ui_instance):
         A.mouse_click(row, horizontal_fraction=0.65)
         A.press_keys("Return")
         wait_sql("widgets_empty")
+        A.find_one(group(frame, "全局状态栏"), role_in=("label",), name_contains="Last Refresh:")
         A.wait_until(lambda: "sensitive" not in A.states(next_page()), 10, "empty table has no next page")
         A.window_action(frame, "win.tab-1")
-        wait_sql("尚未执行")
+        no_sql()
         inactive_controls()
         A.window_action(frame, "win.tab-2")
         wait_sql("widgets")
@@ -425,15 +427,14 @@ def test_bottom_state_follows_active_workspace(ui_instance):
 
     with ops.step("blank_and_executed_query"):
         page = ops.open_sql_page(frame)
-        wait_sql("尚未执行")
+        no_sql()
         inactive_controls(uses_pager=False)
         ops.write_sql(page, "SELECT 42")
         ops.execute_sql(page)
         ops.wait_query_done(page, min_rows=1)
         ops.expect(not A.query(center, role_in=("button",), name="下一页"),
                    "SQL 返回结果后仍不暴露传统分页按钮")
-        ops.expect(any(s.startswith("SQL:") and "尚未执行" not in s and "widgets" not in s
-                       for s in status()), "全局状态跟随当前 SQL 页", status())
+        wait_sql("SELECT 42")
 
     with ops.step("disconnect_and_switch"):
         # The fixture owns this companion process. Check ownership and pin the
@@ -442,10 +443,13 @@ def test_bottom_state_follows_active_workspace(ui_instance):
         pid = json.loads(endpoint.read_text())["pid"]
         with _backend_pidfd(pid, inst.proc.pid) as fd:
             signal.pidfd_send_signal(fd, signal.SIGTERM)
-        wait_sql("连接已断开")
+        A.find_one(frame, role_in=("button",), name="MCP · 不可用", timeout=15)
         for tab in ("win.tab-1", "win.tab-2", "win.tab-3", "win.tab-4"):
             A.window_action(frame, tab)
-            wait_sql("连接已断开")
+            if tab in ("win.tab-1", "win.tab-4"):
+                no_sql()
+            else:
+                wait_sql("widgets")
             if tab == "win.tab-4":
                 ops.expect(not A.query(center, role_in=("button",), name="下一页"),
                            "失连 SQL 工作区仍无分页按钮")

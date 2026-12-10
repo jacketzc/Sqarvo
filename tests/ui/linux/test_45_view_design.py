@@ -50,7 +50,9 @@ def inspector_view_ddl(frame, native):
     ddl = _pane_button(frame, "DDL")
     if "checked" not in A.states(ddl):
         A.click(ddl)
-    editor = A.find_one(_inspector(frame), role_in=("text", "entry"), name="DDL 原文", timeout=15)
+    panel = _inspector(frame)
+    A.find_one(panel, role_in=("label",), name="原生定义", timeout=15)
+    editor = A.find_one(panel, role_in=("text", "entry"), name="DDL 原文", timeout=15)
     A.wait_until(lambda: A.text_value(editor) == native, 15, "Inspector 显示真实原生定义")
     assert "editable" not in A.states(editor)
     return editor

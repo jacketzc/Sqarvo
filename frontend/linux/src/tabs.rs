@@ -39,6 +39,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::{Rc, Weak};
+use std::sync::Arc;
 use std::time::Duration;
 
 use adw::prelude::*;
@@ -54,7 +55,7 @@ use crate::backend::table::{TableEntry, TableFailure};
 use crate::backend::worker::QueryEvent;
 use crate::backend::worker::{TabSessionOpened, TableEvent, WorkerHandle};
 use crate::browse::ConnectionRegistry;
-use crate::data_page::{DataCallbacks, DataPage, DataState, RowOpsState, StatusSnapshot};
+use crate::data_page::{DataCallbacks, DataPage, DataRead, DataState, RowOpsState, StatusSnapshot};
 use crate::grid_style;
 use crate::layout::{Gap, gap};
 use crate::object_commands::{Command, Commands, Guard, Target};
@@ -633,10 +634,9 @@ pub struct TabHandle {
     name_fields: Cell<u8>,
     /// 查询标签最近一次摘要（状态栏行 2 左段）。
     sql_summary: RefCell<Option<String>>,
+    dispatched_sql: RefCell<Option<Arc<ExecutionSnapshot>>>,
     /// 查询标签上一次执行的开始时刻（用于算耗时）。
-    query_started: Cell<Option<std::time::Instant>>,
     /// 查询标签上一次执行的耗时（毫秒；结束时写入）。
-    query_timing: Cell<Option<u64>>,
     /// 该标签实际收到的会话级事件名（按到达顺序；QA 断言与日志证据）。
     trace: RefCell<Vec<String>>,
     /// 查询标签的库上下文（请求值 / 真值 / 能力）；非查询标签保持默认。
@@ -648,6 +648,11 @@ pub struct TabHandle {
 }
 
 impl TabHandle {
+    fn dispatched_for_status(&self) -> Option<Arc<ExecutionSnapshot>> {
+        self.sql.as_ref().filter(|page| !page.is_disconnected())?;
+        self.dispatched_sql.borrow().clone()
+    }
+
     /// 会话 ID（建立后才有）。
     #[must_use]
     pub fn session(&self) -> Option<String> {
@@ -727,6 +732,8 @@ pub struct TabContext {
     pub on_column: Rc<dyn Fn(crate::backend::table::TableColumn, Option<TableEntry>, String)>,
     /// 任一数据标签的有效行数变化（分页 / 刷新 / 关闭）→ 信息面板只更新展示，不发元数据 RPC。
     pub on_rows: Rc<dyn Fn(ObjectRef, Option<usize>)>,
+    /// Forget Inspector page preferences when a workspace is closed.
+    pub on_inspector_tab_closed: Rc<dyn Fn(&str)>,
     /// Driver display names from the existing ListDrivers snapshot.
     pub driver_name: DriverName,
     /// 连接注册表（解析标签属于哪条连接、取连接参数）。
@@ -926,21 +933,27 @@ pub enum TabPin {
     },
 }
 
+/// Last successful read or actual SQL dispatch shown in the global status bar.
+#[derive(Debug, Clone)]
+pub enum GlobalSummary {
+    Browse { read: DataRead, stale: bool },
+    Query(Arc<ExecutionSnapshot>),
+}
+
 /// 当前标签推给外壳的状态。
 #[derive(Debug, Clone)]
 pub enum TabStatus {
+    /// Update only the global summary while a close batch owns the workspace controls.
+    SummaryOnly(Option<GlobalSummary>),
     /// The Objects page has no row operations.
     Objects,
     /// The table designer owns its local structure actions inside the page.
     Design,
     /// 表数据标签：完整的数据页快照（箱装：比其它变体大得多）。
     Table(Box<StatusSnapshot>),
-    /// 查询标签：SQL 摘要与上一次查询耗时。
+    /// Query controls and the last SQL actually dispatched for this binding.
     Query {
-        /// 最近一次查询摘要。
-        summary: Option<String>,
-        /// 上一次查询耗时（毫秒；没有就是 `None`）。
-        timing_ms: Option<u64>,
+        dispatched_sql: Option<Arc<ExecutionSnapshot>>,
         can_execute: bool,
         bound: bool,
         /// 状态栏行操作（v0.2.5）：结果可编辑时 `+ - ✓ ↶` 才亮。
@@ -2405,37 +2418,34 @@ impl TabSet {
         })
     }
 
-    /// 同一 catalog 里**其它标签**还有未提交事务的标题（#119 面板顶部提示）。
-    ///
-    /// 事务是会话级的（状态栏只说当前标签）：切到另一个标签时，前一个标签的
-    /// 事务仍然开着，用户必须能在面板上一眼看到这个跨标签事实。
-    #[must_use]
-    pub fn uncommitted_elsewhere(&self, catalog: Option<&str>) -> Vec<String> {
+    /// Other data tabs with open transactions in the Inspector's displayed scope.
+    pub(crate) fn uncommitted_elsewhere(&self, scope: &ObjectRef) -> Vec<String> {
+        let tabs = self.tabs.borrow();
+        let profile = self
+            .context
+            .registry
+            .as_ref()
+            .and_then(|registry| registry.key_for_session(&scope.session_id))
+            .or_else(|| {
+                tabs.iter()
+                    .find(|tab| tab.session().as_deref() == Some(&scope.session_id))
+                    .map(|tab| tab.bound_connection())
+            });
+        let Some(profile) = profile.filter(|profile| !profile.is_empty()) else {
+            return Vec::new();
+        };
         let current = self.current_id();
-        let mut titles = Vec::new();
-        for tab in self.tabs.borrow().iter() {
-            if current.as_deref() == Some(tab.id.as_str()) {
-                continue;
-            }
-            let Some(data) = tab.data.as_ref() else {
-                continue;
-            };
-            let snapshot = data.status_snapshot();
-            if !is_transaction_open(&snapshot.txn_label) {
-                continue;
-            }
-            if let Some(catalog) = catalog {
-                let tab_catalog = match &tab.kind {
-                    TabKind::Table { resource, .. } => resource.object.catalog.as_str(),
-                    _ => "",
-                };
-                if !catalog.is_empty() && tab_catalog != catalog {
-                    continue;
+        tabs.iter()
+            .filter(|tab| current.as_deref() != Some(tab.id.as_str()))
+            .filter_map(|tab| {
+                let resource = tab.current_data_resource()?;
+                if !in_inspector_scope(&profile, scope, &resource) {
+                    return None;
                 }
-            }
-            titles.push(tab.kind.title());
-        }
-        titles
+                let snapshot = tab.data.as_ref()?.status_snapshot();
+                is_transaction_open(&snapshot.txn_label).then(|| tab.kind.title())
+            })
+            .collect()
     }
 
     /// 按 ID 找标签。
@@ -2904,8 +2914,7 @@ impl TabSet {
             connection_label: RefCell::new(None),
             name_fields: Cell::new(0),
             sql_summary: RefCell::new(None),
-            query_started: Cell::new(None),
-            query_timing: Cell::new(None),
+            dispatched_sql: RefCell::new(None),
             trace: RefCell::new(Vec::new()),
             catalog: QueryCatalog::new(None),
             binding: QueryBinding::new(""),
@@ -2981,8 +2990,7 @@ impl TabSet {
             connection_label: RefCell::new(None),
             name_fields: Cell::new(0),
             sql_summary: RefCell::new(None),
-            query_started: Cell::new(None),
-            query_timing: Cell::new(None),
+            dispatched_sql: RefCell::new(None),
             trace: RefCell::new(Vec::new()),
             catalog: QueryCatalog::new(None),
             binding,
@@ -3068,8 +3076,7 @@ impl TabSet {
             connection_label: RefCell::new(None),
             name_fields: Cell::new(0),
             sql_summary: RefCell::new(None),
-            query_started: Cell::new(None),
-            query_timing: Cell::new(None),
+            dispatched_sql: RefCell::new(None),
             trace: RefCell::new(Vec::new()),
             catalog: QueryCatalog::new(request_catalog.clone()),
             binding,
@@ -3848,6 +3855,7 @@ impl TabSet {
     /// 切换标签：换窗口标题与状态栏，**不**重建会话、不改树的展开状态。
     pub fn refresh_current(&self) {
         if self.close_batch.borrow().is_some() {
+            self.publish_current_summary();
             return;
         }
         let Some(tab) = self.current() else {
@@ -3873,14 +3881,7 @@ impl TabSet {
             (TabKind::Design { .. }, _, _) => TabStatus::Design,
             (_, Some(data), _) => TabStatus::Table(Box::new(data.status_snapshot())),
             (_, _, Some(page)) => TabStatus::Query {
-                summary: if page.is_disconnected() {
-                    Some(crate::l10n::t("status_bar.sql_disconnected").to_owned())
-                } else {
-                    page.cancel_status()
-                        .map(str::to_owned)
-                        .or_else(|| tab.sql_summary.borrow().clone())
-                },
-                timing_ms: tab.query_timing.get(),
+                dispatched_sql: tab.dispatched_for_status(),
                 can_execute: page.can_execute(),
                 bound: !tab.bound_connection().is_empty(),
                 row_ops: page.row_ops(),
@@ -3900,14 +3901,30 @@ impl TabSet {
         );
     }
 
+    fn publish_current_summary(&self) {
+        let summary = self.current().and_then(|tab| {
+            if let Some(page) = &tab.data {
+                let (read, stale) = page.status_read();
+                read.map(|read| GlobalSummary::Browse { read, stale })
+            } else {
+                tab.dispatched_for_status().map(GlobalSummary::Query)
+            }
+        });
+        (self.context.on_status)(TabStatus::SummaryOnly(summary));
+    }
+
     fn on_tab_snapshot(self: &Rc<Self>, tab_id: &str, snapshot: StatusSnapshot) {
         let Some(tab) = self.by_id(tab_id) else {
             return;
         };
         self.publish_tab_indicator(&tab);
         self.advance_close(&tab, &snapshot);
-        if self.close_batch.borrow().is_none() && self.current_id().as_deref() == Some(tab_id) {
-            (self.context.on_status)(TabStatus::Table(Box::new(snapshot.clone())));
+        if self.current_id().as_deref() == Some(tab_id) {
+            if self.close_batch.borrow().is_some() {
+                self.publish_current_summary();
+            } else {
+                (self.context.on_status)(TabStatus::Table(Box::new(snapshot.clone())));
+            }
         }
         self.publish_rows(&tab, &snapshot);
     }
@@ -4075,13 +4092,14 @@ impl TabSet {
         let Some(page) = tab.sql.as_ref().filter(|page| page.owns_run(ordinal)) else {
             return;
         };
-        if let QueryEvent::Accepted(snapshot) = &event
-            && (snapshot.tab_id != tab_id || tab.session().as_ref() != Some(&snapshot.session_id))
-        {
-            return;
+        if let QueryEvent::Accepted(snapshot) = &event {
+            if snapshot.tab_id != tab_id || tab.session().as_ref() != Some(&snapshot.session_id) {
+                return;
+            }
+            tab.dispatched_sql.replace(Some(Arc::clone(snapshot)));
         }
         tab.record(event.name());
-        // 耗时只按事件算：Started → 最后一批 / 取消 / 失败。没有 Started 就没有耗时。
+        // Preserve the existing result summary for the QA query assertions.
         let summary = match &event {
             QueryEvent::Started {
                 statements,
@@ -4113,29 +4131,6 @@ impl TabSet {
                 Some(crate::l10n::t("tabs.query_state_cancel_unconfirmed").to_owned())
             }
         };
-        match &event {
-            QueryEvent::Started { .. } => {
-                tab.query_started.set(Some(std::time::Instant::now()));
-                tab.query_timing.set(None);
-            }
-            QueryEvent::Batch { .. }
-            | QueryEvent::Cancelled { .. }
-            | QueryEvent::Limited { .. }
-            | QueryEvent::Failed(_)
-            | QueryEvent::ReadFailed { .. } => {
-                if let Some(start) = tab.query_started.take() {
-                    tab.query_timing.set(Some(
-                        u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX),
-                    ));
-                }
-            }
-            QueryEvent::Accepted(_)
-            | QueryEvent::Rejected { .. }
-            | QueryEvent::CancelUnconfirmed
-            | QueryEvent::CursorClosed
-            | QueryEvent::PriorCursorClosed
-            | QueryEvent::CursorCloseFailed(_) => {}
-        }
         if let Some(summary) = summary {
             tab.sql_summary.replace(Some(summary));
         }
@@ -4690,6 +4685,11 @@ impl TabSet {
             match result {
                 Ok(Ok(context)) => {
                     // 用户意图成立后才改请求值：执行时会带上它（ADR 0030 §8 的另一半）。
+                    if tab.catalog.request().as_deref() != Some(target.as_str())
+                        && tab.catalog.truth().as_deref() != Some(target.as_str())
+                    {
+                        tab.dispatched_sql.replace(None);
+                    }
                     tab.catalog.set_request(Some(target.clone()));
                     set.apply_catalog_context(&tab, &context);
                     eprintln!(
@@ -4785,6 +4785,7 @@ impl TabSet {
         // b. 关游标：页面只有在拿到过 query_id 时才发 Close。
         sql.release_results_session();
         // c. 断开旧会话（worker 侧 CloseTabSession 会先 Cancel 再 Close 再 Disconnect）。
+        tab.dispatched_sql.replace(None);
         let had_session = tab.session.replace(None).is_some();
         sql.set_session_ready(false);
         // 库选择器属于旧连接：能力位、候选列表与真值全部作废，等新会话回话。
@@ -5018,6 +5019,7 @@ impl TabSet {
         };
         self.close_session(tab_id);
         tab.session.replace(None);
+        tab.dispatched_sql.replace(None);
         tab.catalog.switching.set(false);
         if let Some(design) = tab.design.as_ref() {
             design.disconnect(reason);
@@ -5072,6 +5074,7 @@ impl TabSet {
         }
         for tab in self.tabs() {
             tab.session.replace(None);
+            tab.dispatched_sql.replace(None);
             tab.session_attempt.set(None);
             tab.restore_after_close.set(false);
             tab.binding.finish(false);
@@ -5291,6 +5294,7 @@ impl TabSet {
         self.approved_close.take();
         if selected && self.close_batch.borrow().is_some() {
             self.hold_selection_during_batch();
+            self.refresh_current();
         }
         self.switching.set(switching);
         if self.close_batch.borrow().is_none() {
@@ -5437,6 +5441,7 @@ impl TabSet {
         if matches!(removed.kind, TabKind::Objects) {
             return;
         }
+        (self.context.on_inspector_tab_closed)(&removed.id);
         self.cancel_strip_drag_for(&removed.id);
         self.mru.borrow_mut().retain(|id| id != &removed.id);
         // 筛选与排序面板是独立窗口：标签没了它必须跟着消失（页面回调持有 Rc，页面
@@ -6600,6 +6605,18 @@ fn schedule_qa_step(set: Weak<TabSet>, step: QaStep, attempts: u32) {
     );
 }
 
+fn in_inspector_scope(profile: &str, scope: &ObjectRef, resource: &ResourceIdentity) -> bool {
+    if resource.profile_id != profile {
+        return false;
+    }
+    let target = &resource.object;
+    match ObjectKind::try_from(scope.kind).ok() {
+        Some(ObjectKind::Catalog) => target.catalog == scope.name,
+        Some(ObjectKind::Schema) => target.catalog == scope.catalog && target.schema == scope.name,
+        _ => false,
+    }
+}
+
 /// 事务是否处于「有未提交事务」的状态（自动提交 / 已断开都不算）。
 #[must_use]
 pub fn is_transaction_open(label: &str) -> bool {
@@ -7492,6 +7509,7 @@ mod tests {
                 worker,
                 on_column: Rc::new(|_, _, _| {}),
                 on_rows: Rc::new(|_, _| {}),
+                on_inspector_tab_closed: Rc::new(|_| {}),
                 driver_name: Rc::new(|_| Some("SQLite".to_owned())),
                 registry: Some(Rc::clone(&registry)),
                 backend_failure: Rc::new(|| {}),
@@ -7782,9 +7800,9 @@ mod tests {
             unconfirmed_input: false,
             txn_label: txn.to_owned(),
             row_ops: TabSet::empty_row_ops(),
-            last_refresh: None,
+            data_read: None,
+            data_read_stale: false,
             status_text: String::new(),
-            summary: String::new(),
             can_first: false,
             can_previous: false,
             can_next: false,
@@ -8190,6 +8208,36 @@ mod tests {
         let prompt = close_prompt("items @ shop", Some(&snapshot(0, "已断开")));
         assert!(!prompt.is_needed());
         assert_eq!(prompt.transaction, None);
+    }
+
+    #[test]
+    fn inspector_transaction_scope_matches_profile_catalog_and_schema() {
+        let table = ObjectRef {
+            catalog: "shop".to_owned(),
+            schema: "sales".to_owned(),
+            name: "orders".to_owned(),
+            kind: ObjectKind::Table as i32,
+            ..ObjectRef::default()
+        };
+        let resource = ResourceIdentity::new("primary", &table);
+        let catalog = ObjectRef {
+            name: "shop".to_owned(),
+            kind: ObjectKind::Catalog as i32,
+            ..ObjectRef::default()
+        };
+        let schema = crate::workspace_context::object_scope(&table).unwrap();
+
+        assert!(in_inspector_scope("primary", &catalog, &resource));
+        assert!(in_inspector_scope("primary", &schema, &resource));
+        assert!(!in_inspector_scope("peer", &catalog, &resource));
+        assert!(!in_inspector_scope(
+            "primary",
+            &ObjectRef {
+                name: "billing".to_owned(),
+                ..schema
+            },
+            &resource,
+        ));
     }
 
     #[test]

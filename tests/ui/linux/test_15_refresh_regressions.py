@@ -14,6 +14,7 @@ import pytest
 from gi.repository import Atspi
 from conftest import UiInstance
 from ops import expect, step
+from test_14_inspector_no_cache import _pane_button
 
 pytestmark = pytest.mark.sql
 
@@ -309,6 +310,7 @@ def test_objects_row_selection_does_not_reload(ui_instance):
         _select_row(row.get_parent(), row)
         A.wait_until(lambda: "selected" in A.states(row), 15, "Objects 行已选中")
         panel = _inspector(frame)
+        A.mouse_click(_pane_button(frame, "DDL"))
         A.wait_until(lambda: "widgets_empty" in _status_texts(panel)
                      and any("CREATE TABLE widgets_empty" in A.text_value(control)
                              for control in A.query(panel, role_in=("text",))),
@@ -574,6 +576,8 @@ def test_objects_sorted_visible_row_selection_and_inspector(ui_instance):
 
     with step("sort_loaded_rows_and_select_range"):
         A.mouse_click(cell("events"))
+        A.wait_until(lambda: selected() == {"events"}, 10, "单选已交给信息面板")
+        A.click(_pane_button(frame, "DDL"))
         A.wait_until(lambda: "events" in _status_texts(panel)
                      and any("CREATE TABLE events" in A.text_value(text)
                              for text in A.query(panel, role_in=("text",))),
@@ -868,10 +872,11 @@ def test_loaded_rows_do_not_leak_between_tables(ui_instance):
     panel = _inspector(frame)
     A.wait_until(lambda: "500 行" in _status_texts(panel), 20, "A 的第一页")
     _select_tree_row(frame, "widgets_empty")
-    info = A.find_one(panel, role_in=("toggle button",), name="表信息", timeout=15)
+    info = A.find_one(panel, role_in=("toggle button",), name="信息", timeout=15)
     if "pressed" not in A.states(info):
         A.click(info)
-    A.wait_until(lambda: {"widgets_empty", "qty · INTEGER"} <= set(_status_texts(panel)),
+    A.wait_until(lambda: "widgets_empty" in _status_texts(panel)
+                 and A.query(panel, role_in=("button",), name="qty · INTEGER"),
                  15, "表标签仍活动，Inspector 预览 B 的表信息")
     expect("已加载行数" not in _status_texts(panel), "B 未打开数据标签",
            _status_texts(panel))
@@ -894,13 +899,15 @@ def test_closing_background_data_tab_clears_only_its_rows(ui_instance):
     frame = inst.frame()
     panel = _inspector(frame)
     A.wait_until(lambda: "3 行" in _status_texts(panel), 20, "A 的数据页已加载")
-    A.mouse_click(A.find_one(ops.find_row(frame, "Tables", timeout=15), role_in=("label",), name="Tables"))
+    _browse_tables(frame)
     _wait_list_loaded(inst)
-    _select_tree_row(frame, "widgets", "表")
-    info = A.find_one(panel, role_in=("toggle button",), name="表信息", timeout=15)
+    grid = _objects_grid(frame)
+    A.mouse_click(A.find_one(grid, role_in=("label",), name="widgets", timeout=15))
+    info = A.find_one(panel, role_in=("toggle button",), name="信息", timeout=15)
     if "pressed" not in A.states(info):
         A.click(info)
-    A.wait_until(lambda: {"widgets", "qty · INTEGER", "3 行"} <= set(_status_texts(panel)),
+    A.wait_until(lambda: {"widgets", "3 行"} <= set(_status_texts(panel))
+                 and A.query(panel, role_in=("button",), name="qty · INTEGER"),
                  15, "Objects 预览 A 仍显示其后台数据页行数")
     before = _metadata_counts(inst)
 
@@ -910,10 +917,32 @@ def test_closing_background_data_tab_clears_only_its_rows(ui_instance):
         A.click(close)
         A.wait_until(lambda: "[tabs] 标签 tab-t1 已移除" in inst.log_text(), 15, "后台数据页关闭")
         labels = _status_texts(panel)
-        expect({"widgets", "qty · INTEGER"} <= set(labels) and "3 行" not in labels,
+        expect("widgets" in labels and "3 行" not in labels
+               and A.query(panel, role_in=("button",), name="qty · INTEGER"),
                "A 仍展示表信息，已加载行数退场", labels)
         expect(_metadata_counts(inst) == before, "关闭后台数据页不提交元数据请求",
                (_metadata_counts(inst), before))
+
+
+def test_catalog_overview_shows_loaded_counts(ui_instance):
+    """inspector.catalog: known table and view counts remain available on demand."""
+    inst = ui_instance("catalog_known_counts")
+    script = inst.home / "tabs.txt"
+    script.write_text("expand main\nselect-node main\n", encoding="utf-8")
+    inst.start(autoconnect=True, extra_args=("--qa-tabs-file", str(script)))
+    frame = inst.frame()
+    ops.wait_connected(frame, "uitest.db", timeout=40)
+    panel = _inspector(frame)
+
+    with step("open_catalog_overview"):
+        identity = A.find_one(panel, role_in=("grouping",), name="对象身份", timeout=15)
+        A.find_one(identity, role_in=("label",), name="main", timeout=15)
+        overview = A.find_one(panel, role_in=("button",), name="对象概况", timeout=15)
+        expect("expanded" not in A.states(overview), "对象概况默认折叠")
+        A.click(overview)
+        for name in ("表", "3 个", "视图", "0 个"):
+            A.find_one(overview, role_in=("label",), name=name, timeout=15)
+        expect(not A.query(panel, role_in=("label",), name="名称"), "库名只出现于对象身份")
 
 
 @pytest.mark.parametrize("disconnect", ["UITestDB", "Peer"])
@@ -941,35 +970,50 @@ def test_query_catalog_tracks_rebind_and_disconnect(ui_instance, disconnect):
         "expand Peer",
         "select-node widgets",
         "query-tab",
-        "expect-inspector facts=表=3 个",
         "connection 1 Peer",
         "expect-connection 1 Peer",
         "connection 1 Unavailable",
         "expect-connection 1 Peer",
         "expect-inspector page=catalog",
-        "expect-inspector facts=名称=main",
-        f"disconnect {disconnect}",
+        "expect-inspector title=main",
     ]), encoding="utf-8")
     inst.start(autoconnect=True, extra_args=("--qa-tabs-file", str(script)))
     with step("rebind_and_roll_back"):
         frame = inst.frame()
         ops.wait_connected(frame, "uitest.db", timeout=40)
-        A.wait_until(lambda: "断言 OK：信息面板 facts=" in inst.log_text(), 15,
-                     "原连接 main 的已展开表计数为 3")
         A.wait_until(lambda: "重绑成功：Peer" in inst.log_text(), 15, "SQL 标签重绑 Peer")
         A.wait_until(lambda: "重绑失败（保留 Peer）" in inst.log_text(), 15,
                      "不可用目标失败，标签恢复 Peer")
-        A.wait_until(lambda: any("断言 OK：信息面板 facts=" in line and "名称=main" in line and "（期望 名称=main）" in line
-                                 for line in inst.log_text().splitlines()), 15,
-                     "重绑失败后保留 Peer 的 main")
-        fact_line = next(line for line in inst.log_text().splitlines()
-                         if "断言 OK：信息面板 facts=" in line and "名称=main" in line and "（期望 名称=main）" in line)
-        expect("3 个" not in fact_line, "Peer 的 main 没有借用原连接的表数", fact_line)
+        A.wait_until(lambda: "断言 OK：信息面板 title=main（期望 main）" in inst.log_text(),
+                     15, "重绑失败后保留 Peer 的 main")
+        panel = _inspector(frame)
+        identity = A.find_one(panel, role_in=("grouping",), name="对象身份", timeout=15)
+        A.find_one(identity, role_in=("label",), name="main", timeout=15)
+        A.find_one(identity, role_in=("label",), name="Peer", timeout=15)
+        expect(not A.query(panel, name="对象概况"), "计数未知时不显示对象概况")
+        labels = _status_texts(panel)
+        count_labels = {"名称", "表", "视图", "计数说明", "按已展开的结果统计（该层还有下一页）"}
+        expect(not count_labels.intersection(labels) and not any(label.endswith(" 个") for label in labels),
+               "Peer 的库属性没有重复名称、表或视图计数及部分计数说明", labels)
 
     with step("disconnect_" + disconnect):
+        target = "uitest.db" if disconnect == "UITestDB" else disconnect
+
+        def connection_label():
+            row = ops.find_row(frame, "已连接", exact_name=target)
+            return A.find_one(row, role_in=("label",), name=target) if row else None
+
+        def disconnect_menu():
+            return next((menu for menu in A.query(frame, role_in=("menu",))
+                         if "ctx.disconnect" in A.action_names(menu)), None)
+
+        menu = ops.click_tree_until(connection_label, disconnect_menu, button=3,
+                                    what="打开目标连接的断开菜单")
+        A.window_action(menu, "ctx.disconnect")
+        dialog = A.wait_dialog(inst.app, "断开连接？")
+        A.click(A.find_one(dialog, role_in=("button",), name="断开连接"))
         A.wait_until(lambda: f"连接「{disconnect}」的浏览会话已断开" in inst.log_text(),
                      15, f"{disconnect} 的浏览会话已断开")
-        target = "uitest.db" if disconnect == "UITestDB" else disconnect
         def disconnected_row():
             row = ops.find_row(frame, target)
             return row if row is not None and not any(
@@ -979,6 +1023,29 @@ def test_query_catalog_tracks_rebind_and_disconnect(ui_instance, disconnect):
         labels = _status_texts(_inspector(frame))
         expect(("main" in labels) == (disconnect == "UITestDB"),
                "只在当前展示所属连接断开时清除库视图", labels)
+
+    if disconnect == "Peer":
+        with step("reconnect_active_query_browse_session"):
+            frame_title = A.nm(frame)
+            nav = A.find_one(frame, role_in=("grouping",), name="导航")
+
+            def peer_label():
+                row = ops.find_row(nav, exact_name="Peer")
+                return A.find_one(row, role_in=("label",), name="Peer") if row else None
+
+            def connect_menu():
+                return next((menu for menu in A.query(frame, role_in=("menu",))
+                             if "ctx.connect-saved" in A.action_names(menu)), None)
+
+            menu = ops.click_tree_until(peer_label, connect_menu, button=3,
+                                        what="打开 Peer 自身的重新连接菜单")
+            A.window_action(menu, "ctx.connect-saved")
+            ops.wait_connected(frame, "Peer", timeout=40)
+            panel = _inspector(frame)
+            identity = A.find_one(panel, role_in=("grouping",), name="对象身份", timeout=15)
+            A.find_one(identity, role_in=("label",), name="main", timeout=15)
+            A.find_one(identity, role_in=("label",), name="Peer")
+            expect(A.nm(frame) == frame_title, "浏览会话重连后 SQL 标签原地恢复 Inspector")
 
 
 def test_navigation_selection_survives_projection_without_requests(ui_instance):

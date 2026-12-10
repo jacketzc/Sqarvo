@@ -231,10 +231,14 @@ def test_design_isolates_data_sql_and_objects_page_bars(ui_instance):
             for _, bar in states:
                 assert not _visible(frame, bar)
             global_status = A.find_one(frame, role_in=("grouping",), name="全局状态栏", timeout=10)
-            A.find_one(global_status, role_in=("label",), name="结构设计 · 本地草稿", timeout=8)
+            A.find_one(global_status, role_in=("button",), name="MCP · 已禁用", timeout=8)
+            assert not ops.sql_summary(frame)
+            assert set(ops.labels(global_status)) <= {"MCP · 已禁用"}
             A.window_action(frame, f"win.tab-{tab_index}")
             A.wait_until(lambda: _visible(frame, expected), 15, f"切换返回恢复 {expected}")
-            A.find_one(global_status, role_in=("label",), name_contains="SQL:", timeout=8)
-            assert not _visible(global_status, "结构设计 · 本地草稿")
+            if tab_index == 1:
+                assert not ops.sql_summary(frame)
+            else:
+                A.wait_until(lambda: ops.sql_summary(frame), 8, "数据或查询摘要已恢复")
             A.window_action(frame, f"win.tab-{design_tab}")
             A.wait_until(lambda: _visible(frame, "表设计子页"), 10, "返回设计工作区")

@@ -7,6 +7,7 @@
 """
 import pytest
 
+import adapter as A
 import ops
 from ops import expect, step
 
@@ -14,7 +15,7 @@ pytestmark = pytest.mark.sql
 
 
 def test_sqlite_connection_open(app_connected):
-    """打开后：对象树出现该连接行且徽标为「已连接」；状态栏摘要不再是未连接。
+    """打开后：对象树出现该连接行且徽标为「已连接」；全局状态栏不重复连接信息。
 
     注册表组件: object_tree.tree.row.conn, status_bar。
     """
@@ -25,6 +26,6 @@ def test_sqlite_connection_open(app_connected):
         texts = ops.tree_row_texts(row)
         expect(any("已连接" in t for t in texts), "连接行徽标为「已连接」", texts)
     with step("status_bar"):
-        lines = ops.status_text(frame)
-        expect(all("未连接" not in l or "浏览会话" not in l for l in lines),
-               "状态栏摘要不再显示「未连接」", lines)
+        status = A.find_one(frame, role_in=("grouping",), name="全局状态栏")
+        A.find_one(status, role_in=("button",), name="MCP · 已禁用")
+        expect(not ops.sql_summary(frame), "Objects 无 SQL 摘要")

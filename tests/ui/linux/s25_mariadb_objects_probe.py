@@ -4,7 +4,7 @@ import json
 import adapter as A
 import ops
 from test_10_layout import pressed, resize
-from test_14_inspector_no_cache import _clipboard_text, _inspector, _pane_button
+from test_14_inspector_no_cache import _clipboard_text, _expand_group, _inspector
 from test_15_refresh_regressions import _objects_grid, _objects_page
 
 
@@ -71,8 +71,8 @@ def test_mariadb_catalog_stored_object_commands(ui_instance, monkeypatch, reques
     with ops.step("table_inspector_uses_the_same_native_trigger_definition"):
         row = ops.find_row(frame, "s25_disposable", "表", timeout=15)
         A.mouse_click(A.find_one(row, role_in=("label",), name="s25_disposable"))
-        A.click(_pane_button(frame, "表信息"))
         panel = _inspector(frame)
+        _expand_group(panel, "触发器")
         A.click(A.find_one(panel, role_in=("button",), name="查看触发器 DDL", timeout=15))
         A.wait_until(lambda: any("SET NEW.id = NEW.id + 1" in A.text_value(text)
                                  for text in A.query(panel, role_in=("text",))),

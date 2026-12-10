@@ -140,7 +140,8 @@ def test_schema_preview_keyboard_and_long_sql(ui_instance, tier, theme):
 
 
 def test_create_plan_is_readonly_until_explicit_confirmation(ui_instance):
-    """table_design.workspace, table_design.plan, table_design.save: read-only preview and real identity."""
+    """table_design.workspace, table_design.plan, table_design.save, shell.window."""
+    from test_28_sql_workspace_layout import _paused_backend
     from test_43_design_chrome import _record
 
     inst = _start(ui_instance, "s29_designer_create", "--qa-tree-select-group", "tables",
@@ -202,7 +203,15 @@ def test_create_plan_is_readonly_until_explicit_confirmation(ui_instance):
         A.wait_until(lambda: "focused" in A.states(button(dialog, "取消")), 8, "取消获得默认焦点")
         A.press_keys("Tab")
         A.wait_until(lambda: "focused" in A.states(confirm), 8, "Tab 可到达显式确认按钮")
-        A.press_keys("space")
+        with _paused_backend(inst):
+            A.press_keys("space")
+            A.wait_until(lambda: "[db-rpc] ApplyPlan" in inst.log_text(), 8, "DDL 已派发并等待回执")
+            A.wait_dialog(inst.app, "正在保存")
+            A.window_action(frame, "window.close")
+            guard = A.wait_dialog(inst.app, "正在保存并刷新当前表结构。", timeout=8)
+            expect(inst.proc.poll() is None and read_schema(inst.db) == before,
+                   "结构回执未到时阻止退出")
+            A.click(button(guard, "知道了"))
         A.wait_until(lambda: _columns(inst.db, "s29_committed") == fields,
                      15, "独立 SQLite 连接读到已提交结构")
         expect(inst.log_text().count("[db-rpc] ApplyPlan") == 1, "明确确认只派发一次 ApplyPlan")

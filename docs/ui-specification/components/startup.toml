@@ -132,14 +132,14 @@ impl_notes = [
   "主区域落地就是固定 Objects 页的空态：标题「没有选中对象」，说明「从左侧选择一个连接开始：双击一条已保存的连接即可连接。」。页面本体（页签、三列表格、状态行）与这一档文案已由 objects_page 区登记（objects_page.tab / objects_page.empty），本区保证无普通标签时显示这一页。",
   "由 TabSet 建立单个固定 Objects 页，首次连接保留这一页。",
   "信息面板是同一套外壳：未选中对象时内容区留白；选中一条已保存的连接时按 inspector 区显示连接卡片，只是没有服务端版本 / 延迟两行（未连接时省略）。",
-  "启动态摘要不属于本区：状态栏把连接名「未连接」与「驱动 N · 浏览会话 M」拼成一行「未连接 · 驱动 0 · 浏览会话 0」，登记在 status_bar 区（status_bar.row2.session）；本区只把 N / M 的真实取值（驱动数照抄握手快照、浏览会话数为 0）交给它。",
-  "启动态没有表标签：中央操作行的行操作全部禁用并给原因「未连接：从左侧选择一个连接开始」，SQL 摘要写「尚未连接」——行 1 的结构与原因文案归 status_bar 区。",
+  "启动态没有表标签，全局状态栏显示常驻 MCP 访问状态。中央操作行继续禁用行操作，并说明「未连接：从左侧选择一个连接开始」。",
+  "共享连接档案加载失败时，导航可见则在导航提示，导航隐藏则用窗口提示说明失败。",
 ]
 
 [[component.interaction]]
 trigger = "load"
 precondition = "握手成功（Event::Connected）"
-result = "外壳落地：侧栏换成对象树（已保存连接全部「未连接」）、主区域放固定 Objects 页、信息面板按布局状态显隐，未选中对象时内容区留白、状态栏写「未连接」；连上数据库前不存在表标签"
+result = "外壳落地：侧栏换成对象树（已保存连接全部「未连接」）、主区域放固定 Objects 页、信息面板按布局状态显隐，未选中对象时内容区留白、全局状态栏仅显示 MCP 访问状态；连上数据库前不存在表标签"
 source = "src/ui.rs::show_startup_workspace"
 
 [[component.interaction]]
@@ -162,5 +162,5 @@ source = "src/shell.rs::Toolbar::update_buttons"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "2dd9c34bd949"
-evidence = "tests/ui/linux/results/run.TJeqNMo1/report.json：未连接时固定 Objects 及布局入口；test_18_unbound_query.py：未绑定草稿和首个数据库连接。"
+spec_hash = "b8b807e8e891"
+evidence = "test_01_startup.py、test_02_connection.py：启动态和首次连接后的常驻 MCP 与无 SQL 占位。"

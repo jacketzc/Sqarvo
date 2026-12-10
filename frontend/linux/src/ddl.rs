@@ -1,26 +1,10 @@
 //! DDL 面板（#86）：显示 `GetDdl` 的结果。
 //!
-//! v0.2.3.3 起表 / 视图 DDL 页只留正文：来源徽标、「复制」按钮、来源说明行与面板自己的标题
-//! 全部移除——它们夹在 `[DDL] / [表信息]` 切换和正文之间，而两个驱动都只交付数据库
-//! 原文，这几行只是噪音。安全底线保留：`exact = false`（客户端拼装）时仍显示一行
-//! 琥珀警示。拼装结果有信息损失（缺 CHECK 约束、缺索引……），用户必须知道，否则会
-//! 拿它去做迁移。
+//! Inspector 使用同一个只读 SQL 控件展示原文、复制及在独立窗口查看快照。
+//! `exact = false` 的警示保留在两个显示位置。
 //!
-//! # 状态
-//!
-//! Loading（spinner）/ Empty（DDL 为空）/ Error（对象不存在、后端不可用）/
-//! 不支持（`capability.unsupported` 与 `metadata.object_kind_unsupported` 分开）/
-//! Ready。正文可选中（Ctrl+C 就是复制入口），**不折行**：DDL 是代码，在 280 宽的面板
-//! 里按词折行会把一条语句断成看起来像两条；宽语句横向滚动。
-//!
-//! 字号 / 字重与「表信息」页同一口径（`theme.rs` 的 `.sqarvo-panel-text`，
-//! `layout::FONT_PANEL` = 13px / Medium）：两页文字必须看起来是一套东西；12px 会裁
-//! CJK 笔画，等宽字在 1x 屏幕上又更细更小，所以不用等宽。横向滚动保留——DDL 是代码，
-//! 窄面板里按词折行会把一条语句断成两条。
-//!
-//! **无缓存**：每次 `show_for` 都发一次 `GetDdl`；过期的成功 / 错误响应在碰任何控件
-//! 之前被丢弃（见 [`LoadEpoch`]）。面板不保存历史对象的正文，也不替信息面板写任何
-//! 跨访问结果。
+//! 正文只读、可选中及复制，保留原文与横纵滚动。加载、空响应、错误及不支持分别显示。
+//! 每次 `show_for` 发起新的读取，旧响应在更新控件前校验代次。
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -28,10 +12,22 @@ use std::rc::Rc;
 use adw::prelude::*;
 
 use crate::backend::metadata::{DdlView, MetadataError, MetadataHub, NodeView, kind_label};
+use crate::inspector::icon_button;
 use crate::l10n;
 use crate::layout::{Gap, gap};
 use crate::proto::services::v1::ObjectRef;
 use crate::sql_editor::SqlEditor;
+
+fn inspector_editor() -> SqlEditor {
+    let editor = SqlEditor::new_ddl_panel();
+    let view = editor.view();
+    view.set_monospace(true);
+    view.remove_css_class("sqarvo-panel-text");
+    view.add_css_class("sqarvo-inspector-ddl-text");
+    view.set_left_margin(gap(Gap::Md));
+    view.set_right_margin(gap(Gap::Md));
+    editor
+}
 
 /// 按对象的会话找元数据通道（多连接下 DDL 走对象**自己**那条浏览会话）。
 pub type HubResolver = Rc<dyn Fn(&ObjectRef) -> Option<Rc<MetadataHub>>>;
@@ -180,7 +176,9 @@ pub struct DdlPanel {
     epoch: Rc<LoadEpoch>,
     /// 本面板最近一次加载的令牌。
     token: Cell<Option<LoadToken>>,
-    trigger_actions: Option<TriggerDdlActions>,
+    actions: Option<DdlActions>,
+    identity: RefCell<String>,
+    original: RefCell<Option<Rc<str>>>,
 }
 
 /// A retired metadata route settles a dialog that was still waiting for its reply.
@@ -204,35 +202,54 @@ impl Drop for GuardedLoad {
     }
 }
 
-struct TriggerDdlActions {
+enum Mode {
+    Plain,
+    Inspector,
+    Trigger,
+}
+
+struct DdlActions {
+    heading: gtk::Label,
     copy: gtk::Button,
-    retry: gtk::Button,
+    copy_tooltip: &'static str,
+    retry: Option<gtk::Button>,
+    enlarge: gtk::Button,
 }
 
 impl DdlPanel {
     /// 构建面板（与信息面板共用一份加载周期计数器）。
     pub fn new(epoch: Rc<LoadEpoch>) -> Rc<Self> {
-        Self::build(epoch, false)
+        Self::build(epoch, Mode::Plain)
+    }
+
+    pub(crate) fn for_inspector(epoch: Rc<LoadEpoch>) -> Rc<Self> {
+        Self::build(epoch, Mode::Inspector)
     }
 
     /// Table Info's trigger viewer has its own request lifetime and can copy raw DDL.
     pub fn for_trigger() -> Rc<Self> {
-        Self::build(Rc::new(LoadEpoch::default()), true)
+        Self::build(Rc::new(LoadEpoch::default()), Mode::Trigger)
     }
 
-    fn build(epoch: Rc<LoadEpoch>, trigger: bool) -> Rc<Self> {
+    fn build(epoch: Rc<LoadEpoch>, mode: Mode) -> Rc<Self> {
+        let plain = matches!(mode, Mode::Plain);
         let warning = gtk::Label::new(None);
         warning.set_xalign(0.0);
         warning.set_wrap(true);
         warning.set_visible(false);
-        warning.set_margin_top(gap(Gap::Sm));
-        warning.set_margin_bottom(gap(Gap::Xxs));
-        warning.set_margin_start(gap(Gap::None));
-        warning.set_margin_end(gap(Gap::Lg));
-        warning.add_css_class("caption");
+        if plain {
+            warning.set_margin_top(gap(Gap::Sm));
+            warning.set_margin_bottom(gap(Gap::Xxs));
+            warning.set_margin_end(gap(Gap::Lg));
+            warning.add_css_class("caption");
+        }
         warning.add_css_class("sqarvo-ddl-synth");
 
-        let editor = SqlEditor::new_ddl_panel();
+        let editor = if plain {
+            SqlEditor::new_ddl_panel()
+        } else {
+            inspector_editor()
+        };
 
         let spinner = gtk::Spinner::new();
         spinner.set_visible(false);
@@ -249,15 +266,45 @@ impl DdlPanel {
         stack.add_named(&state_page, Some("state"));
         stack.set_visible_child_name("state");
 
-        let root = gtk::Box::new(gtk::Orientation::Vertical, gap(Gap::None));
-        let trigger_actions = trigger.then(|| {
-            let copy = gtk::Button::with_label(l10n::t("inspector.copy_trigger_ddl"));
-            copy.set_sensitive(false);
-            let retry = gtk::Button::with_label(l10n::t("inspector.retry_trigger_ddl"));
-            retry.set_visible(false);
-            root.append(&copy);
-            root.append(&retry);
-            TriggerDdlActions { copy, retry }
+        let root = gtk::Box::new(
+            gtk::Orientation::Vertical,
+            gap(if plain { Gap::None } else { Gap::Sm }),
+        );
+        let actions = (!plain).then(|| {
+            let trigger = matches!(mode, Mode::Trigger);
+            let copy_key = if trigger {
+                "inspector.copy_trigger_ddl"
+            } else {
+                "inspector.copy_ddl"
+            };
+            let copy = icon_button("edit-copy-symbolic", copy_key);
+            let enlarge = icon_button("view-fullscreen-symbolic", "inspector.enlarge_ddl");
+            let heading = gtk::Label::new(Some(l10n::t("inspector.toggle_ddl")));
+            heading.set_xalign(0.0);
+            heading.set_hexpand(true);
+            heading.set_ellipsize(gtk::pango::EllipsizeMode::End);
+            heading.add_css_class("sqarvo-inspector-section-title");
+            let toolbar = gtk::Box::new(gtk::Orientation::Horizontal, gap(Gap::Xs));
+            toolbar.add_css_class("sqarvo-inspector-toolbar");
+            toolbar.append(&heading);
+            toolbar.append(&copy);
+            toolbar.append(&enlarge);
+            root.append(&toolbar);
+            let retry = trigger.then(|| {
+                let retry = gtk::Button::with_label(l10n::t("inspector.retry_trigger_ddl"));
+                retry.add_css_class("sqarvo-inspector-command");
+                retry.set_halign(gtk::Align::Start);
+                retry.set_visible(false);
+                root.append(&retry);
+                retry
+            });
+            DdlActions {
+                heading,
+                copy,
+                copy_tooltip: l10n::t(copy_key),
+                retry,
+                enlarge,
+            }
         });
         root.append(&warning);
         root.append(&stack);
@@ -275,42 +322,35 @@ impl DdlPanel {
             visible: Cell::new(false),
             epoch,
             token: Cell::new(None),
-            trigger_actions,
+            actions,
+            identity: RefCell::new(String::new()),
+            original: RefCell::new(None),
         });
 
-        if let Some(actions) = &panel.trigger_actions {
+        panel.update_actions(DdlState::Idle);
+        if let Some(actions) = &panel.actions {
             let weak = Rc::downgrade(&panel);
             actions.copy.connect_clicked(move |button| {
-                let Some(panel) = weak.upgrade() else { return };
-                if panel.state.get() == DdlState::Ready
-                    && panel
-                        .token
-                        .get()
-                        .is_some_and(|token| panel.epoch.is_current(token))
-                    && panel
-                        .current
-                        .borrow()
-                        .as_ref()
-                        .is_some_and(|node| panel.hub(node).is_some())
+                if let Some(panel) = weak.upgrade()
+                    && let Some((_, sql, _)) = panel.snapshot()
                 {
-                    let buffer = panel.buffer();
-                    button.clipboard().set_text(&buffer.text(
-                        &buffer.start_iter(),
-                        &buffer.end_iter(),
-                        false,
-                    ));
+                    button.clipboard().set_text(&sql);
                 }
             });
             let weak = Rc::downgrade(&panel);
-            actions.retry.connect_clicked(move |_| {
-                let Some(panel) = weak.upgrade() else { return };
-                let current = panel.current.borrow().clone();
-                if panel.state.get() == DdlState::Error
-                    && let Some(node) = current
-                {
-                    panel.show_trigger(node);
+            actions.enlarge.connect_clicked(move |_| {
+                if let Some(panel) = weak.upgrade() {
+                    panel.open_snapshot();
                 }
             });
+            if let Some(retry) = &actions.retry {
+                let weak = Rc::downgrade(&panel);
+                retry.connect_clicked(move |_| {
+                    if let Some(panel) = weak.upgrade() {
+                        panel.reload_trigger();
+                    }
+                });
+            }
         }
         install_css();
         panel
@@ -338,6 +378,24 @@ impl DdlPanel {
         self.show_for(node, self.epoch.begin());
     }
 
+    pub(crate) fn set_identity(&self, identity: String) {
+        self.identity.replace(identity);
+    }
+
+    pub(crate) fn current_reference(&self) -> Option<ObjectRef> {
+        self.current
+            .borrow()
+            .as_ref()
+            .map(|node| node.reference.clone())
+    }
+
+    pub(crate) fn reload_trigger(self: &Rc<Self>) {
+        let node = self.current.borrow().clone();
+        if let Some(node) = node {
+            self.show_trigger(node);
+        }
+    }
+
     fn hub(&self, node: &NodeView) -> Option<Rc<MetadataHub>> {
         self.hub_of
             .borrow()
@@ -361,6 +419,7 @@ impl DdlPanel {
     ) {
         self.warning.set_visible(false);
         self.warning.set_text("");
+        self.original.take();
         self.editor.set_sql("");
         self.current.replace(Some(node.clone()));
         self.token.replace(Some(token));
@@ -403,6 +462,7 @@ impl DdlPanel {
     pub fn clear(&self) {
         self.token.set(None);
         self.current.replace(None);
+        self.original.take();
         self.editor.set_sql("");
         self.warning.set_text("");
         self.warning.set_visible(false);
@@ -412,7 +472,7 @@ impl DdlPanel {
         self.state_page.set_description(None);
         self.spinner.set_visible(false);
         self.spinner.stop();
-        self.update_trigger_actions(DdlState::Idle);
+        self.update_actions(DdlState::Idle);
     }
 
     fn finish(
@@ -425,7 +485,7 @@ impl DdlPanel {
         // 有效性校验必须先于任何控件写入：迟到响应（含错误响应）不能污染当前面板。
         if !self.epoch.accepts(token, self.token.get())
             || self.current.borrow().as_ref() != Some(node)
-            || (self.trigger_actions.is_some() && self.hub(node).is_none())
+            || (self.actions.is_some() && self.hub(node).is_none())
         {
             eprintln!(
                 "[ddl] 丢弃过期响应（Token={:?}）：{}{}",
@@ -475,9 +535,17 @@ impl DdlPanel {
                         self.warning.set_visible(false);
                     }
                 }
+                if let Some(actions) = &self.actions {
+                    actions.heading.set_text(l10n::t(if view.exact {
+                        "table_design.native_definition"
+                    } else {
+                        "inspector.toggle_ddl"
+                    }));
+                    self.original.replace(Some(Rc::from(view.ddl.as_str())));
+                }
                 self.stack.set_visible_child_name("text");
                 self.state.set(DdlState::Ready);
-                self.update_trigger_actions(DdlState::Ready);
+                self.update_actions(DdlState::Ready);
                 eprintln!(
                     "[ddl] t=+{}ms DDL {object}：{} 行，exact={}，source_detail={}",
                     crate::qa::elapsed_ms(),
@@ -514,7 +582,7 @@ impl DdlPanel {
 
     fn set_state(&self, state: DdlState, title: &str, description: &str) {
         self.state.set(state);
-        self.update_trigger_actions(state);
+        self.update_actions(state);
         self.state_page.set_title(title);
         self.state_page.set_description(Some(description));
         self.spinner.set_visible(state == DdlState::Loading);
@@ -526,11 +594,93 @@ impl DdlPanel {
         self.stack.set_visible_child_name("state");
     }
 
-    fn update_trigger_actions(&self, state: DdlState) {
-        if let Some(actions) = &self.trigger_actions {
-            actions.copy.set_sensitive(state == DdlState::Ready);
-            actions.retry.set_visible(state == DdlState::Error);
+    fn update_actions(&self, state: DdlState) {
+        if let Some(actions) = &self.actions {
+            let ready = state == DdlState::Ready;
+            actions.copy.set_sensitive(ready);
+            actions.enlarge.set_sensitive(ready);
+            if ready {
+                actions.copy.set_tooltip_text(Some(actions.copy_tooltip));
+                actions
+                    .enlarge
+                    .set_tooltip_text(Some(l10n::t("inspector.enlarge_ddl")));
+            } else {
+                let unavailable = l10n::t("inspector.ddl_unavailable");
+                actions.heading.set_text(l10n::t("inspector.toggle_ddl"));
+                actions.copy.set_tooltip_text(Some(unavailable));
+                actions.enlarge.set_tooltip_text(Some(unavailable));
+            }
+            if let Some(retry) = &actions.retry {
+                retry.set_visible(state == DdlState::Error);
+            }
         }
+    }
+
+    fn snapshot(&self) -> Option<(String, Rc<str>, String)> {
+        if self.state.get() != DdlState::Ready
+            || !self
+                .token
+                .get()
+                .is_some_and(|token| self.epoch.is_current(token))
+        {
+            return None;
+        }
+        let node = self.current.borrow();
+        let node = node.as_ref()?;
+        self.hub(node)?;
+        let identity = self.identity.borrow();
+        let identity = if identity.is_empty() {
+            node.path_label()
+        } else {
+            identity.clone()
+        };
+        let sql = self.original.borrow().clone()?;
+        Some((identity, sql, self.warning.text().to_string()))
+    }
+
+    fn open_snapshot(&self) {
+        let Some((identity, sql, warning)) = self.snapshot() else {
+            return;
+        };
+        let Some(parent) = self.root.root().and_downcast::<gtk::Window>() else {
+            return;
+        };
+        let metrics = crate::layout::metrics();
+        let title = l10n::t("inspector.ddl_snapshot");
+        let window = adw::Window::builder()
+            .title(title)
+            .transient_for(&parent)
+            .destroy_with_parent(true)
+            .default_width(metrics.workspace_target_width.min(parent.width()))
+            .default_height(metrics.workspace_target_height.min(parent.height()))
+            .build();
+        let header = adw::HeaderBar::new();
+        let heading = adw::WindowTitle::new(title, &identity);
+        heading.set_tooltip_text(Some(&identity));
+        header.set_title_widget(Some(&heading));
+        let copy = gtk::Button::with_label(l10n::t("inspector.copy_ddl"));
+        header.pack_start(&copy);
+
+        let editor = inspector_editor();
+        editor.set_sql(&sql);
+        copy.connect_clicked(move |button| button.clipboard().set_text(&sql));
+
+        let body = gtk::Box::new(gtk::Orientation::Vertical, gap(Gap::Xs));
+        if !warning.is_empty() {
+            let label = gtk::Label::new(Some(&warning));
+            label.set_xalign(0.0);
+            label.set_wrap(true);
+            label.set_margin_start(gap(Gap::Md));
+            label.set_margin_end(gap(Gap::Md));
+            label.add_css_class("sqarvo-ddl-synth");
+            body.append(&label);
+        }
+        body.append(editor.widget());
+        let content = adw::ToolbarView::new();
+        content.add_top_bar(&header);
+        content.set_content(Some(&body));
+        window.set_content(Some(&content));
+        window.present();
     }
 
     fn buffer(&self) -> gtk::TextBuffer {

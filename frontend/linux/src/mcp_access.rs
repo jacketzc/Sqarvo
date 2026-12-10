@@ -5,6 +5,7 @@ use std::rc::{Rc, Weak};
 use std::time::Duration;
 
 use adw::prelude::*;
+use directories::ProjectDirs;
 use gtk::{gio, glib};
 
 use crate::backend::mcp_access::{Policy, PolicyReply, PolicyRequest};
@@ -41,7 +42,7 @@ impl Toggle {
 pub struct McpAccess {
     window: glib::WeakRef<adw::ApplicationWindow>,
     worker: RefCell<Weak<WorkerHandle>>,
-    indicator: glib::WeakRef<gtk::Label>,
+    indicator: glib::WeakRef<gtk::Button>,
     panel_indicator: glib::WeakRef<gtk::Label>,
     panel_access: glib::WeakRef<gtk::Switch>,
     panel_read_only: glib::WeakRef<gtk::Switch>,
@@ -51,6 +52,8 @@ pub struct McpAccess {
     read_only: gio::SimpleAction,
     policy: Cell<Option<Policy>>,
     busy: Cell<bool>,
+    policy_monitor: RefCell<Option<gio::FileMonitor>>,
+    refresh_pending: Cell<bool>,
     generation: Cell<u64>,
     failure: Cell<Option<&'static str>>,
     qa_response: Cell<Option<&'static str>>,
@@ -72,6 +75,8 @@ impl McpAccess {
             read_only: gio::SimpleAction::new_stateful(READ_ONLY, None, &true.to_variant()),
             policy: Cell::new(None),
             busy: Cell::new(false),
+            policy_monitor: RefCell::new(None),
+            refresh_pending: Cell::new(false),
             generation: Cell::new(0),
             failure: Cell::new(None),
             qa_response: Cell::new(None),
@@ -99,8 +104,8 @@ impl McpAccess {
         self.worker.borrow().upgrade()
     }
 
-    pub fn attach_indicator(&self, label: &gtk::Label) {
-        self.indicator.set(Some(label));
+    pub fn attach_indicator(&self, button: &gtk::Button) {
+        self.indicator.set(Some(button));
         self.render();
     }
 
@@ -131,12 +136,17 @@ impl McpAccess {
 
     pub fn connect(self: &Rc<Self>, worker: &Rc<WorkerHandle>) {
         self.worker.replace(Rc::downgrade(worker));
+        self.watch_policy_changes();
         self.refresh();
     }
 
     pub fn disconnect(&self) {
         self.generation.set(self.generation.get().wrapping_add(1));
         self.worker.replace(Weak::new());
+        if let Some(monitor) = self.policy_monitor.take() {
+            monitor.cancel();
+        }
+        self.refresh_pending.set(false);
         self.policy.set(None);
         self.busy.set(false);
         self.failure.set(None);
@@ -144,6 +154,40 @@ impl McpAccess {
             dialog.force_close();
         }
         self.render();
+    }
+
+    /// The companion and CLI replace this file atomically. Observe its directory
+    /// so the subscription survives renames; the notification only invalidates
+    /// the last gRPC read, and GTK never parses or trusts the file contents.
+    fn watch_policy_changes(self: &Rc<Self>) {
+        let Some(paths) = ProjectDirs::from("io", "sqarvo", "Sqarvo") else {
+            return;
+        };
+        let dir = gio::File::for_path(paths.config_dir());
+        let target = dir.child("connections.json");
+        let Ok(monitor) =
+            dir.monitor_directory(gio::FileMonitorFlags::WATCH_MOVES, gio::Cancellable::NONE)
+        else {
+            eprintln!("[mcp] 无法订阅共享档案变更");
+            return;
+        };
+        let weak = Rc::downgrade(self);
+        let generation = self.generation.get();
+        monitor.connect_changed(move |_, path, other, _| {
+            if (path.equal(&target) || other.is_some_and(|path| path.equal(&target)))
+                && let Some(controller) = weak.upgrade()
+                && controller.generation.get() == generation
+            {
+                if controller.busy.get() {
+                    controller.refresh_pending.set(true);
+                } else {
+                    controller.refresh();
+                }
+            }
+        });
+        if let Some(previous) = self.policy_monitor.replace(Some(monitor)) {
+            previous.cancel();
+        }
     }
 
     pub fn refresh(self: &Rc<Self>) {
@@ -199,13 +243,22 @@ impl McpAccess {
         self.generation.get()
     }
 
-    fn finish(&self, generation: u64, policy: Option<Policy>, error: &'static str) -> bool {
+    fn finish(
+        self: &Rc<Self>,
+        generation: u64,
+        policy: Option<Policy>,
+        error: &'static str,
+    ) -> bool {
         if generation != self.generation.get() {
             return false;
         }
         self.policy.set(policy);
         self.failure.set(policy.is_none().then_some(error));
         self.busy.set(false);
+        if self.refresh_pending.replace(false) {
+            self.refresh();
+            return false;
+        }
         self.render();
         true
     }
@@ -339,12 +392,8 @@ impl McpAccess {
             }
             _ => message,
         };
-        for indicator in [&self.indicator, &self.panel_indicator]
-            .into_iter()
-            .filter_map(glib::WeakRef::upgrade)
-        {
-            let main_indicator = self.indicator.upgrade().as_ref() == Some(&indicator);
-            let message = if !main_indicator && key == "workspace.mcp_access.status_write_warning" {
+        if let Some(indicator) = self.panel_indicator.upgrade() {
+            let message = if key == "workspace.mcp_access.status_write_warning" {
                 l10n::t("workspace.mcp.policy_writable")
             } else {
                 message
@@ -352,10 +401,23 @@ impl McpAccess {
             indicator.set_text(message);
             indicator.set_tooltip_text(Some(detail));
             indicator.update_property(&[gtk::accessible::Property::Label(message)]);
-            if key == "workspace.mcp_access.status_write_warning" && main_indicator {
-                indicator.add_css_class("warning");
+        }
+        if let Some(button) = self.indicator.upgrade() {
+            let status = l10n::t(indicator_key(policy.filter(|_| !self.busy.get())));
+            button.set_label(status);
+            let description = l10n::tf(
+                "status_bar.mcp_management_tip",
+                &[("policy", detail.to_owned())],
+            );
+            button.set_tooltip_text(Some(&description));
+            button.update_property(&[
+                gtk::accessible::Property::Label(status),
+                gtk::accessible::Property::Description(&description),
+            ]);
+            if key == "workspace.mcp_access.status_write_warning" {
+                button.add_css_class("warning");
             } else {
-                indicator.remove_css_class("warning");
+                button.remove_css_class("warning");
             }
         }
     }
@@ -399,21 +461,30 @@ impl McpAccess {
 
         if let Some(expected) = qa::mcp_indicator() {
             let key = match expected {
-                qa::McpIndicator::Disabled => "workspace.mcp_access.status_disabled",
-                qa::McpIndicator::ReadOnly => "workspace.mcp_access.status_read_only",
-                qa::McpIndicator::Writable => "workspace.mcp_access.status_write_warning",
-                qa::McpIndicator::Unavailable => "workspace.mcp_access.status_unavailable",
+                qa::McpIndicator::Disabled => "status_bar.mcp_disabled",
+                qa::McpIndicator::ReadOnly => "status_bar.mcp_read_only",
+                qa::McpIndicator::Writable => "status_bar.mcp_writable",
+                qa::McpIndicator::Unavailable => "status_bar.mcp_unavailable",
             };
             qa_check(
-                self.indicator.upgrade().is_some_and(|label| {
+                self.indicator.upgrade().is_some_and(|button| {
                     let text = l10n::t(key);
-                    label.is_visible()
-                        && label.text().as_str() == text
-                        && accessible_name_is(&label, text)
+                    button.is_visible()
+                        && button.label().as_deref() == Some(text)
+                        && accessible_name_is(&button, text)
                 }),
                 "MCP 状态指示文本与可访问名称",
             );
         }
+    }
+}
+
+fn indicator_key(policy: Option<Policy>) -> &'static str {
+    match policy {
+        Some(policy) if !policy.enabled => "status_bar.mcp_disabled",
+        Some(policy) if policy.read_only => "status_bar.mcp_read_only",
+        Some(_) => "status_bar.mcp_writable",
+        None => "status_bar.mcp_unavailable",
     }
 }
 
@@ -426,14 +497,14 @@ fn qa_check(success: bool, observation: &str) {
     }
 }
 
-fn accessible_name_is(label: &gtk::Label, expected: &str) -> bool {
+fn accessible_name_is(button: &gtk::Button, expected: &str) -> bool {
     use glib::translate::ToGlibPtr;
 
     let Ok(text) = std::ffi::CString::new(expected) else {
         return false;
     };
-    let accessible = label.upcast_ref::<gtk::Accessible>();
-    // SAFETY: GTK 的测试 API 针对 Label 属性读取单个 NUL 结尾的字符串参数。
+    let accessible = button.upcast_ref::<gtk::Accessible>();
+    // SAFETY: GTK 的测试 API 针对 accessible Label 属性读取单个 NUL 结尾的字符串参数。
     // GTK 主线程上调用，accessible 与 text 均在调用期间有效，非空结果归调用方释放。
     unsafe {
         let mismatch = gtk::ffi::gtk_test_accessible_check_property(
@@ -447,5 +518,33 @@ fn accessible_name_is(label: &gtk::Label, expected: &str) -> bool {
             glib::ffi::g_free(mismatch.cast());
             false
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn status_uses_only_confirmed_mcp_permissions() {
+        let disabled = Policy {
+            enabled: false,
+            read_only: false,
+            revision: 1,
+        };
+        let read_only = Policy {
+            enabled: true,
+            read_only: true,
+            revision: 2,
+        };
+        let writable = Policy {
+            read_only: false,
+            revision: 3,
+            ..read_only
+        };
+        assert_eq!(indicator_key(None), "status_bar.mcp_unavailable");
+        assert_eq!(indicator_key(Some(disabled)), "status_bar.mcp_disabled");
+        assert_eq!(indicator_key(Some(read_only)), "status_bar.mcp_read_only");
+        assert_eq!(indicator_key(Some(writable)), "status_bar.mcp_writable");
     }
 }

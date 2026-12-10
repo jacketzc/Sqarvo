@@ -65,26 +65,26 @@ display_name = "MCP 访问状态"
 kind = "control"
 status = "active"
 style.slot = "status_bar.row2"
-native_control = "gtk:GtkLabel / winui:— / swift:—"
-a11y.name = "根据策略读取结果显示的状态文本"
-a11y.tab = "状态文本不进入 Tab 顺序"
+native_control = "gtk:GtkButton"
+a11y.name = "MCP · 已禁用 / MCP · 只读 / MCP · 读写 / MCP · 不可用"
+a11y.tab = "位于全局状态栏可用的 SQL 摘要之后"
 
 [[component.interaction]]
 trigger = "load"
 precondition = "启动态或已连接工作区"
-result = "常驻显示访问关闭、仅允许读取或只读已关闭，并反映加载、策略错误和断开状态。只读关闭时明确提示已授权的 Agent 可执行受控写入。"
-source = "src/shell.rs:1271、src/mcp_access.rs:271"
+result = "使用服务确认的全局数据库访问策略显示四种权限文字。共享档案的原生变更通知触发服务策略读回。策略未能确认时显示不可用。HTTP 服务状态独立于访问策略。"
+source = "src/shell/status_bar.rs、src/mcp_access.rs::indicator_key"
 
 [[component.interaction]]
 trigger = "click"
-precondition = "GTK 窗口已连接后端，用户打开主菜单"
-result = "从 gRPC 重新读取访问和只读策略，更新菜单及状态；反映外部 CLI 已提交的变更。"
-source = "src/ui.rs:338、src/mcp_access.rs:123"
+precondition = "全局状态栏可用"
+result = "打开现有 MCP 管理并查询策略。访问权限修改仍走管理页或主菜单及既有风险确认。"
+source = "src/mcp_management.rs::install"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "5c1cd658371c"
-evidence = "tests/ui/linux/test_06_mcp_access.py 验证状态的可访问名称，以及 CLI 开关变更后打开主菜单刷新状态。"
+spec_hash = "19e709d909ab"
+evidence = "test_06_mcp_access.py：权限四态、确认及取消、HTTP 停止时的权限语义、CLI 修改后自动读回，以及进入管理时策略与 revision 保持不变。"
 
 [[component]]
 id = "workspace.mcp_management"
@@ -123,6 +123,10 @@ status = "active"
 native_control = "gtk:AdwActionRow + GtkEntry + GtkButton + GtkLabel / winui:— / swift:—"
 a11y.name = "HTTP 端口 / 复制 MCP 地址 / 保存端口 / 启动 HTTP 服务 / 停止 HTTP 服务"
 a11y.tab = "管理页第一组，端口和地址复制同一设置行"
+style.metrics = ["gap_sm", "gap_xxl"]
+impl_notes = [
+  "状态与回环地址使用同一原生设置行的标题和副标题。服务状态、端口图标与行内控件使用原生设置行对齐。",
+]
 
 [[component.interaction]]
 trigger = "click"
@@ -132,7 +136,7 @@ source = "frontend/linux/src/mcp_management.rs"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "64df220c1a43"
+spec_hash = "8a5edb6da582"
 evidence = "AT-SPI test_06_mcp_access.py 验证端口冲突；test_07_mcp_http.py 验证端口保存、启停和停服时禁用地址复制。"
 
 [[component]]

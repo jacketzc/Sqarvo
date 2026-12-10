@@ -61,7 +61,7 @@ def test_filter_sort_publish_only_success_and_retry(ui_instance):
     """data_page.toolbar.filter, data_page.toolbar.sort, data_page.filter_panel,
     data_page.filter_panel.condition_composer, data_page.filter_panel.condition_row,
     data_page.sort_panel, data_page.filter_panel.sort_composer, data_page.filter_panel.sort_row,
-    data_page.grid.header: native actions, combined requests and a real database refusal.
+    data_page.grid.header, status_bar.row2.sql. G17.05/G17.15.
     """
     inst = ui_instance("topbrowse")
     with closing(sqlite3.connect(inst.db)) as db:
@@ -100,6 +100,10 @@ def test_filter_sort_publish_only_success_and_retry(ui_instance):
                          and not any("one" in row for row in ops.data_rows(frame)),
                          15, "筛选后的真实 SQLite 数据")
             A.wait_until(lambda: "已应用 1 条条件" in ops.labels(frame), 8, "成功后更新已应用摘要")
+            filtered = A.wait_until(
+                lambda: next((sql for sql in ops.sql_summary(frame) if "WHERE" in sql), None),
+                8, "状态栏摘要包含已读取数据的筛选条件")
+            expect("ORDER BY" not in filtered, "未应用排序无摘要")
 
         with step("failed_sort_keeps_applied_filter_and_unlocks_retry"):
             close_panel(frame)
@@ -110,6 +114,7 @@ def test_filter_sort_publish_only_success_and_retry(ui_instance):
                 A.click(button(frame, "应用"))
                 A.wait_until(lambda: "浏览失败" in inst.log_text(), 20, "真实锁冲突的浏览失败")
                 expect(any("two" in row for row in ops.data_rows(frame)), "失败后保留旧结果")
+                expect(ops.sql_summary(frame) == [filtered], "失败排序保留旧数据对应的取数摘要")
             finally:
                 db.rollback()
             A.wait_until(lambda: "sensitive" in A.states(button(frame, "应用")),
@@ -125,6 +130,9 @@ def test_filter_sort_publish_only_success_and_retry(ui_instance):
             A.wait_until(lambda: requests(inst) == 3
                          and "排序键 1 个，筛选 1 条" in inst.log_text(),
                          15, "重试仍携带原已生效筛选")
+            A.wait_until(
+                lambda: any("WHERE" in sql and "ORDER BY" in sql for sql in ops.sql_summary(frame)),
+                8, "成功重试后摘要才同时包含筛选和排序")
 
 
 def test_columns_search_bulk_visibility_is_local(ui_instance):

@@ -1058,14 +1058,6 @@ impl SqlPage {
         }
     }
 
-    pub(crate) fn cancel_status(&self) -> Option<&'static str> {
-        match self.state.get() {
-            PageState::Cancelling => Some(l10n::t("tabs.query_state_cancelling")),
-            PageState::CancelUnconfirmed => Some(l10n::t("tabs.query_state_cancel_unconfirmed")),
-            _ => None,
-        }
-    }
-
     /// QA 观测：已加载行数（与界面显示同一份计数）。
     pub fn qa_row_count(&self) -> u64 {
         self.results.row_count()

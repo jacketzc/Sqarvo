@@ -224,6 +224,11 @@ Objects 页的左右留白来自根容器的 `gap_xl`，工具栏、网格和统
 `gap_xs`、`radius_sm`、`tree_arrow_box`、
 `navigation_arrow_icon`、`status_dot_diameter`。箭头命中尺寸遵循 `min_target`。
 
+信息面板的对象名称使用 `font_inspector_identity` 与 `font_weight_title`，在各档均高于
+面板标题的字号层级。分组标题使用 `font_title` 与 `font_weight_title`，字段名称、类型与
+分组数量使用 `font_ui` 与 `font_weight_ui`。分组与字段行复用 `min_target`，尾部箭头共用
+`icon_box` 和 `gap_sm`，沿用冻结的符号图标原件。
+
 Objects 工具栏使用 `table_top_height`、`table_top_button`、`icon_box`、
 `query_toolbar_item_gap` 和 `query_toolbar_icon_text_gap`，按钮与下拉复用
 `table_tool_button_radius` 和 `table_tool_panel_radius`。

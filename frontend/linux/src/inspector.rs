@@ -1,33 +1,8 @@
-//! 信息面板（#119）：右侧按**当前选中对象种类**切换内容的检查器。
+//! 只读信息面板。活动标签、临时预览与字段下钻各自保有上下文。
 //!
-//! 结构来自 `docs/ui-specification/workspace-model.md` §5：面板宽度 280（可拖
-//! 240–520、可折叠），内容由选中种类决定：
-//!
-//! | 选中 | 内容 | 数据来源 |
-//! |---|---|---|
-//! | 连接 | 驱动、地址、默认库、用户、TLS、凭据引用、服务端版本、连接延迟、会话数 | `connections.json` + `ConnectOutcome` + `ListSessions` |
-//! | 库 / catalog | 名称 + 已展开结果的表 / 视图计数 | 树的已加载层（不主动全量扫描） |
-//! | 表 / 视图 | `[DDL]` / `[表信息]` 两页 | `GetDdl` / `GetColumns` / `GetPrimaryKey` / `ListNodes` |
-//! | 列 | 该列的完整属性 | `GetColumns`（父表的列清单） |
-//! | 索引 / 触发器 | 表信息分页、SQLite 触发器 DDL | `ListNodes` / `GetDdl` |
-//!
-//! 三条硬规则：
-//!
-//! 1. **拿不到的字段不出现**——不写 `—` / `N/A` / 空占位。字段为空串就是「没有这个
-//!    事实」，这一行整行不渲染（见本模块的单测）。
-//! 2. **DDL 与表信息是面板内切换**：不重建标签、不重发浏览请求；选择按标签生命周期
-//!    记忆（[`Inspector::show_object`] 的 `tab_id` 键）。切到哪一页就只查哪一页：
-//!    DDL 只发 `GetDdl`，表信息只发 `GetColumns` / `GetPrimaryKey` / `ListNodes`。
-//! 3. **钉住视图（改动确认单 #1）**：标签切换时面板内容跟着页面走——表数据标签钉住
-//!    该表的表视图（首进默认子页「表信息」），查询标签钉住它选择的库（无库则空态），
-//!    `Objects` 页跟随对象树选中。面板**不缓存元数据**：每次用户主动选中、切换子页、
-//!    重新进入或主动刷新都重新查库；数据库是唯一权威来源，面板不做实时同步，也不
-//!    为没有发生的访问预取。已展示的数据只是本次渲染的 UI 状态，不作为下次跳过
-//!    数据库查询的依据。
-//!
-//! 本模块的文案层（[`Fact`]、[`connection_facts`]、[`catalog_facts`]、
-//! [`primary_key_label`]、[`state_for_error`]）不创建 GTK 对象，可脱离显示服务器单测；
-//! GTK 部分只负责把这些文字贴到控件上。
+//! 显示层按目标与页面请求元数据。切换对象或会话会使旧请求失效，
+//! 隐藏时的目标变化延迟到再次显示。字段下钻复用当前信息页取得的列数据；
+//! 跨访问只记页面偏好，不保留历史元数据。
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -37,10 +12,10 @@ use adw::prelude::*;
 use gtk::{gio, glib};
 
 use crate::backend::metadata::{
-    MetadataError, MetadataHub, NodePage, NodeView, ddl_supported, kind_label,
+    MetadataError, MetadataHub, NodePage, NodeView, ddl_supported, kind_icon, kind_label,
 };
 use crate::backend::table::{TableColumn, TableEntry};
-use crate::column_info::{column_info_rows, default_label, nullable_label};
+use crate::column_info::{column_info_rows, column_info_sections, header_title};
 use crate::config::SavedConnection;
 use crate::ddl::{DdlPanel, LoadEpoch, LoadToken};
 use crate::l10n;
@@ -50,7 +25,20 @@ use crate::proto::services::v1::{ObjectKind, ObjectRef};
 /// DDL 面板的通道解析器（按对象自己的浏览会话找元数据通道）。
 pub type HubResolver =
     Rc<dyn Fn(&crate::proto::services::v1::ObjectRef) -> Option<Rc<MetadataHub>>>;
-type TriggerDdlSupport = Rc<dyn Fn(&str) -> bool>;
+type DdlSupport = Rc<dyn Fn(&ObjectRef) -> bool>;
+type ConnectionLabel = Rc<dyn Fn(&str) -> Option<String>>;
+type ObjectActions = Rc<
+    dyn Fn(
+        Option<&ObjectRef>,
+        Option<&str>,
+    ) -> (
+        Option<String>,
+        Option<crate::workspace_context::ActionTarget>,
+    ),
+>;
+type ReadConnection = Rc<dyn Fn(&str) -> Option<(SavedConnection, ConnectionLive)>>;
+type ReadCatalog = Rc<dyn Fn(&ObjectRef) -> crate::tree::GroupCounts>;
+type Reveal = Rc<dyn Fn(crate::workspace_context::ActionTarget)>;
 
 /// 面板内的两页：「DDL」与「表信息」。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -200,13 +188,8 @@ pub fn connection_facts(saved: &SavedConnection, live: &ConnectionLive) -> Vec<F
 /// 打开一个库不该顺带把整库对象扫一遍（§4 的懒加载契约）。某个分组还没展开过时
 /// 传 `None`——那一行不出现，而不是写 0。
 #[must_use]
-pub fn catalog_facts(
-    name: &str,
-    tables: Option<usize>,
-    views: Option<usize>,
-    complete: bool,
-) -> Vec<Fact> {
-    let mut facts = vec![Fact::new(l10n::t("inspector.fact_name"), name)];
+fn catalog_facts(tables: Option<usize>, views: Option<usize>, complete: bool) -> Vec<Fact> {
+    let mut facts = Vec::new();
     if let Some(tables) = tables {
         facts.push(Fact::new(
             l10n::t("inspector.label_tables_count"),
@@ -244,13 +227,12 @@ pub fn primary_key_label(columns: &[(u32, String)]) -> String {
         .join(" · ")
 }
 
-/// 列表类事实（索引 / 触发器）：空列表是「确实没有」，不是「不知道」。
-#[must_use]
-pub fn list_fact(label: &'static str, names: &[String], empty: &str) -> Fact {
+/// 列表内容复用分组名，只在实际读到空列表时显示空说明。
+fn list_text(names: &[String], empty: &str) -> String {
     if names.is_empty() {
-        Fact::new(label, empty.to_owned())
+        empty.to_owned()
     } else {
-        Fact::new(label, names.join(" · "))
+        names.join(" · ")
     }
 }
 
@@ -356,6 +338,25 @@ pub struct Inspector {
     root: gtk::Box,
     title: gtk::Label,
     subtitle: gtk::Label,
+    identity: gtk::Box,
+    identity_icon: gtk::Image,
+    identity_path: gtk::Label,
+    identity_full_path: RefCell<String>,
+    preview_hint: gtk::Label,
+    restore: gtk::Button,
+    field_back: gtk::Button,
+    field_status: gtk::Label,
+    field_detail: RefCell<Option<String>>,
+    field_epoch: LoadEpoch,
+    active_tab: RefCell<Option<String>>,
+    preview: Cell<bool>,
+    visible: Cell<bool>,
+    deferred: Cell<bool>,
+    ddl_supported_for: RefCell<Option<DdlSupport>>,
+    connection_label: RefCell<Option<ConnectionLabel>>,
+    read_connection: RefCell<Option<ReadConnection>>,
+    read_catalog: RefCell<Option<ReadCatalog>>,
+
     txn_hint: gtk::Label,
     switch_bar: gtk::Box,
     ddl_toggle: gtk::ToggleButton,
@@ -363,19 +364,21 @@ pub struct Inspector {
     info_more: gtk::MenuButton,
     stack: gtk::Stack,
     // 连接 / 库 / 列：三个「字段行」容器。
-    connection_rows: gtk::Box,
-    catalog_rows: gtk::Box,
-    column_rows: gtk::Box,
     // 表 / 视图：DDL 与表信息两页。
     table_stack: gtk::Stack,
     ddl: Rc<DdlPanel>,
-    info_facts: gtk::Box,
+    info_groups: TableGroups,
+    connection_groups: Vec<gtk::Expander>,
+    catalog_overview: gtk::Expander,
+    column_groups: Vec<gtk::Expander>,
+    info_pending: Cell<usize>,
+    info_failures: RefCell<Vec<String>>,
     info_status: gtk::Label,
     info_token: Cell<Option<LoadToken>>,
     child_controls: ChildControls,
     trigger_ddl: Rc<DdlPanel>,
     trigger_heading: gtk::Label,
-    trigger_ddl_supported: RefCell<Option<TriggerDdlSupport>>,
+
     // 其他仅 DDL 的对象预览。
     ddl_only: Rc<DdlPanel>,
     state_page: adw::StatusPage,
@@ -389,7 +392,7 @@ pub struct Inspector {
     /// 列节点的父表（主动刷新列页时要用它重发 `GetColumns`）。
     parent: RefCell<Option<NodeView>>,
     /// 表 / 视图页内选择的记忆（键：标签 ID，或 `tree` 表示还没有标签）。
-    pane_memory: RefCell<HashMap<String, TablePage>>,
+    pane_memory: RefCell<PaneMemory>,
     /// 当前页名（QA 断言用）。
     page: RefCell<String>,
     /// 当前表页的子页。
@@ -402,8 +405,38 @@ pub struct Inspector {
     column: RefCell<Option<TableColumn>>,
     /// 当前展示对象。
     object: RefCell<Option<NodeView>>,
-    /// 当前标签 ID（记忆键）。
-    tab_key: RefCell<String>,
+}
+
+#[derive(Default)]
+struct PaneMemory {
+    by_tab: HashMap<String, (ObjectRef, TablePage)>,
+}
+
+impl PaneMemory {
+    fn preferred(
+        &self,
+        tab: Option<&str>,
+        object: &ObjectRef,
+        preview: bool,
+        supports_ddl: bool,
+    ) -> TablePage {
+        if preview || !supports_ddl {
+            return TablePage::Info;
+        }
+        tab.and_then(|tab| self.by_tab.get(tab))
+            .filter(|(target, _)| target == object)
+            .map_or(TablePage::Info, |(_, pane)| *pane)
+    }
+
+    fn forget(&mut self, tab: &str) {
+        self.by_tab.remove(tab);
+    }
+
+    fn remember(&mut self, tab: Option<&str>, object: &ObjectRef, preview: bool, pane: TablePage) {
+        if !preview && let Some(tab) = tab {
+            self.by_tab.insert(tab.to_owned(), (object.clone(), pane));
+        }
+    }
 }
 
 /// 表信息页的数据（每一项 `None` = 还没拿到，不渲染）。
@@ -431,7 +464,10 @@ struct ChildPageError {
 }
 
 struct ChildControls {
-    section: gtk::Box,
+    index_names: gtk::Label,
+    trigger_section: gtk::Box,
+    trigger_empty: gtk::Label,
+    paging: gtk::Box,
     status: gtk::Label,
     more: gtk::Button,
     retry: gtk::Button,
@@ -442,16 +478,22 @@ struct ChildControls {
 
 impl ChildControls {
     fn new() -> Self {
-        let section = section(l10n::t("inspector.section_children"));
-        section.set_accessible_role(gtk::AccessibleRole::Group);
-        section.update_property(&[gtk::accessible::Property::Label(l10n::t(
-            "inspector.section_children",
-        ))]);
+        let index_names = gtk::Label::new(None);
+        index_names.set_xalign(0.0);
+        index_names.set_wrap(true);
+        index_names.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+        index_names.set_selectable(true);
+        let trigger_section = gtk::Box::new(gtk::Orientation::Vertical, gap(Gap::Xs));
+        let trigger_empty = gtk::Label::new(Some(l10n::t("inspector.value_no_triggers")));
+        trigger_empty.set_xalign(0.0);
+        trigger_empty.set_wrap(true);
+        trigger_empty.add_css_class("dim-label");
+        let paging = gtk::Box::new(gtk::Orientation::Vertical, gap(Gap::Xs));
+        paging.set_visible(false);
         let status = gtk::Label::new(None);
         status.set_xalign(0.0);
         status.set_wrap(true);
         status.add_css_class("dim-label");
-        status.add_css_class("sqarvo-panel-text");
         let more = gtk::Button::with_label(l10n::t("inspector.load_more_children"));
         let retry = gtk::Button::with_label(l10n::t("inspector.retry_children"));
         let trigger_rows = gio::ListStore::new::<glib::BoxedAnyObject>();
@@ -481,13 +523,17 @@ impl ChildControls {
         trigger_choices.set_factory(Some(&factory));
         trigger_choices.set_list_factory(Some(&factory));
         let view_trigger = gtk::Button::with_label(l10n::t("inspector.view_trigger_ddl"));
-        section.append(&status);
-        section.append(&more);
-        section.append(&retry);
-        section.append(&trigger_choices);
-        section.append(&view_trigger);
+        paging.append(&status);
+        paging.append(&more);
+        paging.append(&retry);
+        trigger_section.append(&trigger_empty);
+        trigger_section.append(&trigger_choices);
+        trigger_section.append(&view_trigger);
         Self {
-            section,
+            index_names,
+            trigger_section,
+            trigger_empty,
+            paging,
             status,
             more,
             retry,
@@ -532,100 +578,113 @@ fn requests_for(pane: TablePage) -> &'static [MetadataRequest] {
     }
 }
 
-/// 面板内容列的左边距。
-///
-/// 分隔线是 root 的直接子控件，从左端铺满内容区；标题块 / 切换条 / 表信息 / DDL 正文
-/// 原先各自留 10px，读起来像每一块都被单独缩进，而且都比横线左顶点右移一格。统一贴到
-/// 内容区左端（0）后，整块面板只有一条左基准线。
-///
-/// 切换按钮自身还有 4px 横向内边距（CSS），所以选中块的**左边缘**贴基准线、标签文字
-/// 在块内缩进 4px——这是块状选中态无法避免的一点内缩。
-const PANEL_CONTENT_LEFT: i32 = 0;
-
 impl Inspector {
     /// 构建面板。
-    ///
-    /// v0.2.3.2 起面板**常驻**：没有折叠按钮，也没有 `Ctrl+I`（`shell.set_inspector_visible`
-    /// 不再是用户可达的动作）。宽度仍可拖、窗口级记忆。
     pub fn new() -> Rc<Self> {
         let epoch = Rc::new(LoadEpoch::default());
         let title = gtk::Label::new(Some(l10n::t("inspector.title_panel")));
         title.set_xalign(0.0);
         title.set_hexpand(true);
+        title.set_single_line_mode(true);
         title.set_ellipsize(gtk::pango::EllipsizeMode::End);
-        title.add_css_class("sqarvo-heading");
+        title.add_css_class("sqarvo-inspector-object-name");
 
         let subtitle = gtk::Label::new(None);
         subtitle.set_xalign(0.0);
+        subtitle.set_single_line_mode(true);
         subtitle.set_ellipsize(gtk::pango::EllipsizeMode::End);
         subtitle.add_css_class("dim-label");
-        subtitle.add_css_class("caption");
+        subtitle.set_visible(false);
 
-        let header_text = gtk::Box::new(gtk::Orientation::Vertical, gap(Gap::None));
-        header_text.append(&title);
-        header_text.append(&subtitle);
-        let header = gtk::Box::new(gtk::Orientation::Horizontal, gap(Gap::Xs));
-        // 标题块与下方横线之间留白：4px 时副标题（`表`）几乎贴住分隔线，面板头部看起来
-        // 被线切了一刀。10px 让「标题 + 副标题」自成一组（实测副标题笔画底到线约 13px）。
-        header.set_margin_top(gap(Gap::Sm));
-        header.set_margin_bottom(gap(Gap::Lg));
-        header.set_margin_start(PANEL_CONTENT_LEFT);
-        header.set_margin_end(gap(Gap::Lg));
-        header.append(&header_text);
+        let heading = gtk::Label::new(Some(l10n::t("inspector.title_panel")));
+        heading.set_xalign(0.0);
+        heading.set_hexpand(true);
+        heading.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        heading.add_css_class("sqarvo-heading");
+        let info_more = gtk::MenuButton::builder()
+            .icon_name("view-more-symbolic")
+            .tooltip_text(l10n::t("inspector.more"))
+            .visible(false)
+            .build();
+        info_more.add_css_class("flat");
+        info_more.add_css_class("navigation-header-button");
+        info_more.update_property(&[gtk::accessible::Property::Label(l10n::t("inspector.more"))]);
+        let header = gtk::Box::new(gtk::Orientation::Horizontal, gap(Gap::None));
+        header.add_css_class("navigation-heading");
+        header.append(&heading);
+        header.append(&info_more);
+        let header_inset = gtk::Box::new(gtk::Orientation::Vertical, gap(Gap::None));
+        header_inset.add_css_class("navigation-search-controls");
+        header_inset.append(&header);
+
+        let identity_path = gtk::Label::new(None);
+        identity_path.set_xalign(0.0);
+        identity_path.set_hexpand(true);
+        identity_path.set_single_line_mode(true);
+        identity_path.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        identity_path.add_css_class("dim-label");
+
+        let preview_hint = gtk::Label::new(Some(l10n::t("inspector.preview")));
+        preview_hint.set_xalign(0.0);
+        preview_hint.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        preview_hint.set_tooltip_text(Some(l10n::t("inspector.preview")));
+        preview_hint.add_css_class("dim-label");
+        preview_hint.set_visible(false);
+
+        let identity_icon = gtk::Image::new();
+        identity_icon.add_css_class("sqarvo-inspector-identity-icon");
+        identity_icon.set_visible(false);
+        let restore = icon_button("go-previous-symbolic", "inspector.restore_target");
+        restore.set_visible(false);
+        let identity_title = gtk::Box::new(gtk::Orientation::Horizontal, gap(Gap::Sm));
+        identity_title.append(&identity_icon);
+        identity_title.append(&title);
+        identity_title.append(&restore);
+        let identity = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(gap(Gap::Xxs))
+            .accessible_role(gtk::AccessibleRole::Group)
+            .visible(false)
+            .build();
+        identity.add_css_class("sqarvo-inspector-identity");
+        identity.update_property(&[gtk::accessible::Property::Label(l10n::t(
+            "inspector.identity",
+        ))]);
+        identity.append(&identity_title);
+        identity.append(&subtitle);
+        identity.append(&identity_path);
+        identity.append(&preview_hint);
 
         // 跨标签事务提示：同一 catalog 里别的标签还有未提交事务时出现（#116 待定项）。
         let txn_hint = gtk::Label::new(None);
         txn_hint.set_xalign(0.0);
         txn_hint.set_wrap(true);
-        txn_hint.set_margin_start(PANEL_CONTENT_LEFT);
-        txn_hint.set_margin_end(gap(Gap::Lg));
-        txn_hint.set_margin_bottom(gap(Gap::Md));
-        txn_hint.add_css_class("caption");
         txn_hint.add_css_class("sqarvo-inspector-warning");
         txn_hint.set_visible(false);
 
-        // `[DDL] / [表信息]`：面板内切换，只在表 / 视图页出现。
-        //
-        // 两个 toggle 是**独立**按钮（不用 `.linked` 分段容器）：分段样式只圆外侧两个
-        // 角、选中块比文字大一圈；这里要的是贴着文字的小圆角块，四个角都圆。
-        //
-        // 水平起点按「文字列」对齐：按钮自身有 8px 横向内边距，所以容器左侧只留
-        // 10 - 8 = 2px —— 选中块的文字与面板标题、DDL 正文落在同一条竖线上，块本身
-        // 向左边距里探出 8px。留 10px 会让「DDL」比上方标题右缩一格，看着不对齐。
-        let ddl_toggle = gtk::ToggleButton::with_label("DDL");
+        let ddl_toggle = gtk::ToggleButton::with_label(l10n::t("inspector.toggle_ddl"));
         ddl_toggle.add_css_class("flat");
         ddl_toggle.set_tooltip_text(Some(l10n::t("inspector.tooltip_ddl")));
-        // 拉丁字母与 CJK 在同一行里光学中心差约 1.5px（「DDL」没有下缘、字身短，
-        // 「表信息」字形更高，两者的行盒居中后看起来「DDL」偏高）。给拉丁标签加 2px
-        // 上边距 → 标签在按钮内下移 1px，两个标签的视觉中心对齐。
-        if let Some(label) = ddl_toggle.child().and_downcast::<gtk::Label>() {
-            label.set_margin_top(gap(Gap::Xxs));
-        }
         let info_toggle = gtk::ToggleButton::with_label(l10n::t("inspector.toggle_info"));
         info_toggle.add_css_class("flat");
         info_toggle.set_tooltip_text(Some(l10n::t("inspector.tooltip_info")));
+        for toggle in [&info_toggle, &ddl_toggle] {
+            toggle.set_valign(gtk::Align::BaselineFill);
+            if let Some(label) = toggle.child() {
+                label.set_valign(gtk::Align::BaselineCenter);
+            }
+        }
         info_toggle.set_group(Some(&ddl_toggle));
-        ddl_toggle.set_active(true);
-        let switch_bar = gtk::Box::new(gtk::Orientation::Horizontal, gap(Gap::Xxs));
-        switch_bar.add_css_class("sqarvo-pane-switch");
-        switch_bar.set_margin_top(gap(Gap::Sm));
-        switch_bar.set_margin_start(PANEL_CONTENT_LEFT);
-        switch_bar.set_margin_end(gap(Gap::Lg));
-        switch_bar.set_margin_bottom(gap(Gap::Sm));
-        switch_bar.append(&ddl_toggle);
-        switch_bar.append(&info_toggle);
-        let more_name = l10n::t("inspector.table_info_more");
-        let info_more = gtk::MenuButton::builder()
-            .icon_name("view-more-symbolic")
-            .tooltip_text(more_name)
-            .hexpand(true)
-            .halign(gtk::Align::End)
-            .visible(false)
+        info_toggle.set_active(true);
+        let switch_bar = gtk::Box::builder()
+            .homogeneous(true)
+            .baseline_position(gtk::BaselinePosition::Center)
+            .accessible_role(gtk::AccessibleRole::Group)
             .build();
-        info_more.add_css_class("flat");
-        info_more.add_css_class("sqarvo-inspector-more");
-        info_more.update_property(&[gtk::accessible::Property::Label(more_name)]);
-        switch_bar.append(&info_more);
+        switch_bar.add_css_class("sqarvo-pane-switch");
+        switch_bar.append(&info_toggle);
+        switch_bar.append(&ddl_toggle);
+        switch_bar.update_property(&[gtk::accessible::Property::Label(l10n::t("inspector.pages"))]);
         switch_bar.set_visible(false);
 
         // ---- 连接 / 库 / 列：字段行容器 -------------------------------------
@@ -634,29 +693,18 @@ impl Inspector {
         let column_rows = fact_container();
 
         // ---- 表 / 视图：DDL（迁入 ddl.rs 的面板）+ 表信息 --------------------
-        let ddl = DdlPanel::new(Rc::clone(&epoch));
+        let ddl = DdlPanel::for_inspector(Rc::clone(&epoch));
         let info_status = gtk::Label::new(None);
         info_status.set_xalign(0.0);
         info_status.set_wrap(true);
         info_status.add_css_class("dim-label");
-        info_status.add_css_class("sqarvo-panel-text");
         info_status.set_visible(false);
-        let info_box = gtk::Box::new(gtk::Orientation::Vertical, gap(Gap::Lg));
-        info_box.set_hexpand(true);
-        info_box.set_margin_top(gap(Gap::Sm));
-        info_box.set_margin_bottom(gap(Gap::Lg));
-        info_box.set_margin_start(PANEL_CONTENT_LEFT);
-        info_box.set_margin_end(gap(Gap::Lg));
+        let info_box = information_page();
         info_box.append(&info_status);
         let child_controls = ChildControls::new();
-        info_box.append(&child_controls.section);
-        let info_facts = gtk::Box::new(gtk::Orientation::Vertical, gap(Gap::Lg));
-        info_box.append(&info_facts);
-        // 横向 Never 时子控件只拿到自己的最小宽度（折行标签的最小宽度可以很小），
-        // 280 宽的面板会变成一条窄条：改用 Automatic——内容装得下就没有横向滚动条，
-        // 装不下时滚动而不是把字段挤成两三个字一行。
+        let info_groups = TableGroups::new(&info_box, &child_controls);
         let info_scroll = gtk::ScrolledWindow::builder()
-            .hscrollbar_policy(gtk::PolicyType::Automatic)
+            .hscrollbar_policy(gtk::PolicyType::Never)
             .vscrollbar_policy(gtk::PolicyType::Automatic)
             .vexpand(true)
             .child(&info_box)
@@ -671,6 +719,9 @@ impl Inspector {
         trigger_heading.set_xalign(0.0);
         trigger_heading.set_wrap(true);
         let back = gtk::Button::with_label(l10n::t("inspector.back_to_table_info"));
+        back.add_css_class("flat");
+        back.add_css_class("sqarvo-inspector-command");
+        back.set_halign(gtk::Align::Start);
         let trigger_view = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .spacing(gap(Gap::Xs))
@@ -683,12 +734,54 @@ impl Inspector {
         trigger_view.append(&trigger_heading);
         trigger_view.append(trigger_ddl.widget());
         table_stack.add_named(&trigger_view, Some("trigger-ddl"));
-        table_stack.set_visible_child_name("ddl");
+        table_stack.set_visible_child_name("info");
 
-        let connection_page = scrolled(&connection_rows);
-        let catalog_page = scrolled(&catalog_rows);
-        let column_page = scrolled(&column_rows);
-        let ddl_only = DdlPanel::new(Rc::clone(&epoch));
+        let (connection_page, connection_groups) = grouped_page([
+            ("inspector.section_basic", &connection_rows, true),
+            ("inspector.section_connection", &fact_container(), false),
+            ("inspector.section_server", &fact_container(), false),
+        ]);
+        let (catalog_page, catalog_groups) =
+            grouped_page([("inspector.section_overview", &catalog_rows, false)]);
+        let [catalog_overview] = catalog_groups
+            .try_into()
+            .expect("one Inspector catalog group");
+        let column_box = information_page();
+        let back_name = l10n::t("inspector.back_to_object_info");
+        let back_icon = gtk::Image::from_icon_name("go-previous-symbolic");
+        back_icon.set_accessible_role(gtk::AccessibleRole::Presentation);
+        let back_content = gtk::Box::new(gtk::Orientation::Horizontal, gap(Gap::Xs));
+        back_content.append(&back_icon);
+        back_content.append(&gtk::Label::new(Some(back_name)));
+        let field_back = gtk::Button::builder().child(&back_content).build();
+        field_back.update_property(&[gtk::accessible::Property::Label(back_name)]);
+        field_back.add_css_class("flat");
+        field_back.add_css_class("sqarvo-inspector-command");
+        field_back.set_visible(false);
+        field_back.set_halign(gtk::Align::Start);
+        let field_toolbar = gtk::Box::new(gtk::Orientation::Horizontal, gap(Gap::None));
+        field_toolbar.add_css_class("sqarvo-inspector-toolbar");
+        field_back
+            .bind_property("visible", &field_toolbar, "visible")
+            .sync_create()
+            .build();
+        field_toolbar.append(&field_back);
+        column_box.append(&field_toolbar);
+        let field_status = gtk::Label::new(None);
+        field_status.set_xalign(0.0);
+        field_status.set_wrap(true);
+        field_status.set_visible(false);
+        column_box.append(&field_status);
+        let column_groups = add_groups(
+            &column_box,
+            [
+                ("inspector.section_field_detail", &column_rows, true),
+                ("inspector.section_type", &fact_container(), false),
+                ("inspector.section_constraints", &fact_container(), false),
+            ],
+        );
+        let column_page = scrolled(&column_box);
+        let ddl_only = DdlPanel::for_inspector(Rc::clone(&epoch));
         let ddl_only_box = gtk::Box::new(gtk::Orientation::Vertical, gap(Gap::None));
         ddl_only_box.append(ddl_only.widget());
         ddl_only_box.set_vexpand(true);
@@ -714,40 +807,71 @@ impl Inspector {
 
         let root = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
+            .spacing(gap(Gap::Sm))
             .accessible_role(gtk::AccessibleRole::Group)
             .build();
-        root.add_css_class("sqarvo-inspector");
+        root.add_css_class("sqarvo-inspector-content");
         root.update_property(&[gtk::accessible::Property::Label(l10n::t(
             "inspector.title_panel",
         ))]);
-        root.append(&header);
-        root.append(&txn_hint);
-        root.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-        root.append(&switch_bar);
-        root.append(&stack);
+        root.append(&header_inset);
+        let body = gtk::Box::new(gtk::Orientation::Vertical, gap(Gap::Sm));
+        body.add_css_class("sqarvo-inspector-body");
+        body.append(&identity);
+        body.append(&txn_hint);
+        body.append(&switch_bar);
+        let content = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .accessible_role(gtk::AccessibleRole::Group)
+            .build();
+        content.update_property(&[gtk::accessible::Property::Label(l10n::t(
+            "inspector.content",
+        ))]);
+        content.append(&stack);
+        body.append(&content);
+        root.append(&body);
 
         let panel = Rc::new(Self {
             root,
             title,
             subtitle,
+            identity,
+            identity_icon,
+            identity_path,
+            identity_full_path: RefCell::default(),
+            preview_hint,
+            restore,
+            field_back,
+            field_status,
+            field_detail: RefCell::new(None),
+            field_epoch: LoadEpoch::default(),
+            active_tab: RefCell::new(None),
+            preview: Cell::new(false),
+            visible: Cell::new(true),
+            deferred: Cell::new(false),
+            ddl_supported_for: RefCell::new(None),
+            connection_label: RefCell::new(None),
+            read_connection: RefCell::new(None),
+            read_catalog: RefCell::new(None),
             txn_hint,
             switch_bar,
             ddl_toggle,
             info_toggle,
             info_more,
             stack,
-            connection_rows,
-            catalog_rows,
-            column_rows,
             table_stack,
             ddl,
-            info_facts,
+            info_groups,
+            connection_groups,
+            catalog_overview,
+            column_groups,
+            info_pending: Cell::new(0),
+            info_failures: RefCell::new(Vec::new()),
             info_status,
             info_token: Cell::new(None),
             child_controls,
             trigger_ddl,
             trigger_heading,
-            trigger_ddl_supported: RefCell::new(None),
             ddl_only,
             state_page,
             hub_of: RefCell::new(None),
@@ -755,18 +879,22 @@ impl Inspector {
             owner_session: RefCell::new(None),
             connection_profile: RefCell::new(None),
             parent: RefCell::new(None),
-            pane_memory: RefCell::new(HashMap::new()),
+            pane_memory: RefCell::new(PaneMemory::default()),
             objects_selection: Cell::new(false),
             page: RefCell::new("empty".to_owned()),
-            current_pane: Cell::new(TablePage::Ddl),
+            current_pane: Cell::new(TablePage::Info),
             column_count: Cell::new(0),
             info: RefCell::new(TableInfo::default()),
             column: RefCell::new(None),
             object: RefCell::new(None),
-            tab_key: RefCell::new("tree".to_owned()),
         });
         panel.install_toggles();
-        panel.install_info_refresh();
+        let weak = Rc::downgrade(&panel);
+        panel.field_back.connect_clicked(move |_| {
+            if let Some(panel) = weak.upgrade() {
+                panel.finish_field_detail();
+            }
+        });
         let weak = Rc::downgrade(&panel);
         back.connect_clicked(move |_| {
             if let Some(panel) = weak.upgrade() {
@@ -790,82 +918,259 @@ impl Inspector {
                 }
             });
         }
+        for group in [&panel.info_groups.indexes, &panel.info_groups.triggers] {
+            let weak = Rc::downgrade(&panel);
+            group.connect_expanded_notify(move |_| {
+                if let Some(panel) = weak.upgrade() {
+                    panel.sync_child_paging();
+                }
+            });
+        }
         panel
     }
 
-    fn install_info_refresh(self: &Rc<Self>) {
-        let model = gio::Menu::new();
-        let item = gio::MenuItem::new(None, None);
-        item.set_attribute_value("custom", Some(&"refresh-table-info".to_variant()));
-        model.append_item(&item);
-        let popover = gtk::PopoverMenu::from_model(Some(&model));
-        popover.update_property(&[gtk::accessible::Property::Label(l10n::t(
-            "inspector.table_info_more",
-        ))]);
-        let refresh = gtk::Button::builder()
-            .accessible_role(gtk::AccessibleRole::MenuItem)
-            .label(l10n::t("inspector.refresh_table_info"))
-            .build();
-        refresh.add_css_class("flat");
-        popover.add_child(&refresh, "refresh-table-info");
-        self.info_more.set_popover(Some(&popover));
-
-        let captured = Rc::new(RefCell::new(None));
-        let owner = Rc::downgrade(self);
-        popover.connect_map({
-            let captured = Rc::clone(&captured);
-            let refresh = refresh.clone();
-            move |_| {
-                let target = owner
-                    .upgrade()
-                    .and_then(|panel| panel.info_refresh_target());
-                refresh.set_sensitive(target.is_some());
-                refresh.set_tooltip_text(
-                    target
-                        .is_none()
-                        .then(|| l10n::t("inspector.info_no_session")),
-                );
-                captured.replace(target);
-            }
-        });
-        let owner = Rc::downgrade(self);
-        refresh.connect_clicked({
-            let captured = Rc::clone(&captured);
-            move |_| {
-                if let Some(panel) = owner.upgrade() {
-                    let target = captured.take();
-                    panel.info_more.popdown();
-                    if target.is_some() && target == panel.info_refresh_target() {
-                        panel.force_reload();
-                    }
-                }
-            }
-        });
-        popover.connect_closed(move |_| {
-            captured.take();
-        });
-        let owner = Rc::downgrade(self);
-        self.table_stack
-            .connect_visible_child_name_notify(move |stack| {
-                if let Some(panel) = owner.upgrade() {
-                    panel
-                        .info_more
-                        .set_visible(stack.visible_child_name().as_deref() == Some("info"));
-                }
-            });
+    pub(crate) fn connect_restore(&self, restore: impl Fn() + 'static) {
+        self.restore.connect_clicked(move |_| restore());
     }
 
-    fn info_refresh_target(&self) -> Option<(LoadToken, ObjectRef)> {
-        let token = self
-            .info_token
-            .get()
-            .filter(|token| self.epoch.is_current(*token))?;
-        let object = self.object.borrow();
-        let node = object.as_ref()?;
-        (self.page.borrow().as_str() == "table"
-            && self.table_stack.visible_child_name().as_deref() == Some("info")
-            && self.hub(node).is_some())
-        .then(|| (token, node.reference.clone()))
+    pub(crate) fn set_default(&self, tab: &str) {
+        self.active_tab.replace(Some(tab.to_owned()));
+        self.preview.set(false);
+        self.sync_preview();
+    }
+
+    pub(crate) fn forget_tab(&self, tab: &str) {
+        self.pane_memory.borrow_mut().forget(tab);
+    }
+
+    pub(crate) fn is_preview(&self) -> bool {
+        self.preview.get()
+    }
+
+    pub(crate) fn set_connection_path(&self, label: &str) {
+        self.identity_full_path.replace(label.to_owned());
+        self.identity_path.set_text(label);
+        self.identity_path
+            .set_tooltip_text((!label.is_empty()).then_some(label));
+        self.identity_path
+            .update_property(&[gtk::accessible::Property::Description(label)]);
+        self.identity_path.set_visible(!label.is_empty());
+    }
+
+    pub(crate) fn begin_preview(&self, has_default: bool) {
+        self.preview.set(true);
+        self.preview_hint.set_visible(true);
+        self.restore.set_visible(has_default);
+    }
+
+    pub(crate) fn set_restore_available(&self, available: bool) {
+        self.restore.set_visible(self.preview.get() && available);
+    }
+
+    fn sync_preview(&self) {
+        self.preview_hint.set_visible(self.preview.get());
+        if !self.preview.get() {
+            self.restore.set_visible(false);
+        }
+    }
+
+    pub(crate) fn shows_reference(&self, reference: &ObjectRef) -> bool {
+        self.object
+            .borrow()
+            .as_ref()
+            .is_some_and(|node| &node.reference == reference)
+            && self.field_detail.borrow().is_none()
+    }
+
+    pub(crate) fn set_panel_visible(self: &Rc<Self>, visible: bool) {
+        self.visible.set(visible);
+        if visible && self.deferred.replace(false) {
+            self.force_reload();
+        }
+    }
+
+    pub(crate) fn attach_static_refresh(&self, connection: ReadConnection, catalog: ReadCatalog) {
+        self.read_connection.replace(Some(connection));
+        self.read_catalog.replace(Some(catalog));
+    }
+
+    pub(crate) fn attach_actions(self: &Rc<Self>, resolve: ObjectActions, reveal: Reveal) {
+        let actions = gio::SimpleActionGroup::new();
+        self.root.insert_action_group("inspector", Some(&actions));
+
+        let refresh = gio::SimpleAction::new("refresh", None);
+        let weak = Rc::downgrade(self);
+        refresh.connect_activate(move |_, _| {
+            if let Some(panel) = weak.upgrade()
+                && panel.can_refresh()
+            {
+                panel.force_reload();
+            }
+        });
+        actions.add_action(&refresh);
+
+        let weak = Rc::downgrade(self);
+        let resolve_for_menu = Rc::clone(&resolve);
+        self.info_more.set_create_popup_func(move |button| {
+            let Some(panel) = weak.upgrade() else {
+                return;
+            };
+            let model = gio::Menu::new();
+            let can_refresh = panel.can_refresh();
+            if can_refresh {
+                model.append(
+                    Some(l10n::t("inspector.refresh")),
+                    Some("inspector.refresh"),
+                );
+            }
+            if panel.has_object_actions() {
+                let (qualified, target) = panel.resolve_actions(&resolve_for_menu);
+                model.append(
+                    Some(l10n::t("inspector.copy_name")),
+                    Some("inspector.copy-name"),
+                );
+                if qualified.is_some() {
+                    model.append(
+                        Some(l10n::t("object_tree.ctx_menu_copy_qualified_name")),
+                        Some("inspector.copy-qualified"),
+                    );
+                }
+                if target.is_some() {
+                    model.append(Some(l10n::t("inspector.reveal")), Some("inspector.reveal"));
+                }
+                if panel.groups().iter().any(WidgetExt::is_visible) {
+                    model.append(
+                        Some(l10n::t("inspector.expand_groups")),
+                        Some("inspector.expand"),
+                    );
+                    model.append(
+                        Some(l10n::t("inspector.collapse_groups")),
+                        Some("inspector.collapse"),
+                    );
+                }
+            }
+            let menu = gtk::PopoverMenu::from_model(Some(&model));
+            menu.update_property(&[gtk::accessible::Property::Label(l10n::t("inspector.more"))]);
+            if !can_refresh {
+                menu.update_property(&[gtk::accessible::Property::Description(l10n::t(
+                    "inspector.no_target",
+                ))]);
+            }
+            menu.connect_map(crate::context_menu::label_native_menu_items);
+            button.set_popover(Some(&menu));
+        });
+
+        for name in [
+            "copy-name",
+            "copy-qualified",
+            "reveal",
+            "expand",
+            "collapse",
+        ] {
+            let action = gio::SimpleAction::new(name, None);
+            let weak = Rc::downgrade(self);
+            let resolve = Rc::clone(&resolve);
+            let reveal = Rc::clone(&reveal);
+            action.connect_activate(move |_, _| {
+                let Some(panel) = weak.upgrade() else { return };
+                if !panel.has_object_actions() {
+                    return;
+                }
+                match name {
+                    "copy-name" => {
+                        let name = panel.actual_name();
+                        panel.root.clipboard().set_text(&name);
+                    }
+                    "copy-qualified" => {
+                        if let (Some(name), _) = panel.resolve_actions(&resolve) {
+                            panel.root.clipboard().set_text(&name);
+                        }
+                    }
+                    "reveal" => {
+                        if let (_, Some(target)) = panel.resolve_actions(&resolve) {
+                            reveal(target);
+                        }
+                    }
+                    _ => {
+                        for group in panel.groups().into_iter().filter(WidgetExt::is_visible) {
+                            group.set_expanded(name == "expand");
+                        }
+                    }
+                }
+            });
+            actions.add_action(&action);
+        }
+    }
+
+    fn trigger_reference(&self) -> Option<ObjectRef> {
+        if self.page.borrow().as_str() == "table"
+            && self.table_stack.visible_child_name().as_deref() == Some("trigger-ddl")
+        {
+            return self.trigger_ddl.current_reference();
+        }
+        None
+    }
+
+    /// Scope of the displayed object, including the parent of a field detail.
+    pub(crate) fn transaction_scope(&self) -> Option<ObjectRef> {
+        self.trigger_reference()
+            .or_else(|| {
+                self.parent
+                    .borrow()
+                    .as_ref()
+                    .map(|node| node.reference.clone())
+            })
+            .or_else(|| {
+                self.object
+                    .borrow()
+                    .as_ref()
+                    .map(|node| node.reference.clone())
+            })
+            .and_then(|reference| crate::workspace_context::object_scope(&reference))
+    }
+
+    fn actual_name(&self) -> String {
+        if let Some(name) = self.field_detail.borrow().as_ref() {
+            return name.clone();
+        }
+        if let Some(trigger) = self.trigger_reference() {
+            return trigger.name;
+        }
+        self.object.borrow().as_ref().map_or_else(
+            || self.title.text().to_string(),
+            |node| node.reference.name.clone(),
+        )
+    }
+
+    fn resolve_actions(
+        &self,
+        resolve: &ObjectActions,
+    ) -> (
+        Option<String>,
+        Option<crate::workspace_context::ActionTarget>,
+    ) {
+        if self.field_detail.borrow().is_some() {
+            return (None, None);
+        }
+        if let Some(trigger) = self.trigger_reference() {
+            return resolve(Some(&trigger), None);
+        }
+        resolve(
+            self.object.borrow().as_ref().map(|node| &node.reference),
+            self.connection_profile.borrow().as_deref(),
+        )
+    }
+
+    fn groups(&self) -> Vec<gtk::Expander> {
+        match self.page.borrow().as_str() {
+            "table" if self.table_stack.visible_child_name().as_deref() == Some("info") => {
+                self.info_groups.expanders().into()
+            }
+            "connection" => self.connection_groups.clone(),
+            "catalog" => vec![self.catalog_overview.clone()],
+            "column" => self.column_groups.clone(),
+            _ => Vec::new(),
+        }
     }
 
     fn install_toggles(self: &Rc<Self>) {
@@ -891,14 +1196,15 @@ impl Inspector {
     pub fn attach_resolver(
         self: &Rc<Self>,
         resolver: HubResolver,
-        trigger_ddl_supported: TriggerDdlSupport,
+        ddl_support: DdlSupport,
+        connection_label: ConnectionLabel,
     ) {
         self.hub_of.replace(Some(resolver.clone()));
         self.ddl.attach_resolver(Rc::clone(&resolver));
         self.trigger_ddl.attach_resolver(Rc::clone(&resolver));
         self.ddl_only.attach_resolver(resolver);
-        self.trigger_ddl_supported
-            .replace(Some(trigger_ddl_supported));
+        self.ddl_supported_for.replace(Some(ddl_support));
+        self.connection_label.replace(Some(connection_label));
     }
 
     /// 开启一个新加载周期：此前所有在途响应就此失效。
@@ -927,6 +1233,20 @@ impl Inspector {
 
     /// 切换展示目标时清掉只属于上一次目标的状态。
     fn clear_target(&self, session: Option<&str>) {
+        self.deferred.set(false);
+        self.field_detail.replace(None);
+        let _ = self.field_epoch.begin();
+        self.field_back.set_visible(false);
+        self.field_status.set_visible(false);
+        self.info_groups.reset();
+        reset_groups(&self.connection_groups);
+        self.catalog_overview.set_expanded(false);
+        self.catalog_overview.set_visible(false);
+        reset_groups(&self.column_groups);
+        self.identity_icon.set_visible(false);
+        self.identity_icon.set_icon_name(None);
+        self.subtitle.set_visible(false);
+        self.set_connection_path("");
         self.objects_selection.set(false);
         self.owner_session
             .replace(session.filter(|id| !id.is_empty()).map(str::to_owned));
@@ -957,16 +1277,87 @@ impl Inspector {
             }
             info.loaded_rows = rows;
         }
-        if self.page.borrow().as_str() == "table" && self.current_pane.get() == TablePage::Info {
-            self.render_table_info();
-        }
+        self.render_basic_info();
     }
 
-    /// 设为「没有选中对象」：保留面板头部（标题「信息面板」+ 分隔线），内容区留白。
+    fn set_identity(&self, title: &str, kind: &str, icon: &str, qualifier: &str, path: &str) {
+        self.title.set_text(title);
+        self.title.set_tooltip_text(Some(title));
+        let subtitle = if qualifier.is_empty() {
+            kind.to_owned()
+        } else {
+            format!("{kind} · {qualifier}")
+        };
+        self.subtitle.set_text(&subtitle);
+        self.subtitle.set_tooltip_text(Some(&subtitle));
+        self.subtitle
+            .reset_property(gtk::AccessibleProperty::Description);
+        self.subtitle.set_visible(!subtitle.is_empty());
+        self.identity_icon.set_icon_name(Some(icon));
+        self.identity_icon.set_visible(true);
+        self.identity_icon
+            .update_property(&[gtk::accessible::Property::Label(kind)]);
+        self.set_connection_path(path);
+    }
+
+    fn set_node_identity(&self, node: &NodeView, parent: Option<&NodeView>) {
+        let reference = &node.reference;
+        let connection = self
+            .connection_label
+            .borrow()
+            .as_ref()
+            .and_then(|label| label(&reference.session_id))
+            .unwrap_or_default();
+        let scope = [
+            (node.kind != ObjectKind::Catalog).then_some(reference.catalog.as_str()),
+            (node.kind != ObjectKind::Schema && reference.schema != reference.catalog)
+                .then_some(reference.schema.as_str()),
+        ]
+        .into_iter()
+        .flatten()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" / ");
+        let parent = parent.map_or("", |parent| parent.display_name.as_str());
+        let (qualifier, rest) = if node.kind == ObjectKind::Column && !parent.is_empty() {
+            (parent, scope.as_str())
+        } else {
+            (scope.as_str(), parent)
+        };
+        let join_path = |parts: &[&str]| {
+            parts
+                .iter()
+                .copied()
+                .filter(|part| !part.is_empty())
+                .collect::<Vec<_>>()
+                .join(" / ")
+        };
+        let path = join_path(&[connection.as_str(), rest]);
+        self.set_identity(
+            &node.display_name,
+            kind_label(node.kind),
+            kind_icon(node.kind),
+            qualifier,
+            &path,
+        );
+        let full_path = join_path(&[connection.as_str(), &scope, parent]);
+        if !full_path.is_empty() {
+            let path_label = if path.is_empty() {
+                &self.subtitle
+            } else {
+                &self.identity_path
+            };
+            path_label.set_tooltip_text(Some(&full_path));
+            path_label.update_property(&[gtk::accessible::Property::Description(&full_path)]);
+        }
+        self.identity_full_path.replace(full_path);
+    }
+
+    /// 设为「没有选中对象」：保留面板标题，内容区留白。
     pub fn show_empty(&self) {
         self.begin_load();
         self.clear_target(None);
-        self.title.set_text(l10n::t("inspector.title_panel"));
+        self.title.set_text("");
         self.subtitle.set_text("");
         self.switch_bar.set_visible(false);
         self.set_page("empty");
@@ -986,6 +1377,7 @@ impl Inspector {
             "inspector.selected_objects",
             &[("n", count.to_string())],
         ));
+        self.identity.set_visible(true);
         self.objects_selection.set(true);
     }
 
@@ -1002,15 +1394,12 @@ impl Inspector {
                 .as_ref()
                 .is_some_and(|current| current.reference == node.reference);
         if user_initiated && (!same_target || self.page.borrow().as_str() == "empty") {
-            self.show_object(node, None, loaded_rows, crate::tabs::OBJECTS_TAB_ID);
+            self.show_object(node, None, loaded_rows);
         } else if !same_target {
             // A restored selection can show its identity without requesting metadata.
             self.begin_load();
             self.clear_target(Some(&node.reference.session_id));
-            self.tab_key.replace(crate::tabs::OBJECTS_TAB_ID.to_owned());
-            self.title.set_text(&node.display_name);
-            self.subtitle.set_text(kind_label(node.kind));
-            self.title.set_tooltip_text(Some(&node.path_label()));
+            self.set_node_identity(&node, None);
             self.info.borrow_mut().loaded_rows = loaded_rows;
             self.object.replace(Some(node));
             self.switch_bar.set_visible(false);
@@ -1041,11 +1430,40 @@ impl Inspector {
             return;
         };
         self.connection_profile.replace(Some(saved.key()));
-        self.title.set_text(display_name);
-        self.subtitle.set_text(&saved.driver);
-        let facts = connection_facts(saved, live);
-        fill_facts(&self.connection_rows, &facts);
+        self.set_identity(
+            display_name,
+            l10n::t("inspector.title_connection"),
+            crate::tree::connection_icon(&saved.driver),
+            "",
+            "",
+        );
+        self.render_connection_facts(saved, live);
         self.set_page("connection");
+    }
+
+    fn render_connection_facts(&self, saved: &SavedConnection, live: &ConnectionLive) {
+        let facts = connection_facts(saved, live);
+        let mut grouped = [Vec::new(), Vec::new(), Vec::new()];
+        for fact in facts {
+            let group = if fact.label == l10n::t("inspector.fact_driver") {
+                0
+            } else if [
+                "inspector.fact_server_version",
+                "inspector.fact_latency",
+                "inspector.fact_sessions",
+            ]
+            .iter()
+            .any(|key| fact.label == l10n::t(key))
+            {
+                2
+            } else {
+                1
+            };
+            grouped[group].push(fact);
+        }
+        for (group, facts) in self.connection_groups.iter().zip(grouped) {
+            fill_group(group, &facts);
+        }
     }
 
     /// Update an open connection preview after an alias or disambiguation change.
@@ -1058,71 +1476,64 @@ impl Inspector {
             && self.title.text() != label
         {
             self.title.set_text(&label);
+            self.title.set_tooltip_text(Some(&label));
         }
     }
 
     /// 选中一个库 / catalog。计数来自**已展开**的分组层（`None` = 该分组没展开过）。
     pub fn show_catalog(
         &self,
-        name: &str,
+        node: NodeView,
         tables: Option<usize>,
         views: Option<usize>,
         complete: bool,
-        session: Option<&str>,
     ) {
         self.begin_load();
-        self.clear_target(session);
+        self.clear_target(Some(&node.reference.session_id));
         self.switch_bar.set_visible(false);
-        self.title.set_text(name);
-        self.subtitle
-            .set_text(l10n::t("inspector.subtitle_database"));
-        let facts = catalog_facts(name, tables, views, complete);
-        fill_facts(&self.catalog_rows, &facts);
+        self.set_node_identity(&node, None);
+        self.fill_catalog(tables, views, complete);
+        self.object.replace(Some(node));
         self.set_page("catalog");
+    }
+
+    fn fill_catalog(&self, tables: Option<usize>, views: Option<usize>, complete: bool) {
+        fill_group(
+            &self.catalog_overview,
+            &catalog_facts(tables, views, complete),
+        );
     }
 
     /// 选中一个服务端对象：按种类分派到表 / 列 / 仅 DDL / 状态页。
     ///
-    /// `tab_id` 是表页选择的记忆键（标签生命周期内有效）；`loaded_rows` 只有该对象
-    /// 已在某个表标签里打开时才有值。
+    /// `loaded_rows` 取自仍有效的数据标签。
     pub fn show_object(
         self: &Rc<Self>,
         node: NodeView,
         parent: Option<&NodeView>,
         loaded_rows: Option<usize>,
-        tab_id: &str,
     ) {
         let token = self.begin_load();
         self.clear_target(Some(&node.reference.session_id));
-        self.tab_key.replace(tab_id.to_owned());
-        self.title.set_text(&node.display_name);
-        self.subtitle.set_text(kind_label(node.kind));
-        self.title.set_tooltip_text(Some(&node.path_label()));
+        self.set_node_identity(&node, parent);
         self.object.replace(Some(node.clone()));
         self.parent.replace(parent.cloned());
         self.info.borrow_mut().loaded_rows = loaded_rows;
 
         match node.kind {
             ObjectKind::Catalog | ObjectKind::Schema => {
-                // 计数由调用方按「已展开结果」给出；这里不主动扫库。
                 self.switch_bar.set_visible(false);
-                self.title.set_text(&node.display_name);
-                self.subtitle.set_text(kind_label(node.kind));
-                fill_facts(
-                    &self.catalog_rows,
-                    &catalog_facts(&node.display_name, None, None, false),
-                );
+                self.fill_catalog(None, None, false);
                 self.set_page("catalog");
             }
             ObjectKind::Table | ObjectKind::View | ObjectKind::MaterializedView => {
-                // 与钉住渲染同一套路径：按目标子页重新查库，树预览的默认子页仍是 DDL。
-                self.render_table(tab_id, node, TablePage::Ddl, token);
+                self.render_table(node, token);
             }
             ObjectKind::Column => {
                 self.switch_bar.set_visible(false);
                 self.set_page("column");
                 fill_facts(
-                    &self.column_rows,
+                    &group_rows(&self.column_groups[0]),
                     &[Fact::new(
                         l10n::t("inspector.column_label_name"),
                         node.display_name.clone(),
@@ -1140,12 +1551,12 @@ impl Inspector {
                     }),
                 }
             }
-            kind if ddl_supported(kind) => {
+            kind if ddl_supported(kind) && self.can_view_ddl(&node.reference) => {
                 // 序列 / 函数 / 过程 / 类型：只有 DDL。
                 self.ddl_only.set_visible(true);
                 self.switch_bar.set_visible(false);
                 self.set_page("ddl-only");
-                self.ddl_only.show_for(node.clone(), token);
+                self.load_ddl_only(node, token);
             }
             kind => {
                 // 索引 / 触发器（MariaDB 无独立 DDL）：明确「不支持」，不是空面板。
@@ -1170,11 +1581,13 @@ impl Inspector {
         self.begin_load();
         self.clear_target(session);
         self.switch_bar.set_visible(false);
-        self.title.set_text(&column.name);
-        self.subtitle.set_text(&l10n::tf(
-            "inspector.subtitle_column_type",
-            &[("type", column.type_label.clone())],
-        ));
+        self.set_identity(
+            &column.name,
+            kind_label(ObjectKind::Column),
+            kind_icon(ObjectKind::Column),
+            "",
+            "",
+        );
         // 上一次目标的父表 / 行数 / 错误状态已由 clear_target 清掉。
         let parent_node = parent.map(|table| NodeView {
             reference: table.reference.clone(),
@@ -1185,20 +1598,24 @@ impl Inspector {
             list_metadata: None,
         });
         self.parent.replace(parent_node.clone());
-        self.object.replace(parent_node.map(|table| NodeView {
-            reference: ObjectRef {
-                session_id: table.reference.session_id,
-                catalog: table.reference.catalog,
-                schema: table.reference.schema,
-                name: column.name.clone(),
-                kind: ObjectKind::Column as i32,
-            },
-            display_name: column.name.clone(),
-            kind: ObjectKind::Column,
-            has_children: false,
-            comment: String::new(),
-            list_metadata: None,
-        }));
+        self.object
+            .replace(parent_node.clone().map(|table| NodeView {
+                reference: ObjectRef {
+                    session_id: table.reference.session_id,
+                    catalog: table.reference.catalog,
+                    schema: table.reference.schema,
+                    name: column.name.clone(),
+                    kind: ObjectKind::Column as i32,
+                },
+                display_name: column.name.clone(),
+                kind: ObjectKind::Column,
+                has_children: false,
+                comment: String::new(),
+                list_metadata: None,
+            }));
+        if let Some(node) = self.object.borrow().as_ref() {
+            self.set_node_identity(node, parent_node.as_ref());
+        }
         self.render_column(column);
         eprintln!(
             "[inspector] 列页：{} · {}（来自表头点击，父表 {}）",
@@ -1230,47 +1647,17 @@ impl Inspector {
         Rc::clone(&self.ddl)
     }
 
-    /// 表数据标签的钉住视图（改动确认单 #1）：展示「这个标签的那张表」。
-    ///
-    /// 与树选中的临时预览（[`Inspector::show_object`]）只有一点不同：首进的默认子页
-    /// 是「表信息」（预览是 DDL）；手动切过 `[DDL] / [表信息]` 之后都按标签记忆。
-    /// 两条路径共用 [`Self::render_table`]：按目标子页重新查库。
-    pub fn show_table_pinned(
-        self: &Rc<Self>,
-        tab_id: &str,
-        node: NodeView,
-        loaded_rows: Option<usize>,
-    ) {
-        let token = self.begin_load();
-        self.clear_target(Some(&node.reference.session_id));
-        self.tab_key.replace(tab_id.to_owned());
-        self.title.set_text(&node.display_name);
-        self.subtitle.set_text(kind_label(node.kind));
-        self.title.set_tooltip_text(Some(&node.path_label()));
-        self.object.replace(Some(node.clone()));
-        self.info.borrow_mut().loaded_rows = loaded_rows;
-        self.render_table(tab_id, node, TablePage::Info, token);
-    }
-
-    /// 表视图的统一渲染路径（钉住与树预览共用；改动确认单 #1 第 4 条）。
-    ///
-    /// 只查当前子页需要的元数据：DDL 一页发 `GetDdl`，表信息一页发列 / 主键 / 索引
-    /// 三项。「已加载行数」来自当前标签的动态展示状态，每次新鲜注入。
-    fn render_table(
-        self: &Rc<Self>,
-        tab_id: &str,
-        node: NodeView,
-        default_pane: TablePage,
-        token: LoadToken,
-    ) {
-        self.ddl.set_visible(true);
-        self.switch_bar.set_visible(true);
-        let pane = self
-            .pane_memory
-            .borrow()
-            .get(tab_id)
-            .copied()
-            .unwrap_or(default_pane);
+    /// 表 / 视图共享同一个按需加载入口。
+    fn render_table(self: &Rc<Self>, node: NodeView, token: LoadToken) {
+        let supports_ddl = self.can_view_ddl(&node.reference);
+        self.ddl.set_visible(supports_ddl);
+        self.switch_bar.set_visible(supports_ddl);
+        let pane = self.pane_memory.borrow().preferred(
+            self.active_tab.borrow().as_deref(),
+            &node.reference,
+            self.preview.get(),
+            supports_ddl,
+        );
         self.apply_pane(pane, false);
         self.set_page("table");
         self.load_pane(&node, token, pane);
@@ -1278,6 +1665,20 @@ impl Inspector {
 
     /// 只加载指定子页（清掉该子页旧数据与错误，再发该子页的请求）。
     fn load_pane(self: &Rc<Self>, node: &NodeView, token: LoadToken, pane: TablePage) {
+        if !self.visible.get() {
+            self.deferred.set(true);
+            eprintln!(
+                "[inspector] 面板隐藏，延迟读取 {}：{}",
+                pane.name(),
+                node.path_label()
+            );
+            self.ddl.clear();
+            self.render_table_info();
+            self.render_fields(node);
+            self.render_child_controls(node);
+            self.info_status.set_visible(false);
+            return;
+        }
         let kinds = requests_for(pane)
             .iter()
             .map(|kind| kind.name())
@@ -1327,9 +1728,41 @@ impl Inspector {
 
     /// 用户主动刷新：对象身份没变也强制重新查当前子页（不走钉住去重）。
     pub fn force_reload(self: &Rc<Self>) {
+        if !self.visible.get() {
+            self.deferred.set(true);
+            return;
+        }
+        if self.field_detail.borrow().is_some() {
+            self.refresh_field_detail();
+            return;
+        }
+        if self.table_stack.visible_child_name().as_deref() == Some("trigger-ddl") {
+            self.trigger_ddl.reload_trigger();
+            return;
+        }
+        if self.page.borrow().as_str() == "connection" {
+            if let Some((saved, live)) =
+                self.connection_profile.borrow().as_deref().and_then(|key| {
+                    self.read_connection
+                        .borrow()
+                        .as_ref()
+                        .and_then(|read| read(key))
+                })
+            {
+                self.render_connection_facts(&saved, &live);
+            }
+            return;
+        }
         let Some(node) = self.object.borrow().clone() else {
             return;
         };
+        if matches!(node.kind, ObjectKind::Catalog | ObjectKind::Schema) {
+            if let Some(read) = self.read_catalog.borrow().as_ref() {
+                let counts = read(&node.reference);
+                self.fill_catalog(counts.tables, counts.views, counts.complete);
+            }
+            return;
+        }
         let token = self.begin_load();
         let label = node.path_label();
         if self.objects_selection.get() && self.page.borrow().as_str() == "empty" {
@@ -1340,10 +1773,6 @@ impl Inspector {
         match node.kind {
             ObjectKind::Table | ObjectKind::View | ObjectKind::MaterializedView => {
                 self.load_pane(&node, token, self.current_pane.get());
-            }
-            kind if ddl_supported(kind) => {
-                self.set_page("ddl-only");
-                self.ddl_only.show_for(node.clone(), token);
             }
             ObjectKind::Column => {
                 let Some(parent) = self.parent.borrow().clone() else {
@@ -1356,6 +1785,9 @@ impl Inspector {
                 };
                 self.load_columns_for_column(parent, node.clone(), token);
             }
+            kind if ddl_supported(kind) && self.page.borrow().as_str() == "ddl-only" => {
+                self.load_ddl_only(node.clone(), token);
+            }
             _ => {}
         }
         eprintln!("[inspector] 主动刷新：{label}");
@@ -1366,7 +1798,7 @@ impl Inspector {
         self.begin_load();
         self.clear_target(None);
         self.info_status.set_visible(false);
-        self.title.set_text(l10n::t("inspector.title_panel"));
+        self.title.set_text("");
         self.subtitle.set_text("");
         self.title.set_tooltip_text(None);
         self.txn_hint.set_text("");
@@ -1376,19 +1808,26 @@ impl Inspector {
         self.ddl_only.set_visible(false);
         self.ddl.clear();
         self.ddl_only.clear();
-        self.set_page("empty");
+        self.preview.set(false);
+        self.sync_preview();
+        self.set_state(&StateText {
+            headline: l10n::t("data_page.err_session_lost_head"),
+            detail: l10n::t("inspector.info_no_session").to_owned(),
+            code: "session.lost".to_owned(),
+        });
         eprintln!("[inspector] 会话断开：展示状态已清理，在途请求作废");
     }
 
     /// 切换表页内的 `[DDL] / [表信息]`，写入标签记忆并重新查询目标子页。
     pub fn set_pane(self: &Rc<Self>, pane: TablePage) {
-        let is_table = self.page.borrow().as_str() == "table";
-        let changed = pane != self.current_pane.get();
-        self.apply_pane(pane, true);
-        // 非表页没有可刷的子页；重复点已选中的按钮属于同一操作的重复事件。
-        if !is_table || !changed {
+        if self.page.borrow().as_str() != "table"
+            || !self.switch_bar.is_visible()
+            || pane == self.current_pane.get()
+        {
+            self.apply_pane(self.current_pane.get(), false);
             return;
         }
+        self.apply_pane(pane, true);
         let Some(node) = self.object.borrow().clone() else {
             return;
         };
@@ -1406,10 +1845,13 @@ impl Inspector {
         self.table_stack.set_visible_child_name(name);
         self.ddl_toggle.set_active(pane == TablePage::Ddl);
         self.info_toggle.set_active(pane == TablePage::Info);
-        if remember {
-            self.pane_memory
-                .borrow_mut()
-                .insert(self.tab_key.borrow().clone(), pane);
+        if remember && let Some(node) = self.object.borrow().as_ref() {
+            self.pane_memory.borrow_mut().remember(
+                self.active_tab.borrow().as_deref(),
+                &node.reference,
+                self.preview.get(),
+                pane,
+            );
         }
         eprintln!(
             "[inspector] 表页切换到 {}{}",
@@ -1437,13 +1879,39 @@ impl Inspector {
     }
 
     fn set_page(&self, name: &str) {
+        self.info_more.popdown();
+        self.identity.set_visible(
+            !self.title.text().is_empty() && (name != "empty" || self.object.borrow().is_some()),
+        );
         self.page.replace(name.to_owned());
+        self.info_more
+            .set_visible(self.can_refresh() || self.has_object_actions());
+
         self.stack.set_visible_child_name(name);
         // 面板换了对象：上一次的状态页文案不该留在别的页上。
         if name != "state" {
             self.state_page.set_title(" ");
             self.state_page.set_description(None);
         }
+    }
+
+    fn has_object_actions(&self) -> bool {
+        let page = self.page.borrow();
+        self.identity.is_visible()
+            && !self.title.text().is_empty()
+            && page.as_str() != "state"
+            && (page.as_str() != "empty" || self.object.borrow().is_some())
+    }
+
+    fn can_refresh(&self) -> bool {
+        let page = self.page.borrow();
+        let page = page.as_str();
+        matches!(page, "connection" | "catalog")
+            || self.field_detail.borrow().is_some()
+            || self.object.borrow().as_ref().is_some_and(|node| {
+                matches!(page, "table" | "ddl-only" | "empty")
+                    || (node.kind == ObjectKind::Column && self.parent.borrow().is_some())
+            })
     }
 
     fn set_state(&self, text: &StateText) {
@@ -1453,8 +1921,7 @@ impl Inspector {
         self.state_page.set_description(Some(&text.detail));
         self.state_page.set_vexpand(true);
         self.state_page.set_size_request(-1, -1);
-        self.page.replace("state".to_owned());
-        self.stack.set_visible_child_name("state");
+        self.set_page("state");
         // 状态页也要推快照：Objects 页不能停留在上一个对象上（否则两处说法不一致）。
         eprintln!("[inspector] 状态页：{} [{}]", text.headline, text.code);
     }
@@ -1474,29 +1941,59 @@ impl Inspector {
 
     /// DDL 子页：只发 `GetDdl`（正文 / 拼装警示 / 错误状态都在 DdlPanel 里判定）。
     fn load_ddl(self: &Rc<Self>, node: NodeView, token: LoadToken) {
+        self.ddl.set_identity(self.ddl_identity(&node));
         self.ddl.show_for(node, token);
+    }
+
+    fn load_ddl_only(self: &Rc<Self>, node: NodeView, token: LoadToken) {
+        if self.visible.get() {
+            self.ddl_only.set_identity(self.ddl_identity(&node));
+            self.ddl_only.show_for(node, token);
+        } else {
+            self.ddl_only.clear();
+            self.deferred.set(true);
+        }
+    }
+
+    fn ddl_identity(&self, node: &NodeView) -> String {
+        let path = self.identity_full_path.borrow();
+        if path.is_empty() {
+            node.display_name.clone()
+        } else {
+            format!("{path} / {}", node.display_name)
+        }
     }
 
     fn close_trigger_ddl(&self) {
         if self.table_stack.visible_child_name().as_deref() == Some("trigger-ddl") {
+            self.info_more.popdown();
             self.trigger_ddl.clear();
             self.trigger_heading.set_text("");
             self.table_stack.set_visible_child_name("info");
         }
     }
 
-    fn can_view_trigger(&self, session: &str) -> bool {
-        self.trigger_ddl_supported
+    fn can_view_ddl(&self, reference: &ObjectRef) -> bool {
+        self.ddl_supported_for
             .borrow()
             .as_ref()
-            .is_some_and(|supports| supports(session))
+            .is_some_and(|supports| supports(reference))
+    }
+
+    fn can_view_trigger(&self, session: &str) -> bool {
+        self.can_view_ddl(&ObjectRef {
+            session_id: session.to_owned(),
+            kind: ObjectKind::Trigger as i32,
+            ..ObjectRef::default()
+        })
     }
 
     fn open_trigger_ddl(&self) {
         let Some(table) = self.object.borrow().clone() else {
             return;
         };
-        if self.info_token.get().is_none()
+        if !self.visible.get()
+            || self.info_token.get().is_none()
             || self.table_stack.visible_child_name().as_deref() != Some("info")
             || !self.can_view_trigger(&table.reference.session_id)
         {
@@ -1518,8 +2015,11 @@ impl Inspector {
         {
             return;
         }
+        self.info_more.popdown();
         self.trigger_heading.set_text(&trigger.path_label());
         self.table_stack.set_visible_child_name("trigger-ddl");
+        self.trigger_ddl
+            .set_identity(self.ddl_identity(&table) + " / " + &trigger.display_name);
         self.trigger_ddl.show_trigger(trigger);
     }
 
@@ -1531,9 +2031,13 @@ impl Inspector {
             ..TableInfo::default()
         };
         self.info_token.set(Some(token));
+        self.info_failures.borrow_mut().clear();
+        let is_table = node.kind == ObjectKind::Table;
+        self.info_pending.set(if is_table { 2 } else { 1 });
         self.child_controls.trigger_rows.remove_all();
         self.column_count.set(0);
         self.render_table_info();
+        self.render_fields(&node);
         self.render_child_controls(&node);
         self.info_status.set_visible(true);
         self.info_status.set_text(l10n::t("inspector.info_loading"));
@@ -1555,13 +2059,17 @@ impl Inspector {
                 match result {
                     Ok(columns) => {
                         panel.info.borrow_mut().columns = Some(columns);
-                        panel.render_table_info();
+                        panel.render_fields(&node_for_columns);
+                        panel.finish_info_request(None);
                     }
-                    Err(error) => panel.info_note(&StateText::from_error(&error)),
+                    Err(error) => panel.finish_info_request(Some(&error)),
                 }
             }),
         );
 
+        if !is_table {
+            return;
+        }
         let node_for_pk = node.clone();
         let weak = Rc::downgrade(self);
         hub.request_primary_key(
@@ -1580,8 +2088,14 @@ impl Inspector {
                                 .collect(),
                         );
                         panel.render_table_info();
+                        panel.refresh_field_key_icons();
+                        let detail = panel.field_detail.borrow().clone();
+                        if let Some(name) = detail {
+                            panel.present_field_detail(&name);
+                        }
+                        panel.finish_info_request(None);
                     }
-                    Err(error) => panel.info_note(&StateText::from_error(&error)),
+                    Err(error) => panel.finish_info_request(Some(&error)),
                 }
             }),
         );
@@ -1590,6 +2104,9 @@ impl Inspector {
     }
 
     fn continue_info_children(self: &Rc<Self>, retry: bool) {
+        if !self.visible.get() {
+            return;
+        }
         let Some(token) = self.info_token.get() else {
             return;
         };
@@ -1699,17 +2216,49 @@ impl Inspector {
         }
         self.render_child_controls(node);
         self.render_table_info();
+        self.render_info_status();
     }
 
     fn render_child_controls(&self, node: &NodeView) {
         let info = self.info.borrow();
         let pages = &info.children;
+        let groups = &self.info_groups;
+        let visible = pages.loading || pages.error.is_some() || pages.indexes.is_some();
+        groups.child_region.set_visible(visible);
+        groups.indexes.set_visible(visible);
+        groups.triggers.set_visible(visible);
+        groups.sync_divider();
         let controls = &self.child_controls;
         let has_more = !pages.next_token.is_empty();
-        let has_triggers = controls.trigger_rows.n_items() > 0;
+        let trigger_count = controls.trigger_rows.n_items() as usize;
+        let has_triggers = trigger_count > 0;
+        let index_count = pages
+            .indexes
+            .as_ref()
+            .filter(|_| !pages.loading && pages.error.is_none() && !has_more && !pages.truncated)
+            .map(Vec::len);
+        set_group_summary(&groups.indexes, index_count);
+        set_group_summary(&groups.triggers, index_count.map(|_| trigger_count));
+        let index_text = pages
+            .indexes
+            .as_ref()
+            .filter(|names| !names.is_empty() || index_count == Some(0))
+            .map(|names| list_text(names, l10n::t("inspector.value_no_indexes")));
+        controls
+            .index_names
+            .set_text(index_text.as_deref().unwrap_or_default());
+        controls.index_names.set_visible(index_text.is_some());
+        if index_count == Some(0) {
+            controls.index_names.add_css_class("dim-label");
+        } else {
+            controls.index_names.remove_css_class("dim-label");
+        }
         controls.more.set_visible(has_more && pages.error.is_none());
         controls.more.set_sensitive(!pages.loading);
         controls.retry.set_visible(pages.error.is_some());
+        controls
+            .trigger_empty
+            .set_visible(index_count.is_some() && !has_triggers);
         controls.trigger_choices.set_visible(has_triggers);
         controls
             .view_trigger
@@ -1724,13 +2273,25 @@ impl Inspector {
             l10n::t("inspector.loading_children").to_owned()
         } else if has_more || pages.truncated {
             l10n::t("inspector.note_children_partial").to_owned()
-        } else if pages.indexes.is_some() && !has_triggers {
-            l10n::t("inspector.value_no_triggers").to_owned()
         } else {
             String::new()
         };
         controls.status.set_visible(!status.is_empty());
         controls.status.set_text(&status);
+        self.sync_child_paging();
+    }
+
+    fn sync_child_paging(&self) {
+        let controls = &self.child_controls;
+        let viewing_children = [&self.info_groups.indexes, &self.info_groups.triggers]
+            .into_iter()
+            .any(|group| group.get_visible() && group.is_expanded());
+        controls.paging.set_visible(
+            viewing_children
+                && (controls.status.get_visible()
+                    || controls.more.get_visible()
+                    || controls.retry.get_visible()),
+        );
     }
 
     /// 列节点：读父表的列清单，再挑出这一列（`GetColumns` 的粒度是表，不是列）。
@@ -1741,6 +2302,10 @@ impl Inspector {
         token: LoadToken,
     ) {
         self.clear_column_display();
+        if !self.visible.get() {
+            self.deferred.set(true);
+            return;
+        }
         let Some(hub) = self.hub(&table) else {
             self.set_state(&StateText {
                 headline: l10n::t("inspector.state_no_session_head"),
@@ -1763,8 +2328,9 @@ impl Inspector {
     fn clear_column_display(&self) {
         self.column.replace(None);
         self.column_count.set(0);
-        self.subtitle.set_text("");
-        fill_facts(&self.column_rows, &[]);
+        for group in &self.column_groups {
+            fill_group(group, &[]);
+        }
         self.set_page("column");
     }
 
@@ -1795,13 +2361,6 @@ impl Inspector {
                     });
                     return;
                 };
-                self.subtitle.set_text(&l10n::tf(
-                    "inspector.subtitle_column_table",
-                    &[
-                        ("table", table.display_name.clone()),
-                        ("type", column.type_label.clone()),
-                    ],
-                ));
                 self.render_column(column);
             }
             Err(error) => self.show_state_error(&error),
@@ -1809,113 +2368,299 @@ impl Inspector {
     }
 
     fn render_column(&self, column: &TableColumn) {
-        let facts: Vec<Fact> = column_info_rows(column)
-            .into_iter()
-            .map(|(label, value)| Fact::new(label, value))
-            .collect();
-        fill_facts(&self.column_rows, &facts);
+        for (group, rows) in self.column_groups.iter().zip(column_info_sections(column)) {
+            let facts: Vec<_> = rows
+                .into_iter()
+                .map(|(label, value)| Fact::new(label, value))
+                .collect();
+            fill_group(group, &facts);
+        }
+        self.field_status.set_visible(false);
         self.column.replace(Some(column.clone()));
         self.column_count.set(1);
         self.set_page("column");
     }
 
-    fn info_note(&self, text: &StateText) {
-        self.info_status.set_visible(true);
-        self.info_status
-            .set_text(&format!("{}（{}）", text.headline, text.code));
+    fn open_field_detail(&self, name: &str) {
+        self.info_more.popdown();
+        self.field_detail.replace(Some(name.to_owned()));
+        reset_groups(&self.column_groups);
+        self.present_field_detail(name);
+        self.field_back.grab_focus();
     }
 
-    /// 重建表信息页：每一节只在有数据时出现，空值不占位。
-    fn render_table_info(&self) {
-        while let Some(child) = self.info_facts.first_child() {
-            self.info_facts.remove(&child);
-        }
-
+    fn present_field_detail(&self, name: &str) {
         let info = self.info.borrow();
-        let mut rendered = 0usize;
-        if let Some(columns) = info.columns.as_ref() {
-            self.column_count.set(columns.len());
-            if columns.is_empty() {
-                self.info_facts.append(&section_note(
-                    l10n::t("inspector.section_columns"),
-                    l10n::t("inspector.note_empty_columns"),
-                ));
-                rendered += 1;
-            } else {
-                let section = section(l10n::t("inspector.section_columns"));
-                for column in columns {
-                    let card = gtk::Box::new(gtk::Orientation::Vertical, gap(Gap::Xxs));
-                    card.set_hexpand(true);
-                    card.add_css_class("sqarvo-inspector-column");
-                    let heading =
-                        gtk::Label::new(Some(&format!("{} · {}", column.name, column.type_label)));
-                    heading.set_xalign(0.0);
-                    heading.set_ellipsize(gtk::pango::EllipsizeMode::End);
-                    heading.add_css_class("sqarvo-inspector-column-name");
-                    heading.add_css_class("sqarvo-panel-text");
-                    heading.set_tooltip_text(Some(&column.name));
-                    card.append(&heading);
-                    for (label, value) in [
-                        (
-                            l10n::t("inspector.column_label_nullable"),
-                            nullable_label(column.nullable).to_owned(),
-                        ),
-                        (
-                            l10n::t("inspector.column_label_default"),
-                            default_label(&column.default_value),
-                        ),
-                        (
-                            l10n::t("inspector.column_label_charset"),
-                            crate::column_info::charset_label(column.character_set.as_deref()),
-                        ),
-                        (
-                            l10n::t("inspector.column_label_collation"),
-                            crate::column_info::collation_label(column.collation.as_deref()),
-                        ),
-                    ] {
-                        card.append(&compact_row(label, &value));
-                    }
-                    section.append(&card);
+        let Some(mut column) = info
+            .columns
+            .as_ref()
+            .and_then(|columns| columns.iter().find(|column| column.name == name))
+            .cloned()
+        else {
+            return;
+        };
+        column.primary_key_position = info
+            .primary_key
+            .as_ref()
+            .and_then(|key| key.iter().find(|(_, name)| name == &column.name))
+            .map(|(position, _)| *position);
+        let Some(table) = self.object.borrow().clone() else {
+            return;
+        };
+        let field = NodeView {
+            reference: ObjectRef {
+                name: name.to_owned(),
+                kind: ObjectKind::Column as i32,
+                ..table.reference.clone()
+            },
+            display_name: name.to_owned(),
+            kind: ObjectKind::Column,
+            has_children: false,
+            comment: String::new(),
+            list_metadata: None,
+        };
+        self.field_back.set_visible(true);
+        self.set_node_identity(&field, Some(&table));
+        self.switch_bar.set_visible(false);
+        self.render_column(&column);
+    }
+
+    fn finish_field_detail(&self) {
+        let Some(name) = self.field_detail.take() else {
+            return;
+        };
+        let Some(table) = self.object.borrow().clone() else {
+            return;
+        };
+        let _ = self.field_epoch.begin();
+        self.field_back.set_visible(false);
+        self.field_status.set_visible(false);
+        self.column.replace(None);
+        self.column_count
+            .set(self.info.borrow().columns.as_ref().map_or(0, Vec::len));
+        self.set_node_identity(&table, None);
+        self.switch_bar
+            .set_visible(self.can_view_ddl(&table.reference));
+        self.set_page("table");
+        let heading = self.info_groups.fields.child().and_downcast::<gtk::Box>();
+        let mut row = heading.and_then(|heading| heading.first_child());
+        while let Some(widget) = row {
+            if widget.widget_name() == name {
+                widget.grab_focus();
+                break;
+            }
+            row = widget.next_sibling();
+        }
+    }
+
+    fn refresh_field_detail(self: &Rc<Self>) {
+        let Some(name) = self.field_detail.borrow().clone() else {
+            return;
+        };
+        let Some(table) = self.object.borrow().clone() else {
+            return;
+        };
+        let Some(hub) = self.hub(&table) else {
+            self.field_status
+                .set_text(l10n::t("inspector.info_no_session"));
+            self.field_status.set_visible(true);
+            return;
+        };
+        let token = self.field_epoch.begin();
+        self.field_status
+            .set_text(l10n::t("inspector.info_loading"));
+        self.field_status.set_visible(true);
+        let weak = Rc::downgrade(self);
+        hub.request_columns(
+            table.reference.clone(),
+            Rc::new(move |result| {
+                let Some(panel) = weak.upgrade() else { return };
+                if !panel.field_epoch.is_current(token) {
+                    return;
                 }
-                self.info_facts.append(&section);
-                rendered += 1;
+                match result {
+                    Ok(columns) => {
+                        let exists = columns.iter().any(|column| column.name == name);
+                        panel.info.borrow_mut().columns = Some(columns);
+                        panel.render_fields(&table);
+                        if exists {
+                            panel.present_field_detail(&name);
+                        } else {
+                            panel.clear_column_display();
+                            panel
+                                .field_status
+                                .set_text(l10n::t("inspector.state_column_gone_head"));
+                            panel.field_status.set_visible(true);
+                        }
+                    }
+                    Err(error) => {
+                        let state = StateText::from_error(&error);
+                        panel.field_status.set_text(&format!(
+                            "{} {}（{}）",
+                            l10n::t("inspector.not_updated"),
+                            state.headline,
+                            state.code
+                        ));
+                    }
+                }
+            }),
+        );
+    }
+
+    fn finish_info_request(&self, error: Option<&MetadataError>) {
+        if let Some(error) = error {
+            let text = StateText::from_error(error);
+            self.info_failures
+                .borrow_mut()
+                .push(format!("{}（{}）", text.headline, text.code));
+        }
+        let pending = self.info_pending.get().saturating_sub(1);
+        self.info_pending.set(pending);
+        self.render_info_status();
+    }
+
+    fn render_info_status(&self) {
+        let mut messages = self.info_failures.borrow().clone();
+        if let Some(error) = self.info.borrow().children.error.as_ref() {
+            messages.push(error.message.clone());
+        }
+        if self.info_pending.get() != 0 {
+            messages.push(l10n::t("inspector.info_loading").to_owned());
+        }
+        self.info_status.set_text(&messages.join("\n"));
+        self.info_status.set_visible(!messages.is_empty());
+    }
+
+    fn render_basic_info(&self) {
+        let mut facts = Vec::new();
+        if let Some(node) = self.object.borrow().as_ref() {
+            facts.push(Fact::new(l10n::t("inspector.fact_comment"), &node.comment));
+        }
+        if let Some(fact) = loaded_rows_fact(self.info.borrow().loaded_rows) {
+            facts.push(fact);
+        }
+        fill_group(&self.info_groups.basic, &Fact::keep(facts));
+        self.info_groups.sync_divider();
+    }
+
+    fn render_fields(self: &Rc<Self>, node: &NodeView) {
+        let info = self.info.borrow();
+        let fields = &self.info_groups.fields;
+        let rows = group_rows(fields);
+        clear_rows(&rows);
+        set_group_label(
+            fields,
+            if node.kind == ObjectKind::Table {
+                "inspector.section_columns"
+            } else {
+                "inspector.section_output_columns"
+            },
+        );
+        set_group_summary(fields, info.columns.as_ref().map(Vec::len));
+        fields.set_visible(info.columns.is_some());
+        self.info_groups.sync_divider();
+        if let Some(columns) = info.columns.as_ref() {
+            if self.field_detail.borrow().is_none() {
+                self.column_count.set(columns.len());
+            }
+            if columns.is_empty() {
+                let empty = gtk::Label::new(Some(l10n::t("inspector.note_empty_columns")));
+                empty.set_xalign(0.0);
+                empty.set_wrap(true);
+                rows.append(&empty);
+            }
+            for column in columns {
+                let title = header_title(column);
+                let name_label = gtk::Label::new(Some(&column.name));
+                name_label.set_single_line_mode(true);
+                name_label.set_ellipsize(gtk::pango::EllipsizeMode::End);
+                name_label.set_xalign(0.0);
+
+                let type_label = gtk::Label::new(Some(&column.type_label));
+                type_label.set_single_line_mode(true);
+                type_label.set_ellipsize(gtk::pango::EllipsizeMode::End);
+                type_label.set_xalign(1.0);
+                type_label.set_hexpand(true);
+                type_label.add_css_class("dim-label");
+
+                let key_icon = gtk::Image::from_icon_name("dialog-password-symbolic");
+                let key_label = l10n::t("inspector.section_primary_key");
+                key_icon.update_property(&[gtk::accessible::Property::Label(key_label)]);
+                key_icon.set_tooltip_text(Some(key_label));
+                key_icon.add_css_class("dim-label");
+                key_icon.set_visible(false);
+
+                let disclosure = chevron(false);
+
+                let name = gtk::Box::new(gtk::Orientation::Horizontal, gap(Gap::Xs));
+                name.append(&name_label);
+                name.append(&key_icon);
+                let metadata = gtk::Box::new(gtk::Orientation::Horizontal, gap(Gap::Sm));
+                metadata.append(&type_label);
+                metadata.append(&disclosure);
+                let content = gtk::Box::builder()
+                    .homogeneous(true)
+                    .spacing(gap(Gap::Sm))
+                    .baseline_position(gtk::BaselinePosition::Center)
+                    .build();
+                content.append(&name);
+                content.append(&metadata);
+                let button = gtk::Button::builder().child(&content).build();
+                button.add_css_class("flat");
+                button.add_css_class("sqarvo-inspector-field");
+                button.set_widget_name(&column.name);
+                button.set_tooltip_text(Some(&title));
+                button.update_property(&[gtk::accessible::Property::Label(&title)]);
+                let weak = Rc::downgrade(self);
+                let name = column.name.clone();
+                button.connect_clicked(move |_| {
+                    if let Some(panel) = weak.upgrade() {
+                        panel.open_field_detail(&name);
+                    }
+                });
+                rows.append(&button);
             }
         }
-        if let Some(primary_key) = info.primary_key.as_ref() {
-            let section = section(l10n::t("inspector.section_primary_key"));
-            section.append(&compact_row(
-                l10n::t("inspector.fact_pk_columns"),
-                &primary_key_label(primary_key),
-            ));
-            self.info_facts.append(&section);
-            rendered += 1;
+        drop(info);
+        self.refresh_field_key_icons();
+    }
+
+    // Update existing buttons when GetPrimaryKey arrives after GetColumns, keeping focus intact.
+    fn refresh_field_key_icons(&self) {
+        let info = self.info.borrow();
+        let rows = group_rows(&self.info_groups.fields);
+        let mut row = rows.first_child();
+        while let Some(widget) = row {
+            if let Some(button) = widget.downcast_ref::<gtk::Button>()
+                && let Some(key_icon) = button
+                    .child()
+                    .and_then(|content| content.first_child())
+                    .and_then(|name| name.last_child())
+            {
+                let name = button.widget_name();
+                key_icon.set_visible(
+                    info.primary_key
+                        .as_ref()
+                        .is_some_and(|key| key.iter().any(|(_, column)| column == name.as_str())),
+                );
+            }
+            row = widget.next_sibling();
         }
-        if let Some(indexes) = info.children.indexes.as_ref()
-            && (!indexes.is_empty()
-                || (info.children.next_token.is_empty() && !info.children.truncated))
-        {
-            let section = section(l10n::t("inspector.section_indexes"));
-            section.append(&compact_row(
-                l10n::t("inspector.section_indexes"),
-                &list_fact(
-                    l10n::t("inspector.section_indexes"),
-                    indexes,
-                    l10n::t("inspector.value_no_indexes"),
-                )
-                .value,
-            ));
-            self.info_facts.append(&section);
-            rendered += 1;
-        }
-        if let Some(fact) = loaded_rows_fact(info.loaded_rows) {
-            let section = section(l10n::t("inspector.section_rows"));
-            section.append(&compact_row(fact.label, &fact.value));
-            self.info_facts.append(&section);
-            rendered += 1;
-        }
-        if rendered > 0 {
-            self.info_status.set_visible(false);
-        }
+    }
+
+    fn render_table_info(&self) {
+        self.render_basic_info();
+        let info = self.info.borrow();
+        let primary_key = info
+            .primary_key
+            .as_ref()
+            .map(|key| Fact::new(l10n::t("inspector.fact_pk_columns"), primary_key_label(key)));
+        set_group_summary(
+            &self.info_groups.primary_key,
+            info.primary_key.as_ref().map(Vec::len),
+        );
+        fill_group(&self.info_groups.primary_key, primary_key.as_slice());
+        self.info_groups.sync_divider();
     }
 
     /// QA：面板快照（全部来自真实控件）。
@@ -1936,7 +2681,11 @@ impl Inspector {
         };
         InspectorObservation {
             visible: self.root.is_mapped(),
-            title: self.title.text().to_string(),
+            title: if self.title.text().is_empty() {
+                l10n::t("inspector.title_panel").to_owned()
+            } else {
+                self.title.text().to_string()
+            },
             subtitle: self.subtitle.text().to_string(),
             page,
             table_page: if self.current_pane.get() == TablePage::Ddl {
@@ -1968,15 +2717,15 @@ impl Inspector {
     }
 }
 
-/// 字段行容器（可滚动、右内边距 10）。
 fn fact_container() -> gtk::Box {
-    let rows = gtk::Box::new(gtk::Orientation::Vertical, gap(Gap::Sm));
-    rows.set_margin_top(gap(Gap::Md));
-    rows.set_margin_bottom(gap(Gap::Md));
-    rows.set_margin_start(PANEL_CONTENT_LEFT);
-    rows.set_margin_end(gap(Gap::Lg));
-    rows.set_valign(gtk::Align::Start);
-    rows
+    gtk::Box::new(gtk::Orientation::Vertical, gap(Gap::None))
+}
+
+fn information_page() -> gtk::Box {
+    let page = gtk::Box::new(gtk::Orientation::Vertical, gap(Gap::Xxs));
+    page.set_hexpand(true);
+    page.set_margin_bottom(gap(Gap::Sm));
+    page
 }
 
 fn scrolled(child: &impl IsA<gtk::Widget>) -> gtk::ScrolledWindow {
@@ -1990,75 +2739,250 @@ fn scrolled(child: &impl IsA<gtk::Widget>) -> gtk::ScrolledWindow {
 
 /// 重填字段行：整块替换，不做增量比对（一屏十几行，成本可忽略）。
 fn fill_facts(container: &gtk::Box, facts: &[Fact]) {
-    while let Some(child) = container.first_child() {
-        container.remove(&child);
-    }
+    clear_rows(container);
     for fact in facts {
         if fact.value.trim().is_empty() {
             continue;
         }
-        let row = gtk::Box::new(gtk::Orientation::Vertical, gap(Gap::None));
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, gap(Gap::Sm));
+        row.set_homogeneous(true);
+        row.add_css_class("sqarvo-inspector-fact");
         let label = gtk::Label::new(Some(fact.label));
         label.set_xalign(0.0);
+        label.set_valign(gtk::Align::Start);
+        label.set_wrap(true);
+        label.set_wrap_mode(gtk::pango::WrapMode::WordChar);
         label.add_css_class("dim-label");
-        label.add_css_class("sqarvo-fact-label");
-        label.add_css_class("sqarvo-panel-text");
         let value = gtk::Label::new(Some(&fact.value));
-        value.set_xalign(0.0);
+        value.set_xalign(1.0);
+        value.set_justify(gtk::Justification::Right);
+        value.set_valign(gtk::Align::Start);
         value.set_wrap(true);
-        // 逐字折行：凭据引用这种长 token 没有空格，按词折行会把面板的最小宽度
-        // 顶到 299px（面板本该 280）——那 19px 是标签的最小宽度，不是用户拖的。
+        // Break long unspaced values at character boundaries at the minimum panel width.
         value.set_wrap_mode(gtk::pango::WrapMode::WordChar);
         value.set_selectable(true);
-        value.set_hexpand(true);
-        value.add_css_class("sqarvo-panel-text");
         row.append(&label);
         row.append(&value);
         container.append(&row);
     }
 }
 
-/// 一个带标题的分节。
-fn section(title: &str) -> gtk::Box {
-    let box_ = gtk::Box::new(gtk::Orientation::Vertical, gap(Gap::Xs));
-    box_.set_hexpand(true);
-    let label = gtk::Label::new(Some(title));
-    label.set_xalign(0.0);
-    label.add_css_class("sqarvo-panel-text");
-    box_.append(&label);
-    box_
+fn clear_rows(container: &gtk::Box) {
+    while let Some(child) = container.first_child() {
+        container.remove(&child);
+    }
 }
 
-fn section_note(title: &str, note: &str) -> gtk::Box {
-    let box_ = section(title);
-    let label = gtk::Label::new(Some(note));
-    label.set_xalign(0.0);
-    label.set_wrap(true);
-    label.add_css_class("dim-label");
-    label.add_css_class("sqarvo-panel-text");
-    box_.append(&label);
-    box_
+pub(crate) fn icon_button(icon: &str, label: &'static str) -> gtk::Button {
+    let name = l10n::t(label);
+    let button = gtk::Button::builder()
+        .icon_name(icon)
+        .tooltip_text(name)
+        .build();
+    button.add_css_class("flat");
+    button.add_css_class("sqarvo-inspector-icon");
+    button.update_property(&[gtk::accessible::Property::Label(name)]);
+    button
 }
 
-fn compact_row(label: &str, value: &str) -> gtk::Box {
-    let row = gtk::Box::new(gtk::Orientation::Horizontal, gap(Gap::Sm));
-    row.set_hexpand(true);
-    let key = gtk::Label::new(Some(label));
-    key.set_xalign(0.0);
-    key.set_valign(gtk::Align::Start);
-    key.set_size_request(48, -1);
-    key.add_css_class("dim-label");
-    key.add_css_class("sqarvo-panel-text");
-    let text = gtk::Label::new(Some(value));
-    text.set_xalign(0.0);
-    text.set_wrap(true);
-    text.set_wrap_mode(gtk::pango::WrapMode::WordChar);
-    text.set_hexpand(true);
-    text.set_selectable(true);
-    text.add_css_class("sqarvo-panel-text");
-    row.append(&key);
-    row.append(&text);
-    row
+fn chevron_name(expanded: bool) -> &'static str {
+    if expanded {
+        "inspector-chevron-down-symbolic"
+    } else {
+        "inspector-chevron-right-symbolic"
+    }
+}
+
+fn chevron(expanded: bool) -> gtk::Image {
+    let image = gtk::Image::from_icon_name(chevron_name(expanded));
+    image.set_accessible_role(gtk::AccessibleRole::Presentation);
+    image.set_valign(gtk::Align::Center);
+    image.add_css_class("sqarvo-inspector-chevron");
+    image
+}
+
+fn set_group_label(group: &gtk::Expander, label: &'static str) {
+    let caption = l10n::t(label);
+    if let Some(title) = group
+        .label_widget()
+        .and_downcast::<gtk::CenterBox>()
+        .and_then(|heading| heading.start_widget())
+        .and_downcast::<gtk::Label>()
+    {
+        title.set_text(caption);
+    }
+    group.update_property(&[gtk::accessible::Property::Label(caption)]);
+}
+
+fn set_group_summary(group: &gtk::Expander, count: Option<usize>) {
+    if let Some(summary) = group
+        .label_widget()
+        .and_downcast::<gtk::CenterBox>()
+        .and_then(|heading| heading.end_widget())
+        .and_then(|tail| tail.first_child())
+        .and_downcast::<gtk::Label>()
+    {
+        let text = count.map(|n| n.to_string());
+        summary.set_text(text.as_deref().unwrap_or_default());
+        summary.set_visible(text.is_some());
+    }
+}
+
+fn add_groups<const N: usize>(
+    container: &gtk::Box,
+    specs: [(&'static str, &gtk::Box, bool); N],
+) -> Vec<gtk::Expander> {
+    specs
+        .into_iter()
+        .map(|(label, rows, expanded)| {
+            rows.add_css_class("sqarvo-inspector-group-content");
+            let title = gtk::Label::new(None);
+            title.set_xalign(0.0);
+            title.set_ellipsize(gtk::pango::EllipsizeMode::End);
+            let summary = gtk::Label::new(None);
+            summary.add_css_class("sqarvo-inspector-group-count");
+            summary.set_visible(false);
+            let arrow = chevron(expanded);
+            let tail = gtk::Box::new(gtk::Orientation::Horizontal, gap(Gap::Sm));
+            tail.append(&summary);
+            tail.append(&arrow);
+            let heading = gtk::CenterBox::builder()
+                .hexpand(true)
+                .start_widget(&title)
+                .end_widget(&tail)
+                .build();
+            let group = gtk::Expander::builder()
+                .child(rows)
+                .expanded(expanded)
+                .label_widget(&heading)
+                .build();
+            set_group_label(&group, label);
+            group.connect_expanded_notify(move |group| {
+                arrow.set_icon_name(Some(chevron_name(group.is_expanded())));
+            });
+            group.add_css_class("sqarvo-inspector-group");
+            group.set_hexpand(true);
+            container.append(&group);
+            group
+        })
+        .collect()
+}
+
+fn grouped_page<const N: usize>(
+    specs: [(&'static str, &gtk::Box, bool); N],
+) -> (gtk::ScrolledWindow, Vec<gtk::Expander>) {
+    let container = information_page();
+    let groups = add_groups(&container, specs);
+    (scrolled(&container), groups)
+}
+
+fn group_rows(group: &gtk::Expander) -> gtk::Box {
+    group
+        .child()
+        .and_downcast::<gtk::Box>()
+        .expect("Inspector expander content is a box")
+}
+
+fn fill_group(group: &gtk::Expander, facts: &[Fact]) {
+    fill_facts(&group_rows(group), facts);
+    group.set_visible(!facts.is_empty());
+}
+
+fn reset_groups(groups: &[gtk::Expander]) {
+    for (index, group) in groups.iter().enumerate() {
+        set_group_summary(group, None);
+        group.set_expanded(index == 0);
+        group.set_visible(false);
+    }
+}
+
+struct TableGroups {
+    basic: gtk::Expander,
+    fields: gtk::Expander,
+    primary_key: gtk::Expander,
+    indexes: gtk::Expander,
+    triggers: gtk::Expander,
+    child_region: gtk::Box,
+    divider: gtk::Separator,
+}
+
+impl TableGroups {
+    fn new(container: &gtk::Box, controls: &ChildControls) -> Self {
+        let index_rows = fact_container();
+        index_rows.append(&controls.index_names);
+        let [basic, fields, primary_key] = add_groups(
+            container,
+            [
+                ("inspector.section_basic", &fact_container(), true),
+                ("inspector.section_columns", &fact_container(), true),
+                ("inspector.section_primary_key", &fact_container(), false),
+            ],
+        )
+        .try_into()
+        .expect("three Inspector overview groups");
+        let child_region = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(gap(Gap::Xxs))
+            .accessible_role(gtk::AccessibleRole::Group)
+            .visible(false)
+            .build();
+        child_region.update_property(&[gtk::accessible::Property::Label(l10n::t(
+            "inspector.section_children",
+        ))]);
+        let [indexes, triggers] = add_groups(
+            &child_region,
+            [
+                ("inspector.section_indexes", &index_rows, false),
+                (
+                    "inspector.section_triggers",
+                    &controls.trigger_section,
+                    false,
+                ),
+            ],
+        )
+        .try_into()
+        .expect("two shared Inspector child groups");
+        let divider = gtk::Separator::new(gtk::Orientation::Horizontal);
+        divider.add_css_class("sqarvo-inspector-section-divider");
+        divider.set_visible(false);
+        container.insert_child_after(&divider, Some(&fields));
+        child_region.prepend(&controls.paging);
+        container.append(&child_region);
+        Self {
+            basic,
+            fields,
+            primary_key,
+            indexes,
+            triggers,
+            child_region,
+            divider,
+        }
+    }
+
+    fn sync_divider(&self) {
+        let overview = self.basic.get_visible() || self.fields.get_visible();
+        let structure = self.primary_key.get_visible()
+            || self.indexes.get_visible()
+            || self.triggers.get_visible();
+        self.divider.set_visible(overview && structure);
+    }
+
+    fn expanders(&self) -> [gtk::Expander; 5] {
+        [
+            self.basic.clone(),
+            self.fields.clone(),
+            self.primary_key.clone(),
+            self.indexes.clone(),
+            self.triggers.clone(),
+        ]
+    }
+
+    fn reset(&self) {
+        reset_groups(&self.expanders());
+        self.fields.set_expanded(true);
+        self.child_region.set_visible(false);
+        self.sync_divider();
+    }
 }
 
 /// 收集面板上所有「字段 = 值」的文本（QA 断言读真实控件）。
@@ -2070,14 +2994,13 @@ fn collect_facts(root: &gtk::Widget) -> Vec<String> {
 
 fn walk(widget: &gtk::Widget, facts: &mut Vec<String>) {
     if let Some(box_) = widget.downcast_ref::<gtk::Box>()
-        && box_.orientation() == gtk::Orientation::Vertical
+        && box_.has_css_class("sqarvo-inspector-fact")
         && let (Some(first), Some(second)) = (box_.first_child(), box_.last_child())
         && first != second
         && let (Some(label), Some(value)) = (
             first.downcast_ref::<gtk::Label>(),
             second.downcast_ref::<gtk::Label>(),
         )
-        && label.has_css_class("sqarvo-fact-label")
     {
         facts.push(format!("{}={}", label.text(), value.text()));
         return;
@@ -2279,22 +3202,22 @@ mod tests {
 
     #[test]
     fn catalog_counts_are_reported_only_when_the_layer_is_loaded() {
-        let facts = catalog_facts("shop", None, None, false);
-        assert_eq!(facts.len(), 1);
-        assert_eq!(facts[0].value, "shop");
+        assert!(catalog_facts(None, None, false).is_empty());
 
-        let facts = catalog_facts("shop", Some(12), Some(3), true);
-        assert_eq!(facts[1].value, "12 个");
-        assert_eq!(facts[2].value, "3 个");
+        let facts = catalog_facts(Some(12), Some(3), true);
+        assert_eq!(facts.len(), 2);
+        assert_eq!(facts[0].value, "12 个");
+        assert_eq!(facts[1].value, "3 个");
         assert!(!facts.iter().any(|fact| fact.label == "计数说明"));
 
         // 只展开了 Tables：视图那一行不出现（不是 0）。
-        let facts = catalog_facts("shop", Some(12), None, false);
+        let facts = catalog_facts(Some(12), None, false);
         assert!(!facts.iter().any(|fact| fact.label == "视图"));
         assert!(facts.iter().any(|fact| fact.label == "计数说明"));
 
         // 还有下一页：必须说明这是「已展开」的计数，不能冒充总数。
-        let facts = catalog_facts("shop", Some(500), Some(0), false);
+        let facts = catalog_facts(Some(500), Some(0), false);
+        assert_eq!(facts[1].value, "0 个");
         assert!(facts.iter().any(|fact| fact.label == "计数说明"));
     }
 
@@ -2307,12 +3230,9 @@ mod tests {
 
     #[test]
     fn empty_index_and_trigger_lists_are_said_out_loud() {
-        assert_eq!(list_fact("索引", &[], "无索引").value, "无索引");
+        assert_eq!(list_text(&[], "无索引"), "无索引");
         let names = vec!["idx_name".to_owned(), "idx_created".to_owned()];
-        assert_eq!(
-            list_fact("索引", &names, "无索引").value,
-            "idx_name · idx_created"
-        );
+        assert_eq!(list_text(&names, "无索引"), "idx_name · idx_created");
     }
 
     #[test]
@@ -2351,6 +3271,53 @@ mod tests {
         // 文案里必须带错误码，截图之外还能被 grep 到。
         assert!(denied.detail.contains(&denied.code));
         assert!(missing.detail.contains(&missing.code));
+    }
+
+    #[test]
+    fn preview_preferences_never_replace_the_default_and_close_forgets_them() {
+        let mut memory = PaneMemory::default();
+        let first = ObjectRef {
+            session_id: "browse-a".to_owned(),
+            catalog: "main".to_owned(),
+            name: "widgets".to_owned(),
+            kind: ObjectKind::Table as i32,
+            ..ObjectRef::default()
+        };
+        let other_connection = ObjectRef {
+            session_id: "browse-b".to_owned(),
+            ..first.clone()
+        };
+        assert_eq!(
+            memory.preferred(Some("a"), &first, false, true),
+            TablePage::Info
+        );
+        memory.remember(Some("a"), &first, false, TablePage::Ddl);
+        assert_eq!(
+            memory.preferred(Some("a"), &first, true, true),
+            TablePage::Info
+        );
+        memory.remember(Some("a"), &other_connection, true, TablePage::Info);
+        assert_eq!(
+            memory.preferred(Some("a"), &first, false, true),
+            TablePage::Ddl
+        );
+        assert_eq!(
+            memory.preferred(Some("a"), &other_connection, false, true),
+            TablePage::Info
+        );
+        assert_eq!(
+            memory.preferred(Some("a"), &first, false, false),
+            TablePage::Info
+        );
+        assert_eq!(
+            memory.preferred(Some("b"), &first, false, true),
+            TablePage::Info
+        );
+        memory.forget("a");
+        assert_eq!(
+            memory.preferred(Some("a"), &first, false, true),
+            TablePage::Info
+        );
     }
 
     #[test]

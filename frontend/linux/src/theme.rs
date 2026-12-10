@@ -396,6 +396,7 @@ pub fn stylesheet_for(dark: bool, high_contrast: bool, tier: Tier) -> String {
         @define-color sqarvo_overlay alpha(@window_fg_color, {overlay});
         @define-color sqarvo_status_fg alpha(@window_fg_color, {status_fg});
         @define-color sqarvo_navigation_fill alpha(@window_fg_color, {tab_hover});
+        @define-color sqarvo_inspector_switch_selected alpha(@window_fg_color, {tab_selected});
 
         /* 主操作按钮（「连接」/「新建连接」/「保存」/「提交」/「提交事务」/「执行」）：
            实底 = 深档。libadwaita 的 hover / active 是用 `background-image` 叠一层
@@ -1067,13 +1068,78 @@ pub fn stylesheet_for(dark: bool, high_contrast: bool, tier: Tier) -> String {
         }}
         .sqarvo-status-sep {{ min-height: {tree_row}px; }}
 
-        /* 区域 06：信息面板（空槽，内容由 #119 填）
-           v0.2.5：不再画 `border-left`。工作区与面板之间是 `GtkPaned`，它自己就有一条
-           1px 分栏线；面板上再加一条，两条并排就是一堵双线（用户：「有点多余」）。
-           分隔只由 Paned 提供，面板只留内边距。 */
+        /* Inspector 标题栏沿用 Connections 的横向内缩，正文保留面板内缩。 */
         .sqarvo-inspector {{
-            padding: {gap_xl}px;
+            padding: 0 0 {gap_xl}px;
         }}
+        .sqarvo-inspector-body {{
+            padding: 0 {gap_xl}px;
+        }}
+        .sqarvo-inspector-content {{ font-size: {ui}px; font-weight: {fw_ui}; }}
+        .sqarvo-inspector-identity {{
+            padding: {gap_xs}px 0;
+        }}
+        .sqarvo-inspector-object-name {{
+            font-size: {inspector_identity}px;
+            font-weight: {fw_title};
+        }}
+        .sqarvo-inspector-content .dim-label,
+        .sqarvo-inspector-group-count,
+        image.sqarvo-inspector-chevron {{
+            color: @sqarvo_status_fg;
+            opacity: 1;
+        }}
+        .sqarvo-inspector-section-title {{
+            font-weight: {fw_cell};
+        }}
+        .sqarvo-inspector-group > box > title {{
+            min-height: {target}px;
+            padding: 0;
+            border-spacing: 0;
+            font-size: {title}px;
+            font-weight: {fw_title};
+        }}
+        /* The native title still handles pointer and keyboard activation. */
+        .sqarvo-inspector-group > box > title > expander {{
+            -gtk-icon-source: none;
+            -gtk-icon-size: 0;
+            min-width: 0;
+            min-height: 0;
+            margin: 0;
+            padding: 0;
+            border: 0;
+        }}
+        .sqarvo-inspector-group > box > title:hover {{
+            background-color: @sqarvo_navigation_fill;
+        }}
+        .sqarvo-inspector-group-count {{ font-size: {ui}px; font-weight: {fw_ui}; }}
+        .sqarvo-inspector-group-content {{
+            padding: {gap_xxs}px 0 {gap_sm}px;
+        }}
+        separator.sqarvo-inspector-section-divider {{
+            background-color: @sqarvo_separator;
+        }}
+        .sqarvo-inspector-fact {{
+            padding: {gap_xxs}px 0;
+        }}
+        .sqarvo-inspector-command,
+        .sqarvo-inspector-field {{
+            min-height: {target}px;
+        }}
+        .sqarvo-inspector-command,
+        .sqarvo-inspector-field {{
+            padding: 0;
+            font-size: {ui}px;
+            font-weight: {fw_ui};
+        }}
+        .sqarvo-inspector-toolbar {{
+            border-bottom: 1px solid @sqarvo_separator;
+        }}
+        .sqarvo-inspector-field {{
+            border-width: 0;
+            border-radius: 0;
+        }}
+        .sqarvo-inspector-ddl-text {{ font-size: {data_font}px; font-weight: {fw_ui}; }}
         .sqarvo-slot-note {{ font-size: {status_font}px; }}
 
         /* 数据网格单元格（结果表 / 表数据）：12px 下 GTK4 会裁掉部分 CJK 字形
@@ -1152,36 +1218,53 @@ pub fn stylesheet_for(dark: bool, high_contrast: bool, tier: Tier) -> String {
             padding-right: {gap_xs}px;
         }}
 
-        /* 信息面板正文（[DDL] 与 [表信息] 两页**同一口径**）：10px、不加粗。面板是
-           次要信息，视觉重心在数据网格——字号和字重都不许跟表格抢注意力。分层只靠
-           颜色（标签 dim）与分节间距，不再用 Medium / Semibold。 */
+        /* 通用对象命令的独立 DDL 对话框保留原有字号。 */
         .sqarvo-panel-text {{ font-size: {panel_font}px; font-weight: {fw_ui}; }}
 
-        /* 信息面板的 [DDL] / [表信息]（v0.2.3.3）：两个独立 toggle，选中态是贴着
-           文字的**小圆角块，四个角都圆**。不用 `.linked` 分段容器：分段样式只圆外侧
-           两个角、命中块比文字大一圈。命中区仍不小于 24（§11），缩的是内边距。 */
+        /* The grouped native toggles use the workspace tabs' neutral tones. */
+        .sqarvo-pane-switch {{
+            background-color: @sqarvo_navigation_fill;
+            border-radius: {tab_radius}px;
+            padding: {gap_xxs}px;
+        }}
         .sqarvo-pane-switch > button {{
             min-height: {target}px;
             min-width: {target}px;
             padding: 0 {gap_xs}px;
-            border: none;
-            border-radius: {radius_sm}px;
             background: transparent;
-            box-shadow: none;
+            border: 0;
+            border-radius: {radius_sm}px;
+            color: @window_fg_color;
+            font-weight: {fw_ui};
         }}
-        .sqarvo-pane-switch > button:hover {{ background: alpha(@sqarvo_brand_soft, 0.55); }}
-        .sqarvo-inspector-more > button {{
-            min-height: {target}px;
-            min-width: {target}px;
+        .sqarvo-pane-switch > button:not(:checked):hover {{
+            background-color: @sqarvo_navigation_fill;
+        }}
+        .sqarvo-pane-switch > button:checked {{
+            background-color: @sqarvo_inspector_switch_selected;
+            box-shadow: {inspector_switch_selected_shadow};
+            font-weight: {fw_title};
+        }}
+        .sqarvo-pane-switch > button:active {{
+            background-color: @sqarvo_overlay;
+        }}
+        button.sqarvo-inspector-icon {{
+            min-height: {icon_button_height}px;
+            min-width: {icon_button_width}px;
             padding: 0;
             border-radius: {radius_sm}px;
         }}
-        /* 选中态用中档的**半透明**（45%）：这是 10px 正文旁边的小切换块，
-           实底中档会重演一次「比文字大一圈的砖」。色相仍只来自 `sqarvo_brand_mid`，
-           不引入第四种颜色。 */
-        .sqarvo-pane-switch > button:checked {{
-            background: alpha(@sqarvo_brand_mid, 0.45);
-            box-shadow: none;
+        image.sqarvo-inspector-identity-icon,
+        button.sqarvo-inspector-icon image,
+        button.sqarvo-inspector-command image,
+        button.sqarvo-inspector-field image {{
+            -gtk-icon-size: {inspector_icon}px;
+        }}
+        image.sqarvo-inspector-chevron {{
+            -gtk-icon-size: {inspector_icon}px;
+            -gtk-icon-style: symbolic;
+            min-width: {inspector_icon}px;
+            min-height: {inspector_icon}px;
         }}
 
         .sqarvo-table-actions button.table-tool-trigger,
@@ -1498,6 +1581,13 @@ pub fn stylesheet_for(dark: bool, high_contrast: bool, tier: Tier) -> String {
             "alpha(@popover_fg_color, 0.70)"
         },
         panel_font = m.font_panel,
+        inspector_identity = m.font_inspector_identity,
+        inspector_switch_selected_shadow = if high_contrast {
+            "inset 0 0 0 1px @sqarvo_frame"
+        } else {
+            "none"
+        },
+        inspector_icon = m.icon_box,
         fw_ui = m.font_weight_ui,
         fw_cell = m.font_weight_cell,
         fw_menu = m.font_weight_menu,
@@ -1818,9 +1908,7 @@ mod tests {
     }
 
     #[test]
-    fn panel_text_is_one_metric() {
-        // 用户要求：DDL 正文与「表信息」内容的字体 / 字号 / 格式一致，不加粗、10px——
-        // 视觉重心在数据网格，面板文字不许抢注意力。
+    fn plain_ddl_uses_panel_metric() {
         let css = stylesheet();
         let text = format!(
             ".sqarvo-panel-text {{ font-size: {}px; font-weight: {}; }}",
@@ -1828,50 +1916,6 @@ mod tests {
             layout::Metrics::for_tier(Tier::Compact).font_weight_ui
         );
         assert!(css.contains(&text), "面板正文类缺失：{css}");
-        assert_eq!(layout::FONT_PANEL, 10, "面板正文是 10px 档");
-        // 面板里不能再出现更大 / 更粗的正文类，也不再用数据网格的类。
-        assert!(!css.contains(".sqarvo-panel-heading"));
-        assert!(
-            !css.contains(".sqarvo-ddl-text"),
-            "面板不应再挂数据网格的类"
-        );
-    }
-
-    #[test]
-    fn pane_switch_is_a_small_round_block() {
-        // 用户要求：选中态环绕文字、四个圆角、更小更贴近字体。分段容器（`.linked`）
-        // 只圆外侧两个角，所以规则必须挂在独立 toggle 上。
-        let css = stylesheet();
-        let start = css
-            .find(".sqarvo-pane-switch > button {")
-            .expect("缺少 [DDL] / [表信息] 切换的按钮规则");
-        let rule = &css[start..start + css[start..].find('}').expect("规则应当是闭合的")];
-        assert!(
-            rule.contains("border-radius: 6px;"),
-            "选中块要有圆角：{rule}"
-        );
-        assert!(
-            rule.contains("padding: 0 4px;"),
-            "内边距要收小（贴着文字）：{rule}"
-        );
-        assert!(
-            rule.contains(&format!("min-height: {}px;", layout::MIN_TARGET)),
-            "命中区不能低于最小点击区：{rule}"
-        );
-        let checked = css
-            .find(".sqarvo-pane-switch > button:checked {")
-            .expect("缺少选中态规则");
-        let checked_rule = &css[checked..checked + css[checked..].find('}').unwrap_or(0)];
-        // Adwaita 的 `button:checked` 是 30% 的整块底色，在 280 宽的面板里像一块砖。
-        // 选中态现在是中档品牌色的 45%（色相只来自 `sqarvo_brand_mid`，不引入第四种颜色）。
-        assert!(
-            checked_rule.contains("background: alpha(@sqarvo_brand_mid, 0.45);"),
-            "选中态应是中档品牌色的半透明底：{checked_rule}"
-        );
-        assert!(
-            checked_rule.contains("box-shadow: none;"),
-            "不要整块阴影：{checked_rule}"
-        );
     }
 
     #[test]

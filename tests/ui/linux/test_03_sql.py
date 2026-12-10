@@ -317,10 +317,9 @@ def test_error_query_shows_failure_state(app_connected):
     frame, page = _run_query(app_connected, "SELECT * FROM no_such_table_xyz")
     with step("verify_error_state"):
         def probe():
-            texts = (ops.sql_summary(frame) + ops.labels(page)
-                     + ops.labels(frame))
+            texts = ops.labels(page)
             return [t for t in texts
-                    if "失败" in t or "错误" in t or "no_such_table" in t.lower()]
+                    if "失败" in t or "错误" in t]
         msgs = A.wait_until(probe, 15, "错误提示文案出现在界面")
         expect(bool(msgs), "查询失败时有可见的错误文案", msgs)
         rows = ops.data_rows(page)

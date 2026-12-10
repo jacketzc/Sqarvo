@@ -80,7 +80,7 @@ impl SqlEditor {
         editor.view.set_bottom_margin(gap(Gap::Md));
         editor.view.set_left_margin(gap(Gap::None));
         editor.view.set_right_margin(gap(Gap::Lg));
-        editor.buffer.set_highlight_syntax(false);
+        editor.set_dialect(None);
         editor.buffer.set_highlight_matching_brackets(false);
         editor
             .view()
@@ -162,12 +162,19 @@ impl SqlEditor {
         status.update_property(&[gtk::accessible::Property::Label(l10n::t(
             "tabs.query_editor_status",
         ))]);
-        if !editable && !plan_preview {
-            status.append(&gtk::Label::new(Some(l10n::t(
-                "tabs.query_editor_read_only",
-            ))));
+        let show_read_only_status = !editable && !plan_preview;
+        let metadata_alignment = if show_read_only_status {
+            gtk::Align::BaselineCenter
+        } else {
+            gtk::Align::Fill
+        };
+        if show_read_only_status {
+            let read_only = gtk::Label::new(Some(l10n::t("tabs.query_editor_read_only")));
+            read_only.set_valign(metadata_alignment);
+            status.append(&read_only);
         }
         let dialect = gtk::Label::new(None);
+        dialect.set_valign(metadata_alignment);
         if plan_preview {
             dialect.set_wrap(true);
             dialect.set_wrap_mode(pango::WrapMode::WordChar);
@@ -183,6 +190,7 @@ impl SqlEditor {
             ))));
         } else {
             let position = gtk::Label::new(None);
+            position.set_valign(metadata_alignment);
             connect_caret_status(&buffer, &position);
             status.append(&position);
         }
@@ -190,13 +198,19 @@ impl SqlEditor {
         let status_details = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         status_details.set_hexpand(true);
         status_details.set_halign(gtk::Align::End);
-        status_details.set_valign(gtk::Align::Center);
+        // The nested group exports the same text baseline as the labels on the left.
+        status_details.set_valign(if show_read_only_status {
+            metadata_alignment
+        } else {
+            gtk::Align::Center
+        });
         let charset = sourceview5::Encoding::utf8().charset();
         let encoding_description = l10n::tf(
             "tabs.query_editor_encoding",
             &[("encoding", charset.to_string())],
         );
         let encoding = gtk::Label::new(Some(&charset));
+        encoding.set_valign(metadata_alignment);
         encoding.set_tooltip_text(Some(&encoding_description));
         if !plan_preview {
             let indentation = l10n::tf(
@@ -204,6 +218,7 @@ impl SqlEditor {
                 &[("width", INDENT_WIDTH.to_string())],
             );
             let indent = gtk::Label::new(Some(&indentation));
+            indent.set_valign(metadata_alignment);
             indent.set_ellipsize(pango::EllipsizeMode::End);
             indent.set_tooltip_text(Some(&indentation));
             status_details.append(&indent);

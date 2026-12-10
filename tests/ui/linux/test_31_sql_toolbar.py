@@ -13,6 +13,8 @@ from test_28_sql_workspace_layout import (
     _change_mode, _control, _open, _paused_backend, _record, _rpc, _snapshot, _visible,
 )
 
+from test_47_global_status import QUERY, close_summary, open_summary
+
 pytestmark = pytest.mark.sql
 
 FULL = "执行全文"
@@ -23,7 +25,7 @@ STOP = "停止执行"
 
 
 def test_execute_scope_menu_and_smart_action_are_independent(ui_instance):
-    """tabs.query.actions, tabs.query.editor. A12.1 scope name and action dispatch."""
+    """tabs.query.actions, tabs.query.editor, status_bar.row2.sql. A12.1/G17.08."""
     inst = ui_instance("s21smart")
     frame, page = _open(inst, size=(1480, 1000), constrained=True)
     prefix = "SELECT 'whole-before';\n"
@@ -77,6 +79,9 @@ def test_execute_scope_menu_and_smart_action_are_independent(ui_instance):
         A.wait_until(lambda: ops.data_rows(page) == [["1", "whole-before"]], 12,
                      "下拉选区执行只处理该段原文")
         A.wait_enabled(_control(page, SELECTION, "button"), 8, "下一轮执行已就绪")
+        popup, actual = open_summary(frame, QUERY)
+        expect(actual == prefix.rstrip("\n"), "显式执行选区的状态栏显示精确派发原文")
+        close_summary(frame, popup, QUERY)
         caret = len(prefix) + selected.index("选")
         _select_sql(editor, caret, caret)
         A.mouse_click(_control(page, SCOPES, "toggle button"))
