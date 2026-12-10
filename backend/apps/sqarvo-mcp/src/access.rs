@@ -295,6 +295,7 @@ impl AuthorizedContext {
 
 /// 每次请求读取共享档案，不持有进程内授权快照。
 pub struct AccessGuard {
+    config: Arc<ValidatedConfig>,
     store: ProfileStore,
     profile_reads: AsyncMutex<()>,
     slots: Mutex<BTreeMap<Uuid, Arc<Slot>>>,
@@ -310,6 +311,28 @@ impl AccessGuard {
         operation: OperationType,
         alias: Option<String>,
     ) -> Result<AuthorizedContext> {
+        let document = self.current_document().await?;
+        require_data_access(&document)?;
+        let profile = alias
+            .as_deref()
+            .map(|alias| {
+                document.resolve(alias).cloned().map_err(|error| {
+                    if error.code() == ErrorCode::PROFILE_NOT_FOUND {
+                        Error::not_found(
+                            ErrorCode::MCP_CONNECTION_NOT_FOUND,
+                            "The connection profile was not found",
+                        )
+                    } else {
+                        error
+                    }
+                })
+            })
+            .transpose()?;
+        require_operation(&document, operation)?;
+        Ok(AuthorizedContext { document, profile })
+    }
+
+    async fn current_document(&self) -> Result<ProfileDocument> {
         let (document, cleanup) = {
             // Keep snapshot reads and slot reconciliation in the same order.
             // The lock is released before any database connection or cleanup.
@@ -339,31 +362,7 @@ impl AccessGuard {
         for task in cleanup {
             let _ = task.await;
         }
-        let document = document?;
-        if !document.mcp.enabled {
-            return Err(access_denied("Global MCP data access is disabled"));
-        }
-        let profile = alias
-            .as_deref()
-            .map(|alias| {
-                document.resolve(alias).cloned().map_err(|error| {
-                    if error.code() == ErrorCode::PROFILE_NOT_FOUND {
-                        Error::not_found(
-                            ErrorCode::MCP_CONNECTION_NOT_FOUND,
-                            "The connection profile was not found",
-                        )
-                    } else {
-                        error
-                    }
-                })
-            })
-            .transpose()?;
-        if document.mcp.read_only && operation != OperationType::Read {
-            return Err(access_denied(
-                "Sqarvo MCP is in read-only mode. To write to the database, ask the user to turn off Read-only in Sqarvo's MCP settings.",
-            ));
-        }
-        Ok(AuthorizedContext { document, profile })
+        document
     }
 
     pub(crate) async fn authorize_profile(
@@ -384,11 +383,60 @@ impl AccessGuard {
         operation: OperationType,
         profile: &ConnectionProfile,
     ) -> Result<()> {
-        let current = self
-            .authorize_profile(operation, &profile.profile_id.to_string())
-            .await?;
-        if current.revision != profile.revision {
-            return Err(profile_changed());
+        let document = self.current_document().await?;
+        require_bound_profile(&document, profile, operation)
+    }
+
+    /// Order one-shot DML and commit against shared profile updates. The caller holds
+    /// the lock through driver enqueue and releases it before awaiting the reply.
+    pub(crate) async fn lock_one_shot_write(
+        &self,
+        profile: &ConnectionProfile,
+        operation: OperationType,
+    ) -> Result<impl Send + use<>> {
+        if !matches!(
+            operation,
+            OperationType::Insert | OperationType::Update | OperationType::Delete
+        ) {
+            return Err(Error::internal(
+                "A write session requires a DML operation type",
+            ));
+        }
+        let (document, lock) = self.transaction_snapshot().await.map_err(|error| {
+            tracing::warn!(code = %error.code(), "Failed to read the MCP write authorization");
+            access_denied("Failed to read the MCP data access policy")
+        })?;
+        if self.closed.load(Ordering::Relaxed) {
+            return Err(access_denied("The MCP service is shutting down"));
+        }
+        require_bound_profile(&document, profile, operation)?;
+        if operation != OperationType::Insert {
+            self.require_write_profile(profile)?;
+        }
+        if profile.params.driver_id.as_str() == "sqlite"
+            && let Some(value) = profile.params.properties.get("read_only")
+            && value.trim() != "0"
+            && !value.trim().eq_ignore_ascii_case("false")
+        {
+            return Err(Error::new(
+                ErrorCode::from_static("sqlite.read_only"),
+                ErrorCategory::PermissionDenied,
+                "The SQLite connection is read-only or its write mode is invalid",
+            ));
+        }
+        Ok(lock)
+    }
+
+    fn require_write_profile(&self, profile: &ConnectionProfile) -> Result<()> {
+        if profile.params.driver_id.as_str() == "mariadb"
+            && !self
+                .config
+                .allows_mariadb_write(profile.profile_id, profile.revision)
+        {
+            return Err(Error::unsupported(
+                ErrorCode::CAPABILITY_UNSUPPORTED,
+                "This MariaDB profile is not configured for DBA writes",
+            ));
         }
         Ok(())
     }
@@ -513,6 +561,39 @@ fn access_denied(message: &str) -> Error {
     )
 }
 
+fn require_data_access(document: &ProfileDocument) -> Result<()> {
+    if !document.mcp.enabled {
+        return Err(access_denied("Global MCP data access is disabled"));
+    }
+    Ok(())
+}
+
+fn require_operation(document: &ProfileDocument, operation: OperationType) -> Result<()> {
+    if document.mcp.read_only && operation != OperationType::Read {
+        return Err(access_denied(
+            "Sqarvo MCP is in read-only mode. To write to the database, ask the user to turn off Read-only in Sqarvo's MCP settings.",
+        ));
+    }
+    Ok(())
+}
+
+fn require_bound_profile(
+    document: &ProfileDocument,
+    bound: &ConnectionProfile,
+    operation: OperationType,
+) -> Result<()> {
+    require_data_access(document)?;
+    let current = document
+        .profiles
+        .iter()
+        .find(|profile| profile.profile_id == bound.profile_id);
+    // Compare the full binding, including connection parameters and revision.
+    if current != Some(bound) {
+        return Err(profile_changed());
+    }
+    require_operation(document, operation)
+}
+
 /// 连接授权 + 懒会话 + 并发许可的统一入口。
 ///
 /// #209/#210 只通过这里拿会话：任何工具都不允许自己 `connect`，否则授权与并发
@@ -565,6 +646,7 @@ impl AccessService {
         store.list()?;
         let queries = Arc::new(QueryRegistry::new(limits.query_limits()));
         let guard = AccessGuard {
+            config: Arc::clone(&config),
             store,
             profile_reads: AsyncMutex::new(()),
             slots: Mutex::default(),
@@ -573,9 +655,9 @@ impl AccessService {
             queries: Arc::clone(&queries),
         };
         Ok(Self {
+            config,
             queries,
             semaphore: Arc::new(Semaphore::new(limits.max_concurrency)),
-            config,
             sessions,
             guard: Arc::new(guard),
             write_lifecycle: Arc::new(RwLock::new(())),
@@ -799,17 +881,7 @@ impl AccessService {
     }
 
     pub(crate) fn require_write_profile(&self, profile: &ConnectionProfile) -> Result<()> {
-        if profile.params.driver_id.as_str() == "mariadb"
-            && !self
-                .config
-                .allows_mariadb_write(profile.profile_id, profile.revision)
-        {
-            return Err(Error::unsupported(
-                ErrorCode::CAPABILITY_UNSUPPORTED,
-                "This MariaDB profile is not configured for DBA writes",
-            ));
-        }
-        Ok(())
+        self.guard.require_write_profile(profile)
     }
 
     pub(crate) fn sessions(&self) -> &Arc<SessionManager> {

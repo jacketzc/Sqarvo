@@ -51,7 +51,9 @@ impl ResultReadState {
             RunState::Error => Self::Failed,
             RunState::Undelivered => Self::Closed,
             RunState::Disconnected => Self::Invalidated,
-            RunState::Streaming | RunState::CancelUnconfirmed => Self::Unconfirmed,
+            RunState::Streaming | RunState::ExecuteUnconfirmed | RunState::CancelUnconfirmed => {
+                Self::Unconfirmed
+            }
         }
     }
 

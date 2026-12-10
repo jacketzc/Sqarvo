@@ -12,7 +12,7 @@ use sqarvo_connection::SessionHandle;
 use sqarvo_driver_api::ddl::{Acknowledgment, Action, Dispatch, Table};
 use sqarvo_driver_api::{ExecuteRequest, IsolationLevel, TransactionOptions};
 use sqarvo_local_store::credentials::CredentialStore;
-use tokio::sync::Semaphore;
+use tokio::sync::{RwLock, Semaphore, oneshot};
 use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 
@@ -33,7 +33,9 @@ pub(crate) struct Service {
     mutations: Semaphore,
     shutdown: CancellationToken,
     preview_cleanup_failed: AtomicBool,
+    unconfirmed: AtomicBool,
     credentials: Option<Arc<dyn CredentialStore>>,
+    workers: Arc<RwLock<()>>,
 }
 
 impl Default for Service {
@@ -43,7 +45,9 @@ impl Default for Service {
             mutations: Semaphore::new(1),
             shutdown: CancellationToken::new(),
             preview_cleanup_failed: AtomicBool::new(false),
+            unconfirmed: AtomicBool::new(false),
             credentials: None,
+            workers: Arc::new(RwLock::new(())),
         }
     }
 }
@@ -54,13 +58,24 @@ impl Service {
         self.credentials = Some(credentials);
     }
 
-    pub(crate) async fn shutdown(&self) {
+    pub(crate) fn stop(&self) {
         self.shutdown.cancel();
-        let _ = timeout(EXECUTE + TERMINAL * 3, async {
-            let _preview = self.previews.acquire_many(2).await;
-            let _mutation = self.mutations.acquire().await;
-        })
-        .await;
+    }
+
+    pub(crate) async fn drain(&self) -> bool {
+        let _drained = self.workers.write().await;
+        !self.unconfirmed.load(Ordering::Acquire)
+            && !self.preview_cleanup_failed.load(Ordering::Acquire)
+    }
+}
+
+struct Worker<'a>(&'a Service);
+
+impl Drop for Worker<'_> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            self.0.unconfirmed.store(true, Ordering::Release);
+        }
     }
 }
 
@@ -111,7 +126,7 @@ impl Outcome {
     }
 }
 
-pub(crate) fn worker_failure(call: &Call) -> Value {
+fn worker_failure(call: &Call) -> Value {
     let outcome = if call.request.id.is_some() {
         Outcome::unknown()
     } else {
@@ -125,7 +140,27 @@ pub(crate) fn worker_failure(call: &Call) -> Value {
     result
 }
 
-pub(crate) async fn run(server: Arc<ServerContext>, call: Call) -> Value {
+pub(crate) async fn dispatch(server: &Arc<ServerContext>, call: Call) -> Value {
+    let failure = worker_failure(&call);
+    let (reply, response) = oneshot::channel();
+    let worker = Arc::clone(server);
+    let owned = Arc::clone(&server.ddl.workers).read_owned().await;
+    tokio::spawn(async move {
+        let _owned = owned;
+        let mut reply = Some(reply);
+        let payload = run(&worker, call, &mut reply).await;
+        if let Some(reply) = reply {
+            let _ = reply.send(payload);
+        }
+    });
+    response.await.unwrap_or(failure)
+}
+
+async fn run(
+    server: &ServerContext,
+    call: Call,
+    reply: &mut Option<oneshot::Sender<Value>>,
+) -> Value {
     let preview = call.request.id.is_none();
     let permit = if preview {
         &server.ddl.previews
@@ -133,33 +168,49 @@ pub(crate) async fn run(server: Arc<ServerContext>, call: Call) -> Value {
         &server.ddl.mutations
     }
     .try_acquire();
-    let result = match permit {
-        Ok(_permit) if preview => {
+    // Own the permit through terminal audit and ledger persistence, even if the client left.
+    let _worker = Worker(&server.ddl);
+    let result = match &permit {
+        _ if is_stopped(server, &call) => Err(cancelled()),
+        Ok(_) if preview => {
             if server.ddl.preview_cleanup_failed.load(Ordering::Acquire) {
                 Err(Error::failed_precondition(
                     ErrorCode::MCP_DDL_BUSY,
                     "The previous preview session has not been confirmed closed",
                 ))
             } else {
-                preview_schema(&server, &call).await
+                preview_schema(server, &call).await
             }
         }
-        Ok(_permit) => mutate(&server, &call).await,
+        Ok(_) => mutate(server, &call, reply).await,
         Err(_) => Err(Error::failed_precondition(
             ErrorCode::MCP_DDL_BUSY,
             "The DDL concurrency limit has been reached",
         )),
     };
-    match result {
+    let response = match result {
         Ok(response) => response,
-        Err(error) => {
-            let outcome = Outcome::rejected("not_started", error);
-            let audit_warning = !audit(&server, &call, "terminal", &outcome).await;
-            let mut response = payload(&call, &outcome);
-            response["audit_warning"] = json!(audit_warning);
-            response
-        }
+        Err(error) => reject_call(server, &call, error).await,
+    };
+    if response["state"] == "outcome_unknown"
+        || ["audit_warning", "cleanup_warning", "state_storage_warning"]
+            .iter()
+            .any(|field| response[field] == true)
+    {
+        server.ddl.unconfirmed.store(true, Ordering::Release);
     }
+    response
+}
+
+async fn reject_call(server: &ServerContext, call: &Call, error: Error) -> Value {
+    let outcome = Outcome::rejected("not_started", error);
+    let audit_warning = !audit(server, call, "terminal", &outcome).await;
+    if audit_warning {
+        server.ddl.unconfirmed.store(true, Ordering::Release);
+    }
+    let mut response = payload(call, &outcome);
+    response["audit_warning"] = json!(audit_warning);
+    response
 }
 
 async fn authorize(server: &ServerContext, call: &Call) -> Result<AuthorizedContext> {
@@ -177,7 +228,11 @@ async fn authorize(server: &ServerContext, call: &Call) -> Result<AuthorizedCont
         .await
 }
 
-async fn mutate(server: &ServerContext, call: &Call) -> Result<Value> {
+async fn mutate(
+    server: &ServerContext,
+    call: &Call,
+    reply: &mut Option<oneshot::Sender<Value>>,
+) -> Result<Value> {
     let auth = stop_before(server, call, SETUP, authorize(server, call)).await?;
     let profile = auth
         .profile
@@ -193,19 +248,73 @@ async fn mutate(server: &ServerContext, call: &Call) -> Result<Value> {
     let directory = server.audit().dir().to_owned();
     let target = target(call);
     let credentials = server.ddl.credentials.clone();
-    let (slot, reservation) = stop_before(server, call, TERMINAL, async {
-        tokio::task::spawn_blocking(move || {
-            let slot = ledger::Slot::acquire(&directory)?;
-            let credentials = credentials.unwrap_or_else(|| {
-                sqarvo_local_store::credentials::open_credential_store("mcp-ddl")
-            });
-            let reservation = slot.reserve(id, &canonical, &target, credentials.as_ref())?;
-            Ok((slot, reservation))
-        })
-        .await
-        .map_err(|_| Error::internal("The DDL persistence task was interrupted"))?
-    })
-    .await?;
+    if is_stopped(server, call) {
+        return Err(cancelled());
+    }
+    let deadline = tokio::time::Instant::now() + TERMINAL;
+    let reservation_cancel = CancellationToken::new();
+    let _cancel_on_drop = reservation_cancel.clone().drop_guard();
+    let cancel = reservation_cancel.clone();
+    let mut reservation = tokio::task::spawn_blocking(move || {
+        let credentials = credentials
+            .unwrap_or_else(|| sqarvo_local_store::credentials::open_credential_store("mcp-ddl"));
+        let check = || {
+            if cancel.is_cancelled() {
+                Err(cancelled())
+            } else if tokio::time::Instant::now() >= deadline {
+                Err(wait_timeout())
+            } else {
+                Ok(())
+            }
+        };
+        check()?;
+        let slot = ledger::Slot::acquire(&directory)?;
+        let reservation = slot.reserve(id, &canonical, &target, credentials.as_ref(), check)?;
+        Ok::<_, Error>((slot, reservation))
+    });
+    let why = tokio::select! {
+        biased;
+        () = stopped(server, call) => cancelled(),
+        () = tokio::time::sleep_until(deadline) => wait_timeout(),
+        result = &mut reservation => {
+            let (slot, reservation) = reservation_result(server, result)?;
+            return Ok(finish_mutation(server, call, &auth, id, slot, reservation).await);
+        }
+    };
+    // Reply after the terminal audit, then keep owning the blocking work. A
+    // new reservation whose commit raced cancellation still needs finalization.
+    reservation_cancel.cancel();
+    let mut response = reject_call(server, call, why).await;
+    if let Some(reply) = reply.take() {
+        let _ = reply.send(response.clone());
+    }
+    if let Ok((slot, ledger::Reservation::New)) = reservation_result(server, reservation.await) {
+        store_terminal(server, &mut response, id, slot, false).await;
+    }
+    Ok(response)
+}
+
+fn reservation_result(
+    server: &ServerContext,
+    result: std::result::Result<
+        Result<(ledger::Slot, ledger::Reservation)>,
+        tokio::task::JoinError,
+    >,
+) -> Result<(ledger::Slot, ledger::Reservation)> {
+    result.map_err(|_| {
+        server.ddl.unconfirmed.store(true, Ordering::Release);
+        Error::internal("The DDL persistence task was interrupted")
+    })?
+}
+
+async fn finish_mutation(
+    server: &ServerContext,
+    call: &Call,
+    auth: &AuthorizedContext,
+    id: uuid::Uuid,
+    slot: ledger::Slot,
+    reservation: ledger::Reservation,
+) -> Value {
     if let ledger::Reservation::Existing(mut response) = reservation {
         response["replayed"] = json!(true);
         let state = match response["state"].as_str() {
@@ -223,12 +332,12 @@ async fn mutate(server: &ServerContext, call: &Call) -> Result<Value> {
         if !write_audit(server, &record).await {
             response["audit_warning"] = json!(true);
         }
-        return Ok(response);
+        return response;
     }
 
-    let (outcome, cleanup_warning) = match open(server, call, &auth).await {
+    let (outcome, cleanup_warning) = match open(server, call, auth).await {
         Ok(handle) => {
-            let outcome = execute(server, call, &auth, &handle).await;
+            let outcome = execute(server, call, auth, &handle).await;
             let warning = !close(&handle).await;
             (outcome, warning)
         }
@@ -237,19 +346,26 @@ async fn mutate(server: &ServerContext, call: &Call) -> Result<Value> {
     let mut response = payload(call, &outcome);
     response["cleanup_warning"] = json!(cleanup_warning);
     response["audit_warning"] = json!(!audit(server, call, "terminal", &outcome).await);
-    let saved = response.clone();
     let unresolved = outcome.state == "outcome_unknown" || cleanup_warning;
+    store_terminal(server, &mut response, id, slot, unresolved).await;
+    response
+}
+
+async fn store_terminal(
+    server: &ServerContext,
+    response: &mut Value,
+    id: uuid::Uuid,
+    slot: ledger::Slot,
+    unresolved: bool,
+) {
+    let saved = response.clone();
     if !matches!(
-        timeout(
-            TERMINAL,
-            tokio::task::spawn_blocking(move || { slot.finish(id, &saved, unresolved) })
-        )
-        .await,
-        Ok(Ok(Ok(())))
+        tokio::task::spawn_blocking(move || slot.finish(id, &saved, unresolved)).await,
+        Ok(Ok(()))
     ) {
         response["state_storage_warning"] = json!(true);
+        server.ddl.unconfirmed.store(true, Ordering::Release);
     }
-    Ok(response)
 }
 
 async fn open(
@@ -800,10 +916,16 @@ async fn stop_before<T>(
     tokio::select! {
         biased;
         () = stopped(server, call) => Err(cancelled()),
-        result = timeout(budget, work) => result.map_err(|_| Error::new(
-            ErrorCode::MCP_QUERY_TIMEOUT, ErrorCategory::Timeout, "The DDL wait timed out",
-        ))?,
+        result = timeout(budget, work) => result.map_err(|_| wait_timeout())?,
     }
+}
+
+fn wait_timeout() -> Error {
+    Error::new(
+        ErrorCode::MCP_QUERY_TIMEOUT,
+        ErrorCategory::Timeout,
+        "The DDL wait timed out",
+    )
 }
 
 async fn stopped(server: &ServerContext, call: &Call) {
@@ -958,8 +1080,8 @@ mod tests {
             args.insert("operation_id".into(), json!(operation_id(sequence)));
             Value::Object(args)
         };
-        run(
-            Arc::clone(server),
+        dispatch(
+            server,
             Call {
                 tool,
                 id: format!("request-{sequence}"),
@@ -970,6 +1092,150 @@ mod tests {
             },
         )
         .await
+    }
+
+    fn create_items(sequence: u16, cancelled: CancellationToken) -> Call {
+        let args = json!({
+            "connection_alias":"fixture","database":"main","table":"items",
+            "operation_id":operation_id(sequence),
+            "columns":[{"name":"id","type":"integer"}],
+        });
+        Call {
+            tool: "create_table",
+            id: format!("request-{sequence}"),
+            started: Instant::now(),
+            request: policy::decode("create_table", args.as_object().unwrap().clone()).unwrap(),
+            cancelled,
+            owner: CancellationToken::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_ddl_worker_admitted_before_stop_persists_rejection_audit() {
+        let directory = tempfile::tempdir().unwrap();
+        let (server, _) = sqlite_fixture(directory.path()).await;
+        let request = create_items(1, CancellationToken::new());
+        server.ddl.stop();
+        let denied = dispatch(&server, request).await;
+        assert_eq!(denied["error"]["code"], ErrorCode::QUERY_CANCELLED.as_str());
+        assert_eq!(denied["audit_warning"], false);
+        let audit = std::fs::read_to_string(server.audit().path()).unwrap();
+        assert!(audit.contains("\"execution_phase\":\"terminal\",\"ddl_state\":\"not_started\""));
+        server.shutdown().await.unwrap();
+    }
+
+    struct HeldKeyring {
+        entered: std::sync::Mutex<Option<oneshot::Sender<()>>>,
+        release: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+    }
+
+    impl CredentialStore for HeldKeyring {
+        fn implementation(&self) -> &'static str {
+            "test"
+        }
+
+        fn get(&self, _: &str) -> Result<sqarvo_driver_api::Secret> {
+            self.entered
+                .lock()
+                .unwrap()
+                .take()
+                .unwrap()
+                .send(())
+                .unwrap();
+            self.release
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(12))
+                .unwrap();
+            Ok(sqarvo_driver_api::Secret::new("synthetic ledger key"))
+        }
+
+        fn set(&self, _: &str, _: &sqarvo_driver_api::Secret) -> Result<()> {
+            unreachable!("key already exists in the test store")
+        }
+
+        fn delete(&self, _: &str) -> Result<()> {
+            unreachable!("the DDL request cannot delete the key")
+        }
+    }
+
+    #[tokio::test]
+    async fn reservation_cancellation_replies_while_its_worker_remains_owned() {
+        assert_interrupted_reservation(true).await;
+    }
+
+    #[tokio::test]
+    async fn reservation_deadline_replies_while_its_worker_remains_owned() {
+        assert_interrupted_reservation(false).await;
+    }
+
+    async fn assert_interrupted_reservation(cancel: bool) {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut server, db) = sqlite_fixture(directory.path()).await;
+        let (entered, observed) = oneshot::channel();
+        let (release, held) = std::sync::mpsc::channel();
+        Arc::get_mut(&mut server)
+            .unwrap()
+            .ddl
+            .use_test_credentials(Arc::new(HeldKeyring {
+                entered: std::sync::Mutex::new(Some(entered)),
+                release: std::sync::Mutex::new(held),
+            }));
+        let cancel_request = CancellationToken::new();
+        let call = create_items(1, cancel_request.clone());
+        let request = tokio::spawn({
+            let server = Arc::clone(&server);
+            async move { dispatch(&server, call).await }
+        });
+        timeout(Duration::from_secs(2), observed)
+            .await
+            .unwrap()
+            .unwrap();
+        let (budget, error) = if cancel {
+            cancel_request.cancel();
+            (Duration::from_secs(2), ErrorCode::QUERY_CANCELLED)
+        } else {
+            (
+                TERMINAL + Duration::from_secs(2),
+                ErrorCode::MCP_QUERY_TIMEOUT,
+            )
+        };
+        let response = timeout(budget, request).await.unwrap().unwrap();
+        assert_eq!(response["error"]["code"], error.as_str());
+        assert_eq!(response["state"], "not_started");
+        assert_eq!(response["audit_warning"], false);
+
+        let mut stopped = tokio::spawn({
+            let server = Arc::clone(&server);
+            async move { server.shutdown().await }
+        });
+        assert!(
+            timeout(Duration::from_millis(100), &mut stopped)
+                .await
+                .is_err()
+        );
+        release.send(()).unwrap();
+        stopped.await.unwrap().unwrap();
+
+        let ledger =
+            rusqlite::Connection::open(server.audit().dir().join("ddl-state.sqlite3")).unwrap();
+        let pending: u32 = ledger
+            .query_row(
+                "SELECT count(*) FROM operations WHERE unresolved = 1",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(pending, 0);
+        let actual = rusqlite::Connection::open(db).unwrap();
+        let count: u32 = actual
+            .query_row(
+                "SELECT count(*) FROM sqlite_schema WHERE name='items'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 0);
     }
 
     #[tokio::test]

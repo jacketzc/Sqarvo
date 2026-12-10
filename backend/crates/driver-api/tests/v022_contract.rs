@@ -365,12 +365,12 @@ fn insert_structure_violations_use_config_invalid() {
         ErrorCode::CONFIG_INVALID
     );
 
-    let blank_column = InsertRow::new(vec![ColumnChange {
-        column: "  ".to_owned(),
+    let empty_column = InsertRow::new(vec![ColumnChange {
+        column: String::new(),
         value: Value::Int(1),
     }]);
     assert_eq!(
-        blank_column
+        empty_column
             .validate()
             .expect_err("空列名必须被拒绝")
             .code(),

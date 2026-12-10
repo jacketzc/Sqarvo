@@ -12,6 +12,7 @@
 
 pub mod error;
 pub mod ids;
+pub mod managed_mcp;
 
 pub use error::{Error, ErrorCategory, ErrorCode, Result, StatementFailure};
 pub use ids::{ConnectionId, QueryId, SessionId, TransactionId};

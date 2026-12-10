@@ -75,6 +75,43 @@ service TableDataService {
   // 本版插入批次**不可取消**：没有 `query_id` 字段。若后续需要，追加字段并复用
   // `CancelRowChanges` 即可，不必改既有字段号。
   rpc InsertRows(InsertRowsRequest) returns (InsertRowsResponse);
+
+  // Bounded pages of one driver-verified, read-only table snapshot. A client
+  // must receive completed before publishing an export. Dropping the stream
+  // stops reading and releases the snapshot.
+  rpc ReadTableSnapshot(ReadTableSnapshotRequest) returns (stream TableSnapshotEvent);
+  // Signal cancellation without dropping the stream. The stream gives the
+  // final disposition: query.cancelled if released, or
+  // table_data.snapshot_session_retired if the exact source session was closed.
+  rpc CancelTableSnapshot(CancelTableSnapshotRequest) returns (sqarvo.common.v1.Empty);
+}
+
+message ReadTableSnapshotRequest {
+  ObjectRef object = 1;
+  uint32 page_size = 2;
+  repeated SortKey sort = 3;
+  Filter filter = 4;
+  bool include_ddl = 5;
+  // Optional client-generated UUID for explicit cancellation.
+  string snapshot_id = 6;
+}
+
+message CancelTableSnapshotRequest {
+  string snapshot_id = 1;
+}
+
+message TableSnapshotPage {
+  repeated sqarvo.common.v1.ColumnMeta columns = 1;
+  repeated sqarvo.common.v1.Row rows = 2;
+  // Exact native definition, present on the first page when requested.
+  optional string ddl = 3;
+}
+
+message TableSnapshotEvent {
+  oneof event {
+    TableSnapshotPage page = 1;
+    sqarvo.common.v1.Empty completed = 2;
+  }
 }
 
 // 浏览结果的排序保证。

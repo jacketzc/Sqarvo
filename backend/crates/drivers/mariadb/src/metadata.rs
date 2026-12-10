@@ -488,7 +488,7 @@ pub(crate) async fn current_database(conn: &mut Conn) -> Result<String> {
         .and_then(|row| row.get::<Option<String>, _>(0))
         .flatten();
     database
-        .filter(|name| !name.trim().is_empty())
+        .filter(|name| !name.is_empty())
         .ok_or_else(|| {
             Error::failed_precondition(
                 NO_DATABASE,
@@ -511,7 +511,7 @@ pub(crate) async fn table_data_database(conn: &mut Conn, object: &ObjectRef) -> 
             "MariaDB has no separate schema level. This object reference does not belong to the MariaDB driver",
         ));
     }
-    match object.qualified_name.catalog.as_deref().map(str::trim) {
+    match object.qualified_name.catalog.as_deref() {
         Some(catalog) if !catalog.is_empty() => resolve_database(conn, catalog).await,
         _ => current_database(conn).await,
     }
@@ -533,11 +533,11 @@ pub(crate) fn object_parts(object: &ObjectRef) -> Result<&str> {
     ) {
         return Err(kind_not_applicable(&object.kind, "Browse table data"));
     }
-    let name = object.qualified_name.name.trim();
-    if name.is_empty() {
+    let name = object.qualified_name.name.as_str();
+    if name.is_empty() || name.contains('\0') {
         return Err(Error::invalid_argument(
             ErrorCode::CONFIG_INVALID,
-            "Object name cannot be empty",
+            "Object name cannot be empty or contain NUL",
         ));
     }
     Ok(name)
@@ -553,14 +553,14 @@ async fn resolve_object(conn: &mut Conn, object: &ObjectRef) -> Result<(String, 
         ));
     }
     let database = match object.qualified_name.catalog.as_deref() {
-        Some(catalog) => resolve_database(conn, catalog).await?,
-        None => current_database(conn).await?,
+        Some(catalog) if !catalog.is_empty() => resolve_database(conn, catalog).await?,
+        _ => current_database(conn).await?,
     };
-    let name = object.qualified_name.name.trim();
-    if name.is_empty() {
+    let name = object.qualified_name.name.as_str();
+    if name.is_empty() || name.contains('\0') {
         return Err(Error::invalid_argument(
             ErrorCode::CONFIG_INVALID,
-            "Object name cannot be empty",
+            "Object name cannot be empty or contain NUL",
         ));
     }
     Ok((database, name.to_owned()))
@@ -573,8 +573,10 @@ async fn resolve_object(conn: &mut Conn, object: &ObjectRef) -> Result<(String, 
 async fn resolve_database(conn: &mut Conn, requested: &str) -> Result<String> {
     let visible: Option<String> = conn
         .exec_first(
-            "SELECT SCHEMA_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = ?",
-            (requested,),
+            "SELECT SCHEMA_NAME FROM information_schema.SCHEMATA
+             WHERE SCHEMA_NAME = ? AND (BINARY SCHEMA_NAME = BINARY ?
+                 OR @@lower_case_table_names <> 0 AND BINARY LOWER(SCHEMA_NAME) = BINARY LOWER(?))",
+            (requested, requested, requested),
         )
         .await
         .map_err(|error| map_error(error, "Failed to read MariaDB database list"))?;
@@ -668,7 +670,10 @@ async fn list_database_objects(
     let mut params = Vec::new();
     if let Some(types) = table_types(filter) {
         let quoted: Vec<String> = types.iter().map(|kind| format!("'{kind}'")).collect();
-        let conditions = format!("TABLE_SCHEMA = ? AND TABLE_TYPE IN ({})", quoted.join(","));
+        let conditions = format!(
+            "BINARY TABLE_SCHEMA = BINARY ? AND TABLE_TYPE IN ({})",
+            quoted.join(",")
+        );
         pieces.push(catalog_projection(
             "TABLE_NAME AS object_name, TABLE_TYPE AS object_type, TABLE_COMMENT AS object_comment,
              CASE TABLE_TYPE WHEN 'BASE TABLE' THEN 3 WHEN 'SEQUENCE' THEN 8 ELSE 4 END AS kind_order
@@ -873,7 +878,7 @@ async fn column_names(
     };
     let sql = format!(
         "SELECT COLUMN_NAME FROM information_schema.COLUMNS \
-         WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?{extra} ORDER BY ORDINAL_POSITION"
+         WHERE BINARY TABLE_SCHEMA = BINARY ? AND BINARY TABLE_NAME = BINARY ?{extra} ORDER BY ORDINAL_POSITION"
     );
     let mut params = vec![
         MyValue::Bytes(database.as_bytes().to_vec()),
@@ -906,8 +911,8 @@ async fn index_names(
     };
     let sql = format!(
         "SELECT INDEX_NAME FROM information_schema.STATISTICS \
-         WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?{extra} \
-         GROUP BY INDEX_NAME ORDER BY INDEX_NAME"
+         WHERE BINARY TABLE_SCHEMA = BINARY ? AND BINARY TABLE_NAME = BINARY ?{extra} \
+         GROUP BY INDEX_NAME, BINARY INDEX_NAME ORDER BY INDEX_NAME, BINARY INDEX_NAME"
     );
     let mut params = vec![
         MyValue::Bytes(database.as_bytes().to_vec()),
@@ -941,7 +946,7 @@ async fn trigger_names(
     };
     let sql = format!(
         "SELECT TRIGGER_NAME FROM information_schema.TRIGGERS \
-         WHERE TRIGGER_SCHEMA = ? AND EVENT_OBJECT_TABLE = ?{extra} ORDER BY TRIGGER_NAME"
+         WHERE BINARY TRIGGER_SCHEMA = BINARY ? AND BINARY EVENT_OBJECT_TABLE = BINARY ?{extra} ORDER BY TRIGGER_NAME"
     );
     let mut params = vec![
         MyValue::Bytes(database.as_bytes().to_vec()),
@@ -1054,7 +1059,7 @@ async fn list_children(
 /// 不一致说明请求自相矛盾，按 `config.invalid` 拒绝，而不是猜一个。
 fn catalog_target(parent: &ObjectRef) -> Result<Option<String>> {
     let from_catalog = parent.qualified_name.catalog.as_deref();
-    let from_name = parent.qualified_name.name.trim();
+    let from_name = parent.qualified_name.name.as_str();
     match (from_catalog, from_name) {
         (None, "") => Ok(None),
         (Some(catalog), "") => Ok(Some(catalog.to_owned())),
@@ -1090,7 +1095,7 @@ pub(crate) async fn columns(conn: &mut Conn, object: &ObjectRef) -> Result<Vec<C
                     CHARACTER_MAXIMUM_LENGTH, NUMERIC_PRECISION, NUMERIC_SCALE, \
                     COLUMN_DEFAULT, CHARACTER_SET_NAME, COLLATION_NAME \
              FROM information_schema.COLUMNS \
-             WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? \
+             WHERE BINARY TABLE_SCHEMA = BINARY ? AND BINARY TABLE_NAME = BINARY ? \
              ORDER BY ORDINAL_POSITION",
             (database.clone(), table.name.clone()),
         )
@@ -1701,7 +1706,7 @@ pub(crate) async fn primary_key(conn: &mut Conn, object: &ObjectRef) -> Result<P
     let rows: Vec<MyRow> = conn
         .exec(
             "SELECT COLUMN_NAME, ORDINAL_POSITION FROM information_schema.KEY_COLUMN_USAGE \
-             WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND CONSTRAINT_NAME = 'PRIMARY' \
+             WHERE BINARY TABLE_SCHEMA = BINARY ? AND BINARY TABLE_NAME = BINARY ? AND CONSTRAINT_NAME = 'PRIMARY' \
              ORDER BY ORDINAL_POSITION",
             (database, table.name),
         )
@@ -1884,33 +1889,34 @@ pub(crate) struct FoundTable {
     pub(crate) name: String,
     /// 映射后的种类（`BASE TABLE` / `VIEW` / `SEQUENCE` / 其它原文）。
     pub(crate) kind: ObjectKind,
+    /// Native storage engine. Views have no engine.
+    pub(crate) engine: Option<String>,
 }
 
-/// 查询表/视图是否存在，返回服务端给出的规范表名（表数据路径用）。
-pub(crate) async fn find_table(
-    conn: &mut Conn,
-    database: &str,
-    name: &str,
-) -> Result<Option<String>> {
-    Ok(find_table_entry(conn, database, name)
-        .await?
-        .map(|found| found.name))
+impl FoundTable {
+    pub(crate) fn supports_atomic_writes(&self) -> bool {
+        self.kind == ObjectKind::Table && self.engine.as_deref() == Some("InnoDB")
+    }
 }
 
 /// 查询表/视图/序列是否存在，并给出它的种类。
 ///
 /// 权限不足的对象在 `information_schema` 里不可见，因此这里表现为「不存在」：
 /// 这是 MySQL 协议族的语义，不额外猜测权限（文档已说明）。
-async fn find_table_entry(
+pub(crate) async fn find_table_entry(
     conn: &mut Conn,
     database: &str,
     name: &str,
 ) -> Result<Option<FoundTable>> {
     let row: Option<MyRow> = conn
         .exec_first(
-            "SELECT TABLE_NAME, TABLE_TYPE FROM information_schema.TABLES \
-             WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?",
-            (database, name),
+            "SELECT TABLE_NAME, TABLE_TYPE, ENGINE FROM information_schema.TABLES
+             WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?
+               AND BINARY TABLE_SCHEMA = BINARY ?
+               AND (BINARY TABLE_NAME = BINARY ?
+                    OR @@lower_case_table_names <> 0 AND BINARY LOWER(TABLE_NAME) = BINARY LOWER(?))
+             ORDER BY TABLE_TYPE = 'TEMPORARY' DESC LIMIT 1",
+            (database, name, database, name, name),
         )
         .await
         .map_err(|error| map_error(error, "Failed to check whether the MariaDB object exists"))?;
@@ -1920,6 +1926,7 @@ async fn find_table_entry(
     Ok(Some(FoundTable {
         name: required_text(&row, 0, "TABLE_NAME")?,
         kind: table_kind(&required_text(&row, 1, "TABLE_TYPE")?),
+        engine: optional_text(&row, 2),
     }))
 }
 

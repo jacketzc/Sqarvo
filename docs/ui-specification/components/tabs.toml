@@ -388,6 +388,7 @@ impl_notes = [
   "所有执行入口先检查标签会话、运行状态、脏结果及在途提交。全文和选区的 SQL 原样发送。当前语句基于同一会话的实际方言和原文边界。范围不明确、选区为空白或无法确认会话时保留旧结果。",
   "执行接受后保存标签、会话代次、运行序号、实际与请求库、执行原文和原缓冲区字符区间。后续编辑、续拉、跨标签、消息及编辑提交后重跑始终使用该运行归属。",
   "「停止」使用已冻结的实心方块与本地化文本，沿用普通主题按钮状态。执行中禁用执行主按钮和下拉，Stop 可用。取消中三者均禁用，等待该轮次的实际结算。",
+  "普通 Execute 已派发但执行结论未确认时，当前会话的执行按钮和快捷键均不可再派发。补建会话后恢复手动执行。",
   "绑定反馈、空 SQL 等操作提示和适用的重启或重新连接入口与操作按钮同一行，tooltip 提供全文。禁用的执行入口保留会话原因。",
 ]
 
@@ -421,7 +422,7 @@ source = "src/sql_page.rs::SqlPage::request_cancel"
 [component.sync.linux]
 state = "done"
 spec_hash = "9b0a6f2ce8c0"
-evidence = "隔离 test_forced_service_exit_releases_capacity_and_allows_explicit_retry 核对查询操作行的恢复与断开详情。test_whitespace_selection_and_tab_independence 核对执行范围。 tests/ui/linux/results/run.3jtK5EPM/report.json：已绑定 SQL 与行操作；tests/ui/linux/results/run.x16Mog9W/report.json：零连接和未绑定执行禁用；tests/ui/linux/results/run.d98WgmUQ/report.json 状态栏与断连用例通过。 S18 test_28_sql_workspace_layout.py：实际执行请求首批返回前开放结果，空白和未绑定不发送执行请求，专注编辑保留恢复入口。 S21 test_31_sql_toolbar.py、test_31_sql_cancel.py、test_32_sql_execution_range.py、s21_mariadb_execution_probe.py：动态可访问名、真实键鼠和四种执行范围、不可变原文、同会话模式与取消。 S21-R1 test_31_sql_toolbar.py 最终候选核对带文案执行、停止及格式化、真实独立执行范围、三档长名控制和一键布局。 S21-R2 tests/ui/linux/results/run.j794buvm/report.json 核对四种执行范围、Stop 和三档布局，tests/ui/linux/results/run.7uLddtcR/report.json 核对 Escape 和真实取消。 S21-R3 tests/ui/linux/results/run.fqOo1FZG/report.json 核对四种范围、真实鼠标、Scope 与 More Escape、Stop 和三档可达。"
+evidence = "隔离 test_forced_service_exit_releases_capacity_and_allows_explicit_retry 核对查询操作行的恢复与断开详情。test_whitespace_selection_and_tab_independence 核对执行范围。 tests/ui/linux/results/run.3jtK5EPM/report.json：已绑定 SQL 与行操作；tests/ui/linux/results/run.x16Mog9W/report.json：零连接和未绑定执行禁用；tests/ui/linux/results/run.d98WgmUQ/report.json 状态栏与断连用例通过。 S18 test_28_sql_workspace_layout.py：实际执行请求首批返回前开放结果，空白和未绑定不发送执行请求，专注编辑保留恢复入口。 S21 test_31_sql_toolbar.py、test_31_sql_cancel.py、test_32_sql_execution_range.py、s21_mariadb_execution_probe.py：动态可访问名、真实键鼠和四种执行范围、不可变原文、同会话模式与取消。 S21-R1 test_31_sql_toolbar.py 最终候选核对带文案执行、停止及格式化、真实独立执行范围、三档长名控制和一键布局。 S21-R2 tests/ui/linux/results/run.j794buvm/report.json 核对四种执行范围、Stop 和三档布局，tests/ui/linux/results/run.7uLddtcR/report.json 核对 Escape 和真实取消。 S21-R3 tests/ui/linux/results/run.fqOo1FZG/report.json 核对四种范围、真实鼠标、Scope 与 More Escape、Stop 和三档可达。 Q1 隔离 test_48_dispatch_settlement.py 核对未确认 Execute 禁用原会话重发，重绑后通过手动执行得到新结果。 隔离 q1_mariadb_dispatch_probe.py 核对原生对象不存在的明确拒绝后仍可执行，真实下游断连后禁止重派发。"
 
 [[component]]
 id = "tabs.query.connection_picker"
@@ -517,7 +518,7 @@ impl_notes = [
   "列表首项「未指定库」及当前库未指定时的显示和提示跟随界面语言，文案见 `tabs.picker_catalog_unspecified`。",
   "能力级不可用：驱动未在 `ConnectResponse.capabilities` 里声明 `session_catalog_switch` 时**整枚不渲染**（SQLite 的 main / temp / ATTACH 没有「切当前库」这个概念）——不是灰块、不是禁用，是根本没有这枚控件。",
   "会话未就绪、执行中、取消未结算或有未提交事务时**可见但禁用**，并用 tooltip 说明原因（「会话尚未建立：等标签会话就绪后才能切换库」/「事务已打开：先提交或回滚，再切换库」）。事务中切库由服务端返回 FAILED_PRECONDITION（`mariadb.catalog_switch_in_transaction`）。",
-  "选中后走 `SetSessionContext`，用返回的上下文回读真值并刷新选择器与标签 tooltip；失败走查询页既有的失败提示路径，并把选择器恢复原值——切库失败时语句是按旧库跑的，绝不假装切成功（§6）。",
+  "选中后走 `SetSessionContext`，用返回的上下文回读真值并刷新选择器与标签 tooltip。服务端拒绝切换时，查询页显示原生错误并恢复选择器此前的值（§6）。",
   "列表项 = 可见库，来源于既有 `MetadataService.ListNodes`（目录层：`parent.kind = CATALOG` 且不带名字，一页 500），首次需要时取一次并**按连接键**缓存（同一条连接的多个查询标签共用一份）。取不到时浮层里只给一行说明，不编造条目。",
   "标签 tooltip 的库段同步改成真值（无真值写「未指定」），不再写死「默认」；库名不进状态栏（v0.2.3.3）。",
 ]
@@ -531,8 +532,8 @@ source = "src/tabs.rs::TabSet::on_session、TabSet::update_catalog_context"
 [[component.interaction]]
 trigger = "click"
 precondition = "会话已就绪、没有未提交事务，驱动声明了 session_catalog_switch，且用户在下拉里选中了另一个库"
-result = "发 `SetSessionContext`，切换在途期间暂停会话操作并显示此前的实际库。成功后把标签请求用的 catalog 改成该库（之后执行带上它）、用返回的上下文刷新选择器与 tooltip，日志记「标签 <tab> 已切到库 <db>（服务端真值：<db>）」"
-source = "src/sql_page.rs:1207、src/sql_page.rs:1421、src/sql_page.rs:1343、src/tabs.rs:3076、src/backend/worker.rs:1806、src/backend/client.rs:529"
+result = "发 `SetSessionContext` 时原样传递目录返回的库名，保留有效前导空白。切换在途期间暂停会话操作。确认回执与请求逐字一致后，才以原始库名刷新选择器、标签提示和后续执行目标。回执指向另一库时释放该标签会话并保留草稿。"
+source = "src/tabs.rs::TabSet::select_catalog、src/backend/query.rs::set_session_context_request、src/backend/query.rs::execute_request"
 
 [[component.interaction]]
 trigger = "click"
@@ -548,8 +549,8 @@ source = "src/tabs.rs:2943、src/tabs.rs:2975、src/sql_page.rs:1371、src/backe
 
 [component.sync.linux]
 state = "done"
-spec_hash = "b0aa1164b00f"
-evidence = "tests/ui/linux/mariadb_catalog_probe.py：由无默认库档案打开指定库，执行前标题展示已确认的库，SELECT DATABASE() 与同名表数据核对实际目标。隔离 GTK qa_query_target_tracks_the_original_tab_session 验证旧回执不能覆盖实际上下文。 S21 s21_mariadb_execution_probe.py：真实 START TRANSACTION 锁定库选择器，ROLLBACK 复原，并核对物理 SQL 模式。 S21-R2 tests/ui/linux/results/run.yxUJ32u8/report.json 核对真实库选择可达、活动事务禁用及回滚后恢复。 S21-R3 tests/ui/linux/results/run.oueCXu0Z/report.json 核对真实库下拉键鼠、回焦、切库回读及事务禁用。 test_english_catalog_placeholder（run.I6pmoV1h）通过隔离 MariaDB 双库夹具读取未指定时的选中项及实际列表首项，均为 No database selected。"
+spec_hash = "a2f661209811"
+evidence = "隔离 q1_mariadb_table_data_probe.py 使用两个原生库名只差一个前导空格的合成库，核对选择器、实际切库回执与 Execute 在 SQL USE 改变会话后的目标。 tests/ui/linux/mariadb_catalog_probe.py：由无默认库档案打开指定库，执行前标题展示已确认的库，SELECT DATABASE() 与同名表数据核对实际目标。隔离 GTK qa_query_target_tracks_the_original_tab_session 验证旧回执不能覆盖实际上下文。 S21 s21_mariadb_execution_probe.py：真实 START TRANSACTION 锁定库选择器，ROLLBACK 复原，并核对物理 SQL 模式。 S21-R2 tests/ui/linux/results/run.yxUJ32u8/report.json 核对真实库选择可达、活动事务禁用及回滚后恢复。 S21-R3 tests/ui/linux/results/run.oueCXu0Z/report.json 核对真实库下拉键鼠、回焦、切库回读及事务禁用。 test_english_catalog_placeholder（run.I6pmoV1h）通过隔离 MariaDB 双库夹具读取未指定时的选中项及实际列表首项，均为 No database selected。"
 
 [[component]]
 id = "tabs.query.layout"
@@ -727,6 +728,7 @@ style.tokens = ["warning_color"]
 impl_notes = [
   "执行结论、全轮读取与当前结果的读取状态各有依据。触顶及读取失败后等待确认关闭。未确认关闭时保留数据和执行守卫，可重试关闭。",
   "状态具有稳定文案。执行中显示进度，取消中等待实际回执。取消无法确认时阻止继续执行，断开独立呈现。已取到的行保持可读。",
+  "普通 Execute 缺少执行回执时（含带驱动代码的连接中断或响应超时），状态行写「SQL 已派发，执行结果无法确认。」并结束执行中状态。",
   "收到查询 ID 前登记取消意图。完整自然完成时保留实际结果；若仍有未读结果则对该 ID 发一次 Cancel，再等待游标关闭。同一轮次迟到回执只能更新该轮次。取消查询不回滚事务。",
   "正常完成不再常驻「已完成 · 已加载 N 行 · 共 N 行」（v0.2.5 去掉）：只有失败 / 触顶 / 取消 / 断连 / 执行中需要一句话时才对用户显示。",
   "状态或反馈更新可以从隐藏状态重新显示该行。状态行紧接单行工具栏，工具栏高度不受状态切换影响。",
@@ -752,7 +754,7 @@ platform_notes.windows = "五态里多一个 `ReadOnly`（「只读结果：服�
 [component.sync.linux]
 state = "done"
 spec_hash = "9694770180db"
-evidence = "隔离 test_unverified_result_edit_reports_reason_in_existing_result_status 与 test_error_query_shows_failure_state 核对结果区原因、运行错误与零编辑写入。 S22 tests/ui/linux/test_35_sql_result_lifecycle.py 与 test_31_sql_cancel.py：真实续批错误、限额、取消竞争、确认释放前的守卫及保留记录。 历史证据。 tests/ui/linux/test_18_unbound_query.py：绑定失败后 SQL 保留。tests/ui/linux/test_03_sql.py：查询错误、执行及结果状态。tests/ui/linux/mariadb_catalog_probe.py：拒绝库保留草稿、禁止执行，收到实际会话释放回执。 S21 test_31_sql_cancel.py：实库自然完成和失败、流式取消、取消期间动作禁用、事务存续与编辑器弹层优先。 S21-R2 tests/ui/linux/results/run.jz3FWLX7/report.json 核对等待首批时显示执行中、完成后消失，tests/ui/linux/results/run.7uLddtcR/report.json 核对取消状态。"
+evidence = "隔离 test_unverified_result_edit_reports_reason_in_existing_result_status 与 test_error_query_shows_failure_state 核对结果区原因、运行错误与零编辑写入。 S22 tests/ui/linux/test_35_sql_result_lifecycle.py 与 test_31_sql_cancel.py：真实续批错误、限额、取消竞争、确认释放前的守卫及保留记录。 历史证据。 tests/ui/linux/test_18_unbound_query.py：绑定失败后 SQL 保留。tests/ui/linux/test_03_sql.py：查询错误、执行及结果状态。tests/ui/linux/mariadb_catalog_probe.py：拒绝库保留草稿、禁止执行，收到实际会话释放回执。 S21 test_31_sql_cancel.py：实库自然完成和失败、流式取消、取消期间动作禁用、事务存续与编辑器弹层优先。 S21-R2 tests/ui/linux/results/run.jz3FWLX7/report.json 核对等待首批时显示执行中、完成后消失，tests/ui/linux/results/run.7uLddtcR/report.json 核对取消状态。 Q1 隔离 test_48_dispatch_settlement.py 核对AT-SPI 读取执行未确认文案，执行中提示消失。 隔离 q1_mariadb_dispatch_probe.py 核对真实 MariaDB 带代码的连接中断显示执行结论未确认。"
 
 [[component]]
 id = "tabs.query.results"
@@ -769,6 +771,7 @@ impl_notes = [
   "查询结果工具栏是单行语义分组。左侧依次为结果集下拉、消息、摘要、结果，右侧为状态圆点、导出与关闭。弹性空间分隔两组；结果集文字可省略，工具栏保持单行。特殊状态和反馈可在内容上方显示。",
   "工具栏高度包含上下留白，外沿无额外边框或空行。结果状态及反馈只在有内容时独立显示。导出弹层沿用表数据工具弹层的紧凑样式。",
   "「结果」页显示原生网格或对应占位内容。取消、错误、断连之后已加载的行仍可查看；表头与网格尺寸沿用原规则。",
+  "普通 Execute 已派发但缺少回执时，结果区保留，默认显示消息，没有该轮结果网格或确认的影响行数。",
   "结果页网格使用与表数据页一致的 S11 轻量外部布局及 table_grid_inset。",
   "不摆 `图例：NULL=…` 这类常驻说明（v0.2.5 去掉）：NULL 由单元格自己渲染（斜体 + 降透明度），不靠图例解释。",
   "逐语句文本只进入当前执行消息页。诊断日志记录摘要数量和内部查询 ID。",
@@ -817,7 +820,7 @@ source = "src/results.rs:1377、src/sql_page.rs:886、src/sql_page.rs:1391、src
 [component.sync.linux]
 state = "done"
 spec_hash = "6c87784608fe"
-evidence = "S22 tests/ui/linux/test_33_sql_result_toolbar.py 与 test_35_sql_result_lifecycle.py：独立网格、零行结果保留列头、延迟首拉和跨槽批次。 历史证据。 §5.11 版面收敛；ResultsView::new 的装配（src/results.rs:730）与 `.sqarvo-table-frame`；#189 显隐 src/sql_page.rs:2252（show_results）/ 2265（hide_results）；#231 定稿版式由编排者亲跑 tests/ui/linux/test_03_sql.py 10/10 PASSED（dbus-run-session 私有会话总线 + SQARVO_UI_BIN=worktree debug 二进制 + SQARVO_BACKEND_BIN=backend debug 二进制 + GDK_BACKEND=x11 DISPLAY=:0，隔离 XDG；本次复核再跑一次仍 10/10 PASS）：4 语句脚本可见页签 [\"messages\",\"summary\",\"results\"]、「结果」页签只 1 枚、默认页 results；20 条多行 INSERT 可见页签 [\"messages\",\"summary\"]（没有「结果」）、默认页 messages、窗口外框宽 1400 → 1400（`[layout-audit] 1200x800` 与 `960x640` 均「14 项中 0 项超限」，修复前基线 3472）；AT-SPI 子树每个节点恰好 1 份（换原生 gtk::Stack 后 3 refs / 3 distinct）；单测 cargo test 494 passed / clippy --all-targets -- -D warnings 0 警告 / fmt 通过 S15-R2：结果区显示，消息、摘要和结果页可切换，结果网格返回后保留行。tests/ui/linux/results/run.vO4zDNJo/report.json S18 test_28_sql_workspace_layout.py：首批返回前可用、显隐与焦点、真实 SQL 查询、取消保留结果、未读结果显式 Close。 S21-R1 test_33_sql_result_toolbar.py 最终候选在三档深浅主题按语义核对查询结果工具栏、按钮、状态圆点、可用导出及关闭。 S21-R2 tests/ui/linux/results/run.jz3FWLX7/report.json 核对三档原生工具栏、状态行、导出及活动游标。 S21-R3 tests/ui/linux/results/run.eSQcLe8p/report.json 核对真实分屏、结果状态行、三档主题及导出和关闭。"
+evidence = "S22 tests/ui/linux/test_33_sql_result_toolbar.py 与 test_35_sql_result_lifecycle.py：独立网格、零行结果保留列头、延迟首拉和跨槽批次。 历史证据。 §5.11 版面收敛；ResultsView::new 的装配（src/results.rs:730）与 `.sqarvo-table-frame`；#189 显隐 src/sql_page.rs:2252（show_results）/ 2265（hide_results）；#231 定稿版式由编排者亲跑 tests/ui/linux/test_03_sql.py 10/10 PASSED（dbus-run-session 私有会话总线 + SQARVO_UI_BIN=worktree debug 二进制 + SQARVO_BACKEND_BIN=backend debug 二进制 + GDK_BACKEND=x11 DISPLAY=:0，隔离 XDG；本次复核再跑一次仍 10/10 PASS）：4 语句脚本可见页签 [\"messages\",\"summary\",\"results\"]、「结果」页签只 1 枚、默认页 results；20 条多行 INSERT 可见页签 [\"messages\",\"summary\"]（没有「结果」）、默认页 messages、窗口外框宽 1400 → 1400（`[layout-audit] 1200x800` 与 `960x640` 均「14 项中 0 项超限」，修复前基线 3472）；AT-SPI 子树每个节点恰好 1 份（换原生 gtk::Stack 后 3 refs / 3 distinct）；单测 cargo test 494 passed / clippy --all-targets -- -D warnings 0 警告 / fmt 通过 S15-R2：结果区显示，消息、摘要和结果页可切换，结果网格返回后保留行。tests/ui/linux/results/run.vO4zDNJo/report.json S18 test_28_sql_workspace_layout.py：首批返回前可用、显隐与焦点、真实 SQL 查询、取消保留结果、未读结果显式 Close。 S21-R1 test_33_sql_result_toolbar.py 最终候选在三档深浅主题按语义核对查询结果工具栏、按钮、状态圆点、可用导出及关闭。 S21-R2 tests/ui/linux/results/run.jz3FWLX7/report.json 核对三档原生工具栏、状态行、导出及活动游标。 S21-R3 tests/ui/linux/results/run.eSQcLe8p/report.json 核对真实分屏、结果状态行、三档主题及导出和关闭。 Q1 隔离 test_48_dispatch_settlement.py 核对真实成功回执被截断后无结果行，摘要不显示成功和影响行数。 隔离 q1_mariadb_dispatch_probe.py 核对原生 DDL 已生效但应答丢失时结果区不出现成功结果。"
 
 [[component]]
 id = "tabs.query.results.views"
@@ -870,6 +873,7 @@ style.metrics = ["gap_sm", "gap_xl"]
 impl_notes = [
   "基于执行快照及服务端摘要。共享分析范围、服务端序号和预览逐项吻合时显示语句原文；否则标记服务端预览。失败位置无逐条原文证据时显示完整提交原文及确认序号。",
   "逐条显示结论、已确认的结果编号、可验证的影响行数与已测驱动耗时。错误保留稳定错误码与安全展示文本，告警按返回内容展示。读取失败不改写已经确认的语句执行结论。",
+  "普通 Execute 缺少回执时，消息写「执行结论尚未确认」，等待已有会话释放。没有成功条目或影响行数。",
   "只读可选文本在页内换行。原生复制保留；焦点位于消息内容时 Ctrl+F 打开本地查找，Enter 前进，Escape 收起。"
 ]
 
@@ -883,7 +887,7 @@ source = "src/results/messages.rs"
 [component.sync.linux]
 state = "done"
 spec_hash = "0b828d70d37b"
-evidence = "S22 tests/ui/linux/test_34_sql_execution_report.py 与 test_33_sql_result_toolbar.py：不可变原文、可靠序号与结果关联、完整错误、Ctrl+F 和 Escape。 历史证据。 tests/ui/linux/test_03_sql.py::test_message_page_format PASS：4 语句脚本（2 多行 INSERT + 2 SELECT）消息页 4 段 / 17 行，首段逐字『INSERT INTO widgets (name, qty)\\nVALUES ('qa1', 1)\\n> Affected rows: 1\\n> Query Time: 0.008 seconds』；断言「> Affected rows: 1」2 处、「> OK」2 处、「> Query Time:」4 处且全部匹配 `^> Query Time: \\d+\\.\\d{3} seconds$`、段间正好 3 处空行、首段是完整 SQL 且全文无「（预览）」；tests/ui/linux/test_03_sql.py::test_multi_insert_message_and_summary PASS：20 条多行 INSERT → 20 段、20 行「> Affected rows: 1」、20 行耗时全部合规；QA 只读探针 `[qa] 消息页全文：…`；纯函数 message_log_text / seconds_text / split_statements 的单测在 src/statements.rs（cargo test 494 passed，编排者复核）；test_execute_selection 的按钮、快捷键和菜单用例均断言消息页只含实际执行的选中语句。"
+evidence = "S22 tests/ui/linux/test_34_sql_execution_report.py 与 test_33_sql_result_toolbar.py：不可变原文、可靠序号与结果关联、完整错误、Ctrl+F 和 Escape。 历史证据。 tests/ui/linux/test_03_sql.py::test_message_page_format PASS：4 语句脚本（2 多行 INSERT + 2 SELECT）消息页 4 段 / 17 行，首段逐字『INSERT INTO widgets (name, qty)\\nVALUES ('qa1', 1)\\n> Affected rows: 1\\n> Query Time: 0.008 seconds』；断言「> Affected rows: 1」2 处、「> OK」2 处、「> Query Time:」4 处且全部匹配 `^> Query Time: \\d+\\.\\d{3} seconds$`、段间正好 3 处空行、首段是完整 SQL 且全文无「（预览）」；tests/ui/linux/test_03_sql.py::test_multi_insert_message_and_summary PASS：20 条多行 INSERT → 20 段、20 行「> Affected rows: 1」、20 行耗时全部合规；QA 只读探针 `[qa] 消息页全文：…`；纯函数 message_log_text / seconds_text / split_statements 的单测在 src/statements.rs（cargo test 494 passed，编排者复核）；test_execute_selection 的按钮、快捷键和菜单用例均断言消息页只含实际执行的选中语句。 Q1 隔离 test_48_dispatch_settlement.py 核对消息显示执行结论未确认，无成功记录及影响行数。 隔离 q1_mariadb_dispatch_probe.py 核对实时下游断连保留未确认文案，缺少成功与影响行数条目。"
 
 [[component]]
 id = "tabs.query.results.summary"
@@ -1160,7 +1164,7 @@ impl_notes = [
   "仍持有游标时等待 Close 确认后隐藏结果。失败保留结果和游标守卫，并允许重试释放。已完整读取的结果可直接关闭。",
   "位于结果工具栏右端导出右侧。使用低强调原生图标按钮，图标 window-close-symbolic，可访问名「关闭结果区」，tooltip「关闭结果区（释放查询资源）」。",
   "语义 = Close RPC（幂等，复用既有客户端路径）+ 清 query_id + 重置编辑态 + 重置结果区 + 隐藏并让编辑器占满整页；编辑器里的 SQL 文本保留。",
-  "结果可见时保留关闭入口。执行、当前结果流式读取、取消待确认或 Close 在途时禁用并说明原因。关闭失败保留状态并提供重试。专注编辑只改变可见性。",
+  "结果可见时保留关闭入口。执行、普通 Execute 未确认、当前结果流式读取、取消待确认或 Close 在途时禁用并说明原因。关闭失败保留状态并提供重试。专注编辑只改变可见性。",
   "有脏行（dirty_rows()>0）先弹丢弃确认：「放弃未提交的更改？」正文「关闭结果区将丢弃 N 行未提交的更改。」，按钮 取消 / 放弃更改（破坏性、默认取消、关闭=取消），只接受第一次 response——与数据页 AlertDialog 同一口径；QA 自动应答复用 respond_dialog（只在 QA 参数下启用，不是产品路径的后门）。",
 ]
 
@@ -1185,7 +1189,7 @@ source = "src/sql_page.rs:1321"
 [component.sync.linux]
 state = "done"
 spec_hash = "4a2faea7cd2b"
-evidence = "S22 tests/ui/linux/test_35_sql_result_lifecycle.py、test_31_sql_toolbar.py、test_28_sql_workspace_layout.py：Close 在 Execute 之前，取消准备不派发新 SQL，旧记录保留并正确释放。 历史证据。 src/results.rs:450-457（按钮构造 + a11y）；src/sql_page.rs:1277（执行中置灰）/ 1377（丢弃确认）/ 1424（关闭）；#189 隔离 QA AT-SPI 只读遍历 name='关闭结果区' role=button + 截图 189-04（说明行右端 ×） S18 test_28_sql_workspace_layout.py：脏行确认及真实 SQLite 回读，正式 Close RPC，执行及取消在途禁用，迟到查询 ID 经服务端 Close 释放后解锁。 S21 test_28_sql_workspace_layout.py 和 test_31_sql_cancel.py：结算前禁用、已加载结果与脏行保留、确认后关闭、实际 RPC。 S21-R1 test_33_sql_result_toolbar.py 复验由查询结果工具栏真实键盘关闭。 S21-R3 tests/ui/linux/results/run.eSQcLe8p/report.json 核对从导出菜单回焦后键盘关闭当前结果区。"
+evidence = "S22 tests/ui/linux/test_35_sql_result_lifecycle.py、test_31_sql_toolbar.py、test_28_sql_workspace_layout.py：Close 在 Execute 之前，取消准备不派发新 SQL，旧记录保留并正确释放。 历史证据。 src/results.rs:450-457（按钮构造 + a11y）；src/sql_page.rs:1277（执行中置灰）/ 1377（丢弃确认）/ 1424（关闭）；#189 隔离 QA AT-SPI 只读遍历 name='关闭结果区' role=button + 截图 189-04（说明行右端 ×） S18 test_28_sql_workspace_layout.py：脏行确认及真实 SQLite 回读，正式 Close RPC，执行及取消在途禁用，迟到查询 ID 经服务端 Close 释放后解锁。 S21 test_28_sql_workspace_layout.py 和 test_31_sql_cancel.py：结算前禁用、已加载结果与脏行保留、确认后关闭、实际 RPC。 S21-R1 test_33_sql_result_toolbar.py 复验由查询结果工具栏真实键盘关闭。 S21-R3 tests/ui/linux/results/run.eSQcLe8p/report.json 核对从导出菜单回焦后键盘关闭当前结果区。 Q1 隔离 test_48_dispatch_settlement.py 核对执行未确认期间关闭结果区按钮禁用。"
 
 [[component]]
 id = "tabs.close_dialog"
@@ -1201,6 +1205,7 @@ impl_notes = [
   "在有未保存 SQL、结构草稿、脏行、待提交结果、活动事务或执行中的查询时出现；默认响应与关闭响应都是「取消」（关闭窗口的叉不会变成放弃）。",
   "正文列出关闭的实际影响；未绑定 SQL 的放弃确认只说明将丢失草稿。",
   "被 `close-page` 信号拦下的那次关闭必须由 `close_page_finish(page, confirm)` 收尾：不回话页面会停在「正在关闭」，之后再点关闭毫无反应。",
+  "新增行正在等待写入回执时先阻止关页。写入结果无法确认时，关闭确认说明原因，提供放弃与取消。",
   "按钮的破坏性 / 建议档：放弃（或回滚）是破坏性、保存是建议、取消是默认；数据页只有事务没有脏行时只给「回滚事务并关闭」+「取消」。",
 ]
 
@@ -1213,7 +1218,7 @@ source = "src/tabs.rs::TabSet::close_workspace_prompt"
 [component.sync.linux]
 state = "done"
 spec_hash = "1ebecdad4ace"
-evidence = "隔离 test_unconfirmed_input_guards_and_two_table_tabs 真实 Ctrl+W 显示未确认输入，取消后输入保留并可再关闭。test_review_combined_close_keeps_sql_and_result_edits 复验原有 SQL 保护。 test_40_table_design.py 验证结构草稿取消保留，放弃才关闭。"
+evidence = "隔离 test_unconfirmed_input_guards_and_two_table_tabs 真实 Ctrl+W 显示未确认输入，取消后输入保留并可再关闭。test_review_combined_close_keeps_sql_and_result_edits 复验原有 SQL 保护。 test_40_table_design.py 验证结构草稿取消保留，放弃才关闭。 Q1 隔离 test_48_dispatch_settlement.py 核对Ctrl+W 展示写入结果未确认，取消后保留新增草稿。 隔离 q1_mariadb_dispatch_probe.py 核对原生 COMMIT 应答丢失后 Ctrl+W 的确认不提供保存。"
 
 [[component]]
 id = "tabs.close_dialog.discard"
@@ -1253,14 +1258,14 @@ impl_notes = [
 
 [[component.interaction]]
 trigger = "click"
-precondition = "确认框在显示且只有可应用的本地草稿，没有未确认输入"
+precondition = "确认框在显示且只有可应用的本地草稿，没有未确认输入或未确认的写入结果"
 result = "先提交脏行 → 再提交标签自己的事务 → 最后摘页面；提交失败时标签保留，页内提示「保存失败：事务处于「<标签>」，标签未关闭。请处理事务后再关闭。」"
 source = "src/tabs.rs:2808、src/tabs.rs:2359、src/tabs.rs:2401"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "a25311d57fb2"
-evidence = "§4 保存并关闭；advance_close 的两段相位与失败保留"
+spec_hash = "3548235c6c55"
+evidence = "§4 保存并关闭；advance_close 的两段相位与失败保留 Q1 隔离 test_48_dispatch_settlement.py 核对未确认新增的关闭对话框没有保存入口。"
 
 [[component]]
 id = "tabs.close_dialog.cancel"

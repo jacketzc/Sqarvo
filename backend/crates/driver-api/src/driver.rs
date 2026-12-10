@@ -2,6 +2,8 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::future::Future;
+use std::pin::Pin;
 use std::str::FromStr;
 use std::time::Duration;
 
@@ -12,8 +14,8 @@ use sqarvo_common::{Error, ErrorCode, QueryId, Result, SessionId, TransactionId}
 
 use crate::capabilities::Capabilities;
 use crate::credential::Secret;
-use crate::metadata::MetadataProvider;
-use crate::table_data::TableDataProvider;
+use crate::metadata::{MetadataProvider, ObjectRef};
+use crate::table_data::{BrowseOptions, TableDataProvider};
 use crate::value::{ColumnMeta, Row, Value};
 
 /// 驱动标识。仅允许小写 ASCII 字母、数字、`.`、`_`、`-`。
@@ -287,6 +289,10 @@ pub struct ParameterizedExecuteRequest {
     /// 执行超时；`None` 表示由上层默认策略决定。
     pub timeout: Option<Duration>,
 }
+
+/// The reply to a command already accepted by the physical session's worker.
+/// Dropping the reply does not cancel the command.
+pub type CommandReply<T> = Pin<Box<dyn Future<Output = Result<T>> + Send>>;
 
 /// SQL 预览的最大字符数。
 pub const MAX_SQL_PREVIEW_CHARS: usize = 200;
@@ -628,13 +634,52 @@ pub trait DriverSession: Send + Sync {
         Err(unsupported_parameterized_statements())
     }
 
+    /// Enqueue one parameterized statement immediately on an isolated session.
+    /// Success means the command has been handed to the worker. An error means
+    /// nothing was enqueued, including when the queue has no space.
+    fn dispatch_parameterized(
+        &self,
+        _request: ParameterizedExecuteRequest,
+    ) -> Result<CommandReply<ExecutionStart>> {
+        Err(unsupported_parameterized_statements())
+    }
+
     /// 开始显式事务。默认实现表示不支持。
     async fn begin_transaction(&self, _options: TransactionOptions) -> Result<TransactionId> {
         Err(unsupported_transactions())
     }
 
+    /// Start an exclusive read-only snapshot and pin one ordinary table.
+    /// Success also proves that ordering by its primary key is total.
+    /// The caller must hold the session execution lease until rollback.
+    async fn begin_table_snapshot(
+        &self,
+        _object: &ObjectRef,
+        _options: &BrowseOptions,
+    ) -> Result<TransactionId> {
+        Err(Error::unsupported(
+            ErrorCode::CAPABILITY_UNSUPPORTED,
+            "This driver cannot prove a complete table snapshot",
+        ))
+    }
+
+    /// Synchronously refuse further commands and signal native teardown. Called
+    /// with the execution lease held when snapshot cleanup cannot be confirmed.
+    /// Drivers implementing snapshot reads must implement this operation too.
+    fn retire_table_snapshot(&self) {}
+
+    /// Wait for a retired snapshot's native owner to drop its connection.
+    /// The caller retains the snapshot permit and execution lease until this returns.
+    async fn wait_table_snapshot_retired(&self) {}
+
     /// 提交事务。默认实现表示不支持。
     async fn commit_transaction(&self, _transaction_id: &TransactionId) -> Result<()> {
+        Err(unsupported_transactions())
+    }
+
+    /// Enqueue an isolated transaction's commit immediately. The worker acknowledges
+    /// it separately, and an enqueue error means no commit was issued.
+    fn dispatch_commit(&self, _transaction_id: TransactionId) -> Result<CommandReply<()>> {
         Err(unsupported_transactions())
     }
 

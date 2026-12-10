@@ -71,11 +71,12 @@ use crate::backend::table::{
 use crate::browse_view::BrowseCapabilities;
 use crate::config::{self, SavedConnection};
 use crate::export::{
-    ExportProgress, ExportRow, ExportTally, FormatOptions, PageStep, SqlTable, TableExportCursor,
+    ExportProgress, ExportReport, ExportRow, ExportSink, ExportTally, FormatOptions, SqlTable,
 };
 use crate::proto::services::v1::{
-    ConnectionParams, DisconnectRequest, InsertRow, IsolationLevel, ObjectRef, RowDelete,
-    RowUpdate, TransactionState, connection_service_client::ConnectionServiceClient,
+    CancelTableSnapshotRequest, ConnectionParams, DisconnectRequest, InsertRow, IsolationLevel,
+    ObjectRef, ReadTableSnapshotRequest, RowDelete, RowUpdate, TransactionState,
+    connection_service_client::ConnectionServiceClient, table_snapshot_event,
 };
 use crate::submit_batch::{CancelRequest, SubmitOutcome, SubmitRegistry, SubmitSnapshot};
 
@@ -321,7 +322,7 @@ pub enum Command {
         /// 标签 ID。
         tab_id: TabId,
     },
-    /// 整表导出（#120 增补）：按当前排序/筛选 offset 逐页读取，流式写进同一个 CSV。
+    /// 按当前排序与筛选流式读取已验证的表快照。
     ///
     /// 与 [`Command::BrowseToOffset`] 的区别：这条**不改**标签的浏览状态（不动用户
     /// 正在看的那一页），也不把整表读进内存——后台线程边读边写，进度每页回报一次。
@@ -330,8 +331,6 @@ pub enum Command {
         object: Box<ObjectRef>,
         /// 目标文件（绝对路径；写入前由 `ExportSink` 再校验一次）。
         target: PathBuf,
-        /// 表头列名（与界面列顺序一致；导出不受列显隐影响）。
-        titles: Vec<String>,
         /// 写出口径（公式注入防护开关；SQL 导出不使用）。
         options: FormatOptions,
         /// SQL 输出参数（`None` = CSV，一行一条 INSERT 时是 `Some`）。
@@ -522,10 +521,12 @@ pub enum TaskUpdate {
     },
     /// 整表导出线程已结束（成功 / 取消 / 失败都走这一条）：摘掉取消登记。
     TableExportDone {
-        /// 标签 ID。
-        tab_id: TabId,
+        /// 没有标签时，任务由对象树登记。
+        tab_id: Option<TabId>,
         /// 导出任务 ID（登记时给出，逐字回收）。
         id: u64,
+        session_id: String,
+        lost: Option<String>,
     },
 }
 
@@ -560,6 +561,7 @@ pub enum QueryEvent {
     Rejected {
         cancelled: bool,
     },
+    ExecuteUnconfirmed,
     CancelUnconfirmed,
     CursorClosed,
     PriorCursorClosed,
@@ -629,6 +631,7 @@ impl QueryEvent {
         match self {
             Self::Accepted(_) => "accepted",
             Self::Rejected { .. } => "rejected",
+            Self::ExecuteUnconfirmed => "execute-unconfirmed",
             Self::CancelUnconfirmed => "cancel-unconfirmed",
             Self::CursorClosed => "cursor-closed",
             Self::PriorCursorClosed => "prior-cursor-closed",
@@ -942,7 +945,7 @@ impl ExportRuns {
     }
 
     /// 置位所有取消位（幂等：重复调用只是再写一次 `true`）；返回在跑的导出数。
-    fn cancel_all(&mut self) -> usize {
+    fn cancel_all(&self) -> usize {
         for cancel in self.runs.values() {
             cancel.store(true, Ordering::Relaxed);
         }
@@ -1025,6 +1028,8 @@ pub enum Event {
         /// 事务请求缺少确定回执。
         transaction_unconfirmed: bool,
     },
+    /// A whole-table export retired this exact database session.
+    BrowseSessionRetired { session_id: String, reason: String },
     /// 查询事件（执行 / 分批 / 取消 / 失败），按 `tab_id` 路由。
     Query {
         /// 标签 ID。
@@ -1670,6 +1675,7 @@ async fn worker_loop(
     let mut session: Option<Session> = None;
     // 标签 → 会话（一标签一会话）。所有会话级状态都在这里，不共享。
     let mut tabs: HashMap<TabId, TabSession> = HashMap::new();
+    let mut tree_exports = ExportRuns::default();
     let mut browse_generation = 0u64;
     let mut closing_connects: HashMap<TabId, (u32, u64, u64)> = HashMap::new();
     let mut unconfirmed_connects: HashMap<TabId, (u32, String)> = HashMap::new();
@@ -1689,6 +1695,7 @@ async fn worker_loop(
                 match command {
                     Command::Shutdown => {
                         // 退出：整表导出线程也要停（否则它会在进程退出前继续读表/写文件）。
+                        tree_exports.cancel_all();
                         for tab in tabs.values_mut() {
                             let running = tab.exports.cancel_all();
                             if running > 0 {
@@ -1699,6 +1706,7 @@ async fn worker_loop(
                     }
                     Command::Disconnect => {
                         // 主动断开：后端即将被终止，所有标签会话一起消失。
+                        tree_exports.cancel_all();
                         if let Some(active_session) = session.as_ref() {
                             let client = active_session.client.clone();
                             for tab in tabs.values_mut() {
@@ -2388,7 +2396,6 @@ async fn worker_loop(
                     Command::ExportTable {
                         object,
                         target,
-                        titles,
                         options,
                         sql,
                         with_ddl,
@@ -2416,7 +2423,7 @@ async fn worker_loop(
                                     });
                                     continue;
                                 }
-                                (None, query, None)
+                                (None, query, tree_exports.begin(Arc::clone(&token)))
                             }
                             None => {
                                 // `ExportSource` 只带得到页面对象，带不到 tab_id：用对象里的
@@ -2456,22 +2463,23 @@ async fn worker_loop(
                                 // 冻结排序/筛选：导出期间用户改排序，不会把两种顺序混进同一个文件。
                                 let query = state.query.clone();
                                 let registration = tab.exports.begin(Arc::clone(&token));
-                                (Some(tab_id), query, Some(registration))
+                                (Some(tab_id), query, registration)
                             }
                         };
                         let job = TableExportJob {
                             client: active_session.client.clone(),
                             object: *object,
                             base: job_base,
-                            titles,
-                            target,
-                            options,
-                            sql,
-                            with_ddl,
-                            allow_overwrite,
-                            cancel: Arc::clone(&token),
-                            progress,
-                            cancel_after_rows,
+                            output: TableExportOutput {
+                                target,
+                                options,
+                                sql,
+                                with_ddl,
+                                allow_overwrite,
+                                cancel: Arc::clone(&token),
+                                progress,
+                                cancel_after_rows,
+                            },
                         };
                         eprintln!(
                             "[export] t=+{}ms 整表导出开始：{} 表 {}，格式 {}，排序键 {} 个，筛选 {} 条，页大小 {TABLE_PAGE_SIZE}，目标 {}",
@@ -2480,13 +2488,13 @@ async fn worker_loop(
                                 .as_ref()
                                 .map_or_else(|| "对象树".to_owned(), |id| format!("标签 {id}")),
                             job.object.name,
-                            if job.sql.is_some() { "INSERT" } else { "CSV" },
+                            if job.output.sql.is_some() { "INSERT" } else { "CSV" },
                             job.base.spec.sort.len(),
                             job.base.spec
                                 .filter
                                 .as_ref()
                                 .map_or(0, |filter| filter.conditions.len()),
-                            job.target.display()
+                            job.output.target.display()
                         );
                         spawn_table_export(job, commands_tx.clone(), tab_id, export_registration);
                     }
@@ -2702,6 +2710,16 @@ async fn worker_loop(
                                     &options.source_query_id,
                                 )
                                 .await;
+                                #[cfg(debug_assertions)]
+                                let result = result.and_then(|report| {
+                                    if report.committed() && drop_success_reply_for_qa("InsertRows") {
+                                        return Err(TableFailure::Other {
+                                            code: "deadline_exceeded".to_owned(),
+                                            message: "QA: InsertRows reply withheld".to_owned(),
+                                        });
+                                    }
+                                    Ok(report)
+                                });
                                 let _ = sender.send(Command::Task(TaskUpdate::Inserted {
                                     tab_id,
                                     attempt,
@@ -3639,11 +3657,27 @@ async fn worker_loop(
                                 }
                             }
                         }
-                        TaskUpdate::TableExportDone { tab_id, id } => {
-                            // 幂等：标签已关闭 / 已经摘过就什么都不做（迟到的回报不报错）。
-                            if let Some(tab) = tabs.get_mut(&tab_id) {
-                                tab.exports.finish(id);
-                                eprintln!("[export] 标签 {tab_id} 的整表导出任务 {id} 已摘除登记");
+                        TaskUpdate::TableExportDone { tab_id, id, session_id, lost } => {
+                            if let Some(tab_id) = tab_id.as_ref() {
+                                if let Some(tab) = tabs.get_mut(tab_id)
+                                    && tab.session_id == session_id
+                                {
+                                    tab.exports.finish(id);
+                                }
+                            } else {
+                                tree_exports.finish(id);
+                            }
+                            if let Some(reason) = lost {
+                                let affected = tabs.iter().find(|(_, tab)| tab.session_id == session_id)
+                                    .map(|(tab_id, _)| tab_id.clone());
+                                if let Some(tab_id) = affected
+                                    && let Some(tab) = tabs.remove(&tab_id)
+                                {
+                                    tab.exports.cancel_all();
+                                    slots.close(&tab_id);
+                                    send_tab_lost(&events, &tab_id, &reason, false).await;
+                                }
+                                let _ = events.send(Event::BrowseSessionRetired { session_id, reason }).await;
                             }
                         }
                     },
@@ -3715,6 +3749,7 @@ async fn worker_loop(
                     Ok(_) => {}
                     Err(error) => {
                         let mut reason = format!("与后端的连接已断开（{}）。", error.short());
+                        tree_exports.cancel_all();
                         // 断连清理：每个标签的活动查询 Cancel + Close，失败忽略（要求 8）。
                         let client = active_session.client.clone();
                         for tab in tabs.values_mut() {
@@ -3724,7 +3759,8 @@ async fn worker_loop(
                             abandon_submit_batch(&mut tab.submit, Some(active_session), "健康探测失败")
                                 .await;
                         }
-                        for (tab_id, _) in tabs.drain() {
+                        for (tab_id, tab) in tabs.drain() {
+                            tab.exports.cancel_all();
                             slots.close(&tab_id);
                         }
                         pooled = None;
@@ -3779,10 +3815,20 @@ async fn worker_loop(
     let _ = events.send(Event::ShutdownComplete).await;
 }
 
-/// 处理 `Execute` 的返回（只动**这个标签**的查询状态）。
-///
-/// 返回 `Some(原因)` 表示该标签的会话已失效：调用方会把标签从表里摘掉并发 `TabLost`。
-/// 事件都带 `tab_id`，界面不会把 A 标签的结果画到 B 标签上。
+/// Fail once, after a real successful reply but before publishing it to the workspace.
+#[cfg(debug_assertions)]
+fn drop_success_reply_for_qa(method: &str) -> bool {
+    static DROPPED: AtomicBool = AtomicBool::new(false);
+    if std::env::var_os("SQARVO_UI_SCOPE").is_none()
+        || std::env::var("SQARVO_QA_DROP_SUCCESS_REPLY").as_deref() != Ok(method)
+        || DROPPED.swap(true, Ordering::Relaxed)
+    {
+        return false;
+    }
+    eprintln!("[qa.reply] suppressed successful {method}");
+    true
+}
+
 fn dispatch_accepted_run(
     client: &BackendClient,
     snapshot: ExecutionSnapshot,
@@ -3825,6 +3871,15 @@ fn dispatch_accepted_run(
                 catalog,
             )
             .await;
+        #[cfg(debug_assertions)]
+        let result = result.and_then(|outcome| {
+            if drop_success_reply_for_qa("Execute") {
+                return Err(QueryFailure::Timeout {
+                    message: "QA: Execute reply withheld".to_owned(),
+                });
+            }
+            Ok(outcome)
+        });
         let _ = commands.send(Command::Task(TaskUpdate::Executed {
             tab_id,
             epoch,
@@ -3833,6 +3888,7 @@ fn dispatch_accepted_run(
     });
 }
 
+/// Publish the reply to its originating tab. A returned reason invalidates that tab's session.
 async fn handle_executed(
     result: Result<ExecuteOutcome, QueryFailure>,
     active: &mut Option<ActiveQuery>,
@@ -3993,11 +4049,25 @@ async fn handle_executed(
             }
             let event = match failure {
                 QueryFailure::Cancelled { .. } => QueryEvent::Cancelled { note: None },
-                QueryFailure::Timeout { .. } => QueryEvent::CancelUnconfirmed,
+                failure @ (QueryFailure::Timeout { .. }
+                | QueryFailure::ExecuteUnconfirmed { .. }) => {
+                    eprintln!("[query] Execute outcome unconfirmed [{}]", failure.code());
+                    if cancel_requested {
+                        QueryEvent::CancelUnconfirmed
+                    } else {
+                        QueryEvent::ExecuteUnconfirmed
+                    }
+                }
                 QueryFailure::Other { .. } if cancel_requested => QueryEvent::CancelUnconfirmed,
                 failure => QueryEvent::Failed(failure),
             };
-            if !matches!(event, QueryEvent::CancelUnconfirmed) {
+            if matches!(event, QueryEvent::ExecuteUnconfirmed) {
+                // The session can still own an unreported cursor. Guard it until release.
+                if let Some(query) = active.as_mut() {
+                    query.loading = false;
+                    query.release_unconfirmed = true;
+                }
+            } else if !matches!(event, QueryEvent::CancelUnconfirmed) {
                 *active = None;
             }
             send_tab_query(events, tab_id, ordinal, event).await;
@@ -4227,10 +4297,13 @@ struct TableExportJob {
     client: BackendClient,
     /// 目标表的对象引用（含会话 ID）。
     object: ObjectRef,
-    /// 冻结的浏览查询：**排序与筛选从这里来**，offset/页大小由游标改写。
+    /// 冻结的浏览查询，提供排序、筛选和页大小。
     base: BrowseQuery,
-    /// 表头列名。
-    titles: Vec<String>,
+    output: TableExportOutput,
+}
+
+/// File publication state and cancellation shared by live and tested streams.
+struct TableExportOutput {
     /// 目标文件。
     target: PathBuf,
     /// 写出口径。
@@ -4249,46 +4322,49 @@ struct TableExportJob {
     cancel_after_rows: Option<u64>,
 }
 
-/// 整表导出：在**独立线程**里 offset 逐页读取并流式写出（CSV 或 INSERT）。
+/// 独立线程读取快照并流式写出 CSV 或 INSERT。
 ///
 /// 为什么不放在 worker 的事件循环里：每页 500 行的 RPC 往返与磁盘写入都是阻塞
 /// 耗时，塞进 current-thread 运行时会和「打开标签 / 翻页 / 取消」排同一条队。
 /// 独立线程自带一个单线程运行时，只借用 worker 的 `BackendClient`（gRPC 通道可
 /// 跨线程复用）；读写失败与取消都在这个线程里收尾，临时文件由 `ExportSink::drop` 删除。
 ///
-/// `tab` 为 `None` 时是对象树发起的转储（没有标签、不登记取消）：结束时也不发
-/// `TableExportDone`。
+/// `tab` 为 `None` 时由对象树持有取消登记。
 fn spawn_table_export(
     job: TableExportJob,
     sender: UnboundedSender<Command>,
     tab_id: Option<TabId>,
-    registration: Option<u64>,
+    registration: u64,
 ) {
     let done_sender = sender.clone();
     let done_tab = tab_id.clone();
     let error_sender = sender;
     let error_tab = tab_id.clone();
-    let error_registration = registration;
-    let error_progress = job.progress.clone();
-    let error_target = job.target.clone();
+    let error_progress = job.output.progress.clone();
+    let error_target = job.output.target.clone();
+    let session_id = job.object.session_id.clone();
+    let error_session = session_id.clone();
     let spawned = std::thread::Builder::new()
         .name("sqarvo-table-export".to_owned())
         .spawn(move || {
-            match tokio::runtime::Builder::new_current_thread()
+            let lost = match tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
             {
                 Ok(runtime) => runtime.block_on(run_table_export(job)),
                 Err(error) => {
-                    let _ = job.progress.send(ExportProgress::Failed {
+                    let _ = job.output.progress.send(ExportProgress::Failed {
                         message: format!("无法创建导出线程的运行时：{error}（目标未写入）"),
                     });
+                    None
                 }
-            }
-            // 线程结束：无论成功、取消还是失败，都要摘掉取消登记（没有标签的转储不登记）。
-            if let (Some(tab_id), Some(id)) = (done_tab, registration) {
-                let _ = done_sender.send(Command::Task(TaskUpdate::TableExportDone { tab_id, id }));
-            }
+            };
+            let _ = done_sender.send(Command::Task(TaskUpdate::TableExportDone {
+                tab_id: done_tab,
+                id: registration,
+                session_id,
+                lost,
+            }));
         });
     if let Err(error) = spawned {
         let _ = error_progress.send(ExportProgress::Failed {
@@ -4297,171 +4373,259 @@ fn spawn_table_export(
                 error_target.display()
             ),
         });
-        if let (Some(tab_id), Some(id)) = (error_tab, error_registration) {
-            let _ = error_sender.send(Command::Task(TaskUpdate::TableExportDone { tab_id, id }));
-        }
+        let _ = error_sender.send(Command::Task(TaskUpdate::TableExportDone {
+            tab_id: error_tab,
+            id: registration,
+            session_id: error_session,
+            lost: None,
+        }));
     }
 }
 
-/// 导出线程主体：逐页读、逐行写，每页回报一次进度。
-///
-/// 取消位在每个 RPC 之前与每行之间检查一次：取消后立刻丢弃 `ExportSink`
-/// （临时文件随之删除），目标路径不会出现半截文件。
-async fn run_table_export(job: TableExportJob) {
-    let mut titles = job.titles.clone();
-    let mut table = job.sql.clone();
-    // 对象树的转储没有标签，列名也就没先读过：INSERT 的列清单必须在现场取，
-    // 否则会写成没有列名的 `INSERT INTO t VALUES (…)`（跨表结构不一定对得上）。
-    if job.sql.is_some() && titles.is_empty() {
-        match job.client.get_columns(&job.object).await {
-            Ok(columns) => {
-                titles = columns.iter().map(|column| column.name.clone()).collect();
-                eprintln!("[export] 转储表：读到 {} 列", titles.len());
-            }
-            Err(error) => {
-                report_export_failed(
-                    &job.progress,
-                    &format!("转储表未开始：读取列信息失败（{}）", error.message()),
-                );
-                return;
-            }
-        }
-    }
-    let width = titles.len();
-    // 转储表：建表语句在现场读（DDL 与数据用同一个会话，不会跨连接错位）。
-    if job.with_ddl {
-        match job.client.get_ddl(&job.object).await {
-            Ok(view) => {
-                let mut comment = table
-                    .as_ref()
-                    .and_then(|table| table.comment.clone())
-                    .unwrap_or_default();
-                if !view.exact {
-                    if !comment.is_empty() {
-                        comment.push('\n');
-                    }
-                    comment
-                        .push_str("建表语句由客户端拼装（不是数据库原文），可能与实际定义有差异。");
-                }
-                let ddl_lines = view.ddl.lines().count();
-                let exact = view.exact;
-                if let Some(table) = table.as_mut() {
-                    table.prelude = Some(view.ddl);
-                    table.comment = (!comment.is_empty()).then_some(comment);
-                }
-                eprintln!("[export] 转储表：已读取建表语句（{ddl_lines} 行，exact={exact}）");
-            }
-            Err(error) => {
-                report_export_failed(
-                    &job.progress,
-                    &format!("转储表未开始：读取建表语句失败（{}）", error.message()),
-                );
-                return;
-            }
-        }
-    }
-    let sink = match table {
-        Some(table) => {
-            crate::export::ExportSink::create_sql(&job.target, job.allow_overwrite, table)
-        }
-        None => crate::export::ExportSink::create_with_options(
-            &job.target,
-            job.allow_overwrite,
-            job.options,
-        ),
-    };
-    let mut sink = match sink {
-        Ok(sink) => sink,
-        Err(error) => {
-            report_export_failed(&job.progress, &error.message());
-            return;
-        }
-    };
-    if let Err(error) = sink.header(&titles) {
-        // 直接返回：sink 的 Drop 删临时文件。
-        report_export_failed(&job.progress, &error.message());
-        return;
-    }
-
-    let mut cursor = TableExportCursor::new(job.base.page_size);
+/// Publish only after the backend has finished reading and released its snapshot.
+async fn run_table_export(job: TableExportJob) -> Option<String> {
     let mut tally = ExportTally::default();
-    loop {
-        if job.cancel.load(Ordering::Relaxed) {
-            drop(sink);
-            report_export_cancelled(&job.progress, tally.written);
-            return;
-        }
-        let query = cursor.query(&job.base);
-        let first_number = query.offset.saturating_add(1);
-        let page = match job
-            .client
-            .browse_table(&job.object, &query, first_number)
-            .await
-        {
-            Ok(page) => page,
-            Err(failure) => {
-                drop(sink);
-                // 「错误码 + 人话」：TableFailure::message() 已经是可直接展示的一行。
-                report_export_failed(&job.progress, &failure.message());
-                return;
-            }
-        };
-        let mut stop = false;
-        for row in &page.rows {
-            if job.cancel.load(Ordering::Relaxed) || tally.reached(job.cancel_after_rows) {
-                stop = true;
-                break;
-            }
-            let export_row = ExportRow::from_values(&row.values, width);
-            if let Err(error) = sink.record_row(&export_row) {
-                drop(sink);
-                report_export_failed(&job.progress, &error.message());
-                return;
-            }
-            tally.record(&export_row);
-        }
-        eprintln!(
-            "[export] 整表进度：offset={} 页大小 {} 本页 {} 行，累计 {} 行（截断单元格 {}）",
-            cursor.offset(),
-            cursor.page_size(),
-            page.rows.len(),
-            tally.written,
-            tally.truncated_cells
-        );
-        if stop {
-            drop(sink);
-            report_export_cancelled(&job.progress, tally.written);
-            return;
-        }
-        // 进度事件**每页一条**（限流在产生端）：界面按 500 行刷新一次进度条。
-        let _ = job.progress.send(ExportProgress::Page {
-            written: tally.written,
-            truncated_cells: tally.truncated_cells,
-        });
-        if cursor.on_page(page.rows.len(), page.has_more) == PageStep::Done {
-            break;
-        }
-    }
-
-    if job.cancel.load(Ordering::Relaxed) {
-        drop(sink);
-        report_export_cancelled(&job.progress, tally.written);
-        return;
-    }
-    match sink.finish() {
-        Ok(report) => {
+    let mut lost = None;
+    match write_table_snapshot(&job, &mut tally, &mut lost).await {
+        Ok(Some(report)) => {
             eprintln!(
-                "[export] 整表导出完成：{} 行，{} 字节，目标 {}",
-                report.rows,
-                report.bytes,
-                report.target.display()
+                "[export] 整表导出完成：{} 行，{} 字节",
+                report.rows, report.bytes
             );
-            let _ = job.progress.send(ExportProgress::Finished {
+            let _ = job.output.progress.send(ExportProgress::Finished {
                 report,
                 truncated_cells: tally.truncated_cells,
             });
         }
-        Err(error) => report_export_failed(&job.progress, &error.message()),
+        Ok(None) => report_export_cancelled(&job.output.progress, tally.written),
+        Err(message) => report_export_failed(&job.output.progress, &message),
+    }
+    lost
+}
+
+async fn write_table_snapshot(
+    job: &TableExportJob,
+    tally: &mut ExportTally,
+    lost: &mut Option<String>,
+) -> Result<Option<ExportReport>, String> {
+    if job.output.cancel.load(Ordering::Relaxed) {
+        return Ok(None);
+    }
+    let mut client = job
+        .client
+        .table_data_service()
+        .map_err(|error| error.short())?;
+    let snapshot_id = uuid::Uuid::new_v4().to_string();
+    let request = ReadTableSnapshotRequest {
+        object: Some(job.object.clone()),
+        page_size: job.base.page_size,
+        sort: job.base.spec.sort.clone(),
+        filter: job.base.spec.filter.clone(),
+        include_ddl: job.output.with_ddl,
+        snapshot_id: snapshot_id.clone(),
+    };
+    let response =
+        tokio::time::timeout(Duration::from_secs(10), client.read_table_snapshot(request))
+            .await
+            .map_err(|_| invalid_export_snapshot())?
+            .map_err(|status| report_snapshot_status(&status, lost).message())?;
+    let mut stream = response.into_inner();
+    let mut terminal = false;
+    let result = write_snapshot_events(&job.output, tally, async || {
+        let event = stream.message().await;
+        match &event {
+            Ok(event) => terminal = snapshot_completed(event.as_ref()),
+            Err(status) => {
+                report_snapshot_status(status, lost);
+                terminal = true;
+            }
+        }
+        event
+    })
+    .await;
+
+    if !terminal && !matches!(&result, Ok(Some(_))) {
+        // Local cancellation or a writer failure drops the staged file first.
+        // Keep the stream alive until the server reports what happened to its session.
+        let released = tokio::time::timeout(Duration::from_secs(15), async {
+            let cancel = tokio::time::timeout(
+                Duration::from_secs(3),
+                client.cancel_table_snapshot(CancelTableSnapshotRequest { snapshot_id }),
+            );
+            let drain = async {
+                while let Some(event) = stream.message().await? {
+                    if snapshot_completed(Some(&event)) {
+                        return Ok(true);
+                    }
+                }
+                Ok::<_, tonic::Status>(false)
+            };
+            let (_, released) = tokio::join!(cancel, drain);
+            released
+        })
+        .await;
+        match released {
+            Ok(Ok(true)) => {}
+            Ok(Err(status)) => {
+                let failure = report_snapshot_status(&status, lost);
+                let cancelled = status.code() == tonic::Code::Cancelled
+                    && (failure.is_session_lost() || failure.code() == "query.cancelled");
+                if result.is_ok() && !cancelled {
+                    return Err(failure.message());
+                }
+            }
+            Ok(Ok(false)) | Err(_) if result.is_ok() => {
+                return Err(crate::l10n::t("dialogs.export_cleanup_unconfirmed").to_owned());
+            }
+            Ok(Ok(false)) | Err(_) => {}
+        }
+    }
+    result
+}
+
+fn snapshot_completed(event: Option<&crate::proto::services::v1::TableSnapshotEvent>) -> bool {
+    matches!(
+        event.and_then(|event| event.event.as_ref()),
+        Some(table_snapshot_event::Event::Completed(_))
+    )
+}
+
+fn report_snapshot_status(status: &tonic::Status, lost: &mut Option<String>) -> TableFailure {
+    let failure = super::table::failure_from_status(status);
+    if failure.is_session_lost() {
+        *lost = Some(failure.message());
+    }
+    failure
+}
+
+async fn write_snapshot_events(
+    output: &TableExportOutput,
+    tally: &mut ExportTally,
+    mut next: impl AsyncFnMut() -> Result<
+        Option<crate::proto::services::v1::TableSnapshotEvent>,
+        tonic::Status,
+    >,
+) -> Result<Option<ExportReport>, String> {
+    let mut sink = None;
+    let mut columns = Vec::new();
+    loop {
+        let Some(event) = wait_export_rpc(&output.cancel, next()).await? else {
+            return Ok(None);
+        };
+        match event.and_then(|event| event.event) {
+            Some(table_snapshot_event::Event::Page(page)) => {
+                let writer = match sink.as_mut() {
+                    None => {
+                        if page.columns.is_empty() || output.with_ddl != page.ddl.is_some() {
+                            return Err(invalid_export_snapshot());
+                        }
+                        columns = page.columns;
+                        sink.insert(open_snapshot_sink(output, &columns, page.ddl)?)
+                    }
+                    Some(writer) => {
+                        if columns != page.columns || page.ddl.is_some() {
+                            return Err(invalid_export_snapshot());
+                        }
+                        writer
+                    }
+                };
+                for row in page.rows {
+                    if output.cancel.load(Ordering::Relaxed)
+                        || tally.reached(output.cancel_after_rows)
+                    {
+                        return Ok(None);
+                    }
+                    if row.values.len() != columns.len() {
+                        return Err(invalid_export_snapshot());
+                    }
+                    if output.sql.is_some()
+                        && row.values.iter().any(|value| {
+                            matches!(
+                                value.value,
+                                Some(crate::proto::common::v1::column_value::Value::BytesValue(_))
+                            )
+                        })
+                    {
+                        return Err(crate::l10n::t("dialogs.export_snapshot_binary").to_owned());
+                    }
+                    let row = ExportRow::from_values(&row.values, columns.len());
+                    if !row.truncated_columns.is_empty() {
+                        return Err(crate::l10n::t("dialogs.export_snapshot_truncated").to_owned());
+                    }
+                    writer.record_row(&row).map_err(|error| error.message())?;
+                    tally.record(&row);
+                }
+                if output
+                    .progress
+                    .send(ExportProgress::Page {
+                        written: tally.written,
+                        truncated_cells: tally.truncated_cells,
+                    })
+                    .is_err()
+                {
+                    return Ok(None);
+                }
+            }
+            Some(table_snapshot_event::Event::Completed(_)) => {
+                if output.cancel.load(Ordering::Relaxed) || tally.reached(output.cancel_after_rows)
+                {
+                    return Ok(None);
+                }
+                return sink
+                    .ok_or_else(invalid_export_snapshot)?
+                    .finish_unless_cancelled(|| output.cancel.load(Ordering::Relaxed))
+                    .map_err(|error| error.message());
+            }
+            None => return Err(invalid_export_snapshot()),
+        }
+    }
+}
+
+fn open_snapshot_sink(
+    output: &TableExportOutput,
+    columns: &[crate::proto::common::v1::ColumnMeta],
+    ddl: Option<String>,
+) -> Result<ExportSink, String> {
+    let titles: Vec<String> = columns.iter().map(|column| column.name.clone()).collect();
+    let mut sink = match output.sql.clone() {
+        Some(mut table) => {
+            table.prelude = ddl;
+            ExportSink::create_sql(&output.target, output.allow_overwrite, table)
+        }
+        None if ddl.is_none() => {
+            ExportSink::create_with_options(&output.target, output.allow_overwrite, output.options)
+        }
+        None => return Err(invalid_export_snapshot()),
+    }
+    .map_err(|error| error.message())?;
+    sink.header(&titles).map_err(|error| error.message())?;
+    Ok(sink)
+}
+
+fn invalid_export_snapshot() -> String {
+    crate::l10n::t("dialogs.export_snapshot_incomplete").to_owned()
+}
+
+async fn wait_export_rpc<T>(
+    cancel: &AtomicBool,
+    response: impl Future<Output = Result<T, tonic::Status>>,
+) -> Result<Option<T>, String> {
+    tokio::select! {
+        biased;
+        () = async {
+            while !cancel.load(Ordering::Relaxed) {
+                tokio::time::sleep(CANCEL_POLL_INTERVAL).await;
+            }
+        } => Ok(None),
+        result = tokio::time::timeout(Duration::from_secs(60), response) => {
+            let result = result.map_err(|_| crate::l10n::t("dialogs.export_snapshot_timeout").to_owned())?;
+            result.map(Some).map_err(|status| {
+                match crate::backend::table::failure_from_status(&status) {
+                    TableFailure::NoPrimaryKey { .. } => crate::l10n::t("dialogs.export_snapshot_no_key").to_owned(),
+                    failure => failure.message(),
+                }
+            })
+        }
     }
 }
 
@@ -4991,6 +5155,60 @@ mod tests {
     }
 
     // ---- 整表导出：取消登记（纯逻辑） ----
+
+    #[tokio::test]
+    async fn snapshot_eof_cleans_temporary_file_without_replacing_original() {
+        use crate::proto::{
+            common::v1::{ColumnMeta, ColumnValue, Row, ValueKind, column_value::Value},
+            services::v1::{TableSnapshotEvent, TableSnapshotPage},
+        };
+        let directory = tempfile::tempdir().unwrap();
+        let target = directory.path().join("existing.csv");
+        std::fs::write(&target, b"original export").unwrap();
+        let (progress, events) = std::sync::mpsc::channel();
+        let output = TableExportOutput {
+            target: target.clone(),
+            options: FormatOptions::default(),
+            sql: None,
+            with_ddl: false,
+            allow_overwrite: true,
+            cancel: Arc::new(AtomicBool::new(false)),
+            progress,
+            cancel_after_rows: None,
+        };
+        let mut page = Some(TableSnapshotEvent {
+            event: Some(table_snapshot_event::Event::Page(TableSnapshotPage {
+                columns: vec![ColumnMeta {
+                    name: "id".into(),
+                    ..ColumnMeta::default()
+                }],
+                rows: vec![Row {
+                    values: vec![ColumnValue {
+                        kind: ValueKind::Int64 as i32,
+                        value: Some(Value::Int64Value(1)),
+                        ..ColumnValue::default()
+                    }],
+                }],
+                ddl: None,
+            })),
+        });
+        let mut tally = ExportTally::default();
+        let result = write_snapshot_events(&output, &mut tally, async || {
+            if page.is_none() {
+                assert!(matches!(
+                    events.try_recv(),
+                    Ok(ExportProgress::Page { written: 1, .. })
+                ));
+                assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 2);
+                assert_eq!(std::fs::read(&target).unwrap(), b"original export");
+            }
+            Ok(page.take())
+        })
+        .await;
+        assert_eq!(result.unwrap_err(), invalid_export_snapshot());
+        assert_eq!(std::fs::read(&target).unwrap(), b"original export");
+        assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 1);
+    }
 
     #[test]
     fn export_runs_registers_and_removes_by_id() {

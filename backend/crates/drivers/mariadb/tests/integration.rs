@@ -23,6 +23,9 @@ use sqarvo_driver_api::{
 };
 use sqarvo_driver_mariadb::{MariaDbDriver, error};
 
+#[path = "support/atomic_table_data.rs"]
+mod atomic_table_data;
+
 #[tokio::test]
 async fn test_connection_reports_version() {
     let Some((params, secret)) = connection_params() else {

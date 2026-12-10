@@ -16,11 +16,13 @@
 
 mod access_cmd;
 
+use std::io::{Write as _, stdout};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 use access_cmd::AccessAction;
 use clap::{Parser, Subcommand};
+use sqarvo_common::managed_mcp::CLEAN;
 use sqarvo_mcp::credentials_cmd::{self, CredentialsAction};
 
 /// 日志过滤环境变量；缺省 `warn,sqarvo_mcp=info`。
@@ -116,13 +118,14 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    let managed_http = matches!(&cli.command, Some(Command::Serve { managed: true, .. }));
     let result = runtime.block_on(async {
         match cli.command {
             None => sqarvo_mcp::server::run_stdio(cli.config.as_deref()).await,
             Some(Command::Serve { port, managed, .. }) => {
                 let result = sqarvo_mcp::http::run(cli.config.as_deref(), port, managed).await;
                 if managed && let Err(error) = &result {
-                    println!("error {}", error.code());
+                    let _ = writeln!(stdout().lock(), "error {}", error.code());
                 }
                 result
             }
@@ -149,7 +152,12 @@ fn main() -> ExitCode {
     runtime.shutdown_timeout(SHUTDOWN_TIMEOUT);
 
     match result {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(()) => {
+            if managed_http {
+                let _ = writeln!(stdout().lock(), "{CLEAN}");
+            }
+            ExitCode::SUCCESS
+        }
         Err(error) => {
             // 只写 stderr：stdout 归协议所有。错误码是稳定的（`mcp.*` / `config.invalid`…），
             // 文案由各模块保证不含凭据。

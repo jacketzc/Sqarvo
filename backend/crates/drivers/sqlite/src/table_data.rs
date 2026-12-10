@@ -455,7 +455,7 @@ struct SortTerm {
 fn resolve_browse_sort(columns: &[ColumnMeta], sort: &[SortKey]) -> Result<Vec<SortTerm>> {
     let mut terms = Vec::with_capacity(sort.len());
     for key in sort {
-        let requested = key.column.trim();
+        let requested = key.column.as_str();
         if requested.is_empty() {
             return Err(invalid_browse("The sort column name must not be empty"));
         }
@@ -550,7 +550,7 @@ fn filter_column<'a>(
     columns: &'a [ColumnMeta],
     condition: &FilterCondition,
 ) -> Result<&'a ColumnMeta> {
-    let requested = condition.column.trim();
+    let requested = condition.column.as_str();
     if requested.is_empty() {
         return Err(invalid_browse("The filter column name must not be empty"));
     }
@@ -1292,7 +1292,7 @@ fn resolve_column<'a>(columns: &'a [ColumnMeta], requested: &str) -> Option<&'a 
 fn resolve_column_meta<'a>(columns: &'a [ColumnMeta], requested: &str) -> Option<&'a ColumnMeta> {
     columns
         .iter()
-        .find(|column| column.name.eq_ignore_ascii_case(requested.trim()))
+        .find(|column| column.name.eq_ignore_ascii_case(requested))
 }
 
 /// 强类型值 → SQLite 绑定参数。
@@ -1717,7 +1717,7 @@ fn compile_row(
     let mut given: Vec<(&str, &Value)> = Vec::with_capacity(row.values.len());
 
     for change in &row.values {
-        let requested = change.column.trim();
+        let requested = change.column.as_str();
         let Some(column) = resolve_column_meta(columns, requested) else {
             if generated
                 .iter()

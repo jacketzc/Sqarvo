@@ -73,6 +73,31 @@ fn type_name_of<'a>(message: &'a DescriptorProto, name: &str) -> &'a str {
 }
 
 #[test]
+fn table_snapshot_message_field_numbers_are_frozen() {
+    let table_data = messages("services/v1/table_data.proto");
+
+    assert_fields(
+        &table_data["ReadTableSnapshotRequest"],
+        &[
+            (1, "object"),
+            (2, "page_size"),
+            (3, "sort"),
+            (4, "filter"),
+            (5, "include_ddl"),
+            (6, "snapshot_id"),
+        ],
+    );
+    assert_fields(
+        &table_data["CancelTableSnapshotRequest"],
+        &[(1, "snapshot_id")],
+    );
+    assert_fields(
+        &table_data["TableSnapshotEvent"],
+        &[(1, "page"), (2, "completed")],
+    );
+}
+
+#[test]
 fn table_data_message_field_numbers_are_frozen() {
     let table_data = messages("services/v1/table_data.proto");
 
@@ -466,8 +491,20 @@ fn table_data_service_methods_are_frozen() {
                 ".sqarvo.services.v1.InsertRowsRequest",
                 ".sqarvo.services.v1.InsertRowsResponse"
             ),
+            (
+                "ReadTableSnapshot",
+                ".sqarvo.services.v1.ReadTableSnapshotRequest",
+                ".sqarvo.services.v1.TableSnapshotEvent"
+            ),
+            (
+                "CancelTableSnapshot",
+                ".sqarvo.services.v1.CancelTableSnapshotRequest",
+                ".sqarvo.common.v1.Empty"
+            ),
         ]
     );
+    assert!(service.method[4].server_streaming());
+    assert!(!service.method[5].server_streaming());
 }
 
 #[test]

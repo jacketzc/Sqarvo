@@ -63,11 +63,7 @@ impl MariaDbConfig {
         if username.is_empty() {
             return Err(config_error("MariaDB username cannot be empty"));
         }
-        let database = params
-            .database
-            .as_deref()
-            .map(str::trim)
-            .filter(|name| !name.is_empty());
+        let database = params.database.as_deref().filter(|name| !name.is_empty());
 
         let mut ssl_ca = None;
         let mut ssl_cert = None;

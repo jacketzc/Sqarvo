@@ -892,6 +892,29 @@ impl ConnectionRegistry {
         }
     }
 
+    /// Clear the binding only if it still owns the retired native session.
+    pub fn retire_snapshot_session(&self, session_id: &str, reason: &str) {
+        {
+            let mut entries = self.entries.borrow_mut();
+            let Some(entry) = entries
+                .iter_mut()
+                .find(|entry| entry.session_id == session_id)
+            else {
+                return;
+            };
+            entry.hub = None;
+            entry.session_id.clear();
+            entry.connection_id.clear();
+            // An already-requested Close must finish before this key can reopen.
+            if entry.state != ConnectionState::Disconnecting {
+                entry.state = ConnectionState::Disconnected;
+            }
+            entry.detail = reason.to_owned();
+        }
+        eprintln!("[browse] 整表导出结束后，浏览会话 {session_id} 已断开");
+        self.notify();
+    }
+
     /// 建立一条连接的浏览会话（已连接/连接中时忽略：幂等）。
     pub fn open(self: &Rc<Self>, key: &str) {
         let (params, name) = {

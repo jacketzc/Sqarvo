@@ -29,6 +29,10 @@ use sqarvo_driver_api::metadata::{
     DescribedColumn, IndexDetail, MetadataRead, NativeTableDdl, TableConstraints, TableStatistics,
 };
 
+#[path = "table_snapshot.rs"]
+mod table_snapshot;
+pub use table_snapshot::TableSnapshotPage;
+
 /// 会话当前事务的快照。
 ///
 /// 供 `ConnectionService.ListSessions` 展示事务徽标（ADR 0017）：前端需要看到
@@ -79,12 +83,21 @@ pub struct SessionSummary {
 
 /// 会话生命周期里的清理计数（进程内）。
 ///
-/// 只增不减。`cleanup_failures` 非零意味着有事务**没有**被强制回滚成功，
-/// 必须结合 `tracing` 的 error 日志排查，不能当作已清理。
+/// 只增不减。`cleanup_failures` 非零表示有回滚或会话关闭未获确认。
 #[derive(Debug, Default)]
 struct CleanupCounters {
     forced_rollbacks: AtomicU64,
     cleanup_failures: AtomicU64,
+}
+
+struct UnconfirmedClose<'a>(Option<&'a AtomicU64>);
+
+impl Drop for UnconfirmedClose<'_> {
+    fn drop(&mut self) {
+        if let Some(failures) = self.0 {
+            failures.fetch_add(1, Ordering::Relaxed);
+        }
+    }
 }
 
 struct Session {
@@ -95,6 +108,9 @@ struct Session {
     /// 会话级执行锁：同一会话只允许一条在途语句（ADR 0008）。
     execution: Arc<Mutex<()>>,
     query_edit: Arc<StdMutex<Option<QueryEdit>>>,
+    // Hide the closing session from ordinary lookups while keeping it available to Disconnect.
+    disconnecting: AtomicBool,
+    disconnect_result: Mutex<Option<SessionSummary>>,
     /// 会话内唯一打开的事务（ADR 0017 §3）。
     ///
     /// 这里刻意使用标准库互斥锁：临界区只有「读/写一个 `Option`」，
@@ -368,7 +384,7 @@ impl SessionHandle {
         explain: bool,
     ) -> Result<ExecutionStart> {
         let _guard = self.execution.lock().await;
-        if let Some(catalog) = catalog.map(str::trim).filter(|name| !name.is_empty()) {
+        if let Some(catalog) = catalog.filter(|name| !name.is_empty()) {
             self.session.use_catalog(catalog).await?;
         }
         self.edit_slot().take();
@@ -482,6 +498,36 @@ impl SessionHandle {
             self.observe_transaction_error(error);
         }
         result
+    }
+
+    /// Enqueue a write on a disposable session with an active writable transaction.
+    /// The caller must settle the command before reusing the session or close the session.
+    pub fn dispatch_parameterized(
+        &self,
+        transaction: &TransactionId,
+        request: ParameterizedExecuteRequest,
+    ) -> Result<impl Future<Output = Result<ExecutionStart>> + Send + '_> {
+        let guard = self.try_lock_dispatch()?;
+        self.ensure_writable_transaction(Some(transaction))?;
+        self.edit_slot().take();
+        let reply = self.session.dispatch_parameterized(request)?;
+        Ok(async move {
+            let _guard = guard;
+            let result = reply.await;
+            if let Err(error) = &result {
+                self.observe_transaction_error(error);
+            }
+            result
+        })
+    }
+
+    fn try_lock_dispatch(&self) -> Result<ExecutionGuard<'_, ()>> {
+        self.execution.try_lock().map_err(|_| {
+            Error::resource_exhausted(
+                ErrorCode::QUERY_LIMIT_REACHED,
+                "The isolated session is already executing a command",
+            )
+        })
     }
 
     /// 会话的库上下文（ADR 0030）：与语句共用会话执行锁，不与在途查询交错。
@@ -947,36 +993,57 @@ impl SessionHandle {
         // 执行锁：提交不能与在途语句并发，否则会提交到一半的语句。
         let _guard = self.execution.lock().await;
 
-        let Some(mut open) = self.take_transaction(transaction_id) else {
-            tracing::debug!(
-                transaction = %transaction_id,
-                "The transaction does not exist or has ended. Returning success for idempotent commit"
-            );
-            return Ok(());
-        };
-
-        // 状态机先行拦截：失败态不得再向驱动发一次可能变成隐式提交的 COMMIT。
-        if let Err(error) = open.ensure_committable() {
-            self.restore(open);
-            return Err(error);
+        {
+            // Keep the transaction registered during validation and native commit.
+            // A concurrent rollback routes here and waits for the execution lock.
+            let slot = lock_transactions(&self.transaction);
+            let Some(open) = slot.as_ref().filter(|open| open.id() == *transaction_id) else {
+                tracing::debug!(
+                    transaction = %transaction_id,
+                    "The transaction does not exist or has ended. Returning success for idempotent commit"
+                );
+                return Ok(());
+            };
+            open.ensure_committable()?;
         }
 
         match self.session.commit_transaction(transaction_id).await {
             Ok(()) => {
-                // 执行锁在手，状态机在 Active 下必然接受；登记已移除，不再恢复。
-                let _ = open.commit();
+                // 原生提交确认后才移除登记。重试会走已结束事务的幂等路径。
+                if let Some(open) = self.take_transaction(transaction_id) {
+                    let _ = open.commit();
+                }
                 tracing::debug!(transaction = %transaction_id, "Transaction committed");
                 Ok(())
             }
             Err(error) => {
                 // 驱动没能提交：事务可能仍在（可重试），也可能已被数据库中止。
-                if is_transaction_aborted(&error) {
-                    open.mark_failed();
-                }
-                self.restore(open);
+                self.observe_transaction_error(&error);
                 Err(error)
             }
         }
+    }
+
+    /// Enqueue commit on a disposable writable session and return its acknowledgement.
+    /// If the acknowledgement is lost, close the session without replaying the commit.
+    pub fn dispatch_commit(
+        &self,
+        transaction: TransactionId,
+    ) -> Result<impl Future<Output = Result<()>> + Send + '_> {
+        let guard = self.try_lock_dispatch()?;
+        self.ensure_writable_transaction(Some(&transaction))?;
+        let reply = self.session.dispatch_commit(transaction)?;
+        Ok(async move {
+            let _guard = guard;
+            let result = reply.await;
+            match &result {
+                Ok(()) => {
+                    let _ = self.take_transaction(&transaction);
+                }
+                Err(error) => self.observe_transaction_error(error),
+            }
+            result
+        })
     }
 
     /// 回滚事务。
@@ -1007,13 +1074,18 @@ impl SessionHandle {
     ) -> Result<()> {
         let _guard = self.execution.lock().await;
 
-        let Some(mut open) = self.take_transaction(transaction_id) else {
+        // Keep the registration visible while awaiting the database. A concurrent
+        // RPC must find this session and wait for its execution lock.
+        if self
+            .transaction_status()
+            .is_none_or(|open| open.transaction_id != *transaction_id)
+        {
             tracing::debug!(
                 transaction = %transaction_id,
                 "The transaction does not exist or has ended. Returning success for idempotent rollback"
             );
             return Ok(());
-        };
+        }
 
         let result = if isolated {
             self.session
@@ -1024,14 +1096,17 @@ impl SessionHandle {
         };
         match result {
             Ok(()) => {
-                let _ = open.rollback();
+                if let Some(open) = self.take_transaction(transaction_id) {
+                    let _ = open.rollback();
+                }
                 tracing::debug!(transaction = %transaction_id, "Transaction rolled back");
                 Ok(())
             }
             Err(error) => {
                 // 回滚失败时事务状态未知：按失败态保留登记，绝不当成已清理。
-                open.mark_failed();
-                self.restore(open);
+                if let Some(open) = lock_transactions(&self.transaction).as_mut() {
+                    open.mark_failed();
+                }
                 Err(error)
             }
         }
@@ -1244,22 +1319,6 @@ impl SessionHandle {
         }
     }
 
-    /// 把事务登记写回槽位。
-    ///
-    /// 正常路径上槽位已被 [`SessionHandle::take_transaction`] 清空，且执行锁在持有中，
-    /// 因此「槽位非空」意味着出现了不该发生的并发写入：此时不覆盖，只记录告警。
-    fn restore(&self, transaction: Transaction) {
-        let mut slot = lock_transactions(&self.transaction);
-        if slot.is_some() {
-            tracing::warn!(
-                transaction = %transaction.id(),
-                "The transaction registry slot is occupied. Skipping restoration of the previous registration"
-            );
-            return;
-        }
-        *slot = Some(transaction);
-    }
-
     /// 驱动报告事务已被数据库中止时，把登记切到失败态。
     fn observe_transaction_error(&self, error: &Error) {
         if !is_transaction_aborted(error) {
@@ -1301,6 +1360,7 @@ pub struct SessionManager {
     credentials: Arc<dyn CredentialStore>,
     sessions: RwLock<HashMap<ConnectionId, Arc<Session>>>,
     cleanup: Arc<CleanupCounters>,
+    closing: RwLock<()>,
     schema_slots: Arc<Semaphore>,
 }
 
@@ -1330,6 +1390,7 @@ impl SessionManager {
             credentials,
             sessions: RwLock::new(HashMap::new()),
             cleanup: Arc::new(CleanupCounters::default()),
+            closing: RwLock::new(()),
             schema_slots: Arc::new(Semaphore::new(8)),
         }
     }
@@ -1471,28 +1532,41 @@ impl SessionManager {
             schema: None,
             execution: Arc::new(Mutex::new(())),
             query_edit: Arc::new(StdMutex::new(None)),
+            disconnecting: AtomicBool::new(false),
+            disconnect_result: Mutex::new(None),
             transaction: Arc::new(StdMutex::new(None)),
         })
     }
 
     /// 断开并释放会话，返回被关闭会话的摘要。
     ///
-    /// 先移除再清理：即使驱动关闭失败，本地也不会留下半死会话。
+    /// 清理期间禁止获取此会话，重复断连请求等待同一次驱动关闭。
+    /// 只有在确认驱动关闭后才移除登记，关闭未确认时可由后续请求或退出清理接续。
     /// 清理路径**强制回滚**会话里打开的事务（ADR 0017 §3：断连由后端兜底，
     /// 不依赖前端发送 `Rollback`），失败的清理会留下 error 日志与计数。
     pub async fn disconnect(&self, connection_id: &ConnectionId) -> Result<SessionSummary> {
-        let session = self.sessions.write().await.remove(connection_id);
+        let _closing = self.closing.read().await;
+        let session = self.sessions.read().await.get(connection_id).cloned();
         let Some(session) = session else {
             return Err(Error::not_found(
                 ErrorCode::SESSION_NOT_FOUND,
                 format!("Connection {connection_id} does not exist or is disconnected"),
             ));
         };
+        let mut completed = session.disconnect_result.lock().await;
+        if let Some(summary) = &*completed {
+            return Ok(summary.clone());
+        }
+        session.disconnecting.store(true, Ordering::Release);
+        let mut unconfirmed = UnconfirmedClose(Some(&self.cleanup.cleanup_failures));
         // 摘要先取：调用方需要知道「断开时关闭了什么事务」。
         let summary = session.snapshot();
         let _structure = lock_structure_close(&session).await;
         release_session(&session, &self.cleanup, "Disconnect").await;
         session.driver.close().await?;
+        unconfirmed.0 = None;
+        self.sessions.write().await.remove(connection_id);
+        *completed = Some(summary.clone());
         Ok(summary)
     }
 
@@ -1515,6 +1589,7 @@ impl SessionManager {
         let sessions = self.sessions.read().await;
         sessions
             .values()
+            .filter(|session| !session.disconnecting.load(Ordering::Acquire))
             .find(|session| session.summary.session_id == *session_id)
             .map(|session| session.handle())
             .ok_or_else(|| {
@@ -1587,6 +1662,7 @@ impl SessionManager {
             let sessions = self.sessions.read().await;
             sessions
                 .values()
+                .filter(|session| !session.disconnecting.load(Ordering::Acquire))
                 .map(|session| session.snapshot())
                 .collect()
         };
@@ -1596,7 +1672,12 @@ impl SessionManager {
 
     /// 活动会话数量。
     pub async fn active_count(&self) -> usize {
-        self.sessions.read().await.len()
+        self.sessions
+            .read()
+            .await
+            .values()
+            .filter(|session| !session.disconnecting.load(Ordering::Acquire))
+            .count()
     }
 
     /// 会话清理时成功强制回滚的事务数（进程内累计）。
@@ -1608,9 +1689,9 @@ impl SessionManager {
         self.cleanup.forced_rollbacks.load(Ordering::Relaxed)
     }
 
-    /// 会话清理时强制回滚失败的次数（进程内累计）。
+    /// 会话清理时未获确认的强制回滚或会话关闭次数（进程内累计）。
     ///
-    /// 非零意味着可能有事务没被回滚成功，必须结合 error 日志排查。
+    /// 非零意味着无法确认进程已完整清理会话。
     #[must_use]
     pub fn cleanup_failure_count(&self) -> u64 {
         self.cleanup.cleanup_failures.load(Ordering::Relaxed)
@@ -1622,6 +1703,8 @@ impl SessionManager {
     /// 不会串行拖住其余会话的退出。驱动调用本身是异步的，清理路径不占用
     /// Tokio worker 做阻塞 I/O。
     pub async fn close_all(&self) {
+        // Wait for in-progress Disconnect requests before taking over pending cleanup.
+        let _closing = self.closing.write().await;
         let sessions: Vec<Arc<Session>> = {
             let mut guard = self.sessions.write().await;
             guard.drain().map(|(_, session)| session).collect()
@@ -1633,12 +1716,16 @@ impl SessionManager {
                 let _structure = lock_structure_close(&session).await;
                 release_session(&session, &cleanup, "Backend exiting").await;
                 if let Err(error) = session.driver.close().await {
+                    cleanup.cleanup_failures.fetch_add(1, Ordering::Relaxed);
                     tracing::warn!(session = %session.summary.session_id, %error, "Failed to close the session");
                 }
             }));
         }
         for task in tasks {
             if let Err(join_error) = task.await {
+                self.cleanup
+                    .cleanup_failures
+                    .fetch_add(1, Ordering::Relaxed);
                 // 清理任务 panic 不能吞掉：这会留下未回滚的事务。
                 tracing::error!(%join_error, "The session cleanup task ended unexpectedly");
             }
@@ -1652,6 +1739,7 @@ impl SessionManager {
         let sessions = self.sessions.read().await;
         sessions
             .values()
+            .filter(|session| !session.disconnecting.load(Ordering::Acquire))
             .find(|session| session.holds_transaction(transaction_id))
             .map(|session| session.handle())
     }
@@ -2263,6 +2351,7 @@ mod tests {
     #[derive(Default)]
     struct TransactionLedger {
         calls: StdMutex<Vec<String>>,
+        commit_gate: StdMutex<Option<tokio::sync::oneshot::Receiver<()>>>,
         fail_rollback: std::sync::atomic::AtomicBool,
         fail_commit: std::sync::atomic::AtomicBool,
         aborted: std::sync::atomic::AtomicBool,
@@ -2337,6 +2426,10 @@ mod tests {
 
         async fn commit_transaction(&self, transaction_id: &TransactionId) -> Result<()> {
             self.ledger.record(format!("commit {transaction_id}"));
+            let gate = self.ledger.commit_gate.lock().unwrap().take();
+            if let Some(gate) = gate {
+                gate.await.expect("test must release the commit gate");
+            }
             if self.ledger.fail_commit.load(Ordering::SeqCst) {
                 return Err(Error::failed_precondition(
                     ErrorCode::TRANSACTION_FAILED,
@@ -2718,11 +2811,23 @@ mod tests {
             .await
             .unwrap();
 
+        let (release, gate) = tokio::sync::oneshot::channel();
+        *ledger.commit_gate.lock().unwrap() = Some(gate);
         ledger.fail_commit.store(true, Ordering::SeqCst);
-        let error = handle
-            .commit_transaction(&status.transaction_id)
-            .await
-            .expect_err("驱动提交失败必须上报");
+        let id = status.transaction_id;
+        let mut commit = std::pin::pin!(manager.commit_transaction(&id));
+        let mut rollback = std::pin::pin!(manager.rollback_transaction(&id));
+        std::future::poll_fn(|cx| {
+            assert!(commit.as_mut().poll(cx).is_pending());
+            assert!(
+                rollback.as_mut().poll(cx).is_pending(),
+                "rollback must find the transaction and wait for the in-flight commit"
+            );
+            std::task::Poll::Ready(())
+        })
+        .await;
+        release.send(()).unwrap();
+        let error = commit.await.expect_err("驱动提交失败必须上报");
         assert_eq!(error.code(), ErrorCode::TRANSACTION_FAILED);
 
         // 提交失败且驱动明确报失败态：登记保留为 Failed，用户可以回滚。
@@ -2730,11 +2835,35 @@ mod tests {
             handle.transaction().map(|open| open.state),
             Some(TransactionState::Failed)
         );
-        ledger.fail_commit.store(false, Ordering::SeqCst);
-        handle
-            .rollback_transaction(&status.transaction_id)
+        ledger.fail_rollback.store(true, Ordering::SeqCst);
+        rollback
             .await
-            .expect("提交失败后仍可回滚");
+            .expect_err("提交失败后仍须返回真实的回滚错误");
+        assert_eq!(
+            handle.transaction().map(|open| open.state),
+            Some(TransactionState::Failed)
+        );
+
+        ledger.fail_rollback.store(false, Ordering::SeqCst);
+        manager.rollback_transaction(&id).await.unwrap();
+        manager.commit_transaction(&id).await.unwrap();
+        manager.rollback_transaction(&id).await.unwrap();
         assert!(handle.transaction().is_none());
+        assert_eq!(
+            ledger
+                .calls()
+                .iter()
+                .filter(|call| call.starts_with("commit "))
+                .count(),
+            1
+        );
+        assert_eq!(
+            ledger
+                .calls()
+                .iter()
+                .filter(|call| call.starts_with("rollback "))
+                .count(),
+            2
+        );
     }
 }

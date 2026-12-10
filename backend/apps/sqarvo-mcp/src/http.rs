@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::fs::{File, OpenOptions};
+use std::io::{Write as _, stdout};
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -14,6 +15,7 @@ use rmcp::transport::streamable_http_server::{
     StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager,
 };
 use sha2::{Digest, Sha256};
+use sqarvo_common::managed_mcp::{DRAIN_LIMIT, READY};
 use sqarvo_common::{Error, ErrorCode, Result};
 use sqarvo_local_store::file_lock::{LockMode, try_lock};
 use sqarvo_local_store::{AppPaths, CredentialStore, Secret};
@@ -22,7 +24,9 @@ use tokio::io::AsyncReadExt;
 use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 
-use crate::server::{ServerContext, SqarvoMcpServer, wait_for_shutdown_signal};
+use crate::server::{
+    ServerContext, SqarvoMcpServer, unconfirmed_shutdown, wait_for_shutdown_signal,
+};
 
 // The Linux credential adapter separates items by application, profile and reference.
 // Connection management uses the default profile, so it cannot resolve this item.
@@ -315,6 +319,9 @@ struct HttpAuth {
 }
 
 async fn authenticate(State(auth): State<HttpAuth>, mut request: Request, next: Next) -> Response {
+    if auth.shutdown.is_cancelled() {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
     let headers = request.headers_mut();
     let host = headers.get_all(header::HOST).iter().collect::<Vec<_>>();
     let origin = headers.get_all(header::ORIGIN).iter().collect::<Vec<_>>();
@@ -399,6 +406,9 @@ async fn dispatch_authenticated(
     next: Next,
     generation: CredentialGeneration,
 ) -> Response {
+    if auth.shutdown.is_cancelled() {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
     let id = match auth
         .writes
         .attach(&auth.sessions, &mut request, &auth.shutdown, generation)
@@ -435,6 +445,41 @@ fn router(
 
 /// Serve the existing MCP handler over an authenticated IPv4 loopback listener.
 pub async fn run(config_path: Option<&Path>, port: u16, managed: bool) -> Result<()> {
+    let shutdown = CancellationToken::new();
+    let service = run_http(config_path, port, managed, shutdown.clone());
+    tokio::pin!(service);
+    tokio::select! {
+        result = &mut service => result,
+        () = shutdown_requested(managed, &shutdown) => {
+            shutdown.cancel();
+            tokio::time::timeout(DRAIN_LIMIT, service)
+                .await
+                .map_err(|_| unconfirmed_shutdown())?
+        }
+    }
+}
+
+async fn shutdown_requested(managed: bool, shutdown: &CancellationToken) {
+    tokio::select! {
+        () = shutdown.cancelled() => {}
+        () = wait_for_shutdown_signal() => {}
+        () = async {
+            if managed {
+                // The supervisor owns the writing end. EOF also handles its disappearance.
+                let _ = tokio::io::stdin().read_u8().await;
+            } else {
+                std::future::pending::<()>().await;
+            }
+        } => {}
+    }
+}
+
+async fn run_http(
+    config_path: Option<&Path>,
+    port: u16,
+    managed: bool,
+    shutdown: CancellationToken,
+) -> Result<()> {
     let listener = tokio::net::TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, port))
         .await
         .map_err(|error| {
@@ -456,7 +501,6 @@ pub async fn run(config_path: Option<&Path>, port: u16, managed: bool) -> Result
     let context = Arc::new(ServerContext::bootstrap(config_path).await?);
     let _listener_lease = claim_listener(port).await?;
     let server = SqarvoMcpServer::new_http(Arc::clone(&context));
-    let shutdown = CancellationToken::new();
     let authority = format!("127.0.0.1:{port}");
     let origin = format!("http://{authority}");
     let cfg = StreamableHttpServerConfig::default()
@@ -468,7 +512,7 @@ pub async fn run(config_path: Option<&Path>, port: u16, managed: bool) -> Result
     sessions.session_config.init_timeout = Some(Duration::from_secs(10));
     let sessions = Arc::new(sessions);
     let writes = Arc::new(WriteSessions::new(generation));
-    let mut watcher = tokio::spawn(observe_credentials(
+    let watcher = tokio::spawn(observe_credentials(
         Arc::clone(&store),
         Arc::clone(&sessions),
         generation,
@@ -489,46 +533,53 @@ pub async fn run(config_path: Option<&Path>, port: u16, managed: bool) -> Result
             shutdown: shutdown.clone(),
         },
     );
-    if managed {
-        println!("ready");
+    if managed && !shutdown.is_cancelled() {
+        let _ = writeln!(stdout().lock(), "{READY}");
     }
-    let signal = shutdown.clone();
+    serve_and_drain(listener, router, &context, &sessions, &shutdown, watcher).await
+}
+
+async fn serve_and_drain(
+    listener: tokio::net::TcpListener,
+    router: axum::Router,
+    context: &ServerContext,
+    sessions: &LocalSessionManager,
+    shutdown: &CancellationToken,
+    watcher: tokio::task::JoinHandle<()>,
+) -> Result<()> {
     let serving = axum::serve(listener, router)
-        .with_graceful_shutdown(async move {
-            tokio::select! {
-                () = wait_for_shutdown_signal() => {}
-                () = async {
-                    if managed {
-                        let _ = tokio::io::stdin().read_u8().await;
-                    } else {
-                        std::future::pending::<()>().await;
-                    }
-                } => {}
-            }
-            signal.cancel();
-        })
+        .with_graceful_shutdown(shutdown.clone().cancelled_owned())
         .into_future();
     tokio::pin!(serving);
-    let result = tokio::select! {
-        result = &mut serving => result,
-        () = shutdown.cancelled() => {
-            tokio::time::timeout(Duration::from_secs(2), &mut serving)
-                .await
-                .unwrap_or(Ok(()))
-        }
+    let early_exit = tokio::select! {
+        biased;
+        () = shutdown.cancelled() => false,
+        _ = &mut serving => true,
     };
     shutdown.cancel();
-    if tokio::time::timeout(Duration::from_millis(250), &mut watcher)
-        .await
-        .is_err()
-    {
+    // Limit HTTP response draining while the engine continues its own cleanup.
+    let transport = async {
         watcher.abort();
+        let _ = watcher.await;
+        close_sessions(sessions).await;
+        if !early_exit {
+            tokio::time::timeout(Duration::from_secs(2), &mut serving)
+                .await
+                .map_err(|_| unconfirmed_shutdown())?
+                .map_err(|_| unconfirmed_shutdown())?;
+        }
+        Ok::<(), Error>(())
+    };
+    let (transport, engine) = tokio::join!(transport, context.drain());
+    engine?;
+    transport?;
+    if early_exit {
+        return Err(Error::failed_precondition(
+            HTTP_FAILED,
+            "The MCP HTTP server exited unexpectedly",
+        ));
     }
-    close_sessions(&sessions).await;
-    context.shutdown().await;
-    result.map_err(|_| {
-        Error::failed_precondition(HTTP_FAILED, "The MCP HTTP server exited unexpectedly")
-    })
+    Ok(())
 }
 
 #[cfg(test)]

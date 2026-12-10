@@ -31,6 +31,7 @@
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -277,6 +278,7 @@ pub struct AuditWriter {
     current: PathBuf,
     policy: RotationPolicy,
     gate: Arc<Mutex<()>>,
+    write_unconfirmed: Arc<AtomicBool>,
 }
 
 impl AuditWriter {
@@ -293,6 +295,7 @@ impl AuditWriter {
             dir,
             policy,
             gate: Arc::new(Mutex::new(())),
+            write_unconfirmed: Arc::new(AtomicBool::new(false)),
         })
     }
 
@@ -320,17 +323,47 @@ impl AuditWriter {
     /// 由调用方决定是继续工具调用还是在结果里标注（#209 的工具实现按「审计失败
     /// 要可见」处理）。
     pub async fn write(&self, record: &AuditRecord) -> Result<()> {
+        let phase = record.write.as_ref().map(|write| write.transaction_state);
+        let terminal = matches!(
+            phase,
+            Some(
+                WritePhase::NotStarted
+                    | WritePhase::RolledBack
+                    | WritePhase::Committed
+                    | WritePhase::CommitUnknown
+                    | WritePhase::RollbackUnconfirmed
+            )
+        );
+        if matches!(
+            phase,
+            Some(WritePhase::CommitUnknown | WritePhase::RollbackUnconfirmed)
+        ) {
+            self.write_unconfirmed.store(true, Ordering::Release);
+        }
         let writer = self.clone();
         let record = record.clone();
-        tokio::task::spawn_blocking(move || writer.append_line(&record))
-            .await
-            .map_err(|error| {
-                Error::new(
-                    ErrorCode::MCP_INTERNAL,
-                    ErrorCategory::Internal,
-                    format!("The audit write task ended unexpectedly: {error}"),
-                )
-            })?
+        let result = tokio::task::spawn_blocking(move || {
+            let result = writer.append_line(&record);
+            if terminal && result.is_err() {
+                writer.write_unconfirmed.store(true, Ordering::Release);
+            }
+            result
+        })
+        .await;
+        if terminal && result.is_err() {
+            self.write_unconfirmed.store(true, Ordering::Release);
+        }
+        result.map_err(|error| {
+            Error::new(
+                ErrorCode::MCP_INTERNAL,
+                ErrorCategory::Internal,
+                format!("The audit write task ended unexpectedly: {error}"),
+            )
+        })?
+    }
+
+    pub(crate) fn one_shot_writes_confirmed(&self) -> bool {
+        !self.write_unconfirmed.load(Ordering::Acquire)
     }
 
     fn append_line(&self, record: &AuditRecord) -> Result<()> {

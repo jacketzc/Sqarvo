@@ -202,6 +202,7 @@ pub enum RunState {
     /// 达到客户端结果集上限（`result.limit_reached`）：已加载行保留，可继续新查询。
     Limited,
     Cancelling,
+    ExecuteUnconfirmed,
     CancelUnconfirmed,
     /// 用户取消。
     Cancelled,
@@ -224,6 +225,7 @@ impl RunState {
             Self::Error => "error",
             Self::Limited => "limited",
             Self::Cancelling => "cancelling",
+            Self::ExecuteUnconfirmed => "execute_unconfirmed",
             Self::CancelUnconfirmed => "cancel_unconfirmed",
             Self::Cancelled => "cancelled",
             Self::Disconnected => "disconnected",
@@ -2180,6 +2182,9 @@ impl ResultsView {
                 &[("rows", rows.clone())],
             ),
             RunState::Cancelling => l10n::t("tabs.query_state_cancelling").to_owned(),
+            RunState::ExecuteUnconfirmed => {
+                l10n::t("tabs.query_state_execute_unconfirmed").to_owned()
+            }
             RunState::CancelUnconfirmed => {
                 l10n::t("tabs.query_state_cancel_unconfirmed").to_owned()
             }
@@ -2202,6 +2207,7 @@ impl ResultsView {
                 | RunState::Error
                 | RunState::Limited
                 | RunState::Cancelling
+                | RunState::ExecuteUnconfirmed
                 | RunState::CancelUnconfirmed
                 | RunState::Cancelled
                 | RunState::Disconnected
@@ -2218,7 +2224,10 @@ impl ResultsView {
         match state {
             RunState::Error => self.status.add_css_class("error"),
             RunState::Limited => self.status.add_css_class("warning"),
-            RunState::CancelUnconfirmed | RunState::Cancelled | RunState::Disconnected => {
+            RunState::ExecuteUnconfirmed
+            | RunState::CancelUnconfirmed
+            | RunState::Cancelled
+            | RunState::Disconnected => {
                 self.status.add_css_class("warning");
             }
             RunState::Complete | RunState::NoResultSet => self.status.add_css_class("success"),
@@ -2271,6 +2280,10 @@ impl ResultsView {
                         .to_owned(),
                 ),
                 RunState::Cancelling => (l10n::t("tabs.query_state_cancelling"), String::new()),
+                RunState::ExecuteUnconfirmed => (
+                    l10n::t("tabs.query_state_execute_unconfirmed"),
+                    String::new(),
+                ),
                 RunState::CancelUnconfirmed => (
                     l10n::t("tabs.query_state_cancel_unconfirmed"),
                     String::new(),

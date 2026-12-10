@@ -252,7 +252,8 @@ impl SessionDatabaseContext {
     /// 第三种状态，否则界面会在「未指定」与「空串库」之间分不清。
     #[must_use]
     pub fn from_proto(response: crate::proto::services::v1::GetSessionContextResponse) -> Self {
-        let default_catalog = trimmed(&response.default_catalog);
+        let default_catalog =
+            (!response.default_catalog.is_empty()).then_some(response.default_catalog);
         Self {
             session_id: response.session_id,
             driver_id: response.driver_id,
@@ -272,24 +273,9 @@ impl SessionDatabaseContext {
     }
 }
 
-/// 去掉首尾空白；全空白视作「没有值」。
+/// 构造一次 `Execute` 请求。选择器提供数据库返回的原始标识符。
 ///
-/// `ExecuteQueryRequest.catalog` 与 `SetSessionContextRequest.catalog` 的契约都是
-/// 「空串 = 不改变会话当前库」，只含空白的串必须在客户端就归零，不能发给服务端。
-#[must_use]
-pub fn trimmed(value: &str) -> Option<String> {
-    let value = value.trim();
-    if value.is_empty() {
-        None
-    } else {
-        Some(value.to_owned())
-    }
-}
-
-/// 构造一次 `Execute` 请求（纯函数，便于单测「catalog 空 / 非空」的两种语义）。
-///
-/// `catalog` 是**用户意图**：`None` / 全空白 → 请求里空串（不改变会话当前库，完全等于
-/// 既有行为）；非空 → 执行前把会话切到该库（ADR 0030 §1）。
+/// `None` / 空串表示保持当前库。其他名称原样交给服务端切换（ADR 0030 §1）。
 #[must_use]
 pub fn execute_request(
     session_id: &str,
@@ -305,11 +291,11 @@ pub fn execute_request(
         auto_commit: true,
         // 0 = 由服务端默认策略决定，不在客户端凭空加期限。
         timeout_millis: 0,
-        catalog: catalog.and_then(trimmed).unwrap_or_default(),
+        catalog: catalog.unwrap_or_default().to_owned(),
     }
 }
 
-/// 构造一次 `SetSessionContext` 请求（纯函数；`catalog` 同样 trim）。
+/// 构造一次 `SetSessionContext` 请求，保留选择器给出的原始库名。
 #[must_use]
 pub fn set_session_context_request(
     session_id: &str,
@@ -317,7 +303,7 @@ pub fn set_session_context_request(
 ) -> crate::proto::services::v1::SetSessionContextRequest {
     crate::proto::services::v1::SetSessionContextRequest {
         session_id: session_id.to_owned(),
-        catalog: trimmed(catalog).unwrap_or_default(),
+        catalog: catalog.to_owned(),
     }
 }
 
@@ -362,6 +348,8 @@ pub enum QueryFailure {
     Unsupported { message: String },
     /// 超时（客户端或 `DEADLINE_EXCEEDED`）。
     Timeout { message: String },
+    /// Execute ended without a confirmed database outcome.
+    ExecuteUnconfirmed { code: String, message: String },
     /// 客户端结果集上限（`result.limit_reached`）：**不是服务端错误**。
     ///
     /// 与 `LimitReached`（服务端 `query.limit_reached`，并发查询过多）严格区分：
@@ -386,6 +374,7 @@ impl QueryFailure {
             Self::LimitReached { .. } => "并发查询已达上限",
             Self::Unsupported { .. } => "驱动不支持该操作",
             Self::Timeout { .. } => "查询超时",
+            Self::ExecuteUnconfirmed { .. } => l10n::t("tabs.query_state_execute_unconfirmed"),
             Self::ResultLimit { .. } => "结果集达到客户端上限",
             Self::SessionLost { .. } => "数据库会话已失效",
             Self::Unavailable { .. } => "本地后端不可用",
@@ -403,6 +392,7 @@ impl QueryFailure {
             | Self::LimitReached { message }
             | Self::Unsupported { message }
             | Self::Timeout { message }
+            | Self::ExecuteUnconfirmed { message, .. }
             | Self::SessionLost { message }
             | Self::Unavailable { message }
             | Self::Other { message, .. } => message.clone(),
@@ -420,6 +410,7 @@ impl QueryFailure {
             Self::LimitReached { .. } => "query.limit_reached",
             Self::Unsupported { .. } => "capability.unsupported",
             Self::Timeout { .. } => "query.timeout",
+            Self::ExecuteUnconfirmed { code, .. } => code,
             Self::ResultLimit { .. } => "result.limit_reached",
             Self::SessionLost { .. } => "session.not_found",
             Self::Unavailable { .. } => "backend.unavailable",
@@ -497,6 +488,33 @@ pub fn failure_from_status(status: &tonic::Status) -> QueryFailure {
             code: status.code().to_string(),
             message,
         },
+    }
+}
+
+/// Preserve confirmed server rejections and classify missing downstream replies
+/// after dispatch. A bare gRPC cancellation can also come from the transport.
+pub fn failure_from_execute_status(status: &tonic::Status) -> QueryFailure {
+    let tagged = status
+        .metadata()
+        .get(crate::backend::connection::ERROR_CODE_METADATA_KEY)
+        .and_then(|value| value.to_str().ok());
+    let code = match tagged {
+        Some(code) if super::error::is_uncertain_database_reply(code) => code.to_owned(),
+        None if matches!(
+            status.code(),
+            tonic::Code::Cancelled
+                | tonic::Code::Unknown
+                | tonic::Code::Internal
+                | tonic::Code::DataLoss
+        ) =>
+        {
+            status.code().to_string()
+        }
+        _ => return failure_from_status(status),
+    };
+    QueryFailure::ExecuteUnconfirmed {
+        code,
+        message: sanitize(status.message()),
     }
 }
 
@@ -2009,15 +2027,13 @@ mod tests {
         // 不再有代码内常量。
         // 日志用更明确的「无默认库」，不冒充配置值。
         assert_eq!(empty.log_note(), "无默认库");
-        // 空白串同样是「没有库」：服务端不该收到一个只有空格的库名。
-        assert_eq!(context("   ", CatalogKind::Database).default_catalog, None);
     }
 
     #[test]
     fn context_keeps_server_catalog_verbatim_and_labels_schema_layer() {
-        let named = context("shop", CatalogKind::Database);
-        assert_eq!(named.default_catalog.as_deref(), Some("shop"));
-        assert_eq!(named.log_note(), "shop");
+        let named = context(" shop", CatalogKind::Database);
+        assert_eq!(named.default_catalog.as_deref(), Some(" shop"));
+        assert_eq!(named.log_note(), " shop");
         assert_eq!(named.catalog_kind.label(), "库");
         // 同样的层名由 catalog_kind 决定，不按驱动名硬编码。
         assert_eq!(
@@ -2032,22 +2048,21 @@ mod tests {
 
     #[test]
     fn execute_request_carries_catalog_only_when_user_chose_one() {
-        // 空 / 只有空白 = 不改变会话当前库（旧行为，ADR 0030 §1）。
+        // 空串 = 不改变会话当前库（ADR 0030 §1）。
         assert_eq!(execute_request("sess-1", "SELECT 1", 500, None).catalog, "");
         assert_eq!(
             execute_request("sess-1", "SELECT 1", 500, Some("  ")).catalog,
-            ""
+            "  "
         );
-        // 非空 = 执行前切库，且首尾空白被去掉（不在库里留空格）。
-        let request = execute_request("sess-1", "SELECT 1", 500, Some(" shop "));
-        assert_eq!(request.catalog, "shop");
+        let request = execute_request("sess-1", "SELECT 1", 500, Some(" shop"));
+        assert_eq!(request.catalog, " shop");
         assert_eq!(request.session_id, "sess-1");
         assert_eq!(request.sql, "SELECT 1");
         assert_eq!(request.max_rows_per_batch, 500);
         assert!(request.auto_commit);
         assert_eq!(
-            set_session_context_request("sess-1", " shop ").catalog,
-            "shop"
+            set_session_context_request("sess-1", " shop").catalog,
+            " shop"
         );
         assert_eq!(set_session_context_request("sess-1", "").catalog, "");
     }
@@ -2102,5 +2117,52 @@ mod tests {
             .statement_position(),
             None
         );
+    }
+
+    #[test]
+    fn execute_transport_cancellation_requires_a_server_outcome() {
+        use crate::backend::connection::ERROR_CODE_METADATA_KEY;
+
+        let mut status = tonic::Status::cancelled("stream ended");
+        assert!(matches!(
+            failure_from_execute_status(&status),
+            QueryFailure::ExecuteUnconfirmed { .. }
+        ));
+
+        status
+            .metadata_mut()
+            .insert(ERROR_CODE_METADATA_KEY, "query.cancelled".parse().unwrap());
+        assert!(matches!(
+            failure_from_execute_status(&status),
+            QueryFailure::Cancelled { .. }
+        ));
+    }
+
+    #[test]
+    fn execute_preserves_native_rejections_and_flags_missing_database_replies() {
+        for (grpc, tag, unconfirmed) in [
+            (tonic::Code::Unavailable, "mariadb.connection_failed", true),
+            (tonic::Code::Unavailable, "mariadb.transaction_lost", true),
+            (tonic::Code::DeadlineExceeded, "mariadb.query_timeout", true),
+            (tonic::Code::DeadlineExceeded, "mariadb.server_error", false),
+            (tonic::Code::Internal, "mariadb.server_error", false),
+            (
+                tonic::Code::PermissionDenied,
+                "mariadb.permission_denied",
+                false,
+            ),
+        ] {
+            let mut status = tonic::Status::new(grpc, "database response");
+            status.metadata_mut().insert(
+                crate::backend::connection::ERROR_CODE_METADATA_KEY,
+                tag.parse().expect("static error code"),
+            );
+            let failure = failure_from_execute_status(&status);
+            assert_eq!(failure.code(), tag);
+            assert_eq!(
+                matches!(failure, QueryFailure::ExecuteUnconfirmed { .. }),
+                unconfirmed
+            );
+        }
     }
 }

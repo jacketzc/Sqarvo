@@ -97,6 +97,8 @@ impl ErrorCode {
     pub const SCHEMA_NOT_IMPLEMENTED: Self = Self("schema.not_implemented");
     /// 请求的驱动未注册。
     pub const DRIVER_NOT_FOUND: Self = Self("driver.not_found");
+    /// A table snapshot retired its exact source session before replying.
+    pub const TABLE_SNAPSHOT_SESSION_RETIRED: Self = Self("table_data.snapshot_session_retired");
     /// 会话不存在或已断开。
     pub const SESSION_NOT_FOUND: Self = Self("session.not_found");
     /// 查询不存在或已结束。

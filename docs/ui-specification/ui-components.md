@@ -164,8 +164,8 @@ kind `container` · status `active` · parent `data_page.toolbar`
 
 - 样式：槽位 `workspace.content`；尺寸 `table_top_height`、`table_top_group_gap`
 - 无障碍：可访问名「操作状态」
-- 同步：Linux done（隔离 test_read_only_connection_explains_blocked_cell_edit_in_toolbar、test_losing_workspace_session_preserves_unconfirmed_input、test_insert_failure_hint_is_in_status_cluster_process_message 核对拒绝原因、恢复详情、原输入及真实 SQLite 零写入。 tests/ui/linux/test_09_data_page_status_cluster.py：最近操作留在状态圆点；tests/ui/linux/test_21_data_page_top_toolbar.py：旧结果与失败提示、状态解锁。 单独新增与混合草稿回滚均在过程消息点名必填列，混合草稿明确本次更改未应用并保留新增与待删除行。tests/ui/linux/results/run.UekT3ERw/report.json）
-- 实现备注：工具栏中间承载加载 spinner、过程消息与适用的后端恢复按钮。状态圆点位于事务组。加载新页时显示正在查询，旧数据保留并注明。失败显示错误及保留上次成功结果的说明。只读原因在状态 tooltip、徽标和被阻止的操作反馈中可查。已完成操作的简报进入状态圆点或过程状态。断开时恢复按钮的 tooltip 和可访问描述提供会话、输入及事务详情。普通读写失败只显示具体原因及原有逐行错误。
+- 同步：Linux done（隔离 test_read_only_connection_explains_blocked_cell_edit_in_toolbar、test_losing_workspace_session_preserves_unconfirmed_input、test_insert_failure_hint_is_in_status_cluster_process_message 核对拒绝原因、恢复详情、原输入及真实 SQLite 零写入。 tests/ui/linux/test_09_data_page_status_cluster.py：最近操作留在状态圆点；tests/ui/linux/test_21_data_page_top_toolbar.py：旧结果与失败提示、状态解锁。 单独新增与混合草稿回滚均在过程消息点名必填列，混合草稿明确本次更改未应用并保留新增与待删除行。tests/ui/linux/results/run.UekT3ERw/report.json Q1 隔离 test_48_dispatch_settlement.py 核对丢成功回执时状态簇显示未确认，断开后的恢复入口保留解释。 隔离 q1_mariadb_dispatch_probe.py 核对原生 COMMIT 成功应答丢失后，带驱动错误码的回执显示写入未确认。 隔离 q1_mariadb_dispatch_probe.py 用 Q1.3 后端丢弃 MariaDB 原生 COMMIT OK，核对 mariadb.transaction_lost 显示写入未确认。）
+- 实现备注：工具栏中间承载加载 spinner、过程消息与适用的后端恢复按钮。状态圆点位于事务组。加载新页时显示正在查询，旧数据保留并注明。失败显示错误及保留上次成功结果的说明。只读原因在状态 tooltip、徽标和被阻止的操作反馈中可查。已完成操作的简报进入状态圆点或过程状态。断开时恢复按钮的 tooltip 和可访问描述提供会话、输入及事务详情。普通读写失败只显示具体原因及原有逐行错误。仅新增一行也要等待写入回执。驱动报告下游连接中断、响应超时或事务丢失时，过程消息提示写入结果无法确认。断开后恢复入口的可访问描述保留该提示。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
@@ -264,13 +264,13 @@ kind `item` · status `active` · parent `data_page.export_menu`
 - 样式：尺寸 `font_ui`、`font_status`、`table_top_button`、`table_tool_button_radius`、`icon_box`
 - 无障碍：可访问名「CSV (.csv)」
 - 图标：`action.export`
-- 同步：Linux done（tests/ui/linux/test_21_data_page_top_toolbar.py::test_hidden_columns_still_export_all_fields：原生写出 CSV，包含全部数据字段。 隔离 GTK native_more_reuses_each_tool_and_its_anchor：v2 内嵌资源解析及实际控件图标引用。）
-- 实现备注：范围对话框问当前页与整张表，默认当前页，整张表必须显式选择。确认标题「导出已加载的 N 行为 CSV？」/「导出整张表为 CSV？」；正文给写出口径（空字段 = SQL NULL、空字符串写成空引号串、二进制写占位 (BLOB n bytes)、Decimal 保留原文、日期时间 ISO 8601）与截断警告。公式注入防护开关**只给 CSV**（文本值以等号 / 加号 / 减号 / at 号 / 制表符 / 回车开头时前置单引号），默认开启。文件对话框标题「导出为CSV」、过滤 *.csv、默认 sqarvo-export.csv；目标已存在时再确认一次，默认不覆盖。当前页导出的数据口径：写页面当前的值，含未提交编辑（对话框里写明）。
+- 同步：Linux done（tests/ui/linux/test_47_whole_table_export.py：整表 CSV 三页回读、无主键与截断拒绝。test_21_data_page_top_toolbar.py::test_hidden_columns_still_export_all_fields：当前页保留全部列和取消清理。 MariaDB 隔离用例 csv-cancel_in_flight：取消锁住的导出，从对象树重开同一标签并独立回读。）
+- 实现备注：范围对话框问当前页与整张表，默认当前页，整张表必须显式选择。确认标题「导出已加载的 N 行为 CSV？」/「导出整张表为 CSV？」；正文给写出口径（空字段 = SQL NULL、空字符串写成空引号串、二进制写占位 (BLOB n bytes)、Decimal 保留原文、日期时间 ISO 8601）与截断警告。公式注入防护开关**只给 CSV**（文本值以等号 / 加号 / 减号 / at 号 / 制表符 / 回车开头时前置单引号），默认开启。文件对话框标题「导出为CSV」、过滤 *.csv、默认 sqarvo-export.csv；目标已存在时再确认一次，默认不覆盖。整表 CSV 按当前排序与筛选读取同一个已提交快照。缺少稳定主键、无法验证排序或筛选的稳定性、无法验证快照或遇到截断值时明确失败。确认框说明在线导出的适用范围。取消和失败保留原目标。当前页导出的数据口径：写页面当前的值，含未提交编辑（对话框里写明）。取消时等待快照释放确认。若原数据页会话已关闭，数据页进入断开状态。从对象树再次打开表可重建该标签的会话。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| click | 有已加载行 | 选范围 → 选文件 → 确认「导出已加载的 N 行为 CSV？」→ 写文件；完成提示写已写行数、截断数与防护开关状态；在文件对话框取消则不写文件、不报错 | `src/export_ui.rs:453、src/export_ui.rs:522、src/export_ui.rs:711` |
-| click | 计划为空或总数为 0（明确知道 0 行） | 提示「没有可导出的行」，不进入文件选择器（转储表例外：空表也允许，只写建表语句） | `src/export_ui.rs:453` |
+| click | 有已加载行 | 选范围 → 选文件 → 确认「导出已加载的 N 行为 CSV？」→ 写文件；完成提示写已写行数、截断数与防护开关状态；在文件对话框取消则不写文件、不报错 | `src/export_ui.rs::choose_range、src/export_ui.rs::confirm、src/export_ui.rs::run_whole_table_export` |
+| click | 当前页计划为空 | 提示「没有可导出的行」，不进入文件选择器（转储表例外：空表也允许，只写建表语句） | `src/export_ui.rs::choose_range` |
 
 ### `data_page.export_menu.insert` INSERT 语句 (.sql)
 
@@ -279,12 +279,12 @@ kind `item` · status `active` · parent `data_page.export_menu`
 - 样式：尺寸 `font_ui`、`font_status`、`table_top_button`、`table_tool_button_radius`、`icon_box`
 - 无障碍：可访问名「INSERT 语句 (.sql)」
 - 图标：`action.export`
-- 同步：Linux done（tests/ui/linux/test_21_data_page_top_toolbar.py::test_export_menu_table_and_empty_table_paths：INSERT 范围选择与取消；cargo test export::tests：SQL 写出口径。 隔离 GTK native_more_reuses_each_tool_and_its_anchor：v2 内嵌资源解析及实际控件图标引用。）
-- 实现备注：范围同样问当前页 / 整张表；确认标题「导出已加载的 N 行为 INSERT 语句？」/「导出整张表为 INSERT 语句？」。写出口径：一行一条 INSERT INTO 目标表 (列清单) VALUES (值清单);（LF 行尾）；NULL 写 NULL、空串写空引号串；数字 / Decimal 原文；日期时间加引号 ISO 8601；BLOB 写 NULL（客户端拿不到原始字节），文件末尾注释写明数量。标识符与字符串按驱动：SQLite 双引号，MariaDB 反引号 + 反斜杠转义。文件对话框标题「导出为INSERT 语句」、过滤 *.sql、默认 sqarvo-insert.sql。目标表名（查询结果导出时才需要推导）：只接受**唯一一个**顶层 FROM（跳过字符串 / 注释 / 括号）并取 `[库.]表` 的最后一段；JOIN 外的第二个 FROM、`FROM (`、没有 FROM 时推断不出，写占位名 `result` 并在文件头加注释「结果集不携带来源表名：目标表写成占位名 result，导入前请替换成真实表名。」。
+- 同步：Linux done（tests/ui/linux/test_47_whole_table_export.py::test_whole_table_export_uses_complete_snapshot[insert-keyed]：按实际原生流程保存并在另一连接重放三页 INSERT。insert-binary 核对二进制拒绝和临时文件清理。 与整表 CSV 共用取消与标签重连路径。用例见 q1_mariadb_export_probe.py::test_mariadb_whole_table_export[csv-cancel_in_flight]。）
+- 实现备注：范围同样问当前页 / 整张表；确认标题「导出已加载的 N 行为 INSERT 语句？」/「导出整张表为 INSERT 语句？」。写出口径：一行一条 INSERT INTO 目标表 (列清单) VALUES (值清单);（LF 行尾）；NULL 写 NULL、空串写空引号串；数字 / Decimal 原文；日期时间加引号 ISO 8601；BLOB 写 NULL（客户端拿不到原始字节），文件末尾注释写明数量。整表 INSERT 按当前排序与筛选读已提交快照，要求稳定主键、可验证的一致性与未截断的值。遇到二进制值时停止发布。确认框说明在线导出的适用范围。标识符与字符串按驱动：SQLite 双引号，MariaDB 反引号 + 反斜杠转义。文件对话框标题「导出为INSERT 语句」、过滤 *.sql、默认 sqarvo-insert.sql。目标表名（查询结果导出时才需要推导）：只接受**唯一一个**顶层 FROM（跳过字符串 / 注释 / 括号）并取 `[库.]表` 的最后一段；JOIN 外的第二个 FROM、`FROM (`、没有 FROM 时推断不出，写占位名 `result` 并在文件头加注释「结果集不携带来源表名：目标表写成占位名 result，导入前请替换成真实表名。」。取消时等待快照释放确认。若原数据页会话已关闭，数据页进入断开状态。从对象树再次打开表可重建该标签的会话。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| click | 有已加载行 | 选范围 → 选文件 → 确认 → 写 SQL 脚本；不做公式注入防护（SQL 不经过表格软件）；截断单元格在文件末尾追加一行注释 | `src/export_ui.rs:453、src/export_ui.rs:711、src/export.rs:348` |
+| click | 有已加载行 | 选范围 → 选文件 → 确认 → 写 SQL 脚本；不做公式注入防护（SQL 不经过表格软件）；当前页有截断单元格时在文件末尾追加注释 | `src/export_ui.rs::choose_range、src/export_ui.rs::confirm、src/export.rs::sql_literal` |
 
 ### `data_page.export_menu.dump` 转储表 (.sql)
 
@@ -293,12 +293,12 @@ kind `item` · status `active` · parent `data_page.export_menu`
 - 样式：尺寸 `font_ui`、`font_status`、`table_top_button`、`table_tool_button_radius`、`icon_box`
 - 无障碍：可访问名「转储表 (.sql)」
 - 图标：`action.export`
-- 同步：Linux done（tests/ui/linux/test_21_data_page_top_toolbar.py::test_export_menu_table_and_empty_table_paths：原生空表转储、确认、写出实际 DDL。 隔离 GTK native_more_reuses_each_tool_and_its_anchor：v2 内嵌资源解析及实际控件图标引用。）
-- 实现备注：**不问范围**（天然整表）：确认标题「转储表 <表名>？」。文件内容：文件头注释（Sqarvo 导出：表名与列数）→ 可选注释 → 建表语句（现场 GetDdl；exact=false 时注明「建表语句由客户端拼装」）→ 每行一条 INSERT；列名与建表语句在同一后台线程、同一会话里读。空表也允许导出，只写建表语句；默认文件名 <表名>.sql，文件对话框标题「导出为SQL 脚本」。同一个动作另有对象树表节点右键菜单入口（登记在 object_tree 区），两条入口共用 export_ui::begin_object_dump。
+- 同步：Linux done（tests/ui/linux/test_47_whole_table_export.py::test_whole_table_export_uses_complete_snapshot[dump-keyed]：在另一连接执行原生定义并重放三页。test_21_data_page_top_toolbar.py::test_export_menu_table_and_empty_table_paths：空表写出实际 DDL。 数据页整表导出共同取消与重连路径见 MariaDB 隔离用例 csv-cancel_in_flight。）
+- 实现备注：**不问范围**（天然整表）：确认标题「转储表 <表名>？」。文件内容：文件头注释（Sqarvo 导出：表名与列数）→ 可选注释 → 建表语句（原生完整定义）→ 每行一条 INSERT。定义、列名及符合当前筛选的行来自同一快照。空表也允许导出，只写建表语句；默认文件名 <表名>.sql，文件对话框标题「导出为SQL 脚本」。无稳定主键、无法验证快照、遇到截断值或二进制值时明确失败。确认框说明在线导出的适用范围。树中表节点右键转储与数据页转储共用后台快照读取和原子发布流程。取消时等待快照释放确认。若原数据页会话已关闭，数据页进入断开状态。从对象树再次打开表可重建该标签的会话。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| click | 已打开表（有浏览会话） | 确认「转储表 <表名>？」→ 选文件 → 进度对话框（已写行数 / 截断单元格数）+「取消」；取消或失败不留半截文件与临时文件 | `src/export_ui.rs:506、src/export_ui.rs:1242、src/export_ui.rs:1471` |
+| click | 已打开表（有浏览会话） | 选文件 → 确认「转储表 <表名>？」→ 进度对话框（已写行数）与「取消」；仅完成后原子发布 | `src/export_ui.rs::begin、src/export_ui.rs::confirm、src/export_ui.rs::run_whole_table_export` |
 
 ### `data_page.badges` 表头上方徽标行
 
@@ -306,12 +306,12 @@ kind `container` · status `active` · parent `data_page`
 
 - 样式：槽位 `workspace.content`；尺寸 `row_height_data`、`gap_sm`；颜色 `sqarvo_brand_soft`、`sqarvo_brand_on_soft`
 - 无障碍：可访问名「表状态徽标」
-- 同步：Linux done（隔离 test_open_view_data_explains_why_rows_are_read_only、test_read_only_and_preview_isolated_by_tab、test_read_only_connection_explains_blocked_cell_edit_in_toolbar 核对视图、无主键及只读连接的独立说明。 §5.1 表头上方徽标行 / §5.6 权限不足；update_badges + show_failure。隔离 test_open_view_data_explains_why_rows_are_read_only 验证真实 SQLite 视图没有无主键徽标。）
+- 同步：Linux done（隔离 q1_mariadb_table_data_probe.py 用真实 MyISAM 表验证能浏览、只读徽标有解释、F2 不打开编辑器且零写入请求。隔离 test_open_view_data_explains_why_rows_are_read_only、test_read_only_and_preview_isolated_by_tab、test_read_only_connection_explains_blocked_cell_edit_in_toolbar 核对视图、无主键及只读连接的独立说明。 §5.1 表头上方徽标行 / §5.6 权限不足；update_badges + show_failure。隔离 test_open_view_data_explains_why_rows_are_read_only 验证真实 SQLite 视图没有无主键徽标。）
 - 实现备注：六类徽标：只读 / 无主键 / 视图（写种类名）/ 无权限 / 未统计 / 驱动不支持排序筛选；每枚带解释性 tooltip 和可访问描述，有任意一枚时整行可见。「无主键」徽标用于无主键表。视图和物化视图使用对象类型徽标。不随状态变化消失：用户不用去看禁用的按钮猜为什么不能编辑。「无权限」在读取或提交返回 permission 类错误码时置上，不只靠一句状态行。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| load | 打开表（可叠加权限 / 统计 / 能力位结果） | 按条件逐枚追加：只读（tooltip 给具体原因）、无主键（「无主键表：不能稳定定位行，因此只读；浏览、排序、筛选与计数仍可用」）、视图（「视图：数据来自查询定义，编辑受限…」）、无权限（「当前账号对该对象没有权限…」）、未统计（「精确计数超过预算，已跳过…」）、驱动不支持排序/筛选 | `src/data_page.rs:4476` |
+| load | 打开表（可叠加权限 / 统计 / 能力位结果） | 按条件逐枚追加：只读（tooltip 给具体原因）、无主键（「无主键表：不能稳定定位行，因此只读；浏览、排序、筛选与计数仍可用」）、视图（「视图：数据来自查询定义，编辑受限…」）、无权限（「当前账号对该对象没有权限…」）、未统计（「精确计数超过预算，已跳过…」）、驱动不支持排序/筛选。有主键的 MariaDB 非事务表显示只读徽标并阻止行编辑。 | `src/data_page.rs:4476` |
 | load | 读取 / 提交返回 permission 类错误 | 置上「无权限」徽标并常驻，直到重新打开表 | `src/data_page.rs:4609` |
 
 ### `data_page.grid` 数据网格（表格外框 · 行号列 · 表头 · 数据行）
@@ -2033,12 +2033,12 @@ kind `item` · status `active` · parent `object_tree.ctx_menu`
 
 - 样式：尺寸 `font_ui`
 - 无障碍：可访问名「转储表…」
-- 同步：Linux done（§2.3 转储表…（v0.2.5））
-- 实现备注：只有表节点有；视图没有（往视图 INSERT 不可重放）。按浏览会话 offset 逐页读全表，建表语句与列名在同一后台线程读，不跨连接。取消或失败不留半截文件；SQL 引号按该连接驱动（MariaDB 反引号 / SQLite 双引号）。
+- 同步：Linux done（tests/ui/linux/test_47_whole_table_export.py：树中 SQLite 转储回放、无主键、截断和二进制拒绝。q1_mariadb_export_probe.py：树中 MariaDB 转储在独立库回放、无主键拒绝和第二页取消清理。 MariaDB 隔离用例 tree-cancel_in_flight：取消锁住的导出，重连后从树重试，独立脚本回读。）
+- 实现备注：只有表节点有；视图没有（往视图 INSERT 不可重放）。建表语句、列名和行来自浏览会话上同一个已提交快照。确认框说明在线导出的适用范围。无稳定主键、无法验证快照、遇到截断值或二进制值时明确失败。取消或失败不留半截文件；SQL 引号按该连接驱动（MariaDB 反引号 / SQLite 双引号）。取消时等待快照释放确认。若原浏览会话已关闭，清除该连接的浏览绑定，重新连接后可再次转储。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| click | 表节点且该连接有浏览会话 | 弹确认「转储表 <表名>？」→ 选文件（默认 <表名>.sql，过滤 *.sql）→ 进度 / 可取消；不需要先打开标签 | `src/tree.rs:3305、src/tree.rs:738、src/export_ui.rs` |
+| click | 表节点且该连接有浏览会话 | 选文件（默认 <表名>.sql，过滤 *.sql）→ 确认「转储表 <表名>？」→ 进度与取消，完成后原子发布；无需打开数据标签 | `src/tree.rs::MenuItem::DumpTable、src/export_ui.rs::begin_object_dump` |
 
 ### `object_tree.hint` 侧栏底部临时提示行
 
@@ -2480,7 +2480,7 @@ kind `container` · status `active` · parent `shell`
 
 - 样式：尺寸 `min_window_width`、`min_window_height`
 - 无障碍：可访问名「Sqarvo 主窗口」
-- 同步：Linux done（隔离 test_unconfirmed_input_guards_and_two_table_tabs 使用 Ctrl+Shift+W 真实关窗，核对未确认输入列出、取消后输入保留。test_05_disconnect.py 验证正常退出资源回收。 test_41_design_workspace_lease.py::test_window_close_guard_lists_local_design_draft 验证关窗列出草稿及取消后保留。 test_36_sql_result_editing.py、test_46_view_data_preview.py 核对回执未到时阻止关窗并保留原有保护。）
+- 同步：Linux done（隔离 test_unconfirmed_input_guards_and_two_table_tabs 使用 Ctrl+Shift+W 真实关窗，核对未确认输入列出、取消后输入保留。test_05_disconnect.py 验证正常退出资源回收。 test_41_design_workspace_lease.py::test_window_close_guard_lists_local_design_draft 验证关窗列出草稿及取消后保留。 test_36_sql_result_editing.py、test_46_view_data_preview.py 核对回执未到时阻止关窗并保留原有保护。test_07_mcp_http.py::test_managed_mcp_drains_before_desktop_exit 验证关窗和 Ctrl+Q 在真实 MariaDB 延迟期间保持停止状态可读，退出前回收受管 MCP 和后端、释放会话锁并保留终态审计。）
 - 实现备注：最小尺寸由 window_size::relayout 算出后交给 set_size_request，GTK 转成 toplevel 的最小尺寸（Wayland 走 xdg_toplevel.set_min_size，X11 走 WM normal hints）。位置不恢复是平台事实：GTK4 没有读写 toplevel 位置的 API，window_x / window_y 照常写入与校验但不拿来挪窗口（blocked 的替代口径见 README「同步」一节）。关闭是一次性的：确认过一次（`close_confirmed`）后再关不二次弹窗，已进入关闭流程时，重复请求继续等待同一次 worker 清理完成。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
@@ -2488,7 +2488,7 @@ kind `container` · status `active` · parent `shell`
 | load | 窗口创建 / 每次重排 | 最小窗口按显示器逻辑工作区收敛：min(该档最小宽, 工作区宽-32) × min(该档最小高, 工作区高-48)（该档基准取值来自 metrics.toml）；`--window-size` 给更小的值时被抬到当次下限并记 `[monitor] 目标窗口 … 低于最小窗口 …` | `src/window_size.rs:205、src/window_size.rs:136、src/ui.rs:171` |
 | load | window.json 里有记忆的尺寸 / 最大化 | 尺寸与最大化恢复、**位置不恢复**；记忆矩形不落在任何当前显示器几何内（±32 容差）时丢弃几何、改用分档推荐并记 `[monitor] 几何越界已丢弃：…` | `src/window_size.rs:365、src/window_state.rs:209` |
 | load | window.json 记的几何属于旧档（记忆尺寸的档位 ≠ 当前档） | 按当前档重算窗口并记 `[monitor] 档位导致窗口放大：1200x800 → 1888x1000（记忆尺寸属于 compact，当前 large）`；记忆矩形越界的校验规则不变（±32 容差内才恢复，否则丢弃改推荐尺寸） | `src/window_size.rs:365、src/window_size.rs:429` |
-| click | 点标题栏的关闭按钮 | 窗口关闭、应用退出和语言切换重启共用关闭守卫。正在等待结构保存、数据预览停止或查询写入结算时，主窗口显示等待提示并阻止退出。逐表列出脏行和未确认输入，逐标签列出未保存的结构草稿、SQL 及活动事务、待提交结果或执行中的查询。选「取消」保留工作区和编辑；选「放弃更改并退出」才继续。等 worker 回报 `ShutdownComplete` 后销毁窗口 | `src/ui.rs:414、src/ui.rs:985、src/ui.rs:972` |
+| click | 点标题栏的关闭按钮 | 窗口关闭、应用退出和语言切换重启共用关闭守卫。正在等待结构保存、数据预览停止或查询写入结算时，主窗口显示等待提示并阻止退出。逐表列出脏行和未确认输入，逐标签列出未保存的结构草稿、SQL 及活动事务、待提交结果或执行中的查询。选「取消」保留工作区和编辑；选「放弃更改并退出」才继续。主窗口显示停止中，由 worker 等候自建后端完成托管 MCP 回收。等 worker 回报 `ShutdownComplete` 后销毁窗口 | `src/ui.rs、src/backend/supervisor.rs` |
 | key Ctrl+Shift+W | 窗口存在 | 与标题栏关闭按钮同一条 `window.close()` → 同一个 close_request（脏行守卫照旧） | `src/ui.rs:204、src/ui.rs:414` |
 
 ### `shell.header` 标题栏（窗口外壳）
@@ -3129,12 +3129,12 @@ kind `control` · status `active` · parent `status_bar.row1.ops`
 - 样式：尺寸 `table_bottom_button`、`table_bottom_icon`
 - 无障碍：可访问名「应用更改」；Tab 按当前直接按钮顺序，或经更多行操作到达
 - 图标：`action.apply`
-- 同步：Linux done（真实 SQLite 行变更、风险确认默认取消以及批次在途时 Apply 禁用。tests/ui/linux/results/run.fVuUB5po/report.json S15-R1：Apply Changes 控件解析 sqarvo-data-apply-changes-symbolic，提交与风险确认回归通过。tests/ui/linux/results/run.zNbgzwkp/runner.log。tests/ui/linux/results/run.CBrTYHG4/report.json 混合提交确认框说明新增失败时保留待删草稿，SQLite 查询确认失败后原数据保留。独立删除确认与在途取消通过。tests/ui/linux/results/run.UekT3ERw/report.json。S16-R2 真实 MariaDB 外部撤权后 Apply 收到 mariadb.permission_denied，两条草稿保留，独立管理会话回读原值及零审计。tests/ui/linux/results/run.aG5ujgfz/report.json）
-- 实现备注：提交中与取消中禁用，提示显示待应用项数。
+- 同步：Linux done（真实 SQLite 行变更、风险确认默认取消以及批次在途时 Apply 禁用。tests/ui/linux/results/run.fVuUB5po/report.json S15-R1：Apply Changes 控件解析 sqarvo-data-apply-changes-symbolic，提交与风险确认回归通过。tests/ui/linux/results/run.zNbgzwkp/runner.log。tests/ui/linux/results/run.CBrTYHG4/report.json 混合提交确认框说明新增失败时保留待删草稿，SQLite 查询确认失败后原数据保留。独立删除确认与在途取消通过。tests/ui/linux/results/run.UekT3ERw/report.json。S16-R2 真实 MariaDB 外部撤权后 Apply 收到 mariadb.permission_denied，两条草稿保留，独立管理会话回读原值及零审计。tests/ui/linux/results/run.aG5ujgfz/report.json Q1 隔离 test_48_dispatch_settlement.py 核对独立 SQLite 回读一行，切换标签、再按提交和重连后始终只记录一次 InsertRows。 隔离 q1_mariadb_dispatch_probe.py 核对代理截获 MariaDB 的 COMMIT OK 后，真实断连冻结草稿，独立连接回读一行且只派发一次 InsertRows。 隔离 q1_mariadb_dispatch_probe.py 组合后端实际返回 mariadb.transaction_lost，草稿保留且 Ctrl+S、关闭保存都不能重派发。独立 MariaDB 回读一行。）
+- 实现备注：提交中与取消中禁用，提示显示待应用项数。新增行的写入回执无法确认时保留草稿，禁用再次应用。连接恢复和切换标签都不会重新派发该草稿。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| click | 有可应用的草稿，且无未确认输入或在途操作 | 按服务端实际权限应用到当前数据库会话，保留显式事务。权限拒绝显示真实错误，保留尚未成功应用的草稿。任意删除、超过风险阈值或服务端要求时确认，默认取消。确认框含新增时说明先提交新增行，新增失败则本次编辑和删除留在草稿中。 | `src/data_page.rs::on_commit_clicked` |
+| click | 有可应用的草稿，且无未确认输入、在途操作或写入结果未确认状态 | 按服务端实际权限应用到当前数据库会话，保留显式事务。权限拒绝显示真实错误，保留尚未成功应用的草稿。任意删除、超过风险阈值或服务端要求时确认，默认取消。确认框含新增时说明先提交新增行，新增失败则本次编辑和删除留在草稿中。 | `src/data_page.rs::on_commit_clicked` |
 
 ### `status_bar.row1.ops.undo` 撤销最近一次更改
 
@@ -3182,8 +3182,8 @@ kind `control` · status `active` · parent `status_bar.row1.ops`
 - 样式：尺寸 `table_bottom_button`、`table_bottom_icon`
 - 无障碍：可访问名「刷新当前页」；Tab 按当前直接按钮顺序，或经更多行操作到达
 - 图标：`action.refresh`
-- 同步：Linux done（底栏和 F5 在第二、第三页读取当前偏移，核对实际 Filter/Sort、失败与回退、列显隐及手动宽度。tests/ui/linux/results/run.fVuUB5po/report.json；tests/ui/linux/results/run.G9udmaLT/report.json S15-R1：Refresh Current Page 控件解析 sqarvo-data-refresh-page-symbolic，当前页读和失败恢复回归通过。tests/ui/linux/results/run.zNbgzwkp/runner.log。tests/ui/linux/results/run.CBrTYHG4/report.json。S31 隔离 test_26_data_page_bottom_toolbar.py::test_current_page_and_exact_fallback 实际 SQLite 独占锁中保留第 2 页和详情、禁用新增，锁释放后 F5 在原偏移读取独立写入的新值，截短数据后按精确总行数最多回退一次。tests/ui/linux/results/run.bPv77XHs/report.json）
-- 实现备注：F5 沿用 Inspector 联动；底栏只读取当前数据页。首次打开及事务结束后的重读为独立入口。
+- 同步：Linux done（底栏和 F5 在第二、第三页读取当前偏移，核对实际 Filter/Sort、失败与回退、列显隐及手动宽度。tests/ui/linux/results/run.fVuUB5po/report.json；tests/ui/linux/results/run.G9udmaLT/report.json S15-R1：Refresh Current Page 控件解析 sqarvo-data-refresh-page-symbolic，当前页读和失败恢复回归通过。tests/ui/linux/results/run.zNbgzwkp/runner.log。tests/ui/linux/results/run.CBrTYHG4/report.json。S31 隔离 test_26_data_page_bottom_toolbar.py::test_current_page_and_exact_fallback 实际 SQLite 独占锁中保留第 2 页和详情、禁用新增，锁释放后 F5 在原偏移读取独立写入的新值，截短数据后按精确总行数最多回退一次。tests/ui/linux/results/run.bPv77XHs/report.json Q1 隔离 test_48_dispatch_settlement.py 核对明确放弃草稿后刷新回读已提交行，恢复编辑且 InsertRows 仍只有一次。）
+- 实现备注：F5 沿用 Inspector 联动；底栏只读取当前数据页。首次打开及事务结束后的重读为独立入口。写入结果未确认时，先核对数据库并明确放弃本地草稿。有效会话可刷新，成功读回后恢复编辑。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
@@ -3355,8 +3355,8 @@ kind `control` · status `active` · parent `status_bar.row2`
 - 样式：尺寸 `font_status`、`schema_dialog_small_width`、`schema_dialog_sql_min_height`、`query_editor_status_height`、`gap_sm`、`gap_md`
 - 无障碍：可访问名「SQL: <当前摘要>」
 - 原生控件：gtk:GtkButton + GtkPopover + GtkSourceView
-- 同步：Linux done（test_47_global_status.py、test_31_sql_toolbar.py、s21_mariadb_execution_probe.py：精确原文、复制、关闭及零额外 RPC。test_19_workspace_tabs.py 验证批量关闭等待真实回执时恢复当前标签摘要，并立即显示同一活动页新派发的 SQL。）
-- 实现备注：表或视图只有成功读取后才显示取数摘要，零行同样有效，失败保留旧数据时仍使用旧摘要。查询使用已经派发进入执行流程的原文。编辑和选区变化、派发前拒绝或取消不改快照，派发后的执行结果继续在查询页表达。无读取或派发记录、Objects、未连接和结构设计页没有摘要。按标签实例和实际绑定归属，Inspector 的临时目标不改变归属。批量关闭等待回执期间，状态栏随活动标签和该标签的新快照更新；旧弹层在来源变化时收起。弹层编辑器状态行中，只读、方言、光标位置、缩进和编码共用文本基线。
+- 同步：Linux done（test_47_global_status.py、test_31_sql_toolbar.py、s21_mariadb_execution_probe.py：精确原文、复制、关闭及零额外 RPC。test_19_workspace_tabs.py 验证批量关闭等待真实回执时恢复当前标签摘要，并立即显示同一活动页新派发的 SQL。 Q1 隔离 test_48_dispatch_settlement.py 核对原样显示最近派发的 SQL，断开和重绑清除快照，计数验证无重新派发。 隔离 q1_mariadb_dispatch_probe.py 核对原生 DDL 成功应答丢失后，普通 Execute 仍显示原始派发 SQL。）
+- 实现备注：表或视图只有成功读取后才显示取数摘要，零行同样有效，失败保留旧数据时仍使用旧摘要。查询使用已经派发进入执行流程的原文。编辑和选区变化、派发前拒绝或取消不改快照，派发后的执行结果继续在查询页表达。普通 Execute 未收到执行回执时仍显示原派发快照。只要原绑定有效，摘要入口不变。绑定失效或重绑后清除旧快照。无读取或派发记录、Objects、未连接和结构设计页没有摘要。按标签实例和实际绑定归属，Inspector 的临时目标不改变归属。批量关闭等待回执期间，状态栏随活动标签和该标签的新快照更新；旧弹层在来源变化时收起。弹层编辑器状态行中，只读、方言、光标位置、缩进和编码共用文本基线。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
@@ -3752,8 +3752,8 @@ kind `control` · status `active` · parent `tabs.query`
 - 无障碍：可访问名「查询动作」
 - 图标：`query.execute`、`action.cancel`、`query.format`、`query.layout.split`、`workspace.more`
 - 原生控件：gtk:GtkButton + GtkMenuButton + GtkPopover + GtkBox
-- 同步：Linux done（隔离 test_forced_service_exit_releases_capacity_and_allows_explicit_retry 核对查询操作行的恢复与断开详情。test_whitespace_selection_and_tab_independence 核对执行范围。 tests/ui/linux/results/run.3jtK5EPM/report.json：已绑定 SQL 与行操作；tests/ui/linux/results/run.x16Mog9W/report.json：零连接和未绑定执行禁用；tests/ui/linux/results/run.d98WgmUQ/report.json 状态栏与断连用例通过。 S18 test_28_sql_workspace_layout.py：实际执行请求首批返回前开放结果，空白和未绑定不发送执行请求，专注编辑保留恢复入口。 S21 test_31_sql_toolbar.py、test_31_sql_cancel.py、test_32_sql_execution_range.py、s21_mariadb_execution_probe.py：动态可访问名、真实键鼠和四种执行范围、不可变原文、同会话模式与取消。 S21-R1 test_31_sql_toolbar.py 最终候选核对带文案执行、停止及格式化、真实独立执行范围、三档长名控制和一键布局。 S21-R2 tests/ui/linux/results/run.j794buvm/report.json 核对四种执行范围、Stop 和三档布局，tests/ui/linux/results/run.7uLddtcR/report.json 核对 Escape 和真实取消。 S21-R3 tests/ui/linux/results/run.fqOo1FZG/report.json 核对四种范围、真实鼠标、Scope 与 More Escape、Stop 和三档可达。）
-- 实现备注：连接与数据库为一组。执行、停止、格式化、布局为同一等间距动作组，按内容自然定宽并垂直居中。组间留白，More 位于最右侧。共享数据页事务工具栏的高度、按钮和图标尺寸。窄窗通过截断长名称与原生横向空间分配保留入口。执行两片共用一个中性圆角外形与细分隔。主按钮显示三角形与「执行」，按智能范围切换可访问名称及 Tooltip。窄下拉拥有独立点击区域、可访问名与 Tooltip。下拉含智能执行、执行全文、执行选区、执行当前语句。主按钮每次按新选区判定。格式化以原有图标和「格式化」文本直达。撤销、重做保留原生键盘操作与 More，查找主要经局部 Ctrl+F；More 保留查找、查找替换、跳行、行注释、折行和行号等局部操作。四个动作共用低强调的圆角、字号、普通、悬停、按下、禁用和原生键盘焦点样式。执行范围与 More 沿用表数据工具弹层的紧凑样式。所有执行入口先检查标签会话、运行状态、脏结果及在途提交。全文和选区的 SQL 原样发送。当前语句基于同一会话的实际方言和原文边界。范围不明确、选区为空白或无法确认会话时保留旧结果。执行接受后保存标签、会话代次、运行序号、实际与请求库、执行原文和原缓冲区字符区间。后续编辑、续拉、跨标签、消息及编辑提交后重跑始终使用该运行归属。「停止」使用已冻结的实心方块与本地化文本，沿用普通主题按钮状态。执行中禁用执行主按钮和下拉，Stop 可用。取消中三者均禁用，等待该轮次的实际结算。绑定反馈、空 SQL 等操作提示和适用的重启或重新连接入口与操作按钮同一行，tooltip 提供全文。禁用的执行入口保留会话原因。
+- 同步：Linux done（隔离 test_forced_service_exit_releases_capacity_and_allows_explicit_retry 核对查询操作行的恢复与断开详情。test_whitespace_selection_and_tab_independence 核对执行范围。 tests/ui/linux/results/run.3jtK5EPM/report.json：已绑定 SQL 与行操作；tests/ui/linux/results/run.x16Mog9W/report.json：零连接和未绑定执行禁用；tests/ui/linux/results/run.d98WgmUQ/report.json 状态栏与断连用例通过。 S18 test_28_sql_workspace_layout.py：实际执行请求首批返回前开放结果，空白和未绑定不发送执行请求，专注编辑保留恢复入口。 S21 test_31_sql_toolbar.py、test_31_sql_cancel.py、test_32_sql_execution_range.py、s21_mariadb_execution_probe.py：动态可访问名、真实键鼠和四种执行范围、不可变原文、同会话模式与取消。 S21-R1 test_31_sql_toolbar.py 最终候选核对带文案执行、停止及格式化、真实独立执行范围、三档长名控制和一键布局。 S21-R2 tests/ui/linux/results/run.j794buvm/report.json 核对四种执行范围、Stop 和三档布局，tests/ui/linux/results/run.7uLddtcR/report.json 核对 Escape 和真实取消。 S21-R3 tests/ui/linux/results/run.fqOo1FZG/report.json 核对四种范围、真实鼠标、Scope 与 More Escape、Stop 和三档可达。 Q1 隔离 test_48_dispatch_settlement.py 核对未确认 Execute 禁用原会话重发，重绑后通过手动执行得到新结果。 隔离 q1_mariadb_dispatch_probe.py 核对原生对象不存在的明确拒绝后仍可执行，真实下游断连后禁止重派发。）
+- 实现备注：连接与数据库为一组。执行、停止、格式化、布局为同一等间距动作组，按内容自然定宽并垂直居中。组间留白，More 位于最右侧。共享数据页事务工具栏的高度、按钮和图标尺寸。窄窗通过截断长名称与原生横向空间分配保留入口。执行两片共用一个中性圆角外形与细分隔。主按钮显示三角形与「执行」，按智能范围切换可访问名称及 Tooltip。窄下拉拥有独立点击区域、可访问名与 Tooltip。下拉含智能执行、执行全文、执行选区、执行当前语句。主按钮每次按新选区判定。格式化以原有图标和「格式化」文本直达。撤销、重做保留原生键盘操作与 More，查找主要经局部 Ctrl+F；More 保留查找、查找替换、跳行、行注释、折行和行号等局部操作。四个动作共用低强调的圆角、字号、普通、悬停、按下、禁用和原生键盘焦点样式。执行范围与 More 沿用表数据工具弹层的紧凑样式。所有执行入口先检查标签会话、运行状态、脏结果及在途提交。全文和选区的 SQL 原样发送。当前语句基于同一会话的实际方言和原文边界。范围不明确、选区为空白或无法确认会话时保留旧结果。执行接受后保存标签、会话代次、运行序号、实际与请求库、执行原文和原缓冲区字符区间。后续编辑、续拉、跨标签、消息及编辑提交后重跑始终使用该运行归属。「停止」使用已冻结的实心方块与本地化文本，沿用普通主题按钮状态。执行中禁用执行主按钮和下拉，Stop 可用。取消中三者均禁用，等待该轮次的实际结算。普通 Execute 已派发但执行结论未确认时，当前会话的执行按钮和快捷键均不可再派发。补建会话后恢复手动执行。绑定反馈、空 SQL 等操作提示和适用的重启或重新连接入口与操作按钮同一行，tooltip 提供全文。禁用的执行入口保留会话原因。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
@@ -3801,13 +3801,13 @@ kind `control` · status `active` · parent `tabs.query`
 - 样式：尺寸 `gap_xs`、`min_target`、`table_top_button`、`table_tool_button_radius`、`table_tool_panel_radius`
 - 无障碍：可访问名「当前库」
 - 原生控件：gtk:GtkDropDown
-- 同步：Linux done（tests/ui/linux/mariadb_catalog_probe.py：由无默认库档案打开指定库，执行前标题展示已确认的库，SELECT DATABASE() 与同名表数据核对实际目标。隔离 GTK qa_query_target_tracks_the_original_tab_session 验证旧回执不能覆盖实际上下文。 S21 s21_mariadb_execution_probe.py：真实 START TRANSACTION 锁定库选择器，ROLLBACK 复原，并核对物理 SQL 模式。 S21-R2 tests/ui/linux/results/run.yxUJ32u8/report.json 核对真实库选择可达、活动事务禁用及回滚后恢复。 S21-R3 tests/ui/linux/results/run.oueCXu0Z/report.json 核对真实库下拉键鼠、回焦、切库回读及事务禁用。 test_english_catalog_placeholder（run.I6pmoV1h）通过隔离 MariaDB 双库夹具读取未指定时的选中项及实际列表首项，均为 No database selected。）
-- 实现备注：摆放位置是 `tabs.query.actions` 那一行的左端、**连接选择器之后**（会话信息之前）：`parent` 记 `tabs.query` 是因为 id 的层级规则要求 `tabs.query.actions.*` 前缀，而本组件的 id 已按 `tabs.query.database_picker` 报备、不再改名。原生下拉沿用表数据筛选及排序字段的中性触发区。紧凑弹层沿用普通表工具的框与行高，当前项在末端呈现原生选中标记。**没有可见文字**（改动确认单 #7）：原来那行「库」caption 已删，界面上只有下拉框本身；层名（库 / Schema）只出现在 tooltip 与可访问名「当前库」里。显示以 `ConnectionService` 返回的实际库上下文为准。没有默认库时显示「未指定库」（ADR 0030 §7）。执行成功后回读真值，刷新不改写请求用的 catalog（§8）。列表首项「未指定库」及当前库未指定时的显示和提示跟随界面语言，文案见 `tabs.picker_catalog_unspecified`。能力级不可用：驱动未在 `ConnectResponse.capabilities` 里声明 `session_catalog_switch` 时**整枚不渲染**（SQLite 的 main / temp / ATTACH 没有「切当前库」这个概念）——不是灰块、不是禁用，是根本没有这枚控件。会话未就绪、执行中、取消未结算或有未提交事务时**可见但禁用**，并用 tooltip 说明原因（「会话尚未建立：等标签会话就绪后才能切换库」/「事务已打开：先提交或回滚，再切换库」）。事务中切库由服务端返回 FAILED_PRECONDITION（`mariadb.catalog_switch_in_transaction`）。选中后走 `SetSessionContext`，用返回的上下文回读真值并刷新选择器与标签 tooltip；失败走查询页既有的失败提示路径，并把选择器恢复原值——切库失败时语句是按旧库跑的，绝不假装切成功（§6）。列表项 = 可见库，来源于既有 `MetadataService.ListNodes`（目录层：`parent.kind = CATALOG` 且不带名字，一页 500），首次需要时取一次并**按连接键**缓存（同一条连接的多个查询标签共用一份）。取不到时浮层里只给一行说明，不编造条目。标签 tooltip 的库段同步改成真值（无真值写「未指定」），不再写死「默认」；库名不进状态栏（v0.2.3.3）。
+- 同步：Linux done（隔离 q1_mariadb_table_data_probe.py 使用两个原生库名只差一个前导空格的合成库，核对选择器、实际切库回执与 Execute 在 SQL USE 改变会话后的目标。 tests/ui/linux/mariadb_catalog_probe.py：由无默认库档案打开指定库，执行前标题展示已确认的库，SELECT DATABASE() 与同名表数据核对实际目标。隔离 GTK qa_query_target_tracks_the_original_tab_session 验证旧回执不能覆盖实际上下文。 S21 s21_mariadb_execution_probe.py：真实 START TRANSACTION 锁定库选择器，ROLLBACK 复原，并核对物理 SQL 模式。 S21-R2 tests/ui/linux/results/run.yxUJ32u8/report.json 核对真实库选择可达、活动事务禁用及回滚后恢复。 S21-R3 tests/ui/linux/results/run.oueCXu0Z/report.json 核对真实库下拉键鼠、回焦、切库回读及事务禁用。 test_english_catalog_placeholder（run.I6pmoV1h）通过隔离 MariaDB 双库夹具读取未指定时的选中项及实际列表首项，均为 No database selected。）
+- 实现备注：摆放位置是 `tabs.query.actions` 那一行的左端、**连接选择器之后**（会话信息之前）：`parent` 记 `tabs.query` 是因为 id 的层级规则要求 `tabs.query.actions.*` 前缀，而本组件的 id 已按 `tabs.query.database_picker` 报备、不再改名。原生下拉沿用表数据筛选及排序字段的中性触发区。紧凑弹层沿用普通表工具的框与行高，当前项在末端呈现原生选中标记。**没有可见文字**（改动确认单 #7）：原来那行「库」caption 已删，界面上只有下拉框本身；层名（库 / Schema）只出现在 tooltip 与可访问名「当前库」里。显示以 `ConnectionService` 返回的实际库上下文为准。没有默认库时显示「未指定库」（ADR 0030 §7）。执行成功后回读真值，刷新不改写请求用的 catalog（§8）。列表首项「未指定库」及当前库未指定时的显示和提示跟随界面语言，文案见 `tabs.picker_catalog_unspecified`。能力级不可用：驱动未在 `ConnectResponse.capabilities` 里声明 `session_catalog_switch` 时**整枚不渲染**（SQLite 的 main / temp / ATTACH 没有「切当前库」这个概念）——不是灰块、不是禁用，是根本没有这枚控件。会话未就绪、执行中、取消未结算或有未提交事务时**可见但禁用**，并用 tooltip 说明原因（「会话尚未建立：等标签会话就绪后才能切换库」/「事务已打开：先提交或回滚，再切换库」）。事务中切库由服务端返回 FAILED_PRECONDITION（`mariadb.catalog_switch_in_transaction`）。选中后走 `SetSessionContext`，用返回的上下文回读真值并刷新选择器与标签 tooltip。服务端拒绝切换时，查询页显示原生错误并恢复选择器此前的值（§6）。列表项 = 可见库，来源于既有 `MetadataService.ListNodes`（目录层：`parent.kind = CATALOG` 且不带名字，一页 500），首次需要时取一次并**按连接键**缓存（同一条连接的多个查询标签共用一份）。取不到时浮层里只给一行说明，不编造条目。标签 tooltip 的库段同步改成真值（无真值写「未指定」），不再写死「默认」；库名不进状态栏（v0.2.3.3）。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
 | load | 新建查询命令捕获了明确的库或 Schema | 支持切换的驱动通过 SetSessionContext 应用目标。其他驱动读取会话当前上下文并核对目标。服务端确认目标后才启用查询操作，并以实际库更新选择器、标题和标签提示。 | `src/tabs.rs::TabSet::on_session、TabSet::update_catalog_context` |
-| click | 会话已就绪、没有未提交事务，驱动声明了 session_catalog_switch，且用户在下拉里选中了另一个库 | 发 `SetSessionContext`，切换在途期间暂停会话操作并显示此前的实际库。成功后把标签请求用的 catalog 改成该库（之后执行带上它）、用返回的上下文刷新选择器与 tooltip，日志记「标签 <tab> 已切到库 <db>（服务端真值：<db>）」 | `src/sql_page.rs:1207、src/sql_page.rs:1421、src/sql_page.rs:1343、src/tabs.rs:3076、src/backend/worker.rs:1806、src/backend/client.rs:529` |
+| click | 会话已就绪、没有未提交事务，驱动声明了 session_catalog_switch，且用户在下拉里选中了另一个库 | 发 `SetSessionContext` 时原样传递目录返回的库名，保留有效前导空白。切换在途期间暂停会话操作。确认回执与请求逐字一致后，才以原始库名刷新选择器、标签提示和后续执行目标。回执指向另一库时释放该标签会话并保留草稿。 | `src/tabs.rs::TabSet::select_catalog、src/backend/query.rs::set_session_context_request、src/backend/query.rs::execute_request` |
 | click | 同上，但服务端拒绝切换（事务中 / 无权限 / 库不存在 / 后端未实现） | 查询页显示该失败（`QueryFailure` 的结论 + 后端错误码）；选择器显示恢复成原值（服务端真值），标签请求用的 catalog 不变——不回落、不假装切成功 | `src/tabs.rs:3076、src/sql_page.rs:1411、src/sql_page.rs:982` |
 | click | 选择器已渲染且可用，下拉首次展开（该连接还没有库列表缓存） | 按连接取一次 `ListNodes`（目录层）并缓存；取到后把库名填进列表，取不到就在浮层里留一行「取不到库列表：<原因>」，不摆假库名 | `src/tabs.rs:2943、src/tabs.rs:2975、src/sql_page.rs:1371、src/backend/metadata.rs:545` |
 
@@ -3884,8 +3884,8 @@ kind `control` · status `active` · parent `tabs.query`
 
 - 样式：尺寸 `font_status`、`gap_xl`、`spinner_px`；颜色 `warning_color`
 - 无障碍：可访问名「查询状态」
-- 同步：Linux done（隔离 test_unverified_result_edit_reports_reason_in_existing_result_status 与 test_error_query_shows_failure_state 核对结果区原因、运行错误与零编辑写入。 S22 tests/ui/linux/test_35_sql_result_lifecycle.py 与 test_31_sql_cancel.py：真实续批错误、限额、取消竞争、确认释放前的守卫及保留记录。 历史证据。 tests/ui/linux/test_18_unbound_query.py：绑定失败后 SQL 保留。tests/ui/linux/test_03_sql.py：查询错误、执行及结果状态。tests/ui/linux/mariadb_catalog_probe.py：拒绝库保留草稿、禁止执行，收到实际会话释放回执。 S21 test_31_sql_cancel.py：实库自然完成和失败、流式取消、取消期间动作禁用、事务存续与编辑器弹层优先。 S21-R2 tests/ui/linux/results/run.jz3FWLX7/report.json 核对等待首批时显示执行中、完成后消失，tests/ui/linux/results/run.7uLddtcR/report.json 核对取消状态。）
-- 实现备注：执行结论、全轮读取与当前结果的读取状态各有依据。触顶及读取失败后等待确认关闭。未确认关闭时保留数据和执行守卫，可重试关闭。状态具有稳定文案。执行中显示进度，取消中等待实际回执。取消无法确认时阻止继续执行，断开独立呈现。已取到的行保持可读。收到查询 ID 前登记取消意图。完整自然完成时保留实际结果；若仍有未读结果则对该 ID 发一次 Cancel，再等待游标关闭。同一轮次迟到回执只能更新该轮次。取消查询不回滚事务。正常完成不再常驻「已完成 · 已加载 N 行 · 共 N 行」（v0.2.5 去掉）：只有失败 / 触顶 / 取消 / 断连 / 执行中需要一句话时才对用户显示。状态或反馈更新可以从隐藏状态重新显示该行。状态行紧接单行工具栏，工具栏高度不受状态切换影响。结果不可编辑时，状态栏编辑入口保留具体原因。尝试编辑格子或粘贴后，结果区既有状态详情显示当前原因。Error / Cancelled 下保留已加载行——状态说「失败」不等于把数据抹掉；触顶（客户端结果集上限）单独一态，不能显示成「查询失败」。Linux 同一状态集合的措辞：「执行中…」/「空结果集 · 共 0 行」/「错误 · 已保留 N 行」/「已取消 · 已保留 N 行」/「已达客户端上限 · 已保留 N 行」/「已断开 · 已保留 N 行」。多语句脚本（#190 / #231）：失败且 trailing metadata 两键齐全时，错误说明前加「前 N-1 条已执行，第 N 条失败」口径（失败语句的错误行写在消息页，见 tabs.query.results.message）；已执行但结果未返回的语句用独立占位态「已执行 · 结果未返回」（Undelivered，与「无结果集」区分：前者本有结果集但后端未保留游标）。每条语句的状态独立回写，切换结果集时状态行随当前呈现的那一个变。
+- 同步：Linux done（隔离 test_unverified_result_edit_reports_reason_in_existing_result_status 与 test_error_query_shows_failure_state 核对结果区原因、运行错误与零编辑写入。 S22 tests/ui/linux/test_35_sql_result_lifecycle.py 与 test_31_sql_cancel.py：真实续批错误、限额、取消竞争、确认释放前的守卫及保留记录。 历史证据。 tests/ui/linux/test_18_unbound_query.py：绑定失败后 SQL 保留。tests/ui/linux/test_03_sql.py：查询错误、执行及结果状态。tests/ui/linux/mariadb_catalog_probe.py：拒绝库保留草稿、禁止执行，收到实际会话释放回执。 S21 test_31_sql_cancel.py：实库自然完成和失败、流式取消、取消期间动作禁用、事务存续与编辑器弹层优先。 S21-R2 tests/ui/linux/results/run.jz3FWLX7/report.json 核对等待首批时显示执行中、完成后消失，tests/ui/linux/results/run.7uLddtcR/report.json 核对取消状态。 Q1 隔离 test_48_dispatch_settlement.py 核对AT-SPI 读取执行未确认文案，执行中提示消失。 隔离 q1_mariadb_dispatch_probe.py 核对真实 MariaDB 带代码的连接中断显示执行结论未确认。）
+- 实现备注：执行结论、全轮读取与当前结果的读取状态各有依据。触顶及读取失败后等待确认关闭。未确认关闭时保留数据和执行守卫，可重试关闭。状态具有稳定文案。执行中显示进度，取消中等待实际回执。取消无法确认时阻止继续执行，断开独立呈现。已取到的行保持可读。普通 Execute 缺少执行回执时（含带驱动代码的连接中断或响应超时），状态行写「SQL 已派发，执行结果无法确认。」并结束执行中状态。收到查询 ID 前登记取消意图。完整自然完成时保留实际结果；若仍有未读结果则对该 ID 发一次 Cancel，再等待游标关闭。同一轮次迟到回执只能更新该轮次。取消查询不回滚事务。正常完成不再常驻「已完成 · 已加载 N 行 · 共 N 行」（v0.2.5 去掉）：只有失败 / 触顶 / 取消 / 断连 / 执行中需要一句话时才对用户显示。状态或反馈更新可以从隐藏状态重新显示该行。状态行紧接单行工具栏，工具栏高度不受状态切换影响。结果不可编辑时，状态栏编辑入口保留具体原因。尝试编辑格子或粘贴后，结果区既有状态详情显示当前原因。Error / Cancelled 下保留已加载行——状态说「失败」不等于把数据抹掉；触顶（客户端结果集上限）单独一态，不能显示成「查询失败」。Linux 同一状态集合的措辞：「执行中…」/「空结果集 · 共 0 行」/「错误 · 已保留 N 行」/「已取消 · 已保留 N 行」/「已达客户端上限 · 已保留 N 行」/「已断开 · 已保留 N 行」。多语句脚本（#190 / #231）：失败且 trailing metadata 两键齐全时，错误说明前加「前 N-1 条已执行，第 N 条失败」口径（失败语句的错误行写在消息页，见 tabs.query.results.message）；已执行但结果未返回的语句用独立占位态「已执行 · 结果未返回」（Undelivered，与「无结果集」区分：前者本有结果集但后端未保留游标）。每条语句的状态独立回写，切换结果集时状态行随当前呈现的那一个变。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
@@ -3898,8 +3898,8 @@ kind `container` · status `active` · parent `tabs.query`
 
 - 样式：槽位 `workspace.content`；尺寸 `gap_xl`、`gap_sm`、`table_grid_inset`、`query_results_min_height`、`query_result_toolbar_height`、`query_result_toolbar_padding`、`table_top_padding`、`query_result_toolbar_gap`、`query_result_button_padding`、`table_tool_panel_radius`、`gap_xs`
 - 无障碍：可访问名「结果区」
-- 同步：Linux done（S22 tests/ui/linux/test_33_sql_result_toolbar.py 与 test_35_sql_result_lifecycle.py：独立网格、零行结果保留列头、延迟首拉和跨槽批次。 历史证据。 §5.11 版面收敛；ResultsView::new 的装配（src/results.rs:730）与 `.sqarvo-table-frame`；#189 显隐 src/sql_page.rs:2252（show_results）/ 2265（hide_results）；#231 定稿版式由编排者亲跑 tests/ui/linux/test_03_sql.py 10/10 PASSED（dbus-run-session 私有会话总线 + SQARVO_UI_BIN=worktree debug 二进制 + SQARVO_BACKEND_BIN=backend debug 二进制 + GDK_BACKEND=x11 DISPLAY=:0，隔离 XDG；本次复核再跑一次仍 10/10 PASS）：4 语句脚本可见页签 ["messages","summary","results"]、「结果」页签只 1 枚、默认页 results；20 条多行 INSERT 可见页签 ["messages","summary"]（没有「结果」）、默认页 messages、窗口外框宽 1400 → 1400（`[layout-audit] 1200x800` 与 `960x640` 均「14 项中 0 项超限」，修复前基线 3472）；AT-SPI 子树每个节点恰好 1 份（换原生 gtk::Stack 后 3 refs / 3 distinct）；单测 cargo test 494 passed / clippy --all-targets -- -D warnings 0 警告 / fmt 通过 S15-R2：结果区显示，消息、摘要和结果页可切换，结果网格返回后保留行。tests/ui/linux/results/run.vO4zDNJo/report.json S18 test_28_sql_workspace_layout.py：首批返回前可用、显隐与焦点、真实 SQL 查询、取消保留结果、未读结果显式 Close。 S21-R1 test_33_sql_result_toolbar.py 最终候选在三档深浅主题按语义核对查询结果工具栏、按钮、状态圆点、可用导出及关闭。 S21-R2 tests/ui/linux/results/run.jz3FWLX7/report.json 核对三档原生工具栏、状态行、导出及活动游标。 S21-R3 tests/ui/linux/results/run.eSQcLe8p/report.json 核对真实分屏、结果状态行、三档主题及导出和关闭。）
-- 实现备注：每组保存独立行库、列定义、读取状态和呈现状态。在途批次使用发起时的结果身份、查询代次和游标；不随当前选择漂移。参见 docs/architecture/sql-result-lifecycle.md。查询导出持有原结果身份。目标文件确认或导出批次发现结果已换成其他轮次或结果集时停止并清理临时文件。查询结果工具栏是单行语义分组。左侧依次为结果集下拉、消息、摘要、结果，右侧为状态圆点、导出与关闭。弹性空间分隔两组；结果集文字可省略，工具栏保持单行。特殊状态和反馈可在内容上方显示。工具栏高度包含上下留白，外沿无额外边框或空行。结果状态及反馈只在有内容时独立显示。导出弹层沿用表数据工具弹层的紧凑样式。「结果」页显示原生网格或对应占位内容。取消、错误、断连之后已加载的行仍可查看；表头与网格尺寸沿用原规则。结果页网格使用与表数据页一致的 S11 轻量外部布局及 table_grid_inset。不摆 `图例：NULL=…` 这类常驻说明（v0.2.5 去掉）：NULL 由单元格自己渲染（斜体 + 降透明度），不靠图例解释。逐语句文本只进入当前执行消息页。诊断日志记录摘要数量和内部查询 ID。新标签结果区隐藏。实际执行开始即开放，普通模式显示分栏，专注编辑模式保留用户选择并提供恢复入口。隐藏结果保留资源与编辑状态，关闭结果走 tabs.query.results.close。显示后按默认页规则落页，续批不改用户手动选择。最小高度随密度档（query_results_min_height）；显示时编辑器:结果区默认 query_editor_ratio（0.4），可拖动调整（见 tabs.query.splitter）。「结果」页签按**有无结果集**显隐（#231）：任一语句带结果集才出现；全写脚本 / 脚本失败时整页 set_visible(false)，页签条上只剩 消息 / 摘要（不摆一枚永远空的页签）。「结果」页签**恒为 1 枚**，不按结果集拆页签——多结果集通过共用工具栏的下拉访问（tabs.query.results.result_picker）。多语句脚本（#190 / #231）：每个结果集一份独立网格状态（行模型 / 列 / 已加载行数 / 截断计数 / 游标），换入换出时已加载行不丢；续拉（FetchBatch）跟当前选中的结果集走。默认呈现**第一个**结果集（#190 的「最后一条 SELECT」在定稿版式下退役）。
+- 同步：Linux done（S22 tests/ui/linux/test_33_sql_result_toolbar.py 与 test_35_sql_result_lifecycle.py：独立网格、零行结果保留列头、延迟首拉和跨槽批次。 历史证据。 §5.11 版面收敛；ResultsView::new 的装配（src/results.rs:730）与 `.sqarvo-table-frame`；#189 显隐 src/sql_page.rs:2252（show_results）/ 2265（hide_results）；#231 定稿版式由编排者亲跑 tests/ui/linux/test_03_sql.py 10/10 PASSED（dbus-run-session 私有会话总线 + SQARVO_UI_BIN=worktree debug 二进制 + SQARVO_BACKEND_BIN=backend debug 二进制 + GDK_BACKEND=x11 DISPLAY=:0，隔离 XDG；本次复核再跑一次仍 10/10 PASS）：4 语句脚本可见页签 ["messages","summary","results"]、「结果」页签只 1 枚、默认页 results；20 条多行 INSERT 可见页签 ["messages","summary"]（没有「结果」）、默认页 messages、窗口外框宽 1400 → 1400（`[layout-audit] 1200x800` 与 `960x640` 均「14 项中 0 项超限」，修复前基线 3472）；AT-SPI 子树每个节点恰好 1 份（换原生 gtk::Stack 后 3 refs / 3 distinct）；单测 cargo test 494 passed / clippy --all-targets -- -D warnings 0 警告 / fmt 通过 S15-R2：结果区显示，消息、摘要和结果页可切换，结果网格返回后保留行。tests/ui/linux/results/run.vO4zDNJo/report.json S18 test_28_sql_workspace_layout.py：首批返回前可用、显隐与焦点、真实 SQL 查询、取消保留结果、未读结果显式 Close。 S21-R1 test_33_sql_result_toolbar.py 最终候选在三档深浅主题按语义核对查询结果工具栏、按钮、状态圆点、可用导出及关闭。 S21-R2 tests/ui/linux/results/run.jz3FWLX7/report.json 核对三档原生工具栏、状态行、导出及活动游标。 S21-R3 tests/ui/linux/results/run.eSQcLe8p/report.json 核对真实分屏、结果状态行、三档主题及导出和关闭。 Q1 隔离 test_48_dispatch_settlement.py 核对真实成功回执被截断后无结果行，摘要不显示成功和影响行数。 隔离 q1_mariadb_dispatch_probe.py 核对原生 DDL 已生效但应答丢失时结果区不出现成功结果。）
+- 实现备注：每组保存独立行库、列定义、读取状态和呈现状态。在途批次使用发起时的结果身份、查询代次和游标；不随当前选择漂移。参见 docs/architecture/sql-result-lifecycle.md。查询导出持有原结果身份。目标文件确认或导出批次发现结果已换成其他轮次或结果集时停止并清理临时文件。查询结果工具栏是单行语义分组。左侧依次为结果集下拉、消息、摘要、结果，右侧为状态圆点、导出与关闭。弹性空间分隔两组；结果集文字可省略，工具栏保持单行。特殊状态和反馈可在内容上方显示。工具栏高度包含上下留白，外沿无额外边框或空行。结果状态及反馈只在有内容时独立显示。导出弹层沿用表数据工具弹层的紧凑样式。「结果」页显示原生网格或对应占位内容。取消、错误、断连之后已加载的行仍可查看；表头与网格尺寸沿用原规则。普通 Execute 已派发但缺少回执时，结果区保留，默认显示消息，没有该轮结果网格或确认的影响行数。结果页网格使用与表数据页一致的 S11 轻量外部布局及 table_grid_inset。不摆 `图例：NULL=…` 这类常驻说明（v0.2.5 去掉）：NULL 由单元格自己渲染（斜体 + 降透明度），不靠图例解释。逐语句文本只进入当前执行消息页。诊断日志记录摘要数量和内部查询 ID。新标签结果区隐藏。实际执行开始即开放，普通模式显示分栏，专注编辑模式保留用户选择并提供恢复入口。隐藏结果保留资源与编辑状态，关闭结果走 tabs.query.results.close。显示后按默认页规则落页，续批不改用户手动选择。最小高度随密度档（query_results_min_height）；显示时编辑器:结果区默认 query_editor_ratio（0.4），可拖动调整（见 tabs.query.splitter）。「结果」页签按**有无结果集**显隐（#231）：任一语句带结果集才出现；全写脚本 / 脚本失败时整页 set_visible(false)，页签条上只剩 消息 / 摘要（不摆一枚永远空的页签）。「结果」页签**恒为 1 枚**，不按结果集拆页签——多结果集通过共用工具栏的下拉访问（tabs.query.results.result_picker）。多语句脚本（#190 / #231）：每个结果集一份独立网格状态（行模型 / 列 / 已加载行数 / 截断计数 / 游标），换入换出时已加载行不丢；续拉（FetchBatch）跟当前选中的结果集走。默认呈现**第一个**结果集（#190 的「最后一条 SELECT」在定稿版式下退役）。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
@@ -3933,8 +3933,8 @@ kind `control` · status `active` · parent `tabs.query.results`
 - 样式：尺寸 `gap_sm`、`gap_xl`
 - 无障碍：可访问名「语句日志」
 - 原生控件：gtk:GtkTextView（只读、等宽）∈ GtkScrolledWindow（横向策略 Never）
-- 同步：Linux done（S22 tests/ui/linux/test_34_sql_execution_report.py 与 test_33_sql_result_toolbar.py：不可变原文、可靠序号与结果关联、完整错误、Ctrl+F 和 Escape。 历史证据。 tests/ui/linux/test_03_sql.py::test_message_page_format PASS：4 语句脚本（2 多行 INSERT + 2 SELECT）消息页 4 段 / 17 行，首段逐字『INSERT INTO widgets (name, qty)\nVALUES ('qa1', 1)\n> Affected rows: 1\n> Query Time: 0.008 seconds』；断言「> Affected rows: 1」2 处、「> OK」2 处、「> Query Time:」4 处且全部匹配 `^> Query Time: \d+\.\d{3} seconds$`、段间正好 3 处空行、首段是完整 SQL 且全文无「（预览）」；tests/ui/linux/test_03_sql.py::test_multi_insert_message_and_summary PASS：20 条多行 INSERT → 20 段、20 行「> Affected rows: 1」、20 行耗时全部合规；QA 只读探针 `[qa] 消息页全文：…`；纯函数 message_log_text / seconds_text / split_statements 的单测在 src/statements.rs（cargo test 494 passed，编排者复核）；test_execute_selection 的按钮、快捷键和菜单用例均断言消息页只含实际执行的选中语句。）
-- 实现备注：基于执行快照及服务端摘要。共享分析范围、服务端序号和预览逐项吻合时显示语句原文；否则标记服务端预览。失败位置无逐条原文证据时显示完整提交原文及确认序号。逐条显示结论、已确认的结果编号、可验证的影响行数与已测驱动耗时。错误保留稳定错误码与安全展示文本，告警按返回内容展示。读取失败不改写已经确认的语句执行结论。只读可选文本在页内换行。原生复制保留；焦点位于消息内容时 Ctrl+F 打开本地查找，Enter 前进，Escape 收起。
+- 同步：Linux done（S22 tests/ui/linux/test_34_sql_execution_report.py 与 test_33_sql_result_toolbar.py：不可变原文、可靠序号与结果关联、完整错误、Ctrl+F 和 Escape。 历史证据。 tests/ui/linux/test_03_sql.py::test_message_page_format PASS：4 语句脚本（2 多行 INSERT + 2 SELECT）消息页 4 段 / 17 行，首段逐字『INSERT INTO widgets (name, qty)\nVALUES ('qa1', 1)\n> Affected rows: 1\n> Query Time: 0.008 seconds』；断言「> Affected rows: 1」2 处、「> OK」2 处、「> Query Time:」4 处且全部匹配 `^> Query Time: \d+\.\d{3} seconds$`、段间正好 3 处空行、首段是完整 SQL 且全文无「（预览）」；tests/ui/linux/test_03_sql.py::test_multi_insert_message_and_summary PASS：20 条多行 INSERT → 20 段、20 行「> Affected rows: 1」、20 行耗时全部合规；QA 只读探针 `[qa] 消息页全文：…`；纯函数 message_log_text / seconds_text / split_statements 的单测在 src/statements.rs（cargo test 494 passed，编排者复核）；test_execute_selection 的按钮、快捷键和菜单用例均断言消息页只含实际执行的选中语句。 Q1 隔离 test_48_dispatch_settlement.py 核对消息显示执行结论未确认，无成功记录及影响行数。 隔离 q1_mariadb_dispatch_probe.py 核对实时下游断连保留未确认文案，缺少成功与影响行数条目。）
+- 实现备注：基于执行快照及服务端摘要。共享分析范围、服务端序号和预览逐项吻合时显示语句原文；否则标记服务端预览。失败位置无逐条原文证据时显示完整提交原文及确认序号。逐条显示结论、已确认的结果编号、可验证的影响行数与已测驱动耗时。错误保留稳定错误码与安全展示文本，告警按返回内容展示。读取失败不改写已经确认的语句执行结论。普通 Execute 缺少回执时，消息写「执行结论尚未确认」，等待已有会话释放。没有成功条目或影响行数。只读可选文本在页内换行。原生复制保留；焦点位于消息内容时 Ctrl+F 打开本地查找，Enter 前进，Escape 收起。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
@@ -4050,8 +4050,8 @@ kind `control` · status `active` · parent `tabs.query.results`
 - 样式：尺寸 `query_result_toolbar_button_height`、`table_tool_button_radius`、`icon_box`
 - 无障碍：可访问名「关闭结果区」
 - 原生控件：gtk:GtkButton（window-close-symbolic）
-- 同步：Linux done（S22 tests/ui/linux/test_35_sql_result_lifecycle.py、test_31_sql_toolbar.py、test_28_sql_workspace_layout.py：Close 在 Execute 之前，取消准备不派发新 SQL，旧记录保留并正确释放。 历史证据。 src/results.rs:450-457（按钮构造 + a11y）；src/sql_page.rs:1277（执行中置灰）/ 1377（丢弃确认）/ 1424（关闭）；#189 隔离 QA AT-SPI 只读遍历 name='关闭结果区' role=button + 截图 189-04（说明行右端 ×） S18 test_28_sql_workspace_layout.py：脏行确认及真实 SQLite 回读，正式 Close RPC，执行及取消在途禁用，迟到查询 ID 经服务端 Close 释放后解锁。 S21 test_28_sql_workspace_layout.py 和 test_31_sql_cancel.py：结算前禁用、已加载结果与脏行保留、确认后关闭、实际 RPC。 S21-R1 test_33_sql_result_toolbar.py 复验由查询结果工具栏真实键盘关闭。 S21-R3 tests/ui/linux/results/run.eSQcLe8p/report.json 核对从导出菜单回焦后键盘关闭当前结果区。）
-- 实现备注：仍持有游标时等待 Close 确认后隐藏结果。失败保留结果和游标守卫，并允许重试释放。已完整读取的结果可直接关闭。位于结果工具栏右端导出右侧。使用低强调原生图标按钮，图标 window-close-symbolic，可访问名「关闭结果区」，tooltip「关闭结果区（释放查询资源）」。语义 = Close RPC（幂等，复用既有客户端路径）+ 清 query_id + 重置编辑态 + 重置结果区 + 隐藏并让编辑器占满整页；编辑器里的 SQL 文本保留。结果可见时保留关闭入口。执行、当前结果流式读取、取消待确认或 Close 在途时禁用并说明原因。关闭失败保留状态并提供重试。专注编辑只改变可见性。有脏行（dirty_rows()>0）先弹丢弃确认：「放弃未提交的更改？」正文「关闭结果区将丢弃 N 行未提交的更改。」，按钮 取消 / 放弃更改（破坏性、默认取消、关闭=取消），只接受第一次 response——与数据页 AlertDialog 同一口径；QA 自动应答复用 respond_dialog（只在 QA 参数下启用，不是产品路径的后门）。
+- 同步：Linux done（S22 tests/ui/linux/test_35_sql_result_lifecycle.py、test_31_sql_toolbar.py、test_28_sql_workspace_layout.py：Close 在 Execute 之前，取消准备不派发新 SQL，旧记录保留并正确释放。 历史证据。 src/results.rs:450-457（按钮构造 + a11y）；src/sql_page.rs:1277（执行中置灰）/ 1377（丢弃确认）/ 1424（关闭）；#189 隔离 QA AT-SPI 只读遍历 name='关闭结果区' role=button + 截图 189-04（说明行右端 ×） S18 test_28_sql_workspace_layout.py：脏行确认及真实 SQLite 回读，正式 Close RPC，执行及取消在途禁用，迟到查询 ID 经服务端 Close 释放后解锁。 S21 test_28_sql_workspace_layout.py 和 test_31_sql_cancel.py：结算前禁用、已加载结果与脏行保留、确认后关闭、实际 RPC。 S21-R1 test_33_sql_result_toolbar.py 复验由查询结果工具栏真实键盘关闭。 S21-R3 tests/ui/linux/results/run.eSQcLe8p/report.json 核对从导出菜单回焦后键盘关闭当前结果区。 Q1 隔离 test_48_dispatch_settlement.py 核对执行未确认期间关闭结果区按钮禁用。）
+- 实现备注：仍持有游标时等待 Close 确认后隐藏结果。失败保留结果和游标守卫，并允许重试释放。已完整读取的结果可直接关闭。位于结果工具栏右端导出右侧。使用低强调原生图标按钮，图标 window-close-symbolic，可访问名「关闭结果区」，tooltip「关闭结果区（释放查询资源）」。语义 = Close RPC（幂等，复用既有客户端路径）+ 清 query_id + 重置编辑态 + 重置结果区 + 隐藏并让编辑器占满整页；编辑器里的 SQL 文本保留。结果可见时保留关闭入口。执行、普通 Execute 未确认、当前结果流式读取、取消待确认或 Close 在途时禁用并说明原因。关闭失败保留状态并提供重试。专注编辑只改变可见性。有脏行（dirty_rows()>0）先弹丢弃确认：「放弃未提交的更改？」正文「关闭结果区将丢弃 N 行未提交的更改。」，按钮 取消 / 放弃更改（破坏性、默认取消、关闭=取消），只接受第一次 response——与数据页 AlertDialog 同一口径；QA 自动应答复用 respond_dialog（只在 QA 参数下启用，不是产品路径的后门）。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
@@ -4065,8 +4065,8 @@ kind `control` · status `active` · parent `tabs`
 
 - 样式：槽位 `dialogs`；尺寸 `badge_min_height`
 - 无障碍：可访问名「关闭标签？」
-- 同步：Linux done（隔离 test_unconfirmed_input_guards_and_two_table_tabs 真实 Ctrl+W 显示未确认输入，取消后输入保留并可再关闭。test_review_combined_close_keeps_sql_and_result_edits 复验原有 SQL 保护。 test_40_table_design.py 验证结构草稿取消保留，放弃才关闭。）
-- 实现备注：结构草稿使用相同关闭守卫，提供放弃与取消响应。在有未保存 SQL、结构草稿、脏行、待提交结果、活动事务或执行中的查询时出现；默认响应与关闭响应都是「取消」（关闭窗口的叉不会变成放弃）。正文列出关闭的实际影响；未绑定 SQL 的放弃确认只说明将丢失草稿。被 `close-page` 信号拦下的那次关闭必须由 `close_page_finish(page, confirm)` 收尾：不回话页面会停在「正在关闭」，之后再点关闭毫无反应。按钮的破坏性 / 建议档：放弃（或回滚）是破坏性、保存是建议、取消是默认；数据页只有事务没有脏行时只给「回滚事务并关闭」+「取消」。
+- 同步：Linux done（隔离 test_unconfirmed_input_guards_and_two_table_tabs 真实 Ctrl+W 显示未确认输入，取消后输入保留并可再关闭。test_review_combined_close_keeps_sql_and_result_edits 复验原有 SQL 保护。 test_40_table_design.py 验证结构草稿取消保留，放弃才关闭。 Q1 隔离 test_48_dispatch_settlement.py 核对Ctrl+W 展示写入结果未确认，取消后保留新增草稿。 隔离 q1_mariadb_dispatch_probe.py 核对原生 COMMIT 应答丢失后 Ctrl+W 的确认不提供保存。）
+- 实现备注：结构草稿使用相同关闭守卫，提供放弃与取消响应。在有未保存 SQL、结构草稿、脏行、待提交结果、活动事务或执行中的查询时出现；默认响应与关闭响应都是「取消」（关闭窗口的叉不会变成放弃）。正文列出关闭的实际影响；未绑定 SQL 的放弃确认只说明将丢失草稿。被 `close-page` 信号拦下的那次关闭必须由 `close_page_finish(page, confirm)` 收尾：不回话页面会停在「正在关闭」，之后再点关闭毫无反应。新增行正在等待写入回执时先阻止关页。写入结果无法确认时，关闭确认说明原因，提供放弃与取消。按钮的破坏性 / 建议档：放弃（或回滚）是破坏性、保存是建议、取消是默认；数据页只有事务没有脏行时只给「回滚事务并关闭」+「取消」。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
@@ -4089,12 +4089,12 @@ kind `item` · status `active` · parent `tabs.close_dialog`
 kind `item` · status `active` · parent `tabs.close_dialog`
 
 - 无障碍：可访问名「保存并关闭」
-- 同步：Linux done（§4 保存并关闭；advance_close 的两段相位与失败保留）
+- 同步：Linux done（§4 保存并关闭；advance_close 的两段相位与失败保留 Q1 隔离 test_48_dispatch_settlement.py 核对未确认新增的关闭对话框没有保存入口。）
 - 实现备注：有事务时文案写「保存、提交事务并关闭」：在事务里只提交脏行就断开，服务端会把事务回滚 —— 用户以为「保存了」，实际什么都没留下。顺序固定：先提交脏行 → 若标签有未提交事务再提交事务 → 最后才摘页面；任一步失败都保留标签并在页内说明原因。建议档（suggested），但不做默认响应（默认是取消）。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| click | 确认框在显示且只有可应用的本地草稿，没有未确认输入 | 先提交脏行 → 再提交标签自己的事务 → 最后摘页面；提交失败时标签保留，页内提示「保存失败：事务处于「<标签>」，标签未关闭。请处理事务后再关闭。」 | `src/tabs.rs:2808、src/tabs.rs:2359、src/tabs.rs:2401` |
+| click | 确认框在显示且只有可应用的本地草稿，没有未确认输入或未确认的写入结果 | 先提交脏行 → 再提交标签自己的事务 → 最后摘页面；提交失败时标签保留，页内提示「保存失败：事务处于「<标签>」，标签未关闭。请处理事务后再关闭。」 | `src/tabs.rs:2808、src/tabs.rs:2359、src/tabs.rs:2401` |
 
 ### `tabs.close_dialog.cancel` 「取消」
 
@@ -4269,7 +4269,7 @@ kind `control` · status `active` · parent `workspace.mcp_management`
 - 样式：尺寸 `gap_sm`、`gap_xxl`
 - 无障碍：可访问名「HTTP 端口 / 复制 MCP 地址 / 保存端口 / 启动 HTTP 服务 / 停止 HTTP 服务」；Tab 管理页第一组，端口和地址复制同一设置行
 - 原生控件：gtk:AdwActionRow + GtkEntry + GtkButton + GtkLabel
-- 同步：Linux done（AT-SPI test_06_mcp_access.py 验证端口冲突；test_07_mcp_http.py 验证端口保存、启停和停服时禁用地址复制。）
+- 同步：Linux done（AT-SPI test_06_mcp_access.py 验证端口冲突；test_07_mcp_http.py 验证端口保存、启停、停服时禁用地址复制和受管进程直接 SIGTERM 后显示已停止。）
 - 实现备注：状态与回环地址使用同一原生设置行的标题和副标题。服务状态、端口图标与行内控件使用原生设置行对齐。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |

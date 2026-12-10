@@ -857,9 +857,11 @@ impl TableFailure {
 
     /// A missing transaction reply cannot establish whether the database executed the action.
     pub fn transaction_outcome_unconfirmed(&self) -> bool {
+        let code = self.code();
         self.is_session_lost()
+            || super::error::is_uncertain_database_reply(code)
             || matches!(
-                self.code(),
+                code,
                 "deadline_exceeded"
                     | "query.write_unconfirmed"
                     | "transaction.already_active"
@@ -873,7 +875,7 @@ impl TableFailure {
                 tonic::Code::DataLoss,
             ]
             .iter()
-            .any(|code| self.code() == code.description())
+            .any(|status| code == status.description())
     }
 
     /// 服务端是否要求风险确认（界面确认后带 `acknowledge_risk` 重试）。
@@ -921,7 +923,10 @@ pub fn failure_from_status(status: &tonic::Status) -> TableFailure {
             return TableFailure::TransactionAlreadyActive { message };
         }
         "capability.unsupported" => return TableFailure::Unsupported { message },
-        "session.not_found" => return TableFailure::SessionLost { message },
+        "session.not_found"
+        | "sqlite.session_closed"
+        | "mariadb.session_closed"
+        | "table_data.snapshot_session_retired" => return TableFailure::SessionLost { message },
         "" => {}
         other => {
             return TableFailure::Other {
@@ -1155,6 +1160,16 @@ mod tests {
             );
             status
         };
+        for code in [
+            "sqlite.session_closed",
+            "mariadb.session_closed",
+            "table_data.snapshot_session_retired",
+        ] {
+            assert!(
+                failure_from_status(&status(tonic::Code::FailedPrecondition, code))
+                    .is_session_lost()
+            );
+        }
         assert!(matches!(
             failure_from_status(&status(
                 tonic::Code::FailedPrecondition,
@@ -1173,6 +1188,21 @@ mod tests {
             )),
             TableFailure::ConfirmationRequired { .. }
         ));
+        for (grpc, tag, unconfirmed) in [
+            (tonic::Code::Unavailable, "mariadb.connection_failed", true),
+            (tonic::Code::Unavailable, "mariadb.transaction_lost", true),
+            (tonic::Code::DeadlineExceeded, "mariadb.query_timeout", true),
+            (tonic::Code::DeadlineExceeded, "mariadb.server_error", false),
+            (
+                tonic::Code::PermissionDenied,
+                "mariadb.permission_denied",
+                false,
+            ),
+        ] {
+            let failure = failure_from_status(&status(grpc, tag));
+            assert_eq!(failure.code(), tag);
+            assert_eq!(failure.transaction_outcome_unconfirmed(), unconfirmed);
+        }
         // 无稳定错误码时按 gRPC 状态码归类，不猜业务语义。
         assert!(matches!(
             failure_from_status(&tonic::Status::unimplemented("没有实现")),

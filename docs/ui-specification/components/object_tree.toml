@@ -665,21 +665,23 @@ status = "active"
 style.metrics = ["font_ui"]
 impl_notes = [
   "只有表节点有；视图没有（往视图 INSERT 不可重放）。",
-  "按浏览会话 offset 逐页读全表，建表语句与列名在同一后台线程读，不跨连接。",
+  "建表语句、列名和行来自浏览会话上同一个已提交快照。确认框说明在线导出的适用范围。",
+  "无稳定主键、无法验证快照、遇到截断值或二进制值时明确失败。",
   "取消或失败不留半截文件；SQL 引号按该连接驱动（MariaDB 反引号 / SQLite 双引号）。",
+  "取消时等待快照释放确认。若原浏览会话已关闭，清除该连接的浏览绑定，重新连接后可再次转储。",
 ]
 
 [[component.interaction]]
 trigger = "click"
 precondition = "表节点且该连接有浏览会话"
-result = "弹确认「转储表 <表名>？」→ 选文件（默认 <表名>.sql，过滤 *.sql）→ 进度 / 可取消；不需要先打开标签"
-source = "src/tree.rs:3305、src/tree.rs:738、src/export_ui.rs"
+result = "选文件（默认 <表名>.sql，过滤 *.sql）→ 确认「转储表 <表名>？」→ 进度与取消，完成后原子发布；无需打开数据标签"
+source = "src/tree.rs::MenuItem::DumpTable、src/export_ui.rs::begin_object_dump"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "27ae7916b89b"
-commit = "7436cd5"
-evidence = "§2.3 转储表…（v0.2.5）"
+spec_hash = "b2ee3daded41"
+commit = ""
+evidence = "tests/ui/linux/test_47_whole_table_export.py：树中 SQLite 转储回放、无主键、截断和二进制拒绝。q1_mariadb_export_probe.py：树中 MariaDB 转储在独立库回放、无主键拒绝和第二页取消清理。 MariaDB 隔离用例 tree-cancel_in_flight：取消锁住的导出，重连后从树重试，独立脚本回读。"
 
 [[component]]
 id = "object_tree.hint"

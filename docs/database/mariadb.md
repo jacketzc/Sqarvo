@@ -814,6 +814,22 @@ test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
   组的 `⟳`（v0.2.3.3 删除了「Last Refresh」旁的重复按钮）；连续翻页的稳定性只在「无 sort +
   `page_token`」时成立。
 
+### 受控表数据写入
+
+- MariaDB 表数据页仅对永久 InnoDB 基表提供受控写入。MyISAM 等引擎仍可浏览，
+  即使有主键也会报告对象的编辑能力不可用。写入请求在派发行变更前返回
+  `table_data.read_only`。
+- 行更新、删除和插入先在同一原生事务内获取目标的元数据锁，再核对引擎、原生打开的
+  对象类型和列定义。外部 `ALTER TABLE` 已完成时按新引擎判定。外部 DDL 不能在
+  本批验证通过后、事务结束前切换目标引擎。显式事务持锁到外层结束。只有 INSERT
+  权限时，插入路径可通过 `EXPLAIN INSERT` 获取元数据锁。MariaDB 11.2 以前由
+  `SHOW CREATE TABLE` 排除会话临时表遮蔽。见 [MariaDB TABLES 文档](https://mariadb.com/docs/server/reference/system-tables/information-schema/information-schema-tables/information-schema-tables-table)。
+- 取消或失败仅在 MariaDB 确认完整回滚后返回回滚回执。触发器可能写入非事务性对象。
+  MariaDB 返回不完整回滚告警时，对首次调用和同一会话中的重复回滚报告相同的失败。
+  合成库验证使用独立只读连接。
+- 对象引用保留库名、表名和列名中的有效空白与引号。驱动按原生标识符规则查找，
+  需要生成 SQL 时按方言引用标识符。
+
 ### 总数三态与阈值
 
 | 条件 | SQL | `total_kind` |

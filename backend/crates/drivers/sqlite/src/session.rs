@@ -14,6 +14,7 @@ use sqarvo_common::{
     Error, ErrorCategory, ErrorCode, QueryId, Result, SessionId, StatementFailure, TransactionId,
 };
 use sqarvo_driver_api::ddl::{Change as DdlChange, Inspection as DdlInspection};
+use sqarvo_driver_api::driver::CommandReply;
 use sqarvo_driver_api::schema::{
     ChangeInspection, Execution, Outcome, RecoveryMarker, SchemaTarget, Snapshot, Step, StepResult,
     StepState,
@@ -67,6 +68,7 @@ enum Command {
     },
     Begin {
         options: TransactionOptions,
+        snapshot: Option<sqarvo_driver_api::ObjectRef>,
         reply: oneshot::Sender<Result<TransactionId>>,
     },
     Commit {
@@ -222,6 +224,7 @@ struct QueryState {
     session_id: SessionId,
     active: Mutex<Option<QueryId>>,
     cancelled: AtomicBool,
+    snapshot_retired: AtomicBool,
 }
 
 /// SQLite 会话。
@@ -233,6 +236,7 @@ pub struct SqliteSession {
     sender: mpsc::UnboundedSender<Command>,
     closed: AtomicBool,
     join: Mutex<Option<std::thread::JoinHandle<()>>>,
+    native_exit: tokio::sync::watch::Receiver<()>,
     interrupt: Arc<InterruptHandle>,
     state: Arc<QueryState>,
 }
@@ -254,12 +258,15 @@ impl SqliteSession {
             session_id,
             active: Mutex::new(None),
             cancelled: AtomicBool::new(false),
+            snapshot_retired: AtomicBool::new(false),
         });
         let thread_state = Arc::clone(&state);
+        let (native_owner, native_exit) = tokio::sync::watch::channel(());
 
         let join = std::thread::Builder::new()
             .name("sqarvo-sqlite".to_owned())
             .spawn(move || {
+                let _native_owner = native_owner;
                 let uses_file_uri = path.starts_with("file:");
                 let connection = if existing {
                     let flags = if read_only {
@@ -300,6 +307,7 @@ impl SqliteSession {
             sender,
             closed: AtomicBool::new(false),
             join: Mutex::new(Some(join)),
+            native_exit,
             interrupt,
             state,
         })
@@ -310,6 +318,18 @@ impl SqliteSession {
             return Err(Error::failed_precondition(SESSION_CLOSED, "Session closed"));
         }
         Ok(())
+    }
+
+    fn queue_command<T>(
+        &self,
+        build: impl FnOnce(oneshot::Sender<Result<T>>) -> Command,
+    ) -> Result<oneshot::Receiver<Result<T>>> {
+        self.ensure_open()?;
+        let (reply, wait) = oneshot::channel();
+        self.sender
+            .send(build(reply))
+            .map_err(|_| Self::closed_error())?;
+        Ok(wait)
     }
 
     /// 把元数据请求交给会话线程执行。只由 [`crate::metadata`] 调用。
@@ -376,10 +396,14 @@ fn run_connection(
     uses_file_uri: bool,
 ) {
     let mut transaction: Option<OpenTransaction> = None;
+    let mut snapshot_settings = None;
     loop {
         let Some(command) = receiver.blocking_recv() else {
             return;
         };
+        if state.snapshot_retired.load(Ordering::Acquire) {
+            return;
+        }
         match command {
             Command::SessionContext { reply } => {
                 let _ = reply.send(session_context(&connection));
@@ -400,8 +424,38 @@ fn run_connection(
                     "The current session has no in-flight query",
                 )));
             }
-            Command::Begin { options, reply } => {
-                let _ = reply.send(begin_transaction(&connection, &mut transaction, options));
+            Command::Begin {
+                options,
+                snapshot,
+                reply,
+            } => {
+                let result = if let Some(object) = snapshot {
+                    start_table_snapshot(
+                        &mut connection,
+                        &state,
+                        &mut snapshot_settings,
+                        &mut transaction,
+                        options,
+                        &object,
+                    )
+                } else {
+                    begin_transaction(&connection, &mut transaction, options)
+                };
+                if result.is_err()
+                    && let Some(settings) = snapshot_settings.take()
+                {
+                    let cleanup = rollback_if_open(&connection, &mut transaction)
+                        .and_then(|()| settings.restore(&mut connection));
+                    if let Err(error) = cleanup {
+                        let _ = reply.send(Err(Error::failed_precondition(
+                            ErrorCode::TRANSACTION_FAILED,
+                            "Could not confirm cleanup of the sqlite table snapshot",
+                        )
+                        .with_source(error)));
+                        return;
+                    }
+                }
+                let _ = reply.send(result);
             }
             Command::Commit {
                 strict,
@@ -409,7 +463,7 @@ fn run_connection(
                 reply,
             } => {
                 let result =
-                    if strict && !ddl_commit_ready(&connection, transaction, transaction_id) {
+                    if strict && !write_commit_ready(&connection, transaction, transaction_id) {
                         Err(transaction_aborted())
                     } else {
                         commit_transaction(&connection, &mut transaction, &transaction_id)
@@ -420,11 +474,17 @@ fn run_connection(
                 transaction_id,
                 reply,
             } => {
-                let _ = reply.send(rollback_transaction(
-                    &connection,
-                    &mut transaction,
-                    &transaction_id,
-                ));
+                let result = rollback_transaction(&connection, &mut transaction, &transaction_id);
+                if let Some(settings) = snapshot_settings.take() {
+                    let result = result.and_then(|()| settings.restore(&mut connection));
+                    let retire = result.is_err();
+                    let _ = reply.send(result);
+                    if retire {
+                        return;
+                    }
+                } else {
+                    let _ = reply.send(result);
+                }
             }
             Command::InspectDdl { change, reply } => {
                 let _ = reply.send(crate::ddl::inspect(&connection, &change));
@@ -583,6 +643,153 @@ fn observe_transaction(connection: &Connection, transaction: &mut Option<OpenTra
 /// - 读写事务用 `BEGIN IMMEDIATE`：桌面前端的交互式事务总是短事务，先拿写锁可以
 ///   避免「先读后写」时锁升级失败（`SQLITE_BUSY` 在升级阶段不可重试，只能整事务回滚）；
 /// - 只读事务用 `BEGIN DEFERRED`：不需要写锁，不阻塞其它连接的写入。
+struct SnapshotSettings {
+    query_only: bool,
+    busy_timeout: u32,
+}
+
+impl SnapshotSettings {
+    fn restore(self, connection: &mut Connection) -> Result<()> {
+        let map = |error| map_sqlite_error(error, "Failed to restore SQLite snapshot settings");
+        connection
+            .progress_handler(0, None::<fn() -> bool>)
+            .map_err(map)?;
+        connection
+            .busy_timeout(std::time::Duration::from_millis(u64::from(
+                self.busy_timeout,
+            )))
+            .map_err(map)?;
+        connection
+            .pragma_update(None, "query_only", self.query_only)
+            .map_err(map)
+    }
+}
+
+fn start_table_snapshot(
+    connection: &mut Connection,
+    state: &Arc<QueryState>,
+    saved: &mut Option<SnapshotSettings>,
+    transaction: &mut Option<OpenTransaction>,
+    options: TransactionOptions,
+    object: &sqarvo_driver_api::ObjectRef,
+) -> Result<TransactionId> {
+    if transaction.is_some() || !connection.is_autocommit() {
+        return begin_transaction(connection, transaction, options);
+    }
+    let map = |error| map_sqlite_error(error, "Failed to configure SQLite snapshot settings");
+    let query_only = connection
+        .pragma_query_value(None, "query_only", |row| row.get(0))
+        .map_err(map)?;
+    let busy_timeout: u32 = connection
+        .pragma_query_value(None, "busy_timeout", |row| row.get(0))
+        .map_err(map)?;
+    *saved = Some(SnapshotSettings {
+        query_only,
+        busy_timeout,
+    });
+    connection
+        .busy_timeout(std::time::Duration::from_millis(u64::from(
+            busy_timeout.min(1000),
+        )))
+        .map_err(map)?;
+    let state = Arc::clone(state);
+    connection
+        .progress_handler(
+            1000,
+            Some(move || state.snapshot_retired.load(Ordering::Acquire)),
+        )
+        .map_err(map)?;
+    let id = begin_transaction(connection, transaction, options)?;
+    pin_table_snapshot(connection, object)?;
+    Ok(id)
+}
+
+fn pin_table_snapshot(
+    connection: &Connection,
+    object: &sqarvo_driver_api::ObjectRef,
+) -> Result<()> {
+    use crate::metadata::{
+        master_table, primary_key, quote_identifier, table_data_target, table_identifier,
+    };
+
+    let map = |error| map_sqlite_error(error, "Failed to pin the SQLite table snapshot");
+    let unsafe_snapshot = || {
+        Error::unsupported(
+            ErrorCode::CAPABILITY_UNSUPPORTED,
+            "A whole-table export requires an ordinary SQLite table and isolated reads",
+        )
+    };
+    let dirty_reads: bool = connection
+        .pragma_query_value(None, "read_uncommitted", |row| row.get(0))
+        .map_err(map)?;
+    if dirty_reads {
+        return Err(unsafe_snapshot());
+    }
+    let (database, table) = table_data_target(object)?;
+    if table != object.qualified_name.name
+        || object.qualified_name.catalog.as_deref() != Some(database.as_str())
+    {
+        return Err(unsafe_snapshot());
+    }
+    // A real read of the schema B-tree establishes the snapshot before any
+    // pragma-based checks or row reads can observe a different definition.
+    let schema_read = format!(
+        "SELECT 1 FROM {} WHERE name = ?1 COLLATE NOCASE AND type = 'table'",
+        master_table(&database)
+    );
+    connection
+        .query_row(&schema_read, [&table], |_| Ok(()))
+        .map_err(map)?;
+    let kind: String = connection
+        .query_row(
+            "SELECT type FROM pragma_table_list WHERE schema = ?1 AND name = ?2 COLLATE NOCASE",
+            [&database, &table],
+            |row| row.get(0),
+        )
+        .map_err(map)?;
+    if kind != "table" || table.to_ascii_lowercase().starts_with("sqlite_") {
+        return Err(unsafe_snapshot());
+    }
+    let key = primary_key(connection, object)?;
+    let no_stable_key = || {
+        Error::failed_precondition(
+            ErrorCode::TABLE_DATA_NO_PRIMARY_KEY,
+            "A whole-table export requires a primary key that gives every row a distinct sort position",
+        )
+    };
+    if key.is_empty() {
+        return Err(no_stable_key());
+    }
+    let indexed: bool = connection
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_index_list(?1, ?2) WHERE origin = 'pk')",
+            [&table, &database],
+            |row| row.get(0),
+        )
+        .map_err(map)?;
+    if indexed {
+        // An indexed SQLite PRIMARY KEY can allow NULLs or specify a different
+        // collation from ORDER BY. Test the actual ordering equivalence classes.
+        let names = key
+            .column_names()
+            .into_iter()
+            .map(quote_identifier)
+            .collect::<Vec<_>>()
+            .join(", ");
+        let ties = format!(
+            "SELECT EXISTS(SELECT 1 FROM {} GROUP BY {names} HAVING count(*) > 1)",
+            table_identifier(&database, &table)
+        );
+        if connection
+            .query_row(&ties, [], |row| row.get(0))
+            .map_err(map)?
+        {
+            return Err(no_stable_key());
+        }
+    }
+    Ok(())
+}
+
 fn begin_transaction(
     connection: &Connection,
     transaction: &mut Option<OpenTransaction>,
@@ -636,7 +843,7 @@ fn begin_transaction(
     Ok(id)
 }
 
-fn ddl_commit_ready(
+fn write_commit_ready(
     connection: &Connection,
     transaction: Option<OpenTransaction>,
     id: TransactionId,
@@ -1824,12 +2031,18 @@ impl DriverSession for SqliteSession {
         &self,
         request: ParameterizedExecuteRequest,
     ) -> Result<ExecutionStart> {
-        self.ensure_open()?;
-        let (reply, wait) = oneshot::channel();
-        self.sender
-            .send(Command::ExecuteParameterized { request, reply })
-            .map_err(|_| Self::closed_error())?;
+        let wait = self.queue_command(|reply| Command::ExecuteParameterized { request, reply })?;
         wait.await.map_err(|_| Self::closed_error())?
+    }
+
+    fn dispatch_parameterized(
+        &self,
+        request: ParameterizedExecuteRequest,
+    ) -> Result<CommandReply<ExecutionStart>> {
+        let wait = self.queue_command(|reply| Command::ExecuteParameterized { request, reply })?;
+        Ok(Box::pin(async move {
+            wait.await.map_err(|_| Self::closed_error())?
+        }))
     }
 
     async fn fetch(
@@ -1890,25 +2103,57 @@ impl DriverSession for SqliteSession {
     }
 
     async fn begin_transaction(&self, options: TransactionOptions) -> Result<TransactionId> {
-        self.ensure_open()?;
-        let (reply, wait) = oneshot::channel();
-        self.sender
-            .send(Command::Begin { options, reply })
-            .map_err(|_| Self::closed_error())?;
-        wait.await.map_err(|_| Self::closed_error())?
+        self.begin_with_snapshot(options, None).await
+    }
+
+    async fn begin_table_snapshot(
+        &self,
+        object: &sqarvo_driver_api::ObjectRef,
+        _options: &sqarvo_driver_api::BrowseOptions,
+    ) -> Result<TransactionId> {
+        crate::metadata::validate_session(self.session_id(), object)?;
+        self.begin_with_snapshot(
+            TransactionOptions {
+                isolation: IsolationLevel::Serializable,
+                read_only: true,
+            },
+            Some(object.clone()),
+        )
+        .await
+    }
+
+    fn retire_table_snapshot(&self) {
+        self.closed.store(true, Ordering::Release);
+        if self.state.snapshot_retired.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        self.interrupt.interrupt();
+        let (reply, _) = oneshot::channel();
+        let _ = self.sender.send(Command::Close { reply });
+    }
+
+    async fn wait_table_snapshot_retired(&self) {
+        let _ = self.native_exit.clone().changed().await;
     }
 
     async fn commit_transaction(&self, transaction_id: &TransactionId) -> Result<()> {
-        self.ensure_open()?;
-        let (reply, wait) = oneshot::channel();
-        self.sender
-            .send(Command::Commit {
-                strict: false,
-                transaction_id: *transaction_id,
-                reply,
-            })
-            .map_err(|_| Self::closed_error())?;
+        let wait = self.queue_command(|reply| Command::Commit {
+            strict: false,
+            transaction_id: *transaction_id,
+            reply,
+        })?;
         wait.await.map_err(|_| Self::closed_error())?
+    }
+
+    fn dispatch_commit(&self, transaction_id: TransactionId) -> Result<CommandReply<()>> {
+        let wait = self.queue_command(|reply| Command::Commit {
+            strict: true,
+            transaction_id,
+            reply,
+        })?;
+        Ok(Box::pin(async move {
+            wait.await.map_err(|_| Self::closed_error())?
+        }))
     }
 
     async fn rollback_transaction(&self, transaction_id: &TransactionId) -> Result<()> {
@@ -1924,14 +2169,12 @@ impl DriverSession for SqliteSession {
     }
 
     async fn close(&self) -> Result<()> {
-        if self.closed.swap(true, Ordering::SeqCst) {
-            return Ok(());
+        if !self.closed.swap(true, Ordering::SeqCst) {
+            let (reply, _) = oneshot::channel();
+            let _ = self.sender.send(Command::Close { reply });
         }
-
-        let (reply, wait) = oneshot::channel();
-        if self.sender.send(Command::Close { reply }).is_ok() {
-            let _ = wait.await;
-        }
+        // Admission can be closed before the actor releases its native connection.
+        self.wait_table_snapshot_retired().await;
 
         let join = self
             .join
@@ -1949,6 +2192,25 @@ impl DriverSession for SqliteSession {
             })?;
         }
         Ok(())
+    }
+}
+
+impl SqliteSession {
+    async fn begin_with_snapshot(
+        &self,
+        options: TransactionOptions,
+        snapshot: Option<sqarvo_driver_api::ObjectRef>,
+    ) -> Result<TransactionId> {
+        self.ensure_open()?;
+        let (reply, wait) = oneshot::channel();
+        self.sender
+            .send(Command::Begin {
+                options,
+                snapshot,
+                reply,
+            })
+            .map_err(|_| Self::closed_error())?;
+        wait.await.map_err(|_| Self::closed_error())?
     }
 }
 
@@ -2036,5 +2298,80 @@ mod type_mapping_tests {
         assert_eq!(map_declared_type(Some("DATETIME")), expected);
         assert_eq!(map_declared_type(Some("TIMESTAMP")), expected);
         assert_eq!(map_declared_type(Some("datetime(6)")), expected);
+    }
+}
+
+#[cfg(test)]
+mod snapshot_close_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn close_waits_for_retired_snapshot_connection() {
+        use std::future::{Future, poll_fn};
+        use std::task::Poll;
+
+        let database = tempfile::NamedTempFile::new().unwrap();
+        let connection = Connection::open(database.path()).unwrap();
+        connection
+            .execute_batch("CREATE TABLE probe(id INTEGER PRIMARY KEY); BEGIN")
+            .unwrap();
+        connection
+            .query_row("SELECT COUNT(*) FROM probe", [], |_| Ok(()))
+            .unwrap();
+        let interrupt = Arc::new(connection.get_interrupt_handle());
+        let (sender, mut commands) = mpsc::unbounded_channel();
+        let (native_owner, native_exit) = tokio::sync::watch::channel(());
+        let (releasing, release) = oneshot::channel();
+        let join = std::thread::spawn(move || {
+            let _native_owner = native_owner;
+            assert!(matches!(
+                commands.blocking_recv(),
+                Some(Command::Close { .. })
+            ));
+            // The actor has received retirement but still holds its native lock.
+            let _ = release.blocking_recv();
+            drop(connection);
+        });
+        let session_id = SessionId::new();
+        let session = SqliteSession {
+            read_only: false,
+            session_id,
+            sender,
+            closed: AtomicBool::new(false),
+            join: Mutex::new(Some(join)),
+            native_exit,
+            interrupt,
+            state: Arc::new(QueryState {
+                session_id,
+                active: Mutex::new(None),
+                cancelled: AtomicBool::new(false),
+                snapshot_retired: AtomicBool::new(false),
+            }),
+        };
+        session.retire_table_snapshot();
+
+        let mut close = std::pin::pin!(session.close());
+        let mut repeated_close = std::pin::pin!(session.close());
+        poll_fn(|cx| {
+            assert!(close.as_mut().poll(cx).is_pending());
+            assert!(repeated_close.as_mut().poll(cx).is_pending());
+            Poll::Ready(())
+        })
+        .await;
+        let independent = Connection::open(database.path()).unwrap();
+        independent.busy_timeout(std::time::Duration::ZERO).unwrap();
+        assert!(independent.execute_batch("BEGIN EXCLUSIVE").is_err());
+        releasing.send(()).unwrap();
+        let (close, repeated_close) =
+            tokio::time::timeout(std::time::Duration::from_secs(2), async {
+                tokio::join!(close, repeated_close)
+            })
+            .await
+            .unwrap();
+        close.unwrap();
+        repeated_close.unwrap();
+        independent
+            .execute_batch("BEGIN EXCLUSIVE; ROLLBACK")
+            .unwrap();
     }
 }

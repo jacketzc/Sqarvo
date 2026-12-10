@@ -80,6 +80,14 @@ SQLite 触发器目录用例使用 `tests/ui/linux/test_39_object_categories.py`
 再检查重入 Objects 的列表与请求次数。SQLite 场景从连接行建立 SQL 标签，再选回
 Tables 作用域。
 
+Q1.2 和 G17.10 的 MariaDB 用例使用新建的专用回环实例。先加载
+[`q1_mariadb_dispatch_fixture.sql`](../../integration/q1_mariadb_dispatch_fixture.sql)，再用
+`scripts/run-ui-tests-isolated.sh tests/ui/linux/q1_mariadb_dispatch_probe.py --s27-mariadb-fixture=/path/to/fixture.json`
+运行。夹具 JSON 提供 `client`、`socket` 和 `port`。INSERT 用例默认断言
+`mariadb.transaction_lost`。使用旧后端对照时可在 JSON 中用 `insert_error_code`
+指定预期错误码。每个用例启动独立回环应答代理，
+记录被抑制的原生成功应答，用管理员 Unix socket 独立回读合成数据。
+
 需要显示的 Rust 忽略测试也走同一入口。先在 scope 外构建并读取 Cargo 输出的测试二进制
 绝对路径，再在 scope 内执行测试：
 
@@ -300,3 +308,9 @@ MariaDB 在专用回环实例加载 [预览夹具](../../integration/mariadb_s30
 scripts/run-ui-tests-isolated.sh tests/ui/linux/s30r1_mariadb_preview_probe.py \
   --s27-mariadb-fixture=/path/to/disposable-fixture.json
 ```
+
+## 整表在线导出
+
+`scripts/run-ui-tests-isolated.sh tests/ui/linux/test_47_whole_table_export.py` 验证 SQLite 的数据页和树入口、整表三页回读、无主键拒绝，以及在后续页遇到截断值时清理临时文件。
+
+MariaDB 用例使用专用回环实例。将管理员 socket 放在前缀为 `q1-export-maria.` 的独立目录，在该实例加载 [合成夹具](../../integration/mariadb_q1_export_fixture.sql)。沿用 S27 的 JSON 配置运行 `scripts/run-ui-tests-isolated.sh tests/ui/linux/q1_mariadb_export_probe.py --s27-mariadb-fixture=/path/to/disposable-fixture.json`。用例使用仅有读取权限的合成账号导出，在另一个合成库执行实际转储脚本并独立回读。原生元数据锁夹具还覆盖数据页和对象树在等待数据库时取消，验证原绑定断开、重连后再次导出和独立回读。

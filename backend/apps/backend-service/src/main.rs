@@ -35,6 +35,7 @@
 //! 而不是依赖两套约定恰好一致。
 
 use std::ffi::OsString;
+use std::io::Write as _;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -49,6 +50,7 @@ use sqarvo_local_store::{
     open_default_credential_store, write_endpoint_file,
 };
 use sqarvo_query_engine::{QueryLimits, QueryRegistry};
+use sqarvo_rpc_server::services::mcp_server::McpServerManager;
 use sqarvo_rpc_server::{LocalListener, PROTOCOL_VERSION, Services, serve};
 use time::OffsetDateTime;
 use tracing_subscriber::EnvFilter;
@@ -58,6 +60,8 @@ use tracing_subscriber::EnvFilter;
 /// Linux 前端历史上用它（配合 `XDG_RUNTIME_DIR`）覆盖端点位置，因此保留；
 /// 新代码（尤其 Windows 前端）应当传显式的 `--endpoint-file`。
 const ENDPOINT_FILE_ENV: &str = "SQARVO_ENDPOINT_FILE";
+const LAUNCHER_PIPE_ENV: &str = "SQARVO_BACKEND_LAUNCHER_PIPE";
+const MCP_REAPED: &str = "mcp reaped";
 
 #[derive(Debug, Parser)]
 #[command(
@@ -172,7 +176,7 @@ async fn run(cli: Cli) -> Result<()> {
     )
     .with_profile_store(ProfileStore::new(&paths))
     .with_schema_storage(&paths);
-    let mcp = sqarvo_rpc_server::services::mcp_server::McpServerManager::new(paths.config_dir());
+    let mcp = McpServerManager::new(paths.config_dir());
     services.system.set_mcp_manager(Arc::clone(&mcp));
     if let Err(status) = services.profile.initialize().await {
         tracing::warn!(code = ?status.code(), "Shared connection profile migration failed. The profile service will return an error until a retry succeeds");
@@ -196,16 +200,47 @@ async fn run(cli: Cli) -> Result<()> {
         "Backend started"
     );
 
-    let result = serve(listener, token, services, async move {
-        shutdown_signal(signals, parent).await.log();
-    })
-    .await;
+    let (stop_grpc, grpc_shutdown) = tokio::sync::oneshot::channel();
+    let grpc = serve(listener, token, services, async move {
+        let _ = grpc_shutdown.await;
+    });
+    tokio::pin!(grpc);
 
-    // 唯一的清理路径：三种退出触发都从这里过。
-    mcp.shutdown().await;
+    let reap_mcp = reap_managed_mcp(&mcp, cli.parent_pid.is_some());
+    let result = tokio::select! {
+        result = &mut grpc => {
+            reap_mcp.await;
+            result
+        }
+        reason = shutdown_signal(signals, parent) => {
+            reason.log();
+            let _ = stop_grpc.send(());
+            // gRPC requests can still be draining. Start MCP cleanup on the
+            // same signal, and acknowledge reaping before desktop session cleanup.
+            let (result, ()) = tokio::join!(grpc, reap_mcp);
+            result
+        }
+    };
     sessions.close_all().await;
     cleanup(socket_path.as_deref(), &endpoint_path);
     result
+}
+
+async fn reap_managed_mcp(mcp: &McpServerManager, launched: bool) {
+    if !mcp.shutdown().await {
+        tracing::error!("Could not confirm that the managed MCP companion was reaped");
+        return;
+    }
+    let status = mcp.status();
+    if matches!(
+        status.error_code.as_str(),
+        sqarvo_common::managed_mcp::FORCED | sqarvo_common::managed_mcp::UNKNOWN
+    ) {
+        tracing::warn!(code = %status.error_code, "Managed MCP stop was not confirmed clean");
+    }
+    if launched && std::env::var_os(LAUNCHER_PIPE_ENV).is_some() {
+        let _ = writeln!(std::io::stdout().lock(), "{MCP_REAPED}");
+    }
 }
 
 /// 端点描述文件路径：显式参数 > 环境变量 > 默认推导。
@@ -289,7 +324,11 @@ fn init_tracing(filter: &str) {
         eprintln!("Invalid log filter ({error}). Falling back to info");
         EnvFilter::new("info")
     });
-    if let Err(error) = tracing_subscriber::fmt().with_env_filter(filter).try_init() {
+    if let Err(error) = tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_writer(std::io::stderr)
+        .try_init()
+    {
         eprintln!("Failed to initialize logging: {error}");
     }
 }

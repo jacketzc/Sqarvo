@@ -12,10 +12,10 @@
 //! - **逐行写、可取消**：
 //!   - 当前页 / 查询结果：每条 `glib` 定时回调最多写 [`ROWS_PER_TICK`] 行，取消标志
 //!     在行与行之间检查；取消后丢弃 sink，临时文件由它的 `Drop` 删除。
-//!   - 整张表：交给 worker 侧的后台线程 offset 逐页读取、流式写入同一个文件（见
+//!   - 整张表：worker 在后台读取驱动校验的只读快照、流式写入同一个文件（见
 //!     [`crate::backend::worker::Command::ExportTable`]）；界面只轮询进度与结果，
 //!     不碰 RPC、不碰磁盘。取消是置位一个 `Arc<AtomicBool>`（幂等：重复取消不报错）。
-//!     转储表的建表语句也在这个线程里读（DDL 与数据同一个会话）。
+//!     转储表的建表语句和行来自同一份数据库快照。
 //! - **默认不覆盖**：目标已存在时必须再经过一次「覆盖已有文件？」确认。
 //! - 成功后给出**可选中的完整路径**与「复制路径」按钮。
 //!
@@ -61,8 +61,7 @@ pub enum ExportSource {
     Table(Rc<DataPage>),
     /// 对象树里的表：**没有标签**，只有「转储表」（整表 + 建表语句）。
     ///
-    /// 它不走标签会话：行由 worker 用对象引用里的浏览会话按 offset 逐页读，
-    /// 列名与建表语句也在后台线程里读（同一会话，不会跨连接错位）。
+    /// 它不走标签会话：由 worker 用对象引用里的浏览会话读取快照，列名、建表语句和行来自同一份快照。
     Object {
         /// 目标表（含浏览会话 ID）。
         reference: Box<crate::proto::services::v1::ObjectRef>,
@@ -141,10 +140,8 @@ pub enum ExportScope {
         /// 是否有「新增行」草稿（不在文件里）。
         has_insert: bool,
     },
-    /// 整张表：按当前排序与筛选 offset 逐页读取（不设行数上限，可取消）。
+    /// 整张表：按当前排序与筛选读取只读快照。
     TableAll {
-        /// 页面已知的总行数（总数未知 / 未统计时为 `None`，此时不编造）。
-        total: Option<u64>,
         /// 本页有未提交编辑的行数（整表读的是数据库已提交值，不含这些编辑）。
         dirty_rows: usize,
         /// 是否有「新增行」草稿（不在文件里）。
@@ -180,15 +177,7 @@ impl ExportScope {
                     ("loaded", loaded.to_string()),
                 ],
             ),
-            Self::TableAll {
-                total: Some(total), ..
-            } => l10n::tf(
-                "dialogs.export_scope_table_all",
-                &[("total", total.to_string())],
-            ),
-            Self::TableAll { total: None, .. } => {
-                l10n::t("dialogs.export_scope_table_all_unknown").to_owned()
-            }
+            Self::TableAll { .. } => l10n::t("dialogs.export_scope_table_all_unknown").to_owned(),
         }
     }
 
@@ -319,6 +308,9 @@ impl ExportSource {
                     RunState::Limited => Some(l10n::t("dialogs.export_reason_limited")),
                     RunState::Streaming => Some(l10n::t("dialogs.export_reason_streaming")),
                     RunState::Cancelling => Some(l10n::t("tabs.query_state_cancelling")),
+                    RunState::ExecuteUnconfirmed => {
+                        Some(l10n::t("tabs.query_state_execute_unconfirmed"))
+                    }
                     RunState::CancelUnconfirmed => {
                         Some(l10n::t("tabs.query_state_cancel_unconfirmed"))
                     }
@@ -402,28 +394,21 @@ impl ExportSource {
         }
     }
 
-    /// 建立「整张表」的计划：只读列名、总数与编辑态，**不**复制任何行。
+    /// 建立「整张表」的计划：只读编辑态，列名和行由同一快照提供。
     ///
-    /// 行由 worker 侧按当前排序/筛选 offset 逐页读取，界面不持有整表快照。
+    /// worker 按当前排序和筛选逐页读取，界面不持有整表快照。
     #[must_use]
     pub fn plan_whole_table(&self) -> ExportPlan {
         match self {
             // 查询结果没有「整表」语义：退回已加载行（范围对话框不会提供这一项）。
             Self::Query(_) => self.plan(),
             Self::Table(data) => {
-                let total = data.pager_state().total;
-                let total = if total.is_known() {
-                    Some(total.rows)
-                } else {
-                    None
-                };
                 let (dirty_rows, has_insert) = data.export_edit_summary();
                 ExportPlan {
-                    titles: data.export_columns(),
+                    titles: Vec::new(),
                     row_count: 0,
                     truncated_cells: 0,
                     scope: ExportScope::TableAll {
-                        total,
                         dirty_rows,
                         has_insert,
                     },
@@ -436,7 +421,6 @@ impl ExportSource {
                 row_count: 0,
                 truncated_cells: 0,
                 scope: ExportScope::TableAll {
-                    total: None,
                     dirty_rows: 0,
                     has_insert: false,
                 },
@@ -630,12 +614,7 @@ fn choose_range(parent: &gtk::Widget, source: ExportSource, kind: ExportKind) {
                 ExportRange::Page => source.plan(),
                 ExportRange::WholeTable => source.plan_whole_table(),
             };
-            // 明确知道没有行时如实说，不要把用户送进文件选择器再建一个只有表头的文件。
-            let empty = match plan.scope {
-                ExportScope::TableAll { total: Some(0), .. } => true,
-                ExportScope::TableAll { .. } => false,
-                _ => plan.row_count == 0,
-            };
+            let empty = !plan.scope.is_whole_table() && plan.row_count == 0;
             if empty {
                 show_notice(
                     &parent,
@@ -751,12 +730,7 @@ pub fn begin_qa(parent: &gtk::Widget, source: ExportSource, target: PathBuf) {
             "开启"
         }
     );
-    // 转储表允许空表（只写建表语句）；其它格式没有行就没东西可写。
-    let empty = match plan.scope {
-        ExportScope::TableAll { total: Some(0), .. } => kind != ExportKind::Dump,
-        ExportScope::TableAll { .. } => false,
-        _ => plan.row_count == 0,
-    };
+    let empty = !plan.scope.is_whole_table() && plan.row_count == 0;
     if empty {
         eprintln!("[export] QA 跳过：没有可导出的行");
         return;
@@ -786,6 +760,8 @@ fn confirm(
         export::Format::InsertSql => {
             if kind.with_ddl() {
                 body.push_str(l10n::t("dialogs.export_dump_content"));
+            } else if plan.scope.is_whole_table() {
+                body.push_str(l10n::t("dialogs.export_snapshot_insert_scope"));
             } else {
                 body.push_str(l10n::t("dialogs.export_insert_scope"));
             }
@@ -1302,8 +1278,6 @@ struct WholeTableJob {
     dialog: adw::AlertDialog,
     progress: gtk::ProgressBar,
     status: gtk::Label,
-    /// 已知总行数（未知时用脉冲进度条，不编造百分比）。
-    total: Option<u64>,
     /// 与 worker 共享的取消位（置位是一个原子写，重复置位无副作用）。
     cancel: Arc<AtomicBool>,
     finished: Cell<bool>,
@@ -1356,19 +1330,9 @@ fn run_whole_table_export(
         );
         return;
     };
-    let total = match plan.scope {
-        ExportScope::TableAll { total, .. } => total,
-        _ => None,
-    };
-
     let progress = gtk::ProgressBar::new();
     progress.set_show_text(true);
-    if total.is_some() {
-        progress.set_fraction(0.0);
-    } else {
-        // 总数未知：脉冲模式，不假装有百分比。
-        progress.pulse();
-    }
+    progress.pulse();
     let status = gtk::Label::new(Some(&l10n::tf_n(
         "dialogs.export_written_rows",
         0,
@@ -1415,7 +1379,6 @@ fn run_whole_table_export(
     let queued = port.send(Command::ExportTable {
         object: Box::new(object),
         target: target.clone(),
-        titles: plan.titles.clone(),
         options,
         sql,
         with_ddl: kind.with_ddl(),
@@ -1448,7 +1411,6 @@ fn run_whole_table_export(
         dialog: dialog.clone(),
         progress,
         status,
-        total,
         cancel,
         finished: Cell::new(false),
         cancelling: Cell::new(false),
@@ -1547,7 +1509,7 @@ impl WholeTableJob {
         }
     }
 
-    /// 进度：已知总数时按比例，未知时脉冲（不出假百分比）。
+    /// 进度只显示已经写入的行数，无需用表页总行数估算快照。
     ///
     /// 截断单元格数一并显示：整表导出的截断只有一路读到才数得出来，
     /// 用户不必等完成提示才知道文件里有不完整的值。
@@ -1561,37 +1523,12 @@ impl WholeTableJob {
         } else {
             String::new()
         };
-        match self.total {
-            Some(total) if total > 0 => {
-                let fraction = (written as f64 / total as f64).min(1.0);
-                self.progress.set_fraction(fraction);
-                self.status.set_text(&l10n::tf_n(
-                    "dialogs.export_written_total",
-                    total as i64,
-                    &[
-                        ("written", written.to_string()),
-                        ("total", total.to_string()),
-                        ("suffix", suffix.clone()),
-                    ],
-                ));
-            }
-            Some(_) => {
-                self.progress.set_fraction(1.0);
-                self.status.set_text(&l10n::tf_n(
-                    "dialogs.export_written_rows",
-                    written as i64,
-                    &[("written", written.to_string()), ("suffix", suffix.clone())],
-                ));
-            }
-            None => {
-                self.progress.pulse();
-                self.status.set_text(&l10n::tf_n(
-                    "dialogs.export_written_rows",
-                    written as i64,
-                    &[("written", written.to_string()), ("suffix", suffix.clone())],
-                ));
-            }
-        }
+        self.progress.pulse();
+        self.status.set_text(&l10n::tf_n(
+            "dialogs.export_written_rows",
+            written as i64,
+            &[("written", written.to_string()), ("suffix", suffix)],
+        ));
     }
 
     /// 后台报成功：文件已经落盘（临时文件已改名）。

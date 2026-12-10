@@ -18,15 +18,19 @@ use mysql_async::{Conn, Opts, Row as MyRow, Value as MyValue};
 use sqarvo_common::{
     Error, ErrorCategory, ErrorCode, QueryId, Result, SessionId, StatementFailure, TransactionId,
 };
+use sqarvo_driver_api::driver::CommandReply;
 use sqarvo_driver_api::{
-    CatalogKind, DriverSession, ExecuteRequest, ExecutionStart, IsolationLevel,
-    MULTI_STATEMENT_ROW_BUDGET, ParameterizedExecuteRequest, ResultBatch, SessionContext,
-    StatementSummary, TransactionOptions, Value, sql_preview,
+    BrowseOptions, CatalogKind, DriverSession, ExecuteRequest, ExecutionStart, IsolationLevel,
+    MULTI_STATEMENT_ROW_BUDGET, ObjectRef, ParameterizedExecuteRequest, ResultBatch,
+    SessionContext, StatementSummary, TransactionOptions, Value, sql_preview,
 };
-use tokio::sync::{Mutex as AsyncMutex, mpsc, oneshot};
-use tokio::task::JoinHandle;
+use tokio::sync::{Mutex as AsyncMutex, OnceCell, mpsc, oneshot, watch};
+use tokio::task::{AbortHandle, JoinHandle};
 
 use crate::config::MariaDbConfig;
+
+#[path = "table_snapshot.rs"]
+mod table_snapshot;
 use crate::error::{
     CURSOR_INVALID, DEADLOCK, IMPLICIT_COMMIT_REJECTED, QUERY_ACTIVE, SESSION_CLOSED,
     STATEMENT_INDEX_INVALID, TRANSACTION_LOST, catalog_switch_in_transaction, connect_timeout,
@@ -71,6 +75,7 @@ enum Command {
     Begin {
         id: TransactionId,
         options: TransactionOptions,
+        snapshot: Option<(ObjectRef, BrowseOptions)>,
         reply: oneshot::Sender<Result<()>>,
     },
     Commit {
@@ -158,6 +163,12 @@ enum CatalogCache {
     Known(Option<String>),
 }
 
+#[derive(Clone, Copy)]
+struct FinishedTransaction {
+    id: TransactionId,
+    rollback_incomplete: bool,
+}
+
 /// 会话与取消路径共享的查询状态。
 #[derive(Default)]
 struct SharedState {
@@ -172,9 +183,9 @@ struct SharedState {
     transaction: std::sync::Mutex<TransactionState>,
     /// 最近一个已结束的事务 ID。
     ///
-    /// ADR 0017 §3 要求对「已结束」的事务重复提交/回滚返回成功：有了它，即使期间已经
-    /// 开启了新事务，旧 ID 的重试也不会变成一个只有网络重试才会遇到的 `NotFound`。
-    finished: std::sync::Mutex<Option<TransactionId>>,
+    /// 重试确认过的结算是幂等的。原生事务已结束但回滚不完整时，重试仍须报告失败。
+    finished: std::sync::Mutex<Option<FinishedTransaction>>,
+    snapshot_retired: AtomicBool,
 }
 
 impl SharedState {
@@ -229,7 +240,7 @@ impl SharedState {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = state;
     }
 
-    fn finished(&self) -> Option<TransactionId> {
+    fn finished(&self) -> Option<FinishedTransaction> {
         *self
             .finished
             .lock()
@@ -237,17 +248,24 @@ impl SharedState {
     }
 
     /// 记下已结束的事务并清空当前状态。
-    fn finish_transaction(&self, id: TransactionId) {
+    fn finish_transaction(&self, id: TransactionId, rollback_incomplete: bool) {
         *self
             .finished
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(id);
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(FinishedTransaction {
+            id,
+            rollback_incomplete,
+        });
         self.set_transaction(TransactionState::None);
     }
 
-    /// 该 ID 是否正是刚刚结束的那个事务（重复提交/回滚要幂等成功）。
     fn already_finished(&self, id: TransactionId) -> bool {
-        self.finished() == Some(id)
+        self.finished().is_some_and(|finished| finished.id == id)
+    }
+
+    fn rollback_was_incomplete(&self, id: TransactionId) -> bool {
+        self.finished()
+            .is_some_and(|finished| finished.id == id && finished.rollback_incomplete)
     }
 
     /// 会话当前库的缓存快照。
@@ -319,6 +337,9 @@ pub(crate) struct MariaDbSession {
     sender: mpsc::Sender<Command>,
     closed: AtomicBool,
     join: AsyncMutex<Option<JoinHandle<()>>>,
+    actor_abort: AbortHandle,
+    close_requested: OnceCell<()>,
+    snapshot_shutdown: watch::Sender<bool>,
     state: Arc<SharedState>,
     control: Arc<ControlPlane>,
     descending_indexes: bool,
@@ -348,8 +369,7 @@ impl MariaDbSession {
         // 记住会话默认隔离级别：`IsolationLevel::Unspecified` 要恢复到这个值。
         // 隔离级别用 SESSION 作用域下发（见 `open_transaction`），不记住默认值就没法
         // 在「显式 READ COMMITTED 事务」之后恢复服务端原本的默认级别。
-        let default_isolation = conn
-            .query_first::<String, _>("SELECT @@transaction_isolation")
+        let default_isolation = table_snapshot::session_isolation(&mut conn)
             .await
             .ok()
             .flatten();
@@ -374,14 +394,26 @@ impl MariaDbSession {
         {
             state.set_catalog_cache(CatalogCache::Known(normalize_catalog(current.flatten())));
         }
-        let join = tokio::spawn(run_session(
-            conn,
-            receiver,
-            Arc::clone(&state),
-            default_isolation,
-            Arc::clone(&control),
-            ddl_preview,
-        ));
+        let (snapshot_shutdown, mut shutdown) = watch::channel(false);
+        let actor_state = Arc::clone(&state);
+        let actor_control = Arc::clone(&control);
+        let join = tokio::spawn(async move {
+            tokio::select! {
+                biased;
+                _ = shutdown.wait_for(|retire| *retire) => {},
+                () = run_session(
+                    &mut conn,
+                    receiver,
+                    Arc::clone(&actor_state),
+                    default_isolation,
+                    actor_control,
+                    ddl_preview,
+                ) => {},
+            }
+            if actor_state.snapshot_retired.load(Ordering::Acquire) {
+                disconnect_snapshot_connection(conn).await;
+            }
+        });
 
         Ok(Self {
             session_id,
@@ -389,6 +421,9 @@ impl MariaDbSession {
             view_preview,
             sender,
             closed: AtomicBool::new(false),
+            snapshot_shutdown,
+            actor_abort: join.abort_handle(),
+            close_requested: OnceCell::new(),
             join: AsyncMutex::new(Some(join)),
             state,
             control,
@@ -400,6 +435,23 @@ impl MariaDbSession {
             return Err(Error::failed_precondition(SESSION_CLOSED, "Session closed"));
         }
         Ok(())
+    }
+
+    fn dispatch_command<T: Send + 'static>(
+        sender: &mpsc::Sender<Command>,
+        build: impl FnOnce(oneshot::Sender<Result<T>>) -> Command,
+    ) -> Result<CommandReply<T>> {
+        let (reply, wait) = oneshot::channel();
+        sender.try_send(build(reply)).map_err(|error| match error {
+            mpsc::error::TrySendError::Full(_) => Error::resource_exhausted(
+                ErrorCode::QUERY_LIMIT_REACHED,
+                "The isolated session's command queue is full",
+            ),
+            mpsc::error::TrySendError::Closed(_) => Self::closed_error(),
+        })?;
+        Ok(Box::pin(async move {
+            wait.await.map_err(|_| Self::closed_error())?
+        }))
     }
 
     /// 把元数据请求交给会话任务执行。只由 [`crate::metadata`] 调用。
@@ -532,7 +584,7 @@ async fn check_insert(
 // 命令分发循环：每个 Command 一个分支，拆分反而割裂「会话状态机」的整体阅读。
 #[allow(clippy::too_many_lines)]
 async fn run_session(
-    mut conn: Conn,
+    conn: &mut Conn,
     mut receiver: mpsc::Receiver<Command>,
     state: Arc<SharedState>,
     default_isolation: Option<String>,
@@ -543,14 +595,18 @@ async fn run_session(
         .as_deref()
         .and_then(isolation_sql_from_server);
     let mut observed_sql_mode = None;
+    let mut snapshot_settings = None;
     while let Some(command) = receiver.recv().await {
+        if state.snapshot_retired.load(Ordering::Acquire) {
+            break;
+        }
         match command {
             Command::Execute { request, reply } => {
                 // Any user SQL can invalidate the previous observation. Metadata reads
                 // and a catalog-only USE leave the lexical mode of this connection intact.
                 let mode = observed_sql_mode.take().unwrap_or_default();
                 if serve_query(
-                    &mut conn,
+                    conn,
                     QueryInput {
                         request,
                         params: None,
@@ -584,7 +640,7 @@ async fn run_session(
                 };
                 let mode = observed_sql_mode.take().unwrap_or_default();
                 if serve_query(
-                    &mut conn,
+                    conn,
                     QueryInput {
                         request: prepared,
                         params: Some(params),
@@ -606,15 +662,43 @@ async fn run_session(
                 )));
             }
             Command::CloseQuery { reply, .. } => {
-                let _ = reply.send(confirm_drained(&mut conn).await);
+                let _ = reply.send(confirm_drained(conn).await);
             }
-            Command::Begin { id, options, reply } => {
-                let result =
-                    open_transaction(&mut conn, id, options, &state, default_isolation).await;
+            Command::Begin {
+                id,
+                options,
+                snapshot,
+                reply,
+            } => {
+                let result = if let Some((object, browse)) = snapshot {
+                    table_snapshot::begin(
+                        conn,
+                        id,
+                        &state,
+                        &object,
+                        &browse,
+                        &mut snapshot_settings,
+                    )
+                    .await
+                } else {
+                    open_transaction(conn, id, options, &state, default_isolation).await
+                };
+                if result.is_err()
+                    && let Some(settings) = snapshot_settings.take()
+                    && let Err(error) = table_snapshot::finish(conn, id, &state, settings).await
+                {
+                    let _ = reply.send(Err(Error::failed_precondition(
+                        ErrorCode::TRANSACTION_FAILED,
+                        "Could not confirm cleanup of the mariadb table snapshot",
+                    )
+                    .with_source(error)));
+                    state.snapshot_retired.store(true, Ordering::Release);
+                    break;
+                }
                 let _ = reply.send(result);
             }
             Command::Commit { id, reply } => {
-                let result = commit_transaction(&mut conn, id, &state).await;
+                let result = commit_transaction(conn, id, &state).await;
                 let _ = reply.send(result);
             }
             Command::Rollback {
@@ -622,18 +706,27 @@ async fn run_session(
                 require_ack,
                 reply,
             } => {
-                let result = rollback_transaction(&mut conn, id, &state, require_ack).await;
-                let _ = reply.send(result);
+                if let Some(settings) = snapshot_settings.take() {
+                    let result = table_snapshot::finish(conn, id, &state, settings).await;
+                    let retire = result.is_err();
+                    let _ = reply.send(result);
+                    if retire {
+                        state.snapshot_retired.store(true, Ordering::Release);
+                        break;
+                    }
+                } else {
+                    let _ = reply.send(rollback_transaction(conn, id, &state, require_ack).await);
+                }
             }
             Command::CheckInsert { target, reply } => {
                 state.set_active(target.query_id);
-                let result = check_insert(&mut conn, target, &state).await;
+                let result = check_insert(conn, target, &state).await;
                 state.clear_active();
                 let _ = reply.send(result);
             }
             Command::InspectDdl { change, reply } => {
                 let result = match ddl_preview {
-                    Some(preview) => crate::ddl::inspect(&mut conn, &change, preview).await,
+                    Some(preview) => crate::ddl::inspect(conn, &change, preview).await,
                     None => Err(crate::ddl::unsupported()),
                 };
                 let _ = reply.send(result);
@@ -643,7 +736,7 @@ async fn run_session(
                     && state.transaction() == TransactionState::None
                 {
                     state.set_active(request.query_id);
-                    let result = crate::ddl::execute(&mut conn, &request.sql, false).await;
+                    let result = crate::ddl::execute(conn, &request.sql, false).await;
                     state.clear_active();
                     result
                 } else {
@@ -656,7 +749,7 @@ async fn run_session(
                     continue;
                 }
                 let (result, retire) = if state.transaction() == TransactionState::None {
-                    schema::handle(&mut conn, request).await
+                    schema::handle(conn, request).await
                 } else {
                     (Err(schema::transaction_active()), false)
                 };
@@ -673,7 +766,10 @@ async fn run_session(
                 if reply.is_closed() {
                     continue;
                 }
-                if let Some(read) = &read {
+                // Snapshot metadata is cancelled through the exact actor, even if
+                // a concurrent Disconnect would normally use the query control path.
+                let track_query = snapshot_settings.is_none() && read.is_some();
+                if let Some(read) = read.as_ref().filter(|_| track_query) {
                     state.set_active(read.id());
                 }
                 let result = if read
@@ -682,9 +778,9 @@ async fn run_session(
                 {
                     Err(cancelled_error())
                 } else {
-                    crate::metadata::handle(&mut conn, request).await
+                    crate::metadata::handle(conn, request).await
                 };
-                if read.is_some() {
+                if track_query {
                     state.clear_active();
                 }
                 let _ = reply.send(result);
@@ -700,7 +796,7 @@ async fn run_session(
                     TransactionState::Failed { .. } => crate::table_data::EditTransaction::Failed,
                     TransactionState::Lost { .. } => crate::table_data::EditTransaction::Lost,
                 };
-                let result = crate::table_data::handle(&mut conn, &control, context, request).await;
+                let result = crate::table_data::handle(conn, &control, context, request).await;
                 if let Err(error) = &result {
                     // 死锁会由服务端回滚整个事务；连接不可用则事务丢失。
                     // 与 Execute 路径一致地更新状态，绝不让后续 COMMIT 变成空提交。
@@ -709,7 +805,7 @@ async fn run_session(
                 let _ = reply.send(result);
             }
             Command::SessionContext { reply } => {
-                let result = read_session_context(&mut conn, &state).await;
+                let result = read_session_context(conn, &state).await;
                 observed_sql_mode = result
                     .as_ref()
                     .ok()
@@ -718,19 +814,29 @@ async fn run_session(
                 let _ = reply.send(result);
             }
             Command::UseCatalog { catalog, reply } => {
-                let result = switch_catalog(&mut conn, &state, &catalog).await;
+                let result = switch_catalog(conn, &state, &catalog).await;
                 let _ = reply.send(result);
             }
             Command::Close { reply } => {
+                if snapshot_settings.is_some() {
+                    // Disconnect can reach the actor before the export cancellation signal.
+                    // Close the snapshot transport before acknowledging actor exit.
+                    state.snapshot_retired.store(true, Ordering::Release);
+                }
                 let _ = reply.send(());
                 break;
             }
         }
     }
-    // 不在这里 `disconnect().await`：它会先排空未读结果集，遇到大结果游标时会把
-    // `close()` 拖住。直接丢弃 `Conn` 会立即关闭 socket，服务端随之中止未读完的查询；
-    // 关闭语义仍然及时（见 docs/database/mariadb.md）。
-    drop(conn);
+}
+
+/// `mysql_async` marks the `Conn` disconnected on entry to `disconnect()`, before
+/// draining. Snapshot commands use single-result SQL and SQL transaction
+/// statements, so that drain cannot rearm the driver's detached cleanup via a
+/// next-result routine or an implicit `Transaction` rollback. On timeout even a
+/// stalled row read drops the exact original transport with the `Conn` future.
+async fn disconnect_snapshot_connection(conn: Conn) {
+    let _ = tokio::time::timeout(Duration::from_millis(250), conn.disconnect()).await;
 }
 
 fn query_not_found(message: &'static str) -> Error {
@@ -858,12 +964,15 @@ async fn open_transaction(
 
 /// 提交事务。重复提交已结束的事务是幂等成功（ADR 0017 §3）。
 async fn commit_transaction(conn: &mut Conn, id: TransactionId, state: &SharedState) -> Result<()> {
+    if state.rollback_was_incomplete(id) {
+        return Err(crate::table_data::unconfirmed_rollback());
+    }
     match state.transaction() {
         TransactionState::None => Ok(()),
         TransactionState::Active { id: current, .. } if current == id => {
             match conn.query_drop("COMMIT").await {
                 Ok(()) => {
-                    state.finish_transaction(id);
+                    state.finish_transaction(id, false);
                     Ok(())
                 }
                 Err(error) => {
@@ -893,28 +1002,27 @@ async fn commit_transaction(conn: &mut Conn, id: TransactionId, state: &SharedSt
 
 /// 回滚事务。
 ///
-/// 幂等：对已结束/已不存在的事务返回成功；失败态（服务端已回滚）与丢失态
-/// （连接断开，服务端随连接关闭回滚）同样返回成功——收尾路径不该再制造
-/// 一个用户无法处置的错误。
+/// 已结束或已不存在的事务通常可幂等收尾。原生回滚不完整时保留结论，
+/// 避免重试收到虚假的成功回执。
 async fn rollback_transaction(
     conn: &mut Conn,
     id: TransactionId,
     state: &SharedState,
     require_ack: bool,
 ) -> Result<()> {
+    if state.rollback_was_incomplete(id) {
+        return Err(crate::table_data::unconfirmed_rollback());
+    }
     match state.transaction() {
         TransactionState::None => Ok(()),
         TransactionState::Active { id: current, .. } if current == id => {
             match conn.query_drop("ROLLBACK").await {
-                Ok(()) => {
-                    state.finish_transaction(id);
-                    Ok(())
-                }
+                Ok(()) => finish_native_rollback(conn, state, id),
                 Err(error) => {
                     let mapped = map_error(error, "Failed to roll back the transaction");
                     if mapped.category() == ErrorCategory::Unavailable {
                         // 连接断了，服务端会随连接关闭回滚，本地不必再报错。
-                        state.finish_transaction(id);
+                        state.finish_transaction(id, false);
                         if require_ack { Err(mapped) } else { Ok(()) }
                     } else {
                         state.set_transaction(TransactionState::Failed { id });
@@ -924,17 +1032,21 @@ async fn rollback_transaction(
             }
         }
         TransactionState::Failed { id: current } if current == id => {
-            // 服务端已经回滚过（死锁），再发一次 ROLLBACK 只是空操作。
-            let result = conn.query_drop("ROLLBACK").await;
-            state.finish_transaction(id);
-            if require_ack {
-                result.map_err(|error| map_error(error, "Failed to roll back the transaction"))
-            } else {
-                Ok(())
+            // 死锁会结束原生事务，回滚未获确认则仍需尝试结束原生事务。
+            match conn.query_drop("ROLLBACK").await {
+                Ok(()) => finish_native_rollback(conn, state, id),
+                Err(error) => {
+                    state.finish_transaction(id, false);
+                    if require_ack {
+                        Err(map_error(error, "Failed to roll back the transaction"))
+                    } else {
+                        Ok(())
+                    }
+                }
             }
         }
         TransactionState::Lost { id: current } if current == id => {
-            state.finish_transaction(id);
+            state.finish_transaction(id, false);
             if require_ack {
                 Err(transaction_lost_error())
             } else {
@@ -946,16 +1058,22 @@ async fn rollback_transaction(
     }
 }
 
+fn finish_native_rollback(conn: &Conn, state: &SharedState, id: TransactionId) -> Result<()> {
+    let outcome = crate::table_data::check_rollback_ack(conn);
+    state.finish_transaction(id, outcome.is_err());
+    outcome
+}
+
 /// 事务内语句失败后更新状态。
 ///
-/// 只有两种错误会改变事务可用性：死锁（1213）由服务端回滚整个事务；
+/// 死锁（1213）会结束原生事务，批次回滚未获确认时也禁止继续写入或提交。
 /// 连接不可用时事务随连接丢失。其它错误（语法错误、唯一键冲突、锁等待超时）
 /// 只让当前语句失败，事务仍然可用——把这类错误当成失败态会白白丢掉可提交的工作。
 fn note_transaction_failure(state: &SharedState, error: &Error) {
     let TransactionState::Active { id, .. } = state.transaction() else {
         return;
     };
-    if error.code() == DEADLOCK {
+    if matches!(error.code(), DEADLOCK | ErrorCode::TRANSACTION_FAILED) {
         state.set_transaction(TransactionState::Failed { id });
     } else if error.category() == ErrorCategory::Unavailable {
         state.set_transaction(TransactionState::Lost { id });
@@ -1706,10 +1824,9 @@ async fn abandon_script(
     let _ = result.drop_result().await;
 }
 
-/// 把服务端返回的库名归一化：空串与纯空白都等于「没有默认库」。
+/// 空串表示没有默认库，其余值保留服务端返回的原始标识符。
 fn normalize_catalog(raw: Option<String>) -> Option<String> {
-    raw.map(|name| name.trim().to_owned())
-        .filter(|name| !name.is_empty())
+    raw.filter(|name| !name.is_empty())
 }
 
 /// 读服务端的 `DATABASE()` 并刷新缓存（ADR 0030）。
@@ -1755,7 +1872,6 @@ async fn read_session_context(conn: &mut Conn, state: &SharedState) -> Result<Se
 /// 再看事务，最后才决定要不要重读与发 `USE`。
 /// 切换失败原样返回分类错误，**不回落**旧库——回落等于让语句落到用户没选的库上。
 async fn switch_catalog(conn: &mut Conn, state: &SharedState, target: &str) -> Result<()> {
-    let target = target.trim();
     if target.is_empty() {
         // 空串的语义是「不改变会话当前库」：调用方本不该发这条命令，按幂等处理。
         return Ok(());
@@ -2323,6 +2439,17 @@ impl DriverSession for MariaDbSession {
         wait.await.map_err(|_| Self::closed_error())?
     }
 
+    fn dispatch_parameterized(
+        &self,
+        request: ParameterizedExecuteRequest,
+    ) -> Result<CommandReply<ExecutionStart>> {
+        self.ensure_open()?;
+        Self::dispatch_command(&self.sender, |reply| Command::ExecuteParameterized {
+            request,
+            reply,
+        })
+    }
+
     async fn fetch(
         &self,
         query_id: &QueryId,
@@ -2380,15 +2507,33 @@ impl DriverSession for MariaDbSession {
     }
 
     async fn begin_transaction(&self, options: TransactionOptions) -> Result<TransactionId> {
-        self.ensure_open()?;
-        let id = TransactionId::new();
-        let (reply, wait) = oneshot::channel();
-        self.sender
-            .send(Command::Begin { id, options, reply })
-            .await
-            .map_err(|_| Self::closed_error())?;
-        wait.await.map_err(|_| Self::closed_error())??;
-        Ok(id)
+        self.begin_with_snapshot(options, None).await
+    }
+
+    async fn begin_table_snapshot(
+        &self,
+        object: &ObjectRef,
+        options: &BrowseOptions,
+    ) -> Result<TransactionId> {
+        crate::metadata::validate_session(self.session_id(), object)?;
+        self.begin_with_snapshot(
+            TransactionOptions {
+                isolation: IsolationLevel::RepeatableRead,
+                read_only: true,
+            },
+            Some((object.clone(), options.clone())),
+        )
+        .await
+    }
+
+    fn retire_table_snapshot(&self) {
+        self.closed.store(true, Ordering::Release);
+        self.state.snapshot_retired.store(true, Ordering::Release);
+        self.snapshot_shutdown.send_replace(true);
+    }
+
+    async fn wait_table_snapshot_retired(&self) {
+        let _ = self.wait_for_actor_exit().await;
     }
 
     async fn commit_transaction(&self, transaction_id: &TransactionId) -> Result<()> {
@@ -2404,6 +2549,11 @@ impl DriverSession for MariaDbSession {
         wait.await.map_err(|_| Self::closed_error())?
     }
 
+    fn dispatch_commit(&self, id: TransactionId) -> Result<CommandReply<()>> {
+        self.ensure_open()?;
+        Self::dispatch_command(&self.sender, |reply| Command::Commit { id, reply })
+    }
+
     async fn rollback_transaction(&self, transaction_id: &TransactionId) -> Result<()> {
         self.send_rollback(transaction_id, false).await
     }
@@ -2414,36 +2564,28 @@ impl DriverSession for MariaDbSession {
 
     async fn abort_isolated(&self) -> bool {
         self.closed.store(true, Ordering::SeqCst);
-        let join = self.join.lock().await.take();
-        if let Some(worker) = join {
-            worker.abort();
-            let _ = worker.await;
-        }
+        self.actor_abort.abort();
+        let _ = self.wait_for_actor_exit().await;
         self.control.conn.lock().await.take();
         true
     }
 
     async fn close(&self) -> Result<()> {
-        if self.closed.swap(true, Ordering::SeqCst) {
-            return Ok(());
+        self.closed.store(true, Ordering::SeqCst);
+        if !self.state.snapshot_retired.load(Ordering::Acquire) {
+            self.close_requested
+                .get_or_init(|| async {
+                    // A cancelled close caller can be retried until Close is queued.
+                    if !self.sender.is_closed() && self.state.active().is_some() {
+                        let _ = self.control.kill_query().await;
+                    }
+                    let (reply, _) = oneshot::channel();
+                    let _ = self.sender.send(Command::Close { reply }).await;
+                })
+                .await;
         }
-        // 有在途查询时先中断它，否则会话任务可能正阻塞在读取行上，收不到 Close。
-        if self.state.active().is_some() {
-            let _ = self.control.kill_query().await;
-        }
-        let (reply, wait) = oneshot::channel();
-        if self.sender.send(Command::Close { reply }).await.is_ok() {
-            let _ = wait.await;
-        }
-        let mut guard = self.join.lock().await;
-        if let Some(handle) = guard.as_mut() {
-            handle.await.map_err(|error| {
-                Error::internal("The MariaDB session task did not shut down successfully")
-                    .with_source(error)
-            })?;
-        }
-        guard.take();
-        drop(guard);
+        // Admission may already be closed by retirement or a concurrent close.
+        self.wait_for_actor_exit().await?;
 
         // 控制连接只在取消时建立，会话关闭时必须一并释放，否则会留下空闲服务端连接。
         let mut control = self.control.conn.lock().await;
@@ -2455,6 +2597,48 @@ impl DriverSession for MariaDbSession {
 }
 
 impl MariaDbSession {
+    async fn wait_for_actor_exit(&self) -> Result<()> {
+        let mut join = self.join.lock().await;
+        let Some(actor) = join.as_mut() else {
+            return Ok(());
+        };
+        // Keep the handle registered while waiting, including if this waiter is
+        // cancelled. An empty slot means the actor has exited.
+        let stopped = actor.await;
+        join.take();
+        stopped.map_err(|error| {
+            Error::internal("The MariaDB session task did not shut down successfully")
+                .with_source(error)
+        })
+    }
+
+    async fn begin_with_snapshot(
+        &self,
+        options: TransactionOptions,
+        snapshot: Option<(ObjectRef, BrowseOptions)>,
+    ) -> Result<TransactionId> {
+        self.ensure_open()?;
+        if snapshot.is_some() && self.state.active().is_some() {
+            return Err(Error::failed_precondition(
+                ErrorCode::TRANSACTION_ALREADY_ACTIVE,
+                "Close the active query before exporting the table",
+            ));
+        }
+        let id = TransactionId::new();
+        let (reply, wait) = oneshot::channel();
+        self.sender
+            .send(Command::Begin {
+                id,
+                options,
+                snapshot,
+                reply,
+            })
+            .await
+            .map_err(|_| Self::closed_error())?;
+        wait.await.map_err(|_| Self::closed_error())??;
+        Ok(id)
+    }
+
     async fn send_rollback(&self, transaction_id: &TransactionId, require_ack: bool) -> Result<()> {
         self.ensure_open()?;
         let (reply, wait) = oneshot::channel();
@@ -2478,5 +2662,32 @@ impl Drop for MariaDbSession {
                 reply: oneshot::channel().0,
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod dispatch_tests {
+    use super::*;
+
+    #[test]
+    fn a_full_queue_refuses_dispatch_without_leaving_a_pending_command() {
+        let (sender, mut receiver) = mpsc::channel(1);
+        let id = TransactionId::new();
+        let first =
+            MariaDbSession::dispatch_command(&sender, |reply| Command::Commit { id, reply });
+        assert!(first.is_ok());
+        let second =
+            MariaDbSession::dispatch_command(&sender, |reply| Command::Commit { id, reply });
+        let Err(error) = second else {
+            panic!("a full queue must refuse the second command");
+        };
+        assert_eq!(error.code(), ErrorCode::QUERY_LIMIT_REACHED);
+        assert!(
+            matches!(receiver.try_recv(), Ok(Command::Commit { id: queued, .. }) if queued == id)
+        );
+        assert!(matches!(
+            receiver.try_recv(),
+            Err(mpsc::error::TryRecvError::Empty)
+        ));
     }
 }
