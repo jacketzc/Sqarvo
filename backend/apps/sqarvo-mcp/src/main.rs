@@ -22,6 +22,7 @@ use std::process::ExitCode;
 
 use access_cmd::AccessAction;
 use clap::{Parser, Subcommand, error::ErrorKind};
+use sqarvo_common::BUILD_VERSION;
 use sqarvo_common::managed_mcp::CLEAN;
 use sqarvo_mcp::credentials_cmd::{self, CredentialsAction};
 use tracing_subscriber::layer::SubscriberExt as _;
@@ -39,7 +40,7 @@ const LOG_ENV: &str = "SQARVO_MCP_LOG";
 const SHUTDOWN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
 
 #[derive(Parser)]
-#[command(name = "sqarvo-mcp", version, about = "Sqarvo MCP Server (stdio)")]
+#[command(name = "sqarvo-mcp", version = BUILD_VERSION, about = "Sqarvo MCP Server (stdio)")]
 struct Cli {
     /// Path to mcp.json. Defaults to mcp.json in the application configuration directory.
     #[arg(long, global = true)]

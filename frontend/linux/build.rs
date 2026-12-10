@@ -17,9 +17,13 @@ use std::process::Command;
 use prost::Message;
 use prost_types::FileDescriptorSet;
 
+#[path = "../../tools/build_version.rs"]
+mod build_version;
+
 fn main() {
     let manifest_dir =
         PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR 未设置"));
+    build_version::emit_build_version(&manifest_dir.join("../.."));
     let proto_root = manifest_dir
         .join("../../proto")
         .canonicalize()

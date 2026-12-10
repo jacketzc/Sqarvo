@@ -16,3 +16,6 @@ pub mod managed_mcp;
 
 pub use error::{Error, ErrorCategory, ErrorCode, Result, StatementFailure};
 pub use ids::{ConnectionId, QueryId, SessionId, TransactionId};
+
+/// Version of this product build, including the Nightly suffix when supplied at build time.
+pub const BUILD_VERSION: &str = env!("SQARVO_BUILD_VERSION");

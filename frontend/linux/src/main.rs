@@ -57,8 +57,14 @@ mod workspace_context;
 
 use adw::prelude::*;
 
+const BUILD_VERSION: &str = env!("SQARVO_BUILD_VERSION");
+
 fn main() -> adw::glib::ExitCode {
     let args: Vec<String> = std::env::args().collect();
+    if args.get(1).is_some_and(|arg| arg == "--version") && args.len() == 2 {
+        println!("sqarvo-desktop {BUILD_VERSION}");
+        return adw::glib::ExitCode::SUCCESS;
+    }
     if qa::init(&args).is_err() {
         eprintln!("[sqarvo-desktop] 参数错误");
         return adw::glib::ExitCode::FAILURE;

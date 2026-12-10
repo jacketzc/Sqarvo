@@ -43,7 +43,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use clap::{Parser, error::ErrorKind as CliErrorKind};
-use sqarvo_common::{Error, ErrorCategory, ErrorCode, Result};
+use sqarvo_common::{BUILD_VERSION, Error, ErrorCategory, ErrorCode, Result};
 use sqarvo_connection::SessionManager;
 use sqarvo_drivers::DriverRegistry;
 use sqarvo_local_store::endpoint::EndpointPublication;
@@ -70,7 +70,7 @@ const IPC_BUSY_EXIT: u8 = 75;
 #[derive(Parser)]
 #[command(
     name = "sqarvo-backend",
-    version,
+    version = BUILD_VERSION,
     about = "Sqarvo database client backend service (local IPC)"
 )]
 struct Cli {
@@ -306,7 +306,7 @@ fn build_endpoint_info(listener: &LocalListener, token: &AuthToken) -> EndpointI
         token: token.expose().to_owned(),
         pid: std::process::id(),
         protocol_version: PROTOCOL_VERSION.to_owned(),
-        service_version: env!("CARGO_PKG_VERSION").to_owned(),
+        service_version: BUILD_VERSION.to_owned(),
         created_at: OffsetDateTime::now_utc(),
     }
 }

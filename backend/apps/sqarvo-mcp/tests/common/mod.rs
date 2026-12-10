@@ -307,6 +307,10 @@ pub fn handshake(server: &mut Server, request_version: &str, expected_version: &
         "协商结果与 spike 口径不符（请求 {request_version}）：{response}"
     );
     assert_eq!(response["result"]["serverInfo"]["name"], "sqarvo-mcp");
+    assert_eq!(
+        response["result"]["serverInfo"]["version"],
+        sqarvo_common::BUILD_VERSION
+    );
     server.notify("notifications/initialized", serde_json::json!({}));
 }
 

@@ -1,6 +1,7 @@
 [package]
 name = "sqarvo-desktop"
 description = "Sqarvo Linux 桌面客户端（GTK4 + libadwaita）"
+# Internal Cargo package version. The desktop reports the build derived from root VERSION.
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.92"

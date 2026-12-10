@@ -3,6 +3,7 @@
 use std::sync::Arc;
 use std::time::Instant;
 
+use sqarvo_common::BUILD_VERSION;
 use sqarvo_connection::SessionManager;
 use sqarvo_drivers::DriverRegistry;
 use tonic::{Request, Response, Status};
@@ -18,9 +19,6 @@ use crate::proto::services::v1::{
 
 /// 当前 gRPC 契约主版本。
 pub const PROTOCOL_VERSION: &str = "v1";
-
-/// 后端版本。
-const SERVICE_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// `SystemService` 实现。
 pub struct SystemServiceImpl {
@@ -60,7 +58,7 @@ impl SystemService for SystemServiceImpl {
         _request: Request<Empty>,
     ) -> Result<Response<VersionResponse>, Status> {
         Ok(Response::new(VersionResponse {
-            service_version: SERVICE_VERSION.to_owned(),
+            service_version: BUILD_VERSION.to_owned(),
             protocol_version: PROTOCOL_VERSION.to_owned(),
             build_profile: if cfg!(debug_assertions) {
                 "debug"

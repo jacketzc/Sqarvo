@@ -1,0 +1,196 @@
+name: Linux .deb 构建与验收
+
+on:
+  workflow_call:
+    inputs:
+      nightly:
+        type: boolean
+        required: true
+    outputs:
+      version:
+        value: ${{ jobs.deb.outputs.version }}
+      deb_name:
+        value: ${{ jobs.deb.outputs.deb_name }}
+      asset_name:
+        value: ${{ jobs.deb.outputs.asset_name }}
+
+permissions:
+  contents: read
+
+jobs:
+  deb:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 40
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      deb_name: ${{ steps.version.outputs.deb_name }}
+      asset_name: ${{ steps.integrity.outputs.asset_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # For candidates, fetch tags as objects so the manifest can record an annotated tag's ID.
+          fetch-depth: ${{ github.ref_type == 'tag' && '0' || '1' }}
+          persist-credentials: false
+
+      - name: 校验源码版本与候选身份
+        id: version
+        env:
+          NIGHTLY: ${{ inputs.nightly }}
+        run: |
+          set -euo pipefail
+          source packaging/linux/version.sh
+          BASE="$(read_product_version VERSION)"
+          COMMIT="$(git rev-parse --verify HEAD)"
+          [[ "$COMMIT" == "$(git rev-parse --verify "${GITHUB_SHA}^{commit}")" ]]
+          OUT="$(mktemp -d "$RUNNER_TEMP/sqarvo-deb.XXXXXX")"
+          VERSION="$BASE"
+          ARTIFACT="sqarvo-deb-${GITHUB_RUN_ID}"
+          if [[ "$NIGHTLY" == true ]]; then
+            STAMP="$(TZ=UTC git log -1 --date=format-local:%Y%m%d%H%M%S --format=%cd)"
+            SHA7="$(git rev-parse --short=7 HEAD)"
+            VERSION="${BASE}~nightly.${STAMP}.${SHA7}"
+            ARTIFACT=sqarvo-nightly-deb
+          elif [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            TAG="v$BASE"
+            [[ "$GITHUB_REF" == "refs/tags/$TAG" ]] \
+              || { echo "::error::Stable tag 必须与根 VERSION 匹配"; exit 1; }
+            TAG_OBJECT="$(git rev-parse --verify "$GITHUB_REF")"
+            [[ "$(git rev-parse --verify "${TAG_OBJECT}^{commit}")" == "$COMMIT" ]] \
+              || { echo "::error::Stable tag 未指向本次构建提交"; exit 1; }
+            [[ "$GITHUB_SHA" == "$COMMIT" || "$GITHUB_SHA" == "$TAG_OBJECT" ]] \
+              || { echo "::error::Stable tag 对象与触发事件不一致"; exit 1; }
+            NOTES="docs/releases/$TAG.md"
+            [[ -s "$NOTES" && ! -L "$NOTES" ]] \
+              || { echo "::error::缺少发布说明 $NOTES"; exit 1; }
+            git show "HEAD:$NOTES" > "$OUT/release-notes.md"
+            ARTIFACT="sqarvo-deb-$TAG"
+            # 必须针对目标版本运行完整门禁。保留输出供候选审核。
+            scripts/check-ui-sync.sh release-check --release "$TAG" --full | tee "$OUT/release-check.log"
+            {
+              printf 'tag=%s\ntag_object=%s\ncommit=%s\nproduct_version=%s\n' "$TAG" "$TAG_OBJECT" "$COMMIT" "$BASE"
+              printf 'release_notes=%s\n' "$NOTES"
+              printf 'run_id=%s\nrun_attempt=%s\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
+            } > "$OUT/candidate.txt"
+          elif [[ "$GITHUB_REF" == refs/heads/main ]]; then
+            ARTIFACT=sqarvo-deb-main
+          fi
+          valid_build_version "$BASE" "$VERSION"
+          ARCH="$(dpkg --print-architecture)"
+          [[ "$ARCH" == amd64 ]] || { echo "::error::预期 amd64 runner"; exit 1; }
+          DEB_NAME="sqarvo_${VERSION}_${ARCH}.deb"
+          {
+            printf 'version=%s\ndeb_name=%s\nartifact=%s\n' "$VERSION" "$DEB_NAME" "$ARTIFACT"
+          } >> "$GITHUB_OUTPUT"
+          {
+            printf 'PRODUCT_VERSION=%s\nSQARVO_BUILD_VERSION=%s\n' "$BASE" "$VERSION"
+            printf 'OUT_DIR=%s\nDEB_NAME=%s\nARCH=%s\n' "$OUT" "$DEB_NAME" "$ARCH"
+          } >> "$GITHUB_ENV"
+          printf '构建 %s（commit %s）\n' "$VERSION" "$COMMIT"
+
+      # Debian 排序语义门禁：不满足就停下来，不把版本排序有歧义的包发出去。
+      - name: 校验 Debian 版本排序语义
+        if: inputs.nightly
+        env:
+          NV: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          BASE="$PRODUCT_VERSION"
+          cmp_or_die() {
+            if ! dpkg --compare-versions "$1" "$2" "$3"; then
+              echo "::error::版本排序断言失败：'$1' $2 '$3'"
+              exit 1
+            fi
+          }
+          # 语法先于语义：非法字符会让 dpkg --compare-versions 直接报错退出。
+          [[ "$NV" =~ ^[0-9][0-9A-Za-z.+-]*~nightly\.[0-9]{14}\.[0-9a-f]{7,}$ ]] \
+            || { echo "::error::Nightly 版本格式异常：$NV"; exit 1; }
+          # 1) Nightly 低于对应正式版（~ 排在一切之后内容之前，含空）。
+          cmp_or_die "$NV" lt "$BASE"
+          # 2) 跨天：日期段是数值段，升序。
+          cmp_or_die "${BASE}~nightly.20261117020000.aaaaaaa" lt "${BASE}~nightly.20261118020000.bbbbbbb"
+          # 3) 同一天多个 commit：按提交时间（零填充 6 位时分秒，数值段）升序。
+          cmp_or_die "${BASE}~nightly.20261118015959.zzzzzzz" lt "${BASE}~nightly.20261118020000.aaaaaaa"
+          # 4) 同一秒的并列提交靠短 SHA 后缀保持版本互不相等。
+          cmp_or_die "${BASE}~nightly.20261118020000.abcdef0" ne "${BASE}~nightly.20261118020000.1234567"
+          # 5) 旧 Nightly 低于新 Nightly（本版本必然高于它自己之前的所有已发布 Nightly
+          #    的日期）：只验证生成版本 > 昨天同一时刻。
+          STAMP_TODAY="${NV#*~nightly.}"; STAMP_TODAY="${STAMP_TODAY%%.*}"
+          YESTERDAY="$(TZ=UTC date -d "${STAMP_TODAY:0:8} -1 day" +%Y%m%d)${STAMP_TODAY:8}"
+          cmp_or_die "${BASE}~nightly.${YESTERDAY}.zzzzzzz" lt "$NV"
+          echo "Debian 排序语义断言全部通过"
+
+      - name: 安装构建依赖并校验版本
+        run: |
+          set -euo pipefail
+          sudo apt-get update -o Acquire::Retries=3
+          sudo apt-get install -y --no-install-recommends \
+            libgtk-4-dev libadwaita-1-dev libgtksourceview-5-dev build-essential pkg-config dpkg-dev
+          check_library() {
+            local installed
+            installed="$(pkg-config --modversion "$1")"
+            echo "$1 $installed"
+            dpkg --compare-versions "$installed" ge "$2"
+          }
+          check_library gtk4 4.16
+          check_library libadwaita-1 1.6
+          check_library gtksourceview-5 5.0
+
+      - name: 安装 Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: 缓存 Cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            backend
+            frontend/linux
+
+      - name: 构建并打包三个程序
+        run: packaging/linux/build-deb.sh
+
+      # GitHub 会把 Nightly Release 资产文件名里的 ~ 改写成 .。
+      # 校验文件记录下载名，本次 run 仍用原始文件名校验和安装。
+      - name: 校验唯一产物并生成 SHA-256
+        id: integrity
+        run: |
+          set -euo pipefail
+          cd "$OUT_DIR"
+          shopt -s nullglob
+          debs=(*.deb)
+          [[ "${#debs[@]}" == 1 && "${debs[0]}" == "$DEB_NAME" ]]
+          HASH="$(sha256sum "$DEB_NAME" | cut -d ' ' -f1)"
+          ASSET_NAME="${DEB_NAME//\~/.}"
+          printf '%s  %s\n' "$HASH" "$ASSET_NAME" > "$ASSET_NAME.sha256"
+          printf '%s  %s\n' "$HASH" "$DEB_NAME" | sha256sum -c -
+          printf 'asset_name=%s\nhash=%s\n' "$ASSET_NAME" "$HASH" >> "$GITHUB_OUTPUT"
+
+      - name: 实际安装 .deb 并校验
+        run: |
+          set -euo pipefail
+          packaging/linux/verify-deb.sh "$OUT_DIR/$DEB_NAME" "$SQARVO_BUILD_VERSION" | tee "$RUNNER_TEMP/sqarvo-install.log"
+
+      - name: 核对受验字节并记录候选哈希
+        env:
+          HASH: ${{ steps.integrity.outputs.hash }}
+        run: |
+          set -euo pipefail
+          cd "$OUT_DIR"
+          printf '%s  %s\n' "$HASH" "$DEB_NAME" | sha256sum -c -
+          if [[ -f candidate.txt ]]; then
+            cp "$RUNNER_TEMP/sqarvo-install.log" install-check.log
+            printf 'build_version=%s\n' "$SQARVO_BUILD_VERSION" >> candidate.txt
+            sha256sum "$DEB_NAME" release-notes.md release-check.log install-check.log >> candidate.txt
+            {
+              echo '```'
+              cat candidate.txt
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: 上传已验收的安装包与证据
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.version.outputs.artifact }}
+          path: ${{ env.OUT_DIR }}
+          if-no-files-found: error
+          retention-days: 14

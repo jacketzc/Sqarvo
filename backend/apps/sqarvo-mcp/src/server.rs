@@ -37,7 +37,7 @@ use rmcp::model::{
 use rmcp::service::RequestContext;
 use rmcp::{ErrorData as McpError, RoleServer, ServerHandler, ServiceExt, tool_handler};
 use sqarvo_common::managed_mcp::{DRAIN_LIMIT, UNKNOWN};
-use sqarvo_common::{Error, ErrorCategory, ErrorCode, Result};
+use sqarvo_common::{BUILD_VERSION, Error, ErrorCategory, ErrorCode, Result};
 use sqarvo_local_store::{AppPaths, ProfileStore, profiles::migration};
 use tokio::sync::{RwLock, RwLockReadGuard};
 use tokio_util::sync::CancellationToken;
@@ -287,7 +287,7 @@ impl ServerHandler for SqarvoMcpServer {
                 .enable_resources()
                 .build(),
         )
-        .with_server_info(Implementation::new(SERVER_NAME, env!("CARGO_PKG_VERSION")))
+        .with_server_info(Implementation::new(SERVER_NAME, BUILD_VERSION))
         .with_instructions(SERVER_INSTRUCTIONS)
     }
 
@@ -495,7 +495,7 @@ pub async fn run_stdio(config_path: Option<&Path>) -> Result<()> {
     let context = Arc::new(ServerContext::bootstrap(config_path).await?);
     let server = SqarvoMcpServer::new(Arc::clone(&context));
     tracing::info!(
-        version = env!("CARGO_PKG_VERSION"),
+        version = BUILD_VERSION,
         latest_protocol = %rmcp::model::ProtocolVersion::LATEST,
         "Starting the stdio MCP server"
     );

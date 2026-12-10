@@ -6849,7 +6849,7 @@ fn show_about(state: &Rc<UiState>) {
     name.add_css_class("title-1");
     let version = gtk::Label::new(Some(&l10n::tf(
         "dialogs.about_version",
-        &[("version", env!("CARGO_PKG_VERSION").to_owned())],
+        &[("version", crate::BUILD_VERSION.to_owned())],
     )));
     version.set_xalign(0.0);
     version.add_css_class("dim-label");

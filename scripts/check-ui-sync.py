@@ -712,10 +712,10 @@ def run_pending(release: str | None) -> int:
 # ---------------------------------------------------------------- 发版门禁
 
 
-def parse_version(text: str | None) -> tuple[int, int, int]:
-    m = re.match(r"v?(\d+)\.(\d+)(?:\.(\d+))?", text or "")
+def parse_version(text: str | None) -> tuple[int, int, int, int]:
+    m = re.fullmatch(r"v?(\d+)\.(\d+)(?:\.(\d+))?(?:\.(\d+))?", text or "")
     if not m:
-        return (0, 0, 0)
+        return (0, 0, 0, 0)
     return tuple(int(g) if g else 0 for g in m.groups())  # type: ignore[return-value]
 
 
