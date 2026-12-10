@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::backend::client::BackendClient;
-use crate::backend::connection::{ConnectionDraft, ConnectionFailure, TlsMode};
+use crate::backend::connection::{ConnectionDraft, ConnectionFailure, DriverFamily, TlsMode};
 use crate::proto::common::v1::Empty;
 use crate::proto::services::v1::{
     ConnectionParams, ConnectionProfile, DeleteProfileRequest, SaveProfileRequest,
@@ -19,7 +19,7 @@ const PROFILE_TIMEOUT: Duration = Duration::from_secs(5);
 pub const SQLITE_DRIVER_ID: &str = "sqlite";
 
 /// 已保存的连接在 GTK 中的表示。凭据只有系统凭据库引用。
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[derive(Default, Clone, PartialEq, Eq)]
 pub struct SavedConnection {
     /// 共享档案的稳定标识。
     pub profile_id: String,
@@ -53,6 +53,16 @@ pub struct SavedConnection {
     pub properties: HashMap<String, String>,
     /// 服务端提供的上次使用时间。
     pub last_used: Option<String>,
+}
+
+impl fmt::Debug for SavedConnection {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SavedConnection")
+            .field("driver", &DriverFamily::for_id(&self.driver))
+            .field("revision", &self.revision)
+            .field("read_only", &self.read_only)
+            .finish_non_exhaustive()
+    }
 }
 
 impl SavedConnection {

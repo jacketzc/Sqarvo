@@ -641,6 +641,7 @@ pub struct ResultsView {
     /// 编辑态（v0.2.5）：只有「唯一顶层 FROM + 结果含主键」的终态结果才有。
     edits_suspended: Cell<bool>,
     result_revision: Cell<u64>,
+    input_revision: Cell<u64>,
     edit: RefCell<Option<Rc<crate::result_edit::ResultEdit>>>,
     interaction: grid::Interaction,
     /// 行选中变化：状态栏「删除行」的可用性随它变化（v0.2.5）。
@@ -956,6 +957,7 @@ impl ResultsView {
             last_pause: Cell::new(None),
             edits_suspended: Cell::new(false),
             result_revision: Cell::new(0),
+            input_revision: Cell::new(0),
             edit: RefCell::new(None),
             interaction,
             on_selection_changed: RefCell::new(None),
@@ -1402,10 +1404,9 @@ impl ResultsView {
     /// 启用编辑态（单表结果、终态、主键齐全时由 SQL 页调用）。
     pub fn enable_edit(&self, edit: Rc<crate::result_edit::ResultEdit>) {
         eprintln!(
-            "[query] 结果可编辑：表 {}，{} 行，主键 {:?}",
-            edit.object.name,
+            "[query] 结果可编辑：{} 行，{} 个主键列",
             self.store.borrow().rows_len(),
-            edit.primary_key
+            edit.primary_key.len()
         );
         self.edit.replace(Some(edit));
         self.sync_edit_dot();
@@ -1897,6 +1898,15 @@ impl ResultsView {
         self.result_revision.get()
     }
 
+    pub(crate) fn input_revision(&self) -> u64 {
+        self.input_revision.get()
+    }
+
+    fn note_input_change(&self) {
+        self.input_revision
+            .set(self.input_revision.get().wrapping_add(1));
+    }
+
     pub fn reset(self: &Rc<Self>) {
         self.user_chose_view.set(false);
         self.swap_store(RowStore::default());
@@ -2213,10 +2223,12 @@ impl ResultsView {
                 | RunState::Disconnected
                 | RunState::Undelivered
         ));
-        // 状态行的原文也写进日志：QA 断言「已取消 · 已保留 N 行」这类文案时读的是它，
-        // 不必靠截图判断（ADR 0029：截图不算交互证据）。隐藏时（正常完成）不写，免得刷屏。
         if self.status.get_visible() {
-            eprintln!("[query] 状态行：{text}");
+            eprintln!("[query] 状态：{state:?}");
+            // 隔离 QA 可继续断言合成数据场景下的用户文案。
+            if crate::qa::enabled() {
+                eprintln!("[query] 状态行：{text}");
+            }
         }
         self.status.remove_css_class("error");
         self.status.remove_css_class("success");

@@ -94,6 +94,22 @@ mod tests {
         assert_eq!(status.message(), "会话不存在");
     }
 
+    #[test]
+    fn io_error_keeps_its_stable_status_without_source_details() {
+        const MARKER: &str = "q2-private-io-path";
+        let status = to_status(Error::from(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            MARKER,
+        )));
+        assert_eq!(status.code(), Code::Internal);
+        assert_eq!(
+            metadata_str(&status, ERROR_CODE_METADATA_KEY).as_deref(),
+            Some("io.error")
+        );
+        assert!(status.message().contains("permission denied"));
+        assert!(!format!("{status:?} {status}").contains(MARKER));
+    }
+
     fn metadata_str(status: &Status, key: &str) -> Option<String> {
         status
             .metadata()

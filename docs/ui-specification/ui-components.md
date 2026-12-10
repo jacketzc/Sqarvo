@@ -1769,13 +1769,13 @@ kind `row` · status `active` · parent `object_tree.tree.row`
 - 样式：尺寸 `status_dot_diameter`、`icon_box`、`gap_xs`、`gap_sm`；颜色 `sqarvo_status_fg`
 - 无障碍：可访问名「（行内容：连接显示名；可访问描述：连接状态、已连接时的展开或折叠状态）」
 - 图标：`tree.connection`、`tree.connection.local`、`tree.connection.generic`
-- 同步：Linux done（test_04_tree.py::test_tree_navigation 验证三档密度的离线单击、双击指定档案、缓存开合、方向键、Enter、全部折叠及实时可访问描述；test_05_disconnect.py 复验主动断开和重新连接。）
+- 同步：Linux done（test_04_tree.py::test_tree_navigation 验证三档密度的离线单击、双击指定档案、缓存开合、方向键、Enter、全部折叠及实时可访问描述。隔离 test_05_disconnect.py::test_menu_driven_active_disconnect 验证主动断开及复连。隔离 test_03_sql.py::test_connection_edit_retries_unknown_browse_release 读取「断开未确认」并核对原浏览会话身份。）
 - 实现备注：连接行省略整个箭头槽，图标和名称与导航搜索框共用基线。状态圆点只反映浏览会话状态。驱动使用系统符号图标，未知驱动使用通用图标。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
 | click | 连接行 | 仅选择连接并更新原有预览。 | `src/tree.rs::TreePanel::install_handlers` |
-| double_click | 连接行 | 已连接时切换展开或折叠；未连接时建立指定档案的浏览会话，连接成功后展开。缺凭据走原对话框，过渡态沿用连接入口守卫。 | `src/tree.rs::TreePanel::activate_row` |
+| double_click | 连接行 | 已连接时切换展开或折叠。未连接时建立指定档案的浏览会话，连接成功后展开。缺凭据走原对话框。断开结果未确认时显示「断开未确认」并保留原浏览会话身份。 | `src/tree.rs::TreePanel::activate_row` |
 | key ← / → / Enter | 连接行获得键盘焦点 | 已连接时左键折叠、右键展开，方向键不建立连接。Enter 执行连接行的标准激活动作。 | `src/tree.rs::TreePanel::install_handlers、TreePanel::activate_row` |
 | load | 首次展开已连接的档案 | 读该连接的目录页，后续分页由用户显式触发。 | `src/tree.rs::TreePanel::level_for` |
 
@@ -1930,12 +1930,12 @@ kind `item` · status `active` · parent `object_tree.ctx_menu`
 
 - 样式：尺寸 `font_ui`
 - 无障碍：可访问名「断开连接」
-- 同步：Linux done（tests/ui/linux/test_05_disconnect.py::test_menu_driven_active_disconnect：隔离 X11 真实右击、菜单和确认、未连接后双击复连；tests/ui/linux/test_16_workspace_context.py::test_navigation_target_and_clear_selection：独立查询会话断开后实际执行 SQL。 test_41_design_workspace_lease.py 验证断开冻结结构草稿，复连后以新会话读原表。）
+- 同步：Linux done（隔离 test_05_disconnect.py::test_menu_driven_active_disconnect 验证右击确认及双击复连。隔离 test_05_disconnect.py::test_menu_disconnect_retries_original_browse_session_without_closing_tabs 核对取消零请求、重试同一会话、保留草稿及原查询会话可执行。历史隔离 test_41_design_workspace_lease.py 验证断开冻结结构草稿。）
 - 实现备注：关闭该连接的浏览会话（树 / 搜索 / DDL）。设计工作区释放依赖此浏览身份的结构会话，并保留冻结草稿。数据页使用另一条会话，已加载数据仍可查看。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| click | 该连接已连接 | 先确认「断开连接？」（说明影响范围；按钮 取消 / 断开连接，破坏性默认取消），确认时复核原浏览会话；会话失效时提示 | `src/tree.rs:3305、src/ui.rs:2954` |
+| click | 该连接已连接或浏览会话断开未确认 | 先用「断开连接？」说明影响范围，默认取消。确认时复核原浏览会话。断开结果未确认时保留原会话身份并显示原因，仍可用此菜单项重新确认并重试。重试只处理浏览会话，保留已打开的标签及草稿。 | `src/ui.rs::confirm_disconnect、src/browse.rs::ConnectionRegistry::dispatch` |
 
 ### `object_tree.ctx_menu.refresh_connection` 「刷新连接」
 
@@ -1981,12 +1981,12 @@ kind `item` · status `active` · parent `object_tree.ctx_menu`
 
 - 样式：尺寸 `font_ui`
 - 无障碍：可访问名「编辑连接…」
-- 同步：Linux done（test_06_mcp_access.py::test_edit_profile_preserves_id_and_increments_revision 验证启动菜单保存原 UUID 并推进 revision；test_16_workspace_context.py::test_navigation_target_and_clear_selection 验证工作区编辑仍使用捕获档案。）
+- 同步：Linux done（隔离 test_16_workspace_context.py::test_navigation_target_and_clear_selection 验证原档案目标。隔离 test_03_sql.py::test_review_combined_close_keeps_sql_and_result_edits 核对释放顺序。test_connection_edit_waits_for_detached_tab_release 核对已摘页释放。test_connection_edit_retries_unknown_browse_release 核对原浏览会话重试。）
 - 实现备注：密码永不回显：已有 credential_ref 时密码行留空、复用引用；不会自动连接。按 saved_key 重建对话框：对已关闭的 AdwDialog 调 present() 是空操作，复用旧实例会让这个条目「点了没反应」（#175）。档案不存在或其驱动不可用时提示目标失效，编辑对话框只接收原档案。编辑期间不留旧会话：配置改动只在下次连接时生效，留着旧标签会让人误以为已经生效。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| click | 连接存在于配置里 | 该连接已连接时先弹确认（见 edit_connection.confirm）：确认后关闭它名下所有标签、断开连接，再打开已预填的「编辑连接」对话框；未连接时直接打开对话框 | `src/ui.rs:3781、src/ui.rs:3826` |
+| click | 连接存在于配置里 | 已连接时先确认关闭影响。确认释放该连接的标签会话与浏览会话后才打开预填的编辑器。未连接且相关释放已结算时直接打开。仍在等待或无法确认标签会话释放时提示原因。浏览断开未确认时可重新确认并重试原会话。 | `src/ui.rs::confirm_edit_saved、src/ui.rs::edit_after_tabs_closed` |
 
 ### `object_tree.ctx_menu.edit_connection.confirm` 编辑连接前的关闭确认框
 
@@ -1995,12 +1995,12 @@ kind `container` · status `active` · parent `object_tree.ctx_menu.edit_connect
 - 样式：槽位 `overlay`
 - 无障碍：可访问名「编辑连接？」
 - 原生控件：gtk:AdwAlertDialog
-- 同步：Linux done（tests/ui/linux/results/run.3jtK5EPM/report.json：已连接档案编辑确认列出待放弃 SQL；取消保留 SQL，确认后进入原档案编辑。 test_41_design_workspace_lease.py 验证档案编辑列出结构草稿，取消保留原字段。）
-- 实现备注：只在连接**已连接**时弹：没有会话、没有标签可关的条目直接进编辑，不多一次点击。正文两句，第二句单独一行：「未提交的更改会一并丢弃。」；有脏行时换成「其中 N 个标签有未提交的更改，确认后一并丢弃。」；确认后才关标签、断连接，然后打开对话框；取消则连接与标签保持原样。
+- 同步：Linux done（隔离 test_03_sql.py::test_connection_edit_rechecks_rebind_started_after_approval 核对等待前一标签释放期间，新换绑使旧批准失效，保留 SQL 并在新连接执行。test_connection_edit_rechecks_same_prompt_after_earlier_release 核对相同提示下保留 SQL 新草稿。历史隔离 test_48_dispatch_settlement.py 核对同一脏行的新值、事务和草稿。）
+- 实现备注：使用 tabs.close_dialog 的关闭守卫，覆盖已绑定或正在绑定该连接的标签，逐个列出 SQL 文本、查询结果更改、表数据更改与未确认输入、结构草稿、活动事务、在途查询及未确认结果。存在挡住普通关标签的写入或结构操作时显示原因。取消、Esc、关闭确认框均保留连接、标签和本地编辑。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| click | 连接已连接 | 取消：什么都不做；「关闭并编辑」：复核原浏览会话，会话失效时提示，仍有效时关闭确认时捕获并且仍属于该连接的标签（正文列出将放弃的未保存 SQL、结构草稿与未提交更改）→ 断开连接 → 打开已预填的「编辑连接」对话框 | `src/ui.rs:3781、src/tabs.rs:2921` |
+| click | 连接已连接或浏览会话断开未确认，且没有待结算的标签会话释放 | 「关闭并编辑」复核原浏览会话、目标标签、标签连接绑定版本、关闭影响和草稿版本。经普通标签关闭路径依次放弃并确认释放，随后断开浏览会话。即使确认文案相同，草稿变化或发起新的换绑也会使批准失效。浏览断开未确认时保留原会话，重新确认后重试。 | `src/ui.rs::confirm_edit_saved、src/tabs/close_order.rs::TabSet::close_tabs_for_connection` |
 
 ### `object_tree.ctx_menu.delete_connection` 「删除连接」
 
@@ -3414,8 +3414,8 @@ kind `container` · status `active` · parent `table_design`
 - 无障碍：可访问名「表结构设计器」
 - 图标：`objects.design`
 - 原生控件：gtk:GtkBox
-- 同步：Linux done（test_40_table_design.py 验证已有表名称可聚焦且拒绝键盘修改、窄工作区新建名称可编辑，以及关闭保护和视图变更后的草稿。test_43_design_chrome.py 验证键鼠互斥导航、名称焦点内文本撤销、跨页 Ctrl+Z、切回原工作区的底栏，以及零额外业务 RPC。test_41_design_workspace_lease.py 复验租约保护。test_44_schema_designer.py 验证实际新建后的正式标签和只读名称，以及外部结构变更后的草稿保留。）
-- 实现备注：表名称行随工作区宽度调整，按 workspace-model.md §3 分配名称框与库或 Schema 名的空间。名称框在名称行内垂直居中，沿用数据表字段输入的中性填充与焦点反馈。可编辑名称使用主题前景，已有表等名称只读状态可聚焦和选取文字。已有表与数据浏览身份独立。重复设计同一档案、库、Schema 和原名时复用标签。新建使用独立草稿身份。已有表通过统一租约建立用途受限的结构会话；纯新建草稿借现有浏览会话读取驱动能力。关闭在途标签仍等待释放回执。保留原始结构快照。档案修订、浏览会话更换或断开时保留草稿并标示失效。迟到响应校验归属。标题、脏标、邻近标签回退、窗口退出和 Inspector 复用工作区逻辑。状态与子页导航同行。依次排列独立的字段、索引、约束和选项按钮，字段默认选中。键鼠可切换子页，保留各页选中项及共享草稿。设计焦点中的 Ctrl+Z 撤销上次本地草稿操作，文本焦点使用原生撤销。设计页使用各列表的局部操作行；数据、SQL、Objects 的底栏归各自页面。全局状态栏保留。数据库可提交能力单独由驱动和结构服务判定。任意子页的本地修改受标签和窗口关闭保护。四个子页与表名称框使用同一草稿。状态行提供保存结构动作。新建草稿开始保存时申请结构租约，计入实际会话额度。提交成功后回读 SchemaService 结构作为下一版可信基线。新建草稿只有在确认目标和回读之后才转换为正式设计身份。已提交但回读未确认时提供重新回读动作。
+- 同步：Linux done（test_40_table_design.py 验证已有表名称可聚焦且拒绝键盘修改、窄工作区新建名称可编辑，以及关闭保护和视图变更后的草稿。test_43_design_chrome.py 验证键鼠互斥导航、名称焦点内文本撤销、跨页 Ctrl+Z、切回原工作区的底栏，以及零额外业务 RPC。test_41_design_workspace_lease.py 复验租约保护。test_44_schema_designer.py 验证实际新建后的正式标签和只读名称，以及外部结构变更后的草稿保留。隔离 test_committed_sqlite_creation_rejects_replacement_with_restored_cookie[table] 复验同名表重建并恢复目录版本后保留草稿标签。）
+- 实现备注：表名称行随工作区宽度调整，按 workspace-model.md §3 分配名称框与库或 Schema 名的空间。名称框在名称行内垂直居中，沿用数据表字段输入的中性填充与焦点反馈。可编辑名称使用主题前景，已有表等名称只读状态可聚焦和选取文字。已有表与数据浏览身份独立。重复设计同一档案、库、Schema 和原名时复用标签。新建使用独立草稿身份。已有表通过统一租约建立用途受限的结构会话；纯新建草稿借现有浏览会话读取驱动能力。关闭在途标签仍等待释放回执。保留原始结构快照。档案修订、浏览会话更换或断开时保留草稿并标示失效。迟到响应校验归属。标题、脏标、邻近标签回退、窗口退出和 Inspector 复用工作区逻辑。状态与子页导航同行。依次排列独立的字段、索引、约束和选项按钮，字段默认选中。键鼠可切换子页，保留各页选中项及共享草稿。设计焦点中的 Ctrl+Z 撤销上次本地草稿操作，文本焦点使用原生撤销。设计页使用各列表的局部操作行；数据、SQL、Objects 的底栏归各自页面。全局状态栏保留。数据库可提交能力单独由驱动和结构服务判定。任意子页的本地修改受标签和窗口关闭保护。四个子页与表名称框使用同一草稿。状态行提供保存结构动作。新建草稿开始保存时申请结构租约，计入实际会话额度。提交成功后回读 SchemaService 结构作为下一版可信基线。SQLite 新建草稿仅在本次操作的创建凭据与原会话的结构回读匹配后转为正式设计身份。已提交但回读未确认时提供重新回读动作。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
@@ -3525,12 +3525,12 @@ kind `control` · status `active` · parent `table_design`
 - 样式：尺寸 `table_top_button`、`query_toolbar_item_gap`
 - 无障碍：可访问名「保存结构」
 - 原生控件：gtk:GtkButton
-- 同步：Linux done（隔离 runner 的 test_44_schema_designer.py 验证确认后真实新建与身份转换、简单索引建立与删除、数据库数据保留、同表不支持组合与外部 DDL 导致旧计划拒绝。）
-- 实现备注：保存读取当前数据库结构并展示绑定当前草稿的实际计划。历史操作记录不参与普通保存准入。确认后按当前结构、对象、权限和工作区保护复核，单次派发固定计划。计划失效时保留草稿，下次保存重新生成并明确确认。成功后自动有界回读，更新设计器和受影响的对象信息。新建得到可信当前基线后转为正式设计标签。已知保存成功但无法加载结构时，工作区只提供重新读取。
+- 同步：Linux done（隔离 runner 的 test_44_schema_designer.py 验证确认后真实新建与身份转换、简单索引建立与删除、数据库数据保留、同表不支持组合与外部 DDL 导致旧计划拒绝。test_committed_sqlite_creation_rejects_replacement_with_restored_cookie 核对同名同定义对象恢复目录版本后仍保留成功回执，重新读取派发快照且无二次写入。）
+- 实现备注：保存读取当前数据库结构并展示绑定当前草稿的实际计划。历史操作记录不参与普通保存准入。确认后按当前结构、对象、权限和工作区保护复核，单次派发固定计划。计划失效时保留草稿，下次保存重新生成并明确确认。成功后自动有界回读，更新设计器和受影响的对象信息。SQLite 新建的成功回执独立保留。重新读取可查询本次操作迟到的创建凭据，并在原会话中核对凭据和结构指纹。替代对象即使复用目录版本也不会接管原草稿。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| click | 用户确认确切计划，档案、会话、草稿修订和工作区保护均复核成功 | 按基线校验后的原计划单次派发。窗口生命周期与数据库执行结算独立，已确认效果通过实际数据库回读验证。 | `src/tabs/design/submission.rs::TabSet::confirm_design_plan` |
+| click | 用户确认确切计划，档案、会话、草稿修订和工作区保护均复核成功 | 按基线校验后的原计划单次派发。窗口生命周期与数据库执行结算独立。SQLite 新建回执确认保存成功，原会话回读匹配本次操作的创建凭据和结构指纹后才转为正式设计标签。 | `src/tabs/design/submission.rs::TabSet::confirm_design_plan` |
 
 ### `table_design.settlement` 结构操作结算
 
@@ -4065,12 +4065,12 @@ kind `control` · status `active` · parent `tabs`
 
 - 样式：槽位 `dialogs`；尺寸 `badge_min_height`
 - 无障碍：可访问名「关闭标签？」
-- 同步：Linux done（隔离 test_unconfirmed_input_guards_and_two_table_tabs 真实 Ctrl+W 显示未确认输入，取消后输入保留并可再关闭。test_review_combined_close_keeps_sql_and_result_edits 复验原有 SQL 保护。 test_40_table_design.py 验证结构草稿取消保留，放弃才关闭。 Q1 隔离 test_48_dispatch_settlement.py 核对Ctrl+W 展示写入结果未确认，取消后保留新增草稿。 隔离 q1_mariadb_dispatch_probe.py 核对原生 COMMIT 应答丢失后 Ctrl+W 的确认不提供保存。）
-- 实现备注：结构草稿使用相同关闭守卫，提供放弃与取消响应。在有未保存 SQL、结构草稿、脏行、待提交结果、活动事务或执行中的查询时出现；默认响应与关闭响应都是「取消」（关闭窗口的叉不会变成放弃）。正文列出关闭的实际影响；未绑定 SQL 的放弃确认只说明将丢失草稿。被 `close-page` 信号拦下的那次关闭必须由 `close_page_finish(page, confirm)` 收尾：不回话页面会停在「正在关闭」，之后再点关闭毫无反应。新增行正在等待写入回执时先阻止关页。写入结果无法确认时，关闭确认说明原因，提供放弃与取消。按钮的破坏性 / 建议档：放弃（或回滚）是破坏性、保存是建议、取消是默认；数据页只有事务没有脏行时只给「回滚事务并关闭」+「取消」。
+- 同步：Linux done（隔离 test_unconfirmed_input_guards_and_two_table_tabs 验证 Ctrl+W 后取消保留输入。隔离 test_03_sql.py 核对普通关闭与编辑连接均说明 SQL 及待提交结果，已摘页的释放仍挡住编辑。隔离 GTK qa_query_target_tracks_the_original_tab_session 核对释放失败后仍阻止该档案重试，并保留其他标签与连接。test_40_table_design.py 验证结构草稿取消保留。隔离 test_48_dispatch_settlement.py 核对事务仍可保存，未确认的执行或写入显示原因。历史隔离 q1_mariadb_dispatch_probe.py 核对原生 COMMIT 应答丢失后不提供保存。）
+- 实现备注：结构草稿使用相同关闭守卫，提供放弃与取消响应。在有未保存 SQL、结构草稿、脏行、待提交结果、活动事务、执行中的查询或结果未确认时出现。默认响应与关闭响应都是「取消」。正文列出关闭的实际影响；未绑定 SQL 的放弃确认只说明将丢失草稿。被 `close-page` 信号拦下的那次关闭必须由 `close_page_finish(page, confirm)` 收尾：不回话页面会停在「正在关闭」，之后再点关闭毫无反应。表数据写入或事务操作、查询结果提交、结构应用正在等待回执时先阻止关页。结果无法确认时，关闭确认说明原因，提供放弃与取消。编辑连接复用同一关闭判断。摘页后仍按原档案跟踪会话释放，直到收到回执或确认后端已释放该会话。按钮的破坏性 / 建议档：放弃（或回滚）是破坏性、保存是建议、取消是默认；数据页只有事务没有脏行时只给「回滚事务并关闭」+「取消」。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| load | 关闭有需要保护的内容或活动会话操作的标签 | 标题「关闭标签？」。查询页列出未保存 SQL、结果更改、事务和执行影响，提供取消与放弃。表数据页有未确认输入时明确列出并给取消与放弃。已确认草稿及事务使用原有确认分支。 | `src/tabs.rs::TabSet::close_workspace_prompt` |
+| load | 关闭有需要保护的内容或活动会话操作的标签 | 标题「关闭标签？」。查询页列出未保存 SQL、结果更改、事务、执行影响和未确认结果，提供取消与放弃。表数据页列出未确认输入、写入或事务结果，提供取消与放弃。已确认的表数据草稿与事务按原有分支提供保存、放弃或回滚。 | `src/tabs.rs::TabSet::close_workspace_prompt` |
 
 ### `tabs.close_dialog.discard` 「放弃更改并关闭」/「回滚事务并关闭」
 
@@ -4135,13 +4135,13 @@ kind `container` · status `active` · parent `view_design`
 - 样式：尺寸 `table_grid_inset`、`table_top_height`、`table_top_button`、`table_top_padding`、`table_tool_button_radius`、`query_editor_status_height`
 - 无障碍：可访问名「视图设计器 / 视图名称 / 视图查询」
 - 原生控件：gtk:AdwTabView / GtkEntry / GtkSourceView / GtkPaned
-- 同步：Linux done（隔离 test_existing_sqlite_view_shows_readonly_select_and_inspector_ddl、test_view_without_select_definition_uses_readonly_editor、test_existing_sqlite_view_edits_previews_saves_and_refreshes 核对只读原因、原生定义、可编辑视图及真实保存。 隔离 test_45_view_design.py 与 test_46_view_data_preview.py 验证新建、已有和特殊视图共用一个编辑器，Inspector 独立显示原文，实际保存和预览可用。s30r1_mariadb_preview_probe.py 核对单编辑器、原生属性、一次确认、刷新和已检测并发拒绝。）
-- 实现备注：普通视图数据页与设计标签各自独立。正式视图设计标签按连接档案、浏览会话和完整对象身份复用。新建草稿按独立标识建标签，确认保存并回读后采用真实身份。新建草稿在需要结构会话时才申请工作区额度。已有视图设计沿用独占结构会话、标签脏标记和关闭保护。名称行与表设计器共用原生控件、度量和名称及连接范围的排列。新建和已有视图共用一个 SQL 编辑器。已有视图默认显示格式化 SELECT，名称保持原样。工作区使用同一套界面结构，局部状态与重试沿用工具栏。已有视图按当前对象和会话判断编辑资格。不能修改时显示只读 SELECT。无法可靠提取 SELECT 时，同一编辑器只读显示原生 DDL。原因见工具栏及编辑器 tooltip。右侧 Inspector 的 DDL 显示数据库返回的完整原文。保存确认窗口显示即将执行的 SQL。补全使用当前连接浏览会话和目标范围内的元数据缓存。结构变更后失效，迟到候选不得进入已更换目标的编辑器。视图设计器的 FROM 对象候选省略现有视图，包括库名限定的候选。来源是否可预览由后端执行时校验。保存使用公共结构计划与确认窗口。按本次回执结算，可信回读和失效通知沿用结构设计工作区。数据库带警告确认修改时，保存仍按成功结算，并提示核对刷新后的定义与属性。
+- 同步：Linux done（隔离 test_existing_sqlite_view_shows_readonly_select_and_inspector_ddl、test_view_without_select_definition_uses_readonly_editor、test_existing_sqlite_view_edits_previews_saves_and_refreshes 核对只读原因、原生定义、可编辑视图及真实保存。 隔离 test_45_view_design.py 与 test_46_view_data_preview.py 验证新建、已有和特殊视图共用一个编辑器，Inspector 独立显示原文，实际保存和预览可用。test_committed_sqlite_creation_rejects_replacement_with_restored_cookie[view] 核对成功回执、重新读取及恢复目录版本的重建视图仍未绑定草稿标签。s30r1_mariadb_preview_probe.py 核对单编辑器、原生属性、一次确认、刷新和已检测并发拒绝。）
+- 实现备注：普通视图数据页与设计标签各自独立。正式视图设计标签按连接档案、浏览会话和完整对象身份复用。SQLite 新建草稿独立建标签，仅在本次操作的创建凭据和结构指纹与原会话的回读匹配后采用正式身份。新建草稿在需要结构会话时才申请工作区额度。已有视图设计沿用独占结构会话、标签脏标记和关闭保护。名称行与表设计器共用原生控件、度量和名称及连接范围的排列。新建和已有视图共用一个 SQL 编辑器。已有视图默认显示格式化 SELECT，名称保持原样。工作区使用同一套界面结构，局部状态与重试沿用工具栏。已有视图按当前对象和会话判断编辑资格。不能修改时显示只读 SELECT。无法可靠提取 SELECT 时，同一编辑器只读显示原生 DDL。原因见工具栏及编辑器 tooltip。右侧 Inspector 的 DDL 显示数据库返回的完整原文。保存确认窗口显示即将执行的 SQL。补全使用当前连接浏览会话和目标范围内的元数据缓存。结构变更后失效，迟到候选不得进入已更换目标的编辑器。视图设计器的 FROM 对象候选省略现有视图，包括库名限定的候选。来源是否可预览由后端执行时校验。保存使用公共结构计划与确认窗口。按本次回执结算，可信回读和失效通知沿用结构设计工作区。数据库带警告确认修改时，保存仍按成功结算，并提示核对刷新后的定义与属性。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
 | click | 在所选视图范围新建，或设计选中的普通视图 | 在独立标签读取能力和真实定义，在同一编辑器显示可编辑或只读的 SELECT。无法可靠提取时显示只读原文。 | `src/tabs/design.rs::TabSet::open_design、src/tabs/design/view.rs::ViewDesignPage` |
-| click | 视图草稿有可提交的查询，驱动和实际会话支持该目标动作 | 保存显示实际 SQL，确认后自动执行、读取真实结果并刷新。已有视图修改成功后复用当前设计标签并刷新已打开的数据页。失败保留草稿。确认删除后原标签保留内容，显示对象已不存在并释放会话。重建的同名视图另开标签。 | `src/tabs/design/submission.rs::TabSet::request_design_plan` |
+| click | 视图草稿有可提交的查询，驱动和实际会话支持该目标动作 | 保存显示实际 SQL，确认后自动执行、读取真实结果并刷新。SQLite 新建成功但未验证归属时保留草稿标签，重新读取可查询本次操作迟到的创建凭据并核对原会话。已有视图修改成功后复用当前设计标签并刷新已打开的数据页。失败保留草稿。确认删除后原标签保留内容，显示对象已不存在并释放会话。重建的同名视图另开标签。 | `src/tabs/design/submission.rs::TabSet::request_design_plan` |
 
 ### `view_design.toolbar` 视图设计器工具栏
 

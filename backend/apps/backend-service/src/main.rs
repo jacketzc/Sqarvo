@@ -13,8 +13,8 @@
 //! # 退出与清理（三平台）
 //!
 //! Ctrl-C、Unix `SIGTERM`（Linux 上也可能来自 `PR_SET_PDEATHSIG`）与父进程消失三条
-//! 触发路径都汇入 [`shutdown_signal`]，之后统一执行 `sessions.close_all()` → 删除
-//! socket（仅 Unix）→ 删除端点文件。没有第二条清理路径，避免「某个分支忘了删文件」。
+//! 触发路径都汇入 [`shutdown_signal`]。停止监听时释放 Unix socket，关闭会话之后
+//! 释放本进程发布的端点文件。两条路径都在各自的所有权锁内核对文件身份。
 //!
 //! **Windows 上没有可捕获的 `SIGTERM`**：前端如果直接用 `TerminateProcess` 结束后端，
 //! 进程不会执行这里的任何清理代码——会话不会优雅关闭，端点文件会残留。这是 Win32 的
@@ -36,18 +36,20 @@
 
 use std::ffi::OsString;
 use std::io::Write as _;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::time::Duration;
 
-use clap::Parser;
-use sqarvo_common::{Error, ErrorCode, Result};
+use clap::{Parser, error::ErrorKind as CliErrorKind};
+use sqarvo_common::{Error, ErrorCategory, ErrorCode, Result};
 use sqarvo_connection::SessionManager;
 use sqarvo_drivers::DriverRegistry;
+use sqarvo_local_store::endpoint::EndpointPublication;
 use sqarvo_local_store::{
-    AppPaths, AuthToken, EndpointInfo, ProfileStore, UnavailableCredentialStore,
-    open_default_credential_store, write_endpoint_file,
+    AppPaths, AuthToken, EndpointInfo, ProfileStore, TransportKind, UnavailableCredentialStore,
+    open_default_credential_store,
 };
 use sqarvo_query_engine::{QueryLimits, QueryRegistry};
 use sqarvo_rpc_server::services::mcp_server::McpServerManager;
@@ -62,8 +64,10 @@ use tracing_subscriber::EnvFilter;
 const ENDPOINT_FILE_ENV: &str = "SQARVO_ENDPOINT_FILE";
 const LAUNCHER_PIPE_ENV: &str = "SQARVO_BACKEND_LAUNCHER_PIPE";
 const MCP_REAPED: &str = "mcp reaped";
+/// Lets the Linux launcher wait for the process that won startup.
+const IPC_BUSY_EXIT: u8 = 75;
 
-#[derive(Debug, Parser)]
+#[derive(Parser)]
 #[command(
     name = "sqarvo-backend",
     version,
@@ -103,7 +107,25 @@ struct Cli {
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    let cli = Cli::parse();
+    let cli = match Cli::try_parse() {
+        Ok(cli) => cli,
+        Err(error)
+            if matches!(
+                error.kind(),
+                CliErrorKind::DisplayHelp | CliErrorKind::DisplayVersion
+            ) =>
+        {
+            let _ = error.print();
+            return ExitCode::SUCCESS;
+        }
+        Err(error) => {
+            eprintln!(
+                "Invalid backend command line ({:?}). Use --help for usage.",
+                error.kind()
+            );
+            return ExitCode::from(2);
+        }
+    };
     init_tracing(&cli.log_filter);
 
     match run(cli).await {
@@ -111,6 +133,11 @@ async fn main() -> ExitCode {
         Err(error) => {
             // Display 只包含安全文案与稳定错误码，不含凭据与堆栈。
             tracing::error!(code = %error.code(), %error, "Backend exiting");
+            if error.code() == ErrorCode::TRANSPORT_FAILED
+                && error.category() == ErrorCategory::AlreadyExists
+            {
+                return ExitCode::from(IPC_BUSY_EXIT);
+            }
             ExitCode::FAILURE
         }
     }
@@ -131,12 +158,29 @@ async fn run(cli: Cli) -> Result<()> {
     }
 
     let paths = AppPaths::discover()?;
-    paths.ensure_dirs()?;
     let endpoint_path = resolve_endpoint_path(
         cli.endpoint_file,
         std::env::var_os(ENDPOINT_FILE_ENV),
         paths.endpoint_file(),
     );
+
+    let mut publication = EndpointPublication::acquire(&endpoint_path)?;
+    if let Some(previous) = publication.previous()?
+        && endpoint_still_listening(&previous)?
+    {
+        return Err(Error::new(
+            ErrorCode::TRANSPORT_FAILED,
+            ErrorCategory::AlreadyExists,
+            "The existing IPC endpoint is still accepting connections",
+        ));
+    }
+
+    let listener = match (cli.listen, cli.socket) {
+        (Some(addr), _) => LocalListener::bind_tcp(addr)?,
+        (None, Some(path)) => bind_socket(&path)?,
+        (None, None) => default_listener(&paths)?,
+    };
+    paths.ensure_dirs()?;
 
     let registry = Arc::new(DriverRegistry::with_builtin_drivers());
     if registry.is_empty() {
@@ -182,23 +226,16 @@ async fn run(cli: Cli) -> Result<()> {
         tracing::warn!(code = ?status.code(), "Shared connection profile migration failed. The profile service will return an error until a retry succeeds");
     }
 
-    let listener = match (cli.listen, cli.socket) {
-        (Some(addr), _) => LocalListener::bind_tcp(addr)?,
-        (None, Some(path)) => bind_socket(&path)?,
-        (None, None) => default_listener(&paths)?,
-    };
-
     let token = AuthToken::generate();
-    let socket_path = listener.socket_path().map(Path::to_path_buf);
     let endpoint = build_endpoint_info(&listener, &token);
-    write_endpoint_file(&endpoint_path, &endpoint)?;
+    publication.publish(&endpoint)?;
 
     tracing::info!(
-        endpoint = %endpoint_path.display(),
         transport = ?endpoint.transport,
         pid = std::process::id(),
         "Backend started"
     );
+    drop(endpoint);
 
     let (stop_grpc, grpc_shutdown) = tokio::sync::oneshot::channel();
     let grpc = serve(listener, token, services, async move {
@@ -222,7 +259,7 @@ async fn run(cli: Cli) -> Result<()> {
         }
     };
     sessions.close_all().await;
-    cleanup(socket_path.as_deref(), &endpoint_path);
+    drop(publication);
     result
 }
 
@@ -302,26 +339,48 @@ fn bind_socket(path: &Path) -> Result<LocalListener> {
     }
 }
 
-/// 清理退出：只删除自己的 socket 与端点描述文件。
-///
-/// 幂等：文件已被别处删掉（例如前端在 `TerminateProcess` 之后补删）不算错误。
-fn cleanup(socket_path: Option<&Path>, endpoint_path: &Path) {
-    if let Some(path) = socket_path
-        && let Err(error) = std::fs::remove_file(path)
-        && error.kind() != std::io::ErrorKind::NotFound
-    {
-        tracing::warn!(path = %path.display(), %error, "Failed to clean up the socket file");
-    }
-    if let Err(error) = std::fs::remove_file(endpoint_path)
-        && error.kind() != std::io::ErrorKind::NotFound
-    {
-        tracing::warn!(path = %endpoint_path.display(), %error, "Failed to clean up the endpoint file");
+/// Preserve a live descriptor from a companion predating the lock protocol.
+fn endpoint_still_listening(endpoint: &EndpointInfo) -> Result<bool> {
+    let invalid = || {
+        Error::invalid_argument(
+            ErrorCode::CONFIG_INVALID,
+            "Invalid existing IPC endpoint address",
+        )
+    };
+    match endpoint.transport {
+        #[cfg(unix)]
+        TransportKind::Unix => {
+            let path = endpoint
+                .socket_path
+                .as_deref()
+                .map(Path::new)
+                .filter(|path| path.is_absolute())
+                .ok_or_else(invalid)?;
+            sqarvo_rpc_server::transport::unix_listener_present(path)
+        }
+        #[cfg(not(unix))]
+        TransportKind::Unix => Err(invalid()),
+        TransportKind::Tcp => {
+            let ip = endpoint
+                .host
+                .as_deref()
+                .and_then(|host| host.parse::<IpAddr>().ok())
+                .filter(IpAddr::is_loopback)
+                .ok_or_else(invalid)?;
+            let port = endpoint.port.filter(|port| *port > 0).ok_or_else(invalid)?;
+            match TcpStream::connect_timeout(&SocketAddr::new(ip, port), Duration::from_millis(250))
+            {
+                Ok(_) => Ok(true),
+                Err(error) if error.kind() == std::io::ErrorKind::ConnectionRefused => Ok(false),
+                Err(error) => Err(Error::from(error)),
+            }
+        }
     }
 }
 
 fn init_tracing(filter: &str) {
-    let filter = EnvFilter::try_new(filter).unwrap_or_else(|error| {
-        eprintln!("Invalid log filter ({error}). Falling back to info");
+    let filter = EnvFilter::try_new(filter).unwrap_or_else(|_| {
+        eprintln!("Invalid log filter. Falling back to info");
         EnvFilter::new("info")
     });
     if let Err(error) = tracing_subscriber::fmt()
@@ -470,33 +529,6 @@ mod tests {
             resolve_endpoint_path(None, Some(OsString::from("")), path("/run/default.json")),
             path("/run/default.json")
         );
-    }
-
-    #[test]
-    fn cleanup_removes_both_artifacts_and_is_idempotent() {
-        let root = tempfile::tempdir().unwrap();
-        let socket = root.path().join("backend.sock");
-        let endpoint = root.path().join("backend-endpoint.json");
-        std::fs::write(&socket, b"").unwrap();
-        std::fs::write(&endpoint, b"{}").unwrap();
-
-        cleanup(Some(&socket), &endpoint);
-        assert!(!socket.exists());
-        assert!(!endpoint.exists());
-
-        // 第二次调用（例如前端已经补删过）不应报错或 panic。
-        cleanup(Some(&socket), &endpoint);
-        assert!(!endpoint.exists());
-    }
-
-    #[test]
-    fn cleanup_without_socket_only_removes_endpoint() {
-        let root = tempfile::tempdir().unwrap();
-        let endpoint = root.path().join("backend-endpoint.json");
-        std::fs::write(&endpoint, b"{}").unwrap();
-
-        cleanup(None, &endpoint);
-        assert!(!endpoint.exists());
     }
 
     #[test]

@@ -21,9 +21,11 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use access_cmd::AccessAction;
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, error::ErrorKind};
 use sqarvo_common::managed_mcp::CLEAN;
 use sqarvo_mcp::credentials_cmd::{self, CredentialsAction};
+use tracing_subscriber::layer::SubscriberExt as _;
+use tracing_subscriber::util::SubscriberInitExt as _;
 
 /// 日志过滤环境变量；缺省 `warn,sqarvo_mcp=info`。
 const LOG_ENV: &str = "SQARVO_MCP_LOG";
@@ -105,7 +107,24 @@ enum HttpAuthAction {
 fn main() -> ExitCode {
     init_tracing();
 
-    let cli = Cli::parse();
+    let cli = match Cli::try_parse() {
+        Ok(cli) => cli,
+        Err(error)
+            if matches!(
+                error.kind(),
+                ErrorKind::DisplayHelp | ErrorKind::DisplayVersion
+            ) =>
+        {
+            error.exit();
+        }
+        Err(error) => {
+            eprintln!(
+                "sqarvo-mcp: Invalid command line ({:?}) [config.invalid]. See --help",
+                error.kind()
+            );
+            return ExitCode::from(2);
+        }
+    };
     // 手写 runtime（而不是 `#[tokio::main]`）是为了能调 `shutdown_timeout`：
     // 见 [`SHUTDOWN_TIMEOUT`] 的说明。
     let runtime = match tokio::runtime::Builder::new_multi_thread()
@@ -172,8 +191,12 @@ fn init_tracing() {
     let filter = tracing_subscriber::EnvFilter::try_from_env(LOG_ENV)
         .or_else(|_| tracing_subscriber::EnvFilter::try_from_default_env())
         .unwrap_or_else(|_| "warn,sqarvo_mcp=info".into());
-    let _ = tracing_subscriber::fmt()
-        .with_env_filter(filter)
-        .with_writer(std::io::stderr)
+    let _ = tracing_subscriber::registry()
+        .with(filter)
+        // rmcp diagnostics can include request payloads, headers and session IDs.
+        .with(tracing_subscriber::filter::filter_fn(|metadata| {
+            metadata.target() != "rmcp" && !metadata.target().starts_with("rmcp::")
+        }))
+        .with(tracing_subscriber::fmt::layer().with_writer(std::io::stderr))
         .try_init();
 }

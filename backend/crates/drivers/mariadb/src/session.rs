@@ -18,7 +18,7 @@ use mysql_async::{Conn, Opts, Row as MyRow, Value as MyValue};
 use sqarvo_common::{
     Error, ErrorCategory, ErrorCode, QueryId, Result, SessionId, StatementFailure, TransactionId,
 };
-use sqarvo_driver_api::driver::CommandReply;
+use sqarvo_driver_api::driver::{CommandReply, QueryCancellation};
 use sqarvo_driver_api::{
     BrowseOptions, CatalogKind, DriverSession, ExecuteRequest, ExecutionStart, IsolationLevel,
     MULTI_STATEMENT_ROW_BUDGET, ObjectRef, ParameterizedExecuteRequest, ResultBatch,
@@ -29,6 +29,9 @@ use tokio::task::{AbortHandle, JoinHandle};
 
 use crate::config::MariaDbConfig;
 
+#[cfg(test)]
+#[path = "session_retirement_tests.rs"]
+mod retirement_tests;
 #[path = "table_snapshot.rs"]
 mod table_snapshot;
 use crate::error::{
@@ -54,6 +57,7 @@ const SCRIPT_READ_CHUNK: usize = 4_096;
 enum Command {
     Execute {
         request: ExecuteRequest,
+        cancel: Option<QueryCancellation>,
         reply: oneshot::Sender<Result<ExecutionStart>>,
     },
     /// 参数化执行（#59）：与 `Execute` 走同一条语句/游标路径，只是值由驱动绑定。
@@ -169,6 +173,12 @@ struct FinishedTransaction {
     rollback_incomplete: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Retirement {
+    Snapshot,
+    Query,
+}
+
 /// 会话与取消路径共享的查询状态。
 #[derive(Default)]
 struct SharedState {
@@ -185,17 +195,27 @@ struct SharedState {
     ///
     /// 重试确认过的结算是幂等的。原生事务已结束但回滚不完整时，重试仍须报告失败。
     finished: std::sync::Mutex<Option<FinishedTransaction>>,
-    snapshot_retired: AtomicBool,
+    retirement: watch::Sender<Option<Retirement>>,
 }
 
 impl SharedState {
+    fn retire(&self, retirement: Retirement) {
+        self.retirement.send_if_modified(|current| {
+            if current.is_some() {
+                return false;
+            }
+            *current = Some(retirement);
+            true
+        });
+    }
+
     fn set_active(&self, query_id: QueryId) {
+        self.cancelled.store(false, Ordering::SeqCst);
+        self.cursor_open.store(false, Ordering::SeqCst);
         *self
             .active
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(query_id);
-        self.cancelled.store(false, Ordering::SeqCst);
-        self.cursor_open.store(false, Ordering::SeqCst);
     }
 
     fn set_cursor_open(&self) {
@@ -339,7 +359,6 @@ pub(crate) struct MariaDbSession {
     join: AsyncMutex<Option<JoinHandle<()>>>,
     actor_abort: AbortHandle,
     close_requested: OnceCell<()>,
-    snapshot_shutdown: watch::Sender<bool>,
     state: Arc<SharedState>,
     control: Arc<ControlPlane>,
     descending_indexes: bool,
@@ -394,13 +413,13 @@ impl MariaDbSession {
         {
             state.set_catalog_cache(CatalogCache::Known(normalize_catalog(current.flatten())));
         }
-        let (snapshot_shutdown, mut shutdown) = watch::channel(false);
+        let mut shutdown = state.retirement.subscribe();
         let actor_state = Arc::clone(&state);
         let actor_control = Arc::clone(&control);
         let join = tokio::spawn(async move {
             tokio::select! {
                 biased;
-                _ = shutdown.wait_for(|retire| *retire) => {},
+                _ = shutdown.wait_for(Option::is_some) => {},
                 () = run_session(
                     &mut conn,
                     receiver,
@@ -410,8 +429,9 @@ impl MariaDbSession {
                     ddl_preview,
                 ) => {},
             }
-            if actor_state.snapshot_retired.load(Ordering::Acquire) {
-                disconnect_snapshot_connection(conn).await;
+            let retirement = *actor_state.retirement.borrow();
+            if let Some(retirement) = retirement {
+                disconnect_retired_connection(conn, retirement).await;
             }
         });
 
@@ -421,7 +441,6 @@ impl MariaDbSession {
             view_preview,
             sender,
             closed: AtomicBool::new(false),
-            snapshot_shutdown,
             actor_abort: join.abort_handle(),
             close_requested: OnceCell::new(),
             join: AsyncMutex::new(Some(join)),
@@ -597,11 +616,15 @@ async fn run_session(
     let mut observed_sql_mode = None;
     let mut snapshot_settings = None;
     while let Some(command) = receiver.recv().await {
-        if state.snapshot_retired.load(Ordering::Acquire) {
+        if state.retirement.borrow().is_some() {
             break;
         }
         match command {
-            Command::Execute { request, reply } => {
+            Command::Execute {
+                request,
+                cancel,
+                reply,
+            } => {
                 // Any user SQL can invalidate the previous observation. Metadata reads
                 // and a catalog-only USE leave the lexical mode of this connection intact.
                 let mode = observed_sql_mode.take().unwrap_or_default();
@@ -611,6 +634,7 @@ async fn run_session(
                         request,
                         params: None,
                         mode,
+                        cancel,
                     },
                     reply,
                     &mut receiver,
@@ -645,6 +669,7 @@ async fn run_session(
                         request: prepared,
                         params: Some(params),
                         mode,
+                        cancel: None,
                     },
                     reply,
                     &mut receiver,
@@ -692,7 +717,7 @@ async fn run_session(
                         "Could not confirm cleanup of the mariadb table snapshot",
                     )
                     .with_source(error)));
-                    state.snapshot_retired.store(true, Ordering::Release);
+                    state.retire(Retirement::Snapshot);
                     break;
                 }
                 let _ = reply.send(result);
@@ -711,7 +736,7 @@ async fn run_session(
                     let retire = result.is_err();
                     let _ = reply.send(result);
                     if retire {
-                        state.snapshot_retired.store(true, Ordering::Release);
+                        state.retire(Retirement::Snapshot);
                         break;
                     }
                 } else {
@@ -814,14 +839,22 @@ async fn run_session(
                 let _ = reply.send(result);
             }
             Command::UseCatalog { catalog, reply } => {
-                let result = switch_catalog(conn, &state, &catalog).await;
+                let result = switch_catalog(conn, &state, &catalog)
+                    .await
+                    .map_err(|error| {
+                        if conn.is_disconnected() {
+                            MariaDbSession::worker_exited().with_source(error)
+                        } else {
+                            error
+                        }
+                    });
                 let _ = reply.send(result);
             }
             Command::Close { reply } => {
                 if snapshot_settings.is_some() {
                     // Disconnect can reach the actor before the export cancellation signal.
                     // Close the snapshot transport before acknowledging actor exit.
-                    state.snapshot_retired.store(true, Ordering::Release);
+                    state.retire(Retirement::Snapshot);
                 }
                 let _ = reply.send(());
                 break;
@@ -830,12 +863,28 @@ async fn run_session(
     }
 }
 
-/// `mysql_async` marks the `Conn` disconnected on entry to `disconnect()`, before
-/// draining. Snapshot commands use single-result SQL and SQL transaction
-/// statements, so that drain cannot rearm the driver's detached cleanup via a
-/// next-result routine or an implicit `Transaction` rollback. On timeout even a
-/// stalled row read drops the exact original transport with the `Conn` future.
-async fn disconnect_snapshot_connection(conn: Conn) {
+async fn disconnect_retired_connection(mut conn: Conn, retirement: Retirement) {
+    if retirement == Retirement::Query {
+        // COM_PING drains pending results before sending the command. Keep
+        // ownership while it drains: a successful next-result routine can
+        // re-enable mysql_async's detached Drop cleanup. A nonfatal server
+        // error may be the reply from a pending statement, so continue until
+        // the command succeeds or the driver takes the broken stream down.
+        while !conn.is_disconnected() {
+            match conn.ping().await {
+                Ok(()) => break,
+                Err(mysql_async::Error::Server(_)) => {}
+                Err(_) => return,
+            }
+        }
+    }
+
+    // A drained query, or the single-result snapshot path, cannot rearm
+    // detached cleanup during COM_QUIT. The remaining socket I/O is bounded.
+    disconnect_drained_or_single_result(conn).await;
+}
+
+async fn disconnect_drained_or_single_result(conn: Conn) {
     let _ = tokio::time::timeout(Duration::from_millis(250), conn.disconnect()).await;
 }
 
@@ -1163,6 +1212,7 @@ fn unsupported_parameter(kind: &str) -> Error {
 }
 
 struct QueryInput {
+    cancel: Option<QueryCancellation>,
     request: ExecuteRequest,
     params: Option<Vec<mysql_async::Value>>,
     mode: SplitMode,
@@ -1182,6 +1232,7 @@ async fn serve_query(
         request,
         params,
         mode,
+        cancel,
     } = input;
     let query_id = request.query_id;
 
@@ -1237,6 +1288,11 @@ async fn serve_query(
     }
 
     state.set_active(query_id);
+    if cancel.as_ref().is_some_and(QueryCancellation::is_cancelled) || state.is_cancelled() {
+        state.clear_active();
+        let _ = reply.send(Err(cancelled_error()));
+        return false;
+    }
 
     if is_script {
         // 段借用着 request.sql：先拷贝出来，脚本路径整体接管 request。
@@ -2247,7 +2303,7 @@ impl DriverSession for MariaDbSession {
 
     /// 切库：`USE` 在会话任务里执行，与语句共用同一条连接（ADR 0030）。
     async fn use_catalog(&self, catalog: &str) -> Result<()> {
-        self.ensure_open()?;
+        self.ensure_open().map_err(Self::classify_worker_loss)?;
         let (reply, wait) = oneshot::channel();
         self.sender
             .send(Command::UseCatalog {
@@ -2255,18 +2311,22 @@ impl DriverSession for MariaDbSession {
                 reply,
             })
             .await
-            .map_err(|_| Self::closed_error())?;
-        wait.await.map_err(|_| Self::closed_error())?
+            .map_err(|_| Self::worker_exited())?;
+        wait.await.map_err(|_| Self::worker_exited())?
     }
 
     async fn execute(&self, request: ExecuteRequest) -> Result<ExecutionStart> {
-        self.ensure_open()?;
-        let (reply, wait) = oneshot::channel();
-        self.sender
-            .send(Command::Execute { request, reply })
+        self.send_execute(request, None).await
+    }
+
+    async fn execute_cancellable(
+        &self,
+        request: ExecuteRequest,
+        cancel: QueryCancellation,
+    ) -> Result<ExecutionStart> {
+        self.send_execute(request, Some(cancel))
             .await
-            .map_err(|_| Self::closed_error())?;
-        wait.await.map_err(|_| Self::closed_error())?
+            .map_err(Self::classify_worker_loss)
     }
 
     /// MariaDB 驱动已实现参数绑定（#59）：值走协议的绑定参数，不拼进 SQL 文本。
@@ -2527,9 +2587,19 @@ impl DriverSession for MariaDbSession {
     }
 
     fn retire_table_snapshot(&self) {
-        self.closed.store(true, Ordering::Release);
-        self.state.snapshot_retired.store(true, Ordering::Release);
-        self.snapshot_shutdown.send_replace(true);
+        self.retire(Retirement::Snapshot);
+    }
+
+    fn retire_unsettled_operation(&self) {
+        self.retire(Retirement::Query);
+    }
+
+    async fn wait_unsettled_operation_retired(&self) -> bool {
+        if self.state.retirement.borrow().is_none() {
+            return false;
+        }
+        let _ = self.wait_for_actor_exit().await;
+        true
     }
 
     async fn wait_table_snapshot_retired(&self) {
@@ -2572,7 +2642,7 @@ impl DriverSession for MariaDbSession {
 
     async fn close(&self) -> Result<()> {
         self.closed.store(true, Ordering::SeqCst);
-        if !self.state.snapshot_retired.load(Ordering::Acquire) {
+        if self.state.retirement.borrow().is_none() {
             self.close_requested
                 .get_or_init(|| async {
                     // A cancelled close caller can be retried until Close is queued.
@@ -2584,19 +2654,73 @@ impl DriverSession for MariaDbSession {
                 })
                 .await;
         }
-        // Admission may already be closed by retirement or a concurrent close.
-        self.wait_for_actor_exit().await?;
+        // A timed-out waiter retains the join handle, so Disconnect can retry
+        // without acknowledging a connection whose results are still draining.
+        let retirement = *self.state.retirement.borrow();
+        if retirement == Some(Retirement::Query) {
+            tokio::time::timeout(Duration::from_secs(5), self.wait_for_actor_exit())
+                .await
+                .map_err(|_| {
+                    Error::new(
+                        ErrorCode::from_static("mariadb.session_close_unconfirmed"),
+                        ErrorCategory::Timeout,
+                        "MariaDB query session still closing",
+                    )
+                })??;
+        } else {
+            self.wait_for_actor_exit().await?;
+        }
 
         // 控制连接只在取消时建立，会话关闭时必须一并释放，否则会留下空闲服务端连接。
         let mut control = self.control.conn.lock().await;
         if let Some(conn) = control.take() {
-            let _ = conn.disconnect().await;
+            if retirement == Some(Retirement::Query) {
+                // A dropped KILL QUERY can leave one unread response.
+                disconnect_drained_or_single_result(conn).await;
+            } else {
+                let _ = conn.disconnect().await;
+            }
         }
         Ok(())
     }
 }
 
 impl MariaDbSession {
+    fn retire(&self, retirement: Retirement) {
+        self.closed.store(true, Ordering::Release);
+        self.state.retire(retirement);
+    }
+
+    fn worker_exited() -> Error {
+        Error::not_found(ErrorCode::SESSION_NOT_FOUND, "MariaDB query worker exited")
+    }
+
+    fn classify_worker_loss(error: Error) -> Error {
+        if error.code() == SESSION_CLOSED {
+            Self::worker_exited().with_source(error)
+        } else {
+            error
+        }
+    }
+
+    async fn send_execute(
+        &self,
+        request: ExecuteRequest,
+        cancel: Option<QueryCancellation>,
+    ) -> Result<ExecutionStart> {
+        self.ensure_open()?;
+        let (reply, wait) = oneshot::channel();
+        self.sender
+            .send(Command::Execute {
+                request,
+                cancel,
+                reply,
+            })
+            .await
+            .map_err(|_| Self::closed_error())?;
+        wait.await.map_err(|_| Self::closed_error())?
+    }
+
     async fn wait_for_actor_exit(&self) -> Result<()> {
         let mut join = self.join.lock().await;
         let Some(actor) = join.as_mut() else {

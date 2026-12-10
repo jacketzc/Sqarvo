@@ -532,6 +532,12 @@ en = "Disconnecting…"
 status = "done"
 
 [[entry]]
+key = "object_tree.badge_disconnect_unconfirmed"
+zh = "断开未确认"
+en = "Disconnect unconfirmed"
+status = "done"
+
+[[entry]]
 key = "object_tree.badge_failed"
 zh = "失败"
 en = "Failed"
@@ -749,21 +755,32 @@ status = "done"
 
 [[entry]]
 key = "object_tree.dlg_edit_body"
-zh = "编辑连接将关闭连接以及所有已打开的相关窗口。\n{dirty_line}"
-en = "Editing the connection closes it and all related open windows.\n{dirty_line}"
+zh = "编辑连接将关闭此连接下的所有标签，并断开连接。确认后会放弃本地更改。"
+en = "Editing closes all tabs for this connection and disconnects it. Confirming discards local changes."
 status = "done"
 
 [[entry]]
-key = "object_tree.dlg_edit_dirty_line"
-zh = "其中 {dirty} 个标签有未提交的更改，确认后一并丢弃。"
-en = "{dirty} tabs have uncommitted changes; they are discarded once you confirm."
-en_one = "{dirty} tab has uncommitted changes; it is discarded once you confirm."
+key = "object_tree.dlg_edit_changed"
+zh = "相关标签或关闭影响已变化。请重新选择「编辑连接」并确认。"
+en = "The affected tabs or the consequences of closing them have changed. Choose Edit Connection again to review them."
 status = "done"
 
 [[entry]]
-key = "object_tree.dlg_edit_no_dirty_line"
-zh = "未提交的更改会一并丢弃。"
-en = "Uncommitted changes are discarded as well."
+key = "object_tree.dlg_edit_wait_close"
+zh = "请等待正在进行的连接或标签操作结束，再编辑连接。"
+en = "Wait for the current connection or tab operation to finish before editing the connection."
+status = "done"
+
+[[entry]]
+key = "object_tree.dlg_edit_disconnect_unconfirmed"
+zh = "浏览会话断开尚未确认，无法继续编辑连接。"
+en = "The browse session disconnect could not be confirmed. Editing cannot continue."
+status = "done"
+
+[[entry]]
+key = "object_tree.dlg_retry_disconnect"
+zh = "上一次断开未确认。确认后将重试原浏览会话的断开请求。"
+en = "The previous disconnect was unconfirmed. Confirming retries the disconnect for the original browse session."
 status = "done"
 
 [[entry]]
@@ -824,12 +841,6 @@ status = "done"
 key = "object_tree.target_connection_required"
 zh = "请先选择要查询的连接或数据库。"
 en = "Select a connection or database to query."
-status = "done"
-
-[[entry]]
-key = "object_tree.dlg_edit_sql_line"
-zh = "关闭将放弃这些标签的未保存 SQL：{titles}"
-en = "Closing will discard unsaved SQL in these tabs: {titles}"
 status = "done"
 
 [[entry]]

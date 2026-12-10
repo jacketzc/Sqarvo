@@ -1,10 +1,11 @@
 //! 查询登记表。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 use std::time::Instant;
 
 use sqarvo_common::{Error, ErrorCode, QueryId, Result, SessionId};
+use tokio_util::sync::CancellationToken;
 
 /// 批次与并发限制。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,6 +62,13 @@ struct Entry {
     session_id: SessionId,
     state: QueryState,
     started_at: Instant,
+    delivery: Delivery,
+}
+
+enum Delivery {
+    Untracked,
+    Executing(CancellationToken),
+    Cursor(HashSet<u32>),
 }
 
 /// 活跃查询登记表。
@@ -89,6 +97,20 @@ impl QueryRegistry {
 
     /// 登记新查询。超过并发上限时返回 `resource_exhausted`。
     pub fn register(&self, session_id: SessionId) -> Result<QueryId> {
+        self.register_with_delivery(session_id, Delivery::Untracked)
+    }
+
+    /// Register an Execute before it waits for the connection's execution lease.
+    pub fn register_execution(
+        &self,
+        session_id: SessionId,
+    ) -> Result<(QueryId, CancellationToken)> {
+        let stop = CancellationToken::new();
+        let id = self.register_with_delivery(session_id, Delivery::Executing(stop.clone()))?;
+        Ok((id, stop))
+    }
+
+    fn register_with_delivery(&self, session_id: SessionId, delivery: Delivery) -> Result<QueryId> {
         let mut entries = self
             .entries
             .lock()
@@ -109,6 +131,7 @@ impl QueryRegistry {
                 session_id,
                 state: QueryState::Running,
                 started_at: Instant::now(),
+                delivery,
             },
         );
         Ok(id)
@@ -116,6 +139,11 @@ impl QueryRegistry {
 
     /// 请求取消。幂等：重复取消返回 [`CancelOutcome::AlreadyCancelled`]。
     pub fn cancel(&self, id: &QueryId) -> Result<CancelOutcome> {
+        self.cancel_with_cursor(id).map(|(outcome, _)| outcome)
+    }
+
+    /// Wake the Execute owner or return the session of an already published cursor.
+    pub fn cancel_with_cursor(&self, id: &QueryId) -> Result<(CancelOutcome, Option<SessionId>)> {
         let mut entries = self
             .entries
             .lock()
@@ -126,13 +154,75 @@ impl QueryRegistry {
                 format!("Query {id} does not exist or is closed"),
             )
         })?;
-        match entry.state {
+        let outcome = match entry.state {
             QueryState::Running => {
                 entry.state = QueryState::Cancelled;
-                Ok(CancelOutcome::Cancelled)
+                CancelOutcome::Cancelled
             }
-            QueryState::Cancelling | QueryState::Cancelled => Ok(CancelOutcome::AlreadyCancelled),
+            QueryState::Cancelling | QueryState::Cancelled => CancelOutcome::AlreadyCancelled,
+        };
+        let cursor = match &entry.delivery {
+            Delivery::Executing(stop) => {
+                stop.cancel();
+                None
+            }
+            Delivery::Cursor(_) => Some(entry.session_id),
+            Delivery::Untracked => None,
+        };
+        Ok((outcome, cursor))
+    }
+
+    /// Transfer an Execute's outstanding results to its client if still running.
+    /// A fully delivered query releases its registration at the same boundary.
+    pub fn publish_execution(&self, id: &QueryId, pending: HashSet<u32>) -> bool {
+        let mut entries = self
+            .entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(entry) = entries.get_mut(id) else {
+            return false;
+        };
+        if entry.state != QueryState::Running || !matches!(entry.delivery, Delivery::Executing(_)) {
+            return false;
         }
+        if pending.is_empty() {
+            entries.remove(id);
+        } else {
+            entry.delivery = Delivery::Cursor(pending);
+        }
+        true
+    }
+
+    /// Resolve only a cursor that has been handed off by Execute.
+    #[must_use]
+    pub fn cursor_session(&self, id: &QueryId) -> Option<SessionId> {
+        let entries = self
+            .entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let entry = entries.get(id)?;
+        matches!(entry.delivery, Delivery::Cursor(_)).then_some(entry.session_id)
+    }
+
+    /// Record a statement's final batch and release the entry after the last result set.
+    pub fn finish_statement(&self, id: &QueryId, statement: u32) -> bool {
+        let mut entries = self
+            .entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(Entry {
+            delivery: Delivery::Cursor(pending),
+            ..
+        }) = entries.get_mut(id)
+        else {
+            return true;
+        };
+        pending.remove(&statement);
+        if pending.is_empty() {
+            entries.remove(id);
+            return true;
+        }
+        false
     }
 
     /// 结束并移除查询。

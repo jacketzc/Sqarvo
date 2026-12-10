@@ -160,6 +160,8 @@ message ReadSnapshotResponse {
   optional string identity_evidence = 15;
   // Native SELECT body, when the driver can safely separate it from view DDL.
   optional string view_query = 16;
+  // Opaque strict-create evidence, available only while the original native session proves continuity.
+  optional string creation_evidence = 17;
 }
 
 enum SchemaType {
@@ -372,6 +374,8 @@ message SchemaRecoveryEvidence {
   bool exists = 2;
   string fingerprint = 3;
   optional string identity_evidence = 4;
+  // Opaque evidence tied to this operation's verified strict creation.
+  optional string creation_evidence = 5;
 }
 
 message InspectRecoveryResponse {

@@ -633,6 +633,10 @@ impl DesignPage for ViewDesignPage {
         ))
     }
 
+    fn draft_revision(&self) -> u64 {
+        self.revision.get()
+    }
+
     fn revision_is(&self, revision: u64) -> bool {
         matches!(*self.state.borrow(), State::Ready)
             && !self.blocked.get()

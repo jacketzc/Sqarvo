@@ -32,6 +32,17 @@ pub(crate) enum InlineInput {
 }
 
 impl InlineInput {
+    pub(crate) fn connect_input_changed(&self, changed: impl Fn() + 'static) {
+        match self {
+            Self::Text { editor, .. } => {
+                editor.connect_changed(move |_| changed());
+            }
+            Self::Boolean { check, .. } => {
+                check.connect_toggled(move |_| changed());
+            }
+        }
+    }
+
     pub(crate) fn build(
         value: &ColumnValue,
         column: &TableColumn,
@@ -218,6 +229,13 @@ impl DataPage {
             .update_property(&[gtk::accessible::Property::Label(l10n::t(
                 "data_page.inline_value",
             ))]);
+        self.note_input_change();
+        let weak = Rc::downgrade(self);
+        input.connect_input_changed(move || {
+            if let Some(page) = weak.upgrade() {
+                page.note_input_change();
+            }
+        });
         self.active_edit
             .replace(Some(ActiveEdit::Inline { target, input }));
         self.mount_inline(label, target, true);
@@ -478,11 +496,22 @@ impl FullEditor {
         apply_value: impl Fn(FullValue) -> Result<(), String> + 'static,
     ) {
         let weak = Rc::downgrade(page);
-        let (popover, focus) = self.build(page.root.width(), apply_value, move |popover| {
-            if let Some(page) = weak.upgrade() {
-                page.close_full_editor(popover);
-            }
-        });
+        let on_change = weak.clone();
+        page.note_input_change();
+        let (popover, focus) = self.build(
+            page.root.width(),
+            apply_value,
+            move |popover| {
+                if let Some(page) = weak.upgrade() {
+                    page.close_full_editor(popover);
+                }
+            },
+            move || {
+                if let Some(page) = on_change.upgrade() {
+                    page.note_input_change();
+                }
+            },
+        );
         page.install_full_editor(target, anchor, &popover);
         focus();
     }
@@ -493,6 +522,7 @@ impl FullEditor {
         available_width: i32,
         apply_value: impl Fn(FullValue) -> Result<(), String> + 'static,
         close: impl Fn(&gtk::Popover) + 'static,
+        changed: impl Fn() + 'static,
     ) -> (gtk::Popover, impl FnOnce()) {
         let Self {
             initial,
@@ -585,6 +615,18 @@ impl FullEditor {
             input.set_sensitive(!initial_null);
             let input = input.clone();
             null.connect_toggled(move |null| input.set_sensitive(!null.is_active()));
+        }
+        let changed = Rc::new(changed);
+        let on_change = Rc::clone(&changed);
+        null.connect_toggled(move |_| on_change());
+        if let Some(omit) = &omit {
+            let on_change = Rc::clone(&changed);
+            omit.connect_toggled(move |_| on_change());
+        }
+        if let Some(buffer) = &text_buffer {
+            buffer.connect_changed(move |_| changed());
+        } else {
+            entry.connect_changed(move |_| changed());
         }
 
         let error = message_label("error");

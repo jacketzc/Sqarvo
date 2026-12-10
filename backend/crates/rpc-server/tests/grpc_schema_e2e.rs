@@ -1234,6 +1234,214 @@ async fn sqlite_schema_auth_preview_apply_and_atomicity() {
 }
 
 #[tokio::test]
+async fn sqlite_create_batch_readback_rejects_replacement_with_restored_cookie() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("lifetime.sqlite");
+    let native = rusqlite::Connection::open(&path).unwrap();
+    let (client, stop, worker) = sqlite_service(dir.path()).await;
+    let params = p::ConnectionParams {
+        driver_id: "sqlite".into(),
+        host: path.display().to_string(),
+        ..Default::default()
+    };
+    let profile = client.profile("Create lifetime", params).await;
+    let session = client.session(&profile).await;
+
+    let first = client.snapshot(&session, "main", "first").await;
+    let second = client.snapshot(&session, "main", "second").await;
+    let plan = client
+        .preview(&session, &id(), vec![create(&first), create(&second)])
+        .await;
+    let created = client.apply(&session, &plan).await.unwrap();
+    assert_eq!(created.state, p::SchemaOperationState::Succeeded as i32);
+    assert_eq!(created.readback.len(), 2);
+    for (proof, name) in created.readback.iter().zip(["first", "second"]) {
+        let live = client.snapshot(&session, "main", name).await;
+        assert_eq!(proof.target.as_ref(), Some(&target("main", name)));
+        assert!(proof.exists && proof.identity_evidence.is_some());
+        assert_eq!(proof.identity_evidence, live.identity_evidence);
+        assert!(proof.creation_evidence.is_some());
+        assert_eq!(proof.creation_evidence, live.creation_evidence);
+        assert_eq!(proof.fingerprint, live.fingerprint);
+    }
+
+    let first = client.snapshot(&session, "main", "replaced").await;
+    let second = client.snapshot(&session, "main", "other").await;
+    let plan = client
+        .preview(&session, &id(), vec![create(&first), create(&second)])
+        .await;
+    let journal =
+        rusqlite::Connection::open(dir.path().join("data/schema/operations.sqlite")).unwrap();
+    native.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let apply = {
+        let (client, session, plan) = (client.clone(), session.clone(), plan.clone());
+        tokio::spawn(async move { client.apply(&session, &plan).await.unwrap() })
+    };
+    // The business lock holds dispatch; the journal lock then holds settlement
+    // after native COMMIT, before the engine can read back either definition.
+    wait_for_submitted_schema_step(&journal, &plan.operation_id).await;
+    journal.execute_batch("BEGIN IMMEDIATE").unwrap();
+    native.execute_batch("ROLLBACK").unwrap();
+    let ddl = tokio::time::timeout(Duration::from_secs(1), async {
+        loop {
+            let ddl = native
+                .query_row(
+                    "SELECT sql FROM sqlite_schema WHERE name = 'replaced' AND type = 'table'",
+                    [],
+                    |row| row.get::<_, String>(0),
+                )
+                .optional()
+                .unwrap();
+            if let Some(ddl) = ddl {
+                break ddl;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("native CREATE committed before engine readback");
+    let cookie: i32 = native
+        .pragma_query_value(None, "schema_version", |row| row.get(0))
+        .unwrap();
+    native
+        .execute_batch("BEGIN IMMEDIATE; DROP TABLE replaced")
+        .unwrap();
+    native.execute_batch(&ddl).unwrap();
+    native
+        .execute_batch("INSERT INTO replaced VALUES (47); COMMIT")
+        .unwrap();
+    native
+        .pragma_update(None, "schema_version", cookie)
+        .unwrap();
+    journal.execute_batch("ROLLBACK").unwrap();
+
+    let operation = apply.await.unwrap();
+    assert_eq!(operation.state, p::SchemaOperationState::Succeeded as i32);
+    let confirmed = p::SchemaStepState::Confirmed as i32;
+    assert_eq!(operation.steps.len(), 2);
+    assert!(operation.steps.iter().all(|step| step.state == confirmed));
+    assert_eq!(operation.readback, Vec::new());
+    let persisted = receipt(&client, &session, &plan.operation_id).await;
+    assert_eq!(persisted.readback, operation.readback);
+    let live = client.snapshot(&session, "main", "replaced").await;
+    assert_eq!(live.native_definition.as_deref(), Some(ddl.as_str()));
+    assert!(live.identity_evidence.is_some());
+    assert_eq!(live.creation_evidence, None);
+    assert_eq!(
+        native
+            .query_row("SELECT id FROM replaced", [], |row| row.get::<_, i64>(0))
+            .unwrap(),
+        47
+    );
+    stop.send(()).unwrap();
+    worker.await.unwrap().unwrap();
+}
+
+async fn wait_for_submitted_schema_step(journal: &rusqlite::Connection, operation_id: &str) {
+    tokio::time::timeout(Duration::from_secs(4), async {
+        loop {
+            if journal_body(journal, operation_id)
+                .is_some_and(|body| body.contains("\"state\":\"Unconfirmed\""))
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("dispatch intent persisted while SQLite is locked");
+}
+
+#[tokio::test]
+async fn sqlite_late_creation_proof_is_scoped_to_its_operation_and_native_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("late-creation.sqlite");
+    let native = rusqlite::Connection::open(&path).unwrap();
+    let (client, stop, worker) = sqlite_service(dir.path()).await;
+    let params = p::ConnectionParams {
+        driver_id: "sqlite".into(),
+        host: path.display().to_string(),
+        ..Default::default()
+    };
+    let profile = client.profile("Late creation proof", params).await;
+    let session = client.session(&profile).await;
+    let target = view_target("main", "late_view");
+    let snapshot = client.snapshot_target(&session, target.clone()).await;
+    let create_view = view_step(
+        &snapshot,
+        p::schema_draft_step::Action::CreateView("SELECT 7 AS value".into()),
+    );
+    let plan = client.preview(&session, &id(), vec![create_view]).await;
+    let journal_path = dir.path().join("data/schema/operations.sqlite");
+    native.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let apply = {
+        let (client, session, plan) = (client.clone(), session.clone(), plan.clone());
+        tokio::spawn(async move { client.apply(&session, &plan).await.unwrap() })
+    };
+    let journal = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            if let Ok(journal) = rusqlite::Connection::open_with_flags(
+                &journal_path,
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
+            ) {
+                // The file can be created before the journal's table exists.
+                if journal.prepare("SELECT id FROM operation").is_ok() {
+                    break journal;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    wait_for_submitted_schema_step(&journal, &plan.operation_id).await;
+    journal.execute_batch("BEGIN IMMEDIATE").unwrap();
+    native.execute_batch("ROLLBACK").unwrap();
+    tokio::time::timeout(Duration::from_secs(1), async {
+        while !matches!(
+            native.query_row("SELECT value FROM late_view", [], |row| row
+                .get::<_, i64>(0)),
+            Ok(7)
+        ) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+
+    // Block observation without changing the committed database.
+    native.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    journal.execute_batch("ROLLBACK").unwrap();
+    let early = tokio::time::timeout(Duration::from_secs(1), async {
+        loop {
+            let state = receipt(&client, &session, &plan.operation_id).await;
+            if state.state == p::SchemaOperationState::Succeeded as i32 {
+                break state;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(early.readback, Vec::new());
+    native.execute_batch("ROLLBACK").unwrap();
+    let applied = apply.await.unwrap();
+    let late = receipt(&client, &session, &early.operation_id).await;
+    assert_eq!(late, applied);
+    let proof = &late.readback[0];
+    assert!(proof.creation_evidence.is_some());
+    let original = client.snapshot_target(&session, target.clone()).await;
+    assert_eq!(original.creation_evidence, proof.creation_evidence);
+    let independent = client.session(&profile).await;
+    let same_view = client.snapshot_target(&independent, target).await;
+    assert_eq!(same_view.identity_evidence, original.identity_evidence);
+    assert_eq!(same_view.fingerprint, original.fingerprint);
+    assert_eq!(same_view.creation_evidence, None);
+    stop.send(()).unwrap();
+    worker.await.unwrap().unwrap();
+}
+
+#[tokio::test]
 async fn sqlite_batch_drop_has_exact_targets_and_rejects_stale_members() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("batch.sqlite");

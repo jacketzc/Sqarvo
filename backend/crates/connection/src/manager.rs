@@ -5,7 +5,9 @@ use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, MutexGuard, PoisonError};
 
-use sqarvo_common::{ConnectionId, Error, ErrorCode, QueryId, Result, SessionId, TransactionId};
+use sqarvo_common::{
+    ConnectionId, Error, ErrorCategory, ErrorCode, QueryId, Result, SessionId, TransactionId,
+};
 use sqarvo_driver_api::{
     BrowseOptions, ColumnMeta, ConnectionParams, ConnectionTestReport, Ddl, DriverId,
     DriverSession, ExecuteRequest, ExecutionStart, InsertReport, InsertRowsRequest, IsolationLevel,
@@ -21,9 +23,11 @@ use time::OffsetDateTime;
 use tokio::sync::{Mutex, MutexGuard as ExecutionGuard, OwnedSemaphorePermit, RwLock, Semaphore};
 
 use sqarvo_driver_api::ddl::{Change, compiler::Compiled};
+use sqarvo_driver_api::driver::QueryCancellation;
 use sqarvo_driver_api::schema::{
     ChangeInspection, Execution, RecoveryMarker, SchemaTarget, Snapshot, Step,
 };
+use tokio_util::sync::CancellationToken;
 
 use sqarvo_driver_api::metadata::{
     DescribedColumn, IndexDetail, MetadataRead, NativeTableDdl, TableConstraints, TableStatistics,
@@ -109,7 +113,7 @@ struct Session {
     execution: Arc<Mutex<()>>,
     query_edit: Arc<StdMutex<Option<QueryEdit>>>,
     // Hide the closing session from ordinary lookups while keeping it available to Disconnect.
-    disconnecting: AtomicBool,
+    query_lifecycle: Arc<QueryLifecycle>,
     disconnect_result: Mutex<Option<SessionSummary>>,
     /// 会话内唯一打开的事务（ADR 0017 §3）。
     ///
@@ -157,6 +161,7 @@ impl Session {
             schema: self.schema.clone(),
             execution: Arc::clone(&self.execution),
             query_edit: Arc::clone(&self.query_edit),
+            query_lifecycle: Arc::clone(&self.query_lifecycle),
             transaction: Arc::clone(&self.transaction),
         }
     }
@@ -174,8 +179,83 @@ pub struct SessionHandle {
     ddl: bool,
     schema: Option<Arc<SchemaBinding>>,
     execution: Arc<Mutex<()>>,
+    query_lifecycle: Arc<QueryLifecycle>,
     query_edit: Arc<StdMutex<Option<QueryEdit>>>,
     transaction: Arc<StdMutex<Option<Transaction>>>,
+}
+
+#[derive(Default)]
+struct QueryLifecycle {
+    disconnecting: CancellationToken,
+    // Disconnect waits for the owner of a dispatched Execute without waiting for
+    // unrelated operations or for requests queued on the execution lock.
+    owner: Mutex<()>,
+}
+
+/// Exclusive ownership of an ordinary Execute until its reply is handed off or released.
+pub struct QueryExecution<'a> {
+    handle: &'a SessionHandle,
+    _owner: ExecutionGuard<'a, ()>,
+    _execution: ExecutionGuard<'a, ()>,
+    unsettled: Option<QueryId>,
+}
+
+impl QueryExecution<'_> {
+    /// Run the catalog switch and Execute under the same session lease.
+    pub async fn execute(
+        &mut self,
+        request: ExecuteRequest,
+        catalog: Option<&str>,
+        cancel: QueryCancellation,
+    ) -> Result<ExecutionStart> {
+        self.unsettled = Some(request.query_id);
+        self.handle
+            .execute_locked(request, catalog, false, Some(cancel))
+            .await
+    }
+
+    /// Release an unpublished result and discard its result-edit proof.
+    pub async fn discard(&self, id: &QueryId) -> Result<()> {
+        self.handle.discard_edit_target(id);
+        match self.handle.session.close_query(id).await {
+            Err(error) if error.code() == ErrorCode::QUERY_NOT_FOUND => Ok(()),
+            result => result,
+        }
+    }
+
+    /// The driver acknowledged the failure or release, or the cursor was handed off.
+    pub fn settled(&mut self) {
+        self.unsettled = None;
+    }
+
+    /// Stop admission and retire a physical session with unconfirmed cleanup.
+    pub fn retire_unsettled(&mut self) -> bool {
+        if let Some(id) = self.unsettled.take() {
+            self.handle.discard_edit_target(&id);
+            self.handle.query_lifecycle.disconnecting.cancel();
+            self.handle.session.retire_unsettled_operation();
+            true
+        } else {
+            false
+        }
+    }
+}
+
+impl Drop for QueryExecution<'_> {
+    fn drop(&mut self) {
+        self.retire_unsettled();
+    }
+}
+
+fn check_execute_cancellation(cancel: Option<&QueryCancellation>) -> Result<()> {
+    if cancel.is_some_and(QueryCancellation::is_cancelled) {
+        return Err(Error::new(
+            ErrorCode::QUERY_CANCELLED,
+            ErrorCategory::Cancelled,
+            "Query canceled",
+        ));
+    }
+    Ok(())
 }
 
 /// Verified profile ownership of a structure-purpose session.
@@ -346,6 +426,42 @@ impl SessionHandle {
             .map(TransactionStatus::of)
     }
 
+    /// Wait for the start of session teardown.
+    pub async fn disconnecting(&self) {
+        self.query_lifecycle.disconnecting.cancelled().await;
+    }
+
+    /// Whether the session has stopped accepting Execute results.
+    #[must_use]
+    pub fn is_disconnecting(&self) -> bool {
+        self.query_lifecycle.disconnecting.is_cancelled()
+    }
+
+    /// Await the driver's retirement notification without holding a session lock.
+    pub async fn wait_unsettled_operation_retired(&self) -> bool {
+        self.session.wait_unsettled_operation_retired().await
+    }
+
+    /// Acquire the ordinary Execute lease. The owner holds it through cursor handoff.
+    pub async fn lock_query(&self) -> Result<QueryExecution<'_>> {
+        let execution = self.execution.lock().await;
+        let owner = self.query_lifecycle.owner.try_lock().map_err(|_| {
+            Error::not_found(ErrorCode::SESSION_NOT_FOUND, "Session is disconnecting")
+        })?;
+        if self.is_disconnecting() {
+            return Err(Error::not_found(
+                ErrorCode::SESSION_NOT_FOUND,
+                "Session is disconnecting",
+            ));
+        }
+        Ok(QueryExecution {
+            handle: self,
+            _execution: execution,
+            _owner: owner,
+            unsettled: None,
+        })
+    }
+
     /// 执行 SQL，返回语句摘要与首批结果。
     pub async fn execute(&self, request: ExecuteRequest) -> Result<ExecutionStart> {
         self.execute_in_catalog(request, None).await
@@ -384,12 +500,26 @@ impl SessionHandle {
         explain: bool,
     ) -> Result<ExecutionStart> {
         let _guard = self.execution.lock().await;
+        self.execute_locked(request, catalog, explain, None).await
+    }
+
+    async fn execute_locked(
+        &self,
+        request: ExecuteRequest,
+        catalog: Option<&str>,
+        explain: bool,
+        cancel: Option<QueryCancellation>,
+    ) -> Result<ExecutionStart> {
+        check_execute_cancellation(cancel.as_ref())?;
         if let Some(catalog) = catalog.filter(|name| !name.is_empty()) {
             self.session.use_catalog(catalog).await?;
         }
         self.edit_slot().take();
+        check_execute_cancellation(cancel.as_ref())?;
         let id = request.query_id;
-        let result = if explain {
+        let result = if let Some(cancel) = cancel {
+            self.session.execute_cancellable(request, cancel).await
+        } else if explain {
             self.session.execute_explain(request).await
         } else {
             self.session.execute(request).await
@@ -604,6 +734,13 @@ impl SessionHandle {
         self.query_edit
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn discard_edit_target(&self, id: &QueryId) {
+        let mut slot = self.edit_slot();
+        if slot.as_ref().is_some_and(|edit| edit.id == *id) {
+            slot.take();
+        }
     }
 
     fn release_edit_cursor(&self, id: &QueryId) {
@@ -1532,7 +1669,7 @@ impl SessionManager {
             schema: None,
             execution: Arc::new(Mutex::new(())),
             query_edit: Arc::new(StdMutex::new(None)),
-            disconnecting: AtomicBool::new(false),
+            query_lifecycle: Arc::default(),
             disconnect_result: Mutex::new(None),
             transaction: Arc::new(StdMutex::new(None)),
         })
@@ -1557,10 +1694,11 @@ impl SessionManager {
         if let Some(summary) = &*completed {
             return Ok(summary.clone());
         }
-        session.disconnecting.store(true, Ordering::Release);
+        session.query_lifecycle.disconnecting.cancel();
         let mut unconfirmed = UnconfirmedClose(Some(&self.cleanup.cleanup_failures));
         // 摘要先取：调用方需要知道「断开时关闭了什么事务」。
         let summary = session.snapshot();
+        let _query = session.query_lifecycle.owner.lock().await;
         let _structure = lock_structure_close(&session).await;
         release_session(&session, &self.cleanup, "Disconnect").await;
         session.driver.close().await?;
@@ -1589,7 +1727,7 @@ impl SessionManager {
         let sessions = self.sessions.read().await;
         sessions
             .values()
-            .filter(|session| !session.disconnecting.load(Ordering::Acquire))
+            .filter(|session| !session.query_lifecycle.disconnecting.is_cancelled())
             .find(|session| session.summary.session_id == *session_id)
             .map(|session| session.handle())
             .ok_or_else(|| {
@@ -1662,7 +1800,7 @@ impl SessionManager {
             let sessions = self.sessions.read().await;
             sessions
                 .values()
-                .filter(|session| !session.disconnecting.load(Ordering::Acquire))
+                .filter(|session| !session.query_lifecycle.disconnecting.is_cancelled())
                 .map(|session| session.snapshot())
                 .collect()
         };
@@ -1676,7 +1814,7 @@ impl SessionManager {
             .read()
             .await
             .values()
-            .filter(|session| !session.disconnecting.load(Ordering::Acquire))
+            .filter(|session| !session.query_lifecycle.disconnecting.is_cancelled())
             .count()
     }
 
@@ -1711,13 +1849,15 @@ impl SessionManager {
         };
         let mut tasks = Vec::with_capacity(sessions.len());
         for session in sessions {
+            session.query_lifecycle.disconnecting.cancel();
             let cleanup = Arc::clone(&self.cleanup);
             tasks.push(tokio::spawn(async move {
+                let _query = session.query_lifecycle.owner.lock().await;
                 let _structure = lock_structure_close(&session).await;
                 release_session(&session, &cleanup, "Backend exiting").await;
                 if let Err(error) = session.driver.close().await {
                     cleanup.cleanup_failures.fetch_add(1, Ordering::Relaxed);
-                    tracing::warn!(session = %session.summary.session_id, %error, "Failed to close the session");
+                    tracing::warn!(session = %session.summary.session_id, code = %error.code(), "Failed to close the session");
                 }
             }));
         }
@@ -1727,7 +1867,10 @@ impl SessionManager {
                     .cleanup_failures
                     .fetch_add(1, Ordering::Relaxed);
                 // 清理任务 panic 不能吞掉：这会留下未回滚的事务。
-                tracing::error!(%join_error, "The session cleanup task ended unexpectedly");
+                tracing::error!(
+                    panicked = join_error.is_panic(),
+                    "The session cleanup task ended unexpectedly"
+                );
             }
         }
     }
@@ -1739,7 +1882,7 @@ impl SessionManager {
         let sessions = self.sessions.read().await;
         sessions
             .values()
-            .filter(|session| !session.disconnecting.load(Ordering::Acquire))
+            .filter(|session| !session.query_lifecycle.disconnecting.is_cancelled())
             .find(|session| session.holds_transaction(transaction_id))
             .map(|session| session.handle())
     }
@@ -1815,7 +1958,6 @@ async fn release_session(session: &Session, cleanup: &CleanupCounters, reason: &
                 session = %session.summary.session_id,
                 reason,
                 code = %error.code(),
-                %error,
                 "Session cleanup could not roll back the open transaction. The transaction may still be open"
             );
         }
@@ -2145,6 +2287,7 @@ mod tests {
             schema: None,
             execution: Arc::new(Mutex::new(())),
             query_edit: Arc::new(StdMutex::new(None)),
+            query_lifecycle: Arc::default(),
             transaction: Arc::new(StdMutex::new(None)),
         };
 

@@ -72,7 +72,7 @@ impl Services {
         queries: Arc<QueryRegistry>,
         credentials: Arc<dyn CredentialStore>,
     ) -> Self {
-        // 在途行变更批次的取消登记表（#70）：表数据域写、连接域在断连时清理。
+        // 行变更批次由表数据域登记，由连接断开或查询会话退役清理。
         let batches = Arc::new(RowChangeBatches::with_default_limit());
         Self {
             system: SystemServiceImpl::new(Arc::clone(&sessions), drivers),
@@ -94,7 +94,7 @@ impl Services {
                 Arc::clone(&batches),
             ),
             schema: SchemaServiceImpl::new(Arc::clone(&sessions)),
-            query: QueryServiceImpl::new(sessions, queries),
+            query: QueryServiceImpl::with_batches(sessions, queries, batches),
         }
     }
 

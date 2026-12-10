@@ -150,8 +150,9 @@ pub(crate) async fn connect_conn(config: &MariaDbConfig) -> Result<(Conn, Vec<Wa
             if !config.tls_fallback_allowed || config.opts.ssl_opts().is_none() {
                 return Err(map_error(error, "Failed to connect to MariaDB"));
             }
+            let failure = map_error(error, "Failed to connect to MariaDB");
             tracing::warn!(
-                error = %error,
+                code = %failure.code(),
                 "The TLS handshake failed. The preferred TLS mode fell back to an unencrypted connection"
             );
             let plaintext: Opts = OptsBuilder::from_opts(config.opts.clone())

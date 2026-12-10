@@ -59,14 +59,14 @@ use adw::prelude::*;
 
 fn main() -> adw::glib::ExitCode {
     let args: Vec<String> = std::env::args().collect();
-    if let Err(error) = qa::init(&args) {
-        eprintln!("[sqarvo-desktop] 参数错误：{error}");
+    if qa::init(&args).is_err() {
+        eprintln!("[sqarvo-desktop] 参数错误");
         return adw::glib::ExitCode::FAILURE;
     }
     // 日志同时落盘（`$XDG_STATE_HOME/sqarvo/desktop.log`）：产品里没有「断开后端」
     // 这类入口，后端失效时用户需要能「查看日志」。失败只记一行、不阻断启动。
-    if let Some(path) = logs::install() {
-        eprintln!("[logs] 日志文件：{}", path.display());
+    if logs::install().is_some() {
+        eprintln!("[logs] 日志已启用");
     }
 
     // 「切换语言需要重启」的接力（ADR 0031 决策 6）：单实例转发（见下面 app_id 的

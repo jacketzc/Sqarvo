@@ -1093,11 +1093,7 @@ impl Drop for ExportSink {
         if let Err(error) = fs::remove_file(&self.temp)
             && error.kind() != io::ErrorKind::NotFound
         {
-            eprintln!(
-                "[export] 清理临时文件失败：{}（{}）",
-                self.temp.display(),
-                error
-            );
+            eprintln!("[export] 清理临时文件失败：{}", error.kind());
         }
     }
 }

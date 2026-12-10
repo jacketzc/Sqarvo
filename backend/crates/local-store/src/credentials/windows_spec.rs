@@ -8,11 +8,11 @@
 //! 这样拆分的原因很实际：错误语义与容量上限是**契约**（ADR 0012 的错误表、前端
 //! 分支），必须在 Linux CI 上就能被断言；而 P/Invoke 只能在 Windows 上跑。
 
-use std::fmt;
+use std::{borrow::Cow, fmt};
 
 use sqarvo_common::{Error, ErrorCategory, ErrorCode, Result};
 
-use super::{Secret, not_found_error, validate_reference};
+use super::{MCP_DDL_KEY_REFERENCE, Secret, not_found_error, validate_profile, validate_reference};
 
 /// Credential Manager 单条通用凭据的 blob 上限（Win32
 /// `CRED_MAX_CREDENTIAL_BLOB_SIZE = 5 * 512`）。
@@ -69,17 +69,31 @@ impl CredentialAction {
     }
 }
 
-/// 凭据在 Credential Manager 里的 target name。
-///
-/// ADR 0012 的平台映射：Windows 用**引用本身**作为 target name
-/// （`sqarvo:conn/<uuid-v4>`）。不做任何拼接：拼接会引入「同一引用在不同档案下
-/// 指向不同凭据」的隐式命名空间，而引用在配置里必须唯一确定一条凭据。
-///
-/// 先过一遍 [`validate_reference`]：target name 是写入系统凭据库的键，格式错误
-/// 要在这里失败（`config.invalid`），而不是让一条拼错的键永久留在凭据管理器里。
-pub(crate) fn target_name(reference: &str) -> Result<&str> {
-    validate_reference(reference)?;
-    Ok(reference)
+/// Windows 凭据用途与 target 映射。
+#[derive(Clone, Copy)]
+pub(crate) enum Scope {
+    Database,
+    McpDdl,
+}
+
+impl Scope {
+    /// 保留所有公共连接档案的 Windows 历史命名空间。
+    pub(crate) fn database(profile: &str) -> Result<Self> {
+        validate_profile(profile)?;
+        Ok(Self::Database)
+    }
+
+    pub(crate) fn target_name(self, reference: &str) -> Result<Cow<'_, str>> {
+        validate_reference(reference)?;
+        match self {
+            Self::Database if reference == MCP_DDL_KEY_REFERENCE => Err(Error::invalid_argument(
+                ErrorCode::CONFIG_INVALID,
+                "This credential reference is reserved for the legacy MCP DDL ledger",
+            )),
+            Self::Database => Ok(Cow::Borrowed(reference)),
+            Self::McpDdl => Ok(Cow::Owned(format!("sqarvo:mcp-ddl/{reference}"))),
+        }
+    }
 }
 
 /// 把 secret 编码成 Credential Manager 的 blob（UTF-8 字节）。
@@ -199,12 +213,56 @@ mod tests {
     }
 
     #[test]
-    fn target_name_is_the_reference_itself() {
-        assert_eq!(target_name(REF).unwrap(), REF);
-        // 引用非法时在写进凭据库之前失败，错误码是 config.invalid。
-        for bad in ["", "conn-1", "sqarvo:conn/db.example.com:3306"] {
-            let error = target_name(bad).unwrap_err();
-            assert_eq!(error.code(), ErrorCode::CONFIG_INVALID, "{bad}");
+    fn every_database_profile_preserves_raw_targets_and_reserves_legacy_key() {
+        for profile in [
+            super::super::DEFAULT_PROFILE,
+            "work",
+            "Default",
+            "mcp-ddl",
+            "MCP-DDL",
+            "A/b",
+            "a/B",
+            "é",
+            "e\u{301}",
+        ] {
+            let scope = Scope::database(profile).unwrap();
+            assert_eq!(scope.target_name(REF).unwrap(), REF);
+            let error = scope.target_name(MCP_DDL_KEY_REFERENCE).unwrap_err();
+            assert_eq!(error.code(), ErrorCode::CONFIG_INVALID);
+            assert!(!error.to_string().contains(MCP_DDL_KEY_REFERENCE));
+        }
+    }
+
+    #[test]
+    fn ddl_targets_cannot_collide_with_raw_targets() {
+        for reference in [REF, MCP_DDL_KEY_REFERENCE] {
+            let target = Scope::McpDdl.target_name(reference).unwrap();
+            assert!(!target.eq_ignore_ascii_case(reference));
+            assert_eq!(target, format!("sqarvo:mcp-ddl/{reference}"));
+            assert!(validate_reference(&target).is_err());
+        }
+    }
+
+    #[test]
+    fn raw_or_scoped_targets_cannot_be_injected_as_references() {
+        for bad in [
+            "",
+            "conn-1",
+            "sqarvo:conn/db.example.com:3306",
+            "sqarvo:mcp-ddl/sqarvo:conn/3f9a1c4e-7b2d-4a6f-9c11-0d2b8e5a71f4",
+        ] {
+            assert_eq!(
+                Scope::database("mcp-ddl")
+                    .unwrap()
+                    .target_name(bad)
+                    .unwrap_err()
+                    .code(),
+                ErrorCode::CONFIG_INVALID
+            );
+            assert_eq!(
+                Scope::McpDdl.target_name(bad).unwrap_err().code(),
+                ErrorCode::CONFIG_INVALID
+            );
         }
     }
 

@@ -66,6 +66,10 @@ MCP Server 是**给外部 AI Agent 用的第二个入口**，不是第二套数�
 | 5. serve | `rmcp` 走 stdio，等 `initialize` 或 2026-07-28 的无握手 `_meta` 请求 | 握手前对端关闭 = 按 EOF 正常收尾，**exit 0**（#220） |
 | 6. 退出 | stdin EOF / `SIGINT` / `SIGTERM` → `close_all()`（清查询登记 + 关全部会话）→ **exit 0** | 主循环异常仍走 exit 0 收尾路径，异常只进日志 |
 
+启动日志记录配置与审计的状态，省略本机文件路径。服务始终过滤 `rmcp` 库的 tracing
+事件，因为其中可能包含协议正文、请求头或会话标识。`SQARVO_MCP_LOG` 仍可调整 Sqarvo
+诊断的级别。工具参数无法解析时，返回原有的工具错误形态和固定提示。
+
 Unix stdio 在接收协议消息之前注册 `SIGINT` 与 `SIGTERM`。`serve_with_ct` 用同一个取消令牌
 覆盖握手和主循环，握手前收到信号也走退出清理。`stdio_skeleton` 用握手前的 `ping` 回执确认
 传输已启动，然后保持 stdin 打开并验证信号退出码。
@@ -397,6 +401,10 @@ SQLite 用已有文件的专用连接。执行在 BEGIN IMMEDIATE 与 COMMIT 之
 SQLite 在 COMMIT 前再校验一次。共享锁不覆盖引擎应答等待。
 审计、结果持久化及会话关闭分别有界处理。数据库未应答时保留本地执行屏障，避免换 ID
 或进程重启后自动重复；应答已成功、审计故障时仍返回成功与警告。
+Windows 上所有新 DDL 预留使用 MCP 专用凭据。仅在重放已有历史记录时，账本才通过
+只读入口访问旧密钥并校验摘要。每条记录保留自己的密钥来源。已升级账本向旧版本
+提供只读视图，旧版本的预留和终态写入会失败。参见
+[ADR 0054](../decisions/0054-windows-credential-purposes.md)。
 主机范围和故障核查见 [ADR 0039](../decisions/0039-mcp-controlled-ddl.md)
 与 [V2.2 工具参考](../api/mcp-tools.md#v22-controlled-ddl)。
 

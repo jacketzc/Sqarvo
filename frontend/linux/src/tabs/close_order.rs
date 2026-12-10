@@ -3,7 +3,7 @@ use std::rc::Rc;
 
 use gtk::glib;
 
-use super::{OBJECTS_TAB_ID, TabSet};
+use super::{ClosePrompt, OBJECTS_TAB_ID, TabHandle, TabSessionState, TabSet};
 
 #[derive(Clone, Copy)]
 pub(super) enum CloseRange {
@@ -19,6 +19,62 @@ pub(super) struct CloseBatch {
     pub(super) waiting: Option<String>,
     active: Option<String>,
     active_position: u32,
+    failed: bool,
+    connection: Option<ConnectionClose>,
+}
+
+#[derive(PartialEq, Eq)]
+pub(crate) struct ConnectionClosePlan {
+    tabs: Vec<ReviewedTab>,
+}
+
+#[derive(PartialEq, Eq)]
+struct ReviewedTab {
+    id: String,
+    title: String,
+    prompt: ClosePrompt,
+    revision: CloseDraftRevision,
+    binding_generation: u64,
+}
+
+/// Local edit generations are independent of the count and wording in the prompt.
+#[derive(PartialEq, Eq)]
+enum CloseDraftRevision {
+    Sql(u64, Option<(u64, u64)>, u64),
+    Data(u64, u64),
+    Design(u64),
+    None,
+}
+
+impl CloseDraftRevision {
+    fn capture(tab: &TabHandle) -> Self {
+        if let Some(sql) = &tab.sql {
+            let (editor, staged, input) = sql.close_draft_revision();
+            Self::Sql(editor, staged, input)
+        } else if let Some(data) = &tab.data {
+            let (staged, input) = data.close_draft_revision();
+            Self::Data(staged, input)
+        } else if let Some(design) = &tab.design {
+            Self::Design(design.page.draft_revision())
+        } else {
+            Self::None
+        }
+    }
+}
+
+impl ConnectionClosePlan {
+    pub(crate) fn consequences(&self) -> impl Iterator<Item = String> + '_ {
+        self.tabs
+            .iter()
+            .filter(|tab| tab.prompt.is_needed())
+            .map(|tab| format!("{}\n{}", tab.title, tab.prompt.body))
+    }
+}
+
+struct ConnectionClose {
+    key: String,
+    plan: ConnectionClosePlan,
+    on_closed: Box<dyn FnOnce()>,
 }
 
 impl TabSet {
@@ -70,11 +126,117 @@ impl TabSet {
         {
             return;
         }
+        self.start_close_batch(targets, None);
+    }
+
+    pub(crate) fn plan_connection_close(
+        &self,
+        key: &str,
+    ) -> Result<ConnectionClosePlan, &'static str> {
+        if self.close_batch.borrow().is_some()
+            || self.pending_close.borrow().is_some()
+            || self.view.is_transferring_page()
+        {
+            return Err(crate::l10n::t("object_tree.dlg_edit_wait_close"));
+        }
+        if let Some(reason) = self.connection_release_block_reason(key) {
+            return Err(reason);
+        }
+        let mut tabs = Vec::new();
+        for tab in self.tabs_for_connection(key) {
+            if let Some(reason) = Self::close_block_reason(&tab) {
+                return Err(reason);
+            }
+            if self.session_state(&tab.id) == Some(TabSessionState::Closing)
+                && !self.close_requests.borrow().contains_key(&tab.id)
+            {
+                return Err(crate::l10n::t("tabs.query_release_unconfirmed"));
+            }
+            tabs.push(ReviewedTab {
+                id: tab.id.clone(),
+                title: tab.page.title().to_string(),
+                prompt: Self::close_workspace_prompt(&tab),
+                revision: CloseDraftRevision::capture(&tab),
+                binding_generation: tab.binding.generation.get(),
+            });
+        }
+        Ok(ConnectionClosePlan { tabs })
+    }
+
+    pub(crate) fn connection_release_block_reason(&self, key: &str) -> Option<&'static str> {
+        let receipts = self.close_requests.borrow();
+        let releases = self.session_release_owners.borrow();
+        let mut blocked = false;
+        for (id, _) in releases
+            .iter()
+            .filter(|(_, owners)| owners.iter().any(|owner| owner == key))
+        {
+            if !receipts.contains_key(id) {
+                return Some(crate::l10n::t("tabs.query_release_unconfirmed"));
+            }
+            blocked = true;
+        }
+        blocked.then(|| crate::l10n::t("object_tree.dlg_edit_wait_close"))
+    }
+
+    pub(crate) fn close_tabs_for_connection(
+        self: &Rc<Self>,
+        key: &str,
+        plan: ConnectionClosePlan,
+        on_closed: impl FnOnce() + 'static,
+    ) -> Result<(), &'static str> {
+        if self.plan_connection_close(key)? != plan {
+            return Err(crate::l10n::t("object_tree.dlg_edit_changed"));
+        }
+        let targets = plan.tabs.iter().map(|tab| tab.id.clone()).collect();
+        self.start_close_batch(
+            targets,
+            Some(ConnectionClose {
+                key: key.to_owned(),
+                plan,
+                on_closed: Box::new(on_closed),
+            }),
+        );
+        Ok(())
+    }
+
+    pub(super) fn closing_connection_tabs(&self) -> bool {
+        self.close_batch
+            .borrow()
+            .as_ref()
+            .is_some_and(|batch| batch.connection.is_some())
+    }
+
+    pub(super) fn connection_close_approval(
+        &self,
+        tab: &TabHandle,
+        prompt: &ClosePrompt,
+    ) -> Option<bool> {
+        let slot = self.close_batch.borrow();
+        let connection = slot.as_ref()?.connection.as_ref()?;
+        Some(
+            tab.has_connection_to_close(&connection.key)
+                && connection.plan.tabs.iter().any(|reviewed| {
+                    reviewed.id == tab.id
+                        && reviewed.binding_generation == tab.binding.generation.get()
+                        && &reviewed.prompt == prompt
+                        && reviewed.revision == CloseDraftRevision::capture(tab)
+                }),
+        )
+    }
+
+    fn start_close_batch(
+        self: &Rc<Self>,
+        targets: Vec<String>,
+        connection: Option<ConnectionClose>,
+    ) {
         self.close_batch.replace(Some(CloseBatch {
             remaining: targets.into(),
             waiting: None,
             active: self.current_id(),
             active_position: self.current_position().unwrap_or(0),
+            failed: false,
+            connection,
         }));
         self.advance_close_batch();
     }
@@ -95,7 +257,7 @@ impl TabSet {
         } else if let Some(id) = next
             && !self.close_workspace(&id)
         {
-            self.complete_close_batch();
+            self.close_batch_result(&id, false);
         }
     }
 
@@ -110,6 +272,7 @@ impl TabSet {
         batch.waiting.take();
         if !closed {
             batch.remaining.clear();
+            batch.failed = true;
         }
         // The current close may be completing inside libadwaita's detach emission.
         let weak = Rc::downgrade(self);
@@ -121,8 +284,18 @@ impl TabSet {
     }
 
     fn complete_close_batch(&self) {
-        if let Some(batch) = self.close_batch.take() {
-            self.restore_after_close(batch.active.as_deref(), batch.active_position);
+        let Some(batch) = self.close_batch.take() else {
+            return;
+        };
+        self.restore_after_close(batch.active.as_deref(), batch.active_position);
+        if let Some(connection) = batch.connection.filter(|_| !batch.failed) {
+            if let Some(reason) = self.connection_release_block_reason(&connection.key) {
+                (self.context.command_feedback)(reason);
+            } else if self.tabs_for_connection(&connection.key).is_empty() {
+                (connection.on_closed)();
+            } else {
+                (self.context.command_feedback)(crate::l10n::t("object_tree.dlg_edit_changed"));
+            }
         }
     }
 

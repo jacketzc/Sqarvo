@@ -49,8 +49,8 @@ impl Server {
             .env("XDG_CONFIG_HOME", home.join("config"))
             .env("XDG_DATA_HOME", home.join("data"))
             .env("XDG_RUNTIME_DIR", home.join("run"))
-            // 让 stderr 至少能看见 warn 级配置告警。
-            .env("SQARVO_MCP_LOG", "warn,sqarvo_mcp=info")
+            .env_remove("SQARVO_MCP_LOG")
+            .env_remove("RUST_LOG")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -306,6 +306,96 @@ fn missing_config_starts_with_zero_connections_and_warns() {
         "缺失配置必须在 stderr 告警：\n{}",
         outcome.stderr
     );
+}
+
+#[test]
+fn default_diagnostics_do_not_echo_local_paths_or_unexpected_requests() {
+    const PATH_MARKER: &str = "q2-private-config-path";
+    const REQUEST_MARKER: &str = "q2-private-request";
+    let dir = tempfile::Builder::new()
+        .prefix(PATH_MARKER)
+        .tempdir()
+        .unwrap();
+    let config = write_config(dir.path(), "{}");
+    let mut server = Server::spawn(&config, dir.path());
+    // A cancellation notification before initialize fails the handshake.
+    server.send(&serde_json::json!({
+        "jsonrpc": "2.0",
+        "method": "notifications/cancelled",
+        "params": { "requestId": 1, "reason": REQUEST_MARKER }
+    }));
+    server.close_stdin();
+    let outcome = server.wait();
+    assert!(!outcome.status.success());
+    assert_eq!(outcome.stdout, Vec::<String>::new());
+    assert!(outcome.stderr.contains("Loaded mcp.json"));
+    assert!(outcome.stderr.contains("The audit log is ready"));
+    assert!(outcome.stderr.contains("mcp.internal"));
+    assert!(!outcome.stderr.contains(PATH_MARKER));
+    assert!(!outcome.stderr.contains(REQUEST_MARKER));
+}
+
+#[test]
+fn startup_missing_credential_warning_does_not_echo_profile_alias() {
+    const ALIAS: &str = "q2-private-mariadb-profile";
+    let dir = tempfile::tempdir().unwrap();
+    let config = write_config(
+        dir.path(),
+        &serde_json::json!({
+            "connections": [{
+                "alias": ALIAS,
+                "driver_id": "mariadb",
+                "host": "does-not-connect.invalid",
+                "port": 3306,
+                "username": "fixture",
+                "enabled": true
+            }]
+        })
+        .to_string(),
+    );
+    let mut server = Server::spawn(&config, dir.path());
+    server.send(&initialize_message(1));
+    assert_eq!(server.next_message()["id"], 1);
+    server.close_stdin();
+    let outcome = server.wait();
+    assert!(outcome.status.success(), "{}", outcome.stderr);
+    outcome.assert_protocol_purity();
+    assert!(
+        outcome
+            .stderr
+            .contains("MariaDB connection profile has no credential_ref")
+    );
+    assert!(!outcome.stderr.contains(ALIAS));
+}
+
+#[test]
+fn invalid_profile_without_credential_is_rejected_without_echoing_alias() {
+    const ALIAS: &str = "q2-private-invalid-profile";
+    let dir = tempfile::tempdir().unwrap();
+    let config = write_config(
+        dir.path(),
+        &serde_json::json!({
+            "connections": [{
+                "alias": ALIAS,
+                "driver_id": "mariadb",
+                "host": "",
+                "port": 3306,
+                "username": "fixture",
+                "enabled": true
+            }]
+        })
+        .to_string(),
+    );
+    let outcome = Server::spawn(&config, dir.path()).wait();
+    assert!(!outcome.status.success());
+    assert_eq!(outcome.stdout, Vec::<String>::new());
+    assert!(
+        outcome
+            .stderr
+            .contains("Invalid connection parameters in the profile")
+    );
+    assert!(outcome.stderr.contains("[profile.invalid]"));
+    assert!(!outcome.stderr.contains(ALIAS));
 }
 
 #[test]

@@ -276,7 +276,6 @@ pub struct StatementFailure {
 }
 
 /// 后端统一错误。
-#[derive(Debug)]
 pub struct Error {
     code: ErrorCode,
     category: ErrorCategory,
@@ -298,7 +297,7 @@ impl Error {
         }
     }
 
-    /// 附加上游错误，便于日志定位；不会把 source 的文案直接暴露给前端。
+    /// 附加上游错误供调用方检查。诊断输出不得格式化原始错误链。
     #[must_use]
     pub fn with_source(mut self, source: impl StdError + Send + Sync + 'static) -> Self {
         self.source = Some(Box::new(source));
@@ -385,6 +384,16 @@ impl fmt::Display for Error {
     }
 }
 
+impl fmt::Debug for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Error")
+            .field("code", &self.code)
+            .field("category", &self.category)
+            .field("statement_failure", &self.statement_failure)
+            .finish_non_exhaustive()
+    }
+}
+
 impl StdError for Error {
     fn source(&self) -> Option<&(dyn StdError + 'static)> {
         self.source
@@ -395,7 +404,7 @@ impl StdError for Error {
 
 impl From<std::io::Error> for Error {
     fn from(source: std::io::Error) -> Self {
-        let message = source.to_string();
+        let message = format!("I/O operation failed ({})", source.kind());
         Self {
             code: ErrorCode::IO,
             category: ErrorCategory::Internal,
@@ -429,6 +438,28 @@ mod tests {
         let error = Error::unsupported(ErrorCode::CAPABILITY_UNSUPPORTED, "事务不受支持");
         assert_eq!(error.to_string(), "事务不受支持 [capability.unsupported]");
         assert_eq!(error.category(), ErrorCategory::Unsupported);
+    }
+
+    #[test]
+    fn diagnostic_formats_omit_untrusted_error_details() {
+        const MARKER: &str = "q2-private-source-marker";
+        let error = Error::from(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            MARKER,
+        ))
+        .with_statement_failure(StatementFailure {
+            failed_index: 1,
+            completed_statements: 1,
+        });
+        assert_eq!(error.code(), ErrorCode::IO);
+        assert_eq!(error.category(), ErrorCategory::Internal);
+        assert!(error.message().contains("permission denied"));
+        assert!(!format!("{error} {error:?}").contains(MARKER));
+        assert!(format!("{error:?}").contains("completed_statements"));
+        assert!(
+            !format!("{:?}", Error::internal(MARKER)).contains(MARKER),
+            "Debug must never print the error message"
+        );
     }
 
     /// ADR 0017 新增的错误码：文本即契约，改动等于破坏兼容。

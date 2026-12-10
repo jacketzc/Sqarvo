@@ -1617,12 +1617,7 @@ impl Inspector {
             self.set_node_identity(node, parent_node.as_ref());
         }
         self.render_column(column);
-        eprintln!(
-            "[inspector] 列页：{} · {}（来自表头点击，父表 {}）",
-            column.name,
-            column.type_label,
-            parent.map_or_else(|| "无".to_owned(), |table| table.reference.name.clone())
-        );
+        eprintln!("[inspector] 列页：来自表头点击");
     }
 
     /// QA：列页的六项文案（`None` = 当前不在列页）。
@@ -1667,11 +1662,7 @@ impl Inspector {
     fn load_pane(self: &Rc<Self>, node: &NodeView, token: LoadToken, pane: TablePage) {
         if !self.visible.get() {
             self.deferred.set(true);
-            eprintln!(
-                "[inspector] 面板隐藏，延迟读取 {}：{}",
-                pane.name(),
-                node.path_label()
-            );
+            eprintln!("[inspector] 面板隐藏，延迟读取 {}", pane.name());
             self.ddl.clear();
             self.render_table_info();
             self.render_fields(node);
@@ -1684,11 +1675,7 @@ impl Inspector {
             .map(|kind| kind.name())
             .collect::<Vec<_>>()
             .join("+");
-        eprintln!(
-            "[inspector] 加载 {} 子页（请求：{kinds}）：{}",
-            pane.name(),
-            node.path_label()
-        );
+        eprintln!("[inspector] 加载 {} 子页（请求：{kinds}）", pane.name());
         match pane {
             TablePage::Ddl => self.load_ddl(node.clone(), token),
             TablePage::Info => self.load_info(node.clone(), token),
@@ -1764,7 +1751,6 @@ impl Inspector {
             return;
         }
         let token = self.begin_load();
-        let label = node.path_label();
         if self.objects_selection.get() && self.page.borrow().as_str() == "empty" {
             let loaded_rows = self.info.borrow().loaded_rows;
             self.show_objects_selection(node, loaded_rows, true);
@@ -1790,7 +1776,7 @@ impl Inspector {
             }
             _ => {}
         }
-        eprintln!("[inspector] 主动刷新：{label}");
+        eprintln!("[inspector] 主动刷新");
     }
 
     /// 会话断开：清掉当前展示与错误状态，并让全部在途响应失效。

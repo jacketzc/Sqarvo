@@ -151,6 +151,74 @@ fn windows_credential_manager_semantics() {
     eprintln!("[live] 清理完成：凭据管理器中已无本次测试条目");
 }
 
+/// Runs only with explicit opt-in on Windows. Uses synthetic, randomly named targets.
+#[cfg(windows)]
+#[test]
+#[ignore = "writes synthetic items to the current Windows user's Credential Manager"]
+fn windows_credential_manager_preserves_public_profiles_and_isolates_ddl() {
+    use sqarvo_local_store::credentials::open_mcp_ddl_credential_store;
+    use sqarvo_local_store::{WindowsCredentialManagerStore, open_default_credential_store};
+    use std::sync::Arc;
+
+    struct Cleanup<'a> {
+        stores: &'a [Arc<dyn CredentialStore>],
+        reference: &'a str,
+    }
+    impl Drop for Cleanup<'_> {
+        fn drop(&mut self) {
+            for store in self.stores {
+                if let Err(error) = store.delete(self.reference) {
+                    eprintln!("Synthetic credential cleanup failed: {error}");
+                }
+            }
+        }
+    }
+
+    let default = open_default_credential_store();
+    let profile = WindowsCredentialManagerStore::open("work").unwrap();
+    let ddl_named_profile = WindowsCredentialManagerStore::open("mcp-ddl").unwrap();
+    let ddl = open_mcp_ddl_credential_store();
+    let stores = [default, ddl];
+    let reference = format!("sqarvo:conn/{}", Uuid::new_v4());
+    for store in &stores {
+        assert_not_found(store.as_ref(), &reference);
+    }
+    let _cleanup = Cleanup {
+        stores: &stores,
+        reference: &reference,
+    };
+
+    profile
+        .set(&reference, &Secret::new("synthetic database credential"))
+        .unwrap();
+    assert_not_found(stores[1].as_ref(), &reference);
+    stores[1]
+        .set(&reference, &Secret::new("synthetic ddl credential"))
+        .unwrap();
+    for public in [&*stores[0], &profile, &ddl_named_profile] {
+        assert!(
+            public
+                .get(&reference)
+                .unwrap()
+                .expose()
+                .eq("synthetic database credential")
+        );
+    }
+    ddl_named_profile.delete(&reference).unwrap();
+    assert_not_found(stores[0].as_ref(), &reference);
+    assert_not_found(&profile, &reference);
+    assert!(
+        stores[1]
+            .get(&reference)
+            .unwrap()
+            .expose()
+            .eq("synthetic ddl credential")
+    );
+    stores[1].delete(&reference).unwrap();
+    stores[1].delete(&reference).unwrap();
+    assert_not_found(stores[1].as_ref(), &reference);
+}
+
 /// 真实 Secret Service 用例。
 ///
 /// 需要：桌面会话（`DBUS_SESSION_BUS_ADDRESS` 可用）且 `org.freedesktop.secrets`

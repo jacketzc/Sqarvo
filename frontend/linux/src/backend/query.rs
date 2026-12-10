@@ -329,7 +329,7 @@ pub const COMPLETED_STATEMENTS_METADATA_KEY: &str = "sqarvo-completed-statements
 ///
 /// 与 `ConnectionFailure` 分开：连接错误提示「去改连接参数」，查询错误提示「改 SQL 或
 /// 重试」；把二者合并会让用户按错误的线索排查。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum QueryFailure {
     /// SQL 执行失败（语法错误、对象不存在、权限不足等），保留后端错误码与文案。
     /// `position`：多语句脚本失败时的语句位置（单语句 / 无 metadata 时为 None）。
@@ -361,6 +361,14 @@ pub enum QueryFailure {
     Unavailable { message: String },
     /// 其它（保留状态码与后端文案，不伪造原因）。
     Other { code: String, message: String },
+}
+
+impl std::fmt::Debug for QueryFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("QueryFailure")
+            .field("code", &self.code())
+            .finish_non_exhaustive()
+    }
 }
 
 impl QueryFailure {

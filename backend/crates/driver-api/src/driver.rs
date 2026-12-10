@@ -5,12 +5,14 @@ use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
 use std::str::FromStr;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
-use sqarvo_common::{Error, ErrorCode, QueryId, Result, SessionId, TransactionId};
+use sqarvo_common::{Error, ErrorCategory, ErrorCode, QueryId, Result, SessionId, TransactionId};
 
 use crate::capabilities::Capabilities;
 use crate::credential::Secret;
@@ -152,7 +154,7 @@ pub struct DriverDescriptor {
 ///
 /// 安全约束：不包含密码字段。密码只能通过 `credential_ref` 引用，
 /// 由本地凭据存储解析，禁止出现在配置、日志或错误信息中。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConnectionParams {
     /// 目标驱动。
     pub driver_id: DriverId,
@@ -173,6 +175,15 @@ pub struct ConnectionParams {
     /// 驱动特有的非敏感参数。
     #[serde(default)]
     pub properties: BTreeMap<String, String>,
+}
+
+impl fmt::Debug for ConnectionParams {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ConnectionParams")
+            .field("driver_id", &self.driver_id)
+            .field("tls", &self.tls)
+            .finish_non_exhaustive()
+    }
 }
 
 impl ConnectionParams {
@@ -252,7 +263,7 @@ pub struct SessionContext {
 }
 
 /// 单次执行请求。
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ExecuteRequest {
     /// 查询 ID，由上层分配，便于取消与审计。
     pub query_id: QueryId,
@@ -262,6 +273,16 @@ pub struct ExecuteRequest {
     pub max_rows: Option<u32>,
     /// 执行超时；`None` 表示由上层默认策略决定。
     pub timeout: Option<Duration>,
+}
+
+impl fmt::Debug for ExecuteRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ExecuteRequest")
+            .field("query_id", &self.query_id)
+            .field("max_rows", &self.max_rows)
+            .field("timeout", &self.timeout)
+            .finish_non_exhaustive()
+    }
 }
 
 /// 参数化执行请求（ADR 0017）。
@@ -276,7 +297,7 @@ pub struct ExecuteRequest {
 ///   `invalid_argument`，不得猜测补齐；
 /// - `Value::Unsupported` 不得出现在 `params` 中：驱动无法绑定它，服务端必须在
 ///   调用驱动前拒绝，而不是发送后才失败。
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ParameterizedExecuteRequest {
     /// 查询 ID，由上层分配，便于取消与审计。
     pub query_id: QueryId,
@@ -288,6 +309,52 @@ pub struct ParameterizedExecuteRequest {
     pub max_rows: Option<u32>,
     /// 执行超时；`None` 表示由上层默认策略决定。
     pub timeout: Option<Duration>,
+}
+
+impl fmt::Debug for ParameterizedExecuteRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ParameterizedExecuteRequest")
+            .field("query_id", &self.query_id)
+            .field("parameter_count", &self.params.len())
+            .field("max_rows", &self.max_rows)
+            .field("timeout", &self.timeout)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Identity and cancellation state shared with a queued driver command.
+#[derive(Debug, Clone)]
+pub struct QueryCancellation {
+    id: QueryId,
+    cancelled: Arc<AtomicBool>,
+}
+
+impl QueryCancellation {
+    /// Track work under an already registered query ID.
+    #[must_use]
+    pub fn new(id: QueryId) -> Self {
+        Self {
+            id,
+            cancelled: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    /// Query identity used by the driver cancellation channel.
+    #[must_use]
+    pub const fn id(&self) -> QueryId {
+        self.id
+    }
+
+    /// Prevent a queued driver command from starting.
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Ordering::SeqCst);
+    }
+
+    /// Whether this operation has been cancelled.
+    #[must_use]
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::SeqCst)
+    }
 }
 
 /// The reply to a command already accepted by the physical session's worker.
@@ -518,6 +585,26 @@ pub trait DriverSession: Send + Sync {
     /// 执行 SQL 并返回语句摘要与首批结果。
     async fn execute(&self, request: ExecuteRequest) -> Result<ExecutionStart>;
 
+    /// Execute a statement while retaining ownership of the driver reply.
+    ///
+    /// Actor-backed drivers check cancellation after registering the query ID
+    /// and before doing native work. In-flight interruption still uses `cancel`.
+    /// Report `SESSION_NOT_FOUND` if an actor exits without acknowledging the command.
+    async fn execute_cancellable(
+        &self,
+        request: ExecuteRequest,
+        cancel: QueryCancellation,
+    ) -> Result<ExecutionStart> {
+        if cancel.is_cancelled() {
+            return Err(Error::new(
+                ErrorCode::QUERY_CANCELLED,
+                ErrorCategory::Cancelled,
+                "Query canceled",
+            ));
+        }
+        self.execute(request).await
+    }
+
     /// Execute the server-generated plan statement using the driver's plan safeguards.
     async fn execute_explain(&self, request: ExecuteRequest) -> Result<ExecutionStart> {
         self.execute(request).await
@@ -575,6 +662,7 @@ pub trait DriverSession: Send + Sync {
     /// - **失败不回落**：库不存在 / 无权限时返回分类错误，调用方不得继续发送语句；
     /// - **事务打开时拒绝**：不静默忽略，也不隐式提交用户事务；
     /// - 幂等：目标库与会话当前库相同时直接成功（可以跳过实际切换）。
+    /// - 会话 worker 退出且切库应答丢失时返回 `SESSION_NOT_FOUND`。
     ///
     /// 必须与 [`Capabilities::session_catalog_switch`] 一致。
     async fn use_catalog(&self, _catalog: &str) -> Result<()> {
@@ -666,7 +754,19 @@ pub trait DriverSession: Send + Sync {
     /// Synchronously refuse further commands and signal native teardown. Called
     /// with the execution lease held when snapshot cleanup cannot be confirmed.
     /// Drivers implementing snapshot reads must implement this operation too.
-    fn retire_table_snapshot(&self) {}
+    fn retire_table_snapshot(&self) {
+        self.retire_unsettled_operation();
+    }
+
+    /// Refuse further commands and signal physical teardown before releasing
+    /// the session execution lease when an ordinary query cannot be settled.
+    fn retire_unsettled_operation(&self) {}
+
+    /// Wait for the native owner of a retired query session to exit.
+    /// Returns false if the driver provides no completion notification.
+    async fn wait_unsettled_operation_retired(&self) -> bool {
+        false
+    }
 
     /// Wait for a retired snapshot's native owner to drop its connection.
     /// The caller retains the snapshot permit and execution lease until this returns.
@@ -797,6 +897,40 @@ impl fmt::Debug for dyn Driver {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn connection_and_execute_debug_omit_sensitive_input() {
+        const MARKER: &str = "q2-private-driver-input";
+        let params = ConnectionParams {
+            driver_id: DriverId::new("sqlite").unwrap(),
+            host: format!("/tmp/{MARKER}"),
+            port: 0,
+            database: Some(MARKER.to_owned()),
+            username: Some(MARKER.to_owned()),
+            credential_ref: Some(MARKER.to_owned()),
+            tls: TlsMode::Disabled,
+            tls_server_name: Some(MARKER.to_owned()),
+            properties: BTreeMap::from([(MARKER.to_owned(), MARKER.to_owned())]),
+        };
+        let query_id = QueryId::new();
+        let execute = ExecuteRequest {
+            query_id,
+            sql: format!("SELECT '{MARKER}'"),
+            max_rows: None,
+            timeout: None,
+        };
+        let parameterized = ParameterizedExecuteRequest {
+            query_id,
+            sql: "SELECT ?".to_owned(),
+            params: vec![Value::Text(MARKER.to_owned())],
+            max_rows: None,
+            timeout: None,
+        };
+        let output = format!("{params:?} {execute:?} {parameterized:?}");
+        assert!(!output.contains(MARKER));
+        assert!(output.contains("sqlite"));
+        assert!(output.contains("parameter_count: 1"));
+    }
 
     #[test]
     fn driver_id_validates_charset() {

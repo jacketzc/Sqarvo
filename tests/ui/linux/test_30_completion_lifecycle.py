@@ -58,9 +58,13 @@ def test_rebind_and_close_during_editor_metadata(ui_instance):
     sql = "SELECT o. FROM orders o"
     with _paused_backend(inst):
         pending(inst, page, sql)
+        offset = len(inst.log_text())
         select_item(page, inst.db.name, "Peer")
-        A.wait_until(lambda: " → Peer" in inst.log_text(), 5, "已开始切换连接")
-    A.wait_until(lambda: "重绑成功：Peer" in inst.log_text(), 15, "已建立新会话")
+        A.wait_until(lambda: "[tabs] 标签 tab-q1 重绑连接" in inst.log_text()[offset:],
+                     5, "已开始切换连接")
+    A.wait_until(lambda: "[tabs] 标签 tab-q1 重绑成功（会话" in inst.log_text()[offset:],
+                 15, "已建立新会话")
+    A.find_one(page, role_in=("combo box",), name="Peer", timeout=8)
     editor, _ = _suggest(inst, page, sql, sql.index(" FROM"), "west_amount")
     assert not [n for n in A.query(editor, name="east_amount") if "showing" in A.states(n)]
     A.press_keys("Escape")

@@ -441,6 +441,7 @@ fn snapshot_response(
         options: snapshot.options.into_iter().collect(),
         native_definition: snapshot.native_definition,
         view_query: snapshot.view_query,
+        creation_evidence: snapshot.creation_evidence,
         coverage: snapshot
             .coverage
             .into_iter()
@@ -636,5 +637,6 @@ fn evidence(record: engine::Evidence) -> pb::SchemaRecoveryEvidence {
         exists: record.exists,
         fingerprint: record.fingerprint,
         identity_evidence: record.identity_evidence,
+        creation_evidence: record.creation_evidence,
     }
 }

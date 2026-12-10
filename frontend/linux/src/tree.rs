@@ -511,12 +511,7 @@ impl Row {
                             ("detail", snapshot.detail.clone()),
                         ],
                     ),
-                    ConnectionState::Disconnected | ConnectionState::Failed => {
-                        snapshot.detail.clone()
-                    }
-                    ConnectionState::Connecting | ConnectionState::Disconnecting => {
-                        snapshot.detail.clone()
-                    }
+                    _ => snapshot.detail.clone(),
                 };
                 l10n::tf(
                     "object_tree.tooltip_connection",
@@ -1205,7 +1200,8 @@ impl TreePanel {
                                 "navigation-connection-state",
                                 match snapshot.state {
                                     ConnectionState::Connected => "online",
-                                    ConnectionState::Failed => "failed",
+                                    ConnectionState::Failed
+                                    | ConnectionState::DisconnectUnconfirmed => "failed",
                                     ConnectionState::Connecting
                                     | ConnectionState::Disconnecting => "pending",
                                     ConnectionState::Disconnected => "offline",
@@ -2268,11 +2264,13 @@ impl TreePanel {
             panel.hint_timer.borrow_mut().take();
         });
         self.hint_timer.replace(Some(source));
-        eprintln!(
-            "[tree] t=+{}ms 状态行提示：{}",
-            crate::qa::elapsed_ms(),
-            self.hint_text()
-        );
+        if crate::qa::enabled() {
+            eprintln!(
+                "[tree] t=+{}ms 状态行提示：{}",
+                crate::qa::elapsed_ms(),
+                self.hint_text()
+            );
+        }
     }
 
     /// 当前可见页（`tree` / `search` / `state`）。
@@ -2522,19 +2520,17 @@ impl TreePanel {
                         }
                         if is_browsable(node.kind) {
                             eprintln!(
-                                "[tree] t=+{}ms 打开{} {}（搜索结果点击，连接 {key}）",
+                                "[tree] t=+{}ms 打开{}（搜索结果点击，连接 {key}）",
                                 crate::qa::elapsed_ms(),
-                                kind_label(node.kind),
-                                node.path_label()
+                                kind_label(node.kind)
                             );
                             (panel.callbacks.open)(node);
                         } else {
                             // 库等不可打开的对象：保持原行为（在树里定位）。
                             eprintln!(
-                                "[tree] t=+{}ms 点击搜索结果 {}{}（不可打开，在树里定位）",
+                                "[tree] t=+{}ms 点击搜索结果 {}（不可打开，在树里定位）",
                                 crate::qa::elapsed_ms(),
-                                kind_label(node.kind),
-                                node.display_name
+                                kind_label(node.kind)
                             );
                             panel.reveal_target(
                                 ActionTarget::new(&key, None)
@@ -2711,7 +2707,7 @@ impl TreePanel {
         self.remote_button
             .set_tooltip_text(Some(l10n::t("object_tree.search_back_local_hint")));
         eprintln!(
-            "[tree] t=+{}ms {trigger}：立即搜索「{query}」（第 {} 次派发）",
+            "[tree] t=+{}ms {trigger}：立即搜索（第 {} 次派发）",
             crate::qa::elapsed_ms(),
             self.search_dispatches.get() + 1
         );
@@ -2943,9 +2939,7 @@ impl TreePanel {
         self.search_connections.set(targets.len());
         if targets.is_empty() {
             self.search_pending.set(0);
-            eprintln!(
-                "[tree] 搜索「{query}」：没有已打开的连接，只匹配连接名（{name_hits} 条命中）"
-            );
+            eprintln!("[tree] 搜索：没有已打开的连接，只匹配连接名（{name_hits} 条命中）");
             self.finish_search_all(query);
             return;
         }
@@ -2962,7 +2956,7 @@ impl TreePanel {
             &[("query", query.to_owned())],
         ));
         eprintln!(
-            "[tree] t=+{}ms 搜索「{query}」（{} 条连接各自读目录层 + 逐库搜索）",
+            "[tree] t=+{}ms 搜索（{} 条连接各自读目录层 + 逐库搜索）",
             crate::qa::elapsed_ms(),
             targets.len()
         );
@@ -2996,7 +2990,7 @@ impl TreePanel {
         result: Result<NodePage, MetadataError>,
     ) {
         if generation != self.search_generation.get() {
-            eprintln!("[tree] 丢弃过期目录层响应：{query}");
+            eprintln!("[tree] 丢弃过期目录层响应");
             return;
         }
         if self.browse_session_for(key).as_deref() != Some(session_id) {
@@ -3017,11 +3011,7 @@ impl TreePanel {
                     .collect()
             }
             Err(error) => {
-                eprintln!(
-                    "[tree] 搜索「{query}」读目录层失败（连接 {key}）：[{}] {}",
-                    error.code(),
-                    error.message()
-                );
+                eprintln!("[tree] 搜索读目录层失败（连接 {key}）：[{}]", error.code());
                 self.search_errors.borrow_mut().push(format!(
                     "{}（{}）：{}",
                     error.headline(),
@@ -3097,7 +3087,7 @@ impl TreePanel {
         result: Result<NodePage, MetadataError>,
     ) {
         if generation != self.search_generation.get() {
-            eprintln!("[tree] 丢弃过期搜索响应：{query}");
+            eprintln!("[tree] 丢弃过期搜索响应");
             return;
         }
         if self.browse_session_for(key).as_deref() != Some(catalog.reference.session_id.as_str()) {
@@ -3107,9 +3097,8 @@ impl TreePanel {
         match result {
             Ok(page) => {
                 eprintln!(
-                    "[tree] t=+{}ms 搜索「{query}」在连接 {key} 的库 {} 返回 {} 个结果",
+                    "[tree] t=+{}ms 搜索在连接 {key} 返回 {} 个结果",
                     crate::qa::elapsed_ms(),
-                    catalog.display_name,
                     page.nodes.len()
                 );
                 if let Some(run) = self
@@ -3126,12 +3115,7 @@ impl TreePanel {
                 }
             }
             Err(error) => {
-                eprintln!(
-                    "[tree] 搜索「{query}」在连接 {key} 的库 {} 失败：[{}] {}",
-                    catalog.display_name,
-                    error.code(),
-                    error.message()
-                );
+                eprintln!("[tree] 搜索在连接 {key} 的库中失败：[{}]", error.code());
                 self.search_errors.borrow_mut().push(format!(
                     "{}（{}）：{}",
                     error.headline(),
@@ -3286,7 +3270,7 @@ impl TreePanel {
             ],
         ));
         eprintln!(
-            "[tree] t=+{}ms 搜索「{query}」完成：{} 行（{connections} 个连接 · {objects} 个对象，{hits} 行命中）",
+            "[tree] t=+{}ms 搜索完成：{} 行（{connections} 个连接 · {objects} 个对象，{hits} 行命中）",
             crate::qa::elapsed_ms(),
             self.search_rows.borrow().len()
         );
@@ -3508,18 +3492,18 @@ impl TreePanel {
                 }
                 level.exhausted.set(true);
                 eprintln!(
-                    "[tree] t=+{}ms 展开 {}：建立 {} 个分组（保持收起）",
+                    "[tree] t=+{}ms 展开层 {}：建立 {} 个分组（保持收起）",
                     crate::qa::elapsed_ms(),
-                    level.label,
+                    level.id,
                     level.store.n_items()
                 );
             }
             _ => {
                 crate::qa::note_list_nodes();
                 eprintln!(
-                    "[tree] t=+{}ms 展开 {}（发送 ListNodes）",
+                    "[tree] t=+{}ms 展开层 {}（发送 ListNodes）",
                     crate::qa::elapsed_ms(),
-                    level.label
+                    level.id
                 );
                 eprintln!(
                     "[tree] ListNodes 计数：本次累计 {} 次",
@@ -3800,10 +3784,9 @@ impl TreePanel {
                 self.status.set_text(&text);
                 self.last_level_note.replace(text);
                 eprintln!(
-                    "[tree] t=+{}ms level={} {} 返回 {count} 条（耗时 {elapsed_ms} ms，累计 {} 条，has_more={has_more}）",
+                    "[tree] t=+{}ms level={} 返回 {count} 条（耗时 {elapsed_ms} ms，累计 {} 条，has_more={has_more}）",
                     crate::qa::elapsed_ms(),
                     level.id,
-                    level.label,
                     level.loaded.get()
                 );
                 if first_page && matches!(level.source, LevelSource::Catalogs { .. }) {
@@ -3850,12 +3833,7 @@ impl TreePanel {
                 let status = format!("{}（{}）。{}", error.headline(), error.code(), error.hint());
                 self.status.set_text(&status);
                 self.last_level_note.replace(status);
-                eprintln!(
-                    "[tree] {} 读取失败：[{}] {}",
-                    level.label,
-                    error.code(),
-                    error.message()
-                );
+                eprintln!("[tree] 层 {} 读取失败：[{}]", level.id, error.code());
                 if first_page && matches!(level.source, LevelSource::Catalogs { .. }) {
                     self.note_catalog_failure(&level, &error);
                 }
@@ -4032,7 +4010,7 @@ impl TreePanel {
             .append(&NodeObject::note(message, NoteKind::Hint, None));
         self.status.set_text(message);
         self.last_level_note.replace(message.to_owned());
-        eprintln!("[tree] {} 无法读取：{message}", level.label);
+        eprintln!("[tree] 层 {} 无法读取", level.id);
     }
 
     /// 摘掉层尾部的占位行（读取中 / 加载更多）。
@@ -4072,10 +4050,11 @@ impl TreePanel {
         match row {
             Row::Connection(snapshot) => {
                 let mut items = Vec::new();
-                if snapshot.state.is_connected() {
+                if snapshot.state.can_request_disconnect() {
                     items.push(MenuItem::Disconnect);
-                    // 没有浏览会话时刷新读不到任何东西：菜单里不出现。
-                    items.push(MenuItem::RefreshConnection);
+                    if snapshot.state.is_connected() {
+                        items.push(MenuItem::RefreshConnection);
+                    }
                 } else {
                     items.push(MenuItem::ConnectSaved);
                 }
@@ -4104,36 +4083,32 @@ impl TreePanel {
             (MenuItem::ConnectSaved, Row::Connection(snapshot)) => {
                 let callback = Rc::clone(&self.callbacks.connect_saved);
                 let key = snapshot.key.clone();
-                let name = snapshot.name.clone();
                 Rc::new(move || {
-                    eprintln!("[tree] 右键连接「{name}」→ connect_saved");
+                    eprintln!("[tree] 右键连接 {key} → connect_saved");
                     callback(key.clone());
                 })
             }
             (MenuItem::RefreshConnection, Row::Connection(snapshot)) => {
                 let panel = Rc::clone(self);
                 let key = snapshot.key.clone();
-                let name = snapshot.name.clone();
                 Rc::new(move || {
-                    eprintln!("[tree] 右键「刷新连接」：{name}");
+                    eprintln!("[tree] 右键「刷新连接」：{key}");
                     panel.reload_connection(&key);
                 })
             }
             (MenuItem::EditSaved, Row::Connection(snapshot)) => {
                 let edit = Rc::clone(&self.callbacks.edit_saved);
                 let key = snapshot.key.clone();
-                let name = snapshot.name.clone();
                 Rc::new(move || {
-                    eprintln!("[tree] 右键「编辑连接…」：{name}");
+                    eprintln!("[tree] 右键「编辑连接…」：{key}");
                     edit(key.clone());
                 })
             }
             (MenuItem::DeleteSaved, Row::Connection(snapshot)) => {
                 let delete = Rc::clone(&self.callbacks.delete_saved);
                 let key = snapshot.key.clone();
-                let name = snapshot.name.clone();
                 Rc::new(move || {
-                    eprintln!("[tree] 右键「删除连接」：{name}");
+                    eprintln!("[tree] 右键「删除连接」：{key}");
                     delete(key.clone());
                 })
             }
@@ -4160,9 +4135,8 @@ impl TreePanel {
                     .as_ref()
                     .and_then(|registry| registry.driver_for_session(&reference.session_id))
                     .unwrap_or_default();
-                let name = reference.name.clone();
                 Rc::new(move || {
-                    eprintln!("[tree] 右键「转储表」：{name}");
+                    eprintln!("[tree] 右键「转储表」");
                     crate::export_ui::begin_object_dump(&parent, reference.clone(), &driver);
                 })
             }
@@ -4406,14 +4380,10 @@ impl TreePanel {
         }
         if level.loading.get() {
             // 在读的第一页会写回同一个 store；此时清空再发会让两次响应交错。
-            eprintln!("[tree] {} 正在读取，忽略这次刷新", level.label);
+            eprintln!("[tree] 层 {level_id} 正在读取，忽略这次刷新");
             return;
         }
-        eprintln!(
-            "[tree] t=+{}ms 重读 {}",
-            crate::qa::elapsed_ms(),
-            level.label
-        );
+        eprintln!("[tree] t=+{}ms 重读层 {level_id}", crate::qa::elapsed_ms());
         self.load_page(level_id, String::new());
     }
 
@@ -4471,10 +4441,7 @@ impl TreePanel {
                 level.key() == key && level_parent(&level.source) == Some(&node.reference)
             });
             self.show_hint(l10n::t("object_tree.hint_catalog_collapsed"));
-            eprintln!(
-                "[tree] 刷新库 {}：没有展开的层，清掉 {purged} 个缓存层",
-                node.display_name
-            );
+            eprintln!("[tree] 刷新库：没有展开的层，清掉 {purged} 个缓存层");
             return;
         }
         let count = ids.len();
@@ -4488,7 +4455,7 @@ impl TreePanel {
                 ("count", count.to_string()),
             ],
         ));
-        eprintln!("[tree] 刷新库 {}：重读 {count} 层", node.display_name);
+        eprintln!("[tree] 刷新库：重读 {count} 层");
     }
 
     // -- 搜索跳转 -----------------------------------------------------------
@@ -5032,7 +4999,7 @@ impl TreePanel {
         }
         let opened = self.expand_available_groups();
         if opened > 0 {
-            eprintln!("[tree] 未找到 {name}：已展开 {opened} 个分组，等重试");
+            eprintln!("[tree] 尚未找到目标：已展开 {opened} 个分组，等重试");
         }
         None
     }
@@ -6369,6 +6336,10 @@ mod tests {
         assert_eq!(
             labels(&connection(ConnectionState::Disconnected)),
             ["连接（使用已保存的凭据）", "编辑连接…", "删除连接"]
+        );
+        assert_eq!(
+            labels(&connection(ConnectionState::DisconnectUnconfirmed)),
+            ["断开连接", "编辑连接…", "删除连接"]
         );
         assert_eq!(
             labels(&connection(ConnectionState::Connecting)),

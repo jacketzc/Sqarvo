@@ -13,7 +13,6 @@ use std::time::Duration;
 
 use http::Uri;
 use hyper_util::rt::TokioIo;
-use tokio::net::UnixStream;
 use tonic::metadata::MetadataValue;
 use tonic::service::Interceptor;
 use tonic::service::interceptor::InterceptedService;
@@ -21,7 +20,7 @@ use tonic::transport::{Channel, Endpoint};
 use tonic::{Request, Status};
 use tower::service_fn;
 
-use crate::backend::endpoint::{EndpointInfo, TransportKind};
+use crate::backend::endpoint::{EndpointInfo, TransportKind, connect_unix};
 use crate::backend::error::BackendError;
 use crate::backend::metadata::{
     self, DdlView, MetadataError, NodePage, failure_from_status as metadata_failure_from_status,
@@ -127,7 +126,6 @@ impl TokenInterceptor {
     /// 由端点描述中的 token 构造拦截器。
     pub fn new(token: &str) -> Result<Self, BackendError> {
         let value = MetadataValue::try_from(token).map_err(|_| BackendError::EndpointInvalid {
-            path: std::path::PathBuf::new(),
             detail: "会话 token 不是合法的 HTTP/2 metadata 值".to_owned(),
         })?;
         Ok(Self { value })
@@ -180,68 +178,36 @@ pub struct BackendClient {
 impl BackendClient {
     /// 按端点描述建立 Channel（不发起 RPC）。
     pub async fn connect(endpoint: &EndpointInfo) -> Result<Self, BackendError> {
+        let failed = || BackendError::ConnectFailed {
+            transport: endpoint.transport.label(),
+        };
         let channel = match endpoint.transport {
             TransportKind::Unix => {
-                let socket_path =
-                    endpoint
-                        .socket_path
-                        .clone()
-                        .ok_or_else(|| BackendError::ConnectFailed {
-                            transport: TransportKind::Unix.label().to_owned(),
-                            detail: "端点描述缺少 socket_path".to_owned(),
-                        })?;
-                let socket = std::path::PathBuf::from(&socket_path);
-                Endpoint::from_shared("http://[::]:1".to_owned())
-                    .map_err(|error| BackendError::ConnectFailed {
-                        transport: TransportKind::Unix.label().to_owned(),
-                        detail: error.to_string(),
-                    })?
+                let socket = endpoint
+                    .socket_path
+                    .as_ref()
+                    .map(std::path::PathBuf::from)
+                    .ok_or_else(failed)?;
+                let pid = endpoint.pid;
+                Endpoint::from_static("http://[::]:1")
                     .connect_timeout(CONNECT_TIMEOUT)
                     .connect_with_connector(service_fn(move |_: Uri| {
                         let socket = socket.clone();
                         async move {
-                            Ok::<_, std::io::Error>(TokioIo::new(
-                                UnixStream::connect(socket).await?,
-                            ))
+                            Ok::<_, std::io::Error>(TokioIo::new(connect_unix(&socket, pid).await?))
                         }
                     }))
                     .await
-                    .map_err(|error| BackendError::ConnectFailed {
-                        transport: TransportKind::Unix.label().to_owned(),
-                        detail: format!("{socket_path}：{error}"),
-                    })?
+                    .map_err(|_| failed())?
             }
             TransportKind::Tcp => {
-                let host = endpoint
-                    .host
-                    .clone()
-                    .ok_or_else(|| BackendError::ConnectFailed {
-                        transport: TransportKind::Tcp.label().to_owned(),
-                        detail: "端点描述缺少 host".to_owned(),
-                    })?;
-                let port = endpoint.port.ok_or_else(|| BackendError::ConnectFailed {
-                    transport: TransportKind::Tcp.label().to_owned(),
-                    detail: "端点描述缺少 port".to_owned(),
-                })?;
-                // IPv6 字面量必须加方括号才能拼进 URI。
-                let authority = if host.contains(':') {
-                    format!("[{host}]:{port}")
-                } else {
-                    format!("{host}:{port}")
-                };
-                let uri = format!("http://{authority}");
-                Endpoint::from_shared(uri)
-                    .map_err(|error| BackendError::ConnectFailed {
-                        transport: TransportKind::Tcp.label().to_owned(),
-                        detail: error.to_string(),
-                    })?
+                let addr = endpoint.tcp_addr().map_err(|_| failed())?;
+                Endpoint::from_shared(format!("http://{addr}"))
+                    .map_err(|_| failed())?
                     .connect_timeout(CONNECT_TIMEOUT)
                     .connect()
                     .await
-                    .map_err(|error| BackendError::ConnectFailed {
-                        transport: TransportKind::Tcp.label().to_owned(),
-                        detail: format!("{authority}：{error}"),
-                    })?
+                    .map_err(|_| failed())?
             }
         };
 
@@ -996,9 +962,8 @@ impl fmt::Debug for BackendClient {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("BackendClient")
-            .field("transport", &self.transport)
             .field("token", &"<redacted>")
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 

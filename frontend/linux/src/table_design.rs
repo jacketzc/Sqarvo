@@ -419,6 +419,10 @@ impl TableDesignPage {
         self.is_ready() && !self.plan_blocked.get() && self.revision.get() == revision
     }
 
+    pub(crate) fn draft_revision(&self) -> u64 {
+        self.revision.get()
+    }
+
     pub(crate) fn set_plan_feedback(
         &self,
         message: Option<String>,

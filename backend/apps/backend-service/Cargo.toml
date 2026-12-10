@@ -27,5 +27,11 @@ tracing-subscriber.workspace = true
 [dev-dependencies]
 tempfile.workspace = true
 
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+http.workspace = true
+hyper-util.workspace = true
+tonic.workspace = true
+tower.workspace = true
+
 [lints]
 workspace = true

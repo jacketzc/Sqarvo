@@ -7,16 +7,16 @@
 //! - 协议主版本不兼容时**不启动**新后端：多一个进程无法修复版本错配，只会
 //!   掩盖问题、并可能与正在运行的后端争抢 socket。此时直接进入错误状态并提示
 //!   用户升级。
-//! - 端点文件里的 pid 已死（崩溃残留）视为陈旧端点，启动新后端覆盖它。
+//! - 用实际监听状态识别崩溃残留；并发启动由后端的跨进程锁裁决。
 
-use std::io::{BufRead, BufReader, Read as _};
+use std::io::{self, BufRead, BufReader, Read as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use crate::backend::endpoint::{self, EndpointInfo};
+use crate::backend::endpoint::{self, EndpointInfo, PeerPidMismatch};
 use crate::backend::error::BackendError;
 
 /// 覆盖后端可执行文件路径的环境变量。
@@ -36,6 +36,8 @@ const SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
 /// 伴生进程的 50 秒 MCP 看门狗，加上启动停止与回传确认的余量。
 const MCP_REAP_WAIT: Duration = Duration::from_secs(55);
 const MCP_REAPED: &[u8] = b"mcp reaped\n";
+/// backend-service reserves this status for IPC ownership contention.
+const IPC_BUSY_EXIT: i32 = 75;
 
 /// 握手的阶段，用于在「正在连接」界面展示进度。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -114,41 +116,45 @@ impl BackendSupervisor {
 
     /// 获取可用的端点描述：复用已运行的后端，或在必要时启动自己的后端。
     ///
-    /// 顺序与 `frontend/README.md` 一致：读端点文件 → 校验协议主版本 →
-    /// 校验 pid → （必要时）启动后端 → 轮询等待端点文件。
+    /// Read and verify the existing listener before launching a child. If a
+    /// concurrent launcher wins publication, reuse it without taking ownership.
     pub async fn acquire(
         &mut self,
         progress: &(dyn Fn(Stage) + Send + Sync),
     ) -> Result<EndpointInfo, BackendError> {
         progress(Stage::ReadingEndpoint);
         self.ensure_not_cancelled()?;
-        let existing = endpoint::read(&self.endpoint_path)?;
-
-        if let Some(info) = existing {
-            progress(Stage::CheckingEndpoint);
-            // 协议不兼容是致命错误：不启动第二个后端，直接让用户升级。
-            info.ensure_compatible()?;
-            if endpoint::pid_alive(info.pid) {
-                eprintln!(
-                    "[sqarvo-desktop] 复用已运行的后端：{}",
-                    info.redacted_summary()
-                );
-                return Ok(info);
-            }
+        if let Some(info) = self.reuse_existing(progress, ENDPOINT_TIMEOUT).await? {
             eprintln!(
-                "[sqarvo-desktop] 端点文件来自已退出的后端（pid {}），启动新后端",
-                info.pid
+                "[sqarvo-desktop] 复用已运行的后端：{}",
+                info.redacted_summary()
             );
+            return Ok(info);
+        }
+
+        if let Some(child) = self.child.as_mut() {
+            let pid = child.id();
+            if child
+                .try_wait()
+                .map_err(|error| BackendError::Runtime {
+                    detail: format!("无法查询后端进程 {pid} 状态：{error}"),
+                })?
+                .is_none()
+            {
+                progress(Stage::WaitingEndpoint);
+                return self.wait_for_endpoint().await;
+            }
+            self.child.take();
         }
 
         self.ensure_not_cancelled()?;
         // SQARVO_ENDPOINT_FILE 覆盖端点路径时，子进程必须写到同一目录，所以要同步
         // 它的 XDG_RUNTIME_DIR；不符合标准布局时直接报错，而不是白等 10 秒超时。
-        let endpoint_override = std::env::var_os(endpoint::ENDPOINT_FILE_ENV).is_some();
+        let endpoint_override =
+            std::env::var_os(endpoint::ENDPOINT_FILE_ENV).is_some_and(|value| !value.is_empty());
         let child_runtime_root = endpoint::child_runtime_root(&self.endpoint_path);
         if endpoint_override && child_runtime_root.is_none() {
             return Err(BackendError::EndpointInvalid {
-                path: self.endpoint_path.clone(),
                 detail: format!(
                     "{} 需要指向 <runtime_root>/sqarvo/{}，前端才能让新启动的后端把端点写到这里",
                     endpoint::ENDPOINT_FILE_ENV,
@@ -161,22 +167,16 @@ impl BackendSupervisor {
         let binary = locate_binary()?;
         let mut command = Command::new(&binary);
         command.args(backend_args(std::process::id()));
+        command.arg("--endpoint-file").arg(&self.endpoint_path);
         command.stdin(Stdio::null()).stdout(Stdio::piped());
         command.env("SQARVO_BACKEND_LAUNCHER_PIPE", "1");
         if endpoint_override && let Some(root) = child_runtime_root {
-            eprintln!(
-                "[sqarvo-desktop] 端点路径被覆盖，子进程使用 XDG_RUNTIME_DIR={}",
-                root.display()
-            );
             command.env("XDG_RUNTIME_DIR", root);
         }
         // 保留后端日志（stderr）以便诊断；后端自身保证不输出 token。
         let mut child = command
             .spawn()
-            .map_err(|error| BackendError::BackendSpawnFailed {
-                binary: binary.clone(),
-                detail: error.to_string(),
-            })?;
+            .map_err(|error| BackendError::BackendSpawnFailed { kind: error.kind() })?;
         let child_pid = child.id();
         self.mcp_reaped = Arc::new(AtomicBool::new(false));
         if let Some(stdout) = child.stdout.take() {
@@ -188,14 +188,11 @@ impl BackendSupervisor {
                 eprintln!("[sqarvo-desktop] 无法读取后端回收确认：{error}");
             }
         }
-        eprintln!(
-            "[sqarvo-desktop] 已启动后端进程 pid={child_pid}：{}",
-            binary.display()
-        );
+        eprintln!("[sqarvo-desktop] 已启动后端进程 pid={child_pid}");
         self.child = Some(child);
 
         progress(Stage::WaitingEndpoint);
-        match self.wait_for_endpoint(child_pid).await {
+        match self.wait_for_endpoint().await {
             Ok(info) => Ok(info),
             Err(error) => {
                 // 失败时不要留下无人管理的后端进程。
@@ -207,38 +204,91 @@ impl BackendSupervisor {
         }
     }
 
-    /// 轮询等待自己启动的后端写出端点描述。
-    async fn wait_for_endpoint(&mut self, child_pid: u32) -> Result<EndpointInfo, BackendError> {
+    async fn reuse_existing(
+        &self,
+        progress: &(dyn Fn(Stage) + Send + Sync),
+        timeout: Duration,
+    ) -> Result<Option<EndpointInfo>, BackendError> {
+        let mismatch_error = || BackendError::EndpointInvalid {
+            detail: PeerPidMismatch.to_string(),
+        };
+
+        // A new backend can bind while the old descriptor is still present.
+        // After a PID mismatch, only a verified reread can authorize reuse.
+        let reread = async {
+            let mut waiting_for_publication = false;
+            loop {
+                self.ensure_not_cancelled()?;
+                if let Some(info) = endpoint::read(&self.endpoint_path)? {
+                    if !waiting_for_publication {
+                        progress(Stage::CheckingEndpoint);
+                    }
+                    match info.is_listening().await {
+                        Ok(true) => {
+                            info.ensure_compatible()?;
+                            return Ok(Some(info));
+                        }
+                        Ok(false) if !waiting_for_publication => return Ok(None),
+                        Ok(false) => {}
+                        Err(error)
+                            if error.get_ref().is_some_and(|e| e.is::<PeerPidMismatch>()) =>
+                        {
+                            waiting_for_publication = true;
+                        }
+                        Err(error) => return Err(listening_error(&error)),
+                    }
+                } else if !waiting_for_publication {
+                    return Ok(None);
+                }
+                tokio::time::sleep(ENDPOINT_POLL_INTERVAL).await;
+            }
+        };
+        tokio::time::timeout(timeout, reread)
+            .await
+            .map_err(|_| mismatch_error())?
+    }
+
+    /// Our child must publish its own PID. After a contention exit, the winner
+    /// can publish later and remains owned by its original launcher.
+    async fn wait_for_endpoint(&mut self) -> Result<EndpointInfo, BackendError> {
         let deadline = Instant::now() + ENDPOINT_TIMEOUT;
         let mut last_error: Option<String> = None;
 
         loop {
             self.ensure_not_cancelled()?;
 
-            // 后端先退出就不必等满超时。
             if let Some(child) = self.child.as_mut() {
+                let pid = child.id();
                 match child.try_wait() {
                     Ok(Some(status)) => {
-                        self.child = None;
-                        return Err(BackendError::BackendExited {
-                            status: status.to_string(),
-                        });
+                        self.child.take();
+                        if status.code() != Some(IPC_BUSY_EXIT) {
+                            return Err(BackendError::BackendExited {
+                                status: status.to_string(),
+                            });
+                        }
+                        last_error = Some(status.to_string());
                     }
                     Ok(None) => {}
                     Err(error) => {
                         return Err(BackendError::Runtime {
-                            detail: format!("无法查询后端进程 {child_pid} 状态：{error}"),
+                            detail: format!("无法查询后端进程 {pid} 状态：{error}"),
                         });
                     }
                 }
             }
 
             match endpoint::read(&self.endpoint_path) {
-                // 必须匹配自己启动的 pid：避免读到上一轮遗留的文件。
-                Ok(Some(info)) if info.pid == child_pid => {
-                    info.ensure_compatible()?;
-                    eprintln!("[sqarvo-desktop] 后端已就绪：{}", info.redacted_summary());
-                    return Ok(info);
+                Ok(Some(info)) if self.child_pid().is_none_or(|pid| pid == info.pid) => {
+                    match info.is_listening().await {
+                        Ok(true) => {
+                            info.ensure_compatible()?;
+                            eprintln!("[sqarvo-desktop] 后端已就绪：{}", info.redacted_summary());
+                            return Ok(info);
+                        }
+                        Ok(false) => {}
+                        Err(error) => last_error = Some(listening_error(&error).short()),
+                    }
                 }
                 Ok(_) => {}
                 Err(error) => last_error = Some(error.short()),
@@ -246,7 +296,6 @@ impl BackendSupervisor {
 
             if Instant::now() >= deadline {
                 return Err(BackendError::EndpointTimeout {
-                    path: self.endpoint_path.clone(),
                     waited: ENDPOINT_TIMEOUT,
                     last_error,
                 });
@@ -353,6 +402,15 @@ impl Drop for BackendSupervisor {
     }
 }
 
+fn listening_error(error: &io::Error) -> BackendError {
+    let detail = if error.get_ref().is_some_and(|e| e.is::<PeerPidMismatch>()) {
+        PeerPidMismatch.to_string()
+    } else {
+        format!("无法核对端点监听状态：{}", error.kind())
+    };
+    BackendError::EndpointInvalid { detail }
+}
+
 fn read_mcp_reaped(stdout: ChildStdout, reaped: &AtomicBool) {
     let mut stdout = BufReader::new(stdout);
     let mut line = Vec::with_capacity(MCP_REAPED.len());
@@ -391,18 +449,17 @@ pub fn backend_args(parent_pid: u32) -> Vec<String> {
 /// 3. 仓库内相对路径 `backend/target/debug/sqarvo-backend`（相对可执行文件目录
 ///    与当前工作目录各尝试若干层上级）。
 ///
-/// 找不到时返回带完整搜索列表的错误，而不是 panic。
+/// 找不到时返回配置提示。
 pub fn locate_binary() -> Result<PathBuf, BackendError> {
     let mut searched = Vec::new();
 
     if let Some(raw) = std::env::var_os(BACKEND_BIN_ENV) {
         let candidate = PathBuf::from(&raw);
-        searched.push(candidate.clone());
         if candidate.is_file() {
             return Ok(canonical(candidate));
         }
         // 显式指定却不可用：直接报错，避免悄悄回退到别的二进制。
-        return Err(BackendError::BackendBinaryNotFound { searched });
+        return Err(BackendError::BackendBinaryNotFound);
     }
 
     let exe = std::env::current_exe().ok();
@@ -437,7 +494,7 @@ pub fn locate_binary() -> Result<PathBuf, BackendError> {
         }
     }
 
-    Err(BackendError::BackendBinaryNotFound { searched })
+    Err(BackendError::BackendBinaryNotFound)
 }
 
 /// 统一成绝对路径，便于日志与错误提示阅读。
@@ -464,8 +521,128 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn contention_reuses_winner_without_retaining_child_ownership() {
+        use std::fs;
+        use std::os::unix::fs::PermissionsExt;
+
+        let runtime = tempfile::tempdir().unwrap();
+        fs::set_permissions(runtime.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let path = runtime.path().join("endpoint.json");
+        let socket = runtime.path().join("backend.sock");
+        let winner = tokio::net::UnixListener::bind(&socket).unwrap();
+        fs::set_permissions(&socket, fs::Permissions::from_mode(0o600)).unwrap();
+
+        let mut supervisor = BackendSupervisor::new(path.clone(), Arc::new(AtomicBool::new(false)));
+        supervisor.child = Some(Command::new("sh").args(["-c", "exit 75"]).spawn().unwrap());
+        let publish = async {
+            tokio::time::sleep(ENDPOINT_POLL_INTERVAL).await;
+            fs::write(
+                &path,
+                serde_json::json!({
+                    "transport": "unix",
+                    "socket_path": socket,
+                    "token": "ab".repeat(32),
+                    "pid": std::process::id(),
+                    "protocol_version": "v1",
+                    "service_version": "0.1.0",
+                })
+                .to_string(),
+            )
+            .unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        };
+        let (_, info) = tokio::join!(publish, supervisor.wait_for_endpoint());
+        assert_eq!(info.unwrap().pid, std::process::id());
+        assert!(!supervisor.owns_backend());
+        supervisor.shutdown().await.unwrap();
+        assert!(path.is_file());
+        assert!(winner.local_addr().is_ok());
+    }
+
+    fn publish_endpoint(path: &Path, socket: &Path, pid: u32) {
+        use std::fs;
+        use std::os::unix::fs::PermissionsExt;
+
+        let pending = path.with_extension("pending");
+        fs::write(
+            &pending,
+            serde_json::json!({
+                "transport": "unix",
+                "socket_path": socket,
+                "pid": pid,
+                "token": "ab".repeat(32),
+                "protocol_version": "v1",
+                "service_version": "0.1.0",
+            })
+            .to_string(),
+        )
+        .unwrap();
+        fs::set_permissions(&pending, fs::Permissions::from_mode(0o600)).unwrap();
+        fs::rename(pending, path).unwrap();
+    }
+
+    #[tokio::test]
+    async fn stale_descriptor_is_reread_after_replacement_binds() {
+        use std::fs;
+        use std::os::unix::fs::PermissionsExt;
+
+        let runtime = tempfile::tempdir().unwrap();
+        fs::set_permissions(runtime.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let path = runtime.path().join("endpoint.json");
+        let socket = runtime.path().join("backend.sock");
+        publish_endpoint(&path, &socket, u32::MAX);
+        let winner = tokio::net::UnixListener::bind(&socket).unwrap();
+        fs::set_permissions(&socket, fs::Permissions::from_mode(0o600)).unwrap();
+        let supervisor = BackendSupervisor::new(path.clone(), Arc::new(AtomicBool::new(false)));
+
+        let publish = async {
+            // The probe has already dialed using the stale PID when this connects.
+            let (_stream, _) = tokio::time::timeout(Duration::from_secs(2), winner.accept())
+                .await
+                .unwrap()
+                .unwrap();
+            publish_endpoint(&path, &socket, std::process::id());
+        };
+        let (_, result) = tokio::join!(
+            publish,
+            supervisor.reuse_existing(&|_| {}, Duration::from_secs(2))
+        );
+        assert_eq!(result.unwrap().unwrap().pid, std::process::id());
+        assert!(!supervisor.owns_backend());
+    }
+
+    #[tokio::test]
+    async fn persistent_peer_mismatch_is_rejected_without_path_or_token() {
+        use std::fs;
+        use std::os::unix::fs::PermissionsExt;
+
+        let runtime = tempfile::tempdir().unwrap();
+        fs::set_permissions(runtime.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let path = runtime.path().join("private-endpoint-marker.json");
+        let socket = runtime.path().join("private-socket-marker.sock");
+        let _winner = tokio::net::UnixListener::bind(&socket).unwrap();
+        fs::set_permissions(&socket, fs::Permissions::from_mode(0o600)).unwrap();
+        publish_endpoint(&path, &socket, u32::MAX);
+        let supervisor = BackendSupervisor::new(path, Arc::new(AtomicBool::new(false)));
+        let result = supervisor
+            .reuse_existing(&|_| {}, 2 * ENDPOINT_POLL_INTERVAL)
+            .await;
+        let error = result.unwrap_err();
+        assert!(error.to_string().contains("Unix 端点与后端进程身份不符"));
+        let diagnostic = format!("{error} / {error:?} / {}", error.short());
+        for marker in [
+            "private-endpoint-marker",
+            "private-socket-marker",
+            &"ab".repeat(32),
+        ] {
+            assert!(!diagnostic.contains(marker));
+        }
+        assert!(!supervisor.owns_backend());
+    }
+
     #[test]
-    fn locate_binary_reports_searched_paths() {
+    fn locate_binary_redacts_searched_paths() {
         // 用不存在的 SQARVO_BACKEND_BIN 触发错误路径；环境变量只在测试内可见。
         let key = BACKEND_BIN_ENV;
         let previous = std::env::var_os(key);
@@ -474,7 +651,8 @@ mod tests {
         let error = locate_binary().unwrap_err();
         let message = error.to_string();
         assert!(message.contains("SQARVO_BACKEND_BIN"));
-        assert!(message.contains("/nonexistent/sqarvo-backend"));
+        assert!(!message.contains("/nonexistent/sqarvo-backend"));
+        assert!(!format!("{error:?}").contains("/nonexistent/sqarvo-backend"));
         match previous {
             Some(value) => unsafe { std::env::set_var(key, value) },
             None => unsafe { std::env::remove_var(key) },

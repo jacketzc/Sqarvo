@@ -41,8 +41,9 @@ def test_mariadb_switch_discards_pending_field_response(ui_instance, monkeypatch
     before = _rpc(inst)
     with _paused_backend(inst):
         pending(inst, page, sql)
+        offset = len(inst.log_text())
         select_item(page, "s20_east", "s20_west")
-        A.wait_until(lambda: "请求切库：s20_west" in inst.log_text(), 8,
+        A.wait_until(lambda: "[tabs] 标签 tab-q1 请求切库" in inst.log_text()[offset:], 8,
                      "旧元数据请求未返回时，实际查询页已开始切库")
     A.find_one(frame, role_in=("label",), name="MariaDB · s20_west", timeout=15)
     editor, _ = _suggest(inst, page, sql, sql.index(" FROM"), "west_amount")

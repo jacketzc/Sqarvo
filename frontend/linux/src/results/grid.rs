@@ -732,6 +732,8 @@ impl ResultsView {
         let edit = Rc::downgrade(&edit);
         let apply = Rc::downgrade(self);
         let close = Rc::downgrade(self);
+        let changed = close.clone();
+        self.note_input_change();
         let (popover, focus) = editor.build(
             self.root.width(),
             move |value| {
@@ -756,6 +758,11 @@ impl ResultsView {
             move |popover| {
                 if let Some(view) = close.upgrade() {
                     view.close_editor(popover, true);
+                }
+            },
+            move || {
+                if let Some(view) = changed.upgrade() {
+                    view.note_input_change();
                 }
             },
         );

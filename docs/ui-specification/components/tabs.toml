@@ -1202,23 +1202,24 @@ style.slot = "dialogs"
 style.metrics = ["badge_min_height"]
 impl_notes = [
   "结构草稿使用相同关闭守卫，提供放弃与取消响应。",
-  "在有未保存 SQL、结构草稿、脏行、待提交结果、活动事务或执行中的查询时出现；默认响应与关闭响应都是「取消」（关闭窗口的叉不会变成放弃）。",
+  "在有未保存 SQL、结构草稿、脏行、待提交结果、活动事务、执行中的查询或结果未确认时出现。默认响应与关闭响应都是「取消」。",
   "正文列出关闭的实际影响；未绑定 SQL 的放弃确认只说明将丢失草稿。",
   "被 `close-page` 信号拦下的那次关闭必须由 `close_page_finish(page, confirm)` 收尾：不回话页面会停在「正在关闭」，之后再点关闭毫无反应。",
-  "新增行正在等待写入回执时先阻止关页。写入结果无法确认时，关闭确认说明原因，提供放弃与取消。",
+  "表数据写入或事务操作、查询结果提交、结构应用正在等待回执时先阻止关页。结果无法确认时，关闭确认说明原因，提供放弃与取消。编辑连接复用同一关闭判断。",
+  "摘页后仍按原档案跟踪会话释放，直到收到回执或确认后端已释放该会话。",
   "按钮的破坏性 / 建议档：放弃（或回滚）是破坏性、保存是建议、取消是默认；数据页只有事务没有脏行时只给「回滚事务并关闭」+「取消」。",
 ]
 
 [[component.interaction]]
 trigger = "load"
 precondition = "关闭有需要保护的内容或活动会话操作的标签"
-result = "标题「关闭标签？」。查询页列出未保存 SQL、结果更改、事务和执行影响，提供取消与放弃。表数据页有未确认输入时明确列出并给取消与放弃。已确认草稿及事务使用原有确认分支。"
+result = "标题「关闭标签？」。查询页列出未保存 SQL、结果更改、事务、执行影响和未确认结果，提供取消与放弃。表数据页列出未确认输入、写入或事务结果，提供取消与放弃。已确认的表数据草稿与事务按原有分支提供保存、放弃或回滚。"
 source = "src/tabs.rs::TabSet::close_workspace_prompt"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "1ebecdad4ace"
-evidence = "隔离 test_unconfirmed_input_guards_and_two_table_tabs 真实 Ctrl+W 显示未确认输入，取消后输入保留并可再关闭。test_review_combined_close_keeps_sql_and_result_edits 复验原有 SQL 保护。 test_40_table_design.py 验证结构草稿取消保留，放弃才关闭。 Q1 隔离 test_48_dispatch_settlement.py 核对Ctrl+W 展示写入结果未确认，取消后保留新增草稿。 隔离 q1_mariadb_dispatch_probe.py 核对原生 COMMIT 应答丢失后 Ctrl+W 的确认不提供保存。"
+spec_hash = "78648de5c349"
+evidence = "隔离 test_unconfirmed_input_guards_and_two_table_tabs 验证 Ctrl+W 后取消保留输入。隔离 test_03_sql.py 核对普通关闭与编辑连接均说明 SQL 及待提交结果，已摘页的释放仍挡住编辑。隔离 GTK qa_query_target_tracks_the_original_tab_session 核对释放失败后仍阻止该档案重试，并保留其他标签与连接。test_40_table_design.py 验证结构草稿取消保留。隔离 test_48_dispatch_settlement.py 核对事务仍可保存，未确认的执行或写入显示原因。历史隔离 q1_mariadb_dispatch_probe.py 核对原生 COMMIT 应答丢失后不提供保存。"
 
 [[component]]
 id = "tabs.close_dialog.discard"

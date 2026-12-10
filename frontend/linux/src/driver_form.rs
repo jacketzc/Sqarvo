@@ -108,7 +108,7 @@ pub const SQLITE_MEMORY_PATH: &str = ":memory:";
 ///
 /// 全部按字符串保存：端口由本模块解析，空串保持「用户没填」的语义，
 /// 不在这里做任何默认值填充——默认值属于界面（新建时的初值）。
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct FormInput {
     /// 下拉里选中的驱动 ID。
     pub driver_id: String,

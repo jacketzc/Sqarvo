@@ -61,9 +61,10 @@ def test_inline_edit_stages_on_blur(ui_instance, destination):
     frame, page = _open(inst)
     sql_editor = ops.editor(page)
     ops.write_sql(page, "SELECT id, qty FROM items")
+    offset = len(inst.log_text())
     ops.execute_sql(page)
     grid = _grid(page)
-    A.wait_until(lambda: "结果可编辑：表 items" in inst.log_text(), 8, "查询可编辑")
+    ops.wait_query_editable(inst, offset, timeout=8)
     before = _writes(inst)
     with step("stage_inline_value_when_clicking_outside_the_grid"):
         A.mouse_click(row_cell(grid, "10"))
@@ -113,7 +114,7 @@ def test_loaded_draft_survives_another_batch(ui_instance, limit):
     ops.execute_sql(page)
     _wait_first_batch(inst, offset, more=True)
     grid = _grid(page)
-    A.wait_until(lambda: "结果可编辑：表 s23_users" in inst.log_text(), 8, "查询可编辑")
+    ops.wait_query_editable(inst, offset, timeout=8)
     writes = _writes(inst)
 
     with step("edit_before_any_fetch_and_preserve_cell_identity"):
@@ -145,9 +146,10 @@ def test_query_selection_clipboard_and_detail(ui_instance):
     """tabs.query.results.grid, data_page.paste_preview, data_page.detail, status_bar.row1.selected."""
     inst, frame, page = open_result(ui_instance, "s23_clipboard")
     ops.write_sql(page, "SELECT id, name, marker FROM s23_users WHERE id <= 5 ORDER BY id")
+    offset = len(inst.log_text())
     ops.execute_sql(page)
     grid = _grid(page)
-    A.wait_until(lambda: "结果可编辑：表 s23_users" in inst.log_text(), 8, "查询可编辑")
+    ops.wait_query_editable(inst, offset, timeout=8)
     before = _writes(inst)
     with step("rectangle_copy_then_focus_detail"):
         A.mouse_click(row_cell(grid, "name-1"))
@@ -193,7 +195,7 @@ def _staged_stream(ui_instance, label, env=None):
     offset = len(inst.log_text())
     ops.execute_sql(page)
     _wait_first_batch(inst, offset, more=True)
-    A.wait_until(lambda: "结果可编辑：表 s23_users" in inst.log_text(), 8, "查询可编辑")
+    ops.wait_query_editable(inst, offset, timeout=8)
     grid = _grid(page)
     edit_value(frame, "name-1", "s23-applied", editor_title="编辑 name", grid=grid)
     row_cell(grid, "s23-applied")
@@ -273,9 +275,10 @@ def test_draft_add_and_mark_delete_can_each_be_undone(ui_instance):
     """data_page.query_edit, data_page.grid.row_number, status_bar.row1.ops.undo."""
     inst, frame, page = open_result(ui_instance, "s23_insert_delete")
     ops.write_sql(page, "SELECT * FROM s23_users WHERE id <= 5 ORDER BY id")
+    offset = len(inst.log_text())
     ops.execute_sql(page)
     grid = _grid(page)
-    A.wait_until(lambda: "结果可编辑：表 s23_users" in inst.log_text(), 8, "查询可编辑")
+    ops.wait_query_editable(inst, offset, timeout=8)
     before = _writes(inst)
     undo = _button(frame, "撤销最近一次更改")
     with step("undo_insert_draft_without_writing"):
@@ -300,9 +303,10 @@ def test_byte_budget_keeps_complete_rows_editable(ui_instance):
     inst, frame, page = open_result(ui_instance, "s23_byte_limit",
                                    extra_env={"SQARVO_RESULT_BYTES_LIMIT": "80000"})
     ops.write_sql(page, "SELECT id, name, marker FROM s23_users ORDER BY id")
+    offset = len(inst.log_text())
     ops.execute_sql(page)
     grid = _grid(page)
-    A.wait_until(lambda: "结果可编辑：表 s23_users" in inst.log_text(), 8, "查询可编辑")
+    ops.wait_query_editable(inst, offset, timeout=8)
     A.wait_until(lambda: 0 < int(_snapshot(inst)["rows"]) < 500,
                  8, "字节预算只接纳首批前缀")
     writes = _writes(inst)
@@ -329,7 +333,7 @@ def test_cancel_full_editor_releases_grid_and_preserves_row_identity(ui_instance
     ops.execute_sql(page)
     _wait_first_batch(inst, offset, more=True)
     grid = _grid(page)
-    A.wait_until(lambda: "结果可编辑：表 items" in inst.log_text(), 8, "首批允许编辑")
+    ops.wait_query_editable(inst, offset, timeout=8)
     before = _writes(inst)
 
     def ordered_row(n):

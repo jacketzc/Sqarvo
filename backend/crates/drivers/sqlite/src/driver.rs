@@ -160,7 +160,7 @@ impl Driver for SqliteDriver {
 }
 
 /// 归一化后的 SQLite 连接参数。
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 struct SqliteConfig {
     path: String,
     read_only: bool,
@@ -206,10 +206,10 @@ impl SqliteConfig {
         for (key, value) in &params.properties {
             match key.as_str() {
                 "read_only" => read_only = parse_bool(value)?,
-                other => {
+                _ => {
                     return Err(Error::invalid_argument(
                         ErrorCode::CONFIG_INVALID,
-                        format!("Connection parameters not supported by SQLite: {other}"),
+                        "Unsupported SQLite connection parameter. Allowed: read_only",
                     ));
                 }
             }

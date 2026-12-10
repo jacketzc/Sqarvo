@@ -269,7 +269,7 @@ def test_search_lists_all_tabs_and_filters_locally(ui_instance):
     for _ in range(8):
         page = ops.open_sql_page(frame)
         A.wait_enabled(A.find_one(page, role_in=("button",), name="执行全文"), 15)
-    A.wait_until(lambda: inst.log_text().count("库上下文：main") >= 8, 15, "所有会话就绪")
+    A.wait_until(lambda: ops.catalog_updates(inst) >= 8, 15, "所有会话就绪")
     expect("showing" in A.states(tab(frame, "Objects")), "溢出时 Objects 可达")
     plus = A.find_one(frame, role_in=("button",), name_contains="新建查询标签")
     expect("showing" in A.states(plus), "溢出时加号可达")
@@ -363,7 +363,7 @@ def test_sort_and_close_with_eight_established_sessions(ui_instance):
     for _ in range(8):
         page = ops.open_sql_page(frame)
         A.wait_enabled(A.find_one(page, role_in=("button",), name="执行全文"), 15)
-    A.wait_until(lambda: inst.log_text().count("库上下文：main") >= 8, 15, "八条会话已就绪")
+    A.wait_until(lambda: ops.catalog_updates(inst) >= 8, 15, "八条会话已就绪")
     A.window_action(frame, "win.tab-2")
     expect_active(frame, "查询 1")
     before = tab_rpc_counts(inst)
@@ -436,7 +436,7 @@ def test_window_local_sort_and_cancellation(ui_instance):
         editors[A.nm(page)] = (ops.write_sql(page, f"SELECT {value};"), value)
     first, second, third = ops.query_tab_names(frame)
     q1, q2, q3 = ("tab-q1", "tab-q2", "tab-q3")
-    A.wait_until(lambda: inst.log_text().count("库上下文：main") >= 3, 15, "会话初始请求已完成")
+    A.wait_until(lambda: ops.catalog_updates(inst) >= 3, 15, "会话初始请求已完成")
     before = tab_rpc_counts(inst)
     expect(before[2] > 0, "准备阶段已有业务 RPC", before)
 
@@ -529,7 +529,7 @@ def test_sort_during_transaction_edits_and_running_query(ui_instance):
     query_title = A.nm(page)
     A.wait_enabled(A.find_one(page, role_in=("button",), name="执行全文"), 15)
     ops.write_sql(page, "SELECT 123;")
-    A.wait_until(lambda: "库上下文：main" in inst.log_text(), 15, "会话初始请求已完成")
+    A.wait_until(lambda: ops.catalog_updates(inst), 15, "会话初始请求已完成")
 
     with step("sort_while_sql_rpc_is_in_flight"):
         pid = json.loads(Path(inst.env["SQARVO_ENDPOINT_FILE"]).read_text())["pid"]
@@ -570,7 +570,7 @@ def test_close_receipt_during_sort_preserves_surviving_order(ui_instance):
         if index == 0:
             edited = ops.write_sql(page, "SELECT 1;")
     first, second, third = ops.query_tab_names(frame)
-    A.wait_until(lambda: inst.log_text().count("库上下文：main") >= 3, 15, "会话初始请求已完成")
+    A.wait_until(lambda: ops.catalog_updates(inst) >= 3, 15, "会话初始请求已完成")
     released = inst.log_text().count("请求释放")
 
     with step("close_another_instance_while_pointer_is_held"):

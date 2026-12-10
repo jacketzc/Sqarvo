@@ -85,8 +85,7 @@ def test_catalog_picker_preserves_leading_space_in_native_catalog(ui_instance, m
             A.press_keys("Down")
         A.press_keys("Return")
         A.wait_until(
-            lambda: f"已切到库 {padded}（服务端真值：{padded}）" in inst.log_text()
-            and picker.get_name() == padded,
+            lambda: picker.get_name() == padded and "sensitive" in A.states(picker),
             15, "picker and SetSessionContext response preserve the leading space",
         )
         assert inst.log_text().count("执行切库（SetSessionContext）") == before + 1

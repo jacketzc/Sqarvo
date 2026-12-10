@@ -1,5 +1,6 @@
 """SQL 编辑执行与结果校验（任务 §6.4、§6.5）。"""
 from contextlib import closing
+import json
 import re
 import sqlite3
 
@@ -59,13 +60,14 @@ def test_selection_rerun_after_commit(ui_instance):
             _select_sql(editor, len(before), len(before + SQL))
             button = _execute_selected_button(page)
             A.wait_enabled(button, 10)
+            edit_offset = len(app.log_text())
             A.click(button)
             ops.wait_query_done(page, min_rows=3)
             different = "SELECT 'different';"
             ops.write_sql(page, different)
             _select_sql(editor, 0, len(different))
         with step("apply_keeps_the_result_then_refresh_uses_last_executed_sql"):
-            A.wait_until(lambda: "结果可编辑：表 widgets" in app.log_text(), 12, "结果编辑已就绪")
+            ops.wait_query_editable(app, edit_offset)
             quantity = A.find_one(page, role_in=("table cell",), name="10")
             A.mouse_click(quantity)
             A.press_keys("F2")
@@ -93,17 +95,33 @@ def test_selection_rerun_after_commit(ui_instance):
         _close(frame)
 
 
+def edit_connection_action(frame):
+    from test_40_table_design import object_menu
+
+    def connection_label():
+        row = ops.find_row(frame, "uitest.db", timeout=10)
+        return A.find_one(row, role_in=("label",), name="uitest.db")
+
+    menu = object_menu(frame, connection_label, "ctx.edit-connection")
+    A.window_action(menu, "ctx.edit-connection")
+
+
 def test_review_combined_close_keeps_sql_and_result_edits(ui_instance):
-    """tabs.query.results.grid, tabs.strip.tab.close, tabs.close_dialog, shell.window."""
+    """tabs.query.results.grid, tabs.strip.tab.close, tabs.close_dialog, shell.window,
+    object_tree.ctx_menu.edit_connection, object_tree.ctx_menu.edit_connection.confirm.
+    """
+    from test_28_sql_workspace_layout import _paused_backend
+
     app = ui_instance("close_sql_result").start(autoconnect=True)
     frame = app.frame()
     ops.wait_connected(frame, "uitest.db")
     page = ops.open_sql_page(frame)
     editor = ops.write_sql(page, SQL)
     A.wait_enabled(A.find_one(page, role_in=("button",), name="执行全文"), 10)
+    edit_offset = len(app.log_text())
     ops.execute_sql(page)
     with step("edit_result_through_its_native_cell"):
-        A.wait_until(lambda: "结果可编辑：表 widgets" in app.log_text(), 12, "结果编辑已就绪")
+        ops.wait_query_editable(app, edit_offset)
         name = A.find_one(page, role_in=("table cell",), name="nut")
         label = A.find_one(name, role_in=("label",))
         A.mouse_click(label)
@@ -134,6 +152,183 @@ def test_review_combined_close_keeps_sql_and_result_edits(ui_instance):
         expect("sensitive" in A.states(apply) and ops.data_rows(page) == before,
                "取消保留待提交结果和提交能力")
     expect("请求释放" not in app.log_text(), "取消没有申请释放会话")
+
+    def edit_connection():
+        edit_connection_action(frame)
+        return A.wait_dialog(app.app, "编辑连接？")
+
+    with step("cancel_connection_edit_preserves_sql_results_and_sessions"):
+        dialog = edit_connection()
+        for reason in ("未保存 SQL", "结果中的待提交更改"):
+            A.find_one(dialog, role_in=("label",), name_contains=reason)
+        A.press_keys("Escape")
+        A.wait_gone(lambda: A.find_dialog(app.app, "编辑连接？"), 10, "编辑确认已取消")
+        expect(A.text_value(editor) == SQL, "取消保留 SQL")
+        expect("sensitive" in A.states(apply) and ops.data_rows(page) == before,
+               "取消保留可提交的结果草稿")
+        expect("请求释放" not in app.log_text(), "取消没有申请释放会话")
+
+    with step("edit_waits_for_real_session_release_before_opening_profile"):
+        with _paused_backend(app):
+            pending = ops.open_sql_page(frame)
+            ops.write_sql(pending, "SELECT 2")
+            run = A.find_one(pending, role_in=("button",), name="执行全文")
+            expect("sensitive" not in A.states(run), "第二个标签的连接尚未结算")
+            dialog = edit_connection()
+            A.find_one(dialog, role_in=("label",), name_contains=A.nm(pending))
+            A.click(A.find_one(dialog, role_in=("button",), name="关闭并编辑"))
+            A.wait_until(lambda: "请求释放" in app.log_text(), 8, "关闭已请求释放标签会话")
+            expect(not A.find_dialog(app.app, "编辑连接"), "释放尚未确认时没有打开档案编辑器")
+            expect("断开浏览会话：" not in app.log_text(), "标签会话尚未释放时不关闭浏览会话")
+        A.wait_dialog(app.app, "编辑连接", timeout=15)
+        log = app.log_text()
+        expect(log.count("的会话已释放") == 2
+               and log.rindex("的会话已释放") < log.index("的浏览会话已断开"),
+               "先确认两个标签的会话释放，再确认浏览会话断开")
+        expect(not A.find_dialog(app.app, "关闭标签？"), "已明确批准丢弃的标签没有再次确认")
+        expect(not ops.query_tab_names(frame), "已关闭目标连接的查询标签")
+        with closing(sqlite3.connect(f"{app.db.as_uri()}?mode=ro", uri=True)) as db:
+            expect(db.execute("SELECT qty FROM widgets WHERE id=1").fetchone() == (10,),
+                   "独立 SQLite 连接核对关闭没有写入草稿")
+
+
+def test_connection_edit_rechecks_same_prompt_after_earlier_release(ui_instance):
+    """object_tree.ctx_menu.edit_connection.confirm, tabs.close_dialog, tabs.query.editor."""
+    from test_28_sql_workspace_layout import _paused_backend
+
+    app = ui_instance("edit_same_prompt").start(autoconnect=True)
+    frame = app.wait_autoconnected()
+    first = ops.open_sql_page(frame)
+    A.wait_enabled(A.find_one(first, role_in=("button",), name="执行全文"), 10)
+    second = ops.open_sql_page(frame)
+    ops.write_sql(second, "SELECT 1")
+    A.wait_enabled(A.find_one(second, role_in=("button",), name="执行全文"), 10)
+    title = A.nm(second)
+
+    with step("edit_an_already_dirty_tab_while_the_previous_release_is_pending"):
+        with _paused_backend(app):
+            edit_connection_action(frame)
+            dialog = A.wait_dialog(app.app, "编辑连接？")
+            A.find_one(dialog, role_in=("label",), name_contains="未保存 SQL")
+            A.click(A.find_one(dialog, role_in=("button",), name="关闭并编辑"))
+            A.wait_until(lambda: "标签 tab-q1 已移除" in app.log_text(), 8,
+                         "首个标签已经摘页，释放回执仍在等待")
+            A.window_action(frame, "win.tab-2")
+            ops.write_sql(ops.active_query_page(frame, title), "SELECT 2")
+        A.wait_until(lambda: "标签 tab-q1 的会话已释放" in app.log_text(), 15,
+                     "首个标签收到真正的释放回执")
+        A.find_one(frame, role_in=("label",), name_contains="相关标签或关闭影响已变化", timeout=10)
+        expect(A.text_value(ops.editor(ops.active_query_page(frame, title))) == "SELECT 2",
+               "仍是一个未保存 SQL 草稿，新的内容被保留")
+        expect("断开浏览会话：" not in app.log_text(), "过期批量批准未断开浏览会话")
+
+
+def test_connection_edit_rechecks_rebind_started_after_approval(ui_instance):
+    """object_tree.ctx_menu.edit_connection.confirm, tabs.query.connection_picker, tabs.close_dialog."""
+    from test_28_sql_workspace_layout import _paused_backend
+
+    app = ui_instance("edit_then_rebind")
+    peer = app.db.with_name("peer.sqlite")
+    with closing(sqlite3.connect(peer)) as db, db:
+        db.execute("CREATE TABLE rebind_probe (value TEXT)")
+        db.execute("INSERT INTO rebind_probe VALUES ('peer-binding')")
+    saved = app.home / "config" / "sqarvo" / "Sqarvo" / "connections.json"
+    saved.parent.mkdir(parents=True)
+    saved.write_text(json.dumps({"version": 1, "connections": [{
+        "name": "Peer", "alias": "Peer", "driver": "sqlite", "file_path": str(peer),
+        "host": "", "port": 0, "database": "", "username": "", "read_only": True,
+        "tls_mode": "disabled", "credential_ref": "",
+    }]}), encoding="utf-8")
+    frame = app.start(autoconnect=True).wait_autoconnected()
+    first = ops.open_sql_page(frame)
+    A.wait_enabled(A.find_one(first, role_in=("button",), name="执行全文"), 10)
+    second = ops.open_sql_page(frame)
+    sql = "SELECT value FROM rebind_probe"
+    ops.write_sql(second, sql)
+    A.wait_enabled(A.find_one(second, role_in=("button",), name="执行全文"), 10)
+    title = A.nm(second)
+
+    with step("profile_change_while_an_earlier_tab_is_awaiting_release"):
+        with _paused_backend(app):
+            edit_connection_action(frame)
+            dialog = A.wait_dialog(app.app, "编辑连接？")
+            A.find_one(dialog, role_in=("label",), name_contains="未保存 SQL")
+            A.click(A.find_one(dialog, role_in=("button",), name="关闭并编辑"))
+            A.wait_until(lambda: "标签 tab-q1 已移除" in app.log_text(), 8,
+                         "首个标签已摘页")
+            A.window_action(frame, "win.tab-2")
+            page = ops.active_query_page(frame, title)
+            picker = A.find_one(page, role_in=("combo box",))
+            A.click(A.find_one(picker, role_in=("toggle button",)))
+            A.find_one(picker, role_in=("label",), name="Peer", timeout=5)
+            options = [row for row in A.query(picker, role_in=("list item",))
+                       if "showing" in A.states(row)]
+            peer_index = next(index for index, row in enumerate(options)
+                              if A.query(row, role_in=("label",), name="Peer"))
+            A.press_keys("Home")
+            for _ in range(peer_index):
+                A.press_keys("Down")
+            rebind_offset = len(app.log_text())
+            A.press_keys("Return")
+            A.wait_until(lambda: "[tabs] 标签 tab-q2 重绑连接"
+                         in app.log_text()[rebind_offset:].splitlines(), 5,
+                         "第二个标签已经提交重绑，旧回执尚未到达")
+        A.find_one(frame, role_in=("label",), name_contains="相关标签或关闭影响已变化", timeout=10)
+        page = ops.active_query_page(frame, title)
+        expect(A.text_value(ops.editor(page)) == sql, "旧批准失效后保留原 SQL")
+        ops.execute_sql(page)
+        A.find_one(page, role_in=("table cell",), name="peer-binding", timeout=10)
+        expect("断开浏览会话：" not in app.log_text(), "保留源档案的浏览会话")
+
+
+def test_connection_edit_waits_for_detached_tab_release(ui_instance):
+    """object_tree.ctx_menu.edit_connection, object_tree.ctx_menu.edit_connection.confirm, tabs.close_dialog."""
+    from test_28_sql_workspace_layout import _paused_backend
+
+    app = ui_instance("edit_pending_tab_close").start(autoconnect=True)
+    frame = app.wait_autoconnected()
+    page = ops.open_sql_page(frame)
+    A.wait_enabled(A.find_one(page, role_in=("button",), name="执行全文"), 10)
+
+    with step("ordinary_close_does_not_hide_an_outstanding_tab_release"):
+        with _paused_backend(app):
+            A.window_action(frame, "win.close-tab")
+            A.wait_until(lambda: "标签 tab-q1 已移除" in app.log_text(), 8, "标签已摘页")
+            edit_connection_action(frame)
+            notice = A.wait_dialog(app.app, "请等待正在进行的连接或标签操作结束，再编辑连接。")
+            A.click(A.find_one(notice, role_in=("button",), name="知道了"))
+        A.wait_until(lambda: "标签 tab-q1 的会话已释放" in app.log_text(), 15, "已收到标签释放回执")
+
+
+def test_connection_edit_retries_unknown_browse_release(ui_instance, monkeypatch):
+    """object_tree.tree.row.conn, object_tree.ctx_menu.edit_connection, object_tree.ctx_menu.edit_connection.confirm."""
+    from test_28_sql_workspace_layout import _paused_backend
+
+    monkeypatch.setenv("SQARVO_QA_DROP_SUCCESS_REPLY", "BrowseDisconnect")
+    app = ui_instance("edit_unknown_browse_close").start(autoconnect=True)
+    frame = app.wait_autoconnected()
+
+    with step("retry_waits_for_the_original_browse_session_receipt"):
+        edit_connection_action(frame)
+        dialog = A.wait_dialog(app.app, "编辑连接？")
+        A.click(A.find_one(dialog, role_in=("button",), name="关闭并编辑"))
+        notice = A.wait_dialog(app.app, "浏览会话断开尚未确认，无法继续编辑连接。", timeout=15)
+        expect("[qa.reply] suppressed successful BrowseDisconnect" in app.log_text(),
+               "真实断开成功回执已在工作区处理前抑制")
+        A.click(A.find_one(notice, role_in=("button",), name="知道了"))
+        ops.find_row(frame, "uitest.db", "断开未确认", timeout=5)
+        with _paused_backend(app):
+            edit_connection_action(frame)
+            dialog = A.wait_dialog(app.app, "编辑连接？")
+            A.find_one(dialog, role_in=("label",), name_contains="重试原浏览会话")
+            A.click(A.find_one(dialog, role_in=("button",), name="关闭并编辑"))
+            A.wait_until(lambda: app.log_text().count("断开浏览会话：") == 2,
+                         5, "重试已发出断开请求")
+            expect(not A.find_dialog(app.app, "编辑连接"), "重试也等待成功回执")
+        A.wait_dialog(app.app, "编辑连接", timeout=15)
+        requests = re.findall(r"断开浏览会话：[^\n]*（连接 ([^，]+)，请求", app.log_text())
+        expect(len(requests) == 2 and requests[0] == requests[1],
+               "两次请求都针对同一浏览会话", requests)
 
 
 def test_execute_sql(app_connected):

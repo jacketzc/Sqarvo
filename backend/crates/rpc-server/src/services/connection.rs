@@ -49,6 +49,25 @@ impl ConnectionServiceImpl {
     }
 }
 
+/// Close the physical session before reaping its query and row-change registrations.
+/// Retirement already knows the session ID, including when another caller closed it.
+pub(super) async fn disconnect_session(
+    sessions: &SessionManager,
+    queries: &QueryRegistry,
+    batches: &RowChangeBatches,
+    connection_id: &ConnectionId,
+    known_session: Option<SessionId>,
+) -> sqarvo_common::Result<()> {
+    let session_id = match sessions.disconnect(connection_id).await {
+        Ok(summary) => summary.session_id,
+        Err(error) if error.code() == ErrorCode::SESSION_NOT_FOUND => known_session.ok_or(error)?,
+        Err(error) => return Err(error),
+    };
+    queries.remove_session(&session_id);
+    batches.remove_session(&session_id);
+    Ok(())
+}
+
 #[tonic::async_trait]
 impl ConnectionService for ConnectionServiceImpl {
     async fn test_connection(
@@ -150,16 +169,15 @@ impl ConnectionService for ConnectionServiceImpl {
             .connection_id
             .parse()
             .map_err(|_| Status::invalid_argument("Invalid connection ID format"))?;
-        let summary = self
-            .sessions
-            .disconnect(&connection_id)
-            .await
-            .map_err(to_status)?;
-        // 断连即回收该会话的全部查询登记，避免悬挂项。
-        self.queries.remove_session(&summary.session_id);
-        // 在途行变更批次同理（#70）：请求取消让驱动在下一个行边界停下，
-        // 并移除登记，`CancelRowChanges` 随后按幂等返回成功。
-        self.batches.remove_session(&summary.session_id);
+        disconnect_session(
+            &self.sessions,
+            &self.queries,
+            &self.batches,
+            &connection_id,
+            None,
+        )
+        .await
+        .map_err(to_status)?;
         Ok(Response::new(Empty {}))
     }
 

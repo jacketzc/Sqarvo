@@ -326,7 +326,7 @@ impl DdlView {
 }
 
 /// 元数据错误的分类（**不合并成一句「操作失败」**）。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum MetadataError {
     /// 对象不存在（`metadata.object_not_found`）。
     NotFound {
@@ -380,6 +380,14 @@ pub enum MetadataError {
         /// 后端文案。
         message: String,
     },
+}
+
+impl std::fmt::Debug for MetadataError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MetadataError")
+            .field("code", &self.code())
+            .finish_non_exhaustive()
+    }
 }
 
 impl MetadataError {
@@ -730,10 +738,7 @@ pub enum MetadataEvent {
         result: Result<Vec<crate::proto::services::v1::PrimaryKeyColumn>, MetadataError>,
     },
     /// 线程自身故障（无法建 tokio 运行时）：之后不会再有任何结果。
-    Broken {
-        /// 可展示的原因。
-        message: String,
-    },
+    Broken(std::io::ErrorKind),
 }
 
 /// 元数据后台线程句柄。
@@ -759,9 +764,7 @@ impl MetadataWorker {
                 {
                     Ok(runtime) => runtime,
                     Err(error) => {
-                        let _ = events_tx.send_blocking(MetadataEvent::Broken {
-                            message: format!("无法创建元数据运行时：{error}"),
-                        });
+                        let _ = events_tx.send_blocking(MetadataEvent::Broken(error.kind()));
                         return;
                     }
                 };
@@ -1160,8 +1163,8 @@ impl MetadataHub {
                     None => eprintln!("[tree] 收到未知请求 {id} 的主键响应（丢弃）"),
                 }
             }
-            MetadataEvent::Broken { message } => {
-                eprintln!("[tree] 元数据通道不可用：{message}");
+            MetadataEvent::Broken(kind) => {
+                eprintln!("[tree] 元数据通道不可用：{kind}");
             }
         }
     }

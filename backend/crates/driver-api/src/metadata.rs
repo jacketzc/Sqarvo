@@ -4,12 +4,10 @@
 //! 模糊的字段。这里保留各自的层级，由驱动决定哪些字段有值。
 
 use std::fmt;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use async_trait::async_trait;
 
-use sqarvo_common::{Error, ErrorCode, QueryId, Result, SessionId};
+use sqarvo_common::{Error, ErrorCode, Result, SessionId};
 
 use crate::table_data::PrimaryKey;
 use crate::value::ColumnMeta;
@@ -882,36 +880,4 @@ impl SchemaObjectPage {
 }
 
 /// Identity and cancellation state of a read-only metadata operation.
-#[derive(Debug, Clone)]
-pub struct MetadataRead {
-    id: QueryId,
-    cancelled: Arc<AtomicBool>,
-}
-
-impl MetadataRead {
-    /// Track work under an already registered query ID.
-    #[must_use]
-    pub fn new(id: QueryId) -> Self {
-        Self {
-            id,
-            cancelled: Arc::new(AtomicBool::new(false)),
-        }
-    }
-
-    /// Query identity used by the driver cancellation channel.
-    #[must_use]
-    pub const fn id(&self) -> QueryId {
-        self.id
-    }
-
-    /// Prevent a queued driver command from starting.
-    pub fn cancel(&self) {
-        self.cancelled.store(true, Ordering::SeqCst);
-    }
-
-    /// Whether this operation has been cancelled.
-    #[must_use]
-    pub fn is_cancelled(&self) -> bool {
-        self.cancelled.load(Ordering::SeqCst)
-    }
-}
+pub type MetadataRead = crate::driver::QueryCancellation;

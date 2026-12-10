@@ -429,10 +429,9 @@ impl DdlPanel {
             l10n::t("data_page.ddl_loading_desc"),
         );
         eprintln!(
-            "[ddl] t=+{}ms 请求 DDL：{}{}",
+            "[ddl] t=+{}ms 请求 DDL：{}",
             crate::qa::elapsed_ms(),
-            kind_label(node.kind),
-            node.path_label()
+            kind_label(node.kind)
         );
         let Some(hub) = self.hub(&node) else {
             self.set_state(
@@ -488,10 +487,9 @@ impl DdlPanel {
             || (self.actions.is_some() && self.hub(node).is_none())
         {
             eprintln!(
-                "[ddl] 丢弃过期响应（Token={:?}）：{}{}",
+                "[ddl] 丢弃过期响应（Token={:?}）：{}",
                 token.0,
-                kind_label(node.kind),
-                node.path_label()
+                kind_label(node.kind)
             );
             return;
         }
@@ -503,7 +501,6 @@ impl DdlPanel {
             );
             return;
         }
-        let object = node.path_label();
         match result {
             Ok(view) => {
                 if view.ddl.trim().is_empty() {
@@ -547,11 +544,10 @@ impl DdlPanel {
                 self.state.set(DdlState::Ready);
                 self.update_actions(DdlState::Ready);
                 eprintln!(
-                    "[ddl] t=+{}ms DDL {object}：{} 行，exact={}，source_detail={}",
+                    "[ddl] t=+{}ms DDL 已读取：{} 行，exact={}",
                     crate::qa::elapsed_ms(),
                     view.ddl.lines().count(),
-                    view.exact,
-                    view.source_detail
+                    view.exact
                 );
             }
             Err(error) => {
@@ -571,11 +567,7 @@ impl DdlPanel {
                     title,
                     &format!("{}（{}）。{}", error.message(), error.code(), error.hint()),
                 );
-                eprintln!(
-                    "[ddl] {object} 读取失败：[{}] {}",
-                    error.code(),
-                    error.message()
-                );
+                eprintln!("[ddl] 读取失败：[{}]", error.code());
             }
         }
     }

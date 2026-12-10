@@ -368,11 +368,12 @@ def test_sql_workspace_focus_keeps_live_result_and_drafts(ui_instance):
         expect(_visible(page, RESULTS) is None and _rpc(inst) == before,
                "无结果时循环跳过专注结果，布局操作没有 RPC")
         ops.write_sql(page, SQL)
+        offset = len(inst.log_text())
         ops.execute_sql(page)
         rows = ops.wait_query_done(page, min_rows=3)
         expect(rows == [["1", "1", "bolt", "10"], ["2", "2", "nut", "20"], ["3", "3", "gear", "5"]],
                "SQLite 返回 fixture 的三条明细", rows)
-        A.wait_until(lambda: "结果可编辑：表 widgets" in inst.log_text(), 12, "编辑资格已确认")
+        ops.wait_query_editable(inst, offset)
     with step("physical_draft_and_selection_survive_both_focus_modes"):
         quantity = A.find_one(page, role_in=("table cell",), name="10")
         A.mouse_click(A.find_one(quantity, role_in=("label",)), count=2)
@@ -485,7 +486,7 @@ def test_sql_workspace_start_and_cancel(ui_instance):
     frame, page = _open(inst)
     ops.write_sql(page, LONG_SQL)
     A.wait_enabled(_control(page, "执行全文", "button"), 15, "绑定 SQLite")
-    A.wait_until(lambda: "库上下文：main" in inst.log_text(), 15, "连接初始化完成")
+    A.wait_until(lambda: ops.catalog_updates(inst), 15, "连接初始化完成")
     with step("execute_enters_split_before_real_first_response"):
         offset = len(inst.log_text())
         with _paused_backend(inst):
@@ -560,7 +561,7 @@ def test_sql_workspace_execute_respects_explicit_editor_focus(ui_instance):
     _, page = _open(inst)
     editor = ops.write_sql(page, "SELECT 's18-focused-before-response';")
     A.wait_enabled(_control(page, "执行全文", "button"), 15, "绑定 SQLite")
-    A.wait_until(lambda: "库上下文：main" in inst.log_text(), 15, "连接初始化完成")
+    A.wait_until(lambda: ops.catalog_updates(inst), 15, "连接初始化完成")
     _change_mode(inst, page, FOCUS_EDITOR, "editor", available=0)
     with step("execution_enables_restore_with_editor_still_hidden"):
         offset = len(inst.log_text())
@@ -600,7 +601,7 @@ def test_sql_workspace_cancel_before_query_id_protects_result_close(ui_instance)
     _, page = _open(inst)
     editor = ops.write_sql(page, LONG_SQL)
     A.wait_enabled(_control(page, "执行全文", "button"), 15, "绑定 SQLite")
-    A.wait_until(lambda: "库上下文：main" in inst.log_text(), 15, "连接初始化完成")
+    A.wait_until(lambda: ops.catalog_updates(inst), 15, "连接初始化完成")
     with step("asynchronous_cancel_before_query_id"):
         offset = len(inst.log_text())
         with _paused_backend(inst):
@@ -670,13 +671,16 @@ def test_sql_workspace_rebind_settles_the_previous_cancel_guard(ui_instance):
         activation = options.get_parent()
         while activation is not None and "default.activate" not in A.action_names(activation):
             activation = activation.get_parent()
+        rebind_offset = len(inst.log_text())
         if activation is not None:
             A.click(activation, A.action_names(activation).index("default.activate"))
         else:
             A.press_keys("Return")
-        A.wait_until(lambda: re.search(r"重绑连接：.+ → Peer", inst.log_text()[offset:]),
+        A.wait_until(lambda: "[tabs] 标签 tab-q1 重绑连接" in inst.log_text()[rebind_offset:],
                      8, "已执行真实重绑入口")
-        A.wait_until(lambda: "重绑成功：Peer" in inst.log_text()[offset:], 15, "新 SQLite 会话已建立")
+        A.wait_until(lambda: "[tabs] 标签 tab-q1 重绑成功（会话" in inst.log_text()[rebind_offset:],
+                     15, "新 SQLite 会话已建立")
+        A.find_one(page, role_in=("combo box",), name="Peer", timeout=8)
         A.wait_enabled(close, 8, "旧会话真实释放后可关闭保留结果")
         A.find_one(page, role_in=("table cell",), name="s18-1", timeout=8)
         expect(A.text_value(editor) == LONG_SQL, "重绑和释放回执保留旧 SQL 和最近结果")

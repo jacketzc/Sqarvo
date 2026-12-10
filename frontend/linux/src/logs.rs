@@ -10,9 +10,10 @@
 //! 失败时**不阻断启动**：拿不到状态目录、pipe/dup2 失败都只记一行 stderr（那行本身
 //! 就说明了「日志文件不可用」），软件照常运行。
 
-use std::fs::OpenOptions;
+use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
 use std::os::fd::{FromRawFd, RawFd};
+use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::PathBuf;
 
 use adw::prelude::*;
@@ -36,7 +37,7 @@ pub fn install() -> Option<PathBuf> {
     if let Some(dir) = path.parent()
         && let Err(error) = std::fs::create_dir_all(dir)
     {
-        eprintln!("[logs] 无法创建日志目录 {}：{error}", dir.display());
+        eprintln!("[logs] 无法创建日志目录：{}", error.kind());
         return None;
     }
 
@@ -73,12 +74,15 @@ pub fn install() -> Option<PathBuf> {
 fn mirror(read_fd: RawFd, saved_stderr: RawFd, path: PathBuf) {
     // SAFETY: `read_fd` 由 `install` 创建并在此处独占；`File` 接管后不再有别的
     // 地方关闭它。
-    let mut pipe = unsafe { std::fs::File::from_raw_fd(read_fd) };
+    let mut pipe = unsafe { File::from_raw_fd(read_fd) };
+    // SAFETY: saved_stderr 是 install 独占的 dup 副本，由 File 在退出时关闭。
+    let mut original_stderr = unsafe { File::from_raw_fd(saved_stderr) };
     let mut file = OpenOptions::new()
         .create(true)
         .append(true)
+        .mode(0o600)
         .open(&path)
-        .map_err(|error| eprintln!("[logs] 打开 {} 失败：{error}", path.display()))
+        .map_err(|error| writeln!(original_stderr, "[logs] 打开日志文件失败：{}", error.kind()))
         .ok();
     let mut buffer = [0u8; 8192];
     loop {
@@ -89,11 +93,7 @@ fn mirror(read_fd: RawFd, saved_stderr: RawFd, path: PathBuf) {
                     let _ = file.write_all(&buffer[..count]);
                     let _ = file.flush();
                 }
-                // SAFETY: `saved_stderr` 是 `dup` 出来的有效 fd，`buffer[..count]` 是
-                // 本线程的局部内存，`write` 只读它。
-                unsafe {
-                    libc::write(saved_stderr, buffer.as_ptr().cast::<libc::c_void>(), count);
-                }
+                let _ = original_stderr.write_all(&buffer[..count]);
             }
             Err(_) => break,
         }
@@ -162,7 +162,7 @@ pub fn present_window(parent: Option<&gtk::Window>) {
         copy.connect_clicked(move |button| {
             if let Some(display) = gtk::gdk::Display::default() {
                 display.clipboard().set_text(&path_text);
-                eprintln!("[logs] 已复制日志路径：{path_text}");
+                eprintln!("[logs] 已复制日志路径");
             }
             button.set_tooltip_text(Some(crate::l10n::t("dialogs.logs_copied_tooltip")));
         });
@@ -196,4 +196,38 @@ pub fn present_window(parent: Option<&gtk::Window>) {
     let mark = buffer.create_mark(None, &end, false);
     view.scroll_mark_onscreen(&mark);
     mark.set_visible(true);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::fd::IntoRawFd as _;
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::os::unix::net::UnixStream;
+
+    #[test]
+    fn mirror_reports_open_failure_without_echoing_private_path() {
+        const MARKER: &str = "q2-private-log-path";
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join(MARKER).join("desktop.log");
+        let (pipe, mut writer) = UnixStream::pair().unwrap();
+        let (saved_stderr, mut stderr) = UnixStream::pair().unwrap();
+        writer.write_all(b"[query] code=sqlite.busy\n").unwrap();
+        drop(writer);
+
+        mirror(pipe.into_raw_fd(), saved_stderr.into_raw_fd(), path.clone());
+        let mut output = String::new();
+        stderr.read_to_string(&mut output).unwrap();
+        assert!(output.contains("打开日志文件失败"));
+        assert!(output.contains("sqlite.busy"));
+        assert!(!output.contains(MARKER));
+
+        let (pipe, writer) = UnixStream::pair().unwrap();
+        let (saved_stderr, _stderr) = UnixStream::pair().unwrap();
+        drop(writer);
+        std::fs::create_dir(path.parent().unwrap()).unwrap();
+        mirror(pipe.into_raw_fd(), saved_stderr.into_raw_fd(), path.clone());
+        let mode = std::fs::metadata(path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o177, 0, "only the owner may access the log file");
+    }
 }

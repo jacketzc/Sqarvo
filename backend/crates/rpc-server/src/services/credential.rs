@@ -83,7 +83,7 @@ impl CredentialService for CredentialServiceImpl {
             })?
             .map_err(to_status)?;
 
-        tracing::debug!(reference = %reference, "The database credential was saved to the system credential store");
+        tracing::debug!("The database credential was saved to the system credential store");
         Ok(Response::new(StoreCredentialResponse {
             credential_ref: reference,
         }))

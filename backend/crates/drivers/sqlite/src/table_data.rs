@@ -746,7 +746,7 @@ fn count_total(
             Err(error) => {
                 // 线程起不来是环境故障（线程/内存耗尽）：这次计数没有截止手段，
                 // 记 warning 后如实继续，不假装「超时已生效」。
-                tracing::warn!(%error, "Failed to start the SQLite count timeout watchdog. This count will run without a timeout");
+                tracing::warn!(kind = ?error.kind(), "Failed to start the SQLite count timeout watchdog. This count will run without a timeout");
                 None
             }
         }
@@ -778,7 +778,7 @@ fn count_total(
                     "SQLite exact row count timed out. Returning the page without a count"
                 );
             } else {
-                tracing::warn!(%error, "SQLite exact row count failed. The count is UNKNOWN");
+                tracing::warn!(sqlite_code = ?error.sqlite_error_code(), "SQLite exact row count failed. The count is UNKNOWN");
             }
             (None, TotalKind::Unknown, skipped)
         }
@@ -1031,10 +1031,10 @@ fn verify_target(connection: &Connection, guard: Option<&QueryWriteGuard>) -> Re
 /// 让「取消后事务仍可用」的说法失去依据，因此这里显式记录。
 fn rollback_savepoint(connection: &Connection) {
     if let Err(error) = connection.execute_batch("ROLLBACK TO sqarvo_row_changes") {
-        tracing::warn!(%error, "Failed to roll back to the SQLite row change savepoint");
+        tracing::warn!(sqlite_code = ?error.sqlite_error_code(), "Failed to roll back to the SQLite row change savepoint");
     }
     if let Err(error) = connection.execute_batch("RELEASE sqarvo_row_changes") {
-        tracing::warn!(%error, "Failed to release the SQLite row change savepoint");
+        tracing::warn!(sqlite_code = ?error.sqlite_error_code(), "Failed to release the SQLite row change savepoint");
     }
 }
 
@@ -2032,10 +2032,10 @@ fn insert(
 /// 回滚到插入批次的 savepoint 并释放它；失败只记日志，不掩盖原始错误。
 fn rollback_insert_savepoint(connection: &Connection) {
     if let Err(error) = connection.execute_batch("ROLLBACK TO sqarvo_row_insert") {
-        tracing::warn!(%error, "Failed to roll back to the SQLite insert savepoint");
+        tracing::warn!(sqlite_code = ?error.sqlite_error_code(), "Failed to roll back to the SQLite insert savepoint");
     }
     if let Err(error) = connection.execute_batch("RELEASE sqarvo_row_insert") {
-        tracing::warn!(%error, "Failed to release SQLite insert savepoint");
+        tracing::warn!(sqlite_code = ?error.sqlite_error_code(), "Failed to release SQLite insert savepoint");
     }
 }
 

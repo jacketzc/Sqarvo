@@ -8,6 +8,7 @@ license.workspace = true
 
 [dependencies]
 sqarvo-common.workspace = true
+tokio-util.workspace = true
 
 [lints]
 workspace = true

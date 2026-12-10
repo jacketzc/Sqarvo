@@ -15,9 +15,12 @@
 
 - 路径：`$XDG_RUNTIME_DIR/sqarvo/backend.sock`（无 `XDG_RUNTIME_DIR` 时退化为数据目录 `run/`）；
 - 父目录权限 `0700`，socket 文件权限 `0600`；
-- 路径长度限制约 104 字节，启动前校验，超长直接报错而不是截断；
-- 启动时若存在残留 socket 文件则删除；若被普通文件占用则拒绝启动，绝不删除未知文件；
-- 正常退出时删除 socket 与端点文件。
+- 发布的 socket 路径使用 UTF-8，以便写入 JSON。启动前校验约 104 字节的路径长度限制。
+- socket 和端点描述文件各有独立的进程锁。确认同用户 socket 已无监听时才回收。路径被
+  活跃监听器、普通文件或符号链接占用时拒绝接管。
+- 正常退出时，持锁进程核对文件身份后清理自己的 socket 和端点描述文件。
+- Linux 前端检查描述文件和 socket 所在目录、文件类型、所有者及权限，并在 Unix 连接
+  上核对内核提供的对端 UID 与描述文件中的 PID。认证 metadata 只发给通过检查的对端。
 
 ### Windows（回环 TCP + 显式 DACL）
 
@@ -25,31 +28,26 @@
 - 端点信息写入用户运行时目录下的 JSON 文件（`ProjectDirs` 解析，通常位于
   `%LOCALAPPDATA%`，与 Linux 的运行时目录同位）；
 - 会话 token 必填；
-- 访问控制：`local-store/src/win_acl.rs` 用 `SetNamedSecurityInfoW` 写入**显式
-  DACL**——DACL 受保护（`PROTECTED_DACL_SECURITY_INFORMATION`，断开从父目录继承
-  的 `Users` / `Authenticated Users` 等 ACE），唯一一条 ACE 是「当前用户 SID
-  完全控制」。端点文件与 config/data/runtime 三个目录都收紧；目录的 ACE 带
-  `OI/CI`，因此目录内新建的端点文件继承「仅当前用户」，而不是继承到空 DACL；
+- IPC 文件创建时即附带当前用户所有者 SID 和受保护 DACL，唯一一条 ACE 授予当前用户
+  完全控制。目录仍用 `SetNamedSecurityInfoW` 设置受保护 DACL，目录 ACE 带 `OI/CI`。
+- 复用现有锁文件、读取端点以及清理端点或暂存文件前，通过打开的文件句柄核对所有者
+  SID、受保护 DACL、唯一链接及常规文件类型。清理通过同一已验证句柄执行。
 - 收紧失败返回可分类错误（`PermissionDenied` / `NotFound` / `Internal`）并让后端
   拒绝启动。端点文件里是 token，「先写出去、权限以后再说」等于把 token 交给同机
-  其他用户；错误文案只含路径与 Win32 错误码，不含 token；
-- 写入顺序：建空临时文件 → 收紧 DACL → 写入 token → `sync_all` → 原子 rename。
-  这样不存在「token 已落盘、但仍按继承 ACL 对其他用户可读」的窗口期。
+  其他用户。错误文案只保留分类与 Win32 错误码。
+- 写入顺序为创建带私有 DACL 的空临时文件、写入 token、`sync_all` 和原子 rename。
 
 Named Pipe + ACL 仍是目标方案（可省掉 token 文件与端口），但需要与 gRPC 传输层
 组合验证。
 
-**Windows 侧验证状态**：此前 DACL 代码经过
-`cargo check -p sqarvo-local-store --target x86_64-pc-windows-msvc`（含
-`--all-targets`，即 `cfg(windows)` 的单测模块也通过类型检查）与 `win_acl` 的纯逻辑
-单测（SDDL 形态、错误分类、文案不含 token）。`SetNamedSecurityInfoW` 的**真实效果**
-必须在 Windows 实机上用 `icacls` / `GetNamedSecurityInfoW` 读回核对后，才能对外声称
-「Windows 上已收紧」；在那之前按「已实现、待实机复核」表述。
+**Windows 侧验证状态**：端点发布、文件锁和 DACL 模块（包括 `cfg(windows)` 单测）
+已进行 Windows 目标的局部类型检查。后端全量 Windows 构建仍需要 Windows SDK。
+实际 ACL、拒绝硬链接及按句柄清理需要在 Windows 实机运行本地存储测试。
 
 ## 会话 token
 
-- 每个后端进程启动时生成 256 位随机 token（两个 UUIDv4 拼接，十六进制）；
-- token 写入端点描述文件，文件权限 0600；
+- 每个后端进程启动时生成 64 位十六进制 token（两个 UUIDv4 拼接）。
+- token 写入用户私有的运行时端点描述文件，Unix 文件权限为 `0600`。
 - 所有 RPC 必须携带 metadata `x-sqarvo-token`；
 - 服务端以固定长度、无提前返回的方式比较（降低时序侧信道），不使用普通 `==`；
 - token 不写入日志；`Debug` 实现固定输出 `<redacted>`。
@@ -71,18 +69,38 @@ Named Pipe + ACL 仍是目标方案（可省掉 token 文件与端口），但�
 }
 ```
 
-写入策略：临时文件 + `sync_all` + 原子 rename，避免读到半截 JSON。
-读取方必须校验 `protocol_version` 主版本，并在 `pid` 已不存在时视为残留。
+### 发布、复用与清理
 
-权限：Unix 上文件 `0600`、父目录 `0700`；Windows 上文件与父目录都由
-`SetNamedSecurityInfoW` 写入显式 DACL（仅当前用户完全控制、断开继承），临时文件在
-写入 token 之前就完成收紧。两侧失败都返回可分类错误并阻止后端启动——端点文件是
-token 的唯一载体，权限没收紧就不能继续。
+1. 后端先获取端点描述文件的独占锁，再绑定监听器。Unix socket 路径有单独的锁，
+   因此不同端点名称也不能接管同一个活跃 socket。描述文件发布前会探测已有地址，
+   以保留旧版后端仍在监听的端点。回环 TCP 探测限于回环 IP 字面量。
+2. 在同目录以独占创建方式打开 `<端点文件名>.sqarvo-pending`，设置私有权限，写入
+   并 `sync_all`，最后原子 rename。两个 IPC 文件的 `.sqarvo-lock` 后缀和端点的
+   `.sqarvo-pending` 后缀保留给后端使用。
+3. Linux 前端以监听状态识别残留，活跃端点须校验 `protocol_version`。两个启动者
+   争用时，失败的后端以状态 `75` 退出，前端在本次握手时限内可继续等待获胜者发布
+   端点。同用户的 Unix 监听器 PID 与文件记录不符时，前端在握手时限内重读端点。
+   若身份持续不符，前端报错。复用的一方只建立连接，原启动者仍拥有其子进程的退出职责。
+4. Unix 正常退出时清理本进程拥有的 socket。关闭会话后清理本进程发布的端点。若进程
+   被强制终止，内核关闭监听器并释放锁。下次启动在锁内识别和回收残留。空锁文件
+   保留在运行目录中，避免并发打开的进程分别锁住不同文件身份。空锁文件不含 token。
+   旧版留下的按 PID 命名的临时文件不属于新暂存路径，需要按旧后端状态人工确认清理。
+
+旧版使用相对 `--socket` 时，端点描述可能记录相对路径。新版无法确认旧进程的工作目录，
+会保留该端点并拒绝接管。升级时先用原来的启动方式正常停止旧后端。若旧后端已经崩溃，
+请从其原工作目录核对 socket 的归属及监听状态，并在确认旧实例退出后移走残留端点描述。
+重新启动时使用默认路径或给 `--socket` 传绝对路径。
+
+锁命名只协调用同一文件系统路径发布资源的后端。旧二进制的无条件清理行为及其余取舍见
+[ADR 0052](../decisions/0052-ipc-path-ownership.md)。
+
+Unix 文件权限为 `0600`，父目录为 `0700`。Windows IPC 文件与父目录采用仅当前
+用户完全控制的受保护 DACL。任一平台的权限设置或验证失败都会阻止发布端点。
 
 路径来源按优先级：显式 `--endpoint-file <PATH>`、环境变量 `SQARVO_ENDPOINT_FILE`
-（Unix 兼容口径，Linux 前端历史上依赖它 + `XDG_RUNTIME_DIR`）、默认运行时目录。
-Windows 没有 `XDG_RUNTIME_DIR`，前端必须显式传 `--endpoint-file`，否则「后端写哪儿」和
-「前端读哪儿」只能靠两套约定恰好一致。
+（Unix 兼容口径）、默认运行时目录。Linux 前端启动时传显式参数。环境变量覆盖仍沿用
+`<runtime_root>/sqarvo/backend-endpoint.json` 布局来推导子进程 socket 的运行目录。
+Windows 前端应使用显式参数。
 
 凭据（数据库密码）**不在此文件中**：配置里只有引用 `sqarvo:conn/<uuid-v4>`，密码存
 系统凭据库（Linux Secret Service / Windows Credential Manager，见
@@ -103,8 +121,8 @@ MCP Agent 的 stdio 接口提供工具与资源，策略管理由本地 GUI 或 
 | 同机其他用户抢先创建 runtime 目录/文件 | 目录 0700；Windows 目录 DACL + `OI/CI`，子对象继承「仅当前用户」 |
 | 权限被误放宽后调用后端 | token 拦截器 |
 | 误配监听 `0.0.0.0` | `bind_tcp` 拒绝非回环地址 |
-| 崩溃残留文件被利用 | 只删除确认为 socket 的文件；端点文件包含 pid 供前端判断 |
-| 日志泄露 token | 日志只输出端点路径与传输方式；token 类型 Debug 脱敏；ACL 错误文案不含 token |
+| 并发启动或崩溃残留干扰活跃实例 | 按路径锁定，检查监听状态和文件身份，Linux 校验 Unix 对端进程 |
+| 日志泄露 token | 启动日志仅记录传输方式与 PID；端点和 token 的 Debug 脱敏；读取与清理错误不回显描述文件内容 |
 | 日志泄露数据库密码 | 凭据只在系统凭据库；`Secret` 的 Debug 固定 `<redacted>`；错误链只带 Win32/D-Bus 错误码 |
 
 ## 待办
@@ -114,4 +132,4 @@ MCP Agent 的 stdio 接口提供工具与资源，策略管理由本地 GUI 或 
   `backend/crates/local-store/src/credentials/mod.rs` 模块文档）；
 - macOS 是否改用 Unix socket 以外的机制（评估 XPC）；
 - 前端崩溃后后端会话的租约回收；
-- 端点文件被替换的检测（前端应校验文件所有者）。
+- 系统凭据库与继承文件描述符的端点 token 交付方案，见 ADR 0052。

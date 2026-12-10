@@ -802,7 +802,7 @@ pub fn activate(app: &adw::Application) {
                                     failure.detail(),
                                 );
                             }
-                            eprintln!("[connections] {message} [{}]", failure.code());
+                            eprintln!("[connections] 读取连接档案失败：[{}]", failure.code());
                         }
                     }
                 }
@@ -852,14 +852,13 @@ pub fn activate(app: &adw::Application) {
                             if let Some(workspace) = events_state.workspace.borrow().as_ref() {
                                 workspace.tree.show_hint(&message);
                             }
-                            eprintln!("[connections] {message}");
+                            eprintln!("[connections] 已保存连接");
                         }
                         Err(failure) => match dialog.as_ref() {
                             Some(dialog) => dialog.show_failure(&failure),
                             None => eprintln!(
-                                "[sqarvo-desktop] 保存连接失败（对话框已关闭）：[{}] {}",
-                                failure.code(),
-                                failure.detail()
+                                "[sqarvo-desktop] 保存连接失败（对话框已关闭）：[{}]",
+                                failure.code()
                             ),
                         },
                     }
@@ -898,9 +897,8 @@ pub fn activate(app: &adw::Application) {
                         Err(failure) => match dialog.as_ref() {
                             Some(dialog) => dialog.show_failure(&failure),
                             None => eprintln!(
-                                "[sqarvo-desktop] 连接失败（对话框已关闭）：[{}] {}",
-                                failure.code(),
-                                failure.detail()
+                                "[sqarvo-desktop] 连接失败（对话框已关闭）：[{}]",
+                                failure.code()
                             ),
                         },
                     }
@@ -923,11 +921,7 @@ pub fn activate(app: &adw::Application) {
                             tables.len()
                         ),
                         Err(failure) => {
-                            eprintln!(
-                                "[data] 表列表失败：[{}] {}",
-                                failure.code(),
-                                failure.message()
-                            );
+                            eprintln!("[data] 表列表失败：[{}]", failure.code());
                         }
                     }
                 }
@@ -999,7 +993,7 @@ pub fn activate(app: &adw::Application) {
                         workspace
                             .tabs
                             .on_tab_lost(&tab_id, &reason, transaction_unconfirmed);
-                        eprintln!("[tabs] 标签 {tab_id} 会话失效：{reason}");
+                        eprintln!("[tabs] 标签 {tab_id} 会话失效");
                     }
                 }
                 Event::Query {
@@ -1695,9 +1689,9 @@ fn open_connection_dialog_for(state: &Rc<UiState>, saved_key: Option<&str>) {
     let dialog = ConnectionDialog::build(&drivers);
     if let Some(saved) = saved {
         match dialog.apply_saved(&saved) {
-            Ok(()) => eprintln!("[connections] 已用已保存连接「{}」预填对话框", saved.name),
-            Err(reason) => {
-                eprintln!("[connections] 无法预填已保存连接：{reason}");
+            Ok(()) => eprintln!("[connections] 已用已保存连接预填对话框"),
+            Err(_) => {
+                eprintln!("[connections] 无法预填已保存连接");
                 show_unavailable_tree_target(state);
                 return;
             }
@@ -1752,8 +1746,7 @@ fn connect_saved(state: &Rc<UiState>, key: &str) {
         .map_or(ConnectionState::Disconnected, |row| row.state);
     let action = saved_click_action(current, &saved);
     eprintln!(
-        "[startup] 点击已保存连接「{}」→ connect_saved（{}）",
-        saved.name,
+        "[startup] 点击已保存连接 {key} → connect_saved（{}）",
         action.name()
     );
     match action {
@@ -1761,10 +1754,7 @@ fn connect_saved(state: &Rc<UiState>, key: &str) {
             match state.workspace.borrow().as_ref() {
                 Some(workspace) => workspace.toggle_connection(key),
                 // 启动态还没有工作区：连接已建立却还没有可展开的树节点（正常路径不会到这里）。
-                None => eprintln!(
-                    "[startup] 「{}」已连接：启动态没有可展开的树节点",
-                    saved.name
-                ),
+                None => eprintln!("[startup] 连接 {key} 已连接：启动态没有可展开的树节点"),
             }
         }
         SavedClickAction::Connect => registry.open(key),
@@ -1772,8 +1762,7 @@ fn connect_saved(state: &Rc<UiState>, key: &str) {
             prompt_for_saved_credentials(state, key, l10n::t("dialogs.cred_missing_ref"))
         }
         SavedClickAction::Ignore => eprintln!(
-            "[startup] 「{}」正在连接/断开（{}）：忽略这次点击",
-            saved.name,
+            "[startup] 连接 {key} 正在连接/断开（{}）：忽略这次点击",
             current.name()
         ),
     }
@@ -1784,15 +1773,16 @@ fn connect_saved(state: &Rc<UiState>, key: &str) {
 /// 提示写在对话框自己的状态行里（主标题是「凭据不存在：请重新输入密码」这类可读
 /// 文案 + 稳定错误码），日志只带连接键与错误码，不带任何密码。
 fn prompt_for_saved_credentials(state: &Rc<UiState>, key: &str, reason: &str) {
-    let name = state
-        .registry
-        .borrow()
-        .as_ref()
-        .and_then(|registry| registry.name_for_key(key))
-        .unwrap_or_else(|| key.to_owned());
-    eprintln!(
-        "[startup] 凭据缺失：连接「{name}」（键 {key}）；{reason}；已打开预填对话框请用户补密码"
-    );
+    eprintln!("[startup] 连接 {key} 的凭据缺失，已请求补充凭据");
+    if crate::qa::enabled()
+        && let Some(name) = state
+            .registry
+            .borrow()
+            .as_ref()
+            .and_then(|registry| registry.name_for_key(key))
+    {
+        eprintln!("[qa] 请求补充连接「{name}」的凭据");
+    }
     open_connection_dialog_for(state, Some(key));
     if let Some(dialog) = state.dialog.borrow().as_ref() {
         dialog.show_prompt_reason(&l10n::tf(
@@ -1852,8 +1842,7 @@ fn browse_session_opened(
         saved_profile: None,
     };
     eprintln!(
-        "[startup] 已按保存的凭据连上「{}」（驱动 {}，会话 {}）：落到工作区并展开连接",
-        saved.name,
+        "[startup] 已按保存的凭据连接 {key}（驱动 {}，会话 {}）：落到工作区并展开连接",
         session.driver_id,
         short_id(&session.session_id)
     );
@@ -3568,9 +3557,9 @@ impl Workspace {
             self.tabs.reload_objects();
         }
         match self.refresh_target() {
-            RefreshTarget::Table(name) => {
+            RefreshTarget::Table(_) => {
                 eprintln!(
-                    "[refresh] t=+{}ms 刷新当前表 {name}（与「表 → 刷新当前表」同一入口）",
+                    "[refresh] t=+{}ms 刷新当前表（与「表 → 刷新当前表」同一入口）",
                     crate::qa::elapsed_ms()
                 );
                 if let Some(data) = self.tabs.data_page() {
@@ -4871,12 +4860,7 @@ fn schedule_retry(attempts: u32, action: Rc<dyn Fn() -> Result<(), String>>) {
     });
 }
 
-/// 「编辑连接…」：先确认「会关闭连接与所有已打开的相关窗口」，再关标签、断连接、开对话框。
-///
-/// 顺序是「先收拾现场再编辑」：编辑后的配置只在**下次连接**时生效，所以在编辑期间
-/// 留着旧会话与旧标签只会让人误以为改动已经生效（#175 追加要求）。
-///
-/// 连接本来就没连上时不弹确认：没有会话、没有标签可关，多一次点击没有信息量。
+/// Edits to a live profile start after its workspace and browse sessions have closed.
 fn confirm_edit_saved(state: &Rc<UiState>, key: &str) {
     let Some((registry, snapshot)) = state.registry.borrow().as_ref().and_then(|registry| {
         registry
@@ -4886,82 +4870,133 @@ fn confirm_edit_saved(state: &Rc<UiState>, key: &str) {
         show_unavailable_tree_target(state);
         return;
     };
-    if !snapshot.state.is_connected() {
-        open_connection_dialog_for(state, Some(key));
+    let workspace = state.workspace.borrow().clone();
+    if let Some(reason) = workspace
+        .as_ref()
+        .and_then(|workspace| workspace.tabs.connection_release_block_reason(key))
+    {
+        show_message(state, reason, "");
         return;
     }
+    match snapshot.state {
+        ConnectionState::Connecting | ConnectionState::Disconnecting => {
+            show_message(state, l10n::t("object_tree.dlg_edit_wait_close"), "");
+            return;
+        }
+        ConnectionState::Disconnected | ConnectionState::Failed => {
+            open_connection_dialog_for(state, Some(key));
+            return;
+        }
+        ConnectionState::Connected | ConnectionState::DisconnectUnconfirmed => {}
+    }
 
-    let workspace = state.workspace.borrow().as_ref().cloned();
-    let dirty = workspace.as_ref().map_or(0, |workspace| {
-        workspace.tabs.dirty_tab_count_for_connection(key)
-    });
-    // 第二句单独一行（维护者要求换行）：有脏行时说清有几个，没有时也不隐瞒这条后果。
-    let dirty_line = if dirty > 0 {
-        l10n::tf_n(
-            "object_tree.dlg_edit_dirty_line",
-            i64::try_from(dirty).unwrap_or(i64::MAX),
-            &[("dirty", dirty.to_string())],
-        )
-    } else {
-        l10n::t("object_tree.dlg_edit_no_dirty_line").to_owned()
+    let Some(workspace) = workspace else {
+        show_unavailable_tree_target(state);
+        return;
     };
-    let targets = workspace.as_ref().map_or_else(Vec::new, |workspace| {
-        workspace.tabs.tabs_for_connection(key)
-    });
-    let sql: Vec<_> = targets
-        .iter()
-        .filter(|tab| tab.has_unsaved_sql())
-        .map(|tab| tab.kind.title())
-        .collect();
-    let mut body = l10n::tf("object_tree.dlg_edit_body", &[("dirty_line", dirty_line)]);
-    if !sql.is_empty() {
-        body.push('\n');
-        body.push_str(&l10n::tf(
-            "object_tree.dlg_edit_sql_line",
-            &[("titles", sql.join(", "))],
-        ));
+    let plan = match workspace.tabs.plan_connection_close(key) {
+        Ok(plan) => plan,
+        Err(reason) => {
+            show_message(state, reason, "");
+            return;
+        }
+    };
+    let mut body = vec![l10n::t("object_tree.dlg_edit_body").to_owned()];
+    if snapshot.state == ConnectionState::DisconnectUnconfirmed {
+        body.push(l10n::t("object_tree.dlg_retry_disconnect").to_owned());
     }
-    let designs: Vec<_> = targets
-        .iter()
-        .filter(|tab| tab.has_unsaved_design())
-        .map(|tab| tab.page.title().to_string())
-        .collect();
-    if !designs.is_empty() {
-        body.push('\n');
-        body.push_str(&l10n::tf(
-            "table_design.close_window",
-            &[("titles", designs.join(", "))],
-        ));
-    }
-    let dialog = adw::AlertDialog::new(Some(l10n::t("object_tree.dlg_edit_heading")), Some(&body));
+    body.extend(plan.consequences());
+    let dialog = adw::AlertDialog::new(
+        Some(l10n::t("object_tree.dlg_edit_heading")),
+        Some(&body.join("\n\n")),
+    );
     dialog.add_response("cancel", l10n::t("dialogs.btn_cancel"));
     dialog.add_response("edit", l10n::t("object_tree.dlg_edit_btn"));
     dialog.set_response_appearance("edit", adw::ResponseAppearance::Destructive);
     dialog.set_default_response(Some("cancel"));
     dialog.set_close_response("cancel");
     {
-        let state = Rc::clone(state);
-        let registry = Rc::clone(&registry);
+        let state = Rc::downgrade(state);
         let key = key.to_owned();
-        let name = snapshot.label().to_owned();
-        let handled = Rc::new(Cell::new(false));
-        dialog.connect_response(None, move |_dialog: &adw::AlertDialog, response: &str| {
-            if handled.replace(true) || response != "edit" {
+        let session = snapshot.session_id;
+        let plan = RefCell::new(Some(plan));
+        dialog.connect_response(None, move |_dialog, response| {
+            let Some(plan) = plan.take() else { return };
+            let Some(state) = state.upgrade().filter(|_| response == "edit") else {
                 return;
-            }
-            if registry.session_for_key(&key).as_deref() != Some(snapshot.session_id.as_str()) {
+            };
+            if !registry.owns_session_for_close(&key, &session) {
                 show_unavailable_tree_target(&state);
                 return;
             }
-            let closed = state.workspace.borrow().as_ref().map_or(0, |workspace| {
-                workspace.tabs.close_tabs_for_connection(&key, &targets)
-            });
-            eprintln!("[connections] 编辑连接：已关闭 {closed} 个标签，断开「{name}」");
-            registry.disconnect(&key);
-            open_connection_dialog_for(&state, Some(&key));
+            let registry = Rc::clone(&registry);
+            let closing_key = key.clone();
+            let session = session.clone();
+            let state_after_close = Rc::downgrade(&state);
+            if let Err(reason) = workspace
+                .tabs
+                .close_tabs_for_connection(&key, plan, move || {
+                    if let Some(state) = state_after_close.upgrade() {
+                        edit_after_tabs_closed(&state, &registry, closing_key, &session);
+                    }
+                })
+            {
+                show_message(&state, reason, "");
+            }
         });
     }
     dialog.present(Some(&state.window));
+}
+
+fn edit_after_tabs_closed(
+    state: &Rc<UiState>,
+    registry: &ConnectionRegistry,
+    key: String,
+    session: &str,
+) {
+    if !registry.owns_session_for_close(&key, session) {
+        show_unavailable_tree_target(state);
+        return;
+    }
+    let Some(receipt) = registry.disconnect_and_wait(&key) else {
+        show_unavailable_tree_target(state);
+        return;
+    };
+    let state = Rc::downgrade(state);
+    glib::spawn_future_local(async move {
+        let confirmed = receipt.await == Ok(true);
+        let Some(state) = state.upgrade() else { return };
+        if !confirmed {
+            show_message(
+                &state,
+                l10n::t("object_tree.dlg_edit_disconnect_unconfirmed"),
+                "",
+            );
+            return;
+        }
+        let disconnected = state
+            .registry
+            .borrow()
+            .as_ref()
+            .and_then(|registry| registry.snapshot(&key))
+            .is_some_and(|snapshot| snapshot.state == ConnectionState::Disconnected);
+        let workspace = state.workspace.borrow().clone();
+        if let Some(reason) = workspace
+            .as_ref()
+            .and_then(|workspace| workspace.tabs.connection_release_block_reason(&key))
+        {
+            show_message(&state, reason, "");
+            return;
+        }
+        let new_tabs = workspace
+            .as_ref()
+            .is_some_and(|workspace| !workspace.tabs.tabs_for_connection(&key).is_empty());
+        if disconnected && !new_tabs {
+            open_connection_dialog_for(&state, Some(&key));
+        } else {
+            show_unavailable_tree_target(&state);
+        }
+    });
 }
 
 /// 断开一条连接的浏览会话（#114）：先确认，再关会话，并在前后各写一次会话数。
@@ -4972,7 +5007,7 @@ fn confirm_disconnect(state: &Rc<UiState>, snapshot: ConnectionSnapshot, auto_co
     let Some(registry) = state.registry.borrow().clone() else {
         return;
     };
-    let body = if snapshot.is_active {
+    let mut body = if snapshot.is_active {
         l10n::tf(
             "object_tree.dlg_disconnect_body_active",
             &[
@@ -4989,6 +5024,10 @@ fn confirm_disconnect(state: &Rc<UiState>, snapshot: ConnectionSnapshot, auto_co
             &[("name", snapshot.name.clone())],
         )
     };
+    if snapshot.state == ConnectionState::DisconnectUnconfirmed {
+        body.push_str("\n\n");
+        body.push_str(l10n::t("object_tree.dlg_retry_disconnect"));
+    }
     let dialog = adw::AlertDialog::new(
         Some(l10n::t("object_tree.dlg_disconnect_heading")),
         Some(&body),
@@ -5007,7 +5046,7 @@ fn confirm_disconnect(state: &Rc<UiState>, snapshot: ConnectionSnapshot, auto_co
             if handled.replace(true) || response != "disconnect" {
                 return;
             }
-            if registry.session_for_key(&key).as_deref() != Some(snapshot.session_id.as_str()) {
+            if !registry.owns_session_for_close(&key, &snapshot.session_id) {
                 show_unavailable_tree_target(&state);
                 return;
             }

@@ -362,10 +362,7 @@ fn remember_inspector_in(dir: &Path, width: i32) -> Result<PathBuf, String> {
     document.last_inspector_width = Some(normalized(width, layout::current_tier().scale()));
     document.inspector_width.clear();
     write_atomic(dir, &path, &document)?;
-    eprintln!(
-        "[shell] 信息面板宽度 {width} 已记入 {}（窗口级）",
-        path.display()
-    );
+    eprintln!("[shell] 信息面板宽度 {width} 已记入 window.json（窗口级）");
     Ok(path)
 }
 
@@ -378,10 +375,7 @@ fn remember_sidebar_in(dir: &Path, width: i32) -> Result<PathBuf, String> {
     stamp(&mut document);
     document.last_sidebar_width = Some(normalized(width, layout::current_tier().scale()));
     write_atomic(dir, &path, &document)?;
-    eprintln!(
-        "[shell] 侧栏宽度 {width} 已记入 {}（窗口级）",
-        path.display()
-    );
+    eprintln!("[shell] 侧栏宽度 {width} 已记入 window.json（窗口级）");
     Ok(path)
 }
 
@@ -431,7 +425,7 @@ fn remember_tier_in(dir: &Path, tier: Tier) -> Result<PathBuf, String> {
     document.version = DOCUMENT_VERSION;
     document.tier = Some(tier.id().to_owned());
     write_atomic(dir, &path, &document)?;
-    eprintln!("[tier] 档位 {} 已记入 {}", tier.id(), path.display());
+    eprintln!("[tier] 档位 {} 已记入 window.json", tier.id());
     Ok(path)
 }
 
@@ -451,7 +445,7 @@ fn remember_theme_in(dir: &Path, theme: &str) -> Result<PathBuf, String> {
     document.version = DOCUMENT_VERSION;
     document.theme = Some(theme.to_owned());
     write_atomic(dir, &path, &document)?;
-    eprintln!("[theme] 主题偏好 {} 已记入 {}", theme, path.display());
+    eprintln!("[theme] 主题偏好 {theme} 已记入 window.json");
     Ok(path)
 }
 
@@ -471,7 +465,7 @@ fn remember_language_in(dir: &Path, language: &str) -> Result<PathBuf, String> {
     document.version = DOCUMENT_VERSION;
     document.language = Some(language.to_owned());
     write_atomic(dir, &path, &document)?;
-    eprintln!("[l10n] 语言偏好 {} 已记入 {}", language, path.display());
+    eprintln!("[l10n] 语言偏好 {language} 已记入 window.json");
     Ok(path)
 }
 
@@ -483,8 +477,9 @@ fn load_from(path: &Path) -> Document {
         Ok(document) => document,
         Err(error) => {
             eprintln!(
-                "[shell] 窗口状态无法解析（{}）：{error}；本次按默认值处理，不会覆盖已有文件",
-                path.display()
+                "[shell] 窗口状态无法解析（行 {}，列 {}），本次使用默认值",
+                error.line(),
+                error.column()
             );
             Document::default()
         }
@@ -492,11 +487,10 @@ fn load_from(path: &Path) -> Document {
 }
 
 fn write_atomic(dir: &Path, path: &Path, document: &Document) -> Result<(), String> {
-    fs::create_dir_all(dir)
-        .map_err(|error| format!("无法创建配置目录 {}：{error}", dir.display()))?;
+    fs::create_dir_all(dir).map_err(|error| format!("无法创建配置目录：{}", error.kind()))?;
     restrict(dir, 0o700)?;
     let text = serde_json::to_string_pretty(document)
-        .map_err(|error| format!("窗口状态序列化失败：{error}"))?;
+        .map_err(|error| format!("窗口状态序列化失败：{:?}", error.classify()))?;
     let temporary = dir.join(format!(".{FILE_NAME}.tmp"));
     {
         let mut options = fs::OpenOptions::new();
@@ -508,19 +502,14 @@ fn write_atomic(dir: &Path, path: &Path, document: &Document) -> Result<(), Stri
         }
         let mut file = options
             .open(&temporary)
-            .map_err(|error| format!("无法写入 {}：{error}", temporary.display()))?;
+            .map_err(|error| format!("无法打开窗口状态临时文件：{}", error.kind()))?;
         file.write_all(text.as_bytes())
             .and_then(|()| file.sync_all())
-            .map_err(|error| format!("写入 {} 失败：{error}", temporary.display()))?;
+            .map_err(|error| format!("写入窗口状态临时文件失败：{}", error.kind()))?;
     }
     restrict(&temporary, 0o600)?;
-    fs::rename(&temporary, path).map_err(|error| {
-        format!(
-            "无法把 {} 重命名为 {}：{error}",
-            temporary.display(),
-            path.display()
-        )
-    })?;
+    fs::rename(&temporary, path)
+        .map_err(|error| format!("替换窗口状态文件失败：{}", error.kind()))?;
     restrict(path, 0o600)?;
     Ok(())
 }
@@ -529,7 +518,7 @@ fn write_atomic(dir: &Path, path: &Path, document: &Document) -> Result<(), Stri
 fn restrict(path: &Path, mode: u32) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt;
     fs::set_permissions(path, fs::Permissions::from_mode(mode))
-        .map_err(|error| format!("无法把 {} 的权限设为 {mode:o}：{error}", path.display()))
+        .map_err(|error| format!("无法将窗口状态存储权限设为 {mode:o}：{}", error.kind()))
 }
 
 #[cfg(not(unix))]

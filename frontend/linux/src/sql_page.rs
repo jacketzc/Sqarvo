@@ -211,6 +211,7 @@ pub struct SqlPage {
     read_time: Cell<Option<std::time::Duration>>,
     edit_evidence: RefCell<EditEvidence>,
     completion_schema_epoch: Cell<u64>,
+    editor_revision: Cell<u64>,
     completion_invalidation: RefCell<Option<Box<CompletionInvalidation>>>,
     run_execution: Cell<ExecutionStatus>,
     run_warnings: RefCell<Vec<String>>,
@@ -377,6 +378,7 @@ impl SqlPage {
             read_time: Cell::new(None),
             edit_evidence: RefCell::new(EditEvidence::Unverified),
             completion_schema_epoch: Cell::new(0),
+            editor_revision: Cell::new(0),
             completion_invalidation: RefCell::new(None),
             run_execution: Cell::new(ExecutionStatus::Pending),
             run_warnings: RefCell::new(Vec::new()),
@@ -661,6 +663,30 @@ impl SqlPage {
         self.state.get().blocks_session_change() || self.write_busy()
     }
 
+    pub(crate) fn workspace_close_status(&self) -> Option<&'static str> {
+        let key = match self.state.get() {
+            PageState::ExecuteUnconfirmed => "tabs.query_state_execute_unconfirmed",
+            PageState::CancelUnconfirmed => "tabs.query_close_tip_cancel_unconfirmed",
+            PageState::CloseUnconfirmed => "tabs.results_read_unconfirmed",
+            PageState::Closing => "tabs.results_read_closing",
+            state if state.is_active() => "tabs.close_sql_running",
+            _ => return None,
+        };
+        Some(l10n::t(key))
+    }
+
+    pub(crate) fn write_outcome_unknown(&self) -> bool {
+        self.write_unconfirmed.get()
+    }
+
+    pub(crate) fn close_draft_revision(&self) -> (u64, Option<(u64, u64)>, u64) {
+        (
+            self.editor_revision.get(),
+            self.results.edit().map(|edit| edit.draft_revision()),
+            self.results.input_revision(),
+        )
+    }
+
     /// 重算选择器的可用性（会话就绪 + 没有未提交事务 + 读到过真值）。
     fn apply_catalog_gate(&self) {
         let failure = self.catalog_failure.borrow().clone();
@@ -767,6 +793,8 @@ impl SqlPage {
         let weak = Rc::downgrade(self);
         buffer.connect_changed(move |_| {
             if let Some(page) = weak.upgrade() {
+                page.editor_revision
+                    .set(page.editor_revision.get().wrapping_add(1));
                 page.sync_execute_controls();
             }
         });
@@ -990,12 +1018,10 @@ impl SqlPage {
             Some(l10n::t("tabs.query_state_executing")),
         );
         eprintln!(
-            "[query] 本轮 {} · SQL {} 行 · 原文范围 {:?} · 实际库 {:?} · 请求库 {:?}",
+            "[query] 本轮 {} · SQL {} 行 · 原文范围 {:?}",
             snapshot.ordinal,
             snapshot.sql.lines().count(),
-            snapshot.range,
-            snapshot.actual_catalog,
-            snapshot.requested_catalog
+            snapshot.range
         );
         eprintln!("[query] SQL 共 {} 行", snapshot.sql.lines().count());
         self.snapshot.replace(Some(snapshot));
@@ -1403,10 +1429,9 @@ impl SqlPage {
     /// 服务端错误，也不是取消，界面不能显示成「查询失败」（那会让用户去查 SQL）。
     pub fn show_failure(self: &Rc<Self>, failure: &QueryFailure) {
         eprintln!(
-            "[query] t=+{}ms 查询失败：[{}] {}",
+            "[query] t=+{}ms 查询失败：[{}]",
             qa::elapsed_ms(),
-            failure.code(),
-            failure.detail()
+            failure.code()
         );
         if !self
             .snapshot
@@ -1534,7 +1559,7 @@ impl SqlPage {
 
     /// 断连：保留已加载行，明确标注失连并禁用执行/取消。
     pub fn mark_disconnected(self: &Rc<Self>, reason: &str) {
-        eprintln!("[query] 状态=Disconnected：{reason}");
+        eprintln!("[query] 状态=Disconnected");
         // 会话没了就不能切库：选择器留在原位、可见但禁用，tooltip 说明原因。
         self.set_session_ready(false);
         self.set_transaction_open(false);
@@ -2472,7 +2497,7 @@ impl SqlPage {
             ))
         });
         if let Some((edit, evidence)) = proof {
-            eprintln!("[query] 结果可编辑：表 {}", edit.object.name);
+            eprintln!("[query] 结果可编辑");
             self.edit_evidence.replace(evidence);
             self.results.enable_edit(edit);
             self.sync_edit_guard();
@@ -3929,7 +3954,7 @@ impl ConnectionPicker {
                 let Some(index) = usize::try_from(picker.dropdown.selected()).ok() else {
                     return;
                 };
-                let Some((key, name)) = index
+                let Some((key, _)) = index
                     .checked_sub(1)
                     .and_then(|i| picker.items.borrow().get(i).cloned())
                 else {
@@ -3938,10 +3963,10 @@ impl ConnectionPicker {
                 };
                 if picker.current.borrow().as_deref() == Some(key.as_str()) {
                     // 同一条连接 = no-op：不重建会话，也不发任何 RPC。
-                    eprintln!("[tabs] 连接选择器选中了同一条连接「{name}」：不重建会话");
+                    eprintln!("[tabs] 连接选择器选中了同一条连接 {key}：不重建会话");
                     return;
                 }
-                eprintln!("[tabs] 连接选择器选中「{name}」（{key}）");
+                eprintln!("[tabs] 连接选择器选中 {key}");
                 (picker.callbacks.select)(&key);
             });
         }
