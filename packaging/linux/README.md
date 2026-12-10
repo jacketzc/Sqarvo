@@ -24,7 +24,7 @@ SQLite 档案也需要该服务。[MCP 受控 DDL](../../docs/api/mcp-tools.md#v
 ```bash
 packaging/linux/build-deb.sh            # 先 cargo build --release，再打包
 BUILD=0 packaging/linux/build-deb.sh    # 复用已有 release 二进制
-VERSION=0.2.3.3~nightly.20261118020000.abc1234 OUT_DIR=/tmp/out packaging/linux/build-deb.sh
+SQARVO_BUILD_VERSION=0.2.3.3~nightly.20261118020000.abc1234 OUT_DIR=/tmp/out packaging/linux/build-deb.sh
 ```
 
 包的默认版本取仓库根 `VERSION` 文件。`packaging.yml` 的 push/tag 构建与本地直接调用
@@ -76,30 +76,25 @@ install -m755 /tmp/sqarvo-pkg/usr/bin/sqarvo-* ~/.local/bin/
 与测试已由 `ci.yml` 的 `后端（Linux）` / `前端（Linux）` 覆盖，这个作业要验证的是
 「打包脚本 + 安装布局 + 装完能跑」。改动打包脚本的 PR 请用 `workflow_dispatch` 手动跑一次。
 
-作业步骤（按执行顺序）：
+Stable 和 Nightly 都调用 [Linux .deb 构建与验收工作流](../../.github/workflows/linux-deb.yml)。
+工作流在 Ubuntu 26.04 amd64 上安装并校验开发库，通过仓库脚本构建三个 Release 程序，
+然后校验包元数据、文件清单及 SHA-256。实际 APT 安装后核对三个程序的自报版本和桌面入口，
+并验证伴生后端发布私有 IPC 端点及正常退出后的清理。GUI 功能使用仓库的 Linux 隔离测试入口单独验收。
 
-1. `actions/checkout@v4`；
-2. 安装依赖 `libgtk-4-dev libadwaita-1-dev libgtksourceview-5-dev build-essential pkg-config dpkg-dev`
-   （`dpkg-dev` 提供脚本算 `Depends` 用的 `dpkg-shlibdeps`）；
-3. 打印并校验 GTK / libadwaita / GtkSourceView 版本（低于 4.16 / 1.6 / 5.0 直接失败）；
-4. `dtolnay/rust-toolchain@stable`；
-5. `Swatinem/rust-cache@v2`，`workspaces: backend` 与 `frontend/linux` 两行，两个 workspace 各缓存一份；
-6. `cargo build --release -p sqarvo-backend-service -p sqarvo-mcp`（`backend/`）、`cargo build --locked --release`（`frontend/linux/`）；
-7. `BUILD=0 packaging/linux/build-deb.sh`；
-8. 打印 `ls -l dist/`、`dpkg-deb -I`、`dpkg-deb -c`；
-9. `sudo apt-get install -y ./dist/sqarvo_*_*.deb`，然后断言 `dpkg -s sqarvo` 为
-   `Status: install ok installed`、`/usr/bin/sqarvo-{desktop,backend,mcp}` 存在且可执行、
-   桌面入口文件的 `Exec=` 指向 `sqarvo-desktop`；
-10. **启动冒烟（不依赖显示）**：在临时 `XDG_RUNTIME_DIR` 里跑 `/usr/bin/sqarvo-backend`，
-    断言 10 秒内写出权限为 0600 的 `sqarvo/backend-endpoint.json`、
-    创建了 `sqarvo/backend.sock`，`SIGTERM` 后 5 秒内退出且端点文件与套接字都被删除；
-11. `actions/upload-artifact@v4` 上传 `dist/*.deb`（artifact 名 `sqarvo-deb-<ref>`，保留 14 天；
-    找不到文件即失败）。
+### Stable 候选与正式发布
 
-**CI 里没有 GUI 冒烟**：runner 没有 Wayland/X 会话，只能靠 `xvfb-run`，而验证机上没有
-`xvfb-run`，无法预验这条路径是否稳定；前端是单实例 `GtkApplication` + 子进程后端，
-在无会话总线的环境里失败原因很容易被误判成「打包坏了」。GUI 启动验证目前只在真机上做
-（见下节），等 CI 里能稳定跑通再搬进来。第 10 步的后端冒烟是不依赖显示的替代证据。
+1. 维护者确认候选提交并按授权创建对应的版本标签。标签名必须为 `v` 加根 `VERSION`，标签解析结果必须等于工作流检出的提交。
+2. 标签构建必须找到 `docs/releases/<标签>.md`，并成功运行
+   `scripts/check-ui-sync.sh release-check --release <标签> --full`。门禁失败会阻止生成 Stable 产物。
+3. 下载该标签工作流的 `sqarvo-deb-<标签>` Artifact。核对 `candidate.txt` 中的标签对象、
+   完整提交号、产品版本、构建版本和运行编号，并校验其中的包、发布说明、门禁日志和安装日志摘要。
+   从 Artifact 目录执行 `sha256sum -c -- *.sha256` 校验包字节。
+4. 维护者验收相同提交及产物后，按正式发布授权使用已有标签、验证过的包、校验文件及发布说明创建 Release。
+   发布完成后回读标签指向、Release 资产名与下载内容摘要。构建工作流只上传验收 Artifact。
+
+产品版本取自仓库根 `VERSION`。三程序对外报告构建版本，Stable 与产品版本相同，
+Nightly 含提交时间和短 SHA。Cargo crate 内部版本、gRPC 主协议版本及 MCP 协议日期各自演进。
+Stable 候选的完整提交号和结果见 Artifact 的 `candidate.txt`。
 
 ## Nightly（`.github/workflows/nightly.yml`）
 
@@ -110,9 +105,7 @@ Linux amd64 `.deb`，通过全部验证后发布/刷新到固定的 **pre-releas
 不挂 push/PR/tags；`ci.yml`、`packaging.yml` 与正式发版互不影响。整个工作流一个
 concurrency 组串行执行（不取消在跑的构建），发布环节不会并发竞态。
 
-构建与校验步骤与上文 `packaging.yml` 的 `deb` 作业一致（GitHub Actions 没有跨
-workflow 复用步骤的机制，两处改动要同步）：同用 `packaging/linux/build-deb.sh`
-（`BUILD=0` + env `VERSION` 注入），不重复实现编译/打包；在此之上多两步——
+构建、校验与实际安装复用同一个 Linux .deb 工作流。Nightly 另设置构建版本和发布资产名：
 
 1. **版本计算**：`<VERSION 文件基线>~nightly.<main 头提交的 UTC 时间 YYYYMMDDHHMMSS>.<短SHA 7 位>`，
    例如 `0.2.3.3~nightly.20261118020000.abcdef0`。用「提交时间 + 提交号」而不是构建时间：
