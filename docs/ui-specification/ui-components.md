@@ -1108,12 +1108,12 @@ kind `control` · status `active` · parent `dialogs.connection.actions`
 
 - 样式：槽位 `dialogs`；尺寸 `fs_button_min_height`、`min_target`
 - 无障碍：可访问名「测试连接」
-- 同步：Linux done（dialog.rs 测试按钮接线 + Event::Tested 回填）
+- 同步：Linux done（scripts/run-ui-tests-isolated.sh --gtk-tests <测试二进制> --ignored --test-threads=1 --exact dialog::tests::late_test_reply_preserves_the_current_dialog_operation：1 PASS。旧回包不解锁当前保存或测试，也不覆盖状态行；匹配的测试失败回包恢复输入并显示错误码。）
 - 实现备注：不落盘：测试成功只把凭据引用留在对话框里，配置与凭据都不写（写盘只发生在「保存并连接」）。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| click | 有可用驱动（ListDrivers 非空且前端认识该驱动），请求不在飞 | 先做本地校验，通过后整体置为禁用、状态行写「正在测试连接…」，调 TestConnection；成功回「连接成功：延迟 … ms · 服务端版本 …」，失败回分类错误两行 | `src/dialog.rs:246、src/dialog.rs:738、src/ui.rs:612` |
+| click | 有可用驱动（ListDrivers 非空且前端认识该驱动），请求不在飞 | 先做本地校验，通过后整体置为禁用、状态行写「正在测试连接…」，调 TestConnection。只有仍打开且等待该次测试的发起对话框收到结果后恢复可用性并更新状态行；成功回「连接成功：延迟 … ms · 服务端版本 …」，失败回分类错误两行。 | `src/dialog.rs::request、src/dialog.rs::finish_test、src/ui.rs 的 Event::Tested 分支` |
 | click | 没有可用驱动（后端未返回驱动，或前端没有该驱动的表单） | 按钮禁用，点不动：不发测试请求，也不退回一份写死的 MariaDB 表单 | `src/dialog.rs:445、src/dialog.rs:159` |
 
 ### `dialogs.connection.actions.save` 保存动作（新建：「保存并连接」/ 编辑：「保存」）
@@ -1557,13 +1557,13 @@ kind `container` · status `active` · parent `inspector.object`
 kind `control` · status `active` · parent `inspector.object.ddl`
 
 - 样式：槽位 `inspector`；尺寸 `font_ui`、`font_weight_ui`、`gap_sm`；颜色 `warning_color`
-- 无障碍：可访问名「DDL 来源警示」
-- 同步：Linux done（§6 exact=false 时正文上方有琥珀警示；ddl.rs 的 warning 标签与样式表）
-- 实现备注：警示行在正文上方、可折行，颜色只走 @warning_color（与状态行的警告文字同源）。exact=true（数据库原文）时整行不出现：原文不再另写来源说明。文案里带来源说明（拼装器版本与缺失项），用户能看出这份 DDL 缺了什么。
+- 无障碍：可访问名「（完整可见警示文本，含来源说明）」
+- 同步：Linux done（scripts/run-ui-tests-isolated.sh tests/ui/linux/ddl_warning_probe.py：合成 exact=false 的警示全文、正文、来源与只读快照可访问；切换 exact=true 对象时 Inspector 清除警示，旧快照保留。Ubuntu 26.04 隔离用例 1 PASS。）
+- 实现备注：警示行在正文上方、可折行，颜色只走 @warning_color（与状态行的警告文字同源）。Inspector 与独立快照使用相同的警示文本和可访问名称。拼装正文的可访问名称为「DDL 正文」。exact=true（数据库原文）时整行不出现：原文不再另写来源说明。文案里带来源说明（拼装器版本与缺失项），用户能看出这份 DDL 缺了什么。切换对象时清除 Inspector 的旧警示。已打开的独立快照保留创建时的身份、正文和警示。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| load | GetDdl 返回 exact=false（客户端拼装） | 正文上方出现一行琥珀警示「⚠ 这份 DDL 由客户端拼装，不是数据库原文；信息有损失 · <来源说明>」 | `src/ddl.rs:289、src/ddl.rs:291、src/ddl.rs:92` |
+| load | GetDdl 返回非空正文且 exact=false（客户端拼装） | 正文上方出现一行琥珀警示「⚠ 这份 DDL 由客户端拼装，不是数据库原文；信息有损失 · <来源说明>」。可访问名称读取全文，扩大查看时一并捕获。 | `src/ddl.rs::set_warning、DdlPanel::finish、DdlPanel::open_snapshot` |
 
 ### `inspector.column` 列详情
 

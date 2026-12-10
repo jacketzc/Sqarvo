@@ -551,8 +551,8 @@ impl_notes = ["不落盘：测试成功只把凭据引用留在对话框里，�
 [[component.interaction]]
 trigger = "click"
 precondition = "有可用驱动（ListDrivers 非空且前端认识该驱动），请求不在飞"
-result = "先做本地校验，通过后整体置为禁用、状态行写「正在测试连接…」，调 TestConnection；成功回「连接成功：延迟 … ms · 服务端版本 …」，失败回分类错误两行"
-source = "src/dialog.rs:246、src/dialog.rs:738、src/ui.rs:612"
+result = "先做本地校验，通过后整体置为禁用、状态行写「正在测试连接…」，调 TestConnection。只有仍打开且等待该次测试的发起对话框收到结果后恢复可用性并更新状态行；成功回「连接成功：延迟 … ms · 服务端版本 …」，失败回分类错误两行。"
+source = "src/dialog.rs::request、src/dialog.rs::finish_test、src/ui.rs 的 Event::Tested 分支"
 
 [[component.interaction]]
 trigger = "click"
@@ -562,9 +562,8 @@ source = "src/dialog.rs:445、src/dialog.rs:159"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "5f2015e247d9"
-commit = "7436cd5"
-evidence = "dialog.rs 测试按钮接线 + Event::Tested 回填"
+spec_hash = "6a59d4c2389f"
+evidence = "scripts/run-ui-tests-isolated.sh --gtk-tests <测试二进制> --ignored --test-threads=1 --exact dialog::tests::late_test_reply_preserves_the_current_dialog_operation：1 PASS。旧回包不解锁当前保存或测试，也不覆盖状态行；匹配的测试失败回包恢复输入并显示错误码。"
 
 [[component]]
 id = "dialogs.connection.actions.save"

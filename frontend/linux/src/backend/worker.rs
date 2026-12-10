@@ -52,6 +52,7 @@ use std::time::{Duration, Instant};
 
 use async_channel::{Receiver, Sender};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+use uuid::Uuid;
 
 use crate::backend::client::{BackendClient, DriverSummary, VersionInfo};
 use crate::backend::connection::{ConnectOutcome, ConnectionDraft, ConnectionFailure, TestReport};
@@ -214,7 +215,10 @@ pub enum Command {
     /// 应用退出：清理后结束 worker 线程。
     Shutdown,
     /// 测试连接：写凭据 → `TestConnection`。
-    TestConnection(Box<ConnectionDraft>),
+    TestConnection {
+        request: Uuid,
+        draft: Box<ConnectionDraft>,
+    },
     /// 删除指定版本的连接档案，保留其凭据。
     DeleteProfile { profile_id: String, revision: u64 },
     /// 保存并连接：写凭据 → `TestConnection` → `Connect` → `ListSessions` → 写配置。
@@ -986,7 +990,10 @@ pub enum Event {
     /// All database resources belonging to this process are gone.
     BackendSessionsReleased(u32),
     /// 「测试连接」结果（成功含延迟与服务端版本）。
-    Tested(Result<TestReport, ConnectionFailure>),
+    Tested {
+        request: Uuid,
+        result: Result<TestReport, ConnectionFailure>,
+    },
     /// 「保存并连接」结果。
     ConnectResult(Result<ConnectOutcome, ConnectionFailure>),
     /// 「保存」（编辑态）的结果。
@@ -1172,8 +1179,13 @@ impl WorkerHandle {
     }
 
     /// 请求测试连接（写凭据 + `TestConnection`），非阻塞。
-    pub fn test_connection(&self, draft: ConnectionDraft) {
-        let _ = self.commands.send(Command::TestConnection(Box::new(draft)));
+    pub fn test_connection(&self, request: Uuid, draft: ConnectionDraft) -> bool {
+        self.commands
+            .send(Command::TestConnection {
+                request,
+                draft: Box::new(draft),
+            })
+            .is_ok()
     }
 
     /// 请求保存并连接，非阻塞。
@@ -1741,12 +1753,12 @@ async fn worker_loop(
                             let _ = events.send(Event::Disconnected { reason }).await;
                         }
                     }
-                    Command::TestConnection(draft) => {
-                        let outcome = match session.as_ref() {
+                    Command::TestConnection { request, draft } => {
+                        let result = match session.as_ref() {
                             Some(active_session) => run_test(&active_session.client, &draft).await,
                             None => Err(ConnectionFailure::backend_unavailable()),
                         };
-                        let _ = events.send(Event::Tested(outcome)).await;
+                        let _ = events.send(Event::Tested { request, result }).await;
                     }
                     Command::DeleteProfile { profile_id, revision } => {
                         let result = match session.as_ref() {

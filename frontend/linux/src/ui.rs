@@ -754,14 +754,10 @@ pub fn activate(app: &adw::Application) {
                         }
                     }
                 }
-                Event::Tested(result) => {
+                Event::Tested { request, result } => {
                     let dialog = events_state.dialog.borrow().as_ref().cloned();
-                    if let Some(dialog) = dialog.as_ref() {
-                        dialog.set_pending(false);
-                        match result {
-                            Ok(report) => dialog.show_test_report(&report),
-                            Err(failure) => dialog.show_failure(&failure),
-                        }
+                    if let Some(dialog) = dialog {
+                        dialog.finish_test(request, result);
                     }
                 }
                 Event::ProfilesLoaded { startup, result } => {
@@ -1702,14 +1698,23 @@ fn open_connection_dialog_for(state: &Rc<UiState>, saved_key: Option<&str>) {
         let state = Rc::clone(state);
         let target = Rc::clone(&dialog);
         dialog.set_test_handler(Rc::new(move |draft: ConnectionDraft| {
-            submit(&state, &target, draft, false);
+            if let Some(request) = target.pending_test() {
+                let queued = state
+                    .worker
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|worker| worker.test_connection(request, draft));
+                if !queued {
+                    target.finish_test(request, Err(ConnectionFailure::backend_unavailable()));
+                }
+            }
         }));
     }
     {
         let state = Rc::clone(state);
         let target = Rc::clone(&dialog);
         dialog.set_save_handler(Rc::new(move |draft: ConnectionDraft| {
-            submit(&state, &target, draft, true);
+            submit_save(&state, &target, draft);
         }));
     }
     {
@@ -2141,24 +2146,19 @@ fn pin_identity(
     }
 }
 
-/// 把草稿交给 worker；worker 不可用时立刻在对话框里报错。
-fn submit(state: &Rc<UiState>, dialog: &Rc<ConnectionDialog>, draft: ConnectionDraft, save: bool) {
-    let mut queued = false;
+/// 把保存草稿交给 worker；worker 不可用时立刻在对话框里报错。
+fn submit_save(state: &UiState, dialog: &ConnectionDialog, draft: ConnectionDraft) {
     if let Some(worker) = state.worker.borrow().as_ref() {
-        if save && dialog.is_editing() {
+        if dialog.is_editing() {
             // 编辑态（从「编辑连接…」进来）：「保存」只写配置与凭据，不建会话、不重连。
             worker.save_only(draft);
-        } else if save {
+        } else {
             // 会话显示名是标题规则（§5.1）里的「连接名」：只在这里临时记住，
             // 不参与连接参数，也不进日志。
             state.connection_name.replace(Some(draft.name.clone()));
             worker.save_and_connect(draft);
-        } else {
-            worker.test_connection(draft);
         }
-        queued = true;
-    }
-    if !queued {
+    } else {
         dialog.set_pending(false);
         dialog.show_failure(&ConnectionFailure::backend_unavailable());
     }

@@ -23,6 +23,7 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 use gtk::gio;
+use uuid::Uuid;
 
 use crate::backend::client::DriverSummary;
 use crate::backend::connection::{
@@ -127,6 +128,8 @@ pub struct ConnectionDialog {
     name_override: RefCell<Option<String>>,
     /// 对话框当前是否开着（`AdwDialog` 没有可读的 visible 属性，靠 `present` / `closed` 记）。
     open: Rc<Cell<bool>>,
+    /// 只有发起测试的实例才可消费该请求的回包。
+    pending_test: Cell<Option<Uuid>>,
     /// 编辑态（从「编辑连接…」进来）：标题「编辑连接」、底部按钮「保存」、不重连。
     editing: Cell<bool>,
     test_handler: RefCell<Option<SubmitHandler>>,
@@ -301,6 +304,7 @@ impl ConnectionDialog {
             existing_profile: RefCell::new(None),
             name_override: RefCell::new(None),
             open: Rc::new(Cell::new(false)),
+            pending_test: Cell::new(None),
             editing: Cell::new(false),
             test_handler: RefCell::new(None),
             save_handler: RefCell::new(None),
@@ -597,8 +601,26 @@ impl ConnectionDialog {
         }
     }
 
+    /// 当前等待的测试请求。
+    pub fn pending_test(&self) -> Option<Uuid> {
+        self.pending_test.get()
+    }
+
+    /// 仅由仍打开的发起实例消费回包，并一起更新可用性与状态行。
+    pub fn finish_test(&self, request: Uuid, result: Result<TestReport, ConnectionFailure>) {
+        if !self.is_open() || self.pending_test.get() != Some(request) {
+            return;
+        }
+        self.pending_test.set(None);
+        self.set_pending(false);
+        match result {
+            Ok(report) => self.show_test_report(&report),
+            Err(failure) => self.show_failure(&failure),
+        }
+    }
+
     /// 展示「测试连接」成功结果。
-    pub fn show_test_report(&self, report: &TestReport) {
+    fn show_test_report(&self, report: &TestReport) {
         let version = if report.server_version.trim().is_empty() {
             crate::l10n::t("dialogs.test_unknown_version").to_owned()
         } else {
@@ -827,6 +849,7 @@ impl ConnectionDialog {
             );
             return;
         };
+        self.pending_test.set((!save).then(Uuid::new_v4));
         self.set_pending(true);
         self.show_status(
             if save {
@@ -938,6 +961,65 @@ mod tests {
             version: "0.1.0".to_owned(),
             capabilities: capabilities.iter().map(|item| (*item).to_owned()).collect(),
         }
+    }
+
+    /// 注册表组件 dialogs.connection.actions.test、dialogs.connection.status。
+    #[test]
+    #[ignore = "requires the isolated GTK runner"]
+    fn late_test_reply_preserves_the_current_dialog_operation() {
+        gtk::test_synced(|| {
+            adw::init().unwrap();
+            let window = adw::Window::new();
+            window.present();
+            let drivers = [driver("sqlite", "SQLite", &[])];
+            let original = ConnectionDialog::build(&drivers);
+            original.path_row.set_text(":memory:");
+            original.set_test_handler(Rc::new(|_| {}));
+            original.present(&window);
+            original.test_button.emit_clicked();
+            let original_request = original.pending_test().unwrap();
+            original.close();
+            assert!(!original.is_open());
+
+            let current = ConnectionDialog::build(&drivers);
+            current.path_row.set_text(":memory:");
+            current.set_save_handler(Rc::new(|_| {}));
+            current.present(&window);
+            current.save_button.emit_clicked();
+            let saving = crate::l10n::t("startup.desc_saving");
+            assert_eq!(current.observed_status(), saving);
+
+            let report = TestReport {
+                credential_ref: "stale-reference".to_owned(),
+                latency_millis: 1,
+                server_version: "Synthetic".to_owned(),
+                warnings: Vec::new(),
+            };
+            current.finish_test(original_request, Ok(report.clone()));
+            assert!(!current.path_row.is_sensitive());
+            assert!(!current.save_button.is_sensitive());
+            assert_eq!(current.observed_status(), saving);
+            assert!(current.credential_ref.borrow().is_none());
+
+            current.set_pending(false);
+            current.set_test_handler(Rc::new(|_| {}));
+            current.test_button.emit_clicked();
+            let current_request = current.pending_test().unwrap();
+            current.finish_test(original_request, Ok(report));
+            assert!(!current.path_row.is_sensitive());
+            assert_eq!(
+                current.observed_status(),
+                crate::l10n::t("startup.desc_testing")
+            );
+            current.finish_test(
+                current_request,
+                Err(ConnectionFailure::backend_unavailable()),
+            );
+            assert!(current.path_row.is_sensitive());
+            assert!(current.observed_status().contains("backend.unavailable"));
+            current.close();
+            window.close();
+        });
     }
 
     #[test]
