@@ -80,6 +80,17 @@ SQLite 触发器目录用例使用 `tests/ui/linux/test_39_object_categories.py`
 再检查重入 Objects 的列表与请求次数。SQLite 场景从连接行建立 SQL 标签，再选回
 Tables 作用域。
 
+I16.27 / X4.08 使用测试专用伴生进程。在 scope 外构建夹具，再用统一入口运行：
+
+```sh
+cargo build --manifest-path backend/Cargo.toml -p sqarvo-rpc-server --example ui_ddl_warning_fixture
+SQARVO_BACKEND_BIN="$PWD/backend/target/debug/examples/ui_ddl_warning_fixture" \
+  scripts/run-ui-tests-isolated.sh tests/ui/linux/ddl_warning_probe.py
+```
+
+夹具只替换合成表的成功 `GetDdl` 响应。用例读取 Inspector 和独立快照的警告文本及只读正文，
+再切到 SQLite 原生定义，核对 Inspector 中警告清除且旧快照保留。
+
 Q1.2 和 G17.10 的 MariaDB 用例使用新建的专用回环实例。先加载
 [`q1_mariadb_dispatch_fixture.sql`](../../integration/q1_mariadb_dispatch_fixture.sql)，再用
 `scripts/run-ui-tests-isolated.sh tests/ui/linux/q1_mariadb_dispatch_probe.py --s27-mariadb-fixture=/path/to/fixture.json`
