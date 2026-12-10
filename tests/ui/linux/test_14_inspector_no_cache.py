@@ -217,6 +217,8 @@ def test_phase4_info_detail_and_ddl_snapshot(ui_instance):
         A.click(button("扩大查看 DDL"))
         snapshot = A.wait_window(inst.app, "DDL 只读快照")
         expect(snapshot != frame, "扩大查看独立于主工作区")
+        source_path = "uitest.db / main / widgets"
+        A.find_one(snapshot, role_in=("label",), name=source_path, timeout=10)
         editor = A.find_one(snapshot, role_in=("text", "entry"), name="DDL 原文", timeout=15)
         expect(A.text_value(editor) == expected, "独立窗口捕获打开时原文")
         expect("editable" not in A.states(editor), "快照编辑器只读")
@@ -228,6 +230,7 @@ def test_phase4_info_detail_and_ddl_snapshot(ui_instance):
         A.wait_until(lambda: A.nm(frame) == "widgets_empty @ uitest.db — Sqarvo", 10,
                      "主工作区切到已打开的第二张表")
         A.find_one(identity, role_in=("label",), name="widgets_empty", timeout=10)
+        A.find_one(snapshot, role_in=("label",), name=source_path, timeout=10)
         expect(A.find_window(inst.app, "DDL 只读快照") == snapshot,
                "切换主工作区对象后仍是同一个快照窗口")
         expect(A.text_value(editor) == expected, "更换对象后，独立窗口仍显示旧对象原文")
@@ -510,15 +513,18 @@ def test_table_info_pages_retry_and_refresh(ui_instance):
         with sqlite3.connect(inst.db) as lock:
             lock.execute("BEGIN EXCLUSIVE")
             A.click(more)
-            retry = button("重试读取索引和触发器")
+            button("重试读取索引和触发器")
             expect(has_name("idx_s4_0000"), "读取失败保留第一批索引")
             expect(has_name("读取失败"), "显示失败状态")
             expect(_counts(inst)["inspector.nodes"] == before["inspector.nodes"] + 1,
                    "一次手动分页只提交一个请求")
-        A.click(retry)
-        A.wait_until(lambda: has_name("idx_s4_0500"), 15, "重试后可见后续索引")
+        A.click(indexes)
         _expand_group(panel, "触发器")
+        expect("expanded" not in A.states(indexes), "仅展开触发器也能重试共用分页")
+        A.click(button("重试读取索引和触发器"))
         A.find_one(panel, role_in=("button",), name="查看触发器 DDL", timeout=10)
+        _expand_group(panel, "索引")
+        A.wait_until(lambda: has_name("idx_s4_0500"), 15, "重试后可见后续索引")
         A.find_one(indexes, role_in=("label",), name="501", timeout=10)
         A.find_one(triggers, role_in=("label",), name="1", timeout=10)
         expect(_counts(inst)["inspector.nodes"] == before["inspector.nodes"] + 2,
@@ -551,6 +557,8 @@ def test_table_info_pages_retry_and_refresh(ui_instance):
                  inst.log_text()[rpc_before:].splitlines() if line.startswith("[qa.rpc] dispatch ")]
         expect(sorted(calls) == ["GetColumns", "GetPrimaryKey", "ListNodes"],
                "显式刷新只发送当前表信息的三个业务请求", calls)
+        A.click(indexes)
+        expect("expanded" not in A.states(indexes), "仅展开触发器也能加载下一页")
         A.click(button("加载更多索引和触发器"))
         A.find_one(panel, role_in=("label",), name="trg_s4_refreshed", timeout=15)
         A.find_one(indexes, role_in=("label",), name="500", timeout=10)

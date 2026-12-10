@@ -72,7 +72,7 @@ def test_mariadb_catalog_stored_object_commands(ui_instance, monkeypatch, reques
         row = ops.find_row(frame, "s25_disposable", "表", timeout=15)
         A.mouse_click(A.find_one(row, role_in=("label",), name="s25_disposable"))
         panel = _inspector(frame)
-        _expand_group(panel, "索引与触发器")
+        _expand_group(panel, "触发器")
         A.click(A.find_one(panel, role_in=("button",), name="查看触发器 DDL", timeout=15))
         A.wait_until(lambda: any("SET NEW.id = NEW.id + 1" in A.text_value(text)
                                  for text in A.query(panel, role_in=("text",))),

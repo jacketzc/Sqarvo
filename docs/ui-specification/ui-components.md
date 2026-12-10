@@ -1376,7 +1376,7 @@ kind `container` · status `active` · parent `inspector.object.info`
 
 - 样式：槽位 `inspector`
 - 无障碍：可访问名「索引与触发器」
-- 同步：Linux done（test_14_inspector_no_cache.py::test_table_info_pages_retry_and_refresh 核对真实页读回、失败保留、重试、完整计数及过期响应丢弃。）
+- 同步：Linux done（test_14_inspector_no_cache.py::test_table_info_pages_retry_and_refresh 核对两组各自展开时的共用分页、失败保留、重试、完整计数及迟到响应；s25_mariadb_objects_probe.py::test_mariadb_catalog_stored_object_commands 核对独立触发器分组中的真实 MariaDB DDL。）
 - 实现备注：索引与触发器各有独立标题，默认折叠。两组共用一个分页、状态及重试入口，任一组展开时均可访问该入口。触发器选择和 DDL 查看保留在触发器分组内。进一步分页由用户明确触发。仅完整成功读取后各自显示真实总数，空列表使用次级说明。
 
 ### `inspector.object.info.children.trigger_picker` 触发器选择
@@ -1663,7 +1663,7 @@ kind `container` · status `active` · parent `inspector.object.ddl`
 
 - 样式：槽位 `inspector`；尺寸 `workspace_target_width`、`workspace_target_height`、`font_data_cell`、`font_weight_ui`、`gap_md`、`gap_xs`
 - 无障碍：可访问名「DDL 只读快照」
-- 同步：Linux done（test_14_inspector_no_cache.py::test_phase4_info_detail_and_ddl_snapshot 验证切换工作区后旧快照正文不变。）
+- 同步：Linux done（test_14_inspector_no_cache.py::test_phase4_info_detail_and_ddl_snapshot 验证快照完整身份及切换工作区后旧身份和正文不变。）
 - 实现备注：独立原生只读窗口，支持选择、复制及关闭。对象切换、面板刷新和断连不改变已打开快照。
 
 ## 对象树（`object_tree`）
