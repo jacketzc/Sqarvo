@@ -61,6 +61,10 @@ const BUILD_VERSION: &str = env!("SQARVO_BUILD_VERSION");
 
 fn main() -> adw::glib::ExitCode {
     let args: Vec<String> = std::env::args().collect();
+    if args.get(1).is_some_and(|arg| arg == "--build-info") && args.len() == 2 {
+        println!("{}", env!("SQARVO_BUILD_INFO"));
+        return adw::glib::ExitCode::SUCCESS;
+    }
     if args.get(1).is_some_and(|arg| arg == "--version") && args.len() == 2 {
         println!("sqarvo-desktop {BUILD_VERSION}");
         return adw::glib::ExitCode::SUCCESS;

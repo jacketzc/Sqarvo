@@ -43,7 +43,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use clap::{Parser, error::ErrorKind as CliErrorKind};
-use sqarvo_common::{BUILD_VERSION, Error, ErrorCategory, ErrorCode, Result};
+use sqarvo_common::{BUILD_INFO, BUILD_VERSION, Error, ErrorCategory, ErrorCode, Result};
 use sqarvo_connection::SessionManager;
 use sqarvo_drivers::DriverRegistry;
 use sqarvo_local_store::endpoint::EndpointPublication;
@@ -107,6 +107,13 @@ struct Cli {
 
 #[tokio::main]
 async fn main() -> ExitCode {
+    if std::env::args_os()
+        .skip(1)
+        .eq([OsString::from("--build-info")])
+    {
+        println!("{BUILD_INFO}");
+        return ExitCode::SUCCESS;
+    }
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,
         Err(error)

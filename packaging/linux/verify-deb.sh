@@ -4,10 +4,17 @@ set -euo pipefail
 
 DEB="$(realpath -e "${1:?expected path to .deb}")"
 VERSION="${2:?expected build version}"
+SOURCE_COMMIT="${3:?expected source commit}"
 ARCH="$(dpkg --print-architecture)"
 PACKAGE=sqarvo
 
 die() { printf 'verify-deb: %s\n' "$*" >&2; exit 1; }
+
+SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=packaging/linux/version.sh
+source "$SCRIPT_DIR/version.sh"
+valid_source_commit "$SOURCE_COMMIT" || die "期望的来源提交必须是完整 Git SHA"
+EXPECTED_BUILD_INFO="$(build_info_json "$VERSION" "$SOURCE_COMMIT")"
 
 [[ "${DEB##*/}" == "${PACKAGE}_${VERSION}_${ARCH}.deb" ]] || die "包文件名与版本或架构不一致"
 dpkg-deb -I "$DEB"
@@ -15,6 +22,8 @@ dpkg-deb -c "$DEB"
 [[ "$(dpkg-deb -f "$DEB" Package)" == "$PACKAGE" ]] || die "包名错误"
 [[ "$(dpkg-deb -f "$DEB" Version)" == "$VERSION" ]] || die "包内版本错误"
 [[ "$(dpkg-deb -f "$DEB" Architecture)" == "$ARCH" ]] || die "包内架构错误"
+PACKAGE_BUILD_INFO="$(dpkg-deb --fsys-tarfile "$DEB" | tar -xOf - ".$BUILD_INFO_PATH")"
+[[ "$PACKAGE_BUILD_INFO" == "$EXPECTED_BUILD_INFO" ]] || die "包内构建来源不匹配"
 
 sudo apt-get install -y "$DEB"
 dpkg -s "$PACKAGE"
@@ -23,11 +32,13 @@ dpkg -s "$PACKAGE"
 
 FILES="$(dpkg -L "$PACKAGE")"
 printf '%s\n' "$FILES"
+grep -Fxq "$BUILD_INFO_PATH" <<< "$FILES" || die "安装包缺少构建来源文件"
+[[ "$(cat "$BUILD_INFO_PATH")" == "$EXPECTED_BUILD_INFO" ]] || die "已安装的构建来源文件不匹配"
 for bin in /usr/bin/sqarvo-desktop /usr/bin/sqarvo-backend /usr/bin/sqarvo-mcp; do
   grep -Fxq "$bin" <<< "$FILES" && [[ -x "$bin" ]] || die "缺少可执行文件 $bin"
-  reported="$(timeout 10 "$bin" --version)" || die "无法读取 $bin 的构建版本"
-  [[ "$reported" == "${bin##*/} $VERSION" ]] || die "$bin 的版本错误"
+  verify_program_build_info "$bin" "$VERSION" "$SOURCE_COMMIT" || die "$bin 的构建来源验收失败"
 done
+printf '已安装三个程序的构建来源：%s\n' "$EXPECTED_BUILD_INFO"
 DESKTOP=/usr/share/applications/io.sqarvo.Sqarvo.desktop
 ICON=/usr/share/icons/hicolor/scalable/apps/io.sqarvo.Sqarvo.svg
 for file in "$DESKTOP" "$ICON"; do

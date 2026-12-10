@@ -4,10 +4,10 @@
 # 用法：
 #   packaging/linux/build-deb.sh              # 先 cargo build --release，再打包
 #   BUILD=0 packaging/linux/build-deb.sh      # 复用已有 release 二进制，只打包
-#   SQARVO_BUILD_VERSION="$(cat VERSION)~nightly.20261118020000.abc1234" packaging/linux/build-deb.sh
 #
 # 产品版本来自仓库根 VERSION。SQARVO_BUILD_VERSION 为该版本或其 Nightly，
 # 同时传给 Cargo 和 .deb；兼容旧的 VERSION 环境变量。
+# 打包只接受干净工作树及由其 HEAD 构建的二进制。
 #
 # 产物：dist/sqarvo_<VERSION>_<ARCH>.deb
 #
@@ -35,13 +35,22 @@ die() { printf 'build-deb: %s\n' "$*" >&2; exit 1; }
 
 # shellcheck source=packaging/linux/version.sh
 source "$SCRIPT_DIR/version.sh"
+SOURCE_COMMIT="$(checked_source_commit "$REPO_ROOT")" || die "无法确认打包工作树的来源"
+if [[ "${SQARVO_EXPECTED_SOURCE_COMMIT-$SOURCE_COMMIT}" != "$SOURCE_COMMIT" ]]; then
+  die "期望的来源提交与当前 HEAD 不一致"
+fi
 PRODUCT_VERSION="$(read_product_version "$REPO_ROOT/VERSION")"
 if [[ -n "${SQARVO_BUILD_VERSION:-}" && -n "${VERSION:-}" && "$SQARVO_BUILD_VERSION" != "$VERSION" ]]; then
   die "SQARVO_BUILD_VERSION 与 VERSION 不一致"
 fi
 VERSION="${SQARVO_BUILD_VERSION-${VERSION:-$PRODUCT_VERSION}}"
 valid_build_version "$PRODUCT_VERSION" "$VERSION" || die "构建版本必须为产品版本或其 Nightly"
+if [[ "$VERSION" != "$PRODUCT_VERSION" ]]; then
+  NIGHTLY_VERSION="$(nightly_build_version "$REPO_ROOT" "$PRODUCT_VERSION" "$SOURCE_COMMIT")"
+  [[ "$VERSION" == "$NIGHTLY_VERSION" ]] || die "Nightly 版本后缀与当前来源提交不一致"
+fi
 export SQARVO_BUILD_VERSION="$VERSION"
+export SQARVO_EXPECTED_SOURCE_COMMIT="$SOURCE_COMMIT"
 [[ "$ARCH" =~ ^[a-z0-9][a-z0-9-]*$ ]] || die "无效的 Debian 架构"
 
 command -v dpkg-deb >/dev/null || die "缺少 dpkg-deb（apt install dpkg）"
@@ -58,13 +67,6 @@ else
   die "BUILD 必须为 0 或 1"
 fi
 
-for bin in "$FRONTEND_BIN" "$BACKEND_BIN" "$MCP_BIN"; do
-  [ -x "$bin" ] || die "找不到可执行文件：$bin"
-  reported="$(timeout 10 "$bin" --version)" || die "无法读取 ${bin##*/} 的构建版本"
-  [ "$reported" = "${bin##*/} $VERSION" ] \
-    || die "${bin##*/} 构建版本与 $VERSION 不一致，请重新构建"
-done
-
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/sqarvo-deb.XXXXXX")
 trap 'rm -rf "$WORK"' EXIT
 PKG="$WORK/pkg"
@@ -75,9 +77,14 @@ mkdir -p "$PKG/DEBIAN" \
          "$PKG/usr/share/doc/sqarvo"
 
 step "安装文件到暂存目录"
-install -Dm755 "$FRONTEND_BIN" "$PKG/usr/bin/sqarvo-desktop"
-install -Dm755 "$BACKEND_BIN"  "$PKG/usr/bin/sqarvo-backend"
-install -Dm755 "$MCP_BIN" "$PKG/usr/bin/sqarvo-mcp"
+for bin in "$FRONTEND_BIN" "$BACKEND_BIN" "$MCP_BIN"; do
+  [[ -x "$bin" ]] || die "找不到可执行文件：$bin"
+  staged="$PKG/usr/bin/${bin##*/}"
+  install -Dm755 "$bin" "$staged"
+  verify_program_build_info "$staged" "$VERSION" "$SOURCE_COMMIT" || die "构建来源验收失败，请重新构建"
+done
+build_info_json "$VERSION" "$SOURCE_COMMIT" > "$PKG$BUILD_INFO_PATH"
+chmod 644 "$PKG$BUILD_INFO_PATH"
 install -Dm644 "$SCRIPT_DIR/io.sqarvo.Sqarvo.desktop" \
   "$PKG/usr/share/applications/io.sqarvo.Sqarvo.desktop"
 install -Dm644 "$SCRIPT_DIR/../../docs/assets/brand/sqarvo-logo.svg" \
@@ -121,7 +128,7 @@ chmod 644 "$PKG/usr/share/doc/sqarvo/copyright"
 
 {
   printf 'sqarvo (%s) unstable; urgency=low\n\n' "$VERSION"
-  printf '  * 本地构建的试用包（main %s）。\n' "$(git -C "$REPO_ROOT" rev-parse --short HEAD 2>/dev/null || echo 'unknown')"
+  printf '  * 本地构建的试用包（commit %s）。\n' "$SOURCE_COMMIT"
   printf '\n -- Sqarvo contributors <noreply@sqarvo.invalid>  %s\n' "$(LC_ALL=C date -R)"
 } > "$WORK/changelog"
 gzip -9n -c "$WORK/changelog" > "$PKG/usr/share/doc/sqarvo/changelog.Debian.gz"
@@ -189,6 +196,7 @@ Description: 轻量原生数据库客户端（GTK4 + libadwaita）
 EOF
 
 step "打包"
+[[ "$(checked_source_commit "$REPO_ROOT")" == "$SOURCE_COMMIT" ]] || die "打包期间工作树或来源提交发生变化"
 mkdir -p "$OUT_DIR"
 DEB="$OUT_DIR/sqarvo_${VERSION}_${ARCH}.deb"
 dpkg-deb --root-owner-group -Zxz --build "$PKG" "$DEB" >/dev/null

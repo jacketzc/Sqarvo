@@ -23,13 +23,16 @@ SQLite 档案也需要该服务。[MCP 受控 DDL](../../docs/api/mcp-tools.md#v
 
 ```bash
 packaging/linux/build-deb.sh            # 先 cargo build --release，再打包
-BUILD=0 packaging/linux/build-deb.sh    # 复用已有 release 二进制
-SQARVO_BUILD_VERSION=0.2.3.3~nightly.20261118020000.abc1234 OUT_DIR=/tmp/out packaging/linux/build-deb.sh
+BUILD=0 packaging/linux/build-deb.sh    # 复用版本与完整来源 SHA 均匹配的 release 二进制
 ```
 
-包的默认版本取仓库根 `VERSION` 文件。`packaging.yml` 的 push/tag 构建与本地直接调用
-都读取它，Nightly 用环境变量 `VERSION` 注入完整包版本。下方以目标版本 `0.2.3.3` 为例，
-包版本以 `dpkg-deb -f <包路径> Version` 的实际输出为准。
+仓库根 `VERSION` 提供产品版本。Nightly 在此基础上追加当前提交的 UTC 提交时间和
+Git 短 SHA。打包前工作树须干净，包括暂存区、已追踪文件和未忽略的新增文件。
+三个程序的 `--build-info` 都报告 `build_version` 和完整的 `source_commit`，包内
+`/usr/share/doc/sqarvo/build-info.json` 及安装后的程序均须与本次打包的来源匹配。
+普通 Cargo 开发构建的来源为 `unknown`。需要预构建可复用的二进制时，在干净工作树
+编译两个 workspace 时均设置 `SQARVO_EXPECTED_SOURCE_COMMIT="$(git rev-parse HEAD)"`，
+并使用与打包相同的构建版本。
 
 产物 `dist/sqarvo_<VERSION>_<ARCH>.deb`（`dist/` 已在 `.gitignore` 里）。
 依赖由 `dpkg-shlibdeps` 从二进制实际链接的库算出，打包时会确认 GtkSourceView 依赖。
@@ -78,7 +81,7 @@ install -m755 /tmp/sqarvo-pkg/usr/bin/sqarvo-* ~/.local/bin/
 
 Stable 和 Nightly 都调用 [Linux .deb 构建与验收工作流](../../.github/workflows/linux-deb.yml)。
 工作流在 Ubuntu 26.04 amd64 上安装并校验开发库，通过仓库脚本构建三个 Release 程序，
-然后校验包元数据、文件清单及 SHA-256。实际 APT 安装后核对三个程序的自报版本和桌面入口，
+然后校验包元数据、完整来源、文件清单及 SHA-256。实际 APT 安装后核对三个程序的版本、来源和桌面入口，
 并验证伴生后端发布私有 IPC 端点及正常退出后的清理。GUI 功能使用仓库的 Linux 隔离测试入口单独验收。
 
 ### Stable 候选与正式发布
@@ -105,7 +108,8 @@ Linux amd64 `.deb`，通过全部验证后发布/刷新到固定的 **pre-releas
 不挂 push/PR/tags；`ci.yml`、`packaging.yml` 与正式发版互不影响。整个工作流一个
 concurrency 组串行执行（不取消在跑的构建），发布环节不会并发竞态。
 
-构建、校验与实际安装复用同一个 Linux .deb 工作流。Nightly 另设置构建版本和发布资产名：
+Nightly 与普通打包均调用 `linux-deb.yml`。Nightly 在共用验收中增加版本排序断言，
+打包脚本还会核对版本后缀是否由当前来源提交生成。版本和校验文件的规则如下。
 
 1. **版本计算**：`<VERSION 文件基线>~nightly.<main 头提交的 UTC 时间 YYYYMMDDHHMMSS>.<短SHA 7 位>`，
    例如 `0.2.3.3~nightly.20261118020000.abcdef0`。用「提交时间 + 提交号」而不是构建时间：
@@ -236,4 +240,6 @@ flock -w 900 /tmp/sqarvo-agent-gui.lock -c '
 
 打包产物必须在目标发行版上实际安装并启动验证后才能标记为可用。
 
-`BUILD=0` 打包前，用上文 CI 的构建命令生成三个 release 二进制。
+`BUILD=0` 的预构建需按上文设置完整来源 SHA，在 `backend/` 用
+`cargo build --locked --release -p sqarvo-backend-service -p sqarvo-mcp` 生成两个后端程序，
+并在 `frontend/linux/` 构建桌面端。Linux 的 MCP HTTP 认证使用桌面会话中已解锁的 Secret Service。

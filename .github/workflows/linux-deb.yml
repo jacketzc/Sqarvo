@@ -40,15 +40,13 @@ jobs:
           set -euo pipefail
           source packaging/linux/version.sh
           BASE="$(read_product_version VERSION)"
-          COMMIT="$(git rev-parse --verify HEAD)"
+          COMMIT="$(checked_source_commit .)"
           [[ "$COMMIT" == "$(git rev-parse --verify "${GITHUB_SHA}^{commit}")" ]]
           OUT="$(mktemp -d "$RUNNER_TEMP/sqarvo-deb.XXXXXX")"
           VERSION="$BASE"
           ARTIFACT="sqarvo-deb-${GITHUB_RUN_ID}"
           if [[ "$NIGHTLY" == true ]]; then
-            STAMP="$(TZ=UTC git log -1 --date=format-local:%Y%m%d%H%M%S --format=%cd)"
-            SHA7="$(git rev-parse --short=7 HEAD)"
-            VERSION="${BASE}~nightly.${STAMP}.${SHA7}"
+            VERSION="$(nightly_build_version . "$BASE" "$COMMIT")"
             ARTIFACT=sqarvo-nightly-deb
           elif [[ "$GITHUB_REF" == refs/tags/* ]]; then
             TAG="v$BASE"
@@ -83,6 +81,7 @@ jobs:
           } >> "$GITHUB_OUTPUT"
           {
             printf 'PRODUCT_VERSION=%s\nSQARVO_BUILD_VERSION=%s\n' "$BASE" "$VERSION"
+            printf 'SQARVO_EXPECTED_SOURCE_COMMIT=%s\n' "$COMMIT"
             printf 'OUT_DIR=%s\nDEB_NAME=%s\nARCH=%s\n' "$OUT" "$DEB_NAME" "$ARCH"
           } >> "$GITHUB_ENV"
           printf '构建 %s（commit %s）\n' "$VERSION" "$COMMIT"
@@ -167,7 +166,8 @@ jobs:
       - name: 实际安装 .deb 并校验
         run: |
           set -euo pipefail
-          packaging/linux/verify-deb.sh "$OUT_DIR/$DEB_NAME" "$SQARVO_BUILD_VERSION" | tee "$RUNNER_TEMP/sqarvo-install.log"
+          packaging/linux/verify-deb.sh "$OUT_DIR/$DEB_NAME" "$SQARVO_BUILD_VERSION" "$SQARVO_EXPECTED_SOURCE_COMMIT" |
+            tee "$RUNNER_TEMP/sqarvo-install.log"
 
       - name: 核对受验字节并记录候选哈希
         env:

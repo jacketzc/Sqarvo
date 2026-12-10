@@ -16,14 +16,15 @@
 
 mod access_cmd;
 
+use std::ffi::OsString;
 use std::io::{Write as _, stdout};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 use access_cmd::AccessAction;
 use clap::{Parser, Subcommand, error::ErrorKind};
-use sqarvo_common::BUILD_VERSION;
 use sqarvo_common::managed_mcp::CLEAN;
+use sqarvo_common::{BUILD_INFO, BUILD_VERSION};
 use sqarvo_mcp::credentials_cmd::{self, CredentialsAction};
 use tracing_subscriber::layer::SubscriberExt as _;
 use tracing_subscriber::util::SubscriberInitExt as _;
@@ -106,6 +107,13 @@ enum HttpAuthAction {
 }
 
 fn main() -> ExitCode {
+    if std::env::args_os()
+        .skip(1)
+        .eq([OsString::from("--build-info")])
+    {
+        let _ = writeln!(stdout().lock(), "{BUILD_INFO}");
+        return ExitCode::SUCCESS;
+    }
     init_tracing();
 
     let cli = match Cli::try_parse() {

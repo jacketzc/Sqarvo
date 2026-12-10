@@ -19,3 +19,6 @@ pub use ids::{ConnectionId, QueryId, SessionId, TransactionId};
 
 /// Version of this product build, including the Nightly suffix when supplied at build time.
 pub const BUILD_VERSION: &str = env!("SQARVO_BUILD_VERSION");
+
+/// JSON with the build version and the full source commit, or `unknown` for a development build.
+pub const BUILD_INFO: &str = env!("SQARVO_BUILD_INFO");
