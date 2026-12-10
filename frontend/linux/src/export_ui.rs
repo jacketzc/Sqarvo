@@ -396,7 +396,7 @@ impl ExportSource {
 
     /// 建立「整张表」的计划：只读编辑态，列名和行由同一快照提供。
     ///
-    /// worker 按当前排序和筛选逐页读取，界面不持有整表快照。
+    /// worker 按当前排序和筛选从同一个服务端快照逐页读取。
     #[must_use]
     pub fn plan_whole_table(&self) -> ExportPlan {
         match self {

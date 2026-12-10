@@ -97,13 +97,13 @@
 //!   这三类 `expect-*` 失败都以退出码 3 结束，与既有断言同一口径。
 //! - #120 增补：`--qa-export <path>`（数据就绪后导出，仍走确认对话框并自动点「导出」）、
 //!   `--qa-export-hold`（停在确认框，截图用）、`--qa-export-cancel-after-rows <n>`
-//!   （写满 n 行后走取消路径，验证目标不留半截文件、临时文件被清理）、
+//!   （暂存行数达到阈值后走取消路径，用于验证临时文件清理）、
 //!   `--qa-export-raw-values`（关掉公式注入防护，验证 #137 的开关）。
-//! - #120 增补（整表导出）：`--qa-export-scope <page|table>`（默认 `page`，读取已加载
-//!   的行；`table` 使用服务端一致的单表快照，收到完整终态后才发布 CSV）。整表路径的
-//!   进度与取消断言**复用既有参数**，不新增开关：
-//!   `--qa-export-cancel-after-rows <n>` 在写满 n 行后停（与用户点「取消」同一条
-//!   清理路径：临时文件删除、目标不出现）。界面显示已暂存行数，终态日志包括
+//! - #120 增补（整表导出）：CSV 和 INSERT 可用 `--qa-export-scope <page|table>` 选范围，
+//!   默认 `page` 导出已加载的行。表数据选择 `table` 时使用服务端单表快照，收到完整终态后
+//!   才发布文件。表转储固定使用整表快照。
+//!   使用 `--qa-export-cancel-after-rows <n>` 可在暂存行数达到阈值后走用户取消路径，
+//!   清理临时文件并保留已有目标文件。界面显示已暂存行数，终态日志包括
 //!   `[export] 整表导出已取消：已写入 N 行，临时文件已删除` 或
 //!   `[export] 整表导出完成：N 行，M 字节`。快照不支持时导出失败。文件可用 `--qa-tabs-file` 的
 //!   `expect-file <路径> <最少字节>` 断言。
@@ -1486,9 +1486,8 @@ pub fn export_raw_values() -> bool {
     ARGS.get().is_some_and(|args| args.export_raw_values)
 }
 
-/// `--qa-export-scope`：导出范围（默认当前页；`table` 走整表分页导出）。
-#[must_use]
 /// `--qa-detail-view <行号>`：切到「字段 / 值」视图。
+#[must_use]
 pub fn detail_view() -> Option<usize> {
     ARGS.get().and_then(|args| args.detail_view)
 }
@@ -1514,6 +1513,7 @@ pub fn export_format() -> ExportFormatArg {
         .map_or(ExportFormatArg::Csv, |args| args.export_format)
 }
 
+/// `--qa-export-scope`：默认导出已加载的行，`table` 选择服务端单表快照。
 pub fn export_scope() -> ExportScopeArg {
     ARGS.get()
         .map_or(ExportScopeArg::Page, |args| args.export_scope)
