@@ -32,9 +32,12 @@
   sudo apt install ./sqarvo_<version>_amd64.deb
   ```
 
-  将示例文件名换成实际下载的资产名。包的目标环境为 Ubuntu 26.04 amd64，依赖 GTK 4.16+、
-  libadwaita 1.6+ 和 GtkSourceView 5.0+。每个 Nightly 条目都带对应 commit SHA、Debian 包版本
-  与 SHA-256。见 [Linux 安装与打包说明](packaging/linux/README.md)。
+  将示例文件名换成实际下载的资产名。包的目标环境为 Ubuntu 26.04 amd64。
+  用 `dpkg-deb -f ./sqarvo_<version>_amd64.deb Depends` 查看下载包的实际运行依赖。
+  GtkSourceView 的编译下限是 5.0，本次 DEB 从 ELF 推导出的依赖是
+  `libgtksourceview-5-0 (>= 5.2.0)`。
+  每个 Nightly 条目都带对应 commit SHA、Debian 包版本与 SHA-256。
+  见 [Linux 安装与打包说明](packaging/linux/README.md)。
 - **正式版本**——版本发布后，使用随该版本提供的 `.deb`。范围与验证状态见
   [v0.2.3.3 发布说明](docs/releases/v0.2.3.3.md)。
 

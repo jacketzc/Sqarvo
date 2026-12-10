@@ -33,7 +33,9 @@
   ```
 
   Replace the example filename with the downloaded asset. The package targets Ubuntu 26.04 amd64.
-  Dependencies include GTK 4.16+, libadwaita 1.6+, and GtkSourceView 5.0+.
+  Check the downloaded package's runtime requirements with
+  `dpkg-deb -f ./sqarvo_<version>_amd64.deb Depends`. The GtkSourceView build minimum is 5.0.
+  The ELF-derived dependency for this DEB is `libgtksourceview-5-0 (>= 5.2.0)`.
   Each Nightly entry carries its commit SHA, Debian package version, and SHA-256. See the
   [Linux installation and packaging guide](packaging/linux/README.md).
 - **Stable** — use the `.deb` attached to a published versioned release when available. See the

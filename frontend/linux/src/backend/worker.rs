@@ -222,9 +222,15 @@ pub enum Command {
     /// 删除指定版本的连接档案，保留其凭据。
     DeleteProfile { profile_id: String, revision: u64 },
     /// 保存并连接：写凭据 → `TestConnection` → `Connect` → `ListSessions` → 写配置。
-    SaveAndConnect(Box<ConnectionDraft>),
+    SaveAndConnect {
+        request: Uuid,
+        draft: Box<ConnectionDraft>,
+    },
     /// 只保存（编辑已有连接）：写凭据 → 写配置，**不**建会话、不连库。
-    SaveOnly(Box<ConnectionDraft>),
+    SaveOnly {
+        request: Uuid,
+        draft: Box<ConnectionDraft>,
+    },
     /// 为标签建立一条**新的**数据库会话（或领养「保存并连接」留下的那条）。
     OpenTabSession {
         /// 标签 ID。
@@ -995,9 +1001,16 @@ pub enum Event {
         result: Result<TestReport, ConnectionFailure>,
     },
     /// 「保存并连接」结果。
-    ConnectResult(Result<ConnectOutcome, ConnectionFailure>),
+    ConnectResult {
+        request: Uuid,
+        name: String,
+        result: Result<ConnectOutcome, ConnectionFailure>,
+    },
     /// 「保存」（编辑态）的结果。
-    Saved(Result<SavedConnection, ConnectionFailure>),
+    Saved {
+        request: Uuid,
+        result: Result<SavedConnection, ConnectionFailure>,
+    },
     /// 启动或修订冲突后从服务端获取的档案列表。
     ProfilesLoaded {
         startup: bool,
@@ -1106,6 +1119,19 @@ impl WorkerHandle {
         ))
     }
 
+    #[cfg(test)]
+    pub(crate) fn test_commands() -> (Rc<Self>, tokio::sync::mpsc::UnboundedReceiver<Command>) {
+        let (commands, receiver) = unbounded_channel();
+        (
+            Rc::new(Self {
+                commands,
+                cancel: Arc::new(AtomicBool::new(false)),
+                join: Mutex::new(None),
+            }),
+            receiver,
+        )
+    }
+
     pub async fn editor_metadata(
         &self,
         tab_id: String,
@@ -1189,13 +1215,23 @@ impl WorkerHandle {
     }
 
     /// 请求保存并连接，非阻塞。
-    pub fn save_and_connect(&self, draft: ConnectionDraft) {
-        let _ = self.commands.send(Command::SaveAndConnect(Box::new(draft)));
+    pub fn save_and_connect(&self, request: Uuid, draft: ConnectionDraft) -> bool {
+        self.commands
+            .send(Command::SaveAndConnect {
+                request,
+                draft: Box::new(draft),
+            })
+            .is_ok()
     }
 
     /// 只保存连接信息（编辑已有连接用）：写凭据 + 写配置，不建会话。
-    pub fn save_only(&self, draft: ConnectionDraft) {
-        let _ = self.commands.send(Command::SaveOnly(Box::new(draft)));
+    pub fn save_only(&self, request: Uuid, draft: ConnectionDraft) -> bool {
+        self.commands
+            .send(Command::SaveOnly {
+                request,
+                draft: Box::new(draft),
+            })
+            .is_ok()
     }
 
     /// 删除用户确认时的档案版本。
@@ -1773,7 +1809,7 @@ async fn worker_loop(
                             send_profiles(&events, &active_session.client, false).await;
                         }
                     }
-                    Command::SaveAndConnect(draft) => {
+                    Command::SaveAndConnect { request, draft } => {
                         let outcome = match session.as_ref() {
                             Some(active_session) => {
                                 run_save_and_connect(&active_session.client, &draft).await
@@ -1809,12 +1845,16 @@ async fn worker_loop(
                             );
                         }
                         let refresh = refresh_after_conflict(&outcome);
-                        let _ = events.send(Event::ConnectResult(outcome)).await;
+                        let _ = events.send(Event::ConnectResult {
+                            request,
+                            name: draft.name,
+                            result: outcome,
+                        }).await;
                         if refresh && let Some(active_session) = session.as_ref() {
                             send_profiles(&events, &active_session.client, false).await;
                         }
                     }
-                    Command::SaveOnly(draft) => {
+                    Command::SaveOnly { request, draft } => {
                         let outcome = match session.as_ref() {
                             Some(active_session) => {
                                 run_save_only(&active_session.client, &draft).await
@@ -1827,7 +1867,7 @@ async fn worker_loop(
                             );
                         }
                         let refresh = refresh_after_conflict(&outcome);
-                        let _ = events.send(Event::Saved(outcome)).await;
+                        let _ = events.send(Event::Saved { request, result: outcome }).await;
                         if refresh && let Some(active_session) = session.as_ref() {
                             send_profiles(&events, &active_session.client, false).await;
                         }

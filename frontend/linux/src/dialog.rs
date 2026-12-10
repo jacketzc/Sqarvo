@@ -127,7 +127,7 @@ pub struct ConnectionDialog {
     /// QA 档案指定的会话显示名（正常路径由驱动族派生）。
     name_override: RefCell<Option<String>>,
     /// 对话框当前是否开着（`AdwDialog` 没有可读的 visible 属性，靠 `present` / `closed` 记）。
-    open: Rc<Cell<bool>>,
+    open: Cell<bool>,
     /// 只有发起测试的实例才可消费该请求的回包。
     pending_test: Cell<Option<Uuid>>,
     /// 编辑态（从「编辑连接…」进来）：标题「编辑连接」、底部按钮「保存」、不重连。
@@ -307,7 +307,7 @@ impl ConnectionDialog {
             credential_ref: RefCell::new(None),
             existing_profile: RefCell::new(None),
             name_override: RefCell::new(None),
-            open: Rc::new(Cell::new(false)),
+            open: Cell::new(false),
             pending_test: Cell::new(None),
             editing: Cell::new(false),
             test_handler: RefCell::new(None),
@@ -327,8 +327,14 @@ impl ConnectionDialog {
         this.apply_selection(initial);
         this.dialog.set_default_widget(Some(&this.save_button));
         {
-            let open = Rc::clone(&this.open);
-            this.dialog.connect_closed(move |_| open.set(false));
+            let weak = Rc::downgrade(&this);
+            this.dialog.connect_closed(move |_| {
+                if let Some(dialog) = weak.upgrade() {
+                    dialog.open.set(false);
+                    dialog.test_handler.take();
+                    dialog.save_handler.take();
+                }
+            });
         }
 
         {

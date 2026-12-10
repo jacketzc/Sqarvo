@@ -1080,14 +1080,14 @@ kind `control` · status `active` · parent `dialogs.connection`
 
 - 样式：槽位 `dialogs`；尺寸 `font_status`
 - 无障碍：可访问名「连接状态」
-- 同步：Linux done（§7.1 失败三段文案口径 + dialog.rs show_status / show_failure / show_test_report）
+- 同步：Linux done（§7.1 失败三段文案口径。隔离原生 GTK save_reply_unlocks_only_the_new_dialog_that_submitted_it 读取原窗口的 backend.unavailable，并核对后打开的凭据提示文本。late_test_reply_preserves_the_current_dialog_operation 验证迟到测试结果对当前操作的隔离。）
 - 实现备注：单行区，失败时按两行显示三段：分类主标题、后端文案、稳定错误码（形如「认证失败：用户名或密码错误」/「<detail> [<code>]」），可换行、左对齐、占满可用宽度。成功 / 失败 / 说明三种语义只靠样式类区分，不换控件。状态行只在对话框里，不落到状态栏、不弹第二个提示框。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
 | load | 保存前本地校验不通过 | 写校验原因（例如「请填写主机」「端口必须是 1-65535 之间的数字（当前：abc）」「请输入密码」），不发任何 RPC，对话框保持打开 | `src/driver_form.rs:145、src/dialog.rs:738` |
 | load | 「测试连接」成功 | 写「连接成功：延迟 <N> ms · 服务端版本 <version>」；后端未返回版本时写「未知（后端未返回版本）」，并把返回的凭据引用留在对话框里复用 | `src/dialog.rs:537、src/ui.rs:612` |
-| load | 测试或保存失败 | 两行：分类主标题（如「认证失败：用户名或密码错误」「系统凭据库不可用（不会回退明文保存）」「连接超时」），下一行是后端文案加「[稳定错误码]」（如 mariadb.auth_failed / credential.not_found / timeout） | `src/dialog.rs:558、src/backend/connection.rs:479、src/backend/connection.rs:513` |
+| load | 测试或保存失败 | 在仍打开的发起对话框显示两行：分类主标题（如「认证失败：用户名或密码错误」「系统凭据库不可用（不会回退明文保存）」「连接超时」），下一行是后端文案加「[稳定错误码]」（如 mariadb.auth_failed / credential.not_found / timeout） | `src/dialog.rs::ConnectionDialog::finish_test、src/dialog.rs::ConnectionDialog::show_failure、src/ui.rs::PendingConnectionSave::finish` |
 | load | 切换驱动，或上一次的错误已不适用 | 状态行收起，旧驱动的错误不留在屏幕上 | `src/dialog.rs:457、src/dialog.rs:599` |
 
 ### `dialogs.connection.actions` 底部操作条（状态行 + 两个按钮）
@@ -1122,15 +1122,15 @@ kind `control` · status `active` · parent `dialogs.connection.actions`
 
 - 样式：槽位 `dialogs`；尺寸 `fs_action_min_height`、`min_target`；颜色 `sqarvo_brand_deep`、`sqarvo_brand_on_deep`
 - 无障碍：可访问名「保存并连接（新建）/ 保存（编辑）」
-- 同步：Linux done（隔离 X11 test_01_startup.py::test_save_and_connect_creates_another_profile_for_the_same_target 验证保存期间取消和 Escape 均无法关闭，结算后对话框关闭，私有存储保留原档案并只新增一个同目标档案。test_06_mcp_access.py 验证按 UUID 编辑及 revision。）
-- 实现备注：建议动作：实底用品牌深档 + 深档前景（与工具条「连接」同一条 token），hover / active 只叠半透明，不退回系统强调色。两种入口两种语义：新建 = 保存并立即连接；编辑 = **只保存**（写配置与凭据，不建会话、不重连），下次连接时生效。档案由 SaveProfile 写入，密码保存在系统凭据库；档案仅保存凭据引用。新建保存成功即建立会话并关闭对话框，落到工作区；编辑保存成功只关闭对话框并刷新树上那一行；保存失败则对话框留着、状态行给原因。
+- 同步：Linux done（隔离原生 GTK save_reply（run.eKet17J6，3 PASS）验证原窗口结算、标签与档案配对、派发失败解锁、迟到成功仍发布档案和会话且当前窗口保持在途。隔离 AT-SPI run.Rzb5A92v 验证普通新建并连接、取消与 Escape 守卫、同目标新档案及编辑保留 UUID 并递增 revision。）
+- 实现备注：建议动作：实底用品牌深档 + 深档前景（与工具条「连接」同一条 token），hover / active 只叠半透明，不退回系统强调色。两种入口两种语义：新建 = 保存并立即连接；编辑 = **只保存**（写配置与凭据，不建会话、不重连），下次连接时生效。档案由 SaveProfile 写入，密码保存在系统凭据库；档案仅保存凭据引用。新建保存成功建立会话并进入工作区；编辑保存成功刷新连接树对应行。结果的窗口反馈由发起实例消费。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| click | 新建态（工具条「连接」进入）、本地校验通过、驱动可用 | 整体置为禁用，状态行写「正在保存密码并建立会话…」。保存请求结算前禁止取消和普通原生关闭。密码写入系统凭据库，档案仅保存凭据引用。每次新建成功都保存一个独立 UUID，即使目标或别名相同；连接新档案后关闭对话框并进入工作区。 | `src/dialog.rs::request、src/config.rs::save_request、src/backend/worker.rs::run_save_and_connect` |
-| click | 编辑态（「编辑连接…」进入）、本地校验通过 | 按钮文案是「保存」。按 UUID 与 revision 更新所选档案，允许与其它档案指向同一目标。保存结算前禁止取消和普通原生关闭。成功后关闭对话框并刷新连接行，失败则显示原因并恢复关闭操作。编辑保存不建立会话。 | `src/config.rs::save_request、src/backend/worker.rs::run_save_only` |
+| click | 新建态（工具条「连接」进入）、本地校验通过、驱动可用 | 整体置为禁用，状态行写「正在保存密码并建立会话…」。保存请求结算前禁止取消和普通原生关闭。密码写入系统凭据库，档案仅保存凭据引用。每次新建成功都保存一个独立 UUID，即使目标或别名相同；连接新档案后关闭发起对话框并进入工作区。失败时在发起对话框恢复可用性并显示原因。 | `src/dialog.rs::request、src/config.rs::save_request、src/backend/worker.rs::run_save_and_connect、src/ui.rs::finish_save_and_connect` |
+| click | 编辑态（「编辑连接…」进入）、本地校验通过 | 按钮文案是「保存」。按 UUID 与 revision 更新所选档案，允许与其它档案指向同一目标。保存结算前禁止取消和普通原生关闭。成功后关闭发起对话框并刷新连接行，失败则在发起对话框显示原因并恢复关闭操作。普通编辑不建立会话；从标签补录凭据时，成功后按发起对话框记录的档案与标签完成重绑。 | `src/config.rs::save_request、src/backend/worker.rs::run_save_only、src/ui.rs::finish_connection_save` |
 | click | 本地校验不通过 | 不提交：状态行给原因，对话框保持打开，用户改正后可再点 | `src/dialog.rs:739` |
-| click | 后端 worker 不可用（已退出或未握手） | 状态行写「本地后端未连接」（错误码 backend.unavailable），按钮恢复可点，不假装已保存 | `src/ui.rs:1408、src/ui.rs:1410、src/backend/connection.rs:489` |
+| click | 保存请求无法派发到后端 worker | 状态行写「本地后端未连接」（错误码 backend.unavailable），提交按钮和关闭操作恢复可用 | `src/ui.rs::submit_save、src/backend/connection.rs::ConnectionFailure::backend_unavailable` |
 
 ### `dialogs.connection.actions.cancel` 「取消」
 
@@ -1138,13 +1138,13 @@ kind `control` · status `active` · parent `dialogs.connection.actions`
 
 - 样式：槽位 `dialogs`；尺寸 `fs_button_min_height`、`min_target`
 - 无障碍：可访问名「取消」
-- 同步：Linux done（隔离 X11 test_01_startup.py::test_connection_dialog_open_and_cancel 验证提交前可点取消或按 Escape 关闭；test_save_and_connect_creates_another_profile_for_the_same_target 验证保存请求在途时两个入口均不能关闭，结算后正常关闭。）
+- 同步：Linux done（隔离 AT-SPI run.Rzb5A92v 验证提交前可点取消或按 Escape 关闭，保存请求在途时两个入口均不能关闭。隔离原生 GTK save_reply（run.eKet17J6）验证凭据提示打开后原窗口仍能单独关闭或解锁，派发失败恢复关闭。）
 - 实现备注：在标题栏左侧，不在底部操作条里：破坏性为零的出口不需要挤在提交按钮旁边。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
 | click | 对话框已打开，且没有已派发、尚未结算的保存请求 | 点击取消或使用 Escape 可关闭对话框。提交前关闭只丢弃表单输入，新建对话框重开时从默认值开始 | `src/dialog.rs::ConnectionDialog::build、src/dialog.rs::ConnectionDialog::request` |
-| load | 「保存并连接」或「保存」已派发，尚未结算 | 禁用取消和普通原生关闭（包括 Escape）。保存结果结算后恢复关闭，成功仍按原流程关闭对话框 | `src/dialog.rs::ConnectionDialog::request、src/dialog.rs::ConnectionDialog::set_pending` |
+| load | 「保存并连接」或「保存」已派发，尚未结算 | 禁用取消和普通原生关闭（包括 Escape）。保存结果只结算发起对话框的关闭状态，成功时自动关闭该对话框。 | `src/dialog.rs::ConnectionDialog::request、src/ui.rs::PendingConnectionSave::finish` |
 
 ### `dialogs.about` 关于对话框
 
