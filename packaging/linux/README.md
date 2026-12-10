@@ -5,8 +5,17 @@
 - `io.sqarvo.Sqarvo.desktop`：桌面入口文件，`Exec` 指向 `sqarvo-desktop`
   （由 `frontend/linux` 构建的二进制重命名安装）。
 - 图标源文件在 [`docs/assets/brand/sqarvo-logo.svg`](../../docs/assets/brand/sqarvo-logo.svg)，打包时装成 `io.sqarvo.Sqarvo.svg`（与 `.desktop` 的 `Icon=` 对应）。项目自绘，非第三方产品图标。
-  正式的品牌设计资产尚未提供，替换它即可，不需要改脚本。
 - `build-deb.sh`：一条命令产出 Debian / Ubuntu 安装包。
+
+## 安装支持
+
+当前 `.deb` 的构建和安装校验目标是 **Ubuntu 26.04 amd64**。下载所需版本的包，核对发布页
+提供的 SHA-256，然后用 `sudo apt install ./<实际下载的文件名>.deb` 安装。APT 按包里的
+`Depends` 解析依赖。Ubuntu 24.04 自带的 GTK 和 libadwaita 低于构建要求。其他发行版、
+架构和桌面环境需有各自的安装证据。候选版本状态见 [v0.2.3.3 发布说明](../../docs/releases/v0.2.3.3.md)。
+
+桌面启动器启动 `sqarvo-desktop`，前端从同一目录启动伴生后端。保存数据库密码和使用 MCP
+HTTP 认证需要桌面会话中的 Secret Service。包也提供独立的 `sqarvo-mcp` stdio 入口。
 
 ## 构建 .deb
 
@@ -16,10 +25,9 @@ BUILD=0 packaging/linux/build-deb.sh    # 复用已有 release 二进制
 VERSION=0.2.3.3~nightly.20261118020000.abc1234 OUT_DIR=/tmp/out packaging/linux/build-deb.sh
 ```
 
-版本单一来源是仓库根 `VERSION` 文件（当前 `0.2.3.3` = 下一待发版的基线号；
-`packaging.yml` 的 push/tag 构建与本地直接调用都取它），env `VERSION` 覆盖仅用于
-Nightly 注入完整版本号；脚本内不再硬编码任何版本号（原默认 `0.2.2` 是过时发布名，
-已移除）。
+包的默认版本取仓库根 `VERSION` 文件。`packaging.yml` 的 push/tag 构建与本地直接调用
+都读取它，Nightly 用环境变量 `VERSION` 注入完整包版本。下方以目标版本 `0.2.3.3` 为例，
+包版本以 `dpkg-deb -f <包路径> Version` 的实际输出为准。
 
 产物 `dist/sqarvo_<VERSION>_<ARCH>.deb`（`dist/` 已在 `.gitignore` 里）。
 依赖由 `dpkg-shlibdeps` 从二进制实际链接的库算出，打包时会确认 GtkSourceView 依赖。
@@ -44,6 +52,7 @@ install -m755 /tmp/sqarvo-pkg/usr/bin/sqarvo-* ~/.local/bin/
 ```text
 /usr/bin/sqarvo-desktop
 /usr/bin/sqarvo-backend
+/usr/bin/sqarvo-mcp
 /usr/share/applications/io.sqarvo.Sqarvo.desktop
 /usr/share/icons/hicolor/scalable/apps/io.sqarvo.Sqarvo.svg
 /usr/share/doc/sqarvo/{copyright,changelog.Debian.gz}
@@ -73,14 +82,14 @@ install -m755 /tmp/sqarvo-pkg/usr/bin/sqarvo-* ~/.local/bin/
 3. 打印并校验 GTK / libadwaita / GtkSourceView 版本（低于 4.16 / 1.6 / 5.0 直接失败）；
 4. `dtolnay/rust-toolchain@stable`；
 5. `Swatinem/rust-cache@v2`，`workspaces: backend` 与 `frontend/linux` 两行，两个 workspace 各缓存一份；
-6. `cargo build --release -p sqarvo-backend-service`（`backend/`）、`cargo build --locked --release`（`frontend/linux/`）；
+6. `cargo build --release -p sqarvo-backend-service -p sqarvo-mcp`（`backend/`）、`cargo build --locked --release`（`frontend/linux/`）；
 7. `BUILD=0 packaging/linux/build-deb.sh`；
 8. 打印 `ls -l dist/`、`dpkg-deb -I`、`dpkg-deb -c`；
 9. `sudo apt-get install -y ./dist/sqarvo_*_*.deb`，然后断言 `dpkg -s sqarvo` 为
-   `Status: install ok installed`、`/usr/bin/sqarvo-{desktop,backend}` 存在且可执行、
+   `Status: install ok installed`、`/usr/bin/sqarvo-{desktop,backend,mcp}` 存在且可执行、
    桌面入口文件的 `Exec=` 指向 `sqarvo-desktop`；
 10. **启动冒烟（不依赖显示）**：在临时 `XDG_RUNTIME_DIR` 里跑 `/usr/bin/sqarvo-backend`，
-    断言 10 秒内写出 `sqarvo/backend-endpoint.json`（权限 0600、`sqarvo/` 目录 0700）、
+    断言 10 秒内写出权限为 0600 的 `sqarvo/backend-endpoint.json`、
     创建了 `sqarvo/backend.sock`，`SIGTERM` 后 5 秒内退出且端点文件与套接字都被删除；
 11. `actions/upload-artifact@v4` 上传 `dist/*.deb`（artifact 名 `sqarvo-deb-<ref>`，保留 14 天；
     找不到文件即失败）。
@@ -213,18 +222,14 @@ flock -w 900 /tmp/sqarvo-agent-gui.lock -c '
 
 ## 已知限制
 
-- 只做过 Ubuntu 26.04（GTK 4.22.4 / libadwaita 1.9.1，release 构建）的实测；
-  24.04 的 GTK 4.14 低于 crate 要求，`Depends` 会拦住；
-- 图标是占位资产；
+- 本页的历史桌面启动记录来自 Ubuntu 26.04；候选包的构建、安装和启动结果以候选验证为准；
 - 没有 Flatpak / AppImage 清单；
 - 后端由前端以子进程方式拉起与回收（见 `frontend/linux/README.md`「启动顺序」
   与「退出清理」），包内不含 systemd 单元或 D-Bus 服务；
-- 包版本取仓库根 `VERSION` 文件（下一待发版基线，当前 0.2.3.3），而各 crate 的版本仍是
-  0.1.0——界面上「后端版本 0.1.0」来自 crate 版本，两者不一致是仓库现状，不是打包错误；
-- **`nightly.yml` 还没有在 GitHub 上真正跑过**：首次真实验证需要在合入 `main` 后用
-  `workflow_dispatch` 手动触发一次（发布环节还依赖 `GITHUB_TOKEN` 对 Releases 的写权限，
-  见仓库 Settings → Actions）；在那之前只有上面的本地自检作为依据，不能算「Nightly 已通过」。
-  `packaging.yml` 本身已在 `main` 的每次 push 上实际运行（guard 对纯文档提交跳过打包）；
+- 基线源码中，包版本取根 `VERSION`，界面、后端握手和 MCP 的实现版本取各自编译时的
+  Cargo 包版本。最终候选的版本显示须按实际产物回读；
+- 上文 Nightly 实测记录覆盖 2026-11-18 的本地构建和校验。远端工作流或正式发布的结果需看
+  对应候选的运行记录；
 - Nightly 发布采用「删旧 Release → 建新 Release」：新旧交替之间存在数秒的入口空窗，且
   若删除成功而创建失败（已重试一次仍失败），固定入口会临时缺失——产物完整保留在当次
   run 的 Artifact 里，可按上文「失败恢复」手工重建；不存在「发布了一半」的 Release，
@@ -236,6 +241,4 @@ flock -w 900 /tmp/sqarvo-agent-gui.lock -c '
 
 打包产物必须在目标发行版上实际安装并启动验证后才能标记为可用。
 
-M11 起，包内同目录交付 `sqarvo-desktop`、`sqarvo-backend` 和 `sqarvo-mcp`。
-`BUILD=0` 打包前，用 `cargo build --release -p sqarvo-backend-service -p sqarvo-mcp`
-生成两个后端二进制。Linux 的 MCP HTTP 认证使用桌面会话中已解锁的 Secret Service。
+`BUILD=0` 打包前，用上文 CI 的构建命令生成三个 release 二进制。

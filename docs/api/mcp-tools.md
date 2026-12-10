@@ -45,8 +45,8 @@ cd backend && cargo build -p sqarvo-mcp --release
 
 | 项 | 值 |
 |---|---|
-| 传输 | stdio（JSON-RPC 行；stdout 只归协议，日志钉 stderr） |
-| 实现版本 | `0.1.0`（workspace 版本）；`rmcp 3.10.0`、`sqlparser 0.64.0`、`rpassword 7.5` |
+| 传输 | stdio（JSON-RPC 行，stdout 专用于协议，日志走 stderr）；Linux 回环 [Streamable HTTP](#本地-streamable-httplinux) |
+| 实现版本 | `serverInfo.version` 取编译时的 `sqarvo-mcp` Cargo 包版本。依赖版本以 `backend/Cargo.lock` 为准 |
 | capabilities | `tools` + `resources`（无 prompts、无 completion、无 logging 通道） |
 | `serverInfo.name` | `sqarvo-mcp` |
 | 协议版本 | 支持 `2024-11-05` / `2025-03-26` / `2025-11-25` 旧握手，以及 `2026-07-28` 的无握手 `_meta` 通道（详见架构文档 §9） |
@@ -56,7 +56,8 @@ cd backend && cargo build -p sqarvo-mcp --release
 | 审计 | 每次 `tools/call` 落 `audit.jsonl`，只记 SQL 指纹。资源的全局策略拒绝、名称歧义和版本冲突也会记录 |
 
 `tools/list` 与资源发现提供静态描述。工具调用和资源读取会检查共享档案的全局访问策略。
-SQL 查询按档案串行执行，跨档案的并发受进程级上限约束。
+SQL 查询按档案串行执行，跨档案的并发受进程级上限约束。运行中的 MCP 在请求边界重新读取
+共享档案和访问策略。工具、查询限额及受管 MariaDB 写入配置在启动时加载，修改 `mcp.json` 后需重启。
 
 ## 3. V1 只读工具
 
@@ -641,16 +642,19 @@ SELECT」这种可执行信息了。协议级错误的分类映射沿用通用�
 13. **`rows` 的 `outputSchema` 单元格是空对象 schema**（`{}`）：单元格是「任意 JSON 值」的契约
     本义，Inspector `--strict` 的 3 条 advisory warning 即来源于此（§13）。
 
-**未验证清单（本机环境限制，不是「已确认没问题」）**
+14. **数据库能力受版本、部署及权限约束**。MariaDB 10.6 是驱动声明下限，现有集成证据见
+    [数据库支持矩阵](../planning/release-plan.md#支持矩阵v0233)。MariaDB 的独立插入、受管
+    更新与删除、显式事务和受控 DDL 分别遵循本页对应小节的要求。普通 SQL 查询入口保持只读。
+15. GUI 与 CLI 的开关变更不写入 MCP 工具审计。撤权影响后续请求及尚未派发的写操作，已派发
+    的操作以其数据库终态为准。
 
-14. **Windows / macOS 未实机验证**：Windows Rust CI 作业由 #218 跟踪；macOS 未接入。
-    Windows 共享档案与审计使用 `LockFileEx`，未实机验证。
-15. **Cherry Studio GUI 协商 = 人工验收项**：步骤与预期见 §9.1（6 条断言）。
-16. **真实 OS 密钥环的失败路径 E2E 本机不可用**：没有可用的 Secret Service 会话，改用双断言
-    替代（§13）。
-17. **默认配置路径在 macOS/Windows 上的具体拼法未确认**。Linux 路径见 §6。
-18. 共享档案和数据访问开关支持热更新。服务配置文件的工具和限额配置仍在启动时加载。
-19. GUI 与 CLI 的开关变更不写入 MCP 工具审计。
+**验证边界**
+
+1. **Windows / macOS 真实桌面环境**。Windows Rust CI 有后端及 MCP 检查。Windows 和 macOS 的
+    实机凭据库、共享档案锁、配置目录与 MCP 宿主接入需各自取证。Linux 默认路径见 §6。
+2. **Cherry Studio GUI 协商**需要人工验收。步骤与预期见 §9.1（6 条断言）。
+3. **真实 OS 密钥环的失败路径 E2E**。§13 的历史验证在缺少 Secret Service 会话时使用了替代断言。
+   候选环境的验证结果见对应版本说明。
 
 ## 13. 构建、运行与验收命令
 
@@ -828,7 +832,7 @@ DBA 创建 `sqarvo_guard.write_eligibility`，为每个已审查目标只返回�
 普通写入账号无需全局 `PROCESS` 或 `RELOAD`。目标库表使用小写 ASCII 字母、数字和下划线。
 
 将档案的 UUID 和**当前档案 revision**加入服务级 `mcp.json` 后重启 MCP。键缺省时，
-MariaDB 写入关闭。档案修订变化后需要 DBA 重新确认。部署责任见
+受管更新、删除和显式事务不可用。档案修订变化后需要 DBA 重新确认。部署责任见
 [ADR 0037](../decisions/0037-mcp-bounded-writes.md)。
 
 ```json

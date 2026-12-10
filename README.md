@@ -13,7 +13,7 @@
 ## Why Sqarvo
 
 - **Natively built** — GTK4 on Linux, with native controls and interaction conventions; no Chromium / WebView, no JavaScript.
-- **Low footprint** — about 70 MB idle.
+- **Local database service** — the desktop uses a separate Rust companion process.
 - **Minimal UI** — only what daily work needs: connect, write SQL, browse data, MCP control.
 
 <picture>
@@ -24,18 +24,20 @@
 
 ## Download
 
-- **Nightly (Linux amd64)** — a `.deb` built daily at 10:00 Beijing time from the latest `main`
-  commit, published to the fixed [Sqarvo Nightly release](https://github.com/jacketzc/Sqarvo/releases/tag/nightly)
+- **Nightly (Linux amd64)** — the scheduled build runs at 10:00 Beijing time using the latest `main`
+  commit. Successful builds are published to the fixed [Sqarvo Nightly release](https://github.com/jacketzc/Sqarvo/releases/tag/nightly)
   (pre-release). Experimental builds for early testing; do not point them at production data.
 
   ```bash
-  sudo apt install ./sqarvo_<version>_amd64.deb   # needs GTK >= 4.16 / libadwaita >= 1.6 / GtkSourceView >= 5.0 (Ubuntu 26.04 or equivalent)
+  sudo apt install ./sqarvo_<version>_amd64.deb
   ```
 
-  Each Nightly entry carries its commit SHA, Debian version and SHA-256; versioning and publishing
-  details: [packaging/linux/README.md](packaging/linux/README.md).
-- **Stable** — tagged `v*` releases appear as versions are cut; until then Nightly is the only
-  installable build on GitHub.
+  Replace the example filename with the downloaded asset. The package targets Ubuntu 26.04 amd64.
+  Dependencies include GTK 4.16+, libadwaita 1.6+, and GtkSourceView 5.0+.
+  Each Nightly entry carries its commit SHA, Debian package version, and SHA-256. See the
+  [Linux installation and packaging guide](packaging/linux/README.md).
+- **Stable** — use the `.deb` attached to a published versioned release when available. See the
+  [v0.2.3.3 release notes](docs/releases/v0.2.3.3.md) for its scope and verification status.
 
 ## Status
 
@@ -44,13 +46,13 @@ has been retired. Windows is Rewriting and macOS is Planned. Frontend releases a
 platforms only. The Rust backend and MCP retain Windows support. See the [platform configuration](frontend/platforms.toml)
 and the [retirement decision](docs/decisions/0043-frontend-platform-scope.md).
 
-- **Available**: connections and connection tests, passwords stored only in the OS credential store,
-  object tree and metadata (lazy per level, search by name), SQL editor with paged results, table
-  browsing / editing / inserting / explicit transactions, export to CSV / INSERT / table dump,
-  read-only DDL view.
-- **Missing**: PostgreSQL driver, multi-statement execution, DDL changes, import, schema compare and
-  ER diagrams, Windows / macOS integration, remote TLS. Unsupported capabilities return an explicit
-  `UNIMPLEMENTED` / `capability.unsupported` instead of pretending to succeed.
+- **Available**: saved connections with credentials in the OS credential store, on-demand object
+  browsing and metadata, a SQL editor with multi-statement execution and separate result sets, table
+  browsing and editing, explicit transactions, CSV and SQL exports, native DDL viewing, and
+  table and view design for supported operations.
+- **Planned or unavailable**: the PostgreSQL driver, data import, schema comparison, ER diagrams,
+  and remote Sqarvo services. MariaDB database connections can use TLS. Database version coverage
+  and capability limits are in the support matrix.
 - Capability lists and the support matrix live in
   [requirements](docs/product/requirements.md) and the
   [release plan](docs/planning/release-plan.md); per-version notes are in
@@ -60,7 +62,7 @@ Table grids support TSV copy and staged paste. Select a cell or a rectangle, the
 
 In the Objects page, choose **New Table** or open a table’s context menu and choose **Design Table**. The designer opens in its own tab, where you can edit fields and undo changes. Draft changes stay local to the tab.
 
-In the current Linux development build, choose **New View** in Objects and enter a SELECT. **Preview Data** reads up to 100 rows using your database account before the view exists. In both designers, **Save** shows the actual SQL and its risks, with options to copy, cancel, or confirm execution. Eligible existing SQLite and MariaDB views can be edited while retaining their published column names and order. MariaDB checks the structure before sending `ALTER VIEW`, and another client can still change it in between. Read-only views show the reason. Open **DDL** in the Inspector to see or copy the existing view's exact database definition.
+Choose **New View** in Objects and enter a SELECT. When available, **Preview Data** reads up to 100 rows using your database account before the view exists. In both designers, **Save** previews the actual SQL and its risks for supported changes. Eligible existing SQLite and MariaDB views can be edited while retaining their published column names and order. MariaDB checks the structure before sending `ALTER VIEW`, and another client can still change it in between. Read-only views show the reason. Open **DDL** in the Inspector to see or copy the existing view's exact database definition. See the [structure management contract](docs/api/schema-service.md).
 
 ## Repository layout
 
@@ -124,12 +126,13 @@ Starting the test database: [tests/integration/README.md](tests/integration/READ
 Inspector, agent runtimes) launch it as a child process and communicate over stdio. MCP runs
 independently of the GUI backend and uses the same local connection profiles as the GTK app.
 
-- **Read-only tools and structured writes**. Read-only tools and four resource shapes
-  retain their existing policy. With read-only protection disabled, authorized agents can
-  preview and execute bounded inserts, updates, and deletes. MariaDB writes require DBA setup.
+- **Read-only tools and structured writes**. With access enabled, agents can use read-only tools
+  and resources. Writes require disabling read-only protection and granting the database account
+  the relevant permissions. On MariaDB, updates, deletes, and explicit write transactions require
+  a DBA-managed setup. Standalone inserts into eligible InnoDB tables use the account's INSERT permissions.
 - **MariaDB and SQLite**: both support schema discovery, read-only queries, and their native query plans.
-- **Server-enforced limits**: 200 rows by default (hard cap 1000), 1 MiB per response, 10 s timeout,
-  2 concurrent calls per process. The Agent's own `LIMIT` cannot raise them.
+- **Server-enforced query limits**: 200 rows by default (hard cap 1000), 1 MiB per response, a 10 s
+  timeout, and 2 concurrent calls per process by default. An agent's SQL `LIMIT` cannot raise the server limit.
 
 ```bash
 cd backend && cargo build -p sqarvo-mcp --release
@@ -152,8 +155,9 @@ Client configuration:
 
 Access is off and read-only protection is on by default. Save your profiles and enable **MCP
 data access** in the GTK MCP management dialog or run `sqarvo-mcp access on`. This grants access to all current and future
-profiles. Restart MCP to use added or edited profiles. Run `sqarvo-mcp access off` to revoke access
-for subsequent requests without restarting. Turning off read-only protection leaves all V1 tools read-only.
+profiles. Subsequent requests load profile and policy changes while MCP is running. Run `sqarvo-mcp access off`
+to revoke access for subsequent requests. Changes to service configuration in `mcp.json` take effect on restart.
+Turning off read-only protection leaves all V1 tools read-only.
 Query results can contain sensitive data. Use trusted AI clients and a dedicated read-only database
 account, or open SQLite files in read-only mode.
 
@@ -170,8 +174,10 @@ writes on one connection. Use `rollback_transaction` to discard them. Both stdio
 Streamable HTTP support explicit transactions. The existing write tools still commit each call
 independently. See the [explicit transaction guide](docs/api/mcp-tools.md#v21-explicit-transactions).
 
-With global write access enabled, agents can preview and apply structured table, column and index
-changes on SQLite or a managed MariaDB deployment. See the [controlled DDL guide](docs/api/mcp-tools.md#v22-controlled-ddl).
+Agents can preview and apply supported structured table, column, and index changes. On MariaDB,
+ordinary deployments allow table creation and adding a restricted type of column. Destructive changes,
+renames, and index changes require a managed MariaDB 11.8.6 deployment. See the
+[controlled DDL guide](docs/api/mcp-tools.md#v22-controlled-ddl).
 
 Read paginated schemas, constraints, indexes, native DDL, and engine statistics through the
 [Schema Intelligence tools](docs/api/mcp-tools.md#v23-schema-intelligence).

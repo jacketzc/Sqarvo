@@ -3,8 +3,8 @@
 实现：`backend/crates/drivers/sqlite`（`rusqlite` 0.41，bundled）。
 选型依据见 [ADR 0009](../decisions/0009-sqlite-driver.md)，通用约定见 [Driver SPI](./driver-spi.md)。
 
-- 已验证：`rusqlite` bundled 版本（Linux CI 与本地一致）；声明最低 SQLite 3.35（表值 `pragma_*` 函数与
-  `RETURNING` 之前的稳定基线）。
+- Linux 集成测试使用 Cargo 随包构建的 SQLite。驱动描述符声明最低 3.35.0。结构管理的版本
+  证据见 [Driver SPI](driver-spi.md#结构管理)，其他 SQLite 版本及外部系统库需独立验证。
 - 每个会话一个专用阻塞线程（actor），独占 `Connection`、当前语句与游标；异步侧只通过命令 channel
   交互。阻塞线程不占用 Tokio worker。
 

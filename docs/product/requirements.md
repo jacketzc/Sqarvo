@@ -39,12 +39,12 @@
 
 | ID | 需求 | 优先级 | 状态 | 验收要点 |
 |---|---|---|---|---|
-| REQ-SQL-001 | 多标签 SQL 编辑器：高亮、行号、选区、缩进、查找替换 | P0 | 未实现 | 当前是纯文本多行等宽编辑器（PR #38），界面明确标注「语法高亮将在后续版本提供」；无多标签、行号、查找替换、历史 |
-| REQ-SQL-002 | 执行全部 / 执行当前语句 | P0 | 部分 | 后端执行、语句摘要与分批已端到端验证（SQLite 与 MariaDB）；Linux 前端的执行按钮和 `Ctrl+Enter` 有选区时执行选区、无选区时执行全文；编辑器上下文菜单提供选区执行；「执行当前语句」未实现（无光标语句识别） |
-| REQ-SQL-003 | 取消执行（幂等，传播到驱动） | P0 | 部分 | 驱动中断与 gRPC 幂等取消已端到端验证（2 秒内，MariaDB 用 `KILL QUERY` 并断言服务端无残留）；Linux 前端 `Escape`/按钮取消，重复点击不发第二次 RPC；**契约缺口**：`ExecuteQueryRequest` 不携带客户端 `query_id`，尚未返回首批的语句无法服务端取消（界面 0 ms 进入 Cancelled，服务端可能仍在执行） |
-| REQ-SQL-004 | 多语句、多结果集 | P1 | 部分 | 契约与 SPI 已支持 `statement_index`；SQLite 已交付多语句执行（#187：引擎切分、顺序急执行 + 结果集缓冲、遇错即停不隐式回滚、逐语句 fetch、失败位置 metadata）；MariaDB 已交付多语句执行（#188：整段直发服务端切分、顺序缓冲 + 行数预算、遇错即停不隐式回滚、逐语句 fetch、逐条隐式提交守卫）；其余驱动仍**拒绝**多语句（`capability.unsupported`） |
+| REQ-SQL-001 | 多标签 SQL 编辑器：高亮、行号、选区、缩进、查找替换 | P0 | 已实现 | Linux 多标签 GtkSourceView 编辑器支持语法高亮、行号、选区、缩进、查找与替换。语法高亮与编辑辅助取决于当前驱动及编辑器状态。 |
+| REQ-SQL-002 | 执行全部 / 执行当前语句 | P0 | 已实现 | Linux 支持运行全文、选区和光标所在语句。当前语句按已确认的 SQLite 或 MariaDB 方言上下文判定，无法安全识别时提示原因。 |
+| REQ-SQL-003 | 取消执行（幂等，传播到驱动） | P0 | 部分 | 已知查询 ID 时通过幂等 Cancel 传播到驱动。首批返回前可中止等待，由后端在 RPC 放弃时接管取消与清理。未能确认原生执行结束时按会话回收流程处理。数据库写入是否已提交以实际回执为准。 |
+| REQ-SQL-004 | 多语句、多结果集 | P1 | 已实现 | SQLite（#187）与 MariaDB（#188）支持有界多语句执行。Linux 可在语句对应的结果集间切换。脚本遇错即停，已执行语句按数据库事务语义结算。分页与回收见 [gRPC 约定](../api/grpc-conventions.md#结果集与分页)。 |
 | REQ-SQL-005 | 查询历史与收藏 | P1 | 未实现 | 本地保存，不含敏感数据 |
-| REQ-SQL-006 | 自动补全（基于元数据） | P2 | 未实现 | 可关闭；不阻塞输入 |
+| REQ-SQL-006 | 自动补全（基于元数据） | P2 | 部分 | Linux 已接入原生补全。在 SQL 语义与连接上下文可确定时按范围提供候选，后台执行分析，过期结果丢弃。 |
 
 ## 4. 查询结果
 
@@ -52,7 +52,7 @@
 |---|---|---|---|---|
 | REQ-RESULT-001 | 分批拉取 + 虚拟化渲染 | P0 | 已实现 | 后端游标分批（批次上限 5000）与 Linux 前端每批 500 行 + `GtkColumnView` 虚拟化（PR #38）；10 万行不滚动 3 秒仍只加载 500 行（背压），全量 2808 ms / RSS 191.6 MB，见 `docs/releases/v0.2.md`；Windows/macOS 无 UI |
 | REQ-RESULT-002 | 类型正确展示：NULL、Decimal、时间戳、二进制、JSON、数组 | P0 | 部分 | SQLite 按实际存储类映射（12 用例），MariaDB 全类型矩阵（PR #32，21 集成用例）；前端按 `ColumnValue.kind` 分别显示 NULL/空串/二进制/Decimal/日期时间/截断（PR #38）。未实现：数组（仅 PostgreSQL 有，驱动未实现）、原生 JSON 语义（MariaDB `JSON` 是 longtext 别名，按文本展示）；单元格的 `original_type_name` 后端尚未填充（`mapping.rs`，属后端 TODO） |
-| REQ-RESULT-003 | 复制（单元格/行/列）与导出（CSV/JSON/SQL） | P1 | 部分 | 流式写出，不一次性入内存。**v0.2.3 交付导出当前结果 / 当前页为 CSV**（M7）：流式写出、路径校验、默认不覆盖已有文件、中途取消不留半截文件，10 万行有基准；**未实现**：单元格/行/列复制、JSON 与 SQL 格式 **v0.2.3 已交付**：导出当前查询结果（已加载行）或表当前页为 CSV，流式写出、绝对路径校验、默认不覆盖（`RENAME_NOREPLACE`）、可取消且不留半截文件，10 万行 0.418 s / 峰值 RSS 增量 824 KiB（#120/PR #136）。CSV 公式注入转义与截断值标记**v0.2.3.1 已交付**（#137 / PR #150）：文本类值危险前缀前置单引号（默认开启、可关）、数值类保持原样、截断单元格在文件末尾追加 `# sqarvo: …` 注释行；六类前缀单测 + 开关两种口径。**v0.2.3.2 已交付整表导出**：表数据 `EX` 可选「当前页 / 整张表」，整表路径由前端按 `TABLE_PAGE_SIZE = 500` 逐页 `BrowseTable`（沿用该标签当前的排序与筛选并在导出开始时冻结）、流式写同一个文件、进度按页回报；取消粒度为行边界 / 页边界（单页 RPC 在飞时要等这一页返回，见 ADR 0022 增量节）。**未实现**：单元格/行/列复制、JSON 与 SQL 格式、MariaDB 整表导出的自动化覆盖 |
+| REQ-RESULT-003 | 复制（单元格/行/列）与导出（CSV/JSON/SQL） | P1 | 部分 | Linux 支持 TSV 复制和 CSV / INSERT 导出，表还可转储建表语句与数据。整表路径使用受驱动验证的只读快照，完成清理后才发布，另见 [gRPC 约定](../api/grpc-conventions.md#结果集与分页)。JSON 导出未实现。初次 CSV 交付、公式转义与上一版整表导出记录分别见 [v0.2.3](../releases/v0.2.3.md)、[v0.2.3.1](../releases/v0.2.3.1.md)、[v0.2.3.2](../releases/v0.2.3.2.md)。 |
 | REQ-RESULT-004 | 大字段截断标记与延迟加载 | P1 | 部分 | SQLite 与 MariaDB 都实现 `Cell.truncated`、64 KiB 上限与字符边界截断（各有测试）；延迟加载未实现，前端只显示前缀并在 tooltip 说明 |
 | REQ-RESULT-005 | 结果集内存上限与背压 | P0 | 已实现 | 客户端行数上限（`SQARVO_RESULT_ROW_LIMIT`，默认 500000）与估算字节上限（`SQARVO_RESULT_BYTES_LIMIT`，默认 512 MiB），触顶停止拉取、保留已加载行并显示 `result.limit_reached`（PR #39）；预取有消费门与单批背压。**已知偏差**：估算不含 GTK 开销，200 列场景实际 604 MB 远高于估算，上限只能防无限增长 |
 
@@ -70,8 +70,8 @@
 | ID | 需求 | 优先级 | 状态 | 验收要点 |
 |---|---|---|---|---|
 | REQ-DDL-001 | 表结构查看 | P1 | 已实现 | 由 `MetadataService.GetDdl` 提供（见 REQ-META-003）：表/视图/序列/索引/触发器的数据库原文或明确错误码；Linux 前端 DDL 面板显示原文正文并可选中复制（#86，PR #98 / `a6008c1`；v0.2.3.3 起不显示来源徽标与「复制」按钮，拼装时保留琥珀警示）。只读，不执行任何 DDL |
-| REQ-DDL-002 | 结构修改（执行 DDL） | P2 | 未实现 | 预览 SQL 后执行 |
-| REQ-XFER-001 | 数据导入 / 导出（含大文件流式） | P2 | 未实现 | 路径校验、覆盖保护 |
+| REQ-DDL-002 | 结构修改（执行 DDL） | P2 | 部分 | Linux 表与视图设计支持类型化草稿和实际 SQL、风险预览。写入依快照、驱动能力、数据库权限及对象状态复核。复杂结构变更仍受限。见 [SchemaService](../api/schema-service.md)。 |
+| REQ-XFER-001 | 数据导入 / 导出（含大文件流式） | P2 | 部分 | 导出见 REQ-RESULT-003。导入和计划中的完整格式范围待交付。 |
 | REQ-DIFF-001 | 结构对比与迁移脚本 | P2 | 未实现 | 只生成脚本，不自动执行 |
 | REQ-ER-001 | ER 图 | P2 | 未实现 | — |
 | REQ-SYNC-001 | 数据同步 | P2 | 未实现 | 高危操作需二次确认 |
@@ -111,15 +111,15 @@ ADR 0021（标签与会话）、ADR 0022（分页/排序/筛选/总数）、ADR 
 | REQ-MCP-004 | 只读查询与 EXPLAIN | P0 | 已实现 | `execute_readonly_query` / `get_table_sample` / `explain_query` 三个入口 + 值序列化契约（`tools/value.rs` 单点：大整数超 IEEE-754 安全区转十进制字符串、Decimal 走未缩放整数+标度的字符串形式不经浮点、二进制 base64、`TIMESTAMP` 用 RFC 3339 带偏移、无法归类的值给 `{"unsupported_type","text"}` 不伪装）；服务端强制限额 200 行默认 / 1000 行硬上限 / 单次 1 MiB / 10 s 超时（超时后请求取消数据库查询），Agent 自带的 `LIMIT` 越不过去；行级与单元格级截断双标记分离（`truncated` + `truncated_reason ∈ none/rows/bytes/rows_and_bytes`，被截断的单元格变 `{"truncated":true,"type":...,"value":...}` 对象、短值是裸标量，ADR 0007）；`get_table_sample` 复用驱动的表数据浏览通道（标识符引用由驱动完成，不拼 SQL）；`explain_query` 拒绝用户自带 `EXPLAIN` 或 `ANALYZE`，服务端为 MariaDB 生成普通 `EXPLAIN`，V2.3 为 SQLite 生成 `EXPLAIN QUERY PLAN`（见 REQ-MCP-015）；SQLite 档案不支持切库 → `capability.unsupported`。证据：#208 / PR #214 / `adddd58`，#209 / PR #216 / `16db692`，#211 / PR #219 / `bd8ff28`；`cargo test -p sqarvo-mcp`（`tools_sqlite.rs` 的 `row_limit_truncates_and_reports_the_reason`、`byte_limit_truncates_before_the_row_limit`、`cell_level_truncation_is_independent_from_result_truncation`、`sqlite_query_plan_preserves_native_columns`、`client_cancel_signal_cancels_the_query`）+ `tools_mariadb.rs`（`explain_query_returns_a_plan_and_never_executes_the_query` 等）在严格档真实库跑过；本泳道用真实二进制实测 200 行截断（`truncated_reason="rows"`）与 200 KiB 预算下的字节截断。已知限制：超时由外层计时 + `cancel` 实现，驱动级单次执行超时未实现（见 REQ-MCP-005 与 ADR 0032） |
 | REQ-MCP-005 | 查询安全策略 | P0 | 已实现 | sqlparser **0.64** + `MySqlDialect` 的 AST 判定（[ADR 0033](../decisions/0033-sql-parser-readonly-policy.md)）：解析失败即按 fail-closed 拒（`mcp.sql_parse`，含保持默认的递归深度 limit=50，刻意不调高）、只允许单条语句（多语句拒）、顶层白名单只放 `Statement::Query`（SELECT / 只读 WITH）且 `_ =>` 兜底拒未来新增变体、一次 visitor 全树遍历拒一切 INTO 形态 / 锁定读（`FOR UPDATE`·`FOR SHARE`·`NOWAIT`·`SKIP LOCKED`·`OF`）/ 优化器 hint / 数据修改 CTE / `:=` 会话变量赋值 / 危险函数表（`LOAD_FILE`·`SLEEP`·`BENCHMARK`·`GET_LOCK`·`RELEASE_LOCK`·`RELEASE_ALL_LOCKS`·`NEXTVAL`，按限定名末段小写匹配，动态函数名保守拒）；并发 = 进程 `Semaphore(2)`（硬上限 4，与 `QueryRegistry.max_concurrent` 同源）+ 同 alias 单在途（[ADR 0008](../decisions/0008-session-concurrency.md)）+ 会话执行锁，许可耗尽排队不报错；AST 只是纵深第一层，服务端限额、驱动层与「只给 `SELECT` 的数据库账号」继续叠加（模板见 [mcp-tools.md §8](../api/mcp-tools.md)）。已接受的取舍：`PROCEDURE ANALYSE()` 是唯一的真只读误杀（不做例外放行）；`IN` 列表长度参与指纹；方言差异清单里的语句全部拒。证据：#208 / PR #214 / `adddd58`，#211 / PR #219 / `bd8ff28`；`cargo test -p sqarvo-mcp --test policy_snapshots`（正向放行 61 例、策略拒绝 66 例、fail-closed 13 例、EXPLAIN 旁路负面 79 例同码拒绝、消息分类词与指纹合同），全离线；本泳道另用真实二进制复现 `DELETE` → `mcp.readonly_violation`（文案点名语句类型）与解析失败路径 |
 | REQ-MCP-006 | MCP 审计 | P1 | 已实现 | `AppPaths::data_dir()/mcp/audit.jsonl`（Linux 实测 `~/.local/share/sqarvo/mcp/audit.jsonl`），每次 `tools/call` 成功与失败各一行：`timestamp` / `request_id` / `client_info` / `tool_name` / `connection_alias` / `database` / `sql_fingerprint` / `execution_time_ms` / `returned_rows` / `truncated` / `success` / `error_code`（分类）/ `error_subcode`（稳定子码）；默认**不**记完整 SQL、结果集与任何凭据（`AuditRecord` 结构里没有放原文的字段，指纹=字面量掩码后 unparse 再 SHA-256）；分类与子码分开存，按分类统计与按子码定位都不用二次映射；审计写失败要可见（成功路径写不进就不交付结果并返回 `mcp.internal`，失败路径写不进只记日志、不覆盖原错误）；轮转 10 MiB × 5 且只在完整记录边界轮转（不出现半行）；文件 0600 / 目录 0700，已存在的宽权限会被收紧，收紧失败直接报错；同进程内串行化、跨进程使用共用的文件锁（Unix `flock`，Windows `LockFileEx`），争用时退化写 `audit.<pid>.jsonl`（不阻塞、不丢记录）。**已知限制（已入 ADR 0032）**：`flock` 只串行化「追加一行」，不保护跨进程轮转，两个实例仍可能在轮转窗口互相覆盖——V1 不宣称多实例安全；Windows 锁未实机验证。资源读取因全局策略、档案歧义或需要重启而被拒绝时写入审计。普通资源读取沿用 V1 的审计范围。证据：#207 / PR #213 / `31e13d8`，#211 / PR #219 / `bd8ff28`；`cargo test -p sqarvo-mcp --test audit_concurrency`（双进程逐行完整、flock 争用退化 pid sidecar、注入轮转后行数与整行性、单进程并发不交错、脱敏不变量）+ `audit` 单测的「失败记录含分类与子码但无文案」「审计行永不含密码」断言；本泳道实测两次调用（一次成功一次被策略拒）落出两行完整记录、`sql_fingerprint` 为 64 位 hex 且无 SQL 原文 |
-| REQ-MCP-007 | 全局访问开关与即时撤销 | P0 | 部分 | 默认关闭。开启覆盖当前及未来档案。新请求重新读取策略，关闭、读失败或档案删除即拒绝，失效会话在请求边界释放。新增或修改档案需重启 MCP |
+| REQ-MCP-007 | 全局访问开关与即时撤销 | P0 | 部分 | 默认关闭。开启覆盖当前及未来档案。新请求重新读取共享档案与策略，关闭、读失败或档案删除即拒绝，失效会话在请求边界释放。服务级配置变更在重启后生效。 |
 | REQ-MCP-008 | 全局只读策略 | P0 | 部分 | 默认只读。关闭只读需开启访问并确认。保留 V1 SQL AST 策略与只读工具范围，Agent 无法更改策略 |
 | REQ-MCP-009 | 旧配置兼容迁移 | P1 | 部分 | 按路径和 SHA-256 幂等导入 GTK、Windows v1 和 MCP 旧档案，保留备份和凭据引用。旧连接白名单不得开启全局访问。Linux SQLite 路径区分大小写，迁移保留不同的目标与设置。见[迁移和备份恢复](../api/connection-profiles.md#迁移) |
 | REQ-MCP-010 | 回环 Streamable HTTP 与认证 | P0 | 已实现 | Linux 复用 stdio 工具与资源，固定回环，安全认证与轮换，保留请求级数据库授权。见 #239、#240 |
 | REQ-MCP-011 | GTK MCP 管理中心 | P0 | 已实现 | 一级 MCP 入口、真实服务状态、端口管理、启停和现有权限。见 #240、#241 |
 | REQ-MCP-012 | 安全 Agent 接入 | P1 | 已实现 | 动态地址、客户端配置与提示词，HTTP 凭据由本机密钥环提供。见 #242 |
-| REQ-MCP-013 | MCP V2 结构化写入和预览 | P0 | 已实现 | 用户关闭 MCP 只读后，工具可按数据库权限执行受控插入、更新和删除。提交前核对范围，失败回滚，审计记录事务终态。MariaDB 需 DBA 部署资格与 DDL 权限隔离。隔离 SQLite、MariaDB 11.8.6、stdio 与托管 HTTP 定向验收通过。执行跟踪见 [M12](https://github.com/jacketzc/Sqarvo/milestone/13)。见 [ADR 0037](../decisions/0037-mcp-bounded-writes.md)。 |
-| REQ-MCP-014 | MCP V2.2 受控 DDL | P0 | 实施中 | 使用全局数据权限与数据库权限，提供表、列和索引的结构化变更及预览。SQLite 与受管 MariaDB 分开处理 Schema 事务、终态、撤权和审计。跟踪见 [#250](https://github.com/jacketzc/Sqarvo/issues/250) 与 [ADR 0039](../decisions/0039-mcp-controlled-ddl.md)。 |
-| REQ-MCP-015 | MCP V2.3 Schema Intelligence | P0 | 实施中 | SQLite 与 MariaDB 的外键、约束、索引及列属性、分页 Schema、原生 DDL、估算统计与原生查询计划。沿用全局 MCP 授权，保持两种传输及旧工具兼容。见 [#251](https://github.com/jacketzc/Sqarvo/issues/251) 与 [ADR 0040](../decisions/0040-mcp-schema-intelligence.md)。 |
+| REQ-MCP-013 | MCP V2 结构化写入和预览 | P0 | 已实现 | 启用访问并关闭只读后可按数据库权限执行受控 DML。普通 MariaDB InnoDB 表支持独立插入；受管更新、删除和显式写事务要求 DBA 配置。隔离 SQLite、MariaDB 11.8.6、stdio 与托管 HTTP 的历史定向验收见 [MCP 工具参考](../api/mcp-tools.md#v2-结构化写入)。跟踪见 [M12](https://github.com/jacketzc/Sqarvo/milestone/13)。 |
+| REQ-MCP-014 | MCP V2.2 受控 DDL | P0 | 已实现 | SQLite 与符合条件的 MariaDB 部署可通过结构化工具预览及执行受控表、列和索引变更。具体支持集、准入、终态及定向证据见 [MCP 受控 DDL](../api/mcp-tools.md#v22-controlled-ddl)。跟踪见 [#250](https://github.com/jacketzc/Sqarvo/issues/250)。 |
+| REQ-MCP-015 | MCP V2.3 Schema Intelligence | P0 | 已实现 | SQLite 与 MariaDB 提供分页结构、外键、约束、索引及列属性、原生 DDL、引擎统计与查询计划。沿用全局授权与两个传输。见 [MCP Schema Intelligence](../api/mcp-tools.md#v23-schema-intelligence)。跟踪见 [#251](https://github.com/jacketzc/Sqarvo/issues/251)。 |
 
 REQ-MCP-013 的显式事务扩展由 [M13](https://github.com/jacketzc/Sqarvo/milestone/14) 和 [#249](https://github.com/jacketzc/Sqarvo/issues/249) 跟踪，验收见 [MCP 工具参考](../api/mcp-tools.md#v21-explicit-transactions)。
 

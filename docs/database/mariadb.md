@@ -3,9 +3,13 @@
 实现：`backend/crates/drivers/mariadb`（`mysql_async` 0.37，MIT/Apache-2.0）。
 选型依据见 [ADR 0011](../decisions/0011-mariadb-driver.md)，通用约定见 [Driver SPI](./driver-spi.md)。
 
-- 已验证服务端：`11.4.13-MariaDB`（Linux，容器）；声明支持范围 `10.6`（LTS 下限）– `11.4`。
-- 未验证：MySQL 8.x（认证插件、二进制 JSON、默认排序规则均不同）、MariaDB 10.6 以下。
-  驱动标识是 `mariadb`，不要把它当作「MySQL 已支持」的依据。
+- 驱动描述符声明 `10.6`–`11.4`。基础驱动集成与真实 TLS 握手的历史证据来自 Linux
+  上的 `mariadb:11.4` 容器，其中类型探针实际版本为 `11.4.13-MariaDB`。
+- MariaDB 10.6（含声明下限）及其他未列证的版本、MySQL 8.x 和客户端证书双向 TLS 均未验证。
+  历史验证与当前候选状态见[数据库支持矩阵](../planning/release-plan.md#支持矩阵v0233)。
+- MariaDB 11.8.6 的证据限于特定路径。桌面结构管理见 [Driver SPI](driver-spi.md#结构管理)，
+  MCP 受控写入见 [MCP 工具参考](../api/mcp-tools.md#v2-结构化写入)。这些路径的版本和原生权限
+  限制独立于基础驱动的声明范围。
 - 每个会话占用两条服务端连接：一条执行语句，一条仅在取消时用于 `KILL QUERY`。
 
 ## 值表示：先按列类型，再解析字节
