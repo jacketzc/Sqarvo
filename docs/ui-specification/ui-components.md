@@ -887,16 +887,16 @@ kind `area` · status `active`
 kind `container` · status `active` · parent `dialogs`
 
 - 样式：槽位 `dialogs`；尺寸 `gap_md`、`gap_page`
-- 无障碍：可访问名「新建连接」；Tab 默认动作是「保存并连接」（Enter 即保存并连接）
+- 无障碍：可访问名「新建连接 / 编辑连接」；Tab Enter 触发当前对话框的默认保存动作
 - 原生控件：gtk:AdwDialog + AdwPreferencesPage
-- 同步：Linux done（§2.3 编辑连接 + dialog.rs build / apply_saved 复核）
-- 实现备注：宽度 560 是代码常量，未进 metrics（P1 补齐）。标题始终是「新建连接」，编辑模式不改标题：两种模式的差异只在预填的字段与凭据引用上，不在措辞上。标题栏左侧只有「取消」；主体是「连接参数」表单 + 凭据说明两块；底部是状态行与两个提交按钮。字段显隐由 driver_form 的一张描述表决定，界面代码里没有按驱动 ID 分支：加驱动不改界面代码。系统凭据库不可用或密码写入失败时如实报错，不回退明文保存；对话框只收集输入与展示结果，RPC 在 worker 线程执行。
+- 同步：Linux done（隔离 X11 test_01_startup.py::test_connection_dialog_open_and_cancel 验证新建与取消；test_save_and_connect_creates_another_profile_for_the_same_target 验证新建并连接；test_06_mcp_access.py::test_edit_profile_preserves_id_and_increments_revision 验证编辑预填路径、免密码与保存后保留 UUID 且不建立会话。）
+- 实现备注：宽度 560 是代码常量，未进 metrics（P1 补齐）。新建和编辑各用自己的标题与保存动作。编辑已有档案时保留 UUID；编辑保存仅更新档案，不发起连接。标题栏左侧只有「取消」；主体是「连接参数」表单 + 凭据说明两块；底部是状态行与两个提交按钮。字段显隐由 driver_form 的一张描述表决定，界面代码里没有按驱动 ID 分支：加驱动不改界面代码。系统凭据库不可用或密码写入失败时如实报错，不回退明文保存；对话框只收集输入与展示结果，RPC 在 worker 线程执行。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| load | 后端已握手（未握手时工具条「连接」与菜单项禁用；动作本身也直接返回，只记日志「后端尚未连接，忽略「新建连接」」，不发任何请求） | 打开对话框：标题「新建连接」、副标题「未选择驱动」，驱动下拉默认选中 MariaDB（存在时）；已打开时只把它前置，不叠第二个 | `src/ui.rs:1109、src/ui.rs:1111、src/ui.rs:1114、src/dialog.rs:133` |
-| load | 从对象树右键「编辑连接…」进入，或按保存凭据连接时发现缺密码 | 用已保存连接预填非敏感字段（驱动、主机、端口、库、用户名、文件路径、只读、TLS 档位）；密码行留空，已有 credential_ref 时复用它并在状态行提示「已填入保存的连接：密码将从系统凭据库读取」，引用为空时提示「已填入保存的连接；请输入密码后连接」；不自动连接，用户仍需点「测试连接」或「保存并连接」 | `src/dialog.rs:614、src/dialog.rs:643、src/dialog.rs:646、src/ui.rs:1128` |
-| load | 从对象树 / 启动态按保存的凭据连接时凭据缺失（配置里没有引用，或后端回 credential.not_found） | 打开预填对话框，并在状态行写「这条连接缺少密码，请编辑后重试（<原因>）」：原因分别是「配置里没有凭据引用」或「<stage>: <message>（credential.not_found）」；不发连接 RPC，真正的失败分类由用户重新提交后的结果给出 | `src/ui.rs:490、src/ui.rs:1199、src/ui.rs:1226、src/dialog.rs:574` |
+| load | 后端已握手（未握手时工具条「连接」与菜单项禁用；动作本身也直接返回，只记日志「后端尚未连接，忽略「新建连接」」，不发任何请求） | 打开「新建连接」。驱动下拉默认选中 MariaDB（存在时），副标题显示当前驱动；驱动清单为空时显示「未选择驱动」。已打开时将其前置 | `src/ui.rs::open_connection_dialog_for、src/dialog.rs::ConnectionDialog::build` |
+| load | 从对象树右键「编辑连接…」进入，或按保存凭据连接时发现缺密码 | 打开「编辑连接」并预填已保存的非敏感字段。需要凭据的驱动保留空密码行并按引用是否存在提示从凭据库读取或重新输入。文件型驱动无需凭据。用户可测试连接或保存档案，保存编辑只更新档案 | `src/dialog.rs::ConnectionDialog::apply_saved、src/ui.rs::submit` |
+| load | 从对象树 / 启动态按保存的凭据连接时凭据缺失（配置里没有引用，或后端回 credential.not_found） | 打开预填对话框，状态行写「这条连接缺少密码，请编辑后重试（<原因>）」。引用缺失时先验证配置并跳过连接请求；引用已失效时显示本次连接返回的 credential.not_found | `src/browse.rs::saved_click_action、src/ui.rs::prompt_for_saved_credentials` |
 
 ### `dialogs.connection.header` 标题与副标题
 
@@ -904,14 +904,14 @@ kind `control` · status `active` · parent `dialogs.connection`
 
 - 样式：槽位 `dialogs`；尺寸 `font_title`、`font_panel`
 - 无障碍：可访问名「连接对话框标题」
-- 同步：Linux done（dialog.rs apply_selection / set_pending 复核）
+- 同步：Linux done（隔离 X11 test_01_startup.py::test_connection_form_switch_validation_and_pending 读取驱动副标题和在途握手提示，并验证回包恢复驱动名；test_06_mcp_access.py::test_edit_profile_preserves_id_and_increments_revision 核对编辑标题。）
 - 实现备注：副标题只说「当前驱动是谁」，不写主机 / 用户：那两样在表单里本身可见。标题字号由 AdwWindowTitle 决定，未进 metrics。标题按入口变：工具条「连接」是「新建连接」，对象树「编辑连接…」是「编辑连接」（同时改窗口标题与标题栏）。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| load | 对话框构建或驱动切换 | 副标题 = 当前驱动的显示名（后端 ListDrivers 返回的 display_name）；没有可选驱动时写「未选择驱动」 | `src/dialog.rs:450、src/dialog.rs:138` |
-| load | 从「编辑连接…」进入 | 标题改「编辑连接」；对话框标题属性与标题栏同步改 | `src/dialog.rs:408、src/ui.rs:3838` |
-| load | 「测试连接」或「保存并连接」的请求在飞 | 副标题改为「正在与数据库握手…」；回包后恢复为驱动显示名 | `src/dialog.rs:510、src/dialog.rs:529` |
+| load | 对话框构建或驱动切换 | 副标题 = 当前驱动的显示名（后端 ListDrivers 返回的 display_name）；没有可选驱动时写「未选择驱动」 | `src/dialog.rs::ConnectionDialog::apply_selection` |
+| load | 从「编辑连接…」进入 | 标题改「编辑连接」；对话框标题属性与标题栏同步改 | `src/dialog.rs::ConnectionDialog::set_editing` |
+| load | 「测试连接」「保存并连接」或「保存」的请求在途 | 副标题改为「正在与数据库握手…」；回包后恢复为驱动显示名 | `src/dialog.rs::ConnectionDialog::set_pending` |
 
 ### `dialogs.connection.driver` 驱动下拉
 
@@ -919,21 +919,21 @@ kind `control` · status `active` · parent `dialogs.connection`
 
 - 样式：槽位 `dialogs`；尺寸 `font_ui`、`secondary_min_height`
 - 无障碍：可访问名「驱动」；Tab 可聚焦；↑ / ↓ 换驱动
-- 同步：Linux done（dialog.rs apply_selection 与 DriverChoice::from_summary 复核）
+- 同步：Linux done（隔离 X11 test_01_startup.py::test_connection_dialog_open_and_cancel 验证默认 MariaDB，test_save_and_connect_creates_another_profile_for_the_same_target 验证原生切换 SQLite。隔离 GTK dialog::tests::apply_saved_keeps_the_unsupported_driver_status 验证未知驱动的预填保留原因并禁用提交，已知免凭据驱动清空状态。）
 - 实现备注：清单只来自后端 SystemService.ListDrivers，前端不硬编码；默认值偏好 MariaDB 只是肌肉记忆，不是清单。下拉标签形如「显示名（driver_id）」；前端没有表单的驱动照样列出，标签追加「前端暂无表单」。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
 | load | 对话框构建 | 列出后端全部驱动并默认选中 MariaDB（不存在时选第一个）；后端没返回驱动时只显示「（后端未返回任何驱动）」，下拉与两个提交按钮一并禁用，状态行写「后端没有注册任何驱动（ListDrivers 为空）：无法新建连接」 | `src/dialog.rs:147、src/dialog.rs:292、src/dialog.rs:469` |
-| load | 切换驱动 | 按驱动族重排字段可见性、按能力重建 TLS 档位标签、补回被清空的主机 / 端口默认值；前端没有该驱动表单时清空并禁用提交，状态行写「此版本前端没有驱动「<driver_id>」的连接表单：请升级前端，或换一个驱动」 | `src/dialog.rs:408、src/dialog.rs:312、src/dialog.rs:461` |
+| load | 切换驱动或预填已保存档案 | 按驱动族更新字段可见性、按能力重建 TLS 档位标签、补回被清空的主机和端口默认值。前端没有该驱动表单时禁用提交，并显示「此版本前端没有驱动「<driver_id>」的连接表单：请升级前端，或换一个驱动」；预填档案时保留该原因 | `src/dialog.rs::ConnectionDialog::apply_selection、src/dialog.rs::ConnectionDialog::apply_saved` |
 
 ### `dialogs.connection.fields` 连接参数表单（按驱动族显隐）
 
 kind `container` · status `active` · parent `dialogs.connection`
 
 - 样式：槽位 `dialogs`；尺寸 `gap_xs`、`gap_md`
-- 同步：Linux done（driver_form.rs fields_for 描述表 + dialog.rs 显隐接线）
-- 实现备注：服务器型驱动显示主机 / 端口 / 库 / 用户名 / TLS / 密码；文件型驱动只显示数据库文件与只读打开。隐藏的字段不进入 ConnectionParams：不是「显示了但不填」。分组标题「连接参数」；顺序固定，不随驱动重排。
+- 同步：Linux done（隔离 X11 test_01_startup.py::test_connection_form_switch_validation_and_pending 操作原生驱动下拉，验证服务器/文件字段显隐及切回服务器后恢复空主机和端口的默认值。）
+- 实现备注：驱动与别名为公共行。服务器型驱动显示主机 / 端口 / 库 / 用户名 / TLS / 密码；文件型驱动显示数据库文件与只读打开。隐藏的字段不进入 ConnectionParams：不是「显示了但不填」。分组标题「连接参数」；顺序固定，不随驱动重排。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
@@ -945,7 +945,7 @@ kind `control` · status `active` · parent `dialogs.connection.fields`
 
 - 样式：槽位 `dialogs`；尺寸 `font_ui`、`secondary_min_height`
 - 无障碍：可访问名「主机」
-- 同步：Linux done（dialog.rs 默认值 + driver_form.rs 校验文案）
+- 同步：Linux done（隔离 X11 test_01_startup.py::test_connection_form_switch_validation_and_pending 验证空主机提示、默认值及切换驱动后恢复。）
 - 实现备注：新建时的初值与切回服务器型驱动时的补值是 127.0.0.1；文件型驱动下不显示。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
@@ -973,7 +973,7 @@ kind `control` · status `active` · parent `dialogs.connection.fields`
 
 - 样式：槽位 `dialogs`；尺寸 `font_ui`、`secondary_min_height`
 - 无障碍：可访问名「端口」
-- 同步：Linux done（driver_form.rs 端口解析与两条文案）
+- 同步：Linux done（隔离 X11 test_01_startup.py::test_connection_form_switch_validation_and_pending 读取空端口与超范围端口的不同提示，并验证默认端口恢复。）
 - 实现备注：新建时的初值是 3306；输入框是数字用途（不是数字键盘强制的自绘控件）。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
@@ -987,7 +987,7 @@ kind `control` · status `active` · parent `dialogs.connection.fields`
 
 - 样式：槽位 `dialogs`；尺寸 `font_ui`、`secondary_min_height`
 - 无障碍：可访问名「用户名」
-- 同步：Linux done（driver_form.rs 用户名校验）
+- 同步：Linux done（隔离 X11 test_01_startup.py::test_connection_form_switch_validation_and_pending 验证缺少用户名时的提示及输入后的校验推进。）
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
@@ -998,8 +998,8 @@ kind `control` · status `active` · parent `dialogs.connection.fields`
 kind `control` · status `active` · parent `dialogs.connection.fields`
 
 - 样式：槽位 `dialogs`；尺寸 `font_ui`、`secondary_min_height`
-- 无障碍：可访问名「数据库」
-- 同步：Linux done（dialog.rs 行标题 + driver_form.rs default_name）
+- 无障碍：可访问名「数据库（可选：留空则连接后浏览所有库）」
+- 同步：Linux done（隔离 X11 test_01_startup.py::test_connection_form_switch_validation_and_pending 读取说明可选且默认留空的数据库输入，验证留空可继续校验。Rust driver_form::tests::mariadb_accepts_an_empty_database_as_no_default_catalog 和 name_degrades_to_user_at_host_without_a_default_database 验证草稿及无尾随斜杠的会话名。）
 - 实现备注：行标题本身就是说明：「数据库（可选：留空则连接后浏览所有库）」，不靠 tooltip 才说清可选。空库名是合法值：语义是「没有默认库」，不是缺必填项。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
@@ -1012,7 +1012,7 @@ kind `control` · status `active` · parent `dialogs.connection.fields`
 
 - 样式：槽位 `dialogs`；尺寸 `font_ui`、`secondary_min_height`
 - 无障碍：可访问名「密码」
-- 同步：Linux done（dialog.rs apply_saved（留空 + 复用引用）+ driver_form.rs 密码校验）
+- 同步：Linux done（隔离 X11 test_01_startup.py::test_connection_form_switch_validation_and_pending 验证无引用时空密码提示及文件驱动隐藏密码。Rust driver_form::tests::mariadb_validation_blocks_empty_host_port_and_username 验证已有引用时可留空。）
 - 实现备注：输入框是密码专用的输入行（自带显示 / 隐藏切换），内容不进日志、不进配置。密码永不回显：没有「读出旧密码」的路径，编辑模式下这一行一定是空的。密码随草稿交给 worker 后即被对话框丢弃，本模块不保存它。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
@@ -1026,7 +1026,7 @@ kind `control` · status `active` · parent `dialogs.connection.fields`
 
 - 样式：槽位 `dialogs`；尺寸 `font_ui`、`secondary_min_height`
 - 无障碍：可访问名「TLS 模式」
-- 同步：Linux done（dialog.rs rebuild_tls_model / tls_subtitle_for + TlsMode::label_for）
+- 同步：Linux done（隔离 X11 test_01_startup.py::test_connection_form_switch_validation_and_pending 验证默认「优先」、MariaDB 证书链限制提示、跨驱动保留 TLS 选项和切换档位后提示消失。Rust dialog::tests 验证能力与标签映射。）
 - 实现备注：五档固定顺序：禁用（disabled）/ 优先（preferred）/ 必需（required）/ 校验 CA（verify-ca）/ 完整校验（verify-full）；默认「优先」。标签随驱动能力重建：驱动做不到只校链时，第四档写「校验 CA（verify-ca，本驱动等同 verify-full）」并给副标题「本驱动无法只校验证书链：仍会校验主机名」。文件型驱动没有 TLS：不显示该行，落盘的 tls_mode 是 disabled，不写一个假的安全策略。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
@@ -1040,7 +1040,7 @@ kind `control` · status `active` · parent `dialogs.connection.fields`
 
 - 样式：槽位 `dialogs`；尺寸 `font_ui`、`secondary_min_height`
 - 无障碍：可访问名「数据库文件」
-- 同步：Linux done（dialog.rs open_file_chooser + driver_form.rs 路径校验）
+- 同步：Linux done（隔离 X11 test_01_startup.py::test_connection_form_switch_validation_and_pending 验证空路径与缺文件提示和真实 SQLite 连接。test_sqlite_file_chooser_cancel_and_select 验证原生选择器取消保留路径且无错误日志，接受已有文件后回填路径。）
 - 实现备注：路径可手输，也可点行尾「浏览」用系统文件选择器（标题「选择 SQLite 数据库文件」，过滤 *.db、*.sqlite、*.sqlite3）。文件选择器取消不算错误：不写行、不记错误日志。:memory: 是合法路径：不要求文件存在。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
@@ -1054,7 +1054,7 @@ kind `control` · status `active` · parent `dialogs.connection.fields`
 
 - 样式：槽位 `dialogs`；尺寸 `font_ui`、`min_target`
 - 无障碍：可访问名「只读打开」
-- 同步：Linux done（driver_form.rs 只读 + 内存库互斥规则）
+- 同步：Linux done（隔离 X11 test_01_startup.py::test_connection_form_switch_validation_and_pending 验证原生只读开关、只读内存库的拒绝提示及只读打开实际合成 SQLite 文件。）
 - 实现备注：副标题「以只读方式连接：数据库会拒绝任何写入（数据页会显示只读原因）」；只对文件型驱动显示。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
@@ -1067,7 +1067,7 @@ kind `control` · status `active` · parent `dialogs.connection`
 
 - 样式：槽位 `dialogs`；尺寸 `font_status`
 - 无障碍：可访问名「密码只写入系统凭据库」
-- 同步：Linux done（dialog.rs credential_note 构建与显隐）
+- 同步：Linux done（隔离 X11 test_01_startup.py::test_connection_form_switch_validation_and_pending 验证凭据说明在 MariaDB 表单出现，切为 SQLite 时消失，切回 MariaDB 时恢复。）
 - 实现备注：只说事实，不说安全承诺以外的内容：配置里只有一个随机引用。不需要密码的驱动隐藏这一行（说了也没有含义）。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
@@ -1095,12 +1095,12 @@ kind `control` · status `active` · parent `dialogs.connection`
 kind `container` · status `active` · parent `dialogs.connection`
 
 - 样式：槽位 `dialogs`；尺寸 `gap_md`、`gap_xl`、`fs_button_min_height`、`min_target`
-- 同步：Linux done（dialog.rs actions 布局 + set_pending 禁用清单）
+- 同步：Linux done（隔离 X11 test_01_startup.py::test_connection_form_switch_validation_and_pending 暂停本用例伴生进程，验证提交按钮与输入行在途禁用、真实键鼠无法改变输入，回包后恢复。）
 - 实现备注：状态行左对齐占满，两个按钮右对齐；底栏上下留白 gap_md、左右留白 gap_xl。对话框本身没有「断开中」这一态：连接 / 断开中的重复点击由连接注册表忽略（见 object_tree 连接行），本对话框只在请求在飞期间整体禁用。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| load | 「测试连接」或「保存并连接」的请求在飞 | 两个按钮、驱动下拉与全部输入行一并禁用（sensitive=false），避免重复提交；回包后按驱动与能力恢复可用性 | `src/dialog.rs:510、src/dialog.rs:755` |
+| load | 「测试连接」「保存并连接」或「保存」的请求在途 | 两个提交按钮、驱动下拉与全部输入行（包含别名）一并禁用，避免重复提交或编辑。回包后按驱动与能力恢复可用性 | `src/dialog.rs::ConnectionDialog::set_pending` |
 
 ### `dialogs.connection.actions.test` 「测试连接」
 
@@ -1108,13 +1108,13 @@ kind `control` · status `active` · parent `dialogs.connection.actions`
 
 - 样式：槽位 `dialogs`；尺寸 `fs_button_min_height`、`min_target`
 - 无障碍：可访问名「测试连接」
-- 同步：Linux done（scripts/run-ui-tests-isolated.sh --gtk-tests <测试二进制> --ignored --test-threads=1 test_reply：2 PASS。当前槽位被替换后，匹配的失败回包仍恢复原对话框输入并显示错误码；原对话框关闭后的迟到回包不影响当前保存或测试的控件和状态行。）
-- 实现备注：不落盘：测试成功只把凭据引用留在对话框里，配置与凭据都不写（写盘只发生在「保存并连接」）。
+- 同步：Linux done（隔离 X11 test_01_startup.py::test_connection_form_switch_validation_and_pending 与 test_save_and_connect_creates_another_profile_for_the_same_target 验证校验、在途禁用、结果及私有档案未变。原生 GTK test_reply 验证按 UUID 恢复原窗口，迟到回包不改变当前保存或测试。）
+- 实现备注：测试不会保存档案或建立持久会话。输入了新密码时，worker 临时写入系统凭据库，收到测试结果后尝试清理该临时引用；已有凭据按引用读取。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
 | click | 有可用驱动（ListDrivers 非空且前端认识该驱动），请求不在飞 | 先做本地校验，通过后整体置为禁用、状态行写「正在测试连接…」，调 TestConnection。只有仍打开且等待该次测试的发起对话框收到结果后恢复可用性并更新状态行；成功回「连接成功：延迟 … ms · 服务端版本 …」，失败回分类错误两行。 | `src/dialog.rs::request、src/dialog.rs::finish_test、src/ui.rs 的 Event::Tested 分支` |
-| click | 没有可用驱动（后端未返回驱动，或前端没有该驱动的表单） | 按钮禁用，点不动：不发测试请求，也不退回一份写死的 MariaDB 表单 | `src/dialog.rs:445、src/dialog.rs:159` |
+| click | 没有可用驱动（后端未返回驱动，或前端没有该驱动的表单） | 按钮禁用，点不动：不发测试请求，也不退回一份写死的 MariaDB 表单 | `src/dialog.rs::ConnectionDialog::apply_selection` |
 
 ### `dialogs.connection.actions.save` 保存动作（新建：「保存并连接」/ 编辑：「保存」）
 
@@ -1122,13 +1122,13 @@ kind `control` · status `active` · parent `dialogs.connection.actions`
 
 - 样式：槽位 `dialogs`；尺寸 `fs_action_min_height`、`min_target`；颜色 `sqarvo_brand_deep`、`sqarvo_brand_on_deep`
 - 无障碍：可访问名「保存并连接（新建）/ 保存（编辑）」
-- 同步：Linux done（tests/ui/linux/test_01_startup.py::test_save_and_connect_creates_another_profile_for_the_same_target 覆盖同目标双档案；tests/ui/linux/test_06_mcp_access.py 覆盖按 UUID 编辑及 revision。）
+- 同步：Linux done（隔离 X11 test_01_startup.py::test_save_and_connect_creates_another_profile_for_the_same_target 验证保存期间取消和 Escape 均无法关闭，结算后对话框关闭，私有存储保留原档案并只新增一个同目标档案。test_06_mcp_access.py 验证按 UUID 编辑及 revision。）
 - 实现备注：建议动作：实底用品牌深档 + 深档前景（与工具条「连接」同一条 token），hover / active 只叠半透明，不退回系统强调色。两种入口两种语义：新建 = 保存并立即连接；编辑 = **只保存**（写配置与凭据，不建会话、不重连），下次连接时生效。档案由 SaveProfile 写入，密码保存在系统凭据库；档案仅保存凭据引用。新建保存成功即建立会话并关闭对话框，落到工作区；编辑保存成功只关闭对话框并刷新树上那一行；保存失败则对话框留着、状态行给原因。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| click | 新建态（工具条「连接」进入）、本地校验通过、驱动可用 | 整体置为禁用，状态行写「正在保存密码并建立会话…」。密码写入系统凭据库，档案仅保存凭据引用。每次新建成功都保存一个独立 UUID，即使目标或别名相同；连接新档案后关闭对话框并进入工作区。 | `src/dialog.rs::request、src/config.rs::save_request、src/backend/worker.rs::run_save_and_connect` |
-| click | 编辑态（「编辑连接…」进入）、本地校验通过 | 按钮文案是「保存」。按 UUID 与 revision 更新所选档案，允许与其它档案指向同一目标。成功后关闭对话框，连接行按新名称或目标重绘。编辑保存不建立会话。 | `src/config.rs::save_request、src/backend/worker.rs::run_save_only` |
+| click | 新建态（工具条「连接」进入）、本地校验通过、驱动可用 | 整体置为禁用，状态行写「正在保存密码并建立会话…」。保存请求结算前禁止取消和普通原生关闭。密码写入系统凭据库，档案仅保存凭据引用。每次新建成功都保存一个独立 UUID，即使目标或别名相同；连接新档案后关闭对话框并进入工作区。 | `src/dialog.rs::request、src/config.rs::save_request、src/backend/worker.rs::run_save_and_connect` |
+| click | 编辑态（「编辑连接…」进入）、本地校验通过 | 按钮文案是「保存」。按 UUID 与 revision 更新所选档案，允许与其它档案指向同一目标。保存结算前禁止取消和普通原生关闭。成功后关闭对话框并刷新连接行，失败则显示原因并恢复关闭操作。编辑保存不建立会话。 | `src/config.rs::save_request、src/backend/worker.rs::run_save_only` |
 | click | 本地校验不通过 | 不提交：状态行给原因，对话框保持打开，用户改正后可再点 | `src/dialog.rs:739` |
 | click | 后端 worker 不可用（已退出或未握手） | 状态行写「本地后端未连接」（错误码 backend.unavailable），按钮恢复可点，不假装已保存 | `src/ui.rs:1408、src/ui.rs:1410、src/backend/connection.rs:489` |
 
@@ -1138,12 +1138,13 @@ kind `control` · status `active` · parent `dialogs.connection.actions`
 
 - 样式：槽位 `dialogs`；尺寸 `fs_button_min_height`、`min_target`
 - 无障碍：可访问名「取消」
-- 同步：Linux done（dialog.rs cancel 接线与注释）
+- 同步：Linux done（隔离 X11 test_01_startup.py::test_connection_dialog_open_and_cancel 验证提交前可点取消或按 Escape 关闭；test_save_and_connect_creates_another_profile_for_the_same_target 验证保存请求在途时两个入口均不能关闭，结算后正常关闭。）
 - 实现备注：在标题栏左侧，不在底部操作条里：破坏性为零的出口不需要挤在提交按钮旁边。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| click | 对话框已打开 | 直接关闭：不写配置、不写凭据、不建会话；再次打开从默认值重新开始 | `src/dialog.rs:141、src/dialog.rs:305` |
+| click | 对话框已打开，且没有已派发、尚未结算的保存请求 | 点击取消或使用 Escape 可关闭对话框。提交前关闭只丢弃表单输入，新建对话框重开时从默认值开始 | `src/dialog.rs::ConnectionDialog::build、src/dialog.rs::ConnectionDialog::request` |
+| load | 「保存并连接」或「保存」已派发，尚未结算 | 禁用取消和普通原生关闭（包括 Escape）。保存结果结算后恢复关闭，成功仍按原流程关闭对话框 | `src/dialog.rs::ConnectionDialog::request、src/dialog.rs::ConnectionDialog::set_pending` |
 
 ### `dialogs.about` 关于对话框
 
@@ -1152,13 +1153,13 @@ kind `container` · status `active` · parent `dialogs`
 - 样式：槽位 `dialogs`；尺寸 `gap_page`、`gap_md`、`gap_lg`
 - 无障碍：可访问名「关于 Squarvo」
 - 原生控件：gtk:AdwDialog（自绘内容）
-- 同步：Linux done（§1.4 帮助 → 关于 + ui.rs show_about 逐行对照）
+- 同步：Linux done（隔离 X11 test_01_startup.py::test_handshake_stage_and_about 验证握手前和握手后均可打开、重复触发只有一个关于对话框，以及原生关闭。）
 - 实现备注：自绘对话框：宽度 620、高度 520 是代码常量，未进 metrics（P1 补齐）。不依赖后端：后端未握手时照样能打开，诊断区块改写端点文件与「后端：尚未握手完成」。内容顺序固定：应用名与版本 → 「后端诊断」标题 → 诊断逐行 → 保密说明。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| load | 帮助 → 关于 Squarvo（任意状态，不依赖后端） | 打开对话框；已打开时只把它前置，不叠第二个 | `src/ui.rs:5301、src/ui.rs:5302、src/ui.rs:4635` |
-| load | 内容高于可视区 | 纵向滚动，横向永不滚动；长路径按字符折行，不让一个没有空格的长字符串把对话框顶宽 | `src/ui.rs:5377、src/ui.rs:5363` |
+| load | 帮助 → 关于 Squarvo（任意状态，不依赖后端） | 打开对话框；已打开时只把它前置，不叠第二个 | `src/ui.rs::show_about、src/ui.rs（win.about）` |
+| load | 内容高于可视区 | 纵向滚动，横向永不滚动；长路径按字符折行，不让一个没有空格的长字符串把对话框顶宽 | `src/ui.rs::show_about（ScrolledWindow、WrapMode::WordChar）` |
 
 ### `dialogs.about.app_info` 名称 / 版本 / 一句说明
 
@@ -1166,12 +1167,12 @@ kind `control` · status `active` · parent `dialogs.about`
 
 - 样式：槽位 `dialogs`；尺寸 `font_panel`
 - 无障碍：可访问名「Sqarvo 版本」
-- 同步：Linux done（ui.rs show_about 应用信息三行）
-- 实现备注：版本号取编译期包版本，不写死文案；字号来自 Adw 的 title-1 与 dim-label，未进 metrics。
+- 同步：Linux done（隔离 X11 test_01_startup.py::test_handshake_stage_and_about 读取应用名、与桌面 --version 和 --build-info 一致的构建版本及应用说明。）
+- 实现备注：版本号取编译期产品构建版本，和桌面程序的自报版本一致；字号来自 Adw 的 title-1 与 dim-label，未进 metrics。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| load | 对话框打开 | 三行：「Sqarvo」、「版本 <包版本>」、「轻量级原生数据库客户端（Linux 前端：GTK4 + libadwaita）」 | `src/ui.rs:5313、src/ui.rs:5316、src/ui.rs:5319` |
+| load | 对话框打开 | 三行：「Sqarvo」、「版本 <构建版本>」、「轻量级原生数据库客户端（Linux 前端：GTK4 + libadwaita）」 | `src/ui.rs::show_about（BUILD_VERSION）` |
 
 ### `dialogs.about.protocol` 后端版本与协议
 
@@ -1179,12 +1180,12 @@ kind `control` · status `active` · parent `dialogs.about`
 
 - 样式：槽位 `dialogs`；尺寸 `font_status`
 - 无障碍：可访问名「后端版本与协议」
-- 同步：Linux done（ui.rs backend_diagnostic_lines 首行与未握手分支）
+- 同步：Linux done（隔离 X11 test_01_startup.py::test_handshake_stage_and_about 验证等待时无版本行，真实后端握手后显示实际服务版本与协议 v1。）
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| load | 后端已握手 | 写「后端版本：<service_version>（协议 <protocol_version>，<build_profile> 构建）」 | `src/ui.rs:5255` |
-| load | 后端未握手 | 不写版本与协议行，诊断区块改写「端点文件：<路径>」与「后端：尚未握手完成」——不编造版本号 | `src/ui.rs:5338` |
+| load | 后端已握手 | 写「后端版本：<service_version>（协议 <protocol_version>，<build_profile> 构建）」 | `src/ui.rs::backend_diagnostic_lines` |
+| load | 后端未握手 | 不写版本与协议行，诊断区块改写「端点文件：<路径>」与「后端：尚未握手完成」——不编造版本号 | `src/ui.rs::show_about` |
 
 ### `dialogs.about.diagnostics` 后端诊断字段
 
@@ -1192,13 +1193,13 @@ kind `control` · status `active` · parent `dialogs.about`
 
 - 样式：槽位 `dialogs`；尺寸 `font_status`、`gap_lg`
 - 无障碍：可访问名「后端诊断」
-- 同步：Linux done（ui.rs backend_diagnostic_lines + 会话行拼装）
+- 同步：Linux done（隔离 X11 test_01_startup.py::test_handshake_stage_and_about 对照本次伴生进程的 PID、端点、传输、已注册驱动及工作区会话行。）
 - 实现备注：逐行一个标签，全部可选中复制（对报障有用），逐字折行。版本不一致必须显式写出来，不能静默：可能连到了旧版本后端或读到了过期端点文件。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| load | 后端已握手 | 逐行给：传输方式、后端进程 PID（由前端启动：是 / 否）、端点文件、版本不一致时「注意：端点记录的后端版本 … 与 GetVersion 返回的 … 不一致。」、已注册驱动「显示名（driver_id）」清单（无驱动时写「已注册驱动：（后端未返回任何驱动）」） | `src/ui.rs:5255、src/ui.rs:5273、src/ui.rs:5280` |
-| load | 有工作区 | 追加连接名、初始会话短 ID（「连接对话框建立的初始会话：…（未领养时随退出释放）」）与逐条标签会话行 | `src/ui.rs:5343、src/ui.rs:5346` |
+| load | 后端已握手 | 逐行给：传输方式、后端进程 PID（由前端启动：是 / 否）、端点文件、版本不一致时「注意：端点记录的后端版本 … 与 GetVersion 返回的 … 不一致。」、已注册驱动「显示名（driver_id）」清单（无驱动时写「已注册驱动：（后端未返回任何驱动）」） | `src/ui.rs::backend_diagnostic_lines` |
+| load | 有工作区 | 有连接名或初始会话时追加相应信息（初始会话只展示短 ID）；展示标签会话总数及逐条会话行 | `src/ui.rs::show_about、src/tabs.rs::session_lines` |
 
 ### `dialogs.about.privacy_note` 保密说明行
 
@@ -1206,11 +1207,11 @@ kind `control` · status `active` · parent `dialogs.about`
 
 - 样式：槽位 `dialogs`；尺寸 `font_status`
 - 无障碍：可访问名「保密说明」
-- 同步：Linux done（ui.rs show_about 结尾说明行）
+- 同步：Linux done（隔离 X11 test_01_startup.py::test_handshake_stage_and_about 读取握手前后的保密说明，断言所有关于标签均未包含本次隔离端点的令牌。）
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| load | 对话框打开 | 写「本对话框只在本机显示，不含密码、凭据引用与 token。」（诊断字段里也确实没有这三样） | `src/ui.rs:5369` |
+| load | 对话框打开 | 写「本对话框只在本机显示，不含密码、凭据引用与 token。」（诊断字段里也确实没有这三样） | `src/ui.rs::show_about、src/ui.rs::backend_diagnostic_lines` |
 
 ## 信息面板（`inspector`）
 
@@ -1917,12 +1918,13 @@ kind `item` · status `active` · parent `object_tree.ctx_menu`
 
 - 样式：尺寸 `font_ui`
 - 无障碍：可访问名「连接（使用已保存的凭据）」
-- 同步：Linux done（§2.3 连接（使用已保存的凭据））
+- 同步：Linux done（隔离 X11 test_15_refresh_regressions.py::test_query_catalog_tracks_rebind_and_disconnect[Peer] 和 test_05_disconnect.py::test_disconnect_in_flight_disables_saved_connection 分别验证连接中和断开中的原生菜单描述。真实点击禁用项后，核对 Connect RPC 派发数不增加。）
 - 实现备注：只读 credential_ref，不读也不写明文密码。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| click | 连接未连接 / 失败 | 与左键双击同一条 connect_saved；失败给出可读原因 | `src/tree.rs:3305、src/ui.rs:845` |
+| click | 连接未连接 / 失败 | 与左键双击共用 connect_saved；以档案的凭据引用建立浏览会话，缺少必要凭据时打开预填的编辑对话框，其他失败显示可读原因 | `src/tree.rs::TreePanel::menu_action、src/ui.rs::connect_saved、src/browse.rs::saved_click_action` |
+| load | 连接中或断开中 | 保留原生菜单项并禁用动作。显示文案在动作名后附「连接中…」或「断开中…」，原生菜单的可访问描述提供同一文案 | `src/tree.rs::TreePanel::show_context_menu、src/context_menu.rs::ContextMenu::popup` |
 
 ### `object_tree.ctx_menu.disconnect` 「断开连接」
 
@@ -1943,12 +1945,12 @@ kind `item` · status `active` · parent `object_tree.ctx_menu`
 
 - 样式：尺寸 `font_ui`
 - 无障碍：可访问名「刷新连接」
-- 同步：Linux done（§2.3 刷新连接）
+- 同步：Linux done（隔离 X11 test_04_tree.py::test_connection_and_catalog_refresh_read_external_changes 从对象树触发「刷新连接」，核对已展开的表列表出现独立 SQLite 连接创建的新表。现有 test_local_refresh_error_can_retry_while_filtered 覆盖共享的保留旧数据和重试路径。）
 - 实现备注：重读已经加载的层，失败时保留有效旧数据并提供重试。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| click | 该连接已连接 | 重读这条连接已经建立的层；一层都没有时侧栏底部提示行写「这条连接还没有展开过：展开时会重新读取」 | `src/tree.rs:3482、src/tree.rs:3451、src/tree.rs:1949` |
+| click | 该连接已连接 | 重读这条连接已经建立的层；一层都没有时侧栏底部提示行写「这条连接还没有展开过：展开时会重新读取」 | `src/tree.rs::TreePanel::reload_connection、src/tree.rs::TreePanel::reload_level` |
 
 ### `object_tree.ctx_menu.refresh_catalog` 「刷新库」
 
@@ -1956,11 +1958,11 @@ kind `item` · status `active` · parent `object_tree.ctx_menu`
 
 - 样式：尺寸 `font_ui`
 - 无障碍：可访问名「刷新库」
-- 同步：Linux done（§2.3 刷新库）
+- 同步：Linux done（隔离 X11 test_04_tree.py::test_connection_and_catalog_refresh_read_external_changes 核对无已加载子层时的提示，以及从对象树触发「刷新库」后出现新表且旧表仍可见。）
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| click | 库 / schema 节点 | 重读该库或 Schema 已加载的资源层。没有已加载层时给出提示；失败时保留有效旧数据。 | `src/tree.rs:3509、src/tree.rs:1949` |
+| click | 库 / schema 节点 | 重读该库或 Schema 已加载的资源层。没有已加载层时给出提示；失败时保留有效旧数据。 | `src/tree.rs::TreePanel::reload_container、src/tree.rs::TreePanel::reload_level` |
 
 ### `object_tree.ctx_menu.refresh_group` 「刷新这一组」
 
@@ -2809,16 +2811,16 @@ kind `container` · status `active` · parent `shell`
 
 - 样式：槽位 `overlay`；尺寸 `font_ui`、`font_weight_menu`、`font_status`、`gap_xs`
 - 无障碍：可访问名「界面密度」；Tab 菜单里三档为一组单选项，Tab 进入、↑ / ↓ 切换、Space 选择
-- 同步：Linux done（§1.5 全部行为；density::switch 的六步、ensure_startup_tier 的守卫、fill_density_section 的「放不下」文字）
+- 同步：Linux done（隔离 X11 test_10_layout.py::test_density_shortcuts_and_saved_preference 验证快捷键升降、上下限禁用、重置和从记忆恢复。test_40_table_design.py::test_design_live_view_changes_keep_draft_and_split 验证三档切换保留设计草稿，未发结构请求。）
 - 实现备注：位置：「视图 → 界面密度」的三级子菜单（紧接「深色模式」），三个 stateful `win.tier-*` 动作，当前档打勾。GMenu 没有逐项 tooltip：某档在当前工作区放不下时，条目文字追加「，放不下」，完整原因（需要 W×H、当前工作区多大）进日志 `[tier] … 不可用`；该档动作同时 `enabled=false`。换文字只能重填这一节 —— GMenu 在 append 时就把条目属性复制进模型，之后再改 MenuItem 不生效。三档的数字唯一真值是 metrics.toml（每个尺寸 / 字号 / 行高 / 图标盒都直接取当前档的写死整数，不做「基准 × 倍率」）。不做的事：不用 `Ctrl+滚轮`（滚轮在数据网格与 SQL 编辑器里已有语义）；不提供小于 100% 的档位；切档不重建标签（未提交编辑与滚动位置保留）；系统 DPI 与系统字号不乘进档位。切档后「表格区优先保留 600」是代码常量，未进 metrics。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| key Ctrl+Plus / Ctrl+KP_Add / Ctrl+= | 窗口存在 | 升一档（`win.tier-up`）：目标档可用就切；已经在「大（150%）」时什么都不做并记「[tier] 已经是最高档（large），Ctrl+Plus 忽略」；目标档在当前显示器放不下时不切换、不写盘并记「[tier] … 不可用（需要 W×H），未切换」 | `src/ui.rs:361、src/ui.rs:4978` |
-| key Ctrl+minus / Ctrl+KP_Subtract | 窗口存在 | 降一档（`win.tier-down`）；已在「紧凑（100%）」时记「[tier] 已经是最低档（compact），Ctrl+minus 忽略」 | `src/ui.rs:365、src/ui.rs:4987` |
-| key Ctrl+0 | 窗口存在 | 直接切到「紧凑（100%）」（`win.tier-reset`，不是「回退一个可用档」）；已经是紧凑时该项禁用 | `src/ui.rs:366、src/ui.rs:4996、src/ui.rs:5091` |
-| load | 启动 | 启动档位优先级：`--tier`（QA，取证用）→ `window.json` 的 `tier` → 紧凑（100%）；日志 `[tier] 启动档位 …（来源=默认/记忆/QA）`。已保存的档位当前放不下时**回退到下一个可用档**并记 `[tier] … 在当前工作区 … 不可用（需要 W×H），回退 …`，不静默钳到紧凑；连紧凑都放不下时保留紧凑、窗口收敛到工作区 | `src/ui.rs:135、src/density.rs:33、src/window_size.rs:237` |
-| load | 切档成功 | 同一次动作里：① 四套样式表（主壳 / 数据页 / 对象树 / DDL）用同一个 provider 重载；② 窗口按新档重算并钳到工作区（日志「[monitor] 档位导致窗口放大：…」）；③ 侧栏 / 信息面板按 **compact 归一值 × 新档**换算（往返不漂移），新窗口放不下表格区下限时收到各自下限并记日志；④ 已建列的固定宽度、行高、字号与图标按钮命中区按新档重设；⑤ 档位写入 `window.json` | `src/density.rs:78、src/shell.rs:591、src/theme.rs:241` |
+| key Ctrl+Plus / Ctrl+KP_Add / Ctrl+= | 窗口存在 | 升一档（`win.tier-up`）。到达「大（150%）」或下一档在当前工作区放不下时，禁用该动作 | `src/ui.rs::refresh_tier_actions、src/density.rs::switch` |
+| key Ctrl+minus / Ctrl+KP_Subtract | 窗口存在 | 降一档（`win.tier-down`）。已在「紧凑（100%）」或下一档在当前工作区放不下时，禁用该动作 | `src/ui.rs::refresh_tier_actions、src/density.rs::switch` |
+| key Ctrl+0 | 窗口存在 | 直接切到「紧凑（100%）」（`win.tier-reset`，不是「回退一个可用档」）；已经是紧凑时该项禁用 | `src/ui.rs::refresh_tier_actions、src/density.rs::switch` |
+| load | 启动 | 启动档位优先级：`--tier`（QA，取证用）→ `window.json` 的 `tier` → 紧凑（100%）；日志 `[tier] 启动档位 …（来源=默认/记忆/QA）`。已保存的档位当前放不下时**回退到下一个可用档**并记 `[tier] … 在当前工作区 … 不可用（需要 W×H），回退 …`，不静默钳到紧凑；连紧凑都放不下时保留紧凑、窗口收敛到工作区 | `src/ui.rs、src/density.rs::ensure_startup_tier、src/window_size.rs::first_available_from` |
+| load | 切档成功 | 在原工作区内应用新档的样式与控件尺寸，按工作区重新计算窗口和面板的有效尺寸。保留打开的标签、草稿及面板首选设置，将新档写入 `window.json` | `src/density.rs::switch、src/shell.rs::Shell::reapply_tier、src/tabs.rs::Tabs::reapply_tier` |
 
 ### `shell.density.compact` 「紧凑（100%）」单选项
 
@@ -2988,24 +2990,24 @@ kind `control` · status `active` · parent `startup.loading`
 
 - 样式：尺寸 `spinner_px`
 - 无障碍：可访问名「正在连接后端」
-- 同步：Linux done（show_loading 的 GtkSpinner + set_size_request(spinner_px) + start()）
-- 实现备注：GtkSpinner：边长取 spinner_px（请求值，由 GTK 决定实际绘制），构造后立即 start()。阶段推进走同一个 show_loading：set_page 先清空页面槽位再挂新的 StatusPage 与 spinner（ui.rs:1532-1554），上一帧的动画状态不保留；两帧之间只差一行说明，视觉上仍是同一处居中 spinner、没有静止帧。
+- 同步：Linux done（隔离 X11 test_01_startup.py::test_handshake_stage_and_about 读取名为「正在连接后端」的原生 progress bar，断言忙碌及握手成功后退出加载页。）
+- 实现备注：GtkSpinner：边长取 spinner_px（请求值，由 GTK 决定实际绘制），构造后立即 start()。阶段推进时 show_loading 重新创建 StatusPage 与原生 spinner，并在呈现前启动它。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| load | Loading 页出现 | 立即开始旋转（无静止帧）；阶段推进只换说明行，spinner 一直在转（整页替换时不出现静止帧、不闪） | `src/ui.rs:1558、src/ui.rs:1561` |
+| load | Loading 页出现 | 加载页呈现时原生 spinner 已启动，可访问名称是「正在连接后端」，状态为忙碌。握手结束后移除加载指示 | `src/ui.rs::show_loading、src/ui.rs::show_startup_workspace` |
 
 ### `startup.loading.stage` 握手阶段文案
 
 kind `control` · status `active` · parent `startup.loading`
 
 - 无障碍：可访问名「握手阶段」
-- 同步：Linux done（Event::Stage 带枚举、显示边界按 `startup.stage_*` 取文案（zh 六条逐字节同迁移前）；supervisor 夹具断言照旧；cargo test 494 passed；`--lang=en --qa-layout-audit --screenshot` 960×640、1200×800 均 14 项 0 超限）
+- 同步：Linux done（隔离 X11 test_01_startup.py::test_handshake_stage_and_about 暂缓真实伴生进程发布端点，读取等待阶段本地化文案，并断言握手完成后进入可连接的工作区。）
 - 实现备注：阶段文案是六条固定原文，由后端 supervisor 的握手阶段枚举给；worker 以 Event::Stage 只推枚举本身，界面在显示边界按「枚举 → l10n catalog key」映射取文案（#199，ADR 0031）：中文仍是逐字节不变的六条原文，界面不拼接；英文界面显示 startup.stage_* 的对应译文。六条原文（`l10n/startup.toml` key `startup.stage_*`）：「读取端点描述文件…」「校验协议版本与后端进程…」「启动后端进程 sqarvo-backend…」「等待后端就绪（最多 10 秒）…」「建立 gRPC 通道并附带本地会话 token…」「调用 SystemService.GetVersion 核对版本…」。说明行不总是阶段原文：show_loading 的说明还有三条调用方给的固定文案（同样进 catalog）——首帧 / 重新握手「准备连接本地后端…」（startup.desc_preparing）、重启「正在重启 Sqarvo…」（startup.desc_restarting）、关窗前「正在停止后端并清理端点文件…」（startup.desc_stopping）；标题恒为「正在连接后端」（startup.loading_title），界面只换说明行。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| load | 收到 Event::Stage（握手推进） | 说明行改写为当前语言的阶段文案（zh = 六条原文之一，界面不拼接）；只有文本变化，不出现进度百分比、不加按钮、不改标题 | `src/backend/supervisor.rs:56、src/ui.rs:504、src/ui.rs:1556` |
+| load | 收到 Event::Stage（握手推进） | 说明行改写为当前语言的阶段文案（zh = 六条原文之一，界面不拼接）；只有文本变化，不出现进度百分比、不加按钮、不改标题 | `src/backend/supervisor.rs::Stage::message、src/ui.rs::show_loading` |
 
 ### `startup.workspace` 启动态工作区外壳（侧栏 + Objects + 信息面板 + 状态栏）
 
@@ -3563,7 +3565,7 @@ kind `container` · status `removed` · parent `table_design` · → `table_desi
 | `tabs.strip.tab.table` | 　　　表数据标签（标题与 tooltip） | item | active | done |
 | `tabs.strip.tab.query` | 　　　查询标签（标题与 tooltip） | item | active | done |
 | `tabs.strip.tab.close` | 　　　标签关闭按钮（×） | control | active | done |
-| `tabs.strip.new` | 　　「＋」新建查询标签 | control | active | partial |
+| `tabs.strip.new` | 　　「＋」新建查询标签 | control | active | done |
 | `tabs.strip.menu` | 　　标签右键菜单 | control | active | done |
 | `tabs.strip.list` | 　　可搜索标签列表 | control | active | done |
 | `tabs.limit` | 　「无法新建标签」提示 | control | active | done |
@@ -3686,14 +3688,14 @@ kind `control` · status `active` · parent `tabs.strip`
 - 样式：尺寸 `min_target`
 - 无障碍：可访问名「新建查询标签」
 - 图标：`action.new_query`
-- 平台差异：Linux：当前加号固定在原生滚动区末端的动作槽。非溢出时该槽可能与最后标签之间有留白，尚未达到紧随标签的目标。见行为契约 §9。
-- 同步：Linux partial（tests/ui/linux/results/run.cmSUm8oW/report.json：加号可达、目标完整可读、取消确认不创建工作区。非溢出时沿用已接受的原生动作槽留白。 tests/ui/linux/results/run.kEQx6EUw/report.json：与工具条提供同一份完整目标描述，失效确认保留原工作区。）
+- 平台差异：Linux：加号使用原生末端动作槽。行为契约 §9 允许非溢出时槽位与最后标签之间留白。
+- 同步：Linux done（隔离 X11 test_18_unbound_query.py::test_unbound_queries_and_close_guards 验证加号与 Ctrl+T 创建未绑定草稿且不申请会话。test_20_header_toolbar.py::test_truncated_target_requires_confirmation_for_the_plus 验证可访问描述、确认/取消、失效目标保护与 Ctrl+T 绑定。非溢出时原生动作槽的留白按行为契约 §9 验收。）
 - 实现备注：四个入口同一条路径，没有旁路：工具条「新建查询」、标签条 ＋、`Ctrl+T`、菜单「文件 → 新建查询标签」；成功后把焦点交给编辑器。使用与工具条相同的目标 tooltip 和可访问描述，摘要截断时显示同一目标确认，继续时校验捕获的目标。普通标签末端的原生动作槽。溢出时位于滚动视口之外。超限时弹 tabs.limit，连点保持单个提示框。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| click | 后端就绪、工作区已建立 | 按导航优先、活动工作区回退解析目标。两者均无目标时可新建独立草稿，无需会话额度；明确不可用时提示。申请独立会话才检查 tabs.limit。新建后聚焦编辑器 | `src/tabs.rs:1363、src/tabs.rs:1867、src/tabs.rs:1915、src/ui.rs:263、src/ui.rs:4607` |
-| key Ctrl+T | 后端就绪、工作区已建立 | 与点 ＋ 同一条 `win.new-tab`：新建「查询 N」并聚焦编辑器；需要申请会话且超限时提示 | `src/ui.rs:327、src/ui.rs:4769、src/tabs.rs:1867` |
+| click | 后端就绪、工作区已建立 | 按导航优先、活动工作区回退解析目标。两者均无目标时可新建独立草稿，无需会话额度；明确不可用时提示。申请独立会话才检查 tabs.limit。新建后聚焦编辑器 | `src/tabs.rs、src/ui.rs（win.new-tab）` |
+| key Ctrl+T | 后端就绪、工作区已建立 | 与点 ＋ 同一条 `win.new-tab`：新建「查询 N」并聚焦编辑器；需要申请会话且超限时提示 | `src/ui.rs（Ctrl+T → win.new-tab）、src/tabs.rs` |
 
 ### `tabs.strip.menu` 标签右键菜单
 

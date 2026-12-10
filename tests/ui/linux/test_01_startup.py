@@ -4,7 +4,7 @@ import os
 from pathlib import Path
 import shlex
 import signal
-import tomllib
+import subprocess
 
 import pytest
 
@@ -67,6 +67,18 @@ def test_handshake_stage_and_about(ui_instance, monkeypatch):
         A.click(close)
         A.wait_gone(lambda: A.find_dialog(inst.app, about_title), 5, "关于对话框关闭")
 
+    desktop = Path(os.environ["SQARVO_UI_BIN"])
+    desktop_build = json.loads(subprocess.check_output(
+        [desktop, "--build-info"], text=True, timeout=5,
+    ))
+    version = desktop_build["build_version"]
+    expect(subprocess.check_output([desktop, "--version"], text=True, timeout=5).strip()
+           == f"sqarvo-desktop {version}", "桌面自报版本与构建信息一致")
+    backend_build = json.loads(subprocess.check_output(
+        [backend, "--build-info"], text=True, timeout=5,
+    ))
+    expect(backend_build == desktop_build, "伴生后端和桌面来自同一构建")
+
     with step("stage_and_about_before_handshake"):
         inst.start(autoconnect=True, extra_args=("--lang", "zh"))
         frame = inst.frame()
@@ -77,7 +89,7 @@ def test_handshake_stage_and_about(ui_instance, monkeypatch):
         connect = A.find_one(frame, role_in=("button",), name="连接")
         expect("sensitive" not in A.states(connect), "握手期间不可新建连接")
         dialog = open_about(frame)
-        A.find_one(dialog, role_in=("label",), name=handshake_pending)
+        A.find_one(dialog, role_in=("label",), name=handshake_pending, timeout=3)
         A.find_one(dialog, role_in=("label",), name_contains="端点文件：")
         A.find_one(dialog, role_in=("label",), name=privacy)
         expect(not A.query(dialog, name_contains="后端版本："), "握手前没有后端版本")
@@ -95,13 +107,13 @@ def test_handshake_stage_and_about(ui_instance, monkeypatch):
         open_about(frame)
         expect(len(A.query(frame, role_in=("dialog",), name=about_title)) == 1,
                "再次触发关于动作时复用同一个对话框")
-        manifest = Path(__file__).resolve().parents[3] / "frontend/linux/Cargo.toml"
-        version = tomllib.loads(manifest.read_text(encoding="utf-8"))["package"]["version"]
         for label in ("Sqarvo", f"版本 {version}", "后端诊断", privacy,
                       "轻量级原生数据库客户端（Linux 前端：GTK4 + libadwaita）"):
-            A.find_one(dialog, role_in=("label",), name=label)
+            A.find_one(dialog, role_in=("label",), name=label, timeout=3)
         endpoint = Path(inst.env["SQARVO_ENDPOINT_FILE"])
         info = json.loads(endpoint.read_text(encoding="utf-8"))
+        expect(info["service_version"] == version and info["protocol_version"] == "v1",
+               "后端握手保留 gRPC v1 并报告构建版本")
         A.find_one(dialog, role_in=("label",), name_contains=f"后端版本：{info['service_version']}（协议 v1，")
         A.find_one(dialog, role_in=("label",), name=f"后端进程：PID {info['pid']}（由前端启动：是）")
         A.find_one(dialog, role_in=("label",), name=f"端点文件：{endpoint}")

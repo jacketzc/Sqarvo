@@ -668,18 +668,18 @@ status = "active"
 style.metrics = ["font_panel"]
 style.slot = "dialogs"
 a11y.name = "Sqarvo 版本"
-impl_notes = ["版本号取编译期包版本，不写死文案；字号来自 Adw 的 title-1 与 dim-label，未进 metrics。"]
+impl_notes = ["版本号取编译期产品构建版本，和桌面程序的自报版本一致；字号来自 Adw 的 title-1 与 dim-label，未进 metrics。"]
 
 [[component.interaction]]
 trigger = "load"
 precondition = "对话框打开"
-result = "三行：「Sqarvo」、「版本 <包版本>」、「轻量级原生数据库客户端（Linux 前端：GTK4 + libadwaita）」"
-source = "src/ui.rs::show_about（CARGO_PKG_VERSION）"
+result = "三行：「Sqarvo」、「版本 <构建版本>」、「轻量级原生数据库客户端（Linux 前端：GTK4 + libadwaita）」"
+source = "src/ui.rs::show_about（BUILD_VERSION）"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "b242c9154e98"
-evidence = "隔离 X11 test_01_startup.py::test_handshake_stage_and_about 读取应用名、当前候选构建所用的包版本和应用说明。"
+spec_hash = "77753cf30236"
+evidence = "隔离 X11 test_01_startup.py::test_handshake_stage_and_about 读取应用名、与桌面 --version 和 --build-info 一致的构建版本及应用说明。"
 
 [[component]]
 id = "dialogs.about.protocol"
