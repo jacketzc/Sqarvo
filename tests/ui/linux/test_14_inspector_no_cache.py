@@ -155,6 +155,8 @@ def test_phase4_info_detail_and_ddl_snapshot(ui_instance):
         A.find_one(basic, role_in=("label",), name="已加载行数", timeout=15)
         expect(not A.query(basic, role_in=("label",), name="名称"),
                "表的基本信息不重复对象身份中的名称")
+        fields = A.find_one(panel, role_in=("button",), name="列", timeout=15)
+        A.find_one(fields, role_in=("label",), name="3 个", timeout=15)
         field = button("qty · INTEGER")
         A.find_one(field, role_in=("label",), name="qty", timeout=15)
         A.find_one(field, role_in=("label",), name="INTEGER", timeout=15)
@@ -174,6 +176,7 @@ def test_phase4_info_detail_and_ddl_snapshot(ui_instance):
         _wait_counts(inst, primary_key=1)
         key_field = button("id · INTEGER")
         A.find_one(key_field, role_in=("image",), name="主键", timeout=15)
+        A.find_one(key, role_in=("label",), name="1 个", timeout=15)
         expect(not A.query(button("qty · INTEGER"), role_in=("image",), name="主键"),
                "普通字段不显示主键标识")
         before = _counts(inst)
@@ -462,8 +465,8 @@ def test_table_info_pages_retry_and_refresh(ui_instance):
     ops.wait_connected(frame, "uitest.db", timeout=40)
     _wait_counts(inst, columns=1)
     panel = _inspector(frame)
-    _expand_group(panel, "索引与触发器")
-    _expand_group(panel, "索引")
+    children = _expand_group(panel, "索引与触发器")
+    indexes = _expand_group(panel, "索引")
 
     def button(name):
         return A.find_one(panel, role_in=("button",), name=name, timeout=15)
@@ -475,6 +478,9 @@ def test_table_info_pages_retry_and_refresh(ui_instance):
         more = button("加载更多索引和触发器")
         A.wait_until(lambda: has_name("idx_s4_0000"), 15, "第一批索引已显示")
         expect(not has_name("idx_s4_0500") and not has_name("trg_s4_tail"), "后续页尚未读取")
+        for group in (indexes, children):
+            expect(not any(A.nm(label).endswith(" 个") for label in A.query(group, role_in=("label",))),
+                   "分页中的数量不作为分组总数显示", A.nm(group))
         before = _counts(inst)
         with sqlite3.connect(inst.db) as lock:
             lock.execute("BEGIN EXCLUSIVE")
@@ -487,6 +493,8 @@ def test_table_info_pages_retry_and_refresh(ui_instance):
         A.click(retry)
         A.wait_until(lambda: has_name("idx_s4_0500"), 15, "重试后可见后续索引")
         A.find_one(panel, role_in=("button",), name="查看触发器 DDL", timeout=10)
+        A.find_one(indexes, role_in=("label",), name="501 个", timeout=10)
+        A.find_one(children, role_in=("label",), name="502 个", timeout=10)
         expect(_counts(inst)["inspector.nodes"] == before["inspector.nodes"] + 2,
                "手动重试只提交一个请求，后续触发器已可操作")
 

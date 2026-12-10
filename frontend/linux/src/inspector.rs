@@ -570,7 +570,6 @@ impl Inspector {
         let epoch = Rc::new(LoadEpoch::default());
         let title = gtk::Label::new(Some(l10n::t("inspector.title_panel")));
         title.set_xalign(0.0);
-        title.set_hexpand(true);
         title.set_single_line_mode(true);
         title.set_ellipsize(gtk::pango::EllipsizeMode::End);
         title.add_css_class("sqarvo-inspector-object-name");
@@ -579,7 +578,7 @@ impl Inspector {
         subtitle.set_xalign(0.0);
         subtitle.set_single_line_mode(true);
         subtitle.set_ellipsize(gtk::pango::EllipsizeMode::End);
-        subtitle.add_css_class("sqarvo-inspector-badge");
+        subtitle.add_css_class("dim-label");
         subtitle.set_valign(gtk::Align::BaselineCenter);
         subtitle.set_visible(false);
 
@@ -674,7 +673,6 @@ impl Inspector {
         info_toggle.set_active(true);
         let switch_bar = gtk::Box::builder()
             .homogeneous(true)
-            .spacing(gap(Gap::Xxs))
             .baseline_position(gtk::BaselinePosition::Center)
             .accessible_role(gtk::AccessibleRole::Group)
             .build();
@@ -716,6 +714,7 @@ impl Inspector {
         trigger_heading.set_xalign(0.0);
         trigger_heading.set_wrap(true);
         let back = gtk::Button::with_label(l10n::t("inspector.back_to_table_info"));
+        back.add_css_class("flat");
         back.add_css_class("sqarvo-inspector-command");
         back.set_halign(gtk::Align::Start);
         let trigger_view = gtk::Box::builder()
@@ -751,6 +750,7 @@ impl Inspector {
         back_content.append(&gtk::Label::new(Some(back_name)));
         let field_back = gtk::Button::builder().child(&back_content).build();
         field_back.update_property(&[gtk::accessible::Property::Label(back_name)]);
+        field_back.add_css_class("flat");
         field_back.add_css_class("sqarvo-inspector-command");
         field_back.set_visible(false);
         field_back.set_halign(gtk::Align::Start);
@@ -2174,7 +2174,18 @@ impl Inspector {
             .set_visible(pages.loading || pages.error.is_some() || pages.indexes.is_some());
         let controls = &self.child_controls;
         let has_more = !pages.next_token.is_empty();
-        let has_triggers = controls.trigger_rows.n_items() > 0;
+        let trigger_count = controls.trigger_rows.n_items() as usize;
+        let has_triggers = trigger_count > 0;
+        let index_count = pages
+            .indexes
+            .as_ref()
+            .filter(|_| !pages.loading && pages.error.is_none() && !has_more && !pages.truncated)
+            .map(Vec::len);
+        set_group_summary(&self.info_groups.indexes, index_count);
+        set_group_summary(
+            &self.info_groups.children,
+            index_count.map(|n| n + trigger_count),
+        );
         controls.more.set_visible(has_more && pages.error.is_none());
         controls.more.set_sensitive(!pages.loading);
         controls.retry.set_visible(pages.error.is_some());
@@ -2462,15 +2473,17 @@ impl Inspector {
                 "inspector.section_output_columns"
             },
         );
+        set_group_summary(fields, info.columns.as_ref().map(Vec::len));
         fields.set_visible(info.columns.is_some());
         if let Some(columns) = info.columns.as_ref() {
             if self.field_detail.borrow().is_none() {
                 self.column_count.set(columns.len());
             }
             if columns.is_empty() {
-                rows.append(&gtk::Label::new(Some(l10n::t(
-                    "inspector.note_empty_columns",
-                ))));
+                let empty = gtk::Label::new(Some(l10n::t("inspector.note_empty_columns")));
+                empty.set_xalign(0.0);
+                empty.set_wrap(true);
+                rows.append(&empty);
             }
             for column in columns {
                 let title = header_title(column);
@@ -2478,39 +2491,39 @@ impl Inspector {
                 name_label.set_single_line_mode(true);
                 name_label.set_ellipsize(gtk::pango::EllipsizeMode::End);
                 name_label.set_xalign(0.0);
-                name_label.set_hexpand(true);
                 name_label.add_css_class("sqarvo-inspector-field-name");
 
                 let type_label = gtk::Label::new(Some(&column.type_label));
                 type_label.set_single_line_mode(true);
                 type_label.set_ellipsize(gtk::pango::EllipsizeMode::End);
                 type_label.set_xalign(1.0);
+                type_label.set_hexpand(true);
                 type_label.add_css_class("dim-label");
 
                 let key_icon = gtk::Image::from_icon_name("dialog-password-symbolic");
                 let key_label = l10n::t("inspector.section_primary_key");
                 key_icon.update_property(&[gtk::accessible::Property::Label(key_label)]);
                 key_icon.set_tooltip_text(Some(key_label));
+                key_icon.add_css_class("dim-label");
                 key_icon.set_visible(false);
 
                 let disclosure = gtk::Image::from_icon_name("go-next-symbolic");
                 disclosure.set_accessible_role(gtk::AccessibleRole::Presentation);
                 disclosure.add_css_class("dim-label");
 
-                let labels = gtk::Box::builder()
-                    .hexpand(true)
+                let name = gtk::Box::new(gtk::Orientation::Horizontal, gap(Gap::Xs));
+                name.append(&name_label);
+                name.append(&key_icon);
+                let metadata = gtk::Box::new(gtk::Orientation::Horizontal, gap(Gap::Sm));
+                metadata.append(&type_label);
+                metadata.append(&disclosure);
+                let content = gtk::Box::builder()
                     .homogeneous(true)
                     .spacing(gap(Gap::Sm))
                     .baseline_position(gtk::BaselinePosition::Center)
                     .build();
-                name_label.set_valign(gtk::Align::BaselineCenter);
-                type_label.set_valign(gtk::Align::BaselineCenter);
-                labels.append(&name_label);
-                labels.append(&type_label);
-                let content = gtk::Box::new(gtk::Orientation::Horizontal, gap(Gap::Sm));
-                content.append(&labels);
-                content.append(&key_icon);
-                content.append(&disclosure);
+                content.append(&name);
+                content.append(&metadata);
                 let button = gtk::Button::builder().child(&content).build();
                 button.add_css_class("flat");
                 button.add_css_class("sqarvo-inspector-field");
@@ -2540,8 +2553,8 @@ impl Inspector {
             if let Some(button) = widget.downcast_ref::<gtk::Button>()
                 && let Some(key_icon) = button
                     .child()
-                    .and_then(|content| content.last_child())
-                    .and_then(|disclosure| disclosure.prev_sibling())
+                    .and_then(|content| content.first_child())
+                    .and_then(|name| name.last_child())
             {
                 let name = button.widget_name();
                 key_icon.set_visible(
@@ -2561,6 +2574,10 @@ impl Inspector {
             .primary_key
             .as_ref()
             .map(|key| Fact::new(l10n::t("inspector.fact_pk_columns"), primary_key_label(key)));
+        set_group_summary(
+            &self.info_groups.primary_key,
+            info.primary_key.as_ref().map(Vec::len),
+        );
         fill_group(&self.info_groups.primary_key, primary_key.as_slice());
         let pages = &info.children;
         let indexes = pages.indexes.as_ref().and_then(|indexes| {
@@ -2633,11 +2650,11 @@ impl Inspector {
 }
 
 fn fact_container() -> gtk::Box {
-    gtk::Box::new(gtk::Orientation::Vertical, gap(Gap::Xs))
+    gtk::Box::new(gtk::Orientation::Vertical, gap(Gap::None))
 }
 
 fn information_page() -> gtk::Box {
-    let page = gtk::Box::new(gtk::Orientation::Vertical, gap(Gap::Md));
+    let page = gtk::Box::new(gtk::Orientation::Vertical, gap(Gap::Xxs));
     page.set_hexpand(true);
     page.set_margin_bottom(gap(Gap::Sm));
     page
@@ -2702,8 +2719,35 @@ pub(crate) fn icon_button(icon: &str, label: &'static str) -> gtk::Button {
 
 fn set_group_label(group: &gtk::Expander, label: &'static str) {
     let caption = l10n::t(label);
-    group.set_label(Some(caption));
+    if let Some(title) = group
+        .label_widget()
+        .and_downcast::<gtk::CenterBox>()
+        .and_then(|heading| heading.start_widget())
+        .and_downcast::<gtk::Label>()
+    {
+        title.set_text(caption);
+    }
     group.update_property(&[gtk::accessible::Property::Label(caption)]);
+}
+
+fn set_group_summary(group: &gtk::Expander, count: Option<usize>) {
+    if let Some(summary) = group
+        .label_widget()
+        .and_downcast::<gtk::CenterBox>()
+        .and_then(|heading| heading.end_widget())
+        .and_downcast::<gtk::Label>()
+    {
+        let text = count
+            .filter(|n| *n > 0)
+            .map(|n| l10n::tf("inspector.value_count", &[("n", n.to_string())]));
+        summary.set_text(text.as_deref().unwrap_or_default());
+        summary.set_visible(text.is_some());
+    }
+    if count == Some(0) {
+        group.add_css_class("sqarvo-inspector-group-empty");
+    } else {
+        group.remove_css_class("sqarvo-inspector-group-empty");
+    }
 }
 
 fn add_groups<const N: usize>(
@@ -2714,10 +2758,22 @@ fn add_groups<const N: usize>(
         .into_iter()
         .map(|(label, rows, expanded)| {
             rows.add_css_class("sqarvo-inspector-group-content");
-            rows.set_margin_top(gap(Gap::Xxs));
+            rows.set_margin_start(gap(Gap::Xl));
+            let title = gtk::Label::new(None);
+            title.set_xalign(0.0);
+            title.set_ellipsize(gtk::pango::EllipsizeMode::End);
+            let summary = gtk::Label::new(None);
+            summary.add_css_class("sqarvo-inspector-group-count");
+            summary.set_visible(false);
+            let heading = gtk::CenterBox::builder()
+                .hexpand(true)
+                .start_widget(&title)
+                .end_widget(&summary)
+                .build();
             let group = gtk::Expander::builder()
                 .child(rows)
                 .expanded(expanded)
+                .label_widget(&heading)
                 .build();
             set_group_label(&group, label);
             group.add_css_class("sqarvo-inspector-group");
@@ -2750,6 +2806,7 @@ fn fill_group(group: &gtk::Expander, facts: &[Fact]) {
 
 fn reset_groups(groups: &[gtk::Expander]) {
     for (index, group) in groups.iter().enumerate() {
+        set_group_summary(group, None);
         group.set_expanded(index == 0);
         group.set_visible(false);
     }

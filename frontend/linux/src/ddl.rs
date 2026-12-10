@@ -262,13 +262,7 @@ impl DdlPanel {
 
         let stack = gtk::Stack::new();
         stack.set_vexpand(true);
-        if plain {
-            stack.add_named(editor.widget(), Some("text"));
-        } else {
-            let frame = gtk::Frame::builder().child(editor.widget()).build();
-            frame.add_css_class("sqarvo-inspector-ddl-frame");
-            stack.add_named(&frame, Some("text"));
-        }
+        stack.add_named(editor.widget(), Some("text"));
         stack.add_named(&state_page, Some("state"));
         stack.set_visible_child_name("state");
 

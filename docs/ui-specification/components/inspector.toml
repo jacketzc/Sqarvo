@@ -55,17 +55,17 @@ kind = "container"
 status = "active"
 a11y.name = "对象身份"
 style.slot = "inspector"
-style.metrics = ["navigation_header_height", "navigation_header_button", "font_weight_heading", "gap_xl", "gap_md", "gap_sm", "font_title", "font_ui", "font_weight_title", "font_weight_ui", "icon_box", "radius_sm"]
-style.tokens = ["card_bg_color", "card_fg_color", "sqarvo_frame", "sqarvo_navigation_fill", "sqarvo_status_fg"]
+style.metrics = ["navigation_header_height", "navigation_header_button", "font_weight_heading", "gap_xl", "gap_sm", "gap_xs", "font_title", "font_ui", "font_weight_title", "font_weight_ui", "icon_box"]
+style.tokens = ["sqarvo_status_fg"]
 impl_notes = [
   "固定标题栏复用连接面板的高度、横向内缩、标题字重和更多操作按钮规格，有适用动作时才显示更多操作。面板正文保留统一横向内缩。",
-  "对象身份同一行显示图标、对象名和次级类型徽标，第二行显示所属路径及适用的临时预览提示。",
+  "对象身份直接呈现在面板表面。第一行突出对象名，图标和次级类型文字与名称相邻；第二行弱化所属路径及适用的临时预览提示。",
   "长名称和路径省略并保留完整 tooltip。临时预览显示提示；有有效默认对象时可恢复。",
 ]
 
 [component.sync.linux]
 state = "done"
-spec_hash = "5eb22c85143d"
+spec_hash = "1bf18c63bd60"
 evidence = "test_14_inspector_no_cache.py::test_phase4_info_detail_and_ddl_snapshot 断言固定身份、切换与内容语义容器；test_14_inspector_no_cache.py::test_table_info_pages_retry_and_refresh 断言刷新入口。"
 
 [[component]]
@@ -119,10 +119,10 @@ kind = "row"
 status = "active"
 a11y.name = "（行内容：字段标签 + 值）"
 style.slot = "inspector"
-style.metrics = ["font_ui", "font_weight_ui", "gap_sm", "min_target"]
+style.metrics = ["font_ui", "font_weight_ui", "gap_sm", "gap_xxs"]
 style.tokens = ["sqarvo_status_fg"]
 impl_notes = [
-  "属性名与值同一行分列，属性名弱化，值可选中复制。长名称和长值均可换行。",
+  "属性名与值在无底板的双列行内对齐。属性名弱化，值可选中复制。长名称和长值均可换行。",
   "值是长 token（如凭据引用）时按字符折行：按词折行会把面板的最小宽度顶大，面板就拖不回 inspector_width。",
   "值为空白时整行不渲染，所以「拿不到」表现为这一行不出现（§5），不用占位符号冒充。",
   "连接、库、表与列详情共用行模板，保持属性在分组内的顺序。",
@@ -130,8 +130,8 @@ impl_notes = [
 
 [component.sync.linux]
 state = "done"
-spec_hash = "a9c9eee6d1da"
-evidence = "§5 拿不到的字段不出现；inspector.rs::fill_facts"
+spec_hash = "a35a6e3238d5"
+evidence = "test_14_inspector_no_cache.py::test_phase4_info_detail_and_ddl_snapshot 核对真实行数和字段详情；test_15_refresh_regressions.py::test_catalog_overview_shows_loaded_counts 核对已知库属性。"
 
 [[component]]
 id = "inspector.catalog"
@@ -177,16 +177,16 @@ status = "active"
 a11y.name = "信息面板页面"
 native_control = "gtk:GtkBox + GtkToggleButton"
 style.slot = "inspector"
-style.metrics = ["gap_xs", "gap_xxs", "font_ui", "font_weight_title", "min_target", "radius_sm"]
-style.tokens = ["card_bg_color", "card_fg_color", "sqarvo_separator", "sqarvo_brand_mid", "sqarvo_brand_on_mid", "sqarvo_brand_soft", "accent_bg_color", "accent_fg_color"]
+style.metrics = ["gap_xs", "font_ui", "font_weight_ui", "font_weight_title", "min_target"]
+style.tokens = ["sqarvo_separator", "sqarvo_brand_mid", "sqarvo_brand_soft", "accent_bg_color", "accent_fg_color", "window_fg_color"]
 impl_notes = [
   "顺序为信息、DDL。两页均适用才出现，单一适用内容直接展示。切到不同页只读取该页所需数据。",
-  "两个原生互斥按钮在共享轨道内等宽占满，标签共用一条文字基线。选中态使用品牌中调，高对比度下使用系统强调色。",
+  "两个原生互斥按钮等宽并共用文字基线，选中页由下划线和字重标示。高对比度下保留系统强调色填充。",
 ]
 
 [component.sync.linux]
 state = "done"
-spec_hash = "67bb93470dbe"
+spec_hash = "fd57f5d45998"
 evidence = "test_14_inspector_no_cache.py::test_phase4_info_detail_and_ddl_snapshot 验证默认信息，切换 DDL，字段下钻时隐藏切换区。"
 
 [[component]]
@@ -243,19 +243,20 @@ kind = "container"
 status = "active"
 style.slot = "inspector"
 native_control = "gtk:GtkExpander"
-style.metrics = ["font_ui", "font_weight_title", "min_target", "gap_md", "gap_xxs", "radius_sm"]
-style.tokens = ["card_bg_color", "card_fg_color", "sqarvo_navigation_fill"]
+style.metrics = ["font_ui", "font_weight_cell", "font_weight_ui", "min_target", "gap_xl", "gap_sm", "gap_xs", "gap_xxs"]
+style.tokens = ["sqarvo_separator", "sqarvo_status_fg", "sqarvo_brand_soft", "accent_bg_color"]
 impl_notes = [
   "基本信息及字段或输出字段默认展开，主键、索引、触发器和子对象分页默认折叠。折叠按键盘或指针操作。",
-  "各信息页共用原生可折叠分组。可访问名称与当前本地化标题一致，折叠或内容更新时保持稳定。标题行与内容区有明确区分，折叠指示沿用平台位置。基本信息展示现有注释和行数，有事实时才显示分组；名称由身份区提供。",
+  "各信息页共用原生可折叠分组。标题行左侧为原生箭头和标题，有可确认的非零数量时在右侧显示摘要。分组以细线分隔，内容缩进；确认是空分组时弱化标题和空说明。可访问名称保持为当前本地化标题。",
+  "基本信息展示现有注释和行数，有事实时才显示分组；名称由身份区提供。",
   "已加载行数来自匹配完整引用的有效数据标签，包含读取成功返回零行；后台数据读取、关闭与失效只更新相关行数，不读元数据。",
   "列、主键、索引与触发器独立结算。读取失败留住其他成功数据，页内反馈错误并可刷新或按分组重试。",
 ]
 
 [component.sync.linux]
 state = "done"
-spec_hash = "72f7906bba91"
-evidence = "test_14_inspector_no_cache.py::test_phase4_info_detail_and_ddl_snapshot 和 test_14_inspector_no_cache.py::test_phase4_preview_restore_and_more 断言信息分组显示、下钻、折叠。"
+spec_hash = "aab491c55750"
+evidence = "test_14_inspector_no_cache.py::test_phase4_info_detail_and_ddl_snapshot 核对分组名称、列与主键计数及下钻；test_table_info_pages_retry_and_refresh 核对分页期间省略总数和完整读取后显示真实总数。"
 
 [[component]]
 id = "inspector.object.info.children"
@@ -267,13 +268,13 @@ a11y.name = "索引与触发器"
 style.slot = "inspector"
 impl_notes = [
   "默认折叠。原分页、部分读取、失败重试、触发器选择及 DDL 查看控件保留。",
-  "展开只展示当前读取的内容，进一步分页由用户明确触发。未知数量和空列表分别表达。",
+  "展开只展示当前读取的内容，进一步分页由用户明确触发。索引分组与索引和触发器分组只在完整成功读取后显示非零总数，空列表保留弱化说明。",
 ]
 
 [component.sync.linux]
 state = "done"
 spec_hash = "a3b662c63334"
-evidence = "test_14_inspector_no_cache.py::test_table_info_pages_retry_and_refresh 断言真实页读回、失败保留、重试及过期结果丢弃。"
+evidence = "test_14_inspector_no_cache.py::test_table_info_pages_retry_and_refresh 核对真实页读回、失败保留、重试、完整计数及过期响应丢弃。"
 
 [[component]]
 id = "inspector.object.info.children.trigger_picker"
@@ -467,6 +468,7 @@ native_control = "gtk:GtkButton"
 a11y.name = "返回表信息"
 style.slot = "inspector"
 style.metrics = ["font_ui", "font_weight_ui", "min_target", "gap_xs"]
+impl_notes = ["采用平面按钮，沿用原生焦点和点击状态。"]
 
 [[component.interaction]]
 trigger = "click"
@@ -509,13 +511,13 @@ kind = "container"
 status = "active"
 style.slot = "inspector"
 impl_notes = [
-  "默认展开。列表以实际 GetColumns 元数据生成，空结果和读取错误分别表达。",
+  "默认展开。列表及标题数量以实际 GetColumns 元数据生成，空结果和读取错误分别表达。",
 ]
 
 [component.sync.linux]
 state = "done"
 spec_hash = "d54fd341fd3b"
-evidence = "test_14_inspector_no_cache.py::test_phase4_info_detail_and_ddl_snapshot 验证字段快照，test_phase4_field_refresh_replaces_parent_snapshot 验证删除后的父页更新。"
+evidence = "test_14_inspector_no_cache.py::test_phase4_info_detail_and_ddl_snapshot 验证字段快照与分组计数；test_phase4_field_refresh_replaces_parent_snapshot 验证删除后的父页更新。"
 
 [[component]]
 id = "inspector.object.info.columns.row"
@@ -526,10 +528,10 @@ status = "active"
 a11y.name = "（字段名 · 原生类型）"
 native_control = "gtk:GtkButton"
 style.slot = "inspector"
-style.metrics = ["font_ui", "font_weight_ui", "font_weight_cell", "min_target", "gap_sm", "icon_box"]
+style.metrics = ["font_ui", "font_weight_ui", "font_weight_cell", "min_target", "gap_sm", "gap_xs", "icon_box"]
 style.tokens = ["sqarvo_status_fg"]
 impl_notes = [
-  "原生整行按钮分别显示字段名与原生类型，末端显示进入详情的符号。仅已读主键明确包含该字段时显示主键标识。组合可访问名称和 tooltip 保持「字段名 · 原生类型」。",
+  "紧凑的原生整行按钮以字段名为主，弱化右对齐的原生类型和末端详情符号。仅已读主键明确包含该字段时，在字段名旁显示主键标识。组合可访问名称和 tooltip 保持「字段名 · 原生类型」。",
 ]
 
 [[component.interaction]]
@@ -540,7 +542,7 @@ source = "src/inspector.rs::open_field_detail"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "d4d752f4430f"
+spec_hash = "d9c16540f585"
 evidence = "test_14_inspector_no_cache.py::test_phase4_info_detail_and_ddl_snapshot 字段下钻和返回均无额外请求。"
 
 [[component]]
@@ -551,13 +553,13 @@ kind = "container"
 status = "active"
 style.slot = "inspector"
 impl_notes = [
-  "默认折叠。主键列按驱动报告位置排序。真实空主键与读取失败分别表达。",
+  "默认折叠。主键列按驱动报告位置排序，标题显示已确认的非零主键列数。真实空主键与读取失败分别表达。",
 ]
 
 [component.sync.linux]
 state = "done"
 spec_hash = "79deb450fca0"
-evidence = "test_14_inspector_no_cache.py::test_phase4_info_detail_and_ddl_snapshot 核对真实主键列 id（1）、默认折叠及展开零额外请求。"
+evidence = "test_14_inspector_no_cache.py::test_phase4_info_detail_and_ddl_snapshot 核对主键列数量、真实主键列 id（1）、默认折叠及展开零额外请求。"
 
 [[component]]
 id = "inspector.object.ddl"
@@ -566,16 +568,16 @@ display_name = "DDL 正文"
 kind = "container"
 status = "active"
 style.slot = "inspector"
-style.metrics = ["font_data_cell", "font_weight_ui", "font_weight_title", "gap_md", "gap_sm", "gap_xs", "radius_sm"]
-style.tokens = ["card_bg_color", "card_fg_color", "sqarvo_frame"]
+style.metrics = ["font_data_cell", "font_weight_ui", "font_weight_cell", "gap_md", "gap_sm", "gap_xs"]
+style.tokens = ["sqarvo_separator"]
 impl_notes = [
-  "紧凑工具栏显示当前定义标题与两个操作符号。带边框的只读 GtkSourceView 使用与 SQL 工作区相同的正文字号，保留语法高亮、选择、横纵滚动和 Ctrl+C。数据库原文逐字保留。",
+  "紧凑工具栏显示当前定义标题与两个操作符号，用细线与正文分隔。只读 GtkSourceView 使用与 SQL 工作区相同的正文字号，保留语法高亮、选择、横纵滚动和 Ctrl+C。数据库原文逐字保留。",
   "加载、空响应、权限不足、不支持、对象失效和无会话分别表达。非精确结果附可靠性警告。",
 ]
 
 [component.sync.linux]
 state = "done"
-spec_hash = "9d4dba8d1a0c"
+spec_hash = "e63158f575be"
 evidence = "test_14_inspector_no_cache.py::test_phase4_info_detail_and_ddl_snapshot 验证原文与 SQLite 独立读取一致，只读复制。"
 
 [[component]]
@@ -714,9 +716,10 @@ kind = "control"
 status = "active"
 a11y.name = "返回对象信息"
 style.slot = "inspector"
-style.metrics = ["font_ui", "font_weight_ui", "min_target", "gap_xxs", "gap_xs", "gap_md", "radius_sm", "icon_box"]
+style.metrics = ["font_ui", "font_weight_ui", "min_target", "gap_xs", "icon_box"]
+style.tokens = ["sqarvo_separator"]
 impl_notes = [
-  "仅对象的字段下钻显示，放在字段详情分组上方的工具条，带返回符号。回到该父对象的信息页并保留分组、尽可能恢复字段焦点与滚动位置。",
+  "仅对象的字段下钻显示，采用带返回符号的平面按钮，工具条与字段详情分组以细线分隔。回到该父对象的信息页并保留分组、尽可能恢复字段焦点与滚动位置。",
 ]
 
 [[component.interaction]]
@@ -727,7 +730,7 @@ source = "src/inspector.rs::finish_field_detail"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "0d0540657d36"
+spec_hash = "ada7fae1ae84"
 evidence = "test_14_inspector_no_cache.py::test_phase4_info_detail_and_ddl_snapshot 和字段删除后返回用例断言字段快照复用和已删字段清理。"
 
 [[component]]

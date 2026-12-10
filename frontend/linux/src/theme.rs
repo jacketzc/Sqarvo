@@ -1075,51 +1075,41 @@ pub fn stylesheet_for(dark: bool, high_contrast: bool, tier: Tier) -> String {
             padding: 0 {gap_xl}px;
         }}
         .sqarvo-inspector-content {{ font-size: {ui}px; font-weight: {fw_ui}; }}
-        .sqarvo-inspector-identity,
-        .sqarvo-inspector-toolbar,
-        .sqarvo-pane-switch {{
-            background-color: @card_bg_color;
-            color: @card_fg_color;
-            border-radius: {radius_sm}px;
-        }}
         .sqarvo-inspector-identity {{
-            border: 1px solid @sqarvo_frame;
-            padding: {gap_md}px;
+            padding: {gap_xs}px 0;
         }}
         .sqarvo-inspector-object-name {{
             font-size: {title}px;
             font-weight: {fw_title};
         }}
         .sqarvo-inspector-content .dim-label,
-        .sqarvo-inspector-badge {{
+        .sqarvo-inspector-group-count,
+        .sqarvo-inspector-group-empty > box > title,
+        .sqarvo-inspector-group-empty .sqarvo-inspector-group-content {{
             color: @sqarvo_status_fg;
             opacity: 1;
         }}
-        .sqarvo-inspector-badge {{
-            background-color: @sqarvo_navigation_fill;
-            border-radius: {radius_sm}px;
-            padding: 0 {gap_sm}px;
-        }}
         .sqarvo-inspector-section-title,
         .sqarvo-inspector-group > box > title {{
-            font-weight: {fw_title};
+            font-weight: {fw_cell};
+        }}
+        .sqarvo-inspector-group {{
+            border-bottom: 1px solid @sqarvo_separator;
         }}
         .sqarvo-inspector-group > box > title {{
             min-height: {target}px;
-            padding: 0 {gap_md}px;
-            background-color: @sqarvo_navigation_fill;
-            border-radius: {radius_sm}px;
+            padding: 0 {gap_xs}px;
         }}
         .sqarvo-inspector-group > box > title:hover {{
             background-color: {inspector_hover_bg};
         }}
+        .sqarvo-inspector-group-count {{ font-weight: {fw_ui}; }}
         .sqarvo-inspector-group-content {{
-            background-color: @card_bg_color;
-            color: @card_fg_color;
-            border-radius: {radius_sm}px;
-            padding: {gap_xxs}px {gap_md}px;
+            padding: {gap_xxs}px {gap_xs}px {gap_sm}px;
         }}
-        .sqarvo-inspector-fact,
+        .sqarvo-inspector-fact {{
+            padding: {gap_xxs}px 0;
+        }}
         .sqarvo-inspector-command,
         .sqarvo-inspector-field {{
             min-height: {target}px;
@@ -1131,12 +1121,11 @@ pub fn stylesheet_for(dark: bool, high_contrast: bool, tier: Tier) -> String {
             font-weight: {fw_ui};
         }}
         .sqarvo-inspector-toolbar {{
-            padding: {gap_xxs}px {gap_md}px;
+            border-bottom: 1px solid @sqarvo_separator;
         }}
         .sqarvo-inspector-field-name {{ font-weight: {fw_cell}; }}
-        .sqarvo-inspector-ddl-frame {{
-            border: 1px solid @sqarvo_frame;
-            border-radius: {radius_sm}px;
+        .sqarvo-inspector-field {{
+            border-radius: 0;
         }}
         .sqarvo-inspector-ddl-text {{ font-size: {data_font}px; font-weight: {fw_ui}; }}
         .sqarvo-slot-note {{ font-size: {status_font}px; }}
@@ -1220,24 +1209,25 @@ pub fn stylesheet_for(dark: bool, high_contrast: bool, tier: Tier) -> String {
         /* 通用对象命令的独立 DDL 对话框保留原有字号。 */
         .sqarvo-panel-text {{ font-size: {panel_font}px; font-weight: {fw_ui}; }}
 
-        /* The grouped native toggles share an inset track and keep their own focus. */
-        .sqarvo-pane-switch {{
-            padding: {gap_xxs}px;
-            border: 1px solid @sqarvo_separator;
-        }}
+        /* The grouped native toggles share a baseline and a bottom rule. */
         .sqarvo-pane-switch > button {{
             min-height: {target}px;
             min-width: {target}px;
             padding: 0 {gap_xs}px;
-            font-weight: {fw_title};
-            border-radius: {radius_sm}px;
+            background: transparent;
+            border: 0;
+            border-radius: 0;
+            border-bottom: 1px solid @sqarvo_separator;
+            font-weight: {fw_ui};
         }}
         .sqarvo-pane-switch > button:not(:checked):hover {{
             background-color: {inspector_hover_bg};
         }}
         .sqarvo-pane-switch > button:checked {{
-            background-color: {inspector_checked_bg};
+            border-bottom-color: {inspector_checked_line};
+            background-color: {inspector_checked_fill};
             color: {inspector_checked_fg};
+            font-weight: {fw_title};
         }}
         button.sqarvo-inspector-icon {{
             min-height: {icon_button_height}px;
@@ -1571,15 +1561,20 @@ pub fn stylesheet_for(dark: bool, high_contrast: bool, tier: Tier) -> String {
         } else {
             "@sqarvo_brand_soft"
         },
-        inspector_checked_bg = if high_contrast {
+        inspector_checked_line = if high_contrast {
             "@accent_bg_color"
         } else {
             "@sqarvo_brand_mid"
         },
+        inspector_checked_fill = if high_contrast {
+            "@accent_bg_color"
+        } else {
+            "transparent"
+        },
         inspector_checked_fg = if high_contrast {
             "@accent_fg_color"
         } else {
-            "@sqarvo_brand_on_mid"
+            "@window_fg_color"
         },
         inspector_icon = m.icon_box,
         fw_ui = m.font_weight_ui,
