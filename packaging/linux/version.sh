@@ -3,7 +3,7 @@
 
 # Read by both callers that source this file.
 # shellcheck disable=SC2034
-readonly BUILD_INFO_PATH=/usr/share/doc/sqarvo/build-info.json
+readonly BUILD_INFO_PATH=/usr/share/sqarvo/build-info.json
 
 read_product_version() {
   local contents

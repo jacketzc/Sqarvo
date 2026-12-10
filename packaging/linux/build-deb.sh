@@ -83,6 +83,7 @@ for bin in "$FRONTEND_BIN" "$BACKEND_BIN" "$MCP_BIN"; do
   install -Dm755 "$bin" "$staged"
   verify_program_build_info "$staged" "$VERSION" "$SOURCE_COMMIT" || die "构建来源验收失败，请重新构建"
 done
+mkdir -p "$(dirname -- "$PKG$BUILD_INFO_PATH")"
 build_info_json "$VERSION" "$SOURCE_COMMIT" > "$PKG$BUILD_INFO_PATH"
 chmod 644 "$PKG$BUILD_INFO_PATH"
 install -Dm644 "$SCRIPT_DIR/io.sqarvo.Sqarvo.desktop" \

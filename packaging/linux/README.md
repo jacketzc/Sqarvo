@@ -29,7 +29,7 @@ BUILD=0 packaging/linux/build-deb.sh    # 复用版本与完整来源 SHA 均匹
 仓库根 `VERSION` 提供产品版本。Nightly 在此基础上追加当前提交的 UTC 提交时间和
 Git 短 SHA。打包前工作树须干净，包括暂存区、已追踪文件和未忽略的新增文件。
 三个程序的 `--build-info` 都报告 `build_version` 和完整的 `source_commit`，包内
-`/usr/share/doc/sqarvo/build-info.json` 及安装后的程序均须与本次打包的来源匹配。
+`/usr/share/sqarvo/build-info.json` 及安装后的程序均须与本次打包的来源匹配。
 普通 Cargo 开发构建的来源为 `unknown`。需要预构建可复用的二进制时，在干净工作树
 编译两个 workspace 时均设置 `SQARVO_EXPECTED_SOURCE_COMMIT="$(git rev-parse HEAD)"`，
 并使用与打包相同的构建版本。
@@ -60,6 +60,7 @@ install -m755 /tmp/sqarvo-pkg/usr/bin/sqarvo-* ~/.local/bin/
 /usr/bin/sqarvo-mcp
 /usr/share/applications/io.sqarvo.Sqarvo.desktop
 /usr/share/icons/hicolor/scalable/apps/io.sqarvo.Sqarvo.svg
+/usr/share/sqarvo/build-info.json
 /usr/share/doc/sqarvo/{copyright,changelog.Debian.gz}
 ```
 
