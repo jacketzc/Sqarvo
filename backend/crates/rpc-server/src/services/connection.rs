@@ -248,7 +248,7 @@ impl ConnectionService for ConnectionServiceImpl {
             .acquire_schema(&session_id)
             .await
             .map_err(to_status)?;
-        let catalog = request.catalog.trim().to_owned();
+        let catalog = request.catalog;
 
         if catalog.is_empty() {
             let context = handle.session_context().await.map_err(to_status)?;
@@ -296,7 +296,7 @@ pub(super) fn to_domain_params(params: ConnectionParams) -> Result<DriverConnect
         driver_id,
         host: params.host,
         port,
-        database: non_empty(params.database),
+        database: (!params.database.is_empty()).then_some(params.database),
         username: non_empty(params.username),
         credential_ref: non_empty(params.credential_ref),
         tls,

@@ -154,6 +154,12 @@ token 来自端点描述文件（0600），详见 [本地 IPC](../architecture/l
 - 行变更单批上限 500 行，超限由服务端钳制并在响应里给出 `clamped` / `deferred_changes`；
 - 不允许通过提高 gRPC message 大小上限来解决大结果集问题。
 
+`TableDataService.ReadTableSnapshot` 流式读取单张基表，用于在线导出。请求须提供原生表名和所属 catalog。服务在原会话的执行锁内使用驱动验证的只读事务。SQLite 要求普通表和稳定主键。MariaDB 只接受 InnoDB 基表，在检查存储引擎前持有表的原生元数据锁，并用 REPEATABLE READ 读取行。请求排序的并列项按主键分开，筛选只作用于行。MariaDB 拒绝无法证明稳定的虚拟生成列参与排序或筛选。请求 DDL 时，第一页附带同一快照下的完整原生定义。
+
+页数据仅为待发布结果。客户端须先收到 `completed`，它确认已读取末页且已释放事务。无主键预览、无法验证的隔离级别或定义，以及预先打开的事务会返回错误。带客户端 UUID 的请求可用 `CancelTableSnapshot` 幂等取消，并保留流读取结算结果。丢弃流也会停止读取。服务为每次原生调用和回滚设置期限。空闲阶段取消后回滚并保留原会话，向显式取消客户端返回稳定错误码 `query.cancelled`。读取或清理未结算时，驱动关闭原物理连接，服务在确认原生连接退出后释放执行锁及导出名额，并从会话注册表移除该会话。流的稳定错误码 `table_data.snapshot_session_retired` 指示客户端应作废原绑定，重连后再试。标准 `BrowseTable` 仍用于数据页浏览。整表 SQL 导出遇到二进制值会停止发布。CSV 的二进制占位格式沿用已加载结果导出规则。
+
+`ReadTableSnapshot` 和 `CancelTableSnapshot` 追加在现有一元 RPC 之后。旧客户端可继续调用原有方法。驱动缺少快照能力时，服务以 `UNIMPLEMENTED` 和 `capability.unsupported` 结束快照流。旧伴生后端缺少该 RPC 时会在流打开前返回 `UNIMPLEMENTED`。两种情况都使整表导出失败并保留目标文件原状。普通浏览继续使用 `BrowseTable`。
+
 ## 查询结果的写入证明
 
 - `ExecuteQueryResponse.edit_target` 为可选增量字段。它携带本会话内的限定基表、按结果顺序排列的原始列定义、按数据库顺序排列的完整主键与删除资格。缺字段表示驱动无法验证，包括旧服务端返回的结果。旧客户端忽略新增字段。

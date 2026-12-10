@@ -137,7 +137,7 @@ source = "frontend/linux/src/mcp_management.rs"
 [component.sync.linux]
 state = "done"
 spec_hash = "8a5edb6da582"
-evidence = "AT-SPI test_06_mcp_access.py 验证端口冲突；test_07_mcp_http.py 验证端口保存、启停和停服时禁用地址复制。"
+evidence = "AT-SPI test_06_mcp_access.py 验证端口冲突；test_07_mcp_http.py 验证端口保存、启停、停服时禁用地址复制和受管进程直接 SIGTERM 后显示已停止。"
 
 [[component]]
 id = "workspace.mcp_management.agent"

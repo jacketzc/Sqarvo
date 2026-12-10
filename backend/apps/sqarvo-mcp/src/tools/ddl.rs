@@ -176,10 +176,7 @@ pub(crate) async fn call(
                 cancelled,
                 owner: owner.lifetime,
             };
-            let failure = ddl::worker_failure(&call);
-            tokio::spawn(ddl::run(Arc::clone(server), call))
-                .await
-                .unwrap_or(failure)
+            ddl::dispatch(server, call).await
         }
         Err(error) => {
             let record = AuditRecord::new(id, tool)

@@ -102,9 +102,10 @@
 //! - 事务模式只回滚本批 savepoint，外层事务仍可用；
 //! - 取消幂等：重复取消、取消已完成/不存在的批次都返回成功。
 
-use std::sync::Arc;
+use std::collections::{HashMap, hash_map::Entry};
+use std::sync::{Arc, Mutex};
 
-use sqarvo_common::{Error, ErrorCode, QueryId, SessionId, TransactionId};
+use sqarvo_common::{Error, ErrorCategory, ErrorCode, QueryId, SessionId, TransactionId};
 use sqarvo_connection::{RowChangeBatches, SessionHandle, SessionManager};
 use sqarvo_driver_api::{
     BrowseOptions, ChangeOutcome, ColumnChange, DEFAULT_RISK_CONFIRMATION_ROWS, Filter,
@@ -113,6 +114,8 @@ use sqarvo_driver_api::{
     QueryWriteGuard, ReadOnlyReason, RowChange, RowChangeCancel, RowChangeRequest, RowKey,
     RowOrder, SortDirection, SortKey, TablePage, TotalKind,
 };
+use tokio::sync::{Semaphore, mpsc, watch};
+use tokio_stream::wrappers::ReceiverStream;
 use tonic::{Request, Response, Status};
 
 use crate::error::to_status;
@@ -126,12 +129,18 @@ use crate::proto::services::v1::{
     SortDirection as ProtoSortDirection, SortKey as ProtoSortKey, TotalKind as ProtoTotalKind,
     table_data_service_server::TableDataService,
 };
+use crate::proto::services::v1::{
+    CancelTableSnapshotRequest, ReadTableSnapshotRequest, TableSnapshotEvent, TableSnapshotPage,
+    table_snapshot_event,
+};
 use crate::services::mapping;
 use crate::services::metadata::object_ref_from_proto;
 
 /// `TableDataService` 实现。
 pub struct TableDataServiceImpl {
     sessions: Arc<SessionManager>,
+    snapshots: Arc<Semaphore>,
+    snapshot_cancellations: Arc<SnapshotCancellations>,
     /// 在途行变更批次的取消登记表（#70，ADR 0018）。
     ///
     /// 与会话管理器分开：取消路径只能碰这张表，绝不能为了取消去 acquire 会话
@@ -152,8 +161,75 @@ impl TableDataServiceImpl {
     /// 用共享的取消登记表构造（`Services` 装配用：连接域断连时也要能清理）。
     #[must_use]
     pub fn with_batches(sessions: Arc<SessionManager>, batches: Arc<RowChangeBatches>) -> Self {
-        Self { sessions, batches }
+        Self {
+            sessions,
+            batches,
+            snapshots: Arc::new(Semaphore::new(4)),
+            snapshot_cancellations: Arc::new(Mutex::new(HashMap::new())),
+        }
     }
+}
+
+type SnapshotCancellations = Mutex<HashMap<QueryId, watch::Sender<bool>>>;
+
+struct SnapshotRegistration {
+    id: QueryId,
+    cancellations: Arc<SnapshotCancellations>,
+}
+
+impl SnapshotRegistration {
+    fn start(
+        cancellations: &Arc<SnapshotCancellations>,
+        id: QueryId,
+    ) -> Result<(Self, watch::Receiver<bool>), Status> {
+        let (cancel, cancelled) = watch::channel(false);
+        let mut entries = cancellations
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match entries.entry(id) {
+            Entry::Vacant(entry) => {
+                entry.insert(cancel);
+                Ok((
+                    Self {
+                        id,
+                        cancellations: Arc::clone(cancellations),
+                    },
+                    cancelled,
+                ))
+            }
+            Entry::Occupied(_) => Err(to_status(Error::already_exists(
+                ErrorCode::QUERY_ID_IN_USE,
+                "A table snapshot with this ID is already running",
+            ))),
+        }
+    }
+}
+
+impl Drop for SnapshotRegistration {
+    fn drop(&mut self) {
+        self.cancellations
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&self.id);
+    }
+}
+
+fn snapshot_terminal(
+    snapshot: sqarvo_common::Result<bool>,
+    explicit_cancel: bool,
+) -> Option<Result<TableSnapshotEvent, Status>> {
+    Some(match snapshot {
+        Ok(true) => Ok(TableSnapshotEvent {
+            event: Some(table_snapshot_event::Event::Completed(Empty {})),
+        }),
+        Ok(false) if explicit_cancel => Err(to_status(Error::new(
+            ErrorCode::QUERY_CANCELLED,
+            ErrorCategory::Cancelled,
+            "The table snapshot was cancelled and released",
+        ))),
+        Ok(false) => return None,
+        Err(error) => Err(to_status(error)),
+    })
 }
 
 /// 在途批次的登记守卫：任何返回路径（包括 `?` 提前返回）都会在 Drop 时移除登记，
@@ -179,6 +255,128 @@ fn table_data_unsupported() -> Status {
 
 #[tonic::async_trait]
 impl TableDataService for TableDataServiceImpl {
+    type ReadTableSnapshotStream = ReceiverStream<Result<TableSnapshotEvent, Status>>;
+
+    async fn read_table_snapshot(
+        &self,
+        request: Request<ReadTableSnapshotRequest>,
+    ) -> Result<Response<Self::ReadTableSnapshotStream>, Status> {
+        let request = request.into_inner();
+        let reference = request
+            .object
+            .as_ref()
+            .ok_or_else(|| Status::invalid_argument("ReadTableSnapshot requires object"))?;
+        let object = object_ref_from_proto(reference)?;
+        if object.qualified_name.catalog.as_deref() != Some(reference.catalog.as_str()) {
+            return Err(invalid_browse_argument(
+                "A table snapshot requires the native catalog name",
+            ));
+        }
+        let options = BrowseOptions {
+            sort: request
+                .sort
+                .iter()
+                .map(sort_key_from_proto)
+                .collect::<Result<_, _>>()?,
+            filter: filter_from_proto(request.filter.as_ref())?,
+            ..BrowseOptions::default()
+        };
+        let page = PageRequest {
+            page_size: request.page_size,
+            page_token: None,
+        };
+        let permit = self
+            .snapshots
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| Status::resource_exhausted("Too many table snapshots are running"))?;
+        let handle = self
+            .sessions
+            .acquire(&object.session_id)
+            .await
+            .map_err(to_status)?;
+        let explicit_cancel = !request.snapshot_id.is_empty();
+        let (registration, mut cancelled) = SnapshotRegistration::start(
+            &self.snapshot_cancellations,
+            batch_query_id(&request.snapshot_id)?,
+        )?;
+        let sessions = Arc::clone(&self.sessions);
+        let (send, receive) = mpsc::channel(1);
+        tokio::spawn(async move {
+            if send.is_closed() {
+                return;
+            }
+            let include_ddl = request.include_ddl;
+            let pages = send.clone();
+            let snapshot = handle
+                .read_table_snapshot(
+                    &object,
+                    page,
+                    options,
+                    include_ddl,
+                    async {
+                        tokio::select! {
+                            () = send.closed() => {},
+                            _ = cancelled.wait_for(|cancel| *cancel) => {},
+                        }
+                    },
+                    move |page| {
+                        let pages = pages.clone();
+                        async move {
+                            let event = mapping::rows_to_proto(&page.data.rows).map(|rows| {
+                                TableSnapshotEvent {
+                                    event: Some(table_snapshot_event::Event::Page(
+                                        TableSnapshotPage {
+                                            columns: mapping::columns_to_proto(&page.data.columns),
+                                            rows,
+                                            ddl: page.ddl,
+                                        },
+                                    )),
+                                }
+                            });
+                            let success = event.is_ok();
+                            pages.send(event).await.is_ok() && success
+                        }
+                    },
+                )
+                .await;
+            if snapshot
+                .as_ref()
+                .is_err_and(|error| error.code() == ErrorCode::TABLE_SNAPSHOT_SESSION_RETIRED)
+            {
+                let _ = sessions.disconnect(&handle.summary().connection_id).await;
+            }
+            drop(registration);
+            drop(permit);
+            if let Some(terminal) = snapshot_terminal(snapshot, explicit_cancel) {
+                let _ =
+                    tokio::time::timeout(std::time::Duration::from_secs(30), send.send(terminal))
+                        .await;
+            }
+        });
+        Ok(Response::new(ReceiverStream::new(receive)))
+    }
+
+    async fn cancel_table_snapshot(
+        &self,
+        request: Request<CancelTableSnapshotRequest>,
+    ) -> Result<Response<Empty>, Status> {
+        let id = request
+            .into_inner()
+            .snapshot_id
+            .parse()
+            .map_err(|_| Status::invalid_argument("Invalid table snapshot ID format"))?;
+        if let Some(cancel) = self
+            .snapshot_cancellations
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&id)
+        {
+            cancel.send_replace(true);
+        }
+        Ok(Response::new(Empty {}))
+    }
+
     async fn browse_table(
         &self,
         request: Request<BrowseTableRequest>,
@@ -798,7 +996,7 @@ fn column_changes_from_proto(
     changes
         .iter()
         .map(|change| {
-            if change.column.trim().is_empty() {
+            if change.column.is_empty() {
                 return Err(Status::invalid_argument(format!(
                     "The column name for change {position} must not be empty"
                 )));
@@ -912,7 +1110,7 @@ fn count_timeout_from_millis(millis: u32) -> Option<std::time::Duration> {
 }
 
 fn sort_key_from_proto(key: &ProtoSortKey) -> Result<SortKey, Status> {
-    if key.column.trim().is_empty() {
+    if key.column.is_empty() {
         return Err(invalid_browse_argument(
             "The sort column name must not be empty",
         ));
@@ -953,7 +1151,7 @@ fn filter_from_proto(filter: Option<&ProtoFilter>) -> Result<Option<Filter>, Sta
 fn filter_condition_from_proto(
     condition: &crate::proto::services::v1::filter::Condition,
 ) -> Result<FilterCondition, Status> {
-    if condition.column.trim().is_empty() {
+    if condition.column.is_empty() {
         return Err(invalid_browse_argument(
             "The filter column name must not be empty",
         ));

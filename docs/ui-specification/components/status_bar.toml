@@ -169,19 +169,20 @@ a11y.name = "应用更改"
 a11y.tab = "按当前直接按钮顺序，或经更多行操作到达"
 impl_notes = [
   "提交中与取消中禁用，提示显示待应用项数。",
+  "新增行的写入回执无法确认时保留草稿，禁用再次应用。连接恢复和切换标签都不会重新派发该草稿。",
 ]
 
 [[component.interaction]]
 trigger = "click"
-precondition = "有可应用的草稿，且无未确认输入或在途操作"
+precondition = "有可应用的草稿，且无未确认输入、在途操作或写入结果未确认状态"
 result = "按服务端实际权限应用到当前数据库会话，保留显式事务。权限拒绝显示真实错误，保留尚未成功应用的草稿。任意删除、超过风险阈值或服务端要求时确认，默认取消。确认框含新增时说明先提交新增行，新增失败则本次编辑和删除留在草稿中。"
 source = "src/data_page.rs::on_commit_clicked"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "6c5cf612e460"
+spec_hash = "24cd79aaf82b"
 commit = ""
-evidence = "真实 SQLite 行变更、风险确认默认取消以及批次在途时 Apply 禁用。tests/ui/linux/results/run.fVuUB5po/report.json S15-R1：Apply Changes 控件解析 sqarvo-data-apply-changes-symbolic，提交与风险确认回归通过。tests/ui/linux/results/run.zNbgzwkp/runner.log。tests/ui/linux/results/run.CBrTYHG4/report.json 混合提交确认框说明新增失败时保留待删草稿，SQLite 查询确认失败后原数据保留。独立删除确认与在途取消通过。tests/ui/linux/results/run.UekT3ERw/report.json。S16-R2 真实 MariaDB 外部撤权后 Apply 收到 mariadb.permission_denied，两条草稿保留，独立管理会话回读原值及零审计。tests/ui/linux/results/run.aG5ujgfz/report.json"
+evidence = "真实 SQLite 行变更、风险确认默认取消以及批次在途时 Apply 禁用。tests/ui/linux/results/run.fVuUB5po/report.json S15-R1：Apply Changes 控件解析 sqarvo-data-apply-changes-symbolic，提交与风险确认回归通过。tests/ui/linux/results/run.zNbgzwkp/runner.log。tests/ui/linux/results/run.CBrTYHG4/report.json 混合提交确认框说明新增失败时保留待删草稿，SQLite 查询确认失败后原数据保留。独立删除确认与在途取消通过。tests/ui/linux/results/run.UekT3ERw/report.json。S16-R2 真实 MariaDB 外部撤权后 Apply 收到 mariadb.permission_denied，两条草稿保留，独立管理会话回读原值及零审计。tests/ui/linux/results/run.aG5ujgfz/report.json Q1 隔离 test_48_dispatch_settlement.py 核对独立 SQLite 回读一行，切换标签、再按提交和重连后始终只记录一次 InsertRows。 隔离 q1_mariadb_dispatch_probe.py 核对代理截获 MariaDB 的 COMMIT OK 后，真实断连冻结草稿，独立连接回读一行且只派发一次 InsertRows。 隔离 q1_mariadb_dispatch_probe.py 组合后端实际返回 mariadb.transaction_lost，草稿保留且 Ctrl+S、关闭保存都不能重派发。独立 MariaDB 回读一行。"
 
 [[component]]
 id = "status_bar.row1.ops.undo"
@@ -265,6 +266,7 @@ a11y.name = "刷新当前页"
 a11y.tab = "按当前直接按钮顺序，或经更多行操作到达"
 impl_notes = [
   "F5 沿用 Inspector 联动；底栏只读取当前数据页。首次打开及事务结束后的重读为独立入口。",
+  "写入结果未确认时，先核对数据库并明确放弃本地草稿。有效会话可刷新，成功读回后恢复编辑。",
 ]
 
 [[component.interaction]]
@@ -277,7 +279,7 @@ source = "src/data_page.rs::refresh_current_page"
 state = "done"
 spec_hash = "3b7dd42b650c"
 commit = ""
-evidence = "底栏和 F5 在第二、第三页读取当前偏移，核对实际 Filter/Sort、失败与回退、列显隐及手动宽度。tests/ui/linux/results/run.fVuUB5po/report.json；tests/ui/linux/results/run.G9udmaLT/report.json S15-R1：Refresh Current Page 控件解析 sqarvo-data-refresh-page-symbolic，当前页读和失败恢复回归通过。tests/ui/linux/results/run.zNbgzwkp/runner.log。tests/ui/linux/results/run.CBrTYHG4/report.json。S31 隔离 test_26_data_page_bottom_toolbar.py::test_current_page_and_exact_fallback 实际 SQLite 独占锁中保留第 2 页和详情、禁用新增，锁释放后 F5 在原偏移读取独立写入的新值，截短数据后按精确总行数最多回退一次。tests/ui/linux/results/run.bPv77XHs/report.json"
+evidence = "底栏和 F5 在第二、第三页读取当前偏移，核对实际 Filter/Sort、失败与回退、列显隐及手动宽度。tests/ui/linux/results/run.fVuUB5po/report.json；tests/ui/linux/results/run.G9udmaLT/report.json S15-R1：Refresh Current Page 控件解析 sqarvo-data-refresh-page-symbolic，当前页读和失败恢复回归通过。tests/ui/linux/results/run.zNbgzwkp/runner.log。tests/ui/linux/results/run.CBrTYHG4/report.json。S31 隔离 test_26_data_page_bottom_toolbar.py::test_current_page_and_exact_fallback 实际 SQLite 独占锁中保留第 2 页和详情、禁用新增，锁释放后 F5 在原偏移读取独立写入的新值，截短数据后按精确总行数最多回退一次。tests/ui/linux/results/run.bPv77XHs/report.json Q1 隔离 test_48_dispatch_settlement.py 核对明确放弃草稿后刷新回读已提交行，恢复编辑且 InsertRows 仍只有一次。"
 
 [[component]]
 id = "status_bar.row1.ops.cancel"
@@ -601,6 +603,7 @@ style.metrics = ["font_status", "schema_dialog_small_width", "schema_dialog_sql_
 impl_notes = [
   "表或视图只有成功读取后才显示取数摘要，零行同样有效，失败保留旧数据时仍使用旧摘要。",
   "查询使用已经派发进入执行流程的原文。编辑和选区变化、派发前拒绝或取消不改快照，派发后的执行结果继续在查询页表达。",
+  "普通 Execute 未收到执行回执时仍显示原派发快照。只要原绑定有效，摘要入口不变。绑定失效或重绑后清除旧快照。",
   "无读取或派发记录、Objects、未连接和结构设计页没有摘要。",
   "按标签实例和实际绑定归属，Inspector 的临时目标不改变归属。批量关闭等待回执期间，状态栏随活动标签和该标签的新快照更新；旧弹层在来源变化时收起。",
   "弹层编辑器状态行中，只读、方言、光标位置、缩进和编码共用文本基线。",
@@ -622,7 +625,7 @@ source = "src/shell/status_bar.rs::StatusBar::set_summary"
 [component.sync.linux]
 state = "done"
 spec_hash = "ecd0611e1a4e"
-evidence = "test_47_global_status.py、test_31_sql_toolbar.py、s21_mariadb_execution_probe.py：精确原文、复制、关闭及零额外 RPC。test_19_workspace_tabs.py 验证批量关闭等待真实回执时恢复当前标签摘要，并立即显示同一活动页新派发的 SQL。"
+evidence = "test_47_global_status.py、test_31_sql_toolbar.py、s21_mariadb_execution_probe.py：精确原文、复制、关闭及零额外 RPC。test_19_workspace_tabs.py 验证批量关闭等待真实回执时恢复当前标签摘要，并立即显示同一活动页新派发的 SQL。 Q1 隔离 test_48_dispatch_settlement.py 核对原样显示最近派发的 SQL，断开和重绑清除快照，计数验证无重新派发。 隔离 q1_mariadb_dispatch_probe.py 核对原生 DDL 成功应答丢失后，普通 Execute 仍显示原始派发 SQL。"
 
 [[component]]
 id = "status_bar.row2.last_refresh"

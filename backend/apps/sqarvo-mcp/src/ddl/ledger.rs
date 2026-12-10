@@ -84,6 +84,7 @@ impl Slot {
         canonical: &[u8],
         target: &Value,
         store: &dyn CredentialStore,
+        check: impl Fn() -> Result<()>,
     ) -> Result<Reservation> {
         self.reserve_with(
             id,
@@ -91,6 +92,7 @@ impl Slot {
             target,
             store,
             time::OffsetDateTime::now_utc().unix_timestamp(),
+            check,
         )
     }
 
@@ -101,6 +103,7 @@ impl Slot {
         target: &Value,
         store: &dyn CredentialStore,
         now: i64,
+        check: impl Fn() -> Result<()>,
     ) -> Result<Reservation> {
         let stamp = id
             .get_timestamp()
@@ -120,9 +123,11 @@ impl Slot {
         let count: u32 = tx
             .query_row("SELECT count(*) FROM operations", [], |row| row.get(0))
             .map_err(|_| storage())?;
+        check()?;
         let secret = match store.get(KEY_REFERENCE) {
             Ok(secret) => secret,
             Err(error) if error.code() == ErrorCode::CREDENTIAL_NOT_FOUND && count == 0 => {
+                check()?;
                 let mut random = [0_u8; 32];
                 getrandom::fill(&mut random).map_err(|_| storage())?;
                 let mut encoded = String::with_capacity(64);
@@ -135,6 +140,7 @@ impl Slot {
             }
             Err(error) => return Err(error),
         };
+        check()?;
         let key = hmac::Key::new(hmac::HMAC_SHA256, secret.expose().as_bytes());
         let digest = hmac::sign(&key, canonical);
         let id = id.to_string();
@@ -193,6 +199,7 @@ impl Slot {
             params![id, stamp, digest.as_ref(), target.to_string()],
         )
         .map_err(|_| storage())?;
+        check()?;
         tx.commit().map_err(|_| storage())?;
         Ok(Reservation::New)
     }
@@ -292,7 +299,7 @@ mod tests {
         let operation = operation_id(now, 1);
         let slot = Slot::acquire(base.path()).unwrap();
         assert!(matches!(
-            slot.reserve_with(operation, b"plan", &target, &keyring, now),
+            slot.reserve_with(operation, b"plan", &target, &keyring, now, || Ok(())),
             Ok(Reservation::New)
         ));
         assert!(has_unresolved(base.path()).unwrap());
@@ -303,30 +310,37 @@ mod tests {
         drop(slot);
         let slot = Slot::acquire(base.path()).unwrap();
         let replay = slot
-            .reserve_with(operation, b"plan", &target, &keyring, now)
+            .reserve_with(operation, b"plan", &target, &keyring, now, || Ok(()))
             .unwrap();
         assert!(
             matches!(replay, Reservation::Existing(value) if value["state"] == "outcome_unknown")
         );
         assert_eq!(
-            slot.reserve_with(operation, b"different", &target, &keyring, now)
+            slot.reserve_with(operation, b"different", &target, &keyring, now, || Ok(()))
                 .err()
                 .unwrap()
                 .code(),
             ErrorCode::MCP_DDL_OPERATION_CONFLICT
         );
         assert_eq!(
-            slot.reserve_with(operation_id(now, 2), b"plan", &target, &keyring, now)
-                .err()
-                .unwrap()
-                .code(),
+            slot.reserve_with(
+                operation_id(now, 2),
+                b"plan",
+                &target,
+                &keyring,
+                now,
+                || Ok(())
+            )
+            .err()
+            .unwrap()
+            .code(),
             ErrorCode::MCP_DDL_UNRESOLVED
         );
         let (_, response) = slot.unresolved(operation).unwrap();
         slot.finish(operation, &response, false).unwrap();
         assert!(!has_unresolved(base.path()).unwrap());
         assert!(
-            matches!(slot.reserve_with(operation, b"plan", &target, &keyring, now),
+            matches!(slot.reserve_with(operation, b"plan", &target, &keyring, now, || Ok(())),
             Ok(Reservation::Existing(value)) if value["state"] == "outcome_unknown")
         );
     }

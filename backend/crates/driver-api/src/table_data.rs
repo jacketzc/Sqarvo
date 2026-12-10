@@ -106,7 +106,7 @@ impl PrimaryKey {
 pub enum ReadOnlyReason {
     /// 表没有主键：无法稳定定位行。
     NoPrimaryKey,
-    /// 驱动未实现行编辑能力。
+    /// 驱动不为当前对象提供行编辑能力。
     DriverUnsupported,
     /// 连接以只读方式打开：该连接上的任何写入都会被数据库拒绝
     /// （`table_data.read_only`），与表结构无关。
@@ -834,7 +834,7 @@ impl InsertRow {
     pub fn validate(&self) -> Result<()> {
         let mut seen = std::collections::BTreeSet::new();
         for value in &self.values {
-            if value.column.trim().is_empty() {
+            if value.column.is_empty() {
                 return Err(invalid_change("Insert column names must not be empty"));
             }
             if !seen.insert(value.column.as_str()) {

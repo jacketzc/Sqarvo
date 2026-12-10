@@ -36,8 +36,11 @@ use rmcp::model::{
 };
 use rmcp::service::RequestContext;
 use rmcp::{ErrorData as McpError, RoleServer, ServerHandler, ServiceExt, tool_handler};
+use sqarvo_common::managed_mcp::{DRAIN_LIMIT, UNKNOWN};
 use sqarvo_common::{Error, ErrorCategory, ErrorCode, Result};
 use sqarvo_local_store::{AppPaths, ProfileStore, profiles::migration};
+use tokio::sync::{RwLock, RwLockReadGuard};
+use tokio_util::sync::CancellationToken;
 
 use crate::access::{AccessService, OperationType};
 use crate::audit::{AuditWriter, RotationPolicy};
@@ -62,6 +65,8 @@ pub struct ServerContext {
     audit: AuditWriter,
     pub(crate) transactions: crate::transactions::TransactionRegistry,
     pub(crate) ddl: crate::ddl::Service,
+    draining: CancellationToken,
+    requests: RwLock<()>,
 }
 
 impl ServerContext {
@@ -138,6 +143,8 @@ impl ServerContext {
             audit,
             transactions: crate::transactions::TransactionRegistry::default(),
             ddl: crate::ddl::Service::default(),
+            draining: CancellationToken::new(),
+            requests: RwLock::new(()),
         })
     }
 
@@ -160,10 +167,50 @@ impl ServerContext {
     }
 
     /// 关闭全部资源（进程退出路径）。
-    pub async fn shutdown(&self) {
-        tokio::join!(self.transactions.shutdown(), self.ddl.shutdown());
-        self.access.close_all().await;
+    pub async fn shutdown(&self) -> Result<()> {
+        tokio::time::timeout(DRAIN_LIMIT, self.drain())
+            .await
+            .map_err(|_| unconfirmed_shutdown())?
     }
+
+    pub(crate) async fn drain(&self) -> Result<()> {
+        self.draining.cancel();
+        // rmcp can finish its transport loop while request handlers are still running.
+        // The database owners may outlive those handlers. Drain both before closing shared sessions.
+        self.ddl.stop();
+        let (transactions, _requests) =
+            tokio::join!(self.transactions.shutdown(), self.requests.write());
+        // Every admitted handler has now either registered its DDL worker or finished.
+        let ddl = self.ddl.drain().await;
+        self.access.close_all().await;
+        if transactions
+            && ddl
+            && self.audit.one_shot_writes_confirmed()
+            && self.access.session_manager().cleanup_failure_count() == 0
+        {
+            Ok(())
+        } else {
+            Err(unconfirmed_shutdown())
+        }
+    }
+
+    fn request(&self) -> std::result::Result<RwLockReadGuard<'_, ()>, McpError> {
+        let guard = self
+            .requests
+            .try_read()
+            .map_err(|_| protocol_error(&crate::transactions::cancelled()))?;
+        if self.draining.is_cancelled() {
+            return Err(protocol_error(&crate::transactions::cancelled()));
+        }
+        Ok(guard)
+    }
+}
+
+pub(crate) fn unconfirmed_shutdown() -> Error {
+    Error::failed_precondition(
+        ErrorCode::from_static(UNKNOWN),
+        "MCP cleanup could not be confirmed. Check the database and audit log",
+    )
 }
 
 /// MCP 服务处理器。
@@ -250,6 +297,7 @@ impl ServerHandler for SqarvoMcpServer {
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> std::result::Result<CallToolResponse, McpError> {
+        let _request = self.context.request()?;
         if let Some(tool) = config::DDL_TOOL_NAMES
             .into_iter()
             .find(|tool| *tool == request.name)
@@ -349,6 +397,7 @@ impl ServerHandler for SqarvoMcpServer {
     {
         let uri = request.uri;
         async move {
+            let _request = self.context.request()?;
             match resources::read(self.context.access(), &uri).await {
                 Ok(payload) => Ok(ReadResourceResult::new(vec![
                     ResourceContents::text(payload.json, payload.uri)
@@ -472,7 +521,9 @@ pub async fn run_stdio(config_path: Option<&Path>) -> Result<()> {
         )),
     };
     watcher.abort();
-    context.shutdown().await;
+    if let Err(error) = context.shutdown().await {
+        tracing::warn!(code = %error.code(), "MCP shutdown was not confirmed");
+    }
     result
 }
 

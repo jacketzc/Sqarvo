@@ -246,9 +246,9 @@ fn page_info<T>(page: &Page<T>) -> PageInfo {
 /// 根节点判定：只带 `session_id` 的空引用（kind 为 `OBJECT_KIND_UNSPECIFIED`）。
 fn is_root(reference: &ProtoObjectRef) -> bool {
     reference.kind == ProtoObjectKind::Unspecified as i32
-        && reference.name.trim().is_empty()
-        && reference.catalog.trim().is_empty()
-        && reference.schema.trim().is_empty()
+        && reference.name.is_empty()
+        && reference.catalog.is_empty()
+        && reference.schema.is_empty()
 }
 
 pub(crate) fn object_ref_from_proto(reference: &ProtoObjectRef) -> Result<ObjectRef, Status> {
@@ -264,8 +264,7 @@ pub(crate) fn object_ref_from_proto(reference: &ProtoObjectRef) -> Result<Object
 }
 
 fn optional_level(raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
-    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+    (!raw.is_empty()).then(|| raw.to_owned())
 }
 
 /// Protobuf 过滤条件 → SPI `ObjectFilter`。

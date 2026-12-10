@@ -472,7 +472,7 @@ impl BackendClient {
         let response = client
             .execute(request)
             .await
-            .map_err(|status| failure_from_status(&status))?
+            .map_err(|status| query::failure_from_execute_status(&status))?
             .into_inner();
         Ok(ExecuteOutcome {
             edit_target: response.edit_target,

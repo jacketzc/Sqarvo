@@ -176,6 +176,10 @@ fn target() -> Option<Target> {
         );
         return None;
     };
+    Some(target_from_url(&url))
+}
+
+fn target_from_url(url: &str) -> Target {
     let rest = url
         .strip_prefix("mysql://")
         .expect("SQARVO_MARIADB_URL 必须以 mysql:// 开头");
@@ -186,13 +190,13 @@ fn target() -> Option<Target> {
         Some((host, port)) => (host.to_owned(), port.parse().expect("端口必须是数字")),
         None => (endpoint.to_owned(), 3306),
     };
-    Some(Target {
+    Target {
         host,
         port,
         database: database.to_owned(),
         username: username.to_owned(),
         password: password.to_owned(),
-    })
+    }
 }
 
 fn params(target: &Target, credential_ref: &str) -> ConnectionParams {
@@ -729,5 +733,125 @@ async fn mariadb_cancelling_a_finished_batch_is_idempotent() {
 
     drop_fixture(&channel, &token, &session_id, table, trigger).await;
     disconnect(&channel, &token, &connected.connection_id).await;
+    server.stop().await;
+}
+
+fn assert_incomplete_rollback(status: &Status) {
+    assert_eq!(status.code(), Code::FailedPrecondition);
+    assert_eq!(
+        status
+            .metadata()
+            .get("sqarvo-error-code")
+            .and_then(|code| code.to_str().ok()),
+        Some("transaction.failed")
+    );
+    assert!(
+        status
+            .message()
+            .contains("Non-transactional changes may remain")
+    );
+}
+
+#[tokio::test]
+async fn mariadb_repeated_rollback_preserves_incomplete_native_result() {
+    let Some(target) = target() else {
+        return;
+    };
+    let store = Arc::new(MemoryCredentialStore::new());
+    let reference = credential_reference();
+    let read_reference = credential_reference();
+    let independent_target = std::env::var("SQARVO_MARIADB_READBACK_URL")
+        .ok()
+        .map(|url| target_from_url(&url));
+    let reader_target = independent_target.as_ref().unwrap_or(&target);
+    store
+        .set(
+            &read_reference,
+            &Secret::new(reader_target.password.clone()),
+        )
+        .unwrap();
+    store
+        .set(&reference, &Secret::new(target.password.clone()))
+        .unwrap();
+    let server = TestServer::start(store);
+    let channel = server.channel().await;
+    let token = server.token.clone();
+    let writer = connect(
+        &channel,
+        &token,
+        params(&target, &reference),
+        "rollback-writer",
+    )
+    .await;
+    let reader = connect(
+        &channel,
+        &token,
+        params(reader_target, &read_reference),
+        "rollback-reader",
+    )
+    .await;
+    for sql in [
+        "DROP TABLE IF EXISTS q1_grpc_rollback_base, q1_grpc_rollback_side",
+        "CREATE TABLE q1_grpc_rollback_base (id INT PRIMARY KEY) ENGINE=InnoDB",
+        "CREATE TABLE q1_grpc_rollback_side (id INT PRIMARY KEY) ENGINE=MyISAM",
+        "CREATE TRIGGER q1_grpc_rollback_trigger AFTER INSERT ON q1_grpc_rollback_base
+         FOR EACH ROW INSERT INTO q1_grpc_rollback_side VALUES (NEW.id)",
+    ] {
+        execute_sql(&channel, &token, &writer.session_id, sql).await;
+    }
+
+    let tx = begin(&channel, &token, &writer.session_id).await;
+    execute_sql(
+        &channel,
+        &token,
+        &writer.session_id,
+        "INSERT INTO q1_grpc_rollback_base VALUES (1)",
+    )
+    .await;
+    let rollback = || {
+        let mut client =
+            TransactionServiceClient::with_interceptor(channel.clone(), auth(token.clone()));
+        let transaction_id = tx.transaction_id.clone();
+        async move { client.rollback(TransactionRef { transaction_id }).await }
+    };
+    let (first, concurrent_retry) = tokio::join!(rollback(), rollback());
+    assert_incomplete_rollback(&first.unwrap_err());
+    assert_incomplete_rollback(&concurrent_retry.unwrap_err());
+    assert_incomplete_rollback(&rollback().await.unwrap_err());
+    let mut commits =
+        TransactionServiceClient::with_interceptor(channel.clone(), auth(token.clone()));
+    let request = TransactionRef {
+        transaction_id: tx.transaction_id.clone(),
+    };
+    let (rejected_commit, rollback_retry) = tokio::join!(commits.commit(request), rollback());
+    assert_eq!(
+        rejected_commit.unwrap_err().code(),
+        Code::FailedPrecondition
+    );
+    assert_incomplete_rollback(&rollback_retry.unwrap_err());
+
+    assert_eq!(
+        count(
+            &channel,
+            &token,
+            &reader.session_id,
+            "SELECT CAST(COUNT(*) AS SIGNED) FROM q1_grpc_rollback_base"
+        )
+        .await,
+        0
+    );
+    assert_eq!(
+        count(
+            &channel,
+            &token,
+            &reader.session_id,
+            "SELECT CAST(COUNT(*) AS SIGNED) FROM q1_grpc_rollback_side WHERE id = 1"
+        )
+        .await,
+        1
+    );
+
+    disconnect(&channel, &token, &reader.connection_id).await;
+    disconnect(&channel, &token, &writer.connection_id).await;
     server.stop().await;
 }

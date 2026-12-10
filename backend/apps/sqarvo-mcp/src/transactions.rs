@@ -1,6 +1,7 @@
 //! Bounded, process-local lookup for MCP transaction owners.
 
 use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -80,6 +81,7 @@ pub(crate) struct TransactionRegistry {
     entries: Mutex<Entries>,
     pub shutdown: CancellationToken,
     changed: tokio::sync::Notify,
+    unconfirmed: AtomicBool,
 }
 
 impl TransactionRegistry {
@@ -174,17 +176,22 @@ impl TransactionRegistry {
 
     pub(crate) fn release(&self, id: Uuid) {
         self.lock().active.remove(&id);
-        self.changed.notify_one();
+        self.changed.notify_waiters();
     }
 
-    pub(crate) async fn shutdown(&self) {
+    pub(crate) fn mark_unconfirmed(&self) {
+        self.unconfirmed.store(true, Ordering::Release);
+    }
+
+    pub(crate) async fn shutdown(&self) -> bool {
         self.shutdown.cancel();
-        let _ = tokio::time::timeout(Duration::from_secs(12), async {
-            while !self.lock().active.is_empty() {
-                self.changed.notified().await;
+        loop {
+            let changed = self.changed.notified();
+            if self.lock().active.is_empty() {
+                return !self.unconfirmed.load(Ordering::Acquire);
             }
-        })
-        .await;
+            changed.await;
+        }
     }
 }
 

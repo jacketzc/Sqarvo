@@ -264,7 +264,7 @@ fn insert_rows_field_numbers_are_frozen() {
     }
 }
 
-/// 新 RPC 只能追加在 `TableDataService` 末尾。
+/// v0.2.2 的 RPC 顺序与签名固定，后续 RPC 只能在其后追加。
 #[test]
 fn insert_rows_rpc_is_appended_only() {
     let set = descriptor_set();
@@ -283,9 +283,8 @@ fn insert_rows_rpc_is_appended_only() {
         .iter()
         .map(|method| (method.name(), method.input_type(), method.output_type()))
         .collect();
-    assert_eq!(
-        methods,
-        vec![
+    assert!(
+        methods.starts_with(&[
             (
                 "BrowseTable",
                 ".sqarvo.services.v1.BrowseTableRequest",
@@ -301,13 +300,14 @@ fn insert_rows_rpc_is_appended_only() {
                 ".sqarvo.services.v1.CancelRowChangesRequest",
                 ".sqarvo.common.v1.Empty"
             ),
-            // #81：插入新行，追加在末尾（单行 = rows 只有一条）。
+            // #81：v0.2.2 在前三个方法后追加 InsertRows。
             (
                 "InsertRows",
                 ".sqarvo.services.v1.InsertRowsRequest",
                 ".sqarvo.services.v1.InsertRowsResponse"
             ),
-        ]
+        ]),
+        "v0.2.2 TableDataService methods changed or were reordered: {methods:?}"
     );
 }
 

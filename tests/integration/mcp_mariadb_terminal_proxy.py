@@ -10,6 +10,9 @@ commands selected below, or after the selected S30 CREATE VIEW.
 For ddl_readback_failure and ddl_view_readback_failure the proxy forwards the real CREATE acknowledgment
 before closing the session. The client can observe the commit but cannot read
 back the new structure over that session.
+
+With --hold-stop-ddl, keep a successful managed_stop_probe DDL reply in the proxy
+while the MCP HTTP server drains its database session.
 """
 
 import argparse
@@ -29,6 +32,8 @@ mode.add_argument("--startup", action="store_true")
 mode.add_argument("--ddl", action="store_true")
 parser.add_argument("--upstream-port", type=int)
 parser.add_argument("--listen-port", type=int)
+parser.add_argument("--hold-stop-ddl", action="store_true")
+parser.add_argument("--hold-stop-cancel", action="store_true")
 arguments = parser.parse_args()
 startup_mode = arguments.startup
 ddl_mode = arguments.ddl
@@ -58,6 +63,12 @@ async def relay(incoming, client):
                     if b'`ddl_ack_unknown`' in payload:
                         held = 'DDL'
                         print('forwarded DDL', flush=True)
+                    elif arguments.hold_stop_ddl and b'`native_b`.`managed_stop_probe`' in payload:
+                        held = 'STOP_DDL'
+                    elif arguments.hold_stop_cancel:
+                        for table in ('managed_stop_probe_close', 'managed_stop_probe_quit'):
+                            if f'`native_b`.`{table}`'.encode() in payload:
+                                held = table
                     elif b'`s29_recovery`.`ddl_readback_failure`' in payload:
                         held = 'DDL_READBACK'
                         print('forwarded synthetic CREATE before readback loss', flush=True)
@@ -80,6 +91,8 @@ async def relay(incoming, client):
                 ):
                     held = 'DDL_READBACK'
                     print('forwarded synthetic CREATE VIEW before readback loss', flush=True)
+                elif arguments.hold_stop_cancel and payload.startswith(b'\x03KILL QUERY '):
+                    held = 'STOP_CANCEL'
             elif payload in (b'\x03COMMIT', b'\x03ROLLBACK'):
                 held = payload[1:].decode()
                 print(f'forwarded {held}', flush=True)
@@ -88,6 +101,7 @@ async def relay(incoming, client):
 
     async def responses():
         global rollback_count
+        nonlocal held
         while True:
             header, payload = await packet(downstream)
             if held is None:
@@ -97,6 +111,13 @@ async def relay(incoming, client):
                 if startup_mode:
                     print(f'case {case}: withheld {held} reply packet', flush=True)
                     continue
+                if held == 'STOP_CANCEL':
+                    print('delaying managed stop KILL QUERY reply', flush=True)
+                    await asyncio.sleep(3.25)
+                    held = None
+                    client.write(header + payload)
+                    await client.drain()
+                    continue
                 assert payload[0] == 0, f'{held} did not receive server OK'
                 if held == 'DDL_READBACK':
                     client.write(header + payload)
@@ -104,6 +125,16 @@ async def relay(incoming, client):
                     print('forwarded CREATE server OK before closing the structure session', flush=True)
                     client.close()
                     await client.wait_closed()
+                    return
+                if held == 'STOP_DDL':
+                    print('withheld managed stop DDL server OK', flush=True)
+                    await asyncio.sleep(10)
+                    client.close()
+                    return
+                if held.startswith('managed_stop_probe_'):
+                    print(f'held {held} server OK', flush=True)
+                    await asyncio.sleep(15)
+                    client.close()
                     return
                 print(f'withheld {held} server OK', flush=True)
                 if held == 'DDL':

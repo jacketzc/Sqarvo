@@ -173,7 +173,7 @@ pub fn catalog_segment(kind: CatalogKind, truth: Option<&str>) -> String {
             crate::l10n::t("tabs.catalog_database").to_owned()
         }
     };
-    match truth.map(str::trim).filter(|value| !value.is_empty()) {
+    match truth.filter(|value| !value.is_empty()) {
         Some(truth) => format!("{layer} {truth}"),
         None => format!("{layer} {}", crate::l10n::t("tabs.catalog_unspecified")),
     }
@@ -2951,8 +2951,17 @@ impl TabSet {
         if let Some(existing) = self.find_table_tab(&resource) {
             let title = existing.kind.title();
             eprintln!("[tabs] 复用已有表标签 {}：{title}", existing.id);
-            // 只切页面：不碰会话、不发 BrowseTable、不丢脏行 / 事务状态。
             self.select_page(&existing.page);
+            if self.backend_ready.get()
+                && existing.session.borrow().is_none()
+                && self.session_state(&existing.id).is_none()
+                && let Some(data) = existing.data.as_ref()
+            {
+                self.reserve_session(&existing.id)?;
+                data.begin_open(entry.clone());
+                existing.pending_open.replace(Some(entry));
+                self.request_session(&existing.id);
+            }
             return Ok(existing.id.clone());
         }
         let seq = self.next_tab_seq.get();
@@ -4130,6 +4139,9 @@ impl TabSet {
             QueryEvent::CancelUnconfirmed => {
                 Some(crate::l10n::t("tabs.query_state_cancel_unconfirmed").to_owned())
             }
+            QueryEvent::ExecuteUnconfirmed => {
+                Some(crate::l10n::t("tabs.query_state_execute_unconfirmed").to_owned())
+            }
         };
         if let Some(summary) = summary {
             tab.sql_summary.replace(Some(summary));
@@ -4180,7 +4192,9 @@ impl TabSet {
                     },
                     |position| position.completed as usize,
                 ),
-                QueryEvent::Cancelled { .. } | QueryEvent::CancelUnconfirmed => usize::MAX,
+                QueryEvent::Cancelled { .. }
+                | QueryEvent::CancelUnconfirmed
+                | QueryEvent::ExecuteUnconfirmed => usize::MAX,
                 _ => 0,
             };
             if affected > 0 {
@@ -4216,6 +4230,7 @@ impl TabSet {
             QueryEvent::Cancelled { note } => page.show_cancelled(note.as_deref()),
             QueryEvent::Accepted(snapshot) => page.accept_run(snapshot),
             QueryEvent::Rejected { cancelled } => page.reject_run(cancelled),
+            QueryEvent::ExecuteUnconfirmed => page.show_execute_unconfirmed(),
             QueryEvent::CancelUnconfirmed => page.cancel_unconfirmed(),
             QueryEvent::CursorClosed => page.cursor_closed(),
             QueryEvent::PriorCursorClosed => page.prior_cursor_closed(),
@@ -4567,8 +4582,8 @@ impl TabSet {
                             .filter(|node| {
                                 matches!(node.kind, ObjectKind::Catalog | ObjectKind::Schema)
                             })
-                            .map(|node| node.display_name.clone())
-                            .filter(|name| !name.trim().is_empty())
+                            .map(|node| node.reference.name.clone())
+                            .filter(|name| !name.is_empty())
                             .collect();
                         items.sort();
                         items.dedup();
@@ -4680,6 +4695,13 @@ impl TabSet {
             let Some(sql) = tab.sql.as_ref() else {
                 return;
             };
+            if let Ok(Ok(context)) = &result
+                && context.default_catalog.as_deref() != Some(target.as_str())
+            {
+                sql.catalog_picker().restore();
+                set.fail_catalog_verification(&tab, None);
+                return;
+            }
             tab.catalog.switching.set(false);
             sql.set_session_ready(true);
             match result {
@@ -5187,6 +5209,16 @@ impl TabSet {
             self.view.close_page_finish(page, false);
             self.close_batch_result(&tab.id, false);
             (self.context.command_feedback)(crate::l10n::t("tabs.query_apply_busy"));
+            return glib::Propagation::Stop;
+        }
+        if tab
+            .data
+            .as_ref()
+            .is_some_and(|data| data.insert_in_flight())
+        {
+            self.view.close_page_finish(page, false);
+            self.close_batch_result(&tab.id, false);
+            (self.context.command_feedback)(crate::l10n::t("data_page.inserting"));
             return glib::Propagation::Stop;
         }
         if matches!(tab.kind, TabKind::Objects) {
@@ -8534,9 +8566,12 @@ quit
             !empty.contains("默认"),
             "tooltip 的库段不许写死「默认」：{empty}"
         );
-        // 只有空白也算没有库（不把空白当成库名）。
         assert_eq!(
-            catalog_segment(CatalogKind::Database, Some("  ")),
+            catalog_segment(CatalogKind::Database, Some(" shop")),
+            "库  shop"
+        );
+        assert_eq!(
+            catalog_segment(CatalogKind::Database, Some("")),
             "库 未指定"
         );
         // 层名由 catalog_kind 决定（PostgreSQL 的 catalog 层是 schema）。

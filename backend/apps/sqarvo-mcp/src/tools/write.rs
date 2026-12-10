@@ -126,9 +126,14 @@ pub(crate) async fn call(
     };
     let op = plan.action.operation();
     let alias = plan.connection_alias.clone();
+    let authorization = if expected.is_some() {
+        op
+    } else {
+        OperationType::Read
+    };
     let profile_access = match access
         .guard()
-        .authorize_request(OperationType::Read, Some(alias.clone()))
+        .authorize_request(authorization, Some(alias.clone()))
         .await
     {
         Ok(access) => access,
@@ -369,7 +374,7 @@ async fn execute_write(
     let authorized_profile = profile.clone();
     let result = access
         .run_write_on_profile(profile, op, cancelled, move |handle| async move {
-            let outcome = write_transaction::execute(
+            let outcome = write_transaction::execute_inner(
                 &handle,
                 &queries,
                 &plan,
@@ -379,9 +384,6 @@ async fn execute_write(
                     let rows = inspect_standalone(handle, plan, query_id, false)
                         .await?
                         .allowed_rows()?;
-                    if op == OperationType::Insert {
-                        guard.reauthorize_profile(op, &authorized_profile).await?;
-                    }
                     Ok(Some(rows))
                 },
                 async |affected| {
@@ -396,12 +398,9 @@ async fn execute_write(
                         None,
                     )
                     .await
-                    .map_err(|_| audit_unavailable())?;
-                    if op == OperationType::Insert {
-                        guard.reauthorize_profile(op, &authorized_profile).await?;
-                    }
-                    Ok(())
+                    .map_err(|_| audit_unavailable())
                 },
+                || Some(guard.lock_one_shot_write(&authorized_profile, op)),
             )
             .await;
             let (phase, rows, error) = outcome_fields(outcome);
@@ -661,6 +660,9 @@ pub(super) fn audit_unavailable() -> Error {
         "Failed to persist the write audit record",
     )
 }
+
+#[cfg(test)]
+mod authorization_tests;
 
 #[cfg(test)]
 mod tests {

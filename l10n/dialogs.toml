@@ -630,8 +630,8 @@ status = "done"
 
 [[entry]]
 key = "dialogs.export_scope_table_all_unknown"
-zh = "整张表：全部行（总数未知，按当前排序与筛选逐页读取）"
-en = "Entire table: all rows (total unknown; paged read with the current sort and filter)"
+zh = "整张表：按当前排序与筛选读取快照"
+en = "Entire table: snapshot with the current sort and filter"
 status = "done"
 
 [[entry]]
@@ -826,8 +826,8 @@ status = "done"
 
 [[entry]]
 key = "dialogs.export_whole_table_note"
-zh = "\n\n整表导出按当前排序与筛选逐页读取，边读边写同一个文件：\n· 不设行数上限；\n· 有进度、可随时取消；\n· 取消或失败会删除临时文件，目标路径不会出现半截文件。"
-en = "\n\nThe whole-table export reads page by page with the current sort and filter, writing to the same file as it reads:\n· no row limit;\n· progress, and it can be cancelled at any time;\n· cancelling or failing deletes the temporary file; no half-written file appears at the target."
+zh = "\n\n在线导出按当前筛选和排序读取同一份已提交快照。数据库备份请使用专用工具。整表导出要求稳定主键和可验证的快照，遇到截断值会停止。可以取消，文件只在成功后发布。"
+en = "\n\nOnline export reads one committed snapshot with the current filter and sort. Use a dedicated tool for database backups. Whole-table export requires a stable primary key and a verifiable snapshot and stops if a value is truncated. You can cancel before the file is published."
 status = "done"
 
 [[entry]]
@@ -838,8 +838,8 @@ status = "done"
 
 [[entry]]
 key = "dialogs.export_dump_content"
-zh = "\n\n文件内容：先是建表语句，之后每行一条 INSERT INTO … VALUES (…);\n数据是数据库里已提交的全部行；BLOB 写成 NULL（文件末尾注明数量），被服务端截断的文本只有前缀。"
-en = "\n\nFile contents: the CREATE TABLE statement first, then one INSERT INTO … VALUES (…) per line;\nthe data is every committed row in the database; BLOBs are written as NULL (counts noted at the file's end), and server-truncated text contains only its prefix."
+zh = "\n\n文件先写建表语句，再为每行写一条 INSERT INTO … VALUES (…);\n遇到二进制值时停止，以免生成无法还原原值的 SQL。"
+en = "\n\nThe file starts with the CREATE TABLE statement, then writes one INSERT INTO … VALUES (…) per row.\nExport stops on binary values to avoid producing SQL that loses the original values."
 status = "done"
 
 [[entry]]
@@ -1029,6 +1029,12 @@ status = "done"
 key = "dialogs.export_running_dump"
 zh = "正在转储表…"
 en = "Dumping Table…"
+status = "done"
+
+[[entry]]
+key = "dialogs.export_cleanup_unconfirmed"
+zh = "未能确认数据库已释放导出快照。目标文件未写入。"
+en = "The database did not confirm that it released the export snapshot. The target file was not written."
 status = "done"
 
 [[entry]]
@@ -1236,4 +1242,40 @@ status = "done"
 key = "dialogs.close_guard_active"
 zh = "以下标签还有待提交的结果更改、活动事务或执行中的查询：{titles}"
 en = "These tabs have pending result edits, open transactions, or running queries: {titles}"
+status = "done"
+
+[[entry]]
+key = "dialogs.export_snapshot_incomplete"
+zh = "没有读完可验证的表快照。目标文件没有写入。"
+en = "The verified table snapshot did not finish. The target file was not written."
+status = "done"
+
+[[entry]]
+key = "dialogs.export_snapshot_no_key"
+zh = "这张表没有可用于稳定分页的主键。打开数据页后可导出当前页。"
+en = "This table has no primary key that supports stable paging. Open the data page to export the current page."
+status = "done"
+
+[[entry]]
+key = "dialogs.export_snapshot_timeout"
+zh = "等待表快照超时。目标文件没有写入。"
+en = "The table snapshot timed out. The target file was not written."
+status = "done"
+
+[[entry]]
+key = "dialogs.export_snapshot_truncated"
+zh = "数据库返回了被截断的值，无法完成整表导出。目标文件没有写入。"
+en = "The database returned truncated values, so the whole-table export could not finish. The target file was not written."
+status = "done"
+
+[[entry]]
+key = "dialogs.export_snapshot_insert_scope"
+zh = "\n\n每行写一条 INSERT INTO … VALUES (…); NULL 写 NULL，空字符串写空引号串。遇到二进制值时停止，以免生成无法还原原值的 SQL。"
+en = "\n\nThe file writes one INSERT INTO … VALUES (…) per row. NULL is written as NULL and empty strings as empty quotes. Export stops on binary values to avoid producing SQL that loses the original values."
+status = "done"
+
+[[entry]]
+key = "dialogs.export_snapshot_binary"
+zh = "整表 SQL 导出无法可靠地还原二进制值。目标文件没有写入。"
+en = "The whole-table SQL export cannot reliably restore binary values. The target file was not written."
 status = "done"

@@ -10,6 +10,15 @@ use std::fmt;
 use std::path::PathBuf;
 use std::time::Duration;
 
+/// Stable driver codes that can leave a dispatched operation without a database outcome.
+pub(super) fn is_uncertain_database_reply(code: &str) -> bool {
+    // The driver can report the failed cleanup instead of the original lost COMMIT reply.
+    matches!(
+        code,
+        "mariadb.connection_failed" | "mariadb.query_timeout" | "mariadb.transaction_lost"
+    )
+}
+
 /// 前端与后端交互过程中的错误。
 #[derive(Debug)]
 pub enum BackendError {

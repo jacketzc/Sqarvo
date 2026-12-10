@@ -5,6 +5,7 @@ from contextlib import closing
 import http.client
 import json
 import os
+import signal
 from queue import Empty, SimpleQueue
 from pathlib import Path
 import shutil
@@ -12,6 +13,8 @@ import socket
 import sqlite3
 import subprocess
 from threading import Thread
+from time import monotonic, time_ns
+import uuid
 
 import pytest
 
@@ -152,6 +155,102 @@ def codex_mcp(binary, port, env, tool_call=None):
         process.wait(timeout=12)
         reader.join(timeout=2)
     return set(entry["tools"]), result
+
+
+def managed_child_pid(backend_pid):
+    # Tokio may have spawned MCP from any backend runtime thread.
+    child_ids = {
+        int(pid) for path in Path(f"/proc/{backend_pid}/task").glob("*/children")
+        for pid in path.read_text().split()
+    }
+    [mcp_pid] = [pid for pid in child_ids if Path(f"/proc/{pid}/comm").read_text().strip() == "sqarvo-mcp"]
+    return mcp_pid
+
+
+@pytest.mark.parametrize("entry", ["close", "quit"])
+def test_managed_mcp_drains_before_desktop_exit(ui_instance, request, entry):
+    """shell.window: close and quit wait responsively for the owned MCP database session."""
+    fixture_path = request.config.getoption("--mcp-stop-mariadb-fixture")
+    if fixture_path is None:
+        pytest.skip("requires the disposable MariaDB and slow-reply proxy fixture")
+    fixture = json.loads(Path(fixture_path).read_text())
+    mcp = os.environ["SQARVO_MCP_BIN"]
+    inst = ui_instance(f"mcp_slow_{entry}")
+    config_dir = inst.home / "config" / "sqarvo"
+    config_dir.mkdir()
+    with socket.socket() as reserve:
+        reserve.bind(("127.0.0.1", 0))
+        port = reserve.getsockname()[1]
+    (config_dir / "mcp-http-port").write_text(f"{port}\n")
+    (config_dir / "mcp.json").write_text(json.dumps({"connections": [{
+        "alias": "slow_fixture", "driver_id": "mariadb", "host": "127.0.0.1",
+        "database": "native_b", "port": int(fixture["proxy_port"]), "tls": "disabled",
+        "username": "native_writer", "enabled": True,
+    }]}))
+    inst.start(autoconnect=True)
+    frame = inst.wait_autoconnected()
+    endpoint = Path(inst.env["SQARVO_ENDPOINT_FILE"])
+    A.wait_until(endpoint.exists, 10, "后端已发布端点")
+    backend_pid = json.loads(endpoint.read_text())["pid"]
+    for args in (["on", "--yes"], ["read-only", "off", "--yes"]):
+        subprocess.run([mcp, "access", *args], env=inst.env, check=True, capture_output=True)
+
+    A.window_action(frame, "win.mcp-management")
+    panel = A.wait_dialog(inst.app, "MCP 管理")
+    start = A.find_one(panel, role_in=("button",), name="启动 HTTP 服务", timeout=10)
+    A.wait_enabled(start, 10)
+    A.click(start)
+    A.find_one(panel, role_in=("label",), name="HTTP 服务正在运行", timeout=12)
+    mcp_pid = managed_child_pid(backend_pid)
+    client = HttpClient(port, read_token())
+    client.initialize()
+    table = f"managed_stop_probe_{entry}"
+    operation_bytes = bytearray(uuid.uuid4().bytes)
+    operation_bytes[:6] = (time_ns() // 1_000_000).to_bytes(6, "big")
+    operation_bytes[6] = (operation_bytes[6] & 0x0F) | 0x70
+    op_id = str(uuid.UUID(bytes=bytes(operation_bytes)))
+    proxy_log = Path(fixture["proxy_log"])
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        ddl = executor.submit(client.request, "tools/call", {
+            "name": "create_table", "arguments": {
+                "connection_alias": "slow_fixture", "database": "native_b", "table": table,
+                "operation_id": op_id, "columns": [{"name": "id", "type": "integer"}],
+            },
+        })
+        with step("database_acknowledged_before_exit"):
+            A.wait_until(lambda: f"held {table} server OK" in proxy_log.read_text(), 10,
+                         "MariaDB 已执行实际 DDL，应答留在代理")
+        ops.close_mcp_management(inst.app, panel)
+        with step("desktop_waits_responsively_for_owned_database_cleanup"):
+            started = monotonic()
+            if entry == "close":
+                ops.close_window(frame)
+            else:
+                A.press_keys("Control_L", "q")
+            A.find_one(frame, role_in=("label",), name="正在停止后端并清理端点文件…", timeout=5)
+            A.wait_until(lambda: monotonic() - started >= 5.25, 8, "超过此前 5 秒后端终止宽限")
+            expect(inst.app_alive() and Path(f"/proc/{backend_pid}").exists(),
+                   "桌面和后端仍在等待数据库清理")
+            expect(Path(f"/proc/{mcp_pid}").exists(), "托管 MCP 仍由后端持有")
+            A.find_one(frame, role_in=("label",), name="正在停止后端并清理端点文件…", timeout=1)
+            expect(inst.proc.wait(timeout=18) == 0, "清理后桌面正常退出")
+            expect(not Path(f"/proc/{mcp_pid}").exists(), "后端已回收 MCP")
+            expect(not Path(f"/proc/{backend_pid}").exists(), "桌面已回收后端")
+            expect(not endpoint.exists(), "端点描述文件已清理")
+            # The HTTP response may have ended with the transport while DDL still drained.
+            assert ddl.done()
+        with step("independent_database_and_audit_readback"):
+            query = f"SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='native_b' AND TABLE_NAME='{table}'; SELECT IS_FREE_LOCK('sqarvo_managed_ddl_v1');"
+            readback = subprocess.check_output(
+                [fixture["client"], "--no-defaults", f"--socket={fixture['socket']}", "-N", "-e", query],
+                text=True,
+            )
+            expect(readback.splitlines() == ["id", "1"], "独立连接确认 DDL 已生效且会话锁已释放")
+            audit = inst.home / "data" / "sqarvo" / "mcp" / "audit.jsonl"
+            records = [json.loads(line) for line in audit.read_text().splitlines()]
+            expect(any(row.get("operation_id") == op_id and row.get("ddl_state") == "outcome_unknown"
+                       and row.get("execution_phase") == "terminal" for row in records),
+                   "退出前已持久化未知 DDL 终态")
 
 
 @pytest.mark.smoke
@@ -359,6 +458,18 @@ def test_managed_mcp_http(ui_instance):
         with socket.socket() as released:
             released.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             released.bind(("127.0.0.1", port))
+
+    with step("direct_sigterm_reports_confirmed_stop"):
+        press(panel, "启动 HTTP 服务")
+        A.find_one(panel, role_in=("label",), name="HTTP 服务正在运行", timeout=15)
+        endpoint = Path(inst.env["SQARVO_ENDPOINT_FILE"])
+        backend_pid = json.loads(endpoint.read_text())["pid"]
+        descriptor = os.pidfd_open(managed_child_pid(backend_pid))
+        try:
+            signal.pidfd_send_signal(descriptor, signal.SIGTERM)
+            A.find_one(panel, role_in=("label",), name="HTTP 服务已停止", timeout=12)
+        finally:
+            os.close(descriptor)
 
     with step("shutdown_owned_process_only"):
         press(panel, "启动 HTTP 服务")

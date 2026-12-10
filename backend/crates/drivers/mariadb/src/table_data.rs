@@ -306,7 +306,7 @@ async fn browse(
     let database = metadata::table_data_database(conn, object).await?;
     // `find_table` 同时给出服务端规范表名（大小写以 `information_schema` 为准），
     // 并用「不存在」表达权限不可见——与 GetColumns 的错误分类保持一致。
-    let Some(table) = metadata::find_table(conn, &database, name).await? else {
+    let Some(table) = metadata::find_table_entry(conn, &database, name).await? else {
         return Err(metadata::object_not_found(name));
     };
 
@@ -322,8 +322,17 @@ async fn browse(
     let qualified = format!(
         "{}.{}",
         quote_identifier(&database),
-        quote_identifier(&table)
+        quote_identifier(&table.name)
     );
+    let read_only_reason = if object.kind == ObjectKind::Table
+        && (!table.supports_atomic_writes() || !no_temporary_shadow(conn, &qualified).await?)
+    {
+        Some(ReadOnlyReason::DriverUnsupported)
+    } else {
+        primary_key
+            .is_empty()
+            .then_some(ReadOnlyReason::NoPrimaryKey)
+    };
 
     let offset = options.offset_or_zero();
     let token = page
@@ -340,7 +349,13 @@ async fn browse(
     // 总数是独立查询，与取页在同一个会话执行锁内（ADR 0008 / 0022 §2），
     // 且**有界**（#127）：超时只放弃统计，本页照常取。
     let (total_rows, total_kind, total_skipped) = browse_total(
-        conn, control, &database, &table, &qualified, &filter, options,
+        conn,
+        control,
+        &database,
+        &table.name,
+        &qualified,
+        &filter,
+        options,
     )
     .await?;
 
@@ -392,11 +407,8 @@ async fn browse(
         rows: collected,
         next_page_token,
         has_more,
-        // 连接级只读在 MariaDB 不存在（见模块文档）：只有表结构原因才会置只读。
-        read_only: primary_key.is_empty(),
-        read_only_reason: primary_key
-            .is_empty()
-            .then_some(ReadOnlyReason::NoPrimaryKey),
+        read_only: read_only_reason.is_some(),
+        read_only_reason,
         ordering,
         total_rows,
         total_kind,
@@ -632,7 +644,7 @@ fn compile_order(
         let column = resolve_column(columns, &key.column).ok_or_else(|| {
             invalid_change(format!(
                 "Sort column {} does not exist. Use a column name returned by GetColumns",
-                key.column.trim()
+                key.column.as_str()
             ))
         })?;
         let direction = match key.direction {
@@ -665,7 +677,7 @@ fn compile_filter(columns: &[ColumnMeta], filter: Option<&Filter>) -> Result<Com
         let column = resolve_column(columns, &condition.column).ok_or_else(|| {
             invalid_change(format!(
                 "Filter column {} does not exist. Use a column name returned by GetColumns",
-                condition.column.trim()
+                condition.column.as_str()
             ))
         })?;
         let quoted = quote_identifier(column);
@@ -807,7 +819,7 @@ async fn table_row_estimate(conn: &mut Conn, database: &str, table: &str) -> Res
     let rows: Vec<mysql_async::Row> = conn
         .exec(
             "SELECT TABLE_ROWS FROM information_schema.TABLES \
-             WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?",
+             WHERE BINARY TABLE_SCHEMA = BINARY ? AND BINARY TABLE_NAME = BINARY ?",
             (database, table),
         )
         .await
@@ -883,107 +895,238 @@ async fn apply(
     cancel: &RowChangeCancel,
     guard: Option<&QueryWriteGuard>,
 ) -> Result<RowChangeReport> {
-    if object.kind != ObjectKind::Table {
-        return Err(read_only_object());
+    let batch = WriteBatch::start(conn, transaction, "sqarvo_row_changes").await?;
+    let result = async {
+        let target = lock_write_target(conn, object, None).await?;
+        let (columns, primary_key) = write_columns(conn, object).await?;
+        if primary_key.is_empty() {
+            return Err(no_primary_key());
+        }
+        let plan = EditPlan::guarded(&target.qualified, &columns, &primary_key, changes, guard)?;
+        execute_guarded(conn, &target.qualified, guard, &plan, cancel).await
     }
+    .await;
+    match result {
+        Ok(execution) if execution.cancelled => {
+            batch.rollback(conn).await?;
+            Ok(execution.into_cancelled_report())
+        }
+        Ok(execution) => {
+            batch.finish(conn).await?;
+            Ok(execution.into_report())
+        }
+        Err(error) => Err(batch.abort(conn, error).await),
+    }
+}
+
+/// The SQL issued by the batch owns either a transaction or an outer
+/// transaction's savepoint. Only an acknowledged rollback yields a receipt.
+enum WriteBatch {
+    Transaction,
+    Savepoint(&'static str),
+}
+
+impl WriteBatch {
+    async fn start(
+        conn: &mut Conn,
+        transaction: EditTransaction,
+        savepoint: &'static str,
+    ) -> Result<Self> {
+        match transaction {
+            EditTransaction::Failed => Err(transaction_failed()),
+            EditTransaction::Lost => Err(transaction_lost()),
+            EditTransaction::Active { read_only: true } => Err(read_only_transaction()),
+            EditTransaction::Active { read_only: false } => {
+                conn.query_drop(format!("SAVEPOINT {savepoint}"))
+                    .await
+                    .map_err(|error| {
+                        map_error(error, "Failed to create the MariaDB table data savepoint")
+                    })?;
+                Ok(Self::Savepoint(savepoint))
+            }
+            EditTransaction::None => {
+                crate::query_edit::verify_autocommit(conn).await?;
+                conn.query_drop("START TRANSACTION")
+                    .await
+                    .map_err(|error| {
+                        map_error(error, "Failed to start the MariaDB table data transaction")
+                    })?;
+                Ok(Self::Transaction)
+            }
+        }
+    }
+
+    async fn finish(&self, conn: &mut Conn) -> Result<()> {
+        let sql = match self {
+            Self::Transaction => "COMMIT".to_owned(),
+            Self::Savepoint(name) => format!("RELEASE SAVEPOINT {name}"),
+        };
+        if let Err(error) = conn.query_drop(sql).await {
+            return Err(self
+                .abort(
+                    conn,
+                    map_error(error, "Failed to finish the MariaDB table data batch"),
+                )
+                .await);
+        }
+        Ok(())
+    }
+
+    async fn rollback(&self, conn: &mut Conn) -> Result<()> {
+        let sql = match self {
+            Self::Transaction => "ROLLBACK".to_owned(),
+            Self::Savepoint(name) => format!("ROLLBACK TO SAVEPOINT {name}"),
+        };
+        conn.query_drop(sql).await.map_err(rollback_error)?;
+        let outcome = check_rollback_ack(conn);
+        if let Self::Savepoint(name) = self {
+            conn.query_drop(format!("RELEASE SAVEPOINT {name}"))
+                .await
+                .map_err(rollback_error)?;
+        }
+        outcome
+    }
+
+    async fn abort(&self, conn: &mut Conn, error: Error) -> Error {
+        // MariaDB has already rolled back on deadlock, including any savepoint.
+        if error.code() == crate::error::DEADLOCK {
+            return error;
+        }
+        self.rollback(conn).await.err().unwrap_or(error)
+    }
+}
+
+/// MariaDB can acknowledge ROLLBACK with a warning for non-transactional effects.
+pub(crate) fn check_rollback_ack(conn: &Conn) -> Result<()> {
+    if conn.get_warnings() == 0 {
+        Ok(())
+    } else {
+        Err(unconfirmed_rollback())
+    }
+}
+
+pub(crate) fn unconfirmed_rollback() -> Error {
+    Error::failed_precondition(
+        ErrorCode::TRANSACTION_FAILED,
+        "MariaDB did not confirm a complete rollback. Non-transactional changes may remain",
+    )
+}
+
+fn rollback_error(error: mysql_async::Error) -> Error {
+    let mapped = map_error(error, "Failed to roll back the MariaDB table data batch");
+    if mapped.category() == sqarvo_common::ErrorCategory::Unavailable {
+        return transaction_lost().with_source(mapped);
+    }
+    unconfirmed_rollback().with_source(mapped)
+}
+
+/// MariaDB 11.2 and later expose temporary tables in `information_schema.TABLES`,
+/// where the lookup prefers the temporary match. Older versions need a native
+/// open to distinguish the persistent table from a session's temporary shadow.
+async fn no_temporary_shadow(conn: &mut Conn, qualified: &str) -> Result<bool> {
+    if conn.server_version() >= (11, 2, 0) {
+        return Ok(true);
+    }
+    let row: Option<mysql_async::Row> = conn
+        .query_first(format!(
+            "SET STATEMENT lock_wait_timeout=5 FOR SHOW CREATE TABLE {qualified}"
+        ))
+        .await
+        .map_err(|error| map_error(error, "Failed to verify the MariaDB table type"))?;
+    Ok(row
+        .and_then(|row| row.get_opt::<String, _>(1))
+        .and_then(std::result::Result::ok)
+        .is_some_and(|ddl| ddl.starts_with("CREATE TABLE ")))
+}
+
+struct WriteTarget {
+    database: String,
+    table: String,
+    qualified: String,
+}
+
+/// Take a transaction-duration metadata lock on the actual dispatch target
+/// before looking up its engine or compiling DML. An ALTER already in flight
+/// completes before this read, or waits until this transaction ends.
+async fn lock_write_target(
+    conn: &mut Conn,
+    object: &ObjectRef,
+    insert_rows: Option<&[InsertRow]>,
+) -> Result<WriteTarget> {
     let name = metadata::object_parts(object)?;
     let database = metadata::table_data_database(conn, object).await?;
-    let Some(table) = metadata::find_table(conn, &database, name).await? else {
-        return Err(metadata::object_not_found(name));
+    let qualified = format!("{}.{}", quote_identifier(&database), quote_identifier(name));
+    let lock = conn
+        .query_drop(format!(
+            "SET STATEMENT lock_wait_timeout=5 FOR SELECT 1 FROM {qualified} LIMIT 0"
+        ))
+        .await;
+    if let Err(error) = lock {
+        if let Some(rows) = insert_rows
+            && matches!(crate::error::server_code(&error), Some(1142 | 1143))
+        {
+            lock_insert_only_target(conn, object, &qualified, rows).await?;
+        } else {
+            return Err(map_error(
+                error,
+                "Failed to lock the MariaDB table data target",
+            ));
+        }
+    }
+    let table = metadata::find_table_entry(conn, &database, name)
+        .await?
+        .ok_or_else(|| metadata::object_not_found(name))?;
+    if !table.supports_atomic_writes() || !no_temporary_shadow(conn, &qualified).await? {
+        return Err(Error::failed_precondition(
+            ErrorCode::TABLE_DATA_READ_ONLY,
+            "Controlled MariaDB table data writes require a persistent InnoDB base table",
+        ));
+    }
+    Ok(WriteTarget {
+        database,
+        table: table.name,
+        qualified,
+    })
+}
+
+// EXPLAIN opens the insert target under transaction-duration MDL using INSERT
+// privileges without writing rows or firing triggers. The normal engine check
+// and insert plan compilation still run after this lock.
+async fn lock_insert_only_target(
+    conn: &mut Conn,
+    object: &ObjectRef,
+    qualified: &str,
+    rows: &[InsertRow],
+) -> Result<()> {
+    let requested = rows.iter().flat_map(|row| &row.values).next();
+    let shape = if let Some(change) = requested {
+        let columns = metadata::columns(conn, object)
+            .await
+            .map_err(table_data_not_found)?;
+        let column = resolve_column(&columns, &change.column)
+            .ok_or_else(|| invalid_change("Insert references a nonexistent column"))?;
+        format!("({}) VALUES (NULL)", quote_identifier(column))
+    } else {
+        "() VALUES ()".to_owned()
     };
+    conn.query_drop(format!(
+        "SET STATEMENT lock_wait_timeout=5 FOR EXPLAIN INSERT INTO {qualified} {shape}"
+    ))
+    .await
+    .map_err(|error| map_error(error, "Failed to lock the MariaDB insert target"))
+}
+
+async fn write_columns(
+    conn: &mut Conn,
+    object: &ObjectRef,
+) -> Result<(Vec<ColumnMeta>, PrimaryKey)> {
     let columns = metadata::columns(conn, object)
         .await
         .map_err(table_data_not_found)?;
     let primary_key = metadata::primary_key(conn, object)
         .await
         .map_err(table_data_not_found)?;
-    if primary_key.is_empty() {
-        return Err(no_primary_key());
-    }
-    let qualified = format!(
-        "{}.{}",
-        quote_identifier(&database),
-        quote_identifier(&table)
-    );
-    // 先把整批变更编译成「SQL 骨架 + 参数」；参数非法时一条语句都不执行。
-    let plan = EditPlan::guarded(&qualified, &columns, &primary_key, changes, guard)?;
-
-    match transaction {
-        EditTransaction::Failed => Err(transaction_failed()),
-        EditTransaction::Lost => Err(transaction_lost()),
-        EditTransaction::Active { read_only: true } => Err(read_only_transaction()),
-        EditTransaction::Active { read_only: false } => {
-            conn.query_drop("SAVEPOINT sqarvo_row_changes")
-                .await
-                .map_err(|error| {
-                    map_error(error, "Failed to create the MariaDB row change savepoint")
-                })?;
-            match execute_guarded(conn, &qualified, guard, &plan, cancel).await {
-                Ok(execution) if execution.cancelled => {
-                    // 取消：回到本批 savepoint，外层事务原样保留（ADR 0018）。
-                    rollback_savepoint(conn).await;
-                    Ok(execution.into_cancelled_report())
-                }
-                Ok(execution) => {
-                    conn.query_drop("RELEASE SAVEPOINT sqarvo_row_changes")
-                        .await
-                        .map_err(|error| {
-                            map_error(error, "Failed to release the MariaDB row change savepoint")
-                        })?;
-                    Ok(execution.into_report())
-                }
-                Err(error) => {
-                    rollback_savepoint(conn).await;
-                    Err(error)
-                }
-            }
-        }
-        EditTransaction::None => {
-            if guard.is_some() {
-                crate::query_edit::verify_autocommit(conn).await?;
-            }
-            conn.query_drop("START TRANSACTION")
-                .await
-                .map_err(|error| {
-                    map_error(error, "Failed to start the MariaDB row change transaction")
-                })?;
-            match execute_guarded(conn, &qualified, guard, &plan, cancel).await {
-                Ok(execution) if execution.cancelled => {
-                    // 自动提交模式下取消 = 整批回滚：绝不留半批（ADR 0018）。
-                    let _ = conn.query_drop("ROLLBACK").await;
-                    Ok(execution.into_cancelled_report())
-                }
-                Ok(execution) => {
-                    if let Err(error) = conn.query_drop("COMMIT").await {
-                        let _ = conn.query_drop("ROLLBACK").await;
-                        return Err(map_error(error, "Failed to commit the MariaDB row changes"));
-                    }
-                    Ok(execution.into_report())
-                }
-                Err(error) => {
-                    // 整批回滚：失败批次不得留下任何已提交的写入。
-                    let _ = conn.query_drop("ROLLBACK").await;
-                    Err(error)
-                }
-            }
-        }
-    }
-}
-
-/// 回滚到本批 savepoint 并释放它；失败只记日志，不掩盖调用方手上的原始错误。
-async fn rollback_savepoint(conn: &mut Conn) {
-    if let Err(error) = conn
-        .query_drop("ROLLBACK TO SAVEPOINT sqarvo_row_changes")
-        .await
-    {
-        tracing::warn!(%error, "Failed to roll back to the MariaDB row change savepoint");
-    }
-    if let Err(error) = conn
-        .query_drop("RELEASE SAVEPOINT sqarvo_row_changes")
-        .await
-    {
-        tracing::warn!(%error, "Failed to release the MariaDB row change savepoint");
-    }
+    Ok((columns, primary_key))
 }
 
 /// 一批变更的执行结果：逐行结果 + 是否在行边界被取消。
@@ -1277,7 +1420,7 @@ fn key_condition(primary_key: &PrimaryKey) -> String {
 /// 客户端给的列名 → schema 里的规范列名（大小写以数据库为准）。
 ///
 /// 只有解析成功后才把**规范名**拼进 SQL，客户端提供的标识符文本永远不进 SQL。
-fn resolve_column<'a>(columns: &'a [ColumnMeta], requested: &str) -> Option<&'a str> {
+pub(crate) fn resolve_column<'a>(columns: &'a [ColumnMeta], requested: &str) -> Option<&'a str> {
     resolve_column_meta(columns, requested).map(|column| column.name.as_str())
 }
 
@@ -1285,7 +1428,7 @@ fn resolve_column<'a>(columns: &'a [ColumnMeta], requested: &str) -> Option<&'a 
 fn resolve_column_meta<'a>(columns: &'a [ColumnMeta], requested: &str) -> Option<&'a ColumnMeta> {
     columns
         .iter()
-        .find(|column| column.name.eq_ignore_ascii_case(requested.trim()))
+        .find(|column| column.name.eq_ignore_ascii_case(requested))
 }
 
 fn transaction_failed() -> Error {
@@ -1698,7 +1841,7 @@ fn compile_row(
     let mut given: Vec<(&str, &Value)> = Vec::with_capacity(row.values.len());
 
     for change in &row.values {
-        let requested = change.column.trim();
+        let requested = change.column.as_str();
         // 生成列在 `information_schema.COLUMNS` 里**是**可见的，因此必须先判断
         // 「由数据库生成」再解析：否则会拼出一条数据库直接拒绝的 INSERT。
         if flags
@@ -1863,7 +2006,7 @@ async fn column_flags(
     let rows: Vec<mysql_async::Row> = conn
         .exec(
             "SELECT COLUMN_NAME, EXTRA FROM information_schema.COLUMNS \
-             WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?",
+             WHERE BINARY TABLE_SCHEMA = BINARY ? AND BINARY TABLE_NAME = BINARY ?",
             (database, table),
         )
         .await
@@ -1957,82 +2100,25 @@ async fn insert(
     rows: &[InsertRow],
     guard: Option<&QueryWriteGuard>,
 ) -> Result<InsertReport> {
-    if object.kind != ObjectKind::Table {
-        return Err(read_only_object());
+    let batch = WriteBatch::start(conn, transaction, "sqarvo_row_insert").await?;
+    let result = async {
+        let target = lock_write_target(conn, object, Some(rows)).await?;
+        let (columns, primary_key) = write_columns(conn, object).await?;
+        let flags = column_flags(conn, &target.database, &target.table).await?;
+        let plan = InsertPlan::compile(&target.qualified, &columns, &primary_key, &flags, rows)?;
+        insert_guarded(conn, &target.qualified, guard, &plan).await
     }
-    let name = metadata::object_parts(object)?;
-    let database = metadata::table_data_database(conn, object).await?;
-    let Some(table) = metadata::find_table(conn, &database, name).await? else {
-        return Err(metadata::object_not_found(name));
-    };
-    let columns = metadata::columns(conn, object).await?;
-    let primary_key = metadata::primary_key(conn, object).await?;
-    let flags = column_flags(conn, &database, &table).await?;
-    let qualified = format!(
-        "{}.{}",
-        quote_identifier(&database),
-        quote_identifier(&table)
-    );
-    let plan = InsertPlan::compile(&qualified, &columns, &primary_key, &flags, rows)?;
-
-    match transaction {
-        EditTransaction::Failed => Err(transaction_failed()),
-        EditTransaction::Lost => Err(transaction_lost()),
-        EditTransaction::Active { read_only: true } => Err(read_only_transaction()),
-        EditTransaction::Active { read_only: false } => {
-            conn.query_drop("SAVEPOINT sqarvo_row_insert")
-                .await
-                .map_err(|error| {
-                    map_error(error, "Failed to create the MariaDB insert savepoint")
-                })?;
-            match insert_guarded(conn, &qualified, guard, &plan).await {
-                Ok(results) if !has_failures(&results) => {
-                    conn.query_drop("RELEASE SAVEPOINT sqarvo_row_insert")
-                        .await
-                        .map_err(|error| {
-                            map_error(error, "Failed to release MariaDB insert savepoint")
-                        })?;
-                    Ok(report(results, false))
-                }
-                Ok(results) => {
-                    // 任一行失败：回到 savepoint，外层事务原样保留（仍可提交/回滚）。
-                    rollback_insert_savepoint(conn).await;
-                    Ok(report(results, true))
-                }
-                Err(error) => {
-                    rollback_insert_savepoint(conn).await;
-                    Err(error)
-                }
-            }
+    .await;
+    match result {
+        Ok(results) if has_failures(&results) => {
+            batch.rollback(conn).await?;
+            Ok(report(results, true))
         }
-        EditTransaction::None => {
-            if guard.is_some() {
-                crate::query_edit::verify_autocommit(conn).await?;
-            }
-            conn.query_drop("START TRANSACTION")
-                .await
-                .map_err(|error| {
-                    map_error(error, "Failed to start the MariaDB insert transaction")
-                })?;
-            match insert_guarded(conn, &qualified, guard, &plan).await {
-                Ok(results) if !has_failures(&results) => {
-                    if let Err(error) = conn.query_drop("COMMIT").await {
-                        let _ = conn.query_drop("ROLLBACK").await;
-                        return Err(map_error(error, "Failed to commit the MariaDB insert"));
-                    }
-                    Ok(report(results, false))
-                }
-                Ok(results) => {
-                    // 整批回滚：失败批次不得留下任何已写入的行。
-                    let _ = conn.query_drop("ROLLBACK").await;
-                    Ok(report(results, true))
-                }
-                Err(error) => {
-                    let _ = conn.query_drop("ROLLBACK").await;
-                    Err(error)
-                }
-            }
+        Ok(results) => {
+            batch.finish(conn).await?;
+            Ok(report(results, false))
         }
+        Err(error) => Err(batch.abort(conn, error).await),
     }
 }
 
@@ -2046,19 +2132,6 @@ async fn insert_guarded(
         crate::query_edit::verify(conn, &guard.target, qualified).await?;
     }
     plan.execute(conn).await
-}
-
-/// 回滚到插入批次的 savepoint 并释放它；失败只记日志，不掩盖原始错误。
-async fn rollback_insert_savepoint(conn: &mut Conn) {
-    if let Err(error) = conn
-        .query_drop("ROLLBACK TO SAVEPOINT sqarvo_row_insert")
-        .await
-    {
-        tracing::warn!(%error, "Failed to roll back to the MariaDB insert savepoint");
-    }
-    if let Err(error) = conn.query_drop("RELEASE SAVEPOINT sqarvo_row_insert").await {
-        tracing::warn!(%error, "Failed to release MariaDB insert savepoint");
-    }
 }
 
 fn has_failures(results: &[InsertRowResult]) -> bool {

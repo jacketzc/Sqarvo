@@ -244,6 +244,7 @@ impl_notes = [
   "工具栏中间承载加载 spinner、过程消息与适用的后端恢复按钮。状态圆点位于事务组。",
   "加载新页时显示正在查询，旧数据保留并注明。失败显示错误及保留上次成功结果的说明。只读原因在状态 tooltip、徽标和被阻止的操作反馈中可查。",
   "已完成操作的简报进入状态圆点或过程状态。断开时恢复按钮的 tooltip 和可访问描述提供会话、输入及事务详情。普通读写失败只显示具体原因及原有逐行错误。",
+  "仅新增一行也要等待写入回执。驱动报告下游连接中断、响应超时或事务丢失时，过程消息提示写入结果无法确认。断开后恢复入口的可访问描述保留该提示。",
 ]
 
 [[component.interaction]]
@@ -274,7 +275,7 @@ source = "src/data_page.rs::show_inserted"
 state = "done"
 spec_hash = "6d1ec48fa2f0"
 commit = ""
-evidence = "隔离 test_read_only_connection_explains_blocked_cell_edit_in_toolbar、test_losing_workspace_session_preserves_unconfirmed_input、test_insert_failure_hint_is_in_status_cluster_process_message 核对拒绝原因、恢复详情、原输入及真实 SQLite 零写入。 tests/ui/linux/test_09_data_page_status_cluster.py：最近操作留在状态圆点；tests/ui/linux/test_21_data_page_top_toolbar.py：旧结果与失败提示、状态解锁。 单独新增与混合草稿回滚均在过程消息点名必填列，混合草稿明确本次更改未应用并保留新增与待删除行。tests/ui/linux/results/run.UekT3ERw/report.json"
+evidence = "隔离 test_read_only_connection_explains_blocked_cell_edit_in_toolbar、test_losing_workspace_session_preserves_unconfirmed_input、test_insert_failure_hint_is_in_status_cluster_process_message 核对拒绝原因、恢复详情、原输入及真实 SQLite 零写入。 tests/ui/linux/test_09_data_page_status_cluster.py：最近操作留在状态圆点；tests/ui/linux/test_21_data_page_top_toolbar.py：旧结果与失败提示、状态解锁。 单独新增与混合草稿回滚均在过程消息点名必填列，混合草稿明确本次更改未应用并保留新增与待删除行。tests/ui/linux/results/run.UekT3ERw/report.json Q1 隔离 test_48_dispatch_settlement.py 核对丢成功回执时状态簇显示未确认，断开后的恢复入口保留解释。 隔离 q1_mariadb_dispatch_probe.py 核对原生 COMMIT 成功应答丢失后，带驱动错误码的回执显示写入未确认。 隔离 q1_mariadb_dispatch_probe.py 用 Q1.3 后端丢弃 MariaDB 原生 COMMIT OK，核对 mariadb.transaction_lost 显示写入未确认。"
 
 [[component]]
 id = "data_page.toolbar.status_dot"
@@ -471,26 +472,28 @@ impl_notes = [
   "确认标题「导出已加载的 N 行为 CSV？」/「导出整张表为 CSV？」；正文给写出口径（空字段 = SQL NULL、空字符串写成空引号串、二进制写占位 (BLOB n bytes)、Decimal 保留原文、日期时间 ISO 8601）与截断警告。",
   "公式注入防护开关**只给 CSV**（文本值以等号 / 加号 / 减号 / at 号 / 制表符 / 回车开头时前置单引号），默认开启。",
   "文件对话框标题「导出为CSV」、过滤 *.csv、默认 sqarvo-export.csv；目标已存在时再确认一次，默认不覆盖。",
+  "整表 CSV 按当前排序与筛选读取同一个已提交快照。缺少稳定主键、无法验证排序或筛选的稳定性、无法验证快照或遇到截断值时明确失败。确认框说明在线导出的适用范围。取消和失败保留原目标。",
   "当前页导出的数据口径：写页面当前的值，含未提交编辑（对话框里写明）。",
+  "取消时等待快照释放确认。若原数据页会话已关闭，数据页进入断开状态。从对象树再次打开表可重建该标签的会话。",
 ]
 
 [[component.interaction]]
 trigger = "click"
 precondition = "有已加载行"
 result = "选范围 → 选文件 → 确认「导出已加载的 N 行为 CSV？」→ 写文件；完成提示写已写行数、截断数与防护开关状态；在文件对话框取消则不写文件、不报错"
-source = "src/export_ui.rs:453、src/export_ui.rs:522、src/export_ui.rs:711"
+source = "src/export_ui.rs::choose_range、src/export_ui.rs::confirm、src/export_ui.rs::run_whole_table_export"
 
 [[component.interaction]]
 trigger = "click"
-precondition = "计划为空或总数为 0（明确知道 0 行）"
+precondition = "当前页计划为空"
 result = "提示「没有可导出的行」，不进入文件选择器（转储表例外：空表也允许，只写建表语句）"
-source = "src/export_ui.rs:453"
+source = "src/export_ui.rs::choose_range"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "688eea63d6ba"
+spec_hash = "80f677774d83"
 commit = ""
-evidence = "tests/ui/linux/test_21_data_page_top_toolbar.py::test_hidden_columns_still_export_all_fields：原生写出 CSV，包含全部数据字段。 隔离 GTK native_more_reuses_each_tool_and_its_anchor：v2 内嵌资源解析及实际控件图标引用。"
+evidence = "tests/ui/linux/test_47_whole_table_export.py：整表 CSV 三页回读、无主键与截断拒绝。test_21_data_page_top_toolbar.py::test_hidden_columns_still_export_all_fields：当前页保留全部列和取消清理。 MariaDB 隔离用例 csv-cancel_in_flight：取消锁住的导出，从对象树重开同一标签并独立回读。"
 
 [[component]]
 id = "data_page.export_menu.insert"
@@ -504,22 +507,24 @@ a11y.name = "INSERT 语句 (.sql)"
 impl_notes = [
   "范围同样问当前页 / 整张表；确认标题「导出已加载的 N 行为 INSERT 语句？」/「导出整张表为 INSERT 语句？」。",
   "写出口径：一行一条 INSERT INTO 目标表 (列清单) VALUES (值清单);（LF 行尾）；NULL 写 NULL、空串写空引号串；数字 / Decimal 原文；日期时间加引号 ISO 8601；BLOB 写 NULL（客户端拿不到原始字节），文件末尾注释写明数量。",
+  "整表 INSERT 按当前排序与筛选读已提交快照，要求稳定主键、可验证的一致性与未截断的值。遇到二进制值时停止发布。确认框说明在线导出的适用范围。",
   "标识符与字符串按驱动：SQLite 双引号，MariaDB 反引号 + 反斜杠转义。",
   "文件对话框标题「导出为INSERT 语句」、过滤 *.sql、默认 sqarvo-insert.sql。",
   "目标表名（查询结果导出时才需要推导）：只接受**唯一一个**顶层 FROM（跳过字符串 / 注释 / 括号）并取 `[库.]表` 的最后一段；JOIN 外的第二个 FROM、`FROM (`、没有 FROM 时推断不出，写占位名 `result` 并在文件头加注释「结果集不携带来源表名：目标表写成占位名 result，导入前请替换成真实表名。」。",
+  "取消时等待快照释放确认。若原数据页会话已关闭，数据页进入断开状态。从对象树再次打开表可重建该标签的会话。",
 ]
 
 [[component.interaction]]
 trigger = "click"
 precondition = "有已加载行"
-result = "选范围 → 选文件 → 确认 → 写 SQL 脚本；不做公式注入防护（SQL 不经过表格软件）；截断单元格在文件末尾追加一行注释"
-source = "src/export_ui.rs:453、src/export_ui.rs:711、src/export.rs:348"
+result = "选范围 → 选文件 → 确认 → 写 SQL 脚本；不做公式注入防护（SQL 不经过表格软件）；当前页有截断单元格时在文件末尾追加注释"
+source = "src/export_ui.rs::choose_range、src/export_ui.rs::confirm、src/export.rs::sql_literal"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "083562a4cee0"
+spec_hash = "a434477ee81a"
 commit = ""
-evidence = "tests/ui/linux/test_21_data_page_top_toolbar.py::test_export_menu_table_and_empty_table_paths：INSERT 范围选择与取消；cargo test export::tests：SQL 写出口径。 隔离 GTK native_more_reuses_each_tool_and_its_anchor：v2 内嵌资源解析及实际控件图标引用。"
+evidence = "tests/ui/linux/test_47_whole_table_export.py::test_whole_table_export_uses_complete_snapshot[insert-keyed]：按实际原生流程保存并在另一连接重放三页 INSERT。insert-binary 核对二进制拒绝和临时文件清理。 与整表 CSV 共用取消与标签重连路径。用例见 q1_mariadb_export_probe.py::test_mariadb_whole_table_export[csv-cancel_in_flight]。"
 
 [[component]]
 id = "data_page.export_menu.dump"
@@ -532,22 +537,24 @@ style.metrics = ["font_ui", "font_status", "table_top_button", "table_tool_butto
 a11y.name = "转储表 (.sql)"
 impl_notes = [
   "**不问范围**（天然整表）：确认标题「转储表 <表名>？」。",
-  "文件内容：文件头注释（Sqarvo 导出：表名与列数）→ 可选注释 → 建表语句（现场 GetDdl；exact=false 时注明「建表语句由客户端拼装」）→ 每行一条 INSERT；列名与建表语句在同一后台线程、同一会话里读。",
+  "文件内容：文件头注释（Sqarvo 导出：表名与列数）→ 可选注释 → 建表语句（原生完整定义）→ 每行一条 INSERT。定义、列名及符合当前筛选的行来自同一快照。",
   "空表也允许导出，只写建表语句；默认文件名 <表名>.sql，文件对话框标题「导出为SQL 脚本」。",
-  "同一个动作另有对象树表节点右键菜单入口（登记在 object_tree 区），两条入口共用 export_ui::begin_object_dump。",
+  "无稳定主键、无法验证快照、遇到截断值或二进制值时明确失败。确认框说明在线导出的适用范围。",
+  "树中表节点右键转储与数据页转储共用后台快照读取和原子发布流程。",
+  "取消时等待快照释放确认。若原数据页会话已关闭，数据页进入断开状态。从对象树再次打开表可重建该标签的会话。",
 ]
 
 [[component.interaction]]
 trigger = "click"
 precondition = "已打开表（有浏览会话）"
-result = "确认「转储表 <表名>？」→ 选文件 → 进度对话框（已写行数 / 截断单元格数）+「取消」；取消或失败不留半截文件与临时文件"
-source = "src/export_ui.rs:506、src/export_ui.rs:1242、src/export_ui.rs:1471"
+result = "选文件 → 确认「转储表 <表名>？」→ 进度对话框（已写行数）与「取消」；仅完成后原子发布"
+source = "src/export_ui.rs::begin、src/export_ui.rs::confirm、src/export_ui.rs::run_whole_table_export"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "007edfa27b2d"
+spec_hash = "f733079aba0b"
 commit = ""
-evidence = "tests/ui/linux/test_21_data_page_top_toolbar.py::test_export_menu_table_and_empty_table_paths：原生空表转储、确认、写出实际 DDL。 隔离 GTK native_more_reuses_each_tool_and_its_anchor：v2 内嵌资源解析及实际控件图标引用。"
+evidence = "tests/ui/linux/test_47_whole_table_export.py::test_whole_table_export_uses_complete_snapshot[dump-keyed]：在另一连接执行原生定义并重放三页。test_21_data_page_top_toolbar.py::test_export_menu_table_and_empty_table_paths：空表写出实际 DDL。 数据页整表导出共同取消与重连路径见 MariaDB 隔离用例 csv-cancel_in_flight。"
 
 [[component]]
 id = "data_page.badges"
@@ -569,7 +576,7 @@ impl_notes = [
 [[component.interaction]]
 trigger = "load"
 precondition = "打开表（可叠加权限 / 统计 / 能力位结果）"
-result = "按条件逐枚追加：只读（tooltip 给具体原因）、无主键（「无主键表：不能稳定定位行，因此只读；浏览、排序、筛选与计数仍可用」）、视图（「视图：数据来自查询定义，编辑受限…」）、无权限（「当前账号对该对象没有权限…」）、未统计（「精确计数超过预算，已跳过…」）、驱动不支持排序/筛选"
+result = "按条件逐枚追加：只读（tooltip 给具体原因）、无主键（「无主键表：不能稳定定位行，因此只读；浏览、排序、筛选与计数仍可用」）、视图（「视图：数据来自查询定义，编辑受限…」）、无权限（「当前账号对该对象没有权限…」）、未统计（「精确计数超过预算，已跳过…」）、驱动不支持排序/筛选。有主键的 MariaDB 非事务表显示只读徽标并阻止行编辑。"
 source = "src/data_page.rs:4476"
 
 [[component.interaction]]
@@ -580,9 +587,9 @@ source = "src/data_page.rs:4609"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "6837d37638ad"
+spec_hash = "720b75bb3b87"
 commit = ""
-evidence = "隔离 test_open_view_data_explains_why_rows_are_read_only、test_read_only_and_preview_isolated_by_tab、test_read_only_connection_explains_blocked_cell_edit_in_toolbar 核对视图、无主键及只读连接的独立说明。 §5.1 表头上方徽标行 / §5.6 权限不足；update_badges + show_failure。隔离 test_open_view_data_explains_why_rows_are_read_only 验证真实 SQLite 视图没有无主键徽标。"
+evidence = "隔离 q1_mariadb_table_data_probe.py 用真实 MyISAM 表验证能浏览、只读徽标有解释、F2 不打开编辑器且零写入请求。隔离 test_open_view_data_explains_why_rows_are_read_only、test_read_only_and_preview_isolated_by_tab、test_read_only_connection_explains_blocked_cell_edit_in_toolbar 核对视图、无主键及只读连接的独立说明。 §5.1 表头上方徽标行 / §5.6 权限不足；update_badges + show_failure。隔离 test_open_view_data_explains_why_rows_are_read_only 验证真实 SQLite 视图没有无主键徽标。"
 
 [[component]]
 id = "data_page.grid"

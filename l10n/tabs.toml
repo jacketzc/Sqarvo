@@ -1536,6 +1536,12 @@ en = "Cancelling query…"
 status = "done"
 
 [[entry]]
+key = "tabs.query_state_execute_unconfirmed"
+zh = "SQL 已派发，执行结果无法确认。"
+en = "SQL was dispatched. Its execution outcome is unconfirmed."
+status = "done"
+
+[[entry]]
 key = "tabs.query_state_cancel_unconfirmed"
 zh = "查询取消尚未确认"
 en = "Query cancellation is unconfirmed"

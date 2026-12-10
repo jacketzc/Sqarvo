@@ -1176,7 +1176,8 @@ pub struct DataPage {
     /// 新行草稿（「新增行」之后存在；提交成功或放弃后清空）。
     insert: RefCell<Option<InsertDraft>>,
     /// 插入成功后才提交的脏行批次（一次「提交更改」里插入先行，避免半套写入）。
-    after_insert_batch: RefCell<Option<ChangeBatch>>,
+    /// Present from dispatch to settlement, even when there are no follow-up edits.
+    pending_insert: RefCell<Option<ChangeBatch>>,
     /// 当前会话驱动 ID（隔离级别能力按驱动判定）。
     driver_id: RefCell<Option<String>>,
     transactions_supported: Cell<bool>,
@@ -1751,7 +1752,7 @@ impl DataPage {
             pending_batch: RefCell::new(None),
             submit: RefCell::new(None),
             insert: RefCell::new(None),
-            after_insert_batch: RefCell::new(None),
+            pending_insert: RefCell::new(None),
             driver_id: RefCell::new(None),
             transactions_supported: Cell::new(false),
             transaction_unconfirmed: Cell::new(false),
@@ -3118,6 +3119,10 @@ impl DataPage {
     }
 
     fn browse_block_reason(&self) -> Option<&'static str> {
+        self.browse_block_reason_for(false)
+    }
+
+    fn browse_block_reason_for(&self, refresh: bool) -> Option<&'static str> {
         if self.structure_stale.get() {
             return Some(l10n::t(self.structure_reason()));
         }
@@ -3130,7 +3135,7 @@ impl DataPage {
         if self.pending_change_count() > 0 {
             return Some(l10n::t("data_page.pager_dirty_guard"));
         }
-        if self.write_outcome_unknown.get() {
+        if self.write_outcome_unknown.get() && !refresh {
             return Some(l10n::t("data_page.edit_result_unknown"));
         }
         if self.columns.borrow().is_empty()
@@ -3611,8 +3616,7 @@ impl DataPage {
             "[data] 提交新行：{} 列显式（acknowledge_risk={acknowledge_risk}）· {summary}",
             row.values.len()
         );
-        self.after_insert_batch
-            .replace(if batch.is_empty() { None } else { Some(batch) });
+        self.pending_insert.replace(Some(batch));
         self.pending_batch.replace(None);
         self.set_busy(true);
         self.set_status(l10n::t("data_page.inserting"), "normal");
@@ -3626,6 +3630,10 @@ impl DataPage {
     /// 插入结果：`rolled_back = true` 时明确告诉用户「整批已回滚、库里 0 行变化」，
     /// 并保留草稿行供修正重试；否则用返回的主键定位新行（不整表重刷）。
     pub fn show_inserted(self: &Rc<Self>, report: InsertReport) {
+        let Some(batch) = self.pending_insert.take() else {
+            return;
+        };
+        let pending_batch = (!batch.is_empty()).then_some(batch);
         self.set_busy(false);
         let failures = report.failures();
         self.show_failures(&failures);
@@ -3633,7 +3641,6 @@ impl DataPage {
 
         if report.rolled_back {
             // 插入整批回滚：被挂起的脏行一条都不提交（否则用户以为「只有插入失败」）。
-            let pending_batch = self.after_insert_batch.borrow_mut().take();
             if let Some(batch) = &pending_batch {
                 eprintln!(
                     "[data] 插入整批回滚：暂不提交同时登记的 {} 条行变更（脏行保留）",
@@ -3698,7 +3705,6 @@ impl DataPage {
 
         // 成功：占位行转成真实行，并用返回的主键定位（不重新浏览整张表）。
         if !report.committed() {
-            self.after_insert_batch.borrow_mut().take();
             // 未回滚但净影响为 0（例如整批被单批上限钳制到一行都没执行）：
             // 既不能说「整批回滚」，更不能说「已插入」。
             eprintln!(
@@ -3722,7 +3728,6 @@ impl DataPage {
         }
         let key_label = report.key_label();
         self.finish_insert_row(report.inserted_key());
-        let pending = self.after_insert_batch.borrow_mut().take();
         self.set_status(
             &l10n::tf(
                 "data_page.inserted_notice",
@@ -3745,7 +3750,7 @@ impl DataPage {
         );
         self.update_dirty_label();
         self.update_buttons();
-        if pending.is_some() {
+        if pending_batch.is_some() {
             // 同一次「提交更改」里还有脏行：插入已成功，继续提交它们（重新走风险判定）。
             eprintln!("[data] 插入成功：继续提交同时登记的脏行");
             self.request_commit();
@@ -3833,7 +3838,7 @@ impl DataPage {
         }
         self.insert.replace(None);
         self.drop_grid_draft();
-        self.after_insert_batch.replace(None);
+        self.pending_insert.replace(None);
     }
 
     // ---- 开始事务：隔离级别（#88 / REQ-TXN-002） ----
@@ -4485,6 +4490,10 @@ impl DataPage {
         self.write_outcome_unknown.get()
     }
 
+    pub(crate) fn insert_in_flight(&self) -> bool {
+        self.pending_insert.borrow().is_some()
+    }
+
     fn active_read_only_cause(&self) -> Option<ReadOnlyCause> {
         (*self.read_only_cause.borrow()).or_else(|| {
             matches!(
@@ -4535,7 +4544,7 @@ impl DataPage {
         self.pending_batch.replace(None);
         self.submit.replace(None);
         self.insert.replace(None);
-        self.after_insert_batch.replace(None);
+        self.pending_insert.replace(None);
         // 换表 / 重新读取：上一屏的「最近一次操作」不再成立。
         self.last_action_note.replace(String::new());
         self.txn_card.set_visible(false);
@@ -4713,7 +4722,7 @@ impl DataPage {
         self.set_detail_mode(false);
         self.replace_grid_page();
         self.insert.replace(None);
-        self.after_insert_batch.replace(None);
+        self.pending_insert.replace(None);
         self.driver_id.replace(open.driver_id.clone());
         self.capabilities
             .set(BrowseCapabilities::from_names(&open.capabilities));
@@ -5102,7 +5111,7 @@ impl DataPage {
             }
         }
         let sent = self.pending_batch.borrow_mut().take().is_some();
-        let inserting = self.after_insert_batch.borrow_mut().take().is_some();
+        let inserting = self.pending_insert.take().is_some();
         if (sent || inserting)
             && (failure.transaction_outcome_unconfirmed()
                 || matches!(failure, TableFailure::RowsAffectedMismatch { .. }))
@@ -5221,6 +5230,9 @@ impl DataPage {
 
     /// 断连后禁用写入，并保留事务回执是否明确的事实。
     pub fn mark_disconnected(self: &Rc<Self>, reason: &str, transaction_unconfirmed: bool) {
+        if self.pending_insert.take().is_some() {
+            self.write_outcome_unknown.set(true);
+        }
         let unconfirmed = self.transaction_unconfirmed.get() || transaction_unconfirmed;
         self.transaction_unconfirmed.set(unconfirmed);
         self.hide_tool_panels();
@@ -5265,6 +5277,11 @@ impl DataPage {
             )
         };
         eprintln!("[data] 断连清理：丢弃 {discarded} 行未提交变更；事务结果未确认={unconfirmed}");
+        let text = if self.write_outcome_unknown.get() {
+            format!("{text} {}", l10n::t("data_page.edit_result_unknown"))
+        } else {
+            text
+        };
         let text = if self.has_active_edit() {
             format!("{text} {}", l10n::t("data_page.edit_disconnected_kept"))
         } else {
@@ -5813,7 +5830,7 @@ impl DataPage {
         {
             return None;
         }
-        self.browse_block_reason()
+        self.browse_block_reason_for(true)
     }
 
     /// 「新增行」能否进入。

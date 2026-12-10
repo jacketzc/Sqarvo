@@ -104,6 +104,26 @@ async fn start_http(
     Arc<LocalSessionManager>,
     tokio::task::JoinHandle<()>,
 ) {
+    let (listener, router, client, shutdown, sessions) = http_fixture(context).await;
+    let cancellation = shutdown.clone();
+    let service = tokio::spawn(async move {
+        axum::serve(listener, router)
+            .with_graceful_shutdown(cancellation.cancelled_owned())
+            .await
+            .unwrap();
+    });
+    (client, shutdown, sessions, service)
+}
+
+async fn http_fixture(
+    context: Arc<ServerContext>,
+) -> (
+    tokio::net::TcpListener,
+    axum::Router,
+    HttpClient,
+    CancellationToken,
+    Arc<LocalSessionManager>,
+) {
     let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
         .await
         .unwrap();
@@ -140,14 +160,352 @@ async fn start_http(
             shutdown: shutdown.clone(),
         },
     );
+    (listener, router, client, shutdown, sessions)
+}
+
+async fn start_draining_http(
+    context: Arc<ServerContext>,
+) -> (
+    HttpClient,
+    CancellationToken,
+    tokio::task::JoinHandle<Result<()>>,
+) {
+    let (listener, router, client, shutdown, sessions) = http_fixture(Arc::clone(&context)).await;
     let cancellation = shutdown.clone();
     let service = tokio::spawn(async move {
-        axum::serve(listener, router)
-            .with_graceful_shutdown(cancellation.cancelled_owned())
-            .await
-            .unwrap();
+        let watcher = tokio::spawn(std::future::pending());
+        serve_and_drain(
+            listener,
+            router,
+            &context,
+            &sessions,
+            &cancellation,
+            watcher,
+        )
+        .await
     });
-    (client, shutdown, sessions, service)
+    (client, shutdown, service)
+}
+
+async fn write_fixture(base: &Path, profiles: Value) -> Arc<ServerContext> {
+    let config = base.join("fixture.json");
+    std::fs::write(&config, json!({"connections": profiles}).to_string()).unwrap();
+    let paths = AppPaths::from_roots(base.join("config"), base.to_owned(), base.join("run"));
+    ProfileStore::new(&paths)
+        .set_mcp_access(McpAccessPolicy {
+            enabled: true,
+            read_only: false,
+        })
+        .unwrap();
+    Arc::new(
+        ServerContext::bootstrap_with(Some(&config), base)
+            .await
+            .unwrap(),
+    )
+}
+
+async fn dirty_transaction(
+    client: &HttpClient,
+    session: &str,
+    database: &str,
+    table: &str,
+) -> Value {
+    let open = client
+        .tool(
+            session,
+            "begin_transaction",
+            json!({"connection_alias":"fixture", "database":database}),
+        )
+        .await;
+    assert_eq!(open["structuredContent"]["state"], "open", "{open}");
+    let id = &open["structuredContent"]["transaction_id"];
+    let changed = client
+        .tool(
+            session,
+            "execute_in_transaction",
+            json!({
+                "transaction_id":id, "operation_id":"in-flight-insert", "operation":"insert",
+                "table":table, "rows":[{"id":42}],
+            }),
+        )
+        .await;
+    assert_eq!(changed["structuredContent"]["state"], "open", "{changed}");
+    id.clone()
+}
+
+fn read_audit(path: &Path) -> Vec<Value> {
+    std::fs::read_to_string(path)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+#[tokio::test]
+async fn managed_http_drain_rolls_back_and_audits_before_reporting_clean() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("fixture.db");
+    let independent = rusqlite::Connection::open(&file).unwrap();
+    independent
+        .execute_batch("CREATE TABLE items (id INTEGER PRIMARY KEY)")
+        .unwrap();
+    let context = write_fixture(
+        dir.path(),
+        json!([{
+            "alias":"fixture", "driver_id":"sqlite", "host":file, "enabled":true,
+            "properties":{"read_only":"false"},
+        }]),
+    )
+    .await;
+    let (client, shutdown, service) = start_draining_http(Arc::clone(&context)).await;
+    let session = client.initialize().await;
+    let id = dirty_transaction(&client, &session, "main", "items").await;
+    independent.busy_timeout(Duration::ZERO).unwrap();
+    assert!(independent.execute_batch("BEGIN IMMEDIATE").is_err());
+
+    shutdown.cancel();
+    service.await.unwrap().unwrap();
+
+    let audit = read_audit(context.audit().path());
+    assert!(audit.iter().any(|line| line["transaction_id"] == id
+        && line["tool_name"] == "transaction_rollback"
+        && line["transaction_state"] == "rolled_back"));
+    independent
+        .execute_batch("BEGIN IMMEDIATE; ROLLBACK")
+        .unwrap();
+    let count: u32 = independent
+        .query_row("SELECT count(*) FROM items", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(count, 0);
+    assert!(tokio::net::TcpStream::connect(client.addr).await.is_err());
+}
+
+#[tokio::test]
+async fn managed_http_drain_tracks_one_shot_terminal_audit() {
+    use crate::audit::{AuditRecord, WriteAudit, WritePhase};
+
+    for (phase, fail_log, unconfirmed) in [
+        (WritePhase::Committed, false, false),
+        (WritePhase::CommitUnknown, false, true),
+        (WritePhase::RollbackUnconfirmed, false, true),
+        (WritePhase::Committed, true, true),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let context = write_fixture(dir.path(), json!([])).await;
+        let audit = context.audit().clone();
+        if fail_log {
+            std::fs::create_dir(audit.path()).unwrap();
+        }
+        let record = AuditRecord::new("fixture", "insert_rows").with_write(WriteAudit {
+            operation_type: "insert",
+            table: Some("items".into()),
+            affected_rows: None,
+            counts_matched_rows: false,
+            transaction_state: phase,
+            risk_level: "low",
+        });
+        assert_eq!(audit.write(&record).await.is_err(), fail_log);
+        let (client, shutdown, service) = start_draining_http(context).await;
+        client.initialize().await;
+        shutdown.cancel();
+        let result = service.await.unwrap();
+        if unconfirmed {
+            assert_eq!(
+                result.unwrap_err().code().as_str(),
+                sqarvo_common::managed_mcp::UNKNOWN
+            );
+        } else {
+            result.unwrap();
+        }
+    }
+}
+
+#[tokio::test]
+async fn managed_http_reports_unknown_after_a_one_shot_mariadb_commit_loses_its_reply() {
+    let Ok(port) = std::env::var("SQARVO_MCP_STOP_WRITE_PROXY_PORT") else {
+        eprintln!(
+            "requires the disposable native MariaDB fixture and transaction reply-loss proxy"
+        );
+        return;
+    };
+    let direct_port = std::env::var("SQARVO_MCP_STOP_DDL_DB_PORT")
+        .unwrap()
+        .parse()
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let context = write_fixture(
+        dir.path(),
+        json!([{
+            "alias":"fixture", "driver_id":"mariadb", "host":"127.0.0.1",
+            "port":port.parse::<u16>().unwrap(), "username":"native_insert",
+            "database":"native_b", "enabled":true, "tls":"disabled",
+        }]),
+    )
+    .await;
+    let (client, shutdown, service) = start_draining_http(Arc::clone(&context)).await;
+    let session = client.initialize().await;
+    let result = client
+        .tool(
+            &session,
+            "insert_rows",
+            json!({
+                "connection_alias":"fixture", "database":"native_b",
+                "table":"items", "rows":[{"id":6023, "parent":1}],
+            }),
+        )
+        .await;
+    assert_eq!(
+        result["structuredContent"]["transaction_state"], "commit_unknown",
+        "{result}"
+    );
+    assert_eq!(
+        result["structuredContent"]["audit_warning"], false,
+        "{result}"
+    );
+    shutdown.cancel();
+    let error = service.await.unwrap().unwrap_err();
+    assert_eq!(error.code().as_str(), sqarvo_common::managed_mcp::UNKNOWN);
+
+    assert!(read_audit(context.audit().path()).iter().any(|event| {
+        event["tool_name"] == "insert_rows" && event["transaction_state"] == "commit_unknown"
+    }));
+    let independent = context
+        .access()
+        .session_manager()
+        .connect_isolated("independent readback", native_observer(direct_port))
+        .await
+        .unwrap();
+    let read = independent
+        .execute(ExecuteRequest {
+            query_id: QueryId::new(),
+            sql: "SELECT id FROM native_b.items WHERE id = 6023".into(),
+            max_rows: Some(1),
+            timeout: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(read.first_batch.unwrap().rows.len(), 1);
+    independent.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn managed_http_drain_preserves_unknown_mariadb_ddl_after_slow_close() {
+    let Ok(port) = std::env::var("SQARVO_MCP_STOP_DDL_PROXY_PORT") else {
+        eprintln!("requires the disposable native MariaDB fixture and --ddl --hold-stop-ddl proxy");
+        return;
+    };
+    let proxy_log = std::env::var("SQARVO_MCP_STOP_DDL_PROXY_LOG").unwrap();
+    let direct_port = std::env::var("SQARVO_MCP_STOP_DDL_DB_PORT")
+        .unwrap()
+        .parse()
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let context = write_fixture(
+        dir.path(),
+        json!([{
+            "alias":"fixture", "driver_id":"mariadb", "host":"127.0.0.1",
+            "port":port.parse::<u16>().unwrap(), "username":"native_writer",
+            "database":"native_b", "enabled":true, "tls":"disabled",
+        }]),
+    )
+    .await;
+    let (client, shutdown, mut service) = start_draining_http(Arc::clone(&context)).await;
+    let session = client.initialize().await;
+    let id = ddl_test_id();
+    let request = tokio::spawn(async move {
+        client.request("POST", Some(&session), json!({
+            "jsonrpc":"2.0","id":18,"method":"tools/call", "params":{
+                "name":"create_table","arguments":{
+                    "connection_alias":"fixture","database":"native_b","table":"managed_stop_probe",
+                    "operation_id":id,"columns":[{"name":"id","type":"integer"}],
+                }
+            }
+        })).await
+    });
+    tokio::time::timeout(Duration::from_secs(6), async {
+        while !std::fs::read_to_string(&proxy_log)
+            .unwrap_or_default()
+            .contains("withheld managed stop DDL server OK")
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("MariaDB acknowledged the real DDL before shutdown");
+
+    shutdown.cancel();
+    assert!(
+        tokio::time::timeout(Duration::from_secs(3), &mut service)
+            .await
+            .is_err()
+    );
+    let error = tokio::time::timeout(Duration::from_secs(10), service)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(error.code().as_str(), sqarvo_common::managed_mcp::UNKNOWN);
+    let _ = request.await.unwrap();
+    assert_unknown_ddl(&context, &id.to_string(), direct_port).await;
+}
+
+async fn assert_unknown_ddl(context: &ServerContext, id: &str, direct_port: u16) {
+    let records = read_audit(context.audit().path());
+    assert!(
+        records
+            .iter()
+            .any(|event| event["operation_id"] == id && event["execution_phase"] == "intent")
+    );
+    assert!(records.iter().any(|event| event["operation_id"] == id
+        && event["execution_phase"] == "terminal"
+        && event["ddl_state"] == "outcome_unknown"));
+
+    let ledger =
+        rusqlite::Connection::open(context.audit().dir().join("ddl-state.sqlite3")).unwrap();
+    let (response, unresolved): (String, bool) = ledger
+        .query_row(
+            "SELECT response, unresolved FROM operations WHERE id = ?",
+            [id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert!(unresolved);
+    assert_eq!(
+        serde_json::from_str::<Value>(&response).unwrap()["state"],
+        "outcome_unknown"
+    );
+
+    let independent = context
+        .access()
+        .session_manager()
+        .connect_isolated("independent readback", native_observer(direct_port))
+        .await
+        .unwrap();
+    let read = independent
+        .execute(ExecuteRequest {
+            query_id: QueryId::new(),
+            sql: "SELECT id FROM native_b.managed_stop_probe".into(),
+            max_rows: Some(1),
+            timeout: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(read.statements[0].columns[0].name, "id");
+    independent.close().await.unwrap();
+}
+
+fn native_observer(port: u16) -> sqarvo_driver_api::ConnectionParams {
+    sqarvo_driver_api::ConnectionParams {
+        driver_id: sqarvo_driver_api::DriverId::new("mariadb").unwrap(),
+        host: "127.0.0.1".into(),
+        port,
+        database: Some("native_b".into()),
+        username: Some("native_read".into()),
+        credential_ref: None,
+        tls: sqarvo_driver_api::TlsMode::Disabled,
+        tls_server_name: None,
+        properties: std::collections::BTreeMap::new(),
+    }
 }
 
 #[tokio::test]
@@ -316,7 +674,7 @@ async fn authenticated_http_transaction_isolation_and_delete() {
     assert_eq!(read["structuredContent"]["rows"], json!([[1], [2]]));
     shutdown.cancel();
     close_sessions(&sessions).await;
-    context.shutdown().await;
+    context.shutdown().await.unwrap();
     service.await.unwrap();
 }
 
@@ -539,7 +897,9 @@ async fn native_mariadb_writes_over_http_and_stdio() {
     service.await.unwrap();
 
     assert_native_stdio(&context, &store, row + 10, proxy_port.is_some()).await;
-    context.shutdown().await;
+    // The optional native proxy deliberately loses a DDL acknowledgment.
+    let result = context.shutdown().await;
+    assert_eq!(result.is_err(), proxy_port.is_some());
 }
 
 async fn assert_native_stdio(

@@ -3,7 +3,7 @@
 use std::future::Future;
 use std::time::Duration;
 
-use sqarvo_common::{Error, ErrorCategory, ErrorCode, QueryId, Result};
+use sqarvo_common::{Error, ErrorCategory, ErrorCode, QueryId, Result, TransactionId};
 use sqarvo_connection::{SessionHandle, TransactionStatus};
 use sqarvo_driver_api::{IsolationLevel, ParameterizedExecuteRequest, TransactionOptions};
 use sqarvo_query_engine::QueryRegistry;
@@ -44,7 +44,6 @@ pub enum TransactionOutcome {
 /// `preflight` must validate the database target, privileges, schema, and predicate scope.
 /// `before_commit` must persist the pre-commit audit entry. The outer owner must audit the
 /// returned outcome and disconnect the session before returning its concurrency permit.
-#[allow(clippy::too_many_lines)] // Keep the cancellable transaction and its single terminal decision together.
 pub async fn execute(
     handle: &SessionHandle,
     queries: &QueryRegistry,
@@ -53,6 +52,31 @@ pub async fn execute(
     cancelled: impl Future<Output = ()>,
     preflight: impl AsyncFnOnce(&SessionHandle, &WritePlan, QueryId) -> Result<Option<u64>>,
     before_commit: impl AsyncFnOnce(u64) -> Result<()>,
+) -> TransactionOutcome {
+    execute_inner(
+        handle,
+        queries,
+        plan,
+        timeout,
+        cancelled,
+        preflight,
+        before_commit,
+        || None::<std::future::Ready<Result<()>>>,
+    )
+    .await
+}
+
+/// When authorization is configured, hold its policy guard only through worker enqueue.
+#[allow(clippy::too_many_arguments)] // Keep the driver's execution context and the distinct hooks explicit.
+pub(super) async fn execute_inner<Policy, Authorization: Future<Output = Result<Policy>>>(
+    handle: &SessionHandle,
+    queries: &QueryRegistry,
+    plan: &WritePlan,
+    timeout: Duration,
+    cancelled: impl Future<Output = ()>,
+    preflight: impl AsyncFnOnce(&SessionHandle, &WritePlan, QueryId) -> Result<Option<u64>>,
+    before_commit: impl AsyncFnOnce(u64) -> Result<()>,
+    authorize: impl Fn() -> Option<Authorization>,
 ) -> TransactionOutcome {
     let deadline = Instant::now() + timeout;
     let (sql, params) = match prepare(handle, plan) {
@@ -67,7 +91,7 @@ pub async fn execute(
 
     let mut affected = None;
     let result = async {
-        let count = execute_statement(
+        let count = execute_statement_inner(
             handle,
             queries,
             plan,
@@ -76,45 +100,66 @@ pub async fn execute(
             cancelled.as_mut(),
             preflight,
             &mut affected,
+            authorize().map(|authorize| (transaction, authorize)),
         )
         .await?;
         tokio::select! {
             biased;
             () = &mut cancelled => Err(cancelled_error()),
             () = tokio::time::sleep_until(deadline) => Err(timeout_error()),
-            result = before_commit(count) => result.map(|()| count),
+            result = async {
+                before_commit(count).await?;
+                let policy = match authorize() {
+                    Some(authorize) => Some(authorize.await?),
+                    None => None,
+                };
+                Ok((count, policy))
+            } => result,
         }
     }
     .await;
 
-    match result {
-        Ok(count) => {
-            if finish(
-                handle,
-                handle.commit_transaction(&transaction),
-                TERMINAL_BUDGET,
-            )
-            .await
-            {
-                TransactionOutcome::Committed(count)
-            } else {
-                TransactionOutcome::CommitUnknown
-            }
-        }
-        Err(error) => {
-            if finish(
-                handle,
-                handle.rollback_isolated_transaction(&transaction),
-                TERMINAL_BUDGET,
-            )
-            .await
-            {
-                TransactionOutcome::RolledBack { affected, error }
-            } else {
-                TransactionOutcome::RollbackUnconfirmed { affected, error }
-            }
-        }
+    let error = match result {
+        Ok((count, policy)) => match commit_once(handle, transaction, policy).await {
+            Ok(true) => return TransactionOutcome::Committed(count),
+            Ok(false) => return TransactionOutcome::CommitUnknown,
+            Err(error) => error,
+        },
+        Err(error) => error,
+    };
+    if finish(
+        handle,
+        handle.rollback_isolated_transaction(&transaction),
+        TERMINAL_BUDGET,
+    )
+    .await
+    {
+        TransactionOutcome::RolledBack { affected, error }
+    } else {
+        TransactionOutcome::RollbackUnconfirmed { affected, error }
     }
+}
+
+// A failed enqueue leaves the transaction open for rollback. After a successful enqueue,
+// a missing or unsuccessful acknowledgement retains the existing unknown-commit outcome.
+async fn commit_once<Policy>(
+    handle: &SessionHandle,
+    transaction: TransactionId,
+    policy: Option<Policy>,
+) -> Result<bool> {
+    let confirmed = if let Some(policy) = policy {
+        let dispatch = handle.dispatch_commit(transaction);
+        drop(policy);
+        finish(handle, dispatch?, TERMINAL_BUDGET).await
+    } else {
+        finish(
+            handle,
+            handle.commit_transaction(&transaction),
+            TERMINAL_BUDGET,
+        )
+        .await
+    };
+    Ok(confirmed)
 }
 
 /// Execute one checked statement inside an already open, exclusively owned transaction.
@@ -125,9 +170,35 @@ pub(super) async fn execute_statement(
     plan: &WritePlan,
     statement: PreparedStatement,
     deadline: Instant,
+    cancelled: std::pin::Pin<&mut impl Future<Output = ()>>,
+    preflight: impl AsyncFnOnce(&SessionHandle, &WritePlan, QueryId) -> Result<Option<u64>>,
+    affected: &mut Option<u64>,
+) -> Result<u64> {
+    execute_statement_inner(
+        handle,
+        queries,
+        plan,
+        statement,
+        deadline,
+        cancelled,
+        preflight,
+        affected,
+        None::<(TransactionId, std::future::Ready<Result<()>>)>,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)] // Keep the statement budget and driver context explicit.
+async fn execute_statement_inner<Policy>(
+    handle: &SessionHandle,
+    queries: &QueryRegistry,
+    plan: &WritePlan,
+    statement: PreparedStatement,
+    deadline: Instant,
     mut cancelled: std::pin::Pin<&mut impl Future<Output = ()>>,
     preflight: impl AsyncFnOnce(&SessionHandle, &WritePlan, QueryId) -> Result<Option<u64>>,
     affected: &mut Option<u64>,
+    authorization: Option<(TransactionId, impl Future<Output = Result<Policy>>)>,
 ) -> Result<u64> {
     let query_id = queries.register(handle.summary().session_id)?;
     let expected = tokio::select! {
@@ -144,20 +215,38 @@ pub(super) async fn execute_statement(
             return Err(error);
         }
     };
+    let policy = if let Some((transaction, authorize)) = authorization {
+        let lock = tokio::select! {
+            biased;
+            () = cancelled.as_mut() => return Err(cancelled_error()),
+            () = tokio::time::sleep_until(deadline) => return Err(timeout_error()),
+            result = authorize => result?,
+        };
+        Some((transaction, lock))
+    } else {
+        None
+    };
     let query_id = queries.register(handle.summary().session_id)?;
-    let exec = handle.execute_parameterized(ParameterizedExecuteRequest {
+    let request = ParameterizedExecuteRequest {
         query_id,
         sql: statement.0,
         params: statement.1,
         max_rows: None,
         timeout: None,
-    });
-    tokio::pin!(exec);
+    };
     let result = tokio::select! {
         biased;
         () = cancelled.as_mut() => Err(cancelled_error()),
         () = tokio::time::sleep_until(deadline) => Err(timeout_error()),
-        result = &mut exec => Ok(result),
+        result = async {
+            if let Some((transaction, lock)) = policy {
+                let dispatch = handle.dispatch_parameterized(&transaction, request);
+                drop(lock);
+                dispatch?.await
+            } else {
+                handle.execute_parameterized(request).await
+            }
+        } => Ok(result),
     };
     let _ = queries.complete(&query_id);
     let start = match result {

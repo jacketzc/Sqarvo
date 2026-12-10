@@ -85,6 +85,7 @@ impl Target {
         if let Ok(Ok(())) = timeout(BUDGET, server.audit().write(&record)).await {
             true
         } else {
+            server.transactions.mark_unconfirmed();
             tracing::error!(transaction_id = %self.id, event = event.name, "MCP transaction auditing failed");
             false
         }
@@ -136,6 +137,9 @@ struct Reservation {
 
 impl Drop for Reservation {
     fn drop(&mut self) {
+        if std::thread::panicking() {
+            self.server.transactions.mark_unconfirmed();
+        }
         self.server.transactions.release(self.id);
     }
 }
@@ -365,12 +369,14 @@ impl Disposable {
         let handle = self.handle.take();
         let reservation = self.reservation.take();
         tokio::spawn(async move {
-            let _reservation = reservation;
+            let mut closed = true;
             if let Some(handle) = handle {
-                close_connection(handle.close(), handle.abort_isolated()).await
-            } else {
-                true
+                closed = close_connection(handle.close(), handle.abort_isolated()).await;
             }
+            if !closed && let Some(reservation) = &reservation {
+                reservation.server.transactions.mark_unconfirmed();
+            }
+            closed
         })
     }
 
@@ -394,6 +400,9 @@ impl Disposable {
 impl Drop for Disposable {
     fn drop(&mut self) {
         if self.handle.is_some() {
+            if let Some(reservation) = &self.reservation {
+                reservation.server.transactions.mark_unconfirmed();
+            }
             self.start_close();
         }
     }
@@ -843,6 +852,7 @@ async fn commit(
     let (state, name) = if confirmed {
         ("committed", "transaction_commit")
     } else {
+        server.transactions.mark_unconfirmed();
         ("commit_unknown", "transaction_commit_unknown")
     };
     let error = (!confirmed).then(|| terminal_error(state));
@@ -869,6 +879,7 @@ async fn rollback(
     let (state, name) = if confirmed {
         ("rolled_back", "transaction_rollback")
     } else {
+        server.transactions.mark_unconfirmed();
         ("rollback_unconfirmed", "transaction_rollback_unconfirmed")
     };
     let error = (!confirmed).then(|| terminal_error(state));

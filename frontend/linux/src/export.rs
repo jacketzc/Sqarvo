@@ -34,7 +34,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use crate::backend::query::{
     format_datetime_iso, format_decimal, format_float, format_time_iso, format_timestamp_iso,
 };
-use crate::backend::table::BrowseQuery;
 use crate::proto::common::v1::{ColumnValue, ValueKind, column_value};
 
 /// 默认文件名（文件选择器里的初始名，CSV）。
@@ -1033,7 +1032,23 @@ impl ExportSink {
     }
 
     /// 落盘（flush + fsync）后改名到目标。失败时临时文件由 `Drop` 清理。
-    pub fn finish(mut self) -> Result<ExportReport, ExportError> {
+    pub fn finish(self) -> Result<ExportReport, ExportError> {
+        self.flush_for_publication()?.publish()
+    }
+
+    /// Check cancellation after syncing the temporary file, at the publication boundary.
+    pub fn finish_unless_cancelled(
+        self,
+        cancelled: impl FnOnce() -> bool,
+    ) -> Result<Option<ExportReport>, ExportError> {
+        let sink = self.flush_for_publication()?;
+        if cancelled() {
+            return Ok(None);
+        }
+        sink.publish().map(Some)
+    }
+
+    fn flush_for_publication(mut self) -> Result<Self, ExportError> {
         // 说明行必须在所有数据行之后、flush 之前写。
         self.write_file_notes()?;
         let Some(mut writer) = self.writer.take() else {
@@ -1048,7 +1063,10 @@ impl ExportSink {
         file.sync_all()
             .map_err(|error| ExportError::Io(error.to_string()))?;
         drop(file);
+        Ok(self)
+    }
 
+    fn publish(mut self) -> Result<ExportReport, ExportError> {
         if self.allow_overwrite {
             fs::rename(&self.temp, &self.target)
                 .map_err(|error| ExportError::Io(error.to_string()))?;
@@ -1127,79 +1145,6 @@ fn rename_noreplace(from: &Path, to: &Path) -> Result<(), ExportError> {
             ExportError::Io(error.to_string())
         }
     })
-}
-
-// ---- 整表导出（#120 增补）：offset 逐页读取 ----
-
-/// 整表导出的分页游标：只管 offset，不碰文件、不碰 RPC（纯逻辑，单测覆盖）。
-///
-/// 一次只持有一页：内存里没有整表快照，CSV 边读边写。步进按**实际收到的行数**
-/// （不是页大小）：服务端给了短页却仍说 `has_more` 时不会跳过行；空页直接收尾，
-/// 避免「offset 不前进」的空转。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TableExportCursor {
-    page_size: u32,
-    offset: u64,
-}
-
-/// 一页写完之后下一步做什么。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PageStep {
-    /// 还有下一页：用 [`TableExportCursor::offset`] 继续。
-    Next,
-    /// 本轮结束（没有更多行，或服务端给了空页）。
-    Done,
-}
-
-impl TableExportCursor {
-    /// 从第 0 行开始按 `page_size` 分页（`0` 按 1 处理：不空转）。
-    #[must_use]
-    pub fn new(page_size: u32) -> Self {
-        Self {
-            page_size: page_size.max(1),
-            offset: 0,
-        }
-    }
-
-    /// 当前页的起始行（0 起）。
-    #[must_use]
-    pub fn offset(&self) -> u64 {
-        self.offset
-    }
-
-    /// 每页行数。
-    #[must_use]
-    pub fn page_size(&self) -> u32 {
-        self.page_size
-    }
-
-    /// 本页请求：沿用基础查询的**排序与筛选**，只改 offset / 页大小，且不要总数。
-    ///
-    /// 总数只是页面上的展示信息：整表导出逐页读到 `has_more = false` 为止，
-    /// 第一页再请求一次 `COUNT(*)` 只会拖慢开始时间。
-    #[must_use]
-    pub fn query(&self, base: &BrowseQuery) -> BrowseQuery {
-        BrowseQuery {
-            offset: self.offset,
-            page_size: self.page_size,
-            spec: base.spec.clone(),
-            include_total: false,
-        }
-    }
-
-    /// 登记一页的返回并给出下一步。
-    pub fn on_page(&mut self, received: usize, has_more: bool) -> PageStep {
-        if received == 0 {
-            // 空页：即使服务端说 has_more 也不能原地打转。
-            return PageStep::Done;
-        }
-        if !has_more {
-            return PageStep::Done;
-        }
-        let received = u64::try_from(received).unwrap_or(u64::MAX);
-        self.offset = self.offset.saturating_add(received);
-        PageStep::Next
-    }
 }
 
 /// 整表导出的行数累计（纯逻辑，单测覆盖）。
@@ -1548,7 +1493,8 @@ mod tests {
             sink.header(&["a".to_owned()]).expect("表头");
             sink.record(&[Field::Text("partial".to_owned())])
                 .expect("写一行");
-            // 取消：丢弃 sink，目标仍是原文件。
+            // Resolve cancellation after the temp file has been synced.
+            assert!(sink.finish_unless_cancelled(|| true).unwrap().is_none());
         }
         assert_eq!(read(&target), "original");
         let names: Vec<String> = fs::read_dir(dir.path())
@@ -1858,74 +1804,6 @@ mod tests {
     }
 
     // ---- 整表导出：#120 增补的纯逻辑 ----
-
-    #[test]
-    fn table_cursor_steps_by_received_rows() {
-        let mut cursor = TableExportCursor::new(500);
-        assert_eq!(cursor.offset(), 0);
-        assert_eq!(cursor.page_size(), 500);
-        // 满页 + has_more：前进一整页。
-        assert_eq!(cursor.on_page(500, true), PageStep::Next);
-        assert_eq!(cursor.offset(), 500);
-        assert_eq!(cursor.on_page(500, true), PageStep::Next);
-        assert_eq!(cursor.offset(), 1000);
-        // 短页但仍 has_more：按**实际行数**前进，绝不跳过行。
-        assert_eq!(cursor.on_page(37, true), PageStep::Next);
-        assert_eq!(cursor.offset(), 1037);
-    }
-
-    #[test]
-    fn table_cursor_stops_on_last_page_and_never_spins_on_empty_page() {
-        let mut cursor = TableExportCursor::new(500);
-        assert_eq!(cursor.on_page(0, true), PageStep::Done, "空页必须收尾");
-        assert_eq!(cursor.offset(), 0, "收尾时不再改 offset");
-        assert_eq!(cursor.on_page(12, false), PageStep::Done);
-        assert_eq!(cursor.offset(), 0, "已收尾的页不推进 offset");
-        // 页大小为 0 时按 1 处理：不出现除零，也不会原地打转。
-        let mut cursor = TableExportCursor::new(0);
-        assert_eq!(cursor.page_size(), 1);
-        assert_eq!(cursor.on_page(1, true), PageStep::Next);
-        assert_eq!(cursor.offset(), 1);
-    }
-
-    #[test]
-    fn table_cursor_query_keeps_sort_and_filter_but_never_counts() {
-        use crate::proto::services::v1::filter::Condition;
-        use crate::proto::services::v1::{Filter, SortDirection, SortKey};
-        let base = BrowseQuery {
-            offset: 900,
-            page_size: 20,
-            spec: crate::backend::table::BrowseSpec {
-                sort: vec![SortKey {
-                    column: "created_at".to_owned(),
-                    direction: SortDirection::Desc as i32,
-                }],
-                filter: Some(Filter {
-                    conditions: vec![Condition {
-                        column: "status".to_owned(),
-                        operator: 1,
-                        value: Some(text("open")),
-                    }],
-                }),
-            },
-            include_total: true,
-        };
-        let mut cursor = TableExportCursor::new(500);
-        let first = cursor.query(&base);
-        assert_eq!(first.offset, 0, "整表导出必须从第 0 行开始");
-        assert_eq!(first.page_size, 500);
-        assert_eq!(first.spec.sort, base.spec.sort, "必须沿用当前排序");
-        assert_eq!(first.spec.filter, base.spec.filter, "必须沿用当前筛选");
-        assert!(
-            !first.include_total,
-            "逐页读到 has_more=false 即可，不再计数"
-        );
-
-        cursor.on_page(500, true);
-        let second = cursor.query(&base);
-        assert_eq!(second.offset, 500);
-        assert_eq!(second.spec.sort, base.spec.sort);
-    }
 
     #[test]
     fn tally_counts_rows_and_truncated_cells() {

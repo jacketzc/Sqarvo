@@ -130,7 +130,7 @@ impl QueryService for QueryServiceImpl {
             .limits()
             .clamp_batch_rows(Some(request.max_rows_per_batch).filter(|rows| *rows > 0));
         // ADR 0030：空串 = 不改变会话当前库（与 v0.3 之前完全一致）。
-        let catalog = request.catalog.trim().to_owned();
+        let catalog = request.catalog;
         let catalog = (!catalog.is_empty()).then_some(catalog);
         // 能力声明先于调用：驱动没声明切库就不发 `USE`，直接告诉客户端不支持。
         if catalog.is_some() && !handle.supports_catalog_switch() {

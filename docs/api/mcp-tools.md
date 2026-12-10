@@ -734,6 +734,17 @@ sqarvo-mcp http-auth launch codex --port 8765
 
 `SystemService` 增加 `GetMcpServerStatus`、`GetMcpServerConfig`、`UpdateMcpServerConfig`、`StartMcpServer`、`StopMcpServer`、`RotateMcpServerToken` 和 `RevokeMcpServerToken`。启停返回当前状态，终态通过状态 RPC 回读。失败状态携带稳定错误码，例如 `mcp.http.port_in_use`。配置更新仅在停止或失败状态接受，范围为 1–65535。现有 `ConnectionProfileService` 的权限 RPC 继续独立使用，所有管理 RPC 沿用本地 gRPC 认证。
 
+停止请求进入 `Stopping` 后继续通过 `GetMcpServerStatus` 查看进度。停止的终态沿用现有 `state` 和 `error_code` 字段。
+
+| 状态 | 错误码 | 含义 |
+|---|---|---|
+| `Stopped` | 空 | 子进程确认清理完成并正常退出。对已就绪的受管子进程直接发送 SIGTERM 时适用同样的确认规则 |
+| `Failed` | `mcp.http.stop_forced` | 看门狗强制结束并回收了子进程。数据库终态可能未知 |
+| `Failed` | `mcp.http.stop_unknown` | 无法确认清理或操作终态，包括就绪后异常退出、一次性写入、显式事务或 DDL 的终态未知，以及清理或终态审计失败 |
+
+遇到后两种状态时，依据已保存的审计记录和 DDL 账本核查数据库后再决定后续操作。
+如果后端尚未确认旧子进程已被回收，同一后端实例会拒绝再次启动托管 MCP。
+
 
 ## V2 结构化写入
 
@@ -781,6 +792,13 @@ SQLite 和受管写入继续检查表的副作用范围。参数上限 128 KiB�
 范围无法确认时可返回 `scope=unknown`、`can_execute=false` 和 `scope_reason`。
 断连、超时和数据库权限不足返回保留稳定错误码的脱敏工具错误。
 预览仅用于辅助判断，无需先执行预览。执行时总是重新检查。
+
+独立写入首次解析连接别名后绑定档案 UUID。DML 和提交分别在共享档案锁下复验同一 UUID、
+档案内容、修订及当前写入权限。档案被删除或替换、共享档案无效或写入权限被撤销时，
+撤权先于入队时，服务拒绝该次 DML 或提交。DML 已入队而提交尚未入队时，撤权会阻止提交，
+服务尝试回滚并报告其结果。命令进入驱动队列后即释放共享档案锁，等待数据库应答期间仍可
+保存档案或权限修改。已派发的提交可能完成，数据库已接受的提交无法通过撤权撤销。
+已派发的提交按数据库回执结算，缺少明确回执时报告 `mcp.commit_unknown`。
 
 写入审计记录阶段、事务结果和直接影响行数，省略原始 SQL 和绑定值。提交后的审计失败通过 `audit_warning` 返回，数据库结果仍按实际状态反馈。
 
@@ -897,7 +915,7 @@ FROM sqarvo_guard.approved_target AS a;
 - 每个所有者最多 1 个事务，每个 MCP 进程最多 4 个。同一事务内操作串行。服务端限制空闲 30 秒、总时长最多 120 秒、最多 20 次 DML、累计 200 行。UPDATE 使用匹配行计数。累计超限自动回滚。
 - `operation_id` 是 1–64 字节的客户端操作标识。重复提交同一个逻辑 DML 时沿用该 ID，服务端拒绝重复派发。实际 DML 出错会使事务进入 `failed`，调用 `rollback_transaction` 清理。收到 `retryable=false` 时停止自动重试。
 - HTTP Session DELETE、会话失效或服务停止会清理事务。单次 SSE/HTTP 连接断开后若会话仍有效，可以在同一会话继续。stdio EOF 清理此进程的事务。其他 Session 不能使用原事务 ID。
-- 关闭访问、开启只读、修改或删除档案会终止已打开的事务。共享档案文档的修订变化会使现存显式事务保守回滚。撤权和提交通过共享档案锁排序。并发撤权返回 `profile.locked` 时，设置尚未写入，可在提交终结后重试更改设置。
+- 关闭访问、开启只读、修改或删除档案会触发仍处于打开状态的事务清理。共享档案文档的修订变化会使现存显式事务保守回滚。撤权和提交通过共享档案锁排序，已获数据库确认的提交仍然有效。并发撤权返回 `profile.locked` 时，设置尚未写入，可在提交终结后重试更改设置。
 - 收到 `commit_unknown` 或 `rollback_unconfirmed` 时，先核对数据库状态和审计。重复终结请求返回错误及仍保留的终态摘要，从不重新发送终结命令。终态摘要在内存中有限保留，不跨进程恢复。终态审计落盘失败时，`audit_warning` 表示需核查审计，数据库应答语义保持原样。
 - SQLite 可写事务从 BEGIN 起可能占写锁。5 秒 busy timeout 约束锁等待，底层文件 I/O 可能延迟物理关闭，关闭中的会话继续占用配额。MariaDB 使用专用连接，终结应答超时后隔离并尝试终止该连接。
 
@@ -1015,6 +1033,12 @@ sqarvo-mcp ddl-reconcile OPERATION_ID --verified-stopped
 如需验证应答丢失，用 `--ddl --upstream-port <MariaDB 端口> --listen-port <代理端口>`
 运行 [测试代理](../../tests/integration/mcp_mariadb_terminal_proxy.py)，
 并为同一命令增加 `SQARVO_NATIVE_MARIADB_ACK_PROXY_PORT=<代理端口>`。
+
+验证托管 HTTP 关停时，为代理增加 `--hold-stop-ddl` 并将其输出写入日志。
+设置 `SQARVO_MCP_STOP_DDL_DB_PORT`、`SQARVO_MCP_STOP_DDL_PROXY_PORT`、
+`SQARVO_MCP_STOP_DDL_PROXY_LOG`，执行
+`cargo test --locked --offline -p sqarvo-mcp --lib managed_http_drain_preserves_unknown_mariadb_ddl_after_slow_close -- --nocapture`。
+用例使用新夹具中的 `native_b.managed_stop_probe`，通过独立连接核对 DDL 实际结果。
 
 ### V2.2 限额
 

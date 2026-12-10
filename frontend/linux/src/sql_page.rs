@@ -51,6 +51,7 @@ enum PageState {
     Running,
     Streaming,
     Cancelling,
+    ExecuteUnconfirmed,
     CancelUnconfirmed,
     Closing,
     CloseUnconfirmed,
@@ -621,7 +622,10 @@ impl SqlPage {
     }
 
     pub fn session_opened(&self, ready: bool) {
-        if self.state.get() == PageState::Disconnected {
+        if matches!(
+            self.state.get(),
+            PageState::Disconnected | PageState::ExecuteUnconfirmed
+        ) {
             self.state.set(PageState::Idle);
             self.disconnect_reason.take();
             self.toolbar.show_recovery(None);
@@ -664,7 +668,7 @@ impl SqlPage {
             Some(failure)
         } else if !self.session_ready.get() {
             Some(l10n::t("tabs.query_gate_no_session").to_owned())
-        } else if self.has_active_query() {
+        } else if self.has_active_query() || self.state.get() == PageState::ExecuteUnconfirmed {
             self.result_close_reason().map(str::to_owned)
         } else {
             self.transaction_gate().map(str::to_owned)
@@ -808,7 +812,10 @@ impl SqlPage {
         let state = self.state.get();
         self.session_ready.get()
             && !self.write_busy()
-            && state != PageState::Disconnected
+            && !matches!(
+                state,
+                PageState::Disconnected | PageState::ExecuteUnconfirmed
+            )
             && (!state.blocks_session_change()
                 || (state == PageState::Streaming
                     && self.fetch_in_flight.get().is_none()
@@ -1056,6 +1063,19 @@ impl SqlPage {
         if applying {
             self.apply_feedback(l10n::t("tabs.query_apply_unconfirmed"));
         }
+    }
+
+    pub(crate) fn show_execute_unconfirmed(self: &Rc<Self>) {
+        self.result_session_live.set(false);
+        self.run_execution.set(ExecutionStatus::Unconfirmed);
+        self.touch_run_finish();
+        self.show_results();
+        self.results.set_detail("");
+        self.results
+            .set_state(RunState::ExecuteUnconfirmed, 0, false, None);
+        self.set_state(PageState::ExecuteUnconfirmed, None);
+        self.refresh_run_panels();
+        self.apply_default_tab(false);
     }
 
     /// QA 观测：已加载行数（与界面显示同一份计数）。
@@ -1660,9 +1680,9 @@ impl SqlPage {
         match self.state.get() {
             PageState::Running => ResultReadState::Waiting,
             PageState::Cancelling => ResultReadState::Cancelling,
-            PageState::CancelUnconfirmed | PageState::CloseUnconfirmed => {
-                ResultReadState::Unconfirmed
-            }
+            PageState::ExecuteUnconfirmed
+            | PageState::CancelUnconfirmed
+            | PageState::CloseUnconfirmed => ResultReadState::Unconfirmed,
             PageState::Closing => ResultReadState::Closing,
             PageState::Cancelled => ResultReadState::Cancelled,
             PageState::Disconnected => ResultReadState::Invalidated,
@@ -2391,6 +2411,7 @@ impl SqlPage {
         match state {
             RunState::Loading | RunState::Streaming => PageState::Streaming,
             RunState::Error | RunState::Limited => PageState::Error,
+            RunState::ExecuteUnconfirmed => PageState::ExecuteUnconfirmed,
             RunState::Cancelled => PageState::Cancelled,
             RunState::Disconnected => PageState::Disconnected,
             _ => PageState::Complete,
@@ -3150,6 +3171,7 @@ impl SqlPage {
         }
         match self.state.get() {
             PageState::Cancelling => Some(l10n::t("tabs.query_close_tip_cancelling")),
+            PageState::ExecuteUnconfirmed => Some(l10n::t("tabs.query_state_execute_unconfirmed")),
             PageState::CancelUnconfirmed => {
                 Some(l10n::t("tabs.query_close_tip_cancel_unconfirmed"))
             }

@@ -14,11 +14,12 @@
 //!
 //! 每条用例内部循环 [`ROUNDS`] 轮、每轮全新服务与连接，任何一轮出现交错都会失败；
 //! 所有等待都带超时——锁设计一旦退化成死锁，测试失败而不是挂住 CI。
+//! 定向断连重试和快照能力用例也复用该假驱动。
 
 #![cfg(unix)]
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
@@ -39,12 +40,14 @@ use sqarvo_drivers::DriverRegistry;
 use sqarvo_local_store::AuthToken;
 use sqarvo_query_engine::{QueryLimits, QueryRegistry};
 use sqarvo_rpc_server::auth::TOKEN_METADATA_KEY;
+use sqarvo_rpc_server::proto::common::v1::Empty;
 use sqarvo_rpc_server::proto::services::v1::{
     ApplyRowChangesRequest, BrowseTableRequest, BrowseTableResponse, ColumnChange, ConnectRequest,
     ConnectResponse, ConnectionParams, DdlSource, DisconnectRequest, ExecuteQueryRequest,
     ExecuteQueryResponse, GetColumnsRequest, GetColumnsResponse, GetDdlRequest, GetDdlResponse,
     GetPrimaryKeyRequest, GetPrimaryKeyResponse, ListNodesRequest, ListNodesResponse,
-    ObjectKind as ProtoObjectKind, ObjectRef as ProtoObjectRef, PrimaryKeyValue, RowKey, RowUpdate,
+    ObjectKind as ProtoObjectKind, ObjectRef as ProtoObjectRef, PrimaryKeyValue,
+    ReadTableSnapshotRequest, RowKey, RowUpdate,
     connection_service_client::ConnectionServiceClient,
     metadata_service_client::MetadataServiceClient, query_service_client::QueryServiceClient,
     table_data_service_client::TableDataServiceClient,
@@ -55,7 +58,7 @@ use tokio::net::UnixStream;
 use tokio::sync::{Semaphore, mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tonic::transport::{Channel, Endpoint};
-use tonic::{Request, Response, Status};
+use tonic::{Code, Request, Response, Status};
 use tower::service_fn;
 
 /// 单次 RPC / 事件等待的上限：锁设计退化为死锁时让测试失败，而不是挂住。
@@ -89,6 +92,9 @@ struct Shared {
     columns_gate: Option<Arc<Semaphore>>,
     ddl_gate: Option<Arc<Semaphore>>,
     apply_gate: Option<Arc<Semaphore>>,
+    close_gate: Option<Arc<Semaphore>>,
+    fail_close_once: AtomicBool,
+    closed_sessions: StdMutex<Vec<SessionId>>,
 }
 
 impl Shared {
@@ -106,6 +112,9 @@ impl Shared {
             columns_gate: gate("columns"),
             ddl_gate: gate("ddl"),
             apply_gate: gate("apply"),
+            close_gate: gate("close"),
+            fail_close_once: AtomicBool::new(false),
+            closed_sessions: StdMutex::new(Vec::new()),
         });
         (shared, receiver)
     }
@@ -118,6 +127,7 @@ impl Shared {
             "columns" => self.columns_gate.as_ref(),
             "ddl" => self.ddl_gate.as_ref(),
             "apply" => self.apply_gate.as_ref(),
+            "close" => self.close_gate.as_ref(),
             other => panic!("未知闸门 {other}"),
         }
     }
@@ -153,6 +163,15 @@ impl Shared {
 
     fn max_active(&self) -> usize {
         self.max_active.load(Ordering::SeqCst)
+    }
+}
+
+struct CloseAttempt<'a>(&'a Shared);
+
+impl Drop for CloseAttempt<'_> {
+    fn drop(&mut self) {
+        self.0.leave();
+        let _ = self.0.entered.send("close-ended");
     }
 }
 
@@ -257,6 +276,18 @@ impl DriverSession for LockSession {
     }
 
     async fn close(&self) -> sqarvo_common::Result<()> {
+        if let Some(gate) = &self.shared.close_gate {
+            self.shared.enter("close");
+            let _attempt = CloseAttempt(&self.shared);
+            gate.acquire()
+                .await
+                .expect("close gate stays open")
+                .forget();
+            if self.shared.fail_close_once.swap(false, Ordering::SeqCst) {
+                return Err(Error::internal("Synthetic driver close failure"));
+            }
+        }
+        self.shared.closed_sessions.lock().unwrap().push(self.id);
         Ok(())
     }
 
@@ -773,16 +804,191 @@ async fn assert_pending<T>(name: &str, handle: &mut JoinHandle<T>) {
 }
 
 async fn disconnect(channel: &Channel, token: &AuthToken, connection_id: &str) {
-    let mut client =
-        ConnectionServiceClient::with_interceptor(channel.clone(), auth(token.clone()));
     stage(
         "Disconnect",
-        client
-            .disconnect(DisconnectRequest {
-                connection_id: connection_id.to_owned(),
-            })
-            .await,
+        disconnect_rpc(channel, token, connection_id).await,
     );
+}
+
+async fn disconnect_rpc(
+    channel: &Channel,
+    token: &AuthToken,
+    connection_id: &str,
+) -> Result<Response<Empty>, Status> {
+    ConnectionServiceClient::with_interceptor(channel.clone(), auth(token.clone()))
+        .disconnect(DisconnectRequest {
+            connection_id: connection_id.to_owned(),
+        })
+        .await
+}
+
+fn spawn_disconnect(
+    channel: &Channel,
+    token: &AuthToken,
+    connection_id: &str,
+) -> JoinHandle<Result<Response<Empty>, Status>> {
+    let (channel, token, connection_id) =
+        (channel.clone(), token.clone(), connection_id.to_owned());
+    tokio::spawn(async move { disconnect_rpc(&channel, &token, &connection_id).await })
+}
+
+#[tokio::test]
+async fn disconnect_retry_after_first_rpc_is_cancelled() {
+    verify_disconnect_retry(true).await;
+}
+
+#[tokio::test]
+async fn disconnect_retry_after_driver_close_error() {
+    verify_disconnect_retry(false).await;
+}
+
+async fn verify_disconnect_retry(cancel_first: bool) {
+    let (mut server, shared) = TestServer::fake(&["close"]);
+    let channel = server.channel().await;
+    let token = server.token.clone();
+    let target = connect_fake(&channel, &token).await;
+    let other = connect_fake(&channel, &token).await;
+    let target_session = target.session_id.parse::<SessionId>().unwrap();
+    let other_session = other.session_id.parse::<SessionId>().unwrap();
+    shared
+        .fail_close_once
+        .store(!cancel_first, Ordering::SeqCst);
+
+    let mut first = spawn_disconnect(&channel, &token, &target.connection_id);
+    server.next_event("close").await;
+    assert_pending("First Disconnect awaiting driver close", &mut first).await;
+    if cancel_first {
+        first.abort();
+        assert!(
+            within("Cancel first Disconnect client", first)
+                .await
+                .unwrap_err()
+                .is_cancelled()
+        );
+    } else {
+        shared.release("close");
+        let status = within("First Disconnect driver error", first)
+            .await
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(status.code(), Code::Internal);
+    }
+    // This event comes from the server's driver future, including when HTTP/2 cancels it.
+    server.next_event("close-ended").await;
+    assert!(shared.closed_sessions.lock().unwrap().is_empty());
+    assert_eq!(server.sessions.cleanup_failure_count(), 1);
+    assert_eq!(
+        server
+            .sessions
+            .acquire(&target_session)
+            .await
+            .unwrap_err()
+            .code(),
+        ErrorCode::SESSION_NOT_FOUND
+    );
+    assert_eq!(
+        server
+            .sessions
+            .list()
+            .await
+            .iter()
+            .map(|s| s.session_id)
+            .collect::<Vec<_>>(),
+        [other_session]
+    );
+
+    let mut retry = spawn_disconnect(&channel, &token, &target.connection_id);
+    server.next_event("close").await;
+    assert_pending("Repeated Disconnect awaiting driver close", &mut retry).await;
+    assert!(shared.closed_sessions.lock().unwrap().is_empty());
+    shared.release("close");
+    stage(
+        "Repeated Disconnect confirms close",
+        within("Finish repeated Disconnect", retry).await.unwrap(),
+    );
+    server.next_event("close-ended").await;
+    assert_eq!(*shared.closed_sessions.lock().unwrap(), [target_session]);
+    let absent = within(
+        "Disconnect after confirmed close",
+        disconnect_rpc(&channel, &token, &target.connection_id),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(absent.code(), Code::NotFound);
+    assert_eq!(
+        absent.metadata().get("sqarvo-error-code").unwrap(),
+        "session.not_found"
+    );
+    assert_eq!(server.sessions.cleanup_failure_count(), 1);
+
+    // A separate session can still execute through the same service after the retry.
+    within(
+        "Execute on unrelated session",
+        spawn_execute(&channel, &token, other.session_id),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    shared.release("close");
+    within(
+        "Explicitly close unrelated session",
+        disconnect(&channel, &token, &other.connection_id),
+    )
+    .await;
+    assert_eq!(
+        *shared.closed_sessions.lock().unwrap(),
+        [target_session, other_session]
+    );
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn snapshot_unsupported_does_not_invoke_browse() {
+    let (server, shared) = TestServer::fake(&[]);
+    let channel = server.channel().await;
+    let token = server.token.clone();
+    let connection = connect_fake(&channel, &token).await;
+    let mut object = table_ref(&connection.session_id);
+    object.catalog = "native_catalog".to_owned();
+    let mut data = TableDataServiceClient::with_interceptor(channel.clone(), auth(token.clone()));
+
+    let response = within(
+        "Open snapshot stream",
+        data.read_table_snapshot(ReadTableSnapshotRequest {
+            object: Some(object),
+            page_size: 1,
+            ..ReadTableSnapshotRequest::default()
+        }),
+    )
+    .await;
+    let mut stream = stage("Open snapshot stream", response);
+    let status = within("Snapshot reports unsupported", stream.message())
+        .await
+        .unwrap_err();
+    assert_eq!(status.code(), Code::Unimplemented);
+    assert_eq!(
+        status.metadata().get("sqarvo-error-code").unwrap(),
+        "capability.unsupported"
+    );
+    assert!(
+        shared.events().is_empty(),
+        "snapshot attempted a legacy browse"
+    );
+
+    within(
+        "Ordinary browse remains available",
+        spawn_browse(&channel, &token, connection.session_id, String::new()),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(shared.events(), ["browse"]);
+    within(
+        "Disconnect",
+        disconnect(&channel, &token, &connection.connection_id),
+    )
+    .await;
+    server.stop().await;
 }
 
 // ---------------------------------------------------------------------------

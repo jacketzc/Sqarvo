@@ -868,7 +868,7 @@ fn list_children(
 /// 不一致说明请求自相矛盾，按 `config.invalid` 拒绝，而不是猜一个。
 fn catalog_target(parent: &ObjectRef) -> Result<Option<String>> {
     let from_catalog = parent.qualified_name.catalog.as_deref();
-    let from_name = parent.qualified_name.name.trim();
+    let from_name = parent.qualified_name.name.as_str();
     match (from_catalog, from_name) {
         (None, "") => Ok(None),
         (Some(catalog), "") => Ok(Some(catalog.to_owned())),
@@ -892,11 +892,11 @@ fn resolve_object(connection: &Connection, object: &ObjectRef) -> Result<(String
         Some(catalog) => canonical_database(connection, catalog)?,
         None => MAIN_DATABASE.to_owned(),
     };
-    let name = object.qualified_name.name.trim();
-    if name.is_empty() {
+    let name = object.qualified_name.name.as_str();
+    if name.is_empty() || name.contains('\0') {
         return Err(Error::invalid_argument(
             ErrorCode::CONFIG_INVALID,
-            "Object name cannot be empty",
+            "Object name cannot be empty or contain NUL",
         ));
     }
     Ok((database, name.to_owned()))
@@ -1695,7 +1695,7 @@ pub(crate) fn table_data_target(object: &ObjectRef) -> Result<(String, String)> 
     ) {
         return Err(kind_not_applicable(&object.kind, "Browse table data"));
     }
-    let database = match object.qualified_name.catalog.as_deref().map(str::trim) {
+    let database = match object.qualified_name.catalog.as_deref() {
         None | Some("") => MAIN_DATABASE.to_owned(),
         Some(catalog) if catalog.eq_ignore_ascii_case(MAIN_DATABASE) => MAIN_DATABASE.to_owned(),
         Some(catalog) if catalog.eq_ignore_ascii_case(TEMP_DATABASE) => TEMP_DATABASE.to_owned(),
@@ -1708,11 +1708,11 @@ pub(crate) fn table_data_target(object: &ObjectRef) -> Result<(String, String)> 
             ));
         }
     };
-    let name = object.qualified_name.name.trim();
-    if name.is_empty() {
+    let name = object.qualified_name.name.as_str();
+    if name.is_empty() || name.contains('\0') {
         return Err(Error::invalid_argument(
             ErrorCode::CONFIG_INVALID,
-            "Object name cannot be empty",
+            "Object name cannot be empty or contain NUL",
         ));
     }
     Ok((database, name.to_owned()))
@@ -1729,7 +1729,7 @@ pub(crate) fn scoped_object(object: &ObjectRef, database: &str) -> ObjectRef {
         qualified_name: QualifiedName::new(
             Some(database.to_owned()),
             None,
-            object.qualified_name.name.trim(),
+            object.qualified_name.name.as_str(),
         ),
         kind: object.kind.clone(),
     }

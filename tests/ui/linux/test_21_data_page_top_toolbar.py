@@ -279,6 +279,20 @@ def pick_export_target(inst, initial_name, target):
     A.click(save)
 
 
+def wait_export_confirmation(inst, title):
+    # Find the alert before visiting the potentially hundreds of grid rows.
+    def visible_alert():
+        layer = A.windows(inst.app)
+        while layer:
+            for node in layer:
+                if A.role(node) in ("dialog", "alert") and A.nm(node) == title and "showing" in A.states(node):
+                    return node
+            layer = [child for node in layer for child in A.children(node)]
+        return None
+
+    return A.wait_until(visible_alert, 35, f"导出确认框 {title}")
+
+
 def test_export_menu_table_and_empty_table_paths(ui_instance):
     """data_page.toolbar.export, data_page.export_menu, data_page.export_menu.csv,
     data_page.export_menu.insert, data_page.export_menu.dump.
@@ -569,7 +583,7 @@ def test_hidden_columns_still_export_all_fields(ui_instance):
         directory.mkdir()
         target = directory / "cancelled.csv"
         pick_export_target(inst, "sqarvo-export.csv", target)
-        confirm = A.wait_dialog(inst.app, "导出整张表为 CSV？")
+        confirm = wait_export_confirmation(inst, "导出整张表为 CSV？")
         with closing(sqlite3.connect(inst.db)) as db:
             db.execute("BEGIN EXCLUSIVE")
             try:

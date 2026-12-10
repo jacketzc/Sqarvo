@@ -984,6 +984,11 @@ pub fn activate(app: &adw::Application) {
                         workspace.tabs.on_session_closed(&tab_id, request, &result);
                     }
                 }
+                Event::BrowseSessionRetired { session_id, reason } => {
+                    if let Some(registry) = events_state.registry.borrow().clone() {
+                        registry.retire_snapshot_session(&session_id, &reason);
+                    }
+                }
                 Event::TabLost {
                     tab_id,
                     reason,

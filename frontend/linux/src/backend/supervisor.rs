@@ -9,8 +9,9 @@
 //!   用户升级。
 //! - 端点文件里的 pid 已死（崩溃残留）视为陈旧端点，启动新后端覆盖它。
 
+use std::io::{BufRead, BufReader, Read as _};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, ChildStdout, Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -30,8 +31,11 @@ const ENDPOINT_TIMEOUT: Duration = Duration::from_secs(10);
 /// 轮询端点描述文件的间隔。
 const ENDPOINT_POLL_INTERVAL: Duration = Duration::from_millis(100);
 
-/// 等待后端响应 SIGTERM 的上限，超时后 SIGKILL。
+/// 后端确认回收 MCP 后，用于完成剩余会话和端点清理。
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
+/// 伴生进程的 50 秒 MCP 看门狗，加上启动停止与回传确认的余量。
+const MCP_REAP_WAIT: Duration = Duration::from_secs(55);
+const MCP_REAPED: &[u8] = b"mcp reaped\n";
 
 /// 握手的阶段，用于在「正在连接」界面展示进度。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -80,6 +84,7 @@ impl Stage {
 pub struct BackendSupervisor {
     endpoint_path: PathBuf,
     child: Option<Child>,
+    mcp_reaped: Arc<AtomicBool>,
     cancel: Arc<AtomicBool>,
 }
 
@@ -90,6 +95,7 @@ impl BackendSupervisor {
         Self {
             endpoint_path,
             child: None,
+            mcp_reaped: Arc::new(AtomicBool::new(false)),
             cancel,
         }
     }
@@ -155,7 +161,8 @@ impl BackendSupervisor {
         let binary = locate_binary()?;
         let mut command = Command::new(&binary);
         command.args(backend_args(std::process::id()));
-        command.stdin(Stdio::null());
+        command.stdin(Stdio::null()).stdout(Stdio::piped());
+        command.env("SQARVO_BACKEND_LAUNCHER_PIPE", "1");
         if endpoint_override && let Some(root) = child_runtime_root {
             eprintln!(
                 "[sqarvo-desktop] 端点路径被覆盖，子进程使用 XDG_RUNTIME_DIR={}",
@@ -164,13 +171,23 @@ impl BackendSupervisor {
             command.env("XDG_RUNTIME_DIR", root);
         }
         // 保留后端日志（stderr）以便诊断；后端自身保证不输出 token。
-        let child = command
+        let mut child = command
             .spawn()
             .map_err(|error| BackendError::BackendSpawnFailed {
                 binary: binary.clone(),
                 detail: error.to_string(),
             })?;
         let child_pid = child.id();
+        self.mcp_reaped = Arc::new(AtomicBool::new(false));
+        if let Some(stdout) = child.stdout.take() {
+            let reaped = Arc::clone(&self.mcp_reaped);
+            if let Err(error) = std::thread::Builder::new()
+                .name("backend-control".into())
+                .spawn(move || read_mcp_reaped(stdout, &reaped))
+            {
+                eprintln!("[sqarvo-desktop] 无法读取后端回收确认：{error}");
+            }
+        }
         eprintln!(
             "[sqarvo-desktop] 已启动后端进程 pid={child_pid}：{}",
             binary.display()
@@ -238,7 +255,7 @@ impl BackendSupervisor {
         }
     }
 
-    /// 关闭自己启动的后端：SIGTERM → 等待 → 超时 SIGKILL。
+    /// 关闭自己启动的后端。收到 MCP 已回收的确认后才允许强制结束后端。
     ///
     /// 后端收到 SIGTERM 后自行删除端点文件。强制回收能证明会话结束，
     /// 但端点文件可能残留。无法确认退出时保留子进程句柄供恢复流程重试。
@@ -247,10 +264,7 @@ impl BackendSupervisor {
             return Ok(());
         };
         let pid = child.id();
-        eprintln!(
-            "[sqarvo-desktop] 向后端 {pid} 发送 SIGTERM（最多等待 {} 秒）",
-            SHUTDOWN_GRACE.as_secs()
-        );
+        eprintln!("[sqarvo-desktop] 向后端 {pid} 发送 SIGTERM，等待托管 MCP 回收");
 
         // SAFETY: 只向本进程创建且尚未回收的子进程发送 SIGTERM；子进程未回收前
         // pid 不会被系统复用，因此不会误伤其他进程。
@@ -264,7 +278,8 @@ impl BackendSupervisor {
             }
         }
 
-        let deadline = Instant::now() + SHUTDOWN_GRACE;
+        let deadline = Instant::now() + MCP_REAP_WAIT;
+        let mut cleanup_deadline = None;
         loop {
             match child.try_wait() {
                 Ok(Some(status)) => {
@@ -279,8 +294,15 @@ impl BackendSupervisor {
                     });
                 }
             }
-            if Instant::now() >= deadline {
-                break;
+            let now = Instant::now();
+            if self.mcp_reaped.load(Ordering::Acquire) {
+                if now >= *cleanup_deadline.get_or_insert(now + SHUTDOWN_GRACE) {
+                    break;
+                }
+            } else if now >= deadline {
+                return Err(BackendError::CleanupFailed {
+                    detail: format!("未收到后端 {pid} 的 MCP 回收确认，后端继续执行清理"),
+                });
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
@@ -318,14 +340,36 @@ impl BackendSupervisor {
 
 impl Drop for BackendSupervisor {
     fn drop(&mut self) {
-        // 兜底：worker 线程异常结束时不留下孤儿后端。
+        // 保留后端自身的看门狗。即使 worker 异常退出，后端也要负责回收 MCP。
         if let Some(mut child) = self.child.take() {
-            eprintln!(
-                "[sqarvo-desktop] 兜底终止后端进程 {}（SIGKILL）",
-                child.id()
-            );
-            let _ = child.kill();
-            let _ = child.wait();
+            if self.mcp_reaped.load(Ordering::Acquire) {
+                let _ = child.kill();
+                let _ = child.wait();
+            } else {
+                // SAFETY: Child still owns this PID and has not reaped it.
+                let _ = unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGTERM) };
+            }
+        }
+    }
+}
+
+fn read_mcp_reaped(stdout: ChildStdout, reaped: &AtomicBool) {
+    let mut stdout = BufReader::new(stdout);
+    let mut line = Vec::with_capacity(MCP_REAPED.len());
+    loop {
+        line.clear();
+        match (&mut stdout)
+            .take(MCP_REAPED.len() as u64)
+            .read_until(b'\n', &mut line)
+        {
+            Ok(0) | Err(_) => return,
+            Ok(_) if line == MCP_REAPED => reaped.store(true, Ordering::Release),
+            Ok(_) if !line.ends_with(b"\n") => {
+                if stdout.skip_until(b'\n').is_err() {
+                    return;
+                }
+            }
+            Ok(_) => {}
         }
     }
 }
