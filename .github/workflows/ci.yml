@@ -325,5 +325,14 @@ jobs:
       - name: 校验 Windows 工作区及测试编译
         run: cargo check --locked --workspace --all-targets
 
-      - name: 运行 Windows 端点、凭据及父进程测试
+      - name: 构建 Windows 后端与 MCP
+        run: cargo build --locked -p sqarvo-backend-service -p sqarvo-mcp
+
+      - name: 运行 Windows 端点 DACL 与父进程测试
         run: cargo test --locked -p sqarvo-local-store -p sqarvo-parent-watch --lib
+
+      - name: 运行 Windows 凭据用途隔离测试
+        run: cargo test --locked -p sqarvo-local-store --test credential_store windows_credential_manager_preserves_public_profiles_and_isolates_ddl -- --ignored --exact
+
+      - name: 运行 Windows MCP 账本兼容性测试
+        run: cargo test --locked -p sqarvo-mcp --lib ddl::ledger::tests

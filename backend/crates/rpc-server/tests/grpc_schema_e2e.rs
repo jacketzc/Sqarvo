@@ -2,6 +2,8 @@
 
 #![cfg(unix)]
 
+use std::fs::Permissions;
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -247,7 +249,7 @@ fn view_step(
 async fn sqlite_view_data_preview_is_bounded_and_cannot_write() {
     use p::ViewPreviewState;
 
-    let dir = tempfile::tempdir().unwrap();
+    let dir = private_fixture();
     let path = dir.path().join("preview.sqlite");
     let native = rusqlite::Connection::open(&path).unwrap();
     native
@@ -418,7 +420,7 @@ async fn mariadb_view_data_preview_keeps_invoker_rights_and_rejects_functions() 
         .unwrap()
         .parse()
         .unwrap();
-    let dir = tempfile::tempdir().unwrap();
+    let dir = private_fixture();
     let (client, stop, worker) = sqlite_service(dir.path()).await;
     let database = "s30r1_view_ui";
     let mut credentials = p::credential_service_client::CredentialServiceClient::with_interceptor(
@@ -574,7 +576,7 @@ async fn mariadb_view_data_preview_keeps_invoker_rights_and_rejects_functions() 
 async fn sqlite_views_create_alter_read_drop_and_rollback() {
     use p::schema_draft_step::Action::{AlterView, CreateView, DropView};
 
-    let dir = tempfile::tempdir().unwrap();
+    let dir = private_fixture();
     let path = dir.path().join("views.sqlite");
     let native = rusqlite::Connection::open(&path).unwrap();
     native
@@ -777,7 +779,7 @@ async fn sqlite_views_create_alter_read_drop_and_rollback() {
 async fn sqlite_strict_create_keeps_competing_native_objects() {
     use p::schema_draft_step::Action::CreateView;
 
-    let directory = tempfile::tempdir().unwrap();
+    let directory = private_fixture();
     let path = directory.path().join("names.sqlite");
     let native = rusqlite::Connection::open(&path).unwrap();
     let (client, stop, worker) = sqlite_service(directory.path()).await;
@@ -842,7 +844,7 @@ async fn sqlite_strict_create_keeps_competing_native_objects() {
 async fn sqlite_competing_confirmed_creates_observe_the_engine_name_conflict() {
     use p::schema_draft_step::Action::CreateView;
 
-    let directory = tempfile::tempdir().unwrap();
+    let directory = private_fixture();
     let path = directory.path().join("parallel.sqlite");
     let native = rusqlite::Connection::open(&path).unwrap();
     let (client, stop, worker) = sqlite_service(directory.path()).await;
@@ -961,6 +963,15 @@ fn assert_name_conflict(operation: &p::SchemaOperation) {
     );
 }
 
+fn private_fixture() -> tempfile::TempDir {
+    // AppPaths creates the nested runtime directory inside this fixture.
+    // Its ancestor must be private even with a group-writable shell umask.
+    tempfile::Builder::new()
+        .permissions(Permissions::from_mode(0o700))
+        .tempdir()
+        .unwrap()
+}
+
 async fn sqlite_service(
     root: &Path,
 ) -> (
@@ -997,7 +1008,7 @@ async fn sqlite_service(
 // Keep the ordered database, authorization and RPC observations in one fixture.
 #[allow(clippy::too_many_lines)]
 async fn sqlite_schema_auth_preview_apply_and_atomicity() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = private_fixture();
     let path = dir.path().join("fixture.sqlite");
     let native = rusqlite::Connection::open(&path).unwrap();
     native
@@ -1235,7 +1246,7 @@ async fn sqlite_schema_auth_preview_apply_and_atomicity() {
 
 #[tokio::test]
 async fn sqlite_create_batch_readback_rejects_replacement_with_restored_cookie() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = private_fixture();
     let path = dir.path().join("lifetime.sqlite");
     let native = rusqlite::Connection::open(&path).unwrap();
     let (client, stop, worker) = sqlite_service(dir.path()).await;
@@ -1354,7 +1365,7 @@ async fn wait_for_submitted_schema_step(journal: &rusqlite::Connection, operatio
 
 #[tokio::test]
 async fn sqlite_late_creation_proof_is_scoped_to_its_operation_and_native_session() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = private_fixture();
     let path = dir.path().join("late-creation.sqlite");
     let native = rusqlite::Connection::open(&path).unwrap();
     let (client, stop, worker) = sqlite_service(dir.path()).await;
@@ -1443,7 +1454,7 @@ async fn sqlite_late_creation_proof_is_scoped_to_its_operation_and_native_sessio
 
 #[tokio::test]
 async fn sqlite_batch_drop_has_exact_targets_and_rejects_stale_members() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = private_fixture();
     let path = dir.path().join("batch.sqlite");
     let native = rusqlite::Connection::open(&path).unwrap();
     native
@@ -1674,7 +1685,7 @@ async fn sqlite_live_owner_and_crash_receipt_do_not_gate_new_work() {
     use p::schema_draft_step::Action::CreateView;
 
     let binary = std::env::var("SQARVO_SCHEMA_TEST_BACKEND").unwrap();
-    let directory = tempfile::tempdir().unwrap();
+    let directory = private_fixture();
     let root = directory.path();
     let path = root.join("schema.sqlite");
     let native = rusqlite::Connection::open(&path).unwrap();
@@ -1886,7 +1897,7 @@ async fn mariadb_views_continue_after_a_lost_native_receipt() {
         .unwrap()
         .parse()
         .unwrap();
-    let dir = tempfile::tempdir().unwrap();
+    let dir = private_fixture();
     let (client, stop, worker) = sqlite_service(dir.path()).await;
     let database = "s30_schema_rpc";
     let drop =
@@ -2094,7 +2105,7 @@ async fn mariadb_real_partial_loss_and_process_restart_allow_fresh_plans() {
     };
     let direct = direct.parse().unwrap();
     let proxy = proxy.parse().unwrap();
-    let dir = tempfile::tempdir().unwrap();
+    let dir = private_fixture();
     let (mut child, client) = companion(&binary, dir.path()).await;
     let mcp = SystemServiceClient::with_interceptor(client.channel.clone(), client.auth.clone())
         .get_mcp_server_status(Empty {})

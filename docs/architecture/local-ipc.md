@@ -14,7 +14,9 @@
 ### Linux / macOS：Unix 域套接字
 
 - 路径：`$XDG_RUNTIME_DIR/sqarvo/backend.sock`（无 `XDG_RUNTIME_DIR` 时退化为数据目录 `run/`）；
-- 父目录权限 `0700`，socket 文件权限 `0600`；
+- 应用运行目录权限 `0700`，socket 文件权限 `0600`。创建应用目录用显式私有模式，
+  不依赖 shell 的默认 umask。外层目录未经受保护的祖先隔离且可被组或其他用户写入时
+  拒绝使用，允许有 sticky bit 的可信公共父目录，例如系统 `/tmp`。
 - 发布的 socket 路径使用 UTF-8，以便写入 JSON。启动前校验约 104 字节的路径长度限制。
 - socket 和端点描述文件各有独立的进程锁。确认同用户 socket 已无监听时才回收。路径被
   活跃监听器、普通文件或符号链接占用时拒绝接管。
@@ -46,14 +48,16 @@ Named Pipe + ACL 仍是目标方案（可省掉 token 文件与端口），但�
 
 ## 会话 token
 
-- 每个后端进程启动时生成 64 位十六进制 token（两个 UUIDv4 拼接）。
-- token 写入用户私有的运行时端点描述文件，Unix 文件权限为 `0600`。
-- 所有 RPC 必须携带 metadata `x-sqarvo-token`；
-- 服务端以固定长度、无提前返回的方式比较（降低时序侧信道），不使用普通 `==`；
-- token 不写入日志；`Debug` 实现固定输出 `<redacted>`。
+- 每个后端进程启动时生成 64 位十六进制 token（两个 UUIDv4 拼接）。停止监听后该 token
+  失效，替代实例使用新 token，拒绝旧实例的 token。
+- [ADR 0055](../decisions/0055-ipc-runtime-token-policy.md) 记录根 §9 的运行时文件例外。
+  仅本地伴生 gRPC 的进程级 token 可写入私有端点描述及其同目录暂存文件。
+- 所有 RPC 必须携带 metadata `x-sqarvo-token`。服务端以固定长度、无提前返回的方式比较。
+- token 不写入日志、错误或诊断输出。token 类型和端点描述的 `Debug` 隐去其原文。
+- 数据库凭据、内部持久密钥及持久访问令牌继续使用系统凭据库。MCP HTTP 认证材料遵循
+  [MCP 架构](mcp.md)的凭据库规则。
 
-这不是用户登录认证，而是本地进程访问控制。它保证：即使 socket 权限被放宽、
-或 Windows 上使用回环 TCP，其他本机进程也无法调用后端。
+此机制验证调用方持有当前实例的令牌。本地监听、私有文件与连接对端检查共同保护令牌交接。
 
 ## 端点描述文件
 
@@ -131,5 +135,4 @@ MCP Agent 的 stdio 接口提供工具与资源，策略管理由本地 GUI 或 
 - Windows 实机复核：显式 DACL 读回、凭据管理器往返（清单见
   `backend/crates/local-store/src/credentials/mod.rs` 模块文档）；
 - macOS 是否改用 Unix socket 以外的机制（评估 XPC）；
-- 前端崩溃后后端会话的租约回收；
-- 系统凭据库与继承文件描述符的端点 token 交付方案，见 ADR 0052。
+- 前端崩溃后后端会话的租约回收。

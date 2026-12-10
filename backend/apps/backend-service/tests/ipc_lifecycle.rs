@@ -29,6 +29,7 @@ impl Runtime {
     fn new() -> Self {
         let dir = tempfile::Builder::new()
             .prefix("sqipc-")
+            .permissions(fs::Permissions::from_mode(0o700))
             .tempdir_in("/tmp")
             .unwrap();
         Self(dir)
@@ -38,11 +39,9 @@ impl Runtime {
         self.0.path().join(name)
     }
 
-    fn start(&self, endpoint: &str, socket: Option<&str>) -> Child {
+    fn command(&self) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_sqarvo-backend"));
         command
-            .arg("--endpoint-file")
-            .arg(self.path(endpoint))
             .env("XDG_CONFIG_HOME", self.path("config"))
             .env("XDG_DATA_HOME", self.path("data"))
             .env("XDG_RUNTIME_DIR", self.path("runtime"))
@@ -50,11 +49,16 @@ impl Runtime {
                 "DBUS_SESSION_BUS_ADDRESS",
                 format!("unix:path={}", self.path("absent-bus").display()),
             )
+            .env_remove("SQARVO_ENDPOINT_FILE")
             .env_remove("SQARVO_BACKEND_LAUNCHER_PIPE")
-            .arg("--log-filter")
-            .arg("warn")
             .stdout(Stdio::null())
             .kill_on_drop(true);
+        command
+    }
+
+    fn start(&self, endpoint: &str, socket: Option<&str>) -> Child {
+        let mut command = self.command();
+        command.arg("--endpoint-file").arg(self.path(endpoint));
         if let Some(socket) = socket {
             command.arg("--socket").arg(self.path(socket));
         } else {
@@ -95,7 +99,7 @@ async fn term(child: &mut Child) {
     assert!(wait(child).await.success());
 }
 
-async fn assert_auth(socket: &Path, token: &str) {
+async fn assert_auth(socket: &Path, token: &str, stale: Option<&str>) {
     let socket = socket.to_owned();
     let channel = Endpoint::from_static("http://[::]:1")
         .connect_timeout(DEADLINE)
@@ -113,6 +117,14 @@ async fn assert_auth(socket: &Path, token: &str) {
     let mut client = SystemServiceClient::new(channel);
     let rejected = client.get_version(Empty {}).await.unwrap_err();
     assert_eq!(rejected.code(), Code::Unauthenticated);
+    if let Some(stale) = stale {
+        let mut request = Request::new(Empty {});
+        request
+            .metadata_mut()
+            .insert("x-sqarvo-token", stale.parse().unwrap());
+        let rejected = client.get_version(request).await.unwrap_err();
+        assert_eq!(rejected.code(), Code::Unauthenticated);
+    }
     let mut request = Request::new(Empty {});
     request
         .metadata_mut()
@@ -122,6 +134,61 @@ async fn assert_auth(socket: &Path, token: &str) {
 
 fn mode(path: &Path) -> u32 {
     fs::symlink_metadata(path).unwrap().permissions().mode() & 0o7777
+}
+
+#[tokio::test]
+async fn default_runtime_is_private_and_diagnostics_omit_token() {
+    let runtime = Runtime::new();
+    let directory = runtime.path("runtime/sqarvo");
+    let endpoint = directory.join("backend-endpoint.json");
+    let socket = directory.join("backend.sock");
+    let diagnostics = runtime.path("backend.log");
+    assert!(!directory.exists());
+
+    let mut child = runtime
+        .command()
+        .args(["--log-filter", "info"])
+        .stderr(Stdio::from(fs::File::create(&diagnostics).unwrap()))
+        .spawn()
+        .unwrap();
+    let info = descriptor(&endpoint).await;
+    assert_eq!(Some(info.pid), child.id());
+    assert_eq!(mode(&directory), 0o700);
+    assert_eq!(mode(&endpoint), 0o600);
+    assert_eq!(mode(&socket), 0o600);
+    assert_auth(&socket, &info.token, None).await;
+    term(&mut child).await;
+
+    let log = fs::read_to_string(diagnostics).unwrap();
+    assert!(log.contains("Backend started"));
+    assert!(!log.contains(&info.token));
+    assert!(!log.contains(endpoint.to_str().unwrap()));
+    assert!(!endpoint.exists());
+    assert!(!socket.exists());
+    assert!(
+        !directory
+            .join("backend-endpoint.json.sqarvo-pending")
+            .exists()
+    );
+}
+
+#[tokio::test]
+async fn default_runtime_rejects_an_exposed_group_writable_ancestor() {
+    let runtime = Runtime::new();
+    fs::set_permissions(runtime.0.path(), fs::Permissions::from_mode(0o770)).unwrap();
+    let child = runtime.command().stderr(Stdio::piped()).spawn().unwrap();
+    let output = tokio::time::timeout(DEADLINE, child.wait_with_output())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("config.invalid"));
+    assert!(
+        !runtime
+            .path("runtime/sqarvo/backend-endpoint.json")
+            .exists()
+    );
+    assert!(!runtime.path("runtime/sqarvo/backend.sock").exists());
 }
 
 #[tokio::test]
@@ -154,7 +221,7 @@ async fn concurrent_publication_and_socket_binding_preserve_the_winner() {
             .unwrap()
             .verify(&published.token)
     );
-    assert_auth(&runtime.path(socket), &published.token).await;
+    assert_auth(&runtime.path(socket), &published.token, None).await;
     assert_eq!(mode(runtime.0.path()), 0o700);
     assert_eq!(mode(&runtime.path("endpoint.json")), 0o600);
     assert_eq!(mode(&runtime.path(socket)), 0o600);
@@ -208,10 +275,14 @@ async fn crash_recovery_uses_listener_state_and_keeps_lock_inodes() {
     .await
     .expect("crash recovery timed out");
     assert_ne!(fresh.pid, old.pid);
-    assert!(!AuthToken::from_hex(old.token).unwrap().verify(&fresh.token));
+    assert!(
+        !AuthToken::from_hex(old.token.clone())
+            .unwrap()
+            .verify(&fresh.token)
+    );
     assert_eq!(fs::metadata(&sidecar).unwrap().ino(), lock_inode);
     assert!(!pending.exists());
-    assert_auth(&socket, &fresh.token).await;
+    assert_auth(&socket, &fresh.token, Some(&old.token)).await;
     term(&mut replacement).await;
     assert!(!path.exists());
     assert!(!socket.exists());
