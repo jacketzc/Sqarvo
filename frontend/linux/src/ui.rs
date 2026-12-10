@@ -22,6 +22,7 @@
 //! 先让 worker 清理子进程，收到 [`Event::ShutdownComplete`] 才真正销毁窗口。
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -29,10 +30,11 @@ use adw::prelude::*;
 use gtk::gio;
 use gtk::glib;
 use gtk::glib::variant::ToVariant;
+use uuid::Uuid;
 
 use crate::proto::services::v1::ObjectKind;
 
-use crate::backend::connection::{ConnectOutcome, ConnectionDraft, ConnectionFailure};
+use crate::backend::connection::{ConnectOutcome, ConnectionDraft, ConnectionFailure, TestReport};
 use crate::backend::endpoint;
 use crate::backend::metadata::NodeView;
 use crate::backend::table::TableEntry;
@@ -63,6 +65,7 @@ struct UiState {
     worker: RefCell<Option<Rc<WorkerHandle>>>,
     /// 当前打开的连接对话框（未打开为 `None`）。
     dialog: RefCell<Option<Rc<ConnectionDialog>>>,
+    connection_tests: Rc<ConnectionTestReplies>,
     /// Inspector 当前钉住的身份键，用于合并同一次操作的重复事件。
     inspector_pin: Rc<RefCell<Option<InspectorPin>>>,
     /// `SystemService.ListDrivers` 的结果（连接对话框下拉的数据源）。
@@ -295,6 +298,7 @@ pub fn activate(app: &adw::Application) {
         title: window_title.clone(),
         worker: RefCell::new(None),
         dialog: RefCell::new(None),
+        connection_tests: Rc::default(),
         inspector_pin: Rc::new(RefCell::new(None)),
         drivers: RefCell::new(Vec::new()),
         backend_ready: Cell::new(false),
@@ -755,10 +759,7 @@ pub fn activate(app: &adw::Application) {
                     }
                 }
                 Event::Tested { request, result } => {
-                    let dialog = events_state.dialog.borrow().as_ref().cloned();
-                    if let Some(dialog) = dialog {
-                        dialog.finish_test(request, result);
-                    }
+                    events_state.connection_tests.dispatch(request, result);
                 }
                 Event::ProfilesLoaded { startup, result } => {
                     if events_closing.get() {
@@ -1013,6 +1014,7 @@ pub fn activate(app: &adw::Application) {
                 }
             }
         }
+        events_state.connection_tests.fail_remaining();
     });
 
     // 应用退出（例如会话结束）时同样确保子进程被清理。
@@ -1649,6 +1651,42 @@ fn open_connection_dialog(state: &Rc<UiState>) {
     open_connection_dialog_for(state, None);
 }
 
+/// 在回包到达前保留发起者，即使缺凭据提示已经替换当前对话框。
+#[derive(Default)]
+struct ConnectionTestReplies(RefCell<HashMap<Uuid, Rc<ConnectionDialog>>>);
+
+impl ConnectionTestReplies {
+    fn watch_close(self: &Rc<Self>, dialog: &Rc<ConnectionDialog>) {
+        let replies = Rc::downgrade(self);
+        let target = Rc::downgrade(dialog);
+        dialog.connect_closed(move || {
+            if let Some(replies) = replies.upgrade() {
+                replies
+                    .0
+                    .borrow_mut()
+                    .retain(|_, dialog| !target.ptr_eq(&Rc::downgrade(dialog)));
+            }
+        });
+    }
+
+    fn track(&self, request: Uuid, dialog: &Rc<ConnectionDialog>) {
+        self.0.borrow_mut().insert(request, Rc::clone(dialog));
+    }
+
+    fn dispatch(&self, request: Uuid, result: Result<TestReport, ConnectionFailure>) {
+        let target = self.0.borrow_mut().remove(&request);
+        if let Some(target) = target {
+            target.finish_test(request, result);
+        }
+    }
+
+    fn fail_remaining(&self) {
+        for (request, target) in self.0.take() {
+            target.finish_test(request, Err(ConnectionFailure::backend_unavailable()));
+        }
+    }
+}
+
 /// 打开连接对话框；`saved_key` 有值时用该条已保存连接预填字段。
 ///
 /// 预填只改输入控件，**不会**自动连接：用户仍需显式点「测试连接」或「保存并连接」。
@@ -1694,18 +1732,22 @@ fn open_connection_dialog_for(state: &Rc<UiState>, saved_key: Option<&str>) {
         }
     }
 
+    state.connection_tests.watch_close(&dialog);
     {
         let state = Rc::clone(state);
         let target = Rc::clone(&dialog);
         dialog.set_test_handler(Rc::new(move |draft: ConnectionDraft| {
             if let Some(request) = target.pending_test() {
+                state.connection_tests.track(request, &target);
                 let queued = state
                     .worker
                     .borrow()
                     .as_ref()
                     .is_some_and(|worker| worker.test_connection(request, draft));
                 if !queued {
-                    target.finish_test(request, Err(ConnectionFailure::backend_unavailable()));
+                    state
+                        .connection_tests
+                        .dispatch(request, Err(ConnectionFailure::backend_unavailable()));
                 }
             }
         }));
@@ -1719,9 +1761,16 @@ fn open_connection_dialog_for(state: &Rc<UiState>, saved_key: Option<&str>) {
     }
     {
         let state = Rc::clone(state);
+        let target = Rc::downgrade(&dialog);
         dialog.connect_closed(move || {
-            state.dialog.borrow_mut().take();
-            state.credential_binding.borrow_mut().take();
+            let mut current = state.dialog.borrow_mut();
+            if current
+                .as_ref()
+                .is_some_and(|dialog| Rc::downgrade(dialog).ptr_eq(&target))
+            {
+                current.take();
+                state.credential_binding.borrow_mut().take();
+            }
         });
     }
 
@@ -6952,6 +7001,84 @@ fn show_about(state: &Rc<UiState>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 注册表组件 dialogs.connection.actions.test、dialogs.connection.status。
+    #[test]
+    #[ignore = "requires the isolated GTK runner"]
+    fn test_reply_reaches_its_open_dialog_after_the_slot_is_replaced() {
+        gtk::test_synced(|| {
+            adw::init().unwrap();
+            let build_dialog = || {
+                let dialog = ConnectionDialog::build(&[crate::backend::client::DriverSummary {
+                    driver_id: "sqlite".to_owned(),
+                    display_name: "SQLite".to_owned(),
+                    version: String::new(),
+                    capabilities: Vec::new(),
+                }]);
+                dialog
+                    .apply_saved(&crate::config::SavedConnection {
+                        driver: "sqlite".to_owned(),
+                        file_path: ":memory:".to_owned(),
+                        ..Default::default()
+                    })
+                    .unwrap();
+                dialog
+            };
+            let replies = Rc::new(ConnectionTestReplies::default());
+            let first_window = adw::Window::new();
+            first_window.present();
+            let first = build_dialog();
+            replies.watch_close(&first);
+            first.set_test_handler(Rc::new(|_| {}));
+            first.present(&first_window);
+            first.submit_test();
+            let request = first.pending_test().unwrap();
+            replies.track(request, &first);
+            let first_weak = Rc::downgrade(&first);
+            let slot = RefCell::new(Some(first));
+
+            let second_window = adw::Window::new();
+            second_window.present();
+            let second = build_dialog();
+            second.set_save_handler(Rc::new(|_| {}));
+            second.present(&second_window);
+            slot.replace(Some(Rc::clone(&second)));
+            second.submit_save();
+            let second_save = second.widget().default_widget().unwrap();
+            let saving = l10n::t("startup.desc_saving");
+            assert!(!second_save.is_sensitive());
+            assert_eq!(second.observed_status(), saving);
+
+            // 此前当前槽位已放弃原实例，只有在途表能让它继续存活。
+            let first = first_weak.upgrade().unwrap();
+            assert!(first.is_open());
+            let first_save = first.widget().default_widget().unwrap();
+            assert!(!first_save.is_sensitive());
+            replies.dispatch(request, Err(ConnectionFailure::backend_unavailable()));
+            assert!(first_save.is_sensitive());
+            assert!(first.observed_status().contains("backend.unavailable"));
+            assert!(replies.0.borrow().is_empty());
+            assert!(!second_save.is_sensitive());
+            assert_eq!(second.observed_status(), saving);
+
+            first.submit_test();
+            let closed_request = first.pending_test().unwrap();
+            replies.track(closed_request, &first);
+            first.close();
+            assert!(replies.0.borrow().is_empty());
+            drop(first);
+            assert!(first_weak.upgrade().is_none());
+            replies.dispatch(
+                closed_request,
+                Err(ConnectionFailure::backend_unavailable()),
+            );
+            assert!(!second_save.is_sensitive());
+            assert_eq!(second.observed_status(), saving);
+            second.close();
+            first_window.close();
+            second_window.close();
+        });
+    }
 
     #[test]
     fn toolbar_scope_uses_exact_profile_catalog_and_schema() {

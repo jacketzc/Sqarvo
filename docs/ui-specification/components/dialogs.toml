@@ -563,7 +563,7 @@ source = "src/dialog.rs:445、src/dialog.rs:159"
 [component.sync.linux]
 state = "done"
 spec_hash = "6a59d4c2389f"
-evidence = "scripts/run-ui-tests-isolated.sh --gtk-tests <测试二进制> --ignored --test-threads=1 --exact dialog::tests::late_test_reply_preserves_the_current_dialog_operation：1 PASS。旧回包不解锁当前保存或测试，也不覆盖状态行；匹配的测试失败回包恢复输入并显示错误码。"
+evidence = "scripts/run-ui-tests-isolated.sh --gtk-tests <测试二进制> --ignored --test-threads=1 test_reply：2 PASS。当前槽位被替换后，匹配的失败回包仍恢复原对话框输入并显示错误码；原对话框关闭后的迟到回包不影响当前保存或测试的控件和状态行。"
 
 [[component]]
 id = "dialogs.connection.actions.save"

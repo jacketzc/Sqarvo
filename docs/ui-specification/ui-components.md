@@ -1108,7 +1108,7 @@ kind `control` · status `active` · parent `dialogs.connection.actions`
 
 - 样式：槽位 `dialogs`；尺寸 `fs_button_min_height`、`min_target`
 - 无障碍：可访问名「测试连接」
-- 同步：Linux done（scripts/run-ui-tests-isolated.sh --gtk-tests <测试二进制> --ignored --test-threads=1 --exact dialog::tests::late_test_reply_preserves_the_current_dialog_operation：1 PASS。旧回包不解锁当前保存或测试，也不覆盖状态行；匹配的测试失败回包恢复输入并显示错误码。）
+- 同步：Linux done（scripts/run-ui-tests-isolated.sh --gtk-tests <测试二进制> --ignored --test-threads=1 test_reply：2 PASS。当前槽位被替换后，匹配的失败回包仍恢复原对话框输入并显示错误码；原对话框关闭后的迟到回包不影响当前保存或测试的控件和状态行。）
 - 实现备注：不落盘：测试成功只把凭据引用留在对话框里，配置与凭据都不写（写盘只发生在「保存并连接」）。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
