@@ -538,6 +538,21 @@ fn unknown_tool_and_resource_keep_pinned_protocol_semantics() {
     assert_eq!(message["error"]["code"], -32602, "未知工具名：{message}");
     assert_eq!(message["error"]["message"], "tool not found");
 
+    let message = server.request(
+        20,
+        "tools/call",
+        serde_json::json!({
+            "name": "execute_readonly_query",
+            "arguments": { "connection_alias": "dev", "sql": 821_739_661 }
+        }),
+    );
+    assert_eq!(message["result"]["isError"], true);
+    assert_eq!(
+        message["result"]["content"][0]["text"],
+        "Invalid tool arguments"
+    );
+    assert!(!message.to_string().contains("821739661"));
+
     // alias 不存在：形状合法、资源不存在 → -32002（resources.rs 归一口径，
     // 与「存在但未授权」同形，不泄漏「配置里有这个 alias」）。
     let message = server.request(

@@ -981,11 +981,14 @@ def test_query_catalog_tracks_rebind_and_disconnect(ui_instance, disconnect):
     with step("rebind_and_roll_back"):
         frame = inst.frame()
         ops.wait_connected(frame, "uitest.db", timeout=40)
-        A.wait_until(lambda: "重绑成功：Peer" in inst.log_text(), 15, "SQL 标签重绑 Peer")
-        A.wait_until(lambda: "重绑失败（保留 Peer）" in inst.log_text(), 15,
-                     "不可用目标失败，标签恢复 Peer")
-        A.wait_until(lambda: "断言 OK：信息面板 title=main（期望 main）" in inst.log_text(),
-                     15, "重绑失败后保留 Peer 的 main")
+        A.wait_until(lambda: "[tabs] 标签 tab-q1 重绑成功（会话" in inst.log_text(),
+                     15, "SQL 标签建立了新会话")
+        A.wait_until(lambda: "[tabs] 标签 tab-q1 重绑失败" in inst.log_text(),
+                     15, "不可用目标失败")
+        page = ops.active_query_page(frame, "查询 1")
+        A.find_one(page, role_in=("combo box",), name="Peer", timeout=15)
+        A.wait_enabled(A.find_one(page, role_in=("button",), name="执行全文"), 15,
+                       "重绑失败后恢复原会话")
         panel = _inspector(frame)
         identity = A.find_one(panel, role_in=("grouping",), name="对象身份", timeout=15)
         A.find_one(identity, role_in=("label",), name="main", timeout=15)
@@ -1012,8 +1015,7 @@ def test_query_catalog_tracks_rebind_and_disconnect(ui_instance, disconnect):
         A.window_action(menu, "ctx.disconnect")
         dialog = A.wait_dialog(inst.app, "断开连接？")
         A.click(A.find_one(dialog, role_in=("button",), name="断开连接"))
-        A.wait_until(lambda: f"连接「{disconnect}」的浏览会话已断开" in inst.log_text(),
-                     15, f"{disconnect} 的浏览会话已断开")
+
         def disconnected_row():
             row = ops.find_row(frame, target)
             return row if row is not None and not any(

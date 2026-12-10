@@ -1,6 +1,7 @@
 """S3 session and draft lifecycle over the isolated GTK application."""
 
 import json
+import os
 import signal
 from pathlib import Path
 
@@ -213,13 +214,14 @@ def test_first_connection_preserves_drafts_and_explicit_binding(ui_instance):
         A.wait_gone(lambda: A.find_dialog(inst.app, "无法新建标签"), 10, "额度提示已关闭")
         A.window_action(frame, "win.tab-2")
         before = inst.log_text().count("[db-rpc] Connect")
+        offset = len(inst.log_text())
         choose_connection(first, "UnavailableSQLite")
         A.wait_until(lambda: inst.log_text().count("[db-rpc] Connect") == before + 2 and ready(first),
                      15, "满额切换失败后恢复原会话")
-        log = inst.log_text()
-        expect(log.rindex("标签 tab-q1 的会话已释放") <
-               log.rindex("标签 tab-q1 建立会话：UnavailableSQLite"),
-               "旧会话确认释放后才申请新会话")
+        log = inst.log_text()[offset:]
+        released = log.find("[tabs] 标签 tab-q1 的会话已释放")
+        opened = log.find("[tabs] 标签 tab-q1 建立会话")
+        expect(0 <= released < opened, "旧会话确认释放后才申请新会话", log)
         expect(A.text_value(first_editor).startswith("SELECT 123;"), "恢复原会话保留草稿")
 
     with step("closing_and_opening_compete_for_a_slot"):
@@ -316,6 +318,45 @@ def test_reconnect_from_objects_only_startup(ui_instance):
     expect("pressed" in A.states(focus), "重新挂载保留运行期专注模式")
     expect(len(A.query(frame, role_in=("grouping",), name="Objects")) == 1
            and not ops.query_tab_names(frame), "重新握手后仍只有一个 Objects")
+
+
+def test_failed_reconnect_does_not_log_endpoint_path(ui_instance):
+    """shell.error, shell.error.retry: stderr and desktop.log omit the failed endpoint path."""
+    inst = ui_instance("s3retrydiag").start()
+    frame = inst.frame()
+    A.find_one(frame, role_in=("grouping",), name="Objects", timeout=15)
+    endpoint = Path(inst.env["SQARVO_ENDPOINT_FILE"])
+    pid = json.loads(endpoint.read_text())["pid"]
+    with _backend_pidfd(pid, inst.proc.pid) as backend:
+        signal.pidfd_send_signal(backend, signal.SIGTERM)
+    retry = A.find_one(frame, role_in=("button",), name="重新连接", timeout=20)
+
+    # Write a malformed descriptor after the test companion has been reaped.
+    payload = "q2-private-endpoint-payload"
+    A.wait_until(lambda: not endpoint.exists(), 5, "原后端清理端点后退出")
+    with open(endpoint, "x", opener=lambda path, flags: os.open(path, flags, 0o600)) as file:
+        file.write(f'{{"transport":"{payload}"}}')
+    desktop_log = Path(inst.env["XDG_STATE_HOME"]) / "sqarvo" / "desktop.log"
+    stderr_offset = len(inst.log_text())
+    desktop_offset = len(desktop_log.read_text(encoding="utf-8"))
+    expected = "[sqarvo-desktop] 握手失败"
+
+    def diagnostic_written(text):
+        return text if any(line.startswith(expected) and line.endswith("\n")
+                           for line in text.splitlines(keepends=True)) else None
+
+    with step("reconnect_logs_a_safe_endpoint_failure"):
+        A.click(retry)
+        stderr = A.wait_until(lambda: diagnostic_written(inst.log_text()[stderr_offset:]),
+                              10, "重连失败写入 stderr")
+        desktop = A.wait_until(lambda: diagnostic_written(
+            desktop_log.read_text(encoding="utf-8")[desktop_offset:]),
+            10, "重连失败写入 desktop.log")
+        for source, log in (("stderr", stderr), ("desktop.log", desktop)):
+            expect(str(endpoint) not in log and payload not in log,
+                   f"{source} 省略端点路径和输入内容", log)
+            expect(f"{expected}：端点描述文件不可用" in log.splitlines(),
+                   f"{source} 保留故障分类", log)
 
 
 def test_forced_service_exit_releases_capacity_and_allows_explicit_retry(ui_instance):

@@ -8,6 +8,7 @@ pub(in crate::tabs) trait DesignPage {
     fn widget(&self) -> &gtk::Box;
     fn name(&self) -> String;
     fn dirty(&self) -> bool;
+    fn draft_revision(&self) -> u64;
     fn loading(&self);
     fn failed(&self, reason: &str);
     fn disconnected(&self, reason: &str);
@@ -35,6 +36,10 @@ impl DesignPage for TableDesignPage {
 
     fn dirty(&self) -> bool {
         self.dirty()
+    }
+
+    fn draft_revision(&self) -> u64 {
+        self.draft_revision()
     }
 
     fn loading(&self) {

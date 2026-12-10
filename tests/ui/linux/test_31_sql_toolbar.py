@@ -33,7 +33,7 @@ def test_execute_scope_menu_and_smart_action_are_independent(ui_instance):
     editor = ops.write_sql(page, prefix + selected)
     run = _control(page, FULL, "button")
     A.wait_enabled(run, 12, "智能执行以全文就绪")
-    A.wait_until(lambda: "库上下文：main" in inst.log_text(), 12, "SQLite 初始化完成")
+    A.wait_until(lambda: ops.catalog_updates(inst), 12, "SQLite 初始化完成")
     _control(run, "执行", "label")
 
     with step("four_scope_actions"):
@@ -101,7 +101,7 @@ def test_execute_scope_menu_and_smart_action_are_independent(ui_instance):
                      "菜单智能执行仅处理新选区")
         expect(_rpc(inst).count("Execute") == 5, "主按钮与四个菜单动作各派发一次",
                _rpc(inst))
-        A.wait_until(lambda: "库上下文：main" in inst.log_text()[offset:], 12,
+        A.wait_until(lambda: ops.catalog_updates(inst, offset), 12,
                      "最后一次执行后的会话上下文已确认")
 
     with step("scope_remains_operable_with_live_density_and_theme_changes"):
@@ -159,7 +159,7 @@ def test_toolbar_action_reachability_and_more(ui_instance, tier, size):
     A.click(_control(dialog, "继续", "button"))
     page = ops.active_query_page(frame, "查询 1")
     editor = ops.write_sql(page, "SELECT 's21-toolbar';")
-    A.wait_until(lambda: "库上下文：main" in inst.log_text(), 12, "SQLite 初始化完成")
+    A.wait_until(lambda: ops.catalog_updates(inst), 12, "SQLite 初始化完成")
     before = _rpc(inst)
     with step("critical_and_editor_actions_reachable"):
         run = _control(page, FULL, "button")
@@ -207,9 +207,10 @@ def test_toolbar_action_reachability_and_more(ui_instance, tier, size):
         _record(inst, "query toolbar measurement sample", tier=tier, **sample)
 
     with step("execute_mouse_reaches_sqlite"):
+        offset = len(inst.log_text())
         A.mouse_click(run)
         expect(ops.wait_query_done(page) == [["1", "s21-toolbar"]], "真实鼠标执行到达 SQLite")
-        A.wait_until(lambda: inst.log_text().count("库上下文：main") >= 2, 12,
+        A.wait_until(lambda: ops.catalog_updates(inst, offset), 12,
                      "实际执行后的会话上下文读取已完成")
         before = _rpc(inst)
         _change_mode(inst, page, FOCUS_EDITOR, "editor", available=1)

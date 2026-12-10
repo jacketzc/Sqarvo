@@ -34,6 +34,18 @@ const MAX_STEPS: usize = 8;
 const MAX_STEP_INPUT: usize = 32 * 1024;
 const MAX_PLAN_BYTES: usize = 128 * 1024;
 
+fn apply_wait() -> Duration {
+    // The isolated GTK fixture holds native readback while exercising the
+    // production deadline path with the real journal and execution worker.
+    #[cfg(debug_assertions)]
+    if std::env::var_os("SQARVO_UI_SCOPE").is_some()
+        && std::env::var("SQARVO_QA_SCHEMA_EARLY_RECEIPT").as_deref() == Ok("1")
+    {
+        return Duration::from_millis(200);
+    }
+    APPLY_WAIT
+}
+
 /// Short-lived owned reference to a structure observation.
 #[derive(Clone)]
 struct SnapshotRef {
@@ -166,6 +178,9 @@ pub struct Evidence {
     /// Opaque observation for a driver that can prove physical object continuity.
     #[serde(default)]
     pub identity_evidence: Option<String>,
+    /// Strict-create evidence whose continuity the native session verified.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub creation_evidence: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -437,7 +452,7 @@ impl Engine {
             let _permit = permit;
             engine.run(&handle, plan).await
         });
-        match tokio::time::timeout(APPLY_WAIT, &mut worker).await {
+        match tokio::time::timeout(apply_wait(), &mut worker).await {
             Ok(result) => result
                 .map_err(|_| Error::internal("The operation worker did not return a receipt"))?,
             Err(_) => journal.get(operation_id).await?.ok_or_else(|| {
@@ -530,15 +545,22 @@ impl Engine {
         if operation.state != OperationState::Failed {
             self.invalidate(&operation)?;
         }
-        let check = match operation.state {
+        let checks = match operation.state {
             OperationState::Succeeded => Some(readback_check),
-            OperationState::Partial => Some(ReadbackCheck::Current),
+            OperationState::Partial => Some(
+                operation
+                    .affected
+                    .iter()
+                    .cloned()
+                    .map(|target| (target, ReadbackCheck::Current))
+                    .collect(),
+            ),
             _ => None,
         };
-        if let Some(check) = check {
+        if let Some(checks) = checks {
             // Settlement was already persisted. These observations cannot
             // change the receipt or dispatch the statement again.
-            operation.readback = bounded(readback_with_retry(&lease, &operation.affected, &check))
+            operation.readback = bounded(readback_with_retry(&lease, &checks))
                 .await
                 .unwrap_or_default();
         }
@@ -914,46 +936,53 @@ async fn run_batch(
 
 enum ReadbackCheck {
     Current,
+    NativeCreation,
     Created {
-        sequence: Option<u32>,
         fields: Vec<(String, bool)>,
         primary_key: Vec<String>,
     },
-    Rename(SnapshotGuard),
-    CreatedView {
-        sequence: Option<u32>,
-    },
+    RenameSource,
+    RenameDestination(SnapshotGuard),
+    CreatedView,
     AlteredView {
         sequence: Option<u32>,
     },
 }
 
 impl ReadbackCheck {
-    fn for_plan(steps: &[Step]) -> Self {
-        let [step] = steps else { return Self::Current };
+    fn for_plan(steps: &[Step]) -> Vec<(SchemaTarget, Self)> {
+        let mut checks = Vec::with_capacity(steps.len());
+        for step in steps {
+            match &step.change.action {
+                Action::RenameTable { .. } => {
+                    checks.extend(affected(step).into_iter().zip([
+                        Self::RenameSource,
+                        Self::RenameDestination(step.guard.clone()),
+                    ]));
+                }
+                _ => checks.push((step.target.clone(), Self::for_step(step, steps.len() == 1))),
+            }
+        }
+        checks
+    }
+
+    fn for_step(step: &Step, single: bool) -> Self {
+        if step.guard.catalog_sequence.is_some() && step.change.action.is_strict_create() {
+            return Self::NativeCreation;
+        }
         match &step.change.action {
-            Action::CreateView { .. } => Self::CreatedView {
-                sequence: step
-                    .guard
-                    .catalog_sequence
-                    .map(|sequence| sequence.wrapping_add(1)),
-            },
+            Action::CreateView { .. } => Self::CreatedView,
             Action::AlterView { .. } => Self::AlteredView {
                 sequence: step
                     .guard
                     .catalog_sequence
                     .map(|sequence| sequence.wrapping_add(2)),
             },
-            Action::RenameTable { .. } => Self::Rename(step.guard.clone()),
             Action::CreateTable {
                 columns,
                 primary_key,
                 ..
-            } => Self::Created {
-                sequence: step
-                    .guard
-                    .catalog_sequence
-                    .map(|sequence| sequence.wrapping_add(1)),
+            } if single => Self::Created {
                 fields: columns
                     .iter()
                     .map(|field| (field.name.clone(), field.nullable))
@@ -967,16 +996,16 @@ impl ReadbackCheck {
 
 async fn readback(
     lease: &SchemaLease<'_>,
-    targets: &[SchemaTarget],
-    check: &ReadbackCheck,
+    checks: &[(SchemaTarget, ReadbackCheck)],
 ) -> Result<Vec<Evidence>> {
-    let mut evidence = Vec::with_capacity(targets.len());
-    for (index, target) in targets.iter().enumerate() {
+    let mut evidence = Vec::with_capacity(checks.len());
+    for (target, check) in checks {
         let snapshot = lease.snapshot(target.clone()).await?;
         if matches!(
             check,
-            ReadbackCheck::Created { .. }
-                | ReadbackCheck::CreatedView { .. }
+            ReadbackCheck::NativeCreation
+                | ReadbackCheck::Created { .. }
+                | ReadbackCheck::CreatedView
                 | ReadbackCheck::AlteredView { .. }
         ) && snapshot.exists
             && (snapshot.native_definition.is_none()
@@ -987,14 +1016,19 @@ async fn readback(
                 "Complete native structure could not be verified on readback",
             ));
         }
-        if let ReadbackCheck::CreatedView { sequence } = check
+        if matches!(check, ReadbackCheck::NativeCreation)
+            && (!snapshot.exists
+                || snapshot.target != *target
+                || snapshot.creation_evidence.is_none()
+                || (target.kind == SchemaKind::View && snapshot.view_query.is_none()))
+        {
+            return Err(schema::stale());
+        }
+        if matches!(check, ReadbackCheck::CreatedView)
             && (!snapshot.exists
                 || snapshot.target != *target
                 || snapshot.view_query.is_none()
-                || sequence.is_some_and(|sequence| snapshot.catalog_sequence != Some(sequence))
-                || (sequence.is_none()
-                    && snapshot.options.get("security_type").map(String::as_str)
-                        != Some("INVOKER")))
+                || snapshot.options.get("security_type").map(String::as_str) != Some("INVOKER"))
         {
             return Err(schema::stale());
         }
@@ -1007,33 +1041,25 @@ async fn readback(
         {
             return Err(schema::stale());
         }
-        if let ReadbackCheck::Rename(source) = check {
-            let matches = if index == 0 {
-                !snapshot.exists
-            } else {
-                index == 1
-                    && snapshot.exists
-                    && snapshot.object_identity.is_some()
-                    && snapshot.object_identity == source.object_identity
-                    && snapshot.catalog_sequence
-                        == source
-                            .catalog_sequence
-                            .map(|sequence| sequence.wrapping_add(1))
-            };
-            if !matches {
-                return Err(schema::stale());
-            }
+        if matches!(check, ReadbackCheck::RenameSource) && snapshot.exists {
+            return Err(schema::stale());
+        }
+        if let ReadbackCheck::RenameDestination(source) = check
+            && (!snapshot.exists
+                || snapshot.object_identity.is_none()
+                || snapshot.object_identity != source.object_identity
+                || snapshot.catalog_sequence
+                    != source
+                        .catalog_sequence
+                        .map(|sequence| sequence.wrapping_add(1)))
+        {
+            return Err(schema::stale());
         }
         if let ReadbackCheck::Created {
-            sequence,
             fields,
             primary_key,
         } = check
             && (!snapshot.exists
-                || sequence.is_some_and(|sequence| {
-                    snapshot.object_identity.is_none()
-                        || snapshot.catalog_sequence != Some(sequence)
-                })
                 || (snapshot.object_identity.is_none()
                     && (&snapshot.primary_key != primary_key
                         || !snapshot
@@ -1047,11 +1073,17 @@ async fn readback(
             return Err(schema::stale());
         }
         let identity_evidence = snapshot.identity_evidence();
+        let creation_evidence = if matches!(check, ReadbackCheck::NativeCreation) {
+            snapshot.creation_evidence.clone()
+        } else {
+            None
+        };
         evidence.push(Evidence {
             fingerprint: snapshot.guard()?.fingerprint,
             target: snapshot.target,
             exists: snapshot.exists,
             identity_evidence,
+            creation_evidence,
         });
     }
     Ok(evidence)
@@ -1059,16 +1091,15 @@ async fn readback(
 
 async fn readback_with_retry(
     lease: &SchemaLease<'_>,
-    targets: &[SchemaTarget],
-    check: &ReadbackCheck,
+    checks: &[(SchemaTarget, ReadbackCheck)],
 ) -> Result<Vec<Evidence>> {
-    let mut result = readback(lease, targets, check).await;
+    let mut result = readback(lease, checks).await;
     for delay in [100, 250] {
         if result.is_ok() {
             break;
         }
         tokio::time::sleep(Duration::from_millis(delay)).await;
-        result = readback(lease, targets, check).await;
+        result = readback(lease, checks).await;
     }
     result
 }

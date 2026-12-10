@@ -15,8 +15,6 @@
 //! 编译；这样「安全语义」与「系统调用」可以分别验证：语义在本机 CI 上跑，系统调用在
 //! Windows 实机上跑（见 `docs/architecture/local-ipc.md`）。
 
-use std::path::Path;
-
 use sqarvo_common::{Error, ErrorCategory, ErrorCode, Result};
 
 /// Windows 的 P/Invoke 实现，只在 `cfg(windows)` 编译。
@@ -36,7 +34,7 @@ pub(crate) enum AclTarget {
 }
 
 impl AclTarget {
-    /// 错误文案里的名词。必须是固定串：会进日志，不允许拼接路径以外的内容。
+    /// 错误文案里的固定名词。
     const fn noun(self) -> &'static str {
         match self {
             Self::File => "file",
@@ -111,9 +109,8 @@ fn is_sid_string(sid: &str) -> bool {
 ///
 /// 与 Unix 分支语义一致：失败**必须**返回错误（不能「尽力而为」后继续启动），
 /// 因为端点文件里是会话 token，权限没收紧就等于把 token 交给同机其他用户。
-/// 错误文案只含对象名词、路径与错误码——路径里不会有 token，token 也从不进入
-/// 错误构造的任何参数。
-pub(crate) fn classify_acl_error(target: AclTarget, path: &Path, code: u32) -> Error {
+/// 错误文案只含对象名词、分类提示与 Win32 错误码。
+pub(crate) fn classify_acl_error(target: AclTarget, code: u32) -> Error {
     let (category, hint) = match code {
         ERROR_ACCESS_DENIED | ERROR_PRIVILEGE_NOT_HELD => (
             ErrorCategory::PermissionDenied,
@@ -132,9 +129,8 @@ pub(crate) fn classify_acl_error(target: AclTarget, path: &Path, code: u32) -> E
         ErrorCode::IO,
         category,
         format!(
-            "Failed to restrict access to the {} to the current user: {} (Win32 error code {code}. {hint})",
-            target.noun(),
-            path.display()
+            "Could not verify or restrict access to the {} (Win32 error code {code}. {hint})",
+            target.noun()
         ),
     )
 }
@@ -208,7 +204,7 @@ mod tests {
     #[test]
     fn access_denied_is_permission_denied() {
         for code in [5, 1314] {
-            let error = classify_acl_error(AclTarget::Directory, Path::new("C:\\run"), code);
+            let error = classify_acl_error(AclTarget::Directory, code);
             assert_eq!(error.code(), ErrorCode::IO);
             assert_eq!(error.category(), ErrorCategory::PermissionDenied);
             assert!(!error.category().is_retryable(), "用户改权限前重试没有意义");
@@ -219,7 +215,7 @@ mod tests {
     #[test]
     fn vanished_object_is_not_found() {
         for code in [2, 3] {
-            let error = classify_acl_error(AclTarget::File, Path::new("C:\\run\\e.json"), code);
+            let error = classify_acl_error(AclTarget::File, code);
             assert_eq!(error.category(), ErrorCategory::NotFound);
         }
     }
@@ -227,7 +223,7 @@ mod tests {
     #[test]
     fn unexpected_codes_are_internal_and_classified() {
         for code in [0, 8, 87, 1338, 0xffff_ffff] {
-            let error = classify_acl_error(AclTarget::File, Path::new("C:\\x"), code);
+            let error = classify_acl_error(AclTarget::File, code);
             assert_eq!(error.category(), ErrorCategory::Internal);
             assert_eq!(error.code(), ErrorCode::IO);
         }
@@ -247,8 +243,7 @@ mod tests {
     #[test]
     fn acl_error_text_never_contains_a_token() {
         let token = "0123456789abcdef".repeat(4);
-        let path = Path::new("C:\\Users\\u\\AppData\\Local\\sqarvo\\run\\backend-endpoint.json");
-        let error = classify_acl_error(AclTarget::File, path, 5);
+        let error = classify_acl_error(AclTarget::File, 5);
         let rendered = format!("{error} {error:?}");
         assert!(!rendered.contains(&token));
         assert!(!rendered.contains("token"));

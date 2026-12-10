@@ -269,6 +269,56 @@ async fn native_fingerprint_excludes_statistics() {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn sqlite_wal_creation_proof_expires_after_replacement_with_restored_cookie() {
+    let (_directory, observer, session) = fixture("PRAGMA journal_mode = WAL", false).await;
+    let name = "created_in_wal";
+    let create = plan(
+        &session,
+        name,
+        Action::CreateTable {
+            columns: vec![column("id", None)],
+            primary_key: Vec::new(),
+            unique_constraints: Vec::new(),
+            if_not_exists: false,
+        },
+    )
+    .await;
+    let marker = session.schema_recovery_marker().await.unwrap();
+    assert_eq!(
+        session
+            .schema_apply(vec![create], marker)
+            .await
+            .unwrap()
+            .outcome,
+        Outcome::Succeeded
+    );
+    let original = session.schema_snapshot(target(name)).await.unwrap();
+    assert!(original.creation_evidence.is_some());
+    let cookie: i32 = observer
+        .pragma_query_value(None, "schema_version", |row| row.get(0))
+        .unwrap();
+    observer
+        .execute_batch("BEGIN IMMEDIATE; DROP TABLE created_in_wal")
+        .unwrap();
+    observer
+        .execute_batch(original.native_definition.as_deref().unwrap())
+        .unwrap();
+    observer
+        .pragma_update(None, "schema_version", cookie)
+        .unwrap();
+    observer.execute_batch("COMMIT").unwrap();
+
+    let replacement = session.schema_snapshot(target(name)).await.unwrap();
+    assert_eq!(
+        replacement.identity_evidence(),
+        original.identity_evidence()
+    );
+    assert_eq!(replacement.guard().unwrap(), original.guard().unwrap());
+    assert_eq!(replacement.creation_evidence, None);
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn supported_typed_actions_change_the_real_database_in_order() {
     let (_directory, observer, session) = fixture("", false).await;
     let table = "odd.\"table";

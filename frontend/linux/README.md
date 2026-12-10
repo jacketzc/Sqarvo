@@ -98,14 +98,13 @@ CI 也跑这三项：`cargo fmt --all -- --check`、`cargo clippy --locked --all
 
 1. 读取端点描述文件（默认 `$XDG_RUNTIME_DIR/sqarvo/backend-endpoint.json`，
    由 `directories::ProjectDirs::from("io", "sqarvo", "Sqarvo")` 推导，与后端一致）；
-2. 校验 `protocol_version` 主版本（客户端支持 `v1`）；**不兼容直接进入 Error 并提示
-   升级/降级，不新建后端进程**——多一个进程无法修复版本错配，还会与正在运行的后端
-   争抢 socket；
-3. 校验端点里的 `pid` 是否存活（Linux 读 `/proc/<pid>`）；存活则复用该后端，
-   已退出则视为陈旧端点、启动自己的后端；
-4. 端点文件不存在时启动 `sqarvo-backend`，轮询等待端点文件（10 秒超时，100 ms 一次），
-   且必须等到 `pid` 等于自己启动的子进程，避免读到上一轮遗留文件；
-5. 建立 gRPC Channel（Unix socket 自定义连接器 / 回环 TCP），每个请求携带
+2. 校验端点文件权限和监听状态。Unix 连接核对内核提供的对端 UID 和描述中的 PID。
+   活跃端点的 `protocol_version` 主版本不兼容时，进入 Error 并提示升级或降级；
+3. 端点不存在或监听已退出时启动 `sqarvo-backend`，等待子进程发布同 PID 的端点文件
+   （10 秒超时，100 ms 一次）；
+4. 两个进程争用同一端点时，由后端文件锁保留获胜者。启动失败的一方可复用获胜者，
+   退出时只关闭自己启动的后端；
+5. 建立 gRPC Channel（核对 Unix 对端身份，或使用回环 TCP），每个请求携带
    `x-sqarvo-token`；
 6. 调用 `SystemService.GetVersion`，用返回值再次校验协议主版本，并与端点里的
    `service_version` 对照；不一致时在界面上明确标注（不静默）；
@@ -119,8 +118,8 @@ CI 也跑这三项：`cargo fmt --all -- --check`、`cargo clippy --locked --all
    当前工作目录的上若干层（覆盖 `cargo run` 在 `frontend/linux` 下的场景）。
 
 显式设置了 `SQARVO_BACKEND_BIN` 但文件不可用时**不会**回退到其他候选，而是直接报错。
-全部候选都找不到时，界面会列出已尝试的路径并提示设置 `SQARVO_BACKEND_BIN` 或先在
-`backend/` 下执行 `cargo build -p sqarvo-backend-service`；不会 panic。
+全部候选都找不到时，界面提示设置 `SQARVO_BACKEND_BIN`，或先在 `backend/` 下执行
+`cargo build -p sqarvo-backend-service`。
 
 ## 环境变量
 
@@ -133,8 +132,8 @@ CI 也跑这三项：`cargo fmt --all -- --check`、`cargo clippy --locked --all
 | `SQARVO_RESULT_BYTES_LIMIT` | 结果集估算字节上限（默认 512 MiB；同上） |
 
 `SQARVO_ENDPOINT_FILE` 的约束：后端也认这个变量（优先级低于显式的 `--endpoint-file`），
-但它只覆盖端点文件，不覆盖 socket 路径。本前端拉起后端时把**子进程**的 `XDG_RUNTIME_DIR`
-设为 `<runtime_root>`，让后端把 socket 与端点写到同一目录；因此覆盖路径必须保持
+该变量只覆盖端点文件。本前端通过 `--endpoint-file` 把端点路径传给后端，同时把
+**子进程**的 `XDG_RUNTIME_DIR` 设为 `<runtime_root>`，让后端把 socket 与端点写到同一目录；因此覆盖路径必须保持
 `<runtime_root>/sqarvo/backend-endpoint.json` 布局，不符合该布局时前端直接报错说明原因，
 而不是空等超时。
 

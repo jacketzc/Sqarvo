@@ -4,7 +4,7 @@
 //!
 //! - 类型：`CRED_TYPE_GENERIC`（通用凭据，用户在「凭据管理器 → Windows 凭据 →
 //!   普通凭据」里可见、可删除）；
-//! - target name：凭据引用原文（`sqarvo:conn/<uuid-v4>`，ADR 0012 的平台映射）；
+//! - target name：连接档案沿用凭据引用原文，MCP DDL 使用独立前缀（ADR 0054）；
 //! - `UserName`：固定 `Sqarvo`，不放数据库用户名（凭据列表对用户可见，不能变成
 //!   连接拓扑的第二份副本）；
 //! - `CredentialBlob`：密码的 UTF-8 字节（不是 UTF-16：blob 是任意字节序列，
@@ -43,10 +43,10 @@ use windows_sys::Win32::Security::Credentials::{
 };
 
 use super::windows_spec::{
-    CREDENTIAL_USERNAME, CredentialAction, classify_credential_error, decode_blob, encode_blob,
-    is_not_found, target_name,
+    CREDENTIAL_USERNAME, CredentialAction, Scope, classify_credential_error, decode_blob,
+    encode_blob, is_not_found,
 };
-use super::{CredentialStore, Secret, validate_profile};
+use super::{CredentialStore, MCP_DDL_KEY_REFERENCE, Secret};
 
 /// 探测用的 target name。
 ///
@@ -58,15 +58,14 @@ const PROBE_TARGET: &str = "sqarvo:probe/credential-store";
 ///
 /// 无内部可变状态：每次操作都是独立的系统调用，天然可跨线程共享（`Send + Sync`）。
 pub struct WindowsCredentialManagerStore {
-    profile: String,
+    scope: Scope,
 }
 
 impl fmt::Debug for WindowsCredentialManagerStore {
-    /// 只输出实现名与档案名：本结构不持有任何 secret，也不打印引用。
+    /// 只输出实现名。
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("WindowsCredentialManagerStore")
             .field("implementation", &self.implementation())
-            .field("profile", &self.profile)
             .finish_non_exhaustive()
     }
 }
@@ -78,13 +77,21 @@ impl WindowsCredentialManagerStore {
     /// [`open_credential_store`](super::open_credential_store)，失败时退回
     /// [`UnavailableCredentialStore`](super::UnavailableCredentialStore)。
     pub fn open(profile: &str) -> Result<Self> {
-        validate_profile(profile)?;
-        let store = Self {
-            profile: profile.to_owned(),
-        };
+        let scope = Scope::database(profile)?;
         probe()?;
-        Ok(store)
+        Ok(Self { scope })
     }
+
+    pub(super) fn open_mcp_ddl() -> Result<Self> {
+        probe()?;
+        Ok(Self {
+            scope: Scope::McpDdl,
+        })
+    }
+}
+
+pub(super) fn read_legacy_mcp_ddl_key() -> Result<Secret> {
+    read_target(MCP_DDL_KEY_REFERENCE)
 }
 
 /// 轻量探测：读一个不可能存在的 target。
@@ -111,52 +118,56 @@ fn probe() -> Result<()> {
     }
 }
 
+fn read_target(target: &str) -> Result<Secret> {
+    let target = wide(target);
+    let mut raw: *mut CREDENTIALW = null_mut();
+    // SAFETY: `target` 以 NUL 结尾且在调用期间有效；`raw` 由系统分配，
+    // 立刻交给 `Credential` 守卫，避免任何提前返回路径漏掉 `CredFree`。
+    let ok = unsafe { CredReadW(target.as_ptr(), CRED_TYPE_GENERIC, 0, &raw mut raw) };
+    if ok == 0 {
+        return Err(classify_credential_error(
+            CredentialAction::Read,
+            last_error(),
+        ));
+    }
+    let guard = Credential(raw);
+    // SAFETY: `ok != 0` 保证 `guard.0` 指向系统写满的 `CREDENTIALW`；
+    // 结构体归守卫持有，下面只借用不释放。
+    let credential = unsafe { &*guard.0 };
+    // `CredReadW` 按 `(target, type)` 精确匹配，正常不会拿到别的类型；
+    // 真拿到说明凭据库被外部工具改过（存量内容损坏）。
+    if credential.Type != CRED_TYPE_GENERIC {
+        return Err(super::windows_spec::wrong_type_error());
+    }
+    let bytes: &[u8] = if credential.CredentialBlobSize == 0 || credential.CredentialBlob.is_null()
+    {
+        &[]
+    } else {
+        // SAFETY: `CredentialBlob` 指向 `CredentialBlobSize` 个字节，生命周期
+        // 由 `guard`（以及它持有的系统缓冲区）覆盖；这里只读。
+        unsafe {
+            std::slice::from_raw_parts(
+                credential.CredentialBlob,
+                credential.CredentialBlobSize as usize,
+            )
+        }
+    };
+    decode_blob(bytes)
+}
+
 impl CredentialStore for WindowsCredentialManagerStore {
     fn get(&self, reference: &str) -> Result<Secret> {
-        let target = wide(target_name(reference)?);
-        let mut raw: *mut CREDENTIALW = null_mut();
-        // SAFETY: `target` 以 NUL 结尾且在调用期间有效；`raw` 由系统分配，
-        // 立刻交给 `Credential` 守卫，避免任何提前返回路径漏掉 `CredFree`。
-        let ok = unsafe { CredReadW(target.as_ptr(), CRED_TYPE_GENERIC, 0, &raw mut raw) };
-        if ok == 0 {
-            return Err(classify_credential_error(
-                CredentialAction::Read,
-                last_error(),
-            ));
-        }
-        let guard = Credential(raw);
-        // SAFETY: `ok != 0` 保证 `guard.0` 指向系统写满的 `CREDENTIALW`；
-        // 结构体归守卫持有，下面只借用不释放。
-        let credential = unsafe { &*guard.0 };
-        // `CredReadW` 按 `(target, type)` 精确匹配，正常不会拿到别的类型；
-        // 真拿到说明凭据库被外部工具改过（存量内容损坏）。
-        if credential.Type != CRED_TYPE_GENERIC {
-            return Err(super::windows_spec::wrong_type_error());
-        }
-        let bytes: &[u8] =
-            if credential.CredentialBlobSize == 0 || credential.CredentialBlob.is_null() {
-                &[]
-            } else {
-                // SAFETY: `CredentialBlob` 指向 `CredentialBlobSize` 个字节，生命周期
-                // 由 `guard`（以及它持有的系统缓冲区）覆盖；这里只读。
-                unsafe {
-                    std::slice::from_raw_parts(
-                        credential.CredentialBlob,
-                        credential.CredentialBlobSize as usize,
-                    )
-                }
-            };
-        decode_blob(bytes)
+        read_target(&self.scope.target_name(reference)?)
     }
 
     fn set(&self, reference: &str, secret: &Secret) -> Result<()> {
-        let target = target_name(reference)?;
+        let target = self.scope.target_name(reference)?;
         // 长度上限在这里检查：超过 2560 字节时 `CredWriteW` 只会返回
         // `ERROR_INVALID_PARAMETER`，用户看不懂；必须提前给出明确原因。
         let mut blob = encode_blob(secret)?;
         let blob_size = u32::try_from(blob.len())
             .expect("encode_blob guarantees a maximum length of 2560 bytes");
-        let mut target_wide = wide(target);
+        let mut target_wide = wide(&target);
         let mut username_wide = wide(CREDENTIAL_USERNAME);
 
         let credential = CREDENTIALW {
@@ -185,7 +196,7 @@ impl CredentialStore for WindowsCredentialManagerStore {
     }
 
     fn delete(&self, reference: &str) -> Result<()> {
-        let target = wide(target_name(reference)?);
+        let target = wide(&self.scope.target_name(reference)?);
         // SAFETY: `target` 以 NUL 结尾且在调用期间有效；本调用不返回需要释放的
         // 内存，只改系统凭据库。
         let ok = unsafe { CredDeleteW(target.as_ptr(), CRED_TYPE_GENERIC, 0) };

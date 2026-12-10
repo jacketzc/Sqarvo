@@ -1,5 +1,6 @@
 //! Structure reads and guarded DDL on the SQLite connection actor.
 
+mod creation;
 pub(crate) mod preview;
 mod views;
 
@@ -28,6 +29,7 @@ use crate::metadata::{
 const MAX_STEPS: usize = 8;
 const MAX_PLAN_SQL: usize = 128 * 1024;
 const MAX_BUSY_MILLIS: i64 = 5000;
+pub(crate) use creation::CreationWitness;
 pub(super) const EXECUTION_POLICY: ExecutionPolicy = ExecutionPolicy {
     atomicity: Atomicity::Transactional,
     protection: ConcurrencyProtection::Transaction,
@@ -37,8 +39,13 @@ pub(crate) fn read(
     connection: &Connection,
     target: SchemaTarget,
     uses_file_uri: bool,
+    creation: &mut Option<CreationWitness>,
 ) -> Result<Snapshot> {
-    read_transaction(connection, || snapshot(connection, target, uses_file_uri))
+    read_transaction(connection, || {
+        let mut snapshot = snapshot(connection, target, uses_file_uri)?;
+        CreationWitness::corroborate(creation, connection, &mut snapshot);
+        Ok(snapshot)
+    })
 }
 
 pub(crate) fn inspect(
@@ -998,6 +1005,7 @@ pub(crate) fn apply(
     current: &RecoveryMarker,
     expected: &RecoveryMarker,
     uses_file_uri: bool,
+    creation: &mut Option<CreationWitness>,
 ) -> Result<Execution> {
     if current != expected {
         return Err(stale());
@@ -1053,11 +1061,15 @@ pub(crate) fn apply(
             return Ok(finish_without_commit(connection, receipts, index, &error));
         }
     }
+    let created = CreationWitness::capture(connection, steps, uses_file_uri);
     match connection.execute_batch("COMMIT") {
-        Ok(()) => Ok(Execution {
-            outcome: Outcome::Succeeded,
-            steps: receipts,
-        }),
+        Ok(()) => {
+            *creation = created;
+            Ok(Execution {
+                outcome: Outcome::Succeeded,
+                steps: receipts,
+            })
+        }
         Err(error) => {
             let may_have_committed = connection.is_autocommit();
             let error = db_error(error);

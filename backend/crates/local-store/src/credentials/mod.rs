@@ -8,16 +8,14 @@
 //! | Windows | Credential Manager（`CredWriteW` / `CredReadW` / `CredDeleteW`，`CRED_TYPE_GENERIC`，`CRED_PERSIST_LOCAL_MACHINE`） | 已实现，见 [`WindowsCredentialManagerStore`] |
 //! | macOS | Keychain | 未实现，装配为 [`UnavailableCredentialStore`] |
 //!
-//! 平台侧命名（ADR 0012）：
+//! 平台侧命名（ADR 0012、0054）：
 //!
 //! | 平台 | 条目键 | 额外字段 |
 //! | --- | --- | --- |
 //! | Linux | 属性 `application` / `profile` / `reference`，label 固定 `Sqarvo` | `text/plain` 明文秘密 |
-//! | Windows | target name = 引用原文（`sqarvo:conn/<uuid-v4>`） | `UserName` 固定 `Sqarvo`，blob 是密码的 UTF-8 字节 |
+//! | Windows | 连接档案沿用引用原文，MCP DDL 使用独立 target 前缀 | `UserName` 固定 `Sqarvo`，blob 是秘密的 UTF-8 字节 |
 //!
-//! Windows 的 target name **不拼档案名**：引用在连接配置里必须唯一确定一条凭据，
-//! 拼 `profile:reference` 会引入一个隐式命名空间；当前只有 `default` 档案，非默认
-//! 档案在 Windows 上不产生独立命名空间（这是与 Linux 属性检索的唯一差异）。
+//! Windows 的旧 MCP DDL 密钥使用固定的原始 target，该 target 由专用兼容入口只读访问。
 //!
 //! 「当前平台尚未实现」与「运行环境里没有可用的凭据服务」对调用方是同一种结果：
 //! 所有操作返回 `credential.unavailable`，上层必须如实展示给用户，不得伪造成功。
@@ -32,10 +30,9 @@
 //!    → 删除 → 幂等删除），含中文密码（UTF-8 逐字节还原），以及零长度密码
 //!    （`CredentialBlobSize = 0` 时 `CredWriteW` 是否接受需实测；gRPC 层本就拒绝空
 //!    密码，见 `grpc_credential` 用例）；
-//! 2. 凭据管理器 UI 里的条目形状：`普通凭据`、target name 为引用原文、用户名
+//! 2. 凭据管理器 UI 里的条目形状：`普通凭据`、target name 按用途选择、用户名
 //!    `Sqarvo`、无注释/别名；
-//! 3. 重启进程后仍能读回（`CRED_PERSIST_LOCAL_MACHINE` 的实际持久化范围：本机
-//!    所有用户共享的机器级存储，仍按当前用户隔离）；
+//! 3. 重启进程后仍能读回（`CRED_PERSIST_LOCAL_MACHINE` 在本机当前用户的登录会话间持久化）；
 //! 4. 超过 2560 字节的密码被明确拒绝（`FailedPrecondition`），且凭据库里没有残留；
 //! 5. 非 UTF-8 内容与类型不匹配的存量条目被识别为 `FailedPrecondition`；
 //! 6. 以无登录会话的账户（如服务账户）运行时的 `ERROR_NO_SUCH_LOGON_SESSION`
@@ -112,6 +109,11 @@ pub const APPLICATION_ID: &str = "io.sqarvo.Sqarvo";
 
 /// 默认用户档案名，写入 Secret Service 属性 `profile`。
 pub const DEFAULT_PROFILE: &str = "default";
+
+/// MCP DDL 账本 HMAC 密钥的固定逻辑引用。Linux 保留原有的 MCP DDL 档案和引用。
+pub const MCP_DDL_KEY_REFERENCE: &str = "sqarvo:conn/1734d779-18d0-4ad7-94e7-b7d00b591f2f";
+#[cfg(not(windows))]
+const MCP_DDL_PROFILE: &str = "mcp-ddl";
 
 /// 凭据引用前缀（ADR 0012）。
 pub const REFERENCE_PREFIX: &str = "sqarvo:conn/";
@@ -254,6 +256,9 @@ pub fn open_default_credential_store() -> Arc<dyn CredentialStore> {
 
 /// 按运行时能力选择凭据存储实现，并指定用户档案名。
 ///
+/// 所有 Windows 连接档案保留普通连接的原始 target。
+/// MCP DDL 使用专用入口 [`open_mcp_ddl_credential_store`]。
+///
 /// 返回值总是可用对象；不可用时是 [`UnavailableCredentialStore`]，调用方会在真正的
 /// 凭据操作上收到 `credential.unavailable`。
 pub fn open_credential_store(profile: &str) -> Arc<dyn CredentialStore> {
@@ -271,13 +276,8 @@ pub fn open_credential_store(profile: &str) -> Arc<dyn CredentialStore> {
     // 构造时只做一次 `CredReadW` 探测（见 WindowsCredentialManagerStore::open）。
     // 探测失败（例如进程没有登录会话）同样退回「不可用」，绝不回退明文。
     #[cfg(windows)]
-    match WindowsCredentialManagerStore::open(profile) {
-        Ok(store) => return Arc::new(store),
-        Err(error) => tracing::warn!(
-            code = %error.code(),
-            category = %error.category(),
-            "Windows Credential Manager is unavailable. Credential operations will fail: {error}"
-        ),
+    {
+        open_windows_store(WindowsCredentialManagerStore::open(profile))
     }
 
     #[cfg(not(any(target_os = "linux", windows)))]
@@ -288,7 +288,45 @@ pub fn open_credential_store(profile: &str) -> Arc<dyn CredentialStore> {
         );
     }
 
+    #[cfg(not(windows))]
     Arc::new(UnavailableCredentialStore)
+}
+
+/// 打开 MCP DDL 账本的凭据用途。Windows 使用独立 target，Linux 沿用已有的
+/// Secret Service 档案。Windows 上读取缺失条目时不会访问旧 target。
+pub fn open_mcp_ddl_credential_store() -> Arc<dyn CredentialStore> {
+    #[cfg(windows)]
+    {
+        open_windows_store(WindowsCredentialManagerStore::open_mcp_ddl())
+    }
+
+    #[cfg(not(windows))]
+    open_credential_store(MCP_DDL_PROFILE)
+}
+
+/// 读取 Windows 历史 MCP DDL 账本的固定密钥。仅用于验证已有历史记录的摘要。
+///
+/// # Errors
+///
+/// 返回 Windows 凭据读取或解码错误。
+#[cfg(windows)]
+pub fn read_legacy_mcp_ddl_key() -> Result<Secret> {
+    windows::read_legacy_mcp_ddl_key()
+}
+
+#[cfg(windows)]
+fn open_windows_store(store: Result<WindowsCredentialManagerStore>) -> Arc<dyn CredentialStore> {
+    match store {
+        Ok(store) => Arc::new(store),
+        Err(error) => {
+            tracing::warn!(
+                code = %error.code(),
+                category = %error.category(),
+                "Windows Credential Manager is unavailable. Credential operations will fail: {error}"
+            );
+            Arc::new(UnavailableCredentialStore)
+        }
+    }
 }
 
 #[cfg(test)]

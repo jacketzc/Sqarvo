@@ -1,5 +1,6 @@
 //! Original editor source and the session identity captured for a single execution.
 
+use std::fmt;
 use std::ops::Range;
 use std::sync::atomic::AtomicBool;
 
@@ -7,7 +8,6 @@ use sqarvo_sql_analysis::{Profile, byte_at, character_at, current_statement, try
 
 use super::query::SessionDatabaseContext;
 
-#[derive(Debug)]
 pub(crate) enum RunInput {
     Exact { sql: String, range: Range<usize> },
     Current { source: String, caret: usize },
@@ -20,7 +20,6 @@ pub(crate) struct StructureOwner {
     pub browse_session: Option<String>,
 }
 
-#[derive(Debug)]
 pub struct RunRequest {
     pub(crate) tab_id: String,
     pub(crate) session_id: String,
@@ -33,7 +32,6 @@ pub struct RunRequest {
 }
 
 /// A validated run. The session ID is the generation, and the range is in GTK character offsets.
-#[derive(Debug)]
 pub struct ExecutionSnapshot {
     pub(crate) tab_id: String,
     pub(crate) session_id: String,
@@ -46,6 +44,25 @@ pub struct ExecutionSnapshot {
     pub(crate) profile: Profile,
     pub(crate) structure_owner: Option<StructureOwner>,
     pub(crate) structure_hints: Vec<sqarvo_sql_analysis::structure::StructureHint>,
+}
+
+impl fmt::Debug for RunRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RunRequest")
+            .field("tab_id", &self.tab_id)
+            .field("ordinal", &self.ordinal)
+            .finish_non_exhaustive()
+    }
+}
+
+impl fmt::Debug for ExecutionSnapshot {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ExecutionSnapshot")
+            .field("tab_id", &self.tab_id)
+            .field("ordinal", &self.ordinal)
+            .field("range", &self.range)
+            .finish_non_exhaustive()
+    }
 }
 
 impl RunRequest {

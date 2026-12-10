@@ -29,7 +29,7 @@ use std::sync::Arc;
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::tool::{IntoCallToolResult, ToolCallContext};
 use rmcp::model::{
-    CacheScope, CallToolRequestParams, CallToolResponse, Implementation,
+    CacheScope, CallToolRequestParams, CallToolResponse, ContentBlock, Implementation,
     ListResourceTemplatesResult, ListResourcesResult, ListToolsResult, PaginatedRequestParams,
     ReadResourceRequestParams, ReadResourceResponse, ReadResourceResult, ResourceContents,
     ResultType, ServerCapabilities, ServerConfig, Tool,
@@ -119,7 +119,7 @@ impl ServerContext {
             tracing::warn!("{warning}");
         }
         if outcome.found {
-            tracing::info!(path = %outcome.path.display(), "Loaded mcp.json");
+            tracing::info!("Loaded mcp.json");
         }
         let validated = outcome.config.validate()?;
         for warning in validated.warnings() {
@@ -127,7 +127,6 @@ impl ServerContext {
         }
         let config = Arc::new(validated);
         tracing::info!(
-            path = %outcome.path.display(),
             tools = config.tools().enabled_names().len(),
             max_concurrency = config.limits().max_concurrency,
             query_timeout_ms = config.limits().query_timeout.as_millis(),
@@ -136,7 +135,7 @@ impl ServerContext {
 
         let access = AccessService::assemble(Arc::clone(&config), store).await?;
         let audit = AuditWriter::open(paths.data_dir(), RotationPolicy::default())?;
-        tracing::info!(audit = %audit.path().display(), "The audit log is ready");
+        tracing::info!("The audit log is ready");
         Ok(Self {
             config,
             access,
@@ -353,9 +352,23 @@ impl ServerHandler for SqarvoMcpServer {
             }
             return call.failed(error).await.into_call_tool_result();
         }
-        self.tool_router
+        let mut response = self
+            .tool_router
             .call(ToolCallContext::new(self, request, context))
-            .await
+            .await?;
+        // rmcp turns serde argument errors into an unstructured tool failure. Its text can
+        // contain the rejected argument. Preserve the tool-error envelope and structured codes.
+        if let CallToolResponse::Complete(result) = &mut response
+            && result.is_error == Some(true)
+            && result.structured_content.is_none()
+            && let [content] = result.content.as_mut_slice()
+            && content
+                .as_text()
+                .is_some_and(|text| text.text.starts_with("failed to deserialize parameters:"))
+        {
+            *content = ContentBlock::text("Invalid tool arguments");
+        }
+        Ok(response)
     }
 
     fn list_resources(
@@ -499,8 +512,9 @@ pub async fn run_stdio(config_path: Option<&Path>) -> Result<()> {
     let result = match Box::pin(server.serve_with_ct(rmcp::transport::stdio(), shutdown)).await {
         Ok(running) => {
             match running.waiting().await {
-                Ok(reason) => tracing::info!(reason = ?reason, "MCP session ended"),
-                Err(error) => tracing::warn!(%error, "The MCP main loop exited unexpectedly"),
+                Ok(rmcp::service::QuitReason::Closed) => tracing::info!("MCP session ended"),
+                Ok(rmcp::service::QuitReason::Cancelled) => tracing::info!("MCP session cancelled"),
+                _ => tracing::warn!("The MCP main loop exited unexpectedly"),
             }
             Ok(())
         }
@@ -514,10 +528,10 @@ pub async fn run_stdio(config_path: Option<&Path>) -> Result<()> {
             );
             Ok(())
         }
-        Err(error) => Err(Error::new(
+        Err(_) => Err(Error::new(
             ErrorCode::MCP_INTERNAL,
             ErrorCategory::Internal,
-            format!("Failed to initialize the MCP session: {error}"),
+            "Failed to initialize the MCP session",
         )),
     };
     watcher.abort();

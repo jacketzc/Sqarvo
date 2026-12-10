@@ -902,7 +902,7 @@ fn open_file_chooser(path_row: &adw::EntryRow) {
             Err(error) => {
                 // 用户取消不算错误：只有真的失败才记一行。
                 if !error.matches(gio::IOErrorEnum::Cancelled) {
-                    eprintln!("[sqarvo-desktop] 选择数据库文件失败：{error}");
+                    eprintln!("[sqarvo-desktop] 选择数据库文件失败");
                 }
             }
         },

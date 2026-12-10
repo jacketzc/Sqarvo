@@ -32,6 +32,7 @@
 //! `builtin_driver_ids_match_rules` 测试会在内置驱动集合变化时失败提醒。
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -125,11 +126,13 @@ pub const HARD_MAX_CONCURRENCY: usize = 4;
 /// 对齐，由 `builtin_driver_ids_match_rules` 测试锁定）。
 const KNOWN_DRIVER_IDS: [&str; 2] = ["sqlite", "mariadb"];
 
+pub(crate) const MARIADB_MISSING_CREDENTIAL: &str = "A MariaDB connection profile has no credential_ref. Sqarvo will try an empty password if the profile is used. To use a password, save it in the system credential store and add the reference to the profile";
+
 /// `mcp.json` 根结构。
 ///
 /// `deny_unknown_fields` 是安全约束的一部分：`password` 之类的字段会让**启动失败**，
 /// 而不是被静默忽略后让人误以为它生效了。
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct McpConfig {
     /// 已授权的数据库连接档案。缺失 = 空列表（默认拒绝）。
@@ -144,11 +147,20 @@ pub struct McpConfig {
     pub mariadb_write_profiles: BTreeMap<uuid::Uuid, u64>,
 }
 
+impl fmt::Debug for McpConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("McpConfig")
+            .field("connection_count", &self.connections.len())
+            .field("query_limits", &self.query_limits)
+            .finish_non_exhaustive()
+    }
+}
+
 /// 单个连接档案。
 ///
 /// 与 `ConnectionParams` 一一对应，但**没有密码字段**（V3.1 §3.1 要求 6）：
 /// 密码只能存在于操作系统凭据库，通过 `credential_ref` 引用。
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ConnectionProfile {
     /// 稳定连接标识：Agent 侧可见，工具参数里用它选连接。
@@ -352,13 +364,22 @@ impl ToolPolicy {
 }
 
 /// 通过校验的配置：后续模块只依赖这个类型，不再碰原始 `McpConfig`。
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ValidatedConfig {
     connections: BTreeMap<String, ConnectionProfile>,
     tools: ToolPolicy,
     limits: EffectiveLimits,
     mariadb_write_profiles: BTreeMap<uuid::Uuid, u64>,
     warnings: Vec<String>,
+}
+
+impl fmt::Debug for ValidatedConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ValidatedConfig")
+            .field("connection_count", &self.connections.len())
+            .field("limits", &self.limits)
+            .finish_non_exhaustive()
+    }
 }
 
 impl ValidatedConfig {
@@ -405,7 +426,7 @@ impl ValidatedConfig {
 }
 
 /// 配置加载结果。
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct LoadOutcome {
     /// 解析后的原始配置（尚未做语义校验）。
     pub config: McpConfig,
@@ -415,6 +436,15 @@ pub struct LoadOutcome {
     pub found: bool,
     /// 加载期告警（文件缺失提示等）。
     pub warnings: Vec<String>,
+}
+
+impl fmt::Debug for LoadOutcome {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LoadOutcome")
+            .field("config", &self.config)
+            .field("found", &self.found)
+            .finish_non_exhaustive()
+    }
 }
 
 /// 默认配置文件路径：`AppPaths::config_dir()/mcp.json`。
@@ -449,11 +479,10 @@ pub fn load(explicit: Option<&Path>) -> Result<LoadOutcome> {
             };
             return Ok(LoadOutcome {
                 config: McpConfig::default(),
-                path: path.clone(),
+                path,
                 found: false,
                 warnings: vec![format!(
-                    "mcp.json not found ({}): {source}. Using the default tool configuration and query limits",
-                    path.display()
+                    "mcp.json not found. {source}. Using the default tool configuration and query limits"
                 )],
             });
         }
@@ -591,7 +620,7 @@ pub fn validate_alias(alias: &str) -> Result<()> {
         return Ok(());
     }
     Err(config_error(format!(
-        "Invalid connection alias {alias:?}. Use 1 to {ALIAS_MAX_LEN} lowercase letters, digits, underscores, or hyphens"
+        "Invalid connection alias. Use 1 to {ALIAS_MAX_LEN} lowercase letters, digits, underscores, or hyphens"
     )))
 }
 
@@ -605,8 +634,8 @@ fn validate_profile(profile: &ConnectionProfile, warnings: &mut Vec<String>) -> 
     match profile.driver_id.as_str() {
         "sqlite" => validate_sqlite(profile),
         "mariadb" => validate_mariadb(profile, warnings),
-        other => Err(config_error(format!(
-            "Unsupported driver_id for connection {}: {other}. Built-in drivers in this version: {}",
+        _ => Err(config_error(format!(
+            "Unsupported driver_id for connection {}. Built-in drivers in this version: {}",
             profile.alias,
             KNOWN_DRIVER_IDS.join("、")
         ))),
@@ -625,7 +654,7 @@ fn reject_secret_like_properties(profile: &ConnectionProfile) -> Result<()> {
             .any(|needle| lower.contains(needle));
         if secret_like {
             return Err(config_error(format!(
-                "Connection {} does not allow credential parameter {key} in properties. Store the password in the system credential store and reference it with credential_ref",
+                "Connection {} does not allow credential parameters in properties. Store the password in the system credential store and reference it with credential_ref",
                 profile.alias
             )));
         }
@@ -671,13 +700,13 @@ fn validate_sqlite(profile: &ConnectionProfile) -> Result<()> {
             "read_only" => {
                 read_only = parse_bool(value).ok_or_else(|| {
                     config_error(format!(
-                        "read_only for connection {alias} must be true, false, 1, or 0. Received {value:?}"
+                        "read_only for connection {alias} must be true, false, 1, or 0"
                     ))
                 })?;
             }
-            other => {
+            _ => {
                 return Err(config_error(format!(
-                    "SQLite connection {alias} does not support parameter {other}"
+                    "Unsupported parameter for SQLite connection {alias}. Allowed: read_only"
                 )));
             }
         }
@@ -733,9 +762,9 @@ fn validate_mariadb(profile: &ConnectionProfile, warnings: &mut Vec<String>) -> 
                     )));
                 }
             }
-            other => {
+            _ => {
                 return Err(config_error(format!(
-                    "MariaDB connection {alias} does not support parameter {other}. Allowed: ssl_ca, ssl_cert, ssl_key, and connect_timeout_ms"
+                    "Unsupported parameter for MariaDB connection {alias}. Allowed: ssl_ca, ssl_cert, ssl_key, and connect_timeout_ms"
                 )));
             }
         }
@@ -756,9 +785,7 @@ fn validate_mariadb(profile: &ConnectionProfile, warnings: &mut Vec<String>) -> 
         )));
     }
     if profile.credential_ref.is_none() {
-        warnings.push(format!(
-            "Connection {alias} has no credential_ref. It will try an empty password. To use a credential, save it with `sqarvo-mcp credentials set` and supply the reference"
-        ));
+        warnings.push(MARIADB_MISSING_CREDENTIAL.to_owned());
     }
     Ok(())
 }
@@ -936,7 +963,9 @@ mod tests {
         let mut unknown_property = mariadb_profile("dev");
         unknown_property["properties"] = serde_json::json!({ "charset": "utf8mb4" });
         let error = validate_json(&unknown_property).expect_err("未知 property 必须拒绝");
-        assert!(error.message().contains("charset"));
+        assert_eq!(error.code(), ErrorCode::CONFIG_INVALID);
+        assert!(error.message().contains("Allowed"));
+        assert!(!error.message().contains("charset"));
 
         let mut no_username = mariadb_profile("dev");
         no_username
@@ -968,8 +997,9 @@ mod tests {
         let mut value = mariadb_profile("dev");
         value["properties"] = serde_json::json!({ "db_password": "hunter2" });
         let error = validate_json(&value).expect_err("properties 携带密码必须拒绝");
-        assert!(error.message().contains("db_password"));
-        // 只报键名，不回显值。
+        assert_eq!(error.code(), ErrorCode::CONFIG_INVALID);
+        assert!(error.message().contains("credential parameters"));
+        assert!(!error.message().contains("db_password"));
         assert!(!error.message().contains("hunter2"));
     }
 
@@ -992,18 +1022,19 @@ mod tests {
 
     #[test]
     fn missing_credential_ref_warns_but_starts() {
-        let mut value = mariadb_profile("dev");
+        const ALIAS: &str = "q2-private-mariadb-profile";
+        let mut value = mariadb_profile(ALIAS);
         value
             .as_object_mut()
             .expect("object")
             .remove("credential_ref");
         let validated = validate_json(&value).expect("无凭据引用仍可启动（空密码）");
-        assert!(
-            validated
-                .warnings()
-                .iter()
-                .any(|warning| warning.contains("credential_ref"))
-        );
+        let warning = validated
+            .warnings()
+            .iter()
+            .find(|warning| warning.contains("credential_ref"))
+            .expect("missing credentials are reported");
+        assert!(!warning.contains(ALIAS));
     }
 
     #[test]

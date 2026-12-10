@@ -1064,6 +1064,7 @@ pub struct DataPage {
     selection: gtk::MultiSelection,
     mixed: RefCell<GridSelection>,
     active_edit: RefCell<Option<ActiveEdit>>,
+    input_revision: Cell<u64>,
     edit_viewport_pending: Cell<bool>,
     edit_parked_focus: Cell<bool>,
     full_edit_suspended: Cell<bool>,
@@ -1660,6 +1661,7 @@ impl DataPage {
             selection: selection.clone(),
             mixed: RefCell::default(),
             active_edit: RefCell::new(None),
+            input_revision: Cell::new(0),
             edit_viewport_pending: Cell::new(false),
             edit_parked_focus: Cell::new(false),
             full_edit_suspended: Cell::new(false),
@@ -4351,11 +4353,15 @@ impl DataPage {
         let Some(column) = self.columns.borrow().get(index).cloned() else {
             return;
         };
-        eprintln!(
-            "[data] 点击列头：{}（第 {} 列）→ 信息面板",
-            column.name,
-            index + 1
-        );
+        if crate::qa::enabled() {
+            eprintln!(
+                "[data] 点击列头：{}（第 {} 列）→ 信息面板",
+                column.name,
+                index + 1
+            );
+        } else {
+            eprintln!("[data] 点击第 {} 列列头 → 信息面板", index + 1);
+        }
         // 父表随列一起交给信息面板：主动刷新要知道重新查哪张表，结果集列则没有父表。
         let parent = self.table.borrow().clone();
         (self.callbacks.on_column)(column, parent);
@@ -4490,8 +4496,27 @@ impl DataPage {
         self.write_outcome_unknown.get()
     }
 
-    pub(crate) fn insert_in_flight(&self) -> bool {
-        self.pending_insert.borrow().is_some()
+    pub(crate) fn transaction_outcome_unknown(&self) -> bool {
+        self.transaction_unconfirmed.get()
+    }
+
+    pub(crate) fn close_draft_revision(&self) -> (u64, u64) {
+        (self.history.revision.get(), self.input_revision.get())
+    }
+
+    fn note_input_change(&self) {
+        self.input_revision
+            .set(self.input_revision.get().wrapping_add(1));
+    }
+
+    pub(crate) fn workspace_close_block_reason(&self) -> Option<&'static str> {
+        if self.pending_insert.borrow().is_some() {
+            Some(l10n::t("data_page.inserting"))
+        } else {
+            self.busy
+                .get()
+                .then(|| l10n::t("data_page.txn_action_busy"))
+        }
     }
 
     fn active_read_only_cause(&self) -> Option<ReadOnlyCause> {
@@ -5066,7 +5091,7 @@ impl DataPage {
             self.pending_browse.replace(None);
         }
         self.set_busy(false);
-        eprintln!("[data] 操作失败：[{}] {}", failure.code(), failure.detail());
+        eprintln!("[data] 操作失败：[{}]", failure.code());
         // 权限不足：表头上方常驻「无权限」徽标（不是只靠一句状态行）。
         if failure.code().contains("permission")
             || failure.detail().contains("denied")
@@ -7275,8 +7300,10 @@ impl DataPage {
             // 圆点在：tooltip 会带上「最近一次操作」，可见过程消息清空。
             self.set_status("", "normal");
             self.sync_status_dot();
-        } else {
+        } else if crate::qa::enabled() {
             eprintln!("[data] 操作结果（无状态圆点，只记日志）：{text}");
+        } else {
+            eprintln!("[data] 操作完成（无状态圆点）");
         }
     }
 

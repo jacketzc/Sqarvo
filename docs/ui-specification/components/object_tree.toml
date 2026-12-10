@@ -153,7 +153,7 @@ source = "src/tree.rs::TreePanel::install_handlers"
 [[component.interaction]]
 trigger = "double_click"
 precondition = "连接行"
-result = "已连接时切换展开或折叠；未连接时建立指定档案的浏览会话，连接成功后展开。缺凭据走原对话框，过渡态沿用连接入口守卫。"
+result = "已连接时切换展开或折叠。未连接时建立指定档案的浏览会话，连接成功后展开。缺凭据走原对话框。断开结果未确认时显示「断开未确认」并保留原浏览会话身份。"
 source = "src/tree.rs::TreePanel::activate_row"
 
 [[component.interaction]]
@@ -171,8 +171,8 @@ source = "src/tree.rs::TreePanel::level_for"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "ef19ddac2d83"
-evidence = "test_04_tree.py::test_tree_navigation 验证三档密度的离线单击、双击指定档案、缓存开合、方向键、Enter、全部折叠及实时可访问描述；test_05_disconnect.py 复验主动断开和重新连接。"
+spec_hash = "551b484ebab1"
+evidence = "test_04_tree.py::test_tree_navigation 验证三档密度的离线单击、双击指定档案、缓存开合、方向键、Enter、全部折叠及实时可访问描述。隔离 test_05_disconnect.py::test_menu_driven_active_disconnect 验证主动断开及复连。隔离 test_03_sql.py::test_connection_edit_retries_unknown_browse_release 读取「断开未确认」并核对原浏览会话身份。"
 
 [[component]]
 id = "object_tree.tree.row.catalog"
@@ -487,14 +487,14 @@ impl_notes = ["关闭该连接的浏览会话（树 / 搜索 / DDL）。设计�
 
 [[component.interaction]]
 trigger = "click"
-precondition = "该连接已连接"
-result = "先确认「断开连接？」（说明影响范围；按钮 取消 / 断开连接，破坏性默认取消），确认时复核原浏览会话；会话失效时提示"
-source = "src/tree.rs:3305、src/ui.rs:2954"
+precondition = "该连接已连接或浏览会话断开未确认"
+result = "先用「断开连接？」说明影响范围，默认取消。确认时复核原浏览会话。断开结果未确认时保留原会话身份并显示原因，仍可用此菜单项重新确认并重试。重试只处理浏览会话，保留已打开的标签及草稿。"
+source = "src/ui.rs::confirm_disconnect、src/browse.rs::ConnectionRegistry::dispatch"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "9ea91c17c175"
-evidence = "tests/ui/linux/test_05_disconnect.py::test_menu_driven_active_disconnect：隔离 X11 真实右击、菜单和确认、未连接后双击复连；tests/ui/linux/test_16_workspace_context.py::test_navigation_target_and_clear_selection：独立查询会话断开后实际执行 SQL。 test_41_design_workspace_lease.py 验证断开冻结结构草稿，复连后以新会话读原表。"
+spec_hash = "8a35f055f24b"
+evidence = "隔离 test_05_disconnect.py::test_menu_driven_active_disconnect 验证右击确认及双击复连。隔离 test_05_disconnect.py::test_menu_disconnect_retries_original_browse_session_without_closing_tabs 核对取消零请求、重试同一会话、保留草稿及原查询会话可执行。历史隔离 test_41_design_workspace_lease.py 验证断开冻结结构草稿。"
 
 [[component]]
 id = "object_tree.ctx_menu.refresh_connection"
@@ -578,14 +578,13 @@ impl_notes = [
 [[component.interaction]]
 trigger = "click"
 precondition = "连接存在于配置里"
-result = "该连接已连接时先弹确认（见 edit_connection.confirm）：确认后关闭它名下所有标签、断开连接，再打开已预填的「编辑连接」对话框；未连接时直接打开对话框"
-source = "src/ui.rs:3781、src/ui.rs:3826"
+result = "已连接时先确认关闭影响。确认释放该连接的标签会话与浏览会话后才打开预填的编辑器。未连接且相关释放已结算时直接打开。仍在等待或无法确认标签会话释放时提示原因。浏览断开未确认时可重新确认并重试原会话。"
+source = "src/ui.rs::confirm_edit_saved、src/ui.rs::edit_after_tabs_closed"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "b97f99439c9e"
-commit = "7436cd5"
-evidence = "test_06_mcp_access.py::test_edit_profile_preserves_id_and_increments_revision 验证启动菜单保存原 UUID 并推进 revision；test_16_workspace_context.py::test_navigation_target_and_clear_selection 验证工作区编辑仍使用捕获档案。"
+spec_hash = "74d823954561"
+evidence = "隔离 test_16_workspace_context.py::test_navigation_target_and_clear_selection 验证原档案目标。隔离 test_03_sql.py::test_review_combined_close_keeps_sql_and_result_edits 核对释放顺序。test_connection_edit_waits_for_detached_tab_release 核对已摘页释放。test_connection_edit_retries_unknown_browse_release 核对原浏览会话重试。"
 
 [[component]]
 id = "object_tree.ctx_menu.edit_connection.confirm"
@@ -597,21 +596,20 @@ a11y.name = "编辑连接？"
 style.slot = "overlay"
 native_control = "gtk:AdwAlertDialog / winui:— / swift:—"
 impl_notes = [
-  "只在连接**已连接**时弹：没有会话、没有标签可关的条目直接进编辑，不多一次点击。",
-  "正文两句，第二句单独一行：「未提交的更改会一并丢弃。」；有脏行时换成「其中 N 个标签有未提交的更改，确认后一并丢弃。」",
-  "确认后才关标签、断连接，然后打开对话框；取消则连接与标签保持原样。",
+  "使用 tabs.close_dialog 的关闭守卫，覆盖已绑定或正在绑定该连接的标签，逐个列出 SQL 文本、查询结果更改、表数据更改与未确认输入、结构草稿、活动事务、在途查询及未确认结果。",
+  "存在挡住普通关标签的写入或结构操作时显示原因。取消、Esc、关闭确认框均保留连接、标签和本地编辑。",
 ]
 
 [[component.interaction]]
 trigger = "click"
-precondition = "连接已连接"
-result = "取消：什么都不做；「关闭并编辑」：复核原浏览会话，会话失效时提示，仍有效时关闭确认时捕获并且仍属于该连接的标签（正文列出将放弃的未保存 SQL、结构草稿与未提交更改）→ 断开连接 → 打开已预填的「编辑连接」对话框"
-source = "src/ui.rs:3781、src/tabs.rs:2921"
+precondition = "连接已连接或浏览会话断开未确认，且没有待结算的标签会话释放"
+result = "「关闭并编辑」复核原浏览会话、目标标签、标签连接绑定版本、关闭影响和草稿版本。经普通标签关闭路径依次放弃并确认释放，随后断开浏览会话。即使确认文案相同，草稿变化或发起新的换绑也会使批准失效。浏览断开未确认时保留原会话，重新确认后重试。"
+source = "src/ui.rs::confirm_edit_saved、src/tabs/close_order.rs::TabSet::close_tabs_for_connection"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "5d248f1d2c3c"
-evidence = "tests/ui/linux/results/run.3jtK5EPM/report.json：已连接档案编辑确认列出待放弃 SQL；取消保留 SQL，确认后进入原档案编辑。 test_41_design_workspace_lease.py 验证档案编辑列出结构草稿，取消保留原字段。"
+spec_hash = "598533d6409d"
+evidence = "隔离 test_03_sql.py::test_connection_edit_rechecks_rebind_started_after_approval 核对等待前一标签释放期间，新换绑使旧批准失效，保留 SQL 并在新连接执行。test_connection_edit_rechecks_same_prompt_after_earlier_release 核对相同提示下保留 SQL 新草稿。历史隔离 test_48_dispatch_settlement.py 核对同一脏行的新值、事务和草稿。"
 
 [[component]]
 id = "object_tree.ctx_menu.delete_connection"

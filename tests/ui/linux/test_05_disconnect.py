@@ -1,4 +1,6 @@
 """隔离 X11 中验证主动断开菜单及正常退出的会话回收。"""
+import re
+
 import pytest
 
 import adapter as A
@@ -51,17 +53,24 @@ def reopened_frame_has_row(frame):
     return ops.find_row(frame, "uitest.db")
 
 
-def test_menu_driven_active_disconnect(app_connected):
-    """object_tree.ctx_menu.disconnect: 真实右键菜单和确认框关闭浏览会话。"""
-    frame = app_connected.frame()
-    row = ops.find_row(frame, "uitest.db", "已连接", timeout=10)
+def disconnect_confirmation(inst, frame, status):
+    row = ops.find_row(frame, "uitest.db", status, timeout=10)
     A.mouse_click(A.find_one(row, role_in=("label",), name="uitest.db"), button=3)
     menu = A.wait_until(
         lambda: next((menu for menu in A.query(frame, role_in=("menu",))
-                      if "ctx.disconnect" in A.action_names(menu)), None),
+                      if "ctx.edit-connection" in A.action_names(menu)), None),
         10, "资源右键菜单")
+    actions = A.action_names(menu)
+    expect("ctx.disconnect" in actions and "ctx.connect-saved" not in actions,
+           "菜单提供断开原会话", actions)
     A.window_action(menu, "ctx.disconnect")
-    dialog = A.wait_dialog(app_connected.app, "断开连接？")
+    return A.wait_dialog(inst.app, "断开连接？")
+
+
+def test_menu_driven_active_disconnect(app_connected):
+    """object_tree.ctx_menu.disconnect: 真实右键菜单和确认框关闭浏览会话。"""
+    frame = app_connected.frame()
+    dialog = disconnect_confirmation(app_connected, frame, "已连接")
     A.click(A.find_one(dialog, role_in=("button",), name="断开连接"))
     ops.find_row(frame, "uitest.db", "未连接", timeout=15)
     expect(ops.find_row(frame, "main") is None, "主动断开移除该会话的树层")
@@ -69,3 +78,38 @@ def test_menu_driven_active_disconnect(app_connected):
         row = ops.find_row(frame, "uitest.db", "未连接", timeout=15)
         A.mouse_click(row, count=2)
         ops.wait_connected(frame, "uitest.db", timeout=20)
+
+
+def test_menu_disconnect_retries_original_browse_session_without_closing_tabs(ui_instance, monkeypatch):
+    """object_tree.ctx_menu.disconnect, object_tree.tree.row.conn, tabs.query.editor."""
+    monkeypatch.setenv("SQARVO_QA_DROP_SUCCESS_REPLY", "BrowseDisconnect")
+    inst = ui_instance("disconnect_retry_keeps_sql").start(autoconnect=True)
+    frame = inst.wait_autoconnected()
+    page = ops.open_sql_page(frame)
+    sql = "SELECT 'query-kept'"
+    editor = ops.write_sql(page, sql)
+    A.wait_enabled(A.find_one(page, role_in=("button",), name="执行全文"), 10)
+
+    with step("cancel_and_retry_an_unconfirmed_ordinary_disconnect"):
+        dialog = disconnect_confirmation(inst, frame, "已连接")
+        A.click(A.find_one(dialog, role_in=("button",), name="断开连接"))
+        ops.find_row(frame, "uitest.db", "断开未确认", timeout=10)
+        expect("[qa.reply] suppressed successful BrowseDisconnect" in inst.log_text(),
+               "真实断开成功，前端未收到回执")
+
+        dialog = disconnect_confirmation(inst, frame, "断开未确认")
+        A.find_one(dialog, role_in=("label",), name_contains="重试原浏览会话")
+        A.click(A.find_one(dialog, role_in=("button",), name="取消"))
+        A.wait_gone(lambda: A.find_dialog(inst.app, "断开连接？"), 8, "取消重试")
+        expect(inst.log_text().count("断开浏览会话：") == 1, "取消不发出重试请求")
+
+        dialog = disconnect_confirmation(inst, frame, "断开未确认")
+        A.click(A.find_one(dialog, role_in=("button",), name="断开连接"))
+        ops.find_row(frame, "uitest.db", "未连接", timeout=15)
+        requests = re.findall(r"断开浏览会话：[^\n]*（连接 ([^，]+)，请求", inst.log_text())
+        expect(len(requests) == 2 and requests[0] == requests[1],
+               "重试仍关闭原浏览会话", requests)
+        expect(A.text_value(editor) == sql, "保留 SQL 草稿和编辑器")
+        expect(not A.find_dialog(inst.app, "编辑连接"), "普通断开没有进入档案编辑器")
+        ops.execute_sql(page)
+        A.find_one(page, role_in=("table cell",), name="query-kept", timeout=10)

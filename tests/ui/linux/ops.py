@@ -265,6 +265,19 @@ def wait_query_done(page, min_rows=1, timeout=20):
     return rows
 
 
+def wait_query_editable(inst, offset, timeout=12):
+    """Wait for edit eligibility from the execution started at this log offset."""
+    wait_until(lambda: "[query] 结果可编辑" in inst.log_text()[offset:].splitlines(),
+               timeout, "结果编辑已就绪")
+
+
+def catalog_updates(inst, offset=0):
+    """Count catalog confirmations without matching catalog names."""
+    return sum(line.startswith("[tabs] 标签 ") and
+               (" 库上下文已更新" in line or " 库上下文：" in line)
+               for line in inst.log_text()[offset:].splitlines())
+
+
 def sql_summary(frame):
     """窗口状态栏「SQL: …」摘要（活动页专属表面）。"""
     return [nm(button) for group in query(frame, role_in=("grouping",), name="全局状态栏")

@@ -1,5 +1,8 @@
 """S30 view_design.workspace, inspector.object.ddl and table_design.plan on SQLite."""
 
+from contextlib import closing
+import json
+from pathlib import Path
 import re
 import sqlite3
 
@@ -8,9 +11,9 @@ import ops
 import pytest
 from ops import StepFailure, expect, step
 from test_14_inspector_no_cache import _inspector, _pane_button
-from test_15_refresh_regressions import _objects_grid, _objects_page, _wait_list_loaded
+from test_15_refresh_regressions import _objects_grid, _objects_page, _start, _wait_list_loaded
 from test_25_data_page_clipboard import clipboard_raw
-from test_40_table_design import button, object_menu
+from test_40_table_design import button, designer, field_names, object_menu, table_name
 from test_44_schema_designer import _preview, _sql
 from test_44_schema_object_commands import _cell, _command
 
@@ -122,6 +125,104 @@ def test_create_view_uses_real_plan_readback_and_close_guard(ui_instance):
             expect(db.execute("SELECT visible_id FROM s30_created LIMIT 1").description[0][0]
                    == "visible_id", "独立连接可实际查询创建的视图")
         A.find_one(frame, role_in=("page tab",), name="s30_created · 设计", timeout=15)
+
+
+@pytest.mark.parametrize("kind", ["table", "view"])
+def test_committed_sqlite_creation_rejects_replacement_with_restored_cookie(ui_instance, kind):
+    """table_design.workspace, table_design.save, view_design.workspace: confirmed CREATE and ownership."""
+    name = "q2_replaced"
+    inst = (start_views(ui_instance, "q2_replace_view") if kind == "view"
+            else _start(ui_instance, "q2_replace_table"))
+    frame = inst.frame()
+    with step("prepare_real_strict_create"):
+        if kind == "view":
+            A.click(button(_objects_page(frame), "新建视图"))
+            page = view_workspace(frame)
+            editor = view_query(page)
+            A.wait_until(lambda: "editable" in A.states(editor), 15, "视图查询可编辑")
+            A.set_text(A.find_one(page, role_in=("entry", "text"), name="视图名称"), name)
+            A.set_text(editor, "SELECT id AS visible_id FROM widgets")
+            save = button(page, "保存")
+        else:
+            _wait_list_loaded(inst)
+            A.click(button(_objects_page(frame), "新建表"))
+            page = designer(frame)
+            entry = table_name(page)
+            A.mouse_click(entry)
+            A.set_text(entry, name)
+            A.press_keys("Return")
+            A.click(button(page, "添加字段"))
+            A.wait_until(lambda: field_names(page), 10, "草稿字段已加入")
+            save = button(page, "保存结构")
+        A.click(save)
+        plan = _preview(inst)
+        confirm = button(plan, "确认执行")
+
+    journal_path = Path(inst.env["XDG_DATA_HOME"]) / "sqarvo/schema/operations.sqlite"
+
+    def operation(journal):
+        row = journal.execute("SELECT body FROM operation ORDER BY serial DESC LIMIT 1").fetchone()
+        return json.loads(row[0]) if row else None
+
+    def submitted():
+        try:
+            with closing(sqlite3.connect(f"{journal_path.as_uri()}?mode=ro", uri=True)) as journal:
+                record = operation(journal)
+                return record and record["steps"][0]["state"] == "Unconfirmed"
+        except sqlite3.OperationalError:
+            return False
+
+    def definition(native):
+        row = native.execute("SELECT sql FROM sqlite_schema WHERE name = ?", (name,)).fetchone()
+        return row[0] if row else None
+
+    with step("replace_after_commit_before_backend_readback"):
+        with closing(sqlite3.connect(inst.db, isolation_level=None)) as native:
+            native.execute("BEGIN IMMEDIATE")
+            A.click(confirm)
+            A.wait_until(submitted, 4, "结构操作已持久记录并等待 SQLite 写锁")
+            # Hold terminal journal persistence until a separate connection has
+            # dropped and recreated the committed object with exactly its DDL.
+            with closing(sqlite3.connect(journal_path, isolation_level=None)) as journal:
+                journal.execute("BEGIN IMMEDIATE")
+                native.execute("ROLLBACK")
+                ddl = A.wait_until(lambda: definition(native), 1, "独立连接读到真正提交的 CREATE")
+                sequence = native.execute("PRAGMA schema_version").fetchone()[0]
+                with native:
+                    native.execute("BEGIN IMMEDIATE")
+                    native.execute(f"DROP {kind} {name}")
+                    native.execute(ddl)
+                expect(definition(native) == ddl, "重建对象保留同名、同类型和相同的原生定义")
+                expect(native.execute("PRAGMA schema_version").fetchone()[0] == sequence + 2,
+                       "数据库记录了独立的 DROP 和 CREATE")
+                native.execute(f"PRAGMA schema_version = {sequence}")
+                expect(native.execute("PRAGMA schema_version").fetchone()[0] == sequence,
+                       "替代对象同时复用了原目录版本")
+                journal.execute("ROLLBACK")
+
+    with step("retry_keeps_success_and_the_unbound_design"):
+        saved = A.wait_dialog(inst.app, "保存成功", timeout=15)
+        A.find_one(saved, role_in=("label",), name_contains="暂时无法加载结构")
+        A.click(button(saved, "关闭"))
+        A.wait_gone(lambda: A.find_dialog(inst.app, "保存成功"), 10, "关闭本次保存回执")
+        reads = inst.log_text().count("[db-rpc] ReadSnapshot")
+        A.click(button(page, "重新读取结构"))
+        A.wait_until(lambda: inst.log_text().count("[db-rpc] ReadSnapshot") > reads,
+                     10, "重新读取派发结构快照请求")
+        A.find_one(page, role_in=("label",), name_contains="暂时无法加载结构", timeout=15)
+        expect("sensitive" not in A.states(save), "缺少归属凭据时保存保持禁用")
+        expect(not A.query(frame, role_in=("page tab",), name=f"{name} · 设计"),
+               "草稿标签未接管重建对象")
+        expect(inst.log_text().count("[db-rpc] ApplyPlan") == 1, "重新读取只读且没有再次派发写入")
+        with closing(sqlite3.connect(f"{journal_path.as_uri()}?mode=ro", uri=True)) as journal:
+            record = operation(journal)
+        expect(record["state"] == "Succeeded" and record["steps"][0]["state"] == "Confirmed",
+               "持久回执保留数据库确认的成功", record)
+        expect(not record.get("readback"), "回执没有把替代对象作为已验证的创建结果")
+        with closing(sqlite3.connect(f"{inst.db.as_uri()}?mode=ro", uri=True)) as native:
+            expect(definition(native) == ddl, "重新读取后替代对象定义保持原样")
+            expect(native.execute("PRAGMA schema_version").fetchone()[0] == sequence,
+                   "重新读取没有修改数据库结构")
 
 
 def test_existing_sqlite_view_shows_readonly_select_and_inspector_ddl(ui_instance):

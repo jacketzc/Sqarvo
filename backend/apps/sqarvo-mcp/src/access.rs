@@ -50,7 +50,7 @@ use tokio_util::sync::CancellationToken;
 
 use uuid::Uuid;
 
-use crate::config::{EffectiveLimits, ValidatedConfig, validate_alias};
+use crate::config::{EffectiveLimits, MARIADB_MISSING_CREDENTIAL, ValidatedConfig, validate_alias};
 
 struct MetadataRegistration {
     read: MetadataRead,
@@ -643,7 +643,13 @@ impl AccessService {
         store: ProfileStore,
     ) -> Result<Self> {
         let limits = *config.limits();
-        store.list()?;
+        // Startup uses shared profiles after migration removes legacy connections from mcp.json.
+        if store.list()?.iter().any(|profile| {
+            profile.params.driver_id.as_str() == "mariadb"
+                && profile.params.credential_ref.is_none()
+        }) {
+            tracing::warn!("{MARIADB_MISSING_CREDENTIAL}");
+        }
         let queries = Arc::new(QueryRegistry::new(limits.query_limits()));
         let guard = AccessGuard {
             config: Arc::clone(&config),

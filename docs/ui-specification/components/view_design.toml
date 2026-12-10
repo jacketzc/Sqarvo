@@ -27,7 +27,7 @@ native_control = "gtk:AdwTabView / GtkEntry / GtkSourceView / GtkPaned"
 a11y.name = "视图设计器 / 视图名称 / 视图查询"
 style.metrics = ["table_grid_inset", "table_top_height", "table_top_button", "table_top_padding", "table_tool_button_radius", "query_editor_status_height"]
 impl_notes = [
-  "普通视图数据页与设计标签各自独立。正式视图设计标签按连接档案、浏览会话和完整对象身份复用。新建草稿按独立标识建标签，确认保存并回读后采用真实身份。",
+  "普通视图数据页与设计标签各自独立。正式视图设计标签按连接档案、浏览会话和完整对象身份复用。SQLite 新建草稿独立建标签，仅在本次操作的创建凭据和结构指纹与原会话的回读匹配后采用正式身份。",
   "新建草稿在需要结构会话时才申请工作区额度。已有视图设计沿用独占结构会话、标签脏标记和关闭保护。",
   "名称行与表设计器共用原生控件、度量和名称及连接范围的排列。",
   "新建和已有视图共用一个 SQL 编辑器。已有视图默认显示格式化 SELECT，名称保持原样。工作区使用同一套界面结构，局部状态与重试沿用工具栏。",
@@ -48,13 +48,13 @@ source = "src/tabs/design.rs::TabSet::open_design、src/tabs/design/view.rs::Vie
 [[component.interaction]]
 trigger = "click"
 precondition = "视图草稿有可提交的查询，驱动和实际会话支持该目标动作"
-result = "保存显示实际 SQL，确认后自动执行、读取真实结果并刷新。已有视图修改成功后复用当前设计标签并刷新已打开的数据页。失败保留草稿。确认删除后原标签保留内容，显示对象已不存在并释放会话。重建的同名视图另开标签。"
+result = "保存显示实际 SQL，确认后自动执行、读取真实结果并刷新。SQLite 新建成功但未验证归属时保留草稿标签，重新读取可查询本次操作迟到的创建凭据并核对原会话。已有视图修改成功后复用当前设计标签并刷新已打开的数据页。失败保留草稿。确认删除后原标签保留内容，显示对象已不存在并释放会话。重建的同名视图另开标签。"
 source = "src/tabs/design/submission.rs::TabSet::request_design_plan"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "715eda34a012"
-evidence = "隔离 test_existing_sqlite_view_shows_readonly_select_and_inspector_ddl、test_view_without_select_definition_uses_readonly_editor、test_existing_sqlite_view_edits_previews_saves_and_refreshes 核对只读原因、原生定义、可编辑视图及真实保存。 隔离 test_45_view_design.py 与 test_46_view_data_preview.py 验证新建、已有和特殊视图共用一个编辑器，Inspector 独立显示原文，实际保存和预览可用。s30r1_mariadb_preview_probe.py 核对单编辑器、原生属性、一次确认、刷新和已检测并发拒绝。"
+spec_hash = "605df70bb3e3"
+evidence = "隔离 test_existing_sqlite_view_shows_readonly_select_and_inspector_ddl、test_view_without_select_definition_uses_readonly_editor、test_existing_sqlite_view_edits_previews_saves_and_refreshes 核对只读原因、原生定义、可编辑视图及真实保存。 隔离 test_45_view_design.py 与 test_46_view_data_preview.py 验证新建、已有和特殊视图共用一个编辑器，Inspector 独立显示原文，实际保存和预览可用。test_committed_sqlite_creation_rejects_replacement_with_restored_cookie[view] 核对成功回执、重新读取及恢复目录版本的重建视图仍未绑定草稿标签。s30r1_mariadb_preview_probe.py 核对单编辑器、原生属性、一次确认、刷新和已检测并发拒绝。"
 
 [[component]]
 id = "view_design.toolbar"

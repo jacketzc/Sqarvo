@@ -194,6 +194,9 @@ pub struct Snapshot {
     /// Opaque evidence for a logical object at one native revision, without rename continuity.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub revision_identity: Option<String>,
+    /// Evidence of a strict creation observed continuously on this native session.
+    #[serde(skip)]
+    pub creation_evidence: Option<String>,
     /// Native catalog sequence advanced once by a supported rename, if available.
     #[serde(default)]
     pub catalog_sequence: Option<u32>,
@@ -236,6 +239,7 @@ impl Snapshot {
             concurrency: None,
             object_identity: None,
             revision_identity: None,
+            creation_evidence: None,
             catalog_sequence: None,
             coverage: BTreeMap::new(),
             actions: BTreeMap::new(),

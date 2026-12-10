@@ -77,10 +77,10 @@ impl MariaDbConfig {
                 PROP_CONNECT_TIMEOUT_MS => {
                     connect_timeout = parse_timeout(value)?;
                 }
-                other => {
-                    return Err(config_error(format!(
-                        "Unsupported MariaDB connection parameter: {other}"
-                    )));
+                _ => {
+                    return Err(config_error(
+                        "Unsupported MariaDB connection parameter. Allowed: ssl_ca, ssl_cert, ssl_key, and connect_timeout_ms",
+                    ));
                 }
             }
         }

@@ -383,7 +383,7 @@ mod tests {
         // 复数条目：zh 恒一条；en n==1 走 en_one。
         assert_eq!(
             tf_n("tabs.close_body_dirty", 1, &[("dirty", "1".into())]),
-            "该标签有 1 行未提交的更改。关闭会丢失这些更改：可以选择先保存，或直接放弃。"
+            "此标签有 1 行未提交的更改。"
         );
         set_current(Lang::En);
         assert_eq!(t("dialogs.close_guard_heading"), "Uncommitted Changes");

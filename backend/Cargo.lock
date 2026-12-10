@@ -2363,6 +2363,8 @@ name = "sqarvo-backend-service"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "http",
+ "hyper-util",
  "sqarvo-common",
  "sqarvo-connection",
  "sqarvo-drivers",
@@ -2373,6 +2375,8 @@ dependencies = [
  "tempfile",
  "time",
  "tokio",
+ "tonic",
+ "tower",
  "tracing",
  "tracing-subscriber",
 ]
@@ -2398,6 +2402,7 @@ dependencies = [
  "sqarvo-transaction",
  "time",
  "tokio",
+ "tokio-util",
  "tracing",
 ]
 
@@ -2553,6 +2558,7 @@ name = "sqarvo-query-engine"
 version = "0.1.0"
 dependencies = [
  "sqarvo-common",
+ "tokio-util",
 ]
 
 [[package]]
@@ -2567,6 +2573,7 @@ dependencies = [
  "prost-types",
  "protoc-bin-vendored",
  "rusqlite",
+ "socket2",
  "sqarvo-common",
  "sqarvo-connection",
  "sqarvo-driver-api",
@@ -2579,6 +2586,7 @@ dependencies = [
  "time",
  "tokio",
  "tokio-stream",
+ "tokio-util",
  "tonic",
  "tonic-prost",
  "tonic-prost-build",

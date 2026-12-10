@@ -791,7 +791,7 @@ async fn count_rows(
         Err(_elapsed) => {
             if let Err(error) = control.kill_query().await {
                 tracing::warn!(
-                    %error,
+                    code = %error.code(),
                     "KILL QUERY failed after the MariaDB exact row count timed out. The count will finish on its own, and no count will be returned for this request"
                 );
             }
@@ -801,7 +801,8 @@ async fn count_rows(
                 Ok(_) => {}
                 Err(error) => {
                     if !is_query_interrupted(&error) {
-                        tracing::warn!(%error, "MariaDB returned an error other than query interruption during count timeout cleanup");
+                        let failure = map_error(error, "MariaDB row count cleanup failed");
+                        tracing::warn!(code = %failure.code(), "MariaDB returned an error other than query interruption during count timeout cleanup");
                     }
                 }
             }

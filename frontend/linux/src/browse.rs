@@ -34,6 +34,7 @@ use std::time::Instant;
 
 use async_channel::{Receiver, Sender};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+use tokio::sync::oneshot;
 
 use crate::backend::client::BackendClient;
 use crate::backend::connection::ConnectionFailure;
@@ -63,6 +64,8 @@ pub enum ConnectionState {
     Connected,
     /// 正在关闭会话。
     Disconnecting,
+    /// The close receipt is missing. Retain the same connection for a retry.
+    DisconnectUnconfirmed,
     /// 建立失败（保留原因，可重试）。
     Failed,
 }
@@ -76,6 +79,7 @@ impl ConnectionState {
             Self::Connecting => "connecting",
             Self::Connected => "connected",
             Self::Disconnecting => "disconnecting",
+            Self::DisconnectUnconfirmed => "disconnect-unconfirmed",
             Self::Failed => "failed",
         }
     }
@@ -86,6 +90,10 @@ impl ConnectionState {
         matches!(self, Self::Connected)
     }
 
+    pub(crate) fn can_request_disconnect(self) -> bool {
+        matches!(self, Self::Connected | Self::DisconnectUnconfirmed)
+    }
+
     /// 树节点右侧的状态文字。
     #[must_use]
     pub fn badge(self) -> &'static str {
@@ -94,6 +102,7 @@ impl ConnectionState {
             Self::Connecting => l10n::t("object_tree.badge_connecting"),
             Self::Connected => l10n::t("object_tree.badge_connected"),
             Self::Disconnecting => l10n::t("object_tree.badge_disconnecting"),
+            Self::DisconnectUnconfirmed => l10n::t("object_tree.badge_disconnect_unconfirmed"),
             Self::Failed => l10n::t("object_tree.badge_failed"),
         }
     }
@@ -138,7 +147,9 @@ impl SavedClickAction {
 pub fn saved_click_action(state: ConnectionState, saved: &SavedConnection) -> SavedClickAction {
     match state {
         ConnectionState::Connected => SavedClickAction::ToggleExpanded,
-        ConnectionState::Connecting | ConnectionState::Disconnecting => SavedClickAction::Ignore,
+        ConnectionState::Connecting
+        | ConnectionState::Disconnecting
+        | ConnectionState::DisconnectUnconfirmed => SavedClickAction::Ignore,
         ConnectionState::Disconnected | ConnectionState::Failed => {
             let needs_credential = saved.driver != crate::config::SQLITE_DRIVER_ID;
             if needs_credential && saved.credential_ref.trim().is_empty() {
@@ -374,10 +385,7 @@ pub enum SessionEvent {
         result: Result<Vec<(String, String)>, String>,
     },
     /// 线程自身故障（之后不会再有结果）。
-    Broken {
-        /// 可展示的原因。
-        message: String,
-    },
+    Broken(std::io::ErrorKind),
 }
 
 /// 浏览会话 worker 的句柄。
@@ -399,12 +407,7 @@ impl SessionWorker {
                 {
                     Ok(runtime) => runtime,
                     Err(error) => {
-                        let _ = events_tx.send_blocking(SessionEvent::Broken {
-                            message: l10n::tf(
-                                "object_tree.session_worker_runtime_failed",
-                                &[("error", error.to_string())],
-                            ),
-                        });
+                        let _ = events_tx.send_blocking(SessionEvent::Broken(error.kind()));
                         return;
                     }
                 };
@@ -483,6 +486,14 @@ async fn session_loop(
                 let endpoint_path = endpoint_path.clone();
                 tokio::spawn(async move {
                     let result = disconnect_once(&endpoint_path, &connection_id).await;
+                    #[cfg(debug_assertions)]
+                    let result = if result.is_ok()
+                        && crate::backend::worker::drop_success_reply_for_qa("BrowseDisconnect")
+                    {
+                        Err(l10n::t("object_tree.disconnect_timeout").to_owned())
+                    } else {
+                        result
+                    };
                     let _ = events
                         .send(SessionEvent::Closed {
                             request,
@@ -497,8 +508,8 @@ async fn session_loop(
                 connection_id,
             } => {
                 tokio::spawn(async move {
-                    if let Err(error) = disconnect_with(&client, &connection_id).await {
-                        eprintln!("[browse] 迟到的浏览会话释放未确认：{error}");
+                    if disconnect_with(&client, &connection_id).await.is_err() {
+                        eprintln!("[browse] 迟到的浏览会话释放未确认");
                     }
                 });
             }
@@ -548,7 +559,6 @@ async fn connect_once(
     display_name: &str,
     params: ConnectionParams,
 ) -> Result<(BrowseSession, BackendClient), ConnectionFailure> {
-    let driver = params.driver_id.clone();
     let client = client_for(endpoint_path)
         .await
         .map_err(|message| ConnectionFailure::Other {
@@ -566,8 +576,7 @@ async fn connect_once(
     })??;
     let latency_millis = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     eprintln!(
-        "[browse] 浏览会话已建立：连接「{display_name}」驱动 {}（请求 {driver}），\
-         连接 {}，会话 {}，{latency_millis} ms",
+        "[browse] 浏览会话已建立：驱动 {}，连接 {}，会话 {}，{latency_millis} ms",
         opened.driver_id, opened.connection_id, opened.session_id
     );
     Ok((
@@ -595,16 +604,28 @@ async fn disconnect_with(client: &BackendClient, connection_id: &str) -> Result<
             &[("error", error.short().to_owned())],
         )
     })?;
-    tokio::time::timeout(
+    let response = tokio::time::timeout(
         DISCONNECT_TIMEOUT,
         service.disconnect(DisconnectRequest {
             connection_id: connection_id.to_owned(),
         }),
     )
     .await
-    .map_err(|_| l10n::t("object_tree.disconnect_timeout").to_owned())?
-    .map_err(|status| format!("{}（{}）", status.message(), status.code()))?;
-    Ok(())
+    .map_err(|_| l10n::t("object_tree.disconnect_timeout").to_owned())?;
+    match response {
+        Ok(_) => Ok(()),
+        Err(status)
+            if status.code() == tonic::Code::NotFound
+                && status
+                    .metadata()
+                    .get(crate::backend::connection::ERROR_CODE_METADATA_KEY)
+                    .and_then(|code| code.to_str().ok())
+                    == Some("session.not_found") =>
+        {
+            Ok(())
+        }
+        Err(status) => Err(format!("{}（{}）", status.message(), status.code())),
+    }
 }
 
 async fn list_sessions_once(endpoint_path: &Path) -> Result<Vec<(String, String)>, String> {
@@ -649,6 +670,7 @@ pub struct ConnectionRegistry {
     next_request: Cell<u64>,
     /// 未完成的请求（日志与断言用；也防止响应找不到主人）。
     pending: RefCell<HashMap<u64, &'static str>>,
+    disconnect_receipts: RefCell<HashMap<u64, oneshot::Sender<bool>>>,
     /// 最近一次 `ListSessions` 的结果（#119 信息面板的「会话数」）。
     ///
     /// `None` = 还没读过。存的是 `(会话 ID, 展示名)`；展示名就是建立会话时的
@@ -669,6 +691,7 @@ impl ConnectionRegistry {
             listeners: RefCell::new(Vec::new()),
             next_request: Cell::new(1),
             pending: RefCell::new(HashMap::new()),
+            disconnect_receipts: RefCell::new(HashMap::new()),
             sessions: RefCell::new(None),
         });
         Ok((registry, events))
@@ -871,11 +894,12 @@ impl ConnectionRegistry {
     /// 重连之后点一下节点即可。
     pub fn reset_sessions(&self, reason: &str) {
         self.pending.borrow_mut().clear();
+        self.disconnect_receipts.borrow_mut().clear();
         self.sessions.replace(None);
         let mut entries = self.entries.borrow_mut();
         let mut dropped = 0usize;
         for entry in entries.iter_mut() {
-            if entry.state.is_connected() || entry.state == ConnectionState::Connecting {
+            if entry.state != ConnectionState::Disconnected {
                 dropped += 1;
             }
             entry.hub = None;
@@ -887,7 +911,7 @@ impl ConnectionRegistry {
         drop(entries);
         self.data_session.replace(None);
         if dropped > 0 {
-            eprintln!("[browse] 全部浏览会话作废（{dropped} 条）：{reason}");
+            eprintln!("[browse] 全部浏览会话作废（{dropped} 条）");
             self.notify();
         }
     }
@@ -928,6 +952,7 @@ impl ConnectionRegistry {
                 ConnectionState::Connected
                     | ConnectionState::Connecting
                     | ConnectionState::Disconnecting
+                    | ConnectionState::DisconnectUnconfirmed
             ) {
                 return;
             }
@@ -936,7 +961,7 @@ impl ConnectionRegistry {
             (params_from_saved(&entry.saved), entry.saved.name.clone())
         };
         let request = self.take_request("open");
-        eprintln!("[browse] 建立浏览会话：连接「{name}」（请求 {request}）");
+        eprintln!("[browse] 建立浏览会话：连接 {key}（请求 {request}）");
         self.worker.send(SessionCommand::Open {
             request,
             key: key.to_owned(),
@@ -948,13 +973,25 @@ impl ConnectionRegistry {
 
     /// 断开一条连接的浏览会话（数据页会话不受影响：它们是两条会话）。
     pub fn disconnect(self: &Rc<Self>, key: &str) {
+        self.request_disconnect(key);
+    }
+
+    /// The profile editor waits for this browse session's close receipt.
+    pub fn disconnect_and_wait(&self, key: &str) -> Option<oneshot::Receiver<bool>> {
+        let request = self.request_disconnect(key)?;
+        let (receipt, result) = oneshot::channel();
+        self.disconnect_receipts
+            .borrow_mut()
+            .insert(request, receipt);
+        Some(result)
+    }
+
+    fn request_disconnect(&self, key: &str) -> Option<u64> {
         let connection_id = {
             let mut entries = self.entries.borrow_mut();
-            let Some(entry) = entries.iter_mut().find(|entry| entry.key == key) else {
-                return;
-            };
-            if !entry.state.is_connected() {
-                return;
+            let entry = entries.iter_mut().find(|entry| entry.key == key)?;
+            if !entry.state.can_request_disconnect() || entry.connection_id.is_empty() {
+                return None;
             }
             entry.state = ConnectionState::Disconnecting;
             entry.detail = l10n::t("object_tree.detail_disconnecting").to_owned();
@@ -968,6 +1005,7 @@ impl ConnectionRegistry {
             connection_id,
         });
         self.notify();
+        Some(request)
     }
 
     /// 主动读一次后端会话列表并写日志。`reason` 出现在日志里，便于把前后两次对上。
@@ -1004,6 +1042,16 @@ impl ConnectionRegistry {
             .find(|entry| entry.key == key && entry.state.is_connected())
             .map(|entry| entry.session_id.clone())
             .filter(|session_id| !session_id.is_empty())
+    }
+
+    /// Returns the exact live or unconfirmed browse binding eligible for release.
+    pub(crate) fn owns_session_for_close(&self, key: &str, session_id: &str) -> bool {
+        !session_id.is_empty()
+            && self.entries.borrow().iter().any(|entry| {
+                entry.key == key
+                    && entry.state.can_request_disconnect()
+                    && entry.session_id == session_id
+            })
     }
 
     /// 某条连接的元数据通道（库选择器按连接缓存库列表用）。
@@ -1098,7 +1146,7 @@ impl ConnectionRegistry {
             | SessionEvent::Failed { request, .. }
             | SessionEvent::Closed { request, .. }
             | SessionEvent::Sessions { request, .. } => request,
-            SessionEvent::Broken { .. } => return true,
+            SessionEvent::Broken(_) => return true,
         };
         self.pending.borrow().contains_key(request)
     }
@@ -1150,12 +1198,12 @@ impl ConnectionRegistry {
                         });
                         Some(hub)
                     }
-                    Err(error) => {
-                        eprintln!("[browse] 元数据通道启动失败（{key}）：{error}");
+                    Err(_) => {
+                        eprintln!("[browse] 元数据通道启动失败（{key}）");
                         None
                     }
                 };
-                let name = {
+                {
                     let mut entries = self.entries.borrow_mut();
                     let Some(entry) = entries.iter_mut().find(|entry| entry.key == key) else {
                         eprintln!("[browse] 会话回来了但连接已不在注册表：{key}");
@@ -1172,10 +1220,9 @@ impl ConnectionRegistry {
                         &[("latency_millis", latency_millis.to_string())],
                     );
                     entry.hub = hub;
-                    entry.saved.name.clone()
-                };
+                }
                 eprintln!(
-                    "[browse] 连接「{name}」已可浏览：会话 {session_id}（{latency_millis} ms，\
+                    "[browse] 连接 {key} 已可浏览：会话 {session_id}（{latency_millis} ms，\
                      已连接 {} 条）",
                     self.connected_count()
                 );
@@ -1191,7 +1238,7 @@ impl ConnectionRegistry {
                 code,
             } => {
                 self.pending.borrow_mut().remove(&request);
-                let name = {
+                {
                     let mut entries = self.entries.borrow_mut();
                     let Some(entry) = entries.iter_mut().find(|entry| entry.key == key) else {
                         return;
@@ -1208,9 +1255,8 @@ impl ConnectionRegistry {
                             ("message", message.clone()),
                         ],
                     );
-                    entry.saved.name.clone()
-                };
-                eprintln!("[browse] 连接「{name}」{stage}失败：[{code}] {message}");
+                }
+                eprintln!("[browse] 连接 {key} {stage}失败：[{code}]");
                 self.notify();
             }
             SessionEvent::Closed {
@@ -1219,42 +1265,49 @@ impl ConnectionRegistry {
                 result,
             } => {
                 self.pending.borrow_mut().remove(&request);
+                let receipt = self.disconnect_receipts.borrow_mut().remove(&request);
                 let was_active = self.active_key().as_deref() == Some(key.as_str());
-                let name = {
+                let confirmed = {
                     let mut entries = self.entries.borrow_mut();
                     let Some(entry) = entries.iter_mut().find(|entry| entry.key == key) else {
                         return;
                     };
-                    // 通道随条目一起释放：树下一次展开会发现会话已不存在。
                     entry.hub = None;
-                    entry.session_id.clear();
-                    entry.connection_id.clear();
-                    entry.state = ConnectionState::Disconnected;
-                    entry.detail = match &result {
-                        Ok(()) => l10n::t("object_tree.detail_closed").to_owned(),
-                        Err(error) => l10n::tf(
+                    // The snapshot retirement path may already have confirmed closure.
+                    let confirmed = result.is_ok() || entry.connection_id.is_empty();
+                    if confirmed {
+                        entry.session_id.clear();
+                        entry.connection_id.clear();
+                        entry.state = ConnectionState::Disconnected;
+                        entry.detail = l10n::t("object_tree.detail_closed").to_owned();
+                    } else if let Err(error) = &result {
+                        entry.state = ConnectionState::DisconnectUnconfirmed;
+                        entry.detail = l10n::tf(
                             "object_tree.detail_disconnect_failed",
                             &[("error", error.clone())],
-                        ),
-                    };
-                    entry.saved.name.clone()
+                        );
+                    }
+                    confirmed
                 };
-                match result {
+                match &result {
                     Ok(()) => eprintln!(
-                        "[browse] 连接「{name}」的浏览会话已断开（剩余已连接 {} 条）",
+                        "[browse] 连接 {key} 的浏览会话已断开（剩余已连接 {} 条）",
                         self.connected_count()
                     ),
-                    Err(error) => eprintln!("[browse] 连接「{name}」断开失败：{error}"),
+                    Err(_) => eprintln!("[browse] 连接 {key} 断开失败"),
                 }
                 if was_active {
                     // 数据页是**另一条**会话，不受影响；这里必须说清楚，不能让用户以为数据没了。
                     eprintln!(
-                        "[browse] 注意：「{name}」是当前数据页绑定的连接，但数据页用的是它自己的会话（{}），\
+                        "[browse] 注意：连接 {key} 是当前数据页绑定的连接，但数据页用的是它自己的会话（{}），\
                          浏览会话断开不影响数据页",
                         self.data_session().unwrap_or_else(|| "未知".to_owned())
                     );
                 }
                 self.notify();
+                if let Some(receipt) = receipt {
+                    let _ = receipt.send(confirmed);
+                }
             }
             SessionEvent::Sessions {
                 request,
@@ -1268,29 +1321,17 @@ impl ConnectionRegistry {
                         // 真的返回过的数字，不按注册表条数推算。
                         self.sessions.replace(Some(sessions.clone()));
                         eprintln!(
-                            "[browse] ListSessions（{reason}）：后端共 {} 条会话{}",
-                            sessions.len(),
-                            if sessions.is_empty() {
-                                String::new()
-                            } else {
-                                format!(
-                                    " · {}",
-                                    sessions
-                                        .iter()
-                                        .map(|(session, name)| format!("{name}={session}"))
-                                        .collect::<Vec<_>>()
-                                        .join("，")
-                                )
-                            }
+                            "[browse] ListSessions（{reason}）：后端共 {} 条会话",
+                            sessions.len()
                         );
                     }
-                    Err(error) => {
-                        eprintln!("[browse] ListSessions（{reason}）失败：{error}");
+                    Err(_) => {
+                        eprintln!("[browse] ListSessions（{reason}）失败");
                     }
                 }
             }
-            SessionEvent::Broken { message } => {
-                eprintln!("[browse] 浏览会话通道不可用：{message}");
+            SessionEvent::Broken(kind) => {
+                eprintln!("[browse] 浏览会话通道不可用：{kind}");
             }
         }
     }

@@ -39,7 +39,7 @@ impl_notes = [
   "设计焦点中的 Ctrl+Z 撤销上次本地草稿操作，文本焦点使用原生撤销。设计页使用各列表的局部操作行；数据、SQL、Objects 的底栏归各自页面。全局状态栏保留。",
   "数据库可提交能力单独由驱动和结构服务判定。任意子页的本地修改受标签和窗口关闭保护。",
   "四个子页与表名称框使用同一草稿。状态行提供保存结构动作。新建草稿开始保存时申请结构租约，计入实际会话额度。",
-  "提交成功后回读 SchemaService 结构作为下一版可信基线。新建草稿只有在确认目标和回读之后才转换为正式设计身份。已提交但回读未确认时提供重新回读动作。"
+  "提交成功后回读 SchemaService 结构作为下一版可信基线。SQLite 新建草稿仅在本次操作的创建凭据与原会话的结构回读匹配后转为正式设计身份。已提交但回读未确认时提供重新回读动作。"
 ]
 [[component.interaction]]
 trigger = "click"
@@ -50,7 +50,7 @@ source = "src/tabs/design.rs::TabSet::open_design"
 [component.sync.linux]
 state = "done"
 spec_hash = "b25c43cd81d8"
-evidence = "test_40_table_design.py 验证已有表名称可聚焦且拒绝键盘修改、窄工作区新建名称可编辑，以及关闭保护和视图变更后的草稿。test_43_design_chrome.py 验证键鼠互斥导航、名称焦点内文本撤销、跨页 Ctrl+Z、切回原工作区的底栏，以及零额外业务 RPC。test_41_design_workspace_lease.py 复验租约保护。test_44_schema_designer.py 验证实际新建后的正式标签和只读名称，以及外部结构变更后的草稿保留。"
+evidence = "test_40_table_design.py 验证已有表名称可聚焦且拒绝键盘修改、窄工作区新建名称可编辑，以及关闭保护和视图变更后的草稿。test_43_design_chrome.py 验证键鼠互斥导航、名称焦点内文本撤销、跨页 Ctrl+Z、切回原工作区的底栏，以及零额外业务 RPC。test_41_design_workspace_lease.py 复验租约保护。test_44_schema_designer.py 验证实际新建后的正式标签和只读名称，以及外部结构变更后的草稿保留。隔离 test_committed_sqlite_creation_rejects_replacement_with_restored_cookie[table] 复验同名表重建并恢复目录版本后保留草稿标签。"
 
 [[component]]
 id = "table_design.fields"
@@ -257,18 +257,18 @@ a11y.name = "保存结构"
 impl_notes = [
   "保存读取当前数据库结构并展示绑定当前草稿的实际计划。历史操作记录不参与普通保存准入。",
   "确认后按当前结构、对象、权限和工作区保护复核，单次派发固定计划。计划失效时保留草稿，下次保存重新生成并明确确认。",
-  "成功后自动有界回读，更新设计器和受影响的对象信息。新建得到可信当前基线后转为正式设计标签。已知保存成功但无法加载结构时，工作区只提供重新读取。"
+  "成功后自动有界回读，更新设计器和受影响的对象信息。SQLite 新建的成功回执独立保留。重新读取可查询本次操作迟到的创建凭据，并在原会话中核对凭据和结构指纹。替代对象即使复用目录版本也不会接管原草稿。"
 ]
 [[component.interaction]]
 trigger = "click"
 precondition = "用户确认确切计划，档案、会话、草稿修订和工作区保护均复核成功"
-result = "按基线校验后的原计划单次派发。窗口生命周期与数据库执行结算独立，已确认效果通过实际数据库回读验证。"
+result = "按基线校验后的原计划单次派发。窗口生命周期与数据库执行结算独立。SQLite 新建回执确认保存成功，原会话回读匹配本次操作的创建凭据和结构指纹后才转为正式设计标签。"
 source = "src/tabs/design/submission.rs::TabSet::confirm_design_plan"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "8ba8fc435249"
-evidence = "隔离 runner 的 test_44_schema_designer.py 验证确认后真实新建与身份转换、简单索引建立与删除、数据库数据保留、同表不支持组合与外部 DDL 导致旧计划拒绝。"
+spec_hash = "cd555880342c"
+evidence = "隔离 runner 的 test_44_schema_designer.py 验证确认后真实新建与身份转换、简单索引建立与删除、数据库数据保留、同表不支持组合与外部 DDL 导致旧计划拒绝。test_committed_sqlite_creation_rejects_replacement_with_restored_cookie 核对同名同定义对象恢复目录版本后仍保留成功回执，重新读取派发快照且无二次写入。"
 
 [[component]]
 id = "table_design.settlement"

@@ -250,8 +250,8 @@ def test_phase4_hidden_inspector_uses_latest_tree_target(ui_instance):
     before = _counts(inst)
     log_start = len(inst.log_text())
     _select_tree_row(inst, "widgets_empty")
-    A.wait_until(lambda: "[inspector] 面板隐藏，延迟读取 info：main.widgets_empty"
-                 in inst.log_text()[log_start:], 10, "面板已处理隐藏期间的树选中")
+    A.wait_until(lambda: "[inspector] 面板隐藏，延迟读取 info"
+                 in inst.log_text()[log_start:].splitlines(), 10, "面板已处理隐藏期间的树选中")
     expect(_counts(inst) == before, "隐藏时不为新目标发起元数据请求")
     A.click(toggle)
     A.wait_until(lambda: "pressed" in A.states(toggle), 10, "信息面板恢复显示")

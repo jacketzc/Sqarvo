@@ -109,6 +109,10 @@ impl ResultEdit {
         self.history.revision.get()
     }
 
+    pub(crate) fn draft_revision(&self) -> (u64, u64) {
+        (self.history.workspace, self.revision())
+    }
+
     pub(crate) fn take_history_evicted(&self) -> bool {
         self.history_evicted.replace(false)
     }

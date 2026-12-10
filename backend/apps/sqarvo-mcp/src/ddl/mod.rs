@@ -11,7 +11,7 @@ use sqarvo_common::{Error, ErrorCategory, ErrorCode, Result, TransactionId};
 use sqarvo_connection::SessionHandle;
 use sqarvo_driver_api::ddl::{Acknowledgment, Action, Dispatch, Table};
 use sqarvo_driver_api::{ExecuteRequest, IsolationLevel, TransactionOptions};
-use sqarvo_local_store::credentials::CredentialStore;
+use sqarvo_local_store::credentials::{CredentialStore, open_mcp_ddl_credential_store};
 use tokio::sync::{RwLock, Semaphore, oneshot};
 use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
@@ -256,8 +256,6 @@ async fn mutate(
     let _cancel_on_drop = reservation_cancel.clone().drop_guard();
     let cancel = reservation_cancel.clone();
     let mut reservation = tokio::task::spawn_blocking(move || {
-        let credentials = credentials
-            .unwrap_or_else(|| sqarvo_local_store::credentials::open_credential_store("mcp-ddl"));
         let check = || {
             if cancel.is_cancelled() {
                 Err(cancelled())
@@ -267,10 +265,16 @@ async fn mutate(
                 Ok(())
             }
         };
-        check()?;
-        let slot = ledger::Slot::acquire(&directory)?;
-        let reservation = slot.reserve(id, &canonical, &target, credentials.as_ref(), check)?;
-        Ok::<_, Error>((slot, reservation))
+        let injected = credentials.is_some();
+        ledger::Slot::reserve(
+            &directory,
+            id,
+            &canonical,
+            &target,
+            || credentials.unwrap_or_else(open_mcp_ddl_credential_store),
+            injected,
+            check,
+        )
     });
     let why = tokio::select! {
         biased;

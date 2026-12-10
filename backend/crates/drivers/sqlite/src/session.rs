@@ -14,7 +14,7 @@ use sqarvo_common::{
     Error, ErrorCategory, ErrorCode, QueryId, Result, SessionId, StatementFailure, TransactionId,
 };
 use sqarvo_driver_api::ddl::{Change as DdlChange, Inspection as DdlInspection};
-use sqarvo_driver_api::driver::CommandReply;
+use sqarvo_driver_api::driver::{CommandReply, QueryCancellation};
 use sqarvo_driver_api::schema::{
     ChangeInspection, Execution, Outcome, RecoveryMarker, SchemaTarget, Snapshot, Step, StepResult,
     StepState,
@@ -45,6 +45,7 @@ enum Command {
     Execute {
         request: ExecuteRequest,
         explain: bool,
+        cancel: Option<QueryCancellation>,
         reply: oneshot::Sender<Result<ExecutionStart>>,
     },
     /// 参数化执行（#59）：与 `Execute` 走同一条语句/游标路径，只是值由驱动绑定。
@@ -141,7 +142,13 @@ impl SchemaCommand {
         }
     }
 
-    fn run(self, connection: &mut Connection, session_id: SessionId, uses_file_uri: bool) {
+    fn run(
+        self,
+        connection: &mut Connection,
+        session_id: SessionId,
+        uses_file_uri: bool,
+        creation: &mut Option<crate::schema::CreationWitness>,
+    ) {
         match self {
             Self::Preview(request, reply) => {
                 let result = crate::schema::preview::run(connection, &request);
@@ -149,7 +156,12 @@ impl SchemaCommand {
             }
             Self::Read(target, reply) => {
                 if !reply.is_closed() {
-                    let _ = reply.send(crate::schema::read(connection, target, uses_file_uri));
+                    let _ = reply.send(crate::schema::read(
+                        connection,
+                        target,
+                        uses_file_uri,
+                        creation,
+                    ));
                 }
             }
             Self::Inspect(change, reply) => {
@@ -159,9 +171,17 @@ impl SchemaCommand {
             }
             Self::Apply(steps, expected, reply) => {
                 // The command owns execution even if the reply receiver goes away.
+                *creation = None;
                 let result = crate::schema::recovery_marker(connection, session_id, uses_file_uri)
                     .and_then(|current| {
-                        crate::schema::apply(connection, &steps, &current, &expected, uses_file_uri)
+                        crate::schema::apply(
+                            connection,
+                            &steps,
+                            &current,
+                            &expected,
+                            uses_file_uri,
+                            creation,
+                        )
                     });
                 let _ = reply.send(result);
             }
@@ -397,6 +417,7 @@ fn run_connection(
 ) {
     let mut transaction: Option<OpenTransaction> = None;
     let mut snapshot_settings = None;
+    let mut creation = None;
     loop {
         let Some(command) = receiver.blocking_recv() else {
             return;
@@ -429,6 +450,7 @@ fn run_connection(
                 snapshot,
                 reply,
             } => {
+                creation = None;
                 let result = if let Some(object) = snapshot {
                     start_table_snapshot(
                         &mut connection,
@@ -494,7 +516,12 @@ fn run_connection(
                     command.reject(crate::schema::active_transaction());
                     continue;
                 }
-                command.run(&mut connection, state.session_id, uses_file_uri);
+                command.run(
+                    &mut connection,
+                    state.session_id,
+                    uses_file_uri,
+                    &mut creation,
+                );
                 if !connection.is_autocommit() {
                     // An unconfirmed internal transaction must never become
                     // the transaction of a later command on this actor.
@@ -509,6 +536,7 @@ fn run_connection(
                 serve_metadata(&connection, &state, request, read.as_ref(), reply);
             }
             Command::TableData { request, reply } => {
+                creation = None;
                 // 浏览只读、不改事务簿记；行编辑需要知道当前事务的真实阶段与只读性质，
                 // 因此把簿记快照交给表数据层，由它决定「在事务内执行」还是
                 // 「自己包一层事务」。
@@ -524,15 +552,17 @@ fn run_connection(
             Command::Execute {
                 request,
                 explain,
+                cancel,
                 reply,
             } => {
+                creation = None;
                 if explain && reply.is_closed() {
                     continue;
                 }
                 if execute_statement(
                     &connection,
                     request,
-                    (&[], explain),
+                    (&[], explain, cancel.as_ref()),
                     reply,
                     &mut receiver,
                     &mut transaction,
@@ -543,6 +573,7 @@ fn run_connection(
                 }
             }
             Command::ExecuteParameterized { request, reply } => {
+                creation = None;
                 // 事务守卫与 `Execute` 完全一致：参数化不是绕过事务状态的旁路。
                 let prepared = ExecuteRequest {
                     query_id: request.query_id,
@@ -553,7 +584,7 @@ fn run_connection(
                 if execute_statement(
                     &connection,
                     prepared,
-                    (&request.params, false),
+                    (&request.params, false, None),
                     reply,
                     &mut receiver,
                     &mut transaction,
@@ -964,7 +995,7 @@ fn reset_query_only(connection: &Connection) {
 fn execute_statement(
     connection: &Connection,
     request: ExecuteRequest,
-    (params, explain): (&[Value], bool),
+    (params, explain, cancel): (&[Value], bool, Option<&QueryCancellation>),
     reply: oneshot::Sender<Result<ExecutionStart>>,
     receiver: &mut mpsc::UnboundedReceiver<Command>,
     transaction: &mut Option<OpenTransaction>,
@@ -976,11 +1007,18 @@ fn execute_statement(
         let _ = reply.send(Err(transaction_aborted()));
         return false;
     }
-    *state
-        .active
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(request.query_id);
-    state.cancelled.store(false, Ordering::SeqCst);
+    {
+        let mut active = state
+            .active
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if cancel.is_some_and(QueryCancellation::is_cancelled) {
+            let _ = reply.send(Err(cancelled_error()));
+            return false;
+        }
+        state.cancelled.store(false, Ordering::SeqCst);
+        *active = Some(request.query_id);
+    }
     // 引擎切分探测（#187）：单语句走既有流式路径，行为完全不变；
     // 多语句走顺序急执行 + 缓冲路径。参数化执行保持单语句：参数在多语句
     // 脚本里没有明确的绑定对象，显式拒绝而不是静默只执行第一条。
@@ -1071,6 +1109,10 @@ fn serve_query(
         elapsed: None,
     };
 
+    if state.cancelled.load(Ordering::SeqCst) {
+        let _ = reply.send(Err(cancelled_error()));
+        return false;
+    }
     if !has_result_set {
         // 逐语句计时（#238）：起点在语句真正下发之前，终点是 update count 已知。
         // 准备语句、参数绑定在这之前完成，因此不计入本条语句的执行时间。
@@ -1110,6 +1152,10 @@ fn serve_query(
         }
     };
 
+    if state.cancelled.load(Ordering::SeqCst) {
+        let _ = reply.send(Err(cancelled_error()));
+        return false;
+    }
     let (first_rows, has_more, mut pending) = match read_batch(&mut rows, &columns, limit, None) {
         Ok(batch) => batch,
         Err(error) => {
@@ -1925,29 +1971,28 @@ impl DriverSession for SqliteSession {
     }
 
     async fn execute(&self, request: ExecuteRequest) -> Result<ExecutionStart> {
-        self.ensure_open()?;
-        let (reply, wait) = oneshot::channel();
-        self.sender
-            .send(Command::Execute {
-                request,
-                explain: false,
-                reply,
+        self.send_execute(request, false, None).await
+    }
+
+    async fn execute_cancellable(
+        &self,
+        request: ExecuteRequest,
+        cancel: QueryCancellation,
+    ) -> Result<ExecutionStart> {
+        self.send_execute(request, false, Some(cancel))
+            .await
+            .map_err(|error| {
+                if error.code() == SESSION_CLOSED {
+                    Error::not_found(ErrorCode::SESSION_NOT_FOUND, "SQLite query worker exited")
+                        .with_source(error)
+                } else {
+                    error
+                }
             })
-            .map_err(|_| Self::closed_error())?;
-        wait.await.map_err(|_| Self::closed_error())?
     }
 
     async fn execute_explain(&self, request: ExecuteRequest) -> Result<ExecutionStart> {
-        self.ensure_open()?;
-        let (reply, wait) = oneshot::channel();
-        self.sender
-            .send(Command::Execute {
-                request,
-                explain: true,
-                reply,
-            })
-            .map_err(|_| Self::closed_error())?;
-        wait.await.map_err(|_| Self::closed_error())?
+        self.send_execute(request, true, None).await
     }
 
     /// SQLite 驱动已实现参数绑定（#59）：值经 `rusqlite` 绑定，不拼进 SQL 文本。
@@ -1968,6 +2013,7 @@ impl DriverSession for SqliteSession {
             .send(Command::Execute {
                 request,
                 explain: false,
+                cancel: None,
                 reply,
             })
             .map_err(|_| Self::closed_error())?;
@@ -2068,12 +2114,12 @@ impl DriverSession for SqliteSession {
 
     async fn cancel(&self, query_id: &QueryId) -> Result<()> {
         self.ensure_open()?;
-        let active = *self
+        let active = self
             .state
             .active
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        match active {
+        match *active {
             Some(current) if current == *query_id => {
                 // 重复取消保持成功，不重复中断。
                 if !self.state.cancelled.swap(true, Ordering::SeqCst) {
@@ -2122,7 +2168,7 @@ impl DriverSession for SqliteSession {
         .await
     }
 
-    fn retire_table_snapshot(&self) {
+    fn retire_unsettled_operation(&self) {
         self.closed.store(true, Ordering::Release);
         if self.state.snapshot_retired.swap(true, Ordering::AcqRel) {
             return;
@@ -2196,6 +2242,21 @@ impl DriverSession for SqliteSession {
 }
 
 impl SqliteSession {
+    async fn send_execute(
+        &self,
+        request: ExecuteRequest,
+        explain: bool,
+        cancel: Option<QueryCancellation>,
+    ) -> Result<ExecutionStart> {
+        let wait = self.queue_command(|reply| Command::Execute {
+            request,
+            explain,
+            cancel,
+            reply,
+        })?;
+        wait.await.map_err(|_| Self::closed_error())?
+    }
+
     async fn begin_with_snapshot(
         &self,
         options: TransactionOptions,
@@ -2298,6 +2359,44 @@ mod type_mapping_tests {
         assert_eq!(map_declared_type(Some("DATETIME")), expected);
         assert_eq!(map_declared_type(Some("TIMESTAMP")), expected);
         assert_eq!(map_declared_type(Some("datetime(6)")), expected);
+    }
+}
+
+#[cfg(test)]
+mod execute_cancellation_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn revoked_command_never_runs_sql_on_the_actor() {
+        let session = SqliteSession::connect(":memory:".to_owned(), false)
+            .await
+            .unwrap();
+        let request = |sql: &str| ExecuteRequest {
+            query_id: QueryId::new(),
+            sql: sql.to_owned(),
+            max_rows: Some(10),
+            timeout: None,
+        };
+        let create = request("CREATE TABLE revoked (id INTEGER)");
+        let cancel = QueryCancellation::new(create.query_id);
+        cancel.cancel();
+        let error = session
+            .execute_cancellable(create, cancel)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), ErrorCode::QUERY_CANCELLED);
+
+        let check = session
+            .execute(request(
+                "SELECT name FROM sqlite_master WHERE name = 'revoked'",
+            ))
+            .await
+            .unwrap();
+        assert_eq!(
+            check.first_batch.unwrap().rows,
+            Vec::<sqarvo_driver_api::Row>::new()
+        );
+        session.close().await.unwrap();
     }
 }
 

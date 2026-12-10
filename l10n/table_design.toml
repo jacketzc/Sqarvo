@@ -444,7 +444,7 @@ status = "done"
 
 [[entry]]
 key = "table_design.close_body"
-zh = "“{title}”含未保存的结构草稿。关闭会丢弃本地更改。"
+zh = "“{title}”含未保存的本地结构草稿。关闭会丢弃本地更改。"
 en = "“{title}” has unsaved structure edits. Closing discards these local changes."
 status = "done"
 

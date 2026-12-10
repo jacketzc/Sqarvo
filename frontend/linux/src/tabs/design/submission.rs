@@ -4,9 +4,11 @@ use std::time::{Duration, Instant};
 
 use super::*;
 use crate::backend::schema::{self, SettlementError};
+use crate::backend::worker::WorkerHandle;
 use crate::proto::services::v1::{
-    PreviewPlanRequest, PreviewPlanResponse, ReadSnapshotResponse, SchemaDraftStep,
-    SchemaOperation, SchemaOperationState, SchemaRecoveryEvidence, schema_draft_step::Action,
+    GetOperationRequest, PreviewPlanRequest, PreviewPlanResponse, ReadSnapshotResponse,
+    SchemaDraftStep, SchemaOperation, SchemaOperationState, SchemaRecoveryEvidence,
+    SchemaStepState, schema_draft_step::Action,
 };
 use crate::schema_settlement::{busy_dialog, confirmed_warning, message, operation_feedback};
 use crate::table_design::plan::present_plan;
@@ -17,16 +19,81 @@ pub(super) struct PendingReadback {
     expected: Option<ExpectedReadback>,
     partial_reason: Option<String>,
     confirmed_warning: Option<&'static str>,
-    fresh_create: Option<Action>,
+    mariadb_create: Option<Action>,
+    creation: Option<CreationOperation>,
+}
+
+#[derive(Clone)]
+struct CreationOperation {
+    lookup: GetOperationRequest,
+    profile_revision: u64,
+}
+
+impl CreationOperation {
+    fn proof(
+        &self,
+        operation: &SchemaOperation,
+        target: &SchemaTarget,
+    ) -> Option<ExpectedReadback> {
+        if operation.operation_id != self.lookup.operation_id
+            || operation.original_session_id != self.lookup.session_id
+            || operation.profile_revision != self.profile_revision
+            || operation.state != SchemaOperationState::Succeeded as i32
+            || !matches!(operation.steps.as_slice(), [step]
+                if step.state == SchemaStepState::Confirmed as i32
+                    && step.target.as_ref() == Some(target))
+        {
+            return None;
+        }
+        let proof = operation.readback.iter().find(|proof| {
+            proof.target.as_ref() == Some(target) && proof.exists && !proof.fingerprint.is_empty()
+        })?;
+        Some(ExpectedReadback {
+            fingerprint: proof.fingerprint.clone(),
+            identity_evidence: None,
+            creation_evidence: Some(
+                proof
+                    .creation_evidence
+                    .as_ref()
+                    .filter(|id| !id.is_empty())?
+                    .clone(),
+            ),
+        })
+    }
 }
 
 #[derive(Clone)]
 struct ExpectedReadback {
     fingerprint: String,
     identity_evidence: Option<String>,
+    creation_evidence: Option<String>,
+}
+
+impl ExpectedReadback {
+    fn from_evidence(proof: &SchemaRecoveryEvidence, mariadb_create: bool) -> Option<Self> {
+        let identity_evidence = proof.identity_evidence.clone().filter(|id| !id.is_empty());
+        (!proof.fingerprint.is_empty() && (identity_evidence.is_some() || mariadb_create)).then(
+            || Self {
+                fingerprint: proof.fingerprint.clone(),
+                identity_evidence,
+                creation_evidence: None,
+            },
+        )
+    }
 }
 
 impl PendingReadback {
+    async fn refresh_creation_proof(&mut self, worker: &WorkerHandle) {
+        if self.expected.is_none()
+            && let Some(creation) = &self.creation
+            && let Ok(Response::Operation(operation)) = worker
+                .read_schema(Read::Operation(creation.lookup.clone()))
+                .await
+        {
+            self.expected = creation.proof(&operation, &self.target);
+        }
+    }
+
     pub(super) fn interrupted_feedback(&self) -> (String, bool) {
         self.partial_reason.as_ref().map_or_else(
             || {
@@ -39,7 +106,7 @@ impl PendingReadback {
         )
     }
 
-    async fn matches(&self, snapshot: &ReadSnapshotResponse, driver: Option<&str>) -> bool {
+    async fn matches(&self, snapshot: &ReadSnapshotResponse) -> bool {
         let Some(native) = snapshot
             .native_definition
             .as_ref()
@@ -56,24 +123,26 @@ impl PendingReadback {
         }
         if let Some(proof) = self.expected.as_ref() {
             return snapshot.fingerprint == proof.fingerprint
-                && (proof.identity_evidence.is_none()
-                    || snapshot.identity_evidence == proof.identity_evidence);
+                && if let Some(creation) = &proof.creation_evidence {
+                    snapshot.creation_evidence.as_ref() == Some(creation)
+                } else {
+                    proof.identity_evidence.is_none()
+                        || snapshot.identity_evidence == proof.identity_evidence
+                };
         }
-        // The receipt already confirms the create. A fully compatible current
-        // definition can seed a new baseline without claiming historical identity.
-        match self.fresh_create.as_ref() {
+        // MariaDB can recover a fresh logical baseline for a strict create
+        // whose confirmed write session could not return its structure.
+        match self.mariadb_create.as_ref() {
             Some(Action::CreateTable(table)) => {
                 crate::table_design::draft::matches_plain_creation(snapshot, table)
             }
             Some(Action::CreateView(query))
                 if snapshot.coverage.get("native_definition")
                     == Some(&(SchemaAvailability::Available as i32))
-                    && (driver == Some("sqlite")
-                        || (driver == Some("mariadb")
-                            && snapshot
-                                .options
-                                .get("security_type")
-                                .is_some_and(|security| security == "INVOKER"))) =>
+                    && snapshot
+                        .options
+                        .get("security_type")
+                        .is_some_and(|security| security == "INVOKER") =>
             {
                 use sqarvo_sql_analysis::{
                     MAX_BYTES, Profile, matches_strict_create_view_definition, try_job,
@@ -81,7 +150,7 @@ impl PendingReadback {
                 if native.len() > MAX_BYTES || query.len() > MAX_BYTES {
                     return false;
                 }
-                let profile = Profile::from_driver(driver);
+                let profile = Profile::from_driver(Some("mariadb"));
                 let (native, query) = (native.clone(), query.clone());
                 gtk::gio::spawn_blocking(move || {
                     try_job(|| {
@@ -98,6 +167,27 @@ impl PendingReadback {
             }
             _ => false,
         }
+    }
+}
+
+async fn read_session_snapshot(
+    worker: &WorkerHandle,
+    tab_id: &str,
+    session_id: &str,
+    target: &SchemaTarget,
+) -> Option<ReadSnapshotResponse> {
+    match worker
+        .read_schema(Read::Snapshot {
+            tab_id: tab_id.to_owned(),
+            request: ReadSnapshotRequest {
+                session_id: session_id.to_owned(),
+                target: Some(target.clone()),
+            },
+        })
+        .await
+    {
+        Ok(Response::Snapshot(snapshot)) => Some(*snapshot),
+        _ => None,
     }
 }
 
@@ -396,7 +486,9 @@ impl TabSet {
             };
             design.applying.set(false);
             match result {
-                Ok(operation) => set.finish_design_operation(&tab, &plan, action, operation),
+                Ok(operation) => {
+                    set.finish_design_operation(&tab, &plan, &session, action, operation)
+                }
                 Err(SettlementError::Rejected(message)) => {
                     set.present_design_message(&tab, &message);
                     design
@@ -436,6 +528,7 @@ impl TabSet {
         self: &Rc<Self>,
         tab: &TabHandle,
         plan: &PreviewPlanResponse,
+        session: &str,
         action: Action,
         operation: SchemaOperation,
     ) {
@@ -484,29 +577,37 @@ impl TabSet {
             return;
         };
         let partial = state == Ok(SchemaOperationState::Partial);
-        let fresh_create = !partial
+        let strict_create = !partial
             && matches!(plan.steps.as_slice(), [step]
             if matches!(step.action.as_str(), "create_table" | "create_view"));
-        let expected = operation
-            .readback
-            .iter()
-            .find(|item| item.target.as_ref() == Some(&target) && item.exists && !partial)
-            .filter(|proof| !proof.fingerprint.is_empty())
-            .and_then(|proof| {
-                let identity_evidence = proof.identity_evidence.clone().filter(|id| !id.is_empty());
-                // A confirmed strict creation can start a new logical design from the
-                // current table. An unverified identity never authorizes continuity.
-                (identity_evidence.is_some() || fresh_create).then(|| ExpectedReadback {
-                    fingerprint: proof.fingerprint.clone(),
-                    identity_evidence,
-                })
+        let driver = tab.driver();
+        let mariadb_create = strict_create && driver.as_deref() == Some("mariadb");
+        let creation =
+            (strict_create && driver.as_deref() == Some("sqlite")).then(|| CreationOperation {
+                lookup: GetOperationRequest {
+                    session_id: session.to_owned(),
+                    operation_id: plan.operation_id.clone(),
+                },
+                profile_revision: design.profile_revision,
             });
+        let expected = if let Some(creation) = &creation {
+            creation.proof(&operation, &target)
+        } else if strict_create && !mariadb_create {
+            None
+        } else {
+            operation
+                .readback
+                .iter()
+                .find(|item| item.target.as_ref() == Some(&target) && item.exists && !partial)
+                .and_then(|proof| ExpectedReadback::from_evidence(proof, mariadb_create))
+        };
         design.pending_readback.replace(Some(PendingReadback {
             target,
             expected,
             partial_reason: partial.then(|| operation_feedback(&operation)),
             confirmed_warning: confirmed_warning(&operation),
-            fresh_create: fresh_create.then_some(action),
+            mariadb_create: mariadb_create.then_some(action),
+            creation,
         }));
         self.read_committed_design(tab);
     }
@@ -515,7 +616,7 @@ impl TabSet {
         let (TabKind::Design { resource, .. }, Some(design)) = (&tab.kind, &tab.design) else {
             return;
         };
-        let Some(expected) = design.pending_readback.borrow().clone() else {
+        let Some(mut expected) = design.pending_readback.borrow().clone() else {
             return;
         };
         if !self.design_owner_current(resource, design) {
@@ -523,6 +624,14 @@ impl TabSet {
             return;
         }
         let session = tab.session();
+        if expected
+            .creation
+            .as_ref()
+            .is_some_and(|creation| session.as_deref() != Some(creation.lookup.session_id.as_str()))
+        {
+            self.set_design_readback_failure(tab);
+            return;
+        }
         let profile = resource.profile_id.clone();
         let revision = design.profile_revision;
         let driver = tab.driver();
@@ -534,25 +643,16 @@ impl TabSet {
         design
             .read
             .replace(Some(glib::spawn_future_local(async move {
-                let mut observed = match session.as_ref() {
-                    Some(session) => match worker
-                        .read_schema(Read::Snapshot {
-                            tab_id: id.clone(),
-                            request: ReadSnapshotRequest {
-                                session_id: session.clone(),
-                                target: Some(expected.target.clone()),
-                            },
-                        })
-                        .await
-                    {
-                        Ok(Response::Snapshot(snapshot)) => Some(*snapshot),
-                        _ => None,
-                    },
+                expected.refresh_creation_proof(&worker).await;
+                let mut observed = match session.as_deref() {
+                    Some(session) => {
+                        read_session_snapshot(&worker, &id, session, &expected.target).await
+                    }
                     None => None,
                 };
-                let needs_session = observed.is_none();
+                let needs_session = observed.is_none() && expected.creation.is_none();
                 let mut matches = match observed.as_ref() {
-                    Some(snapshot) => expected.matches(snapshot, driver.as_deref()).await,
+                    Some(snapshot) => expected.matches(snapshot).await,
                     None => false,
                 };
                 for delay in [250, 750] {
@@ -569,11 +669,22 @@ impl TabSet {
                     if !owner.design_owner_current(resource, design) {
                         return;
                     }
-                    if let Ok(snapshot) = owner
-                        .read_schema_observation(&profile, revision, expected.target.clone())
-                        .await
-                    {
-                        matches = expected.matches(&snapshot, driver.as_deref()).await;
+                    let snapshot = if let Some(creation) = &expected.creation {
+                        let original_session = creation.lookup.session_id.clone();
+                        if tab.session().as_deref() != Some(original_session.as_str()) {
+                            break;
+                        }
+                        expected.refresh_creation_proof(&worker).await;
+                        read_session_snapshot(&worker, &id, &original_session, &expected.target)
+                            .await
+                    } else {
+                        owner
+                            .read_schema_observation(&profile, revision, expected.target.clone())
+                            .await
+                            .ok()
+                    };
+                    if let Some(snapshot) = snapshot {
+                        matches = expected.matches(&snapshot).await;
                         observed = Some(snapshot);
                     }
                 }
@@ -587,6 +698,10 @@ impl TabSet {
                     return;
                 };
                 if !set.design_owner_current(resource, design) {
+                    return;
+                }
+                if expected.creation.is_some() && tab.session() != session {
+                    set.set_design_readback_failure(&tab);
                     return;
                 }
                 if matches
@@ -766,12 +881,101 @@ impl TabSet {
                 ExpectedReadback {
                     fingerprint: evidence.fingerprint.clone(),
                     identity_evidence: Some(identity_evidence),
+                    creation_evidence: None,
                 }
             }),
             partial_reason: None,
             confirmed_warning: None,
-            fresh_create: None,
+            mariadb_create: None,
+            creation: None,
         }));
         self.read_committed_design(&tab);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn sqlite_create_readback_requires_the_original_identity() {
+        for kind in [SchemaObjectKind::Table, SchemaObjectKind::View] {
+            let target = SchemaTarget {
+                catalog: "main".into(),
+                schema: None,
+                name: "created".into(),
+                kind: kind as i32,
+            };
+            let mut proof = SchemaRecoveryEvidence {
+                target: Some(target.clone()),
+                exists: true,
+                fingerprint: "same structure".into(),
+                identity_evidence: None,
+                creation_evidence: None,
+            };
+            let lookup = GetOperationRequest {
+                operation_id: "same operation".into(),
+                session_id: "original session".into(),
+            };
+            let mut pending = PendingReadback {
+                target: target.clone(),
+                expected: None,
+                partial_reason: None,
+                confirmed_warning: None,
+                mariadb_create: None,
+                creation: Some(CreationOperation {
+                    lookup: lookup.clone(),
+                    profile_revision: 1,
+                }),
+            };
+            let mut snapshot = ReadSnapshotResponse {
+                target: Some(target.clone()),
+                exists: true,
+                columns: vec![Default::default()],
+                native_definition: Some("same definition".into()),
+                fingerprint: proof.fingerprint.clone(),
+                identity_evidence: Some("original object".into()),
+                ..Default::default()
+            };
+
+            assert!(!pending.matches(&snapshot).await);
+            assert!(ExpectedReadback::from_evidence(&proof, true).is_some());
+
+            proof
+                .identity_evidence
+                .clone_from(&snapshot.identity_evidence);
+            let mut operation = SchemaOperation {
+                operation_id: lookup.operation_id,
+                original_session_id: lookup.session_id,
+                profile_revision: 1,
+                state: SchemaOperationState::Succeeded as i32,
+                steps: vec![crate::proto::services::v1::SchemaStepReceipt {
+                    target: Some(target.clone()),
+                    state: SchemaStepState::Confirmed as i32,
+                    error_code: None,
+                }],
+                ..Default::default()
+            };
+            let creation = pending.creation.as_ref().unwrap();
+            assert!(creation.proof(&operation, &target).is_none());
+            operation.readback.push(proof);
+            assert!(creation.proof(&operation, &target).is_none());
+
+            snapshot.creation_evidence = Some("transaction witness".into());
+            operation.readback[0]
+                .creation_evidence
+                .clone_from(&snapshot.creation_evidence);
+            let mut different_operation = operation.clone();
+            different_operation.operation_id = "different operation".into();
+            assert!(creation.proof(&different_operation, &target).is_none());
+            let mut different_session = operation.clone();
+            different_session.original_session_id = "different session".into();
+            assert!(creation.proof(&different_session, &target).is_none());
+            pending.expected = creation.proof(&operation, &target);
+            assert!(pending.matches(&snapshot).await);
+
+            snapshot.creation_evidence = None;
+            assert!(!pending.matches(&snapshot).await);
+        }
     }
 }

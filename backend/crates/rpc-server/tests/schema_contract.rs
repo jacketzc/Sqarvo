@@ -192,11 +192,16 @@ fn identity_observation_is_optional_and_additive() {
         .iter()
         .find(|m| m.name() == "SchemaRecoveryEvidence")
         .unwrap();
-    for (message, number) in [(snapshot, 15), (recovery, 4)] {
+    for (message, name, number) in [
+        (snapshot, "identity_evidence", 15),
+        (recovery, "identity_evidence", 4),
+        (snapshot, "creation_evidence", 17),
+        (recovery, "creation_evidence", 5),
+    ] {
         let evidence = message
             .field
             .iter()
-            .find(|field| field.name() == "identity_evidence")
+            .find(|field| field.name() == name)
             .unwrap();
         assert_eq!(evidence.number(), number);
         assert!(evidence.proto3_optional());

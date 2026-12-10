@@ -237,19 +237,11 @@ impl fmt::Debug for ConnectionDraft {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("ConnectionDraft")
-            .field("name", &self.name)
-            .field("alias", &self.alias)
-            .field("driver_id", &self.driver_id)
-            .field("host", &self.host)
-            .field("port", &self.port)
-            .field("database", &self.database)
-            .field("username", &self.username)
+            .field("driver", &self.family())
             .field("tls_mode", &self.tls_mode)
-            .field("file_path", &self.file_path)
             .field("read_only", &self.read_only)
-            .field("credential_ref", &self.credential_ref)
             .field("password", &"<redacted>")
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -408,7 +400,7 @@ pub struct ConnectOutcome {
 /// 分类来自 gRPC 状态码 + `sqarvo-error-code`，界面必须分别展示：
 /// 认证失败要改密码，凭据缺失要去密钥环重新保存，凭据库不可用要先解锁密钥环，
 /// 驱动缺失是版本/安装问题——它们的处理方式完全不同。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum ConnectionFailure {
     /// 数据库认证失败（`mariadb.auth_failed` / `UNAUTHENTICATED`）。
     AuthFailed { message: String },
@@ -430,6 +422,14 @@ pub enum ConnectionFailure {
     BackendUnavailable { message: String },
     /// 其它：保留状态码与后端文案，不合并进上面的分类。
     Other { code: String, message: String },
+}
+
+impl std::fmt::Debug for ConnectionFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ConnectionFailure")
+            .field("code", &self.code())
+            .finish_non_exhaustive()
+    }
 }
 
 impl ConnectionFailure {
@@ -849,25 +849,26 @@ mod tests {
     }
 
     #[test]
-    fn draft_debug_redacts_password() {
+    fn draft_debug_redacts_connection_details() {
         let draft = ConnectionDraft {
             existing_profile: None,
-            name: "root@127.0.0.1/sqarvo".to_owned(),
-            alias: String::new(),
+            name: "q2-private-name".to_owned(),
+            alias: "q2-private-alias".to_owned(),
             driver_id: "mariadb".to_owned(),
-            host: "127.0.0.1".to_owned(),
+            host: "mariadb://user:q2-private-dsn@example.invalid".to_owned(),
             port: 3306,
-            database: "sqarvo".to_owned(),
-            username: "root".to_owned(),
+            database: "q2-private-db".to_owned(),
+            username: "q2-private-user".to_owned(),
             tls_mode: TlsMode::Preferred,
-            file_path: String::new(),
+            file_path: "/tmp/q2-private-path".to_owned(),
             read_only: false,
-            credential_ref: None,
-            password: "hunter2".to_owned(),
+            credential_ref: Some("q2-private-ref".to_owned()),
+            password: "q2-private-password".to_owned(),
         };
         let rendered = format!("{draft:?}");
-        assert!(!rendered.contains("hunter2"));
+        assert!(!rendered.contains("q2-private"));
         assert!(rendered.contains("<redacted>"));
+        assert!(rendered.contains("MariaDb"));
     }
 
     #[test]

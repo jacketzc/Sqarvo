@@ -67,11 +67,13 @@ def test_full_page_fit_and_inspector(ui_instance):
         db.commit()
     frame = ops.open_table_for_qa(inst, "grid_width")
     title = lambda: header(frame, "v · TEXT")
+    column_opened = "[inspector] 列页：来自表头点击"
     with step("real_resize_and_fit_from_different_viewports"):
         expect(title().get_description() == "点击查看列属性：v · TEXT",
                "原生列头提供完整可访问说明")
         automatic = A.wait_until(lambda: widths(inst, "v", "自动适配"), 8, "已测量完整页")[-1]
         before = rpc_count(inst)
+        offset = len(inst.log_text())
         drag_edge(title())
         dragged = A.wait_until(lambda: widths(inst, "v", "用户调整"), 8, "GTK 拖动更新列宽")[-1]
         fit_edge(title())
@@ -85,22 +87,23 @@ def test_full_page_fit_and_inspector(ui_instance):
         A.wait_until(lambda: len(widths(inst, "v", "双击自适应")) == 2, 8, "再次双击边缘")
         expect(widths(inst, "v", "双击自适应") == [fitted, fitted],
                "两次自适应使用完整同一页")
-        expect("点击列头：v" not in inst.log_text(), "边缘手势不触发 Inspector")
+        expect(column_opened not in inst.log_text()[offset:], "边缘手势不触发 Inspector")
         expect(rpc_count(inst) == before, "滚动和列宽调整零 RPC")
 
     with step("native_header_and_horizontal_scroll"):
         A.mouse_click(title())
-        A.wait_until(lambda: "点击列头：v" in inst.log_text(), 8, "真实单击打开列 Inspector")
         inspector = A.find_one(frame, role_in=("grouping",), name="信息面板")
+        A.find_one(inspector, role_in=("label",), name="v", timeout=8)
         A.find_one(inspector, role_in=("label",), name="原始类型")
         expect(rpc_count(inst) == before, "列 Inspector 单击不发 RPC")
         A.mouse_scroll(title(), 55, horizontal=True)
         last = header(frame, "last_field · TEXT")
         A.mouse_click(last)
-        A.wait_until(lambda: "点击列头：last_field" in inst.log_text(), 8, "横滚后最末列可单击")
+        A.find_one(inspector, role_in=("label",), name="last_field", timeout=8)
+        offset = len(inst.log_text())
         drag_edge(last, delta=-30)
         A.wait_until(lambda: widths(inst, "last_field", "用户调整"), 8, "最末真实列也能拖宽")
-        expect(inst.log_text().count("点击列头：last_field") == 1, "最末列边缘拖动不触发 Inspector")
+        expect(column_opened not in inst.log_text()[offset:], "最末列边缘拖动不触发 Inspector")
         expect(rpc_count(inst) == before, "横滚与最末列表头操作零 RPC")
 
     with step("deep_page_and_hide_restore"):

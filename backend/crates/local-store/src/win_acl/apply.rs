@@ -1,6 +1,8 @@
 //! Windows 显式 DACL 的 P/Invoke 实现（只在 `cfg(windows)` 编译）。
 //!
-//! 调用链：
+//! 目录及共享存储文件权限收紧的调用链。IPC 文件在创建时即设置私有 DACL，之后通过
+//! 已打开的句柄核对所有者和权限，清理时也使用该句柄。
+//!
 //!
 //! 1. `OpenProcessToken` + `GetTokenInformation(TokenUser)` 取当前进程的用户 SID，
 //!    `ConvertSidToStringSidW` 变成文本（`S-1-5-…`）；
@@ -26,19 +28,34 @@
 #![allow(unsafe_code)]
 
 use std::ffi::c_void;
+use std::fs::File;
+use std::io;
 use std::os::windows::ffi::OsStrExt;
+use std::os::windows::io::{AsRawHandle, FromRawHandle};
 use std::path::Path;
 use std::ptr::null_mut;
 
-use sqarvo_common::Result;
-use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, HANDLE, LocalFree, WIN32_ERROR};
+use sqarvo_common::{Error, ErrorCode, Result};
+use windows_sys::Win32::Foundation::{
+    CloseHandle, ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS, GENERIC_READ, GENERIC_WRITE,
+    GetLastError, HANDLE, INVALID_HANDLE_VALUE, LocalFree, WIN32_ERROR,
+};
 use windows_sys::Win32::Security::Authorization::{
-    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
-    SE_FILE_OBJECT, SetNamedSecurityInfoW,
+    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo,
+    SDDL_REVISION_1, SE_FILE_OBJECT, SetNamedSecurityInfoW,
 };
 use windows_sys::Win32::Security::{
-    ACL, DACL_SECURITY_INFORMATION, GetSecurityDescriptorDacl, GetTokenInformation,
-    PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, TOKEN_QUERY, TOKEN_USER, TokenUser,
+    ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, DACL_SECURITY_INFORMATION, GetAce,
+    GetSecurityDescriptorControl, GetSecurityDescriptorDacl, GetTokenInformation,
+    OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
+    SE_DACL_PROTECTED, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER, TokenUser,
+};
+use windows_sys::Win32::Storage::FileSystem::{
+    BY_HANDLE_FILE_INFORMATION, CREATE_NEW, CreateFileW, DELETE, FILE_ALL_ACCESS,
+    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_DISPOSITION_INFO,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO, FILE_SHARE_DELETE, FILE_SHARE_READ,
+    FILE_SHARE_WRITE, FILE_TYPE_DISK, FileDispositionInfo, FileIdInfo, GetFileInformationByHandle,
+    GetFileInformationByHandleEx, GetFileType, SetFileInformationByHandle,
 };
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
@@ -83,24 +100,7 @@ fn wide_path(path: &Path) -> Vec<u16> {
 pub(crate) fn restrict_path(path: &Path, target: AclTarget) -> Result<()> {
     let sid = current_user_sid()?;
     let sddl = owner_only_sddl(&sid, target)?;
-    let wide_sddl = wide_str(&sddl);
-
-    let mut descriptor: PSECURITY_DESCRIPTOR = null_mut();
-    // SAFETY: `wide_sddl` 在本次调用期间一直有效且以 NUL 结尾；`descriptor` 由系统
-    // 分配，成功后立即交给 `SecurityDescriptor` 守卫负责 `LocalFree`。第四个参数
-    // 允许为 NULL（表示不关心 SD 大小）。
-    let converted = unsafe {
-        ConvertStringSecurityDescriptorToSecurityDescriptorW(
-            wide_sddl.as_ptr(),
-            SDDL_REVISION_1,
-            &raw mut descriptor,
-            null_mut(),
-        )
-    };
-    if converted == 0 {
-        return Err(classify_acl_error(target, path, last_error()));
-    }
-    let _descriptor = SecurityDescriptor(descriptor);
+    let descriptor = SecurityDescriptor::from_sddl(&sddl, target)?;
 
     let mut dacl_present: i32 = 0;
     let mut dacl: *mut ACL = null_mut();
@@ -109,7 +109,7 @@ pub(crate) fn restrict_path(path: &Path, target: AclTarget) -> Result<()> {
     // 三个输出参数都指向本栈帧内的局部变量，结构体布局与 Win32 定义一致。
     let got_dacl = unsafe {
         GetSecurityDescriptorDacl(
-            descriptor,
+            descriptor.0,
             &raw mut dacl_present,
             &raw mut dacl,
             &raw mut dacl_defaulted,
@@ -120,7 +120,6 @@ pub(crate) fn restrict_path(path: &Path, target: AclTarget) -> Result<()> {
     if got_dacl == 0 || dacl_present == 0 || dacl.is_null() {
         return Err(classify_acl_error(
             target,
-            path,
             if got_dacl == 0 {
                 last_error()
             } else {
@@ -145,7 +144,173 @@ pub(crate) fn restrict_path(path: &Path, target: AclTarget) -> Result<()> {
         )
     };
     if code != 0 {
-        return Err(classify_acl_error(target, path, code));
+        return Err(classify_acl_error(target, code));
+    }
+    Ok(())
+}
+
+/// Atomically create a private IPC file with the current user as its owner.
+pub(crate) fn create_private_ipc_file(path: &Path) -> Result<Option<File>> {
+    let sid = current_user_sid()?;
+    let dacl = owner_only_sddl(&sid, AclTarget::File)?;
+    let descriptor = SecurityDescriptor::from_sddl(&format!("O:{sid}{dacl}"), AclTarget::File)?;
+    let attributes = SECURITY_ATTRIBUTES {
+        nLength: u32::try_from(std::mem::size_of::<SECURITY_ATTRIBUTES>())
+            .expect("SECURITY_ATTRIBUTES fits in a DWORD"),
+        lpSecurityDescriptor: descriptor.0,
+        bInheritHandle: 0,
+    };
+    let path = wide_path(path);
+    // SAFETY: Path and security attributes stay valid throughout this synchronous call.
+    let handle = unsafe {
+        CreateFileW(
+            path.as_ptr(),
+            GENERIC_READ | GENERIC_WRITE | DELETE,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            &raw const attributes,
+            CREATE_NEW,
+            FILE_FLAG_OPEN_REPARSE_POINT,
+            null_mut(),
+        )
+    };
+    if handle == INVALID_HANDLE_VALUE {
+        return match last_error() {
+            ERROR_ALREADY_EXISTS | ERROR_FILE_EXISTS => Ok(None),
+            code => Err(classify_acl_error(AclTarget::File, code)),
+        };
+    }
+    // SAFETY: CreateFileW returned an owned handle. File closes it exactly once.
+    Ok(Some(unsafe { File::from_raw_handle(handle) }))
+}
+
+fn file_information(file: &File) -> io::Result<BY_HANDLE_FILE_INFORMATION> {
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: The file stays open during the call and info is writable.
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &raw mut info) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(info)
+}
+
+/// Check owner, link count and explicit DACL on the exact open file.
+pub(crate) fn require_private_ipc_file(file: &File) -> Result<()> {
+    let invalid = || {
+        Error::invalid_argument(
+            ErrorCode::CONFIG_INVALID,
+            "Windows IPC file is not an owner-only, singly linked regular file",
+        )
+    };
+    // SAFETY: The file handle remains valid for the duration of GetFileType.
+    if unsafe { GetFileType(file.as_raw_handle()) } != FILE_TYPE_DISK {
+        return Err(invalid());
+    }
+    let info = file_information(file).map_err(Error::from)?;
+    if info.nNumberOfLinks != 1
+        || info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT) != 0
+    {
+        return Err(invalid());
+    }
+
+    let mut owner: PSID = null_mut();
+    let mut dacl: *mut ACL = null_mut();
+    let mut descriptor: PSECURITY_DESCRIPTOR = null_mut();
+    // SAFETY: The outputs are writable and the open handle carries READ_CONTROL.
+    let code = unsafe {
+        GetSecurityInfo(
+            file.as_raw_handle(),
+            SE_FILE_OBJECT,
+            OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+            &raw mut owner,
+            null_mut(),
+            &raw mut dacl,
+            null_mut(),
+            &raw mut descriptor,
+        )
+    };
+    if code != 0 {
+        return Err(classify_acl_error(AclTarget::File, code));
+    }
+    let descriptor = SecurityDescriptor(descriptor);
+    if descriptor.0.is_null() || owner.is_null() || dacl.is_null() {
+        return Err(invalid());
+    }
+    let mut control = 0;
+    let mut revision = 0;
+    // SAFETY: All returned pointers are backed by the live system-allocated descriptor.
+    let protected = unsafe {
+        GetSecurityDescriptorControl(descriptor.0, &raw mut control, &raw mut revision) != 0
+            && control & SE_DACL_PROTECTED != 0
+            && (*dacl).AceCount == 1
+    };
+    if !protected {
+        return Err(invalid());
+    }
+
+    let mut ace: *mut c_void = null_mut();
+    // SAFETY: The system returned dacl and the lifetime is bounded by descriptor.
+    if unsafe { GetAce(dacl, 0, &raw mut ace) } == 0 || ace.is_null() {
+        return Err(invalid());
+    }
+    // SAFETY: GetAce returned an entry in the system-validated ACL, with at least its header.
+    let header = unsafe { &*ace.cast::<ACE_HEADER>() };
+    const ACCESS_ALLOWED_ACE_TYPE: u8 = 0;
+    if header.AceType != ACCESS_ALLOWED_ACE_TYPE
+        || header.AceFlags != 0
+        || usize::from(header.AceSize) < std::mem::size_of::<ACCESS_ALLOWED_ACE>()
+    {
+        return Err(invalid());
+    }
+    let sid = current_user_sid()?;
+    // SAFETY: Type and size were checked above. An allow ACE returned by Win32 contains a SID
+    // starting at SidStart, and both this SID and the owner live within descriptor.
+    let ace = unsafe { &*ace.cast::<ACCESS_ALLOWED_ACE>() };
+    if ace.Mask != FILE_ALL_ACCESS
+        || unsafe { sid_as_string(owner)? } != sid
+        || unsafe { sid_as_string((&raw const ace.SidStart).cast_mut().cast())? } != sid
+    {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+/// Stable file identity from a live handle.
+pub(crate) fn ipc_file_identity(file: &File) -> io::Result<(u64, [u8; 16])> {
+    // Use the full identifier so filesystems with 128-bit IDs can distinguish objects.
+    let mut info = FILE_ID_INFO::default();
+    // SAFETY: The handle stays valid and info has the layout and size required for FileIdInfo.
+    let ok = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileIdInfo,
+            (&raw mut info).cast(),
+            u32::try_from(std::mem::size_of::<FILE_ID_INFO>())
+                .expect("FILE_ID_INFO fits in a DWORD"),
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if info.FileId.Identifier == [0; 16] {
+        return Err(io::ErrorKind::Unsupported.into());
+    }
+    Ok((info.VolumeSerialNumber, info.FileId.Identifier))
+}
+
+/// Remove the validated file through its DELETE-capable handle.
+pub(crate) fn remove_ipc_file(file: &File) -> io::Result<()> {
+    let disposition = FILE_DISPOSITION_INFO { DeleteFile: true };
+    // SAFETY: The handle stays valid and disposition has the matching layout and size.
+    let ok = unsafe {
+        SetFileInformationByHandle(
+            file.as_raw_handle(),
+            FileDispositionInfo,
+            (&raw const disposition).cast(),
+            u32::try_from(std::mem::size_of::<FILE_DISPOSITION_INFO>())
+                .expect("FILE_DISPOSITION_INFO fits in a DWORD"),
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
     }
     Ok(())
 }
@@ -199,10 +364,17 @@ pub(crate) fn current_user_sid() -> Result<String> {
     // SAFETY: `filled != 0` 保证系统已写入完整的 `TOKEN_USER`；`buffer` 的生命周期
     // 覆盖整个 `token_user` 借用（`sid_string` 拷贝出文本后不再引用它）。
     let token_user = unsafe { &*(buffer.as_ptr().cast::<TOKEN_USER>()) };
+    // SAFETY: The SID is valid while the TOKEN_USER buffer remains alive.
+    unsafe { sid_as_string(token_user.User.Sid) }
+}
+
+/// # Safety
+///
+/// The caller supplies a valid SID that remains alive for the conversion.
+unsafe fn sid_as_string(sid: PSID) -> Result<String> {
     let mut sid_string: *mut u16 = null_mut();
-    // SAFETY: `token_user.User.Sid` 指向 `buffer` 内的有效 SID；成功后系统分配
-    // 一块字符串缓冲区，由下面的 `LocalFree` 释放。
-    let converted = unsafe { ConvertSidToStringSidW(token_user.User.Sid, &raw mut sid_string) };
+    // SAFETY: The caller holds a valid SID. LocalFree releases the output string.
+    let converted = unsafe { ConvertSidToStringSidW(sid, &raw mut sid_string) };
     if converted == 0 || sid_string.is_null() {
         return Err(classify_sid_error(last_error()));
     }
@@ -240,11 +412,31 @@ fn last_error() -> u32 {
 /// `LocalAlloc` 分配的缓冲区守卫：`LocalFree` 保证只调用一次。
 struct SecurityDescriptor(PSECURITY_DESCRIPTOR);
 
+impl SecurityDescriptor {
+    fn from_sddl(sddl: &str, target: AclTarget) -> Result<Self> {
+        let sddl = wide_str(sddl);
+        let mut descriptor: PSECURITY_DESCRIPTOR = null_mut();
+        // SAFETY: The input is NUL-terminated and the output slot is writable.
+        let ok = unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                sddl.as_ptr(),
+                SDDL_REVISION_1,
+                &raw mut descriptor,
+                null_mut(),
+            )
+        };
+        if ok == 0 {
+            return Err(classify_acl_error(target, last_error()));
+        }
+        Ok(Self(descriptor))
+    }
+}
+
 impl Drop for SecurityDescriptor {
     fn drop(&mut self) {
         if !self.0.is_null() {
-            // SAFETY: 指针来自 `ConvertStringSecurityDescriptorToSecurityDescriptorW`，
-            // 文档要求用 `LocalFree` 释放；守卫保证只释放一次。
+            // SAFETY: The conversion and security query APIs allocate the descriptor
+            // with LocalAlloc. This guard frees it once.
             unsafe {
                 LocalFree(self.0);
             }

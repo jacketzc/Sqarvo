@@ -696,10 +696,9 @@ fn persist(window: &adw::ApplicationWindow) {
         tier: layout::current_tier(),
     };
     match window_state::remember_geometry(&geometry) {
-        Ok(path) => eprintln!(
-            "[monitor] 窗口几何 {width}x{height}（最大化={}）已记入 {}",
-            geometry.maximized,
-            path.display()
+        Ok(_) => eprintln!(
+            "[monitor] 窗口几何 {width}x{height}（最大化={}）已记入 window.json",
+            geometry.maximized
         ),
         Err(error) => eprintln!("[monitor] 窗口几何未能记住：{error}"),
     }

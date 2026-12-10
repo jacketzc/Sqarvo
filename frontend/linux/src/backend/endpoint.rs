@@ -5,14 +5,20 @@
 //! qualifier / organization / application 推导运行时目录，否则会读到不同的
 //! 位置；测试与自定义部署可以用 [`ENDPOINT_FILE_ENV`] 覆盖文件路径。
 //!
-//! 安全约束：`token` 是本地 IPC 的访问凭据。本模块的 `Debug` 实现与所有错误
-//! 文案都只暴露 token 长度，绝不输出原文。
+//! Read only owner-private descriptors and verify the kernel Unix peer identity
+//! on the connection that will carry authentication metadata.
 
 use std::fmt;
+use std::fs::{self, OpenOptions};
+use std::io::{self, Read as _};
+use std::net::{IpAddr, SocketAddr};
+use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use directories::ProjectDirs;
 use serde::Deserialize;
+use tokio::net::{TcpStream, UnixStream};
 
 use crate::backend::error::BackendError;
 
@@ -34,6 +40,8 @@ const RUNTIME_PROJECT_DIR: &str = "sqarvo";
 
 /// token 的期望长度：32 字节随机数的十六进制表示。
 const TOKEN_HEX_LEN: usize = 64;
+const MAX_ENDPOINT_BYTES: u64 = 16 * 1024;
+const PROBE_TIMEOUT: Duration = Duration::from_millis(250);
 
 /// 传输方式。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -91,11 +99,9 @@ impl EndpointInfo {
     #[must_use]
     pub fn redacted_summary(&self) -> String {
         format!(
-            "transport={:?} pid={} protocol={} service={} token=<redacted>({} 字符)",
+            "transport={:?} pid={} token=<redacted>({} 字符)",
             self.transport,
             self.pid,
-            self.protocol_version,
-            self.service_version,
             self.token_len(),
         )
     }
@@ -128,7 +134,6 @@ impl EndpointInfo {
     fn validate(&self) -> Result<(), BackendError> {
         if self.token.len() != TOKEN_HEX_LEN || !self.token.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(BackendError::EndpointInvalid {
-                path: PathBuf::new(),
                 detail: format!(
                     "token 格式非法：期望 {TOKEN_HEX_LEN} 位十六进制，实际 {} 个字符",
                     self.token.len()
@@ -139,21 +144,64 @@ impl EndpointInfo {
             TransportKind::Unix => {
                 if self.socket_path.as_deref().is_none_or(str::is_empty) {
                     return Err(BackendError::EndpointInvalid {
-                        path: PathBuf::new(),
                         detail: "transport=unix 但缺少 socket_path".to_owned(),
                     });
                 }
             }
             TransportKind::Tcp => {
-                if self.host.as_deref().is_none_or(str::is_empty) || self.port.is_none() {
-                    return Err(BackendError::EndpointInvalid {
-                        path: PathBuf::new(),
-                        detail: "transport=tcp 但缺少 host 或 port".to_owned(),
-                    });
-                }
+                self.tcp_addr()
+                    .map_err(|error| BackendError::EndpointInvalid {
+                        detail: error.to_string(),
+                    })?;
             }
         }
         Ok(())
+    }
+
+    /// Only TCP addresses that cannot route away from this host may receive a token.
+    pub(super) fn tcp_addr(&self) -> io::Result<SocketAddr> {
+        let ip = self
+            .host
+            .as_deref()
+            .and_then(|host| host.parse::<IpAddr>().ok())
+            .filter(IpAddr::is_loopback);
+        let port = self.port.filter(|port| *port > 0);
+        match (ip, port) {
+            (Some(ip), Some(port)) => Ok(SocketAddr::new(ip, port)),
+            _ => Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "TCP 端点必须使用回环地址和有效端口",
+            )),
+        }
+    }
+
+    /// Probe an existing descriptor without sending its token.
+    pub(super) async fn is_listening(&self) -> io::Result<bool> {
+        let connect = async {
+            match self.transport {
+                TransportKind::Unix => {
+                    let path = self
+                        .socket_path
+                        .as_deref()
+                        .ok_or(io::ErrorKind::InvalidData)?;
+                    connect_unix(Path::new(path), self.pid).await.map(drop)
+                }
+                TransportKind::Tcp => TcpStream::connect(self.tcp_addr()?).await.map(drop),
+            }
+        };
+        match tokio::time::timeout(PROBE_TIMEOUT, connect).await {
+            Ok(Ok(())) => Ok(true),
+            Ok(Err(error))
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+                ) =>
+            {
+                Ok(false)
+            }
+            Ok(Err(error)) => Err(error),
+            Err(_) => Err(io::ErrorKind::TimedOut.into()),
+        }
     }
 }
 
@@ -163,15 +211,10 @@ impl fmt::Debug for EndpointInfo {
         formatter
             .debug_struct("EndpointInfo")
             .field("transport", &self.transport)
-            .field("socket_path", &self.socket_path)
-            .field("host", &self.host)
-            .field("port", &self.port)
             .field("token", &"<redacted>")
             .field("token_len", &self.token.len())
             .field("pid", &self.pid)
-            .field("protocol_version", &self.protocol_version)
-            .field("service_version", &self.service_version)
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -197,10 +240,9 @@ pub fn endpoint_path() -> Result<PathBuf, BackendError> {
 
 /// 计算「若要让后端把端点写到 `endpoint_path`，子进程应有的 XDG_RUNTIME_DIR」。
 ///
-/// 后端用 `directories::ProjectDirs` 推导运行时目录（Linux 为
-/// `$XDG_RUNTIME_DIR/<项目目录>`），自身不支持覆盖端点路径。因此当
-/// [`ENDPOINT_FILE_ENV`] 把端点指到非默认位置时，前端启动子进程需要同步调整
-/// `XDG_RUNTIME_DIR`，否则后端会写到默认目录、前端永远等不到端点文件。
+/// 后端接受显式端点路径，默认 socket 仍取自 `directories::ProjectDirs` 的运行时目录。
+/// 当 [`ENDPOINT_FILE_ENV`] 指到非默认位置时，前端调整子进程的 `XDG_RUNTIME_DIR`，
+/// 让两处路径保持在同一运行目录。
 ///
 /// 返回 `None` 表示路径不符合 `<runtime_root>/sqarvo/backend-endpoint.json` 布局。
 #[must_use]
@@ -224,29 +266,22 @@ pub fn child_runtime_root(endpoint_path: &Path) -> Option<PathBuf> {
 /// - 文件不存在返回 `Ok(None)`（由调用方决定是否启动后端）；
 /// - 文件存在但不可读、JSON 非法或字段非法返回 [`BackendError::EndpointInvalid`]。
 pub fn read(path: &Path) -> Result<Option<EndpointInfo>, BackendError> {
-    let payload = match std::fs::read(path) {
-        Ok(payload) => payload,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => {
-            return Err(BackendError::EndpointInvalid {
-                path: path.to_path_buf(),
-                detail: format!("无法读取：{error}"),
-            });
-        }
+    let invalid = |detail| BackendError::EndpointInvalid { detail };
+    let file = match open_descriptor(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(invalid(format!("无法读取端点描述：{}", error.kind()))),
     };
-    let info: EndpointInfo =
-        serde_json::from_slice(&payload).map_err(|error| BackendError::EndpointInvalid {
-            path: path.to_path_buf(),
-            detail: format!("JSON 解析失败：{error}"),
-        })?;
-    info.validate().map_err(|error| match error {
-        // validate 不知道路径，这里补上，方便用户定位文件。
-        BackendError::EndpointInvalid { detail, .. } => BackendError::EndpointInvalid {
-            path: path.to_path_buf(),
-            detail,
-        },
-        other => other,
-    })?;
+    let mut payload = Vec::new();
+    file.take(MAX_ENDPOINT_BYTES + 1)
+        .read_to_end(&mut payload)
+        .map_err(|error| invalid(format!("无法读取端点描述：{}", error.kind())))?;
+    if payload.len() as u64 > MAX_ENDPOINT_BYTES {
+        return Err(invalid("端点描述超过大小限制".to_owned()));
+    }
+    let info: EndpointInfo = serde_json::from_slice(&payload)
+        .map_err(|_| invalid("端点描述 JSON 格式错误".to_owned()))?;
+    info.validate()?;
     Ok(Some(info))
 }
 
@@ -268,41 +303,130 @@ pub fn protocol_major(version: &str) -> Option<u32> {
 /// 只比较主版本：同一主版本内的字段新增必须保持向后兼容。
 pub fn ensure_protocol_compatible(backend_version: &str) -> Result<(), BackendError> {
     let backend_major =
-        protocol_major(backend_version).ok_or_else(|| BackendError::ProtocolVersionUnparsable {
-            raw: backend_version.to_owned(),
-        })?;
+        protocol_major(backend_version).ok_or(BackendError::ProtocolVersionUnparsable)?;
     let client_major = protocol_major(CLIENT_PROTOCOL_VERSION).expect("客户端协议常量必须合法");
     if backend_major != client_major {
         return Err(BackendError::ProtocolIncompatible {
-            client: CLIENT_PROTOCOL_VERSION.to_owned(),
-            backend: backend_version.to_owned(),
+            client: client_major,
+            backend: backend_major,
         });
     }
     Ok(())
 }
 
-/// 判断 PID 是否仍存活。
-///
-/// Linux 上检查 `/proc/<pid>`；其他平台无法可靠判断（权限限制），
-/// 保守返回 `true`，由随后的连接失败暴露问题。
-#[must_use]
-pub fn pid_alive(pid: u32) -> bool {
-    if pid == 0 {
-        return false;
-    }
-    #[cfg(target_os = "linux")]
+fn effective_uid() -> u32 {
+    // SAFETY: geteuid has no arguments or memory preconditions.
+    unsafe { libc::geteuid() }
+}
+
+fn private_artifact(path: &Path) -> io::Result<PathBuf> {
+    let name = path.file_name().ok_or(io::ErrorKind::InvalidInput)?;
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let directory = fs::canonicalize(parent)?;
+    let uid = effective_uid();
+    let root_uid = fs::symlink_metadata("/")?.uid();
+    let mut private_ancestor = false;
+    for ancestor in directory
+        .ancestors()
+        .skip(1)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
     {
-        Path::new("/proc").join(pid.to_string()).exists()
+        let metadata = fs::symlink_metadata(ancestor)?;
+        if !metadata.is_dir()
+            || (!private_ancestor
+                && ((metadata.uid() != uid && metadata.uid() != root_uid)
+                    || (metadata.mode() & 0o022 != 0 && metadata.mode() & 0o1000 == 0)))
+        {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        #[allow(
+            clippy::verbose_bit_mask,
+            reason = "Unix access modes are expressed as octal permission masks"
+        )]
+        let owner_only = metadata.mode() & 0o077 == 0;
+        private_ancestor |= metadata.uid() == uid && owner_only;
     }
-    #[cfg(not(target_os = "linux"))]
+    let metadata = fs::symlink_metadata(&directory)?;
+    if metadata.uid() != uid || metadata.mode() & 0o7777 != 0o700 {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    Ok(directory.join(name))
+}
+
+fn open_descriptor(path: &Path) -> io::Result<fs::File> {
+    // A missing descriptor is normal even before the backend secures its directory.
+    fs::symlink_metadata(path)?;
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(private_artifact(path)?)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file()
+        || metadata.uid() != effective_uid()
+        || metadata.mode() & 0o7777 != 0o600
+        || metadata.nlink() != 1
     {
-        true
+        return Err(io::ErrorKind::PermissionDenied.into());
     }
+    Ok(file)
+}
+
+/// Same-user Unix listener disagrees with the descriptor's PID.
+#[derive(Debug)]
+pub(super) struct PeerPidMismatch;
+
+impl fmt::Display for PeerPidMismatch {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("Unix 端点与后端进程身份不符")
+    }
+}
+
+impl std::error::Error for PeerPidMismatch {}
+
+/// Open the exact stream used by Tonic and reject a substituted Unix peer
+/// before transmitting any authentication metadata. The connector rechecks
+/// these credentials on automatic reconnects too.
+pub(super) async fn connect_unix(path: &Path, pid: u32) -> io::Result<UnixStream> {
+    let path = private_artifact(path)?;
+    let metadata = fs::symlink_metadata(&path)?;
+    let uid = effective_uid();
+    if !metadata.file_type().is_socket()
+        || metadata.uid() != uid
+        || metadata.mode() & 0o7777 != 0o600
+        || metadata.nlink() != 1
+    {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    let stream = UnixStream::connect(path).await?;
+    let peer = stream.peer_cred()?;
+    if peer.uid() != uid {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    if peer.pid().and_then(|pid| u32::try_from(pid).ok()) != Some(pid) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            PeerPidMismatch,
+        ));
+    }
+    Ok(stream)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    fn write_private(path: &Path, text: &str) {
+        fs::set_permissions(path.parent().unwrap(), fs::Permissions::from_mode(0o700)).unwrap();
+        fs::write(path, text).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+    }
 
     fn sample_json(token: &str) -> String {
         format!(
@@ -323,7 +447,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("backend-endpoint.json");
         let token = "ab".repeat(32);
-        std::fs::write(&path, sample_json(&token)).unwrap();
+        write_private(&path, &sample_json(&token));
 
         let info = read(&path).unwrap().expect("端点文件应存在");
         assert_eq!(info.transport, TransportKind::Unix);
@@ -346,10 +470,70 @@ mod tests {
     fn rejects_malformed_token_without_echoing_it() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("endpoint.json");
-        std::fs::write(&path, sample_json("not-a-token")).unwrap();
+        write_private(&path, &sample_json("not-a-token"));
         let error = read(&path).unwrap_err().to_string();
         assert!(error.contains("token 格式非法"));
         assert!(!error.contains("not-a-token"));
+    }
+
+    #[test]
+    fn read_rejects_public_symlinked_oversized_and_unparseable_descriptors() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("endpoint.json");
+        let regular = dir.path().join("regular.json");
+        let token = "12".repeat(32);
+        write_private(&regular, &sample_json(&token));
+        symlink(&regular, &path).unwrap();
+        assert!(read(&path).is_err());
+
+        fs::set_permissions(&regular, fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(read(&regular).is_err());
+        write_private(&regular, &"a".repeat(17 * 1024));
+        assert!(read(&regular).is_err());
+
+        let marker = "synthetic-marker";
+        write_private(
+            &regular,
+            &sample_json(&token).replace("\"unix\"", &format!("\"{marker}\"")),
+        );
+        let error = read(&regular).unwrap_err();
+        assert!(!format!("{error:?} / {error}").contains(marker));
+    }
+
+    #[tokio::test]
+    async fn unix_peer_identity_and_listener_state_are_checked() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("backend.sock");
+        let uid_private = fs::Permissions::from_mode(0o700);
+        fs::set_permissions(dir.path(), uid_private).unwrap();
+        let listener = tokio::net::UnixListener::bind(&path).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(connect_unix(&path, std::process::id()).await.is_ok());
+        assert_eq!(
+            connect_unix(&path, 0).await.unwrap_err().kind(),
+            io::ErrorKind::PermissionDenied
+        );
+        drop(listener);
+
+        let mut info: EndpointInfo = serde_json::from_str(&sample_json(&"ab".repeat(32))).unwrap();
+        info.pid = std::process::id();
+        info.socket_path = Some(path.to_string_lossy().into_owned());
+        assert!(!info.is_listening().await.unwrap());
+    }
+
+    #[test]
+    fn non_loopback_tcp_endpoint_is_rejected() {
+        let mut info: EndpointInfo = serde_json::from_str(&sample_json(&"ab".repeat(32))).unwrap();
+        info.transport = TransportKind::Tcp;
+        info.port = Some(12345);
+        for host in ["192.0.2.1", "localhost", "0.0.0.0"] {
+            info.host = Some(host.to_owned());
+            assert!(info.tcp_addr().is_err());
+        }
+        for host in ["127.0.0.1", "::1"] {
+            info.host = Some(host.to_owned());
+            assert!(info.tcp_addr().is_ok());
+        }
     }
 
     #[test]
@@ -372,7 +556,7 @@ mod tests {
         assert!(ensure_protocol_compatible("v1.9").is_ok());
         assert!(matches!(
             ensure_protocol_compatible("garbage"),
-            Err(BackendError::ProtocolVersionUnparsable { .. })
+            Err(BackendError::ProtocolVersionUnparsable)
         ));
     }
 

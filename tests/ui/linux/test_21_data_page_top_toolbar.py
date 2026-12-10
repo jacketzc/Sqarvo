@@ -395,7 +395,7 @@ def test_browse_reply_stays_with_background_workspace(ui_instance):
     A.wait_until(lambda: "标签 tab-t1 的会话已释放" in inst.log_text(),
                  12, "迟到结果或清理不会阻止释放")
     A.wait_until(lambda: A.nm(frame).startswith(query_title), 8, "回到仍存活的 SQL 标签")
-    expect(inst.log_text().count("标签 tab-t1 已加载表 widgets") == 2,
+    expect(inst.log_text().count("[tabs] 标签 tab-t1 已加载表") == 2,
            "已关闭表页不会发布迟到候选结果")
 
 

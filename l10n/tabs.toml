@@ -69,9 +69,9 @@ status = "done"
 
 [[entry]]
 key = "tabs.close_body_dirty"
-zh = "该标签有 {dirty} 行未提交的更改。关闭会丢失这些更改：可以选择先保存，或直接放弃。"
-en = "This tab has {dirty} rows of uncommitted changes. Closing the tab would lose them: save first, or discard."
-en_one = "This tab has {dirty} row of uncommitted changes. Closing the tab would lose it: save first, or discard."
+zh = "此标签有 {dirty} 行未提交的更改。"
+en = "This tab has {dirty} rows of uncommitted changes."
+en_one = "This tab has {dirty} row of uncommitted changes."
 status = "done"
 
 [[entry]]

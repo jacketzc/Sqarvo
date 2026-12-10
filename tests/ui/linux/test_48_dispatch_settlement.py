@@ -47,6 +47,18 @@ def connect_saved(frame):
     ops.wait_connected(frame, PROFILE, timeout=20)
 
 
+def edit_connected_profile(inst, frame):
+    from test_40_table_design import object_menu
+
+    def connection_label():
+        row = ops.find_row(frame, PROFILE, "已连接", timeout=10)
+        return A.find_one(row, role_in=("label",), name=PROFILE)
+
+    menu = object_menu(frame, connection_label, "ctx.edit-connection")
+    A.window_action(menu, "ctx.edit-connection")
+    return A.wait_dialog(inst.app, "编辑连接？")
+
+
 def start_saved_fixture(inst):
     legacy = inst.home / "config" / "sqarvo" / "Sqarvo" / "connections.json"
     legacy.parent.mkdir(parents=True)
@@ -61,10 +73,96 @@ def start_saved_fixture(inst):
     return frame
 
 
+def open_saved_table(frame, name):
+    main = ops.find_row(frame, exact_name="main", timeout=15)
+    if ops.find_row(frame, exact_name="Tables") is None:
+        ops.expand_tree_row(main)
+    if ops.find_row(frame, exact_name=name) is None:
+        ops.expand_tree_row(ops.find_row(frame, exact_name="Tables", timeout=15))
+    ops.activate_connection_row(ops.find_row(frame, exact_name=name, timeout=15))
+    expect_active(frame, name)
+
+
+def test_connection_edit_discloses_dirty_data_and_rollback(ui_instance):
+    """object_tree.ctx_menu.edit_connection.confirm, tabs.close_dialog, tabs.close_dialog.save."""
+    inst = ui_instance("edit_connection_data_transaction")
+    frame = start_saved_fixture(inst)
+    open_saved_table(frame, "widgets")
+    row_cell(frame, "10")
+    with step("stage_data_inside_a_real_transaction"):
+        begin = button(frame, "开始事务")
+        A.wait_enabled(begin, 8)
+        A.click(begin)
+        A.find_one(frame, role_in=("button",), name="取消（不开始事务）", timeout=10)
+        A.click(A.query(frame, role_in=("button",), name="开始事务")[-1])
+        A.wait_enabled(button(frame, "回滚事务"), 15)
+        A.click(button(frame, "新增行：在当前表末尾新增一行"))
+        row_cell(frame, "+")
+
+    with step("both_close_paths_disclose_data_and_transaction"):
+        A.window_action(frame, "win.close-tab")
+        close = A.wait_dialog(inst.app, "关闭标签？")
+        A.find_one(close, role_in=("button",), name_contains="保存")
+        cancel_close(inst)
+        edit = edit_connected_profile(inst, frame)
+        for consequence in ("1 行未提交的更改", "回滚该标签的事务"):
+            A.find_one(edit, role_in=("label",), name_contains=consequence)
+        A.click(button(edit, "取消"))
+        A.wait_gone(lambda: A.find_dialog(inst.app, "编辑连接？"), 10, "取消编辑连接")
+        row_cell(frame, "+")
+        A.wait_enabled(button(frame, "回滚事务"), 8)
+        expect("请求释放" not in inst.log_text(), "取消保留事务、草稿及会话")
+
+    with step("confirm_closes_without_dispatched_writes"):
+        edit = edit_connected_profile(inst, frame)
+        A.click(button(edit, "关闭并编辑"))
+        A.wait_dialog(inst.app, "编辑连接", timeout=15)
+        expect(rpc_count(inst, "InsertRows") == 0, "并未发送新增行")
+        with closing(sqlite3.connect(f"{inst.db.as_uri()}?mode=ro", uri=True)) as db:
+            expect(db.execute("SELECT count(*) FROM widgets").fetchone() == (3,),
+                   "放弃本地草稿后数据库保持原有三行")
+
+
+def test_connection_edit_rechecks_an_already_dirty_data_row(ui_instance):
+    """object_tree.ctx_menu.edit_connection.confirm, tabs.close_dialog, data_page.grid.cell."""
+    from test_24_data_page_editing import entry
+    from test_28_sql_workspace_layout import _paused_backend
+
+    inst = ui_instance("edit_changed_dirty_data")
+    frame = start_saved_fixture(inst)
+    first = ops.open_sql_page(frame)
+    A.wait_enabled(button(first, "执行全文"), 10)
+    open_saved_table(frame, "widgets")
+
+    def stage_value(before, after):
+        A.mouse_click(row_cell(frame, before))
+        A.press_keys("F2")
+        A.set_text(entry(frame), after)
+        A.press_keys("Return")
+        row_cell(frame, after)
+
+    stage_value("10", "91")
+
+    with step("replace_the_value_without_changing_the_dirty_row_count"):
+        with _paused_backend(inst):
+            edit = edit_connected_profile(inst, frame)
+            A.find_one(edit, role_in=("label",), name_contains="1 行未提交的更改")
+            A.click(button(edit, "关闭并编辑"))
+            A.wait_until(lambda: "标签 tab-q1 已移除" in inst.log_text(), 8,
+                         "首个标签关闭并等待真实回执")
+            stage_value("91", "92")
+        A.find_one(frame, role_in=("label",), name_contains="相关标签或关闭影响已变化", timeout=12)
+        row_cell(frame, "92")
+        expect("断开浏览会话：" not in inst.log_text(), "相同脏行数没有覆盖较新的编辑")
+        with closing(sqlite3.connect(f"{inst.db.as_uri()}?mode=ro", uri=True)) as db:
+            expect(db.execute("SELECT qty FROM widgets WHERE id=1").fetchone() == (10,),
+                   "本地草稿未写入 SQLite")
+
+
 @pytest.mark.parametrize("recovery", ("reconnect", "refresh"))
 def test_insert_only_lost_commit_reply_freezes_draft(ui_instance, monkeypatch, recovery):
     """status_bar.row1.ops.apply, status_bar.row1.ops.refresh, data_page.toolbar.status_cluster,
-    tabs.close_dialog, tabs.close_dialog.save.
+    tabs.close_dialog, tabs.close_dialog.save, object_tree.ctx_menu.edit_connection.confirm.
     """
     monkeypatch.setenv("SQARVO_QA_DROP_SUCCESS_REPLY", "InsertRows")
     inst = ui_instance("insert_reply_lost")
@@ -72,14 +170,7 @@ def test_insert_only_lost_commit_reply_freezes_draft(ui_instance, monkeypatch, r
         db.execute("CREATE TABLE receipt_probe (id INTEGER PRIMARY KEY, "
                    "note TEXT NOT NULL DEFAULT 'committed-once')")
     frame = start_saved_fixture(inst)
-    main = ops.find_row(frame, exact_name="main", timeout=15)
-    if ops.find_row(frame, exact_name="Tables") is None:
-        ops.expand_tree_row(main)
-    if ops.find_row(frame, exact_name="receipt_probe") is None:
-        ops.expand_tree_row(ops.find_row(frame, exact_name="Tables", timeout=15))
-    table = ops.find_row(frame, exact_name="receipt_probe", timeout=15)
-    ops.activate_connection_row(table)
-    expect_active(frame, "receipt_probe")
+    open_saved_table(frame, "receipt_probe")
 
     def read_rows():
         with closing(sqlite3.connect(f"{inst.db.as_uri()}?mode=ro", uri=True)) as db:
@@ -123,6 +214,13 @@ def test_insert_only_lost_commit_reply_freezes_draft(ui_instance, monkeypatch, r
         _record(inst, "insert_redispatch_blocked", insert_requests=calls, committed_rows=rows)
 
     if recovery == "refresh":
+        with step("cancel_profile_edit_keeps_the_unconfirmed_insert"):
+            dialog = edit_connected_profile(inst, frame)
+            A.find_one(dialog, role_in=("label",), name_contains=WRITE_UNKNOWN)
+            A.click(button(dialog, "取消"))
+            A.wait_gone(lambda: A.find_dialog(inst.app, "编辑连接？"), 10, "取消编辑连接")
+            row_cell(frame, "+")
+            expect(rpc_count(inst, "InsertRows") == 1, "确认框未重试写入")
         with step("explicit_discard_and_refresh_do_not_reapply_the_draft"):
             ops.discard_table_drafts(inst, frame)
             expect("sensitive" not in A.states(button(frame, "应用更改")),
@@ -161,7 +259,8 @@ def test_insert_only_lost_commit_reply_freezes_draft(ui_instance, monkeypatch, r
 
 def test_execute_lost_reply_keeps_dispatch_summary_without_results(ui_instance, monkeypatch):
     """G17.10: status_bar.row2.sql, tabs.query.actions, tabs.query.state, tabs.query.results,
-    tabs.query.results.message, tabs.query.results.summary, tabs.query.results.close.
+    tabs.query.results.message, tabs.query.results.summary, tabs.query.results.close,
+    tabs.close_dialog, object_tree.ctx_menu.edit_connection.confirm.
     """
     monkeypatch.setenv("SQARVO_QA_DROP_SUCCESS_REPLY", "Execute")
     inst = ui_instance("execute_reply_lost")
@@ -203,6 +302,18 @@ def test_execute_lost_reply_keeps_dispatch_summary_without_results(ui_instance, 
         expect(calls == 1, "no retry from shortcuts, summary interactions or the worker", calls)
         _record(inst, "execute_reply_suppressed", execute_requests=calls,
                 summary=actual, displayed_rows=ops.data_rows(page))
+
+    with step("both_close_paths_disclose_the_unconfirmed_execute"):
+        A.window_action(frame, "win.close-tab")
+        dialog = A.wait_dialog(inst.app, "关闭标签？")
+        A.find_one(dialog, role_in=("label",), name_contains=EXECUTE_UNKNOWN)
+        cancel_close(inst)
+        dialog = edit_connected_profile(inst, frame)
+        A.find_one(dialog, role_in=("label",), name_contains=EXECUTE_UNKNOWN)
+        A.click(button(dialog, "取消"))
+        A.wait_gone(lambda: A.find_dialog(inst.app, "编辑连接？"), 10, "取消编辑连接")
+        expect(A.text_value(ops.editor(page)) == sql and _rpc(inst).count("Execute") == 1,
+               "取消保留 SQL，且没有重试执行")
 
     with step("binding_loss_clears_the_dispatch_summary_without_resending"):
         disconnect_companion(inst)

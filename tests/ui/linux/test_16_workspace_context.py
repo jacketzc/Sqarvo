@@ -328,8 +328,7 @@ def test_navigation_target_and_clear_selection(ui_instance):
         dialog = A.wait_until(lambda: A.find_dialog(inst.app, "断开连接？"),
                               10, "主动断开确认")
         A.click(A.find_one(dialog, role_in=("button",), name="断开连接"))
-        A.wait_until(lambda: "连接「Peer」的浏览会话已断开" in inst.log_text(),
-                     15, "B 的浏览会话已断开")
+        ops.wait_connected(frame, "Peer", timeout=15, status="未连接")
         before_objects = inst.log_text().count("[qa.metadata] submit objects.nodes ")
         A.window_action(frame, "win.tab-1")
         A.find_one(objects(), role_in=("label",), name="没有选中对象", timeout=10)

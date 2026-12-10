@@ -15,15 +15,11 @@ use std::future::Future;
 use std::io;
 use std::net::SocketAddr;
 use std::path::Path;
-#[cfg(unix)]
-use std::path::PathBuf;
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
 use futures_util::stream::{self, BoxStream, StreamExt};
 use sqarvo_common::{Error, ErrorCategory, ErrorCode, Result};
-#[cfg(unix)]
-use sqarvo_local_store::restrict_to_owner;
 use sqarvo_local_store::{AuthToken, TransportKind};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpListener;
@@ -42,6 +38,14 @@ use crate::proto::services::v1::{
     transaction_service_server::TransactionServiceServer,
 };
 use crate::services::Services;
+
+#[cfg(unix)]
+mod unix;
+
+#[cfg(unix)]
+use unix::UnixSocket;
+#[cfg(unix)]
+pub use unix::unix_listener_present;
 
 /// 连接来源信息，可通过 request extensions 获取。
 #[derive(Debug, Clone)]
@@ -132,8 +136,8 @@ pub enum LocalListener {
     Unix {
         /// 监听器。
         listener: UnixListener,
-        /// socket 文件路径。
-        path: PathBuf,
+        /// Socket pathname and ownership held for the life of the listener.
+        socket: UnixSocket,
     },
 }
 
@@ -144,39 +148,8 @@ impl LocalListener {
     /// 绝不删除未知文件。socket 文件权限为 0600，父目录为 0700。
     #[cfg(unix)]
     pub fn bind_unix(path: impl AsRef<Path>) -> Result<Self> {
-        use std::os::unix::fs::{FileTypeExt, PermissionsExt};
-
-        let path = path.as_ref().to_path_buf();
-        // 常见平台限制为 108 字节，预留后缀余量。
-        if path.as_os_str().len() >= 104 {
-            return Err(Error::invalid_argument(
-                ErrorCode::CONFIG_INVALID,
-                "The Unix socket path is too long (limit: approximately 104 bytes)",
-            ));
-        }
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(Error::from)?;
-            restrict_to_owner(parent)?;
-        }
-
-        match std::fs::symlink_metadata(&path) {
-            Ok(metadata) if metadata.file_type().is_socket() => {
-                std::fs::remove_file(&path).map_err(Error::from)?;
-            }
-            Ok(_) => {
-                return Err(Error::invalid_argument(
-                    ErrorCode::CONFIG_INVALID,
-                    "The socket path is occupied by a non-socket file",
-                ));
-            }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(Error::from(error)),
-        }
-
-        let listener = UnixListener::bind(&path).map_err(Error::from)?;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
-            .map_err(Error::from)?;
-        Ok(Self::Unix { listener, path })
+        let (listener, socket) = UnixSocket::bind(path.as_ref())?;
+        Ok(Self::Unix { listener, socket })
     }
 
     /// 绑定回环 TCP。拒绝非回环地址。
@@ -209,7 +182,7 @@ impl LocalListener {
         match self {
             Self::Tcp(_) => None,
             #[cfg(unix)]
-            Self::Unix { path, .. } => Some(path),
+            Self::Unix { socket, .. } => Some(socket.path()),
         }
     }
 
@@ -351,12 +324,13 @@ mod tests {
         assert_eq!(mode & 0o777, 0o600);
         drop(listener);
 
-        // 崩溃残留的 socket 文件可以被接管。
+        assert!(!path.exists());
+        let stale = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        drop(stale);
         let listener = LocalListener::bind_unix(&path).expect("残留 socket 应可接管");
         drop(listener);
 
         // 普通文件占用则该路径，必须拒绝启动且绝不删除文件。
-        std::fs::remove_file(&path).unwrap();
         std::fs::write(&path, b"not a socket").unwrap();
         let error = LocalListener::bind_unix(&path)
             .err()

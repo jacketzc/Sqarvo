@@ -37,6 +37,13 @@ impl ResultsView {
                 .update_property(&[gtk::accessible::Property::Label(l10n::t(
                     "data_page.inline_value",
                 ))]);
+            self.note_input_change();
+            let weak = Rc::downgrade(self);
+            input.connect_input_changed(move || {
+                if let Some(view) = weak.upgrade() {
+                    view.note_input_change();
+                }
+            });
             let focus = gtk::EventControllerFocus::new();
             let weak = Rc::downgrade(self);
             focus.connect_leave(move |focus| {

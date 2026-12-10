@@ -1809,10 +1809,9 @@ async fn worker_loop(
                             }
                             None => Err(ConnectionFailure::backend_unavailable()),
                         };
-                        if let Ok(saved) = &outcome {
+                        if outcome.is_ok() {
                             eprintln!(
-                                "[connections] 已保存连接「{}」（不重连，下次连接时生效）",
-                                saved.display_label()
+                                "[connections] 已保存连接（不重连，下次连接时生效）"
                             );
                         }
                         let refresh = refresh_after_conflict(&outcome);
@@ -1895,7 +1894,7 @@ async fn worker_loop(
                         let client = active_session.client.clone();
                         let sender = commands_tx.clone();
                         let display_name = display_name.clone();
-                        eprintln!("[tabs] 标签 {tab_id} 建立会话：{display_name}");
+                        eprintln!("[tabs] 标签 {tab_id} 建立会话");
                         tokio::spawn(async move {
                             let started = Instant::now();
                             let result = client
@@ -1992,9 +1991,8 @@ async fn worker_loop(
                                                 client.cancel_query(&query_id).await
                                         {
                                             eprintln!(
-                                                "[tabs] 关闭标签 {closing_tab} 时 Cancel 失败（忽略）：[{}] {}",
-                                                error.code(),
-                                                error.detail()
+                                                "[tabs] 关闭标签 {closing_tab} 时 Cancel 失败（忽略）：[{}]",
+                                                error.code()
                                             );
                                         }
                                         match client.close_query(&query_id).await {
@@ -2002,9 +2000,8 @@ async fn worker_loop(
                                                 "[tabs] 关闭标签 {closing_tab}：在途查询 {query_id} 已 Cancel + Close"
                                             ),
                                             Err(error) => eprintln!(
-                                                "[tabs] 关闭标签 {closing_tab} 时 Close 失败（忽略）：[{}] {}",
-                                                error.code(),
-                                                error.detail()
+                                                "[tabs] 关闭标签 {closing_tab} 时 Close 失败（忽略）：[{}]",
+                                                error.code()
                                             ),
                                         }
                                     }
@@ -2125,7 +2122,7 @@ async fn worker_loop(
                         };
                         let session_id = tab.session_id.clone();
                         let client = active_session.client.clone();
-                        eprintln!("[tabs] 标签 {tab_id} 执行切库（SetSessionContext）：{catalog}");
+                        eprintln!("[tabs] 标签 {tab_id} 执行切库（SetSessionContext）");
                         tokio::spawn(async move {
                             let result = client.set_session_context(&session_id, &catalog).await;
                             let _ = reply.send(result);
@@ -2333,8 +2330,7 @@ async fn worker_loop(
                         browse_generation += 1;
                         let generation = browse_generation;
                         eprintln!(
-                            "[data] 标签 {tab_id} 打开表 {}（代号 {generation}，offset 分页）",
-                            object.name
+                            "[data] 标签 {tab_id} 打开表（代号 {generation}，offset 分页）"
                         );
                         let capabilities =
                             BrowseCapabilities::from_names(&tab.capabilities);
@@ -2380,8 +2376,7 @@ async fn worker_loop(
                         state.generation = generation;
                         state.loading = true;
                         eprintln!(
-                            "[data] 标签 {tab_id} 重新浏览 {}（代号 {generation}，回到第一页）：排序键 {} 个，筛选 {} 条",
-                            object.name,
+                            "[data] 标签 {tab_id} 重新浏览（代号 {generation}，回到第一页）：排序键 {} 个，筛选 {} 条",
                             query.spec.sort.len(),
                             query.spec.filter.as_ref().map_or(0, |filter| filter.conditions.len())
                         );
@@ -2444,8 +2439,7 @@ async fn worker_loop(
                                     .map(|tab| (tab.tab_id.clone(), tab));
                                 let Some((tab_id, tab)) = found else {
                                     eprintln!(
-                                        "[export] 忽略整表导出：找不到表 {} 的浏览会话（标签可能已关闭）",
-                                        object.name
+                                        "[export] 忽略整表导出：找不到浏览会话（标签可能已关闭）"
                                     );
                                     let _ = progress.send(ExportProgress::Failed {
                                         message: "整表导出未开始：这张表的标签已经关闭，或它已被重新打开。"
@@ -2482,19 +2476,17 @@ async fn worker_loop(
                             },
                         };
                         eprintln!(
-                            "[export] t=+{}ms 整表导出开始：{} 表 {}，格式 {}，排序键 {} 个，筛选 {} 条，页大小 {TABLE_PAGE_SIZE}，目标 {}",
+                            "[export] t=+{}ms 整表导出开始：{}，格式 {}，排序键 {} 个，筛选 {} 条，页大小 {TABLE_PAGE_SIZE}",
                             crate::qa::elapsed_ms(),
                             tab_id
                                 .as_ref()
                                 .map_or_else(|| "对象树".to_owned(), |id| format!("标签 {id}")),
-                            job.object.name,
                             if job.output.sql.is_some() { "INSERT" } else { "CSV" },
                             job.base.spec.sort.len(),
                             job.base.spec
                                 .filter
                                 .as_ref()
-                                .map_or(0, |filter| filter.conditions.len()),
-                            job.output.target.display()
+                                .map_or(0, |filter| filter.conditions.len())
                         );
                         spawn_table_export(job, commands_tx.clone(), tab_id, export_registration);
                     }
@@ -2797,10 +2789,9 @@ async fn worker_loop(
                                                     crate::qa::elapsed_ms()
                                                 ),
                                                 Err(failure) => eprintln!(
-                                                    "[data] t=+{}ms CancelRowChanges 失败（query_id={query_id}，往返 {elapsed_ms}ms）：[{}] {}",
+                                                    "[data] t=+{}ms CancelRowChanges 失败（query_id={query_id}，往返 {elapsed_ms}ms）：[{}]",
                                                     crate::qa::elapsed_ms(),
-                                                    failure.code(),
-                                                    failure.detail()
+                                                    failure.code()
                                                 ),
                                             }
                                             let _ = sender.send(Command::Task(
@@ -3009,9 +3000,8 @@ async fn worker_loop(
                                         unconfirmed_connects.insert(tab_id.clone(), (backend_pid, error.clone()));
                                     }
                                     eprintln!(
-                                        "[tabs] 标签 {tab_id} 建立会话失败：[{}] {}",
-                                        failure.code(),
-                                        failure.detail()
+                                        "[tabs] 标签 {tab_id} 建立会话失败：[{}]",
+                                        failure.code()
                                     );
                                     let _ = events
                                         .send(Event::TabSession {
@@ -3185,16 +3175,14 @@ async fn worker_loop(
                         } => {
                             if let Some(Err(error)) = &cancel {
                                 eprintln!(
-                                    "[query] 标签 {tab_id} 的 Cancel 失败（query_id={query_id}）：[{}] {}",
-                                    error.code(),
-                                    error.detail()
+                                    "[query] 标签 {tab_id} 的 Cancel 失败（query_id={query_id}）：[{}]",
+                                    error.code()
                                 );
                             }
                             if let Err(error) = &close {
                                 eprintln!(
-                                    "[query] 标签 {tab_id} 取消后的 Close 失败（query_id={query_id}）：[{}] {}",
-                                    error.code(),
-                                    error.detail()
+                                    "[query] 标签 {tab_id} 取消后的 Close 失败（query_id={query_id}）：[{}]",
+                                    error.code()
                                 );
                             } else {
                                 eprintln!("[query] 取消后已 Close 游标 {query_id}（标签 {tab_id}）");
@@ -3213,8 +3201,8 @@ async fn worker_loop(
                         }
                         TaskUpdate::Closed { tab_id, ordinal, query_id, result } => {
                             if let Err(error) = &result {
-                                eprintln!("[query] 标签 {tab_id} 的 Close 失败（query_id={query_id}）：[{}] {}",
-                                    error.code(), error.detail());
+                                eprintln!("[query] 标签 {tab_id} 的 Close 失败（query_id={query_id}）：[{}]",
+                                    error.code());
                             }
                             if let Some(ordinal) = ordinal
                                 && let Some(tab) = tabs.get_mut(&tab_id)
@@ -3245,9 +3233,8 @@ async fn worker_loop(
                                     tables.len()
                                 ),
                                 Err(failure) => eprintln!(
-                                    "[data] 表列表失败：[{}] {}",
-                                    failure.code(),
-                                    failure.detail()
+                                    "[data] 表列表失败：[{}]",
+                                    failure.code()
                                 ),
                             }
                             let _ = events.send(Event::Tables(result)).await;
@@ -3350,9 +3337,8 @@ async fn worker_loop(
                                         state.total_skipped = total_skipped;
                                     }
                                     eprintln!(
-                                        "[data] t=+{}ms 标签 {tab_id} 已绑定 {}：offset={}，{} 行，只读={}（{:?}），排序={:?}，总数={}（kind={total_kind}，skipped={}），主键={:?}",
+                                        "[data] t=+{}ms 标签 {tab_id} 已绑定表：offset={}，{} 行，只读={}（{:?}），排序={:?}，总数={}（kind={total_kind}，skipped={}），主键列 {} 个",
                                         crate::qa::elapsed_ms(),
-                                        object.name,
                                         opened.page.offset,
                                         row_count,
                                         opened.page.read_only,
@@ -3360,7 +3346,7 @@ async fn worker_loop(
                                         opened.page.ordering,
                                         opened.page.total_rows,
                                         opened.page.total_skipped,
-                                        opened.primary_key
+                                        opened.primary_key.len()
                                     );
                                     send_tab_table(
                                         &events,
@@ -3517,13 +3503,11 @@ async fn worker_loop(
                                     );
                                     for failure in report.failures() {
                                         eprintln!(
-                                            "[data] 插入失败行 {}：[{}] {}",
-                                            failure.number, failure.code, failure.message
+                                            "[data] 插入失败行 {}：[{}]",
+                                            failure.number, failure.code
                                         );
                                     }
-                                    if let Some(key) = report.key_label() {
-                                        eprintln!("[data] 新行主键：{key}");
-                                    }
+
                                     send_tab_table(
                                         &events,
                                         &tab_id,
@@ -3734,9 +3718,20 @@ async fn worker_loop(
                             }
                             Err(BackendError::Cancelled) => {}
                             Err(error) => {
-                                // 日志与界面使用同一段文案，便于把终端输出交给维护者；
-                                // 文案不含 token（见 backend::error）。
-                                eprintln!("[sqarvo-desktop] 握手失败：{error}");
+                                // stderr 同时写入 desktop.log。只记录分类或稳定 gRPC 状态码。
+                                let reason = match &error {
+                                    BackendError::EndpointInvalid { .. } => "端点描述文件不可用",
+                                    BackendError::EndpointTimeout { .. } => "等待端点描述文件超时",
+                                    BackendError::ProtocolIncompatible { .. }
+                                    | BackendError::ProtocolVersionUnparsable => "协议版本不兼容",
+                                    BackendError::BackendBinaryNotFound
+                                    | BackendError::BackendSpawnFailed { .. } => "无法启动后端进程",
+                                    BackendError::BackendExited { .. } => "后端进程提前退出",
+                                    BackendError::ConnectFailed { .. } => "无法建立后端连接",
+                                    BackendError::Rpc { code, .. } => code.as_str(),
+                                    _ => "本地后端不可用",
+                                };
+                                eprintln!("[sqarvo-desktop] 握手失败：{reason}");
                                 let _ = events.send(Event::Error(error.to_string())).await;
                             }
                         }
@@ -3817,7 +3812,7 @@ async fn worker_loop(
 
 /// Fail once, after a real successful reply but before publishing it to the workspace.
 #[cfg(debug_assertions)]
-fn drop_success_reply_for_qa(method: &str) -> bool {
+pub(crate) fn drop_success_reply_for_qa(method: &str) -> bool {
     static DROPPED: AtomicBool = AtomicBool::new(false);
     if std::env::var_os("SQARVO_UI_SCOPE").is_none()
         || std::env::var("SQARVO_QA_DROP_SUCCESS_REPLY").as_deref() != Ok(method)
@@ -4631,7 +4626,7 @@ async fn wait_export_rpc<T>(
 
 /// 失败回报（文案可直接展示；不含连接串、密码或堆栈）。
 fn report_export_failed(progress: &std::sync::mpsc::Sender<ExportProgress>, message: &str) {
-    eprintln!("[export] 整表导出失败：{message}");
+    eprintln!("[export] 整表导出失败");
     let _ = progress.send(ExportProgress::Failed {
         message: message.to_owned(),
     });
@@ -4741,9 +4736,8 @@ async fn abandon_submit_batch(
     {
         Ok(Ok(())) => eprintln!("[data] 断连清理：CancelRowChanges 已送达（query_id={query_id}）"),
         Ok(Err(failure)) => eprintln!(
-            "[data] 断连清理：CancelRowChanges 失败（忽略）：[{}] {}",
-            failure.code(),
-            failure.detail()
+            "[data] 断连清理：CancelRowChanges 失败（忽略）：[{}]",
+            failure.code()
         ),
         Err(_) => eprintln!(
             "[data] 断连清理：CancelRowChanges 超时（忽略，后端即将终止，query_id={query_id}）"
@@ -4811,16 +4805,14 @@ async fn cleanup_query(client: &BackendClient, tab_id: &str, active: &mut Option
         && let Err(error) = client.cancel_query(&query_id).await
     {
         eprintln!(
-            "[query] 断连清理：标签 {tab_id} 的 Cancel 失败（忽略）：[{}] {}",
-            error.code(),
-            error.detail()
+            "[query] 断连清理：标签 {tab_id} 的 Cancel 失败（忽略）：[{}]",
+            error.code()
         );
     }
     if let Err(error) = client.close_query(&query_id).await {
         eprintln!(
-            "[query] 断连清理：标签 {tab_id} 的 Close 失败（忽略）：[{}] {}",
-            error.code(),
-            error.detail()
+            "[query] 断连清理：标签 {tab_id} 的 Close 失败（忽略）：[{}]",
+            error.code()
         );
     }
 }
@@ -4954,11 +4946,7 @@ async fn discard_credential(client: &BackendClient, reference: &str) {
         return;
     }
     if let Err(error) = client.delete_credential(reference).await {
-        eprintln!(
-            "[sqarvo-desktop] 清理未使用的凭据失败：[{}] {}",
-            error.code(),
-            error.detail()
-        );
+        eprintln!("[sqarvo-desktop] 清理未使用的凭据失败：[{}]", error.code());
     }
 }
 
@@ -5071,11 +5059,7 @@ async fn run_save_and_connect(
 
     let sessions = client.list_sessions().await.unwrap_or_else(|error| {
         // 连接已经成功，列表读取失败不该把结论改成「连接失败」。
-        eprintln!(
-            "[sqarvo-desktop] 会话列表读取失败：[{}] {}",
-            error.code(),
-            error.detail()
-        );
+        eprintln!("[sqarvo-desktop] 会话列表读取失败：[{}]", error.code());
         Vec::new()
     });
 

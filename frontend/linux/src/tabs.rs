@@ -526,14 +526,21 @@ pub struct ClosePrompt {
 }
 
 impl ClosePrompt {
-    /// 是否需要弹三选（没有脏行也没有事务就不打扰用户）。
+    /// 是否有关闭前需要用户确认的后果。
     #[must_use]
     pub fn is_needed(&self) -> bool {
         self.dirty > 0
             || self.transaction.is_some()
             || self.query_loss
-            || self.unconfirmed_input
-            || self.write_outcome_unknown
+            || self.has_unconfirmed_changes()
+    }
+
+    fn has_unconfirmed_changes(&self) -> bool {
+        self.unconfirmed_input || self.write_outcome_unknown
+    }
+
+    fn can_save(&self) -> bool {
+        self.dirty > 0 && !self.has_unconfirmed_changes()
     }
 }
 
@@ -548,7 +555,7 @@ pub fn close_prompt(title: &str, snapshot: Option<&StatusSnapshot>) -> CloseProm
     // 「放弃后重新弹窗 → 最后按取消处理 → 标签关不掉」。
     let transaction = snapshot
         .map(|snapshot| snapshot.txn_label.clone())
-        .filter(|label| !label.trim().is_empty() && label != "自动提交" && label != "已断开");
+        .filter(|label| is_transaction_open(label));
     let mut lines: Vec<String> = Vec::new();
     if dirty > 0 {
         lines.push(crate::l10n::tf_n(
@@ -669,6 +676,23 @@ impl TabHandle {
 
     pub fn has_unsaved_sql(&self) -> bool {
         self.sql.as_ref().is_some_and(|sql| sql.has_unsaved_sql())
+    }
+
+    fn has_connection_to_close(&self, key: &str) -> bool {
+        !key.is_empty() && (self.bound_connection() == key || self.binding.effective() == key)
+    }
+
+    fn close_connection_owners(&self) -> Vec<String> {
+        let bound = self.bound_connection();
+        let effective = self.binding.effective();
+        let mut owners = Vec::new();
+        if !effective.is_empty() && effective != bound {
+            owners.push(effective);
+        }
+        if !bound.is_empty() {
+            owners.push(bound);
+        }
+        owners
     }
 
     fn query_ready(&self) -> bool {
@@ -1961,6 +1985,8 @@ pub struct TabSet {
     backend_ready: Cell<bool>,
     // Entries survive page detachment until the worker confirms release.
     session_slots: RefCell<HashMap<String, (u32, TabSessionState)>>,
+    // A release can outlive both the tab and its current binding.
+    session_release_owners: RefCell<HashMap<String, Vec<String>>>,
     schema_opening: RefCell<HashMap<String, schema_commands::Opening>>,
     schema_applying: Cell<bool>,
     backend_pid: Cell<u32>,
@@ -1991,7 +2017,6 @@ pub struct TabSet {
     // A detach can finalize only the exact page whose guarded close was approved.
     approved_close: RefCell<Option<adw::TabPage>>,
     close_after_transfer: Cell<Option<bool>>,
-    confirmed_connection_close: RefCell<Option<String>>,
     /// 正在显示的上限提示对话框。
     limit_dialog: Rc<RefCell<Option<adw::AlertDialog>>>,
     /// 可见库列表的缓存（**按连接键**，ADR 0030）：库列表对整条连接是同一份。
@@ -2063,6 +2088,7 @@ impl TabSet {
             plus: plus.clone(),
             backend_ready: Cell::new(true),
             session_slots: RefCell::new(HashMap::new()),
+            session_release_owners: RefCell::new(HashMap::new()),
             schema_opening: RefCell::new(HashMap::new()),
             schema_applying: Cell::new(false),
             backend_pid: Cell::new(0),
@@ -2082,7 +2108,6 @@ impl TabSet {
             pending_close: RefCell::new(None),
             approved_close: RefCell::new(None),
             close_after_transfer: Cell::new(None),
-            confirmed_connection_close: RefCell::new(None),
             limit_dialog: Rc::new(RefCell::new(None)),
             catalogs: RefCell::new(HashMap::new()),
         });
@@ -2324,11 +2349,24 @@ impl TabSet {
             && *state != TabSessionState::Closing
         {
             *state = TabSessionState::Closing;
+            if let Some(tab) = self.by_id(tab_id) {
+                self.remember_release_owners(&tab);
+            }
             let request = NEXT_SESSION_ATTEMPT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             self.close_requests
                 .borrow_mut()
                 .insert(tab_id.to_owned(), request);
             self.context.worker.close_tab_session(tab_id, request);
+        }
+    }
+
+    fn remember_release_owners(&self, tab: &TabHandle) {
+        let mut releases = self.session_release_owners.borrow_mut();
+        let owners = releases.entry(tab.id.clone()).or_default();
+        for owner in tab.close_connection_owners() {
+            if !owners.contains(&owner) {
+                owners.push(owner);
+            }
         }
     }
 
@@ -2665,7 +2703,11 @@ impl TabSet {
             eprintln!("[objects] 主动重新加载：没有可用作用域，跳过");
             return;
         };
-        eprintln!("[objects] 主动重新加载第一页：{}", scope_name(&parent));
+        if crate::qa::enabled() {
+            eprintln!("[objects] 主动重新加载第一页：{}", scope_name(&parent));
+        } else {
+            eprintln!("[objects] 主动重新加载第一页");
+        }
         let hub = self
             .context
             .registry
@@ -2793,36 +2835,12 @@ impl TabSet {
         objects.qa_activate(name)
     }
 
-    /// 按位置找标签（QA 脚本用；0 = Objects）。
     #[must_use]
-    pub fn tabs_for_connection(&self, key: &str) -> Vec<Rc<TabHandle>> {
-        self.tabs
-            .borrow()
-            .iter()
-            .filter(|tab| tab.bound_connection() == key)
-            .cloned()
+    pub(crate) fn tabs_for_connection(&self, key: &str) -> Vec<Rc<TabHandle>> {
+        self.visual_tabs()
+            .into_iter()
+            .filter(|tab| tab.has_connection_to_close(key))
             .collect()
-    }
-
-    /// The connection edit confirmation describes these captured tabs and their changes.
-    pub fn close_tabs_for_connection(
-        self: &Rc<Self>,
-        key: &str,
-        targets: &[Rc<TabHandle>],
-    ) -> usize {
-        let mut closed = 0;
-        for tab in targets.iter().rev() {
-            if tab.bound_connection() != key || self.by_id(&tab.id).is_none() {
-                continue;
-            }
-            self.confirmed_connection_close
-                .replace(Some(tab.id.clone()));
-            if self.close_workspace(&tab.id) {
-                closed += 1;
-            }
-            self.confirmed_connection_close.take();
-        }
-        closed
     }
 
     pub fn live_session_count_for(&self, profile_id: &str) -> usize {
@@ -2830,21 +2848,6 @@ impl TabSet {
             .borrow()
             .iter()
             .filter(|tab| tab.bound_connection() == profile_id && tab.session().is_some())
-            .count()
-    }
-
-    /// 某条连接名下「有未提交更改」的标签数（编辑连接确认框里那句话用）。
-    #[must_use]
-    pub fn dirty_tab_count_for_connection(&self, key: &str) -> usize {
-        self.tabs
-            .borrow()
-            .iter()
-            .filter(|tab| tab.bound_connection() == key)
-            .filter(|tab| {
-                tab.data
-                    .as_ref()
-                    .is_some_and(|data| data.dirty_tab_summary().is_some())
-            })
             .count()
     }
 
@@ -2949,8 +2952,7 @@ impl TabSet {
         };
         let resource = ResourceIdentity::new(&connection_key, &entry.reference);
         if let Some(existing) = self.find_table_tab(&resource) {
-            let title = existing.kind.title();
-            eprintln!("[tabs] 复用已有表标签 {}：{title}", existing.id);
+            eprintln!("[tabs] 复用已有表标签 {}", existing.id);
             self.select_page(&existing.page);
             if self.backend_ready.get()
                 && existing.session.borrow().is_none()
@@ -3011,7 +3013,7 @@ impl TabSet {
         self.tabs.borrow_mut().push(handle);
         self.refresh_tab_names();
         self.select_page(&page);
-        eprintln!("[tabs] 新建表标签 {tab_id}：{title}");
+        eprintln!("[tabs] 新建表标签 {tab_id}");
         self.request_session(&tab_id);
         Ok(tab_id)
     }
@@ -3098,8 +3100,8 @@ impl TabSet {
         self.refresh_tab_names();
         self.select_page(&page);
         eprintln!(
-            "[tabs] 新建查询标签 {tab_id}：{title}（tooltip「{tooltip}」，请求库 {}）",
-            request_catalog.as_deref().unwrap_or("（空 = 不改会话库）")
+            "[tabs] 新建查询标签 {tab_id}（指定默认库={}）",
+            request_catalog.is_some()
         );
         // 连接选择器：条目 = 注册表里已保存的连接（键 + 显示名），当前值 = 本标签绑定值。
         self.fill_connection_picker(&tab_id);
@@ -3902,8 +3904,7 @@ impl TabSet {
         };
         (self.context.on_status)(status);
         eprintln!(
-            "[tabs] 当前标签：{}（{}，{} / 共 {} 个标签）",
-            tab.kind.title(),
+            "[tabs] 当前标签：{}（{} / 共 {} 个标签）",
             tab.id,
             tab.session().unwrap_or_else(|| "无会话".to_owned()),
             self.tabs.borrow().len()
@@ -4039,7 +4040,11 @@ impl TabSet {
         };
         match event {
             TableEvent::Opened(open, request) => {
-                eprintln!("[tabs] 标签 {tab_id} 已加载表 {}", open.table.display_name);
+                if crate::qa::enabled() {
+                    eprintln!("[tabs] 标签 {tab_id} 已加载表 {}", open.table.display_name);
+                } else {
+                    eprintln!("[tabs] 标签 {tab_id} 已加载表");
+                }
                 data.show_browse(*open, request);
             }
             TableEvent::BrowseFailed(failure, request) => {
@@ -4326,15 +4331,21 @@ impl TabSet {
                 sql.connection_picker().set_current(&bound);
             }
             eprintln!(
-                "[tabs] 标签 {} 重绑成功：{}（会话 {}，驱动 {}）",
+                "[tabs] 标签 {} 重绑成功（会话 {}，驱动 {}）",
                 opened.tab_id,
-                self.connection_name_for(&rebind.to),
                 short_id(&opened.session_id),
                 opened.driver_id
             );
             // 窗口标题 / 副标题跟着绑定连接走（QA 读这一行取证，不靠截图）。
-            let (title, subtitle, _) = self.window_title_and_subtitle(&tab);
-            eprintln!("[tabs] 窗口标题：{title}（副标题：{subtitle}）");
+            if crate::qa::enabled() {
+                eprintln!(
+                    "[tabs] 标签 {} 重绑成功：{}",
+                    opened.tab_id,
+                    self.connection_name_for(&rebind.to)
+                );
+                let (title, subtitle, _) = self.window_title_and_subtitle(&tab);
+                eprintln!("[tabs] 窗口标题：{title}（副标题：{subtitle}）");
+            }
         }
         if tab.name_fields.get() == 0 {
             self.publish_tab_tooltip(&tab);
@@ -4443,11 +4454,7 @@ impl TabSet {
             match result {
                 Ok(Ok(context)) => set.apply_catalog_context(&tab, &context),
                 Ok(Err(failure)) => {
-                    eprintln!(
-                        "[tabs] 标签 {id} 读库上下文失败：[{}] {}",
-                        failure.code(),
-                        failure.detail()
-                    );
+                    eprintln!("[tabs] 标签 {id} 读库上下文失败：[{}]", failure.code());
                     if let Some(sql) = tab.sql.as_ref() {
                         sql.set_catalog_failure(failure.headline());
                     }
@@ -4491,11 +4498,15 @@ impl TabSet {
             .sql
             .as_ref()
             .map_or_else(String::new, |sql| sql.catalog_picker().display_text());
-        eprintln!(
-            "[tabs] 标签 {} 库上下文：{}（选择器显示「{displayed}」）",
-            tab.id,
-            context.log_note()
-        );
+        if crate::qa::enabled() {
+            eprintln!(
+                "[tabs] 标签 {} 库上下文：{}（选择器显示「{displayed}」）",
+                tab.id,
+                context.log_note()
+            );
+        } else {
+            eprintln!("[tabs] 标签 {} 库上下文已更新", tab.id);
+        }
         if tab.name_fields.get() == 0 {
             self.publish_tab_tooltip(tab);
         } else {
@@ -4675,7 +4686,7 @@ impl TabSet {
         tab.catalog.revision.set(revision);
         tab.catalog.switching.set(true);
         sql.set_session_ready(false);
-        eprintln!("[tabs] 标签 {tab_id} 请求切库：{catalog}");
+        eprintln!("[tabs] 标签 {tab_id} 请求切库");
         let weak = Rc::downgrade(self);
         let id = tab_id.to_owned();
         let target = catalog.to_owned();
@@ -4714,17 +4725,17 @@ impl TabSet {
                     }
                     tab.catalog.set_request(Some(target.clone()));
                     set.apply_catalog_context(&tab, &context);
-                    eprintln!(
-                        "[tabs] 标签 {id} 已切到库 {target}（服务端真值：{}）",
-                        context.log_note()
-                    );
+                    if crate::qa::enabled() {
+                        eprintln!(
+                            "[tabs] 标签 {id} 已切到库 {target}（服务端真值：{}）",
+                            context.log_note()
+                        );
+                    } else {
+                        eprintln!("[tabs] 标签 {id} 切库成功");
+                    }
                 }
                 Ok(Err(failure)) => {
-                    eprintln!(
-                        "[tabs] 标签 {id} 切库失败：[{}] {}",
-                        failure.code(),
-                        failure.detail()
-                    );
+                    eprintln!("[tabs] 标签 {id} 切库失败：[{}]", failure.code());
                     sql.catalog_picker().restore();
                     sql.show_failure(&failure);
                 }
@@ -4801,9 +4812,15 @@ impl TabSet {
         }
         tab.binding.begin(target);
         self.show_connection_attempt(&tab);
-        let from_name = self.connection_name_for(&from);
-        let target_name = self.connection_name_for(target);
-        eprintln!("[tabs] 标签 {tab_id} 重绑连接：{from_name} → {target_name}");
+        if crate::qa::enabled() {
+            eprintln!(
+                "[tabs] 标签 {tab_id} 重绑连接：{} → {}",
+                self.connection_name_for(&from),
+                self.connection_name_for(target)
+            );
+        } else {
+            eprintln!("[tabs] 标签 {tab_id} 重绑连接");
+        }
         // b. 关游标：页面只有在拿到过 query_id 时才发 Close。
         sql.release_results_session();
         // c. 断开旧会话（worker 侧 CloseTabSession 会先 Cancel 再 Close 再 Disconnect）。
@@ -4832,6 +4849,9 @@ impl TabSet {
             return;
         };
         eprintln!("[tabs] 标签 {tab_id} 请求取消绑定");
+        if self.session_slots.borrow().contains_key(tab_id) {
+            self.remember_release_owners(&tab);
+        }
         tab.binding.finish(false);
         tab.restore_after_close.set(true);
         tab.catalog.set_request(None);
@@ -4866,11 +4886,14 @@ impl TabSet {
             let kept = tab.binding.finish(false);
             let kept_name = self.connection_name_for(&kept);
             let target_name = self.connection_name_for(&rebind.to);
-            eprintln!(
-                "[tabs] 标签 {tab_id} 重绑失败（保留 {kept_name}）：[{}] {}",
-                failure.code(),
-                failure.message()
-            );
+            if crate::qa::enabled() {
+                eprintln!(
+                    "[tabs] 标签 {tab_id} 重绑失败（保留 {kept_name}）：[{}]",
+                    failure.code()
+                );
+            } else {
+                eprintln!("[tabs] 标签 {tab_id} 重绑失败：[{}]", failure.code());
+            }
             if let Some(sql) = tab.sql.as_ref() {
                 sql.set_connection_pending(None);
                 sql.connection_picker().set_current(&kept);
@@ -4904,11 +4927,7 @@ impl TabSet {
             self.refresh_current();
             return;
         }
-        eprintln!(
-            "[tabs] 标签 {tab_id} 会话失败：[{}] {}",
-            failure.code(),
-            failure.message()
-        );
+        eprintln!("[tabs] 标签 {tab_id} 会话失败：[{}]", failure.code());
         if let Some(data) = tab.data.as_ref() {
             data.show_failure(failure);
         } else if let Some(sql) = tab.sql.as_ref() {
@@ -4967,6 +4986,7 @@ impl TabSet {
         match result {
             Ok(()) => {
                 self.session_slots.borrow_mut().remove(tab_id);
+                self.session_release_owners.borrow_mut().remove(tab_id);
                 eprintln!("[tabs] 标签 {tab_id} 的会话已释放");
                 if !self.resume_binding_after_release(tab_id)
                     && !self.resume_design_after_release(tab_id)
@@ -5021,10 +5041,11 @@ impl TabSet {
         true
     }
 
-    fn report_unconfirmed_release(&self, tab_id: &str, error: &str) {
-        eprintln!("[tabs] 标签 {tab_id} 的会话释放失败：{error}");
+    fn report_unconfirmed_release(&self, tab_id: &str, _error: &str) {
+        eprintln!("[tabs] 标签 {tab_id} 的会话释放失败");
         (self.context.command_feedback)(crate::l10n::t("tabs.query_release_unconfirmed"));
         if let Some(tab) = self.by_id(tab_id) {
+            self.remember_release_owners(&tab);
             tab.binding.finish(false);
             tab.session_attempt.set(None);
             if let Some(sql) = tab.sql.as_ref() {
@@ -5046,7 +5067,7 @@ impl TabSet {
         if let Some(design) = tab.design.as_ref() {
             design.disconnect(reason);
         }
-        eprintln!("[tabs] 标签 {tab_id} 的会话失效：{reason}");
+        eprintln!("[tabs] 标签 {tab_id} 的会话失效");
         if let Some(data) = tab.data.as_ref() {
             if tab.close_phase.replace(ClosePhase::Idle) != ClosePhase::Idle {
                 self.finish_close_page(&tab, false);
@@ -5066,7 +5087,21 @@ impl TabSet {
         self.backend_pid.set(pid);
     }
 
-    pub fn on_backend_sessions_released(&self, pid: u32) {
+    pub fn on_backend_sessions_released(self: &Rc<Self>, pid: u32) {
+        let waiting = self.close_batch.borrow().as_ref().and_then(|batch| {
+            batch
+                .waiting
+                .as_ref()
+                .filter(|id| {
+                    self.close_requests.borrow().contains_key(*id)
+                        && self
+                            .session_slots
+                            .borrow()
+                            .get(*id)
+                            .is_some_and(|(owner, _)| *owner == pid)
+                })
+                .cloned()
+        });
         {
             let mut slots = self.session_slots.borrow_mut();
             let mut closes = self.close_requests.borrow_mut();
@@ -5078,6 +5113,12 @@ impl TabSet {
                     true
                 }
             });
+            self.session_release_owners
+                .borrow_mut()
+                .retain(|id, _| slots.contains_key(id));
+        }
+        if let Some(id) = waiting {
+            self.close_batch_result(&id, false);
         }
         if self.backend_ready.get() && pid != self.backend_pid.get() {
             self.refresh_connection_labels();
@@ -5128,28 +5169,37 @@ impl TabSet {
     fn close_workspace_prompt(tab: &TabHandle) -> ClosePrompt {
         let snapshot = tab.data.as_ref().map(|data| data.status_snapshot());
         let mut prompt = close_prompt(&tab.kind.title(), snapshot.as_ref());
-        if tab
-            .data
-            .as_ref()
-            .is_some_and(|data| data.write_outcome_unknown())
-        {
-            prompt.write_outcome_unknown = true;
-            prompt.body.push('\n');
-            prompt
-                .body
-                .push_str(crate::l10n::t("data_page.edit_result_unknown"));
+        if let Some(data) = &tab.data {
+            for (unknown, key) in [
+                (
+                    data.write_outcome_unknown(),
+                    "data_page.edit_result_unknown",
+                ),
+                (
+                    data.transaction_outcome_unknown(),
+                    "data_page.txn_unconfirmed",
+                ),
+            ] {
+                if unknown {
+                    prompt.write_outcome_unknown = true;
+                    prompt.body.push('\n');
+                    prompt.body.push_str(crate::l10n::t(key));
+                }
+            }
         }
         if let Some(sql) = tab.sql.as_ref() {
+            let close_status = sql.workspace_close_status();
             let reasons = [
                 (tab.has_unsaved_sql(), "tabs.close_sql_draft"),
                 (sql.has_pending_result_edits(), "tabs.close_sql_results"),
                 (sql.has_open_transaction(), "tabs.close_sql_transaction"),
-                (sql.has_active_query(), "tabs.close_sql_running"),
+                (sql.write_outcome_unknown(), "data_page.edit_result_unknown"),
             ];
             let lines: Vec<_> = reasons
                 .iter()
                 .filter(|(active, _)| *active)
                 .map(|(_, key)| crate::l10n::t(key))
+                .chain(close_status)
                 .collect();
             prompt.query_loss = !lines.is_empty();
             prompt.body = lines.join("\n");
@@ -5159,6 +5209,22 @@ impl TabSet {
             prompt.body = crate::l10n::tf("table_design.close_body", &[("title", tab.raw_title())]);
         }
         prompt
+    }
+
+    fn close_block_reason(tab: &TabHandle) -> Option<&'static str> {
+        let key = if tab.schema_design_busy() {
+            "table_design.applying"
+        } else if tab.view_data_preview_in_flight() {
+            "view_design.preview_await_close"
+        } else if tab.sql.as_ref().is_some_and(|sql| sql.write_busy()) {
+            "tabs.query_apply_busy"
+        } else {
+            return tab
+                .data
+                .as_ref()
+                .and_then(|data| data.workspace_close_block_reason());
+        };
+        Some(crate::l10n::t(key))
     }
 
     pub(crate) fn has_query_write_in_flight(&self) -> bool {
@@ -5190,35 +5256,16 @@ impl TabSet {
             self.view.close_page_finish(page, false);
             return glib::Propagation::Stop;
         };
-        if tab.schema_design_busy() {
-            self.view.close_page_finish(page, false);
-            self.close_batch_result(&tab.id, false);
-            (self.context.command_feedback)(crate::l10n::t("table_design.applying"));
-            return glib::Propagation::Stop;
-        }
-        if tab.view_data_preview_in_flight() {
-            self.stop_view_data_preview(&tab);
-            if tab.view_data_preview_in_flight() {
-                self.view.close_page_finish(page, false);
-                self.close_batch_result(&tab.id, false);
-                (self.context.command_feedback)(crate::l10n::t("view_design.preview_await_close"));
-                return glib::Propagation::Stop;
-            }
-        }
-        if tab.sql.as_ref().is_some_and(|sql| sql.write_busy()) {
-            self.view.close_page_finish(page, false);
-            self.close_batch_result(&tab.id, false);
-            (self.context.command_feedback)(crate::l10n::t("tabs.query_apply_busy"));
-            return glib::Propagation::Stop;
-        }
-        if tab
-            .data
-            .as_ref()
-            .is_some_and(|data| data.insert_in_flight())
+        if !self.closing_connection_tabs()
+            && !tab.schema_design_busy()
+            && tab.view_data_preview_in_flight()
         {
+            self.stop_view_data_preview(&tab);
+        }
+        if let Some(reason) = Self::close_block_reason(&tab) {
             self.view.close_page_finish(page, false);
             self.close_batch_result(&tab.id, false);
-            (self.context.command_feedback)(crate::l10n::t("data_page.inserting"));
+            (self.context.command_feedback)(reason);
             return glib::Propagation::Stop;
         }
         if matches!(tab.kind, TabKind::Objects) {
@@ -5239,13 +5286,6 @@ impl TabSet {
             self.view.close_page_finish(page, false);
             return glib::Propagation::Stop;
         }
-        if self.confirmed_connection_close.borrow().as_deref() == Some(tab.id.as_str()) {
-            if let Some(data) = tab.data.as_ref() {
-                data.discard_changes();
-            }
-            self.finish_approved_close(page);
-            return glib::Propagation::Stop;
-        }
         // A different tab may still be saving after its dialog closed.
         if self
             .pending_close
@@ -5257,6 +5297,13 @@ impl TabSet {
             return glib::Propagation::Stop;
         }
         let prompt = Self::close_workspace_prompt(&tab);
+        let reviewed = self.connection_close_approval(&tab, &prompt);
+        if reviewed == Some(false) {
+            self.view.close_page_finish(page, false);
+            self.close_batch_result(&tab.id, false);
+            (self.context.command_feedback)(crate::l10n::t("object_tree.dlg_edit_changed"));
+            return glib::Propagation::Stop;
+        }
         if !prompt.is_needed() {
             self.finish_approved_close(page);
             return glib::Propagation::Stop;
@@ -5273,6 +5320,10 @@ impl TabSet {
             return glib::Propagation::Stop;
         }
         self.pending_close.replace(Some(page.clone()));
+        if reviewed == Some(true) {
+            self.answer_close(&tab, CloseAnswer::Discard);
+            return glib::Propagation::Stop;
+        }
         // QA 的 `close-signal` 步骤在这里把回答交给同一个 response 回调：走的仍是
         // 「点标签中键 / Ctrl+W → close-page 信号 → 确认框」这条真实路径。
         let forced = self.qa_close_answer.take();
@@ -5350,26 +5401,22 @@ impl TabSet {
         let dialog =
             adw::AlertDialog::new(Some(crate::l10n::t("tabs.close_title")), Some(&prompt.body));
         dialog.add_response("cancel", crate::l10n::t("tabs.close_btn_cancel"));
-        if prompt.unconfirmed_input || prompt.write_outcome_unknown {
-            dialog.add_response("discard", crate::l10n::t("tabs.close_btn_discard"));
-            dialog.set_response_appearance("discard", adw::ResponseAppearance::Destructive);
-        } else if prompt.dirty > 0 {
-            dialog.add_response("discard", crate::l10n::t("tabs.close_btn_discard"));
-            if prompt.transaction.is_some() {
-                // 事务里「保存」必须连事务一起提交，否则断开时会被回滚。
-                dialog.add_response("save", crate::l10n::t("tabs.close_btn_save_commit_txn"));
-            } else {
-                dialog.add_response("save", crate::l10n::t("tabs.close_btn_save"));
-            }
-            dialog.set_response_appearance("discard", adw::ResponseAppearance::Destructive);
-            dialog.set_response_appearance("save", adw::ResponseAppearance::Suggested);
-        } else if prompt.query_loss {
-            dialog.add_response("discard", crate::l10n::t("tabs.close_btn_discard"));
-            dialog.set_response_appearance("discard", adw::ResponseAppearance::Destructive);
+        let discard = if prompt.dirty > 0 || prompt.query_loss || prompt.has_unconfirmed_changes() {
+            "tabs.close_btn_discard"
         } else {
-            // 只有未提交事务：关闭 = 回滚，按钮文案直说，不用「放弃」吓人。
-            dialog.add_response("discard", crate::l10n::t("tabs.close_btn_rollback"));
-            dialog.set_response_appearance("discard", adw::ResponseAppearance::Destructive);
+            "tabs.close_btn_rollback"
+        };
+        dialog.add_response("discard", crate::l10n::t(discard));
+        dialog.set_response_appearance("discard", adw::ResponseAppearance::Destructive);
+        if prompt.can_save() {
+            let save = if prompt.transaction.is_some() {
+                // 事务里「保存」必须连事务一起提交，否则断开时会被回滚。
+                "tabs.close_btn_save_commit_txn"
+            } else {
+                "tabs.close_btn_save"
+            };
+            dialog.add_response("save", crate::l10n::t(save));
+            dialog.set_response_appearance("save", adw::ResponseAppearance::Suggested);
         }
         dialog.set_default_response(Some("cancel"));
         dialog.set_close_response("cancel");
@@ -5410,6 +5457,13 @@ impl TabSet {
     }
 
     fn answer_close(self: &Rc<Self>, tab: &Rc<TabHandle>, answer: CloseAnswer) {
+        if answer != CloseAnswer::Cancel
+            && let Some(reason) = Self::close_block_reason(tab)
+        {
+            self.finish_close_page(tab, false);
+            (self.context.command_feedback)(reason);
+            return;
+        }
         match answer {
             CloseAnswer::Cancel => {
                 eprintln!("[tabs] 关闭标签 {} 已取消：标签与会话都保留", tab.id);
@@ -5431,7 +5485,10 @@ impl TabSet {
                     return;
                 };
                 let snapshot = data.status_snapshot();
-                if snapshot.unconfirmed_input || data.write_outcome_unknown() {
+                if snapshot.unconfirmed_input
+                    || data.write_outcome_unknown()
+                    || data.transaction_outcome_unknown()
+                {
                     self.finish_close_page(tab, false);
                     return;
                 }
@@ -5489,6 +5546,9 @@ impl TabSet {
         if let Some(design) = removed.design.as_ref() {
             design.cancel_read();
         }
+        if self.session_slots.borrow().contains_key(&removed.id) {
+            self.remember_release_owners(&removed);
+        }
         self.close_session(&removed.id);
         eprintln!(
             "[tabs] 标签 {} 已移除：会话 {} 请求释放（剩余 {} 个标签）",
@@ -5507,7 +5567,7 @@ impl TabSet {
     /// 关闭当前标签（Ctrl+W / 菜单）。走 `AdwTabView` 的同一条 `close-page` 路径。
     pub fn close_current(self: &Rc<Self>) {
         if let Some(tab) = self.current() {
-            eprintln!("[tabs] 请求关闭当前标签：{}", tab.kind.title());
+            eprintln!("[tabs] 请求关闭当前标签：{}", tab.id);
             self.close_workspace(&tab.id);
         }
     }
@@ -6652,7 +6712,9 @@ fn in_inspector_scope(profile: &str, scope: &ObjectRef, resource: &ResourceIdent
 /// 事务是否处于「有未提交事务」的状态（自动提交 / 已断开都不算）。
 #[must_use]
 pub fn is_transaction_open(label: &str) -> bool {
-    label != "自动提交" && label != "已断开" && !label.trim().is_empty()
+    !label.trim().is_empty()
+        && label != crate::l10n::t("data_page.txn_autocommit")
+        && label != crate::l10n::t("data_page.txn_disconnected_label")
 }
 
 /// 事务是否已进入失败态（只能回滚）。
@@ -7770,7 +7832,15 @@ mod tests {
                 }))
                 .unwrap();
             assert_eq!(tabs.session_state(&id), Some(TabSessionState::Closing));
-            assert!(tabs.close_requests.borrow().contains_key(&id));
+            let request = tabs.close_requests.borrow()[&id];
+            let connection = registry.active_key().unwrap();
+            assert_eq!(
+                tabs.plan_connection_close(&connection).err(),
+                Some(crate::l10n::t("object_tree.dlg_edit_wait_close")),
+            );
+            assert!(tabs.plan_connection_close(&peer).is_ok());
+            tabs.on_session_closed(&id, request, &Ok(()));
+            assert!(tabs.plan_connection_close(&connection).is_ok());
 
             let first = tabs.new_query_tab().unwrap();
             let second = tabs.new_query_tab().unwrap();
@@ -7809,6 +7879,53 @@ mod tests {
             assert_eq!(tabs.session_state(&first), Some(TabSessionState::Closing));
             assert!(tabs.by_id(&second).is_some());
             assert_eq!(tabs.current_id().as_deref(), Some(OBJECTS_TAB_ID));
+            assert_eq!(
+                tabs.plan_connection_close(&connection).err(),
+                Some(crate::l10n::t("tabs.query_release_unconfirmed")),
+            );
+            assert!(tabs.plan_connection_close(&peer).is_ok());
+            tabs.on_backend_sessions_released(42);
+            assert!(tabs.close_workspace(&second));
+            assert!(tabs.by_id(&second).is_none());
+            let second = tabs.new_query_tab().unwrap();
+
+            let last = tabs.new_query_tab().unwrap();
+            let second_tab = tabs.by_id(&second).unwrap();
+            let connection = registry.active_key().unwrap();
+            assert!(second_tab.bound_connection().is_empty());
+            assert_eq!(second_tab.binding.effective(), connection);
+            let clean_plan = tabs.plan_connection_close(&connection).unwrap();
+            second_tab.sql.as_ref().unwrap().set_sql("SELECT 3");
+            assert!(
+                tabs.close_tabs_for_connection(&connection, clean_plan, || {
+                    panic!("a changed close plan must not start editing");
+                })
+                .is_err()
+            );
+            assert!(tabs.by_id(&second).is_some());
+
+            let plan = tabs.plan_connection_close(&connection).unwrap();
+            tabs.close_tabs_for_connection(&connection, plan, || {
+                panic!("an unconfirmed tab release must not start editing");
+            })
+            .unwrap();
+            let request = tabs.close_requests.borrow()[&second];
+            assert!(tabs.by_id(&last).is_some());
+            tabs.on_session_closed(
+                &second,
+                request,
+                &Err("synthetic release failure".to_owned()),
+            );
+            glib::MainContext::default()
+                .block_on(wait_for_qa_query(Duration::from_secs(2), || {
+                    Ok(tabs.close_batch.borrow().is_none().then_some(()))
+                }))
+                .unwrap();
+            assert!(tabs.by_id(&last).is_some());
+            assert_eq!(
+                tabs.plan_connection_close(&connection).err(),
+                Some(crate::l10n::t("tabs.query_release_unconfirmed")),
+            );
             window.close();
         });
     }
@@ -8166,12 +8283,13 @@ mod tests {
 
     #[test]
     fn close_prompt_offers_save_for_dirty_rows() {
-        let prompt = close_prompt("items @ shop", Some(&snapshot(2, "自动提交")));
+        let mut prompt = close_prompt("items @ shop", Some(&snapshot(2, "自动提交")));
         assert!(prompt.is_needed());
         assert_eq!(prompt.dirty, 2);
         assert!(prompt.body.contains("2 行未提交的更改"));
-        assert!(prompt.body.contains("保存"));
-        assert!(prompt.body.contains("放弃"));
+        assert!(prompt.can_save());
+        prompt.write_outcome_unknown = true;
+        assert!(!prompt.can_save());
     }
 
     #[test]

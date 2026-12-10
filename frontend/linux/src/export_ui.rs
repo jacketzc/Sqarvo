@@ -503,23 +503,13 @@ pub fn begin(parent: &gtk::Widget, source: ExportSource, kind: ExportKind) {
                 );
                 return;
             }
-            eprintln!(
-                "[export] 转储表：{}（整表 + 建表语句）",
-                source
-                    .sql_table()
-                    .map_or_else(|| "未知表".to_owned(), |table| table.name)
-            );
+            eprintln!("[export] 转储表（整表 + 建表语句）");
             let plan = Rc::new(source.plan_whole_table());
             pick_target(parent, source, plan, kind, false);
         }
         // 对象树里的表：只有一个出口——转储表（整表 + 建表语句）。
         (ExportSource::Object { .. }, _) => {
-            eprintln!(
-                "[export] 对象树转储表：{}（整表 + 建表语句）",
-                source
-                    .sql_table()
-                    .map_or_else(|| "未知表".to_owned(), |table| table.name)
-            );
+            eprintln!("[export] 对象树转储表（整表 + 建表语句）");
             let plan = Rc::new(source.plan_whole_table());
             pick_target(parent, source, plan, ExportKind::Dump, false);
         }
@@ -682,7 +672,7 @@ fn pick_target(
             }
             Err(error) => {
                 if !error.matches(gio::IOErrorEnum::Cancelled) {
-                    eprintln!("[export] 选择目标文件失败：{error}");
+                    eprintln!("[export] 选择目标文件失败");
                 }
             }
         },
@@ -844,10 +834,8 @@ fn confirm(
                     guard_formulas: guard.is_active(),
                 };
                 eprintln!(
-                    "[export] 用户确认导出：{}（{}，目标 {}，公式注入防护 {}）",
-                    plan.scope.title(),
+                    "[export] 用户确认导出：{}（公式注入防护 {}）",
                     kind.label(),
-                    target.display(),
                     if options.guard_formulas {
                         "开启"
                     } else {
@@ -920,7 +908,7 @@ fn after_confirm(
                         return;
                     }
                     if response == "overwrite" {
-                        eprintln!("[export] 用户确认覆盖：{}", target.display());
+                        eprintln!("[export] 用户确认覆盖");
                         run_export(
                             &parent,
                             source.clone(),
@@ -953,7 +941,6 @@ struct ExportJob {
     parent: gtk::Widget,
     source: ExportSource,
     plan: Rc<ExportPlan>,
-    target: PathBuf,
     /// 写出口径（完成提示要如实说明是否做了公式注入防护）。
     options: FormatOptions,
     /// 导出种类（进度 / 完成文案与 sink 的格式都由它决定）。
@@ -1009,7 +996,7 @@ fn run_export(
     let mut sink = match created {
         Ok(sink) => sink,
         Err(message) => {
-            eprintln!("[export] 创建临时文件失败：{message}");
+            eprintln!("[export] 创建临时文件失败");
             show_notice(parent, l10n::t("dialogs.export_cannot_title"), &message);
             return;
         }
@@ -1029,7 +1016,7 @@ fn run_export(
         &plan.titles
     };
     if let Err(error) = sink.header(titles) {
-        eprintln!("[export] 写表头失败：{}", error.message());
+        eprintln!("[export] 写表头失败");
         show_notice(
             parent,
             l10n::t("dialogs.export_failed_title"),
@@ -1085,7 +1072,6 @@ fn run_export(
         parent: parent.clone(),
         source,
         plan,
-        target: target.clone(),
         options,
         kind,
         sink: RefCell::new(Some(sink)),
@@ -1110,10 +1096,8 @@ fn run_export(
     dialog.present(Some(parent));
 
     eprintln!(
-        "[export] 开始导出：{}（{}），目标 {}，已加载 {} 行，公式注入防护 {}",
-        job.plan.scope.title(),
+        "[export] 开始导出：{}，已加载 {} 行，公式注入防护 {}",
         kind.label(),
-        job.target.display(),
         job.plan.row_count,
         if options.guard_formulas {
             "开启"
@@ -1201,10 +1185,7 @@ impl ExportJob {
         let rows = self.index.get();
         self.sink.borrow_mut().take();
         self.dialog.force_close();
-        eprintln!(
-            "[export] 已取消（{reason}）：已写 {rows} 行，临时文件已清理，目标未创建 {}",
-            self.target.display()
-        );
+        eprintln!("[export] 已取消（{reason}）：已写 {rows} 行，临时文件已清理，目标未创建");
         show_notice(
             &self.parent,
             l10n::t("dialogs.export_cancelled_title"),
@@ -1219,11 +1200,7 @@ impl ExportJob {
         }
         self.sink.borrow_mut().take();
         self.dialog.force_close();
-        eprintln!(
-            "[export] 写入失败（已写 {} 行）：{}",
-            self.index.get(),
-            error.message()
-        );
+        eprintln!("[export] 写入失败（已写 {} 行）", self.index.get());
         show_notice(
             &self.parent,
             l10n::t("dialogs.export_failed_title"),
@@ -1243,7 +1220,7 @@ impl ExportJob {
             Ok(report) => report,
             Err(error) => {
                 self.dialog.force_close();
-                eprintln!("[export] 落盘失败：{}", error.message());
+                eprintln!("[export] 落盘失败");
                 show_notice(
                     &self.parent,
                     l10n::t("dialogs.export_failed_title"),
@@ -1254,11 +1231,9 @@ impl ExportJob {
         };
         self.dialog.force_close();
         eprintln!(
-            "[export] 完成：{} 行，{} 字节，目标 {}（{}，{}）",
+            "[export] 完成：{} 行，{} 字节（{}）",
             report.rows,
             report.bytes,
-            report.target.display(),
-            self.plan.scope.title(),
             self.kind.label()
         );
         show_completion(
@@ -1284,7 +1259,6 @@ struct WholeTableJob {
     cancelling: Cell<bool>,
     /// 已写入行数（进度事件带来的最后一个值）。
     written: Cell<u64>,
-    target: PathBuf,
     plan: Rc<ExportPlan>,
     options: FormatOptions,
     /// 导出种类（CSV / INSERT / 转储）。
@@ -1415,7 +1389,6 @@ fn run_whole_table_export(
         finished: Cell::new(false),
         cancelling: Cell::new(false),
         written: Cell::new(0),
-        target: target.clone(),
         plan: Rc::clone(&plan),
         options,
         kind,
@@ -1430,10 +1403,8 @@ fn run_whole_table_export(
     }
     dialog.present(Some(parent));
     eprintln!(
-        "[export] 整表导出已交给后台：{}（{}），目标 {}，公式注入防护 {}",
-        plan.scope.title(),
+        "[export] 整表导出已交给后台：{}，公式注入防护 {}",
         kind.label(),
-        target.display(),
         if options.guard_formulas {
             "开启"
         } else {
@@ -1538,11 +1509,9 @@ impl WholeTableJob {
         }
         self.dialog.force_close();
         eprintln!(
-            "[export] 整表导出完成：{} 行，{} 字节，目标 {}（{}，{}）",
+            "[export] 整表导出完成：{} 行，{} 字节（{}）",
             report.rows,
             report.bytes,
-            report.target.display(),
-            self.plan.scope.title(),
             self.kind.label()
         );
         show_completion(
@@ -1561,10 +1530,7 @@ impl WholeTableJob {
             return;
         }
         self.dialog.force_close();
-        eprintln!(
-            "[export] 整表导出已取消：已写入 {written} 行，临时文件已删除，目标 {} 未创建",
-            self.target.display()
-        );
+        eprintln!("[export] 整表导出已取消：已写入 {written} 行，临时文件已删除，目标未创建");
         show_notice(
             &self.parent,
             l10n::t("dialogs.export_cancelled_title"),
@@ -1582,10 +1548,7 @@ impl WholeTableJob {
             return;
         }
         self.dialog.force_close();
-        eprintln!(
-            "[export] 整表导出失败（已写 {} 行）：{message}",
-            self.written.get()
-        );
+        eprintln!("[export] 整表导出失败（已写 {} 行）", self.written.get());
         show_notice(
             &self.parent,
             l10n::t("dialogs.export_failed_title"),
@@ -1710,7 +1673,7 @@ fn show_completion(
 
 /// 信息/错误提示（关闭按钮即可，不假装提供其它动作）。
 fn show_notice(parent: &gtk::Widget, title: &str, body: &str) {
-    eprintln!("[export] {title}：{body}");
+    eprintln!("[export] {title}");
     let dialog = adw::AlertDialog::new(Some(title), Some(body));
     dialog.add_response("close", l10n::t("dialogs.export_close_btn"));
     dialog.set_default_response(Some("close"));
