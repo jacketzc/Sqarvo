@@ -484,7 +484,7 @@ impl ExportSource {
 pub enum ExportRange {
     /// 当前页 / 已加载的行：界面逐行写，与 #120 的行为一致。
     Page,
-    /// 整张表：worker 侧按当前排序与筛选 offset 逐页读取，流式写同一个文件。
+    /// 整张表：按当前排序与筛选读取服务端快照，收到完整终态后发布文件。
     WholeTable,
 }
 
