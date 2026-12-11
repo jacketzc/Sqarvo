@@ -1186,6 +1186,7 @@ pub struct DataPage {
     driver_id: RefCell<Option<String>>,
     transactions_supported: Cell<bool>,
     transaction_unconfirmed: Cell<bool>,
+    previous_transaction_unconfirmed: Cell<bool>,
     /// 「开始事务」卡片（页内模态，见 [`DataPage::open_txn_chooser`]）。
     txn_card: gtk::Box,
     /// 卡片里的隔离级别选项容器（每次打开按驱动重建）。
@@ -1763,6 +1764,7 @@ impl DataPage {
             driver_id: RefCell::new(None),
             transactions_supported: Cell::new(false),
             transaction_unconfirmed: Cell::new(false),
+            previous_transaction_unconfirmed: Cell::new(false),
             txn_card: txn_card.clone(),
             txn_options: txn_options.clone(),
             isolation_choices: RefCell::new(Vec::new()),
@@ -4509,6 +4511,14 @@ impl DataPage {
         self.transaction_unconfirmed.get()
     }
 
+    pub(crate) fn previous_transaction_outcome_unknown(&self) -> bool {
+        self.previous_transaction_unconfirmed.get()
+    }
+
+    pub(crate) fn reconnect_draft_unverified(&self) -> bool {
+        self.reconnecting.get() || self.reconnect_frozen.get()
+    }
+
     pub(crate) fn close_draft_revision(&self) -> (u64, u64) {
         (self.history.revision.get(), self.input_revision.get())
     }
@@ -5323,6 +5333,11 @@ impl DataPage {
         };
         let text = if self.has_active_edit() {
             format!("{text} {}", l10n::t("data_page.edit_disconnected_kept"))
+        } else {
+            text
+        };
+        let text = if self.previous_transaction_unconfirmed.get() {
+            format!("{text} {}", l10n::t("data_page.previous_txn_unconfirmed"))
         } else {
             text
         };
@@ -7667,9 +7682,7 @@ impl DataPage {
                 l10n::tf("data_page.dot_last_action", &[("action", action)])
             )
         };
-        let tooltip = if self.transaction_unconfirmed.get()
-            && !matches!(self.badge.borrow().status(), TxnStatus::Disconnected)
-        {
+        let tooltip = if self.previous_transaction_unconfirmed.get() {
             format!(
                 "{tooltip}\n{}",
                 l10n::t("data_page.previous_txn_unconfirmed")
@@ -7686,7 +7699,8 @@ impl DataPage {
             badge.can_commit() || badge.can_rollback()
         };
         let failed = matches!(self.badge.borrow().status(), TxnStatus::Failed { .. })
-            || self.transaction_unconfirmed.get();
+            || self.transaction_unconfirmed.get()
+            || self.previous_transaction_unconfirmed.get();
         set_class(&self.status_dot_core, "failed", failed);
         let (dirty_on, txn_on) = if failed {
             (false, false)

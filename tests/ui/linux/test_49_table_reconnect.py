@@ -8,6 +8,7 @@ import pytest
 import adapter as A
 import ops
 from ops import expect, step
+from test_19_workspace_tabs import cancel_close
 from test_21_data_page_top_toolbar import button, rpc_count
 from test_22_data_page_grid import row_cell
 from test_24_data_page_editing import entry
@@ -70,6 +71,13 @@ def test_reconnect_keeps_changed_baseline_draft_frozen(ui_instance):
         row_cell(frame, "91")
         expect("sensitive" not in A.states(button(frame, "应用更改")), "conflicting draft is frozen")
         expect(rpc_count(inst, "ApplyRowChanges") == 0, "no automatic submission")
+    with step("frozen_draft_has_no_save_and_close_action"):
+        A.window_action(frame, "win.close-tab")
+        dialog = A.wait_dialog(inst.app, "关闭标签？")
+        expect(not A.query(dialog, role_in=("button",), name_contains="保存"),
+               "unverified draft cannot be saved through the close dialog")
+        cancel_close(inst)
+        row_cell(frame, "91")
     with step("discard_frozen_draft_and_refresh_the_same_tab"):
         ops.discard_table_drafts(inst, frame)
         refresh = button(frame, "刷新当前页")
@@ -127,7 +135,7 @@ def test_reconnect_freezes_draft_without_continuous_object_identity(ui_instance,
 
 
 def test_reconnect_keeps_unknown_commit_without_local_draft(ui_instance, monkeypatch):
-    """data_page, data_page.toolbar.status_dot: new reads preserve the previous transaction's unknown outcome."""
+    """data_page, data_page.toolbar.status_dot, tabs.close_dialog, tabs.close_dialog.save."""
     monkeypatch.setenv("SQARVO_QA_DROP_SUCCESS_REPLY", "CommitTransaction")
     inst = ui_instance("reconnect_unknown_commit")
     frame = start_saved_fixture(inst)
@@ -151,6 +159,14 @@ def test_reconnect_keeps_unknown_commit_without_local_draft(ui_instance, monkeyp
                    "independent reader saw the committed write")
         A.find_one(frame, role_in=("label",), name_contains="上一会话的事务结果未确认", timeout=15)
 
+    with step("current_unknown_transaction_requires_close_confirmation"):
+        A.window_action(frame, "win.close-tab")
+        dialog = A.wait_dialog(inst.app, "关闭标签？")
+        A.find_one(dialog, role_in=("label",), name_contains="事务结果未确认")
+        expect(not A.query(dialog, role_in=("button",), name_contains="保存"),
+               "unsettled current transaction cannot be saved through the dialog")
+        cancel_close(inst)
+
     with step("new_session_reads_and_refresh_keeps_previous_outcome"):
         disconnect_profile(inst, frame, PROFILE)
         connect_saved(frame)
@@ -166,6 +182,24 @@ def test_reconnect_keeps_unknown_commit_without_local_draft(ui_instance, monkeyp
         dot()
         expect(rpc_count(inst, "Commit") == 1
                and rpc_count(inst, "ApplyRowChanges") == 1, "neither transaction nor row write replayed")
+
+    with step("new_draft_can_save_and_close_while_old_outcome_is_still_visible"):
+        stage_edit(frame, "74", "81")
+        row_cell(frame, "81")
+        dot()
+        A.window_action(frame, "win.close-tab")
+        dialog = A.wait_dialog(inst.app, "关闭标签？")
+        save = A.find_one(dialog, role_in=("button",), name="保存并关闭")
+        A.find_one(dialog, role_in=("label",), name_contains="上一会话的事务结果未确认")
+        A.click(save)
+        A.wait_until(lambda: "标签 tab-t1 已移除" in inst.log_text(), 15,
+                     "the original tab closed after saving")
+        with closing(sqlite3.connect(f"{inst.db.as_uri()}?mode=ro", uri=True)) as db:
+            expect(db.execute("SELECT qty FROM widgets WHERE id=1").fetchone() == (81,),
+                   "new draft was persisted before the original tab closed")
+        expect(rpc_count(inst, "Commit") == 1
+               and rpc_count(inst, "ApplyRowChanges") == 2, "only the new draft was submitted")
+
 
 
 def test_reconnect_retries_failed_table_session_on_next_activation(ui_instance, monkeypatch):

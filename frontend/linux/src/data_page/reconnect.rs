@@ -11,7 +11,7 @@ impl DataPage {
 
     pub(crate) fn describe_profile_disconnect(&self, reason: &str) {
         self.recovery.set_visible(false);
-        if self.transaction_unconfirmed.get() {
+        if self.transaction_unconfirmed.get() || self.previous_transaction_unconfirmed.get() {
             self.set_status(
                 &format!("{reason} {}", l10n::t("data_page.previous_txn_unconfirmed")),
                 "warning",
@@ -52,7 +52,7 @@ impl DataPage {
         if !has_draft {
             self.clear_reconnect_guards();
             self.show_open(open);
-            if self.transaction_unconfirmed.get() {
+            if self.previous_transaction_unconfirmed.get() {
                 self.set_status(l10n::t("data_page.previous_txn_unconfirmed"), "warning");
             }
             return;
@@ -77,7 +77,7 @@ impl DataPage {
         if self.write_outcome_unknown.get() {
             messages.push(l10n::t("data_page.edit_result_unknown"));
         }
-        if self.transaction_unconfirmed.get() {
+        if self.transaction_unconfirmed.get() || self.previous_transaction_unconfirmed.get() {
             messages.push(l10n::t("data_page.previous_txn_unconfirmed"));
         }
         self.set_status(&messages.join(" "), "warning");
@@ -90,6 +90,11 @@ impl DataPage {
         self.structure_stale.set(false);
         self.structure_missing.set(false);
         self.write_outcome_unknown.set(false);
+        // Successful recovery retires the old session's guard, while its outcome
+        // remains visible for the lifetime of this tab.
+        if self.transaction_unconfirmed.replace(false) {
+            self.previous_transaction_unconfirmed.set(true);
+        }
         self.badge.borrow_mut().restore(None, false, false);
         self.sync_badge();
     }

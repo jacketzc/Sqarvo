@@ -524,6 +524,7 @@ pub struct ClosePrompt {
     query_loss: bool,
     unconfirmed_input: bool,
     write_outcome_unknown: bool,
+    draft_frozen: bool,
 }
 
 impl ClosePrompt {
@@ -541,7 +542,7 @@ impl ClosePrompt {
     }
 
     fn can_save(&self) -> bool {
-        self.dirty > 0 && !self.has_unconfirmed_changes()
+        self.dirty > 0 && !self.has_unconfirmed_changes() && !self.draft_frozen
     }
 }
 
@@ -585,6 +586,7 @@ pub fn close_prompt(title: &str, snapshot: Option<&StatusSnapshot>) -> CloseProm
         query_loss: false,
         unconfirmed_input,
         write_outcome_unknown: false,
+        draft_frozen: false,
     }
 }
 
@@ -5278,6 +5280,19 @@ impl TabSet {
                     prompt.body.push_str(crate::l10n::t(key));
                 }
             }
+            if prompt.dirty > 0 && data.reconnect_draft_unverified() {
+                prompt.draft_frozen = true;
+                prompt.body.push('\n');
+                prompt
+                    .body
+                    .push_str(crate::l10n::t("data_page.reconnect_draft_frozen"));
+            }
+            if data.previous_transaction_outcome_unknown() {
+                prompt.body.push('\n');
+                prompt
+                    .body
+                    .push_str(crate::l10n::t("data_page.previous_txn_unconfirmed"));
+            }
         }
         if let Some(sql) = tab.sql.as_ref() {
             let close_status = sql.workspace_close_status();
@@ -5580,6 +5595,7 @@ impl TabSet {
                 if snapshot.unconfirmed_input
                     || data.write_outcome_unknown()
                     || data.transaction_outcome_unknown()
+                    || data.reconnect_draft_unverified()
                 {
                     self.finish_close_page(tab, false);
                     return;
