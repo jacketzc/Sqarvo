@@ -54,9 +54,9 @@
   每个 Nightly 条目都带对应 commit SHA、Debian 包版本与 SHA-256。
   见 [Linux 安装与打包说明](packaging/linux/README.md)。
 - **正式版本**——版本发布后，使用随该版本提供的 `.deb`。范围与验证状态见
-  [v0.2.3.3 发布说明](docs/releases/v0.2.3.3.md)。
+  [v0.2.3.4 发布说明](docs/releases/v0.2.3.4.md)。
 
-[v0.2.3.4 候选说明](docs/releases/v0.2.3.4.md)记录本轮变更。
+[v0.2.3.5 开发说明](docs/releases/v0.2.3.5.md)记录本地 Linux 构建的功能范围。
 
 ## 支持的平台与数据库
 
@@ -66,8 +66,9 @@ Rewriting，macOS 为 Planned。前端发布与 UI 验收只覆盖 Active 平台
 
 - **已有**：连接档案与系统凭据库、对象及元数据按需浏览、SQL 编辑器中的多语句执行与独立结果集、
   表数据浏览和编辑、显式事务、CSV 和 SQL 导出、原生 DDL 查看，以及符合条件的表与视图设计操作。
-- **规划中或暂不可用**：PostgreSQL 驱动、数据导入、结构对比、ER 图、远程 Sqarvo 服务。
-  MariaDB 数据库连接可使用 TLS。数据库版本覆盖与能力限制见支持矩阵。
+- **开发预览**：v0.2.3.5 开发构建可使用 PostgreSQL 原生连接，分别保留 Database 和 Schema。
+  剩余验收门禁见开发说明。数据导入、结构对比、ER 图和远程 Sqarvo 服务仍在规划中或暂不可用。
+  MariaDB 数据库连接可使用 TLS。
 - 能力清单与支持矩阵以 [产品需求](docs/product/requirements.md)、
   [发布计划](docs/planning/release-plan.md) 为准；版本说明见 [`docs/releases/`](docs/releases/)。
 

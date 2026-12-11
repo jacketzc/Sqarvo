@@ -54,9 +54,9 @@
   Each Nightly entry carries its commit SHA, Debian package version, and SHA-256. See the
   [Linux installation and packaging guide](packaging/linux/README.md).
 - **Stable** — use the `.deb` attached to a published versioned release when available. See the
-  [v0.2.3.3 release notes](docs/releases/v0.2.3.3.md) for its scope and verification status.
+  [v0.2.3.4 release notes](docs/releases/v0.2.3.4.md) for its scope and verification status.
 
-The [v0.2.3.4 candidate notes](docs/releases/v0.2.3.4.md) describe the upcoming changes.
+The [v0.2.3.5 development notes](docs/releases/v0.2.3.5.md) describe the scope of local Linux builds.
 
 ## Supported platforms and databases
 
@@ -69,9 +69,10 @@ and the [retirement decision](docs/decisions/0043-frontend-platform-scope.md).
   browsing and metadata, a SQL editor with multi-statement execution and separate result sets, table
   browsing and editing, explicit transactions, CSV and SQL exports, native DDL viewing, and
   table and view design for supported operations.
-- **Planned or unavailable**: the PostgreSQL driver, data import, schema comparison, ER diagrams,
-  and remote Sqarvo services. MariaDB database connections can use TLS. Database version coverage
-  and capability limits are in the support matrix.
+- **Development preview**: the PostgreSQL driver in v0.2.3.5 builds supports native PostgreSQL
+  connections and distinguishes databases from schemas. The development notes describe the
+  remaining acceptance gates. Data import, schema comparison, ER diagrams, and remote Sqarvo
+  services remain planned or unavailable. MariaDB database connections can use TLS.
 - Capability lists and the support matrix live in
   [requirements](docs/product/requirements.md) and the
   [release plan](docs/planning/release-plan.md); per-version notes are in

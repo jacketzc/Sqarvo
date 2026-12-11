@@ -487,15 +487,17 @@ pub struct InsertReport { pub results: Vec<InsertRowResult>, pub deferred: usize
 
 ## 已实现能力与待补边界
 
-- PostgreSQL 驱动（连接请求返回 `driver.not_found`）；
-- 两驱动都没有独立 schema 层。各类对象可列表、可展开及可读原文的范围分别见
+- PostgreSQL 原生驱动已在 v0.2.3.5 开发构建中注册。不同 Database 使用独立物理连接；
+  驱动保留 Database 与 Schema 的层级关系。启用 TLS 时验证证书与主机名。
+  应用层验收状态见 [v0.2.3.5 开发说明](../releases/v0.2.3.5.md)。
+- SQLite 与 MariaDB 没有独立 schema 层。各类对象可列表、可展开及可读原文的范围分别见
   [SQLite](sqlite.md) 和 [MariaDB](mariadb.md)；
-- 表数据浏览与行编辑：两驱动已实现（`table_data()` 返回 provider，`supports_row_edits()`
+- SQLite 与 MariaDB 表数据浏览和行编辑（`table_data()` 返回 provider，`supports_row_edits()`
   为 `true`），`Capabilities.row_editing` 已在 `ListDrivers` 中展示；**插入新行**
   （`insert_rows`，契约见 #81 / ADR 0019）已由 #85 在两驱动落地：
   `supports_row_insertion()` 为 `true`，参数化 `INSERT`、自增/默认值、唯一与 NOT NULL
   错误码、整批原子（隐式事务 / savepoint）见各驱动文档。非主键排序走 offset 浏览，兼容游标仍按主键顺序；
-- 参数化执行的 gRPC RPC：SPI（`execute_parameterized`）两驱动已实现，查询侧的参数化 RPC
+- 参数化执行的 gRPC RPC：SQLite、MariaDB 与 PostgreSQL 的 SPI 支持 `execute_parameterized`，查询侧的参数化 RPC
   留给 S7；
 - MariaDB 驱动的单次执行超时（请求时明确返回 `capability.unsupported`）；
 - 旧 gRPC 元数据列表的服务端分页（旧路径在内存切页）；
