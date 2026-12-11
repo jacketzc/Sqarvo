@@ -77,6 +77,10 @@ fn main() -> adw::glib::ExitCode {
         eprintln!("[sqarvo-desktop] 参数错误");
         return adw::glib::ExitCode::FAILURE;
     }
+    #[cfg(debug_assertions)]
+    if qa::verify_fetch_session_loss() {
+        eprintln!("[qa.capability] verify_fetch_session_loss");
+    }
     // 日志同时落盘（`$XDG_STATE_HOME/sqarvo/desktop.log`）：产品里没有「断开后端」
     // 这类入口，后端失效时用户需要能「查看日志」。失败只记一行、不阻断启动。
     if logs::install().is_some() {

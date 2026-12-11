@@ -4321,7 +4321,7 @@ impl TabSet {
         #[cfg(debug_assertions)]
         let context_can_be_read = context_can_be_read
             || (matches!(&event, QueryEvent::Started { has_more: true, .. })
-                && std::env::var("SQARVO_QA_VERIFY_FETCH_SESSION_LOSS").as_deref() == Ok("1"));
+                && crate::qa::verify_fetch_session_loss());
         if context_can_be_read && !page.awaiting_apply_release() {
             page.set_session_ready(false);
             self.refresh_catalog_context(tab_id);

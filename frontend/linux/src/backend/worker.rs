@@ -2314,7 +2314,7 @@ async fn worker_loop(
                             // removes its cursor. Verify session loss without submitting a write.
                             #[cfg(debug_assertions)]
                             let result = if matches!(&result, Err(QueryFailure::NotFound { .. }))
-                                && std::env::var("SQARVO_QA_VERIFY_FETCH_SESSION_LOSS").as_deref() == Ok("1")
+                                && crate::qa::verify_fetch_session_loss()
                                 && let Err(failure @ QueryFailure::SessionLost { .. }) =
                                     client.session_context(&session_id).await
                             {

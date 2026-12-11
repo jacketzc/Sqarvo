@@ -262,12 +262,15 @@ def test_disconnected_query_draft_only_blocks_conflicting_scope(ui_instance, mon
                       BEGIN DELETE FROM draft_source; END""")
 
     if not unconfirmed:
-        with closing(sqlite3.connect(inst.db)) as db, db:
-            db.executemany("INSERT INTO draft_source VALUES (?, 'other-row')",
-                           ((ident,) for ident in range(2, 2502)))
         monkeypatch.setenv("SQARVO_QA_VERIFY_FETCH_SESSION_LOSS", "1")
 
     frame, page = _open(inst, size=(1440, 850))
+    if not unconfirmed:
+        if "[qa.capability] verify_fetch_session_loss" not in inst.log_text().splitlines():
+            pytest.skip("local-disconnect draft coverage requires an isolated debug frontend")
+        with closing(sqlite3.connect(inst.db)) as db, db:
+            db.executemany("INSERT INTO draft_source VALUES (?, 'other-row')",
+                           ((ident,) for ident in range(2, 2502)))
 
     def connect(path, label):
         form = ops.open_connection_dialog(inst.app, frame)
