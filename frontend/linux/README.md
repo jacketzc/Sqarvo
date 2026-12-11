@@ -145,9 +145,15 @@ MariaDB 只在随机回环端口接受连接，管理操作通过私有 Unix Soc
 `--print-seed-sql` 只输出固定种子 SQL，适合检验生成结果。关闭 Sqarvo 或在脚本前台按
 Ctrl+C 会停止隔离会话并删除其临时目录。
 
-脚本会打印会话目录。使用其中的 `session.env` 将 X11 取图工具或 AT-SPI 客户端指向私有会话。
-在 Commerce 下展开 `commerce → Tables`，依次打开 `orders`、`customers`，再创建查询标签。
-回到 `orders`，选中树中的对应行，在 Inspector 的 **Table Info** 查看表结构。保持紧凑档
-默认分区宽度（导航栏 260、Inspector 280），窗口为 1660 × 1000。通过主菜单 **View** 切换主题，在同一工作区
-分别采集浅色和深色窗口。仅在窗口外合成背景、阴影及四边 30 像素留白，按原尺寸无损保存到
-`docs/assets/screenshots/linux-main-window.png` 和 `docs/assets/screenshots/linux-main-window-dark.png`。
+指定 `--capture` 时，脚本用 `gnome-screenshot` 从自己的 Xvfb 会话采集 Sqarvo 窗口。
+浅色展示 orders 表和 Inspector，深色展示 SQL 编辑器与合成查询结果。要留下独立演示窗口，
+省略 `--capture`，并通过打印出的 `session.env` 进入该私有会话。
+
+```bash
+/usr/bin/python3 scripts/readme-demo.py --theme light --view table \
+  --capture docs/assets/screenshots/linux-main-window.png
+/usr/bin/python3 scripts/readme-demo.py --theme dark --view query \
+  --capture docs/assets/screenshots/linux-main-window-dark.png
+```
+
+为候选版本取图时，用 `--desktop` 和 `--backend` 选择同次候选构建的两个程序。
