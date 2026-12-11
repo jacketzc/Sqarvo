@@ -279,8 +279,14 @@ pub fn lex(sql: &str, p: Profile, cancel: &AtomicBool) -> Result<Vec<SourceToken
         {
             return Err(Refusal::Dialect);
         }
-        if p == Profile::PostgreSql && raw.starts_with('\'') && raw.contains('\\') {
-            // A plain string with backslashes depends on standard_conforming_strings.
+        if p == Profile::PostgreSql
+            && matches!(
+                item.token,
+                Token::SingleQuotedString(_) | Token::NationalStringLiteral(_)
+            )
+            && raw.contains('\\')
+        {
+            // Plain and national strings with backslashes depend on standard_conforming_strings.
             // The editor profile has no authenticated session setting.
             return Err(Refusal::Dialect);
         }

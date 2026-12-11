@@ -29,7 +29,10 @@ pub fn sql_server_batches(sql: &str, cancel: &AtomicBool) -> Result<Vec<Range<us
                 .is_none_or(|item| matches!(item.token, Token::Whitespace(_)))
                 && matches!(&first.token, Token::Word(word)
                     if word.quote_style.is_none() && word.value.eq_ignore_ascii_case("GO"));
-            if is_separator && significant.next().is_none() {
+            if is_separator {
+                if significant.next().is_some() {
+                    return Err(Refusal::Syntax);
+                }
                 let repetitions = match count {
                     None => 1,
                     Some(item) => {
