@@ -172,17 +172,35 @@ pub(super) async fn stamp_existing(
     let closed_dependencies =
         snapshot.coverage.get("dependencies") == Some(&Availability::Available);
     for (action, permissions) in EXISTING {
+        let additive = engine == Engine::MySql && action == "add_column";
+        let permissions = if additive {
+            &["ALTER", "CREATE", "INSERT"][..]
+        } else {
+            permissions
+        };
         let availability = match grants.permits(permissions) {
-            // MySQL 8 does not offer the MariaDB system table dependency locks.
-            _ if engine == Engine::MySql && action != "create_index" => Availability::Unsupported,
+            // Only independent and additive changes have a verified MySQL lock scope.
+            _ if engine == Engine::MySql && !additive && action != "create_index" => {
+                Availability::Unsupported
+            }
             Availability::Available
-                if !ordinary || (action != "create_index" && !closed_dependencies) =>
+                if !ordinary || (action != "create_index" && !additive && !closed_dependencies) =>
             {
                 Availability::Unknown
             }
             available => available,
         };
         snapshot.actions.insert(action.into(), availability);
+    }
+    if engine == Engine::MySql {
+        snapshot
+            .coverage
+            .insert("field_editing".into(), snapshot.actions["add_column"]);
+        for column in &mut snapshot.columns {
+            column
+                .properties
+                .insert("design_locked".into(), "true".into());
+        }
     }
     if let (Some(id), Some(context)) = (&snapshot.concurrency, write_context) {
         snapshot.concurrency = Some(format!("{id}:{context}"));
@@ -448,12 +466,14 @@ async fn inspect_observed(
             .any(|existing| existing.name.eq_ignore_ascii_case(index)),
         _ => false,
     };
+    let native_additive =
+        Engine::on(conn) == Engine::MySql && matches!(change.action, Action::AddColumn { .. });
     Ok(Inspection {
         view_exists: None,
         table: Some(table_evidence(observed)?),
         destination_exists,
-        dependencies_known: true,
-        native_additive: false,
+        dependencies_known: !native_additive,
+        native_additive,
     })
 }
 
@@ -635,7 +655,9 @@ async fn execute_step(conn: &mut Conn, step: Step) -> (StepState, Option<Error>,
     if lock_existing {
         // MariaDB's implicit DDL commit keeps this explicit native lock until
         // dispatch. Protected reads below cannot be replaced by an earlier snapshot.
-        let system_locks = if matches!(step.change.action, Action::CreateIndex { .. }) {
+        let system_locks = if Engine::on(conn) == Engine::MySql
+            || matches!(step.change.action, Action::CreateIndex { .. })
+        {
             ""
         } else {
             ", mysql.proc READ, mysql.event READ"

@@ -185,7 +185,7 @@ enum Retirement {
 #[derive(Default)]
 struct SharedState {
     session_id: Option<SessionId>,
-    active: std::sync::Mutex<Option<QueryId>>,
+    active: std::sync::Mutex<Option<Arc<QueryId>>>,
     cancelled: AtomicBool,
     /// 是否有一个已开始交付、但尚未读完的结果游标（在两次 `fetch` 之间）。
     cursor_open: AtomicBool,
@@ -212,12 +212,13 @@ impl SharedState {
     }
 
     fn set_active(&self, query_id: QueryId) {
-        self.cancelled.store(false, Ordering::SeqCst);
-        self.cursor_open.store(false, Ordering::SeqCst);
-        *self
+        let mut active = self
             .active
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(query_id);
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.cancelled.store(false, Ordering::SeqCst);
+        self.cursor_open.store(false, Ordering::SeqCst);
+        *active = Some(Arc::new(query_id));
     }
 
     fn set_cursor_open(&self) {
@@ -225,19 +226,35 @@ impl SharedState {
     }
 
     fn clear_active(&self) {
-        *self
+        let mut active = self
             .active
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *active = None;
         self.cancelled.store(false, Ordering::SeqCst);
         self.cursor_open.store(false, Ordering::SeqCst);
     }
 
-    fn active(&self) -> Option<QueryId> {
-        *self
-            .active
+    fn active(&self) -> Option<Arc<QueryId>> {
+        self.active
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    fn request_cancellation(&self, query_id: &QueryId) -> Result<Option<Arc<QueryId>>> {
+        let active = self
+            .active
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(current) = active.as_ref() else {
+            return Ok(None);
+        };
+        if current.as_ref() != query_id {
+            return Err(query_not_found("This query is not running"));
+        }
+        self.cancelled.store(true, Ordering::SeqCst);
+        Ok((!self.cursor_open()).then(|| Arc::clone(current)))
     }
 
     fn is_cancelled(&self) -> bool {
@@ -320,20 +337,37 @@ pub(crate) struct ControlPlane {
     connect_timeout: Duration,
     mysql_server_uuid: Option<String>,
     conn: AsyncMutex<Option<Conn>>,
+    // Only hold this gate once a control connection is ready. The actor can
+    // advance during setup but cannot dispatch another request during a KILL.
+    kill_dispatch: AsyncMutex<()>,
+}
+
+/// If the caller drops an in-flight KILL or loses its response, retire the
+/// target connection before releasing the dispatch gate.
+struct PendingKill<'a> {
+    state: &'a SharedState,
+    acknowledged: bool,
+}
+
+impl Drop for PendingKill<'_> {
+    fn drop(&mut self) {
+        if !self.acknowledged {
+            self.state.retire(Retirement::Query);
+        }
+    }
 }
 
 impl ControlPlane {
-    pub(crate) async fn kill_query(&self) -> Result<()> {
-        let mut guard = self.conn.lock().await;
-        if guard.is_none() {
+    async fn control_connection<'a>(&self, slot: &'a mut Option<Conn>) -> Result<&'a mut Conn> {
+        if slot.as_ref().is_some_and(Conn::is_disconnected) {
+            *slot = None;
+        }
+        if slot.is_none() {
             let mut conn = tokio::time::timeout(self.connect_timeout, Conn::new(self.opts.clone()))
                 .await
                 .map_err(|_| connect_timeout())?
                 .map_err(|error| {
-                    map_error(
-                        error,
-                        "Could not create control connection when canceling query",
-                    )
+                    map_error(error, "Could not create the cancellation connection")
                 })?;
             if let Some(expected) = &self.mysql_server_uuid {
                 let identity: Option<String> = tokio::time::timeout(
@@ -352,22 +386,57 @@ impl ControlPlane {
                     ));
                 }
             }
-            *guard = Some(conn);
+            *slot = Some(conn);
         }
-        let Some(conn) = guard.as_mut() else {
-            return Err(Error::internal("Control connection not available"));
-        };
-        match conn
-            .query_drop(format!("KILL QUERY {}", self.connection_id))
-            .await
-        {
+        slot.as_mut()
+            .ok_or_else(|| Error::internal("Control connection not available"))
+    }
+
+    fn map_kill_result(result: mysql_async::Result<()>) -> Result<()> {
+        match result {
             Ok(()) => Ok(()),
-            // 1094（连接已不存在）/ 1317（查询刚好结束）：取消是幂等的，视为成功。
-            Err(error) => match server_code(&error) {
-                Some(1094 | 1317) => Ok(()),
-                _ => Err(map_error(error, "Failed to cancel query")),
-            },
+            Err(error) if matches!(server_code(&error), Some(1094 | 1317)) => Ok(()),
+            Err(error) => Err(map_error(error, "Failed to cancel query")),
         }
+    }
+
+    // The actor uses this path while it owns the target statement, so no later
+    // command can enter the target connection while it awaits the reply.
+    pub(crate) async fn kill_query(&self) -> Result<()> {
+        let mut slot = self.conn.lock().await;
+        let conn = self.control_connection(&mut slot).await?;
+        Self::map_kill_result(
+            conn.query_drop(format!("KILL QUERY {}", self.connection_id))
+                .await,
+        )
+    }
+
+    async fn kill_active(&self, state: &SharedState, ticket: &Arc<QueryId>) -> Result<()> {
+        let mut slot = self.conn.lock().await;
+        let conn = self.control_connection(&mut slot).await?;
+        let _dispatch = self.kill_dispatch.lock().await;
+        if !state
+            .active()
+            .is_some_and(|active| Arc::ptr_eq(&active, ticket))
+        {
+            return Ok(());
+        }
+
+        let mut pending = PendingKill {
+            state,
+            acknowledged: false,
+        };
+        let response = tokio::time::timeout(
+            self.connect_timeout,
+            conn.query_drop(format!("KILL QUERY {}", self.connection_id)),
+        )
+        .await
+        .map_err(|_| connect_timeout())?;
+        pending.acknowledged = response.is_ok()
+            || response
+                .as_ref()
+                .is_err_and(|error| server_code(error).is_some());
+        Self::map_kill_result(response)
     }
 }
 
@@ -447,6 +516,7 @@ impl MariaDbSession {
             connect_timeout: config.connect_timeout,
             mysql_server_uuid,
             conn: AsyncMutex::new(None),
+            kill_dispatch: AsyncMutex::new(()),
         });
 
         let (sender, receiver) = mpsc::channel(8);
@@ -670,6 +740,7 @@ async fn run_session(
     let mut snapshot_settings = None;
     let mut table_lock_state_known = true;
     while let Some(command) = receiver.recv().await {
+        drop(control.kill_dispatch.lock().await);
         if state.retirement.borrow().is_some() {
             break;
         }
@@ -1608,7 +1679,13 @@ async fn finish_result(
     owns_read: bool,
     close_reply: Option<CloseReply>,
 ) -> bool {
+    // End the cancellation generation before issuing private cleanup SQL.
+    state.clear_active();
+    drop(control.kill_dispatch.lock().await);
     let result = async {
+        if state.retirement.borrow().is_some() {
+            return Err(cancelled_error());
+        }
         if close_reply.is_some() {
             // Stop the server-side producer before releasing its pending packets.
             // The read is on this actor's connection, so a new statement cannot be killed.
@@ -1637,7 +1714,6 @@ async fn finish_result(
         Ok(())
     }
     .await;
-    state.clear_active();
     if let Err(error) = &result {
         note_transaction_failure(state, error);
     }
@@ -2731,23 +2807,10 @@ impl DriverSession for MariaDbSession {
 
     async fn cancel(&self, query_id: &QueryId) -> Result<()> {
         self.ensure_open()?;
-        match self.state.active() {
-            // 没有在途查询（从未执行或已结束）：取消幂等。
-            None => Ok(()),
-            Some(current) if current != *query_id => {
-                Err(query_not_found("This query is not running"))
-            }
-            Some(_) => {
-                self.state.cancelled.store(true, Ordering::SeqCst);
-                // 批次之间服务端没有正在执行的语句，`KILL QUERY` 只会空转；
-                // 此时只记录取消，下一次 `fetch` 直接返回 `query.cancelled`
-                // 并丢弃游标（剩余行由驱动在后续命令前排空）。
-                if self.state.cursor_open() {
-                    return Ok(());
-                }
-                self.control.kill_query().await
-            }
+        if let Some(ticket) = self.state.request_cancellation(query_id)? {
+            self.control.kill_active(&self.state, &ticket).await?;
         }
+        Ok(())
     }
 
     async fn close_query(&self, query_id: &QueryId) -> Result<()> {
@@ -2843,8 +2906,10 @@ impl DriverSession for MariaDbSession {
             self.close_requested
                 .get_or_init(|| async {
                     // A cancelled close caller can be retried until Close is queued.
-                    if !self.sender.is_closed() && self.state.active().is_some() {
-                        let _ = self.control.kill_query().await;
+                    if !self.sender.is_closed()
+                        && let Some(ticket) = self.state.active()
+                    {
+                        let _ = self.control.kill_active(&self.state, &ticket).await;
                     }
                     let (reply, _) = oneshot::channel();
                     let _ = self.sender.send(Command::Close { reply }).await;

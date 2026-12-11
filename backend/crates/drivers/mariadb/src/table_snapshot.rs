@@ -73,9 +73,12 @@ pub(super) async fn begin(
         ))
         .await
         .map_err(map)?;
-    let Some((true, statement_limit, lock_seconds)) = settings else {
+    let Some((autocommit, statement_limit, lock_seconds)) = settings else {
         return Err(transaction_already_active());
     };
+    if engine == Engine::MySql && !autocommit {
+        return Err(transaction_already_active());
+    }
     let execution = match engine {
         Engine::MariaDb => {
             let isolation = session_isolation(conn)

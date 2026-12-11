@@ -1223,21 +1223,34 @@ async fn lock_insert_only_target(
 }
 
 async fn verify_mysql_strict_mode(conn: &mut Conn) -> Result<()> {
-    let mode: Option<String> = conn
-        .query_first("SELECT @@SESSION.sql_mode")
+    let settings: Option<(String, bool)> = conn
+        .query_first("SELECT @@SESSION.sql_mode, @@SESSION.sql_notes")
         .await
-        .map_err(|error| map_error(error, "Failed to read MySQL SQL mode"))?;
-    if mode.is_some_and(|mode| {
-        mode.split(',')
-            .any(|flag| matches!(flag, "STRICT_ALL_TABLES" | "STRICT_TRANS_TABLES"))
+        .map_err(|error| map_error(error, "Failed to read MySQL write settings"))?;
+    if settings.is_some_and(|(mode, notes)| {
+        notes
+            && mode
+                .split(',')
+                .any(|flag| matches!(flag, "STRICT_ALL_TABLES" | "STRICT_TRANS_TABLES"))
     }) {
         Ok(())
     } else {
         Err(Error::failed_precondition(
             ErrorCode::TABLE_DATA_READ_ONLY,
-            "Managed MySQL writes require strict SQL mode",
+            "Managed MySQL writes require strict SQL mode and SQL notes",
         ))
     }
+}
+
+/// Strict mode still acknowledges some lossy conversions with diagnostics.
+/// Read the statement's warning count before any other command can replace it.
+fn mysql_write_diagnostic(engine: Engine, warnings: u16) -> Option<Error> {
+    (engine == Engine::MySql && warnings != 0).then(|| {
+        Error::invalid_argument(
+            ErrorCode::TABLE_DATA_TRUNCATED_VALUE,
+            "MySQL reported a diagnostic during the write. The batch cannot be confirmed without preserving the input values",
+        )
+    })
 }
 
 async fn write_columns(
@@ -1412,6 +1425,7 @@ async fn execute_plan(
     plan: &EditPlan,
     cancel: &RowChangeCancel,
 ) -> Result<PlanExecution> {
+    let engine = Engine::on(conn);
     let total: usize = plan.groups.iter().map(|group| group.rows.len()).sum();
     let mut results = Vec::with_capacity(total);
     for group in &plan.groups {
@@ -1444,7 +1458,11 @@ async fn execute_plan(
                     map_read_only(map_error(error, "Failed to apply MariaDB row changes"))
                 })?;
             let affected = result.affected_rows();
+            let diagnostics = result.warnings();
             drop(result);
+            if let Some(error) = mysql_write_diagnostic(engine, diagnostics) {
+                return Err(error);
+            }
             results.push(RowChangeResult {
                 index: row.index,
                 // `affected_rows` 是驱动真实返回值，原样进 `outcome`：
@@ -1813,18 +1831,18 @@ enum KeyPlan {
     None,
     /// 全部主键列都由本行给出。
     Provided(RowKey),
-    /// 有主键列被省略：插入后取 `LAST_INSERT_ID()` 填自增位。
-    Generated(Vec<KeySlot>),
+    /// The primary key contains an auto-increment slot settled after insertion.
+    AutoIncrement(Vec<KeySlot>),
 }
 
 /// 主键位置上的取值来源。
 enum KeySlot {
     /// 本行给出的值。
     Given(Value),
-    /// 自增列生成的值（`LAST_INSERT_ID()`）。
+    /// An explicit value may still cause MySQL to generate an ID, e.g. zero.
     AutoIncrement {
-        /// 列是否无符号：决定回传 `UInt` 还是 `Int`。
         unsigned: bool,
+        supplied: Option<Value>,
     },
 }
 
@@ -1890,7 +1908,14 @@ impl InsertPlan {
             };
             let affected = executed.affected_rows();
             let insert_id = executed.last_insert_id();
+            let diagnostics = executed.warnings();
             drop(executed);
+            if let Some(error) = mysql_write_diagnostic(engine, diagnostics) {
+                results.push(
+                    RowRejection::new(error.code(), error.message().to_owned()).into_result(index),
+                );
+                continue;
+            }
             // INSERT 的影响行数恒为 1；不是 1 说明语句被改写，那不是成功。
             if affected != 1 {
                 results.push(
@@ -1925,27 +1950,42 @@ async fn resolve_key(
     match plan {
         KeyPlan::None => Ok(None),
         KeyPlan::Provided(key) => Ok(Some(key.clone())),
-        KeyPlan::Generated(slots) => {
-            let generated = match engine {
-                Engine::MySql => insert_id,
-                Engine::MariaDb => conn
-                    .query_first("SELECT LAST_INSERT_ID()")
-                    .await
-                    .map_err(|error| map_error(error, "Failed to read the auto-increment value"))?,
-            }
-            .ok_or_else(|| Error::internal("The insert did not acknowledge a generated key"))?;
+        KeyPlan::AutoIncrement(slots) => {
             let mut values = Vec::with_capacity(slots.len());
             for slot in slots {
-                match slot {
-                    KeySlot::Given(value) => values.push(value.clone()),
-                    KeySlot::AutoIncrement { unsigned } => values.push(if *unsigned {
-                        Value::UInt(generated)
-                    } else {
-                        Value::Int(i64::try_from(generated).map_err(|_| {
-                            Error::internal("The auto-increment value exceeds the i64 range and cannot be returned as a signed value")
-                        })?)
-                    }),
-                }
+                let value = match slot {
+                    KeySlot::Given(value) => value.clone(),
+                    KeySlot::AutoIncrement {
+                        supplied: Some(value),
+                        ..
+                    } if engine == Engine::MariaDb || insert_id.is_none() => value.clone(),
+                    KeySlot::AutoIncrement { unsigned, supplied } => {
+                        let generated = match engine {
+                            Engine::MySql => insert_id,
+                            Engine::MariaDb => conn
+                                .query_first("SELECT LAST_INSERT_ID()")
+                                .await
+                                .map_err(|error| {
+                                    map_error(error, "Failed to read the auto-increment value")
+                                })?,
+                        }
+                        .ok_or_else(|| {
+                            Error::internal("The insert did not acknowledge a generated key")
+                        })?;
+                        if *unsigned {
+                            Value::UInt(generated)
+                        } else {
+                            let signed = i64::from_ne_bytes(generated.to_ne_bytes());
+                            if signed < 0 && supplied.as_ref() != Some(&Value::Int(signed)) {
+                                return Err(Error::internal(
+                                    "The generated key exceeds the signed column range",
+                                ));
+                            }
+                            Value::Int(signed)
+                        }
+                    }
+                };
+                values.push(value);
             }
             Ok(Some(RowKey::new(values)))
         }
@@ -2078,25 +2118,24 @@ fn compile_key(
         return Ok(KeyPlan::None);
     }
     let mut slots = Vec::with_capacity(primary_key.len());
-    let mut any_generated = false;
+    let mut auto_increment_key = false;
     for name in primary_key.column_names() {
-        if let Some((_, value)) = given
+        let supplied = given
             .iter()
             .find(|(column, _)| column.eq_ignore_ascii_case(name))
-        {
-            slots.push(KeySlot::Given((*value).clone()));
-            continue;
-        }
+            .map(|(_, value)| (*value).clone());
         let auto_increment = flags
             .iter()
             .any(|(column, flags)| column.eq_ignore_ascii_case(name) && flags.auto_increment);
         if !auto_increment {
-            return Err(Error::unsupported(
+            let value = supplied.ok_or_else(|| Error::unsupported(
                 ErrorCode::CAPABILITY_UNSUPPORTED,
                 format!(
                     "Primary key column {name} was omitted and is not auto-incrementing. Supply the column explicitly so the complete inserted primary key can be returned"
                 ),
-            ));
+            ))?;
+            slots.push(KeySlot::Given(value));
+            continue;
         }
         let unsigned = columns
             .iter()
@@ -2107,11 +2146,11 @@ fn compile_key(
                     sqarvo_driver_api::ColumnType::Integer { unsigned: true, .. }
                 )
             });
-        any_generated = true;
-        slots.push(KeySlot::AutoIncrement { unsigned });
+        auto_increment_key = true;
+        slots.push(KeySlot::AutoIncrement { unsigned, supplied });
     }
-    if any_generated {
-        Ok(KeyPlan::Generated(slots))
+    if auto_increment_key {
+        Ok(KeyPlan::AutoIncrement(slots))
     } else {
         let values = slots
             .into_iter()
@@ -2576,7 +2615,7 @@ mod tests {
         );
         // 主键列被省略且是自增列：插入后取 LAST_INSERT_ID()。
         match statement.key {
-            KeyPlan::Generated(slots) => {
+            KeyPlan::AutoIncrement(slots) => {
                 assert!(matches!(slots.as_slice(), [KeySlot::AutoIncrement { .. }]));
             }
             other => panic!("自增主键应走生成值路径：{}", matches!(other, KeyPlan::None)),

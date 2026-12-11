@@ -645,10 +645,12 @@ async fn read_locked(
     }
     if snapshot.target.kind == SchemaKind::Table {
         read_table_details(conn, &mut snapshot, &mut budget).await?;
-        let availability = privilege(conn, &snapshot.target, "ALTER").await?;
-        snapshot
-            .coverage
-            .insert("field_editing".into(), availability);
+        if Engine::on(conn) == Engine::MariaDb {
+            let availability = privilege(conn, &snapshot.target, "ALTER").await?;
+            snapshot
+                .coverage
+                .insert("field_editing".into(), availability);
+        }
     } else {
         read_view_options(conn, &mut snapshot, &mut budget, &definition).await?;
         if complete {

@@ -18,11 +18,11 @@ use sqarvo_driver_api::schema::{
 };
 use sqarvo_driver_api::table_action::TableAction;
 use sqarvo_driver_api::{
-    BrowseOptions, ColumnChange, ColumnDefault, ColumnType, ConnectionParams, Driver, DriverId,
-    DriverSession, ExecuteRequest, ExecutionStart, Filter, FilterCondition, FilterOperator,
-    InsertOutcome, InsertRow, InsertRowsRequest, IsolationLevel, ObjectKind, ObjectRef,
-    PageRequest, ParameterizedExecuteRequest, QualifiedName, QueryWriteGuard, Row, RowChange,
-    RowChangeCancel, RowChangeRequest, RowKey, Secret, SortDirection, SortKey, TlsMode,
+    BrowseOptions, ColumnChange, ColumnDefault, ColumnType, ConnectionParams, Decimal, Driver,
+    DriverId, DriverSession, ExecuteRequest, ExecutionStart, Filter, FilterCondition,
+    FilterOperator, InsertOutcome, InsertRow, InsertRowsRequest, IsolationLevel, ObjectKind,
+    ObjectRef, PageRequest, ParameterizedExecuteRequest, QualifiedName, QueryWriteGuard, Row,
+    RowChange, RowChangeCancel, RowChangeRequest, RowKey, Secret, SortDirection, SortKey, TlsMode,
     TransactionOptions, Value,
 };
 use sqarvo_driver_mariadb::{MYSQL_DRIVER_ID, MariaDbDriver, error};
@@ -367,6 +367,8 @@ async fn mysql_transactions_and_scripts() {
     assert_eq!(rows(&*observer, "SELECT id FROM tx_native").await.len(), 0);
     for sql in [
         "/*!80000 COMMIT */",
+        "CHECK TABLE tx_native",
+        "SELECT 1; /* administration */ CHECK TABLE tx_native",
         "SELECT 1; ALTER TABLE tx_native ADD COLUMN v INT",
     ] {
         assert_eq!(
@@ -378,6 +380,7 @@ async fn mysql_transactions_and_scripts() {
         session.use_catalog(OTHER_DB).await.unwrap_err().code(),
         error::CATALOG_SWITCH_IN_TRANSACTION
     );
+    assert_eq!(rows(&*observer, "SELECT id FROM tx_native").await.len(), 0);
     session.rollback_transaction(&id).await.unwrap();
     assert_eq!(
         session.session_context().await.unwrap().transaction_open,
@@ -674,6 +677,191 @@ fn target(kind: SchemaKind, name: &str) -> SchemaTarget {
 
 #[tokio::test]
 #[ignore = "requires a disposable MySQL fixture"]
+async fn mysql_managed_decimal_precision_and_zero_receipts() {
+    use sqarvo_common::ErrorCode;
+
+    let session = session().await;
+    execute(&*session, "DROP TABLE IF EXISTS managed_numeric").await;
+    execute(
+        &*session,
+        "CREATE TABLE managed_numeric (
+        id BIGINT UNSIGNED AUTO_INCREMENT,
+        tenant INT NOT NULL,
+        amount DECIMAL(6,2) NOT NULL,
+        PRIMARY KEY (id, tenant)
+    ) ENGINE=InnoDB",
+    )
+    .await;
+    let table = object(&*session, DB, "managed_numeric");
+    let provider = session.table_data().unwrap();
+    let insert_row = |id, amount: Decimal| {
+        InsertRow::new(vec![
+            change("id", Value::UInt(id)),
+            change("tenant", Value::Int(7)),
+            change("amount", Value::Decimal(amount)),
+        ])
+    };
+    let exact = Decimal::new("1250", 2).unwrap();
+    let rounded = Decimal::new("12555", 3).unwrap();
+    let insert = |rows| InsertRowsRequest::new(table.clone(), rows);
+    let initial = provider
+        .insert_rows(insert(vec![insert_row(0, exact.clone())]))
+        .await
+        .unwrap();
+    assert_eq!(
+        initial.results[0].key,
+        Some(RowKey::new(vec![Value::UInt(1), Value::Int(7)]))
+    );
+    execute(
+        &*session,
+        "SET SESSION sql_mode = CONCAT(@@SESSION.sql_mode, ',NO_AUTO_VALUE_ON_ZERO')",
+    )
+    .await;
+    let zero = provider
+        .insert_rows(insert(vec![insert_row(0, exact.clone())]))
+        .await
+        .unwrap();
+    assert_eq!(
+        zero.results[0].key,
+        Some(RowKey::new(vec![Value::UInt(0), Value::Int(7)]))
+    );
+
+    let mixed = provider
+        .insert_rows(insert(vec![
+            insert_row(10, exact.clone()),
+            insert_row(11, rounded.clone()),
+        ]))
+        .await
+        .unwrap();
+    assert!(mixed.rolled_back);
+    assert_eq!(mixed.rows_affected(), 0);
+    assert_eq!(
+        mixed.results[1].outcome.error_code(),
+        Some(ErrorCode::TABLE_DATA_TRUNCATED_VALUE)
+    );
+    let update = RowChangeRequest {
+        object: table.clone(),
+        changes: vec![RowChange::Update {
+            key: RowKey::new(vec![Value::UInt(1), Value::Int(7)]),
+            changes: vec![change("amount", Value::Decimal(rounded))],
+            expected_rows_affected: 1,
+        }],
+        query_guard: None,
+    };
+    let error = provider
+        .apply_row_changes(update, &RowChangeCancel::new())
+        .await
+        .unwrap_err();
+    assert_eq!(error.code(), ErrorCode::TABLE_DATA_TRUNCATED_VALUE);
+    let persisted = rows(
+        &*session,
+        "SELECT id, amount FROM managed_numeric ORDER BY id",
+    )
+    .await;
+    assert_eq!(persisted.len(), 2);
+    assert_eq!(persisted[0][0].value, Value::UInt(0));
+    assert_eq!(persisted[1][0].value, Value::UInt(1));
+    assert_eq!(persisted[1][1].value, Value::Decimal(exact.clone()));
+
+    execute(&*session, "SET SESSION sql_notes = 0").await;
+    let failure = provider
+        .insert_rows(insert(vec![insert_row(20, exact)]))
+        .await
+        .unwrap_err();
+    assert_eq!(failure.code(), ErrorCode::TABLE_DATA_READ_ONLY);
+    session.close().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires disposable MySQL table-scoped and role-scoped fixture users"]
+async fn mysql_limited_grants_preserve_browse_and_restrict_edit_proof() {
+    let (mut params, secret) = fixture();
+    params.username = Some("d02_limited".into());
+    let driver = MariaDbDriver::mysql();
+    let limited = driver.connect(&params, Some(&secret)).await.unwrap();
+    let table = object(&*limited, DB, "least_native");
+    let query = execute(&*limited, "SELECT id, label FROM least_native ORDER BY id").await;
+    assert!(
+        query.edit_target.is_none(),
+        "PROCESS is required for table-generation proof"
+    );
+    assert!(
+        limited
+            .execute(request(
+                "SELECT TABLE_ID FROM information_schema.INNODB_TABLES LIMIT 1"
+            ))
+            .await
+            .is_err()
+    );
+    assert!(
+        limited
+            .execute(request("SELECT id FROM sqarvo_d02_other.least_native"))
+            .await
+            .is_err()
+    );
+    let provider = limited.table_data().unwrap();
+    let page = provider
+        .browse(&table, &PageRequest::default(), &BrowseOptions::default())
+        .await
+        .unwrap();
+    assert!(!page.read_only);
+    let inserted = provider
+        .insert_rows(InsertRowsRequest::new(
+            table,
+            vec![InsertRow::new(vec![
+                change("id", Value::Int(2)),
+                change("label", Value::Text("table grant".into())),
+            ])],
+        ))
+        .await
+        .unwrap();
+    assert!(inserted.results[0].outcome.is_inserted(), "{inserted:?}");
+    let definition = limited
+        .schema_snapshot(target(SchemaKind::Table, "least_native"))
+        .await
+        .unwrap();
+    assert_eq!(
+        definition.actions["add_column"],
+        Availability::PermissionDenied
+    );
+    assert_eq!(
+        definition.coverage["field_editing"],
+        Availability::PermissionDenied
+    );
+    limited.close().await.unwrap();
+
+    params.username = Some("d02_role_reader".into());
+    let reader = driver.connect(&params, Some(&secret)).await.unwrap();
+    let role = rows(&*reader, "SELECT CURRENT_ROLE()").await;
+    assert!(matches!(&role[0][0].value, Value::Text(text) if text.contains("d02_read_role")));
+    let query = execute(&*reader, "SELECT id, label FROM least_native ORDER BY id").await;
+    assert_eq!(query.first_batch.unwrap().rows.len(), 2);
+    assert!(query.edit_target.is_none());
+    let table = object(&*reader, DB, "least_native");
+    assert!(
+        reader
+            .table_data()
+            .unwrap()
+            .insert_rows(InsertRowsRequest::new(
+                table,
+                vec![InsertRow::new(vec![change("id", Value::Int(3))]),]
+            ))
+            .await
+            .is_err()
+    );
+    let definition = reader
+        .schema_snapshot(target(SchemaKind::Table, "least_native"))
+        .await
+        .unwrap();
+    assert_ne!(
+        definition.coverage["field_editing"],
+        Availability::Available
+    );
+    reader.close().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable MySQL fixture"]
 async fn mysql_native_whole_table_actions() {
     let writer = session().await;
     let browser = session().await;
@@ -737,6 +925,7 @@ async fn apply(
 
 #[tokio::test]
 #[ignore = "requires a disposable MySQL fixture"]
+#[allow(clippy::too_many_lines)] // Check table changes and the dependent view on one fixture.
 async fn mysql_structured_create_index_and_view() {
     let session = session().await;
     execute(&*session, "DROP VIEW IF EXISTS design_view").await;
@@ -781,8 +970,45 @@ async fn mysql_structured_create_index_and_view() {
         ConcurrencyProtection::NativeLock,
     )
     .await;
+    apply(
+        &*session,
+        table.clone(),
+        Action::AddColumn {
+            column: Column {
+                name: "optional_note".into(),
+                kind: DdlType::Varchar(24),
+                nullable: true,
+                default: None,
+                identity: false,
+            },
+        },
+        ConcurrencyProtection::NativeLock,
+    )
+    .await;
     let definition = session.schema_snapshot(table).await.unwrap();
     assert_eq!(definition.actions["drop_table"], Availability::Unsupported);
+    assert_eq!(
+        definition.actions["rename_column"],
+        Availability::Unsupported
+    );
+    assert_eq!(definition.actions["drop_column"], Availability::Unsupported);
+    assert_eq!(definition.actions["add_column"], Availability::Available);
+    assert_eq!(
+        definition.coverage["field_editing"],
+        Availability::Available
+    );
+    assert!(
+        definition
+            .columns
+            .iter()
+            .any(|column| column.name == "optional_note")
+    );
+    assert!(
+        definition
+            .columns
+            .iter()
+            .all(|column| column.properties["design_locked"] == "true")
+    );
     assert!(
         definition
             .indexes
@@ -791,7 +1017,7 @@ async fn mysql_structured_create_index_and_view() {
     );
     execute(
         &*session,
-        "INSERT INTO design_table VALUES (1, 'one'), (2, 'two')",
+        "INSERT INTO design_table (id,label) VALUES (1, 'one'), (2, 'two')",
     )
     .await;
     apply(

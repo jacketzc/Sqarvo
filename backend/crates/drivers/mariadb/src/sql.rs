@@ -173,7 +173,7 @@ enum State {
 ///
 /// 依据 MariaDB 文档列的「会导致隐式提交的语句」：DDL（`CREATE` / `ALTER` / `DROP` /
 /// `RENAME`）、`TRUNCATE`、权限与复制管理命令、`LOCK TABLES`、`FLUSH`、`RESET`、
-/// `ANALYZE` / `OPTIMIZE` / `REPAIR TABLE`，以及事务控制语句本身
+/// `ANALYZE` / `CHECK` / `OPTIMIZE` / `REPAIR TABLE`，以及事务控制语句本身
 /// （`BEGIN` / `START TRANSACTION` / `COMMIT` / `ROLLBACK`）与 `SET autocommit`。
 ///
 /// 例外：`CREATE TEMPORARY TABLE` / `DROP TEMPORARY TABLE` **不**隐式提交，
@@ -217,6 +217,7 @@ pub(crate) fn implicit_commit_statement(sql: &str) -> Option<&'static str> {
         ("install", "INSTALL"),
         ("uninstall", "UNINSTALL"),
         ("analyze", "ANALYZE"),
+        ("check", "CHECK"),
         ("optimize", "OPTIMIZE"),
         ("repair", "REPAIR"),
         ("cache", "CACHE"),
