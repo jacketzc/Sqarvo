@@ -1,6 +1,6 @@
 # SQL Server 驱动验证
 
-此 crate 提供 T-SQL `GO [count]` 分批、事务观测解读和精确十进制映射。当前阶段只验证了这些本地逻辑。连接、查询执行、SPI 注册和 MCP 能力仍待真实数据库验证。
+此 crate 提供事务观测解读和精确十进制映射。原生探针直接复用共享 `sqarvo_sql_analysis::sql_server_batches` 切分 T-SQL 脚本。候选依赖须先满足高风险验收门槛，实际 Driver SPI 和注册仍受阻。
 
 ## D04 / D01 依赖检查
 
@@ -8,9 +8,34 @@
 | --- | --- | --- |
 | `tiberius` 0.13.0 | 声明 Rust 1.88、MIT 或 Apache-2.0。`cancel_query` 发送原生 Attention。上游 #459 记录确认消息独立到达时取消失败且连接仍有待处理响应。`MONEY` 经 `f64` 解码。PLP 解码先把值读入内存。 [清单](https://github.com/tiberius-rs/tiberius/blob/v0.13.0/Cargo.toml) · [取消问题](https://github.com/tiberius-rs/tiberius/issues/459) · [货币解码](https://github.com/tiberius-rs/tiberius/blob/v0.13.0/src/tds/codec/column_data/money.rs#L216) · [PLP 解码](https://github.com/tiberius-rs/tiberius/blob/v0.13.0/src/tds/codec/column_data/plp.rs) | 需复核包含取消修复、精确货币解码和可用字段内存限制的版本。 |
 | `tiberius-ng` 0.13.2 | 声明相同 MSRV 和双许可。原生取消读到 token stream 结束即报缺少确认，跨消息确认仍需验证。`MONEY` 仍经 `f64` 解码。PLP 累积单个字段，源码设定上限为 `i32::MAX` 字节。 [清单](https://github.com/MattJackson/tiberius-ng/blob/v0.13.2/Cargo.toml) · [取消读取](https://github.com/MattJackson/tiberius-ng/blob/v0.13.2/src/tds/stream/token.rs#L87) · [货币解码](https://github.com/MattJackson/tiberius-ng/blob/v0.13.2/src/tds/codec/column_data/money.rs#L25) · [字段上限](https://github.com/MattJackson/tiberius-ng/blob/v0.13.2/src/tds/codec/column_data.rs) | 有行流接口。需用同一套验收验证取消、货币精度及单字段内存上限。 |
-| ODBC | Microsoft ODBC Driver 18 支持强制加密及证书验证。ODBC 提供 `SQLCancelHandle` 和分块 `SQLGetData`。 [TLS 配置](https://learn.microsoft.com/en-us/sql/connect/odbc/linux-mac/connection-string-keywords-and-data-source-names-dsns?view=sql-server-ver17) · [取消 API](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlcancelhandle-function?view=sql-server-ver17) · [分块 API](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetdata-function?view=sql-server-ver17) | 后备方案。当前环境只有 ODBC Driver Manager。需要 Microsoft 驱动、线程和句柄生命周期验证，以及各平台运行时依赖和许可检查。 |
+| ODBC | `odbc-api` 30.1.0 和 `odbc-sys` 0.31.3 的 Cargo 源均声明 MIT，均未声明 MSRV。`SQLCancel` 可取消在途语句，`SQLGetData` 提供应用缓冲区分块。FreeTDS 1.5.5 的 `tds72_get_varmax` 在应用层分块之前分配并解码整个字段。 [odbc-api](https://docs.rs/crate/odbc-api/30.1.0) · [odbc-sys](https://docs.rs/crate/odbc-sys/0.31.3) · [FreeTDS 解码](https://github.com/FreeTDS/freetds/blob/v1.5.5/src/tds/data.c) | FreeTDS 使用临时解包的开源软件包完成实测。若后续有获准使用的 Microsoft ODBC Driver 18 环境，需按相同门槛验证其解码内存上限。 [Driver 18 TLS 配置](https://learn.microsoft.com/en-us/sql/connect/odbc/linux-mac/connection-string-keywords-and-data-source-names-dsns?view=sql-server-ver17) |
 
-本轮三个候选的离线 Cargo 解析均缺少对应包。Docker 套接字无法访问，现有 Podman 存储没有 SQL Server 镜像。候选库的构建、安全公告检查和运行时验证仍受阻，尚未锁定依赖。
+在线 Cargo 获取了三种候选的发布源码及传递依赖。三套探针可在 Linux x86-64 的 Rust 1.99.1 上构建，并通过 Windows GNU 目标的 `cargo check`。Tiberius 两个发布包均声明 MSRV 1.88。ODBC 本轮使用私有目录解包的 Ubuntu FreeTDS 和 unixODBC 动态库。候选尚未完成锁定依赖图的安全公告和许可证门禁。
+
+### SQL Server 定向实测
+
+临时实例为 SQL Server 2019 Developer `15.0.4520.7`、2022 Developer `16.0.4335.5` 和 2025 Enterprise Developer `17.0.5075.4`。各候选在三个版本上均验证了可信 CA 与证书名称、错误名称与未知 CA 拒绝、10 万行有序迭代、绑定参数过滤架构元数据和异常事务。以下结论在三个版本上均复现。
+
+| 候选 | 取消 | 精确值 | 32 MiB `VARBINARY(MAX)` |
+| --- | --- | --- | --- |
+| `tiberius` 0.13.0 | 首行之前、两个结果之间均无法消化 Attention 确认 | `MONEY` 为 `F64` | 峰值常驻内存增长 32,840 KiB |
+| `tiberius-ng` 0.13.2 | 同样两处无法消化 Attention 确认 | `MONEY` 为 `F64` | 峰值常驻内存增长 32,840–32,920 KiB |
+| FreeTDS ODBC `1.5.5+ds-1` / unixODBC `2.3.14-1` | 跨线程 `SQLCancel` 约 750 ms 结算，原连接可复用且独立会话保持正常 | `MONEY` 端点、最大标度十进制、偏移时间、Unicode、NULL 和二进制通过 | `SQLGetData` 仅给 128 字节缓冲区时，峰值常驻内存仍增长 32,736–32,800 KiB |
+
+FreeTDS 实测使用私有 `freetds.conf` 的 `Servername` 别名载入 CA 和名称校验设置。直连 `Server=` 的初次探针接受了未知 CA。结果行迭代通过后仍需用 Driver SPI 验证分页、背压及中断。本轮证据不足以开放任一候选。
+
+## 原生探针入口
+
+[`tests/native/prepare.py`](tests/native/prepare.py) 从已存在的共享提交 `e8b21c7` 生成私有 Cargo workspace。三套探针固定候选版本，使用临时锁文件。Linux 测试若使用解包的 unixODBC，把它的库目录分别加入 `LIBRARY_PATH` 和 `LD_LIBRARY_PATH`。以下命令从 `backend/crates/drivers/sqlserver/` 运行。
+
+```sh
+scratch=$(mktemp -d)
+python3 tests/native/prepare.py "$scratch/probe"
+cd "$scratch/probe"
+cargo test -p d04-original-probe -p d04-fork-probe -p d04-odbc-probe
+```
+
+真实用例默认忽略。用临时账号的环境变量 `D04_SQLSERVER_PORT`、`D04_SQLSERVER_USER`、`D04_SQLSERVER_PASSWORD`、`D04_SQLSERVER_DATABASE`、`D04_SQLSERVER_TLS_NAME`、`D04_SQLSERVER_CA` 运行 `cargo test -p <probe> --test native -- <case> --ignored --exact --nocapture`。FreeTDS 探针另需 `D04_ODBC_DRIVER` 指向解包驱动及 `FREETDSCONF` 指向私有配置。配置段 `[d04_fixture]` 的 `host` 应为 `127.0.0.1`，`port` 为临时端口，`ca file` 为测试 CA，`check certificate hostname` 为 `yes`。未知 CA 测试单独改用系统根证书。大字段测试单独执行以便采集进程峰值常驻内存。
 
 ## 临时实例复验
 
@@ -21,4 +46,4 @@
 3. **分批与精度。** 用 [results.sql](tests/sql/results.sql) 验证执行一个原生批，按 128 行拉取时首个结果顺序为 1 至 100000，第二个结果保留 GUID、`DATETIMEOFFSET(7)` 的偏移和精度、`MONEY` 两端点、`DECIMAL(38,38)`、Unicode、空串、NULL 及二进制。另用大于单字段预算的 `NVARCHAR(MAX)` 和 `VARBINARY(MAX)` 验证解码阶段的内存上限，记录峰值及取消后的资源回收。行流测试应覆盖拉取暂停和恢复，混合 DML 与结果集的测试应核对每个原生影响行数。
 4. **事务结算。** 在同一临时物理会话执行 [transactions.sql](tests/sql/transactions.sql)，分别确认 `(1,1)`、`(-1,1)`、`(0,0)` 和最终写入。再在驱动事务接口验证 rollback-only 的提交拒绝、嵌套深度、显式及自动回滚、取消后的状态读取，以及连接中断时提交结果未知且写入不会自动重放。 [SQL Server 事务状态](https://learn.microsoft.com/en-us/sql/t-sql/functions/xact-state-transact-sql?view=sql-server-ver17)
 
-SQL 样本仅使用合成值和连接私有的临时表。数据库和驱动可用后，把上述断言加到驱动的真实集成测试并复用 `driver-testkit`。TLS 反例、取消、背压和传输失败需要从驱动入口触发。
+SQL 样本仅使用合成值和连接私有的临时表。候选满足原生门槛后，按实际 `DriverSession` 执行 `driver-testkit` 的 `smoke`、`batch_drain_has_no_loss`、`oversized_cell_is_truncated`、取消与关闭幂等性、事务不变量，并从驱动入口复核 TLS 反例、在途取消、背压和断线结算。

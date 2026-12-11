@@ -1,6 +1,6 @@
 [package]
 name = "sqarvo-driver-sqlserver"
-description = "Sqarvo SQL Server 驱动的 T-SQL、事务与精确值转换"
+description = "Sqarvo SQL Server 驱动的事务与精确值转换"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
