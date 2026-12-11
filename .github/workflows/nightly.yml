@@ -29,12 +29,36 @@ jobs:
     with:
       nightly: true
 
+  release-check:
+    name: 校验 Nightly Release 门禁
+    needs: deb
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: 检查构建提交的 UI 同步状态
+        run: |
+          set -euo pipefail
+          source packaging/linux/version.sh
+          COMMIT="$(checked_source_commit .)"
+          [[ "$COMMIT" == "$GITHUB_SHA" ]] \
+            || { echo "::error::门禁检出的提交与本次构建提交不一致"; exit 1; }
+          BASE="$(read_product_version VERSION)"
+          scripts/check-ui-sync.sh release-check --full --release "v$BASE"
+
   publish:
     name: 发布 Nightly Release（仅 nightly 标签）
-    needs: deb
+    needs: [deb, release-check]
     # 只在 main 上发布：从其他分支手动 dispatch 时构建照跑（验证脚本改动用），
     # 但绝不把非 main 的产物挂到 Nightly 入口。
-    if: github.ref == 'refs/heads/main'
+    if: success() && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     # 最小权限：整个工作流默认 contents: read，只有这一步需要写 Releases；

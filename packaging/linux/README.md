@@ -123,19 +123,22 @@ Nightly 与普通打包均调用 `linux-deb.yml`。Nightly 在共用验收中增
    里的 `~` 转义成 `.`（包内 `Version` 字段不受影响），因此校验文件按**转义后的资产名**
    生成，用户下载后 `sha256sum -c` 可直接通过；发布前工作流先比对 hash 值。
 
-发布策略（只用内置 `GITHUB_TOKEN` + 预装的 `gh`，无第三方动作；`deb` 作业只读，
+发布策略（发布只用内置 `GITHUB_TOKEN` + 预装的 `gh`；构建与门禁作业只读，
 写权限仅 `publish` 作业持有且只在 `main` 上运行）：
 
 - 工作流通过固定入口 `releases/tag/nightly` 提供 Nightly。
+- 构建验收并上传 `sqarvo-nightly-deb` Artifact 后，`main` 上的门禁检出本次构建的完整提交 SHA，
+  以该提交的根 `VERSION` 运行 `scripts/check-ui-sync.sh release-check --full --release v<产品版本>`。
+  门禁成功后才进入发布作业。门禁失败时，现有 Release 和 tag 原样保留，本轮 Artifact 仍可下载（保留 14 天）。
 - 发布作业先删除已有 Release，再检查并删除遗留的 `nightly` tag，随后用本次 commit
   创建新 Release 并上传产物，创建失败重试一次。
 - 两道守卫：`nightly` tag 已指向本次 commit → 幂等跳过（不重复发布相同 commit）；
   已发布 Nightly 的提交时间不比本次旧 → 跳过并保留旧 Nightly（旧构建/重跑的 run
-  绝不覆盖新 Nightly）。`force_republish` 可越过两道守卫。
+  绝不覆盖新 Nightly）。`force_republish` 只越过这两道守卫，仍须通过发版门禁。
 - 发布后**回读断言**：Release 存在且为 pre-release、资产恰好是 `.deb` + `.sha256`
   两个、tag `nightly` 指向本次构建的 commit；任一不符作业失败。
-- 失败恢复：本 run 的 `sqarvo-nightly-deb` artifact（14 天保留）就是完整产物。若
-  "删旧成功、建新失败"（日志有明确 `::error::` 提示），下载 artifact 后手工恢复，
+- 失败恢复：本 run 的 `sqarvo-nightly-deb` artifact（14 天保留）就是完整产物。若门禁已通过，
+  但发布时删旧成功、建新失败（日志有明确 `::error::` 提示），下载 artifact 后手工恢复，
   或直接对该 commit 重跑一次 workflow_dispatch：
 
   ```bash
