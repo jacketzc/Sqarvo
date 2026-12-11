@@ -230,6 +230,42 @@ async fn late_native_kill_does_not_retire_a_buffered_script_session() {
     .expect("the buffered script remains readable past the native KILL settlement window");
 }
 
+#[tokio::test]
+#[ignore = "requires the disposable MySQL plaintext fixture"]
+async fn additional_native_script_sets_cannot_be_published_as_complete() {
+    tokio::time::timeout(Duration::from_secs(12), async {
+        let (params, secret) = fixture();
+        let config = MariaDbConfig::from_params(&params, Some(&secret)).unwrap();
+        let mut observer = Conn::new(config.opts.clone()).await.unwrap();
+        observer
+            .query_drop(
+                "CREATE PROCEDURE d02_multi_result_probe() BEGIN SELECT 1; SELECT 2; SELECT 3; END",
+            )
+            .await
+            .unwrap();
+        let session = MariaDbSession::connect(config).await.unwrap();
+        let outcome = session
+            .execute(ExecuteRequest {
+                query_id: QueryId::new(),
+                sql: "CALL d02_multi_result_probe(); SELECT 7".into(),
+                max_rows: Some(1),
+                timeout: None,
+            })
+            .await;
+        assert_eq!(
+            outcome.unwrap_err().code(),
+            ErrorCode::from_static("query.result_set_mismatch"),
+        );
+        assert!(session.wait_unsettled_operation_retired().await);
+        let independent: Option<u8> = observer.query_first("SELECT 42").await.unwrap();
+        assert_eq!(independent, Some(42));
+        session.close().await.unwrap();
+        observer.disconnect().await.unwrap();
+    })
+    .await
+    .expect("unmatched native results cannot leave the physical connection in use");
+}
+
 async fn assert_transport_retirement(fault: Fault, phase: QueryPhase) {
     tokio::time::timeout(Duration::from_secs(15), async {
         let (mut params, secret) = fixture();

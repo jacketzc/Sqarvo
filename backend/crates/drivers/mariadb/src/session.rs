@@ -2084,6 +2084,26 @@ async fn serve_script(
         summaries.push(summary);
     }
 
+    // Script summaries have one slot per SQL segment. A stored procedure may
+    // produce extra sets, so confirm the native command has reached its end
+    // before exposing these summaries or disabling out-of-band cancellation.
+    let terminal_error = match result.stream::<MyRow>().await {
+        Ok(None) => None,
+        Ok(Some(_)) => Some(Error::new(
+            ErrorCode::from_static("query.result_set_mismatch"),
+            ErrorCategory::Unavailable,
+            "The script returned additional result sets and its outcome cannot be verified",
+        )),
+        Err(error) => Some(stream_error(error, state)),
+    };
+    if let Some(error) = terminal_error {
+        note_transaction_failure(state, &error);
+        state.retire(Retirement::Query);
+        let _ = reply.send(Err(error));
+        state.clear_active();
+        return true;
+    }
+
     // first_batch：第一个结果集的首批（批量大小沿用既有 max_rows 语义）；
     // 全是写语句时为 None，对齐既有单语句写行为。
     // A result with columns needs one delivery even if its buffer is empty.
