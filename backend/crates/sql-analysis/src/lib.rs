@@ -1,11 +1,13 @@
 //! Bounded SQL editing analysis. Byte ranges refer to the original UTF-8 source.
 mod direct_projection;
+mod sql_server;
 pub mod structure;
 pub use direct_projection::DirectProjection;
+pub use sql_server::sql_server_batches;
 
 use sqlparser::{
     ast::{CreateViewAlgorithm, CreateViewSecurity, Statement},
-    dialect::{AnsiDialect, Dialect, MySqlDialect, SQLiteDialect},
+    dialect::{AnsiDialect, Dialect, MsSqlDialect, MySqlDialect, PostgreSqlDialect, SQLiteDialect},
     keywords::Keyword,
     parser::Parser,
     tokenizer::{Location, Token, Tokenizer, Whitespace},
@@ -21,6 +23,8 @@ use std::{
 pub enum Profile {
     Ansi,
     SQLite,
+    PostgreSql,
+    SqlServer,
     MariaDefault,
     MariaUnknown,
     /// MariaDB source lexing with a known nondefault quote or escape rule.
@@ -35,6 +39,8 @@ impl Profile {
         match driver {
             Some("sqlite") => Self::SQLite,
             Some("mariadb" | "mysql") => Self::MariaUnknown,
+            Some("postgresql") => Self::PostgreSql,
+            Some("sqlserver") => Self::SqlServer,
             _ => Self::Ansi,
         }
     }
@@ -95,6 +101,8 @@ impl Profile {
         match self {
             Self::Ansi => &AnsiDialect {},
             Self::SQLite => &SQLiteDialect {},
+            Self::PostgreSql => &PostgreSqlDialect {},
+            Self::SqlServer => &MsSqlDialect {},
             _ => &MySqlDialect {},
         }
     }
@@ -264,10 +272,16 @@ pub fn lex(sql: &str, p: Profile, cancel: &AtomicBool) -> Result<Vec<SourceToken
         }
         previous = end;
         let raw = &sql[start..end];
-        if raw
-            .strip_prefix("/*")
-            .is_some_and(|body| body.contains("/*"))
+        if !matches!(p, Profile::PostgreSql | Profile::SqlServer)
+            && raw
+                .strip_prefix("/*")
+                .is_some_and(|body| body.contains("/*"))
         {
+            return Err(Refusal::Dialect);
+        }
+        if p == Profile::PostgreSql && raw.starts_with('\'') && raw.contains('\\') {
+            // A plain string with backslashes depends on standard_conforming_strings.
+            // The editor profile has no authenticated session setting.
             return Err(Refusal::Dialect);
         }
         if p == Profile::SQLite
@@ -1276,10 +1290,12 @@ pub fn completion(
 
 /// Preserve ordinary identifiers, quoting punctuation, reserved words and embedded delimiters.
 pub fn identifier_sql(name: &str, profile: Profile) -> String {
-    if name
-        .chars()
-        .next()
-        .is_some_and(|c| c == '_' || c.is_alphabetic())
+    if (profile != Profile::PostgreSql
+        || name.is_ascii() && !name.bytes().any(|b| b.is_ascii_uppercase()))
+        && name
+            .chars()
+            .next()
+            .is_some_and(|c| c == '_' || c.is_alphabetic())
         && name.chars().all(|c| c == '_' || c.is_alphanumeric())
         && sqlparser::keywords::ALL_KEYWORDS
             .binary_search(&name.to_ascii_uppercase().as_str())
@@ -1287,10 +1303,14 @@ pub fn identifier_sql(name: &str, profile: Profile) -> String {
     {
         return name.to_owned();
     }
-    let quote = if profile.is_maria() { '`' } else { '"' };
+    let (open, close) = match profile {
+        Profile::SqlServer => ('[', ']'),
+        profile if profile.is_maria() => ('`', '`'),
+        _ => ('"', '"'),
+    };
     format!(
-        "{quote}{}{quote}",
-        name.replace(quote, &format!("{quote}{quote}"))
+        "{open}{}{close}",
+        name.replace(close, &format!("{close}{close}"))
     )
 }
 
@@ -1303,7 +1323,7 @@ pub fn completion_identifier(name: &str, profile: Profile, quote: Option<char>) 
     let close = if open == '[' { ']' } else { open };
     // SQLite bracket identifiers cannot escape a closing bracket. Its standard
     // double quote syntax still represents that metadata name exactly.
-    if open == '[' && name.contains(']') {
+    if profile != Profile::SqlServer && open == '[' && name.contains(']') {
         return identifier_sql(name, profile);
     }
     format!(

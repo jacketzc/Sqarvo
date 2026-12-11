@@ -143,7 +143,7 @@ fn local_candidates(analysis: &Completion, profile: Profile) -> Vec<Candidate> {
                 Profile::MariaDefault | Profile::MariaUnknown | Profile::MariaSession { .. } => {
                     "CONCAT CURDATE DATE_FORMAT IF IFNULL NOW VERSION"
                 }
-                Profile::Ansi => "",
+                Profile::Ansi | Profile::PostgreSql | Profile::SqlServer => "",
             };
             for word in dialect.split_ascii_whitespace() {
                 offer(word, CandidateKind::Function, function);
