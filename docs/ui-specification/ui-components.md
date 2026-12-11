@@ -391,7 +391,7 @@ kind `container` · status `active` · parent `data_page`
 - 无障碍：可访问名「编辑单元格」
 - 原生控件：gtk:GtkText / GtkCheckButton / GtkPopover + GtkEntry + GtkTextView + GtkCalendar + GtkSpinButton
 - 自绘：GTK 没有完整的日期时间编辑控件。复用原生 GtkCalendar 和时分秒 GtkSpinButton 组成选择器（L2）。
-- 同步：Linux done（隔离 test_24_data_page_editing.py 验证 Native Entry、Boolean、长文本、日期秒与手输精度、输入保护及 SQLite 实写。test_10_data_page_insert_editor.py 验证 Value/NULL/Default 与真实 SQLite 三态写入。test_13_data_page_datetime_picker.py 验证原值警告。隔离 GTK 验证强类型 JSON 多行与切出回挂。 格内文本改用原生 GtkText 后，run.IRdD6MQa 复验可访问文本框、鼠标与键盘、非法输入保留、滚动重绑、密度切换及关闭守卫。）
+- 同步：Linux done（隔离 test_24_data_page_editing.py 验证 Native Entry、Boolean、长文本、日期秒与手输精度、输入保护及 SQLite 实写。test_10_data_page_insert_editor.py 验证 Value/NULL/Default 与真实 SQLite 三态写入。test_13_data_page_datetime_picker.py 验证原值警告。隔离 GTK 验证强类型 JSON 多行与切出回挂。 格内文本改用原生 GtkText 后，run.IRdD6MQa 复验可访问文本框、鼠标与键盘、非法输入保留、滚动重绑、密度切换及关闭守卫。 V08 隔离 test_v08_inline_focus.py 核对 Enter、Esc、Tab、网格空白、非法输入保留和本地撤销。隔离回归核对滚动回挂、两表页隔离和完整编辑器取消。见 tests/ui/linux/results/run.tLFI2pkf/report.json。 最终导航复验见 tests/ui/linux/results/run.C72y90eY/report.json。）
 - 实现备注：每个工作区只有一个活动编辑目标。文本使用「格内值」可访问名称。编辑器按稳定的工作区、加载页、行和字段身份回挂；虚拟化控件不持有业务状态。格内文本占用原值的内容区，沿用网格字体和对齐，整格描边承载焦点。完整弹层使用统一工具弹层主题，分开显示字段标题和原始类型。长文本和 JSON 用原生多行输入。原有 SQL 结果编辑器沿用既有呈现及相同类型转换、资格和草稿模型。新行打开时显示实际 Value / NULL / Default 状态。选 Value 后空字符串也可明确暂存；Default 继续省略字段，由数据库计算默认、自增或隐式值。NULL 仅可空列可用。日期时间字段（强类型 Date/Time/Datetime/Timestamp，以及 SQLite 声明为这些类型、实际以 Text 返回的列）用 `GtkEntry` + `GtkMenuButton`（`linked` 组合）：点日历按钮弹出独立 `GtkPopover`，面板里 `GtkCalendar` 选年月日、分隔线下三个带 Hour / Minute / Second 标题的 `GtkSpinButton` 选时分秒、底部「现在 / 应用」。面板打开时按输入框文本同步控件；旋钮显示两位、范围 0–23/0–59；手动输入格式不合法时输入框就地标红（空文本例外，保留新行省略语义）。它只是文本框的另一入口，写回文本按字段投影 Date=YYYY-MM-DD / Time=HH:MM:SS / Datetime·Timestamp=YYYY-MM-DD HH:MM:SS，NULL / 省略 / 提交路径完全不变。面板没有额外说明文字；日历保持自然宽度并居中，时间行旋钮等宽，两者左右对齐。选择器精度到秒：原值带小数秒或时区时仍可直接编辑文本框保留；无法解析为日期时间的原值（SQLite 列里存了任意文本）会以当前时间初始化，并显示点名原值的警告说明应用会覆盖；新行空初值只初始化选择器、不写文本框，「省略该列」的默认语义不变。选择 NULL 或 Default 时选择器与文本框同步禁用。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
@@ -399,7 +399,7 @@ kind `container` · status `active` · parent `data_page`
 | double_click | 单一可编辑格 | 短 CHAR/VARCHAR 文本与简单数值格进入单行原生编辑，Boolean 使用紧凑原生复选控件。长文本、JSON、NULL、日期时间、新行和其他支持的复杂值打开完整弹层。初始文本保留，光标在末尾。 | `src/data_page/editing.rs::start_grid_editor` |
 | key F2 / Enter | 网格浏览且只有一个明确格 | F2 或 Enter 走同一个混合编辑入口。多选保持浏览。 | `src/data_page/selection.rs::grid_key` |
 | key Enter / Tab / Shift+Tab / Esc | 格内编辑且输入法当前没有正在组合的文本 | Enter 校验并暂存，下一行保持同字段；Tab 和 Shift+Tab 在本页向后或向前到可操作格，边界退出编辑并交还原生焦点导航。失败保留输入和焦点并说明原因。Esc 取消本次输入。 | `src/data_page/selection.rs::grid_key / advance_edit` |
-| click | 正在格内编辑且单击其他格 | 合法才暂存和改变选择；非法保持编辑目标和输入。所有暂存均为本地操作。 | `src/data_page/editing.rs::finish_inline` |
+| click | 正在格内编辑，单击其他格、网格空白或将焦点移到其他控件 | 合法输入先校验再暂存。非法输入保留在当前格并标记错误。网格虚拟化回收或工作区切换时继续保留活动输入。暂存是本地操作。 | `src/data_page/editing.rs::finish_inline` |
 | click | 完整弹层内应用合法输入 | 重新核对工作区、页、稳定行列、草稿资格，然后暂存。取消、Esc 和点击外部网格时放弃本次输入。切到其他标签仍保留原工作区编辑。 | `src/data_page/editing.rs::FullEditor / src/data_page/selection.rs::resolve_full_target` |
 | load | 日期时间字段打开，含新增行 | 日历和时分秒选择器写回到编辑文本。手输小数秒与时区按原有转换处理；无法解析的现存值显示覆盖警告。 | `src/datetime_picker.rs::attach` |
 
@@ -659,13 +659,13 @@ kind `container` · status `active` · parent `data_page`
 kind `container` · status `active` · parent `data_page`
 
 - 无障碍：可访问名「查询结果编辑态」
-- 同步：Linux done（隔离 test_unverified_result_edit_reports_reason_in_existing_result_status 核对真实结果的编辑拒绝、显示原因与零写入。test_loaded_draft_survives_another_batch、test_structure_change_retires_query_result_write_evidence 核对仍可暂存合格行和失效保护。 S23 最终 release 隔离功能用例 tests/ui/linux/results/run.nnIvHhIv/report.json，11 项通过。真实键鼠、草稿、续拉、确认、零写入及独立 SQLite 回读。 真实 MariaDB 结果见 tests/ui/linux/results/run.MyHg29Mg/report.json。 第 4 行真实鼠标取消及 Escape 后重新双击，零草稿、零写入，见 tests/ui/linux/results/run.OeR0D7fz/report.json。 test_inline_edit_stages_on_blur 隔离用例 3 项通过（run.kRhiZMON），核对真实鼠标点击 SQL 编辑区、消息及摘要后圆点读出待提交数量、草稿保留与 SQLite 原值。）
-- 实现备注：服务端验证实际 SQL 的单表直接列投影、限定对象、完整原始主键、会话与事务。首批、续拉期间及达到读取上限后均按已加载行的真实资格暂存。已加载完整行使用共享行库。编辑仅写稀疏草稿与公共 Undo 记录。续批保留草稿、编辑目标与选择。格内编辑失焦或切到消息、摘要页时校验输入。有效改动立即暂存并更新结果工具栏状态圆点，校验失败保留输入并显示原因。同一时间保留一笔新行。新行使用已有 Value、NULL、Default 三态。删除要求完整基表投影；只通过显式的整行选择标删。明确只读禁止本地编辑。未观察到的外部撤权由实际写入判定，失败保留草稿。已确认写入更新相应记录和删除状态。只读或在途保护使用既有工具栏、状态栏与结果详情。尝试编辑、粘贴或应用时显示当前具体原因。
+- 同步：Linux done（隔离 test_unverified_result_edit_reports_reason_in_existing_result_status 核对真实结果的编辑拒绝、显示原因与零写入。test_loaded_draft_survives_another_batch、test_structure_change_retires_query_result_write_evidence 核对仍可暂存合格行和失效保护。 S23 最终 release 隔离功能用例 tests/ui/linux/results/run.nnIvHhIv/report.json，11 项通过。真实键鼠、草稿、续拉、确认、零写入及独立 SQLite 回读。 真实 MariaDB 结果见 tests/ui/linux/results/run.MyHg29Mg/report.json。 第 4 行真实鼠标取消及 Escape 后重新双击，零草稿、零写入，见 tests/ui/linux/results/run.OeR0D7fz/report.json。 test_inline_edit_stages_on_blur 隔离用例 3 项通过（run.kRhiZMON），核对真实鼠标点击 SQL 编辑区、消息及摘要后圆点读出待提交数量、草稿保留与 SQLite 原值。 V08 隔离 test_v08_inline_focus.py 核对查询结果暂存零写入、非法输入阻止应用、修正后单次写入和独立 SQLite 回读。见 tests/ui/linux/results/run.tLFI2pkf/report.json。 最终导航复验见 tests/ui/linux/results/run.C72y90eY/report.json。）
+- 实现备注：服务端验证实际 SQL 的单表直接列投影、限定对象、完整原始主键、会话与事务。首批、续拉期间及达到读取上限后均按已加载行的真实资格暂存。已加载完整行使用共享行库。编辑仅写稀疏草稿与公共 Undo 记录。续批保留草稿、编辑目标与选择。格内编辑沿用 data_page.editor 的确认、取消和焦点规则。Tab 按当前可见列顺序跳过不可编辑的格。改动暂存后更新结果工具栏状态圆点。同一时间保留一笔新行。新行使用已有 Value、NULL、Default 三态。删除要求完整基表投影；只通过显式的整行选择标删。明确只读禁止本地编辑。未观察到的外部撤权由实际写入判定，失败保留草稿。已确认写入更新相应记录和删除状态。只读或在途保护使用既有工具栏、状态栏与结果详情。尝试编辑、粘贴或应用时显示当前具体原因。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
 | double_click | 结果与该行具有编辑资格 | 原生格内或完整编辑器验证字段，成功时仅暂存本地变更。取消完整编辑器后焦点返回结果，仍可双击原单元格或其他单元格。 | `src/results/grid.rs` |
-| click | 存在可应用的草稿，入口为应用更改或网格焦点下 Ctrl+S | 冻结草稿。需停止读取时确认影响整轮剩余结果，等在途批次和游标结算后才写入。关闭未确认则保留草稿，写入失败或结算未知不自动重试。 | `src/sql_page.rs::request_apply` |
+| click | 存在可应用的草稿或活动格内输入，入口为应用更改或网格焦点下 Ctrl+S | 先确认活动格内输入，校验失败则保留输入并提示，当前草稿不会写入。校验成功后冻结实际草稿。需停止读取时确认影响整轮剩余结果，等在途批次和游标结算后才写入。关闭未确认则保留草稿，写入失败或结算未知不自动重试。 | `src/sql_page.rs::request_apply` |
 | click | 刷新原结果且已处理未提交输入与草稿 | 显式重跑不可变执行快照。不能确认可安全重复时需确认。 | `src/sql_page.rs::refresh_snapshot` |
 
 ### `data_page.cell_menu.copy` 「复制」
@@ -3144,12 +3144,12 @@ kind `control` · status `active` · parent `status_bar.row1.ops`
 - 样式：尺寸 `table_bottom_button`、`table_bottom_icon`
 - 无障碍：可访问名「应用更改」；Tab 按当前直接按钮顺序，或经更多行操作到达
 - 图标：`action.apply`
-- 同步：Linux done（真实 SQLite 行变更、风险确认默认取消以及批次在途时 Apply 禁用。tests/ui/linux/results/run.fVuUB5po/report.json S15-R1：Apply Changes 控件解析 sqarvo-data-apply-changes-symbolic，提交与风险确认回归通过。tests/ui/linux/results/run.zNbgzwkp/runner.log。tests/ui/linux/results/run.CBrTYHG4/report.json 混合提交确认框说明新增失败时保留待删草稿，SQLite 查询确认失败后原数据保留。独立删除确认与在途取消通过。tests/ui/linux/results/run.UekT3ERw/report.json。S16-R2 真实 MariaDB 外部撤权后 Apply 收到 mariadb.permission_denied，两条草稿保留，独立管理会话回读原值及零审计。tests/ui/linux/results/run.aG5ujgfz/report.json Q1 隔离 test_48_dispatch_settlement.py 核对独立 SQLite 回读一行，切换标签、再按提交和重连后始终只记录一次 InsertRows。 隔离 q1_mariadb_dispatch_probe.py 核对代理截获 MariaDB 的 COMMIT OK 后，真实断连冻结草稿，独立连接回读一行且只派发一次 InsertRows。 隔离 q1_mariadb_dispatch_probe.py 组合后端实际返回 mariadb.transaction_lost，草稿保留且 Ctrl+S、关闭保存都不能重派发。独立 MariaDB 回读一行。）
+- 同步：Linux done（真实 SQLite 行变更、风险确认默认取消以及批次在途时 Apply 禁用。tests/ui/linux/results/run.fVuUB5po/report.json S15-R1：Apply Changes 控件解析 sqarvo-data-apply-changes-symbolic，提交与风险确认回归通过。tests/ui/linux/results/run.zNbgzwkp/runner.log。tests/ui/linux/results/run.CBrTYHG4/report.json 混合提交确认框说明新增失败时保留待删草稿，SQLite 查询确认失败后原数据保留。独立删除确认与在途取消通过。tests/ui/linux/results/run.UekT3ERw/report.json。S16-R2 真实 MariaDB 外部撤权后 Apply 收到 mariadb.permission_denied，两条草稿保留，独立管理会话回读原值及零审计。tests/ui/linux/results/run.aG5ujgfz/report.json Q1 隔离 test_48_dispatch_settlement.py 核对独立 SQLite 回读一行，切换标签、再按提交和重连后始终只记录一次 InsertRows。 隔离 q1_mariadb_dispatch_probe.py 核对代理截获 MariaDB 的 COMMIT OK 后，真实断连冻结草稿，独立连接回读一行且只派发一次 InsertRows。 隔离 q1_mariadb_dispatch_probe.py 组合后端实际返回 mariadb.transaction_lost，草稿保留且 Ctrl+S、关闭保存都不能重派发。独立 MariaDB 回读一行。 V08 隔离 test_v08_inline_focus.py 用状态栏应用操作核对表页和查询结果的活动输入校验、零写入保护、修正后单次写入及独立 SQLite 回读。见 tests/ui/linux/results/run.tLFI2pkf/report.json。 最终导航复验见 tests/ui/linux/results/run.C72y90eY/report.json。）
 - 实现备注：提交中与取消中禁用，提示显示待应用项数。新增行的写入回执无法确认时保留草稿，禁用再次应用。连接恢复和切换标签都不会重新派发该草稿。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| click | 有可应用的草稿，且无未确认输入、在途操作或写入结果未确认状态 | 按服务端实际权限应用到当前数据库会话，保留显式事务。权限拒绝显示真实错误，保留尚未成功应用的草稿。任意删除、超过风险阈值或服务端要求时确认，默认取消。确认框含新增时说明先提交新增行，新增失败则本次编辑和删除留在草稿中。 | `src/data_page.rs::on_commit_clicked` |
+| click | 有可应用的草稿或活动格内输入，无完整编辑弹层、在途操作或写入结果未确认状态 | 先校验并暂存活动格内输入。校验失败保留输入并显示原因，整次应用停止。随后按服务端实际权限应用到当前数据库会话，保留显式事务。权限拒绝显示真实错误，保留尚未成功应用的草稿。任意删除、超过风险阈值或服务端要求时确认，默认取消。确认框含新增时说明先提交新增行，新增失败则本次编辑和删除留在草稿中。 | `src/data_page.rs::on_commit_clicked` |
 
 ### `status_bar.row1.ops.undo` 撤销最近一次更改
 
