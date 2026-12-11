@@ -125,7 +125,7 @@ impl PostgresqlDriver {
         let info = timeout(
             CONNECT_TIMEOUT,
             quiet(client.query_one(
-                "SELECT current_database()::text, current_setting('server_version')",
+                "SELECT pg_catalog.current_database()::pg_catalog.text,                         pg_catalog.current_setting('server_version')",
                 &[],
             )),
         )

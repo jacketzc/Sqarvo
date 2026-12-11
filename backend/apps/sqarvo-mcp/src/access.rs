@@ -50,7 +50,9 @@ use tokio_util::sync::CancellationToken;
 
 use uuid::Uuid;
 
-use crate::config::{EffectiveLimits, MARIADB_MISSING_CREDENTIAL, ValidatedConfig, validate_alias};
+use crate::config::{
+    EffectiveLimits, KNOWN_DRIVER_IDS, MARIADB_MISSING_CREDENTIAL, ValidatedConfig, validate_alias,
+};
 
 struct MetadataRegistration {
     read: MetadataRead,
@@ -329,6 +331,9 @@ impl AccessGuard {
             })
             .transpose()?;
         require_operation(&document, operation)?;
+        if let Some(profile) = &profile {
+            require_supported_profile(profile)?;
+        }
         Ok(AuthorizedContext { document, profile })
     }
 
@@ -577,6 +582,16 @@ fn require_operation(document: &ProfileDocument, operation: OperationType) -> Re
     Ok(())
 }
 
+fn require_supported_profile(profile: &ConnectionProfile) -> Result<()> {
+    if !KNOWN_DRIVER_IDS.contains(&profile.params.driver_id.as_str()) {
+        return Err(Error::unsupported(
+            ErrorCode::CAPABILITY_UNSUPPORTED,
+            "This database driver has no verified MCP policy",
+        ));
+    }
+    Ok(())
+}
+
 fn require_bound_profile(
     document: &ProfileDocument,
     bound: &ConnectionProfile,
@@ -591,7 +606,8 @@ fn require_bound_profile(
     if current != Some(bound) {
         return Err(profile_changed());
     }
-    require_operation(document, operation)
+    require_operation(document, operation)?;
+    require_supported_profile(bound)
 }
 
 /// 连接授权 + 懒会话 + 并发许可的统一入口。
@@ -1250,6 +1266,40 @@ mod tests {
         assert_eq!(statuses.len(), 1);
         assert_eq!(statuses[0].alias, "dev");
         assert_eq!(statuses[0].connection_status, "not_connected");
+        assert_eq!(service.session_manager().active_count().await, 0);
+    }
+
+    #[tokio::test]
+    async fn desktop_driver_without_mcp_policy_is_rejected_before_connecting() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let config = sqlite_config(&dir.path().join("test.db"));
+        let service = service(config, Arc::new(MemoryCredentialStore::new()));
+        let mut profile = service.store.list().unwrap().pop().unwrap();
+        profile.profile_id = Uuid::nil();
+        profile.revision = 0;
+        profile.name = "unavailable".to_owned();
+        profile.file_path.clear();
+        profile.params = sqarvo_driver_api::ConnectionParams {
+            driver_id: sqarvo_driver_api::DriverId::new("postgresql").unwrap(),
+            host: "127.0.0.1".to_owned(),
+            port: 1,
+            database: Some("synthetic".to_owned()),
+            username: Some("fixture".to_owned()),
+            properties: std::collections::BTreeMap::new(),
+            credential_ref: None,
+            tls: sqarvo_driver_api::TlsMode::Disabled,
+            tls_server_name: None,
+        };
+        let profile = service
+            .store
+            .save(profile, None)
+            .expect("save desktop profile");
+
+        let error = service
+            .session(&profile.profile_id.to_string())
+            .await
+            .expect_err("an unverified MCP policy must prevent connecting");
+        assert_eq!(error.code(), ErrorCode::CAPABILITY_UNSUPPORTED);
         assert_eq!(service.session_manager().active_count().await, 0);
     }
 
