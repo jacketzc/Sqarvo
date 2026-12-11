@@ -1298,4 +1298,25 @@ async fn parenthesized_large_reads_stream_and_writes_settle_before_paging() {
         sql(&*session, "SELECT id FROM d03_parens").await[0][0].value,
         Value::Int(3)
     );
+
+    sql(&*session, "INSERT INTO d03_parens VALUES (5),(6),(7)").await;
+    let create = session
+        .execute(request(
+            "CREATE TEMP TABLE d03_created AS WITH removed AS (DELETE FROM d03_parens RETURNING id) SELECT id FROM removed WHERE id < 6",
+        ))
+        .await
+        .unwrap();
+    assert_eq!(create.statements[0].rows_affected, None);
+    assert_eq!(
+        sql(&*session, "SELECT count(*) FROM d03_parens").await[0][0].value,
+        Value::Int(0)
+    );
+    assert_eq!(
+        sql(&*session, "SELECT id FROM d03_created ORDER BY id")
+            .await
+            .into_iter()
+            .map(|row| row[0].value.clone())
+            .collect::<Vec<_>>(),
+        [Value::Int(3), Value::Int(5)]
+    );
 }

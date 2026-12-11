@@ -125,13 +125,12 @@ pub(crate) fn receipt(sql: &str) -> Receipt {
         Some(Token::Word(word))
             if word.quote_style.is_none() && word.value.eq_ignore_ascii_case("WITH") => {}
         Some(Token::Word(word)) if word.quote_style.is_none() => {
-            return if ["SELECT", "TABLE", "VALUES", "SHOW"]
-                .iter()
-                .any(|keyword| word.value.eq_ignore_ascii_case(keyword))
-            {
-                Receipt::Streaming
-            } else {
-                Receipt::NativeCount
+            return match word.value.to_ascii_uppercase().as_str() {
+                "SELECT" | "TABLE" | "VALUES" | "SHOW" => Receipt::Streaming,
+                "INSERT" | "UPDATE" | "DELETE" | "MERGE" => Receipt::NativeCount,
+                // Commands such as CREATE TABLE AS can execute a nested query
+                // whose native tag counts only one part of the operation.
+                _ => Receipt::UnknownCount,
             };
         }
         _ => return Receipt::UnknownCount,
