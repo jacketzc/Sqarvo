@@ -68,6 +68,8 @@ use std::fmt::Write as _;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use sqarvo_driver_api::table_action::{ProtectedEditor, TableAction};
+
 use crate::error::{OBJECT_NOT_FOUND, map_sqlite_error};
 use crate::metadata;
 use crate::session::SqliteSession;
@@ -86,6 +88,17 @@ fn table_data_not_found(error: Error) -> Error {
 
 /// 表数据请求。由 [`TableDataProvider`] 构造，交给会话线程执行。
 pub(crate) enum TableDataRequest {
+    ResolveDomain(ObjectRef),
+    Action {
+        object: ObjectRef,
+        action: TableAction,
+        editors: Vec<ProtectedEditor>,
+    },
+    CheckAction {
+        object: ObjectRef,
+        action: TableAction,
+        editor: ProtectedEditor,
+    },
     /// 浏览一页。
     Browse {
         object: ObjectRef,
@@ -111,6 +124,9 @@ pub(crate) enum TableDataRequest {
 
 /// 表数据回复，与 [`TableDataRequest`] 一一对应。
 pub(crate) enum TableDataReply {
+    Domain(Option<String>),
+    Action,
+    Independent(bool),
     Page(TablePage),
     Report(RowChangeReport),
     InsertReport(InsertReport),
@@ -140,6 +156,30 @@ pub(crate) fn handle(
     request: TableDataRequest,
 ) -> Result<TableDataReply> {
     match request {
+        TableDataRequest::ResolveDomain(object) => {
+            let (_, _, domain) = resolve_target(connection, &object)?;
+            Ok(TableDataReply::Domain(domain))
+        }
+        TableDataRequest::Action {
+            object,
+            action,
+            editors,
+        } => {
+            super::table_action::execute(connection, transaction, &object, action, &editors)?;
+            Ok(TableDataReply::Action)
+        }
+        TableDataRequest::CheckAction {
+            object,
+            action,
+            editor,
+        } => super::table_action::preview_independence(
+            connection,
+            transaction,
+            &object,
+            action,
+            &editor,
+        )
+        .map(TableDataReply::Independent),
         TableDataRequest::Browse {
             object,
             page,
@@ -176,6 +216,49 @@ pub(crate) fn handle(
 
 #[async_trait]
 impl TableDataProvider for SqliteSession {
+    async fn execute_table_action(&self, object: ObjectRef, action: TableAction) -> Result<()> {
+        self.execute_guarded_table_action(object, action, Vec::new())
+            .await
+    }
+
+    async fn table_action_is_independent(
+        &self,
+        object: ObjectRef,
+        action: TableAction,
+        editor: ProtectedEditor,
+    ) -> Result<bool> {
+        match self
+            .table_data_call(TableDataRequest::CheckAction {
+                object,
+                action,
+                editor,
+            })
+            .await?
+        {
+            TableDataReply::Independent(independent) => Ok(independent),
+            _ => Err(Error::internal("Unexpected table action preview reply")),
+        }
+    }
+
+    async fn execute_guarded_table_action(
+        &self,
+        object: ObjectRef,
+        action: TableAction,
+        editors: Vec<ProtectedEditor>,
+    ) -> Result<()> {
+        match self
+            .table_data_call(TableDataRequest::Action {
+                object,
+                action,
+                editors,
+            })
+            .await?
+        {
+            TableDataReply::Action => Ok(()),
+            _ => Err(Error::internal("Unexpected table action reply")),
+        }
+    }
+
     /// SQLite 驱动已通过参数化 DML、影响行数核对与冲突检测测试（#47）。
     fn supports_row_edits(&self) -> bool {
         true
@@ -296,6 +379,57 @@ impl TableDataProvider for SqliteSession {
     }
 }
 
+fn resolve_target(
+    connection: &Connection,
+    object: &ObjectRef,
+) -> Result<(String, String, Option<String>)> {
+    let catalog = object.qualified_name.catalog.as_deref().unwrap_or_default();
+    if catalog.is_empty()
+        || catalog.eq_ignore_ascii_case("main")
+        || catalog.eq_ignore_ascii_case("temp")
+    {
+        let (database, name) = metadata::table_data_target(object)?;
+        return Ok((database, name, None));
+    }
+    let mut validation = object.clone();
+    validation.qualified_name.catalog = Some("main".to_owned());
+    let (_, name) = metadata::table_data_target(&validation)?;
+    let database = metadata::canonical_database(connection, catalog).map_err(|error| {
+        if error.category() == sqarvo_common::ErrorCategory::NotFound {
+            Error::unsupported(
+                ErrorCode::CAPABILITY_UNSUPPORTED,
+                "SQLite table data requires main, temp, or a verified file-backed attachment; the requested catalog is not attached",
+            )
+        } else {
+            error
+        }
+    })?;
+    let path: String = connection
+        .query_row(
+            "SELECT file FROM pragma_database_list WHERE name = ?1",
+            [&database],
+            |row| row.get(0),
+        )
+        .map_err(|error| map_sqlite_error(error, "Could not resolve the attached SQLite file"))?;
+    let domain = (!path.is_empty())
+        .then(|| super::table_action::file_domain(connection, &database, &path))
+        .flatten()
+        .ok_or_else(|| {
+            Error::unsupported(
+                ErrorCode::CAPABILITY_UNSUPPORTED,
+                "The attached SQLite file identity could not be verified",
+            )
+        })?;
+    Ok((database, name, Some(domain)))
+}
+
+fn target_read_only(connection: &Connection, database: &str) -> Result<bool> {
+    Ok(connection_read_only(connection)?
+        || connection.is_readonly(database).map_err(|error| {
+            map_sqlite_error(error, "Could not verify SQLite target writability")
+        })?)
+}
+
 fn browse(
     connection: &Connection,
     object: &ObjectRef,
@@ -303,11 +437,11 @@ fn browse(
     options: &BrowseOptions,
 ) -> Result<TablePage> {
     // 库归属来自请求里的 `catalog`（缺省才回落 `main`），SQL 一律带库前缀（ADR 0024）。
-    let (database, name) = metadata::table_data_target(object)?;
+    let (database, name, _) = resolve_target(connection, object)?;
     let scoped = metadata::scoped_object(object, &database);
     let qualified = metadata::table_identifier(&database, &name);
     // 连接级只读：浏览不受影响（仍是 SELECT），但写入一定被拒绝，因此这里就置只读。
-    let connection_read_only = connection_read_only(connection)?;
+    let connection_read_only = target_read_only(connection, &database)?;
     // 列元数据复用 #45 的 GetColumns 路径：同一份 `pragma_table_info`、同一个顺序，
     // 因此 `columns` 与每行 cells 的下标严格对应，同时也是排序/筛选的白名单。
     let columns = metadata::columns(connection, &scoped).map_err(table_data_not_found)?;
@@ -920,12 +1054,12 @@ fn apply(
         return Err(read_only_object());
     }
     // 写入必须落在用户看到的那个库：库归属同样来自请求里的 `catalog`（ADR 0024 §5）。
-    let (database, name) = metadata::table_data_target(object)?;
+    let (database, name, _) = resolve_target(connection, object)?;
     let scoped = metadata::scoped_object(object, &database);
     let qualified = metadata::table_identifier(&database, &name);
     // 以只读方式打开的数据库文件：在准备任何语句前就明确拒绝，
     // 不把 SQLite 的 `SQLITE_READONLY` 留给用户猜。
-    if connection_read_only(connection)? {
+    if target_read_only(connection, &database)? {
         return Err(read_only_connection());
     }
     let columns = metadata::columns(connection, &scoped).map_err(table_data_not_found)?;
@@ -1950,10 +2084,10 @@ fn insert(
         return Err(read_only_object());
     }
     // 与浏览/行变更同一条规则：插入也按 `catalog` 定位（ADR 0024 §5）。
-    let (database, name) = metadata::table_data_target(object)?;
+    let (database, name, _) = resolve_target(connection, object)?;
     let scoped = metadata::scoped_object(object, &database);
     // 只读方式打开的库文件：在准备任何语句前明确拒绝（`table_data.read_only`）。
-    if connection_read_only(connection)? {
+    if target_read_only(connection, &database)? {
         return Err(read_only_connection());
     }
     let columns = metadata::columns(connection, &scoped)?;

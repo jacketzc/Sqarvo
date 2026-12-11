@@ -22,7 +22,7 @@
 scripts/check-ui-sync.sh check          # 结构 / 引用 / 哈希检查；有硬错误返回 1
 scripts/check-ui-sync.sh check --strict # 额外把「同步标记过期」也算失败
 scripts/check-ui-sync.sh gen            # 重新生成 docs/ui-specification/ui-components.md
-scripts/check-ui-sync.sh mark --id object_tree.row --platform linux
+scripts/check-ui-sync.sh mark --id object_tree.tree.row --platform linux
 scripts/check-ui-sync.sh release-check --full   # 列出全部发版缺口
 ```
 

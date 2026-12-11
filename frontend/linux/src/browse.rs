@@ -872,6 +872,7 @@ impl ConnectionRegistry {
 
     /// 当前数据页的会话 ID（worker 持有的那条，不是浏览会话）。
     #[must_use]
+    #[cfg(test)]
     pub fn data_session(&self) -> Option<String> {
         self.data_session.borrow().clone()
     }
@@ -1266,7 +1267,6 @@ impl ConnectionRegistry {
             } => {
                 self.pending.borrow_mut().remove(&request);
                 let receipt = self.disconnect_receipts.borrow_mut().remove(&request);
-                let was_active = self.active_key().as_deref() == Some(key.as_str());
                 let confirmed = {
                     let mut entries = self.entries.borrow_mut();
                     let Some(entry) = entries.iter_mut().find(|entry| entry.key == key) else {
@@ -1295,14 +1295,6 @@ impl ConnectionRegistry {
                         self.connected_count()
                     ),
                     Err(_) => eprintln!("[browse] 连接 {key} 断开失败"),
-                }
-                if was_active {
-                    // 数据页是**另一条**会话，不受影响；这里必须说清楚，不能让用户以为数据没了。
-                    eprintln!(
-                        "[browse] 注意：连接 {key} 是当前数据页绑定的连接，但数据页用的是它自己的会话（{}），\
-                         浏览会话断开不影响数据页",
-                        self.data_session().unwrap_or_else(|| "未知".to_owned())
-                    );
                 }
                 self.notify();
                 if let Some(receipt) = receipt {

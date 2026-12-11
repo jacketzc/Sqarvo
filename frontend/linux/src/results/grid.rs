@@ -125,9 +125,8 @@ impl Interaction {
         self.detail_store.remove_all();
     }
 
-    pub(super) fn owns_input(&self) -> bool {
+    pub(super) fn owns_non_inline_input(&self) -> bool {
         self.full_editor.borrow().is_some()
-            || self.inline_editor.borrow().is_some()
             || self.paste_preview.upgrade().is_some()
             || self.menu.borrow().is_some()
     }
@@ -164,17 +163,16 @@ impl ResultsView {
                 return;
             }
             view.interaction.press.set(None);
+            if !view.finish_inline_input() {
+                view.interaction.last_click.set(None);
+                gesture.set_state(gtk::EventSequenceState::Claimed);
+                return;
+            }
             let Some((target, widget)) = view.grid_hit(x, y) else {
                 view.interaction.last_click.set(None);
                 return;
             };
             view.dismiss_full_editor();
-            if !view.finish_inline_click(&widget) {
-                view.interaction.last_click.set(None);
-                gesture.set_state(gtk::EventSequenceState::Claimed);
-                return;
-            }
-            let (target, widget) = view.grid_hit(x, y).unwrap_or((target, widget));
             gesture.set_state(gtk::EventSequenceState::Claimed);
             let mods = gesture.current_event_state() & gtk::accelerator_get_default_mod_mask();
             let click = event

@@ -1676,13 +1676,8 @@ fn lookup_ddl_source(
         .map_err(|error| map_sqlite_error(error, "Failed to query SQLite object DDL"))
 }
 
-/// 表数据路径（`BrowseTable` / 行编辑 / 插入）的目标：库名 + 对象名（ADR 0024）。
-///
-/// - `catalog` 缺省或为空 → `main`（v0.2.3 行为不变：根节点与旧客户端都走这里）；
-/// - `main` / `temp` → 接受，SQL 里按 `<库>.<表>` 显式限定；
-/// - 其它 catalog → `capability.unsupported`。SQLite 的表数据只落在 `main` 与 `temp`
-///   两个库上（`ATTACH` 进来的库不在本版写入范围），**不能**静默按 `main` 处理：
-///   那会把「请求了别的库」当成「请求了 main」，属于静默降级（ADR 0024 §4）。
+/// Parse a main or temporary table reference, including snapshot requests.
+/// File-backed attached targets are resolved separately by the table data actor.
 pub(crate) fn table_data_target(object: &ObjectRef) -> Result<(String, String)> {
     if object.qualified_name.schema.is_some() {
         return Err(unsupported_level(

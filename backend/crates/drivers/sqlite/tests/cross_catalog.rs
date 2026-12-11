@@ -4,7 +4,7 @@
 //!
 //! 1. `catalog = "temp"` 时浏览 / 行变更 / 插入都落在 `temp`，`main` 的同名表不受影响；
 //! 2. `catalog` 缺省或 `"main"` 时行为与 v0.2.3 完全一致（回落 `main`）；
-//! 3. `main` / `temp` 之外的 catalog 明确报 `capability.unsupported`，
+//! 3. 未附加的 catalog 明确报 `capability.unsupported`，
 //!    **不再静默按 `main` 处理**（静默降级会把用户请求的库换成另一个库）。
 //!
 //! 两张同名表 `probe` 分别建在 `main` 与 `temp`：不限定库名的 SQL 会按 SQLite 的
@@ -276,8 +276,10 @@ async fn unknown_catalog_is_unsupported_on_every_table_data_path() {
         );
         assert_eq!(error.category(), ErrorCategory::Unsupported);
         assert!(
-            error.to_string().contains("supports main and temp only"),
-            "错误文案必须说明只支持 main / temp：{error}"
+            error
+                .to_string()
+                .contains("the requested catalog is not attached"),
+            "错误文案必须说明目标未附加：{error}"
         );
     }
 

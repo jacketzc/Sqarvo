@@ -26,6 +26,7 @@ pub mod query;
 pub mod routing;
 pub mod supervisor;
 pub mod table;
+pub(crate) mod table_action;
 pub mod worker;
 
 pub(crate) mod schema;

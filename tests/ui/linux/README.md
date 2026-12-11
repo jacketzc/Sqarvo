@@ -325,3 +325,43 @@ scripts/run-ui-tests-isolated.sh tests/ui/linux/s30r1_mariadb_preview_probe.py \
 `scripts/run-ui-tests-isolated.sh tests/ui/linux/test_47_whole_table_export.py` 验证 SQLite 的数据页和树入口、整表三页回读、无主键拒绝，以及在后续页遇到截断值时清理临时文件。
 
 MariaDB 用例使用专用回环实例。将管理员 socket 放在前缀为 `q1-export-maria.` 的独立目录，在该实例加载 [合成夹具](../../integration/mariadb_q1_export_fixture.sql)。沿用 S27 的 JSON 配置运行 `scripts/run-ui-tests-isolated.sh tests/ui/linux/q1_mariadb_export_probe.py --s27-mariadb-fixture=/path/to/disposable-fixture.json`。用例使用仅有读取权限的合成账号导出，在另一个合成库执行实际转储脚本并独立回读。原生元数据锁夹具还覆盖数据页和对象树在等待数据库时取消，验证原绑定断开、重连后再次导出和独立回读。
+
+## V02 表数据页重连
+
+SQLite 用例使用独立的合成数据库和现有伴生进程恢复入口。场景核对活动页重读、
+后台页延迟重读、同名同数据替换后草稿冻结、放弃后刷新、无草稿时保留上一会话的未知事务结果，
+以及子会话建立失败后切回原标签重试。
+
+```sh
+scripts/run-ui-tests-isolated.sh tests/ui/linux/test_49_table_reconnect.py
+```
+
+MariaDB 用例使用新建的专用回环实例，管理员 Unix socket 的父目录名称以 `v02-maria.` 开头。
+加载 [V02 合成夹具](../../integration/mariadb_v02_reconnect_fixture.sql)，以现有
+`--s27-mariadb-fixture` 参数传入包含 `client`、`socket` 和 `port` 的 JSON。
+用例从该 socket 验证实例只监听回环地址，独立回读重连、放弃冻结草稿后提交新编辑，以及手动刷新和表锁超时恢复结果。
+
+```sh
+scripts/run-ui-tests-isolated.sh tests/ui/linux/v02_mariadb_reconnect_probe.py --s27-mariadb-fixture=/path/to/disposable-fixture.json
+```
+
+## 打开和运行 SQL 文件
+
+`scripts/run-ui-tests-isolated.sh tests/ui/linux/test_49_sql_files.py` 使用独立 SQLite 文件，
+覆盖打开不执行、确认与取消、按原生语句边界遇错停止、宽结果逐行丢弃及恢复 Sqarvo 自身转储。验证通过独立
+SQLite 连接回读数据。
+
+MariaDB 用另一份全新的专用回环实例。其管理 socket 位于 `sqarvo-v04-maria.*` 目录，
+数据目录为同目录的 `data`。通过管理连接加载
+[`mariadb_v04_sql_files_fixture.sql`](../../integration/mariadb_v04_sql_files_fixture.sql)，
+然后运行 `scripts/run-ui-tests-isolated.sh tests/ui/linux/v04_mariadb_sql_files_probe.py --s27-mariadb-fixture=/path/to/disposable-fixture.json`。
+探针使用只获源库读取和目标库所需权限的合成账号，并用独立连接回读自身转储恢复、CALL 后遇错停止、宽结果、事务、取消及回执丢失的写入结论。
+
+## 清空表的断线草稿保护
+
+`scripts/run-ui-tests-isolated.sh tests/ui/linux/test_48_table_actions.py` 验证两个菜单入口。
+断线草稿场景用支持 HTTP/2 的 `curl`，只向本用例的私有 Unix socket 发请求以结束原查询会话。
+本地断线的 `objects-local` 和 `tree-local` 参数用例需通过 `SQARVO_UI_BIN` 指定 debug 前端。
+它们通过启动日志确认隔离 runner 内的 `SQARVO_QA_VERIFY_FETCH_SESSION_LOSS` 测试钩子已启用。
+发布版或安装包会跳过这两个参数用例，并继续运行 `objects-unconfirmed`。
+缺少 `curl` 时跳过该场景。用例通过独立 SQLite 连接回读同文件别名和异域表，并核对原草稿保留。

@@ -21,6 +21,8 @@
 //! 发事件，主线程用 `glib::spawn_future_local` 消费后再更新界面；关闭窗口时
 //! 先让 worker 清理子进程，收到 [`Event::ShutdownComplete`] 才真正销毁窗口。
 
+mod sql_files;
+
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -56,8 +58,12 @@ use crate::theme;
 use crate::tree::{KindGroup, TreeCallbacks, TreeHealth, TreePanel, TreeSelection};
 use crate::workspace_context::{ActionTarget, TargetState, object_scope};
 
+mod sqlite_file_open;
+pub use sqlite_file_open::open_sqlite_files;
+
 /// 主窗口与连接对话框共享的状态。
 struct UiState {
+    sqlite_open: sqlite_file_open::FileOpen,
     window: adw::ApplicationWindow,
     slot: gtk::Box,
     title: adw::WindowTitle,
@@ -105,6 +111,7 @@ struct UiState {
     connect_count: Cell<usize>,
     restart_language: Cell<Option<l10n::Lang>>,
     close_prompt_open: Cell<bool>,
+    sql_file_busy: Cell<bool>,
 }
 
 impl UiState {
@@ -294,6 +301,7 @@ pub fn activate(app: &adw::Application) {
     };
 
     let state = Rc::new(UiState {
+        sqlite_open: Default::default(),
         window: window.clone(),
         slot: slot.clone(),
         title: window_title.clone(),
@@ -320,7 +328,10 @@ pub fn activate(app: &adw::Application) {
         connect_count: Cell::new(0),
         restart_language: Cell::new(None),
         close_prompt_open: Cell::new(false),
+        sql_file_busy: Cell::new(false),
     });
+
+    sqlite_file_open::attach(&state);
 
     if crate::qa::sql_editor_probe() {
         let action = gio::SimpleAction::new("qa-sql-editor-probe", None);
@@ -653,6 +664,7 @@ pub fn activate(app: &adw::Application) {
                         continue;
                     }
                     eprintln!("[bench] t=+{}ms state=Connected", crate::qa::elapsed_ms());
+                    sqlite_file_open::profiles_loading(&events_state);
                     events_state.backend_ready.set(true);
                     events_state.toolbar().set_backend_ready(true);
                     if let Some(actions) = events_state.actions.borrow().as_ref() {
@@ -727,17 +739,19 @@ pub fn activate(app: &adw::Application) {
                             actions.set_backend_ready(false);
                         }
                         events_state.connection_name.replace(None);
-                        if let Some(registry) = events_state.registry.borrow().clone() {
-                            registry.reset_sessions(&format!("后端已断开：{reason}"));
-                        }
                         // 有工作区时保留它：已加载的行仍可查看，但明确标注失连，
                         // 不能因为断连就把用户看到的数据抹掉。
                         let workspace = events_state.workspace.borrow().as_ref().cloned();
+                        if let Some(workspace) = workspace.as_ref() {
+                            workspace.session_id.replace(None);
+                            workspace.tabs.set_backend_ready(false);
+                            workspace.tabs.mark_disconnected(&reason);
+                        }
+                        if let Some(registry) = events_state.registry.borrow().clone() {
+                            registry.reset_sessions(&format!("后端已断开：{reason}"));
+                        }
                         match workspace {
                             Some(workspace) => {
-                                workspace.session_id.replace(None);
-                                workspace.tabs.set_backend_ready(false);
-                                workspace.tabs.mark_disconnected(&reason);
                                 // 旧会话的展示状态与在途响应一并作废，重连后按新会话重查。
                                 workspace.inspector.mark_disconnected();
                                 events_state.inspector_pin.replace(None);
@@ -772,6 +786,7 @@ pub fn activate(app: &adw::Application) {
                             if let Some(registry) = events_state.registry.borrow().clone() {
                                 registry.replace_profiles(profiles);
                             }
+                            sqlite_file_open::profiles_loaded(&events_state, true);
                             if startup {
                                 maybe_run_qa_startup_click(&events_state);
                                 maybe_run_qa_startup_menu(&events_state);
@@ -783,6 +798,7 @@ pub fn activate(app: &adw::Application) {
                             if let Some(registry) = events_state.registry.borrow().clone() {
                                 registry.replace_profiles(Vec::new());
                             }
+                            sqlite_file_open::profiles_loaded(&events_state, false);
                             let message = l10n::tf(
                                 "dialogs.profile_load_failed",
                                 &[("error", failure.detail().to_owned())],
@@ -836,14 +852,18 @@ pub fn activate(app: &adw::Application) {
                 } => {
                     finish_save_and_connect(&events_state, request, name, result);
                 }
-                Event::Table { tab_id, event } => {
+                Event::Table {
+                    tab_id,
+                    attempt,
+                    event,
+                } => {
                     let workspace = events_state.workspace.borrow().as_ref().cloned();
                     let Some(workspace) = workspace else {
                         eprintln!("[sqarvo-desktop] 收到表数据事件但没有工作区（忽略）");
                         continue;
                     };
                     // 按 tab_id 路由：不推测「这是哪个标签的结果」。
-                    workspace.tabs.route_table(&tab_id, event);
+                    workspace.tabs.route_table(&tab_id, attempt, event);
                 }
                 Event::Tables(result) => {
                     // v0.2.3.2：侧栏的平铺表列表已删除，`ListTables` 不再由界面发起。
@@ -918,14 +938,18 @@ pub fn activate(app: &adw::Application) {
                 }
                 Event::TabLost {
                     tab_id,
+                    attempt,
                     reason,
                     transaction_unconfirmed,
                 } => {
                     let workspace = events_state.workspace.borrow().as_ref().cloned();
                     if let Some(workspace) = workspace {
-                        workspace
-                            .tabs
-                            .on_tab_lost(&tab_id, &reason, transaction_unconfirmed);
+                        workspace.tabs.on_session_lost(
+                            &tab_id,
+                            attempt,
+                            &reason,
+                            transaction_unconfirmed,
+                        );
                         eprintln!("[tabs] 标签 {tab_id} 会话失效");
                     }
                 }
@@ -1340,6 +1364,9 @@ fn toolbar_target(state: &UiState, workspace: &Workspace) -> ToolbarTarget {
 }
 
 fn supports_category(workspace: &Workspace, action: &TargetState, kind: KindShortcut) -> bool {
+    if kind == KindShortcut::Queries {
+        return matches!(action, TargetState::Available(target) if target.scope.is_some());
+    }
     let group = match kind {
         KindShortcut::Tables => KindGroup::Tables,
         KindShortcut::Views => KindGroup::Views,
@@ -1568,6 +1595,11 @@ fn execute_toolbar_command(workspace: &Workspace, command: ToolbarCommand, targe
                 eprintln!("[tabs] 新建查询标签被拒绝：{message}");
             }
         }
+        ToolbarCommand::Browse(KindShortcut::Queries) => {
+            if let TargetState::Available(action) = &target.action {
+                workspace.tabs.browse_saved_queries(action.clone());
+            }
+        }
         ToolbarCommand::Browse(kind) => {
             if let TargetState::Available(action) = &target.action
                 && supports_category(workspace, &target.action, kind)
@@ -1665,6 +1697,15 @@ fn open_connection_dialog_for(
     saved_key: Option<&str>,
     prompt: Option<CredentialPrompt<'_>>,
 ) {
+    open_connection_dialog_with_file(state, saved_key, prompt, None);
+}
+
+fn open_connection_dialog_with_file(
+    state: &Rc<UiState>,
+    saved_key: Option<&str>,
+    prompt: Option<CredentialPrompt<'_>>,
+    file: Option<&crate::sqlite_open::SqliteFile>,
+) {
     if !state.backend_ready.get() {
         eprintln!("[sqarvo-desktop] 后端尚未连接，忽略「新建连接」");
         return;
@@ -1695,6 +1736,16 @@ fn open_connection_dialog_for(
 
     let drivers = state.drivers.borrow().clone();
     let dialog = ConnectionDialog::build(&drivers);
+    if let Some(file) = file
+        && !dialog.apply_sqlite_file(file)
+    {
+        show_message(
+            state,
+            l10n::t("dialogs.sqlite_open_title"),
+            l10n::t("dialogs.sqlite_open_unavailable"),
+        );
+        return;
+    }
     if let Some(saved) = saved {
         match dialog.apply_saved(&saved) {
             Ok(()) => eprintln!("[connections] 已用已保存连接预填对话框"),
@@ -3061,6 +3112,14 @@ impl Workspace {
         });
 
         let tree = TreePanel::new(TreeCallbacks {
+            run_sql_file: {
+                let state = Rc::downgrade(state);
+                Rc::new(move |row| {
+                    if let Some(state) = state.upgrade() {
+                        sql_files::choose(&state, true, Some(row));
+                    }
+                })
+            },
             open: {
                 let commands = Rc::clone(&object_commands);
                 Rc::new(move |node: NodeView| {
@@ -3137,6 +3196,7 @@ impl Workspace {
             },
         });
 
+        sqlite_file_open::install_drop(state, &tree);
         tree_slot.replace(Some(Rc::clone(&tree)));
 
         // 侧栏就是对象树本体：页脚刷新按钮与它上下的分割线已删除，刷新走
@@ -3393,6 +3453,7 @@ impl Workspace {
                 else {
                     return;
                 };
+                tabs.reconcile_table_connections();
                 let owner = inspector.session_id();
                 for connection in registry
                     .snapshots()
@@ -5119,31 +5180,15 @@ fn edit_after_tabs_closed(
     });
 }
 
-/// 断开一条连接的浏览会话（#114）：先确认，再关会话，并在前后各写一次会话数。
-///
-/// 数据页用的是**另一条**会话（ADR 0021 §2）：断开浏览会话不会让表格里的数据消失。
-/// 因此这里不阻止对「当前数据页绑定连接」的断开，而是把这件事说清楚。
+/// 先确认浏览会话身份。用户确认后，表页释放各自的会话并保留已加载数据。
 fn confirm_disconnect(state: &Rc<UiState>, snapshot: ConnectionSnapshot, auto_confirm: bool) {
     let Some(registry) = state.registry.borrow().clone() else {
         return;
     };
-    let mut body = if snapshot.is_active {
-        l10n::tf(
-            "object_tree.dlg_disconnect_body_active",
-            &[
-                ("name", snapshot.name.clone()),
-                (
-                    "session",
-                    short_id(&registry.data_session().unwrap_or_default()),
-                ),
-            ],
-        )
-    } else {
-        l10n::tf(
-            "object_tree.dlg_disconnect_body_other",
-            &[("name", snapshot.name.clone())],
-        )
-    };
+    let mut body = l10n::tf(
+        "object_tree.dlg_disconnect_body",
+        &[("name", snapshot.name.clone())],
+    );
     if snapshot.state == ConnectionState::DisconnectUnconfirmed {
         body.push_str("\n\n");
         body.push_str(l10n::t("object_tree.dlg_retry_disconnect"));
@@ -6063,6 +6108,14 @@ fn build_main_menu() -> MainMenu {
         Some("win.new-connection"),
     );
     file.append(Some(l10n::t("shell.menu.new_tab")), Some("win.new-tab"));
+    file.append(
+        Some(l10n::t("shell.menu.open_sql_file")),
+        Some("win.open-sql-file"),
+    );
+    file.append(
+        Some(l10n::t("shell.menu.run_sql_file")),
+        Some("win.run-sql-file"),
+    );
     file.append(Some(l10n::t("shell.menu.quit")), Some("app.quit"));
     menu.append_submenu(Some(l10n::t("shell.menu.file")), &file);
 
@@ -6119,6 +6172,10 @@ fn build_main_menu() -> MainMenu {
     let help = gio::Menu::new();
     // #139：后端版本 / 协议 / PID / 端点文件 / 驱动清单都在「关于 Squarvo」里，
     // 不再单独占一个「诊断信息」入口。
+    help.append(
+        Some(l10n::t("shell.menu.open_log_directory")),
+        Some("win.open-log-directory"),
+    );
     help.append(Some(l10n::t("shell.menu.about")), Some("win.about"));
     menu.append_submenu(Some(l10n::t("shell.menu.help")), &help);
 
@@ -6152,6 +6209,8 @@ fn fill_density_section(section: &gio::Menu, work: Option<crate::window_size::Re
 
 /// 窗口级动作句柄：菜单项与快捷键共用同一份状态。
 struct WindowActions {
+    open_sql_file: gio::SimpleAction,
+    run_sql_file: gio::SimpleAction,
     new_connection: gio::SimpleAction,
     /// 新建查询标签（#116）。
     new_tab: gio::SimpleAction,
@@ -6201,6 +6260,8 @@ impl WindowActions {
         if !ready {
             for action in [
                 &self.new_tab,
+                &self.open_sql_file,
+                &self.run_sql_file,
                 &self.refresh,
                 &self.execute,
                 &self.cancel,
@@ -6254,6 +6315,8 @@ impl WindowActions {
         let ready = ready && self.backend_ready.get();
         self.refresh.set_enabled(ready);
         self.new_tab.set_enabled(ready);
+        self.open_sql_file.set_enabled(ready);
+        self.run_sql_file.set_enabled(ready);
         if !ready {
             self.apply_query_actions(false, false, false);
             for action in [
@@ -6506,6 +6569,26 @@ fn install_window_actions(
         });
     }
 
+    let open_log_directory = gio::SimpleAction::new("open-log-directory", None);
+    {
+        let state = Rc::downgrade(state);
+        open_log_directory.connect_activate(move |_, _| {
+            let state = state.clone();
+            glib::MainContext::default().spawn_local(async move {
+                let Some(active) = state.upgrade() else {
+                    return;
+                };
+                let window = active.window.clone();
+                drop(active);
+                if let Err(message) = crate::logs::open_directory(&window).await
+                    && let Some(state) = state.upgrade()
+                {
+                    show_message(&state, l10n::t("shell.logs.open_failed"), l10n::t(message));
+                }
+            });
+        });
+    }
+
     let about = gio::SimpleAction::new("about", None);
     {
         let state = Rc::clone(state);
@@ -6605,6 +6688,7 @@ fn install_window_actions(
         &delete_row,
         &export_csv,
         &about,
+        &open_log_directory,
         &tier_compact,
         &tier_comfortable,
         &tier_large,
@@ -6621,7 +6705,10 @@ fn install_window_actions(
         window.add_action(action);
     }
 
+    let (open_sql_file, run_sql_file) = sql_files::install(state);
     let actions = Rc::new(WindowActions {
+        open_sql_file,
+        run_sql_file,
         new_connection,
         new_tab,
         close_tab,
@@ -7087,6 +7174,7 @@ mod tests {
         let (registry, _) = ConnectionRegistry::load(endpoint_path.clone()).unwrap();
         let (worker, commands) = WorkerHandle::test_commands();
         let state = Rc::new(UiState {
+            sqlite_open: Default::default(),
             window: window.clone(),
             slot: gtk::Box::new(gtk::Orientation::Vertical, 0),
             title: adw::WindowTitle::new("", ""),
@@ -7118,6 +7206,7 @@ mod tests {
             connect_count: Cell::new(0),
             restart_language: Cell::new(None),
             close_prompt_open: Cell::new(false),
+            sql_file_busy: Cell::new(false),
         });
         state.window.present();
         (state, commands)
@@ -7882,6 +7971,16 @@ mod tests {
         assert_eq!(
             menu_actions(&theme_section),
             ["win.theme-system", "win.theme-light", "win.theme-dark"].map(str::to_owned)
+        );
+
+        let help = submenu_model(&model, "帮助").expect("帮助子菜单");
+        assert_eq!(
+            menu_labels(&help),
+            ["打开日志目录", "关于 Squarvo"].map(str::to_owned)
+        );
+        assert_eq!(
+            menu_actions(&help),
+            ["win.open-log-directory", "win.about"].map(str::to_owned)
         );
 
         let density = submenu_model(&view, "界面密度").expect("界面密度子菜单");

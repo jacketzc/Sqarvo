@@ -98,14 +98,14 @@ status = "done"
 
 [[entry]]
 key = "objects_page.unavailable_queries_title"
-zh = "已保存的查询尚未实现"
-en = "Saved queries are not implemented yet"
+zh = "未选定数据库"
+en = "No database selected"
 status = "done"
 
 [[entry]]
 key = "objects_page.unavailable_queries_body"
-zh = "本版没有「已保存的查询」这一层：查询只存在于打开着的查询标签里。"
-en = "This version has no \"saved queries\" layer: queries exist only inside open query tabs."
+zh = "请选择一个数据库以查看已保存查询。"
+en = "Select a database to browse saved queries."
 status = "done"
 
 
@@ -215,4 +215,106 @@ status = "done"
 key = "objects_page.footer"
 zh = "对象列表状态"
 en = "Object List Status"
+status = "done"
+
+[[entry]]
+key = "objects_page.queries"
+zh = "已保存查询"
+en = "Saved Queries"
+status = "done"
+
+[[entry]]
+key = "objects_page.queries_name"
+zh = "查询名称"
+en = "Query Name"
+status = "done"
+
+[[entry]]
+key = "objects_page.queries_modified"
+zh = "修改时间"
+en = "Modified"
+status = "done"
+
+[[entry]]
+key = "objects_page.queries_new"
+zh = "新建已保存查询"
+en = "New Saved Query"
+status = "done"
+
+[[entry]]
+key = "objects_page.queries_open"
+zh = "打开查询"
+en = "Open Query"
+status = "done"
+
+[[entry]]
+key = "objects_page.queries_rename"
+zh = "重命名查询"
+en = "Rename Query"
+status = "done"
+
+[[entry]]
+key = "objects_page.queries_delete"
+zh = "删除查询"
+en = "Delete Query"
+status = "done"
+
+[[entry]]
+key = "objects_page.queries_delete_body"
+zh = "删除已保存查询「{name}」？已打开的编辑器内容会保留为草稿。"
+en = "Delete the saved query “{name}”? Open editor contents will remain as drafts."
+status = "done"
+
+[[entry]]
+key = "objects_page.queries_delete_confirm"
+zh = "删除"
+en = "Delete"
+status = "done"
+
+[[entry]]
+key = "objects_page.queries_name_save"
+zh = "保存"
+en = "Save"
+status = "done"
+
+[[entry]]
+key = "objects_page.queries_empty"
+zh = "此数据库暂无已保存查询。"
+en = "No saved queries for this database."
+status = "done"
+
+[[entry]]
+key = "objects_page.queries_no_match"
+zh = "没有匹配的已保存查询。"
+en = "No saved queries match the filter."
+status = "done"
+
+[[entry]]
+key = "objects_page.queries_storage_error"
+zh = "无法读取或写入本地查询，请检查应用配置目录是否可读写。"
+en = "Could not access saved queries. Check read and write access to the application configuration directory."
+status = "done"
+
+[[entry]]
+key = "objects_page.queries_invalid_name"
+zh = "请输入 1–128 个字符的查询名称。"
+en = "Enter a query name of 1–128 characters."
+status = "done"
+
+[[entry]]
+key = "objects_page.queries_duplicate"
+zh = "此数据库已有同名查询。请使用其他名称。"
+en = "A query with this name already exists for this database. Choose another name."
+status = "done"
+
+[[entry]]
+key = "objects_page.queries_stale"
+zh = "此查询已被修改或删除。请刷新列表并重新打开，或将当前编辑另存为新查询。"
+en = "This query was changed or deleted. Refresh and reopen it, or save your edits as a new query."
+status = "done"
+
+[[entry]]
+key = "objects_page.queries_limit"
+zh = "已超出查询大小或本地查询存储上限。请缩短 SQL 或删除不再需要的查询。"
+en = "The SQL or saved-query inventory exceeds its size limit. Shorten the SQL or remove unused queries."
 status = "done"

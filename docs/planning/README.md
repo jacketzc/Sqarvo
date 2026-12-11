@@ -81,7 +81,8 @@ M8 随 v0.2.3 计划调整建立；Issue 通过原生 Milestone 字段挂载）�
 
 `scripts/check-tracking.sh` 把上述约定变成可执行的检查：
 
-- 硬失败：Issue 缺里程碑；里程碑名不在 `milestones.md`；Issue 未加入 Project 看板；
+- 硬失败：Issue 缺里程碑；里程碑名不在 `milestones.md`；Project 可读取时发现 Issue 未加入看板。
+  使用 `--require-project` 时，无法读取 Project 也会失败；
 - 警告：缺优先级标签（P0/P1/P2）、缺模块标签。
 
 ```bash
@@ -90,8 +91,8 @@ M8 随 v0.2.3 计划调整建立；Issue 通过原生 Milestone 字段挂载）�
 ```
 
 CI 由 `.github/workflows/tracking.yml` 在每日定时、手动触发、Issue 打开/编辑/重开时运行。
-看板为公开时 `GITHUB_TOKEN` 即可读取；若改为私有，需在 Secrets 配置 `PROJECT_TOKEN`
-（fine-grained PAT，Projects: read），否则看板检查降级为警告。
+配置 `PROJECT_TOKEN` 时使用有 Projects 读权限的令牌，并要求看板检查可执行。
+缺少该配置时，CI 使用 `GITHUB_TOKEN` 尝试读取看板，读取失败时报告警告。
 
 ## 里程碑与版本
 

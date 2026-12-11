@@ -71,6 +71,28 @@ ADR 0009 规定日期值以 TEXT 存储时按 `Text` 返回、不猜测解析，
 - 客户端据此隐藏库选择器；`Execute.catalog` 非空时由通用层直接以
   `capability.unsupported` 拒绝，语句不发送。
 
+## 打开已有 SQLite 文件
+
+Linux 可把本地 SQLite 文件拖到对象树，或在文件管理器选择「使用 Sqarvo 打开」。
+系统通过 SQLite 文件内容识别常见的 `.db`、`.sqlite`、`.sqlite3` 文件。
+每次打开一个文件。Sqarvo 读取文件头，发现已有档案时提供「定位连接」，
+否则在「新建连接」中预填驱动、文件路径和别名。可以编辑别名、选择只读或取消。
+只有显式保存才建档。安装 Sqarvo 时保留系统现有的默认应用设置。
+
+快速打开的档案在 `ConnectionParams.properties` 中保存 `existing_only=true`。
+入口先由驱动读取 schema。快速打开同时保存 `file_identity`（文件系统设备号和 inode），
+测试和正式连接都核对 SQLite 实际打开的描述符及绝对路径。预填到保存期间前端持有
+所选文件的描述符。文件被替换时须重新打开确认。Linux 驱动只在身份检查时读取捆绑
+SQLite 的 Unix VFS 主库描述符，通过源码 ID 和 VFS 类型核对布局。遇到未经核对的 SQLite
+版本、VFS 或无法读取进程描述符元数据时拒绝打开。设备号和 inode 是本机文件身份，会随重建或某些重新挂载而变化，
+也无法区分同一 inode 内内容的原位改写；它们不是数据库内容指纹。
+
+查重对普通路径比较文件身份（包括硬链接和符号链接），相对路径始终由伴生进程解析。
+SQLite URI 查重沿用 SQLite 的路径解析，并在不允许创建文件的探测中把 `mode=rwc`
+降为 `mode=rw`。捆绑的 `unix-none` 档案仅在查重探测时使用已核对的 `unix` VFS
+解析同一路径。若无法验证已有档案的身份，界面提示检查路径和 VFS 设置并停止新建流程。
+原档案的 URI 和正常连接行为保持原样。
+
 ## 只读连接（`read_only`）
 
 `ConnectionParams.properties["read_only"] = "true"` 让连接以 `SQLITE_OPEN_READONLY` 打开

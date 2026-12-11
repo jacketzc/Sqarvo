@@ -1,6 +1,7 @@
 //! Read-only SQL execution log and its focus-scoped native find controls.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 
 use gtk::gio;
 use gtk::glib;
@@ -14,6 +15,7 @@ pub(super) struct MessageLog {
     view: gtk::TextView,
     search: gtk::SearchBar,
     text: RefCell<String>,
+    follow: Rc<FollowLatest>,
 }
 
 impl MessageLog {
@@ -37,6 +39,27 @@ impl MessageLog {
         scroller.update_property(&[gtk::accessible::Property::Label(l10n::t(
             "tabs.results_messages_a11y",
         ))]);
+
+        let follow = Rc::new(FollowLatest::default());
+        let adjustment = scroller.vadjustment();
+        adjustment.connect_changed({
+            let follow = Rc::clone(&follow);
+            move |adjustment| follow.after_layout(adjustment)
+        });
+        adjustment.connect_value_changed({
+            let follow = Rc::clone(&follow);
+            move |adjustment| {
+                if !follow.pending.get() {
+                    follow
+                        .enabled
+                        .set(bottom(adjustment) - adjustment.value() <= 1.0);
+                }
+            }
+        });
+        scroller.connect_map({
+            let follow = Rc::clone(&follow);
+            move |scroller| follow.after_layout(&scroller.vadjustment())
+        });
 
         let search = gtk::SearchBar::new();
         search.set_show_close_button(true);
@@ -130,6 +153,7 @@ impl MessageLog {
             view,
             search,
             text: RefCell::new(String::new()),
+            follow,
         }
     }
 
@@ -147,11 +171,23 @@ impl MessageLog {
                 .is_some_and(|focus| focus.is_ancestor(&self.root))
     }
 
+    pub(super) fn reset(&self) {
+        self.follow.enabled.set(true);
+        self.set_text("");
+    }
+
     pub(super) fn set_text(&self, text: &str) {
-        if *self.text.borrow() != text {
-            self.text.replace(text.to_owned());
-            self.view.buffer().set_text(text);
+        let mut previous = self.text.borrow_mut();
+        if *previous == text {
+            return;
         }
+        let buffer = self.view.buffer();
+        if let Some(suffix) = text.strip_prefix(previous.as_str()) {
+            buffer.insert(&mut buffer.end_iter(), suffix);
+        } else {
+            buffer.set_text(text);
+        }
+        *previous = text.to_owned();
     }
 
     pub(super) fn text(&self) -> String {
@@ -168,6 +204,41 @@ impl MessageLog {
             self.view.buffer().line_count()
         }
     }
+}
+
+struct FollowLatest {
+    enabled: Cell<bool>,
+    pending: Cell<bool>,
+}
+
+impl Default for FollowLatest {
+    fn default() -> Self {
+        Self {
+            enabled: Cell::new(true),
+            pending: Cell::new(false),
+        }
+    }
+}
+
+impl FollowLatest {
+    fn after_layout(self: &Rc<Self>, adjustment: &gtk::Adjustment) {
+        if !self.enabled.get() || self.pending.replace(true) {
+            return;
+        }
+        let follow = Rc::clone(self);
+        let adjustment = adjustment.downgrade();
+        // GTK can still update the current value as it publishes the new bounds.
+        glib::idle_add_local_once(move || {
+            if let Some(adjustment) = adjustment.upgrade() {
+                adjustment.set_value(bottom(&adjustment));
+            }
+            follow.pending.set(false);
+        });
+    }
+}
+
+fn bottom(adjustment: &gtk::Adjustment) -> f64 {
+    (adjustment.upper() - adjustment.page_size()).max(adjustment.lower())
 }
 
 #[derive(Clone, Copy)]

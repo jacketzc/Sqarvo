@@ -227,6 +227,9 @@ pub struct ConnectionDraft {
     pub file_path: String,
     /// 是否以只读方式打开（文件型驱动）。
     pub read_only: bool,
+    /// Open an existing SQLite file without creating a database.
+    pub existing_only: bool,
+    pub file_identity: Option<crate::sqlite_open::FileIdentity>,
     /// 已保存的凭据引用（ADR 0012 格式）；为空表示本次需要新写入。
     pub credential_ref: Option<String>,
     /// 本次输入的密码明文。只在 worker 内存中存在，绝不写配置/日志。
@@ -291,12 +294,20 @@ impl ConnectionDraft {
                 ..ConnectionParams::default()
             },
         };
+        if self.family() == Some(DriverFamily::Sqlite) && self.existing_only {
+            params
+                .properties
+                .insert("existing_only".into(), "true".into());
+        }
         if let Some(previous) = self
             .existing_profile
             .as_ref()
             .filter(|saved| saved.driver == self.driver_id)
         {
             for (key, value) in &previous.properties {
+                if key == "file_identity" && previous.file_path != self.file_path {
+                    continue;
+                }
                 params
                     .properties
                     .entry(key.clone())
@@ -306,6 +317,11 @@ impl ConnectionDraft {
             if previous.tls_mode == "unspecified" && self.tls_mode == TlsMode::default() {
                 params.tls_mode = ProtoTlsMode::Unspecified as i32;
             }
+        }
+        if let Some(identity) = &self.file_identity {
+            params
+                .properties
+                .insert("file_identity".into(), identity.property());
         }
         params
     }
@@ -441,6 +457,13 @@ impl ConnectionFailure {
         }
     }
 
+    pub fn sqlite_file_changed() -> Self {
+        Self::Other {
+            code: "sqlite.file_changed".into(),
+            message: crate::l10n::t("dialogs.sqlite_open_changed").to_owned(),
+        }
+    }
+
     /// 按 gRPC 状态分类。
     #[must_use]
     pub fn from_status(status: &Status) -> Self {
@@ -459,6 +482,16 @@ impl ConnectionFailure {
             "capability.unsupported" => Self::CapabilityUnsupported { message },
             "config.invalid" => Self::InvalidInput { message },
             "transport.timeout" | "mariadb.connect_timeout" => Self::Timeout { message },
+            "sqlite.file_changed" => Self::sqlite_file_changed(),
+            "sqlite.invalid_file" => Self::Other {
+                code,
+                message: crate::l10n::t("dialogs.sqlite_open_invalid").to_owned(),
+            },
+            "sqlite.identity_unavailable" => Self::Other {
+                code,
+                message: crate::l10n::t("dialogs.sqlite_open_identity_unavailable").to_owned(),
+            },
+            "sqlite.open_failed" => Self::Other { code, message },
             "profile.revision_conflict" => Self::Other {
                 code,
                 message: crate::l10n::t("dialogs.profile_revision_conflict").to_owned(),
@@ -862,6 +895,8 @@ mod tests {
             tls_mode: TlsMode::Preferred,
             file_path: "/tmp/q2-private-path".to_owned(),
             read_only: false,
+            existing_only: false,
+            file_identity: None,
             credential_ref: Some("q2-private-ref".to_owned()),
             password: "q2-private-password".to_owned(),
         };
@@ -939,6 +974,8 @@ mod tests {
             tls_mode: TlsMode::VerifyFull,
             file_path: String::new(),
             read_only: false,
+            existing_only: false,
+            file_identity: None,
             credential_ref: None,
             password: "hunter2".to_owned(),
         };
@@ -968,6 +1005,8 @@ mod tests {
             tls_mode: TlsMode::Required,
             file_path: "/tmp/demo.db".to_owned(),
             read_only,
+            existing_only: false,
+            file_identity: None,
             credential_ref: Some("sqarvo:conn/unused".to_owned()),
             password: "hunter2".to_owned(),
         }

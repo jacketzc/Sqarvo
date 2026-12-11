@@ -382,6 +382,8 @@ mod tests {
             tls_mode: TlsMode::VerifyFull,
             file_path: String::new(),
             read_only: false,
+            existing_only: false,
+            file_identity: None,
             credential_ref: None,
             password: String::new(),
         };

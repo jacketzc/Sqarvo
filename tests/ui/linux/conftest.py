@@ -46,6 +46,7 @@ def _atspi_usable():
 
 
 def pytest_addoption(parser):
+    parser.addoption("--v06-mariadb-fixture", help="Private two-server V06 MariaDB fixture JSON")
     parser.addoption("--mcp-stop-mariadb-fixture",
                      help="Private MariaDB and delayed MCP shutdown fixture JSON")
     parser.addoption("--s27-mariadb-fixture", default="/tmp/s27-mariadb/fixture.json",

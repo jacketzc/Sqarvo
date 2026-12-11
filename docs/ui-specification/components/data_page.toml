@@ -48,11 +48,17 @@ precondition = "同一工作区重新查询，且无未保存数据编辑"
 result = "保留最后成功结果直到新页成功；匹配回执一次更新数据、分页和有效条件。失败保留已加载数据和有效条件"
 source = "src/data_page.rs::show_browse / show_browse_failure"
 
+[[component.interaction]]
+trigger = "load"
+precondition = "原绑定断开后重新连接同一有效连接档案"
+result = "保留表标签、已加载结果、未提交草稿与浏览条件。活动页立即重读，后台页首次切回时恢复。子会话建立失败后下次激活重试。只有可靠的对象连续身份及原始行基线均确认后才可应用旧草稿。SQLite 和 MariaDB 的现有浏览契约无法证明对象连续性，草稿冻结并显示原因，放弃后可重读。旧事务、过期回执与在途写入不会迁入新会话；即使无草稿，旧事务结果未确认的提示仍随原标签保留。"
+source = "src/tabs/reconnect.rs、src/data_page/reconnect.rs、src/backend/worker.rs"
+
 [component.sync.linux]
 state = "done"
-spec_hash = "e935942bf3d5"
+spec_hash = "67c325d7fcae"
 commit = ""
-evidence = "隔离 test_open_view_data_explains_why_rows_are_read_only 和 GTK workspace_root_starts_with_the_existing_toolbar 核对页首工具栏、只读原因及可浏览内容。 v0.2.5 Linux 客户端；§5.1–§5.10 逐条对照 data_page.rs（begin_open / show_open / 四态）"
+evidence = "隔离 test_open_view_data_explains_why_rows_are_read_only 和 GTK workspace_root_starts_with_the_existing_toolbar 核对页首工具栏、只读原因及可浏览内容。 v0.2.5 Linux 客户端；§5.1–§5.10 逐条对照 data_page.rs（begin_open / show_open / 四态） 隔离 test_49_table_reconnect.py 核对 SQLite 活动页和后台页的 BrowseTable 次数、同名同数据替换后的草稿冻结、子会话失败后再次激活恢复，以及无草稿时保留旧事务的未知结果。隔离 v02_mariadb_reconnect_probe.py 通过真实表锁触发超时，并用独立 MariaDB 连接核对重连和新编辑的显式提交。"
 
 [[component]]
 id = "data_page.toolbar"
@@ -293,7 +299,7 @@ style.tokens = ["warning_color", "accent_bg_color", "error_color"]
 impl_notes = [
   "事务组仅一枚状态圆点，未开启时在 Tx 旁，活动时在 Tx 状态标识前。",
   "事务失败优先警示，其后是本地待提交编辑、活动事务及常态。",
-  "完整可访问名称和提示包含实际事务状态、待提交条数及最近一次操作。",
+  "完整可访问名称和提示包含实际事务状态、待提交条数及最近一次操作。重连后仍提示上一会话未确认的事务结果，新的读取和事务状态变化不清除该提示。",
 ]
 
 [[component.interaction]]
@@ -312,7 +318,7 @@ source = "src/data_page.rs:6883、src/data_page.rs:4694"
 state = "done"
 spec_hash = "0f013c5f4c79"
 commit = ""
-evidence = "tests/ui/linux/test_21_data_page_top_toolbar.py::test_tx_configuration_read_only_and_rollback_default：唯一、只读、待提交与最近动作；隔离 GTK data_page::top_toolbar_tests::native_more_reuses_each_tool_and_its_anchor：未确认回执文案。"
+evidence = "tests/ui/linux/test_21_data_page_top_toolbar.py::test_tx_configuration_read_only_and_rollback_default：唯一、只读、待提交与最近动作；隔离 GTK data_page::top_toolbar_tests::native_more_reuses_each_tool_and_its_anchor：未确认回执文案。V02 隔离 test_49_table_reconnect.py 核对真实 SQLite 提交成功回执被抑制后，重连及手动刷新均保留上一会话事务结果未确认提示。"
 
 [[component]]
 id = "data_page.toolbar.filter"
@@ -606,6 +612,7 @@ impl_notes = [
   "原生单行表头、普通行号首列、虚拟化数据行。横纵分隔线用弱主题 token，网格独立度量。",
   "各表工作区独立持有 None / Cells / Rows、焦点和 Shift 锚点。选中目标绑定当前会话、表、页代次、稳定行列身份；原生 GtkMultiSelection 只呈现整行选择。工厂重绑恢复当前格状态。",
   "成功替换数据页、换表或断连时清除旧目标。列显隐变动使 Cells 失效，仍有效的 Rows 保留。已加载的无主键行与本地新行均有独立的页内身份，写入资格由草稿与原有写入保护决定。",
+  "会话失效时已加载值和草稿仍可查看。新会话重读原页后，只有可靠的对象连续身份和行基线均确认后才可提交。无法证明对象连续性时，保留草稿并禁止提交，即使同名对象的结构和数据完全相同。",
   "精确结构变更使旧列与主键证据失效。干净页重新读取，含未提交草稿的页保留原数据并停止写入。已确认改名迁移原数据标签，已确认删除保留失效标签及其草稿。",
   "首载与双击列边界均按当前完整加载页的表头与单元格呈现文本、内距测量，在 table_grid_column_min 和 table_grid_column_max 内取值。",
   "拖动可以超过自动宽度上限。拖动和双击设置的用户宽度在翻页、排序、筛选、刷新和列显隐时保留。表身份或列定义变化时重建。切档从用户设定的原始档位换算。",
@@ -681,7 +688,7 @@ source = "src/data_page/selection.rs::grid_key"
 state = "done"
 spec_hash = "fa13ce1cc242"
 commit = ""
-evidence = "隔离 test_25_data_page_clipboard.py 验证网格 Ctrl+C/V、Shift+F10、Esc 与整批暂存后原生焦点和单次 Ctrl+Z。test_23_data_page_selection.py 验证选区、拖动、翻页、详情与双标签。 S30 test_45_structure_linkage.py 核对脚本部分执行、脏草稿保护、已确认改名复用标签和删除留存失效标签。"
+evidence = "隔离 test_25_data_page_clipboard.py 验证网格 Ctrl+C/V、Shift+F10、Esc 与整批暂存后原生焦点和单次 Ctrl+Z。test_23_data_page_selection.py 验证选区、拖动、翻页、详情与双标签。 S30 test_45_structure_linkage.py 核对脚本部分执行、脏草稿保护、已确认改名复用标签和删除留存失效标签。 V02 隔离 test_49_table_reconnect.py 与 v02_mariadb_reconnect_probe.py 核对草稿值留在原网格，同名且同数据时仍禁止应用旧草稿，放弃后可刷新并编辑新读回的行。"
 
 [[component]]
 id = "data_page.grid.header"
@@ -861,8 +868,8 @@ source = "src/data_page/selection.rs::grid_key / advance_edit"
 
 [[component.interaction]]
 trigger = "click"
-precondition = "正在格内编辑且单击其他格"
-result = "合法才暂存和改变选择；非法保持编辑目标和输入。所有暂存均为本地操作。"
+precondition = "正在格内编辑，单击其他格、网格空白或将焦点移到其他控件"
+result = "合法输入先校验再暂存。非法输入保留在当前格并标记错误。网格虚拟化回收或工作区切换时继续保留活动输入。暂存是本地操作。"
 source = "src/data_page/editing.rs::finish_inline"
 
 [[component.interaction]]
@@ -882,9 +889,9 @@ platform_notes.macos = "§7.1 未记录。"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "33eaf5eae861"
+spec_hash = "9e7800961079"
 commit = ""
-evidence = "隔离 test_24_data_page_editing.py 验证 Native Entry、Boolean、长文本、日期秒与手输精度、输入保护及 SQLite 实写。test_10_data_page_insert_editor.py 验证 Value/NULL/Default 与真实 SQLite 三态写入。test_13_data_page_datetime_picker.py 验证原值警告。隔离 GTK 验证强类型 JSON 多行与切出回挂。 格内文本改用原生 GtkText 后，run.IRdD6MQa 复验可访问文本框、鼠标与键盘、非法输入保留、滚动重绑、密度切换及关闭守卫。"
+evidence = "隔离 test_24_data_page_editing.py 验证 Native Entry、Boolean、长文本、日期秒与手输精度、输入保护及 SQLite 实写。test_10_data_page_insert_editor.py 验证 Value/NULL/Default 与真实 SQLite 三态写入。test_13_data_page_datetime_picker.py 验证原值警告。隔离 GTK 验证强类型 JSON 多行与切出回挂。 格内文本改用原生 GtkText 后，run.IRdD6MQa 复验可访问文本框、鼠标与键盘、非法输入保留、滚动重绑、密度切换及关闭守卫。 V08 隔离 test_v08_inline_focus.py 核对 Enter、Esc、Tab、网格空白、非法输入保留和本地撤销。隔离回归核对滚动回挂、两表页隔离和完整编辑器取消。见 tests/ui/linux/results/run.tLFI2pkf/report.json。 最终导航复验见 tests/ui/linux/results/run.C72y90eY/report.json。"
 
 [[component]]
 id = "data_page.cell_menu"
@@ -1460,7 +1467,7 @@ a11y.name = "查询结果编辑态"
 impl_notes = [
   "服务端验证实际 SQL 的单表直接列投影、限定对象、完整原始主键、会话与事务。首批、续拉期间及达到读取上限后均按已加载行的真实资格暂存。",
   "已加载完整行使用共享行库。编辑仅写稀疏草稿与公共 Undo 记录。续批保留草稿、编辑目标与选择。",
-  "格内编辑失焦或切到消息、摘要页时校验输入。有效改动立即暂存并更新结果工具栏状态圆点，校验失败保留输入并显示原因。",
+  "格内编辑沿用 data_page.editor 的确认、取消和焦点规则。Tab 按当前可见列顺序跳过不可编辑的格。改动暂存后更新结果工具栏状态圆点。",
   "同一时间保留一笔新行。新行使用已有 Value、NULL、Default 三态。删除要求完整基表投影；只通过显式的整行选择标删。",
   "明确只读禁止本地编辑。未观察到的外部撤权由实际写入判定，失败保留草稿。",
   "已确认写入更新相应记录和删除状态。只读或在途保护使用既有工具栏、状态栏与结果详情。尝试编辑、粘贴或应用时显示当前具体原因。"
@@ -1474,8 +1481,8 @@ source = "src/results/grid.rs"
 
 [[component.interaction]]
 trigger = "click"
-precondition = "存在可应用的草稿，入口为应用更改或网格焦点下 Ctrl+S"
-result = "冻结草稿。需停止读取时确认影响整轮剩余结果，等在途批次和游标结算后才写入。关闭未确认则保留草稿，写入失败或结算未知不自动重试。"
+precondition = "存在可应用的草稿或活动格内输入，入口为应用更改或网格焦点下 Ctrl+S"
+result = "先确认活动格内输入，校验失败则保留输入并提示，当前草稿不会写入。校验成功后冻结实际草稿。需停止读取时确认影响整轮剩余结果，等在途批次和游标结算后才写入。关闭未确认则保留草稿，写入失败或结算未知不自动重试。"
 source = "src/sql_page.rs::request_apply"
 
 [[component.interaction]]
@@ -1486,9 +1493,9 @@ source = "src/sql_page.rs::refresh_snapshot"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "26cb90309546"
+spec_hash = "c8f3a82c8a58"
 commit = ""
-evidence = "隔离 test_unverified_result_edit_reports_reason_in_existing_result_status 核对真实结果的编辑拒绝、显示原因与零写入。test_loaded_draft_survives_another_batch、test_structure_change_retires_query_result_write_evidence 核对仍可暂存合格行和失效保护。 S23 最终 release 隔离功能用例 tests/ui/linux/results/run.nnIvHhIv/report.json，11 项通过。真实键鼠、草稿、续拉、确认、零写入及独立 SQLite 回读。 真实 MariaDB 结果见 tests/ui/linux/results/run.MyHg29Mg/report.json。 第 4 行真实鼠标取消及 Escape 后重新双击，零草稿、零写入，见 tests/ui/linux/results/run.OeR0D7fz/report.json。 test_inline_edit_stages_on_blur 隔离用例 3 项通过（run.kRhiZMON），核对真实鼠标点击 SQL 编辑区、消息及摘要后圆点读出待提交数量、草稿保留与 SQLite 原值。"
+evidence = "隔离 test_unverified_result_edit_reports_reason_in_existing_result_status 核对真实结果的编辑拒绝、显示原因与零写入。test_loaded_draft_survives_another_batch、test_structure_change_retires_query_result_write_evidence 核对仍可暂存合格行和失效保护。 S23 最终 release 隔离功能用例 tests/ui/linux/results/run.nnIvHhIv/report.json，11 项通过。真实键鼠、草稿、续拉、确认、零写入及独立 SQLite 回读。 真实 MariaDB 结果见 tests/ui/linux/results/run.MyHg29Mg/report.json。 第 4 行真实鼠标取消及 Escape 后重新双击，零草稿、零写入，见 tests/ui/linux/results/run.OeR0D7fz/report.json。 test_inline_edit_stages_on_blur 隔离用例 3 项通过（run.kRhiZMON），核对真实鼠标点击 SQL 编辑区、消息及摘要后圆点读出待提交数量、草稿保留与 SQLite 原值。 V08 隔离 test_v08_inline_focus.py 核对查询结果暂存零写入、非法输入阻止应用、修正后单次写入和独立 SQLite 回读。见 tests/ui/linux/results/run.tLFI2pkf/report.json。 最终导航复验见 tests/ui/linux/results/run.C72y90eY/report.json。"
 
 [[component]]
 id = "data_page.cell_menu.copy"

@@ -638,6 +638,7 @@ fn apply_request(session_id: &str, value: &str) -> ApplyRowChangesRequest {
         deletes: Vec::new(),
         acknowledge_risk: false,
         source_query_id: String::new(),
+        browse_edit_proof: String::new(),
     }
 }
 

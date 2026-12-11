@@ -9,8 +9,25 @@ use sqarvo_sql_analysis::{Profile, byte_at, character_at, current_statement, try
 use super::query::SessionDatabaseContext;
 
 pub(crate) enum RunInput {
-    Exact { sql: String, range: Range<usize> },
-    Current { source: String, caret: usize },
+    Exact {
+        sql: String,
+        range: Range<usize>,
+    },
+    File {
+        sql: String,
+        range: Range<usize>,
+        target: ScriptTarget,
+    },
+    Current {
+        source: String,
+        caret: usize,
+    },
+}
+
+pub(crate) struct ScriptTarget {
+    pub profile_id: String,
+    pub revision: u64,
+    pub catalog: String,
 }
 
 #[derive(Debug)]
@@ -39,6 +56,7 @@ pub struct ExecutionSnapshot {
     pub(crate) ordinal: u64,
     pub(crate) actual_catalog: Option<String>,
     pub(crate) requested_catalog: Option<String>,
+    pub(crate) script: Option<ScriptTarget>,
     pub(crate) sql: String,
     pub(crate) range: Range<usize>,
     pub(crate) profile: Profile,
@@ -71,10 +89,19 @@ impl RunRequest {
         context: Option<&SessionDatabaseContext>,
         cancelled: &AtomicBool,
     ) -> Option<ExecutionSnapshot> {
-        let (sql, range, profile) = match self.input {
-            RunInput::Exact { sql, range } => {
-                (sql, range, Profile::from_driver(Some(&self.driver_id)))
-            }
+        let (sql, range, profile, script) = match self.input {
+            RunInput::Exact { sql, range } => (
+                sql,
+                range,
+                Profile::from_driver(Some(&self.driver_id)),
+                None,
+            ),
+            RunInput::File { sql, range, target } => (
+                sql,
+                range,
+                Profile::from_driver(Some(&self.driver_id)),
+                Some(target),
+            ),
             RunInput::Current { source, caret } => {
                 let context = context?;
                 if context.session_id != self.session_id {
@@ -90,7 +117,7 @@ impl RunRequest {
                 })??;
                 let start = character_at(&source, range.start)?;
                 let end = character_at(&source, range.end)?;
-                (source[range].to_owned(), start..end, profile)
+                (source[range].to_owned(), start..end, profile, None)
             }
         };
         let actual_catalog = context.map_or(self.actual_catalog, |ctx| ctx.default_catalog.clone());
@@ -113,6 +140,7 @@ impl RunRequest {
             ordinal: self.ordinal,
             actual_catalog,
             requested_catalog: self.requested_catalog,
+            script,
             sql,
             range,
             profile,

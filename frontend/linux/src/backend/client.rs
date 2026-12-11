@@ -432,15 +432,47 @@ impl BackendClient {
         sql: &str,
         max_rows_per_batch: u32,
         catalog: Option<&str>,
+        script_target: Option<&super::execution::ScriptTarget>,
     ) -> Result<ExecuteOutcome, QueryFailure> {
         let mut client = self.query_service().map_err(local_failure)?;
-        let request = query::execute_request(session_id, sql, max_rows_per_batch, catalog);
-        let response = client
-            .execute(request)
-            .await
-            .map_err(|status| query::failure_from_execute_status(&status))?
-            .into_inner();
+        let script = script_target.is_some();
+        let response = if let Some(target) = script_target {
+            client
+                .execute_script(crate::proto::services::v1::ExecuteScriptRequest {
+                    session_id: session_id.to_owned(),
+                    sql: sql.to_owned(),
+                    catalog: target.catalog.clone(),
+                    profile_id: target.profile_id.clone(),
+                    profile_revision: target.revision,
+                })
+                .await
+        } else {
+            client
+                .execute(query::execute_request(
+                    session_id,
+                    sql,
+                    max_rows_per_batch,
+                    catalog,
+                ))
+                .await
+        }
+        .map_err(|status| query::failure_from_execute_status(&status))?
+        .into_inner();
+        if script
+            && (response.query_id.is_empty()
+                || !response.statements.is_empty()
+                || !response.rows.is_empty()
+                || !response.page_token.is_empty()
+                || response.has_more
+                || response.edit_target.is_some())
+        {
+            return Err(QueryFailure::ExecuteUnconfirmed {
+                code: "query.script_receipt_unconfirmed".to_owned(),
+                message: crate::l10n::t("tabs.sql_file_extent_unknown").to_owned(),
+            });
+        }
         Ok(ExecuteOutcome {
+            script,
             edit_target: response.edit_target,
             query_id: response.query_id,
             statements: statements_from_proto(&response.statements),
@@ -766,6 +798,7 @@ impl BackendClient {
             .map(TableColumn::from_meta)
             .collect();
         Ok(BrowsePage {
+            browse_edit_proof: response.browse_edit_proof,
             rows: table_rows_from_proto(&response.rows, &columns, first_number),
             columns,
             next_page_token: response.next_page_token,
@@ -804,6 +837,7 @@ impl BackendClient {
         acknowledge_risk: bool,
         query_id: &str,
         source_query_id: &str,
+        browse_edit_proof: &str,
     ) -> Result<ApplyReport, TableFailure> {
         let mut client = self.table_data_service().map_err(table_local_failure)?;
         let request = ApplyRowChangesRequest {
@@ -817,6 +851,7 @@ impl BackendClient {
             // ID 定位（响应里的 `query_id` 必须原样回显）。
             query_id: query_id.to_owned(),
             source_query_id: source_query_id.to_owned(),
+            browse_edit_proof: browse_edit_proof.to_owned(),
         };
         let response = tokio::time::timeout(QUERY_RPC_TIMEOUT, client.apply_row_changes(request))
             .await

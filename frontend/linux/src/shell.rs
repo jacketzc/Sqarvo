@@ -482,7 +482,7 @@ impl ToolbarTarget {
 }
 
 type BrowseKind = Rc<dyn Fn(KindShortcut, ToolbarTarget)>;
-const CATEGORY_COUNT: usize = 5;
+const CATEGORY_COUNT: usize = 6;
 
 pub struct Toolbar {
     layout_shell: Rc<RefCell<Weak<Shell>>>,
@@ -520,6 +520,7 @@ impl Toolbar {
         KindShortcut::Functions,
         KindShortcut::Procedures,
         KindShortcut::Triggers,
+        KindShortcut::Queries,
     ];
 
     pub fn new(on_connect: Rc<dyn Fn()>, on_kind: BrowseKind) -> Rc<Self> {
@@ -598,7 +599,15 @@ impl Toolbar {
         more.set_popover(Some(&more_menu));
         kinds.append(&more);
         let menu_actions = gio::SimpleActionGroup::new();
-        let more_actions = ["tables", "views", "functions", "procedures", "triggers"].map(|name| {
+        let more_actions = [
+            "tables",
+            "views",
+            "functions",
+            "procedures",
+            "triggers",
+            "queries",
+        ]
+        .map(|name| {
             let action = gio::SimpleAction::new_stateful(name, None, &false.to_variant());
             menu_actions.add_action(&action);
             action
@@ -667,7 +676,7 @@ impl Toolbar {
             target_label,
             target: RefCell::default(),
             menu_target: RefCell::default(),
-            supported: Cell::new([true, true, false, false, false]),
+            supported: Cell::new([true, true, false, false, false, false]),
             overflow: Cell::new([false; CATEGORY_COUNT]),
             active: Cell::new(None),
             backend_ready: Cell::new(false),
@@ -838,6 +847,7 @@ impl Toolbar {
             "shell.tooltip_kind_functions",
             "shell.tooltip_kind_procedures",
             "shell.tooltip_kind_triggers",
+            "shell.tooltip_kind_queries",
         ]
         .into_iter()
         .enumerate()
@@ -1087,7 +1097,7 @@ mod tests {
             let long_target = "long connection name ".repeat(50);
             toolbar.update_target(
                 ToolbarTarget::default(),
-                [true, true, false, false, false],
+                [true, true, false, false, false, false],
                 Some(&long_target),
                 None,
             );
@@ -1103,7 +1113,7 @@ mod tests {
 
             toolbar.update_target(
                 ToolbarTarget::default(),
-                [true, false, false, false, false],
+                [true, false, false, false, false, false],
                 Some(&long_target),
                 None,
             );

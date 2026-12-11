@@ -720,6 +720,50 @@ def test_multi_statement_does_not_widen_window(app_connected):
 # ---- #231 定稿版式：消息页逐语句形态 / 摘要两列 / 全写无「结果」/ 结果集下拉 ----
 
 
+def test_messages_scroll_to_latest(app_connected):
+    """注册表组件: tabs.query.results.message。"""
+    frame, page = _run_query(app_connected, MULTI_INSERT)
+    try:
+        ops.messages_log_text(page)
+        log, = [node for node in A.query(page, role_in=("text",))
+                if {"read-only", "multi-line"}.issubset(A.states(node))]
+        scroll_pane = log.get_parent()
+        while scroll_pane is not None and A.role(scroll_pane) != "scroll pane":
+            scroll_pane = scroll_pane.get_parent()
+        expect(scroll_pane is not None, "只读消息可滚动")
+        bar = A.find_one(scroll_pane, role_in=("scroll bar",), timeout=10)
+        value = A.Atspi.Value
+        with step("latest_messages"):
+            initial = value.get_current_value(bar)
+            expect(value.set_current_value(bar, value.get_maximum_value(bar)),
+                   "原生滚动条允许进入日志末尾")
+            end = value.get_current_value(bar)
+            expect(end > 0 and abs(initial - end) <= 1, "日志默认滚动到底部",
+                   f"initial={initial}, end={end}")
+        with step("manual_history_and_follow"):
+            A.mouse_scroll(scroll_pane, -3)
+            A.wait_until(lambda: value.get_current_value(bar) < end - 1,
+                         5, "允许向上翻阅日志")
+            A.mouse_scroll(scroll_pane, 100)
+            A.wait_until(lambda: abs(value.get_current_value(bar) - end) <= 1,
+                         5, "用户可返回最新消息")
+        with step("rerun_follows_by_default"):
+            A.mouse_scroll(scroll_pane, -3)
+            A.wait_until(lambda: value.get_current_value(bar) < end - 1,
+                         5, "重新执行前停在历史位置")
+            ops.write_sql(page, MULTI_INSERT.replace("VALUES ('m", "VALUES ('r"))
+            ops.execute_sql(page)
+            A.wait_until(lambda: "VALUES ('r19'" in ops.messages_log_text(page), 10,
+                         "重新执行后收到本轮最后一条消息")
+            initial = value.get_current_value(bar)
+            expect(value.set_current_value(bar, value.get_maximum_value(bar)), "定位本轮日志末尾")
+            end = value.get_current_value(bar)
+            expect(end > 0 and abs(initial - end) <= 1, "新执行恢复默认跟随",
+                   f"initial={initial}, end={end}")
+    finally:
+        _close(frame)
+
+
 def test_message_page_format(app_connected):
     """4 语句脚本：消息页逐条语句「完整 SQL + 结论行 + 耗时行」，语句间空一行。
 

@@ -43,6 +43,39 @@ impl InlineInput {
         }
     }
 
+    pub(crate) fn connect_blur(&self, finish: impl Fn() + 'static) {
+        let focus = gtk::EventControllerFocus::new();
+        let finish = Rc::new(finish);
+        focus.connect_leave(move |focus| {
+            let Some(host) = focus.widget().and_then(|widget| widget.parent()) else {
+                return;
+            };
+            let finish = Rc::clone(&finish);
+            let focus = focus.downgrade();
+            let host = host.downgrade();
+            // Recycling and page switches can unmount the input as focus leaves.
+            glib::idle_add_local_once(move || {
+                if let (Some(focus), Some(host)) = (focus.upgrade(), host.upgrade())
+                    && !focus.contains_focus()
+                    && host.is_mapped()
+                    && focus.widget().and_then(|widget| widget.parent()) == Some(host)
+                {
+                    finish();
+                }
+            });
+        });
+        self.widget().add_controller(focus);
+    }
+
+    pub(crate) fn show_error(&self, message: &str) {
+        self.widget()
+            .update_state(&[gtk::accessible::State::Invalid(
+                gtk::AccessibleInvalidState::True,
+            )]);
+        self.widget().set_tooltip_text(Some(message));
+        self.widget().add_css_class("error");
+    }
+
     pub(crate) fn build(
         value: &ColumnValue,
         column: &TableColumn,
@@ -236,6 +269,15 @@ impl DataPage {
                 page.note_input_change();
             }
         });
+        let weak = Rc::downgrade(self);
+        input.connect_blur(move || {
+            if let Some(page) = weak.upgrade()
+                && !page.edit_parked_focus.get()
+                && !page.inline_preediting()
+            {
+                let _ = page.stage_inline(false);
+            }
+        });
         self.active_edit
             .replace(Some(ActiveEdit::Inline { target, input }));
         self.mount_inline(label, target, true);
@@ -327,8 +369,14 @@ impl DataPage {
     }
 
     pub(super) fn finish_inline(self: &Rc<Self>) -> Result<(usize, usize), String> {
+        self.stage_inline(true)
+    }
+
+    fn stage_inline(self: &Rc<Self>, restore_focus: bool) -> Result<(usize, usize), String> {
         if self.inline_preediting() {
-            return Err(l10n::t("data_page.edit_pending").to_owned());
+            let message = l10n::t("data_page.inline_finish_composition");
+            self.set_status(message, "warning");
+            return Err(message.to_owned());
         }
         let (target, text) = match self.active_edit.borrow().as_ref() {
             Some(ActiveEdit::Inline { target, input }) => (*target, input.text()),
@@ -349,14 +397,10 @@ impl DataPage {
             }
             Err(message) => {
                 if let Some(ActiveEdit::Inline { input, .. }) = self.active_edit.borrow().as_ref() {
-                    input
-                        .widget()
-                        .update_state(&[gtk::accessible::State::Invalid(
-                            gtk::AccessibleInvalidState::True,
-                        )]);
-                    input.widget().set_tooltip_text(Some(&message));
-                    input.widget().add_css_class("error");
-                    input.focus();
+                    input.show_error(&message);
+                    if restore_focus {
+                        input.focus();
+                    }
                 }
                 self.set_status(&message, "error");
                 Err(message)

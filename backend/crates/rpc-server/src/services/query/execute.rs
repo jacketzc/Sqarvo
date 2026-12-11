@@ -5,11 +5,12 @@ use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::time::Duration;
 
-use futures_util::FutureExt;
+use futures_util::{FutureExt, future::Either};
 use sqarvo_common::{Error, ErrorCategory, ErrorCode, QueryId};
 use sqarvo_connection::{RowChangeBatches, SessionHandle, SessionManager, manager::QueryExecution};
 use sqarvo_driver_api::driver::QueryCancellation;
 use sqarvo_driver_api::{ExecuteRequest, ExecutionStart};
+use sqarvo_local_store::ProfileStore;
 use sqarvo_query_engine::QueryRegistry;
 use tokio::sync::oneshot;
 use tokio::time::{Instant, timeout};
@@ -29,6 +30,49 @@ pub(super) struct ExecuteOwner {
     registration: Registration,
     request: ExecuteRequest,
     stopping: CancellationToken,
+    script: Option<ScriptAdmission>,
+}
+
+pub(super) struct ScriptAdmission {
+    pub profiles: ProfileStore,
+    pub profile_id: uuid::Uuid,
+    pub revision: u64,
+    pub catalog: String,
+}
+
+impl ScriptAdmission {
+    async fn lock(
+        self,
+        lease: &QueryExecution<'_>,
+        handle: &SessionHandle,
+    ) -> Result<impl Send + use<>, Status> {
+        if lease.script_catalog().await.map_err(to_status)?.as_deref()
+            != Some(self.catalog.as_str())
+        {
+            return Err(to_status(script_target_changed()));
+        }
+        let handle = handle.clone();
+        tokio::task::spawn_blocking(move || {
+            let (snapshot, guard) = self.profiles.locked_snapshot().map_err(to_status)?;
+            if !snapshot.profiles.iter().any(|profile| {
+                profile.profile_id == self.profile_id
+                    && profile.revision == self.revision
+                    && handle.matches_connection_target(&profile.params)
+            }) {
+                return Err(to_status(script_target_changed()));
+            }
+            Ok(guard)
+        })
+        .await
+        .map_err(|_| Status::internal("Could not verify the SQL file target"))?
+    }
+}
+
+fn script_target_changed() -> Error {
+    Error::failed_precondition(
+        ErrorCode::PROFILE_REVISION_CONFLICT,
+        "The confirmed SQL file connection or database changed before dispatch",
+    )
 }
 
 struct Registration {
@@ -58,6 +102,7 @@ impl ExecuteOwner {
         batches: Arc<RowChangeBatches>,
         request: ExecuteRequest,
         stopping: CancellationToken,
+        script: Option<ScriptAdmission>,
     ) -> Self {
         Self {
             registration: Registration {
@@ -69,6 +114,7 @@ impl ExecuteOwner {
             batches,
             request,
             stopping,
+            script,
         }
     }
 
@@ -142,7 +188,7 @@ impl ExecuteOwner {
             &mut lease,
             &handle,
             self.request,
-            catalog.as_deref(),
+            (catalog.as_deref(), self.script.take()),
             &self.stopping,
             send,
         ))
@@ -195,14 +241,35 @@ async fn run_query(
     lease: &mut QueryExecution<'_>,
     handle: &SessionHandle,
     request: ExecuteRequest,
-    catalog: Option<&str>,
+    (catalog, script): (Option<&str>, Option<ScriptAdmission>),
     stopping: &CancellationToken,
     mut send: oneshot::Sender<Prepared>,
 ) -> Result<(), Status> {
     let id = request.query_id;
     let cancel = QueryCancellation::new(id);
     let (result, stop) = {
-        let work = lease.execute(request, catalog, cancel.clone());
+        let work = if let Some(script) = script {
+            let _profile_guard = tokio::select! {
+                biased;
+                status = wait_for_stop(handle, stopping, &mut send) => return Err(status),
+                result = script.lock(lease, handle) => result?,
+            };
+            if handle.is_disconnecting() {
+                return Err(disconnected());
+            }
+            if stopping.is_cancelled() || send.is_closed() {
+                return Err(cancelled());
+            }
+            // Enqueue is synchronous. It orders dispatch against profile writes,
+            // then the guard drops before polling the receipt or settling cancellation.
+            Either::Left(
+                lease
+                    .dispatch_script(request, cancel.clone())
+                    .map_err(to_status)?,
+            )
+        } else {
+            Either::Right(lease.execute(request, catalog, cancel.clone()))
+        };
         tokio::pin!(work);
         tokio::select! {
             biased;

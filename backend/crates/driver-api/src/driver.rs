@@ -419,6 +419,16 @@ pub struct ExecutionStart {
 }
 
 impl ExecutionStart {
+    /// Acknowledges a completed SQL file whose result rows were discarded.
+    #[must_use]
+    pub fn script_complete() -> Self {
+        Self {
+            statements: Vec::new(),
+            first_batch: None,
+            edit_target: None,
+        }
+    }
+
     /// 构造单语句结果。
     #[must_use]
     pub fn single(statement: StatementSummary, first_batch: Option<ResultBatch>) -> Self {
@@ -582,6 +592,24 @@ pub trait DriverSession: Send + Sync {
     /// 会话 ID。
     fn session_id(&self) -> SessionId;
 
+    /// Native database identity for whole-table write exclusion. The identity
+    /// is internal and must match between connections to the same native store.
+    fn table_action_domain(&self) -> Option<String> {
+        None
+    }
+
+    /// Resolve the actual domain of a table operation. Drivers with native
+    /// aliases must resolve them on the same physical session as the operation.
+    async fn table_target_domain(&self, _object: &crate::ObjectRef) -> Result<Option<String>> {
+        Ok(self.table_action_domain())
+    }
+
+    /// Compact driver-private identity from a proven editable query result.
+    /// It supports table-action isolation comparisons after session release.
+    fn table_action_query_identity(&self, _target: &crate::QueryEditTarget) -> Option<u64> {
+        None
+    }
+
     /// 执行 SQL 并返回语句摘要与首批结果。
     async fn execute(&self, request: ExecuteRequest) -> Result<ExecutionStart>;
 
@@ -603,6 +631,20 @@ pub trait DriverSession: Send + Sync {
             ));
         }
         self.execute(request).await
+    }
+
+    /// Enqueue a SQL file without waiting for the native worker. A successful
+    /// return transfers ownership to the worker. Await the receipt separately
+    /// to settle the script using native session semantics, without retaining rows.
+    fn dispatch_script(
+        &self,
+        _request: ExecuteRequest,
+        _cancel: QueryCancellation,
+    ) -> Result<CommandReply<ExecutionStart>> {
+        Err(Error::unsupported(
+            ErrorCode::CAPABILITY_UNSUPPORTED,
+            "This driver does not support SQL file execution",
+        ))
     }
 
     /// Execute the server-generated plan statement using the driver's plan safeguards.

@@ -183,6 +183,7 @@ struct CatalogSearch {
 
 /// 树面板的回调。
 pub struct TreeCallbacks {
+    pub run_sql_file: Rc<dyn Fn(ObjectRef)>,
     /// 打开对象（表 / 视图 → 数据页）。右键「打开」与双击行走同一条。
     pub open: Rc<dyn Fn(NodeView)>,
     /// 选中变化（信息面板按它换内容，#119）。占位行与分组行不通知（传 `None`）。
@@ -573,6 +574,7 @@ enum MenuItem {
     RefreshGroup,
     /// 重读该库 / schema 已展开的分组与子对象层。
     RefreshCatalog,
+    RunSqlFile,
     /// 转储表：建表语句 + 全部数据的 INSERT（只有表节点有）。
     DumpTable,
 }
@@ -587,6 +589,7 @@ impl MenuItem {
             Self::DeleteSaved => "delete-connection",
             Self::RefreshGroup => "refresh-group",
             Self::RefreshCatalog => "refresh-catalog",
+            Self::RunSqlFile => "run-sql-file",
             Self::DumpTable => "dump-table",
         }
     }
@@ -601,6 +604,7 @@ impl MenuItem {
             Self::DeleteSaved => l10n::t("object_tree.ctx_menu_delete_saved"),
             Self::RefreshGroup => l10n::t("object_tree.ctx_menu_refresh_group"),
             Self::RefreshCatalog => l10n::t("object_tree.ctx_menu_refresh_catalog"),
+            Self::RunSqlFile => l10n::t("shell.menu.run_sql_file"),
             Self::DumpTable => l10n::t("object_tree.ctx_menu_dump_table"),
         }
     }
@@ -4064,7 +4068,9 @@ impl TreePanel {
             }
             Row::Group(_) => vec![MenuItem::RefreshGroup],
             Row::Object(node) => match node.kind {
-                ObjectKind::Catalog | ObjectKind::Schema => vec![MenuItem::RefreshCatalog],
+                ObjectKind::Catalog | ObjectKind::Schema => {
+                    vec![MenuItem::RefreshCatalog, MenuItem::RunSqlFile]
+                }
                 ObjectKind::Table => vec![MenuItem::DumpTable],
                 _ => Vec::new(),
             },
@@ -4123,6 +4129,11 @@ impl TreePanel {
                 let panel = Rc::clone(self);
                 let node = node.clone();
                 Rc::new(move || panel.reload_container(&node))
+            }
+            (MenuItem::RunSqlFile, Row::Object(node)) => {
+                let run = Rc::clone(&self.callbacks.run_sql_file);
+                let reference = node.reference.clone();
+                Rc::new(move || run(reference.clone()))
             }
             (MenuItem::DumpTable, Row::Object(node)) => {
                 // 驱动 ID 从连接注册表按会话查（决定 SQL 的引号风格），
@@ -5714,6 +5725,7 @@ mod tests {
 
     fn test_panel() -> Rc<TreePanel> {
         TreePanel::new(TreeCallbacks {
+            run_sql_file: Rc::new(|_| {}),
             navigation_changed: Rc::new(|| {}),
             open: Rc::new(|_| {}),
             select: Rc::new(|_| {}),
@@ -6373,7 +6385,11 @@ mod tests {
         // 库 / schema：刷新库；表 / 视图仍是「打开」（语义不变）。
         for kind in [ObjectKind::Catalog, ObjectKind::Schema] {
             let node = view("db1", kind, "db1", "");
-            assert_eq!(labels(&Row::Object(node)), ["刷新库"], "{kind:?}");
+            assert_eq!(
+                labels(&Row::Object(node)),
+                ["刷新库", "运行 SQL 文件…"],
+                "{kind:?}"
+            );
         }
         // 表：打开 + 转储表（v0.2.5）；视图没有「转储」（往视图 INSERT 不可重放）。
         let table = view("orders", ObjectKind::Table, "db1", "");

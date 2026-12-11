@@ -1055,6 +1055,42 @@ impl InsertReport {
 /// 不支持表数据浏览的驱动让 [`crate::DriverSession::table_data`] 返回 `None`。
 #[async_trait]
 pub trait TableDataProvider: Send + Sync {
+    /// Execute a supported whole-table mutation in native auto-commit mode.
+    async fn execute_table_action(
+        &self,
+        _object: ObjectRef,
+        _action: crate::table_action::TableAction,
+    ) -> Result<()> {
+        Err(Error::unsupported(
+            ErrorCode::CAPABILITY_UNSUPPORTED,
+            "The driver does not support this table action",
+        ))
+    }
+
+    /// Preview whether an action can avoid writes to a protected editor in its domain.
+    async fn table_action_is_independent(
+        &self,
+        _object: ObjectRef,
+        _action: crate::table_action::TableAction,
+        _editor: crate::table_action::ProtectedEditor,
+    ) -> Result<bool> {
+        Ok(false)
+    }
+
+    /// Recheck independence under the same native lock as the mutation.
+    async fn execute_guarded_table_action(
+        &self,
+        object: ObjectRef,
+        action: crate::table_action::TableAction,
+        editors: Vec<crate::table_action::ProtectedEditor>,
+    ) -> Result<()> {
+        if editors.is_empty() {
+            self.execute_table_action(object, action).await
+        } else {
+            Err(crate::table_action::impact_changed())
+        }
+    }
+
     /// 是否支持行编辑。
     ///
     /// 默认为 `false`：驱动必须先通过驱动侧测试证明参数化 DML 与冲突检测正确，

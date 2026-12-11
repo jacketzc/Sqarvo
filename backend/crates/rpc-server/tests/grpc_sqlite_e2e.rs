@@ -22,8 +22,10 @@ use sqarvo_rpc_server::auth::TOKEN_METADATA_KEY;
 use sqarvo_rpc_server::proto::common::v1::{Empty, column_value};
 use sqarvo_rpc_server::proto::services::v1::{
     CancelQueryRequest, CatalogKind, CloseQueryRequest, ConnectRequest, ConnectionParams,
-    DisconnectRequest, ExecuteQueryRequest, ExecuteQueryResponse, FetchBatchRequest,
-    FetchBatchResponse, GetSessionContextRequest, SetSessionContextRequest,
+    ConnectionProfile, DisconnectRequest, ExecuteQueryRequest, ExecuteQueryResponse,
+    ExecuteScriptRequest, FetchBatchRequest, FetchBatchResponse, GetSessionContextRequest,
+    SaveProfileRequest, SetSessionContextRequest,
+    connection_profile_service_client::ConnectionProfileServiceClient,
     connection_service_client::ConnectionServiceClient, query_service_client::QueryServiceClient,
     system_service_client::SystemServiceClient,
 };
@@ -69,6 +71,13 @@ impl E2eServer {
             Arc::clone(&queries),
             Arc::clone(&credentials),
         );
+
+        let paths = sqarvo_local_store::AppPaths::from_roots(
+            dir.path().join("config"),
+            dir.path().join("data"),
+            dir.path().join("run"),
+        );
+        let services = services.with_profile_store(sqarvo_local_store::ProfileStore::new(&paths));
 
         let listener = LocalListener::bind_unix(&socket).expect("绑定 UDS");
         let (shutdown, receiver) = oneshot::channel();
@@ -1334,5 +1343,347 @@ async fn statement_elapsed_millis_is_measured_per_statement() {
     );
     assert_eq!(server.sessions.active_count().await, 0);
     assert_eq!(server.queries.active(), 0, "查询登记未清空");
+    server.stop().await;
+}
+
+async fn save_script_profile(server: &E2eServer) -> ConnectionProfile {
+    let channel = server.channel().await;
+    let mut profiles =
+        ConnectionProfileServiceClient::with_interceptor(channel, auth(server.token.clone()));
+    stage(
+        "SaveProfile",
+        profiles
+            .save_profile(SaveProfileRequest {
+                profile: Some(ConnectionProfile {
+                    name: "script fixture".into(),
+                    params: Some(server.params()),
+                    ..ConnectionProfile::default()
+                }),
+                ..SaveProfileRequest::default()
+            })
+            .await,
+    )
+}
+
+#[tokio::test]
+async fn queued_script_cannot_dispatch_after_profile_revision_changes() {
+    let server = E2eServer::start();
+    let profile = save_script_profile(&server).await;
+    let channel = server.channel().await;
+    let mut profiles = ConnectionProfileServiceClient::with_interceptor(
+        channel.clone(),
+        auth(server.token.clone()),
+    );
+    let mut connections =
+        ConnectionServiceClient::with_interceptor(channel.clone(), auth(server.token.clone()));
+    let mut queries = QueryServiceClient::with_interceptor(channel, auth(server.token.clone()));
+    let connected = stage(
+        "Connect old target",
+        connections
+            .connect(ConnectRequest {
+                params: profile.params.clone(),
+                ..ConnectRequest::default()
+            })
+            .await,
+    );
+    let handle = server
+        .sessions
+        .acquire(&connected.session_id.parse().unwrap())
+        .await
+        .unwrap();
+    let lease = handle.lock_query().await.unwrap();
+    let mut script_client = queries.clone();
+    let session_id = connected.session_id.clone();
+    let profile_id = profile.profile_id.clone();
+    let revision = profile.revision;
+    let script = tokio::spawn(async move {
+        script_client
+            .execute_script(ExecuteScriptRequest {
+                session_id,
+                sql: "CREATE TABLE must_not_exist(id INTEGER);".into(),
+                catalog: "main".into(),
+                profile_id,
+                profile_revision: revision,
+            })
+            .await
+    });
+    tokio::time::timeout(CANCEL_DEADLINE, async {
+        while server.queries.active() != 1 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("script registered and waiting for the real session lease");
+
+    let mut revised = profile;
+    revised.params.as_mut().unwrap().host = server
+        .database
+        .with_file_name("replacement.db")
+        .display()
+        .to_string();
+    revised
+        .file_path
+        .clone_from(&revised.params.as_ref().unwrap().host);
+    let saved = stage(
+        "SaveProfile while SQL is queued",
+        profiles
+            .save_profile(SaveProfileRequest {
+                profile: Some(revised),
+                expected_revision: Some(revision),
+                ..SaveProfileRequest::default()
+            })
+            .await,
+    );
+    assert!(saved.revision > revision);
+    drop(lease);
+    let failure = script.await.unwrap().unwrap_err();
+    assert_eq!(failure.code(), Code::FailedPrecondition);
+    assert_eq!(
+        failure.metadata().get("sqarvo-error-code").unwrap(),
+        "profile.revision_conflict"
+    );
+    let readback = stage(
+        "Read old physical target",
+        queries
+            .execute(ExecuteQueryRequest {
+                session_id: connected.session_id,
+                sql: "SELECT name FROM sqlite_schema WHERE name='must_not_exist'".into(),
+                ..ExecuteQueryRequest::default()
+            })
+            .await,
+    );
+    assert_eq!(readback.rows, Vec::new());
+    assert!(!server.database.with_file_name("replacement.db").exists());
+    stage(
+        "Disconnect",
+        connections
+            .disconnect(DisconnectRequest {
+                connection_id: connected.connection_id,
+            })
+            .await,
+    );
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn file_execution_settles_without_rows_or_cursor() {
+    let server = E2eServer::start();
+    let profile = save_script_profile(&server).await;
+    let mut desktop_params = profile.params.clone().unwrap();
+    assert!(!desktop_params.properties.contains_key("read_only"));
+    // The desktop materializes SQLite's writable default when opening a tab.
+    desktop_params
+        .properties
+        .insert("read_only".into(), "false".into());
+    let channel = server.channel().await;
+    let mut connections =
+        ConnectionServiceClient::with_interceptor(channel.clone(), auth(server.token.clone()));
+    let mut queries = QueryServiceClient::with_interceptor(channel, auth(server.token.clone()));
+    let connected = stage(
+        "Connect",
+        connections
+            .connect(ConnectRequest {
+                params: Some(desktop_params),
+                ..ConnectRequest::default()
+            })
+            .await,
+    );
+    let request = |sql: String| ExecuteScriptRequest {
+        session_id: connected.session_id.clone(),
+        sql,
+        catalog: "main".into(),
+        profile_id: profile.profile_id.clone(),
+        profile_revision: profile.revision,
+    };
+    let oversized = queries
+        .execute_script(request(" ".repeat(1024 * 1024 + 1)))
+        .await;
+    assert_eq!(oversized.unwrap_err().code(), Code::InvalidArgument);
+    let query = "WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<768) SELECT hex(zeroblob(32768)) FROM seq;";
+    let result = stage("ExecuteScript", queries.execute_script(request(format!(
+        "CREATE TABLE proof(id INTEGER); {query} {query} BEGIN; INSERT INTO proof VALUES (1); ROLLBACK;
+        BEGIN; INSERT INTO proof VALUES (2); COMMIT;"
+    ))).await);
+    assert_ne!(result.query_id, "");
+    assert!(result.statements.is_empty() && result.rows.is_empty());
+    assert!(result.page_token.is_empty() && !result.has_more && result.edit_target.is_none());
+    let failure = queries.execute_script(request(
+        "INSERT INTO proof VALUES (3); INSERT INTO missing VALUES (4); INSERT INTO proof VALUES (5);".into()
+    )).await.unwrap_err();
+    assert_eq!(
+        failure
+            .metadata()
+            .get("sqarvo-completed-statements")
+            .unwrap(),
+        "1"
+    );
+    let rows = stage(
+        "Execute verification",
+        queries
+            .execute(ExecuteQueryRequest {
+                session_id: connected.session_id.clone(),
+                sql: "SELECT id FROM proof ORDER BY id".into(),
+                ..ExecuteQueryRequest::default()
+            })
+            .await,
+    )
+    .rows;
+    assert_eq!(
+        rows.iter().map(|row| int_at(row, 0)).collect::<Vec<_>>(),
+        [2, 3]
+    );
+    stage(
+        "Disconnect",
+        connections
+            .disconnect(DisconnectRequest {
+                connection_id: connected.connection_id,
+            })
+            .await,
+    );
+    server.stop().await;
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)] // One physical database and session are observed across the checks.
+async fn sqlite_whole_table_action_over_uds() {
+    use sqarvo_rpc_server::proto::services::v1::{
+        BeginTransactionRequest, ExecuteTableActionRequest, ObjectKind, ObjectRef, TableAction,
+        TransactionRef, table_data_service_client::TableDataServiceClient,
+        transaction_service_client::TransactionServiceClient,
+    };
+
+    let server = E2eServer::start();
+    let observer = rusqlite::Connection::open(&server.database).unwrap();
+    observer
+        .execute_batch(
+            r#"CREATE TABLE "a.b" (id INTEGER PRIMARY KEY AUTOINCREMENT);
+           CREATE TABLE audit (id INTEGER);
+           CREATE TRIGGER log_delete AFTER DELETE ON "a.b"
+               BEGIN INSERT INTO audit VALUES (old.id); END;
+           CREATE TABLE refusing (id INTEGER PRIMARY KEY);
+           CREATE TRIGGER refuse_delete BEFORE DELETE ON refusing
+               WHEN old.id = 2 BEGIN SELECT RAISE(IGNORE); END;
+           INSERT INTO refusing VALUES (1), (2);
+           CREATE VIEW fake_table AS SELECT * FROM "a.b";
+           CREATE TABLE parent (id INTEGER PRIMARY KEY);
+           CREATE TABLE child (parent_id REFERENCES parent(id));
+           INSERT INTO parent VALUES (1);
+           INSERT INTO child VALUES (1);
+           INSERT INTO "a.b" DEFAULT VALUES;"#,
+        )
+        .unwrap();
+
+    let channel = server.channel().await;
+    let mut connections =
+        ConnectionServiceClient::with_interceptor(channel.clone(), auth(server.token.clone()));
+    let mut data =
+        TableDataServiceClient::with_interceptor(channel.clone(), auth(server.token.clone()));
+    let mut transaction =
+        TransactionServiceClient::with_interceptor(channel, auth(server.token.clone()));
+    let connect = |params| ConnectRequest {
+        params: Some(params),
+        ..Default::default()
+    };
+    let session = stage(
+        "connect",
+        connections.connect(connect(server.params())).await,
+    )
+    .session_id;
+    let checked_request = |session_id: &str, name: &str| ExecuteTableActionRequest {
+        object: Some(ObjectRef {
+            session_id: session_id.to_owned(),
+            catalog: "main".to_owned(),
+            name: name.to_owned(),
+            kind: ObjectKind::Table as i32,
+            ..Default::default()
+        }),
+        action: TableAction::Empty as i32,
+        acknowledge_risk: true,
+        ..Default::default()
+    };
+    let request = checked_request(&session, "a.b");
+    let count = |sql: &str| observer.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
+    let cases = [
+        (
+            ExecuteTableActionRequest {
+                acknowledge_risk: false,
+                ..request.clone()
+            },
+            "table_data.confirmation_required",
+        ),
+        (
+            ExecuteTableActionRequest {
+                action: TableAction::Truncate as i32,
+                ..request.clone()
+            },
+            "capability.unsupported",
+        ),
+        (
+            checked_request(&session, "fake_table"),
+            "sqlite.object_not_found",
+        ),
+        (
+            checked_request(&session, "refusing"),
+            "table_data.rows_remain",
+        ),
+    ];
+    for (request, expected) in cases {
+        let rejected = data.execute_table_action(request).await.unwrap_err();
+        assert_eq!(error_code_of(&rejected), Some(expected));
+    }
+    assert_eq!(count("SELECT count(*) FROM refusing"), 2);
+    assert!(
+        data.execute_table_action(checked_request(&session, "parent"))
+            .await
+            .is_err()
+    );
+    assert_eq!(count("SELECT count(*) FROM parent"), 1);
+    assert_eq!(count("SELECT count(*) FROM child"), 1);
+
+    let active = stage(
+        "begin",
+        transaction
+            .begin(BeginTransactionRequest {
+                session_id: session.clone(),
+                ..Default::default()
+            })
+            .await,
+    );
+    let rejected = data
+        .execute_table_action(request.clone())
+        .await
+        .unwrap_err();
+    assert_eq!(error_code_of(&rejected), Some("transaction.already_active"));
+    stage(
+        "rollback",
+        transaction
+            .rollback(TransactionRef {
+                transaction_id: active.transaction_id,
+            })
+            .await,
+    );
+
+    let mut params = server.params();
+    params.properties.insert("read_only".into(), "true".into());
+    let read_only = stage(
+        "connect read-only",
+        connections.connect(connect(params)).await,
+    );
+    let rejected = data
+        .execute_table_action(checked_request(&read_only.session_id, "a.b"))
+        .await
+        .unwrap_err();
+    assert_eq!(error_code_of(&rejected), Some("table_data.read_only"));
+    assert_eq!(count(r#"SELECT count(*) FROM "a.b""#), 1);
+    assert_eq!(count("SELECT count(*) FROM audit"), 0);
+
+    stage("confirmed DELETE", data.execute_table_action(request).await);
+    assert_eq!(count(r#"SELECT count(*) FROM "a.b""#), 0);
+    assert_eq!(count("SELECT count(*) FROM audit"), 1);
+    observer
+        .execute(r#"INSERT INTO "a.b" DEFAULT VALUES"#, [])
+        .unwrap();
+    assert_eq!(count(r#"SELECT id FROM "a.b""#), 2);
+    drop(observer);
     server.stop().await;
 }

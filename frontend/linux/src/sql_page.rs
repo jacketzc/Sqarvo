@@ -12,6 +12,8 @@
 //!
 //! 执行范围、结果关闭、绑定保护和取消均使用本标签的会话及运行身份。
 
+mod sql_files;
+
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::rc::Rc;
@@ -27,7 +29,7 @@ use crate::backend::table::{ApplyReport, InsertReport};
 use crate::backend::worker::{SubmitOptions, TableEvent};
 use crate::data_page::{RowOp, RowOpsState};
 use crate::l10n;
-use crate::layout::{Gap, gap};
+use crate::layout::{self, Gap, gap};
 use crate::proto::services::v1::{ObjectRef, QueryEditTarget};
 use crate::qa;
 use crate::result_edit::ResultEdit;
@@ -178,6 +180,10 @@ struct FrozenApply {
 type CompletionInvalidation = dyn Fn(&crate::tabs::structure::Change) -> bool;
 
 pub struct SqlPage {
+    saved_query: RefCell<Option<crate::saved_queries::Query>>,
+    query_save_controls: gtk::Box,
+    query_save_available: Cell<bool>,
+    query_save_busy: Cell<bool>,
     root: gtk::Box,
     disconnect_reason: RefCell<Option<String>>,
     editor: SqlEditor,
@@ -192,6 +198,9 @@ pub struct SqlPage {
     results: Rc<ResultsView>,
     state: Cell<PageState>,
     ordinal: Cell<u64>,
+    pending_sql_file: RefCell<Option<crate::tabs::sql_files::ConfirmedScript>>,
+    sql_file_ordinal: Cell<Option<u64>>,
+    sql_file_stopping: Cell<bool>,
     prior_state: Cell<PageState>,
     snapshot: RefCell<Option<Arc<ExecutionSnapshot>>>,
     /// 取消点击时刻，用于记录「点击 → Cancelled」耗时。
@@ -347,10 +356,19 @@ impl SqlPage {
         // 必须可扩展：否则页面按自然高度布局，结果表会溢出到窗口外（被底部状态行遮住）。
         root.set_vexpand(true);
         root.set_valign(gtk::Align::Fill);
+        let query_save_controls = gtk::Box::new(
+            gtk::Orientation::Horizontal,
+            layout::metrics().query_toolbar_item_gap,
+        );
+        toolbar.add_save_controls(&query_save_controls);
         root.append(toolbar.widget());
         root.append(&split);
 
         let page = Rc::new(Self {
+            saved_query: RefCell::new(None),
+            query_save_controls,
+            query_save_available: Cell::new(false),
+            query_save_busy: Cell::new(false),
             root,
             disconnect_reason: RefCell::new(None),
             editor,
@@ -364,6 +382,9 @@ impl SqlPage {
             results,
             state: Cell::new(PageState::Idle),
             ordinal: Cell::new(0),
+            pending_sql_file: RefCell::new(None),
+            sql_file_ordinal: Cell::new(None),
+            sql_file_stopping: Cell::new(false),
             prior_state: Cell::new(PageState::Idle),
             snapshot: RefCell::new(None),
             cancel_clicked_at: Cell::new(None),
@@ -624,6 +645,7 @@ impl SqlPage {
     }
 
     pub fn session_opened(&self, ready: bool) {
+        self.sql_file_stopping.set(false);
         if matches!(
             self.state.get(),
             PageState::Disconnected | PageState::ExecuteUnconfirmed
@@ -643,7 +665,92 @@ impl SqlPage {
         }
     }
 
+    pub(crate) fn connect_query_save(&self, dispatch: impl Fn() + 'static) {
+        let button = gtk::Button::with_label(l10n::t("tabs.saved_query_save"));
+        button.add_css_class("query-control");
+        button.connect_clicked(move |_| dispatch());
+        self.query_save_controls.append(&button);
+        self.sync_query_save_controls();
+    }
+
+    pub(crate) fn set_query_save_available(&self, available: bool) {
+        if self.query_save_available.replace(available) != available {
+            self.sync_query_save_controls();
+        }
+    }
+
+    pub(crate) fn begin_query_save(&self) -> bool {
+        if !self.query_save_controls.is_sensitive() {
+            return false;
+        }
+        self.query_save_busy.set(true);
+        self.sync_query_save_controls();
+        true
+    }
+
+    pub(crate) fn end_query_save(&self) {
+        self.query_save_busy.set(false);
+        self.sync_query_save_controls();
+    }
+
+    fn sync_query_save_controls(&self) {
+        let reason = if self.query_save_busy.get() {
+            Some(l10n::t("tabs.saved_query_saving"))
+        } else if !self.query_save_available.get() {
+            Some(l10n::t("tabs.saved_query_scope"))
+        } else {
+            None
+        };
+        self.query_save_controls.set_sensitive(reason.is_none());
+        self.query_save_controls.set_tooltip_text(reason);
+        let mut control = self.query_save_controls.first_child();
+        while let Some(button) = control {
+            button.set_sensitive(reason.is_none());
+            button.update_property(&[gtk::accessible::Property::Description(
+                reason.unwrap_or_default(),
+            )]);
+            control = button.next_sibling();
+        }
+    }
+
+    pub(crate) fn record_saved_query(&self, query: crate::saved_queries::Query) {
+        self.saved_query.replace(Some(query));
+    }
+
+    pub(crate) fn announce_query_saved(&self) {
+        self.toolbar
+            .show_notice(Some(l10n::t("tabs.saved_query_saved")));
+    }
+
+    pub(crate) fn saved_query(&self) -> Option<crate::saved_queries::Query> {
+        self.saved_query.borrow().clone()
+    }
+
+    pub(crate) fn rename_saved_query(
+        &self,
+        previous: &crate::saved_queries::Summary,
+        current: &crate::saved_queries::Summary,
+    ) {
+        if let Some(query) = self.saved_query.borrow_mut().as_mut() {
+            query.apply_rename(previous, current);
+        }
+    }
+
+    pub(crate) fn detach_saved_query(&self, id: &str) {
+        if self
+            .saved_query
+            .borrow()
+            .as_ref()
+            .is_some_and(|query| query.id == id)
+        {
+            self.saved_query.take();
+        }
+    }
+
     pub fn has_unsaved_sql(&self) -> bool {
+        if let Some(query) = self.saved_query.borrow().as_ref() {
+            return self.sql() != query.sql;
+        }
         let buffer = self.editor.buffer();
         buffer
             .start_iter()
@@ -987,6 +1094,13 @@ impl SqlPage {
         if self.run_clock.borrow().is_some() {
             self.refresh_run_panels();
         }
+        if self.is_sql_file_run() {
+            self.show_sql_file_not_run(if cancelled {
+                "dialogs.sql_file_cancelled"
+            } else {
+                "dialogs.sql_file_target_changed"
+            });
+        }
         if cancelled {
             self.execution_notice("tabs.results_ph_cancelled_title");
         } else {
@@ -1030,6 +1144,9 @@ impl SqlPage {
             self.results.set_state(RunState::Cancelling, 0, false, None);
         }
         self.refresh_run_panels();
+        if self.is_sql_file_run() {
+            self.results.set_result_tab(ResultTab::Messages);
+        }
     }
 
     /// Stop、状态栏取消、Escape 与 QA 共用的入口。
@@ -1448,6 +1565,10 @@ impl SqlPage {
         self.run_failure_note.replace(Some(failure.message()));
         // #189：失败也是 Execute 响应：错误说明与已保留行要可见。
         self.show_results();
+        if self.is_sql_file_run() {
+            self.show_sql_file_failure(failure);
+            return;
+        }
         // #190：多语句脚本失败（trailing metadata 两键齐全，且至少有一条已执行）。
         // completed == 0 时无法与单语句失败区分，走单语句路径（现状不变）。
         if let Some(position) = failure.statement_position()
@@ -1562,9 +1683,11 @@ impl SqlPage {
         eprintln!("[query] 状态=Disconnected");
         // 会话没了就不能切库：选择器留在原位、可见但禁用，tooltip 说明原因。
         self.set_session_ready(false);
+        let transaction_unsettled = self.transaction_gate().is_some();
+        let batch_unsettled = self.last_batch.borrow_mut().take().is_some();
         self.set_transaction_open(false);
         self.pending_apply.replace(None);
-        if self.last_batch.borrow_mut().take().is_some() {
+        if transaction_unsettled || batch_unsettled {
             self.write_unconfirmed.set(true);
         }
         self.writing_insert.set(false);
@@ -1583,6 +1706,7 @@ impl SqlPage {
             Some(l10n::t("data_page.txn_disconnected_label")),
         );
         self.refresh_run_panels();
+        self.discard_sql_file("dialogs.sql_file_target_changed");
     }
 
     // ---- #231：消息页 / 摘要页数据（客户端计时，决策 D3） ---------------
@@ -1667,8 +1791,9 @@ impl SqlPage {
                 .map(|elapsed| u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)),
             read_status: Some(l10n::t(self.run_read_state().label_key())),
         };
+        let messages = statements::message_log_text(entries, &context);
         self.results
-            .set_messages_text(&statements::message_log_text(entries, &context));
+            .set_messages_text(&self.with_sql_file_status(messages));
         self.results
             .set_summary(statements::summary_values(entries, &context));
         if let Some(multi) = multi.as_ref() {
@@ -1758,7 +1883,11 @@ impl SqlPage {
         let entries = multi
             .as_ref()
             .map_or(single.as_slice(), |multi| multi.entries.as_slice());
-        let mut tab = default_tab_for(entries, failed);
+        let mut tab = if self.is_sql_file_run() {
+            ResultTab::Messages
+        } else {
+            default_tab_for(entries, failed)
+        };
         // 「结果」页在没有结果集时整页隐藏（页签都不出现）：默认页规则不能把
         // 用户送到一个不可达的页。
         if tab == ResultTab::Results && !entries.iter().any(|entry| entry.has_result_set) {
@@ -2585,8 +2714,9 @@ impl SqlPage {
 
     fn request_apply(self: &Rc<Self>) {
         if self.results.edits_suspended()
-            || self.results.owns_transient_input()
+            || self.results.owns_non_inline_input()
             || self.state.get() == PageState::Cancelling
+            || !self.results.finish_inline_input()
         {
             return;
         }
@@ -3009,7 +3139,10 @@ impl SqlPage {
         let can_mutate = !self.results.edits_suspended() && !self.results.owns_transient_input();
         ops.add = can_mutate && edit.can_insert();
         ops.delete = can_mutate && self.results.delete_available();
-        ops.apply = can_mutate && self.state.get() != PageState::Cancelling && dirty > 0;
+        ops.apply = !self.results.edits_suspended()
+            && !self.results.owns_non_inline_input()
+            && self.state.get() != PageState::Cancelling
+            && (dirty > 0 || self.results.has_inline_input());
         ops.undo = can_mutate && self.results.has_undo();
         if self.results.edits_suspended() {
             ops.reason = Some(self.edit_block_reason());
@@ -3518,8 +3651,16 @@ impl SqlPage {
         self.results.edit().map(|edit| edit.object.clone())
     }
 
+    /// Identify the original editable result while its disconnected draft is retained.
+    pub(crate) fn disconnected_edit_query_id(&self) -> Option<String> {
+        if self.is_disconnected() && self.results.edit().is_some() {
+            return self.query_id.borrow().clone();
+        }
+        None
+    }
+
     pub(crate) fn schema_has_cursor(&self) -> bool {
-        self.cursor_open.get() || self.has_active_query() || self.write_unconfirmed.get()
+        self.cursor_open.get() || self.has_active_query()
     }
 
     /// 页面离开时释放游标（调用方随后丢弃页面）。

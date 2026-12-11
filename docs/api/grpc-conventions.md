@@ -9,7 +9,8 @@
 
 - package 使用 `sqarvo.<domain>.v1`：`sqarvo.common.v1`、`sqarvo.services.v1`；
 - 服务按业务域拆分：`SystemService`、`ConnectionService`、`CredentialService`、
-  `MetadataService`、`QueryService`、`TransactionService`、`TableDataService`；
+  `ConnectionProfileService`、`MetadataService`、`QueryService`、`TransactionService`、
+  `TableDataService`、`SchemaService`；
   不要把新操作堆进「万能服务」；
 - 不删除或复用已发布的字段编号；删除字段时使用 `reserved`；
 - 新增字段必须有合理默认语义（proto3 默认值必须被解释为「未设置」，不能与业务默认值冲突）。
@@ -132,11 +133,18 @@
 ## 认证
 
 所有 RPC 必须携带 metadata `x-sqarvo-token`；缺失或错误返回 `UNAUTHENTICATED`。
-token 来自端点描述文件（0600），详见 [本地 IPC](../architecture/local-ipc.md)。
+token 来自私有端点描述文件，各平台权限见 [本地 IPC](../architecture/local-ipc.md#端点描述文件)。
 
 ## 结果集与分页
 
 - `QueryService.Execute` 返回语句摘要和第一组结果的首批数据（服务端默认 200 行，单批上限 5000 行）；
+- `QueryService.ExecuteScript` 接收最多 1 MiB 的 UTF-8 原生 SQL，在独占的会话执行租约中按数据库语义执行，
+  遇错停止并逐行丢弃结果。请求携带已确认的档案 ID、修订和默认库。取得会话租约后，
+  服务端核对原生默认库，并在共享档案锁下核对修订与物理连接参数。共享锁涵盖向原生会话非阻塞入队，
+  使档案写入与脚本派发有确定的先后顺序。等待执行结果和清理会话时已释放共享锁。
+  成功响应只有查询 ID，语句摘要、行和分页令牌均为空。
+  SQLite 失败时可返回已完成的语句前缀。MariaDB 完整消费协议响应，存储过程可以产生多组结果，
+  因此不以结果组推断语句位置。缺少回执时保留执行范围未知。该新增 RPC 不改变普通 Execute。
 - 后续批次通过 `FetchBatch(query_id, statement_index, page_token)` 拉取，token 不透明；
 - `ExecuteQueryRequest.timeout_millis` 为执行超时，0 表示由服务端默认策略决定；
 - `FetchBatchRequest.statement_index` 标识结果集所属语句。首次领取非首组结果使用空 token，
@@ -364,3 +372,38 @@ SQLite 读取引擎 autocommit 标志，MariaDB 读取 `@@SESSION.in_transaction
 
 `SchemaService` 与可选连接用途绑定的 v1 增量、短期快照、类型化计划、回执及恢复见
 [SchemaService](schema-service.md)。现有 MetadataService 继续服务普通对象浏览。
+
+### 整表数据操作
+
+`TableDataService.ExecuteTableAction` 要求当前会话的完整限定基表引用、显式操作和一次风险确认。
+客户端从驱动能力列表读取 `table_empty` 和 `table_truncate`。SQLite 实现 `DELETE FROM`，
+MariaDB 另实现原生 `TRUNCATE TABLE`。服务端在会话执行锁内验证事务，再由同一物理连接核对
+目标和原生权限。连接已关闭外键检查时拒绝派发。MariaDB 的 DELETE 只接受已锁定的永久
+InnoDB 基表。其显式结算使用 `NO CHAIN NO RELEASE`，回滚告警意味着可能保留非事务副作用。
+TRUNCATE 要求有权限取得数据库原生的表级 WRITE 锁，并持锁核对及截断同一个基表。
+DELETE 保留数据库的触发器、外键与自增语义，TRUNCATE 不触发 DELETE 触发器、
+重置自增值并隐式提交。活动事务必须先结束。
+
+确认前取消不发送请求。接受写入后，客户端断开不会取消已经开始的结算。只有收到驱动成功回执
+才返回成功。MariaDB 驱动从进入执行阶段起最多等待 40 秒，服务端执行租约最多等待 45 秒。
+未确认终态时退役发起会话，只暂停对应数据库域的引导式编辑，直到用户核对该数据库并重新打开工作区。
+SQLite 按操作实际指向且已验证的物理文件隔离，包括通过 ATTACH 命名的文件库。附加文件库的引导式更新和插入要求
+当前浏览证明，无法验证文件身份时拒绝该目标。SQLite 整表清空仍以主库为目标。
+MariaDB 按服务器标识隔离，因为触发器和级联可能写入同服务器的其他库。
+`ResolveTableActionImpact` 根据会话和编辑对象返回同域、异域、同域无关表或不可验证。
+断线编辑器可在 `disconnected_query_ids` 中按编辑对象下标传入原查询 ID 或浏览证明，并保留原会话与对象引用。
+服务端在本实例的有界历史中核对原对象和物理域。证明缺失、已淘汰或与当前可验证范围冲突时，返回不可验证。
+响应不包含物理路径或服务器标识。
+
+只有原会话完成释放，且请求指定操作、驱动能验证无关时，才返回 `UNRELATED_TABLE`。执行时在
+`unrelated_editors` 传回这些原对象及证明。服务端重新核对历史和当前物理域，再在实际派发的原生锁内复核。
+SQLite 在写事务内检查主库普通表、查询时的 schema generation，以及目标相关触发器和外键。附加库的历史浏览证明
+可用于识别物理域，同域时仍按可能受影响处理。MariaDB 原生 TRUNCATE 仅对可以排除大小写歧义的名称预判异表，
+派发前在目标锁内核对原草稿与目标的 InnoDB 表 ID。任一身份不可见时拒绝派发。MariaDB 同域 DELETE 继续保守处理触发器、级联和不可见元数据。
+无法验证数据库身份时不提供整表操作。MariaDB 拒绝无法证明未持有调用者表锁的会话。
+MariaDB 截断还要求启用 InnoDB 表锁，账号需已拥有原生 DROP 与 LOCK TABLES 权限。
+
+受影响数据库域在派发和结算期间锁定旧编辑证明。原生锁内复核明确拒绝且未派发时保留原证明，其余派发结果均使旧证明失效。`BrowseTableResponse.browse_edit_proof` 是本次可编辑结果的不透明凭据，
+应由该页草稿的 `ApplyRowChanges` 或 `InsertRows` 原样回传。重新浏览取得新的凭据，旧请求不能借新浏览恢复写入。
+旧客户端可在原会话所处的数据库域未发生整表操作时继续写入。旧 SQL 结果需重新执行查询。
+客户端不得自动重试未知结果。

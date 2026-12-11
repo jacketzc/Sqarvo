@@ -217,8 +217,8 @@ status = "done"
 
 [[entry]]
 key = "shell.tooltip_kind_queries"
-zh = "已保存的查询：尚未实现（点开看说明）"
-en = "Saved queries: not implemented yet (open for the explanation)"
+zh = "浏览当前数据库的已保存查询"
+en = "Browse saved queries for the current database"
 status = "done"
 
 [[entry]]
@@ -513,4 +513,40 @@ status = "done"
 key = "shell.tooltip_kind_triggers"
 zh = "浏览当前数据库的触发器"
 en = "Browse triggers in the current database"
+status = "done"
+
+[[entry]]
+key = "shell.menu.open_log_directory"
+zh = "打开日志目录"
+en = "Open Log Directory"
+status = "done"
+
+[[entry]]
+key = "shell.logs.open_failed"
+zh = "无法打开日志目录"
+en = "Could not open the log directory"
+status = "done"
+
+[[entry]]
+key = "shell.logs.directory_unavailable"
+zh = "日志目录不可用。"
+en = "The log directory is unavailable."
+status = "done"
+
+[[entry]]
+key = "shell.logs.launch_failed"
+zh = "无法通过系统文件管理器打开日志目录。"
+en = "The system file manager could not open the log directory."
+status = "done"
+
+[[entry]]
+key = "shell.menu.open_sql_file"
+zh = "打开 SQL 文件…"
+en = "Open SQL File…"
+status = "done"
+
+[[entry]]
+key = "shell.menu.run_sql_file"
+zh = "运行 SQL 文件…"
+en = "Run SQL File…"
 status = "done"

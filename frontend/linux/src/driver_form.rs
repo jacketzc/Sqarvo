@@ -124,6 +124,8 @@ pub struct FormInput {
     pub file_path: String,
     /// 是否以只读方式打开。
     pub read_only: bool,
+    /// The file-open flow already inspected the path; the driver rechecks it on open.
+    pub existing_only: bool,
     /// TLS 模式。
     pub tls_mode: TlsMode,
     /// 已保存的凭据引用（改密码时为新值，不改时复用）。
@@ -164,6 +166,8 @@ pub fn build_draft(input: &FormInput) -> Result<ConnectionDraft, String> {
         tls_mode: TlsMode::Disabled,
         file_path: String::new(),
         read_only: false,
+        existing_only: input.existing_only,
+        file_identity: None,
         credential_ref: input.credential_ref.clone(),
         password: String::new(),
     };
@@ -219,7 +223,7 @@ pub fn build_draft(input: &FormInput) -> Result<ConnectionDraft, String> {
         }
         // 文件不存在时前端先拦住：让后端抛「无法打开数据库」只会把真正的原因
         // （路径打错 / 目录不存在 / 权限）藏在驱动错误里。
-        if path != SQLITE_MEMORY_PATH && !Path::new(path).exists() {
+        if !input.existing_only && path != SQLITE_MEMORY_PATH && !Path::new(path).exists() {
             return Err(crate::l10n::tf(
                 "dialogs.form_path_missing",
                 &[("path", path.to_owned())],

@@ -79,6 +79,7 @@ use crate::proto::services::v1::{
     ObjectRef, ReadTableSnapshotRequest, RowDelete, RowUpdate, TransactionState,
     connection_service_client::ConnectionServiceClient, table_snapshot_event,
 };
+use crate::sqlite_open::SqliteFile;
 use crate::submit_batch::{CancelRequest, SubmitOutcome, SubmitRegistry, SubmitSnapshot};
 
 /// 已连接状态下的健康探测间隔。
@@ -98,6 +99,7 @@ pub struct SubmitOptions {
     /// 待插入的行（单行插入 = 一条；空表示本次只提交更新/删除）。
     pub inserts: Vec<InsertRow>,
     pub source_query_id: String,
+    pub browse_edit_proof: String,
 }
 
 impl SubmitOptions {
@@ -108,6 +110,7 @@ impl SubmitOptions {
             acknowledge_risk,
             inserts: Vec::new(),
             source_query_id: String::new(),
+            browse_edit_proof: String::new(),
         }
     }
 
@@ -118,6 +121,7 @@ impl SubmitOptions {
             acknowledge_risk,
             inserts: rows,
             source_query_id: String::new(),
+            browse_edit_proof: String::new(),
         }
     }
 }
@@ -188,6 +192,16 @@ pub struct TabSessionOpened {
 /// 处理完即丢弃，不会被存进任何长期结构。
 #[derive(Debug)]
 pub enum Command {
+    ResolveTableActionImpact {
+        request: crate::proto::services::v1::ResolveTableActionImpactRequest,
+        reply: tokio::sync::oneshot::Sender<
+            Result<Vec<crate::proto::services::v1::TableActionRelation>, String>,
+        >,
+    },
+    ExecuteTableAction {
+        request: crate::proto::services::v1::ExecuteTableActionRequest,
+        reply: tokio::sync::oneshot::Sender<Result<(), super::schema::SettlementError>>,
+    },
     ReadSchema {
         read: super::schema::Read,
         reply: tokio::sync::oneshot::Sender<Result<super::schema::Response, String>>,
@@ -214,6 +228,11 @@ pub enum Command {
     Disconnect,
     /// 应用退出：清理后结束 worker 线程。
     Shutdown,
+    InspectSqliteFile {
+        file: SqliteFile,
+        profiles: Vec<SavedConnection>,
+        reply: tokio::sync::oneshot::Sender<Result<Option<SavedConnection>, ConnectionFailure>>,
+    },
     /// 测试连接：写凭据 → `TestConnection`。
     TestConnection {
         request: Uuid,
@@ -304,6 +323,7 @@ pub enum Command {
         /// 目标对象。
         reference: Box<ObjectRef>,
         request: Option<u64>,
+        resume: Option<Box<BrowseQuery>>,
     },
     /// Retire the object, its pending responses and its cached write evidence.
     InvalidateTable { tab_id: TabId },
@@ -490,6 +510,7 @@ pub enum TaskUpdate {
     RowChangesCancel {
         /// 标签 ID。
         tab_id: TabId,
+        attempt: u64,
         /// 被取消的批次 ID（与请求逐字一致）。
         query_id: String,
         /// RPC 结果。
@@ -1043,6 +1064,7 @@ pub enum Event {
     TabLost {
         /// 标签 ID。
         tab_id: TabId,
+        attempt: u64,
         /// 可展示的原因。
         reason: String,
         /// 事务请求缺少确定回执。
@@ -1062,6 +1084,7 @@ pub enum Event {
     Table {
         /// 标签 ID。
         tab_id: TabId,
+        attempt: u64,
         /// 事件本体。
         event: TableEvent,
     },
@@ -1204,6 +1227,24 @@ impl WorkerHandle {
         let _ = self.commands.send(Command::Disconnect);
     }
 
+    pub(crate) async fn inspect_sqlite_file(
+        &self,
+        file: SqliteFile,
+        profiles: Vec<SavedConnection>,
+    ) -> Result<Option<SavedConnection>, ConnectionFailure> {
+        let (reply, result) = tokio::sync::oneshot::channel();
+        self.commands
+            .send(Command::InspectSqliteFile {
+                file,
+                profiles,
+                reply,
+            })
+            .map_err(|_| ConnectionFailure::backend_unavailable())?;
+        result
+            .await
+            .map_err(|_| ConnectionFailure::backend_unavailable())?
+    }
+
     /// 请求测试连接（写凭据 + `TestConnection`），非阻塞。
     pub fn test_connection(&self, request: Uuid, draft: ConnectionDraft) -> bool {
         self.commands
@@ -1262,6 +1303,34 @@ impl WorkerHandle {
                 schema_binding,
             })
             .is_ok()
+    }
+
+    pub(crate) async fn resolve_table_action_impact(
+        &self,
+        request: crate::proto::services::v1::ResolveTableActionImpactRequest,
+    ) -> Result<Vec<crate::proto::services::v1::TableActionRelation>, String> {
+        let (reply, receive) = tokio::sync::oneshot::channel();
+        let unavailable = || crate::l10n::t("object_tree.target_unavailable").to_owned();
+        self.commands
+            .send(Command::ResolveTableActionImpact { request, reply })
+            .map_err(|_| unavailable())?;
+        receive.await.map_err(|_| unavailable())?
+    }
+
+    pub(crate) async fn execute_table_action(
+        &self,
+        request: crate::proto::services::v1::ExecuteTableActionRequest,
+    ) -> Result<(), super::schema::SettlementError> {
+        let (reply, receive) = tokio::sync::oneshot::channel();
+        let disconnected = || {
+            super::schema::SettlementError::Unresolved(
+                crate::l10n::t("object_tree.table_action_unknown").to_owned(),
+            )
+        };
+        self.commands
+            .send(Command::ExecuteTableAction { request, reply })
+            .map_err(|_| disconnected())?;
+        receive.await.map_err(|_| disconnected())?
     }
 
     pub(crate) async fn read_schema(
@@ -1374,6 +1443,16 @@ impl WorkerHandle {
             tab_id: tab_id.to_owned(),
             reference: Box::new(reference),
             request,
+            resume: None,
+        });
+    }
+
+    pub fn resume_table(&self, tab_id: &str, reference: ObjectRef, query: BrowseQuery) {
+        let _ = self.commands.send(Command::OpenTable {
+            tab_id: tab_id.to_owned(),
+            reference: Box::new(reference),
+            request: None,
+            resume: Some(Box::new(query)),
         });
     }
 
@@ -1606,10 +1685,11 @@ async fn send_tab_query(events: &Sender<Event>, tab_id: &str, ordinal: u64, even
 }
 
 /// 同上，表数据事件。
-async fn send_tab_table(events: &Sender<Event>, tab_id: &str, event: TableEvent) {
+async fn send_tab_table(events: &Sender<Event>, tab_id: &str, attempt: u64, event: TableEvent) {
     let _ = events
         .send(Event::Table {
             tab_id: tab_id.to_owned(),
+            attempt,
             event,
         })
         .await;
@@ -1619,12 +1699,14 @@ async fn send_tab_table(events: &Sender<Event>, tab_id: &str, event: TableEvent)
 async fn send_tab_lost(
     events: &Sender<Event>,
     tab_id: &str,
+    attempt: u64,
     reason: &str,
     transaction_unconfirmed: bool,
 ) {
     let _ = events
         .send(Event::TabLost {
             tab_id: tab_id.to_owned(),
+            attempt,
             reason: reason.to_owned(),
             transaction_unconfirmed,
         })
@@ -1787,6 +1869,16 @@ async fn worker_loop(
                                 Err(error) => format!("已断开连接，但后端清理未完成：{error}"),
                             };
                             let _ = events.send(Event::Disconnected { reason }).await;
+                        }
+                    }
+                    Command::InspectSqliteFile { file, profiles, reply } => {
+                        if let Some(active_session) = session.as_ref() {
+                            let client = active_session.client.clone();
+                            tokio::spawn(async move {
+                                let _ = reply.send(inspect_sqlite_file(&client, file, profiles).await);
+                            });
+                        } else {
+                            let _ = reply.send(Err(ConnectionFailure::backend_unavailable()));
                         }
                     }
                     Command::TestConnection { request, draft } => {
@@ -2203,6 +2295,8 @@ async fn worker_loop(
                         query.loading = true;
                         let page_token = query.page_token.clone();
                         let first_number = query.loaded + 1;
+                        #[cfg(debug_assertions)]
+                        let session_id = tab.session_id.clone();
                         let client = active_session.client.clone();
                         let sender = commands_tx.clone();
                         tokio::spawn(async move {
@@ -2216,6 +2310,18 @@ async fn worker_loop(
                                     first_number,
                                 )
                                 .await;
+                            // The isolated test retires the session externally, which also
+                            // removes its cursor. Verify session loss without submitting a write.
+                            #[cfg(debug_assertions)]
+                            let result = if matches!(&result, Err(QueryFailure::NotFound { .. }))
+                                && crate::qa::verify_fetch_session_loss()
+                                && let Err(failure @ QueryFailure::SessionLost { .. }) =
+                                    client.session_context(&session_id).await
+                            {
+                                Err(failure)
+                            } else {
+                                result
+                            };
                             let _ = sender.send(Command::Task(TaskUpdate::Fetched {
                                 tab_id, epoch, query_id, statement_index, elapsed: started.elapsed(), result,
                             }));
@@ -2252,6 +2358,28 @@ async fn worker_loop(
                         }
                         request_cursor_close(session.as_ref().map(|session| &session.client),
                             &tab_id, query, &commands_tx);
+                    }
+                    Command::ResolveTableActionImpact { request, reply } => {
+                        let Some(active) = session.as_ref() else {
+                            let _ = reply.send(Err(crate::l10n::t("object_tree.target_unavailable").to_owned()));
+                            continue;
+                        };
+                        let client = active.client.clone();
+                        tokio::spawn(async move {
+                            let _ = reply.send(super::table_action::resolve_impact(&client, request).await);
+                        });
+                    }
+                    Command::ExecuteTableAction { request, reply } => {
+                        let Some(active) = session.as_ref() else {
+                            let _ = reply.send(Err(super::schema::SettlementError::Unresolved(
+                                crate::l10n::t("table_design.disconnected").to_owned(),
+                            )));
+                            continue;
+                        };
+                        let client = active.client.clone();
+                        tokio::spawn(async move {
+                            let _ = reply.send(super::table_action::execute(&client, request).await);
+                        });
                     }
                     Command::ReadSchema { read, mut reply } => {
                         static LIMIT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
@@ -2348,7 +2476,7 @@ async fn worker_loop(
                             tab.exports.cancel_all();
                         }
                     }
-                    Command::OpenTable { tab_id, reference, request } => {
+                    Command::OpenTable { tab_id, reference, request, resume } => {
                         let Some(tab) = tabs.get_mut(&tab_id) else {
                             eprintln!("[data] 忽略打开表请求：标签 {tab_id} 不存在（可能已关闭）");
                             continue;
@@ -2356,7 +2484,7 @@ async fn worker_loop(
                         let Some(active_session) = session.as_ref() else {
                             send_tab_table(
                                 &events,
-                                &tab_id,
+                                &tab_id, tab.attempt,
                                 TableEvent::Failed(TableFailure::SessionLost {
                                     message: "尚未连接数据库：请先通过「新建连接」建立会话".to_owned(),
                                 }),
@@ -2367,7 +2495,7 @@ async fn worker_loop(
                         if !tab.is_ready() {
                             send_tab_table(
                                 &events,
-                                &tab_id,
+                                &tab_id, tab.attempt,
                                 TableEvent::Failed(TableFailure::SessionLost {
                                     message: "该标签的会话尚未建立：请稍候再打开".to_owned(),
                                 }),
@@ -2390,7 +2518,12 @@ async fn worker_loop(
                             "[data] 标签 {tab_id} 的能力位：{:?}（sort/filter/total={}）",
                             tab.capabilities, capabilities.sort_filter_total
                         );
-                        let query = BrowseQuery::first_page(TABLE_PAGE_SIZE, capabilities.totals());
+                        let refresh_current = resume.is_some();
+                        let mut query = resume.map_or_else(
+                            || BrowseQuery::first_page(TABLE_PAGE_SIZE, capabilities.totals()),
+                            |query| *query,
+                        );
+                        query.include_total = capabilities.totals();
                         tab.table = Some(TableState {
                             object: object.clone(),
                             generation,
@@ -2407,7 +2540,7 @@ async fn worker_loop(
                             active_session.client.clone(),
                             commands_tx.clone(),
                             tab_id.clone(),
-                            TableBrowse { generation, request, object, query, refresh_current: false },
+                            TableBrowse { generation, request, object, query, refresh_current },
                             None,
                         );
                     }
@@ -2554,7 +2687,7 @@ async fn worker_loop(
                             continue;
                         }
                         if tab.transaction.as_ref().is_some_and(|txn| txn.failed) {
-                            send_tab_table(&events, &tab_id, TableEvent::BrowseFailed(
+                            send_tab_table(&events, &tab_id, tab.attempt, TableEvent::BrowseFailed(
                                 TableFailure::TransactionFailed {
                                     message: crate::l10n::t("data_page.txn_failed_rollback_only").to_owned(),
                                 },
@@ -2625,7 +2758,7 @@ async fn worker_loop(
                             }
                         });
                         if let Some(reason) = reason {
-                            send_tab_table(&events, &tab_id, TableEvent::BrowseFailed(
+                            send_tab_table(&events, &tab_id, tab.attempt, TableEvent::BrowseFailed(
                                 TableFailure::Other { code: "browse.unavailable".to_owned(), message: reason.to_owned() },
                                 Some(request),
                             )).await;
@@ -2671,7 +2804,7 @@ async fn worker_loop(
                         let Some(active_session) = session.as_ref() else {
                             send_tab_table(
                                 &events,
-                                &tab_id,
+                                &tab_id, tab.attempt,
                                 TableEvent::Failed(TableFailure::SessionLost {
                                     message: "尚未连接数据库：行变更未提交".to_owned(),
                                 }),
@@ -2682,7 +2815,7 @@ async fn worker_loop(
                         if !tab.is_ready() {
                             send_tab_table(
                                 &events,
-                                &tab_id,
+                                &tab_id, tab.attempt,
                                 TableEvent::Failed(TableFailure::SessionLost {
                                     message: "该标签的会话尚未建立：行变更未提交".to_owned(),
                                 }),
@@ -2699,7 +2832,7 @@ async fn worker_loop(
                                 else {
                                     send_tab_table(
                                         &events,
-                                        &tab_id,
+                                        &tab_id, tab.attempt,
                                         TableEvent::Failed(TableFailure::Other {
                                             code: "table_data.not_open".to_owned(),
                                             message: "尚未打开表：行变更未提交".to_owned(),
@@ -2712,7 +2845,7 @@ async fn worker_loop(
                             }
                         };
                         if !options.source_query_id.is_empty() && (tab.query.is_some() || object.session_id != tab.session_id) {
-                            send_tab_table(&events, &tab_id, TableEvent::Failed(TableFailure::Other {
+                            send_tab_table(&events, &tab_id, tab.attempt, TableEvent::Failed(TableFailure::Other {
                                 code: "query.edit_not_released".to_owned(),
                                 message: crate::l10n::t("tabs.query_apply_unconfirmed").to_owned(),
                             })).await;
@@ -2723,7 +2856,7 @@ async fn worker_loop(
                         {
                             send_tab_table(
                                 &events,
-                                &tab_id,
+                                &tab_id, tab.attempt,
                                 TableEvent::Failed(TableFailure::TransactionFailed {
                                     message: "事务已失败，只能回滚：行变更未提交".to_owned(),
                                 }),
@@ -2752,6 +2885,7 @@ async fn worker_loop(
                                     options.inserts,
                                     options.acknowledge_risk,
                                     &options.source_query_id,
+                                    &options.browse_edit_proof,
                                 )
                                 .await;
                                 #[cfg(debug_assertions)]
@@ -2783,7 +2917,7 @@ async fn worker_loop(
                                     tab.submit.snapshot().short_id()
                                 );
                                 let current = tab.submit.snapshot();
-                                send_tab_table(&events, &tab_id, TableEvent::Submit(current)).await;
+                                send_tab_table(&events, &tab_id, tab.attempt, TableEvent::Submit(current)).await;
                                 continue;
                             }
                         };
@@ -2793,7 +2927,7 @@ async fn worker_loop(
                             crate::qa::elapsed_ms(),
                             transaction_id.as_deref().unwrap_or("自动提交")
                         );
-                        send_tab_table(&events, &tab_id, TableEvent::Submit(snapshot)).await;
+                        send_tab_table(&events, &tab_id, tab.attempt, TableEvent::Submit(snapshot)).await;
                         let client = active_session.client.clone();
                         let sender = commands_tx.clone();
                         let attempt = tab.attempt;
@@ -2808,6 +2942,7 @@ async fn worker_loop(
                                     options.acknowledge_risk,
                                     &query_id,
                                     &options.source_query_id,
+                                    &options.browse_edit_proof,
                                 )
                                 .await;
                             let _ = sender.send(Command::Task(TaskUpdate::Applied {
@@ -2826,11 +2961,12 @@ async fn worker_loop(
                                     crate::qa::elapsed_ms()
                                 );
                                 let snapshot = tab.submit.snapshot();
-                                send_tab_table(&events, &tab_id, TableEvent::Submit(snapshot)).await;
+                                send_tab_table(&events, &tab_id, tab.attempt, TableEvent::Submit(snapshot)).await;
                                 match session.as_ref() {
                                     Some(active_session) => {
                                         let client = active_session.client.clone();
                                         let sender = commands_tx.clone();
+                                        let attempt = tab.attempt;
                                         tokio::spawn(async move {
                                             let started = Instant::now();
                                             let result = client.cancel_row_changes(&query_id).await;
@@ -2849,6 +2985,7 @@ async fn worker_loop(
                                             let _ = sender.send(Command::Task(
                                                 TaskUpdate::RowChangesCancel {
                                                     tab_id,
+                                                    attempt,
                                                     query_id,
                                                     result,
                                                     elapsed_ms,
@@ -2872,7 +3009,7 @@ async fn worker_loop(
                         let Some(active_session) = session.as_ref() else {
                             send_tab_table(
                                 &events,
-                                &tab_id,
+                                &tab_id, tab.attempt,
                                 TableEvent::Failed(TableFailure::SessionLost {
                                     message: "尚未连接数据库：无法开始事务".to_owned(),
                                 }),
@@ -2883,7 +3020,7 @@ async fn worker_loop(
                         if !tab.is_ready() {
                             send_tab_table(
                                 &events,
-                                &tab_id,
+                                &tab_id, tab.attempt,
                                 TableEvent::Failed(TableFailure::SessionLost {
                                     message: "该标签的会话尚未建立：无法开始事务".to_owned(),
                                 }),
@@ -2921,7 +3058,7 @@ async fn worker_loop(
                         let Some(open) = tab.transaction.clone() else {
                             send_tab_table(
                                 &events,
-                                &tab_id,
+                                &tab_id, tab.attempt,
                                 TableEvent::Failed(TableFailure::TransactionNotFound {
                                     message: "当前标签没有打开的事务".to_owned(),
                                 }),
@@ -2932,7 +3069,7 @@ async fn worker_loop(
                         if open.failed {
                             send_tab_table(
                                 &events,
-                                &tab_id,
+                                &tab_id, tab.attempt,
                                 TableEvent::Failed(TableFailure::TransactionFailed {
                                     message: "事务已失败，只能回滚".to_owned(),
                                 }),
@@ -2947,6 +3084,15 @@ async fn worker_loop(
                         let attempt = tab.attempt;
                         tokio::spawn(async move {
                             let result = client.commit_transaction(&id).await;
+                            #[cfg(debug_assertions)]
+                            let result = if result.is_ok() && drop_success_reply_for_qa("CommitTransaction") {
+                                Err(TableFailure::Other {
+                                    code: "deadline_exceeded".to_owned(),
+                                    message: "QA dropped the successful transaction commit reply".to_owned(),
+                                })
+                            } else {
+                                result
+                            };
                             let _ = sender.send(Command::Task(TaskUpdate::TransactionCommitted {
                                 tab_id,
                                     attempt,
@@ -2959,7 +3105,7 @@ async fn worker_loop(
                         let Some(open) = tab.transaction.clone() else {
                             send_tab_table(
                                 &events,
-                                &tab_id,
+                                &tab_id, tab.attempt,
                                 TableEvent::Failed(TableFailure::TransactionNotFound {
                                     message: "当前标签没有打开的事务".to_owned(),
                                 }),
@@ -3171,7 +3317,9 @@ async fn worker_loop(
                             };
                             if let Some(reason) = lost {
                                 slots.close(&tab_id);
-                                send_tab_lost(&events, &tab_id, &reason, false).await;
+                                if let Some(tab) = tabs.get(&tab_id) {
+                                    send_tab_lost(&events, &tab_id, tab.attempt, &reason, false).await;
+                                }
                             }
                         }
                         TaskUpdate::Fetched {
@@ -3215,7 +3363,9 @@ async fn worker_loop(
                             };
                             if let Some(reason) = lost {
                                 slots.close(&tab_id);
-                                send_tab_lost(&events, &tab_id, &reason, false).await;
+                                if let Some(tab) = tabs.get(&tab_id) {
+                                    send_tab_lost(&events, &tab_id, tab.attempt, &reason, false).await;
+                                }
                             }
                         }
                         TaskUpdate::Cancelled {
@@ -3357,6 +3507,7 @@ async fn worker_loop(
                                         (kind, rows_total, skipped)
                                     };
                                     let open = TableOpen {
+                                        browse_edit_proof: opened.page.browse_edit_proof,
                                         table: TableEntry {
                                             reference: object.clone(),
                                             display_name: object.name.clone(),
@@ -3402,7 +3553,7 @@ async fn worker_loop(
                                     );
                                     send_tab_table(
                                         &events,
-                                        &tab_id,
+                                        &tab_id, tab.attempt,
                                         TableEvent::Opened(Box::new(open), request),
                                     )
                                     .await;
@@ -3414,10 +3565,16 @@ async fn worker_loop(
                                         state.loading = false;
                                     }
                                     eprintln!("[data] 标签 {tab_id} 浏览失败（代号 {generation}）：[{}]", failure.code());
-                                    if failure.is_session_lost() {
+                                    if failure.is_session_lost()
+                                        || matches!(
+                                            failure.code(),
+                                            "deadline_exceeded" | "mariadb.query_timeout"
+                                                | "mariadb.connection_failed"
+                                        )
+                                    {
                                         tab.table = None;
                                         slots.close(&tab_id);
-                                        send_tab_lost(&events, &tab_id, &failure.message(), false).await;
+                                        send_tab_lost(&events, &tab_id, tab.attempt, &failure.message(), false).await;
                                     } else {
                                         if failure.is_transaction_failed()
                                             && let Some(transaction) = tab.transaction.as_mut()
@@ -3426,7 +3583,7 @@ async fn worker_loop(
                                         }
                                         send_tab_table(
                                             &events,
-                                            &tab_id,
+                                            &tab_id, tab.attempt,
                                             TableEvent::BrowseFailed(failure, request),
                                         )
                                         .await;
@@ -3467,7 +3624,7 @@ async fn worker_loop(
                                     snapshot.query_id.as_deref().unwrap_or(""),
                                     outcome.name()
                                 );
-                                send_tab_table(&events, &tab_id, TableEvent::Submit(snapshot))
+                                send_tab_table(&events, &tab_id, tab.attempt, TableEvent::Submit(snapshot))
                                     .await;
                             }
                             match result {
@@ -3484,7 +3641,7 @@ async fn worker_loop(
                                     );
                                     send_tab_table(
                                         &events,
-                                        &tab_id,
+                                        &tab_id, tab.attempt,
                                         TableEvent::Applied(report),
                                     )
                                     .await;
@@ -3497,18 +3654,18 @@ async fn worker_loop(
                                         let snapshot = open.snapshot();
                                         send_tab_table(
                                             &events,
-                                            &tab_id,
+                                            &tab_id, tab.attempt,
                                             TableEvent::Transaction(snapshot),
                                         )
                                         .await;
                                     }
                                     if failure.is_session_lost() {
                                         slots.close(&tab_id);
-                                        send_tab_lost(&events, &tab_id, &failure.message(), false).await;
+                                        send_tab_lost(&events, &tab_id, attempt, &failure.message(), false).await;
                                     } else {
                                         send_tab_table(
                                             &events,
-                                            &tab_id,
+                                            &tab_id, tab.attempt,
                                             TableEvent::Failed(failure),
                                         )
                                         .await;
@@ -3518,6 +3675,7 @@ async fn worker_loop(
                         }
                         TaskUpdate::RowChangesCancel {
                             tab_id,
+                            attempt,
                             query_id,
                             result,
                             elapsed_ms,
@@ -3527,13 +3685,16 @@ async fn worker_loop(
                                     "[data] t=+{}ms 取消提交未生效（标签 {tab_id}，query_id={query_id}，往返 {elapsed_ms}ms），批次仍在执行",
                                     crate::qa::elapsed_ms()
                                 );
-                                let Some(tab) = tabs.get_mut(&tab_id) else { continue };
+                                let Some(tab) = tabs.get_mut(&tab_id).filter(|tab| {
+                                    tab.attempt == attempt && tab.submit.in_flight()
+                                        .is_some_and(|batch| batch.query_id() == query_id)
+                                }) else { continue };
                                 let snapshot = tab.submit.cancel_failed(format!(
                                     "取消失败：[{}] {}",
                                     failure.code(),
                                     failure.detail()
                                 ));
-                                send_tab_table(&events, &tab_id, TableEvent::Submit(snapshot))
+                                send_tab_table(&events, &tab_id, tab.attempt, TableEvent::Submit(snapshot))
                                     .await;
                             }
                         }
@@ -3562,7 +3723,7 @@ async fn worker_loop(
 
                                     send_tab_table(
                                         &events,
-                                        &tab_id,
+                                        &tab_id, attempt,
                                         TableEvent::Inserted(report),
                                     )
                                     .await;
@@ -3570,11 +3731,11 @@ async fn worker_loop(
                                 Err(failure) => {
                                     if failure.is_session_lost() {
                                         slots.close(&tab_id);
-                                        send_tab_lost(&events, &tab_id, &failure.message(), false).await;
+                                        send_tab_lost(&events, &tab_id, attempt, &failure.message(), false).await;
                                     } else {
                                         send_tab_table(
                                             &events,
-                                            &tab_id,
+                                            &tab_id, attempt,
                                             TableEvent::Failed(failure),
                                         )
                                         .await;
@@ -3599,7 +3760,7 @@ async fn worker_loop(
                                     });
                                     send_tab_table(
                                         &events,
-                                        &tab_id,
+                                        &tab_id, tab.attempt,
                                         TableEvent::Transaction(snapshot),
                                     )
                                     .await;
@@ -3607,12 +3768,12 @@ async fn worker_loop(
                                 Err(failure) if tab.table.is_some() && failure.transaction_outcome_unconfirmed() => {
                                     tab.table = None;
                                     slots.close(&tab_id);
-                                    send_tab_lost(&events, &tab_id, &failure.message(), true).await;
+                                    send_tab_lost(&events, &tab_id, attempt, &failure.message(), true).await;
                                 }
                                 Err(failure) => {
                                     send_tab_table(
                                         &events,
-                                        &tab_id,
+                                        &tab_id, tab.attempt,
                                         TableEvent::Failed(failure),
                                     )
                                     .await;
@@ -3630,7 +3791,7 @@ async fn worker_loop(
                                     tab.transaction = None;
                                     send_tab_table(
                                         &events,
-                                        &tab_id,
+                                        &tab_id, tab.attempt,
                                         TableEvent::Transaction(TxnSnapshot::none()),
                                     )
                                     .await;
@@ -3638,7 +3799,7 @@ async fn worker_loop(
                                 Err(failure) if tab.table.is_some() && failure.transaction_outcome_unconfirmed() => {
                                     tab.table = None;
                                     slots.close(&tab_id);
-                                    send_tab_lost(&events, &tab_id, &failure.message(), true).await;
+                                    send_tab_lost(&events, &tab_id, attempt, &failure.message(), true).await;
                                 }
                                 Err(failure) => {
                                     if failure.is_transaction_failed()
@@ -3648,14 +3809,14 @@ async fn worker_loop(
                                         let snapshot = open.snapshot();
                                         send_tab_table(
                                             &events,
-                                            &tab_id,
+                                            &tab_id, tab.attempt,
                                             TableEvent::Transaction(snapshot),
                                         )
                                         .await;
                                     }
                                     send_tab_table(
                                         &events,
-                                        &tab_id,
+                                        &tab_id, tab.attempt,
                                         TableEvent::Failed(failure),
                                     )
                                     .await;
@@ -3673,7 +3834,7 @@ async fn worker_loop(
                                     tab.transaction = None;
                                     send_tab_table(
                                         &events,
-                                        &tab_id,
+                                        &tab_id, tab.attempt,
                                         TableEvent::Transaction(TxnSnapshot::none()),
                                     )
                                     .await;
@@ -3681,12 +3842,12 @@ async fn worker_loop(
                                 Err(failure) if tab.table.is_some() && failure.transaction_outcome_unconfirmed() => {
                                     tab.table = None;
                                     slots.close(&tab_id);
-                                    send_tab_lost(&events, &tab_id, &failure.message(), true).await;
+                                    send_tab_lost(&events, &tab_id, attempt, &failure.message(), true).await;
                                 }
                                 Err(failure) => {
                                     send_tab_table(
                                         &events,
-                                        &tab_id,
+                                        &tab_id, tab.attempt,
                                         TableEvent::Failed(failure),
                                     )
                                     .await;
@@ -3711,7 +3872,7 @@ async fn worker_loop(
                                 {
                                     tab.exports.cancel_all();
                                     slots.close(&tab_id);
-                                    send_tab_lost(&events, &tab_id, &reason, false).await;
+                                    send_tab_lost(&events, &tab_id, tab.attempt, &reason, false).await;
                                 }
                                 let _ = events.send(Event::BrowseSessionRetired { session_id, reason }).await;
                             }
@@ -3916,6 +4077,7 @@ fn dispatch_accepted_run(
                 &snapshot.sql,
                 MAX_ROWS_PER_BATCH,
                 catalog,
+                snapshot.script.as_ref(),
             )
             .await;
         #[cfg(debug_assertions)]
@@ -3950,12 +4112,15 @@ async fn handle_executed(
     let cancel_requested = query.cancel_requested;
     match result {
         Ok(outcome) => {
-            if outcome.statements.is_empty()
-                || outcome
-                    .statements
-                    .iter()
-                    .enumerate()
-                    .any(|(index, statement)| usize::try_from(statement.index).ok() != Some(index))
+            if !outcome.script
+                && (outcome.statements.is_empty()
+                    || outcome
+                        .statements
+                        .iter()
+                        .enumerate()
+                        .any(|(index, statement)| {
+                            usize::try_from(statement.index).ok() != Some(index)
+                        }))
             {
                 let failure = QueryFailure::Other {
                     code: "query.statement_identity_unconfirmed".to_owned(),
@@ -5020,6 +5185,70 @@ async fn send_profiles(
     let _ = events.send(Event::ProfilesLoaded { startup, result }).await;
 }
 
+async fn inspect_sqlite_file(
+    client: &BackendClient,
+    file: SqliteFile,
+    profiles: Vec<SavedConnection>,
+) -> Result<Option<SavedConnection>, ConnectionFailure> {
+    client
+        .test_connection(file.probe_params(&file.path), "")
+        .await?;
+    let selected = file.identity.property();
+    let identity = file.identity.clone();
+    let (literal, backend_paths) = tokio::task::spawn_blocking(move || {
+        let mut backend_paths = Vec::new();
+        for profile in profiles {
+            if profile
+                .properties
+                .get("file_identity")
+                .is_some_and(|value| value != &selected)
+            {
+                continue;
+            }
+            if profile.file_path == ":memory:" {
+                continue;
+            }
+            let path = std::path::Path::new(&profile.file_path);
+            if !path.is_absolute() {
+                backend_paths.push(profile);
+            } else if identity.matches(path) {
+                return (Some(profile), Vec::new());
+            }
+        }
+        (None, backend_paths)
+    })
+    .await
+    .map_err(|_| ConnectionFailure::backend_unavailable())?;
+    if literal.is_some() {
+        return Ok(literal);
+    }
+    // URI interpretation belongs to SQLite and relative paths use the backend's CWD.
+    // Bound the whole comparison pass as well as the individual RPC.
+    let limit = Duration::from_secs(4);
+    tokio::time::timeout(limit, async {
+        let mut unverified = false;
+        for profile in backend_paths {
+            match client
+                .test_connection(file.probe_params(&profile.file_path), "")
+                .await
+            {
+                Ok(_) => return Ok(Some(profile)),
+                Err(error) if error.code() == "sqlite.file_changed" => {}
+                Err(_) => unverified = true,
+            }
+        }
+        if unverified {
+            return Err(ConnectionFailure::Other {
+                code: "sqlite.duplicate_unverified".into(),
+                message: crate::l10n::t("dialogs.sqlite_open_duplicate_unverified").into(),
+            });
+        }
+        Ok(None)
+    })
+    .await
+    .map_err(|_| ConnectionFailure::timeout(crate::l10n::t("dialogs.sqlite_open_title"), limit))?
+}
+
 /// 「测试连接」：写凭据 → `TestConnection`。
 async fn run_test(
     client: &BackendClient,
@@ -5099,6 +5328,19 @@ async fn run_save_and_connect(
         opened.capabilities,
     );
 
+    if let Some(identity) = draft.file_identity.clone() {
+        let path = draft.file_path.clone();
+        let matches = tokio::task::spawn_blocking(move || {
+            let path = std::path::Path::new(&path);
+            path.canonicalize().is_ok_and(|canonical| canonical == path) && identity.matches(path)
+        })
+        .await
+        .unwrap_or(false);
+        if !matches {
+            let _ = disconnect_session(client, &connection_id).await;
+            return Err(ConnectionFailure::sqlite_file_changed());
+        }
+    }
     let saved_profile = match save_prepared_profile(client, draft, &prepared).await {
         Ok(saved) => saved,
         Err(error) => {

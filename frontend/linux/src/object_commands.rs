@@ -31,6 +31,7 @@ pub(crate) enum Command {
     DropViews,
     RenameTable,
     DropTables,
+    TableAction(crate::tabs::table_actions::Action),
     ViewDdl,
     CopyName,
     CopyQualifiedName,
@@ -49,6 +50,7 @@ impl Command {
             Self::DropViews => "object_tree.schema_drop_views",
             Self::RenameTable => "object_tree.schema_rename_table",
             Self::DropTables => "object_tree.schema_drop_tables",
+            Self::TableAction(action) => action.label_key(),
             Self::ViewDdl => "object_tree.ctx_menu_view_ddl",
             Self::CopyName => "object_tree.ctx_menu_copy_name",
             Self::CopyQualifiedName => "object_tree.ctx_menu_copy_qualified_name",
@@ -67,6 +69,7 @@ impl Command {
             Self::DropViews => "drop-views",
             Self::RenameTable => "rename-table",
             Self::DropTables => "drop-tables",
+            Self::TableAction(action) => action.id(),
             Self::ViewDdl => "view-object-ddl",
             Self::CopyName => "copy-object-name",
             Self::CopyQualifiedName => "copy-object-qualified-name",
@@ -246,6 +249,10 @@ impl Commands {
                 target.single_kind() == Some(ObjectKind::Table)
                     && self.structure_supported(&target.scope, "schema_table_design")
             }
+            Command::TableAction(action) => {
+                target.single_kind() == Some(ObjectKind::Table)
+                    && self.structure_supported(&target.scope, action.capability())
+            }
             Command::RenameTable | Command::DropTables => {
                 !target.objects.is_empty()
                     && (command == Command::DropTables || target.objects.len() == 1)
@@ -280,6 +287,8 @@ impl Commands {
             Command::CopyDdl,
             Command::RenameTable,
             Command::DropTables,
+            Command::TableAction(crate::tabs::table_actions::Action::Empty),
+            Command::TableAction(crate::tabs::table_actions::Action::Truncate),
             Command::DropViews,
             Command::Refresh,
             Command::NewTable,
@@ -288,12 +297,22 @@ impl Commands {
         .into_iter()
         .filter(|&command| self.supported(command, &target))
         .map(|command| {
-            let enabled =
-                owner.is_some() && (command != Command::CopyDdl || !self.ddl_copy_pending.get());
+            let disabled = match command {
+                Command::TableAction(_) if !self.writable_profile(&target) => {
+                    Some(l10n::t("object_tree.table_action_read_only"))
+                }
+                _ => None,
+            };
+            let enabled = owner.is_some()
+                && disabled.is_none()
+                && (command != Command::CopyDdl || !self.ddl_copy_pending.get());
             let commands = Rc::downgrade(self);
             let (target, guard, owner) = (Rc::clone(&target), Rc::clone(&guard), owner.clone());
             Entry::action(
-                command.label(),
+                &disabled.map_or_else(
+                    || command.label().to_owned(),
+                    |reason| format!("{} ({reason})", command.label()),
+                ),
                 enabled,
                 Rc::new(move || {
                     if let Some(commands) = commands.upgrade() {
@@ -342,6 +361,22 @@ impl Commands {
             return;
         }
         match command {
+            Command::TableAction(action) => {
+                let (Some(owner), Some(tabs)) = (owner, self.tabs.upgrade()) else {
+                    return;
+                };
+                if !self.writable_profile(target) {
+                    self.hint(l10n::t("object_tree.table_action_read_only"));
+                    return;
+                }
+                tabs.confirm_table_action(
+                    action,
+                    target.objects[0].clone(),
+                    owner.profile.clone(),
+                    owner.revision,
+                    self.captured_guard(target, guard, owner),
+                );
+            }
             Command::RenameTable | Command::DropTables | Command::DropViews => {
                 let Some(owner) = owner else { return };
                 self.schema_command(

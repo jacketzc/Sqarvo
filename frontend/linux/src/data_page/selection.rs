@@ -692,10 +692,6 @@ impl DataPage {
             }
             page.mixed.borrow_mut().press = None;
             page.cancel_full_on_grid_click();
-            let Some(_) = page.grid_hit(x, y) else {
-                page.mixed.borrow_mut().last_click = None;
-                return;
-            };
             if page.inline_target().is_some() {
                 if page
                     .grid
@@ -711,6 +707,7 @@ impl DataPage {
                 // Staging invalidates the old factory child. Reacquire it at the same hit.
             }
             let Some((target, widget)) = page.grid_hit(x, y) else {
+                page.mixed.borrow_mut().last_click = None;
                 return;
             };
             let modifiers = gesture.current_event_state();
@@ -1109,7 +1106,14 @@ impl DataPage {
         let control = modifiers.contains(gdk::ModifierType::CONTROL_MASK);
         let in_input = self.inline_contains(&widget);
         if self.inline_target().is_some() && (in_input || widget == *scroll) {
-            if control || self.inline_preediting() {
+            if control {
+                if matches!(key, gdk::Key::s | gdk::Key::S) {
+                    self.on_commit_clicked();
+                    return true;
+                }
+                return false;
+            }
+            if self.inline_preediting() {
                 return false;
             }
             if key == gdk::Key::Escape {
@@ -1184,12 +1188,7 @@ impl DataPage {
                     return true;
                 }
                 gdk::Key::s | gdk::Key::S => {
-                    if self.guard_active_edit() {
-                        return true;
-                    }
-                    if self.commit_available() {
-                        self.request_commit();
-                    }
+                    self.on_commit_clicked();
                     return true;
                 }
                 _ => {}
@@ -1687,6 +1686,12 @@ impl DataPage {
             self.publish_selection();
             let column = self.header_columns.borrow().get(field).cloned();
             if let Some((_, _, label)) = self.selected_cell() {
+                self.grid.scroll_to(
+                    row as u32,
+                    column.as_ref(),
+                    gtk::ListScrollFlags::NONE,
+                    None,
+                );
                 self.focus_grid_row(label.upcast_ref());
             } else {
                 self.grid.scroll_to(

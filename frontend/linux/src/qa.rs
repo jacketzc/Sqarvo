@@ -1323,6 +1323,43 @@ static ARGS: OnceLock<Args> = OnceLock::new();
 /// 进程启动时刻，用于给 `[query]` / `[qa]` 日志标注毫秒时间戳。
 static START: OnceLock<Instant> = OnceLock::new();
 
+/// Enable the fetch session-loss probe only in an explicitly requested isolated debug run.
+#[cfg(debug_assertions)]
+pub(crate) fn verify_fetch_session_loss() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        if std::env::var("SQARVO_QA_VERIFY_FETCH_SESSION_LOSS").as_deref() != Ok("1") {
+            return false;
+        }
+        let (Ok(scope), Ok(run_dir), Ok(bus_address)) = (
+            std::env::var("SQARVO_UI_SCOPE"),
+            std::env::var("SQARVO_UI_RUN_DIR"),
+            std::env::var("DBUS_SESSION_BUS_ADDRESS"),
+        ) else {
+            return false;
+        };
+        let Some(run_name) = std::path::Path::new(&run_dir)
+            .file_name()
+            .and_then(|name| name.to_str())
+        else {
+            return false;
+        };
+        if !run_name.starts_with("sqarvo-ui.")
+            || scope != format!("{run_name}.scope")
+            || !bus_address.starts_with(&format!("unix:path={run_dir}/session,"))
+        {
+            return false;
+        }
+        let suffix = format!("/{scope}");
+        std::fs::read_to_string("/proc/self/cgroup").is_ok_and(|membership| {
+            membership.lines().any(|line| {
+                line.strip_prefix("0::")
+                    .is_some_and(|path| path.ends_with(&suffix))
+            })
+        })
+    })
+}
+
 /// 解析命令行参数（`main` 调用一次）。失败时返回可读中文原因。
 pub fn init(args: &[String]) -> Result<(), String> {
     let _ = START.set(Instant::now());
@@ -2157,6 +2194,7 @@ fn parse(args: &[String]) -> Result<Args, String> {
     let mut index = 0;
     while index < args.len() {
         match args[index].as_str() {
+            "--" => break,
             "--screenshot" => {
                 let value = args
                     .get(index + 1)

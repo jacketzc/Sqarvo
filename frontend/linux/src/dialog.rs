@@ -110,6 +110,7 @@ pub struct ConnectionDialog {
     tls_row: adw::ComboRow,
     password_row: adw::PasswordEntryRow,
     path_row: adw::EntryRow,
+    existing_file: RefCell<Option<crate::sqlite_open::FileIdentity>>,
     read_only_row: adw::SwitchRow,
     /// 「密码只写入系统凭据库」提示（仅服务器型驱动显示）。
     credential_note: adw::ActionRow,
@@ -297,6 +298,7 @@ impl ConnectionDialog {
             tls_row,
             password_row,
             path_row,
+            existing_file: RefCell::default(),
             read_only_row,
             credential_note,
             status,
@@ -592,8 +594,9 @@ impl ConnectionDialog {
         let supported = self.supported.get() && !self.choices.is_empty();
         self.test_button.set_sensitive(sensitive && supported);
         self.save_button.set_sensitive(sensitive && supported);
-        self.driver_row
-            .set_sensitive(sensitive && !self.choices.is_empty());
+        self.driver_row.set_sensitive(
+            sensitive && !self.choices.is_empty() && self.existing_file.borrow().is_none(),
+        );
         self.alias_row.set_sensitive(sensitive);
         self.host_row.set_sensitive(sensitive);
         self.port_row.set_sensitive(sensitive);
@@ -601,7 +604,8 @@ impl ConnectionDialog {
         self.username_row.set_sensitive(sensitive);
         self.tls_row.set_sensitive(sensitive);
         self.password_row.set_sensitive(sensitive);
-        self.path_row.set_sensitive(sensitive);
+        self.path_row
+            .set_sensitive(sensitive && self.existing_file.borrow().is_none());
         self.read_only_row.set_sensitive(sensitive);
         if pending {
             self.title
@@ -702,6 +706,25 @@ impl ConnectionDialog {
         for class in ["dim-label", "success", "error"] {
             self.status.remove_css_class(class);
         }
+    }
+
+    /// Prefills a verified local file in a new connection dialog.
+    pub fn apply_sqlite_file(&self, file: &crate::sqlite_open::SqliteFile) -> bool {
+        let Some(index) = self
+            .choices
+            .iter()
+            .position(|choice| choice.id == crate::config::SQLITE_DRIVER_ID)
+            .and_then(|index| u32::try_from(index).ok())
+        else {
+            return false;
+        };
+        self.driver_row.set_selected(index);
+        self.apply_selection(index);
+        self.alias_row.set_text(&file.name);
+        self.path_row.set_text(&file.path);
+        self.existing_file.replace(Some(file.identity.clone()));
+        self.set_pending(false);
+        true
     }
 
     /// 用已保存连接预填输入行（#139：启动工作区侧栏点击一条连接）。
@@ -833,6 +856,7 @@ impl ConnectionDialog {
             username: self.username_row.text().to_string(),
             file_path: self.path_row.text().to_string(),
             read_only: self.read_only_row.is_active(),
+            existing_only: self.existing_file.borrow().is_some(),
             tls_mode: TlsMode::from_index(self.tls_row.selected()),
             credential_ref: self.credential_ref.borrow().clone(),
             password: self.password_row.text().to_string(),
@@ -842,6 +866,7 @@ impl ConnectionDialog {
         // 别名是纯客户端字段（不进 gRPC 参数）：在这里补，`driver_form` 不管它。
         draft.alias = self.alias_row.text().trim().to_owned();
         draft.existing_profile = self.existing_profile.borrow().clone();
+        draft.file_identity = self.existing_file.borrow().clone();
         Ok(draft)
     }
 

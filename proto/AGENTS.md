@@ -8,7 +8,7 @@
 
 ## 7.1 服务设计
 
-- 按业务域拆分服务，不做一个万物集合的 Universal Service：ConnectionService / MetadataService / QueryService / TransactionService / DataTransferService / SystemService——实际名称以 `proto/services/v1/` 为准；新增服务前先确认现有域能否扩展。
+- 按业务域拆分服务，不做一个万物集合的 Universal Service：服务定义以 [services/v1/](services/v1/) 为准；新增服务前先确认现有域能否扩展。
 - 每个 RPC 定义：请求/响应类型、错误语义、取消行为、长任务的进度与终态。
 - 错误响应 = 稳定错误码/类别 + 适合展示的安全信息；绝不把数据库密码、可能含密的连接串、内部堆栈返回给 UI。
 

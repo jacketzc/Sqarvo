@@ -809,9 +809,9 @@ def test_objects_scope_survives_connection_selection(ui_instance):
         _expect_submit(inst, "nodes", before["nodes"])
 
 
-@pytest.mark.parametrize("kind", ["Functions", "Queries"])
+@pytest.mark.parametrize("kind", ["Functions"])
 def test_objects_unimplemented_kind_hidden_after_refresh(ui_instance, kind):
-    """shell.toolbar.functions, shell.toolbar.queries: 未实现入口在刷新后仍隐藏。"""
+    """shell.toolbar.functions: 不受支持的入口在刷新后仍隐藏。"""
     inst = _start(ui_instance, f"obj_unsupported_{kind.lower()}")
     frame = inst.frame()
     _wait_list_loaded(inst)

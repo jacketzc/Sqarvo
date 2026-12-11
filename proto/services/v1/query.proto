@@ -12,6 +12,9 @@ import "services/v1/metadata.proto";
 // 后续由 FetchBatch 拉取。
 service QueryService {
   rpc Execute(ExecuteQueryRequest) returns (ExecuteQueryResponse);
+  // Settles a bounded SQL file and discards rows on the physical session.
+  // Success has a query ID but no statement summaries, rows, or cursor.
+  rpc ExecuteScript(ExecuteScriptRequest) returns (ExecuteQueryResponse);
   rpc FetchBatch(FetchBatchRequest) returns (FetchBatchResponse);
   rpc Cancel(CancelQueryRequest) returns (sqarvo.common.v1.Empty);
   rpc Close(CloseQueryRequest) returns (sqarvo.common.v1.Empty);
@@ -32,6 +35,16 @@ message ExecuteQueryRequest {
   // 事务打开时切换被拒绝（`FAILED_PRECONDITION`）。驱动的 `session_catalog_switch`
   // 能力为 false（如 SQLite）时返回 `capability.unsupported`，不静默忽略。
   string catalog = 6;
+}
+
+message ExecuteScriptRequest {
+  string session_id = 1;
+  // UTF-8 SQL text, at most 1 MiB. Native statement and transaction semantics apply.
+  string sql = 2;
+  // Confirmed default catalog. The physical session must still report this catalog.
+  string catalog = 3;
+  string profile_id = 4;
+  uint64 profile_revision = 5;
 }
 
 message StatementSummary {

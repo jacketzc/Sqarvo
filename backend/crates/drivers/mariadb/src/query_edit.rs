@@ -127,6 +127,11 @@ async fn current_version(conn: &mut Conn, object: &ObjectRef) -> Option<String> 
     Some(format!("{table_id}\n{}", stable_definition(&definition)))
 }
 
+/// Decode the original `InnoDB` identity from the driver-private query generation.
+pub(crate) fn version_table_id(version: &str) -> Option<u64> {
+    version.split_once('\n')?.0.parse().ok()
+}
+
 pub(crate) async fn table_id(conn: &mut Conn, catalog: &str, name: &str) -> Option<u64> {
     conn.exec_first(
         "SELECT i.TABLE_ID FROM information_schema.INNODB_SYS_TABLES i

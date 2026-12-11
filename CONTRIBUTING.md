@@ -6,12 +6,10 @@
 
 ## 环境
 
-- Rust 1.88+（后端与 Linux 前端）
-- .NET SDK 8+ 与 Windows App SDK（Windows 前端，仅 Windows 可构建）
-- Xcode 15+（macOS 前端，仅 macOS 可构建）
-- GTK4 / libadwaita 开发包（Linux 前端）
+- 后端最低 Rust 版本以 [Cargo.toml](backend/Cargo.toml) 为准，CI 使用稳定工具链。
+- Active 前端的构建工具链、系统库和命令见 [Linux 前端说明](frontend/linux/README.md)。平台范围以 [platforms.toml](frontend/platforms.toml) 为准。
 
-`protoc` 不需要预装：后端构建脚本内置 protoc。
+后端和 Linux 前端在构建时使用 vendored protoc。
 
 ## 任务与 PR
 
@@ -26,9 +24,11 @@
 
 ## 提交前检查
 
+按 [根 AGENTS.md §13](AGENTS.md#13-测试与验证基线) 选择受影响的检查。下面是后端工作区的常用命令。
+
 ```bash
 cd backend
-cargo fmt --check
+cargo fmt --all -- --check
 cargo clippy --all-targets -- -D warnings
 cargo test
 ```

@@ -1792,7 +1792,11 @@ impl ResultsView {
 
     /// Let native result and export menus handle Escape before query actions.
     pub(crate) fn owns_transient_input(&self) -> bool {
-        self.interaction.owns_input()
+        self.has_inline_input() || self.owns_non_inline_input()
+    }
+
+    pub(crate) fn owns_non_inline_input(&self) -> bool {
+        self.interaction.owns_non_inline_input()
             || self.result_picker.popover.is_mapped()
             || self.messages.owns_find_input()
             || self.column_picker.is_mapped()
@@ -1926,7 +1930,7 @@ impl ResultsView {
         // （响应到达后由 `set_results_tab_visible` + 默认页规则重新决定）。
         // 消息与摘要清空为占位，等本轮 Execute 响应再填。页签显隐时机不变
         // （#189，由 sql_page 控制整个结果区）。
-        self.messages.set_text("");
+        self.messages.reset();
         self.set_summary(summary_pending_values());
         self.set_result_sets(0, 0);
         self.set_results_tab_visible(false);

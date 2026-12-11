@@ -68,9 +68,13 @@ mod objects_filter_layout;
 mod objects_grid;
 mod objects_toolbar;
 mod presentation;
+mod reconnect;
+mod saved_queries;
 mod schema_commands;
+pub(crate) mod sql_files;
 mod strip_input;
 mod strip_menu;
+pub(crate) mod table_actions;
 
 use objects_filter_layout::ObjectsFilterLayout;
 use objects_grid::{ObjectRow, ObjectsColumns};
@@ -229,6 +233,8 @@ pub struct QueryCatalog {
     switchable: Cell<bool>,
     revision: Cell<u64>,
     switching: Cell<bool>,
+    saved_query_endpoint: RefCell<Option<crate::saved_queries::Endpoint>>,
+    saved_query_verified: Cell<bool>,
 }
 
 impl QueryCatalog {
@@ -242,6 +248,8 @@ impl QueryCatalog {
             switchable: Cell::new(false),
             revision: Cell::new(0),
             switching: Cell::new(false),
+            saved_query_endpoint: RefCell::new(None),
+            saved_query_verified: Cell::new(false),
         }
     }
 
@@ -264,6 +272,7 @@ impl QueryCatalog {
 
     /// 清掉已结束会话的库上下文。
     fn clear_truth(&self) {
+        self.saved_query_verified.set(false);
         self.truth.replace(None);
         self.kind.set(CatalogKind::Unknown);
     }
@@ -289,6 +298,7 @@ impl QueryCatalog {
     pub fn apply(&self, context: &SessionDatabaseContext) {
         self.truth.replace(context.default_catalog.clone());
         self.kind.set(context.catalog_kind);
+        self.saved_query_verified.set(true);
     }
 }
 
@@ -523,6 +533,7 @@ pub struct ClosePrompt {
     query_loss: bool,
     unconfirmed_input: bool,
     write_outcome_unknown: bool,
+    draft_frozen: bool,
 }
 
 impl ClosePrompt {
@@ -540,7 +551,7 @@ impl ClosePrompt {
     }
 
     fn can_save(&self) -> bool {
-        self.dirty > 0 && !self.has_unconfirmed_changes()
+        self.dirty > 0 && !self.has_unconfirmed_changes() && !self.draft_frozen
     }
 }
 
@@ -584,6 +595,7 @@ pub fn close_prompt(title: &str, snapshot: Option<&StatusSnapshot>) -> CloseProm
         query_loss: false,
         unconfirmed_input,
         write_outcome_unknown: false,
+        draft_frozen: false,
     }
 }
 
@@ -634,6 +646,8 @@ pub struct TabHandle {
     /// 「保存并关闭」的进度（脏行 → 事务 → 关标签）。
     close_phase: Cell<ClosePhase>,
     session_attempt: Cell<Option<u64>>,
+    session_generation: Cell<Option<u64>>,
+    table_binding: Option<reconnect::TableBinding>,
     binding_settled: Cell<bool>,
     restore_after_close: Cell<bool>,
     binding_failure: RefCell<Option<String>>,
@@ -830,7 +844,7 @@ pub enum KindShortcut {
     Procedures,
     /// 触发器。
     Triggers,
-    /// 已保存的查询（本版没有这一层）。
+    /// 已保存的本地查询。
     Queries,
 }
 
@@ -1059,6 +1073,7 @@ fn scope_name(parent: &ObjectRef) -> String {
 pub struct ObjectsPage {
     root: gtk::Box,
     stack: gtk::Stack,
+    queries: Rc<saved_queries::Panel>,
     /// 空态页（`set_empty_text` 可改文案：启动态与连接态同一份实现，只是措辞不同）。
     empty: adw::StatusPage,
     /// 空态文案的**默认值**：`show_empty` 回到它，`show_unavailable` 的临时文案不会残留。
@@ -1276,6 +1291,8 @@ impl ObjectsPage {
         stack.set_vexpand(true);
         stack.add_named(&empty, Some("empty"));
         stack.add_named(&content, Some("list"));
+        let queries = saved_queries::Panel::new();
+        stack.add_named(&queries.root, Some(saved_queries::PAGE));
         stack.set_visible_child_name("empty");
 
         let root = gtk::Box::builder()
@@ -1294,6 +1311,7 @@ impl ObjectsPage {
         let page = Rc::new(Self {
             root,
             stack,
+            queries,
             empty,
             empty_text: RefCell::new(empty_text),
             kind: RefCell::new(None),
@@ -1336,7 +1354,11 @@ impl ObjectsPage {
             let weak = Rc::downgrade(&page);
             page.filter_entry.connect_changed(move |entry| {
                 if let Some(page) = weak.upgrade() {
-                    page.apply_filter(entry.text().as_str());
+                    if page.kind_shortcut() == Some(KindShortcut::Queries) {
+                        page.queries.apply_filter(entry.text().as_str());
+                    } else {
+                        page.apply_filter(entry.text().as_str());
+                    }
                 }
             });
         }
@@ -1350,6 +1372,10 @@ impl ObjectsPage {
                 };
                 match key {
                     gtk::gdk::Key::Escape => page.filter_entry.set_text(""),
+                    gtk::gdk::Key::Down
+                        if modifiers.is_empty()
+                            && page.kind_shortcut() == Some(KindShortcut::Queries)
+                            && page.queries.focus_result() => {}
                     gtk::gdk::Key::Down
                         if modifiers.is_empty() && page.visible_rows.n_items() > 0 =>
                     {
@@ -1457,7 +1483,11 @@ impl ObjectsPage {
         let weak = Rc::downgrade(self);
         self.toolbar.refresh.connect_clicked(move |_| {
             if let Some(page) = weak.upgrade() {
-                page.run_command(Command::Refresh);
+                if page.kind_shortcut() == Some(KindShortcut::Queries) {
+                    page.queries.reload();
+                } else {
+                    page.run_command(Command::Refresh);
+                }
             }
         });
         let weak = Rc::downgrade(self);
@@ -1480,6 +1510,13 @@ impl ObjectsPage {
     }
 
     fn update_toolbar(&self) {
+        let queries = self.kind_shortcut() == Some(KindShortcut::Queries);
+        self.toolbar.more.set_visible(!queries);
+        if queries {
+            self.toolbar.set_create_command(None);
+            self.toolbar.set_availability(true, false, false);
+            return;
+        }
         let has_scope = self.scope.borrow().is_some() && self.commands.borrow().is_some();
         let create = self.saved_scope().and_then(|(scope, kinds)| {
             self.commands.borrow().as_ref()?.create_command(&Target {
@@ -1634,9 +1671,9 @@ impl ObjectsPage {
         self.update_counts();
         self.status.set_text("");
         self.more.set_visible(false);
+        self.kind.replace(None);
         self.update_toolbar();
         self.apply_empty_text();
-        self.kind.replace(None);
         self.columns.button.set_visible(false);
         self.stack.set_visible_child_name("empty");
     }
@@ -1648,6 +1685,9 @@ impl ObjectsPage {
         parent: ObjectRef,
         kinds: Vec<ObjectKind>,
     ) {
+        if self.kind_shortcut() == Some(KindShortcut::Queries) {
+            self.show_empty();
+        }
         let key = (parent.clone(), kinds.clone());
         let same_scope = self.scope.borrow().as_ref() == Some(&key);
         self.kind.replace(KindShortcut::of_kinds(&kinds));
@@ -2133,10 +2173,14 @@ impl TabSet {
             // 选中变化 → 换标题 / 状态栏 / 工具条高亮（不重建会话）。
             let weak = Rc::downgrade(&set);
             set.view.connect_selected_page_notify(move |_| {
-                if let Some(set) = weak.upgrade()
-                    && !set.switching.get()
-                    && !set.view.is_transferring_page()
-                {
+                let Some(set) = weak
+                    .upgrade()
+                    .filter(|set| !set.view.is_transferring_page())
+                else {
+                    return;
+                };
+                set.resume_activated_table();
+                if !set.switching.get() {
                     // A saved Objects scope is reused unless an operation invalidated it.
                     if set.record_activation()
                         && set.current_id().as_deref() == Some(OBJECTS_TAB_ID)
@@ -2529,6 +2573,14 @@ impl TabSet {
         };
         let (target, available) = match &tab.kind {
             TabKind::Objects => {
+                if let Some(target) = self
+                    .objects
+                    .borrow()
+                    .as_ref()
+                    .and_then(|page| self.saved_queries_context(page))
+                {
+                    return target;
+                }
                 let Some((scope, _)) = self
                     .objects
                     .borrow()
@@ -2699,6 +2751,10 @@ impl TabSet {
         let Some(objects) = self.objects.borrow().clone() else {
             return;
         };
+        if objects.kind_shortcut() == Some(KindShortcut::Queries) {
+            objects.queries.reload();
+            return;
+        }
         let Some((parent, _)) = objects.saved_scope() else {
             eprintln!("[objects] 主动重新加载：没有可用作用域，跳过");
             return;
@@ -2882,6 +2938,7 @@ impl TabSet {
     /// 固定 `Objects` 页：钉在最左、只显示图标、没有关闭按钮。
     fn add_objects_page(self: &Rc<Self>) {
         let objects = ObjectsPage::new();
+        self.install_saved_queries(&objects);
         self.objects.replace(Some(Rc::clone(&objects)));
 
         objects.scope_settled.replace(Some({
@@ -2911,6 +2968,8 @@ impl TabSet {
             pending_open: RefCell::new(None),
             close_phase: Cell::new(ClosePhase::Idle),
             session_attempt: Cell::new(None),
+            session_generation: Cell::new(None),
+            table_binding: None,
             binding_settled: Cell::new(false),
             restore_after_close: Cell::new(false),
             binding_failure: RefCell::new(None),
@@ -2940,32 +2999,40 @@ impl TabSet {
     ///
     /// 返回标签 ID；超限时返回可读原因（调用方负责展示，**不**静默失败）。
     pub fn open_table(self: &Rc<Self>, entry: TableEntry) -> Result<String, String> {
-        let Some(connection_key) = self
-            .context
-            .registry
-            .as_ref()
-            .and_then(|registry| registry.key_for_session(&entry.reference.session_id))
-        else {
+        let binding = self.context.registry.as_ref().and_then(|registry| {
+            let key = registry.key_for_session(&entry.reference.session_id)?;
+            let params = registry.params_for_key(&key)?;
+            Some((key, params))
+        });
+        let Some((connection_key, params)) = binding else {
             let reason = crate::l10n::t("object_tree.target_unavailable");
             (self.context.command_feedback)(reason);
             return Err(reason.to_owned());
         };
         let resource = ResourceIdentity::new(&connection_key, &entry.reference);
-        if let Some(existing) = self.find_table_tab(&resource) {
+        let existing = self.tabs().into_iter().find(|tab| {
+            tab.close_phase.get() == ClosePhase::Idle
+                && self.pending_close.borrow().as_ref() != Some(&tab.page)
+                && tab
+                    .table_binding
+                    .as_ref()
+                    .is_some_and(|binding| binding.params == params)
+                && tab
+                    .data
+                    .as_ref()
+                    .is_some_and(|data| data.is_disconnected() || !data.structure_is_missing())
+                && tab.current_data_resource().as_ref() == Some(&resource)
+        });
+        if let Some(existing) = existing {
             eprintln!("[tabs] 复用已有表标签 {}", existing.id);
-            self.select_page(&existing.page);
-            if self.backend_ready.get()
-                && existing.session.borrow().is_none()
-                && self.session_state(&existing.id).is_none()
-                && let Some(data) = existing.data.as_ref()
-            {
-                self.reserve_session(&existing.id)?;
-                data.begin_open(entry.clone());
-                existing.pending_open.replace(Some(entry));
-                self.request_session(&existing.id);
+            if existing.session().is_none() {
+                existing.restore_after_close.set(true);
             }
+            self.select_page(&existing.page);
+            self.resume_active_table();
             return Ok(existing.id.clone());
         }
+        let browse_session = entry.reference.session_id.clone();
         let seq = self.next_tab_seq.get();
         let tab_id = format!("tab-t{seq}");
         self.reserve_session(&tab_id)?;
@@ -2995,6 +3062,12 @@ impl TabSet {
             pending_open: RefCell::new(Some(entry)),
             close_phase: Cell::new(ClosePhase::Idle),
             session_attempt: Cell::new(None),
+            session_generation: Cell::new(None),
+            table_binding: Some(reconnect::TableBinding {
+                params,
+                browse_session: RefCell::new(Some(browse_session)),
+                retry_on_activation: Cell::new(false),
+            }),
             binding_settled: Cell::new(false),
             restore_after_close: Cell::new(false),
             binding_failure: RefCell::new(None),
@@ -3027,6 +3100,14 @@ impl TabSet {
     pub(crate) fn new_query_tab_for_target(
         self: &Rc<Self>,
         captured: TargetState,
+    ) -> Result<String, String> {
+        self.create_query_tab(captured, None)
+    }
+
+    fn create_query_tab(
+        self: &Rc<Self>,
+        captured: TargetState,
+        script: Option<sql_files::ConfirmedScript>,
     ) -> Result<String, String> {
         if !self.backend_ready.get() {
             return Err(crate::l10n::t("tabs.query_backend_unavailable").to_owned());
@@ -3062,6 +3143,10 @@ impl TabSet {
         let title = kind.title();
 
         let sql = self.build_sql_page(&tab_id);
+        self.install_query_save(&tab_id, &sql);
+        if let Some(script) = script {
+            sql.queue_sql_file(script);
+        }
         let page = if qa::sql_layout_container() {
             self.view
                 .add_page(&qa::WorkspaceLayoutContainer::new(sql.widget()), None)
@@ -3081,6 +3166,8 @@ impl TabSet {
             pending_open: RefCell::new(None),
             close_phase: Cell::new(ClosePhase::Idle),
             session_attempt: Cell::new(None),
+            session_generation: Cell::new(None),
+            table_binding: None,
             binding_settled: Cell::new(false),
             restore_after_close: Cell::new(false),
             binding_failure: RefCell::new(None),
@@ -3188,6 +3275,20 @@ impl TabSet {
         tab.session_attempt.set(Some(attempt));
         self.show_connection_attempt(&tab);
         self.publish_tab_tooltip(&tab);
+        #[cfg(debug_assertions)]
+        if tab.data.as_ref().is_some_and(|data| data.is_disconnected())
+            && reconnect::reject_first_table_reconnect_for_qa()
+        {
+            self.on_session_failed(
+                tab_id,
+                attempt,
+                &TableFailure::Other {
+                    code: "qa.table_reconnect_rejected".to_owned(),
+                    message: "QA rejected the first table reconnect".to_owned(),
+                },
+            );
+            return;
+        }
         let key = match &tab.kind {
             TabKind::Query { .. } => tab.binding.effective(),
             _ => tab.bound_connection(),
@@ -3197,6 +3298,14 @@ impl TabSet {
             .registry
             .as_ref()
             .and_then(|registry| registry.params_for_key(&key));
+        if tab.sql.is_some() {
+            tab.catalog.saved_query_endpoint.replace(
+                params
+                    .as_ref()
+                    .and_then(crate::saved_queries::Endpoint::from_params),
+            );
+            self.invalidate_saved_query_context(&tab);
+        }
         if let Some(params) = params
             && self.context.worker.open_tab_session(
                 tab_id,
@@ -3325,8 +3434,16 @@ impl TabSet {
             },
             cancel: {
                 let worker = Rc::clone(&worker);
+                let set = Rc::downgrade(self);
                 let id = id.clone();
-                Rc::new(move |ordinal| worker.cancel_query(&id, ordinal))
+                Rc::new(move |ordinal| {
+                    if !set
+                        .upgrade()
+                        .is_some_and(|set| set.stop_sql_file_session(&id, ordinal))
+                    {
+                        worker.cancel_query(&id, ordinal);
+                    }
+                })
             },
             fetch: {
                 let worker = Rc::clone(&worker);
@@ -3517,7 +3634,7 @@ impl TabSet {
                 browse_session,
             })
         });
-        self.context.worker.execute_sql(RunRequest {
+        let submitted = self.context.worker.execute_sql(RunRequest {
             structure_owner,
             tab_id: tab_id.to_owned(),
             session_id,
@@ -3526,7 +3643,19 @@ impl TabSet {
             actual_catalog,
             requested_catalog,
             input,
-        })
+        });
+        if submitted {
+            tab.catalog
+                .revision
+                .set(tab.catalog.revision.get().wrapping_add(1));
+            self.invalidate_saved_query_context(&tab);
+        }
+        submitted
+    }
+
+    fn invalidate_saved_query_context(&self, tab: &TabHandle) {
+        tab.catalog.saved_query_verified.set(false);
+        self.sync_query_save_controls(tab);
     }
 
     // -- 选中 / 标题 / 状态 -------------------------------------------------
@@ -3872,6 +4001,7 @@ impl TabSet {
         let Some(tab) = self.current() else {
             return;
         };
+        self.sync_query_save_controls(&tab);
         // 筛选与排序面板是「某个表标签自己的独立窗口」：切走标签时必须收起，否则它会
         // 悬在另一个标签的数据上，用户会以为那些条件作用于眼前这张表。
         {
@@ -4010,11 +4140,14 @@ impl TabSet {
     ///
     /// 归属判定用 [`routing::route`]（同一份纯逻辑有单测）：找不到标签或通道不符时
     /// **丢弃并记一行日志**，绝不把结果画到别的标签上，也不碰已摘掉的控件。
-    pub fn route_table(self: &Rc<Self>, tab_id: &str, event: TableEvent) {
+    pub fn route_table(self: &Rc<Self>, tab_id: &str, attempt: u64, event: TableEvent) {
         let Some(tab) = self.by_id(tab_id) else {
             eprintln!("[tabs] {}", DropReason::UnknownTab.log_line(tab_id));
             return;
         };
+        if tab.session_generation.get() != Some(attempt) {
+            return;
+        }
         // 查询标签的单表编辑（v0.2.5）也走表事件（提交状态 / 逐行结果）：必须先判，
         // 否则会被下面的「通道不符」整批丢掉——那样提交后既没有回填也不会自动重跑
         // （实测日志 `丢弃事件：标签 tab-q1 是查询标签，不接收表数据事件`）。
@@ -4024,7 +4157,18 @@ impl TabSet {
             }
             tab.record(event.name());
             if let Some(sql) = tab.sql.as_ref() {
+                // Streaming edits defer catalog verification until the write settles.
+                // An insert receipt can dispatch another write from the frozen batch.
+                let deferred_verification = !tab.catalog.saved_query_verified.get()
+                    && sql.write_busy()
+                    && matches!(
+                        &event,
+                        TableEvent::Applied(_) | TableEvent::Inserted(_) | TableEvent::Failed(_)
+                    );
                 sql.on_table_event(event);
+                if deferred_verification && !sql.write_busy() && !sql.write_outcome_unknown() {
+                    self.refresh_catalog_context(tab_id);
+                }
             } else {
                 eprintln!("[tabs] 丢弃表数据事件：标签 {tab_id} 既不是表标签也不是查询标签");
             }
@@ -4173,18 +4317,27 @@ impl TabSet {
             QueryEvent::Failed(failure) => !failure.is_session_lost(),
             _ => false,
         };
+        // The isolated SQLite probe verifies transaction state before losing a read cursor.
+        #[cfg(debug_assertions)]
+        let context_can_be_read = context_can_be_read
+            || (matches!(&event, QueryEvent::Started { has_more: true, .. })
+                && crate::qa::verify_fetch_session_loss());
         if context_can_be_read && !page.awaiting_apply_release() {
             page.set_session_ready(false);
+            self.refresh_catalog_context(tab_id);
+        } else if matches!(event, QueryEvent::Rejected { .. }) {
             self.refresh_catalog_context(tab_id);
         }
         if let Some(run) = page.structure_run(ordinal)
             && tab.session().as_ref() == Some(&run.session_id)
         {
             let affected = match &event {
+                QueryEvent::Started { .. } if run.script.is_some() => usize::MAX,
                 QueryEvent::Started { statements, .. } => statements.len(),
                 QueryEvent::Failed(failure) => failure.statement_position().map_or_else(
                     || {
-                        if failure.is_session_lost()
+                        if run.script.is_some()
+                            || failure.is_session_lost()
                             || matches!(
                                 failure,
                                 crate::backend::query::QueryFailure::Timeout { .. }
@@ -4291,7 +4444,12 @@ impl TabSet {
             .context
             .registry
             .as_ref()
-            .is_none_or(|registry| registry.params_for_key(&key).is_none())
+            .and_then(|registry| registry.params_for_key(&key))
+            .is_none_or(|params| {
+                tab.table_binding
+                    .as_ref()
+                    .is_some_and(|binding| binding.params != params)
+            })
         {
             self.close_session(&tab.id);
             self.on_session_failed(
@@ -4312,6 +4470,7 @@ impl TabSet {
         let restoring = tab.binding_settled.replace(true) && tab.binding.pending().is_none();
         let restore = restoring.then(|| tab.catalog.truth()).flatten();
         tab.set_session(opened.session_id.clone());
+        tab.session_generation.set(Some(attempt));
         tab.set_driver(&opened.driver_id);
         if tab.design.is_some() {
             self.read_design(&tab);
@@ -4387,8 +4546,15 @@ impl TabSet {
             }
             self.update_catalog_context(&opened.tab_id, expected);
         }
-        if let Some(entry) = tab.pending_open.borrow_mut().take() {
-            let mut reference = entry.reference.clone();
+        let pending_open = tab.pending_open.take();
+        if let Some(data) = tab.data.as_ref().filter(|data| data.is_disconnected())
+            && let Some((entry, query)) = data.begin_reconnect(&opened.session_id)
+        {
+            self.context
+                .worker
+                .resume_table(&tab.id, entry.reference, query);
+        } else if let Some(entry) = pending_open {
+            let mut reference = entry.reference;
             // 对象引用里的会话换成标签自己的：浏览会话不参与标签事务。
             reference.session_id.clone_from(&opened.session_id);
             self.context.worker.open_table(&opened.tab_id, reference);
@@ -4413,6 +4579,7 @@ impl TabSet {
         if expected.is_none() && tab.catalog.switching.get() {
             return;
         }
+        self.invalidate_saved_query_context(&tab);
         let revision = tab.catalog.revision.get() + 1;
         tab.catalog.revision.set(revision);
         let wait = match expected.as_deref() {
@@ -4452,7 +4619,10 @@ impl TabSet {
                 tab.catalog.switching.set(false);
             }
             match result {
-                Ok(Ok(context)) => set.apply_catalog_context(&tab, &context),
+                Ok(Ok(context)) => {
+                    set.apply_catalog_context(&tab, &context);
+                    set.dispatch_sql_file(&tab, &context);
+                }
                 Ok(Err(failure)) => {
                     eprintln!("[tabs] 标签 {id} 读库上下文失败：[{}]", failure.code());
                     if let Some(sql) = tab.sql.as_ref() {
@@ -4686,6 +4856,7 @@ impl TabSet {
         tab.catalog.revision.set(revision);
         tab.catalog.switching.set(true);
         sql.set_session_ready(false);
+        self.invalidate_saved_query_context(&tab);
         eprintln!("[tabs] 标签 {tab_id} 请求切库");
         let weak = Rc::downgrade(self);
         let id = tab_id.to_owned();
@@ -4738,10 +4909,12 @@ impl TabSet {
                     eprintln!("[tabs] 标签 {id} 切库失败：[{}]", failure.code());
                     sql.catalog_picker().restore();
                     sql.show_failure(&failure);
+                    set.refresh_catalog_context(&id);
                 }
                 Err(_) => {
                     eprintln!("[tabs] 标签 {id} 切库失败：worker 已结束");
                     sql.catalog_picker().restore();
+                    set.refresh_catalog_context(&id);
                 }
             }
         });
@@ -4826,6 +4999,7 @@ impl TabSet {
         // c. 断开旧会话（worker 侧 CloseTabSession 会先 Cancel 再 Close 再 Disconnect）。
         tab.dispatched_sql.replace(None);
         let had_session = tab.session.replace(None).is_some();
+        tab.session_generation.set(None);
         sql.set_session_ready(false);
         // 库选择器属于旧连接：能力位、候选列表与真值全部作废，等新会话回话。
         tab.catalog.set_switchable(false);
@@ -4860,6 +5034,7 @@ impl TabSet {
             sql.connection_picker().set_cancellable(false);
             sql.connection_picker().set_current(&tab.bound_connection());
             sql.show_binding_status(Some(crate::l10n::t("tabs.query_binding_cancelled")));
+            sql.discard_sql_file("dialogs.sql_file_cancelled");
         }
         self.close_session(tab_id);
     }
@@ -4897,6 +5072,7 @@ impl TabSet {
             if let Some(sql) = tab.sql.as_ref() {
                 sql.set_connection_pending(None);
                 sql.connection_picker().set_current(&kept);
+                sql.discard_sql_file("dialogs.sql_file_target_changed");
                 // 走查询页既有的失败提示路径：结果区状态行写「查询失败：…（<错误码>）」。
                 sql.show_failure(&QueryFailure::Other {
                     code: failure.code().to_owned(),
@@ -4929,6 +5105,11 @@ impl TabSet {
         }
         eprintln!("[tabs] 标签 {tab_id} 会话失败：[{}]", failure.code());
         if let Some(data) = tab.data.as_ref() {
+            if data.is_disconnected()
+                && let Some(binding) = tab.table_binding.as_ref()
+            {
+                binding.retry_on_activation.set(true);
+            }
             data.show_failure(failure);
         } else if let Some(sql) = tab.sql.as_ref() {
             sql.set_connection_pending(None);
@@ -4983,6 +5164,9 @@ impl TabSet {
             return;
         }
         self.close_requests.borrow_mut().remove(tab_id);
+        if let Some(sql) = self.by_id(tab_id).and_then(|tab| tab.sql.clone()) {
+            sql.finish_sql_file_stop(result.is_ok());
+        }
         match result {
             Ok(()) => {
                 self.session_slots.borrow_mut().remove(tab_id);
@@ -5005,6 +5189,9 @@ impl TabSet {
         }
         if self.by_id(tab_id).is_none() {
             self.close_batch_result(tab_id, result.is_ok());
+        }
+        if result.is_ok() {
+            self.resume_active_table();
         }
     }
 
@@ -5050,8 +5237,33 @@ impl TabSet {
             tab.session_attempt.set(None);
             if let Some(sql) = tab.sql.as_ref() {
                 sql.connection_picker().set_cancellable(false);
+                sql.discard_sql_file("dialogs.sql_file_target_changed");
                 sql.show_binding_status(Some(crate::l10n::t("tabs.query_release_unconfirmed")));
             }
+        }
+    }
+
+    pub(crate) fn on_session_lost(
+        self: &Rc<Self>,
+        tab_id: &str,
+        attempt: u64,
+        reason: &str,
+        transaction_unconfirmed: bool,
+    ) {
+        let Some(tab) = self
+            .by_id(tab_id)
+            .filter(|tab| tab.session_generation.get() == Some(attempt))
+        else {
+            return;
+        };
+        self.on_tab_lost(tab_id, reason, transaction_unconfirmed);
+        if self.backend_ready.get()
+            && let Some(data) = tab.data.as_ref()
+        {
+            data.describe_profile_disconnect(&format!(
+                "{reason} {}",
+                crate::l10n::t("data_page.reconnect_connection_closed")
+            ));
         }
     }
 
@@ -5062,6 +5274,7 @@ impl TabSet {
         };
         self.close_session(tab_id);
         tab.session.replace(None);
+        tab.session_generation.set(None);
         tab.dispatched_sql.replace(None);
         tab.catalog.switching.set(false);
         if let Some(design) = tab.design.as_ref() {
@@ -5079,6 +5292,7 @@ impl TabSet {
             sql.mark_disconnected(reason);
         }
         self.publish_tab_tooltip(&tab);
+        tab.session_attempt.set(None);
         self.refresh_current();
     }
 
@@ -5122,6 +5336,7 @@ impl TabSet {
         }
         if self.backend_ready.get() && pid != self.backend_pid.get() {
             self.refresh_connection_labels();
+            self.resume_active_table();
         }
     }
 
@@ -5137,6 +5352,7 @@ impl TabSet {
         }
         for tab in self.tabs() {
             tab.session.replace(None);
+            tab.session_generation.set(None);
             tab.dispatched_sql.replace(None);
             tab.session_attempt.set(None);
             tab.restore_after_close.set(false);
@@ -5185,6 +5401,19 @@ impl TabSet {
                     prompt.body.push('\n');
                     prompt.body.push_str(crate::l10n::t(key));
                 }
+            }
+            if prompt.dirty > 0 && data.reconnect_draft_unverified() {
+                prompt.draft_frozen = true;
+                prompt.body.push('\n');
+                prompt
+                    .body
+                    .push_str(crate::l10n::t("data_page.reconnect_draft_frozen"));
+            }
+            if data.previous_transaction_outcome_unknown() {
+                prompt.body.push('\n');
+                prompt
+                    .body
+                    .push_str(crate::l10n::t("data_page.previous_txn_unconfirmed"));
             }
         }
         if let Some(sql) = tab.sql.as_ref() {
@@ -5488,6 +5717,7 @@ impl TabSet {
                 if snapshot.unconfirmed_input
                     || data.write_outcome_unknown()
                     || data.transaction_outcome_unknown()
+                    || data.reconnect_draft_unverified()
                 {
                     self.finish_close_page(tab, false);
                     return;
@@ -7664,6 +7894,20 @@ mod tests {
                 }))
                 .unwrap();
             assert_eq!(session, reply.session_id);
+            let retired_generation = tab.session_generation.get().unwrap() - 1;
+            let before = tab.trace.borrow().len();
+            tabs.select_page(&tabs.page_at(0).unwrap());
+            tabs.route_table(
+                &tab.id,
+                retired_generation,
+                TableEvent::Transaction(crate::backend::table::TxnSnapshot::none()),
+            );
+            tabs.on_session_lost(&tab.id, retired_generation, "obsolete failure", false);
+            assert_eq!(tabs.current_id().as_deref(), Some(OBJECTS_TAB_ID));
+            tabs.select_page(&tab.page);
+            assert_eq!(tab.trace.borrow().len(), before);
+            assert_eq!(tab.session().as_deref(), Some(session.as_str()));
+
             page.set_sql("SELECT 1");
             assert!(page.execute());
             assert!(!page.execute());

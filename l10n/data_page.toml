@@ -261,16 +261,39 @@ status = "done"
 # -- 断连状态行（mark_disconnected，数据侧；results.rs 的归 #203） ------------
 
 [[entry]]
-key = "data_page.disconnect_dropped"
-zh = "已断开：{reason} 未提交的 {discarded} 行变更已丢弃；数据库事务已由后端强制回滚。"
-en = "Disconnected: {reason} {discarded} rows of uncommitted changes were discarded; the database transaction was force-rolled back by the backend."
-en_one = "Disconnected: {reason} 1 row of uncommitted changes was discarded; the database transaction was force-rolled back by the backend."
+key = "data_page.disconnect_draft_kept"
+zh = "未提交的更改已保留为草稿。"
+en = "Unsubmitted changes are retained as a draft."
+status = "done"
+
+[[entry]]
+key = "data_page.reconnect_connection_closed"
+zh = "表数据页已断开。请重新连接同一档案以恢复。"
+en = "The table session closed. Reconnect the same profile to restore it."
+status = "done"
+
+[[entry]]
+key = "data_page.reconnect_profile_changed"
+zh = "连接档案的参数已变化。当前表数据及草稿已保留，请从对象树打开新连接的表。"
+en = "The connection profile parameters changed. The current data and draft are retained. Open the table from the new connection in the object tree."
+status = "done"
+
+[[entry]]
+key = "data_page.reconnect_draft_frozen"
+zh = "无法确认对象身份连续或草稿基线，已保留草稿并禁止提交。核对草稿后可放弃更改，再刷新表数据。"
+en = "Object continuity or the draft baseline could not be verified. The draft is retained and submission is disabled. Review and discard the changes before refreshing."
+status = "done"
+
+[[entry]]
+key = "data_page.previous_txn_unconfirmed"
+zh = "上一会话的事务结果未确认。"
+en = "The transaction outcome from the previous session is unconfirmed."
 status = "done"
 
 [[entry]]
 key = "data_page.disconnect_plain"
-zh = "已断开：{reason} 数据库事务已由后端强制回滚。"
-en = "Disconnected: {reason} the database transaction was force-rolled back by the backend."
+zh = "已断开：{reason}"
+en = "Disconnected: {reason}"
 status = "done"
 
 [[entry]]
@@ -1407,9 +1430,9 @@ en = "The transaction failed: only rollback is possible, editing is frozen"
 status = "done"
 
 [[entry]]
-key = "data_page.disconnected_discarded_edit"
-zh = "已断开：未提交的更改已丢弃"
-en = "Disconnected: uncommitted changes were discarded"
+key = "data_page.disconnected_edits_paused"
+zh = "已断开：重新连接后才能确认草稿基线"
+en = "Disconnected: reconnect to verify the draft baseline"
 status = "done"
 
 # -- 风险确认（RiskAssessment::summary 与确认提交对话框） ----------------------------
@@ -3072,4 +3095,10 @@ status = "done"
 key = "data_page.structure_missing"
 zh = "对象已不存在。未提交的更改仍保留在此标签。"
 en = "The object no longer exists. Unsubmitted changes remain in this tab."
+status = "done"
+
+[[entry]]
+key = "data_page.inline_finish_composition"
+zh = "请先完成输入法组字，再暂存当前单元格。"
+en = "Finish composing text before staging the current cell."
 status = "done"

@@ -2,8 +2,8 @@
 
 ## 当前内容
 
-- `io.sqarvo.Sqarvo.desktop`：桌面入口文件，`Exec` 指向 `sqarvo-desktop`
-  （由 `frontend/linux` 构建的二进制重命名安装）。
+- `io.sqarvo.Sqarvo.desktop`：桌面入口通过 `sqarvo-desktop %F` 接收本地文件，使用系统 `application/vnd.sqlite3` MIME 类型关联 SQLite 数据库。
+  （由 `frontend/linux` 构建并以同名安装）。
 - 图标源文件在 [`docs/assets/brand/sqarvo-logo.svg`](../../docs/assets/brand/sqarvo-logo.svg)，打包时装成 `io.sqarvo.Sqarvo.svg`（与 `.desktop` 的 `Icon=` 对应）。项目自绘，非第三方产品图标。
 - `build-deb.sh`：一条命令产出 Debian / Ubuntu 安装包。
 
@@ -73,7 +73,7 @@ install -m755 /tmp/sqarvo-pkg/usr/bin/sqarvo-* ~/.local/bin/
 
 | 事件 | 条件 |
 |---|---|
-| `push` | 分支 `main`，或标签 `v*` |
+| `push` | 分支 `main` 先经过变更范围检查，纯文档改动及检查脚本改动可跳过构建；标签 `v*` 一律打包 |
 | `workflow_dispatch` | 手动触发 |
 
 **不在 `pull_request` 上跑**：release 构建两个 workspace 各一次，约 5 分钟；PR 阶段的编译

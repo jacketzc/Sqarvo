@@ -269,6 +269,10 @@ impl SqlToolbar {
         toolbar
     }
 
+    pub(crate) fn add_save_controls(&self, controls: &gtk::Box) {
+        self.actions.append(controls);
+    }
+
     pub(crate) fn widget(&self) -> &gtk::Overlay {
         &self.root
     }

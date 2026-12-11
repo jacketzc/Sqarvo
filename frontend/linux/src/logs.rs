@@ -17,6 +17,7 @@ use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::PathBuf;
 
 use adw::prelude::*;
+use gtk::gio;
 
 use crate::layout::{Gap, gap};
 
@@ -29,6 +30,28 @@ pub fn log_path() -> Option<PathBuf> {
             std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/state"))
         })?;
     Some(base.join("sqarvo").join("desktop.log"))
+}
+
+/// Open the configured log directory via the platform's default file manager.
+pub async fn open_directory(parent: &impl IsA<gtk::Window>) -> Result<(), &'static str> {
+    let path = log_path().ok_or("shell.logs.directory_unavailable")?;
+    let directory = path.parent().ok_or("shell.logs.directory_unavailable")?;
+    let file = gio::File::for_path(directory);
+    let info = file
+        .query_info_future(
+            "standard::type",
+            gio::FileQueryInfoFlags::NONE,
+            gtk::glib::Priority::DEFAULT,
+        )
+        .await
+        .map_err(|_| "shell.logs.directory_unavailable")?;
+    if info.file_type() != gio::FileType::Directory {
+        return Err("shell.logs.directory_unavailable");
+    }
+    gtk::FileLauncher::new(Some(&file))
+        .launch_future(Some(parent))
+        .await
+        .map_err(|_| "shell.logs.launch_failed")
 }
 
 /// 安装日志镜像；返回日志文件路径（安装失败返回 `None`，不影响启动）。

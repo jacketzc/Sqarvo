@@ -630,6 +630,7 @@ fn edit_request(
         deletes,
         acknowledge_risk: false,
         source_query_id: String::new(),
+        browse_edit_proof: String::new(),
     }
 }
 

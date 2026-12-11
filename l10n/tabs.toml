@@ -1852,3 +1852,63 @@ key = "tabs.query_discard_body"
 zh = "将丢弃此结果中尚未应用的编辑、待删除标记、新行和未确认输入，并清除撤销历史。已应用的数据库更改和当前事务不受影响。"
 en = "Discard edits, deletion marks, new rows, unconfirmed input, and undo history for this result. Applied database changes and the current transaction are unaffected."
 status = "done"
+
+[[entry]]
+key = "tabs.saved_query_save"
+zh = "保存查询"
+en = "Save Query"
+status = "done"
+
+[[entry]]
+key = "tabs.saved_query_saving"
+zh = "正在保存查询…"
+en = "Saving query…"
+status = "done"
+
+[[entry]]
+key = "tabs.saved_query_scope"
+zh = "请选择可用的连接和数据库，等待会话确认数据库后再试。"
+en = "Select an available connection and database, then wait for the session to confirm the database."
+status = "done"
+
+[[entry]]
+key = "tabs.saved_query_scope_changed"
+zh = "编辑器的连接或数据库已变更。请切回原数据库再保存。"
+en = "The editor connection or database has changed. Return to the original database before saving."
+status = "done"
+
+[[entry]]
+key = "tabs.saved_query_saved"
+zh = "查询已保存"
+en = "Query saved"
+status = "done"
+
+[[entry]]
+key = "tabs.sql_file_running"
+zh = "正在运行 SQL 文件…"
+en = "Running SQL file…"
+status = "done"
+
+[[entry]]
+key = "tabs.sql_file_cancelling"
+zh = "正在请求停止 SQL 文件…"
+en = "Requesting SQL file cancellation…"
+status = "done"
+
+[[entry]]
+key = "tabs.sql_file_finished"
+zh = "SQL 文件执行结束。"
+en = "SQL file execution finished."
+status = "done"
+
+[[entry]]
+key = "tabs.sql_file_extent_unknown"
+zh = "无法确认实际执行范围。请先核对数据库状态，再决定是否重试。"
+en = "The extent of execution could not be confirmed. Check the database before retrying."
+status = "done"
+
+[[entry]]
+key = "tabs.sql_file_stopped_session"
+zh = "已停止 SQL 文件并断开执行会话。已提交的写入可能保留。"
+en = "The SQL file was stopped and its session disconnected. Committed writes may remain."
+status = "done"

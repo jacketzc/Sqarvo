@@ -82,10 +82,16 @@ precondition = "当前档案和浏览会话收到结构变更范围"
 result = "只重读命中的已展开分类或对象子层。未加载层等待首次展开，过期响应由原加载代次丢弃。"
 source = "src/tree.rs::TreePanel::refresh_object_scope"
 
+[[component.interaction]]
+trigger = "load"
+precondition = "在对象树上放下本地文件"
+result = "与文件管理器打开共用单文件 schema 校验及预填流程。用实际文件身份查重，可定位硬链接、普通相对路径或 SQLite URI（含 mode=rwc 和 unix-none）的已有档案。SQLite 确认为内存库的 URI 档案不参与磁盘查重；无法验证磁盘身份时提示并停止新建。"
+source = "src/ui/sqlite_file_open.rs::install_drop"
+
 [component.sync.linux]
 state = "done"
-spec_hash = "b08b025fb6a7"
-evidence = "tests/ui/linux/test_04_tree.py::test_navigation_pointer_and_filter：真实方向键、Enter、筛选与清词恢复当前选择；tests/ui/linux/test_16_workspace_context.py::test_navigation_target_and_clear_selection：隐藏目标、失效资源与固定页；隔离 GTK reveal_failure_preserves_search_and_newer_explicit_selection、reveal_distinguishes_page_limit_complete_absence_and_incomplete_data。 S30 test_15_refresh_regressions.py::test_sql_editor_ddl_refreshes_objects_on_reentry 核对实库创建、改名、删除和脚本部分执行后同一树分类单次重读。"
+spec_hash = "920a088733a0"
+evidence = "tests/ui/linux/test_04_tree.py::test_navigation_pointer_and_filter：真实方向键、Enter、筛选与清词恢复当前选择；tests/ui/linux/test_16_workspace_context.py::test_navigation_target_and_clear_selection：隐藏目标、失效资源与固定页；隔离 GTK reveal_failure_preserves_search_and_newer_explicit_selection、reveal_distinguishes_page_limit_complete_absence_and_incomplete_data。 S30 test_15_refresh_regressions.py::test_sql_editor_ddl_refreshes_objects_on_reentry 核对实库创建、改名、删除和脚本部分执行后同一树分类单次重读。 隔离 X11 test_48_sqlite_file_open.py 验证空树接收 text/uri-list 拖放、预填路径以及重复档案定位。 隔离 X11 test_relative_sqlite_path_and_hardlink_locate_existing_profile 从硬链接定位由后端工作目录解析的普通相对路径和 SQLite URI，覆盖 unix-none、原 URI 保留和不可验证 VFS 的提示。"
 
 [[component]]
 id = "object_tree.tree.row"
@@ -488,18 +494,18 @@ kind = "item"
 a11y.name = "断开连接"
 status = "active"
 style.metrics = ["font_ui"]
-impl_notes = ["关闭该连接的浏览会话（树 / 搜索 / DDL）。设计工作区释放依赖此浏览身份的结构会话，并保留冻结草稿。数据页使用另一条会话，已加载数据仍可查看。"]
+impl_notes = ["关闭该连接的浏览会话（树 / 搜索 / DDL）。设计工作区释放依赖此浏览身份的结构会话，并保留冻结草稿。用户确认断开后，表标签释放各自的会话并保留已加载数据和草稿。"]
 
 [[component.interaction]]
 trigger = "click"
 precondition = "该连接已连接或浏览会话断开未确认"
-result = "先用「断开连接？」说明影响范围，默认取消。确认时复核原浏览会话。断开结果未确认时保留原会话身份并显示原因，仍可用此菜单项重新确认并重试。重试只处理浏览会话，保留已打开的标签及草稿。"
-source = "src/ui.rs::confirm_disconnect、src/browse.rs::ConnectionRegistry::dispatch"
+result = "先用「断开连接？」说明影响范围，默认取消。确认时复核原浏览会话。断开结果未确认时保留原会话身份并显示原因，仍可用此菜单项重新确认并重试。重试针对原浏览会话。再次连接同一档案后可恢复已有表标签。"
+source = "src/ui.rs::confirm_disconnect、src/browse.rs::ConnectionRegistry::dispatch、src/tabs/reconnect.rs"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "8a35f055f24b"
-evidence = "隔离 test_05_disconnect.py::test_menu_driven_active_disconnect 验证右击确认及双击复连。隔离 test_05_disconnect.py::test_menu_disconnect_retries_original_browse_session_without_closing_tabs 核对取消零请求、重试同一会话、保留草稿及原查询会话可执行。历史隔离 test_41_design_workspace_lease.py 验证断开冻结结构草稿。"
+spec_hash = "5b26d0fd97d0"
+evidence = "隔离 test_05_disconnect.py::test_menu_driven_active_disconnect 验证右击确认及双击复连。隔离 test_05_disconnect.py::test_menu_disconnect_retries_original_browse_session_without_closing_tabs 核对取消零请求、重试同一会话、保留草稿及原查询会话可执行。历史隔离 test_41_design_workspace_lease.py 验证断开冻结结构草稿。 V02 隔离 test_49_table_reconnect.py 与 v02_mariadb_reconnect_probe.py 核对真实右键断开和复连后在原表标签读写。"
 
 [[component]]
 id = "object_tree.ctx_menu.refresh_connection"
@@ -824,7 +830,7 @@ parent = "object_tree.ctx_menu"
 display_name = "公共对象命令"
 kind = "item"
 status = "active"
-a11y.name = "设计表 / 新建表 / 设计视图 / 新建视图 / 查看 DDL / 复制名称 / 复制限定名称 / 复制 DDL / 重命名表 / 删除表 / 删除视图 / 刷新"
+a11y.name = "设计表 / 新建表 / 设计视图 / 新建视图 / 查看 DDL / 复制名称 / 复制限定名称 / 复制 DDL / 重命名表 / 清空表 / 截断表 / 删除表 / 删除视图 / 刷新"
 style.slot = "overlay"
 style.metrics = ["font_ui"]
 impl_notes = [
@@ -841,10 +847,16 @@ precondition = "对象身份仍有效；查看 DDL 或复制 DDL 需要单一对
 result = "复制真实名称或 DDL，打开只读 DDL 对话框，或刷新该范围的 Objects、已展开树分类和相关 Inspector。实际权限拒绝保留原有剪贴板。表设计命令打开或复用独立设计标签。表改名与删除先展示完整计划，再校验草稿、结构身份、事务和游标。明确确认后派发。成功、部分生效及未知按实际结算范围刷新。失败或无法继续时显示原因。"
 source = "src/object_commands.rs::Commands::execute"
 
+[[component.interaction]]
+trigger = "click"
+precondition = "单选表且驱动声明能力。SQLite 仅清空；MariaDB 支持清空和截断。只读连接显示禁用原因。"
+result = "一次确认显示连接、完整限定表名、DELETE 触发器、外键、自增值和隐式提交语义。取消不写入。根据服务端验证的物理域保护相关连接的活动事务、游标与草稿。断线草稿按最后可验证的表和物理域判断。异域可继续。同域无关表仅在断线标签只剩本地草稿、游标已关闭且写入与事务状态均已确认时放行。派发前在原生锁内复核同域无关表。可能受影响或无法验证时保留草稿并阻止操作。执行进度窗口为非模态。操作结果使用随内容调整的原生提示框。受影响数据库域的旧编辑证明在派发和结算期间锁定。锁内复核明确拒绝且未派发时保留原证明。确认成功后刷新相关数据页，旧可编辑查询结果变为只读。未确认终态时提示核对数据库和重新打开工作区。"
+source = "src/tabs/table_actions.rs::TabSet::confirm_table_action"
+
 [component.sync.linux]
 state = "done"
-spec_hash = "e4c4ec4264fb"
-evidence = "test_39_object_commands.py 验证多选、剪贴板、真实 DDL、精确刷新与事务草稿保留。test_40_table_design.py 验证共享设计标签。test_44_schema_object_commands.py 在 S29 release 隔离 runner 中验证正式计划、改名身份迁移、精确删除以及数据、SQL 结果和事务游标冲突。 S30 test_45_view_design.py 核对普通视图对象入口及可用删除；test_45_structure_linkage.py 核对表改名、删除与工作区联动。"
+spec_hash = "56637a9989eb"
+evidence = "test_39_object_commands.py 验证多选、剪贴板、真实 DDL、精确刷新与事务草稿保留。test_40_table_design.py 验证共享设计标签。test_44_schema_object_commands.py 在 S29 release 隔离 runner 中验证正式计划、改名身份迁移、精确删除以及数据、SQL 结果和事务游标冲突。 S30 test_45_view_design.py 核对普通视图对象入口及可用删除；test_45_structure_linkage.py 核对表改名、删除与工作区联动。 V07 隔离 test_48_table_actions.py 两处入口确认、取消和 SQLite 截断隐藏，独立 SQLite 回读。 同文件符号链接的档案用例验证草稿阻止派发及原标签刷新。 断线查询草稿用例经两个菜单验证本地删除标记保留、同文件别名及触发器保护，以及清空同域无关和异域表。Objects 入口另验证无结算回执时阻止同域无关操作，并独立回读 SQLite。"
 
 [[component]]
 id = "object_tree.ctx_menu.commands.ddl"
@@ -881,3 +893,24 @@ superseded_by = "table_design.save"
 [component.sync.linux]
 state = "removed"
 evidence = "test_44_schema_object_commands.py 验证更多菜单已移除独立入口。"
+
+[[component]]
+id = "object_tree.ctx_menu.run_sql_file"
+parent = "object_tree.ctx_menu"
+display_name = "库菜单 → 运行 SQL 文件…"
+kind = "item"
+status = "active"
+native_control = "gtk:GtkPopoverMenu"
+a11y.name = "运行 SQL 文件…"
+a11y.tab = "在菜单内用方向键选择，Enter 打开"
+
+[[component.interaction]]
+trigger = "click"
+precondition = "右键菜单捕获了可用库或 schema"
+result = "以右键库行作为目标打开 SQL 文件选择器，读取成功后走 shell.menu.run_sql_file.confirm。"
+source = "src/tree.rs::TreePanel::menu_action、src/ui/sql_files.rs::choose"
+
+[component.sync.linux]
+state = "done"
+spec_hash = "e41c27727f74"
+evidence = "用例 tests/ui/linux/test_49_sql_files.py 与 v04_mariadb_sql_files_probe.py 覆盖库菜单。"

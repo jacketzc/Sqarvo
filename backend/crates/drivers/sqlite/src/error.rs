@@ -9,6 +9,13 @@ pub const SQLITE_READ_ONLY: ErrorCode = ErrorCode::from_static("sqlite.read_only
 pub const SQLITE_BUSY: ErrorCode = ErrorCode::from_static("sqlite.busy");
 /// 打开数据库失败（路径错误、不是数据库文件等）。
 pub const SQLITE_OPEN_FAILED: ErrorCode = ErrorCode::from_static("sqlite.open_failed");
+/// The selected file no longer refers to the same database.
+pub const SQLITE_FILE_CHANGED: ErrorCode = ErrorCode::from_static("sqlite.file_changed");
+/// The VFS could not prove which file it opened.
+pub const SQLITE_IDENTITY_UNAVAILABLE: ErrorCode =
+    ErrorCode::from_static("sqlite.identity_unavailable");
+/// The database header or schema is malformed.
+pub const SQLITE_INVALID_FILE: ErrorCode = ErrorCode::from_static("sqlite.invalid_file");
 /// 会话已关闭。
 pub const SESSION_CLOSED: ErrorCode = ErrorCode::from_static("sqlite.session_closed");
 /// 游标与当前查询状态不匹配。

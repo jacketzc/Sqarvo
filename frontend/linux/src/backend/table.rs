@@ -265,6 +265,7 @@ impl BrowseQuery {
 /// `BrowseTable` 的成功结果（一页）。
 #[derive(Debug, Clone, PartialEq)]
 pub struct BrowsePage {
+    pub browse_edit_proof: String,
     /// 列元数据（每页都返回；第一页决定界面列）。
     pub columns: Vec<TableColumn>,
     /// 本页行。
@@ -294,6 +295,7 @@ pub struct BrowsePage {
 /// 打开表时一次拿到的完整上下文（浏览首页 + 主键）。
 #[derive(Debug, Clone, PartialEq)]
 pub struct TableOpen {
+    pub browse_edit_proof: String,
     /// 目标表。
     pub table: TableEntry,
     /// 列（已补上主键位置）。
@@ -662,6 +664,10 @@ const INSERT_RPC_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(1
 ///
 /// 放在 `backend::table` 而不是 `client.rs`：插入是表数据域的语义（逐行结果 +
 /// 整批回滚 + 主键回传），而 `client.rs` 的职责只是把 RPC 长什么样封起来。
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Each argument maps to a field of the insert RPC"
+)]
 pub async fn insert_rows(
     client: &crate::backend::client::BackendClient,
     session_id: &str,
@@ -670,6 +676,7 @@ pub async fn insert_rows(
     rows: Vec<InsertRow>,
     acknowledge_risk: bool,
     source_query_id: &str,
+    browse_edit_proof: &str,
 ) -> Result<InsertReport, TableFailure> {
     let mut client = client
         .table_data_service()
@@ -684,6 +691,7 @@ pub async fn insert_rows(
         rows,
         acknowledge_risk,
         source_query_id: source_query_id.to_owned(),
+        browse_edit_proof: browse_edit_proof.to_owned(),
     };
     let response = tokio::time::timeout(INSERT_RPC_TIMEOUT, client.insert_rows(request))
         .await

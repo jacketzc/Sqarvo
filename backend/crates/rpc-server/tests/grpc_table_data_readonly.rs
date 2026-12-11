@@ -287,6 +287,7 @@ async fn browse_reports_connection_read_only_and_rejects_writes() {
             transaction_id: String::new(),
             query_id: String::new(),
             source_query_id: String::new(),
+            browse_edit_proof: String::new(),
             updates: vec![RowUpdate {
                 key: Some(RowKey {
                     values: vec![sqarvo_rpc_server::proto::services::v1::PrimaryKeyValue {

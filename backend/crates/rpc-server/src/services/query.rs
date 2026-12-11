@@ -16,6 +16,7 @@ use std::time::Duration;
 use sqarvo_common::{Error, ErrorCode, QueryId, SessionId};
 use sqarvo_connection::{RowChangeBatches, SessionManager};
 use sqarvo_driver_api::ExecuteRequest;
+use sqarvo_local_store::ProfileStore;
 use sqarvo_query_engine::QueryRegistry;
 use tonic::{Request, Response, Status};
 
@@ -23,7 +24,8 @@ use crate::error::to_status;
 use crate::proto::common::v1::Empty;
 use crate::proto::services::v1::{
     CancelQueryRequest, CloseQueryRequest, ExecuteQueryRequest, ExecuteQueryResponse,
-    FetchBatchRequest, FetchBatchResponse, query_service_server::QueryService,
+    ExecuteScriptRequest, FetchBatchRequest, FetchBatchResponse,
+    query_service_server::QueryService,
 };
 use crate::services::mapping;
 
@@ -34,6 +36,7 @@ pub struct QueryServiceImpl {
     sessions: Arc<SessionManager>,
     queries: Arc<QueryRegistry>,
     batches: Arc<RowChangeBatches>,
+    profiles: Option<ProfileStore>,
 }
 
 impl QueryServiceImpl {
@@ -58,22 +61,26 @@ impl QueryServiceImpl {
             sessions,
             queries,
             batches,
+            profiles: None,
         }
     }
-}
+    pub(super) fn with_profile_store(&mut self, profiles: ProfileStore) {
+        self.profiles = Some(profiles);
+    }
 
-#[tonic::async_trait]
-impl QueryService for QueryServiceImpl {
-    async fn execute(
+    async fn execute_sql(
         &self,
-        request: Request<ExecuteQueryRequest>,
+        session_id: String,
+        sql: String,
+        catalog: String,
+        max_rows_per_batch: u32,
+        timeout_millis: u32,
+        script: Option<execute::ScriptAdmission>,
     ) -> Result<Response<ExecuteQueryResponse>, Status> {
-        let request = request.into_inner();
-        if request.sql.trim().is_empty() {
+        if sql.trim().is_empty() {
             return Err(Status::invalid_argument("SQL must not be empty"));
         }
-        let session_id: SessionId = request
-            .session_id
+        let session_id: SessionId = session_id
             .parse()
             .map_err(|_| Status::invalid_argument("Invalid session ID format"))?;
 
@@ -86,9 +93,8 @@ impl QueryService for QueryServiceImpl {
         let max_rows = self
             .queries
             .limits()
-            .clamp_batch_rows(Some(request.max_rows_per_batch).filter(|rows| *rows > 0));
+            .clamp_batch_rows(Some(max_rows_per_batch).filter(|rows| *rows > 0));
         // ADR 0030：空串 = 不改变会话当前库（与 v0.3 之前完全一致）。
-        let catalog = request.catalog;
         let catalog = (!catalog.is_empty()).then_some(catalog);
         // 能力声明先于调用：驱动没声明切库就不发 `USE`，直接告诉客户端不支持。
         if catalog.is_some() && !handle.supports_catalog_switch() {
@@ -104,7 +110,7 @@ impl QueryService for QueryServiceImpl {
         // `auto_commit` 在 v0.1 无意义：SQLite 默认自动提交，事务由 M4 接线。
         let execution = ExecuteRequest {
             query_id,
-            sql: request.sql,
+            sql,
             max_rows: Some(max_rows),
             // 超时由服务端统一计时，驱动不需要重复实现。
             timeout: None,
@@ -116,11 +122,69 @@ impl QueryService for QueryServiceImpl {
             Arc::clone(&self.batches),
             execution,
             stopping,
+            script,
         );
         owner
-            .reply(handle, catalog, timeout_from_millis(request.timeout_millis))
+            .reply(handle, catalog, timeout_from_millis(timeout_millis))
             .await
             .map(Response::new)
+    }
+}
+
+#[tonic::async_trait]
+impl QueryService for QueryServiceImpl {
+    async fn execute(
+        &self,
+        request: Request<ExecuteQueryRequest>,
+    ) -> Result<Response<ExecuteQueryResponse>, Status> {
+        let request = request.into_inner();
+        self.execute_sql(
+            request.session_id,
+            request.sql,
+            request.catalog,
+            request.max_rows_per_batch,
+            request.timeout_millis,
+            None,
+        )
+        .await
+    }
+
+    async fn execute_script(
+        &self,
+        request: Request<ExecuteScriptRequest>,
+    ) -> Result<Response<ExecuteQueryResponse>, Status> {
+        let request = request.into_inner();
+        if request.sql.len() > 1024 * 1024 || request.sql.contains('\0') {
+            return Err(Status::invalid_argument(
+                "Expected a SQL file of at most 1 MiB without NUL bytes",
+            ));
+        }
+        let profile_id = uuid::Uuid::parse_str(&request.profile_id)
+            .map_err(|_| Status::invalid_argument("Invalid SQL file profile ID"))?;
+        if profile_id.is_nil() || request.profile_revision == 0 || request.catalog.is_empty() {
+            return Err(Status::invalid_argument(
+                "SQL file execution requires a confirmed profile revision and catalog",
+            ));
+        }
+        let profiles = self
+            .profiles
+            .clone()
+            .ok_or_else(|| Status::failed_precondition("Saved profiles are unavailable"))?;
+        let script = execute::ScriptAdmission {
+            profiles,
+            profile_id,
+            revision: request.profile_revision,
+            catalog: request.catalog,
+        };
+        self.execute_sql(
+            request.session_id,
+            request.sql,
+            String::new(),
+            0,
+            0,
+            Some(script),
+        )
+        .await
     }
 
     async fn fetch_batch(

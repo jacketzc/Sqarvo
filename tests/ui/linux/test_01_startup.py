@@ -135,14 +135,14 @@ def test_main_window_accessibility(app_bare):
     """
     frame = app_bare.frame()
     connect = A.find_one(frame, role_in=("button",), name="连接", timeout=20)
-    expect("sensitive" in A.states(connect), "「连接」按钮可用", A.states(connect))
+    A.wait_enabled(connect, 15, "握手后「连接」按钮可用")
     new_query = A.find_one(frame, role_in=("button",), name="新建查询", timeout=10)
     expect("sensitive" in A.states(new_query), "可创建未绑定查询")
     for name in ("Tables", "Views"):
         button = A.find_one(frame, role_in=("button",), name=name, timeout=10)
         expect("sensitive" not in A.states(button), f"「{name}」需要数据库目标")
     for name in ("Functions", "Queries"):
-        expect(not A.query(frame, role_in=("button",), name=name), f"隐藏未实现的 {name}")
+        expect(not A.query(frame, role_in=("button",), name=name), f"无数据库目标时隐藏 {name}")
 
 
 def test_connection_dialog_open_and_cancel(app_bare):
@@ -417,3 +417,50 @@ def test_sqlite_file_chooser_cancel_and_select(ui_instance):
         A.wait_gone(lambda: A.find_window(inst.app, title), 10, "选择已有文件后关闭")
         A.wait_until(lambda: A.text_value(path) == str(inst.db), 5, "选择的文件回填表单")
         expect("选择数据库文件失败" not in inst.log_text(), "取消和选择均未记录错误")
+
+
+def test_open_log_directory_unavailable(ui_instance):
+    """注册表组件: shell.menu, shell.menu.open_log_directory。"""
+    inst = ui_instance("missing_log_directory")
+    (inst.home / "state" / "sqarvo").touch()
+    inst.start(extra_args=("--lang", "zh"))
+    frame = inst.frame()
+    with step("log_directory_unavailable"):
+        A.window_action(frame, "win.open-log-directory")
+        dialog = A.wait_dialog(inst.app, "无法打开日志目录")
+        A.find_one(dialog, role_in=("label",), name="日志目录不可用。", timeout=5)
+
+
+def test_open_log_directory_uses_file_manager(ui_instance):
+    """注册表组件: shell.menu.open_log_directory。"""
+    inst = ui_instance("open_log_directory")
+    desktop_id = "sqarvo-test-file-manager.desktop"
+    applications = inst.home / "data" / "applications"
+    applications.mkdir()
+    received = inst.home / "received-uri"
+    handler = inst.home / "file-manager"
+    handler.write_text(
+        "#!/bin/sh\n"
+        f"printf '%s\\n' \"$1\" > {shlex.quote(str(received))}\n",
+        encoding="utf-8",
+    )
+    handler.chmod(0o700)
+    (applications / desktop_id).write_text(
+        "[Desktop Entry]\nType=Application\nName=Test file manager\n"
+        f"Exec=\"{handler}\" %u\nMimeType=inode/directory;\n",
+        encoding="utf-8",
+    )
+    (inst.home / "config" / "mimeapps.list").write_text(
+        f"[Default Applications]\ninode/directory={desktop_id};\n",
+        encoding="utf-8",
+    )
+    inst.start(extra_args=("--lang", "zh"))
+    frame = inst.frame()
+    directory = inst.home / "state" / "sqarvo"
+    with step("open_log_directory_in_file_manager"):
+        A.wait_until(directory.is_dir, 5, "日志目录已创建")
+        A.window_action(frame, "win.open-log-directory")
+        A.wait_until(lambda: received.exists() and received.read_text().strip(), 5,
+                     "默认文件管理器收到目录")
+        actual = received.read_text().strip()
+        expect(actual in (str(directory), directory.as_uri()), "打开本次实例的日志目录", actual)

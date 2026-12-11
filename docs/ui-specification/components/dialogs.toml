@@ -75,10 +75,16 @@ precondition = "从对象树 / 启动态按保存的凭据连接时凭据缺失�
 result = "打开预填对话框，状态行写「这条连接缺少密码，请编辑后重试（<原因>）」。引用缺失时先验证配置并跳过连接请求；引用已失效时显示本次连接返回的 credential.not_found"
 source = "src/browse.rs::saved_click_action、src/ui.rs::prompt_for_saved_credentials"
 
+[[component.interaction]]
+trigger = "load"
+precondition = "对象树拖放或文件管理器打开单个本地 SQLite 文件"
+result = "已有磁盘档案时可定位连接；SQLite 确认为内存库的 URI 档案不参与磁盘查重。驱动读取实际 schema 后才可预填。对格式损坏、多文件或无法核对已有档案身份分别提示，用户显式保存才建档。"
+source = "src/ui/sqlite_file_open.rs"
+
 [component.sync.linux]
 state = "done"
-spec_hash = "3c09ba4a0b76"
-evidence = "隔离 X11 test_01_startup.py::test_connection_dialog_open_and_cancel 验证新建与取消；test_save_and_connect_creates_another_profile_for_the_same_target 验证新建并连接；test_06_mcp_access.py::test_edit_profile_preserves_id_and_increments_revision 验证编辑预填路径、免密码与保存后保留 UUID 且不建立会话。"
+spec_hash = "75e35ebee16d"
+evidence = "隔离 X11 test_01_startup.py::test_connection_dialog_open_and_cancel 验证新建与取消；test_save_and_connect_creates_another_profile_for_the_same_target 验证新建并连接；test_06_mcp_access.py::test_edit_profile_preserves_id_and_increments_revision 验证编辑预填路径、免密码与保存后保留 UUID 且不建立会话。 隔离 X11 test_48_sqlite_file_open.py 核对冷启动预填、显式保存、重复定位和无效文件提示。 隔离 X11 test_48_sqlite_file_open.py 校验带 SQLite 魔数的损坏文件在预填前得到提示。 隔离 X11 test_48_sqlite_file_open.py 的 uri-unverified 场景核对无法确认已有档案时停止预填。"
 
 [[component]]
 id = "dialogs.connection.header"
@@ -145,10 +151,16 @@ precondition = "切换驱动或预填已保存档案"
 result = "按驱动族更新字段可见性、按能力重建 TLS 档位标签、补回被清空的主机和端口默认值。前端没有该驱动表单时禁用提交，并显示「此版本前端没有驱动「<driver_id>」的连接表单：请升级前端，或换一个驱动」；预填档案时保留该原因"
 source = "src/dialog.rs::ConnectionDialog::apply_selection、src/dialog.rs::ConnectionDialog::apply_saved"
 
+[[component.interaction]]
+trigger = "load"
+precondition = "快速打开已有 SQLite 文件"
+result = "自动选择 SQLite；本次新建表单固定驱动。"
+source = "src/dialog.rs::ConnectionDialog::apply_sqlite_file"
+
 [component.sync.linux]
 state = "done"
-spec_hash = "143aa5eab700"
-evidence = "隔离 X11 test_01_startup.py::test_connection_dialog_open_and_cancel 验证默认 MariaDB，test_save_and_connect_creates_another_profile_for_the_same_target 验证原生切换 SQLite。隔离 GTK dialog::tests::apply_saved_keeps_the_unsupported_driver_status 验证未知驱动的预填保留原因并禁用提交，已知免凭据驱动清空状态。"
+spec_hash = "5029b90bc3a6"
+evidence = "隔离 X11 test_01_startup.py::test_connection_dialog_open_and_cancel 验证默认 MariaDB，test_save_and_connect_creates_another_profile_for_the_same_target 验证原生切换 SQLite。隔离 GTK dialog::tests::apply_saved_keeps_the_unsupported_driver_status 验证未知驱动的预填保留原因并禁用提交，已知免凭据驱动清空状态。 隔离 X11 test_48_sqlite_file_open.py 核对冷启动预填、显式保存、重复定位和无效文件提示。"
 
 [[component]]
 id = "dialogs.connection.fields"
@@ -231,11 +243,17 @@ precondition = "点「保存并连接」且校验通过"
 result = "trim 后作为 SaveProfile 的档案名称和可选显示名。"
 source = "src/config.rs:222"
 
+[[component.interaction]]
+trigger = "load"
+precondition = "快速打开已有 SQLite 文件"
+result = "文件名预填为连接别名，用户可以修改。"
+source = "src/dialog.rs::ConnectionDialog::apply_sqlite_file"
+
 [component.sync.linux]
 state = "done"
-spec_hash = "34da2c5d7e0d"
+spec_hash = "acaba0a96c4f"
 commit = ""
-evidence = "tests/ui/linux/test_06_mcp_access.py::test_edit_profile_preserves_id_and_increments_revision 验证编辑别名与档案修订。"
+evidence = "tests/ui/linux/test_06_mcp_access.py::test_edit_profile_preserves_id_and_increments_revision 验证编辑别名与档案修订。 隔离 X11 test_48_sqlite_file_open.py 核对冷启动预填、显式保存、重复定位和无效文件提示。"
 
 [[component]]
 id = "dialogs.connection.fields.port"
@@ -402,10 +420,16 @@ precondition = "提交时路径为空或文件不存在"
 result = "状态行写「请填写数据库文件路径（例如 /home/me/app.db）」或「数据库文件不存在：<路径>（请选择已有文件，或先用 sqlite3 创建）」，不发任何 RPC"
 source = "src/driver_form.rs:210、src/driver_form.rs:217"
 
+[[component.interaction]]
+trigger = "load"
+precondition = "快速打开已有 SQLite 文件"
+result = "预填已经校验的本地文件路径。本次表单固定路径，测试连接和正式连接核对 SQLite 实际打开的文件身份。原路径被替换时提示重新打开，阻止建立错误档案。"
+source = "src/dialog.rs::ConnectionDialog::apply_sqlite_file"
+
 [component.sync.linux]
 state = "done"
-spec_hash = "221898cb35d9"
-evidence = "隔离 X11 test_01_startup.py::test_connection_form_switch_validation_and_pending 验证空路径与缺文件提示和真实 SQLite 连接。test_sqlite_file_chooser_cancel_and_select 验证原生选择器取消保留路径且无错误日志，接受已有文件后回填路径。"
+spec_hash = "a4eae33a0a17"
+evidence = "隔离 X11 test_01_startup.py::test_connection_form_switch_validation_and_pending 验证空路径与缺文件提示和真实 SQLite 连接。test_sqlite_file_chooser_cancel_and_select 验证原生选择器取消保留路径且无错误日志，接受已有文件后回填路径。 隔离 X11 test_48_sqlite_file_open.py 核对冷启动预填、显式保存、重复定位和无效文件提示。 隔离 X11 test_replaced_file_cannot_be_tested_or_saved 校验同路径替换被拒绝，档案保持空白。"
 
 [[component]]
 id = "dialogs.connection.fields.read_only"
@@ -493,10 +517,16 @@ precondition = "切换驱动，或上一次的错误已不适用"
 result = "状态行收起，旧驱动的错误不留在屏幕上"
 source = "src/dialog.rs:457、src/dialog.rs:599"
 
+[[component.interaction]]
+trigger = "load"
+precondition = "快速打开预填的 SQLite 文件已经被替换，再测试或保存连接"
+result = "显示「所选 SQLite 文件已更换。请关闭此窗口并重新打开文件。」并保留表单"
+source = "src/backend/connection.rs::ConnectionFailure::sqlite_file_changed"
+
 [component.sync.linux]
 state = "done"
-spec_hash = "e70dca7b6850"
-evidence = "§7.1 失败三段文案口径。隔离原生 GTK save_reply_unlocks_only_the_new_dialog_that_submitted_it 读取原窗口的 backend.unavailable，并核对后打开的凭据提示文本。late_test_reply_preserves_the_current_dialog_operation 验证迟到测试结果对当前操作的隔离。"
+spec_hash = "0e6bd29e4c2f"
+evidence = "§7.1 失败三段文案口径。隔离原生 GTK save_reply_unlocks_only_the_new_dialog_that_submitted_it 读取原窗口的 backend.unavailable，并核对后打开的凭据提示文本。late_test_reply_preserves_the_current_dialog_operation 验证迟到测试结果对当前操作的隔离。 隔离 X11 test_replaced_file_cannot_be_tested_or_saved 核对身份变化状态文案。"
 
 [[component]]
 id = "dialogs.connection.actions"

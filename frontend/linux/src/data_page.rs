@@ -63,6 +63,7 @@ use crate::table_data::{
 pub(crate) mod clipboard;
 pub(crate) mod editing;
 mod history;
+mod reconnect;
 pub(crate) mod selection;
 
 use editing::{ActiveEdit, FullEditor, FullValue};
@@ -1103,6 +1104,8 @@ pub struct DataPage {
     pending_browse: RefCell<Option<PendingBrowse>>,
     browse_request_id: Cell<u64>,
     structure_stale: Cell<bool>,
+    reconnecting: Cell<bool>,
+    reconnect_frozen: Cell<bool>,
     structure_missing: Cell<bool>,
     structure_request: Cell<Option<u64>>,
     checking_structure: Cell<bool>,
@@ -1183,6 +1186,7 @@ pub struct DataPage {
     driver_id: RefCell<Option<String>>,
     transactions_supported: Cell<bool>,
     transaction_unconfirmed: Cell<bool>,
+    previous_transaction_unconfirmed: Cell<bool>,
     /// 「开始事务」卡片（页内模态，见 [`DataPage::open_txn_chooser`]）。
     txn_card: gtk::Box,
     /// 卡片里的隔离级别选项容器（每次打开按驱动重建）。
@@ -1202,6 +1206,7 @@ pub struct DataPage {
     status_observer: RefCell<Option<StatusObserver>>,
     /// 最后一次成功读取数据的时间（状态栏「最后刷新」）。
     last_read: RefCell<Option<DataRead>>,
+    browse_edit_proof: RefCell<String>,
     read_failed: Cell<bool>,
     /// 最近一次读取完成时的摘要（`本页 500 行 · 还有下一页` / `空表`）。
     ///
@@ -1706,6 +1711,8 @@ impl DataPage {
             pending_browse: RefCell::new(None),
             browse_request_id: Cell::new(0),
             structure_stale: Cell::new(false),
+            reconnecting: Cell::new(false),
+            reconnect_frozen: Cell::new(false),
             structure_missing: Cell::new(false),
             structure_request: Cell::new(None),
             checking_structure: Cell::new(false),
@@ -1758,6 +1765,7 @@ impl DataPage {
             driver_id: RefCell::new(None),
             transactions_supported: Cell::new(false),
             transaction_unconfirmed: Cell::new(false),
+            previous_transaction_unconfirmed: Cell::new(false),
             txn_card: txn_card.clone(),
             txn_options: txn_options.clone(),
             isolation_choices: RefCell::new(Vec::new()),
@@ -1768,6 +1776,7 @@ impl DataPage {
             qa_steps_done: Cell::new(false),
             status_observer: RefCell::new(None),
             last_read: RefCell::new(None),
+            browse_edit_proof: RefCell::default(),
             read_failed: Cell::new(false),
             last_load_note: RefCell::new(String::new()),
             last_action_note: RefCell::new(String::new()),
@@ -3125,6 +3134,9 @@ impl DataPage {
     }
 
     fn browse_block_reason_for(&self, refresh: bool) -> Option<&'static str> {
+        if self.reconnect_frozen.get() {
+            return Some(l10n::t("data_page.reconnect_draft_frozen"));
+        }
         if self.structure_stale.get() {
             return Some(l10n::t(self.structure_reason()));
         }
@@ -3625,7 +3637,10 @@ impl DataPage {
         (self.callbacks.apply)(
             Vec::new(),
             Vec::new(),
-            SubmitOptions::insert(vec![row], acknowledge_risk),
+            SubmitOptions {
+                browse_edit_proof: self.browse_edit_proof.borrow().clone(),
+                ..SubmitOptions::insert(vec![row], acknowledge_risk)
+            },
         );
     }
 
@@ -4486,7 +4501,8 @@ impl DataPage {
 
     /// 是否只读（表级或只读事务）。
     pub fn is_read_only(&self) -> bool {
-        self.structure_stale.get()
+        self.reconnect_frozen.get()
+            || self.structure_stale.get()
             || self.write_outcome_unknown.get()
             || self.read_only_cause.borrow().is_some()
             || !self.badge.borrow().edits_allowed()
@@ -4498,6 +4514,14 @@ impl DataPage {
 
     pub(crate) fn transaction_outcome_unknown(&self) -> bool {
         self.transaction_unconfirmed.get()
+    }
+
+    pub(crate) fn previous_transaction_outcome_unknown(&self) -> bool {
+        self.previous_transaction_unconfirmed.get()
+    }
+
+    pub(crate) fn reconnect_draft_unverified(&self) -> bool {
+        self.reconnecting.get() || self.reconnect_frozen.get()
     }
 
     pub(crate) fn close_draft_revision(&self) -> (u64, u64) {
@@ -4534,6 +4558,9 @@ impl DataPage {
 
     /// 只读原因的完整说明（可读性优先；没有只读时为 `None`）。
     pub fn read_only_reason(&self) -> Option<String> {
+        if self.reconnect_frozen.get() && self.schema_has_pending_edits() {
+            return Some(l10n::t("data_page.reconnect_draft_frozen").to_owned());
+        }
         if self.structure_stale.get() {
             return Some(l10n::t(self.structure_reason()).to_owned());
         }
@@ -4546,7 +4573,7 @@ impl DataPage {
         match self.badge.borrow().status() {
             TxnStatus::Failed { .. } => Some(l10n::t("data_page.txn_failed_no_edit").to_owned()),
             TxnStatus::Disconnected => {
-                Some(l10n::t("data_page.disconnected_discarded_edit").to_owned())
+                Some(l10n::t("data_page.disconnected_edits_paused").to_owned())
             }
             _ => None,
         }
@@ -4608,6 +4635,10 @@ impl DataPage {
 
     /// A page carries the same candidate ID the worker used to update its effective spec.
     pub fn show_browse(self: &Rc<Self>, open: TableOpen, request: Option<u64>) {
+        if self.reconnecting.get() && request.is_none() {
+            self.finish_reconnect(open);
+            return;
+        }
         if self.structure_stale.get() && !self.checking_structure.get() {
             if request.is_some() && request == self.structure_request.get() {
                 self.structure_request.set(None);
@@ -4672,6 +4703,10 @@ impl DataPage {
 
     /// Failed browsing leaves the last page and effective spec intact.
     pub fn show_browse_failure(self: &Rc<Self>, failure: &TableFailure, request: Option<u64>) {
+        if self.reconnecting.get() && request.is_none() {
+            self.fail_reconnect(failure);
+            return;
+        }
         if self.structure_stale.get() && !self.checking_structure.get() {
             if request.is_some() && request == self.structure_request.get() {
                 self.structure_request.set(None);
@@ -4736,6 +4771,8 @@ impl DataPage {
     /// Replace the rendered page. Reuse the native columns when their schema is unchanged
     /// so view visibility, order and manual widths survive a successful query.
     fn show_open(self: &Rc<Self>, open: TableOpen) {
+        self.browse_edit_proof
+            .replace(open.browse_edit_proof.clone());
         self.write_outcome_unknown.set(false);
         let same_columns = self
             .table
@@ -4781,7 +4818,7 @@ impl DataPage {
             {
                 Some(ReadOnlyCause::View)
             }
-            cause => cause,
+            cause => cause.or_else(|| open.read_only.then_some(ReadOnlyCause::ServerReadOnly)),
         };
         self.read_only_cause.replace(read_only_cause);
 
@@ -5101,6 +5138,7 @@ impl DataPage {
             if let Some(table) = self.table.borrow().clone() {
                 let total = self.pager.get().total;
                 let open = TableOpen {
+                    browse_edit_proof: String::new(),
                     table,
                     columns: self.columns.borrow().clone(),
                     rows: Vec::new(),
@@ -5255,23 +5293,22 @@ impl DataPage {
 
     /// 断连后禁用写入，并保留事务回执是否明确的事实。
     pub fn mark_disconnected(self: &Rc<Self>, reason: &str, transaction_unconfirmed: bool) {
-        if self.pending_insert.take().is_some() {
+        if self.pending_insert.take().is_some() || self.pending_batch.borrow().is_some() {
             self.write_outcome_unknown.set(true);
         }
-        let unconfirmed = self.transaction_unconfirmed.get() || transaction_unconfirmed;
+        let unconfirmed = self.transaction_unconfirmed.get()
+            || transaction_unconfirmed
+            || self.badge.borrow().can_rollback();
         self.transaction_unconfirmed.set(unconfirmed);
+        self.reconnecting.set(false);
+        self.note_input_change();
+        self.txn_card.set_visible(false);
         self.hide_tool_panels();
         self.pending_browse.replace(None);
+        self.structure_request.set(None);
+        self.checking_structure.set(false);
         self.loading_page.set(false);
         self.set_busy(false);
-        let discarded = self
-            .draft
-            .borrow()
-            .as_ref()
-            .map_or(0, TableDraft::dirty_rows);
-        if let Some(draft) = self.draft.borrow_mut().as_mut() {
-            draft.discard();
-        }
         self.pending_batch.replace(None);
         // worker 已清空在途登记（断连清理）：界面不能再显示「取消提交」。
         self.submit.replace(None);
@@ -5286,22 +5323,17 @@ impl DataPage {
                 "data_page.txn_unconfirmed_notice",
                 &[("reason", reason.to_owned())],
             )
-        } else if discarded > 0 {
-            l10n::tf_n(
-                "data_page.disconnect_dropped",
-                i64::try_from(discarded).unwrap_or(i64::MAX),
-                &[
-                    ("reason", reason.to_owned()),
-                    ("discarded", discarded.to_string()),
-                ],
-            )
         } else {
             l10n::tf(
                 "data_page.disconnect_plain",
                 &[("reason", reason.to_owned())],
             )
         };
-        eprintln!("[data] 断连清理：丢弃 {discarded} 行未提交变更；事务结果未确认={unconfirmed}");
+        let text = if self.pending_change_count() > 0 {
+            format!("{text} {}", l10n::t("data_page.disconnect_draft_kept"))
+        } else {
+            text
+        };
         let text = if self.write_outcome_unknown.get() {
             format!("{text} {}", l10n::t("data_page.edit_result_unknown"))
         } else {
@@ -5312,7 +5344,13 @@ impl DataPage {
         } else {
             text
         };
+        let text = if self.previous_transaction_unconfirmed.get() {
+            format!("{text} {}", l10n::t("data_page.previous_txn_unconfirmed"))
+        } else {
+            text
+        };
         self.show_recovery(&text);
+        self.update_dirty_label();
         let loaded = self.row_count();
         self.set_status(
             &l10n::tf_n(
@@ -5393,6 +5431,10 @@ impl DataPage {
 
     /// 重新加载当前表（提交/回滚后刷新真实数据）。
     pub fn reload(self: &Rc<Self>) {
+        if self.reconnect_frozen.get() {
+            self.refresh_current_page();
+            return;
+        }
         if self.structure_stale.get() {
             self.retry_structure();
             return;
@@ -5412,6 +5454,15 @@ impl DataPage {
     }
 
     fn refresh_current_page(self: &Rc<Self>) {
+        if self.reconnect_frozen.get() {
+            if self.refresh_available() {
+                self.reconnecting.set(true);
+                self.set_loading_page(true);
+                self.set_status(l10n::t("data_page.browse_pending"), "normal");
+                (self.callbacks.refresh_page)();
+            }
+            return;
+        }
         if self.structure_stale.get() {
             self.retry_structure();
             return;
@@ -5765,34 +5816,34 @@ impl DataPage {
         self.badge.borrow().can_rollback() || self.operation_in_flight() || self.loading_page.get()
     }
 
-    /// Apply is available only for a new submission of confirmed local changes.
-    fn commit_available(&self) -> bool {
+    fn apply_available(&self) -> bool {
         !self.operation_in_flight()
             && !self
                 .submit
                 .borrow()
                 .as_ref()
                 .is_some_and(SubmitSnapshot::is_in_flight)
-            && !self.has_active_edit()
+            && !self.write_outcome_unknown.get()
             && !self.is_read_only()
             && matches!(
                 self.state.get(),
                 DataState::Ready | DataState::Empty | DataState::Error
             )
-            && self.pending_change_count() > 0
+            && (self.inline_target().is_some()
+                || !self.has_active_edit() && self.pending_change_count() > 0)
     }
 
     /// 行操作可用性：页内仍有按钮的动作读自身 `sensitive`，没有按钮的动作走显式谓词。
     ///
     /// 显式谓词：①「新增行」；②「重新读取」；③「撤销」「删除」（v0.2.5 起工具条按钮
     /// 已删）；④「应用 / 提交」（工具条「提交更改」亦已删，统一由状态栏承担，
-    /// 见 [`Self::commit_available`]）。
+    /// 见 [`Self::apply_available`]）。
     #[must_use]
     pub fn row_ops_state(&self) -> RowOpsState {
         let state = RowOpsState {
             add: self.add_row_available(),
             delete: self.delete_available(),
-            apply: self.commit_available(),
+            apply: self.apply_available(),
             undo: self.undo_available(),
             discard: self.discard_available(),
             refresh: self.refresh_available(),
@@ -5838,6 +5889,14 @@ impl DataPage {
     }
 
     fn refresh_block_reason(&self) -> Option<&'static str> {
+        if self.reconnect_frozen.get() && !self.is_disconnected() {
+            return if self.has_active_edit() || self.pending_change_count() > 0 {
+                Some(l10n::t("data_page.reconnect_draft_frozen"))
+            } else {
+                self.operation_in_flight()
+                    .then(|| l10n::t("data_page.row_ops_busy"))
+            };
+        }
         if self.structure_stale.get() {
             return self
                 .structure_refresh_blocked()
@@ -5972,7 +6031,12 @@ impl DataPage {
 
     /// 表数据页 Apply 只提交本地草稿，批次取消走独立 Stop。
     pub fn on_commit_clicked(self: &Rc<Self>) {
-        if !self.guard_active_edit() && self.commit_available() {
+        if !self.apply_available()
+            || self.inline_target().is_some() && self.finish_inline().is_err()
+        {
+            return;
+        }
+        if self.apply_available() && !self.has_active_edit() {
             self.request_commit();
         }
     }
@@ -6093,11 +6157,12 @@ impl DataPage {
         {
             let page = Rc::clone(self);
             let batch = batch.clone();
+            let revision = self.close_draft_revision();
             // 只接受第一次 response：某些版本在程序化触发 response 后还会以
             // close_response（cancel）再发一次，重复处理会既提交又打出「取消」。
             let handled = Rc::new(Cell::new(false));
             dialog.connect_response(None, move |_dialog: &adw::AlertDialog, response: &str| {
-                if handled.replace(true) {
+                if handled.replace(true) || page.close_draft_revision() != revision {
                     return;
                 }
                 if response == "confirm" {
@@ -6155,7 +6220,14 @@ impl DataPage {
                 page.qa_cancel_submit();
             });
         }
-        (self.callbacks.apply)(updates, deletes, SubmitOptions::changes(acknowledge_risk));
+        (self.callbacks.apply)(
+            updates,
+            deletes,
+            SubmitOptions {
+                browse_edit_proof: self.browse_edit_proof.borrow().clone(),
+                ..SubmitOptions::changes(acknowledge_risk)
+            },
+        );
     }
 
     /// 标记删除选中行（Ctrl/Shift 多选 → 批量语义，提交前可撤销）。
@@ -7498,7 +7570,7 @@ impl DataPage {
                 "data_page.txn_rollback_btn_tip"
             })));
         drop(badge);
-        // 提交入口只剩状态栏行操作组「应用（✓）」：其可用性由 [`Self::commit_available`]
+        // 提交入口只剩状态栏行操作组「应用（✓）」：其可用性由 [`Self::apply_available`]
         // 给出（在途可点即取消、取消中不可点、其余按可编辑 + 有待提交变更 + 不忙），
         // 末尾 `notify_status()` 推给状态栏。这里不再维护页内提交按钮的状态。
         // v0.2.5：「撤销」「删除」两个按钮已从这一行删掉（动作仍在状态栏行操作组，
@@ -7625,6 +7697,14 @@ impl DataPage {
                 l10n::tf("data_page.dot_last_action", &[("action", action)])
             )
         };
+        let tooltip = if self.previous_transaction_unconfirmed.get() {
+            format!(
+                "{tooltip}\n{}",
+                l10n::t("data_page.previous_txn_unconfirmed")
+            )
+        } else {
+            tooltip
+        };
         self.status_dot.set_tooltip_text(Some(&tooltip));
         self.status_dot
             .update_property(&[gtk::accessible::Property::Label(&tooltip)]);
@@ -7634,7 +7714,8 @@ impl DataPage {
             badge.can_commit() || badge.can_rollback()
         };
         let failed = matches!(self.badge.borrow().status(), TxnStatus::Failed { .. })
-            || self.transaction_unconfirmed.get();
+            || self.transaction_unconfirmed.get()
+            || self.previous_transaction_unconfirmed.get();
         set_class(&self.status_dot_core, "failed", failed);
         let (dirty_on, txn_on) = if failed {
             (false, false)
@@ -7880,6 +7961,7 @@ mod top_toolbar_tests {
         field.primary_key_position = Some(1);
         let value = crate::table_data::parse_cell_input("first", &field).unwrap();
         TableOpen {
+            browse_edit_proof: String::new(),
             table: TableEntry {
                 reference: ObjectRef {
                     session_id: "test-session-first".to_owned(),
@@ -8267,6 +8349,7 @@ mod top_toolbar_tests {
             }
             page.show_browse(
                 TableOpen {
+                    browse_edit_proof: String::new(),
                     table: TableEntry {
                         reference: ObjectRef::default(),
                         display_name: "fixture".to_owned(),

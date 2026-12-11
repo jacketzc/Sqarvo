@@ -341,15 +341,17 @@ def start_bus(stack, run, env):
     ready(keyring, keyring_ready, "private Secret Service")
 
 
-def write_profiles(run, env, port, password):
+def write_profiles(run, env, port, password, *, capture=False):
     sqlite = run / "workspace.sqlite"
     with closing(sqlite3.connect(sqlite)) as db, db:
         db.execute("CREATE TABLE notes (id INTEGER PRIMARY KEY, topic TEXT NOT NULL, body TEXT NOT NULL)")
         db.execute("INSERT INTO notes VALUES (1, 'Commerce', 'Review daily sales by order date')")
 
     profiles = []
-    for name, database in (("Commerce", "commerce"), ("Analytics", "analytics"),
-                           ("Local Workspace", None)):
+    profiles_to_save = [("Analytics", "analytics"), ("Local Workspace", None)]
+    if not capture:
+        profiles_to_save.insert(0, ("Commerce", "commerce"))
+    for name, database in profiles_to_save:
         profile_id = str(uuid.uuid4())
         reference = f"sqarvo:conn/{profile_id}" if database else None
         if reference:
@@ -415,18 +417,60 @@ def launch(args, run, stack):
     port, password = start_database(stack, run, env, args.mariadb_basedir)
     start_display(stack, run, env)
     start_bus(stack, run, env)
-    write_profiles(run, env, port, password)
+    write_profiles(run, env, port, password, capture=args.capture is not None)
 
     # Expose only this session's non-secret addresses for window capture and AT-SPI.
     (run / "session.env").write_text("".join(
         f"export {key}='{env[key]}'\n" for key in ("DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS", "XDG_CONFIG_HOME")
     ))
-    app = stack.enter_context(service(
-        [args.desktop, "--lang", "en", "--theme", "light", "--tier", "compact",
-         "--window-size", "1660x1000"], env, run / "app.log", cwd=run,
-    ))
+    command = [args.desktop, "--lang", "en", "--theme", args.theme, "--tier", "compact",
+               "--window-size", "1660x1000"]
+    capture = run / "showcase.png"
+    if args.capture:
+        profile = run / "capture-profile.json"
+        profile.write_text(json.dumps({
+            "driver": "mariadb", "host": "127.0.0.1", "port": port, "database": "commerce",
+            "username": "showcase", "tls_mode": "disabled", "name": "Commerce",
+        }), encoding="utf-8")
+        env["SQARVO_SHOWCASE_PASSWORD"] = password
+        command.extend([
+            "--qa-profile", profile, "--qa-password-env", "SQARVO_SHOWCASE_PASSWORD",
+            "--qa-tree-expand", "commerce",
+        ])
+        if args.view == "table":
+            command.extend(["--qa-tree-open", "orders"])
+        else:
+            sql = run / "showcase.sql"
+            sql.write_text(
+                "SELECT status, COUNT(*) AS order_count,\n"
+                "       SUM(total_amount) AS total_amount\n"
+                "FROM orders\n"
+                "GROUP BY status\n"
+                "ORDER BY order_count DESC;\n",
+                encoding="utf-8",
+            )
+            command.extend(["--qa-sql-file", sql, "--qa-execute"])
+    app = stack.enter_context(service(command, env, run / "app.log", cwd=run))
     print(f"Private showcase session: {run} (frontend PID {app.pid})")
-    print("Close Sqarvo or press Ctrl+C here to remove the session and database.", flush=True)
+    if not args.capture:
+        print("Close Sqarvo or press Ctrl+C here to remove the session and database.", flush=True)
+    if args.capture:
+        marker = "[data] offset 0" if args.view == "table" else "结果读完，共"
+        ready(app, lambda: marker in (run / "app.log").read_text(errors="replace"),
+              f"showcase {args.view} data")
+        active = subprocess.check_output(["xprop", "-root", "_NET_ACTIVE_WINDOW"],
+                                         env=env, text=True, timeout=3).split()[-1]
+        owner = subprocess.check_output(["xprop", "-id", active, "_NET_WM_PID"],
+                                        env=env, text=True, timeout=3).split()[-1]
+        if owner != str(app.pid):
+            raise RuntimeError("the active showcase window belongs to a different process")
+        subprocess.run(["gnome-screenshot", "--window", "--delay=1", "--file", capture],
+                       env=env, check=True, timeout=12)
+        if not capture.is_file():
+            raise RuntimeError("the desktop did not produce the requested capture")
+        shutil.copyfile(capture, args.capture)
+        print(f"Wrote {args.capture}")
+        return 0
     result = app.wait()
     if result:
         raise RuntimeError(f"Sqarvo exited with status {result}")
@@ -440,6 +484,9 @@ def main():
     parser.add_argument("--backend", type=Path, default=repo / "backend/target/debug/sqarvo-backend")
     parser.add_argument("--mariadb-basedir", type=Path, default=Path("/usr"))
     parser.add_argument("--mariadb-libdir", type=Path, help="library directory for an unpacked MariaDB")
+    parser.add_argument("--theme", choices=("light", "dark"), default="light")
+    parser.add_argument("--capture", type=Path, help="write a screenshot from the private showcase")
+    parser.add_argument("--view", choices=("table", "query"), default="table")
     parser.add_argument("--icon-theme", help="installed GTK icon theme for the private session")
     parser.add_argument("--print-seed-sql", action="store_true", help="print deterministic SQL without starting services")
     args = parser.parse_args()
@@ -456,6 +503,9 @@ def main():
     for binary in ("Xvfb", "openbox", "xauth", "xdpyinfo", "xprop", "dbus-daemon", "gdbus", "gnome-keyring-daemon"):
         if not shutil.which(binary, path="/usr/local/bin:/usr/bin:/bin"):
             parser.error(f"missing {binary}")
+
+    if args.capture and not shutil.which("gnome-screenshot", path="/usr/local/bin:/usr/bin:/bin"):
+        parser.error("missing gnome-screenshot")
 
     def interrupted(signum, _frame):
         raise KeyboardInterrupt(signum)

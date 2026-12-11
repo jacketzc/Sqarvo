@@ -31,6 +31,7 @@ use crate::error::{
     SESSION_CLOSED, SQLITE_CURSOR_INVALID, SQLITE_QUERY_ACTIVE, SQLITE_STATEMENT_INDEX_INVALID,
     map_open_error, map_sqlite_error,
 };
+use crate::file_identity::FileIdentity;
 
 /// 默认每批行数。
 const DEFAULT_BATCH_ROWS: u32 = 200;
@@ -45,6 +46,7 @@ enum Command {
     Execute {
         request: ExecuteRequest,
         explain: bool,
+        script: bool,
         cancel: Option<QueryCancellation>,
         reply: oneshot::Sender<Result<ExecutionStart>>,
     },
@@ -251,6 +253,7 @@ struct QueryState {
 ///
 /// 连接、语句与游标都由专用线程持有；异步侧只通过 channel 发送命令。
 pub struct SqliteSession {
+    table_action_domain: Option<String>,
     read_only: bool,
     session_id: SessionId,
     sender: mpsc::UnboundedSender<Command>,
@@ -263,14 +266,27 @@ pub struct SqliteSession {
 
 impl SqliteSession {
     pub(crate) async fn connect(path: String, read_only: bool) -> Result<Self> {
-        Self::connect_with_mode(path, read_only, false).await
+        Self::connect_with_mode(path, read_only, false, None).await
     }
 
     pub(crate) async fn connect_existing(path: String, read_only: bool) -> Result<Self> {
-        Self::connect_with_mode(path, read_only, true).await
+        Self::connect_with_mode(path, read_only, true, None).await
     }
 
-    async fn connect_with_mode(path: String, read_only: bool, existing: bool) -> Result<Self> {
+    pub(crate) async fn connect_selected(
+        path: String,
+        read_only: bool,
+        identity: FileIdentity,
+    ) -> Result<Self> {
+        Self::connect_with_mode(path, read_only, true, Some(identity)).await
+    }
+
+    async fn connect_with_mode(
+        path: String,
+        read_only: bool,
+        existing: bool,
+        identity: Option<FileIdentity>,
+    ) -> Result<Self> {
         let (sender, receiver) = mpsc::unbounded_channel();
         let (ready_sender, ready_receiver) = oneshot::channel();
         let session_id = SessionId::new();
@@ -289,14 +305,7 @@ impl SqliteSession {
                 let _native_owner = native_owner;
                 let uses_file_uri = path.starts_with("file:");
                 let connection = if existing {
-                    let flags = if read_only {
-                        OpenFlags::SQLITE_OPEN_READ_ONLY
-                    } else {
-                        OpenFlags::SQLITE_OPEN_READ_WRITE
-                    };
-                    Connection::open_with_flags(&path, flags)
-                        .map_err(map_open_error)
-                        .and_then(configure_busy_timeout)
+                    open_existing_connection(&path, read_only, identity)
                 } else {
                     open_connection(&path, read_only)
                 };
@@ -308,7 +317,17 @@ impl SqliteSession {
                     }
                 };
                 let interrupt = Arc::new(connection.get_interrupt_handle());
-                if ready_sender.send(Ok(Arc::clone(&interrupt))).is_err() {
+                let domain = connection.path().and_then(|path| {
+                    if path.is_empty() {
+                        // A URI can open a named shared-memory database.
+                        return (!uses_file_uri).then(|| format!("sqlite-private:{session_id}"));
+                    }
+                    crate::table_action::file_domain(&connection, "main", path)
+                });
+                if ready_sender
+                    .send(Ok((Arc::clone(&interrupt), domain)))
+                    .is_err()
+                {
                     return;
                 }
                 run_connection(connection, receiver, thread_state, uses_file_uri);
@@ -317,11 +336,12 @@ impl SqliteSession {
                 Error::internal("Could not start SQLite session thread").with_source(error)
             })?;
 
-        let interrupt = ready_receiver.await.map_err(|_| {
+        let (interrupt, table_action_domain) = ready_receiver.await.map_err(|_| {
             Error::internal("SQLite session thread exits before connection completes")
         })??;
 
         Ok(Self {
+            table_action_domain,
             read_only,
             session_id,
             sender,
@@ -552,6 +572,7 @@ fn run_connection(
             Command::Execute {
                 request,
                 explain,
+                script,
                 cancel,
                 reply,
             } => {
@@ -559,10 +580,14 @@ fn run_connection(
                 if explain && reply.is_closed() {
                     continue;
                 }
+                if script && snapshot_settings.is_some() {
+                    let _ = reply.send(Err(script_requires_idle_session()));
+                    continue;
+                }
                 if execute_statement(
-                    &connection,
+                    &mut connection,
                     request,
-                    (&[], explain, cancel.as_ref()),
+                    (&[], explain, script, cancel.as_ref()),
                     reply,
                     &mut receiver,
                     &mut transaction,
@@ -582,9 +607,9 @@ fn run_connection(
                     timeout: request.timeout,
                 };
                 if execute_statement(
-                    &connection,
+                    &mut connection,
                     prepared,
-                    (&request.params, false, None),
+                    (&request.params, false, false, None),
                     reply,
                     &mut receiver,
                     &mut transaction,
@@ -993,13 +1018,13 @@ fn reset_query_only(connection: &Connection) {
 /// 普通执行与参数化执行共用这里：事务失败守卫、活跃查询标记与取消标志的
 /// 复位路径只有一份，避免参数化成为绕过事务状态的旁路。返回 `true` 表示会话应关闭。
 fn execute_statement(
-    connection: &Connection,
+    connection: &mut Connection,
     request: ExecuteRequest,
-    (params, explain, cancel): (&[Value], bool, Option<&QueryCancellation>),
+    (params, explain, script, cancel): (&[Value], bool, bool, Option<&QueryCancellation>),
     reply: oneshot::Sender<Result<ExecutionStart>>,
     receiver: &mut mpsc::UnboundedReceiver<Command>,
     transaction: &mut Option<OpenTransaction>,
-    state: &QueryState,
+    state: &Arc<QueryState>,
 ) -> bool {
     if transaction.is_some_and(|open| !open.is_active()) {
         // 事务已被 SQLite 回滚：此时执行语句会落进自动提交模式，
@@ -1019,6 +1044,109 @@ fn execute_statement(
         state.cancelled.store(false, Ordering::SeqCst);
         *active = Some(request.query_id);
     }
+    let close = if script {
+        let _ = reply.send(execute_file(connection, &request.sql, state, cancel));
+        false
+    } else {
+        execute_with_results(
+            connection,
+            request,
+            (params, explain),
+            reply,
+            receiver,
+            state,
+        )
+    };
+    observe_transaction(connection, transaction);
+    *state
+        .active
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    close
+}
+
+fn script_requires_idle_session() -> Error {
+    Error::failed_precondition(
+        ErrorCode::TRANSACTION_ALREADY_ACTIVE,
+        "SQL file execution requires a session without an open transaction",
+    )
+}
+
+fn file_cancelled(state: &QueryState, cancel: Option<&QueryCancellation>) -> bool {
+    state.cancelled.load(Ordering::SeqCst) || cancel.is_some_and(QueryCancellation::is_cancelled)
+}
+
+struct FileProgress<'a>(&'a mut Connection);
+
+impl Drop for FileProgress<'_> {
+    fn drop(&mut self) {
+        let _ = self.0.progress_handler(0, None::<fn() -> bool>);
+    }
+}
+
+fn execute_file(
+    connection: &mut Connection,
+    sql: &str,
+    state: &Arc<QueryState>,
+    cancel: Option<&QueryCancellation>,
+) -> Result<ExecutionStart> {
+    if !connection.is_autocommit() {
+        return Err(script_requires_idle_session());
+    }
+    let progress_state = Arc::clone(state);
+    let progress_cancel = cancel.cloned();
+    // An interrupt on an idle connection is transient. Keep cancellation visible at
+    // native VM checkpoints, including the jump at the beginning of a short write.
+    connection
+        .progress_handler(
+            1,
+            Some(move || file_cancelled(&progress_state, progress_cancel.as_ref())),
+        )
+        .map_err(|error| map_sqlite_error(error, "Failed to install SQLite script cancellation"))?;
+    let progress = FileProgress(connection);
+    let connection = &*progress.0;
+    let mut offset = 0;
+    let mut index = 0;
+    loop {
+        if file_cancelled(state, cancel) {
+            return Err(cancelled_error());
+        }
+        let Some(segment) = crate::sql::next_segment(connection, sql, offset)
+            .map_err(|error| script_error(error, index))?
+        else {
+            return Ok(ExecutionStart::script_complete());
+        };
+        // The native prepare tail handles trigger bodies and quoted separators. Step
+        // through every row without materializing or retaining application values.
+        let row_error = |error| {
+            script_error(
+                map_sqlite_error(error, "Failed to execute SQLite statement"),
+                index,
+            )
+        };
+        let mut statement = connection.prepare(&segment.sql).map_err(row_error)?;
+        let mut rows = statement.query([]).map_err(row_error)?;
+        loop {
+            if file_cancelled(state, cancel) {
+                return Err(cancelled_error());
+            }
+            if rows.next().map_err(row_error)?.is_none() {
+                break;
+            }
+        }
+        offset = segment.next;
+        index += 1;
+    }
+}
+
+fn execute_with_results(
+    connection: &Connection,
+    request: ExecuteRequest,
+    (params, explain): (&[Value], bool),
+    reply: oneshot::Sender<Result<ExecutionStart>>,
+    receiver: &mut mpsc::UnboundedReceiver<Command>,
+    state: &QueryState,
+) -> bool {
     // 引擎切分探测（#187）：单语句走既有流式路径，行为完全不变；
     // 多语句走顺序急执行 + 缓冲路径。参数化执行保持单语句：参数在多语句
     // 脚本里没有明确的绑定对象，显式拒绝而不是静默只执行第一条。
@@ -1028,7 +1156,7 @@ fn execute_statement(
     } else {
         crate::sql::probe(connection, &request.sql)
     };
-    let close = match probe {
+    match probe {
         Ok(crate::sql::ScriptProbe::Multiple { first }) => {
             if params.is_empty() {
                 serve_script(connection, request, first, reply, receiver, state)
@@ -1047,14 +1175,7 @@ fn execute_statement(
             let _ = reply.send(Err(error));
             false
         }
-    };
-    observe_transaction(connection, transaction);
-    *state
-        .active
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
-    state.cancelled.store(false, Ordering::SeqCst);
-    close
+    }
 }
 
 /// 执行查询并服务后续 `Fetch`，直到查询结束、会话关闭或通道断开。
@@ -1872,6 +1993,41 @@ fn prepare_error(error: rusqlite::Error) -> Error {
 
 #[async_trait::async_trait]
 impl DriverSession for SqliteSession {
+    fn table_action_query_identity(
+        &self,
+        target: &sqarvo_driver_api::QueryEditTarget,
+    ) -> Option<u64> {
+        target.version.parse().ok()
+    }
+
+    fn table_action_domain(&self) -> Option<String> {
+        self.table_action_domain.clone()
+    }
+
+    async fn table_target_domain(
+        &self,
+        object: &sqarvo_driver_api::ObjectRef,
+    ) -> Result<Option<String>> {
+        let catalog = object.qualified_name.catalog.as_deref().unwrap_or("");
+        if catalog.is_empty()
+            || catalog.eq_ignore_ascii_case("main")
+            || catalog.eq_ignore_ascii_case("temp")
+        {
+            return Ok(self.table_action_domain.clone());
+        }
+        match self
+            .table_data_call(crate::table_data::TableDataRequest::ResolveDomain(
+                object.clone(),
+            ))
+            .await?
+        {
+            crate::table_data::TableDataReply::Domain(domain) => Ok(domain),
+            _ => Err(Error::internal(
+                "SQLite returned an unexpected table domain reply",
+            )),
+        }
+    }
+
     fn session_id(&self) -> SessionId {
         self.session_id
     }
@@ -1981,14 +2137,27 @@ impl DriverSession for SqliteSession {
     ) -> Result<ExecutionStart> {
         self.send_execute(request, false, Some(cancel))
             .await
-            .map_err(|error| {
-                if error.code() == SESSION_CLOSED {
-                    Error::not_found(ErrorCode::SESSION_NOT_FOUND, "SQLite query worker exited")
-                        .with_source(error)
-                } else {
-                    error
-                }
-            })
+            .map_err(Self::classify_worker_loss)
+    }
+
+    fn dispatch_script(
+        &self,
+        request: ExecuteRequest,
+        cancel: QueryCancellation,
+    ) -> Result<CommandReply<ExecutionStart>> {
+        let receipt = self.queue_command(|reply| Command::Execute {
+            request,
+            explain: false,
+            script: true,
+            cancel: Some(cancel),
+            reply,
+        })?;
+        Ok(Box::pin(async move {
+            receipt
+                .await
+                .unwrap_or_else(|_| Err(Self::closed_error()))
+                .map_err(Self::classify_worker_loss)
+        }))
     }
 
     async fn execute_explain(&self, request: ExecuteRequest) -> Result<ExecutionStart> {
@@ -2013,6 +2182,7 @@ impl DriverSession for SqliteSession {
             .send(Command::Execute {
                 request,
                 explain: false,
+                script: false,
                 cancel: None,
                 reply,
             })
@@ -2242,6 +2412,15 @@ impl DriverSession for SqliteSession {
 }
 
 impl SqliteSession {
+    fn classify_worker_loss(error: Error) -> Error {
+        if error.code() == SESSION_CLOSED {
+            Error::not_found(ErrorCode::SESSION_NOT_FOUND, "SQLite query worker exited")
+                .with_source(error)
+        } else {
+            error
+        }
+    }
+
     async fn send_execute(
         &self,
         request: ExecuteRequest,
@@ -2251,6 +2430,7 @@ impl SqliteSession {
         let wait = self.queue_command(|reply| Command::Execute {
             request,
             explain,
+            script: false,
             cancel,
             reply,
         })?;
@@ -2320,6 +2500,61 @@ pub(crate) fn open_connection(path: &str, read_only: bool) -> Result<Connection>
     configure_busy_timeout(connection)
 }
 
+/// Opens a literal file path without SQLite's CREATE or URI flags.
+pub(crate) fn open_existing_connection(
+    path: &str,
+    read_only: bool,
+    identity: Option<FileIdentity>,
+) -> Result<Connection> {
+    if let Some(identity) = identity {
+        identity.verify_path(std::path::Path::new(path))?;
+    }
+    let flags = if read_only {
+        OpenFlags::SQLITE_OPEN_READ_ONLY
+    } else {
+        OpenFlags::SQLITE_OPEN_READ_WRITE
+    };
+    let flags = if identity.is_some() {
+        flags | OpenFlags::SQLITE_OPEN_NOFOLLOW
+    } else {
+        flags
+    };
+    let connection = Connection::open_with_flags(path, flags).map_err(map_open_error)?;
+    if let Some(identity) = identity {
+        identity.verify_connection(&connection)?;
+        if connection.path() != Some(path) {
+            return Err(Error::new(
+                crate::error::SQLITE_IDENTITY_UNAVAILABLE,
+                ErrorCategory::FailedPrecondition,
+                "SQLite resolved the selected file to a different path",
+            ));
+        }
+    }
+    let connection = configure_busy_timeout(connection)?;
+    // Opening a handle is lazy. Force SQLite to read the actual database schema.
+    connection
+        .query_row("SELECT count(*) FROM sqlite_schema", [], |row| {
+            row.get::<_, i64>(0)
+        })
+        .map_err(|error| {
+            if matches!(
+                error.sqlite_error_code(),
+                Some(rusqlite::ErrorCode::NotADatabase | rusqlite::ErrorCode::DatabaseCorrupt)
+            ) {
+                Error::invalid_argument(
+                    crate::error::SQLITE_INVALID_FILE,
+                    "Malformed SQLite database",
+                )
+            } else {
+                map_sqlite_error(error, "Failed to read the SQLite database schema")
+            }
+        })?;
+    if let Some(identity) = identity {
+        identity.verify_path(std::path::Path::new(path))?;
+    }
+    Ok(connection)
+}
+
 fn configure_busy_timeout(connection: Connection) -> Result<Connection> {
     connection
         .busy_timeout(BUSY_TIMEOUT)
@@ -2365,6 +2600,72 @@ mod type_mapping_tests {
 #[cfg(test)]
 mod execute_cancellation_tests {
     use super::*;
+
+    #[test]
+    fn file_cancel_during_native_prepare_preserves_only_committed_prefix() {
+        use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+        use std::sync::mpsc::sync_channel;
+        use std::time::Duration;
+
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let mut connection = Connection::open(file.path()).unwrap();
+        connection
+            .execute_batch("CREATE TABLE prefix(id); CREATE TABLE following(id);")
+            .unwrap();
+        let interrupt = connection.get_interrupt_handle();
+        let state = Arc::new(QueryState {
+            session_id: SessionId::new(),
+            active: Mutex::new(Some(QueryId::new())),
+            cancelled: AtomicBool::new(false),
+            snapshot_retired: AtomicBool::new(false),
+        });
+        let (pause_signal, paused) = sync_channel(1);
+        let (resume, resumed) = sync_channel(1);
+        let mut prepares = 0;
+        connection
+            .authorizer(Some(move |ctx: AuthContext<'_>| {
+                if matches!(
+                    ctx.action,
+                    AuthAction::Insert {
+                        table_name: "following"
+                    }
+                ) {
+                    prepares += 1;
+                    // The first native prepare locates the tail. Pause the second,
+                    // executable prepare before control returns to the row step.
+                    if prepares == 2 {
+                        pause_signal.send(()).unwrap();
+                        resumed.recv_timeout(Duration::from_secs(3)).unwrap();
+                    }
+                }
+                Authorization::Allow
+            }))
+            .unwrap();
+        let executing = Arc::clone(&state);
+        let thread = std::thread::spawn(move || {
+            execute_file(
+                &mut connection,
+                "INSERT INTO prefix VALUES (1); INSERT INTO following VALUES (2);",
+                &executing,
+                None,
+            )
+        });
+        paused.recv_timeout(Duration::from_secs(3)).unwrap();
+        state.cancelled.store(true, Ordering::SeqCst);
+        interrupt.interrupt();
+        resume.send(()).unwrap();
+        let error = thread.join().unwrap().unwrap_err();
+        assert_eq!(error.code(), ErrorCode::QUERY_CANCELLED);
+        let observer = Connection::open(file.path()).unwrap();
+        let counts: (i64, i64) = observer
+            .query_row(
+                "SELECT (SELECT count(*) FROM prefix), (SELECT count(*) FROM following)",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(counts, (1, 0));
+    }
 
     #[tokio::test]
     async fn revoked_command_never_runs_sql_on_the_actor() {
@@ -2433,6 +2734,7 @@ mod snapshot_close_tests {
         });
         let session_id = SessionId::new();
         let session = SqliteSession {
+            table_action_domain: None,
             read_only: false,
             session_id,
             sender,

@@ -303,7 +303,7 @@ def test_local_refresh_error_can_retry_while_filtered(ui_instance):
     entry = A.find_one(navigation, role_in=("entry",), name="搜索资源…")
     ops.expand_tree_row(ops.find_row(navigation, exact_name="main", timeout=10))
     expect(ops.find_row(navigation, exact_name="Functions") is None
-           and ops.find_row(navigation, exact_name="Queries") is None, "导航隐藏未实现分类")
+           and ops.find_row(navigation, exact_name="Queries") is None, "导航只列数据库元数据分类")
     views = ops.find_row(navigation, exact_name="Views", timeout=10)
     ops.expand_tree_row(views)
     ops.find_row(navigation, "这一组没有视图", timeout=10)
