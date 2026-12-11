@@ -79,6 +79,11 @@ cargo run
 `<runtime_root>/sqarvo/backend-endpoint.json` 布局，不符合该布局时前端直接报错说明原因，
 而不是空等超时。
 
+## SQLite 连接
+
+连接表单打开已有的 SQLite 文件。创建新库时，先用 `sqlite3` 初始化数据库文件，再在表单中选择该文件。
+使用 `:memory:` 时须关闭只读开关。详见 [SQLite 只读连接](../../docs/database/sqlite.md#只读连接read_only)。
+
 ## 实现导航
 
 | 位置 | 职责 |
@@ -98,10 +103,28 @@ GTK 主线程处理控件和状态更新。后台 worker 处理 gRPC、端点检
 
 ## 验证
 
-交互与功能用例、依赖、合成夹具和失败证据见 [Linux UI 测试说明](../../tests/ui/linux/README.md)。
-早期验收记录与基准数据保存在本文件的 Git 历史中，可用
-`git show 1780409188ef9382fcd39efb48c35bc4067ae7a7:frontend/linux/README.md` 查阅。
-正式版本的验证结果见[各版发布说明](../../docs/releases/)。
+从仓库根目录通过 [Linux UI 隔离入口](../../tests/ui/linux/README.md#命令) 运行界面功能用例。
+
+| 验证范围 | 用例入口 |
+|---|---|
+| SQLite SQL 执行 | [`test_03_sql.py`](../../tests/ui/linux/test_03_sql.py) |
+| MariaDB 查询目标和表数据事务 | [`mariadb_catalog_probe.py`](../../tests/ui/linux/mariadb_catalog_probe.py)，夹具准备见[隔离入口说明](../../tests/ui/linux/README.md#命令) |
+| 对象树、DDL 与插入 | [对象树](../../tests/ui/linux/test_04_tree.py)、[DDL 警告探针](../../tests/ui/linux/ddl_warning_probe.py)、[插入编辑器](../../tests/ui/linux/test_10_data_page_insert_editor.py)和[插入回滚](../../tests/ui/linux/test_12_data_page_insert_rollback_banner.py) |
+| 整表导出 | [SQLite 场景](../../tests/ui/linux/test_47_whole_table_export.py)与 [MariaDB 探针](../../tests/ui/linux/q1_mariadb_export_probe.py)，夹具准备见[整表在线导出](../../tests/ui/linux/README.md#整表在线导出) |
+
+### 基准与历史证据
+
+- SQL 查询基准的历史结果见 [v0.2 debug 性能基准](../../docs/releases/v0.2.md#性能基准)和
+  [v0.2.2 release 性能实测](../../docs/releases/v0.2.2.md#性能实测release-构建)。
+  历史脚本 [`bench.sh`](scripts/bench.sh) 需要已构建的伴生后端和专用 MariaDB 测试库，
+  会按进程名终止应用和后端，并删除 Sqarvo 运行时目录。宿主桌面上勿执行该脚本。
+- 10 万行导出使用[无界面 Rust 基准](src/export.rs)。在 `frontend/linux` 执行
+  `cargo test --locked export_100k_benchmark -- --ignored --nocapture`。
+  基线历史记录为 0.418 秒、峰值 RSS 增量 824 KiB，行按需生成。
+- 旧版 SQL 的 `--qa-sql-file` / `--qa-execute`、对象树与 DDL、插入与隔离级别、表数据编辑
+  以及 10 万行导出记录，可用
+  `git show 1780409188ef9382fcd39efb48c35bc4067ae7a7:frontend/linux/README.md` 查阅。
+  这些记录对应各自的历史版本，当前交互验收使用上表的隔离用例。
 
 ## README 展示图
 

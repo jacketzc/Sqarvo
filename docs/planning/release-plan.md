@@ -48,10 +48,10 @@ Windows / macOS 前端仍是窗口骨架，未构建、未验证。
 
 | 退出标准 | 证据 |
 |---|---|
-| 至少一个平台前端可启动后端、完成 token 握手并执行 SQL | Linux 前端（GTK4）：PR #36 / `d4d278d`（握手与进程生命周期，CI run `41809894166`）、PR #37 / `409dcbb`（连接对话框与凭据写入，run `41811993419`）、PR #38 / `835373f`（执行/取消/虚拟化，run `41815806079`）；`cd frontend/linux && cargo test` → 66 通过；真实 MariaDB 上的 SQL 执行由 `./scripts/bench.sh` 的 10 万行 / 200 列场景（同一个 UI 路径拉起后端、执行并拉取结果）以及 `frontend/linux/README.md` 记载的 `--qa-sql-file` + `--qa-execute` 复现 |
+| 至少一个平台前端可启动后端、完成 token 握手并执行 SQL | Linux 前端（GTK4）：PR #36 / `d4d278d`（握手与进程生命周期，CI run `41809894166`）、PR #37 / `409dcbb`（连接对话框与凭据写入，run `41811993419`）、PR #38 / `835373f`（执行/取消/虚拟化，run `41815806079`）；`cd frontend/linux && cargo test` → 66 通过；真实 MariaDB 上的 SQL 执行历史证据来自 10 万行 / 200 列基准及 `--qa-sql-file` / `--qa-execute`。历史记录和现行隔离用例分别见 [Linux 基准与历史证据](../../frontend/linux/README.md#基准与历史证据)和 [Linux 验证](../../frontend/linux/README.md#验证) |
 | MariaDB 驱动通过 testkit | `SQARVO_MARIADB_URL=… cargo test -p sqarvo-driver-mariadb --test integration` → 21 通过，含 `driver_passes_testkit_smoke` 与 `driver_passes_testkit_invariants`（五项不变量） |
 | 凭据存储可用且缺失时明确报错 | `cargo test -p sqarvo-local-store`（33 单测 + 4 集成）、`cargo test -p sqarvo-rpc-server --test grpc_credential`（11 通过）；缺失 → `credential.not_found`，存储不可用 → `credential.unavailable`，无回退明文路径；Windows / macOS 凭据库未实现（装配为不可用） |
-| 结果集虚拟化与分批拉取在 10 万行场景可用（有基准记录） | `cd frontend/linux && ./scripts/bench.sh`：10 万行首批 500 行 953 ms、全量 2808 ms、RSS 191.6 MB；不滚动 3 秒仍 500 行 / 0 批（背压）。完整数值与测量口径见 [v0.2 发布说明](../releases/v0.2.md) |
+| 结果集虚拟化与分批拉取在 10 万行场景可用（有基准记录） | 历史实测：10 万行首批 500 行 953 ms、全量 2808 ms、RSS 191.6 MB；不滚动 3 秒仍 500 行 / 0 批（背压）。完整数值与测量口径见 [v0.2 发布说明](../releases/v0.2.md) |
 
 口径与未验证项：性能数值来自 **debug** 构建（Ryzen 7 8745H / 24.8 GiB），release 构建未测量；
 真实 TLS 握手与 MySQL 8.x 兼容性未验证；Windows / macOS 无任何构建或运行验证。
@@ -395,8 +395,7 @@ SQARVO_MARIADB_URL='mysql://sqarvo_test:***@127.0.0.1:53306/sqarvo_test' \
   cargo test -p sqarvo-rpc-server --test grpc_mariadb_credentials
 ```
 
-前端（UI 逻辑单测；对象树/DDL/搜索/插入与数据页的真机复现见
-`frontend/linux/README.md` 的「对象树、搜索与 DDL 面板」「插入新行与隔离级别的取证」两节）：
+前端 UI 逻辑单测。对象树、DDL、插入和表数据事务的现行入口见 [Linux 验证](../../frontend/linux/README.md#验证)，旧版取证见 [基准与历史证据](../../frontend/linux/README.md#基准与历史证据)。
 
 ```bash
 cd frontend/linux && cargo test    # 192 通过

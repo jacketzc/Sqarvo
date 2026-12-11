@@ -61,7 +61,8 @@ apps/sqarvo-mcp ──► connection / query-engine / local-store / drivers / dr
 3. `SessionManager` 找到对应 `DriverSession`，由驱动执行；
 4. 驱动返回首批行 + 游标；后端返回语句摘要和第一组结果的首批行；
 5. 前端用 `FetchBatch(query_id, statement_index, page_token)` 按需领取该结果组的行；
-6. 用户取消 → `Cancel(query_id)` → 幂等取消，错误分类为 `cancelled`；
+6. 用户请求取消时先登记意图，已有查询 ID 且仍需停止时才发幂等的 `Cancel(query_id)`，
+   并以成功的 Cancel 与 Close 回执确认取消。自然完成可以先结算，回执不足时保持未确认；
 7. 整轮读完或确认 `Close(query_id)` 后释放驱动游标与内存。多结果、取消与关闭回执见 [查询结果读取生命周期](sql-result-lifecycle.md)。
 
 ## 类型与结果集原则
