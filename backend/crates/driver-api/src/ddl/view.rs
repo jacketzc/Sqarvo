@@ -1,10 +1,13 @@
 //! Compilation of strictly scoped ordinary view changes.
 
+mod postgresql;
+
+pub use postgresql::record_postgresql_view_options;
+
 use sqarvo_common::{Error, ErrorCode, Result};
 use sqlparser::ast::{
-    CreateTableOptions, CreateView, CreateViewAlgorithm, CreateViewParams, Expr, GranteeName,
-    GroupByExpr, ObjectName, Query, SetExpr, SqlOption, Statement, TableFactor, Value, Visit,
-    Visitor,
+    CreateTableOptions, CreateView, CreateViewAlgorithm, CreateViewParams, GranteeName,
+    GroupByExpr, ObjectName, Query, SetExpr, Statement, TableFactor, Visit, Visitor,
 };
 use sqlparser::dialect::{Dialect, MySqlDialect, SQLiteDialect};
 use sqlparser::parser::Parser;
@@ -15,6 +18,7 @@ use super::compiler::{Compiled, Effect};
 use super::{Action, Change, Grammar, Inspection, Syntax};
 use crate::schema::{MAX_GROUP_ITEMS, SchemaKind, Snapshot, unsupported};
 use crate::view_preview::{self, Flavor, Source};
+use postgresql::ViewOptions;
 
 pub(super) fn check_inspection(change: &Change, inspection: &Inspection) -> Result<Effect> {
     match (change.action(), inspection.view_exists) {
@@ -122,6 +126,11 @@ pub(super) fn compile(change: &Change, syntax: &Syntax, namespace: &str) -> Resu
             } else {
                 "CREATE VIEW"
             };
+            let options = if grammar == Grammar::PostgreSql {
+                ViewOptions::invoker()
+            } else {
+                ViewOptions::default()
+            };
             return compile_definition(
                 query,
                 grammar,
@@ -129,7 +138,7 @@ pub(super) fn compile(change: &Change, syntax: &Syntax, namespace: &str) -> Resu
                 &target,
                 &[namespace, &change.table],
                 false,
-                (grammar == Grammar::PostgreSql).then_some(true),
+                &options,
             );
         }
         Action::DropView if !mysql => {
@@ -153,7 +162,7 @@ fn compile_definition(
     target: &str,
     name: &[&str],
     replace: bool,
-    invoker: Option<bool>,
+    options: &ViewOptions,
 ) -> Result<Compiled> {
     let body = query_body(query);
     let dialect = grammar.parser();
@@ -163,12 +172,7 @@ fn compile_definition(
     {
         return Err(invalid());
     }
-    let options = match invoker {
-        Some(true) => " WITH (security_invoker = true)",
-        Some(false) => " WITH (security_invoker = false)",
-        None => "",
-    };
-    let head = format!("{prefix} {target}{options} AS");
+    let head = format!("{prefix} {target}{} AS", options.sql_suffix());
     let sql = format!("{head}\n{body}");
     if sql.len() > 16 * 1024 {
         return Err(invalid());
@@ -177,7 +181,7 @@ fn compile_definition(
     if !matches!(parsed.as_slice(), [Statement::CreateView(view)]
         if view.or_replace == replace && !view.or_alter && !view.temporary && !view.if_not_exists
             && super::compiler::ast_name(&view.name, name)
-            && postgresql_invoker(&view.options) == Ok(invoker)
+            && ViewOptions::from_ast(&view.options).as_ref() == Some(options)
             && view.columns.is_empty() && view.query == validated)
     {
         return Err(invalid());
@@ -377,14 +381,11 @@ fn compile_postgresql_alter(
     {
         return Err(unsupported());
     }
-    let native_invoker = postgresql_invoker(&view.options).map_err(|()| unsupported())?;
-    // A reconstructed definition may omit reloptions. The driver must have
-    // independently checked the live options, including the security mode.
-    let invoker = match snapshot.options.get("security_type").map(String::as_str) {
-        Some("INVOKER") if native_invoker != Some(false) => Some(true),
-        Some("DEFINER") if native_invoker != Some(true) => native_invoker,
-        _ => return Err(unsupported()),
-    };
+    let declared = ViewOptions::from_ast(&view.options).ok_or_else(unsupported)?;
+    let options = ViewOptions::from_snapshot(snapshot).ok_or_else(unsupported)?;
+    if !options.contains(&declared) {
+        return Err(unsupported());
+    }
 
     // Native replacement preserves the view identity and validates the existing
     // column contract. The session must confirm that its native options and
@@ -401,31 +402,8 @@ fn compile_postgresql_alter(
         &target,
         &name,
         true,
-        invoker,
+        &options,
     )
-}
-
-fn postgresql_invoker(options: &CreateTableOptions) -> std::result::Result<Option<bool>, ()> {
-    match options {
-        CreateTableOptions::None => Ok(None),
-        CreateTableOptions::With(options) => match options.as_slice() {
-            [
-                SqlOption::KeyValue {
-                    key,
-                    value: Expr::Value(value),
-                },
-            ] if matches!(key.0.as_slice(), [part]
-                    if part.as_ident().is_some_and(|ident| ident.value == "security_invoker")) =>
-            {
-                match value.value {
-                    Value::Boolean(invoker) => Ok(Some(invoker)),
-                    _ => Err(()),
-                }
-            }
-            _ => Err(()),
-        },
-        _ => Err(()),
-    }
 }
 
 /// Compile exactly one native MariaDB ALTER, preserving the observed security,

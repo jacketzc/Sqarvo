@@ -182,6 +182,13 @@ pub enum Grammar {
 }
 
 impl Grammar {
+    /// Whether quoted DDL names use exact comparison in the shared planner.
+    /// The SQLite and MySQL grammars retain the existing ASCII-folded checks.
+    #[must_use]
+    pub const fn exact_identifiers(self) -> bool {
+        matches!(self, Self::PostgreSql)
+    }
+
     fn parser(self) -> &'static dyn sqlparser::dialect::Dialect {
         use sqlparser::dialect::{MySqlDialect, PostgreSqlDialect, SQLiteDialect};
 

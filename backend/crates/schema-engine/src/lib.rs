@@ -676,6 +676,9 @@ async fn compile_plan(
 ) -> Result<(RecoveryMarker, Atomicity, Vec<PreviewStep>)> {
     let lease = handle.schema_lease(Some(owner.epoch)).await?;
     let marker = lease.recovery_marker().await?;
+    let exact_identifiers = handle
+        .ddl_syntax()
+        .is_some_and(|syntax| syntax.grammar.exact_identifiers());
     let mut atomicity = None;
     let mut steps = Vec::with_capacity(refs.len());
     let mut seen = HashSet::new();
@@ -689,16 +692,12 @@ async fn compile_plan(
         if encoded.len() > MAX_STEP_INPUT || input_bytes > MAX_PLAN_BYTES {
             return Err(limit());
         }
-        if !seen.insert((
-            base.target.catalog.to_ascii_lowercase(),
-            base.target.schema.clone(),
-            base.target.name.to_ascii_lowercase(),
-        )) {
+        if !seen.insert(independent_target_key(&base.target, exact_identifiers)) {
             return Err(blocked(
                 "This stage accepts independent targets in multi-step plans",
             ));
         }
-        validation::action(&draft.action)?;
+        validation::action(&draft.action, exact_identifiers)?;
         let live = lease.snapshot(base.target.clone()).await?;
         if live.exists && draft.action.is_strict_create() {
             return Err(schema::name_conflict());
@@ -751,6 +750,17 @@ async fn compile_plan(
     }
     check_batch_shape(&steps)?;
     Ok((marker, atomicity.ok_or_else(schema::unsupported)?, steps))
+}
+
+fn independent_target_key(
+    target: &SchemaTarget,
+    exact_identifiers: bool,
+) -> (String, Option<String>, String) {
+    (
+        validation::identifier_key(&target.catalog, exact_identifiers),
+        target.schema.clone(),
+        validation::identifier_key(&target.name, exact_identifiers),
+    )
 }
 
 fn check_action(snapshot: &Snapshot, action: &Action) -> Result<()> {
@@ -1134,6 +1144,70 @@ fn missing() -> Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sqarvo_driver_api::ddl::{Column, ColumnType, Grammar};
+
+    #[test]
+    fn ddl_grammar_selects_identifier_comparison_for_targets_columns_and_keys() {
+        let items = SchemaTarget {
+            catalog: "db".into(),
+            schema: Some("app".into()),
+            name: "items".into(),
+            kind: SchemaKind::Table,
+        };
+        let different_case = SchemaTarget {
+            name: "Items".into(),
+            ..items.clone()
+        };
+        let rename = Action::RenameColumn {
+            column_name: "id".into(),
+            new_name: "ID".into(),
+        };
+        let columns = ["id", "ID"].map(|name| Column {
+            name: name.into(),
+            kind: ColumnType::Integer,
+            nullable: false,
+            default: None,
+            identity: false,
+        });
+        let key = vec!["id".into(), "ID".into()];
+        let create = Action::CreateTable {
+            columns: columns.into(),
+            primary_key: key.clone(),
+            unique_constraints: vec![],
+            if_not_exists: false,
+        };
+        let index = Action::CreateIndex {
+            index: "idx".into(),
+            columns: key,
+            unique: false,
+        };
+
+        for (grammar, allow_case_distinct) in [
+            (Grammar::PostgreSql, true),
+            (Grammar::Sqlite, false),
+            (Grammar::MySql, false),
+        ] {
+            let exact = grammar.exact_identifiers();
+            let mut seen = HashSet::from([independent_target_key(&items, exact)]);
+            assert_eq!(
+                seen.insert(independent_target_key(&different_case, exact)),
+                allow_case_distinct
+            );
+            assert!(!seen.insert(independent_target_key(&items, exact)));
+            for action in [&rename, &create, &index] {
+                assert_eq!(
+                    validation::action(action, exact).is_ok(),
+                    allow_case_distinct
+                );
+            }
+        }
+        let duplicate = Action::CreateIndex {
+            index: "idx".into(),
+            columns: vec!["id".into(), "id".into()],
+            unique: false,
+        };
+        assert!(validation::action(&duplicate, Grammar::PostgreSql.exact_identifiers()).is_err());
+    }
 
     #[test]
     fn scoped_actions_keep_namespace_in_affected_targets_and_batch_checks() {

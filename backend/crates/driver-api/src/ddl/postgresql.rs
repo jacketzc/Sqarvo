@@ -326,6 +326,9 @@ mod tests {
         snapshot
             .options
             .insert("security_type".into(), "INVOKER".into());
+        assert!(view::compile_snapshot_alter(&alter, &syntax(), &snapshot).is_err());
+        view::record_postgresql_view_options(&mut snapshot, &["security_invoker=true".into()])
+            .unwrap();
         assert_eq!(
             view::compile_snapshot_alter(&alter, &syntax(), &snapshot)
                 .unwrap()
@@ -349,6 +352,58 @@ mod tests {
         ] {
             assert!(compile(&create(query), &syntax()).is_err(), "{query}");
         }
+    }
+
+    #[test]
+    fn postgresql_replacement_preserves_complete_options_and_rejects_unknown_evidence() {
+        let target = target(SchemaKind::View);
+        let change = Change::for_target(
+            &target,
+            Action::AlterView {
+                query: "SELECT 2 AS id".into(),
+            },
+        );
+        let mut snapshot = Snapshot::new(target, true);
+        let reconstructed = r#"CREATE VIEW "sales""east"."Order" AS SELECT 1 AS id"#;
+        snapshot.native_definition = Some(reconstructed.into());
+
+        for check in ["local", "cascaded"] {
+            let options = [
+                "security_invoker=false".into(),
+                "security_barrier=true".into(),
+                format!("check_option={check}"),
+            ];
+            view::record_postgresql_view_options(&mut snapshot, &options).unwrap();
+            let compiled = view::compile_snapshot_alter(&change, &syntax(), &snapshot).unwrap();
+            assert!(compiled.sql.contains(&format!(
+                "WITH (check_option = '{check}', security_barrier = true, security_invoker = false)"
+            )));
+            assert_eq!(snapshot.options["security_type"], "DEFINER");
+        }
+
+        snapshot.native_definition = Some(r#"CREATE VIEW "sales""east"."Order" WITH (security_barrier = false) AS SELECT 1 AS id"#.into());
+        assert!(view::compile_snapshot_alter(&change, &syntax(), &snapshot).is_err());
+        snapshot.native_definition = Some(reconstructed.into());
+        for invalid in [
+            vec![
+                "security_invoker=true".into(),
+                "security_invoker=false".into(),
+            ],
+            vec!["unknown_option=true".into()],
+            vec!["check_option=unknown".into()],
+        ] {
+            view::record_postgresql_view_options(&mut snapshot, &["security_barrier=true".into()])
+                .unwrap();
+            assert!(view::record_postgresql_view_options(&mut snapshot, &invalid).is_err());
+            assert!(view::compile_snapshot_alter(&change, &syntax(), &snapshot).is_err());
+        }
+
+        view::record_postgresql_view_options(&mut snapshot, &[]).unwrap();
+        let compiled = view::compile_snapshot_alter(&change, &syntax(), &snapshot).unwrap();
+        assert_eq!(
+            compiled.sql,
+            "CREATE OR REPLACE VIEW \"sales\"\"east\".\"Order\" AS\nSELECT 2 AS id"
+        );
     }
 
     #[test]

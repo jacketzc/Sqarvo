@@ -497,9 +497,12 @@ fn check_existing_table(
     destination_exists: bool,
     grammar: Grammar,
 ) -> Result<()> {
-    let same_name = |left: &str, right: &str| match grammar {
-        Grammar::PostgreSql => left == right,
-        Grammar::Sqlite | Grammar::MySql => left.eq_ignore_ascii_case(right),
+    let same_name = |left: &str, right: &str| {
+        if grammar.exact_identifiers() {
+            left == right
+        } else {
+            left.eq_ignore_ascii_case(right)
+        }
     };
     let column = |name: &str| {
         table
