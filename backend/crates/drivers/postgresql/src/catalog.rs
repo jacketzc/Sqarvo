@@ -133,7 +133,7 @@ const COLUMNS: &str = "
     ORDER BY a.attnum LIMIT 1601";
 
 const PRIMARY_KEY: &str = "
-    SELECT a.attname::pg_catalog.text
+    SELECT a.attname::pg_catalog.text, i.indexrelid
     FROM pg_catalog.pg_index i
     CROSS JOIN LATERAL pg_catalog.unnest(i.indkey) WITH ORDINALITY AS k(attnum, position)
     JOIN pg_catalog.pg_attribute a ON (a.attrelid, a.attnum) = (i.indrelid, k.attnum)
@@ -324,7 +324,7 @@ impl Session {
             .collect()
     }
 
-    pub(crate) async fn read_primary_key(&self, oid: u32) -> Result<PrimaryKey> {
+    pub(crate) async fn read_primary_key(&self, oid: u32) -> Result<(PrimaryKey, Option<u32>)> {
         let rows = self
             .bounded(self.client.query(PRIMARY_KEY, &[&oid]))
             .await?;
@@ -338,7 +338,8 @@ impl Session {
                 })
             })
             .collect::<Result<_>>()?;
-        Ok(PrimaryKey::new(columns))
+        let index_oid = rows.first().map(|row| get(row, 1)).transpose()?;
+        Ok((PrimaryKey::new(columns), index_oid))
     }
 
     async fn list(
@@ -680,7 +681,7 @@ impl MetadataProvider for Session {
     async fn primary_key(&self, object: &ObjectRef) -> Result<PrimaryKey> {
         let _state = self.idle().await?;
         let (oid, _) = self.relation(object).await?;
-        self.read_primary_key(oid).await
+        self.read_primary_key(oid).await.map(|(key, _)| key)
     }
 
     async fn index_details(

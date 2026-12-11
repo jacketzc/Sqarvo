@@ -12,7 +12,7 @@ use time::{Date, OffsetDateTime, PrimitiveDateTime, Time};
 use tokio_postgres::types::{Format, FromSql, IsNull, Kind, ToSql, Type};
 use uuid::Uuid;
 
-use crate::error::{invalid_value, postgres};
+use crate::error::{BindEncoding, invalid_value, postgres};
 
 pub(crate) const PAGE_BYTES: usize = 2 * 1024 * 1024;
 const ARRAY_ELEMENTS: usize = 1024;
@@ -372,6 +372,8 @@ impl std::fmt::Debug for Bind<'_> {
     }
 }
 
+type EncodeError = Box<dyn std::error::Error + Sync + Send>;
+
 impl<'a> Bind<'a> {
     pub(crate) fn checked(value: &'a Value, ty: &Type) -> Result<Self> {
         let supported = matches!(
@@ -409,12 +411,8 @@ fn underlying(ty: &Type) -> &Type {
     }
 }
 
-impl ToSql for Bind<'_> {
-    fn to_sql(
-        &self,
-        ty: &Type,
-        out: &mut BytesMut,
-    ) -> std::result::Result<IsNull, Box<dyn std::error::Error + Sync + Send>> {
+impl Bind<'_> {
+    fn encode(&self, ty: &Type, out: &mut BytesMut) -> std::result::Result<IsNull, EncodeError> {
         let ty = underlying(ty);
         match self.0 {
             Value::Null => Ok(IsNull::Yes),
@@ -464,6 +462,15 @@ impl ToSql for Bind<'_> {
             Value::Uuid(value) => value.to_sql(ty, out),
             _ => Err("Unsupported PostgreSQL parameter".into()),
         }
+    }
+}
+
+impl ToSql for Bind<'_> {
+    fn to_sql(&self, ty: &Type, out: &mut BytesMut) -> std::result::Result<IsNull, EncodeError> {
+        // tokio-postgres preserves this cause from its synchronous Bind
+        // encoder. Classify it without parsing the library error string.
+        self.encode(ty, out)
+            .map_err(|_| Box::new(BindEncoding) as EncodeError)
     }
 
     fn accepts(_: &Type) -> bool {

@@ -24,9 +24,28 @@ pub(crate) fn deadline() -> Error {
     )
 }
 
+/// A driver-owned parameter encoder rejected a value before Bind was sent.
+#[derive(Debug)]
+pub(crate) struct BindEncoding;
+
+impl std::fmt::Display for BindEncoding {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PostgreSQL parameter cannot be encoded losslessly")
+    }
+}
+
+impl std::error::Error for BindEncoding {}
+
 /// SQLSTATE is server-controlled but restricted to known values. Never attach
 /// the native error: db messages, details and socket errors can contain secrets.
 pub(crate) fn postgres(error: &tokio_postgres::Error) -> Error {
+    use std::error::Error as _;
+    if error
+        .source()
+        .is_some_and(<dyn std::error::Error>::is::<BindEncoding>)
+    {
+        return invalid_value();
+    }
     let (code, category, message) = match error.code().map(tokio_postgres::error::SqlState::code) {
         Some("57014") => return cancelled(),
         Some("28P01" | "28000") => (

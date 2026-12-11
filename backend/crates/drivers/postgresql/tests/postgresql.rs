@@ -197,6 +197,11 @@ async fn cancellation_transaction_and_session_isolation() {
         })
         .await
         .unwrap();
+    if let Ok(expected_locale) = std::env::var("D03_PG_TEST_LC_MESSAGES") {
+        let locale = sql(&*session, "SHOW lc_messages").await;
+        assert_eq!(locale[0][0].value, Value::Text(expected_locale.clone()));
+        println!("lc_messages={expected_locale}");
+    }
     sql(&*session, "CREATE TEMP TABLE d03_cancel_txn (v int)").await;
     let request = request("SELECT pg_catalog.pg_sleep(20)");
     let id = request.query_id;
@@ -1048,6 +1053,14 @@ async fn returning_settlement_survives_read_failure_and_cancellation_race() {
         sql(&*probe, &format!("SELECT count(*) FROM {table}")).await[0][0].value,
         Value::Int(5)
     );
+    assert_eq!(
+        writer
+            .execute(request("SELECT 1"))
+            .await
+            .unwrap_err()
+            .code(),
+        ErrorCode::from_static("postgresql.session_closed")
+    );
     sql(&*probe, &format!("DROP SCHEMA {schema} CASCADE")).await;
 }
 
@@ -1082,4 +1095,187 @@ async fn native_frame_limit_and_idle_cursor_retirement() {
             ErrorCode::from_static("postgresql.session_closed")
         );
     }
+}
+
+#[tokio::test]
+#[ignore = "requires a temporary PostgreSQL cluster"]
+async fn local_bind_encoding_rejection_preserves_transactions() {
+    let session = connect("postgres").await;
+    sql(&*session, "CREATE TEMP TABLE d03_bind (v smallint)").await;
+    let options = TransactionOptions {
+        isolation: IsolationLevel::ReadCommitted,
+        read_only: false,
+    };
+    let tx = session.begin_transaction(options).await.unwrap();
+    sql(&*session, "INSERT INTO d03_bind VALUES (17)").await;
+    for (statement, value) in [
+        ("INSERT INTO d03_bind VALUES ($1)", Value::Int(32_768)),
+        ("SELECT $1::integer", Value::Int(i64::MAX)),
+        ("SELECT $1::oid", Value::UInt(u64::MAX)),
+        ("SELECT $1::real", Value::Float(0.1)),
+        (
+            "SELECT $1::time",
+            Value::Time(time::Time::from_hms_nano(0, 0, 0, 1).unwrap()),
+        ),
+        (
+            "SELECT $1::numeric",
+            Value::Decimal(sqarvo_driver_api::Decimal::new("1", 65_537).unwrap()),
+        ),
+    ] {
+        let error = session
+            .execute_parameterized(ParameterizedExecuteRequest {
+                query_id: QueryId::new(),
+                sql: statement.to_owned(),
+                params: vec![value],
+                max_rows: None,
+                timeout: Some(Duration::from_secs(5)),
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.category(),
+            sqarvo_common::ErrorCategory::InvalidArgument
+        );
+        assert_eq!(
+            error.code(),
+            ErrorCode::from_static("postgresql.invalid_value")
+        );
+        assert_eq!(
+            session.session_context().await.unwrap().transaction_open,
+            Some(true)
+        );
+    }
+    session.commit_transaction(&tx).await.unwrap();
+    assert_eq!(
+        sql(&*session, "SELECT v FROM d03_bind").await[0][0].value,
+        Value::Int(17)
+    );
+
+    let tx = session.begin_transaction(options).await.unwrap();
+    sql(&*session, "INSERT INTO d03_bind VALUES (18)").await;
+    let rows = session
+        .execute_parameterized(ParameterizedExecuteRequest {
+            query_id: QueryId::new(),
+            sql: "INSERT INTO d03_bind VALUES ($1) RETURNING v".to_owned(),
+            params: vec![Value::Int(-32_768)],
+            max_rows: None,
+            timeout: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(rows.statements[0].rows_affected, Some(1));
+    session.rollback_transaction(&tx).await.unwrap();
+    let rows = sql(&*session, "SELECT v FROM d03_bind").await;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0][0].value, Value::Int(17));
+}
+
+#[tokio::test]
+#[ignore = "requires a temporary PostgreSQL cluster"]
+async fn keyset_cursor_rejects_a_replaced_primary_key_on_the_same_table() {
+    use sqarvo_driver_api::BrowseOptions;
+    let session = connect("postgres").await;
+    let provider = session.table_data().unwrap();
+    sql(
+        &*session,
+        "CREATE TEMP TABLE d03_page_key (a int NOT NULL, b int NOT NULL, PRIMARY KEY (a))",
+    )
+    .await;
+    sql(
+        &*session,
+        "INSERT INTO d03_page_key VALUES (1,4), (2,2), (3,1)",
+    )
+    .await;
+    let table = temp_table_ref(&*session, "d03_page_key").await;
+    let native = "SELECT c.oid, c.relnamespace, c.relfilenode FROM pg_catalog.pg_class c WHERE c.oid = 'pg_temp.d03_page_key'::pg_catalog.regclass";
+    let before = sql(&*session, native).await;
+    let options = BrowseOptions::default();
+    let page = PageRequest {
+        page_size: 1,
+        page_token: None,
+    };
+    let old = provider.browse(&table, &page, &options).await.unwrap();
+    assert_eq!(old.rows[0][0].value, Value::Int(1));
+    assert!(old.next_page_token.is_some());
+    sql(&*session, "ALTER TABLE d03_page_key DROP CONSTRAINT d03_page_key_pkey, ADD CONSTRAINT d03_page_key_pkey PRIMARY KEY (b)").await;
+    assert_eq!(sql(&*session, native).await, before);
+    let error = provider
+        .browse(
+            &table,
+            &PageRequest {
+                page_token: old.next_page_token,
+                ..page.clone()
+            },
+            &options,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.code(), ErrorCode::TABLE_DATA_CURSOR_INVALID);
+
+    let new = provider.browse(&table, &page, &options).await.unwrap();
+    assert_eq!(new.rows[0][0].value, Value::Int(3));
+    assert!(new.next_page_token.is_some());
+    let next = provider
+        .browse(
+            &table,
+            &PageRequest {
+                page_token: new.next_page_token,
+                ..page
+            },
+            &options,
+        )
+        .await
+        .unwrap();
+    assert_eq!(next.rows[0][0].value, Value::Int(2));
+}
+
+#[tokio::test]
+#[ignore = "requires a temporary PostgreSQL cluster"]
+async fn parenthesized_large_reads_stream_and_writes_settle_before_paging() {
+    let session = connect("postgres").await;
+    let mut statement =
+        request("(SELECT i, repeat('x', 1024) FROM generate_series(1, 2601) AS i) ORDER BY i");
+    statement.max_rows = Some(17);
+    let id = statement.query_id;
+    let start = session.execute(statement).await.unwrap();
+    let mut batch = start.first_batch.unwrap();
+    let mut expected = 1;
+    loop {
+        assert!(batch.rows.len() <= 17);
+        for row in &batch.rows {
+            assert_eq!(row[0].value, Value::Int(expected));
+            assert!(matches!(&row[1].value, Value::Text(text) if text.len() == 1024));
+            expected += 1;
+        }
+        if !batch.has_more {
+            break;
+        }
+        batch = session
+            .fetch(&id, 0, batch.next_cursor.as_deref(), 17)
+            .await
+            .unwrap();
+    }
+    assert_eq!(expected, 2602);
+
+    sql(&*session, "CREATE TEMP TABLE d03_parens (id int)").await;
+    let mut statement = request(
+        "(WITH written AS (INSERT INTO d03_parens VALUES (1),(2),(3) RETURNING id) SELECT id FROM written ORDER BY id)",
+    );
+    statement.max_rows = Some(1);
+    let id = statement.query_id;
+    let start = session.execute(statement).await.unwrap();
+    assert_eq!(start.statements[0].rows_affected, Some(3));
+    let batch = start.first_batch.unwrap();
+    assert!(batch.has_more);
+    assert_eq!(batch.rows[0][0].value, Value::Int(1));
+    let tail = session
+        .fetch(&id, 0, batch.next_cursor.as_deref(), 2)
+        .await
+        .unwrap();
+    assert_eq!(tail.rows[1][0].value, Value::Int(3));
+    assert!(!tail.has_more);
+    assert_eq!(
+        sql(&*session, "SELECT count(*) FROM d03_parens").await[0][0].value,
+        Value::Int(3)
+    );
 }

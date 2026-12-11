@@ -1,9 +1,11 @@
+use std::io;
 use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
+use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
@@ -14,9 +16,13 @@ use sqarvo_driver_api::{
     Capabilities, ConnectionParams, ConnectionTestReport, DatabaseFlavor, Driver, DriverDescriptor,
     DriverId, DriverSession, Secret, TlsMode,
 };
-use tokio::{net::TcpStream, time::timeout};
+use tokio::{
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, ReadBuf},
+    net::TcpStream,
+    time::timeout,
+};
 use tokio_postgres::config::SslMode;
-use tokio_postgres::tls::{MakeTlsConnect, TlsConnect};
+use tokio_postgres::tls::{ChannelBinding, MakeTlsConnect, TlsConnect, TlsStream};
 use tokio_postgres::{CancelToken, Client, Config, NoTls};
 use tokio_postgres_rustls::MakeRustlsConnect;
 use tracing::instrument::WithSubscriber;
@@ -346,15 +352,101 @@ impl Transport {
 
     pub(crate) async fn cancel(&self, peer: SocketAddr, token: CancelToken) -> Result<()> {
         let socket = TcpStream::connect(peer).await.map_err(|_| socket_error())?;
+        let socket = socket.into_std().map_err(|_| socket_error())?;
+        // cancel_query_raw consumes its I/O object. Keep a descriptor to
+        // observe the server closing the cancel socket.
+        let mut receipt = TcpStream::from_std(socket.try_clone().map_err(|_| socket_error())?)
+            .map_err(|_| socket_error())?;
+        let sender = TcpStream::from_std(socket).map_err(|_| socket_error())?;
         match self {
-            Self::Plain => token.cancel_query_raw(socket, NoTls).await,
+            Self::Plain => token.cancel_query_raw(sender, NoTls).await,
             Self::Verified(tls) => {
                 token
-                    .cancel_query_raw(socket, tls.connector::<TcpStream>())
+                    .cancel_query_raw(sender, CancelTls(tls.connector::<TcpStream>()))
                     .await
             }
         }
-        .map_err(|error| postgres(&error))
+        .map_err(|error| postgres(&error))?;
+        await_cancel_close(&mut receipt).await
+    }
+}
+
+struct CancelTls<T>(T);
+
+impl<S, T> TlsConnect<S> for CancelTls<T>
+where
+    S: Send + 'static,
+    T: TlsConnect<S> + Send + 'static,
+    T::Future: Send,
+{
+    type Stream = CancelStream<T::Stream>;
+    type Error = T::Error;
+    type Future =
+        Pin<Box<dyn Future<Output = std::result::Result<Self::Stream, Self::Error>> + Send>>;
+
+    fn connect(self, stream: S) -> Self::Future {
+        Box::pin(async move { self.0.connect(stream).await.map(CancelStream) })
+    }
+}
+
+/// The server closes a `CancelRequest` connection without an application reply.
+/// Sending TLS `close_notify` first can race that close and turn the observable
+/// EOF into a reset if the server leaves the alert unread.
+struct CancelStream<S>(S);
+
+impl<S: AsyncRead + Unpin> AsyncRead for CancelStream<S> {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.get_mut().0).poll_read(cx, buf)
+    }
+}
+
+impl<S: AsyncWrite + Unpin> AsyncWrite for CancelStream<S> {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        data: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.get_mut().0).poll_write(cx, data)
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.get_mut().0).poll_flush(cx)
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+        // cancel_query_raw has already flushed the one encrypted request.
+        // The receipt descriptor keeps the socket open until its peer closes.
+        Poll::Ready(Ok(()))
+    }
+}
+
+impl<S: TlsStream + Unpin> TlsStream for CancelStream<S> {
+    fn channel_binding(&self) -> ChannelBinding {
+        self.0.channel_binding()
+    }
+}
+
+async fn await_cancel_close(socket: &mut TcpStream) -> Result<()> {
+    // The cancel connection has no application reply. Bound trailing transport
+    // data as well as time (the entire exchange runs under CLEANUP_TIMEOUT).
+    let mut trailing = [0; 1024];
+    let mut bytes = 0;
+    loop {
+        let read = socket
+            .read(&mut trailing)
+            .await
+            .map_err(|_| socket_error())?;
+        if read == 0 {
+            return Ok(());
+        }
+        bytes += read;
+        if bytes > 64 * 1024 {
+            return Err(socket_error());
+        }
     }
 }
 

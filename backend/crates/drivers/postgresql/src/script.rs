@@ -97,24 +97,24 @@ pub(crate) fn can_stream(sql: &str) -> bool {
     let Ok(tokens) = Tokenizer::new(&dialect, sql).tokenize() else {
         return false;
     };
-    let Some(Token::Word(word)) = tokens
+    let first = tokens
         .iter()
-        .find(|token| !matches!(token, Token::Whitespace(_) | Token::SemiColon))
-    else {
+        .find(|token| !matches!(token, Token::Whitespace(_) | Token::SemiColon));
+    match first {
+        Some(Token::LParen) => {}
+        Some(Token::Word(word))
+            if word.quote_style.is_none() && word.value.eq_ignore_ascii_case("WITH") => {}
+        Some(Token::Word(word)) if word.quote_style.is_none() => {
+            return ["SELECT", "TABLE", "VALUES", "SHOW"]
+                .iter()
+                .any(|keyword| word.value.eq_ignore_ascii_case(keyword));
+        }
+        _ => return false,
+    }
+    let Ok(statements) = Parser::parse_sql(&dialect, sql) else {
         return false;
     };
-    if word.quote_style.is_some() {
-        return false;
-    }
-    if word.value.eq_ignore_ascii_case("WITH") {
-        let Ok(statements) = Parser::parse_sql(&dialect, sql) else {
-            return false;
-        };
-        return matches!(statements.as_slice(), [Statement::Query(query)] if query_can_stream(query, 0));
-    }
-    ["SELECT", "TABLE", "VALUES", "SHOW"]
-        .iter()
-        .any(|keyword| word.value.eq_ignore_ascii_case(keyword))
+    matches!(statements.as_slice(), [Statement::Query(query)] if query_can_stream(query, 0))
 }
 
 fn query_can_stream(query: &sqlparser::ast::Query, depth: u8) -> bool {
@@ -154,6 +154,15 @@ mod tests {
         ));
         assert!(!can_stream(
             "WITH n AS (SELECT 1) INSERT INTO t SELECT * FROM n RETURNING id"
+        ));
+    }
+
+    #[test]
+    fn parenthesized_row_queries_preserve_receipt_classification() {
+        assert!(can_stream("(SELECT 1) UNION ALL (VALUES (2))"));
+        assert!(can_stream("((WITH n AS (SELECT 1) SELECT * FROM n))"));
+        assert!(!can_stream(
+            "(WITH n AS (INSERT INTO t VALUES (1) RETURNING id) SELECT id FROM n)"
         ));
     }
 

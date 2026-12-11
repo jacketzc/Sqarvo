@@ -107,6 +107,7 @@ impl Drop for WriteScope<'_> {
 pub(crate) struct BrowseOrigin {
     relation: NativeRelation,
     key: PrimaryKey,
+    key_index: Option<u32>,
     column_shape: String,
 }
 
@@ -144,6 +145,7 @@ struct Table {
     sql: String,
     relation: NativeRelation,
     key: PrimaryKey,
+    key_index: Option<u32>,
     key_roundtrips: bool,
     columns: Vec<DescribedColumn>,
 }
@@ -154,8 +156,25 @@ impl Table {
         BrowseOrigin {
             relation: self.relation.clone(),
             key: self.key.clone(),
+            key_index: self.key_index,
             column_shape: sqarvo_driver_api::schema::hash(structure.as_bytes()),
         }
+    }
+
+    fn cursor_scope(&self, session: sqarvo_common::SessionId) -> String {
+        let origin = self.origin();
+        // Replacing a primary key can preserve the relation and storage OIDs.
+        // Bind both its native index generation and the ordered key/column shape.
+        let definition = sqarvo_driver_api::schema::hash(
+            format!("{:?}:{}", origin.key, origin.column_shape).as_bytes(),
+        );
+        format!(
+            "{session}:{}:{}:{}:{}:{definition}:",
+            origin.relation.schema_oid,
+            origin.relation.oid,
+            origin.relation.storage_oid,
+            origin.key_index.unwrap_or_default(),
+        )
     }
 
     fn column(&self, name: &str) -> Result<&DescribedColumn> {
@@ -281,7 +300,7 @@ impl Session {
         let (schema, name) = self.relation_scope(object)?;
         let relation = self.native_relation(object).await?;
         let qualified = format!("{}.{}", quote(schema), quote(name));
-        let key = self.read_primary_key(relation.oid).await?;
+        let (key, key_index) = self.read_primary_key(relation.oid).await?;
         let columns = self.describe_relation(relation.oid).await?;
         let key_roundtrips = !key.is_empty()
             && key.columns.iter().all(|key_column| {
@@ -312,6 +331,7 @@ impl Session {
             sql,
             relation,
             key,
+            key_index,
             key_roundtrips,
             columns,
         })
@@ -838,10 +858,7 @@ impl TableDataProvider for Session {
         }
         let mut state = self.idle().await?;
         let table = self.table_target(object).await?;
-        let cursor_scope = format!(
-            "{}:{}:{}:{}:",
-            self.id, table.relation.schema_oid, table.relation.oid, table.relation.storage_oid
-        );
+        let cursor_scope = table.cursor_scope(self.id);
         let (mut conditions, mut values) = table.filters(options)?;
         let base_predicate = predicate(&conditions);
         let base_value_count = values.len();

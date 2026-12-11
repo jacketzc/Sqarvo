@@ -369,19 +369,25 @@ impl Session {
                 result.map_err(|error| self.execution_error(&error, dispatched))
             }
             reason = operation.interruption() => {
-                let cancel = quiet(self.transport.cancel(self.peer, self.client.cancel_token()));
-                match timeout(CLEANUP_TIMEOUT, async { tokio::join!(cancel, future) }).await {
-                    Ok((cancel, Err(error))) if error.code() == Some(&tokio_postgres::error::SqlState::QUERY_CANCELED) => {
-                        // A confirmed signal leaves no pending interrupt. A failed
-                        // cancel exchange still requires retirement before reuse.
-                        guard.armed = cancel.is_err() || !error.as_db_error().is_some_and(|native|
-                            native.routine() == Some("ProcessInterrupts")
-                                && native.message() == "canceling statement due to user request"
-                        );
+                let cancel = self.transport.cancel(self.peer, self.client.cancel_token());
+                let result = timeout(CLEANUP_TIMEOUT, quiet(async {
+                    let (cancel, result) = tokio::join!(cancel, future);
+                    let synchronized = cancel.is_ok()
+                        && result.as_ref().is_err_and(confirmed_interrupt)
+                        // EOF on the cancel socket precedes this Sync. A racing
+                        // timeout can supply the same SQLSTATE; Sync crosses
+                        // the target backend's command-read interrupt check
+                        // without running user SQL or changing a transaction.
+                        && self.client.check_connection().await.is_ok();
+                    (result, synchronized)
+                })).await;
+                match result {
+                    Ok((Err(error), synchronized)) if error.code() == Some(&tokio_postgres::error::SqlState::QUERY_CANCELED) => {
+                        guard.armed = !synchronized;
                         Err(reason)
                     }
-                    Ok((_, Ok(value))) if confirmed(&value) => Ok(value),
-                    Ok((_, Err(error))) if error.as_db_error().is_some() => Err(self.execution_error(&error, dispatched)),
+                    Ok((Ok(value), _)) if confirmed(&value) => Ok(value),
+                    Ok((Err(error), _)) if error.as_db_error().is_some() => Err(self.execution_error(&error, dispatched)),
                     _ if dispatched => Err(outcome_unknown(self.frame_limit.load(Ordering::Acquire))),
                     _ => Err(reason),
                 }
@@ -1078,6 +1084,13 @@ impl DriverSession for Session {
     async fn rollback_transaction(&self, transaction_id: &TransactionId) -> Result<()> {
         self.end_transaction(transaction_id, false).await
     }
+}
+
+fn confirmed_interrupt(error: &tokio_postgres::Error) -> bool {
+    error.code() == Some(&tokio_postgres::error::SqlState::QUERY_CANCELED)
+        && error
+            .as_db_error()
+            .is_some_and(|native| native.routine() == Some("ProcessInterrupts"))
 }
 
 fn batch_size(requested: Option<u32>) -> u32 {
