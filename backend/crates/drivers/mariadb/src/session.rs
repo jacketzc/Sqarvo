@@ -193,6 +193,7 @@ struct SharedState {
     cancelled: AtomicBool,
     /// 是否有一个已开始交付、但尚未读完的结果游标（在两次 `fetch` 之间）。
     cursor_open: AtomicBool,
+    fetch_active: AtomicBool,
     /// 会话当前库的缓存；只由会话任务读写（ADR 0030）。
     catalog: std::sync::Mutex<CatalogCache>,
     /// 事务状态，只由会话任务写入。
@@ -237,6 +238,7 @@ impl SharedState {
         *active = None;
         self.cancelled.store(false, Ordering::SeqCst);
         self.cursor_open.store(false, Ordering::SeqCst);
+        self.fetch_active.store(false, Ordering::SeqCst);
     }
 
     fn active(&self) -> Option<Arc<QueryId>> {
@@ -258,7 +260,10 @@ impl SharedState {
             return Err(query_not_found("This query is not running"));
         }
         self.cancelled.store(true, Ordering::SeqCst);
-        Ok((!self.cursor_open()).then(|| Arc::clone(current)))
+        Ok(
+            (!self.cursor_open() || self.fetch_active.load(Ordering::SeqCst))
+                .then(|| Arc::clone(current)),
+        )
     }
 
     fn is_cancelled(&self) -> bool {
@@ -640,10 +645,9 @@ impl MariaDbSession {
                     ddl_preview,
                 ) => {},
             }
-            if actor_state.retirement.borrow().is_some() {
-                return close_retired_transports(closer, conn, &actor_control).await;
-            }
-            Ok(())
+            // Wake any concurrent cancellation setup before closing its transport.
+            actor_state.retire(Retirement::Query);
+            close_transports(closer, conn, &actor_control).await
         });
 
         Ok(Self {
@@ -850,15 +854,22 @@ async fn run_session(
                     let _ = reply.send(execute_file(conn, request, cancel.as_ref(), &state).await);
                     continue;
                 }
+                state.set_active(request.query_id);
                 let observed = observed_sql_mode.take();
                 let mode = match text_query_mode(conn, &request.sql, observed).await {
                     Ok(mode) => mode,
                     Err(error) => {
+                        let error = if state.is_cancelled() {
+                            cancelled_error().with_source(error)
+                        } else {
+                            error
+                        };
+                        state.clear_active();
                         let _ = reply.send(Err(error));
                         continue;
                     }
                 };
-                if serve_query(
+                let close = serve_query(
                     conn,
                     QueryInput {
                         request,
@@ -871,8 +882,9 @@ async fn run_session(
                     &state,
                     &control,
                 )
-                .await
-                {
+                .await;
+                state.clear_active();
+                if close {
                     break;
                 }
             }
@@ -1136,11 +1148,7 @@ async fn run_session(
     }
 }
 
-async fn close_retired_transports(
-    closer: &NativeCloser,
-    data: Conn,
-    control: &ControlPlane,
-) -> Result<()> {
+async fn close_transports(closer: &NativeCloser, data: Conn, control: &ControlPlane) -> Result<()> {
     // Retiring confirms transport closure only. An in-flight write or commit
     // with an unknown response remains unconfirmed.
     let data_closed = closer.close(data).await;
@@ -1579,7 +1587,6 @@ async fn serve_query(
         mode,
         cancel,
     } = input;
-    let query_id = request.query_id;
 
     if request.timeout.is_some() {
         // 单次执行超时尚未实现：显式拒绝，而不是静默忽略（AGENTS.md §6.2）。
@@ -1639,9 +1646,6 @@ async fn serve_query(
         TransactionState::None => {}
     }
 
-    if params.is_none() {
-        state.set_active(query_id);
-    }
     if cancel.as_ref().is_some_and(QueryCancellation::is_cancelled) || state.is_cancelled() {
         state.clear_active();
         let _ = reply.send(Err(cancelled_error()));
@@ -2552,7 +2556,14 @@ where
                 }
 
                 let limit = batch_limit(Some(max_rows));
-                match read_rows(&mut stream, &plans, limit, pending.take(), state).await {
+                state.fetch_active.store(true, Ordering::SeqCst);
+                let outcome = if state.is_cancelled() {
+                    Err(cancelled_error())
+                } else {
+                    read_rows(&mut stream, &plans, limit, pending.take(), state).await
+                };
+                state.fetch_active.store(false, Ordering::SeqCst);
+                match outcome {
                     Ok((fetched, more, next_pending)) => {
                         rows_read = rows_read
                             .saturating_add(u64::try_from(fetched.len()).unwrap_or(u64::MAX));
@@ -3040,11 +3051,6 @@ impl DriverSession for MariaDbSession {
                 })??;
         }
 
-        // 控制连接只在取消时建立，会话关闭时必须一并释放，否则会留下空闲服务端连接。
-        let mut control = self.control.conn.lock().await;
-        if let Some(conn) = control.take() {
-            let _ = conn.disconnect().await;
-        }
         Ok(())
     }
 }

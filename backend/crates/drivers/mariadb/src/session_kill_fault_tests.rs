@@ -45,6 +45,64 @@ async fn acknowledged_kill_that_does_not_settle_retires_both_transports() {
     assert_transport_retirement(Fault::AcknowledgedButRunning, false).await;
 }
 
+#[tokio::test]
+#[ignore = "requires the disposable MySQL plaintext fixture"]
+async fn cancel_interrupts_a_blocked_fetch_and_releases_the_physical_session() {
+    tokio::time::timeout(Duration::from_secs(12), async {
+        let (params, secret) = fixture();
+        let session = Arc::new(
+            MariaDbSession::connect(MariaDbConfig::from_params(&params, Some(&secret)).unwrap())
+                .await
+                .unwrap(),
+        );
+        let query_id = QueryId::new();
+        let sql = "SELECT REPEAT('x', 32768) FROM \
+                   (SELECT 1 AS n UNION ALL SELECT 2 UNION ALL SELECT 3) AS numbers \
+                   WHERE IF(n = 3, SLEEP(60) = 0, TRUE)";
+        let batch = session
+            .execute(ExecuteRequest {
+                query_id,
+                sql: sql.into(),
+                max_rows: Some(1),
+                timeout: None,
+            })
+            .await
+            .unwrap()
+            .first_batch
+            .unwrap();
+        assert!(batch.has_more);
+        let fetching = tokio::spawn({
+            let session = Arc::clone(&session);
+            async move {
+                session
+                    .fetch(&query_id, 0, batch.next_cursor.as_deref(), 2)
+                    .await
+            }
+        });
+        while !session.state.fetch_active.load(Ordering::SeqCst) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        session.cancel(&query_id).await.unwrap();
+        let error = fetching.await.unwrap().unwrap_err();
+        assert_eq!(error.code(), ErrorCode::QUERY_CANCELLED);
+        let next = session
+            .execute(ExecuteRequest {
+                query_id: QueryId::new(),
+                sql: "SELECT 7".into(),
+                max_rows: Some(1),
+                timeout: None,
+            })
+            .await
+            .unwrap()
+            .first_batch
+            .unwrap();
+        assert_eq!(next.rows[0][0].value, Value::Int(7));
+        session.close().await.unwrap();
+    })
+    .await
+    .expect("the blocked native fetch was cancelled within its deadline");
+}
+
 async fn assert_transport_retirement(fault: Fault, close_cursor: bool) {
     tokio::time::timeout(Duration::from_secs(15), async {
         let (mut params, secret) = fixture();
