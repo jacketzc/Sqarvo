@@ -63,6 +63,7 @@ use crate::table_data::{
 pub(crate) mod clipboard;
 pub(crate) mod editing;
 mod history;
+mod reconnect;
 pub(crate) mod selection;
 
 use editing::{ActiveEdit, FullEditor, FullValue};
@@ -1103,6 +1104,8 @@ pub struct DataPage {
     pending_browse: RefCell<Option<PendingBrowse>>,
     browse_request_id: Cell<u64>,
     structure_stale: Cell<bool>,
+    reconnecting: Cell<bool>,
+    reconnect_frozen: Cell<bool>,
     structure_missing: Cell<bool>,
     structure_request: Cell<Option<u64>>,
     checking_structure: Cell<bool>,
@@ -1706,6 +1709,8 @@ impl DataPage {
             pending_browse: RefCell::new(None),
             browse_request_id: Cell::new(0),
             structure_stale: Cell::new(false),
+            reconnecting: Cell::new(false),
+            reconnect_frozen: Cell::new(false),
             structure_missing: Cell::new(false),
             structure_request: Cell::new(None),
             checking_structure: Cell::new(false),
@@ -3125,6 +3130,9 @@ impl DataPage {
     }
 
     fn browse_block_reason_for(&self, refresh: bool) -> Option<&'static str> {
+        if self.reconnect_frozen.get() {
+            return Some(l10n::t("data_page.reconnect_draft_frozen"));
+        }
         if self.structure_stale.get() {
             return Some(l10n::t(self.structure_reason()));
         }
@@ -4486,7 +4494,8 @@ impl DataPage {
 
     /// 是否只读（表级或只读事务）。
     pub fn is_read_only(&self) -> bool {
-        self.structure_stale.get()
+        self.reconnect_frozen.get()
+            || self.structure_stale.get()
             || self.write_outcome_unknown.get()
             || self.read_only_cause.borrow().is_some()
             || !self.badge.borrow().edits_allowed()
@@ -4534,6 +4543,9 @@ impl DataPage {
 
     /// 只读原因的完整说明（可读性优先；没有只读时为 `None`）。
     pub fn read_only_reason(&self) -> Option<String> {
+        if self.reconnect_frozen.get() && self.schema_has_pending_edits() {
+            return Some(l10n::t("data_page.reconnect_draft_frozen").to_owned());
+        }
         if self.structure_stale.get() {
             return Some(l10n::t(self.structure_reason()).to_owned());
         }
@@ -4546,7 +4558,7 @@ impl DataPage {
         match self.badge.borrow().status() {
             TxnStatus::Failed { .. } => Some(l10n::t("data_page.txn_failed_no_edit").to_owned()),
             TxnStatus::Disconnected => {
-                Some(l10n::t("data_page.disconnected_discarded_edit").to_owned())
+                Some(l10n::t("data_page.disconnected_edits_paused").to_owned())
             }
             _ => None,
         }
@@ -4608,6 +4620,10 @@ impl DataPage {
 
     /// A page carries the same candidate ID the worker used to update its effective spec.
     pub fn show_browse(self: &Rc<Self>, open: TableOpen, request: Option<u64>) {
+        if self.reconnecting.get() && request.is_none() {
+            self.finish_reconnect(open);
+            return;
+        }
         if self.structure_stale.get() && !self.checking_structure.get() {
             if request.is_some() && request == self.structure_request.get() {
                 self.structure_request.set(None);
@@ -4672,6 +4688,10 @@ impl DataPage {
 
     /// Failed browsing leaves the last page and effective spec intact.
     pub fn show_browse_failure(self: &Rc<Self>, failure: &TableFailure, request: Option<u64>) {
+        if self.reconnecting.get() && request.is_none() {
+            self.fail_reconnect(failure);
+            return;
+        }
         if self.structure_stale.get() && !self.checking_structure.get() {
             if request.is_some() && request == self.structure_request.get() {
                 self.structure_request.set(None);
@@ -5255,23 +5275,22 @@ impl DataPage {
 
     /// 断连后禁用写入，并保留事务回执是否明确的事实。
     pub fn mark_disconnected(self: &Rc<Self>, reason: &str, transaction_unconfirmed: bool) {
-        if self.pending_insert.take().is_some() {
+        if self.pending_insert.take().is_some() || self.pending_batch.borrow().is_some() {
             self.write_outcome_unknown.set(true);
         }
-        let unconfirmed = self.transaction_unconfirmed.get() || transaction_unconfirmed;
+        let unconfirmed = self.transaction_unconfirmed.get()
+            || transaction_unconfirmed
+            || self.badge.borrow().can_rollback();
         self.transaction_unconfirmed.set(unconfirmed);
+        self.reconnecting.set(false);
+        self.note_input_change();
+        self.txn_card.set_visible(false);
         self.hide_tool_panels();
         self.pending_browse.replace(None);
+        self.structure_request.set(None);
+        self.checking_structure.set(false);
         self.loading_page.set(false);
         self.set_busy(false);
-        let discarded = self
-            .draft
-            .borrow()
-            .as_ref()
-            .map_or(0, TableDraft::dirty_rows);
-        if let Some(draft) = self.draft.borrow_mut().as_mut() {
-            draft.discard();
-        }
         self.pending_batch.replace(None);
         // worker 已清空在途登记（断连清理）：界面不能再显示「取消提交」。
         self.submit.replace(None);
@@ -5286,22 +5305,17 @@ impl DataPage {
                 "data_page.txn_unconfirmed_notice",
                 &[("reason", reason.to_owned())],
             )
-        } else if discarded > 0 {
-            l10n::tf_n(
-                "data_page.disconnect_dropped",
-                i64::try_from(discarded).unwrap_or(i64::MAX),
-                &[
-                    ("reason", reason.to_owned()),
-                    ("discarded", discarded.to_string()),
-                ],
-            )
         } else {
             l10n::tf(
                 "data_page.disconnect_plain",
                 &[("reason", reason.to_owned())],
             )
         };
-        eprintln!("[data] 断连清理：丢弃 {discarded} 行未提交变更；事务结果未确认={unconfirmed}");
+        let text = if self.pending_change_count() > 0 {
+            format!("{text} {}", l10n::t("data_page.disconnect_draft_kept"))
+        } else {
+            text
+        };
         let text = if self.write_outcome_unknown.get() {
             format!("{text} {}", l10n::t("data_page.edit_result_unknown"))
         } else {
@@ -5313,6 +5327,7 @@ impl DataPage {
             text
         };
         self.show_recovery(&text);
+        self.update_dirty_label();
         let loaded = self.row_count();
         self.set_status(
             &l10n::tf_n(
@@ -5393,6 +5408,10 @@ impl DataPage {
 
     /// 重新加载当前表（提交/回滚后刷新真实数据）。
     pub fn reload(self: &Rc<Self>) {
+        if self.reconnect_frozen.get() {
+            self.refresh_current_page();
+            return;
+        }
         if self.structure_stale.get() {
             self.retry_structure();
             return;
@@ -5412,6 +5431,15 @@ impl DataPage {
     }
 
     fn refresh_current_page(self: &Rc<Self>) {
+        if self.reconnect_frozen.get() {
+            if self.refresh_available() {
+                self.reconnecting.set(true);
+                self.set_loading_page(true);
+                self.set_status(l10n::t("data_page.browse_pending"), "normal");
+                (self.callbacks.refresh_page)();
+            }
+            return;
+        }
         if self.structure_stale.get() {
             self.retry_structure();
             return;
@@ -5838,6 +5866,14 @@ impl DataPage {
     }
 
     fn refresh_block_reason(&self) -> Option<&'static str> {
+        if self.reconnect_frozen.get() && !self.is_disconnected() {
+            return if self.has_active_edit() || self.pending_change_count() > 0 {
+                Some(l10n::t("data_page.reconnect_draft_frozen"))
+            } else {
+                self.operation_in_flight()
+                    .then(|| l10n::t("data_page.row_ops_busy"))
+            };
+        }
         if self.structure_stale.get() {
             return self
                 .structure_refresh_blocked()
@@ -6098,11 +6134,12 @@ impl DataPage {
         {
             let page = Rc::clone(self);
             let batch = batch.clone();
+            let revision = self.close_draft_revision();
             // 只接受第一次 response：某些版本在程序化触发 response 后还会以
             // close_response（cancel）再发一次，重复处理会既提交又打出「取消」。
             let handled = Rc::new(Cell::new(false));
             dialog.connect_response(None, move |_dialog: &adw::AlertDialog, response: &str| {
-                if handled.replace(true) {
+                if handled.replace(true) || page.close_draft_revision() != revision {
                     return;
                 }
                 if response == "confirm" {

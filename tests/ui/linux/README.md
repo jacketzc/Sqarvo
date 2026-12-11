@@ -325,3 +325,21 @@ scripts/run-ui-tests-isolated.sh tests/ui/linux/s30r1_mariadb_preview_probe.py \
 `scripts/run-ui-tests-isolated.sh tests/ui/linux/test_47_whole_table_export.py` 验证 SQLite 的数据页和树入口、整表三页回读、无主键拒绝，以及在后续页遇到截断值时清理临时文件。
 
 MariaDB 用例使用专用回环实例。将管理员 socket 放在前缀为 `q1-export-maria.` 的独立目录，在该实例加载 [合成夹具](../../integration/mariadb_q1_export_fixture.sql)。沿用 S27 的 JSON 配置运行 `scripts/run-ui-tests-isolated.sh tests/ui/linux/q1_mariadb_export_probe.py --s27-mariadb-fixture=/path/to/disposable-fixture.json`。用例使用仅有读取权限的合成账号导出，在另一个合成库执行实际转储脚本并独立回读。原生元数据锁夹具还覆盖数据页和对象树在等待数据库时取消，验证原绑定断开、重连后再次导出和独立回读。
+
+## V02 表数据页重连
+
+SQLite 用例使用独立的合成数据库和现有伴生进程恢复入口。场景核对活动页重读、
+后台页延迟重读、同基线草稿显式提交、基线变化冻结以及放弃后刷新。
+
+```sh
+scripts/run-ui-tests-isolated.sh tests/ui/linux/test_49_table_reconnect.py
+```
+
+MariaDB 用例使用新建的专用回环实例，管理员 Unix socket 的父目录名称以 `v02-maria.` 开头。
+加载 [V02 合成夹具](../../integration/mariadb_v02_reconnect_fixture.sql)，以现有
+`--s27-mariadb-fixture` 参数传入包含 `client`、`socket` 和 `port` 的 JSON。
+用例从该 socket 验证实例只监听回环地址，独立回读重连、显式提交和手动刷新结果。
+
+```sh
+scripts/run-ui-tests-isolated.sh tests/ui/linux/v02_mariadb_reconnect_probe.py --s27-mariadb-fixture=/path/to/disposable-fixture.json
+```

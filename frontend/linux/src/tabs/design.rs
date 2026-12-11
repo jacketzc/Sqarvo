@@ -298,6 +298,8 @@ impl TabSet {
             pending_open: RefCell::new(None),
             close_phase: Cell::new(ClosePhase::Idle),
             session_attempt: Cell::new(None),
+            session_generation: Cell::new(None),
+            table_binding: None,
             binding_settled: Cell::new(false),
             restore_after_close: Cell::new(false),
             binding_failure: RefCell::new(None),

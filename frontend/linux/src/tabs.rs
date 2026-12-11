@@ -68,6 +68,7 @@ mod objects_filter_layout;
 mod objects_grid;
 mod objects_toolbar;
 mod presentation;
+mod reconnect;
 mod schema_commands;
 mod strip_input;
 mod strip_menu;
@@ -634,6 +635,8 @@ pub struct TabHandle {
     /// 「保存并关闭」的进度（脏行 → 事务 → 关标签）。
     close_phase: Cell<ClosePhase>,
     session_attempt: Cell<Option<u64>>,
+    session_generation: Cell<Option<u64>>,
+    table_binding: Option<reconnect::TableBinding>,
     binding_settled: Cell<bool>,
     restore_after_close: Cell<bool>,
     binding_failure: RefCell<Option<String>>,
@@ -2133,10 +2136,14 @@ impl TabSet {
             // 选中变化 → 换标题 / 状态栏 / 工具条高亮（不重建会话）。
             let weak = Rc::downgrade(&set);
             set.view.connect_selected_page_notify(move |_| {
-                if let Some(set) = weak.upgrade()
-                    && !set.switching.get()
-                    && !set.view.is_transferring_page()
-                {
+                let Some(set) = weak
+                    .upgrade()
+                    .filter(|set| !set.view.is_transferring_page())
+                else {
+                    return;
+                };
+                set.resume_active_table();
+                if !set.switching.get() {
                     // A saved Objects scope is reused unless an operation invalidated it.
                     if set.record_activation()
                         && set.current_id().as_deref() == Some(OBJECTS_TAB_ID)
@@ -2911,6 +2918,8 @@ impl TabSet {
             pending_open: RefCell::new(None),
             close_phase: Cell::new(ClosePhase::Idle),
             session_attempt: Cell::new(None),
+            session_generation: Cell::new(None),
+            table_binding: None,
             binding_settled: Cell::new(false),
             restore_after_close: Cell::new(false),
             binding_failure: RefCell::new(None),
@@ -2940,32 +2949,40 @@ impl TabSet {
     ///
     /// 返回标签 ID；超限时返回可读原因（调用方负责展示，**不**静默失败）。
     pub fn open_table(self: &Rc<Self>, entry: TableEntry) -> Result<String, String> {
-        let Some(connection_key) = self
-            .context
-            .registry
-            .as_ref()
-            .and_then(|registry| registry.key_for_session(&entry.reference.session_id))
-        else {
+        let binding = self.context.registry.as_ref().and_then(|registry| {
+            let key = registry.key_for_session(&entry.reference.session_id)?;
+            let params = registry.params_for_key(&key)?;
+            Some((key, params))
+        });
+        let Some((connection_key, params)) = binding else {
             let reason = crate::l10n::t("object_tree.target_unavailable");
             (self.context.command_feedback)(reason);
             return Err(reason.to_owned());
         };
         let resource = ResourceIdentity::new(&connection_key, &entry.reference);
-        if let Some(existing) = self.find_table_tab(&resource) {
+        let existing = self.tabs().into_iter().find(|tab| {
+            tab.close_phase.get() == ClosePhase::Idle
+                && self.pending_close.borrow().as_ref() != Some(&tab.page)
+                && tab
+                    .table_binding
+                    .as_ref()
+                    .is_some_and(|binding| binding.params == params)
+                && tab
+                    .data
+                    .as_ref()
+                    .is_some_and(|data| data.is_disconnected() || !data.structure_is_missing())
+                && tab.current_data_resource().as_ref() == Some(&resource)
+        });
+        if let Some(existing) = existing {
             eprintln!("[tabs] 复用已有表标签 {}", existing.id);
-            self.select_page(&existing.page);
-            if self.backend_ready.get()
-                && existing.session.borrow().is_none()
-                && self.session_state(&existing.id).is_none()
-                && let Some(data) = existing.data.as_ref()
-            {
-                self.reserve_session(&existing.id)?;
-                data.begin_open(entry.clone());
-                existing.pending_open.replace(Some(entry));
-                self.request_session(&existing.id);
+            if existing.session().is_none() {
+                existing.restore_after_close.set(true);
             }
+            self.select_page(&existing.page);
+            self.resume_active_table();
             return Ok(existing.id.clone());
         }
+        let browse_session = entry.reference.session_id.clone();
         let seq = self.next_tab_seq.get();
         let tab_id = format!("tab-t{seq}");
         self.reserve_session(&tab_id)?;
@@ -2995,6 +3012,11 @@ impl TabSet {
             pending_open: RefCell::new(Some(entry)),
             close_phase: Cell::new(ClosePhase::Idle),
             session_attempt: Cell::new(None),
+            session_generation: Cell::new(None),
+            table_binding: Some(reconnect::TableBinding {
+                params,
+                browse_session: RefCell::new(Some(browse_session)),
+            }),
             binding_settled: Cell::new(false),
             restore_after_close: Cell::new(false),
             binding_failure: RefCell::new(None),
@@ -3081,6 +3103,8 @@ impl TabSet {
             pending_open: RefCell::new(None),
             close_phase: Cell::new(ClosePhase::Idle),
             session_attempt: Cell::new(None),
+            session_generation: Cell::new(None),
+            table_binding: None,
             binding_settled: Cell::new(false),
             restore_after_close: Cell::new(false),
             binding_failure: RefCell::new(None),
@@ -4010,11 +4034,14 @@ impl TabSet {
     ///
     /// 归属判定用 [`routing::route`]（同一份纯逻辑有单测）：找不到标签或通道不符时
     /// **丢弃并记一行日志**，绝不把结果画到别的标签上，也不碰已摘掉的控件。
-    pub fn route_table(self: &Rc<Self>, tab_id: &str, event: TableEvent) {
+    pub fn route_table(self: &Rc<Self>, tab_id: &str, attempt: u64, event: TableEvent) {
         let Some(tab) = self.by_id(tab_id) else {
             eprintln!("[tabs] {}", DropReason::UnknownTab.log_line(tab_id));
             return;
         };
+        if tab.session_generation.get() != Some(attempt) {
+            return;
+        }
         // 查询标签的单表编辑（v0.2.5）也走表事件（提交状态 / 逐行结果）：必须先判，
         // 否则会被下面的「通道不符」整批丢掉——那样提交后既没有回填也不会自动重跑
         // （实测日志 `丢弃事件：标签 tab-q1 是查询标签，不接收表数据事件`）。
@@ -4291,7 +4318,12 @@ impl TabSet {
             .context
             .registry
             .as_ref()
-            .is_none_or(|registry| registry.params_for_key(&key).is_none())
+            .and_then(|registry| registry.params_for_key(&key))
+            .is_none_or(|params| {
+                tab.table_binding
+                    .as_ref()
+                    .is_some_and(|binding| binding.params != params)
+            })
         {
             self.close_session(&tab.id);
             self.on_session_failed(
@@ -4312,6 +4344,7 @@ impl TabSet {
         let restoring = tab.binding_settled.replace(true) && tab.binding.pending().is_none();
         let restore = restoring.then(|| tab.catalog.truth()).flatten();
         tab.set_session(opened.session_id.clone());
+        tab.session_generation.set(Some(attempt));
         tab.set_driver(&opened.driver_id);
         if tab.design.is_some() {
             self.read_design(&tab);
@@ -4387,8 +4420,15 @@ impl TabSet {
             }
             self.update_catalog_context(&opened.tab_id, expected);
         }
-        if let Some(entry) = tab.pending_open.borrow_mut().take() {
-            let mut reference = entry.reference.clone();
+        let pending_open = tab.pending_open.take();
+        if let Some(data) = tab.data.as_ref().filter(|data| data.is_disconnected())
+            && let Some((entry, query)) = data.begin_reconnect(&opened.session_id)
+        {
+            self.context
+                .worker
+                .resume_table(&tab.id, entry.reference, query);
+        } else if let Some(entry) = pending_open {
+            let mut reference = entry.reference;
             // 对象引用里的会话换成标签自己的：浏览会话不参与标签事务。
             reference.session_id.clone_from(&opened.session_id);
             self.context.worker.open_table(&opened.tab_id, reference);
@@ -4826,6 +4866,7 @@ impl TabSet {
         // c. 断开旧会话（worker 侧 CloseTabSession 会先 Cancel 再 Close 再 Disconnect）。
         tab.dispatched_sql.replace(None);
         let had_session = tab.session.replace(None).is_some();
+        tab.session_generation.set(None);
         sql.set_session_ready(false);
         // 库选择器属于旧连接：能力位、候选列表与真值全部作废，等新会话回话。
         tab.catalog.set_switchable(false);
@@ -5006,6 +5047,9 @@ impl TabSet {
         if self.by_id(tab_id).is_none() {
             self.close_batch_result(tab_id, result.is_ok());
         }
+        if result.is_ok() {
+            self.resume_active_table();
+        }
     }
 
     fn resume_binding_after_release(self: &Rc<Self>, tab_id: &str) -> bool {
@@ -5055,6 +5099,30 @@ impl TabSet {
         }
     }
 
+    pub(crate) fn on_session_lost(
+        self: &Rc<Self>,
+        tab_id: &str,
+        attempt: u64,
+        reason: &str,
+        transaction_unconfirmed: bool,
+    ) {
+        let Some(tab) = self
+            .by_id(tab_id)
+            .filter(|tab| tab.session_generation.get() == Some(attempt))
+        else {
+            return;
+        };
+        self.on_tab_lost(tab_id, reason, transaction_unconfirmed);
+        if self.backend_ready.get()
+            && let Some(data) = tab.data.as_ref()
+        {
+            data.describe_profile_disconnect(&format!(
+                "{reason} {}",
+                crate::l10n::t("data_page.reconnect_connection_closed")
+            ));
+        }
+    }
+
     /// 标签会话失效（后端/数据库断开）：保留已加载行，只把状态标成已断开。
     pub fn on_tab_lost(self: &Rc<Self>, tab_id: &str, reason: &str, transaction_unconfirmed: bool) {
         let Some(tab) = self.by_id(tab_id) else {
@@ -5062,6 +5130,7 @@ impl TabSet {
         };
         self.close_session(tab_id);
         tab.session.replace(None);
+        tab.session_generation.set(None);
         tab.dispatched_sql.replace(None);
         tab.catalog.switching.set(false);
         if let Some(design) = tab.design.as_ref() {
@@ -5079,6 +5148,7 @@ impl TabSet {
             sql.mark_disconnected(reason);
         }
         self.publish_tab_tooltip(&tab);
+        tab.session_attempt.set(None);
         self.refresh_current();
     }
 
@@ -5122,6 +5192,7 @@ impl TabSet {
         }
         if self.backend_ready.get() && pid != self.backend_pid.get() {
             self.refresh_connection_labels();
+            self.resume_active_table();
         }
     }
 
@@ -5137,6 +5208,7 @@ impl TabSet {
         }
         for tab in self.tabs() {
             tab.session.replace(None);
+            tab.session_generation.set(None);
             tab.dispatched_sql.replace(None);
             tab.session_attempt.set(None);
             tab.restore_after_close.set(false);
@@ -7664,6 +7736,17 @@ mod tests {
                 }))
                 .unwrap();
             assert_eq!(session, reply.session_id);
+            let generation = tab.session_generation.get().unwrap();
+            let before = tab.trace.borrow().len();
+            tabs.route_table(
+                &tab.id,
+                generation + 1,
+                TableEvent::Transaction(crate::backend::table::TxnSnapshot::none()),
+            );
+            tabs.on_session_lost(&tab.id, generation + 1, "obsolete failure", false);
+            assert_eq!(tab.trace.borrow().len(), before);
+            assert_eq!(tab.session().as_deref(), Some(session.as_str()));
+
             page.set_sql("SELECT 1");
             assert!(page.execute());
             assert!(!page.execute());

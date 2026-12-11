@@ -57,9 +57,9 @@ def reopened_frame_has_row(frame):
     return ops.find_row(frame, "uitest.db")
 
 
-def disconnect_confirmation(inst, frame, status):
-    row = ops.find_row(frame, "uitest.db", status, timeout=10)
-    A.mouse_click(A.find_one(row, role_in=("label",), name="uitest.db"), button=3)
+def disconnect_confirmation(inst, frame, status, *, name="uitest.db"):
+    row = ops.find_row(frame, status, exact_name=name, timeout=10)
+    A.mouse_click(A.find_one(row, role_in=("label",), name=name), button=3)
     menu = A.wait_until(
         lambda: next((menu for menu in A.query(frame, role_in=("menu",))
                       if "ctx.edit-connection" in A.action_names(menu)), None),

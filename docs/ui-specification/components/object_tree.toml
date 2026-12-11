@@ -488,18 +488,18 @@ kind = "item"
 a11y.name = "断开连接"
 status = "active"
 style.metrics = ["font_ui"]
-impl_notes = ["关闭该连接的浏览会话（树 / 搜索 / DDL）。设计工作区释放依赖此浏览身份的结构会话，并保留冻结草稿。数据页使用另一条会话，已加载数据仍可查看。"]
+impl_notes = ["关闭该连接的浏览会话（树 / 搜索 / DDL）。设计工作区释放依赖此浏览身份的结构会话，并保留冻结草稿。用户确认断开后，表标签释放各自的会话并保留已加载数据和草稿。"]
 
 [[component.interaction]]
 trigger = "click"
 precondition = "该连接已连接或浏览会话断开未确认"
-result = "先用「断开连接？」说明影响范围，默认取消。确认时复核原浏览会话。断开结果未确认时保留原会话身份并显示原因，仍可用此菜单项重新确认并重试。重试只处理浏览会话，保留已打开的标签及草稿。"
-source = "src/ui.rs::confirm_disconnect、src/browse.rs::ConnectionRegistry::dispatch"
+result = "先用「断开连接？」说明影响范围，默认取消。确认时复核原浏览会话。断开结果未确认时保留原会话身份并显示原因，仍可用此菜单项重新确认并重试。重试针对原浏览会话。再次连接同一档案后可恢复已有表标签。"
+source = "src/ui.rs::confirm_disconnect、src/browse.rs::ConnectionRegistry::dispatch、src/tabs/reconnect.rs"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "8a35f055f24b"
-evidence = "隔离 test_05_disconnect.py::test_menu_driven_active_disconnect 验证右击确认及双击复连。隔离 test_05_disconnect.py::test_menu_disconnect_retries_original_browse_session_without_closing_tabs 核对取消零请求、重试同一会话、保留草稿及原查询会话可执行。历史隔离 test_41_design_workspace_lease.py 验证断开冻结结构草稿。"
+spec_hash = "5b26d0fd97d0"
+evidence = "隔离 test_05_disconnect.py::test_menu_driven_active_disconnect 验证右击确认及双击复连。隔离 test_05_disconnect.py::test_menu_disconnect_retries_original_browse_session_without_closing_tabs 核对取消零请求、重试同一会话、保留草稿及原查询会话可执行。历史隔离 test_41_design_workspace_lease.py 验证断开冻结结构草稿。 V02 隔离 test_49_table_reconnect.py 与 v02_mariadb_reconnect_probe.py 核对真实右键断开和复连后在原表标签读写。"
 
 [[component]]
 id = "object_tree.ctx_menu.refresh_connection"

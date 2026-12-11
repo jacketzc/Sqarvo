@@ -48,11 +48,17 @@ precondition = "同一工作区重新查询，且无未保存数据编辑"
 result = "保留最后成功结果直到新页成功；匹配回执一次更新数据、分页和有效条件。失败保留已加载数据和有效条件"
 source = "src/data_page.rs::show_browse / show_browse_failure"
 
+[[component.interaction]]
+trigger = "load"
+precondition = "原绑定断开后重新连接同一有效连接档案"
+result = "保留表标签、已加载结果、未提交草稿与浏览条件。活动页立即重读，后台页首次切回时恢复。新会话从当前对象读回结构、主键与数据后，确认基线一致的草稿可显式应用。无法确认基线时保留草稿并显示原因，放弃后可重读。旧事务、过期回执与在途写入不会迁入新会话。"
+source = "src/tabs/reconnect.rs、src/data_page/reconnect.rs、src/backend/worker.rs"
+
 [component.sync.linux]
 state = "done"
-spec_hash = "e935942bf3d5"
+spec_hash = "3396f24c2974"
 commit = ""
-evidence = "隔离 test_open_view_data_explains_why_rows_are_read_only 和 GTK workspace_root_starts_with_the_existing_toolbar 核对页首工具栏、只读原因及可浏览内容。 v0.2.5 Linux 客户端；§5.1–§5.10 逐条对照 data_page.rs（begin_open / show_open / 四态）"
+evidence = "隔离 test_open_view_data_explains_why_rows_are_read_only 和 GTK workspace_root_starts_with_the_existing_toolbar 核对页首工具栏、只读原因及可浏览内容。 v0.2.5 Linux 客户端；§5.1–§5.10 逐条对照 data_page.rs（begin_open / show_open / 四态） 隔离 test_49_table_reconnect.py 核对 SQLite 活动页和后台页的 BrowseTable 次数、基线变动后冻结草稿以及放弃后刷新。隔离 v02_mariadb_reconnect_probe.py 使用真实表锁触发超时，并用独立 MariaDB 连接核对重连和显式提交。"
 
 [[component]]
 id = "data_page.toolbar"
@@ -606,6 +612,7 @@ impl_notes = [
   "原生单行表头、普通行号首列、虚拟化数据行。横纵分隔线用弱主题 token，网格独立度量。",
   "各表工作区独立持有 None / Cells / Rows、焦点和 Shift 锚点。选中目标绑定当前会话、表、页代次、稳定行列身份；原生 GtkMultiSelection 只呈现整行选择。工厂重绑恢复当前格状态。",
   "成功替换数据页、换表或断连时清除旧目标。列显隐变动使 Cells 失效，仍有效的 Rows 保留。已加载的无主键行与本地新行均有独立的页内身份，写入资格由草稿与原有写入保护决定。",
+  "会话失效时已加载值和草稿仍可查看。新会话重读原页后，结构、主键与原始值相符的草稿可显式提交。无法确认的草稿继续保留并禁止提交。",
   "精确结构变更使旧列与主键证据失效。干净页重新读取，含未提交草稿的页保留原数据并停止写入。已确认改名迁移原数据标签，已确认删除保留失效标签及其草稿。",
   "首载与双击列边界均按当前完整加载页的表头与单元格呈现文本、内距测量，在 table_grid_column_min 和 table_grid_column_max 内取值。",
   "拖动可以超过自动宽度上限。拖动和双击设置的用户宽度在翻页、排序、筛选、刷新和列显隐时保留。表身份或列定义变化时重建。切档从用户设定的原始档位换算。",
@@ -681,7 +688,7 @@ source = "src/data_page/selection.rs::grid_key"
 state = "done"
 spec_hash = "fa13ce1cc242"
 commit = ""
-evidence = "隔离 test_25_data_page_clipboard.py 验证网格 Ctrl+C/V、Shift+F10、Esc 与整批暂存后原生焦点和单次 Ctrl+Z。test_23_data_page_selection.py 验证选区、拖动、翻页、详情与双标签。 S30 test_45_structure_linkage.py 核对脚本部分执行、脏草稿保护、已确认改名复用标签和删除留存失效标签。"
+evidence = "隔离 test_25_data_page_clipboard.py 验证网格 Ctrl+C/V、Shift+F10、Esc 与整批暂存后原生焦点和单次 Ctrl+Z。test_23_data_page_selection.py 验证选区、拖动、翻页、详情与双标签。 S30 test_45_structure_linkage.py 核对脚本部分执行、脏草稿保护、已确认改名复用标签和删除留存失效标签。 V02 隔离 test_49_table_reconnect.py 与 v02_mariadb_reconnect_probe.py 核对草稿值留在原网格、冲突时应用禁用、基线一致时显式提交后独立回读。"
 
 [[component]]
 id = "data_page.grid.header"

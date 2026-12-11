@@ -796,15 +796,9 @@ en = "Disconnect?"
 status = "done"
 
 [[entry]]
-key = "object_tree.dlg_disconnect_body_active"
-zh = "将关闭连接「{name}」的浏览会话（对象树 / 搜索 / DDL）。\n数据页用的是另一条会话（{session}）：已加载的数据仍可查看，但树里这条连接会变成未连接。"
-en = "This closes the browse session of connection \"{name}\" (object tree / search / DDL).\nThe data page uses another session ({session}): loaded data stays visible, but the connection turns disconnected in the tree."
-status = "done"
-
-[[entry]]
-key = "object_tree.dlg_disconnect_body_other"
-zh = "将关闭连接「{name}」的浏览会话（对象树 / 搜索 / DDL）。\n其它连接的浏览会话不受影响。"
-en = "This closes the browse session of connection \"{name}\" (object tree / search / DDL).\nBrowse sessions of other connections are unaffected."
+key = "object_tree.dlg_disconnect_body"
+zh = "将关闭连接「{name}」的浏览会话和表数据页会话，并结束表数据页事务。已加载数据和未提交的草稿保留在原表标签中。"
+en = "This closes the browse session and table sessions for “{name}” and ends their transactions. Loaded rows and unsubmitted drafts remain in their original tabs."
 status = "done"
 
 [[entry]]

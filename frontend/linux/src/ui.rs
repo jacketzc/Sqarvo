@@ -727,17 +727,19 @@ pub fn activate(app: &adw::Application) {
                             actions.set_backend_ready(false);
                         }
                         events_state.connection_name.replace(None);
-                        if let Some(registry) = events_state.registry.borrow().clone() {
-                            registry.reset_sessions(&format!("后端已断开：{reason}"));
-                        }
                         // 有工作区时保留它：已加载的行仍可查看，但明确标注失连，
                         // 不能因为断连就把用户看到的数据抹掉。
                         let workspace = events_state.workspace.borrow().as_ref().cloned();
+                        if let Some(workspace) = workspace.as_ref() {
+                            workspace.session_id.replace(None);
+                            workspace.tabs.set_backend_ready(false);
+                            workspace.tabs.mark_disconnected(&reason);
+                        }
+                        if let Some(registry) = events_state.registry.borrow().clone() {
+                            registry.reset_sessions(&format!("后端已断开：{reason}"));
+                        }
                         match workspace {
                             Some(workspace) => {
-                                workspace.session_id.replace(None);
-                                workspace.tabs.set_backend_ready(false);
-                                workspace.tabs.mark_disconnected(&reason);
                                 // 旧会话的展示状态与在途响应一并作废，重连后按新会话重查。
                                 workspace.inspector.mark_disconnected();
                                 events_state.inspector_pin.replace(None);
@@ -836,14 +838,18 @@ pub fn activate(app: &adw::Application) {
                 } => {
                     finish_save_and_connect(&events_state, request, name, result);
                 }
-                Event::Table { tab_id, event } => {
+                Event::Table {
+                    tab_id,
+                    attempt,
+                    event,
+                } => {
                     let workspace = events_state.workspace.borrow().as_ref().cloned();
                     let Some(workspace) = workspace else {
                         eprintln!("[sqarvo-desktop] 收到表数据事件但没有工作区（忽略）");
                         continue;
                     };
                     // 按 tab_id 路由：不推测「这是哪个标签的结果」。
-                    workspace.tabs.route_table(&tab_id, event);
+                    workspace.tabs.route_table(&tab_id, attempt, event);
                 }
                 Event::Tables(result) => {
                     // v0.2.3.2：侧栏的平铺表列表已删除，`ListTables` 不再由界面发起。
@@ -918,14 +924,18 @@ pub fn activate(app: &adw::Application) {
                 }
                 Event::TabLost {
                     tab_id,
+                    attempt,
                     reason,
                     transaction_unconfirmed,
                 } => {
                     let workspace = events_state.workspace.borrow().as_ref().cloned();
                     if let Some(workspace) = workspace {
-                        workspace
-                            .tabs
-                            .on_tab_lost(&tab_id, &reason, transaction_unconfirmed);
+                        workspace.tabs.on_session_lost(
+                            &tab_id,
+                            attempt,
+                            &reason,
+                            transaction_unconfirmed,
+                        );
                         eprintln!("[tabs] 标签 {tab_id} 会话失效");
                     }
                 }
@@ -3393,6 +3403,7 @@ impl Workspace {
                 else {
                     return;
                 };
+                tabs.reconcile_table_connections();
                 let owner = inspector.session_id();
                 for connection in registry
                     .snapshots()
@@ -5119,31 +5130,15 @@ fn edit_after_tabs_closed(
     });
 }
 
-/// 断开一条连接的浏览会话（#114）：先确认，再关会话，并在前后各写一次会话数。
-///
-/// 数据页用的是**另一条**会话（ADR 0021 §2）：断开浏览会话不会让表格里的数据消失。
-/// 因此这里不阻止对「当前数据页绑定连接」的断开，而是把这件事说清楚。
+/// 先确认浏览会话身份。用户确认后，表页释放各自的会话并保留已加载数据。
 fn confirm_disconnect(state: &Rc<UiState>, snapshot: ConnectionSnapshot, auto_confirm: bool) {
     let Some(registry) = state.registry.borrow().clone() else {
         return;
     };
-    let mut body = if snapshot.is_active {
-        l10n::tf(
-            "object_tree.dlg_disconnect_body_active",
-            &[
-                ("name", snapshot.name.clone()),
-                (
-                    "session",
-                    short_id(&registry.data_session().unwrap_or_default()),
-                ),
-            ],
-        )
-    } else {
-        l10n::tf(
-            "object_tree.dlg_disconnect_body_other",
-            &[("name", snapshot.name.clone())],
-        )
-    };
+    let mut body = l10n::tf(
+        "object_tree.dlg_disconnect_body",
+        &[("name", snapshot.name.clone())],
+    );
     if snapshot.state == ConnectionState::DisconnectUnconfirmed {
         body.push_str("\n\n");
         body.push_str(l10n::t("object_tree.dlg_retry_disconnect"));
