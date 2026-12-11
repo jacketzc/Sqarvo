@@ -4,7 +4,7 @@ use mysql_async::{Conn, prelude::Queryable};
 use sqarvo_common::{Error, ErrorCategory, ErrorCode, Result};
 use sqarvo_driver_api::ddl::compiler::{Effect, check_inspection, compile, ordinary_definition};
 use sqarvo_driver_api::ddl::{
-    Acknowledgment, Action, Change, Index, Inspection, Table, TableColumn,
+    Acknowledgment, Action, Change, Grammar, Index, Inspection, Table, TableColumn,
 };
 use sqarvo_driver_api::schema::{
     self, Atomicity, Availability, ChangeInspection, ConcurrencyProtection, Dependency, Execution,
@@ -152,7 +152,7 @@ pub(super) async fn stamp_existing(
         && snapshot
             .stable_definition
             .as_deref()
-            .is_some_and(|definition| ordinary_definition(definition, '`'));
+            .is_some_and(|definition| ordinary_definition(definition, Grammar::MySql));
     if ordinary
         && grants.dependency_visibility()
         && snapshot.dependencies.is_empty()
@@ -290,7 +290,7 @@ async fn verify_trigger_visibility(conn: &mut Conn) -> Result<()> {
 fn target(change: &Change) -> SchemaTarget {
     SchemaTarget {
         catalog: change.database.clone(),
-        schema: None,
+        schema: change.schema().map(str::to_owned),
         kind: if change.action.is_view() {
             SchemaKind::View
         } else {
@@ -590,7 +590,7 @@ async fn execute_steps(conn: &mut Conn, steps: Vec<Step>) -> Applied {
 }
 
 async fn execute_step(conn: &mut Conn, step: Step) -> (StepState, Option<Error>, bool) {
-    if target(&step.change) != step.target {
+    if step.change.schema().is_some() || !step.change.matches_target(&step.target) {
         return (StepState::NotRun, Some(schema::unsupported()), false);
     }
     if step.policy.protection == ConcurrencyProtection::Optimistic {

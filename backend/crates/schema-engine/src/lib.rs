@@ -628,7 +628,7 @@ impl Engine {
             (plan.profile != operation.profile && plan.marker.scope != operation.marker.scope)
                 || !plan.steps.iter().any(|step| {
                     operation.affected.contains(&step.target)
-                        && !step.change.action.is_strict_create()
+                        && !step.change.action().is_strict_create()
                 })
         });
         Ok(())
@@ -707,11 +707,7 @@ async fn compile_plan(
             return Err(schema::stale());
         }
         check_action(&live, &draft.action)?;
-        let change = Change {
-            database: live.target.catalog.clone(),
-            table: live.target.name.clone(),
-            action: draft.action,
-        };
+        let change = Change::for_target(&live.target, draft.action);
         let inspection = lease.inspect(change.clone()).await?;
         let policy = inspection.policy;
         if policy.protection == ConcurrencyProtection::Unsupported {
@@ -794,10 +790,10 @@ fn check_batch_shape(steps: &[PreviewStep]) -> Result<()> {
     if rest.is_empty() {
         return Ok(());
     }
-    if steps.iter().any(|step| step.step.change.action.is_view())
+    if steps.iter().any(|step| step.step.change.action().is_view())
         && (!steps
             .iter()
-            .all(|step| matches!(step.step.change.action, Action::DropView))
+            .all(|step| matches!(step.step.change.action(), Action::DropView))
             || rest.iter().any(|step| {
                 step.step.target.catalog != first.step.target.catalog
                     || step.step.target.schema != first.step.target.schema
@@ -809,11 +805,12 @@ fn check_batch_shape(steps: &[PreviewStep]) -> Result<()> {
     }
     if steps
         .iter()
-        .any(|step| matches!(step.step.change.action, Action::RenameTable { .. }))
+        .any(|step| matches!(step.step.change.action(), Action::RenameTable { .. }))
     {
         return Err(blocked("A table rename requires its own plan"));
     }
-    let is_drop = |step: &PreviewStep| matches!(step.step.change.action, Action::DropTable { .. });
+    let is_drop =
+        |step: &PreviewStep| matches!(step.step.change.action(), Action::DropTable { .. });
     if steps.iter().any(is_drop) {
         if !steps.iter().all(is_drop) {
             return Err(blocked("A table drop batch can only contain table drops"));
@@ -851,7 +848,7 @@ fn plan_error(error: Error) -> Error {
 
 fn affected(step: &Step) -> Vec<SchemaTarget> {
     let mut targets = vec![step.target.clone()];
-    if let Action::RenameTable { new_table } = &step.change.action {
+    if let Action::RenameTable { new_table } = step.change.action() {
         targets.push(SchemaTarget {
             name: new_table.clone(),
             ..step.target.clone()
@@ -953,7 +950,7 @@ impl ReadbackCheck {
     fn for_plan(steps: &[Step]) -> Vec<(SchemaTarget, Self)> {
         let mut checks = Vec::with_capacity(steps.len());
         for step in steps {
-            match &step.change.action {
+            match step.change.action() {
                 Action::RenameTable { .. } => {
                     checks.extend(affected(step).into_iter().zip([
                         Self::RenameSource,
@@ -967,10 +964,10 @@ impl ReadbackCheck {
     }
 
     fn for_step(step: &Step, single: bool) -> Self {
-        if step.guard.catalog_sequence.is_some() && step.change.action.is_strict_create() {
+        if step.guard.catalog_sequence.is_some() && step.change.action().is_strict_create() {
             return Self::NativeCreation;
         }
-        match &step.change.action {
+        match step.change.action() {
             Action::CreateView { .. } => Self::CreatedView,
             Action::AlterView { .. } => Self::AlteredView {
                 sequence: step
@@ -1137,6 +1134,58 @@ fn missing() -> Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scoped_actions_keep_namespace_in_affected_targets_and_batch_checks() {
+        let preview = |schema: &str, name: &str, action: Action| {
+            let target = SchemaTarget {
+                catalog: "app".into(),
+                schema: Some(schema.into()),
+                name: name.into(),
+                kind: if action.is_view() {
+                    SchemaKind::View
+                } else {
+                    SchemaKind::Table
+                },
+            };
+            let guard = Snapshot::new(target.clone(), true).guard().unwrap();
+            let step = Step {
+                change: Change::for_target(&target, action),
+                target,
+                guard,
+                policy: schema::ExecutionPolicy {
+                    atomicity: Atomicity::Transactional,
+                    protection: ConcurrencyProtection::Transaction,
+                },
+                sql: String::new(),
+            };
+            PreviewStep {
+                affected: affected(&step),
+                step,
+                dependencies: Vec::new(),
+            }
+        };
+
+        let rename = preview(
+            "sales",
+            "items",
+            Action::RenameTable {
+                new_table: "products".into(),
+            },
+        );
+        let [source, destination] = rename.affected.as_slice() else {
+            panic!("rename must include both targets");
+        };
+        assert_eq!(source.name, "items");
+        assert_eq!(destination.name, "products");
+        assert_eq!(source.catalog, destination.catalog);
+        assert_eq!(source.schema, destination.schema);
+        let a = preview("sales", "active", Action::DropView);
+        let b = preview("archive", "active", Action::DropView);
+        let c = preview("sales", "other", Action::DropView);
+        assert!(check_batch_shape(&[a, c]).is_ok());
+        assert!(check_batch_shape(&[b, preview("sales", "active", Action::DropView)]).is_err());
+    }
 
     #[test]
     fn expired_plans_and_snapshots_leave_the_current_draft_revision() {

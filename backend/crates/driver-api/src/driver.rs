@@ -520,13 +520,16 @@ pub trait DriverSession: Send + Sync {
     ) -> Result<crate::ddl::compiler::Compiled> {
         use crate::ddl::{Action, compiler, view};
 
+        if !change.matches_target(&observed.target) {
+            return Err(crate::schema::stale());
+        }
         let syntax = self.ddl_syntax().ok_or_else(crate::schema::unsupported)?;
         if compiler::check_inspection(change, &inspection.metadata, &syntax)?
             != compiler::Effect::Apply
         {
             return Err(crate::schema::stale());
         }
-        if matches!(change.action, Action::AlterView { .. }) {
+        if matches!(change.action(), Action::AlterView { .. }) {
             view::compile_snapshot_alter(change, &syntax, observed)
         } else {
             compiler::compile(change, &syntax)

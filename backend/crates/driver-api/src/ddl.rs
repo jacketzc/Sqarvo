@@ -1,6 +1,7 @@
 //! Typed schema changes and shared compiler.
 
 pub mod compiler;
+mod postgresql;
 pub mod view;
 
 use serde::{Deserialize, Serialize};
@@ -15,6 +16,60 @@ pub struct Change {
     pub table: String,
     /// Single schema mutation.
     pub action: Action,
+}
+
+impl Change {
+    /// Bind a managed change to the catalog and optional schema resolved by a session.
+    #[must_use]
+    pub fn for_target(target: &crate::schema::SchemaTarget, action: Action) -> Self {
+        let action = match action {
+            Action::InSchema(bound) => *bound.mutation,
+            action => action,
+        };
+        let action = match &target.schema {
+            Some(schema) => Action::InSchema(SchemaAction {
+                schema: schema.clone(),
+                mutation: Box::new(action),
+            }),
+            None => action,
+        };
+        Self {
+            database: target.catalog.clone(),
+            table: target.name.clone(),
+            action,
+        }
+    }
+
+    /// Schema in the target database, when the physical driver has a separate schema layer.
+    #[must_use]
+    pub fn schema(&self) -> Option<&str> {
+        match &self.action {
+            Action::InSchema(bound) => Some(&bound.schema),
+            _ => None,
+        }
+    }
+
+    /// The mutation, independent of the target namespace.
+    #[must_use]
+    pub fn action(&self) -> &Action {
+        self.action.unscoped()
+    }
+
+    /// Whether this change addresses the complete observed target.
+    #[must_use]
+    pub fn matches_target(&self, target: &crate::schema::SchemaTarget) -> bool {
+        self.database == target.catalog
+            && self.schema() == target.schema.as_deref()
+            && self.table == target.name
+            && self.action().is_view() == (target.kind == crate::schema::SchemaKind::View)
+    }
+}
+
+/// Schema binding for an in-process change resolved by the planning service.
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+pub struct SchemaAction {
+    schema: String,
+    mutation: Box<Action>,
 }
 
 /// Closed set of supported schema changes.
@@ -63,6 +118,10 @@ pub enum Action {
     },
     #[serde(skip_deserializing)]
     DropView,
+    // Namespace binding comes from the observed target. Legacy input still
+    // accepts only an unqualified action and keeps its existing shape.
+    #[serde(skip_deserializing)]
+    InSchema(SchemaAction),
 }
 
 /// Normalized column definition. Table-level primary and unique constraints
@@ -111,13 +170,34 @@ pub enum Literal {
     Text(String),
 }
 
-/// Placement of the catalog qualifier for create and drop index statements.
-#[derive(Clone, Copy)]
-pub enum IndexScope {
-    /// Index names belong to a catalog.
-    Catalog,
-    /// Index names belong to a table.
-    Table,
+/// Native grammar used for managed DDL, independent of engine identity and policy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Grammar {
+    /// SQLite's main database grammar.
+    Sqlite,
+    /// Common DDL grammar for the MariaDB and MySQL driver identities.
+    MySql,
+    /// PostgreSQL grammar with separate catalog and schema.
+    PostgreSql,
+}
+
+impl Grammar {
+    fn parser(self) -> &'static dyn sqlparser::dialect::Dialect {
+        use sqlparser::dialect::{MySqlDialect, PostgreSqlDialect, SQLiteDialect};
+
+        match self {
+            Self::Sqlite => &SQLiteDialect {},
+            Self::MySql => &MySqlDialect {},
+            Self::PostgreSql => &PostgreSqlDialect {},
+        }
+    }
+
+    fn delimiter(self) -> char {
+        match self {
+            Self::MySql => '`',
+            Self::Sqlite | Self::PostgreSql => '"',
+        }
+    }
 }
 
 /// Driver-selected grammar and rendering rules for simple schema changes.
@@ -125,12 +205,10 @@ pub enum IndexScope {
 /// The caller must verify schema dependencies and validate the generated SQL
 /// before dispatch. Any required session settings are the driver's responsibility.
 pub struct Syntax {
-    /// Identifier delimiter, used by the compiler to verify quoting.
-    pub delimiter: char,
+    /// Native statement grammar selected by the driver.
+    pub grammar: Grammar,
     /// Whether DDL executes and commits in an explicit transaction.
     pub transactional: bool,
-    /// Whether index names share a catalog or a table namespace.
-    pub index_scope: IndexScope,
     /// Table suffix chosen by the driver.
     pub table_suffix: &'static str,
     /// Whether identity is rendered as inline primary key.
@@ -141,6 +219,15 @@ pub struct Syntax {
     pub column_type: fn(&ColumnType) -> String,
     /// Driver's identity declaration.
     pub identity: fn(&ColumnType) -> Option<&'static str>,
+}
+
+impl Syntax {
+    /// PostgreSQL rendering rules. The physical driver verifies the catalog,
+    /// object dependencies, write context and execution policy separately.
+    #[must_use]
+    pub fn postgresql() -> Self {
+        postgresql::syntax()
+    }
 }
 
 /// Result of a mutation after it has been accepted by the driver worker.
@@ -164,7 +251,7 @@ pub struct Inspection {
     pub view_exists: Option<bool>,
     /// Whether the destination table or index name is occupied.
     pub destination_exists: bool,
-    /// Whether the driver can establish the dependency boundary.
+    /// Whether the driver verified the dependency boundary for this exact change.
     pub dependencies_known: bool,
     /// The driver delegates additive schema changes to native database policy.
     /// Only CREATE TABLE and ordinary ADD COLUMN may use this inspection.
@@ -206,6 +293,13 @@ pub struct Index {
 }
 
 impl Action {
+    const fn unscoped(&self) -> &Self {
+        match self {
+            Self::InSchema(bound) => &bound.mutation,
+            action => action,
+        }
+    }
+
     /// Stable operation name used in preview, execution, and audit.
     #[must_use]
     pub const fn operation(&self) -> &'static str {
@@ -221,13 +315,14 @@ impl Action {
             Self::CreateView { .. } => "create_view",
             Self::AlterView { .. } => "alter_view",
             Self::DropView => "drop_view",
+            Self::InSchema(bound) => bound.mutation.operation(),
         }
     }
 
     /// Whether this action addresses a view.
     pub const fn is_view(&self) -> bool {
         matches!(
-            self,
+            self.unscoped(),
             Self::CreateView { .. } | Self::AlterView { .. } | Self::DropView
         )
     }
@@ -236,7 +331,7 @@ impl Action {
     #[must_use]
     pub const fn is_strict_create(&self) -> bool {
         matches!(
-            self,
+            self.unscoped(),
             Self::CreateTable {
                 if_not_exists: false,
                 ..
@@ -247,7 +342,7 @@ impl Action {
     /// Index affected by the action, if any.
     #[must_use]
     pub fn index(&self) -> Option<&str> {
-        match self {
+        match self.unscoped() {
             Self::CreateIndex { index, .. } | Self::DropIndex { index } => Some(index),
             _ => None,
         }

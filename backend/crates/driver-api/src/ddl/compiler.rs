@@ -2,7 +2,7 @@
 
 use sqarvo_common::{Error, ErrorCode, Result};
 
-use super::{Action, Change, Column, Literal};
+use super::{Action, Change, Column, Grammar, Inspection, Literal, Syntax, Table, postgresql};
 
 fn invalid(message: &'static str) -> Error {
     Error::invalid_argument(ErrorCode::MCP_INVALID_ARGUMENT, message)
@@ -21,64 +21,79 @@ pub struct Compiled {
 }
 
 /// Render and independently validate a single typed DDL statement.
-pub fn compile(change: &Change, syntax: &crate::ddl::Syntax) -> Result<Compiled> {
-    if change.action.is_view() {
-        return super::view::compile(change, syntax);
+pub fn compile(change: &Change, syntax: &Syntax) -> Result<Compiled> {
+    let grammar = syntax.grammar;
+    let namespace = namespace(change, grammar)?;
+    if change.action().is_view() {
+        return super::view::compile(change, syntax, namespace);
     }
-    let delimiter = syntax.delimiter;
-    let (dialect, backslash): (&dyn sqlparser::dialect::Dialect, bool) = match delimiter {
-        '"' if change.database == "main" => (&sqlparser::dialect::SQLiteDialect {}, false),
-        '`' if !matches!(
-            change.database.as_str(),
-            "information_schema" | "mysql" | "performance_schema" | "sys" | "sqarvo_guard"
-        ) =>
-        {
-            (&sqlparser::dialect::MySqlDialect {}, true)
-        }
-        _ => {
-            return Err(unsupported(
-                "The DDL target database or driver is not supported",
-            ));
-        }
-    };
-    let sql = render(change, syntax, &syntax.quote, backslash, false)?;
+    let delimiter = grammar.delimiter();
+    let sql = render(change, syntax, namespace, &syntax.quote, false)?;
 
     // Independently quote the normalized identifiers for the reference AST.
     // Equality includes modifiers, options, column expressions, and all nested nodes.
     let reference = render(
         change,
         syntax,
+        namespace,
         &|name| {
             format!(
                 "{delimiter}{}{delimiter}",
                 name.replace(delimiter, &format!("{delimiter}{delimiter}"))
             )
         },
-        backslash,
         false,
     )?;
     let parse = |sql: &str| {
-        sqlparser::parser::Parser::parse_sql(dialect, sql)
+        sqlparser::parser::Parser::parse_sql(grammar.parser(), sql)
             .map_err(|_| unsupported("The generated DDL failed dialect AST validation"))
     };
     let actual = parse(&sql)?;
     let expected = parse(&reference)?;
-    if actual.len() != 1 || actual != expected || !expected_statement(change, &actual[0]) {
+    if actual.len() != 1
+        || actual != expected
+        || !expected_statement(change, grammar, namespace, &actual[0])
+    {
         return Err(unsupported(
             "The generated DDL is outside the operation allowlist",
         ));
     }
     Ok(Compiled {
         sql,
-        redacted_sql: render(change, syntax, &syntax.quote, backslash, true)?,
+        redacted_sql: render(change, syntax, namespace, &syntax.quote, true)?,
     })
 }
 
-fn expected_statement(change: &Change, statement: &sqlparser::ast::Statement) -> bool {
+pub(super) fn namespace(change: &Change, grammar: Grammar) -> Result<&str> {
+    match (grammar, change.schema()) {
+        (Grammar::Sqlite, None) if change.database == "main" => Ok(&change.database),
+        (Grammar::MySql, None)
+            if !matches!(
+                change.database.as_str(),
+                "information_schema" | "mysql" | "performance_schema" | "sys" | "sqarvo_guard"
+            ) =>
+        {
+            Ok(&change.database)
+        }
+        (Grammar::PostgreSql, Some(schema))
+            if postgresql::user_schema(schema) && postgresql::valid_change(change) =>
+        {
+            Ok(schema)
+        }
+        _ => Err(unsupported("The DDL target namespace is not supported")),
+    }
+}
+
+fn expected_statement(
+    change: &Change,
+    grammar: Grammar,
+    namespace: &str,
+    statement: &sqlparser::ast::Statement,
+) -> bool {
     use sqlparser::ast::{ObjectType, Statement};
 
-    let table = [change.database.as_str(), change.table.as_str()];
-    match (&change.action, statement) {
+    let table = [namespace, change.table.as_str()];
+    match (change.action(), statement) {
         (Action::CreateTable { columns, .. }, Statement::CreateTable(create)) => {
             ast_name(&create.name, &table)
                 && !create.temporary
@@ -89,7 +104,7 @@ fn expected_statement(change: &Change, statement: &sqlparser::ast::Statement) ->
                     .iter()
                     .zip(columns)
                     .all(|(actual, expected)| actual.name.value == expected.name)
-                && ddl_table_shape(create)
+                && ddl_table_shape(create, grammar)
         }
         (
             Action::CreateIndex {
@@ -100,17 +115,13 @@ fn expected_statement(change: &Change, statement: &sqlparser::ast::Statement) ->
             Statement::CreateIndex(create),
         ) => {
             use sqlparser::ast::Expr;
-            let sqlite = create
-                .name
-                .as_ref()
-                .is_some_and(|name| ast_name(name, &[change.database.as_str(), index]))
-                && ast_name(&create.table_name, &[&change.table]);
-            let maria = create
-                .name
-                .as_ref()
-                .is_some_and(|name| ast_name(name, &[index]))
-                && ast_name(&create.table_name, &table);
-            (sqlite || maria) && create.unique == *unique && !create.if_not_exists
+            let (index_parts, table_parts): (&[&str], &[&str]) = match grammar {
+                Grammar::Sqlite => (&[namespace, index], &[&change.table]),
+                Grammar::MySql | Grammar::PostgreSql => (&[index], &table),
+            };
+            create.name.as_ref().is_some_and(|name| ast_name(name, index_parts))
+                && ast_name(&create.table_name, table_parts)
+                && create.unique == *unique && !create.if_not_exists
                 && create.using.is_none() && create.predicate.is_none()
                 && create.index_options.is_empty() && create.alter_options.is_empty()
                 && create.columns.len() == columns.len()
@@ -136,8 +147,8 @@ fn expected_statement(change: &Change, statement: &sqlparser::ast::Statement) ->
             };
             match (action, object_type) {
                 (Action::DropTable { .. }, ObjectType::Table) => ast_name(name, &table),
-                (Action::DropIndex { index }, ObjectType::Index) => {
-                    ast_name(name, &[change.database.as_str(), index])
+                (Action::DropIndex { index }, ObjectType::Index) if grammar != Grammar::MySql => {
+                    ast_name(name, &[namespace, index])
                 }
                 _ => false,
             }
@@ -145,7 +156,7 @@ fn expected_statement(change: &Change, statement: &sqlparser::ast::Statement) ->
         (action, Statement::AlterTable(alter)) => {
             ast_name(&alter.name, &table)
                 && !alter.if_exists
-                && !alter.only
+                && alter.only == (grammar == Grammar::PostgreSql)
                 && alter.location.is_none()
                 && alter.on_cluster.is_none()
                 && alter.table_type.is_none()
@@ -234,15 +245,20 @@ fn expected_alter(action: &Action, operations: &[sqlparser::ast::AlterTableOpera
 
 fn render(
     change: &Change,
-    syntax: &crate::ddl::Syntax,
+    syntax: &Syntax,
+    namespace: &str,
     quote: &dyn Fn(&str) -> String,
-    backslash: bool,
     redact: bool,
 ) -> Result<String> {
-    use crate::ddl::IndexScope;
-    let catalog = quote(&change.database);
+    let grammar = syntax.grammar;
+    let namespace = quote(namespace);
     let table = quote(&change.table);
-    let qualified = format!("{catalog}.{table}");
+    let qualified = format!("{namespace}.{table}");
+    let alter = if grammar == Grammar::PostgreSql {
+        "ALTER TABLE ONLY"
+    } else {
+        "ALTER TABLE"
+    };
     let key = |columns: &[String]| {
         columns
             .iter()
@@ -250,27 +266,8 @@ fn render(
             .collect::<Vec<_>>()
             .join(", ")
     };
-    let column_sql = |column: &Column| -> Result<String> {
-        let mut result = format!(
-            "{} {}",
-            quote(&column.name),
-            (syntax.column_type)(&column.kind)
-        );
-        if !column.nullable {
-            result.push_str(" NOT NULL");
-        }
-        if column.identity {
-            result.push_str((syntax.identity)(&column.kind).ok_or_else(|| {
-                unsupported("The driver does not support auto-increment for this column")
-            })?);
-        }
-        if let Some(default) = &column.default {
-            result.push_str(" DEFAULT ");
-            result.push_str(&literal_sql(default, backslash, redact));
-        }
-        Ok(result)
-    };
-    let sql = match &change.action {
+    let column_sql = |column| render_column(column, syntax, quote, redact);
+    let sql = match change.action() {
         Action::CreateTable {
             columns,
             primary_key,
@@ -295,21 +292,21 @@ fn render(
             )
         }
         Action::AddColumn { column } => {
-            format!("ALTER TABLE {qualified} ADD COLUMN {}", column_sql(column)?)
+            format!("{alter} {qualified} ADD COLUMN {}", column_sql(column)?)
         }
         Action::DropColumn { column_name } => {
-            format!("ALTER TABLE {qualified} DROP COLUMN {}", quote(column_name))
+            format!("{alter} {qualified} DROP COLUMN {}", quote(column_name))
         }
         Action::RenameColumn {
             column_name,
             new_name,
         } => format!(
-            "ALTER TABLE {qualified} RENAME COLUMN {} TO {}",
+            "{alter} {qualified} RENAME COLUMN {} TO {}",
             quote(column_name),
             quote(new_name)
         ),
         Action::RenameTable { new_table } => {
-            format!("ALTER TABLE {qualified} RENAME TO {}", quote(new_table))
+            format!("{alter} {qualified} RENAME TO {}", quote(new_table))
         }
         Action::DropTable { .. } => format!("DROP TABLE {qualified}"),
         Action::CreateIndex {
@@ -319,17 +316,17 @@ fn render(
         } => {
             let modifier = if *unique { "UNIQUE " } else { "" };
             let index = quote(index);
-            let target = match syntax.index_scope {
-                IndexScope::Catalog => format!("{catalog}.{index} ON {table}"),
-                IndexScope::Table => format!("{index} ON {qualified}"),
+            let target = match grammar {
+                Grammar::Sqlite => format!("{namespace}.{index} ON {table}"),
+                Grammar::MySql | Grammar::PostgreSql => format!("{index} ON {qualified}"),
             };
             format!("CREATE {modifier}INDEX {target} ({})", key(columns))
         }
         Action::DropIndex { index } => {
             let index = quote(index);
-            match syntax.index_scope {
-                IndexScope::Catalog => format!("DROP INDEX {catalog}.{index}"),
-                IndexScope::Table => format!("ALTER TABLE {qualified} DROP INDEX {index}"),
+            match grammar {
+                Grammar::Sqlite | Grammar::PostgreSql => format!("DROP INDEX {namespace}.{index}"),
+                Grammar::MySql => format!("ALTER TABLE {qualified} DROP INDEX {index}"),
             }
         }
         _ => return Err(unsupported("Unsupported table schema action")),
@@ -340,21 +337,51 @@ fn render(
     Ok(sql)
 }
 
-fn literal_sql(default: &Literal, backslash: bool, redact: bool) -> String {
+fn render_column(
+    column: &Column,
+    syntax: &Syntax,
+    quote: &dyn Fn(&str) -> String,
+    redact: bool,
+) -> Result<String> {
+    let mut result = format!(
+        "{} {}",
+        quote(&column.name),
+        (syntax.column_type)(&column.kind)
+    );
+    if !column.nullable {
+        result.push_str(" NOT NULL");
+    }
+    if column.identity {
+        result.push_str((syntax.identity)(&column.kind).ok_or_else(|| {
+            unsupported("The driver does not support auto-increment for this column")
+        })?);
+    }
+    if let Some(default) = &column.default {
+        result.push_str(" DEFAULT ");
+        result.push_str(&literal_sql(default, syntax.grammar, redact));
+    }
+    Ok(result)
+}
+
+fn literal_sql(default: &Literal, grammar: Grammar, redact: bool) -> String {
     if redact {
         return "?".into();
     }
     match default {
         Literal::Null => "NULL".into(),
+        Literal::Boolean(value) if grammar == Grammar::PostgreSql => {
+            if *value { "TRUE" } else { "FALSE" }.into()
+        }
         Literal::Boolean(value) => u8::from(*value).to_string(),
         Literal::Integer(value) => value.to_string(),
         Literal::Decimal(value) => value.clone(),
         Literal::Text(value) => {
             let text = value.replace('\'', "''");
-            if backslash {
-                format!("'{}'", text.replace('\\', "\\\\"))
-            } else {
-                format!("'{text}'")
+            match grammar {
+                Grammar::Sqlite => format!("'{text}'"),
+                Grammar::MySql => format!("'{}'", text.replace('\\', "\\\\")),
+                // E strings have the same meaning for any standard_conforming_strings setting.
+                Grammar::PostgreSql => format!("E'{}'", text.replace('\\', "\\\\")),
             }
         }
     }
@@ -378,11 +405,8 @@ fn occupied() -> Error {
     )
 }
 
-fn check_additive_inspection(
-    change: &Change,
-    inspection: &crate::ddl::Inspection,
-) -> Result<Effect> {
-    match &change.action {
+fn check_additive_inspection(change: &Change, inspection: &Inspection) -> Result<Effect> {
+    match change.action() {
         Action::CreateTable {
             if_not_exists: true,
             ..
@@ -406,24 +430,21 @@ fn check_additive_inspection(
 /// Check live driver evidence against the typed change.
 pub fn check_inspection(
     change: &Change,
-    inspection: &crate::ddl::Inspection,
-    syntax: &crate::ddl::Syntax,
+    inspection: &Inspection,
+    syntax: &Syntax,
 ) -> Result<Effect> {
-    use crate::ddl::Table;
-    if change.action.is_view() {
+    let grammar = syntax.grammar;
+    namespace(change, grammar)?;
+    if change.action().is_view() {
         return super::view::check_inspection(change, inspection);
     }
-    let unverified = || unsupported("Could not verify the DDL target schema or dependencies");
-    let missing = || {
-        Error::not_found(
-            ErrorCode::MCP_INVALID_ARGUMENT,
-            "The DDL target object does not exist",
-        )
-    };
     if inspection.native_additive {
+        if grammar == Grammar::PostgreSql {
+            return Err(unverified());
+        }
         return check_additive_inspection(change, inspection);
     }
-    let table: &Table = match (&change.action, inspection.table.as_ref()) {
+    let table = match (change.action(), inspection.table.as_ref()) {
         (
             Action::CreateTable {
                 if_not_exists: true,
@@ -447,16 +468,46 @@ pub fn check_inspection(
         (_, Some(table)) => table,
         (_, None) => return Err(missing()),
     };
-    if !inspection.dependencies_known || !ordinary_definition(&table.definition, syntax.delimiter) {
+    if !inspection.dependencies_known || !ordinary_definition(&table.definition, grammar) {
         return Err(unverified());
     }
+    check_existing_table(
+        change.action(),
+        table,
+        inspection.destination_exists,
+        grammar,
+    )?;
+    Ok(Effect::Apply)
+}
+
+fn unverified() -> Error {
+    unsupported("Could not verify the DDL target schema or dependencies")
+}
+
+fn missing() -> Error {
+    Error::not_found(
+        ErrorCode::MCP_INVALID_ARGUMENT,
+        "The DDL target object does not exist",
+    )
+}
+
+fn check_existing_table(
+    action: &Action,
+    table: &Table,
+    destination_exists: bool,
+    grammar: Grammar,
+) -> Result<()> {
+    let same_name = |left: &str, right: &str| match grammar {
+        Grammar::PostgreSql => left == right,
+        Grammar::Sqlite | Grammar::MySql => left.eq_ignore_ascii_case(right),
+    };
     let column = |name: &str| {
         table
             .columns
             .iter()
-            .find(|column| column.name.eq_ignore_ascii_case(name))
+            .find(|column| same_name(&column.name, name))
     };
-    match &change.action {
+    match action {
         Action::AddColumn { column: added } if column(&added.name).is_some() => {
             return Err(occupied());
         }
@@ -468,7 +519,7 @@ pub fn check_inspection(
                     index
                         .columns
                         .iter()
-                        .any(|name| name.eq_ignore_ascii_case(column_name))
+                        .any(|name| same_name(name, column_name))
                 })
             {
                 return Err(unverified());
@@ -483,9 +534,9 @@ pub fn check_inspection(
                 return Err(occupied());
             }
         }
-        Action::RenameTable { .. } if inspection.destination_exists => return Err(occupied()),
+        Action::RenameTable { .. } if destination_exists => return Err(occupied()),
         Action::CreateIndex { columns, .. } => {
-            if inspection.destination_exists {
+            if destination_exists {
                 return Err(occupied());
             }
             for name in columns {
@@ -496,7 +547,7 @@ pub fn check_inspection(
             let index = table
                 .indexes
                 .iter()
-                .find(|entry| entry.name.eq_ignore_ascii_case(index))
+                .find(|entry| same_name(&entry.name, index))
                 .ok_or_else(missing)?;
             if !index.independent || index.unique {
                 return Err(unverified());
@@ -504,26 +555,22 @@ pub fn check_inspection(
         }
         _ => {}
     }
-    Ok(Effect::Apply)
+    Ok(())
 }
 
-/// Check the native definition against the supported ordinary table shape.
-pub fn ordinary_definition(sql: &str, delimiter: char) -> bool {
+/// Check the definition's syntax against the supported ordinary table shape.
+/// The physical driver supplies separate evidence for catalog features and
+/// dependencies that a reconstructed definition may omit.
+pub fn ordinary_definition(sql: &str, grammar: Grammar) -> bool {
     use sqlparser::ast::Statement;
-    use sqlparser::dialect::{Dialect, MySqlDialect, SQLiteDialect};
     use sqlparser::parser::Parser;
-    let dialect: &dyn Dialect = if delimiter == '"' {
-        &SQLiteDialect {}
-    } else {
-        &MySqlDialect {}
-    };
-    let Ok(statements) = Parser::parse_sql(dialect, sql) else {
+    let Ok(statements) = Parser::parse_sql(grammar.parser(), sql) else {
         return false;
     };
     let [Statement::CreateTable(table)] = statements.as_slice() else {
         return false;
     };
-    ddl_table_shape(table)
+    ddl_table_shape(table, grammar)
 }
 
 fn literal(expr: &sqlparser::ast::Expr) -> bool {
@@ -542,8 +589,10 @@ fn literal(expr: &sqlparser::ast::Expr) -> bool {
     }
 }
 
-fn ddl_table_shape(table: &sqlparser::ast::CreateTable) -> bool {
-    use sqlparser::ast::{ColumnOption, TableConstraint};
+fn ddl_table_shape(table: &sqlparser::ast::CreateTable, grammar: Grammar) -> bool {
+    use sqlparser::ast::{ColumnOption, CreateTableOptions, Expr, GeneratedAs, TableConstraint};
+
+    let postgresql = grammar == Grammar::PostgreSql;
 
     !table.temporary
         && !table.external
@@ -551,6 +600,11 @@ fn ddl_table_shape(table: &sqlparser::ast::CreateTable) -> bool {
         && table.query.is_none()
         && table.like.is_none()
         && table.partition_by.is_none()
+        && (!postgresql
+            || (!table.unlogged
+                && table.inherits.is_none()
+                && table.partition_of.is_none()
+                && table.table_options == CreateTableOptions::None))
         && table.constraints.iter().all(|constraint| {
             matches!(
                 constraint,
@@ -571,7 +625,17 @@ fn ddl_table_shape(table: &sqlparser::ast::CreateTable) -> bool {
                 | ColumnOption::Collation(_)
                 | ColumnOption::Comment(_)
                 | ColumnOption::CharacterSet(_) => true,
+                ColumnOption::Default(Expr::Cast {
+                    expr, format: None, ..
+                }) if postgresql => literal(expr),
                 ColumnOption::Default(value) => literal(value),
+                ColumnOption::Generated {
+                    generated_as: GeneratedAs::Always | GeneratedAs::ByDefault,
+                    sequence_options: Some(options),
+                    generation_expr: None,
+                    generation_expr_mode: None,
+                    generated_keyword: true,
+                } if postgresql => options.is_empty(),
                 ColumnOption::DialectSpecific(tokens) => {
                     tokens.len() == 1
                         && matches!(

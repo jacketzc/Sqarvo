@@ -1,12 +1,11 @@
 //! MariaDB rendering rules for structured schema changes.
 
-use sqarvo_driver_api::ddl::{ColumnType, IndexScope, Syntax};
+use sqarvo_driver_api::ddl::{ColumnType, Grammar, Syntax};
 
 pub(crate) fn syntax() -> Syntax {
     Syntax {
-        delimiter: '`',
+        grammar: Grammar::MySql,
         transactional: false,
-        index_scope: IndexScope::Table,
         table_suffix: " ENGINE=InnoDB",
         inline_identity: false,
         quote: crate::table_data::quote_identifier,
@@ -171,6 +170,9 @@ pub(crate) async fn configure(conn: &mut Conn) -> Result<()> {
 }
 
 pub(crate) async fn inspect(conn: &mut Conn, change: &Change, preview: bool) -> Result<Inspection> {
+    if change.schema().is_some() {
+        return Err(unsupported());
+    }
     if !preview {
         let locked: Option<Option<u8>> = conn
             .exec_first("SELECT GET_LOCK(?, 0)", (LOCK,))
