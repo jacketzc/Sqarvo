@@ -900,6 +900,13 @@ pub trait Driver: Send + Sync {
     /// 驱动描述符。
     fn descriptor(&self) -> &DriverDescriptor;
 
+    /// Whether a saved profile can open a separate physical session for a
+    /// named catalog by changing only its `database` parameter. The physical
+    /// session must report the observed catalog through `session_context`.
+    fn catalog_requires_connection(&self) -> bool {
+        false
+    }
+
     /// 测试连接可达性，不建立长期会话。
     async fn test_connection(
         &self,

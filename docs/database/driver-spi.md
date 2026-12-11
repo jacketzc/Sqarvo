@@ -16,6 +16,7 @@
 ```rust
 pub trait Driver: Send + Sync {
     fn descriptor(&self) -> &DriverDescriptor;
+    fn catalog_requires_connection(&self) -> bool { false }
     async fn test_connection(
         &self,
         params: &ConnectionParams,

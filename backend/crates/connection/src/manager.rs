@@ -1771,7 +1771,25 @@ impl SessionManager {
         &self,
         display_name: String,
         profile: ConnectionProfile,
+        params: ConnectionParams,
     ) -> Result<SessionSummary> {
+        let catalog_override = if profile.params == params {
+            None
+        } else {
+            let driver = self.driver(&profile.params.driver_id)?;
+            let mut expected = profile.params.clone();
+            expected.database.clone_from(&params.database);
+            if !driver.catalog_requires_connection() || expected != params {
+                return Err(sqarvo_driver_api::schema::stale());
+            }
+            Some(
+                params
+                    .database
+                    .clone()
+                    .filter(|name| !name.is_empty())
+                    .ok_or_else(sqarvo_driver_api::schema::stale)?,
+            )
+        };
         let slot = Arc::clone(&self.schema_slots)
             .try_acquire_owned()
             .map_err(|_| {
@@ -1780,9 +1798,22 @@ impl SessionManager {
                     "The structure session limit was reached",
                 )
             })?;
-        let mut entry = self
-            .open_session(display_name, profile.params.clone(), None)
-            .await?;
+        let mut entry = self.open_session(display_name, params, None).await?;
+        if let Some(target) = catalog_override {
+            let context = entry.driver.session_context().await;
+            if !matches!(&context, Ok(observed) if observed.default_catalog.as_deref() == Some(target.as_str()))
+            {
+                if let Err(error) = entry.driver.close().await {
+                    self.cleanup
+                        .cleanup_failures
+                        .fetch_add(1, Ordering::Relaxed);
+                    tracing::warn!(code = %error.code(), "Could not close the unverified structure session");
+                }
+                return Err(context
+                    .err()
+                    .unwrap_or_else(sqarvo_driver_api::schema::stale));
+            }
+        }
         entry.schema = Some(Arc::new(SchemaBinding {
             profile,
             epoch: AtomicU64::new(0),
@@ -2217,16 +2248,27 @@ mod tests {
 
     struct TestDriver {
         descriptor: DriverDescriptor,
+        fixed_catalog: Option<String>,
     }
 
     struct TestSession {
         id: SessionId,
+        catalog: Option<String>,
     }
 
     #[async_trait]
     impl DriverSession for TestSession {
         fn session_id(&self) -> SessionId {
             self.id
+        }
+
+        async fn session_context(&self) -> Result<SessionContext> {
+            Ok(SessionContext {
+                default_catalog: self.catalog.clone(),
+                catalog_kind: sqarvo_driver_api::driver::CatalogKind::Database,
+                sql_mode: None,
+                transaction_open: Some(false),
+            })
         }
 
         async fn execute(&self, _request: ExecuteRequest) -> Result<ExecutionStart> {
@@ -2264,6 +2306,10 @@ mod tests {
             &self.descriptor
         }
 
+        fn catalog_requires_connection(&self) -> bool {
+            self.fixed_catalog.is_some()
+        }
+
         async fn test_connection(
             &self,
             _params: &ConnectionParams,
@@ -2284,6 +2330,7 @@ mod tests {
         ) -> Result<Box<dyn DriverSession>> {
             Ok(Box::new(TestSession {
                 id: SessionId::new(),
+                catalog: self.fixed_catalog.clone(),
             }))
         }
     }
@@ -2291,6 +2338,7 @@ mod tests {
     fn registry_with_test_driver() -> Arc<DriverRegistry> {
         registry_with_driver(Arc::new(TestDriver {
             descriptor: descriptor(),
+            fixed_catalog: None,
         }))
     }
 
@@ -2369,6 +2417,7 @@ mod tests {
             self.record(secret);
             Ok(Box::new(TestSession {
                 id: SessionId::new(),
+                catalog: None,
             }))
         }
     }
@@ -2385,6 +2434,62 @@ mod tests {
             tls_server_name: None,
             properties: BTreeMap::new(),
         }
+    }
+
+    #[tokio::test]
+    async fn structure_catalog_override_verifies_endpoint_and_native_catalog() {
+        let profile = ConnectionProfile {
+            profile_id: *ConnectionId::new().as_uuid(),
+            revision: 1,
+            name: "test".to_owned(),
+            params: params(),
+            file_path: String::new(),
+            display_name: None,
+            last_used: None,
+        };
+        let mut target = profile.params.clone();
+        target.database = Some("reports".to_owned());
+
+        let legacy = SessionManager::new(registry_with_test_driver());
+        let error = legacy
+            .connect_schema(profile.name.clone(), profile.clone(), target.clone())
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), sqarvo_driver_api::schema::stale().code());
+
+        let registry = registry_with_driver(Arc::new(TestDriver {
+            descriptor: descriptor(),
+            fixed_catalog: target.database.clone(),
+        }));
+        let sessions = SessionManager::new(registry);
+        let mut wrong_catalog = target.clone();
+        wrong_catalog.database = Some("unavailable".to_owned());
+        let mut wrong_endpoint = target.clone();
+        wrong_endpoint.host = "unverified.example".to_owned();
+        for invalid in [wrong_catalog, wrong_endpoint] {
+            let error = sessions
+                .connect_schema(profile.name.clone(), profile.clone(), invalid)
+                .await
+                .unwrap_err();
+            assert_eq!(error.code(), sqarvo_driver_api::schema::stale().code());
+            assert_eq!(sessions.active_count().await, 0);
+        }
+        let summary = sessions
+            .connect_schema(profile.name.clone(), profile.clone(), target)
+            .await
+            .unwrap();
+        let handle = sessions.acquire_schema(&summary.session_id).await.unwrap();
+        assert_eq!(handle.schema_binding().unwrap().profile(), &profile);
+        assert_eq!(
+            handle
+                .session_context()
+                .await
+                .unwrap()
+                .default_catalog
+                .as_deref(),
+            Some("reports"),
+        );
+        sessions.disconnect(&summary.connection_id).await.unwrap();
     }
 
     fn params_with_reference(reference: &str) -> ConnectionParams {

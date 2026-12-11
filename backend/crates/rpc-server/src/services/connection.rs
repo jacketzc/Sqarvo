@@ -136,10 +136,12 @@ impl ConnectionService for ConnectionServiceImpl {
                 .await
                 .map_err(|_| Status::internal("Could not verify the saved profile"))?
                 .map_err(to_status)?;
-            if profile.revision != binding.profile_revision || profile.params != params {
+            if profile.revision != binding.profile_revision {
                 return Err(to_status(sqarvo_driver_api::schema::stale()));
             }
-            self.sessions.connect_schema(display_name, profile).await
+            self.sessions
+                .connect_schema(display_name, profile, params)
+                .await
         } else {
             self.sessions.connect(display_name, params).await
         }
