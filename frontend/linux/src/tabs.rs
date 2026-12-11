@@ -4136,7 +4136,18 @@ impl TabSet {
             }
             tab.record(event.name());
             if let Some(sql) = tab.sql.as_ref() {
+                // Streaming edits defer catalog verification until the write settles.
+                // An insert receipt can dispatch another write from the frozen batch.
+                let deferred_verification = !tab.catalog.saved_query_verified.get()
+                    && sql.write_busy()
+                    && matches!(
+                        &event,
+                        TableEvent::Applied(_) | TableEvent::Inserted(_) | TableEvent::Failed(_)
+                    );
                 sql.on_table_event(event);
+                if deferred_verification && !sql.write_busy() && !sql.write_outcome_unknown() {
+                    self.refresh_catalog_context(tab_id);
+                }
             } else {
                 eprintln!("[tabs] 丢弃表数据事件：标签 {tab_id} 既不是表标签也不是查询标签");
             }

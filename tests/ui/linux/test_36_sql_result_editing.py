@@ -1,6 +1,7 @@
 """S23: local grid edits coexist with cursor reads on isolated SQLite."""
 
 from contextlib import closing
+import json
 import sqlite3
 
 import pytest
@@ -14,6 +15,8 @@ from test_25_data_page_clipboard import clipboard_raw, clipboard_text, preview
 from test_28_sql_workspace_layout import (
     _open, _paused_backend, _rpc, _snapshot, _vertical_bar, _wait_first_batch,
 )
+
+from test_49_saved_queries import _name
 
 pytestmark = pytest.mark.sql
 
@@ -218,8 +221,12 @@ def _read_name(inst, id=1):
 
 
 def test_apply_with_fetch_in_flight_after_rejected_stop(ui_instance):
-    """data_page.query_edit, tabs.query.results.more, status_bar.row1.ops.apply, shell.window."""
-    inst, frame, _, grid = _staged_stream(ui_instance, "s23_apply_fetch")
+    """data_page.query_edit, tabs.query.results.more, status_bar.row1.ops.apply,
+    shell.window, tabs.query.saved_queries.
+    """
+    inst, frame, page, grid = _staged_stream(ui_instance, "s23_apply_fetch")
+    save = _button(page, "保存查询")
+    save_as = _button(page, "查询另存为")
     writes = _writes(inst)
     before = len(_rpc(inst))
     with step("decline_stopping_keeps_cursor_draft_and_database"):
@@ -235,6 +242,9 @@ def test_apply_with_fetch_in_flight_after_rejected_stop(ui_instance):
             A.wait_until(lambda: "FetchBatch" in _rpc(inst)[before:], 8, "FetchBatch 在途")
             _confirm_apply(inst, frame, accept=True)
             expect(_writes(inst) == writes, "在途请求尚无释放回执，不能写入")
+            expect(all("sensitive" not in A.states(button) for button in (save, save_as)),
+                   "库上下文尚未确认时保持两个保存按钮禁用")
+            offset = len(inst.log_text())
             active_sql = ops.sql_summary(frame)
             expect(bool(active_sql), "本标签保留实际派发的 SQL")
             A.press_keys("Control_L", "Shift_L", "w")
@@ -253,6 +263,23 @@ def test_apply_with_fetch_in_flight_after_rejected_stop(ui_instance):
         guard = A.wait_dialog(inst.app, "有未提交的更改", timeout=12)
         A.click(A.find_one(guard, role_in=("button",), name="取消"))
         A.wait_gone(lambda: A.find_dialog(inst.app, "有未提交的更改"), 8, "回执落定后恢复常规关窗保护")
+    with step("confirm_catalog_and_save_after_write_ack"):
+        A.wait_until(lambda: ops.catalog_updates(inst, offset), 10, "行变更落定后重新确认数据库")
+        A.wait_enabled(save, 8, "落定后恢复保存")
+        A.wait_enabled(save_as, 8, "落定后恢复另存为")
+        A.click(save)
+        _name(inst, "Saved after applying rows")
+        A.find_one(page, role_in=("label",), name="查询已保存", timeout=15)
+        config = inst.home / "config/sqarvo"
+        profile = json.loads((config / "connections.json").read_text())["profiles"][0]
+        saved = json.loads((config / "Sqarvo/saved-queries.json").read_text())[0]
+        expect(saved["scope"]["profile"] == profile["profile_id"]
+               and saved["scope"]["name"] == "main"
+               and saved["scope"]["sqlite_file"] == str(inst.db),
+               "保存的 SQL 属于实际执行的 SQLite 档案与 main 数据库", saved["scope"])
+        expect(saved["sql"] == "SELECT id, name, marker FROM s23_users ORDER BY id",
+               "保存的是原编辑器 SQL")
+
 
 
 @pytest.mark.parametrize("fault", ["fail", "lost"])
