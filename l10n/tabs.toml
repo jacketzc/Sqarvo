@@ -1888,3 +1888,33 @@ key = "tabs.saved_query_saved"
 zh = "查询已保存"
 en = "Query saved"
 status = "done"
+
+[[entry]]
+key = "tabs.sql_file_running"
+zh = "正在运行 SQL 文件…"
+en = "Running SQL file…"
+status = "done"
+
+[[entry]]
+key = "tabs.sql_file_cancelling"
+zh = "正在请求停止 SQL 文件…"
+en = "Requesting SQL file cancellation…"
+status = "done"
+
+[[entry]]
+key = "tabs.sql_file_finished"
+zh = "SQL 文件执行结束，已收到 {count} 条语句的结果。"
+en = "SQL file execution finished with {count} statement results."
+status = "done"
+
+[[entry]]
+key = "tabs.sql_file_extent_unknown"
+zh = "无法确认实际执行范围。请先核对数据库状态，再决定是否重试。"
+en = "The extent of execution could not be confirmed. Check the database before retrying."
+status = "done"
+
+[[entry]]
+key = "tabs.sql_file_stopped_session"
+zh = "已停止 SQL 文件并断开执行会话。已提交的写入可能保留。"
+en = "The SQL file was stopped and its session disconnected. Committed writes may remain."
+status = "done"

@@ -881,3 +881,24 @@ superseded_by = "table_design.save"
 [component.sync.linux]
 state = "removed"
 evidence = "test_44_schema_object_commands.py 验证更多菜单已移除独立入口。"
+
+[[component]]
+id = "object_tree.ctx_menu.run_sql_file"
+parent = "object_tree.ctx_menu"
+display_name = "库菜单 → 运行 SQL 文件…"
+kind = "item"
+status = "active"
+native_control = "gtk:GtkPopoverMenu"
+a11y.name = "运行 SQL 文件…"
+a11y.tab = "在菜单内用方向键选择，Enter 打开"
+
+[[component.interaction]]
+trigger = "click"
+precondition = "右键菜单捕获了可用库或 schema"
+result = "以右键库行作为目标打开 SQL 文件选择器，读取成功后走 shell.menu.run_sql_file.confirm。"
+source = "src/tree.rs::TreePanel::menu_action、src/ui/sql_files.rs::choose"
+
+[component.sync.linux]
+state = "done"
+spec_hash = "e41c27727f74"
+evidence = "用例 tests/ui/linux/test_49_sql_files.py 与 v04_mariadb_sql_files_probe.py 覆盖库菜单。"

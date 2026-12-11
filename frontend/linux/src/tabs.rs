@@ -71,6 +71,7 @@ mod presentation;
 mod reconnect;
 mod saved_queries;
 mod schema_commands;
+pub(crate) mod sql_files;
 mod strip_input;
 mod strip_menu;
 
@@ -3099,6 +3100,14 @@ impl TabSet {
         self: &Rc<Self>,
         captured: TargetState,
     ) -> Result<String, String> {
+        self.create_query_tab(captured, None)
+    }
+
+    fn create_query_tab(
+        self: &Rc<Self>,
+        captured: TargetState,
+        script: Option<sql_files::ConfirmedScript>,
+    ) -> Result<String, String> {
         if !self.backend_ready.get() {
             return Err(crate::l10n::t("tabs.query_backend_unavailable").to_owned());
         }
@@ -3134,6 +3143,9 @@ impl TabSet {
 
         let sql = self.build_sql_page(&tab_id);
         self.install_query_save(&tab_id, &sql);
+        if let Some(script) = script {
+            sql.queue_sql_file(script);
+        }
         let page = if qa::sql_layout_container() {
             self.view
                 .add_page(&qa::WorkspaceLayoutContainer::new(sql.widget()), None)
@@ -3421,8 +3433,16 @@ impl TabSet {
             },
             cancel: {
                 let worker = Rc::clone(&worker);
+                let set = Rc::downgrade(self);
                 let id = id.clone();
-                Rc::new(move |ordinal| worker.cancel_query(&id, ordinal))
+                Rc::new(move |ordinal| {
+                    if !set
+                        .upgrade()
+                        .is_some_and(|set| set.stop_sql_file_session(&id, ordinal))
+                    {
+                        worker.cancel_query(&id, ordinal);
+                    }
+                })
             },
             fetch: {
                 let worker = Rc::clone(&worker);
@@ -4591,7 +4611,10 @@ impl TabSet {
                 tab.catalog.switching.set(false);
             }
             match result {
-                Ok(Ok(context)) => set.apply_catalog_context(&tab, &context),
+                Ok(Ok(context)) => {
+                    set.apply_catalog_context(&tab, &context);
+                    set.dispatch_sql_file(&tab, &context);
+                }
                 Ok(Err(failure)) => {
                     eprintln!("[tabs] 标签 {id} 读库上下文失败：[{}]", failure.code());
                     if let Some(sql) = tab.sql.as_ref() {
@@ -5003,6 +5026,7 @@ impl TabSet {
             sql.connection_picker().set_cancellable(false);
             sql.connection_picker().set_current(&tab.bound_connection());
             sql.show_binding_status(Some(crate::l10n::t("tabs.query_binding_cancelled")));
+            sql.discard_sql_file("dialogs.sql_file_cancelled");
         }
         self.close_session(tab_id);
     }
@@ -5040,6 +5064,7 @@ impl TabSet {
             if let Some(sql) = tab.sql.as_ref() {
                 sql.set_connection_pending(None);
                 sql.connection_picker().set_current(&kept);
+                sql.discard_sql_file("dialogs.sql_file_target_changed");
                 // 走查询页既有的失败提示路径：结果区状态行写「查询失败：…（<错误码>）」。
                 sql.show_failure(&QueryFailure::Other {
                     code: failure.code().to_owned(),
@@ -5131,6 +5156,9 @@ impl TabSet {
             return;
         }
         self.close_requests.borrow_mut().remove(tab_id);
+        if let Some(sql) = self.by_id(tab_id).and_then(|tab| tab.sql.clone()) {
+            sql.finish_sql_file_stop(result.is_ok());
+        }
         match result {
             Ok(()) => {
                 self.session_slots.borrow_mut().remove(tab_id);
@@ -5201,6 +5229,7 @@ impl TabSet {
             tab.session_attempt.set(None);
             if let Some(sql) = tab.sql.as_ref() {
                 sql.connection_picker().set_cancellable(false);
+                sql.discard_sql_file("dialogs.sql_file_target_changed");
                 sql.show_binding_status(Some(crate::l10n::t("tabs.query_release_unconfirmed")));
             }
         }

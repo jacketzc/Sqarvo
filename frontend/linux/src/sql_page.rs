@@ -12,6 +12,8 @@
 //!
 //! 执行范围、结果关闭、绑定保护和取消均使用本标签的会话及运行身份。
 
+mod sql_files;
+
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::rc::Rc;
@@ -196,6 +198,9 @@ pub struct SqlPage {
     results: Rc<ResultsView>,
     state: Cell<PageState>,
     ordinal: Cell<u64>,
+    pending_sql_file: RefCell<Option<crate::tabs::sql_files::ConfirmedScript>>,
+    sql_file_ordinal: Cell<Option<u64>>,
+    sql_file_stopping: Cell<bool>,
     prior_state: Cell<PageState>,
     snapshot: RefCell<Option<Arc<ExecutionSnapshot>>>,
     /// 取消点击时刻，用于记录「点击 → Cancelled」耗时。
@@ -377,6 +382,9 @@ impl SqlPage {
             results,
             state: Cell::new(PageState::Idle),
             ordinal: Cell::new(0),
+            pending_sql_file: RefCell::new(None),
+            sql_file_ordinal: Cell::new(None),
+            sql_file_stopping: Cell::new(false),
             prior_state: Cell::new(PageState::Idle),
             snapshot: RefCell::new(None),
             cancel_clicked_at: Cell::new(None),
@@ -637,6 +645,7 @@ impl SqlPage {
     }
 
     pub fn session_opened(&self, ready: bool) {
+        self.sql_file_stopping.set(false);
         if matches!(
             self.state.get(),
             PageState::Disconnected | PageState::ExecuteUnconfirmed
@@ -1092,6 +1101,13 @@ impl SqlPage {
         if self.run_clock.borrow().is_some() {
             self.refresh_run_panels();
         }
+        if self.is_sql_file_run() {
+            self.show_sql_file_not_run(if cancelled {
+                "dialogs.sql_file_cancelled"
+            } else {
+                "dialogs.sql_file_target_changed"
+            });
+        }
         if cancelled {
             self.execution_notice("tabs.results_ph_cancelled_title");
         } else {
@@ -1135,6 +1151,9 @@ impl SqlPage {
             self.results.set_state(RunState::Cancelling, 0, false, None);
         }
         self.refresh_run_panels();
+        if self.is_sql_file_run() {
+            self.results.set_result_tab(ResultTab::Messages);
+        }
     }
 
     /// Stop、状态栏取消、Escape 与 QA 共用的入口。
@@ -1688,6 +1707,7 @@ impl SqlPage {
             Some(l10n::t("data_page.txn_disconnected_label")),
         );
         self.refresh_run_panels();
+        self.discard_sql_file("dialogs.sql_file_target_changed");
     }
 
     // ---- #231：消息页 / 摘要页数据（客户端计时，决策 D3） ---------------
@@ -1772,8 +1792,9 @@ impl SqlPage {
                 .map(|elapsed| u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)),
             read_status: Some(l10n::t(self.run_read_state().label_key())),
         };
+        let messages = statements::message_log_text(entries, &context);
         self.results
-            .set_messages_text(&statements::message_log_text(entries, &context));
+            .set_messages_text(&self.with_sql_file_status(messages, entries.len()));
         self.results
             .set_summary(statements::summary_values(entries, &context));
         if let Some(multi) = multi.as_ref() {
@@ -1863,7 +1884,11 @@ impl SqlPage {
         let entries = multi
             .as_ref()
             .map_or(single.as_slice(), |multi| multi.entries.as_slice());
-        let mut tab = default_tab_for(entries, failed);
+        let mut tab = if self.is_sql_file_run() {
+            ResultTab::Messages
+        } else {
+            default_tab_for(entries, failed)
+        };
         // 「结果」页在没有结果集时整页隐藏（页签都不出现）：默认页规则不能把
         // 用户送到一个不可达的页。
         if tab == ResultTab::Results && !entries.iter().any(|entry| entry.has_result_set) {

@@ -21,6 +21,8 @@
 //! 发事件，主线程用 `glib::spawn_future_local` 消费后再更新界面；关闭窗口时
 //! 先让 worker 清理子进程，收到 [`Event::ShutdownComplete`] 才真正销毁窗口。
 
+mod sql_files;
+
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -105,6 +107,7 @@ struct UiState {
     connect_count: Cell<usize>,
     restart_language: Cell<Option<l10n::Lang>>,
     close_prompt_open: Cell<bool>,
+    sql_file_busy: Cell<bool>,
 }
 
 impl UiState {
@@ -320,6 +323,7 @@ pub fn activate(app: &adw::Application) {
         connect_count: Cell::new(0),
         restart_language: Cell::new(None),
         close_prompt_open: Cell::new(false),
+        sql_file_busy: Cell::new(false),
     });
 
     if crate::qa::sql_editor_probe() {
@@ -3079,6 +3083,14 @@ impl Workspace {
         });
 
         let tree = TreePanel::new(TreeCallbacks {
+            run_sql_file: {
+                let state = Rc::downgrade(state);
+                Rc::new(move |row| {
+                    if let Some(state) = state.upgrade() {
+                        sql_files::choose(&state, true, Some(row));
+                    }
+                })
+            },
             open: {
                 let commands = Rc::clone(&object_commands);
                 Rc::new(move |node: NodeView| {
@@ -6066,6 +6078,14 @@ fn build_main_menu() -> MainMenu {
         Some("win.new-connection"),
     );
     file.append(Some(l10n::t("shell.menu.new_tab")), Some("win.new-tab"));
+    file.append(
+        Some(l10n::t("shell.menu.open_sql_file")),
+        Some("win.open-sql-file"),
+    );
+    file.append(
+        Some(l10n::t("shell.menu.run_sql_file")),
+        Some("win.run-sql-file"),
+    );
     file.append(Some(l10n::t("shell.menu.quit")), Some("app.quit"));
     menu.append_submenu(Some(l10n::t("shell.menu.file")), &file);
 
@@ -6159,6 +6179,8 @@ fn fill_density_section(section: &gio::Menu, work: Option<crate::window_size::Re
 
 /// 窗口级动作句柄：菜单项与快捷键共用同一份状态。
 struct WindowActions {
+    open_sql_file: gio::SimpleAction,
+    run_sql_file: gio::SimpleAction,
     new_connection: gio::SimpleAction,
     /// 新建查询标签（#116）。
     new_tab: gio::SimpleAction,
@@ -6208,6 +6230,8 @@ impl WindowActions {
         if !ready {
             for action in [
                 &self.new_tab,
+                &self.open_sql_file,
+                &self.run_sql_file,
                 &self.refresh,
                 &self.execute,
                 &self.cancel,
@@ -6261,6 +6285,8 @@ impl WindowActions {
         let ready = ready && self.backend_ready.get();
         self.refresh.set_enabled(ready);
         self.new_tab.set_enabled(ready);
+        self.open_sql_file.set_enabled(ready);
+        self.run_sql_file.set_enabled(ready);
         if !ready {
             self.apply_query_actions(false, false, false);
             for action in [
@@ -6649,7 +6675,10 @@ fn install_window_actions(
         window.add_action(action);
     }
 
+    let (open_sql_file, run_sql_file) = sql_files::install(state);
     let actions = Rc::new(WindowActions {
+        open_sql_file,
+        run_sql_file,
         new_connection,
         new_tab,
         close_tab,
@@ -7146,6 +7175,7 @@ mod tests {
             connect_count: Cell::new(0),
             restart_language: Cell::new(None),
             close_prompt_open: Cell::new(false),
+            sql_file_busy: Cell::new(false),
         });
         state.window.present();
         (state, commands)

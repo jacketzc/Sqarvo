@@ -360,3 +360,10 @@
 | 取数 SQL 摘要 | Data SQL Summary | 数据页成功读取的摘要 |
 | 最近派发的 SQL | Last Dispatched SQL | 查询页派发时的原文 |
 | SQL 原文 | SQL Text | 弹层内只读文本的可访问名称 |
+
+## SQL 文件
+
+| 中文 | English | 备注 |
+|---|---|---|
+| 打开 SQL 文件… | Open SQL File… | 载入编辑器 |
+| 运行 SQL 文件… | Run SQL File… | 执行 SQL 文件的菜单入口 |

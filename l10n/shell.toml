@@ -538,3 +538,15 @@ key = "shell.logs.launch_failed"
 zh = "无法通过系统文件管理器打开日志目录。"
 en = "The system file manager could not open the log directory."
 status = "done"
+
+[[entry]]
+key = "shell.menu.open_sql_file"
+zh = "打开 SQL 文件…"
+en = "Open SQL File…"
+status = "done"
+
+[[entry]]
+key = "shell.menu.run_sql_file"
+zh = "运行 SQL 文件…"
+en = "Run SQL File…"
+status = "done"
