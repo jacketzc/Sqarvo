@@ -16,6 +16,7 @@ use std::time::Duration;
 use sqarvo_common::{Error, ErrorCode, QueryId, SessionId};
 use sqarvo_connection::{RowChangeBatches, SessionManager};
 use sqarvo_driver_api::ExecuteRequest;
+use sqarvo_local_store::ProfileStore;
 use sqarvo_query_engine::QueryRegistry;
 use tonic::{Request, Response, Status};
 
@@ -35,6 +36,7 @@ pub struct QueryServiceImpl {
     sessions: Arc<SessionManager>,
     queries: Arc<QueryRegistry>,
     batches: Arc<RowChangeBatches>,
+    profiles: Option<ProfileStore>,
 }
 
 impl QueryServiceImpl {
@@ -59,8 +61,13 @@ impl QueryServiceImpl {
             sessions,
             queries,
             batches,
+            profiles: None,
         }
     }
+    pub(super) fn with_profile_store(&mut self, profiles: ProfileStore) {
+        self.profiles = Some(profiles);
+    }
+
     async fn execute_sql(
         &self,
         session_id: String,
@@ -68,7 +75,7 @@ impl QueryServiceImpl {
         catalog: String,
         max_rows_per_batch: u32,
         timeout_millis: u32,
-        script: bool,
+        script: Option<execute::ScriptAdmission>,
     ) -> Result<Response<ExecuteQueryResponse>, Status> {
         if sql.trim().is_empty() {
             return Err(Status::invalid_argument("SQL must not be empty"));
@@ -137,7 +144,7 @@ impl QueryService for QueryServiceImpl {
             request.catalog,
             request.max_rows_per_batch,
             request.timeout_millis,
-            false,
+            None,
         )
         .await
     }
@@ -152,8 +159,32 @@ impl QueryService for QueryServiceImpl {
                 "Expected a SQL file of at most 1 MiB without NUL bytes",
             ));
         }
-        self.execute_sql(request.session_id, request.sql, request.catalog, 0, 0, true)
-            .await
+        let profile_id = uuid::Uuid::parse_str(&request.profile_id)
+            .map_err(|_| Status::invalid_argument("Invalid SQL file profile ID"))?;
+        if profile_id.is_nil() || request.profile_revision == 0 || request.catalog.is_empty() {
+            return Err(Status::invalid_argument(
+                "SQL file execution requires a confirmed profile revision and catalog",
+            ));
+        }
+        let profiles = self
+            .profiles
+            .clone()
+            .ok_or_else(|| Status::failed_precondition("Saved profiles are unavailable"))?;
+        let script = execute::ScriptAdmission {
+            profiles,
+            profile_id,
+            revision: request.profile_revision,
+            catalog: request.catalog,
+        };
+        self.execute_sql(
+            request.session_id,
+            request.sql,
+            String::new(),
+            0,
+            0,
+            Some(script),
+        )
+        .await
     }
 
     async fn fetch_batch(

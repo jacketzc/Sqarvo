@@ -3,7 +3,7 @@
 use super::{
     ExecutionStatus, PageState, QueryFailure, ResultTab, RunInput, RunState, SqlPage, statements,
 };
-use crate::{l10n, tabs::sql_files::ConfirmedScript};
+use crate::{backend::execution::ScriptTarget, l10n, tabs::sql_files::ConfirmedScript};
 use adw::prelude::*;
 use std::rc::Rc;
 
@@ -20,9 +20,21 @@ impl SqlPage {
         Some(script)
     }
 
-    pub(crate) fn execute_sql_file(self: &Rc<Self>, sql: String) -> bool {
-        let range = 0..sql.chars().count();
-        let submitted = self.submit_run(RunInput::File { sql, range }, None);
+    pub(crate) fn execute_sql_file(self: &Rc<Self>, script: ConfirmedScript) -> bool {
+        let range = 0..script.sql.chars().count();
+        let target = ScriptTarget {
+            profile_id: script.profile,
+            revision: script.revision,
+            catalog: script.catalog,
+        };
+        let submitted = self.submit_run(
+            RunInput::File {
+                sql: script.sql,
+                range,
+                target,
+            },
+            None,
+        );
         if submitted {
             self.sql_file_ordinal.set(Some(self.ordinal.get()));
         }
@@ -70,6 +82,11 @@ impl SqlPage {
     }
 
     pub(super) fn show_sql_file_failure(self: &Rc<Self>, failure: &QueryFailure) {
+        if failure.code() == "profile.revision_conflict" {
+            self.set_state(PageState::Error, Some(failure.headline()));
+            self.show_sql_file_not_run("dialogs.sql_file_target_changed");
+            return;
+        }
         let range = failure.statement_position().map_or_else(
             || l10n::t("tabs.sql_file_extent_unknown").to_owned(),
             statements::failure_status_line,

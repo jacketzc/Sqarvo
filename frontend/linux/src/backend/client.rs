@@ -432,15 +432,18 @@ impl BackendClient {
         sql: &str,
         max_rows_per_batch: u32,
         catalog: Option<&str>,
-        script: bool,
+        script_target: Option<&super::execution::ScriptTarget>,
     ) -> Result<ExecuteOutcome, QueryFailure> {
         let mut client = self.query_service().map_err(local_failure)?;
-        let response = if script {
+        let script = script_target.is_some();
+        let response = if let Some(target) = script_target {
             client
                 .execute_script(crate::proto::services::v1::ExecuteScriptRequest {
                     session_id: session_id.to_owned(),
                     sql: sql.to_owned(),
-                    catalog: catalog.unwrap_or_default().to_owned(),
+                    catalog: target.catalog.clone(),
+                    profile_id: target.profile_id.clone(),
+                    profile_revision: target.revision,
                 })
                 .await
         } else {

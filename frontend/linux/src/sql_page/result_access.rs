@@ -217,7 +217,7 @@ mod tests {
                 ordinal: 7,
                 actual_catalog: None,
                 requested_catalog: None,
-                script: false,
+                script: None,
                 sql: "SELECT id FROM items".to_owned(),
                 range: 0..20,
                 profile: sqarvo_sql_analysis::Profile::SQLite,

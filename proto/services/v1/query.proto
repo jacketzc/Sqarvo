@@ -41,7 +41,10 @@ message ExecuteScriptRequest {
   string session_id = 1;
   // UTF-8 SQL text, at most 1 MiB. Native statement and transaction semantics apply.
   string sql = 2;
+  // Confirmed default catalog. The physical session must still report this catalog.
   string catalog = 3;
+  string profile_id = 4;
+  uint64 profile_revision = 5;
 }
 
 message StatementSummary {

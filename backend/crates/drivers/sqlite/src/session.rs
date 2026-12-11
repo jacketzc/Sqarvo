@@ -561,8 +561,12 @@ fn run_connection(
                 if explain && reply.is_closed() {
                     continue;
                 }
+                if script && snapshot_settings.is_some() {
+                    let _ = reply.send(Err(script_requires_idle_session()));
+                    continue;
+                }
                 if execute_statement(
-                    &connection,
+                    &mut connection,
                     request,
                     (&[], explain, script, cancel.as_ref()),
                     reply,
@@ -584,7 +588,7 @@ fn run_connection(
                     timeout: request.timeout,
                 };
                 if execute_statement(
-                    &connection,
+                    &mut connection,
                     prepared,
                     (&request.params, false, false, None),
                     reply,
@@ -995,13 +999,13 @@ fn reset_query_only(connection: &Connection) {
 /// 普通执行与参数化执行共用这里：事务失败守卫、活跃查询标记与取消标志的
 /// 复位路径只有一份，避免参数化成为绕过事务状态的旁路。返回 `true` 表示会话应关闭。
 fn execute_statement(
-    connection: &Connection,
+    connection: &mut Connection,
     request: ExecuteRequest,
     (params, explain, script, cancel): (&[Value], bool, bool, Option<&QueryCancellation>),
     reply: oneshot::Sender<Result<ExecutionStart>>,
     receiver: &mut mpsc::UnboundedReceiver<Command>,
     transaction: &mut Option<OpenTransaction>,
-    state: &QueryState,
+    state: &Arc<QueryState>,
 ) -> bool {
     if transaction.is_some_and(|open| !open.is_active()) {
         // 事务已被 SQLite 回滚：此时执行语句会落进自动提交模式，
@@ -1022,7 +1026,7 @@ fn execute_statement(
         *active = Some(request.query_id);
     }
     let close = if script {
-        let _ = reply.send(execute_file(connection, &request.sql, state));
+        let _ = reply.send(execute_file(connection, &request.sql, state, cancel));
         false
     } else {
         execute_with_results(
@@ -1042,17 +1046,50 @@ fn execute_statement(
     close
 }
 
-fn execute_file(connection: &Connection, sql: &str, state: &QueryState) -> Result<ExecutionStart> {
-    if !connection.is_autocommit() {
-        return Err(Error::failed_precondition(
-            ErrorCode::TRANSACTION_ALREADY_ACTIVE,
-            "SQL file execution requires a session without an open transaction",
-        ));
+fn script_requires_idle_session() -> Error {
+    Error::failed_precondition(
+        ErrorCode::TRANSACTION_ALREADY_ACTIVE,
+        "SQL file execution requires a session without an open transaction",
+    )
+}
+
+fn file_cancelled(state: &QueryState, cancel: Option<&QueryCancellation>) -> bool {
+    state.cancelled.load(Ordering::SeqCst) || cancel.is_some_and(QueryCancellation::is_cancelled)
+}
+
+struct FileProgress<'a>(&'a mut Connection);
+
+impl Drop for FileProgress<'_> {
+    fn drop(&mut self) {
+        let _ = self.0.progress_handler(0, None::<fn() -> bool>);
     }
+}
+
+fn execute_file(
+    connection: &mut Connection,
+    sql: &str,
+    state: &Arc<QueryState>,
+    cancel: Option<&QueryCancellation>,
+) -> Result<ExecutionStart> {
+    if !connection.is_autocommit() {
+        return Err(script_requires_idle_session());
+    }
+    let progress_state = Arc::clone(state);
+    let progress_cancel = cancel.cloned();
+    // An interrupt on an idle connection is transient. Keep cancellation visible at
+    // native VM checkpoints, including the jump at the beginning of a short write.
+    connection
+        .progress_handler(
+            1,
+            Some(move || file_cancelled(&progress_state, progress_cancel.as_ref())),
+        )
+        .map_err(|error| map_sqlite_error(error, "Failed to install SQLite script cancellation"))?;
+    let progress = FileProgress(connection);
+    let connection = &*progress.0;
     let mut offset = 0;
     let mut index = 0;
     loop {
-        if state.cancelled.load(Ordering::SeqCst) {
+        if file_cancelled(state, cancel) {
             return Err(cancelled_error());
         }
         let Some(segment) = crate::sql::next_segment(connection, sql, offset)
@@ -1070,9 +1107,12 @@ fn execute_file(connection: &Connection, sql: &str, state: &QueryState) -> Resul
         };
         let mut statement = connection.prepare(&segment.sql).map_err(row_error)?;
         let mut rows = statement.query([]).map_err(row_error)?;
-        while rows.next().map_err(row_error)?.is_some() {
-            if state.cancelled.load(Ordering::SeqCst) {
+        loop {
+            if file_cancelled(state, cancel) {
                 return Err(cancelled_error());
+            }
+            if rows.next().map_err(row_error)?.is_none() {
+                break;
             }
         }
         offset = segment.next;
@@ -2447,6 +2487,72 @@ mod type_mapping_tests {
 #[cfg(test)]
 mod execute_cancellation_tests {
     use super::*;
+
+    #[test]
+    fn file_cancel_during_native_prepare_preserves_only_committed_prefix() {
+        use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+        use std::sync::mpsc::sync_channel;
+        use std::time::Duration;
+
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let mut connection = Connection::open(file.path()).unwrap();
+        connection
+            .execute_batch("CREATE TABLE prefix(id); CREATE TABLE following(id);")
+            .unwrap();
+        let interrupt = connection.get_interrupt_handle();
+        let state = Arc::new(QueryState {
+            session_id: SessionId::new(),
+            active: Mutex::new(Some(QueryId::new())),
+            cancelled: AtomicBool::new(false),
+            snapshot_retired: AtomicBool::new(false),
+        });
+        let (pause_signal, paused) = sync_channel(1);
+        let (resume, resumed) = sync_channel(1);
+        let mut prepares = 0;
+        connection
+            .authorizer(Some(move |ctx: AuthContext<'_>| {
+                if matches!(
+                    ctx.action,
+                    AuthAction::Insert {
+                        table_name: "following"
+                    }
+                ) {
+                    prepares += 1;
+                    // The first native prepare locates the tail. Pause the second,
+                    // executable prepare before control returns to the row step.
+                    if prepares == 2 {
+                        pause_signal.send(()).unwrap();
+                        resumed.recv_timeout(Duration::from_secs(3)).unwrap();
+                    }
+                }
+                Authorization::Allow
+            }))
+            .unwrap();
+        let executing = Arc::clone(&state);
+        let thread = std::thread::spawn(move || {
+            execute_file(
+                &mut connection,
+                "INSERT INTO prefix VALUES (1); INSERT INTO following VALUES (2);",
+                &executing,
+                None,
+            )
+        });
+        paused.recv_timeout(Duration::from_secs(3)).unwrap();
+        state.cancelled.store(true, Ordering::SeqCst);
+        interrupt.interrupt();
+        resume.send(()).unwrap();
+        let error = thread.join().unwrap().unwrap_err();
+        assert_eq!(error.code(), ErrorCode::QUERY_CANCELLED);
+        let observer = Connection::open(file.path()).unwrap();
+        let counts: (i64, i64) = observer
+            .query_row(
+                "SELECT (SELECT count(*) FROM prefix), (SELECT count(*) FROM following)",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(counts, (1, 0));
+    }
 
     #[tokio::test]
     async fn revoked_command_never_runs_sql_on_the_actor() {

@@ -105,6 +105,7 @@ impl Drop for UnconfirmedClose<'_> {
 }
 
 struct Session {
+    params: Arc<ConnectionParams>,
     summary: SessionSummary,
     driver: Arc<dyn DriverSession>,
     ddl: bool,
@@ -155,6 +156,7 @@ impl Session {
 
     fn handle(&self) -> SessionHandle {
         SessionHandle {
+            params: Arc::clone(&self.params),
             summary: self.summary.clone(),
             session: Arc::clone(&self.driver),
             ddl: self.ddl,
@@ -174,6 +176,7 @@ impl Session {
 /// `table_primary_key`）都串行执行，`cancel` 不取锁以便在执行中生效。
 #[derive(Clone)]
 pub struct SessionHandle {
+    params: Arc<ConnectionParams>,
     summary: SessionSummary,
     session: Arc<dyn DriverSession>,
     ddl: bool,
@@ -201,6 +204,11 @@ pub struct QueryExecution<'a> {
 }
 
 impl QueryExecution<'_> {
+    /// Read the native catalog while the query lease excludes session context changes.
+    pub async fn script_catalog(&self) -> Result<Option<String>> {
+        Ok(self.handle.session.session_context().await?.default_catalog)
+    }
+
     /// Run the catalog switch and Execute under the same session lease.
     pub async fn execute(
         &mut self,
@@ -333,6 +341,11 @@ struct QueryEdit {
 }
 
 impl SessionHandle {
+    /// Compare a saved target with the parameters used to open this physical session.
+    pub fn matches_connection_target(&self, params: &ConnectionParams) -> bool {
+        self.params.as_ref() == params
+    }
+
     /// Profile binding, if this is a structure-purpose session.
     pub fn schema_binding(&self) -> Option<&SchemaBinding> {
         self.schema.as_deref()
@@ -1670,6 +1683,7 @@ impl SessionManager {
         };
 
         Ok(Session {
+            params: Arc::new(params),
             summary,
             driver: Arc::from(session),
             ddl: ddl_preview.is_some(),
@@ -2288,6 +2302,7 @@ mod tests {
             transaction: None,
         };
         let handle = SessionHandle {
+            params: Arc::new(params()),
             summary,
             session: Arc::clone(&counting) as Arc<dyn DriverSession>,
             ddl: false,

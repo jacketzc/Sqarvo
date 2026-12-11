@@ -3963,7 +3963,7 @@ fn dispatch_accepted_run(
                 &snapshot.sql,
                 MAX_ROWS_PER_BATCH,
                 catalog,
-                snapshot.script,
+                snapshot.script.as_ref(),
             )
             .await;
         #[cfg(debug_assertions)]

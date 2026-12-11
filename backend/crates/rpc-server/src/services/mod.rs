@@ -102,7 +102,8 @@ impl Services {
     #[must_use]
     pub fn with_profile_store(mut self, profiles: ProfileStore) -> Self {
         self.profile = ConnectionProfileServiceImpl::new(profiles.clone());
-        self.connection.with_profile_store(profiles);
+        self.connection.with_profile_store(profiles.clone());
+        self.query.with_profile_store(profiles);
         self
     }
     /// Enable durable structure execution using the same authenticated app roots.

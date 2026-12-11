@@ -22,8 +22,10 @@ use sqarvo_rpc_server::auth::TOKEN_METADATA_KEY;
 use sqarvo_rpc_server::proto::common::v1::{Empty, column_value};
 use sqarvo_rpc_server::proto::services::v1::{
     CancelQueryRequest, CatalogKind, CloseQueryRequest, ConnectRequest, ConnectionParams,
-    DisconnectRequest, ExecuteQueryRequest, ExecuteQueryResponse, ExecuteScriptRequest,
-    FetchBatchRequest, FetchBatchResponse, GetSessionContextRequest, SetSessionContextRequest,
+    ConnectionProfile, DisconnectRequest, ExecuteQueryRequest, ExecuteQueryResponse,
+    ExecuteScriptRequest, FetchBatchRequest, FetchBatchResponse, GetSessionContextRequest,
+    SaveProfileRequest, SetSessionContextRequest,
+    connection_profile_service_client::ConnectionProfileServiceClient,
     connection_service_client::ConnectionServiceClient, query_service_client::QueryServiceClient,
     system_service_client::SystemServiceClient,
 };
@@ -69,6 +71,13 @@ impl E2eServer {
             Arc::clone(&queries),
             Arc::clone(&credentials),
         );
+
+        let paths = sqarvo_local_store::AppPaths::from_roots(
+            dir.path().join("config"),
+            dir.path().join("data"),
+            dir.path().join("run"),
+        );
+        let services = services.with_profile_store(sqarvo_local_store::ProfileStore::new(&paths));
 
         let listener = LocalListener::bind_unix(&socket).expect("绑定 UDS");
         let (shutdown, receiver) = oneshot::channel();
@@ -1337,9 +1346,129 @@ async fn statement_elapsed_millis_is_measured_per_statement() {
     server.stop().await;
 }
 
+async fn save_script_profile(server: &E2eServer) -> ConnectionProfile {
+    let channel = server.channel().await;
+    let mut profiles =
+        ConnectionProfileServiceClient::with_interceptor(channel, auth(server.token.clone()));
+    stage(
+        "SaveProfile",
+        profiles
+            .save_profile(SaveProfileRequest {
+                profile: Some(ConnectionProfile {
+                    name: "script fixture".into(),
+                    params: Some(server.params()),
+                    ..ConnectionProfile::default()
+                }),
+                ..SaveProfileRequest::default()
+            })
+            .await,
+    )
+}
+
+#[tokio::test]
+async fn queued_script_cannot_dispatch_after_profile_revision_changes() {
+    let server = E2eServer::start();
+    let profile = save_script_profile(&server).await;
+    let channel = server.channel().await;
+    let mut profiles = ConnectionProfileServiceClient::with_interceptor(
+        channel.clone(),
+        auth(server.token.clone()),
+    );
+    let mut connections =
+        ConnectionServiceClient::with_interceptor(channel.clone(), auth(server.token.clone()));
+    let mut queries = QueryServiceClient::with_interceptor(channel, auth(server.token.clone()));
+    let connected = stage(
+        "Connect old target",
+        connections
+            .connect(ConnectRequest {
+                params: profile.params.clone(),
+                ..ConnectRequest::default()
+            })
+            .await,
+    );
+    let handle = server
+        .sessions
+        .acquire(&connected.session_id.parse().unwrap())
+        .await
+        .unwrap();
+    let lease = handle.lock_query().await.unwrap();
+    let mut script_client = queries.clone();
+    let session_id = connected.session_id.clone();
+    let profile_id = profile.profile_id.clone();
+    let revision = profile.revision;
+    let script = tokio::spawn(async move {
+        script_client
+            .execute_script(ExecuteScriptRequest {
+                session_id,
+                sql: "CREATE TABLE must_not_exist(id INTEGER);".into(),
+                catalog: "main".into(),
+                profile_id,
+                profile_revision: revision,
+            })
+            .await
+    });
+    tokio::time::timeout(CANCEL_DEADLINE, async {
+        while server.queries.active() != 1 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("script registered and waiting for the real session lease");
+
+    let mut revised = profile;
+    revised.params.as_mut().unwrap().host = server
+        .database
+        .with_file_name("replacement.db")
+        .display()
+        .to_string();
+    revised
+        .file_path
+        .clone_from(&revised.params.as_ref().unwrap().host);
+    let saved = stage(
+        "SaveProfile while SQL is queued",
+        profiles
+            .save_profile(SaveProfileRequest {
+                profile: Some(revised),
+                expected_revision: Some(revision),
+                ..SaveProfileRequest::default()
+            })
+            .await,
+    );
+    assert!(saved.revision > revision);
+    drop(lease);
+    let failure = script.await.unwrap().unwrap_err();
+    assert_eq!(failure.code(), Code::FailedPrecondition);
+    assert_eq!(
+        failure.metadata().get("sqarvo-error-code").unwrap(),
+        "profile.revision_conflict"
+    );
+    let readback = stage(
+        "Read old physical target",
+        queries
+            .execute(ExecuteQueryRequest {
+                session_id: connected.session_id,
+                sql: "SELECT name FROM sqlite_schema WHERE name='must_not_exist'".into(),
+                ..ExecuteQueryRequest::default()
+            })
+            .await,
+    );
+    assert_eq!(readback.rows, Vec::new());
+    assert!(!server.database.with_file_name("replacement.db").exists());
+    stage(
+        "Disconnect",
+        connections
+            .disconnect(DisconnectRequest {
+                connection_id: connected.connection_id,
+            })
+            .await,
+    );
+    server.stop().await;
+}
+
 #[tokio::test]
 async fn file_execution_settles_without_rows_or_cursor() {
     let server = E2eServer::start();
+    let profile = save_script_profile(&server).await;
     let channel = server.channel().await;
     let mut connections =
         ConnectionServiceClient::with_interceptor(channel.clone(), auth(server.token.clone()));
@@ -1348,7 +1477,7 @@ async fn file_execution_settles_without_rows_or_cursor() {
         "Connect",
         connections
             .connect(ConnectRequest {
-                params: Some(server.params()),
+                params: profile.params.clone(),
                 ..ConnectRequest::default()
             })
             .await,
@@ -1356,7 +1485,9 @@ async fn file_execution_settles_without_rows_or_cursor() {
     let request = |sql: String| ExecuteScriptRequest {
         session_id: connected.session_id.clone(),
         sql,
-        ..ExecuteScriptRequest::default()
+        catalog: "main".into(),
+        profile_id: profile.profile_id.clone(),
+        profile_revision: profile.revision,
     };
     let oversized = queries
         .execute_script(request(" ".repeat(1024 * 1024 + 1)))

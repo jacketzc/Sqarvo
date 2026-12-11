@@ -4326,11 +4326,11 @@ impl TabSet {
             && tab.session().as_ref() == Some(&run.session_id)
         {
             let affected = match &event {
-                QueryEvent::Started { .. } if run.script => usize::MAX,
+                QueryEvent::Started { .. } if run.script.is_some() => usize::MAX,
                 QueryEvent::Started { statements, .. } => statements.len(),
                 QueryEvent::Failed(failure) => failure.statement_position().map_or_else(
                     || {
-                        if run.script
+                        if run.script.is_some()
                             || failure.is_session_lost()
                             || matches!(
                                 failure,

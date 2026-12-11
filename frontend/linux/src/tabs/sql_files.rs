@@ -67,7 +67,7 @@ impl TabSet {
             || tab.bound_connection() != script.profile
             || context.default_catalog.as_deref() != Some(script.catalog.as_str())
             || context.transaction_open != Some(false)
-            || !sql.execute_sql_file(script.sql)
+            || !sql.execute_sql_file(script)
         {
             sql.show_sql_file_not_run("dialogs.sql_file_target_changed");
         }
