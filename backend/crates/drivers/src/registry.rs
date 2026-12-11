@@ -23,8 +23,7 @@ impl DriverRegistry {
 
     /// 装载编译期内置驱动。
     ///
-    /// v0.2 内置 SQLite 与 MariaDB。注册发生在启动阶段，重复 ID 属于编译期配置错误，
-    /// 因此这里直接 panic 而不是把错误推迟到运行期。
+    /// 注册发生在启动阶段，重复 ID 属于编译期配置错误。
     #[must_use]
     pub fn with_builtin_drivers() -> Self {
         let mut registry = Self::new();
@@ -34,6 +33,9 @@ impl DriverRegistry {
         registry
             .register(Arc::new(sqarvo_driver_mariadb::MariaDbDriver::new()))
             .expect("Failed to register the built-in MariaDB driver");
+        registry
+            .register(Arc::new(sqarvo_driver_postgresql::PostgresqlDriver::new()))
+            .expect("Failed to register the built-in PostgreSQL driver");
         registry
     }
 
@@ -219,8 +221,11 @@ mod tests {
     #[test]
     fn builtin_registry_contains_file_and_network_drivers() {
         let registry = DriverRegistry::with_builtin_drivers();
-        assert_eq!(registry.len(), 2);
+        assert_eq!(registry.len(), 3);
         assert!(registry.get(&DriverId::new("sqlite").unwrap()).is_some());
+        let postgresql = registry.get(&DriverId::new("postgresql").unwrap()).unwrap();
+        assert!(postgresql.catalog_requires_connection());
+        assert!(postgresql.descriptor().capabilities.schemas);
         let mariadb = registry
             .get(&DriverId::new("mariadb").unwrap())
             .expect("MariaDB 驱动应已注册");

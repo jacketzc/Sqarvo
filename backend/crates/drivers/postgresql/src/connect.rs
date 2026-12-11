@@ -159,6 +159,10 @@ impl Default for PostgresqlDriver {
 
 #[async_trait]
 impl Driver for PostgresqlDriver {
+    fn catalog_requires_connection(&self) -> bool {
+        true
+    }
+
     fn descriptor(&self) -> &DriverDescriptor {
         &self.descriptor
     }

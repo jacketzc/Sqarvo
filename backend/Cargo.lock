@@ -2774,6 +2774,7 @@ dependencies = [
  "sqarvo-common",
  "sqarvo-driver-api",
  "sqarvo-driver-mariadb",
+ "sqarvo-driver-postgresql",
  "sqarvo-driver-sqlite",
  "tokio",
 ]
