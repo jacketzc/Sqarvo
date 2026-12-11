@@ -1,0 +1,35 @@
+[package]
+name = "sqarvo-driver-postgresql"
+description = "Sqarvo native PostgreSQL driver"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+async-trait.workspace = true
+bytes = "1"
+futures-util.workspace = true
+fallible-iterator = "0.2"
+postgres-protocol = "0.6.13"
+rustls = { workspace = true, features = ["ring", "std", "tls12"] }
+rustls-native-certs = "0.8"
+serde_json.workspace = true
+sqlparser.workspace = true
+sqarvo-common.workspace = true
+sqarvo-driver-api.workspace = true
+sqarvo-metadata.workspace = true
+time.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+tokio-postgres = { version = "0.7.19", features = ["with-time-0_3", "with-uuid-1"] }
+tokio-postgres-rustls = { version = "0.14", features = ["ring"] }
+uuid.workspace = true
+
+[dev-dependencies]
+sqarvo-driver-testkit.workspace = true
+tracing-subscriber.workspace = true
+
+[lints]
+workspace = true

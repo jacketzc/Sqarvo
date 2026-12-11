@@ -10,6 +10,7 @@ members = [
     "crates/driver-testkit",
     "crates/drivers",
     "crates/drivers/mariadb",
+    "crates/drivers/postgresql",
     "crates/drivers/sqlite",
     "crates/local-store",
     "crates/metadata",
@@ -33,6 +34,7 @@ sqarvo-common = { path = "crates/common" }
 sqarvo-connection = { path = "crates/connection" }
 sqarvo-driver-api = { path = "crates/driver-api" }
 sqarvo-driver-mariadb = { path = "crates/drivers/mariadb" }
+sqarvo-driver-postgresql = { path = "crates/drivers/postgresql" }
 sqarvo-driver-sqlite = { path = "crates/drivers/sqlite" }
 sqarvo-driver-testkit = { path = "crates/driver-testkit" }
 sqarvo-drivers = { path = "crates/drivers" }

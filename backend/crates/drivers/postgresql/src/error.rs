@@ -1,0 +1,118 @@
+use sqarvo_common::{Error, ErrorCategory, ErrorCode};
+
+pub(crate) fn unsupported(message: &'static str) -> Error {
+    Error::unsupported(ErrorCode::CAPABILITY_UNSUPPORTED, message)
+}
+
+pub(crate) fn disconnected() -> Error {
+    Error::not_found(ErrorCode::SESSION_NOT_FOUND, "PostgreSQL session is closed")
+}
+
+pub(crate) fn cancelled() -> Error {
+    Error::new(
+        ErrorCode::QUERY_CANCELLED,
+        ErrorCategory::Cancelled,
+        "PostgreSQL query was canceled",
+    )
+}
+
+pub(crate) fn deadline() -> Error {
+    Error::new(
+        ErrorCode::from_static("postgresql.timeout"),
+        ErrorCategory::Timeout,
+        "PostgreSQL operation timed out",
+    )
+}
+
+/// SQLSTATE is server-controlled but restricted to known values. Never attach
+/// the native error: db messages, details and socket errors can contain secrets.
+pub(crate) fn postgres(error: &tokio_postgres::Error) -> Error {
+    let (code, category, message) = match error.code().map(tokio_postgres::error::SqlState::code) {
+        Some("57014") => return cancelled(),
+        Some("28P01" | "28000") => (
+            "postgresql.authentication",
+            ErrorCategory::Unauthenticated,
+            "PostgreSQL rejected authentication",
+        ),
+        Some("42501") => (
+            "postgresql.permission_denied",
+            ErrorCategory::PermissionDenied,
+            "PostgreSQL denied permission",
+        ),
+        Some("3D000") => (
+            "postgresql.database_not_found",
+            ErrorCategory::NotFound,
+            "PostgreSQL database does not exist",
+        ),
+        Some("25P02") => (
+            "postgresql.transaction_aborted",
+            ErrorCategory::FailedPrecondition,
+            "PostgreSQL transaction is aborted and must be rolled back",
+        ),
+        Some("25006") => (
+            "postgresql.read_only",
+            ErrorCategory::FailedPrecondition,
+            "PostgreSQL rejected a write in a read-only transaction",
+        ),
+        Some("23505") => (
+            "table_data.unique_violation",
+            ErrorCategory::AlreadyExists,
+            "PostgreSQL unique constraint violation",
+        ),
+        Some("23502") => (
+            "table_data.not_null_violation",
+            ErrorCategory::FailedPrecondition,
+            "PostgreSQL not-null constraint violation",
+        ),
+        Some("23503" | "23514") => (
+            "postgresql.constraint",
+            ErrorCategory::FailedPrecondition,
+            "PostgreSQL constraint violation",
+        ),
+        Some("40001" | "40P01") => (
+            "postgresql.transaction_conflict",
+            ErrorCategory::FailedPrecondition,
+            "PostgreSQL rolled back a conflicting operation",
+        ),
+        Some("42601") => (
+            "postgresql.syntax",
+            ErrorCategory::InvalidArgument,
+            "PostgreSQL rejected the SQL syntax",
+        ),
+        Some("42P01" | "42703" | "3F000") => (
+            "postgresql.object_not_found",
+            ErrorCategory::NotFound,
+            "PostgreSQL object does not exist",
+        ),
+        Some("0A000") => return unsupported("PostgreSQL does not support this operation"),
+        Some(state) if state.starts_with("22") => (
+            "postgresql.invalid_value",
+            ErrorCategory::InvalidArgument,
+            "PostgreSQL rejected a value",
+        ),
+        Some(state) if state.starts_with("08") || matches!(state, "57P01" | "57P02" | "57P03") => (
+            "postgresql.connection",
+            ErrorCategory::Unavailable,
+            "PostgreSQL connection is unavailable",
+        ),
+        Some(_) => (
+            "postgresql.statement_failed",
+            ErrorCategory::FailedPrecondition,
+            "PostgreSQL rejected the statement",
+        ),
+        None if error.is_closed() => return disconnected(),
+        None => (
+            "postgresql.protocol",
+            ErrorCategory::Unavailable,
+            "PostgreSQL connection or protocol operation failed",
+        ),
+    };
+    Error::new(ErrorCode::from_static(code), category, message)
+}
+
+pub(crate) fn invalid_value() -> Error {
+    Error::invalid_argument(
+        ErrorCode::from_static("postgresql.invalid_value"),
+        "Value cannot be represented losslessly by the PostgreSQL driver",
+    )
+}
