@@ -537,7 +537,7 @@ status = "active"
 style.slot = "dialogs"
 style.metrics = ["gap_md", "gap_xl", "fs_button_min_height", "min_target"]
 impl_notes = [
-  "状态行左对齐占满，两个按钮右对齐；底栏上下留白 gap_md、左右留白 gap_xl。",
+  "「测试连接」靠起始侧，保存动作靠末侧；状态行显示时在两按钮之间左对齐。底栏上下留白 gap_md、左右留白 gap_xl。",
   "对话框本身没有「断开中」这一态：连接 / 断开中的重复点击由连接注册表忽略（见 object_tree 连接行），本对话框只在请求在飞期间整体禁用。",
 ]
 

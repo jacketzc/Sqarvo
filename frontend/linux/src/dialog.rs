@@ -275,8 +275,11 @@ impl ConnectionDialog {
         actions.set_margin_bottom(gap(Gap::Md));
         actions.set_margin_start(gap(Gap::Xl));
         actions.set_margin_end(gap(Gap::Xl));
-        actions.append(&status);
-        actions.append(&test_button);
+        let leading_actions = gtk::Box::new(gtk::Orientation::Horizontal, gap(Gap::Md));
+        leading_actions.set_hexpand(true);
+        leading_actions.append(&test_button);
+        leading_actions.append(&status);
+        actions.append(&leading_actions);
         actions.append(&save_button);
 
         let toolbar = adw::ToolbarView::new();

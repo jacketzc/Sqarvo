@@ -1102,7 +1102,7 @@ kind `container` · status `active` · parent `dialogs.connection`
 
 - 样式：槽位 `dialogs`；尺寸 `gap_md`、`gap_xl`、`fs_button_min_height`、`min_target`
 - 同步：Linux done（隔离 X11 test_01_startup.py::test_connection_form_switch_validation_and_pending 暂停本用例伴生进程，验证提交按钮与输入行在途禁用、真实键鼠无法改变输入，回包后恢复。）
-- 实现备注：状态行左对齐占满，两个按钮右对齐；底栏上下留白 gap_md、左右留白 gap_xl。对话框本身没有「断开中」这一态：连接 / 断开中的重复点击由连接注册表忽略（见 object_tree 连接行），本对话框只在请求在飞期间整体禁用。
+- 实现备注：「测试连接」靠起始侧，保存动作靠末侧；状态行显示时在两按钮之间左对齐。底栏上下留白 gap_md、左右留白 gap_xl。对话框本身没有「断开中」这一态：连接 / 断开中的重复点击由连接注册表忽略（见 object_tree 连接行），本对话框只在请求在飞期间整体禁用。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
