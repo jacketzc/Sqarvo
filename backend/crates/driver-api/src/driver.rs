@@ -419,6 +419,16 @@ pub struct ExecutionStart {
 }
 
 impl ExecutionStart {
+    /// Acknowledges a completed SQL file whose result rows were discarded.
+    #[must_use]
+    pub fn script_complete() -> Self {
+        Self {
+            statements: Vec::new(),
+            first_batch: None,
+            edit_target: None,
+        }
+    }
+
     /// 构造单语句结果。
     #[must_use]
     pub fn single(statement: StatementSummary, first_batch: Option<ResultBatch>) -> Self {
@@ -603,6 +613,18 @@ pub trait DriverSession: Send + Sync {
             ));
         }
         self.execute(request).await
+    }
+
+    /// Settle a SQL file without retaining result rows, using native session semantics.
+    async fn execute_script(
+        &self,
+        _request: ExecuteRequest,
+        _cancel: QueryCancellation,
+    ) -> Result<ExecutionStart> {
+        Err(Error::unsupported(
+            ErrorCode::CAPABILITY_UNSUPPORTED,
+            "This driver does not support SQL file execution",
+        ))
     }
 
     /// Execute the server-generated plan statement using the driver's plan safeguards.

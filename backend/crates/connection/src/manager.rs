@@ -207,10 +207,11 @@ impl QueryExecution<'_> {
         request: ExecuteRequest,
         catalog: Option<&str>,
         cancel: QueryCancellation,
+        script: bool,
     ) -> Result<ExecutionStart> {
         self.unsettled = Some(request.query_id);
         self.handle
-            .execute_locked(request, catalog, false, Some(cancel))
+            .execute_locked(request, catalog, false, Some(cancel), script)
             .await
     }
 
@@ -500,7 +501,8 @@ impl SessionHandle {
         explain: bool,
     ) -> Result<ExecutionStart> {
         let _guard = self.execution.lock().await;
-        self.execute_locked(request, catalog, explain, None).await
+        self.execute_locked(request, catalog, explain, None, false)
+            .await
     }
 
     async fn execute_locked(
@@ -509,6 +511,7 @@ impl SessionHandle {
         catalog: Option<&str>,
         explain: bool,
         cancel: Option<QueryCancellation>,
+        script: bool,
     ) -> Result<ExecutionStart> {
         check_execute_cancellation(cancel.as_ref())?;
         if let Some(catalog) = catalog.filter(|name| !name.is_empty()) {
@@ -518,7 +521,11 @@ impl SessionHandle {
         check_execute_cancellation(cancel.as_ref())?;
         let id = request.query_id;
         let result = if let Some(cancel) = cancel {
-            self.session.execute_cancellable(request, cancel).await
+            if script {
+                self.session.execute_script(request, cancel).await
+            } else {
+                self.session.execute_cancellable(request, cancel).await
+            }
         } else if explain {
             self.session.execute_explain(request).await
         } else {

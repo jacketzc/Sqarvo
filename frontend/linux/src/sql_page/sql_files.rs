@@ -1,6 +1,8 @@
 //! One-shot script input and its status on the existing Messages page.
 
-use super::{ExecutionStatus, PageState, ResultTab, RunInput, SqlPage};
+use super::{
+    ExecutionStatus, PageState, QueryFailure, ResultTab, RunInput, RunState, SqlPage, statements,
+};
 use crate::{l10n, tabs::sql_files::ConfirmedScript};
 use adw::prelude::*;
 use std::rc::Rc;
@@ -20,7 +22,7 @@ impl SqlPage {
 
     pub(crate) fn execute_sql_file(self: &Rc<Self>, sql: String) -> bool {
         let range = 0..sql.chars().count();
-        let submitted = self.submit_run(RunInput::Exact { sql, range }, None);
+        let submitted = self.submit_run(RunInput::File { sql, range }, None);
         if submitted {
             self.sql_file_ordinal.set(Some(self.ordinal.get()));
         }
@@ -67,21 +69,33 @@ impl SqlPage {
         self.sql_file_ordinal.get() == Some(self.ordinal.get())
     }
 
-    pub(super) fn with_sql_file_status(&self, mut messages: String, entry_count: usize) -> String {
+    pub(super) fn show_sql_file_failure(self: &Rc<Self>, failure: &QueryFailure) {
+        let range = failure.statement_position().map_or_else(
+            || l10n::t("tabs.sql_file_extent_unknown").to_owned(),
+            statements::failure_status_line,
+        );
+        self.run_failure_note
+            .replace(Some(format!("{}\n{range}", failure.message())));
+        self.results
+            .set_state(RunState::Error, 0, false, Some(failure.headline()));
+        self.set_state(PageState::Error, Some(failure.headline()));
+        self.touch_run_finish();
+        self.refresh_run_panels();
+        self.apply_default_tab(true);
+    }
+
+    pub(super) fn with_sql_file_status(&self, mut messages: String) -> String {
         if self.is_sql_file_run() {
             let status = match self.run_execution.get() {
                 ExecutionStatus::Pending if self.state.get() == PageState::Cancelling => {
                     l10n::t("tabs.sql_file_cancelling").to_owned()
                 }
                 ExecutionStatus::Pending => l10n::t("tabs.sql_file_running").to_owned(),
-                ExecutionStatus::Reported => l10n::tf(
-                    "tabs.sql_file_finished",
-                    &[("count", entry_count.to_string())],
-                ),
-                ExecutionStatus::Failed if entry_count > 0 => String::new(),
-                ExecutionStatus::Cancelled
-                | ExecutionStatus::Unconfirmed
-                | ExecutionStatus::Failed => l10n::t("tabs.sql_file_extent_unknown").to_owned(),
+                ExecutionStatus::Reported => l10n::t("tabs.sql_file_finished").to_owned(),
+                ExecutionStatus::Failed => String::new(),
+                ExecutionStatus::Cancelled | ExecutionStatus::Unconfirmed => {
+                    l10n::t("tabs.sql_file_extent_unknown").to_owned()
+                }
             };
             if !status.is_empty() {
                 messages = format!("{status}\n\n{messages}");

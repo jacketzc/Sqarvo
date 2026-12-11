@@ -138,6 +138,10 @@ token 来自私有端点描述文件，各平台权限见 [本地 IPC](../archit
 ## 结果集与分页
 
 - `QueryService.Execute` 返回语句摘要和第一组结果的首批数据（服务端默认 200 行，单批上限 5000 行）；
+- `QueryService.ExecuteScript` 接收最多 1 MiB 的 UTF-8 原生 SQL，在独占的会话执行租约中按数据库语义执行，
+  遇错停止并逐行丢弃结果。成功响应只有查询 ID，语句摘要、行和分页令牌均为空。
+  SQLite 失败时可返回已完成的语句前缀。MariaDB 完整消费协议响应，存储过程可以产生多组结果，
+  因此不以结果组推断语句位置。缺少回执时保留执行范围未知。该新增 RPC 不改变普通 Execute。
 - 后续批次通过 `FetchBatch(query_id, statement_index, page_token)` 拉取，token 不透明；
 - `ExecuteQueryRequest.timeout_millis` 为执行超时，0 表示由服务端默认策略决定；
 - `FetchBatchRequest.statement_index` 标识结果集所属语句。首次领取非首组结果使用空 token，

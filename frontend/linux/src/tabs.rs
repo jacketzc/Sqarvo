@@ -4326,10 +4326,12 @@ impl TabSet {
             && tab.session().as_ref() == Some(&run.session_id)
         {
             let affected = match &event {
+                QueryEvent::Started { .. } if run.script => usize::MAX,
                 QueryEvent::Started { statements, .. } => statements.len(),
                 QueryEvent::Failed(failure) => failure.statement_position().map_or_else(
                     || {
-                        if failure.is_session_lost()
+                        if run.script
+                            || failure.is_session_lost()
                             || matches!(
                                 failure,
                                 crate::backend::query::QueryFailure::Timeout { .. }

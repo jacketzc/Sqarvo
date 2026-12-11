@@ -1354,6 +1354,6 @@ status = "done"
 
 [[entry]]
 key = "dialogs.sql_file_run_body"
-zh = "{file}\n{target}\n\n脚本会在独立会话中运行，可能写入或删除数据。遇错停止，已执行的语句可能保留其影响。执行中停止可能关闭此会话，并回滚其未提交事务。脚本可通过 SQL 指定其他对象或数据库。仅支持原生 SQL，DELIMITER、SOURCE 与 SQLite 点命令等客户端指令不受支持。"
-en = "{file}\n{target}\n\nThe script runs in a dedicated session and can write or delete data. Execution stops on error. Earlier statements may already have taken effect. Stopping execution may disconnect its session and roll back its uncommitted transaction. SQL in the file can name other objects or databases. Use native SQL only. Client commands such as DELIMITER, SOURCE, and SQLite dot commands are unsupported."
+zh = "{file}\n{target}\n\n脚本会在独立会话中运行，可能写入或删除数据。结果行将丢弃。遇错停止，已执行的语句可能保留其影响。执行中停止可能关闭此会话，并回滚其未提交事务。脚本可通过 SQL 指定其他对象或数据库。仅支持原生 SQL，DELIMITER、SOURCE 与 SQLite 点命令等客户端指令不受支持。"
+en = "{file}\n{target}\n\nThe script runs in a dedicated session and can write or delete data. Result rows are discarded. Execution stops on error. Earlier statements may already have taken effect. Stopping execution may disconnect its session and roll back its uncommitted transaction. SQL in the file can name other objects or databases. Use native SQL only. Client commands such as DELIMITER, SOURCE, and SQLite dot commands are unsupported."
 status = "done"

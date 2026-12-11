@@ -10,6 +10,7 @@ use super::query::SessionDatabaseContext;
 
 pub(crate) enum RunInput {
     Exact { sql: String, range: Range<usize> },
+    File { sql: String, range: Range<usize> },
     Current { source: String, caret: usize },
 }
 
@@ -39,6 +40,7 @@ pub struct ExecutionSnapshot {
     pub(crate) ordinal: u64,
     pub(crate) actual_catalog: Option<String>,
     pub(crate) requested_catalog: Option<String>,
+    pub(crate) script: bool,
     pub(crate) sql: String,
     pub(crate) range: Range<usize>,
     pub(crate) profile: Profile,
@@ -71,8 +73,9 @@ impl RunRequest {
         context: Option<&SessionDatabaseContext>,
         cancelled: &AtomicBool,
     ) -> Option<ExecutionSnapshot> {
+        let script = matches!(&self.input, RunInput::File { .. });
         let (sql, range, profile) = match self.input {
-            RunInput::Exact { sql, range } => {
+            RunInput::Exact { sql, range } | RunInput::File { sql, range } => {
                 (sql, range, Profile::from_driver(Some(&self.driver_id)))
             }
             RunInput::Current { source, caret } => {
@@ -113,6 +116,7 @@ impl RunRequest {
             ordinal: self.ordinal,
             actual_catalog,
             requested_catalog: self.requested_catalog,
+            script,
             sql,
             range,
             profile,

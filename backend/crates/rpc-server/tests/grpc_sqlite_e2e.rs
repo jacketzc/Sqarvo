@@ -22,8 +22,8 @@ use sqarvo_rpc_server::auth::TOKEN_METADATA_KEY;
 use sqarvo_rpc_server::proto::common::v1::{Empty, column_value};
 use sqarvo_rpc_server::proto::services::v1::{
     CancelQueryRequest, CatalogKind, CloseQueryRequest, ConnectRequest, ConnectionParams,
-    DisconnectRequest, ExecuteQueryRequest, ExecuteQueryResponse, FetchBatchRequest,
-    FetchBatchResponse, GetSessionContextRequest, SetSessionContextRequest,
+    DisconnectRequest, ExecuteQueryRequest, ExecuteQueryResponse, ExecuteScriptRequest,
+    FetchBatchRequest, FetchBatchResponse, GetSessionContextRequest, SetSessionContextRequest,
     connection_service_client::ConnectionServiceClient, query_service_client::QueryServiceClient,
     system_service_client::SystemServiceClient,
 };
@@ -1334,5 +1334,74 @@ async fn statement_elapsed_millis_is_measured_per_statement() {
     );
     assert_eq!(server.sessions.active_count().await, 0);
     assert_eq!(server.queries.active(), 0, "查询登记未清空");
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn file_execution_settles_without_rows_or_cursor() {
+    let server = E2eServer::start();
+    let channel = server.channel().await;
+    let mut connections =
+        ConnectionServiceClient::with_interceptor(channel.clone(), auth(server.token.clone()));
+    let mut queries = QueryServiceClient::with_interceptor(channel, auth(server.token.clone()));
+    let connected = stage(
+        "Connect",
+        connections
+            .connect(ConnectRequest {
+                params: Some(server.params()),
+                ..ConnectRequest::default()
+            })
+            .await,
+    );
+    let request = |sql: String| ExecuteScriptRequest {
+        session_id: connected.session_id.clone(),
+        sql,
+        ..ExecuteScriptRequest::default()
+    };
+    let oversized = queries
+        .execute_script(request(" ".repeat(1024 * 1024 + 1)))
+        .await;
+    assert_eq!(oversized.unwrap_err().code(), Code::InvalidArgument);
+    let query = "WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<768) SELECT hex(zeroblob(32768)) FROM seq;";
+    let result = stage("ExecuteScript", queries.execute_script(request(format!(
+        "CREATE TABLE proof(id INTEGER); {query} {query} BEGIN; INSERT INTO proof VALUES (1); ROLLBACK;
+        BEGIN; INSERT INTO proof VALUES (2); COMMIT;"
+    ))).await);
+    assert_ne!(result.query_id, "");
+    assert!(result.statements.is_empty() && result.rows.is_empty());
+    assert!(result.page_token.is_empty() && !result.has_more && result.edit_target.is_none());
+    let failure = queries.execute_script(request(
+        "INSERT INTO proof VALUES (3); INSERT INTO missing VALUES (4); INSERT INTO proof VALUES (5);".into()
+    )).await.unwrap_err();
+    assert_eq!(
+        failure
+            .metadata()
+            .get("sqarvo-completed-statements")
+            .unwrap(),
+        "1"
+    );
+    let rows = stage(
+        "Execute verification",
+        queries
+            .execute(ExecuteQueryRequest {
+                session_id: connected.session_id.clone(),
+                sql: "SELECT id FROM proof ORDER BY id".into(),
+                ..ExecuteQueryRequest::default()
+            })
+            .await,
+    )
+    .rows;
+    assert_eq!(
+        rows.iter().map(|row| int_at(row, 0)).collect::<Vec<_>>(),
+        [2, 3]
+    );
+    stage(
+        "Disconnect",
+        connections
+            .disconnect(DisconnectRequest {
+                connection_id: connected.connection_id,
+            })
+            .await,
+    );
     server.stop().await;
 }

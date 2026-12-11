@@ -29,6 +29,7 @@ pub(super) struct ExecuteOwner {
     registration: Registration,
     request: ExecuteRequest,
     stopping: CancellationToken,
+    script: bool,
 }
 
 struct Registration {
@@ -58,6 +59,7 @@ impl ExecuteOwner {
         batches: Arc<RowChangeBatches>,
         request: ExecuteRequest,
         stopping: CancellationToken,
+        script: bool,
     ) -> Self {
         Self {
             registration: Registration {
@@ -69,6 +71,7 @@ impl ExecuteOwner {
             batches,
             request,
             stopping,
+            script,
         }
     }
 
@@ -142,7 +145,7 @@ impl ExecuteOwner {
             &mut lease,
             &handle,
             self.request,
-            catalog.as_deref(),
+            (catalog.as_deref(), self.script),
             &self.stopping,
             send,
         ))
@@ -195,14 +198,14 @@ async fn run_query(
     lease: &mut QueryExecution<'_>,
     handle: &SessionHandle,
     request: ExecuteRequest,
-    catalog: Option<&str>,
+    (catalog, script): (Option<&str>, bool),
     stopping: &CancellationToken,
     mut send: oneshot::Sender<Prepared>,
 ) -> Result<(), Status> {
     let id = request.query_id;
     let cancel = QueryCancellation::new(id);
     let (result, stop) = {
-        let work = lease.execute(request, catalog, cancel.clone());
+        let work = lease.execute(request, catalog, cancel.clone(), script);
         tokio::pin!(work);
         tokio::select! {
             biased;

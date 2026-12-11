@@ -1103,10 +1103,10 @@ style.slot = "dialogs"
 [[component.interaction]]
 trigger = "click"
 precondition = "已读取有效 SQL 文件和捕获目标连接及数据库"
-result = "展示文件、连接、数据库及写入和部分执行风险。确认后校验原档案和库，创建独立查询会话并执行；对象树或活动标签切换不重定向。取消、上下文核实失败时不执行。"
+result = "展示文件、连接、数据库、结果行丢弃及写入和部分执行风险。确认后校验原档案和库，创建独立查询会话并执行；对象树或活动标签切换不重定向。取消、上下文核实失败时不执行。"
 source = "src/ui/sql_files.rs::confirm、src/tabs/sql_files.rs::TabSet::dispatch_sql_file"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "6720e6fc2e65"
+spec_hash = "c37bb9f9c23f"
 evidence = "用例 tests/ui/linux/test_49_sql_files.py 与 v04_mariadb_sql_files_probe.py 覆盖确认、取消确认和自身导出恢复。"

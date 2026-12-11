@@ -1572,6 +1572,10 @@ impl SqlPage {
         self.run_failure_note.replace(Some(failure.message()));
         // #189：失败也是 Execute 响应：错误说明与已保留行要可见。
         self.show_results();
+        if self.is_sql_file_run() {
+            self.show_sql_file_failure(failure);
+            return;
+        }
         // #190：多语句脚本失败（trailing metadata 两键齐全，且至少有一条已执行）。
         // completed == 0 时无法与单语句失败区分，走单语句路径（现状不变）。
         if let Some(position) = failure.statement_position()
@@ -1794,7 +1798,7 @@ impl SqlPage {
         };
         let messages = statements::message_log_text(entries, &context);
         self.results
-            .set_messages_text(&self.with_sql_file_status(messages, entries.len()));
+            .set_messages_text(&self.with_sql_file_status(messages));
         self.results
             .set_summary(statements::summary_values(entries, &context));
         if let Some(multi) = multi.as_ref() {

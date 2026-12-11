@@ -57,6 +57,7 @@ const SCRIPT_READ_CHUNK: usize = 4_096;
 enum Command {
     Execute {
         request: ExecuteRequest,
+        script: bool,
         cancel: Option<QueryCancellation>,
         reply: oneshot::Sender<Result<ExecutionStart>>,
     },
@@ -622,12 +623,17 @@ async fn run_session(
         match command {
             Command::Execute {
                 request,
+                script,
                 cancel,
                 reply,
             } => {
                 // Any user SQL can invalidate the previous observation. Metadata reads
                 // and a catalog-only USE leave the lexical mode of this connection intact.
                 let mode = observed_sql_mode.take().unwrap_or_default();
+                if script {
+                    let _ = reply.send(execute_file(conn, request, cancel.as_ref(), &state).await);
+                    continue;
+                }
                 if serve_query(
                     conn,
                     QueryInput {
@@ -1209,6 +1215,53 @@ fn unsupported_parameter(kind: &str) -> Error {
         ErrorCode::CAPABILITY_UNSUPPORTED,
         format!("The MariaDB driver cannot bind values of type {kind} as parameters"),
     )
+}
+
+/// Let MariaDB delineate native statements and acknowledge the entire response.
+/// A stored procedure can produce several protocol results for one statement. Consume
+/// every result through the terminal response without buffering or attributing rows.
+async fn execute_file(
+    conn: &mut Conn,
+    request: ExecuteRequest,
+    cancel: Option<&QueryCancellation>,
+    state: &SharedState,
+) -> Result<ExecutionStart> {
+    state.set_active(request.query_id);
+    let stopped = || state.is_cancelled() || cancel.is_some_and(QueryCancellation::is_cancelled);
+    let outcome = async {
+        if stopped() {
+            return Err(cancelled_error());
+        }
+        let in_transaction = conn
+            .query_first::<bool, _>("SELECT @@SESSION.in_transaction")
+            .await
+            .map_err(|error| map_error(error, "Failed to verify the MariaDB transaction state"))?;
+        if in_transaction != Some(false) || !matches!(state.transaction(), TransactionState::None) {
+            return Err(Error::failed_precondition(
+                ErrorCode::TRANSACTION_ALREADY_ACTIVE,
+                "SQL file execution requires a session without an open transaction",
+            ));
+        }
+        if stopped() {
+            return Err(cancelled_error());
+        }
+        state.set_catalog_cache(CatalogCache::Unknown);
+        let result = conn
+            .query_iter(&request.sql)
+            .await
+            .map_err(|error| map_error(error, "Failed to execute MariaDB SQL file"))?;
+        result
+            .drop_result()
+            .await
+            .map_err(|error| map_error(error, "Failed to finish MariaDB SQL file"))?;
+        Ok(ExecutionStart::script_complete())
+    }
+    .await;
+    if let Err(error) = &outcome {
+        note_transaction_failure(state, error);
+    }
+    state.clear_active();
+    outcome
 }
 
 struct QueryInput {
@@ -2316,7 +2369,7 @@ impl DriverSession for MariaDbSession {
     }
 
     async fn execute(&self, request: ExecuteRequest) -> Result<ExecutionStart> {
-        self.send_execute(request, None).await
+        self.send_execute(request, None, false).await
     }
 
     async fn execute_cancellable(
@@ -2324,7 +2377,17 @@ impl DriverSession for MariaDbSession {
         request: ExecuteRequest,
         cancel: QueryCancellation,
     ) -> Result<ExecutionStart> {
-        self.send_execute(request, Some(cancel))
+        self.send_execute(request, Some(cancel), false)
+            .await
+            .map_err(Self::classify_worker_loss)
+    }
+
+    async fn execute_script(
+        &self,
+        request: ExecuteRequest,
+        cancel: QueryCancellation,
+    ) -> Result<ExecutionStart> {
+        self.send_execute(request, Some(cancel), true)
             .await
             .map_err(Self::classify_worker_loss)
     }
@@ -2707,12 +2770,14 @@ impl MariaDbSession {
         &self,
         request: ExecuteRequest,
         cancel: Option<QueryCancellation>,
+        script: bool,
     ) -> Result<ExecutionStart> {
         self.ensure_open()?;
         let (reply, wait) = oneshot::channel();
         self.sender
             .send(Command::Execute {
                 request,
+                script,
                 cancel,
                 reply,
             })

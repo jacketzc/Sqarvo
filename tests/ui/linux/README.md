@@ -348,11 +348,11 @@ scripts/run-ui-tests-isolated.sh tests/ui/linux/v02_mariadb_reconnect_probe.py -
 ## 打开和运行 SQL 文件
 
 `scripts/run-ui-tests-isolated.sh tests/ui/linux/test_49_sql_files.py` 使用独立 SQLite 文件，
-覆盖打开不执行、确认与取消、按原生语句边界遇错停止及恢复 Sqarvo 自身转储。验证通过独立
+覆盖打开不执行、确认与取消、按原生语句边界遇错停止、宽结果逐行丢弃及恢复 Sqarvo 自身转储。验证通过独立
 SQLite 连接回读数据。
 
 MariaDB 用另一份全新的专用回环实例。其管理 socket 位于 `sqarvo-v04-maria.*` 目录，
 数据目录为同目录的 `data`。通过管理连接加载
 [`mariadb_v04_sql_files_fixture.sql`](../../integration/mariadb_v04_sql_files_fixture.sql)，
 然后运行 `scripts/run-ui-tests-isolated.sh tests/ui/linux/v04_mariadb_sql_files_probe.py --s27-mariadb-fixture=/path/to/disposable-fixture.json`。
-探针使用只获源库读取和目标库所需权限的合成账号导出与恢复，并用独立连接读取目标中的数据。
+探针使用只获源库读取和目标库所需权限的合成账号，并用独立连接回读自身转储恢复、CALL 后遇错停止、宽结果、事务、取消及回执丢失的写入结论。

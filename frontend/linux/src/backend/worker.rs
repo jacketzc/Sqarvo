@@ -3963,6 +3963,7 @@ fn dispatch_accepted_run(
                 &snapshot.sql,
                 MAX_ROWS_PER_BATCH,
                 catalog,
+                snapshot.script,
             )
             .await;
         #[cfg(debug_assertions)]
@@ -3997,12 +3998,15 @@ async fn handle_executed(
     let cancel_requested = query.cancel_requested;
     match result {
         Ok(outcome) => {
-            if outcome.statements.is_empty()
-                || outcome
-                    .statements
-                    .iter()
-                    .enumerate()
-                    .any(|(index, statement)| usize::try_from(statement.index).ok() != Some(index))
+            if !outcome.script
+                && (outcome.statements.is_empty()
+                    || outcome
+                        .statements
+                        .iter()
+                        .enumerate()
+                        .any(|(index, statement)| {
+                            usize::try_from(statement.index).ok() != Some(index)
+                        }))
             {
                 let failure = QueryFailure::Other {
                     code: "query.statement_identity_unconfirmed".to_owned(),

@@ -1903,8 +1903,8 @@ status = "done"
 
 [[entry]]
 key = "tabs.sql_file_finished"
-zh = "SQL 文件执行结束，已收到 {count} 条语句的结果。"
-en = "SQL file execution finished with {count} statement results."
+zh = "SQL 文件执行结束。结果行已丢弃。"
+en = "SQL file execution finished. Result rows were discarded."
 status = "done"
 
 [[entry]]

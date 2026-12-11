@@ -45,6 +45,7 @@ enum Command {
     Execute {
         request: ExecuteRequest,
         explain: bool,
+        script: bool,
         cancel: Option<QueryCancellation>,
         reply: oneshot::Sender<Result<ExecutionStart>>,
     },
@@ -552,6 +553,7 @@ fn run_connection(
             Command::Execute {
                 request,
                 explain,
+                script,
                 cancel,
                 reply,
             } => {
@@ -562,7 +564,7 @@ fn run_connection(
                 if execute_statement(
                     &connection,
                     request,
-                    (&[], explain, cancel.as_ref()),
+                    (&[], explain, script, cancel.as_ref()),
                     reply,
                     &mut receiver,
                     &mut transaction,
@@ -584,7 +586,7 @@ fn run_connection(
                 if execute_statement(
                     &connection,
                     prepared,
-                    (&request.params, false, None),
+                    (&request.params, false, false, None),
                     reply,
                     &mut receiver,
                     &mut transaction,
@@ -995,7 +997,7 @@ fn reset_query_only(connection: &Connection) {
 fn execute_statement(
     connection: &Connection,
     request: ExecuteRequest,
-    (params, explain, cancel): (&[Value], bool, Option<&QueryCancellation>),
+    (params, explain, script, cancel): (&[Value], bool, bool, Option<&QueryCancellation>),
     reply: oneshot::Sender<Result<ExecutionStart>>,
     receiver: &mut mpsc::UnboundedReceiver<Command>,
     transaction: &mut Option<OpenTransaction>,
@@ -1019,6 +1021,73 @@ fn execute_statement(
         state.cancelled.store(false, Ordering::SeqCst);
         *active = Some(request.query_id);
     }
+    let close = if script {
+        let _ = reply.send(execute_file(connection, &request.sql, state));
+        false
+    } else {
+        execute_with_results(
+            connection,
+            request,
+            (params, explain),
+            reply,
+            receiver,
+            state,
+        )
+    };
+    observe_transaction(connection, transaction);
+    *state
+        .active
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    close
+}
+
+fn execute_file(connection: &Connection, sql: &str, state: &QueryState) -> Result<ExecutionStart> {
+    if !connection.is_autocommit() {
+        return Err(Error::failed_precondition(
+            ErrorCode::TRANSACTION_ALREADY_ACTIVE,
+            "SQL file execution requires a session without an open transaction",
+        ));
+    }
+    let mut offset = 0;
+    let mut index = 0;
+    loop {
+        if state.cancelled.load(Ordering::SeqCst) {
+            return Err(cancelled_error());
+        }
+        let Some(segment) = crate::sql::next_segment(connection, sql, offset)
+            .map_err(|error| script_error(error, index))?
+        else {
+            return Ok(ExecutionStart::script_complete());
+        };
+        // The native prepare tail handles trigger bodies and quoted separators. Step
+        // through every row without materializing or retaining application values.
+        let row_error = |error| {
+            script_error(
+                map_sqlite_error(error, "Failed to execute SQLite statement"),
+                index,
+            )
+        };
+        let mut statement = connection.prepare(&segment.sql).map_err(row_error)?;
+        let mut rows = statement.query([]).map_err(row_error)?;
+        while rows.next().map_err(row_error)?.is_some() {
+            if state.cancelled.load(Ordering::SeqCst) {
+                return Err(cancelled_error());
+            }
+        }
+        offset = segment.next;
+        index += 1;
+    }
+}
+
+fn execute_with_results(
+    connection: &Connection,
+    request: ExecuteRequest,
+    (params, explain): (&[Value], bool),
+    reply: oneshot::Sender<Result<ExecutionStart>>,
+    receiver: &mut mpsc::UnboundedReceiver<Command>,
+    state: &QueryState,
+) -> bool {
     // 引擎切分探测（#187）：单语句走既有流式路径，行为完全不变；
     // 多语句走顺序急执行 + 缓冲路径。参数化执行保持单语句：参数在多语句
     // 脚本里没有明确的绑定对象，显式拒绝而不是静默只执行第一条。
@@ -1028,7 +1097,7 @@ fn execute_statement(
     } else {
         crate::sql::probe(connection, &request.sql)
     };
-    let close = match probe {
+    match probe {
         Ok(crate::sql::ScriptProbe::Multiple { first }) => {
             if params.is_empty() {
                 serve_script(connection, request, first, reply, receiver, state)
@@ -1047,14 +1116,7 @@ fn execute_statement(
             let _ = reply.send(Err(error));
             false
         }
-    };
-    observe_transaction(connection, transaction);
-    *state
-        .active
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
-    state.cancelled.store(false, Ordering::SeqCst);
-    close
+    }
 }
 
 /// 执行查询并服务后续 `Fetch`，直到查询结束、会话关闭或通道断开。
@@ -1971,7 +2033,7 @@ impl DriverSession for SqliteSession {
     }
 
     async fn execute(&self, request: ExecuteRequest) -> Result<ExecutionStart> {
-        self.send_execute(request, false, None).await
+        self.send_execute(request, false, false, None).await
     }
 
     async fn execute_cancellable(
@@ -1979,7 +2041,24 @@ impl DriverSession for SqliteSession {
         request: ExecuteRequest,
         cancel: QueryCancellation,
     ) -> Result<ExecutionStart> {
-        self.send_execute(request, false, Some(cancel))
+        self.send_execute(request, false, false, Some(cancel))
+            .await
+            .map_err(|error| {
+                if error.code() == SESSION_CLOSED {
+                    Error::not_found(ErrorCode::SESSION_NOT_FOUND, "SQLite query worker exited")
+                        .with_source(error)
+                } else {
+                    error
+                }
+            })
+    }
+
+    async fn execute_script(
+        &self,
+        request: ExecuteRequest,
+        cancel: QueryCancellation,
+    ) -> Result<ExecutionStart> {
+        self.send_execute(request, false, true, Some(cancel))
             .await
             .map_err(|error| {
                 if error.code() == SESSION_CLOSED {
@@ -1992,7 +2071,7 @@ impl DriverSession for SqliteSession {
     }
 
     async fn execute_explain(&self, request: ExecuteRequest) -> Result<ExecutionStart> {
-        self.send_execute(request, true, None).await
+        self.send_execute(request, true, false, None).await
     }
 
     /// SQLite 驱动已实现参数绑定（#59）：值经 `rusqlite` 绑定，不拼进 SQL 文本。
@@ -2013,6 +2092,7 @@ impl DriverSession for SqliteSession {
             .send(Command::Execute {
                 request,
                 explain: false,
+                script: false,
                 cancel: None,
                 reply,
             })
@@ -2246,11 +2326,13 @@ impl SqliteSession {
         &self,
         request: ExecuteRequest,
         explain: bool,
+        script: bool,
         cancel: Option<QueryCancellation>,
     ) -> Result<ExecutionStart> {
         let wait = self.queue_command(|reply| Command::Execute {
             request,
             explain,
+            script,
             cancel,
             reply,
         })?;

@@ -161,3 +161,27 @@ def test_cancel_sql_file_keeps_committed_prefix(ui_instance):
         A.wait_until(lambda: "会话已释放" in inst.log_text(), 10, "脚本独立会话确认释放")
         expect(db.execute("SELECT * FROM cancel_probe").fetchall() == [],
                "后续 INSERT 在取消后没有运行")
+
+
+def test_sql_file_drains_wide_sqlite_results(ui_instance):
+    """object_tree.ctx_menu.run_sql_file, shell.menu.run_sql_file.confirm,
+    tabs.query.results.message."""
+    inst = _start(ui_instance, "sqlfilewide")
+    _wait_list_loaded(inst)
+    frame = inst.frame()
+    path = inst.home / "wide.sql"
+    query = ("WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<768) "
+             "SELECT hex(zeroblob(32768)) FROM seq;\n")
+    path.write_text(
+        "CREATE TABLE wide_probe(id INT);\n" + query * 2 +
+        "BEGIN; INSERT INTO wide_probe VALUES (1); ROLLBACK; "
+        "BEGIN; INSERT INTO wide_probe VALUES (2); COMMIT;\n", encoding="utf-8")
+    start_from_catalog(frame)
+    choose_sql_file(inst, RUN, path)
+    A.click(button(wait_export_confirmation(inst, "运行 SQL 文件？"), "运行"))
+    page = A.wait_until(lambda: current_query(frame), 15, "宽结果脚本标签")
+    note = wait_messages(page, "SQL 文件执行结束")
+    expect("已收到" not in note, "消息只确认脚本终态")
+    with closing(sqlite3.connect(inst.db)) as db:
+        expect(db.execute("SELECT id FROM wide_probe").fetchall() == [(2,)],
+               "累计宽结果之后仍保持原生事务语义")
