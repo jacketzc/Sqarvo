@@ -2585,8 +2585,9 @@ impl SqlPage {
 
     fn request_apply(self: &Rc<Self>) {
         if self.results.edits_suspended()
-            || self.results.owns_transient_input()
+            || self.results.owns_non_inline_input()
             || self.state.get() == PageState::Cancelling
+            || !self.results.finish_inline_input()
         {
             return;
         }
@@ -3009,7 +3010,10 @@ impl SqlPage {
         let can_mutate = !self.results.edits_suspended() && !self.results.owns_transient_input();
         ops.add = can_mutate && edit.can_insert();
         ops.delete = can_mutate && self.results.delete_available();
-        ops.apply = can_mutate && self.state.get() != PageState::Cancelling && dirty > 0;
+        ops.apply = !self.results.edits_suspended()
+            && !self.results.owns_non_inline_input()
+            && self.state.get() != PageState::Cancelling
+            && (dirty > 0 || self.results.has_inline_input());
         ops.undo = can_mutate && self.results.has_undo();
         if self.results.edits_suspended() {
             ops.reason = Some(self.edit_block_reason());

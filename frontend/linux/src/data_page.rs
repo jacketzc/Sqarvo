@@ -5765,34 +5765,34 @@ impl DataPage {
         self.badge.borrow().can_rollback() || self.operation_in_flight() || self.loading_page.get()
     }
 
-    /// Apply is available only for a new submission of confirmed local changes.
-    fn commit_available(&self) -> bool {
+    fn apply_available(&self) -> bool {
         !self.operation_in_flight()
             && !self
                 .submit
                 .borrow()
                 .as_ref()
                 .is_some_and(SubmitSnapshot::is_in_flight)
-            && !self.has_active_edit()
+            && !self.write_outcome_unknown.get()
             && !self.is_read_only()
             && matches!(
                 self.state.get(),
                 DataState::Ready | DataState::Empty | DataState::Error
             )
-            && self.pending_change_count() > 0
+            && (self.inline_target().is_some()
+                || !self.has_active_edit() && self.pending_change_count() > 0)
     }
 
     /// 行操作可用性：页内仍有按钮的动作读自身 `sensitive`，没有按钮的动作走显式谓词。
     ///
     /// 显式谓词：①「新增行」；②「重新读取」；③「撤销」「删除」（v0.2.5 起工具条按钮
     /// 已删）；④「应用 / 提交」（工具条「提交更改」亦已删，统一由状态栏承担，
-    /// 见 [`Self::commit_available`]）。
+    /// 见 [`Self::apply_available`]）。
     #[must_use]
     pub fn row_ops_state(&self) -> RowOpsState {
         let state = RowOpsState {
             add: self.add_row_available(),
             delete: self.delete_available(),
-            apply: self.commit_available(),
+            apply: self.apply_available(),
             undo: self.undo_available(),
             discard: self.discard_available(),
             refresh: self.refresh_available(),
@@ -5972,7 +5972,12 @@ impl DataPage {
 
     /// 表数据页 Apply 只提交本地草稿，批次取消走独立 Stop。
     pub fn on_commit_clicked(self: &Rc<Self>) {
-        if !self.guard_active_edit() && self.commit_available() {
+        if !self.apply_available()
+            || self.inline_target().is_some() && self.finish_inline().is_err()
+        {
+            return;
+        }
+        if self.apply_available() && !self.has_active_edit() {
             self.request_commit();
         }
     }
@@ -7498,7 +7503,7 @@ impl DataPage {
                 "data_page.txn_rollback_btn_tip"
             })));
         drop(badge);
-        // 提交入口只剩状态栏行操作组「应用（✓）」：其可用性由 [`Self::commit_available`]
+        // 提交入口只剩状态栏行操作组「应用（✓）」：其可用性由 [`Self::apply_available`]
         // 给出（在途可点即取消、取消中不可点、其余按可编辑 + 有待提交变更 + 不忙），
         // 末尾 `notify_status()` 推给状态栏。这里不再维护页内提交按钮的状态。
         // v0.2.5：「撤销」「删除」两个按钮已从这一行删掉（动作仍在状态栏行操作组，

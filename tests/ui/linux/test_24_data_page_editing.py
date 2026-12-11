@@ -169,7 +169,7 @@ def test_unconfirmed_input_guards_and_two_table_tabs(ui_instance):
         A.mouse_click(row_cell(frame, "1001"))
         A.press_keys("F2")
         A.set_text(entry(frame), "invalid first tab")
-        for name in ("开始事务", "应用更改", "下一页",
+        for name in ("开始事务", "下一页",
                      "新增行：在当前表末尾新增一行",
                      "删除选中行：标记为待删除（提交前可撤销）"):
             expect("sensitive" not in A.states(button(frame, name)), f"{name} disabled")

@@ -174,15 +174,15 @@ impl_notes = [
 
 [[component.interaction]]
 trigger = "click"
-precondition = "有可应用的草稿，且无未确认输入、在途操作或写入结果未确认状态"
-result = "按服务端实际权限应用到当前数据库会话，保留显式事务。权限拒绝显示真实错误，保留尚未成功应用的草稿。任意删除、超过风险阈值或服务端要求时确认，默认取消。确认框含新增时说明先提交新增行，新增失败则本次编辑和删除留在草稿中。"
+precondition = "有可应用的草稿或活动格内输入，无完整编辑弹层、在途操作或写入结果未确认状态"
+result = "先校验并暂存活动格内输入。校验失败保留输入并显示原因，整次应用停止。随后按服务端实际权限应用到当前数据库会话，保留显式事务。权限拒绝显示真实错误，保留尚未成功应用的草稿。任意删除、超过风险阈值或服务端要求时确认，默认取消。确认框含新增时说明先提交新增行，新增失败则本次编辑和删除留在草稿中。"
 source = "src/data_page.rs::on_commit_clicked"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "24cd79aaf82b"
+spec_hash = "47de6d23beeb"
 commit = ""
-evidence = "真实 SQLite 行变更、风险确认默认取消以及批次在途时 Apply 禁用。tests/ui/linux/results/run.fVuUB5po/report.json S15-R1：Apply Changes 控件解析 sqarvo-data-apply-changes-symbolic，提交与风险确认回归通过。tests/ui/linux/results/run.zNbgzwkp/runner.log。tests/ui/linux/results/run.CBrTYHG4/report.json 混合提交确认框说明新增失败时保留待删草稿，SQLite 查询确认失败后原数据保留。独立删除确认与在途取消通过。tests/ui/linux/results/run.UekT3ERw/report.json。S16-R2 真实 MariaDB 外部撤权后 Apply 收到 mariadb.permission_denied，两条草稿保留，独立管理会话回读原值及零审计。tests/ui/linux/results/run.aG5ujgfz/report.json Q1 隔离 test_48_dispatch_settlement.py 核对独立 SQLite 回读一行，切换标签、再按提交和重连后始终只记录一次 InsertRows。 隔离 q1_mariadb_dispatch_probe.py 核对代理截获 MariaDB 的 COMMIT OK 后，真实断连冻结草稿，独立连接回读一行且只派发一次 InsertRows。 隔离 q1_mariadb_dispatch_probe.py 组合后端实际返回 mariadb.transaction_lost，草稿保留且 Ctrl+S、关闭保存都不能重派发。独立 MariaDB 回读一行。"
+evidence = "真实 SQLite 行变更、风险确认默认取消以及批次在途时 Apply 禁用。tests/ui/linux/results/run.fVuUB5po/report.json S15-R1：Apply Changes 控件解析 sqarvo-data-apply-changes-symbolic，提交与风险确认回归通过。tests/ui/linux/results/run.zNbgzwkp/runner.log。tests/ui/linux/results/run.CBrTYHG4/report.json 混合提交确认框说明新增失败时保留待删草稿，SQLite 查询确认失败后原数据保留。独立删除确认与在途取消通过。tests/ui/linux/results/run.UekT3ERw/report.json。S16-R2 真实 MariaDB 外部撤权后 Apply 收到 mariadb.permission_denied，两条草稿保留，独立管理会话回读原值及零审计。tests/ui/linux/results/run.aG5ujgfz/report.json Q1 隔离 test_48_dispatch_settlement.py 核对独立 SQLite 回读一行，切换标签、再按提交和重连后始终只记录一次 InsertRows。 隔离 q1_mariadb_dispatch_probe.py 核对代理截获 MariaDB 的 COMMIT OK 后，真实断连冻结草稿，独立连接回读一行且只派发一次 InsertRows。 隔离 q1_mariadb_dispatch_probe.py 组合后端实际返回 mariadb.transaction_lost，草稿保留且 Ctrl+S、关闭保存都不能重派发。独立 MariaDB 回读一行。 V08 隔离 test_v08_inline_focus.py 用状态栏应用操作核对表页和查询结果的活动输入校验、零写入保护、修正后单次写入及独立 SQLite 回读。见 tests/ui/linux/results/run.tLFI2pkf/report.json。 最终导航复验见 tests/ui/linux/results/run.C72y90eY/report.json。"
 
 [[component]]
 id = "status_bar.row1.ops.undo"

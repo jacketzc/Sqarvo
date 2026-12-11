@@ -1792,7 +1792,11 @@ impl ResultsView {
 
     /// Let native result and export menus handle Escape before query actions.
     pub(crate) fn owns_transient_input(&self) -> bool {
-        self.interaction.owns_input()
+        self.has_inline_input() || self.owns_non_inline_input()
+    }
+
+    pub(crate) fn owns_non_inline_input(&self) -> bool {
+        self.interaction.owns_non_inline_input()
             || self.result_picker.popover.is_mapped()
             || self.messages.owns_find_input()
             || self.column_picker.is_mapped()

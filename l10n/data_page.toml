@@ -3073,3 +3073,9 @@ key = "data_page.structure_missing"
 zh = "对象已不存在。未提交的更改仍保留在此标签。"
 en = "The object no longer exists. Unsubmitted changes remain in this tab."
 status = "done"
+
+[[entry]]
+key = "data_page.inline_finish_composition"
+zh = "请先完成输入法组字，再暂存当前单元格。"
+en = "Finish composing text before staging the current cell."
+status = "done"
