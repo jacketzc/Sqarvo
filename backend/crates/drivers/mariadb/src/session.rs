@@ -354,6 +354,8 @@ struct PendingKill<'a> {
     acknowledged: bool,
 }
 
+const KILL_SETTLEMENT_LIMIT: Duration = Duration::from_secs(3);
+
 impl Drop for PendingKill<'_> {
     fn drop(&mut self) {
         if !self.acknowledged {
@@ -437,7 +439,7 @@ impl ControlPlane {
         result
     }
 
-    async fn kill_active(&self, ticket: &Arc<QueryId>) -> Result<()> {
+    async fn kill_active(self: &Arc<Self>, ticket: &Arc<QueryId>) -> Result<()> {
         let state = &self.state;
         let mut retirement = state.retirement.subscribe();
         let mut slot = self.conn.lock().await;
@@ -471,7 +473,23 @@ impl ControlPlane {
             }
         };
 
-        self.send_kill(conn).await
+        self.send_kill(conn).await?;
+        let control = Arc::downgrade(self);
+        let ticket = Arc::clone(ticket);
+        tokio::spawn(async move {
+            tokio::time::sleep(KILL_SETTLEMENT_LIMIT).await;
+            if let Some(control) = control.upgrade() {
+                let _dispatch = control.kill_dispatch.lock().await;
+                if control
+                    .state
+                    .active()
+                    .is_some_and(|current| Arc::ptr_eq(&current, &ticket))
+                {
+                    control.state.retire(Retirement::Query);
+                }
+            }
+        });
+        Ok(())
     }
 
     async fn send_kill(&self, conn: &mut Conn) -> Result<()> {
@@ -488,11 +506,25 @@ impl ControlPlane {
                 conn.query_drop(format!("KILL QUERY {}", self.connection_id)),
             ) => result.map_err(|_| connect_timeout())?,
         };
-        pending.acknowledged = response.is_ok()
-            || response
-                .as_ref()
-                .is_err_and(|error| server_code(error).is_some());
-        Self::map_kill_result(response)
+        let result = Self::map_kill_result(response);
+        pending.acknowledged = result.is_ok();
+        result
+    }
+
+    pub(crate) async fn settle_killed<T>(
+        &self,
+        pending: impl std::future::Future<Output = T>,
+    ) -> Result<T> {
+        tokio::time::timeout(KILL_SETTLEMENT_LIMIT, pending)
+            .await
+            .map_err(|_| {
+                self.state.retire(Retirement::Query);
+                Error::new(
+                    ErrorCode::from_static("mariadb.query_cancel_unconfirmed"),
+                    ErrorCategory::Timeout,
+                    "Database query cancellation did not settle",
+                )
+            })
     }
 }
 
@@ -861,14 +893,23 @@ async fn run_session(
                     max_rows: request.max_rows,
                     timeout: request.timeout,
                 };
+                // Register the operation before reading the native SQL mode.
+                // A cancellation received during the probe must stop the DML.
+                state.set_active(prepared.query_id);
                 let mode = match query_mode(conn, observed_sql_mode.take()).await {
                     Ok(mode) => mode,
                     Err(error) => {
+                        let error = if state.is_cancelled() {
+                            cancelled_error().with_source(error)
+                        } else {
+                            error
+                        };
+                        state.clear_active();
                         let _ = reply.send(Err(error));
                         continue;
                     }
                 };
-                if serve_query(
+                let close = serve_query(
                     conn,
                     QueryInput {
                         request: prepared,
@@ -881,8 +922,9 @@ async fn run_session(
                     &state,
                     &control,
                 )
-                .await
-                {
+                .await;
+                state.clear_active();
+                if close {
                     break;
                 }
             }
@@ -1494,9 +1536,9 @@ async fn text_query_mode(
     sql: &str,
     observed: Option<SplitMode>,
 ) -> Result<SplitMode> {
-    // This fixed, unquoted diagnostic reads the previous statement's
-    // warnings. Probing the session would replace those warnings first.
-    if Engine::on(conn) == Engine::MySql && sql == "SHOW COUNT(*) WARNINGS" {
+    // These unquoted diagnostics read the preceding statement's warnings or
+    // errors. Probing the session would replace them before the read.
+    if Engine::on(conn) == Engine::MySql && crate::sql::show_diagnostics(sql) {
         return Ok(SplitMode::default());
     }
     query_mode(conn, observed).await
@@ -1597,7 +1639,9 @@ async fn serve_query(
         TransactionState::None => {}
     }
 
-    state.set_active(query_id);
+    if params.is_none() {
+        state.set_active(query_id);
+    }
     if cancel.as_ref().is_some_and(QueryCancellation::is_cancelled) || state.is_cancelled() {
         state.clear_active();
         let _ = reply.send(Err(cancelled_error()));
@@ -1753,7 +1797,7 @@ async fn finish_result(
             // Stop the server-side producer before releasing its pending packets.
             // The read is on this actor's connection, so a new statement cannot be killed.
             control.kill_query().await?;
-            confirm_drained(conn).await?;
+            control.settle_killed(confirm_drained(conn)).await??;
         }
         if owns_read {
             // End only our private read transaction, never the user's explicit transaction.
@@ -2194,7 +2238,7 @@ async fn abandon_script(
     control: &ControlPlane,
 ) {
     if control.kill_query().await.is_ok() {
-        let _ = result.drop_result().await;
+        let _ = control.settle_killed(result.drop_result()).await;
     }
 }
 
@@ -2962,24 +3006,29 @@ impl DriverSession for MariaDbSession {
 
     async fn close(&self) -> Result<()> {
         self.closed.store(true, Ordering::SeqCst);
-        if self.state.retirement.borrow().is_none() {
-            self.close_requested
-                .get_or_init(|| async {
-                    // A cancelled close caller can be retried until Close is queued.
-                    if !self.sender.is_closed()
-                        && let Some(ticket) = self.state.active()
-                    {
-                        let _ = self.control.kill_active(&ticket).await;
-                    }
-                    let (reply, _) = oneshot::channel();
-                    let _ = self.sender.send(Command::Close { reply }).await;
-                })
-                .await;
-        }
+        let native_close = async {
+            if self.state.retirement.borrow().is_none() {
+                self.close_requested
+                    .get_or_init(|| async {
+                        // A cancelled close caller can be retried until Close is queued.
+                        if !self.sender.is_closed()
+                            && let Some(ticket) = self.state.active()
+                        {
+                            let _ = self.control.kill_active(&ticket).await;
+                        }
+                        let (reply, _) = oneshot::channel();
+                        let _ = self.sender.send(Command::Close { reply }).await;
+                    })
+                    .await;
+            }
+            self.wait_for_actor_exit().await
+        };
         // A timed-out waiter retains the join handle for a retry. The actor
         // exits only after the native transport closer acknowledges closure.
-        let retirement = *self.state.retirement.borrow();
-        if retirement == Some(Retirement::Query) {
+        if let Ok(result) = tokio::time::timeout(Duration::from_secs(5), native_close).await {
+            result?;
+        } else {
+            self.retire(Retirement::Query);
             tokio::time::timeout(Duration::from_secs(5), self.wait_for_actor_exit())
                 .await
                 .map_err(|_| {
@@ -2989,8 +3038,6 @@ impl DriverSession for MariaDbSession {
                         "Database query transport still closing",
                     )
                 })??;
-        } else {
-            self.wait_for_actor_exit().await?;
         }
 
         // 控制连接只在取消时建立，会话关闭时必须一并释放，否则会留下空闲服务端连接。

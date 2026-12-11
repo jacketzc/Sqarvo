@@ -11,6 +11,8 @@ use super::*;
 enum Fault {
     WithholdAcknowledgment,
     DisconnectBeforeForwarding,
+    Rejected,
+    AcknowledgedButRunning,
 }
 
 #[tokio::test]
@@ -29,6 +31,18 @@ async fn undelivered_kill_retires_both_transports() {
 #[ignore = "requires the disposable MySQL plaintext fixture"]
 async fn cursor_close_with_undelivered_kill_retires_both_transports() {
     assert_transport_retirement(Fault::DisconnectBeforeForwarding, true).await;
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable MySQL plaintext fixture"]
+async fn rejected_kill_retires_both_transports() {
+    assert_transport_retirement(Fault::Rejected, false).await;
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable MySQL plaintext fixture"]
+async fn acknowledged_kill_that_does_not_settle_retires_both_transports() {
+    assert_transport_retirement(Fault::AcknowledgedButRunning, false).await;
 }
 
 async fn assert_transport_retirement(fault: Fault, close_cursor: bool) {
@@ -82,25 +96,27 @@ async fn assert_transport_retirement(fault: Fault, close_cursor: bool) {
             wait_for_native_sql(&mut observer, connection_id, "SELECT SLEEP(60)").await;
             Some(query)
         };
-        let error = if close_cursor {
+        let cancelled = if close_cursor {
             session.close_query(&query_id).await
         } else {
             session.cancel(&query_id).await
-        }
-        .unwrap_err();
+        };
         match fault {
             Fault::WithholdAcknowledgment => {
-                assert_eq!(error.code(), crate::error::CONNECT_TIMEOUT);
+                assert_eq!(cancelled.unwrap_err().code(), crate::error::CONNECT_TIMEOUT);
             }
             Fault::DisconnectBeforeForwarding => {
+                let error = cancelled.unwrap_err();
                 assert_eq!(error.category(), ErrorCategory::Unavailable);
                 assert_ne!(error.code(), crate::error::CONNECT_TIMEOUT);
             }
+            Fault::Rejected => assert!(cancelled.is_err()),
+            Fault::AcknowledgedButRunning => cancelled.unwrap(),
         }
 
         // Wait before explicitly closing the session. The canceled operation
         // itself must retire both streams while the long query is outstanding.
-        tokio::time::timeout(Duration::from_secs(3), relay)
+        tokio::time::timeout(Duration::from_secs(6), relay)
             .await
             .expect("the data and control sockets close without draining SQL")
             .unwrap()
@@ -152,7 +168,7 @@ async fn fail_control(client: TcpStream, upstream: u16, fault: Fault) -> io::Res
         while let Some(frame) = read_frame(&mut client_read).await? {
             if frame[4..].starts_with(b"\x03KILL QUERY ") {
                 assert!(!intercepted.swap(true, Ordering::SeqCst));
-                if matches!(fault, Fault::DisconnectBeforeForwarding) {
+                if !matches!(fault, Fault::WithholdAcknowledgment) {
                     println!("KILL QUERY intercepted before forwarding");
                     disconnect.notify_one();
                     continue;
@@ -170,7 +186,18 @@ async fn fail_control(client: TcpStream, upstream: u16, fault: Fault) -> io::Res
             tokio::select! {
                 biased;
                 () = disconnect.notified() => {
-                    client_write.shutdown().await?;
+                    match fault {
+                        Fault::DisconnectBeforeForwarding => client_write.shutdown().await?,
+                        Fault::Rejected => {
+                            let payload = b"\xff\x47\x04#HY000Synthetic KILL refusal";
+                            client_write.write_all(&[u8::try_from(payload.len()).unwrap(), 0, 0, 1]).await?;
+                            client_write.write_all(payload).await?;
+                        }
+                        Fault::AcknowledgedButRunning => {
+                            client_write.write_all(b"\x07\x00\x00\x01\x00\x00\x00\x02\x00\x00\x00").await?;
+                        }
+                        Fault::WithholdAcknowledgment => unreachable!(),
+                    }
                     // Keep watching the other half for client EOF.
                     return std::future::pending::<io::Result<()>>().await;
                 }

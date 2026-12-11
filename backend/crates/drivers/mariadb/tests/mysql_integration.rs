@@ -806,11 +806,29 @@ async fn mysql_warning_probe_preserves_native_diagnostics_before_a_read() {
         "SELECT CAST('sqarvo warning fixture' AS UNSIGNED)",
     )
     .await;
-    let warning_count = rows(&*session, "SHOW COUNT(*) WARNINGS").await;
+    let warning_count = rows(&*session, " show count(*) warnings ; ").await;
     assert!(matches!(
         warning_count[0][0].value,
         Value::Int(1) | Value::UInt(1)
     ));
+    let warnings = rows(&*session, "SHOW WARNINGS LIMIT 0, 1;").await;
+    assert_eq!(warnings.len(), 1);
+    assert_eq!(warnings[0][0].value, Value::Text("Warning".into()));
+
+    assert!(
+        session
+            .execute(ExecuteRequest {
+                query_id: QueryId::new(),
+                sql: "SELECT d02_absent_column".to_owned(),
+                max_rows: Some(1),
+                timeout: None,
+            })
+            .await
+            .is_err()
+    );
+    let errors = rows(&*session, "SHOW ERRORS;").await;
+    assert_eq!(errors.len(), 1);
+    assert_eq!(errors[0][0].value, Value::Text("Error".into()));
 
     let read = rows(&*session, "SELECT 42 AS result").await;
     assert_eq!(read[0][0].value, Value::Int(42));

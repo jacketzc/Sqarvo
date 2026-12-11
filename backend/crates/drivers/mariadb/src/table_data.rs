@@ -842,7 +842,7 @@ async fn count_rows(
         Err(_elapsed) => {
             control.kill_query().await?;
             // 读掉被中断语句的结果：正常是 1317（查询被中断）。
-            match query.as_mut().await {
+            match control.settle_killed(query.as_mut()).await? {
                 Ok(_) => {}
                 Err(error) => {
                     if !is_query_interrupted(&error) {
@@ -2276,6 +2276,9 @@ async fn insert(
         let target = lock_write_target(conn, object, Some(rows)).await?;
         if let Some(guard) = guard {
             crate::query_edit::verify(conn, &guard.target, &target).await?;
+            for row in rows {
+                guard.validate_columns(&row.values)?;
+            }
         }
         let (columns, primary_key) = write_columns(conn, &target.object).await?;
         let flags = target.column_flags(conn).await?;

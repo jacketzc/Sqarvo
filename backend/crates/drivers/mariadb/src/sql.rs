@@ -322,6 +322,50 @@ fn leading_words(sql: &str, limit: usize) -> Vec<&str> {
     words
 }
 
+/// A single unquoted SHOW WARNINGS or SHOW ERRORS command can be sent without
+/// probing SQL mode first. Quoted input and executable comments require the
+/// normal session-aware path.
+pub(crate) fn show_diagnostics(sql: &str) -> bool {
+    use sqlparser::dialect::MySqlDialect;
+    use sqlparser::tokenizer::{Token, Tokenizer};
+
+    if sql.len() > 1024
+        || !sql.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric() || byte.is_ascii_whitespace() || b"(*) ,;".contains(&byte)
+        })
+    {
+        return false;
+    }
+    let Ok(tokens) = Tokenizer::new(&MySqlDialect {}, sql).tokenize() else {
+        return false;
+    };
+    let tokens: Vec<_> = tokens
+        .into_iter()
+        .filter(|token| !matches!(token, Token::Whitespace(_)))
+        .collect();
+    let tokens = tokens.strip_suffix(&[Token::SemiColon]).unwrap_or(&tokens);
+    let word = |token: &Token, name: &str| matches!(token, Token::Word(word) if word.value.eq_ignore_ascii_case(name));
+    let diagnostic = |token: &Token| word(token, "WARNINGS") || word(token, "ERRORS");
+    let integer = |token: &Token| matches!(token, Token::Number(value, false) if value.bytes().all(|byte| byte.is_ascii_digit()));
+    let [show, remaining @ ..] = tokens else {
+        return false;
+    };
+    if !word(show, "SHOW") {
+        return false;
+    }
+    match remaining {
+        [kind] => diagnostic(kind),
+        [count, Token::LParen, Token::Mul, Token::RParen, kind] => {
+            word(count, "COUNT") && diagnostic(kind)
+        }
+        [kind, limit, rows] => diagnostic(kind) && word(limit, "LIMIT") && integer(rows),
+        [kind, limit, offset, Token::Comma, rows] => {
+            diagnostic(kind) && word(limit, "LIMIT") && integer(offset) && integer(rows)
+        }
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     fn split_statements(sql: &str) -> Vec<&str> {
