@@ -571,7 +571,6 @@ mod tests {
         );
         fs::create_dir_all(windows.parent().unwrap()).unwrap();
         fs::write(&windows, WINDOWS_FIXTURE).unwrap();
-        let write_profile = Uuid::new_v4().to_string();
         let mcp_bytes = write_json(
             &mcp,
             &json!({
@@ -588,8 +587,7 @@ mod tests {
                     }
                 ],
                 "enabled_tools": ["list_connections"],
-                "query_limits": {"max_rows": 22},
-                "mysql_write_profiles": {(&write_profile): 3}
+                "query_limits": {"max_rows": 22}
             }),
         );
         let sources = || {
@@ -648,11 +646,7 @@ mod tests {
         assert_eq!(fs::read(backup_path(&mcp, ".bak")).unwrap(), mcp_bytes);
         assert_eq!(
             serde_json::from_slice::<Value>(&fs::read(&mcp).unwrap()).unwrap(),
-            json!({
-                "enabled_tools": ["list_connections"],
-                "query_limits": {"max_rows": 22},
-                "mysql_write_profiles": {(&write_profile): 3}
-            })
+            json!({"enabled_tools": ["list_connections"], "query_limits": {"max_rows": 22}})
         );
 
         run_sources(&store, sources()).unwrap();
@@ -660,6 +654,15 @@ mod tests {
             serde_json::from_slice(&fs::read(store.config_dir.join(PROFILE_FILE_NAME)).unwrap())
                 .unwrap();
         assert_eq!(after, document);
+    }
+
+    #[test]
+    fn mcp_migration_preserves_mysql_write_profile_revisions() {
+        let profiles = json!({(Uuid::new_v4().to_string()): 3});
+        let input = json!({"connections": [], "mysql_write_profiles": profiles});
+        let (_, replacement) = parse_mcp(&serde_json::to_vec(&input).unwrap()).unwrap();
+        let output: Value = serde_json::from_slice(&replacement.unwrap()).unwrap();
+        assert_eq!(output, json!({"mysql_write_profiles": profiles}));
     }
 
     #[test]
