@@ -677,6 +677,153 @@ fn target(kind: SchemaKind, name: &str) -> SchemaTarget {
 
 #[tokio::test]
 #[ignore = "requires a disposable MySQL fixture"]
+async fn mysql_query_edit_proof_matches_the_resolved_write_target() {
+    use sqarvo_common::ErrorCode;
+
+    let session = session().await;
+    for catalog in [DB, OTHER_DB] {
+        execute(
+            &*session,
+            &format!("DROP TABLE IF EXISTS {catalog}.proof_scope"),
+        )
+        .await;
+        execute(&*session, &format!(
+            "CREATE TABLE {catalog}.proof_scope (id INT PRIMARY KEY, label VARCHAR(24)) ENGINE=InnoDB"
+        )).await;
+        execute(
+            &*session,
+            &format!("INSERT INTO {catalog}.proof_scope VALUES (1,'same original')"),
+        )
+        .await;
+    }
+    let proof = execute(&*session, "SELECT id, label FROM sqarvo_d02.proof_scope")
+        .await
+        .edit_target
+        .expect("proof for the source catalog");
+    let proof = QueryWriteGuard {
+        target: proof,
+        originals: vec![vec![
+            change("id", Value::Int(1)),
+            change("label", Value::Text("same original".into())),
+        ]],
+    };
+    let provider = session.table_data().unwrap();
+    let assert_wrong_target = async |object: ObjectRef| {
+        let update = RowChangeRequest {
+            object: object.clone(),
+            changes: vec![RowChange::Update {
+                key: RowKey::new(vec![Value::Int(1)]),
+                changes: vec![change("label", Value::Text("wrong catalog".into()))],
+                expected_rows_affected: 1,
+            }],
+            query_guard: Some(proof.clone()),
+        };
+        let failure = provider
+            .apply_row_changes(update, &RowChangeCancel::new())
+            .await
+            .unwrap_err();
+        assert_eq!(failure.code(), ErrorCode::TABLE_DATA_READ_ONLY);
+
+        let insert = InsertRowsRequest {
+            object,
+            rows: vec![InsertRow::new(vec![
+                change("id", Value::Int(2)),
+                change("label", Value::Text("wrong catalog".into())),
+            ])],
+            query_guard: Some(proof.clone()),
+        };
+        let failure = provider.insert_rows(insert).await.unwrap_err();
+        assert_eq!(failure.code(), ErrorCode::TABLE_DATA_READ_ONLY);
+    };
+    let b = object(&*session, OTHER_DB, "proof_scope");
+    assert_wrong_target(b.clone()).await;
+    session.use_catalog(OTHER_DB).await.unwrap();
+    let mut implicit_b = b;
+    implicit_b.qualified_name.catalog = None;
+    assert_wrong_target(implicit_b).await;
+
+    let before = rows(
+        &*session,
+        "SELECT id, label FROM sqarvo_d02_other.proof_scope",
+    )
+    .await;
+    assert_eq!(before.len(), 1);
+    assert_eq!(before[0][0].value, Value::Int(1));
+    assert_eq!(before[0][1].value, Value::Text("same original".into()));
+    session.close().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable MySQL fixture"]
+async fn mysql_same_value_update_and_missing_match_return_distinct_receipts() {
+    use sqarvo_driver_api::ChangeOutcome;
+
+    let session = session().await;
+    execute(&*session, "DROP TABLE IF EXISTS matched_rows").await;
+    execute(
+        &*session,
+        "CREATE TABLE matched_rows (id INT PRIMARY KEY, label VARCHAR(24)) ENGINE=InnoDB",
+    )
+    .await;
+    execute(&*session, "INSERT INTO matched_rows VALUES (1,'same')").await;
+    let table = object(&*session, DB, "matched_rows");
+    let report = session
+        .table_data()
+        .unwrap()
+        .apply_row_changes(
+            RowChangeRequest {
+                object: table,
+                changes: [1, 2]
+                    .into_iter()
+                    .map(|id| RowChange::Update {
+                        key: RowKey::new(vec![Value::Int(id)]),
+                        changes: vec![change("label", Value::Text("same".into()))],
+                        expected_rows_affected: 1,
+                    })
+                    .collect(),
+                query_guard: None,
+            },
+            &RowChangeCancel::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        report.results[0].outcome,
+        ChangeOutcome::Applied { rows_affected: 1 }
+    );
+    assert_eq!(report.results[0].rows_affected(), 1);
+    assert_eq!(report.results[1].outcome, ChangeOutcome::RowNotFound);
+    assert_eq!(report.results[1].rows_affected(), 0);
+    session.close().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable MySQL fixture"]
+async fn mysql_warning_probe_preserves_native_diagnostics_before_a_read() {
+    let session = session().await;
+    rows(
+        &*session,
+        "SELECT CAST('sqarvo warning fixture' AS UNSIGNED)",
+    )
+    .await;
+    let warning_count = rows(&*session, "SHOW COUNT(*) WARNINGS").await;
+    assert!(matches!(
+        warning_count[0][0].value,
+        Value::Int(1) | Value::UInt(1)
+    ));
+
+    let read = rows(&*session, "SELECT 42 AS result").await;
+    assert_eq!(read[0][0].value, Value::Int(42));
+    let warning_count = rows(&*session, "SHOW COUNT(*) WARNINGS").await;
+    assert!(matches!(
+        warning_count[0][0].value,
+        Value::Int(0) | Value::UInt(0)
+    ));
+    session.close().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable MySQL fixture"]
 async fn mysql_managed_decimal_precision_and_zero_receipts() {
     use sqarvo_common::ErrorCode;
 

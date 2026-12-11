@@ -25,11 +25,14 @@ use sqarvo_driver_api::{
     SessionContext, StatementSummary, TransactionOptions, Value, sql_preview,
 };
 use tokio::sync::{Mutex as AsyncMutex, OnceCell, mpsc, oneshot, watch};
-use tokio::task::{AbortHandle, JoinHandle};
+use tokio::task::JoinHandle;
 
 use crate::config::MariaDbConfig;
 use crate::engine::{Engine, reserved_catalog};
 
+#[cfg(test)]
+#[path = "session_kill_fault_tests.rs"]
+mod kill_fault_tests;
 #[cfg(test)]
 #[path = "session_retirement_tests.rs"]
 mod retirement_tests;
@@ -40,6 +43,7 @@ use crate::error::{
     STATEMENT_INDEX_INVALID, TRANSACTION_LOST, catalog_switch_in_transaction, connect_timeout,
     is_query_interrupted, map_error, server_code,
 };
+use crate::native_close::NativeCloser;
 use crate::schema::{self, Reply as SchemaReply, Request as SchemaRequest};
 use crate::sql::{
     SplitMode, implicit_commit_statement, script_too_large, split_statements, starts_with_use,
@@ -332,6 +336,7 @@ impl SharedState {
 
 /// 取消用的控制连接。
 pub(crate) struct ControlPlane {
+    state: Arc<SharedState>,
     opts: Opts,
     connection_id: u32,
     connect_timeout: Duration,
@@ -358,6 +363,24 @@ impl Drop for PendingKill<'_> {
 }
 
 impl ControlPlane {
+    fn new(
+        state: &Arc<SharedState>,
+        opts: Opts,
+        connection_id: u32,
+        connect_timeout: Duration,
+        mysql_server_uuid: Option<String>,
+    ) -> Self {
+        Self {
+            state: Arc::clone(state),
+            opts,
+            connection_id,
+            connect_timeout,
+            mysql_server_uuid,
+            conn: AsyncMutex::new(None),
+            kill_dispatch: AsyncMutex::new(()),
+        }
+    }
+
     async fn control_connection<'a>(&self, slot: &'a mut Option<Conn>) -> Result<&'a mut Conn> {
         if slot.as_ref().is_some_and(Conn::is_disconnected) {
             *slot = None;
@@ -404,40 +427,78 @@ impl ControlPlane {
     // command can enter the target connection while it awaits the reply.
     pub(crate) async fn kill_query(&self) -> Result<()> {
         let mut slot = self.conn.lock().await;
-        let conn = self.control_connection(&mut slot).await?;
-        Self::map_kill_result(
-            conn.query_drop(format!("KILL QUERY {}", self.connection_id))
-                .await,
-        )
+        let result = match self.control_connection(&mut slot).await {
+            Ok(conn) => self.send_kill(conn).await,
+            Err(error) => Err(error),
+        };
+        if result.is_err() {
+            self.state.retire(Retirement::Query);
+        }
+        result
     }
 
-    async fn kill_active(&self, state: &SharedState, ticket: &Arc<QueryId>) -> Result<()> {
+    async fn kill_active(&self, ticket: &Arc<QueryId>) -> Result<()> {
+        let state = &self.state;
+        let mut retirement = state.retirement.subscribe();
         let mut slot = self.conn.lock().await;
-        let conn = self.control_connection(&mut slot).await?;
-        let _dispatch = self.kill_dispatch.lock().await;
         if !state
             .active()
             .is_some_and(|active| Arc::ptr_eq(&active, ticket))
         {
             return Ok(());
         }
+        let conn = tokio::select! {
+            biased;
+            _ = retirement.wait_for(Option::is_some) => return Ok(()),
+            result = self.control_connection(&mut slot) => result,
+        };
+        let _dispatch = self.kill_dispatch.lock().await;
+        if retirement.borrow().is_some()
+            || !state
+                .active()
+                .is_some_and(|active| Arc::ptr_eq(&active, ticket))
+        {
+            return Ok(());
+        }
 
+        let conn = match conn {
+            Ok(conn) => conn,
+            Err(error) => {
+                // Cancellation could not even be sent. The same query is
+                // still active, so closing cannot wait for its response.
+                state.retire(Retirement::Query);
+                return Err(error);
+            }
+        };
+
+        self.send_kill(conn).await
+    }
+
+    async fn send_kill(&self, conn: &mut Conn) -> Result<()> {
+        let mut retirement = self.state.retirement.subscribe();
         let mut pending = PendingKill {
-            state,
+            state: &self.state,
             acknowledged: false,
         };
-        let response = tokio::time::timeout(
-            self.connect_timeout,
-            conn.query_drop(format!("KILL QUERY {}", self.connection_id)),
-        )
-        .await
-        .map_err(|_| connect_timeout())?;
+        let response = tokio::select! {
+            biased;
+            _ = retirement.wait_for(Option::is_some) => return Err(cancelled_error()),
+            result = tokio::time::timeout(
+                self.connect_timeout,
+                conn.query_drop(format!("KILL QUERY {}", self.connection_id)),
+            ) => result.map_err(|_| connect_timeout())?,
+        };
         pending.acknowledged = response.is_ok()
             || response
                 .as_ref()
                 .is_err_and(|error| server_code(error).is_some());
         Self::map_kill_result(response)
     }
+}
+
+enum ActorExit {
+    Running(JoinHandle<Result<()>>),
+    Stopped { confirmed: bool },
 }
 
 /// MariaDB 会话。
@@ -447,8 +508,7 @@ pub(crate) struct MariaDbSession {
     session_id: SessionId,
     sender: mpsc::Sender<Command>,
     closed: AtomicBool,
-    join: AsyncMutex<Option<JoinHandle<()>>>,
-    actor_abort: AbortHandle,
+    actor_exit: AsyncMutex<ActorExit>,
     close_requested: OnceCell<()>,
     state: Arc<SharedState>,
     control: Arc<ControlPlane>,
@@ -466,6 +526,7 @@ impl MariaDbSession {
     }
 
     async fn connect_with_mode(config: MariaDbConfig, ddl_preview: Option<bool>) -> Result<Self> {
+        let closer = NativeCloser::shared()?;
         let (mut conn, _, warnings) = crate::driver::connect_conn(&config).await?;
         let engine = config.engine;
         for warning in warnings {
@@ -510,21 +571,19 @@ impl MariaDbSession {
             .await
             .ok()
             .flatten();
-        let control = Arc::new(ControlPlane {
-            opts: conn.opts().clone(),
-            connection_id,
-            connect_timeout: config.connect_timeout,
-            mysql_server_uuid,
-            conn: AsyncMutex::new(None),
-            kill_dispatch: AsyncMutex::new(()),
-        });
-
         let (sender, receiver) = mpsc::channel(8);
         let session_id = SessionId::new();
         let state = Arc::new(SharedState {
             session_id: Some(session_id),
             ..Default::default()
         });
+        let control = Arc::new(ControlPlane::new(
+            &state,
+            conn.opts().clone(),
+            connection_id,
+            config.connect_timeout,
+            mysql_server_uuid,
+        ));
         // 连接时读一次会话当前库，作为 `USE` 跳过判断的起点（ADR 0030 第 4 条）。
         // 读不到就保持 Unknown：下一次带 catalog 的执行会先重读，不靠猜。
         if let Ok(current) = conn
@@ -545,14 +604,14 @@ impl MariaDbSession {
                     receiver,
                     Arc::clone(&actor_state),
                     default_isolation,
-                    actor_control,
+                    Arc::clone(&actor_control),
                     ddl_preview,
                 ) => {},
             }
-            let retirement = *actor_state.retirement.borrow();
-            if let Some(retirement) = retirement {
-                disconnect_retired_connection(conn, retirement).await;
+            if actor_state.retirement.borrow().is_some() {
+                return close_retired_transports(closer, conn, &actor_control).await;
             }
+            Ok(())
         });
 
         Ok(Self {
@@ -563,9 +622,8 @@ impl MariaDbSession {
             view_preview,
             sender,
             closed: AtomicBool::new(false),
-            actor_abort: join.abort_handle(),
             close_requested: OnceCell::new(),
-            join: AsyncMutex::new(Some(join)),
+            actor_exit: AsyncMutex::new(ActorExit::Running(join)),
             state,
             control,
         })
@@ -760,7 +818,8 @@ async fn run_session(
                     let _ = reply.send(execute_file(conn, request, cancel.as_ref(), &state).await);
                     continue;
                 }
-                let mode = match query_mode(conn, observed_sql_mode.take()).await {
+                let observed = observed_sql_mode.take();
+                let mode = match text_query_mode(conn, &request.sql, observed).await {
                     Ok(mode) => mode,
                     Err(error) => {
                         let _ = reply.send(Err(error));
@@ -1035,29 +1094,20 @@ async fn run_session(
     }
 }
 
-async fn disconnect_retired_connection(mut conn: Conn, retirement: Retirement) {
-    if retirement == Retirement::Query {
-        // COM_PING drains pending results before sending the command. Keep
-        // ownership while it drains: a successful next-result routine can
-        // re-enable mysql_async's detached Drop cleanup. A nonfatal server
-        // error may be the reply from a pending statement, so continue until
-        // the command succeeds or the driver takes the broken stream down.
-        while !conn.is_disconnected() {
-            match conn.ping().await {
-                Ok(()) => break,
-                Err(mysql_async::Error::Server(_)) => {}
-                Err(_) => return,
-            }
-        }
-    }
-
-    // A drained query, or the single-result snapshot path, cannot rearm
-    // detached cleanup during COM_QUIT. The remaining socket I/O is bounded.
-    disconnect_drained_or_single_result(conn).await;
-}
-
-async fn disconnect_drained_or_single_result(conn: Conn) {
-    let _ = tokio::time::timeout(Duration::from_millis(250), conn.disconnect()).await;
+async fn close_retired_transports(
+    closer: &NativeCloser,
+    data: Conn,
+    control: &ControlPlane,
+) -> Result<()> {
+    // Retiring confirms transport closure only. An in-flight write or commit
+    // with an unknown response remains unconfirmed.
+    let data_closed = closer.close(data).await;
+    let control_conn = control.conn.lock().await.take();
+    let control_closed = match control_conn {
+        Some(conn) => closer.close(conn).await,
+        None => Ok(()),
+    };
+    data_closed.and(control_closed)
 }
 
 fn query_not_found(message: &'static str) -> Error {
@@ -1437,6 +1487,19 @@ async fn execute_file(
     }
     state.clear_active();
     outcome
+}
+
+async fn text_query_mode(
+    conn: &mut Conn,
+    sql: &str,
+    observed: Option<SplitMode>,
+) -> Result<SplitMode> {
+    // This fixed, unquoted diagnostic reads the previous statement's
+    // warnings. Probing the session would replace those warnings first.
+    if Engine::on(conn) == Engine::MySql && sql == "SHOW COUNT(*) WARNINGS" {
+        return Ok(SplitMode::default());
+    }
+    query_mode(conn, observed).await
 }
 
 async fn query_mode(conn: &mut Conn, observed: Option<SplitMode>) -> Result<SplitMode> {
@@ -2130,8 +2193,9 @@ async fn abandon_script(
     result: mysql_async::QueryResult<'_, '_, mysql_async::TextProtocol>,
     control: &ControlPlane,
 ) {
-    let _ = control.kill_query().await;
-    let _ = result.drop_result().await;
+    if control.kill_query().await.is_ok() {
+        let _ = result.drop_result().await;
+    }
 }
 
 /// 空串表示没有默认库，其余值保留服务端返回的原始标识符。
@@ -2808,7 +2872,7 @@ impl DriverSession for MariaDbSession {
     async fn cancel(&self, query_id: &QueryId) -> Result<()> {
         self.ensure_open()?;
         if let Some(ticket) = self.state.request_cancellation(query_id)? {
-            self.control.kill_active(&self.state, &ticket).await?;
+            self.control.kill_active(&ticket).await?;
         }
         Ok(())
     }
@@ -2858,8 +2922,7 @@ impl DriverSession for MariaDbSession {
         if self.state.retirement.borrow().is_none() {
             return false;
         }
-        let _ = self.wait_for_actor_exit().await;
-        true
+        self.wait_for_actor_exit().await.is_ok()
     }
 
     async fn wait_table_snapshot_retired(&self) {
@@ -2893,11 +2956,8 @@ impl DriverSession for MariaDbSession {
     }
 
     async fn abort_isolated(&self) -> bool {
-        self.closed.store(true, Ordering::SeqCst);
-        self.actor_abort.abort();
-        let _ = self.wait_for_actor_exit().await;
-        self.control.conn.lock().await.take();
-        true
+        self.retire(Retirement::Query);
+        self.wait_for_actor_exit().await.is_ok()
     }
 
     async fn close(&self) -> Result<()> {
@@ -2909,15 +2969,15 @@ impl DriverSession for MariaDbSession {
                     if !self.sender.is_closed()
                         && let Some(ticket) = self.state.active()
                     {
-                        let _ = self.control.kill_active(&self.state, &ticket).await;
+                        let _ = self.control.kill_active(&ticket).await;
                     }
                     let (reply, _) = oneshot::channel();
                     let _ = self.sender.send(Command::Close { reply }).await;
                 })
                 .await;
         }
-        // A timed-out waiter retains the join handle, so Disconnect can retry
-        // without acknowledging a connection whose results are still draining.
+        // A timed-out waiter retains the join handle for a retry. The actor
+        // exits only after the native transport closer acknowledges closure.
         let retirement = *self.state.retirement.borrow();
         if retirement == Some(Retirement::Query) {
             tokio::time::timeout(Duration::from_secs(5), self.wait_for_actor_exit())
@@ -2926,7 +2986,7 @@ impl DriverSession for MariaDbSession {
                     Error::new(
                         ErrorCode::from_static("mariadb.session_close_unconfirmed"),
                         ErrorCategory::Timeout,
-                        "MariaDB query session still closing",
+                        "Database query transport still closing",
                     )
                 })??;
         } else {
@@ -2936,12 +2996,7 @@ impl DriverSession for MariaDbSession {
         // 控制连接只在取消时建立，会话关闭时必须一并释放，否则会留下空闲服务端连接。
         let mut control = self.control.conn.lock().await;
         if let Some(conn) = control.take() {
-            if retirement == Some(Retirement::Query) {
-                // A dropped KILL QUERY can leave one unread response.
-                disconnect_drained_or_single_result(conn).await;
-            } else {
-                let _ = conn.disconnect().await;
-            }
+            let _ = conn.disconnect().await;
         }
         Ok(())
     }
@@ -2985,18 +3040,27 @@ impl MariaDbSession {
     }
 
     async fn wait_for_actor_exit(&self) -> Result<()> {
-        let mut join = self.join.lock().await;
-        let Some(actor) = join.as_mut() else {
-            return Ok(());
-        };
-        // Keep the handle registered while waiting, including if this waiter is
-        // cancelled. An empty slot means the actor has exited.
-        let stopped = actor.await;
-        join.take();
-        stopped.map_err(|error| {
-            Error::internal("The MariaDB session task did not shut down successfully")
-                .with_source(error)
-        })
+        let mut exit = self.actor_exit.lock().await;
+        match &mut *exit {
+            ActorExit::Running(actor) => {
+                // Keep the handle registered if this waiter is cancelled.
+                let result = actor
+                    .await
+                    .map_err(|error| {
+                        Error::internal("The database session task did not shut down successfully")
+                            .with_source(error)
+                    })
+                    .and_then(|result| result);
+                *exit = ActorExit::Stopped {
+                    confirmed: result.is_ok(),
+                };
+                result
+            }
+            ActorExit::Stopped { confirmed: true } => Ok(()),
+            ActorExit::Stopped { confirmed: false } => Err(Error::internal(
+                "The database transport closure was not confirmed",
+            )),
+        }
     }
 
     async fn begin_with_snapshot(

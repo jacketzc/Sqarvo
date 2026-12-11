@@ -54,8 +54,8 @@ use sqarvo_common::{Error, ErrorCode, Result};
 use sqarvo_driver_api::{
     BrowseOptions, Cell, ColumnDefault, ColumnMeta, DriverSession, Filter, FilterOperator,
     InsertOutcome, InsertReport, InsertRow, InsertRowResult, InsertRowsRequest, MetadataProvider,
-    ObjectKind, ObjectRef, PageRequest, PrimaryKey, QueryWriteGuard, ReadOnlyReason, Row,
-    RowChange, RowChangeCancel, RowChangeReport, RowChangeRequest, RowChangeResult, RowKey,
+    ObjectKind, ObjectRef, PageRequest, PrimaryKey, QualifiedName, QueryWriteGuard, ReadOnlyReason,
+    Row, RowChange, RowChangeCancel, RowChangeReport, RowChangeRequest, RowChangeResult, RowKey,
     RowOrder, SortDirection, SortKey, TableDataProvider, TablePage, TotalKind, Value,
     classify_rows_affected, invalid_change, no_primary_key, read_only_object,
     read_only_transaction,
@@ -817,8 +817,7 @@ async fn browse_total(
 /// 连接也不会停在「结果集读到一半」的状态。随后返回 `(None, Unknown, true)`：
 /// 「请求了但没统计完」，界面显示「已跳过统计」。
 ///
-/// 唯一不能保证有界的路径是 `KILL QUERY` 本身失败（控制连接建不起来）：此时只能等
-/// 计数自行结束。这是故障路径，记录 warning，不把它伪装成成功或超时。
+/// 若未能确认取消，则退役物理会话并返回错误。
 async fn count_rows(
     conn: &mut Conn,
     control: &crate::session::ControlPlane,
@@ -841,14 +840,8 @@ async fn count_rows(
         Ok(Ok(None)) => Err(Error::internal("COUNT(*) returned no result")),
         Ok(Err(error)) => Err(map_error(error, "Failed to count MariaDB table rows")),
         Err(_elapsed) => {
-            if let Err(error) = control.kill_query().await {
-                tracing::warn!(
-                    code = %error.code(),
-                    "KILL QUERY failed after the MariaDB exact row count timed out. The count will finish on its own, and no count will be returned for this request"
-                );
-            }
-            // 读掉被中断语句的结果：正常是 1317（查询被中断）。KILL 落空时这里会等到
-            // 计数自然结束——结果一律不采用，截止时间已经过去。
+            control.kill_query().await?;
+            // 读掉被中断语句的结果：正常是 1317（查询被中断）。
             match query.as_mut().await {
                 Ok(_) => {}
                 Err(error) => {
@@ -951,12 +944,15 @@ async fn apply(
     let batch = WriteBatch::start(conn, transaction, "sqarvo_row_changes").await?;
     let result = async {
         let target = lock_write_target(conn, object, None).await?;
-        let (columns, primary_key) = write_columns(conn, object).await?;
+        if let Some(guard) = guard {
+            crate::query_edit::verify(conn, &guard.target, &target).await?;
+        }
+        let (columns, primary_key) = write_columns(conn, &target.object).await?;
         if primary_key.is_empty() {
             return Err(no_primary_key());
         }
         if Engine::on(conn) == Engine::MySql {
-            let flags = column_flags(conn, &target.database, &target.table).await?;
+            let flags = target.column_flags(conn).await?;
             for change in changes {
                 if let RowChange::Update { changes, .. } = change {
                     for assignment in changes {
@@ -980,7 +976,7 @@ async fn apply(
             }
         }
         let plan = EditPlan::guarded(&target.qualified, &columns, &primary_key, changes, guard)?;
-        execute_guarded(conn, &target.qualified, guard, &plan, cancel).await
+        execute_plan(conn, &plan, cancel).await
     }
     .await;
     match result {
@@ -1131,8 +1127,7 @@ pub(super) async fn no_temporary_shadow(conn: &mut Conn, qualified: &str) -> Res
 }
 
 pub(super) struct WriteTarget {
-    database: String,
-    table: String,
+    pub(super) object: ObjectRef,
     pub(super) qualified: String,
 }
 
@@ -1181,11 +1176,31 @@ pub(super) async fn lock_write_target(
             "Controlled MariaDB table data writes require a persistent InnoDB base table",
         ));
     }
+    // Use the canonical identity both for the proof and for the SQL dispatched
+    // under the metadata lock. The request may omit or alias the catalog.
     Ok(WriteTarget {
-        database,
-        table: table.name,
-        qualified,
+        object: ObjectRef {
+            session_id: object.session_id,
+            qualified_name: QualifiedName::new(Some(database.clone()), None, &table.name),
+            kind: table.kind,
+        },
+        qualified: format!(
+            "{}.{}",
+            quote_identifier(&database),
+            quote_identifier(&table.name)
+        ),
     })
+}
+
+impl WriteTarget {
+    async fn column_flags(&self, conn: &mut Conn) -> Result<Vec<(String, ColumnFlags)>> {
+        let name = &self.object.qualified_name;
+        let catalog = name
+            .catalog
+            .as_deref()
+            .ok_or_else(|| Error::internal("The write target is missing its catalog"))?;
+        column_flags(conn, catalog, &name.name).await
+    }
 }
 
 // EXPLAIN opens the insert target under transaction-duration MDL using INSERT
@@ -1405,19 +1420,6 @@ impl EditPlan {
         }
         Ok(Self { groups })
     }
-}
-
-async fn execute_guarded(
-    conn: &mut Conn,
-    qualified: &str,
-    guard: Option<&QueryWriteGuard>,
-    plan: &EditPlan,
-    cancel: &RowChangeCancel,
-) -> Result<PlanExecution> {
-    if let Some(guard) = guard {
-        crate::query_edit::verify(conn, &guard.target, qualified).await?;
-    }
-    execute_plan(conn, plan, cancel).await
 }
 
 async fn execute_plan(
@@ -2272,10 +2274,13 @@ async fn insert(
     let batch = WriteBatch::start(conn, transaction, "sqarvo_row_insert").await?;
     let result = async {
         let target = lock_write_target(conn, object, Some(rows)).await?;
-        let (columns, primary_key) = write_columns(conn, object).await?;
-        let flags = column_flags(conn, &target.database, &target.table).await?;
+        if let Some(guard) = guard {
+            crate::query_edit::verify(conn, &guard.target, &target).await?;
+        }
+        let (columns, primary_key) = write_columns(conn, &target.object).await?;
+        let flags = target.column_flags(conn).await?;
         let plan = InsertPlan::compile(&target.qualified, &columns, &primary_key, &flags, rows)?;
-        insert_guarded(conn, &target.qualified, guard, &plan).await
+        plan.execute(conn).await
     }
     .await;
     match result {
@@ -2289,18 +2294,6 @@ async fn insert(
         }
         Err(error) => Err(batch.abort(conn, error).await),
     }
-}
-
-async fn insert_guarded(
-    conn: &mut Conn,
-    qualified: &str,
-    guard: Option<&QueryWriteGuard>,
-    plan: &InsertPlan,
-) -> Result<Vec<InsertRowResult>> {
-    if let Some(guard) = guard {
-        crate::query_edit::verify(conn, &guard.target, qualified).await?;
-    }
-    plan.execute(conn).await
 }
 
 fn has_failures(results: &[InsertRowResult]) -> bool {

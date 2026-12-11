@@ -1,0 +1,221 @@
+use std::io::{self, ErrorKind};
+
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::Notify;
+
+use super::retirement_tests::{fixture, launch_sleep, wait_for_native_sql};
+use super::*;
+
+#[derive(Clone, Copy, Debug)]
+enum Fault {
+    WithholdAcknowledgment,
+    DisconnectBeforeForwarding,
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable MySQL plaintext fixture"]
+async fn kill_acknowledgment_timeout_retires_both_transports() {
+    assert_transport_retirement(Fault::WithholdAcknowledgment, false).await;
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable MySQL plaintext fixture"]
+async fn undelivered_kill_retires_both_transports() {
+    assert_transport_retirement(Fault::DisconnectBeforeForwarding, false).await;
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable MySQL plaintext fixture"]
+async fn cursor_close_with_undelivered_kill_retires_both_transports() {
+    assert_transport_retirement(Fault::DisconnectBeforeForwarding, true).await;
+}
+
+async fn assert_transport_retirement(fault: Fault, close_cursor: bool) {
+    tokio::time::timeout(Duration::from_secs(15), async {
+        let (mut params, secret) = fixture();
+        let native = MariaDbConfig::from_params(&params, Some(&secret)).unwrap();
+        let mut observer = Conn::new(native.opts).await.unwrap();
+        let upstream = params.port;
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        params.port = listener.local_addr().unwrap().port();
+        params
+            .properties
+            .insert("connect_timeout_ms".into(), "2000".into());
+        let relay = tokio::spawn(async move {
+            let (data, _) = listener.accept().await?;
+            let data = forward_data(data, upstream);
+            let control = async {
+                let (control, _) = listener.accept().await?;
+                fail_control(control, upstream, fault).await
+            };
+            tokio::try_join!(data, control)
+        });
+
+        let session = Arc::new(
+            MariaDbSession::connect(MariaDbConfig::from_params(&params, Some(&secret)).unwrap())
+                .await
+                .unwrap(),
+        );
+        let query_id = QueryId::new();
+        let connection_id = session.control.connection_id;
+        let query = if close_cursor {
+            // Two large rows let the first page reach the client while the
+            // final row is still sleeping on the server.
+            let sql = "SELECT REPEAT('x', 32768) FROM \
+                       (SELECT 1 AS n UNION ALL SELECT 2 UNION ALL SELECT 3) AS numbers \
+                       WHERE IF(n = 3, SLEEP(60) = 0, TRUE)";
+            let first = session
+                .execute(ExecuteRequest {
+                    query_id,
+                    sql: sql.into(),
+                    max_rows: Some(1),
+                    timeout: None,
+                })
+                .await
+                .unwrap();
+            assert!(first.first_batch.unwrap().has_more);
+            wait_for_native_sql(&mut observer, connection_id, sql).await;
+            None
+        } else {
+            let query = launch_sleep(&session, query_id, "SELECT 1; SELECT SLEEP(60)");
+            wait_for_native_sql(&mut observer, connection_id, "SELECT SLEEP(60)").await;
+            Some(query)
+        };
+        let error = if close_cursor {
+            session.close_query(&query_id).await
+        } else {
+            session.cancel(&query_id).await
+        }
+        .unwrap_err();
+        match fault {
+            Fault::WithholdAcknowledgment => {
+                assert_eq!(error.code(), crate::error::CONNECT_TIMEOUT);
+            }
+            Fault::DisconnectBeforeForwarding => {
+                assert_eq!(error.category(), ErrorCategory::Unavailable);
+                assert_ne!(error.code(), crate::error::CONNECT_TIMEOUT);
+            }
+        }
+
+        // Wait before explicitly closing the session. The canceled operation
+        // itself must retire both streams while the long query is outstanding.
+        tokio::time::timeout(Duration::from_secs(3), relay)
+            .await
+            .expect("the data and control sockets close without draining SQL")
+            .unwrap()
+            .unwrap();
+        if let Some(query) = query {
+            assert!(query.await.unwrap().is_err());
+        }
+        assert!(session.wait_unsettled_operation_retired().await);
+        session.close().await.unwrap();
+
+        // The server may still be waiting to write to the closed data socket.
+        // Clean up only the test's own query via the independent observer.
+        if let Err(error) = observer
+            .query_drop(format!("KILL CONNECTION {connection_id}"))
+            .await
+        {
+            assert_eq!(server_code(&error), Some(1094));
+        }
+        observer.disconnect().await.unwrap();
+    })
+    .await
+    .expect("both native transports retire before the test deadline");
+}
+
+async fn forward_data(client: TcpStream, upstream: u16) -> io::Result<()> {
+    let server = TcpStream::connect(("127.0.0.1", upstream)).await?;
+    let (mut client_read, mut client_write) = client.into_split();
+    let (mut server_read, mut server_write) = server.into_split();
+    tokio::select! {
+        result = tokio::io::copy(&mut client_read, &mut server_write) => {
+            result?;
+            println!("query transport reached client EOF");
+            Ok(())
+        }
+        result = tokio::io::copy(&mut server_read, &mut client_write) => {
+            result?;
+            Err(io::Error::new(ErrorKind::UnexpectedEof, "data server closed before the client"))
+        }
+    }
+}
+
+async fn fail_control(client: TcpStream, upstream: u16, fault: Fault) -> io::Result<()> {
+    let server = TcpStream::connect(("127.0.0.1", upstream)).await?;
+    let (mut client_read, mut client_write) = client.into_split();
+    let (mut server_read, mut server_write) = server.into_split();
+    let intercepted = AtomicBool::new(false);
+    let disconnect = Notify::new();
+    let commands = async {
+        while let Some(frame) = read_frame(&mut client_read).await? {
+            if frame[4..].starts_with(b"\x03KILL QUERY ") {
+                assert!(!intercepted.swap(true, Ordering::SeqCst));
+                if matches!(fault, Fault::DisconnectBeforeForwarding) {
+                    println!("KILL QUERY intercepted before forwarding");
+                    disconnect.notify_one();
+                    continue;
+                }
+            }
+            server_write.write_all(&frame).await?;
+        }
+        assert!(intercepted.load(Ordering::SeqCst));
+        println!("control transport reached client EOF");
+        Ok::<(), io::Error>(())
+    };
+    let reply_held = AtomicBool::new(false);
+    let responses = async {
+        loop {
+            tokio::select! {
+                biased;
+                () = disconnect.notified() => {
+                    client_write.shutdown().await?;
+                    // Keep watching the other half for client EOF.
+                    return std::future::pending::<io::Result<()>>().await;
+                }
+                response = read_frame(&mut server_read) => {
+                    let frame = response?.ok_or_else(|| io::Error::new(
+                        ErrorKind::UnexpectedEof, "control server closed before the client"
+                    ))?;
+                    if intercepted.load(Ordering::SeqCst) {
+                        assert!(matches!(fault, Fault::WithholdAcknowledgment));
+                        assert_eq!(frame.get(4), Some(&0), "the server acknowledged KILL QUERY");
+                        assert!(!reply_held.swap(true, Ordering::SeqCst));
+                        println!("KILL QUERY reached MySQL and its OK packet was withheld");
+                    } else {
+                        client_write.write_all(&frame).await?;
+                    }
+                }
+            }
+        }
+    };
+    tokio::select! {
+        result = commands => result?,
+        result = responses => result?,
+    }
+    if matches!(fault, Fault::WithholdAcknowledgment) {
+        assert!(reply_held.load(Ordering::SeqCst));
+    }
+    Ok(())
+}
+
+/// Read one plaintext frame from the synthetic fixture, keeping its header.
+async fn read_frame(reader: &mut (impl AsyncRead + Unpin)) -> io::Result<Option<Vec<u8>>> {
+    let mut header = [0u8; 4];
+    if reader.read(&mut header[..1]).await? == 0 {
+        return Ok(None);
+    }
+    reader.read_exact(&mut header[1..]).await?;
+    let length = u32::from_le_bytes([header[0], header[1], header[2], 0]) as usize;
+    if length > 64 * 1024 {
+        return Err(io::Error::new(
+            ErrorKind::InvalidData,
+            "unexpected fixture packet size",
+        ));
+    }
+    let mut frame = Vec::from(header);
+    frame.resize(header.len() + length, 0);
+    reader.read_exact(&mut frame[header.len()..]).await?;
+    Ok(Some(frame))
+}

@@ -25,6 +25,7 @@ mod driver;
 mod engine;
 pub mod error;
 mod metadata;
+mod native_close;
 mod query_edit;
 mod schema;
 mod session;

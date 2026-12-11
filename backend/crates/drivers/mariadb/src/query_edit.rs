@@ -5,6 +5,7 @@ use sqarvo_driver_api::{ObjectKind, ObjectRef, QualifiedName, QueryEditTarget};
 use sqarvo_sql_analysis::{DirectProjection, Profile};
 
 use crate::metadata::{columns, primary_key, quote_identifier};
+use crate::table_data::WriteTarget;
 
 /// Identify the candidate base table on the execution connection.
 pub(crate) async fn prepare(
@@ -224,20 +225,29 @@ fn table_options_offset(ddl: &str) -> Option<usize> {
 pub(crate) async fn verify(
     conn: &mut Conn,
     target: &QueryEditTarget,
-    qualified: &str,
+    actual: &WriteTarget,
 ) -> Result<()> {
-    // A read in the existing write transaction acquires its metadata lock.
-    // Hold it across verification, row comparison and the existing DML path.
+    if target.object != actual.object {
+        return Err(Error::failed_precondition(
+            ErrorCode::TABLE_DATA_READ_ONLY,
+            "The write target differs from the base table proven by the query",
+        ));
+    }
+    // The actual target is already pinned by the write transaction. Verify
+    // its generation while that same lock covers row comparison and DML.
     let columns = target
         .columns
         .iter()
         .map(|c| quote_identifier(&c.name))
         .collect::<Vec<_>>()
         .join(", ");
-    conn.query_drop(format!("SELECT {columns} FROM {qualified} LIMIT 0"))
-        .await
-        .map_err(|err| crate::error::map_error(err, "Could not lock query edit target"))?;
-    if current_version(conn, &target.object).await.as_deref() == Some(&target.version) {
+    conn.query_drop(format!(
+        "SELECT {columns} FROM {} LIMIT 0",
+        actual.qualified
+    ))
+    .await
+    .map_err(|err| crate::error::map_error(err, "Could not verify query edit columns"))?;
+    if current_version(conn, &actual.object).await.as_deref() == Some(&target.version) {
         Ok(())
     } else {
         Err(Error::failed_precondition(
