@@ -3,6 +3,8 @@
 mod common;
 
 use std::{
+    collections::BTreeMap,
+    path::Path,
     thread,
     time::{Duration, Instant},
 };
@@ -14,14 +16,17 @@ use odbc_api::{
 };
 use odbc_sys::{HStmt, SQLCancel, SqlReturn};
 
-use common::{Fixture, RESULTS, TRANSACTIONS, required};
+use common::{CertificateRejection, ENCRYPTION_LOOKUP, Fixture, RESULTS, TRANSACTIONS, required};
+
+const FIXTURE_ALIAS: &str = "d04_fixture";
 
 fn checked<T>(result: Result<T, Error>, step: &str) -> T {
     result.unwrap_or_else(|error| {
         if let Error::Diagnostics { record, .. } = error {
             panic!(
-                "{step} failed (ODBC SQLSTATE {})",
-                String::from_utf8_lossy(&record.state.0)
+                "{step} failed (ODBC SQLSTATE {}, native code {})",
+                String::from_utf8_lossy(&record.state.0),
+                record.native_error
             );
         }
         panic!("{step} failed before an ODBC diagnostic was available");
@@ -33,9 +38,18 @@ fn connect<'a>(
     fixture: &Fixture,
     name: Option<&str>,
 ) -> Result<Connection<'a>, Error> {
+    connect_with_trace(env, fixture, name, None)
+}
+
+fn connect_with_trace<'a>(
+    env: &'a Environment,
+    fixture: &Fixture,
+    name: Option<&str>,
+    trace: Option<&Path>,
+) -> Result<Connection<'a>, Error> {
     let attributes = [
         ("Driver", required("D04_ODBC_DRIVER")),
-        ("Servername", "d04_fixture".to_owned()),
+        ("Servername", FIXTURE_ALIAS.to_owned()),
         ("Database", fixture.database.clone()),
         ("UID", fixture.user.clone()),
         ("PWD", fixture.password.clone()),
@@ -43,14 +57,32 @@ fn connect<'a>(
         ("Encryption", "require".to_owned()),
         ("ClientCharset", "UTF-8".to_owned()),
     ];
+    for option in [
+        "FREETDS",
+        "TDSHOST",
+        "TDSPORT",
+        "TDSQUERY",
+        "DSQUERY",
+        "TDSVER",
+        "TDSDUMP",
+        "TDSDUMPCONFIG",
+    ] {
+        assert!(
+            std::env::var_os(option).is_none(),
+            "unexpected FreeTDS override {option}"
+        );
+    }
     let freetds = std::fs::read_to_string(required("FREETDSCONF"))
         .expect("read private FreeTDS configuration");
-    assert!(setting(
-        &freetds,
-        "host",
-        &fixture.endpoint().ip().to_string()
-    ));
-    assert!(setting(&freetds, "port", &fixture.port.to_string()));
+    let settings = fixture_alias_settings(&freetds).expect("unambiguous FreeTDS fixture alias");
+    assert_eq!(
+        settings.get("host"),
+        Some(&fixture.endpoint().ip().to_string().as_str())
+    );
+    assert_eq!(
+        settings.get("port"),
+        Some(&fixture.port.to_string().as_str())
+    );
     let mut config = String::new();
     for (key, value) in attributes {
         config.push_str(key);
@@ -63,6 +95,13 @@ fn connect<'a>(
         config.push_str(&escape_attribute_value(name));
         config.push(';');
     }
+    if let Some(trace) = trace {
+        config.push_str("DebugFlags=0x04;DumpFile=");
+        config.push_str(&escape_attribute_value(
+            trace.to_str().expect("UTF-8 private trace path"),
+        ));
+        config.push(';');
+    }
     let options = ConnectionOptions {
         login_timeout_sec: Some(5),
         ..Default::default()
@@ -70,11 +109,151 @@ fn connect<'a>(
     env.connect_with_connection_string(&config, options)
 }
 
-fn setting(config: &str, name: &str, expected: &str) -> bool {
-    config
-        .lines()
-        .filter_map(|line| line.split_once('='))
-        .any(|(key, value)| key.trim().eq_ignore_ascii_case(name) && value.trim() == expected)
+fn fixture_alias_settings(config: &str) -> Result<BTreeMap<String, &str>, &'static str> {
+    let (mut active, mut global, mut found) = (false, false, false);
+    let mut settings = BTreeMap::new();
+    for raw in config.lines() {
+        let line = raw.split(['#', ';']).next().unwrap_or_default().trim();
+        if let Some(section) = line.strip_prefix('[') {
+            let section = section
+                .strip_suffix(']')
+                .ok_or("invalid FreeTDS section")?
+                .trim();
+            active = section.eq_ignore_ascii_case(FIXTURE_ALIAS);
+            global = section.eq_ignore_ascii_case("global");
+            if active && std::mem::replace(&mut found, true) {
+                return Err("duplicate FreeTDS fixture alias");
+            }
+        } else if (active || global) && !line.is_empty() {
+            let (key, value) = line.split_once('=').ok_or("invalid FreeTDS setting")?;
+            let key = key
+                .split_ascii_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .to_ascii_lowercase();
+            if key == "instance"
+                || key == "dump file"
+                || key == "dump file append"
+                || key == "debug flags"
+            {
+                return Err(
+                    "instance lookup and tracing overrides are excluded from the private fixture",
+                );
+            }
+            if active && settings.insert(key, value.trim()).is_some() {
+                return Err("duplicate FreeTDS fixture setting");
+            }
+        }
+    }
+    if !found {
+        return Err("missing FreeTDS fixture alias");
+    }
+    Ok(settings)
+}
+
+fn assert_tls_alias(ca: &str) {
+    let config = std::fs::read_to_string(required("FREETDSCONF"))
+        .expect("read private FreeTDS configuration");
+    let settings = fixture_alias_settings(&config).expect("unambiguous FreeTDS fixture alias");
+    assert!(
+        settings.get("ca file").copied() == Some(ca),
+        "expected CA on active alias"
+    );
+    assert_eq!(settings.get("check certificate hostname"), Some(&"yes"));
+}
+
+fn gnutls_certificate_rejection(trace: &str) -> Option<CertificateRejection> {
+    // GnuTLS sets the INVALID and SIGNER_NOT_FOUND bits for an unknown issuer.
+    const UNKNOWN_SIGNER: u32 = (1 << 1) | (1 << 6);
+    let mut reasons = trace.lines().filter_map(|line| {
+        if line.ends_with("Certificate hostname does not match") {
+            return Some(CertificateRejection::HostnameMismatch);
+        }
+        let (_, status) = line.rsplit_once("Certificate status: ")?;
+        (status.trim().parse::<u32>().ok() == Some(UNKNOWN_SIGNER))
+            .then_some(CertificateRejection::UnknownAuthority)
+    });
+    let reason = reasons.next()?;
+    // FreeTDS can repeat one diagnostic during connection cleanup.
+    reasons.all(|other| other == reason).then_some(reason)
+}
+
+fn require_certificate_rejection(
+    env: &Environment,
+    fixture: &Fixture,
+    name: &str,
+    expected: CertificateRejection,
+) {
+    #[cfg(unix)]
+    let scratch = {
+        use std::os::unix::fs::PermissionsExt;
+        tempfile::Builder::new()
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir()
+    };
+    #[cfg(not(unix))]
+    let scratch = tempfile::tempdir();
+    let scratch = scratch.expect("private FreeTDS error trace directory");
+    let path = scratch.path().join("tls-errors.log");
+    let Err(Error::Diagnostics { record, .. }) =
+        connect_with_trace(env, fixture, Some(name), Some(&path))
+    else {
+        panic!("expected a connection error with a native certificate diagnostic");
+    };
+    assert_eq!(
+        &record.state.0[..2],
+        b"08",
+        "certificate rejection must be a connection error"
+    );
+    let trace = std::fs::read_to_string(path).expect("FreeTDS produced a private error trace");
+    let reason = gnutls_certificate_rejection(&trace);
+    assert_eq!(
+        reason.as_ref(),
+        Some(&expected),
+        "expected a specific FreeTDS certificate rejection"
+    );
+    println!(
+        "certificate rejection: {expected:?} (ODBC SQLSTATE {})",
+        String::from_utf8_lossy(&record.state.0)
+    );
+}
+
+#[test]
+fn connection_settings_are_scoped_to_the_actual_alias() {
+    let settings = fixture_alias_settings(
+        "[other]\nhost=127.0.0.1\nca file=unused.pem\n[d04_fixture]\nhost=remote\nport=1433\n",
+    )
+    .unwrap();
+    assert_eq!(settings.get("host"), Some(&"remote"));
+    assert!(!settings.contains_key("ca file"));
+    assert!(fixture_alias_settings("[d04_fixture]\nport=1433\nPort=9999\n").is_err());
+    assert!(
+        fixture_alias_settings("[global]\ninstance=other\n[d04_fixture]\nport=1433\n").is_err()
+    );
+    assert!(
+        fixture_alias_settings("[d04_fixture]\nhost=127.0.0.1\n[D04_FIXTURE]\nport=5099\n")
+            .is_err()
+    );
+}
+
+#[test]
+fn certificate_rejection_requires_the_native_reason() {
+    assert_eq!(
+        gnutls_certificate_rejection("tls.c:443:Certificate status: 66\n"),
+        Some(CertificateRejection::UnknownAuthority)
+    );
+    assert_eq!(
+        gnutls_certificate_rejection("tls.c:463:Certificate hostname does not match\n"),
+        Some(CertificateRejection::HostnameMismatch)
+    );
+    assert_eq!(
+        gnutls_certificate_rejection("tls.c:443:Certificate status: 1026\n"),
+        None
+    );
+    assert_eq!(
+        gnutls_certificate_rejection("connection refused\nlogin failed\n"),
+        None
+    );
 }
 
 fn text(row: &mut CursorRow<'_>, index: u16) -> Option<String> {
@@ -95,23 +274,76 @@ fn first_column(conn: &Connection<'_>, sql: &str) -> String {
 
 #[test]
 #[ignore = "requires the disposable SQL Server fixture with FreeTDS configured to trust its CA"]
-fn verify_tls_and_wrong_hostname() {
+fn rejects_wrong_tls_hostname() {
     let fixture = Fixture::load();
     let name = fixture
         .tls_name
         .as_deref()
         .expect("TLS fixture DNS name required");
     let ca = fixture.ca.as_deref().expect("TLS fixture CA required");
-    let config = std::fs::read_to_string(required("FREETDSCONF"))
-        .expect("read private FreeTDS configuration");
-    assert!(setting(&config, "ca file", ca));
+    assert_tls_alias(ca);
     let env = checked(Environment::new(), "create ODBC environment");
     let conn = checked(
         connect(&env, &fixture, Some(name)),
         "connect with verified TLS",
     );
     assert_eq!(first_column(&conn, "SELECT DB_NAME()"), fixture.database);
-    assert!(connect(&env, &fixture, Some("wrong.fixture.invalid")).is_err());
+    require_certificate_rejection(
+        &env,
+        &fixture,
+        "wrong.fixture.invalid",
+        CertificateRejection::HostnameMismatch,
+    );
+    let absent_login = Fixture {
+        user: "d04_absent_certificate_probe".to_owned(),
+        ..fixture.clone()
+    };
+    let Err(Error::Diagnostics { record, .. }) = connect(&env, &absent_login, Some(name)) else {
+        panic!("expected the absent probe login to fail with an ODBC diagnostic");
+    };
+    assert_eq!(record.native_error, 18456);
+    println!(
+        "separate authentication control: SQL Server 18456, ODBC SQLSTATE {}",
+        String::from_utf8_lossy(&record.state.0)
+    );
+}
+
+#[test]
+#[ignore = "requires the disposable TLS fixture and a separate DMV observer"]
+fn verifies_encryption_on_ordinary_probe_session() {
+    let fixture = Fixture::load();
+    let name = fixture
+        .tls_name
+        .as_deref()
+        .expect("TLS fixture DNS name required");
+    let ca = fixture.ca.as_deref().expect("TLS fixture CA required");
+    assert_tls_alias(ca);
+    let env = checked(Environment::new(), "create ODBC environment");
+    let conn = checked(
+        connect(&env, &fixture, Some(name)),
+        "connect with verified TLS",
+    );
+    assert_eq!(first_column(&conn, "SELECT DB_NAME()"), fixture.database);
+    let session: i16 = first_column(&conn, "SELECT @@SPID")
+        .parse()
+        .expect("ordinary fixture SPID");
+    let observer = fixture.observer().map(|observer| {
+        checked(
+            connect(&env, &observer, Some(name)),
+            "connect read-only DMV observer",
+        )
+    });
+    let lookup_conn = observer.as_ref().unwrap_or(&conn);
+    let mut cursor = checked(
+        lookup_conn.execute(&format!("{ENCRYPTION_LOOKUP}?"), &session, Some(5)),
+        "lookup ordinary probe session",
+    )
+    .expect("expected DMV result");
+    let mut row = checked(cursor.next_row(), "read server encryption state")
+        .expect("ordinary probe connection is visible to the observer");
+    assert_eq!(text(&mut row, 1).as_deref(), Some("TRUE"));
+    assert_eq!(first_column(&conn, "SELECT @@SPID"), session.to_string());
+    println!("ordinary probe SPID {session} observed with native TCP encrypt_option=TRUE");
 }
 
 #[test]
@@ -122,8 +354,9 @@ fn rejects_untrusted_tls_certificate() {
         .tls_name
         .as_deref()
         .expect("TLS fixture DNS name required");
+    assert_tls_alias("system");
     let env = checked(Environment::new(), "create ODBC environment");
-    assert!(connect(&env, &fixture, Some(name)).is_err());
+    require_certificate_rejection(&env, &fixture, name, CertificateRejection::UnknownAuthority);
 }
 
 #[test]
@@ -288,6 +521,119 @@ fn does_not_materialize_the_entire_native_lob() {
         growth < common::LOB_BYTES / 2048,
         "native decoder materialized the LOB"
     );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "run in a fresh process against the disposable fixture to test SQL_ATTR_MAX_LENGTH"]
+fn max_length_must_bound_native_decode_after_user_textsize() {
+    use odbc_api::{handles::Record, parameter::VarBinaryArray};
+    use odbc_sys::{SQLGetStmtAttr, SQLSetStmtAttr, StatementAttribute};
+
+    let fixture = Fixture::load();
+    let env = checked(Environment::new(), "create ODBC environment");
+    let conn = checked(
+        connect(&env, &fixture, fixture.tls_name.as_deref()),
+        "connect FreeTDS fixture",
+    );
+    let mut stmt = checked(conn.preallocate(), "allocate statement");
+    let handle = stmt.as_stmt_ref().as_sys();
+    let mut effective = usize::MAX;
+    // The statement is live and idle. MaxLength is an integer-valued statement attribute.
+    let set = unsafe {
+        SQLSetStmtAttr(
+            handle,
+            StatementAttribute::MaxLength,
+            std::ptr::without_provenance_mut(128),
+            0,
+        )
+    };
+    let mut diagnostic = Record::default();
+    let state = diagnostic
+        .fill_from(&stmt.as_stmt_ref(), 1)
+        .then(|| String::from_utf8_lossy(&diagnostic.state.0));
+    // SQLGetStmtAttr writes a SQLULEN for MaxLength. `effective` has that layout.
+    let get = unsafe {
+        SQLGetStmtAttr(
+            handle,
+            StatementAttribute::MaxLength,
+            (&raw mut effective).cast(),
+            0,
+            std::ptr::null_mut(),
+        )
+    };
+    println!(
+        "SQL_ATTR_MAX_LENGTH set={set:?} SQLSTATE={state:?} get={get:?} effective={effective}"
+    );
+    assert_eq!(get, SqlReturn::SUCCESS);
+
+    let before = common::peak_resident_kib();
+    let sql = format!("SET TEXTSIZE 2147483647; {}", common::LOB_QUERY);
+    let mut cursor = checked(
+        stmt.execute(&sql, ()),
+        "submit user batch with TEXTSIZE override",
+    )
+    .expect("expected LOB result set");
+    let mut row =
+        checked(cursor.next_row(), "fetch overridden native LOB").expect("expected LOB row");
+    let mut prefix = VarBinaryArray::<128>::NULL;
+    checked(row.get_data(1, &mut prefix), "read LOB prefix");
+    assert_eq!(prefix.as_bytes(), Some(&[b'x'; 128][..]));
+    let growth = common::peak_resident_kib().saturating_sub(before);
+    println!(
+        "after user SET TEXTSIZE: prefix complete={}, indicator={:?}, peak growth={growth} KiB",
+        prefix.is_complete(),
+        prefix.indicator()
+    );
+    assert!(
+        matches!(set, SqlReturn::SUCCESS | SqlReturn::SUCCESS_WITH_INFO)
+            && effective == 128
+            && !prefix.is_complete()
+            && growth < common::LOB_BYTES / 2048,
+        "SQL_ATTR_MAX_LENGTH did not provide explicit truncation with a native allocation bound"
+    );
+}
+
+#[test]
+#[ignore = "requires Proxy's disposable SQL Server fixture and FreeTDS"]
+fn textsize_silently_changes_the_reported_field_length() {
+    use odbc_api::parameter::VarBinaryArray;
+    let fixture = Fixture::load();
+    let env = checked(Environment::new(), "create ODBC environment");
+    let conn = checked(
+        connect(&env, &fixture, fixture.tls_name.as_deref()),
+        "connect FreeTDS fixture",
+    );
+    let query = "DECLARE @payload varbinary(max)=CONVERT(varbinary(max),REPLICATE('x',1024)); SELECT CAST(DATALENGTH(@payload) AS int), @payload;";
+    for (limit, reported, complete) in [(128, 128, true), (2147483647, 1024, false)] {
+        let batch = format!("SET NOCOUNT ON; SET TEXTSIZE {limit}; {query}");
+        let mut cursor = checked(
+            conn.execute(&batch, (), Some(5)),
+            "run TEXTSIZE observation",
+        )
+        .expect("expected row cursor");
+        let mut row =
+            checked(cursor.next_row(), "read TEXTSIZE observation").expect("expected one row");
+        let mut native_length = 0i32;
+        checked(
+            row.get_data(1, &mut native_length),
+            "decode source value size",
+        );
+        assert_eq!(native_length, 1024);
+        let mut prefix = VarBinaryArray::<128>::NULL;
+        checked(
+            row.get_data(2, &mut prefix),
+            "read prefix under TEXTSIZE setting",
+        );
+        assert_eq!(prefix.is_complete(), complete);
+        assert_eq!(
+            prefix.indicator(),
+            odbc_api::buffers::Indicator::Length(reported)
+        );
+        println!(
+            "TEXTSIZE={limit}, source bytes={native_length}, reported bytes={reported}, complete={complete}"
+        );
+    }
 }
 
 #[test]

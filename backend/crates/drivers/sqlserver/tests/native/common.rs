@@ -4,12 +4,14 @@ use std::{env, net::Ipv4Addr, net::SocketAddrV4, sync::atomic::AtomicBool};
 
 pub const RESULTS: &str = include_str!("../sql/results.sql");
 pub const TRANSACTIONS: &str = include_str!("../sql/transactions.sql");
+pub const ENCRYPTION_LOOKUP: &str = "SELECT encrypt_option FROM sys.dm_exec_connections WHERE net_transport = N'TCP' AND session_id = ";
 #[cfg(target_os = "linux")]
 pub const LOB_BYTES: usize = 32 * 1024 * 1024;
 #[cfg(target_os = "linux")]
 pub const LOB_QUERY: &str =
     "SELECT CONVERT(varbinary(max), REPLICATE(CAST('x' AS varchar(max)), 33554432))";
 
+#[derive(Clone)]
 pub struct Fixture {
     pub port: u16,
     pub user: String,
@@ -38,6 +40,35 @@ impl Fixture {
     pub fn endpoint(&self) -> SocketAddrV4 {
         SocketAddrV4::new(Ipv4Addr::LOCALHOST, self.port)
     }
+
+    pub fn observer(&self) -> Option<Self> {
+        let user = match env::var("D04_SQLSERVER_OBSERVER_USER") {
+            Ok(user) => user,
+            Err(env::VarError::NotPresent) => {
+                assert!(
+                    env::var_os("D04_SQLSERVER_OBSERVER_PASSWORD").is_none(),
+                    "observer password requires a separate login"
+                );
+                return None;
+            }
+            Err(env::VarError::NotUnicode(_)) => panic!("observer login must be UTF-8"),
+        };
+        assert!(
+            user != self.user,
+            "the DMV observer must use a separate fixture login"
+        );
+        Some(Self {
+            user,
+            password: required("D04_SQLSERVER_OBSERVER_PASSWORD"),
+            ..self.clone()
+        })
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum CertificateRejection {
+    HostnameMismatch,
+    UnknownAuthority,
 }
 
 pub fn script_batches(script: &str) -> impl Iterator<Item = &str> + '_ {

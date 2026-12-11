@@ -14,7 +14,9 @@
 
 ### SQL Server 定向实测
 
-临时实例为 SQL Server 2019 Developer `15.0.4520.7`、2022 Developer `16.0.4335.5` 和 2025 Enterprise Developer `17.0.5075.4`。各候选在三个版本上均验证了可信 CA 与证书名称、错误名称与未知 CA 拒绝、10 万行有序迭代、绑定参数过滤架构元数据和异常事务。以下结论在三个版本上均复现。
+临时实例为 SQL Server 2019 Developer `15.0.4520.7`、2022 Developer `16.0.4335.5` 和 2025 Enterprise Developer `17.0.5075.4`。各候选在三个版本上均验证了正确证书下的普通登录、10 万行有序迭代、绑定参数过滤架构元数据和异常事务。复审复跑分别确认了主机名不匹配、未知 CA 和原生认证错误 `18456`。TLS 反例要求预期的证书诊断，网络或认证错误会使反例失败。普通探针会话的 `encrypt_option` 核对仍需要有权限的观测连接。以下依赖失败在三个版本上均复现。
+
+复审中，普通登录成功后的同会话 DMV 查询因权限被拒绝。2019 和 2022 分别由 Tiberius 路径收到 `300`、FreeTDS 路径收到 `297`，2025 的两条路径均收到 `371`。同会话原生加密正例列为 **BLOCKED**，等待有权限的观测账号。 [SQL Server 错误码](https://learn.microsoft.com/en-us/sql/relational-databases/errors-events/database-engine-events-and-errors-0-to-999?view=sql-server-ver17)
 
 | 候选 | 取消 | 精确值 | 32 MiB `VARBINARY(MAX)` |
 | --- | --- | --- | --- |
@@ -22,7 +24,11 @@
 | `tiberius-ng` 0.13.2 | 同样两处无法消化 Attention 确认 | `MONEY` 为 `F64` | 峰值常驻内存增长 32,840–32,920 KiB |
 | FreeTDS ODBC `1.5.5+ds-1` / unixODBC `2.3.14-1` | 跨线程 `SQLCancel` 约 750 ms 结算，原连接可复用且独立会话保持正常 | `MONEY` 端点、最大标度十进制、偏移时间、Unicode、NULL 和二进制通过 | `SQLGetData` 仅给 128 字节缓冲区时，峰值常驻内存仍增长 32,736–32,800 KiB |
 
-FreeTDS 实测使用私有 `freetds.conf` 的 `Servername` 别名载入 CA 和名称校验设置。直连 `Server=` 的初次探针接受了未知 CA。结果行迭代通过后仍需用 Driver SPI 验证分页、背压及中断。本轮证据不足以开放任一候选。
+FreeTDS 探针核对 `Servername=d04_fixture` 实际配置段中的回环地址、端口、CA 和名称校验。证书失败原因来自单次连接的 FreeTDS 原生错误日志。该日志临时保存在私有目录，探针输出仅保留识别出的类别与 SQLSTATE。直连 `Server=` 的历史探针曾接受未知 CA。
+
+FreeTDS 在三个版本上均将 `SQL_ATTR_MAX_LENGTH=128` 改回 `0` 并返回 `01S02`。用户批次中放宽 `TEXTSIZE` 后，32 MiB 字段依旧在原生层完整分配。单用 `SET TEXTSIZE 128` 会把 1024 字节源值的 128 字节返回值报告为完整字段，后续用户 SQL 可以再修改该会话设置。这两条路径均未满足可识别截断和端到端内存限制。 [ODBC 截断语义](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetdata-function?view=sql-server-ver17)
+
+结果行迭代通过后仍需用 Driver SPI 验证分页、背压及中断。当前证据不足以开放任一候选。
 
 ## 原生探针入口
 
@@ -35,7 +41,9 @@ cd "$scratch/probe"
 cargo test -p d04-original-probe -p d04-fork-probe -p d04-odbc-probe
 ```
 
-真实用例默认忽略。用临时账号的环境变量 `D04_SQLSERVER_PORT`、`D04_SQLSERVER_USER`、`D04_SQLSERVER_PASSWORD`、`D04_SQLSERVER_DATABASE`、`D04_SQLSERVER_TLS_NAME`、`D04_SQLSERVER_CA` 运行 `cargo test -p <probe> --test native -- <case> --ignored --exact --nocapture`。FreeTDS 探针另需 `D04_ODBC_DRIVER` 指向解包驱动及 `FREETDSCONF` 指向私有配置。配置段 `[d04_fixture]` 的 `host` 应为 `127.0.0.1`，`port` 为临时端口，`ca file` 为测试 CA，`check certificate hostname` 为 `yes`。未知 CA 测试单独改用系统根证书。大字段测试单独执行以便采集进程峰值常驻内存。
+真实用例默认忽略。用临时账号的环境变量 `D04_SQLSERVER_PORT`、`D04_SQLSERVER_USER`、`D04_SQLSERVER_PASSWORD`、`D04_SQLSERVER_DATABASE`、`D04_SQLSERVER_TLS_NAME`、`D04_SQLSERVER_CA` 运行 `cargo test -p <probe> --test native -- <case> --ignored --exact --nocapture`。`verifies_encryption_on_ordinary_probe_session` 读取普通连接的 `@@SPID` 和该 SPID 在 DMV 中的原生加密状态。普通账号缺少 DMV 权限时，提供已授权的独立观测账号 `D04_SQLSERVER_OBSERVER_USER` 和 `D04_SQLSERVER_OBSERVER_PASSWORD`。观测连接只执行该 SPID 的只读查验，普通连接在查验前后保持开启并再次核对 SPID。
+
+FreeTDS 探针另需 `D04_ODBC_DRIVER` 指向解包驱动及 `FREETDSCONF` 指向私有配置。配置段 `[d04_fixture]` 的 `host` 应为 `127.0.0.1`，`port` 为临时端口，`ca file` 为测试 CA，`check certificate hostname` 为 `yes`。未知 CA 测试单独改用系统根证书。大字段测试单独执行以便采集进程峰值常驻内存。
 
 ## 临时实例复验
 

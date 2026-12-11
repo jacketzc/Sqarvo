@@ -37,7 +37,8 @@ def prepare(destination: Path, shared_ref: str) -> None:
         if label == "odbc":
             probe = native / "odbc_probe.rs"
             dependencies = '''odbc-api = { version = "=30.1.0", default-features = false, features = ["odbc_version_3_80"] }
-odbc-sys = "=0.31.3"'''
+odbc-sys = "=0.31.3"
+tempfile.workspace = true'''
         else:
             probe = native / "tiberius_probe.rs"
             dependencies = f'''tiberius = {{ package = "{package}", version = "={version}", default-features = false, features = ["tds73", "native-tls", "time"] }}

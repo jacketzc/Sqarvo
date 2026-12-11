@@ -9,7 +9,7 @@ use tiberius::{AuthMethod, Client, Config, EncryptionLevel, QueryItem, Row};
 use tokio::{net::TcpStream, time::timeout};
 use tokio_util::compat::{Compat, TokioAsyncWriteCompatExt};
 
-use common::{Fixture, RESULTS, TRANSACTIONS};
+use common::{CertificateRejection, ENCRYPTION_LOOKUP, Fixture, RESULTS, TRANSACTIONS};
 
 type SqlClient = Client<Compat<TcpStream>>;
 
@@ -74,9 +74,70 @@ fn value<'a, T: tiberius::FromSql<'a>>(row: &'a Row, index: usize) -> T {
     checked(row.try_get(index), "decode non-null field").expect("expected non-null field")
 }
 
+fn certificate_rejection(error: &tiberius::error::Error) -> Option<CertificateRejection> {
+    let tiberius::error::Error::Tls(detail) = error else {
+        return None;
+    };
+    let detail = detail.to_ascii_lowercase();
+    let mismatch = detail.contains("hostname mismatch") || detail.contains("ip address mismatch");
+    let unknown = [
+        "unable to get local issuer certificate",
+        "unable to verify the first certificate",
+        "self-signed certificate",
+        "self signed certificate",
+        "certificate not trusted",
+    ]
+    .iter()
+    .any(|reason| detail.contains(reason));
+    match (mismatch, unknown) {
+        (true, false) => Some(CertificateRejection::HostnameMismatch),
+        (false, true) => Some(CertificateRejection::UnknownAuthority),
+        _ => None,
+    }
+}
+
+fn require_certificate_rejection(
+    result: tiberius::Result<SqlClient>,
+    expected: CertificateRejection,
+) {
+    let Err(error) = result else {
+        panic!("unexpected success for {expected:?}")
+    };
+    assert_eq!(
+        certificate_rejection(&error),
+        Some(expected),
+        "expected a classified certificate rejection, SQL Server code {:?}",
+        error.code()
+    );
+}
+
+#[test]
+fn certificate_rejection_requires_the_specific_tls_diagnostic() {
+    use tiberius::error::Error;
+    assert_eq!(
+        certificate_rejection(&Error::Tls(
+            "certificate verify failed: Hostname mismatch".into()
+        )),
+        Some(CertificateRejection::HostnameMismatch)
+    );
+    assert_eq!(
+        certificate_rejection(&Error::Tls(
+            "certificate verify failed: unable to get local issuer certificate".into()
+        )),
+        Some(CertificateRejection::UnknownAuthority)
+    );
+    assert_eq!(
+        certificate_rejection(&Error::Tls("certificate has expired".into())),
+        None
+    );
+    let network_error =
+        std::io::Error::new(std::io::ErrorKind::ConnectionRefused, "hostname mismatch");
+    assert_eq!(certificate_rejection(&network_error.into()), None);
+}
+
 #[tokio::test]
 #[ignore = "requires Proxy's disposable TLS fixture and its CA"]
-async fn verifies_tls_chain_and_name() {
+async fn rejects_tls_hostname_and_authority() {
     let fixture = Fixture::load();
     let name = fixture
         .tls_name
@@ -89,16 +150,67 @@ async fn verifies_tls_chain_and_name() {
     );
     let row = one(&mut client, "SELECT DB_NAME()").await;
     assert_eq!(value::<&str>(&row, 0), fixture.database);
-    assert!(
-        connect(&fixture, "wrong.fixture.invalid", Some(ca), false)
-            .await
-            .is_err(),
-        "unexpected trust of wrong hostname"
+    require_certificate_rejection(
+        connect(&fixture, "wrong.fixture.invalid", Some(ca), false).await,
+        CertificateRejection::HostnameMismatch,
     );
-    assert!(
-        connect(&fixture, name, None, false).await.is_err(),
-        "unexpected trust without the fixture CA"
+    println!("certificate rejection: hostname mismatch");
+    require_certificate_rejection(
+        connect(&fixture, name, None, false).await,
+        CertificateRejection::UnknownAuthority,
     );
+    println!("certificate rejection: unknown authority");
+
+    let absent_login = Fixture {
+        user: "d04_absent_certificate_probe".to_owned(),
+        ..fixture.clone()
+    };
+    let Err(error) = connect(&absent_login, name, Some(ca), false).await else {
+        panic!("expected the absent probe login to fail")
+    };
+    assert_eq!(error.code(), Some(18456));
+    assert_eq!(certificate_rejection(&error), None);
+    println!("separate authentication control: SQL Server 18456");
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable TLS fixture and a separate DMV observer"]
+async fn verifies_encryption_on_ordinary_probe_session() {
+    let fixture = Fixture::load();
+    let name = fixture
+        .tls_name
+        .as_deref()
+        .expect("TLS fixture DNS name required");
+    let ca = fixture.ca.as_deref().expect("TLS fixture CA required");
+    let mut client = checked(
+        connect(&fixture, name, Some(ca), false).await,
+        "validate TLS",
+    );
+    let row = one(&mut client, "SELECT DB_NAME()").await;
+    assert_eq!(value::<&str>(&row, 0), fixture.database);
+    let session = value::<i16>(&one(&mut client, "SELECT @@SPID").await, 0);
+    let mut observer = match fixture.observer() {
+        Some(observer) => Some(checked(
+            connect(&observer, name, Some(ca), false).await,
+            "connect read-only DMV observer",
+        )),
+        None => None,
+    };
+    let lookup_client = observer.as_mut().unwrap_or(&mut client);
+    let recorded = checked(
+        lookup_client
+            .query(format!("{ENCRYPTION_LOOKUP}@P1"), &[&session])
+            .await,
+        "lookup ordinary probe session",
+    );
+    let row = checked(recorded.into_row().await, "read server encryption state")
+        .expect("ordinary probe connection is visible to the observer");
+    assert_eq!(value::<&str>(&row, 0), "TRUE");
+    assert_eq!(
+        value::<i16>(&one(&mut client, "SELECT @@SPID").await, 0),
+        session
+    );
+    println!("ordinary probe SPID {session} observed with native TCP encrypt_option=TRUE");
 }
 
 #[tokio::test]
