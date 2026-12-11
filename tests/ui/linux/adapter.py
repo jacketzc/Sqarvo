@@ -367,11 +367,11 @@ def mouse_click_surface(point, *, count=1):
 
 
 @contextmanager
-def mouse_drag(source=None, *, horizontal_fraction=0.25, start_surface=None):
+def mouse_drag(source=None, *, horizontal_fraction=0.25, vertical_fraction=0.5, start_surface=None):
     """Hold the primary button and move relative to accessible controls."""
     with _xtest_display() as (x11, xtest, display):
         client_origin = _pointer_origin()
-        origin = (_pointer_target(source, horizontal_fraction, client_origin=client_origin)
+        origin = (_pointer_target(source, horizontal_fraction, vertical_fraction, client_origin=client_origin)
                   if start_surface is None else
                   (client_origin[0] + start_surface[0], client_origin[1] + start_surface[1]))
         _mouse_motion(xtest, display, origin)
