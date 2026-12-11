@@ -29,7 +29,8 @@ const SOURCE: &str = r"
             THEN slot.num OPERATOR(pg_catalog.+) 1 END,
         opc.opcdefault AND am.amname OPERATOR(pg_catalog.=) 'btree'
             AND opns.nspname OPERATOR(pg_catalog.=) 'pg_catalog'
-            AND i.indcollation[slot.num] OPERATOR(pg_catalog.=) a.attcollation
+            AND i.indcollation[slot.num] OPERATOR(pg_catalog.=) a.attcollation,
+        pg_catalog.has_table_privilege(c.oid, 'DELETE')
     FROM pg_catalog.pg_class c
     JOIN pg_catalog.pg_namespace n ON n.oid OPERATOR(pg_catalog.=) c.relnamespace
     JOIN pg_catalog.pg_am heap ON heap.oid OPERATOR(pg_catalog.=) c.relam
@@ -57,9 +58,10 @@ const SOURCE: &str = r"
       AND i.indislive AND i.indimmediate AND con.convalidated AND NOT con.condeferrable
       AND a.attnum OPERATOR(pg_catalog.>) 0 AND NOT a.attisdropped
       AND pg_catalog.current_setting('transaction_read_only') OPERATOR(pg_catalog.=) 'off'
+      AND pg_catalog.current_setting('transaction_isolation') OPERATOR(pg_catalog.=) 'read committed'
       AND pg_catalog.has_database_privilege(pg_catalog.current_database(), 'TEMP')
-      AND (pg_catalog.has_table_privilege(c.oid, 'INSERT, UPDATE, DELETE')
-        OR pg_catalog.has_any_column_privilege(c.oid, 'INSERT, UPDATE'))
+      AND pg_catalog.has_table_privilege(c.oid, 'UPDATE, DELETE')
+      AND pg_catalog.has_any_column_privilege(c.oid, 'UPDATE')
     ORDER BY a.attnum USING OPERATOR(pg_catalog.<)
     LIMIT 1601
 ";
@@ -159,6 +161,7 @@ struct Source {
     attributes: Vec<Attribute>,
     primary_key: PrimaryKey,
     version: String,
+    can_delete: bool,
 }
 
 impl Source {
@@ -211,6 +214,7 @@ impl Source {
             attributes,
             primary_key,
             version,
+            can_delete: head.try_get(14)?,
         }))
     }
 
@@ -228,13 +232,15 @@ impl Source {
         }) {
             return None;
         }
-        QueryEditTarget::from_origins(
+        let mut target = QueryEditTarget::from_origins(
             self.object,
             &schema,
             self.primary_key,
             origins,
             self.version,
-        )
+        )?;
+        target.can_delete &= self.can_delete;
+        Some(target)
     }
 }
 
@@ -377,6 +383,33 @@ pub(crate) fn validate_object(object: &ObjectRef, guard: &QueryWriteGuard) -> Re
         return Err(stale());
     }
     Ok(())
+}
+
+/// Catalog SELECTs can retain stale metadata in a fixed-snapshot transaction,
+/// while the native parser and relcache already use the new table definition.
+/// Gate the actual write scope, including transactions using a session default.
+pub(crate) async fn ensure_write_isolation(session: &Session) -> Result<()> {
+    let row = session
+        .bounded(session.client.query_one(
+            "SELECT pg_catalog.current_setting('transaction_isolation')",
+            &[],
+        ))
+        .await?;
+    if crate::catalog::get::<&str>(&row, 0)? != "read committed" {
+        return Err(Error::failed_precondition(
+            ErrorCode::TABLE_DATA_READ_ONLY,
+            "PostgreSQL query editing requires Read Committed for current table metadata",
+        ));
+    }
+    Ok(())
+}
+
+/// Lock through the verified security-invoker view to cover its exact base
+/// OID. This excludes concurrent table definition changes while allowing
+/// ordinary row writes to contend at the original-value check.
+pub(crate) async fn lock_pinned(session: &Session, view: &str) -> Result<()> {
+    let sql = format!("LOCK TABLE {view} IN SHARE UPDATE EXCLUSIVE MODE");
+    session.bounded(session.client.batch_execute(&sql)).await
 }
 
 /// Call after the existing DML target is pinned to its native OID within the

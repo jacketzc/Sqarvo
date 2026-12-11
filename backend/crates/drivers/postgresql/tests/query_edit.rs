@@ -35,6 +35,10 @@ async fn connect(database: &str) -> Box<dyn DriverSession> {
 }
 
 async fn sql(session: &dyn DriverSession, sql: &str) -> ExecutionStart {
+    execute(session, sql).await.unwrap()
+}
+
+async fn execute(session: &dyn DriverSession, sql: &str) -> Result<ExecutionStart> {
     session
         .execute(ExecuteRequest {
             query_id: QueryId::new(),
@@ -43,7 +47,6 @@ async fn sql(session: &dyn DriverSession, sql: &str) -> ExecutionStart {
             timeout: Some(Duration::from_secs(10)),
         })
         .await
-        .unwrap()
 }
 
 fn first(start: ExecutionStart) -> Row {
@@ -60,7 +63,11 @@ struct Fixture {
 
 impl Fixture {
     async fn new() -> Self {
-        let session = connect("postgres").await;
+        Self::in_database("postgres").await
+    }
+
+    async fn in_database(database: &str) -> Self {
+        let session = connect(database).await;
         let schema = format!("Qe_{}", Uuid::new_v4().simple());
         let table = format!(r#""{schema}"."Items""#);
         sql(&*session, &format!(r#"CREATE SCHEMA "{schema}""#)).await;
@@ -447,7 +454,7 @@ async fn query_edit_rechecks_generation_and_locks_originals() {
     let mut compare = std::pin::pin!(apply(session, request));
     tokio::select! {
         outcome = &mut compare => panic!("guarded write settled before locking the row: {outcome:?}"),
-        waited = tokio::time::timeout(Duration::from_secs(8), wait_for_original_lock(&*check, editor_pid)) => {
+        waited = tokio::time::timeout(Duration::from_secs(8), wait_for_lock(&*check, editor_pid, "FOR UPDATE")) => {
             waited.expect("guarded write should wait inside SELECT FOR UPDATE");
         }
     }
@@ -514,12 +521,286 @@ async fn query_edit_rechecks_generation_and_locks_originals() {
     fixture.close().await;
 }
 
-async fn wait_for_original_lock(observer: &dyn DriverSession, editor_pid: i64) {
+async fn wait_for_lock(observer: &dyn DriverSession, editor_pid: i64, statement: &str) {
     let blocked = format!(
         "SELECT EXISTS (SELECT FROM pg_catalog.pg_stat_activity
-         WHERE pid = {editor_pid} AND wait_event_type = 'Lock' AND query LIKE '%FOR UPDATE')"
+         WHERE pid = {editor_pid} AND wait_event_type = 'Lock' AND strpos(query, '{statement}') > 0)"
     );
     while first(sql(observer, &blocked).await)[0].value != Value::Bool(true) {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable TLS PostgreSQL fixture"]
+async fn query_edit_rejects_a_fixed_snapshot_after_concurrent_ddl() {
+    let fixture = Fixture::new().await;
+    let session = &*fixture.session;
+    let writer = connect("postgres").await;
+    let original = fixture.select("*").await;
+    let target = original.edit_target.clone().unwrap();
+    let delete = request_delete(target, first(original));
+    let transaction = session
+        .begin_transaction(TransactionOptions {
+            isolation: IsolationLevel::RepeatableRead,
+            read_only: false,
+        })
+        .await
+        .unwrap();
+
+    // Establish the old catalog snapshot before DDL, without locking the target.
+    let catalog_count = format!(
+        "SELECT count(*) FROM pg_catalog.pg_attribute
+         WHERE attrelid = '{}'::regclass AND attnum > 0 AND NOT attisdropped",
+        fixture.table
+    );
+    assert_eq!(
+        first(sql(session, &catalog_count).await)[0].value,
+        Value::Int(4)
+    );
+    sql(
+        &*writer,
+        &format!(
+            "ALTER TABLE {} ADD COLUMN fresh int DEFAULT 83",
+            fixture.table
+        ),
+    )
+    .await;
+    let native = fixture.select("*").await;
+    assert!(native.edit_target.is_none());
+    assert_eq!(first(native)[4].value, Value::Int(83));
+    assert_eq!(
+        first(sql(session, &catalog_count).await)[0].value,
+        Value::Int(4)
+    );
+
+    assert_eq!(
+        apply(session, delete.clone()).await.unwrap_err().code(),
+        ErrorCode::TABLE_DATA_READ_ONLY
+    );
+    assert_eq!(
+        first_row_count(session, &fixture.table).await,
+        Value::Int(1)
+    );
+    session.commit_transaction(&transaction).await.unwrap();
+
+    sql(
+        session,
+        "SET default_transaction_isolation TO 'repeatable read'",
+    )
+    .await;
+    assert!(fixture.select("*").await.edit_target.is_none());
+    assert_eq!(
+        apply(session, delete).await.unwrap_err().code(),
+        ErrorCode::TABLE_DATA_READ_ONLY
+    );
+    assert_eq!(
+        first_row_count(&*writer, &fixture.table).await,
+        Value::Int(1)
+    );
+    fixture.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable TLS PostgreSQL fixture"]
+async fn query_edit_rechecks_ddl_that_commits_while_the_pin_waits() {
+    let fixture = Fixture::new().await;
+    let session = &*fixture.session;
+    let writer = connect("postgres").await;
+    let observer = connect("postgres").await;
+    let Value::Int(pid) = first(sql(session, "SELECT pg_catalog.pg_backend_pid()").await)[0].value
+    else {
+        panic!("expected native backend PID");
+    };
+    let original = fixture.select("*").await;
+    let target = original.edit_target.clone().unwrap();
+    let transaction = writer
+        .begin_transaction(TransactionOptions {
+            isolation: IsolationLevel::ReadCommitted,
+            read_only: false,
+        })
+        .await
+        .unwrap();
+    sql(
+        &*writer,
+        &format!(
+            "ALTER TABLE {} ADD COLUMN fresh int DEFAULT 73",
+            fixture.table
+        ),
+    )
+    .await;
+    let mut delete = std::pin::pin!(apply(session, request_delete(target, first(original))));
+    tokio::select! {
+        outcome = &mut delete => panic!("guarded delete settled before acquiring the native pin: {outcome:?}"),
+        waited = tokio::time::timeout(Duration::from_secs(8), wait_for_target_relation_lock(&*observer, pid, &fixture.table)) => {
+            waited.expect("write must wait on the target relation owned by ALTER TABLE");
+        }
+    }
+    writer.commit_transaction(&transaction).await.unwrap();
+    assert_eq!(delete.await.unwrap_err().code(), ErrorCode::SCHEMA_STALE);
+    assert_eq!(
+        first_row_count(session, &fixture.table).await,
+        Value::Int(1)
+    );
+    assert_eq!(
+        first(fixture.select("fresh").await)[0].value,
+        Value::Int(73)
+    );
+    fixture.close().await;
+}
+
+async fn wait_for_target_relation_lock(observer: &dyn DriverSession, pid: i64, table: &str) {
+    let query = format!(
+        "SELECT EXISTS (SELECT FROM pg_catalog.pg_locks WHERE pid = {pid}
+            AND locktype = 'relation' AND relation = '{table}'::pg_catalog.regclass
+            AND NOT granted)"
+    );
+    while first(sql(observer, &query).await)[0].value != Value::Bool(true) {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable TLS PostgreSQL fixture"]
+async fn query_edit_checks_update_lock_and_delete_permissions() {
+    let fixture = Fixture::new().await;
+    let session = &*fixture.session;
+    sql(
+        session,
+        &format!("REVOKE UPDATE ON {} FROM CURRENT_USER", fixture.table),
+    )
+    .await;
+    let select = fixture.select("*").await;
+    assert!(select.edit_target.is_none());
+    assert_eq!(first(select)[2].value, Value::Text("before".to_owned()));
+
+    sql(
+        session,
+        &format!("GRANT UPDATE (note) ON {} TO CURRENT_USER", fixture.table),
+    )
+    .await;
+    let select = fixture.select("*").await;
+    let target = select.edit_target.clone().unwrap();
+    assert!(target.can_delete);
+    let delete = request_delete(target, first(select));
+    sql(
+        session,
+        &format!("GRANT UPDATE ON {} TO CURRENT_USER", fixture.table),
+    )
+    .await;
+    sql(
+        session,
+        &format!("REVOKE DELETE ON {} FROM CURRENT_USER", fixture.table),
+    )
+    .await;
+
+    let select = fixture.select("*").await;
+    let target = select.edit_target.clone().unwrap();
+    assert!(!target.can_delete);
+    assert!(apply(session, delete.clone()).await.is_err());
+    let report = apply(session, update(target, first(select), "editable"))
+        .await
+        .unwrap();
+    assert!(report.results[0].outcome.is_applied());
+
+    sql(
+        session,
+        &format!("GRANT DELETE ON {} TO CURRENT_USER", fixture.table),
+    )
+    .await;
+    sql(
+        session,
+        &format!("REVOKE UPDATE ON {} FROM CURRENT_USER", fixture.table),
+    )
+    .await;
+    sql(
+        session,
+        &format!("GRANT UPDATE (note) ON {} TO CURRENT_USER", fixture.table),
+    )
+    .await;
+    let select = fixture.select("*").await;
+    let target = select.edit_target.clone().unwrap();
+    assert!(target.can_delete);
+    let report = apply(session, request_delete(target, first(select)))
+        .await
+        .unwrap();
+    assert!(report.results[0].outcome.is_applied());
+    fixture.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable TLS database with SELECT revoked on pg_catalog.pg_inherits"]
+async fn query_edit_catalog_probe_error_preserves_explicit_transaction() {
+    let database = std::env::var("D03_PG_TEST_DENIED_CATALOG_DB").expect("disposable ACL database");
+    assert!(database.starts_with("d03_qe_acl_"));
+    let fixture = Fixture::in_database(&database).await;
+    let session = &*fixture.session;
+    let denied = execute(session, "SELECT * FROM pg_catalog.pg_inherits LIMIT 0").await;
+    assert!(denied.is_err(), "fixture must deny the catalog read");
+
+    let transaction = session
+        .begin_transaction(TransactionOptions {
+            isolation: IsolationLevel::ReadCommitted,
+            read_only: false,
+        })
+        .await
+        .unwrap();
+    sql(
+        session,
+        &format!("UPDATE {} SET note = 'before probe'", fixture.table),
+    )
+    .await;
+    let select = fixture.select("*").await;
+    assert!(select.edit_target.is_none());
+    assert_eq!(
+        first(select)[2].value,
+        Value::Text("before probe".to_owned())
+    );
+    sql(session, &format!("UPDATE {} SET other = 24", fixture.table)).await;
+    session.commit_transaction(&transaction).await.unwrap();
+
+    let row = first(fixture.select("*").await);
+    assert_eq!(row[2].value, Value::Text("before probe".to_owned()));
+    assert_eq!(row[3].value, Value::Int(24));
+    fixture.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable TLS PostgreSQL fixture"]
+async fn query_edit_refuses_multi_table_reads_and_writes() {
+    let fixture = Fixture::new().await;
+    let session = &*fixture.session;
+    let table = &fixture.table;
+    let peer = format!(r#""{}".peer"#, fixture.schema);
+    sql(
+        session,
+        &format!("CREATE TABLE {peer} (part int PRIMARY KEY, note text)"),
+    )
+    .await;
+    sql(session, &format!("INSERT INTO {peer} VALUES (22, 'peer')")).await;
+    for statement in [
+        format!(r#"SELECT a.part, a."Part", a.note FROM {table} a JOIN {peer} b USING (part)"#),
+        format!(
+            r#"SELECT a.part, a."Part", a.note FROM {table} a, {peer} b WHERE a.part = b.part"#
+        ),
+        format!(
+            r#"UPDATE {table} a SET note = b.note FROM {peer} b WHERE a.part = b.part RETURNING a.part, a."Part", a.note"#
+        ),
+        format!(
+            r#"WITH changed AS (UPDATE {peer} SET note = 'cte' RETURNING part) SELECT a.part, a."Part", a.note FROM {table} a"#
+        ),
+    ] {
+        let read = sql(session, &statement).await;
+        assert!(read.edit_target.is_none(), "{statement}");
+        assert_eq!(first(read)[0].value, Value::Int(22));
+    }
+    assert_eq!(
+        first(fixture.select("note").await)[0].value,
+        Value::Text("peer".to_owned())
+    );
+    assert_eq!(
+        first(sql(session, &format!("SELECT note FROM {peer}")).await)[0].value,
+        Value::Text("cte".to_owned())
+    );
+    fixture.close().await;
 }
