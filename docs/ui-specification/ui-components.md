@@ -4202,7 +4202,7 @@ MCP 管理页的服务器、策略和 Agent 接入，以及启动态和已连接
 | `workspace.manage.menu.mcp_access` | 　　　MCP 数据访问 | item | active | done |
 | `workspace.manage.menu.mcp_readonly` | 　　　MCP 只读 | item | active | done |
 | `workspace.status.mcp_indicator` | 　　MCP 访问状态 | control | active | done |
-| `workspace.mcp_management` | 　MCP 管理 | container | active | partial |
+| `workspace.mcp_management` | 　MCP 管理 | container | active | done |
 | `workspace.mcp_management.service` | 　　HTTP 服务 | control | active | done |
 | `workspace.mcp_management.agent` | 　　Agent 接入 | control | active | done |
 | `workspace.mcp_management.token` | 　　访问令牌管理 | item | active | done |
@@ -4257,7 +4257,7 @@ kind `container` · status `active` · parent `workspace`
 
 - 无障碍：可访问名「MCP 管理」；Tab 打开后依次浏览 HTTP 服务、权限管理、Agent 接入、访问令牌管理
 - 原生控件：gtk:AdwDialog + AdwPreferencesPage
-- 同步：Linux partial（已接入原生关闭按钮，待在 GNOME Wayland 会话中完成 AT-SPI 验收。）
+- 同步：Linux done（统一隔离入口 --gtk-tests 下使用 GNOME Shell 50.1 私有 Wayland compositor（禁用 XWayland）。AT-SPI 读取 MCP 管理对话框和唯一可用的原生 Close 按钮，点击关闭。验证后端握手前的不可用文案和握手后从状态栏重开、读取 HTTP 停止及访问关闭状态并关闭。客户端完成 Wayland registry 与 xdg_wm_base 协商。）
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
