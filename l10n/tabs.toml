@@ -1242,6 +1242,18 @@ en = "MySQL"
 status = "done"
 
 [[entry]]
+key = "tabs.query_editor_dialect_postgresql"
+zh = "PostgreSQL"
+en = "PostgreSQL"
+status = "done"
+
+[[entry]]
+key = "tabs.query_editor_dialect_sqlserver"
+zh = "SQL Server"
+en = "SQL Server"
+status = "done"
+
+[[entry]]
 key = "tabs.assist_find"
 zh = "查找文本"
 en = "Find text"

@@ -3955,12 +3955,12 @@ kind `control` · status `active` · parent `tabs.query.editor`
 - 样式：尺寸 `query_editor_status_height`、`font_status`、`gap_sm`、`gap_md`
 - 无障碍：可访问名「编辑器状态」；Tab 状态标签不接受键盘焦点
 - 原生控件：gtk:GtkBox + GtkLabel
-- 同步：Linux done（隔离 runner 的 test_29_sql_editor.py：AT-SPI 读取分组「编辑器状态」及通用 SQL / SQLite、光标第 2 行第 41 列、Spaces:4 和 UTF-8，确认 SQLite 使用通用高亮时的可访问描述。 S19-R1 定向复验 SQLite 状态组、各字段及实际光标行列的可访问读取。）
+- 同步：Linux done（隔离 runner 的 test_29_sql_editor.py：AT-SPI 读取分组「编辑器状态」及通用 SQL / SQLite、光标第 2 行第 41 列、Spaces:4 和 UTF-8，确认 SQLite 使用通用高亮时的可访问描述。 S19-R1 定向复验 SQLite 状态组、各字段及实际光标行列的可访问读取。隔离 GTK 功能用例 sql_dialect_status_tracks_the_bound_driver 验证连接驱动变化后编辑器显示 MySQL、PostgreSQL、SQL Server、SQLite，以及解绑后显示通用 SQL。）
 - 实现备注：状态栏两侧内容垂直居中，局部选项按钮的纵向自然尺寸受整行度量约束。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| load | 编辑器可见 | 显示实际方言、以一为起点的逻辑光标行列、Spaces:4、UTF-8。UTF-8 表示内存缓冲区编码。 | `src/sql_editor.rs` |
+| load | 编辑器可见 | 显示实际方言、以一为起点的逻辑光标行列、Spaces:4、UTF-8。切到 MySQL、PostgreSQL 或 SQL Server 会话后使用对应引擎名称，安装的 GtkSourceView 无法载入对应语法时，状态说明使用通用 SQL 高亮。UTF-8 表示内存缓冲区编码。 | `src/sql_editor.rs` |
 
 ### `tabs.query.editor.options` 编辑器选项
 

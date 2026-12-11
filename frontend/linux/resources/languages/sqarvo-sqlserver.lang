@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<language id="sqarvo-sqlserver" name="Sqarvo T-SQL" version="2.0" section="Source">
+  <styles>
+    <style id="identifier" name="Identifier" map-to="def:identifier"/>
+    <style id="keyword" name="Keyword" map-to="sql:keyword"/>
+    <style id="type" name="Type" map-to="sql:type"/>
+  </styles>
+  <default-regex-options case-sensitive="false"/>
+  <definitions>
+    <context id="identifier" style-ref="identifier">
+      <start>\[</start>
+      <end>\](?!\])</end>
+      <include>
+        <context id="escaped-bracket">
+          <match>\]\]</match>
+        </context>
+      </include>
+    </context>
+    <context id="parameter" style-ref="identifier">
+      <match>@@?[[:alpha:]_][[:alnum:]_@$#]*</match>
+    </context>
+    <context id="batch-separator" style-ref="keyword">
+      <match>^[ \t]*GO(?:[ \t]+[1-9][0-9]*)?(?=[ \t]*(?:--|/\*|$))</match>
+    </context>
+    <context id="native-types" style-ref="type">
+      <keyword>DATETIMEOFFSET</keyword>
+      <keyword>UNIQUEIDENTIFIER</keyword>
+      <keyword>VARBINARY</keyword>
+      <keyword>MONEY</keyword>
+    </context>
+    <context id="sqarvo-sqlserver">
+      <include>
+        <context ref="identifier"/>
+        <context ref="parameter"/>
+        <context ref="batch-separator"/>
+        <context ref="native-types"/>
+        <context ref="sql:sql"/>
+      </include>
+    </context>
+  </definitions>
+</language>
