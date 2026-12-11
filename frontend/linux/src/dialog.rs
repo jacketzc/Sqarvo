@@ -112,6 +112,7 @@ pub struct ConnectionDialog {
     database_row: adw::EntryRow,
     username_row: adw::EntryRow,
     tls_row: adw::ComboRow,
+    tls_modes: Cell<&'static [TlsMode]>,
     password_row: adw::PasswordEntryRow,
     path_row: adw::EntryRow,
     existing_file: RefCell<Option<crate::sqlite_open::FileIdentity>>,
@@ -304,6 +305,7 @@ impl ConnectionDialog {
             database_row,
             username_row,
             tls_row,
+            tls_modes: Cell::new(&TlsMode::ALL),
             password_row,
             path_row,
             existing_file: RefCell::default(),
@@ -584,7 +586,6 @@ impl ConnectionDialog {
         if inputs.port.trim().is_empty() {
             inputs.port = default_port.to_string();
         }
-        self.rebuild_tls_model(inputs.tls_mode);
         self.write_server_inputs(&inputs);
     }
 
@@ -594,7 +595,7 @@ impl ConnectionDialog {
             port: self.port_row.text().to_string(),
             database: self.database_row.text().to_string(),
             username: self.username_row.text().to_string(),
-            tls_mode: TlsMode::from_index(self.tls_row.selected()),
+            tls_mode: self.selected_tls_mode(self.tls_row.selected()),
         }
     }
 
@@ -603,7 +604,7 @@ impl ConnectionDialog {
         self.port_row.set_text(&inputs.port);
         self.database_row.set_text(&inputs.database);
         self.username_row.set_text(&inputs.username);
-        self.tls_row.set_selected(inputs.tls_mode.index());
+        self.rebuild_tls_model(inputs.tls_mode);
     }
 
     /// 当前驱动的能力串；没有驱动（或后端未返回驱动）时为空，按「不支持」处理。
@@ -619,18 +620,33 @@ impl ConnectionDialog {
     /// 同一个 [`TlsMode`]；序号按列表长度 clamp，避免将来档位增减时越界。
     fn rebuild_tls_model(&self, current: TlsMode) {
         let capabilities = self.selected_capabilities();
-        let (labels, selected) = tls_model_for(current, capabilities);
+        let modes = self
+            .selected_choice()
+            .map_or(&TlsMode::ALL[..], |choice| choice.form.tls_modes());
+        let (labels, selected) = tls_model_for(current, capabilities, modes);
         let label_refs: Vec<&str> = labels.iter().map(String::as_str).collect();
+        self.tls_modes.set(modes);
         self.tls_row
             .set_model(Some(&gtk::StringList::new(&label_refs)));
         self.tls_row.set_selected(selected);
         self.apply_tls_subtitle(selected);
     }
 
+    fn selected_tls_mode(&self, index: u32) -> TlsMode {
+        let modes = self.tls_modes.get();
+        if modes == TlsMode::ALL {
+            return TlsMode::from_index(index);
+        }
+        modes
+            .get(index as usize)
+            .copied()
+            .unwrap_or(TlsMode::VerifyFull)
+    }
+
     /// 同步 TLS 行的副标题：驱动做不到「只校链」却选了 `verify-ca` 时必须说明。
     fn apply_tls_subtitle(&self, selected: u32) {
         self.tls_row.set_subtitle(tls_subtitle_for(
-            TlsMode::from_index(selected),
+            self.selected_tls_mode(selected),
             self.selected_capabilities(),
         ));
     }
@@ -955,18 +971,22 @@ impl ConnectionDialog {
 
 /// 按驱动能力生成 TLS 下拉框的标签，并给出 `current` 档位在新列表里的序号。
 ///
-/// 标签数量与顺序始终与 [`TlsMode::ALL`] 一致，因此序号即档位序号；仍按列表长度
-/// clamp，将来档位增减（或列表为空）时不会越界，越界时回落到默认档 `Preferred`
-/// （与 `TlsMode::from_index` 的语义一致）。
-///
-/// 拆成纯函数而不是内联在 GTK 代码里：驱动切换时的标签/序号映射可以脱离显示环境测试。
-fn tls_model_for(current: TlsMode, capabilities: &[String]) -> (Vec<String>, u32) {
-    let labels: Vec<String> = TlsMode::ALL
+/// 遇到目标驱动不支持的加密档位时选其完整校验，仍尊重显式禁用。
+fn tls_model_for(
+    current: TlsMode,
+    capabilities: &[String],
+    modes: &[TlsMode],
+) -> (Vec<String>, u32) {
+    let labels: Vec<String> = modes
         .iter()
         .map(|mode| mode.label_for(capabilities))
         .collect();
-    let last = u32::try_from(labels.len().saturating_sub(1)).unwrap_or(0);
-    (labels, current.index().min(last))
+    let selected = modes
+        .iter()
+        .position(|mode| *mode == current)
+        .or_else(|| modes.iter().position(|mode| *mode == TlsMode::VerifyFull))
+        .unwrap_or(0);
+    (labels, u32::try_from(selected).unwrap_or(0))
 }
 
 /// TLS 行的副标题：只有「选了 `verify-ca` 且驱动做不到只校链」时才有说明。
@@ -1075,7 +1095,7 @@ mod tests {
             adw::init().unwrap();
             let dialog = ConnectionDialog::build(&[
                 driver("mysql", "MySQL", &[]),
-                driver("postgresql", "PostgreSQL", &["tls_verify_ca_chain_only"]),
+                driver("postgresql", "PostgreSQL", &[]),
                 driver("sqlserver", "SQL Server", &[]),
                 driver("oracle", "Oracle", &[]),
                 driver("sqlite", "SQLite", &[]),
@@ -1110,7 +1130,10 @@ mod tests {
                     dialog.database_row.title(),
                     crate::l10n::t("dialogs.row_database")
                 );
-                assert_eq!(dialog.tls_row.selected(), TlsMode::VerifyFull.index());
+                assert_eq!(dialog.read_server_inputs().tls_mode, TlsMode::VerifyFull);
+                if id == "postgresql" {
+                    assert_eq!(dialog.tls_row.model().unwrap().n_items(), 2);
+                }
                 assert!(dialog.password_row.text().is_empty());
                 dialog.username_row.set_text("synthetic-user");
                 dialog.password_row.set_text("synthetic-password");
@@ -1123,10 +1146,11 @@ mod tests {
                 assert!(params.database.is_empty());
             }
             dialog.driver_row.set_selected(1);
-            dialog.tls_row.set_selected(TlsMode::VerifyCa.index());
+            dialog.tls_row.set_selected(1);
+            assert_eq!(dialog.read_server_inputs().tls_mode, TlsMode::Disabled);
             dialog.driver_row.set_selected(2);
             dialog.driver_row.set_selected(1);
-            assert_eq!(dialog.tls_row.selected(), TlsMode::VerifyFull.index());
+            assert_eq!(dialog.read_server_inputs().tls_mode, TlsMode::VerifyFull);
 
             let saved = SavedConnection {
                 driver: "mysql".into(),
@@ -1150,7 +1174,7 @@ mod tests {
             dialog.port_row.set_text("15432");
             dialog.database_row.set_text("other_db");
             dialog.username_row.set_text("other_user");
-            dialog.tls_row.set_selected(TlsMode::Disabled.index());
+            dialog.tls_row.set_selected(1);
             assert_eq!(
                 dialog.draft().unwrap_err(),
                 crate::l10n::t("dialogs.form_password_required")
@@ -1222,7 +1246,7 @@ mod tests {
             dialog.driver_row.set_selected(0);
             assert_eq!(dialog.host_row.text(), "127.0.0.1");
             assert_eq!(dialog.port_row.text(), "5432");
-            assert_eq!(dialog.tls_row.selected(), TlsMode::Preferred.index());
+            assert_eq!(dialog.read_server_inputs().tls_mode, TlsMode::VerifyFull);
         });
     }
 
@@ -1320,13 +1344,13 @@ mod tests {
     fn verify_ca_label_marks_degradation_only_without_chain_only_capability() {
         // MariaDB：能力串不含 `tls_verify_ca_chain_only` → verify-ca 实为 verify-full。
         let mariadb = driver("mariadb", "MariaDB", &[]);
-        let (labels, _) = tls_model_for(TlsMode::VerifyCa, &mariadb.capabilities);
+        let (labels, _) = tls_model_for(TlsMode::VerifyCa, &mariadb.capabilities, &TlsMode::ALL);
         let verify_ca = &labels[TlsMode::VerifyCa.index() as usize];
         assert!(verify_ca.contains("等同 verify-full"), "{verify_ca}");
 
         // 声明了 chain-only 的驱动：标注必须自动消失，不能按驱动 ID 硬编码。
         let chain_only = driver("postgresql", "PostgreSQL", &["tls_verify_ca_chain_only"]);
-        let (labels, _) = tls_model_for(TlsMode::VerifyCa, &chain_only.capabilities);
+        let (labels, _) = tls_model_for(TlsMode::VerifyCa, &chain_only.capabilities, &TlsMode::ALL);
         assert_eq!(
             labels[TlsMode::VerifyCa.index() as usize],
             TlsMode::VerifyCa.label()
@@ -1357,7 +1381,7 @@ mod tests {
         let chain_only = driver("postgresql", "PostgreSQL", &["tls_verify_ca_chain_only"]);
         for mode in TlsMode::ALL {
             // 选中档位 → 新列表序号的映射必须回到同一个档位（标签变长变短都不许错位）。
-            let (labels, selected) = tls_model_for(mode, &mariadb.capabilities);
+            let (labels, selected) = tls_model_for(mode, &mariadb.capabilities, &TlsMode::ALL);
             assert_eq!(TlsMode::from_index(selected), mode);
             assert_eq!(labels.len(), TlsMode::ALL.len());
             assert_eq!(
@@ -1366,8 +1390,11 @@ mod tests {
             );
 
             // 切到另一个驱动：重建后仍是同一档位，且标签取自新驱动。
-            let (labels, selected) =
-                tls_model_for(TlsMode::from_index(selected), &chain_only.capabilities);
+            let (labels, selected) = tls_model_for(
+                TlsMode::from_index(selected),
+                &chain_only.capabilities,
+                &TlsMode::ALL,
+            );
             assert_eq!(TlsMode::from_index(selected), mode);
             assert_eq!(
                 labels[selected as usize],

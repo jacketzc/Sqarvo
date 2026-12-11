@@ -65,6 +65,13 @@ impl FormDriver {
     pub fn uses_default_database(self) -> bool {
         matches!(self, Self::PostgreSql | Self::SqlServer)
     }
+
+    pub fn tls_modes(self) -> &'static [TlsMode] {
+        match self {
+            Self::PostgreSql => &[TlsMode::VerifyFull, TlsMode::Disabled],
+            _ => &TlsMode::ALL,
+        }
+    }
 }
 
 /// 一个驱动族需要显示的字段集合。
