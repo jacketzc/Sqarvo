@@ -1326,8 +1326,38 @@ static START: OnceLock<Instant> = OnceLock::new();
 /// Enable the fetch session-loss probe only in an explicitly requested isolated debug run.
 #[cfg(debug_assertions)]
 pub(crate) fn verify_fetch_session_loss() -> bool {
-    std::env::var_os("SQARVO_UI_SCOPE").is_some()
-        && std::env::var("SQARVO_QA_VERIFY_FETCH_SESSION_LOSS").as_deref() == Ok("1")
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        if std::env::var("SQARVO_QA_VERIFY_FETCH_SESSION_LOSS").as_deref() != Ok("1") {
+            return false;
+        }
+        let (Ok(scope), Ok(run_dir), Ok(bus_address)) = (
+            std::env::var("SQARVO_UI_SCOPE"),
+            std::env::var("SQARVO_UI_RUN_DIR"),
+            std::env::var("DBUS_SESSION_BUS_ADDRESS"),
+        ) else {
+            return false;
+        };
+        let Some(run_name) = std::path::Path::new(&run_dir)
+            .file_name()
+            .and_then(|name| name.to_str())
+        else {
+            return false;
+        };
+        if !run_name.starts_with("sqarvo-ui.")
+            || scope != format!("{run_name}.scope")
+            || !bus_address.starts_with(&format!("unix:path={run_dir}/session,"))
+        {
+            return false;
+        }
+        let suffix = format!("/{scope}");
+        std::fs::read_to_string("/proc/self/cgroup").is_ok_and(|membership| {
+            membership.lines().any(|line| {
+                line.strip_prefix("0::")
+                    .is_some_and(|path| path.ends_with(&suffix))
+            })
+        })
+    })
 }
 
 /// 解析命令行参数（`main` 调用一次）。失败时返回可读中文原因。
