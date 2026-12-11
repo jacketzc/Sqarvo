@@ -1,5 +1,6 @@
 use std::collections::VecDeque;
 use std::future::Future;
+use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as SyncMutex};
@@ -24,7 +25,10 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::connect::{Transport, quiet};
-use crate::error::{cancelled, deadline, disconnected, invalid_value, postgres, unsupported};
+use crate::error::{
+    RESULT_UNREADABLE, cancelled, commit_error, deadline, disconnected, invalid_value,
+    outcome_unknown, postgres, result_unreadable, unsupported,
+};
 use crate::value::{Bind, PAGE_BYTES, columns, decode_row, result_limit};
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
@@ -53,6 +57,8 @@ pub(crate) struct PhysicalSession {
     connection: JoinHandle<()>,
     closed: AtomicBool,
     transport: Transport,
+    peer: SocketAddr,
+    frame_limit: Arc<AtomicBool>,
     standard_strings: Arc<AtomicBool>,
     // Each physical connection has one protocol owner. Keep the async mutex
     // across I/O to prevent a cancel from reaching a different operation.
@@ -67,6 +73,8 @@ pub(crate) struct State {
     transaction: Option<TransactionId>,
     last_finished: Option<TransactionId>,
     manual_transaction: bool,
+    pub(crate) browse_origins:
+        std::collections::HashMap<sqarvo_driver_api::QualifiedName, crate::table::BrowseOrigin>,
 }
 
 impl State {
@@ -77,7 +85,15 @@ impl State {
 
 struct Buffered {
     id: QueryId,
+    generation: Uuid,
     sets: Vec<CachedRows>,
+    expiry: CancellationToken,
+}
+
+impl Drop for Buffered {
+    fn drop(&mut self) {
+        self.expiry.cancel();
+    }
 }
 
 #[derive(Default)]
@@ -110,6 +126,7 @@ impl CachedRows {
 #[derive(Clone)]
 struct Operation {
     id: QueryId,
+    generation: Uuid,
     signal: CancellationToken,
     caller: QueryCancellation,
     deadline: Instant,
@@ -119,6 +136,7 @@ impl Operation {
     fn new(request: &ExecuteRequest, caller: QueryCancellation) -> Self {
         Self {
             id: request.query_id,
+            generation: Uuid::new_v4(),
             signal: CancellationToken::new(),
             caller,
             deadline: Instant::now()
@@ -159,6 +177,7 @@ struct Cursor {
     token: String,
     pending: Option<(Row, usize)>,
     done: bool,
+    expiry: Option<CancellationToken>,
 }
 
 impl Cursor {
@@ -230,6 +249,14 @@ impl Cursor {
     }
 }
 
+impl Drop for Cursor {
+    fn drop(&mut self) {
+        if let Some(expiry) = &self.expiry {
+            expiry.cancel();
+        }
+    }
+}
+
 /// Dropping a polled native future without a settled outcome retires the socket.
 struct InFlight<'a> {
     session: &'a Session,
@@ -245,6 +272,7 @@ impl Drop for InFlight<'_> {
 }
 
 impl Session {
+    #[allow(clippy::too_many_arguments)] // Connection facts move together into their sole owner.
     pub(crate) fn new(
         client: Client,
         connection: JoinHandle<()>,
@@ -252,6 +280,8 @@ impl Session {
         database: String,
         version: String,
         standard_strings: Arc<AtomicBool>,
+        peer: SocketAddr,
+        frame_limit: Arc<AtomicBool>,
     ) -> Self {
         Self(Arc::new(PhysicalSession {
             id: SessionId::new(),
@@ -261,6 +291,8 @@ impl Session {
             connection,
             closed: AtomicBool::new(false),
             transport,
+            peer,
+            frame_limit,
             standard_strings,
             state: Arc::new(Mutex::new(State::default())),
             active: SyncMutex::new(None),
@@ -322,6 +354,8 @@ impl Session {
         &self,
         operation: &Operation,
         future: impl Future<Output = std::result::Result<T, tokio_postgres::Error>>,
+        dispatched: bool,
+        confirmed: impl FnOnce(&T) -> bool,
     ) -> Result<T> {
         let mut guard = InFlight {
             session: self,
@@ -332,33 +366,123 @@ impl Session {
             biased;
             result = &mut future => {
                 guard.armed = false;
-                result.map_err(|error| postgres(&error))
+                result.map_err(|error| self.execution_error(&error, dispatched))
             }
             reason = operation.interruption() => {
-                let cancel = quiet(self.transport.cancel(self.client.cancel_token()));
-                if let Ok((Ok(()), Err(error))) = timeout(CLEANUP_TIMEOUT, async {
-                    tokio::join!(cancel, future)
-                }).await
-                    && error.code() == Some(&tokio_postgres::error::SqlState::QUERY_CANCELED)
-                {
-                    guard.armed = false;
+                let cancel = quiet(self.transport.cancel(self.peer, self.client.cancel_token()));
+                match timeout(CLEANUP_TIMEOUT, async { tokio::join!(cancel, future) }).await {
+                    Ok((cancel, Err(error))) if error.code() == Some(&tokio_postgres::error::SqlState::QUERY_CANCELED) => {
+                        // A confirmed signal leaves no pending interrupt. A failed
+                        // cancel exchange still requires retirement before reuse.
+                        guard.armed = cancel.is_err() || !error.as_db_error().is_some_and(|native|
+                            native.routine() == Some("ProcessInterrupts")
+                                && native.message() == "canceling statement due to user request"
+                        );
+                        Err(reason)
+                    }
+                    Ok((_, Ok(value))) if confirmed(&value) => Ok(value),
+                    Ok((_, Err(error))) if error.as_db_error().is_some() => Err(self.execution_error(&error, dispatched)),
+                    _ if dispatched => Err(outcome_unknown(self.frame_limit.load(Ordering::Acquire))),
+                    _ => Err(reason),
                 }
-                // An unconfirmed cancel may still reach the backend. The
-                // connection is retired before another statement can run.
-                Err(reason)
+                // Even a successful command may have raced with a late CancelRequest.
+                // The guard retires the socket unless cancellation was acknowledged.
             }
+        }
+    }
+
+    fn execution_error(&self, error: &tokio_postgres::Error, dispatched: bool) -> Error {
+        let mapped = postgres(error);
+        if dispatched
+            && (matches!(mapped.category(), sqarvo_common::ErrorCategory::Unavailable)
+                || mapped.code() == ErrorCode::SESSION_NOT_FOUND)
+        {
+            self.retire();
+            outcome_unknown(self.frame_limit.load(Ordering::Acquire))
+        } else {
+            mapped
         }
     }
 
     async fn read_cursor(&self, cursor: &mut Cursor, limit: u32) -> Result<ResultBatch> {
         let operation = cursor.operation.clone();
-        let result = self.native(&operation, cursor.read(limit)).await?;
-        match result {
+        let rows = self
+            .native(
+                &operation,
+                async {
+                    let rows = cursor.read(limit).await?;
+                    if rows.is_err() {
+                        cursor.drain().await?;
+                    }
+                    Ok((rows, cursor.done))
+                },
+                true,
+                |(_, done)| *done,
+            )
+            .await?
+            .0;
+        match rows {
             Ok(rows) => Ok(cursor.batch(rows)),
-            Err(error) => {
-                self.native(&operation, cursor.drain()).await?;
-                Err(error)
+            Err(_) => Err(result_unreadable(cursor.stream.rows_affected())),
+        }
+    }
+
+    fn watch_cursor(&self, cursor: &mut Cursor) {
+        let weak = Arc::downgrade(&self.0);
+        let operation = cursor.operation.clone();
+        let expiry = CancellationToken::new();
+        cursor.expiry = Some(expiry.clone());
+        tokio::spawn(async move {
+            tokio::select! {
+                () = expiry.cancelled() => return,
+                _ = operation.interruption() => {}
             }
+            let Some(session) = weak.upgrade().map(Session) else {
+                return;
+            };
+            let mut state = session.state.lock().await;
+            if state
+                .cursor
+                .as_ref()
+                .is_some_and(|cursor| cursor.operation.generation == operation.generation)
+            {
+                let mut cursor = state.cursor.take().expect("cursor validated under lock");
+                let _ = session
+                    .native(&operation, cursor.drain(), true, |()| true)
+                    .await;
+                session.active().take();
+            }
+        });
+    }
+
+    fn buffered(&self, operation: &Operation, sets: Vec<CachedRows>) -> Buffered {
+        let weak = Arc::downgrade(&self.0);
+        let deadline = operation.deadline;
+        let generation = operation.generation;
+        let expiry = CancellationToken::new();
+        let disarm = expiry.clone();
+        tokio::spawn(async move {
+            tokio::select! {
+                () = disarm.cancelled() => return,
+                () = sleep_until(deadline) => {}
+            }
+            let Some(session) = weak.upgrade() else {
+                return;
+            };
+            let mut state = session.state.lock().await;
+            if state
+                .buffered
+                .as_ref()
+                .is_some_and(|result| result.generation == generation)
+            {
+                state.buffered = None;
+            }
+        });
+        Buffered {
+            id: operation.id,
+            generation,
+            sets,
+            expiry,
         }
     }
 
@@ -409,13 +533,16 @@ impl Session {
         sql: &str,
     ) -> Result<(tokio_postgres::Statement, StatementSummary, Option<bool>)> {
         operation.check()?;
+        self.ensure_open()?;
         let transaction = crate::catalog::transaction_command(sql);
         if state.transaction.is_some() && transaction.is_some() {
             return Err(unsupported(
                 "Use the transaction controls for the active PostgreSQL transaction",
             ));
         }
-        let statement = self.native(operation, self.client.prepare(sql)).await?;
+        let statement = self
+            .native(operation, self.client.prepare(sql), false, |_| true)
+            .await?;
         operation.check()?;
         let summary = StatementSummary {
             index: 0,
@@ -440,6 +567,7 @@ impl Session {
             pending: None,
             token: String::new(),
             done: false,
+            expiry: None,
         })
     }
 
@@ -461,37 +589,53 @@ impl Session {
             .zip(statement.params())
             .map(|(value, ty)| Bind::checked(value, ty))
             .collect::<Result<Vec<_>>>()?;
-        // BindComplete can arrive just before an ErrorResponse. Keep the first
-        // read in the same cancellation scope so a native error settles it.
-        let (mut cursor, rows) = self
-            .native(operation, async {
-                let mut cursor = self.open_cursor(operation, &statement, params).await?;
-                let rows = if summary.has_result_set {
-                    cursor.read(batch_size(request.max_rows)).await?
-                } else {
-                    cursor.drain().await?;
-                    Ok(Vec::new())
-                };
-                Ok((cursor, rows))
-            })
+        // BindComplete can precede ErrorResponse. Read the first native result
+        // in the same cancellation scope. Statements that can return a write
+        // receipt are settled before exposing rows since Fetch has no receipt.
+        let cache = summary.has_result_set && !crate::script::can_stream(&request.sql);
+        let (mut cursor, rows, cached) = self
+            .native(
+                operation,
+                async {
+                    let mut cursor = self.open_cursor(operation, &statement, params).await?;
+                    let mut rows = Ok(Vec::new());
+                    let mut cached = Ok(CachedRows::default());
+                    if cache {
+                        let (mut rows_left, mut bytes_left) = (MAX_SCRIPT_ROWS, PAGE_BYTES);
+                        cached = cursor.cache(&mut rows_left, &mut bytes_left).await?;
+                    } else if summary.has_result_set {
+                        rows = cursor.read(batch_size(request.max_rows)).await?;
+                    }
+                    if !summary.has_result_set || rows.is_err() || cached.is_err() {
+                        cursor.drain().await?;
+                    }
+                    Ok((cursor, rows, cached))
+                },
+                true,
+                |(cursor, _, _)| cursor.done,
+            )
             .await?;
-        let first_batch = if summary.has_result_set {
-            let rows = match rows {
-                Ok(rows) => rows,
-                Err(error) => {
-                    self.native(operation, cursor.drain()).await?;
-                    return Err(error);
-                }
-            };
+        let affected = cursor.stream.rows_affected();
+        let rows = rows.map_err(|_| result_unreadable(affected))?;
+        let first_batch = if cache {
+            let mut cached = cached.map_err(|_| result_unreadable(affected))?;
+            let batch = cached.take(0, batch_size(request.max_rows));
+            if batch.has_more {
+                state.buffered = Some(self.buffered(operation, vec![cached]));
+            }
+            summary.rows_affected = affected;
+            Some(batch)
+        } else if summary.has_result_set {
             let batch = cursor.batch(rows);
             if cursor.done {
-                summary.rows_affected = cursor.stream.rows_affected();
+                summary.rows_affected = affected;
             } else {
+                self.watch_cursor(&mut cursor);
                 state.cursor = Some(cursor);
             }
             Some(batch)
         } else {
-            summary.rows_affected = cursor.stream.rows_affected();
+            summary.rows_affected = affected;
             if let Some(transaction) = transaction {
                 state.manual_transaction = transaction;
             }
@@ -528,26 +672,30 @@ impl Session {
                 if !statement.params().is_empty() {
                     return Err(invalid_value());
                 }
-                let (mut cursor, cached) = self
-                    .native(operation, async {
-                        let mut cursor =
-                            self.open_cursor(operation, &statement, Vec::new()).await?;
-                        let cached = if discard || !summary.has_result_set {
-                            cursor.drain().await?;
-                            Ok(CachedRows::default())
-                        } else {
-                            cursor.cache(&mut rows_left, &mut bytes_left).await?
-                        };
-                        Ok((cursor, cached))
-                    })
+                let (cursor, cached) = self
+                    .native(
+                        operation,
+                        async {
+                            let mut cursor =
+                                self.open_cursor(operation, &statement, Vec::new()).await?;
+                            let cached = if discard || !summary.has_result_set {
+                                cursor.drain().await?;
+                                Ok(CachedRows::default())
+                            } else {
+                                let cached = cursor.cache(&mut rows_left, &mut bytes_left).await?;
+                                if cached.is_err() {
+                                    cursor.drain().await?;
+                                }
+                                cached
+                            };
+                            Ok((cursor, cached))
+                        },
+                        true,
+                        |(cursor, _)| cursor.done,
+                    )
                     .await?;
-                let cached = match cached {
-                    Ok(cached) => cached,
-                    Err(error) => {
-                        self.native(operation, cursor.drain()).await?;
-                        return Err(error);
-                    }
-                };
+                let cached =
+                    cached.map_err(|_| result_unreadable(cursor.stream.rows_affected()))?;
                 if let Some(transaction) = transaction {
                     state.manual_transaction = transaction;
                 }
@@ -558,9 +706,10 @@ impl Session {
             }
             .await;
             let (summary, mut cached) = result.map_err(|error: Error| {
+                let completed_statements = index + u32::from(error.code() == RESULT_UNREADABLE);
                 error.with_statement_failure(StatementFailure {
                     failed_index: index,
-                    completed_statements: index,
+                    completed_statements,
                 })
             })?;
             if !discard {
@@ -574,10 +723,7 @@ impl Session {
         if discard {
             return Ok(ExecutionStart::script_complete());
         }
-        state.buffered = Some(Buffered {
-            id: operation.id,
-            sets,
-        });
+        state.buffered = Some(self.buffered(operation, sets));
         Ok(ExecutionStart {
             statements: summaries,
             first_batch,
@@ -615,7 +761,11 @@ impl Session {
             // Refuse further commands unless the native transaction is known.
             self.retire();
         }
-        result
+        if commit {
+            result.map_err(commit_error)
+        } else {
+            result
+        }
     }
 }
 
@@ -731,7 +881,6 @@ impl DriverSession for Session {
         max_rows: u32,
     ) -> Result<ResultBatch> {
         let mut state = self.state.lock().await;
-        self.ensure_open()?;
         if let Some(buffered) = state
             .buffered
             .as_mut()
@@ -754,6 +903,7 @@ impl DriverSession for Session {
             }
             return Ok(set.take(statement_index, batch_size(Some(max_rows))));
         }
+        self.ensure_open()?;
         let current = state
             .cursor
             .as_ref()
@@ -797,7 +947,9 @@ impl DriverSession for Session {
                 .is_some_and(|cursor| cursor.operation.id == *query_id)
             {
                 let mut cursor = state.cursor.take().expect("cursor validated under lock");
-                let result = self.native(&operation, cursor.drain()).await;
+                let result = self
+                    .native(&operation, cursor.drain(), true, |()| true)
+                    .await;
                 self.active().take();
                 if let Err(error) = result
                     && error.code() != ErrorCode::QUERY_CANCELLED
@@ -833,7 +985,7 @@ impl DriverSession for Session {
             let mut cursor = state.cursor.take().expect("cursor validated under lock");
             let mut cleanup = cursor.operation.clone();
             cleanup.deadline = Instant::now() + CLEANUP_TIMEOUT;
-            let result = self.native(&cleanup, cursor.drain()).await;
+            let result = self.native(&cleanup, cursor.drain(), true, |()| true).await;
             self.active().take();
             return result;
         }

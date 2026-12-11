@@ -7,5 +7,6 @@ mod script;
 mod session;
 mod table;
 mod value;
+mod wire;
 
 pub use connect::PostgresqlDriver;

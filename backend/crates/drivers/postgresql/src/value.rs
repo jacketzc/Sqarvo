@@ -169,7 +169,21 @@ fn decode(ty: &Type, raw: &[u8]) -> Result<(Cell, usize)> {
             (Value::Bytes(raw[..len].to_vec()), len < raw.len(), len)
         }
         Type::DATE | Type::TIMESTAMP | Type::TIMESTAMPTZ => return Ok(temporal(ty, raw)),
-        Type::TIME => (Value::Time(parse::<Time>(ty, raw)?), false, 8),
+        Type::TIME => {
+            let micros = i64::from_be_bytes(raw.try_into().map_err(|_| invalid_value())?);
+            match micros {
+                86_400_000_000 => (
+                    Value::Unsupported {
+                        type_name: "time".to_owned(),
+                        text: "24:00:00".to_owned(),
+                    },
+                    false,
+                    8,
+                ),
+                0..86_400_000_000 => (Value::Time(parse::<Time>(ty, raw)?), false, 8),
+                _ => return Err(invalid_value()),
+            }
+        }
         Type::JSON => return text(raw, Value::Json),
         Type::JSONB => {
             let raw = raw.strip_prefix(&[1]).ok_or_else(invalid_value)?;

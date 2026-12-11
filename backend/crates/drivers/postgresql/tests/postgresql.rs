@@ -438,6 +438,10 @@ async fn browse_filters_composite_keys_and_atomic_inserts() {
         kind: ObjectKind::Table,
     };
     let provider = session.table_data().unwrap();
+    provider
+        .browse(&table, &PageRequest::default(), &BrowseOptions::default())
+        .await
+        .unwrap();
     let insert = |label: &str| {
         InsertRow::new(vec![ColumnChange {
             column: "label".to_owned(),
@@ -606,4 +610,476 @@ async fn native_trace_logs_exclude_sql_and_server_diagnostics() {
     assert!(logged.contains("d03-capture-is-active"));
     assert!(!logged.contains("d03-native-notice-content"));
     assert!(!logged.contains("d03-native-error-content"));
+}
+
+async fn temp_table_ref(session: &dyn DriverSession, name: &str) -> ObjectRef {
+    let rows = sql(session, "SELECT nspname::text FROM pg_catalog.pg_namespace WHERE oid = pg_catalog.pg_my_temp_schema()").await;
+    let Value::Text(schema) = rows[0][0].value.clone() else {
+        panic!("expected temp schema")
+    };
+    table_ref(session, &schema, name)
+}
+
+fn table_ref(session: &dyn DriverSession, schema: &str, name: &str) -> ObjectRef {
+    ObjectRef {
+        session_id: session.session_id(),
+        qualified_name: QualifiedName::new(
+            Some("postgres".to_owned()),
+            Some(schema.to_owned()),
+            name,
+        ),
+        kind: ObjectKind::Table,
+    }
+}
+
+async fn delete_key(
+    session: &dyn DriverSession,
+    table: ObjectRef,
+    key: Value,
+) -> sqarvo_common::Result<sqarvo_driver_api::RowChangeReport> {
+    use sqarvo_driver_api::{RowChange, RowChangeCancel, RowChangeRequest, RowKey};
+    session
+        .table_data()
+        .unwrap()
+        .apply_row_changes(
+            RowChangeRequest {
+                object: table,
+                changes: vec![RowChange::Delete {
+                    key: RowKey::new(vec![key]),
+                    expected_rows_affected: 1,
+                }],
+                query_guard: None,
+            },
+            &RowChangeCancel::new(),
+        )
+        .await
+}
+
+#[tokio::test]
+#[ignore = "requires a temporary PostgreSQL cluster"]
+#[allow(clippy::too_many_lines)] // Exact and unsupported keys share the same native paging assertions.
+async fn end_of_day_and_array_keys_cannot_target_another_row() {
+    use sqarvo_driver_api::{BrowseOptions, ReadOnlyReason};
+    let session = connect("postgres").await;
+    sql(
+        &*session,
+        "CREATE TEMP TABLE d03_times (k time PRIMARY KEY, marker text)",
+    )
+    .await;
+    sql(
+        &*session,
+        "INSERT INTO d03_times VALUES ('00:00:00', 'midnight'), ('24:00:00', 'end')",
+    )
+    .await;
+    sql(
+        &*session,
+        "CREATE TEMP TABLE d03_arrays (k int[] PRIMARY KEY)",
+    )
+    .await;
+    sql(
+        &*session,
+        "INSERT INTO d03_arrays VALUES (ARRAY[1]), (ARRAY[2])",
+    )
+    .await;
+    let provider = session.table_data().unwrap();
+    let rows = sql(&*session, "SELECT k FROM d03_times ORDER BY k").await;
+    assert_eq!(rows[0][0].value, Value::Time(time::Time::MIDNIGHT));
+    assert!(
+        matches!(&rows[1][0].value, Value::Unsupported { type_name, text } if type_name == "time" && text == "24:00:00")
+    );
+    for (table_name, expected) in [
+        ("d03_times", rows[1][0].value.clone()),
+        ("d03_arrays", Value::Array(vec![Value::Int(2)])),
+    ] {
+        let table = temp_table_ref(&*session, table_name).await;
+        let first = provider
+            .browse(
+                &table,
+                &PageRequest {
+                    page_size: 1,
+                    page_token: None,
+                },
+                &BrowseOptions::default(),
+            )
+            .await
+            .unwrap();
+        assert!(first.has_more && first.next_page_token.is_none() && first.read_only);
+        assert_eq!(
+            first.read_only_reason,
+            Some(ReadOnlyReason::DriverUnsupported)
+        );
+        let second = provider
+            .browse(
+                &table,
+                &PageRequest {
+                    page_size: 1,
+                    page_token: None,
+                },
+                &BrowseOptions {
+                    offset: Some(1),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(second.rows[0][0].value, expected);
+        assert_eq!(
+            delete_key(&*session, table.clone(), expected)
+                .await
+                .unwrap_err()
+                .code(),
+            ErrorCode::TABLE_DATA_READ_ONLY
+        );
+    }
+    sql(
+        &*session,
+        "CREATE TEMP TABLE d03_decimals (k numeric PRIMARY KEY)",
+    )
+    .await;
+    sql(
+        &*session,
+        "INSERT INTO d03_decimals VALUES (1234567890123456789.12345), ('NaN')",
+    )
+    .await;
+    let decimals = temp_table_ref(&*session, "d03_decimals").await;
+    let first = provider
+        .browse(
+            &decimals,
+            &PageRequest {
+                page_size: 1,
+                page_token: None,
+            },
+            &BrowseOptions::default(),
+        )
+        .await
+        .unwrap();
+    assert!(!first.read_only && first.next_page_token.is_some());
+    let second = provider
+        .browse(
+            &decimals,
+            &PageRequest {
+                page_size: 1,
+                page_token: first.next_page_token,
+            },
+            &BrowseOptions::default(),
+        )
+        .await
+        .unwrap();
+    assert!(second.read_only);
+    assert!(matches!(&second.rows[0][0].value, Value::Unsupported { text, .. } if text == "NaN"));
+    let table = temp_table_ref(&*session, "d03_times").await;
+    assert_eq!(
+        delete_key(&*session, table, Value::Time(time::Time::MIDNIGHT))
+            .await
+            .unwrap_err()
+            .code(),
+        ErrorCode::TABLE_DATA_READ_ONLY
+    );
+    assert_eq!(
+        sql(&*session, "SELECT count(*) FROM d03_times").await[0][0].value,
+        Value::Int(2)
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires a temporary PostgreSQL cluster"]
+#[allow(clippy::too_many_lines)] // One restricted fixture covers all mutation entry points.
+async fn table_replacement_and_per_operation_permissions() {
+    use sqarvo_driver_api::{
+        BrowseOptions, ColumnChange, RowChange, RowChangeCancel, RowChangeRequest, RowKey,
+    };
+    let session = connect("postgres").await;
+    let provider = session.table_data().unwrap();
+    sql(
+        &*session,
+        "CREATE TEMP TABLE d03_change (k int PRIMARY KEY, marker text)",
+    )
+    .await;
+    sql(&*session, "INSERT INTO d03_change VALUES (1, 'old')").await;
+    let table = temp_table_ref(&*session, "d03_change").await;
+    assert_eq!(
+        delete_key(&*session, table.clone(), Value::Int(1))
+            .await
+            .unwrap_err()
+            .code(),
+        ErrorCode::TABLE_DATA_READ_ONLY
+    );
+    assert!(
+        !provider
+            .browse(&table, &PageRequest::default(), &BrowseOptions::default())
+            .await
+            .unwrap()
+            .read_only
+    );
+    sql(&*session, "REVOKE DELETE ON d03_change FROM CURRENT_USER").await;
+    sql(
+        &*session,
+        "REVOKE UPDATE, INSERT ON d03_change FROM CURRENT_USER",
+    )
+    .await;
+    sql(
+        &*session,
+        "GRANT UPDATE (marker) ON d03_change TO CURRENT_USER",
+    )
+    .await;
+    assert!(
+        provider
+            .browse(&table, &PageRequest::default(), &BrowseOptions::default())
+            .await
+            .unwrap()
+            .read_only
+    );
+    assert_eq!(
+        delete_key(&*session, table.clone(), Value::Int(1))
+            .await
+            .unwrap_err()
+            .code(),
+        ErrorCode::TABLE_DATA_PERMISSION_DENIED
+    );
+    let updated = provider
+        .apply_row_changes(
+            RowChangeRequest {
+                object: table.clone(),
+                changes: vec![RowChange::Update {
+                    key: RowKey::new(vec![Value::Int(1)]),
+                    changes: vec![ColumnChange {
+                        column: "marker".to_owned(),
+                        value: Value::Text("updated".to_owned()),
+                    }],
+                    expected_rows_affected: 1,
+                }],
+                query_guard: None,
+            },
+            &RowChangeCancel::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(updated.rows_affected(), 1);
+    let report = provider
+        .insert_rows(sqarvo_driver_api::InsertRowsRequest::new(
+            table.clone(),
+            vec![sqarvo_driver_api::InsertRow::new(vec![ColumnChange {
+                column: "k".to_owned(),
+                value: Value::Int(2),
+            }])],
+        ))
+        .await
+        .unwrap();
+    assert!(report.rolled_back);
+    assert_eq!(
+        report.results[0].outcome.error_code(),
+        Some(ErrorCode::TABLE_DATA_PERMISSION_DENIED)
+    );
+    sql(&*session, "ALTER TABLE d03_change RENAME TO d03_previous").await;
+    sql(
+        &*session,
+        "CREATE TEMP TABLE d03_change (k int PRIMARY KEY, marker text)",
+    )
+    .await;
+    sql(
+        &*session,
+        "INSERT INTO d03_change VALUES (1, 'replacement')",
+    )
+    .await;
+    assert!(
+        provider
+            .browse(&table, &PageRequest::default(), &BrowseOptions::default())
+            .await
+            .unwrap()
+            .read_only
+    );
+    assert_eq!(
+        delete_key(&*session, table, Value::Int(1))
+            .await
+            .unwrap_err()
+            .code(),
+        ErrorCode::SCHEMA_STALE
+    );
+    assert_eq!(
+        sql(&*session, "SELECT marker FROM d03_change").await[0][0].value,
+        Value::Text("replacement".to_owned())
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires a temporary PostgreSQL cluster"]
+async fn schema_rename_during_native_write_keeps_target_identity() {
+    use sqarvo_driver_api::BrowseOptions;
+    let writer = connect("postgres").await;
+    let ddl = connect("postgres").await;
+    let probe = connect("postgres").await;
+    let tag = uuid::Uuid::new_v4().simple();
+    let source = format!("d03_a_{tag}");
+    let backup = format!("d03_b_{tag}");
+    let other = format!("d03_c_{tag}");
+    let native_lock = 33_000_003_i64;
+    let writer_pid = sql(&*writer, "SELECT pg_catalog.pg_backend_pid()").await;
+    let Value::Int(writer_pid) = writer_pid[0][0].value else {
+        panic!("expected backend ID")
+    };
+    for statement in [
+        format!("CREATE SCHEMA {source}"),
+        format!("CREATE SCHEMA {other}"),
+        format!("CREATE TABLE {source}.same (k int PRIMARY KEY, marker text)"),
+        format!("CREATE TABLE {other}.same (k int PRIMARY KEY, marker text)"),
+        format!("INSERT INTO {source}.same VALUES (1, 'original')"),
+        format!("INSERT INTO {other}.same VALUES (1, 'replacement')"),
+        format!(
+            "CREATE FUNCTION {source}.gate() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_catalog.pg_advisory_xact_lock({native_lock}); RETURN OLD; END $$"
+        ),
+        format!(
+            "CREATE TRIGGER wait_for_test BEFORE DELETE ON {source}.same FOR EACH ROW EXECUTE FUNCTION {source}.gate()"
+        ),
+    ] {
+        sql(&*ddl, &statement).await;
+    }
+    let table = table_ref(&*writer, &source, "same");
+    writer
+        .table_data()
+        .unwrap()
+        .browse(&table, &PageRequest::default(), &BrowseOptions::default())
+        .await
+        .unwrap();
+    sql(
+        &*ddl,
+        &format!("SELECT pg_catalog.pg_advisory_lock({native_lock})"),
+    )
+    .await;
+    let (outcome, renamed) = tokio::join!(delete_key(&*writer, table, Value::Int(1)), async {
+        timeout(Duration::from_secs(6), async {
+                loop {
+                    let rows = sql(&*probe, &format!("SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_locks WHERE pid = {writer_pid} AND locktype = 'advisory' AND NOT granted)")).await;
+                    if rows[0][0].value == Value::Bool(true) { break; }
+                    sleep(Duration::from_millis(25)).await;
+                }
+            }).await.unwrap();
+        sql(&*ddl, "SET lock_timeout = '750ms'").await;
+        let renamed = ddl
+            .execute(request(&format!(
+                "ALTER SCHEMA {source} RENAME TO {backup}"
+            )))
+            .await;
+        if renamed.is_ok() {
+            sql(&*ddl, &format!("ALTER SCHEMA {other} RENAME TO {source}")).await;
+        }
+        sql(
+            &*ddl,
+            &format!("SELECT pg_catalog.pg_advisory_unlock({native_lock})"),
+        )
+        .await;
+        renamed.is_ok()
+    });
+    let replacement_schema = if renamed { &source } else { &other };
+    let original_schema = if renamed { &backup } else { &source };
+    let replacement = sql(
+        &*ddl,
+        &format!("SELECT marker FROM {replacement_schema}.same"),
+    )
+    .await;
+    assert_eq!(
+        replacement[0][0].value,
+        Value::Text("replacement".to_owned())
+    );
+    if renamed {
+        assert_eq!(outcome.unwrap_err().code(), ErrorCode::SCHEMA_STALE);
+        let original = sql(&*ddl, &format!("SELECT marker FROM {original_schema}.same")).await;
+        assert_eq!(original[0][0].value, Value::Text("original".to_owned()));
+    } else {
+        assert_eq!(outcome.unwrap().rows_affected(), 1);
+    }
+    sql(&*ddl, &format!("DROP SCHEMA {original_schema} CASCADE")).await;
+    sql(&*ddl, &format!("DROP SCHEMA {replacement_schema} CASCADE")).await;
+}
+
+#[tokio::test]
+#[ignore = "requires a temporary PostgreSQL cluster"]
+async fn returning_settlement_survives_read_failure_and_cancellation_race() {
+    let writer = connect("postgres").await;
+    let probe = connect("postgres").await;
+    let schema = format!("d03_receipt_{}", uuid::Uuid::new_v4().simple());
+    let table = format!("{schema}.receipt");
+    sql(&*writer, &format!("CREATE SCHEMA {schema}")).await;
+    sql(
+        &*writer,
+        &format!("CREATE TABLE {table} (id int PRIMARY KEY)"),
+    )
+    .await;
+    let mut paged = request(&format!(
+        "INSERT INTO {table} VALUES (1), (2), (3) RETURNING id"
+    ));
+    paged.max_rows = Some(1);
+    let query = paged.query_id;
+    let start = writer.execute(paged).await.unwrap();
+    assert_eq!(start.statements[0].rows_affected, Some(3));
+    let batch = start.first_batch.unwrap();
+    assert!(batch.has_more);
+    writer
+        .fetch(&query, 0, batch.next_cursor.as_deref(), 2)
+        .await
+        .unwrap();
+
+    let error = writer.execute(request(&format!(
+        "SELECT 1; INSERT INTO {table} VALUES (4) RETURNING ('1' || repeat('0', 70000))::numeric; INSERT INTO {table} VALUES (5)"
+    ))).await.unwrap_err();
+    assert_eq!(
+        error.code(),
+        ErrorCode::from_static("postgresql.result_unreadable")
+    );
+    assert_eq!(error.statement_failure().unwrap().completed_statements, 2);
+    assert!(error.message().contains('1'));
+    let count = sql(&*probe, &format!("SELECT count(*) FROM {table}")).await;
+    assert_eq!(count[0][0].value, Value::Int(4));
+    sql(&*writer, "CREATE FUNCTION pg_temp.d03_ignore_cancel() RETURNS int LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_catalog.pg_sleep(20); RETURN 100; EXCEPTION WHEN query_canceled THEN RETURN 6; END $$").await;
+    let statement = request(&format!(
+        "INSERT INTO {table} VALUES (pg_temp.d03_ignore_cancel()) RETURNING id"
+    ));
+    let query = statement.query_id;
+    let (result, ()) = tokio::join!(writer.execute(statement), async {
+        sleep(Duration::from_millis(400)).await;
+        writer.cancel(&query).await.unwrap();
+    },);
+    let completed = result.unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(completed.statements[0].rows_affected, Some(1));
+    assert_eq!(
+        completed.first_batch.unwrap().rows[0][0].value,
+        Value::Int(6)
+    );
+    assert_eq!(
+        sql(&*probe, &format!("SELECT count(*) FROM {table}")).await[0][0].value,
+        Value::Int(5)
+    );
+    sql(&*probe, &format!("DROP SCHEMA {schema} CASCADE")).await;
+}
+
+#[tokio::test]
+#[ignore = "requires a temporary PostgreSQL cluster"]
+async fn native_frame_limit_and_idle_cursor_retirement() {
+    let session = connect("postgres").await;
+    let error = session
+        .execute(request("SELECT repeat('x', 5 * 1024 * 1024)"))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.code(),
+        ErrorCode::from_static("postgresql.outcome_unknown")
+    );
+    assert!(error.message().contains("native frame limit"));
+    assert!(session.execute(request("SELECT 1")).await.is_err());
+
+    let session = connect("postgres").await;
+    let mut statement = request("SELECT i, repeat('x', 500) FROM generate_series(1, 100000) AS i");
+    statement.max_rows = Some(1);
+    statement.timeout = Some(Duration::from_millis(750));
+    let start = session.execute(statement).await.unwrap();
+    assert!(start.first_batch.unwrap().has_more);
+    sleep(Duration::from_millis(1250)).await;
+    let result = timeout(Duration::from_secs(6), session.execute(request("SELECT 1")))
+        .await
+        .unwrap();
+    if let Err(error) = result {
+        assert_eq!(
+            error.code(),
+            ErrorCode::from_static("postgresql.session_closed")
+        );
+    }
 }

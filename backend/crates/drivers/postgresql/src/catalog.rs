@@ -112,7 +112,7 @@ const OBJECTS: &str = "
 const RELATION: &str = "
     SELECT c.oid, c.relkind::pg_catalog.text,
         pg_catalog.has_table_privilege(c.oid, 'SELECT, INSERT, UPDATE, DELETE')
-        OR pg_catalog.has_any_column_privilege(c.oid, 'SELECT, INSERT, UPDATE')
+        OR pg_catalog.has_any_column_privilege(c.oid, 'SELECT, INSERT, UPDATE'), n.oid, c.relfilenode
     FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
     WHERE n.nspname = $1 AND c.relname = $2 AND c.relkind IN ('r','p','f','v','m')
       AND pg_catalog.has_schema_privilege(n.oid, 'USAGE')";
@@ -171,6 +171,14 @@ const CONSTRAINTS: &str = "
               ORDER BY k.pos)
     FROM pg_catalog.pg_constraint co WHERE co.conrelid = $1 AND co.contype <> 'f'
     ORDER BY co.oid LIMIT 513";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct NativeRelation {
+    pub(crate) oid: u32,
+    pub(crate) schema_oid: u32,
+    pub(crate) storage_oid: u32,
+    pub(crate) kind: String,
+}
 
 impl Session {
     async fn catalog_rows(
@@ -268,6 +276,11 @@ impl Session {
     }
 
     pub(crate) async fn relation(&self, object: &ObjectRef) -> Result<(u32, String)> {
+        let relation = self.native_relation(object).await?;
+        Ok((relation.oid, relation.kind))
+    }
+
+    pub(crate) async fn native_relation(&self, object: &ObjectRef) -> Result<NativeRelation> {
         let (schema, name) = self.relation_scope(object)?;
         let row = self
             .bounded(self.client.query_opt(RELATION, &[&schema, &name]))
@@ -287,7 +300,12 @@ impl Session {
                 name,
             ));
         }
-        Ok((get(&row, 0)?, kind))
+        Ok(NativeRelation {
+            oid: get(&row, 0)?,
+            schema_oid: get(&row, 3)?,
+            storage_oid: get(&row, 4)?,
+            kind,
+        })
     }
 
     pub(crate) async fn describe_relation(&self, oid: u32) -> Result<Vec<DescribedColumn>> {

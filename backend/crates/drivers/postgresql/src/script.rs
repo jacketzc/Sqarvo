@@ -87,9 +87,75 @@ fn invalid_boundary() -> Error {
     )
 }
 
+/// Choose streaming based on the top-level command receipt. This does not
+/// establish read-only semantics for SQL or for functions that it calls.
+pub(crate) fn can_stream(sql: &str) -> bool {
+    use sqlparser::ast::Statement;
+    use sqlparser::parser::Parser;
+
+    let dialect = PostgreSqlDialect {};
+    let Ok(tokens) = Tokenizer::new(&dialect, sql).tokenize() else {
+        return false;
+    };
+    let Some(Token::Word(word)) = tokens
+        .iter()
+        .find(|token| !matches!(token, Token::Whitespace(_) | Token::SemiColon))
+    else {
+        return false;
+    };
+    if word.quote_style.is_some() {
+        return false;
+    }
+    if word.value.eq_ignore_ascii_case("WITH") {
+        let Ok(statements) = Parser::parse_sql(&dialect, sql) else {
+            return false;
+        };
+        return matches!(statements.as_slice(), [Statement::Query(query)] if query_can_stream(query, 0));
+    }
+    ["SELECT", "TABLE", "VALUES", "SHOW"]
+        .iter()
+        .any(|keyword| word.value.eq_ignore_ascii_case(keyword))
+}
+
+fn query_can_stream(query: &sqlparser::ast::Query, depth: u8) -> bool {
+    depth < 32
+        && query.with.as_ref().is_none_or(|with| {
+            with.cte_tables
+                .iter()
+                .all(|cte| query_can_stream(&cte.query, depth + 1))
+        })
+        && set_can_stream(&query.body, depth + 1)
+}
+
+fn set_can_stream(set: &sqlparser::ast::SetExpr, depth: u8) -> bool {
+    use sqlparser::ast::SetExpr;
+    depth < 32
+        && match set {
+            SetExpr::Select(_) | SetExpr::Table(_) | SetExpr::Values(_) => true,
+            SetExpr::Query(query) => query_can_stream(query, depth + 1),
+            SetExpr::SetOperation { left, right, .. } => {
+                set_can_stream(left, depth + 1) && set_can_stream(right, depth + 1)
+            }
+            SetExpr::Insert(_) | SetExpr::Update(_) | SetExpr::Delete(_) | SetExpr::Merge(_) => {
+                false
+            }
+        }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn read_ctes_stream_and_writable_ctes_settle_before_paging() {
+        assert!(can_stream("WITH n AS (SELECT 1) SELECT * FROM n"));
+        assert!(!can_stream(
+            "WITH n AS (DELETE FROM t RETURNING id) SELECT id FROM n"
+        ));
+        assert!(!can_stream(
+            "WITH n AS (SELECT 1) INSERT INTO t SELECT * FROM n RETURNING id"
+        ));
+    }
 
     #[test]
     fn preserves_dollar_quotes_comments_and_unicode() {

@@ -15,12 +15,13 @@ use sqarvo_driver_api::{
 use tokio_postgres::{Statement, types::ToSql};
 use uuid::Uuid;
 
-use crate::catalog::{get, invalid_scope, quote};
-use crate::error::{invalid_value, unsupported};
-use crate::session::Session;
+use crate::catalog::{NativeRelation, get, invalid_scope, quote};
+use crate::error::{commit_error, invalid_value, unsupported};
+use crate::session::{Session, State};
 use crate::value::{Bind, PAGE_BYTES, columns, decode_row};
 
 const MAX_OPTIONS: usize = 64;
+const MAX_BROWSE_ORIGINS: usize = 256;
 
 fn bind<'a>(statement: &Statement, values: &'a [Value]) -> Result<Vec<Bind<'a>>> {
     if statement.params().len() != values.len() {
@@ -78,9 +79,15 @@ impl<'a> WriteScope<'a> {
                 format!("ROLLBACK TO SAVEPOINT {name}; RELEASE SAVEPOINT {name}")
             }
         };
-        self.session
+        let result = self
+            .session
             .bounded(self.session.client.batch_execute(&sql))
-            .await?;
+            .await;
+        if commit && self.savepoint.is_none() {
+            result.map_err(commit_error)?;
+        } else {
+            result?;
+        }
         self.settled = true;
         Ok(())
     }
@@ -94,13 +101,63 @@ impl Drop for WriteScope<'_> {
     }
 }
 
+/// The SPI does not carry a table-generation token on a write. Keep the
+/// first observed identity immutable per qualified name for this session.
+#[derive(PartialEq, Eq)]
+pub(crate) struct BrowseOrigin {
+    relation: NativeRelation,
+    key: PrimaryKey,
+    column_shape: String,
+}
+
+fn stale_relation() -> Error {
+    Error::failed_precondition(
+        ErrorCode::SCHEMA_STALE,
+        "PostgreSQL table or schema changed since it was browsed",
+    )
+}
+
+fn lossless_key(value: &Value) -> bool {
+    !matches!(
+        value,
+        Value::Null | Value::Unsupported { .. } | Value::Array(_)
+    ) && !matches!(value, Value::Float(number) if number.is_nan())
+}
+
+fn permission_denied() -> Error {
+    Error::new(
+        ErrorCode::TABLE_DATA_PERMISSION_DENIED,
+        sqarvo_common::ErrorCategory::PermissionDenied,
+        "The current PostgreSQL role cannot perform this table operation",
+    )
+}
+
+struct BrowseRows {
+    columns: Vec<ColumnMeta>,
+    rows: Vec<Row>,
+    has_more: bool,
+    next_page_token: Option<String>,
+    keys_roundtrip: bool,
+}
+
 struct Table {
     sql: String,
+    relation: NativeRelation,
     key: PrimaryKey,
+    key_roundtrips: bool,
     columns: Vec<DescribedColumn>,
 }
 
 impl Table {
+    fn origin(&self) -> BrowseOrigin {
+        let structure = format!("{:?}", self.columns);
+        BrowseOrigin {
+            relation: self.relation.clone(),
+            key: self.key.clone(),
+            column_shape: sqarvo_driver_api::schema::hash(structure.as_bytes()),
+        }
+    }
+
     fn column(&self, name: &str) -> Result<&DescribedColumn> {
         self.columns
             .iter()
@@ -172,6 +229,34 @@ impl Table {
         Ok((clauses, values))
     }
 
+    fn continue_keyset(
+        &self,
+        object: &ObjectRef,
+        cursor: &str,
+        scope: &str,
+        conditions: &mut Vec<String>,
+        values: &mut Vec<Value>,
+    ) -> Result<()> {
+        let invalid = || {
+            Error::invalid_argument(
+                ErrorCode::TABLE_DATA_CURSOR_INVALID,
+                "Invalid PostgreSQL table cursor",
+            )
+        };
+        if cursor.len() > 128 * 1024 || !self.key_roundtrips {
+            return Err(invalid());
+        }
+        let cursor = cursor.strip_prefix(scope).ok_or_else(invalid)?;
+        let key = sqarvo_metadata::decode_table_cursor(cursor, object, self.key.len())?;
+        conditions.push(format!(
+            "({}) > ({})",
+            self.key_sql().join(", "),
+            placeholders(values.len() + 1, key.len()),
+        ));
+        values.extend(key);
+        Ok(())
+    }
+
     fn order(&self, options: &BrowseOptions) -> Result<Vec<String>> {
         let mut keys = Vec::with_capacity(options.sort.len() + self.key.len());
         for sort in &options.sort {
@@ -192,60 +277,160 @@ impl Table {
 }
 
 impl Session {
-    async fn table_target(&self, object: &ObjectRef, write: bool) -> Result<(Table, u32, String)> {
+    async fn table_target(&self, object: &ObjectRef) -> Result<Table> {
         let (schema, name) = self.relation_scope(object)?;
-        let (oid, kind) = self.relation(object).await?;
+        let relation = self.native_relation(object).await?;
         let qualified = format!("{}.{}", quote(schema), quote(name));
-        if write {
-            if kind != "r" {
-                return Err(read_only_object());
-            }
-            self.bounded(self.client.batch_execute(&format!(
-                "LOCK TABLE ONLY {qualified} IN ROW EXCLUSIVE MODE"
-            )))
-            .await?;
-            if self.relation(object).await?.0 != oid {
-                return Err(Error::failed_precondition(
-                    ErrorCode::SCHEMA_STALE,
-                    "PostgreSQL table changed before it could be locked",
-                ));
-            }
-        }
-        let key = self.read_primary_key(oid).await?;
-        if write && key.is_empty() {
-            return Err(no_primary_key());
-        }
-        let columns = self.describe_relation(oid).await?;
-        let sql = if kind == "r" {
+        let key = self.read_primary_key(relation.oid).await?;
+        let columns = self.describe_relation(relation.oid).await?;
+        let key_roundtrips = !key.is_empty()
+            && key.columns.iter().all(|key_column| {
+                use sqarvo_driver_api::ColumnType;
+                columns.iter().any(|meta| {
+                    meta.column.name == key_column.name
+                        && matches!(
+                            meta.column.column_type,
+                            ColumnType::Boolean
+                                | ColumnType::Integer { .. }
+                                | ColumnType::Text { .. }
+                                | ColumnType::Binary { .. }
+                                | ColumnType::Uuid
+                                | ColumnType::Decimal { .. }
+                                | ColumnType::Float { .. }
+                                | ColumnType::Date
+                                | ColumnType::DateTime
+                                | ColumnType::Timestamp { .. }
+                        )
+                })
+            });
+        let sql = if relation.kind == "r" {
             format!("ONLY {qualified}")
         } else {
             qualified
         };
-        Ok((Table { sql, key, columns }, oid, kind))
+        Ok(Table {
+            sql,
+            relation,
+            key,
+            key_roundtrips,
+            columns,
+        })
+    }
+
+    async fn verify_target(&self, object: &ObjectRef, table: &Table) -> Result<()> {
+        // Re-read the column and key shape too. Same-OID ALTER TABLE can
+        // leave the existing key values meaningful for a different key.
+        if self.table_target(object).await?.origin() != table.origin() {
+            return Err(stale_relation());
+        }
+        Ok(())
+    }
+
+    async fn pin_write_target(&self, object: &ObjectRef, state: &State) -> Result<(Table, String)> {
+        let mut table = self.table_target(object).await?;
+        if table.relation.kind != "r" {
+            return Err(read_only_object());
+        }
+        if table.key.is_empty() {
+            return Err(no_primary_key());
+        }
+        if !table.key_roundtrips {
+            return Err(read_only_object());
+        }
+        let Some(origin) = state.browse_origins.get(&object.qualified_name) else {
+            return Err(Error::failed_precondition(
+                ErrorCode::TABLE_DATA_READ_ONLY,
+                "Browse this PostgreSQL table before writing",
+            ));
+        };
+        if *origin != table.origin() {
+            return Err(stale_relation());
+        }
+
+        // A qualified name is resolved anew at Parse. A native temporary
+        // view pins the proven source OID even if its schema is renamed.
+        let view_name = format!("sqarvo_write_{}", Uuid::new_v4().simple());
+        let view = format!("pg_temp.{}", quote(&view_name));
+        let sql = format!(
+            "CREATE TEMP VIEW {view} WITH (security_invoker = true) AS SELECT * FROM {}",
+            table.sql
+        );
+        self.bounded(self.client.batch_execute(&sql)).await?;
+        let dependencies = self
+            .bounded(self.client.query(
+                "SELECT DISTINCT d.refobjid FROM pg_catalog.pg_rewrite r
+             JOIN pg_catalog.pg_class v ON v.oid = r.ev_class
+             JOIN pg_catalog.pg_depend d ON d.objid = r.oid
+             WHERE v.relnamespace = pg_catalog.pg_my_temp_schema() AND v.relname = $1
+               AND r.rulename = '_RETURN'
+               AND d.classid = 'pg_catalog.pg_rewrite'::pg_catalog.regclass
+               AND d.refclassid = 'pg_catalog.pg_class'::pg_catalog.regclass
+               AND d.refobjid <> v.oid LIMIT 2",
+                &[&view_name],
+            ))
+            .await?;
+        if dependencies.len() != 1 || get::<u32>(&dependencies[0], 0)? != table.relation.oid {
+            return Err(stale_relation());
+        }
+        self.verify_target(object, &table).await?;
+        table.sql.clone_from(&view);
+        Ok((table, view))
+    }
+
+    async fn finish_target(&self, object: &ObjectRef, table: &Table, view: &str) -> Result<()> {
+        self.verify_target(object, table).await?;
+        self.bounded(self.client.batch_execute(&format!("DROP VIEW {view}")))
+            .await
     }
 
     async fn browse_read_only(
         &self,
-        oid: u32,
-        kind: &str,
-        key: &PrimaryKey,
+        table: &Table,
+        trusted_origin: bool,
     ) -> Result<Option<ReadOnlyReason>> {
         let status = self
             .bounded(self.client.query_one(
                 "SELECT pg_catalog.current_setting('transaction_read_only') = 'on',
-                    pg_catalog.has_table_privilege($1::pg_catalog.oid, 'UPDATE, DELETE')",
-                &[&oid],
+                    pg_catalog.has_table_privilege($1::pg_catalog.oid, 'UPDATE')
+                    AND pg_catalog.has_table_privilege($1::pg_catalog.oid, 'DELETE')
+                    AND pg_catalog.has_database_privilege(pg_catalog.current_database(), 'TEMP')",
+                &[&table.relation.oid],
             ))
             .await?;
         Ok(if get::<bool>(&status, 0)? {
             Some(ReadOnlyReason::ConnectionReadOnly)
-        } else if key.is_empty() {
+        } else if table.key.is_empty() {
             Some(ReadOnlyReason::NoPrimaryKey)
-        } else if kind != "r" || !get::<bool>(&status, 1)? {
+        } else if table.relation.kind != "r"
+            || !table.key_roundtrips
+            || !trusted_origin
+            || !get::<bool>(&status, 1)?
+        {
             Some(ReadOnlyReason::DriverUnsupported)
         } else {
             None
         })
+    }
+
+    async fn check_write_permission(
+        &self,
+        table: &Table,
+        operation: &str,
+        columns: &[String],
+    ) -> Result<()> {
+        let record = self.bounded(self.client.query_one(
+            "SELECT CASE WHEN pg_catalog.cardinality($3::pg_catalog.text[]) = 0
+                THEN pg_catalog.has_table_privilege($1::pg_catalog.oid, $2)
+                ELSE NOT EXISTS (
+                    SELECT 1 FROM pg_catalog.unnest($3) AS requested(name)
+                    WHERE NOT pg_catalog.has_column_privilege($1::pg_catalog.oid, requested.name, $2)
+                ) END",
+            &[&table.relation.oid, &operation, &columns],
+        )).await?;
+        if !get::<bool>(&record, 0)? {
+            return Err(permission_denied());
+        }
+        Ok(())
     }
 
     async fn table_page_rows(
@@ -253,10 +438,22 @@ impl Session {
         sql: &str,
         values: &[Value],
         page_rows: usize,
+        expected_oid: Option<u32>,
     ) -> Result<(Vec<ColumnMeta>, Vec<Row>, bool)> {
         let statement = self.bounded(self.client.prepare(sql)).await?;
+        if let Some(oid) = expected_oid
+            && statement
+                .columns()
+                .iter()
+                .any(|column| column.table_oid() != Some(oid))
+        {
+            return Err(stale_relation());
+        }
         let params = bind(&statement, values)?;
-        let result_columns = columns(&statement);
+        let mut result_columns = columns(&statement);
+        if expected_oid.is_some() {
+            result_columns.pop();
+        }
         let (rows, more) = self
             .bounded(async {
                 let stream = self.client.query_raw(&statement, params).await?;
@@ -267,12 +464,22 @@ impl Session {
                     if output.len() == page_rows {
                         return Ok(Ok((output, true)));
                     }
-                    let (row, size) = match decode_row(&native) {
+                    if let Some(oid) = expected_oid {
+                        match get::<u32>(&native, native.len() - 1) {
+                            Ok(actual) if actual == oid => {}
+                            Ok(_) => return Ok(Err(stale_relation())),
+                            Err(error) => return Ok(Err(error)),
+                        }
+                    }
+                    let (mut row, size) = match decode_row(&native) {
                         Ok(row) => row,
                         Err(error) => return Ok(Err(error)),
                     };
                     if bytes + size > PAGE_BYTES {
                         return Ok(Ok((output, true)));
+                    }
+                    if expected_oid.is_some() {
+                        row.pop();
                     }
                     bytes += size;
                     output.push(row);
@@ -291,7 +498,7 @@ impl Session {
         options: &BrowseOptions,
         (conditions, values): (&[String], &[Value]),
         keyset: bool,
-    ) -> Result<(Vec<ColumnMeta>, Vec<Row>, bool, Option<String>)> {
+    ) -> Result<BrowseRows> {
         let order = table.order(options)?;
         let order_by = if order.is_empty() {
             String::new()
@@ -301,14 +508,25 @@ impl Session {
         let limit = page.effective_page_size();
         let offset = i64::try_from(options.offset_or_zero())
             .map_err(|_| invalid_scope("PostgreSQL offset exceeds its native range"))?;
+        let projection = if table.relation.kind == "r" {
+            "*, tableoid"
+        } else {
+            "*"
+        };
         let sql = format!(
-            "SELECT * FROM {}{}{order_by} LIMIT {} OFFSET {offset}",
+            "SELECT {projection} FROM {}{}{order_by} LIMIT {} OFFSET {offset}",
             table.sql,
             predicate(conditions),
             limit + 1
         );
-        let (mut columns, rows, has_more) =
-            self.table_page_rows(&sql, values, limit as usize).await?;
+        let (mut columns, rows, has_more) = self
+            .table_page_rows(
+                &sql,
+                values,
+                limit as usize,
+                (table.relation.kind == "r").then_some(table.relation.oid),
+            )
+            .await?;
         for column in &mut columns {
             if let Some(known) = table
                 .columns
@@ -318,35 +536,44 @@ impl Session {
                 *column = known.column.clone();
             }
         }
-        let next_page_token = if let Some(last) = rows
-            .last()
-            .filter(|_| has_more && keyset && !table.key.is_empty())
-        {
-            let key = table
-                .key
-                .columns
-                .iter()
-                .map(|pk| {
-                    let index = columns
-                        .iter()
-                        .position(|column| column.name == pk.name)
-                        .ok_or_else(|| {
-                            Error::internal("PostgreSQL primary key column is missing")
-                        })?;
-                    let cell = &last[index];
-                    if cell.truncated {
-                        return Err(unsupported(
-                            "PostgreSQL primary key is too large for a lossless cursor",
-                        ));
-                    }
-                    Ok(cell.value.clone())
+        let key_indices = table
+            .key
+            .columns
+            .iter()
+            .map(|pk| {
+                columns
+                    .iter()
+                    .position(|column| column.name == pk.name)
+                    .ok_or_else(|| Error::internal("PostgreSQL primary key column is missing"))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let keys_roundtrip = table.key_roundtrips
+            && rows.iter().all(|row| {
+                key_indices.iter().all(|&index| {
+                    let cell = &row[index];
+                    !cell.truncated
+                        && !cell.is_null()
+                        && !matches!(cell.value, Value::Unsupported { .. } | Value::Array(_))
+                        && !matches!(cell.value, Value::Float(value) if value.is_nan())
                 })
-                .collect::<Result<Vec<_>>>()?;
-            Some(sqarvo_metadata::encode_table_cursor(object, &key)?)
-        } else {
-            None
-        };
-        Ok((columns, rows, has_more, next_page_token))
+            });
+        let next_page_token =
+            if let Some(last) = rows.last().filter(|_| has_more && keyset && keys_roundtrip) {
+                let key = key_indices
+                    .iter()
+                    .map(|&index| last[index].value.clone())
+                    .collect::<Vec<_>>();
+                Some(sqarvo_metadata::encode_table_cursor(object, &key)?)
+            } else {
+                None
+            };
+        Ok(BrowseRows {
+            columns,
+            rows,
+            has_more,
+            next_page_token,
+            keys_roundtrip,
+        })
     }
 
     async fn count_rows(
@@ -399,7 +626,7 @@ impl Session {
 
     async fn change_one(&self, table: &Table, change: &RowChange) -> Result<u64> {
         if !change.key().matches(&table.key)
-            || change.key().values.iter().any(Value::is_null)
+            || !change.key().values.iter().all(lossless_key)
             || change.effective_expected_rows() != 1
         {
             return Err(invalid_change(
@@ -412,6 +639,14 @@ impl Session {
                 if changes.is_empty() || changes.len() > table.columns.len() {
                     return Err(invalid_change("Invalid PostgreSQL update column count"));
                 }
+                let names = changes
+                    .iter()
+                    .map(|change| change.column.clone())
+                    .collect::<Vec<_>>();
+                for name in &names {
+                    table.column(name)?;
+                }
+                self.check_write_permission(table, "UPDATE", &names).await?;
                 let mut seen = std::collections::HashSet::new();
                 let mut assignments = Vec::with_capacity(changes.len());
                 for change in changes {
@@ -424,7 +659,10 @@ impl Session {
                 }
                 format!("UPDATE {} SET {}", table.sql, assignments.join(", "))
             }
-            RowChange::Delete { .. } => format!("DELETE FROM {}", table.sql),
+            RowChange::Delete { .. } => {
+                self.check_write_permission(table, "DELETE", &[]).await?;
+                format!("DELETE FROM {}", table.sql)
+            }
         };
         let start = values.len();
         let predicates = table
@@ -448,6 +686,16 @@ impl Session {
     ) -> Result<Option<RowKey>> {
         // INSERT never targets descendants; PostgreSQL doesn't accept ONLY in INSERT.
         let target = table.sql.trim_start_matches("ONLY ");
+        let requested = row
+            .values
+            .iter()
+            .map(|value| value.column.clone())
+            .collect::<Vec<_>>();
+        for name in &requested {
+            table.column(name)?;
+        }
+        self.check_write_permission(table, "INSERT", &requested)
+            .await?;
         let mut names = Vec::with_capacity(row.values.len());
         let mut values = Vec::with_capacity(row.values.len());
         for value in &row.values {
@@ -476,11 +724,10 @@ impl Session {
             return Ok(None);
         };
         let (cells, _) = decode_row(&native)?;
-        if cells.iter().any(|cell| {
-            cell.truncated
-                || cell.is_null()
-                || matches!(cell.value, Value::Unsupported { .. } | Value::Array(_))
-        }) {
+        if cells
+            .iter()
+            .any(|cell| cell.truncated || !lossless_key(&cell.value))
+        {
             return Err(unsupported(
                 "PostgreSQL cannot return an exact, writable primary key",
             ));
@@ -522,6 +769,23 @@ fn predicate(conditions: &[String]) -> String {
         String::new()
     } else {
         format!(" WHERE {}", conditions.join(" AND "))
+    }
+}
+
+fn remember_origin(state: &mut State, object: &ObjectRef, table: &Table) -> bool {
+    let origin = table.origin();
+    if let Some(prior) = state.browse_origins.get(&object.qualified_name) {
+        *prior == origin
+    } else if state.browse_origins.len() < MAX_BROWSE_ORIGINS
+        && table.relation.kind == "r"
+        && table.key_roundtrips
+    {
+        state
+            .browse_origins
+            .insert(object.qualified_name.clone(), origin);
+        true
+    } else {
+        false
     }
 }
 
@@ -572,34 +836,25 @@ impl TableDataProvider for Session {
                 "PostgreSQL cursor cannot be combined with offset, sorting or filters",
             ));
         }
-        let state = self.idle().await?;
-        let (table, oid, kind) = self.table_target(object, false).await?;
-        let cursor_scope = format!("{}:{oid}:", self.id);
+        let mut state = self.idle().await?;
+        let table = self.table_target(object).await?;
+        let cursor_scope = format!(
+            "{}:{}:{}:{}:",
+            self.id, table.relation.schema_oid, table.relation.oid, table.relation.storage_oid
+        );
         let (mut conditions, mut values) = table.filters(options)?;
         let base_predicate = predicate(&conditions);
         let base_value_count = values.len();
         if let Some(cursor) = cursor {
-            if cursor.len() > 128 * 1024 || table.key.is_empty() {
-                return Err(Error::invalid_argument(
-                    ErrorCode::TABLE_DATA_CURSOR_INVALID,
-                    "Invalid PostgreSQL table cursor",
-                ));
-            }
-            let cursor = cursor.strip_prefix(&cursor_scope).ok_or_else(|| {
-                Error::invalid_argument(
-                    ErrorCode::TABLE_DATA_CURSOR_INVALID,
-                    "PostgreSQL cursor belongs to a different object or session",
-                )
-            })?;
-            let key = sqarvo_metadata::decode_table_cursor(cursor, object, table.key.len())?;
-            conditions.push(format!(
-                "({}) > ({})",
-                table.key_sql().join(", "),
-                placeholders(values.len() + 1, key.len())
-            ));
-            values.extend(key);
+            table.continue_keyset(object, cursor, &cursor_scope, &mut conditions, &mut values)?;
         }
-        let (columns, rows, has_more, next_page_token) = self
+        let BrowseRows {
+            columns,
+            rows,
+            has_more,
+            next_page_token,
+            keys_roundtrip,
+        } = self
             .load_browse_page(
                 object,
                 &table,
@@ -628,7 +883,11 @@ impl TableDataProvider for Session {
         } else {
             RowOrder::RequestedSort
         };
-        let reason = self.browse_read_only(oid, &kind, &table.key).await?;
+        self.verify_target(object, &table).await?;
+        let trusted = remember_origin(&mut state, object, &table);
+        let reason = self
+            .browse_read_only(&table, trusted && keys_roundtrip)
+            .await?;
         Ok(TablePage {
             columns,
             rows,
@@ -660,7 +919,7 @@ impl TableDataProvider for Session {
         let state = self.idle().await?;
         let scope = WriteScope::open(self, state.in_transaction(), false).await?;
         let result = async {
-            let (table, _, _) = self.table_target(&request.object, true).await?;
+            let (table, view) = self.pin_write_target(&request.object, &state).await?;
             let changes = request.effective_changes();
             let mut report = RowChangeReport {
                 deferred: request.deferred_changes(),
@@ -685,6 +944,7 @@ impl TableDataProvider for Session {
                     outcome: classify_rows_affected(1, affected),
                 });
             }
+            self.finish_target(&request.object, &table, &view).await?;
             Ok(report)
         }
         .await;
@@ -704,7 +964,7 @@ impl TableDataProvider for Session {
         let state = self.idle().await?;
         let batch = WriteScope::open(self, state.in_transaction(), false).await?;
         let result = async {
-            let (table, _, _) = self.table_target(&request.object, true).await?;
+            let (table, view) = self.pin_write_target(&request.object, &state).await?;
             let mut report = InsertReport {
                 deferred: request.deferred_rows(),
                 ..Default::default()
@@ -742,6 +1002,7 @@ impl TableDataProvider for Session {
                     row.key = None;
                 }
             }
+            self.finish_target(&request.object, &table, &view).await?;
             Ok(report)
         }
         .await;

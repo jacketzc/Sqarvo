@@ -1,3 +1,5 @@
+use std::net::SocketAddr;
+use std::pin::Pin;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -12,8 +14,8 @@ use sqarvo_driver_api::{
     Capabilities, ConnectionParams, ConnectionTestReport, DatabaseFlavor, Driver, DriverDescriptor,
     DriverId, DriverSession, Secret, TlsMode,
 };
-use tokio::time::timeout;
-use tokio_postgres::config::{Host, SslMode};
+use tokio::{net::TcpStream, time::timeout};
+use tokio_postgres::config::SslMode;
 use tokio_postgres::tls::{MakeTlsConnect, TlsConnect};
 use tokio_postgres::{CancelToken, Client, Config, NoTls};
 use tokio_postgres_rustls::MakeRustlsConnect;
@@ -21,6 +23,7 @@ use tracing::instrument::WithSubscriber;
 
 use crate::error::{deadline, postgres, unsupported};
 use crate::session::Session;
+use crate::wire::Wire;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -87,55 +90,28 @@ impl PostgresqlDriver {
             return Err(invalid_config("Invalid PostgreSQL username or database"));
         }
         let mut config = Config::new();
-        config
-            .host(&params.host)
-            .user(user)
-            .port(if params.port == 0 { 5432 } else { params.port });
+        config.user(user);
         if let Some(database) = &params.database {
             config.dbname(database);
         }
         if let Some(secret) = secret {
             config.password(secret.expose());
         }
-        if !matches!(config.get_hosts(), [Host::Tcp(_)]) {
-            return Err(invalid_config("PostgreSQL requires a TCP host"));
-        }
-        let tls = match params.tls {
-            TlsMode::Disabled
-                if params.tls_server_name.is_none()
-                    && !params.properties.contains_key("tls_ca_pem") =>
-            {
-                config.ssl_mode(SslMode::Disable);
-                Transport::Plain
-            }
-            TlsMode::Disabled => {
-                return Err(invalid_config("TLS verification settings require TLS"));
-            }
-            TlsMode::Unspecified | TlsMode::VerifyFull => {
-                config.ssl_mode(SslMode::Require);
-                let name = params
-                    .tls_server_name
-                    .clone()
-                    .unwrap_or_else(|| params.host.clone());
-                ServerName::try_from(name.as_str())
-                    .map_err(|_| invalid_config("Invalid PostgreSQL TLS server name"))?;
-                let pem = params.properties.get("tls_ca_pem").cloned();
-                let connector =
-                    tokio::task::spawn_blocking(move || verified_tls(name, pem.as_deref()))
-                        .await
-                        .map_err(|_| Error::internal("PostgreSQL TLS setup task failed"))??;
-                Transport::Verified(connector)
-            }
-            TlsMode::Preferred | TlsMode::Required | TlsMode::VerifyCa => {
-                return Err(unsupported(
-                    "PostgreSQL supports TLS VerifyFull or explicitly disabled TLS",
-                ));
-            }
-        };
-        let (client, connection, standard_strings) =
-            timeout(CONNECT_TIMEOUT, quiet(tls.connect(&config)))
-                .await
-                .map_err(|_| deadline())??;
+        let (tls, ssl_mode) = transport(params).await?;
+        config.ssl_mode(ssl_mode);
+        let endpoint = (
+            &*params.host,
+            if params.port == 0 { 5432 } else { params.port },
+        );
+        let Connected {
+            client,
+            connection,
+            standard_strings,
+            peer,
+            frame_limit,
+        } = timeout(CONNECT_TIMEOUT, quiet(tls.connect(&config, endpoint)))
+            .await
+            .map_err(|_| deadline())??;
         drop(config);
 
         // An aborted connection task closes the socket on every initialization failure.
@@ -163,6 +139,8 @@ impl PostgresqlDriver {
             database,
             version,
             standard_strings,
+            peer,
+            frame_limit,
         ))
     }
 }
@@ -219,6 +197,38 @@ fn invalid_config(message: &'static str) -> Error {
     Error::invalid_argument(ErrorCode::CONFIG_INVALID, message)
 }
 
+async fn transport(params: &ConnectionParams) -> Result<(Transport, SslMode)> {
+    Ok(match params.tls {
+        TlsMode::Disabled
+            if params.tls_server_name.is_none()
+                && !params.properties.contains_key("tls_ca_pem") =>
+        {
+            (Transport::Plain, SslMode::Disable)
+        }
+        TlsMode::Disabled => {
+            return Err(invalid_config("TLS verification settings require TLS"));
+        }
+        TlsMode::Unspecified | TlsMode::VerifyFull => {
+            let name = params
+                .tls_server_name
+                .clone()
+                .unwrap_or_else(|| params.host.clone());
+            ServerName::try_from(name.as_str())
+                .map_err(|_| invalid_config("Invalid PostgreSQL TLS server name"))?;
+            let pem = params.properties.get("tls_ca_pem").cloned();
+            let connector = tokio::task::spawn_blocking(move || verified_tls(name, pem.as_deref()))
+                .await
+                .map_err(|_| Error::internal("PostgreSQL TLS setup task failed"))??;
+            (Transport::Verified(connector), SslMode::Require)
+        }
+        TlsMode::Preferred | TlsMode::Required | TlsMode::VerifyCa => {
+            return Err(unsupported(
+                "PostgreSQL supports TLS VerifyFull or explicitly disabled TLS",
+            ));
+        }
+    })
+}
+
 fn verified_tls(name: String, pem: Option<&str>) -> Result<NamedTls> {
     let mut roots = RootCertStore::empty();
     if let Some(pem) = pem {
@@ -257,19 +267,37 @@ pub(crate) struct NamedTls {
     connector: MakeRustlsConnect,
 }
 
-impl<S> MakeTlsConnect<S> for NamedTls
-where
-    MakeRustlsConnect: MakeTlsConnect<S>,
-{
-    type Stream = <MakeRustlsConnect as MakeTlsConnect<S>>::Stream;
-    type TlsConnect = <MakeRustlsConnect as MakeTlsConnect<S>>::TlsConnect;
-    type Error = <MakeRustlsConnect as MakeTlsConnect<S>>::Error;
+impl NamedTls {
+    fn connector<S>(&self) -> <MakeRustlsConnect as MakeTlsConnect<S>>::TlsConnect
+    where
+        MakeRustlsConnect: MakeTlsConnect<S, Error = std::convert::Infallible>,
+    {
+        let mut connector = self.connector.clone();
+        match connector.make_tls_connect(&self.name) {
+            Ok(tls) => tls,
+            Err(never) => match never {},
+        }
+    }
+}
 
-    fn make_tls_connect(
-        &mut self,
-        _host: &str,
-    ) -> std::result::Result<Self::TlsConnect, Self::Error> {
-        self.connector.make_tls_connect(&self.name)
+struct BoundedTls<T>(T, Arc<AtomicBool>);
+
+impl<S, T> TlsConnect<S> for BoundedTls<T>
+where
+    S: Send + 'static,
+    T: TlsConnect<S> + Send + 'static,
+    T::Future: Send,
+{
+    type Stream = Wire<T::Stream>;
+    type Error = T::Error;
+    type Future =
+        Pin<Box<dyn Future<Output = std::result::Result<Self::Stream, Self::Error>> + Send>>;
+
+    fn connect(self, stream: S) -> Self::Future {
+        Box::pin(async move {
+            let tls = self.0.connect(stream).await?;
+            Ok(Wire::new(tls, Some(self.1)))
+        })
     }
 }
 
@@ -278,44 +306,84 @@ pub(crate) enum Transport {
     Verified(NamedTls),
 }
 
+struct Connected {
+    client: Client,
+    connection: tokio::task::JoinHandle<()>,
+    standard_strings: Arc<AtomicBool>,
+    peer: SocketAddr,
+    frame_limit: Arc<AtomicBool>,
+}
+
 impl Transport {
-    async fn connect(
-        &self,
-        config: &Config,
-    ) -> Result<(Client, tokio::task::JoinHandle<()>, Arc<AtomicBool>)> {
-        match self {
-            Self::Plain => connect_with(config, NoTls).await,
-            Self::Verified(tls) => connect_with(config, tls.clone()).await,
-        }
+    async fn connect(&self, config: &Config, endpoint: (&str, u16)) -> Result<Connected> {
+        let socket = TcpStream::connect(endpoint)
+            .await
+            .map_err(|_| socket_error())?;
+        socket.set_nodelay(true).map_err(|_| socket_error())?;
+        let peer = socket.peer_addr().map_err(|_| socket_error())?;
+        let limit = Arc::new(AtomicBool::new(false));
+        let (client, connection, standard_strings) = match self {
+            Self::Plain => {
+                connect_with(config, Wire::new(socket, Some(limit.clone())), NoTls).await?
+            }
+            Self::Verified(tls) => {
+                connect_with(
+                    config,
+                    Wire::new(socket, None),
+                    BoundedTls(tls.connector::<Wire<TcpStream>>(), limit.clone()),
+                )
+                .await?
+            }
+        };
+        Ok(Connected {
+            client,
+            connection,
+            standard_strings,
+            peer,
+            frame_limit: limit,
+        })
     }
 
-    pub(crate) async fn cancel(&self, token: CancelToken) -> Result<()> {
+    pub(crate) async fn cancel(&self, peer: SocketAddr, token: CancelToken) -> Result<()> {
+        let socket = TcpStream::connect(peer).await.map_err(|_| socket_error())?;
         match self {
-            Self::Plain => token.cancel_query(NoTls).await,
-            Self::Verified(tls) => token.cancel_query(tls.clone()).await,
+            Self::Plain => token.cancel_query_raw(socket, NoTls).await,
+            Self::Verified(tls) => {
+                token
+                    .cancel_query_raw(socket, tls.connector::<TcpStream>())
+                    .await
+            }
         }
         .map_err(|error| postgres(&error))
     }
 }
 
-async fn connect_with<T: MakeTlsConnect<tokio_postgres::Socket>>(
+fn socket_error() -> Error {
+    Error::new(
+        ErrorCode::from_static("postgresql.connection"),
+        sqarvo_common::ErrorCategory::Unavailable,
+        "PostgreSQL TCP connection is unavailable",
+    )
+}
+
+async fn connect_with<T: TlsConnect<Wire<TcpStream>>>(
     config: &Config,
+    socket: Wire<TcpStream>,
     tls: T,
 ) -> Result<(Client, tokio::task::JoinHandle<()>, Arc<AtomicBool>)>
 where
-    T::Stream: Send + 'static,
-    <T::TlsConnect as TlsConnect<tokio_postgres::Socket>>::Future: Send,
+    T::Stream: Send + Unpin + 'static,
+    T::Future: Send,
 {
     let (client, mut connection) = config
-        .connect(tls)
+        .connect_raw(socket, tls)
         .await
         .map_err(|error| postgres(&error))?;
     let initial = connection.parameter("standard_conforming_strings") == Some("on");
     let standard_strings = Arc::new(AtomicBool::new(initial));
     let observed = standard_strings.clone();
     let task = tokio::spawn(quiet(async move {
-        // The Connection future logs raw server notices. Poll native messages
-        // ourselves and only preserve the lexical setting required for scripts.
+        // Poll instead of using the Connection future, which logs raw server notices.
         while let Some(Ok(_)) = std::future::poll_fn(|cx| {
             let result = connection.poll_message(cx);
             observed.store(

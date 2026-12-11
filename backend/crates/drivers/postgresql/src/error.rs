@@ -116,3 +116,37 @@ pub(crate) fn invalid_value() -> Error {
         "Value cannot be represented losslessly by the PostgreSQL driver",
     )
 }
+
+pub(crate) const RESULT_UNREADABLE: ErrorCode =
+    ErrorCode::from_static("postgresql.result_unreadable");
+
+pub(crate) fn result_unreadable(affected: Option<u64>) -> Error {
+    let message = affected.map_or_else(
+        || "PostgreSQL completed the statement, but the result could not be delivered".to_owned(),
+        |affected| format!("PostgreSQL completed the statement with {affected} affected or returned rows, but the result could not be delivered"),
+    );
+    Error::failed_precondition(RESULT_UNREADABLE, message)
+}
+
+pub(crate) fn outcome_unknown(frame_limit: bool) -> Error {
+    Error::failed_precondition(
+        ErrorCode::from_static("postgresql.outcome_unknown"),
+        if frame_limit {
+            "PostgreSQL response exceeds the native frame limit. The statement outcome is unknown"
+        } else {
+            "PostgreSQL statement outcome could not be confirmed"
+        },
+    )
+}
+
+pub(crate) fn commit_error(error: Error) -> Error {
+    if matches!(
+        error.category(),
+        ErrorCategory::Unavailable | ErrorCategory::Timeout
+    ) || error.code() == ErrorCode::SESSION_NOT_FOUND
+    {
+        outcome_unknown(false)
+    } else {
+        error
+    }
+}
