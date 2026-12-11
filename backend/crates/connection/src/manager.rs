@@ -120,6 +120,7 @@ struct BrowseEdit {
 
 struct Session {
     params: Arc<ConnectionParams>,
+    catalog_connection: bool,
     summary: SessionSummary,
     driver: Arc<dyn DriverSession>,
     ddl: bool,
@@ -176,6 +177,7 @@ impl Session {
     fn handle(&self) -> SessionHandle {
         SessionHandle {
             params: Arc::clone(&self.params),
+            catalog_connection: self.catalog_connection,
             summary: self.summary.clone(),
             session: Arc::clone(&self.driver),
             ddl: self.ddl,
@@ -201,6 +203,7 @@ impl Session {
 #[derive(Clone)]
 pub struct SessionHandle {
     params: Arc<ConnectionParams>,
+    catalog_connection: bool,
     summary: SessionSummary,
     session: Arc<dyn DriverSession>,
     ddl: bool,
@@ -392,9 +395,14 @@ struct QueryEdit {
 
 impl SessionHandle {
     /// Compare a saved script target with the parameters used to open this physical session.
-    pub fn matches_connection_target(&self, params: &ConnectionParams) -> bool {
+    pub fn matches_connection_target(&self, params: &ConnectionParams, catalog: &str) -> bool {
         if self.params.as_ref() == params {
             return true;
+        }
+        if self.catalog_connection && self.params.database.as_deref() == Some(catalog) {
+            let mut expected = params.clone();
+            expected.database = Some(catalog.to_owned());
+            return self.params.as_ref() == &expected;
         }
         // SQLite defaults to writable when a saved profile omits read_only.
         // The desktop explicitly sends that default when opening a query tab.
@@ -1910,6 +1918,7 @@ impl SessionManager {
 
         Ok(Session {
             params: Arc::new(params),
+            catalog_connection: driver.catalog_requires_connection(),
             summary,
             driver: Arc::from(session),
             ddl: ddl_preview.is_some(),
@@ -2480,6 +2489,8 @@ mod tests {
             .unwrap();
         let handle = sessions.acquire_schema(&summary.session_id).await.unwrap();
         assert_eq!(handle.schema_binding().unwrap().profile(), &profile);
+        assert!(handle.matches_connection_target(&profile.params, "reports"));
+        assert!(!handle.matches_connection_target(&profile.params, "unavailable"));
         assert_eq!(
             handle
                 .session_context()
@@ -2608,6 +2619,7 @@ mod tests {
         };
         let handle = SessionHandle {
             params: Arc::new(params()),
+            catalog_connection: false,
             summary,
             session: Arc::clone(&counting) as Arc<dyn DriverSession>,
             ddl: false,

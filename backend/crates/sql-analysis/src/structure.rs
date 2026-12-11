@@ -11,6 +11,7 @@ pub enum StructureKind {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StructureTarget {
     pub catalog: String,
+    pub schema: Option<String>,
     pub name: String,
     pub kind: StructureKind,
 }
@@ -43,17 +44,19 @@ pub fn structure_hints(
             continue;
         };
         let hint = match keyword(first).as_deref() {
-            Some("USE") => {
+            Some("USE") if profile != Profile::PostgreSql => {
                 if let Some(value) = statement.get(1).and_then(|token| identifier(token)) {
                     current = value;
                 }
                 StructureHint::None
             }
-            Some("CREATE" | "ALTER" | "DROP" | "RENAME" | "TRUNCATE") => ddl(statement, &current),
+            Some("CREATE" | "ALTER" | "DROP" | "RENAME" | "TRUNCATE") => {
+                ddl(statement, profile, &current)
+            }
             Some(
                 "CALL" | "EXECUTE" | "ATTACH" | "DETACH" | "COMMIT" | "ROLLBACK" | "END"
                 | "RELEASE",
-            ) => broad(statement, &current),
+            ) => broad(statement, profile, &current),
             _ => StructureHint::None,
         };
         hints.push(hint);
@@ -77,14 +80,49 @@ fn identifier(token: &Token) -> Option<String> {
 
 fn target(
     tokens: &[&Token],
+    profile: Profile,
     catalog: &str,
     kind: StructureKind,
 ) -> Option<(StructureTarget, usize)> {
+    if matches!(profile, Profile::PostgreSql | Profile::SqlServer) {
+        let first = qualified_identifier(tokens.first()?, profile)?;
+        if !matches!(tokens.get(1), Some(Token::Period)) {
+            // Without a schema the catalog is known but native name resolution
+            // depends on the physical session's search path or default schema.
+            return None;
+        }
+        let second = qualified_identifier(tokens.get(2)?, profile)?;
+        if matches!(tokens.get(3), Some(Token::Period)) {
+            if profile == Profile::PostgreSql && first != catalog {
+                return None;
+            }
+            let name = qualified_identifier(tokens.get(4)?, profile)?;
+            return Some((
+                StructureTarget {
+                    catalog: first,
+                    schema: Some(second),
+                    name,
+                    kind,
+                },
+                5,
+            ));
+        }
+        return Some((
+            StructureTarget {
+                catalog: catalog.to_owned(),
+                schema: Some(first),
+                name: second,
+                kind,
+            },
+            3,
+        ));
+    }
     let name = identifier(tokens.first()?)?;
     if matches!(tokens.get(1), Some(Token::Period)) {
         Some((
             StructureTarget {
                 catalog: name,
+                schema: None,
                 name: identifier(tokens.get(2)?)?,
                 kind,
             },
@@ -94,6 +132,7 @@ fn target(
         Some((
             StructureTarget {
                 catalog: catalog.to_owned(),
+                schema: None,
                 name,
                 kind,
             },
@@ -102,8 +141,31 @@ fn target(
     }
 }
 
-fn broad(tokens: &[&Token], catalog: &str) -> StructureHint {
+fn qualified_identifier(token: &Token, profile: Profile) -> Option<String> {
+    let Token::Word(word) = token else {
+        return None;
+    };
+    if word.value.is_empty() {
+        return None;
+    }
+    if let Some(open) = word.quote_style {
+        let close = if open == '[' { ']' } else { open };
+        return Some(
+            word.value
+                .replace(&format!("{close}{close}"), &close.to_string()),
+        );
+    }
+    if profile == Profile::PostgreSql {
+        return Some(word.value.to_ascii_lowercase());
+    }
+    Some(word.value.clone())
+}
+
+fn broad(tokens: &[&Token], profile: Profile, catalog: &str) -> StructureHint {
     let mut catalogs = vec![catalog.to_owned()];
+    if matches!(profile, Profile::PostgreSql | Profile::SqlServer) {
+        return StructureHint::Catalogs(catalogs);
+    }
     for window in tokens.windows(3) {
         if matches!(window[1], Token::Period)
             && let Some(qualifier) = identifier(window[0])
@@ -116,8 +178,25 @@ fn broad(tokens: &[&Token], catalog: &str) -> StructureHint {
     StructureHint::Catalogs(catalogs)
 }
 
-fn ddl(tokens: &[&Token], catalog: &str) -> StructureHint {
-    let fallback = || broad(tokens, catalog);
+fn alter_rename_destination(
+    source: &StructureTarget,
+    tokens: &[&Token],
+    profile: Profile,
+) -> Option<StructureTarget> {
+    if source.schema.is_none() {
+        return target(tokens, profile, &source.catalog, source.kind).map(|(target, _)| target);
+    }
+    if matches!(tokens.get(1), Some(Token::Period)) {
+        return None;
+    }
+    Some(StructureTarget {
+        name: qualified_identifier(tokens.first()?, profile)?,
+        ..source.clone()
+    })
+}
+
+fn ddl(tokens: &[&Token], profile: Profile, catalog: &str) -> StructureHint {
+    let fallback = || broad(tokens, profile, catalog);
     let head = |index: usize| tokens.get(index).and_then(|token| keyword(token));
     let mut kind_index = 1;
     if head(1).as_deref() == Some("OR") && head(2).as_deref() == Some("REPLACE") {
@@ -150,8 +229,12 @@ fn ddl(tokens: &[&Token], catalog: &str) -> StructureHint {
             2
         };
     }
-    let Some((first, count)) = target(tokens.get(start..).unwrap_or_default(), catalog, kind)
-    else {
+    let Some((first, count)) = target(
+        tokens.get(start..).unwrap_or_default(),
+        profile,
+        catalog,
+        kind,
+    ) else {
         return fallback();
     };
     let mut targets = vec![first];
@@ -159,7 +242,8 @@ fn ddl(tokens: &[&Token], catalog: &str) -> StructureHint {
     match head(0).as_deref() {
         Some("DROP") => {
             while matches!(tokens.get(cursor), Some(Token::Comma)) {
-                let Some((next, count)) = target(&tokens[cursor + 1..], catalog, kind) else {
+                let Some((next, count)) = target(&tokens[cursor + 1..], profile, catalog, kind)
+                else {
                     return fallback();
                 };
                 targets.push(next);
@@ -170,7 +254,8 @@ fn ddl(tokens: &[&Token], catalog: &str) -> StructureHint {
             if head(cursor).as_deref() != Some("TO") {
                 return fallback();
             }
-            let Some((destination, count)) = target(&tokens[cursor + 1..], catalog, kind) else {
+            let Some((destination, count)) = target(&tokens[cursor + 1..], profile, catalog, kind)
+            else {
                 return fallback();
             };
             targets.push(destination);
@@ -178,7 +263,8 @@ fn ddl(tokens: &[&Token], catalog: &str) -> StructureHint {
             if !matches!(tokens.get(cursor), Some(Token::Comma)) {
                 break;
             }
-            let Some((source, count)) = target(&tokens[cursor + 1..], catalog, kind) else {
+            let Some((source, count)) = target(&tokens[cursor + 1..], profile, catalog, kind)
+            else {
                 return fallback();
             };
             targets.push(source);
@@ -188,10 +274,18 @@ fn ddl(tokens: &[&Token], catalog: &str) -> StructureHint {
             if head(cursor).as_deref() == Some("RENAME")
                 && matches!(head(cursor + 1).as_deref(), Some("TO" | "AS")) =>
         {
-            let Some((next, _)) = target(&tokens[cursor + 2..], &targets[0].catalog, kind) else {
+            let Some(next) = alter_rename_destination(&targets[0], &tokens[cursor + 2..], profile)
+            else {
                 return fallback();
             };
             targets.push(next);
+        }
+        Some("ALTER")
+            if profile == Profile::PostgreSql
+                && head(cursor).as_deref() == Some("SET")
+                && head(cursor + 1).as_deref() == Some("SCHEMA") =>
+        {
+            return fallback();
         }
         Some("ALTER")
             if (cursor..tokens.len()).any(|index| head(index).as_deref() == Some("RENAME")) =>
@@ -222,11 +316,13 @@ mod tests {
                 StructureHint::Objects(vec![
                     StructureTarget {
                         catalog: "current".into(),
+                        schema: None,
                         name: "t".into(),
                         kind: StructureKind::Table
                     },
                     StructureTarget {
                         catalog: "current".into(),
+                        schema: None,
                         name: "next.f".into(),
                         kind: StructureKind::Table
                     },
@@ -235,17 +331,42 @@ mod tests {
                 StructureHint::Objects(vec![
                     StructureTarget {
                         catalog: "other".into(),
+                        schema: None,
                         name: "v".into(),
                         kind: StructureKind::View
                     },
                     StructureTarget {
                         catalog: "peer".into(),
+                        schema: None,
                         name: "b".into(),
                         kind: StructureKind::View
                     },
                 ]),
             ]
         );
+    }
+
+    #[test]
+    fn postgres_ddl_hints_keep_schema_inside_the_physical_database() {
+        let hints = structure_hints(
+            r#"ALTER TABLE Orders."Invo""ice" RENAME TO "Archive"; DROP TABLE invoice; DROP VIEW "different".public.v"#,
+            Profile::PostgreSql,
+            "online",
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        let StructureHint::Objects(targets) = &hints[0] else {
+            panic!("qualified PostgreSQL objects missing");
+        };
+        assert_eq!(targets.len(), 2);
+        for (target, name) in targets.iter().zip(["Invo\"ice", "Archive"]) {
+            assert_eq!(target.catalog, "online");
+            assert_eq!(target.schema.as_deref(), Some("orders"));
+            assert_eq!(target.name, name);
+        }
+        for hint in &hints[1..] {
+            assert_eq!(hint, &StructureHint::Catalogs(vec!["online".to_owned()]));
+        }
     }
 }
 
@@ -265,6 +386,7 @@ mod prefixed_tests {
             hints.first(),
             Some(&StructureHint::Objects(vec![StructureTarget {
                 catalog: "peer".into(),
+                schema: None,
                 name: "summary".into(),
                 kind: StructureKind::View,
             }]))
