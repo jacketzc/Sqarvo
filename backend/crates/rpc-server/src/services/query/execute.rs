@@ -5,7 +5,7 @@ use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::time::Duration;
 
-use futures_util::FutureExt;
+use futures_util::{FutureExt, future::Either};
 use sqarvo_common::{Error, ErrorCategory, ErrorCode, QueryId};
 use sqarvo_connection::{RowChangeBatches, SessionHandle, SessionManager, manager::QueryExecution};
 use sqarvo_driver_api::driver::QueryCancellation;
@@ -61,8 +61,6 @@ impl ScriptAdmission {
             }) {
                 return Err(to_status(script_target_changed()));
             }
-            // Admission linearizes under the same cross-process lock used by profile saves.
-            // Keep it until the dispatched script settles, including its native cleanup.
             Ok(guard)
         })
         .await
@@ -186,29 +184,11 @@ impl ExecuteOwner {
             }
         };
 
-        let is_script = self.script.is_some();
-        let _profile_guard = if let Some(script) = self.script.take() {
-            let guard = tokio::select! {
-                biased;
-                status = wait_for_stop(&handle, &self.stopping, &mut send) => Err(status),
-                result = script.lock(&lease, &handle) => result,
-            };
-            match guard {
-                Ok(guard) => Some(guard),
-                Err(status) => {
-                    drop(self.registration);
-                    let _ = fail.send(status);
-                    return;
-                }
-            }
-        } else {
-            None
-        };
         let result = AssertUnwindSafe(run_query(
             &mut lease,
             &handle,
             self.request,
-            (catalog.as_deref(), is_script),
+            (catalog.as_deref(), self.script.take()),
             &self.stopping,
             send,
         ))
@@ -261,14 +241,35 @@ async fn run_query(
     lease: &mut QueryExecution<'_>,
     handle: &SessionHandle,
     request: ExecuteRequest,
-    (catalog, script): (Option<&str>, bool),
+    (catalog, script): (Option<&str>, Option<ScriptAdmission>),
     stopping: &CancellationToken,
     mut send: oneshot::Sender<Prepared>,
 ) -> Result<(), Status> {
     let id = request.query_id;
     let cancel = QueryCancellation::new(id);
     let (result, stop) = {
-        let work = lease.execute(request, catalog, cancel.clone(), script);
+        let work = if let Some(script) = script {
+            let _profile_guard = tokio::select! {
+                biased;
+                status = wait_for_stop(handle, stopping, &mut send) => return Err(status),
+                result = script.lock(lease, handle) => result?,
+            };
+            if handle.is_disconnecting() {
+                return Err(disconnected());
+            }
+            if stopping.is_cancelled() || send.is_closed() {
+                return Err(cancelled());
+            }
+            // Enqueue is synchronous. It orders dispatch against profile writes,
+            // then the guard drops before polling the receipt or settling cancellation.
+            Either::Left(
+                lease
+                    .dispatch_script(request, cancel.clone())
+                    .map_err(to_status)?,
+            )
+        } else {
+            Either::Right(lease.execute(request, catalog, cancel.clone()))
+        };
         tokio::pin!(work);
         tokio::select! {
             biased;

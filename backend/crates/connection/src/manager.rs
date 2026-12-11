@@ -215,12 +215,32 @@ impl QueryExecution<'_> {
         request: ExecuteRequest,
         catalog: Option<&str>,
         cancel: QueryCancellation,
-        script: bool,
     ) -> Result<ExecutionStart> {
         self.unsettled = Some(request.query_id);
         self.handle
-            .execute_locked(request, catalog, false, Some(cancel), script)
+            .execute_locked(request, catalog, false, Some(cancel))
             .await
+    }
+
+    /// Enqueue the authorized script and retain this lease's settlement ownership.
+    pub fn dispatch_script(
+        &mut self,
+        request: ExecuteRequest,
+        cancel: QueryCancellation,
+    ) -> Result<impl Future<Output = Result<ExecutionStart>> + use<>> {
+        check_execute_cancellation(Some(&cancel))?;
+        self.handle.edit_slot().take();
+        let id = request.query_id;
+        let receipt = self.handle.session.dispatch_script(request, cancel)?;
+        self.unsettled = Some(id);
+        let handle = self.handle.clone();
+        Ok(async move {
+            let result = receipt.await;
+            if let Err(error) = &result {
+                handle.observe_transaction_error(error);
+            }
+            result
+        })
     }
 
     /// Release an unpublished result and discard its result-edit proof.
@@ -514,8 +534,7 @@ impl SessionHandle {
         explain: bool,
     ) -> Result<ExecutionStart> {
         let _guard = self.execution.lock().await;
-        self.execute_locked(request, catalog, explain, None, false)
-            .await
+        self.execute_locked(request, catalog, explain, None).await
     }
 
     async fn execute_locked(
@@ -524,7 +543,6 @@ impl SessionHandle {
         catalog: Option<&str>,
         explain: bool,
         cancel: Option<QueryCancellation>,
-        script: bool,
     ) -> Result<ExecutionStart> {
         check_execute_cancellation(cancel.as_ref())?;
         if let Some(catalog) = catalog.filter(|name| !name.is_empty()) {
@@ -534,11 +552,7 @@ impl SessionHandle {
         check_execute_cancellation(cancel.as_ref())?;
         let id = request.query_id;
         let result = if let Some(cancel) = cancel {
-            if script {
-                self.session.execute_script(request, cancel).await
-            } else {
-                self.session.execute_cancellable(request, cancel).await
-            }
+            self.session.execute_cancellable(request, cancel).await
         } else if explain {
             self.session.execute_explain(request).await
         } else {

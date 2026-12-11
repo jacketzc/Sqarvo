@@ -615,12 +615,14 @@ pub trait DriverSession: Send + Sync {
         self.execute(request).await
     }
 
-    /// Settle a SQL file without retaining result rows, using native session semantics.
-    async fn execute_script(
+    /// Enqueue a SQL file without waiting for the native worker. A successful
+    /// return transfers ownership to the worker. Await the receipt separately
+    /// to settle the script using native session semantics, without retaining rows.
+    fn dispatch_script(
         &self,
         _request: ExecuteRequest,
         _cancel: QueryCancellation,
-    ) -> Result<ExecutionStart> {
+    ) -> Result<CommandReply<ExecutionStart>> {
         Err(Error::unsupported(
             ErrorCode::CAPABILITY_UNSUPPORTED,
             "This driver does not support SQL file execution",

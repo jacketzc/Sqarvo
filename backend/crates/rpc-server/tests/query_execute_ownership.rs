@@ -8,7 +8,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use sqarvo_common::{Error, ErrorCategory, ErrorCode, QueryId, Result, SessionId};
 use sqarvo_connection::{RowChangeBatches, SessionManager, SessionSummary};
-use sqarvo_driver_api::driver::QueryCancellation;
+use sqarvo_driver_api::driver::{CommandReply, QueryCancellation};
 use sqarvo_driver_api::{
     Capabilities, Cell, ConnectionParams, ConnectionTestReport, Driver, DriverDescriptor, DriverId,
     DriverSession, ExecuteRequest, ExecutionStart, ResultBatch, RowChangeCancel, Secret,
@@ -21,7 +21,7 @@ use sqarvo_rpc_server::proto::services::v1::connection_service_server::Connectio
 use sqarvo_rpc_server::proto::services::v1::query_service_server::QueryService;
 use sqarvo_rpc_server::proto::services::v1::{
     CancelQueryRequest, ConnectRequest, ConnectionParams as RpcParams, DisconnectRequest,
-    ExecuteQueryRequest, ExecuteQueryResponse, FetchBatchRequest,
+    ExecuteQueryRequest, ExecuteQueryResponse, ExecuteScriptRequest, FetchBatchRequest,
 };
 use sqarvo_rpc_server::services::{connection::ConnectionServiceImpl, query::QueryServiceImpl};
 use tokio::sync::{Semaphore, mpsc};
@@ -199,6 +199,45 @@ impl DriverSession for ProbeSession {
             ));
         }
         self.execute(request).await
+    }
+
+    async fn session_context(&self) -> Result<sqarvo_driver_api::SessionContext> {
+        Ok(sqarvo_driver_api::SessionContext {
+            default_catalog: Some("synthetic".into()),
+            catalog_kind: sqarvo_driver_api::CatalogKind::Database,
+            sql_mode: None,
+            transaction_open: Some(false),
+        })
+    }
+
+    fn dispatch_script(
+        &self,
+        request: ExecuteRequest,
+        cancel: QueryCancellation,
+    ) -> Result<CommandReply<ExecutionStart>> {
+        self.probe.record(Event::Started(request.query_id));
+        let probe = self.probe.clone();
+        let retiring = request.sql == PENDING_RETIREMENT;
+        if retiring {
+            self.pending_retirement.store(true, Ordering::Relaxed);
+        }
+        Ok(Box::pin(async move {
+            if retiring {
+                return Err(Error::not_found(
+                    ErrorCode::SESSION_NOT_FOUND,
+                    "Synthetic worker lost",
+                ));
+            }
+            probe.allow_execute.acquire().await.unwrap().forget();
+            if cancel.is_cancelled() {
+                return Err(Error::new(
+                    ErrorCode::QUERY_CANCELLED,
+                    ErrorCategory::Cancelled,
+                    "Cancelled",
+                ));
+            }
+            Ok(ExecutionStart::script_complete())
+        }))
     }
 
     async fn fetch(
@@ -726,4 +765,132 @@ async fn assert_retires_session(sql: &str) {
     assert_eq!(fixture.sessions.list().await.len(), 1);
     assert!(fixture.sessions.acquire(&session.session_id).await.is_err());
     assert!(fixture.sessions.acquire(&other.session_id).await.is_ok());
+}
+
+fn script_profile(host: &str) -> sqarvo_local_store::ConnectionProfile {
+    sqarvo_local_store::ConnectionProfile {
+        profile_id: uuid::Uuid::nil(),
+        revision: 0,
+        name: host.into(),
+        params: ConnectionParams {
+            driver_id: DriverId::new("query-probe").unwrap(),
+            host: host.into(),
+            port: 0,
+            database: None,
+            username: None,
+            credential_ref: None,
+            tls: sqarvo_driver_api::TlsMode::Unspecified,
+            tls_server_name: None,
+            properties: std::collections::BTreeMap::new(),
+        },
+        file_path: String::new(),
+        display_name: None,
+        last_used: None,
+    }
+}
+
+async fn assert_unrelated_profile_save_during_script(sql: &str, cancel: bool) {
+    use sqarvo_local_store::{AppPaths, MemoryCredentialStore, ProfileStore};
+
+    let mut fixture = Fixture::new();
+    let session = fixture.connect().await;
+    let root = tempfile::tempdir().unwrap();
+    let paths = AppPaths::from_roots(
+        root.path().join("config"),
+        root.path().join("data"),
+        root.path().join("run"),
+    );
+    let store = ProfileStore::new(&paths);
+    let target = store.save(script_profile("synthetic"), None).unwrap();
+    let other = script_profile("unrelated");
+    let services = sqarvo_rpc_server::Services::new(
+        Arc::clone(&fixture.sessions),
+        Arc::new(DriverRegistry::new()),
+        Arc::clone(&fixture.registry),
+        Arc::new(MemoryCredentialStore::new()),
+    )
+    .with_profile_store(store.clone());
+    let query = Arc::new(services.query);
+    let dispatch = Arc::clone(&query);
+    let sql = sql.to_owned();
+    let retiring = sql == PENDING_RETIREMENT;
+    let id = session.session_id;
+    let rpc = tokio::spawn(async move {
+        dispatch
+            .execute_script(Request::new(ExecuteScriptRequest {
+                session_id: id.to_string(),
+                sql,
+                catalog: "synthetic".into(),
+                profile_id: target.profile_id.to_string(),
+                profile_revision: target.revision,
+            }))
+            .await
+    });
+    let id = expect_start(&mut fixture.events).await;
+    if retiring {
+        assert_eq!(
+            event(&mut fixture.events).await,
+            Event::Retired(session.session_id)
+        );
+        for _ in 0..2 {
+            assert_eq!(
+                event(&mut fixture.events).await,
+                Event::CloseUnconfirmed(session.session_id)
+            );
+        }
+        assert_eq!(
+            event(&mut fixture.events).await,
+            Event::AwaitingRetirement(session.session_id)
+        );
+        assert_eq!(fixture.registry.active(), 1);
+    } else if cancel {
+        query
+            .cancel(Request::new(CancelQueryRequest {
+                query_id: id.to_string(),
+            }))
+            .await
+            .unwrap();
+        assert_eq!(event(&mut fixture.events).await, Event::Cancelled(id));
+        assert!(!rpc.is_finished());
+    } else {
+        assert!(!rpc.is_finished());
+    }
+    let saved = tokio::task::spawn_blocking(move || store.save(other, None))
+        .await
+        .unwrap();
+    fixture.probe.allow_execute.add_permits(1);
+    let result = timeout(TEST_LIMIT, rpc).await.unwrap().unwrap();
+    if retiring {
+        assert_eq!(result.unwrap_err().code(), Code::NotFound);
+        assert_eq!(
+            event(&mut fixture.events).await,
+            Event::Closed(session.session_id)
+        );
+    } else if cancel {
+        assert_eq!(result.unwrap_err().code(), Code::Cancelled);
+    } else {
+        assert!(result.is_ok());
+    }
+    wait_for_count(&fixture.registry, 0).await;
+    assert_eq!(
+        saved
+            .expect("unrelated profile remains writable during script settlement")
+            .name,
+        "unrelated"
+    );
+}
+
+#[tokio::test]
+async fn running_script_does_not_lock_unrelated_profiles() {
+    assert_unrelated_profile_save_during_script("SELECT 1", false).await;
+}
+
+#[tokio::test]
+async fn cancelling_script_does_not_lock_unrelated_profiles() {
+    assert_unrelated_profile_save_during_script("SELECT 1", true).await;
+}
+
+#[tokio::test]
+async fn retiring_script_does_not_lock_unrelated_profiles() {
+    assert_unrelated_profile_save_during_script(PENDING_RETIREMENT, false).await;
 }

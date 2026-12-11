@@ -2369,7 +2369,7 @@ impl DriverSession for MariaDbSession {
     }
 
     async fn execute(&self, request: ExecuteRequest) -> Result<ExecutionStart> {
-        self.send_execute(request, None, false).await
+        self.send_execute(request, None).await
     }
 
     async fn execute_cancellable(
@@ -2377,19 +2377,26 @@ impl DriverSession for MariaDbSession {
         request: ExecuteRequest,
         cancel: QueryCancellation,
     ) -> Result<ExecutionStart> {
-        self.send_execute(request, Some(cancel), false)
+        self.send_execute(request, Some(cancel))
             .await
             .map_err(Self::classify_worker_loss)
     }
 
-    async fn execute_script(
+    fn dispatch_script(
         &self,
         request: ExecuteRequest,
         cancel: QueryCancellation,
-    ) -> Result<ExecutionStart> {
-        self.send_execute(request, Some(cancel), true)
-            .await
-            .map_err(Self::classify_worker_loss)
+    ) -> Result<CommandReply<ExecutionStart>> {
+        self.ensure_open()?;
+        let receipt = Self::dispatch_command(&self.sender, |reply| Command::Execute {
+            request,
+            script: true,
+            cancel: Some(cancel),
+            reply,
+        })?;
+        Ok(Box::pin(async move {
+            receipt.await.map_err(Self::classify_worker_loss)
+        }))
     }
 
     /// MariaDB 驱动已实现参数绑定（#59）：值走协议的绑定参数，不拼进 SQL 文本。
@@ -2770,14 +2777,13 @@ impl MariaDbSession {
         &self,
         request: ExecuteRequest,
         cancel: Option<QueryCancellation>,
-        script: bool,
     ) -> Result<ExecutionStart> {
         self.ensure_open()?;
         let (reply, wait) = oneshot::channel();
         self.sender
             .send(Command::Execute {
                 request,
-                script,
+                script: false,
                 cancel,
                 reply,
             })

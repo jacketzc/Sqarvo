@@ -2073,7 +2073,7 @@ impl DriverSession for SqliteSession {
     }
 
     async fn execute(&self, request: ExecuteRequest) -> Result<ExecutionStart> {
-        self.send_execute(request, false, false, None).await
+        self.send_execute(request, false, None).await
     }
 
     async fn execute_cancellable(
@@ -2081,37 +2081,33 @@ impl DriverSession for SqliteSession {
         request: ExecuteRequest,
         cancel: QueryCancellation,
     ) -> Result<ExecutionStart> {
-        self.send_execute(request, false, false, Some(cancel))
+        self.send_execute(request, false, Some(cancel))
             .await
-            .map_err(|error| {
-                if error.code() == SESSION_CLOSED {
-                    Error::not_found(ErrorCode::SESSION_NOT_FOUND, "SQLite query worker exited")
-                        .with_source(error)
-                } else {
-                    error
-                }
-            })
+            .map_err(Self::classify_worker_loss)
     }
 
-    async fn execute_script(
+    fn dispatch_script(
         &self,
         request: ExecuteRequest,
         cancel: QueryCancellation,
-    ) -> Result<ExecutionStart> {
-        self.send_execute(request, false, true, Some(cancel))
-            .await
-            .map_err(|error| {
-                if error.code() == SESSION_CLOSED {
-                    Error::not_found(ErrorCode::SESSION_NOT_FOUND, "SQLite query worker exited")
-                        .with_source(error)
-                } else {
-                    error
-                }
-            })
+    ) -> Result<CommandReply<ExecutionStart>> {
+        let receipt = self.queue_command(|reply| Command::Execute {
+            request,
+            explain: false,
+            script: true,
+            cancel: Some(cancel),
+            reply,
+        })?;
+        Ok(Box::pin(async move {
+            receipt
+                .await
+                .unwrap_or_else(|_| Err(Self::closed_error()))
+                .map_err(Self::classify_worker_loss)
+        }))
     }
 
     async fn execute_explain(&self, request: ExecuteRequest) -> Result<ExecutionStart> {
-        self.send_execute(request, true, false, None).await
+        self.send_execute(request, true, None).await
     }
 
     /// SQLite 驱动已实现参数绑定（#59）：值经 `rusqlite` 绑定，不拼进 SQL 文本。
@@ -2362,17 +2358,25 @@ impl DriverSession for SqliteSession {
 }
 
 impl SqliteSession {
+    fn classify_worker_loss(error: Error) -> Error {
+        if error.code() == SESSION_CLOSED {
+            Error::not_found(ErrorCode::SESSION_NOT_FOUND, "SQLite query worker exited")
+                .with_source(error)
+        } else {
+            error
+        }
+    }
+
     async fn send_execute(
         &self,
         request: ExecuteRequest,
         explain: bool,
-        script: bool,
         cancel: Option<QueryCancellation>,
     ) -> Result<ExecutionStart> {
         let wait = self.queue_command(|reply| Command::Execute {
             request,
             explain,
-            script,
+            script: false,
             cancel,
             reply,
         })?;
