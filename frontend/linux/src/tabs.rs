@@ -4317,6 +4317,11 @@ impl TabSet {
             QueryEvent::Failed(failure) => !failure.is_session_lost(),
             _ => false,
         };
+        // The isolated SQLite probe verifies transaction state before losing a read cursor.
+        #[cfg(debug_assertions)]
+        let context_can_be_read = context_can_be_read
+            || (matches!(&event, QueryEvent::Started { has_more: true, .. })
+                && std::env::var("SQARVO_QA_VERIFY_FETCH_SESSION_LOSS").as_deref() == Ok("1"));
         if context_can_be_read && !page.awaiting_apply_release() {
             page.set_session_ready(false);
             self.refresh_catalog_context(tab_id);

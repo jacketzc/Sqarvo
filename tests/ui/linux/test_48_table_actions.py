@@ -231,20 +231,22 @@ def _disconnect_query_session(inst):
     assert sql_session not in rpc("ListSessions"), "the isolated SQL session was retired"
 
 
-@pytest.mark.parametrize("entry", ["objects", "tree"])
-def test_disconnected_query_draft_only_blocks_conflicting_scope(ui_instance, entry):
+@pytest.mark.parametrize(("entry", "unconfirmed"), [
+    ("objects", False), ("tree", False), ("objects", True),
+], ids=["objects-local", "tree-local", "objects-unconfirmed"])
+def test_disconnected_query_draft_only_blocks_conflicting_scope(ui_instance, monkeypatch, entry, unconfirmed):
     """object_tree.ctx_menu.commands, objects_page.table.row.menu, data_page.query_edit."""
     from contextlib import closing
     from shutil import which
 
     from test_01_startup import _select_form_option
     from test_22_data_page_grid import edit_value, row_cell
-    from test_28_sql_workspace_layout import _open
-    from test_36_sql_result_editing import _button, _grid
+    from test_28_sql_workspace_layout import _open, _vertical_bar, _wait_first_batch
+    from test_36_sql_result_editing import _button, _grid, _writes
 
     if which("curl") is None:
         pytest.skip("curl with HTTP/2 is required to retire the private query session")
-    inst = ui_instance(f"v07_disconnected_draft_{entry}")
+    inst = ui_instance(f"v07_disconnected_draft_{entry}_{int(unconfirmed)}")
     peer = inst.db.with_name("peer.db")
     alias = inst.db.with_name("alias.db")
     alias.symlink_to(inst.db)
@@ -258,6 +260,12 @@ def test_disconnected_query_draft_only_blocks_conflicting_scope(ui_instance, ent
     with closing(sqlite3.connect(inst.db)) as db, db:
         db.execute("""CREATE TRIGGER touches_draft AFTER DELETE ON trigger_source
                       BEGIN DELETE FROM draft_source; END""")
+
+    if not unconfirmed:
+        with closing(sqlite3.connect(inst.db)) as db, db:
+            db.executemany("INSERT INTO draft_source VALUES (?, 'other-row')",
+                           ((ident,) for ident in range(2, 2502)))
+        monkeypatch.setenv("SQARVO_QA_VERIFY_FETCH_SESSION_LOSS", "1")
 
     frame, page = _open(inst, size=(1440, 850))
 
@@ -312,36 +320,62 @@ def test_disconnected_query_draft_only_blocks_conflicting_scope(ui_instance, ent
 
     def values(path, table):
         with closing(sqlite3.connect(path)) as db:
-            return db.execute(f"SELECT value FROM {table}").fetchall()
+            return db.execute(f"SELECT value FROM {table} ORDER BY id").fetchall()
 
+    source_rows = values(inst.db, "draft_source")
     with ops.step("stage_verified_result_then_disconnect_its_connection"):
-        ops.write_sql(page, "SELECT id, value FROM draft_source")
+        ops.write_sql(page, "SELECT id, value FROM draft_source ORDER BY id")
         offset = len(inst.log_text())
         ops.execute_sql(page)
         ops.wait_query_editable(inst, offset, timeout=10)
-        edit_value(frame, "original-value", "local-draft", editor_title="编辑 value", grid=_grid(page))
+        _wait_first_batch(inst, offset, more=not unconfirmed)
+        A.wait_until(lambda: "标签 tab-q1 库上下文" in inst.log_text()[offset:], 10,
+                     "query transaction state verified before the session is retired")
+        grid = _grid(page)
+        if unconfirmed:
+            edit_value(frame, "original-value", "local-draft", editor_title="编辑 value", grid=grid)
+        else:
+            row = row_cell(grid, "original-value").get_parent()
+            number = A.query(row, role_in=("table cell",), name="1")[0]
+            A.mouse_click(number)
+            A.click(_button(frame, "删除选中行"))
+        draft_marker = "local-draft" if unconfirmed else "×1"
+        row_cell(grid, draft_marker)
+        writes = _writes(inst)
         _disconnect_query_session(inst)
-        apply = _button(frame, "应用更改")
-        A.wait_enabled(apply, 8, "draft can be submitted before client observes session loss")
-        A.click(apply)
+        if unconfirmed:
+            apply = _button(frame, "应用更改")
+            A.wait_enabled(apply, 8, "submit starts before the client observes session loss")
+            A.click(apply)
+        else:
+            bar = _vertical_bar(grid.get_parent())
+            assert A.Atspi.Value.set_current_value(bar, A.Atspi.Value.get_maximum_value(bar))
         A.wait_until(lambda: "状态=Disconnected" in inst.log_text(), 15, "draft tab disconnected")
+        assert _writes(inst) == writes + int(unconfirmed)
+        if not unconfirmed:
+            A.Atspi.Value.set_current_value(bar, A.Atspi.Value.get_minimum_value(bar))
+        row_cell(grid, draft_marker)
         connect(peer, "V07 Peer")
         connect(alias, "V07 Alias")
 
     with ops.step("same_physical_source_remains_protected"):
         clear("V07 Alias", "draft_source", "结果更改")
-        assert values(inst.db, "draft_source") == [("original-value",)]
+        assert values(inst.db, "draft_source") == source_rows
 
-    with ops.step("same_file_blocks_trigger_and_allows_unrelated_table"):
+    with ops.step("same_file_unrelated_table_requires_settled_editor"):
         clear("V07 Alias", "trigger_source", "结果更改")
         assert values(inst.db, "trigger_source") == [("original-value",)]
-        clear("V07 Alias", "safe_local_table", "表操作已完成")
-        assert values(inst.db, "safe_local_table") == []
+        if unconfirmed:
+            clear("V07 Alias", "safe_local_table", "尚未完成的数据库操作")
+            assert values(inst.db, "safe_local_table") == [("original-value",)]
+        else:
+            clear("V07 Alias", "safe_local_table", "表操作已完成")
+            assert values(inst.db, "safe_local_table") == []
 
     with ops.step("different_physical_database_allows_unrelated_and_same_named_tables"):
         for table in ("unrelated_table", "draft_source"):
             clear("V07 Peer", table, "表操作已完成")
             assert values(peer, table) == []
         A.window_action(frame, "win.tab-2")
-        row_cell(_grid(page), "local-draft")
-        assert values(inst.db, "draft_source") == [("original-value",)]
+        row_cell(_grid(page), draft_marker)
+        assert values(inst.db, "draft_source") == source_rows

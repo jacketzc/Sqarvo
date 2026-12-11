@@ -1,7 +1,9 @@
 //! Whole-table dispatch and per-database exclusion against guided edits.
 
 use super::{Error, ErrorCode, ObjectRef, QueryId, Result, SessionHandle, SessionManager};
-use sqarvo_driver_api::table_action::{ProtectedEditor, TableAction, impact_changed};
+use sqarvo_driver_api::table_action::{
+    ACTION_IMPACT_CHANGED, ProtectedEditor, TableAction, impact_changed,
+};
 use std::collections::{HashMap, VecDeque};
 use std::sync::Mutex;
 use std::sync::{Arc, PoisonError};
@@ -235,17 +237,21 @@ impl SessionHandle {
                 editors.push(editor);
             }
         }
-        // A trigger or cascade may reach any catalog. Invalidate edit evidence
-        // across all sessions before dispatch and exclude concurrent guided writes.
         let provider = self.table_data_provider()?;
-        *epoch += 1;
-        self.edit_slot().take();
-        match tokio::time::timeout(
+        let result = tokio::time::timeout(
             std::time::Duration::from_secs(45),
             provider.execute_guarded_table_action(object, action, editors),
         )
-        .await
-        {
+        .await;
+        let result = match result {
+            Ok(Err(error)) if error.code() == ACTION_IMPACT_CHANGED => return Err(error),
+            other => other,
+        };
+        // The domain write lock has excluded guided edits throughout dispatch.
+        // Invalidate their proofs before releasing it unless dispatch was refused.
+        *epoch += 1;
+        self.edit_slot().take();
+        match result {
             Ok(Err(error)) if error.code() == TABLE_ACTION_OUTCOME_UNKNOWN => {
                 *epoch = UNSETTLED_TABLE_ACTION;
                 self.query_lifecycle.disconnecting.cancel();

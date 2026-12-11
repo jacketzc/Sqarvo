@@ -200,7 +200,7 @@ pub enum Command {
     },
     ExecuteTableAction {
         request: crate::proto::services::v1::ExecuteTableActionRequest,
-        reply: tokio::sync::oneshot::Sender<Result<(), String>>,
+        reply: tokio::sync::oneshot::Sender<Result<(), super::schema::SettlementError>>,
     },
     ReadSchema {
         read: super::schema::Read,
@@ -1320,9 +1320,13 @@ impl WorkerHandle {
     pub(crate) async fn execute_table_action(
         &self,
         request: crate::proto::services::v1::ExecuteTableActionRequest,
-    ) -> Result<(), String> {
+    ) -> Result<(), super::schema::SettlementError> {
         let (reply, receive) = tokio::sync::oneshot::channel();
-        let disconnected = || crate::l10n::t("object_tree.table_action_unknown").to_owned();
+        let disconnected = || {
+            super::schema::SettlementError::Unresolved(
+                crate::l10n::t("object_tree.table_action_unknown").to_owned(),
+            )
+        };
         self.commands
             .send(Command::ExecuteTableAction { request, reply })
             .map_err(|_| disconnected())?;
@@ -2291,6 +2295,8 @@ async fn worker_loop(
                         query.loading = true;
                         let page_token = query.page_token.clone();
                         let first_number = query.loaded + 1;
+                        #[cfg(debug_assertions)]
+                        let session_id = tab.session_id.clone();
                         let client = active_session.client.clone();
                         let sender = commands_tx.clone();
                         tokio::spawn(async move {
@@ -2304,6 +2310,18 @@ async fn worker_loop(
                                     first_number,
                                 )
                                 .await;
+                            // The isolated test retires the session externally, which also
+                            // removes its cursor. Verify session loss without submitting a write.
+                            #[cfg(debug_assertions)]
+                            let result = if matches!(&result, Err(QueryFailure::NotFound { .. }))
+                                && std::env::var("SQARVO_QA_VERIFY_FETCH_SESSION_LOSS").as_deref() == Ok("1")
+                                && let Err(failure @ QueryFailure::SessionLost { .. }) =
+                                    client.session_context(&session_id).await
+                            {
+                                Err(failure)
+                            } else {
+                                result
+                            };
                             let _ = sender.send(Command::Task(TaskUpdate::Fetched {
                                 tab_id, epoch, query_id, statement_index, elapsed: started.elapsed(), result,
                             }));
@@ -2353,7 +2371,9 @@ async fn worker_loop(
                     }
                     Command::ExecuteTableAction { request, reply } => {
                         let Some(active) = session.as_ref() else {
-                            let _ = reply.send(Err(crate::l10n::t("table_design.disconnected").to_owned()));
+                            let _ = reply.send(Err(super::schema::SettlementError::Unresolved(
+                                crate::l10n::t("table_design.disconnected").to_owned(),
+                            )));
                             continue;
                         };
                         let client = active.client.clone();

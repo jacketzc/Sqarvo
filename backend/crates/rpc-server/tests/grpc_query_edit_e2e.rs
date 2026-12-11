@@ -1408,6 +1408,18 @@ async fn disconnected_sqlite_query_impact_requires_the_original_proof() {
     fixture.finish(&[alias, peer]).await;
 }
 
+fn assert_guarded_delete_was_not_dispatched(fixture: &Fixture) {
+    let observer = rusqlite::Connection::open(&fixture.database).unwrap();
+    let (id, name): (i64, String) = observer
+        .query_row(
+            "SELECT independent.id, items.name FROM independent CROSS JOIN items WHERE items.id = 1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!((id, name.as_str()), (1, "original"));
+}
+
 #[tokio::test]
 async fn disconnected_sqlite_same_file_must_still_be_independent_at_dispatch() {
     use sqarvo_rpc_server::proto::services::v1::{
@@ -1470,6 +1482,16 @@ async fn disconnected_sqlite_same_file_must_still_be_independent_at_dispatch() {
     }
 
     fixture.query(&writer, "CREATE TRIGGER new_dependency AFTER DELETE ON independent BEGIN DELETE FROM items; END", 10).await;
+    // Issue both proofs after the DDL so schema generation is current.
+    let live_editor = fixture.connect().await;
+    let writer_result = fixture
+        .query(&writer, "SELECT id, name FROM items WHERE id=1", 10)
+        .await;
+    let editor_result = fixture
+        .query(&live_editor, "SELECT id, name FROM items WHERE id=2", 10)
+        .await;
+    let writer_edit = edit_name(&writer_result, "writer proof survived");
+    let editor_edit = edit_name(&editor_result, "same-domain proof survived");
     let error = service
         .execute_table_action(ExecuteTableActionRequest {
             object: Some(target("independent")),
@@ -1486,14 +1508,13 @@ async fn disconnected_sqlite_same_file_must_still_be_independent_at_dispatch() {
         error.metadata().get("sqarvo-error-code").unwrap(),
         "table_data.action_impact_changed"
     );
-    assert_eq!(
-        fixture
-            .query(&writer, "SELECT id FROM independent", 10)
-            .await
-            .rows
-            .len(),
-        1
-    );
-    assert_name(&fixture, &writer, "original").await;
-    fixture.finish(&[writer]).await;
+    assert_guarded_delete_was_not_dispatched(&fixture);
+    for edit in [writer_edit, editor_edit] {
+        assert_eq!(
+            fixture.apply(edit).await.unwrap().results[0].outcome,
+            ChangeOutcome::Applied as i32
+        );
+    }
+    assert_name(&fixture, &writer, "writer proof survived").await;
+    fixture.finish(&[writer, live_editor]).await;
 }

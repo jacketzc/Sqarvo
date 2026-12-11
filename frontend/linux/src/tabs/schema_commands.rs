@@ -260,7 +260,9 @@ impl TabSet {
                     if query.has_pending_result_edits() && edit.as_ref().is_none_or(related) {
                         Some("object_tree.schema_conflict_results")
                     } else if tab.session().is_some()
-                        && (query.transaction_gate().is_some() || query.schema_has_cursor())
+                        && (query.transaction_gate().is_some()
+                            || query.schema_has_cursor()
+                            || query.write_outcome_unknown())
                     {
                         // Arbitrary SQL and open cursors can refer to qualified
                         // objects outside the query's default catalog.

@@ -114,6 +114,9 @@ pub(super) fn execute(
         ));
     }
     if !editors.is_empty() && !independent(&write, object, editors).unwrap_or(false) {
+        write
+            .rollback()
+            .map_err(|error| unconfirmed_settlement("rollback", error))?;
         return Err(impact_changed());
     }
     let target = format!("main.{}", quote_identifier(&name.name));
@@ -124,14 +127,18 @@ pub(super) fn execute(
             "Some rows remained after DELETE; the table action was rolled back",
         ));
     }
-    write.commit().map_err(|error| {
-        Error::new(
-            ErrorCode::from_static("table_data.action_outcome_unknown"),
-            sqarvo_common::ErrorCategory::Unavailable,
-            "SQLite could not confirm the table action commit",
-        )
-        .with_source(map(error))
-    })
+    write
+        .commit()
+        .map_err(|error| unconfirmed_settlement("commit", error))
+}
+
+fn unconfirmed_settlement(operation: &str, error: rusqlite::Error) -> Error {
+    Error::new(
+        ErrorCode::from_static("table_data.action_outcome_unknown"),
+        sqarvo_common::ErrorCategory::Unavailable,
+        format!("SQLite could not confirm the table action {operation}"),
+    )
+    .with_source(map_sqlite_error(error, "Could not empty the SQLite table"))
 }
 
 /// Preview the same checks on a consistent SQLite read snapshot.

@@ -1690,9 +1690,11 @@ impl SqlPage {
         eprintln!("[query] 状态=Disconnected");
         // 会话没了就不能切库：选择器留在原位、可见但禁用，tooltip 说明原因。
         self.set_session_ready(false);
+        let transaction_unsettled = self.transaction_gate().is_some();
+        let batch_unsettled = self.last_batch.borrow_mut().take().is_some();
         self.set_transaction_open(false);
         self.pending_apply.replace(None);
-        if self.last_batch.borrow_mut().take().is_some() {
+        if transaction_unsettled || batch_unsettled {
             self.write_unconfirmed.set(true);
         }
         self.writing_insert.set(false);
@@ -3665,7 +3667,7 @@ impl SqlPage {
     }
 
     pub(crate) fn schema_has_cursor(&self) -> bool {
-        self.cursor_open.get() || self.has_active_query() || self.write_unconfirmed.get()
+        self.cursor_open.get() || self.has_active_query()
     }
 
     /// 页面离开时释放游标（调用方随后丢弃页面）。

@@ -361,4 +361,6 @@ MariaDB 用另一份全新的专用回环实例。其管理 socket 位于 `sqarv
 
 `scripts/run-ui-tests-isolated.sh tests/ui/linux/test_48_table_actions.py` 验证两个菜单入口。
 断线草稿场景用支持 HTTP/2 的 `curl`，只向本用例的私有 Unix socket 发请求以结束原查询会话。
+本地断线的 `objects-local` 和 `tree-local` 参数用例需通过 `SQARVO_UI_BIN` 指定 debug 前端。
+它们使用仅在 debug 构建启用的 `SQARVO_QA_VERIFY_FETCH_SESSION_LOSS` 测试钩子。
 缺少 `curl` 时跳过该场景。用例通过独立 SQLite 连接回读同文件别名和异域表，并核对原草稿保留。

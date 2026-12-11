@@ -403,7 +403,7 @@ SQLite 在写事务内检查主库普通表、查询时的 schema generation，�
 无法验证数据库身份时不提供整表操作。MariaDB 拒绝无法证明未持有调用者表锁的会话。
 MariaDB 截断还要求启用 InnoDB 表锁，账号需已拥有原生 DROP 与 LOCK TABLES 权限。
 
-受影响数据库域的旧编辑证明在派发前失效。`BrowseTableResponse.browse_edit_proof` 是本次可编辑结果的不透明凭据，
+受影响数据库域在派发和结算期间锁定旧编辑证明。原生锁内复核明确拒绝且未派发时保留原证明，其余派发结果均使旧证明失效。`BrowseTableResponse.browse_edit_proof` 是本次可编辑结果的不透明凭据，
 应由该页草稿的 `ApplyRowChanges` 或 `InsertRows` 原样回传。重新浏览取得新的凭据，旧请求不能借新浏览恢复写入。
 旧客户端可在原会话所处的数据库域未发生整表操作时继续写入。旧 SQL 结果需重新执行查询。
 客户端不得自动重试未知结果。

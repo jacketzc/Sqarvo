@@ -1,6 +1,7 @@
 //! Confirm and dispatch the same native table action from either object menu.
 
 use super::*;
+use crate::backend::schema::SettlementError;
 use crate::l10n;
 use crate::object_commands::{Guard, qualified_name};
 use crate::proto::services::v1::{
@@ -157,6 +158,12 @@ impl TabSet {
                         .collect(),
                 })
                 .await;
+            if let Err(SettlementError::Rejected(reason)) = &result {
+                tabs.schema_applying.set(false);
+                drop(progress);
+                message(&tabs.root, result_title, reason);
+                return;
+            }
             let current_editors = tabs.table_action_editors();
             let current_impact = if current_editors == editors {
                 impact
@@ -199,7 +206,7 @@ impl TabSet {
                     result_title,
                     l10n::t("object_tree.table_action_done"),
                 ),
-                Err(reason) => message(&tabs.root, result_title, &reason),
+                Err(reason) => message(&tabs.root, result_title, &reason.to_string()),
             }
         });
     }
@@ -287,15 +294,17 @@ impl TabSet {
                     None
                 }
             } else if let Some(sql) = &tab.sql {
+                let has_activity = sql.write_outcome_unknown()
+                    || sql.transaction_gate().is_some()
+                    || sql.schema_has_cursor();
                 if *relation == TableActionRelation::UnrelatedTable
                     && editor.disconnected_query_id.is_some()
                     && tab.session().is_none()
-                    && sql.transaction_gate().is_none()
                 {
-                    None
+                    has_activity.then_some("object_tree.schema_conflict_activity")
                 } else if sql.has_pending_result_edits() {
                     Some("object_tree.schema_conflict_results")
-                } else if sql.transaction_gate().is_some() || sql.schema_has_cursor() {
+                } else if has_activity {
                     Some("object_tree.schema_conflict_activity")
                 } else {
                     None

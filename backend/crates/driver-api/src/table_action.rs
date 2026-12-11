@@ -29,11 +29,15 @@ pub struct ProtectedEditor {
     pub query_identity: Option<u64>,
 }
 
+/// The driver rejected the impact check before dispatching any mutation.
+pub const ACTION_IMPACT_CHANGED: sqarvo_common::ErrorCode =
+    sqarvo_common::ErrorCode::from_static("table_data.action_impact_changed");
+
 /// A previewed independence claim failed validation before dispatch.
 #[must_use]
 pub fn impact_changed() -> sqarvo_common::Error {
     sqarvo_common::Error::failed_precondition(
-        sqarvo_common::ErrorCode::from_static("table_data.action_impact_changed"),
+        ACTION_IMPACT_CHANGED,
         "The table action could affect a disconnected editor. No table action was dispatched",
     )
 }
