@@ -193,6 +193,7 @@ struct SharedState {
     cancelled: AtomicBool,
     /// 是否有一个已开始交付、但尚未读完的结果游标（在两次 `fetch` 之间）。
     cursor_open: AtomicBool,
+    buffered_results: AtomicBool,
     fetch_active: AtomicBool,
     /// 会话当前库的缓存；只由会话任务读写（ADR 0030）。
     catalog: std::sync::Mutex<CatalogCache>,
@@ -223,6 +224,7 @@ impl SharedState {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.cancelled.store(false, Ordering::SeqCst);
         self.cursor_open.store(false, Ordering::SeqCst);
+        self.buffered_results.store(false, Ordering::SeqCst);
         *active = Some(Arc::new(query_id));
     }
 
@@ -238,6 +240,7 @@ impl SharedState {
         *active = None;
         self.cancelled.store(false, Ordering::SeqCst);
         self.cursor_open.store(false, Ordering::SeqCst);
+        self.buffered_results.store(false, Ordering::SeqCst);
         self.fetch_active.store(false, Ordering::SeqCst);
     }
 
@@ -260,10 +263,7 @@ impl SharedState {
             return Err(query_not_found("This query is not running"));
         }
         self.cancelled.store(true, Ordering::SeqCst);
-        Ok(
-            (!self.cursor_open() || self.fetch_active.load(Ordering::SeqCst))
-                .then(|| Arc::clone(current)),
-        )
+        Ok((!self.buffered_results.load(Ordering::SeqCst)).then(|| Arc::clone(current)))
     }
 
     fn is_cancelled(&self) -> bool {
@@ -485,10 +485,13 @@ impl ControlPlane {
             tokio::time::sleep(KILL_SETTLEMENT_LIMIT).await;
             if let Some(control) = control.upgrade() {
                 let _dispatch = control.kill_dispatch.lock().await;
-                if control
-                    .state
-                    .active()
-                    .is_some_and(|current| Arc::ptr_eq(&current, &ticket))
+                let state = &control.state;
+                let awaiting_server =
+                    !state.cursor_open() || state.fetch_active.load(Ordering::SeqCst);
+                if awaiting_server
+                    && state
+                        .active()
+                        .is_some_and(|current| Arc::ptr_eq(&current, &ticket))
                 {
                     control.state.retire(Retirement::Query);
                 }
@@ -1673,7 +1676,7 @@ async fn serve_query(
                 None
             };
             let (candidate, owns_read) = prepare_query_edit(conn, state, candidate).await;
-            let mut close_reply = None;
+            let mut release = None;
             let close = if state.is_cancelled() {
                 let _ = reply.send(Err(cancelled_error()));
                 state.clear_active();
@@ -1689,7 +1692,7 @@ async fn serve_query(
                             ResultRead {
                                 limit,
                                 candidate,
-                                close_reply: &mut close_reply,
+                                release: &mut release,
                             },
                             started,
                             reply,
@@ -1704,10 +1707,10 @@ async fn serve_query(
                     }
                 }
             };
-            finish_result(conn, state, control, owns_read, close_reply).await || close
+            finish_result(conn, state, control, owns_read, release).await || close
         }
         Some(params) => {
-            let mut close_reply = None;
+            let mut release = None;
             let started = Instant::now();
             let close = match conn.exec_iter(&request.sql, params).await {
                 Ok(result) => {
@@ -1718,7 +1721,7 @@ async fn serve_query(
                         ResultRead {
                             limit,
                             candidate: None,
-                            close_reply: &mut close_reply,
+                            release: &mut release,
                         },
                         started,
                         reply,
@@ -1732,7 +1735,7 @@ async fn serve_query(
                     false
                 }
             };
-            finish_result(conn, state, control, false, close_reply).await || close
+            finish_result(conn, state, control, false, release).await || close
         }
     }
 }
@@ -1741,12 +1744,15 @@ type EditCandidate = (
     sqarvo_sql_analysis::DirectProjection,
     sqarvo_driver_api::QueryEditTarget,
 );
-type CloseReply = oneshot::Sender<Result<()>>;
+enum CursorRelease {
+    Close(oneshot::Sender<Result<()>>),
+    Cancelled,
+}
 
 struct ResultRead<'a> {
     limit: usize,
     candidate: Option<EditCandidate>,
-    close_reply: &'a mut Option<CloseReply>,
+    release: &'a mut Option<CursorRelease>,
 }
 
 async fn prepare_query_edit(
@@ -1788,7 +1794,7 @@ async fn finish_result(
     state: &SharedState,
     control: &ControlPlane,
     owns_read: bool,
-    close_reply: Option<CloseReply>,
+    release: Option<CursorRelease>,
 ) -> bool {
     // End the cancellation generation before issuing private cleanup SQL.
     state.clear_active();
@@ -1797,7 +1803,7 @@ async fn finish_result(
         if state.retirement.borrow().is_some() {
             return Err(cancelled_error());
         }
-        if close_reply.is_some() {
+        if release.is_some() {
             // Stop the server-side producer before releasing its pending packets.
             // The read is on this actor's connection, so a new statement cannot be killed.
             control.kill_query().await?;
@@ -1829,7 +1835,7 @@ async fn finish_result(
         note_transaction_failure(state, error);
     }
     let failed = result.is_err();
-    if let Some(reply) = close_reply {
+    if let Some(CursorRelease::Close(reply)) = release {
         let _ = reply.send(result);
     }
     failed
@@ -2075,8 +2081,8 @@ async fn serve_script(
         state.clear_active();
         return false;
     }
-    // 脚本已急执行完毕：连接空闲，取消不再需要 KILL（同单语句批次间隙）。
-    state.set_cursor_open();
+    // 脚本结果已缓存在客户端。服务器上已无语句可取消。
+    state.buffered_results.store(true, Ordering::SeqCst);
 
     loop {
         let Some(command) = receiver.recv().await else {
@@ -2348,7 +2354,7 @@ where
     let ResultRead {
         limit,
         candidate,
-        close_reply,
+        release,
     } = read;
     let query_id = request.query_id;
 
@@ -2413,8 +2419,10 @@ where
     // 取消可能在首批发完前到达而 KILL 恰好落空（查询尚未在服务端注册）；
     // 此时以已记录的取消状态为准，不把结果当成成功交付。
     if state.is_cancelled() {
+        if has_more {
+            *release = Some(CursorRelease::Cancelled);
+        }
         let _ = reply.send(Err(cancelled_error()));
-        state.clear_active();
         return false;
     }
 
@@ -2425,6 +2433,9 @@ where
         next_cursor: has_more.then(|| rows_read.to_string()),
         has_more,
     };
+    if has_more {
+        state.set_cursor_open();
+    }
     if reply
         .send(Ok(ExecutionStart {
             edit_target,
@@ -2440,9 +2451,6 @@ where
         state.clear_active();
         return false;
     }
-    // 批次之间没有正在执行的语句，取消不再需要 KILL（见 `DriverSession::cancel`）。
-    state.set_cursor_open();
-
     loop {
         let Some(command) = receiver.recv().await else {
             state.clear_active();
@@ -2459,7 +2467,7 @@ where
                 reply,
             } => {
                 if requested == query_id {
-                    *close_reply = Some(reply);
+                    *release = Some(CursorRelease::Close(reply));
                     return false;
                 }
                 let _ = reply.send(Err(query_not_found("The query does not exist")));
@@ -2535,16 +2543,14 @@ where
                 max_rows,
                 reply,
             } => {
-                // 游标已被取消：立即报取消并丢弃游标，剩余行由驱动在
-                // 下一条命令前排空（`mysql_async` 的 `clean_dirty`）。
-                if state.is_cancelled() {
-                    let _ = reply.send(Err(cancelled_error()));
-                    state.clear_active();
-                    return false;
-                }
                 if requested != query_id || statement_index != 0 {
                     let _ = reply.send(Err(query_not_found("Query or statement does not exist")));
                     continue;
+                }
+                if state.is_cancelled() {
+                    *release = Some(CursorRelease::Cancelled);
+                    let _ = reply.send(Err(cancelled_error()));
+                    return false;
                 }
                 let expected = rows_read.to_string();
                 if cursor.as_deref() != Some(expected.as_str()) {
@@ -2563,6 +2569,13 @@ where
                     read_rows(&mut stream, &plans, limit, pending.take(), state).await
                 };
                 state.fetch_active.store(false, Ordering::SeqCst);
+                if state.is_cancelled() {
+                    if !matches!(outcome, Ok((_, false, _))) {
+                        *release = Some(CursorRelease::Cancelled);
+                    }
+                    let _ = reply.send(Err(cancelled_error()));
+                    return false;
+                }
                 match outcome {
                     Ok((fetched, more, next_pending)) => {
                         rows_read = rows_read

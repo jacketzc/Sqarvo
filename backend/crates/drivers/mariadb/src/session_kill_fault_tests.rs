@@ -103,6 +103,67 @@ async fn cancel_interrupts_a_blocked_fetch_and_releases_the_physical_session() {
     .expect("the blocked native fetch was cancelled within its deadline");
 }
 
+#[tokio::test]
+#[ignore = "requires the disposable MySQL plaintext fixture"]
+async fn cancel_between_batches_stops_the_native_producer() {
+    tokio::time::timeout(Duration::from_secs(12), async {
+        let (params, secret) = fixture();
+        let config = MariaDbConfig::from_params(&params, Some(&secret)).unwrap();
+        let mut observer = Conn::new(config.opts.clone()).await.unwrap();
+        let session = MariaDbSession::connect(config).await.unwrap();
+        let connection_id = session.control.connection_id;
+        let query_id = QueryId::new();
+        let sql = "SELECT REPEAT('x', 32768) FROM \
+                   (SELECT 1 AS n UNION ALL SELECT 2 UNION ALL SELECT 3) AS numbers \
+                   WHERE IF(n = 3, SLEEP(60) = 0, TRUE)";
+        let first = session
+            .execute(ExecuteRequest {
+                query_id,
+                sql: sql.into(),
+                max_rows: Some(1),
+                timeout: None,
+            })
+            .await
+            .unwrap()
+            .first_batch
+            .unwrap();
+        assert!(first.has_more);
+        wait_for_native_sql(&mut observer, connection_id, sql).await;
+        assert!(!session.state.fetch_active.load(Ordering::SeqCst));
+        session.cancel(&query_id).await.unwrap();
+        tokio::time::sleep(KILL_SETTLEMENT_LIMIT + Duration::from_millis(100)).await;
+        let command: Option<String> = observer
+            .exec_first(
+                "SELECT COMMAND FROM information_schema.PROCESSLIST WHERE ID = ?",
+                (connection_id,),
+            )
+            .await
+            .unwrap();
+        assert_eq!(command.as_deref(), Some("Sleep"));
+        let error = session
+            .fetch(&query_id, 0, first.next_cursor.as_deref(), 1)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), ErrorCode::QUERY_CANCELLED);
+        let next = session
+            .execute(ExecuteRequest {
+                query_id: QueryId::new(),
+                sql: "SELECT 7".into(),
+                max_rows: Some(1),
+                timeout: None,
+            })
+            .await
+            .unwrap()
+            .first_batch
+            .unwrap();
+        assert_eq!(next.rows[0][0].value, Value::Int(7));
+        session.close().await.unwrap();
+        observer.disconnect().await.unwrap();
+    })
+    .await
+    .expect("cancellation stopped the producer without retiring the between-batch session");
+}
+
 async fn assert_transport_retirement(fault: Fault, close_cursor: bool) {
     tokio::time::timeout(Duration::from_secs(15), async {
         let (mut params, secret) = fixture();
