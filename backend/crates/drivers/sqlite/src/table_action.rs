@@ -94,15 +94,13 @@ pub(super) fn execute(
             "Empty Table requires a session without temporary triggers",
         ));
     }
-    if connection.path().is_some_and(|path| !path.is_empty()) {
-        let mut moved = 0;
-        connection
-            .file_control(Some("main"), rusqlite::FileControl::HasMoved(&mut moved))
-            .map_err(map)?;
-        if moved != 0 {
-            return Err(Error::failed_precondition(
-                ErrorCode::from_static("table_data.action_file_moved"),
-                "The SQLite file has moved; reconnect before running a table action",
+    match write.path() {
+        Some("") => {} // Temporary and in-memory databases have no backing file.
+        Some(_) => verify_main_file(&write)?,
+        None => {
+            return Err(Error::unsupported(
+                ErrorCode::CAPABILITY_UNSUPPORTED,
+                "Empty Table requires a known SQLite database path",
             ));
         }
     }
@@ -130,6 +128,29 @@ pub(super) fn execute(
     write
         .commit()
         .map_err(|error| unconfirmed_settlement("commit", error))
+}
+
+#[cfg(unix)]
+fn verify_main_file(connection: &Connection) -> Result<()> {
+    let mut moved = 0;
+    connection
+        .file_control(Some("main"), rusqlite::FileControl::HasMoved(&mut moved))
+        .map_err(|error| map_sqlite_error(error, "Could not empty the SQLite table"))?;
+    if moved != 0 {
+        return Err(Error::failed_precondition(
+            ErrorCode::from_static("table_data.action_file_moved"),
+            "The SQLite file has moved; reconnect before running a table action",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn verify_main_file(_connection: &Connection) -> Result<()> {
+    Err(Error::unsupported(
+        ErrorCode::CAPABILITY_UNSUPPORTED,
+        "Empty Table requires verification of the opened SQLite file's identity",
+    ))
 }
 
 fn unconfirmed_settlement(operation: &str, error: rusqlite::Error) -> Error {
