@@ -171,7 +171,7 @@ platform_notes.windows = "v0.2.5 起不再是 MenuBar：标题行右侧一个 Bu
 
 [component.sync.linux]
 state = "done"
-spec_hash = "13784298d13b"
+spec_hash = "813b8bcdb746"
 evidence = "tests/ui/linux/results/run.x16Mog9W/report.json：草稿创建、编辑、关闭与退出取消、语言重启取消、服务恢复。 隔离 test_01_startup.py::test_open_log_directory_unavailable 核对动作与提示；cargo test mcp_management_has_a_top_level_menu_item 核对帮助子菜单。"
 
 [[component]]

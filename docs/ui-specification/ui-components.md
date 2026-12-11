@@ -7,7 +7,7 @@
 
 前端状态（源：[frontend/platforms.toml](../../frontend/platforms.toml)）：Linux Active、Windows Rewriting、macOS Planned。同步列仅显示 Active 平台。
 
-共 301 个组件 / 13 个功能区。同步列：`done` 已实现并按本规范核对过，
+共 305 个组件 / 13 个功能区。同步列：`done` 已实现并按本规范核对过，
 `partial` 部分实现（差异见组件明细的「平台」），`—` 未实现，`na` 该平台不做，
 `blocked` 平台能力做不到；`已清` / `待清` 只用于退役组件，是该端「代码删了 / 界面隐藏了」
 与「还留着」的清理进度（见文末「待清理」）。旧平台的实现描述仅供历史参考。
@@ -1708,6 +1708,7 @@ kind `container` · status `active` · parent `inspector.object.ddl`
 | `object_tree.ctx_menu.commands` | 　　公共对象命令 | item | active | done |
 | `object_tree.ctx_menu.commands.ddl` | 　　　对象 DDL 对话框 | container | active | done |
 | `object_tree.ctx_menu.commands.recovery` | 　　　结构操作恢复 | container | removed | 已清 |
+| `object_tree.ctx_menu.run_sql_file` | 　　库菜单 → 运行 SQL 文件… | item | active | done |
 
 ### `object_tree` 对象树侧栏
 
@@ -2148,6 +2149,18 @@ kind `container` · status `removed` · parent `object_tree.ctx_menu.commands` �
 
 - 同步：Linux removed（test_44_schema_object_commands.py 验证更多菜单已移除独立入口。）
 
+### `object_tree.ctx_menu.run_sql_file` 库菜单 → 运行 SQL 文件…
+
+kind `item` · status `active` · parent `object_tree.ctx_menu`
+
+- 无障碍：可访问名「运行 SQL 文件…」；Tab 在菜单内用方向键选择，Enter 打开
+- 原生控件：gtk:GtkPopoverMenu
+- 同步：Linux done（用例 tests/ui/linux/test_49_sql_files.py 与 v04_mariadb_sql_files_probe.py 覆盖库菜单。）
+
+| 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
+|---|---|---|---|
+| click | 右键菜单捕获了可用库或 schema | 以右键库行作为目标打开 SQL 文件选择器，读取成功后走 shell.menu.run_sql_file.confirm。 | `src/tree.rs::TreePanel::menu_action、src/ui/sql_files.rs::choose` |
+
 ## Objects 固定页（`objects_page`）
 
 工作区最左侧的固定页。页首提供对象操作、列显隐和本地检索，底部单行整合计数、状态和分页。主动 Browse 决定连接、库、Schema 与分类；列表使用现有浏览会话并独立持有分页 token。
@@ -2483,6 +2496,9 @@ kind `control` · status `active` · parent `objects_page`
 | `shell.layout` | 　窗口三栏布局 | container | active | done |
 | `shell.toolbar.layout` | 　　导航、专注模式、信息面板 | control | active | done |
 | `shell.menu.reset_layout` | 　　视图 → 重置布局 | control | active | done |
+| `shell.menu.open_sql_file` | 　　文件 → 打开 SQL 文件… | item | active | done |
+| `shell.menu.run_sql_file` | 　　文件 → 运行 SQL 文件… | item | active | done |
+| `shell.menu.run_sql_file.confirm` | 　　　运行 SQL 文件确认 | control | active | done |
 
 ### `shell` 窗口外壳
 
@@ -2546,7 +2562,7 @@ kind `control` · status `active` · parent `shell`
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| click | 窗口存在 | 展开主菜单：文件（新建连接 / 新建查询标签 / 退出）、视图（清除选择 / 深色模式 ▸ 跟随系统 / 浅色 / 深色、界面密度 ▸ 紧凑 / 舒适 / 大、语言 ▸ 跟随系统 / 简体中文 / English）、MCP（管理页）、帮助（打开日志目录 / 关于 Squarvo）；弹出时刷新界面密度的勾选、条目文字（放不下时追加「，放不下」）与逐项可用性；语言的勾选反映当前偏好，点选改生效值时弹重启确认；在重启确认或关闭守卫中取消时保留当前语言及工作区 | `src/ui.rs:4945、src/ui.rs:321` |
+| click | 窗口存在 | 展开主菜单：文件（新建连接 / 新建查询标签 / 打开 SQL 文件… / 运行 SQL 文件… / 退出）、视图（清除选择 / 深色模式 ▸ 跟随系统 / 浅色 / 深色、界面密度 ▸ 紧凑 / 舒适 / 大、语言 ▸ 跟随系统 / 简体中文 / English）、MCP（管理页）、帮助（打开日志目录 / 关于 Squarvo）；弹出时刷新界面密度的勾选、条目文字（放不下时追加「，放不下」）与逐项可用性；语言的勾选反映当前偏好，点选改生效值时弹重启确认；在重启确认或关闭守卫中取消时保留当前语言及工作区 | `src/ui.rs:4945、src/ui.rs:321` |
 
 ### `shell.menu.new_connection` 文件 → 新建连接
 
@@ -2986,6 +3002,43 @@ kind `control` · status `active` · parent `shell.menu`
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
 | click | 工作区外壳存在 | 恢复两侧栏默认首选宽度和主动显示，清除专注、临时优先和自动折叠历史，以现有窗口宽度重新求解。 | `src/ui.rs win.reset-layout` |
+
+### `shell.menu.open_sql_file` 文件 → 打开 SQL 文件…
+
+kind `item` · status `active` · parent `shell.menu`
+
+- 无障碍：可访问名「打开 SQL 文件…」；Tab 在文件菜单内用方向键选择，Enter 打开
+- 原生控件：gtk:GMenuItem → GtkFileDialog
+- 同步：Linux done（用例 tests/ui/linux/test_49_sql_files.py 验证通过窗口动作打开原生选择器，载入编辑器且不会执行。）
+
+| 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
+|---|---|---|---|
+| click | 工作区已就绪 | 用原生文件选择器选择本机 .sql 文件，后台读取 UTF-8（允许 BOM，最大 1 MiB），在新建的未绑定编辑器中打开。取消或文件无效时不创建标签。 | `src/ui/sql_files.rs::choose` |
+
+### `shell.menu.run_sql_file` 文件 → 运行 SQL 文件…
+
+kind `item` · status `active` · parent `shell.menu`
+
+- 无障碍：可访问名「运行 SQL 文件…」；Tab 在文件菜单内用方向键选择，Enter 打开
+- 原生控件：gtk:GMenuItem → GtkFileDialog
+- 同步：Linux done（用例 tests/ui/linux/test_49_sql_files.py 验证选定目标、确认并遇错停止。）
+
+| 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
+|---|---|---|---|
+| click | 工作区已就绪 | 按当前导航或工作区绑定捕获可用的数据库，打开原生文件选择器；缺少目标时提示先选数据库。成功读取后展示目标确认框。 | `src/ui/sql_files.rs::choose` |
+
+### `shell.menu.run_sql_file.confirm` 运行 SQL 文件确认
+
+kind `control` · status `active` · parent `shell.menu.run_sql_file`
+
+- 样式：槽位 `dialogs`
+- 无障碍：可访问名「运行 SQL 文件？」；Tab 默认取消，Tab 切到运行，Escape 取消
+- 原生控件：gtk:AdwAlertDialog
+- 同步：Linux done（用例 tests/ui/linux/test_49_sql_files.py 与 v04_mariadb_sql_files_probe.py 覆盖确认、取消确认和自身导出恢复。后端 query_execute_ownership 并发用例覆盖运行、取消结算及退役等待期间保存其他档案。）
+
+| 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
+|---|---|---|---|
+| click | 已读取有效 SQL 文件和捕获目标连接及数据库 | 展示文件、连接、数据库、结果行丢弃及写入和部分执行风险。确认后创建独立查询会话，后端在执行租约内复核实际默认库，在共享档案锁内复核原档案修订并派发，入队后即可保存其他档案。对象树或活动标签切换不重定向。取消、上下文核实失败时不执行。 | `src/ui/sql_files.rs::confirm、src/tabs/sql_files.rs::TabSet::dispatch_sql_file` |
 
 ## 启动态外壳（`startup`）
 
@@ -3971,13 +4024,15 @@ kind `control` · status `active` · parent `tabs.query.results`
 - 样式：尺寸 `gap_sm`、`gap_xl`
 - 无障碍：可访问名「语句日志」
 - 原生控件：gtk:GtkTextView（只读、等宽）∈ GtkScrolledWindow（横向策略 Never）
-- 同步：Linux done（S22 tests/ui/linux/test_34_sql_execution_report.py 与 test_33_sql_result_toolbar.py：不可变原文、可靠序号与结果关联、完整错误、Ctrl+F 和 Escape。 历史证据。 tests/ui/linux/test_03_sql.py::test_message_page_format PASS：4 语句脚本（2 多行 INSERT + 2 SELECT）消息页 4 段 / 17 行，首段逐字『INSERT INTO widgets (name, qty)\nVALUES ('qa1', 1)\n> Affected rows: 1\n> Query Time: 0.008 seconds』；断言「> Affected rows: 1」2 处、「> OK」2 处、「> Query Time:」4 处且全部匹配 `^> Query Time: \d+\.\d{3} seconds$`、段间正好 3 处空行、首段是完整 SQL 且全文无「（预览）」；tests/ui/linux/test_03_sql.py::test_multi_insert_message_and_summary PASS：20 条多行 INSERT → 20 段、20 行「> Affected rows: 1」、20 行耗时全部合规；QA 只读探针 `[qa] 消息页全文：…`；纯函数 message_log_text / seconds_text / split_statements 的单测在 src/statements.rs（cargo test 494 passed，编排者复核）；test_execute_selection 的按钮、快捷键和菜单用例均断言消息页只含实际执行的选中语句。 Q1 隔离 test_48_dispatch_settlement.py 核对消息显示执行结论未确认，无成功记录及影响行数。 隔离 q1_mariadb_dispatch_probe.py 核对实时下游断连保留未确认文案，缺少成功与影响行数条目。 隔离 test_03_sql.py::test_messages_scroll_to_latest 与 test_multi_insert_message_and_summary 通过，核对日志末端、手动翻阅和逐条写入回执。）
+- 同步：Linux done（S22 tests/ui/linux/test_34_sql_execution_report.py 与 test_33_sql_result_toolbar.py：不可变原文、可靠序号与结果关联、完整错误、Ctrl+F 和 Escape。 历史证据。 tests/ui/linux/test_03_sql.py::test_message_page_format PASS：4 语句脚本（2 多行 INSERT + 2 SELECT）消息页 4 段 / 17 行，首段逐字『INSERT INTO widgets (name, qty)\nVALUES ('qa1', 1)\n> Affected rows: 1\n> Query Time: 0.008 seconds』；断言「> Affected rows: 1」2 处、「> OK」2 处、「> Query Time:」4 处且全部匹配 `^> Query Time: \d+\.\d{3} seconds$`、段间正好 3 处空行、首段是完整 SQL 且全文无「（预览）」；tests/ui/linux/test_03_sql.py::test_multi_insert_message_and_summary PASS：20 条多行 INSERT → 20 段、20 行「> Affected rows: 1」、20 行耗时全部合规；QA 只读探针 `[qa] 消息页全文：…`；纯函数 message_log_text / seconds_text / split_statements 的单测在 src/statements.rs（cargo test 494 passed，编排者复核）；test_execute_selection 的按钮、快捷键和菜单用例均断言消息页只含实际执行的选中语句。 Q1 隔离 test_48_dispatch_settlement.py 核对消息显示执行结论未确认，无成功记录及影响行数。 隔离 q1_mariadb_dispatch_probe.py 核对实时下游断连保留未确认文案，缺少成功与影响行数条目。 隔离 test_03_sql.py::test_messages_scroll_to_latest 与 test_multi_insert_message_and_summary 通过，核对日志末端、手动翻阅和逐条写入回执。  
+VALUES ('qa1', 1)\n> Affected rows: 1\n> Query Time: 0.008 seconds』；断言「> Affected rows: 1」2 处、「> OK」2 处、「> Query Time:」4 处且全部匹配 `^> Query Time: \d+\.\d{3} seconds$`、段间正好 3 处空行、首段是完整 SQL 且全文无「（预览）」；tests/ui/linux/test_03_sql.py::test_multi_insert_message_and_summary PASS：20 条多行 INSERT → 20 段、20 行「> Affected rows: 1」、20 行耗时全部合规；QA 只读探针 `[qa] 消息页全文：…`；纯函数 message_log_text / seconds_text / split_statements 的单测在 src/statements.rs（cargo test 494 passed，编排者复核）；test_execute_selection 的按钮、快捷键和菜单用例均断言消息页只含实际执行的选中语句。 Q1 隔离 test_48_dispatch_settlement.py 核对消息显示执行结论未确认，无成功记录及影响行数。 隔离 q1_mariadb_dispatch_probe.py 核对实时下游断连保留未确认文案，缺少成功与影响行数条目。 组合候选隔离 test_49_sql_files.py 和 v04_mariadb_sql_files_probe.py 核对脚本结算、未知范围、停止和自有转储恢复。）
 - 实现备注：基于执行快照及服务端摘要。共享分析范围、服务端序号和预览逐项吻合时显示语句原文；否则标记服务端预览。失败位置无逐条原文证据时显示完整提交原文及确认序号。逐条显示结论、已确认的结果编号、可验证的影响行数与已测驱动耗时。错误保留稳定错误码与安全展示文本，告警按返回内容展示。读取失败不改写已经确认的语句执行结论。普通 Execute 缺少回执时，消息写「执行结论尚未确认」，等待已有会话释放。没有成功条目或影响行数。只读可选文本在页内换行。原生复制保留；焦点位于消息内容时 Ctrl+F 打开本地查找，Enter 前进，Escape 收起。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
 | key Ctrl+F | 消息页的只读日志拥有焦点 | 查找当前执行日志，保留编辑器自己的 Ctrl+F 作用域 | `src/results/messages.rs` |
 | scroll | 本轮消息已显示 | 新执行默认跟随日志末尾；向上翻阅时保留阅读位置，返回末尾后恢复跟随。切换及执行完成沿用结果区既有规则。 | `src/results/messages.rs` |
+| load | 已确认并提交运行 SQL 文件 | 默认进入 Messages，显示执行和取消进度、整份脚本的结论、错误与可确认的执行范围；逐行丢弃结果，完成回执不含结果集或成功语句计数；首个回执前停止时释放独立 SQL 文件会话；没有可靠回执时明确标出范围未知，等待用户核对数据库。尊重用户随后选择的结果页签。 | `src/sql_page/sql_files.rs、src/sql_page.rs::SqlPage::accept_run` |
 
 ### `tabs.query.results.summary` 摘要页（执行摘要）
 

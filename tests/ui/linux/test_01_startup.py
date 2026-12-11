@@ -428,7 +428,7 @@ def test_open_log_directory_unavailable(ui_instance):
     with step("log_directory_unavailable"):
         A.window_action(frame, "win.open-log-directory")
         dialog = A.wait_dialog(inst.app, "无法打开日志目录")
-        A.find_one(dialog, role_in=("label",), name="日志目录不可用。")
+        A.find_one(dialog, role_in=("label",), name="日志目录不可用。", timeout=5)
 
 
 def test_open_log_directory_uses_file_manager(ui_instance):
