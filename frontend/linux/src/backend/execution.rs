@@ -104,12 +104,16 @@ impl RunRequest {
             ),
             RunInput::Current { source, caret } => {
                 let context = context?;
-                if context.session_id != self.session_id {
+                if context.session_id != self.session_id || context.driver_id != self.driver_id {
                     return None;
                 }
                 let profile = match context.driver_id.as_str() {
                     "sqlite" => Profile::SQLite,
-                    "mariadb" => Profile::from_maria_mode(context.sql_mode.as_deref()?).ok()?,
+                    "mariadb" | "mysql" => {
+                        Profile::from_maria_mode(context.sql_mode.as_deref()?).ok()?
+                    }
+                    "postgresql" => Profile::PostgreSql,
+                    "sqlserver" => Profile::SqlServer,
                     _ => return None,
                 };
                 let range = try_job(|| {
@@ -147,5 +151,65 @@ impl RunRequest {
             structure_hints,
             structure_owner: self.structure_owner,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::backend::query::CatalogKind;
+
+    fn request(driver_id: &str, source: &str) -> RunRequest {
+        RunRequest {
+            tab_id: "tab-1".to_owned(),
+            session_id: "session-1".to_owned(),
+            driver_id: driver_id.to_owned(),
+            ordinal: 1,
+            actual_catalog: Some("test_db".to_owned()),
+            requested_catalog: None,
+            input: RunInput::Current {
+                source: source.to_owned(),
+                caret: 10,
+            },
+            structure_owner: None,
+        }
+    }
+
+    fn context(driver_id: &str, mode: Option<&str>) -> SessionDatabaseContext {
+        SessionDatabaseContext {
+            session_id: "session-1".to_owned(),
+            driver_id: driver_id.to_owned(),
+            default_catalog: Some("test_db".to_owned()),
+            catalog_kind: CatalogKind::Database,
+            sql_mode: mode.map(str::to_owned),
+            transaction_open: Some(false),
+        }
+    }
+
+    #[test]
+    fn current_statement_uses_bound_driver_and_preserves_native_text() {
+        let stop = AtomicBool::new(false);
+        let cases = [
+            ("postgresql", None, "SELECT $$a;b$$;"),
+            ("mysql", Some("ANSI_QUOTES"), "SELECT \"order\" FROM t;"),
+            ("sqlserver", None, "SELECT [order] FROM t;"),
+        ];
+        for (driver, mode, first) in cases {
+            let source = format!("{first} SELECT 2;");
+            let snapshot = request(driver, &source)
+                .resolve(Some(&context(driver, mode)), &stop)
+                .unwrap();
+            assert_eq!(snapshot.sql, first);
+        }
+        assert!(
+            request("mysql", "SELECT 123;")
+                .resolve(Some(&context("mariadb", Some(""))), &stop)
+                .is_none()
+        );
+        assert!(
+            request("mysql", "SELECT 123;")
+                .resolve(Some(&context("mysql", None)), &stop)
+                .is_none()
+        );
     }
 }

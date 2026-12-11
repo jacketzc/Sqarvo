@@ -3858,7 +3858,7 @@ kind `control` · status `active` · parent `tabs.query`
 |---|---|---|---|
 | click | 会话就绪、空闲且无待提交结果 | 默认按选区或全文执行，或从下拉选择四种范围。执行通过校验后即开放结果区。专注编辑保留恢复入口。 | `src/sql_toolbar.rs、src/sql_page.rs::SqlPage::execute_editor_sql` |
 | key Ctrl+Enter | 局部输入未占用此快捷键 | 智能执行。选区存在时发出选区原文，其他情况下发出全文。空白范围被拒绝。 | `src/sql_page.rs::SqlPage::execute_editor_sql` |
-| key Ctrl+Shift+Enter | 局部输入未占用此快捷键 | 仅执行光标所在、完整且边界可确认的语句。复杂体、未知模式或无明确范围时保留旧结果并提示。 | `src/backend/execution.rs::RunRequest::resolve` |
+| key Ctrl+Shift+Enter | 局部输入未占用此快捷键 | 仅执行光标所在、完整且边界可确认的语句。按当前物理会话的驱动方言分析。MySQL 协议族使用会话确认的 SQL Mode。复杂体、未知模式或无明确范围时保留旧结果并提示。 | `src/backend/execution.rs::RunRequest::resolve` |
 | key Esc | 查询在途且局部输入、弹层和分隔控件未处理该键 | 和 Stop、状态栏取消共用同一动作。取消意图只登记一次，当前轮次依真实响应确认完成、取消、失败或未知。空闲时清除当前结果选择。 | `src/sql_page.rs::SqlPage::request_cancel` |
 
 ### `tabs.query.connection_picker` 查询标签的连接选择器

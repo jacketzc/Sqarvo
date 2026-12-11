@@ -409,7 +409,7 @@ source = "src/sql_page.rs::SqlPage::execute_editor_sql"
 trigger = "key"
 keys = ["Ctrl+Shift+Enter"]
 precondition = "局部输入未占用此快捷键"
-result = "仅执行光标所在、完整且边界可确认的语句。复杂体、未知模式或无明确范围时保留旧结果并提示。"
+result = "仅执行光标所在、完整且边界可确认的语句。按当前物理会话的驱动方言分析。MySQL 协议族使用会话确认的 SQL Mode。复杂体、未知模式或无明确范围时保留旧结果并提示。"
 source = "src/backend/execution.rs::RunRequest::resolve"
 
 [[component.interaction]]
@@ -421,7 +421,7 @@ source = "src/sql_page.rs::SqlPage::request_cancel"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "9b0a6f2ce8c0"
+spec_hash = "15a292e261fa"
 evidence = "隔离 test_forced_service_exit_releases_capacity_and_allows_explicit_retry 核对查询操作行的恢复与断开详情。test_whitespace_selection_and_tab_independence 核对执行范围。 tests/ui/linux/results/run.3jtK5EPM/report.json：已绑定 SQL 与行操作；tests/ui/linux/results/run.x16Mog9W/report.json：零连接和未绑定执行禁用；tests/ui/linux/results/run.d98WgmUQ/report.json 状态栏与断连用例通过。 S18 test_28_sql_workspace_layout.py：实际执行请求首批返回前开放结果，空白和未绑定不发送执行请求，专注编辑保留恢复入口。 S21 test_31_sql_toolbar.py、test_31_sql_cancel.py、test_32_sql_execution_range.py、s21_mariadb_execution_probe.py：动态可访问名、真实键鼠和四种执行范围、不可变原文、同会话模式与取消。 S21-R1 test_31_sql_toolbar.py 最终候选核对带文案执行、停止及格式化、真实独立执行范围、三档长名控制和一键布局。 S21-R2 tests/ui/linux/results/run.j794buvm/report.json 核对四种执行范围、Stop 和三档布局，tests/ui/linux/results/run.7uLddtcR/report.json 核对 Escape 和真实取消。 S21-R3 tests/ui/linux/results/run.fqOo1FZG/report.json 核对四种范围、真实鼠标、Scope 与 More Escape、Stop 和三档可达。 Q1 隔离 test_48_dispatch_settlement.py 核对未确认 Execute 禁用原会话重发，重绑后通过手动执行得到新结果。 隔离 q1_mariadb_dispatch_probe.py 核对原生对象不存在的明确拒绝后仍可执行，真实下游断连后禁止重派发。"
 
 [[component]]
