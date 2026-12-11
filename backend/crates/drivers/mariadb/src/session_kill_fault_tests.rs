@@ -15,34 +15,41 @@ enum Fault {
     AcknowledgedButRunning,
 }
 
+#[derive(Clone, Copy)]
+enum QueryPhase {
+    Execution,
+    CursorClose,
+    BetweenBatches,
+}
+
 #[tokio::test]
 #[ignore = "requires the disposable MySQL plaintext fixture"]
 async fn kill_acknowledgment_timeout_retires_both_transports() {
-    assert_transport_retirement(Fault::WithholdAcknowledgment, false).await;
+    assert_transport_retirement(Fault::WithholdAcknowledgment, QueryPhase::Execution).await;
 }
 
 #[tokio::test]
 #[ignore = "requires the disposable MySQL plaintext fixture"]
 async fn undelivered_kill_retires_both_transports() {
-    assert_transport_retirement(Fault::DisconnectBeforeForwarding, false).await;
+    assert_transport_retirement(Fault::DisconnectBeforeForwarding, QueryPhase::Execution).await;
 }
 
 #[tokio::test]
 #[ignore = "requires the disposable MySQL plaintext fixture"]
 async fn cursor_close_with_undelivered_kill_retires_both_transports() {
-    assert_transport_retirement(Fault::DisconnectBeforeForwarding, true).await;
+    assert_transport_retirement(Fault::DisconnectBeforeForwarding, QueryPhase::CursorClose).await;
 }
 
 #[tokio::test]
 #[ignore = "requires the disposable MySQL plaintext fixture"]
 async fn rejected_kill_retires_both_transports() {
-    assert_transport_retirement(Fault::Rejected, false).await;
+    assert_transport_retirement(Fault::Rejected, QueryPhase::Execution).await;
 }
 
 #[tokio::test]
 #[ignore = "requires the disposable MySQL plaintext fixture"]
 async fn acknowledged_kill_that_does_not_settle_retires_both_transports() {
-    assert_transport_retirement(Fault::AcknowledgedButRunning, false).await;
+    assert_transport_retirement(Fault::AcknowledgedButRunning, QueryPhase::Execution).await;
 }
 
 #[tokio::test]
@@ -164,7 +171,66 @@ async fn cancel_between_batches_stops_the_native_producer() {
     .expect("cancellation stopped the producer without retiring the between-batch session");
 }
 
-async fn assert_transport_retirement(fault: Fault, close_cursor: bool) {
+#[tokio::test]
+#[ignore = "requires the disposable MySQL plaintext fixture"]
+async fn acknowledged_kill_between_batches_retires_a_still_running_producer() {
+    assert_transport_retirement(Fault::AcknowledgedButRunning, QueryPhase::BetweenBatches).await;
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable MySQL plaintext fixture"]
+async fn late_native_kill_does_not_retire_a_buffered_script_session() {
+    tokio::time::timeout(Duration::from_secs(12), async {
+        let (params, secret) = fixture();
+        let config = MariaDbConfig::from_params(&params, Some(&secret)).unwrap();
+        let mut observer = Conn::new(config.opts.clone()).await.unwrap();
+        let session = Arc::new(MariaDbSession::connect(config).await.unwrap());
+        let control_slot = session.control.conn.lock().await;
+        let query_id = QueryId::new();
+        let running = tokio::spawn({
+            let session = Arc::clone(&session);
+            async move {
+                session
+                    .execute(ExecuteRequest {
+                        query_id,
+                        sql: "SELECT 1 AS n UNION ALL SELECT 2; SELECT SLEEP(1)".into(),
+                        max_rows: Some(1),
+                        timeout: None,
+                    })
+                    .await
+            }
+        });
+        wait_for_native_sql(
+            &mut observer,
+            session.control.connection_id,
+            "SELECT SLEEP(1)",
+        )
+        .await;
+        let ticket = session.state.active().unwrap();
+        let cancellation = tokio::spawn({
+            let control = Arc::clone(&session.control);
+            async move { control.kill_active(&ticket).await }
+        });
+        let first = running.await.unwrap().unwrap().first_batch.unwrap();
+        assert!(first.has_more);
+        assert!(session.state.buffered_results.load(Ordering::SeqCst));
+        drop(control_slot);
+        cancellation.await.unwrap().unwrap();
+        tokio::time::sleep(KILL_SETTLEMENT_LIMIT + Duration::from_millis(100)).await;
+        let next = session
+            .fetch(&query_id, 0, first.next_cursor.as_deref(), 1)
+            .await
+            .unwrap();
+        assert_eq!(next.rows[0][0].value, Value::Int(2));
+        session.close_query(&query_id).await.unwrap();
+        session.close().await.unwrap();
+        observer.disconnect().await.unwrap();
+    })
+    .await
+    .expect("the buffered script remains readable past the native KILL settlement window");
+}
+
+async fn assert_transport_retirement(fault: Fault, phase: QueryPhase) {
     tokio::time::timeout(Duration::from_secs(15), async {
         let (mut params, secret) = fixture();
         let native = MariaDbConfig::from_params(&params, Some(&secret)).unwrap();
@@ -192,7 +258,11 @@ async fn assert_transport_retirement(fault: Fault, close_cursor: bool) {
         );
         let query_id = QueryId::new();
         let connection_id = session.control.connection_id;
-        let query = if close_cursor {
+        let query = if matches!(phase, QueryPhase::Execution) {
+            let query = launch_sleep(&session, query_id, "SELECT 1; SELECT SLEEP(60)");
+            wait_for_native_sql(&mut observer, connection_id, "SELECT SLEEP(60)").await;
+            Some(query)
+        } else {
             // Two large rows let the first page reach the client while the
             // final row is still sleeping on the server.
             let sql = "SELECT REPEAT('x', 32768) FROM \
@@ -210,12 +280,8 @@ async fn assert_transport_retirement(fault: Fault, close_cursor: bool) {
             assert!(first.first_batch.unwrap().has_more);
             wait_for_native_sql(&mut observer, connection_id, sql).await;
             None
-        } else {
-            let query = launch_sleep(&session, query_id, "SELECT 1; SELECT SLEEP(60)");
-            wait_for_native_sql(&mut observer, connection_id, "SELECT SLEEP(60)").await;
-            Some(query)
         };
-        let cancelled = if close_cursor {
+        let cancelled = if matches!(phase, QueryPhase::CursorClose) {
             session.close_query(&query_id).await
         } else {
             session.cancel(&query_id).await

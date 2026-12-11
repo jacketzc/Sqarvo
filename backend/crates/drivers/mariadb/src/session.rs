@@ -78,6 +78,7 @@ enum Command {
         max_rows: u32,
         reply: oneshot::Sender<Result<ResultBatch>>,
     },
+    SettleCancelledCursor(Arc<QueryId>),
     CloseQuery {
         query_id: QueryId,
         reply: oneshot::Sender<Result<()>>,
@@ -191,6 +192,7 @@ struct SharedState {
     session_id: Option<SessionId>,
     active: std::sync::Mutex<Option<Arc<QueryId>>>,
     cancelled: AtomicBool,
+    cancelled_cursor: std::sync::Mutex<Option<QueryId>>,
     /// 是否有一个已开始交付、但尚未读完的结果游标（在两次 `fetch` 之间）。
     cursor_open: AtomicBool,
     buffered_results: AtomicBool,
@@ -225,6 +227,10 @@ impl SharedState {
         self.cancelled.store(false, Ordering::SeqCst);
         self.cursor_open.store(false, Ordering::SeqCst);
         self.buffered_results.store(false, Ordering::SeqCst);
+        *self
+            .cancelled_cursor
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         *active = Some(Arc::new(query_id));
     }
 
@@ -264,6 +270,25 @@ impl SharedState {
         }
         self.cancelled.store(true, Ordering::SeqCst);
         Ok((!self.buffered_results.load(Ordering::SeqCst)).then(|| Arc::clone(current)))
+    }
+
+    fn remember_cancelled_cursor(&self, query_id: QueryId) {
+        *self
+            .cancelled_cursor
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(query_id);
+    }
+
+    fn take_cancelled_cursor(&self, query_id: QueryId) -> bool {
+        let mut cancelled = self
+            .cancelled_cursor
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if *cancelled != Some(query_id) {
+            return false;
+        }
+        cancelled.take();
+        true
     }
 
     fn is_cancelled(&self) -> bool {
@@ -461,6 +486,7 @@ impl ControlPlane {
         };
         let _dispatch = self.kill_dispatch.lock().await;
         if retirement.borrow().is_some()
+            || state.buffered_results.load(Ordering::SeqCst)
             || !state
                 .active()
                 .is_some_and(|active| Arc::ptr_eq(&active, ticket))
@@ -486,9 +512,7 @@ impl ControlPlane {
             if let Some(control) = control.upgrade() {
                 let _dispatch = control.kill_dispatch.lock().await;
                 let state = &control.state;
-                let awaiting_server =
-                    !state.cursor_open() || state.fetch_active.load(Ordering::SeqCst);
-                if awaiting_server
+                if !state.buffered_results.load(Ordering::SeqCst)
                     && state
                         .active()
                         .is_some_and(|current| Arc::ptr_eq(&current, &ticket))
@@ -943,10 +967,16 @@ async fn run_session(
                     break;
                 }
             }
-            Command::Fetch { reply, .. } => {
-                let _ = reply.send(Err(query_not_found(
-                    "The current session has no in-flight query",
-                )));
+            Command::SettleCancelledCursor(_) => {}
+            Command::Fetch {
+                query_id, reply, ..
+            } => {
+                let error = if state.take_cancelled_cursor(query_id) {
+                    cancelled_error()
+                } else {
+                    query_not_found("The current session has no in-flight query")
+                };
+                let _ = reply.send(Err(error));
             }
             Command::CloseQuery { reply, .. } => {
                 let _ = reply.send(confirm_drained(conn).await);
@@ -1746,7 +1776,7 @@ type EditCandidate = (
 );
 enum CursorRelease {
     Close(oneshot::Sender<Result<()>>),
-    Cancelled,
+    Cancelled { kill_acknowledged: bool },
 }
 
 struct ResultRead<'a> {
@@ -1806,7 +1836,14 @@ async fn finish_result(
         if release.is_some() {
             // Stop the server-side producer before releasing its pending packets.
             // The read is on this actor's connection, so a new statement cannot be killed.
-            control.kill_query().await?;
+            if !matches!(
+                release,
+                Some(CursorRelease::Cancelled {
+                    kill_acknowledged: true
+                })
+            ) {
+                control.kill_query().await?;
+            }
             control.settle_killed(confirm_drained(conn)).await??;
         }
         if owns_read {
@@ -2066,6 +2103,9 @@ async fn serve_script(
             has_more,
         }
     });
+    // Both the statement and native connection I/O are complete before publishing
+    // the buffered page. A late KILL must not retire the user's ongoing transaction.
+    state.buffered_results.store(true, Ordering::SeqCst);
     if reply
         .send(Ok(ExecutionStart {
             statements: summaries,
@@ -2081,9 +2121,6 @@ async fn serve_script(
         state.clear_active();
         return false;
     }
-    // 脚本结果已缓存在客户端。服务器上已无语句可取消。
-    state.buffered_results.store(true, Ordering::SeqCst);
-
     loop {
         let Some(command) = receiver.recv().await else {
             state.clear_active();
@@ -2095,6 +2132,7 @@ async fn serve_script(
                 state.clear_active();
                 return true;
             }
+            Command::SettleCancelledCursor(_) => {}
             Command::CloseQuery {
                 query_id: requested,
                 reply,
@@ -2420,7 +2458,9 @@ where
     // 此时以已记录的取消状态为准，不把结果当成成功交付。
     if state.is_cancelled() {
         if has_more {
-            *release = Some(CursorRelease::Cancelled);
+            *release = Some(CursorRelease::Cancelled {
+                kill_acknowledged: false,
+            });
         }
         let _ = reply.send(Err(cancelled_error()));
         return false;
@@ -2461,6 +2501,18 @@ where
                 let _ = reply.send(());
                 state.clear_active();
                 return true;
+            }
+            Command::SettleCancelledCursor(ticket) => {
+                if state
+                    .active()
+                    .is_some_and(|active| Arc::ptr_eq(&active, &ticket))
+                {
+                    state.remember_cancelled_cursor(query_id);
+                    *release = Some(CursorRelease::Cancelled {
+                        kill_acknowledged: true,
+                    });
+                    return false;
+                }
             }
             Command::CloseQuery {
                 query_id: requested,
@@ -2548,7 +2600,9 @@ where
                     continue;
                 }
                 if state.is_cancelled() {
-                    *release = Some(CursorRelease::Cancelled);
+                    *release = Some(CursorRelease::Cancelled {
+                        kill_acknowledged: false,
+                    });
                     let _ = reply.send(Err(cancelled_error()));
                     return false;
                 }
@@ -2571,7 +2625,9 @@ where
                 state.fetch_active.store(false, Ordering::SeqCst);
                 if state.is_cancelled() {
                     if !matches!(outcome, Ok((_, false, _))) {
-                        *release = Some(CursorRelease::Cancelled);
+                        *release = Some(CursorRelease::Cancelled {
+                            kill_acknowledged: false,
+                        });
                     }
                     let _ = reply.send(Err(cancelled_error()));
                     return false;
@@ -2941,6 +2997,12 @@ impl DriverSession for MariaDbSession {
         self.ensure_open()?;
         if let Some(ticket) = self.state.request_cancellation(query_id)? {
             self.control.kill_active(&ticket).await?;
+            if self.state.cursor_open() {
+                let _ = self
+                    .sender
+                    .send(Command::SettleCancelledCursor(ticket))
+                    .await;
+            }
         }
         Ok(())
     }
