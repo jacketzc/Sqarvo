@@ -17,7 +17,9 @@ SchemaService 使用现有本地认证 IPC。原始接口与授权依据见 [ADR
 
 只有 `ConnectRequest.schema_binding` 通过服务端验证的结构用途会话可以计划和执行。此增量使用字段 3，现有两个字段和 RPC 语义保留。新服务和消息沿用 `sqarvo.services.v1`，主版本保持 v1。已有客户端忽略新增消息，旧服务端对新服务返回 UNIMPLEMENTED。后端与 GTK 客户端都从同一 Protobuf 目录构建生成。普通会话可读取已经证明可信的结构。结构用途会话沿用正常的连接登记与租约，QueryService、TransactionService 和 TableDataService 等通用入口不能使用这个会话。MCP 进程不参与。
 
-对每个 Database 需要独立物理连接的驱动，结构会话可用同一已保存档案连接指定 Database。请求只可覆盖 `ConnectionParams.database`。服务端核对档案修订及其余连接参数，并在登记会话前确认引擎实际报告的 Database。计划、执行和结算仍采用原档案修订和本次结构会话的真实引擎作用域。
+对每个 Database 需要独立物理连接的驱动，同一已保存档案可连接指定 Database。请求只可覆盖 `ConnectionParams.database`。服务端核对档案修订及其余连接参数，并在登记会话前确认引擎实际报告的 Database。结构计划、执行和结算采用原档案修订和本次结构会话的真实引擎作用域。
+
+`ConnectRequest.schema_binding` 的 `PROFILE` 用途用于普通查询、浏览及事务会话。它验证并保留相同的档案和实际 Database 身份。需要独立物理连接的驱动执行已确认 SQL 文件时，服务端还会在派发前核对会话绑定的档案 ID、修订及实际 Database。
 
 快照和计划有效期为 5 分钟。结构快照上限 1 MiB，每组最多 512 项。草稿单动作上限 32 KiB，单计划最多 8 步，总输入和生成 SQL 分别至多 128 KiB。现有编译器另有单条生成 SQL 16 KiB 限额。引用和类型的信息保真，例如空串、SQL NULL、无默认值、未知各自表达。权限及原生语法只覆盖部分字段时按组描述缺口。对已有表写操作，需要相应驱动证明相关字段与依赖完整。统计数据与引擎并发凭据独立于结构指纹。
 

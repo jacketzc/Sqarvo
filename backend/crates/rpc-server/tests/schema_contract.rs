@@ -131,6 +131,36 @@ fn schema_contract_is_additive_and_apply_has_no_sql_field() {
 }
 
 #[test]
+fn session_profile_binding_purpose_is_additive() {
+    let descriptor = FileDescriptorSet::decode(
+        include_bytes!(concat!(env!("OUT_DIR"), "/sqarvo-descriptor.bin")).as_slice(),
+    )
+    .unwrap();
+    let file = descriptor
+        .file
+        .iter()
+        .find(|file| file.name() == "services/v1/schema.proto")
+        .unwrap();
+    let purpose = file
+        .enum_type
+        .iter()
+        .find(|value| value.name() == "SchemaSessionPurpose")
+        .unwrap();
+    assert_eq!(
+        purpose
+            .value
+            .iter()
+            .map(|value| (value.number(), value.name()))
+            .collect::<Vec<_>>(),
+        [
+            (0, "SCHEMA_SESSION_PURPOSE_UNSPECIFIED"),
+            (1, "SCHEMA_SESSION_PURPOSE_STRUCTURE"),
+            (2, "SCHEMA_SESSION_PURPOSE_PROFILE"),
+        ]
+    );
+}
+
+#[test]
 fn legacy_schema_wire_paths_are_deprecated() {
     let descriptor = FileDescriptorSet::decode(
         include_bytes!(concat!(env!("OUT_DIR"), "/sqarvo-descriptor.bin")).as_slice(),

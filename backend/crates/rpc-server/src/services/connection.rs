@@ -15,8 +15,9 @@ use crate::error::to_status;
 use crate::proto::common::v1::{Empty, Warning};
 use crate::proto::services::v1::{
     ConnectRequest, ConnectResponse, ConnectionParams, DisconnectRequest, GetSessionContextRequest,
-    GetSessionContextResponse, ListSessionsResponse, SessionSummary, SetSessionContextRequest,
-    TestConnectionRequest, TestConnectionResponse, connection_service_server::ConnectionService,
+    GetSessionContextResponse, ListSessionsResponse, SchemaSessionPurpose, SessionSummary,
+    SetSessionContextRequest, TestConnectionRequest, TestConnectionResponse,
+    connection_service_server::ConnectionService,
 };
 use crate::services::mapping;
 
@@ -119,15 +120,19 @@ impl ConnectionService for ConnectionServiceImpl {
         };
 
         let summary = if let Some(binding) = request.schema_binding {
-            if binding.purpose != crate::proto::services::v1::SchemaSessionPurpose::Structure as i32
-                || binding.profile_revision == 0
+            let purpose = SchemaSessionPurpose::try_from(binding.purpose).ok();
+            if binding.profile_revision == 0
+                || !matches!(
+                    purpose,
+                    Some(SchemaSessionPurpose::Structure | SchemaSessionPurpose::Profile)
+                )
             {
                 return Err(Status::invalid_argument(
-                    "Invalid structure session purpose or profile revision",
+                    "Invalid session purpose or profile revision",
                 ));
             }
             let id = uuid::Uuid::parse_str(&binding.profile_id)
-                .map_err(|_| Status::invalid_argument("Invalid structure profile ID"))?;
+                .map_err(|_| Status::invalid_argument("Invalid connection profile ID"))?;
             let profiles = self
                 .profiles
                 .clone()
@@ -139,9 +144,15 @@ impl ConnectionService for ConnectionServiceImpl {
             if profile.revision != binding.profile_revision {
                 return Err(to_status(sqarvo_driver_api::schema::stale()));
             }
-            self.sessions
-                .connect_schema(display_name, profile, params)
-                .await
+            if purpose == Some(SchemaSessionPurpose::Structure) {
+                self.sessions
+                    .connect_schema(display_name, profile, params)
+                    .await
+            } else {
+                self.sessions
+                    .connect_profile(display_name, profile, params)
+                    .await
+            }
         } else {
             self.sessions.connect(display_name, params).await
         }

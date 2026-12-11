@@ -120,6 +120,7 @@ struct BrowseEdit {
 
 struct Session {
     params: Arc<ConnectionParams>,
+    profile: Option<Arc<ConnectionProfile>>,
     catalog_connection: bool,
     summary: SessionSummary,
     driver: Arc<dyn DriverSession>,
@@ -177,6 +178,7 @@ impl Session {
     fn handle(&self) -> SessionHandle {
         SessionHandle {
             params: Arc::clone(&self.params),
+            profile: self.profile.clone(),
             catalog_connection: self.catalog_connection,
             summary: self.summary.clone(),
             session: Arc::clone(&self.driver),
@@ -203,6 +205,7 @@ impl Session {
 #[derive(Clone)]
 pub struct SessionHandle {
     params: Arc<ConnectionParams>,
+    profile: Option<Arc<ConnectionProfile>>,
     catalog_connection: bool,
     summary: SessionSummary,
     session: Arc<dyn DriverSession>,
@@ -321,7 +324,7 @@ fn check_execute_cancellation(cancel: Option<&QueryCancellation>) -> Result<()> 
 
 /// Verified profile ownership of a structure-purpose session.
 pub struct SchemaBinding {
-    profile: ConnectionProfile,
+    profile: Arc<ConnectionProfile>,
     epoch: AtomicU64,
     closed: AtomicBool,
     _slot: OwnedSemaphorePermit,
@@ -394,8 +397,18 @@ struct QueryEdit {
 }
 
 impl SessionHandle {
-    /// Compare a saved script target with the parameters used to open this physical session.
-    pub fn matches_connection_target(&self, params: &ConnectionParams, catalog: &str) -> bool {
+    /// Verify the saved script target and the connection profile used to open this session.
+    pub fn matches_connection_target(&self, profile: &ConnectionProfile, catalog: &str) -> bool {
+        if (self.profile.is_some() || self.catalog_connection)
+            && !self.profile.as_ref().is_some_and(|bound| {
+                bound.profile_id == profile.profile_id
+                    && bound.revision == profile.revision
+                    && bound.params == profile.params
+            })
+        {
+            return false;
+        }
+        let params = &profile.params;
         if self.params.as_ref() == params {
             return true;
         }
@@ -1765,39 +1778,69 @@ impl SessionManager {
         display_name: impl Into<String>,
         params: ConnectionParams,
     ) -> Result<SessionSummary> {
-        let entry = Arc::new(self.open_session(display_name.into(), params, None).await?);
-        let summary = entry.summary.clone();
-        self.sessions
-            .write()
-            .await
-            .insert(summary.connection_id, entry);
-        Ok(summary)
+        let entry = self.open_session(display_name.into(), params, None).await?;
+        Ok(self.publish_session(entry).await)
     }
 
-    /// Register a normal physical connection with a validated structure purpose.
+    /// Open an ordinary session on the requested physical catalog of a verified profile.
+    pub async fn connect_profile(
+        &self,
+        display_name: String,
+        profile: ConnectionProfile,
+        params: ConnectionParams,
+    ) -> Result<SessionSummary> {
+        let entry = self
+            .open_profile_session(display_name, Arc::new(profile), params)
+            .await?;
+        Ok(self.publish_session(entry).await)
+    }
+
+    async fn open_profile_session(
+        &self,
+        display_name: String,
+        profile: Arc<ConnectionProfile>,
+        params: ConnectionParams,
+    ) -> Result<Session> {
+        if profile.params != params {
+            let driver = self.driver(&profile.params.driver_id)?;
+            let mut expected = profile.params.clone();
+            expected.database.clone_from(&params.database);
+            if !driver.catalog_requires_connection()
+                || expected != params
+                || params.database.as_deref().is_none_or(str::is_empty)
+            {
+                return Err(sqarvo_driver_api::schema::stale());
+            }
+        }
+        let mut entry = self.open_session(display_name, params, None).await?;
+        if entry.catalog_connection
+            && let Some(target) = &entry.params.database
+        {
+            let context = entry.driver.session_context().await;
+            if !matches!(&context, Ok(observed) if observed.default_catalog.as_deref() == Some(target.as_str()))
+            {
+                if let Err(error) = entry.driver.close().await {
+                    self.cleanup
+                        .cleanup_failures
+                        .fetch_add(1, Ordering::Relaxed);
+                    tracing::warn!(code = %error.code(), "Could not close the unverified catalog session");
+                }
+                return Err(context
+                    .err()
+                    .unwrap_or_else(sqarvo_driver_api::schema::stale));
+            }
+        }
+        entry.profile = Some(profile);
+        Ok(entry)
+    }
+
+    /// Register a physical connection with its verified profile and structure purpose.
     pub async fn connect_schema(
         &self,
         display_name: String,
         profile: ConnectionProfile,
         params: ConnectionParams,
     ) -> Result<SessionSummary> {
-        let catalog_override = if profile.params == params {
-            None
-        } else {
-            let driver = self.driver(&profile.params.driver_id)?;
-            let mut expected = profile.params.clone();
-            expected.database.clone_from(&params.database);
-            if !driver.catalog_requires_connection() || expected != params {
-                return Err(sqarvo_driver_api::schema::stale());
-            }
-            Some(
-                params
-                    .database
-                    .clone()
-                    .filter(|name| !name.is_empty())
-                    .ok_or_else(sqarvo_driver_api::schema::stale)?,
-            )
-        };
         let slot = Arc::clone(&self.schema_slots)
             .try_acquire_owned()
             .map_err(|_| {
@@ -1806,34 +1849,26 @@ impl SessionManager {
                     "The structure session limit was reached",
                 )
             })?;
-        let mut entry = self.open_session(display_name, params, None).await?;
-        if let Some(target) = catalog_override {
-            let context = entry.driver.session_context().await;
-            if !matches!(&context, Ok(observed) if observed.default_catalog.as_deref() == Some(target.as_str()))
-            {
-                if let Err(error) = entry.driver.close().await {
-                    self.cleanup
-                        .cleanup_failures
-                        .fetch_add(1, Ordering::Relaxed);
-                    tracing::warn!(code = %error.code(), "Could not close the unverified structure session");
-                }
-                return Err(context
-                    .err()
-                    .unwrap_or_else(sqarvo_driver_api::schema::stale));
-            }
-        }
+        let profile = Arc::new(profile);
+        let mut entry = self
+            .open_profile_session(display_name, Arc::clone(&profile), params)
+            .await?;
         entry.schema = Some(Arc::new(SchemaBinding {
             profile,
             epoch: AtomicU64::new(0),
             closed: AtomicBool::new(false),
             _slot: slot,
         }));
+        Ok(self.publish_session(entry).await)
+    }
+
+    async fn publish_session(&self, entry: Session) -> SessionSummary {
         let summary = entry.summary.clone();
         self.sessions
             .write()
             .await
             .insert(summary.connection_id, Arc::new(entry));
-        Ok(summary)
+        summary
     }
 
     /// Open a dedicated connection owned exclusively by the caller.
@@ -1918,6 +1953,7 @@ impl SessionManager {
 
         Ok(Session {
             params: Arc::new(params),
+            profile: None,
             catalog_connection: driver.catalog_requires_connection(),
             summary,
             driver: Arc::from(session),
@@ -2489,8 +2525,8 @@ mod tests {
             .unwrap();
         let handle = sessions.acquire_schema(&summary.session_id).await.unwrap();
         assert_eq!(handle.schema_binding().unwrap().profile(), &profile);
-        assert!(handle.matches_connection_target(&profile.params, "reports"));
-        assert!(!handle.matches_connection_target(&profile.params, "unavailable"));
+        assert!(handle.matches_connection_target(&profile, "reports"));
+        assert!(!handle.matches_connection_target(&profile, "unavailable"));
         assert_eq!(
             handle
                 .session_context()
@@ -2501,6 +2537,50 @@ mod tests {
             Some("reports"),
         );
         sessions.disconnect(&summary.connection_id).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn physical_script_catalog_requires_the_exact_bound_profile() {
+        let profile = ConnectionProfile {
+            profile_id: *ConnectionId::new().as_uuid(),
+            revision: 1,
+            name: "test".to_owned(),
+            params: params(),
+            file_path: String::new(),
+            display_name: None,
+            last_used: None,
+        };
+        let mut target = profile.params.clone();
+        target.database = Some("reports".to_owned());
+        let sessions = SessionManager::new(registry_with_driver(Arc::new(TestDriver {
+            descriptor: descriptor(),
+            fixed_catalog: target.database.clone(),
+        })));
+        let another = ConnectionProfile {
+            profile_id: *ConnectionId::new().as_uuid(),
+            params: target.clone(),
+            ..profile.clone()
+        };
+        let unbound = sessions.connect("unbound", target.clone()).await.unwrap();
+        let handle = sessions.acquire(&unbound.session_id).await.unwrap();
+        assert!(!handle.matches_connection_target(&another, "reports"));
+
+        let bound = sessions
+            .connect_profile("bound".into(), profile.clone(), target)
+            .await
+            .unwrap();
+        let handle = sessions.acquire(&bound.session_id).await.unwrap();
+        assert!(handle.schema_binding().is_none());
+        assert!(handle.matches_connection_target(&profile, "reports"));
+        assert!(!handle.matches_connection_target(&another, "reports"));
+        let stale = ConnectionProfile {
+            revision: 2,
+            ..profile
+        };
+        assert!(!handle.matches_connection_target(&stale, "reports"));
+        for summary in [unbound, bound] {
+            sessions.disconnect(&summary.connection_id).await.unwrap();
+        }
     }
 
     fn params_with_reference(reference: &str) -> ConnectionParams {
@@ -2619,6 +2699,7 @@ mod tests {
         };
         let handle = SessionHandle {
             params: Arc::new(params()),
+            profile: None,
             catalog_connection: false,
             summary,
             session: Arc::clone(&counting) as Arc<dyn DriverSession>,
