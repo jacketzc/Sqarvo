@@ -2157,6 +2157,7 @@ fn parse(args: &[String]) -> Result<Args, String> {
     let mut index = 0;
     while index < args.len() {
         match args[index].as_str() {
+            "--" => break,
             "--screenshot" => {
                 let value = args
                     .get(index + 1)

@@ -21,6 +21,7 @@
 mod ddl;
 mod driver;
 mod error;
+mod file_identity;
 mod metadata;
 mod schema;
 mod session;
@@ -104,6 +105,213 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(error.code(), error::SESSION_CLOSED);
+    }
+
+    #[tokio::test]
+    async fn existing_only_rejects_missing_and_non_sqlite_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("existing.db");
+        let mut params = params_for(&path, false);
+        params
+            .properties
+            .insert("existing_only".into(), "true".into());
+        let driver = SqliteDriver::new();
+
+        assert!(driver.test_connection(&params, None).await.is_err());
+        assert!(driver.connect(&params, None).await.is_err());
+        assert!(!path.exists());
+
+        std::fs::write(&path, b"not a SQLite database").unwrap();
+        assert!(driver.test_connection(&params, None).await.is_err());
+        assert!(driver.connect(&params, None).await.is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"not a SQLite database");
+
+        std::fs::remove_file(&path).unwrap();
+        let connection = rusqlite::Connection::open(&path).unwrap();
+        connection
+            .execute_batch("CREATE TABLE sample (id INTEGER)")
+            .unwrap();
+        drop(connection);
+        assert!(
+            driver
+                .test_connection(&params, None)
+                .await
+                .unwrap()
+                .reachable
+        );
+        driver
+            .connect(&params, None)
+            .await
+            .unwrap()
+            .close()
+            .await
+            .unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn selected_file_identity_rejects_replacement_between_test_and_connect() {
+        use std::os::unix::fs::MetadataExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().canonicalize().unwrap().join("selected.db");
+        let replacement = dir.path().join("replacement.db");
+        for path in [&path, &replacement] {
+            rusqlite::Connection::open(path)
+                .unwrap()
+                .execute_batch("CREATE TABLE sample (id INTEGER)")
+                .unwrap();
+        }
+
+        let pinned = std::fs::File::open(&path).unwrap();
+        let metadata = pinned.metadata().unwrap();
+        let identity = format!("{}:{}", metadata.dev(), metadata.ino());
+        let mut params = params_for(&path, false);
+        params
+            .properties
+            .insert("existing_only".into(), "true".into());
+        params
+            .properties
+            .insert("file_identity".into(), identity.clone());
+        let driver = SqliteDriver::new();
+        assert!(
+            driver
+                .test_connection(&params, None)
+                .await
+                .unwrap()
+                .reachable
+        );
+
+        let other_vfs = rusqlite::Connection::open_with_flags_and_vfs(
+            &path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+            "unix-none",
+        )
+        .unwrap();
+        let error = crate::file_identity::FileIdentity::parse(&identity)
+            .unwrap()
+            .verify_connection(&other_vfs)
+            .unwrap_err();
+        assert_eq!(error.code(), error::SQLITE_IDENTITY_UNAVAILABLE);
+        drop(other_vfs);
+
+        // Exercise the actual SQLite handle even when the stored path still points at the
+        // original: a different open descriptor cannot prove this expected identity.
+        let other = rusqlite::Connection::open(&replacement).unwrap();
+        let error = crate::file_identity::FileIdentity::parse(&identity)
+            .unwrap()
+            .verify_connection(&other)
+            .unwrap_err();
+        assert_eq!(error.code(), error::SQLITE_FILE_CHANGED);
+        drop(other);
+
+        std::fs::rename(&path, dir.path().join("original.db")).unwrap();
+        std::fs::rename(&replacement, &path).unwrap();
+        let Err(error) = driver.connect(&params, None).await else {
+            panic!("a replacement must not establish a session");
+        };
+        assert_eq!(error.code(), error::SQLITE_FILE_CHANGED);
+        drop(pinned);
+    }
+
+    #[tokio::test]
+    async fn shared_memory_uri_does_not_match_a_disk_identity() {
+        let driver = SqliteDriver::new();
+        let mut params = params_for(std::path::Path::new(":memory:"), false);
+        params
+            .properties
+            .insert("existing_only".into(), "true".into());
+        params
+            .properties
+            .insert("file_identity".into(), "1:2".into());
+
+        for uri in [
+            "file::memory:?cache=shared",
+            "file:identity-probe?mode=memory&cache=shared",
+            "file:identity-probe?%6dode=mem%6fry&cache=shared",
+        ] {
+            params.host = uri.into();
+            let error = driver.test_connection(&params, None).await.unwrap_err();
+            assert_eq!(error.code(), error::SQLITE_FILE_CHANGED, "{uri}");
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn identity_probe_matches_create_mode_without_creating_missing_file() {
+        use std::os::unix::fs::MetadataExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a b.db");
+        let pinned = rusqlite::Connection::open(&path).unwrap();
+        pinned
+            .execute_batch("CREATE TABLE sample (id INTEGER)")
+            .unwrap();
+        let metadata = path.metadata().unwrap();
+        let mut params = params_for(&path, false);
+        params
+            .properties
+            .insert("existing_only".into(), "true".into());
+        params.properties.insert(
+            "file_identity".into(),
+            format!("{}:{}", metadata.dev(), metadata.ino()),
+        );
+        let driver = SqliteDriver::new();
+        params.host = format!(
+            "file:{}/a%20b.db?cache=private&%6dode=r%77c",
+            dir.path().display()
+        );
+        assert!(
+            driver
+                .test_connection(&params, None)
+                .await
+                .unwrap()
+                .reachable
+        );
+
+        params.host = format!(
+            "file:{}/a%20b.db?mode=ro&vfs=unix-none",
+            dir.path().display()
+        );
+        assert!(
+            driver
+                .test_connection(&params, None)
+                .await
+                .unwrap()
+                .reachable
+        );
+
+        params.host = format!("file:{}/a%20b.db?mode=ro&vfs=memdb", dir.path().display());
+        let error = driver.test_connection(&params, None).await.unwrap_err();
+        assert_eq!(error.code(), error::SQLITE_IDENTITY_UNAVAILABLE);
+
+        let other_path = dir.path().join("other.db");
+        let other = rusqlite::Connection::open(&other_path).unwrap();
+        other
+            .execute_batch("CREATE TABLE sample (id INTEGER)")
+            .unwrap();
+        params.host = format!("file:{}?mode=ro&vfs=unix-none", other_path.display());
+        let error = driver.test_connection(&params, None).await.unwrap_err();
+        assert_eq!(error.code(), error::SQLITE_FILE_CHANGED);
+
+        let missing = dir.path().join("absent.db");
+        params.host = format!("file:{}?mode=rwc&vfs=unix-none", missing.display());
+        assert!(driver.test_connection(&params, None).await.is_err());
+        assert!(!missing.exists());
+    }
+
+    #[test]
+    fn ordinary_sqlite_connections_have_no_file_diagnostic_functions() {
+        let connection = session::open_connection(":memory:", false).unwrap();
+        let count: i64 = connection
+            .query_row(
+                "SELECT count(*) FROM pragma_function_list
+             WHERE name IN ('sqlite_filestat', 'sqlite_walstat')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 0);
     }
 
     #[tokio::test]

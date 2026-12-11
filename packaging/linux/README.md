@@ -2,7 +2,7 @@
 
 ## 当前内容
 
-- `io.sqarvo.Sqarvo.desktop`：桌面入口文件，`Exec` 指向 `sqarvo-desktop`
+- `io.sqarvo.Sqarvo.desktop`：桌面入口通过 `sqarvo-desktop %F` 接收本地文件，使用系统 `application/vnd.sqlite3` MIME 类型关联 SQLite 数据库。
   （由 `frontend/linux` 构建并以同名安装）。
 - 图标源文件在 [`docs/assets/brand/sqarvo-logo.svg`](../../docs/assets/brand/sqarvo-logo.svg)，打包时装成 `io.sqarvo.Sqarvo.svg`（与 `.desktop` 的 `Icon=` 对应）。项目自绘，非第三方产品图标。
 - `build-deb.sh`：一条命令产出 Debian / Ubuntu 安装包。

@@ -45,6 +45,7 @@ for file in "$DESKTOP" "$ICON"; do
   grep -Fxq "$file" <<< "$FILES" && [[ -s "$file" ]] || die "缺少桌面资源 $file"
 done
 grep -Fxq 'Exec=sqarvo-desktop %F' "$DESKTOP" || die "桌面入口的 Exec 不匹配"
+grep -Fxq 'MimeType=application/vnd.sqlite3;' "$DESKTOP" || die "桌面入口缺少 SQLite MIME 关联"
 
 RUNTIME="$(mktemp -d)"
 ENDPOINT="$RUNTIME/sqarvo/backend-endpoint.json"

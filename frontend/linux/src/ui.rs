@@ -58,8 +58,12 @@ use crate::theme;
 use crate::tree::{KindGroup, TreeCallbacks, TreeHealth, TreePanel, TreeSelection};
 use crate::workspace_context::{ActionTarget, TargetState, object_scope};
 
+mod sqlite_file_open;
+pub use sqlite_file_open::open_sqlite_files;
+
 /// 主窗口与连接对话框共享的状态。
 struct UiState {
+    sqlite_open: sqlite_file_open::FileOpen,
     window: adw::ApplicationWindow,
     slot: gtk::Box,
     title: adw::WindowTitle,
@@ -297,6 +301,7 @@ pub fn activate(app: &adw::Application) {
     };
 
     let state = Rc::new(UiState {
+        sqlite_open: Default::default(),
         window: window.clone(),
         slot: slot.clone(),
         title: window_title.clone(),
@@ -325,6 +330,8 @@ pub fn activate(app: &adw::Application) {
         close_prompt_open: Cell::new(false),
         sql_file_busy: Cell::new(false),
     });
+
+    sqlite_file_open::attach(&state);
 
     if crate::qa::sql_editor_probe() {
         let action = gio::SimpleAction::new("qa-sql-editor-probe", None);
@@ -657,6 +664,7 @@ pub fn activate(app: &adw::Application) {
                         continue;
                     }
                     eprintln!("[bench] t=+{}ms state=Connected", crate::qa::elapsed_ms());
+                    sqlite_file_open::profiles_loading(&events_state);
                     events_state.backend_ready.set(true);
                     events_state.toolbar().set_backend_ready(true);
                     if let Some(actions) = events_state.actions.borrow().as_ref() {
@@ -778,6 +786,7 @@ pub fn activate(app: &adw::Application) {
                             if let Some(registry) = events_state.registry.borrow().clone() {
                                 registry.replace_profiles(profiles);
                             }
+                            sqlite_file_open::profiles_loaded(&events_state, true);
                             if startup {
                                 maybe_run_qa_startup_click(&events_state);
                                 maybe_run_qa_startup_menu(&events_state);
@@ -789,6 +798,7 @@ pub fn activate(app: &adw::Application) {
                             if let Some(registry) = events_state.registry.borrow().clone() {
                                 registry.replace_profiles(Vec::new());
                             }
+                            sqlite_file_open::profiles_loaded(&events_state, false);
                             let message = l10n::tf(
                                 "dialogs.profile_load_failed",
                                 &[("error", failure.detail().to_owned())],
@@ -1687,6 +1697,15 @@ fn open_connection_dialog_for(
     saved_key: Option<&str>,
     prompt: Option<CredentialPrompt<'_>>,
 ) {
+    open_connection_dialog_with_file(state, saved_key, prompt, None);
+}
+
+fn open_connection_dialog_with_file(
+    state: &Rc<UiState>,
+    saved_key: Option<&str>,
+    prompt: Option<CredentialPrompt<'_>>,
+    file: Option<&crate::sqlite_open::SqliteFile>,
+) {
     if !state.backend_ready.get() {
         eprintln!("[sqarvo-desktop] 后端尚未连接，忽略「新建连接」");
         return;
@@ -1717,6 +1736,16 @@ fn open_connection_dialog_for(
 
     let drivers = state.drivers.borrow().clone();
     let dialog = ConnectionDialog::build(&drivers);
+    if let Some(file) = file
+        && !dialog.apply_sqlite_file(file)
+    {
+        show_message(
+            state,
+            l10n::t("dialogs.sqlite_open_title"),
+            l10n::t("dialogs.sqlite_open_unavailable"),
+        );
+        return;
+    }
     if let Some(saved) = saved {
         match dialog.apply_saved(&saved) {
             Ok(()) => eprintln!("[connections] 已用已保存连接预填对话框"),
@@ -3167,6 +3196,7 @@ impl Workspace {
             },
         });
 
+        sqlite_file_open::install_drop(state, &tree);
         tree_slot.replace(Some(Rc::clone(&tree)));
 
         // 侧栏就是对象树本体：页脚刷新按钮与它上下的分割线已删除，刷新走
@@ -7144,6 +7174,7 @@ mod tests {
         let (registry, _) = ConnectionRegistry::load(endpoint_path.clone()).unwrap();
         let (worker, commands) = WorkerHandle::test_commands();
         let state = Rc::new(UiState {
+            sqlite_open: Default::default(),
             window: window.clone(),
             slot: gtk::Box::new(gtk::Orientation::Vertical, 0),
             title: adw::WindowTitle::new("", ""),

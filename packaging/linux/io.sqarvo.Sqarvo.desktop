@@ -8,6 +8,7 @@ Exec=sqarvo-desktop %F
 Icon=io.sqarvo.Sqarvo
 Terminal=false
 Categories=Development;Database;GTK;
+MimeType=application/vnd.sqlite3;
 Keywords=database;sql;postgres;mysql;sqlite;
 StartupNotify=true
 StartupWMClass=io.sqarvo.Sqarvo

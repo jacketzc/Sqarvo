@@ -890,7 +890,7 @@ kind `container` · status `active` · parent `dialogs`
 - 样式：槽位 `dialogs`；尺寸 `gap_md`、`gap_page`
 - 无障碍：可访问名「新建连接 / 编辑连接」；Tab Enter 触发当前对话框的默认保存动作
 - 原生控件：gtk:AdwDialog + AdwPreferencesPage
-- 同步：Linux done（隔离 X11 test_01_startup.py::test_connection_dialog_open_and_cancel 验证新建与取消；test_save_and_connect_creates_another_profile_for_the_same_target 验证新建并连接；test_06_mcp_access.py::test_edit_profile_preserves_id_and_increments_revision 验证编辑预填路径、免密码与保存后保留 UUID 且不建立会话。）
+- 同步：Linux done（隔离 X11 test_01_startup.py::test_connection_dialog_open_and_cancel 验证新建与取消；test_save_and_connect_creates_another_profile_for_the_same_target 验证新建并连接；test_06_mcp_access.py::test_edit_profile_preserves_id_and_increments_revision 验证编辑预填路径、免密码与保存后保留 UUID 且不建立会话。 隔离 X11 test_48_sqlite_file_open.py 核对冷启动预填、显式保存、重复定位和无效文件提示。 隔离 X11 test_48_sqlite_file_open.py 校验带 SQLite 魔数的损坏文件在预填前得到提示。 隔离 X11 test_48_sqlite_file_open.py 的 uri-unverified 场景核对无法确认已有档案时停止预填。）
 - 实现备注：宽度 560 是代码常量，未进 metrics（P1 补齐）。新建和编辑各用自己的标题与保存动作。编辑已有档案时保留 UUID；编辑保存仅更新档案，不发起连接。标题栏左侧只有「取消」；主体是「连接参数」表单 + 凭据说明两块；底部是状态行与两个提交按钮。字段显隐由 driver_form 的一张描述表决定，界面代码里没有按驱动 ID 分支：加驱动不改界面代码。系统凭据库不可用或密码写入失败时如实报错，不回退明文保存；对话框只收集输入与展示结果，RPC 在 worker 线程执行。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
@@ -898,6 +898,7 @@ kind `container` · status `active` · parent `dialogs`
 | load | 后端已握手（未握手时工具条「连接」与菜单项禁用；动作本身也直接返回，只记日志「后端尚未连接，忽略「新建连接」」，不发任何请求） | 打开「新建连接」。驱动下拉默认选中 MariaDB（存在时），副标题显示当前驱动；驱动清单为空时显示「未选择驱动」。已打开时将其前置 | `src/ui.rs::open_connection_dialog_for、src/dialog.rs::ConnectionDialog::build` |
 | load | 从对象树右键「编辑连接…」进入，或按保存凭据连接时发现缺密码 | 打开「编辑连接」并预填已保存的非敏感字段。需要凭据的驱动保留空密码行并按引用是否存在提示从凭据库读取或重新输入。文件型驱动无需凭据。用户可测试连接或保存档案，保存编辑只更新档案 | `src/dialog.rs::ConnectionDialog::apply_saved、src/ui.rs::submit` |
 | load | 从对象树 / 启动态按保存的凭据连接时凭据缺失（配置里没有引用，或后端回 credential.not_found） | 打开预填对话框，状态行写「这条连接缺少密码，请编辑后重试（<原因>）」。引用缺失时先验证配置并跳过连接请求；引用已失效时显示本次连接返回的 credential.not_found | `src/browse.rs::saved_click_action、src/ui.rs::prompt_for_saved_credentials` |
+| load | 对象树拖放或文件管理器打开单个本地 SQLite 文件 | 已有磁盘档案时可定位连接；SQLite 确认为内存库的 URI 档案不参与磁盘查重。驱动读取实际 schema 后才可预填。对格式损坏、多文件或无法核对已有档案身份分别提示，用户显式保存才建档。 | `src/ui/sqlite_file_open.rs` |
 
 ### `dialogs.connection.header` 标题与副标题
 
@@ -920,13 +921,14 @@ kind `control` · status `active` · parent `dialogs.connection`
 
 - 样式：槽位 `dialogs`；尺寸 `font_ui`、`secondary_min_height`
 - 无障碍：可访问名「驱动」；Tab 可聚焦；↑ / ↓ 换驱动
-- 同步：Linux done（隔离 X11 test_01_startup.py::test_connection_dialog_open_and_cancel 验证默认 MariaDB，test_save_and_connect_creates_another_profile_for_the_same_target 验证原生切换 SQLite。隔离 GTK dialog::tests::apply_saved_keeps_the_unsupported_driver_status 验证未知驱动的预填保留原因并禁用提交，已知免凭据驱动清空状态。）
+- 同步：Linux done（隔离 X11 test_01_startup.py::test_connection_dialog_open_and_cancel 验证默认 MariaDB，test_save_and_connect_creates_another_profile_for_the_same_target 验证原生切换 SQLite。隔离 GTK dialog::tests::apply_saved_keeps_the_unsupported_driver_status 验证未知驱动的预填保留原因并禁用提交，已知免凭据驱动清空状态。 隔离 X11 test_48_sqlite_file_open.py 核对冷启动预填、显式保存、重复定位和无效文件提示。）
 - 实现备注：清单只来自后端 SystemService.ListDrivers，前端不硬编码；默认值偏好 MariaDB 只是肌肉记忆，不是清单。下拉标签形如「显示名（driver_id）」；前端没有表单的驱动照样列出，标签追加「前端暂无表单」。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
 | load | 对话框构建 | 列出后端全部驱动并默认选中 MariaDB（不存在时选第一个）；后端没返回驱动时只显示「（后端未返回任何驱动）」，下拉与两个提交按钮一并禁用，状态行写「后端没有注册任何驱动（ListDrivers 为空）：无法新建连接」 | `src/dialog.rs:147、src/dialog.rs:292、src/dialog.rs:469` |
 | load | 切换驱动或预填已保存档案 | 按驱动族更新字段可见性、按能力重建 TLS 档位标签、补回被清空的主机和端口默认值。前端没有该驱动表单时禁用提交，并显示「此版本前端没有驱动「<driver_id>」的连接表单：请升级前端，或换一个驱动」；预填档案时保留该原因 | `src/dialog.rs::ConnectionDialog::apply_selection、src/dialog.rs::ConnectionDialog::apply_saved` |
+| load | 快速打开已有 SQLite 文件 | 自动选择 SQLite；本次新建表单固定驱动。 | `src/dialog.rs::ConnectionDialog::apply_sqlite_file` |
 
 ### `dialogs.connection.fields` 连接参数表单（按驱动族显隐）
 
@@ -960,13 +962,14 @@ kind `control` · status `active` · parent `dialogs.connection.fields`
 
 - 样式：槽位 `dialogs`；尺寸 `font_ui`、`secondary_min_height`
 - 无障碍：可访问名「别名（可选）」；Tab 驱动下拉之后、主机之前
-- 同步：Linux done（tests/ui/linux/test_06_mcp_access.py::test_edit_profile_preserves_id_and_increments_revision 验证编辑别名与档案修订。）
+- 同步：Linux done（tests/ui/linux/test_06_mcp_access.py::test_edit_profile_preserves_id_and_increments_revision 验证编辑别名与档案修订。 隔离 X11 test_48_sqlite_file_open.py 核对冷启动预填、显式保存、重复定位和无效文件提示。）
 - 实现备注：用作对象树连接行显示名及共享档案的名称；留空时对象树显示连接目标。编辑保留档案 UUID，修改名称不会创建新档案。迁移时旧档案有别名则沿用，缺失则使用原有名称。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
 | load | 打开新建 / 编辑连接对话框 | 编辑时填入保存的别名；新建时留空 | `src/dialog.rs:180、src/dialog.rs:632` |
 | click | 点「保存并连接」且校验通过 | trim 后作为 SaveProfile 的档案名称和可选显示名。 | `src/config.rs:222` |
+| load | 快速打开已有 SQLite 文件 | 文件名预填为连接别名，用户可以修改。 | `src/dialog.rs::ConnectionDialog::apply_sqlite_file` |
 
 ### `dialogs.connection.fields.port` 端口
 
@@ -1041,13 +1044,14 @@ kind `control` · status `active` · parent `dialogs.connection.fields`
 
 - 样式：槽位 `dialogs`；尺寸 `font_ui`、`secondary_min_height`
 - 无障碍：可访问名「数据库文件」
-- 同步：Linux done（隔离 X11 test_01_startup.py::test_connection_form_switch_validation_and_pending 验证空路径与缺文件提示和真实 SQLite 连接。test_sqlite_file_chooser_cancel_and_select 验证原生选择器取消保留路径且无错误日志，接受已有文件后回填路径。）
+- 同步：Linux done（隔离 X11 test_01_startup.py::test_connection_form_switch_validation_and_pending 验证空路径与缺文件提示和真实 SQLite 连接。test_sqlite_file_chooser_cancel_and_select 验证原生选择器取消保留路径且无错误日志，接受已有文件后回填路径。 隔离 X11 test_48_sqlite_file_open.py 核对冷启动预填、显式保存、重复定位和无效文件提示。 隔离 X11 test_replaced_file_cannot_be_tested_or_saved 校验同路径替换被拒绝，档案保持空白。）
 - 实现备注：路径可手输，也可点行尾「浏览」用系统文件选择器（标题「选择 SQLite 数据库文件」，过滤 *.db、*.sqlite、*.sqlite3）。文件选择器取消不算错误：不写行、不记错误日志。:memory: 是合法路径：不要求文件存在。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
 | click | 文件型驱动 | 打开系统文件选择器；选中后只把路径写进输入行，其余流程与手输完全相同（取消则什么都不改） | `src/dialog.rs:197、src/dialog.rs:801` |
 | click | 提交时路径为空或文件不存在 | 状态行写「请填写数据库文件路径（例如 /home/me/app.db）」或「数据库文件不存在：<路径>（请选择已有文件，或先用 sqlite3 创建）」，不发任何 RPC | `src/driver_form.rs:210、src/driver_form.rs:217` |
+| load | 快速打开已有 SQLite 文件 | 预填已经校验的本地文件路径。本次表单固定路径，测试连接和正式连接核对 SQLite 实际打开的文件身份。原路径被替换时提示重新打开，阻止建立错误档案。 | `src/dialog.rs::ConnectionDialog::apply_sqlite_file` |
 
 ### `dialogs.connection.fields.read_only` 「只读打开」
 
@@ -1081,7 +1085,7 @@ kind `control` · status `active` · parent `dialogs.connection`
 
 - 样式：槽位 `dialogs`；尺寸 `font_status`
 - 无障碍：可访问名「连接状态」
-- 同步：Linux done（§7.1 失败三段文案口径。隔离原生 GTK save_reply_unlocks_only_the_new_dialog_that_submitted_it 读取原窗口的 backend.unavailable，并核对后打开的凭据提示文本。late_test_reply_preserves_the_current_dialog_operation 验证迟到测试结果对当前操作的隔离。）
+- 同步：Linux done（§7.1 失败三段文案口径。隔离原生 GTK save_reply_unlocks_only_the_new_dialog_that_submitted_it 读取原窗口的 backend.unavailable，并核对后打开的凭据提示文本。late_test_reply_preserves_the_current_dialog_operation 验证迟到测试结果对当前操作的隔离。 隔离 X11 test_replaced_file_cannot_be_tested_or_saved 核对身份变化状态文案。）
 - 实现备注：单行区，失败时按两行显示三段：分类主标题、后端文案、稳定错误码（形如「认证失败：用户名或密码错误」/「<detail> [<code>]」），可换行、左对齐、占满可用宽度。成功 / 失败 / 说明三种语义只靠样式类区分，不换控件。状态行只在对话框里，不落到状态栏、不弹第二个提示框。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
@@ -1090,6 +1094,7 @@ kind `control` · status `active` · parent `dialogs.connection`
 | load | 「测试连接」成功 | 写「连接成功：延迟 <N> ms · 服务端版本 <version>」；后端未返回版本时写「未知（后端未返回版本）」，并把返回的凭据引用留在对话框里复用 | `src/dialog.rs:537、src/ui.rs:612` |
 | load | 测试或保存失败 | 在仍打开的发起对话框显示两行：分类主标题（如「认证失败：用户名或密码错误」「系统凭据库不可用（不会回退明文保存）」「连接超时」），下一行是后端文案加「[稳定错误码]」（如 mariadb.auth_failed / credential.not_found / timeout） | `src/dialog.rs::ConnectionDialog::finish_test、src/dialog.rs::ConnectionDialog::show_failure、src/ui.rs::PendingConnectionSave::finish` |
 | load | 切换驱动，或上一次的错误已不适用 | 状态行收起，旧驱动的错误不留在屏幕上 | `src/dialog.rs:457、src/dialog.rs:599` |
+| load | 快速打开预填的 SQLite 文件已经被替换，再测试或保存连接 | 显示「所选 SQLite 文件已更换。请关闭此窗口并重新打开文件。」并保留表单 | `src/backend/connection.rs::ConnectionFailure::sqlite_file_changed` |
 
 ### `dialogs.connection.actions` 底部操作条（状态行 + 两个按钮）
 
@@ -1729,7 +1734,7 @@ kind `container` · status `active` · parent `object_tree`
 - 样式：槽位 `sidebar`；尺寸 `navigation_row_height`；颜色 `window_bg_color`
 - 无障碍：可访问名「对象树」；Tab 可聚焦，方向键移动或展开，Enter 激活
 - 原生控件：gtk:GtkListView + GtkTreeListModel
-- 同步：Linux done（tests/ui/linux/test_04_tree.py::test_navigation_pointer_and_filter：真实方向键、Enter、筛选与清词恢复当前选择；tests/ui/linux/test_16_workspace_context.py::test_navigation_target_and_clear_selection：隐藏目标、失效资源与固定页；隔离 GTK reveal_failure_preserves_search_and_newer_explicit_selection、reveal_distinguishes_page_limit_complete_absence_and_incomplete_data。 S30 test_15_refresh_regressions.py::test_sql_editor_ddl_refreshes_objects_on_reentry 核对实库创建、改名、删除和脚本部分执行后同一树分类单次重读。）
+- 同步：Linux done（tests/ui/linux/test_04_tree.py::test_navigation_pointer_and_filter：真实方向键、Enter、筛选与清词恢复当前选择；tests/ui/linux/test_16_workspace_context.py::test_navigation_target_and_clear_selection：隐藏目标、失效资源与固定页；隔离 GTK reveal_failure_preserves_search_and_newer_explicit_selection、reveal_distinguishes_page_limit_complete_absence_and_incomplete_data。 S30 test_15_refresh_regressions.py::test_sql_editor_ddl_refreshes_objects_on_reentry 核对实库创建、改名、删除和脚本部分执行后同一树分类单次重读。 隔离 X11 test_48_sqlite_file_open.py 验证空树接收 text/uri-list 拖放、预填路径以及重复档案定位。 隔离 X11 test_relative_sqlite_path_and_hardlink_locate_existing_profile 从硬链接定位由后端工作目录解析的普通相对路径和 SQLite URI，覆盖 unix-none、原 URI 保留和不可验证 VFS 的提示。）
 - 实现备注：层级为连接 → 库 → 可选 Schema → 分类 → 对象。GTK 虚拟化列表复用会话内缓存。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
@@ -1739,6 +1744,7 @@ kind `container` · status `active` · parent `object_tree`
 | load | 显示的模型折叠、过滤或重建 | 保留逻辑选择。失效目标持续拦截动作；明确重新选择或清除后更新目标。 | `src/tree.rs::TreePanel::restore_visible_selection` |
 | load | 显式定位命令给出完整资源身份 | 在捕获档案的现有浏览会话内沿目标路径每层最多追加两页。成功后定位并在必要时清词；失败保留选择、检索词和搜索模式。达到上限、完整路径找不到资源与读取未完成分别提示。后续定位、主动选择或更改搜索使旧定位失效。 | `src/tree.rs::TreePanel::reveal_target` |
 | load | 当前档案和浏览会话收到结构变更范围 | 只重读命中的已展开分类或对象子层。未加载层等待首次展开，过期响应由原加载代次丢弃。 | `src/tree.rs::TreePanel::refresh_object_scope` |
+| load | 在对象树上放下本地文件 | 与文件管理器打开共用单文件 schema 校验及预填流程。用实际文件身份查重，可定位硬链接、普通相对路径或 SQLite URI（含 mode=rwc 和 unix-none）的已有档案。SQLite 确认为内存库的 URI 档案不参与磁盘查重；无法验证磁盘身份时提示并停止新建。 | `src/ui/sqlite_file_open.rs::install_drop` |
 
 ### `object_tree.tree.row` 行模板（箭头 · 图标 · 名称 · 状态）
 

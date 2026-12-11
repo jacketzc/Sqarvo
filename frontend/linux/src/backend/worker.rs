@@ -79,6 +79,7 @@ use crate::proto::services::v1::{
     ObjectRef, ReadTableSnapshotRequest, RowDelete, RowUpdate, TransactionState,
     connection_service_client::ConnectionServiceClient, table_snapshot_event,
 };
+use crate::sqlite_open::SqliteFile;
 use crate::submit_batch::{CancelRequest, SubmitOutcome, SubmitRegistry, SubmitSnapshot};
 
 /// 已连接状态下的健康探测间隔。
@@ -214,6 +215,11 @@ pub enum Command {
     Disconnect,
     /// 应用退出：清理后结束 worker 线程。
     Shutdown,
+    InspectSqliteFile {
+        file: SqliteFile,
+        profiles: Vec<SavedConnection>,
+        reply: tokio::sync::oneshot::Sender<Result<Option<SavedConnection>, ConnectionFailure>>,
+    },
     /// 测试连接：写凭据 → `TestConnection`。
     TestConnection {
         request: Uuid,
@@ -1208,6 +1214,24 @@ impl WorkerHandle {
         let _ = self.commands.send(Command::Disconnect);
     }
 
+    pub(crate) async fn inspect_sqlite_file(
+        &self,
+        file: SqliteFile,
+        profiles: Vec<SavedConnection>,
+    ) -> Result<Option<SavedConnection>, ConnectionFailure> {
+        let (reply, result) = tokio::sync::oneshot::channel();
+        self.commands
+            .send(Command::InspectSqliteFile {
+                file,
+                profiles,
+                reply,
+            })
+            .map_err(|_| ConnectionFailure::backend_unavailable())?;
+        result
+            .await
+            .map_err(|_| ConnectionFailure::backend_unavailable())?
+    }
+
     /// 请求测试连接（写凭据 + `TestConnection`），非阻塞。
     pub fn test_connection(&self, request: Uuid, draft: ConnectionDraft) -> bool {
         self.commands
@@ -1804,6 +1828,16 @@ async fn worker_loop(
                                 Err(error) => format!("已断开连接，但后端清理未完成：{error}"),
                             };
                             let _ = events.send(Event::Disconnected { reason }).await;
+                        }
+                    }
+                    Command::InspectSqliteFile { file, profiles, reply } => {
+                        if let Some(active_session) = session.as_ref() {
+                            let client = active_session.client.clone();
+                            tokio::spawn(async move {
+                                let _ = reply.send(inspect_sqlite_file(&client, file, profiles).await);
+                            });
+                        } else {
+                            let _ = reply.send(Err(ConnectionFailure::backend_unavailable()));
                         }
                     }
                     Command::TestConnection { request, draft } => {
@@ -5071,6 +5105,70 @@ async fn send_profiles(
     let _ = events.send(Event::ProfilesLoaded { startup, result }).await;
 }
 
+async fn inspect_sqlite_file(
+    client: &BackendClient,
+    file: SqliteFile,
+    profiles: Vec<SavedConnection>,
+) -> Result<Option<SavedConnection>, ConnectionFailure> {
+    client
+        .test_connection(file.probe_params(&file.path), "")
+        .await?;
+    let selected = file.identity.property();
+    let identity = file.identity.clone();
+    let (literal, backend_paths) = tokio::task::spawn_blocking(move || {
+        let mut backend_paths = Vec::new();
+        for profile in profiles {
+            if profile
+                .properties
+                .get("file_identity")
+                .is_some_and(|value| value != &selected)
+            {
+                continue;
+            }
+            if profile.file_path == ":memory:" {
+                continue;
+            }
+            let path = std::path::Path::new(&profile.file_path);
+            if !path.is_absolute() {
+                backend_paths.push(profile);
+            } else if identity.matches(path) {
+                return (Some(profile), Vec::new());
+            }
+        }
+        (None, backend_paths)
+    })
+    .await
+    .map_err(|_| ConnectionFailure::backend_unavailable())?;
+    if literal.is_some() {
+        return Ok(literal);
+    }
+    // URI interpretation belongs to SQLite and relative paths use the backend's CWD.
+    // Bound the whole comparison pass as well as the individual RPC.
+    let limit = Duration::from_secs(4);
+    tokio::time::timeout(limit, async {
+        let mut unverified = false;
+        for profile in backend_paths {
+            match client
+                .test_connection(file.probe_params(&profile.file_path), "")
+                .await
+            {
+                Ok(_) => return Ok(Some(profile)),
+                Err(error) if error.code() == "sqlite.file_changed" => {}
+                Err(_) => unverified = true,
+            }
+        }
+        if unverified {
+            return Err(ConnectionFailure::Other {
+                code: "sqlite.duplicate_unverified".into(),
+                message: crate::l10n::t("dialogs.sqlite_open_duplicate_unverified").into(),
+            });
+        }
+        Ok(None)
+    })
+    .await
+    .map_err(|_| ConnectionFailure::timeout(crate::l10n::t("dialogs.sqlite_open_title"), limit))?
+}
+
 /// 「测试连接」：写凭据 → `TestConnection`。
 async fn run_test(
     client: &BackendClient,
@@ -5150,6 +5248,19 @@ async fn run_save_and_connect(
         opened.capabilities,
     );
 
+    if let Some(identity) = draft.file_identity.clone() {
+        let path = draft.file_path.clone();
+        let matches = tokio::task::spawn_blocking(move || {
+            let path = std::path::Path::new(&path);
+            path.canonicalize().is_ok_and(|canonical| canonical == path) && identity.matches(path)
+        })
+        .await
+        .unwrap_or(false);
+        if !matches {
+            let _ = disconnect_session(client, &connection_id).await;
+            return Err(ConnectionFailure::sqlite_file_changed());
+        }
+    }
     let saved_profile = match save_prepared_profile(client, draft, &prepared).await {
         Ok(saved) => saved,
         Err(error) => {

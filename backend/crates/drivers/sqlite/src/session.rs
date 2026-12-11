@@ -31,6 +31,7 @@ use crate::error::{
     SESSION_CLOSED, SQLITE_CURSOR_INVALID, SQLITE_QUERY_ACTIVE, SQLITE_STATEMENT_INDEX_INVALID,
     map_open_error, map_sqlite_error,
 };
+use crate::file_identity::FileIdentity;
 
 /// 默认每批行数。
 const DEFAULT_BATCH_ROWS: u32 = 200;
@@ -264,14 +265,27 @@ pub struct SqliteSession {
 
 impl SqliteSession {
     pub(crate) async fn connect(path: String, read_only: bool) -> Result<Self> {
-        Self::connect_with_mode(path, read_only, false).await
+        Self::connect_with_mode(path, read_only, false, None).await
     }
 
     pub(crate) async fn connect_existing(path: String, read_only: bool) -> Result<Self> {
-        Self::connect_with_mode(path, read_only, true).await
+        Self::connect_with_mode(path, read_only, true, None).await
     }
 
-    async fn connect_with_mode(path: String, read_only: bool, existing: bool) -> Result<Self> {
+    pub(crate) async fn connect_selected(
+        path: String,
+        read_only: bool,
+        identity: FileIdentity,
+    ) -> Result<Self> {
+        Self::connect_with_mode(path, read_only, true, Some(identity)).await
+    }
+
+    async fn connect_with_mode(
+        path: String,
+        read_only: bool,
+        existing: bool,
+        identity: Option<FileIdentity>,
+    ) -> Result<Self> {
         let (sender, receiver) = mpsc::unbounded_channel();
         let (ready_sender, ready_receiver) = oneshot::channel();
         let session_id = SessionId::new();
@@ -290,14 +304,7 @@ impl SqliteSession {
                 let _native_owner = native_owner;
                 let uses_file_uri = path.starts_with("file:");
                 let connection = if existing {
-                    let flags = if read_only {
-                        OpenFlags::SQLITE_OPEN_READ_ONLY
-                    } else {
-                        OpenFlags::SQLITE_OPEN_READ_WRITE
-                    };
-                    Connection::open_with_flags(&path, flags)
-                        .map_err(map_open_error)
-                        .and_then(configure_busy_timeout)
+                    open_existing_connection(&path, read_only, identity)
                 } else {
                     open_connection(&path, read_only)
                 };
@@ -2444,6 +2451,61 @@ pub(crate) fn open_connection(path: &str, read_only: bool) -> Result<Connection>
         Connection::open_with_flags(path, flags).map_err(map_open_error)?
     };
     configure_busy_timeout(connection)
+}
+
+/// Opens a literal file path without SQLite's CREATE or URI flags.
+pub(crate) fn open_existing_connection(
+    path: &str,
+    read_only: bool,
+    identity: Option<FileIdentity>,
+) -> Result<Connection> {
+    if let Some(identity) = identity {
+        identity.verify_path(std::path::Path::new(path))?;
+    }
+    let flags = if read_only {
+        OpenFlags::SQLITE_OPEN_READ_ONLY
+    } else {
+        OpenFlags::SQLITE_OPEN_READ_WRITE
+    };
+    let flags = if identity.is_some() {
+        flags | OpenFlags::SQLITE_OPEN_NOFOLLOW
+    } else {
+        flags
+    };
+    let connection = Connection::open_with_flags(path, flags).map_err(map_open_error)?;
+    if let Some(identity) = identity {
+        identity.verify_connection(&connection)?;
+        if connection.path() != Some(path) {
+            return Err(Error::new(
+                crate::error::SQLITE_IDENTITY_UNAVAILABLE,
+                ErrorCategory::FailedPrecondition,
+                "SQLite resolved the selected file to a different path",
+            ));
+        }
+    }
+    let connection = configure_busy_timeout(connection)?;
+    // Opening a handle is lazy. Force SQLite to read the actual database schema.
+    connection
+        .query_row("SELECT count(*) FROM sqlite_schema", [], |row| {
+            row.get::<_, i64>(0)
+        })
+        .map_err(|error| {
+            if matches!(
+                error.sqlite_error_code(),
+                Some(rusqlite::ErrorCode::NotADatabase | rusqlite::ErrorCode::DatabaseCorrupt)
+            ) {
+                Error::invalid_argument(
+                    crate::error::SQLITE_INVALID_FILE,
+                    "Malformed SQLite database",
+                )
+            } else {
+                map_sqlite_error(error, "Failed to read the SQLite database schema")
+            }
+        })?;
+    if let Some(identity) = identity {
+        identity.verify_path(std::path::Path::new(path))?;
+    }
+    Ok(connection)
 }
 
 fn configure_busy_timeout(connection: Connection) -> Result<Connection> {

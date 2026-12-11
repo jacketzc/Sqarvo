@@ -239,6 +239,22 @@ async fn execute_readonly_query_returns_typed_columns_and_rows() {
 }
 
 #[tokio::test]
+async fn readonly_query_does_not_expose_sqlite_file_diagnostics() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let access = access(&dir.path().join("query.db"), None);
+    let result = query::execute_readonly_query(
+        &access,
+        &execute_params(
+            "SELECT count(*) FROM pragma_function_list
+             WHERE name IN ('sqlite_filestat', 'sqlite_walstat')",
+        ),
+    )
+    .await
+    .expect("inspect SQL function catalog");
+    assert_eq!(result.output.rows, vec![vec![serde_json::json!(0)]]);
+}
+
+#[tokio::test]
 async fn write_and_multi_statement_sql_are_rejected() {
     let dir = tempfile::tempdir().expect("tempdir");
     let access = access(&dir.path().join("reject.db"), None);

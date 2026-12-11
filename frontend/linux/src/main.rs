@@ -44,6 +44,7 @@ mod sql_editor;
 mod sql_editor_tests;
 mod sql_page;
 mod sql_toolbar;
+mod sqlite_open;
 mod statements;
 mod submit_batch;
 mod table_data;
@@ -61,7 +62,9 @@ use adw::prelude::*;
 const BUILD_VERSION: &str = env!("SQARVO_BUILD_VERSION");
 
 fn main() -> adw::glib::ExitCode {
-    let args: Vec<String> = std::env::args().collect();
+    let args: Vec<String> = std::env::args_os()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect();
     if args.get(1).is_some_and(|arg| arg == "--build-info") && args.len() == 2 {
         println!("{}", env!("SQARVO_BUILD_INFO"));
         return adw::glib::ExitCode::SUCCESS;
@@ -97,7 +100,10 @@ fn main() -> adw::glib::ExitCode {
     } else {
         "io.sqarvo.Sqarvo".to_owned()
     };
-    let app = adw::Application::builder().application_id(app_id).build();
+    let app = adw::Application::builder()
+        .application_id(app_id)
+        .flags(gtk::gio::ApplicationFlags::HANDLES_OPEN)
+        .build();
 
     install_app_actions(&app);
     register_qa_options(&app);
@@ -106,6 +112,7 @@ fn main() -> adw::glib::ExitCode {
     signals::install(&app);
     app.set_accels_for_action("app.quit", &["<primary>q"]);
     app.connect_activate(ui::activate);
+    app.connect_open(|app, files, _| ui::open_sqlite_files(app, files));
     app.run()
 }
 

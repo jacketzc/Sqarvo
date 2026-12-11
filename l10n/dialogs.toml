@@ -1357,3 +1357,75 @@ key = "dialogs.sql_file_run_body"
 zh = "{file}\n{target}\n\n脚本会在独立会话中运行，可能写入或删除数据。结果行将丢弃。遇错停止，已执行的语句可能保留其影响。执行中停止可能关闭此会话，并回滚其未提交事务。脚本可通过 SQL 指定其他对象或数据库。仅支持原生 SQL，DELIMITER、SOURCE 与 SQLite 点命令等客户端指令不受支持。"
 en = "{file}\n{target}\n\nThe script runs in a dedicated session and can write or delete data. Result rows are discarded. Execution stops on error. Earlier statements may already have taken effect. Stopping execution may disconnect its session and roll back its uncommitted transaction. SQL in the file can name other objects or databases. Use native SQL only. Client commands such as DELIMITER, SOURCE, and SQLite dot commands are unsupported."
 status = "done"
+
+[[entry]]
+key = "dialogs.sqlite_open_title"
+zh = "打开 SQLite 文件"
+en = "Open SQLite File"
+status = "done"
+
+[[entry]]
+key = "dialogs.sqlite_open_one_file"
+zh = "请逐个打开 SQLite 文件。"
+en = "Open one SQLite file at a time."
+status = "done"
+
+[[entry]]
+key = "dialogs.sqlite_open_path"
+zh = "请选择路径可表示为文本的本地文件。"
+en = "Choose a local file whose path can be represented as text."
+status = "done"
+
+[[entry]]
+key = "dialogs.sqlite_open_unreadable"
+zh = "无法读取文件。请检查文件是否存在以及读取权限。"
+en = "The file could not be read. Check that it exists and that you have permission to read it."
+status = "done"
+
+[[entry]]
+key = "dialogs.sqlite_open_invalid"
+zh = "文件不是有效的 SQLite 数据库。"
+en = "The file is not a valid SQLite database."
+status = "done"
+
+[[entry]]
+key = "dialogs.sqlite_open_busy"
+zh = "请先完成当前的连接设置或文件打开操作，再重试。"
+en = "Finish the current connection setup or file open, then try again."
+status = "done"
+
+[[entry]]
+key = "dialogs.sqlite_open_unavailable"
+zh = "暂时无法打开 SQLite 文件。请检查本地服务及 SQLite 驱动后重试。"
+en = "SQLite files cannot be opened right now. Check the local service and SQLite driver, then try again."
+status = "done"
+
+[[entry]]
+key = "dialogs.sqlite_open_duplicate"
+zh = "此 SQLite 文件已有连接档案。"
+en = "A connection profile already exists for this SQLite file."
+status = "done"
+
+[[entry]]
+key = "dialogs.sqlite_open_locate"
+zh = "定位连接"
+en = "Locate Connection"
+status = "done"
+
+[[entry]]
+key = "dialogs.sqlite_open_changed"
+zh = "所选 SQLite 文件已更换。请关闭此窗口并重新打开文件。"
+en = "The selected SQLite file has changed. Close this window and open the file again."
+status = "done"
+
+[[entry]]
+key = "dialogs.sqlite_open_identity_unavailable"
+zh = "无法确认 SQLite 文件的身份。请检查本地服务和文件后重试。"
+en = "The SQLite file's identity could not be verified. Check the local service and the file, then try again."
+status = "done"
+
+[[entry]]
+key = "dialogs.sqlite_open_duplicate_unverified"
+zh = "无法确认已有 SQLite 档案是否指向此文件。请检查已有档案的路径和 VFS 设置后重试。 [sqlite.duplicate_unverified]"
+en = "Could not determine whether a saved SQLite profile points to this file. Check the saved profile paths and VFS settings, then try again. [sqlite.duplicate_unverified]"
+status = "done"

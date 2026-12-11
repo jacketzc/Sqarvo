@@ -82,10 +82,16 @@ precondition = "当前档案和浏览会话收到结构变更范围"
 result = "只重读命中的已展开分类或对象子层。未加载层等待首次展开，过期响应由原加载代次丢弃。"
 source = "src/tree.rs::TreePanel::refresh_object_scope"
 
+[[component.interaction]]
+trigger = "load"
+precondition = "在对象树上放下本地文件"
+result = "与文件管理器打开共用单文件 schema 校验及预填流程。用实际文件身份查重，可定位硬链接、普通相对路径或 SQLite URI（含 mode=rwc 和 unix-none）的已有档案。SQLite 确认为内存库的 URI 档案不参与磁盘查重；无法验证磁盘身份时提示并停止新建。"
+source = "src/ui/sqlite_file_open.rs::install_drop"
+
 [component.sync.linux]
 state = "done"
-spec_hash = "b08b025fb6a7"
-evidence = "tests/ui/linux/test_04_tree.py::test_navigation_pointer_and_filter：真实方向键、Enter、筛选与清词恢复当前选择；tests/ui/linux/test_16_workspace_context.py::test_navigation_target_and_clear_selection：隐藏目标、失效资源与固定页；隔离 GTK reveal_failure_preserves_search_and_newer_explicit_selection、reveal_distinguishes_page_limit_complete_absence_and_incomplete_data。 S30 test_15_refresh_regressions.py::test_sql_editor_ddl_refreshes_objects_on_reentry 核对实库创建、改名、删除和脚本部分执行后同一树分类单次重读。"
+spec_hash = "920a088733a0"
+evidence = "tests/ui/linux/test_04_tree.py::test_navigation_pointer_and_filter：真实方向键、Enter、筛选与清词恢复当前选择；tests/ui/linux/test_16_workspace_context.py::test_navigation_target_and_clear_selection：隐藏目标、失效资源与固定页；隔离 GTK reveal_failure_preserves_search_and_newer_explicit_selection、reveal_distinguishes_page_limit_complete_absence_and_incomplete_data。 S30 test_15_refresh_regressions.py::test_sql_editor_ddl_refreshes_objects_on_reentry 核对实库创建、改名、删除和脚本部分执行后同一树分类单次重读。 隔离 X11 test_48_sqlite_file_open.py 验证空树接收 text/uri-list 拖放、预填路径以及重复档案定位。 隔离 X11 test_relative_sqlite_path_and_hardlink_locate_existing_profile 从硬链接定位由后端工作目录解析的普通相对路径和 SQLite URI，覆盖 unix-none、原 URI 保留和不可验证 VFS 的提示。"
 
 [[component]]
 id = "object_tree.tree.row"
