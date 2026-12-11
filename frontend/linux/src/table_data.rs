@@ -1146,6 +1146,8 @@ pub enum ReadOnlyCause {
     ConnectionReadOnly,
     /// 当前事务是只读事务。
     ReadOnlyTransaction,
+    /// The server marked the result read-only without a recognized reason.
+    ServerReadOnly,
 }
 
 impl ReadOnlyCause {
@@ -1174,6 +1176,7 @@ impl ReadOnlyCause {
             Self::DriverUnsupported => l10n::t("data_page.ro_driver_head"),
             Self::ConnectionReadOnly => l10n::t("data_page.ro_conn_head"),
             Self::ReadOnlyTransaction => l10n::t("data_page.ro_txn_head"),
+            Self::ServerReadOnly => l10n::t("data_page.badge_readonly"),
         }
     }
 
@@ -1186,6 +1189,7 @@ impl ReadOnlyCause {
             Self::DriverUnsupported => l10n::t("data_page.ro_driver_expl"),
             Self::ConnectionReadOnly => l10n::t("data_page.ro_conn_expl"),
             Self::ReadOnlyTransaction => l10n::t("data_page.ro_txn_expl"),
+            Self::ServerReadOnly => l10n::t("data_page.badge_readonly_fallback"),
         }
     }
 
@@ -1196,9 +1200,10 @@ impl ReadOnlyCause {
         match self {
             Self::NoPrimaryKey => "table_data.no_primary_key",
             Self::DriverUnsupported => "capability.unsupported",
-            Self::View | Self::ConnectionReadOnly | Self::ReadOnlyTransaction => {
-                "table_data.read_only"
-            }
+            Self::View
+            | Self::ConnectionReadOnly
+            | Self::ReadOnlyTransaction
+            | Self::ServerReadOnly => "table_data.read_only",
         }
     }
 

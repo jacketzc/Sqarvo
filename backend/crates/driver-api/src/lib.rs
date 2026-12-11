@@ -18,6 +18,7 @@ pub mod ddl;
 pub mod driver;
 pub mod metadata;
 pub mod schema;
+pub mod table_action;
 pub mod table_data;
 pub mod value;
 pub mod view_preview;

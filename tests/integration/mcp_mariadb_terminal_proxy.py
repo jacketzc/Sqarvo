@@ -13,6 +13,9 @@ back the new structure over that session.
 
 With --hold-stop-ddl, keep a successful managed_stop_probe DDL reply in the proxy
 while the MCP HTTP server drains its database session.
+
+With --hold-table-action-commit, withhold the acknowledged terminal COMMIT of
+the disposable V07 table-action fixture until the actor closes the connection.
 """
 
 import argparse
@@ -30,6 +33,7 @@ parser = argparse.ArgumentParser(description=__doc__)
 mode = parser.add_mutually_exclusive_group()
 mode.add_argument("--startup", action="store_true")
 mode.add_argument("--ddl", action="store_true")
+mode.add_argument("--hold-table-action-commit", action="store_true")
 parser.add_argument("--upstream-port", type=int)
 parser.add_argument("--listen-port", type=int)
 parser.add_argument("--hold-stop-ddl", action="store_true")
@@ -93,6 +97,10 @@ async def relay(incoming, client):
                     print('forwarded synthetic CREATE VIEW before readback loss', flush=True)
                 elif arguments.hold_stop_cancel and payload.startswith(b'\x03KILL QUERY '):
                     held = 'STOP_CANCEL'
+            elif arguments.hold_table_action_commit:
+                if payload == b'\x03COMMIT AND NO CHAIN NO RELEASE':
+                    held = 'TABLE_ACTION_COMMIT'
+                    print('forwarded synthetic table action COMMIT', flush=True)
             elif payload in (b'\x03COMMIT', b'\x03ROLLBACK'):
                 held = payload[1:].decode()
                 print(f'forwarded {held}', flush=True)

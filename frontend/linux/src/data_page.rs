@@ -1206,6 +1206,7 @@ pub struct DataPage {
     status_observer: RefCell<Option<StatusObserver>>,
     /// 最后一次成功读取数据的时间（状态栏「最后刷新」）。
     last_read: RefCell<Option<DataRead>>,
+    browse_edit_proof: RefCell<String>,
     read_failed: Cell<bool>,
     /// 最近一次读取完成时的摘要（`本页 500 行 · 还有下一页` / `空表`）。
     ///
@@ -1775,6 +1776,7 @@ impl DataPage {
             qa_steps_done: Cell::new(false),
             status_observer: RefCell::new(None),
             last_read: RefCell::new(None),
+            browse_edit_proof: RefCell::default(),
             read_failed: Cell::new(false),
             last_load_note: RefCell::new(String::new()),
             last_action_note: RefCell::new(String::new()),
@@ -3635,7 +3637,10 @@ impl DataPage {
         (self.callbacks.apply)(
             Vec::new(),
             Vec::new(),
-            SubmitOptions::insert(vec![row], acknowledge_risk),
+            SubmitOptions {
+                browse_edit_proof: self.browse_edit_proof.borrow().clone(),
+                ..SubmitOptions::insert(vec![row], acknowledge_risk)
+            },
         );
     }
 
@@ -4766,6 +4771,8 @@ impl DataPage {
     /// Replace the rendered page. Reuse the native columns when their schema is unchanged
     /// so view visibility, order and manual widths survive a successful query.
     fn show_open(self: &Rc<Self>, open: TableOpen) {
+        self.browse_edit_proof
+            .replace(open.browse_edit_proof.clone());
         self.write_outcome_unknown.set(false);
         let same_columns = self
             .table
@@ -4811,7 +4818,7 @@ impl DataPage {
             {
                 Some(ReadOnlyCause::View)
             }
-            cause => cause,
+            cause => cause.or_else(|| open.read_only.then_some(ReadOnlyCause::ServerReadOnly)),
         };
         self.read_only_cause.replace(read_only_cause);
 
@@ -5131,6 +5138,7 @@ impl DataPage {
             if let Some(table) = self.table.borrow().clone() {
                 let total = self.pager.get().total;
                 let open = TableOpen {
+                    browse_edit_proof: String::new(),
                     table,
                     columns: self.columns.borrow().clone(),
                     rows: Vec::new(),
@@ -6212,7 +6220,14 @@ impl DataPage {
                 page.qa_cancel_submit();
             });
         }
-        (self.callbacks.apply)(updates, deletes, SubmitOptions::changes(acknowledge_risk));
+        (self.callbacks.apply)(
+            updates,
+            deletes,
+            SubmitOptions {
+                browse_edit_proof: self.browse_edit_proof.borrow().clone(),
+                ..SubmitOptions::changes(acknowledge_risk)
+            },
+        );
     }
 
     /// 标记删除选中行（Ctrl/Shift 多选 → 批量语义，提交前可撤销）。
@@ -7946,6 +7961,7 @@ mod top_toolbar_tests {
         field.primary_key_position = Some(1);
         let value = crate::table_data::parse_cell_input("first", &field).unwrap();
         TableOpen {
+            browse_edit_proof: String::new(),
             table: TableEntry {
                 reference: ObjectRef {
                     session_id: "test-session-first".to_owned(),
@@ -8333,6 +8349,7 @@ mod top_toolbar_tests {
             }
             page.show_browse(
                 TableOpen {
+                    browse_edit_proof: String::new(),
                     table: TableEntry {
                         reference: ObjectRef::default(),
                         display_name: "fixture".to_owned(),

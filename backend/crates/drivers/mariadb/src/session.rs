@@ -354,6 +354,7 @@ impl ControlPlane {
 
 /// MariaDB 会话。
 pub(crate) struct MariaDbSession {
+    table_action_domain: Option<String>,
     session_id: SessionId,
     sender: mpsc::Sender<Command>,
     closed: AtomicBool,
@@ -383,6 +384,16 @@ impl MariaDbSession {
         if ddl_preview.is_some() {
             crate::ddl::configure(&mut conn).await?;
         }
+        let table_action_domain = tokio::time::timeout(
+            Duration::from_secs(3),
+            conn.query_first::<String, _>("SELECT @@GLOBAL.server_uid"),
+        )
+        .await
+        .map_err(|_| crate::error::connect_timeout())?
+        .ok()
+        .flatten()
+        .filter(|uid| !uid.is_empty())
+        .map(|uid| format!("mariadb:{uid}"));
         let connection_id = conn.id();
         let descending_indexes = conn.server_version() >= (10, 8, 1);
         let view_preview = conn.server_version() == (11, 8, 6);
@@ -437,6 +448,7 @@ impl MariaDbSession {
         });
 
         Ok(Self {
+            table_action_domain,
             session_id,
             descending_indexes,
             view_preview,
@@ -616,6 +628,7 @@ async fn run_session(
         .and_then(isolation_sql_from_server);
     let mut observed_sql_mode = None;
     let mut snapshot_settings = None;
+    let mut table_lock_state_known = true;
     while let Some(command) = receiver.recv().await {
         if state.retirement.borrow().is_some() {
             break;
@@ -627,6 +640,8 @@ async fn run_session(
                 cancel,
                 reply,
             } => {
+                table_lock_state_known &=
+                    crate::table_action::preserves_lock_knowledge(&request.sql);
                 // Any user SQL can invalidate the previous observation. Metadata reads
                 // and a catalog-only USE leave the lexical mode of this connection intact.
                 let mode = observed_sql_mode.take().unwrap_or_default();
@@ -653,6 +668,7 @@ async fn run_session(
                 }
             }
             Command::ExecuteParameterized { request, reply } => {
+                table_lock_state_known = false;
                 // 绑定值先转换：`Value::Unsupported` / 数组等类型无法绑定，
                 // 必须在发送语句前失败，而不是让服务端收到半个语句。
                 let params = match bind_parameters(&request.params) {
@@ -763,6 +779,7 @@ async fn run_session(
                 let _ = reply.send(result);
             }
             Command::ExecuteDdl { request, reply } => {
+                table_lock_state_known = false;
                 let result = if ddl_preview == Some(false)
                     && state.transaction() == TransactionState::None
                 {
@@ -827,7 +844,32 @@ async fn run_session(
                     TransactionState::Failed { .. } => crate::table_data::EditTransaction::Failed,
                     TransactionState::Lost { .. } => crate::table_data::EditTransaction::Lost,
                 };
-                let result = crate::table_data::handle(conn, &control, context, request).await;
+                let whole_table =
+                    matches!(request, crate::table_data::TableDataRequest::Action { .. });
+                if whole_table && reply.is_closed() {
+                    continue;
+                }
+                if whole_table && !table_lock_state_known {
+                    let _ = reply.send(Err(crate::table_action::unverified_lock_state()));
+                    continue;
+                }
+                let operation = crate::table_data::handle(conn, &control, context, request);
+                let result = if whole_table {
+                    tokio::time::timeout(Duration::from_secs(40), operation)
+                        .await
+                        .unwrap_or_else(|_| Err(crate::table_action::unknown()))
+                } else {
+                    operation.await
+                };
+                if whole_table
+                    && result
+                        .as_ref()
+                        .is_err_and(|error| error.code() == crate::table_action::OUTCOME_UNKNOWN)
+                {
+                    // This request only uses single-result statements. Do not
+                    // run another actor command on a socket with an unread reply.
+                    state.retire(Retirement::Snapshot);
+                }
                 if let Err(error) = &result {
                     // 死锁会由服务端回滚整个事务；连接不可用则事务丢失。
                     // 与 Execute 路径一致地更新状态，绝不让后续 COMMIT 变成空提交。
@@ -2327,6 +2369,17 @@ fn batch_limit(requested: Option<u32>) -> usize {
 
 #[async_trait::async_trait]
 impl DriverSession for MariaDbSession {
+    fn table_action_query_identity(
+        &self,
+        target: &sqarvo_driver_api::QueryEditTarget,
+    ) -> Option<u64> {
+        crate::query_edit::version_table_id(&target.version)
+    }
+
+    fn table_action_domain(&self) -> Option<String> {
+        self.table_action_domain.clone()
+    }
+
     fn session_id(&self) -> SessionId {
         self.session_id
     }

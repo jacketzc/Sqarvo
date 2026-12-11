@@ -99,6 +99,7 @@ pub struct SubmitOptions {
     /// 待插入的行（单行插入 = 一条；空表示本次只提交更新/删除）。
     pub inserts: Vec<InsertRow>,
     pub source_query_id: String,
+    pub browse_edit_proof: String,
 }
 
 impl SubmitOptions {
@@ -109,6 +110,7 @@ impl SubmitOptions {
             acknowledge_risk,
             inserts: Vec::new(),
             source_query_id: String::new(),
+            browse_edit_proof: String::new(),
         }
     }
 
@@ -119,6 +121,7 @@ impl SubmitOptions {
             acknowledge_risk,
             inserts: rows,
             source_query_id: String::new(),
+            browse_edit_proof: String::new(),
         }
     }
 }
@@ -189,6 +192,16 @@ pub struct TabSessionOpened {
 /// 处理完即丢弃，不会被存进任何长期结构。
 #[derive(Debug)]
 pub enum Command {
+    ResolveTableActionImpact {
+        request: crate::proto::services::v1::ResolveTableActionImpactRequest,
+        reply: tokio::sync::oneshot::Sender<
+            Result<Vec<crate::proto::services::v1::TableActionRelation>, String>,
+        >,
+    },
+    ExecuteTableAction {
+        request: crate::proto::services::v1::ExecuteTableActionRequest,
+        reply: tokio::sync::oneshot::Sender<Result<(), String>>,
+    },
     ReadSchema {
         read: super::schema::Read,
         reply: tokio::sync::oneshot::Sender<Result<super::schema::Response, String>>,
@@ -1292,6 +1305,30 @@ impl WorkerHandle {
             .is_ok()
     }
 
+    pub(crate) async fn resolve_table_action_impact(
+        &self,
+        request: crate::proto::services::v1::ResolveTableActionImpactRequest,
+    ) -> Result<Vec<crate::proto::services::v1::TableActionRelation>, String> {
+        let (reply, receive) = tokio::sync::oneshot::channel();
+        let unavailable = || crate::l10n::t("object_tree.target_unavailable").to_owned();
+        self.commands
+            .send(Command::ResolveTableActionImpact { request, reply })
+            .map_err(|_| unavailable())?;
+        receive.await.map_err(|_| unavailable())?
+    }
+
+    pub(crate) async fn execute_table_action(
+        &self,
+        request: crate::proto::services::v1::ExecuteTableActionRequest,
+    ) -> Result<(), String> {
+        let (reply, receive) = tokio::sync::oneshot::channel();
+        let disconnected = || crate::l10n::t("object_tree.table_action_unknown").to_owned();
+        self.commands
+            .send(Command::ExecuteTableAction { request, reply })
+            .map_err(|_| disconnected())?;
+        receive.await.map_err(|_| disconnected())?
+    }
+
     pub(crate) async fn read_schema(
         &self,
         read: super::schema::Read,
@@ -2304,6 +2341,26 @@ async fn worker_loop(
                         request_cursor_close(session.as_ref().map(|session| &session.client),
                             &tab_id, query, &commands_tx);
                     }
+                    Command::ResolveTableActionImpact { request, reply } => {
+                        let Some(active) = session.as_ref() else {
+                            let _ = reply.send(Err(crate::l10n::t("object_tree.target_unavailable").to_owned()));
+                            continue;
+                        };
+                        let client = active.client.clone();
+                        tokio::spawn(async move {
+                            let _ = reply.send(super::table_action::resolve_impact(&client, request).await);
+                        });
+                    }
+                    Command::ExecuteTableAction { request, reply } => {
+                        let Some(active) = session.as_ref() else {
+                            let _ = reply.send(Err(crate::l10n::t("table_design.disconnected").to_owned()));
+                            continue;
+                        };
+                        let client = active.client.clone();
+                        tokio::spawn(async move {
+                            let _ = reply.send(super::table_action::execute(&client, request).await);
+                        });
+                    }
                     Command::ReadSchema { read, mut reply } => {
                         static LIMIT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
                         static PREVIEWS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
@@ -2808,6 +2865,7 @@ async fn worker_loop(
                                     options.inserts,
                                     options.acknowledge_risk,
                                     &options.source_query_id,
+                                    &options.browse_edit_proof,
                                 )
                                 .await;
                                 #[cfg(debug_assertions)]
@@ -2864,6 +2922,7 @@ async fn worker_loop(
                                     options.acknowledge_risk,
                                     &query_id,
                                     &options.source_query_id,
+                                    &options.browse_edit_proof,
                                 )
                                 .await;
                             let _ = sender.send(Command::Task(TaskUpdate::Applied {
@@ -3428,6 +3487,7 @@ async fn worker_loop(
                                         (kind, rows_total, skipped)
                                     };
                                     let open = TableOpen {
+                                        browse_edit_proof: opened.page.browse_edit_proof,
                                         table: TableEntry {
                                             reference: object.clone(),
                                             display_name: object.name.clone(),

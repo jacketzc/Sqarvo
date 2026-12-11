@@ -4,6 +4,7 @@ const TEST_LIMIT: Duration = Duration::from_secs(8);
 
 fn session_with_actor(sender: mpsc::Sender<Command>, join: JoinHandle<()>) -> MariaDbSession {
     MariaDbSession {
+        table_action_domain: None,
         session_id: SessionId::new(),
         descending_indexes: false,
         view_preview: false,

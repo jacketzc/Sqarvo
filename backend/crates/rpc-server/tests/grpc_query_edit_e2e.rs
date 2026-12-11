@@ -35,6 +35,7 @@ struct Fixture {
     _directory: TempDir,
     database: PathBuf,
     credentials: Arc<MemoryCredentialStore>,
+    sessions: Arc<SessionManager>,
     channel: Channel,
     token: AuthToken,
     shutdown: oneshot::Sender<()>,
@@ -43,6 +44,10 @@ struct Fixture {
 
 impl Fixture {
     async fn new() -> Self {
+        Self::with_timeout(Duration::from_secs(5)).await
+    }
+
+    async fn with_timeout(timeout: Duration) -> Self {
         let directory = tempfile::tempdir().expect("temporary database directory");
         let socket = directory.path().join("backend.sock");
         let database = directory.path().join("rows.db");
@@ -54,7 +59,7 @@ impl Fixture {
             Arc::clone(&credential_store),
         ));
         let queries = Arc::new(QueryRegistry::new(QueryLimits::default()));
-        let services = Services::new(sessions, registry, queries, credential_store);
+        let services = Services::new(Arc::clone(&sessions), registry, queries, credential_store);
         let listener = LocalListener::bind_unix(&socket).expect("bind isolated UDS");
         let token = AuthToken::generate();
         let (shutdown, stop) = oneshot::channel();
@@ -62,7 +67,7 @@ impl Fixture {
             let _ = stop.await;
         }));
         let channel = Endpoint::from_static("http://[::]:50051")
-            .timeout(Duration::from_secs(5))
+            .timeout(timeout)
             .connect_with_connector(service_fn(move |_: Uri| {
                 let socket = socket.clone();
                 async move { UnixStream::connect(socket).await.map(TokioIo::new) }
@@ -73,6 +78,7 @@ impl Fixture {
             _directory: directory,
             database,
             credentials,
+            sessions,
             channel,
             token,
             shutdown,
@@ -858,4 +864,636 @@ async fn mariadb_query_edit_provenance_and_guarded_writes() {
     maria_composite(&fixture, &writer, &admin).await;
     maria_transactions_and_revocation(&fixture, &writer, &admin).await;
     fixture.finish(&[writer, admin]).await;
+}
+
+#[tokio::test]
+async fn sqlite_table_action_invalidates_edit_proofs_on_another_session() {
+    use sqarvo_rpc_server::proto::services::v1::{
+        BrowseTableRequest, ExecuteTableActionRequest, TableAction,
+    };
+
+    let fixture = Fixture::new().await;
+    let writer = fixture.connect().await;
+    let editor = fixture.connect().await;
+    seed_items(&fixture, &writer).await;
+    let prior = fixture
+        .query(&editor, "SELECT id, name FROM items WHERE id=1", 10)
+        .await;
+    let old_query_update = edit_name(&prior, "bad-replacement");
+    let mut old_browse_update = old_query_update.clone();
+    old_browse_update.source_query_id.clear();
+
+    let mut service =
+        TableDataServiceClient::with_interceptor(fixture.channel.clone(), fixture.auth());
+    let browse = BrowseTableRequest {
+        object: old_browse_update.object.clone(),
+        ..Default::default()
+    };
+    old_browse_update.browse_edit_proof = service
+        .browse_table(browse.clone())
+        .await
+        .unwrap()
+        .into_inner()
+        .browse_edit_proof;
+    assert_ne!(old_browse_update.browse_edit_proof, "");
+    let mut old_insert = InsertRowsRequest {
+        session_id: editor.session_id.clone(),
+        object: browse.object.clone(),
+        browse_edit_proof: old_browse_update.browse_edit_proof.clone(),
+        rows: vec![InsertRow {
+            values: vec![ColumnChange {
+                column: "name".to_owned(),
+                value: Some(text("stale insertion")),
+            }],
+        }],
+        ..Default::default()
+    };
+    let mut source = old_query_update.object.clone().unwrap();
+    source.session_id.clone_from(&writer.session_id);
+    service
+        .execute_table_action(ExecuteTableActionRequest {
+            object: Some(source),
+            action: TableAction::Empty as i32,
+            acknowledge_risk: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+    // The replacement row deliberately reuses both the key and every value.
+    fixture
+        .query(&writer, "INSERT INTO items VALUES (1, 'original')", 10)
+        .await;
+    assert!(fixture.apply(old_query_update.clone()).await.is_err());
+    assert!(fixture.apply(old_browse_update.clone()).await.is_err());
+    assert!(service.insert_rows(old_insert.clone()).await.is_err());
+    assert_name(&fixture, &writer, "original").await;
+    let renewed = service
+        .browse_table(browse)
+        .await
+        .unwrap()
+        .into_inner()
+        .browse_edit_proof;
+    assert_ne!(renewed, old_browse_update.browse_edit_proof);
+    assert!(fixture.apply(old_query_update).await.is_err());
+    assert!(fixture.apply(old_browse_update.clone()).await.is_err());
+    assert!(service.insert_rows(old_insert.clone()).await.is_err());
+    old_browse_update.browse_edit_proof.clear();
+    assert!(fixture.apply(old_browse_update.clone()).await.is_err());
+    old_insert.browse_edit_proof.clear();
+    assert!(service.insert_rows(old_insert).await.is_err());
+    old_browse_update.browse_edit_proof = renewed;
+    old_browse_update.updates[0].changes[0].value = Some(text("fresh browse"));
+    fixture.apply(old_browse_update).await.unwrap();
+    assert_name(&fixture, &writer, "fresh browse").await;
+    let refreshed = fixture
+        .query(&editor, "SELECT id, name FROM items WHERE id=1", 10)
+        .await;
+    fixture
+        .apply(edit_name(&refreshed, "verified"))
+        .await
+        .unwrap();
+    assert_name(&fixture, &writer, "verified").await;
+    fixture.finish(&[writer, editor]).await;
+}
+
+#[tokio::test]
+async fn sqlite_table_action_settles_after_rpc_waiter_disconnects() {
+    use sqarvo_rpc_server::proto::services::v1::{ExecuteTableActionRequest, TableAction};
+
+    let fixture = Fixture::new().await;
+    let writer = fixture.connect().await;
+    let editor = fixture.connect().await;
+    seed_items(&fixture, &writer).await;
+    let query = fixture
+        .query(&editor, "SELECT id, name FROM items WHERE id=1", 10)
+        .await;
+    let editor_object = edit_name(&query, "stale").object.unwrap();
+    let mut source = editor_object.clone();
+    source.session_id.clone_from(&writer.session_id);
+    let independent = fixture
+        .connect_with(ConnectionParams {
+            driver_id: "sqlite".into(),
+            host: fixture
+                .database
+                .with_file_name("independent.db")
+                .display()
+                .to_string(),
+            ..Default::default()
+        })
+        .await;
+    seed_items(&fixture, &independent).await;
+    let observer = rusqlite::Connection::open(&fixture.database).unwrap();
+    observer.execute_batch("BEGIN IMMEDIATE").unwrap();
+
+    let mut actions =
+        TableDataServiceClient::with_interceptor(fixture.channel.clone(), fixture.auth());
+    let waiter = tokio::spawn(async move {
+        actions
+            .execute_table_action(ExecuteTableActionRequest {
+                object: Some(source),
+                action: TableAction::Empty as i32,
+                acknowledge_risk: true,
+                ..Default::default()
+            })
+            .await
+    });
+    let id = editor.session_id.parse().unwrap();
+    let handle = fixture.sessions.acquire(&id).await.unwrap();
+    let query_id = query.query_id.parse().unwrap();
+    let edited = sqarvo_driver_api::ObjectRef {
+        session_id: id,
+        kind: sqarvo_driver_api::ObjectKind::Table,
+        qualified_name: sqarvo_driver_api::QualifiedName::new(Some("main".into()), None, "items"),
+    };
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            if let Err(error) = handle.query_edit_target(&query_id, &edited, None) {
+                assert_eq!(error.code().as_str(), "table_data.action_session_busy");
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("observe that the RPC owns the action lease");
+    let live = fixture
+        .query(&independent, "SELECT id, name FROM items WHERE id=1", 10)
+        .await;
+    fixture
+        .apply(edit_name(&live, "independent during action"))
+        .await
+        .unwrap();
+    assert_name(&fixture, &independent, "independent during action").await;
+    waiter.abort();
+    assert!(waiter.await.unwrap_err().is_cancelled());
+    observer.execute_batch("COMMIT").unwrap();
+
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let count: i64 = observer
+                .query_row("SELECT COUNT(*) FROM items", [], |row| row.get(0))
+                .unwrap();
+            if count == 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("read back the detached action on a separate connection");
+    fixture.finish(&[writer, editor, independent]).await;
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable V07 MariaDB COMMIT acknowledgment proxy"]
+#[allow(
+    clippy::too_many_lines,
+    reason = "One fixture observes the same proof across the native timeout"
+)]
+async fn unsettled_mariadb_action_leaves_independent_sqlite_database_writable() {
+    use sqarvo_rpc_server::proto::services::v1::{
+        BrowseTableRequest, ExecuteTableActionRequest, ObjectKind, ObjectRef,
+        ResolveTableActionImpactRequest, TableAction, TableActionRelation,
+    };
+    let port = std::env::var("SQARVO_V07_MARIADB_PORT")
+        .unwrap()
+        .parse()
+        .unwrap();
+    let proxy = std::env::var("SQARVO_V07_MARIADB_PROXY_PORT")
+        .unwrap()
+        .parse()
+        .unwrap();
+    let fixture = Fixture::with_timeout(Duration::from_secs(52)).await;
+    let params = |port, database: &str| ConnectionParams {
+        driver_id: "mariadb".to_owned(),
+        host: "127.0.0.1".to_owned(),
+        port,
+        database: database.to_owned(),
+        username: "v07_fixture".to_owned(),
+        tls_mode: TlsMode::Disabled as i32,
+        ..Default::default()
+    };
+    let admin = fixture.connect_with(params(port, "mysql")).await;
+    fixture
+        .query(&admin, "CREATE DATABASE v07_scope_fixture", 10)
+        .await;
+    fixture
+        .query(
+            &admin,
+            "CREATE TABLE v07_scope_fixture.rows_to_empty (id INT PRIMARY KEY) ENGINE=InnoDB",
+            10,
+        )
+        .await;
+    fixture
+        .query(
+            &admin,
+            "INSERT INTO v07_scope_fixture.rows_to_empty VALUES (1)",
+            10,
+        )
+        .await;
+    let writer = fixture
+        .connect_with(params(proxy, "v07_scope_fixture"))
+        .await;
+    let independent = fixture.connect().await;
+    seed_items(&fixture, &independent).await;
+    let mut service =
+        TableDataServiceClient::with_interceptor(fixture.channel.clone(), fixture.auth());
+    let read = fixture
+        .query(&independent, "SELECT id, name FROM items WHERE id=1", 10)
+        .await;
+    let mut change = edit_name(&read, "independent after timeout");
+    change.source_query_id.clear();
+    let page = service
+        .browse_table(BrowseTableRequest {
+            object: change.object.clone(),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(!page.read_only);
+    change.browse_edit_proof = page.browse_edit_proof;
+    let request = ExecuteTableActionRequest {
+        object: Some(ObjectRef {
+            session_id: writer.session_id.clone(),
+            catalog: "v07_scope_fixture".to_owned(),
+            name: "rows_to_empty".to_owned(),
+            kind: ObjectKind::Table as i32,
+            ..Default::default()
+        }),
+        action: TableAction::Empty as i32,
+        acknowledge_risk: true,
+        ..Default::default()
+    };
+    let mut direct = request.object.clone().unwrap();
+    direct.session_id.clone_from(&admin.session_id);
+    let impact = service
+        .resolve_table_action_impact(ResolveTableActionImpactRequest {
+            target: request.object.clone(),
+            editors: vec![direct, change.object.clone().unwrap()],
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(
+        impact.editors,
+        [
+            TableActionRelation::SameDomain as i32,
+            TableActionRelation::DifferentDomain as i32
+        ]
+    );
+    let unknown = service
+        .execute_table_action(request.clone())
+        .await
+        .unwrap_err();
+    assert_eq!(
+        unknown.metadata().get("sqarvo-error-code").unwrap(),
+        "table_data.action_outcome_unknown"
+    );
+    let mut original = request.object.unwrap();
+    original.session_id.clone_from(&admin.session_id);
+    let quarantined = service
+        .browse_table(BrowseTableRequest {
+            object: Some(original),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(quarantined.read_only);
+    assert_eq!(quarantined.rows, Vec::new());
+    fixture.apply(change).await.unwrap();
+    assert_name(&fixture, &independent, "independent after timeout").await;
+    fixture.finish(&[admin, independent]).await;
+}
+
+#[tokio::test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "Keep the attached proof, replay, and independent readbacks in order"
+)]
+async fn sqlite_attached_table_proofs_follow_the_physical_target() {
+    use sqarvo_rpc_server::proto::services::v1::{
+        BrowseTableRequest, ExecuteTableActionRequest, ResolveTableActionImpactRequest,
+        TableAction, TableActionRelation,
+    };
+
+    let fixture = Fixture::new().await;
+    let writer = fixture.connect().await;
+    seed_items(&fixture, &writer).await;
+    let editor = fixture
+        .connect_with(ConnectionParams {
+            driver_id: "sqlite".into(),
+            host: fixture
+                .database
+                .with_file_name("editor.db")
+                .display()
+                .to_string(),
+            ..Default::default()
+        })
+        .await;
+    seed_items(&fixture, &editor).await;
+    fixture
+        .query(
+            &editor,
+            &format!(
+                "ATTACH '{}' AS peer",
+                fixture.database.display().to_string().replace('\'', "''")
+            ),
+            10,
+        )
+        .await;
+
+    let prior = fixture
+        .query(&writer, "SELECT id, name FROM items WHERE id=1", 10)
+        .await;
+    let mut update = edit_name(&prior, "stale edit");
+    update.source_query_id.clear();
+    update.session_id.clone_from(&editor.session_id);
+    let target = update.object.clone().unwrap();
+    let mut attached = target.clone();
+    attached.session_id.clone_from(&editor.session_id);
+    attached.catalog = "peer".to_owned();
+    update.object = Some(attached.clone());
+    let mut own_main = attached.clone();
+    own_main.catalog = "main".to_owned();
+
+    let mut service =
+        TableDataServiceClient::with_interceptor(fixture.channel.clone(), fixture.auth());
+    let impact = service
+        .resolve_table_action_impact(ResolveTableActionImpactRequest {
+            target: Some(target.clone()),
+            editors: vec![attached.clone(), own_main],
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(
+        impact.editors,
+        [
+            TableActionRelation::SameDomain as i32,
+            TableActionRelation::DifferentDomain as i32
+        ]
+    );
+
+    let browse = BrowseTableRequest {
+        object: Some(attached.clone()),
+        ..Default::default()
+    };
+    update.browse_edit_proof = service
+        .browse_table(browse.clone())
+        .await
+        .unwrap()
+        .into_inner()
+        .browse_edit_proof;
+    assert_ne!(update.browse_edit_proof, "");
+    let mut insert = InsertRowsRequest {
+        session_id: editor.session_id.clone(),
+        object: Some(attached),
+        browse_edit_proof: update.browse_edit_proof.clone(),
+        rows: vec![InsertRow {
+            values: vec![ColumnChange {
+                column: "name".into(),
+                value: Some(text("new row")),
+            }],
+        }],
+        ..Default::default()
+    };
+    service
+        .execute_table_action(ExecuteTableActionRequest {
+            object: Some(target),
+            action: TableAction::Empty as i32,
+            acknowledge_risk: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    fixture
+        .query(&writer, "INSERT INTO items VALUES (1, 'original')", 10)
+        .await;
+    assert!(fixture.apply(update.clone()).await.is_err());
+    assert!(service.insert_rows(insert.clone()).await.is_err());
+
+    let fresh = service
+        .browse_table(browse)
+        .await
+        .unwrap()
+        .into_inner()
+        .browse_edit_proof;
+    assert_ne!(fresh, update.browse_edit_proof);
+    assert!(fixture.apply(update.clone()).await.is_err());
+    assert!(service.insert_rows(insert.clone()).await.is_err());
+
+    update.browse_edit_proof.clone_from(&fresh);
+    update.updates[0].changes[0].value = Some(text("fresh edit"));
+    assert_eq!(
+        fixture.apply(update).await.unwrap().results[0].outcome,
+        ChangeOutcome::Applied as i32
+    );
+    insert.browse_edit_proof = fresh;
+    let attached = insert.object.clone().unwrap();
+    let attached_proof = insert.browse_edit_proof.clone();
+    assert_eq!(
+        service
+            .insert_rows(insert)
+            .await
+            .unwrap()
+            .into_inner()
+            .inserted_rows,
+        1
+    );
+    assert_name(&fixture, &writer, "fresh edit").await;
+    assert_name(&fixture, &editor, "original").await;
+    ConnectionServiceClient::with_interceptor(fixture.channel.clone(), fixture.auth())
+        .disconnect(DisconnectRequest {
+            connection_id: editor.connection_id,
+        })
+        .await
+        .unwrap();
+    let mut target = attached.clone();
+    target.session_id.clone_from(&writer.session_id);
+    target.catalog = "main".into();
+    let impact = service
+        .resolve_table_action_impact(ResolveTableActionImpactRequest {
+            target: Some(target),
+            editors: vec![attached],
+            disconnected_query_ids: [(0, attached_proof)].into(),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(impact.editors, [TableActionRelation::SameDomain as i32]);
+    fixture.finish(&[writer]).await;
+}
+
+#[tokio::test]
+async fn disconnected_sqlite_query_impact_requires_the_original_proof() {
+    use sqarvo_rpc_server::proto::services::v1::{
+        ResolveTableActionImpactRequest, TableActionRelation,
+    };
+
+    let fixture = Fixture::new().await;
+    let source = fixture.connect().await;
+    seed_items(&fixture, &source).await;
+    let result = fixture
+        .query(&source, "SELECT id, name FROM items WHERE id=1", 10)
+        .await;
+    let original = result.edit_target.unwrap().object.unwrap();
+
+    let alias_path = fixture.database.with_file_name("alias.db");
+    std::os::unix::fs::symlink(&fixture.database, &alias_path).unwrap();
+    let params = |path: PathBuf| ConnectionParams {
+        driver_id: "sqlite".to_owned(),
+        host: path.display().to_string(),
+        ..Default::default()
+    };
+    let alias = fixture.connect_with(params(alias_path)).await;
+    let peer = fixture
+        .connect_with(params(fixture.database.with_file_name("peer.db")))
+        .await;
+    seed_items(&fixture, &peer).await;
+
+    ConnectionServiceClient::with_interceptor(fixture.channel.clone(), fixture.auth())
+        .disconnect(DisconnectRequest {
+            connection_id: source.connection_id,
+        })
+        .await
+        .unwrap();
+
+    let mut service =
+        TableDataServiceClient::with_interceptor(fixture.channel.clone(), fixture.auth());
+    for (connection, expected) in [
+        (&alias, TableActionRelation::SameDomain),
+        (&peer, TableActionRelation::DifferentDomain),
+    ] {
+        let mut target = original.clone();
+        target.session_id.clone_from(&connection.session_id);
+        let mut wrong_table = original.clone();
+        wrong_table.name = "unrelated_table".to_owned();
+        let relations = service
+            .resolve_table_action_impact(ResolveTableActionImpactRequest {
+                target: Some(target),
+                editors: vec![
+                    original.clone(),
+                    original.clone(),
+                    wrong_table,
+                    original.clone(),
+                ],
+                disconnected_query_ids: [
+                    (0, result.query_id.clone()),
+                    (2, result.query_id.clone()),
+                    (3, sqarvo_common::QueryId::new().to_string()),
+                ]
+                .into(),
+                ..Default::default()
+            })
+            .await
+            .unwrap()
+            .into_inner()
+            .editors;
+        assert_eq!(
+            relations,
+            [
+                expected as i32,
+                TableActionRelation::Unverified as i32,
+                TableActionRelation::Unverified as i32,
+                TableActionRelation::Unverified as i32,
+            ]
+        );
+    }
+    fixture.finish(&[alias, peer]).await;
+}
+
+#[tokio::test]
+async fn disconnected_sqlite_same_file_must_still_be_independent_at_dispatch() {
+    use sqarvo_rpc_server::proto::services::v1::{
+        DisconnectedTableActionEditor, ExecuteTableActionRequest, ResolveTableActionImpactRequest,
+        TableAction, TableActionRelation,
+    };
+
+    let fixture = Fixture::new().await;
+    let editor = fixture.connect().await;
+    seed_items(&fixture, &editor).await;
+    for sql in [
+        "CREATE TABLE independent(id INTEGER PRIMARY KEY)",
+        "INSERT INTO independent VALUES (1)",
+        "CREATE TABLE parent(id INTEGER PRIMARY KEY, item INTEGER REFERENCES items(id) ON DELETE CASCADE)",
+        "CREATE TABLE cascade_target(id INTEGER PRIMARY KEY)",
+        "ALTER TABLE items ADD COLUMN owner INTEGER REFERENCES cascade_target(id) ON DELETE CASCADE",
+        "CREATE TABLE trigger_source(id INTEGER PRIMARY KEY)",
+        "CREATE TRIGGER side_effect AFTER DELETE ON trigger_source BEGIN DELETE FROM items; END",
+    ] {
+        fixture.query(&editor, sql, 10).await;
+    }
+    let query = fixture
+        .query(&editor, "SELECT id, name FROM items", 10)
+        .await;
+    let source = query.edit_target.unwrap().object.unwrap();
+    let writer = fixture.connect().await;
+    ConnectionServiceClient::with_interceptor(fixture.channel.clone(), fixture.auth())
+        .disconnect(DisconnectRequest {
+            connection_id: editor.connection_id,
+        })
+        .await
+        .unwrap();
+    let target = |table: &str| {
+        let mut target = source.clone();
+        target.session_id.clone_from(&writer.session_id);
+        target.name = table.into();
+        target
+    };
+    let mut service =
+        TableDataServiceClient::with_interceptor(fixture.channel.clone(), fixture.auth());
+    for (table, expected) in [
+        ("ITEMS", TableActionRelation::SameDomain),
+        ("parent", TableActionRelation::SameDomain),
+        ("cascade_target", TableActionRelation::SameDomain),
+        ("trigger_source", TableActionRelation::SameDomain),
+        ("missing", TableActionRelation::SameDomain),
+        ("independent", TableActionRelation::UnrelatedTable),
+    ] {
+        let reply = service
+            .resolve_table_action_impact(ResolveTableActionImpactRequest {
+                target: Some(target(table)),
+                editors: vec![source.clone()],
+                disconnected_query_ids: [(0, query.query_id.clone())].into(),
+                action: TableAction::Empty as i32,
+            })
+            .await
+            .unwrap()
+            .into_inner();
+        assert_eq!(reply.editors, [expected as i32], "{table}");
+    }
+
+    fixture.query(&writer, "CREATE TRIGGER new_dependency AFTER DELETE ON independent BEGIN DELETE FROM items; END", 10).await;
+    let error = service
+        .execute_table_action(ExecuteTableActionRequest {
+            object: Some(target("independent")),
+            action: TableAction::Empty as i32,
+            acknowledge_risk: true,
+            unrelated_editors: vec![DisconnectedTableActionEditor {
+                object: Some(source),
+                proof_id: query.query_id,
+            }],
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.metadata().get("sqarvo-error-code").unwrap(),
+        "table_data.action_impact_changed"
+    );
+    assert_eq!(
+        fixture
+            .query(&writer, "SELECT id FROM independent", 10)
+            .await
+            .rows
+            .len(),
+        1
+    );
+    assert_name(&fixture, &writer, "original").await;
+    fixture.finish(&[writer]).await;
 }

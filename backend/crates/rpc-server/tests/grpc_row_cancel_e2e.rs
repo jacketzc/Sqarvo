@@ -337,6 +337,7 @@ fn update_request(
         acknowledge_risk,
         query_id: query_id.to_owned(),
         source_query_id: String::new(),
+        browse_edit_proof: String::new(),
     }
 }
 

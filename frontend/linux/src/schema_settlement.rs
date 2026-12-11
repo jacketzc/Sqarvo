@@ -51,7 +51,7 @@ pub(crate) fn busy_dialog(
     plan: &PreviewPlanResponse,
     driver: Option<&str>,
 ) -> Progress {
-    progress(parent, l10n::t("table_design.applying"), |body| {
+    progress(parent, l10n::t("table_design.applying"), true, |body| {
         let targets = plan
             .steps
             .iter()
@@ -71,12 +71,18 @@ pub(crate) fn busy_dialog(
 }
 
 pub(crate) fn loading(parent: &impl IsA<gtk::Widget>, title: &str) -> Progress {
-    progress(parent, title, |_| {})
+    progress(parent, title, true, |_| {})
+}
+
+/// Show settlement progress without blocking unrelated work in the parent window.
+pub(crate) fn loading_modeless(parent: &impl IsA<gtk::Widget>, title: &str) -> Progress {
+    progress(parent, title, false, |_| {})
 }
 
 fn progress(
     parent: &impl IsA<gtk::Widget>,
     title: &str,
+    modal: bool,
     append: impl FnOnce(&gtk::Box),
 ) -> Progress {
     let Some(dialog) = SchemaDialog::new(parent, title, Size::Settlement) else {
@@ -90,6 +96,7 @@ fn progress(
     append(&body);
     dialog.content().append(&scroll(&body));
     let window = dialog.window();
+    window.set_modal(modal);
     window.set_deletable(false);
     window.connect_close_request(|_| gtk::glib::Propagation::Stop);
     dialog.present();

@@ -84,6 +84,55 @@ service TableDataService {
   // final disposition: query.cancelled if released, or
   // table_data.snapshot_session_retired if the exact source session was closed.
   rpc CancelTableSnapshot(CancelTableSnapshotRequest) returns (sqarvo.common.v1.Empty);
+  rpc ExecuteTableAction(ExecuteTableActionRequest) returns (sqarvo.common.v1.Empty);
+  // Compare editor targets without exposing native file or server IDs.
+  rpc ResolveTableActionImpact(ResolveTableActionImpactRequest)
+      returns (ResolveTableActionImpactResponse);
+}
+
+enum TableAction {
+  TABLE_ACTION_UNSPECIFIED = 0;
+  TABLE_ACTION_EMPTY = 1;
+  TABLE_ACTION_TRUNCATE = 2;
+}
+
+// A single, fully qualified table on its exact session. The client must
+// confirm before dispatch. Once started the server settles the native write
+// even if the caller disconnects. A lost response must not be retried.
+enum TableActionRelation {
+  TABLE_ACTION_RELATION_UNVERIFIED = 0;
+  TABLE_ACTION_RELATION_SAME_DOMAIN = 1;
+  TABLE_ACTION_RELATION_DIFFERENT_DOMAIN = 2;
+  // A released editor in the same domain, proven unaffected by this action.
+  TABLE_ACTION_RELATION_UNRELATED_TABLE = 3;
+}
+
+message ResolveTableActionImpactRequest {
+  ObjectRef target = 1;
+  repeated ObjectRef editors = 2;
+  // Map a disconnected editor index to the original Execute query_id or
+  // BrowseTable browse_edit_proof. The editor must carry the original
+  // object and session ID. Missing or expired proof is unverified.
+  map<uint32, string> disconnected_query_ids = 3;
+  TableAction action = 4;
+}
+
+message ResolveTableActionImpactResponse {
+  // Exactly one entry per input editor, in request order.
+  repeated TableActionRelation editors = 1;
+}
+
+message DisconnectedTableActionEditor {
+  ObjectRef object = 1;
+  string proof_id = 2;
+}
+
+message ExecuteTableActionRequest {
+  ObjectRef object = 1;
+  TableAction action = 2;
+  bool acknowledge_risk = 3;
+  // Editors reported as UNRELATED_TABLE must still be unaffected at dispatch.
+  repeated DisconnectedTableActionEditor unrelated_editors = 4;
 }
 
 message ReadTableSnapshotRequest {
@@ -267,6 +316,8 @@ message BrowseTableResponse {
   // 客户端据此显示「已跳过统计」，不得把它当成「0 行」。字段号按 Issue #127
   // 约定取 11（10 未使用，留给后续增量）。
   bool total_skipped = 11;
+  // Opaque proof for guided writes to this specific editable browse result.
+  string browse_edit_proof = 12;
 }
 
 // 只读原因。可编辑时 read_only=false 且本字段为 READ_ONLY_REASON_UNSPECIFIED。
@@ -345,6 +396,8 @@ message ApplyRowChangesRequest {
   string query_id = 7;
   // Source query identity for guarded result editing. Empty for table browsing.
   string source_query_id = 8;
+  // Echo the proof from the browse result that owns the submitted draft.
+  string browse_edit_proof = 9;
 }
 
 enum ChangeOutcome {
@@ -444,6 +497,7 @@ message InsertRowsRequest {
   // 阈值沿用行变更的既有阈值，**不**另立一套。
   bool acknowledge_risk = 5;
   string source_query_id = 6;
+  string browse_edit_proof = 7;
 }
 
 // 单行插入的结果（v0.2.2 追加，#81）。

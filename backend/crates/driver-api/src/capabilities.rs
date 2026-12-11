@@ -3,6 +3,8 @@
 //! 能力必须显式声明。通用业务层只依据这里的信息决定是否允许某项操作，
 //! 不允许通过尝试执行来「试探」是否支持。
 
+use crate::table_action::TableAction;
+
 /// 驱动声明的能力集合。
 ///
 /// 全部为 `false` 表示最小能力：只能连接与执行单条 SQL。
@@ -57,6 +59,10 @@ pub struct Capabilities {
     /// 默认 `false`：#109 只做契约增量，SQL 下推（`ORDER BY` / `WHERE` /
     /// `COUNT(*)`）在 #110 / #111 实现后才允许翻成 `true`。
     pub table_browse_sort_filter_total: bool,
+    /// Native DELETE of all rows.
+    pub table_empty: bool,
+    /// Native TRUNCATE.
+    pub table_truncate: bool,
     /// 能回答「这条会话当前落在哪个库」（ADR 0030）。
     ///
     /// 与 [`crate::DriverSession::session_context`] 一致：为 `true` 的驱动必须实现它，
@@ -120,6 +126,12 @@ impl Capabilities {
         }
         if self.tls_verify_ca_chain_only {
             names.push("tls_verify_ca_chain_only");
+        }
+        if self.table_empty {
+            names.push(TableAction::Empty.capability());
+        }
+        if self.table_truncate {
+            names.push(TableAction::Truncate.capability());
         }
         if self.table_browse_sort_filter_total {
             names.push("table_browse_sort_filter_total");

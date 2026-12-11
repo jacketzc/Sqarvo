@@ -136,6 +136,8 @@ use crate::proto::services::v1::{
 use crate::services::mapping;
 use crate::services::metadata::object_ref_from_proto;
 
+mod table_action;
+
 /// `TableDataService` 实现。
 pub struct TableDataServiceImpl {
     sessions: Arc<SessionManager>,
@@ -255,6 +257,21 @@ fn table_data_unsupported() -> Status {
 
 #[tonic::async_trait]
 impl TableDataService for TableDataServiceImpl {
+    async fn resolve_table_action_impact(
+        &self,
+        request: Request<crate::proto::services::v1::ResolveTableActionImpactRequest>,
+    ) -> Result<Response<crate::proto::services::v1::ResolveTableActionImpactResponse>, Status>
+    {
+        table_action::resolve_impact(&self.sessions, request.into_inner()).await
+    }
+
+    async fn execute_table_action(
+        &self,
+        request: Request<crate::proto::services::v1::ExecuteTableActionRequest>,
+    ) -> Result<Response<Empty>, Status> {
+        table_action::execute(&self.sessions, request.into_inner()).await
+    }
+
     type ReadTableSnapshotStream = ReceiverStream<Result<TableSnapshotEvent, Status>>;
 
     async fn read_table_snapshot(
@@ -406,8 +423,8 @@ impl TableDataService for TableDataServiceImpl {
             .await
             .map_err(to_status)?;
         // 浏览在会话执行锁内执行（#69）：与写入共用同一条连接，语句不得交错。
-        let page = handle
-            .browse(&object, &page, &options)
+        let (page, proof) = handle
+            .browse_with_edit_proof(&object, &page, &options)
             .await
             .map_err(to_status)?;
 
@@ -415,6 +432,7 @@ impl TableDataService for TableDataServiceImpl {
         let total_rows = total_rows_to_proto(&page);
 
         Ok(Response::new(BrowseTableResponse {
+            browse_edit_proof: proof.map_or_else(String::new, |proof| proof.to_string()),
             columns: mapping::columns_to_proto(&page.columns),
             rows: mapping::rows_to_proto(&page.rows)?,
             next_page_token: page.next_page_token.unwrap_or_default(),
@@ -528,6 +546,7 @@ impl TableDataService for TableDataServiceImpl {
                 },
                 &cancel,
                 source.as_ref(),
+                source_query(&request.browse_edit_proof)?.as_ref(),
             )
             .await
             .map_err(to_status)?;
@@ -693,6 +712,7 @@ impl TableDataService for TableDataServiceImpl {
                     query_guard,
                 },
                 source.as_ref(),
+                source_query(&request.browse_edit_proof)?.as_ref(),
             )
             .await
             .map_err(to_status)?;

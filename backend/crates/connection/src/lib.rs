@@ -20,3 +20,5 @@ pub use manager::{
 pub use row_changes::{
     MAX_CONCURRENT_ROW_CHANGE_BATCHES, RowChangeBatches, RowChangeCancelOutcome,
 };
+
+pub use manager::ImpactScope;

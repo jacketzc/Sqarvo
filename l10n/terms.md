@@ -367,3 +367,10 @@
 |---|---|---|
 | 打开 SQL 文件… | Open SQL File… | 载入编辑器 |
 | 运行 SQL 文件… | Run SQL File… | 执行 SQL 文件的菜单入口 |
+
+## 表操作
+
+| 中文 | English | 备注 |
+|---|---|---|
+| 清空表 | Empty Table | 表菜单中的 DELETE FROM 操作 |
+| 截断表 | Truncate Table | 表菜单中的原生 TRUNCATE TABLE 操作 |

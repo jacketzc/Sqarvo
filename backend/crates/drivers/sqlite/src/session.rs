@@ -253,6 +253,7 @@ struct QueryState {
 ///
 /// 连接、语句与游标都由专用线程持有；异步侧只通过 channel 发送命令。
 pub struct SqliteSession {
+    table_action_domain: Option<String>,
     read_only: bool,
     session_id: SessionId,
     sender: mpsc::UnboundedSender<Command>,
@@ -316,7 +317,17 @@ impl SqliteSession {
                     }
                 };
                 let interrupt = Arc::new(connection.get_interrupt_handle());
-                if ready_sender.send(Ok(Arc::clone(&interrupt))).is_err() {
+                let domain = connection.path().and_then(|path| {
+                    if path.is_empty() {
+                        // A URI can open a named shared-memory database.
+                        return (!uses_file_uri).then(|| format!("sqlite-private:{session_id}"));
+                    }
+                    crate::table_action::file_domain(&connection, "main", path)
+                });
+                if ready_sender
+                    .send(Ok((Arc::clone(&interrupt), domain)))
+                    .is_err()
+                {
                     return;
                 }
                 run_connection(connection, receiver, thread_state, uses_file_uri);
@@ -325,11 +336,12 @@ impl SqliteSession {
                 Error::internal("Could not start SQLite session thread").with_source(error)
             })?;
 
-        let interrupt = ready_receiver.await.map_err(|_| {
+        let (interrupt, table_action_domain) = ready_receiver.await.map_err(|_| {
             Error::internal("SQLite session thread exits before connection completes")
         })??;
 
         Ok(Self {
+            table_action_domain,
             read_only,
             session_id,
             sender,
@@ -1981,6 +1993,41 @@ fn prepare_error(error: rusqlite::Error) -> Error {
 
 #[async_trait::async_trait]
 impl DriverSession for SqliteSession {
+    fn table_action_query_identity(
+        &self,
+        target: &sqarvo_driver_api::QueryEditTarget,
+    ) -> Option<u64> {
+        target.version.parse().ok()
+    }
+
+    fn table_action_domain(&self) -> Option<String> {
+        self.table_action_domain.clone()
+    }
+
+    async fn table_target_domain(
+        &self,
+        object: &sqarvo_driver_api::ObjectRef,
+    ) -> Result<Option<String>> {
+        let catalog = object.qualified_name.catalog.as_deref().unwrap_or("");
+        if catalog.is_empty()
+            || catalog.eq_ignore_ascii_case("main")
+            || catalog.eq_ignore_ascii_case("temp")
+        {
+            return Ok(self.table_action_domain.clone());
+        }
+        match self
+            .table_data_call(crate::table_data::TableDataRequest::ResolveDomain(
+                object.clone(),
+            ))
+            .await?
+        {
+            crate::table_data::TableDataReply::Domain(domain) => Ok(domain),
+            _ => Err(Error::internal(
+                "SQLite returned an unexpected table domain reply",
+            )),
+        }
+    }
+
     fn session_id(&self) -> SessionId {
         self.session_id
     }
@@ -2687,6 +2734,7 @@ mod snapshot_close_tests {
         });
         let session_id = SessionId::new();
         let session = SqliteSession {
+            table_action_domain: None,
             read_only: false,
             session_id,
             sender,

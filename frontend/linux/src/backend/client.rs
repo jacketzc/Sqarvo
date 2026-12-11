@@ -798,6 +798,7 @@ impl BackendClient {
             .map(TableColumn::from_meta)
             .collect();
         Ok(BrowsePage {
+            browse_edit_proof: response.browse_edit_proof,
             rows: table_rows_from_proto(&response.rows, &columns, first_number),
             columns,
             next_page_token: response.next_page_token,
@@ -836,6 +837,7 @@ impl BackendClient {
         acknowledge_risk: bool,
         query_id: &str,
         source_query_id: &str,
+        browse_edit_proof: &str,
     ) -> Result<ApplyReport, TableFailure> {
         let mut client = self.table_data_service().map_err(table_local_failure)?;
         let request = ApplyRowChangesRequest {
@@ -849,6 +851,7 @@ impl BackendClient {
             // ID 定位（响应里的 `query_id` 必须原样回显）。
             query_id: query_id.to_owned(),
             source_query_id: source_query_id.to_owned(),
+            browse_edit_proof: browse_edit_proof.to_owned(),
         };
         let response = tokio::time::timeout(QUERY_RPC_TIMEOUT, client.apply_row_changes(request))
             .await

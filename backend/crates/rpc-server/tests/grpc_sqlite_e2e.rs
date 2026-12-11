@@ -1536,3 +1536,148 @@ async fn file_execution_settles_without_rows_or_cursor() {
     );
     server.stop().await;
 }
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)] // One physical database and session are observed across the checks.
+async fn sqlite_whole_table_action_over_uds() {
+    use sqarvo_rpc_server::proto::services::v1::{
+        BeginTransactionRequest, ExecuteTableActionRequest, ObjectKind, ObjectRef, TableAction,
+        TransactionRef, table_data_service_client::TableDataServiceClient,
+        transaction_service_client::TransactionServiceClient,
+    };
+
+    let server = E2eServer::start();
+    let observer = rusqlite::Connection::open(&server.database).unwrap();
+    observer
+        .execute_batch(
+            r#"CREATE TABLE "a.b" (id INTEGER PRIMARY KEY AUTOINCREMENT);
+           CREATE TABLE audit (id INTEGER);
+           CREATE TRIGGER log_delete AFTER DELETE ON "a.b"
+               BEGIN INSERT INTO audit VALUES (old.id); END;
+           CREATE TABLE refusing (id INTEGER PRIMARY KEY);
+           CREATE TRIGGER refuse_delete BEFORE DELETE ON refusing
+               WHEN old.id = 2 BEGIN SELECT RAISE(IGNORE); END;
+           INSERT INTO refusing VALUES (1), (2);
+           CREATE VIEW fake_table AS SELECT * FROM "a.b";
+           CREATE TABLE parent (id INTEGER PRIMARY KEY);
+           CREATE TABLE child (parent_id REFERENCES parent(id));
+           INSERT INTO parent VALUES (1);
+           INSERT INTO child VALUES (1);
+           INSERT INTO "a.b" DEFAULT VALUES;"#,
+        )
+        .unwrap();
+
+    let channel = server.channel().await;
+    let mut connections =
+        ConnectionServiceClient::with_interceptor(channel.clone(), auth(server.token.clone()));
+    let mut data =
+        TableDataServiceClient::with_interceptor(channel.clone(), auth(server.token.clone()));
+    let mut transaction =
+        TransactionServiceClient::with_interceptor(channel, auth(server.token.clone()));
+    let connect = |params| ConnectRequest {
+        params: Some(params),
+        ..Default::default()
+    };
+    let session = stage(
+        "connect",
+        connections.connect(connect(server.params())).await,
+    )
+    .session_id;
+    let checked_request = |session_id: &str, name: &str| ExecuteTableActionRequest {
+        object: Some(ObjectRef {
+            session_id: session_id.to_owned(),
+            catalog: "main".to_owned(),
+            name: name.to_owned(),
+            kind: ObjectKind::Table as i32,
+            ..Default::default()
+        }),
+        action: TableAction::Empty as i32,
+        acknowledge_risk: true,
+        ..Default::default()
+    };
+    let request = checked_request(&session, "a.b");
+    let count = |sql: &str| observer.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
+    let cases = [
+        (
+            ExecuteTableActionRequest {
+                acknowledge_risk: false,
+                ..request.clone()
+            },
+            "table_data.confirmation_required",
+        ),
+        (
+            ExecuteTableActionRequest {
+                action: TableAction::Truncate as i32,
+                ..request.clone()
+            },
+            "capability.unsupported",
+        ),
+        (
+            checked_request(&session, "fake_table"),
+            "sqlite.object_not_found",
+        ),
+        (
+            checked_request(&session, "refusing"),
+            "table_data.rows_remain",
+        ),
+    ];
+    for (request, expected) in cases {
+        let rejected = data.execute_table_action(request).await.unwrap_err();
+        assert_eq!(error_code_of(&rejected), Some(expected));
+    }
+    assert_eq!(count("SELECT count(*) FROM refusing"), 2);
+    assert!(
+        data.execute_table_action(checked_request(&session, "parent"))
+            .await
+            .is_err()
+    );
+    assert_eq!(count("SELECT count(*) FROM parent"), 1);
+    assert_eq!(count("SELECT count(*) FROM child"), 1);
+
+    let active = stage(
+        "begin",
+        transaction
+            .begin(BeginTransactionRequest {
+                session_id: session.clone(),
+                ..Default::default()
+            })
+            .await,
+    );
+    let rejected = data
+        .execute_table_action(request.clone())
+        .await
+        .unwrap_err();
+    assert_eq!(error_code_of(&rejected), Some("transaction.already_active"));
+    stage(
+        "rollback",
+        transaction
+            .rollback(TransactionRef {
+                transaction_id: active.transaction_id,
+            })
+            .await,
+    );
+
+    let mut params = server.params();
+    params.properties.insert("read_only".into(), "true".into());
+    let read_only = stage(
+        "connect read-only",
+        connections.connect(connect(params)).await,
+    );
+    let rejected = data
+        .execute_table_action(checked_request(&read_only.session_id, "a.b"))
+        .await
+        .unwrap_err();
+    assert_eq!(error_code_of(&rejected), Some("table_data.read_only"));
+    assert_eq!(count(r#"SELECT count(*) FROM "a.b""#), 1);
+    assert_eq!(count("SELECT count(*) FROM audit"), 0);
+
+    stage("confirmed DELETE", data.execute_table_action(request).await);
+    assert_eq!(count(r#"SELECT count(*) FROM "a.b""#), 0);
+    assert_eq!(count("SELECT count(*) FROM audit"), 1);
+    observer
+        .execute(r#"INSERT INTO "a.b" DEFAULT VALUES"#, [])
+        .unwrap();
+    assert_eq!(count(r#"SELECT id FROM "a.b""#), 2);
+    drop(observer);
+    server.stop().await;
+}

@@ -192,6 +192,7 @@ fn insert_request(
         rows,
         acknowledge_risk,
         source_query_id: String::new(),
+        browse_edit_proof: String::new(),
     }
 }
 

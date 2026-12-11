@@ -74,6 +74,7 @@ mod schema_commands;
 pub(crate) mod sql_files;
 mod strip_input;
 mod strip_menu;
+pub(crate) mod table_actions;
 
 use objects_filter_layout::ObjectsFilterLayout;
 use objects_grid::{ObjectRow, ObjectsColumns};

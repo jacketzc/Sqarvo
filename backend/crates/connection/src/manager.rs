@@ -104,6 +104,20 @@ impl Drop for UnconfirmedClose<'_> {
     }
 }
 
+mod table_action;
+pub use table_action::ImpactScope;
+
+use table_action::{
+    TableActionDomains, UNSETTLED_TABLE_ACTION, table_action_busy, table_action_unsettled,
+};
+
+struct BrowseEdit {
+    domain: Arc<RwLock<u64>>,
+    proof: QueryId,
+    epoch: u64,
+    object: ObjectRef,
+}
+
 struct Session {
     params: Arc<ConnectionParams>,
     summary: SessionSummary,
@@ -113,6 +127,11 @@ struct Session {
     /// 会话级执行锁：同一会话只允许一条在途语句（ADR 0008）。
     execution: Arc<Mutex<()>>,
     query_edit: Arc<StdMutex<Option<QueryEdit>>>,
+    table_action_epoch: Arc<RwLock<u64>>,
+    table_action_domains: Arc<TableActionDomains>,
+    table_action_scope_known: bool,
+    legacy_edit_epoch: Option<u64>,
+    browse_edit: Arc<StdMutex<Option<BrowseEdit>>>,
     // Hide the closing session from ordinary lookups while keeping it available to Disconnect.
     query_lifecycle: Arc<QueryLifecycle>,
     disconnect_result: Mutex<Option<SessionSummary>>,
@@ -163,6 +182,11 @@ impl Session {
             schema: self.schema.clone(),
             execution: Arc::clone(&self.execution),
             query_edit: Arc::clone(&self.query_edit),
+            table_action_epoch: Arc::clone(&self.table_action_epoch),
+            table_action_domains: Arc::clone(&self.table_action_domains),
+            table_action_scope_known: self.table_action_scope_known,
+            legacy_edit_epoch: self.legacy_edit_epoch,
+            browse_edit: Arc::clone(&self.browse_edit),
             query_lifecycle: Arc::clone(&self.query_lifecycle),
             transaction: Arc::clone(&self.transaction),
         }
@@ -184,6 +208,11 @@ pub struct SessionHandle {
     execution: Arc<Mutex<()>>,
     query_lifecycle: Arc<QueryLifecycle>,
     query_edit: Arc<StdMutex<Option<QueryEdit>>>,
+    table_action_epoch: Arc<RwLock<u64>>,
+    table_action_domains: Arc<TableActionDomains>,
+    table_action_scope_known: bool,
+    legacy_edit_epoch: Option<u64>,
+    browse_edit: Arc<StdMutex<Option<BrowseEdit>>>,
     transaction: Arc<StdMutex<Option<Transaction>>>,
 }
 
@@ -354,6 +383,7 @@ impl SchemaLease<'_> {
 }
 
 struct QueryEdit {
+    table_action_epoch: u64,
     id: QueryId,
     target: QueryEditTarget,
     transaction: Option<TransactionId>,
@@ -549,7 +579,16 @@ impl SessionHandle {
             self.session.use_catalog(catalog).await?;
         }
         self.edit_slot().take();
+        // Raw SQL can detach/rebind the catalog behind a previously browsed page.
+        self.browse_edit
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
         check_execute_cancellation(cancel.as_ref())?;
+        let table_action_epoch = *self
+            .table_action_epoch
+            .try_read()
+            .map_err(|_| table_action_busy())?;
         let id = request.query_id;
         let result = if let Some(cancel) = cancel {
             self.session.execute_cancellable(request, cancel).await
@@ -571,9 +610,20 @@ impl SessionHandle {
             {
                 start.edit_target = None;
             }
+            if table_action_epoch == UNSETTLED_TABLE_ACTION {
+                start.edit_target = None;
+            }
             if let Some(target) = start.edit_target.clone() {
+                self.retain_editor_scope(
+                    id,
+                    &target.object,
+                    self.session.table_action_query_identity(&target),
+                    true,
+                )
+                .await;
                 *self.edit_slot() = Some(QueryEdit {
                     id,
+                    table_action_epoch,
                     target,
                     transaction: transaction.map(|open| open.transaction_id),
                     released: start
@@ -790,10 +840,25 @@ impl SessionHandle {
         object: &ObjectRef,
         transaction: Option<&TransactionId>,
     ) -> Result<QueryEditTarget> {
+        let epoch = self
+            .table_action_epoch
+            .try_read()
+            .map_err(|_| table_action_busy())?;
+        self.query_edit_at_epoch(id, object, transaction, *epoch)
+    }
+
+    fn query_edit_at_epoch(
+        &self,
+        id: &QueryId,
+        object: &ObjectRef,
+        transaction: Option<&TransactionId>,
+        epoch: u64,
+    ) -> Result<QueryEditTarget> {
         self.edit_slot()
             .as_ref()
             .filter(|edit| {
-                edit.released
+                edit.table_action_epoch == epoch
+                    && edit.released
                     && edit.id == *id
                     && edit.target.object == *object
                     && edit.transaction.as_ref() == transaction
@@ -813,17 +878,45 @@ impl SessionHandle {
         guard: Option<&QueryWriteGuard>,
         object: &ObjectRef,
         transaction: Option<&TransactionId>,
+        scope: (&Arc<RwLock<u64>>, u64),
+        browse_proof: Option<&QueryId>,
     ) -> Result<()> {
-        match (source, guard) {
-            (None, None) => Ok(()),
-            (Some(id), Some(guard))
-                if self.query_edit_target(id, object, transaction)? == guard.target =>
+        let (domain, epoch) = scope;
+        if epoch == UNSETTLED_TABLE_ACTION {
+            return Err(table_action_unsettled());
+        }
+        match (source, guard, browse_proof) {
+            (None, None, None)
+                if Arc::ptr_eq(domain, &self.table_action_epoch)
+                    && self.legacy_edit_epoch == Some(epoch) =>
+            {
+                Ok(())
+            }
+            (None, None, Some(proof))
+                if self
+                    .browse_edit
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .as_ref()
+                    .is_some_and(|read| {
+                        Arc::ptr_eq(&read.domain, domain)
+                            && read.epoch == epoch
+                            && &read.object == object
+                            && &read.proof == proof
+                    }) =>
+            {
+                Ok(())
+            }
+            (Some(id), Some(guard), None)
+                if Arc::ptr_eq(domain, &self.table_action_epoch)
+                    && self.query_edit_at_epoch(id, object, transaction, epoch)?
+                        == guard.target =>
             {
                 Ok(())
             }
             _ => Err(Error::failed_precondition(
                 ErrorCode::TABLE_DATA_READ_ONLY,
-                "The query edit proof changed",
+                "The edit proof is stale. Refresh the table or run the query again before editing",
             )),
         }
     }
@@ -865,10 +958,56 @@ impl SessionHandle {
         page: &PageRequest,
         options: &BrowseOptions,
     ) -> Result<TablePage> {
-        let _guard = self.execution.lock().await;
-        self.table_data_provider()?
-            .browse(object, page, options)
+        self.browse_locked(object, page, options, false)
             .await
+            .map(|(page, _)| page)
+    }
+
+    /// Returns the page and, when writable, the proof bound to this exact result.
+    pub async fn browse_with_edit_proof(
+        &self,
+        object: &ObjectRef,
+        page: &PageRequest,
+        options: &BrowseOptions,
+    ) -> Result<(TablePage, Option<QueryId>)> {
+        self.browse_locked(object, page, options, true).await
+    }
+
+    async fn browse_locked(
+        &self,
+        object: &ObjectRef,
+        page: &PageRequest,
+        options: &BrowseOptions,
+        request_proof: bool,
+    ) -> Result<(TablePage, Option<QueryId>)> {
+        let _guard = self.execution.lock().await;
+        let (domain, _) = self.target_action_epoch(object).await?;
+        let epoch = domain.try_read().map_err(|_| table_action_busy())?;
+        let mut result = self
+            .table_data_provider()?
+            .browse(object, page, options)
+            .await?;
+        let proof = if *epoch == UNSETTLED_TABLE_ACTION {
+            result.read_only = true;
+            result.read_only_reason = None;
+            None
+        } else if result.read_only || !request_proof {
+            None
+        } else {
+            let proof = QueryId::new();
+            self.retain_editor_scope(proof, object, None, false).await;
+            *self
+                .browse_edit
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = Some(BrowseEdit {
+                domain: Arc::clone(&domain),
+                proof,
+                epoch: *epoch,
+                object: object.clone(),
+            });
+            Some(proof)
+        };
+        Ok((result, proof))
     }
 
     /// 在会话执行锁内列出元数据子节点（#69）。
@@ -1327,7 +1466,7 @@ impl SessionHandle {
         request: RowChangeRequest,
         cancel: &RowChangeCancel,
     ) -> Result<RowChangeReport> {
-        self.apply_row_changes_from_query(requested_transaction, request, cancel, None)
+        self.apply_row_changes_from_query(requested_transaction, request, cancel, None, None)
             .await
     }
 
@@ -1338,16 +1477,21 @@ impl SessionHandle {
         request: RowChangeRequest,
         cancel: &RowChangeCancel,
         source: Option<&QueryId>,
+        browse_proof: Option<&QueryId>,
     ) -> Result<RowChangeReport> {
         let _guard = self.execution.lock().await;
 
         // 校验与写入必须同处一把锁：登记快照在 `.await` 前拷出，锁本身已释放。
         self.ensure_writable_transaction(requested_transaction)?;
+        let (domain, _) = self.target_action_epoch(&request.object).await?;
+        let epoch = domain.try_read().map_err(|_| table_action_busy())?;
         self.ensure_query_write(
             source,
             request.query_guard.as_ref(),
             &request.object,
             requested_transaction,
+            (&domain, *epoch),
+            browse_proof,
         )?;
 
         let provider = self.session.table_data().ok_or_else(|| {
@@ -1391,7 +1535,7 @@ impl SessionHandle {
         requested_transaction: Option<&TransactionId>,
         request: InsertRowsRequest,
     ) -> Result<InsertReport> {
-        self.insert_rows_from_query(requested_transaction, request, None)
+        self.insert_rows_from_query(requested_transaction, request, None, None)
             .await
     }
 
@@ -1401,15 +1545,20 @@ impl SessionHandle {
         requested_transaction: Option<&TransactionId>,
         request: InsertRowsRequest,
         source: Option<&QueryId>,
+        browse_proof: Option<&QueryId>,
     ) -> Result<InsertReport> {
         let _guard = self.execution.lock().await;
 
         self.ensure_writable_transaction(requested_transaction)?;
+        let (domain, _) = self.target_action_epoch(&request.object).await?;
+        let epoch = domain.try_read().map_err(|_| table_action_busy())?;
         self.ensure_query_write(
             source,
             request.query_guard.as_ref(),
             &request.object,
             requested_transaction,
+            (&domain, *epoch),
+            browse_proof,
         )?;
 
         let provider = self.session.table_data().ok_or_else(|| {
@@ -1533,6 +1682,7 @@ pub struct SessionManager {
     cleanup: Arc<CleanupCounters>,
     closing: RwLock<()>,
     schema_slots: Arc<Semaphore>,
+    table_action_domains: Arc<TableActionDomains>,
 }
 
 impl SessionManager {
@@ -1563,6 +1713,7 @@ impl SessionManager {
             cleanup: Arc::new(CleanupCounters::default()),
             closing: RwLock::new(()),
             schema_slots: Arc::new(Semaphore::new(8)),
+            table_action_domains: Arc::default(),
         }
     }
 
@@ -1686,12 +1837,27 @@ impl SessionManager {
                 None => driver.connect(&params, secret.as_ref()).await?,
             }
         };
+        let (table_action_epoch, table_action_scope_known) = self
+            .table_action_domains
+            .scope(session.table_action_domain().as_deref())?;
+        let legacy_edit_epoch = table_action_epoch.try_read().ok().map(|epoch| *epoch);
+        let mut capabilities = driver.descriptor().capabilities.names();
+        if !table_action_scope_known {
+            use sqarvo_driver_api::table_action::TableAction;
+            capabilities.retain(|name| {
+                ![
+                    TableAction::Empty.capability(),
+                    TableAction::Truncate.capability(),
+                ]
+                .contains(name)
+            });
+        }
         let summary = SessionSummary {
             connection_id: ConnectionId::new(),
             session_id: session.session_id(),
             driver_id: params.driver_id.clone(),
             display_name,
-            capabilities: driver.descriptor().capabilities.names(),
+            capabilities,
             connected_at: OffsetDateTime::now_utc(),
             transaction: None,
         };
@@ -1704,6 +1870,11 @@ impl SessionManager {
             schema: None,
             execution: Arc::new(Mutex::new(())),
             query_edit: Arc::new(StdMutex::new(None)),
+            table_action_epoch,
+            table_action_domains: Arc::clone(&self.table_action_domains),
+            table_action_scope_known,
+            legacy_edit_epoch,
+            browse_edit: Arc::default(),
             query_lifecycle: Arc::default(),
             disconnect_result: Mutex::new(None),
             transaction: Arc::new(StdMutex::new(None)),
@@ -2323,6 +2494,11 @@ mod tests {
             schema: None,
             execution: Arc::new(Mutex::new(())),
             query_edit: Arc::new(StdMutex::new(None)),
+            table_action_epoch: Arc::default(),
+            table_action_domains: Arc::default(),
+            table_action_scope_known: false,
+            legacy_edit_epoch: Some(0),
+            browse_edit: Arc::default(),
             query_lifecycle: Arc::default(),
             transaction: Arc::new(StdMutex::new(None)),
         };

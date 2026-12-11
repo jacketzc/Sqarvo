@@ -1226,3 +1226,69 @@ key = "object_tree.schema_drop_views"
 zh = "删除视图"
 en = "Drop Views"
 status = "done"
+
+[[entry]]
+key = "object_tree.table_action_empty"
+zh = "清空表"
+en = "Empty Table"
+status = "done"
+
+[[entry]]
+key = "object_tree.table_action_truncate"
+zh = "截断表"
+en = "Truncate Table"
+status = "done"
+
+[[entry]]
+key = "object_tree.table_action_target"
+zh = "连接 {connection}，目标 {table}"
+en = "Connection {connection}, target {table}"
+status = "done"
+
+[[entry]]
+key = "object_tree.table_action_empty_body"
+zh = "DELETE FROM 将删除表中所有行，按数据库规则触发 DELETE 触发器并应用外键约束。该操作不会重置自增计数，成功后立即提交。请先处理活动事务。"
+en = "DELETE FROM removes all rows, fires DELETE triggers and applies foreign key rules. It does not reset the auto-increment counter. A successful deletion commits immediately. Finish any active transaction first."
+status = "done"
+
+[[entry]]
+key = "object_tree.table_action_truncate_body"
+zh = "原生 TRUNCATE TABLE 将移除所有行并重置自增计数，不触发 DELETE 触发器。外键限制仍适用。该操作会隐式提交，无法回滚。请先处理活动事务。"
+en = "Native TRUNCATE TABLE removes all rows and resets the auto-increment counter without firing DELETE triggers. Foreign key restrictions still apply. It commits implicitly and cannot be rolled back. Finish any active transaction first."
+status = "done"
+
+[[entry]]
+key = "object_tree.table_action_read_only"
+zh = "连接只读"
+en = "Read-only connection"
+status = "done"
+
+[[entry]]
+key = "object_tree.table_action_running"
+zh = "正在执行表操作"
+en = "Running Table Action"
+status = "done"
+
+[[entry]]
+key = "object_tree.table_action_done"
+zh = "表操作已完成，正在刷新相关页面。"
+en = "The table action completed. Related pages are refreshing."
+status = "done"
+
+[[entry]]
+key = "object_tree.table_action_unknown"
+zh = "无法确认表操作结果。请先核对受影响的数据库，再重新打开工作区以恢复该数据库的编辑。"
+en = "The table action outcome could not be verified. Check the affected database, then reopen the workspace to resume editing it."
+status = "done"
+
+[[entry]]
+key = "object_tree.table_action_unconfirmed"
+zh = "表操作未确认成功：{reason}。请核对数据后再决定是否重试。"
+en = "The table action did not report success: {reason}. Check the data before retrying."
+status = "done"
+
+[[entry]]
+key = "object_tree.table_action_result"
+zh = "表操作结果"
+en = "Table Action Result"
+status = "done"

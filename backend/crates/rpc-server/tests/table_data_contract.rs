@@ -102,6 +102,15 @@ fn table_data_message_field_numbers_are_frozen() {
     let table_data = messages("services/v1/table_data.proto");
 
     assert_fields(
+        &table_data["ResolveTableActionImpactRequest"],
+        &[
+            (1, "target"),
+            (2, "editors"),
+            (3, "disconnected_query_ids"),
+            (4, "action"),
+        ],
+    );
+    assert_fields(
         &table_data["BrowseTableRequest"],
         &[
             (1, "object"),
@@ -131,6 +140,7 @@ fn table_data_message_field_numbers_are_frozen() {
             (9, "total_kind"),
             // #127：本次请求了但没统计完（超时/被中断），只能追加。
             (11, "total_skipped"),
+            (12, "browse_edit_proof"),
         ],
     );
     assert_fields(
@@ -168,6 +178,7 @@ fn table_data_message_field_numbers_are_frozen() {
             // #70：可取消批次的 ID，只能追加在既有字段之后。
             (7, "query_id"),
             (8, "source_query_id"),
+            (9, "browse_edit_proof"),
         ],
     );
     assert_fields(
@@ -196,6 +207,23 @@ fn table_data_message_field_numbers_are_frozen() {
 }
 
 /// #44 的 proto 增量：只允许追加字段，既有字段号与语义不得改动。
+#[test]
+fn insert_request_fields_are_append_only() {
+    let table_data = messages("services/v1/table_data.proto");
+    assert_fields(
+        &table_data["InsertRowsRequest"],
+        &[
+            (1, "session_id"),
+            (2, "object"),
+            (3, "transaction_id"),
+            (4, "rows"),
+            (5, "acknowledge_risk"),
+            (6, "source_query_id"),
+            (7, "browse_edit_proof"),
+        ],
+    );
+}
+
 #[test]
 fn transaction_and_session_fields_are_append_only() {
     let transaction = messages("services/v1/transaction.proto");
@@ -501,10 +529,30 @@ fn table_data_service_methods_are_frozen() {
                 ".sqarvo.services.v1.CancelTableSnapshotRequest",
                 ".sqarvo.common.v1.Empty"
             ),
+            (
+                "ExecuteTableAction",
+                ".sqarvo.services.v1.ExecuteTableActionRequest",
+                ".sqarvo.common.v1.Empty"
+            ),
+            (
+                "ResolveTableActionImpact",
+                ".sqarvo.services.v1.ResolveTableActionImpactRequest",
+                ".sqarvo.services.v1.ResolveTableActionImpactResponse"
+            ),
         ]
     );
     assert!(service.method[4].server_streaming());
     assert!(!service.method[5].server_streaming());
+    assert!(!service.method[6].server_streaming());
+    assert_fields(
+        &messages("services/v1/table_data.proto")["ExecuteTableActionRequest"],
+        &[
+            (1, "object"),
+            (2, "action"),
+            (3, "acknowledge_risk"),
+            (4, "unrelated_editors"),
+        ],
+    );
 }
 
 #[test]
@@ -593,6 +641,15 @@ fn table_data_enum_values_are_frozen() {
             .collect()
     };
 
+    assert_eq!(
+        values("TableActionRelation"),
+        vec![
+            (0, "TABLE_ACTION_RELATION_UNVERIFIED".to_owned()),
+            (1, "TABLE_ACTION_RELATION_SAME_DOMAIN".to_owned()),
+            (2, "TABLE_ACTION_RELATION_DIFFERENT_DOMAIN".to_owned()),
+            (3, "TABLE_ACTION_RELATION_UNRELATED_TABLE".to_owned()),
+        ]
+    );
     assert_eq!(
         values("RowOrder"),
         vec![

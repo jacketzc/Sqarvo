@@ -26,6 +26,7 @@ mod metadata;
 mod schema;
 mod session;
 mod sql;
+mod table_action;
 mod table_data;
 
 pub use driver::SqliteDriver;

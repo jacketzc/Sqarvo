@@ -592,6 +592,24 @@ pub trait DriverSession: Send + Sync {
     /// 会话 ID。
     fn session_id(&self) -> SessionId;
 
+    /// Native database identity for whole-table write exclusion. The identity
+    /// is internal and must match between connections to the same native store.
+    fn table_action_domain(&self) -> Option<String> {
+        None
+    }
+
+    /// Resolve the actual domain of a table operation. Drivers with native
+    /// aliases must resolve them on the same physical session as the operation.
+    async fn table_target_domain(&self, _object: &crate::ObjectRef) -> Result<Option<String>> {
+        Ok(self.table_action_domain())
+    }
+
+    /// Compact driver-private identity from a proven editable query result.
+    /// It supports table-action isolation comparisons after session release.
+    fn table_action_query_identity(&self, _target: &crate::QueryEditTarget) -> Option<u64> {
+        None
+    }
+
     /// 执行 SQL 并返回语句摘要与首批结果。
     async fn execute(&self, request: ExecuteRequest) -> Result<ExecutionStart>;
 

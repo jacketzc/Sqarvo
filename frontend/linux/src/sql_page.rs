@@ -3656,6 +3656,14 @@ impl SqlPage {
         self.results.edit().map(|edit| edit.object.clone())
     }
 
+    /// Identify the original editable result while its disconnected draft is retained.
+    pub(crate) fn disconnected_edit_query_id(&self) -> Option<String> {
+        if self.is_disconnected() && self.results.edit().is_some() {
+            return self.query_id.borrow().clone();
+        }
+        None
+    }
+
     pub(crate) fn schema_has_cursor(&self) -> bool {
         self.cursor_open.get() || self.has_active_query() || self.write_unconfirmed.get()
     }

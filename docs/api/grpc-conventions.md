@@ -372,3 +372,38 @@ SQLite 读取引擎 autocommit 标志，MariaDB 读取 `@@SESSION.in_transaction
 
 `SchemaService` 与可选连接用途绑定的 v1 增量、短期快照、类型化计划、回执及恢复见
 [SchemaService](schema-service.md)。现有 MetadataService 继续服务普通对象浏览。
+
+### 整表数据操作
+
+`TableDataService.ExecuteTableAction` 要求当前会话的完整限定基表引用、显式操作和一次风险确认。
+客户端从驱动能力列表读取 `table_empty` 和 `table_truncate`。SQLite 实现 `DELETE FROM`，
+MariaDB 另实现原生 `TRUNCATE TABLE`。服务端在会话执行锁内验证事务，再由同一物理连接核对
+目标和原生权限。连接已关闭外键检查时拒绝派发。MariaDB 的 DELETE 只接受已锁定的永久
+InnoDB 基表。其显式结算使用 `NO CHAIN NO RELEASE`，回滚告警意味着可能保留非事务副作用。
+TRUNCATE 要求有权限取得数据库原生的表级 WRITE 锁，并持锁核对及截断同一个基表。
+DELETE 保留数据库的触发器、外键与自增语义，TRUNCATE 不触发 DELETE 触发器、
+重置自增值并隐式提交。活动事务必须先结束。
+
+确认前取消不发送请求。接受写入后，客户端断开不会取消已经开始的结算。只有收到驱动成功回执
+才返回成功。MariaDB 驱动从进入执行阶段起最多等待 40 秒，服务端执行租约最多等待 45 秒。
+未确认终态时退役发起会话，只暂停对应数据库域的引导式编辑，直到用户核对该数据库并重新打开工作区。
+SQLite 按操作实际指向且已验证的物理文件隔离，包括通过 ATTACH 命名的文件库。附加文件库的引导式更新和插入要求
+当前浏览证明，无法验证文件身份时拒绝该目标。SQLite 整表清空仍以主库为目标。
+MariaDB 按服务器标识隔离，因为触发器和级联可能写入同服务器的其他库。
+`ResolveTableActionImpact` 根据会话和编辑对象返回同域、异域、同域无关表或不可验证。
+断线编辑器可在 `disconnected_query_ids` 中按编辑对象下标传入原查询 ID 或浏览证明，并保留原会话与对象引用。
+服务端在本实例的有界历史中核对原对象和物理域。证明缺失、已淘汰或与当前可验证范围冲突时，返回不可验证。
+响应不包含物理路径或服务器标识。
+
+只有原会话完成释放，且请求指定操作、驱动能验证无关时，才返回 `UNRELATED_TABLE`。执行时在
+`unrelated_editors` 传回这些原对象及证明。服务端重新核对历史和当前物理域，再在实际派发的原生锁内复核。
+SQLite 在写事务内检查主库普通表、查询时的 schema generation，以及目标相关触发器和外键。附加库的历史浏览证明
+可用于识别物理域，同域时仍按可能受影响处理。MariaDB 原生 TRUNCATE 仅对可以排除大小写歧义的名称预判异表，
+派发前在目标锁内核对原草稿与目标的 InnoDB 表 ID。任一身份不可见时拒绝派发。MariaDB 同域 DELETE 继续保守处理触发器、级联和不可见元数据。
+无法验证数据库身份时不提供整表操作。MariaDB 拒绝无法证明未持有调用者表锁的会话。
+MariaDB 截断还要求启用 InnoDB 表锁，账号需已拥有原生 DROP 与 LOCK TABLES 权限。
+
+受影响数据库域的旧编辑证明在派发前失效。`BrowseTableResponse.browse_edit_proof` 是本次可编辑结果的不透明凭据，
+应由该页草稿的 `ApplyRowChanges` 或 `InsertRows` 原样回传。重新浏览取得新的凭据，旧请求不能借新浏览恢复写入。
+旧客户端可在原会话所处的数据库域未发生整表操作时继续写入。旧 SQL 结果需重新执行查询。
+客户端不得自动重试未知结果。

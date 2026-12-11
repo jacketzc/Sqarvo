@@ -62,6 +62,8 @@ use sqarvo_driver_api::{
 };
 use sqarvo_metadata::{decode_table_cursor, encode_table_cursor};
 
+use sqarvo_driver_api::table_action::{ProtectedEditor, TableAction};
+
 use crate::error::{is_query_interrupted, map_error};
 
 /// 元数据域的对象不存在码 → 表数据域的对象不存在码。
@@ -81,6 +83,11 @@ use crate::value::{map_columns, map_row};
 
 /// 表数据请求。由 [`TableDataProvider`] 构造，交给会话任务执行。
 pub(crate) enum TableDataRequest {
+    Action {
+        object: ObjectRef,
+        action: TableAction,
+        editors: Vec<ProtectedEditor>,
+    },
     /// 浏览一页。
     Browse {
         object: ObjectRef,
@@ -106,6 +113,7 @@ pub(crate) enum TableDataRequest {
 
 /// 表数据回复，与 [`TableDataRequest`] 一一对应。
 pub(crate) enum TableDataReply {
+    Action,
     Page(TablePage),
     Report(RowChangeReport),
     InsertReport(InsertReport),
@@ -138,6 +146,14 @@ pub(crate) async fn handle(
     request: TableDataRequest,
 ) -> Result<TableDataReply> {
     match request {
+        TableDataRequest::Action {
+            object,
+            action,
+            editors,
+        } => {
+            super::table_action::execute(conn, transaction, &object, action, &editors).await?;
+            Ok(TableDataReply::Action)
+        }
         TableDataRequest::Browse {
             object,
             page,
@@ -173,6 +189,39 @@ pub(crate) async fn handle(
 
 #[async_trait]
 impl TableDataProvider for MariaDbSession {
+    async fn execute_table_action(&self, object: ObjectRef, action: TableAction) -> Result<()> {
+        self.execute_guarded_table_action(object, action, Vec::new())
+            .await
+    }
+
+    async fn table_action_is_independent(
+        &self,
+        object: ObjectRef,
+        action: TableAction,
+        editor: ProtectedEditor,
+    ) -> Result<bool> {
+        Ok(super::table_action::independent(&object, action, &editor))
+    }
+
+    async fn execute_guarded_table_action(
+        &self,
+        object: ObjectRef,
+        action: TableAction,
+        editors: Vec<ProtectedEditor>,
+    ) -> Result<()> {
+        match self
+            .table_data_call(TableDataRequest::Action {
+                object,
+                action,
+                editors,
+            })
+            .await?
+        {
+            TableDataReply::Action => Ok(()),
+            _ => Err(Error::internal("Unexpected table action reply")),
+        }
+    }
+
     /// MariaDB 驱动已通过参数化 DML、影响行数核对与冲突检测测试（#47）。
     fn supports_row_edits(&self) -> bool {
         true
@@ -1040,16 +1089,16 @@ async fn no_temporary_shadow(conn: &mut Conn, qualified: &str) -> Result<bool> {
         .is_some_and(|ddl| ddl.starts_with("CREATE TABLE ")))
 }
 
-struct WriteTarget {
+pub(super) struct WriteTarget {
     database: String,
     table: String,
-    qualified: String,
+    pub(super) qualified: String,
 }
 
 /// Take a transaction-duration metadata lock on the actual dispatch target
 /// before looking up its engine or compiling DML. An ALTER already in flight
 /// completes before this read, or waits until this transaction ends.
-async fn lock_write_target(
+pub(super) async fn lock_write_target(
     conn: &mut Conn,
     object: &ObjectRef,
     insert_rows: Option<&[InsertRow]>,
