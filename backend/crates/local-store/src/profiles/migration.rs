@@ -426,6 +426,8 @@ struct LegacyMcp {
     _query_limits: Option<LegacyQueryLimits>,
     #[serde(default, rename = "mariadb_write_profiles")]
     _mariadb_write_profiles: BTreeMap<Uuid, u64>,
+    #[serde(default, rename = "mysql_write_profiles")]
+    _mysql_write_profiles: BTreeMap<Uuid, u64>,
 }
 
 // V1 接受缺失或数组；显式 null 是格式错误。
@@ -569,6 +571,7 @@ mod tests {
         );
         fs::create_dir_all(windows.parent().unwrap()).unwrap();
         fs::write(&windows, WINDOWS_FIXTURE).unwrap();
+        let write_profile = Uuid::new_v4().to_string();
         let mcp_bytes = write_json(
             &mcp,
             &json!({
@@ -585,7 +588,8 @@ mod tests {
                     }
                 ],
                 "enabled_tools": ["list_connections"],
-                "query_limits": {"max_rows": 22}
+                "query_limits": {"max_rows": 22},
+                "mysql_write_profiles": {(&write_profile): 3}
             }),
         );
         let sources = || {
@@ -644,7 +648,11 @@ mod tests {
         assert_eq!(fs::read(backup_path(&mcp, ".bak")).unwrap(), mcp_bytes);
         assert_eq!(
             serde_json::from_slice::<Value>(&fs::read(&mcp).unwrap()).unwrap(),
-            json!({"enabled_tools": ["list_connections"], "query_limits": {"max_rows": 22}})
+            json!({
+                "enabled_tools": ["list_connections"],
+                "query_limits": {"max_rows": 22},
+                "mysql_write_profiles": {(&write_profile): 3}
+            })
         );
 
         run_sources(&store, sources()).unwrap();
