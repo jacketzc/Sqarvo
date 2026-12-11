@@ -231,6 +231,8 @@ pub struct QueryCatalog {
     switchable: Cell<bool>,
     revision: Cell<u64>,
     switching: Cell<bool>,
+    saved_query_endpoint: RefCell<Option<crate::saved_queries::Endpoint>>,
+    saved_query_verified: Cell<bool>,
 }
 
 impl QueryCatalog {
@@ -244,6 +246,8 @@ impl QueryCatalog {
             switchable: Cell::new(false),
             revision: Cell::new(0),
             switching: Cell::new(false),
+            saved_query_endpoint: RefCell::new(None),
+            saved_query_verified: Cell::new(false),
         }
     }
 
@@ -266,6 +270,7 @@ impl QueryCatalog {
 
     /// 清掉已结束会话的库上下文。
     fn clear_truth(&self) {
+        self.saved_query_verified.set(false);
         self.truth.replace(None);
         self.kind.set(CatalogKind::Unknown);
     }
@@ -291,6 +296,7 @@ impl QueryCatalog {
     pub fn apply(&self, context: &SessionDatabaseContext) {
         self.truth.replace(context.default_catalog.clone());
         self.kind.set(context.catalog_kind);
+        self.saved_query_verified.set(true);
     }
 }
 
@@ -3279,6 +3285,14 @@ impl TabSet {
             .registry
             .as_ref()
             .and_then(|registry| registry.params_for_key(&key));
+        if tab.sql.is_some() {
+            tab.catalog.saved_query_endpoint.replace(
+                params
+                    .as_ref()
+                    .and_then(crate::saved_queries::Endpoint::from_params),
+            );
+            self.invalidate_saved_query_context(&tab);
+        }
         if let Some(params) = params
             && self.context.worker.open_tab_session(
                 tab_id,
@@ -3599,7 +3613,7 @@ impl TabSet {
                 browse_session,
             })
         });
-        self.context.worker.execute_sql(RunRequest {
+        let submitted = self.context.worker.execute_sql(RunRequest {
             structure_owner,
             tab_id: tab_id.to_owned(),
             session_id,
@@ -3608,7 +3622,19 @@ impl TabSet {
             actual_catalog,
             requested_catalog,
             input,
-        })
+        });
+        if submitted {
+            tab.catalog
+                .revision
+                .set(tab.catalog.revision.get().wrapping_add(1));
+            self.invalidate_saved_query_context(&tab);
+        }
+        submitted
+    }
+
+    fn invalidate_saved_query_context(&self, tab: &TabHandle) {
+        tab.catalog.saved_query_verified.set(false);
+        self.sync_query_save_controls(tab);
     }
 
     // -- 选中 / 标题 / 状态 -------------------------------------------------
@@ -4262,6 +4288,8 @@ impl TabSet {
         if context_can_be_read && !page.awaiting_apply_release() {
             page.set_session_ready(false);
             self.refresh_catalog_context(tab_id);
+        } else if matches!(event, QueryEvent::Rejected { .. }) {
+            self.refresh_catalog_context(tab_id);
         }
         if let Some(run) = page.structure_run(ordinal)
             && tab.session().as_ref() == Some(&run.session_id)
@@ -4512,6 +4540,7 @@ impl TabSet {
         if expected.is_none() && tab.catalog.switching.get() {
             return;
         }
+        self.invalidate_saved_query_context(&tab);
         let revision = tab.catalog.revision.get() + 1;
         tab.catalog.revision.set(revision);
         let wait = match expected.as_deref() {
@@ -4785,7 +4814,7 @@ impl TabSet {
         tab.catalog.revision.set(revision);
         tab.catalog.switching.set(true);
         sql.set_session_ready(false);
-        self.sync_query_save_controls(&tab);
+        self.invalidate_saved_query_context(&tab);
         eprintln!("[tabs] 标签 {tab_id} 请求切库");
         let weak = Rc::downgrade(self);
         let id = tab_id.to_owned();
@@ -4838,10 +4867,12 @@ impl TabSet {
                     eprintln!("[tabs] 标签 {id} 切库失败：[{}]", failure.code());
                     sql.catalog_picker().restore();
                     sql.show_failure(&failure);
+                    set.refresh_catalog_context(&id);
                 }
                 Err(_) => {
                     eprintln!("[tabs] 标签 {id} 切库失败：worker 已结束");
                     sql.catalog_picker().restore();
+                    set.refresh_catalog_context(&id);
                 }
             }
         });

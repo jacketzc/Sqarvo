@@ -8,7 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::proto::services::v1::{ObjectKind, ObjectRef};
+use crate::proto::services::v1::{ConnectionParams, ObjectKind, ObjectRef};
 
 const MAX_DOCUMENT_BYTES: usize = 16 * 1024 * 1024;
 const MAX_SQL_BYTES: usize = 1024 * 1024;
@@ -21,18 +21,51 @@ pub(crate) struct Scope {
     catalog: String,
     name: String,
     sqlite_file: Option<String>,
+    // Older MariaDB rows lack endpoint provenance. Keep them on disk without
+    // attributing their SQL to whichever server the profile happens to use now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    server: Option<MariaEndpoint>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct MariaEndpoint {
+    host: String,
+    port: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Endpoint {
+    Sqlite(String),
+    MariaDb(MariaEndpoint),
+}
+
+impl Endpoint {
+    pub(crate) fn from_params(params: &ConnectionParams) -> Option<Self> {
+        match params.driver_id.as_str() {
+            crate::config::SQLITE_DRIVER_ID if !params.host.is_empty() => {
+                Some(Self::Sqlite(params.host.clone()))
+            }
+            "mariadb" if !params.host.trim().is_empty() && params.port != 0 => {
+                Some(Self::MariaDb(MariaEndpoint {
+                    host: params.host.trim().to_ascii_lowercase(),
+                    port: params.port,
+                }))
+            }
+            _ => None,
+        }
+    }
 }
 
 impl Scope {
-    pub(crate) fn new(
-        profile: &str,
-        scope: &ObjectRef,
-        sqlite_file: Option<String>,
-    ) -> Option<Self> {
+    pub(crate) fn new(profile: &str, scope: &ObjectRef, endpoint: Endpoint) -> Option<Self> {
         let kind = ObjectKind::try_from(scope.kind).ok()?;
         if scope.name.is_empty() || !matches!(kind, ObjectKind::Catalog | ObjectKind::Schema) {
             return None;
         }
+        let (sqlite_file, server) = match endpoint {
+            Endpoint::Sqlite(path) => (Some(path), None),
+            Endpoint::MariaDb(server) => (None, Some(server)),
+        };
         Some(Self {
             profile: profile.to_owned(),
             kind: scope.kind,
@@ -43,6 +76,7 @@ impl Scope {
             },
             name: scope.name.clone(),
             sqlite_file,
+            server,
         })
     }
 }
@@ -315,9 +349,78 @@ mod tests {
                 name: database.into(),
                 ..Default::default()
             },
-            None,
+            Endpoint::Sqlite("fixture.sqlite".to_owned()),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn mariadb_endpoint_and_catalog_isolate_legacy_queries_without_reassigning_them() {
+        let directory = tempfile::tempdir().unwrap();
+        let dir = directory.path();
+        let path = dir.join("saved-queries.json");
+        fs::write(&path, format!(r#"[{{
+            "id":"legacy","scope":{{"profile":"profile-a","kind":{},"catalog":"","name":"first","sqlite_file":null}},
+            "name":"Report","sql":"SELECT DATABASE()","modified":0,"revision":"legacy"
+        }}]"#, ObjectKind::Catalog as i32)).unwrap();
+
+        let maria_scope = |host: &str, port, database: &str| {
+            Scope::new(
+                "profile-a",
+                &ObjectRef {
+                    kind: ObjectKind::Catalog as i32,
+                    name: database.to_owned(),
+                    ..Default::default()
+                },
+                Endpoint::from_params(&ConnectionParams {
+                    driver_id: "mariadb".to_owned(),
+                    host: host.to_owned(),
+                    port,
+                    ..Default::default()
+                })
+                .unwrap(),
+            )
+            .unwrap()
+        };
+        let original = maria_scope("server-a", 3306, "first");
+        let saved = transaction(dir, true, |queries| {
+            save_document(
+                queries,
+                original.clone(),
+                None,
+                "Report".into(),
+                "SELECT 1".into(),
+            )
+        })
+        .unwrap();
+        let reference = Summary::from(&saved);
+        transaction(dir, false, |queries| {
+            assert_eq!(queries.len(), 2);
+            assert_eq!(queries[0].id, "legacy");
+            assert_eq!(queries[0].sql, "SELECT DATABASE()");
+            assert!(queries[0].scope != original);
+            assert_eq!(
+                position(
+                    queries,
+                    &maria_scope(" SERVER-A ", 3306, "first"),
+                    &reference
+                )
+                .unwrap(),
+                1
+            );
+            for unrelated in [
+                maria_scope("server-b", 3306, "first"),
+                maria_scope("server-a", 3307, "first"),
+                maria_scope("server-a", 3306, "second"),
+            ] {
+                assert!(matches!(
+                    position(queries, &unrelated, &reference),
+                    Err(Error::Stale)
+                ));
+            }
+            Ok(())
+        })
+        .unwrap();
     }
 
     #[test]

@@ -4,7 +4,7 @@ use super::{KindShortcut, ObjectsPage, TabHandle, TabSet};
 use crate::context_menu::{ContextMenu, Entry};
 use crate::l10n::t;
 use crate::layout::{Gap, gap};
-use crate::saved_queries::{self as store, Query, Scope, Summary};
+use crate::saved_queries::{self as store, Endpoint, Query, Scope, Summary};
 use crate::workspace_context::{ActionTarget, TargetState};
 
 use std::cell::{Cell, RefCell};
@@ -404,7 +404,7 @@ impl TabSet {
         let scope = Scope::new(
             &action.profile_id,
             action.scope.as_ref()?,
-            profile.file_target().map(str::to_owned),
+            Endpoint::from_params(&profile.params())?,
         )?;
         action.resource = None;
         Some(Target { action, scope })
@@ -598,8 +598,19 @@ impl TabSet {
     }
 
     fn editor_query_target(&self, tab: &TabHandle) -> Option<Target> {
-        if let TargetState::Available(action) = self.context_for(tab) {
-            self.saved_query_target(action)
+        if tab.catalog.saved_query_verified.get()
+            && let TargetState::Available(action) = self.context_for(tab)
+            && let Some(endpoint) = tab.catalog.saved_query_endpoint.borrow().clone()
+            && let Some(target) = self.saved_query_target(action)
+            && Scope::new(
+                &target.action.profile_id,
+                target.action.scope.as_ref()?,
+                endpoint,
+            )
+            .as_ref()
+                == Some(&target.scope)
+        {
+            Some(target)
         } else {
             None
         }
