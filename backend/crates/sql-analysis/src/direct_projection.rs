@@ -1,5 +1,6 @@
 use sqlparser::{
-    ast::{Expr, GroupByExpr, SelectItem, SetExpr, Statement, TableFactor},
+    ast::{Expr, GroupByExpr, Ident, SelectItem, SetExpr, Statement, TableFactor},
+    dialect::PostgreSqlDialect,
     parser::Parser,
 };
 
@@ -8,6 +9,7 @@ use crate::Profile;
 /// Conservative candidate for a projection whose columns can be checked against native origins.
 #[derive(Debug)]
 pub struct DirectProjection {
+    /// The first component of a two-part name (a PostgreSQL schema).
     pub catalog: Option<String>,
     pub table: String,
     /// None denotes the single unqualified wildcard.
@@ -18,11 +20,40 @@ impl DirectProjection {
     /// Parse exactly one ordinary SELECT. The driver must independently confirm every origin.
     #[must_use]
     pub fn parse(sql: &str, profile: Profile) -> Option<Self> {
+        Self::parse_with(sql, Parser::new(profile.dialect()), |id| {
+            Some(id.value.clone())
+        })
+    }
+
+    /// Parse with PostgreSQL syntax and return exact native source identifiers.
+    /// The caller must know that `standard_conforming_strings` is enabled.
+    #[must_use]
+    pub fn parse_postgresql(sql: &str) -> Option<Self> {
+        let parser = Parser::new(&PostgreSqlDialect {}).with_recursion_limit(32);
+        Self::parse_with(sql, parser, |id| {
+            // PostgreSQL truncates overlong names rather than rejecting them.
+            // An editable query must name the exact object independently.
+            if id.value.is_empty() || id.value.len() > 63 {
+                return None;
+            }
+            match id.quote_style {
+                None if id.value.is_ascii() => Some(id.value.to_ascii_lowercase()),
+                Some('"') => Some(id.value.clone()),
+                _ => None,
+            }
+        })
+    }
+
+    fn parse_with(
+        sql: &str,
+        parser: Parser<'_>,
+        source_name: impl Fn(&Ident) -> Option<String>,
+    ) -> Option<Self> {
         if sql.len() > 65_536 || sql.contains("/*!") || sql.contains("/*M!") || sql.contains("/*m!")
         {
             return None;
         }
-        let statements = Parser::parse_sql(profile.dialect(), sql).ok()?;
+        let statements = parser.try_with_sql(sql).ok()?.parse_statements().ok()?;
         let [Statement::Query(query)] = statements.as_slice() else {
             return None;
         };
@@ -105,7 +136,7 @@ impl DirectProjection {
         let identifiers = name
             .0
             .iter()
-            .map(|part| part.as_ident().map(|id| id.value.clone()))
+            .map(|part| source_name(part.as_ident()?))
             .collect::<Option<Vec<_>>>()?;
         let (catalog, table) = match identifiers.as_slice() {
             [table] => (None, table.clone()),
@@ -123,7 +154,7 @@ impl DirectProjection {
                     .iter()
                     .map(|item| match item {
                         SelectItem::UnnamedExpr(expr) | SelectItem::ExprWithAlias { expr, .. } => {
-                            direct_column(expr).map(str::to_owned)
+                            source_name(direct_column(expr)?)
                         }
                         _ => None,
                     })
@@ -151,10 +182,10 @@ impl DirectProjection {
     }
 }
 
-fn direct_column(expr: &Expr) -> Option<&str> {
+fn direct_column(expr: &Expr) -> Option<&Ident> {
     match expr {
-        Expr::Identifier(id) => Some(&id.value),
-        Expr::CompoundIdentifier(ids) => ids.last().map(|id| id.value.as_str()),
+        Expr::Identifier(id) => Some(id),
+        Expr::CompoundIdentifier(ids) => ids.last(),
         _ => None,
     }
 }
@@ -216,5 +247,18 @@ mod tests {
             DirectProjection::parse("SELECT name AS id FROM users", Profile::SQLite).unwrap();
         assert!(!alias.matches_columns(&["id".to_owned()]));
         assert!(alias.matches_columns(&["name".to_owned()]));
+    }
+
+    #[test]
+    fn postgresql_projection_uses_exact_source_spelling() {
+        let source = DirectProjection::parse_postgresql(
+            r#"SELECT r.ID AS "Label", r."Id", r."i""d" FROM "Exact.Schema".MyTable AS r"#,
+        )
+        .unwrap();
+        assert_eq!(source.catalog.as_deref(), Some("Exact.Schema"));
+        assert_eq!(source.table, "mytable");
+        assert_eq!(source.columns.unwrap(), ["id", "Id", "i\"d"]);
+        assert!(DirectProjection::parse_postgresql("SELECT id FROM db.schema.t").is_none());
+        assert!(DirectProjection::parse_postgresql("SELECT t.* FROM t").is_none());
     }
 }
