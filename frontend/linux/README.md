@@ -160,15 +160,19 @@ MariaDB 只在随机回环端口接受连接，管理操作通过私有 Unix Soc
 `--print-seed-sql` 只输出固定种子 SQL，适合检验生成结果。关闭 Sqarvo 或在脚本前台按
 Ctrl+C 会停止隔离会话并删除其临时目录。
 
-指定 `--capture` 时，脚本用 `gnome-screenshot` 从自己的 Xvfb 会话采集 Sqarvo 窗口。
-浅色展示 orders 表和 Inspector，深色展示 SQL 编辑器与合成查询结果。要留下独立演示窗口，
-省略 `--capture`，并通过打印出的 `session.env` 进入该私有会话。
+README 使用浅色和深色的两种场景。数据表图展示合成订单和 Inspector，SQL 图展示编辑器和查询结果。
+使用 `--wayland-capture` 时，脚本在私有 GNOME Wayland 会话中使用 GTK 自身的窗口渲染取图，
+保留窗口圆角。该选项需要 `gnome-shell`。普通 `--capture` 仍可通过私有 Xvfb 会话运行。
 
 ```bash
-/usr/bin/python3 scripts/readme-demo.py --theme light --view table \
-  --capture docs/assets/screenshots/linux-main-window.png
-/usr/bin/python3 scripts/readme-demo.py --theme dark --view query \
-  --capture docs/assets/screenshots/linux-main-window-dark.png
+for theme in light dark; do
+  suffix=
+  [[ "$theme" == dark ]] && suffix=-dark
+  /usr/bin/python3 scripts/readme-demo.py --wayland-capture --theme "$theme" --view table \
+    --icon-theme Yaru-dark --capture "docs/assets/screenshots/linux-main-window${suffix}.png"
+  /usr/bin/python3 scripts/readme-demo.py --wayland-capture --theme "$theme" --view query \
+    --icon-theme Yaru-dark --capture "docs/assets/screenshots/linux-sql-query${suffix}.png"
+done
 ```
 
 为候选版本取图时，用 `--desktop` 和 `--backend` 选择同次候选构建的两个程序。

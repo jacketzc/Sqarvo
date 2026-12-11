@@ -28,7 +28,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          # For candidates, fetch tags as objects so the manifest can record an annotated tag's ID.
           fetch-depth: ${{ github.ref_type == 'tag' && '0' || '1' }}
           persist-credentials: false
 
@@ -36,12 +35,15 @@ jobs:
         id: version
         env:
           NIGHTLY: ${{ inputs.nightly }}
+          STABLE_READ_TOKEN: ${{ !inputs.nightly && github.ref_type == 'tag' && github.token || '' }}
         run: |
           set -euo pipefail
           source packaging/linux/version.sh
           BASE="$(read_product_version VERSION)"
           COMMIT="$(checked_source_commit .)"
-          [[ "$COMMIT" == "$(git rev-parse --verify "${GITHUB_SHA}^{commit}")" ]]
+          if [[ "$NIGHTLY" == true || "$GITHUB_REF" != refs/tags/* ]]; then
+            [[ "$COMMIT" == "$(git rev-parse --verify "${GITHUB_SHA}^{commit}")" ]]
+          fi
           OUT="$(mktemp -d "$RUNNER_TEMP/sqarvo-deb.XXXXXX")"
           VERSION="$BASE"
           ARTIFACT="sqarvo-deb-${GITHUB_RUN_ID}"
@@ -52,7 +54,23 @@ jobs:
             TAG="v$BASE"
             [[ "$GITHUB_REF" == "refs/tags/$TAG" ]] \
               || { echo "::error::Stable tag 必须与根 VERSION 匹配"; exit 1; }
-            TAG_OBJECT="$(git rev-parse --verify "$GITHUB_REF")"
+            # Checkout can replace the local tag with the event's peeled commit.
+            # Fetch the exact remote ref into a separate namespace.
+            PROVENANCE_REF=refs/sqarvo/stable-candidate
+            TAG_OBJECT="$(
+              set -e
+              AUTH="$(printf 'x-access-token:%s' "$STABLE_READ_TOKEN" | base64 -w0)"
+              echo "::add-mask::$AUTH" >&2
+              export STABLE_GIT_AUTH="AUTHORIZATION: basic $AUTH"
+              git --config-env=http.extraHeader=STABLE_GIT_AUTH fetch --no-tags --no-recurse-submodules \
+                origin "+$GITHUB_REF:$PROVENANCE_REF" >&2
+              OBJECT="$(git rev-parse --verify "$PROVENANCE_REF")"
+              REMOTE_REF="$(git --config-env=http.extraHeader=STABLE_GIT_AUTH ls-remote --exit-code --refs origin "$GITHUB_REF")"
+              [[ "$REMOTE_REF" == "$OBJECT"$'\t'"$GITHUB_REF" ]] \
+                || { echo "::error::Stable 远端标签在校验期间发生变化" >&2; exit 1; }
+              printf '%s\n' "$OBJECT"
+            )"
+            unset STABLE_READ_TOKEN
             [[ "$(git rev-parse --verify "${TAG_OBJECT}^{commit}")" == "$COMMIT" ]] \
               || { echo "::error::Stable tag 未指向本次构建提交"; exit 1; }
             [[ "$GITHUB_SHA" == "$COMMIT" || "$GITHUB_SHA" == "$TAG_OBJECT" ]] \

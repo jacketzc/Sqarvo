@@ -8,7 +8,12 @@
 
 <h1 align="center">Sqarvo</h1>
 
-<p align="center">面向 SQLite 和 MariaDB 的开源原生桌面客户端</p>
+<p align="center">面向 SQLite 和 MariaDB 的开源、轻量、真原生桌面客户端</p>
+
+## 为什么是 Sqarvo
+
+- **真原生**——Linux 界面使用 GTK4 和 libadwaita，运行时无需嵌入浏览器引擎。
+- **轻量**——维护者在 Linux 日常使用中实测内存约 **220–252 MiB**，实际占用随工作负载而变化。
 
 ## 核心功能
 
@@ -16,10 +21,18 @@
 - **编写和执行 SQL**——原生 GTK4 编辑器提供语法高亮、补全和独立结果集。
 - **连接本地 Agent**——可选的 MCP 服务复用连接档案，并提供明确的访问控制。
 
+**浏览合成订单，查看字段类型、主键和索引**
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/linux-main-window-dark.png">
-  <source media="(prefers-color-scheme: light)" srcset="docs/assets/screenshots/linux-main-window.png">
-  <img alt="Sqarvo 工作区，包含对象树、数据表格、SQL 编辑器和信息面板" src="docs/assets/screenshots/linux-main-window.png">
+  <img alt="浏览合成订单，查看字段类型、主键和索引" src="docs/assets/screenshots/linux-main-window.png">
+</picture>
+
+**在 SQL 编辑器中查询合成订单并查看结果**
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/linux-sql-query-dark.png">
+  <img alt="在 SQL 编辑器中查询合成订单并查看结果" src="docs/assets/screenshots/linux-sql-query.png">
 </picture>
 
 ## 下载与安装

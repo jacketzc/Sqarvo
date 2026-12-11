@@ -586,11 +586,20 @@ async fn authenticated_http_transaction_isolation_and_delete() {
             .await["structuredContent"]["error"]["code"],
         "transaction.not_found"
     );
-    let (left, right) = tokio::join!(
+    let (mut left, mut right) = tokio::join!(
         client.tool(&first, "execute_in_transaction", insert(tx, 1)),
         client.tool(&first, "execute_in_transaction", insert(tx, 2)),
     );
-    for reply in [&left, &right] {
+    // The one-slot queue may reject a request before the worker dequeues its
+    // peer. After both replies, resubmit only the command that never ran.
+    let queue_full =
+        |reply: &Value| reply["structuredContent"]["error"]["code"] == "mcp.transaction_busy";
+    for (reply, row) in [(&mut left, 1), (&mut right, 2)] {
+        if queue_full(reply) {
+            *reply = client
+                .tool(&first, "execute_in_transaction", insert(tx, row))
+                .await;
+        }
         assert_eq!(reply["structuredContent"]["state"], "open", "{reply}");
     }
     let mut totals = [
@@ -608,10 +617,18 @@ async fn authenticated_http_transaction_isolation_and_delete() {
         .await;
     let race_id = &race["structuredContent"]["transaction_id"];
     let race_args = json!({"transaction_id":race_id});
-    let (commit, rollback) = tokio::join!(
+    let (mut commit, mut rollback) = tokio::join!(
         client.tool(&first, "commit_transaction", race_args.clone()),
-        client.tool(&first, "rollback_transaction", race_args),
+        client.tool(&first, "rollback_transaction", race_args.clone()),
     );
+    for (reply, tool) in [
+        (&mut commit, "commit_transaction"),
+        (&mut rollback, "rollback_transaction"),
+    ] {
+        if queue_full(reply) {
+            *reply = client.tool(&first, tool, race_args.clone()).await;
+        }
+    }
     assert_ne!(
         commit["isError"].as_bool().unwrap_or(false),
         rollback["isError"].as_bool().unwrap_or(false)

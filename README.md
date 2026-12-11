@@ -8,7 +8,12 @@
 
 <h1 align="center">Sqarvo</h1>
 
-<p align="center">An open-source, native desktop client for SQLite and MariaDB.</p>
+<p align="center">An open-source, lightweight, truly native desktop client for SQLite and MariaDB.</p>
+
+## Why Sqarvo
+
+- **Truly native** — GTK4 and libadwaita provide the Linux desktop interface. Sqarvo runs without an embedded browser engine.
+- **Lightweight** — approximately **220–252 MiB** in the maintainer’s everyday Linux use. Memory use varies with the workload.
 
 ## Core features
 
@@ -16,10 +21,18 @@
 - **Write and run SQL** — use the native GTK4 editor with syntax highlighting, completion, and separate result sets.
 - **Connect local agents** — use the optional MCP server with the same connection profiles and explicit access controls.
 
+**Table browsing with synthetic orders, column types, primary key, and indexes**
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/linux-main-window-dark.png">
-  <source media="(prefers-color-scheme: light)" srcset="docs/assets/screenshots/linux-main-window.png">
-  <img alt="Sqarvo workspace with the object tree, data grid, SQL editor and Inspector" src="docs/assets/screenshots/linux-main-window.png">
+  <img alt="Table browsing with synthetic orders, column types, primary key, and indexes" src="docs/assets/screenshots/linux-main-window.png">
+</picture>
+
+**SQL editor and query results from synthetic orders**
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/linux-sql-query-dark.png">
+  <img alt="SQL editor and query results from synthetic orders" src="docs/assets/screenshots/linux-sql-query.png">
 </picture>
 
 ## Download and install

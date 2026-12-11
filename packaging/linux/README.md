@@ -87,14 +87,17 @@ Stable 和 Nightly 都调用 [Linux .deb 构建与验收工作流](../../.github
 
 ### Stable 候选与正式发布
 
-1. 维护者确认候选提交并按授权创建对应的版本标签。标签名必须为 `v` 加根 `VERSION`，标签解析结果必须等于工作流检出的提交。
+1. 维护者确认候选提交并按授权创建对应的版本标签。标签名必须为 `v` 加根 `VERSION`。
+   工作流单独获取远端标签引用并核对其对象 ID，解析后的提交必须与检出提交一致。触发事件的 SHA
+   必须等于该提交或远端标签对象 ID。候选清单的 `tag_object` 记录远端对象 ID，注解标签保留其标签对象 ID。
 2. 标签构建必须找到 `docs/releases/<标签>.md`，并成功运行
    `scripts/check-ui-sync.sh release-check --release <标签> --full`。门禁失败会阻止生成 Stable 产物。
 3. 下载该标签工作流的 `sqarvo-deb-<标签>` Artifact。核对 `candidate.txt` 中的标签对象、
    完整提交号、产品版本、构建版本和运行编号，并校验其中的包、发布说明、门禁日志和安装日志摘要。
    从 Artifact 目录执行 `sha256sum -c -- *.sha256` 校验包字节。
 4. 维护者验收相同提交及产物后，按正式发布授权使用已有标签、验证过的包、校验文件及发布说明创建 Release。
-   发布完成后回读标签指向、Release 资产名与下载内容摘要。构建工作流只上传验收 Artifact。
+   发布前再次核对远端标签对象和解析后的提交与验收清单一致。发布完成后回读标签指向、Release 资产名与下载内容摘要。
+   构建工作流只上传验收 Artifact。
 
 产品版本取自仓库根 `VERSION`。三程序对外报告构建版本，Stable 与产品版本相同，
 Nightly 含提交时间和短 SHA。Cargo crate 内部版本、gRPC 主协议版本及 MCP 协议日期各自演进。
