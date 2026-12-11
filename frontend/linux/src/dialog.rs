@@ -4,7 +4,7 @@
 //! |---|---|
 //! | 驱动 | `AdwComboRow`，选项来自 `SystemService.ListDrivers`（前端不硬编码清单） |
 //! | 主机 / 端口 / 用户名 | `AdwEntryRow`，服务器型驱动可见，即时校验非空与端口范围 |
-//! | 数据库 | `AdwEntryRow`，服务器型驱动可见；**可选**（留空 = 连上后浏览所有库，ADR 0024） |
+//! | 数据库 | `AdwEntryRow`，服务器型驱动可见；留空交给当前驱动处理 |
 //! | TLS 模式 | `AdwComboRow`，对应 `TlsMode` 五个取值（服务器型驱动可见）；`verify-ca` 的文案随驱动能力重建：驱动不支持「只校链」时标注「等同 verify-full」 |
 //! | 密码 | `AdwPasswordEntryRow`，绝不回显已保存的密码（没有「读出旧密码」的路径） |
 //! | 文件路径 | `AdwEntryRow` + 「浏览」按钮（`GtkFileDialog`），文件型驱动可见 |
@@ -27,11 +27,10 @@ use uuid::Uuid;
 
 use crate::backend::client::DriverSummary;
 use crate::backend::connection::{
-    ConnectionDraft, ConnectionFailure, DriverFamily, TestReport, TlsMode,
-    supports_chain_only_verify_ca,
+    ConnectionDraft, ConnectionFailure, TestReport, TlsMode, supports_chain_only_verify_ca,
 };
 use crate::config::SavedConnection;
-use crate::driver_form::{self, FieldSet, FormInput};
+use crate::driver_form::{self, FieldSet, FormDriver, FormInput};
 use crate::layout::{Gap, gap};
 use crate::qa::QaProfile;
 
@@ -61,35 +60,21 @@ struct DriverChoice {
     display_name: String,
     /// 下拉标签。
     label: String,
-    /// 驱动族；前端不认识时为 `None`。
-    family: Option<DriverFamily>,
+    form: FormDriver,
     /// 驱动自述的能力串（来自 `ListDrivers`）：TLS 标签按它判断 `verify-ca` 能否只校链。
     capabilities: Vec<String>,
 }
 
 impl DriverChoice {
-    fn from_summary(summary: &DriverSummary) -> Self {
-        let family = DriverFamily::for_id(&summary.driver_id);
-        // 前端不认识的驱动仍然列出来（清单属于后端），但标签必须说明「无法配置」，
-        // 不能给它套一份 MariaDB 的字段让人以为填完就能连。
-        let label = if driver_form::fields_for_driver(&summary.driver_id).is_some() {
-            summary.label()
-        } else {
-            crate::l10n::tf(
-                "dialogs.driver_option_unsupported",
-                &[
-                    ("display_name", summary.display_name.clone()),
-                    ("driver_id", summary.driver_id.clone()),
-                ],
-            )
-        };
-        Self {
+    fn from_summary(summary: &DriverSummary) -> Option<Self> {
+        let form = FormDriver::for_id(&summary.driver_id)?;
+        Some(Self {
             id: summary.driver_id.clone(),
             display_name: summary.display_name.clone(),
-            label,
-            family,
+            label: summary.label(),
+            form,
             capabilities: summary.capabilities.clone(),
-        }
+        })
     }
 }
 
@@ -117,8 +102,8 @@ pub struct ConnectionDialog {
     status: gtk::Label,
     test_button: gtk::Button,
     save_button: gtk::Button,
-    /// 当前驱动是否被前端表单支持（不支持时两个按钮都禁用）。
-    supported: Cell<bool>,
+    /// 记录服务器表单中的端口与密码属于哪个驱动。切到文件表单时保留它们。
+    last_server: Cell<Option<FormDriver>>,
     /// 当前驱动展示名（`set_pending` 结束后恢复副标题用）。
     subtitle: RefCell<String>,
     /// 已经保存成功的凭据引用；测试成功后回填，避免重复写同一个密码。
@@ -140,8 +125,7 @@ pub struct ConnectionDialog {
 impl ConnectionDialog {
     /// 构建对话框（不自动呈现）。
     ///
-    /// `drivers` 来自 `SystemService.ListDrivers`：空列表说明后端没有注册驱动（或读取失败），
-    /// 此时下拉如实显示「未返回任何驱动」并禁用提交，而不是退回一份写死的 MariaDB。
+    /// `drivers` 来自 `SystemService.ListDrivers`。没有可用表单时禁用提交。
     pub fn build(drivers: &[DriverSummary]) -> Rc<Self> {
         let dialog = adw::Dialog::builder()
             .title(crate::l10n::t("dialogs.title_new"))
@@ -160,7 +144,10 @@ impl ConnectionDialog {
             .sync_create()
             .build();
 
-        let choices: Vec<DriverChoice> = drivers.iter().map(DriverChoice::from_summary).collect();
+        let choices: Vec<DriverChoice> = drivers
+            .iter()
+            .filter_map(DriverChoice::from_summary)
+            .collect();
         let labels: Vec<String> = if choices.is_empty() {
             vec![crate::l10n::t("dialogs.option_no_drivers").to_owned()]
         } else {
@@ -191,7 +178,6 @@ impl ConnectionDialog {
             .build();
         let port_row = adw::EntryRow::builder()
             .title(crate::l10n::t("dialogs.row_port"))
-            .text("3306")
             .build();
         port_row.set_input_purpose(gtk::InputPurpose::Number);
         // `AdwEntryRow` 没有独立的 placeholder 属性：行的标题本身就充当占位文案
@@ -307,7 +293,7 @@ impl ConnectionDialog {
             status,
             test_button,
             save_button,
-            supported: Cell::new(false),
+            last_server: Cell::new(None),
             subtitle: RefCell::new(String::new()),
             credential_ref: RefCell::new(None),
             existing_profile: RefCell::new(None),
@@ -480,26 +466,22 @@ impl ConnectionDialog {
 
     /// 当前选中的驱动 ID。
     pub fn selected_driver_id(&self) -> Option<&str> {
-        let index = usize::try_from(self.driver_row.selected()).ok()?;
-        self.choices.get(index).map(|choice| choice.id.as_str())
+        self.selected_choice().map(|choice| choice.id.as_str())
     }
 
-    /// 当前选中的驱动族（前端不认识的驱动为 `None`）。
-    fn selected_family(&self) -> Option<DriverFamily> {
+    fn selected_choice(&self) -> Option<&DriverChoice> {
         let index = usize::try_from(self.driver_row.selected()).ok()?;
-        self.choices.get(index).and_then(|choice| choice.family)
+        self.choices.get(index)
     }
 
     /// 按驱动字段集切换控件可见性，并同步标题副标题与按钮可用性。
     ///
-    /// 只显示该驱动真正用到的字段：SQLite 不显示主机/端口/用户/TLS/密码，
-    /// MariaDB 不显示文件路径/只读。隐藏的字段不会进入 `ConnectionParams`。
+    /// 服务器型与文件型驱动各使用自己的字段集。
     fn apply_selection(&self, index: u32) {
         let choice = usize::try_from(index)
             .ok()
             .and_then(|index| self.choices.get(index));
-        let family = choice.and_then(|choice| choice.family);
-        let fields = family.map_or(FieldSet::NONE, driver_form::fields_for);
+        let fields = choice.map_or(FieldSet::NONE, |choice| choice.form.fields());
 
         self.host_row.set_visible(fields.host);
         self.port_row.set_visible(fields.port);
@@ -518,16 +500,25 @@ impl ConnectionDialog {
         if fields.host && self.host_row.text().trim().is_empty() {
             self.host_row.set_text("127.0.0.1");
         }
-        if fields.port && self.port_row.text().trim().is_empty() {
-            self.port_row.set_text("3306");
+        if let Some(choice) = choice
+            && let Some(default_port) = choice.form.default_port()
+        {
+            self.apply_server_defaults(choice, default_port);
+            let (title_key, tooltip_key) = if choice.form.uses_default_database() {
+                (
+                    "dialogs.row_default_database",
+                    "dialogs.default_database_tooltip",
+                )
+            } else {
+                ("dialogs.row_database", "dialogs.database_tooltip")
+            };
+            self.database_row.set_title(crate::l10n::t(title_key));
+            self.database_row
+                .set_tooltip_text(Some(crate::l10n::t(tooltip_key)));
         }
 
-        let supported = family.is_some();
-        self.supported.set(supported);
-        self.test_button
-            .set_sensitive(supported && !self.choices.is_empty());
-        self.save_button
-            .set_sensitive(supported && !self.choices.is_empty());
+        self.test_button.set_sensitive(choice.is_some());
+        self.save_button.set_sensitive(choice.is_some());
 
         let subtitle = match choice {
             Some(choice) => choice.display_name.clone(),
@@ -536,22 +527,9 @@ impl ConnectionDialog {
         self.title.set_subtitle(&subtitle);
         self.subtitle.replace(subtitle);
 
-        if supported {
+        if choice.is_some() {
             self.clear_status();
-        } else if !self.choices.is_empty() {
-            // 驱动来自后端但前端没有表单：如实说明，而不是给一份填了也会被后端拒绝的表单。
-            self.show_status(
-                &crate::l10n::tf(
-                    "dialogs.driver_no_form_status",
-                    &[(
-                        "driver",
-                        choice.map_or("", |choice| choice.id.as_str()).to_owned(),
-                    )],
-                ),
-                StatusKind::Error,
-            );
-        }
-        if self.choices.is_empty() {
+        } else {
             self.show_status(
                 crate::l10n::t("dialogs.no_drivers_status"),
                 StatusKind::Error,
@@ -559,11 +537,27 @@ impl ConnectionDialog {
         }
     }
 
+    fn apply_server_defaults(&self, choice: &DriverChoice, default_port: u16) {
+        if self.last_server.replace(Some(choice.form)) != Some(choice.form) {
+            let existing_profile = self.existing_profile.borrow();
+            let saved = existing_profile
+                .as_ref()
+                .filter(|saved| saved.driver == choice.id);
+            self.port_row
+                .set_text(&saved.map_or(default_port, |saved| saved.port).to_string());
+            // 输入的密码和已保存的引用都只能用于原来的驱动。
+            self.password_row.set_text("");
+            self.credential_ref.replace(saved.and_then(|saved| {
+                (!saved.credential_ref.is_empty()).then(|| saved.credential_ref.clone())
+            }));
+        } else if self.port_row.text().trim().is_empty() {
+            self.port_row.set_text(&default_port.to_string());
+        }
+    }
+
     /// 当前驱动的能力串；没有驱动（或后端未返回驱动）时为空，按「不支持」处理。
     fn selected_capabilities(&self) -> &[String] {
-        usize::try_from(self.driver_row.selected())
-            .ok()
-            .and_then(|index| self.choices.get(index))
+        self.selected_choice()
             .map_or(&[], |choice| choice.capabilities.as_slice())
     }
 
@@ -594,7 +588,7 @@ impl ConnectionDialog {
     /// 切换「进行中」状态：期间禁止重复提交与编辑。
     pub fn set_pending(&self, pending: bool) {
         let sensitive = !pending;
-        let supported = self.supported.get() && !self.choices.is_empty();
+        let supported = self.selected_choice().is_some();
         self.test_button.set_sensitive(sensitive && supported);
         self.save_button.set_sensitive(sensitive && supported);
         self.driver_row.set_sensitive(
@@ -735,18 +729,18 @@ impl ConnectionDialog {
     /// 只填非敏感字段；已有 `credential_ref` 时保留它，密码行留空——后端会从系统
     /// 凭据库读取密码。**不**发起连接：用户仍需点「测试连接」/「保存并连接」。
     pub fn apply_saved(&self, saved: &SavedConnection) -> Result<(), String> {
-        // 预填 = 编辑已有连接：标题与底部按钮要跟着变（#175 追加要求）。
-        self.set_editing(true);
         let index = self
             .choices
             .iter()
             .position(|choice| choice.id == saved.driver)
             .ok_or_else(|| {
-                format!(
-                    "后端 ListDrivers 未返回驱动「{}」：无法预填已保存连接",
-                    saved.driver
+                crate::l10n::tf(
+                    "dialogs.saved_driver_unavailable",
+                    &[("driver", saved.driver.clone())],
                 )
             })?;
+        // 预填 = 编辑已有连接：标题与底部按钮要跟着变（#175 追加要求）。
+        self.set_editing(true);
         let index = u32::try_from(index).unwrap_or(0);
         self.driver_row.set_selected(index);
         self.apply_selection(index);
@@ -768,10 +762,10 @@ impl ConnectionDialog {
         self.name_override
             .replace(saved.alias.is_empty().then(|| saved.name.clone()));
         self.existing_profile.replace(Some(saved.clone()));
-        let Some(family) = self.selected_family() else {
-            return Ok(());
-        };
-        if !family.needs_credential() {
+        if !self
+            .selected_choice()
+            .is_some_and(|choice| choice.form.fields().password)
+        {
             self.clear_status();
         } else if saved.credential_ref.is_empty() {
             self.show_status(
@@ -824,8 +818,8 @@ impl ConnectionDialog {
         }
         // 只有需要凭据的驱动才读密码环境变量：SQLite 密码行是隐藏的，填了也没意义。
         if self
-            .selected_family()
-            .is_some_and(DriverFamily::needs_credential)
+            .selected_choice()
+            .is_some_and(|choice| choice.form.fields().password)
             && let Some(password) = crate::qa::password()
         {
             self.password_row.set_text(&password);
@@ -1003,7 +997,7 @@ mod tests {
         assert_eq!(rendered.lines().count(), 2);
     }
 
-    /// 测试用驱动摘要（与 `driver_choice_labels_mark_unsupported_drivers` 的构造方式一致）。
+    /// 测试用驱动摘要。
     fn driver(driver_id: &str, display_name: &str, capabilities: &[&str]) -> DriverSummary {
         DriverSummary {
             driver_id: driver_id.to_owned(),
@@ -1011,6 +1005,95 @@ mod tests {
             version: "0.1.0".to_owned(),
             capabilities: capabilities.iter().map(|item| (*item).to_owned()).collect(),
         }
+    }
+
+    /// 注册表组件 dialogs.connection.driver、dialogs.connection.fields、
+    /// dialogs.connection.fields.port、dialogs.connection.fields.database、
+    /// dialogs.connection.fields.password、dialogs.connection.fields.tls。
+    /// 合成注册表只验表单与请求映射，不连接数据库。
+    #[test]
+    #[ignore = "requires the isolated GTK runner"]
+    fn registered_server_drivers_use_their_own_connection_parameters() {
+        gtk::test_synced(|| {
+            adw::init().unwrap();
+            let dialog = ConnectionDialog::build(&[
+                driver("mysql", "MySQL", &[]),
+                driver("postgresql", "PostgreSQL", &["tls_verify_ca_chain_only"]),
+                driver("sqlserver", "SQL Server", &[]),
+                driver("oracle", "Oracle", &[]),
+                driver("sqlite", "SQLite", &[]),
+            ]);
+            assert_eq!(dialog.selected_driver_id(), Some("mysql"));
+            assert_eq!(
+                dialog
+                    .choices
+                    .iter()
+                    .map(|choice| choice.id.as_str())
+                    .collect::<Vec<_>>(),
+                ["mysql", "postgresql", "sqlserver", "sqlite"],
+            );
+            assert_eq!(dialog.port_row.text(), "3306");
+            dialog.tls_row.set_selected(TlsMode::VerifyCa.index());
+            dialog.port_row.set_text("13306");
+            dialog.password_row.set_text("synthetic-password");
+            dialog
+                .credential_ref
+                .replace(Some("synthetic-reference".into()));
+            assert_eq!(
+                dialog.database_row.title(),
+                crate::l10n::t("dialogs.row_database")
+            );
+
+            for (index, id, port) in [(1, "postgresql", 5432), (2, "sqlserver", 1433)] {
+                dialog.driver_row.set_selected(index);
+                assert_eq!(dialog.selected_driver_id(), Some(id));
+                assert_eq!(dialog.port_row.text(), port.to_string());
+                assert!(dialog.port_row.is_visible());
+                assert!(dialog.database_row.is_visible());
+                assert!(dialog.password_row.is_visible());
+                assert!(!dialog.path_row.is_visible());
+                assert_ne!(
+                    dialog.database_row.title(),
+                    crate::l10n::t("dialogs.row_database")
+                );
+                assert_eq!(dialog.tls_row.selected(), TlsMode::VerifyCa.index());
+                assert!(dialog.password_row.text().is_empty());
+                assert!(dialog.credential_ref.borrow().is_none());
+                dialog.username_row.set_text("synthetic-user");
+                dialog.password_row.set_text("synthetic-password");
+                let draft = dialog.draft().unwrap();
+                assert!(draft.needs_credential());
+                let params = draft.params("synthetic-reference");
+                assert_eq!(params.driver_id, id);
+                assert_eq!(params.port, port);
+                assert_eq!(params.credential_ref, "synthetic-reference");
+                assert!(params.database.is_empty());
+            }
+
+            let saved = SavedConnection {
+                driver: "mysql".into(),
+                host: "localhost".into(),
+                port: 13307,
+                database: "example".into(),
+                username: "synthetic-user".into(),
+                credential_ref: "existing-reference".into(),
+                ..Default::default()
+            };
+            dialog.apply_saved(&saved).unwrap();
+            assert_eq!(dialog.port_row.text(), "13307");
+            assert!(dialog.password_row.text().is_empty());
+            let draft = dialog.draft().unwrap();
+            assert_eq!(draft.database, "example");
+            assert_eq!(draft.credential_ref.as_deref(), Some("existing-reference"));
+            dialog.driver_row.set_selected(1);
+            assert!(dialog.credential_ref.borrow().is_none());
+            dialog.driver_row.set_selected(0);
+            assert_eq!(dialog.port_row.text(), "13307");
+            assert_eq!(
+                dialog.draft().unwrap().credential_ref.as_deref(),
+                Some("existing-reference")
+            );
+        });
     }
 
     /// 注册表组件 dialogs.connection.actions.test、dialogs.connection.status。
@@ -1073,73 +1156,46 @@ mod tests {
     }
 
     #[test]
-    fn driver_choice_labels_mark_unsupported_drivers() {
-        let mariadb = crate::backend::client::DriverSummary {
-            driver_id: "mariadb".to_owned(),
-            display_name: "MariaDB".to_owned(),
-            version: "0.1.0".to_owned(),
-            capabilities: Vec::new(),
-        };
-        let choice = DriverChoice::from_summary(&mariadb);
-        assert_eq!(choice.family, Some(DriverFamily::MariaDb));
+    fn driver_choice_uses_registered_display_name_and_form() {
+        let choice = DriverChoice::from_summary(&driver("mariadb", "MariaDB", &[])).unwrap();
+        assert_eq!(choice.form, FormDriver::MariaDb);
         assert_eq!(choice.label, "MariaDB（mariadb）");
-
-        let unknown = crate::backend::client::DriverSummary {
-            driver_id: "postgresql".to_owned(),
-            display_name: "PostgreSQL".to_owned(),
-            version: "0.1.0".to_owned(),
-            capabilities: Vec::new(),
-        };
-        let choice = DriverChoice::from_summary(&unknown);
-        assert_eq!(choice.family, None);
-        // 后端列出的驱动即使前端不认识也要出现，但标签必须说明「暂无表单」。
-        assert!(choice.label.contains("前端暂无表单"), "{}", choice.label);
+        assert!(DriverChoice::from_summary(&driver("oracle", "Oracle", &[])).is_none());
     }
 
+    /// 注册表组件 dialogs.connection、dialogs.connection.driver。
     #[test]
     #[ignore = "requires the isolated GTK display"]
-    fn apply_saved_keeps_the_unsupported_driver_status() {
+    fn unsupported_only_registry_cannot_prefill_or_submit() {
         gtk::test_synced(|| {
             adw::init().unwrap();
-            let dialog = ConnectionDialog::build(&[
-                driver("postgresql", "PostgreSQL", &[]),
-                driver("sqlite", "SQLite", &[]),
-            ]);
-            let mut saved = SavedConnection {
-                driver: "postgresql".to_owned(),
+            let dialog = ConnectionDialog::build(&[driver("oracle", "Oracle", &[])]);
+            let saved = SavedConnection {
+                driver: "oracle".to_owned(),
                 ..Default::default()
             };
-            dialog.apply_saved(&saved).unwrap();
+            assert!(dialog.apply_saved(&saved).unwrap_err().contains("oracle"));
+            assert!(dialog.selected_driver_id().is_none());
             assert_eq!(
                 dialog.observed_status(),
-                crate::l10n::tf(
-                    "dialogs.driver_no_form_status",
-                    &[("driver", saved.driver.clone())],
-                )
+                crate::l10n::t("dialogs.no_drivers_status"),
             );
+            assert!(!dialog.driver_row.is_sensitive());
             assert!(!dialog.test_button.is_sensitive());
             assert!(!dialog.save_button.is_sensitive());
-
-            saved.driver = "sqlite".to_owned();
-            dialog.apply_saved(&saved).unwrap();
-            assert!(dialog.observed_status().is_empty());
         });
     }
 
     #[test]
     fn verify_ca_label_marks_degradation_only_without_chain_only_capability() {
         // MariaDB：能力串不含 `tls_verify_ca_chain_only` → verify-ca 实为 verify-full。
-        let mariadb = DriverChoice::from_summary(&driver("mariadb", "MariaDB", &[]));
+        let mariadb = driver("mariadb", "MariaDB", &[]);
         let (labels, _) = tls_model_for(TlsMode::VerifyCa, &mariadb.capabilities);
         let verify_ca = &labels[TlsMode::VerifyCa.index() as usize];
         assert!(verify_ca.contains("等同 verify-full"), "{verify_ca}");
 
         // 声明了 chain-only 的驱动：标注必须自动消失，不能按驱动 ID 硬编码。
-        let chain_only = DriverChoice::from_summary(&driver(
-            "postgresql",
-            "PostgreSQL",
-            &["tls_verify_ca_chain_only"],
-        ));
+        let chain_only = driver("postgresql", "PostgreSQL", &["tls_verify_ca_chain_only"]);
         let (labels, _) = tls_model_for(TlsMode::VerifyCa, &chain_only.capabilities);
         assert_eq!(
             labels[TlsMode::VerifyCa.index() as usize],
@@ -1167,12 +1223,8 @@ mod tests {
 
     #[test]
     fn tls_selection_maps_to_same_mode_after_driver_switch() {
-        let mariadb = DriverChoice::from_summary(&driver("mariadb", "MariaDB", &[]));
-        let chain_only = DriverChoice::from_summary(&driver(
-            "postgresql",
-            "PostgreSQL",
-            &["tls_verify_ca_chain_only"],
-        ));
+        let mariadb = driver("mariadb", "MariaDB", &[]);
+        let chain_only = driver("postgresql", "PostgreSQL", &["tls_verify_ca_chain_only"]);
         for mode in TlsMode::ALL {
             // 选中档位 → 新列表序号的映射必须回到同一个档位（标签变长变短都不许错位）。
             let (labels, selected) = tls_model_for(mode, &mariadb.capabilities);
@@ -1198,12 +1250,8 @@ mod tests {
 
     #[test]
     fn verify_ca_subtitle_only_shows_when_chain_only_is_unavailable() {
-        let mariadb = DriverChoice::from_summary(&driver("mariadb", "MariaDB", &[]));
-        let chain_only = DriverChoice::from_summary(&driver(
-            "postgresql",
-            "PostgreSQL",
-            &["tls_verify_ca_chain_only"],
-        ));
+        let mariadb = driver("mariadb", "MariaDB", &[]);
+        let chain_only = driver("postgresql", "PostgreSQL", &["tls_verify_ca_chain_only"]);
         assert_eq!(
             tls_subtitle_for(TlsMode::VerifyCa, &mariadb.capabilities),
             "本驱动无法只校验证书链：仍会校验主机名"
