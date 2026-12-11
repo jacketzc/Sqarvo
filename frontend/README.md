@@ -12,14 +12,5 @@ macOS 保留规划。归档与重写接入条件见 [ADR 0043](../docs/decisions
 - UI 线程禁止阻塞操作；必须能表达 Loading / Empty / Success / Error / Cancelled / Disconnected；
 - 未实现功能必须明确标注，不得用占位数据伪装成可用。
 
-## 后端启动顺序
-
-1. 前端检查端点描述文件是否存在、`protocol_version` 主版本是否兼容、`pid` 是否存活；
-2. 不存在或不兼容时启动 `sqarvo-backend`（随应用分发）；
-3. 轮询等待端点文件出现（带超时），读取 socket 路径与 token；
-4. 建立 gRPC Channel（Unix socket / 回环 TCP 自定义连接器），携带 `x-sqarvo-token`；
-5. 退出时向子进程发送终止信号，由后端清理 socket 与端点文件。
-
-以上流程已在 Linux 前端实现（`frontend/linux/src/backend/endpoint.rs`、
-`src/backend/supervisor.rs`、`src/backend/worker.rs`，PR #36），细节与实测记录见
-[`frontend/linux/README.md`](linux/README.md)。
+后端启动顺序见 [Linux 开发说明](linux/README.md#启动顺序)，端点复用与清理见
+[本地 IPC](../docs/architecture/local-ipc.md)。

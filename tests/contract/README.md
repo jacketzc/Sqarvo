@@ -27,7 +27,7 @@ RPC、请求与响应类型、字段编号及可选字段语义。`grpc_profiles
 缺失档案、损坏文档失败关闭和密码脱敏。用例无需数据库或系统凭据库。
 
 `backend/crates/rpc-server/tests/table_data_contract.rs` 覆盖表数据浏览与行编辑契约（ADR 0017，
-#41）。它不依赖服务实现（`TableDataService` 尚未接线），三类断言：
+#41）。这些断言无需启动服务：
 
 1. **Protobuf 字段号兼容**：读取 `build.rs` 生成的 `FileDescriptorSet`
    （`OUT_DIR/sqarvo-descriptor.bin`），逐字段锁定 `BrowseTableRequest` /
@@ -43,12 +43,15 @@ RPC、请求与响应类型、字段编号及可选字段语义。`grpc_profiles
    `capability.unsupported`）；假 `TableDataProvider` 证明游标原样透传、篡改后返回
    `table_data.cursor_invalid`、无主键表标注 `Unstable` 且只读、行编辑默认被拒绝。
 
+`grpc_table_data_e2e.rs` 通过真实 Unix 域套接字和临时 SQLite 库验证浏览、编辑与快照接口。
+需要外部 MariaDB 的快照用例另行使用专用合成夹具。
+
 ## 运行
 
 ```bash
 cd backend
 cargo test -p sqarvo-rpc-server --test grpc_smoke
-cargo test -p sqarvo-rpc-server --test table_data_contract
+cargo test -p sqarvo-rpc-server --test table_data_contract --test grpc_table_data_e2e
 cargo test -p sqarvo-rpc-server --test profile_contract --test grpc_profiles
 SQARVO_MARIADB_URL='mysql://user:***@127.0.0.1:53306/sqarvo_test' \
   cargo test -p sqarvo-rpc-server --test grpc_credential
@@ -58,9 +61,6 @@ SQARVO_MARIADB_URL='mysql://user:***@127.0.0.1:53306/sqarvo_test' \
 
 - Protobuf 兼容性检查（跨版本对比字段编号复用、破坏性变更）——当前只锁定「本版编号」，
   跨版本 diff 仍计划引入 `buf breaking`；
-- `TableDataService` 的服务实现落地后，补真实 UDS + SQLite 的浏览/编辑端到端用例
-  （游标续页、无主键只读、影响行数冲突、确认阈值）；
-- 三平台客户端代码生成验证（C# / Swift / Rust）；
 - 消息大小上限与超时行为的契约测试；
 - 断连与半开连接的恢复行为。
 

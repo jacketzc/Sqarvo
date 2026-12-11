@@ -9,8 +9,8 @@
   [ADR 0007](0007-cell-truncation.md)（单元格截断与行级截断分离）、
   [ADR 0008](0008-session-concurrency.md)（会话并发：单会话单在途语句）、
   [ADR 0012](0012-credential-reference.md)（凭据引用格式与生命周期）、
-  [ADR 0013](0013-credential-to-driver.md)（凭据传给驱动）、
-  [ADR 0016](0016-credential-write-grpc.md)（写凭据的 gRPC 门面）
+  [ADR 0013](0013-credential-passing.md)（凭据传给驱动）、
+  [ADR 0016](0016-credential-write-rpc.md)（写凭据的 gRPC 门面）
 - 上游：Issue #207（MCP 配置、连接授权与 stdio 骨架）、REQ-MCP-001 / REQ-MCP-002
 
 ## 背景

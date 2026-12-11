@@ -9,7 +9,8 @@
 
 - package 使用 `sqarvo.<domain>.v1`：`sqarvo.common.v1`、`sqarvo.services.v1`；
 - 服务按业务域拆分：`SystemService`、`ConnectionService`、`CredentialService`、
-  `MetadataService`、`QueryService`、`TransactionService`、`TableDataService`；
+  `ConnectionProfileService`、`MetadataService`、`QueryService`、`TransactionService`、
+  `TableDataService`、`SchemaService`；
   不要把新操作堆进「万能服务」；
 - 不删除或复用已发布的字段编号；删除字段时使用 `reserved`；
 - 新增字段必须有合理默认语义（proto3 默认值必须被解释为「未设置」，不能与业务默认值冲突）。
@@ -132,7 +133,7 @@
 ## 认证
 
 所有 RPC 必须携带 metadata `x-sqarvo-token`；缺失或错误返回 `UNAUTHENTICATED`。
-token 来自端点描述文件（0600），详见 [本地 IPC](../architecture/local-ipc.md)。
+token 来自私有端点描述文件，各平台权限见 [本地 IPC](../architecture/local-ipc.md#端点描述文件)。
 
 ## 结果集与分页
 
