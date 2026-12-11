@@ -285,6 +285,73 @@ async fn additional_native_script_sets_cannot_be_published_as_complete() {
     .expect("unmatched native results cannot leave the physical connection in use");
 }
 
+#[tokio::test]
+#[ignore = "requires the disposable MySQL plaintext fixture"]
+async fn cancelled_last_batch_with_an_extra_result_retires_the_connection() {
+    tokio::time::timeout(Duration::from_secs(12), async {
+        let (params, secret) = fixture();
+        let config = MariaDbConfig::from_params(&params, Some(&secret)).unwrap();
+        let mut observer = Conn::new(config.opts.clone()).await.unwrap();
+        observer
+            .query_drop(
+                "CREATE PROCEDURE d02_cancel_terminal_call() BEGIN
+                    SELECT REPEAT('x', 32768)
+                        FROM (SELECT 1 AS n UNION ALL SELECT 2 UNION ALL SELECT 3) AS numbers
+                        WHERE IF(n = 3, SLEEP(1) = 0, TRUE);
+                    SELECT 99;
+                 END",
+            )
+            .await
+            .unwrap();
+        let session = Arc::new(MariaDbSession::connect(config).await.unwrap());
+        let query_id = QueryId::new();
+        let first = session
+            .execute(ExecuteRequest {
+                query_id,
+                sql: "CALL d02_cancel_terminal_call()".into(),
+                max_rows: Some(1),
+                timeout: None,
+            })
+            .await
+            .unwrap()
+            .first_batch
+            .unwrap();
+        assert!(first.has_more);
+        let held_control = session.control.conn.lock().await;
+        let fetch = tokio::spawn({
+            let session = Arc::clone(&session);
+            async move {
+                session
+                    .fetch(&query_id, 0, first.next_cursor.as_deref(), 3)
+                    .await
+            }
+        });
+        while !session.state.fetch_active.load(Ordering::SeqCst) {
+            tokio::task::yield_now().await;
+        }
+        let cancelling = tokio::spawn({
+            let session = Arc::clone(&session);
+            async move { session.cancel(&query_id).await }
+        });
+        while !session.state.is_cancelled() {
+            tokio::task::yield_now().await;
+        }
+        // The server completes the first result before the delayed KILL can be
+        // sent. An extra result is still pending on the native connection.
+        assert_eq!(
+            fetch.await.unwrap().unwrap_err().code(),
+            ErrorCode::QUERY_CANCELLED
+        );
+        drop(held_control);
+        cancelling.await.unwrap().unwrap();
+        assert!(session.wait_unsettled_operation_retired().await);
+        session.close().await.unwrap();
+        observer.disconnect().await.unwrap();
+    })
+    .await
+    .expect("cancellation and last-batch protocol settlement finish within the test deadline");
+}
+
 async fn assert_transport_retirement(fault: Fault, phase: QueryPhase) {
     tokio::time::timeout(Duration::from_secs(15), async {
         let (mut params, secret) = fixture();

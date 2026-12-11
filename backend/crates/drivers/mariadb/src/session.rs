@@ -2500,12 +2500,10 @@ where
     summary.elapsed = Some(started.elapsed());
     // 取消可能在首批发完前到达而 KILL 恰好落空（查询尚未在服务端注册）；
     // 此时以已记录的取消状态为准，不把结果当成成功交付。
-    if state.is_cancelled() {
-        if has_more {
-            *release = Some(CursorRelease::Cancelled {
-                kill_acknowledged: false,
-            });
-        }
+    if has_more && state.is_cancelled() {
+        *release = Some(CursorRelease::Cancelled {
+            kill_acknowledged: false,
+        });
         let _ = reply.send(Err(cancelled_error()));
         return false;
     }
@@ -2521,10 +2519,15 @@ where
         drop(stream);
         let terminal = confirm_result_end(&mut result, state).await;
         let failed = terminal.is_err();
-        let _ = reply.send(terminal.map(|()| ExecutionStart {
-            edit_target,
-            ..ExecutionStart::single(summary, Some(first_batch))
-        }));
+        let response = if state.is_cancelled() {
+            Err(cancelled_error())
+        } else {
+            terminal.map(|()| ExecutionStart {
+                edit_target,
+                ..ExecutionStart::single(summary, Some(first_batch))
+            })
+        };
+        let _ = reply.send(response);
         state.clear_active();
         return failed;
     }
@@ -2672,12 +2675,10 @@ where
                     read_rows(&mut stream, &plans, limit, pending.take(), state).await
                 };
                 state.fetch_active.store(false, Ordering::SeqCst);
-                if state.is_cancelled() {
-                    if !matches!(outcome, Ok((_, false, _))) {
-                        *release = Some(CursorRelease::Cancelled {
-                            kill_acknowledged: false,
-                        });
-                    }
+                if state.is_cancelled() && !matches!(outcome, Ok((_, false, _))) {
+                    *release = Some(CursorRelease::Cancelled {
+                        kill_acknowledged: false,
+                    });
                     let _ = reply.send(Err(cancelled_error()));
                     return false;
                 }
@@ -2697,7 +2698,12 @@ where
                             drop(stream);
                             let terminal = confirm_result_end(&mut result, state).await;
                             let failed = terminal.is_err();
-                            let _ = reply.send(terminal.map(|()| batch));
+                            let response = if state.is_cancelled() {
+                                Err(cancelled_error())
+                            } else {
+                                terminal.map(|()| batch)
+                            };
+                            let _ = reply.send(response);
                             state.clear_active();
                             return failed;
                         }
