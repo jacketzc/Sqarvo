@@ -350,6 +350,7 @@ JSONL 审计。普通资源读取沿用 V1 行为。
 |---|---|---|---|
 | `enabled_tools` | array&lt;string&gt; | 27 个工具均可发现 | 未知名拒绝启动，`[]` 关闭全部工具 |
 | `query_limits` | object | 见 §6.3 | 未知字段拒绝启动，数值越界按上限钳制 |
+| `mysql_write_profiles` | object（档案 UUID 到 revision） | `{}` | 本地 v0.2.3.5 预览在 `mcp.json` 中保留此字段，非空时记录停用告警，MySQL 写入授权仍关闭 |
 
 ### 6.2 共享档案与旧配置
 
