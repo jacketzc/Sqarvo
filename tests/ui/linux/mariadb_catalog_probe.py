@@ -36,7 +36,7 @@ def test_english_catalog_placeholder(ui_instance, monkeypatch):
 
 
 def test_mariadb_catalog_and_permission_refusal_preserve_sql_target(ui_instance, monkeypatch):
-    """shell.title, shell.toolbar.target, tabs.query.database_picker, tabs.query.state, objects_page.table."""
+    """shell.title, shell.toolbar.target, shell.toolbar.queries, tabs.query.database_picker, tabs.query.state, objects_page.table."""
     monkeypatch.setenv("SQARVO_S8_FIXTURE_PASSWORD", "sqarvo_ui_scope_test_only")
     inst = ui_instance("s8_mariadb_permissions")
     profile = inst.home / "profile.json"
@@ -55,9 +55,8 @@ def test_mariadb_catalog_and_permission_refusal_preserve_sql_target(ui_instance,
     objects = A.find_one(frame, role_in=("grouping",), name="Objects", timeout=10)
     A.find_one(objects, role_in=("label",), name="s6_orders", timeout=15)
     toolbar = A.find_one(frame, role_in=("grouping", "tool bar"), name="主工具条")
-    for category in ("Tables", "Views", "Functions"):
+    for category in ("Tables", "Views", "Functions", "Queries"):
         A.find_one(toolbar, role_in=("button", "toggle button"), name=category, timeout=8)
-    assert not A.query(toolbar, role_in=("button", "toggle button"), name="Queries")
 
     page = ops.open_sql_page(frame)
     A.find_one(frame, role_in=("label",), name="MariaDB · sqarvo_test_b", timeout=12)

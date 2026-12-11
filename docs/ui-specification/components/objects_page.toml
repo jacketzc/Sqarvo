@@ -144,12 +144,12 @@ a11y.name = "刷新"
 [[component.interaction]]
 trigger = "click"
 precondition = "存在当前浏览范围且已无在途列表请求"
-result = "刷新当前浏览范围和分类的首页，保留同范围检索、有效选择及失败前已加载的数据。经公共对象命令核对浏览会话。"
+result = "刷新当前浏览范围和分类的首页，保留同范围检索、有效选择及失败前已加载的数据。元数据分类经公共对象命令核对浏览会话；Queries 读取同一数据库的本地查询。"
 source = "src/tabs.rs::ObjectsPage::install_toolbar"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "c706b9a6b142"
+spec_hash = "caab8878d437"
 evidence = "test_15_refresh_regressions.py::test_objects_filter_at_each_density_in_narrow_workspace，工具栏刷新发出当前范围首页请求；test_39_object_commands.py::test_tree_and_objects_share_read_commands，同一公共动作精确刷新对象范围。"
 
 [[component]]
@@ -202,7 +202,7 @@ source = "src/tabs.rs::ObjectsPage::new"
 trigger = "key"
 keys = ["文本输入"]
 precondition = "输入、改词或删除关键词"
-result = "按对象名称做不区分大小写的普通子串匹配。当前范围的所有已加载页应用同一条件，继承原序、保留源行和分页 token。过滤和由此产生的选中变化发出零业务 RPC，导航选择和其他工作区绑定保持原样。"
+result = "按对象或本地已保存查询的名称做不区分大小写的普通子串匹配。当前范围的所有已加载页应用同一条件，继承原序、保留源行和分页 token。过滤和由此产生的选中变化发出零业务 RPC，导航选择和其他工作区绑定保持原样。"
 source = "src/tabs.rs::ObjectsPage::apply_filter"
 
 [[component.interaction]]
@@ -233,7 +233,7 @@ source = "src/tabs.rs::ObjectsPage::show、TabSet::browse_objects"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "fa9e649149de"
+spec_hash = "8a8bdc6b0860"
 evidence = "test_15_refresh_regressions.py::test_objects_filter_at_each_density_in_narrow_workspace，三档缩窗后聚焦、检索、清词和零 RPC。"
 
 [[component]]
@@ -625,3 +625,24 @@ source = "src/tabs.rs::ObjectsPage::show_empty"
 state = "done"
 spec_hash = "95161dc3c288"
 evidence = "test_01_startup.py：握手后的空态工作区。test_16_workspace_context.py::test_navigation_target_and_clear_selection：浏览会话断开后清词并回到空态，不读取其它连接。"
+
+[[component]]
+id = "objects_page.queries"
+parent = "objects_page"
+display_name = "已保存查询"
+kind = "control"
+status = "active"
+native_control = "gtk:GtkListView"
+a11y.name = "已保存查询"
+style.metrics = ["font_ui", "table_top_button"]
+
+[[component.interaction]]
+trigger = "load"
+precondition = "从已确认的数据库目标进入 Queries"
+result = "按连接档案和数据库列出本地查询名称及修改时间。沿用 Objects 检索和刷新。新建打开对应数据库的空白编辑器。双击或选择「打开查询」载入 SQL 并核对原数据库上下文，不执行。选中行及其右键菜单可重命名或确认删除；同名、过期或存储错误有提示，打开的编辑器保留草稿。"
+source = "src/tabs/saved_queries.rs"
+
+[component.sync.linux]
+state = "done"
+spec_hash = "d6231fcb6702"
+evidence = "scripts/run-ui-tests-isolated.sh tests/ui/linux/test_49_saved_queries.py"

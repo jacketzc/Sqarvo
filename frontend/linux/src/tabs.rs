@@ -69,6 +69,7 @@ mod objects_grid;
 mod objects_toolbar;
 mod presentation;
 mod reconnect;
+mod saved_queries;
 mod schema_commands;
 mod strip_input;
 mod strip_menu;
@@ -835,7 +836,7 @@ pub enum KindShortcut {
     Procedures,
     /// 触发器。
     Triggers,
-    /// 已保存的查询（本版没有这一层）。
+    /// 已保存的本地查询。
     Queries,
 }
 
@@ -1064,6 +1065,7 @@ fn scope_name(parent: &ObjectRef) -> String {
 pub struct ObjectsPage {
     root: gtk::Box,
     stack: gtk::Stack,
+    queries: Rc<saved_queries::Panel>,
     /// 空态页（`set_empty_text` 可改文案：启动态与连接态同一份实现，只是措辞不同）。
     empty: adw::StatusPage,
     /// 空态文案的**默认值**：`show_empty` 回到它，`show_unavailable` 的临时文案不会残留。
@@ -1281,6 +1283,8 @@ impl ObjectsPage {
         stack.set_vexpand(true);
         stack.add_named(&empty, Some("empty"));
         stack.add_named(&content, Some("list"));
+        let queries = saved_queries::Panel::new();
+        stack.add_named(&queries.root, Some(saved_queries::PAGE));
         stack.set_visible_child_name("empty");
 
         let root = gtk::Box::builder()
@@ -1299,6 +1303,7 @@ impl ObjectsPage {
         let page = Rc::new(Self {
             root,
             stack,
+            queries,
             empty,
             empty_text: RefCell::new(empty_text),
             kind: RefCell::new(None),
@@ -1341,7 +1346,11 @@ impl ObjectsPage {
             let weak = Rc::downgrade(&page);
             page.filter_entry.connect_changed(move |entry| {
                 if let Some(page) = weak.upgrade() {
-                    page.apply_filter(entry.text().as_str());
+                    if page.kind_shortcut() == Some(KindShortcut::Queries) {
+                        page.queries.apply_filter(entry.text().as_str());
+                    } else {
+                        page.apply_filter(entry.text().as_str());
+                    }
                 }
             });
         }
@@ -1355,6 +1364,10 @@ impl ObjectsPage {
                 };
                 match key {
                     gtk::gdk::Key::Escape => page.filter_entry.set_text(""),
+                    gtk::gdk::Key::Down
+                        if modifiers.is_empty()
+                            && page.kind_shortcut() == Some(KindShortcut::Queries)
+                            && page.queries.focus_result() => {}
                     gtk::gdk::Key::Down
                         if modifiers.is_empty() && page.visible_rows.n_items() > 0 =>
                     {
@@ -1462,7 +1475,11 @@ impl ObjectsPage {
         let weak = Rc::downgrade(self);
         self.toolbar.refresh.connect_clicked(move |_| {
             if let Some(page) = weak.upgrade() {
-                page.run_command(Command::Refresh);
+                if page.kind_shortcut() == Some(KindShortcut::Queries) {
+                    page.queries.reload();
+                } else {
+                    page.run_command(Command::Refresh);
+                }
             }
         });
         let weak = Rc::downgrade(self);
@@ -1485,6 +1502,13 @@ impl ObjectsPage {
     }
 
     fn update_toolbar(&self) {
+        let queries = self.kind_shortcut() == Some(KindShortcut::Queries);
+        self.toolbar.more.set_visible(!queries);
+        if queries {
+            self.toolbar.set_create_command(None);
+            self.toolbar.set_availability(true, false, false);
+            return;
+        }
         let has_scope = self.scope.borrow().is_some() && self.commands.borrow().is_some();
         let create = self.saved_scope().and_then(|(scope, kinds)| {
             self.commands.borrow().as_ref()?.create_command(&Target {
@@ -1639,9 +1663,9 @@ impl ObjectsPage {
         self.update_counts();
         self.status.set_text("");
         self.more.set_visible(false);
+        self.kind.replace(None);
         self.update_toolbar();
         self.apply_empty_text();
-        self.kind.replace(None);
         self.columns.button.set_visible(false);
         self.stack.set_visible_child_name("empty");
     }
@@ -1653,6 +1677,9 @@ impl ObjectsPage {
         parent: ObjectRef,
         kinds: Vec<ObjectKind>,
     ) {
+        if self.kind_shortcut() == Some(KindShortcut::Queries) {
+            self.show_empty();
+        }
         let key = (parent.clone(), kinds.clone());
         let same_scope = self.scope.borrow().as_ref() == Some(&key);
         self.kind.replace(KindShortcut::of_kinds(&kinds));
@@ -2538,6 +2565,14 @@ impl TabSet {
         };
         let (target, available) = match &tab.kind {
             TabKind::Objects => {
+                if let Some(target) = self
+                    .objects
+                    .borrow()
+                    .as_ref()
+                    .and_then(|page| self.saved_queries_context(page))
+                {
+                    return target;
+                }
                 let Some((scope, _)) = self
                     .objects
                     .borrow()
@@ -2708,6 +2743,10 @@ impl TabSet {
         let Some(objects) = self.objects.borrow().clone() else {
             return;
         };
+        if objects.kind_shortcut() == Some(KindShortcut::Queries) {
+            objects.queries.reload();
+            return;
+        }
         let Some((parent, _)) = objects.saved_scope() else {
             eprintln!("[objects] 主动重新加载：没有可用作用域，跳过");
             return;
@@ -2891,6 +2930,7 @@ impl TabSet {
     /// 固定 `Objects` 页：钉在最左、只显示图标、没有关闭按钮。
     fn add_objects_page(self: &Rc<Self>) {
         let objects = ObjectsPage::new();
+        self.install_saved_queries(&objects);
         self.objects.replace(Some(Rc::clone(&objects)));
 
         objects.scope_settled.replace(Some({
@@ -3087,6 +3127,7 @@ impl TabSet {
         let title = kind.title();
 
         let sql = self.build_sql_page(&tab_id);
+        self.install_query_save(&tab_id, &sql);
         let page = if qa::sql_layout_container() {
             self.view
                 .add_page(&qa::WorkspaceLayoutContainer::new(sql.widget()), None)
@@ -3913,6 +3954,7 @@ impl TabSet {
         let Some(tab) = self.current() else {
             return;
         };
+        self.sync_query_save_controls(&tab);
         // 筛选与排序面板是「某个表标签自己的独立窗口」：切走标签时必须收起，否则它会
         // 悬在另一个标签的数据上，用户会以为那些条件作用于眼前这张表。
         {
@@ -4743,6 +4785,7 @@ impl TabSet {
         tab.catalog.revision.set(revision);
         tab.catalog.switching.set(true);
         sql.set_session_ready(false);
+        self.sync_query_save_controls(&tab);
         eprintln!("[tabs] 标签 {tab_id} 请求切库");
         let weak = Rc::downgrade(self);
         let id = tab_id.to_owned();

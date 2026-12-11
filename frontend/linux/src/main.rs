@@ -34,6 +34,7 @@ mod proto;
 mod qa;
 mod result_edit;
 mod results;
+mod saved_queries;
 mod schema_dialog;
 mod schema_settlement;
 mod shell;

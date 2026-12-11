@@ -1296,3 +1296,24 @@ source = "src/tabs.rs:2790、src/tabs.rs:2799、src/tabs.rs:2713"
 state = "done"
 spec_hash = "c6d12ab71b55"
 evidence = "tests/ui/linux/results/run.DmA8Fxr9/report.json：草稿关闭取消。tests/ui/linux/results/run.ID18uRL0/report.json：关闭取消后同时保留 SQL、待提交结果行及提交能力。tests/ui/linux/results/run.TIP6OYEv/runner.log：延期重绑的取消交接。"
+
+[[component]]
+id = "tabs.query.saved_queries"
+parent = "tabs.query"
+display_name = "保存查询与查询另存为"
+kind = "control"
+status = "active"
+native_control = "gtk:GtkButton"
+a11y.name = "保存查询"
+style.metrics = ["table_top_button", "query_toolbar_item_gap"]
+
+[[component.interaction]]
+trigger = "click"
+precondition = "编辑器会话已确认连接档案和数据库"
+result = "缺少已确认数据库时按钮禁用并提供原因。首次保存及另存为需输入名称；保存现有查询检查归属和版本。连接或数据库变更后可另存为。成功保存后仅后续修改视为草稿；存储失败保留编辑内容。"
+source = "src/tabs/saved_queries.rs"
+
+[component.sync.linux]
+state = "done"
+spec_hash = "f6ec51f498a8"
+evidence = "scripts/run-ui-tests-isolated.sh tests/ui/linux/test_49_saved_queries.py"

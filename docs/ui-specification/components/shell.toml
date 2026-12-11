@@ -372,7 +372,7 @@ a11y.name = "主工具条"
 impl_notes = [
   "窗口级单行工具条，位于标题栏下。左侧为连接、新建查询和分隔后的对象分类；弹性空间内显示实际目标，右侧为导航、专注、信息面板三个布局控制。",
   "GTK 原生按钮与标签的自然宽度决定分类收纳和动作图标化；始终保留实际可用范围内的关键入口。",
-  "分类按 Tables、Views、Functions、Procedures、Triggers 排列，以 Action Context 与浏览会话能力决定是否出现。高亮读取活动工作区类型或 Objects 实际分类；普通 SQL 无分类高亮。",
+  "分类按 Tables、Views、Functions、Procedures、Triggers、Queries 排列。元数据入口由 Action Context 和浏览会话能力决定；Queries 使用同一数据库目标读取本地资源。高亮读取活动工作区类型或 Objects 实际分类；普通 SQL 无分类高亮。",
 ]
 
 [[component.interaction]]
@@ -576,13 +576,22 @@ id = "shell.toolbar.queries"
 parent = "shell.toolbar"
 display_name = "种类入口「Queries」"
 kind = "control"
-status = "removed"
-removed_in = "v0.2.5"
-removed_reason = "退役打开未实现说明页的 Queries 占位入口。已有实现且目标支持时可再引入实际管理命令。"
+status = "active"
+native_control = "gtk:GtkButton"
+a11y.name = "Queries"
+style.slot = "toolbar"
+style.metrics = ["toolbar_button_height", "font_ui"]
+
+[[component.interaction]]
+trigger = "click"
+precondition = "当前操作目标为已连接档案的数据库"
+result = "在固定 Objects 页打开目标数据库的本地已保存查询列表。空间不足时从全局 More 进入。"
+source = "src/ui.rs::execute_toolbar_command"
 
 [component.sync.linux]
-state = "removed"
-evidence = "test_01_startup.py 与 test_15_refresh_regressions.py::test_objects_unimplemented_kind_hidden_after_refresh：启动与刷新后均隐藏 Queries。"
+state = "done"
+spec_hash = "342be3427070"
+evidence = "scripts/run-ui-tests-isolated.sh tests/ui/linux/test_49_saved_queries.py"
 
 [[component]]
 id = "shell.toolbar.target"

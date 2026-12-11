@@ -1350,6 +1350,9 @@ fn toolbar_target(state: &UiState, workspace: &Workspace) -> ToolbarTarget {
 }
 
 fn supports_category(workspace: &Workspace, action: &TargetState, kind: KindShortcut) -> bool {
+    if kind == KindShortcut::Queries {
+        return matches!(action, TargetState::Available(target) if target.scope.is_some());
+    }
     let group = match kind {
         KindShortcut::Tables => KindGroup::Tables,
         KindShortcut::Views => KindGroup::Views,
@@ -1576,6 +1579,11 @@ fn execute_toolbar_command(workspace: &Workspace, command: ToolbarCommand, targe
                 .new_query_tab_for_target(target.action.clone())
             {
                 eprintln!("[tabs] 新建查询标签被拒绝：{message}");
+            }
+        }
+        ToolbarCommand::Browse(KindShortcut::Queries) => {
+            if let TargetState::Available(action) = &target.action {
+                workspace.tabs.browse_saved_queries(action.clone());
             }
         }
         ToolbarCommand::Browse(kind) => {

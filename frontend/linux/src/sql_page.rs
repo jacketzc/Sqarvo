@@ -27,7 +27,7 @@ use crate::backend::table::{ApplyReport, InsertReport};
 use crate::backend::worker::{SubmitOptions, TableEvent};
 use crate::data_page::{RowOp, RowOpsState};
 use crate::l10n;
-use crate::layout::{Gap, gap};
+use crate::layout::{self, Gap, gap};
 use crate::proto::services::v1::{ObjectRef, QueryEditTarget};
 use crate::qa;
 use crate::result_edit::ResultEdit;
@@ -178,6 +178,10 @@ struct FrozenApply {
 type CompletionInvalidation = dyn Fn(&crate::tabs::structure::Change) -> bool;
 
 pub struct SqlPage {
+    saved_query: RefCell<Option<crate::saved_queries::Query>>,
+    query_save_controls: gtk::Box,
+    query_save_available: Cell<bool>,
+    query_save_busy: Cell<bool>,
     root: gtk::Box,
     disconnect_reason: RefCell<Option<String>>,
     editor: SqlEditor,
@@ -347,10 +351,19 @@ impl SqlPage {
         // 必须可扩展：否则页面按自然高度布局，结果表会溢出到窗口外（被底部状态行遮住）。
         root.set_vexpand(true);
         root.set_valign(gtk::Align::Fill);
+        let query_save_controls = gtk::Box::new(
+            gtk::Orientation::Horizontal,
+            layout::metrics().query_toolbar_item_gap,
+        );
+        toolbar.add_save_controls(&query_save_controls);
         root.append(toolbar.widget());
         root.append(&split);
 
         let page = Rc::new(Self {
+            saved_query: RefCell::new(None),
+            query_save_controls,
+            query_save_available: Cell::new(false),
+            query_save_busy: Cell::new(false),
             root,
             disconnect_reason: RefCell::new(None),
             editor,
@@ -643,7 +656,99 @@ impl SqlPage {
         }
     }
 
+    pub(crate) fn connect_query_save(&self, dispatch: impl Fn(bool) + 'static) {
+        let dispatch = Rc::new(dispatch);
+        for (save_as, key) in [
+            (false, "tabs.saved_query_save"),
+            (true, "tabs.saved_query_save_as"),
+        ] {
+            let button = gtk::Button::with_label(l10n::t(key));
+            button.add_css_class("query-control");
+            let dispatch = dispatch.clone();
+            button.connect_clicked(move |_| dispatch(save_as));
+            self.query_save_controls.append(&button);
+        }
+        self.sync_query_save_controls();
+    }
+
+    pub(crate) fn set_query_save_available(&self, available: bool) {
+        if self.query_save_available.replace(available) != available {
+            self.sync_query_save_controls();
+        }
+    }
+
+    pub(crate) fn begin_query_save(&self) -> bool {
+        if !self.query_save_controls.is_sensitive() {
+            return false;
+        }
+        self.query_save_busy.set(true);
+        self.sync_query_save_controls();
+        true
+    }
+
+    pub(crate) fn end_query_save(&self) {
+        self.query_save_busy.set(false);
+        self.sync_query_save_controls();
+    }
+
+    fn sync_query_save_controls(&self) {
+        let reason = if self.query_save_busy.get() {
+            Some(l10n::t("tabs.saved_query_saving"))
+        } else if !self.query_save_available.get() {
+            Some(l10n::t("tabs.saved_query_scope"))
+        } else {
+            None
+        };
+        self.query_save_controls.set_sensitive(reason.is_none());
+        self.query_save_controls.set_tooltip_text(reason);
+        let mut control = self.query_save_controls.first_child();
+        while let Some(button) = control {
+            button.set_sensitive(reason.is_none());
+            button.update_property(&[gtk::accessible::Property::Description(
+                reason.unwrap_or_default(),
+            )]);
+            control = button.next_sibling();
+        }
+    }
+
+    pub(crate) fn record_saved_query(&self, query: crate::saved_queries::Query) {
+        self.saved_query.replace(Some(query));
+    }
+
+    pub(crate) fn announce_query_saved(&self) {
+        self.toolbar
+            .show_notice(Some(l10n::t("tabs.saved_query_saved")));
+    }
+
+    pub(crate) fn saved_query(&self) -> Option<crate::saved_queries::Query> {
+        self.saved_query.borrow().clone()
+    }
+
+    pub(crate) fn rename_saved_query(
+        &self,
+        previous: &crate::saved_queries::Summary,
+        current: &crate::saved_queries::Summary,
+    ) {
+        if let Some(query) = self.saved_query.borrow_mut().as_mut() {
+            query.apply_rename(previous, current);
+        }
+    }
+
+    pub(crate) fn detach_saved_query(&self, id: &str) {
+        if self
+            .saved_query
+            .borrow()
+            .as_ref()
+            .is_some_and(|query| query.id == id)
+        {
+            self.saved_query.take();
+        }
+    }
+
     pub fn has_unsaved_sql(&self) -> bool {
+        if let Some(query) = self.saved_query.borrow().as_ref() {
+            return self.sql() != query.sql;
+        }
         let buffer = self.editor.buffer();
         buffer
             .start_iter()

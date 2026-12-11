@@ -217,8 +217,8 @@ status = "done"
 
 [[entry]]
 key = "shell.tooltip_kind_queries"
-zh = "已保存的查询：尚未实现（点开看说明）"
-en = "Saved queries: not implemented yet (open for the explanation)"
+zh = "浏览当前数据库的已保存查询"
+en = "Browse saved queries for the current database"
 status = "done"
 
 [[entry]]
