@@ -6119,6 +6119,10 @@ fn build_main_menu() -> MainMenu {
     let help = gio::Menu::new();
     // #139：后端版本 / 协议 / PID / 端点文件 / 驱动清单都在「关于 Squarvo」里，
     // 不再单独占一个「诊断信息」入口。
+    help.append(
+        Some(l10n::t("shell.menu.open_log_directory")),
+        Some("win.open-log-directory"),
+    );
     help.append(Some(l10n::t("shell.menu.about")), Some("win.about"));
     menu.append_submenu(Some(l10n::t("shell.menu.help")), &help);
 
@@ -6506,6 +6510,26 @@ fn install_window_actions(
         });
     }
 
+    let open_log_directory = gio::SimpleAction::new("open-log-directory", None);
+    {
+        let state = Rc::downgrade(state);
+        open_log_directory.connect_activate(move |_, _| {
+            let state = state.clone();
+            glib::MainContext::default().spawn_local(async move {
+                let Some(active) = state.upgrade() else {
+                    return;
+                };
+                let window = active.window.clone();
+                drop(active);
+                if let Err(message) = crate::logs::open_directory(&window).await
+                    && let Some(state) = state.upgrade()
+                {
+                    show_message(&state, l10n::t("shell.logs.open_failed"), l10n::t(message));
+                }
+            });
+        });
+    }
+
     let about = gio::SimpleAction::new("about", None);
     {
         let state = Rc::clone(state);
@@ -6605,6 +6629,7 @@ fn install_window_actions(
         &delete_row,
         &export_csv,
         &about,
+        &open_log_directory,
         &tier_compact,
         &tier_comfortable,
         &tier_large,
@@ -7882,6 +7907,16 @@ mod tests {
         assert_eq!(
             menu_actions(&theme_section),
             ["win.theme-system", "win.theme-light", "win.theme-dark"].map(str::to_owned)
+        );
+
+        let help = submenu_model(&model, "帮助").expect("帮助子菜单");
+        assert_eq!(
+            menu_labels(&help),
+            ["打开日志目录", "关于 Squarvo"].map(str::to_owned)
+        );
+        assert_eq!(
+            menu_actions(&help),
+            ["win.open-log-directory", "win.about"].map(str::to_owned)
         );
 
         let density = submenu_model(&view, "界面密度").expect("界面密度子菜单");

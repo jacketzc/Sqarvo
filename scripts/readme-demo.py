@@ -422,7 +422,7 @@ def launch(args, run, stack):
         f"export {key}='{env[key]}'\n" for key in ("DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS", "XDG_CONFIG_HOME")
     ))
     app = stack.enter_context(service(
-        [args.desktop, "--lang", "en", "--theme", "light", "--tier", "compact",
+        [args.desktop, "--lang", "en", "--theme", args.theme, "--tier", "compact",
          "--window-size", "1660x1000"], env, run / "app.log", cwd=run,
     ))
     print(f"Private showcase session: {run} (frontend PID {app.pid})")
@@ -440,6 +440,7 @@ def main():
     parser.add_argument("--backend", type=Path, default=repo / "backend/target/debug/sqarvo-backend")
     parser.add_argument("--mariadb-basedir", type=Path, default=Path("/usr"))
     parser.add_argument("--mariadb-libdir", type=Path, help="library directory for an unpacked MariaDB")
+    parser.add_argument("--theme", choices=("light", "dark"), default="light")
     parser.add_argument("--icon-theme", help="installed GTK icon theme for the private session")
     parser.add_argument("--print-seed-sql", action="store_true", help="print deterministic SQL without starting services")
     args = parser.parse_args()

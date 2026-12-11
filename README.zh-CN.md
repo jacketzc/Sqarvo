@@ -8,13 +8,13 @@
 
 <h1 align="center">Sqarvo</h1>
 
-<p align="center">开源、轻量、跨平台的原生桌面数据库客户端</p>
+<p align="center">面向 SQLite 和 MariaDB 的开源原生桌面客户端</p>
 
-## 为什么是 Sqarvo
+## 核心功能
 
-- **平台原生** — Linux 使用 GTK4 原生控件与交互；没有 Chromium / WebView，没有 JavaScript。
-- **本地数据库服务** — 桌面应用通过独立的 Rust 伴生进程访问数据库。
-- **简洁** — 只留日常要用的：连接数据库、写 SQL、看数据、MCP 控制。
+- **浏览和编辑数据**——从对象树浏览数据库，查看结构和 DDL，提交前先在本地暂存编辑。
+- **编写和执行 SQL**——原生 GTK4 编辑器提供语法高亮、补全和独立结果集。
+- **连接本地 Agent**——可选的 MCP 服务复用连接档案，并提供明确的访问控制。
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/linux-main-window-dark.png">
@@ -22,7 +22,7 @@
   <img alt="Sqarvo 原生数据库客户端，展示订单表格、对象树和表结构信息面板" src="docs/assets/screenshots/linux-main-window.png">
 </picture>
 
-## 下载
+## 下载与安装
 
 - **Nightly（Linux amd64）**——每天 10:00（北京时间）用 `main` 最新提交构建，验证通过后
   发布到固定的 [Sqarvo Nightly Release](https://github.com/jacketzc/Sqarvo/releases/tag/nightly)
@@ -34,14 +34,13 @@
 
   将示例文件名换成实际下载的资产名。包的目标环境为 Ubuntu 26.04 amd64。
   用 `dpkg-deb -f ./sqarvo_<version>_amd64.deb Depends` 查看下载包的实际运行依赖。
-  GtkSourceView 的编译下限是 5.0，本次 DEB 从 ELF 推导出的依赖是
-  `libgtksourceview-5-0 (>= 5.2.0)`。
+  GtkSourceView 的编译下限是 5.0。
   每个 Nightly 条目都带对应 commit SHA、Debian 包版本与 SHA-256。
   见 [Linux 安装与打包说明](packaging/linux/README.md)。
 - **正式版本**——版本发布后，使用随该版本提供的 `.deb`。范围与验证状态见
   [v0.2.3.3 发布说明](docs/releases/v0.2.3.3.md)。
 
-## 当前状态
+## 支持的平台与数据库
 
 Linux 是 Active 前端，已可端到端使用 SQLite 与 MariaDB。旧 Windows C# 前端已退役，Windows 为
 Rewriting，macOS 为 Planned。前端发布与 UI 验收只覆盖 Active 平台。Rust 后端与 MCP 保留 Windows 支持。
@@ -60,7 +59,7 @@ Rewriting，macOS 为 Planned。前端发布与 UI 验收只覆盖 Active 平台
 
 在 Objects 页选择**新建视图**并输入 SELECT。支持预览时，可在创建前用**预览数据**以当前数据库账号读取最多 100 行。两种设计器都可用**保存**预览支持的变更对应的实际 SQL 和风险。符合条件的 SQLite 和 MariaDB 已有视图可以编辑，保留原有输出列名和顺序。MariaDB 会在派发 `ALTER VIEW` 前核对结构，其他客户端仍可能在这期间修改对象。只读视图会说明原因。可在右侧信息面板的 **DDL** 页查看或复制已有视图的数据库原文。见[结构管理契约](docs/api/schema-service.md)。
 
-## 目录结构
+## 架构与目录结构
 
 ```text
 proto/                 Proto 契约（前后端唯一事实来源）
@@ -74,7 +73,8 @@ tests/                 契约 / 集成测试与测试数据
 packaging/             各平台打包
 ```
 
-分层与职责边界（以及不允许出现的东西）写在 [AGENTS.md](AGENTS.md)。
+GTK4 桌面端启动 Rust 伴生进程，并通过本机私有 gRPC 通信。后端通过 Driver SPI 接入 SQLite 和 MariaDB。
+模块边界见 [AGENTS.md](AGENTS.md)。
 
 ## 构建与运行
 

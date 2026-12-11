@@ -514,3 +514,27 @@ key = "shell.tooltip_kind_triggers"
 zh = "浏览当前数据库的触发器"
 en = "Browse triggers in the current database"
 status = "done"
+
+[[entry]]
+key = "shell.menu.open_log_directory"
+zh = "打开日志目录"
+en = "Open Log Directory"
+status = "done"
+
+[[entry]]
+key = "shell.logs.open_failed"
+zh = "无法打开日志目录"
+en = "Could not open the log directory"
+status = "done"
+
+[[entry]]
+key = "shell.logs.directory_unavailable"
+zh = "日志目录不可用。"
+en = "The log directory is unavailable."
+status = "done"
+
+[[entry]]
+key = "shell.logs.launch_failed"
+zh = "无法通过系统文件管理器打开日志目录。"
+en = "The system file manager could not open the log directory."
+status = "done"

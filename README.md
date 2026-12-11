@@ -8,13 +8,13 @@
 
 <h1 align="center">Sqarvo</h1>
 
-<p align="center">An open-source, lightweight, native desktop database client.</p>
+<p align="center">An open-source, native desktop client for SQLite and MariaDB.</p>
 
-## Why Sqarvo
+## Core features
 
-- **Natively built** — GTK4 on Linux, with native controls and interaction conventions; no Chromium / WebView, no JavaScript.
-- **Local database service** — the desktop uses a separate Rust companion process.
-- **Minimal UI** — only what daily work needs: connect, write SQL, browse data, MCP control.
+- **Browse and edit data** — explore the object tree, inspect schema and DDL, and stage edits before committing.
+- **Write and run SQL** — use the native GTK4 editor with syntax highlighting, completion, and separate result sets.
+- **Connect local agents** — use the optional MCP server with the same connection profiles and explicit access controls.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/linux-main-window-dark.png">
@@ -22,7 +22,7 @@
   <img alt="Sqarvo native database client showing the orders grid, object tree, and table structure Inspector" src="docs/assets/screenshots/linux-main-window.png">
 </picture>
 
-## Download
+## Download and install
 
 - **Nightly (Linux amd64)** — the scheduled build runs at 10:00 Beijing time using the latest `main`
   commit. Successful builds are published to the fixed [Sqarvo Nightly release](https://github.com/jacketzc/Sqarvo/releases/tag/nightly)
@@ -35,13 +35,12 @@
   Replace the example filename with the downloaded asset. The package targets Ubuntu 26.04 amd64.
   Check the downloaded package's runtime requirements with
   `dpkg-deb -f ./sqarvo_<version>_amd64.deb Depends`. The GtkSourceView build minimum is 5.0.
-  The ELF-derived dependency for this DEB is `libgtksourceview-5-0 (>= 5.2.0)`.
   Each Nightly entry carries its commit SHA, Debian package version, and SHA-256. See the
   [Linux installation and packaging guide](packaging/linux/README.md).
 - **Stable** — use the `.deb` attached to a published versioned release when available. See the
   [v0.2.3.3 release notes](docs/releases/v0.2.3.3.md) for its scope and verification status.
 
-## Status
+## Supported platforms and databases
 
 Linux is the Active frontend and works end to end with SQLite and MariaDB. The old Windows C# frontend
 has been retired. Windows is Rewriting and macOS is Planned. Frontend releases and UI checks cover Active
@@ -66,7 +65,7 @@ In the Objects page, choose **New Table** or open a table’s context menu and c
 
 Choose **New View** in Objects and enter a SELECT. When available, **Preview Data** reads up to 100 rows using your database account before the view exists. In both designers, **Save** previews the actual SQL and its risks for supported changes. Eligible existing SQLite and MariaDB views can be edited while retaining their published column names and order. MariaDB checks the structure before sending `ALTER VIEW`, and another client can still change it in between. Read-only views show the reason. Open **DDL** in the Inspector to see or copy the existing view's exact database definition. See the [structure management contract](docs/api/schema-service.md).
 
-## Repository layout
+## Architecture and repository layout
 
 ```text
 proto/                 Protobuf contracts (single source of truth)
@@ -81,7 +80,8 @@ tests/                 Contract / integration tests and fixtures
 packaging/             Per-platform packaging
 ```
 
-Layer boundaries, and what may never appear in each layer, are in [AGENTS.md](AGENTS.md).
+The GTK4 desktop starts a Rust companion process and communicates with it over private local gRPC.
+The backend uses Driver SPI for SQLite and MariaDB. See [AGENTS.md](AGENTS.md) for module boundaries.
 
 ## Build and run
 

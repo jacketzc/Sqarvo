@@ -164,15 +164,15 @@ impl_notes = [
 [[component.interaction]]
 trigger = "click"
 precondition = "窗口存在"
-result = "展开主菜单：文件（新建连接 / 新建查询标签 / 退出）、视图（清除选择 / 深色模式 ▸ 跟随系统 / 浅色 / 深色、界面密度 ▸ 紧凑 / 舒适 / 大、语言 ▸ 跟随系统 / 简体中文 / English）、MCP（管理页）、帮助（关于 Squarvo）；弹出时刷新界面密度的勾选、条目文字（放不下时追加「，放不下」）与逐项可用性；语言的勾选反映当前偏好，点选改生效值时弹重启确认；在重启确认或关闭守卫中取消时保留当前语言及工作区"
+result = "展开主菜单：文件（新建连接 / 新建查询标签 / 退出）、视图（清除选择 / 深色模式 ▸ 跟随系统 / 浅色 / 深色、界面密度 ▸ 紧凑 / 舒适 / 大、语言 ▸ 跟随系统 / 简体中文 / English）、MCP（管理页）、帮助（打开日志目录 / 关于 Squarvo）；弹出时刷新界面密度的勾选、条目文字（放不下时追加「，放不下」）与逐项可用性；语言的勾选反映当前偏好，点选改生效值时弹重启确认；在重启确认或关闭守卫中取消时保留当前语言及工作区"
 source = "src/ui.rs:4945、src/ui.rs:321"
 
 platform_notes.windows = "v0.2.5 起不再是 MenuBar：标题行右侧一个 Button（Segoe MDL2 Assets 字形 E700）+ Button.Flyout 里的 MenuFlyout，两个 MenuFlyoutSubItem（文件 / 帮助）装同一批条目（「表 → 导出 CSV」已随改动确认单 #1 / #198 删除），条目名与接线未变。旧实现里 MenuBar/MenuBarItem 的 FontSize 不生效（A/B 像素 diff 零变化）这条随 MenuBar 一起消失；MenuFlyoutItem 的 FontSize 取 Size.FontUi，弹层是否完全尊重未单独核对。"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "6a320230b242"
-evidence = "tests/ui/linux/results/run.x16Mog9W/report.json：草稿创建、编辑、关闭与退出取消、语言重启取消、服务恢复。"
+spec_hash = "13784298d13b"
+evidence = "tests/ui/linux/results/run.x16Mog9W/report.json：草稿创建、编辑、关闭与退出取消、语言重启取消、服务恢复。 隔离 test_01_startup.py::test_open_log_directory_unavailable 核对动作与提示；cargo test mcp_management_has_a_top_level_menu_item 核对帮助子菜单。"
 
 [[component]]
 id = "shell.menu.new_connection"
@@ -312,6 +312,26 @@ source = "src/ui.rs:377"
 state = "removed"
 spec_hash = ""
 evidence = "build_main_menu 不再挂「表」子菜单（src/ui.rs:4945-4953）；菜单按钮 tooltip 已改「主菜单（文件 / 视图 / 帮助）」（src/ui.rs:208）；win.export-csv 与 Ctrl+Shift+E 保留（src/ui.rs:5328、377）"
+
+[[component]]
+id = "shell.menu.open_log_directory"
+parent = "shell.menu"
+display_name = "帮助 → 打开日志目录"
+kind = "item"
+status = "active"
+style.metrics = ["font_ui"]
+a11y.name = "打开日志目录"
+
+[[component.interaction]]
+trigger = "click"
+precondition = "窗口存在"
+result = "用系统文件管理器打开配置的日志所在目录；目录不可用或启动文件管理器失败时显示原因。"
+source = "src/logs.rs、src/ui.rs"
+
+[component.sync.linux]
+state = "done"
+spec_hash = "d06eade711c3"
+evidence = "隔离 test_01_startup.py::test_open_log_directory_uses_file_manager 与 test_open_log_directory_unavailable 通过，核对默认处理器收到隔离日志目录和路径不可用时的提示。"
 
 [[component]]
 id = "shell.menu.about"
