@@ -154,6 +154,7 @@ fn browse_table_response_field_numbers_are_frozen() {
             (9, "total_kind"),
             // #127：只追加，10 留空未用（按 Issue 约定取 11）。
             (11, "total_skipped"),
+            (12, "browse_edit_proof"),
         ],
     );
 
