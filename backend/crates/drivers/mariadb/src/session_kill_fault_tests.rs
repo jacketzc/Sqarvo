@@ -234,6 +234,9 @@ async fn late_native_kill_does_not_retire_a_buffered_script_session() {
 #[ignore = "requires the disposable MySQL plaintext fixture"]
 async fn additional_native_script_sets_cannot_be_published_as_complete() {
     tokio::time::timeout(Duration::from_secs(12), async {
+        const CALL: &str = "CALL d02_multi_result_probe()";
+        const MISMATCH: ErrorCode = ErrorCode::from_static("query.result_set_mismatch");
+
         let (params, secret) = fixture();
         let config = MariaDbConfig::from_params(&params, Some(&secret)).unwrap();
         let mut observer = Conn::new(config.opts.clone()).await.unwrap();
@@ -243,23 +246,39 @@ async fn additional_native_script_sets_cannot_be_published_as_complete() {
             )
             .await
             .unwrap();
+        for statement in [CALL, "CALL d02_multi_result_probe(); SELECT 7"] {
+            let session = MariaDbSession::connect(
+                MariaDbConfig::from_params(&params, Some(&secret)).unwrap(),
+            )
+            .await
+            .unwrap();
+            let outcome = session
+                .execute(ExecuteRequest {
+                    query_id: QueryId::new(),
+                    sql: statement.into(),
+                    max_rows: Some(1),
+                    timeout: None,
+                })
+                .await;
+            assert_eq!(outcome.unwrap_err().code(), MISMATCH);
+            assert!(session.wait_unsettled_operation_retired().await);
+            session.close().await.unwrap();
+        }
         let session = MariaDbSession::connect(config).await.unwrap();
         let outcome = session
-            .execute(ExecuteRequest {
+            .execute_parameterized(ParameterizedExecuteRequest {
                 query_id: QueryId::new(),
-                sql: "CALL d02_multi_result_probe(); SELECT 7".into(),
+                sql: CALL.into(),
+                params: Vec::new(),
                 max_rows: Some(1),
                 timeout: None,
             })
             .await;
-        assert_eq!(
-            outcome.unwrap_err().code(),
-            ErrorCode::from_static("query.result_set_mismatch"),
-        );
+        assert_eq!(outcome.unwrap_err().code(), MISMATCH);
         assert!(session.wait_unsettled_operation_retired().await);
+        session.close().await.unwrap();
         let independent: Option<u8> = observer.query_first("SELECT 42").await.unwrap();
         assert_eq!(independent, Some(42));
-        session.close().await.unwrap();
         observer.disconnect().await.unwrap();
     })
     .await

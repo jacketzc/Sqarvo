@@ -2087,18 +2087,7 @@ async fn serve_script(
     // Script summaries have one slot per SQL segment. A stored procedure may
     // produce extra sets, so confirm the native command has reached its end
     // before exposing these summaries or disabling out-of-band cancellation.
-    let terminal_error = match result.stream::<MyRow>().await {
-        Ok(None) => None,
-        Ok(Some(_)) => Some(Error::new(
-            ErrorCode::from_static("query.result_set_mismatch"),
-            ErrorCategory::Unavailable,
-            "The script returned additional result sets and its outcome cannot be verified",
-        )),
-        Err(error) => Some(stream_error(error, state)),
-    };
-    if let Some(error) = terminal_error {
-        note_transaction_failure(state, &error);
-        state.retire(Retirement::Query);
+    if let Err(error) = confirm_result_end(&mut result, state).await {
         let _ = reply.send(Err(error));
         state.clear_active();
         return true;
@@ -2279,6 +2268,29 @@ async fn serve_script(
     }
 }
 
+/// Confirm the native response reached its terminal packet. The public query
+/// API represents one result per SQL statement and cannot label extra sets.
+async fn confirm_result_end<P>(
+    result: &mut mysql_async::QueryResult<'_, '_, P>,
+    state: &SharedState,
+) -> Result<()>
+where
+    P: mysql_async::prelude::Protocol + Unpin,
+{
+    let error = match result.stream::<MyRow>().await {
+        Ok(None) => return Ok(()),
+        Ok(Some(_)) => Error::new(
+            ErrorCode::from_static("query.result_set_mismatch"),
+            ErrorCategory::Unavailable,
+            "The database returned additional result sets and the command outcome cannot be verified",
+        ),
+        Err(error) => stream_error(error, state),
+    };
+    note_transaction_failure(state, &error);
+    state.retire(Retirement::Query);
+    Err(error)
+}
+
 /// 脚本执行错误附加失败位置（#188，口径对齐 SQLite #187）。
 ///
 /// 取消保留既有 `QUERY_CANCELLED` 语义（不附位置）；其它错误保留驱动分类，
@@ -2420,6 +2432,18 @@ where
     let columns = result.columns().filter(|columns| !columns.is_empty());
     let Some(columns) = columns else {
         let affected = result.affected_rows();
+        if let Err(error) = result.next().await {
+            let error = stream_error(error, state);
+            note_transaction_failure(state, &error);
+            let _ = reply.send(Err(error));
+            state.clear_active();
+            return false;
+        }
+        if let Err(error) = confirm_result_end(&mut result, state).await {
+            let _ = reply.send(Err(error));
+            state.clear_active();
+            return true;
+        }
         let summary = StatementSummary {
             index: 0,
             sql_preview: sql_preview(&request.sql),
@@ -2493,9 +2517,18 @@ where
         next_cursor: has_more.then(|| rows_read.to_string()),
         has_more,
     };
-    if has_more {
-        state.set_cursor_open();
+    if !has_more {
+        drop(stream);
+        let terminal = confirm_result_end(&mut result, state).await;
+        let failed = terminal.is_err();
+        let _ = reply.send(terminal.map(|()| ExecutionStart {
+            edit_target,
+            ..ExecutionStart::single(summary, Some(first_batch))
+        }));
+        state.clear_active();
+        return failed;
     }
+    state.set_cursor_open();
     if reply
         .send(Ok(ExecutionStart {
             edit_target,
@@ -2504,10 +2537,6 @@ where
         .is_err()
     {
         // 调用方放弃该查询：释放游标。
-        state.clear_active();
-        return false;
-    }
-    if !has_more {
         state.clear_active();
         return false;
     }
@@ -2658,16 +2687,21 @@ where
                             .saturating_add(u64::try_from(fetched.len()).unwrap_or(u64::MAX));
                         pending = next_pending;
                         let next_cursor = more.then(|| rows_read.to_string());
-                        let _ = reply.send(Ok(ResultBatch {
+                        let batch = ResultBatch {
                             statement_index: 0,
                             rows: fetched,
                             next_cursor,
                             has_more: more,
-                        }));
+                        };
                         if !more {
+                            drop(stream);
+                            let terminal = confirm_result_end(&mut result, state).await;
+                            let failed = terminal.is_err();
+                            let _ = reply.send(terminal.map(|()| batch));
                             state.clear_active();
-                            return false;
+                            return failed;
                         }
+                        let _ = reply.send(Ok(batch));
                     }
                     Err(error) => {
                         note_transaction_failure(state, &error);
