@@ -19,7 +19,7 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/linux-main-window-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="docs/assets/screenshots/linux-main-window.png">
-  <img alt="Sqarvo 原生数据库客户端，展示订单表格、对象树和表结构信息面板" src="docs/assets/screenshots/linux-main-window.png">
+  <img alt="Sqarvo 工作区，包含对象树、数据表格、SQL 编辑器和信息面板" src="docs/assets/screenshots/linux-main-window.png">
 </picture>
 
 ## 下载与安装
@@ -39,6 +39,8 @@
   见 [Linux 安装与打包说明](packaging/linux/README.md)。
 - **正式版本**——版本发布后，使用随该版本提供的 `.deb`。范围与验证状态见
   [v0.2.3.3 发布说明](docs/releases/v0.2.3.3.md)。
+
+[v0.2.3.4 候选说明](docs/releases/v0.2.3.4.md)记录本轮变更。
 
 ## 支持的平台与数据库
 

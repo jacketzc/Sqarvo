@@ -19,7 +19,7 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/linux-main-window-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="docs/assets/screenshots/linux-main-window.png">
-  <img alt="Sqarvo native database client showing the orders grid, object tree, and table structure Inspector" src="docs/assets/screenshots/linux-main-window.png">
+  <img alt="Sqarvo workspace with the object tree, data grid, SQL editor and Inspector" src="docs/assets/screenshots/linux-main-window.png">
 </picture>
 
 ## Download and install
@@ -39,6 +39,8 @@
   [Linux installation and packaging guide](packaging/linux/README.md).
 - **Stable** — use the `.deb` attached to a published versioned release when available. See the
   [v0.2.3.3 release notes](docs/releases/v0.2.3.3.md) for its scope and verification status.
+
+The [v0.2.3.4 candidate notes](docs/releases/v0.2.3.4.md) describe the upcoming changes.
 
 ## Supported platforms and databases
 

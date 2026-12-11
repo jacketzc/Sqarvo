@@ -747,6 +747,19 @@ def test_messages_scroll_to_latest(app_connected):
             A.mouse_scroll(scroll_pane, 100)
             A.wait_until(lambda: abs(value.get_current_value(bar) - end) <= 1,
                          5, "用户可返回最新消息")
+        with step("rerun_follows_by_default"):
+            A.mouse_scroll(scroll_pane, -3)
+            A.wait_until(lambda: value.get_current_value(bar) < end - 1,
+                         5, "重新执行前停在历史位置")
+            ops.write_sql(page, MULTI_INSERT.replace("VALUES ('m", "VALUES ('r"))
+            ops.execute_sql(page)
+            A.wait_until(lambda: "VALUES ('r19'" in ops.messages_log_text(page), 10,
+                         "重新执行后收到本轮最后一条消息")
+            initial = value.get_current_value(bar)
+            expect(value.set_current_value(bar, value.get_maximum_value(bar)), "定位本轮日志末尾")
+            end = value.get_current_value(bar)
+            expect(end > 0 and abs(initial - end) <= 1, "新执行恢复默认跟随",
+                   f"initial={initial}, end={end}")
     finally:
         _close(frame)
 
