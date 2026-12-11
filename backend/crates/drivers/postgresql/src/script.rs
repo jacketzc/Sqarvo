@@ -87,15 +87,35 @@ fn invalid_boundary() -> Error {
     )
 }
 
-/// Choose streaming based on the top-level command receipt. This does not
-/// establish read-only semantics for SQL or for functions that it calls.
-pub(crate) fn can_stream(sql: &str) -> bool {
+#[derive(Clone, Copy)]
+pub(crate) enum Receipt {
+    Streaming,
+    NativeCount,
+    UnknownCount,
+}
+
+impl Receipt {
+    pub(crate) fn can_stream(self) -> bool {
+        matches!(self, Self::Streaming)
+    }
+
+    pub(crate) fn reported_count(self, count: Option<u64>) -> Option<u64> {
+        match self {
+            Self::Streaming | Self::NativeCount => count,
+            Self::UnknownCount => None,
+        }
+    }
+}
+
+/// Classify the count in the native command tag and whether rows can stream
+/// before that tag arrives. This does not establish read-only semantics.
+pub(crate) fn receipt(sql: &str) -> Receipt {
     use sqlparser::ast::Statement;
     use sqlparser::parser::Parser;
 
     let dialect = PostgreSqlDialect {};
     let Ok(tokens) = Tokenizer::new(&dialect, sql).tokenize() else {
-        return false;
+        return Receipt::UnknownCount;
     };
     let first = tokens
         .iter()
@@ -105,26 +125,48 @@ pub(crate) fn can_stream(sql: &str) -> bool {
         Some(Token::Word(word))
             if word.quote_style.is_none() && word.value.eq_ignore_ascii_case("WITH") => {}
         Some(Token::Word(word)) if word.quote_style.is_none() => {
-            return ["SELECT", "TABLE", "VALUES", "SHOW"]
+            return if ["SELECT", "TABLE", "VALUES", "SHOW"]
                 .iter()
-                .any(|keyword| word.value.eq_ignore_ascii_case(keyword));
+                .any(|keyword| word.value.eq_ignore_ascii_case(keyword))
+            {
+                Receipt::Streaming
+            } else {
+                Receipt::NativeCount
+            };
         }
-        _ => return false,
+        _ => return Receipt::UnknownCount,
     }
     let Ok(statements) = Parser::parse_sql(&dialect, sql) else {
-        return false;
+        return Receipt::UnknownCount;
     };
-    matches!(statements.as_slice(), [Statement::Query(query)] if query_can_stream(query, 0))
+    match statements.as_slice() {
+        [Statement::Query(query)] => query_receipt(query, 0),
+        _ => Receipt::UnknownCount,
+    }
 }
 
-fn query_can_stream(query: &sqlparser::ast::Query, depth: u8) -> bool {
-    depth < 32
-        && query.with.as_ref().is_none_or(|with| {
+fn query_receipt(query: &sqlparser::ast::Query, depth: u8) -> Receipt {
+    use sqlparser::ast::SetExpr;
+
+    if depth >= 32
+        || query.with.as_ref().is_some_and(|with| {
             with.cte_tables
                 .iter()
-                .all(|cte| query_can_stream(&cte.query, depth + 1))
+                .any(|cte| !query_receipt(&cte.query, depth + 1).can_stream())
         })
-        && set_can_stream(&query.body, depth + 1)
+    {
+        // CommandComplete only counts the outer command. A data-modifying
+        // CTE can change more rows than that command returns or affects.
+        return Receipt::UnknownCount;
+    }
+    match &*query.body {
+        SetExpr::Query(query) => query_receipt(query, depth + 1),
+        SetExpr::Insert(_) | SetExpr::Update(_) | SetExpr::Delete(_) | SetExpr::Merge(_) => {
+            Receipt::NativeCount
+        }
+        set if set_can_stream(set, depth + 1) => Receipt::Streaming,
+        _ => Receipt::UnknownCount,
+    }
 }
 
 fn set_can_stream(set: &sqlparser::ast::SetExpr, depth: u8) -> bool {
@@ -132,7 +174,7 @@ fn set_can_stream(set: &sqlparser::ast::SetExpr, depth: u8) -> bool {
     depth < 32
         && match set {
             SetExpr::Select(_) | SetExpr::Table(_) | SetExpr::Values(_) => true,
-            SetExpr::Query(query) => query_can_stream(query, depth + 1),
+            SetExpr::Query(query) => query_receipt(query, depth + 1).can_stream(),
             SetExpr::SetOperation { left, right, .. } => {
                 set_can_stream(left, depth + 1) && set_can_stream(right, depth + 1)
             }
@@ -145,6 +187,10 @@ fn set_can_stream(set: &sqlparser::ast::SetExpr, depth: u8) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn can_stream(sql: &str) -> bool {
+        receipt(sql).can_stream()
+    }
 
     #[test]
     fn read_ctes_stream_and_writable_ctes_settle_before_paging() {

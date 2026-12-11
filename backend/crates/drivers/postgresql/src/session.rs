@@ -598,7 +598,8 @@ impl Session {
         // BindComplete can precede ErrorResponse. Read the first native result
         // in the same cancellation scope. Statements that can return a write
         // receipt are settled before exposing rows since Fetch has no receipt.
-        let cache = summary.has_result_set && !crate::script::can_stream(&request.sql);
+        let receipt = crate::script::receipt(&request.sql);
+        let cache = summary.has_result_set && !receipt.can_stream();
         let (mut cursor, rows, cached) = self
             .native(
                 operation,
@@ -621,7 +622,7 @@ impl Session {
                 |(cursor, _, _)| cursor.done,
             )
             .await?;
-        let affected = cursor.stream.rows_affected();
+        let affected = receipt.reported_count(cursor.stream.rows_affected());
         let rows = rows.map_err(|_| result_unreadable(affected))?;
         let first_batch = if cache {
             let mut cached = cached.map_err(|_| result_unreadable(affected))?;
@@ -700,13 +701,14 @@ impl Session {
                         |(cursor, _)| cursor.done,
                     )
                     .await?;
-                let cached =
-                    cached.map_err(|_| result_unreadable(cursor.stream.rows_affected()))?;
+                let affected =
+                    crate::script::receipt(sql).reported_count(cursor.stream.rows_affected());
+                let cached = cached.map_err(|_| result_unreadable(affected))?;
                 if let Some(transaction) = transaction {
                     state.manual_transaction = transaction;
                 }
                 summary.index = index;
-                summary.rows_affected = cursor.stream.rows_affected();
+                summary.rows_affected = affected;
                 summary.elapsed = Some(started.elapsed());
                 Ok((summary, cached))
             }

@@ -1259,12 +1259,12 @@ async fn parenthesized_large_reads_stream_and_writes_settle_before_paging() {
 
     sql(&*session, "CREATE TEMP TABLE d03_parens (id int)").await;
     let mut statement = request(
-        "(WITH written AS (INSERT INTO d03_parens VALUES (1),(2),(3) RETURNING id) SELECT id FROM written ORDER BY id)",
+        "(WITH written AS (INSERT INTO d03_parens VALUES (1),(2),(3) RETURNING id) SELECT id FROM written WHERE id < 3 ORDER BY id)",
     );
     statement.max_rows = Some(1);
     let id = statement.query_id;
     let start = session.execute(statement).await.unwrap();
-    assert_eq!(start.statements[0].rows_affected, Some(3));
+    assert_eq!(start.statements[0].rows_affected, None);
     let batch = start.first_batch.unwrap();
     assert!(batch.has_more);
     assert_eq!(batch.rows[0][0].value, Value::Int(1));
@@ -1272,10 +1272,30 @@ async fn parenthesized_large_reads_stream_and_writes_settle_before_paging() {
         .fetch(&id, 0, batch.next_cursor.as_deref(), 2)
         .await
         .unwrap();
-    assert_eq!(tail.rows[1][0].value, Value::Int(3));
+    assert_eq!(tail.rows.len(), 1);
+    assert_eq!(tail.rows[0][0].value, Value::Int(2));
     assert!(!tail.has_more);
     assert_eq!(
         sql(&*session, "SELECT count(*) FROM d03_parens").await[0][0].value,
+        Value::Int(3)
+    );
+
+    let insert = session
+        .execute(request(
+            "WITH selected AS (SELECT 4) INSERT INTO d03_parens SELECT * FROM selected RETURNING id",
+        ))
+        .await
+        .unwrap();
+    assert_eq!(insert.statements[0].rows_affected, Some(1));
+    let two_writes = session
+        .execute(request(
+            "WITH removed AS (DELETE FROM d03_parens WHERE id < 3) DELETE FROM d03_parens WHERE id = 4; SELECT 1",
+        ))
+        .await
+        .unwrap();
+    assert_eq!(two_writes.statements[0].rows_affected, None);
+    assert_eq!(
+        sql(&*session, "SELECT id FROM d03_parens").await[0][0].value,
         Value::Int(3)
     );
 }
