@@ -69,12 +69,18 @@ fn connect(password: &str, descriptor: &str) -> Connection {
     connection
 }
 
-fn assert_certificate_rejected(password: &str, descriptor: &str, scenario: &str) {
-    let error = Connection::connect(FIXTURE_USER, password, descriptor)
-        .expect_err("certificate rejection expected");
+fn assert_certificate_rejected(
+    password: &str,
+    descriptor: &str,
+    scenario: &str,
+    expected_codes: &[i32],
+) {
+    let Err(error) = Connection::connect(FIXTURE_USER, password, descriptor) else {
+        panic!("{scenario}: connection unexpectedly succeeded");
+    };
     let code = error.oci_code();
     assert!(
-        matches!(code, Some(29024 | 24263)),
+        code.is_some_and(|code| expected_codes.contains(&code)),
         "{scenario}: expected a certificate error, ORA={code:?}, DPI={:?}",
         error.dpi_code()
     );
@@ -209,30 +215,35 @@ fn verify_types_and_transactions(connection: &Connection, observer: &Connection)
     println!("exact NUMBER, RAW, empty string/NULL, rollback and cross-session commit verified");
 }
 
-#[test]
-#[ignore = "requires pre-provisioned disposable Oracle and TLS fixtures; see README"]
-fn disposable_oracle_tcps_and_native_operations() {
+fn fixture_endpoint(host: &str) -> String {
     assert!(
         std::env::var("SQARVO_D05_DISPOSABLE").is_ok_and(|value| value == "1"),
         "confirm the fixture is disposable"
     );
+    assert!(
+        std::env::var_os("TNS_ADMIN").is_some_and(|path| !path.is_empty()),
+        "select the fixture client configuration with TNS_ADMIN"
+    );
     let service = std::env::var("SQARVO_D05_SERVICE").expect("set the fixture service name");
-    let port = |variable: &str| -> u16 {
-        std::env::var(variable)
-            .ok()
-            .and_then(|value| value.parse().ok())
-            .unwrap_or_else(|| panic!("set the fixture port in {variable}"))
-    };
-    let trusted = port("SQARVO_D05_TCPS_PORT");
-    let untrusted = port("SQARVO_D05_UNTRUSTED_PORT");
-    assert_ne!(trusted, untrusted);
-    let valid = descriptor("localhost", trusted, &service).expect("valid trusted endpoint");
-    let wrong_name = descriptor("127.0.0.1", trusted, &service).expect("valid mismatch endpoint");
-    let untrusted = descriptor("localhost", untrusted, &service).expect("valid untrusted endpoint");
+    let port = std::env::var("SQARVO_D05_TCPS_PORT")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .expect("set the fixture port in SQARVO_D05_TCPS_PORT");
+    descriptor(host, port, &service).expect("valid loopback fixture endpoint")
+}
 
+fn fixture_password() -> String {
+    rpassword::prompt_password("Temporary Oracle fixture password: ")
+        .expect("read fixture password from the terminal")
+}
+
+#[test]
+#[ignore = "requires disposable Oracle and a trusted client wallet; see README"]
+fn disposable_oracle_tcps_and_native_operations() {
+    let valid = fixture_endpoint("localhost");
+    let wrong_name = fixture_endpoint("127.0.0.1");
     let client = checked("load provided Oracle Client", Version::client());
-    let password = rpassword::prompt_password("Temporary Oracle fixture password: ")
-        .expect("read fixture password from the terminal");
+    let password = fixture_password();
     let connection = connect(&password, &valid);
     let (server, _) = checked("get Oracle server version", connection.server_version());
     println!("Oracle Client {client}; Oracle Database {server}");
@@ -247,8 +258,13 @@ fn disposable_oracle_tcps_and_native_operations() {
         protocol.eq_ignore_ascii_case("tcps"),
         "expected native TCPS session"
     );
-    assert_certificate_rejected(&password, &wrong_name, "wrong certificate identity");
-    assert_certificate_rejected(&password, &untrusted, "untrusted certificate chain");
+    println!("server reports TCPS for the trusted session");
+    assert_certificate_rejected(
+        &password,
+        &wrong_name,
+        "wrong certificate identity",
+        &[29002, 24263],
+    );
     let other = connect(&password, &valid);
     drop(password);
 
@@ -257,4 +273,18 @@ fn disposable_oracle_tcps_and_native_operations() {
     verify_types_and_transactions(&connection, &other);
     checked("close observed Oracle session", other.close());
     checked("close Oracle session", connection.close());
+}
+
+#[test]
+#[ignore = "requires disposable Oracle and a separate client wallet without the fixture CA; see README"]
+fn disposable_oracle_rejects_untrusted_certificate_chain() {
+    let endpoint = fixture_endpoint("localhost");
+    let client = checked("load provided Oracle Client", Version::client());
+    println!("Oracle Client {client}");
+    assert_certificate_rejected(
+        &fixture_password(),
+        &endpoint,
+        "untrusted certificate chain",
+        &[29024],
+    );
 }
