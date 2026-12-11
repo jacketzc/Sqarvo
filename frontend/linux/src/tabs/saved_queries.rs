@@ -623,14 +623,14 @@ impl TabSet {
     ) {
         let weak = Rc::downgrade(self);
         let id = tab_id.to_owned();
-        sql.connect_query_save(move |save_as| {
+        sql.connect_query_save(move || {
             if let Some(tabs) = weak.upgrade() {
-                tabs.request_query_save(&id, save_as);
+                tabs.request_query_save(&id);
             }
         });
     }
 
-    fn request_query_save(self: &Rc<Self>, id: &str, save_as: bool) {
+    fn request_query_save(self: &Rc<Self>, id: &str) {
         let Some(tab) = self.by_id(id) else { return };
         let Some(editor) = tab.sql.as_ref() else {
             return;
@@ -640,19 +640,14 @@ impl TabSet {
             return;
         };
         let saved = editor.saved_query();
-        if !save_as
-            && saved
-                .as_ref()
-                .is_some_and(|query| query.scope != target.scope)
+        if saved
+            .as_ref()
+            .is_some_and(|query| query.scope != target.scope)
         {
             self.saved_query_feedback(t("tabs.saved_query_scope_changed"));
             return;
         }
-        let expected = if save_as {
-            None
-        } else {
-            saved.as_ref().map(Summary::from)
-        };
+        let expected = saved.as_ref().map(Summary::from);
         if expected.is_some() {
             self.write_editor_query(id, target, expected, String::new());
         } else {

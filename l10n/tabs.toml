@@ -1860,12 +1860,6 @@ en = "Save Query"
 status = "done"
 
 [[entry]]
-key = "tabs.saved_query_save_as"
-zh = "查询另存为"
-en = "Save Query As"
-status = "done"
-
-[[entry]]
 key = "tabs.saved_query_saving"
 zh = "正在保存查询…"
 en = "Saving query…"
@@ -1879,8 +1873,8 @@ status = "done"
 
 [[entry]]
 key = "tabs.saved_query_scope_changed"
-zh = "编辑器的连接或数据库已变更。请另存为新查询，或切回原数据库再保存。"
-en = "The editor connection or database has changed. Save as a new query or return to the original database before saving."
+zh = "编辑器的连接或数据库已变更。请切回原数据库再保存。"
+en = "The editor connection or database has changed. Return to the original database before saving."
 status = "done"
 
 [[entry]]

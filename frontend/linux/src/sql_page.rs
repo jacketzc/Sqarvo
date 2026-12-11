@@ -665,18 +665,11 @@ impl SqlPage {
         }
     }
 
-    pub(crate) fn connect_query_save(&self, dispatch: impl Fn(bool) + 'static) {
-        let dispatch = Rc::new(dispatch);
-        for (save_as, key) in [
-            (false, "tabs.saved_query_save"),
-            (true, "tabs.saved_query_save_as"),
-        ] {
-            let button = gtk::Button::with_label(l10n::t(key));
-            button.add_css_class("query-control");
-            let dispatch = dispatch.clone();
-            button.connect_clicked(move |_| dispatch(save_as));
-            self.query_save_controls.append(&button);
-        }
+    pub(crate) fn connect_query_save(&self, dispatch: impl Fn() + 'static) {
+        let button = gtk::Button::with_label(l10n::t("tabs.saved_query_save"));
+        button.add_css_class("query-control");
+        button.connect_clicked(move |_| dispatch());
+        self.query_save_controls.append(&button);
         self.sync_query_save_controls();
     }
 

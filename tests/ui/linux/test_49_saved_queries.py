@@ -43,7 +43,7 @@ def _select_query(queries, name):
 
 
 def test_saved_query_lifecycle(ui_instance):
-    """Save, update, copy, rename, restart, reopen and delete through native controls."""
+    """Save, update, rename, restart, reopen and delete through native controls."""
     inst = ui_instance("v06_saved_queries")
     inst.start(autoconnect=True, extra_args=("--qa-tree-expand", "main", "--lang", "zh"))
     frame = inst.frame()
@@ -51,20 +51,16 @@ def test_saved_query_lifecycle(ui_instance):
     _browse_tables(frame)
     page = ops.open_sql_page(frame)
     ops.write_sql(page, "SELECT 101")
+    assert not A.query(page, role_in=("button",), name="查询另存为")
     _button(page, "保存查询")
     _name(inst, "V06 original")
     ops.write_sql(page, SQL)
     _button(page, "保存查询")
-    _button(page, "查询另存为")
+    page = ops.open_sql_page(frame)
+    ops.write_sql(page, SQL)
+    _button(page, "保存查询")
     _name(inst, "V06 copy")
     A.find_one(page, role_in=("label",), name="查询已保存", timeout=15)
-    _button(page, "查询另存为")
-    _name(inst, "v06 COPY")
-    conflict = A.wait_dialog(inst.app, "已保存查询")
-    A.find_one(conflict, role_in=("label",), name_contains="已有同名查询")
-    _button(conflict, "知道了")
-    A.wait_gone(lambda: A.find_dialog(inst.app, "已保存查询"), 15, "conflict closes")
-
     queries = _queries(frame)
     _select_query(queries, "V06 copy")
     _button(queries, "重命名查询")
@@ -199,7 +195,7 @@ def test_saved_queries_are_isolated_between_profiles(ui_instance):
 def test_unbound_query_cannot_be_saved(app_bare):
     """tabs.query.saved_queries requires an explicitly confirmed database scope."""
     page = ops.open_sql_page(app_bare.frame())
-    for name in ("保存查询", "查询另存为"):
-        button = A.find_one(page, role_in=("button",), name=name, timeout=15)
-        assert "sensitive" not in A.states(button)
-        assert "选择可用的连接和数据库" in A.description(button)
+    button = A.find_one(page, role_in=("button",), name="保存查询", timeout=15)
+    assert "sensitive" not in A.states(button)
+    assert "选择可用的连接和数据库" in A.description(button)
+    assert not A.query(page, role_in=("button",), name="查询另存为")

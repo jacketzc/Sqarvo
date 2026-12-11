@@ -3690,7 +3690,7 @@ kind `container` · status `removed` · parent `table_design` · → `table_desi
 | `tabs.close_dialog.discard` | 　　「放弃更改并关闭」/「回滚事务并关闭」 | item | active | done |
 | `tabs.close_dialog.save` | 　　「保存并关闭」/「保存、提交事务并关闭」 | item | active | done |
 | `tabs.close_dialog.cancel` | 　　「取消」 | item | active | done |
-| `tabs.query.saved_queries` | 　　保存查询与查询另存为 | control | active | done |
+| `tabs.query.saved_queries` | 　　保存查询 | control | active | done |
 
 ### `tabs` 标签条与查询标签工作区
 
@@ -4209,18 +4209,18 @@ kind `item` · status `active` · parent `tabs.close_dialog`
 |---|---|---|---|
 | click | 确认框在显示 | 标签与会话都保留，SQL、脏行与事务原样；这次被拦下的关闭请求收尾为「不关」（`close_page_finish(page, false)`） | `src/tabs.rs:2790、src/tabs.rs:2799、src/tabs.rs:2713` |
 
-### `tabs.query.saved_queries` 保存查询与查询另存为
+### `tabs.query.saved_queries` 保存查询
 
 kind `control` · status `active` · parent `tabs.query`
 
 - 样式：尺寸 `table_top_button`、`query_toolbar_item_gap`
 - 无障碍：可访问名「保存查询」
 - 原生控件：gtk:GtkButton
-- 同步：Linux done（隔离用例 test_49_saved_queries.py 与 v06_mariadb_saved_queries_probe.py 核对 SQLite 生命周期、MariaDB 同档案跨库隔离、USE 执行中禁用保存、重开回读及改址和删档案后的 SQL 保留。test_36_sql_result_editing.py::test_apply_with_fetch_in_flight_after_rejected_stop 核对行变更落定后恢复保存及实际归属。）
+- 同步：Linux done（隔离用例 test_49_saved_queries.py 核对编辑器仅显示保存查询、SQLite 保存及更新生命周期与未绑定保存保护；v06_mariadb_saved_queries_probe.py 核对 MariaDB 同档案跨库隔离、USE 执行中禁用保存、重开回读及改址和删档案后的 SQL 保留。test_36_sql_result_editing.py::test_apply_with_fetch_in_flight_after_rejected_stop 核对行变更落定后恢复保存及实际归属。）
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| click | 编辑器会话已确认连接档案和数据库 | 缺少已确认数据库、执行后上下文待核对或档案目标与当前会话不一致时，按钮禁用并提供原因。为应用流式结果的行编辑而停止读取时，待行变更落定后重新确认数据库。首次保存及另存为需输入名称；保存现有查询检查归属和版本。连接或数据库变更后可另存为。成功保存后仅后续修改视为草稿；存储失败保留编辑内容。 | `src/tabs/saved_queries.rs` |
+| click | 编辑器会话已确认连接档案和数据库 | 缺少已确认数据库、执行后上下文待核对或档案目标与当前会话不一致时，按钮禁用并提供原因。为应用流式结果的行编辑而停止读取时，待行变更落定后重新确认数据库。首次保存需输入名称；保存现有查询检查归属和版本。连接或数据库变更后须切回原数据库才能保存已有查询。成功保存后仅后续修改视为草稿；存储失败保留编辑内容。 | `src/tabs/saved_queries.rs` |
 
 ## 视图设计器（`view_design`）
 
