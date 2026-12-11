@@ -28,12 +28,15 @@
   <img alt="浏览合成订单，查看字段类型、主键和索引" src="docs/assets/screenshots/linux-main-window.png">
 </picture>
 
-**在 SQL 编辑器中查询合成订单并查看结果**
+<details>
+<summary>SQL 编辑器和查询结果</summary>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/linux-sql-query-dark.png">
   <img alt="在 SQL 编辑器中查询合成订单并查看结果" src="docs/assets/screenshots/linux-sql-query.png">
 </picture>
+
+</details>
 
 ## 下载与安装
 

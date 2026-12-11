@@ -28,12 +28,15 @@
   <img alt="Table browsing with synthetic orders, column types, primary key, and indexes" src="docs/assets/screenshots/linux-main-window.png">
 </picture>
 
-**SQL editor and query results from synthetic orders**
+<details>
+<summary>SQL editor and query results</summary>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/linux-sql-query-dark.png">
   <img alt="SQL editor and query results from synthetic orders" src="docs/assets/screenshots/linux-sql-query.png">
 </picture>
+
+</details>
 
 ## Download and install
 
