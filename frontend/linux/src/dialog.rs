@@ -562,8 +562,13 @@ impl ConnectionDialog {
                     effective_tls_mode(inputs.tls_mode, &self.choices[previous].capabilities);
                 server_inputs.insert(previous, inputs);
             }
+            let default_tls = if self.choices[index].form == FormDriver::PostgreSql {
+                TlsMode::VerifyFull
+            } else {
+                inherited_tls
+            };
             inputs = server_inputs.remove(&index).unwrap_or(ServerInputs {
-                tls_mode: inherited_tls,
+                tls_mode: default_tls,
                 ..Default::default()
             });
             // The original profile keeps its own TLS policy. Elsewhere, a driver switch
@@ -1110,6 +1115,10 @@ mod tests {
                 ["mysql", "postgresql", "sqlserver", "sqlite"],
             );
             assert_eq!(dialog.port_row.text(), "3306");
+            dialog.tls_row.set_selected(TlsMode::Disabled.index());
+            dialog.driver_row.set_selected(1);
+            assert_eq!(dialog.read_server_inputs().tls_mode, TlsMode::VerifyFull);
+            dialog.driver_row.set_selected(0);
             dialog.tls_row.set_selected(TlsMode::VerifyCa.index());
             dialog.port_row.set_text("13306");
             dialog.password_row.set_text("synthetic-password");

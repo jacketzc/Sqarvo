@@ -1031,12 +1031,12 @@ kind `control` · status `active` · parent `dialogs.connection.fields`
 
 - 样式：槽位 `dialogs`；尺寸 `font_ui`、`secondary_min_height`
 - 无障碍：可访问名「TLS 模式」
-- 同步：Linux done（隔离 X11 test_01_startup.py::test_connection_form_switch_validation_and_pending 核对 MariaDB 默认「优先」、证书链限制提示及切换档位。隔离 GTK registered_server_drivers_use_their_own_connection_parameters 核对 PostgreSQL 只提供完整校验和禁用、默认完整校验、切回原驱动恢复 TLS 设置。sqlite_profile_does_not_overwrite_server_fields 验证预填 SQLite 不影响服务器 TLS。）
+- 同步：Linux done（隔离 X11 test_01_startup.py::test_connection_form_switch_validation_and_pending 核对 MariaDB 默认「优先」、证书链限制提示及切换档位。隔离 GTK registered_server_drivers_use_their_own_connection_parameters 核对首次从禁用 TLS 的驱动切入 PostgreSQL 默认完整校验、可主动选择禁用、切回原驱动恢复 TLS 设置。sqlite_profile_does_not_overwrite_server_fields 验证预填 SQLite 不影响服务器 TLS。）
 - 实现备注：支持五档的驱动按禁用（disabled）/ 优先（preferred）/ 必需（required）/ 校验 CA（verify-ca）/ 完整校验（verify-full）排列，默认「优先」。PostgreSQL 提供完整校验和禁用，默认完整校验。标签随驱动能力重建：驱动做不到只校链时，第四档写「校验 CA（verify-ca，本驱动等同 verify-full）」并给副标题「本驱动无法只校验证书链：仍会校验主机名」。文件型驱动没有 TLS：不显示该行，落盘的 tls_mode 是 disabled，不写一个假的安全策略。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| load | 服务器型驱动 | 按驱动可用的模式重建列表与标签。回到编辑档案的原驱动时恢复该驱动的 TLS 输入；切入其他服务器驱动时保留已有输入与上一个驱动中较严格的有效档位。源驱动的校验 CA 已经验证主机名时，切到只校链的驱动会保留完整校验。SQLite 的文件参数不改变服务器表单的 TLS 档位。 | `src/dialog.rs::ConnectionDialog::apply_server_selection、src/dialog.rs::effective_tls_mode` |
+| load | 服务器型驱动 | 按驱动可用的模式重建列表与标签。首次切入 PostgreSQL 使用完整校验。回到编辑档案的原驱动时恢复该驱动的 TLS 输入；切入其他服务器驱动时保留已有输入与上一个驱动中较严格的有效档位。源驱动的校验 CA 已经验证主机名时，切到只校链的驱动会保留完整校验。SQLite 的文件参数不改变服务器表单的 TLS 档位。 | `src/dialog.rs::ConnectionDialog::apply_server_selection、src/dialog.rs::effective_tls_mode` |
 | load | 选中「校验 CA」且驱动不支持只校链 | 该行副标题写「本驱动无法只校验证书链：仍会校验主机名」；切到别的档位时副标题立刻消失 | `src/dialog.rs:502、src/dialog.rs:788` |
 
 ### `dialogs.connection.fields.file_path` 数据库文件（含「浏览」）
