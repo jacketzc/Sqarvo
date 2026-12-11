@@ -890,13 +890,13 @@ kind `container` · status `active` · parent `dialogs`
 - 样式：槽位 `dialogs`；尺寸 `gap_md`、`gap_page`
 - 无障碍：可访问名「新建连接 / 编辑连接」；Tab Enter 触发当前对话框的默认保存动作
 - 原生控件：gtk:AdwDialog + AdwPreferencesPage
-- 同步：Linux done（隔离 X11 test_01_startup.py::test_connection_dialog_open_and_cancel 验证新建与取消；test_save_and_connect_creates_another_profile_for_the_same_target 验证新建并连接；test_06_mcp_access.py::test_edit_profile_preserves_id_and_increments_revision 验证编辑预填路径、免密码与保存后保留 UUID 且不建立会话。 隔离 X11 test_48_sqlite_file_open.py 核对冷启动预填、显式保存、重复定位和无效文件提示。 隔离 X11 test_48_sqlite_file_open.py 校验带 SQLite 魔数的损坏文件在预填前得到提示。 隔离 X11 test_48_sqlite_file_open.py 的 uri-unverified 场景核对无法确认已有档案时停止预填。）
+- 同步：Linux done（隔离 X11 test_01_startup.py 核对新建、取消、保存并连接。test_06_mcp_access.py::test_edit_profile_preserves_id_and_increments_revision 核对 SQLite 编辑保留 UUID。test_02_connection.py::test_saved_connection_without_form_reports_driver 核对启动页的具体驱动错误。d01_mariadb_connection_probe.py 核对真实 MariaDB 档案的凭据复用、目标变化、认证失败及保存。test_48_sqlite_file_open.py 核对冷启动、显式保存、重复定位和无效文件提示。）
 - 实现备注：宽度 560 是代码常量，未进 metrics（P1 补齐）。新建和编辑各用自己的标题与保存动作。编辑已有档案时保留 UUID；编辑保存仅更新档案，不发起连接。标题栏左侧只有「取消」；主体是「连接参数」表单 + 凭据说明两块；底部是状态行与两个提交按钮。表单映射集中在 driver_form。服务器型驱动复用同一组输入行，SQLite 使用已有的文件表单。系统凭据库不可用或密码写入失败时如实报错，不回退明文保存；对话框只收集输入与展示结果，RPC 在 worker 线程执行。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
 | load | 后端已握手（未握手时工具条「连接」与菜单项禁用；动作本身也直接返回，只记日志「后端尚未连接，忽略「新建连接」」，不发任何请求） | 打开「新建连接」。驱动下拉只列出后端已注册且有连接表单的驱动，默认选中 MariaDB（存在时）；副标题显示当前驱动或「未选择驱动」。已打开时将其前置。 | `src/ui.rs::open_connection_dialog_for、src/dialog.rs::ConnectionDialog::build` |
-| load | 从对象树右键「编辑连接…」进入，或按保存凭据连接时发现缺密码 | 打开「编辑连接」并预填已保存的非敏感字段。需要凭据的驱动保留空密码行并按引用是否存在提示从凭据库读取或重新输入。文件型驱动无需凭据。用户可测试连接或保存档案，保存编辑只更新档案 | `src/dialog.rs::ConnectionDialog::apply_saved、src/ui.rs::submit` |
+| load | 从对象树右键「编辑连接…」进入，或按保存凭据连接时发现缺密码 | 打开「编辑连接」并预填已保存的非敏感字段。文件型驱动无需凭据。服务器档案先显示空密码行；提交时，仅当驱动、主机、端口、数据库和用户名都与档案一致才复用保存的凭据。用户可测试连接或保存档案，保存编辑只更新档案。 | `src/dialog.rs::ConnectionDialog::apply_saved、src/ui.rs::submit` |
 | load | 从对象树 / 启动态按保存的凭据连接时凭据缺失（配置里没有引用，或后端回 credential.not_found） | 打开预填对话框，状态行写「这条连接缺少密码，请编辑后重试（<原因>）」。引用缺失时先验证配置并跳过连接请求；引用已失效时显示本次连接返回的 credential.not_found | `src/browse.rs::saved_click_action、src/ui.rs::prompt_for_saved_credentials` |
 | load | 对象树拖放或文件管理器打开单个本地 SQLite 文件 | 已有磁盘档案时可定位连接；SQLite 确认为内存库的 URI 档案不参与磁盘查重。驱动读取实际 schema 后才可预填。对格式损坏、多文件或无法核对已有档案身份分别提示，用户显式保存才建档。 | `src/ui/sqlite_file_open.rs` |
 
@@ -921,13 +921,13 @@ kind `control` · status `active` · parent `dialogs.connection`
 
 - 样式：槽位 `dialogs`；尺寸 `font_ui`、`secondary_min_height`
 - 无障碍：可访问名「驱动」；Tab 可聚焦；↑ / ↓ 换驱动
-- 同步：Linux done（隔离 X11 test_01_startup.py::test_connection_dialog_open_and_cancel 对照已注册驱动诊断与下拉选项，并验证默认 MariaDB。隔离 GTK dialog::tests::registered_server_drivers_use_their_own_connection_parameters 核对合成描述符筛选、独立 ID 和注册子集。unsupported_only_registry_cannot_prefill_or_submit 验证没有可用表单时禁用提交。隔离 X11 test_48_sqlite_file_open.py 核对 SQLite 文件预填。）
+- 同步：Linux done（隔离 X11 test_01_startup.py::test_connection_dialog_open_and_cancel 对照诊断与下拉选项。隔离 GTK dialog::tests::registered_server_drivers_use_their_own_connection_parameters 核对独立 ID、注册子集和各驱动的输入。unsupported_only_registry_cannot_prefill_or_submit 验证没有可用表单时禁用提交。隔离 X11 test_02_connection.py::test_saved_connection_without_form_reports_driver 核对启动页驱动错误，test_48_sqlite_file_open.py 核对 SQLite 文件预填。）
 - 实现备注：驱动 ID、显示名和能力来自 SystemService.ListDrivers。下拉标签形如「显示名（driver_id）」。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
 | load | 对话框构建 | 列出已注册且有连接表单的驱动，可选 MySQL、MariaDB、PostgreSQL、SQL Server 和 SQLite 中已注册的项。优先选中 MariaDB，否则选中第一个。没有符合条件的驱动时显示「（没有可配置的驱动）」，禁用下拉和提交按钮，并提示「没有可配置的已注册驱动：无法新建连接」。 | `src/dialog.rs::ConnectionDialog::build、src/driver_form.rs::FormDriver::for_id` |
-| load | 切换驱动或预填已保存档案 | 按当前驱动更新字段、端口和 TLS 档位标签。预填档案时使用原驱动和保存的参数；档案驱动没有可用表单时，提示连接目标不可用。 | `src/dialog.rs::ConnectionDialog::apply_selection、src/dialog.rs::ConnectionDialog::apply_saved` |
+| load | 切换驱动或预填已保存档案 | 按当前驱动更新字段、端口和 TLS 档位标签。预填档案时使用原驱动和保存的参数。档案驱动没有可用表单时，包括从启动页进入的情形，显示「无法编辑连接」和原因「已保存连接的驱动「<驱动 ID>」没有可用的连接表单」。 | `src/dialog.rs::ConnectionDialog::apply_selection、src/dialog.rs::ConnectionDialog::apply_saved、src/ui.rs::open_connection_dialog_with_file` |
 | load | 快速打开已有 SQLite 文件 | 自动选择 SQLite；本次新建表单固定驱动。 | `src/dialog.rs::ConnectionDialog::apply_sqlite_file` |
 
 ### `dialogs.connection.fields` 连接参数表单（按驱动族显隐）
@@ -935,12 +935,12 @@ kind `control` · status `active` · parent `dialogs.connection`
 kind `container` · status `active` · parent `dialogs.connection`
 
 - 样式：槽位 `dialogs`；尺寸 `gap_xs`、`gap_md`
-- 同步：Linux done（隔离 X11 test_01_startup.py::test_connection_form_switch_validation_and_pending 核对服务器与文件字段显隐。隔离 GTK dialog::tests::registered_server_drivers_use_their_own_connection_parameters 核对新服务器驱动字段与请求映射。）
+- 同步：Linux done（隔离 X11 test_01_startup.py::test_connection_form_switch_validation_and_pending 核对服务器与文件字段显隐。隔离 GTK dialog::tests::registered_server_drivers_use_their_own_connection_parameters 核对服务器字段按驱动恢复、TLS 保持有效及凭据绑定档案目标。）
 - 实现备注：驱动与别名为公共行。服务器型驱动显示主机 / 端口 / 库 / 用户名 / TLS / 密码；文件型驱动显示数据库文件与只读打开。隐藏的字段不进入 ConnectionParams：不是「显示了但不填」。分组标题「连接参数」；顺序固定，不随驱动重排。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| load | 打开表单或切换驱动 | MariaDB、MySQL、PostgreSQL 与 SQL Server 共用服务器参数行，SQLite 显示文件路径和只读开关。服务器表单主机为空时补回默认主机，端口按驱动填充。 | `src/dialog.rs::ConnectionDialog::apply_selection、src/driver_form.rs::FormDriver::fields` |
+| load | 打开表单或切换驱动 | MariaDB、MySQL、PostgreSQL 与 SQL Server 共用服务器参数行，各驱动保留各自的主机、端口、库名、用户名和 TLS 输入。首次切入时主机与端口使用默认值，库名和用户名为空。SQLite 的文件路径与只读开关独立于服务器输入。 | `src/dialog.rs::ConnectionDialog::apply_selection、src/driver_form.rs::FormDriver::fields` |
 
 ### `dialogs.connection.fields.host` 主机
 
@@ -977,12 +977,12 @@ kind `control` · status `active` · parent `dialogs.connection.fields`
 
 - 样式：槽位 `dialogs`；尺寸 `font_ui`、`secondary_min_height`
 - 无障碍：可访问名「端口」
-- 同步：Linux done（隔离 X11 test_01_startup.py::test_connection_form_switch_validation_and_pending 读取空端口与超范围端口提示。隔离 GTK dialog::tests::registered_server_drivers_use_their_own_connection_parameters 验证 MySQL 3306、PostgreSQL 5432、SQL Server 1433 与已保存的自定义端口。）
+- 同步：Linux done（隔离 X11 test_01_startup.py::test_connection_form_switch_validation_and_pending 核对端口校验。隔离 GTK dialog::tests::registered_server_drivers_use_their_own_connection_parameters 核对新驱动默认端口与档案自定义端口。sqlite_profile_does_not_overwrite_server_fields 核对已保存 SQLite 的端口 0 和重新选中服务器时的默认端口。）
 - 实现备注：服务器型驱动的端口输入行使用原生数字输入用途。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| load | 首次选中服务器型驱动、切换到另一服务器型驱动或切回当前服务器型驱动时端口为空 | 默认端口为 MariaDB / MySQL 3306、PostgreSQL 5432、SQL Server 1433。预填档案或切回档案的原驱动时使用保存的端口。经 SQLite 切回同一个服务器型驱动时保留已填写的端口。 | `src/dialog.rs::ConnectionDialog::apply_server_defaults、src/dialog.rs::ConnectionDialog::apply_saved、src/driver_form.rs::FormDriver::default_port` |
+| load | 首次选中服务器型驱动或切回某服务器型驱动 | 默认端口为 MariaDB / MySQL 3306、PostgreSQL 5432、SQL Server 1433。预填档案使用保存的端口，切回时恢复该驱动的输入值，空值补默认端口。SQLite 档案的端口 0 只用于文件型连接参数。 | `src/dialog.rs::ConnectionDialog::apply_server_selection、src/dialog.rs::ConnectionDialog::apply_saved、src/driver_form.rs::FormDriver::default_port` |
 | click | 提交时端口不是数字，或不在 1-65535 之间 | 状态行写「端口必须是 1-65535 之间的数字（当前：<输入>）」（空值或 0 写不带当前值的同一句），不发任何 RPC | `src/driver_form.rs:176、src/driver_form.rs:181` |
 
 ### `dialogs.connection.fields.username` 用户名
@@ -1016,13 +1016,13 @@ kind `control` · status `active` · parent `dialogs.connection.fields`
 
 - 样式：槽位 `dialogs`；尺寸 `font_ui`、`secondary_min_height`
 - 无障碍：可访问名「密码」
-- 同步：Linux done（隔离 X11 test_01_startup.py::test_connection_form_switch_validation_and_pending 验证缺密码提示及文件驱动隐藏密码。隔离 GTK dialog::tests::registered_server_drivers_use_their_own_connection_parameters 验证密码不回显，凭据引用仅用于原驱动。）
+- 同步：Linux done（隔离 X11 d01_mariadb_connection_probe.py::test_mariadb_saved_credential_reuse_and_auth_failure 核对 MariaDB 11.4.13 凭据复用、修改目标要求重新输入密码及 mariadb.auth_failed。隔离 GTK dialog::tests::registered_server_drivers_use_their_own_connection_parameters 验证密码不回显，凭据引用仅用于未更改的档案目标。）
 - 实现备注：输入框是密码专用的输入行（自带显示 / 隐藏切换），内容不进日志、不进配置。密码永不回显：没有「读出旧密码」的路径，编辑模式下这一行一定是空的。密码随草稿交给 worker 后即被对话框丢弃，本模块不保存它。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
 | load | 编辑模式（有已保存连接） | 密码行留空，并复用已有的 credential_ref：后端从操作系统凭据库取密码，界面不展示任何已存密码；引用为空时状态行提示「已填入保存的连接；请输入密码后连接」 | `src/dialog.rs:638、src/dialog.rs:643` |
-| load | 切换到另一服务器型驱动 | 清空输入的密码，凭据引用仅在编辑档案时用于档案原驱动。 | `src/dialog.rs::ConnectionDialog::apply_server_defaults、src/driver_form.rs::build_draft` |
+| load | 切换到另一服务器型驱动 | 清空输入的密码。切回档案原驱动会恢复该驱动的参数输入；只有主机、端口、库名和用户名仍与档案一致时，才会提交已有凭据引用。 | `src/dialog.rs::ConnectionDialog::apply_server_selection、src/dialog.rs::ConnectionDialog::draft` |
 | click | 提交时密码为空且没有 credential_ref | 状态行写「请输入密码」，不发任何 RPC | `src/driver_form.rs:203、src/dialog.rs:738` |
 
 ### `dialogs.connection.fields.tls` TLS 模式（五档）
@@ -1031,12 +1031,12 @@ kind `control` · status `active` · parent `dialogs.connection.fields`
 
 - 样式：槽位 `dialogs`；尺寸 `font_ui`、`secondary_min_height`
 - 无障碍：可访问名「TLS 模式」
-- 同步：Linux done（隔离 X11 test_01_startup.py::test_connection_form_switch_validation_and_pending 验证默认「优先」、MariaDB 证书链限制提示、跨驱动保留 TLS 选项和切换档位后提示消失。Rust dialog::tests 验证能力与标签映射。）
+- 同步：Linux done（隔离 X11 test_01_startup.py::test_connection_form_switch_validation_and_pending 验证默认「优先」、MariaDB 证书链限制提示及切换档位。隔离 GTK dialog::tests::registered_server_drivers_use_their_own_connection_parameters 核对切到支持仅校链的驱动时仍校验主机名、切回原驱动恢复 TLS 设置。sqlite_profile_does_not_overwrite_server_fields 验证预填 SQLite 不影响服务器 TLS。）
 - 实现备注：五档固定顺序：禁用（disabled）/ 优先（preferred）/ 必需（required）/ 校验 CA（verify-ca）/ 完整校验（verify-full）；默认「优先」。标签随驱动能力重建：驱动做不到只校链时，第四档写「校验 CA（verify-ca，本驱动等同 verify-full）」并给副标题「本驱动无法只校验证书链：仍会校验主机名」。文件型驱动没有 TLS：不显示该行，落盘的 tls_mode 是 disabled，不写一个假的安全策略。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| load | 服务器型驱动 | 按当前驱动能力重建五档标签，并把选中档位映射回新列表（换 model 会让选中失效，重建后显式选回同一档） | `src/dialog.rs:490、src/dialog.rs:775、src/backend/connection.rs:109` |
+| load | 服务器型驱动 | 按驱动能力重建五档标签。回到编辑档案的原驱动时恢复该驱动的 TLS 输入；切入其他服务器驱动时保留已有输入与上一个驱动中较严格的有效档位。源驱动的校验 CA 已经验证主机名时，切到只校链的驱动会保留完整校验。SQLite 的文件参数不改变服务器表单的 TLS 档位。 | `src/dialog.rs::ConnectionDialog::apply_server_selection、src/dialog.rs::effective_tls_mode` |
 | load | 选中「校验 CA」且驱动不支持只校链 | 该行副标题写「本驱动无法只校验证书链：仍会校验主机名」；切到别的档位时副标题立刻消失 | `src/dialog.rs:502、src/dialog.rs:788` |
 
 ### `dialogs.connection.fields.file_path` 数据库文件（含「浏览」）

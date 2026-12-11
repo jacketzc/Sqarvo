@@ -1749,9 +1749,13 @@ fn open_connection_dialog_with_file(
     if let Some(saved) = saved {
         match dialog.apply_saved(&saved) {
             Ok(()) => eprintln!("[connections] 已用已保存连接预填对话框"),
-            Err(_) => {
+            Err(reason) => {
                 eprintln!("[connections] 无法预填已保存连接");
-                show_unavailable_tree_target(state);
+                show_message(
+                    state,
+                    l10n::t("dialogs.saved_driver_unavailable_title"),
+                    &reason,
+                );
                 return;
             }
         }

@@ -66,7 +66,7 @@ source = "src/ui.rs::open_connection_dialog_for、src/dialog.rs::ConnectionDialo
 [[component.interaction]]
 trigger = "load"
 precondition = "从对象树右键「编辑连接…」进入，或按保存凭据连接时发现缺密码"
-result = "打开「编辑连接」并预填已保存的非敏感字段。需要凭据的驱动保留空密码行并按引用是否存在提示从凭据库读取或重新输入。文件型驱动无需凭据。用户可测试连接或保存档案，保存编辑只更新档案"
+result = "打开「编辑连接」并预填已保存的非敏感字段。文件型驱动无需凭据。服务器档案先显示空密码行；提交时，仅当驱动、主机、端口、数据库和用户名都与档案一致才复用保存的凭据。用户可测试连接或保存档案，保存编辑只更新档案。"
 source = "src/dialog.rs::ConnectionDialog::apply_saved、src/ui.rs::submit"
 
 [[component.interaction]]
@@ -83,8 +83,8 @@ source = "src/ui/sqlite_file_open.rs"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "3a666f0374c1"
-evidence = "隔离 X11 test_01_startup.py::test_connection_dialog_open_and_cancel 验证新建与取消；test_save_and_connect_creates_another_profile_for_the_same_target 验证新建并连接；test_06_mcp_access.py::test_edit_profile_preserves_id_and_increments_revision 验证编辑预填路径、免密码与保存后保留 UUID 且不建立会话。 隔离 X11 test_48_sqlite_file_open.py 核对冷启动预填、显式保存、重复定位和无效文件提示。 隔离 X11 test_48_sqlite_file_open.py 校验带 SQLite 魔数的损坏文件在预填前得到提示。 隔离 X11 test_48_sqlite_file_open.py 的 uri-unverified 场景核对无法确认已有档案时停止预填。"
+spec_hash = "8b7c43affe6d"
+evidence = "隔离 X11 test_01_startup.py 核对新建、取消、保存并连接。test_06_mcp_access.py::test_edit_profile_preserves_id_and_increments_revision 核对 SQLite 编辑保留 UUID。test_02_connection.py::test_saved_connection_without_form_reports_driver 核对启动页的具体驱动错误。d01_mariadb_connection_probe.py 核对真实 MariaDB 档案的凭据复用、目标变化、认证失败及保存。test_48_sqlite_file_open.py 核对冷启动、显式保存、重复定位和无效文件提示。"
 
 [[component]]
 id = "dialogs.connection.header"
@@ -147,8 +147,8 @@ source = "src/dialog.rs::ConnectionDialog::build、src/driver_form.rs::FormDrive
 [[component.interaction]]
 trigger = "load"
 precondition = "切换驱动或预填已保存档案"
-result = "按当前驱动更新字段、端口和 TLS 档位标签。预填档案时使用原驱动和保存的参数；档案驱动没有可用表单时，提示连接目标不可用。"
-source = "src/dialog.rs::ConnectionDialog::apply_selection、src/dialog.rs::ConnectionDialog::apply_saved"
+result = "按当前驱动更新字段、端口和 TLS 档位标签。预填档案时使用原驱动和保存的参数。档案驱动没有可用表单时，包括从启动页进入的情形，显示「无法编辑连接」和原因「已保存连接的驱动「<驱动 ID>」没有可用的连接表单」。"
+source = "src/dialog.rs::ConnectionDialog::apply_selection、src/dialog.rs::ConnectionDialog::apply_saved、src/ui.rs::open_connection_dialog_with_file"
 
 [[component.interaction]]
 trigger = "load"
@@ -158,8 +158,8 @@ source = "src/dialog.rs::ConnectionDialog::apply_sqlite_file"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "6290ff079842"
-evidence = "隔离 X11 test_01_startup.py::test_connection_dialog_open_and_cancel 对照已注册驱动诊断与下拉选项，并验证默认 MariaDB。隔离 GTK dialog::tests::registered_server_drivers_use_their_own_connection_parameters 核对合成描述符筛选、独立 ID 和注册子集。unsupported_only_registry_cannot_prefill_or_submit 验证没有可用表单时禁用提交。隔离 X11 test_48_sqlite_file_open.py 核对 SQLite 文件预填。"
+spec_hash = "5c260a04dd82"
+evidence = "隔离 X11 test_01_startup.py::test_connection_dialog_open_and_cancel 对照诊断与下拉选项。隔离 GTK dialog::tests::registered_server_drivers_use_their_own_connection_parameters 核对独立 ID、注册子集和各驱动的输入。unsupported_only_registry_cannot_prefill_or_submit 验证没有可用表单时禁用提交。隔离 X11 test_02_connection.py::test_saved_connection_without_form_reports_driver 核对启动页驱动错误，test_48_sqlite_file_open.py 核对 SQLite 文件预填。"
 
 [[component]]
 id = "dialogs.connection.fields"
@@ -178,13 +178,13 @@ impl_notes = [
 [[component.interaction]]
 trigger = "load"
 precondition = "打开表单或切换驱动"
-result = "MariaDB、MySQL、PostgreSQL 与 SQL Server 共用服务器参数行，SQLite 显示文件路径和只读开关。服务器表单主机为空时补回默认主机，端口按驱动填充。"
+result = "MariaDB、MySQL、PostgreSQL 与 SQL Server 共用服务器参数行，各驱动保留各自的主机、端口、库名、用户名和 TLS 输入。首次切入时主机与端口使用默认值，库名和用户名为空。SQLite 的文件路径与只读开关独立于服务器输入。"
 source = "src/dialog.rs::ConnectionDialog::apply_selection、src/driver_form.rs::FormDriver::fields"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "5fe47b670f4d"
-evidence = "隔离 X11 test_01_startup.py::test_connection_form_switch_validation_and_pending 核对服务器与文件字段显隐。隔离 GTK dialog::tests::registered_server_drivers_use_their_own_connection_parameters 核对新服务器驱动字段与请求映射。"
+spec_hash = "0e7520a4e3b1"
+evidence = "隔离 X11 test_01_startup.py::test_connection_form_switch_validation_and_pending 核对服务器与文件字段显隐。隔离 GTK dialog::tests::registered_server_drivers_use_their_own_connection_parameters 核对服务器字段按驱动恢复、TLS 保持有效及凭据绑定档案目标。"
 
 [[component]]
 id = "dialogs.connection.fields.host"
@@ -267,9 +267,9 @@ impl_notes = ["服务器型驱动的端口输入行使用原生数字输入用�
 
 [[component.interaction]]
 trigger = "load"
-precondition = "首次选中服务器型驱动、切换到另一服务器型驱动或切回当前服务器型驱动时端口为空"
-result = "默认端口为 MariaDB / MySQL 3306、PostgreSQL 5432、SQL Server 1433。预填档案或切回档案的原驱动时使用保存的端口。经 SQLite 切回同一个服务器型驱动时保留已填写的端口。"
-source = "src/dialog.rs::ConnectionDialog::apply_server_defaults、src/dialog.rs::ConnectionDialog::apply_saved、src/driver_form.rs::FormDriver::default_port"
+precondition = "首次选中服务器型驱动或切回某服务器型驱动"
+result = "默认端口为 MariaDB / MySQL 3306、PostgreSQL 5432、SQL Server 1433。预填档案使用保存的端口，切回时恢复该驱动的输入值，空值补默认端口。SQLite 档案的端口 0 只用于文件型连接参数。"
+source = "src/dialog.rs::ConnectionDialog::apply_server_selection、src/dialog.rs::ConnectionDialog::apply_saved、src/driver_form.rs::FormDriver::default_port"
 
 [[component.interaction]]
 trigger = "click"
@@ -279,8 +279,8 @@ source = "src/driver_form.rs:176、src/driver_form.rs:181"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "8452dd02b7c7"
-evidence = "隔离 X11 test_01_startup.py::test_connection_form_switch_validation_and_pending 读取空端口与超范围端口提示。隔离 GTK dialog::tests::registered_server_drivers_use_their_own_connection_parameters 验证 MySQL 3306、PostgreSQL 5432、SQL Server 1433 与已保存的自定义端口。"
+spec_hash = "84e194fd092e"
+evidence = "隔离 X11 test_01_startup.py::test_connection_form_switch_validation_and_pending 核对端口校验。隔离 GTK dialog::tests::registered_server_drivers_use_their_own_connection_parameters 核对新驱动默认端口与档案自定义端口。sqlite_profile_does_not_overwrite_server_fields 核对已保存 SQLite 的端口 0 和重新选中服务器时的默认端口。"
 
 [[component]]
 id = "dialogs.connection.fields.username"
@@ -351,8 +351,8 @@ source = "src/dialog.rs:638、src/dialog.rs:643"
 [[component.interaction]]
 trigger = "load"
 precondition = "切换到另一服务器型驱动"
-result = "清空输入的密码，凭据引用仅在编辑档案时用于档案原驱动。"
-source = "src/dialog.rs::ConnectionDialog::apply_server_defaults、src/driver_form.rs::build_draft"
+result = "清空输入的密码。切回档案原驱动会恢复该驱动的参数输入；只有主机、端口、库名和用户名仍与档案一致时，才会提交已有凭据引用。"
+source = "src/dialog.rs::ConnectionDialog::apply_server_selection、src/dialog.rs::ConnectionDialog::draft"
 
 [[component.interaction]]
 trigger = "click"
@@ -362,8 +362,8 @@ source = "src/driver_form.rs:203、src/dialog.rs:738"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "878ab3a5f321"
-evidence = "隔离 X11 test_01_startup.py::test_connection_form_switch_validation_and_pending 验证缺密码提示及文件驱动隐藏密码。隔离 GTK dialog::tests::registered_server_drivers_use_their_own_connection_parameters 验证密码不回显，凭据引用仅用于原驱动。"
+spec_hash = "23f8464a5421"
+evidence = "隔离 X11 d01_mariadb_connection_probe.py::test_mariadb_saved_credential_reuse_and_auth_failure 核对 MariaDB 11.4.13 凭据复用、修改目标要求重新输入密码及 mariadb.auth_failed。隔离 GTK dialog::tests::registered_server_drivers_use_their_own_connection_parameters 验证密码不回显，凭据引用仅用于未更改的档案目标。"
 
 [[component]]
 id = "dialogs.connection.fields.tls"
@@ -383,8 +383,8 @@ impl_notes = [
 [[component.interaction]]
 trigger = "load"
 precondition = "服务器型驱动"
-result = "按当前驱动能力重建五档标签，并把选中档位映射回新列表（换 model 会让选中失效，重建后显式选回同一档）"
-source = "src/dialog.rs:490、src/dialog.rs:775、src/backend/connection.rs:109"
+result = "按驱动能力重建五档标签。回到编辑档案的原驱动时恢复该驱动的 TLS 输入；切入其他服务器驱动时保留已有输入与上一个驱动中较严格的有效档位。源驱动的校验 CA 已经验证主机名时，切到只校链的驱动会保留完整校验。SQLite 的文件参数不改变服务器表单的 TLS 档位。"
+source = "src/dialog.rs::ConnectionDialog::apply_server_selection、src/dialog.rs::effective_tls_mode"
 
 [[component.interaction]]
 trigger = "load"
@@ -394,8 +394,8 @@ source = "src/dialog.rs:502、src/dialog.rs:788"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "49371f5bcaec"
-evidence = "隔离 X11 test_01_startup.py::test_connection_form_switch_validation_and_pending 验证默认「优先」、MariaDB 证书链限制提示、跨驱动保留 TLS 选项和切换档位后提示消失。Rust dialog::tests 验证能力与标签映射。"
+spec_hash = "fd532b21b94f"
+evidence = "隔离 X11 test_01_startup.py::test_connection_form_switch_validation_and_pending 验证默认「优先」、MariaDB 证书链限制提示及切换档位。隔离 GTK dialog::tests::registered_server_drivers_use_their_own_connection_parameters 核对切到支持仅校链的驱动时仍校验主机名、切回原驱动恢复 TLS 设置。sqlite_profile_does_not_overwrite_server_fields 验证预填 SQLite 不影响服务器 TLS。"
 
 [[component]]
 id = "dialogs.connection.fields.file_path"

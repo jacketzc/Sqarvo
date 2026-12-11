@@ -212,6 +212,12 @@ status = "done"
 # -- 连接对话框：下拉项与状态行（dialog.rs） ---------------------------------
 
 [[entry]]
+key = "dialogs.saved_driver_unavailable_title"
+zh = "无法编辑连接"
+en = "Cannot edit connection"
+status = "done"
+
+[[entry]]
 key = "dialogs.saved_driver_unavailable"
 zh = "已保存连接的驱动「{driver}」没有可用的连接表单"
 en = "No connection form is available for this saved connection’s driver “{driver}”"
