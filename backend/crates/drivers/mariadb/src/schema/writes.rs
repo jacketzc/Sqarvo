@@ -12,6 +12,8 @@ use sqarvo_driver_api::schema::{
     Step, StepResult, StepState,
 };
 
+use crate::engine::Engine;
+
 use super::{
     Budget, CREATE, READ_TIMEOUT, RETIRE, SessionSettings, current_grantee, limit, map, privilege,
     read_locked, recovery_marker, retired, snapshot, snapshot_for_step, target_name,
@@ -153,7 +155,9 @@ pub(super) async fn stamp_existing(
             .stable_definition
             .as_deref()
             .is_some_and(|definition| ordinary_definition(definition, Grammar::MySql));
-    if ordinary
+    let engine = Engine::on(conn);
+    if engine == Engine::MariaDb
+        && ordinary
         && grants.dependency_visibility()
         && snapshot.dependencies.is_empty()
         && !snapshot.constraints.iter().any(|c| c.kind == "FOREIGN KEY")
@@ -169,6 +173,8 @@ pub(super) async fn stamp_existing(
         snapshot.coverage.get("dependencies") == Some(&Availability::Available);
     for (action, permissions) in EXISTING {
         let availability = match grants.permits(permissions) {
+            // MySQL 8 does not offer the MariaDB system table dependency locks.
+            _ if engine == Engine::MySql && action != "create_index" => Availability::Unsupported,
             Availability::Available
                 if !ordinary || (action != "create_index" && !closed_dependencies) =>
             {

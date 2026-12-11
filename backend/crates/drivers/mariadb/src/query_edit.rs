@@ -1,3 +1,4 @@
+use crate::engine::{Engine, reserved_catalog, with_mysql_lock_timeout};
 use mysql_async::{Conn, prelude::Queryable};
 use sqarvo_common::{Error, ErrorCode, Result, SessionId};
 use sqarvo_driver_api::{ObjectKind, ObjectRef, QualifiedName, QueryEditTarget};
@@ -13,8 +14,12 @@ pub(crate) async fn prepare(
 ) -> Option<(DirectProjection, QueryEditTarget)> {
     // Avoid preflighting statements that cannot be editable.
     DirectProjection::parse(sql, Profile::MariaDefault)?;
+    let engine = Engine::on(conn);
+    let read_only_setting = engine.transaction_read_only();
     let (catalog, mode, read_only): (Option<String>, String, bool) = conn
-        .query_first("SELECT DATABASE(), @@SESSION.sql_mode, @@SESSION.tx_read_only")
+        .query_first(format!(
+            "SELECT DATABASE(), @@SESSION.sql_mode, {read_only_setting}"
+        ))
         .await
         .ok()??;
     if read_only {
@@ -22,6 +27,9 @@ pub(crate) async fn prepare(
     }
     let projection = DirectProjection::parse(sql, Profile::from_maria_mode(&mode).ok()?)?;
     let catalog = projection.catalog.clone().or(catalog)?;
+    if engine == Engine::MySql && reserved_catalog(&catalog) {
+        return None;
+    }
     let object = ObjectRef {
         session_id,
         qualified_name: QualifiedName::new(Some(catalog), None, &projection.table),
@@ -111,16 +119,23 @@ async fn current_version(conn: &mut Conn, object: &ObjectRef) -> Option<String> 
     let catalog = name.catalog.as_deref()?;
     // InnoDB's table ID distinguishes an identically named replacement. The
     // native definition additionally detects in-place schema changes.
+    let engine = Engine::on(conn);
+    if engine == Engine::MySql && !crate::metadata::native_columns_visible(conn).await.ok()? {
+        return None;
+    }
     let table_id = table_id(conn, catalog, &name.name).await?;
     let qualified = format!(
         "{}.{}",
         quote_identifier(catalog),
         quote_identifier(&name.name)
     );
-    let (_, definition): (String, String) = conn
-        .query_first(format!("SHOW CREATE TABLE {qualified}"))
-        .await
-        .ok()??;
+    let (_, definition): (String, String) = with_mysql_lock_timeout(conn, 5, async |conn| {
+        conn.query_first(format!("SHOW CREATE TABLE {qualified}"))
+            .await
+            .map_err(|error| crate::error::map_error(error, "Could not read the table definition"))
+    })
+    .await
+    .ok()??;
     if !definition.starts_with("CREATE TABLE ") {
         return None;
     }
@@ -133,11 +148,12 @@ pub(crate) fn version_table_id(version: &str) -> Option<u64> {
 }
 
 pub(crate) async fn table_id(conn: &mut Conn, catalog: &str, name: &str) -> Option<u64> {
+    let catalog_table = Engine::on(conn).innodb_tables();
     conn.exec_first(
-        "SELECT i.TABLE_ID FROM information_schema.INNODB_SYS_TABLES i
+        format!("SELECT i.TABLE_ID FROM information_schema.{catalog_table} i
           JOIN information_schema.TABLES t ON BINARY i.NAME = BINARY CONCAT(t.TABLE_SCHEMA, '/', t.TABLE_NAME)
          WHERE BINARY t.TABLE_SCHEMA = BINARY ? AND BINARY t.TABLE_NAME = BINARY ?
-           AND t.TABLE_TYPE = 'BASE TABLE' AND t.ENGINE = 'InnoDB'",
+           AND t.TABLE_TYPE = 'BASE TABLE' AND t.ENGINE = 'InnoDB'"),
         (catalog, name)
     ).await.ok()?
 }
@@ -232,11 +248,7 @@ pub(crate) async fn verify(
 }
 
 pub(crate) async fn verify_autocommit(conn: &mut Conn) -> Result<()> {
-    let state = conn
-        .query_first::<(bool, bool), _>("SELECT @@SESSION.in_transaction, @@SESSION.autocommit")
-        .await
-        .map_err(|err| crate::error::map_error(err, "Could not verify MariaDB transaction mode"))?;
-    if state == Some((false, true)) {
+    if Engine::on(conn).idle_autocommit(conn).await? {
         Ok(())
     } else {
         Err(Error::failed_precondition(

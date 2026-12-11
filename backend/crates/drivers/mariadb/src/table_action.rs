@@ -7,6 +7,7 @@ use sqarvo_driver_api::{
     table_action::{ProtectedEditor, TableAction, impact_changed},
 };
 
+use crate::engine::{Engine, reserved_catalog, with_mysql_lock_timeout};
 use crate::error::{OBJECT_NOT_FOUND, map_error, server_code};
 use crate::table_data::{
     EditTransaction, check_rollback_ack, lock_write_target, quote_identifier, unconfirmed_rollback,
@@ -50,10 +51,16 @@ pub(super) async fn execute(
         ));
     }
     crate::query_edit::verify_autocommit(conn).await?;
+    let engine = Engine::on(conn);
+    let read_only_setting = engine.transaction_read_only();
+    let cluster_setting = match engine {
+        Engine::MariaDb => "@@GLOBAL.wsrep_provider",
+        Engine::MySql => "NULL",
+    };
     let Some((read_only, foreign_keys, cluster_provider)) = conn
-        .query_first::<(bool, bool, String), _>(
-            "SELECT @@SESSION.tx_read_only, @@SESSION.foreign_key_checks, @@GLOBAL.wsrep_provider",
-        )
+        .query_first::<(bool, bool, Option<String>), _>(format!(
+            "SELECT {read_only_setting}, @@SESSION.foreign_key_checks, {cluster_setting}"
+        ))
         .await
         .map_err(action_error)?
     else {
@@ -71,15 +78,18 @@ pub(super) async fn execute(
             "Enable foreign key checks before running this table action",
         ));
     }
-    if cluster_provider != "none" {
+    if engine == Engine::MariaDb && cluster_provider.as_deref() != Some("none") {
         return Err(Error::unsupported(
             ErrorCode::CAPABILITY_UNSUPPORTED,
             "Whole-table operations require a standalone MariaDB server",
         ));
     }
     let name = &object.qualified_name;
-    let Some(catalog) = name.catalog.as_deref().filter(|_| {
-        object.kind == ObjectKind::Table && name.schema.is_none() && !name.name.is_empty()
+    let Some(catalog) = name.catalog.as_deref().filter(|catalog| {
+        object.kind == ObjectKind::Table
+            && name.schema.is_none()
+            && !name.name.is_empty()
+            && (engine == Engine::MariaDb || !reserved_catalog(catalog))
     }) else {
         return Err(missing_table());
     };
@@ -88,11 +98,12 @@ pub(super) async fn execute(
         quote_identifier(catalog),
         quote_identifier(&name.name)
     );
-    match action {
+    with_mysql_lock_timeout(conn, 5, async |conn| match action {
         TableAction::Empty if editors.is_empty() => empty(conn, object).await,
         TableAction::Empty => Err(impact_changed()),
         TableAction::Truncate => truncate(conn, object, catalog, &target, editors).await,
-    }
+    })
+    .await
 }
 
 async fn empty(conn: &mut Conn, object: &ObjectRef) -> Result<()> {
@@ -101,12 +112,13 @@ async fn empty(conn: &mut Conn, object: &ObjectRef) -> Result<()> {
         .map_err(dispatch_error)?;
     let result = async {
         let target = lock_write_target(conn, object, None).await?;
-        conn.query_drop(format!(
-            "SET STATEMENT lock_wait_timeout=10, max_statement_time=30 FOR DELETE FROM {}",
-            target.qualified
-        ))
-        .await
-        .map_err(dispatch_error)
+        let sql = format!("DELETE FROM {}", target.qualified);
+        let sql = if Engine::on(conn) == Engine::MariaDb {
+            format!("SET STATEMENT lock_wait_timeout=10, max_statement_time=30 FOR {sql}")
+        } else {
+            sql
+        };
+        conn.query_drop(sql).await.map_err(dispatch_error)
     }
     .await;
     if result
@@ -157,7 +169,12 @@ async fn truncate(
             "Native TRUNCATE requires InnoDB table locks to be enabled",
         ));
     }
-    conn.query_drop(format!("LOCK TABLES {target} WRITE WAIT 5"))
+    let wait = if Engine::on(conn) == Engine::MariaDb {
+        " WAIT 5"
+    } else {
+        ""
+    };
+    conn.query_drop(format!("LOCK TABLES {target} WRITE{wait}"))
         .await
         .map_err(dispatch_error)?;
     let outcome = async {
@@ -173,7 +190,7 @@ async fn truncate(
                 return Err(impact_changed());
             }
         }
-        conn.query_drop(format!("TRUNCATE TABLE {target} WAIT 5"))
+        conn.query_drop(format!("TRUNCATE TABLE {target}{wait}"))
             .await
             .map_err(dispatch_error)
     }
@@ -261,12 +278,12 @@ async fn verify_table(conn: &mut Conn, catalog: &str, name: &str, target: &str) 
     }
     // Metadata can describe a permanent table even when a session-local
     // temporary table of the same name shadows the qualified identifier.
-    let definition: Option<(String, String)> = conn
-        .query_first(format!(
-            "SET STATEMENT lock_wait_timeout=10 FOR SHOW CREATE TABLE {target}"
-        ))
-        .await
-        .map_err(action_error)?;
+    let sql = if Engine::on(conn) == Engine::MariaDb {
+        format!("SET STATEMENT lock_wait_timeout=10 FOR SHOW CREATE TABLE {target}")
+    } else {
+        format!("SHOW CREATE TABLE {target}")
+    };
+    let definition: Option<(String, String)> = conn.query_first(sql).await.map_err(action_error)?;
     if !definition.is_some_and(|(_, sql)| sql.starts_with("CREATE TABLE ")) {
         return Err(missing_table());
     }

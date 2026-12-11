@@ -28,6 +28,7 @@ use tokio::sync::{Mutex as AsyncMutex, OnceCell, mpsc, oneshot, watch};
 use tokio::task::{AbortHandle, JoinHandle};
 
 use crate::config::MariaDbConfig;
+use crate::engine::{Engine, reserved_catalog};
 
 #[cfg(test)]
 #[path = "session_retirement_tests.rs"]
@@ -306,7 +307,7 @@ impl SharedState {
 
     /// 用户自己执行了 `USE` 语句：缓存立即失效（ADR 0030 第 4 条）。
     fn invalidate_catalog_after_statement(&self, sql: &str) {
-        if starts_with_use(sql) {
+        if starts_with_use(sql) || sql.contains("/*!") {
             self.set_catalog_cache(CatalogCache::Unknown);
         }
     }
@@ -317,6 +318,7 @@ pub(crate) struct ControlPlane {
     opts: Opts,
     connection_id: u32,
     connect_timeout: Duration,
+    mysql_server_uuid: Option<String>,
     conn: AsyncMutex<Option<Conn>>,
 }
 
@@ -324,7 +326,7 @@ impl ControlPlane {
     pub(crate) async fn kill_query(&self) -> Result<()> {
         let mut guard = self.conn.lock().await;
         if guard.is_none() {
-            let conn = tokio::time::timeout(self.connect_timeout, Conn::new(self.opts.clone()))
+            let mut conn = tokio::time::timeout(self.connect_timeout, Conn::new(self.opts.clone()))
                 .await
                 .map_err(|_| connect_timeout())?
                 .map_err(|error| {
@@ -333,6 +335,23 @@ impl ControlPlane {
                         "Could not create control connection when canceling query",
                     )
                 })?;
+            if let Some(expected) = &self.mysql_server_uuid {
+                let identity: Option<String> = tokio::time::timeout(
+                    self.connect_timeout,
+                    conn.query_first("SELECT @@GLOBAL.server_uuid"),
+                )
+                .await
+                .map_err(|_| connect_timeout())?
+                .map_err(|error| {
+                    map_error(error, "Could not identify the MySQL control connection")
+                })?;
+                if identity.as_ref() != Some(expected) || conn.id() == self.connection_id {
+                    return Err(Error::failed_precondition(
+                        ErrorCode::from_static("driver.server_mismatch"),
+                        "The cancellation connection did not reach the query's MySQL server",
+                    ));
+                }
+            }
             *guard = Some(conn);
         }
         let Some(conn) = guard.as_mut() else {
@@ -354,6 +373,7 @@ impl ControlPlane {
 
 /// MariaDB 会话。
 pub(crate) struct MariaDbSession {
+    engine: Engine,
     table_action_domain: Option<String>,
     session_id: SessionId,
     sender: mpsc::Sender<Command>,
@@ -377,26 +397,43 @@ impl MariaDbSession {
     }
 
     async fn connect_with_mode(config: MariaDbConfig, ddl_preview: Option<bool>) -> Result<Self> {
-        let (mut conn, warnings) = crate::driver::connect_conn(&config).await?;
+        let (mut conn, _, warnings) = crate::driver::connect_conn(&config).await?;
+        let engine = config.engine;
         for warning in warnings {
             tracing::warn!(code = %warning.code, message = %warning.message, "MariaDB connection downgraded");
         }
         if ddl_preview.is_some() {
             crate::ddl::configure(&mut conn).await?;
         }
-        let table_action_domain = tokio::time::timeout(
+        let server_identity = tokio::time::timeout(
             Duration::from_secs(3),
-            conn.query_first::<String, _>("SELECT @@GLOBAL.server_uid"),
+            conn.query_first::<String, _>(format!("SELECT {}", engine.server_id())),
         )
         .await
-        .map_err(|_| crate::error::connect_timeout())?
-        .ok()
-        .flatten()
-        .filter(|uid| !uid.is_empty())
-        .map(|uid| format!("mariadb:{uid}"));
+        .map_err(|_| connect_timeout())?;
+        let server_identity = match (engine, server_identity) {
+            (Engine::MySql, Err(error)) => {
+                return Err(map_error(
+                    error,
+                    "Failed to identify the MySQL server instance",
+                ));
+            }
+            (_, identity) => identity.ok().flatten().filter(|uid| !uid.is_empty()),
+        };
+        let table_action_domain = server_identity
+            .as_ref()
+            .map(|uid| format!("{}:{uid}", engine.id()));
+        let mysql_server_uuid = if engine == Engine::MySql {
+            Some(server_identity.ok_or_else(|| Error::internal("MySQL server UUID is missing"))?)
+        } else {
+            None
+        };
         let connection_id = conn.id();
-        let descending_indexes = conn.server_version() >= (10, 8, 1);
-        let view_preview = conn.server_version() == (11, 8, 6);
+        let descending_indexes = match engine {
+            Engine::MySql => true,
+            Engine::MariaDb => conn.server_version() >= (10, 8, 1),
+        };
+        let view_preview = engine == Engine::MariaDb && conn.server_version() == (11, 8, 6);
         // 记住会话默认隔离级别：`IsolationLevel::Unspecified` 要恢复到这个值。
         // 隔离级别用 SESSION 作用域下发（见 `open_transaction`），不记住默认值就没法
         // 在「显式 READ COMMITTED 事务」之后恢复服务端原本的默认级别。
@@ -405,9 +442,10 @@ impl MariaDbSession {
             .ok()
             .flatten();
         let control = Arc::new(ControlPlane {
-            opts: config.opts.clone(),
+            opts: conn.opts().clone(),
             connection_id,
             connect_timeout: config.connect_timeout,
+            mysql_server_uuid,
             conn: AsyncMutex::new(None),
         });
 
@@ -448,6 +486,7 @@ impl MariaDbSession {
         });
 
         Ok(Self {
+            engine,
             table_action_domain,
             session_id,
             descending_indexes,
@@ -547,15 +586,17 @@ async fn check_insert(
     state: &SharedState,
 ) -> Result<bool> {
     use crate::table_data::quote_identifier;
-    if matches!(
-        target.database.trim().to_ascii_lowercase().as_str(),
-        "information_schema" | "mysql" | "performance_schema" | "sys" | "sqarvo_guard"
-    ) {
+    if reserved_catalog(target.database.trim()) {
         return Err(Error::unsupported(
             ErrorCode::CAPABILITY_UNSUPPORTED,
             "The insert target schema is reserved",
         ));
     }
+    let qualified = format!(
+        "{}.{}",
+        quote_identifier(&target.database),
+        quote_identifier(&target.table),
+    );
     if !target.preview {
         if !matches!(
             state.transaction(),
@@ -578,11 +619,7 @@ async fn check_insert(
             .collect::<Vec<_>>()
             .join(", ");
         let values = vec!["NULL"; target.columns.len()].join(", ");
-        let sql = format!(
-            "INSERT INTO {}.{} ({names}) SELECT {values} WHERE FALSE",
-            quote_identifier(&target.database),
-            quote_identifier(&target.table),
-        );
+        let sql = format!("INSERT INTO {qualified} ({names}) SELECT {values} WHERE FALSE");
         conn.query_drop(sql)
             .await
             .map_err(|error| map_error(error, "MariaDB rejected the insert target"))?;
@@ -604,7 +641,10 @@ async fn check_insert(
         )
         .await
         .map_err(|error| map_error(error, "Failed to inspect the MariaDB insert target"))?;
-    if engine.flatten().as_deref() != Some("InnoDB") {
+    if engine.flatten().as_deref() != Some("InnoDB")
+        || (Engine::on(conn) == Engine::MySql
+            && !crate::table_data::no_temporary_shadow(conn, &qualified).await?)
+    {
         return Err(Error::unsupported(
             ErrorCode::CAPABILITY_UNSUPPORTED,
             "Standalone inserts require an InnoDB base table",
@@ -644,11 +684,18 @@ async fn run_session(
                     crate::table_action::preserves_lock_knowledge(&request.sql);
                 // Any user SQL can invalidate the previous observation. Metadata reads
                 // and a catalog-only USE leave the lexical mode of this connection intact.
-                let mode = observed_sql_mode.take().unwrap_or_default();
                 if script {
+                    observed_sql_mode = None;
                     let _ = reply.send(execute_file(conn, request, cancel.as_ref(), &state).await);
                     continue;
                 }
+                let mode = match query_mode(conn, observed_sql_mode.take()).await {
+                    Ok(mode) => mode,
+                    Err(error) => {
+                        let _ = reply.send(Err(error));
+                        continue;
+                    }
+                };
                 if serve_query(
                     conn,
                     QueryInput {
@@ -684,7 +731,13 @@ async fn run_session(
                     max_rows: request.max_rows,
                     timeout: request.timeout,
                 };
-                let mode = observed_sql_mode.take().unwrap_or_default();
+                let mode = match query_mode(conn, observed_sql_mode.take()).await {
+                    Ok(mode) => mode,
+                    Err(error) => {
+                        let _ = reply.send(Err(error));
+                        continue;
+                    }
+                };
                 if serve_query(
                     conn,
                     QueryInput {
@@ -1031,15 +1084,27 @@ async fn open_transaction(
         // 会让并发行为与预期不同（AGENTS.md §6.2）。
         return Err(Error::unsupported(
             ErrorCode::CAPABILITY_UNSUPPORTED,
-            "MariaDB/InnoDB does not support SNAPSHOT isolation",
+            "InnoDB does not support SNAPSHOT isolation",
         ));
     }
-    let isolation = match options.isolation {
-        IsolationLevel::Unspecified => default_isolation,
-        level => isolation_sql(level),
+    let engine = Engine::on(conn);
+    let (scope, isolation) = match engine {
+        Engine::MySql => {
+            if engine.transaction_open(conn).await? {
+                return Err(transaction_already_active());
+            }
+            ("", isolation_sql(options.isolation))
+        }
+        Engine::MariaDb => (
+            "SESSION ",
+            match options.isolation {
+                IsolationLevel::Unspecified => default_isolation,
+                level => isolation_sql(level),
+            },
+        ),
     };
     if let Some(level) = isolation {
-        conn.query_drop(format!("SET SESSION TRANSACTION ISOLATION LEVEL {level}"))
+        conn.query_drop(format!("SET {scope}TRANSACTION ISOLATION LEVEL {level}"))
             .await
             .map_err(|error| map_error(error, "Failed to set the transaction isolation level"))?;
     }
@@ -1067,7 +1132,7 @@ async fn commit_transaction(conn: &mut Conn, id: TransactionId, state: &SharedSt
     match state.transaction() {
         TransactionState::None => Ok(()),
         TransactionState::Active { id: current, .. } if current == id => {
-            match conn.query_drop("COMMIT").await {
+            match conn.query_drop("COMMIT AND NO CHAIN NO RELEASE").await {
                 Ok(()) => {
                     state.finish_transaction(id, false);
                     Ok(())
@@ -1113,7 +1178,7 @@ async fn rollback_transaction(
     match state.transaction() {
         TransactionState::None => Ok(()),
         TransactionState::Active { id: current, .. } if current == id => {
-            match conn.query_drop("ROLLBACK").await {
+            match conn.query_drop("ROLLBACK AND NO CHAIN NO RELEASE").await {
                 Ok(()) => finish_native_rollback(conn, state, id),
                 Err(error) => {
                     let mapped = map_error(error, "Failed to roll back the transaction");
@@ -1130,7 +1195,7 @@ async fn rollback_transaction(
         }
         TransactionState::Failed { id: current } if current == id => {
             // 死锁会结束原生事务，回滚未获确认则仍需尝试结束原生事务。
-            match conn.query_drop("ROLLBACK").await {
+            match conn.query_drop("ROLLBACK AND NO CHAIN NO RELEASE").await {
                 Ok(()) => finish_native_rollback(conn, state, id),
                 Err(error) => {
                     state.finish_transaction(id, false);
@@ -1274,11 +1339,8 @@ async fn execute_file(
         if stopped() {
             return Err(cancelled_error());
         }
-        let in_transaction = conn
-            .query_first::<bool, _>("SELECT @@SESSION.in_transaction")
-            .await
-            .map_err(|error| map_error(error, "Failed to verify the MariaDB transaction state"))?;
-        if in_transaction != Some(false) || !matches!(state.transaction(), TransactionState::None) {
+        let in_transaction = Engine::on(conn).transaction_open(conn).await?;
+        if in_transaction || !matches!(state.transaction(), TransactionState::None) {
             return Err(Error::failed_precondition(
                 ErrorCode::TRANSACTION_ALREADY_ACTIVE,
                 "SQL file execution requires a session without an open transaction",
@@ -1304,6 +1366,18 @@ async fn execute_file(
     }
     state.clear_active();
     outcome
+}
+
+async fn query_mode(conn: &mut Conn, observed: Option<SplitMode>) -> Result<SplitMode> {
+    if Engine::on(conn) == Engine::MariaDb {
+        return Ok(observed.unwrap_or_default());
+    }
+    let (mode, charset): (String, String) = conn
+        .query_first("SELECT @@SESSION.sql_mode, @@SESSION.character_set_client")
+        .await
+        .map_err(|error| map_error(error, "Failed to read MySQL SQL mode"))?
+        .ok_or_else(|| Error::internal("MySQL did not report its SQL mode"))?;
+    Ok(SplitMode::from_sql_mode(&mode).with_client_charset(&charset))
 }
 
 struct QueryInput {
@@ -1357,6 +1431,13 @@ async fn serve_query(
     // 已经不可用的事务也不接受新语句。
     match state.transaction() {
         TransactionState::Active { .. } => {
+            if Engine::on(conn) == Engine::MySql
+                && let Some(reason) =
+                    crate::sql::mysql_transaction_refusal(&request.sql, &segments, mode)
+            {
+                let _ = reply.send(Err(implicit_commit_error(reason)));
+                return false;
+            }
             if is_script {
                 // 逐条套用：整段直发后无法在 DDL 执行前再拦截，必须在发送前
                 // 检查每一段，任何一条会隐式提交就整段拒绝（#188）。
@@ -1536,19 +1617,21 @@ async fn finish_result(
         }
         if owns_read {
             // End only our private read transaction, never the user's explicit transaction.
-            if let Err(error) = conn.query_drop("COMMIT").await {
+            if let Err(error) = conn.query_drop("COMMIT AND NO CHAIN NO RELEASE").await {
                 if !crate::error::is_query_interrupted(&error) {
                     return Err(map_error(
                         error,
                         "Failed to release the proof read transaction",
                     ));
                 }
-                conn.query_drop("COMMIT").await.map_err(|error| {
-                    map_error(
-                        error,
-                        "Failed to finish the interrupted proof read transaction",
-                    )
-                })?;
+                conn.query_drop("COMMIT AND NO CHAIN NO RELEASE")
+                    .await
+                    .map_err(|error| {
+                        map_error(
+                            error,
+                            "Failed to finish the interrupted proof read transaction",
+                        )
+                    })?;
             }
         }
         Ok(())
@@ -1996,16 +2079,17 @@ async fn read_session_context(conn: &mut Conn, state: &SharedState) -> Result<Se
     // Read the lexer settings and live database in the same physical session. A
     // legacy or restricted server can still report its catalog independently.
     let observation = conn
-        .query_first::<(Option<String>, Option<String>, Option<String>, bool), _>(
-            "SELECT DATABASE(), @@SESSION.sql_mode, @@SESSION.character_set_client, @@SESSION.in_transaction",
+        .query_first::<(Option<String>, Option<String>, Option<String>), _>(
+            "SELECT DATABASE(), @@SESSION.sql_mode, @@SESSION.character_set_client",
         )
         .await;
     let (current, sql_mode, transaction_open) = match observation {
-        Ok(Some((catalog, sql_mode, charset, transaction_open))) => {
+        Ok(Some((catalog, sql_mode, charset))) => {
             let current = normalize_catalog(catalog);
             state.set_catalog_cache(CatalogCache::Known(current.clone()));
             let utf8 = matches!(charset.as_deref(), Some("utf8mb4" | "utf8mb3" | "utf8"));
-            (current, sql_mode.filter(|_| utf8), Some(transaction_open))
+            let transaction_open = Engine::on(conn).transaction_open(conn).await.ok();
+            (current, sql_mode.filter(|_| utf8), transaction_open)
         }
         _ => (read_current_catalog(conn, state).await?, None, None),
     };
@@ -2044,18 +2128,8 @@ async fn switch_catalog(conn: &mut Conn, state: &SharedState, target: &str) -> R
     }
     // The bookkeeping above also covers failed managed transactions. SQL issued
     // directly by the user can open a transaction outside that bookkeeping.
-    let in_transaction = conn
-        .query_first::<bool, _>("SELECT @@SESSION.in_transaction")
-        .await
-        .map_err(|error| map_error(error, "Failed to verify the MariaDB transaction state"))?;
-    match in_transaction {
-        Some(false) => {}
-        Some(true) => return Err(catalog_switch_in_transaction()),
-        None => {
-            return Err(Error::internal(
-                "The MariaDB transaction state is unavailable",
-            ));
-        }
+    if Engine::on(conn).transaction_open(conn).await? {
+        return Err(catalog_switch_in_transaction());
     }
     conn.query_drop(format!("USE {}", crate::metadata::quote_identifier(target)))
         .await
@@ -2602,7 +2676,7 @@ impl DriverSession for MariaDbSession {
     }
 
     fn write_dialect(&self) -> Option<sqarvo_driver_api::WriteDialect> {
-        Some(sqarvo_driver_api::WriteDialect::MariaDb)
+        (self.engine == Engine::MariaDb).then_some(sqarvo_driver_api::WriteDialect::MariaDb)
     }
 
     fn quote_identifier(&self, name: &str) -> Option<String> {

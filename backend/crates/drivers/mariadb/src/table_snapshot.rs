@@ -1,4 +1,4 @@
-//! Native MariaDB guards for the read-only table snapshot.
+//! Native MySQL protocol guards for a read-only table snapshot.
 
 use std::collections::HashSet;
 
@@ -15,6 +15,7 @@ use super::{
     SharedState, TransactionState, isolation_sql_from_server, open_transaction,
     transaction_already_active,
 };
+use crate::engine::Engine;
 use crate::error::map_error;
 use crate::metadata::{
     columns, find_table_entry, object_parts, primary_key, quote_identifier, show_create,
@@ -24,7 +25,7 @@ use crate::table_data::resolve_column;
 
 pub(super) async fn session_isolation(conn: &mut Conn) -> mysql_async::Result<Option<String>> {
     // MariaDB 10.x exposes tx_isolation. Newer servers retain transaction_isolation.
-    let statement = if conn.server_version() >= (11, 1, 1) {
+    let statement = if Engine::on(conn) == Engine::MySql || conn.server_version() >= (11, 1, 1) {
         "SELECT @@SESSION.transaction_isolation"
     } else {
         "SELECT @@SESSION.tx_isolation"
@@ -33,9 +34,16 @@ pub(super) async fn session_isolation(conn: &mut Conn) -> mysql_async::Result<Op
 }
 
 pub(super) struct Settings {
-    isolation: &'static str,
-    statement_seconds: String,
+    execution: ExecutionLimit,
     lock_seconds: u64,
+}
+
+enum ExecutionLimit {
+    MariaDb {
+        isolation: &'static str,
+        seconds: String,
+    },
+    MySql(u64),
 }
 
 pub(super) async fn begin(
@@ -50,28 +58,74 @@ pub(super) async fn begin(
     if state.transaction() != TransactionState::None {
         return Err(transaction_already_active());
     }
-    let settings: Option<(u8, String, u64)> = conn.query_first(
-        "SELECT @@SESSION.in_transaction, CAST(@@SESSION.max_statement_time AS CHAR), @@SESSION.lock_wait_timeout",
-    ).await.map_err(|error| map_error(error, "Failed to read MariaDB snapshot settings"))?;
-    let Some((0, statement_seconds, lock_seconds)) = settings else {
+    let engine = Engine::on(conn);
+    if engine.transaction_open(conn).await? {
+        return Err(transaction_already_active());
+    }
+    let statement_var = match engine {
+        Engine::MariaDb => "max_statement_time",
+        Engine::MySql => "max_execution_time",
+    };
+    let map = |error| map_error(error, "Failed to configure snapshot settings");
+    let settings: Option<(bool, String, u64)> = conn
+        .query_first(format!(
+            "SELECT @@SESSION.autocommit, CAST(@@SESSION.{statement_var} AS CHAR), @@SESSION.lock_wait_timeout"
+        ))
+        .await
+        .map_err(map)?;
+    let Some((true, statement_limit, lock_seconds)) = settings else {
         return Err(transaction_already_active());
     };
-    let isolation = session_isolation(conn)
+    let execution = match engine {
+        Engine::MariaDb => {
+            let isolation = session_isolation(conn)
+                .await
+                .map_err(map)?
+                .as_deref()
+                .and_then(isolation_sql_from_server)
+                .ok_or_else(snapshot_unsupported)?;
+            ExecutionLimit::MariaDb {
+                isolation,
+                seconds: statement_limit,
+            }
+        }
+        Engine::MySql => ExecutionLimit::MySql(
+            statement_limit
+                .parse()
+                .map_err(|_| snapshot_unsupported())?,
+        ),
+    };
+    let bounded_lock = lock_seconds.min(3);
+    // Save the original settings before dispatch so failure can also use the
+    // common rollback and restoration path.
+    if let ExecutionLimit::MySql(previous) = execution {
+        *saved = Some(Settings {
+            execution,
+            lock_seconds,
+        });
+        let bounded_time = if previous == 0 {
+            5_000
+        } else {
+            previous.min(5_000)
+        };
+        conn.exec_drop(
+            "SET SESSION max_execution_time = ?, lock_wait_timeout = ?",
+            (bounded_time, bounded_lock),
+        )
         .await
-        .map_err(|error| map_error(error, "Failed to read MariaDB snapshot isolation"))?
-        .as_deref()
-        .and_then(isolation_sql_from_server)
-        .ok_or_else(snapshot_unsupported)?;
-    *saved = Some(Settings {
-        isolation,
-        statement_seconds,
-        lock_seconds,
-    });
-
-    // Server-side limits also cover native work after a broken client socket.
-    conn.query_drop(
-        "SET SESSION max_statement_time = IF(@@SESSION.max_statement_time = 0, 5, LEAST(5, @@SESSION.max_statement_time)),          lock_wait_timeout = LEAST(3, @@SESSION.lock_wait_timeout)",
-    ).await.map_err(|error| map_error(error, "Failed to bound MariaDB snapshot statements"))?;
+        .map_err(map)?;
+    } else {
+        *saved = Some(Settings {
+            execution,
+            lock_seconds,
+        });
+        conn.query_drop(
+            "SET SESSION max_statement_time = IF(@@SESSION.max_statement_time = 0, 5, LEAST(5, @@SESSION.max_statement_time)),
+                lock_wait_timeout = LEAST(3, @@SESSION.lock_wait_timeout)",
+        )
+        .await
+        .map_err(map)?;
+    }
     open_transaction(
         conn,
         id,
@@ -93,30 +147,37 @@ pub(super) async fn finish(
     settings: Settings,
 ) -> Result<()> {
     // Explicit modifiers override both CHAIN and RELEASE completion settings.
-    let map = |error| map_error(error, "Failed to release the MariaDB snapshot");
+    let map = |error| map_error(error, "Failed to release the table snapshot");
     conn.query_drop("ROLLBACK AND NO CHAIN NO RELEASE")
         .await
         .map_err(map)?;
-    conn.query_drop(format!(
-        "SET SESSION TRANSACTION ISOLATION LEVEL {}",
-        settings.isolation
-    ))
-    .await
-    .map_err(map)?;
-    conn.exec_drop(
-        "SET SESSION max_statement_time = ? + 0e0, lock_wait_timeout = ?",
-        (settings.statement_seconds, settings.lock_seconds),
-    )
-    .await
-    .map_err(map)?;
-    let active: Option<u8> = conn
-        .query_first("SELECT @@SESSION.in_transaction")
-        .await
-        .map_err(map)?;
-    if active != Some(0) {
+    match settings.execution {
+        ExecutionLimit::MariaDb { isolation, seconds } => {
+            conn.query_drop(format!(
+                "SET SESSION TRANSACTION ISOLATION LEVEL {isolation}"
+            ))
+            .await
+            .map_err(map)?;
+            conn.exec_drop(
+                "SET SESSION max_statement_time = ? + 0e0, lock_wait_timeout = ?",
+                (seconds, settings.lock_seconds),
+            )
+            .await
+            .map_err(map)?;
+        }
+        ExecutionLimit::MySql(previous) => {
+            conn.exec_drop(
+                "SET SESSION max_execution_time = ?, lock_wait_timeout = ?",
+                (previous, settings.lock_seconds),
+            )
+            .await
+            .map_err(map)?;
+        }
+    }
+    if Engine::on(conn).transaction_open(conn).await? {
         return Err(Error::failed_precondition(
             ErrorCode::TRANSACTION_FAILED,
-            "MariaDB did not confirm that the table snapshot ended",
+            "The server did not confirm that the table snapshot ended",
         ));
     }
     state.finish_transaction(id, false);
@@ -126,7 +187,7 @@ pub(super) async fn finish(
 fn snapshot_unsupported() -> Error {
     Error::unsupported(
         ErrorCode::CAPABILITY_UNSUPPORTED,
-        "A whole-table export requires a base table stored in MariaDB InnoDB",
+        "A whole-table export requires an InnoDB base table",
     )
 }
 
@@ -199,8 +260,9 @@ async fn validate_order_and_filter(
     if used.is_empty() {
         return Ok(());
     }
+    let generated = Engine::on(conn).generated();
     let definitions: Vec<(String, String, String, Option<String>)> = conn.exec(
-        "SELECT COLUMN_NAME, IS_GENERATED, EXTRA, GENERATION_EXPRESSION FROM information_schema.COLUMNS          WHERE BINARY TABLE_SCHEMA = BINARY ? AND BINARY TABLE_NAME = BINARY ? ORDER BY ORDINAL_POSITION",
+        format!("SELECT COLUMN_NAME, {generated}, EXTRA, GENERATION_EXPRESSION FROM information_schema.COLUMNS WHERE BINARY TABLE_SCHEMA = BINARY ? AND BINARY TABLE_NAME = BINARY ? ORDER BY ORDINAL_POSITION"),
         (database, table),
     ).await.map_err(|error| map_error(error, "Failed to read MariaDB snapshot column definitions"))?;
 

@@ -4,6 +4,7 @@ const TEST_LIMIT: Duration = Duration::from_secs(8);
 
 fn session_with_actor(sender: mpsc::Sender<Command>, join: JoinHandle<()>) -> MariaDbSession {
     MariaDbSession {
+        engine: Engine::MariaDb,
         table_action_domain: None,
         session_id: SessionId::new(),
         descending_indexes: false,
@@ -18,6 +19,7 @@ fn session_with_actor(sender: mpsc::Sender<Command>, join: JoinHandle<()>) -> Ma
             opts: Opts::default(),
             connection_id: 0,
             connect_timeout: TEST_LIMIT,
+            mysql_server_uuid: None,
             conn: AsyncMutex::new(None),
         }),
     }

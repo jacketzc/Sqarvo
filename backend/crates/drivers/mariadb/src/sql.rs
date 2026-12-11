@@ -23,6 +23,7 @@ use sqarvo_common::{Error, ErrorCode, StatementFailure};
 pub(crate) struct SplitMode {
     ansi_quotes: bool,
     no_backslash_escapes: bool,
+    unverified_client_charset: bool,
 }
 
 impl SplitMode {
@@ -30,7 +31,14 @@ impl SplitMode {
         Self {
             ansi_quotes: mode.split(',').any(|flag| flag == "ANSI_QUOTES"),
             no_backslash_escapes: mode.split(',').any(|flag| flag == "NO_BACKSLASH_ESCAPES"),
+            unverified_client_charset: false,
         }
+    }
+
+    pub(crate) fn with_client_charset(mut self, charset: &str) -> Self {
+        self.unverified_client_charset =
+            !matches!(charset, "utf8mb4" | "utf8mb3" | "utf8" | "ascii");
+        self
     }
 
     fn backslash_escapes(self, state: State) -> bool {
@@ -221,6 +229,34 @@ pub(crate) fn implicit_commit_statement(sql: &str) -> Option<&'static str> {
     ]
     .into_iter()
     .find_map(|(keyword, label)| first.eq_ignore_ascii_case(keyword).then_some(label))
+}
+
+/// These commands can hide session changes or an implicit commit from the
+/// shared splitter. Leave them to native SQL outside a managed transaction.
+pub(crate) fn mysql_transaction_refusal(
+    sql: &str,
+    segments: &[&str],
+    mode: SplitMode,
+) -> Option<&'static str> {
+    if mode.unverified_client_charset {
+        return Some("unverified MySQL SQL encoding");
+    }
+    // Be conservative even if the apparent executable comment is in a literal.
+    if sql.contains("/*!") {
+        return Some("MySQL executable comment");
+    }
+    segments.iter().find_map(|segment| {
+        let words = leading_words(segment, 1);
+        let first = words.first()?.to_ascii_uppercase();
+        match first.as_str() {
+            "SET" => Some("SET"),
+            "CALL" => Some("CALL"),
+            "EXECUTE" => Some("EXECUTE"),
+            "XA" => Some("XA"),
+            "LOAD" => Some("LOAD"),
+            _ => None,
+        }
+    })
 }
 
 /// 语句的首个关键字是否为 `USE`（ADR 0030 的库上下文缓存失效判据）。

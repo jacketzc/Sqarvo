@@ -250,9 +250,11 @@ fn map_value(value: &MyValue, plan: &ColumnPlan) -> Cell {
         }
         MyValue::Time(negative, days, hours, minutes, seconds, micros) => {
             if *negative || *days > 0 || *hours >= 24 {
+                let sign = if *negative { "-" } else { "" };
+                let total_hours = u64::from(*days) * 24 + u64::from(*hours);
                 unsupported(
                     plan,
-                    &format!("{hours}:{minutes:02}:{seconds:02}.{micros:06}"),
+                    &format!("{sign}{total_hours:02}:{minutes:02}:{seconds:02}.{micros:06}"),
                 )
             } else {
                 Time::from_hms_micro(*hours, *minutes, *seconds, *micros).map_or_else(
@@ -275,18 +277,33 @@ fn map_binary_datetime(
     micro: u32,
     plan: &ColumnPlan,
 ) -> Cell {
-    let Some(month) = Month::try_from(month).ok() else {
-        return unsupported(plan, "");
+    let invalid = || {
+        let text = format!("{year:04}-{month:02}-{day:02}");
+        let text = if matches!(
+            plan.kind,
+            MyColumnType::MYSQL_TYPE_DATE | MyColumnType::MYSQL_TYPE_NEWDATE
+        ) {
+            text
+        } else {
+            format!("{text} {hour:02}:{minute:02}:{second:02}.{micro:06}")
+        };
+        unsupported(plan, &text)
     };
-    let Ok(date) = Date::from_calendar_date(i32::from(year), month, day) else {
-        return unsupported(plan, "");
+    let Some(date) = Month::try_from(month)
+        .ok()
+        .and_then(|month| Date::from_calendar_date(i32::from(year), month, day).ok())
+    else {
+        return invalid();
     };
-    if hour == 0 && minute == 0 && second == 0 && micro == 0 {
+    if matches!(
+        plan.kind,
+        MyColumnType::MYSQL_TYPE_DATE | MyColumnType::MYSQL_TYPE_NEWDATE
+    ) {
         return Cell::new(Value::Date(date));
     }
     match Time::from_hms_micro(hour, minute, second, micro) {
         Ok(time) => Cell::new(Value::DateTime(PrimitiveDateTime::new(date, time))),
-        Err(_) => unsupported(plan, ""),
+        Err(_) => invalid(),
     }
 }
 

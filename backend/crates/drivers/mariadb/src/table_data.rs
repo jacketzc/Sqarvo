@@ -64,6 +64,7 @@ use sqarvo_metadata::{decode_table_cursor, encode_table_cursor};
 
 use sqarvo_driver_api::table_action::{ProtectedEditor, TableAction};
 
+use crate::engine::{Engine, reserved_catalog, with_mysql_lock_timeout};
 use crate::error::{is_query_interrupted, map_error};
 
 /// 元数据域的对象不存在码 → 表数据域的对象不存在码。
@@ -374,7 +375,9 @@ async fn browse(
         quote_identifier(&table.name)
     );
     let read_only_reason = if object.kind == ObjectKind::Table
-        && (!table.supports_atomic_writes() || !no_temporary_shadow(conn, &qualified).await?)
+        && ((Engine::on(conn) == Engine::MySql && reserved_catalog(&database))
+            || !table.supports_atomic_writes()
+            || !no_temporary_shadow(conn, &qualified).await?)
     {
         Some(ReadOnlyReason::DriverUnsupported)
     } else {
@@ -430,7 +433,7 @@ async fn browse(
     collected.truncate(page_size);
     // offset 分页由调用方自己推进偏移量；再回一个键集游标会把两种分页方式混在一起，
     // 客户端无法判断该用哪个（ADR 0022：必须显式选一种）。
-    let next_page_token = if has_more && offset == 0 {
+    let next_page_token = if has_more && offset == 0 && !options.has_requested_sort() {
         let last = collected.last().ok_or_else(|| {
             Error::internal("The table data cursor is missing the last row of the previous page")
         })?;
@@ -952,6 +955,30 @@ async fn apply(
         if primary_key.is_empty() {
             return Err(no_primary_key());
         }
+        if Engine::on(conn) == Engine::MySql {
+            let flags = column_flags(conn, &target.database, &target.table).await?;
+            for change in changes {
+                if let RowChange::Update { changes, .. } = change {
+                    for assignment in changes {
+                        if flags.iter().any(|(name, flags)| {
+                            flags.generated && name.eq_ignore_ascii_case(&assignment.column)
+                        }) || resolve_column_meta(&columns, &assignment.column).is_some_and(
+                            |column| {
+                                matches!(
+                                    column.column_type,
+                                    sqarvo_driver_api::ColumnType::Unsupported { .. }
+                                )
+                            },
+                        ) {
+                            return Err(Error::failed_precondition(
+                                ErrorCode::TABLE_DATA_READ_ONLY,
+                                "Generated columns and unsupported native types are read-only",
+                            ));
+                        }
+                    }
+                }
+            }
+        }
         let plan = EditPlan::guarded(&target.qualified, &columns, &primary_key, changes, guard)?;
         execute_guarded(conn, &target.qualified, guard, &plan, cancel).await
     }
@@ -982,6 +1009,14 @@ impl WriteBatch {
         transaction: EditTransaction,
         savepoint: &'static str,
     ) -> Result<Self> {
+        if Engine::on(conn) == Engine::MySql
+            && matches!(
+                transaction,
+                EditTransaction::None | EditTransaction::Active { read_only: false }
+            )
+        {
+            verify_mysql_strict_mode(conn).await?;
+        }
         match transaction {
             EditTransaction::Failed => Err(transaction_failed()),
             EditTransaction::Lost => Err(transaction_lost()),
@@ -1008,7 +1043,7 @@ impl WriteBatch {
 
     async fn finish(&self, conn: &mut Conn) -> Result<()> {
         let sql = match self {
-            Self::Transaction => "COMMIT".to_owned(),
+            Self::Transaction => "COMMIT AND NO CHAIN NO RELEASE".to_owned(),
             Self::Savepoint(name) => format!("RELEASE SAVEPOINT {name}"),
         };
         if let Err(error) = conn.query_drop(sql).await {
@@ -1024,7 +1059,7 @@ impl WriteBatch {
 
     async fn rollback(&self, conn: &mut Conn) -> Result<()> {
         let sql = match self {
-            Self::Transaction => "ROLLBACK".to_owned(),
+            Self::Transaction => "ROLLBACK AND NO CHAIN NO RELEASE".to_owned(),
             Self::Savepoint(name) => format!("ROLLBACK TO SAVEPOINT {name}"),
         };
         conn.query_drop(sql).await.map_err(rollback_error)?;
@@ -1073,16 +1108,22 @@ fn rollback_error(error: mysql_async::Error) -> Error {
 /// MariaDB 11.2 and later expose temporary tables in `information_schema.TABLES`,
 /// where the lookup prefers the temporary match. Older versions need a native
 /// open to distinguish the persistent table from a session's temporary shadow.
-async fn no_temporary_shadow(conn: &mut Conn, qualified: &str) -> Result<bool> {
+pub(super) async fn no_temporary_shadow(conn: &mut Conn, qualified: &str) -> Result<bool> {
     if conn.server_version() >= (11, 2, 0) {
         return Ok(true);
     }
-    let row: Option<mysql_async::Row> = conn
-        .query_first(format!(
-            "SET STATEMENT lock_wait_timeout=5 FOR SHOW CREATE TABLE {qualified}"
-        ))
-        .await
-        .map_err(|error| map_error(error, "Failed to verify the MariaDB table type"))?;
+    let sql = format!("SHOW CREATE TABLE {qualified}");
+    let sql = if Engine::on(conn) == Engine::MariaDb {
+        format!("SET STATEMENT lock_wait_timeout=5 FOR {sql}")
+    } else {
+        sql
+    };
+    let row: Option<mysql_async::Row> = with_mysql_lock_timeout(conn, 5, async |conn| {
+        conn.query_first(sql)
+            .await
+            .map_err(|error| map_error(error, "Failed to verify the table type"))
+    })
+    .await?;
     Ok(row
         .and_then(|row| row.get_opt::<String, _>(1))
         .and_then(std::result::Result::ok)
@@ -1105,22 +1146,30 @@ pub(super) async fn lock_write_target(
 ) -> Result<WriteTarget> {
     let name = metadata::object_parts(object)?;
     let database = metadata::table_data_database(conn, object).await?;
+    let engine = Engine::on(conn);
+    if engine == Engine::MySql && reserved_catalog(&database) {
+        return Err(Error::failed_precondition(
+            ErrorCode::TABLE_DATA_READ_ONLY,
+            "Managed writes are unavailable for MySQL system catalogs",
+        ));
+    }
     let qualified = format!("{}.{}", quote_identifier(&database), quote_identifier(name));
-    let lock = conn
-        .query_drop(format!(
-            "SET STATEMENT lock_wait_timeout=5 FOR SELECT 1 FROM {qualified} LIMIT 0"
-        ))
-        .await;
+    let sql = match engine {
+        Engine::MariaDb => {
+            format!("SET STATEMENT lock_wait_timeout=5 FOR SELECT 1 FROM {qualified} LIMIT 0")
+        }
+        Engine::MySql => {
+            format!("SELECT /*+ SET_VAR(lock_wait_timeout=5) */ 1 FROM {qualified} LIMIT 0")
+        }
+    };
+    let lock = conn.query_drop(sql).await;
     if let Err(error) = lock {
         if let Some(rows) = insert_rows
             && matches!(crate::error::server_code(&error), Some(1142 | 1143))
         {
             lock_insert_only_target(conn, object, &qualified, rows).await?;
         } else {
-            return Err(map_error(
-                error,
-                "Failed to lock the MariaDB table data target",
-            ));
+            return Err(map_error(error, "Failed to lock the table data target"));
         }
     }
     let table = metadata::find_table_entry(conn, &database, name)
@@ -1159,11 +1208,36 @@ async fn lock_insert_only_target(
     } else {
         "() VALUES ()".to_owned()
     };
-    conn.query_drop(format!(
-        "SET STATEMENT lock_wait_timeout=5 FOR EXPLAIN INSERT INTO {qualified} {shape}"
-    ))
+    let sql = format!("EXPLAIN INSERT INTO {qualified} {shape}");
+    let sql = if Engine::on(conn) == Engine::MariaDb {
+        format!("SET STATEMENT lock_wait_timeout=5 FOR {sql}")
+    } else {
+        sql
+    };
+    with_mysql_lock_timeout(conn, 5, async |conn| {
+        conn.query_drop(sql)
+            .await
+            .map_err(|error| map_error(error, "Failed to lock the insert target"))
+    })
     .await
-    .map_err(|error| map_error(error, "Failed to lock the MariaDB insert target"))
+}
+
+async fn verify_mysql_strict_mode(conn: &mut Conn) -> Result<()> {
+    let mode: Option<String> = conn
+        .query_first("SELECT @@SESSION.sql_mode")
+        .await
+        .map_err(|error| map_error(error, "Failed to read MySQL SQL mode"))?;
+    if mode.is_some_and(|mode| {
+        mode.split(',')
+            .any(|flag| matches!(flag, "STRICT_ALL_TABLES" | "STRICT_TRANS_TABLES"))
+    }) {
+        Ok(())
+    } else {
+        Err(Error::failed_precondition(
+            ErrorCode::TABLE_DATA_READ_ONLY,
+            "Managed MySQL writes require strict SQL mode",
+        ))
+    }
 }
 
 async fn write_columns(
@@ -1788,6 +1862,7 @@ impl InsertPlan {
 
     /// 逐行执行：约束错误只影响该行，其余行继续；执行期错误整批 `Err`。
     async fn execute(&self, conn: &mut Conn) -> Result<Vec<InsertRowResult>> {
+        let engine = Engine::on(conn);
         let mut results = Vec::with_capacity(self.rows.len());
         for (index, row) in self.rows.iter().enumerate() {
             let statement = match row {
@@ -1814,6 +1889,7 @@ impl InsertPlan {
                 }
             };
             let affected = executed.affected_rows();
+            let insert_id = executed.last_insert_id();
             drop(executed);
             // INSERT 的影响行数恒为 1；不是 1 说明语句被改写，那不是成功。
             if affected != 1 {
@@ -1826,7 +1902,7 @@ impl InsertPlan {
                 );
                 continue;
             }
-            let key = resolve_key(conn, &statement.key).await?;
+            let key = resolve_key(conn, &statement.key, engine, insert_id).await?;
             results.push(InsertRowResult {
                 index,
                 outcome: InsertOutcome::Inserted { rows_affected: 1 },
@@ -1838,22 +1914,26 @@ impl InsertPlan {
     }
 }
 
-/// 插入后取 `LAST_INSERT_ID()` 补齐自增主键位。
-///
-/// `LAST_INSERT_ID()` 是**连接级**状态，必须在同一连接上、紧跟该行 INSERT 读取：
-/// 会话任务独占连接，行与行之间没有别的语句插入，因此这里读到的一定是本行的值。
-async fn resolve_key(conn: &mut Conn, plan: &KeyPlan) -> Result<Option<RowKey>> {
+/// Read the generated key from the acknowledged MySQL statement. MariaDB
+/// keeps its established connection-local `LAST_INSERT_ID()` path.
+async fn resolve_key(
+    conn: &mut Conn,
+    plan: &KeyPlan,
+    engine: Engine,
+    insert_id: Option<u64>,
+) -> Result<Option<RowKey>> {
     match plan {
         KeyPlan::None => Ok(None),
         KeyPlan::Provided(key) => Ok(Some(key.clone())),
         KeyPlan::Generated(slots) => {
-            let generated: u64 = conn
-                .query_first("SELECT LAST_INSERT_ID()")
-                .await
-                .map_err(|error| {
-                    map_error(error, "Failed to read the MariaDB auto-increment value")
-                })?
-                .ok_or_else(|| Error::internal("LAST_INSERT_ID() returned no value"))?;
+            let generated = match engine {
+                Engine::MySql => insert_id,
+                Engine::MariaDb => conn
+                    .query_first("SELECT LAST_INSERT_ID()")
+                    .await
+                    .map_err(|error| map_error(error, "Failed to read the auto-increment value"))?,
+            }
+            .ok_or_else(|| Error::internal("The insert did not acknowledge a generated key"))?;
             let mut values = Vec::with_capacity(slots.len());
             for slot in slots {
                 match slot {

@@ -10,6 +10,8 @@ use sqarvo_driver_api::view_preview::{
     self, Checked, Flavor, MAX_BYTES, MAX_COLUMNS, MAX_ROWS, Output, Request, State, TIME_BUDGET,
 };
 
+use crate::engine::Engine;
+
 use super::{
     Definition, RETIRE, SessionSettings, map, quote_identifier, retired, server_code,
     show_definition, target_name, validate_target,
@@ -27,6 +29,9 @@ pub(super) fn supports_mode(settings: &SessionSettings, catalog: &str) -> bool {
 }
 
 pub(super) async fn run(conn: &mut Conn, request: &Request) -> Result<Output> {
+    if Engine::on(conn) == Engine::MySql {
+        return Err(view_preview::unsupported());
+    }
     if request.is_cancelled() {
         return Ok(Output::empty(State::Cancelled));
     }
@@ -144,13 +149,16 @@ pub(super) async fn require_local_table(conn: &mut Conn, target: &SchemaTarget) 
     {
         return Err(view_preview::unsupported());
     }
+    let generated = Engine::on(conn).generated();
     let ordinary: Option<bool> = conn
         .exec_first(
-            "SELECT (TABLE_TYPE = 'BASE TABLE' AND ENGINE = 'InnoDB')
+            format!(
+                "SELECT (TABLE_TYPE = 'BASE TABLE' AND ENGINE = 'InnoDB')
             AND NOT EXISTS (SELECT 1 FROM information_schema.COLUMNS
                 WHERE BINARY TABLE_SCHEMA = ? AND BINARY TABLE_NAME = ?
-                    AND IS_GENERATED <> 'NEVER')
-        FROM information_schema.TABLES WHERE BINARY TABLE_SCHEMA = ? AND BINARY TABLE_NAME = ?",
+                    AND {generated} <> 'NEVER')
+        FROM information_schema.TABLES WHERE BINARY TABLE_SCHEMA = ? AND BINARY TABLE_NAME = ?"
+            ),
             (&target.catalog, &target.name, &target.catalog, &target.name),
         )
         .await

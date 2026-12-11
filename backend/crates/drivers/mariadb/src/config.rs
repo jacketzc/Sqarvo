@@ -7,7 +7,7 @@ use mysql_async::{ClientIdentity, Opts, OptsBuilder, SslOpts};
 use sqarvo_common::{Error, ErrorCode, Result};
 use sqarvo_driver_api::{ConnectionParams, Secret, TlsMode};
 
-use crate::driver::DRIVER_ID;
+use crate::engine::Engine;
 
 /// 默认连接超时。
 const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -25,6 +25,7 @@ const PROP_CONNECT_TIMEOUT_MS: &str = "connect_timeout_ms";
 /// 归一化后的连接配置。
 #[derive(Clone)]
 pub(crate) struct MariaDbConfig {
+    pub(crate) engine: Engine,
     /// 已构造好的驱动选项（含密码）。
     pub(crate) opts: Opts,
     /// 建连超时。
@@ -49,19 +50,19 @@ impl MariaDbConfig {
     /// 校验并构造配置。
     pub(crate) fn from_params(params: &ConnectionParams, secret: Option<&Secret>) -> Result<Self> {
         params.validate()?;
-        if params.driver_id.as_str() != DRIVER_ID {
-            return Err(config_error(
-                "This driver accepts only mariadb connection parameters",
-            ));
-        }
+        let engine = match params.driver_id.as_str() {
+            crate::driver::DRIVER_ID => Engine::MariaDb,
+            crate::driver::MYSQL_DRIVER_ID => Engine::MySql,
+            _ => return Err(config_error("Unsupported MySQL-protocol driver identity")),
+        };
         if params.port == 0 {
-            return Err(config_error("A MariaDB connection requires a port"));
+            return Err(config_error("A database connection requires a port"));
         }
         let Some(username) = params.username.as_deref().map(str::trim) else {
-            return Err(config_error("A MariaDB connection requires a username"));
+            return Err(config_error("A database connection requires a username"));
         };
         if username.is_empty() {
-            return Err(config_error("MariaDB username cannot be empty"));
+            return Err(config_error("Database username cannot be empty"));
         }
         let database = params.database.as_deref().filter(|name| !name.is_empty());
 
@@ -79,7 +80,7 @@ impl MariaDbConfig {
                 }
                 _ => {
                     return Err(config_error(
-                        "Unsupported MariaDB connection parameter. Allowed: ssl_ca, ssl_cert, ssl_key, and connect_timeout_ms",
+                        "Unsupported connection parameter. Allowed: ssl_ca, ssl_cert, ssl_key, and connect_timeout_ms",
                     ));
                 }
             }
@@ -100,8 +101,9 @@ impl MariaDbConfig {
             ));
         }
 
-        let ssl_opts = build_ssl_opts(params, ssl_ca.as_ref(), ssl_cert, ssl_key);
-        let tls_fallback_allowed = matches!(params.tls, TlsMode::Unspecified | TlsMode::Preferred);
+        let ssl_opts = build_ssl_opts(params, engine, ssl_ca.as_ref(), ssl_cert, ssl_key);
+        let tls_fallback_allowed = engine == Engine::MariaDb
+            && matches!(params.tls, TlsMode::Unspecified | TlsMode::Preferred);
 
         let mut builder = OptsBuilder::default()
             .ip_or_hostname(params.host.trim())
@@ -122,6 +124,7 @@ impl MariaDbConfig {
         }
 
         Ok(Self {
+            engine,
             opts: Opts::from(builder),
             connect_timeout,
             tls: params.tls,
@@ -132,6 +135,7 @@ impl MariaDbConfig {
 
 fn build_ssl_opts(
     params: &ConnectionParams,
+    engine: Engine,
     ssl_ca: Option<&PathBuf>,
     ssl_cert: Option<PathBuf>,
     ssl_key: Option<PathBuf>,
@@ -140,6 +144,12 @@ fn build_ssl_opts(
         TlsMode::Disabled => return None,
         // `prefer` / 未指定：先尝试 TLS，不校验证书（与 MySQL 客户端 PREFERRED 语义一致），
         // 握手失败时由连接逻辑回退明文并给出告警。
+        TlsMode::Unspecified | TlsMode::Preferred | TlsMode::Required
+            if engine == Engine::MySql
+                && (ssl_ca.is_some() || params.tls_server_name.is_some()) =>
+        {
+            SslOpts::default()
+        }
         TlsMode::Unspecified | TlsMode::Preferred | TlsMode::Required => {
             SslOpts::default().with_danger_accept_invalid_certs(true)
         }
