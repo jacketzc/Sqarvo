@@ -9,7 +9,15 @@ use crate::proto::services::v1::{
     TableAction, TableActionRelation,
 };
 use crate::schema_dialog::{SchemaDialog, Size};
-use crate::schema_settlement::{label, loading_modeless, message};
+use crate::schema_settlement::{label, loading_modeless};
+
+fn message(parent: &impl IsA<gtk::Widget>, title: &str, text: &str) {
+    let dialog = adw::AlertDialog::new(Some(title), Some(text));
+    dialog.add_response("close", l10n::t("object_tree.schema_close"));
+    dialog.set_default_response(Some("close"));
+    dialog.set_close_response("close");
+    dialog.present(Some(parent));
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Action {

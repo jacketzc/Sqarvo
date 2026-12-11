@@ -120,7 +120,8 @@ def test_catalog_run_restores_own_dump(ui_instance):
     choose_sql_file(inst, RUN, dump)
     A.click(button(wait_export_confirmation(inst, "运行 SQL 文件？"), "运行"))
     page = A.wait_until(lambda: current_query(frame), 15, "库菜单创建运行标签")
-    wait_messages(page, "SQL 文件执行结束")
+    note = wait_messages(page, "SQL 文件执行结束。")
+    expect(note.splitlines()[0] == "SQL 文件执行结束。", "成功提示只确认脚本已执行")
     with closing(sqlite3.connect(inst.db)) as db:
         expect(db.execute("SELECT * FROM widgets ORDER BY id").fetchall() == original,
                "通过 Sqarvo 恢复自身导出的 SQLite SQL")

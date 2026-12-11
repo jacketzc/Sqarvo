@@ -1897,8 +1897,8 @@ status = "done"
 
 [[entry]]
 key = "tabs.sql_file_finished"
-zh = "SQL 文件执行结束。结果行已丢弃。"
-en = "SQL file execution finished. Result rows were discarded."
+zh = "SQL 文件执行结束。"
+en = "SQL file execution finished."
 status = "done"
 
 [[entry]]
