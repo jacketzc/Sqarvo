@@ -1469,6 +1469,12 @@ async fn queued_script_cannot_dispatch_after_profile_revision_changes() {
 async fn file_execution_settles_without_rows_or_cursor() {
     let server = E2eServer::start();
     let profile = save_script_profile(&server).await;
+    let mut desktop_params = profile.params.clone().unwrap();
+    assert!(!desktop_params.properties.contains_key("read_only"));
+    // The desktop materializes SQLite's writable default when opening a tab.
+    desktop_params
+        .properties
+        .insert("read_only".into(), "false".into());
     let channel = server.channel().await;
     let mut connections =
         ConnectionServiceClient::with_interceptor(channel.clone(), auth(server.token.clone()));
@@ -1477,7 +1483,7 @@ async fn file_execution_settles_without_rows_or_cursor() {
         "Connect",
         connections
             .connect(ConnectRequest {
-                params: profile.params.clone(),
+                params: Some(desktop_params),
                 ..ConnectRequest::default()
             })
             .await,

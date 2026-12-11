@@ -391,9 +391,24 @@ struct QueryEdit {
 }
 
 impl SessionHandle {
-    /// Compare a saved target with the parameters used to open this physical session.
+    /// Compare a saved script target with the parameters used to open this physical session.
     pub fn matches_connection_target(&self, params: &ConnectionParams) -> bool {
-        self.params.as_ref() == params
+        if self.params.as_ref() == params {
+            return true;
+        }
+        // SQLite defaults to writable when a saved profile omits read_only.
+        // The desktop explicitly sends that default when opening a query tab.
+        if params.driver_id.as_str() == "sqlite"
+            && !params.properties.contains_key("read_only")
+            && self.params.properties.get("read_only").map(String::as_str) == Some("false")
+        {
+            let mut expected = params.clone();
+            expected
+                .properties
+                .insert("read_only".into(), "false".into());
+            return self.params.as_ref() == &expected;
+        }
+        false
     }
 
     /// Profile binding, if this is a structure-purpose session.
