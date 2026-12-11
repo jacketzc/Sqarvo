@@ -2727,6 +2727,7 @@ dependencies = [
  "sqarvo-driver-api",
  "sqarvo-driver-testkit",
  "sqarvo-metadata",
+ "sqarvo-sql-analysis",
  "sqlparser",
  "time",
  "tokio",

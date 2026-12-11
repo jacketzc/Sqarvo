@@ -19,6 +19,7 @@ sqlparser.workspace = true
 sqarvo-common.workspace = true
 sqarvo-driver-api.workspace = true
 sqarvo-metadata.workspace = true
+sqarvo-sql-analysis = { path = "../../sql-analysis" }
 time.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true

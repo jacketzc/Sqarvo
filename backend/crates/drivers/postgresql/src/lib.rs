@@ -3,6 +3,7 @@
 mod catalog;
 mod connect;
 mod error;
+mod query_edit;
 mod script;
 mod session;
 mod table;

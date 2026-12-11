@@ -1,4 +1,4 @@
-//! Query edit provenance and guarded writes through actual UDS with SQLite and MariaDB.
+//! Query edit provenance and guarded writes through the production driver registry over UDS.
 
 #![cfg(unix)]
 
@@ -116,6 +116,27 @@ impl Fixture {
             .await
             .expect("connect fixture database")
             .into_inner()
+    }
+
+    async fn connect_postgresql(&self) -> ConnectResponse {
+        let port = std::env::var("D03_PG_TEST_PORT").unwrap().parse().unwrap();
+        assert_ne!(port, 5432);
+        let ca = std::fs::read_to_string(std::env::var("D03_PG_TEST_CA").unwrap()).unwrap();
+        let reference = format!("sqarvo:conn/{}", uuid::Uuid::new_v4());
+        let password = Secret::new(std::env::var("D03_PG_TEST_PASSWORD").unwrap());
+        self.credentials.set(&reference, &password).unwrap();
+        self.connect_with(ConnectionParams {
+            driver_id: "postgresql".to_owned(),
+            host: "127.0.0.1".to_owned(),
+            port,
+            database: "postgres".to_owned(),
+            username: "d03_test".to_owned(),
+            credential_ref: reference,
+            tls_mode: TlsMode::VerifyFull as i32,
+            tls_server_name: "localhost".to_owned(),
+            properties: [("tls_ca_pem".to_owned(), ca)].into(),
+        })
+        .await
     }
 
     async fn connect_mariadb(&self, account: &str) -> ConnectResponse {
@@ -1517,4 +1538,109 @@ async fn disconnected_sqlite_same_file_must_still_be_independent_at_dispatch() {
     }
     assert_name(&fixture, &writer, "writer proof survived").await;
     fixture.finish(&[writer, live_editor]).await;
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable TLS PostgreSQL fixture"]
+async fn postgresql_query_edit_contention_through_uds() {
+    let fixture = Fixture::with_timeout(Duration::from_secs(20)).await;
+    let first = fixture.connect_postgresql().await;
+    let second = fixture.connect_postgresql().await;
+    let observer = fixture.connect_postgresql().await;
+    let schema = format!("d03_qe_rpc_{}", uuid::Uuid::new_v4().simple());
+    let name = format!("{schema}.items");
+    fixture
+        .query(&first, &format!("CREATE SCHEMA {schema}"), 10)
+        .await;
+    fixture
+        .query(
+            &first,
+            &format!(
+                "CREATE TABLE {name} (tenant int, id int, name text, PRIMARY KEY (tenant, id))"
+            ),
+            10,
+        )
+        .await;
+    fixture
+        .query(
+            &first,
+            &format!("INSERT INTO {name} VALUES (7, 11, 'original')"),
+            10,
+        )
+        .await;
+
+    let mut txn =
+        TransactionServiceClient::with_interceptor(fixture.channel.clone(), fixture.auth());
+    let txn_id = txn
+        .begin(BeginTransactionRequest {
+            session_id: first.session_id.clone(),
+            isolation: IsolationLevel::ReadCommitted as i32,
+            read_only: false,
+        })
+        .await
+        .unwrap()
+        .into_inner()
+        .transaction_id;
+    let pid = fixture
+        .query(&second, "SELECT pg_catalog.pg_backend_pid()", 10)
+        .await;
+    let Some(column_value::Value::Int64Value(pid)) = pid.rows[0].values[0].value else {
+        panic!("expected native backend PID");
+    };
+
+    let sql = format!("SELECT tenant, id, name FROM {name}");
+    let read_a = fixture.query(&first, &sql, 10).await;
+    let read_b = fixture.query(&second, &sql, 10).await;
+    let mut write_a = edit_name(&read_a, "first");
+    write_a.transaction_id.clone_from(&txn_id);
+    let write_b = edit_name(&read_b, "second");
+    assert_eq!(
+        read_a.edit_target.as_ref().unwrap().primary_key,
+        ["tenant", "id"]
+    );
+    assert_eq!(
+        fixture.apply(write_a).await.unwrap().results[0].outcome,
+        ChangeOutcome::Applied as i32
+    );
+
+    let wait_sql = format!(
+        "SELECT EXISTS (SELECT FROM pg_catalog.pg_stat_activity WHERE pid = {pid} AND wait_event_type = 'Lock' AND strpos(query, 'SHARE UPDATE EXCLUSIVE') > 0)"
+    );
+    let waiting = async {
+        loop {
+            let response = fixture.query(&observer, &wait_sql, 10).await;
+            if response.rows[0].values[0].value == Some(column_value::Value::BoolValue(true)) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    {
+        let mut pending = std::pin::pin!(fixture.apply(write_b));
+        tokio::select! {
+            result = &mut pending => panic!("second edit settled before the first transaction: {result:?}"),
+            result = tokio::time::timeout(Duration::from_secs(8), waiting) => result.expect("native relation lock"),
+        }
+        txn.commit(TransactionRef {
+            transaction_id: txn_id,
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            pending.await.unwrap().results[0].outcome,
+            ChangeOutcome::Conflict as i32
+        );
+    }
+    assert_eq!(
+        fixture
+            .query(&observer, &format!("SELECT name FROM {name}"), 10)
+            .await
+            .rows[0]
+            .values[0],
+        text("first")
+    );
+    fixture
+        .query(&observer, &format!("DROP SCHEMA {schema} CASCADE"), 10)
+        .await;
+    fixture.finish(&[first, second, observer]).await;
 }

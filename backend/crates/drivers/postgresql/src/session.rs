@@ -29,6 +29,7 @@ use crate::error::{
     RESULT_UNREADABLE, cancelled, commit_error, deadline, disconnected, invalid_value,
     outcome_unknown, postgres, result_unreadable, unsupported,
 };
+use crate::query_edit::{self, Candidate};
 use crate::value::{Bind, PAGE_BYTES, columns, decode_row, result_limit};
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
@@ -172,6 +173,8 @@ impl Operation {
 }
 
 struct Cursor {
+    edit_candidate: Option<Candidate>,
+    edit_target: Option<sqarvo_driver_api::QueryEditTarget>,
     stream: Pin<Box<RowStream>>,
     operation: Operation,
     token: String,
@@ -195,6 +198,12 @@ impl Cursor {
                     self.done = true;
                     break;
                 };
+                if let Some(candidate) = self.edit_candidate.take() {
+                    match candidate.observe(native.columns()) {
+                        Ok(target) => self.edit_target = target,
+                        Err(error) => return Ok(Err(error)),
+                    }
+                }
                 match decode_row(&native) {
                     Ok(row) => row,
                     Err(error) => return Ok(Err(error)),
@@ -523,8 +532,7 @@ impl Session {
                 ))
             }
         } else {
-            self.start_inner(&mut state, &operation, &request, values)
-                .await
+            Box::pin(self.start_inner(&mut state, &operation, &request, values)).await
         };
         if state.cursor.is_none() {
             self.active().take();
@@ -567,14 +575,59 @@ impl Session {
         statement: &tokio_postgres::Statement,
         params: Vec<Bind<'_>>,
     ) -> std::result::Result<Cursor, tokio_postgres::Error> {
-        Ok(Cursor {
-            stream: Box::pin(self.client.query_raw(statement, params).await?),
+        Ok(Self::make_cursor(
+            operation,
+            self.client.query_raw(statement, params).await?,
+            None,
+        ))
+    }
+
+    fn make_cursor(
+        operation: &Operation,
+        stream: RowStream,
+        edit_candidate: Option<Candidate>,
+    ) -> Cursor {
+        Cursor {
+            edit_candidate,
+            edit_target: None,
+            stream: Box::pin(stream),
             operation: operation.clone(),
             pending: None,
             token: String::new(),
             done: false,
             expiry: None,
-        })
+        }
+    }
+
+    async fn probe_query_edit(
+        &self,
+        state: &State,
+        operation: &Operation,
+        projection: sqarvo_sql_analysis::DirectProjection,
+        statement: &tokio_postgres::Statement,
+    ) -> Result<Option<Candidate>> {
+        // Keep optional catalog errors out of the user's transaction.
+        let scope = if state.in_transaction() {
+            Some(crate::table::WriteScope::open(self, true, false).await?)
+        } else {
+            None
+        };
+        let result = self
+            .native(
+                operation,
+                query_edit::prepare(self, projection, statement),
+                false,
+                |_| true,
+            )
+            .await;
+        if let Some(scope) = scope
+            && self.ensure_open().is_ok()
+        {
+            scope.finish(result.is_ok()).await?;
+        }
+        operation.check()?;
+        self.ensure_open()?;
+        Ok(result.ok().flatten())
     }
 
     async fn start_inner(
@@ -600,11 +653,28 @@ impl Session {
         // receipt are settled before exposing rows since Fetch has no receipt.
         let receipt = crate::script::receipt(&request.sql);
         let cache = summary.has_result_set && !receipt.can_stream();
+        let candidate = if !cache
+            && self.standard_strings.load(Ordering::Acquire)
+            && let Some(projection) =
+                sqarvo_sql_analysis::DirectProjection::parse_postgresql(&request.sql)
+        {
+            self.probe_query_edit(state, operation, projection, &statement)
+                .await?
+        } else {
+            None
+        };
         let (mut cursor, rows, cached) = self
             .native(
                 operation,
                 async {
-                    let mut cursor = self.open_cursor(operation, &statement, params).await?;
+                    let mut cursor = if let Some(candidate) = candidate {
+                        let stream =
+                            query_edit::execute(&self.client, &request.sql, &statement, params)
+                                .await?;
+                        Self::make_cursor(operation, stream, Some(candidate))
+                    } else {
+                        self.open_cursor(operation, &statement, params).await?
+                    };
                     let mut rows = Ok(Vec::new());
                     let mut cached = Ok(CachedRows::default());
                     if cache {
@@ -623,6 +693,7 @@ impl Session {
             )
             .await?;
         let affected = receipt.reported_count(cursor.stream.rows_affected());
+        let edit_target = cursor.edit_target.take();
         let rows = rows.map_err(|_| result_unreadable(affected))?;
         let first_batch = if cache {
             let mut cached = cached.map_err(|_| result_unreadable(affected))?;
@@ -649,7 +720,9 @@ impl Session {
             None
         };
         summary.elapsed = Some(started.elapsed());
-        Ok(ExecutionStart::single(summary, first_batch))
+        let mut start = ExecutionStart::single(summary, first_batch);
+        start.edit_target = edit_target;
+        Ok(start)
     }
 
     async fn run_script(
@@ -1024,6 +1097,13 @@ impl DriverSession for Session {
         })
         .await
         .is_ok()
+    }
+
+    fn table_action_query_identity(
+        &self,
+        target: &sqarvo_driver_api::QueryEditTarget,
+    ) -> Option<u64> {
+        query_edit::table_oid(target).map(u64::from)
     }
 
     fn table_data(&self) -> Option<&dyn sqarvo_driver_api::TableDataProvider> {

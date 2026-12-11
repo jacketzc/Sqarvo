@@ -17,6 +17,7 @@ use uuid::Uuid;
 
 use crate::catalog::{NativeRelation, get, invalid_scope, quote};
 use crate::error::{commit_error, invalid_value, unsupported};
+use crate::query_edit;
 use crate::session::{Session, State};
 use crate::value::{Bind, PAGE_BYTES, columns, decode_row};
 
@@ -43,14 +44,14 @@ fn refs<'a>(params: &'a [Bind<'_>]) -> Vec<&'a (dyn ToSql + Sync)> {
 
 /// A driver-owned transaction or savepoint. Dropping it before settlement
 /// retires the physical connection so no later command can accidentally commit.
-struct WriteScope<'a> {
+pub(crate) struct WriteScope<'a> {
     session: &'a Session,
     savepoint: Option<String>,
     settled: bool,
 }
 
 impl<'a> WriteScope<'a> {
-    async fn open(session: &'a Session, outer: bool, read_only: bool) -> Result<Self> {
+    pub(crate) async fn open(session: &'a Session, outer: bool, read_only: bool) -> Result<Self> {
         let savepoint = outer.then(|| format!("sqarvo_{}", Uuid::new_v4().simple()));
         let sql = savepoint.as_ref().map_or_else(
             || {
@@ -70,7 +71,7 @@ impl<'a> WriteScope<'a> {
         })
     }
 
-    async fn finish(mut self, commit: bool) -> Result<()> {
+    pub(crate) async fn finish(mut self, commit: bool) -> Result<()> {
         let sql = match (&self.savepoint, commit) {
             (None, true) => "COMMIT".to_owned(),
             (None, false) => "ROLLBACK".to_owned(),
@@ -346,7 +347,15 @@ impl Session {
         Ok(())
     }
 
-    async fn pin_write_target(&self, object: &ObjectRef, state: &State) -> Result<(Table, String)> {
+    async fn pin_write_target(
+        &self,
+        object: &ObjectRef,
+        state: &State,
+        guard: Option<&sqarvo_driver_api::QueryWriteGuard>,
+    ) -> Result<(Table, String)> {
+        if guard.is_some() {
+            query_edit::ensure_write_isolation(self).await?;
+        }
         let mut table = self.table_target(object).await?;
         if table.relation.kind != "r" {
             return Err(read_only_object());
@@ -357,14 +366,18 @@ impl Session {
         if !table.key_roundtrips {
             return Err(read_only_object());
         }
-        let Some(origin) = state.browse_origins.get(&object.qualified_name) else {
-            return Err(Error::failed_precondition(
-                ErrorCode::TABLE_DATA_READ_ONLY,
-                "Browse this PostgreSQL table before writing",
-            ));
-        };
-        if *origin != table.origin() {
-            return Err(stale_relation());
+        if let Some(guard) = guard {
+            query_edit::validate_object(object, guard)?;
+        } else {
+            let Some(origin) = state.browse_origins.get(&object.qualified_name) else {
+                return Err(Error::failed_precondition(
+                    ErrorCode::TABLE_DATA_READ_ONLY,
+                    "Browse this PostgreSQL table before writing",
+                ));
+            };
+            if *origin != table.origin() {
+                return Err(stale_relation());
+            }
         }
 
         // A qualified name is resolved anew at Parse. A native temporary
@@ -393,6 +406,10 @@ impl Session {
             return Err(stale_relation());
         }
         self.verify_target(object, &table).await?;
+        if let Some(guard) = guard {
+            query_edit::lock_pinned(self, &view).await?;
+            query_edit::verify_pinned(self, guard, table.relation.oid).await?;
+        }
         table.sql.clone_from(&view);
         Ok((table, view))
     }
@@ -644,7 +661,7 @@ impl Session {
         }
     }
 
-    async fn change_one(&self, table: &Table, change: &RowChange) -> Result<u64> {
+    async fn change_one(&self, table: &Table, change: &RowChange, guarded: bool) -> Result<u64> {
         if !change.key().matches(&table.key)
             || !change.key().values.iter().all(lossless_key)
             || change.effective_expected_rows() != 1
@@ -685,14 +702,19 @@ impl Session {
             }
         };
         let start = values.len();
-        let predicates = table
-            .key_sql()
-            .iter()
-            .enumerate()
-            .map(|(index, name)| format!("{name} = ${}", start + index + 1))
-            .collect::<Vec<_>>();
+        let predicates = if guarded {
+            query_edit::key_predicate(&table.key, start)
+        } else {
+            table
+                .key_sql()
+                .iter()
+                .enumerate()
+                .map(|(index, name)| format!("{name} = ${}", start + index + 1))
+                .collect::<Vec<_>>()
+                .join(" AND ")
+        };
         values.extend(change.key().values.iter().cloned());
-        let sql = format!("{prefix} WHERE {}", predicates.join(" AND "));
+        let sql = format!("{prefix} WHERE {predicates}");
         let statement = self.bounded(self.client.prepare(&sql)).await?;
         let params = bind(&statement, &values)?;
         self.bounded(self.client.execute(&statement, &refs(&params)))
@@ -928,16 +950,18 @@ impl TableDataProvider for Session {
         request: RowChangeRequest,
         cancel: &RowChangeCancel,
     ) -> Result<RowChangeReport> {
-        if request.query_guard.is_some() {
-            return Err(unsupported(
-                "PostgreSQL query-result edit targets are not proven",
-            ));
+        let guard = request.query_guard.as_ref();
+        let changes = request.effective_changes();
+        if let Some(guard) = guard {
+            query_edit::validate_object(&request.object, guard)?;
+            guard.validate(changes)?;
         }
         let state = self.idle().await?;
         let scope = WriteScope::open(self, state.in_transaction(), false).await?;
         let result = async {
-            let (table, view) = self.pin_write_target(&request.object, &state).await?;
-            let changes = request.effective_changes();
+            let (table, view) = self
+                .pin_write_target(&request.object, &state, guard)
+                .await?;
             let mut report = RowChangeReport {
                 deferred: request.deferred_changes(),
                 ..Default::default()
@@ -949,7 +973,20 @@ impl TableDataProvider for Session {
                     report.results.clear();
                     break;
                 }
-                let affected = self.change_one(&table, change).await?;
+                if let Some(guard) = guard
+                    && let Some(outcome) = query_edit::compare_original(
+                        self,
+                        &table.sql,
+                        &table.key,
+                        change.key(),
+                        &guard.originals[index],
+                    )
+                    .await?
+                {
+                    report.results.push(RowChangeResult { index, outcome });
+                    continue;
+                }
+                let affected = self.change_one(&table, change, guard.is_some()).await?;
                 if affected > 1 {
                     return Err(Error::failed_precondition(
                         ErrorCode::TABLE_DATA_ROWS_AFFECTED_MISMATCH,
@@ -960,6 +997,9 @@ impl TableDataProvider for Session {
                     index,
                     outcome: classify_rows_affected(1, affected),
                 });
+            }
+            if let Some(guard) = guard {
+                query_edit::verify_pinned(self, guard, table.relation.oid).await?;
             }
             self.finish_target(&request.object, &table, &view).await?;
             Ok(report)
@@ -973,15 +1013,19 @@ impl TableDataProvider for Session {
 
     async fn insert_rows(&self, request: InsertRowsRequest) -> Result<InsertReport> {
         request.validate()?;
-        if request.query_guard.is_some() {
-            return Err(unsupported(
-                "PostgreSQL query-result insert targets are not proven",
-            ));
+        let guard = request.query_guard.as_ref();
+        if let Some(guard) = guard {
+            query_edit::validate_object(&request.object, guard)?;
+            for row in request.effective_rows() {
+                guard.validate_columns(&row.values)?;
+            }
         }
         let state = self.idle().await?;
         let batch = WriteScope::open(self, state.in_transaction(), false).await?;
         let result = async {
-            let (table, view) = self.pin_write_target(&request.object, &state).await?;
+            let (table, view) = self
+                .pin_write_target(&request.object, &state, guard)
+                .await?;
             let mut report = InsertReport {
                 deferred: request.deferred_rows(),
                 ..Default::default()
@@ -1012,6 +1056,9 @@ impl TableDataProvider for Session {
                     },
                 };
                 report.results.push(row);
+            }
+            if let Some(guard) = guard {
+                query_edit::verify_pinned(self, guard, table.relation.oid).await?;
             }
             if report.has_failures() {
                 report.rolled_back = true;
