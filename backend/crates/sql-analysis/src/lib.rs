@@ -449,6 +449,26 @@ pub fn current_statement(
     if !sql.is_char_boundary(cursor_byte) {
         return Err(Refusal::Span);
     }
+    if profile == Profile::SqlServer {
+        let batch = sql_server_batches(sql, cancel)?
+            .into_iter()
+            .find(|batch| {
+                batch.contains(&cursor_byte) || cursor_byte == sql.len() && batch.end == cursor_byte
+            })
+            .ok_or(Refusal::NoStatement)?;
+        let start = batch.start;
+        let range = current_statement_in_batch(&sql[batch], cursor_byte - start, profile, cancel)?;
+        return Ok(start + range.start..start + range.end);
+    }
+    current_statement_in_batch(sql, cursor_byte, profile, cancel)
+}
+
+fn current_statement_in_batch(
+    sql: &str,
+    cursor_byte: usize,
+    profile: Profile,
+    cancel: &AtomicBool,
+) -> Result<Range<usize>, Refusal> {
     let (tokens, statements) = analyse(sql, profile, cancel)?;
     let (mut range, _) = statements
         .into_iter()

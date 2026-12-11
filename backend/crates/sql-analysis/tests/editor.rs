@@ -325,4 +325,21 @@ fn sql_server_splits_only_at_unquoted_go_lines() {
             Err(Refusal::Syntax)
         );
     }
+    let script = "SELECT N'文'\nGO 2\nSELECT 3";
+    let cancel = AtomicBool::new(false);
+    let profile = Profile::SqlServer;
+    let go = script.find("GO").unwrap();
+    let next = script.find("SELECT 3").unwrap();
+    assert_eq!(
+        &script[current_statement(script, 7, profile, &cancel).unwrap()],
+        "SELECT N'文'"
+    );
+    assert_eq!(
+        current_statement(script, go, profile, &cancel),
+        Err(Refusal::NoStatement)
+    );
+    assert_eq!(
+        &script[current_statement(script, next, profile, &cancel).unwrap()],
+        "SELECT 3"
+    );
 }
