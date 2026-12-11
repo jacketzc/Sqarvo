@@ -1357,6 +1357,7 @@ impl_notes = [
   "隔离级别选项可滚动，只读选项获得初始键盘焦点；取消及确认保持可达。",
   "页内模态卡片（不是独立窗口，也不是 popover）：标题「开始事务」+ 隔离级别选项 +「只读」勾选 + 底部 取消 / 开始事务。",
   "不支持的隔离级别**在开始前**就禁用并标「· 不可用」，说明行给原因——不让用户点完才知道不支持。",
+  "MySQL 提供 READ UNCOMMITTED、READ COMMITTED、REPEATABLE READ、SERIALIZABLE；PostgreSQL 提供后三档。两者保留由服务器决定的默认级别。",
   "每次打开都按当前驱动重建选项（换库 / 换驱动后不能沿用旧能力表）；卡片宽 460 是代码常量，未进 metrics。",
   "打开卡片前已经过 begin_transaction 的自检（无事务、未断开、无未提交更改），被挡住时根本不打开。",
 ]
@@ -1383,7 +1384,7 @@ source = "src/data_page.rs:1766"
 state = "done"
 spec_hash = "e7905deae59a"
 commit = ""
-evidence = "tests/ui/linux/test_21_data_page_top_toolbar.py::test_tx_configuration_read_only_and_rollback_default；tests/ui/linux/mariadb_catalog_probe.py：驱动隔离级别、只读键盘操作及真实回执。"
+evidence = "隔离 X11 test_21_data_page_top_toolbar.py::test_tx_configuration_read_only_and_rollback_default 和 mariadb_catalog_probe.py 覆盖驱动隔离级别、只读键盘操作及真实回执。隔离 GTK registered_mysql_and_postgresql_have_native_isolation_options 校验两种新驱动的隔离级别和 PostgreSQL 不可用原因。"
 
 [[component]]
 id = "data_page.placeholder"

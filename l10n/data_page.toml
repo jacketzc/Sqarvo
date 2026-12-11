@@ -1998,8 +1998,8 @@ status = "done"
 
 [[entry]]
 key = "data_page.iso_note_snapshot"
-zh = "快照隔离不在本版界面提供：两种驱动的服务端都不接受该级别"
-en = "Snapshot isolation is not offered in this UI version: the servers of both drivers reject that level"
+zh = "当前界面不提供独立的快照隔离选项"
+en = "The current UI has no separate Snapshot isolation option"
 status = "done"
 
 [[entry]]
@@ -2016,8 +2016,8 @@ status = "done"
 
 [[entry]]
 key = "data_page.iso_note_repeatable_read"
-zh = "MariaDB/InnoDB 的默认级别"
-en = "The default level of MariaDB/InnoDB"
+zh = "MariaDB 与 MySQL 的 InnoDB 默认级别"
+en = "The InnoDB default in MariaDB and MySQL"
 status = "done"
 
 [[entry]]
@@ -2030,6 +2030,24 @@ status = "done"
 key = "data_page.iso_note_serializable_sqlite"
 zh = "SQLite 只接受 SERIALIZABLE：本选项与数据库行为一致"
 en = "SQLite only accepts SERIALIZABLE: this option matches the database's behavior"
+status = "done"
+
+[[entry]]
+key = "data_page.iso_note_postgresql_read_uncommitted"
+zh = "PostgreSQL 将 READ UNCOMMITTED 按 READ COMMITTED 执行，请选用 READ COMMITTED"
+en = "PostgreSQL treats READ UNCOMMITTED as READ COMMITTED. Select READ COMMITTED instead."
+status = "done"
+
+[[entry]]
+key = "data_page.iso_note_postgresql_repeatable_read"
+zh = "在事务期间读取同一快照；更新冲突可能要求重试事务"
+en = "Reads a stable snapshot throughout the transaction. Update conflicts may require a retry."
+status = "done"
+
+[[entry]]
+key = "data_page.iso_note_postgresql_serializable"
+zh = "按可串行化结果执行；检测到序列化冲突时需要重试事务"
+en = "Enforces serializable outcomes. A serialization conflict requires a transaction retry."
 status = "done"
 
 [[entry]]

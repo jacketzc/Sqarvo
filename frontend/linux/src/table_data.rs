@@ -1860,26 +1860,49 @@ pub fn isolation_options(family: Option<DriverFamily>) -> Vec<IsolationOption> {
                 (_, IsolationLevel::Unspecified) => {
                     (true, l10n::t("data_page.iso_note_unspecified").to_owned())
                 }
-                // 快照隔离不在 v0.2.2 的界面清单里（Issue 只要求四档 + 默认）；
-                // 服务端枚举有该值，界面不提供，也不假装两家驱动都支持。
+                // 快照隔离目前不在界面的级别清单中。
                 (_, IsolationLevel::Snapshot) => {
                     (false, l10n::t("data_page.iso_note_snapshot").to_owned())
                 }
-                (Some(DriverFamily::MariaDb), IsolationLevel::ReadUncommitted) => (
+                (
+                    Some(DriverFamily::MariaDb | DriverFamily::MySql),
+                    IsolationLevel::ReadUncommitted,
+                ) => (
                     true,
                     l10n::t("data_page.iso_note_read_uncommitted").to_owned(),
                 ),
-                (Some(DriverFamily::MariaDb), IsolationLevel::ReadCommitted) => (
+                (
+                    Some(DriverFamily::MariaDb | DriverFamily::MySql | DriverFamily::PostgreSql),
+                    IsolationLevel::ReadCommitted,
+                ) => (
                     true,
                     l10n::t("data_page.iso_note_read_committed").to_owned(),
                 ),
-                (Some(DriverFamily::MariaDb), IsolationLevel::RepeatableRead) => (
+                (
+                    Some(DriverFamily::MariaDb | DriverFamily::MySql),
+                    IsolationLevel::RepeatableRead,
+                ) => (
                     true,
                     l10n::t("data_page.iso_note_repeatable_read").to_owned(),
                 ),
-                (Some(DriverFamily::MariaDb), IsolationLevel::Serializable) => (
+                (
+                    Some(DriverFamily::MariaDb | DriverFamily::MySql),
+                    IsolationLevel::Serializable,
+                ) => (
                     true,
                     l10n::t("data_page.iso_note_serializable_mariadb").to_owned(),
+                ),
+                (Some(DriverFamily::PostgreSql), IsolationLevel::ReadUncommitted) => (
+                    false,
+                    l10n::t("data_page.iso_note_postgresql_read_uncommitted").to_owned(),
+                ),
+                (Some(DriverFamily::PostgreSql), IsolationLevel::RepeatableRead) => (
+                    true,
+                    l10n::t("data_page.iso_note_postgresql_repeatable_read").to_owned(),
+                ),
+                (Some(DriverFamily::PostgreSql), IsolationLevel::Serializable) => (
+                    true,
+                    l10n::t("data_page.iso_note_postgresql_serializable").to_owned(),
                 ),
                 (Some(DriverFamily::Sqlite), IsolationLevel::Serializable) => (
                     true,
@@ -2860,6 +2883,30 @@ mod tests {
                 IsolationLevel::Serializable,
             ]
         );
+    }
+
+    #[test]
+    fn registered_mysql_and_postgresql_have_native_isolation_options() {
+        let mysql = DriverFamily::for_id("mysql");
+        assert_eq!(
+            supported_isolation_levels(mysql),
+            supported_isolation_levels(Some(DriverFamily::MariaDb))
+        );
+        let postgres = DriverFamily::for_id("postgresql");
+        assert_eq!(
+            supported_isolation_levels(postgres),
+            vec![
+                IsolationLevel::Unspecified,
+                IsolationLevel::ReadCommitted,
+                IsolationLevel::RepeatableRead,
+                IsolationLevel::Serializable,
+            ]
+        );
+        assert!(isolation_options(postgres).iter().any(|option| {
+            option.level == IsolationLevel::ReadUncommitted
+                && !option.available
+                && option.note.contains("PostgreSQL")
+        }));
     }
 
     #[test]

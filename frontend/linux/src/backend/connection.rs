@@ -169,8 +169,12 @@ impl TlsMode {
 /// 草稿组装集中在 [`crate::driver_form`]，避免两层各写一半规则。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DriverFamily {
-    /// 服务器型（MariaDB）：主机 / 端口 / 库 / 用户 / TLS / 密码。
+    /// MariaDB 服务器。
     MariaDb,
+    /// MySQL 服务器。
+    MySql,
+    /// PostgreSQL 服务器。
+    PostgreSql,
     /// 文件型（SQLite）：数据库文件路径 + 只读开关，没有网络与凭据。
     Sqlite,
 }
@@ -181,6 +185,8 @@ impl DriverFamily {
     pub fn for_id(driver_id: &str) -> Option<Self> {
         match driver_id {
             "mariadb" => Some(Self::MariaDb),
+            "mysql" => Some(Self::MySql),
+            "postgresql" => Some(Self::PostgreSql),
             "sqlite" => Some(Self::Sqlite),
             _ => None,
         }
@@ -192,7 +198,7 @@ impl DriverFamily {
     /// `SqliteConfig::from_params`），因此这条链路上不调用 `StoreCredential`。
     #[must_use]
     pub fn needs_credential(self) -> bool {
-        matches!(self, Self::MariaDb)
+        self != Self::Sqlite
     }
 }
 
