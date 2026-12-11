@@ -2,13 +2,14 @@ use super::{TabHandle, TabSet};
 use crate::browse::ConnectionState;
 use crate::l10n;
 use crate::proto::services::v1::ConnectionParams;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 /// The profile parameters and latest browse session observed by a table tab.
 pub(super) struct TableBinding {
     pub(super) params: ConnectionParams,
     pub(super) browse_session: RefCell<Option<String>>,
+    pub(super) retry_on_activation: Cell<bool>,
 }
 
 impl TabSet {
@@ -62,14 +63,23 @@ impl TabSet {
 
     pub(super) fn resume_active_table(self: &Rc<Self>) {
         if let Some(tab) = self.current() {
-            self.resume_table(&tab);
+            self.resume_table(&tab, false);
         }
     }
 
-    fn resume_table(self: &Rc<Self>, tab: &TabHandle) {
+    pub(super) fn resume_activated_table(self: &Rc<Self>) {
+        if let Some(tab) = self.current() {
+            self.resume_table(&tab, true);
+        }
+    }
+
+    fn resume_table(self: &Rc<Self>, tab: &TabHandle, activated: bool) {
+        let Some(binding) = tab.table_binding.as_ref() else {
+            return;
+        };
+        let retry = activated && binding.retry_on_activation.get();
         if !self.backend_ready.get()
-            || !tab.restore_after_close.get()
-            || tab.table_binding.is_none()
+            || !(tab.restore_after_close.get() || retry)
             || self.session_slots.borrow().contains_key(&tab.id)
             || tab.session().is_some()
             || self.pending_close.borrow().as_ref() == Some(&tab.page)
@@ -80,12 +90,26 @@ impl TabSet {
             return;
         };
         let key = tab.bound_connection();
-        if registry.session_for_key(&key).is_none() {
+        if registry.session_for_key(&key).is_none()
+            || registry.params_for_key(&key).as_ref() != Some(&binding.params)
+        {
             return;
         }
         if self.reserve_session(&tab.id).is_ok() {
             tab.restore_after_close.set(false);
+            binding.retry_on_activation.set(false);
             self.request_session(&tab.id);
         }
     }
+}
+
+/// Exercise the same failure handler as an unsuccessful child connection inside UI isolation.
+#[cfg(debug_assertions)]
+pub(super) fn reject_first_table_reconnect_for_qa() -> bool {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    static REJECTED: AtomicBool = AtomicBool::new(false);
+    std::env::var_os("SQARVO_UI_SCOPE").is_some()
+        && std::env::var("SQARVO_QA_FAIL_FIRST_TABLE_RECONNECT").as_deref() == Ok("1")
+        && !REJECTED.swap(true, Ordering::Relaxed)
 }

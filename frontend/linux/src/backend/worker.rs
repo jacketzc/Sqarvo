@@ -2971,6 +2971,15 @@ async fn worker_loop(
                         let attempt = tab.attempt;
                         tokio::spawn(async move {
                             let result = client.commit_transaction(&id).await;
+                            #[cfg(debug_assertions)]
+                            let result = if result.is_ok() && drop_success_reply_for_qa("CommitTransaction") {
+                                Err(TableFailure::Other {
+                                    code: "deadline_exceeded".to_owned(),
+                                    message: "QA dropped the successful transaction commit reply".to_owned(),
+                                })
+                            } else {
+                                result
+                            };
                             let _ = sender.send(Command::Task(TaskUpdate::TransactionCommitted {
                                 tab_id,
                                     attempt,

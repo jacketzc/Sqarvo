@@ -826,17 +826,6 @@ impl TableDraft {
         }
     }
 
-    /// Compare typed snapshots before allowing an existing draft onto a new session.
-    pub(crate) fn matches_reconnect_baseline(&self, fresh: &Self) -> bool {
-        !self.primary_key.is_empty()
-            && self.primary_key == fresh.primary_key
-            && self.columns == fresh.columns
-            && self.rows.len() == fresh.rows.len()
-            && self.rows.iter().zip(&fresh.rows).all(|(old, new)| {
-                !old.removed && old.key == new.key && old.original == new.original
-            })
-    }
-
     /// 列元数据。
     #[must_use]
     pub fn columns(&self) -> &[TableColumn] {

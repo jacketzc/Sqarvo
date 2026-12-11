@@ -7667,6 +7667,16 @@ impl DataPage {
                 l10n::tf("data_page.dot_last_action", &[("action", action)])
             )
         };
+        let tooltip = if self.transaction_unconfirmed.get()
+            && !matches!(self.badge.borrow().status(), TxnStatus::Disconnected)
+        {
+            format!(
+                "{tooltip}\n{}",
+                l10n::t("data_page.previous_txn_unconfirmed")
+            )
+        } else {
+            tooltip
+        };
         self.status_dot.set_tooltip_text(Some(&tooltip));
         self.status_dot
             .update_property(&[gtk::accessible::Property::Label(&tooltip)]);

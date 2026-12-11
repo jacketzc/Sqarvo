@@ -50,26 +50,29 @@ def test_mariadb_table_session_reconnect(ui_instance, request, monkeypatch):
     ops.activate_connection_row(table)
     row_cell(frame, "10")
 
-    with step("disconnect_table_session_then_restore_an_unchanged_draft"):
+    with step("disconnect_and_keep_draft_frozen_on_the_original_tab"):
         stage_edit(frame, "10", "88")
         row_cell(frame, "88")
         disconnect_profile(inst, frame, label)
         expect("sensitive" not in A.states(button(frame, "应用更改")), "offline Apply is disabled")
         ops.activate_connection_row(ops.find_row(frame, label, "未连接", timeout=10))
         ops.wait_connected(frame, label, timeout=25)
-        A.wait_enabled(button(frame, "应用更改"), 20)
+        A.find_one(frame, role_in=("label",), name_contains="无法确认对象身份连续", timeout=15)
         row_cell(frame, "88")
+        expect("sensitive" not in A.states(button(frame, "应用更改")), "unverified Apply is disabled")
         expect(native(f"SELECT qty FROM {TABLE} WHERE id=1") == "10", "reconnect executed no write")
-        A.click(button(frame, "应用更改"))
-        A.wait_until(lambda: native(f"SELECT qty FROM {TABLE} WHERE id=1") == "88",
-                     15, "explicit Apply on restored MariaDB session")
+        ops.discard_table_drafts(inst, frame)
 
-    with step("manual_refresh_uses_the_new_session"):
+    with step("manual_refresh_and_new_edit_use_the_new_session"):
         A.wait_enabled(button(frame, "刷新当前页"), 15)
         native(f"UPDATE {TABLE} SET qty=99 WHERE id=1")
         A.click(button(frame, "刷新当前页"))
         row_cell(frame, "99")
-
+        stage_edit(frame, "99", "100")
+        A.wait_enabled(button(frame, "应用更改"), 15)
+        A.click(button(frame, "应用更改"))
+        A.wait_until(lambda: native(f"SELECT qty FROM {TABLE} WHERE id=1") == "100",
+                     15, "new edit applied to a row read on the new session")
 
     with step("browse_timeout_retires_table_session_before_explicit_reconnect"):
         locker = subprocess.Popen(
@@ -81,7 +84,7 @@ def test_mariadb_table_session_reconnect(ui_instance, request, monkeypatch):
             expect(locker.stdout.readline().strip() == "locked", "native table lock is held")
             A.click(button(frame, "刷新当前页"))
             A.find_one(frame, role_in=("label",), name_contains="表数据页已断开", timeout=25)
-            row_cell(frame, "99")
+            row_cell(frame, "100")
         finally:
             locker.stdin.close()
             locker.wait(timeout=10)

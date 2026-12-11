@@ -1,6 +1,6 @@
 use gtk::prelude::WidgetExt;
 
-use super::{DataPage, DataState, TableDraft, TableEntry, TableFailure, TableOpen, l10n};
+use super::{DataPage, DataState, TableEntry, TableFailure, TableOpen, l10n};
 use crate::backend::table::BrowseQuery;
 use std::rc::Rc;
 
@@ -11,7 +11,14 @@ impl DataPage {
 
     pub(crate) fn describe_profile_disconnect(&self, reason: &str) {
         self.recovery.set_visible(false);
-        self.set_status(reason, "warning");
+        if self.transaction_unconfirmed.get() {
+            self.set_status(
+                &format!("{reason} {}", l10n::t("data_page.previous_txn_unconfirmed")),
+                "warning",
+            );
+        } else {
+            self.set_status(reason, "warning");
+        }
     }
 
     /// Retain the previous grid while a new session reads the same object and page.
@@ -45,56 +52,15 @@ impl DataPage {
         if !has_draft {
             self.clear_reconnect_guards();
             self.show_open(open);
+            if self.transaction_unconfirmed.get() {
+                self.set_status(l10n::t("data_page.previous_txn_unconfirmed"), "warning");
+            }
             return;
         }
 
-        let same_object = self.table_reference().as_ref() == Some(&open.table.reference);
-        let same_page = open.offset == self.pager.get().offset;
-        let baseline_confirmed = same_object
-            && same_page
-            && !self.structure_stale.get()
-            && !self.has_active_edit()
-            && !self.write_outcome_unknown.get()
-            && !self.transaction_unconfirmed.get()
-            && self.draft.borrow().as_ref().is_some_and(|draft| {
-                let fresh =
-                    TableDraft::new(open.columns.clone(), open.primary_key(), &open.rows, None);
-                !open.read_only
-                    && !open
-                        .rows
-                        .iter()
-                        .flat_map(|row| &row.cells)
-                        .any(|cell| cell.truncated)
-                    && draft.matches_reconnect_baseline(&fresh)
-            });
-        if baseline_confirmed {
-            // The row IDs still address the same values and PKs. Keep the local edits
-            // and bind future actions to the freshly opened table and transaction state.
-            self.table.replace(Some(open.table));
-            self.clear_reconnect_guards();
-            self.read_failed.set(false);
-            let total =
-                super::TotalInfo::from_proto(open.total_kind, open.total_rows, open.total_skipped);
-            self.has_more.set(open.has_more);
-            self.pager.set(super::PagerState::new(
-                open.offset,
-                open.page_size,
-                total,
-                open.has_more,
-                open.rows.len() as u64,
-            ));
-            self.set_loading_page(false);
-            self.set_state(if open.rows.is_empty() {
-                DataState::Empty
-            } else {
-                DataState::Ready
-            });
-            self.set_status(l10n::t("data_page.reconnect_draft_confirmed"), "normal");
-            self.update_dirty_label();
-            self.update_buttons();
-        } else {
-            self.freeze_reconnect(l10n::t("data_page.reconnect_draft_frozen"));
-        }
+        // BrowseTable returns the requested qualified name, not a durable object identity.
+        // SQLite and MariaDB provide no continuity proof through this contract.
+        self.freeze_reconnect(l10n::t("data_page.reconnect_draft_frozen"));
     }
 
     pub(super) fn fail_reconnect(&self, failure: &TableFailure) {
@@ -112,7 +78,7 @@ impl DataPage {
             messages.push(l10n::t("data_page.edit_result_unknown"));
         }
         if self.transaction_unconfirmed.get() {
-            messages.push(l10n::t("data_page.txn_unconfirmed"));
+            messages.push(l10n::t("data_page.previous_txn_unconfirmed"));
         }
         self.set_status(&messages.join(" "), "warning");
         self.update_dirty_label();
@@ -124,7 +90,6 @@ impl DataPage {
         self.structure_stale.set(false);
         self.structure_missing.set(false);
         self.write_outcome_unknown.set(false);
-        self.transaction_unconfirmed.set(false);
         self.badge.borrow_mut().restore(None, false, false);
         self.sync_badge();
     }

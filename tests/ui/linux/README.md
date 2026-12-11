@@ -329,7 +329,8 @@ MariaDB 用例使用专用回环实例。将管理员 socket 放在前缀为 `q1
 ## V02 表数据页重连
 
 SQLite 用例使用独立的合成数据库和现有伴生进程恢复入口。场景核对活动页重读、
-后台页延迟重读、同基线草稿显式提交、基线变化冻结以及放弃后刷新。
+后台页延迟重读、同名同数据替换后草稿冻结、放弃后刷新、无草稿时保留上一会话的未知事务结果，
+以及子会话建立失败后切回原标签重试。
 
 ```sh
 scripts/run-ui-tests-isolated.sh tests/ui/linux/test_49_table_reconnect.py
@@ -338,7 +339,7 @@ scripts/run-ui-tests-isolated.sh tests/ui/linux/test_49_table_reconnect.py
 MariaDB 用例使用新建的专用回环实例，管理员 Unix socket 的父目录名称以 `v02-maria.` 开头。
 加载 [V02 合成夹具](../../integration/mariadb_v02_reconnect_fixture.sql)，以现有
 `--s27-mariadb-fixture` 参数传入包含 `client`、`socket` 和 `port` 的 JSON。
-用例从该 socket 验证实例只监听回环地址，独立回读重连、显式提交和手动刷新结果。
+用例从该 socket 验证实例只监听回环地址，独立回读重连、放弃冻结草稿后提交新编辑，以及手动刷新和表锁超时恢复结果。
 
 ```sh
 scripts/run-ui-tests-isolated.sh tests/ui/linux/v02_mariadb_reconnect_probe.py --s27-mariadb-fixture=/path/to/disposable-fixture.json

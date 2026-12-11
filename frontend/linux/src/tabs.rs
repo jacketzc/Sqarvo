@@ -2142,7 +2142,7 @@ impl TabSet {
                 else {
                     return;
                 };
-                set.resume_active_table();
+                set.resume_activated_table();
                 if !set.switching.get() {
                     // A saved Objects scope is reused unless an operation invalidated it.
                     if set.record_activation()
@@ -3016,6 +3016,7 @@ impl TabSet {
             table_binding: Some(reconnect::TableBinding {
                 params,
                 browse_session: RefCell::new(Some(browse_session)),
+                retry_on_activation: Cell::new(false),
             }),
             binding_settled: Cell::new(false),
             restore_after_close: Cell::new(false),
@@ -3212,6 +3213,20 @@ impl TabSet {
         tab.session_attempt.set(Some(attempt));
         self.show_connection_attempt(&tab);
         self.publish_tab_tooltip(&tab);
+        #[cfg(debug_assertions)]
+        if tab.data.as_ref().is_some_and(|data| data.is_disconnected())
+            && reconnect::reject_first_table_reconnect_for_qa()
+        {
+            self.on_session_failed(
+                tab_id,
+                attempt,
+                &TableFailure::Other {
+                    code: "qa.table_reconnect_rejected".to_owned(),
+                    message: "QA rejected the first table reconnect".to_owned(),
+                },
+            );
+            return;
+        }
         let key = match &tab.kind {
             TabKind::Query { .. } => tab.binding.effective(),
             _ => tab.bound_connection(),
@@ -4970,6 +4985,11 @@ impl TabSet {
         }
         eprintln!("[tabs] 标签 {tab_id} 会话失败：[{}]", failure.code());
         if let Some(data) = tab.data.as_ref() {
+            if data.is_disconnected()
+                && let Some(binding) = tab.table_binding.as_ref()
+            {
+                binding.retry_on_activation.set(true);
+            }
             data.show_failure(failure);
         } else if let Some(sql) = tab.sql.as_ref() {
             sql.set_connection_pending(None);
@@ -7736,14 +7756,17 @@ mod tests {
                 }))
                 .unwrap();
             assert_eq!(session, reply.session_id);
-            let generation = tab.session_generation.get().unwrap();
+            let retired_generation = tab.session_generation.get().unwrap() - 1;
             let before = tab.trace.borrow().len();
+            tabs.select_page(&tabs.page_at(0).unwrap());
             tabs.route_table(
                 &tab.id,
-                generation + 1,
+                retired_generation,
                 TableEvent::Transaction(crate::backend::table::TxnSnapshot::none()),
             );
-            tabs.on_session_lost(&tab.id, generation + 1, "obsolete failure", false);
+            tabs.on_session_lost(&tab.id, retired_generation, "obsolete failure", false);
+            assert_eq!(tabs.current_id().as_deref(), Some(OBJECTS_TAB_ID));
+            tabs.select_page(&tab.page);
             assert_eq!(tab.trace.borrow().len(), before);
             assert_eq!(tab.session().as_deref(), Some(session.as_str()));
 

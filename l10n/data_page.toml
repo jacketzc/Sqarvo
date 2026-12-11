@@ -280,14 +280,14 @@ status = "done"
 
 [[entry]]
 key = "data_page.reconnect_draft_frozen"
-zh = "无法确认草稿基线，已保留草稿并禁止提交。核对草稿后可放弃更改，再刷新表数据。"
-en = "The draft baseline could not be verified. The draft is retained and submission is disabled. Review and discard the changes before refreshing."
+zh = "无法确认对象身份连续或草稿基线，已保留草稿并禁止提交。核对草稿后可放弃更改，再刷新表数据。"
+en = "Object continuity or the draft baseline could not be verified. The draft is retained and submission is disabled. Review and discard the changes before refreshing."
 status = "done"
 
 [[entry]]
-key = "data_page.reconnect_draft_confirmed"
-zh = "已重新确认草稿基线。待提交更改已保留。"
-en = "The draft baseline was verified. Pending changes are retained."
+key = "data_page.previous_txn_unconfirmed"
+zh = "上一会话的事务结果未确认。"
+en = "The transaction outcome from the previous session is unconfirmed."
 status = "done"
 
 [[entry]]

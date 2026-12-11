@@ -51,14 +51,14 @@ source = "src/data_page.rs::show_browse / show_browse_failure"
 [[component.interaction]]
 trigger = "load"
 precondition = "原绑定断开后重新连接同一有效连接档案"
-result = "保留表标签、已加载结果、未提交草稿与浏览条件。活动页立即重读，后台页首次切回时恢复。新会话从当前对象读回结构、主键与数据后，确认基线一致的草稿可显式应用。无法确认基线时保留草稿并显示原因，放弃后可重读。旧事务、过期回执与在途写入不会迁入新会话。"
+result = "保留表标签、已加载结果、未提交草稿与浏览条件。活动页立即重读，后台页首次切回时恢复。子会话建立失败后下次激活重试。只有可靠的对象连续身份及原始行基线均确认后才可应用旧草稿。SQLite 和 MariaDB 的现有浏览契约无法证明对象连续性，草稿冻结并显示原因，放弃后可重读。旧事务、过期回执与在途写入不会迁入新会话；即使无草稿，旧事务结果未确认的提示仍随原标签保留。"
 source = "src/tabs/reconnect.rs、src/data_page/reconnect.rs、src/backend/worker.rs"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "3396f24c2974"
+spec_hash = "67c325d7fcae"
 commit = ""
-evidence = "隔离 test_open_view_data_explains_why_rows_are_read_only 和 GTK workspace_root_starts_with_the_existing_toolbar 核对页首工具栏、只读原因及可浏览内容。 v0.2.5 Linux 客户端；§5.1–§5.10 逐条对照 data_page.rs（begin_open / show_open / 四态） 隔离 test_49_table_reconnect.py 核对 SQLite 活动页和后台页的 BrowseTable 次数、基线变动后冻结草稿以及放弃后刷新。隔离 v02_mariadb_reconnect_probe.py 使用真实表锁触发超时，并用独立 MariaDB 连接核对重连和显式提交。"
+evidence = "隔离 test_open_view_data_explains_why_rows_are_read_only 和 GTK workspace_root_starts_with_the_existing_toolbar 核对页首工具栏、只读原因及可浏览内容。 v0.2.5 Linux 客户端；§5.1–§5.10 逐条对照 data_page.rs（begin_open / show_open / 四态） 隔离 test_49_table_reconnect.py 核对 SQLite 活动页和后台页的 BrowseTable 次数、同名同数据替换后的草稿冻结、子会话失败后再次激活恢复，以及无草稿时保留旧事务的未知结果。隔离 v02_mariadb_reconnect_probe.py 通过真实表锁触发超时，并用独立 MariaDB 连接核对重连和新编辑的显式提交。"
 
 [[component]]
 id = "data_page.toolbar"
@@ -299,7 +299,7 @@ style.tokens = ["warning_color", "accent_bg_color", "error_color"]
 impl_notes = [
   "事务组仅一枚状态圆点，未开启时在 Tx 旁，活动时在 Tx 状态标识前。",
   "事务失败优先警示，其后是本地待提交编辑、活动事务及常态。",
-  "完整可访问名称和提示包含实际事务状态、待提交条数及最近一次操作。",
+  "完整可访问名称和提示包含实际事务状态、待提交条数及最近一次操作。重连后仍提示上一会话未确认的事务结果，新的读取和事务状态变化不清除该提示。",
 ]
 
 [[component.interaction]]
@@ -318,7 +318,7 @@ source = "src/data_page.rs:6883、src/data_page.rs:4694"
 state = "done"
 spec_hash = "0f013c5f4c79"
 commit = ""
-evidence = "tests/ui/linux/test_21_data_page_top_toolbar.py::test_tx_configuration_read_only_and_rollback_default：唯一、只读、待提交与最近动作；隔离 GTK data_page::top_toolbar_tests::native_more_reuses_each_tool_and_its_anchor：未确认回执文案。"
+evidence = "tests/ui/linux/test_21_data_page_top_toolbar.py::test_tx_configuration_read_only_and_rollback_default：唯一、只读、待提交与最近动作；隔离 GTK data_page::top_toolbar_tests::native_more_reuses_each_tool_and_its_anchor：未确认回执文案。V02 隔离 test_49_table_reconnect.py 核对真实 SQLite 提交成功回执被抑制后，重连及手动刷新均保留上一会话事务结果未确认提示。"
 
 [[component]]
 id = "data_page.toolbar.filter"
@@ -612,7 +612,7 @@ impl_notes = [
   "原生单行表头、普通行号首列、虚拟化数据行。横纵分隔线用弱主题 token，网格独立度量。",
   "各表工作区独立持有 None / Cells / Rows、焦点和 Shift 锚点。选中目标绑定当前会话、表、页代次、稳定行列身份；原生 GtkMultiSelection 只呈现整行选择。工厂重绑恢复当前格状态。",
   "成功替换数据页、换表或断连时清除旧目标。列显隐变动使 Cells 失效，仍有效的 Rows 保留。已加载的无主键行与本地新行均有独立的页内身份，写入资格由草稿与原有写入保护决定。",
-  "会话失效时已加载值和草稿仍可查看。新会话重读原页后，结构、主键与原始值相符的草稿可显式提交。无法确认的草稿继续保留并禁止提交。",
+  "会话失效时已加载值和草稿仍可查看。新会话重读原页后，只有可靠的对象连续身份和行基线均确认后才可提交。无法证明对象连续性时，保留草稿并禁止提交，即使同名对象的结构和数据完全相同。",
   "精确结构变更使旧列与主键证据失效。干净页重新读取，含未提交草稿的页保留原数据并停止写入。已确认改名迁移原数据标签，已确认删除保留失效标签及其草稿。",
   "首载与双击列边界均按当前完整加载页的表头与单元格呈现文本、内距测量，在 table_grid_column_min 和 table_grid_column_max 内取值。",
   "拖动可以超过自动宽度上限。拖动和双击设置的用户宽度在翻页、排序、筛选、刷新和列显隐时保留。表身份或列定义变化时重建。切档从用户设定的原始档位换算。",
@@ -688,7 +688,7 @@ source = "src/data_page/selection.rs::grid_key"
 state = "done"
 spec_hash = "fa13ce1cc242"
 commit = ""
-evidence = "隔离 test_25_data_page_clipboard.py 验证网格 Ctrl+C/V、Shift+F10、Esc 与整批暂存后原生焦点和单次 Ctrl+Z。test_23_data_page_selection.py 验证选区、拖动、翻页、详情与双标签。 S30 test_45_structure_linkage.py 核对脚本部分执行、脏草稿保护、已确认改名复用标签和删除留存失效标签。 V02 隔离 test_49_table_reconnect.py 与 v02_mariadb_reconnect_probe.py 核对草稿值留在原网格、冲突时应用禁用、基线一致时显式提交后独立回读。"
+evidence = "隔离 test_25_data_page_clipboard.py 验证网格 Ctrl+C/V、Shift+F10、Esc 与整批暂存后原生焦点和单次 Ctrl+Z。test_23_data_page_selection.py 验证选区、拖动、翻页、详情与双标签。 S30 test_45_structure_linkage.py 核对脚本部分执行、脏草稿保护、已确认改名复用标签和删除留存失效标签。 V02 隔离 test_49_table_reconnect.py 与 v02_mariadb_reconnect_probe.py 核对草稿值留在原网格，同名且同数据时仍禁止应用旧草稿，放弃后可刷新并编辑新读回的行。"
 
 [[component]]
 id = "data_page.grid.header"
