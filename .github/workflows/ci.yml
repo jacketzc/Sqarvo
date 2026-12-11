@@ -336,3 +336,23 @@ jobs:
 
       - name: 运行 Windows MCP 账本兼容性测试
         run: cargo test --locked -p sqarvo-mcp --lib ddl::ledger::tests
+
+  backend-macos:
+    name: 后端与 MCP（macOS）
+    runs-on: macos-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装 Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: 缓存 Cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: backend
+
+      - name: 构建 macOS 后端与 MCP
+        run: cargo build --locked -p sqarvo-backend-service -p sqarvo-mcp

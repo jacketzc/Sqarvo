@@ -241,7 +241,7 @@ token 来自端点描述文件（0600），详见 [本地 IPC](../architecture/l
   `exact = true` 全量），因此 DDL 原样返回。ADR 0007 的 64 KiB 上限只约束单元格；
   实际可用长度由 gRPC 消息上限（tonic 默认 4 MiB）决定，超限时请求失败而非返回半截文本；
 - 错误码：对象不存在 → `metadata.object_not_found`（`NOT_FOUND`）；种类不适用
-  （列、MariaDB 索引/触发器）→ `metadata.object_kind_unsupported`（`INVALID_ARGUMENT`）；
+  （例如列、MariaDB 独立索引 DDL）→ `metadata.object_kind_unsupported`（`INVALID_ARGUMENT`）；
   数据库拒绝读取 → `metadata.permission_denied`（`PERMISSION_DENIED`）；
 - `GetDdl` 纳入会话执行锁（ADR 0008），与浏览、写入共用同一条物理连接。
 

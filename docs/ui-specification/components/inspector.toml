@@ -586,26 +586,28 @@ parent = "inspector.object.ddl"
 display_name = "DDL 琥珀警示（exact=false）"
 kind = "control"
 status = "active"
-a11y.name = "DDL 来源警示"
+a11y.name = "（完整可见警示文本，含来源说明）"
 style.slot = "inspector"
 style.metrics = ["font_ui", "font_weight_ui", "gap_sm"]
 style.tokens = ["warning_color"]
 impl_notes = [
   "警示行在正文上方、可折行，颜色只走 @warning_color（与状态行的警告文字同源）。",
+  "Inspector 与独立快照使用相同的警示文本和可访问名称。拼装正文的可访问名称为「DDL 正文」。",
   "exact=true（数据库原文）时整行不出现：原文不再另写来源说明。",
   "文案里带来源说明（拼装器版本与缺失项），用户能看出这份 DDL 缺了什么。",
+  "切换对象时清除 Inspector 的旧警示。已打开的独立快照保留创建时的身份、正文和警示。",
 ]
 
 [[component.interaction]]
 trigger = "load"
-precondition = "GetDdl 返回 exact=false（客户端拼装）"
-result = "正文上方出现一行琥珀警示「⚠ 这份 DDL 由客户端拼装，不是数据库原文；信息有损失 · <来源说明>」"
-source = "src/ddl.rs:289、src/ddl.rs:291、src/ddl.rs:92"
+precondition = "GetDdl 返回非空正文且 exact=false（客户端拼装）"
+result = "正文上方出现一行琥珀警示「⚠ 这份 DDL 由客户端拼装，不是数据库原文；信息有损失 · <来源说明>」。可访问名称读取全文，扩大查看时一并捕获。"
+source = "src/ddl.rs::set_warning、DdlPanel::finish、DdlPanel::open_snapshot"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "0f72ea521310"
-evidence = "§6 exact=false 时正文上方有琥珀警示；ddl.rs 的 warning 标签与样式表"
+spec_hash = "28e202c3fc58"
+evidence = "scripts/run-ui-tests-isolated.sh tests/ui/linux/ddl_warning_probe.py：合成 exact=false 的警示全文、正文、来源与只读快照可访问；切换 exact=true 对象时 Inspector 清除警示，旧快照保留。Ubuntu 26.04 隔离用例 1 PASS。"
 
 [[component]]
 id = "inspector.column"

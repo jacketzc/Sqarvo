@@ -109,10 +109,9 @@ result = "关闭 MCP 管理页。标题栏仅提供一个关闭按钮。"
 source = "frontend/linux/src/mcp_management.rs"
 
 [component.sync.linux]
-state = "partial"
-note = "已接入原生关闭按钮，待在 GNOME Wayland 会话中完成 AT-SPI 验收。"
+state = "done"
 spec_hash = "64ec7ae0d6a6"
-evidence = "AT-SPI 用例 test_06_mcp_access.py 和 test_07_mcp_http.py 断言关闭按钮唯一且可关闭管理页。"
+evidence = "统一隔离入口 --gtk-tests 下使用 GNOME Shell 50.1 私有 Wayland compositor（禁用 XWayland）。AT-SPI 读取 MCP 管理对话框和唯一可用的原生 Close 按钮，点击关闭。验证后端握手前的不可用文案和握手后从状态栏重开、读取 HTTP 停止及访问关闭状态并关闭。客户端完成 Wayland registry 与 xdg_wm_base 协商。"
 
 [[component]]
 id = "workspace.mcp_management.service"

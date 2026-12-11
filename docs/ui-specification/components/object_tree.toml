@@ -466,14 +466,19 @@ impl_notes = ["只读 credential_ref，不读也不写明文密码。"]
 [[component.interaction]]
 trigger = "click"
 precondition = "连接未连接 / 失败"
-result = "与左键双击同一条 connect_saved；失败给出可读原因"
-source = "src/tree.rs:3305、src/ui.rs:845"
+result = "与左键双击共用 connect_saved；以档案的凭据引用建立浏览会话，缺少必要凭据时打开预填的编辑对话框，其他失败显示可读原因"
+source = "src/tree.rs::TreePanel::menu_action、src/ui.rs::connect_saved、src/browse.rs::saved_click_action"
+
+[[component.interaction]]
+trigger = "load"
+precondition = "连接中或断开中"
+result = "保留原生菜单项并禁用动作。显示文案在动作名后附「连接中…」或「断开中…」，原生菜单的可访问描述提供同一文案"
+source = "src/tree.rs::TreePanel::show_context_menu、src/context_menu.rs::ContextMenu::popup"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "0c23bde570df"
-commit = "7436cd5"
-evidence = "§2.3 连接（使用已保存的凭据）"
+spec_hash = "f0f17d1fe5bd"
+evidence = "隔离 X11 test_15_refresh_regressions.py::test_query_catalog_tracks_rebind_and_disconnect[Peer] 和 test_05_disconnect.py::test_disconnect_in_flight_disables_saved_connection 分别验证连接中和断开中的原生菜单描述。真实点击禁用项后，核对 Connect RPC 派发数不增加。"
 
 [[component]]
 id = "object_tree.ctx_menu.disconnect"
@@ -510,13 +515,12 @@ impl_notes = ["重读已经加载的层，失败时保留有效旧数据并提�
 trigger = "click"
 precondition = "该连接已连接"
 result = "重读这条连接已经建立的层；一层都没有时侧栏底部提示行写「这条连接还没有展开过：展开时会重新读取」"
-source = "src/tree.rs:3482、src/tree.rs:3451、src/tree.rs:1949"
+source = "src/tree.rs::TreePanel::reload_connection、src/tree.rs::TreePanel::reload_level"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "9f8d499f776b"
-commit = "7436cd5"
-evidence = "§2.3 刷新连接"
+spec_hash = "bb32b924f761"
+evidence = "隔离 X11 test_04_tree.py::test_connection_and_catalog_refresh_read_external_changes 从对象树触发「刷新连接」，核对已展开的表列表出现独立 SQLite 连接创建的新表。现有 test_local_refresh_error_can_retry_while_filtered 覆盖共享的保留旧数据和重试路径。"
 
 [[component]]
 id = "object_tree.ctx_menu.refresh_catalog"
@@ -531,13 +535,12 @@ style.metrics = ["font_ui"]
 trigger = "click"
 precondition = "库 / schema 节点"
 result = "重读该库或 Schema 已加载的资源层。没有已加载层时给出提示；失败时保留有效旧数据。"
-source = "src/tree.rs:3509、src/tree.rs:1949"
+source = "src/tree.rs::TreePanel::reload_container、src/tree.rs::TreePanel::reload_level"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "a81fba0723d7"
-commit = "7436cd5"
-evidence = "§2.3 刷新库"
+spec_hash = "3c20bbea12a9"
+evidence = "隔离 X11 test_04_tree.py::test_connection_and_catalog_refresh_read_external_changes 核对无已加载子层时的提示，以及从对象树触发「刷新库」后出现新表且旧表仍可见。"
 
 [[component]]
 id = "object_tree.ctx_menu.refresh_group"

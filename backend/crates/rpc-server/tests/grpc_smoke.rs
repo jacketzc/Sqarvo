@@ -139,7 +139,7 @@ async fn version_health_and_auth_roundtrip() {
         .expect("GetVersion 成功")
         .into_inner();
     assert_eq!(version.protocol_version, "v1");
-    assert_eq!(version.service_version, env!("CARGO_PKG_VERSION"));
+    assert_eq!(version.service_version, sqarvo_common::BUILD_VERSION);
 
     let health = client
         .get_health(Empty {})

@@ -177,6 +177,9 @@ pub fn build_draft(input: &FormInput) -> Result<ConnectionDraft, String> {
     }
     if fields.port {
         let port_text = input.port.trim();
+        if port_text.is_empty() {
+            return Err(crate::l10n::t("dialogs.form_port_range").to_owned());
+        }
         let port: u16 = port_text.parse().map_err(|_| {
             crate::l10n::tf(
                 "dialogs.form_port_range_current",

@@ -208,7 +208,7 @@ pub struct Ddl {
 | 驱动 | 目录层（Catalog） | 表内层 | 列 | 主键 | DDL |
 |---|---|---|---|---|---|
 | SQLite | `PRAGMA database_list`（`main` / `temp` / `ATTACH`） | 列 / 索引 / 触发器（`pragma_table_info` + `sqlite_master`） | `pragma_table_info` | `pragma_table_info.pk` | `sqlite_master.sql` 原文（表/视图/索引/触发器，#83） |
-| MariaDB | `information_schema.SCHEMATA` | 列 / 索引 / 触发器（`COLUMNS` / `STATISTICS` / `TRIGGERS`） | `information_schema.COLUMNS` | `information_schema.KEY_COLUMN_USAGE` | `SHOW CREATE TABLE/VIEW/SEQUENCE` 原文（索引不支持，#83） |
+| MariaDB | `information_schema.SCHEMATA` | 列 / 索引 / 触发器（`COLUMNS` / `STATISTICS` / `TRIGGERS`） | `information_schema.COLUMNS` | `information_schema.KEY_COLUMN_USAGE` | 表、视图、序列、函数、过程和触发器的 `SHOW CREATE` 原文，见 [MariaDB 驱动文档](mariadb.md#ddl-查看83) |
 
 两个驱动共同遵守的约定（细节见驱动文档）：
 
@@ -226,7 +226,7 @@ pub struct Ddl {
   过滤结果的分页 token 是 `v2:<offset>:<集合指纹>:<过滤标签>`，换条件即 `config.invalid`。
 - **DDL**（`MetadataProvider::ddl`，#83）：两驱动都只交付数据库原文
   （`Ddl::from_database`，`exact = true`）；本版**没有**拼装路径，`Ddl::synthesized`
-  只有契约层用例覆盖。拿不到原文时（SQLite 隐式索引、MariaDB 索引/触发器）明确报错，
+  只有契约层用例覆盖。拿不到原文时（如 SQLite 隐式索引，或请求 MariaDB 独立索引 DDL）明确报错，
   不返回空串、不伪造文本。DDL 读取经 `SessionHandle::ddl` 在会话执行锁内执行。
 
 ## 结构管理

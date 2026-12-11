@@ -13,7 +13,7 @@
 ## 为什么是 Sqarvo
 
 - **平台原生** — Linux 使用 GTK4 原生控件与交互；没有 Chromium / WebView，没有 JavaScript。
-- **低占用** — 空载常驻约 70 MB
+- **本地数据库服务** — 桌面应用通过独立的 Rust 伴生进程访问数据库。
 - **简洁** — 只留日常要用的：连接数据库、写 SQL、看数据、MCP 控制。
 
 <picture>
@@ -24,17 +24,22 @@
 
 ## 下载
 
-- **Nightly（Linux amd64）**——每天 10:00（北京时间）用 `main` 最新提交自动打包 `.deb`，
+- **Nightly（Linux amd64）**——每天 10:00（北京时间）用 `main` 最新提交构建，验证通过后
   发布到固定的 [Sqarvo Nightly Release](https://github.com/jacketzc/Sqarvo/releases/tag/nightly)
   （pre-release）。实验性构建，仅供提前试用与反馈，请勿用于生产数据。
 
   ```bash
-  sudo apt install ./sqarvo_<version>_amd64.deb   # 需 GTK ≥ 4.16 / libadwaita ≥ 1.6 / GtkSourceView ≥ 5.0（Ubuntu 26.04 或同等库版本）
+  sudo apt install ./sqarvo_<version>_amd64.deb
   ```
 
-  每个 Nightly 条目都带对应 commit SHA、Debian 包版本与 SHA-256；版本与发布机制细节见
-  [packaging/linux/README.md](packaging/linux/README.md)。
-- **正式版本**——按 `v*` 标签发版后才提供；在此之前 Nightly 是 GitHub 上唯一可安装的构建。
+  将示例文件名换成实际下载的资产名。包的目标环境为 Ubuntu 26.04 amd64。
+  用 `dpkg-deb -f ./sqarvo_<version>_amd64.deb Depends` 查看下载包的实际运行依赖。
+  GtkSourceView 的编译下限是 5.0，本次 DEB 从 ELF 推导出的依赖是
+  `libgtksourceview-5-0 (>= 5.2.0)`。
+  每个 Nightly 条目都带对应 commit SHA、Debian 包版本与 SHA-256。
+  见 [Linux 安装与打包说明](packaging/linux/README.md)。
+- **正式版本**——版本发布后，使用随该版本提供的 `.deb`。范围与验证状态见
+  [v0.2.3.3 发布说明](docs/releases/v0.2.3.3.md)。
 
 ## 当前状态
 
@@ -42,11 +47,10 @@ Linux 是 Active 前端，已可端到端使用 SQLite 与 MariaDB。旧 Windows
 Rewriting，macOS 为 Planned。前端发布与 UI 验收只覆盖 Active 平台。Rust 后端与 MCP 保留 Windows 支持。
 参见[平台配置](frontend/platforms.toml)与[退役决策](docs/decisions/0043-frontend-platform-scope.md)。
 
-- **已有**：连接与测试连接、密码只写系统凭据库、对象树与元数据（逐层懒加载、按名搜索）、
-  SQL 编辑器与分批结果、表数据浏览 / 编辑 / 插入 / 显式事务、导出 CSV / INSERT / 转储表、
-  DDL 只读查看。
-- **未做**：PostgreSQL 驱动、多语句执行、DDL 修改、导入、结构对比与 ER 图、Windows / macOS
-  接入、远程 TLS。未实现的能力返回明确的 `UNIMPLEMENTED` / `capability.unsupported`，不伪造成功。
+- **已有**：连接档案与系统凭据库、对象及元数据按需浏览、SQL 编辑器中的多语句执行与独立结果集、
+  表数据浏览和编辑、显式事务、CSV 和 SQL 导出、原生 DDL 查看，以及符合条件的表与视图设计操作。
+- **规划中或暂不可用**：PostgreSQL 驱动、数据导入、结构对比、ER 图、远程 Sqarvo 服务。
+  MariaDB 数据库连接可使用 TLS。数据库版本覆盖与能力限制见支持矩阵。
 - 能力清单与支持矩阵以 [产品需求](docs/product/requirements.md)、
   [发布计划](docs/planning/release-plan.md) 为准；版本说明见 [`docs/releases/`](docs/releases/)。
 
@@ -54,7 +58,7 @@ Rewriting，macOS 为 Planned。前端发布与 UI 验收只覆盖 Active 平台
 
 在 Objects 页选择**新建表**，或从表的右键菜单选择**设计表**。设计器在独立标签中打开，可编辑字段和撤销操作。更改以本地草稿保留在标签中。
 
-当前 Linux 开发构建可在 Objects 页选择**新建视图**并输入 SELECT。创建前可用**预览数据**以当前数据库账号读取最多 100 行。两种设计器都可用**保存**查看实际 SQL 和风险，并选择复制、取消或确认执行。符合条件的 SQLite 和 MariaDB 已有视图可以编辑，保留原有输出列名和顺序。MariaDB 会在派发 `ALTER VIEW` 前核对结构，其他客户端仍可能在这期间修改对象。只读视图会说明原因。可在右侧信息面板的 **DDL** 页查看或复制已有视图的数据库原文。
+在 Objects 页选择**新建视图**并输入 SELECT。支持预览时，可在创建前用**预览数据**以当前数据库账号读取最多 100 行。两种设计器都可用**保存**预览支持的变更对应的实际 SQL 和风险。符合条件的 SQLite 和 MariaDB 已有视图可以编辑，保留原有输出列名和顺序。MariaDB 会在派发 `ALTER VIEW` 前核对结构，其他客户端仍可能在这期间修改对象。只读视图会说明原因。可在右侧信息面板的 **DDL** 页查看或复制已有视图的数据库原文。见[结构管理契约](docs/api/schema-service.md)。
 
 ## 目录结构
 
@@ -115,11 +119,12 @@ SQARVO_MARIADB_URL='mysql://sqarvo_test:***@127.0.0.1:53306/sqarvo_test' \
 各类 Agent 运行时）将其作为子进程启动，通过 stdio 通信。MCP 独立于 GUI 后端运行，
 与 GTK 应用使用同一份本地连接档案。
 
-- **只读工具与结构化写入**。只读工具及 4 类资源沿用既有策略。关闭只读保护后，已授权的
-  Agent 可以预览并执行受控插入、更新和删除。MariaDB 写入需要 DBA 配置。
+- **只读工具与结构化写入**。开启访问后，Agent 可使用只读工具和资源。写入还需关闭只读保护，
+  并且数据库账号须具备对应权限。MariaDB 更新、删除和显式写事务要求 DBA 受管部署。
+  对符合条件的 InnoDB 表执行独立插入使用账号的 INSERT 权限。
 - **MariaDB 与 SQLite**：两者均支持结构发现、只读查询和原生查询计划。
-- **服务端强制限额**：默认 200 行（硬上限 1000）、单次 1 MiB、10 秒超时、每进程 2 个并发调用；
-  Agent 自己写的 `LIMIT` 不能把它们放大。
+- **服务端查询限额**：默认 200 行（硬上限 1000）、单次 1 MiB、10 秒超时，每进程默认
+  2 个并发调用。Agent 自己写的 `LIMIT` 无法提高服务端限额。
 
 ```bash
 cd backend && cargo build -p sqarvo-mcp --release
@@ -141,9 +146,9 @@ cd backend && cargo build -p sqarvo-mcp --release
 ```
 
 默认关闭访问、开启只读保护。保存连接档案后，可以在 GTK 的 MCP 管理页启用 **MCP 数据访问**，
-或运行 `sqarvo-mcp access on`，授权当前和以后新增的全部档案。新增或编辑档案后需要重启
-MCP 才能使用。运行 `sqarvo-mcp access off` 即可撤销后续请求的访问权限。关闭只读保护后，
-V1 工具仍只提供只读功能。
+或运行 `sqarvo-mcp access on`，授权当前和以后新增的全部档案。运行中的 MCP 在后续请求中读取
+档案与权限变更。运行 `sqarvo-mcp access off` 即可撤销后续请求的访问权限。`mcp.json` 中的服务
+配置变更在重启后生效。关闭只读保护后，V1 工具仍只提供只读功能。
 查询结果可能包含敏感数据。请使用可信的 AI 客户端和专用只读数据库账号，或以只读模式
 打开 SQLite 文件。
 
@@ -159,8 +164,8 @@ V1 工具仍只提供只读功能。
 stdio 和认证 Streamable HTTP 均支持显式事务。原有写入工具仍按调用独立提交。
 见[显式事务指南](docs/api/mcp-tools.md#v21-explicit-transactions)。
 
-开启全局写入后，Agent 可在 SQLite 或受管 MariaDB 部署上预览和执行结构化表、字段及
-索引变更。见[受控 DDL 指南](docs/api/mcp-tools.md#v22-controlled-ddl)。
+Agent 可预览和执行受支持的结构化表、字段及索引变更。MariaDB 普通实例支持建表和添加受限普通列。
+破坏性变更、重命名和索引变更需要 MariaDB 11.8.6 受管实例。见[受控 DDL 指南](docs/api/mcp-tools.md#v22-controlled-ddl)。
 
 通过 [Schema Intelligence 工具](docs/api/mcp-tools.md#v23-schema-intelligence) 分页读取结构、
 约束、索引、原生 DDL 和引擎统计。

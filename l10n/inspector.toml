@@ -629,6 +629,12 @@ en = "Read-only DDL snapshot"
 status = "done"
 
 [[entry]]
+key = "inspector.synthesized_ddl_text"
+zh = "DDL 正文"
+en = "DDL text"
+status = "done"
+
+[[entry]]
 key = "inspector.ddl_unavailable"
 zh = "尚未取得 DDL 正文"
 en = "DDL text is unavailable"

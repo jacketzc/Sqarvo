@@ -4216,15 +4216,34 @@ impl TreePanel {
                     || entry.label == crate::object_commands::Command::NewTable.label()
             }));
         }
+        let pending_connect_label = match &row {
+            Row::Connection(snapshot)
+                if matches!(
+                    snapshot.state,
+                    ConnectionState::Connecting | ConnectionState::Disconnecting
+                ) =>
+            {
+                Some(format!(
+                    "{} · {}",
+                    MenuItem::ConnectSaved.label(),
+                    snapshot.state.badge()
+                ))
+            }
+            _ => None,
+        };
         entries.extend(Self::menu_items(&row).into_iter().map(|item| {
-            let label = item.label();
+            let unavailable_label = if item == MenuItem::ConnectSaved {
+                pending_connect_label.as_deref()
+            } else {
+                None
+            };
             let action = self.menu_action(item, &row);
             let owner = Rc::clone(&owner);
             let path = Rc::clone(&path);
             let panel = Rc::downgrade(self);
             crate::context_menu::Entry::action(
-                label,
-                true,
+                unavailable_label.unwrap_or_else(|| item.label()),
+                unavailable_label.is_none(),
                 Rc::new(move || {
                     let Some(panel) = panel.upgrade() else {
                         return;
@@ -4244,7 +4263,13 @@ impl TreePanel {
         let menu = if label.is_some() {
             crate::context_menu::ContextMenu::popup_sections(anchor, x, y, label, [entries])
         } else {
-            crate::context_menu::ContextMenu::popup(anchor, x, y, entries)
+            crate::context_menu::ContextMenu::popup(
+                anchor,
+                x,
+                y,
+                entries,
+                pending_connect_label.as_deref(),
+            )
         };
         eprintln!("[tree] 已打开资源菜单");
         {

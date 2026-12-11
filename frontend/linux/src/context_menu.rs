@@ -79,8 +79,20 @@ impl ContextMenu {
     ///
     /// `parent` 是菜单挂靠的控件（GTK4 的 popover 必须有 parent）；关闭后由调用方
     /// 负责 `unparent`（见 [`Self::popover`] 与 `connect_closed`）。
-    pub fn popup(parent: &impl IsA<gtk::Widget>, x: f64, y: f64, entries: Vec<Entry>) -> Rc<Self> {
-        Self::popup_sections(parent, x, y, None, [entries])
+    pub fn popup(
+        parent: &impl IsA<gtk::Widget>,
+        x: f64,
+        y: f64,
+        entries: Vec<Entry>,
+        description: Option<&str>,
+    ) -> Rc<Self> {
+        let menu = Self::build(None, [entries]);
+        if let Some(description) = description {
+            menu.popover
+                .update_property(&[gtk::accessible::Property::Description(description)]);
+        }
+        menu.present_at(parent, x, y);
+        menu
     }
 
     pub fn popup_sections(
@@ -91,7 +103,15 @@ impl ContextMenu {
         sections: impl IntoIterator<Item = Vec<Entry>>,
     ) -> Rc<Self> {
         let menu = Self::build(label, sections);
-        let popover = &menu.popover;
+        menu.present_at(parent, x, y);
+        if label.is_some() {
+            label_native_menu_items(&menu.popover);
+        }
+        menu
+    }
+
+    fn present_at(self: &Rc<Self>, parent: &impl IsA<gtk::Widget>, x: f64, y: f64) {
+        let popover = &self.popover;
         // 与系统右键菜单同一形态：无箭头、贴着点击点。
         popover.set_has_arrow(false);
         popover.set_parent(parent);
@@ -101,16 +121,12 @@ impl ContextMenu {
             1,
             1,
         )));
-        menu.detach_after_close(|popover| {
+        self.detach_after_close(|popover| {
             if popover.parent().is_some() {
                 popover.unparent();
             }
         });
         popover.popup();
-        if label.is_some() {
-            label_native_menu_items(popover);
-        }
-        menu
     }
 
     /// Attach a compact command menu to a native dropdown trigger.

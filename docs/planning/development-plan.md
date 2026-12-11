@@ -179,7 +179,8 @@ S0 骨架 → S1 契约冻结 → S2 SQLite 垂直切片        （均已完成�
    - 层级语义：database 映射为 catalog，没有独立 schema 层，元数据不得伪造 schema；
    - 取消：MySQL 协议没有独立取消通道，需另开连接执行 `KILL QUERY <connection_id>`；
      取消幂等，并明确取消后原连接是否可继续复用；
-   - 驱动描述符如实声明版本范围（MariaDB 10.6 LTS 起，11.x 纳入测试矩阵）；
+   - 驱动描述符声明版本范围。MariaDB 的声明下限、已有实测版本及限定能力见
+     [数据库支持矩阵](release-plan.md#支持矩阵v0233)；
    - 元数据与事务能力按 S4 的接口实现（可先留 `capability.unsupported`）。
 3. 驱动选型 ADR：`mysql_async` vs `sqlx` vs `mariadb` crate，评估协议控制、取消、
    TLS、认证插件（`ed25519`、`unix_socket`）、维护状态与许可证。

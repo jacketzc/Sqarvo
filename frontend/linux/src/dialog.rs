@@ -23,6 +23,7 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 use gtk::gio;
+use uuid::Uuid;
 
 use crate::backend::client::DriverSummary;
 use crate::backend::connection::{
@@ -126,7 +127,9 @@ pub struct ConnectionDialog {
     /// QA 档案指定的会话显示名（正常路径由驱动族派生）。
     name_override: RefCell<Option<String>>,
     /// 对话框当前是否开着（`AdwDialog` 没有可读的 visible 属性，靠 `present` / `closed` 记）。
-    open: Rc<Cell<bool>>,
+    open: Cell<bool>,
+    /// 只有发起测试的实例才可消费该请求的回包。
+    pending_test: Cell<Option<Uuid>>,
     /// 编辑态（从「编辑连接…」进来）：标题「编辑连接」、底部按钮「保存」、不重连。
     editing: Cell<bool>,
     test_handler: RefCell<Option<SubmitHandler>>,
@@ -151,6 +154,10 @@ impl ConnectionDialog {
         header.set_title_widget(Some(&title));
         let cancel = gtk::Button::with_label(crate::l10n::t("dialogs.btn_cancel"));
         header.pack_start(&cancel);
+        dialog
+            .bind_property("can-close", &cancel, "sensitive")
+            .sync_create()
+            .build();
 
         let choices: Vec<DriverChoice> = drivers.iter().map(DriverChoice::from_summary).collect();
         let labels: Vec<String> = if choices.is_empty() {
@@ -300,7 +307,8 @@ impl ConnectionDialog {
             credential_ref: RefCell::new(None),
             existing_profile: RefCell::new(None),
             name_override: RefCell::new(None),
-            open: Rc::new(Cell::new(false)),
+            open: Cell::new(false),
+            pending_test: Cell::new(None),
             editing: Cell::new(false),
             test_handler: RefCell::new(None),
             save_handler: RefCell::new(None),
@@ -319,14 +327,20 @@ impl ConnectionDialog {
         this.apply_selection(initial);
         this.dialog.set_default_widget(Some(&this.save_button));
         {
-            let open = Rc::clone(&this.open);
-            this.dialog.connect_closed(move |_| open.set(false));
+            let weak = Rc::downgrade(&this);
+            this.dialog.connect_closed(move |_| {
+                if let Some(dialog) = weak.upgrade() {
+                    dialog.open.set(false);
+                    dialog.test_handler.take();
+                    dialog.save_handler.take();
+                }
+            });
         }
 
         {
             let dialog = this.dialog.clone();
             cancel.connect_clicked(move |_| {
-                // 取消：什么都没写过，直接关闭。
+                // 与原生关闭共用同一个 can-close 守卫。
                 dialog.close();
             });
         }
@@ -580,6 +594,7 @@ impl ConnectionDialog {
         self.save_button.set_sensitive(sensitive && supported);
         self.driver_row
             .set_sensitive(sensitive && !self.choices.is_empty());
+        self.alias_row.set_sensitive(sensitive);
         self.host_row.set_sensitive(sensitive);
         self.port_row.set_sensitive(sensitive);
         self.database_row.set_sensitive(sensitive);
@@ -592,13 +607,32 @@ impl ConnectionDialog {
             self.title
                 .set_subtitle(crate::l10n::t("startup.desc_handshake"));
         } else {
+            self.dialog.set_can_close(true);
             let subtitle = self.subtitle.borrow().clone();
             self.title.set_subtitle(&subtitle);
         }
     }
 
+    /// 当前等待的测试请求。
+    pub fn pending_test(&self) -> Option<Uuid> {
+        self.pending_test.get()
+    }
+
+    /// 仅由仍打开的发起实例消费回包，并一起更新可用性与状态行。
+    pub fn finish_test(&self, request: Uuid, result: Result<TestReport, ConnectionFailure>) {
+        if !self.is_open() || self.pending_test.get() != Some(request) {
+            return;
+        }
+        self.pending_test.set(None);
+        self.set_pending(false);
+        match result {
+            Ok(report) => self.show_test_report(&report),
+            Err(failure) => self.show_failure(&failure),
+        }
+    }
+
     /// 展示「测试连接」成功结果。
-    pub fn show_test_report(&self, report: &TestReport) {
+    fn show_test_report(&self, report: &TestReport) {
         let version = if report.server_version.trim().is_empty() {
             crate::l10n::t("dialogs.test_unknown_version").to_owned()
         } else {
@@ -708,7 +742,12 @@ impl ConnectionDialog {
         self.name_override
             .replace(saved.alias.is_empty().then(|| saved.name.clone()));
         self.existing_profile.replace(Some(saved.clone()));
-        if saved.credential_ref.is_empty() {
+        let Some(family) = self.selected_family() else {
+            return Ok(());
+        };
+        if !family.needs_credential() {
+            self.clear_status();
+        } else if saved.credential_ref.is_empty() {
             self.show_status(
                 crate::l10n::t("dialogs.prefill_needs_password"),
                 StatusKind::Info,
@@ -827,6 +866,9 @@ impl ConnectionDialog {
             );
             return;
         };
+        self.pending_test.set((!save).then(Uuid::new_v4));
+        // Preserve the dialog until the worker settles a dispatched save.
+        self.dialog.set_can_close(!save);
         self.set_pending(true);
         self.show_status(
             if save {
@@ -901,7 +943,10 @@ fn open_file_chooser(path_row: &adw::EntryRow) {
             }
             Err(error) => {
                 // 用户取消不算错误：只有真的失败才记一行。
-                if !error.matches(gio::IOErrorEnum::Cancelled) {
+                if !error.matches(gtk::DialogError::Dismissed)
+                    && !error.matches(gtk::DialogError::Cancelled)
+                    && !error.matches(gio::IOErrorEnum::Cancelled)
+                {
                     eprintln!("[sqarvo-desktop] 选择数据库文件失败");
                 }
             }
@@ -940,6 +985,65 @@ mod tests {
         }
     }
 
+    /// 注册表组件 dialogs.connection.actions.test、dialogs.connection.status。
+    #[test]
+    #[ignore = "requires the isolated GTK runner"]
+    fn late_test_reply_preserves_the_current_dialog_operation() {
+        gtk::test_synced(|| {
+            adw::init().unwrap();
+            let window = adw::Window::new();
+            window.present();
+            let drivers = [driver("sqlite", "SQLite", &[])];
+            let original = ConnectionDialog::build(&drivers);
+            original.path_row.set_text(":memory:");
+            original.set_test_handler(Rc::new(|_| {}));
+            original.present(&window);
+            original.test_button.emit_clicked();
+            let original_request = original.pending_test().unwrap();
+            original.close();
+            assert!(!original.is_open());
+
+            let current = ConnectionDialog::build(&drivers);
+            current.path_row.set_text(":memory:");
+            current.set_save_handler(Rc::new(|_| {}));
+            current.present(&window);
+            current.save_button.emit_clicked();
+            let saving = crate::l10n::t("startup.desc_saving");
+            assert_eq!(current.observed_status(), saving);
+
+            let report = TestReport {
+                credential_ref: "stale-reference".to_owned(),
+                latency_millis: 1,
+                server_version: "Synthetic".to_owned(),
+                warnings: Vec::new(),
+            };
+            current.finish_test(original_request, Ok(report.clone()));
+            assert!(!current.path_row.is_sensitive());
+            assert!(!current.save_button.is_sensitive());
+            assert_eq!(current.observed_status(), saving);
+            assert!(current.credential_ref.borrow().is_none());
+
+            current.set_pending(false);
+            current.set_test_handler(Rc::new(|_| {}));
+            current.test_button.emit_clicked();
+            let current_request = current.pending_test().unwrap();
+            current.finish_test(original_request, Ok(report));
+            assert!(!current.path_row.is_sensitive());
+            assert_eq!(
+                current.observed_status(),
+                crate::l10n::t("startup.desc_testing")
+            );
+            current.finish_test(
+                current_request,
+                Err(ConnectionFailure::backend_unavailable()),
+            );
+            assert!(current.path_row.is_sensitive());
+            assert!(current.observed_status().contains("backend.unavailable"));
+            current.close();
+            window.close();
+        });
+    }
+
     #[test]
     fn driver_choice_labels_mark_unsupported_drivers() {
         let mariadb = crate::backend::client::DriverSummary {
@@ -962,6 +1066,36 @@ mod tests {
         assert_eq!(choice.family, None);
         // 后端列出的驱动即使前端不认识也要出现，但标签必须说明「暂无表单」。
         assert!(choice.label.contains("前端暂无表单"), "{}", choice.label);
+    }
+
+    #[test]
+    #[ignore = "requires the isolated GTK display"]
+    fn apply_saved_keeps_the_unsupported_driver_status() {
+        gtk::test_synced(|| {
+            adw::init().unwrap();
+            let dialog = ConnectionDialog::build(&[
+                driver("postgresql", "PostgreSQL", &[]),
+                driver("sqlite", "SQLite", &[]),
+            ]);
+            let mut saved = SavedConnection {
+                driver: "postgresql".to_owned(),
+                ..Default::default()
+            };
+            dialog.apply_saved(&saved).unwrap();
+            assert_eq!(
+                dialog.observed_status(),
+                crate::l10n::tf(
+                    "dialogs.driver_no_form_status",
+                    &[("driver", saved.driver.clone())],
+                )
+            );
+            assert!(!dialog.test_button.is_sensitive());
+            assert!(!dialog.save_button.is_sensitive());
+
+            saved.driver = "sqlite".to_owned();
+            dialog.apply_saved(&saved).unwrap();
+            assert!(dialog.observed_status().is_empty());
+        });
     }
 
     #[test]

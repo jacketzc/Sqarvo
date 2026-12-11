@@ -206,7 +206,7 @@ def test_malformed_profile_store_shows_error_without_reset(navigation_hidden):
 
 def test_edit_profile_preserves_id_and_increments_revision():
     """注册表组件: object_tree.ctx_menu.edit_connection, dialogs.connection.fields.alias,
-    dialogs.connection.actions.save。
+    dialogs.connection, dialogs.connection.header, dialogs.connection.actions.save。
     """
     inst = UiInstance("edit_profile")
     try:
@@ -230,6 +230,10 @@ def test_edit_profile_preserves_id_and_increments_revision():
                     raise A.UIError(f"{error}\n" + "\n".join(lines[-30:])) from error
                 raise
             previous = json.loads(store.read_text(encoding="utf-8"))["profiles"][0]
+            path = A.find_one(dialog, role_in=("text", "entry"), name="数据库文件")
+            expect(A.text_value(path) == str(inst.db), "编辑时预填已保存的 SQLite 路径")
+            expect(not A.query(dialog, role_in=("label",), name_contains="请输入密码"),
+                   "免凭据驱动的编辑界面不提示输入密码")
             alias = A.find_one(dialog, role_in=("text", "entry"), name="别名（可选）", timeout=10)
             A.set_text(alias, "After")
             respond(dialog, "保存")

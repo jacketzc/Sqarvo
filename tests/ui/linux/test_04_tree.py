@@ -343,3 +343,49 @@ def test_local_refresh_error_can_retry_while_filtered(ui_instance):
         ops.find_row(navigation, exact_name="zz_after_retry", timeout=10)
         expect(inst.log_text().count("[qa.rpc] dispatch") == before + 1,
                "手动重试只读一次、重新过滤成功")
+
+
+def test_connection_and_catalog_refresh_read_external_changes(ui_instance):
+    """object_tree.ctx_menu.refresh_connection, object_tree.ctx_menu.refresh_catalog。"""
+    import sqlite3
+
+    inst = ui_instance("connection_catalog_refresh").start(autoconnect=True, extra_args=("--lang", "zh"))
+    frame = inst.wait_autoconnected()
+    navigation = A.find_one(frame, role_in=("grouping",), name="导航")
+
+    def row(name, timeout=10):
+        return ops.find_row(navigation, exact_name=name, timeout=timeout)
+
+    def refresh(target, action):
+        menu = ops.click_tree_until(
+            lambda: A.find_one(row(target), role_in=("label",), name=target),
+            lambda: next((candidate for candidate in A.query(frame, role_in=("menu",))
+                          if action in A.action_names(candidate)), None),
+            button=3, what=f"打开「{target}」的右键刷新菜单",
+        )
+        A.window_action(menu, action)
+
+    with step("catalog_refresh_without_loaded_children"):
+        if row("main", timeout=0) is None:
+            ops.activate_connection_row(row(inst.db.name))
+        refresh("main", "ctx.refresh-catalog")
+        A.find_one(navigation, role_in=("label",), name="这个库的分组都收起着：展开时重新读取",
+                   timeout=5)
+        ops.expand_tree_row(row("main"))
+        ops.expand_tree_row(row("Tables"))
+        row("widgets")
+
+    with step("connection_refresh_reads_loaded_levels"):
+        with sqlite3.connect(inst.db) as db:
+            db.execute("CREATE TABLE from_connection_refresh(id INTEGER)")
+        expect(row("from_connection_refresh", timeout=0) is None, "外部建表后旧缓存未变")
+        refresh(inst.db.name, "ctx.refresh-connection")
+        row("from_connection_refresh")
+
+    with step("catalog_refresh_keeps_existing_rows_and_reads_new_table"):
+        with sqlite3.connect(inst.db) as db:
+            db.execute("CREATE TABLE from_catalog_refresh(id INTEGER)")
+        expect(row("from_catalog_refresh", timeout=0) is None, "第二次外部建表也须显式刷新")
+        refresh("main", "ctx.refresh-catalog")
+        row("from_catalog_refresh")
+        row("from_connection_refresh")

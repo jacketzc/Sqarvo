@@ -1,5 +1,8 @@
 """隔离 X11 中验证主动断开菜单及正常退出的会话回收。"""
+import json
+from pathlib import Path
 import re
+import signal
 
 import pytest
 
@@ -7,6 +10,7 @@ import adapter as A
 import ops
 from conftest import UiInstance
 from ops import expect, step
+from test_10_layout import _backend_pidfd
 
 pytestmark = pytest.mark.smoke
 
@@ -78,6 +82,45 @@ def test_menu_driven_active_disconnect(app_connected):
         row = ops.find_row(frame, "uitest.db", "未连接", timeout=15)
         A.mouse_click(row, count=2)
         ops.wait_connected(frame, "uitest.db", timeout=20)
+
+
+def test_disconnect_in_flight_disables_saved_connection(ui_instance):
+    """object_tree.ctx_menu.connect_saved: 断开在途时禁用重连并说明原因。"""
+    inst = ui_instance("disconnect_pending_menu").start(autoconnect=True, extra_args=("--lang", "zh"))
+    frame = inst.wait_autoconnected()
+    dialog = disconnect_confirmation(inst, frame, "已连接")
+    endpoint = Path(inst.env["SQARVO_ENDPOINT_FILE"])
+    pid = json.loads(endpoint.read_text(encoding="utf-8"))["pid"]
+    connect_calls = inst.log_text().splitlines().count("[db-rpc] Connect")
+
+    def disconnecting_label():
+        row = ops.find_row(frame, "断开中", exact_name=inst.db.name)
+        return A.find_one(row, role_in=("label",), name=inst.db.name) if row else None
+
+    with step("disconnecting_menu_disables_connect_with_reason"):
+        with _backend_pidfd(pid, inst.proc.pid) as backend:
+            signal.pidfd_send_signal(backend, signal.SIGSTOP)
+            try:
+                A.click(A.find_one(dialog, role_in=("button",), name="断开连接"))
+                menu = ops.click_tree_until(
+                    disconnecting_label,
+                    lambda: next((menu for menu in A.query(frame, role_in=("menu",))
+                                  if "ctx.edit-connection" in A.action_names(menu)), None),
+                    button=3, timeout=5, what="打开断开在途时的资源菜单",
+                )
+                expect("ctx.connect-saved" not in A.action_names(menu),
+                       "断开在途时禁用重新连接动作")
+                expect(A.description(menu) == "连接（使用已保存的凭据） · 断开中…",
+                       "原生菜单的可访问描述说明断开中的禁用原因", A.description(menu))
+                disabled, = [item for item in A.query(menu, role_in=("menu item",))
+                             if "sensitive" not in A.states(item)]
+                A.mouse_click(disabled, within=menu)
+                A.press_keys("Escape")
+            finally:
+                signal.pidfd_send_signal(backend, signal.SIGCONT)
+        ops.find_row(frame, "未连接", exact_name=inst.db.name, timeout=15)
+        expect(inst.log_text().splitlines().count("[db-rpc] Connect") == connect_calls,
+               "点击禁用的重连项未派发新连接")
 
 
 def test_menu_disconnect_retries_original_browse_session_without_closing_tabs(ui_instance, monkeypatch):

@@ -29,6 +29,31 @@ fn inspector_editor() -> SqlEditor {
     editor
 }
 
+fn set_ddl_accessible_name(editor: &SqlEditor, exact: bool) {
+    let name = l10n::t(if exact {
+        "view_design.native_definition"
+    } else {
+        "inspector.synthesized_ddl_text"
+    });
+    editor
+        .view()
+        .update_property(&[gtk::accessible::Property::Label(name)]);
+}
+
+fn warning_label() -> gtk::Label {
+    let label = gtk::Label::new(None);
+    label.set_xalign(0.0);
+    label.set_wrap(true);
+    label.add_css_class("sqarvo-ddl-synth");
+    label
+}
+
+fn set_warning(label: &gtk::Label, text: &str) {
+    // GTK exposes the label text as its accessible name.
+    label.set_text(text);
+    label.set_visible(!text.is_empty());
+}
+
 /// 按对象的会话找元数据通道（多连接下 DDL 走对象**自己**那条浏览会话）。
 pub type HubResolver = Rc<dyn Fn(&ObjectRef) -> Option<Rc<MetadataHub>>>;
 
@@ -233,9 +258,7 @@ impl DdlPanel {
 
     fn build(epoch: Rc<LoadEpoch>, mode: Mode) -> Rc<Self> {
         let plain = matches!(mode, Mode::Plain);
-        let warning = gtk::Label::new(None);
-        warning.set_xalign(0.0);
-        warning.set_wrap(true);
+        let warning = warning_label();
         warning.set_visible(false);
         if plain {
             warning.set_margin_top(gap(Gap::Sm));
@@ -243,8 +266,6 @@ impl DdlPanel {
             warning.set_margin_end(gap(Gap::Lg));
             warning.add_css_class("caption");
         }
-        warning.add_css_class("sqarvo-ddl-synth");
-
         let editor = if plain {
             SqlEditor::new_ddl_panel()
         } else {
@@ -417,8 +438,7 @@ impl DdlPanel {
         token: LoadToken,
         guard: Option<crate::object_commands::Guard>,
     ) {
-        self.warning.set_visible(false);
-        self.warning.set_text("");
+        set_warning(&self.warning, "");
         self.original.take();
         self.editor.set_sql("");
         self.current.replace(Some(node.clone()));
@@ -463,8 +483,7 @@ impl DdlPanel {
         self.current.replace(None);
         self.original.take();
         self.editor.set_sql("");
-        self.warning.set_text("");
-        self.warning.set_visible(false);
+        set_warning(&self.warning, "");
         self.state.set(DdlState::Idle);
         self.stack.set_visible_child_name("state");
         self.state_page.set_title(" ");
@@ -512,6 +531,7 @@ impl DdlPanel {
                     return;
                 }
                 self.editor.set_sql(&view.ddl);
+                set_ddl_accessible_name(&self.editor, view.exact);
                 let warning = if view.exact {
                     // 原文：不再写「数据库原文（DDL_SOURCE_DATABASE）」这类说明行。
                     None
@@ -522,16 +542,7 @@ impl DdlPanel {
                         &[("detail", view.detail_text())],
                     ))
                 };
-                match warning.as_deref() {
-                    Some(warning) => {
-                        self.warning.set_text(warning);
-                        self.warning.set_visible(true);
-                    }
-                    None => {
-                        self.warning.set_text("");
-                        self.warning.set_visible(false);
-                    }
-                }
+                set_warning(&self.warning, warning.as_deref().unwrap_or_default());
                 if let Some(actions) = &self.actions {
                     actions.heading.set_text(l10n::t(if view.exact {
                         "table_design.native_definition"
@@ -655,16 +666,15 @@ impl DdlPanel {
 
         let editor = inspector_editor();
         editor.set_sql(&sql);
+        set_ddl_accessible_name(&editor, warning.is_empty());
         copy.connect_clicked(move |button| button.clipboard().set_text(&sql));
 
         let body = gtk::Box::new(gtk::Orientation::Vertical, gap(Gap::Xs));
         if !warning.is_empty() {
-            let label = gtk::Label::new(Some(&warning));
-            label.set_xalign(0.0);
-            label.set_wrap(true);
+            let label = warning_label();
+            set_warning(&label, &warning);
             label.set_margin_start(gap(Gap::Md));
             label.set_margin_end(gap(Gap::Md));
-            label.add_css_class("sqarvo-ddl-synth");
             body.append(&label);
         }
         body.append(editor.widget());

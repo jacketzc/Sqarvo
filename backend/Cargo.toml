@@ -21,6 +21,7 @@ members = [
 ]
 
 [workspace.package]
+# Internal Rust crate version. The shipped programs report the build derived from root VERSION.
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.88"

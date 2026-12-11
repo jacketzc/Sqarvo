@@ -192,7 +192,7 @@ async fn sqlite_lifecycle_over_uds() {
     // 阶段 1：协议版本。
     let version = stage("GetVersion", system.get_version(Empty {}).await);
     assert_eq!(version.protocol_version, PROTOCOL_VERSION);
-    assert_eq!(version.service_version, env!("CARGO_PKG_VERSION"));
+    assert_eq!(version.service_version, sqarvo_common::BUILD_VERSION);
 
     // 阶段 2：连接临时 SQLite 库。
     let connected = stage(

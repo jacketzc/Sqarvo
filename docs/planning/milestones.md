@@ -273,6 +273,11 @@ frontend `372 passed / 0 failed / 1 ignored`；`v023-acceptance.sh` 139 项、
 
 未验证：Windows / macOS 前端、release 构建、MariaDB 上的整表导出、日志轮转速率。
 
+### M6 前端硬化（v0.2.3.3 候选）
+
+Linux 候选范围及退出标准见[发布计划](release-plan.md#v0233)，候选证据见
+[发布说明](../releases/v0.2.3.3.md)。M6 仍为进行中，发布候选验收及里程碑完成条件分别核对。
+
 ### M7 工作区 UI 重构（v0.2.3）
 
 目标：把「一窗口一会话一页面」改成「多连接 · 多标签 · 表格为中心」的工作区，并把表格浏览的
