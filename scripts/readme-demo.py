@@ -292,6 +292,20 @@ def start_display(stack, run, env):
     ready(wm, wm_ready, "Openbox")
 
 
+def start_wayland(stack, run, env):
+    # Use a private compositor so GTK draws its regular window decorations.
+    env.update(GDK_BACKEND="wayland", WAYLAND_DISPLAY="wayland-showcase",
+               LIBGL_ALWAYS_SOFTWARE="1",
+               DBUS_SYSTEM_BUS_ADDRESS=env["DBUS_SESSION_BUS_ADDRESS"])
+    shell = stack.enter_context(service(
+        ["gnome-shell", "--headless", "--virtual-monitor", "2560x1440", "--wayland",
+         "--no-x11", "--wayland-display", env["WAYLAND_DISPLAY"]],
+        env, run / "gnome-shell.log",
+    ))
+    ready(shell, lambda: (run / "runtime" / env["WAYLAND_DISPLAY"]).is_socket(),
+          "private Wayland compositor")
+
+
 def start_bus(stack, run, env):
     # Same restricted activation as the UI test runner. No host portals or keyring services.
     services = run / "services"
@@ -415,13 +429,20 @@ def launch(args, run, stack):
         )
 
     port, password = start_database(stack, run, env, args.mariadb_basedir)
-    start_display(stack, run, env)
-    start_bus(stack, run, env)
+    if args.wayland_capture:
+        start_bus(stack, run, env)
+        start_wayland(stack, run, env)
+    else:
+        start_display(stack, run, env)
+        start_bus(stack, run, env)
     write_profiles(run, env, port, password, capture=args.capture is not None)
 
     # Expose only this session's non-secret addresses for window capture and AT-SPI.
     (run / "session.env").write_text("".join(
-        f"export {key}='{env[key]}'\n" for key in ("DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS", "XDG_CONFIG_HOME")
+        f"export {key}='{env[key]}'\n" for key in (
+            "DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "XDG_RUNTIME_DIR",
+            "DBUS_SESSION_BUS_ADDRESS", "XDG_CONFIG_HOME",
+        ) if key in env
     ))
     command = [args.desktop, "--lang", "en", "--theme", args.theme, "--tier", "compact",
                "--window-size", "1660x1000"]
@@ -450,6 +471,8 @@ def launch(args, run, stack):
                 encoding="utf-8",
             )
             command.extend(["--qa-sql-file", sql, "--qa-execute"])
+    if args.wayland_capture:
+        command.extend(["--screenshot", capture, "--screenshot-delay-ms", "3500"])
     app = stack.enter_context(service(command, env, run / "app.log", cwd=run))
     print(f"Private showcase session: {run} (frontend PID {app.pid})")
     if not args.capture:
@@ -458,14 +481,18 @@ def launch(args, run, stack):
         marker = "[data] offset 0" if args.view == "table" else "结果读完，共"
         ready(app, lambda: marker in (run / "app.log").read_text(errors="replace"),
               f"showcase {args.view} data")
-        active = subprocess.check_output(["xprop", "-root", "_NET_ACTIVE_WINDOW"],
-                                         env=env, text=True, timeout=3).split()[-1]
-        owner = subprocess.check_output(["xprop", "-id", active, "_NET_WM_PID"],
-                                        env=env, text=True, timeout=3).split()[-1]
-        if owner != str(app.pid):
-            raise RuntimeError("the active showcase window belongs to a different process")
-        subprocess.run(["gnome-screenshot", "--window", "--delay=1", "--file", capture],
-                       env=env, check=True, timeout=12)
+        if args.wayland_capture:
+            if not capture.is_file():
+                ready(app, capture.is_file, "native GTK window capture")
+        else:
+            active = subprocess.check_output(["xprop", "-root", "_NET_ACTIVE_WINDOW"],
+                                             env=env, text=True, timeout=3).split()[-1]
+            owner = subprocess.check_output(["xprop", "-id", active, "_NET_WM_PID"],
+                                            env=env, text=True, timeout=3).split()[-1]
+            if owner != str(app.pid):
+                raise RuntimeError("the active showcase window belongs to a different process")
+            subprocess.run(["gnome-screenshot", "--window", "--delay=1", "--file", capture],
+                           env=env, check=True, timeout=12)
         if not capture.is_file():
             raise RuntimeError("the desktop did not produce the requested capture")
         shutil.copyfile(capture, args.capture)
@@ -487,6 +514,8 @@ def main():
     parser.add_argument("--theme", choices=("light", "dark"), default="light")
     parser.add_argument("--capture", type=Path, help="write a screenshot from the private showcase")
     parser.add_argument("--view", choices=("table", "query"), default="table")
+    parser.add_argument("--wayland-capture", action="store_true",
+                        help="capture the native window in a private GNOME Wayland session")
     parser.add_argument("--icon-theme", help="installed GTK icon theme for the private session")
     parser.add_argument("--print-seed-sql", action="store_true", help="print deterministic SQL without starting services")
     args = parser.parse_args()
@@ -500,12 +529,18 @@ def main():
     for attr in ("desktop", "backend", "mariadb_basedir", "mariadb_libdir"):
         if path := getattr(args, attr):
             setattr(args, attr, path.resolve(strict=True))
-    for binary in ("Xvfb", "openbox", "xauth", "xdpyinfo", "xprop", "dbus-daemon", "gdbus", "gnome-keyring-daemon"):
+    if args.wayland_capture and not args.capture:
+        parser.error("--wayland-capture requires --capture")
+    binaries = ["dbus-daemon", "gdbus", "gnome-keyring-daemon"]
+    if args.wayland_capture:
+        binaries.append("gnome-shell")
+    else:
+        binaries.extend(("Xvfb", "openbox", "xauth", "xdpyinfo", "xprop"))
+        if args.capture:
+            binaries.append("gnome-screenshot")
+    for binary in binaries:
         if not shutil.which(binary, path="/usr/local/bin:/usr/bin:/bin"):
             parser.error(f"missing {binary}")
-
-    if args.capture and not shutil.which("gnome-screenshot", path="/usr/local/bin:/usr/bin:/bin"):
-        parser.error("missing gnome-screenshot")
 
     def interrupted(signum, _frame):
         raise KeyboardInterrupt(signum)
@@ -513,7 +548,8 @@ def main():
     signal.signal(signal.SIGTERM, interrupted)
     signal.signal(signal.SIGHUP, interrupted)
     os.umask(0o077)
-    with tempfile.TemporaryDirectory(prefix="sqarvo-readme.", dir="/tmp") as tmp:
+    runtime = os.environ.get("XDG_RUNTIME_DIR", "/tmp") if args.wayland_capture else "/tmp"
+    with tempfile.TemporaryDirectory(prefix="sqarvo-readme.", dir=runtime) as tmp:
         run = Path(tmp)
         try:
             with ExitStack() as stack:
