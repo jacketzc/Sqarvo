@@ -1177,7 +1177,22 @@ impl AccessService {
                 return Err(error);
             }
         };
-        let published = check().and_then(|()| {
+        let ready = async {
+            let cached = pending.cached.as_ref().ok_or_else(profile_changed)?;
+            let activity = Arc::clone(&cached.activity).lock_owned().await;
+            let handle = self.sessions.acquire(&cached.session_id).await?;
+            if handle.is_disconnecting() {
+                return Err(profile_changed());
+            }
+            Ok(LeasedSession {
+                handle,
+                slot: Arc::clone(slot),
+                _activity: activity,
+            })
+        }
+        .await;
+        let published = ready.and_then(|lease| {
+            check()?;
             // Publish only while this slot belongs to the active registry.
             let slots = self.guard.slots();
             if slots
@@ -1186,24 +1201,27 @@ impl AccessService {
             {
                 let cached = pending.cached.take().ok_or_else(profile_changed)?;
                 slot.mark_connected(cached);
-                Ok(())
+                Ok(lease)
             } else {
                 Err(profile_changed())
             }
         });
-        if let Err(error) = published {
-            // The guarded MySQL/PostgreSQL pending session transfers its permit
-            // in Drop. The SQL Server native worker waits for physical closure.
-            if profile.params.driver_id.as_str() == crate::policy::sqlserver::DRIVER_ID
-                && let Some(cached) = pending.cached.take()
-            {
-                self.queries.remove_session(&cached.session_id);
-                close_unsettled_session(&self.sessions, cached.connection_id, None).await;
+        let lease = match published {
+            Ok(lease) => lease,
+            Err(error) => {
+                // The guarded MySQL/PostgreSQL pending session transfers its permit
+                // in Drop. The SQL Server native worker waits for physical closure.
+                if profile.params.driver_id.as_str() == crate::policy::sqlserver::DRIVER_ID
+                    && let Some(cached) = pending.cached.take()
+                {
+                    self.queries.remove_session(&cached.session_id);
+                    close_unsettled_session(&self.sessions, cached.connection_id, None).await;
+                }
+                return Err(error);
             }
-            return Err(error);
-        }
+        };
         tracing::info!(%profile_id, driver = %profile.params.driver_id, "Established a database connection on demand");
-        self.cached_handle(slot).await.ok_or_else(profile_changed)
+        Ok(lease)
     }
 
     async fn open_read_session(

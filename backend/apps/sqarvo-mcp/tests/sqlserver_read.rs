@@ -1033,7 +1033,6 @@ async fn sqlserver_revocation_during_login_holds_admission_until_native_close() 
         .set_mcp_access(McpAccessPolicy {
             enabled: false,
             read_only: true,
-            ..Default::default()
         })
         .unwrap();
     session.native.login.proceed.notify_one();
