@@ -1886,7 +1886,7 @@ async fn open_tab_connection(
 
 async fn release_rejected_tab(client: &BackendClient, connection_id: &str) -> bool {
     #[cfg(debug_assertions)]
-    if qa_skip_rejected_tab_disconnect() {
+    if qa_skip_tab_disconnect("SQARVO_QA_REJECTED_TAB_DISCONNECT_UNSENT", "rejected tab") {
         return false;
     }
     let released = disconnect_session(client, connection_id).await.is_ok();
@@ -1898,16 +1898,39 @@ async fn release_rejected_tab(client: &BackendClient, connection_id: &str) -> bo
 }
 
 #[cfg(debug_assertions)]
-fn qa_skip_rejected_tab_disconnect() -> bool {
+fn qa_skip_tab_disconnect(variable: &str, context: &str) -> bool {
     static SKIPPED: AtomicBool = AtomicBool::new(false);
     if std::env::var_os("SQARVO_UI_SCOPE").is_some()
-        && std::env::var_os("SQARVO_QA_REJECTED_TAB_DISCONNECT_UNSENT").is_some()
+        && std::env::var_os(variable).is_some()
         && !SKIPPED.swap(true, Ordering::Relaxed)
     {
-        eprintln!("[qa.reply] rejected tab Disconnect was not dispatched");
+        eprintln!("[qa.reply] {context} Disconnect was not dispatched");
         return true;
     }
     false
+}
+
+async fn disconnect_established_tab(
+    client: &BackendClient,
+    connection_id: &str,
+) -> Result<(), String> {
+    #[cfg(debug_assertions)]
+    let unsent = qa_skip_tab_disconnect(
+        "SQARVO_QA_ESTABLISHED_TAB_DISCONNECT_UNSENT",
+        "established tab",
+    );
+    #[cfg(not(debug_assertions))]
+    let unsent = false;
+    if !unsent && disconnect_session(client, connection_id).await.is_ok() {
+        return Ok(());
+    }
+    // Disconnect is idempotent for this connection ID. Keep the exact target
+    // registered if neither attempt establishes a terminal result.
+    let result = disconnect_session(client, connection_id).await;
+    if result.is_ok() {
+        eprintln!("[tabs] 已按原连接确认关闭现有会话");
+    }
+    result
 }
 
 /// 断开一条数据库会话（`ConnectionService.Disconnect`）。
@@ -2350,7 +2373,7 @@ async fn worker_loop(
                                             ),
                                         }
                                     }
-                                    let result = disconnect_session(&client, &connection_id).await;
+                                    let result = disconnect_established_tab(&client, &connection_id).await;
                                     let _ = sender
                                         .send(Command::Task(TaskUpdate::TabReleaseSettled {
                                             tab_id: closing_tab,

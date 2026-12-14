@@ -41,6 +41,8 @@ def mysql_ui(ui_instance, request, monkeypatch):
         monkeypatch.setenv("SQARVO_QA_DROP_SUCCESS_REPLY", "RejectedTabDisconnect")
     if release == "unsent":
         monkeypatch.setenv("SQARVO_QA_REJECTED_TAB_DISCONNECT_UNSENT", "1")
+    if request.node.originalname == "test_mysql_established_tab_close_recovers_original_session":
+        monkeypatch.setenv("SQARVO_QA_ESTABLISHED_TAB_DISCONNECT_UNSENT", "1")
     inst = ui_instance("d02_mysql")
     profile_file = inst.home / "mysql.json"
     profile_file.write_text(json.dumps(profile), encoding="utf-8")
@@ -344,6 +346,27 @@ def test_mysql_failed_catalog_binding_releases_session_without_fallback(mysql_ui
     assert "[db-rpc] ApplyPlan" not in changes
     assert "[db-rpc] PreviewPlan" not in changes
     assert native_fixture(fixture, f"SHOW CREATE TABLE `{primary}`.`{table}`;") == original
+
+
+def test_mysql_established_tab_close_recovers_original_session(mysql_ui):
+    """tabs.strip.tab.query releases the physical session after the first close fails."""
+    inst, frame, fixture, select_catalog = mysql_ui
+    if not fixture.get("fixture_admin"):
+        pytest.skip("连接释放用例需要测试专用 MySQL 客户端")
+    primary = fixture["profile"]["database"]
+    select_catalog(primary)
+    page = select_query(frame, primary)
+    [result] = read_rows(inst, page, "SELECT CONNECTION_ID() AS connection_id", "connection_id")
+    connection = int(result["connection_id"])
+    statement = f"SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE ID = {connection};"
+    assert native_fixture(fixture, statement).strip() == "1"
+    offset = len(inst.log_text())
+    ops.close_current_query_tab(frame, discard_sql=True)
+    A.wait_until(lambda: native_fixture(fixture, statement).strip() == "0", 15,
+                 "the original established session has closed")
+    changes = inst.log_text()[offset:]
+    assert "[qa.reply] established tab Disconnect was not dispatched" in changes
+    assert "已按原连接确认关闭现有会话" in changes
 
 
 def test_mysql_view_preview_hidden_when_initial_catalog_binding_fails(mysql_ui):
