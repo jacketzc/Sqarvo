@@ -43,7 +43,7 @@ cd "$scratch/probe"
 cargo test -p d04-original-probe -p d04-fork-probe -p d04-odbc-probe
 ```
 
-真实用例默认忽略。用临时账号的环境变量 `D04_SQLSERVER_PORT`、`D04_SQLSERVER_USER`、`D04_SQLSERVER_PASSWORD`、`D04_SQLSERVER_DATABASE`、`D04_SQLSERVER_TLS_NAME`、`D04_SQLSERVER_CA` 运行 `cargo test -p <probe> --test native -- <case> --ignored --exact --nocapture`。`verifies_encryption_on_ordinary_probe_session` 读取普通连接的 `@@SPID` 和该 SPID 在 DMV 中的原生加密状态。普通账号缺少 DMV 权限时，提供已授权的独立观测账号 `D04_SQLSERVER_OBSERVER_USER` 和 `D04_SQLSERVER_OBSERVER_PASSWORD`。观测连接只执行该 SPID 的只读查验，普通连接在查验前后保持开启并再次核对 SPID。
+真实用例默认忽略。用临时账号的环境变量 `D04_SQLSERVER_PORT`、`D04_SQLSERVER_USER`、`D04_SQLSERVER_PASSWORD`、`D04_SQLSERVER_DATABASE`、`D04_SQLSERVER_TLS_NAME`、`D04_SQLSERVER_CA` 运行 `cargo test -p <probe> --test native -- <case> --ignored --exact --nocapture`。`verifies_exact_fixture_version` 使用 `D04_SQLSERVER_VERSION` 核对 `ProductVersion`。`verifies_encryption_on_ordinary_probe_session` 读取普通连接的 `@@SPID` 和该 SPID 在 DMV 中的原生加密状态。普通账号缺少 DMV 权限时，提供已授权的独立观测账号 `D04_SQLSERVER_OBSERVER_USER` 和 `D04_SQLSERVER_OBSERVER_PASSWORD`。观测连接只执行该 SPID 的只读查验，普通连接在查验前后保持开启并再次核对 SPID。
 
 FreeTDS 探针另需 `D04_ODBC_DRIVER` 指向解包驱动及 `FREETDSCONF` 指向私有配置。配置段 `[d04_fixture]` 的 `host` 应为 `127.0.0.1`，`port` 为临时端口，`ca file` 为测试 CA，`check certificate hostname` 为 `yes`。未知 CA 测试单独改用系统根证书。大字段测试单独执行以便采集进程峰值常驻内存。
 
