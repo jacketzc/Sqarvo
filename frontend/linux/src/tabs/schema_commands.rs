@@ -5,6 +5,7 @@ use tokio::sync::oneshot;
 
 use super::*;
 use crate::backend::schema::{self, Read, Response, SettlementError};
+use crate::backend::worker::StructureSession;
 use crate::l10n;
 use crate::proto::services::v1::{
     PreviewPlanRequest, PreviewPlanResponse, ReadSnapshotRequest, ReadSnapshotResponse,
@@ -97,6 +98,26 @@ pub(super) fn target_unavailable() -> String {
     l10n::t("object_tree.target_unavailable").to_owned()
 }
 
+pub(super) fn structure_session(
+    binding: SchemaSessionBinding,
+    driver: &str,
+    catalog: &str,
+    schema: &str,
+) -> Option<StructureSession> {
+    let mysql_catalog = if driver == "mysql" {
+        if !crate::workspace_context::mysql_managed_catalog(catalog, schema) {
+            return None;
+        }
+        Some(catalog.to_owned())
+    } else {
+        None
+    };
+    Some(StructureSession {
+        binding,
+        mysql_catalog,
+    })
+}
+
 impl TabSet {
     pub(super) fn deliver_schema_session(
         &self,
@@ -150,7 +171,7 @@ impl TabSet {
         self: &Rc<Self>,
         profile: &str,
         revision: u64,
-        catalog: &str,
+        target: &SchemaTarget,
     ) -> Result<Lease, String> {
         let registry = self
             .context
@@ -158,9 +179,20 @@ impl TabSet {
             .as_ref()
             .ok_or_else(target_unavailable)?;
         let params = registry
-            .profile_database_params(profile, revision, catalog)
+            .profile_database_params(profile, revision, &target.catalog)
             .filter(|_| self.backend_ready.get())
             .ok_or_else(target_unavailable)?;
+        let structure = structure_session(
+            SchemaSessionBinding {
+                profile_id: profile.to_owned(),
+                profile_revision: revision,
+                purpose: SchemaSessionPurpose::Structure as i32,
+            },
+            &params.driver_id,
+            &target.catalog,
+            target.schema.as_deref().unwrap_or_default(),
+        )
+        .ok_or_else(target_unavailable)?;
         let attempt = NEXT_SESSION_ATTEMPT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let mut lease = Lease {
             tabs: Rc::downgrade(self),
@@ -172,18 +204,13 @@ impl TabSet {
         self.schema_opening
             .borrow_mut()
             .insert(lease.id.clone(), Opening { attempt, ready });
-        let binding = SchemaSessionBinding {
-            profile_id: profile.to_owned(),
-            profile_revision: revision,
-            purpose: SchemaSessionPurpose::Structure as i32,
-        };
         if !self.context.worker.open_tab_session(
             &lease.id,
             attempt,
             profile,
             params,
             l10n::t("object_tree.schema_session"),
-            Some(binding),
+            Some(structure),
         ) {
             self.session_slots.borrow_mut().remove(&lease.id);
             return Err(target_unavailable());
@@ -434,9 +461,7 @@ impl TabSet {
         revision: u64,
         target: SchemaTarget,
     ) -> Result<ReadSnapshotResponse, String> {
-        let lease = self
-            .open_schema_lease(profile, revision, &target.catalog)
-            .await?;
+        let lease = self.open_schema_lease(profile, revision, &target).await?;
         lease.read_snapshot(self, target).await
     }
 
@@ -454,7 +479,7 @@ impl TabSet {
             return Err(target_unavailable());
         }
         let lease = self
-            .open_schema_lease(profile, revision, &first.catalog)
+            .open_schema_lease(profile, revision, &target_of(first))
             .await?;
         let mut steps = Vec::with_capacity(objects.len());
         for object in objects {

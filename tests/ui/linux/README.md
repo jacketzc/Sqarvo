@@ -227,6 +227,24 @@ S23 MariaDB 查询结果编辑的显式用例 `s23_mariadb_result_edit_probe.py`
 Unix socket 核对实际绑定地址和端口。
 
 
+## D02 MySQL 结构和跨库目标
+
+在独立的 MySQL 8.0 与 8.4 LTS 回环实例准备现有 `d06-mysql80-ui-fixture.json` 与
+`d06-mysql84-ui-fixture.json` 夹具。每次完整验收使用新建的合成库，并在基础夹具后
+通过该实例的本地管理员连接加载 [结构增量夹具](mysql_structure_fixture.sql)。
+增量夹具只给合成账号在 peer 库授予结构写权限。该账号另外需要 MySQL 的 `PROCESS` 权限
+以读取 InnoDB 对象身份。测试修改 peer 库的合成数据及结构，运行结束后由夹具管理方回收。
+
+```sh
+SQARVO_UI_BIN=/absolute/path/to/sqarvo-desktop SQARVO_BACKEND_BIN=/absolute/path/to/sqarvo-backend \
+  scripts/run-ui-tests-isolated.sh tests/ui/linux/mysql_catalog_probe.py \
+  --d02-mysql-fixture=/absolute/path/to/d06-mysql80-ui-fixture.json
+```
+
+用 8.4 LTS 的 JSON 重复运行。探针核对实际版本及 TLS、同名表的原生定义与跨库路由、
+计划取消、确认后保存和独立查询会话读回，以及系统库、不可用 DDL 和不完整主键的保护。
+仅运行原基础用例 `test_mysql_catalog_and_transaction_choices` 时可沿用基础夹具。
+
 ## S27 表结构设计器
 
 `scripts/run-ui-tests-isolated.sh tests/ui/linux/test_40_table_design.py tests/ui/linux/test_41_design_workspace_lease.py tests/ui/linux/test_41_table_design_properties.py`

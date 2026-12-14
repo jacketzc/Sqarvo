@@ -550,7 +550,16 @@ impl TabSet {
         design
             .read
             .replace(Some(glib::spawn_future_local(async move {
+                let requested = match &read {
+                    Read::Snapshot { request, .. } => request.target.clone(),
+                    _ => None,
+                };
                 let mut response = worker.read_schema(read).await;
+                if let Ok(Response::Snapshot(snapshot)) = &response
+                    && snapshot.target != requested
+                {
+                    response = Err(l10n::t("object_tree.target_unavailable").to_owned());
+                }
                 if !preserve_draft && let Ok(Response::Snapshot(snapshot)) = &mut response {
                     view::format_snapshot_query(snapshot, driver.as_deref()).await;
                 }

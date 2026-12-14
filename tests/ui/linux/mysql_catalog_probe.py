@@ -1,15 +1,23 @@
 """Exercise MySQL through the isolated Linux desktop and its companion backend."""
 import json
+import uuid
 
 import pytest
 
 import adapter as A
 import ops
+from test_15_refresh_regressions import _objects_grid, _objects_page
 from test_21_data_page_top_toolbar import button
+from test_22_data_page_grid import edit_value
+from test_36_sql_result_editing import _grid
+from test_40_table_design import design_from_objects, designer, field_names, object_menu, table_name
+from test_42_design_indexes import choose_index, choose_index_value, show_section
+from test_44_schema_designer import _preview, _sql
+from test_45_view_design import design_view, inspector_view_ddl, view_query, view_workspace
 
 
-def test_mysql_catalog_and_transaction_choices(ui_instance, request, monkeypatch):
-    """object_tree.tree.row.catalog, objects_page.table, data_page.txn_chooser, tabs.query.state."""
+@pytest.fixture
+def mysql_ui(ui_instance, request, monkeypatch):
     config = request.config.getoption("--d02-mysql-fixture")
     if not config:
         pytest.skip("pass --d02-mysql-fixture for a disposable MySQL 8.0 or 8.4 server")
@@ -18,8 +26,10 @@ def test_mysql_catalog_and_transaction_choices(ui_instance, request, monkeypatch
     profile = fixture["profile"]
     primary = profile["database"]
     peer = fixture["peer_database"]
-    assert profile["driver"] == "mysql" and profile["host"] == "127.0.0.1"
-    assert primary != peer
+    assert (profile["driver"], profile["host"], profile["username"], profile["tls_mode"]) == (
+        "mysql", "127.0.0.1", "d06_ui_fixture", "required",
+    )
+    assert {primary, peer} == {"d06_mysql_primary", "d06_mysql_peer"}
 
     monkeypatch.setenv("SQARVO_D02_MYSQL_UI_PASSWORD", fixture["password"])
     inst = ui_instance("d02_mysql")
@@ -29,11 +39,37 @@ def test_mysql_catalog_and_transaction_choices(ui_instance, request, monkeypatch
                            "--qa-password-env", "SQARVO_D02_MYSQL_UI_PASSWORD",
                            "--lang", "zh", "--window-size", "1440x800"))
     frame = inst.frame()
+    ops.wait_connected(frame, f"127.0.0.1:{profile['port']}", timeout=40)
     navigation = A.find_one(frame, role_in=("grouping",), name="导航", timeout=30)
 
     def select_catalog(catalog):
         row = ops.find_row(navigation, "库", exact_name=catalog, timeout=15)
         A.mouse_click(A.find_one(row, role_in=("label",), name=catalog))
+        A.wait_until(lambda: "selected" in A.states(row), 10, f"已选中 {catalog}")
+        return row
+
+    return inst, frame, fixture, select_catalog
+
+
+def read_rows(page, sql, *, min_rows=1):
+    ops.write_sql(page, sql)
+    ops.execute_sql(page)
+    return ops.wait_query_done(page, min_rows=min_rows)
+
+
+def select_query(frame, catalog):
+    page = ops.open_sql_page(frame)
+    A.find_one(frame, role_in=("label",), name=f"MySQL · {catalog}", timeout=15)
+    return page
+
+
+def test_mysql_catalog_and_transaction_choices(mysql_ui):
+    """object_tree.tree.row.catalog, object_tree.search.remote, object_tree.search.results,
+    objects_page.table, data_page.txn_chooser, tabs.query.state.
+    """
+    _, frame, fixture, select_catalog = mysql_ui
+    primary = fixture["profile"]["database"]
+    peer = fixture["peer_database"]
 
     with ops.step("mysql_uses_its_own_isolation_choices"):
         select_catalog(primary)
@@ -53,9 +89,231 @@ def test_mysql_catalog_and_transaction_choices(ui_instance, request, monkeypatch
     with ops.step("mysql_reads_the_exact_native_catalog_and_version"):
         for catalog, payload in ((primary, "primary-fixture"), (peer, "peer-fixture")):
             select_catalog(catalog)
-            page = ops.open_sql_page(frame)
-            A.find_one(frame, role_in=("label",), name=f"MySQL · {catalog}", timeout=15)
-            ops.write_sql(page, "SELECT DATABASE(), VERSION(), payload FROM d06_same")
-            ops.execute_sql(page)
+            page = select_query(frame, catalog)
             assert any({catalog, fixture["version"], payload} <= set(row)
-                       for row in ops.wait_query_done(page))
+                       for row in read_rows(page, "SELECT DATABASE(), VERSION(), payload FROM d06_same"))
+            assert any(row[0] == "Ssl_cipher" and row[1]
+                       for row in read_rows(page, "SHOW SESSION STATUS LIKE 'Ssl_cipher'"))
+
+    with ops.step("remote_search_keeps_both_catalogs_for_the_same_name"):
+        navigation = A.find_one(frame, role_in=("grouping",), name="导航")
+        A.set_text(A.find_one(navigation, role_in=("entry", "text"), name="搜索资源…"), "d06_same")
+        A.click(A.find_one(navigation, role_in=("toggle button",), name="更多"))
+        menu = A.find_one(frame, role_in=("menu",), name="更多", timeout=10)
+        remote = A.find_one(menu, role_in=("menu item",), name="搜索已连接的数据库")
+        A.wait_enabled(remote, 10)
+        A.click(remote)
+        results = A.find_one(navigation, role_in=("list",), name="远程搜索结果", timeout=15)
+        for catalog in (primary, peer):
+            A.find_one(results, role_in=("label",), name=catalog, timeout=15)
+        A.wait_until(lambda: len(A.query(results, role_in=("label",), name="d06_same")) == 2,
+                     15, "两个库各有一个原生的同名远程结果")
+
+
+def _select_group(frame, select_catalog, catalog, group):
+    row = select_catalog(catalog)
+    navigation = A.find_one(frame, role_in=("grouping",), name="导航")
+    if not ops.find_row(navigation, exact_name=group):
+        ops.expand_tree_row(row)
+    group_row = ops.find_row(navigation, exact_name=group, timeout=15)
+    A.mouse_click(A.find_one(group_row, role_in=("label",), name=group))
+    A.wait_until(lambda: "selected" in A.states(group_row), 10, f"{catalog} 的 {group} 已选中")
+
+
+def _object_cell(frame, name):
+    grid = A.wait_until(lambda: _objects_grid(frame), 15, "Objects 列表")
+    return A.find_one(grid, role_in=("label",), name=name, timeout=15)
+
+
+def _planned_save(inst, page, label, catalog, name, verb):
+    A.click(button(page, label))
+    plan = _preview(inst)
+    statement = A.text_value(_sql(plan))
+    assert verb in statement.upper()
+    assert f"`{catalog}`.`{name}`" in statement
+    assert "editable" not in A.states(_sql(plan))
+    return plan
+
+
+def _apply_once(inst, page, plan):
+    before = inst.log_text().count("[db-rpc] ApplyPlan")
+    A.click(button(plan, "确认执行"))
+    A.find_one(page, role_in=("label",), name_contains="保存成功", timeout=20)
+    assert inst.log_text().count("[db-rpc] ApplyPlan") == before + 1
+
+
+def test_mysql_catalog_structure_and_native_ddl(mysql_ui):
+    """object_tree.tree.row.catalog, inspector.object.ddl, table_design.workspace, table_design.save, table_design.indexes."""
+    inst, frame, fixture, select_catalog = mysql_ui
+    primary, peer = fixture["profile"]["database"], fixture["peer_database"]
+    with ops.step("inspect_same_name_in_both_real_catalogs"):
+        definitions = {}
+        for catalog in (primary, peer):
+            select_catalog(catalog)
+            query = select_query(frame, catalog)
+            definitions[catalog] = read_rows(query, "SHOW CREATE TABLE d06_structure")[0][1]
+            A.window_action(frame, "win.close-tab")
+        for catalog, field in ((primary, "primary_marker"), (peer, "peer_marker")):
+            select_catalog(catalog)
+            A.mouse_click(_object_cell(frame, "d06_structure"))
+            inspector_view_ddl(frame, definitions[catalog])
+            page = design_from_objects(frame, "d06_structure")
+            A.wait_until(lambda: field in field_names(page), 15, f"结构快照属于 {catalog}")
+            assert ("peer_marker" if catalog == primary else "primary_marker") not in field_names(page)
+            if catalog == primary:
+                assert "sensitive" not in A.states(button(page, "添加字段"))
+            A.window_action(frame, "win.close-tab")
+
+    with ops.step("cancel_then_add_a_column_only_to_the_selected_peer_catalog"):
+        select_catalog(peer)
+        page = design_from_objects(frame, "d06_structure")
+        add = button(page, "添加字段")
+        A.wait_enabled(add, 15)
+        A.click(add)
+        A.wait_until(lambda: len(field_names(page)) == 3, 10, "新增字段保留当前库原字段")
+        plan = _planned_save(inst, page, "保存结构", peer, "d06_structure", "ALTER TABLE")
+        A.click(button(plan, "取消"))
+        A.wait_gone(lambda: A.find_dialog(inst.app, "结构变更计划"), 10, "取消关闭计划")
+        assert "[db-rpc] ApplyPlan" not in inst.log_text()
+        assert len(field_names(page)) == 3
+        plan = _planned_save(inst, page, "保存结构", peer, "d06_structure", "ALTER TABLE")
+        _apply_once(inst, page, plan)
+        fields = field_names(page)
+
+    with ops.step("add_native_index_without_unlocking_the_existing_field"):
+        name = f"d02_ix_{uuid.uuid4().hex[:10]}"
+        indexes = show_section(page, "索引")
+        A.click(button(indexes, "添加索引"))
+        editor = A.find_one(page, role_in=("grouping",), name="索引属性", timeout=10)
+        A.set_text(A.find_one(editor, role_in=("entry", "text"), name="索引名称"), name)
+        choose_index_value(editor, "索引字段", "peer_marker")
+        A.click(button(editor, "添加索引字段"))
+        apply = button(editor, "应用到草稿")
+        A.wait_enabled(apply, 10)
+        A.click(apply)
+        plan = _planned_save(inst, page, "保存结构", peer, "d06_structure", "CREATE INDEX")
+        _apply_once(inst, page, plan)
+        choose_index(indexes, name)
+        assert "sensitive" not in A.states(button(indexes, "移除索引"))
+
+    with ops.step("read_back_the_peer_changes_without_touching_the_primary_catalog"):
+        select_catalog(peer)
+        query = select_query(frame, peer)
+        columns = read_rows(query, f"""SELECT COLUMN_NAME FROM information_schema.COLUMNS
+            WHERE TABLE_SCHEMA = '{peer}' AND TABLE_NAME = 'd06_structure'
+            ORDER BY ORDINAL_POSITION""", min_rows=len(fields))
+        assert columns == [[field] for field in fields]
+        assert read_rows(query, f"""SELECT COLUMN_NAME FROM information_schema.STATISTICS
+            WHERE TABLE_SCHEMA = '{peer}' AND TABLE_NAME = 'd06_structure' AND INDEX_NAME = '{name}'"""
+                         ) == [["peer_marker"]]
+        assert read_rows(query, f"SHOW CREATE TABLE `{primary}`.d06_structure")[0][1] == definitions[primary]
+        assert read_rows(query, "SELECT id, peer_marker FROM d06_structure") == [["1", "peer"]]
+
+
+def test_mysql_peer_create_table_and_manage_view(mysql_ui):
+    """objects_page.toolbar.new_table, view_design.workspace, table_design.plan, table_design.save."""
+    inst, frame, fixture, select_catalog = mysql_ui
+    primary, peer = fixture["profile"]["database"], fixture["peer_database"]
+    suffix = uuid.uuid4().hex[:10]
+    name, view = f"d02_table_{suffix}", f"d02_view_{suffix}"
+    with ops.step("create_a_fully_qualified_table_in_the_peer_catalog"):
+        select_catalog(peer)
+        A.click(button(_objects_page(frame), "新建表"))
+        page = designer(frame)
+        entry = table_name(page)
+        A.mouse_click(entry)
+        A.set_text(entry, name)
+        A.press_keys("Return")
+        add = button(page, "添加字段")
+        A.wait_enabled(add, 15)
+        A.click(add)
+        A.wait_until(lambda: field_names(page), 10, "本地草稿包含新字段")
+        plan = _planned_save(inst, page, "保存结构", peer, name, "CREATE TABLE")
+        _apply_once(inst, page, plan)
+        A.find_one(frame, role_in=("page tab",), name=f"{name} · 设计", timeout=15)
+        A.window_action(frame, "win.close-tab")
+
+    with ops.step("create_and_alter_view_using_the_same_confirmed_peer_target"):
+        _select_group(frame, select_catalog, peer, "Views")
+        A.click(button(_objects_page(frame), "新建视图"))
+        page = view_workspace(frame)
+        editor = view_query(page)
+        A.wait_until(lambda: "editable" in A.states(editor), 15, "视图草稿可编辑")
+        A.set_text(A.find_one(page, role_in=("text", "entry"), name="视图名称"), view)
+        A.set_text(editor, f"SELECT id FROM `{peer}`.d06_same WHERE id = 1")
+        plan = _planned_save(inst, page, "保存", peer, view, "CREATE")
+        assert "SQL SECURITY INVOKER" in A.text_value(_sql(plan))
+        _apply_once(inst, page, plan)
+        A.find_one(frame, role_in=("page tab",), name=f"{view} · 设计", timeout=15)
+        A.window_action(frame, "win.close-tab")
+        _select_group(frame, select_catalog, peer, "Views")
+        page = design_view(frame, view)
+        editor = view_query(page)
+        A.wait_until(lambda: "editable" in A.states(editor), 15, "服务端允许修改视图")
+        A.set_text(editor, f"SELECT id FROM `{peer}`.d06_same WHERE id = 2")
+        plan = _planned_save(inst, page, "保存", peer, view, "ALTER")
+        _apply_once(inst, page, plan)
+
+    with ops.step("read_back_view_and_table_in_fresh_query_session"):
+        select_catalog(peer)
+        query = select_query(frame, peer)
+        ddl = read_rows(query, f"SHOW CREATE VIEW `{view}`")[0][1]
+        assert "SQL SECURITY INVOKER" in ddl
+        assert read_rows(query, f"SELECT COUNT(*) FROM `{view}`") == [["0"]]
+        assert read_rows(query, f"SELECT COUNT(*) FROM `{name}`") == [["0"]]
+        assert read_rows(query, f"""SELECT COUNT(*) FROM information_schema.TABLES
+            WHERE TABLE_SCHEMA = '{primary}' AND TABLE_NAME IN ('{name}', '{view}')""") == [["0"]]
+
+
+def test_mysql_system_catalog_and_unsupported_structure_commands(mysql_ui):
+    """object_tree.ctx_menu.commands, object_tree.ctx_menu.commands.ddl, objects_page.toolbar.new_table."""
+    _, frame, fixture, select_catalog = mysql_ui
+    with ops.step("system_catalog_is_real_and_has_no_managed_structure_entry"):
+        select_catalog("information_schema")
+        assert not any("showing" in A.states(action) for action in
+                       A.query(_objects_page(frame), role_in=("button",), name="新建表"))
+        _select_group(frame, select_catalog, "information_schema", "Views")
+        _object_cell(frame, "COLUMNS")
+        assert not any("showing" in A.states(action) for action in
+                       A.query(_objects_page(frame), role_in=("button",), name="新建视图"))
+
+    with ops.step("unsupported_renames_and_drops_are_not_offered"):
+        select_catalog(fixture["peer_database"])
+        menu = object_menu(frame, lambda: _object_cell(frame, "d06_structure"), "ctx.design-table")
+        assert "ctx.rename-table" not in A.action_names(menu)
+        assert "ctx.drop-tables" not in A.action_names(menu)
+
+
+def test_mysql_query_edits_need_the_full_key_and_keep_the_exact_target(mysql_ui):
+    """data_page.query_edit, tabs.query.results.grid, status_bar.row1.ops.apply."""
+    inst, frame, fixture, select_catalog = mysql_ui
+    primary, peer = fixture["profile"]["database"], fixture["peer_database"]
+    select_catalog(peer)
+    page = select_query(frame, peer)
+    with ops.step("projection_without_entire_primary_key_is_read_only"):
+        offset = len(inst.log_text())
+        assert read_rows(page, "SELECT id,payload FROM d06_edit WHERE tenant=1") == [["1", "peer-edit"]]
+        assert "[query] 结果可编辑" not in inst.log_text()[offset:]
+        apply = A.find_one(frame, role_in=("button",), name_contains="应用：提交所有脏行的变更", timeout=10)
+        assert "sensitive" not in A.states(apply)
+
+    with ops.step("only_the_verified_peer_row_is_updated"):
+        offset = len(inst.log_text())
+        assert read_rows(page, "SELECT id,tenant,payload FROM d06_edit WHERE tenant=1") == [
+            ["1", "1", "peer-edit"],
+        ]
+        ops.wait_query_editable(inst, offset)
+        value = f"peer-{uuid.uuid4().hex[:10]}"
+        edit_value(frame, "peer-edit", value, editor_title="编辑 payload", grid=_grid(page))
+        apply = A.find_one(frame, role_in=("button",), name_contains="应用：提交所有脏行的变更", timeout=10)
+        A.wait_enabled(apply, 10)
+        A.click(apply)
+        A.wait_until(lambda: "sensitive" not in A.states(apply), 15, "提交已结算")
+        select_catalog(peer)
+        observer = select_query(frame, peer)
+        sql = ("SELECT payload FROM d06_edit WHERE id=1 AND tenant=1",
+               "SELECT payload FROM d06_edit WHERE id=1 AND tenant=2",
+               f"SELECT payload FROM `{primary}`.d06_edit WHERE id=1 AND tenant=1")
+        assert [read_rows(observer, statement) for statement in sql] == [
+            [[value]], [["peer-other"]], [["primary-edit"]],
+        ]

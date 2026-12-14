@@ -120,6 +120,7 @@ native_control = "gtk:GtkButton"
 style.icon = ["objects.create"]
 style.metrics = ["table_top_button", "query_toolbar_item_gap", "query_toolbar_icon_text_gap"]
 a11y.name = "新建表"
+impl_notes = ["MySQL 仅在有效的用户库作用域提供新建结构入口。选择系统库时仍可浏览其对象。"]
 [[component.interaction]]
 trigger = "click"
 precondition = "已确认表作用域，驱动提供表设计能力"

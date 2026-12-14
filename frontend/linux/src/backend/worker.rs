@@ -76,8 +76,8 @@ use crate::export::{
 };
 use crate::proto::services::v1::{
     CancelTableSnapshotRequest, ConnectionParams, DisconnectRequest, InsertRow, IsolationLevel,
-    ObjectRef, ReadTableSnapshotRequest, RowDelete, RowUpdate, TransactionState,
-    connection_service_client::ConnectionServiceClient, table_snapshot_event,
+    ObjectRef, ReadTableSnapshotRequest, RowDelete, RowUpdate, SchemaSessionBinding,
+    TransactionState, connection_service_client::ConnectionServiceClient, table_snapshot_event,
 };
 use crate::sqlite_open::SqliteFile;
 use crate::submit_batch::{CancelRequest, SubmitOutcome, SubmitRegistry, SubmitSnapshot};
@@ -87,6 +87,14 @@ const HEALTH_INTERVAL: Duration = Duration::from_secs(5);
 
 /// 取消标志的轮询间隔：让握手与退出指令的竞争尽快收敛。
 const CANCEL_POLL_INTERVAL: Duration = Duration::from_millis(50);
+
+/// A structure connection can require an exact native default catalog while
+/// retaining the saved profile's verified connection parameters.
+#[derive(Debug)]
+pub(crate) struct StructureSession {
+    pub binding: SchemaSessionBinding,
+    pub mysql_catalog: Option<String>,
+}
 
 /// 一次行变更提交的选项（风险确认 + 随批插入的新行）。
 ///
@@ -264,7 +272,7 @@ pub enum Command {
         params: Box<ConnectionParams>,
         /// 会话显示名（日志与诊断用）。
         display_name: String,
-        schema_binding: Option<crate::proto::services::v1::SchemaSessionBinding>,
+        structure: Option<StructureSession>,
     },
     /// 关闭标签会话：尽力取消在途查询 / 批次，再 `Disconnect`。
     CloseTabSession {
@@ -1317,14 +1325,14 @@ impl WorkerHandle {
     }
 
     /// 为标签建立一条数据库会话（或领养「保存并连接」留下的那条）。
-    pub fn open_tab_session(
+    pub(crate) fn open_tab_session(
         &self,
         tab_id: &str,
         attempt: u64,
         profile_id: &str,
         params: ConnectionParams,
         display_name: &str,
-        schema_binding: Option<crate::proto::services::v1::SchemaSessionBinding>,
+        structure: Option<StructureSession>,
     ) -> bool {
         self.commands
             .send(Command::OpenTabSession {
@@ -1333,7 +1341,7 @@ impl WorkerHandle {
                 profile_id: profile_id.to_owned(),
                 params: Box::new(params),
                 display_name: display_name.to_owned(),
-                schema_binding,
+                structure,
             })
             .is_ok()
     }
@@ -1770,6 +1778,75 @@ fn connect_failure_release(failure: &ConnectionFailure) -> Result<(), String> {
     }
 }
 
+async fn open_tab_connection(
+    client: &BackendClient,
+    params: ConnectionParams,
+    display_name: &str,
+    structure: Option<StructureSession>,
+) -> Result<ConnectedTab, ConnectionFailure> {
+    let started = Instant::now();
+    let (binding, catalog) = match structure {
+        Some(structure) => (Some(structure.binding), structure.mysql_catalog),
+        None => (None, None),
+    };
+    let opened = client
+        .connect_bound_database(params.clone(), display_name, binding)
+        .await?;
+    if let Some(catalog) = catalog {
+        let verified = opened.driver_id == "mysql"
+            && opened
+                .capabilities
+                .iter()
+                .any(|name| name == "session_catalog_switch")
+            && client
+                .set_session_context(&opened.session_id, &catalog)
+                .await
+                .is_ok_and(|context| {
+                    context.session_id == opened.session_id
+                        && context.driver_id == opened.driver_id
+                        && context.default_catalog.as_deref() == Some(catalog.as_str())
+                });
+        if !verified {
+            let released = disconnect_session(client, &opened.connection_id)
+                .await
+                .is_ok();
+            return Err(ConnectionFailure::Other {
+                code: if released {
+                    "tab.context_unavailable"
+                } else {
+                    "transport.unconfirmed"
+                }
+                .to_owned(),
+                message: crate::l10n::t("object_tree.target_unavailable").to_owned(),
+            });
+        }
+    }
+    let physical_database = match super::postgresql::verify_database(client, &params, &opened).await
+    {
+        Ok(database) => database,
+        Err(failure) => {
+            if disconnect_session(client, &opened.connection_id)
+                .await
+                .is_err()
+            {
+                return Err(ConnectionFailure::Other {
+                    code: "transport.unconfirmed".to_owned(),
+                    message: failure.detail().to_owned(),
+                });
+            }
+            return Err(failure);
+        }
+    };
+    Ok(ConnectedTab {
+        connection_id: opened.connection_id,
+        session_id: opened.session_id,
+        driver_id: opened.driver_id,
+        capabilities: opened.capabilities,
+        latency_millis: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+        physical_database,
+    })
+}
+
 /// 断开一条数据库会话（`ConnectionService.Disconnect`）。
 async fn disconnect_session(client: &BackendClient, connection_id: &str) -> Result<(), String> {
     if connection_id.is_empty() {
@@ -2005,7 +2082,7 @@ async fn worker_loop(
                         profile_id,
                         params,
                         display_name,
-                        schema_binding,
+                        structure,
                     } => {
                         if tabs.contains_key(&tab_id) || closing_connects.contains_key(&tab_id) {
                             eprintln!("[tabs] 标签 {tab_id} 已有会话，忽略重复建立");
@@ -2015,7 +2092,8 @@ async fn worker_loop(
                         slots.open(&tab_id);
                         if let Some(adopt) = pooled.take_if(|pooled| {
                             params.driver_id != super::postgresql::DRIVER_ID
-                                && schema_binding.is_none() && pooled.matches(&profile_id, &params)
+                                && structure.is_none()
+                                && pooled.matches(&profile_id, &params)
                         }) {
                             eprintln!(
                                 "[tabs] 标签 {tab_id} 领养「保存并连接」的会话 {}",
@@ -2078,33 +2156,7 @@ async fn worker_loop(
                         let display_name = display_name.clone();
                         eprintln!("[tabs] 标签 {tab_id} 建立会话");
                         tokio::spawn(async move {
-                            let started = Instant::now();
-                            let result = async {
-                                let opened = client
-                                    .connect_bound_database(*params.clone(), &display_name, schema_binding)
-                                    .await?;
-                                let physical_database = match super::postgresql::verify_database(&client, &params, &opened).await {
-                                    Ok(database) => database,
-                                    Err(failure) => {
-                                        if disconnect_session(&client, &opened.connection_id).await.is_err() {
-                                            return Err(ConnectionFailure::Other {
-                                                code: "transport.unconfirmed".to_owned(),
-                                                message: failure.detail().to_owned(),
-                                            });
-                                        }
-                                        return Err(failure);
-                                    }
-                                };
-                                Ok(ConnectedTab {
-                                    connection_id: opened.connection_id,
-                                    session_id: opened.session_id,
-                                    driver_id: opened.driver_id,
-                                    capabilities: opened.capabilities,
-                                    latency_millis: u64::try_from(started.elapsed().as_millis())
-                                        .unwrap_or(u64::MAX),
-                                    physical_database,
-                                })
-                            }.await;
+                            let result = open_tab_connection(&client, *params, &display_name, structure).await;
                             if let Err(error) = sender.send(Command::Task(TaskUpdate::TabConnected {
                                 tab_id,
                                 attempt,

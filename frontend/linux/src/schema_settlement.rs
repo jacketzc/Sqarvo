@@ -124,6 +124,7 @@ pub(crate) fn driver_name(driver: &str) -> &str {
     match driver {
         "sqlite" => "SQLite",
         "mariadb" => "MariaDB",
+        "mysql" => "MySQL",
         id => id,
     }
 }

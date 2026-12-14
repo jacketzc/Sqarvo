@@ -19,7 +19,7 @@ use crate::proto::services::v1::{
 };
 use crate::tabs::TabSet;
 use crate::tree::{KindGroup, TreePanel};
-use crate::workspace_context::object_scope;
+use crate::workspace_context::{mysql_managed_catalog, object_scope};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Command {
@@ -229,6 +229,14 @@ impl Commands {
             .is_some_and(|names| names.iter().any(|name| name == feature))
     }
 
+    fn mysql(&self, scope: &ObjectRef) -> bool {
+        self.registry
+            .upgrade()
+            .and_then(|registry| registry.driver_for_session(&scope.session_id))
+            .as_deref()
+            == Some("mysql")
+    }
+
     fn writable_profile(&self, target: &Target) -> bool {
         self.owner(target).is_some_and(|owner| {
             self.registry
@@ -245,6 +253,26 @@ impl Commands {
     }
 
     fn supported(&self, command: Command, target: &Target) -> bool {
+        if self.mysql(&target.scope) {
+            match command {
+                // MySQL has no verified dependency coverage for these operations.
+                Command::RenameTable | Command::DropTables => return false,
+                Command::NewTable
+                | Command::DesignTable
+                | Command::NewView
+                | Command::DesignView
+                | Command::DropViews
+                | Command::TableAction(_)
+                    if ObjectKind::try_from(target.scope.kind) != Ok(ObjectKind::Catalog)
+                        || !scope_key(&target.scope).is_some_and(|(catalog, schema)| {
+                            mysql_managed_catalog(catalog, schema)
+                        }) =>
+                {
+                    return false;
+                }
+                _ => {}
+            }
+        }
         match command {
             Command::Open => target.single_kind().is_some_and(is_browsable),
             Command::NewTable => {
@@ -415,11 +443,11 @@ impl Commands {
                     return;
                 };
                 let existing = matches!(command, Command::DesignTable | Command::DesignView);
-                let reference = if existing {
-                    &target.objects[0]
-                } else {
-                    &target.scope
-                };
+                let mut scope = target.scope.clone();
+                if !existing && self.mysql(&scope) && scope.catalog.is_empty() {
+                    scope.catalog.clone_from(&scope.name);
+                }
+                let reference = if existing { &target.objects[0] } else { &scope };
                 if let Err(message) = tabs.open_design(
                     &owner.profile,
                     owner.revision,

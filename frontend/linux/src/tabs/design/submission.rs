@@ -320,13 +320,12 @@ impl TabSet {
                     let Response::Snapshot(snapshot) = response else {
                         return Err(l10n::t("table_design.plan_evidence").to_owned());
                     };
-                    if snapshot.snapshot_id.is_empty() {
+                    if snapshot.snapshot_id.is_empty() || snapshot.target.as_ref() != Some(&target) {
                         return Err(l10n::t("table_design.plan_evidence").to_owned());
                     }
                     match &submission.baseline {
                         Some(original)
                             if !snapshot.exists
-                                || snapshot.target.as_ref() != Some(&target)
                                 || snapshot.fingerprint != original.fingerprint
                                 || snapshot.identity_evidence.as_ref()
                                     != Some(&original.identity_evidence) =>
@@ -352,7 +351,9 @@ impl TabSet {
                     {
                         Response::Plan(plan)
                             if plan.revision == revision
-                                && plan.steps.len() == 1
+                                && matches!(plan.steps.as_slice(), [step]
+                                    if step.target.as_ref() == Some(&target)
+                                    && step.affected_targets.as_slice() == std::slice::from_ref(&target))
                                 && !plan.plan_id.is_empty()
                                 && !plan.operation_id.is_empty() =>
                         {
@@ -582,6 +583,16 @@ impl TabSet {
             if matches!(step.action.as_str(), "create_table" | "create_view"));
         let driver = tab.driver();
         let mariadb_create = strict_create && driver.as_deref() == Some("mariadb");
+        // MySQL strict creation requires independent native identity on
+        // readback. Keep the MariaDB-only logical-baseline recovery separate.
+        let mysql_create = strict_create
+            && driver.as_deref() == Some("mysql")
+            && operation.original_session_id == session
+            && operation.profile_revision == design.profile_revision
+            && state == Ok(SchemaOperationState::Succeeded)
+            && matches!(operation.steps.as_slice(), [step]
+                if step.target.as_ref() == Some(&target)
+                && step.state == SchemaStepState::Confirmed as i32);
         let creation =
             (strict_create && driver.as_deref() == Some("sqlite")).then(|| CreationOperation {
                 lookup: GetOperationRequest {
@@ -592,7 +603,7 @@ impl TabSet {
             });
         let expected = if let Some(creation) = &creation {
             creation.proof(&operation, &target)
-        } else if strict_create && !mariadb_create {
+        } else if strict_create && !mariadb_create && !mysql_create {
             None
         } else {
             operation

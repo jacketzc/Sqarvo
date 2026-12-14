@@ -878,7 +878,13 @@ impl TableDesignPage {
         let description = match &*state {
             ReadState::Loading => Some(l10n::t("table_design.loading")),
             ReadState::Failed(message) | ReadState::Disconnected(message) => Some(message.as_str()),
-            ReadState::Ready if self.draft.borrow().as_ref().is_some_and(Draft::read_only) => {
+            ReadState::Ready
+                if self
+                    .draft
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|draft| !draft.can_submit()) =>
+            {
                 Some(l10n::t("table_design.read_only"))
             }
             ReadState::Ready => None,
@@ -895,7 +901,7 @@ impl TableDesignPage {
                 && (allow_readback || (!dirty && matches!(*state, ReadState::Failed(_)))),
         );
         let draft = self.draft.borrow();
-        let writable = draft.as_ref().is_some_and(|draft| !draft.read_only());
+        let writable = draft.as_ref().is_some_and(Draft::can_submit);
         drop(draft);
         let reason = if self.plan_blocked.get() {
             Some(l10n::t("table_design.plan_evidence"))

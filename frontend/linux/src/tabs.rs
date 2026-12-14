@@ -3364,7 +3364,7 @@ impl TabSet {
             TabKind::Query { .. } => tab.binding.effective(),
             _ => tab.bound_connection(),
         };
-        let mut binding = tab.design.as_ref().map(|design| design.binding(&key));
+        let mut profile_binding = None;
         let params = self.context.registry.as_ref().and_then(|registry| {
             if let (TabKind::Design { resource, .. }, Some(design)) = (&tab.kind, &tab.design) {
                 if !self.design_owner_current(resource, design) {
@@ -3386,7 +3386,7 @@ impl TabSet {
                 }
                 let params =
                     registry.profile_database_params(&key, file.revision, &file.catalog)?;
-                binding = Some(crate::proto::services::v1::SchemaSessionBinding {
+                profile_binding = Some(crate::proto::services::v1::SchemaSessionBinding {
                     profile_id: file.profile_id,
                     profile_revision: file.revision,
                     purpose: crate::proto::services::v1::SchemaSessionPurpose::Profile as i32,
@@ -3414,17 +3414,37 @@ impl TabSet {
             );
             self.invalidate_saved_query_context(&tab);
         }
-        if let Some(params) = params
-            && self.context.worker.open_tab_session(
-                tab_id,
-                attempt,
-                &key,
-                params,
-                &self.connection_name_for(&key),
-                binding,
-            )
-        {
-            return;
+        if let Some(params) = params {
+            let structure =
+                match (&tab.kind, &tab.design) {
+                    (TabKind::Design { resource, .. }, Some(design)) => {
+                        schema_commands::structure_session(
+                            design.binding(&key),
+                            &params.driver_id,
+                            &resource.object.catalog,
+                            &resource.object.schema,
+                        )
+                        .map(Some)
+                    }
+                    _ => Some(profile_binding.map(|binding| {
+                        crate::backend::worker::StructureSession {
+                            binding,
+                            mysql_catalog: None,
+                        }
+                    })),
+                };
+            if let Some(structure) = structure
+                && self.context.worker.open_tab_session(
+                    tab_id,
+                    attempt,
+                    &key,
+                    params,
+                    &self.connection_name_for(&key),
+                    structure,
+                )
+            {
+                return;
+            }
         }
         self.on_session_failed(
             tab_id,

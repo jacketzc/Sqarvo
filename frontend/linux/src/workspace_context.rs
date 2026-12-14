@@ -70,6 +70,20 @@ pub fn object_scope(reference: &ObjectRef) -> Option<ObjectRef> {
     Some(scope)
 }
 
+/// MySQL exposes one database level. Administrative catalogs are available for
+/// browsing but excluded from the driver's managed structure operations.
+pub(crate) fn mysql_managed_catalog(catalog: &str, schema: &str) -> bool {
+    schema.is_empty()
+        && !catalog.is_empty()
+        && catalog.chars().count() <= 64
+        && !catalog.chars().any(char::is_control)
+        && !catalog.ends_with(' ')
+        && !matches!(
+            catalog.to_ascii_lowercase().as_str(),
+            "information_schema" | "mysql" | "performance_schema" | "sys" | "sqarvo_guard"
+        )
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum TargetState {
     #[default]
@@ -98,6 +112,25 @@ impl TargetState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mysql_structure_scope_requires_a_non_reserved_database_without_schema() {
+        assert!(mysql_managed_catalog("peer`catalog", ""));
+        assert!(!mysql_managed_catalog("peer", "other"));
+        for name in [
+            "",
+            "MySQL",
+            "information_schema",
+            "PERFORMANCE_SCHEMA",
+            "sys",
+            "sqarvo_guard",
+            "peer ",
+            "peer\n",
+        ] {
+            assert!(!mysql_managed_catalog(name, ""), "{name:?}");
+        }
+        assert!(!mysql_managed_catalog(&"库".repeat(65), ""));
+    }
 
     #[test]
     fn explicit_target_survives_unavailability_and_preserves_connection_only_scope() {

@@ -198,7 +198,10 @@ impl Index {
     }
 
     fn available_for_edit(&self, draft: &Draft) -> bool {
-        !self.protected
+        !(self.protected
+            || (draft.mysql_snapshot()
+                && self.source.is_some()
+                && !draft.mysql_action_available("drop_index")))
             && self.parts.iter().all(|part| {
                 part.field
                     .and_then(|id| draft.field(id))
@@ -316,7 +319,9 @@ fn known_collation(value: &str) -> bool {
 }
 
 fn eligible_field(field: &Field, draft: &Draft) -> bool {
-    !field.locked
+    // The native column definitions stay locked. A supported named column
+    // can still be referenced by a new standalone index.
+    (!field.locked || draft.mysql_index_can_reference(field))
         && !(draft.structure_capability(PREFIX_REQUIRED)
             && field.type_kind.is_some_and(|kind| {
                 matches!(
@@ -327,7 +332,12 @@ fn eligible_field(field: &Field, draft: &Draft) -> bool {
 }
 
 fn user_can_edit(draft: &Draft) -> bool {
-    !draft.read_only() && draft.coverage_available("indexes") && draft.structure_capability(EDIT)
+    let writable = if draft.mysql_snapshot() {
+        draft.mysql_action_available("create_index")
+    } else {
+        !draft.read_only()
+    };
+    writable && draft.coverage_available("indexes") && draft.structure_capability(EDIT)
 }
 
 /// The index projection lives in the same state and Undo history as fields.
@@ -1676,7 +1686,76 @@ impl IndexEditor {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::proto::services::v1::{SchemaConstraint, SchemaTarget};
+    use crate::proto::services::v1::{
+        SchemaAvailability, SchemaColumn, SchemaConstraint, SchemaDefaultKind,
+        SchemaFieldCapabilities, SchemaFieldType, SchemaTarget, schema_draft_step::Action,
+    };
+
+    #[test]
+    fn mysql_can_add_a_native_index_without_unlocking_columns_or_existing_indexes() {
+        let available = SchemaAvailability::Available as i32;
+        let snapshot = ReadSnapshotResponse {
+            target: Some(SchemaTarget {
+                name: "sample".into(),
+                ..Default::default()
+            }),
+            columns: vec![SchemaColumn {
+                name: "id".into(),
+                declared_type: "INT".into(),
+                nullable: Some(false),
+                default_kind: SchemaDefaultKind::Absent as i32,
+                properties: HashMap::from([("design_locked".into(), "true".into())]),
+                ..Default::default()
+            }],
+            indexes: vec![SchemaIndex {
+                name: "existing".into(),
+                unique: Some(false),
+                properties: HashMap::from([
+                    ("index_type".into(), "BTREE".into()),
+                    ("ignored".into(), "NO".into()),
+                ]),
+                parts: vec![SchemaIndexPart {
+                    column: Some("id".into()),
+                    properties: HashMap::from([("order".into(), "A".into())]),
+                }],
+                ..Default::default()
+            }],
+            field_capabilities: Some(SchemaFieldCapabilities {
+                types: vec![SchemaFieldType {
+                    kind: SchemaType::Integer as i32,
+                    name: "INT".into(),
+                    ..Default::default()
+                }],
+                structure_capabilities: vec![EDIT.into()],
+                read_only: true,
+                ..Default::default()
+            }),
+            actions: HashMap::from([("create_index".into(), available)]),
+            coverage: HashMap::from([("indexes".into(), available)]),
+            identity_evidence: Some("identity".into()),
+            fingerprint: "snapshot".into(),
+            ..Default::default()
+        };
+        let mut draft = Draft::from_snapshot(snapshot, Some("mysql"));
+        let field = &draft.fields()[0];
+        assert!(field.locked && draft.read_only());
+        assert!(eligible_field(field, &draft));
+        assert!(!draft.indexes().0[0].available_for_edit(&draft));
+        let input = IndexInput {
+            name: "new_index".into(),
+            unique: true,
+            parts: vec![PartInput {
+                field: field.id,
+                direction: Direction::Ascending,
+                collation: None,
+            }],
+        };
+        assert!(draft.edit_index(IndexEdit::Add(input)).unwrap());
+        assert!(
+            matches!(draft.submission().unwrap().action, Action::CreateIndex(index)
+            if index.name == "new_index" && index.columns == ["id"])
+        );
+    }
 
     fn sqlite_key(column: Option<&str>, flavor: &str, key: bool) -> SchemaIndexPart {
         SchemaIndexPart {
