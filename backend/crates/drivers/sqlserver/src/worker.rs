@@ -4,7 +4,9 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use odbc_api::Nullable;
 use odbc_api::handles::{Connection, Statement};
+use odbc_api::parameter::VarWCharArray;
 use sqarvo_common::{
     Error, ErrorCategory, ErrorCode, QueryId, Result, StatementFailure, TransactionId,
 };
@@ -278,11 +280,12 @@ impl<'conn> Worker<'conn> {
         if result.is_err() {
             self.results = None;
         }
-        if self.results.is_none() && (self.transaction.is_some() || acknowledged) && !self.retired {
-            // Once native execution has stopped, reconcile auto-rollback and manual SQL.
-            self.reconcile_after_read()?;
+        let tracks_transaction = self.transaction.is_some();
+        if self.results.is_none() && (tracks_transaction || acknowledged) && !self.retired {
+            // A failed recovery probe retires the session. It cannot undo an acknowledged cancel.
+            let _ = self.reconcile_after_read();
         }
-        if self.retired && self.transaction.is_some() {
+        if self.retired && tracks_transaction {
             return Err(outcome_unknown());
         }
         result
@@ -371,25 +374,57 @@ impl<'conn> Worker<'conn> {
         Ok(())
     }
 
+    fn read_control_row<T>(
+        &self,
+        op: &Operation,
+        sql: &str,
+        width: i16,
+        decode: impl FnOnce(&mut StatementHandle<'_>) -> Result<T>,
+    ) -> Result<T> {
+        let mut stmt = StatementHandle::new(self.conn, 5)?;
+        stmt.execute(op, sql, None)?;
+        if check(stmt.stmt.num_result_cols(), &stmt.stmt)? != width || !stmt.fetch(op)? {
+            return Err(unexpected());
+        }
+        // Control queries have a fixed shape. Fetch their known ODBC C types directly.
+        let row = decode(&mut stmt)?;
+        if stmt.fetch(op)? || stmt.more(op)? {
+            return Err(unexpected());
+        }
+        Ok(row)
+    }
+
+    pub fn product_version(&self) -> Result<String> {
+        let op = internal_operation();
+        self.read_control_row(
+            &op,
+            "SELECT CAST(SERVERPROPERTY('ProductVersion') AS nvarchar(128))",
+            1,
+            |stmt| {
+                control_text(stmt, &op, 1)?
+                    .filter(|value| !value.is_empty())
+                    .ok_or_else(unexpected)
+            },
+        )
+    }
+
     fn observe(&self, op: &Operation) -> Result<(TransactionState, Option<i64>)> {
-        let sql = format!("{OBSERVE_SQL}, CURRENT_TRANSACTION_ID()");
-        let rows = self.read_internal(op, &sql, vec![], 1)?;
-        let [row] = rows.as_slice() else {
-            return Err(outcome_unknown());
-        };
-        let [state, depth, identity] = row.as_slice() else {
-            return Err(outcome_unknown());
-        };
-        let state = TransactionState::from_observation(
-            i16::try_from(int(&state.value)?).map_err(|_| outcome_unknown())?,
-            i32::try_from(int(&depth.value)?).map_err(|_| outcome_unknown())?,
-        )?;
-        let id = if state == TransactionState::Inactive {
-            None
-        } else {
-            Some(int(&identity.value)?)
-        };
-        Ok((state, id))
+        // Outside an explicit transaction, the probe's own statement can have a native ID.
+        let sql =
+            format!("{OBSERVE_SQL}, CASE WHEN @@TRANCOUNT > 0 THEN CURRENT_TRANSACTION_ID() END");
+        self.read_control_row(op, &sql, 3, |stmt| {
+            let state = control_int(stmt, op, 1)?.ok_or_else(unexpected)?;
+            let depth = control_int(stmt, op, 2)?.ok_or_else(unexpected)?;
+            let native_id = control_int(stmt, op, 3)?;
+            let state = TransactionState::from_observation(
+                i16::try_from(state).map_err(|_| unexpected())?,
+                i32::try_from(depth).map_err(|_| unexpected())?,
+            )?;
+            if (state == TransactionState::Inactive) != native_id.is_none() {
+                return Err(outcome_unknown());
+            }
+            Ok((state, native_id))
+        })
     }
 
     fn reconcile(&mut self, native_id: Option<i64>) {
@@ -402,23 +437,15 @@ impl<'conn> Worker<'conn> {
     }
 
     pub fn context(&self, op: &Operation) -> Result<SessionContext> {
-        let rows = self.read_internal(op, "SELECT DB_NAME(), @@TRANCOUNT", vec![], 1)?;
-        let [row] = rows.as_slice() else {
-            return Err(outcome_unknown());
-        };
-        let [catalog, depth] = row.as_slice() else {
-            return Err(outcome_unknown());
-        };
-        let default_catalog = if catalog.is_null() {
-            None
-        } else {
-            Some(as_text(&catalog.value)?.to_owned())
-        };
-        Ok(SessionContext {
-            default_catalog,
-            catalog_kind: CatalogKind::Database,
-            sql_mode: None,
-            transaction_open: Some(int(&depth.value)? > 0),
+        self.read_control_row(op, "SELECT DB_NAME(), @@TRANCOUNT", 2, |stmt| {
+            let default_catalog = control_text(stmt, op, 1)?;
+            let depth = control_int(stmt, op, 2)?.ok_or_else(unexpected)?;
+            Ok(SessionContext {
+                default_catalog,
+                catalog_kind: CatalogKind::Database,
+                sql_mode: None,
+                transaction_open: Some(depth > 0),
+            })
         })
     }
 
@@ -440,21 +467,16 @@ impl<'conn> Worker<'conn> {
             ));
         }
         if self.observe(op)?.0 != TransactionState::Inactive {
-            return Err(Error::failed_precondition(
+            return Err(Error::already_exists(
                 ErrorCode::TRANSACTION_ALREADY_ACTIVE,
                 "SQL Server already has an open transaction",
             ));
         }
         self.record_terminal(Terminal::EndedOutsideSpi);
-        let flags = self.read_internal(op, "SELECT @@OPTIONS", vec![], 1)?;
-        if int(&flags
-            .first()
-            .and_then(|row| row.first())
-            .ok_or_else(outcome_unknown)?
-            .value)?
-            & 2
-            != 0
-        {
+        let flags = self.read_control_row(op, "SELECT @@OPTIONS", 1, |stmt| {
+            control_int(stmt, op, 1)?.ok_or_else(unexpected)
+        })?;
+        if flags & 2 != 0 {
             return Err(unsupported(
                 "Explicit SQL Server transactions require IMPLICIT_TRANSACTIONS OFF",
             ));
@@ -582,6 +604,30 @@ impl<'conn> Worker<'conn> {
             );
         }
     }
+}
+
+fn control_int(stmt: &mut StatementHandle<'_>, op: &Operation, index: u16) -> Result<Option<i64>> {
+    let mut value = Nullable::<i64>::null();
+    if stmt.get(op, index, &mut value)? {
+        return Err(unexpected());
+    }
+    Ok(value.into_opt())
+}
+
+fn control_text(
+    stmt: &mut StatementHandle<'_>,
+    op: &Operation,
+    index: u16,
+) -> Result<Option<String>> {
+    let mut value = VarWCharArray::<129>::NULL;
+    if stmt.get(op, index, &mut value)? || !value.is_complete() {
+        return Err(unexpected());
+    }
+    value
+        .as_slice()
+        .map(String::from_utf16)
+        .transpose()
+        .map_err(|_| unexpected())
 }
 
 pub(super) fn internal_operation() -> Operation {

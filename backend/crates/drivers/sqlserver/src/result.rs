@@ -57,7 +57,13 @@ pub(super) fn columns(handle: &mut StatementHandle<'_>) -> Result<Vec<ColumnMeta
 pub(super) fn column_type(original: &str, size: Option<u32>, scale: i32) -> ColumnType {
     let length = size.filter(|size| *size <= 8000);
     let integer = |bits, unsigned| ColumnType::Integer { bits, unsigned };
-    match original.to_ascii_lowercase().as_str() {
+    let type_name = original.to_ascii_lowercase();
+    // Driver 18 appends this suffix to result type names. The caller retains the full name.
+    let base = match type_name.strip_suffix(" identity") {
+        Some(base @ ("tinyint" | "smallint" | "int" | "bigint" | "decimal" | "numeric")) => base,
+        _ => type_name.as_str(),
+    };
+    match base {
         "bit" => ColumnType::Boolean,
         "tinyint" => integer(8, true),
         "smallint" => integer(16, false),
@@ -395,6 +401,34 @@ fn bind_one(value: Value) -> Result<Box<dyn InputParameter>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn maps_native_identity_names_to_their_exact_base_types() {
+        for (name, bits, unsigned) in [
+            ("tinyint identity", 8, true),
+            ("smallint identity", 16, false),
+            ("int identity", 32, false),
+            ("BIGINT IDENTITY", 64, false),
+        ] {
+            assert_eq!(
+                column_type(name, None, 0),
+                ColumnType::Integer { bits, unsigned }
+            );
+        }
+        assert_eq!(
+            column_type("numeric identity", Some(38), 0),
+            ColumnType::Decimal {
+                precision: Some(38),
+                scale: Some(0)
+            }
+        );
+        assert_eq!(
+            column_type("custom identity", None, 0),
+            ColumnType::Unsupported {
+                type_name: "custom identity".into()
+            }
+        );
+    }
 
     #[test]
     fn utf16_and_utf8_cut_only_at_complete_characters() {

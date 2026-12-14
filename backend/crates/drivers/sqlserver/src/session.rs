@@ -5,7 +5,6 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use async_trait::async_trait;
-use odbc_sys::InfoType;
 use sqarvo_common::{Error, ErrorCode, QueryId, Result, SessionId, TransactionId};
 use sqarvo_driver_api::driver::{CommandReply, QueryCancellation};
 use sqarvo_driver_api::{
@@ -17,7 +16,7 @@ use tokio::sync::{Semaphore, mpsc, oneshot, watch};
 use zeroize::Zeroizing;
 
 use crate::native::{
-    Operation, cancelled, closed, connect, connection_lost, connection_string, environment, info,
+    Operation, cancelled, closed, connect, connection_lost, connection_string, environment,
     invalid, limit, lock,
 };
 use crate::worker::{Request, Worker, identifier, missing_result, outcome_unknown};
@@ -94,7 +93,7 @@ impl Driver for SqlServerDriver {
             let env = environment()?;
             let conn = connect(&env, config)?;
             let latency = start.elapsed();
-            let server_version = Some(info(&conn.0, InfoType::DbmsVer)?);
+            let server_version = Some(Worker::new(&conn.0).product_version()?);
             let warnings = if verify_ca {
                 vec![Warning {
                     code: "sqlserver.tls_verify_full".into(),

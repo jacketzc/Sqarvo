@@ -330,7 +330,7 @@ fn successful(status: SqlReturn) -> bool {
     matches!(status, SqlReturn::SUCCESS | SqlReturn::SUCCESS_WITH_INFO)
 }
 
-pub(super) fn info(conn: &Connection<'_>, kind: InfoType) -> Result<String> {
+fn info(conn: &Connection<'_>, kind: InfoType) -> Result<String> {
     let mut buffer = [0_u16; 256];
     let mut bytes = 0;
     // SAFETY: The connection is live and the output buffer has 512 writable bytes.

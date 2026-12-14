@@ -4,7 +4,7 @@
 
 ## SPI 语义
 
-- 普通 SQL 登录使用 TCP、自定义端口及可选默认数据库。默认启用加密并校验证书链及名称，`VerifyCa` 收紧为完整校验，`Required` 保留 SPI 明确要求的加密但跳过证书验证语义。`HostNameInCertificate` 支持将证书名称与 TCP 地址分开。禁用自动重连和重放。 [Microsoft Driver 18 TLS 选项](https://learn.microsoft.com/en-us/sql/connect/odbc/dsn-connection-string-attribute?view=sql-server-ver17)
+- 普通 SQL 登录使用 TCP、自定义端口及可选默认数据库。连接测试从 `SERVERPROPERTY('ProductVersion')` 读取完整版本。默认启用加密并校验证书链及名称，`VerifyCa` 收紧为完整校验，`Required` 保留 SPI 明确要求的加密但跳过证书验证语义。`HostNameInCertificate` 支持将证书名称与 TCP 地址分开。禁用自动重连和重放。 [Microsoft Driver 18 TLS 选项](https://learn.microsoft.com/en-us/sql/connect/odbc/dsn-connection-string-attribute?view=sql-server-ver17)
 - 最多 16 个阻塞会话，每会话一个工作队列和一条物理连接。查询执行、拉取、原生结果切换沿用同一 Query ID。跨线程取消只借用在途调用的语句句柄，释放句柄前等待取消调用退出。收到原生取消确认后在同一物理会话检查事务状态。无法确认时使会话失效。 [SQLCancel](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlcancel-function?view=sql-server-2017)
 - 可确认的单条 SELECT 按需拉取，每批最多 512 行、1 MiB，并保留一行前瞻。单元格最多 64 KiB，宽结果集按 256 KiB 的单行字段数据预算收紧。使用有界 `SQLGetData` 缓冲和原生截断信号，UTF-16 前缀按 UTF-8 完整字符边界落入 SPI。仅在 `SQLMoreResults` 到达终态后报告流已结束。SQL Server 自身通过 SQL 表达式或会话设置改变的值按服务器返回值处理。 [SQLMoreResults](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlmoreresults-function?view=sql-server-ver17)
 - 保留 T-SQL 原生批次，复用共享 `GO` splitter，最多解析 64 KiB SQL 文本。交互复合批次在 8,192 行、4 MiB 行缓冲和 128 个原生结果的预算内返回所有摘要。超限返回 `query.script_too_large`，成功执行过的原生语句按 SQL Server 的事务语义结算。SQL 文件入口可消费并丢弃各批结果。批间遇错停止，批内错误后的行为遵循 SQL Server。查询超时以 ODBC 原生语句为单位，向上取整到秒。
