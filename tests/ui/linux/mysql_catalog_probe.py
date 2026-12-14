@@ -35,6 +35,9 @@ def mysql_ui(ui_instance, request, monkeypatch):
     assert {primary, peer} == {"d06_mysql_primary", "d06_mysql_peer"}
 
     monkeypatch.setenv("SQARVO_D02_MYSQL_UI_PASSWORD", fixture["password"])
+    call = getattr(request.node, "callspec", None)
+    if call and call.params.get("lost_release"):
+        monkeypatch.setenv("SQARVO_QA_DROP_SUCCESS_REPLY", "RejectedTabDisconnect")
     inst = ui_instance("d02_mysql")
     profile_file = inst.home / "mysql.json"
     profile_file.write_text(json.dumps(profile), encoding="utf-8")
@@ -296,7 +299,8 @@ def test_mysql_native_change_rejects_stale_structure_plan(mysql_ui):
     assert inst.log_text().count("[db-rpc] ApplyPlan") == 1
 
 
-def test_mysql_failed_catalog_binding_releases_session_without_fallback(mysql_ui):
+@pytest.mark.parametrize("lost_release", [False, True], ids=["release-confirmed", "release-retry"])
+def test_mysql_failed_catalog_binding_releases_session_without_fallback(mysql_ui, lost_release, request):
     """object_tree.tree.row.catalog, table_design.workspace, table_design.save."""
     inst, frame, fixture, select_catalog = mysql_ui
     primary = fixture["profile"]["database"]
@@ -308,17 +312,26 @@ def test_mysql_failed_catalog_binding_releases_session_without_fallback(mysql_ui
     _object_cell(frame, table)
     original = native_fixture(fixture, f"SHOW CREATE TABLE `{primary}`.`{table}`;")
     native_fixture(fixture, "REVOKE SELECT ON d02_ui_revoked.* FROM 'd06_ui_fixture'@'%';")
+    request.addfinalizer(lambda: native_fixture(
+        fixture, "GRANT SELECT ON d02_ui_revoked.* TO 'd06_ui_fixture'@'%';",
+    ))
     sessions = "SELECT ID FROM information_schema.PROCESSLIST WHERE USER = 'd06_ui_fixture' ORDER BY ID;"
     before = set(native_fixture(fixture, sessions).splitlines())
     offset = len(inst.log_text())
     page = design_from_objects(frame, table)
-    A.find_one(page, role_in=("label",), name_contains="所选资源已不可用", timeout=25)
+    A.find_one(page, role_in=("label",),
+               name_contains="会话释放尚未确认" if lost_release else "所选资源已不可用", timeout=25)
     assert not any("sensitive" in A.states(save) and "showing" in A.states(save)
                    for save in A.query(page, role_in=("button",), name="保存结构"))
+    if lost_release:
+        assert "[qa.reply] suppressed successful RejectedTabDisconnect" in inst.log_text()[offset:]
+        A.window_action(frame, "win.close-tab")
+        A.wait_until(lambda: "已确认释放未能绑定的会话" in inst.log_text()[offset:],
+                     15, "关闭标签后按原连接重试释放")
     A.wait_until(lambda: set(native_fixture(fixture, sessions).splitlines()) <= before,
                  15, "失败会话已经释放")
     changes = inst.log_text()[offset:]
-    assert "[tab.context_unavailable]" in changes
+    assert ("[transport.unconfirmed]" if lost_release else "[tab.context_unavailable]") in changes
     assert "[db-rpc] ApplyPlan" not in changes
     assert "[db-rpc] PreviewPlan" not in changes
     assert native_fixture(fixture, f"SHOW CREATE TABLE `{primary}`.`{table}`;") == original

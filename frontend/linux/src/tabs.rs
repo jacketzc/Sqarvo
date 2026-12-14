@@ -2413,7 +2413,7 @@ impl TabSet {
     fn close_session(&self, tab_id: &str) {
         let mut slots = self.session_slots.borrow_mut();
         if let Some((_, state)) = slots.get_mut(tab_id)
-            && *state != TabSessionState::Closing
+            && !self.close_requests.borrow().contains_key(tab_id)
         {
             *state = TabSessionState::Closing;
             if let Some(tab) = self.by_id(tab_id) {
@@ -5406,8 +5406,9 @@ impl TabSet {
     }
 
     fn report_unconfirmed_release(&self, tab_id: &str, _error: &str) {
+        let message = crate::l10n::t("tabs.query_release_unconfirmed");
         eprintln!("[tabs] 标签 {tab_id} 的会话释放失败");
-        (self.context.command_feedback)(crate::l10n::t("tabs.query_release_unconfirmed"));
+        (self.context.command_feedback)(message);
         if let Some(tab) = self.by_id(tab_id) {
             self.remember_release_owners(&tab);
             tab.binding.finish(false);
@@ -5415,7 +5416,10 @@ impl TabSet {
             if let Some(sql) = tab.sql.as_ref() {
                 sql.connection_picker().set_cancellable(false);
                 sql.discard_sql_file("dialogs.sql_file_target_changed");
-                sql.show_binding_status(Some(crate::l10n::t("tabs.query_release_unconfirmed")));
+                sql.show_binding_status(Some(message));
+            }
+            if let Some(design) = tab.design.as_ref() {
+                design.session_failed(message);
             }
         }
     }
