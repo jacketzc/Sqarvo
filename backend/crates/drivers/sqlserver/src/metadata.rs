@@ -50,6 +50,9 @@ pub(super) fn unlimited_rows_batch(sql: &str, values: &[Value]) -> Result<String
                     Value::Decimal(value) if value.scale() <= 38 => {
                         return Ok(format!("@p{position} decimal(38,{})", value.scale()));
                     }
+                    Value::Decimal(_) => {
+                        return Err(invalid("SQL Server decimal precision exceeds 38"));
+                    }
                     Value::Text(text) if text.encode_utf16().count() <= 4000 => "nvarchar(4000)",
                     Value::Text(_) | Value::Json(_) => "nvarchar(max)",
                     Value::Bytes(_) => "varbinary(max)",
