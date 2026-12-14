@@ -230,6 +230,7 @@ def test_mysql_catalog_structure_and_native_ddl(mysql_ui):
         A.set_text(A.find_one(editor, role_in=("entry", "text"), name="索引名称"), name)
         choose_index_value(editor, "索引字段", "peer_marker")
         A.click(button(editor, "添加索引字段"))
+        assert not A.query(editor, role_in=("combo box",), name="索引排序方向")
         apply = button(editor, "应用到草稿")
         A.wait_enabled(apply, 10)
         A.click(apply)
@@ -299,6 +300,9 @@ def test_mysql_peer_create_table_and_manage_view(mysql_ui):
         page = design_view(frame, view)
         editor = view_query(page)
         A.wait_until(lambda: "editable" in A.states(editor), 15, "服务端允许修改视图")
+        for action in ("预览数据", "停止"):
+            assert not any("showing" in A.states(control) for control in
+                           A.query(page, role_in=("button",), name=action))
         A.set_text(editor, f"SELECT id FROM `{peer}`.d06_same WHERE id = 2")
         plan = _planned_save(inst, page, "保存", peer, view, "ALTER")
         _apply_once(inst, page, plan)
