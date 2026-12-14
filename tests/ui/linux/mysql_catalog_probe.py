@@ -1,5 +1,6 @@
 """Exercise MySQL through the isolated Linux desktop and its companion backend."""
 import json
+import re
 import uuid
 
 import pytest
@@ -8,7 +9,8 @@ import adapter as A
 import ops
 from test_15_refresh_regressions import _objects_grid, _objects_page
 from test_21_data_page_top_toolbar import button
-from test_22_data_page_grid import edit_value
+from test_22_data_page_grid import row_cell
+from test_24_data_page_editing import entry
 from test_36_sql_result_editing import _grid
 from test_40_table_design import design_from_objects, designer, field_names, object_menu, table_name
 from test_42_design_indexes import choose_index, choose_index_value, show_section
@@ -51,10 +53,39 @@ def mysql_ui(ui_instance, request, monkeypatch):
     return inst, frame, fixture, select_catalog
 
 
-def read_rows(page, sql, *, min_rows=1):
+def read_rows(inst, page, sql, *columns, count=1):
+    """Read the completed query's displayed data by column name, excluding row numbers."""
     ops.write_sql(page, sql)
+    offset = len(inst.log_text())
     ops.execute_sql(page)
-    return ops.wait_query_done(page, min_rows=min_rows)
+    finished = A.wait_until(
+        lambda: re.search(r"(?m)^\[query\].*结果读完，共 (\d+) 行$", inst.log_text()[offset:]),
+        20, f"当前 SQL 完成并返回结果: {sql}",
+    )
+    assert int(finished[1]) == count
+    grid = _grid(page)
+
+    def result_rows():
+        rows = A.query(grid, role_in=("table row",))
+        for row in rows:
+            headers = [A.nm(cell).split(" · ", 1)[0] for cell in A.children(row)
+                       if A.role(cell) == "filler"]
+            if headers == ["#", *columns]:
+                break
+        else:
+            return None
+        data = []
+        for row in rows:
+            cells = [cell for cell in A.children(row) if A.role(cell) == "table cell"]
+            if not cells:
+                continue
+            if len(cells) != len(columns) + 1 or A.nm(cells[0]) != str(len(data) + 1):
+                return None
+            values = [A.text_value(A.find_one(cell, role_in=("label",))) for cell in cells[1:]]
+            data.append(dict(zip(columns, values, strict=True)))
+        return data if len(data) == count else None
+
+    return A.wait_until(result_rows, 15, f"当前查询结果的列 {columns} 和 {count} 行数据")
 
 
 def select_query(frame, catalog):
@@ -67,7 +98,7 @@ def test_mysql_catalog_and_transaction_choices(mysql_ui):
     """object_tree.tree.row.catalog, object_tree.search.remote, object_tree.search.results,
     objects_page.table, data_page.txn_chooser, tabs.query.state.
     """
-    _, frame, fixture, select_catalog = mysql_ui
+    inst, frame, fixture, select_catalog = mysql_ui
     primary = fixture["profile"]["database"]
     peer = fixture["peer_database"]
 
@@ -90,10 +121,15 @@ def test_mysql_catalog_and_transaction_choices(mysql_ui):
         for catalog, payload in ((primary, "primary-fixture"), (peer, "peer-fixture")):
             select_catalog(catalog)
             page = select_query(frame, catalog)
-            assert any({catalog, fixture["version"], payload} <= set(row)
-                       for row in read_rows(page, "SELECT DATABASE(), VERSION(), payload FROM d06_same"))
-            assert any(row[0] == "Ssl_cipher" and row[1]
-                       for row in read_rows(page, "SHOW SESSION STATUS LIKE 'Ssl_cipher'"))
+            assert read_rows(inst, page, """
+                SELECT DATABASE() AS catalog_name, VERSION() AS server_version, payload FROM d06_same
+            """.strip(), "catalog_name", "server_version", "payload") == [
+                {"catalog_name": catalog, "server_version": fixture["version"], "payload": payload},
+            ]
+            [tls] = read_rows(inst, page, "SHOW SESSION STATUS LIKE 'Ssl_cipher'",
+                              "Variable_name", "Value")
+            assert tls["Variable_name"] == "Ssl_cipher"
+            assert tls["Value"].strip() not in {"", '""', "''"}
 
     with ops.step("remote_search_keeps_both_catalogs_for_the_same_name"):
         navigation = A.find_one(frame, role_in=("grouping",), name="导航")
@@ -151,9 +187,13 @@ def test_mysql_catalog_structure_and_native_ddl(mysql_ui):
         for catalog in (primary, peer):
             select_catalog(catalog)
             query = select_query(frame, catalog)
-            definitions[catalog] = read_rows(query, "SHOW CREATE TABLE d06_structure")[0][1]
-            A.window_action(frame, "win.close-tab")
+            [result] = read_rows(inst, query, "SHOW CREATE TABLE d06_structure",
+                                 "Table", "Create Table")
+            assert result["Table"] == "d06_structure"
+            definitions[catalog] = result["Create Table"]
+            ops.close_current_query_tab(frame, discard_sql=True)
         for catalog, field in ((primary, "primary_marker"), (peer, "peer_marker")):
+            assert f"`{field}`" in definitions[catalog]
             select_catalog(catalog)
             A.mouse_click(_object_cell(frame, "d06_structure"))
             inspector_view_ddl(frame, definitions[catalog])
@@ -199,15 +239,19 @@ def test_mysql_catalog_structure_and_native_ddl(mysql_ui):
     with ops.step("read_back_the_peer_changes_without_touching_the_primary_catalog"):
         select_catalog(peer)
         query = select_query(frame, peer)
-        columns = read_rows(query, f"""SELECT COLUMN_NAME FROM information_schema.COLUMNS
+        columns = read_rows(inst, query, f"""SELECT COLUMN_NAME FROM information_schema.COLUMNS
             WHERE TABLE_SCHEMA = '{peer}' AND TABLE_NAME = 'd06_structure'
-            ORDER BY ORDINAL_POSITION""", min_rows=len(fields))
-        assert columns == [[field] for field in fields]
-        assert read_rows(query, f"""SELECT COLUMN_NAME FROM information_schema.STATISTICS
-            WHERE TABLE_SCHEMA = '{peer}' AND TABLE_NAME = 'd06_structure' AND INDEX_NAME = '{name}'"""
-                         ) == [["peer_marker"]]
-        assert read_rows(query, f"SHOW CREATE TABLE `{primary}`.d06_structure")[0][1] == definitions[primary]
-        assert read_rows(query, "SELECT id, peer_marker FROM d06_structure") == [["1", "peer"]]
+            ORDER BY ORDINAL_POSITION""", "COLUMN_NAME", count=len(fields))
+        assert columns == [{"COLUMN_NAME": field} for field in fields]
+        assert read_rows(inst, query, f"""SELECT COLUMN_NAME FROM information_schema.STATISTICS
+            WHERE TABLE_SCHEMA = '{peer}' AND TABLE_NAME = 'd06_structure' AND INDEX_NAME = '{name}'""",
+                         "COLUMN_NAME") == [{"COLUMN_NAME": "peer_marker"}]
+        assert read_rows(inst, query, f"SHOW CREATE TABLE `{primary}`.d06_structure",
+                         "Table", "Create Table") == [
+            {"Table": "d06_structure", "Create Table": definitions[primary]},
+        ]
+        assert read_rows(inst, query, "SELECT id, peer_marker FROM d06_structure",
+                         "id", "peer_marker") == [{"id": "1", "peer_marker": "peer"}]
 
 
 def test_mysql_peer_create_table_and_manage_view(mysql_ui):
@@ -257,12 +301,17 @@ def test_mysql_peer_create_table_and_manage_view(mysql_ui):
     with ops.step("read_back_view_and_table_in_fresh_query_session"):
         select_catalog(peer)
         query = select_query(frame, peer)
-        ddl = read_rows(query, f"SHOW CREATE VIEW `{view}`")[0][1]
-        assert "SQL SECURITY INVOKER" in ddl
-        assert read_rows(query, f"SELECT COUNT(*) FROM `{view}`") == [["0"]]
-        assert read_rows(query, f"SELECT COUNT(*) FROM `{name}`") == [["0"]]
-        assert read_rows(query, f"""SELECT COUNT(*) FROM information_schema.TABLES
-            WHERE TABLE_SCHEMA = '{primary}' AND TABLE_NAME IN ('{name}', '{view}')""") == [["0"]]
+        [result] = read_rows(inst, query, f"SHOW CREATE VIEW `{view}`",
+                             "View", "Create View", "character_set_client", "collation_connection")
+        assert result["View"] == view
+        assert "SQL SECURITY INVOKER" in result["Create View"]
+        assert read_rows(inst, query, f"SELECT COUNT(*) AS row_count FROM `{view}`",
+                         "row_count") == [{"row_count": "0"}]
+        assert read_rows(inst, query, f"SELECT COUNT(*) AS row_count FROM `{name}`",
+                         "row_count") == [{"row_count": "0"}]
+        assert read_rows(inst, query, f"""SELECT COUNT(*) AS row_count FROM information_schema.TABLES
+            WHERE TABLE_SCHEMA = '{primary}' AND TABLE_NAME IN ('{name}', '{view}')""",
+                         "row_count") == [{"row_count": "0"}]
 
 
 def test_mysql_system_catalog_and_unsupported_structure_commands(mysql_ui):
@@ -292,28 +341,38 @@ def test_mysql_query_edits_need_the_full_key_and_keep_the_exact_target(mysql_ui)
     page = select_query(frame, peer)
     with ops.step("projection_without_entire_primary_key_is_read_only"):
         offset = len(inst.log_text())
-        assert read_rows(page, "SELECT id,payload FROM d06_edit WHERE tenant=1") == [["1", "peer-edit"]]
+        assert read_rows(inst, page, "SELECT id,payload FROM d06_edit WHERE tenant=1",
+                         "id", "payload") == [{"id": "1", "payload": "peer-edit"}]
         assert "[query] 结果可编辑" not in inst.log_text()[offset:]
         apply = A.find_one(frame, role_in=("button",), name_contains="应用：提交所有脏行的变更", timeout=10)
         assert "sensitive" not in A.states(apply)
+        A.mouse_click(row_cell(_grid(page), "peer-edit"))
+        A.press_keys("F2")
+        A.find_one(page, role_in=("label",), name_contains="结果仅供查看", timeout=8)
 
     with ops.step("only_the_verified_peer_row_is_updated"):
         offset = len(inst.log_text())
-        assert read_rows(page, "SELECT id,tenant,payload FROM d06_edit WHERE tenant=1") == [
-            ["1", "1", "peer-edit"],
+        assert read_rows(inst, page, "SELECT id,tenant,payload FROM d06_edit WHERE tenant=1",
+                         "id", "tenant", "payload") == [
+            {"id": "1", "tenant": "1", "payload": "peer-edit"},
         ]
         ops.wait_query_editable(inst, offset)
         value = f"peer-{uuid.uuid4().hex[:10]}"
-        edit_value(frame, "peer-edit", value, editor_title="编辑 payload", grid=_grid(page))
+        A.mouse_click(row_cell(_grid(page), "peer-edit"), count=2)
+        field = entry(frame)
+        assert A.text_value(field) == "peer-edit"
+        A.set_text(field, value)
+        A.press_keys("Return")
+        row_cell(_grid(page), value)
         apply = A.find_one(frame, role_in=("button",), name_contains="应用：提交所有脏行的变更", timeout=10)
         A.wait_enabled(apply, 10)
         A.click(apply)
-        A.wait_until(lambda: "sensitive" not in A.states(apply), 15, "提交已结算")
+        A.find_one(page, role_in=("label",), name="已应用 1 行，剩余 0 项草稿。", timeout=15)
         select_catalog(peer)
         observer = select_query(frame, peer)
         sql = ("SELECT payload FROM d06_edit WHERE id=1 AND tenant=1",
                "SELECT payload FROM d06_edit WHERE id=1 AND tenant=2",
                f"SELECT payload FROM `{primary}`.d06_edit WHERE id=1 AND tenant=1")
-        assert [read_rows(observer, statement) for statement in sql] == [
-            [[value]], [["peer-other"]], [["primary-edit"]],
+        assert [read_rows(inst, observer, statement, "payload") for statement in sql] == [
+            [{"payload": value}], [{"payload": "peer-other"}], [{"payload": "primary-edit"}],
         ]
