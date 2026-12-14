@@ -141,6 +141,17 @@ pub(crate) fn same_scope(left: &ObjectRef, right: &ObjectRef) -> bool {
         && scope_key(left).is_some_and(|key| Some(key) == scope_key(right))
 }
 
+/// Catalog-wide structure changes invalidate the Schemas on that exact browse session.
+pub(crate) fn scope_covers(changed: &ObjectRef, listed: &ObjectRef) -> bool {
+    same_scope(changed, listed)
+        || (changed.session_id == listed.session_id
+            && changed.kind == ObjectKind::Catalog as i32
+            && listed.kind == ObjectKind::Schema as i32
+            && scope_key(changed)
+                .zip(scope_key(listed))
+                .is_some_and(|((catalog, _), (listed_catalog, _))| catalog == listed_catalog))
+}
+
 pub(crate) type Guard = Rc<dyn Fn() -> bool>;
 
 /// A menu retains its captured profile revision and session until activation or response.
@@ -194,6 +205,14 @@ impl Commands {
         }
         let registry = self.registry.upgrade()?;
         let profile = registry.key_for_session(&target.scope.session_id)?;
+        if !registry.owns_browse_object(&profile, &target.scope)
+            || target
+                .objects
+                .iter()
+                .any(|object| !registry.owns_browse_object(&profile, object))
+        {
+            return None;
+        }
         let revision = registry.saved(&profile)?.revision;
         Some(Owner { profile, revision })
     }
@@ -201,7 +220,12 @@ impl Commands {
     fn structure_supported(&self, scope: &ObjectRef, feature: &str) -> bool {
         self.registry
             .upgrade()
-            .and_then(|registry| registry.capabilities_for_session(&scope.session_id))
+            .and_then(|registry| {
+                let profile = registry.key_for_session(&scope.session_id)?;
+                let revision = registry.saved(&profile)?.revision;
+                registry.profile_database_params(&profile, revision, &scope.catalog)?;
+                registry.capabilities_for_session(&scope.session_id)
+            })
             .is_some_and(|names| names.iter().any(|name| name == feature))
     }
 
@@ -391,14 +415,18 @@ impl Commands {
                     return;
                 };
                 let existing = matches!(command, Command::DesignTable | Command::DesignView);
-                let mut scope = target.scope.clone();
-                if command == Command::NewView {
-                    scope.kind = ObjectKind::View as i32;
-                }
-                let reference = if existing { &target.objects[0] } else { &scope };
-                if let Err(message) =
-                    tabs.open_design(&owner.profile, owner.revision, reference, existing)
-                {
+                let reference = if existing {
+                    &target.objects[0]
+                } else {
+                    &target.scope
+                };
+                if let Err(message) = tabs.open_design(
+                    &owner.profile,
+                    owner.revision,
+                    reference,
+                    existing,
+                    command == Command::NewView,
+                ) {
                     self.hint(&message);
                 }
             }
@@ -478,17 +506,17 @@ impl Commands {
         let Some(registry) = self.registry.upgrade() else {
             return;
         };
-        let Some(session_id) = registry.session_for_key(profile) else {
-            return;
-        };
         let owner = Owner {
             profile: profile.to_owned(),
             revision,
         };
         let mut scopes: Vec<Target> = Vec::new();
         for item in &change.objects {
+            let Some(session_id) = registry.browse_session_for_object(profile, item) else {
+                continue;
+            };
             let reference = ObjectRef {
-                session_id: session_id.clone(),
+                session_id,
                 ..item.clone()
             };
             let Some(target) = Target::one(reference) else {
@@ -503,8 +531,12 @@ impl Commands {
             }
         }
         for catalog in &change.catalogs {
+            let Some(session_id) = registry.browse_session_for_database(profile, Some(catalog))
+            else {
+                continue;
+            };
             let scope = ObjectRef {
-                session_id: session_id.clone(),
+                session_id,
                 catalog: catalog.clone(),
                 name: catalog.clone(),
                 kind: ObjectKind::Catalog as i32,
@@ -533,14 +565,17 @@ impl Commands {
                 continue;
             }
             if let Some(tree) = &tree {
-                tree.refresh_object_scope(profile, &target);
+                tree.refresh_structure_scope(profile, &target);
             }
             if let Some(tabs) = &tabs {
                 tabs.invalidate_objects_scope(&target.scope, &target.kinds);
             }
         }
-        if let Some(inspector) = self.inspector.upgrade() {
-            inspector.refresh_structure_change(&session_id, change);
+        if let Some(inspector) = self.inspector.upgrade()
+            && let Some(session) = inspector.session_id()
+            && registry.key_for_session(&session).as_deref() == Some(profile)
+        {
+            inspector.refresh_structure_change(&session, change);
         }
     }
 

@@ -240,6 +240,7 @@ evidence = "test_15_refresh_regressions.py::test_objects_filter_at_each_density_
 id = "objects_page.table"
 parent = "objects_page"
 display_name = "三列表格（行号 · 表名 · 类型）"
+platform_notes.linux = "PostgreSQL 对象列表和行操作使用当前 Schema 的完整限定名与 Database 浏览会话。"
 kind = "container"
 status = "active"
 hand_drawn = true
@@ -340,7 +341,8 @@ result = "活动时重读该范围首页，后台页在重入时读取。保留�
 source = "src/tabs.rs::TabSet::invalidate_objects_scope"
 
 [component.sync.linux]
-state = "done"
+state = "partial"
+note = "PostgreSQL 路由已接线，待合入驱动与连接表单后执行隔离 D03 PostgreSQL 功能探针。"
 spec_hash = "4a0a6b4f1eda"
 evidence = "test_15_refresh_regressions.py::test_objects_sorted_visible_row_selection_and_inspector：本地排序、选择、刷新、Enter 与 RPC 增量。test_objects_filter_at_each_density_in_narrow_workspace 验证三档检索。test_38_objects_width.py 验证原生列头拖动和双击适配。 S30 test_15_refresh_regressions.py::test_sql_editor_ddl_refreshes_objects_on_reentry 验证 SQL DDL 联动单次重载。"
 

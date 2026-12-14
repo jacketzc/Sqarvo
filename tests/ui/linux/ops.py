@@ -10,6 +10,7 @@ import contextlib
 import time
 
 from adapter import (
+    PointerNotReady,
     UIError,
     description,
     click,
@@ -126,11 +127,15 @@ def tree_rows(frame):
     return rows
 
 
-def find_row(frame, *must_labels, timeout=0, exact_name=None):
+def find_row(frame, *must_labels, timeout=0, exact_name=None, showing=False):
     def probe():
         for li in query(frame, role_in=("list item",)):
-            if exact_name is not None and not query(li, role_in=("label",), name=exact_name):
+            if showing and "showing" not in states(li):
                 continue
+            if exact_name is not None:
+                labels = query(li, role_in=("label",), name=exact_name)
+                if not any(not showing or "showing" in states(label) for label in labels):
+                    continue
             texts = tree_row_texts(li)
             if all(any(m in t for t in texts) for m in must_labels):
                 return li
@@ -151,7 +156,10 @@ def click_tree_until(find_label, check, *, button=1, count=1, timeout=10, what):
         now = time.monotonic()
         if now - last_click >= 0.5:
             if label := find_label():
-                mouse_click(label, button=button, count=count, horizontal_fraction=0.2)
+                try:
+                    mouse_click(label, button=button, count=count, horizontal_fraction=0.2)
+                except PointerNotReady:
+                    return None
                 last_click = now
         return None
 
@@ -164,11 +172,19 @@ def expand_tree_row(row):
     return click(btn)
 
 
-def activate_connection_row(row):
+def activate_connection_row(row=None, *, lookup=None):
     """Focus a top-level connection and activate it with Enter."""
-    label = find_one(row, role_in=("label",))
-    click_tree_until(lambda: label, lambda: "focused" in states(row),
-                     timeout=8, what="连接行已获得键盘焦点")
+    def current_row():
+        return lookup() if lookup is not None else row
+
+    def label():
+        if candidate := current_row():
+            return find_one(candidate, role_in=("label",))
+
+    def focused():
+        return (candidate := current_row()) is not None and "focused" in states(candidate)
+
+    click_tree_until(label, focused, timeout=8, what="连接行已获得键盘焦点")
     press_keys("Return")
 
 
@@ -498,3 +514,48 @@ def close_mcp_management(app, panel):
     expect(len(close_buttons) == 1, "MCP 管理页只有一个关闭按钮", len(close_buttons))
     click(close_buttons[0])
     wait_gone(lambda: find_dialog(app, "MCP 管理"), 10, "管理页关闭")
+
+
+def _private_connection_rpc(inst, method, payload=b""):
+    """Call the current test instance's private connection service."""
+    import json
+    from pathlib import Path
+    import subprocess
+
+    endpoint_path = Path(inst.env["SQARVO_ENDPOINT_FILE"])
+    endpoint = json.loads(endpoint_path.read_text())
+    socket = Path(endpoint["socket_path"])
+    assert Path(inst.env["XDG_RUNTIME_DIR"]) in socket.parents
+    request = inst.home / "private-connection.grpc"
+    request.write_bytes(b"\0" + len(payload).to_bytes(4, "big") + payload)
+    reply = subprocess.run(
+        ["curl", "--silent", "--fail", "--max-time", "5", "--http2-prior-knowledge",
+         "--unix-socket", str(socket), "--header", "@-", "--data-binary", f"@{request}",
+         f"http://localhost/sqarvo.services.v1.ConnectionService/{method}"],
+        input=f"content-type: application/grpc\nx-sqarvo-token: {endpoint['token']}\n".encode(),
+        capture_output=True, timeout=8)
+    assert reply.returncode == 0, f"private companion {method} failed"
+    return reply.stdout
+
+
+def private_session_ids(inst):
+    """Read the IDs independently from the isolated companion's session list."""
+    import re
+
+    return set(re.findall(rb"\x12.(sess_[0-9a-f-]{36})",
+                          _private_connection_rpc(inst, "ListSessions")))
+
+
+def disconnect_private_session(inst, session_id):
+    """Release one known session in this UI instance's private companion."""
+    import re
+
+    session_id = session_id.encode()
+    # The generated SessionSummary encodes connection_id (field 1) followed by session_id (field 2).
+    sessions = _private_connection_rpc(inst, "ListSessions")
+    connection = re.search(rb"\x0a.(conn_[0-9a-f-]{36})\x12."
+                           + re.escape(session_id), sessions)
+    assert connection is not None, "the isolated session was registered"
+    identifier = connection[1]
+    assert _private_connection_rpc(inst, "Disconnect", b"\x0a" + bytes([len(identifier)]) + identifier) == b"\0" * 5
+    assert session_id not in private_session_ids(inst), "the isolated session was retired"

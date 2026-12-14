@@ -365,3 +365,27 @@ MariaDB 用另一份全新的专用回环实例。其管理 socket 位于 `sqarv
 它们通过启动日志确认隔离 runner 内的 `SQARVO_QA_VERIFY_FETCH_SESSION_LOSS` 测试钩子已启用。
 发布版或安装包会跳过这两个参数用例，并继续运行 `objects-unconfirmed`。
 缺少 `curl` 时跳过该场景。用例通过独立 SQLite 连接回读同文件别名和异域表，并核对原草稿保留。
+
+## D03 PostgreSQL 多数据库路由
+
+使用专用回环 PostgreSQL 16 或 18 和普通合成账号。该账号可访问两个临时 Database，并可创建测试
+Schema、表和临时表。分别用同一账号向主库和第二个库加载
+[d03_postgresql_fixture.sql](d03_postgresql_fixture.sql)，主库传 `psql -v primary=1`，第二个库传
+`psql -v primary=0`。
+
+将临时环境的连接参数放在私有 JSON 的 `profile` 字段，内容与 `--qa-profile` 相同，包含
+`driver = postgresql`、回环地址、端口、主库、账号和适用的 TLS 设置。另设 `peer_database` 和
+`password`。私有 CA 可用 `ca_file` 的绝对路径传给隔离应用。只用可丢弃测试密码。
+要测连接拒绝，在同一专用实例中另备可发现的 Database，
+给普通账号 `CONNECT` 权限并设 `CONNECTION LIMIT 0`，将库名填入 `rejected_database`。
+
+```sh
+scripts/run-ui-tests-isolated.sh tests/ui/linux/d03_postgresql_routing_probe.py \
+  --d03-pg-fixture=/path/to/private-fixture.json
+```
+
+场景核对按需连接、同名跨库和跨 Schema 表、视图、远程搜索、查询实际数据库、事务与临时表隔离，
+以及连接失败时查询保持不可执行。结构用例核对第二个 Database 的表设计能读取独有字段。
+会话失效用例通过私有伴生进程释放第二个库的浏览会话并检查旧 Schema 移除、主库保留和明确重试。
+使用 debug 构建时可在私有夹具 JSON 中设 `verify_release_retry` 为 `true`，
+使隔离用例验证丢失断开回执后重试同一连接。该场景需要支持 HTTP/2 的 `curl`。

@@ -121,7 +121,7 @@ impl_notes = [
 [[component.interaction]]
 trigger = "double_click"
 precondition = "在对象树 / Objects 页双击表或视图，且没有同表标签、未达上限"
-result = "追加并激活表数据标签，按完整资源身份建立独占会话。打开期间可复用同一实例，后台完成保留用户当前活动页。"
+result = "追加并激活表数据标签，按完整资源身份建立独占会话。PostgreSQL 用目标 Database 建立并核对物理会话，读写保留原始 Schema 与对象名。打开期间可复用同一实例，后台完成保留用户当前活动页。"
 source = "src/tabs.rs:1806、src/tabs.rs:1843、src/tabs.rs:1914、src/tabs.rs:1947"
 
 [[component.interaction]]
@@ -137,8 +137,9 @@ result = "tooltip 保留原始名、所属库或 Schema 与连接显示名，会
 source = "src/tabs.rs:2563、src/tabs.rs:2273"
 
 [component.sync.linux]
-state = "done"
-spec_hash = "07147db7e04e"
+state = "partial"
+note = "PostgreSQL 路由已接线，待合入驱动与连接表单后执行隔离 D03 PostgreSQL 功能探针。"
+spec_hash = "d77c12293563"
 evidence = "test_16_workspace_context.py 验证默认短名、双连接同名、工作区类型、长名可达、别名刷新、限定信息保留和外部重命名。隔离 MariaDB 探针 run.IrirBlo2 验证同一连接下的同名表各自加载正确数据，并保留限定名和完整可访问描述。"
 
 [[component]]
@@ -249,7 +250,7 @@ platform_notes.linux = "加号使用原生末端动作槽。行为契约 §9 允
 [[component.interaction]]
 trigger = "click"
 precondition = "后端就绪、工作区已建立"
-result = "按导航优先、活动工作区回退解析目标。两者均无目标时可新建独立草稿，无需会话额度；明确不可用时提示。申请独立会话才检查 tabs.limit。新建后聚焦编辑器"
+result = "按导航优先、活动工作区回退解析目标。两者均无目标时可新建独立草稿，无需会话额度；明确不可用时提示。申请独立会话时检查 tabs.limit。PostgreSQL 根据目标的 Database 建立并核对新会话，Schema 名保持独立，SQL 采用新会话的原生名称解析。建立失败时查询不可执行。新建后聚焦编辑器。"
 source = "src/tabs.rs、src/ui.rs（win.new-tab）"
 
 [[component.interaction]]
@@ -260,8 +261,9 @@ result = "与点 ＋ 同一条 `win.new-tab`：新建「查询 N」并聚焦编�
 source = "src/ui.rs（Ctrl+T → win.new-tab）、src/tabs.rs"
 
 [component.sync.linux]
-state = "done"
-spec_hash = "f15835ef1ff4"
+state = "partial"
+note = "PostgreSQL 路由已接线，待合入驱动与连接表单后执行隔离 D03 PostgreSQL 功能探针。"
+spec_hash = "e37a8f7b3dbb"
 evidence = "隔离 X11 test_18_unbound_query.py::test_unbound_queries_and_close_guards 验证加号与 Ctrl+T 创建未绑定草稿且不申请会话。test_20_header_toolbar.py::test_truncated_target_requires_confirmation_for_the_plus 验证可访问描述、确认/取消、失效目标保护与 Ctrl+T 绑定。非溢出时原生动作槽的留白按行为契约 §9 验收。"
 
 [[component]]

@@ -184,6 +184,8 @@ pub struct TabSessionOpened {
     pub latency_millis: u64,
     /// 是否是领养「保存并连接」留下的那条会话（不额外占一条连接）。
     pub adopted: bool,
+    /// Database verified on the PostgreSQL connection opened for this tab.
+    pub physical_database: Option<String>,
 }
 
 /// UI 发给 worker 的指令。
@@ -574,6 +576,7 @@ pub struct ConnectedTab {
     pub capabilities: Vec<String>,
     /// 建连耗时（毫秒）。
     pub latency_millis: u64,
+    pub physical_database: Option<String>,
 }
 
 /// 打开表时 worker 拿到的两部分结果。
@@ -817,7 +820,36 @@ fn fetch_block_reason(query: &ActiveQuery) -> Option<&'static str> {
     None
 }
 
-/// 握手成功后的可展示信息（不含 token）。
+/// Authenticated transport and an OS handle to the process behind that handshake.
+#[derive(Clone)]
+pub(crate) struct Companion {
+    pub(crate) client: BackendClient,
+    pub(crate) pid: u32,
+    pub(crate) process: Option<std::sync::Arc<std::os::fd::OwnedFd>>,
+}
+
+impl std::fmt::Debug for Companion {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Companion")
+            .field("pid", &self.pid)
+            .finish_non_exhaustive()
+    }
+}
+
+fn process_handle(pid: u32) -> Option<Arc<std::os::fd::OwnedFd>> {
+    use std::os::fd::FromRawFd;
+    let pid = libc::pid_t::try_from(pid).ok().filter(|pid| *pid > 0)?;
+    // SAFETY: pidfd_open takes an integer PID and zero flags. A nonnegative
+    // result is an owned descriptor for that exact process, never a reused PID.
+    let descriptor = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
+    (descriptor >= 0).then(|| {
+        // SAFETY: successful pidfd_open returned a fresh descriptor.
+        Arc::new(unsafe { std::os::fd::OwnedFd::from_raw_fd(descriptor as libc::c_int) })
+    })
+}
+
+/// 握手结果。展示字段与浏览路由复用的已认证客户端分开。
 #[derive(Debug, Clone)]
 pub struct ConnectedSnapshot {
     /// `GetVersion` 返回的后端版本。
@@ -832,6 +864,7 @@ pub struct ConnectedSnapshot {
     pub endpoint_path: String,
     /// 后端进程 PID。
     pub backend_pid: u32,
+    pub(crate) companion: Companion,
     /// 端点描述里记录的版本，用于与 `GetVersion` 对照。
     pub endpoint_service_version: String,
     /// 端点记录与 `GetVersion` 是否不一致（不一致时必须展示）。
@@ -1616,6 +1649,7 @@ struct TabSession {
     session_id: String,
     /// 驱动 ID（隔离级别能力与只读判定用）。
     driver: String,
+    physical_database: Option<String>,
     /// 驱动能力位名称（`ConnectResponse.capabilities`；#118 的排序/筛选/总数门控）。
     capabilities: Vec<String>,
     /// 该标签的活动查询。
@@ -1639,6 +1673,7 @@ impl TabSession {
             connection_id: String::new(),
             session_id: String::new(),
             driver: String::new(),
+            physical_database: None,
             capabilities: Vec::new(),
             query: None,
             table: None,
@@ -1979,7 +2014,8 @@ async fn worker_loop(
                         // 归属先登记：之后到达的关闭 / 执行 / 取消请求都能按 tab_id 命中。
                         slots.open(&tab_id);
                         if let Some(adopt) = pooled.take_if(|pooled| {
-                            schema_binding.is_none() && pooled.matches(&profile_id, &params)
+                            params.driver_id != super::postgresql::DRIVER_ID
+                                && schema_binding.is_none() && pooled.matches(&profile_id, &params)
                         }) {
                             eprintln!(
                                 "[tabs] 标签 {tab_id} 领养「保存并连接」的会话 {}",
@@ -1993,6 +2029,7 @@ async fn worker_loop(
                                     connection_id: adopt.connection_id.clone(),
                                     session_id: adopt.session_id.clone(),
                                     driver: adopt.driver.clone(),
+                                    physical_database: None,
                                     capabilities: adopt.capabilities.clone(),
                                     query: None,
                                     table: None,
@@ -2009,6 +2046,7 @@ async fn worker_loop(
                                 capabilities: adopt.capabilities,
                                 latency_millis: 0,
                                 adopted: true,
+                                physical_database: None,
                             };
                             let _ = events
                                 .send(Event::TabSession {
@@ -2041,17 +2079,32 @@ async fn worker_loop(
                         eprintln!("[tabs] 标签 {tab_id} 建立会话");
                         tokio::spawn(async move {
                             let started = Instant::now();
-                            let result = client
-                                .connect_bound_database(*params, &display_name, schema_binding)
-                                .await
-                                .map(|opened| ConnectedTab {
+                            let result = async {
+                                let opened = client
+                                    .connect_bound_database(*params.clone(), &display_name, schema_binding)
+                                    .await?;
+                                let physical_database = match super::postgresql::verify_database(&client, &params, &opened).await {
+                                    Ok(database) => database,
+                                    Err(failure) => {
+                                        if disconnect_session(&client, &opened.connection_id).await.is_err() {
+                                            return Err(ConnectionFailure::Other {
+                                                code: "transport.unconfirmed".to_owned(),
+                                                message: failure.detail().to_owned(),
+                                            });
+                                        }
+                                        return Err(failure);
+                                    }
+                                };
+                                Ok(ConnectedTab {
                                     connection_id: opened.connection_id,
                                     session_id: opened.session_id,
                                     driver_id: opened.driver_id,
                                     capabilities: opened.capabilities,
                                     latency_millis: u64::try_from(started.elapsed().as_millis())
                                         .unwrap_or(u64::MAX),
-                                });
+                                    physical_database,
+                                })
+                            }.await;
                             if let Err(error) = sender.send(Command::Task(TaskUpdate::TabConnected {
                                 tab_id,
                                 attempt,
@@ -2504,6 +2557,18 @@ async fn worker_loop(
                             continue;
                         }
                         let mut object = *reference;
+                        if tab.driver == super::postgresql::DRIVER_ID
+                            && (tab.physical_database.as_deref() != super::postgresql::database(&object)
+                                || object.catalog.is_empty() || object.schema.is_empty() || object.name.is_empty())
+                        {
+                            send_tab_table(&events, &tab_id, tab.attempt, TableEvent::Failed(
+                                TableFailure::Other {
+                                    code: "postgresql.object_scope_mismatch".to_owned(),
+                                    message: crate::l10n::t("object_tree.target_unavailable").to_owned(),
+                                },
+                            )).await;
+                            continue;
+                        }
                         // 标签的会话是唯一归属：对象引用里带的浏览会话一律覆盖，
                         // 否则会把表读到浏览会话上，事务与编辑就落到别的连接里去了。
                         object.session_id.clone_from(&tab.session_id);
@@ -3163,6 +3228,7 @@ async fn worker_loop(
                                     tab.connection_id = connected.connection_id.clone();
                                     tab.session_id = connected.session_id.clone();
                                     tab.driver = connected.driver_id.clone();
+                                    tab.physical_database.clone_from(&connected.physical_database);
                                     tab.capabilities = connected.capabilities.clone();
                                     eprintln!(
                                         "[tabs] 标签 {tab_id} 的会话已建立：{}（{connection_id}，{} ms）",
@@ -3182,6 +3248,7 @@ async fn worker_loop(
                                                 capabilities: connected.capabilities,
                                                 latency_millis: connected.latency_millis,
                                                 adopted: false,
+                                                physical_database: connected.physical_database,
                                             }),
                                             release: Ok(()),
                                         })
@@ -5395,6 +5462,11 @@ fn snapshot(supervisor: &BackendSupervisor, session: &Session) -> ConnectedSnaps
         transport: session.endpoint.transport_label(),
         endpoint_path: supervisor.endpoint_path().display().to_string(),
         backend_pid: session.endpoint.pid,
+        companion: Companion {
+            client: session.client.clone(),
+            pid: session.endpoint.pid,
+            process: process_handle(session.endpoint.pid),
+        },
         endpoint_service_version: session.endpoint.service_version.clone(),
         version_mismatch: session.version_mismatch,
         started_by_frontend: supervisor.owns_backend(),

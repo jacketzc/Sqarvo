@@ -29,6 +29,7 @@ style.slot = "workspace.content"
 style.metrics = ["table_top_height", "table_top_button", "query_toolbar_item_gap", "query_toolbar_icon_text_gap", "table_top_padding", "table_tool_button_radius"]
 a11y.name = "表结构设计器"
 impl_notes = [
+  "PostgreSQL 设计工作区以目标 Database 的浏览会话和保存档案修订确认归属，结构租约核对目标 Database。",
   "表名称行随工作区宽度调整，按 workspace-model.md §3 分配名称框与库或 Schema 名的空间。",
   "名称框在名称行内垂直居中，沿用数据表字段输入的中性填充与焦点反馈。可编辑名称使用主题前景，已有表等名称只读状态可聚焦和选取文字。",
   "已有表与数据浏览身份独立。重复设计同一档案、库、Schema 和原名时复用标签。新建使用独立草稿身份。",
@@ -48,7 +49,8 @@ result = "在独立标签进入表设计，状态说明读取中、失败、只�
 source = "src/tabs/design.rs::TabSet::open_design"
 
 [component.sync.linux]
-state = "done"
+state = "partial"
+note = "PostgreSQL 多 Database 结构租约待后端驱动能力及隔离功能验收。"
 spec_hash = "b25c43cd81d8"
 evidence = "test_40_table_design.py 验证已有表名称可聚焦且拒绝键盘修改、窄工作区新建名称可编辑，以及关闭保护和视图变更后的草稿。test_43_design_chrome.py 验证键鼠互斥导航、名称焦点内文本撤销、跨页 Ctrl+Z、切回原工作区的底栏，以及零额外业务 RPC。test_41_design_workspace_lease.py 复验租约保护。test_44_schema_designer.py 验证实际新建后的正式标签和只读名称，以及外部结构变更后的草稿保留。隔离 test_committed_sqlite_creation_rejects_replacement_with_restored_cookie[table] 复验同名表重建并恢复目录版本后保留草稿标签。"
 

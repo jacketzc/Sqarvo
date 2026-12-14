@@ -26,7 +26,7 @@ pub(super) struct DesignWorkspace {
     data_run: RefCell<Option<view_data::ViewDataRun>>,
     refresh_after_data: Cell<bool>,
     browse_session: String,
-    profile_revision: u64,
+    pub(super) profile_revision: u64,
     invalidated: Cell<bool>,
     retired: Cell<bool>,
     read: RefCell<Option<glib::JoinHandle<()>>>,
@@ -190,8 +190,27 @@ impl TabSet {
         revision: u64,
         reference: &ObjectRef,
         existing: bool,
+        new_view: bool,
     ) -> Result<(), String> {
-        let resource = ResourceIdentity::new(profile, reference);
+        let Some(registry) = self.context.registry.as_ref().filter(|registry| {
+            registry.owns_browse_object(profile, reference)
+                && registry
+                    .profile_database_params(profile, revision, &reference.catalog)
+                    .is_some()
+        }) else {
+            return Err(crate::l10n::t("object_tree.target_unavailable").to_owned());
+        };
+        let mut resource = ResourceIdentity::new(profile, reference);
+        if !existing
+            && registry.is_postgresql(profile)
+            && reference.kind == ObjectKind::Schema as i32
+        {
+            resource.object.schema.clone_from(&reference.name);
+            resource.object.kind = ObjectKind::Table as i32;
+        }
+        if new_view {
+            resource.object.kind = ObjectKind::View as i32;
+        }
         if existing
             && let Some(tab) = self.tabs().into_iter().find(|tab| {
                 tab.current_design_resource().as_ref() == Some(&resource)
@@ -228,7 +247,7 @@ impl TabSet {
             }
         };
         let name = if existing { &reference.name } else { "" };
-        let scope = scope_label(reference);
+        let scope = scope_label(&resource.object);
         let (page, view): (Rc<dyn DesignPage>, _) =
             if resource.object.kind == ObjectKind::View as i32 {
                 let driver = self
@@ -404,7 +423,9 @@ impl TabSet {
                 registry
                     .saved(&resource.profile_id)
                     .is_some_and(|saved| saved.revision == design.profile_revision)
-                    && registry.session_for_key(&resource.profile_id).as_deref()
+                    && registry
+                        .browse_session_for_object(&resource.profile_id, &resource.object)
+                        .as_deref()
                         == Some(&design.browse_session)
             })
     }
@@ -446,7 +467,12 @@ impl TabSet {
             }
         } else {
             let scope = &resource.object;
-            let kind = if scope.schema.is_empty() {
+            let postgresql = self
+                .context
+                .registry
+                .as_ref()
+                .is_some_and(|registry| registry.is_postgresql(&resource.profile_id));
+            let kind = if postgresql || scope.schema.is_empty() {
                 CatalogKind::Database
             } else {
                 CatalogKind::Schema
@@ -455,7 +481,11 @@ impl TabSet {
                 connection_key: resource.profile_id.clone(),
                 query_session: None,
                 kind,
-                name: Some(scope.name.clone()),
+                name: Some(if postgresql {
+                    scope.catalog.clone()
+                } else {
+                    scope.name.clone()
+                }),
             }
         }
     }

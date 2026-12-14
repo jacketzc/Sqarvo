@@ -14,6 +14,16 @@ impl SqlPage {
         self.pending_sql_file.replace(Some(script));
     }
 
+    pub(crate) fn sql_file_target(&self) -> Option<ScriptTarget> {
+        let pending = self.pending_sql_file.borrow();
+        let script = pending.as_ref()?;
+        Some(ScriptTarget {
+            profile_id: script.profile.clone(),
+            revision: script.revision,
+            catalog: script.catalog.clone(),
+        })
+    }
+
     pub(crate) fn take_sql_file(&self) -> Option<ConfirmedScript> {
         let script = self.pending_sql_file.take()?;
         self.editor.view().set_editable(true);

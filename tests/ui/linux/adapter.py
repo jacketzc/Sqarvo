@@ -32,6 +32,10 @@ class UIError(RuntimeError):
     """自动化操作失败（找不到控件 / 条件超时 / 接口不支持）。"""
 
 
+class PointerNotReady(UIError):
+    """AT-SPI exposes the target before GTK allocates it for pointer input."""
+
+
 # ---------- 基础读取 ----------
 
 def role(acc) -> str:
@@ -315,7 +319,7 @@ def _pointer_target(acc, horizontal_fraction, vertical_fraction=0.5, client_orig
     bounds = (visible_bounds() if within is None else
               wait_until(visible_bounds, 5, f"{target} allocated inside {role(within)}|{nm(within)}"))
     if bounds is None:
-        raise UIError(f"no visible bounds for {target}")
+        raise PointerNotReady(f"no visible bounds for {target}")
     # GTK4 reports (0, 0) for SCREEN coordinates. Offset the window-relative
     # AT-SPI bounds by the X11 client's origin on the private display.
     x, y = client_origin if client_origin is not None else _pointer_origin()

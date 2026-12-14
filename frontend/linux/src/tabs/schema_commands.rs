@@ -150,6 +150,7 @@ impl TabSet {
         self: &Rc<Self>,
         profile: &str,
         revision: u64,
+        catalog: &str,
     ) -> Result<Lease, String> {
         let registry = self
             .context
@@ -157,7 +158,7 @@ impl TabSet {
             .as_ref()
             .ok_or_else(target_unavailable)?;
         let params = registry
-            .params_for_key(profile)
+            .profile_database_params(profile, revision, catalog)
             .filter(|_| self.backend_ready.get())
             .ok_or_else(target_unavailable)?;
         let attempt = NEXT_SESSION_ATTEMPT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -433,7 +434,9 @@ impl TabSet {
         revision: u64,
         target: SchemaTarget,
     ) -> Result<ReadSnapshotResponse, String> {
-        let lease = self.open_schema_lease(profile, revision).await?;
+        let lease = self
+            .open_schema_lease(profile, revision, &target.catalog)
+            .await?;
         lease.read_snapshot(self, target).await
     }
 
@@ -444,7 +447,15 @@ impl TabSet {
         objects: Vec<ObjectRef>,
         action: Action,
     ) -> Result<(Lease, PreviewPlanResponse), String> {
-        let lease = self.open_schema_lease(profile, revision).await?;
+        let Some(first) = objects.first() else {
+            return Err(target_unavailable());
+        };
+        if objects.iter().any(|object| object.catalog != first.catalog) {
+            return Err(target_unavailable());
+        }
+        let lease = self
+            .open_schema_lease(profile, revision, &first.catalog)
+            .await?;
         let mut steps = Vec::with_capacity(objects.len());
         for object in objects {
             let snapshot = lease.read_snapshot(self, target_of(&object)).await?;

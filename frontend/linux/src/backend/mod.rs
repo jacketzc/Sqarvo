@@ -22,6 +22,7 @@ pub(crate) mod execution;
 pub mod mcp_access;
 pub mod mcp_server;
 pub mod metadata;
+pub(crate) mod postgresql;
 pub mod query;
 pub mod routing;
 pub mod supervisor;

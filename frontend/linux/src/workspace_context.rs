@@ -59,6 +59,7 @@ pub fn object_scope(reference: &ObjectRef) -> Option<ObjectRef> {
         _ if !reference.schema.is_empty() => {
             scope.kind = ObjectKind::Schema as i32;
             scope.name.clone_from(&reference.schema);
+            scope.schema.clear();
         }
         _ if !reference.catalog.is_empty() => {
             scope.kind = ObjectKind::Catalog as i32;

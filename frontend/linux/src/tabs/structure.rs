@@ -257,42 +257,12 @@ impl TabSet {
         if registry.session_for_key(&owner.profile) != owner.browse_session {
             return;
         }
-        let mut change = Change {
-            sql_names: true,
-            ..Default::default()
-        };
-        for hint in run.structure_hints.iter().take(count) {
-            match hint {
-                StructureHint::None => (),
-                StructureHint::Catalogs(catalogs) => {
-                    for catalog in catalogs.iter().filter(|catalog| !catalog.is_empty()) {
-                        if !change.catalogs.contains(catalog) {
-                            change.catalogs.push(catalog.clone());
-                        }
-                    }
-                }
-                StructureHint::Objects(targets) => {
-                    for target in targets.iter().filter(|target| !target.catalog.is_empty()) {
-                        let kind = match target.kind {
-                            StructureKind::Table => ObjectKind::Table,
-                            StructureKind::View => ObjectKind::View,
-                        };
-                        let object = ObjectRef {
-                            catalog: target.catalog.clone(),
-                            kind: kind as i32,
-                            name: target.name.clone(),
-                            ..Default::default()
-                        };
-                        if !change.views_in_catalogs.contains(&target.catalog) {
-                            change.views_in_catalogs.push(target.catalog.clone());
-                        }
-                        if !change.objects.contains(&object) {
-                            change.objects.push(object);
-                        }
-                    }
-                }
-            }
-        }
+        let change = query_structure_change(
+            &run.driver_id,
+            run.actual_catalog.as_deref(),
+            &run.structure_hints,
+            count,
+        );
         self.publish_structure_change(&owner.profile, owner.revision, Some(&run.tab_id), &change);
     }
 
@@ -376,6 +346,72 @@ impl TabSet {
     }
 }
 
+fn query_structure_change(
+    driver: &str,
+    actual_catalog: Option<&str>,
+    hints: &[StructureHint],
+    count: usize,
+) -> Change {
+    let postgresql = driver == crate::backend::postgresql::DRIVER_ID;
+    // PostgreSQL's analyzer folds unquoted names and preserves quoted case.
+    let mut change = Change {
+        sql_names: !postgresql,
+        ..Default::default()
+    };
+    let mut add_catalog = |catalog: &str| {
+        if !catalog.is_empty() && !change.catalogs.iter().any(|known| known == catalog) {
+            change.catalogs.push(catalog.to_owned());
+        }
+    };
+    for hint in hints.iter().take(count) {
+        match hint {
+            StructureHint::None => (),
+            StructureHint::Catalogs(catalogs) => {
+                if postgresql {
+                    if let Some(catalog) = actual_catalog {
+                        add_catalog(catalog);
+                    }
+                } else {
+                    for catalog in catalogs {
+                        add_catalog(catalog);
+                    }
+                }
+            }
+            StructureHint::Objects(targets) => {
+                for target in targets.iter().filter(|target| !target.catalog.is_empty()) {
+                    let schema = target.schema.as_deref().unwrap_or_default();
+                    if postgresql
+                        && (Some(target.catalog.as_str()) != actual_catalog || schema.is_empty())
+                    {
+                        if let Some(catalog) = actual_catalog {
+                            add_catalog(catalog);
+                        }
+                        continue;
+                    }
+                    let kind = match target.kind {
+                        StructureKind::Table => ObjectKind::Table,
+                        StructureKind::View => ObjectKind::View,
+                    };
+                    let object = ObjectRef {
+                        catalog: target.catalog.clone(),
+                        schema: schema.to_owned(),
+                        kind: kind as i32,
+                        name: target.name.clone(),
+                        ..Default::default()
+                    };
+                    if !change.views_in_catalogs.contains(&target.catalog) {
+                        change.views_in_catalogs.push(target.catalog.clone());
+                    }
+                    if !change.objects.contains(&object) {
+                        change.objects.push(object);
+                    }
+                }
+            }
+        }
+    }
+    change
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -457,5 +493,45 @@ mod tests {
             ..table("north", "peer")
         };
         assert!(change.affects_completion("north", &fields("north", "peer"), Some(&[view])));
+    }
+    #[test]
+    fn postgresql_ddl_refresh_keeps_the_physical_database_and_qualified_schema() {
+        use sqarvo_sql_analysis::structure::StructureTarget;
+        let target = |catalog: &str| StructureTarget {
+            catalog: catalog.into(),
+            schema: Some("Sales".into()),
+            kind: StructureKind::Table,
+            name: "Orders".into(),
+        };
+        let hints = [
+            StructureHint::Objects(vec![target("Connected.Database")]),
+            StructureHint::Objects(vec![target("Sales")]),
+        ];
+        let precise = query_structure_change("postgresql", Some("Connected.Database"), &hints, 1);
+        assert!(precise.catalogs.is_empty());
+        let [object] = precise.objects.as_slice() else {
+            panic!("one exact target expected");
+        };
+        assert_eq!(
+            (
+                object.catalog.as_str(),
+                object.schema.as_str(),
+                object.name.as_str()
+            ),
+            ("Connected.Database", "Sales", "Orders")
+        );
+        assert!(!precise.matches(&ObjectRef {
+            schema: "sales".into(),
+            ..object.clone()
+        }));
+        assert!(!precise.matches(&ObjectRef {
+            catalog: "Sales".into(),
+            ..object.clone()
+        }));
+        let broad = query_structure_change("postgresql", Some("Connected.Database"), &hints, 2);
+        assert_eq!(broad.catalogs, ["Connected.Database"]);
+        let unknown = query_structure_change("postgresql", None, &hints, 2);
+        assert!(unknown.catalogs.is_empty());
+        assert!(unknown.objects.is_empty());
     }
 }

@@ -176,6 +176,15 @@ pub struct BackendClient {
 }
 
 impl BackendClient {
+    #[cfg(test)]
+    pub(crate) fn test_client() -> Self {
+        Self {
+            channel: Endpoint::from_static("http://127.0.0.1:1").connect_lazy(),
+            token: "test-companion".to_owned(),
+            transport: "test".to_owned(),
+        }
+    }
+
     /// 按端点描述建立 Channel（不发起 RPC）。
     pub async fn connect(endpoint: &EndpointInfo) -> Result<Self, BackendError> {
         let failed = || BackendError::ConnectFailed {
@@ -216,6 +225,10 @@ impl BackendClient {
             token: endpoint.token.clone(),
             transport: endpoint.transport_label(),
         })
+    }
+
+    pub(crate) fn same_instance(&self, other: &Self) -> bool {
+        self.token == other.token
     }
 
     /// 共用的 Channel，供后续业务客户端（#27 连接对话框、#28 SQL 执行）复用。

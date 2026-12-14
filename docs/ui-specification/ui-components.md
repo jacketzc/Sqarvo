@@ -1685,11 +1685,11 @@ kind `container` · status `active` · parent `inspector.object.ddl`
 | `object_tree.tree.row` | 　　行模板（箭头 · 图标 · 名称 · 状态） | row | active | done |
 | `object_tree.tree.row.expander` | 　　　行首箭头 | control | active | done |
 | `object_tree.tree.row.conn` | 　　　连接行 | row | active | done |
-| `object_tree.tree.row.catalog` | 　　　库 / Schema 行 | row | active | done |
-| `object_tree.tree.row.group` | 　　　资源分类行 | row | active | done |
+| `object_tree.tree.row.catalog` | 　　　库 / Schema 行 | row | active | partial |
+| `object_tree.tree.row.group` | 　　　资源分类行 | row | active | partial |
 | `object_tree.tree.row.object` | 　　　资源对象行 | row | active | done |
 | `object_tree.tree.row.field` | 　　　列 / 索引 / 触发器行 | row | removed | 已清 |
-| `object_tree.tree.row.placeholder` | 　　　辅助行（读取中 / 加载更多 / 重试 / 空说明） | row | active | done |
+| `object_tree.tree.row.placeholder` | 　　　辅助行（读取中 / 加载更多 / 重试 / 空说明） | row | active | partial |
 | `object_tree.search` | 　对象树搜索区 | container | active | done |
 | `object_tree.search.box` | 　　搜索输入框 | control | active | done |
 | `object_tree.search.status` | 　　搜索状态行 | control | active | done |
@@ -1710,8 +1710,8 @@ kind `container` · status `active` · parent `inspector.object.ddl`
 | `object_tree.header.collapse_all` | 　　全部折叠 | control | active | done |
 | `object_tree.header.more` | 　　导航更多菜单 | control | active | done |
 | `object_tree.header.more.clear_selection` | 　　　清除选择 | item | active | done |
-| `object_tree.search.remote` | 　　搜索已连接的数据库 | item | active | done |
-| `object_tree.ctx_menu.commands` | 　　公共对象命令 | item | active | done |
+| `object_tree.search.remote` | 　　搜索已连接的数据库 | item | active | partial |
+| `object_tree.ctx_menu.commands` | 　　公共对象命令 | item | active | partial |
 | `object_tree.ctx_menu.commands.ddl` | 　　　对象 DDL 对话框 | container | active | done |
 | `object_tree.ctx_menu.commands.recovery` | 　　　结构操作恢复 | container | removed | 已清 |
 | `object_tree.ctx_menu.run_sql_file` | 　　库菜单 → 运行 SQL 文件… | item | active | done |
@@ -1795,13 +1795,13 @@ kind `row` · status `active` · parent `object_tree.tree.row`
 
 - 无障碍：可访问名「（行内容：库或 Schema 名）」
 - 图标：`object.catalog`、`object.schema`
-- 同步：Linux done（tests/ui/linux/test_04_tree.py::test_navigation_pointer_and_filter：库单击与 Enter 浏览固定页；tests/ui/linux/test_04_tree.py::test_tree_navigation：独立展开；objects_target_follows_the_selected_node_kind 单测核对 Schema 作用域。）
+- 同步：Linux partial（PostgreSQL 路由已接线，待合入驱动与连接表单后执行隔离 D03 PostgreSQL 功能探针。）
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| click | 主动单击正文 | 选择完整库或 Schema 范围并浏览固定 Objects。 | `src/ui.rs::objects_target` |
-| double_click | 主动双击正文 | 第一击浏览一次，第二击展开或收起。 | `src/tree.rs::TreePanel::activate_row` |
-| load | 展开库或 Schema | 无 Schema 层的库与 Schema 节点创建支持的分组；驱动声明 Schema 层时按需读取该层。 | `src/tree.rs::TreePanel::child_source` |
+| click | 主动单击正文 | 选择完整库或 Schema 范围。PostgreSQL 的 Database 行只选择数据库，Schema 行按实际浏览会话列出固定 Objects 的表。其他驱动按各自层级浏览固定 Objects。 | `src/ui.rs::objects_target` |
+| double_click | 主动双击正文 | 第一击选择行并在适用时浏览 Objects，第二击展开或收起。 | `src/tree.rs::TreePanel::activate_row` |
+| load | 展开库或 Schema | 无 Schema 层的库与 Schema 节点创建支持的分组。PostgreSQL 展开 Database 才按需建立该库的浏览会话并分页读取 Schema。连接失败或达到额外浏览会话上限时显示可重试的错误。已确认的 PostgreSQL 库级 DDL 作废该库已加载的旧 Schema 页，并从同一物理会话重读。 | `src/tree.rs::TreePanel::child_source` |
 
 ### `object_tree.tree.row.group` 资源分类行
 
@@ -1809,8 +1809,8 @@ kind `row` · status `active` · parent `object_tree.tree.row`
 
 - 无障碍：可访问名「（行内容：分组名）」
 - 图标：`tree.group.tables`、`tree.group.views`、`object.function`、`object.trigger`
-- 同步：Linux done（test_39_object_categories.py 与 s25_mariadb_objects_probe.py 验证两种驱动的分类能力、真实分类及数据库权限范围。）
-- 实现备注：按 Tables、Views、Functions、Procedures、Triggers 顺序列出当前连接支持的分类。SQLite 包含触发器，MariaDB 包含函数、过程和触发器。
+- 同步：Linux partial（PostgreSQL 路由已接线，待合入驱动与连接表单后执行隔离 D03 PostgreSQL 功能探针。）
+- 实现备注：按 Tables、Views、Functions、Procedures、Triggers 顺序列出当前连接支持的分类。SQLite 包含触发器，MariaDB 包含函数、过程和触发器。PostgreSQL 在 Schema 下提供 Tables 和 Views，元数据请求保留 Database、Schema 和会话。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
@@ -1848,11 +1848,11 @@ kind `row` · status `active` · parent `object_tree.tree.row`
 - 样式：尺寸 `navigation_row_height`、`font_status`
 - 无障碍：可访问名「（行内容：加载状态或可用操作）」
 - 图标：`tree.note.loading`、`tree.note.warning`、`tree.note.info`
-- 同步：Linux done（tests/ui/linux/test_04_tree.py::test_filter_can_page_without_matches：无匹配手动分页一次；tests/ui/linux/test_04_tree.py::test_local_refresh_error_can_retry_while_filtered：真实读取失败保留旧数据、一次手动重试；隔离 GTK page_failure_keeps_loaded_rows_and_only_unsupported_hides_a_group。）
+- 同步：Linux partial（PostgreSQL 16/18 的多 Database 探针已在临时组合验证。待正式集成驱动能力后复验。）
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| click | 当前层有加载更多或重试 | 显式读取相应页。辅助动作保留原逻辑选择；刷新失败保留已读取数据。 | `src/tree.rs::TreePanel::activate_row` |
+| click | 当前层有加载更多或重试 | 显式读取相应页。辅助动作保留原逻辑选择。普通刷新失败保留已读取数据。PostgreSQL 浏览会话失效时移除旧 Schema；重试在原伴生进程核对并释放该次请求的会话，再建立目标库会话。原进程退出得到确认后回收其浏览额度。 | `src/tree.rs::TreePanel::activate_row` |
 | load | 读取中、空数据、读取失败或权限不足 | 按真实结果显示不同状态。只有分页和重试行可以主动激活。 | `src/tree.rs::TreePanel::finish_page` |
 | right_click | 辅助行 | 保持当前逻辑选择和工作区。 | `src/tree.rs::TreePanel::install_handlers` |
 
@@ -2118,11 +2118,11 @@ kind `item` · status `active` · parent `object_tree.search`
 
 - 样式：槽位 `sidebar`
 - 无障碍：可访问名「搜索已连接的数据库 / 返回本地筛选」；Tab 从 Connections 的更多菜单进入
-- 同步：Linux done（test_04_tree.py::test_navigation_pointer_and_filter：空关键词禁用，显式菜单操作才派发 MetadataHub 请求，返回本地保留关键词。隔离 GTK 的 late_remote_responses_leave_new_local_projection_untouched 验证迟到回包。）
+- 同步：Linux partial（PostgreSQL 路由已接线，待合入驱动与连接表单后执行隔离 D03 PostgreSQL 功能探针。）
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| click | 更多菜单打开且有非空白关键词；空白时禁用并提示输入关键词 | 本地模式下执行显式远程搜索。Tooltip 与状态说明目录和各库仅取第一页。远程模式下返回本地并保留关键词。返回本地、改词或清词会使旧请求失效。 | `src/tree.rs::TreePanel::search_now` |
+| click | 更多菜单打开且有非空白关键词；空白时禁用并提示输入关键词 | 本地模式下执行显式远程搜索。Tooltip 与状态说明仅取首页。PostgreSQL 在已打开的 Database 内按 Schema 搜索表和视图，每库最多搜索前 16 个 Schema，返回完整 Database 与 Schema 路径。远程模式下返回本地并保留关键词。返回本地、改词或清词会使旧请求失效。参与搜索的 PostgreSQL 浏览会话失效时移除该库旧结果。读取仍在进行时作废该轮请求并返回本地筛选。 | `src/tree.rs::TreePanel::search_now` |
 
 ### `object_tree.ctx_menu.commands` 公共对象命令
 
@@ -2130,12 +2130,12 @@ kind `item` · status `active` · parent `object_tree.ctx_menu`
 
 - 样式：槽位 `overlay`；尺寸 `font_ui`
 - 无障碍：可访问名「设计表 / 新建表 / 设计视图 / 新建视图 / 查看 DDL / 复制名称 / 复制限定名称 / 复制 DDL / 重命名表 / 清空表 / 截断表 / 删除表 / 删除视图 / 刷新」
-- 同步：Linux done（test_39_object_commands.py 验证多选、剪贴板、真实 DDL、精确刷新与事务草稿保留。test_40_table_design.py 验证共享设计标签。test_44_schema_object_commands.py 在 S29 release 隔离 runner 中验证正式计划、改名身份迁移、精确删除以及数据、SQL 结果和事务游标冲突。 S30 test_45_view_design.py 核对普通视图对象入口及可用删除；test_45_structure_linkage.py 核对表改名、删除与工作区联动。 V07 隔离 test_48_table_actions.py 两处入口确认、取消和 SQLite 截断隐藏，独立 SQLite 回读。 同文件符号链接的档案用例验证草稿阻止派发及原标签刷新。 断线查询草稿用例经两个菜单验证本地删除标记保留、同文件别名及触发器保护，以及清空同域无关和异域表。Objects 入口另验证无结算回执时阻止同域无关操作，并独立回读 SQLite。）
+- 同步：Linux partial（PostgreSQL 16/18 的多 Database 探针已在临时组合验证。待正式集成驱动能力后复验。）
 - 实现备注：按稳定的档案、会话、库、Schema、种类和原始对象名派发。DDL 命令随能力开放，实际读取由数据库权限控制。批量复制仅使用 Objects 当前可见的已选行。限定名称按连接方言引用标识符。异步复制时验证捕获目标和最新复制动作，剪贴板超限时保留原值。设计表与新建表进入独立的本地设计工作区。只有声明表设计能力的表或 Tables 分组提供相应操作。普通视图以独立标签读取或设计。新建和删除入口按驱动及连接能力开放，删除仍由作用域快照复核。重命名通过小型桌面模态输入目标名称。表与视图批量删除分别限于当前可见、同一命名空间且明确选中的同种对象，缺少驱动安全能力时隐藏。各动作使用只读计划核对服务端确切目标，默认取消。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| click | 对象身份仍有效；查看 DDL 或复制 DDL 需要单一对象及读取能力 | 复制真实名称或 DDL，打开只读 DDL 对话框，或刷新该范围的 Objects、已展开树分类和相关 Inspector。实际权限拒绝保留原有剪贴板。表设计命令打开或复用独立设计标签。表改名与删除先展示完整计划，再校验草稿、结构身份、事务和游标。明确确认后派发。成功、部分生效及未知按实际结算范围刷新。失败或无法继续时显示原因。 | `src/object_commands.rs::Commands::execute` |
+| click | 对象身份仍有效；查看 DDL 或复制 DDL 需要单一对象及读取能力 | 复制真实名称或 DDL，打开只读 DDL 对话框，或刷新该范围的 Objects、已展开树分类和相关 Inspector。实际权限拒绝保留原有剪贴板。表设计命令打开或复用独立设计标签。PostgreSQL 使用同档案指定的 Database 建立结构租约，保留完整 Schema 和对象名。表改名与删除先展示完整计划，再校验草稿、结构身份、事务和游标。明确确认后派发。成功、部分生效及未知按实际结算范围刷新。失败或无法继续时显示原因。 | `src/object_commands.rs::Commands::execute` |
 | click | 单选表且驱动声明能力。SQLite 仅清空；MariaDB 支持清空和截断。只读连接显示禁用原因。 | 一次确认显示连接、完整限定表名、DELETE 触发器、外键、自增值和隐式提交语义。取消不写入。根据服务端验证的物理域保护相关连接的活动事务、游标与草稿。断线草稿按最后可验证的表和物理域判断。异域可继续。同域无关表仅在断线标签只剩本地草稿、游标已关闭且写入与事务状态均已确认时放行。派发前在原生锁内复核同域无关表。可能受影响或无法验证时保留草稿并阻止操作。执行进度窗口为非模态。操作结果使用随内容调整的原生提示框。受影响数据库域的旧编辑证明在派发和结算期间锁定。锁内复核明确拒绝且未派发时保留原证明。确认成功后刷新相关数据页，旧可编辑查询结果变为只读。未确认终态时提示核对数据库和重新打开工作区。 | `src/tabs/table_actions.rs::TabSet::confirm_table_action` |
 
 ### `object_tree.ctx_menu.commands.ddl` 对象 DDL 对话框
@@ -2163,11 +2163,11 @@ kind `item` · status `active` · parent `object_tree.ctx_menu`
 
 - 无障碍：可访问名「运行 SQL 文件…」；Tab 在菜单内用方向键选择，Enter 打开
 - 原生控件：gtk:GtkPopoverMenu
-- 同步：Linux done（用例 tests/ui/linux/test_49_sql_files.py 与 v04_mariadb_sql_files_probe.py 覆盖库菜单。）
+- 同步：Linux done（用例 tests/ui/linux/test_49_sql_files.py 与 v04_mariadb_sql_files_probe.py 覆盖库菜单。临时组合的 PostgreSQL 16.16 与 18.7 隔离 d03_postgresql_routing_probe.py 核对跨库菜单、当前 Database 与脚本完成状态。）
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| click | 右键菜单捕获了可用库或 schema | 以右键库行作为目标打开 SQL 文件选择器，读取成功后走 shell.menu.run_sql_file.confirm。 | `src/tree.rs::TreePanel::menu_action、src/ui/sql_files.rs::choose` |
+| click | 右键菜单捕获了可用库或 schema | 以右键库或 Schema 行作为目标打开 SQL 文件选择器。PostgreSQL 的 Schema 行使用其所属 Database，读取成功后走 shell.menu.run_sql_file.confirm。 | `src/tree.rs::TreePanel::menu_action、src/ui/sql_files.rs::choose` |
 
 ## Objects 固定页（`objects_page`）
 
@@ -2182,7 +2182,7 @@ kind `item` · status `active` · parent `object_tree.ctx_menu`
 | `objects_page.toolbar.refresh` | 　　刷新对象范围 | control | active | done |
 | `objects_page.toolbar.more` | 　　更多对象操作 | control | active | done |
 | `objects_page.filter` | 　Objects 检索框 | control | active | done |
-| `objects_page.table` | 　三列表格（行号 · 表名 · 类型） | container | active | done |
+| `objects_page.table` | 　三列表格（行号 · 表名 · 类型） | container | active | partial |
 | `objects_page.table.columns` | 　　列显隐 | control | active | done |
 | `objects_page.table.row` | 　　行模板（行号 · 图标 + 名称 · 类型） | row | active | done |
 | `objects_page.table.row.menu` | 　　　对象行菜单 | container | active | done |
@@ -2300,7 +2300,8 @@ kind `container` · status `active` · parent `objects_page`
 - 无障碍：可访问名「对象列表」；Tab 可聚焦；Tab 进入后用方向键访问对象
 - 原生控件：gtk:GtkColumnView
 - 自绘：WinUI 3 没有等价的列式表格控件：GridView 不支持「虚拟化 + 可拖列宽 + 行号列」三者组合，ItemsControl 的虚拟化不带列宽状态；这里按 Linux 同口径自绘虚拟化三列表格（§7.1）。
-- 同步：Linux done（test_15_refresh_regressions.py::test_objects_sorted_visible_row_selection_and_inspector：本地排序、选择、刷新、Enter 与 RPC 增量。test_objects_filter_at_each_density_in_narrow_workspace 验证三档检索。test_38_objects_width.py 验证原生列头拖动和双击适配。 S30 test_15_refresh_regressions.py::test_sql_editor_ddl_refreshes_objects_on_reentry 验证 SQL DDL 联动单次重载。）
+- 平台差异：Linux：PostgreSQL 对象列表和行操作使用当前 Schema 的完整限定名与 Database 浏览会话。
+- 同步：Linux partial（PostgreSQL 路由已接线，待合入驱动与连接表单后执行隔离 D03 PostgreSQL 功能探针。）
 - 实现备注：GtkColumnView 复用公共网格呈现与 Rows 选择语义。初次加载和切换作用域时从空选择开始。选择以浏览会话、库、Schema、类型及名称核对。默认列序「行号 → 表名 → 类型」，列顺序固定。驱动按作用域支持的可选元数据列位于默认列后方。行号列使用 table_grid_row_number_width，固定且不可拖；表名列扩展、可拖，初值 column_width；类型列沿用 OBJECTS_KIND_COLUMN_WIDTH。Linux 复用 S11 网格的背景、行高、表头、字体、内距、分隔线和选中态。网格无独立外框，沿用页面根容器的 gap_xl 左右边距，与页首及统计信息对齐。横竖滚动条常驻可见（overlay_scrolling(false)）：把「表名」拖宽后仍能滚回行号列。切换密度时按当前档恢复列宽，保留列显隐、对象与选择，本地操作零额外 RPC。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
@@ -3043,11 +3044,11 @@ kind `control` · status `active` · parent `shell.menu.run_sql_file`
 - 样式：槽位 `dialogs`
 - 无障碍：可访问名「运行 SQL 文件？」；Tab 默认取消，Tab 切到运行，Escape 取消
 - 原生控件：gtk:AdwAlertDialog
-- 同步：Linux done（用例 tests/ui/linux/test_49_sql_files.py 与 v04_mariadb_sql_files_probe.py 覆盖确认、取消确认和自身导出恢复。后端 query_execute_ownership 并发用例覆盖运行、取消结算及退役等待期间保存其他档案。）
+- 同步：Linux done（用例 tests/ui/linux/test_49_sql_files.py 与 v04_mariadb_sql_files_probe.py 覆盖确认、取消确认和自身导出恢复。后端 query_execute_ownership 并发用例覆盖运行、取消结算及退役等待期间保存其他档案。 临时组合的 PostgreSQL 16.16 与 18.7 隔离 test_peer_sql_file_uses_the_confirmed_physical_database 核对确认的第二库、脚本内 current_database() 守卫和完成状态。）
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| click | 已读取有效 SQL 文件和捕获目标连接及数据库 | 展示文件、连接、数据库、结果行丢弃及写入和部分执行风险。确认后创建独立查询会话，后端在执行租约内复核实际默认库，在共享档案锁内复核原档案修订并派发，入队后即可保存其他档案。对象树或活动标签切换不重定向。取消、上下文核实失败时不执行。 | `src/ui/sql_files.rs::confirm、src/tabs/sql_files.rs::TabSet::dispatch_sql_file` |
+| click | 已读取有效 SQL 文件和捕获目标连接及数据库 | 展示文件、连接、数据库、结果行丢弃及写入和部分执行风险。确认后创建独立查询会话。PostgreSQL 建连按捕获的档案与修订绑定 PROFILE，并核对实际 Database。后端在执行租约内复核实际默认库，在共享档案锁内复核原档案修订并派发，入队后即可保存其他档案。对象树或活动标签切换不重定向。取消、上下文核实失败时不执行。 | `src/ui/sql_files.rs::confirm、src/tabs/sql_files.rs::TabSet::dispatch_sql_file` |
 
 ## 启动态外壳（`startup`）
 
@@ -3484,7 +3485,7 @@ kind `control` · status `removed` · parent `status_bar.row2`
 | 组件 | 名称 | kind | 状态 | Linux |
 |---|---|---|---|---|
 | `table_design` | 表结构设计器 | area | active | done |
-| `table_design.workspace` | 　表设计标签 | container | active | done |
+| `table_design.workspace` | 　表设计标签 | container | active | partial |
 | `table_design.fields` | 　字段 | container | active | done |
 | `table_design.fields.grid` | 　　字段网格 | container | active | done |
 | `table_design.fields.actions` | 　　字段操作 | container | active | done |
@@ -3513,8 +3514,8 @@ kind `container` · status `active` · parent `table_design`
 - 无障碍：可访问名「表结构设计器」
 - 图标：`objects.design`
 - 原生控件：gtk:GtkBox
-- 同步：Linux done（test_40_table_design.py 验证已有表名称可聚焦且拒绝键盘修改、窄工作区新建名称可编辑，以及关闭保护和视图变更后的草稿。test_43_design_chrome.py 验证键鼠互斥导航、名称焦点内文本撤销、跨页 Ctrl+Z、切回原工作区的底栏，以及零额外业务 RPC。test_41_design_workspace_lease.py 复验租约保护。test_44_schema_designer.py 验证实际新建后的正式标签和只读名称，以及外部结构变更后的草稿保留。隔离 test_committed_sqlite_creation_rejects_replacement_with_restored_cookie[table] 复验同名表重建并恢复目录版本后保留草稿标签。）
-- 实现备注：表名称行随工作区宽度调整，按 workspace-model.md §3 分配名称框与库或 Schema 名的空间。名称框在名称行内垂直居中，沿用数据表字段输入的中性填充与焦点反馈。可编辑名称使用主题前景，已有表等名称只读状态可聚焦和选取文字。已有表与数据浏览身份独立。重复设计同一档案、库、Schema 和原名时复用标签。新建使用独立草稿身份。已有表通过统一租约建立用途受限的结构会话；纯新建草稿借现有浏览会话读取驱动能力。关闭在途标签仍等待释放回执。保留原始结构快照。档案修订、浏览会话更换或断开时保留草稿并标示失效。迟到响应校验归属。标题、脏标、邻近标签回退、窗口退出和 Inspector 复用工作区逻辑。状态与子页导航同行。依次排列独立的字段、索引、约束和选项按钮，字段默认选中。键鼠可切换子页，保留各页选中项及共享草稿。设计焦点中的 Ctrl+Z 撤销上次本地草稿操作，文本焦点使用原生撤销。设计页使用各列表的局部操作行；数据、SQL、Objects 的底栏归各自页面。全局状态栏保留。数据库可提交能力单独由驱动和结构服务判定。任意子页的本地修改受标签和窗口关闭保护。四个子页与表名称框使用同一草稿。状态行提供保存结构动作。新建草稿开始保存时申请结构租约，计入实际会话额度。提交成功后回读 SchemaService 结构作为下一版可信基线。SQLite 新建草稿仅在本次操作的创建凭据与原会话的结构回读匹配后转为正式设计身份。已提交但回读未确认时提供重新回读动作。
+- 同步：Linux partial（PostgreSQL 多 Database 结构租约待后端驱动能力及隔离功能验收。）
+- 实现备注：PostgreSQL 设计工作区以目标 Database 的浏览会话和保存档案修订确认归属，结构租约核对目标 Database。表名称行随工作区宽度调整，按 workspace-model.md §3 分配名称框与库或 Schema 名的空间。名称框在名称行内垂直居中，沿用数据表字段输入的中性填充与焦点反馈。可编辑名称使用主题前景，已有表等名称只读状态可聚焦和选取文字。已有表与数据浏览身份独立。重复设计同一档案、库、Schema 和原名时复用标签。新建使用独立草稿身份。已有表通过统一租约建立用途受限的结构会话；纯新建草稿借现有浏览会话读取驱动能力。关闭在途标签仍等待释放回执。保留原始结构快照。档案修订、浏览会话更换或断开时保留草稿并标示失效。迟到响应校验归属。标题、脏标、邻近标签回退、窗口退出和 Inspector 复用工作区逻辑。状态与子页导航同行。依次排列独立的字段、索引、约束和选项按钮，字段默认选中。键鼠可切换子页，保留各页选中项及共享草稿。设计焦点中的 Ctrl+Z 撤销上次本地草稿操作，文本焦点使用原生撤销。设计页使用各列表的局部操作行；数据、SQL、Objects 的底栏归各自页面。全局状态栏保留。数据库可提交能力单独由驱动和结构服务判定。任意子页的本地修改受标签和窗口关闭保护。四个子页与表名称框使用同一草稿。状态行提供保存结构动作。新建草稿开始保存时申请结构租约，计入实际会话额度。提交成功后回读 SchemaService 结构作为下一版可信基线。SQLite 新建草稿仅在本次操作的创建凭据与原会话的结构回读匹配后转为正式设计身份。已提交但回读未确认时提供重新回读动作。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
@@ -3659,10 +3660,10 @@ kind `container` · status `removed` · parent `table_design` · → `table_desi
 | `tabs` | 标签条与查询标签工作区 | area | active | done |
 | `tabs.strip` | 　标签条容器 | container | active | blocked |
 | `tabs.strip.tab` | 　　标签项（标题 · 关闭 ×） | row | active | done |
-| `tabs.strip.tab.table` | 　　　表数据标签（标题与 tooltip） | item | active | done |
+| `tabs.strip.tab.table` | 　　　表数据标签（标题与 tooltip） | item | active | partial |
 | `tabs.strip.tab.query` | 　　　查询标签（标题与 tooltip） | item | active | done |
 | `tabs.strip.tab.close` | 　　　标签关闭按钮（×） | control | active | done |
-| `tabs.strip.new` | 　　「＋」新建查询标签 | control | active | done |
+| `tabs.strip.new` | 　　「＋」新建查询标签 | control | active | partial |
 | `tabs.strip.menu` | 　　标签右键菜单 | control | active | done |
 | `tabs.strip.list` | 　　可搜索标签列表 | control | active | done |
 | `tabs.limit` | 　「无法新建标签」提示 | control | active | done |
@@ -3737,12 +3738,12 @@ kind `item` · status `active` · parent `tabs.strip.tab`
 
 - 无障碍：可访问名「（对象名及必要的消歧义上下文）」
 - 图标：`tab.data`
-- 同步：Linux done（test_16_workspace_context.py 验证默认短名、双连接同名、工作区类型、长名可达、别名刷新、限定信息保留和外部重命名。隔离 MariaDB 探针 run.IrirBlo2 验证同一连接下的同名表各自加载正确数据，并保留限定名和完整可访问描述。）
+- 同步：Linux partial（PostgreSQL 路由已接线，待合入驱动与连接表单后执行隔离 D03 PostgreSQL 功能探针。）
 - 实现备注：默认显示工作区原始名称。同名组按 catalog、Schema、连接或工作区类型消歧义。已增加的限定保留至该实例关闭，档案别名按实际归属刷新。Tooltip 提供完整对象名、实际库或 Schema 和安全连接名。窗口标题继续读取工作区原始名称。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| double_click | 在对象树 / Objects 页双击表或视图，且没有同表标签、未达上限 | 追加并激活表数据标签，按完整资源身份建立独占会话。打开期间可复用同一实例，后台完成保留用户当前活动页。 | `src/tabs.rs:1806、src/tabs.rs:1843、src/tabs.rs:1914、src/tabs.rs:1947` |
+| double_click | 在对象树 / Objects 页双击表或视图，且没有同表标签、未达上限 | 追加并激活表数据标签，按完整资源身份建立独占会话。PostgreSQL 用目标 Database 建立并核对物理会话，读写保留原始 Schema 与对象名。打开期间可复用同一实例，后台完成保留用户当前活动页。 | `src/tabs.rs:1806、src/tabs.rs:1843、src/tabs.rs:1914、src/tabs.rs:1947` |
 | double_click | 已有档案、catalog、Schema、对象种类和对象身份完全一致的表数据工作区 | 只切到已有标签：不新建标签、不新建会话、不重载数据；复用检查在标签上限之前，已开满 8 个仍可切过去 | `src/tabs.rs:1815、src/tabs.rs:128、src/tabs.rs:1599` |
 | load | 该标签的会话已建立 | tooltip 保留原始名、所属库或 Schema 与连接显示名，会话建立后阶段显示「会话 <id 前 8 位>」 | `src/tabs.rs:2563、src/tabs.rs:2273` |
 
@@ -3787,12 +3788,12 @@ kind `control` · status `active` · parent `tabs.strip`
 - 无障碍：可访问名「新建查询标签」
 - 图标：`action.new_query`
 - 平台差异：Linux：加号使用原生末端动作槽。行为契约 §9 允许非溢出时槽位与最后标签之间留白。
-- 同步：Linux done（隔离 X11 test_18_unbound_query.py::test_unbound_queries_and_close_guards 验证加号与 Ctrl+T 创建未绑定草稿且不申请会话。test_20_header_toolbar.py::test_truncated_target_requires_confirmation_for_the_plus 验证可访问描述、确认/取消、失效目标保护与 Ctrl+T 绑定。非溢出时原生动作槽的留白按行为契约 §9 验收。）
+- 同步：Linux partial（PostgreSQL 路由已接线，待合入驱动与连接表单后执行隔离 D03 PostgreSQL 功能探针。）
 - 实现备注：四个入口同一条路径，没有旁路：工具条「新建查询」、标签条 ＋、`Ctrl+T`、菜单「文件 → 新建查询标签」；成功后把焦点交给编辑器。使用与工具条相同的目标 tooltip 和可访问描述，摘要截断时显示同一目标确认，继续时校验捕获的目标。普通标签末端的原生动作槽。溢出时位于滚动视口之外。超限时弹 tabs.limit，连点保持单个提示框。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| click | 后端就绪、工作区已建立 | 按导航优先、活动工作区回退解析目标。两者均无目标时可新建独立草稿，无需会话额度；明确不可用时提示。申请独立会话才检查 tabs.limit。新建后聚焦编辑器 | `src/tabs.rs、src/ui.rs（win.new-tab）` |
+| click | 后端就绪、工作区已建立 | 按导航优先、活动工作区回退解析目标。两者均无目标时可新建独立草稿，无需会话额度；明确不可用时提示。申请独立会话时检查 tabs.limit。PostgreSQL 根据目标的 Database 建立并核对新会话，Schema 名保持独立，SQL 采用新会话的原生名称解析。建立失败时查询不可执行。新建后聚焦编辑器。 | `src/tabs.rs、src/ui.rs（win.new-tab）` |
 | key Ctrl+T | 后端就绪、工作区已建立 | 与点 ＋ 同一条 `win.new-tab`：新建「查询 N」并聚焦编辑器；需要申请会话且超限时提示 | `src/ui.rs（Ctrl+T → win.new-tab）、src/tabs.rs` |
 
 ### `tabs.strip.menu` 标签右键菜单
@@ -4230,7 +4231,7 @@ kind `control` · status `active` · parent `tabs.query`
 | 组件 | 名称 | kind | 状态 | Linux |
 |---|---|---|---|---|
 | `view_design` | 视图设计器 | area | active | done |
-| `view_design.workspace` | 　视图设计器 | container | active | done |
+| `view_design.workspace` | 　视图设计器 | container | active | partial |
 | `view_design.toolbar` | 　视图设计器工具栏 | container | active | done |
 | `view_design.preview_results` | 　视图预览结果 | container | active | done |
 | `view_design.splitter` | 　视图预览分隔栏 | control | active | done |
@@ -4250,8 +4251,8 @@ kind `container` · status `active` · parent `view_design`
 - 样式：尺寸 `table_grid_inset`、`table_top_height`、`table_top_button`、`table_top_padding`、`table_tool_button_radius`、`query_editor_status_height`
 - 无障碍：可访问名「视图设计器 / 视图名称 / 视图查询」
 - 原生控件：gtk:AdwTabView / GtkEntry / GtkSourceView / GtkPaned
-- 同步：Linux done（隔离 test_existing_sqlite_view_shows_readonly_select_and_inspector_ddl、test_view_without_select_definition_uses_readonly_editor、test_existing_sqlite_view_edits_previews_saves_and_refreshes 核对只读原因、原生定义、可编辑视图及真实保存。 隔离 test_45_view_design.py 与 test_46_view_data_preview.py 验证新建、已有和特殊视图共用一个编辑器，Inspector 独立显示原文，实际保存和预览可用。test_committed_sqlite_creation_rejects_replacement_with_restored_cookie[view] 核对成功回执、重新读取及恢复目录版本的重建视图仍未绑定草稿标签。s30r1_mariadb_preview_probe.py 核对单编辑器、原生属性、一次确认、刷新和已检测并发拒绝。）
-- 实现备注：普通视图数据页与设计标签各自独立。正式视图设计标签按连接档案、浏览会话和完整对象身份复用。SQLite 新建草稿独立建标签，仅在本次操作的创建凭据和结构指纹与原会话的回读匹配后采用正式身份。新建草稿在需要结构会话时才申请工作区额度。已有视图设计沿用独占结构会话、标签脏标记和关闭保护。名称行与表设计器共用原生控件、度量和名称及连接范围的排列。新建和已有视图共用一个 SQL 编辑器。已有视图默认显示格式化 SELECT，名称保持原样。工作区使用同一套界面结构，局部状态与重试沿用工具栏。已有视图按当前对象和会话判断编辑资格。不能修改时显示只读 SELECT。无法可靠提取 SELECT 时，同一编辑器只读显示原生 DDL。原因见工具栏及编辑器 tooltip。右侧 Inspector 的 DDL 显示数据库返回的完整原文。保存确认窗口显示即将执行的 SQL。补全使用当前连接浏览会话和目标范围内的元数据缓存。结构变更后失效，迟到候选不得进入已更换目标的编辑器。视图设计器的 FROM 对象候选省略现有视图，包括库名限定的候选。来源是否可预览由后端执行时校验。保存使用公共结构计划与确认窗口。按本次回执结算，可信回读和失效通知沿用结构设计工作区。数据库带警告确认修改时，保存仍按成功结算，并提示核对刷新后的定义与属性。
+- 同步：Linux partial（PostgreSQL 多 Database 结构租约待后端驱动能力及隔离功能验收。）
+- 实现备注：PostgreSQL 设计工作区以目标 Database 的浏览会话和保存档案修订确认归属，结构租约核对目标 Database。普通视图数据页与设计标签各自独立。正式视图设计标签按连接档案、浏览会话和完整对象身份复用。SQLite 新建草稿独立建标签，仅在本次操作的创建凭据和结构指纹与原会话的回读匹配后采用正式身份。新建草稿在需要结构会话时才申请工作区额度。已有视图设计沿用独占结构会话、标签脏标记和关闭保护。名称行与表设计器共用原生控件、度量和名称及连接范围的排列。新建和已有视图共用一个 SQL 编辑器。已有视图默认显示格式化 SELECT，名称保持原样。工作区使用同一套界面结构，局部状态与重试沿用工具栏。已有视图按当前对象和会话判断编辑资格。不能修改时显示只读 SELECT。无法可靠提取 SELECT 时，同一编辑器只读显示原生 DDL。原因见工具栏及编辑器 tooltip。右侧 Inspector 的 DDL 显示数据库返回的完整原文。保存确认窗口显示即将执行的 SQL。补全使用当前连接浏览会话和目标范围内的元数据缓存。结构变更后失效，迟到候选不得进入已更换目标的编辑器。视图设计器的 FROM 对象候选省略现有视图，包括库名限定的候选。来源是否可预览由后端执行时校验。保存使用公共结构计划与确认窗口。按本次回执结算，可信回读和失效通知沿用结构设计工作区。数据库带警告确认修改时，保存仍按成功结算，并提示核对刷新后的定义与属性。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|

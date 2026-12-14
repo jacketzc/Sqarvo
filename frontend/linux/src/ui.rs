@@ -526,7 +526,15 @@ pub fn activate(app: &adw::Application) {
             closing.set(true);
             state.mcp_access.disconnect();
             show_loading(&state.slot, &state.title, l10n::t("startup.desc_stopping"));
-            worker.shutdown();
+            if let Some(registry) = state.registry.borrow().clone() {
+                let worker = Rc::clone(worker);
+                glib::spawn_future_local(async move {
+                    registry.close_databases_for_shutdown().await;
+                    worker.shutdown();
+                });
+            } else {
+                worker.shutdown();
+            }
             // 等 worker 发来 ShutdownComplete 再销毁窗口，避免界面卡死。
             glib::Propagation::Stop
         })
@@ -633,6 +641,7 @@ pub fn activate(app: &adw::Application) {
                 }
                 if let Some((key, stage, message, code)) = failure
                     && code == "credential.not_found"
+                    && registry.saved(&key).is_some()
                 {
                     prompt_for_saved_credentials(
                         &pump_state,
@@ -664,6 +673,9 @@ pub fn activate(app: &adw::Application) {
                         continue;
                     }
                     eprintln!("[bench] t=+{}ms state=Connected", crate::qa::elapsed_ms());
+                    if let Some(registry) = events_state.registry.borrow().as_ref() {
+                        registry.set_database_backend(snapshot.companion.clone());
+                    }
                     sqlite_file_open::profiles_loading(&events_state);
                     events_state.backend_ready.set(true);
                     events_state.toolbar().set_backend_ready(true);
@@ -726,6 +738,9 @@ pub fn activate(app: &adw::Application) {
                     }
                 }
                 Event::BackendSessionsReleased(pid) => {
+                    if let Some(registry) = events_state.registry.borrow().as_ref() {
+                        registry.on_backend_sessions_released(pid);
+                    }
                     if let Some(workspace) = events_state.workspace.borrow().as_ref() {
                         workspace.tabs.on_backend_sessions_released(pid);
                     }
@@ -795,9 +810,6 @@ pub fn activate(app: &adw::Application) {
                             }
                         }
                         Err(failure) => {
-                            if let Some(registry) = events_state.registry.borrow().clone() {
-                                registry.replace_profiles(Vec::new());
-                            }
                             sqlite_file_open::profiles_loaded(&events_state, false);
                             let message = l10n::tf(
                                 "dialogs.profile_load_failed",
@@ -1334,7 +1346,17 @@ fn schedule_toolbar_refresh(state: &Rc<UiState>) {
 fn toolbar_target(state: &UiState, workspace: &Workspace) -> ToolbarTarget {
     let action = workspace.tabs.action_context();
     let browse_session = match &action {
-        TargetState::Available(target) => workspace.tree.browse_session_for(&target.profile_id),
+        TargetState::Available(target) => state.registry.borrow().as_ref().and_then(|registry| {
+            if registry.is_postgresql(&target.profile_id) {
+                let scope = target.scope.as_ref()?;
+                if scope.kind != ObjectKind::Schema as i32 {
+                    return None;
+                }
+                registry.browse_session_for_object(&target.profile_id, scope)
+            } else {
+                registry.session_for_key(&target.profile_id)
+            }
+        }),
         _ => None,
     };
     // A surviving tab can be the authority when its browsing connection is offline.
@@ -2104,11 +2126,14 @@ fn inspector_default_available(
         TabPin::QueryCatalog {
             connection_key,
             query_session,
-            name: Some(_),
+            name: Some(name),
             ..
         } => registry.snapshot(connection_key).is_some_and(|connection| {
             connection.state != ConnectionState::Disconnecting
-                && (query_session.is_some() || registry.hub_for_key(connection_key).is_some())
+                && (query_session.is_some()
+                    || registry
+                        .browse_session_for_database(connection_key, Some(name))
+                        .is_some())
         }),
         _ => false,
     }
@@ -2938,13 +2963,11 @@ impl Workspace {
                 let browse_session = match &pin {
                     crate::tabs::TabPin::QueryCatalog {
                         connection_key,
-                        name: Some(_),
+                        name: Some(name),
                         ..
-                    } => state
-                        .registry
-                        .borrow()
-                        .as_ref()
-                        .and_then(|registry| registry.session_for_key(connection_key)),
+                    } => state.registry.borrow().as_ref().and_then(|registry| {
+                        registry.browse_session_for_database(connection_key, Some(name))
+                    }),
                     _ => None,
                 };
                 let key =
@@ -3146,6 +3169,7 @@ impl Workspace {
             },
             browse: {
                 let tabs_slot = Rc::clone(&tabs_slot);
+                let state = Rc::downgrade(state);
                 Rc::new(move |selection| {
                     let tabs = tabs_slot.borrow().as_ref().cloned();
                     let Some(tabs) = tabs else {
@@ -3153,6 +3177,19 @@ impl Workspace {
                     };
                     match objects_target(&selection) {
                         ObjectsTarget::List(parent, kinds) => {
+                            let database = parent.kind == ObjectKind::Catalog as i32
+                                && state.upgrade().is_some_and(|state| {
+                                    state.registry.borrow().as_ref().is_some_and(|registry| {
+                                        registry
+                                            .key_for_session(&parent.session_id)
+                                            .is_some_and(|profile| registry.is_postgresql(&profile))
+                                    })
+                                });
+                            if database {
+                                tabs.show_objects(None, &[]);
+                                tabs.show_objects_page();
+                                return;
+                            }
                             let category = matches!(selection, TreeSelection::Group { .. });
                             tabs.browse_objects(parent, &kinds, category);
                         }
@@ -3225,22 +3262,28 @@ impl Workspace {
                           parent: Option<TableEntry>,
                           connection_key: String| {
                         // 数据标签的表引用带标签自己的会话；元数据必须走该连接的浏览会话。
-                        let parent = parent.map(|mut entry| {
-                            if let Some(session) = state
-                                .registry
-                                .borrow()
-                                .as_ref()
-                                .and_then(|registry| registry.session_for_key(&connection_key))
-                            {
-                                entry.reference.session_id = session;
+                        let registry = state.registry.borrow().clone();
+                        let session = registry.as_ref().and_then(|registry| {
+                            if registry.is_postgresql(&connection_key) {
+                                registry.browse_session_for_object(
+                                    &connection_key,
+                                    &parent.as_ref()?.reference,
+                                )
+                            } else {
+                                registry.session_for_key(&connection_key)
                             }
-                            entry
                         });
-                        let session = state
-                            .registry
-                            .borrow()
-                            .as_ref()
-                            .and_then(|registry| registry.session_for_key(&connection_key));
+                        let parent = parent.and_then(|mut entry| {
+                            if let Some(session) = &session {
+                                entry.reference.session_id.clone_from(session);
+                            } else if registry
+                                .as_ref()
+                                .is_some_and(|r| r.is_postgresql(&connection_key))
+                            {
+                                return None;
+                            }
+                            Some(entry)
+                        });
                         let has_default = tabs_slot.upgrade().is_some_and(|slot| {
                             slot.borrow().as_ref().is_some_and(|tabs| {
                                 inspector_default_available(
@@ -3458,7 +3501,11 @@ impl Workspace {
                     return;
                 };
                 tabs.reconcile_table_connections();
+                tabs.clear_stale_objects();
                 let owner = inspector.session_id();
+                let mut inspector_disconnected = owner.as_deref().is_some_and(|session| {
+                    registry.database_session_is_retiring(session)
+                });
                 for connection in registry
                     .snapshots()
                     .into_iter()
@@ -3470,15 +3517,17 @@ impl Workspace {
                             query_session: Some(session),
                             ..
                         } if connection_key == connection.key && owner.as_deref() == Some(&session));
-                    if owner.as_deref() == Some(connection.session_id.as_str()) || owns_query_session {
-                        let was_preview = inspector.is_preview();
-                        inspector.mark_disconnected();
-                        if was_preview && inspector_default_available(&tabs.pin_target(), Some(&registry)) && let Some(apply_pin) = apply_pin.upgrade() {
-                            pinned.replace(None);
-                            apply_pin();
-                        }
-                    }
+                    inspector_disconnected |= owner.as_deref() == Some(connection.session_id.as_str())
+                        || owns_query_session;
                     tabs.clear_objects_for_session(&connection.session_id);
+                }
+                if inspector_disconnected {
+                    let was_preview = inspector.is_preview();
+                    inspector.mark_disconnected();
+                    if was_preview && inspector_default_available(&tabs.pin_target(), Some(&registry)) && let Some(apply_pin) = apply_pin.upgrade() {
+                        pinned.replace(None);
+                        apply_pin();
+                    }
                 }
                 let pin = tabs.pin_target();
                 inspector.set_restore_available(inspector_default_available(&pin, Some(&registry)));

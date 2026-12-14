@@ -195,13 +195,13 @@ pub struct FetchOutcome {
 
 /// 「库」这一层在驱动里叫什么（`GetSessionContextResponse.catalog_kind`）。
 ///
-/// 前端**不按驱动名硬编码**：PostgreSQL 的 catalog 层是 schema，MariaDB / SQLite 是
-/// database。文案只由服务端声明的 `catalog_kind` 决定（ADR 0030 §7）。
+/// 文案由服务端声明的 `catalog_kind` 决定（ADR 0030 §7）。PostgreSQL 的物理会话
+/// 归属一个 Database，Schema 是元数据里的独立层级。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CatalogKind {
-    /// database（MariaDB / SQLite）：界面上叫「库」。
+    /// database：界面上叫「库」。
     Database,
-    /// schema（将来的 PostgreSQL）：界面上叫「Schema」。
+    /// schema：界面上叫「Schema」。
     Schema,
     /// 服务端没声明（旧后端）：按「库」显示，不猜成 schema。
     Unknown,

@@ -192,25 +192,26 @@ a11y.name = "（行内容：库或 Schema 名）"
 [[component.interaction]]
 trigger = "click"
 precondition = "主动单击正文"
-result = "选择完整库或 Schema 范围并浏览固定 Objects。"
+result = "选择完整库或 Schema 范围。PostgreSQL 的 Database 行只选择数据库，Schema 行按实际浏览会话列出固定 Objects 的表。其他驱动按各自层级浏览固定 Objects。"
 source = "src/ui.rs::objects_target"
 
 [[component.interaction]]
 trigger = "double_click"
 precondition = "主动双击正文"
-result = "第一击浏览一次，第二击展开或收起。"
+result = "第一击选择行并在适用时浏览 Objects，第二击展开或收起。"
 source = "src/tree.rs::TreePanel::activate_row"
 
 [[component.interaction]]
 trigger = "load"
 precondition = "展开库或 Schema"
-result = "无 Schema 层的库与 Schema 节点创建支持的分组；驱动声明 Schema 层时按需读取该层。"
+result = "无 Schema 层的库与 Schema 节点创建支持的分组。PostgreSQL 展开 Database 才按需建立该库的浏览会话并分页读取 Schema。连接失败或达到额外浏览会话上限时显示可重试的错误。已确认的 PostgreSQL 库级 DDL 作废该库已加载的旧 Schema 页，并从同一物理会话重读。"
 source = "src/tree.rs::TreePanel::child_source"
 
 [component.sync.linux]
-state = "done"
-spec_hash = "0d447657c279"
-evidence = "tests/ui/linux/test_04_tree.py::test_navigation_pointer_and_filter：库单击与 Enter 浏览固定页；tests/ui/linux/test_04_tree.py::test_tree_navigation：独立展开；objects_target_follows_the_selected_node_kind 单测核对 Schema 作用域。"
+state = "partial"
+note = "PostgreSQL 路由已接线，待合入驱动与连接表单后执行隔离 D03 PostgreSQL 功能探针。"
+spec_hash = "ff23750b56ab"
+evidence = "tests/ui/linux/test_04_tree.py::test_navigation_pointer_and_filter：库单击与 Enter 浏览固定页；tests/ui/linux/test_04_tree.py::test_tree_navigation：独立展开；objects_target_follows_the_selected_node_kind 单测核对 Schema 作用域。 临时组合的 PostgreSQL 16.16 与 18.7 隔离 test_peer_schema_ddl_refreshes_the_loaded_tree 核对第二库新增和删除 Schema 即时反映、主库仍可浏览、原会话复用。"
 
 [[component]]
 id = "object_tree.tree.row.group"
@@ -220,7 +221,7 @@ kind = "row"
 status = "active"
 style.icon = ["tree.group.tables", "tree.group.views", "object.function", "object.trigger"]
 a11y.name = "（行内容：分组名）"
-impl_notes = ["按 Tables、Views、Functions、Procedures、Triggers 顺序列出当前连接支持的分类。SQLite 包含触发器，MariaDB 包含函数、过程和触发器。"]
+impl_notes = ["按 Tables、Views、Functions、Procedures、Triggers 顺序列出当前连接支持的分类。SQLite 包含触发器，MariaDB 包含函数、过程和触发器。PostgreSQL 在 Schema 下提供 Tables 和 Views，元数据请求保留 Database、Schema 和会话。"]
 
 [[component.interaction]]
 trigger = "click"
@@ -241,7 +242,8 @@ result = "逐组使用已有 ListNodes 请求和分页；空列表保留分组�
 source = "src/tree.rs::TreePanel::finish_page"
 
 [component.sync.linux]
-state = "done"
+state = "partial"
+note = "PostgreSQL 路由已接线，待合入驱动与连接表单后执行隔离 D03 PostgreSQL 功能探针。"
 spec_hash = "c60752b65aa6"
 evidence = "test_39_object_categories.py 与 s25_mariadb_objects_probe.py 验证两种驱动的分类能力、真实分类及数据库权限范围。"
 
@@ -301,7 +303,7 @@ style.metrics = ["navigation_row_height", "font_status"]
 [[component.interaction]]
 trigger = "click"
 precondition = "当前层有加载更多或重试"
-result = "显式读取相应页。辅助动作保留原逻辑选择；刷新失败保留已读取数据。"
+result = "显式读取相应页。辅助动作保留原逻辑选择。普通刷新失败保留已读取数据。PostgreSQL 浏览会话失效时移除旧 Schema；重试在原伴生进程核对并释放该次请求的会话，再建立目标库会话。原进程退出得到确认后回收其浏览额度。"
 source = "src/tree.rs::TreePanel::activate_row"
 
 [[component.interaction]]
@@ -317,9 +319,10 @@ result = "保持当前逻辑选择和工作区。"
 source = "src/tree.rs::TreePanel::install_handlers"
 
 [component.sync.linux]
-state = "done"
-spec_hash = "e78d7c875b1f"
-evidence = "tests/ui/linux/test_04_tree.py::test_filter_can_page_without_matches：无匹配手动分页一次；tests/ui/linux/test_04_tree.py::test_local_refresh_error_can_retry_while_filtered：真实读取失败保留旧数据、一次手动重试；隔离 GTK page_failure_keeps_loaded_rows_and_only_unsupported_hides_a_group。"
+state = "partial"
+note = "PostgreSQL 16/18 的多 Database 探针已在临时组合验证。待正式集成驱动能力后复验。"
+spec_hash = "8394ba18df32"
+evidence = "tests/ui/linux/test_04_tree.py::test_filter_can_page_without_matches：无匹配手动分页一次；tests/ui/linux/test_04_tree.py::test_local_refresh_error_can_retry_while_filtered：真实读取失败保留旧数据、一次手动重试；隔离 GTK page_failure_keeps_loaded_rows_and_only_unsupported_hides_a_group。PostgreSQL 16.16 与 18.7 临时集成的隔离用例 d03_postgresql_routing_probe.py 验证失效后移除旧 Schema、已知释放回执丢失后重试、未知 Connect 回执由私有会话列表核销、伴生进程退出后回收额度。"
 
 [[component]]
 id = "object_tree.search"
@@ -816,13 +819,14 @@ a11y.tab = "从 Connections 的更多菜单进入"
 [[component.interaction]]
 trigger = "click"
 precondition = "更多菜单打开且有非空白关键词；空白时禁用并提示输入关键词"
-result = "本地模式下执行显式远程搜索。Tooltip 与状态说明目录和各库仅取第一页。远程模式下返回本地并保留关键词。返回本地、改词或清词会使旧请求失效。"
+result = "本地模式下执行显式远程搜索。Tooltip 与状态说明仅取首页。PostgreSQL 在已打开的 Database 内按 Schema 搜索表和视图，每库最多搜索前 16 个 Schema，返回完整 Database 与 Schema 路径。远程模式下返回本地并保留关键词。返回本地、改词或清词会使旧请求失效。参与搜索的 PostgreSQL 浏览会话失效时移除该库旧结果。读取仍在进行时作废该轮请求并返回本地筛选。"
 source = "src/tree.rs::TreePanel::search_now"
 
 [component.sync.linux]
-state = "done"
-spec_hash = "2de772b8ab1b"
-evidence = "test_04_tree.py::test_navigation_pointer_and_filter：空关键词禁用，显式菜单操作才派发 MetadataHub 请求，返回本地保留关键词。隔离 GTK 的 late_remote_responses_leave_new_local_projection_untouched 验证迟到回包。"
+state = "partial"
+note = "PostgreSQL 路由已接线，待合入驱动与连接表单后执行隔离 D03 PostgreSQL 功能探针。"
+spec_hash = "9b3bf05cda4f"
+evidence = "test_04_tree.py::test_navigation_pointer_and_filter：空关键词禁用，显式菜单操作才派发 MetadataHub 请求，返回本地保留关键词。隔离 GTK 的 late_remote_responses_leave_new_local_projection_untouched 验证迟到回包。PostgreSQL 16.16 与 18.7 临时集成的隔离用例 d03_postgresql_routing_probe.py 读取完整 Database/Schema 命中，关闭一个会话后保留其他 Database 的命中。"
 
 [[component]]
 id = "object_tree.ctx_menu.commands"
@@ -844,7 +848,7 @@ impl_notes = [
 [[component.interaction]]
 trigger = "click"
 precondition = "对象身份仍有效；查看 DDL 或复制 DDL 需要单一对象及读取能力"
-result = "复制真实名称或 DDL，打开只读 DDL 对话框，或刷新该范围的 Objects、已展开树分类和相关 Inspector。实际权限拒绝保留原有剪贴板。表设计命令打开或复用独立设计标签。表改名与删除先展示完整计划，再校验草稿、结构身份、事务和游标。明确确认后派发。成功、部分生效及未知按实际结算范围刷新。失败或无法继续时显示原因。"
+result = "复制真实名称或 DDL，打开只读 DDL 对话框，或刷新该范围的 Objects、已展开树分类和相关 Inspector。实际权限拒绝保留原有剪贴板。表设计命令打开或复用独立设计标签。PostgreSQL 使用同档案指定的 Database 建立结构租约，保留完整 Schema 和对象名。表改名与删除先展示完整计划，再校验草稿、结构身份、事务和游标。明确确认后派发。成功、部分生效及未知按实际结算范围刷新。失败或无法继续时显示原因。"
 source = "src/object_commands.rs::Commands::execute"
 
 [[component.interaction]]
@@ -854,8 +858,9 @@ result = "一次确认显示连接、完整限定表名、DELETE 触发器、外
 source = "src/tabs/table_actions.rs::TabSet::confirm_table_action"
 
 [component.sync.linux]
-state = "done"
-spec_hash = "56637a9989eb"
+state = "partial"
+note = "PostgreSQL 16/18 的多 Database 探针已在临时组合验证。待正式集成驱动能力后复验。"
+spec_hash = "00fb05f4fab4"
 evidence = "test_39_object_commands.py 验证多选、剪贴板、真实 DDL、精确刷新与事务草稿保留。test_40_table_design.py 验证共享设计标签。test_44_schema_object_commands.py 在 S29 release 隔离 runner 中验证正式计划、改名身份迁移、精确删除以及数据、SQL 结果和事务游标冲突。 S30 test_45_view_design.py 核对普通视图对象入口及可用删除；test_45_structure_linkage.py 核对表改名、删除与工作区联动。 V07 隔离 test_48_table_actions.py 两处入口确认、取消和 SQLite 截断隐藏，独立 SQLite 回读。 同文件符号链接的档案用例验证草稿阻止派发及原标签刷新。 断线查询草稿用例经两个菜单验证本地删除标记保留、同文件别名及触发器保护，以及清空同域无关和异域表。Objects 入口另验证无结算回执时阻止同域无关操作，并独立回读 SQLite。"
 
 [[component]]
@@ -907,10 +912,10 @@ a11y.tab = "在菜单内用方向键选择，Enter 打开"
 [[component.interaction]]
 trigger = "click"
 precondition = "右键菜单捕获了可用库或 schema"
-result = "以右键库行作为目标打开 SQL 文件选择器，读取成功后走 shell.menu.run_sql_file.confirm。"
+result = "以右键库或 Schema 行作为目标打开 SQL 文件选择器。PostgreSQL 的 Schema 行使用其所属 Database，读取成功后走 shell.menu.run_sql_file.confirm。"
 source = "src/tree.rs::TreePanel::menu_action、src/ui/sql_files.rs::choose"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "e41c27727f74"
-evidence = "用例 tests/ui/linux/test_49_sql_files.py 与 v04_mariadb_sql_files_probe.py 覆盖库菜单。"
+spec_hash = "b55365470965"
+evidence = "用例 tests/ui/linux/test_49_sql_files.py 与 v04_mariadb_sql_files_probe.py 覆盖库菜单。临时组合的 PostgreSQL 16.16 与 18.7 隔离 d03_postgresql_routing_probe.py 核对跨库菜单、当前 Database 与脚本完成状态。"

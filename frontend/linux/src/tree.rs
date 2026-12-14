@@ -14,7 +14,7 @@ use gtk::glib::subclass::prelude::*;
 
 use crate::backend::metadata::{
     MetadataError, MetadataHub, NodePage, NodeView, PageSink, catalog_layer_parent, is_browsable,
-    kind_icon, kind_label, stored_object_capability,
+    kind_icon, kind_label, root_parent, stored_object_capability,
 };
 use crate::browse::{ConnectionRegistry, ConnectionSnapshot, ConnectionState};
 use crate::l10n;
@@ -27,6 +27,8 @@ use crate::workspace_context::{ActionTarget, ResourceIdentity, TargetState, obje
 /// 侧栏 636 px 高、行高约 29 px：约 21 行可见。取 10 行作阈值是保守值——
 /// 浅层节点（连接节点、第一个库）不会被滚动挤出视口。
 const DEEP_ROW_THRESHOLD: u32 = 10;
+// Each browsing session serializes its metadata requests.
+const MAX_SCHEMAS_PER_REMOTE_SEARCH: usize = 16;
 
 /// 展开箭头：收起。
 const ARROW_COLLAPSED: &str = "pan-end-symbolic";
@@ -291,6 +293,11 @@ pub enum KindGroup {
 }
 
 impl KindGroup {
+    fn supported_in_postgresql(self) -> bool {
+        // ObjectRef cannot identify overloaded routines or relation-local triggers.
+        matches!(self, Self::Tables | Self::Views)
+    }
+
     /// 分组的固定顺序（分组名是英文，与 `Tables` / `Views` 同一套写法）。
     pub const ALL: [Self; 5] = [
         Self::Tables,
@@ -771,6 +778,15 @@ impl LevelSource {
             | Self::Group { key, .. } => key,
         }
     }
+
+    fn routing_parent(&self) -> Option<&ObjectRef> {
+        match self {
+            Self::Groups { parent, .. }
+            | Self::Children { parent, .. }
+            | Self::Group { parent, .. } => Some(parent),
+            Self::Catalogs { .. } => None,
+        }
+    }
 }
 
 /// 一层子节点的模型与分页状态。
@@ -780,6 +796,9 @@ struct Level {
     /// 这一层怎么来。
     source: LevelSource,
     session: Option<String>,
+    /// A PostgreSQL catalog row belongs to discovery; its schema page belongs to this route.
+    routed_session: RefCell<Option<String>>,
+    route_attempt: Cell<u64>,
     /// 展开时的展示名（日志用）。
     label: String,
     /// 该层的行。
@@ -809,6 +828,8 @@ impl Level {
             id,
             source,
             session,
+            routed_session: RefCell::new(None),
+            route_attempt: Cell::new(0),
             label,
             store,
             next_token: RefCell::new(String::new()),
@@ -916,9 +937,11 @@ pub struct TreePanel {
     search_pending: Cell<usize>,
     /// 每条已打开连接收集到的内容（结果树由它构造）。
     search_runs: RefCell<Vec<ConnectionSearch>>,
+    search_database_routes: RefCell<Vec<(String, ObjectRef)>>,
     /// 本次实际发了对象搜索的连接数（0 = 只匹配连接名）。
     search_connections: Cell<usize>,
     search_errors: RefCell<Vec<String>>,
+    search_schema_limited: Cell<bool>,
     /// 当前打开的右键菜单（同一时刻只有一个）。
     context_menu: RefCell<Option<Rc<crate::context_menu::ContextMenu>>>,
     object_commands: RefCell<Option<Rc<crate::object_commands::Commands>>>,
@@ -1401,8 +1424,10 @@ impl TreePanel {
             search_dispatches: Cell::new(0),
             search_pending: Cell::new(0),
             search_runs: RefCell::new(Vec::new()),
+            search_database_routes: RefCell::new(Vec::new()),
             search_connections: Cell::new(0),
             search_errors: RefCell::new(Vec::new()),
+            search_schema_limited: Cell::new(false),
             context_menu: RefCell::new(None),
             object_commands: RefCell::new(None),
             health: Cell::new(TreeHealth::Idle),
@@ -1508,6 +1533,48 @@ impl TreePanel {
             })
     }
 
+    fn refresh_remote_database_routes(
+        self: &Rc<Self>,
+        registry: &ConnectionRegistry,
+        snapshots: &[ConnectionSnapshot],
+    ) {
+        if !self.remote_mode.get() {
+            return;
+        }
+        if !self.search_runs_current(snapshots) {
+            self.clear_remote_search();
+            return;
+        }
+        let mut retired = HashSet::new();
+        self.search_database_routes
+            .borrow_mut()
+            .retain(|(profile, database)| {
+                if registry.owns_browse_object(profile, database) {
+                    return true;
+                }
+                retired.insert((profile.clone(), database.session_id.clone()));
+                false
+            });
+        if retired.is_empty() {
+            return;
+        }
+        if self.search_pending.get() != 0 {
+            // A dropped hub may never deliver its outstanding pages.
+            self.clear_remote_search();
+            return;
+        }
+        for run in self.search_runs.borrow_mut().iter_mut() {
+            run.catalogs.retain(|hit| {
+                hit.catalog.kind != ObjectKind::Schema
+                    || !retired
+                        .contains(&(run.key.clone(), hit.catalog.reference.session_id.clone()))
+            });
+        }
+        self.search_collapsed.borrow_mut().clear();
+        self.clear_search_rows();
+        self.finish_search_all(self.search_entry.text().as_str());
+    }
+
     /// 重建连接层（根）。
     fn rebuild_connections(self: &Rc<Self>) {
         let Some(registry) = self.registry.borrow().clone() else {
@@ -1522,17 +1589,10 @@ impl TreePanel {
             .filter_map(|row| self.child_source(&row))
             .collect();
         let snapshots = registry.snapshots();
-        if self.remote_mode.get() && !self.search_runs_current(&snapshots) {
-            self.clear_remote_search();
-        }
+        self.refresh_remote_database_routes(&registry, &snapshots);
         // 会话不在/已断开的连接：层与分页 token 全部作废。
-        self.purge_levels_where(|level| {
-            !snapshots.iter().any(|snapshot| {
-                snapshot.key == level.key()
-                    && snapshot.state.is_connected()
-                    && level.session.as_deref() == Some(snapshot.session_id.as_str())
-            })
-        });
+        self.purge_levels_where(|level| !Self::level_is_current(&registry, level));
+        self.invalidate_retired_database_levels(&registry);
 
         if snapshots.is_empty() {
             self.root_store.remove_all();
@@ -1886,10 +1946,20 @@ impl TreePanel {
 
     fn navigation_available(&self, selected: &NavigationSelection) -> bool {
         !selected.unavailable
-            && self
-                .registry()
-                .and_then(|registry| registry.session_for_key(&selected.target.profile_id))
-                .is_some_and(|session| selected.session.as_ref().is_none_or(|old| old == &session))
+            && self.registry().is_some_and(|registry| {
+                let key = &selected.target.profile_id;
+                match &selected.selection {
+                    TreeSelection::Object { node, .. } => {
+                        registry.tree_reference_is_current(key, &node.reference)
+                    }
+                    TreeSelection::Group { parent, .. } => {
+                        registry.tree_reference_is_current(key, parent)
+                    }
+                    _ => registry.session_for_key(key).is_some_and(|session| {
+                        selected.session.as_ref().is_none_or(|old| old == &session)
+                    }),
+                }
+            })
     }
 
     /// Command consumers see hidden and unavailable selections until explicitly cleared.
@@ -1916,13 +1986,24 @@ impl TreePanel {
     /// Reuse the tree's scoped group cache. Only an explicit unsupported response removes
     /// a group from a loaded container; empty or failed lists still have their group row.
     pub fn supports_group(&self, target: &ActionTarget, group: KindGroup) -> bool {
-        if group == KindGroup::Queries {
+        if group == KindGroup::Queries
+            || (self
+                .registry()
+                .is_some_and(|registry| registry.is_postgresql(&target.profile_id))
+                && !group.supported_in_postgresql())
+        {
             return false;
         }
         if group.required_capability().is_some_and(|capability| {
             !self.registry().is_some_and(|registry| {
                 registry
-                    .session_for_key(&target.profile_id)
+                    .browse_session_for_database(
+                        &target.profile_id,
+                        target
+                            .scope
+                            .as_ref()
+                            .and_then(crate::backend::postgresql::database),
+                    )
                     .is_some_and(|session| registry.session_supports(&session, capability))
             })
         }) {
@@ -2085,9 +2166,7 @@ impl TreePanel {
         if let Some(reference) = reference {
             target = target.with_resource(ResourceIdentity::new(key, reference));
         }
-        let unavailable = reference.is_some_and(|reference| {
-            owner.session_id != reference.session_id || !self.captured_path_available(&owner, &path)
-        });
+        let unavailable = !self.captured_path_available(&owner, &path);
         self.navigation.replace(Some(NavigationSelection {
             connection_label: owner.label.clone(),
             target,
@@ -2516,9 +2595,9 @@ impl TreePanel {
                         // 这里**不切页、不清空搜索框、不调 `reveal`**——用户点完一条还要接着点
                         // 下一条，结果行与命中数必须原样留在左侧；把侧栏切回对象树等于让 5000
                         // 张表的分页目录挡在搜索结果前面（v0.2.4 修正）。
-                        if panel.browse_session_for(&key).as_deref()
-                            != Some(node.reference.session_id.as_str())
-                        {
+                        if !panel.registry().is_some_and(|registry| {
+                            registry.tree_reference_is_current(&key, &node.reference)
+                        }) {
                             panel.show_hint(l10n::t("object_tree.target_unavailable"));
                             return;
                         }
@@ -2592,6 +2671,13 @@ impl TreePanel {
                 SelectionOrigin::Activation
             },
         );
+        if view.node().is_some()
+            && !Self::tree_path(row.clone())
+                .is_some_and(|(owner, path)| self.captured_path_available(&owner, &path))
+        {
+            self.show_hint(l10n::t("object_tree.target_unavailable"));
+            return;
+        }
         match view {
             Row::Connection(snapshot) => {
                 if snapshot.state.is_connected() {
@@ -2885,8 +2971,10 @@ impl TreePanel {
         self.search_dispatches.set(self.search_dispatches.get() + 1);
         self.search_collapsed.borrow_mut().clear();
         self.search_errors.borrow_mut().clear();
+        self.search_schema_limited.set(false);
         self.search_rows.borrow_mut().clear();
         self.search_runs.borrow_mut().clear();
+        self.search_database_routes.borrow_mut().clear();
         self.clear_search_rows();
         self.search_state.set(SearchState::Loading);
         self.stack.set_visible_child_name("search");
@@ -2980,7 +3068,8 @@ impl TreePanel {
                     );
                 }
             });
-            hub.request_children(Some(catalog_layer_parent(&session_id)), "", sink);
+            let parent = catalog_discovery_parent(&session_id, registry.is_postgresql(&key));
+            hub.request_children(Some(parent), "", sink);
         }
     }
 
@@ -3025,57 +3114,141 @@ impl TreePanel {
                 Vec::new()
             }
         };
-        for catalog in &catalogs {
-            if self
-                .search_runs
-                .borrow()
-                .iter()
-                .find(|run| run.key == key)
-                .is_some_and(|run| {
-                    run.catalogs
-                        .iter()
-                        .any(|item| item.catalog.reference == catalog.reference)
-                })
-            {
+        let Some(registry) = self.registry() else {
+            return;
+        };
+        let postgresql = registry.is_postgresql(key);
+        for catalog in catalogs {
+            if !registry.tree_reference_is_current(key, &catalog.reference) {
                 continue;
             }
-            let name_hit = contains_ignore_case(&catalog.display_name, query);
-            if let Some(run) = self
-                .search_runs
-                .borrow_mut()
-                .iter_mut()
-                .find(|run| run.key == key)
-            {
-                run.catalogs.push(CatalogSearch {
-                    catalog: catalog.clone(),
-                    name_hit,
-                    objects: Vec::new(),
-                });
+            self.record_search_scope(key, &catalog, query);
+            if postgresql {
+                let Some(database_session) =
+                    registry.browse_session_for_object(key, &catalog.reference)
+                else {
+                    continue;
+                };
+                let Some(hub) = registry.hub_for_session(&database_session) else {
+                    continue;
+                };
+                let mut parent = catalog.reference.clone();
+                parent.session_id = database_session;
+                let weak = Rc::downgrade(self);
+                let key = key.to_owned();
+                let query = query.to_owned();
+                let expected = parent.clone();
+                self.search_database_routes
+                    .borrow_mut()
+                    .push((key.clone(), expected.clone()));
+                self.search_pending.set(self.search_pending.get() + 1);
+                hub.request_children(
+                    Some(parent),
+                    "",
+                    Rc::new(move |result| {
+                        if let Some(panel) = weak.upgrade() {
+                            panel
+                                .finish_search_schemas(&key, &expected, &query, generation, result);
+                        }
+                    }),
+                );
+            } else if let Some(hub) = registry.hub_for_session(session_id) {
+                self.search_scope(key, catalog, query, generation, &hub);
             }
         }
-        // 逐库搜索：每个库一次请求，各自带自己的分页 token（这里只取第一页）。
-        let hub = self
-            .registry()
-            .and_then(|registry| registry.hub_for_session(session_id));
-        if let Some(hub) = hub {
-            for catalog in catalogs {
-                self.search_pending.set(self.search_pending.get() + 1);
-                let weak = Rc::downgrade(self);
-                let key_for = key.to_owned();
-                let query_owned = query.to_owned();
-                let catalog_for_row = catalog.clone();
-                let sink: PageSink = Rc::new(move |result| {
-                    if let Some(panel) = weak.upgrade() {
-                        panel.finish_catalog_search(
-                            &key_for,
-                            &catalog_for_row,
-                            &query_owned,
-                            generation,
-                            result,
-                        );
+        self.complete_search_request(query);
+    }
+
+    fn record_search_scope(&self, key: &str, catalog: &NodeView, query: &str) {
+        if let Some(run) = self
+            .search_runs
+            .borrow_mut()
+            .iter_mut()
+            .find(|run| run.key == key)
+            && !run
+                .catalogs
+                .iter()
+                .any(|item| item.catalog.reference == catalog.reference)
+        {
+            run.catalogs.push(CatalogSearch {
+                catalog: catalog.clone(),
+                name_hit: contains_ignore_case(&catalog.display_name, query),
+                objects: Vec::new(),
+            });
+        }
+    }
+
+    fn search_scope(
+        self: &Rc<Self>,
+        key: &str,
+        scope: NodeView,
+        query: &str,
+        generation: u64,
+        hub: &MetadataHub,
+    ) {
+        self.search_pending.set(self.search_pending.get() + 1);
+        let weak = Rc::downgrade(self);
+        let key = key.to_owned();
+        let query_for_reply = query.to_owned();
+        hub.request_search_in(
+            scope.reference.clone(),
+            query,
+            "",
+            Rc::new(move |result| {
+                if let Some(panel) = weak.upgrade() {
+                    panel.finish_catalog_search(&key, &scope, &query_for_reply, generation, result);
+                }
+            }),
+        );
+    }
+
+    fn finish_search_schemas(
+        self: &Rc<Self>,
+        key: &str,
+        parent: &ObjectRef,
+        query: &str,
+        generation: u64,
+        result: Result<NodePage, MetadataError>,
+    ) {
+        if generation != self.search_generation.get() {
+            return;
+        }
+        if let Some(registry) = self.registry()
+            && registry.owns_browse_object(key, parent)
+            && let Some(hub) = registry.hub_for_session(&parent.session_id)
+        {
+            match result {
+                Ok(page) => {
+                    if page.truncated
+                        || !page.next_page_token.is_empty()
+                        || page.nodes.len() > MAX_SCHEMAS_PER_REMOTE_SEARCH
+                    {
+                        self.search_schema_limited.set(true);
                     }
-                });
-                hub.request_search_in(catalog.reference.clone(), query, "", sink);
+                    for schema in page
+                        .nodes
+                        .into_iter()
+                        .take(MAX_SCHEMAS_PER_REMOTE_SEARCH)
+                        .filter(|schema| {
+                            schema.kind == ObjectKind::Schema
+                                && crate::backend::postgresql::schema_node(&schema.reference)
+                                && schema.reference.catalog == parent.name
+                                && schema.reference.session_id == parent.session_id
+                                && registry.owns_browse_object(key, &schema.reference)
+                        })
+                    {
+                        self.record_search_scope(key, &schema, query);
+                        self.search_scope(key, schema, query, generation, &hub);
+                    }
+                }
+                Err(error) => {
+                    self.search_errors.borrow_mut().push(format!(
+                        "{}（{}）：{}",
+                        error.headline(),
+                        error.code(),
+                        error.hint()
+                    ));
+                }
             }
         }
         self.complete_search_request(query);
@@ -3094,12 +3267,26 @@ impl TreePanel {
             eprintln!("[tree] 丢弃过期搜索响应");
             return;
         }
-        if self.browse_session_for(key).as_deref() != Some(catalog.reference.session_id.as_str()) {
-            self.refresh_connections();
+        let Some(registry) = self.registry() else {
+            return;
+        };
+        if !registry.tree_reference_is_current(key, &catalog.reference) {
+            self.complete_search_request(query);
             return;
         }
         match result {
-            Ok(page) => {
+            Ok(mut page) => {
+                if registry.is_postgresql(key) {
+                    let parent = &catalog.reference;
+                    page.nodes.retain(|node| {
+                        let object = &node.reference;
+                        crate::backend::postgresql::scoped_object(parent, object)
+                            && matches!(
+                                node.kind,
+                                ObjectKind::Table | ObjectKind::View | ObjectKind::MaterializedView
+                            )
+                    });
+                }
                 eprintln!(
                     "[tree] t=+{}ms 搜索在连接 {key} 返回 {} 个结果",
                     crate::qa::elapsed_ms(),
@@ -3160,24 +3347,28 @@ impl TreePanel {
             })));
         self.search_rows.borrow_mut().clear();
         self.search_runs.borrow_mut().clear();
+        self.search_database_routes.borrow_mut().clear();
         self.search_collapsed.borrow_mut().clear();
         self.search_connections.set(0);
         self.search_errors.borrow_mut().clear();
+        self.search_schema_limited.set(false);
         self.search_pending.set(0);
         self.clear_search_rows();
         self.search_state.set(SearchState::Idle);
     }
 
     fn set_remote_status(&self, message: &str) {
+        let mut scope = l10n::t("object_tree.search_remote_scope").to_owned();
+        if self.search_schema_limited.get() {
+            scope.push(' ');
+            scope.push_str(&l10n::tf(
+                "object_tree.search_postgresql_schema_limit",
+                &[("count", MAX_SCHEMAS_PER_REMOTE_SEARCH.to_string())],
+            ));
+        }
         self.search_status.set_text(&l10n::tf(
             "object_tree.search_remote_status",
-            &[
-                ("message", message.to_owned()),
-                (
-                    "scope",
-                    l10n::t("object_tree.search_remote_scope").to_owned(),
-                ),
-            ],
+            &[("message", message.to_owned()), ("scope", scope)],
         ));
     }
 
@@ -3200,6 +3391,7 @@ impl TreePanel {
         let objects = rows.iter().filter(|row| row.depth > 0 && row.hit).count();
         let errors = dedup_errors(self.search_errors.borrow().clone());
         if rows.is_empty() {
+            self.search_rows.borrow_mut().clear();
             if errors.is_empty() {
                 self.search_state.set(SearchState::Empty);
                 self.set_remote_status(&l10n::tf(
@@ -3425,6 +3617,7 @@ impl TreePanel {
                 let key = registry.key_for_session(session)?;
                 if node.kind == ObjectKind::Schema
                     || (node.kind == ObjectKind::Catalog
+                        && !registry.is_postgresql(&key)
                         && !registry.session_supports(session, "schemas"))
                 {
                     // 目录层下的子节点是**静态分组行**：这里不发 RPC，
@@ -3479,6 +3672,13 @@ impl TreePanel {
                 // 收起，点哪一组才发那一次的 `filter.kinds`。
                 let registry = self.registry();
                 for group in KindGroup::ALL.into_iter().filter(|group| {
+                    if registry
+                        .as_ref()
+                        .is_some_and(|registry| registry.is_postgresql(level.key()))
+                        && !group.supported_in_postgresql()
+                    {
+                        return false;
+                    }
                     group.required_capability().is_none_or(|capability| {
                         registry.as_ref().is_some_and(|registry| {
                             registry.session_supports(&parent.session_id, capability)
@@ -3522,12 +3722,70 @@ impl TreePanel {
     fn new_level(&self, source: LevelSource, label: &str, store: gio::ListStore) -> u64 {
         let id = self.next_level_id.get();
         self.next_level_id.set(id + 1);
-        let session = self
-            .registry()
-            .and_then(|registry| registry.session_for_key(source.key()));
+        let session = self.registry().and_then(|registry| {
+            source.routing_parent().map_or_else(
+                || registry.session_for_key(source.key()),
+                |parent| Some(parent.session_id.clone()),
+            )
+        });
         let level = Rc::new(Level::new(id, source, label.to_owned(), store, session));
         self.levels.borrow_mut().insert(id, level);
         id
+    }
+
+    fn level_is_current(registry: &ConnectionRegistry, level: &Level) -> bool {
+        if let Some(parent) = level.source.routing_parent() {
+            registry.tree_reference_is_current(level.key(), parent)
+        } else {
+            registry.session_for_key(level.key()).as_ref() == level.session.as_ref()
+                && level.session.is_some()
+        }
+    }
+
+    // GTK can retain an expanded Database's child model even after its metadata
+    // session goes away. Empty that model but retain an actionable retry row.
+    fn invalidate_retired_database_levels(&self, registry: &ConnectionRegistry) {
+        let retired: Vec<_> = self
+            .levels
+            .borrow()
+            .values()
+            .filter(|level| {
+                level
+                    .routed_session
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|session| {
+                        level.source.routing_parent().is_some_and(|parent| {
+                            registry
+                                .browse_session_for_object(level.key(), parent)
+                                .as_ref()
+                                != Some(session)
+                        })
+                    })
+            })
+            .cloned()
+            .collect();
+        for level in retired {
+            level.routed_session.replace(None);
+            level
+                .route_attempt
+                .set(level.route_attempt.get().wrapping_add(1));
+            level.loading.set(false);
+            level.started.set(None);
+            level.loaded.set(0);
+            level.exhausted.set(false);
+            level.next_token.borrow_mut().clear();
+            level.retry_token.replace(Some(String::new()));
+            let retry = l10n::tf(
+                "object_tree.retry_level",
+                &[("error", l10n::t("object_tree.fail_no_session").to_owned())],
+            );
+            level.store.splice(
+                0,
+                level.store.n_items(),
+                &[NodeObject::note(&retry, NoteKind::Error, Some(level.id))],
+            );
+        }
     }
 
     /// 作废满足条件的层，返回作废数量（连接 / 库节点的刷新共用）。
@@ -3561,6 +3819,8 @@ impl TreePanel {
         }
         self.remove_trailing_notes(&level);
         level.retry_token.replace(Some(token.clone()));
+        let attempt = level.route_attempt.get().wrapping_add(1);
+        level.route_attempt.set(attempt);
         level.started.set(Some(Instant::now()));
         let text = if token.is_empty() {
             l10n::t("object_tree.row_loading")
@@ -3575,34 +3835,56 @@ impl TreePanel {
             self.fail_level(&level, l10n::t("object_tree.registry_missing"));
             return;
         };
-        // 层的键是连接键；解析成该连接当前的浏览会话（断开后为空 = 这一层读不了）。
-        let Some((session_id, hub)) = registry
-            .session_for_key(level.key())
-            .filter(|session| {
-                level.session.as_ref() == Some(session)
-                    && level_parent(&level.source)
-                        .is_none_or(|parent| &parent.session_id == session)
-            })
-            .and_then(|session| registry.hub_for_session(&session).map(|hub| (session, hub)))
-        else {
+        if !Self::level_is_current(&registry, &level) {
             level.loading.set(false);
             self.fail_level(&level, l10n::t("object_tree.fail_no_session"));
             return;
-        };
+        }
         if self.local_model.borrow().is_some() {
             self.schedule_local_filter();
         }
+        if let LevelSource::Children { key, parent } = &level.source
+            && parent.kind == ObjectKind::Catalog as i32
+            && registry.is_postgresql(key)
+        {
+            let weak = Rc::downgrade(self);
+            let parent_for_reply = parent.clone();
+            registry.open_browse_database(
+                key,
+                parent,
+                Box::new(move |result| {
+                    let Some(panel) = weak.upgrade() else { return };
+                    panel.load_database_schemas(level_id, attempt, parent_for_reply, token, result);
+                }),
+            );
+            return;
+        }
         let weak = Rc::downgrade(self);
         let first_page = token.is_empty();
+        let Some((session_id, hub)) = level.session.as_ref().and_then(|session| {
+            registry
+                .hub_for_session(session)
+                .map(|hub| (session.clone(), hub))
+        }) else {
+            self.finish_page(
+                level_id,
+                first_page,
+                Err(MetadataError::SessionLost {
+                    message: l10n::t("object_tree.fail_no_session").to_owned(),
+                }),
+            );
+            return;
+        };
         match level.source.clone() {
             LevelSource::Catalogs { .. } => {
-                let parent = catalog_layer_parent(&session_id);
+                let parent =
+                    catalog_discovery_parent(&session_id, registry.is_postgresql(level.key()));
                 hub.request_children(
                     Some(parent),
                     &token,
                     Rc::new(move |result| {
                         if let Some(panel) = weak.upgrade() {
-                            panel.finish_page(level_id, first_page, result);
+                            panel.finish_page_attempt(level_id, attempt, first_page, result);
                         }
                     }),
                 );
@@ -3613,7 +3895,7 @@ impl TreePanel {
                     &token,
                     Rc::new(move |result| {
                         if let Some(panel) = weak.upgrade() {
-                            panel.finish_page(level_id, first_page, result);
+                            panel.finish_page_attempt(level_id, attempt, first_page, result);
                         }
                     }),
                 );
@@ -3650,7 +3932,7 @@ impl TreePanel {
                     &token,
                     Rc::new(move |result| {
                         if let Some(panel) = weak.upgrade() {
-                            panel.finish_page(level_id, first_page, result);
+                            panel.finish_page_attempt(level_id, attempt, first_page, result);
                         }
                     }),
                 );
@@ -3660,6 +3942,88 @@ impl TreePanel {
                 level.exhausted.set(true);
             }
         }
+    }
+
+    fn finish_page_attempt(
+        self: &Rc<Self>,
+        level_id: u64,
+        attempt: u64,
+        first_page: bool,
+        result: Result<NodePage, MetadataError>,
+    ) {
+        let current = self
+            .levels
+            .borrow()
+            .get(&level_id)
+            .is_some_and(|level| level.route_attempt.get() == attempt);
+        if current {
+            self.finish_page(level_id, first_page, result);
+        }
+    }
+
+    fn load_database_schemas(
+        self: &Rc<Self>,
+        level_id: u64,
+        attempt: u64,
+        mut parent: ObjectRef,
+        mut token: String,
+        route: Result<String, MetadataError>,
+    ) {
+        let Some(level) = self.levels.borrow().get(&level_id).cloned() else {
+            return;
+        };
+        if level.route_attempt.get() != attempt {
+            return;
+        }
+        let session = match route {
+            Ok(session) => session,
+            Err(error) => {
+                self.finish_page(level_id, token.is_empty(), Err(error));
+                return;
+            }
+        };
+        let hub = self.registry().and_then(|registry| {
+            if Self::level_is_current(&registry, &level)
+                && registry
+                    .browse_session_for_object(level.key(), &parent)
+                    .as_ref()
+                    == Some(&session)
+            {
+                return registry.hub_for_session(&session);
+            }
+            None
+        });
+        let Some(hub) = hub else {
+            self.finish_page(
+                level_id,
+                token.is_empty(),
+                Err(MetadataError::SessionLost {
+                    message: l10n::t("object_tree.fail_no_session").to_owned(),
+                }),
+            );
+            return;
+        };
+        if level.routed_session.replace(Some(session.clone())).as_ref() != Some(&session) {
+            token.clear();
+        }
+        parent.session_id.clone_from(&session);
+        let weak = Rc::downgrade(self);
+        let first_page = token.is_empty();
+        hub.request_children(
+            Some(parent),
+            &token,
+            Rc::new(move |result| {
+                if let Some(panel) = weak.upgrade() {
+                    let current = panel.levels.borrow().get(&level_id).is_some_and(|level| {
+                        level.route_attempt.get() == attempt
+                            && level.routed_session.borrow().as_ref() == Some(&session)
+                    });
+                    if current {
+                        panel.finish_page(level_id, first_page, result);
+                    }
+                }
+            }),
+        );
     }
 
     fn retry_level(self: &Rc<Self>, level_id: u64) {
@@ -3698,13 +4062,50 @@ impl TreePanel {
         let Some(level) = self.levels.borrow().get(&level_id).cloned() else {
             return;
         };
-        if self
-            .registry()
-            .and_then(|registry| registry.session_for_key(level.key()))
-            != level.session
-        {
+        let Some(registry) = self.registry() else {
+            return;
+        };
+        if !Self::level_is_current(&registry, &level) {
             return;
         }
+        let result = if registry.is_postgresql(level.key()) {
+            result.and_then(|page| {
+                let routed = level.routed_session.borrow();
+                let parent = level_parent(&level.source);
+                let valid = page.nodes.iter().all(|node| {
+                    let reference = &node.reference;
+                    registry.tree_reference_is_current(level.key(), reference)
+                        && (match &level.source {
+                            LevelSource::Group { group, .. } => group.accepts(node.kind),
+                            _ => true,
+                        })
+                        && match parent {
+                            None => {
+                                node.kind == ObjectKind::Catalog
+                                    && crate::backend::postgresql::database(reference)
+                                        == Some(reference.name.as_str())
+                            }
+                            Some(parent) if parent.kind == ObjectKind::Catalog as i32 => {
+                                node.kind == ObjectKind::Schema
+                                    && crate::backend::postgresql::schema_node(reference)
+                                    && crate::backend::postgresql::database(parent)
+                                        == Some(&reference.catalog)
+                                    && routed.as_ref() == Some(&reference.session_id)
+                            }
+                            Some(parent) => {
+                                crate::backend::postgresql::scoped_object(parent, reference)
+                            }
+                        }
+                });
+                if valid {
+                    Ok(page)
+                } else {
+                    Err(crate::backend::postgresql::scope_mismatch())
+                }
+            })
+        } else {
+            result
+        };
         level.loading.set(false);
         self.remove_trailing_notes(&level);
         let elapsed_ms = level.started.take().map_or(0, |started| {
@@ -4312,27 +4713,56 @@ impl TreePanel {
         profile: &str,
         target: &crate::object_commands::Target,
     ) {
-        use crate::object_commands::same_scope;
+        self.refresh_scope(profile, target, false);
+    }
+
+    pub(crate) fn refresh_structure_scope(
+        self: &Rc<Self>,
+        profile: &str,
+        target: &crate::object_commands::Target,
+    ) {
+        self.refresh_scope(profile, target, true);
+    }
+
+    fn refresh_scope(
+        self: &Rc<Self>,
+        profile: &str,
+        target: &crate::object_commands::Target,
+        retire_stale_pages: bool,
+    ) {
+        use crate::object_commands::scope_covers;
         let ids: Vec<_> = self
             .levels
             .borrow()
             .values()
             .filter_map(|level| {
-                if level.key() != profile
-                    || level.session.as_deref() != Some(&target.scope.session_id)
+                if level.key() != profile {
+                    return None;
+                }
+                if let LevelSource::Children { parent, .. } = &level.source
+                    && parent.kind == ObjectKind::Catalog as i32
+                    && let Some(session) = level.routed_session.borrow().as_ref()
                 {
+                    return (target.scope.kind == ObjectKind::Catalog as i32
+                        && target.scope.session_id == *session
+                        && crate::backend::postgresql::database(parent)
+                            == Some(&target.scope.catalog))
+                    .then(|| (Rc::clone(level), retire_stale_pages));
+                }
+                if level.session.as_deref() != Some(&target.scope.session_id) {
                     return None;
                 }
                 let matches = match &level.source {
                     LevelSource::Group { parent, group, .. } => {
-                        same_scope(parent, &target.scope)
+                        scope_covers(&target.scope, parent)
                             && group.kinds().is_some_and(|kinds| {
                                 kinds.iter().any(|kind| target.kinds.contains(kind))
                             })
                     }
                     LevelSource::Children { parent, .. } => {
                         // A trigger selected under a table can also be present in the catalog group.
-                        object_scope(parent).is_some_and(|scope| same_scope(&scope, &target.scope))
+                        object_scope(parent)
+                            .is_some_and(|scope| scope_covers(&target.scope, &scope))
                             && (target.objects.is_empty()
                                 || target.objects.contains(parent)
                                 || (0..level.store.n_items()).any(|position| {
@@ -4348,16 +4778,28 @@ impl TreePanel {
                     }
                     _ => false,
                 };
-                matches.then_some(level.id)
+                matches.then(|| (Rc::clone(level), retire_stale_pages))
             })
             .collect();
-        for id in ids {
-            self.reload_level(id);
+        for (level, retire) in ids {
+            if retire {
+                // Any older page belongs to the pre-DDL snapshot. The next load changes
+                // the route attempt before accepting more results from this Database.
+                level.loading.set(false);
+                level.next_token.borrow_mut().clear();
+                level.loaded.set(0);
+                level.exhausted.set(false);
+                level.store.remove_all();
+            }
+            self.reload_level(level.id);
         }
     }
 
     fn captured_path_available(&self, owner: &ConnectionSnapshot, path: &[NodeObject]) -> bool {
-        let Some(current) = self.registry().and_then(|r| r.snapshot(&owner.key)) else {
+        let Some(registry) = self.registry() else {
+            return false;
+        };
+        let Some(current) = registry.snapshot(&owner.key) else {
             return false;
         };
         if current.state != owner.state || current.session_id != owner.session_id {
@@ -4369,8 +4811,17 @@ impl TreePanel {
                 .and_then(|id| levels.get(&id))
                 .is_some_and(|level| {
                     level.key() == owner.key
-                        && level.session.as_deref() == Some(owner.session_id.as_str())
+                        && Self::level_is_current(&registry, level)
                         && level.store.find(node).is_some()
+                        && match node.row() {
+                            Row::Object(node) => {
+                                registry.tree_reference_is_current(&owner.key, &node.reference)
+                            }
+                            Row::Group(group) => {
+                                registry.tree_reference_is_current(&owner.key, &group.parent)
+                            }
+                            _ => true,
+                        }
                 })
         })
     }
@@ -4529,7 +4980,14 @@ impl TreePanel {
                 self.show_hint(l10n::t("object_tree.target_unavailable"));
                 return;
             };
-            let Some(session) = self.browse_session_for(&key) else {
+            let session = self.registry().and_then(|registry| {
+                if registry.is_postgresql(&key) && kind != ObjectKind::Catalog {
+                    registry.browse_session_for_object(&key, &reference)
+                } else {
+                    registry.session_for_key(&key)
+                }
+            });
+            let Some(session) = session else {
                 self.show_hint(l10n::t("object_tree.target_unavailable"));
                 return;
             };
@@ -4572,8 +5030,9 @@ impl TreePanel {
                 panel.reveal_timer.take();
                 return glib::ControlFlow::Break;
             }
-            let progress = if panel.browse_session_for(&key).as_deref()
-                == Some(target.reference.session_id.as_str())
+            let progress = if panel
+                .registry()
+                .is_some_and(|registry| registry.tree_reference_is_current(&key, &target.reference))
             {
                 attempts += 1;
                 panel.reveal_step(&key, &target, &mut pages)
@@ -4663,8 +5122,7 @@ impl TreePanel {
         let Some(mut row) = self.connection_row(key) else {
             return RevealProgress::Pending;
         };
-        if !matches!(self.row_of(&row), Some(Row::Connection(snapshot))
-            if snapshot.state.is_connected() && snapshot.session_id == target.reference.session_id)
+        if !matches!(self.row_of(&row), Some(Row::Connection(snapshot)) if snapshot.state.is_connected())
         {
             return RevealProgress::Pending;
         }
@@ -5370,6 +5828,16 @@ impl TreePanel {
     }
 }
 
+fn catalog_discovery_parent(session: &str, postgresql: bool) -> ObjectRef {
+    // The PostgreSQL driver enumerates databases for the RPC root (SPI parent=None).
+    // The legacy empty Catalog marker is a named-parent request at the SPI boundary.
+    if postgresql {
+        root_parent(session)
+    } else {
+        catalog_layer_parent(session)
+    }
+}
+
 impl Drop for TreePanel {
     fn drop(&mut self) {
         self.cancel_reveal();
@@ -5509,7 +5977,11 @@ fn is_ancestor_of_row(candidate: &Row, target_key: &str, target: &NodeView) -> b
             group.key == target_key
                 && group.group.accepts(target.kind)
                 && group.parent.catalog == target.reference.catalog
-                && group.parent.schema == target.reference.schema
+                && if group.parent.kind == ObjectKind::Schema as i32 {
+                    group.parent.name == target.reference.schema
+                } else {
+                    group.parent.schema == target.reference.schema
+                }
         }
         Row::Object(node) => is_ancestor_of(node, target),
         Row::Note(_) => false,
@@ -5598,76 +6070,109 @@ fn build_search_rows(runs: &[ConnectionSearch]) -> Vec<SearchRowView> {
                 ));
             }
         }
-        for (catalog_node, catalog_hit, catalog_objects) in merged {
-            if !catalog_hit && catalog_objects.is_empty() {
+        let has_database_parent = |scope: &NodeView| {
+            scope.kind == ObjectKind::Schema
+                && merged.iter().any(|(database, _, _)| {
+                    is_ancestor_of(database, scope) && database.kind == ObjectKind::Catalog
+                })
+        };
+        for (scope, hit, objects) in &merged {
+            if has_database_parent(scope) {
                 continue;
             }
-            let catalog_name = catalog_node.display_name.clone();
-            let catalog_path = format!("{}/{}", run.name, catalog_name);
-            rows.push(SearchRowView {
-                depth: 1,
-                label: catalog_name.clone(),
-                icon: kind_icon(catalog_node.kind).to_owned(),
-                kind_text: kind_label(catalog_node.kind).to_owned(),
-                hit: catalog_hit,
-                path: catalog_path.clone(),
-                target: Some(SearchTarget::Object(run.key.clone(), catalog_node.clone())),
-            });
-            let mut seen = std::collections::HashSet::new();
-            let mut tables = Vec::new();
-            let mut views = Vec::new();
-            let mut others = Vec::new();
-            for node in catalog_objects {
-                if !seen.insert(&node.reference) {
-                    continue;
-                }
-                match node.kind {
-                    ObjectKind::Table => tables.push(node),
-                    ObjectKind::View | ObjectKind::MaterializedView => views.push(node),
-                    // 契约里的目录层直接子对象还有 Sequence 等种类：它们不属于
-                    // Tables / Views，直接挂在库下（不硬塞进某个分组，也不丢行）。
-                    _ => others.push(node),
-                }
+            let schemas: Vec<_> = merged
+                .iter()
+                .filter(|(schema, hit, objects)| {
+                    scope.kind == ObjectKind::Catalog
+                        && schema.kind == ObjectKind::Schema
+                        && (*hit || !objects.is_empty())
+                        && is_ancestor_of(scope, schema)
+                })
+                .collect();
+            if !hit && objects.is_empty() && schemas.is_empty() {
+                continue;
             }
-            for (group, nodes) in [(KindGroup::Tables, tables), (KindGroup::Views, views)] {
-                if nodes.is_empty() {
-                    continue;
-                }
-                rows.push(SearchRowView {
-                    depth: 2,
-                    label: group.label().to_owned(),
-                    icon: group.icon().to_owned(),
-                    kind_text: String::new(),
-                    hit: false,
-                    path: format!("{catalog_path}/{}", group.label()),
-                    target: None,
-                });
-                for node in nodes {
-                    rows.push(SearchRowView {
-                        depth: 3,
-                        label: node.display_name.clone(),
-                        icon: kind_icon(node.kind).to_owned(),
-                        kind_text: kind_label(node.kind).to_owned(),
-                        hit: true,
-                        path: format!("{catalog_path}/{}/{}", group.label(), node.display_name),
-                        target: Some(SearchTarget::Object(run.key.clone(), node.clone())),
-                    });
-                }
-            }
-            for node in others {
-                rows.push(SearchRowView {
-                    depth: 2,
-                    label: node.display_name.clone(),
-                    icon: kind_icon(node.kind).to_owned(),
-                    kind_text: kind_label(node.kind).to_owned(),
-                    hit: true,
-                    path: format!("{catalog_path}/{}", node.display_name),
-                    target: Some(SearchTarget::Object(run.key.clone(), node.clone())),
-                });
+            let path = format!("{}/{}", run.name, scope.display_name);
+            render_search_scope(&mut rows, &run.key, scope, *hit, objects, &path, 1);
+            for (schema, hit, objects) in schemas {
+                let path = format!("{path}/{}", schema.display_name);
+                render_search_scope(&mut rows, &run.key, schema, *hit, objects, &path, 2);
             }
         }
     }
     rows
+}
+
+fn render_search_scope(
+    rows: &mut Vec<SearchRowView>,
+    key: &str,
+    scope: &NodeView,
+    hit: bool,
+    catalog_objects: &[&NodeView],
+    path: &str,
+    depth: u32,
+) {
+    rows.push(SearchRowView {
+        depth,
+        label: scope.display_name.clone(),
+        icon: kind_icon(scope.kind).to_owned(),
+        kind_text: kind_label(scope.kind).to_owned(),
+        hit,
+        path: path.to_owned(),
+        target: Some(SearchTarget::Object(key.to_owned(), scope.clone())),
+    });
+    let mut seen = std::collections::HashSet::new();
+    let mut tables = Vec::new();
+    let mut views = Vec::new();
+    let mut others = Vec::new();
+    for node in catalog_objects {
+        if !seen.insert(&node.reference) {
+            continue;
+        }
+        match node.kind {
+            ObjectKind::Table => tables.push(node),
+            ObjectKind::View | ObjectKind::MaterializedView => views.push(node),
+            // 契约里的目录层直接子对象还有 Sequence 等种类：它们不属于
+            // Tables / Views，直接挂在库下（不硬塞进某个分组，也不丢行）。
+            _ => others.push(node),
+        }
+    }
+    for (group, nodes) in [(KindGroup::Tables, tables), (KindGroup::Views, views)] {
+        if nodes.is_empty() {
+            continue;
+        }
+        rows.push(SearchRowView {
+            depth: depth + 1,
+            label: group.label().to_owned(),
+            icon: group.icon().to_owned(),
+            kind_text: String::new(),
+            hit: false,
+            path: format!("{path}/{}", group.label()),
+            target: None,
+        });
+        for node in nodes {
+            rows.push(SearchRowView {
+                depth: depth + 2,
+                label: node.display_name.clone(),
+                icon: kind_icon(node.kind).to_owned(),
+                kind_text: kind_label(node.kind).to_owned(),
+                hit: true,
+                path: format!("{path}/{}/{}", group.label(), node.display_name),
+                target: Some(SearchTarget::Object(key.to_owned(), (*node).clone())),
+            });
+        }
+    }
+    for node in others {
+        rows.push(SearchRowView {
+            depth: depth + 1,
+            label: node.display_name.clone(),
+            icon: kind_icon(node.kind).to_owned(),
+            kind_text: kind_label(node.kind).to_owned(),
+            hit: true,
+            path: format!("{path}/{}", node.display_name),
+            target: Some(SearchTarget::Object(key.to_owned(), (*node).clone())),
+        });
+    }
 }
 
 /// Project visible result positions in one pass. Positions are stable within
@@ -6511,6 +7016,71 @@ mod tests {
         assert_eq!(visible(vec![2]), vec![0, 1, 2, 4, 5, 6]);
         assert_eq!(visible(vec![1]), vec![0, 1, 6]);
         assert_eq!(visible(vec![0]), vec![0, 6]);
+    }
+
+    #[test]
+    fn postgresql_discovery_sends_the_rpc_root_without_a_named_parent() {
+        let postgresql = catalog_discovery_parent("session", true);
+        assert_eq!(
+            postgresql,
+            ObjectRef {
+                session_id: "session".into(),
+                ..Default::default()
+            }
+        );
+        let legacy = catalog_discovery_parent("session", false);
+        assert_eq!(legacy.kind, ObjectKind::Catalog as i32);
+        assert!(legacy.name.is_empty());
+    }
+
+    #[test]
+    fn postgresql_search_shows_the_database_and_schema_of_each_hit() {
+        let mut run = ConnectionSearch {
+            key: "p".into(),
+            name: "profile".into(),
+            badge: String::new(),
+            name_hit: false,
+            session: Some("discovery".into()),
+            catalogs: Vec::new(),
+        };
+        for (database, schema, session) in [
+            ("primary", "public", "discovery"),
+            ("primary", "other", "discovery"),
+            ("peer", "public", "peer-session"),
+        ] {
+            run.catalogs.push(CatalogSearch {
+                catalog: view(database, ObjectKind::Catalog, database, ""),
+                name_hit: false,
+                objects: Vec::new(),
+            });
+            let mut table = view("orders", ObjectKind::Table, database, schema);
+            table.reference.session_id = session.into();
+            run.catalogs.push(CatalogSearch {
+                catalog: view(schema, ObjectKind::Schema, database, schema),
+                name_hit: false,
+                objects: vec![table],
+            });
+        }
+        let rows = build_search_rows(&[run]);
+        assert_eq!(
+            rows.iter()
+                .filter_map(|row| match &row.target {
+                    Some(SearchTarget::Object(_, node)) if node.kind == ObjectKind::Table => {
+                        Some((
+                            row.path.as_str(),
+                            node.reference.session_id.as_str(),
+                            row.depth,
+                        ))
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>(),
+            [
+                ("profile/primary/public/Tables/orders", "discovery", 4),
+                ("profile/primary/other/Tables/orders", "discovery", 4),
+                ("profile/peer/public/Tables/orders", "peer-session", 4),
+            ]
+        );
     }
 
     /// 同一库只一行、同一 `Tables` 分组只一行（多个命中归到同一组下）。

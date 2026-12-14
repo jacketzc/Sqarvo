@@ -196,40 +196,11 @@ def test_same_sqlite_file_via_symlink_protects_draft_and_refreshes(ui_instance):
 
 def _disconnect_query_session(inst):
     """Retire only the SQL tab session in this runner's private companion."""
-    import json
     import re
-    from pathlib import Path
-    import subprocess
 
-    endpoint_path = Path(inst.env["SQARVO_ENDPOINT_FILE"])
-    endpoint = json.loads(endpoint_path.read_text())
-    socket = Path(endpoint["socket_path"])
-    assert Path(inst.env["XDG_RUNTIME_DIR"]) in socket.parents
     session = re.findall(r"当前标签：tab-q1（(sess_[0-9a-f-]{36}) /", inst.log_text())
     assert session, "the active SQL tab has a session"
-    sql_session = session[-1].encode()
-
-    def rpc(method, payload=b""):
-        request = inst.home / "disconnect-query-session.grpc"
-        request.write_bytes(b"\0" + len(payload).to_bytes(4, "big") + payload)
-        reply = subprocess.run(
-            ["curl", "--silent", "--fail", "--max-time", "5", "--http2-prior-knowledge",
-             "--unix-socket", str(socket), "--header", "@-", "--data-binary", f"@{request}",
-             f"http://localhost/sqarvo.services.v1.ConnectionService/{method}"],
-            input=f"content-type: application/grpc\nx-sqarvo-token: {endpoint['token']}\n".encode(),
-            capture_output=True, timeout=8)
-        assert reply.returncode == 0, f"private companion {method} failed"
-        return reply.stdout
-
-    # The generated SessionSummary encodes connection_id (field 1) followed by session_id (field 2).
-    sessions = rpc("ListSessions")
-    connection = re.search(rb"\x0a.(conn_[0-9a-f-]{36})\x12."
-                           + re.escape(sql_session), sessions)
-    assert connection is not None, "the isolated SQL session was registered"
-    identifier = connection[1]
-    assert rpc("Disconnect", b"\x0a" + bytes([len(identifier)]) + identifier) == b"\0" * 5
-    assert sql_session not in rpc("ListSessions"), "the isolated SQL session was retired"
-
+    ops.disconnect_private_session(inst, session[-1])
 
 @pytest.mark.parametrize(("entry", "unconfirmed"), [
     ("objects", False), ("tree", False), ("objects", True),

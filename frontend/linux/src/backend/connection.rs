@@ -355,6 +355,8 @@ pub struct TestReport {
 /// 一个活动会话的展示信息。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionView {
+    /// 与会话对应的物理连接，用于精确释放。
+    pub(crate) connection_id: String,
     /// 会话显示名。
     pub display_name: String,
     /// 驱动 ID。
@@ -368,6 +370,7 @@ pub struct SessionView {
 impl From<SessionSummary> for SessionView {
     fn from(summary: SessionSummary) -> Self {
         Self {
+            connection_id: summary.connection_id,
             display_name: summary.display_name,
             driver_id: summary.driver_id,
             session_id: summary.session_id,
@@ -712,6 +715,29 @@ impl BackendClient {
         display_name: &str,
         schema_binding: Option<SchemaSessionBinding>,
     ) -> Result<SessionOpen, ConnectionFailure> {
+        self.connect_database_request(params, display_name, schema_binding, Some(DATABASE_TIMEOUT))
+            .await
+    }
+
+    pub(crate) async fn connect_database_for_browse(
+        &self,
+        params: ConnectionParams,
+        display_name: &str,
+    ) -> Result<SessionOpen, ConnectionFailure> {
+        // Retain the reply from the companion's bounded PostgreSQL connection
+        // attempt. Dropping the RPC locally cannot distinguish a server error
+        // from a published session whose response is still in transit.
+        self.connect_database_request(params, display_name, None, None)
+            .await
+    }
+
+    async fn connect_database_request(
+        &self,
+        params: ConnectionParams,
+        display_name: &str,
+        schema_binding: Option<SchemaSessionBinding>,
+        deadline: Option<Duration>,
+    ) -> Result<SessionOpen, ConnectionFailure> {
         let mut client: ConnectionClient = self
             .connection_service()
             .map_err(|error| Self::map_local(&error))?;
@@ -721,14 +747,20 @@ impl BackendClient {
             display_name: display_name.to_owned(),
         };
         eprintln!("[db-rpc] Connect");
-        let response = tokio::time::timeout(DATABASE_TIMEOUT, client.connect(request))
-            .await
-            .map_err(|_| ConnectionFailure::Other {
-                code: "transport.unconfirmed".to_owned(),
-                message: ConnectionFailure::timeout("建立会话", DATABASE_TIMEOUT)
-                    .detail()
-                    .to_owned(),
-            })?
+        let connecting = client.connect(request);
+        let result = if let Some(deadline) = deadline {
+            tokio::time::timeout(deadline, connecting)
+                .await
+                .map_err(|_| ConnectionFailure::Other {
+                    code: "transport.unconfirmed".to_owned(),
+                    message: ConnectionFailure::timeout("建立会话", deadline)
+                        .detail()
+                        .to_owned(),
+                })?
+        } else {
+            connecting.await
+        };
+        let response = result
             .map_err(|status| {
                 if status.metadata().get(ERROR_CODE_METADATA_KEY).is_none()
                     && matches!(
