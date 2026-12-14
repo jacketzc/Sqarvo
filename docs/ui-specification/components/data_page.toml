@@ -582,7 +582,7 @@ impl_notes = [
 [[component.interaction]]
 trigger = "load"
 precondition = "打开表（可叠加权限 / 统计 / 能力位结果）"
-result = "按条件逐枚追加：只读（tooltip 给具体原因）、无主键（「无主键表：不能稳定定位行，因此只读；浏览、排序、筛选与计数仍可用」）、视图（「视图：数据来自查询定义，编辑受限…」）、无权限（「当前账号对该对象没有权限…」）、未统计（「精确计数超过预算，已跳过…」）、驱动不支持排序/筛选。有主键的 MariaDB 非事务表显示只读徽标并阻止行编辑。"
+result = "按条件逐枚追加：只读（tooltip 给具体原因；PostgreSQL 系统目录显示「只读：系统目录」）、无主键（「无主键表：不能稳定定位行，因此只读；浏览、排序、筛选与计数仍可用」）、视图（「视图：数据来自查询定义，编辑受限…」）、无权限（「当前账号对该对象没有权限…」）、未统计（「精确计数超过预算，已跳过…」）、驱动不支持排序/筛选。有主键的 MariaDB 非事务表显示只读徽标并阻止行编辑。"
 source = "src/data_page.rs:4476"
 
 [[component.interaction]]
@@ -593,9 +593,9 @@ source = "src/data_page.rs:4609"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "720b75bb3b87"
+spec_hash = "92e6b4bd0822"
 commit = ""
-evidence = "隔离 q1_mariadb_table_data_probe.py 用真实 MyISAM 表验证能浏览、只读徽标有解释、F2 不打开编辑器且零写入请求。隔离 test_open_view_data_explains_why_rows_are_read_only、test_read_only_and_preview_isolated_by_tab、test_read_only_connection_explains_blocked_cell_edit_in_toolbar 核对视图、无主键及只读连接的独立说明。 §5.1 表头上方徽标行 / §5.6 权限不足；update_badges + show_failure。隔离 test_open_view_data_explains_why_rows_are_read_only 验证真实 SQLite 视图没有无主键徽标。"
+evidence = "隔离 q1_mariadb_table_data_probe.py 用真实 MyISAM 表验证能浏览、只读徽标有解释、F2 不打开编辑器且零写入请求。隔离 test_open_view_data_explains_why_rows_are_read_only、test_read_only_and_preview_isolated_by_tab、test_read_only_connection_explains_blocked_cell_edit_in_toolbar 核对视图、无主键及只读连接的独立说明。 §5.1 表头上方徽标行 / §5.6 权限不足；update_badges + show_failure。隔离 test_open_view_data_explains_why_rows_are_read_only 验证真实 SQLite 视图没有无主键徽标。 隔离 GTK postgresql_system_catalog_explains_object_read_only 验证已声明行编辑能力的 PostgreSQL 系统表仍显示对象级只读原因。"
 
 [[component]]
 id = "data_page.grid"

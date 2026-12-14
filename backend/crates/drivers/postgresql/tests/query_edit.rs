@@ -706,6 +706,64 @@ async fn browse_batch_refuses_trigger_that_changes_another_rows_identity() {
 
 #[tokio::test]
 #[ignore = "requires a disposable TLS PostgreSQL fixture"]
+async fn browse_batch_does_not_delete_an_update_with_a_missing_neighbors_key() {
+    let fixture = Fixture::new().await;
+    let session = &*fixture.session;
+    let table = format!(r#""{}"."Rekey""#, fixture.schema);
+    sql(
+        session,
+        &format!("CREATE TABLE {table} (id int GENERATED ALWAYS AS (qty * 10) STORED PRIMARY KEY, qty int, marker text); INSERT INTO {table} (qty, marker) VALUES (1, 'A'), (2, 'B')"),
+    ).await;
+    let object = sqarvo_driver_api::ObjectRef {
+        session_id: session.session_id(),
+        qualified_name: sqarvo_driver_api::QualifiedName::new(
+            Some("postgres".to_owned()),
+            Some(fixture.schema.clone()),
+            "Rekey",
+        ),
+        kind: sqarvo_driver_api::ObjectKind::Table,
+    };
+    let data = session.table_data().unwrap();
+    let before = data
+        .browse(&object, &PageRequest::default(), &BrowseOptions::default())
+        .await
+        .unwrap();
+    assert_eq!(before.rows.len(), 2);
+    let writer = connect("postgres").await;
+    sql(&*writer, &format!("DELETE FROM {table} WHERE id = 20")).await;
+    let report = apply(
+        session,
+        RowChangeRequest {
+            object,
+            changes: vec![
+                RowChange::Update {
+                    key: RowKey::new(vec![Value::Int(10)]),
+                    changes: vec![ColumnChange {
+                        column: "qty".to_owned(),
+                        value: Value::Int(2),
+                    }],
+                    expected_rows_affected: 1,
+                },
+                RowChange::Delete {
+                    key: RowKey::new(vec![Value::Int(20)]),
+                    expected_rows_affected: 1,
+                },
+            ],
+            query_guard: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(report.results[0].outcome.is_applied());
+    assert_eq!(report.results[1].outcome, ChangeOutcome::RowNotFound);
+    let row = first(sql(&*writer, &format!("SELECT id, marker FROM {table}")).await);
+    assert_eq!(row[0].value, Value::Int(20));
+    assert_eq!(row[1].value, Value::Text("A".to_owned()));
+    fixture.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable TLS PostgreSQL fixture"]
 async fn query_edit_rechecks_ddl_that_commits_while_the_pin_waits() {
     let fixture = Fixture::new().await;
     let session = &*fixture.session;
@@ -840,6 +898,11 @@ async fn query_edit_catalog_probe_error_preserves_explicit_transaction() {
     let session = &*fixture.session;
     let denied = execute(session, "SELECT * FROM pg_catalog.pg_inherits LIMIT 0").await;
     assert!(denied.is_err(), "fixture must deny the catalog read");
+    let denied = execute(session, "SELECT * FROM pg_catalog.pg_trigger LIMIT 0").await;
+    assert!(
+        denied.is_err(),
+        "fixture must deny the trigger catalog read"
+    );
 
     let transaction = session
         .begin_transaction(TransactionOptions {
@@ -857,6 +920,26 @@ async fn query_edit_catalog_probe_error_preserves_explicit_transaction() {
     assert!(select.edit_target.is_none());
     assert_eq!(
         first(select)[2].value,
+        Value::Text("before probe".to_owned())
+    );
+    let object = sqarvo_driver_api::ObjectRef {
+        session_id: session.session_id(),
+        qualified_name: sqarvo_driver_api::QualifiedName::new(
+            Some(database),
+            Some(fixture.schema.clone()),
+            "Items",
+        ),
+        kind: sqarvo_driver_api::ObjectKind::Table,
+    };
+    let page = session
+        .table_data()
+        .unwrap()
+        .browse(&object, &PageRequest::default(), &BrowseOptions::default())
+        .await
+        .unwrap();
+    assert!(page.read_only);
+    assert_eq!(
+        page.rows[0][2].value,
         Value::Text("before probe".to_owned())
     );
     sql(session, &format!("UPDATE {} SET other = 24", fixture.table)).await;

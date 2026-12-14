@@ -1,6 +1,6 @@
 use async_trait::async_trait;
 use futures_util::TryStreamExt;
-use sqarvo_common::{Error, ErrorCode, Result};
+use sqarvo_common::{Error, ErrorCategory, ErrorCode, Result};
 use sqarvo_driver_api::metadata::DescribedColumn;
 use sqarvo_driver_api::table_data::{
     InsertOutcome, InsertRowResult, classify_rows_affected, invalid_change, no_primary_key,
@@ -194,6 +194,18 @@ impl Table {
             ));
         }
         Ok(quote(name))
+    }
+
+    fn validate_change_key(&self, change: &RowChange) -> Result<()> {
+        if !change.key().matches(&self.key)
+            || !change.key().values.iter().all(lossless_key)
+            || change.effective_expected_rows() != 1
+        {
+            return Err(invalid_change(
+                "PostgreSQL changes require one complete non-null primary key",
+            ));
+        }
+        Ok(())
     }
 
     fn key_sql(&self) -> Vec<String> {
@@ -435,6 +447,7 @@ impl Session {
         &self,
         table: &Table,
         trusted_origin: bool,
+        outer: bool,
     ) -> Result<Option<ReadOnlyReason>> {
         let status = self
             .bounded(self.client.query_one(
@@ -455,13 +468,31 @@ impl Session {
             || !trusted_origin
             || !get::<bool>(&status, 1)?
             || !self
-                .bounded(query_edit::grid_write_safe(self, table.relation.oid))
+                .optional_grid_write_probe(table.relation.oid, outer)
                 .await?
         {
             Some(ReadOnlyReason::DriverUnsupported)
         } else {
             None
         })
+    }
+
+    // Browsing still succeeds when a database role cannot inspect the optional
+    // catalogs needed to prove editability. Isolate that error from an open transaction.
+    async fn optional_grid_write_probe(&self, oid: u32, outer: bool) -> Result<bool> {
+        let scope = if outer {
+            Some(WriteScope::open(self, true, false).await?)
+        } else {
+            None
+        };
+        let result = self.bounded(query_edit::grid_write_safe(self, oid)).await;
+        if let Some(scope) = scope {
+            scope.finish(result.is_ok()).await?;
+        }
+        match result {
+            Err(error) if error.category() == ErrorCategory::PermissionDenied => Ok(false),
+            result => result,
+        }
     }
 
     async fn check_write_permission(
@@ -676,20 +707,60 @@ impl Session {
         }
     }
 
+    async fn lock_browse_changes(
+        &self,
+        table: &Table,
+        changes: &[RowChange],
+        cancel: &RowChangeCancel,
+    ) -> Result<Vec<bool>> {
+        let projection = table.key_sql().join(", ");
+        let predicate = query_edit::key_predicate(&table.key, 0);
+        let sql = format!(
+            "SELECT {projection} FROM {} WHERE {predicate} FOR UPDATE",
+            table.sql
+        );
+        let statement = self.bounded(self.client.prepare(&sql)).await?;
+        let mut present = Vec::with_capacity(changes.len());
+        let mut locked_keys = Vec::with_capacity(changes.len());
+        for change in changes {
+            if cancel.is_cancelled() {
+                break;
+            }
+            table.validate_change_key(change)?;
+            let params = bind(&statement, &change.key().values)?;
+            let native = self
+                .bounded(self.client.query_opt(&statement, &refs(&params)))
+                .await?;
+            if let Some(native) = native {
+                let (cells, _) = decode_row(&native)?;
+                if cells
+                    .iter()
+                    .any(|cell| cell.truncated || !lossless_key(&cell.value))
+                {
+                    return Err(read_only_object());
+                }
+                let key = RowKey::new(cells.into_iter().map(|cell| cell.value).collect());
+                if locked_keys.contains(&key) {
+                    return Err(invalid_change(
+                        "A browse edit batch cannot change the same row twice",
+                    ));
+                }
+                locked_keys.push(key);
+                present.push(true);
+            } else {
+                present.push(false);
+            }
+        }
+        Ok(present)
+    }
+
     async fn change_one(
         &self,
         table: &Table,
         change: &RowChange,
         guarded: bool,
     ) -> Result<(u64, Option<(Row, usize)>)> {
-        if !change.key().matches(&table.key)
-            || !change.key().values.iter().all(lossless_key)
-            || change.effective_expected_rows() != 1
-        {
-            return Err(invalid_change(
-                "PostgreSQL changes require one complete non-null primary key",
-            ));
-        }
+        table.validate_change_key(change)?;
         let mut values = Vec::new();
         let prefix = match change {
             RowChange::Update { changes, .. } => {
@@ -721,18 +792,7 @@ impl Session {
                 format!("DELETE FROM {}", table.sql)
             }
         };
-        let start = values.len();
-        let predicates = if guarded {
-            query_edit::key_predicate(&table.key, start)
-        } else {
-            table
-                .key_sql()
-                .iter()
-                .enumerate()
-                .map(|(index, name)| format!("{name} = ${}", start + index + 1))
-                .collect::<Vec<_>>()
-                .join(" AND ")
-        };
+        let predicates = query_edit::key_predicate(&table.key, values.len());
         values.extend(change.key().values.iter().cloned());
         let mut sql = format!("{prefix} WHERE {predicates}");
         let returns_row = !guarded && matches!(change, RowChange::Update { .. });
@@ -973,7 +1033,7 @@ impl TableDataProvider for Session {
         self.verify_target(object, &table).await?;
         let trusted = remember_origin(&mut state, object, &table);
         let reason = self
-            .browse_read_only(&table, trusted && keys_roundtrip)
+            .browse_read_only(&table, trusted && keys_roundtrip, state.in_transaction())
             .await?;
         Ok(TablePage {
             columns,
@@ -1024,6 +1084,13 @@ impl TableDataProvider for Session {
                 deferred: request.deferred_changes(),
                 ..Default::default()
             };
+            // Lock all existing rows before the first mutation. A missing old key
+            // must not match a different row that acquires it during this batch.
+            let present = if guard.is_none() && !changes.is_empty() {
+                Some(self.lock_browse_changes(&table, changes, cancel).await?)
+            } else {
+                None
+            };
             let mut refreshed = Vec::new();
             let mut return_budget = PAGE_BYTES;
             for (index, change) in changes.iter().enumerate() {
@@ -1033,6 +1100,14 @@ impl TableDataProvider for Session {
                     report.results.clear();
                     refreshed.clear();
                     break;
+                }
+                if present.as_ref().is_some_and(|present| !present[index]) {
+                    report.results.push(RowChangeResult {
+                        index,
+                        outcome: classify_rows_affected(1, 0),
+                    });
+                    refreshed.push(None);
+                    continue;
                 }
                 if let Some(guard) = guard
                     && let Some(outcome) = query_edit::compare_original(

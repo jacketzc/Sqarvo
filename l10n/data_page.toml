@@ -1394,6 +1394,18 @@ en = "The view shows results from its query definition. You can browse and copy 
 status = "done"
 
 [[entry]]
+key = "data_page.ro_system_catalog_head"
+zh = "只读：系统目录"
+en = "Read-only: system catalog"
+status = "done"
+
+[[entry]]
+key = "data_page.ro_system_catalog_expl"
+zh = "系统目录中的对象可以浏览，不能在数据页编辑。"
+en = "You can browse system catalog objects, but you cannot edit them in the data grid."
+status = "done"
+
+[[entry]]
 key = "data_page.ro_driver_head"
 zh = "只读：驱动未声明行编辑能力"
 en = "Read-Only: the driver does not declare row-editing capability"

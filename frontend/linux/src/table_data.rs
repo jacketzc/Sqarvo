@@ -1165,6 +1165,8 @@ pub enum ReadOnlyCause {
     NoPrimaryKey,
     /// 视图数据页不支持直接编辑行。
     View,
+    /// A PostgreSQL system catalog is browsable but unavailable for grid editing.
+    SystemCatalog,
     /// 驱动未声明行编辑能力。
     DriverUnsupported,
     /// 连接以只读方式打开：写入一定被数据库拒绝。
@@ -1198,6 +1200,7 @@ impl ReadOnlyCause {
         match self {
             Self::NoPrimaryKey => l10n::t("data_page.ro_no_pk_head"),
             Self::View => l10n::t("data_page.ro_view_head"),
+            Self::SystemCatalog => l10n::t("data_page.ro_system_catalog_head"),
             Self::DriverUnsupported => l10n::t("data_page.ro_driver_head"),
             Self::ConnectionReadOnly => l10n::t("data_page.ro_conn_head"),
             Self::ReadOnlyTransaction => l10n::t("data_page.ro_txn_head"),
@@ -1211,6 +1214,7 @@ impl ReadOnlyCause {
         match self {
             Self::NoPrimaryKey => l10n::t("data_page.ro_no_pk_expl"),
             Self::View => l10n::t("data_page.ro_view_expl"),
+            Self::SystemCatalog => l10n::t("data_page.ro_system_catalog_expl"),
             Self::DriverUnsupported => l10n::t("data_page.ro_driver_expl"),
             Self::ConnectionReadOnly => l10n::t("data_page.ro_conn_expl"),
             Self::ReadOnlyTransaction => l10n::t("data_page.ro_txn_expl"),
@@ -1226,6 +1230,7 @@ impl ReadOnlyCause {
             Self::NoPrimaryKey => "table_data.no_primary_key",
             Self::DriverUnsupported => "capability.unsupported",
             Self::View
+            | Self::SystemCatalog
             | Self::ConnectionReadOnly
             | Self::ReadOnlyTransaction
             | Self::ServerReadOnly => "table_data.read_only",

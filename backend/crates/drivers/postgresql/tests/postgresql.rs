@@ -1060,11 +1060,11 @@ async fn schema_rename_during_native_write_keeps_target_identity() {
     let writer = connect("postgres").await;
     let ddl = connect("postgres").await;
     let probe = connect("postgres").await;
+    let locker = connect("postgres").await;
     let tag = uuid::Uuid::new_v4().simple();
     let source = format!("d03_a_{tag}");
     let backup = format!("d03_b_{tag}");
     let other = format!("d03_c_{tag}");
-    let native_lock = 33_000_003_i64;
     let writer_pid = sql(&*writer, "SELECT pg_catalog.pg_backend_pid()").await;
     let Value::Int(writer_pid) = writer_pid[0][0].value else {
         panic!("expected backend ID")
@@ -1076,12 +1076,6 @@ async fn schema_rename_during_native_write_keeps_target_identity() {
         format!("CREATE TABLE {other}.same (k int PRIMARY KEY, marker text)"),
         format!("INSERT INTO {source}.same VALUES (1, 'original')"),
         format!("INSERT INTO {other}.same VALUES (1, 'replacement')"),
-        format!(
-            "CREATE FUNCTION {source}.gate() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_catalog.pg_advisory_xact_lock({native_lock}); RETURN OLD; END $$"
-        ),
-        format!(
-            "CREATE TRIGGER wait_for_test BEFORE DELETE ON {source}.same FOR EACH ROW EXECUTE FUNCTION {source}.gate()"
-        ),
     ] {
         sql(&*ddl, &statement).await;
     }
@@ -1092,19 +1086,42 @@ async fn schema_rename_during_native_write_keeps_target_identity() {
         .browse(&table, &PageRequest::default(), &BrowseOptions::default())
         .await
         .unwrap();
+    // Hold a native row lock rather than placing an artificial trigger on a
+    // table that the grid intentionally treats as unsafe to edit.
+    let blocker = locker
+        .begin_transaction(TransactionOptions {
+            isolation: IsolationLevel::ReadCommitted,
+            read_only: false,
+        })
+        .await
+        .unwrap();
     sql(
-        &*ddl,
-        &format!("SELECT pg_catalog.pg_advisory_lock({native_lock})"),
+        &*locker,
+        &format!("SELECT k FROM {source}.same WHERE k = 1 FOR UPDATE"),
     )
     .await;
+    let locker_pid = sql(&*locker, "SELECT pg_catalog.pg_backend_pid()").await;
+    let Value::Int(locker_pid) = locker_pid[0][0].value else {
+        panic!("expected lock holder backend ID");
+    };
     let (outcome, renamed) = tokio::join!(delete_key(&*writer, table, Value::Int(1)), async {
         timeout(Duration::from_secs(6), async {
-                loop {
-                    let rows = sql(&*probe, &format!("SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_locks WHERE pid = {writer_pid} AND locktype = 'advisory' AND NOT granted)")).await;
-                    if rows[0][0].value == Value::Bool(true) { break; }
-                    sleep(Duration::from_millis(25)).await;
+            loop {
+                let rows = sql(
+                    &*probe,
+                    &format!(
+                        "SELECT {locker_pid} = ANY(pg_catalog.pg_blocking_pids({writer_pid}))"
+                    ),
+                )
+                .await;
+                if rows[0][0].value == Value::Bool(true) {
+                    break;
                 }
-            }).await.unwrap();
+                sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .unwrap();
         sql(&*ddl, "SET lock_timeout = '750ms'").await;
         let renamed = ddl
             .execute(request(&format!(
@@ -1114,11 +1131,7 @@ async fn schema_rename_during_native_write_keeps_target_identity() {
         if renamed.is_ok() {
             sql(&*ddl, &format!("ALTER SCHEMA {other} RENAME TO {source}")).await;
         }
-        sql(
-            &*ddl,
-            &format!("SELECT pg_catalog.pg_advisory_unlock({native_lock})"),
-        )
-        .await;
+        locker.commit_transaction(&blocker).await.unwrap();
         renamed.is_ok()
     });
     let replacement_schema = if renamed { &source } else { &other };

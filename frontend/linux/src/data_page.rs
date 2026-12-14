@@ -4824,7 +4824,23 @@ impl DataPage {
         self.recovery.set_visible(false);
 
         // 浏览协议对视图和无主键表返回相同的无主键原因，按对象类型显示说明。
+        let pg_system_catalog = open.read_only
+            && open.driver_id.as_deref() == Some(crate::backend::database_scope::DRIVER_ID)
+            && matches!(
+                open.table.reference.schema.as_str(),
+                "pg_catalog" | "information_schema"
+            );
         let read_only_cause = match ReadOnlyCause::from_browse_reason(open.read_only_reason) {
+            Some(ReadOnlyCause::ConnectionReadOnly) => Some(ReadOnlyCause::ConnectionReadOnly),
+            _ if pg_system_catalog => Some(ReadOnlyCause::SystemCatalog),
+            Some(ReadOnlyCause::DriverUnsupported)
+                if open
+                    .capabilities
+                    .iter()
+                    .any(|capability| capability == "row_editing") =>
+            {
+                Some(ReadOnlyCause::ServerReadOnly)
+            }
             Some(ReadOnlyCause::NoPrimaryKey)
                 if matches!(
                     open.table.kind,
@@ -5170,7 +5186,8 @@ impl DataPage {
                         Some(ReadOnlyCause::ConnectionReadOnly) => {
                             ReadOnlyReason::ConnectionReadOnly
                         }
-                        Some(_) => ReadOnlyReason::DriverUnsupported,
+                        Some(ReadOnlyCause::DriverUnsupported) => ReadOnlyReason::DriverUnsupported,
+                        Some(_) => ReadOnlyReason::Unspecified,
                         None => ReadOnlyReason::Unspecified,
                     },
                     ordering: RowOrder::Unspecified,
@@ -5222,7 +5239,7 @@ impl DataPage {
             ) {
                 ReadOnlyCause::ReadOnlyTransaction
             } else {
-                ReadOnlyCause::DriverUnsupported
+                ReadOnlyCause::ServerReadOnly
             };
             self.read_only_cause.replace(Some(cause));
         } else if matches!(failure, TableFailure::CursorInvalid { .. }) {
@@ -8344,6 +8361,16 @@ mod top_toolbar_tests {
                 read_only: false,
                 state: TransactionState::Active,
             });
+            assert!(
+                page.loading_page.get(),
+                "PostgreSQL must reload as soon as a transaction opens"
+            );
+            assert!(!page.add_row_available());
+            let mut fixed_snapshot_page = fixture.clone();
+            fixed_snapshot_page.read_only = true;
+            fixed_snapshot_page.read_only_reason = ReadOnlyReason::DriverUnsupported;
+            page.show_browse(fixed_snapshot_page, None);
+            assert!(!page.add_row_available());
             page.show_transaction(&TxnSnapshot::none());
             page.show_browse_failure(
                 &TableFailure::Other {
@@ -8363,6 +8390,32 @@ mod top_toolbar_tests {
             page.show_browse(fixture, None);
             page.select_only(0);
             assert!(page.row_is_deletable(0));
+        });
+    }
+
+    #[test]
+    #[ignore = "requires the isolated GTK display"]
+    fn postgresql_system_catalog_explains_object_read_only() {
+        gtk::test_synced(|| {
+            adw::init().unwrap();
+            let page = test_page();
+            let mut table = edit_fixture();
+            table.driver_id = Some("postgresql".to_owned());
+            table.table.reference.schema = "pg_catalog".to_owned();
+            table.table.reference.name = "pg_am".to_owned();
+            table.read_only = true;
+            table.read_only_reason = ReadOnlyReason::DriverUnsupported;
+            table.capabilities.push("row_editing".to_owned());
+            page.show_browse(table, None);
+            assert_eq!(
+                *page.read_only_cause.borrow(),
+                Some(ReadOnlyCause::SystemCatalog)
+            );
+            assert_eq!(
+                page.read_only_reason(),
+                Some(ReadOnlyCause::SystemCatalog.description())
+            );
+            assert!(!page.add_row_available());
         });
     }
 
