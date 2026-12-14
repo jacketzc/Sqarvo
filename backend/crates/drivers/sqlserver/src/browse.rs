@@ -1,5 +1,6 @@
 //! Read-only table browsing with server-side filtering, sorting and a forward-only cursor.
 
+use std::fmt::Write as _;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -147,7 +148,7 @@ fn open<'conn>(
             i64::try_from(offset).map_err(|_| invalid("SQL Server browse offset is too large"))?,
         ));
         let position = values.len();
-        sql.push_str(&format!(" OFFSET @p{position} ROWS"));
+        write!(sql, " OFFSET @p{position} ROWS").map_err(|_| unexpected())?;
     }
     let cursor = worker.open_browse(op, &unlimited_rows_batch(&sql, &values)?, values)?;
     Ok(BrowseCursor {
