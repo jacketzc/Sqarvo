@@ -1,6 +1,10 @@
 # SQL Server ODBC 18 驱动
 
-`sqarvo-driver-sqlserver` 的 `odbc18` feature 提供实验性的 Driver SPI。默认构建只包含事务观测和精确值 helper。Linux/macOS 的启用构建需要支持宽字符的 unixODBC 开发链接库，Windows 使用系统 ODBC Driver Manager。连接时由系统查找 `ODBC Driver 18 for SQL Server`，并校验实际加载的文件名及主版本。Microsoft 客户端由环境提供。应用和 MCP 的注册另行验收。
+`sqarvo-driver-sqlserver` 通过 `odbc18` feature 接入 v0.2.3.5 Linux 桌面伴生进程与只读 MCP。
+Linux/macOS 的启用构建需要支持宽字符的 unixODBC 开发链接库，Windows 使用系统 ODBC Driver Manager。
+连接时由系统查找 `ODBC Driver 18 for SQL Server`，并校验实际加载的文件名及主版本。
+Microsoft 客户端由用户独立安装。下文保留历次探针及依赖考察的原始范围。
+[Linux 客户端安装](../../../../packaging/linux/README.md#sql-server-客户端) · [本版支持矩阵](../../../../docs/releases/v0.2.3.5.md#数据库支持矩阵)
 
 ## SPI 语义
 

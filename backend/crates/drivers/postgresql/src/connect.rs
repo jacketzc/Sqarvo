@@ -56,6 +56,7 @@ impl PostgresqlDriver {
                     query_cancellation: true,
                     streaming_results: true,
                     multiple_statements: true,
+                    ddl_generation: true,
                     parameterized_statements: true,
                     catalogs: true,
                     server_side_pagination: true,

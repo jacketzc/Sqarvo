@@ -491,9 +491,12 @@ pub struct InsertReport { pub results: Vec<InsertRowResult>, pub deferred: usize
 
 ## 已实现能力与待补边界
 
-- PostgreSQL 原生驱动已在 v0.2.3.5 开发构建中注册。不同 Database 使用独立物理连接；
-  驱动保留 Database 与 Schema 的层级关系。启用 TLS 时验证证书与主机名。
-  应用层验收状态见 [v0.2.3.5 开发说明](../releases/v0.2.3.5.md)。
+- PostgreSQL 在 v0.2.3.5 支持独立的 Database 物理连接及 Schema 作用域。校验 TLS 时验证证书和主机名。
+  元数据 SPI 可重建表和视图定义并标明来源。SQL 编辑器仍可执行原生 DDL。
+  受管表、视图、MCP DDL 及相应回执恢复延后，驱动保留受管入口的拒绝语义。
+  见 [v0.2.3.5 支持矩阵](../releases/v0.2.3.5.md#数据库支持矩阵)。
+- MySQL 在 MariaDB 驱动 crate 内提供独立驱动注册，保留各自的能力与方言。SQL Server 的启用构建
+  通过系统 ODBC Driver Manager 查找 Microsoft ODBC Driver 18。[SQL Server 安装说明](../../packaging/linux/README.md#sql-server-客户端)
 - SQLite 与 MariaDB 没有独立 schema 层。各类对象可列表、可展开及可读原文的范围分别见
   [SQLite](sqlite.md) 和 [MariaDB](mariadb.md)；
 - SQLite 与 MariaDB 表数据浏览和行编辑（`table_data()` 返回 provider，`supports_row_edits()`

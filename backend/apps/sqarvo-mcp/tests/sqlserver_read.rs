@@ -1099,6 +1099,63 @@ async fn sqlserver_revocation_after_dispatch_holds_admission_until_native_close(
 }
 
 #[tokio::test]
+async fn sqlserver_metadata_revocation_after_dispatch_holds_admission_until_native_close() {
+    let (access, session, profile) = fixture();
+    *session.metadata.block.lock().unwrap() = Some(MetadataStage::Definition);
+    session.native.close.armed.store(true, Ordering::Relaxed);
+    let service = (*access).clone();
+    let request = tokio::spawn(async move {
+        schema::get_table_ddl(
+            &service,
+            &schema::DescribeTableParams {
+                connection_alias: profile.profile_id.to_string(),
+                database: "archive".into(),
+                schema: "machine".into(),
+                table: "orders".into(),
+            },
+        )
+        .await
+    });
+    wait_for_gate(&session.metadata.entered).await;
+    let connection = access.session_manager().list().await[0].connection_id;
+    let operation = session.metadata.active.lock().unwrap().as_ref().unwrap().0;
+    access
+        .store
+        .set_mcp_access(McpAccessPolicy::default())
+        .unwrap();
+    assert_eq!(
+        access.statuses().await.unwrap_err().code(),
+        ErrorCode::MCP_CONNECTION_DENIED
+    );
+    request.abort();
+    assert!(request.await.unwrap_err().is_cancelled());
+
+    wait_for_gate(&session.native.close.entered).await;
+    assert!(session.metadata.active.lock().unwrap().is_none());
+    assert!(
+        session
+            .metadata
+            .trace
+            .lock()
+            .unwrap()
+            .contains(&(MetadataStage::Definition, operation))
+    );
+    assert_one_read_permit_in_use(&access).await;
+    session.native.close.proceed.notify_one();
+    wait_for_read_cleanup(&access).await;
+    assert_eq!(access.queries().active(), 0);
+    assert_eq!(
+        access
+            .session_manager()
+            .disconnect(&connection)
+            .await
+            .unwrap_err()
+            .code(),
+        ErrorCode::SESSION_NOT_FOUND
+    );
+}
+
+#[tokio::test]
 async fn sqlserver_metadata_timeout_keeps_admission_during_login() {
     let (access, session, profile) = fixture_with_config(
         r#"{"query_limits":{"timeout_ms":100,"max_rows":1,"max_concurrency":2}}"#,

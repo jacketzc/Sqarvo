@@ -143,6 +143,7 @@ a11y.name = "删除选中行：标记为待删除（提交前可撤销）"
 a11y.tab = "按当前直接按钮顺序，或经更多行操作到达"
 impl_notes = [
   "与行菜单和共享删除命令使用同一判定。",
+  "SQL Server 选中行已提交且缺少完整回读时，按钮禁用提示刷新当前页。",
 ]
 
 [[component.interaction]]
@@ -155,7 +156,7 @@ source = "src/data_page.rs::delete_selected_row"
 state = "done"
 spec_hash = "80170c143e00"
 commit = ""
-evidence = "真实 Rows 按钮标删、Apply 风险确认和批次取消；Cells 禁用。tests/ui/linux/results/run.fVuUB5po/report.json；tests/ui/linux/results/run.xqdLSFiJ/report.json S15-R1：Delete Rows 控件解析 sqarvo-data-delete-rows-symbolic，标删及下游批次回归通过。tests/ui/linux/results/run.zNbgzwkp/runner.log。tests/ui/linux/results/run.CBrTYHG4/report.json"
+evidence = "真实 Rows 按钮标删、Apply 风险确认和批次取消；Cells 禁用。tests/ui/linux/results/run.fVuUB5po/report.json；tests/ui/linux/results/run.xqdLSFiJ/report.json S15-R1：Delete Rows 控件解析 sqarvo-data-delete-rows-symbolic，标删及下游批次回归通过。tests/ui/linux/results/run.zNbgzwkp/runner.log。tests/ui/linux/results/run.CBrTYHG4/report.json SQL Server 临时库回读不完整回归验证行号选择后的删除按钮禁用和可访问性描述。"
 
 [[component]]
 id = "status_bar.row1.ops.apply"

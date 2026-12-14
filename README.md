@@ -56,11 +56,11 @@
 - **Stable** — use the `.deb` attached to a published versioned release when available. See the
   [v0.2.3.4 release notes](docs/releases/v0.2.3.4.md) for its scope and verification status.
 
-The [v0.2.3.5 development notes](docs/releases/v0.2.3.5.md) describe the scope of local Linux builds.
+The [v0.2.3.5 candidate notes](docs/releases/v0.2.3.5.md) describe database support and acceptance scope.
 
 ## Supported platforms and databases
 
-Linux is the Active frontend and works end to end with SQLite and MariaDB. The old Windows C# frontend
+Linux is the Active frontend. The old Windows C# frontend
 has been retired. Windows is Rewriting and macOS is Planned. Frontend releases and UI checks cover Active
 platforms only. The Rust backend and MCP retain Windows support. See the [platform configuration](frontend/platforms.toml)
 and the [retirement decision](docs/decisions/0043-frontend-platform-scope.md).
@@ -69,10 +69,11 @@ and the [retirement decision](docs/decisions/0043-frontend-platform-scope.md).
   browsing and metadata, a SQL editor with multi-statement execution and separate result sets, table
   browsing and editing, explicit transactions, CSV and SQL exports, native DDL viewing, and
   table and view design for supported operations.
-- **Development preview**: the PostgreSQL driver in v0.2.3.5 builds supports native PostgreSQL
-  connections and distinguishes databases from schemas. The development notes describe the
-  remaining acceptance gates. Data import, schema comparison, ER diagrams, and remote Sqarvo
-  services remain planned or unavailable. MariaDB database connections can use TLS.
+- **v0.2.3.5 candidate** supports MariaDB, SQLite, MySQL, PostgreSQL, and SQL Server.
+  MySQL includes managed structure tools. PostgreSQL covers daily use and MCP reads and writes,
+  with managed DDL deferred. SQL Server covers daily use and MCP read-only access, and needs
+  Microsoft ODBC Driver 18 installed separately. Oracle 26ai Free experiments are available in
+  source form. Data import, schema comparison, ER diagrams, and remote Sqarvo services remain planned or unavailable.
 - Capability lists and the support matrix live in
   [requirements](docs/product/requirements.md) and the
   [release plan](docs/planning/release-plan.md); per-version notes are in
@@ -88,7 +89,7 @@ Choose **New View** in Objects and enter a SELECT. When available, **Preview Dat
 
 ```text
 proto/                 Protobuf contracts (single source of truth)
-backend/               Rust workspace: driver SPI, drivers (SQLite / MariaDB),
+backend/               Rust workspace: driver SPI, built-in database drivers,
                        query and transactions, metadata, credentials, local
                        transport, gRPC services
 frontend/

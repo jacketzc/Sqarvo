@@ -63,7 +63,8 @@ SQL 查询按档案串行执行，跨档案的并发受进程级上限约束。�
 
 使用 `cd backend && cargo build -p sqarvo-mcp --features odbc18` 构建。MCP 使用桌面保存的
 `sqlserver` 共享档案和系统凭据库，并通过现有 ODBC 18 驱动注册入口打开连接。
-缺少构建功能或本机驱动时，SQL Server 调用会返回错误。连接发现仍可列出共享档案。
+缺少构建功能时返回 `driver.not_found`。本机缺少 Driver 18 注册或无法加载客户端时返回
+`sqlserver.odbc_missing`。连接发现仍可列出共享档案。[Linux 客户端安装](../../packaging/linux/README.md#sql-server-客户端)
 
 先用 `list_databases` 获取账号可访问的 Database。可指定 `page_size`，并将响应的 `next_page_token`
 传给下一次调用。用 `get_database_schema` 获取可见 Schema，此时省略 `schema` 和表过滤、详情参数。
@@ -854,7 +855,8 @@ SQLite 和受管写入继续检查表的副作用范围。参数上限 128 KiB�
 本地 MCP 配置的 `postgresql_write_profiles` 默认是空对象。按档案 UUID 和当前修订
 显式授权，例如 `{"postgresql_write_profiles":{"<profile UUID>":3}}`。配置仅存档案标识和
 修订，密码仍由系统凭据库提供。全局 MCP 数据权限、只读保护和工具启用设置继续生效。
-档案修订变化时须重新核对授权。受管 DDL 沿用自己的权限和原生安全门禁。
+档案修订变化时须重新核对授权。v0.2.3.5 延后 PostgreSQL 受管 DDL 及其专属回执恢复，
+MCP 在派发前拒绝 PostgreSQL 结构变更。只读定义查看、受管 DML、显式写入事务和事务回执继续可用。
 
 PostgreSQL 的 `database` 是物理数据库，`schema` 是必填的单个 Schema 名，`table`
 是该 Schema 下的单个表名。服务通过隔离连接使用请求中的实际库并再次校验。预览在独立

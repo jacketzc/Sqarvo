@@ -839,13 +839,14 @@ impl_notes = [
   "设计表与新建表进入独立的本地设计工作区。只有声明表设计能力的表或 Tables 分组提供相应操作。",
   "普通视图以独立标签读取或设计。新建和删除入口按驱动及连接能力开放，删除仍由作用域快照复核。",
   "重命名通过小型桌面模态输入目标名称。表与视图批量删除分别限于当前可见、同一命名空间且明确选中的同种对象，缺少驱动安全能力时隐藏。各动作使用只读计划核对服务端确切目标，默认取消。",
-  "MySQL 系统库保留实际浏览与元数据读取入口，省略托管结构、清空与截断命令。MySQL 用户库省略驱动未提供安全依赖覆盖的表改名、删表，以及未声明能力的删视图。"
+  "MySQL 系统库保留实际浏览与元数据读取入口，省略托管结构、清空与截断命令。MySQL 用户库省略驱动未提供安全依赖覆盖的表改名、删表，以及未声明能力的删视图。",
+  "PostgreSQL 在 v0.2.3.5 提供真实名称及重建定义的查看与复制，隐藏受管结构变更入口。",
 ]
 
 [[component.interaction]]
 trigger = "click"
 precondition = "对象身份仍有效；查看 DDL 或复制 DDL 需要单一对象及读取能力"
-result = "复制真实名称或 DDL，打开只读 DDL 对话框，或刷新该范围的 Objects、已展开树分类和相关 Inspector。实际权限拒绝保留原有剪贴板。表设计命令打开或复用独立设计标签。PostgreSQL 使用同档案指定的 Database 建立结构租约，保留完整 Schema 和对象名。表改名与删除先展示完整计划，再校验草稿、结构身份、事务和游标。明确确认后派发。成功、部分生效及未知按实际结算范围刷新。失败或无法继续时显示原因。"
+result = "复制真实名称或 DDL，打开只读 DDL 对话框，或刷新该范围的 Objects、已展开树分类和相关 Inspector。实际权限拒绝保留原有剪贴板。表设计命令打开或复用独立设计标签。PostgreSQL 按浏览会话的 Database 和完整 Schema 查看对象定义。表改名与删除先展示完整计划，再校验草稿、结构身份、事务和游标。明确确认后派发。成功、部分生效及未知按实际结算范围刷新。失败或无法继续时显示原因。"
 source = "src/object_commands.rs::Commands::execute"
 
 [[component.interaction]]
@@ -855,10 +856,10 @@ result = "一次确认显示连接、完整限定表名、DELETE 触发器、外
 source = "src/tabs/table_actions.rs::TabSet::confirm_table_action"
 
 [component.sync.linux]
-state = "partial"
-note = "PostgreSQL 跨 Database 浏览已复验。受管 DDL 的 PostgreSQL 普通角色权限、正式结构租约及回执仍待验收。"
-spec_hash = "00fb05f4fab4"
-evidence = "test_39_object_commands.py 验证多选、剪贴板、真实 DDL、精确刷新与事务草稿保留。test_40_table_design.py 验证共享设计标签。test_44_schema_object_commands.py 在 S29 release 隔离 runner 中验证正式计划、改名身份迁移、精确删除以及数据、SQL 结果和事务游标冲突。 S30 test_45_view_design.py 核对普通视图对象入口及可用删除；test_45_structure_linkage.py 核对表改名、删除与工作区联动。 V07 隔离 test_48_table_actions.py 两处入口确认、取消和 SQLite 截断隐藏，独立 SQLite 回读。 同文件符号链接的档案用例验证草稿阻止派发及原标签刷新。 断线查询草稿用例经两个菜单验证本地删除标记保留、同文件别名及触发器保护，以及清空同域无关和异域表。Objects 入口另验证无结算回执时阻止同域无关操作，并独立回读 SQLite。"
+state = "done"
+note = "维护者批准 v0.2.3.5 延期 PostgreSQL 受管表和视图操作及专属回执恢复。普通 SQL 和只读结构查看保留。"
+spec_hash = "b08a10034bd0"
+evidence = "test_39_object_commands.py 验证多选、剪贴板、真实 DDL、精确刷新与事务草稿保留。test_40_table_design.py 验证共享设计标签。test_44_schema_object_commands.py 在 S29 release 隔离 runner 中验证正式计划、改名身份迁移、精确删除以及数据、SQL 结果和事务游标冲突。 S30 test_45_view_design.py 核对普通视图对象入口及可用删除；test_45_structure_linkage.py 核对表改名、删除与工作区联动。 V07 隔离 test_48_table_actions.py 两处入口确认、取消和 SQLite 截断隐藏，独立 SQLite 回读。 同文件符号链接的档案用例验证草稿阻止派发及原标签刷新。 断线查询草稿用例经两个菜单验证本地删除标记保留、同文件别名及触发器保护，以及清空同域无关和异域表。Objects 入口另验证无结算回执时阻止同域无关操作，并独立回读 SQLite。 PostgreSQL 16 与 18 的隔离用例验证第二个 Database 的表和视图定义可看，受管设计和新建入口隐藏。原生 SQL 建删 Schema 仍刷新对象树。"
 
 [[component]]
 id = "object_tree.ctx_menu.commands.ddl"

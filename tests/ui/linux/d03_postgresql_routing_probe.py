@@ -12,7 +12,8 @@ import adapter as A
 import ops
 from ops import expect, step
 from test_10_layout import _backend_pidfd
-from test_40_table_design import design_from_objects, field_names
+from test_14_inspector_no_cache import _inspector, _pane_button
+from test_40_table_design import object_menu
 from test_49_sql_files import RUN, button, choose_sql_file, current_query, start_from_catalog, wait_messages
 from test_21_data_page_top_toolbar import wait_export_confirmation
 from test_49_saved_queries import _button as saved_query_button, _name, _queries
@@ -209,17 +210,35 @@ def test_rejected_database_does_not_fall_back(postgresql_ui):
         expect("[db-rpc] ExecuteQuery" not in inst.log_text(), "no SQL ran in the initial Database")
 
 
-def test_peer_table_design_reads_its_physical_database(postgresql_ui):
-    """object_tree.tree.row.catalog, object_tree.ctx_menu.commands, table_design.workspace."""
+def test_peer_structure_is_viewable_without_managed_ddl(postgresql_ui):
+    """object_tree.ctx_menu.commands, table_design.workspace, view_design.workspace, inspector.object.ddl."""
     _, frame, navigation, fixture = postgresql_ui
     ops.expand_tree_row(tree_row(navigation, fixture["peer_database"]))
     ops.expand_tree_row(tree_row(navigation, "d03_peer_schema"))
-    select(navigation, "Tables")
     objects = A.find_one(frame, role_in=("grouping",), name="Objects", timeout=15)
-    A.find_one(objects, role_in=("label",), name="d03_same", timeout=15)
-    page = design_from_objects(frame, "d03_same")
-    A.wait_until(lambda: "peer_only" in field_names(page), 20,
-                 "structure lease reads the peer Database's distinct column")
+    for group, name, design, create, native_definition in (
+        ("Tables", "d03_same", "设计表", "新建表", "peer_only"),
+        ("Views", "d03_view", "设计视图", "新建视图", "d03_view"),
+    ):
+        select(navigation, group)
+        def label():
+            return A.find_one(objects, role_in=("label",), name=name, timeout=15)
+
+        menu = object_menu(frame, label, "ctx.view-object-ddl")
+        assert not A.query(menu, role_in=("menu item",), name=design)
+        assert not A.query(objects, role_in=("button",), name=create)
+        A.press_keys("Escape")
+        A.mouse_click(label())
+        A.click(_pane_button(frame, "DDL"))
+        ddl = A.find_one(_inspector(frame), role_in=("text",), name="DDL 正文", timeout=15)
+
+        def definition_loaded():
+            text = A.text_value(ddl)
+            return native_definition in text and "d03_peer_schema" in text
+
+        A.wait_until(
+            definition_loaded, 20, f"the displayed definition comes from the peer schema of {name}",
+        )
 
 
 def test_peer_sql_file_uses_the_confirmed_physical_database(postgresql_ui):

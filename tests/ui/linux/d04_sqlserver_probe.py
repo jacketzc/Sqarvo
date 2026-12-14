@@ -498,7 +498,7 @@ def test_sqlserver_grid_writes_read_back_on_a_separate_session(sqlserver_ui):
 
 
 def test_sqlserver_incomplete_key_refresh_cannot_edit_the_neighbor(sqlserver_ui):
-    """data_page.editor blocks a stale key even after another row takes ownership."""
+    """data_page.editor, data_page.row_menu.delete, status_bar.row1.ops.delete."""
     _, frame, nav, primary, _ = sqlserver_ui
     ops.expand_tree_row(row(nav, primary))
     ops.expand_tree_row(row(nav, "d04_first"))
@@ -534,9 +534,19 @@ def test_sqlserver_incomplete_key_refresh_cannot_edit_the_neighbor(sqlserver_ui)
     A.find_one(frame, role_in=("label",), name_contains="已提交 2 行", timeout=15)
     A.mouse_click(row_cell(frame, "d04-first"))
     A.press_keys("F2")
-    A.find_one(frame, role_in=("label",), name_contains="请刷新当前页后再编辑或删除该行", timeout=15)
+    refresh_reason = "请刷新当前页后再编辑或删除该行"
+    A.find_one(frame, role_in=("label",), name_contains=refresh_reason, timeout=15)
+    first_row = row_cell(frame, "d04-first").get_parent()
+    row_number = A.query(first_row, role_in=("table cell",))[0]
+    A.mouse_click(row_number, button=3)
+    menu = A.find_one(frame, role_in=("menu",), name="数据行菜单")
+    command = A.find_one(menu, role_in=("menu item",), name="删除行")
+    assert "sensitive" not in A.states(command)
+    A.find_one(menu, role_in=("menu item",), name=refresh_reason)
+    A.press_keys("Escape")
     delete = A.find_one(frame, role_in=("button",), name="删除选中行：标记为待删除（提交前可撤销）")
     assert "sensitive" not in A.states(delete)
+    assert A.description(delete) == refresh_reason
 
     A.mouse_click(tab(frame, reader_title), horizontal_fraction=0.25)
     ops.write_sql(reader, f"SELECT id, marker, DATALENGTH(payload) FROM {qualified} ORDER BY id")

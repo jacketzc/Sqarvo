@@ -453,8 +453,8 @@ kind `item` · status `active` · parent `data_page.row_menu`
 
 - 样式：尺寸 `font_ui`
 - 无障碍：可访问名「删除行」
-- 同步：Linux done（隔离 test_23_data_page_selection.py::test_actions_detail_and_page_identity：行号菜单真实激活后仅形成待删除草稿。Cells 下底栏和共享动作禁用，Delete 键无标删。只读限制见同文件第二表标签用例。）
-- 实现备注：状态栏、窗口共享删除动作、行菜单共用 Rows 选择和现有写入资格。Delete 键不执行行删除。只标记待删除，不立刻写库；新行占位行不在删除范围。结果不占可见文案，只写状态圆点 tooltip 末段「最近一次操作：…」。
+- 同步：Linux done（隔离 test_23_data_page_selection.py::test_actions_detail_and_page_identity：行号菜单真实激活后仅形成待删除草稿。Cells 下底栏和共享动作禁用，Delete 键无标删。只读限制见同文件第二表标签用例。 SQL Server 临时库回读不完整回归验证行菜单禁用删除，提示先刷新当前页。）
+- 实现备注：状态栏、窗口共享删除动作、行菜单共用 Rows 选择和现有写入资格。Delete 键不执行行删除。只标记待删除，不立刻写库；新行占位行不在删除范围。SQL Server 行已提交且缺少完整回读时，仅选中该行会禁用删除，菜单提示刷新当前页。结果不占可见文案，只写状态圆点 tooltip 末段「最近一次操作：…」。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
@@ -1711,7 +1711,7 @@ kind `container` · status `active` · parent `inspector.object.ddl`
 | `object_tree.header.more` | 　　导航更多菜单 | control | active | done |
 | `object_tree.header.more.clear_selection` | 　　　清除选择 | item | active | done |
 | `object_tree.search.remote` | 　　搜索已连接的数据库 | item | active | done |
-| `object_tree.ctx_menu.commands` | 　　公共对象命令 | item | active | partial |
+| `object_tree.ctx_menu.commands` | 　　公共对象命令 | item | active | done |
 | `object_tree.ctx_menu.commands.ddl` | 　　　对象 DDL 对话框 | container | active | done |
 | `object_tree.ctx_menu.commands.recovery` | 　　　结构操作恢复 | container | removed | 已清 |
 | `object_tree.ctx_menu.run_sql_file` | 　　库菜单 → 运行 SQL 文件… | item | active | done |
@@ -2130,12 +2130,12 @@ kind `item` · status `active` · parent `object_tree.ctx_menu`
 
 - 样式：槽位 `overlay`；尺寸 `font_ui`
 - 无障碍：可访问名「设计表 / 新建表 / 设计视图 / 新建视图 / 查看 DDL / 复制名称 / 复制限定名称 / 复制 DDL / 重命名表 / 清空表 / 截断表 / 删除表 / 删除视图 / 刷新」
-- 同步：Linux partial（PostgreSQL 跨 Database 浏览已复验。受管 DDL 的 PostgreSQL 普通角色权限、正式结构租约及回执仍待验收。）
-- 实现备注：按稳定的档案、会话、库、Schema、种类和原始对象名派发。DDL 命令随能力开放，实际读取由数据库权限控制。批量复制仅使用 Objects 当前可见的已选行。限定名称按连接方言引用标识符。异步复制时验证捕获目标和最新复制动作，剪贴板超限时保留原值。设计表与新建表进入独立的本地设计工作区。只有声明表设计能力的表或 Tables 分组提供相应操作。普通视图以独立标签读取或设计。新建和删除入口按驱动及连接能力开放，删除仍由作用域快照复核。重命名通过小型桌面模态输入目标名称。表与视图批量删除分别限于当前可见、同一命名空间且明确选中的同种对象，缺少驱动安全能力时隐藏。各动作使用只读计划核对服务端确切目标，默认取消。MySQL 系统库保留实际浏览与元数据读取入口，省略托管结构、清空与截断命令。MySQL 用户库省略驱动未提供安全依赖覆盖的表改名、删表，以及未声明能力的删视图。
+- 同步：Linux done（维护者批准 v0.2.3.5 延期 PostgreSQL 受管表和视图操作及专属回执恢复。普通 SQL 和只读结构查看保留。）
+- 实现备注：按稳定的档案、会话、库、Schema、种类和原始对象名派发。DDL 命令随能力开放，实际读取由数据库权限控制。批量复制仅使用 Objects 当前可见的已选行。限定名称按连接方言引用标识符。异步复制时验证捕获目标和最新复制动作，剪贴板超限时保留原值。设计表与新建表进入独立的本地设计工作区。只有声明表设计能力的表或 Tables 分组提供相应操作。普通视图以独立标签读取或设计。新建和删除入口按驱动及连接能力开放，删除仍由作用域快照复核。重命名通过小型桌面模态输入目标名称。表与视图批量删除分别限于当前可见、同一命名空间且明确选中的同种对象，缺少驱动安全能力时隐藏。各动作使用只读计划核对服务端确切目标，默认取消。MySQL 系统库保留实际浏览与元数据读取入口，省略托管结构、清空与截断命令。MySQL 用户库省略驱动未提供安全依赖覆盖的表改名、删表，以及未声明能力的删视图。PostgreSQL 在 v0.2.3.5 提供真实名称及重建定义的查看与复制，隐藏受管结构变更入口。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| click | 对象身份仍有效；查看 DDL 或复制 DDL 需要单一对象及读取能力 | 复制真实名称或 DDL，打开只读 DDL 对话框，或刷新该范围的 Objects、已展开树分类和相关 Inspector。实际权限拒绝保留原有剪贴板。表设计命令打开或复用独立设计标签。PostgreSQL 使用同档案指定的 Database 建立结构租约，保留完整 Schema 和对象名。表改名与删除先展示完整计划，再校验草稿、结构身份、事务和游标。明确确认后派发。成功、部分生效及未知按实际结算范围刷新。失败或无法继续时显示原因。 | `src/object_commands.rs::Commands::execute` |
+| click | 对象身份仍有效；查看 DDL 或复制 DDL 需要单一对象及读取能力 | 复制真实名称或 DDL，打开只读 DDL 对话框，或刷新该范围的 Objects、已展开树分类和相关 Inspector。实际权限拒绝保留原有剪贴板。表设计命令打开或复用独立设计标签。PostgreSQL 按浏览会话的 Database 和完整 Schema 查看对象定义。表改名与删除先展示完整计划，再校验草稿、结构身份、事务和游标。明确确认后派发。成功、部分生效及未知按实际结算范围刷新。失败或无法继续时显示原因。 | `src/object_commands.rs::Commands::execute` |
 | click | 单选表且驱动声明能力。SQLite 仅清空；MariaDB 支持清空和截断。只读连接显示禁用原因。 | 一次确认显示连接、完整限定表名、DELETE 触发器、外键、自增值和隐式提交语义。取消不写入。根据服务端验证的物理域保护相关连接的活动事务、游标与草稿。断线草稿按最后可验证的表和物理域判断。异域可继续。同域无关表仅在断线标签只剩本地草稿、游标已关闭且写入与事务状态均已确认时放行。派发前在原生锁内复核同域无关表。可能受影响或无法验证时保留草稿并阻止操作。执行进度窗口为非模态。操作结果使用随内容调整的原生提示框。受影响数据库域的旧编辑证明在派发和结算期间锁定。锁内复核明确拒绝且未派发时保留原证明。确认成功后刷新相关数据页，旧可编辑查询结果变为只读。未确认终态时提示核对数据库和重新打开工作区。 | `src/tabs/table_actions.rs::TabSet::confirm_table_action` |
 
 ### `object_tree.ctx_menu.commands.ddl` 对象 DDL 对话框
@@ -3216,8 +3216,8 @@ kind `control` · status `active` · parent `status_bar.row1.ops`
 - 样式：尺寸 `table_bottom_button`、`table_bottom_icon`
 - 无障碍：可访问名「删除选中行：标记为待删除（提交前可撤销）」；Tab 按当前直接按钮顺序，或经更多行操作到达
 - 图标：`action.delete`
-- 同步：Linux done（真实 Rows 按钮标删、Apply 风险确认和批次取消；Cells 禁用。tests/ui/linux/results/run.fVuUB5po/report.json；tests/ui/linux/results/run.xqdLSFiJ/report.json S15-R1：Delete Rows 控件解析 sqarvo-data-delete-rows-symbolic，标删及下游批次回归通过。tests/ui/linux/results/run.zNbgzwkp/runner.log。tests/ui/linux/results/run.CBrTYHG4/report.json）
-- 实现备注：与行菜单和共享删除命令使用同一判定。
+- 同步：Linux done（真实 Rows 按钮标删、Apply 风险确认和批次取消；Cells 禁用。tests/ui/linux/results/run.fVuUB5po/report.json；tests/ui/linux/results/run.xqdLSFiJ/report.json S15-R1：Delete Rows 控件解析 sqarvo-data-delete-rows-symbolic，标删及下游批次回归通过。tests/ui/linux/results/run.zNbgzwkp/runner.log。tests/ui/linux/results/run.CBrTYHG4/report.json SQL Server 临时库回读不完整回归验证行号选择后的删除按钮禁用和可访问性描述。）
+- 实现备注：与行菜单和共享删除命令使用同一判定。SQL Server 选中行已提交且缺少完整回读时，按钮禁用提示刷新当前页。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
@@ -3486,7 +3486,7 @@ kind `control` · status `removed` · parent `status_bar.row2`
 | 组件 | 名称 | kind | 状态 | Linux |
 |---|---|---|---|---|
 | `table_design` | 表结构设计器 | area | active | done |
-| `table_design.workspace` | 　表设计标签 | container | active | partial |
+| `table_design.workspace` | 　表设计标签 | container | active | done |
 | `table_design.fields` | 　字段 | container | active | done |
 | `table_design.fields.grid` | 　　字段网格 | container | active | done |
 | `table_design.fields.actions` | 　　字段操作 | container | active | done |
@@ -3515,8 +3515,8 @@ kind `container` · status `active` · parent `table_design`
 - 无障碍：可访问名「表结构设计器」
 - 图标：`objects.design`
 - 原生控件：gtk:GtkBox
-- 同步：Linux partial（PostgreSQL 多 Database 结构租约待后端驱动能力及隔离功能验收。）
-- 实现备注：PostgreSQL 设计工作区以目标 Database 的浏览会话和保存档案修订确认归属，结构租约核对目标 Database。表名称行随工作区宽度调整，按 workspace-model.md §3 分配名称框与库或 Schema 名的空间。名称框在名称行内垂直居中，沿用数据表字段输入的中性填充与焦点反馈。可编辑名称使用主题前景，已有表等名称只读状态可聚焦和选取文字。已有表与数据浏览身份独立。重复设计同一档案、库、Schema 和原名时复用标签。新建使用独立草稿身份。已有表通过统一租约建立用途受限的结构会话；纯新建草稿借现有浏览会话读取驱动能力。关闭在途标签仍等待释放回执。MySQL 的独立结构会话保留档案参数，并在读取快照前向服务端确认当前库与捕获的目标一致。失败时释放会话并显示目标不可用。断开未确认时显示占用状态，关闭标签按原连接重试。保留原始结构快照。档案修订、浏览会话更换或断开时保留草稿并标示失效。迟到响应校验归属。标题、脏标、邻近标签回退、窗口退出和 Inspector 复用工作区逻辑。状态与子页导航同行。依次排列独立的字段、索引、约束和选项按钮，字段默认选中。键鼠可切换子页，保留各页选中项及共享草稿。设计焦点中的 Ctrl+Z 撤销上次本地草稿操作，文本焦点使用原生撤销。设计页使用各列表的局部操作行；数据、SQL、Objects 的底栏归各自页面。全局状态栏保留。数据库可提交能力单独由驱动和结构服务判定。任意子页的本地修改受标签和窗口关闭保护。四个子页与表名称框使用同一草稿。状态行提供保存结构动作。新建草稿开始保存时申请结构租约，计入实际会话额度。提交成功后回读 SchemaService 结构作为下一版可信基线。SQLite 新建草稿仅在本次操作的创建凭据与原会话的结构回读匹配后转为正式设计身份。已提交但回读未确认时提供重新回读动作。
+- 同步：Linux done（维护者批准 v0.2.3.5 延期 PostgreSQL 表设计与结构租约。）
+- 实现备注：v0.2.3.5 的表设计入口仅向具备受管能力的驱动开放。PostgreSQL 受管表结构工作区延期，保留只读结构查看。表名称行随工作区宽度调整，按 workspace-model.md §3 分配名称框与库或 Schema 名的空间。名称框在名称行内垂直居中，沿用数据表字段输入的中性填充与焦点反馈。可编辑名称使用主题前景，已有表等名称只读状态可聚焦和选取文字。已有表与数据浏览身份独立。重复设计同一档案、库、Schema 和原名时复用标签。新建使用独立草稿身份。已有表通过统一租约建立用途受限的结构会话；纯新建草稿借现有浏览会话读取驱动能力。关闭在途标签仍等待释放回执。MySQL 的独立结构会话保留档案参数，并在读取快照前向服务端确认当前库与捕获的目标一致。失败时释放会话并显示目标不可用。断开未确认时显示占用状态，关闭标签按原连接重试。保留原始结构快照。档案修订、浏览会话更换或断开时保留草稿并标示失效。迟到响应校验归属。标题、脏标、邻近标签回退、窗口退出和 Inspector 复用工作区逻辑。状态与子页导航同行。依次排列独立的字段、索引、约束和选项按钮，字段默认选中。键鼠可切换子页，保留各页选中项及共享草稿。设计焦点中的 Ctrl+Z 撤销上次本地草稿操作，文本焦点使用原生撤销。设计页使用各列表的局部操作行；数据、SQL、Objects 的底栏归各自页面。全局状态栏保留。数据库可提交能力单独由驱动和结构服务判定。任意子页的本地修改受标签和窗口关闭保护。四个子页与表名称框使用同一草稿。状态行提供保存结构动作。新建草稿开始保存时申请结构租约，计入实际会话额度。提交成功后回读 SchemaService 结构作为下一版可信基线。SQLite 新建草稿仅在本次操作的创建凭据与原会话的结构回读匹配后转为正式设计身份。已提交但回读未确认时提供重新回读动作。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
@@ -4233,7 +4233,7 @@ kind `control` · status `active` · parent `tabs.query`
 | 组件 | 名称 | kind | 状态 | Linux |
 |---|---|---|---|---|
 | `view_design` | 视图设计器 | area | active | done |
-| `view_design.workspace` | 　视图设计器 | container | active | partial |
+| `view_design.workspace` | 　视图设计器 | container | active | done |
 | `view_design.toolbar` | 　视图设计器工具栏 | container | active | done |
 | `view_design.preview_results` | 　视图预览结果 | container | active | done |
 | `view_design.splitter` | 　视图预览分隔栏 | control | active | done |
@@ -4253,8 +4253,8 @@ kind `container` · status `active` · parent `view_design`
 - 样式：尺寸 `table_grid_inset`、`table_top_height`、`table_top_button`、`table_top_padding`、`table_tool_button_radius`、`query_editor_status_height`
 - 无障碍：可访问名「视图设计器 / 视图名称 / 视图查询」
 - 原生控件：gtk:AdwTabView / GtkEntry / GtkSourceView / GtkPaned
-- 同步：Linux partial（PostgreSQL 多 Database 结构租约待后端驱动能力及隔离功能验收。）
-- 实现备注：PostgreSQL 设计工作区以目标 Database 的浏览会话和保存档案修订确认归属，结构租约核对目标 Database。普通视图数据页与设计标签各自独立。正式视图设计标签按连接档案、浏览会话和完整对象身份复用。SQLite 新建草稿独立建标签，仅在本次操作的创建凭据和结构指纹与原会话的回读匹配后采用正式身份。新建草稿在需要结构会话时才申请工作区额度。已有视图设计沿用独占结构会话、标签脏标记和关闭保护。名称行与表设计器共用原生控件、度量和名称及连接范围的排列。新建和已有视图共用一个 SQL 编辑器。已有视图默认显示格式化 SELECT，名称保持原样。工作区使用同一套界面结构，局部状态与重试沿用工具栏。已有视图按当前对象和会话判断编辑资格。不能修改时显示只读 SELECT。无法可靠提取 SELECT 时，同一编辑器只读显示原生 DDL。原因见工具栏及编辑器 tooltip。MySQL 表和视图设计共用目标库确认。若快照所示权限、定义或原生身份不足，保留现有视图的只读状态。右侧 Inspector 的 DDL 显示数据库返回的完整原文。保存确认窗口显示即将执行的 SQL。补全使用当前连接浏览会话和目标范围内的元数据缓存。结构变更后失效，迟到候选不得进入已更换目标的编辑器。视图设计器的 FROM 对象候选省略现有视图，包括库名限定的候选。来源是否可预览由后端执行时校验。保存使用公共结构计划与确认窗口。按本次回执结算，可信回读和失效通知沿用结构设计工作区。数据库带警告确认修改时，保存仍按成功结算，并提示核对刷新后的定义与属性。
+- 同步：Linux done（维护者批准 v0.2.3.5 延期 PostgreSQL 视图设计与结构租约。）
+- 实现备注：v0.2.3.5 的视图设计入口仅向具备受管能力的驱动开放。PostgreSQL 受管视图工作区延期，保留定义查看。普通视图数据页与设计标签各自独立。正式视图设计标签按连接档案、浏览会话和完整对象身份复用。SQLite 新建草稿独立建标签，仅在本次操作的创建凭据和结构指纹与原会话的回读匹配后采用正式身份。新建草稿在需要结构会话时才申请工作区额度。已有视图设计沿用独占结构会话、标签脏标记和关闭保护。名称行与表设计器共用原生控件、度量和名称及连接范围的排列。新建和已有视图共用一个 SQL 编辑器。已有视图默认显示格式化 SELECT，名称保持原样。工作区使用同一套界面结构，局部状态与重试沿用工具栏。已有视图按当前对象和会话判断编辑资格。不能修改时显示只读 SELECT。无法可靠提取 SELECT 时，同一编辑器只读显示原生 DDL。原因见工具栏及编辑器 tooltip。MySQL 表和视图设计共用目标库确认。若快照所示权限、定义或原生身份不足，保留现有视图的只读状态。右侧 Inspector 的 DDL 显示数据库返回的完整原文。保存确认窗口显示即将执行的 SQL。补全使用当前连接浏览会话和目标范围内的元数据缓存。结构变更后失效，迟到候选不得进入已更换目标的编辑器。视图设计器的 FROM 对象候选省略现有视图，包括库名限定的候选。来源是否可预览由后端执行时校验。保存使用公共结构计划与确认窗口。按本次回执结算，可信回读和失效通知沿用结构设计工作区。数据库带警告确认修改时，保存仍按成功结算，并提示核对刷新后的定义与属性。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|

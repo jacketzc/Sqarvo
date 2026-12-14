@@ -27,7 +27,7 @@ native_control = "gtk:AdwTabView / GtkEntry / GtkSourceView / GtkPaned"
 a11y.name = "视图设计器 / 视图名称 / 视图查询"
 style.metrics = ["table_grid_inset", "table_top_height", "table_top_button", "table_top_padding", "table_tool_button_radius", "query_editor_status_height"]
 impl_notes = [
-  "PostgreSQL 设计工作区以目标 Database 的浏览会话和保存档案修订确认归属，结构租约核对目标 Database。",
+  "v0.2.3.5 的视图设计入口仅向具备受管能力的驱动开放。PostgreSQL 受管视图工作区延期，保留定义查看。",
   "普通视图数据页与设计标签各自独立。正式视图设计标签按连接档案、浏览会话和完整对象身份复用。SQLite 新建草稿独立建标签，仅在本次操作的创建凭据和结构指纹与原会话的回读匹配后采用正式身份。",
   "新建草稿在需要结构会话时才申请工作区额度。已有视图设计沿用独占结构会话、标签脏标记和关闭保护。",
   "名称行与表设计器共用原生控件、度量和名称及连接范围的排列。",
@@ -54,10 +54,10 @@ result = "保存显示实际 SQL，确认后自动执行、读取真实结果并
 source = "src/tabs/design/submission.rs::TabSet::request_design_plan"
 
 [component.sync.linux]
-state = "partial"
-note = "PostgreSQL 多 Database 结构租约待后端驱动能力及隔离功能验收。"
+state = "done"
+note = "维护者批准 v0.2.3.5 延期 PostgreSQL 视图设计与结构租约。"
 spec_hash = "605df70bb3e3"
-evidence = "隔离 test_existing_sqlite_view_shows_readonly_select_and_inspector_ddl、test_view_without_select_definition_uses_readonly_editor、test_existing_sqlite_view_edits_previews_saves_and_refreshes 核对只读原因、原生定义、可编辑视图及真实保存。 隔离 test_45_view_design.py 与 test_46_view_data_preview.py 验证新建、已有和特殊视图共用一个编辑器，Inspector 独立显示原文，实际保存和预览可用。test_committed_sqlite_creation_rejects_replacement_with_restored_cookie[view] 核对成功回执、重新读取及恢复目录版本的重建视图仍未绑定草稿标签。s30r1_mariadb_preview_probe.py 核对单编辑器、原生属性、一次确认、刷新和已检测并发拒绝。"
+evidence = "隔离 test_existing_sqlite_view_shows_readonly_select_and_inspector_ddl、test_view_without_select_definition_uses_readonly_editor、test_existing_sqlite_view_edits_previews_saves_and_refreshes 核对只读原因、原生定义、可编辑视图及真实保存。 隔离 test_45_view_design.py 与 test_46_view_data_preview.py 验证新建、已有和特殊视图共用一个编辑器，Inspector 独立显示原文，实际保存和预览可用。test_committed_sqlite_creation_rejects_replacement_with_restored_cookie[view] 核对成功回执、重新读取及恢复目录版本的重建视图仍未绑定草稿标签。s30r1_mariadb_preview_probe.py 核对单编辑器、原生属性、一次确认、刷新和已检测并发拒绝。 PostgreSQL 16 与 18 确认新建视图及设计视图入口按批准范围隐藏，并通过 Inspector 读取第二个 Database 的重建定义。"
 
 [[component]]
 id = "view_design.toolbar"

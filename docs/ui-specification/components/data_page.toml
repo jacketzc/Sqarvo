@@ -990,6 +990,7 @@ a11y.name = "删除行"
 impl_notes = [
   "状态栏、窗口共享删除动作、行菜单共用 Rows 选择和现有写入资格。Delete 键不执行行删除。",
   "只标记待删除，不立刻写库；新行占位行不在删除范围。",
+  "SQL Server 行已提交且缺少完整回读时，仅选中该行会禁用删除，菜单提示刷新当前页。",
   "结果不占可见文案，只写状态圆点 tooltip 末段「最近一次操作：…」。",
 ]
 
@@ -1003,7 +1004,7 @@ source = "src/data_page.rs::delete_available / delete_selected_row"
 state = "done"
 spec_hash = "7a1d91068273"
 commit = ""
-evidence = "隔离 test_23_data_page_selection.py::test_actions_detail_and_page_identity：行号菜单真实激活后仅形成待删除草稿。Cells 下底栏和共享动作禁用，Delete 键无标删。只读限制见同文件第二表标签用例。"
+evidence = "隔离 test_23_data_page_selection.py::test_actions_detail_and_page_identity：行号菜单真实激活后仅形成待删除草稿。Cells 下底栏和共享动作禁用，Delete 键无标删。只读限制见同文件第二表标签用例。 SQL Server 临时库回读不完整回归验证行菜单禁用删除，提示先刷新当前页。"
 
 [[component]]
 id = "data_page.row_menu.copy_insert"

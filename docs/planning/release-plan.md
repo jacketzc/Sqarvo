@@ -17,6 +17,7 @@
 | v0.2.2 | 数据库对象管理 | 对象树、列信息、DDL 查看、对象搜索 | 导入导出、结构同步 |
 | v0.2.3 | 工作区 UI 重构 | 六区域外壳、多连接对象树、标签工作区（一标签一会话）、表格排序/筛选/分页、对象信息面板、导出当前结果 CSV | 导入、结构对比与迁移脚本、整表导出、语法高亮 |
 | v0.2.3.3 | Linux 工作区与本地后端硬化 | Linux amd64 桌面、伴生后端及 MCP，支持 SQLite 与 MariaDB | PostgreSQL、Windows/macOS 前端、远程 Sqarvo 服务、数据导入和结构对比 |
+| v0.2.3.5 | Linux 多数据库候选 | MariaDB、SQLite、MySQL、PostgreSQL、SQL Server，详见[本版支持矩阵](../releases/v0.2.3.5.md#数据库支持矩阵) | PostgreSQL 受管 DDL 及专属回执恢复、Oracle 产品接入 |
 | v0.2.4 | 多驱动与主线硬化 | Active 前端、多驱动（SQLite/MariaDB/PostgreSQL）、性能与安全验收、打包 | 远程后端、团队协作 |
 | v0.2.5 | 导入导出与结构管理 | CSV/JSON/SQL 导入导出、结构对比与迁移脚本 | ER 图、数据同步 |
 

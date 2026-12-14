@@ -35,8 +35,7 @@ Git 短 SHA。打包前工作树须干净，包括暂存区、已追踪文件和
 并使用与打包相同的构建版本。
 
 Linux `.deb` 的伴生后端和 MCP 分别启用 `sqarvo-backend-service/odbc18` 与 `sqarvo-mcp/odbc18`。
-预构建时也使用对应的 Cargo feature，构建依赖 `unixodbc-dev`。安装由 APT 解析 `libodbc2`。使用 SQL Server 时需另行安装
-并注册 Microsoft ODBC Driver 18。客户端缺失时 SQL Server 连接返回诊断，其他数据库仍可连接。
+预构建时也使用对应的 Cargo feature，构建依赖 `unixodbc-dev`。安装由 APT 解析 `libodbc2`。
 
 产物 `dist/sqarvo_<VERSION>_<ARCH>.deb`（`dist/` 已在 `.gitignore` 里）。
 依赖由 `dpkg-shlibdeps` 从二进制实际链接的库算出，打包时会确认 GtkSourceView 依赖。
@@ -55,6 +54,17 @@ sudo apt install ./dist/sqarvo_0.2.3.3_amd64.deb   # 会一并装依赖
 dpkg-deb -x dist/sqarvo_0.2.3.3_amd64.deb /tmp/sqarvo-pkg
 install -m755 /tmp/sqarvo-pkg/usr/bin/sqarvo-* ~/.local/bin/
 ```
+
+## SQL Server 客户端
+
+在 Ubuntu 26.04 amd64 上，`libodbc2` 提供 unixODBC 运行库。连接 SQL Server 还需要由用户独立安装
+Microsoft 的 `msodbcsql18`。按发行版配置官方软件源，在安装时审阅 Microsoft 的许可条款。
+Sqarvo 安装包仅携带 Sqarvo 程序。[Microsoft 官方安装说明](https://learn.microsoft.com/en-us/sql/connect/odbc/linux-mac/installing-the-microsoft-odbc-driver-for-sql-server)
+
+可用 `odbcinst -q -d` 检查是否列出 `[ODBC Driver 18 for SQL Server]`。如果系统缺少
+`odbcinst` 命令，可以从发行版安装同名软件包。驱动未注册或动态库无法加载时，Sqarvo 返回
+`sqlserver.odbc_missing`。用 `odbcinst -j` 查找当前注册配置，确认注册项和驱动文件均可读取。
+MariaDB、SQLite、MySQL 和 PostgreSQL 可独立连接。[Microsoft unixODBC 排查说明](https://learn.microsoft.com/en-us/sql/connect/odbc/linux-mac/frequently-asked-questions-faq-for-odbc-linux)
 
 ## 安装布局
 

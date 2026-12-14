@@ -2326,6 +2326,7 @@ impl TabSet {
         RowOpsState {
             add: false,
             delete: false,
+            delete_needs_refresh: false,
             apply: false,
             undo: false,
             discard: false,

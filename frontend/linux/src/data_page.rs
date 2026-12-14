@@ -297,6 +297,8 @@ pub struct RowOpsState {
     pub add: bool,
     /// 删除选中行。
     pub delete: bool,
+    /// 选中行缺少已提交后的行身份，需要刷新。
+    pub delete_needs_refresh: bool,
     /// 提交更改。
     pub apply: bool,
     pub undo: bool,
@@ -5856,9 +5858,11 @@ impl DataPage {
     /// 见 [`Self::apply_available`]）。
     #[must_use]
     pub fn row_ops_state(&self) -> RowOpsState {
+        let delete = self.delete_available();
         let state = RowOpsState {
             add: self.add_row_available(),
-            delete: self.delete_available(),
+            delete,
+            delete_needs_refresh: !delete && self.delete_needs_refresh(),
             apply: self.apply_available(),
             undo: self.undo_available(),
             discard: self.discard_available(),
@@ -5987,6 +5991,21 @@ impl DataPage {
                 .store
                 .row(index)
                 .is_some_and(|row| !row.borrow().missing)
+    }
+
+    fn delete_needs_refresh(&self) -> bool {
+        self.driver_id.borrow().as_deref() == Some(crate::backend::database_scope::SQL_SERVER)
+            && !self.is_read_only()
+            && !self.has_active_edit()
+            && !self.operation_in_flight()
+            && self.draft.borrow().as_ref().is_some_and(|draft| {
+                self.selected_rows().into_iter().any(|index| {
+                    draft
+                        .rows()
+                        .get(index)
+                        .is_some_and(|row| !row.removed && row.key.is_empty())
+                })
+            })
     }
 
     /// 为什么行操作一个都不能点（状态栏 tooltip 用，按当前状态给具体原因）。
