@@ -4,10 +4,10 @@ use std::{collections::BTreeMap, time::Duration};
 
 use sqarvo_common::{ErrorCode, QueryId, Result};
 use sqarvo_driver_api::{
-    ChangeOutcome, ColumnChange, ConnectionParams, Driver, DriverId, DriverSession, ExecuteRequest,
-    ExecutionStart, InsertRow, InsertRowsRequest, IsolationLevel, QueryEditTarget, QueryWriteGuard,
-    Row, RowChange, RowChangeCancel, RowChangeReport, RowChangeRequest, RowKey, Secret, TlsMode,
-    TransactionOptions, Value,
+    BrowseOptions, ChangeOutcome, ColumnChange, ConnectionParams, Driver, DriverId, DriverSession,
+    ExecuteRequest, ExecutionStart, InsertRow, InsertRowsRequest, IsolationLevel, PageRequest,
+    QueryEditTarget, QueryWriteGuard, Row, RowChange, RowChangeCancel, RowChangeReport,
+    RowChangeRequest, RowKey, Secret, TlsMode, TransactionOptions, Value,
 };
 use sqarvo_driver_postgresql::PostgresqlDriver;
 use uuid::Uuid;
@@ -539,7 +539,18 @@ async fn query_edit_rejects_a_fixed_snapshot_after_concurrent_ddl() {
     let writer = connect("postgres").await;
     let original = fixture.select("*").await;
     let target = original.edit_target.clone().unwrap();
+    let object = target.object.clone();
     let delete = request_delete(target, first(original));
+    let mut browse_delete = delete.clone();
+    browse_delete.query_guard = None;
+    let data = session.table_data().unwrap();
+    assert!(
+        !data
+            .browse(&object, &PageRequest::default(), &BrowseOptions::default())
+            .await
+            .unwrap()
+            .read_only
+    );
     let transaction = session
         .begin_transaction(TransactionOptions {
             isolation: IsolationLevel::RepeatableRead,
@@ -578,6 +589,19 @@ async fn query_edit_rejects_a_fixed_snapshot_after_concurrent_ddl() {
         apply(session, delete.clone()).await.unwrap_err().code(),
         ErrorCode::TABLE_DATA_READ_ONLY
     );
+    assert!(
+        data.browse(&object, &PageRequest::default(), &BrowseOptions::default())
+            .await
+            .unwrap()
+            .read_only
+    );
+    assert_eq!(
+        apply(session, browse_delete.clone())
+            .await
+            .unwrap_err()
+            .code(),
+        ErrorCode::TABLE_DATA_READ_ONLY
+    );
     assert_eq!(
         first_row_count(session, &fixture.table).await,
         Value::Int(1)
@@ -592,6 +616,10 @@ async fn query_edit_rejects_a_fixed_snapshot_after_concurrent_ddl() {
     assert!(fixture.select("*").await.edit_target.is_none());
     assert_eq!(
         apply(session, delete).await.unwrap_err().code(),
+        ErrorCode::TABLE_DATA_READ_ONLY
+    );
+    assert_eq!(
+        apply(session, browse_delete).await.unwrap_err().code(),
         ErrorCode::TABLE_DATA_READ_ONLY
     );
     assert_eq!(

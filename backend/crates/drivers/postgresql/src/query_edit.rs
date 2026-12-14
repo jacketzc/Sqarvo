@@ -398,7 +398,7 @@ pub(crate) async fn ensure_write_isolation(session: &Session) -> Result<()> {
     if crate::catalog::get::<&str>(&row, 0)? != "read committed" {
         return Err(Error::failed_precondition(
             ErrorCode::TABLE_DATA_READ_ONLY,
-            "PostgreSQL query editing requires Read Committed for current table metadata",
+            "PostgreSQL grid editing requires Read Committed for current table metadata",
         ));
     }
     Ok(())

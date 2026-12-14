@@ -151,8 +151,8 @@ kind `control` · status `active` · parent `data_page.toolbar`
 - 样式：槽位 `workspace.content`；尺寸 `table_top_button`、`icon_box`
 - 无障碍：可访问名「回滚事务」；Tab 有事务时出现在「提交事务」右侧
 - 图标：`transaction.rollback`
-- 同步：Linux done（隔离 test_undo_insert_and_delete_and_discard_inside_transaction 验证未确认输入禁用回滚。test_tx_configuration_read_only_and_rollback_default 验证取消回滚确认与实际回滚。）
-- 实现备注：活动或失败事务显示短文案「回滚」。回滚使用警示颜色并通过既有风险对话框，默认取消。有本地草稿时说明放弃范围。收到成功回执后丢弃草稿并安全重读。
+- 同步：Linux done（隔离 test_undo_insert_and_delete_and_discard_inside_transaction 验证未确认输入禁用回滚。test_tx_configuration_read_only_and_rollback_default 验证取消回滚确认与实际回滚。隔离 GTK settlement_blocks_row_actions_until_a_fresh_browse 核对重读失败后保留旧页且禁用删除，成功重读后恢复行操作。）
+- 实现备注：活动或失败事务显示短文案「回滚」。回滚使用警示颜色并通过既有风险对话框，默认取消。有本地草稿时说明放弃范围。收到成功回执后丢弃草稿和旧行身份。重读失败时仍可查看旧页，成功重读后才可继续编辑或删除。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|

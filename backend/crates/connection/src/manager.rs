@@ -1911,11 +1911,20 @@ impl SessionHandle {
     /// 取出并移除指定事务的登记；ID 不匹配时不移动任何状态（幂等路径）。
     fn take_transaction(&self, transaction_id: &TransactionId) -> Option<Transaction> {
         let mut slot = lock_transactions(&self.transaction);
-        match slot.as_ref() {
+        let transaction = match slot.as_ref() {
             Some(open) if open.id() == *transaction_id => slot.take(),
             // 登记为空，或指向另一个事务：两种都是「没有可结束的事务」，不做任何改动。
             Some(_) | None => None,
+        };
+        drop(slot);
+        if transaction.is_some() {
+            // An edit proof can include keys read after a change that was later rolled back.
+            self.browse_edit
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take();
         }
+        transaction
     }
 
     /// 驱动报告事务已被数据库中止时，把登记切到失败态。
@@ -3631,6 +3640,57 @@ mod tests {
             .await
             .expect_err("会话不存在必须报错");
         assert_eq!(error.code(), ErrorCode::SESSION_NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn completed_transaction_rejects_the_old_browse_write_proof() {
+        let (manager, _) = ledger_manager(true);
+        let handle = connect_ledger(&manager).await;
+        let object = ObjectRef {
+            session_id: handle.summary.session_id,
+            kind: sqarvo_driver_api::ObjectKind::Table,
+            qualified_name: sqarvo_driver_api::QualifiedName::new(None, None, "fixture"),
+        };
+        for commit in [false, true] {
+            let status = handle
+                .begin_transaction(TransactionOptions {
+                    isolation: IsolationLevel::ReadCommitted,
+                    read_only: false,
+                })
+                .await
+                .unwrap();
+            let proof = QueryId::new();
+            let domain = &handle.table_action_epoch;
+            *handle.browse_edit.lock().unwrap() = Some(BrowseEdit {
+                domain: Arc::clone(domain),
+                proof,
+                epoch: 0,
+                object: object.clone(),
+                snapshot: None,
+            });
+            let transaction = &status.transaction_id;
+            assert!(
+                handle
+                    .ensure_query_write(
+                        None,
+                        None,
+                        &object,
+                        Some(transaction),
+                        (domain, 0),
+                        Some(&proof)
+                    )
+                    .is_ok()
+            );
+            if commit {
+                handle.commit_transaction(transaction).await.unwrap();
+            } else {
+                handle.rollback_transaction(transaction).await.unwrap();
+            }
+            let error = handle
+                .ensure_query_write(None, None, &object, None, (domain, 0), Some(&proof))
+                .unwrap_err();
+            assert_eq!(error.code(), ErrorCode::TABLE_DATA_READ_ONLY);
+        }
     }
 
     #[tokio::test]

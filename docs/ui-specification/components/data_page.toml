@@ -216,7 +216,7 @@ style.slot = "workspace.content"
 style.metrics = ["table_top_button", "icon_box"]
 impl_notes = [
   "活动或失败事务显示短文案「回滚」。回滚使用警示颜色并通过既有风险对话框，默认取消。",
-  "有本地草稿时说明放弃范围。收到成功回执后丢弃草稿并安全重读。",
+  "有本地草稿时说明放弃范围。收到成功回执后丢弃草稿和旧行身份。重读失败时仍可查看旧页，成功重读后才可继续编辑或删除。",
 ]
 
 [[component.interaction]]
@@ -235,7 +235,7 @@ source = "src/data_page.rs::rollback_transaction"
 state = "done"
 spec_hash = "f74902580d23"
 commit = ""
-evidence = "隔离 test_undo_insert_and_delete_and_discard_inside_transaction 验证未确认输入禁用回滚。test_tx_configuration_read_only_and_rollback_default 验证取消回滚确认与实际回滚。"
+evidence = "隔离 test_undo_insert_and_delete_and_discard_inside_transaction 验证未确认输入禁用回滚。test_tx_configuration_read_only_and_rollback_default 验证取消回滚确认与实际回滚。隔离 GTK settlement_blocks_row_actions_until_a_fresh_browse 核对重读失败后保留旧页且禁用删除，成功重读后恢复行操作。"
 
 [[component]]
 id = "data_page.toolbar.status_cluster"

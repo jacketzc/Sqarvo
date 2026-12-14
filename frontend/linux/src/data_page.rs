@@ -5271,6 +5271,7 @@ impl DataPage {
             }
             if let Some(draft) = self.draft.borrow_mut().as_mut() {
                 draft.discard();
+                draft.invalidate_keys();
             }
             self.pending_batch.replace(None);
             self.history.clear();
@@ -5999,8 +6000,7 @@ impl DataPage {
     }
 
     fn delete_needs_refresh(&self) -> bool {
-        self.requires_browse_row_refresh()
-            && !self.is_read_only()
+        !self.is_read_only()
             && !self.has_active_edit()
             && !self.operation_in_flight()
             && self.draft.borrow().as_ref().is_some_and(|draft| {
@@ -8310,6 +8310,35 @@ mod top_toolbar_tests {
             assert!(page.apply_cell_candidates(receipt).is_err());
             assert_eq!(page.pending_change_count(), 0);
             window.close();
+        });
+    }
+
+    #[test]
+    #[ignore = "requires the isolated GTK display"]
+    fn settlement_blocks_row_actions_until_a_fresh_browse() {
+        gtk::test_synced(|| {
+            adw::init().unwrap();
+            let page = test_page();
+            let mut fixture = edit_fixture();
+            fixture.driver_id = Some("postgresql".to_owned());
+            page.show_browse(fixture.clone(), None);
+            page.select_only(0);
+            assert!(page.row_is_deletable(0));
+
+            // Retain the displayed transaction snapshot if its automatic reload fails.
+            page.show_transaction(&TxnSnapshot {
+                transaction_id: Some("synthetic-transaction".to_owned()),
+                read_only: false,
+                state: TransactionState::Active,
+            });
+            page.show_transaction(&TxnSnapshot::none());
+            page.set_loading_page(false);
+            assert!(!page.row_is_deletable(0));
+            assert!(page.delete_needs_refresh());
+
+            page.show_browse(fixture, None);
+            page.select_only(0);
+            assert!(page.row_is_deletable(0));
         });
     }
 

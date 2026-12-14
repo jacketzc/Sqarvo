@@ -996,6 +996,13 @@ impl TableDraft {
         }
     }
 
+    /// Discard identities that belonged to a settled transaction until the next browse.
+    pub(crate) fn invalidate_keys(&mut self) {
+        for row in &mut self.rows {
+            row.key.clear();
+        }
+    }
+
     /// 构造提交批次：只包含脏行 / 删除行。
     #[must_use]
     pub fn build_batch(&self) -> ChangeBatch {

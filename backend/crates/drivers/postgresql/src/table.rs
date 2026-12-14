@@ -353,9 +353,7 @@ impl Session {
         state: &State,
         guard: Option<&sqarvo_driver_api::QueryWriteGuard>,
     ) -> Result<(Table, String)> {
-        if guard.is_some() {
-            query_edit::ensure_write_isolation(self).await?;
-        }
+        query_edit::ensure_write_isolation(self).await?;
         let mut table = self.table_target(object).await?;
         if table.relation.kind != "r" {
             return Err(read_only_object());
@@ -430,7 +428,8 @@ impl Session {
                 "SELECT pg_catalog.current_setting('transaction_read_only') = 'on',
                     pg_catalog.has_table_privilege($1::pg_catalog.oid, 'UPDATE')
                     AND pg_catalog.has_table_privilege($1::pg_catalog.oid, 'DELETE')
-                    AND pg_catalog.has_database_privilege(pg_catalog.current_database(), 'TEMP')",
+                    AND pg_catalog.has_database_privilege(pg_catalog.current_database(), 'TEMP')
+                    AND pg_catalog.current_setting('transaction_isolation') = 'read committed'",
                 &[&table.relation.oid],
             ))
             .await?;
