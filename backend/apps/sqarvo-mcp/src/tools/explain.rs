@@ -55,16 +55,20 @@ where
     let database = params.database.trim();
     let limits = *access.limits();
     access
-        .run_plan(alias, cancel, |session, deadline| async move {
+        .run_plan(alias, database, cancel, |session, deadline| async move {
             let handle = session.handle();
-            let (checked, database) = match handle.explain_format() {
-                Some(ExplainFormat::Standard) if handle.summary().driver_id.as_str() == "mysql" => {
+            let driver = handle.summary().driver_id;
+            let (checked, database) = match (driver.as_str(), handle.explain_format()) {
+                // The SPI defaults to executing the supplied plan statement.
+                // Here MCP owns its PostgreSQL-specific, plan-only syntax.
+                ("postgresql", _) => (policy::postgresql::check_explain(sql)?, database),
+                ("mysql", Some(ExplainFormat::Standard)) => {
                     let mut checked = policy::check_mysql_readonly(sql)?;
                     checked.sql = format!("EXPLAIN FORMAT=TRADITIONAL {}", checked.sql);
                     (checked, database)
                 }
-                Some(ExplainFormat::Standard) => (policy::check_explain(sql)?, database),
-                Some(ExplainFormat::SqliteQueryPlan) => (
+                (_, Some(ExplainFormat::Standard)) => (policy::check_explain(sql)?, database),
+                (_, Some(ExplainFormat::SqliteQueryPlan)) => (
                     policy::check_sqlite_plan(sql)?,
                     if database.eq_ignore_ascii_case("main") {
                         ""
@@ -72,7 +76,7 @@ where
                         database
                     },
                 ),
-                None => {
+                (_, None) => {
                     return Err(Error::unsupported(
                         ErrorCode::MCP_UNSUPPORTED,
                         "The current driver does not provide read-only query plans",

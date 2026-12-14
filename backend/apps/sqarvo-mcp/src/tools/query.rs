@@ -29,7 +29,7 @@ use sqarvo_driver_api::{
 };
 
 use crate::access::{
-    AccessService, OperationType, SqlSession, is_stale_session_error, sql_cancelled, sql_timeout,
+    AccessService, SqlSession, is_stale_session_error, sql_cancelled, sql_timeout,
 };
 use crate::policy;
 use crate::tools::value::RowBudget;
@@ -285,37 +285,43 @@ where
     let profile = tokio::select! {
         biased;
         () = cancel() => return Err(sql_cancelled()),
-        result = tokio::time::timeout_at(deadline, access.guard().authorize_profile(OperationType::Read, alias)) =>
+        result = tokio::time::timeout_at(deadline, access.guard().authorize_sql_profile(alias)) =>
             result.map_err(|_| sql_timeout())??,
     };
-    let checked = if profile.params.driver_id.as_str() == "mysql" {
-        policy::check_mysql_readonly(sql)?
-    } else {
-        policy::check_readonly(sql)?
+    let checked = match profile.params.driver_id.as_str() {
+        "mysql" => policy::check_mysql_readonly(sql)?,
+        "postgresql" => policy::postgresql::check_readonly(sql)?,
+        _ => policy::check_readonly(sql)?,
     };
     let fingerprint = checked.fingerprint.sha256_hex.clone();
     let sql = checked.sql;
     let database = params.database.trim().to_owned();
     let data = access
-        .run_sql_on_profile(&profile, deadline, cancel, |session, deadline| {
-            let sql = sql.clone();
-            let database = database.clone();
-            async move {
-                run_sql(
-                    session,
-                    SqlRunRequest {
-                        explain: false,
-                        sql,
-                        database,
-                        max_rows: limits.max_rows,
-                        deadline,
-                        max_bytes: limits.max_result_bytes,
-                    },
-                    cancel(),
-                )
-                .await
-            }
-        })
+        .run_sql_on_profile(
+            &profile,
+            &database,
+            deadline,
+            cancel,
+            |session, deadline| {
+                let sql = sql.clone();
+                let database = database.clone();
+                async move {
+                    run_sql(
+                        session,
+                        SqlRunRequest {
+                            explain: false,
+                            sql,
+                            database,
+                            max_rows: limits.max_rows,
+                            deadline,
+                            max_bytes: limits.max_result_bytes,
+                        },
+                        cancel(),
+                    )
+                    .await
+                }
+            },
+        )
         .await?;
     Ok(ExecuteOutcome {
         output: data.into_output(),
@@ -409,7 +415,12 @@ where
         deadline,
         max_bytes,
     } = request;
-    if !database.is_empty() && !session.handle().supports_catalog_switch() {
+    let driver = session.handle().summary().driver_id;
+    // PostgreSQL databases are selected when the verified physical connection
+    // opens. A catalog switch would target a different authorization boundary.
+    let postgres = driver.as_str() == "postgresql";
+    let catalog = (!postgres && !database.is_empty()).then_some(database.as_str());
+    if catalog.is_some() && !session.handle().supports_catalog_switch() {
         return Err(Error::unsupported(
             ErrorCode::CAPABILITY_UNSUPPORTED,
             "The current driver cannot switch databases. Omit the database argument (SQLite defaults to main) or use qualified names in SQL",
@@ -419,14 +430,12 @@ where
     let execute = async {
         let id = session.register()?;
         let handle = session.handle();
-        let mysql = handle.summary().driver_id.as_str() == "mysql";
-        let envelope = explain || mysql;
+        let bounded_batch = postgres || driver.as_str() == "mysql";
+        let envelope = explain || bounded_batch;
         let max_rows = max_rows.max(1);
-        // The MySQL SPI takes a row limit. Pull one row at a time so a wide
-        // result cannot allocate a full page before applying the byte budget.
-        let batch_rows = if mysql { 1 } else { max_rows };
+        // Apply the byte budget one row at a time for guarded network drivers.
+        let batch_rows = if bounded_batch { 1 } else { max_rows };
         let request = execute_request(id, sql, batch_rows);
-        let catalog = (!database.is_empty()).then_some(database.as_str());
         let result = async {
             let start = if explain {
                 handle.execute_explain_in_catalog(request, catalog).await
@@ -440,6 +449,11 @@ where
         }
         .await;
         if result.as_ref().is_err_and(is_stale_session_error) {
+            return result;
+        }
+        if postgres && result.as_ref().is_ok_and(|rows| rows.truncated) {
+            // Return the bounded page now. Dropping the registered SQL lease
+            // cancels the unread tail and retains its permit through retirement.
             return result;
         }
         match handle.close_query(&id).await {

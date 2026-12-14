@@ -1037,6 +1037,12 @@ impl DriverSession for Session {
                 {
                     return Err(error);
                 }
+            } else if self.closed.load(Ordering::Acquire) {
+                // The request future can drop its native stream before cancellation.
+                // Its physical backend still understands the original cancel token.
+                let cancel = self.transport.cancel(self.peer, self.client.cancel_token());
+                let _ = timeout(CLEANUP_TIMEOUT, quiet(cancel)).await;
+                self.active().take();
             }
         } else if let Ok(mut state) = self.state.try_lock()
             && state
@@ -1075,6 +1081,7 @@ impl DriverSession for Session {
 
     async fn close(&self) -> Result<()> {
         self.retire();
+        wait_for_transport_exit(&self.connection, CLEANUP_TIMEOUT).await?;
         *self.state.lock().await = State::default();
         self.active().take();
         Ok(())
@@ -1082,7 +1089,7 @@ impl DriverSession for Session {
 
     async fn abort_isolated(&self) -> bool {
         self.retire();
-        true
+        self.wait_unsettled_operation_retired().await
     }
 
     fn retire_unsettled_operation(&self) {
@@ -1090,13 +1097,9 @@ impl DriverSession for Session {
     }
 
     async fn wait_unsettled_operation_retired(&self) -> bool {
-        timeout(CLEANUP_TIMEOUT, async {
-            while !self.connection.is_finished() {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .is_ok()
+        wait_for_transport_exit(&self.connection, CLEANUP_TIMEOUT)
+            .await
+            .is_ok()
     }
 
     fn table_action_query_identity(
@@ -1165,6 +1168,41 @@ impl DriverSession for Session {
 
     async fn rollback_transaction(&self, transaction_id: &TransactionId) -> Result<()> {
         self.end_transaction(transaction_id, false).await
+    }
+}
+
+async fn wait_for_transport_exit(connection: &JoinHandle<()>, budget: Duration) -> Result<()> {
+    timeout(budget, async {
+        while !connection.is_finished() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .map_err(|_| {
+        Error::new(
+            ErrorCode::from_static("postgresql.close_unconfirmed"),
+            sqarvo_common::ErrorCategory::Timeout,
+            "PostgreSQL connection closure is unconfirmed",
+        )
+    })
+}
+
+#[cfg(test)]
+mod transport_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn transport_wait_timeout_keeps_the_session_unconfirmed() {
+        let connection = tokio::spawn(std::future::pending::<()>());
+        let error = wait_for_transport_exit(&connection, Duration::from_millis(1))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code().as_str(), "postgresql.close_unconfirmed");
+        assert!(!connection.is_finished());
+        connection.abort();
+        wait_for_transport_exit(&connection, CLEANUP_TIMEOUT)
+            .await
+            .unwrap();
     }
 }
 

@@ -33,6 +33,7 @@ pub mod connection;
 pub(crate) mod ddl;
 pub mod explain;
 pub(crate) mod mysql;
+pub(crate) mod postgresql;
 pub mod query;
 pub mod schema;
 pub mod value;

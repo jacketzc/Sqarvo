@@ -51,6 +51,7 @@ use uuid::Uuid;
 use crate::config::{EffectiveLimits, MARIADB_MISSING_CREDENTIAL, ValidatedConfig, validate_alias};
 
 pub(crate) const MCP_DRIVER_IDS: [&str; 3] = ["sqlite", "mariadb", "mysql"];
+pub(crate) const MCP_SQL_READ_DRIVER_IDS: [&str; 1] = ["postgresql"];
 
 struct MetadataRegistration {
     read: MetadataRead,
@@ -202,14 +203,14 @@ struct CachedSession {
 struct UnpublishedSession<'a> {
     guard: &'a AccessGuard,
     cached: Option<CachedSession>,
-    mysql_permit: Option<Arc<OwnedSemaphorePermit>>,
+    setup_permit: Option<Arc<OwnedSemaphorePermit>>,
 }
 
 impl Drop for UnpublishedSession<'_> {
     fn drop(&mut self) {
         if let Some(cached) = self.cached.take() {
-            if let Some(permit) = self.mysql_permit.take() {
-                self.guard.retire_unpublished_mysql(&cached, permit);
+            if let Some(permit) = self.setup_permit.take() {
+                self.guard.retire_unpublished_guarded(&cached, permit);
             } else {
                 self.guard.retire_session(cached);
             }
@@ -229,6 +230,7 @@ pub(crate) struct SqlSession {
     guard: Arc<AccessGuard>,
     permit: Arc<OwnedSemaphorePermit>,
     query: Option<QueryId>,
+    retire_on_drop: bool,
 }
 
 impl SqlSession {
@@ -259,24 +261,34 @@ impl SqlSession {
 
 impl Drop for SqlSession {
     fn drop(&mut self) {
-        let (Some(lease), Some(id)) = (self.lease.take(), self.query.take()) else {
+        let Some(lease) = self.lease.take() else {
             return;
         };
+        let query = self.query.take();
+        if query.is_none() && !self.retire_on_drop {
+            return;
+        }
         let summary = lease.handle.summary();
         lease.slot.clear_if_current(summary.session_id);
         let permit = Arc::clone(&self.permit);
         let sessions = Arc::clone(&self.guard.sessions);
         let queries = Arc::clone(&self.guard.queries);
-        let _ = queries.cancel(&id);
+        if let Some(id) = query {
+            let _ = queries.cancel(&id);
+        }
         tokio::spawn(async move {
             let _permit = permit;
-            let _ = tokio::time::timeout(SESSION_CLOSE_BUDGET, async {
-                let _ = lease.handle.cancel(&id).await;
-                let _ = lease.handle.close_query(&id).await;
-            })
-            .await;
+            if let Some(id) = query {
+                let _ = tokio::time::timeout(SESSION_CLOSE_BUDGET, async {
+                    let _ = lease.handle.cancel(&id).await;
+                    let _ = lease.handle.close_query(&id).await;
+                })
+                .await;
+            }
             close_unsettled_session(&sessions, summary.connection_id, Some(&lease.handle)).await;
-            let _ = queries.complete(&id);
+            if let Some(id) = query {
+                let _ = queries.complete(&id);
+            }
             drop(lease);
         });
     }
@@ -361,6 +373,13 @@ pub enum OperationType {
     Ddl,
 }
 
+// Only the two validated SQL tools may request the PostgreSQL read policy.
+#[derive(Clone, Copy)]
+enum DriverScope {
+    General,
+    ReadSql,
+}
+
 /// 一次请求在同一文档修订上作出的授权判定。
 pub struct AuthorizedContext {
     document: ProfileDocument,
@@ -396,6 +415,16 @@ impl AccessGuard {
         operation: OperationType,
         alias: Option<String>,
     ) -> Result<AuthorizedContext> {
+        self.authorize_with_scope(operation, alias, DriverScope::General)
+            .await
+    }
+
+    async fn authorize_with_scope(
+        &self,
+        operation: OperationType,
+        alias: Option<String>,
+        scope: DriverScope,
+    ) -> Result<AuthorizedContext> {
         let document = self.current_document().await?;
         require_data_access(&document)?;
         let profile = alias
@@ -415,7 +444,7 @@ impl AccessGuard {
             .transpose()?;
         require_operation(&document, operation)?;
         if let Some(profile) = &profile {
-            require_mcp_driver(profile)?;
+            require_mcp_driver(profile, scope)?;
         }
         Ok(AuthorizedContext { document, profile })
     }
@@ -466,13 +495,33 @@ impl AccessGuard {
             })
     }
 
+    pub(crate) async fn authorize_sql_profile(&self, alias: &str) -> Result<ConnectionProfile> {
+        self.authorize_with_scope(
+            OperationType::Read,
+            Some(alias.to_owned()),
+            DriverScope::ReadSql,
+        )
+        .await?
+        .profile
+        .ok_or_else(|| Error::internal("The authorized request is missing a connection profile"))
+    }
+
     pub(crate) async fn reauthorize_profile(
         &self,
         operation: OperationType,
         profile: &ConnectionProfile,
     ) -> Result<()> {
         let document = self.current_document().await?;
-        require_bound_profile(&document, profile, operation)
+        require_bound_profile(&document, profile, operation, DriverScope::General)
+    }
+
+    async fn reauthorize_read(
+        &self,
+        profile: &ConnectionProfile,
+        scope: DriverScope,
+    ) -> Result<()> {
+        let document = self.current_document().await?;
+        require_bound_profile(&document, profile, OperationType::Read, scope)
     }
 
     /// Order one-shot DML and commit against shared profile updates. The caller holds
@@ -497,7 +546,7 @@ impl AccessGuard {
         if self.closed.load(Ordering::Relaxed) {
             return Err(access_denied("The MCP service is shutting down"));
         }
-        require_bound_profile(&document, profile, operation)?;
+        require_bound_profile(&document, profile, operation, DriverScope::General)?;
         self.require_dml_profile(profile, operation)?;
         if profile.params.driver_id.as_str() == "sqlite"
             && let Some(value) = profile.params.properties.get("read_only")
@@ -623,7 +672,11 @@ impl AccessGuard {
         was_idle.then_some(task)
     }
 
-    fn retire_unpublished_mysql(&self, cached: &CachedSession, permit: Arc<OwnedSemaphorePermit>) {
+    fn retire_unpublished_guarded(
+        &self,
+        cached: &CachedSession,
+        permit: Arc<OwnedSemaphorePermit>,
+    ) {
         let CachedSession {
             connection_id,
             session_id,
@@ -724,6 +777,7 @@ fn require_bound_profile(
     document: &ProfileDocument,
     bound: &ConnectionProfile,
     operation: OperationType,
+    scope: DriverScope,
 ) -> Result<()> {
     require_data_access(document)?;
     let current = document
@@ -735,17 +789,20 @@ fn require_bound_profile(
         return Err(profile_changed());
     }
     require_operation(document, operation)?;
-    require_mcp_driver(bound)
+    require_mcp_driver(bound, scope)
 }
 
-fn require_mcp_driver(profile: &ConnectionProfile) -> Result<()> {
-    if !MCP_DRIVER_IDS.contains(&profile.params.driver_id.as_str()) {
-        return Err(Error::unsupported(
-            ErrorCode::CAPABILITY_UNSUPPORTED,
-            "MCP has no verified database policy for this driver",
-        ));
+fn require_mcp_driver(profile: &ConnectionProfile, scope: DriverScope) -> Result<()> {
+    let driver = profile.params.driver_id.as_str();
+    if MCP_DRIVER_IDS.contains(&driver)
+        || (matches!(scope, DriverScope::ReadSql) && MCP_SQL_READ_DRIVER_IDS.contains(&driver))
+    {
+        return Ok(());
     }
-    Ok(())
+    Err(Error::unsupported(
+        ErrorCode::CAPABILITY_UNSUPPORTED,
+        "MCP has no verified database policy for this driver and operation",
+    ))
 }
 
 /// 连接授权 + 懒会话 + 并发许可的统一入口。
@@ -908,7 +965,7 @@ impl AccessService {
             .authorize_profile(OperationType::Read, alias)
             .await?;
         let permit = Arc::new(self.acquire_permit().await?);
-        self.lease_session(&profile, &permit)
+        self.lease_session(&profile, &permit, DriverScope::General)
             .await
             .map(|session| session.handle)
     }
@@ -917,6 +974,7 @@ impl AccessService {
         &self,
         profile: &ConnectionProfile,
         permit: &Arc<OwnedSemaphorePermit>,
+        scope: DriverScope,
     ) -> Result<LeasedSession> {
         let slot = self.guard.slot(profile).ok_or_else(profile_changed)?;
         let _connect = slot.connect.lock().await;
@@ -925,15 +983,11 @@ impl AccessService {
             lease
         } else {
             // Waiting for the previous lease can outlive a profile revocation.
-            self.guard
-                .reauthorize_profile(OperationType::Read, profile)
-                .await?;
+            self.guard.reauthorize_read(profile, scope).await?;
             self.require_current_slot(profile, &slot)?;
             self.connect_profile(profile, &slot, permit).await?
         };
-        self.guard
-            .reauthorize_profile(OperationType::Read, profile)
-            .await?;
+        self.guard.reauthorize_read(profile, scope).await?;
         self.require_current_slot(profile, &slot)?;
         Ok(lease)
     }
@@ -953,12 +1007,8 @@ impl AccessService {
         permit: &Arc<OwnedSemaphorePermit>,
     ) -> Result<LeasedSession> {
         let profile_id = profile.profile_id;
-        let summary = match self
-            .sessions
-            .connect(profile_id.to_string(), profile.params.clone())
-            .await
-        {
-            Ok(summary) => summary,
+        let mut pending = match self.open_read_session(profile, permit, None).await {
+            Ok(pending) => pending,
             Err(error) => {
                 slot.mark_failed(&error);
                 tracing::warn!(%profile_id, code = %error.code(), category = %error.category(),
@@ -966,33 +1016,6 @@ impl AccessService {
                 return Err(error);
             }
         };
-        let mysql = summary.driver_id.as_str() == "mysql";
-        let mut pending = UnpublishedSession {
-            guard: &self.guard,
-            cached: Some(CachedSession {
-                connection_id: summary.connection_id,
-                session_id: summary.session_id,
-                activity: Arc::new(AsyncMutex::new(())),
-            }),
-            mysql_permit: mysql.then(|| Arc::clone(permit)),
-        };
-        if mysql {
-            let handle = self.sessions.acquire(&summary.session_id).await?;
-            let setup = crate::tools::mysql::initialize_read_session(&handle);
-            let guarded = tokio::time::timeout(self.limits().query_timeout, setup)
-                .await
-                .unwrap_or_else(|_| {
-                    Err(Error::new(
-                        ErrorCode::MCP_QUERY_TIMEOUT,
-                        ErrorCategory::Timeout,
-                        "MySQL read session initialization timed out",
-                    ))
-                });
-            if let Err(error) = guarded {
-                slot.mark_failed(&error);
-                return Err(error);
-            }
-        }
         {
             // Publish only while this slot belongs to the active registry.
             let slots = self.guard.slots();
@@ -1006,8 +1029,87 @@ impl AccessService {
                 return Err(profile_changed());
             }
         }
-        tracing::info!(%profile_id, driver = %summary.driver_id, "Established a database connection on demand");
+        tracing::info!(%profile_id, driver = %profile.params.driver_id, "Established a database connection on demand");
         self.cached_handle(slot).await.ok_or_else(profile_changed)
+    }
+
+    async fn open_read_session(
+        &self,
+        profile: &ConnectionProfile,
+        permit: &Arc<OwnedSemaphorePermit>,
+        alternate_database: Option<&str>,
+    ) -> Result<UnpublishedSession<'_>> {
+        let name = profile.profile_id.to_string();
+        let mut params = profile.params.clone();
+        let postgres = params.driver_id.as_str() == "postgresql";
+        let summary = if postgres {
+            if let Some(database) = alternate_database {
+                params.database = Some(database.to_owned());
+            }
+            self.sessions
+                .connect_profile(name, profile.clone(), params)
+                .await?
+        } else {
+            self.sessions.connect(name, params).await?
+        };
+        let mysql = summary.driver_id.as_str() == "mysql";
+        let pending = UnpublishedSession {
+            guard: &self.guard,
+            cached: Some(CachedSession {
+                connection_id: summary.connection_id,
+                session_id: summary.session_id,
+                activity: Arc::new(AsyncMutex::new(())),
+            }),
+            setup_permit: (mysql || postgres).then(|| Arc::clone(permit)),
+        };
+        if mysql {
+            let handle = self.sessions.acquire(&summary.session_id).await?;
+            let setup = crate::tools::mysql::initialize_read_session(&handle);
+            tokio::time::timeout(self.limits().query_timeout, setup)
+                .await
+                .map_err(|_| {
+                    Error::new(
+                        ErrorCode::MCP_QUERY_TIMEOUT,
+                        ErrorCategory::Timeout,
+                        "MySQL read session initialization timed out",
+                    )
+                })??;
+        } else if postgres {
+            let handle = self.sessions.acquire(&summary.session_id).await?;
+            crate::tools::postgresql::initialize_read_session(&handle, self.limits().query_timeout)
+                .await?;
+        }
+        Ok(pending)
+    }
+
+    // Alternate databases get their own disposable physical connection. Keeping
+    // only the profile's default session cached bounds idle connections.
+    async fn lease_postgresql_database(
+        &self,
+        profile: &ConnectionProfile,
+        database: &str,
+        permit: &Arc<OwnedSemaphorePermit>,
+    ) -> Result<LeasedSession> {
+        self.guard
+            .reauthorize_read(profile, DriverScope::ReadSql)
+            .await?;
+        let slot = self.guard.slot(profile).ok_or_else(profile_changed)?;
+        let mut pending = self
+            .open_read_session(profile, permit, Some(database))
+            .await?;
+        let cached = pending.cached.as_ref().ok_or_else(profile_changed)?;
+        let handle = self.sessions.acquire(&cached.session_id).await?;
+        let activity = Arc::clone(&cached.activity).lock_owned().await;
+        self.guard
+            .reauthorize_read(profile, DriverScope::ReadSql)
+            .await?;
+        self.require_current_slot(profile, &slot)?;
+        pending.cached.take();
+        Ok(LeasedSession {
+            handle,
+            slot,
+            _activity: activity,
+        })
     }
 
     /// 在同一 alias 上执行一次工具操作：全局并发许可 + 懒会话 + **一次**断连重试。
@@ -1036,7 +1138,9 @@ impl AccessService {
         Fut: std::future::Future<Output = Result<T>>,
     {
         let permit = Arc::new(self.acquire_permit().await?);
-        let lease = self.lease_session(profile, &permit).await?;
+        let lease = self
+            .lease_session(profile, &permit, DriverScope::General)
+            .await?;
         let session_id = lease.handle.summary().session_id;
         match Self::run_leased(lease, &operation).await {
             Ok(value) => Ok(value),
@@ -1044,7 +1148,12 @@ impl AccessService {
                 tracing::warn!(profile_id = %profile.profile_id, code = %error.code(),
                     "The session is no longer valid. Reconnecting and retrying once");
                 self.invalidate_session(profile, &session_id).await;
-                Self::run_leased(self.lease_session(profile, &permit).await?, &operation).await
+                Self::run_leased(
+                    self.lease_session(profile, &permit, DriverScope::General)
+                        .await?,
+                    &operation,
+                )
+                .await
             }
             Err(error) => Err(error),
         }
@@ -1082,6 +1191,7 @@ impl AccessService {
     pub(crate) async fn run_plan<T, F, Fut, C, Cancelled>(
         &self,
         alias: &str,
+        database: &str,
         cancel: &C,
         operation: F,
     ) -> Result<T>
@@ -1095,16 +1205,17 @@ impl AccessService {
         let profile = tokio::select! {
             biased;
             () = cancel() => return Err(sql_cancelled()),
-            result = tokio::time::timeout_at(deadline, self.guard.authorize_profile(OperationType::Read, alias)) =>
+            result = tokio::time::timeout_at(deadline, self.guard.authorize_sql_profile(alias)) =>
                 result.map_err(|_| sql_timeout())??,
         };
-        self.run_sql_on_profile(&profile, deadline, cancel, operation)
+        self.run_sql_on_profile(&profile, database, deadline, cancel, operation)
             .await
     }
 
     pub(crate) async fn run_sql_on_profile<T, F, Fut, C, Cancelled>(
         &self,
         profile: &ConnectionProfile,
+        database: &str,
         deadline: tokio::time::Instant,
         cancel: &C,
         operation: F,
@@ -1115,14 +1226,33 @@ impl AccessService {
         C: Fn() -> Cancelled + Sync,
         Cancelled: std::future::Future<Output = ()> + Send,
     {
+        let postgres = profile.params.driver_id.as_str() == "postgresql";
+        let alternate = postgres
+            && !database.is_empty()
+            && profile.params.database.as_deref() != Some(database);
         let execute = || async {
             let session = tokio::select! {
                 biased;
                 () = cancel() => return Err(sql_cancelled()),
                 result = tokio::time::timeout_at(deadline, async {
                     let permit = Arc::new(self.acquire_permit().await?);
-                    let lease = self.lease_session(profile, &permit).await?;
-                    Ok::<_, Error>(SqlSession { lease: Some(lease), guard: Arc::clone(&self.guard), permit, query: None })
+                    let lease = if alternate {
+                        self.lease_postgresql_database(profile, database, &permit).await?
+                    } else {
+                        self.lease_session(profile, &permit, DriverScope::ReadSql).await?
+                    };
+                    let slot = Arc::clone(&lease.slot);
+                    let mut session = SqlSession { lease: Some(lease), guard: Arc::clone(&self.guard), permit, query: None, retire_on_drop: alternate };
+                    if postgres {
+                        // Arm retirement before probing and keep the same lease
+                        // through authorization, dispatch, and cursor cleanup.
+                        let id = session.register()?;
+                        crate::tools::postgresql::verify_read_session(session.handle(), self.limits().query_timeout, id).await?;
+                        self.guard.reauthorize_read(profile, DriverScope::ReadSql).await?;
+                        self.require_current_slot(profile, &slot)?;
+                        session.settle();
+                    }
+                    Ok::<_, Error>(session)
                 }) => result.map_err(|_| sql_timeout())??,
             };
             Ok::<_, Error>(operation(session, deadline).await)
@@ -1154,7 +1284,7 @@ impl AccessService {
             result = tokio::time::timeout_at(deadline, async {
                 let profile = self.guard.authorize_profile(OperationType::Read, alias).await?;
                 let permit = Arc::new(self.acquire_permit().await?);
-                let lease = self.lease_session(&profile, &permit).await?;
+                let lease = self.lease_session(&profile, &permit, DriverScope::General).await?;
                 Ok::<_, Error>((permit, lease))
             }) => result.map_err(|_| metadata_timeout())?.map_err(|error| sanitize_metadata_error(&error))?,
         };

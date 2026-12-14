@@ -855,10 +855,12 @@ mod tests {
         let registry = sqarvo_drivers::DriverRegistry::with_builtin_drivers();
         let drivers = registry.descriptors();
         let allowed = crate::access::MCP_DRIVER_IDS;
-        let unavailable = ["postgresql"];
         let mut ids: Vec<_> = drivers.iter().map(|driver| driver.id.as_str()).collect();
         ids.sort_unstable();
-        let mut policies: Vec<_> = allowed.into_iter().chain(unavailable).collect();
+        let mut policies: Vec<_> = allowed
+            .into_iter()
+            .chain(crate::access::MCP_SQL_READ_DRIVER_IDS)
+            .collect();
         policies.sort_unstable();
         assert_eq!(ids, policies);
         for legacy_id in KNOWN_DRIVER_IDS {

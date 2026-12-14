@@ -110,7 +110,7 @@ impl Receipt {
 /// Classify the count in the native command tag and whether rows can stream
 /// before that tag arrives. This does not establish read-only semantics.
 pub(crate) fn receipt(sql: &str) -> Receipt {
-    use sqlparser::ast::Statement;
+    use sqlparser::ast::{Expr, Statement, Value};
     use sqlparser::parser::Parser;
 
     let dialect = PostgreSqlDialect {};
@@ -124,6 +124,8 @@ pub(crate) fn receipt(sql: &str) -> Receipt {
         Some(Token::LParen) => {}
         Some(Token::Word(word))
             if word.quote_style.is_none() && word.value.eq_ignore_ascii_case("WITH") => {}
+        Some(Token::Word(word))
+            if word.quote_style.is_none() && word.value.eq_ignore_ascii_case("EXPLAIN") => {}
         Some(Token::Word(word)) if word.quote_style.is_none() => {
             return match word.value.to_ascii_uppercase().as_str() {
                 "SELECT" | "TABLE" | "VALUES" | "SHOW" => Receipt::Streaming,
@@ -140,6 +142,16 @@ pub(crate) fn receipt(sql: &str) -> Receipt {
     };
     match statements.as_slice() {
         [Statement::Query(query)] => query_receipt(query, 0),
+        [Statement::Explain { analyze: false, options, .. }]
+            if options.as_ref().is_none_or(|options| {
+                options.iter().all(|option| {
+                    let option_name = &option.name.value;
+                    option_name.eq_ignore_ascii_case("format")
+                        || ((option_name.eq_ignore_ascii_case("analyze")
+                            || option_name.eq_ignore_ascii_case("analyse"))
+                            && matches!(&option.arg, Some(Expr::Value(value)) if value.value == Value::Boolean(false)))
+                })
+            }) => Receipt::Streaming,
         _ => Receipt::UnknownCount,
     }
 }
@@ -209,6 +221,16 @@ mod tests {
         assert!(!can_stream(
             "(WITH n AS (INSERT INTO t VALUES (1) RETURNING id) SELECT id FROM n)"
         ));
+    }
+
+    #[test]
+    fn explain_without_execution_streams_its_plan() {
+        assert!(can_stream("EXPLAIN (ANALYZE FALSE, FORMAT TEXT) SELECT 1"));
+        assert!(!can_stream("EXPLAIN ANALYZE UPDATE t SET a = 1"));
+        assert!(!can_stream("EXPLAIN (ANALYZE TRUE) UPDATE t SET a = 1"));
+        assert!(!can_stream("EXPLAIN (ANALYZE) UPDATE t SET a = 1"));
+        assert!(!can_stream("EXPLAIN (ANALYSE TRUE) UPDATE t SET a = 1"));
+        assert!(!can_stream("EXPLAIN (ANALYSE) UPDATE t SET a = 1"));
     }
 
     #[test]

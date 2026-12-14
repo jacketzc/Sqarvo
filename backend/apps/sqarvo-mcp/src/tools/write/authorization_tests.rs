@@ -857,7 +857,7 @@ async fn mysql_unpublished_read_keeps_its_quota_during_background_close() {
             tokio::join!(
                 fixture
                     .access
-                    .run_plan("fixture", &cancel, |_, _| async { Ok(()) }),
+                    .run_plan("fixture", "", &cancel, |_, _| async { Ok(()) }),
                 async {
                     fixture.state.paused.notified().await;
                     if cancel_setup {
