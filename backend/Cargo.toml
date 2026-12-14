@@ -12,6 +12,7 @@ members = [
     "crates/drivers/mariadb",
     "crates/drivers/postgresql",
     "crates/drivers/sqlite",
+    "crates/drivers/sqlserver",
     "crates/local-store",
     "crates/metadata",
     "crates/parent-watch",
