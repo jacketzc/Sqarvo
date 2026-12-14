@@ -770,3 +770,17 @@ async fn mariadb_resources_report_counts_catalog_and_columns() {
     exec_on(&access, "maria", &format!("DROP TABLE IF EXISTS {table}")).await;
     access.close_all().await;
 }
+
+#[test]
+fn sqlserver_table_resource_keeps_database_schema_and_object_separate() {
+    let uri = "database://dev/one%2Ftwo/a.b/tables/c%2Fd";
+    assert_eq!(
+        resources::parse(uri).unwrap(),
+        ResourceRequest::ScopedTable {
+            alias: "dev".into(),
+            database: "one/two".into(),
+            schema: "a.b".into(),
+            table: "c/d".into(),
+        }
+    );
+}

@@ -336,6 +336,7 @@ pub(crate) struct Draft {
     owner: u64,
     next_field: FieldId,
     original_snapshot: Option<ReadSnapshotResponse>,
+    mysql_snapshot: bool,
     capabilities: SchemaFieldCapabilities,
     original: DraftState,
     state: DraftState,
@@ -363,10 +364,11 @@ impl Draft {
             },
             None,
             capabilities,
+            false,
         )
     }
 
-    pub(crate) fn from_snapshot(snapshot: ReadSnapshotResponse) -> Self {
+    pub(crate) fn from_snapshot(snapshot: ReadSnapshotResponse, driver: Option<&str>) -> Self {
         let capabilities = snapshot.field_capabilities.clone();
         let types = capabilities
             .as_ref()
@@ -467,6 +469,7 @@ impl Draft {
             },
             Some(snapshot),
             capabilities,
+            driver == Some("mysql"),
         )
     }
 
@@ -474,6 +477,7 @@ impl Draft {
         state: DraftState,
         original_snapshot: Option<ReadSnapshotResponse>,
         capabilities: Option<SchemaFieldCapabilities>,
+        mysql_snapshot: bool,
     ) -> Self {
         let mut capabilities = capabilities.unwrap_or(SchemaFieldCapabilities {
             read_only: true,
@@ -488,6 +492,7 @@ impl Draft {
             owner: NEXT_DRAFT.fetch_add(1, Ordering::Relaxed),
             next_field,
             original_snapshot,
+            mysql_snapshot,
             capabilities,
             original: state.clone(),
             state,
@@ -589,6 +594,27 @@ impl Draft {
 
     pub(super) fn snapshot(&self) -> Option<&ReadSnapshotResponse> {
         self.original_snapshot.as_ref()
+    }
+
+    pub(super) fn mysql_snapshot(&self) -> bool {
+        self.mysql_snapshot
+    }
+
+    pub(super) fn mysql_action_available(&self, action: &str) -> bool {
+        self.mysql_snapshot
+            && self.snapshot().is_some_and(|snapshot| {
+                snapshot.actions.get(action) == Some(&(SchemaAvailability::Available as i32))
+            })
+    }
+
+    pub(super) fn mysql_index_can_reference(&self, field: &Field) -> bool {
+        self.mysql_action_available("create_index")
+            && field.type_kind.is_some()
+            && !field.opaque_parameters
+    }
+
+    pub(super) fn can_submit(&self) -> bool {
+        !self.read_only() || self.mysql_action_available("create_index")
     }
 
     pub(super) fn coverage_available(&self, group: &str) -> bool {
@@ -1300,7 +1326,7 @@ mod tests {
         columns[3].default_text = Some("CURRENT_TIMESTAMP()".to_owned());
         columns[5].default_text = Some("\"legacy\"".to_owned());
         let baseline = snapshot(columns);
-        let mut draft = Draft::from_snapshot(baseline.clone());
+        let mut draft = Draft::from_snapshot(baseline.clone(), None);
         assert_eq!(
             draft
                 .fields()
@@ -1364,11 +1390,14 @@ mod tests {
         assert!(draft.undo());
         assert_eq!(draft.fields()[0].declared_type, "VARCHAR");
 
-        let mut draft = Draft::from_snapshot(snapshot(vec![column(
-            "value",
-            "DeCiMaL(9, 3)",
-            SchemaDefaultKind::Absent,
-        )]));
+        let mut draft = Draft::from_snapshot(
+            snapshot(vec![column(
+                "value",
+                "DeCiMaL(9, 3)",
+                SchemaDefaultKind::Absent,
+            )]),
+            None,
+        );
         assert_eq!(draft.fields()[0].scale, Some(3));
         assert_eq!(
             draft.edit(1, FieldEdit::Precision(Some(2))),
@@ -1403,7 +1432,7 @@ mod tests {
             .properties
             .insert("identity_alias".to_owned(), "true".to_owned());
         baseline.primary_key.push("key".to_owned());
-        let mut draft = Draft::from_snapshot(baseline.clone());
+        let mut draft = Draft::from_snapshot(baseline.clone(), None);
         assert!(!draft.fields()[0].locked);
         assert!(draft.fields()[1].locked);
         assert!(draft.fields()[2].locked);
@@ -1466,7 +1495,7 @@ mod tests {
     fn incomplete_snapshot_or_unavailable_capability_is_read_only() {
         let mut baseline = snapshot(vec![column("name", "INTEGER", SchemaDefaultKind::Absent)]);
         baseline.field_capabilities = None;
-        let mut draft = Draft::from_snapshot(baseline);
+        let mut draft = Draft::from_snapshot(baseline, None);
         assert_eq!(draft.fields()[0].name, "name");
         assert!(draft.read_only());
         assert_eq!(draft.add(), Err(DraftError::ReadOnly));

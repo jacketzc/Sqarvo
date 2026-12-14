@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<language id="sqarvo-postgresql" name="Sqarvo PostgreSQL" version="2.0" section="Source">
+  <styles>
+    <style id="string" name="String" map-to="sql:string"/>
+    <style id="parameter" name="Parameter" map-to="def:identifier"/>
+    <style id="type" name="Type" map-to="sql:type"/>
+  </styles>
+  <default-regex-options case-sensitive="false"/>
+  <definitions>
+    <context id="dollar-string" style-ref="string" class="string">
+      <start>(?&lt;![\w$])(\$(?:[[:alpha:]_][[:alnum:]_]*)?\$)</start>
+      <end>(?-i:\%{1@start})</end>
+    </context>
+    <context id="parameter" style-ref="parameter">
+      <match>(?&lt;![\w$])\$[1-9][0-9]*\b</match>
+    </context>
+    <context id="native-types" style-ref="type">
+      <keyword>JSONB</keyword>
+      <keyword>INET</keyword>
+      <keyword>TSVECTOR</keyword>
+    </context>
+    <context id="sqarvo-postgresql">
+      <include>
+        <context ref="dollar-string"/>
+        <context ref="parameter"/>
+        <context ref="native-types"/>
+        <context ref="sql:sql"/>
+      </include>
+    </context>
+  </definitions>
+</language>

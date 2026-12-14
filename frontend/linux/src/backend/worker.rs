@@ -76,8 +76,8 @@ use crate::export::{
 };
 use crate::proto::services::v1::{
     CancelTableSnapshotRequest, ConnectionParams, DisconnectRequest, InsertRow, IsolationLevel,
-    ObjectRef, ReadTableSnapshotRequest, RowDelete, RowUpdate, TransactionState,
-    connection_service_client::ConnectionServiceClient, table_snapshot_event,
+    ObjectRef, ReadTableSnapshotRequest, RowDelete, RowUpdate, SchemaSessionBinding,
+    TransactionState, connection_service_client::ConnectionServiceClient, table_snapshot_event,
 };
 use crate::sqlite_open::SqliteFile;
 use crate::submit_batch::{CancelRequest, SubmitOutcome, SubmitRegistry, SubmitSnapshot};
@@ -87,6 +87,14 @@ const HEALTH_INTERVAL: Duration = Duration::from_secs(5);
 
 /// 取消标志的轮询间隔：让握手与退出指令的竞争尽快收敛。
 const CANCEL_POLL_INTERVAL: Duration = Duration::from_millis(50);
+
+/// A structure connection can require an exact native default catalog while
+/// retaining the saved profile's verified connection parameters.
+#[derive(Debug)]
+pub(crate) struct StructureSession {
+    pub binding: SchemaSessionBinding,
+    pub mysql_catalog: Option<String>,
+}
 
 /// 一次行变更提交的选项（风险确认 + 随批插入的新行）。
 ///
@@ -184,6 +192,8 @@ pub struct TabSessionOpened {
     pub latency_millis: u64,
     /// 是否是领养「保存并连接」留下的那条会话（不额外占一条连接）。
     pub adopted: bool,
+    /// Database verified on the PostgreSQL connection opened for this tab.
+    pub physical_database: Option<String>,
 }
 
 /// UI 发给 worker 的指令。
@@ -262,7 +272,7 @@ pub enum Command {
         params: Box<ConnectionParams>,
         /// 会话显示名（日志与诊断用）。
         display_name: String,
-        schema_binding: Option<crate::proto::services::v1::SchemaSessionBinding>,
+        structure: Option<StructureSession>,
     },
     /// 关闭标签会话：尽力取消在途查询 / 批次，再 `Disconnect`。
     CloseTabSession {
@@ -438,6 +448,14 @@ pub enum TaskUpdate {
         backend_pid: u32,
         /// 结果。
         result: Box<Result<ConnectedTab, ConnectionFailure>>,
+        rejected_connection: Option<String>,
+    },
+    TabReleaseSettled {
+        tab_id: TabId,
+        request: Option<u64>,
+        backend_pid: u32,
+        target: (BackendClient, String),
+        result: Result<(), String>,
     },
     Prepared {
         tab_id: TabId,
@@ -449,6 +467,12 @@ pub enum TaskUpdate {
         epoch: u64,
         snapshot: ExecutionSnapshot,
         result: Result<(), QueryFailure>,
+    },
+    /// The context check rejected the run before any Execute RPC was sent.
+    PreflightRejected {
+        tab_id: TabId,
+        epoch: u64,
+        failure: QueryFailure,
     },
     /// `Execute` 返回（成功或失败）。
     Executed {
@@ -574,6 +598,7 @@ pub struct ConnectedTab {
     pub capabilities: Vec<String>,
     /// 建连耗时（毫秒）。
     pub latency_millis: u64,
+    pub physical_database: Option<String>,
 }
 
 /// 打开表时 worker 拿到的两部分结果。
@@ -817,7 +842,36 @@ fn fetch_block_reason(query: &ActiveQuery) -> Option<&'static str> {
     None
 }
 
-/// 握手成功后的可展示信息（不含 token）。
+/// Authenticated transport and an OS handle to the process behind that handshake.
+#[derive(Clone)]
+pub(crate) struct Companion {
+    pub(crate) client: BackendClient,
+    pub(crate) pid: u32,
+    pub(crate) process: Option<std::sync::Arc<std::os::fd::OwnedFd>>,
+}
+
+impl std::fmt::Debug for Companion {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Companion")
+            .field("pid", &self.pid)
+            .finish_non_exhaustive()
+    }
+}
+
+fn process_handle(pid: u32) -> Option<Arc<std::os::fd::OwnedFd>> {
+    use std::os::fd::FromRawFd;
+    let pid = libc::pid_t::try_from(pid).ok().filter(|pid| *pid > 0)?;
+    // SAFETY: pidfd_open takes an integer PID and zero flags. A nonnegative
+    // result is an owned descriptor for that exact process, never a reused PID.
+    let descriptor = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
+    (descriptor >= 0).then(|| {
+        // SAFETY: successful pidfd_open returned a fresh descriptor.
+        Arc::new(unsafe { std::os::fd::OwnedFd::from_raw_fd(descriptor as libc::c_int) })
+    })
+}
+
+/// 握手结果。展示字段与浏览路由复用的已认证客户端分开。
 #[derive(Debug, Clone)]
 pub struct ConnectedSnapshot {
     /// `GetVersion` 返回的后端版本。
@@ -832,6 +886,7 @@ pub struct ConnectedSnapshot {
     pub endpoint_path: String,
     /// 后端进程 PID。
     pub backend_pid: u32,
+    pub(crate) companion: Companion,
     /// 端点描述里记录的版本，用于与 `GetVersion` 对照。
     pub endpoint_service_version: String,
     /// 端点记录与 `GetVersion` 是否不一致（不一致时必须展示）。
@@ -1284,14 +1339,14 @@ impl WorkerHandle {
     }
 
     /// 为标签建立一条数据库会话（或领养「保存并连接」留下的那条）。
-    pub fn open_tab_session(
+    pub(crate) fn open_tab_session(
         &self,
         tab_id: &str,
         attempt: u64,
         profile_id: &str,
         params: ConnectionParams,
         display_name: &str,
-        schema_binding: Option<crate::proto::services::v1::SchemaSessionBinding>,
+        structure: Option<StructureSession>,
     ) -> bool {
         self.commands
             .send(Command::OpenTabSession {
@@ -1300,7 +1355,7 @@ impl WorkerHandle {
                 profile_id: profile_id.to_owned(),
                 params: Box::new(params),
                 display_name: display_name.to_owned(),
-                schema_binding,
+                structure,
             })
             .is_ok()
     }
@@ -1616,6 +1671,7 @@ struct TabSession {
     session_id: String,
     /// 驱动 ID（隔离级别能力与只读判定用）。
     driver: String,
+    physical_database: Option<String>,
     /// 驱动能力位名称（`ConnectResponse.capabilities`；#118 的排序/筛选/总数门控）。
     capabilities: Vec<String>,
     /// 该标签的活动查询。
@@ -1639,6 +1695,7 @@ impl TabSession {
             connection_id: String::new(),
             session_id: String::new(),
             driver: String::new(),
+            physical_database: None,
             capabilities: Vec::new(),
             query: None,
             table: None,
@@ -1716,15 +1773,44 @@ async fn send_tab_lost(
 async fn release_backend_slots(
     pid: u32,
     closing: &mut HashMap<TabId, (u32, u64, u64)>,
-    unconfirmed: &mut HashMap<TabId, (u32, String)>,
+    unconfirmed: &mut HashMap<TabId, UnconfirmedTabConnect>,
     unreleased: &mut HashSet<u32>,
     events: &Sender<Event>,
 ) {
     closing.retain(|_, (owner, _, _)| *owner != pid);
-    unconfirmed.retain(|_, (owner, _)| *owner != pid);
+    unconfirmed.retain(|_, pending| pending.backend_pid != pid);
     if unreleased.remove(&pid) {
         let _ = events.send(Event::BackendSessionsReleased(pid)).await;
     }
+}
+
+struct UnconfirmedTabConnect {
+    backend_pid: u32,
+    error: String,
+    target: Option<(BackendClient, String)>,
+}
+
+fn retry_tab_release(
+    commands: &UnboundedSender<Command>,
+    tab_id: TabId,
+    request: Option<u64>,
+    backend_pid: u32,
+    target: (BackendClient, String),
+) {
+    let commands = commands.clone();
+    tokio::spawn(async move {
+        let result = disconnect_session(&target.0, &target.1).await;
+        if result.is_ok() {
+            eprintln!("[tabs] 标签 {tab_id} 已确认释放未能绑定的会话");
+        }
+        let _ = commands.send(Command::Task(TaskUpdate::TabReleaseSettled {
+            tab_id,
+            request,
+            backend_pid,
+            target,
+            result,
+        }));
+    });
 }
 
 fn connect_failure_release(failure: &ConnectionFailure) -> Result<(), String> {
@@ -1733,6 +1819,124 @@ fn connect_failure_release(failure: &ConnectionFailure) -> Result<(), String> {
     } else {
         Ok(())
     }
+}
+
+async fn open_tab_connection(
+    client: &BackendClient,
+    params: ConnectionParams,
+    display_name: &str,
+    structure: Option<StructureSession>,
+    rejected_connection: &mut Option<String>,
+) -> Result<ConnectedTab, ConnectionFailure> {
+    let started = Instant::now();
+    let (binding, catalog) = match structure {
+        Some(structure) => (Some(structure.binding), structure.mysql_catalog),
+        None => (None, None),
+    };
+    let opened = client
+        .connect_bound_database(params.clone(), display_name, binding)
+        .await?;
+    if let Some(catalog) = catalog {
+        let verified = opened.driver_id == "mysql"
+            && opened
+                .capabilities
+                .iter()
+                .any(|name| name == "session_catalog_switch")
+            && client
+                .set_session_context(&opened.session_id, &catalog)
+                .await
+                .is_ok_and(|context| {
+                    context.session_id == opened.session_id
+                        && context.driver_id == opened.driver_id
+                        && context.default_catalog.as_deref() == Some(catalog.as_str())
+                });
+        if !verified {
+            let released = release_rejected_tab(client, &opened.connection_id).await;
+            if !released {
+                *rejected_connection = Some(opened.connection_id);
+            }
+            return Err(ConnectionFailure::Other {
+                code: if released {
+                    "tab.context_unavailable"
+                } else {
+                    "transport.unconfirmed"
+                }
+                .to_owned(),
+                message: crate::l10n::t("object_tree.target_unavailable").to_owned(),
+            });
+        }
+    }
+    let physical_database =
+        match super::database_scope::verify_database(client, &params, &opened).await {
+            Ok(database) => database,
+            Err(failure) => {
+                if !release_rejected_tab(client, &opened.connection_id).await {
+                    *rejected_connection = Some(opened.connection_id);
+                    return Err(ConnectionFailure::Other {
+                        code: "transport.unconfirmed".to_owned(),
+                        message: failure.detail().to_owned(),
+                    });
+                }
+                return Err(failure);
+            }
+        };
+    Ok(ConnectedTab {
+        connection_id: opened.connection_id,
+        session_id: opened.session_id,
+        driver_id: opened.driver_id,
+        capabilities: opened.capabilities,
+        latency_millis: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+        physical_database,
+    })
+}
+
+async fn release_rejected_tab(client: &BackendClient, connection_id: &str) -> bool {
+    #[cfg(debug_assertions)]
+    if qa_skip_tab_disconnect("SQARVO_QA_REJECTED_TAB_DISCONNECT_UNSENT", "rejected tab") {
+        return false;
+    }
+    let released = disconnect_session(client, connection_id).await.is_ok();
+    #[cfg(debug_assertions)]
+    if released && drop_success_reply_for_qa("RejectedTabDisconnect") {
+        return false;
+    }
+    released
+}
+
+#[cfg(debug_assertions)]
+fn qa_skip_tab_disconnect(variable: &str, context: &str) -> bool {
+    static SKIPPED: AtomicBool = AtomicBool::new(false);
+    if std::env::var_os("SQARVO_UI_SCOPE").is_some()
+        && std::env::var_os(variable).is_some()
+        && !SKIPPED.swap(true, Ordering::Relaxed)
+    {
+        eprintln!("[qa.reply] {context} Disconnect was not dispatched");
+        return true;
+    }
+    false
+}
+
+async fn disconnect_established_tab(
+    client: &BackendClient,
+    connection_id: &str,
+) -> Result<(), String> {
+    #[cfg(debug_assertions)]
+    let unsent = qa_skip_tab_disconnect(
+        "SQARVO_QA_ESTABLISHED_TAB_DISCONNECT_UNSENT",
+        "established tab",
+    );
+    #[cfg(not(debug_assertions))]
+    let unsent = false;
+    if !unsent && disconnect_session(client, connection_id).await.is_ok() {
+        return Ok(());
+    }
+    // Disconnect is idempotent for this connection ID. Keep the exact target
+    // registered if neither attempt establishes a terminal result.
+    let result = disconnect_session(client, connection_id).await;
+    if result.is_ok() {
+        eprintln!("[tabs] 已按原连接确认关闭现有会话");
+    }
+    result
 }
 
 /// 断开一条数据库会话（`ConnectionService.Disconnect`）。
@@ -1808,7 +2012,7 @@ async fn worker_loop(
     let mut tree_exports = ExportRuns::default();
     let mut browse_generation = 0u64;
     let mut closing_connects: HashMap<TabId, (u32, u64, u64)> = HashMap::new();
-    let mut unconfirmed_connects: HashMap<TabId, (u32, String)> = HashMap::new();
+    let mut unconfirmed_connects: HashMap<TabId, UnconfirmedTabConnect> = HashMap::new();
     let mut unreleased_backends = HashSet::new();
     // 标签 → 查询代数 / 取消标记（纯归属逻辑，单测见 `backend::routing`）。
     // 与 `tabs` 同一批 `tab_id`：登记、摘除都在这里同步，绝不按「最近一次请求」推断。
@@ -1970,16 +2174,30 @@ async fn worker_loop(
                         profile_id,
                         params,
                         display_name,
-                        schema_binding,
+                        structure,
                     } => {
                         if tabs.contains_key(&tab_id) || closing_connects.contains_key(&tab_id) {
                             eprintln!("[tabs] 标签 {tab_id} 已有会话，忽略重复建立");
                             continue;
                         }
+                        if let Some(pending) = unconfirmed_connects.get(&tab_id) {
+                            let _ = events.send(Event::TabSession {
+                                tab_id,
+                                attempt,
+                                result: Err(ConnectionFailure::Other {
+                                    code: "transport.unconfirmed".to_owned(),
+                                    message: crate::l10n::t("object_tree.target_unavailable").to_owned(),
+                                }),
+                                release: Err(pending.error.clone()),
+                            }).await;
+                            continue;
+                        }
                         // 归属先登记：之后到达的关闭 / 执行 / 取消请求都能按 tab_id 命中。
                         slots.open(&tab_id);
                         if let Some(adopt) = pooled.take_if(|pooled| {
-                            schema_binding.is_none() && pooled.matches(&profile_id, &params)
+                            params.driver_id != super::database_scope::DRIVER_ID
+                                && structure.is_none()
+                                && pooled.matches(&profile_id, &params)
                         }) {
                             eprintln!(
                                 "[tabs] 标签 {tab_id} 领养「保存并连接」的会话 {}",
@@ -1993,6 +2211,7 @@ async fn worker_loop(
                                     connection_id: adopt.connection_id.clone(),
                                     session_id: adopt.session_id.clone(),
                                     driver: adopt.driver.clone(),
+                                    physical_database: None,
                                     capabilities: adopt.capabilities.clone(),
                                     query: None,
                                     table: None,
@@ -2009,6 +2228,7 @@ async fn worker_loop(
                                 capabilities: adopt.capabilities,
                                 latency_millis: 0,
                                 adopted: true,
+                                physical_database: None,
                             };
                             let _ = events
                                 .send(Event::TabSession {
@@ -2040,28 +2260,24 @@ async fn worker_loop(
                         let display_name = display_name.clone();
                         eprintln!("[tabs] 标签 {tab_id} 建立会话");
                         tokio::spawn(async move {
-                            let started = Instant::now();
-                            let result = client
-                                .connect_bound_database(*params, &display_name, schema_binding)
-                                .await
-                                .map(|opened| ConnectedTab {
-                                    connection_id: opened.connection_id,
-                                    session_id: opened.session_id,
-                                    driver_id: opened.driver_id,
-                                    capabilities: opened.capabilities,
-                                    latency_millis: u64::try_from(started.elapsed().as_millis())
-                                        .unwrap_or(u64::MAX),
-                                });
+                            let mut rejected_connection = None;
+                            let result = open_tab_connection(
+                                &client, *params, &display_name, structure, &mut rejected_connection,
+                            ).await;
                             if let Err(error) = sender.send(Command::Task(TaskUpdate::TabConnected {
                                 tab_id,
                                 attempt,
                                 client: client.clone(),
                                 backend_pid,
                                 result: Box::new(result),
-                            })) && let Command::Task(TaskUpdate::TabConnected { result, .. }) = error.0
-                                && let Ok(connected) = *result
+                                rejected_connection,
+                            })) && let Command::Task(TaskUpdate::TabConnected { result, rejected_connection, .. }) = error.0
                             {
-                                let _ = disconnect_session(&client, &connected.connection_id).await;
+                                let connection = result.ok().map(|connected| connected.connection_id)
+                                    .or(rejected_connection);
+                                if let Some(connection) = connection {
+                                    let _ = disconnect_session(&client, &connection).await;
+                                }
                             }
                         });
                     }
@@ -2070,7 +2286,15 @@ async fn worker_loop(
                             continue;
                         }
                         let Some(mut tab) = tabs.remove(&tab_id) else {
-                            let result = unconfirmed_connects.get(&tab_id).map_or(Ok(()), |(_, error)| Err(error.clone()));
+                            let result = if let Some(pending) = unconfirmed_connects.get_mut(&tab_id) {
+                                if let Some(target) = pending.target.take() {
+                                    retry_tab_release(&commands_tx, tab_id, Some(request), pending.backend_pid, target);
+                                    continue;
+                                }
+                                Err(pending.error.clone())
+                            } else {
+                                Ok(())
+                            };
                             // 幂等：已关闭 / 尚未登记。迟到的 TabConnected 会自行回收会话。
                             eprintln!("[tabs] 关闭标签 {tab_id}：没有登记（幂等）");
                             let _ = events
@@ -2127,7 +2351,13 @@ async fn worker_loop(
                         match session.as_ref() {
                             Some(active_session) => {
                                 let client = active_session.client.clone();
-                                let sender = events.clone();
+                                let backend_pid = active_session.endpoint.pid;
+                                let sender = commands_tx.clone();
+                                unconfirmed_connects.insert(closing_tab.clone(), UnconfirmedTabConnect {
+                                    backend_pid,
+                                    error: "transport.unconfirmed".to_owned(),
+                                    target: None,
+                                });
                                 tokio::spawn(async move {
                                     if let Some(query_id) = query_id {
                                         if needs_cancel
@@ -2149,14 +2379,15 @@ async fn worker_loop(
                                             ),
                                         }
                                     }
-                                    let result = disconnect_session(&client, &connection_id).await;
+                                    let result = disconnect_established_tab(&client, &connection_id).await;
                                     let _ = sender
-                                        .send(Event::TabSessionClosed {
+                                        .send(Command::Task(TaskUpdate::TabReleaseSettled {
                                             tab_id: closing_tab,
-                                            request,
+                                            request: Some(request),
+                                            backend_pid,
+                                            target: (client, connection_id),
                                             result,
-                                        })
-                                        .await;
+                                        }));
                                 });
                             }
                             None => {
@@ -2201,7 +2432,11 @@ async fn worker_loop(
                         let sender = commands_tx.clone();
                         tokio::spawn(async move {
                             let snapshot = if matches!(&request.input, RunInput::Current { .. }) {
-                                let ctx = client.session_context(&request.session_id).await.ok();
+                                let ctx = if request.driver_id == super::database_scope::SQL_SERVER {
+                                    None
+                                } else {
+                                    client.session_context(&request.session_id).await.ok()
+                                };
                                 let worker_cancel = cancelled.clone();
                                 let analysis = tokio::task::spawn_blocking(move || {
                                     request.resolve(ctx.as_ref(), &worker_cancel)
@@ -2434,12 +2669,25 @@ async fn worker_loop(
                         ) {
                             continue;
                         }
+                        let driver = tab_id.as_ref().and_then(|id| tabs.get(id))
+                            .map(|tab| tab.driver.clone());
                         let client = active.client.clone();
                         tokio::spawn(async move {
                             let _permit = permit;
+                            let read = async {
+                                match driver.as_deref() {
+                                    Some(super::database_scope::SQL_SERVER) => {
+                                        super::assist::read_database_schema(&client, &session_id, &catalog, Some("dbo"), false, &scope).await
+                                    }
+                                    Some(super::database_scope::DRIVER_ID) => {
+                                        super::assist::read_database_schema(&client, &session_id, &catalog, None, true, &scope).await
+                                    }
+                                    _ => super::assist::read(&client, &session_id, &catalog, &scope).await,
+                                }
+                            };
                             tokio::select! {
                                 () = reply.closed() => (),
-                                result = super::assist::read(&client, &session_id, &catalog, &scope) => {
+                                result = read => {
                                     let _ = reply.send(result.map_err(|error| error.message().to_owned()));
                                 }
                             }
@@ -2504,6 +2752,18 @@ async fn worker_loop(
                             continue;
                         }
                         let mut object = *reference;
+                        if tab.driver == super::database_scope::DRIVER_ID
+                            && (tab.physical_database.as_deref() != super::database_scope::database(&object)
+                                || object.catalog.is_empty() || object.schema.is_empty() || object.name.is_empty())
+                        {
+                            send_tab_table(&events, &tab_id, tab.attempt, TableEvent::Failed(
+                                TableFailure::Other {
+                                    code: "postgresql.object_scope_mismatch".to_owned(),
+                                    message: crate::l10n::t("object_tree.target_unavailable").to_owned(),
+                                },
+                            )).await;
+                            continue;
+                        }
                         // 标签的会话是唯一归属：对象引用里带的浏览会话一律覆盖，
                         // 否则会把表读到浏览会话上，事务与编辑就落到别的连接里去了。
                         object.session_id.clone_from(&tab.session_id);
@@ -3125,22 +3385,48 @@ async fn worker_loop(
                         });
                     }
                     Command::Task(update) => match update {
-                        TaskUpdate::TabConnected { tab_id, attempt, client, backend_pid, result } => {
+                        TaskUpdate::TabReleaseSettled { tab_id, request, backend_pid, target, mut result } => {
+                            if let Some(pending) = unconfirmed_connects.get_mut(&tab_id)
+                                && pending.backend_pid == backend_pid
+                            {
+                                if let Err(error) = &result {
+                                    pending.error.clone_from(error);
+                                    pending.target = Some(target);
+                                } else {
+                                    unconfirmed_connects.remove(&tab_id);
+                                }
+                            } else {
+                                // The recorded backend has already exited and released its sessions.
+                                result = Ok(());
+                            }
+                            if let Some(request) = request {
+                                let _ = events.send(Event::TabSessionClosed { tab_id, request, result }).await;
+                            }
+                        }
+                        TaskUpdate::TabConnected { tab_id, attempt, client, backend_pid, result, rejected_connection } => {
+                            let mut rejected_target = rejected_connection.map(|id| (client.clone(), id));
                             if let Some((_, opening, request)) = closing_connects.get(&tab_id).copied()
                                 && opening == attempt
                             {
                                 closing_connects.remove(&tab_id);
-                                let sender = events.clone();
-                                tokio::spawn(async move {
-                                    let result = match *result {
-                                        Ok(connected) => {
-                                            eprintln!("[tabs] 标签 {tab_id} 已关闭或取消绑定，释放迟到的会话 {}", short_session(&connected.session_id));
-                                            disconnect_session(&client, &connected.connection_id).await
-                                        }
-                                        Err(failure) => connect_failure_release(&failure),
-                                    };
-                                    let _ = sender.send(Event::TabSessionClosed { tab_id, request, result }).await;
-                                });
+                                let late_connection = result.as_ref().as_ref().ok()
+                                    .map(|opened| (client.clone(), opened.connection_id.clone()));
+                                if let Some(target) = rejected_target.take().or(late_connection) {
+                                    unconfirmed_connects.insert(tab_id.clone(), UnconfirmedTabConnect {
+                                        backend_pid,
+                                        error: "transport.unconfirmed".to_owned(),
+                                        target: None,
+                                    });
+                                    retry_tab_release(&commands_tx, tab_id, Some(request), backend_pid, target);
+                                    continue;
+                                }
+                                let result = result.err().map_or(Ok(()), |failure| connect_failure_release(&failure));
+                                if let Err(error) = &result {
+                                    unconfirmed_connects.insert(tab_id.clone(), UnconfirmedTabConnect {
+                                        backend_pid, error: error.clone(), target: None,
+                                    });
+                                }
+                                let _ = events.send(Event::TabSessionClosed { tab_id, request, result }).await;
                                 continue;
                             }
                             match *result {
@@ -3163,6 +3449,7 @@ async fn worker_loop(
                                     tab.connection_id = connected.connection_id.clone();
                                     tab.session_id = connected.session_id.clone();
                                     tab.driver = connected.driver_id.clone();
+                                    tab.physical_database.clone_from(&connected.physical_database);
                                     tab.capabilities = connected.capabilities.clone();
                                     eprintln!(
                                         "[tabs] 标签 {tab_id} 的会话已建立：{}（{connection_id}，{} ms）",
@@ -3182,6 +3469,7 @@ async fn worker_loop(
                                                 capabilities: connected.capabilities,
                                                 latency_millis: connected.latency_millis,
                                                 adopted: false,
+                                                physical_database: connected.physical_database,
                                             }),
                                             release: Ok(()),
                                         })
@@ -3189,13 +3477,23 @@ async fn worker_loop(
                                 }
                                 Err(failure) => {
                                     if tabs.get(&tab_id).is_none_or(|tab| tab.attempt != attempt) {
+                                        if let Some(target) = rejected_target.take() {
+                                            unconfirmed_connects.insert(tab_id.clone(), UnconfirmedTabConnect {
+                                                backend_pid,
+                                                error: "transport.unconfirmed".to_owned(),
+                                                target: None,
+                                            });
+                                            retry_tab_release(&commands_tx, tab_id, None, backend_pid, target);
+                                        }
                                         continue;
                                     }
                                     tabs.remove(&tab_id);
                                     slots.close(&tab_id);
                                     let release = connect_failure_release(&failure);
                                     if let Err(error) = &release {
-                                        unconfirmed_connects.insert(tab_id.clone(), (backend_pid, error.clone()));
+                                        unconfirmed_connects.insert(tab_id.clone(), UnconfirmedTabConnect {
+                                            backend_pid, error: error.clone(), target: rejected_target,
+                                        });
                                     }
                                     eprintln!(
                                         "[tabs] 标签 {tab_id} 建立会话失败：[{}]",
@@ -3219,16 +3517,11 @@ async fn worker_loop(
                             let Some(tab) = tabs.get_mut(&tab_id) else { continue };
                             let ready = tab.is_ready();
                             let Some(query) = tab.query.as_mut() else { continue };
-                            let ordinal = query.ordinal;
                             let was_cancelled = query.cancel_requested;
                             let Some(snapshot) = snapshot.filter(|_| !was_cancelled) else {
-                                tab.query = query.previous.take().map(|mut previous| {
-                                    previous.ordinal = ordinal;
-                                    *previous
-                                });
-                                send_tab_query(&events, &tab_id, ordinal, QueryEvent::Rejected {
-                                    cancelled: was_cancelled,
-                                }).await;
+                                if let Some((ordinal, event)) = settle_undispatched_run(&mut tab.query, None) {
+                                    send_tab_query(&events, &tab_id, ordinal, event).await;
+                                }
                                 continue;
                             };
                             let Some(active_session) = session.as_ref().filter(|_| {
@@ -3273,6 +3566,20 @@ async fn worker_loop(
                                 send_tab_query(&events, &tab_id, ordinal, QueryEvent::Rejected { cancelled: true }).await;
                             } else if let Some(active_session) = session.as_ref() {
                                 dispatch_accepted_run(&active_session.client, snapshot, epoch, &events, &commands_tx, query.preparation_cancel.clone());
+                            }
+                        }
+                        TaskUpdate::PreflightRejected { tab_id, epoch, failure } => {
+                            if !matches!(slots.accepts(&tab_id, epoch), Delivery::Deliver) {
+                                continue;
+                            }
+                            let Some(tab) = tabs.get_mut(&tab_id) else { continue };
+                            let lost = failure.is_session_lost().then(|| failure.message());
+                            if let Some((ordinal, event)) = settle_undispatched_run(&mut tab.query, Some(failure)) {
+                                send_tab_query(&events, &tab_id, ordinal, event).await;
+                            }
+                            if let Some(reason) = lost {
+                                slots.close(&tab_id);
+                                send_tab_lost(&events, &tab_id, tab.attempt, &reason, false).await;
                             }
                         }
                         TaskUpdate::Executed {
@@ -4059,6 +4366,36 @@ fn dispatch_accepted_run(
             }));
             return;
         }
+        if snapshot.driver_id == super::database_scope::SQL_SERVER {
+            let context = client.session_context(&snapshot.session_id).await;
+            if cancelled.load(Ordering::Acquire) {
+                let _ = commands.send(Command::Task(TaskUpdate::Prepared {
+                    tab_id,
+                    epoch,
+                    snapshot: None,
+                }));
+                return;
+            }
+            if !context
+                .as_ref()
+                .is_ok_and(|context| snapshot.confirms_sql_server_dispatch(context))
+            {
+                let failure = context
+                    .err()
+                    .filter(QueryFailure::is_session_lost)
+                    .unwrap_or_else(|| QueryFailure::Other {
+                        code: "sqlserver.database_unverified".to_owned(),
+                        message: crate::l10n::t("tabs.query_sqlserver_database_unverified")
+                            .to_owned(),
+                    });
+                let _ = commands.send(Command::Task(TaskUpdate::PreflightRejected {
+                    tab_id,
+                    epoch,
+                    failure,
+                }));
+                return;
+            }
+        }
         send_tab_query(
             &events,
             &tab_id,
@@ -4067,16 +4404,12 @@ fn dispatch_accepted_run(
         )
         .await;
         eprintln!("[db-rpc] ExecuteQuery");
-        let catalog = snapshot
-            .requested_catalog
-            .as_deref()
-            .filter(|catalog| Some(*catalog) != snapshot.actual_catalog.as_deref());
         let result = client
             .execute_query(
                 &snapshot.session_id,
                 &snapshot.sql,
                 MAX_ROWS_PER_BATCH,
-                catalog,
+                snapshot.catalog_for_dispatch(),
                 snapshot.script.as_ref(),
             )
             .await;
@@ -4095,6 +4428,25 @@ fn dispatch_accepted_run(
             result,
         }));
     });
+}
+
+fn settle_undispatched_run(
+    active: &mut Option<ActiveQuery>,
+    failure: Option<QueryFailure>,
+) -> Option<(u64, QueryEvent)> {
+    let query = active.take()?;
+    let ordinal = query.ordinal;
+    *active = query.previous.map(|mut previous| {
+        previous.ordinal = ordinal;
+        *previous
+    });
+    let event = match failure {
+        Some(failure) if !query.cancel_requested => QueryEvent::Failed(failure),
+        _ => QueryEvent::Rejected {
+            cancelled: query.cancel_requested,
+        },
+    };
+    Some((ordinal, event))
 }
 
 /// Publish the reply to its originating tab. A returned reason invalidates that tab's session.
@@ -5395,6 +5747,11 @@ fn snapshot(supervisor: &BackendSupervisor, session: &Session) -> ConnectedSnaps
         transport: session.endpoint.transport_label(),
         endpoint_path: supervisor.endpoint_path().display().to_string(),
         backend_pid: session.endpoint.pid,
+        companion: Companion {
+            client: session.client.clone(),
+            pid: session.endpoint.pid,
+            process: process_handle(session.endpoint.pid),
+        },
         endpoint_service_version: session.endpoint.service_version.clone(),
         version_mismatch: session.version_mismatch,
         started_by_frontend: supervisor.owns_backend(),
@@ -5560,6 +5917,35 @@ mod tests {
         query.has_more = true;
         query.query_id = Some("q-1".to_owned());
         query
+    }
+
+    #[test]
+    fn cancel_after_preflight_failure_is_known_and_releases_the_unsent_run() {
+        for cancelled in [true, false] {
+            let mut query = ActiveQuery::new(ResultBudget {
+                row_limit: 10,
+                byte_limit: u64::MAX,
+            });
+            query.ordinal = 17;
+            let failure = QueryFailure::Other {
+                code: "sqlserver.database_unverified".to_owned(),
+                message: "Database context could not be verified.".to_owned(),
+            };
+            // The failure reply has already been queued, but Cancel is handled first.
+            query.cancel_requested = cancelled;
+            let mut active = Some(query);
+            let (ordinal, event) = settle_undispatched_run(&mut active, Some(failure)).unwrap();
+            assert_eq!(ordinal, 17);
+            assert!(active.is_none());
+            if cancelled {
+                assert!(matches!(event, QueryEvent::Rejected { cancelled: true }));
+            } else {
+                assert!(matches!(
+                    event,
+                    QueryEvent::Failed(QueryFailure::Other { .. })
+                ));
+            }
+        }
     }
 
     #[test]

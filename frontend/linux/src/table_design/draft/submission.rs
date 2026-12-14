@@ -108,7 +108,7 @@ pub(crate) fn matches_plain_creation(
 
 impl Draft {
     pub(crate) fn submission(&self) -> Result<Submission, &'static str> {
-        if !self.dirty() || self.read_only() {
+        if !self.dirty() || !self.can_submit() {
             return Err("table_design.no_changes");
         }
         let target_name = self.name().to_owned();

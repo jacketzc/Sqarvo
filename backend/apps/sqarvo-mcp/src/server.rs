@@ -411,7 +411,7 @@ impl ServerHandler for SqarvoMcpServer {
         let uri = request.uri;
         async move {
             let _request = self.context.request()?;
-            match resources::read(self.context.access(), &uri).await {
+            match resources::read_with_cancel(self.context.access(), &uri, &context.ct).await {
                 Ok(payload) => Ok(ReadResourceResult::new(vec![
                     ResourceContents::text(payload.json, payload.uri)
                         .with_mime_type(resources::MIME_TYPE),
@@ -720,7 +720,9 @@ mod tests {
             vec![
                 crate::resources::OVERVIEW_TEMPLATE,
                 crate::resources::SCHEMA_TEMPLATE,
-                crate::resources::TABLE_TEMPLATE
+                crate::resources::TABLE_TEMPLATE,
+                #[cfg(feature = "odbc18")]
+                crate::resources::SCOPED_TABLE_TEMPLATE,
             ]
         );
         for template in &templates {

@@ -46,6 +46,8 @@ impl Toolbar {
             l10n::t("view_design.run"),
         );
         let stop = ActionButton::new(icons::STOP, l10n::t("view_design.stop"));
+        run.widget().set_visible(false);
+        stop.widget().set_visible(false);
         let format = ActionButton::new(
             icons::query_format_icon(Tier::Compact),
             l10n::t("view_design.format"),

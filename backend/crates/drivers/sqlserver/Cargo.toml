@@ -1,0 +1,31 @@
+[package]
+name = "sqarvo-driver-sqlserver"
+description = "Sqarvo SQL Server ODBC 18 Driver SPI"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[features]
+default = []
+odbc18 = ["dep:async-trait", "dep:odbc-api", "dep:odbc-sys", "dep:sqarvo-sql-analysis", "dep:sqlparser", "dep:time", "dep:tokio", "dep:uuid", "dep:zeroize"]
+
+[dependencies]
+sqarvo-common.workspace = true
+sqarvo-driver-api.workspace = true
+
+async-trait = { workspace = true, optional = true }
+odbc-api = { version = "=30.1.0", default-features = false, features = ["wide", "odbc_version_3_80"], optional = true }
+odbc-sys = { version = "=0.31.3", default-features = false, optional = true }
+sqarvo-sql-analysis = { path = "../../sql-analysis", optional = true }
+sqlparser = { workspace = true, optional = true }
+time = { workspace = true, features = ["macros"], optional = true }
+tokio = { workspace = true, optional = true }
+uuid = { workspace = true, optional = true }
+zeroize = { version = "1", optional = true }
+
+[dev-dependencies]
+sqarvo-driver-testkit.workspace = true
+
+[lints]
+workspace = true

@@ -56,7 +56,10 @@ def choose_index_value(parent, label, value):
     if search:
         A.wait_until(lambda: "focused" in A.states(search[0]), 8, "搜索输入已获得焦点")
         for key in value:
-            A.press_keys(key)
+            if key == "_":
+                A.press_keys("Shift_L", "minus")
+            else:
+                A.press_keys(key)
         A.wait_until(lambda: choices() == [value], 8, f"筛选出 {value}")
         A.press_keys("Down")
     else:

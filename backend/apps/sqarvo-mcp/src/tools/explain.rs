@@ -1,7 +1,6 @@
 //! Database-native plans for a validated read-only query.
 
 use std::future::Future;
-use std::sync::Arc;
 
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -55,47 +54,52 @@ where
     let sql = require_non_empty(&params.sql, "sql")?;
     let database = params.database.trim();
     let limits = *access.limits();
-    let queries = Arc::clone(access.queries());
     access
-        .run_plan(alias, cancel, |handle, timeout| {
-            let queries = Arc::clone(&queries);
-            async move {
-                let (checked, database) = match handle.explain_format() {
-                    Some(ExplainFormat::Standard) => (policy::check_explain(sql)?, database),
-                    Some(ExplainFormat::SqliteQueryPlan) => (
-                        policy::check_sqlite_plan(sql)?,
-                        if database.eq_ignore_ascii_case("main") {
-                            ""
-                        } else {
-                            database
-                        },
-                    ),
-                    None => {
-                        return Err(Error::unsupported(
-                            ErrorCode::MCP_UNSUPPORTED,
-                            "The current driver does not provide read-only query plans",
-                        ));
-                    }
-                };
-                let data = run_sql(
-                    queries,
-                    handle,
-                    SqlRunRequest {
-                        explain: true,
-                        sql: checked.sql,
-                        database: database.to_owned(),
-                        max_rows: limits.max_rows,
-                        timeout,
-                        max_bytes: limits.max_result_bytes,
+        .run_plan(alias, database, cancel, |session, deadline| async move {
+            let handle = session.handle();
+            let driver = handle.summary().driver_id;
+            let (checked, database) = match (driver.as_str(), handle.explain_format()) {
+                // The SPI defaults to executing the supplied plan statement.
+                // Here MCP owns its PostgreSQL-specific, plan-only syntax.
+                ("postgresql", _) => (policy::postgresql::check_explain(sql)?, database),
+                ("mysql", Some(ExplainFormat::Standard)) => {
+                    let mut checked = policy::check_mysql_readonly(sql)?;
+                    checked.sql = format!("EXPLAIN FORMAT=TRADITIONAL {}", checked.sql);
+                    (checked, database)
+                }
+                (_, Some(ExplainFormat::Standard)) => (policy::check_explain(sql)?, database),
+                (_, Some(ExplainFormat::SqliteQueryPlan)) => (
+                    policy::check_sqlite_plan(sql)?,
+                    if database.eq_ignore_ascii_case("main") {
+                        ""
+                    } else {
+                        database
                     },
-                    cancel(),
-                )
-                .await?;
-                Ok(ExecuteOutcome {
-                    output: data.into_output(),
-                    fingerprint: checked.fingerprint.sha256_hex,
-                })
-            }
+                ),
+                (_, None) => {
+                    return Err(Error::unsupported(
+                        ErrorCode::MCP_UNSUPPORTED,
+                        "The current driver does not provide read-only query plans",
+                    ));
+                }
+            };
+            let data = run_sql(
+                session,
+                SqlRunRequest {
+                    explain: true,
+                    sql: checked.sql,
+                    database: database.to_owned(),
+                    max_rows: limits.max_rows,
+                    deadline,
+                    max_bytes: limits.max_result_bytes,
+                },
+                cancel(),
+            )
+            .await?;
+            Ok(ExecuteOutcome {
+                output: data.into_output(),
+                fingerprint: checked.fingerprint.sha256_hex,
+            })
         })
         .await
 }

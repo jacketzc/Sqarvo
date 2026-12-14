@@ -599,6 +599,7 @@ fn table_ref(session_id: &str) -> ProtoObjectRef {
 
 fn columns_request(session_id: &str) -> GetColumnsRequest {
     GetColumnsRequest {
+        require_no_transaction: false,
         object: Some(table_ref(session_id)),
     }
 }
@@ -714,6 +715,7 @@ fn spawn_list_nodes(
         let mut client = MetadataServiceClient::with_interceptor(channel, auth(token));
         client
             .list_nodes(ListNodesRequest {
+                require_no_transaction: false,
                 include_list_metadata: false,
                 parent: Some(ProtoObjectRef {
                     session_id,

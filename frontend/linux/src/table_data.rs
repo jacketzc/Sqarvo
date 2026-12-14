@@ -932,6 +932,9 @@ impl TableDraft {
         if row.removed || row.current.get(column).is_none() {
             return Err(l10n::t("data_page.row_removed").to_owned());
         }
+        if row.key.is_empty() {
+            return Err(l10n::t("data_page.row_refresh_before_edit").to_owned());
+        }
         if row.deleted {
             return Err(l10n::t("data_page.row_marked_deleted_comma").to_owned());
         }
@@ -974,6 +977,9 @@ impl TableDraft {
         if draft_row.removed {
             return Err(l10n::t("data_page.row_removed").to_owned());
         }
+        if draft_row.key.is_empty() {
+            return Err(l10n::t("data_page.row_refresh_before_edit").to_owned());
+        }
         draft_row.deleted = true;
         Ok(())
     }
@@ -990,13 +996,20 @@ impl TableDraft {
         }
     }
 
+    /// Discard identities that belonged to a settled transaction until the next browse.
+    pub(crate) fn invalidate_keys(&mut self) {
+        for row in &mut self.rows {
+            row.key.clear();
+        }
+    }
+
     /// 构造提交批次：只包含脏行 / 删除行。
     #[must_use]
     pub fn build_batch(&self) -> ChangeBatch {
         let mut batch = ChangeBatch::default();
         let mut delete_targets = Vec::new();
         for (index, row) in self.rows.iter().enumerate() {
-            if row.removed {
+            if row.removed || row.key.is_empty() {
                 continue;
             }
             if row.deleted {
@@ -1063,6 +1076,7 @@ impl TableDraft {
         &mut self,
         batch: &ChangeBatch,
         results: &[crate::proto::services::v1::RowChangeResult],
+        require_refreshed_row: bool,
     ) -> Vec<RowFailure> {
         use crate::proto::services::v1::ChangeOutcome;
 
@@ -1088,11 +1102,22 @@ impl TableDraft {
                             row.removed = true;
                             row.deleted = false;
                         } else {
+                            let refreshed = result.refreshed_browse_row.as_ref().filter(|value| {
+                                value.values.len() == row.current.len()
+                                    && value.values.iter().all(|value| !value.truncated)
+                            });
+                            if let Some(refreshed) = refreshed {
+                                row.current.clone_from(&refreshed.values);
+                            }
                             row.original.clone_from(&row.current);
-                            row.key = key_fields
-                                .iter()
-                                .filter_map(|&index| row.original.get(index).cloned())
-                                .collect();
+                            if require_refreshed_row && refreshed.is_none() {
+                                row.key.clear();
+                            } else {
+                                row.key = key_fields
+                                    .iter()
+                                    .filter_map(|&index| row.original.get(index).cloned())
+                                    .collect();
+                            }
                             row.dirty.iter_mut().for_each(|dirty| *dirty = false);
                         }
                     }
@@ -1140,6 +1165,8 @@ pub enum ReadOnlyCause {
     NoPrimaryKey,
     /// 视图数据页不支持直接编辑行。
     View,
+    /// A PostgreSQL system catalog is browsable but unavailable for grid editing.
+    SystemCatalog,
     /// 驱动未声明行编辑能力。
     DriverUnsupported,
     /// 连接以只读方式打开：写入一定被数据库拒绝。
@@ -1173,6 +1200,7 @@ impl ReadOnlyCause {
         match self {
             Self::NoPrimaryKey => l10n::t("data_page.ro_no_pk_head"),
             Self::View => l10n::t("data_page.ro_view_head"),
+            Self::SystemCatalog => l10n::t("data_page.ro_system_catalog_head"),
             Self::DriverUnsupported => l10n::t("data_page.ro_driver_head"),
             Self::ConnectionReadOnly => l10n::t("data_page.ro_conn_head"),
             Self::ReadOnlyTransaction => l10n::t("data_page.ro_txn_head"),
@@ -1186,6 +1214,7 @@ impl ReadOnlyCause {
         match self {
             Self::NoPrimaryKey => l10n::t("data_page.ro_no_pk_expl"),
             Self::View => l10n::t("data_page.ro_view_expl"),
+            Self::SystemCatalog => l10n::t("data_page.ro_system_catalog_expl"),
             Self::DriverUnsupported => l10n::t("data_page.ro_driver_expl"),
             Self::ConnectionReadOnly => l10n::t("data_page.ro_conn_expl"),
             Self::ReadOnlyTransaction => l10n::t("data_page.ro_txn_expl"),
@@ -1201,6 +1230,7 @@ impl ReadOnlyCause {
             Self::NoPrimaryKey => "table_data.no_primary_key",
             Self::DriverUnsupported => "capability.unsupported",
             Self::View
+            | Self::SystemCatalog
             | Self::ConnectionReadOnly
             | Self::ReadOnlyTransaction
             | Self::ServerReadOnly => "table_data.read_only",
@@ -1860,26 +1890,61 @@ pub fn isolation_options(family: Option<DriverFamily>) -> Vec<IsolationOption> {
                 (_, IsolationLevel::Unspecified) => {
                     (true, l10n::t("data_page.iso_note_unspecified").to_owned())
                 }
-                // 快照隔离不在 v0.2.2 的界面清单里（Issue 只要求四档 + 默认）；
-                // 服务端枚举有该值，界面不提供，也不假装两家驱动都支持。
+                // 快照隔离目前不在界面的级别清单中。
                 (_, IsolationLevel::Snapshot) => {
                     (false, l10n::t("data_page.iso_note_snapshot").to_owned())
                 }
-                (Some(DriverFamily::MariaDb), IsolationLevel::ReadUncommitted) => (
+                (
+                    Some(DriverFamily::MariaDb | DriverFamily::MySql | DriverFamily::SqlServer),
+                    IsolationLevel::ReadUncommitted,
+                ) => (
                     true,
                     l10n::t("data_page.iso_note_read_uncommitted").to_owned(),
                 ),
-                (Some(DriverFamily::MariaDb), IsolationLevel::ReadCommitted) => (
+                (
+                    Some(DriverFamily::MariaDb | DriverFamily::MySql | DriverFamily::PostgreSql),
+                    IsolationLevel::ReadCommitted,
+                ) => (
                     true,
                     l10n::t("data_page.iso_note_read_committed").to_owned(),
                 ),
-                (Some(DriverFamily::MariaDb), IsolationLevel::RepeatableRead) => (
+                (
+                    Some(DriverFamily::MariaDb | DriverFamily::MySql),
+                    IsolationLevel::RepeatableRead,
+                ) => (
                     true,
                     l10n::t("data_page.iso_note_repeatable_read").to_owned(),
                 ),
-                (Some(DriverFamily::MariaDb), IsolationLevel::Serializable) => (
+                (
+                    Some(DriverFamily::MariaDb | DriverFamily::MySql),
+                    IsolationLevel::Serializable,
+                ) => (
                     true,
                     l10n::t("data_page.iso_note_serializable_mariadb").to_owned(),
+                ),
+                (Some(DriverFamily::PostgreSql), IsolationLevel::ReadUncommitted) => (
+                    false,
+                    l10n::t("data_page.iso_note_postgresql_read_uncommitted").to_owned(),
+                ),
+                (Some(DriverFamily::PostgreSql), IsolationLevel::RepeatableRead) => (
+                    true,
+                    l10n::t("data_page.iso_note_postgresql_repeatable_read").to_owned(),
+                ),
+                (Some(DriverFamily::PostgreSql), IsolationLevel::Serializable) => (
+                    true,
+                    l10n::t("data_page.iso_note_postgresql_serializable").to_owned(),
+                ),
+                (Some(DriverFamily::SqlServer), IsolationLevel::ReadCommitted) => (
+                    true,
+                    l10n::t("data_page.iso_note_sqlserver_read_committed").to_owned(),
+                ),
+                (Some(DriverFamily::SqlServer), IsolationLevel::RepeatableRead) => (
+                    true,
+                    l10n::t("data_page.iso_note_sqlserver_repeatable_read").to_owned(),
+                ),
+                (Some(DriverFamily::SqlServer), IsolationLevel::Serializable) => (
+                    true,
+                    l10n::t("data_page.iso_note_sqlserver_serializable").to_owned(),
                 ),
                 (Some(DriverFamily::Sqlite), IsolationLevel::Serializable) => (
                     true,
@@ -2362,20 +2427,25 @@ mod tests {
                 change_index: 0,
                 outcome: ChangeOutcome::Applied as i32,
                 rows_affected: 1,
-                message: String::new(),
+                refreshed_browse_row: Some(crate::proto::common::v1::Row {
+                    values: vec![int(17), text("from the server"), null_value()],
+                }),
+                ..Default::default()
             },
             RowChangeResult {
                 change_index: 1,
                 outcome: ChangeOutcome::RowNotFound as i32,
                 rows_affected: 0,
                 message: "目标行已不存在".to_owned(),
+                ..Default::default()
             },
         ];
-        let failures = draft.apply_results(&batch, &results);
+        let failures = draft.apply_results(&batch, &results, true);
         assert_eq!(failures.len(), 1);
         assert_eq!(failures[0].number, 2);
         assert_eq!(draft.dirty_rows(), 1);
-        assert_eq!(draft.rows()[0].current[1].kind, ValueKind::Text as i32);
+        assert_eq!(draft.rows()[0].current[1], text("from the server"));
+        assert_eq!(draft.rows()[0].key, vec![int(17)]);
     }
 
     #[test]
@@ -2408,7 +2478,7 @@ mod tests {
                 ..Default::default()
             },
         ];
-        let failures = draft.apply_results(&batch, &results);
+        let failures = draft.apply_results(&batch, &results, false);
         assert_eq!(failures.len(), 1);
         assert_eq!(failures[0].number, 1);
         assert!(!draft.rows()[0].removed);
@@ -2418,6 +2488,43 @@ mod tests {
         let pending = draft.build_batch();
         assert!(pending.updates.is_empty());
         assert_eq!(pending.deletes, batch.deletes);
+    }
+
+    #[test]
+    fn an_unconfirmed_refreshed_key_cannot_target_the_other_row() {
+        use crate::proto::services::v1::{ChangeOutcome, RowChangeResult};
+        let mut draft = draft();
+        draft.set_cell_from_text(0, 1, "updated").unwrap();
+        draft.set_cell_from_text(1, 0, "1").unwrap();
+        let batch = draft.build_batch();
+        let results = [
+            RowChangeResult {
+                outcome: ChangeOutcome::Applied as i32,
+                rows_affected: 1,
+                ..Default::default()
+            },
+            RowChangeResult {
+                change_index: 1,
+                outcome: ChangeOutcome::Applied as i32,
+                rows_affected: 1,
+                refreshed_browse_row: Some(crate::proto::common::v1::Row {
+                    values: vec![int(1), text("neighbor"), null_value()],
+                }),
+                ..Default::default()
+            },
+        ];
+        assert!(draft.apply_results(&batch, &results, true).is_empty());
+        assert_eq!(draft.dirty_rows(), 0);
+        assert!(draft.set_cell_from_text(0, 1, "unsafe").is_err());
+        assert!(draft.delete_row(0).is_err());
+        assert!(draft.build_batch().targets.is_empty());
+        draft.set_cell_from_text(1, 1, "allowed").unwrap();
+        let neighbor = draft.build_batch();
+        assert_eq!(neighbor.targets[0].row, 1);
+        assert_eq!(
+            neighbor.updates[0].key.as_ref().unwrap().values[0].value,
+            Some(int(1))
+        );
     }
 
     #[test]
@@ -2860,6 +2967,30 @@ mod tests {
                 IsolationLevel::Serializable,
             ]
         );
+    }
+
+    #[test]
+    fn registered_mysql_and_postgresql_have_native_isolation_options() {
+        let mysql = DriverFamily::for_id("mysql");
+        assert_eq!(
+            supported_isolation_levels(mysql),
+            supported_isolation_levels(Some(DriverFamily::MariaDb))
+        );
+        let postgres = DriverFamily::for_id("postgresql");
+        assert_eq!(
+            supported_isolation_levels(postgres),
+            vec![
+                IsolationLevel::Unspecified,
+                IsolationLevel::ReadCommitted,
+                IsolationLevel::RepeatableRead,
+                IsolationLevel::Serializable,
+            ]
+        );
+        assert!(isolation_options(postgres).iter().any(|option| {
+            option.level == IsolationLevel::ReadUncommitted
+                && !option.available
+                && option.note.contains("PostgreSQL")
+        }));
     }
 
     #[test]

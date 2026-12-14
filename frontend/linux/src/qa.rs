@@ -193,8 +193,8 @@ pub struct QaProfile {
     /// 主机（服务器型驱动）。
     #[serde(default)]
     pub host: String,
-    /// 端口（服务器型驱动）。
-    #[serde(default = "default_port")]
+    /// 端口（服务器型驱动），由档案加载时根据驱动补默认值。
+    #[serde(skip)]
     pub port: u16,
     /// 数据库名（服务器型驱动）。
     #[serde(default)]
@@ -218,10 +218,6 @@ pub struct QaProfile {
 
 fn default_driver() -> String {
     "mariadb".to_owned()
-}
-
-fn default_port() -> u16 {
-    3306
 }
 
 /// QA 自动化要触发的动作（与两个按钮一一对应）。
@@ -3247,48 +3243,44 @@ fn parse(args: &[String]) -> Result<Args, String> {
 
 /// 读取并解析 QA 档案；任何问题都报错退出，避免「档案没生效却以为通过了」。
 ///
-/// 必填字段按驱动族判定（[`crate::driver_form::fields_for`] 是同一张表）：
-/// MariaDB 要主机 / 用户名（库名可选，留空 = 浏览所有库）；SQLite 要一个
-/// 存在的数据库文件路径。
+/// 服务器型档案需要主机和用户名；SQLite 需要有效的数据库路径。
 fn load_profile(path: &str) -> Result<QaProfile, String> {
     let text = std::fs::read_to_string(path)
         .map_err(|error| format!("无法读取 --qa-profile 文件 {path}：{error}"))?;
-    let profile: QaProfile = serde_json::from_str(&text)
+    #[derive(Deserialize)]
+    struct ProfileInput {
+        #[serde(flatten)]
+        profile: QaProfile,
+        port: Option<u16>,
+    }
+    let ProfileInput { mut profile, port } = serde_json::from_str(&text)
         .map_err(|error| format!("--qa-profile 文件 {path} 不是合法的连接档案：{error}"))?;
-    let Some(family) = crate::backend::connection::DriverFamily::for_id(&profile.driver) else {
-        // 驱动清单来自后端，但字段集必须由前端认识；不认识就明确报错，
-        // 不能拿 MariaDB 的字段去填一个 SQLite 连接。
+    let Some(driver) = crate::driver_form::FormDriver::for_id(&profile.driver) else {
         return Err(format!(
-            "--qa-profile 的 driver「{}」还没有前端连接表单（当前支持 mariadb / sqlite）",
+            "--qa-profile 的 driver「{}」没有前端连接表单",
             profile.driver
         ));
     };
-    match family {
-        crate::backend::connection::DriverFamily::MariaDb => {
-            // 库名不是必填（ADR 0024 §3）：档案里省略 `database` 就是「无默认库」，
-            // 与连接对话框的校验同一口径。
-            if profile.host.trim().is_empty() || profile.username.trim().is_empty() {
-                return Err("--qa-profile 缺少 host / username（MariaDB 连接需要）".to_owned());
-            }
+    profile.port = port.or_else(|| driver.default_port()).unwrap_or_default();
+    if driver.fields().file_path {
+        let Some(database_path) = profile.path.as_deref().map(str::trim) else {
+            return Err("--qa-profile 缺少 path（SQLite 连接需要数据库文件路径）".to_owned());
+        };
+        if database_path.is_empty() {
+            return Err("--qa-profile 的 path 不能为空".to_owned());
         }
-        crate::backend::connection::DriverFamily::Sqlite => {
-            let Some(database_path) = profile.path.as_deref().map(str::trim) else {
-                return Err("--qa-profile 缺少 path（SQLite 连接需要数据库文件路径）".to_owned());
-            };
-            if database_path.is_empty() {
-                return Err("--qa-profile 的 path 不能为空".to_owned());
-            }
-            if database_path != crate::driver_form::SQLITE_MEMORY_PATH
-                && !std::path::Path::new(database_path).exists()
-            {
-                return Err(format!(
-                    "--qa-profile 的数据库文件不存在：{database_path}（请先用 sqlite3 创建）"
-                ));
-            }
-            if profile.read_only && database_path == crate::driver_form::SQLITE_MEMORY_PATH {
-                return Err("--qa-profile 的 read_only 不能用于内存数据库（:memory:）".to_owned());
-            }
+        if database_path != crate::driver_form::SQLITE_MEMORY_PATH
+            && !std::path::Path::new(database_path).exists()
+        {
+            return Err(format!(
+                "--qa-profile 的数据库文件不存在：{database_path}（请先用 sqlite3 创建）"
+            ));
         }
+        if profile.read_only && database_path == crate::driver_form::SQLITE_MEMORY_PATH {
+            return Err("--qa-profile 的 read_only 不能用于内存数据库（:memory:）".to_owned());
+        }
+    } else if profile.host.trim().is_empty() || profile.username.trim().is_empty() {
+        return Err("--qa-profile 缺少 host / username（服务器连接需要）".to_owned());
     }
     Ok(profile)
 }
@@ -3642,15 +3634,28 @@ mod tests {
     fn profile_file_is_parsed_with_defaults() {
         let dir = tempfile::tempdir().expect("临时目录");
         let path = dir.path().join("profile.json");
+        let path = path.to_str().expect("UTF-8 路径");
         std::fs::write(
-            &path,
+            path,
             r#"{"host":"127.0.0.1","database":"sqarvo_test_27","username":"sqarvo_test"}"#,
         )
         .expect("写档案");
-        let profile = load_profile(path.to_str().expect("UTF-8 路径")).expect("解析档案");
+        let profile = load_profile(path).expect("解析档案");
         assert_eq!(profile.driver, "mariadb");
         assert_eq!(profile.port, 3306);
         assert_eq!(profile.tls_mode, None);
+
+        for (driver, port) in [("mysql", 3306), ("postgresql", 5432), ("sqlserver", 1433)] {
+            std::fs::write(
+                path,
+                serde_json::json!({"driver": driver, "host": "127.0.0.1", "username": "sqarvo_test"})
+                    .to_string(),
+            )
+            .expect("写档案");
+            let profile = load_profile(path).expect("解析档案");
+            assert_eq!(profile.driver, driver);
+            assert_eq!(profile.port, port);
+        }
     }
 
     #[test]
@@ -3724,11 +3729,11 @@ mod tests {
     fn profile_with_unknown_driver_is_rejected() {
         let dir = tempfile::tempdir().expect("临时目录");
         let path = dir.path().join("profile.json");
-        std::fs::write(&path, r#"{"driver":"postgresql","host":"h"}"#).expect("写档案");
+        std::fs::write(&path, r#"{"driver":"oracle","host":"h"}"#).expect("写档案");
         let error = load_profile(path.to_str().expect("UTF-8 路径")).unwrap_err();
         // 后端可能列出前端还不认识的驱动：档案必须明确报错，不能拿别的字段集硬填。
-        assert!(error.contains("postgresql"), "{error}");
-        assert!(error.contains("还没有前端连接表单"), "{error}");
+        assert!(error.contains("oracle"), "{error}");
+        assert!(error.contains("没有前端连接表单"), "{error}");
     }
 
     #[test]

@@ -1,0 +1,23 @@
+[package]
+name = "sqarvo-oracle-validation"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "Apache-2.0"
+publish = false
+description = "Standalone Oracle runtime validation for Sqarvo"
+
+# Keep the conditional validation out of the shipping backend workspace.
+[workspace]
+
+[dev-dependencies]
+oracle = "=0.6.3"
+rpassword = "7.5"
+sqarvo-common = { path = "../../common" }
+sqarvo-driver-api = { path = "../../driver-api" }
+sqarvo-drivers = { path = ".." }
+tempfile = "3"
+tokio = { version = "1", features = ["macros", "rt"] }
+
+[lints.rust]
+unsafe_code = "deny"

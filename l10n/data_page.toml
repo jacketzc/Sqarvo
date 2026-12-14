@@ -822,6 +822,18 @@ en = "This row was already deleted"
 status = "done"
 
 [[entry]]
+key = "data_page.row_refresh_before_edit"
+zh = "请刷新当前页后再编辑或删除该行"
+en = "Refresh the current page before editing or deleting this row"
+status = "done"
+
+[[entry]]
+key = "data_page.transaction_reload_before_edit"
+zh = "请刷新当前页后再修改数据。"
+en = "Refresh the current page before changing data."
+status = "done"
+
+[[entry]]
 key = "data_page.row_marked_deleted"
 zh = "该行已标记删除：撤销删除后才能编辑"
 en = "This row is marked for deletion: undo the deletion before editing"
@@ -1379,6 +1391,18 @@ status = "done"
 key = "data_page.ro_view_expl"
 zh = "视图数据来自查询定义，可以浏览和复制。此数据页不支持直接编辑视图中的行。"
 en = "The view shows results from its query definition. You can browse and copy these results. Row editing is unavailable on this data page."
+status = "done"
+
+[[entry]]
+key = "data_page.ro_system_catalog_head"
+zh = "只读：系统目录"
+en = "Read-only: system catalog"
+status = "done"
+
+[[entry]]
+key = "data_page.ro_system_catalog_expl"
+zh = "系统目录中的对象可以浏览，不能在数据页编辑。"
+en = "You can browse system catalog objects, but you cannot edit them in the data grid."
 status = "done"
 
 [[entry]]
@@ -1998,8 +2022,8 @@ status = "done"
 
 [[entry]]
 key = "data_page.iso_note_snapshot"
-zh = "快照隔离不在本版界面提供：两种驱动的服务端都不接受该级别"
-en = "Snapshot isolation is not offered in this UI version: the servers of both drivers reject that level"
+zh = "当前界面不提供独立的快照隔离选项"
+en = "The current UI has no separate Snapshot isolation option"
 status = "done"
 
 [[entry]]
@@ -2016,8 +2040,8 @@ status = "done"
 
 [[entry]]
 key = "data_page.iso_note_repeatable_read"
-zh = "MariaDB/InnoDB 的默认级别"
-en = "The default level of MariaDB/InnoDB"
+zh = "MariaDB 与 MySQL 的 InnoDB 默认级别"
+en = "The InnoDB default in MariaDB and MySQL"
 status = "done"
 
 [[entry]]
@@ -2027,9 +2051,45 @@ en = "Reads take shared locks too: the most concurrency conflicts"
 status = "done"
 
 [[entry]]
+key = "data_page.iso_note_sqlserver_read_committed"
+zh = "SQL Server 的默认隔离级别，只读已提交数据"
+en = "The SQL Server default isolation level reads committed data only"
+status = "done"
+
+[[entry]]
+key = "data_page.iso_note_sqlserver_repeatable_read"
+zh = "已读取行在事务结束前不可被其他事务修改，仍可能读到新插入的行"
+en = "Other transactions cannot change rows already read until this transaction ends. New rows may still appear."
+status = "done"
+
+[[entry]]
+key = "data_page.iso_note_sqlserver_serializable"
+zh = "在事务结束前防止已读范围内的行被其他事务修改或插入"
+en = "Prevents other transactions from changing or inserting rows in ranges read by this transaction."
+status = "done"
+
+[[entry]]
 key = "data_page.iso_note_serializable_sqlite"
 zh = "SQLite 只接受 SERIALIZABLE：本选项与数据库行为一致"
 en = "SQLite only accepts SERIALIZABLE: this option matches the database's behavior"
+status = "done"
+
+[[entry]]
+key = "data_page.iso_note_postgresql_read_uncommitted"
+zh = "PostgreSQL 将 READ UNCOMMITTED 按 READ COMMITTED 执行，请选用 READ COMMITTED"
+en = "PostgreSQL treats READ UNCOMMITTED as READ COMMITTED. Select READ COMMITTED instead."
+status = "done"
+
+[[entry]]
+key = "data_page.iso_note_postgresql_repeatable_read"
+zh = "在事务期间读取同一快照；更新冲突可能要求重试事务"
+en = "Reads a stable snapshot throughout the transaction. Update conflicts may require a retry."
+status = "done"
+
+[[entry]]
+key = "data_page.iso_note_postgresql_serializable"
+zh = "按可串行化结果执行；检测到序列化冲突时需要重试事务"
+en = "Enforces serializable outcomes. A serialization conflict requires a transaction retry."
 status = "done"
 
 [[entry]]

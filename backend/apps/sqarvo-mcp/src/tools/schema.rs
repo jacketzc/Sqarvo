@@ -1,13 +1,10 @@
 //! Schema Discovery 工具：`list_databases` / `list_tables` / `describe_table` /
 //! `list_indexes`（V3.1 §5.2–§5.5）。
 //!
-//! 三个共同口径：
-//!
-//! 1. **不虚构层级**：MariaDB 与 SQLite 的驱动都声明 `schemas: false`。Agent 传入
-//!    非空 `schema` 时，本模块把它原样放进 `ObjectRef`，由驱动返回
-//!    `capability.unsupported`——绝不静默忽略（V3.1 §5.3 / §5.4）。
-//! 2. 结构属性由 Driver SPI 提供，方言无法可靠提供的信息保留未知。
-//! 3. 元数据响应受工具行数及字节预算约束。
+//! PostgreSQL uses server-level database discovery and explicitly scoped schema reads.
+//! The Driver SPI supplies structure metadata within the MCP request budget.
+
+pub(crate) mod sqlserver;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -15,12 +12,12 @@ use sqarvo_common::{Result, SessionId};
 use sqarvo_connection::SessionHandle;
 use sqarvo_driver_api::metadata::MetadataRead;
 use sqarvo_driver_api::{
-    ColumnDefault, ColumnMeta, MAX_PAGE_SIZE, ObjectKind, ObjectRef, PageRequest, PrimaryKey,
-    QualifiedName,
+    ColumnDefault, ColumnMeta, DdlSource, MAX_PAGE_SIZE, NameMatch, ObjectFilter, ObjectKind,
+    ObjectRef, PageRequest, PrimaryKey, QualifiedName,
 };
 use tokio_util::sync::CancellationToken;
 
-use crate::access::AccessService;
+use crate::access::{AccessService, MetadataScope};
 use crate::config::EffectiveLimits;
 use crate::tools::{ensure_enabled, optional_trimmed, require_non_empty};
 
@@ -38,10 +35,16 @@ pub const LIST_INDEXES_TOOL_NAME: &str = "list_indexes";
 // ---------------------------------------------------------------------------
 
 /// `list_databases` 参数。
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Default, Deserialize, JsonSchema)]
 pub struct ListDatabasesParams {
     /// 连接别名（必须在 `mcp.json` 中启用）。
     pub connection_alias: String,
+    /// SQL Server page size. Zero uses the configured row limit.
+    #[serde(default)]
+    pub page_size: u32,
+    /// SQL Server continuation from the previous database page.
+    #[serde(default)]
+    pub page_token: Option<String>,
 }
 
 /// 一个数据库（目录层）条目。
@@ -62,6 +65,9 @@ pub struct ListDatabasesOutput {
     pub count: i64,
     /// 是否因单页上限（500）而没有列全。
     pub truncated: bool,
+    /// Continue the SQL Server listing on the same connection.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_page_token: Option<String>,
 }
 
 /// 列出连接上可见的数据库。不会切换会话的当前库。
@@ -69,27 +75,68 @@ pub async fn list_databases(
     access: &AccessService,
     params: &ListDatabasesParams,
 ) -> Result<ListDatabasesOutput> {
+    list_databases_with_cancel(access, params, &CancellationToken::new()).await
+}
+
+pub(crate) async fn list_databases_with_cancel(
+    access: &AccessService,
+    params: &ListDatabasesParams,
+    cancellation: &CancellationToken,
+) -> Result<ListDatabasesOutput> {
     ensure_enabled(access, LIST_DATABASES_TOOL_NAME)?;
     let alias = require_non_empty(&params.connection_alias, "connection_alias")?;
-    let page = access
-        .run(alias, |handle| async move {
-            // 目录层引用的约定：catalog/name 都为空 + kind = Catalog（ADR 0019）。
-            let parent = ObjectRef {
-                session_id: handle.summary().session_id,
-                qualified_name: QualifiedName::new(None, None, ""),
-                kind: ObjectKind::Catalog,
-            };
-            handle
-                .list_children(
-                    Some(parent),
-                    &PageRequest {
-                        page_size: MAX_PAGE_SIZE,
-                        page_token: None,
-                    },
-                )
-                .await
-        })
-        .await?;
+    let limits = *access.limits();
+    let (profile, deadline) = access.authorize_metadata(alias, cancellation).await?;
+    let postgres = profile.params.driver_id.as_str() == "postgresql";
+    let sqlserver = profile.params.driver_id.as_str() == crate::policy::sqlserver::DRIVER_ID;
+    let page = if sqlserver {
+        let cap = access.limits().max_rows.min(MAX_PAGE_SIZE);
+        let request = PageRequest {
+            page_size: if params.page_size == 0 {
+                cap
+            } else {
+                params.page_size.min(cap)
+            },
+            page_token: params.page_token.clone(),
+        };
+        access
+            .run_metadata_on_profile(
+                &profile,
+                cancellation,
+                deadline,
+                move |handle, read| async move {
+                    handle
+                        .list_children_for_read(None, &ObjectFilter::none(), &request, &read)
+                        .await
+                },
+            )
+            .await?
+    } else {
+        if params.page_size != 0 || params.page_token.is_some() {
+            return Err(sqarvo_common::Error::unsupported(
+                sqarvo_common::ErrorCode::CAPABILITY_UNSUPPORTED,
+                "Database continuation is unavailable for this driver",
+            ));
+        }
+        access
+            .run_metadata_listing(
+                &profile,
+                MetadataScope::Server,
+                cancellation,
+                deadline,
+                move |handle| async move {
+                    let parent = (!postgres).then(|| ObjectRef {
+                        session_id: handle.summary().session_id,
+                        qualified_name: QualifiedName::new(None, None, ""),
+                        kind: ObjectKind::Catalog,
+                    });
+                    handle
+                        .list_children(parent, &metadata_list_page(&limits, postgres))
+                        .await
+                },
+            )
+            .await?
+    };
     let databases = page
         .items
         .iter()
@@ -99,12 +146,21 @@ pub async fn list_databases(
         .collect::<Vec<_>>();
     let count = i64::try_from(databases.len()).unwrap_or(i64::MAX);
     let truncated = page.truncated || page.next_page_token.is_some();
-    Ok(ListDatabasesOutput {
+    let mut output = ListDatabasesOutput {
         connection_alias: alias.to_owned(),
         databases,
         count,
         truncated,
-    })
+        next_page_token: sqlserver.then_some(page.next_page_token).flatten(),
+    };
+    if postgres {
+        while !fits_budget(&limits, &output)? {
+            output.databases.pop().ok_or_else(result_too_large)?;
+            output.count -= 1;
+            output.truncated = true;
+        }
+    }
+    Ok(output)
 }
 
 // ---------------------------------------------------------------------------
@@ -118,8 +174,7 @@ pub struct ListTablesParams {
     pub connection_alias: String,
     /// 数据库名；SQLite 用 `list_databases` 返回的 `main` / `temp` / 附加库。
     pub database: String,
-    /// 可选 schema 名。本版本两个内置驱动都没有独立 schema 层：
-    /// 传非空值会得到 `capability.unsupported`（不会静默忽略）。
+    /// Exact schema for PostgreSQL and SQL Server.
     #[serde(default)]
     pub schema: String,
 }
@@ -140,6 +195,9 @@ pub struct ListTablesOutput {
     pub connection_alias: String,
     /// 数据库名。
     pub database: String,
+    /// PostgreSQL schema that was queried.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub schema: Option<String>,
     /// 表与视图（含 `kind`）。
     pub tables: Vec<TableView>,
     /// 数量。
@@ -153,32 +211,75 @@ pub async fn list_tables(
     access: &AccessService,
     params: &ListTablesParams,
 ) -> Result<ListTablesOutput> {
+    list_tables_with_cancel(access, params, &CancellationToken::new()).await
+}
+
+pub(crate) async fn list_tables_with_cancel(
+    access: &AccessService,
+    params: &ListTablesParams,
+    cancellation: &CancellationToken,
+) -> Result<ListTablesOutput> {
     ensure_enabled(access, LIST_TABLES_TOOL_NAME)?;
     let alias = require_non_empty(&params.connection_alias, "connection_alias")?;
-    let database = require_non_empty(&params.database, "database")?;
-    let schema = optional_trimmed(&params.schema);
-    let page = access
-        .run(alias, |handle| {
-            let database = database.to_owned();
-            let schema = schema.map(str::to_owned);
-            async move {
-                let parent = ObjectRef {
-                    session_id: handle.summary().session_id,
-                    qualified_name: QualifiedName::new(Some(database), schema, ""),
-                    kind: ObjectKind::Catalog,
-                };
-                handle
-                    .list_children(
-                        Some(parent),
-                        &PageRequest {
-                            page_size: MAX_PAGE_SIZE,
-                            page_token: None,
-                        },
-                    )
-                    .await
-            }
-        })
-        .await?;
+    let target = MetadataScope::Database {
+        database: &params.database,
+        schema: &params.schema,
+        table: None,
+    };
+    let limits = *access.limits();
+    let (profile, deadline) = access.authorize_metadata(alias, cancellation).await?;
+    let (page, database, schema) =
+        if profile.params.driver_id.as_str() == crate::policy::sqlserver::DRIVER_ID {
+            let database = require_non_empty(&params.database, "database")?.to_owned();
+            let schema = optional_trimmed(&params.schema).map(str::to_owned);
+            let page = list_sqlserver_tables(
+                access,
+                &profile,
+                database.clone(),
+                schema.clone(),
+                deadline,
+                cancellation,
+            )
+            .await?;
+            (page, database, schema)
+        } else {
+            let database = params.database.clone();
+            let schema = params.schema.clone();
+            access
+                .run_metadata_listing(&profile, target, cancellation, deadline, move |handle| {
+                    let database = database.clone();
+                    let schema = schema.clone();
+                    async move {
+                        let postgres = is_postgresql(&handle);
+                        let page = metadata_list_page(&limits, postgres);
+                        if postgres {
+                            let parent = postgresql_schema_ref(&handle, &database, &schema);
+                            let rows = handle
+                                .list_children_filtered(
+                                    Some(parent),
+                                    &postgresql_relation_filter(None),
+                                    &page,
+                                )
+                                .await?;
+                            Ok((rows, database, Some(schema)))
+                        } else {
+                            let database = database.trim().to_owned();
+                            let parent = ObjectRef {
+                                session_id: handle.summary().session_id,
+                                qualified_name: QualifiedName::new(
+                                    Some(database.clone()),
+                                    optional_trimmed(&schema).map(str::to_owned),
+                                    "",
+                                ),
+                                kind: ObjectKind::Catalog,
+                            };
+                            let rows = handle.list_children(Some(parent), &page).await?;
+                            Ok((rows, database, None))
+                        }
+                    }
+                })
+                .await?
+        };
     let tables = page
         .items
         .iter()
@@ -189,13 +290,89 @@ pub async fn list_tables(
         .collect::<Vec<_>>();
     let count = i64::try_from(tables.len()).unwrap_or(i64::MAX);
     let truncated = page.truncated || page.next_page_token.is_some();
-    Ok(ListTablesOutput {
+    let mut output = ListTablesOutput {
         connection_alias: alias.to_owned(),
-        database: database.to_owned(),
+        database,
+        schema,
         tables,
         count,
         truncated,
-    })
+    };
+    if output.schema.is_some() {
+        while !fits_budget(&limits, &output)? {
+            output.tables.pop().ok_or_else(result_too_large)?;
+            output.count -= 1;
+            output.truncated = true;
+        }
+    }
+    Ok(output)
+}
+
+async fn list_sqlserver_tables(
+    access: &AccessService,
+    profile: &sqarvo_local_store::ConnectionProfile,
+    database: String,
+    schema: Option<String>,
+    deadline: tokio::time::Instant,
+    cancellation: &CancellationToken,
+) -> Result<sqarvo_driver_api::Page<sqarvo_driver_api::ObjectNode>> {
+    let page_size = access.limits().max_rows.min(MAX_PAGE_SIZE);
+    access
+        .run_metadata_on_profile(
+            profile,
+            cancellation,
+            deadline,
+            move |handle, read| async move {
+                let parent =
+                    sqlserver::schema_ref(&handle, &database, schema.as_deref(), &read).await?;
+                handle
+                    .list_children_for_read(
+                        Some(parent),
+                        &sqlserver::table_filter(None),
+                        &PageRequest {
+                            page_size,
+                            page_token: None,
+                        },
+                        &read,
+                    )
+                    .await
+            },
+        )
+        .await
+}
+
+fn is_postgresql(handle: &SessionHandle) -> bool {
+    handle.summary().driver_id.as_str() == "postgresql"
+}
+
+fn metadata_list_page(limits: &EffectiveLimits, postgres: bool) -> PageRequest {
+    PageRequest {
+        page_size: if postgres {
+            MAX_PAGE_SIZE.min(limits.max_rows)
+        } else {
+            MAX_PAGE_SIZE
+        },
+        page_token: None,
+    }
+}
+
+fn postgresql_schema_ref(handle: &SessionHandle, database: &str, schema: &str) -> ObjectRef {
+    ObjectRef {
+        session_id: handle.summary().session_id,
+        qualified_name: QualifiedName::new(Some(database.to_owned()), None, schema),
+        kind: ObjectKind::Schema,
+    }
+}
+
+fn postgresql_relation_filter(name: Option<String>) -> ObjectFilter {
+    ObjectFilter {
+        name: name.map(NameMatch::Exact),
+        kinds: vec![
+            ObjectKind::Table,
+            ObjectKind::View,
+            ObjectKind::MaterializedView,
+        ],
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -211,7 +388,7 @@ pub struct DescribeTableParams {
     pub database: String,
     /// 表或视图名。
     pub table: String,
-    /// 可选 schema 名；非空时驱动返回 `capability.unsupported`。
+    /// Exact PostgreSQL schema, required for PostgreSQL. Omit for SQLite, MariaDB, and MySQL.
     #[serde(default)]
     pub schema: String,
 }
@@ -272,6 +449,9 @@ pub struct DescribeTableOutput {
     pub connection_alias: String,
     /// 数据库名。
     pub database: String,
+    /// PostgreSQL schema that was queried.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub schema: Option<String>,
     /// 表/视图名。
     pub table: String,
     /// 列定义（按驱动顺序）。
@@ -295,7 +475,7 @@ pub(crate) async fn describe_table_with_cancel(
     params: &DescribeTableParams,
     cancellation: &CancellationToken,
 ) -> Result<DescribeTableOutput> {
-    let (columns, primary_key) = read_table(
+    let ((columns, primary_key), name) = read_table(
         access,
         DESCRIBE_TABLE_TOOL_NAME,
         params,
@@ -304,15 +484,14 @@ pub(crate) async fn describe_table_with_cancel(
     )
     .await?;
     let alias = params.connection_alias.trim();
-    let database = params.database.trim();
-    let table = params.table.trim();
     let count = columns.len();
     bounded_output(
         access,
         DescribeTableOutput {
             connection_alias: alias.to_owned(),
-            database: database.to_owned(),
-            table: table.to_owned(),
+            database: name.catalog.unwrap_or_default(),
+            schema: name.schema,
+            table: name.name,
             columns,
             primary_key: primary_key_columns(&primary_key),
             has_primary_key: !primary_key.is_empty(),
@@ -421,7 +600,7 @@ pub struct ListIndexesParams {
     pub database: String,
     /// 表名。
     pub table: String,
-    /// 可选 schema 名；非空时驱动返回 `capability.unsupported`。
+    /// Exact PostgreSQL schema, required for PostgreSQL. Omit for SQLite, MariaDB, and MySQL.
     #[serde(default)]
     pub schema: String,
 }
@@ -463,6 +642,9 @@ pub struct ListIndexesOutput {
     pub connection_alias: String,
     /// 数据库名。
     pub database: String,
+    /// PostgreSQL schema that was queried.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub schema: Option<String>,
     /// 表名。
     pub table: String,
     /// 索引名列表。
@@ -495,7 +677,7 @@ pub(crate) async fn list_indexes_with_cancel(
         table: params.table.clone(),
         schema: params.schema.clone(),
     };
-    let indexes = read_table(
+    let (indexes, name) = read_table(
         access,
         LIST_INDEXES_TOOL_NAME,
         &target,
@@ -520,8 +702,9 @@ pub(crate) async fn list_indexes_with_cancel(
         .collect();
     let mut output = ListIndexesOutput {
         connection_alias: params.connection_alias.trim().to_owned(),
-        database: params.database.trim().to_owned(),
-        table: params.table.trim().to_owned(),
+        database: name.catalog.unwrap_or_default(),
+        schema: name.schema,
+        table: name.name,
         count: i64::try_from(indexes.len()).unwrap_or(i64::MAX),
         indexes,
         implicit_indexes,
@@ -627,12 +810,7 @@ pub(crate) async fn list_foreign_keys_with_cancel(
     params: &DescribeTableParams,
     cancellation: &CancellationToken,
 ) -> Result<ForeignKeysOutput> {
-    ensure_enabled(access, LIST_FOREIGN_KEYS_TOOL_NAME)?;
-    let alias = require_non_empty(&params.connection_alias, "connection_alias")?;
-    let database = require_non_empty(&params.database, "database")?;
-    let table = require_non_empty(&params.table, "table")?;
-    let schema = optional_trimmed(&params.schema).map(str::to_owned);
-    let keys = read_table(
+    let (keys, name) = read_table(
         access,
         LIST_FOREIGN_KEYS_TOOL_NAME,
         params,
@@ -644,10 +822,10 @@ pub(crate) async fn list_foreign_keys_with_cancel(
     bounded_output(
         access,
         ForeignKeysOutput {
-            connection_alias: alias.to_owned(),
-            database: database.to_owned(),
-            schema,
-            table: table.to_owned(),
+            connection_alias: params.connection_alias.trim().to_owned(),
+            database: name.catalog.unwrap_or_default(),
+            schema: name.schema,
+            table: name.name,
             foreign_keys: keys.into_iter().map(foreign_key_view).collect(),
         },
         count,
@@ -692,6 +870,9 @@ pub struct ConstraintsOutput {
 pub struct TableDdlOutput {
     /// Requested database.
     pub database: String,
+    /// PostgreSQL schema that was queried.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub schema: Option<String>,
     /// Requested object.
     pub table: String,
     /// Native object kind.
@@ -700,6 +881,12 @@ pub struct TableDdlOutput {
     pub ddl: Option<String>,
     /// Origin of the definition.
     pub source: &'static str,
+    /// Catalog source and known omissions for a synthesized definition.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_detail: Option<String>,
+    /// Driver version that synthesized this definition.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub generator_version: Option<String>,
     /// Database dialect.
     pub dialect: &'static str,
     /// Whether the response contains a complete native definition.
@@ -737,7 +924,7 @@ async fn read_table<T, F, Fut>(
     params: &DescribeTableParams,
     cancellation: &CancellationToken,
     operation: F,
-) -> Result<T>
+) -> Result<(T, QualifiedName)>
 where
     T: Send + 'static,
     F: FnOnce(sqarvo_connection::SessionHandle, ObjectRef, MetadataRead) -> Fut + Send + 'static,
@@ -745,16 +932,71 @@ where
 {
     ensure_enabled(access, tool)?;
     let alias = require_non_empty(&params.connection_alias, "connection_alias")?;
-    let database = require_non_empty(&params.database, "database")?;
-    let table = require_non_empty(&params.table, "table")?;
-    let schema = optional_trimmed(&params.schema).map(str::to_owned);
-    let database = database.to_owned();
-    let table = table.to_owned();
+    let target = MetadataScope::Database {
+        database: &params.database,
+        schema: &params.schema,
+        table: Some(&params.table),
+    };
+    let database = params.database.clone();
+    let schema = params.schema.clone();
+    let table = params.table.clone();
     access
-        .run_metadata(alias, cancellation, move |handle, read| {
-            let object = table_ref(handle.summary().session_id, &database, schema, &table);
-            operation(handle, object, read)
-        })
+        .run_metadata_tool(
+            alias,
+            target,
+            true,
+            cancellation,
+            move |handle, read| async move {
+                let session_id = handle.summary().session_id;
+                let object = if is_postgresql(&handle) {
+                    let parent = postgresql_schema_ref(&handle, &database, &schema);
+                    let mut page = handle
+                        .list_children_filtered(
+                            Some(parent),
+                            &postgresql_relation_filter(Some(table)),
+                            &PageRequest {
+                                page_size: 1,
+                                page_token: None,
+                            },
+                        )
+                        .await?;
+                    if read.is_cancelled() {
+                        return Err(sqarvo_common::Error::new(
+                            sqarvo_common::ErrorCode::QUERY_CANCELLED,
+                            sqarvo_common::ErrorCategory::Cancelled,
+                            "The metadata request was canceled",
+                        ));
+                    }
+                    let node = page
+                        .items
+                        .pop()
+                        .ok_or_else(|| sqarvo_driver_api::metadata::object_not_found("relation"))?;
+                    ObjectRef {
+                        session_id,
+                        qualified_name: node.qualified_name,
+                        kind: node.kind,
+                    }
+                } else if sqlserver::applies(&handle) {
+                    sqlserver::table_ref(
+                        &handle,
+                        database.trim(),
+                        optional_trimmed(&schema),
+                        table.trim(),
+                        &read,
+                    )
+                    .await?
+                } else {
+                    table_ref(
+                        session_id,
+                        database.trim(),
+                        optional_trimmed(&schema).map(str::to_owned),
+                        table.trim(),
+                    )
+                };
+                let name = object.qualified_name.clone();
+                Ok((operation(handle, object, read).await?, name))
+            },
+        )
         .await
 }
 
@@ -814,7 +1056,7 @@ pub(crate) async fn list_constraints_with_cancel(
     cancellation: &CancellationToken,
 ) -> Result<ConstraintsOutput> {
     use sqarvo_driver_api::metadata::ConstraintKind;
-    let result = read_table(
+    let (result, _) = read_table(
         access,
         LIST_CONSTRAINTS_TOOL_NAME,
         params,
@@ -867,7 +1109,7 @@ pub(crate) async fn list_constraints_with_cancel(
     )
 }
 
-/// Read native DDL without executing or reconstructing it.
+/// Read the driver's definition and report its provenance.
 pub async fn get_table_ddl(
     access: &AccessService,
     params: &DescribeTableParams,
@@ -880,32 +1122,71 @@ pub(crate) async fn get_table_ddl_with_cancel(
     params: &DescribeTableParams,
     cancellation: &CancellationToken,
 ) -> Result<TableDdlOutput> {
-    let result = read_table(
+    let (result, name) = read_table(
         access,
         GET_TABLE_DDL_TOOL_NAME,
         params,
         cancellation,
-        |handle, object, read| async move { handle.native_table_ddl(&object, &read).await },
+        |handle, object, read| async move {
+            if sqlserver::applies(&handle) {
+                let ddl = handle.ddl_for_read(&object, &read).await?;
+                Ok(sqarvo_driver_api::metadata::NativeTableDdl {
+                    kind: if object.kind == ObjectKind::View {
+                        "view"
+                    } else {
+                        "table"
+                    },
+                    dialect: crate::policy::sqlserver::DRIVER_ID,
+                    complete: ddl.exact,
+                    ddl: Some(ddl),
+                })
+            } else {
+                handle.native_table_ddl(&object, &read).await
+            }
+        },
     )
     .await?;
-    if result.ddl.as_ref().is_some_and(|ddl| {
-        !ddl.is_consistent() || ddl.source != sqarvo_driver_api::DdlSource::Database
-    }) {
+    let synthesized = result
+        .ddl
+        .as_ref()
+        .is_some_and(|ddl| ddl.source == DdlSource::Synthesized);
+    if result.ddl.as_ref().is_some_and(|ddl| !ddl.is_consistent())
+        || (synthesized
+            && (!matches!(result.dialect, "postgresql" | "sqlserver") || result.complete))
+    {
         return Err(sqarvo_common::Error::internal(
             "The driver did not return native DDL with a verifiable source",
         ));
     }
     let warnings = match (&result.ddl, result.complete) {
         (None, _) => vec!["ddl_exceeds_response_budget"],
+        (Some(_), false) if synthesized && result.dialect == "sqlserver" => {
+            vec!["reconstructed_definition_may_omit_options"]
+        }
+        (Some(_), false) if synthesized => vec!["catalog_definition_is_partial"],
         (Some(_), false) => vec!["native_definition_may_omit_options"],
         (Some(_), true) => Vec::new(),
     };
+    let (ddl, source_detail, generator_version) = result.ddl.map_or((None, None, None), |ddl| {
+        if synthesized {
+            (Some(ddl.text), ddl.source_detail, ddl.generator_version)
+        } else {
+            (Some(ddl.text), None, None)
+        }
+    });
     let mut output = TableDdlOutput {
-        database: params.database.trim().to_owned(),
-        table: params.table.trim().to_owned(),
+        database: name.catalog.unwrap_or_default(),
+        schema: name.schema,
+        table: name.name,
         object_type: result.kind,
-        ddl: result.ddl.map(|ddl| ddl.text),
-        source: "database_native",
+        ddl,
+        source: if synthesized {
+            DdlSource::Synthesized.as_str()
+        } else {
+            "database_native"
+        },
+        source_detail,
+        generator_version,
         dialect: result.dialect,
         complete: result.complete,
         warnings,
@@ -931,7 +1212,7 @@ pub(crate) async fn get_table_statistics_with_cancel(
     params: &DescribeTableParams,
     cancellation: &CancellationToken,
 ) -> Result<TableStatisticsOutput> {
-    let result = read_table(
+    let (result, _) = read_table(
         access,
         GET_TABLE_STATISTICS_TOOL_NAME,
         params,
@@ -986,13 +1267,13 @@ pub(crate) async fn get_table_statistics_with_cancel(
 pub const GET_DATABASE_SCHEMA_TOOL_NAME: &str = "get_database_schema";
 
 /// Scope, optional detail projections and cursor for a database Schema page.
-#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
 pub struct DatabaseSchemaParams {
     /// Connection alias.
     pub connection_alias: String,
     /// Database or catalog.
     pub database: String,
-    /// Independent schema, where supported.
+    /// PostgreSQL requires an exact schema. SQL Server can list schemas when this is empty.
     #[serde(default)]
     pub schema: String,
     /// Optional exact binary-spelled table or view names.
@@ -1036,6 +1317,9 @@ pub struct DatabaseSchemaObject {
 pub struct DatabaseSchemaOutput {
     /// Requested database.
     pub database: String,
+    /// PostgreSQL schema that was queried.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub schema: Option<String>,
     /// Objects in database binary-name order.
     pub objects: Vec<DatabaseSchemaObject>,
     /// Number of objects returned.
@@ -1061,12 +1345,24 @@ fn schema_cursor_error() -> sqarvo_common::Error {
     )
 }
 
-fn schema_cursor_scope(params: &DatabaseSchemaParams, tables: &[String]) -> Result<String> {
+fn schema_cursor_scope(
+    params: &DatabaseSchemaParams,
+    tables: &[String],
+    postgres: bool,
+) -> Result<String> {
     let scope = serde_json::to_vec(&(
         "schema-v1",
         params.connection_alias.trim(),
-        params.database.trim(),
-        params.schema.trim(),
+        if postgres {
+            params.database.as_str()
+        } else {
+            params.database.trim()
+        },
+        if postgres {
+            params.schema.as_str()
+        } else {
+            params.schema.trim()
+        },
         tables,
         params.include_columns,
         params.include_indexes,
@@ -1080,10 +1376,26 @@ fn schema_cursor(scope: &str, name: &str) -> String {
     format!("{scope}:{name}")
 }
 
+pub(crate) fn schema_discovery_token(
+    alias: &str,
+    database: &str,
+    driver_token: &str,
+) -> Result<String> {
+    let params = DatabaseSchemaParams {
+        connection_alias: alias.to_owned(),
+        database: database.to_owned(),
+        ..DatabaseSchemaParams::default()
+    };
+    Ok(schema_cursor(
+        &schema_cursor_scope(&params, &[], false)?,
+        driver_token,
+    ))
+}
+
 fn schema_cursor_after(token: Option<&str>, scope: &str) -> Result<Option<String>> {
     let Some(token) = token else { return Ok(None) };
     let (token_scope, name) = token.split_once(':').ok_or_else(schema_cursor_error)?;
-    if token_scope != scope || name.is_empty() || name.len() > 1024 * 1024 {
+    if token_scope != scope || name.is_empty() || name.len() > 1024 * 1024 || name.contains('\0') {
         return Err(schema_cursor_error());
     }
     Ok(Some(name.to_owned()))
@@ -1171,42 +1483,84 @@ pub(crate) async fn get_database_schema_with_cancel(
 ) -> Result<DatabaseSchemaOutput> {
     ensure_enabled(access, GET_DATABASE_SCHEMA_TOOL_NAME)?;
     let alias = require_non_empty(&params.connection_alias, "connection_alias")?;
-    let database = require_non_empty(&params.database, "database")?;
-    let schema = optional_trimmed(&params.schema).map(str::to_owned);
+    let target = MetadataScope::Database {
+        database: &params.database,
+        schema: &params.schema,
+        table: None,
+    };
     if params.tables.len() > 64
         || params
             .tables
             .iter()
-            .any(|name| name.is_empty() || name.len() > 1024)
+            .any(|name| name.is_empty() || name.len() > 1024 || name.contains('\0'))
     {
         return Err(schema_cursor_error());
     }
     let mut tables = params.tables.clone();
     tables.sort_unstable();
     tables.dedup();
-    let scope = schema_cursor_scope(params, &tables)?;
-    let after = schema_cursor_after(params.page_token.as_deref(), &scope)?;
-    // Detailed pages cap the number of dependent driver reads.
-    let page_size = schema_page_size(params, access.limits());
-    let request = sqarvo_driver_api::metadata::SchemaObjectPage {
-        tables,
-        after,
-        limit: page_size + 1,
-    };
     let limits = *access.limits();
     let params = params.clone();
     let alias = alias.to_owned();
-    let database = database.to_owned();
     access
-        .run_metadata(&alias, cancellation, move |handle, read| async move {
-            let catalog = ObjectRef {
-                session_id: handle.summary().session_id,
-                qualified_name: QualifiedName::new(Some(database), schema, ""),
-                kind: ObjectKind::Catalog,
-            };
-            let nodes = handle.schema_objects(&catalog, &request, &read).await?;
-            build_schema_page(&limits, &handle, &params, &scope, nodes, &read).await
-        })
+        .run_metadata_tool(
+            &alias,
+            target,
+            params.includes_details(),
+            cancellation,
+            move |handle, read| async move {
+                let postgres = is_postgresql(&handle);
+                let scope = schema_cursor_scope(&params, &tables, postgres)?;
+                let request = sqarvo_driver_api::metadata::SchemaObjectPage {
+                    tables,
+                    after: schema_cursor_after(params.page_token.as_deref(), &scope)?,
+                    // Detailed pages cap the number of dependent driver reads.
+                    limit: schema_page_size(&params, &limits) + 1,
+                };
+                if sqlserver::applies(&handle) {
+                    let database = params.database.trim();
+                    let schema = optional_trimmed(&params.schema);
+                    let parent = if schema.is_some() {
+                        sqlserver::schema_ref(&handle, database, schema, &read).await?
+                    } else if params.includes_details() || !request.tables.is_empty() {
+                        return Err(schema_cursor_error());
+                    } else {
+                        sqlserver::database_ref(&handle, database)
+                    };
+                    let rows =
+                        sqlserver::schema_page(&handle, parent.clone(), request, &read).await?;
+                    return build_schema_page(
+                        &limits, &handle, &params, &scope, rows, &read, parent,
+                    )
+                    .await;
+                }
+                let catalog = if postgres {
+                    postgresql_schema_ref(&handle, &params.database, &params.schema)
+                } else {
+                    ObjectRef {
+                        session_id: handle.summary().session_id,
+                        qualified_name: QualifiedName::new(
+                            Some(params.database.trim().to_owned()),
+                            optional_trimmed(&params.schema).map(str::to_owned),
+                            "",
+                        ),
+                        kind: ObjectKind::Catalog,
+                    }
+                };
+                let nodes = handle.schema_objects(&catalog, &request, &read).await?;
+                let total = nodes.len();
+                let rows = nodes
+                    .into_iter()
+                    .enumerate()
+                    .take(schema_page_size(&params, &limits) as usize)
+                    .map(|(index, node)| {
+                        let next = (index + 1 < total).then(|| node.display_name.clone());
+                        (node, next)
+                    })
+                    .collect();
+                build_schema_page(&limits, &handle, &params, &scope, rows, &read, catalog).await
+            },
+        )
         .await
 }
 
@@ -1225,24 +1579,22 @@ async fn build_schema_page(
     handle: &sqarvo_connection::SessionHandle,
     params: &DatabaseSchemaParams,
     scope: &str,
-    mut nodes: Vec<sqarvo_driver_api::ObjectNode>,
+    rows: Vec<(sqarvo_driver_api::ObjectNode, Option<String>)>,
     read: &MetadataRead,
+    catalog: ObjectRef,
 ) -> Result<DatabaseSchemaOutput> {
-    let capacity = schema_page_size(params, limits) as usize;
-    let total = nodes.len();
-    nodes.truncate(capacity);
     let mut page = DatabaseSchemaOutput {
-        database: params.database.trim().to_owned(),
+        database: catalog.qualified_name.catalog.unwrap_or_default(),
+        schema: (catalog.kind == ObjectKind::Schema).then_some(catalog.qualified_name.name),
         objects: Vec::new(),
         count: 0,
         next_page_token: None,
         truncated: false,
         truncated_reason: "none",
     };
-    for (offset, node) in nodes.into_iter().enumerate() {
+    for (offset, (node, cursor)) in rows.into_iter().enumerate() {
         let row = load_schema_object(handle, node, params, read).await?;
-        let name = row.name.clone();
-        let next = (offset + 1 < total).then(|| schema_cursor(scope, &name));
+        let next = cursor.as_ref().map(|value| schema_cursor(scope, value));
         let reason = if next.is_some() { "page_size" } else { "none" };
         let previous_token = std::mem::replace(&mut page.next_page_token, next);
         page.objects.push(row);
@@ -1356,6 +1708,7 @@ mod tests {
                 &access,
                 &ListDatabasesParams {
                     connection_alias: alias.to_owned(),
+                    ..ListDatabasesParams::default()
                 },
             )
             .await
@@ -1406,6 +1759,7 @@ mod tests {
                 &access,
                 &ListDatabasesParams {
                     connection_alias: "nope".to_owned(),
+                    ..ListDatabasesParams::default()
                 },
             )
             .await
@@ -1457,6 +1811,7 @@ mod tests {
                 &access,
                 &ListDatabasesParams {
                     connection_alias: "  ".to_owned(),
+                    ..ListDatabasesParams::default()
                 },
             )
             .await

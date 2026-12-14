@@ -23,6 +23,7 @@ use sqarvo_driver_api::{
     unique_violation, unsupported_metadata_filtering, unsupported_row_insertion,
 };
 use sqarvo_rpc_server::error::{ERROR_CODE_METADATA_KEY, to_status};
+use sqarvo_rpc_server::proto::services::v1::{GetColumnsRequest, ListNodesRequest};
 use tonic::Code;
 
 const DESCRIPTOR_BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/sqarvo-descriptor.bin"));
@@ -89,7 +90,7 @@ fn enum_values(file_name: &str, enum_name: &str) -> Vec<(i32, String)> {
 fn metadata_v022_field_numbers_are_frozen() {
     let metadata = messages("services/v1/metadata.proto");
 
-    // 既有字段 1–3 不动，列表附加元数据请求只追加到 4。
+    // 保留既有编号，后台补全的事务守卫只追加新字段。
     assert_fields(
         &metadata["ListNodesRequest"],
         &[
@@ -97,12 +98,34 @@ fn metadata_v022_field_numbers_are_frozen() {
             (2, "page"),
             (3, "filter"),
             (4, "include_list_metadata"),
+            (5, "require_no_transaction"),
         ],
     );
     assert_eq!(
         field(&metadata["ListNodesRequest"], "include_list_metadata").r#type(),
         prost_types::field_descriptor_proto::Type::Bool,
         "列表附加元数据默认关闭，必须显式请求"
+    );
+    assert_fields(
+        &metadata["GetColumnsRequest"],
+        &[(1, "object"), (2, "require_no_transaction")],
+    );
+    for name in ["ListNodesRequest", "GetColumnsRequest"] {
+        assert_eq!(
+            field(&metadata[name], "require_no_transaction").r#type(),
+            prost_types::field_descriptor_proto::Type::Bool,
+        );
+    }
+    // 旧客户端不会发送补全守卫字段，解码后仍走原有元数据路径。
+    assert!(
+        !ListNodesRequest::decode(&[][..])
+            .unwrap()
+            .require_no_transaction
+    );
+    assert!(
+        !GetColumnsRequest::decode(&[][..])
+            .unwrap()
+            .require_no_transaction
     );
     assert_fields(&metadata["NodeFilter"], &[(1, "name"), (2, "kinds")]);
     // 新 message 字段从 1 开始（不是 3、不是 7）。

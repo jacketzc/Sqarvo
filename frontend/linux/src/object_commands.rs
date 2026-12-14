@@ -19,7 +19,7 @@ use crate::proto::services::v1::{
 };
 use crate::tabs::TabSet;
 use crate::tree::{KindGroup, TreePanel};
-use crate::workspace_context::object_scope;
+use crate::workspace_context::{mysql_managed_catalog, object_scope};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Command {
@@ -141,6 +141,17 @@ pub(crate) fn same_scope(left: &ObjectRef, right: &ObjectRef) -> bool {
         && scope_key(left).is_some_and(|key| Some(key) == scope_key(right))
 }
 
+/// Catalog-wide structure changes invalidate the Schemas on that exact browse session.
+pub(crate) fn scope_covers(changed: &ObjectRef, listed: &ObjectRef) -> bool {
+    same_scope(changed, listed)
+        || (changed.session_id == listed.session_id
+            && changed.kind == ObjectKind::Catalog as i32
+            && listed.kind == ObjectKind::Schema as i32
+            && scope_key(changed)
+                .zip(scope_key(listed))
+                .is_some_and(|((catalog, _), (listed_catalog, _))| catalog == listed_catalog))
+}
+
 pub(crate) type Guard = Rc<dyn Fn() -> bool>;
 
 /// A menu retains its captured profile revision and session until activation or response.
@@ -194,6 +205,14 @@ impl Commands {
         }
         let registry = self.registry.upgrade()?;
         let profile = registry.key_for_session(&target.scope.session_id)?;
+        if !registry.owns_browse_object(&profile, &target.scope)
+            || target
+                .objects
+                .iter()
+                .any(|object| !registry.owns_browse_object(&profile, object))
+        {
+            return None;
+        }
         let revision = registry.saved(&profile)?.revision;
         Some(Owner { profile, revision })
     }
@@ -201,8 +220,21 @@ impl Commands {
     fn structure_supported(&self, scope: &ObjectRef, feature: &str) -> bool {
         self.registry
             .upgrade()
-            .and_then(|registry| registry.capabilities_for_session(&scope.session_id))
+            .and_then(|registry| {
+                let profile = registry.key_for_session(&scope.session_id)?;
+                let revision = registry.saved(&profile)?.revision;
+                registry.profile_database_params(&profile, revision, &scope.catalog)?;
+                registry.capabilities_for_session(&scope.session_id)
+            })
             .is_some_and(|names| names.iter().any(|name| name == feature))
+    }
+
+    fn mysql(&self, scope: &ObjectRef) -> bool {
+        self.registry
+            .upgrade()
+            .and_then(|registry| registry.driver_for_session(&scope.session_id))
+            .as_deref()
+            == Some("mysql")
     }
 
     fn writable_profile(&self, target: &Target) -> bool {
@@ -221,6 +253,26 @@ impl Commands {
     }
 
     fn supported(&self, command: Command, target: &Target) -> bool {
+        if self.mysql(&target.scope) {
+            match command {
+                // MySQL has no verified dependency coverage for these operations.
+                Command::RenameTable | Command::DropTables => return false,
+                Command::NewTable
+                | Command::DesignTable
+                | Command::NewView
+                | Command::DesignView
+                | Command::DropViews
+                | Command::TableAction(_)
+                    if ObjectKind::try_from(target.scope.kind) != Ok(ObjectKind::Catalog)
+                        || !scope_key(&target.scope).is_some_and(|(catalog, schema)| {
+                            mysql_managed_catalog(catalog, schema)
+                        }) =>
+                {
+                    return false;
+                }
+                _ => {}
+            }
+        }
         match command {
             Command::Open => target.single_kind().is_some_and(is_browsable),
             Command::NewTable => {
@@ -392,13 +444,17 @@ impl Commands {
                 };
                 let existing = matches!(command, Command::DesignTable | Command::DesignView);
                 let mut scope = target.scope.clone();
-                if command == Command::NewView {
-                    scope.kind = ObjectKind::View as i32;
+                if !existing && self.mysql(&scope) && scope.catalog.is_empty() {
+                    scope.catalog.clone_from(&scope.name);
                 }
                 let reference = if existing { &target.objects[0] } else { &scope };
-                if let Err(message) =
-                    tabs.open_design(&owner.profile, owner.revision, reference, existing)
-                {
+                if let Err(message) = tabs.open_design(
+                    &owner.profile,
+                    owner.revision,
+                    reference,
+                    existing,
+                    command == Command::NewView,
+                ) {
                     self.hint(&message);
                 }
             }
@@ -478,17 +534,48 @@ impl Commands {
         let Some(registry) = self.registry.upgrade() else {
             return;
         };
-        let Some(session_id) = registry.session_for_key(profile) else {
-            return;
-        };
         let owner = Owner {
             profile: profile.to_owned(),
             revision,
         };
+        if change.sql_server_hints {
+            if registry.saved(profile).is_some_and(|saved| {
+                saved.revision == revision
+                    && saved.driver == crate::backend::database_scope::SQL_SERVER
+            }) && let Some(session) = registry.session_for_key(profile)
+            {
+                if let Some(tree) = self.tree.upgrade() {
+                    tree.refresh_sql_server_structure_scopes(profile, &session, change);
+                }
+                if let Some(tabs) = self.tabs.upgrade() {
+                    tabs.invalidate_sql_server_objects_scope(&session, change);
+                }
+            }
+        } else {
+            self.refresh_exact_structure_scopes(&registry, &owner, change);
+        }
+        if let Some(inspector) = self.inspector.upgrade()
+            && let Some(session) = inspector.session_id()
+            && registry.key_for_session(&session).as_deref() == Some(profile)
+        {
+            inspector.refresh_structure_change(&session, change);
+        }
+    }
+
+    fn refresh_exact_structure_scopes(
+        &self,
+        registry: &ConnectionRegistry,
+        owner: &Owner,
+        change: &crate::tabs::structure::Change,
+    ) {
+        let profile = &owner.profile;
         let mut scopes: Vec<Target> = Vec::new();
         for item in &change.objects {
+            let Some(session_id) = registry.browse_session_for_object(profile, item) else {
+                continue;
+            };
             let reference = ObjectRef {
-                session_id: session_id.clone(),
+                session_id,
                 ..item.clone()
             };
             let Some(target) = Target::one(reference) else {
@@ -503,8 +590,12 @@ impl Commands {
             }
         }
         for catalog in &change.catalogs {
+            let Some(session_id) = registry.browse_session_for_database(profile, Some(catalog))
+            else {
+                continue;
+            };
             let scope = ObjectRef {
-                session_id: session_id.clone(),
+                session_id,
                 catalog: catalog.clone(),
                 name: catalog.clone(),
                 kind: ObjectKind::Catalog as i32,
@@ -529,18 +620,15 @@ impl Commands {
         let tabs = self.tabs.upgrade();
         let tree = self.tree.upgrade();
         for target in scopes {
-            if self.owner(&target).as_ref() != Some(&owner) {
+            if self.owner(&target).as_ref() != Some(owner) {
                 continue;
             }
             if let Some(tree) = &tree {
-                tree.refresh_object_scope(profile, &target);
+                tree.refresh_structure_scope(profile, &target);
             }
             if let Some(tabs) = &tabs {
                 tabs.invalidate_objects_scope(&target.scope, &target.kinds);
             }
-        }
-        if let Some(inspector) = self.inspector.upgrade() {
-            inspector.refresh_structure_change(&session_id, change);
         }
     }
 

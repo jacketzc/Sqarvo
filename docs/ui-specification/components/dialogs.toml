@@ -53,20 +53,20 @@ impl_notes = [
   "宽度 560 是代码常量，未进 metrics（P1 补齐）。",
   "新建和编辑各用自己的标题与保存动作。编辑已有档案时保留 UUID；编辑保存仅更新档案，不发起连接。",
   "标题栏左侧只有「取消」；主体是「连接参数」表单 + 凭据说明两块；底部是状态行与两个提交按钮。",
-  "字段显隐由 driver_form 的一张描述表决定，界面代码里没有按驱动 ID 分支：加驱动不改界面代码。",
+  "表单映射集中在 driver_form。服务器型驱动复用同一组输入行，SQLite 使用已有的文件表单。",
   "系统凭据库不可用或密码写入失败时如实报错，不回退明文保存；对话框只收集输入与展示结果，RPC 在 worker 线程执行。",
 ]
 
 [[component.interaction]]
 trigger = "load"
 precondition = "后端已握手（未握手时工具条「连接」与菜单项禁用；动作本身也直接返回，只记日志「后端尚未连接，忽略「新建连接」」，不发任何请求）"
-result = "打开「新建连接」。驱动下拉默认选中 MariaDB（存在时），副标题显示当前驱动；驱动清单为空时显示「未选择驱动」。已打开时将其前置"
+result = "打开「新建连接」。驱动下拉只列出后端已注册且有连接表单的驱动，默认选中 MariaDB（存在时）；副标题显示当前驱动或「未选择驱动」。已打开时将其前置。"
 source = "src/ui.rs::open_connection_dialog_for、src/dialog.rs::ConnectionDialog::build"
 
 [[component.interaction]]
 trigger = "load"
 precondition = "从对象树右键「编辑连接…」进入，或按保存凭据连接时发现缺密码"
-result = "打开「编辑连接」并预填已保存的非敏感字段。需要凭据的驱动保留空密码行并按引用是否存在提示从凭据库读取或重新输入。文件型驱动无需凭据。用户可测试连接或保存档案，保存编辑只更新档案"
+result = "打开「编辑连接」并预填已保存的非敏感字段。文件型驱动无需凭据。服务器档案先显示空密码行；提交时，仅当驱动、主机、端口、数据库和用户名都与档案一致才复用保存的凭据。用户可测试连接或保存档案，保存编辑只更新档案。"
 source = "src/dialog.rs::ConnectionDialog::apply_saved、src/ui.rs::submit"
 
 [[component.interaction]]
@@ -83,8 +83,8 @@ source = "src/ui/sqlite_file_open.rs"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "75e35ebee16d"
-evidence = "隔离 X11 test_01_startup.py::test_connection_dialog_open_and_cancel 验证新建与取消；test_save_and_connect_creates_another_profile_for_the_same_target 验证新建并连接；test_06_mcp_access.py::test_edit_profile_preserves_id_and_increments_revision 验证编辑预填路径、免密码与保存后保留 UUID 且不建立会话。 隔离 X11 test_48_sqlite_file_open.py 核对冷启动预填、显式保存、重复定位和无效文件提示。 隔离 X11 test_48_sqlite_file_open.py 校验带 SQLite 魔数的损坏文件在预填前得到提示。 隔离 X11 test_48_sqlite_file_open.py 的 uri-unverified 场景核对无法确认已有档案时停止预填。"
+spec_hash = "8b7c43affe6d"
+evidence = "隔离 X11 test_01_startup.py 核对新建、取消、保存并连接。test_06_mcp_access.py::test_edit_profile_preserves_id_and_increments_revision 核对 SQLite 编辑保留 UUID。test_02_connection.py::test_saved_connection_without_form_reports_driver 核对启动页的具体驱动错误。d01_mariadb_connection_probe.py 核对真实 MariaDB 档案的凭据复用、目标变化、认证失败及保存。test_48_sqlite_file_open.py 核对冷启动、显式保存、重复定位和无效文件提示。"
 
 [[component]]
 id = "dialogs.connection.header"
@@ -135,21 +135,20 @@ style.slot = "dialogs"
 a11y.name = "驱动"
 a11y.tab = "可聚焦；↑ / ↓ 换驱动"
 impl_notes = [
-  "清单只来自后端 SystemService.ListDrivers，前端不硬编码；默认值偏好 MariaDB 只是肌肉记忆，不是清单。",
-  "下拉标签形如「显示名（driver_id）」；前端没有表单的驱动照样列出，标签追加「前端暂无表单」。",
+  "驱动 ID、显示名和能力来自 SystemService.ListDrivers。下拉标签形如「显示名（driver_id）」。",
 ]
 
 [[component.interaction]]
 trigger = "load"
 precondition = "对话框构建"
-result = "列出后端全部驱动并默认选中 MariaDB（不存在时选第一个）；后端没返回驱动时只显示「（后端未返回任何驱动）」，下拉与两个提交按钮一并禁用，状态行写「后端没有注册任何驱动（ListDrivers 为空）：无法新建连接」"
-source = "src/dialog.rs:147、src/dialog.rs:292、src/dialog.rs:469"
+result = "列出已注册且有连接表单的驱动，可选 MySQL、MariaDB、PostgreSQL、SQL Server 和 SQLite 中已注册的项。优先选中 MariaDB，否则选中第一个。没有符合条件的驱动时显示「（没有可配置的驱动）」，禁用下拉和提交按钮，并提示「没有可配置的已注册驱动：无法新建连接」。"
+source = "src/dialog.rs::ConnectionDialog::build、src/driver_form.rs::FormDriver::for_id"
 
 [[component.interaction]]
 trigger = "load"
 precondition = "切换驱动或预填已保存档案"
-result = "按驱动族更新字段可见性、按能力重建 TLS 档位标签、补回被清空的主机和端口默认值。前端没有该驱动表单时禁用提交，并显示「此版本前端没有驱动「<driver_id>」的连接表单：请升级前端，或换一个驱动」；预填档案时保留该原因"
-source = "src/dialog.rs::ConnectionDialog::apply_selection、src/dialog.rs::ConnectionDialog::apply_saved"
+result = "按当前驱动更新字段、端口和 TLS 档位标签。预填档案时使用原驱动和保存的参数。档案驱动没有可用表单时，包括从启动页进入的情形，显示「无法编辑连接」和原因「已保存连接的驱动「<驱动 ID>」没有可用的连接表单」。"
+source = "src/dialog.rs::ConnectionDialog::apply_selection、src/dialog.rs::ConnectionDialog::apply_saved、src/ui.rs::open_connection_dialog_with_file"
 
 [[component.interaction]]
 trigger = "load"
@@ -159,8 +158,8 @@ source = "src/dialog.rs::ConnectionDialog::apply_sqlite_file"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "5029b90bc3a6"
-evidence = "隔离 X11 test_01_startup.py::test_connection_dialog_open_and_cancel 验证默认 MariaDB，test_save_and_connect_creates_another_profile_for_the_same_target 验证原生切换 SQLite。隔离 GTK dialog::tests::apply_saved_keeps_the_unsupported_driver_status 验证未知驱动的预填保留原因并禁用提交，已知免凭据驱动清空状态。 隔离 X11 test_48_sqlite_file_open.py 核对冷启动预填、显式保存、重复定位和无效文件提示。"
+spec_hash = "5c260a04dd82"
+evidence = "隔离 X11 test_01_startup.py::test_connection_dialog_open_and_cancel 对照诊断与下拉选项。隔离 GTK dialog::tests::registered_server_drivers_use_their_own_connection_parameters 核对独立 ID、注册子集和各驱动的输入。unsupported_only_registry_cannot_prefill_or_submit 验证没有可用表单时禁用提交。隔离 X11 test_02_connection.py::test_saved_connection_without_form_reports_driver 核对启动页驱动错误，test_48_sqlite_file_open.py 核对 SQLite 文件预填。"
 
 [[component]]
 id = "dialogs.connection.fields"
@@ -178,14 +177,14 @@ impl_notes = [
 
 [[component.interaction]]
 trigger = "load"
-precondition = "驱动族确定（服务器型 / 文件型 / 前端不认识）"
-result = "按描述表显示或隐藏各行；切回服务器型驱动时空着的主机与端口补回默认值（用户没改过就不该看到空主机）"
-source = "src/dialog.rs:214、src/driver_form.rs:91、src/dialog.rs:436"
+precondition = "打开表单或切换驱动"
+result = "MariaDB、MySQL、PostgreSQL 与 SQL Server 共用服务器参数行，各驱动保留各自的主机、端口、库名、用户名和 TLS 输入。首次切入时主机与端口使用默认值，库名和用户名为空。SQLite 的文件路径与只读开关独立于服务器输入。"
+source = "src/dialog.rs::ConnectionDialog::apply_selection、src/driver_form.rs::FormDriver::fields"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "3e5b8ee6f283"
-evidence = "隔离 X11 test_01_startup.py::test_connection_form_switch_validation_and_pending 操作原生驱动下拉，验证服务器/文件字段显隐及切回服务器后恢复空主机和端口的默认值。"
+spec_hash = "0e7520a4e3b1"
+evidence = "隔离 X11 test_01_startup.py::test_connection_form_switch_validation_and_pending 核对服务器与文件字段显隐。隔离 GTK dialog::tests::registered_server_drivers_use_their_own_connection_parameters 核对服务器字段按驱动恢复、TLS 保持有效及凭据绑定档案目标。"
 
 [[component]]
 id = "dialogs.connection.fields.host"
@@ -264,13 +263,13 @@ status = "active"
 style.metrics = ["font_ui", "secondary_min_height"]
 style.slot = "dialogs"
 a11y.name = "端口"
-impl_notes = ["新建时的初值是 3306；输入框是数字用途（不是数字键盘强制的自绘控件）。"]
+impl_notes = ["服务器型驱动的端口输入行使用原生数字输入用途。"]
 
 [[component.interaction]]
 trigger = "load"
-precondition = "切到服务器型驱动且端口为空"
-result = "端口补回 3306"
-source = "src/dialog.rs:170、src/dialog.rs:439"
+precondition = "首次选中服务器型驱动或切回某服务器型驱动"
+result = "默认端口为 MariaDB / MySQL 3306、PostgreSQL 5432、SQL Server 1433。预填档案使用保存的端口，切回时恢复该驱动的输入值，空值补默认端口。SQLite 档案的端口 0 只用于文件型连接参数。"
+source = "src/dialog.rs::ConnectionDialog::apply_server_selection、src/dialog.rs::ConnectionDialog::apply_saved、src/driver_form.rs::FormDriver::default_port"
 
 [[component.interaction]]
 trigger = "click"
@@ -280,8 +279,8 @@ source = "src/driver_form.rs:176、src/driver_form.rs:181"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "a570152d4c12"
-evidence = "隔离 X11 test_01_startup.py::test_connection_form_switch_validation_and_pending 读取空端口与超范围端口的不同提示，并验证默认端口恢复。"
+spec_hash = "84e194fd092e"
+evidence = "隔离 X11 test_01_startup.py::test_connection_form_switch_validation_and_pending 核对端口校验。隔离 GTK dialog::tests::registered_server_drivers_use_their_own_connection_parameters 核对新驱动默认端口与档案自定义端口。sqlite_profile_does_not_overwrite_server_fields 核对已保存 SQLite 的端口 0 和重新选中服务器时的默认端口。"
 
 [[component]]
 id = "dialogs.connection.fields.username"
@@ -312,22 +311,21 @@ kind = "control"
 status = "active"
 style.metrics = ["font_ui", "secondary_min_height"]
 style.slot = "dialogs"
-a11y.name = "数据库（可选：留空则连接后浏览所有库）"
+a11y.name = "数据库（可选：留空则连接后浏览所有库） / 数据库（可选）"
 impl_notes = [
-  "行标题本身就是说明：「数据库（可选：留空则连接后浏览所有库）」，不靠 tooltip 才说清可选。",
-  "空库名是合法值：语义是「没有默认库」，不是缺必填项。",
+  "MariaDB 和 MySQL 保留浏览所有库的说明。PostgreSQL 和 SQL Server 使用「数据库（可选）」并提示默认数据库规则。",
 ]
 
 [[component.interaction]]
 trigger = "load"
 precondition = "服务器型驱动且库名留空"
-result = "按合法值处理：会话显示名不拼斜杠（用户@主机），连上后浏览所有库"
-source = "src/dialog.rs:175、src/driver_form.rs:189、src/driver_form.rs:250"
+result = "空值原样传给驱动，默认会话名为「用户@主机」。MariaDB 和 MySQL 可以连接后浏览所有库；PostgreSQL 和 SQL Server 按各自的默认规则选择初始连接库。"
+source = "src/dialog.rs::ConnectionDialog::apply_selection、src/driver_form.rs::build_draft、src/driver_form.rs::default_name"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "b76a0ca8e5dc"
-evidence = "隔离 X11 test_01_startup.py::test_connection_form_switch_validation_and_pending 读取说明可选且默认留空的数据库输入，验证留空可继续校验。Rust driver_form::tests::mariadb_accepts_an_empty_database_as_no_default_catalog 和 name_degrades_to_user_at_host_without_a_default_database 验证草稿及无尾随斜杠的会话名。"
+spec_hash = "01728220b386"
+evidence = "隔离 X11 test_01_startup.py::test_connection_form_switch_validation_and_pending 验证 MariaDB 的空库名可继续校验。隔离 GTK dialog::tests::registered_server_drivers_use_their_own_connection_parameters 核对新驱动的数据库标签，空库名和已保存库名的传递。"
 
 [[component]]
 id = "dialogs.connection.fields.password"
@@ -351,27 +349,33 @@ result = "密码行留空，并复用已有的 credential_ref：后端从操作�
 source = "src/dialog.rs:638、src/dialog.rs:643"
 
 [[component.interaction]]
+trigger = "load"
+precondition = "切换到另一服务器型驱动"
+result = "清空输入的密码。切回档案原驱动会恢复该驱动的参数输入；只有主机、端口、库名和用户名仍与档案一致时，才会提交已有凭据引用。"
+source = "src/dialog.rs::ConnectionDialog::apply_server_selection、src/dialog.rs::ConnectionDialog::draft"
+
+[[component.interaction]]
 trigger = "click"
 precondition = "提交时密码为空且没有 credential_ref"
-result = "状态行写「请输入密码」，不发任何 RPC"
-source = "src/driver_form.rs:203、src/dialog.rs:738"
+result = "沿用已保存档案的驱动、主机、端口和用户名，且原档案存有凭据时，改动数据库会显示「数据库已更改，请重新输入密码。」。其余情形写「请输入密码」。本地校验失败不发 RPC。"
+source = "src/dialog.rs::ConnectionDialog::draft、src/driver_form.rs::build_draft"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "05cf3d90dcb3"
-evidence = "隔离 X11 test_01_startup.py::test_connection_form_switch_validation_and_pending 验证无引用时空密码提示及文件驱动隐藏密码。Rust driver_form::tests::mariadb_validation_blocks_empty_host_port_and_username 验证已有引用时可留空。"
+spec_hash = "600bf46e4427"
+evidence = "隔离 X11 d01_mariadb_connection_probe.py::test_mariadb_saved_credential_reuse_and_auth_failure 核对 MariaDB 11.4.13 凭据复用、修改目标要求重新输入密码及 mariadb.auth_failed。隔离 GTK dialog::tests::registered_server_drivers_use_their_own_connection_parameters 验证密码不回显，凭据引用仅用于未更改的档案目标。隔离 d03_postgresql_routing_probe.py::test_editing_saved_database_explains_password_requirement 核对清空库名的提示，以及恢复原库后继续复用凭据。"
 
 [[component]]
 id = "dialogs.connection.fields.tls"
 parent = "dialogs.connection.fields"
-display_name = "TLS 模式（五档）"
+display_name = "TLS 模式"
 kind = "control"
 status = "active"
 style.metrics = ["font_ui", "secondary_min_height"]
 style.slot = "dialogs"
 a11y.name = "TLS 模式"
 impl_notes = [
-  "五档固定顺序：禁用（disabled）/ 优先（preferred）/ 必需（required）/ 校验 CA（verify-ca）/ 完整校验（verify-full）；默认「优先」。",
+  "支持五档的驱动按禁用（disabled）/ 优先（preferred）/ 必需（required）/ 校验 CA（verify-ca）/ 完整校验（verify-full）排列，默认「优先」。PostgreSQL 提供完整校验和禁用。SQL Server 提供完整校验和必需加密，明确标注必需加密档不校验证书。两者默认完整校验。",
   "标签随驱动能力重建：驱动做不到只校链时，第四档写「校验 CA（verify-ca，本驱动等同 verify-full）」并给副标题「本驱动无法只校验证书链：仍会校验主机名」。",
   "文件型驱动没有 TLS：不显示该行，落盘的 tls_mode 是 disabled，不写一个假的安全策略。",
 ]
@@ -379,8 +383,8 @@ impl_notes = [
 [[component.interaction]]
 trigger = "load"
 precondition = "服务器型驱动"
-result = "按当前驱动能力重建五档标签，并把选中档位映射回新列表（换 model 会让选中失效，重建后显式选回同一档）"
-source = "src/dialog.rs:490、src/dialog.rs:775、src/backend/connection.rs:109"
+result = "按驱动可用的模式重建列表与标签。首次切入 PostgreSQL 或 SQL Server 使用完整校验。SQL Server 支持用户主动选择必需加密。回到编辑档案的原驱动时恢复该驱动的 TLS 输入；切入其他服务器驱动时保留已有输入与上一个驱动中较严格的有效档位。源驱动的校验 CA 已经验证主机名时，切到只校链的驱动会保留完整校验。SQLite 的文件参数不改变服务器表单的 TLS 档位。"
+source = "src/dialog.rs::ConnectionDialog::apply_server_selection、src/dialog.rs::effective_tls_mode"
 
 [[component.interaction]]
 trigger = "load"
@@ -390,8 +394,8 @@ source = "src/dialog.rs:502、src/dialog.rs:788"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "49371f5bcaec"
-evidence = "隔离 X11 test_01_startup.py::test_connection_form_switch_validation_and_pending 验证默认「优先」、MariaDB 证书链限制提示、跨驱动保留 TLS 选项和切换档位后提示消失。Rust dialog::tests 验证能力与标签映射。"
+spec_hash = "5ea0f9d6544f"
+evidence = "隔离 X11 test_01_startup.py::test_connection_form_switch_validation_and_pending 核对 MariaDB 默认「优先」、证书链限制提示及切换档位。隔离 GTK registered_server_drivers_use_their_own_connection_parameters 核对首次从禁用 TLS 的驱动切入 PostgreSQL 默认完整校验、可主动选择禁用、切回原驱动恢复 TLS 设置。sqlite_profile_does_not_overwrite_server_fields 验证预填 SQLite 不影响服务器 TLS。 SQL Server 2022、2025 隔离 GTK 实测默认 verify-full、主动选择 required、使用保存凭据重新连接。严格证书与错误 CA 由 ODBC 实库用例验证。"
 
 [[component]]
 id = "dialogs.connection.fields.file_path"
@@ -496,8 +500,8 @@ impl_notes = [
 [[component.interaction]]
 trigger = "load"
 precondition = "保存前本地校验不通过"
-result = "写校验原因（例如「请填写主机」「端口必须是 1-65535 之间的数字（当前：abc）」「请输入密码」），不发任何 RPC，对话框保持打开"
-source = "src/driver_form.rs:145、src/dialog.rs:738"
+result = "显示具体校验原因。已有凭据因数据库变更无法复用且密码为空时，显示「数据库已更改，请重新输入密码。」。测试或保存的本地校验失败时无 RPC，对话框保持打开。"
+source = "src/driver_form.rs::build_draft、src/dialog.rs::ConnectionDialog::request"
 
 [[component.interaction]]
 trigger = "load"
@@ -525,7 +529,7 @@ source = "src/backend/connection.rs::ConnectionFailure::sqlite_file_changed"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "0e6bd29e4c2f"
+spec_hash = "4cc35be32c64"
 evidence = "§7.1 失败三段文案口径。隔离原生 GTK save_reply_unlocks_only_the_new_dialog_that_submitted_it 读取原窗口的 backend.unavailable，并核对后打开的凭据提示文本。late_test_reply_preserves_the_current_dialog_operation 验证迟到测试结果对当前操作的隔离。 隔离 X11 test_replaced_file_cannot_be_tested_or_saved 核对身份变化状态文案。"
 
 [[component]]

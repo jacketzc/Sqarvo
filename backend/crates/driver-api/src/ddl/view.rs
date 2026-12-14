@@ -1,9 +1,13 @@
 //! Compilation of strictly scoped ordinary view changes.
 
+mod postgresql;
+
+pub use postgresql::record_postgresql_view_options;
+
 use sqarvo_common::{Error, ErrorCode, Result};
 use sqlparser::ast::{
     CreateTableOptions, CreateView, CreateViewAlgorithm, CreateViewParams, GranteeName,
-    GroupByExpr, Query, SetExpr, Statement, TableFactor, Visit, Visitor,
+    GroupByExpr, ObjectName, Query, SetExpr, Statement, TableFactor, Visit, Visitor,
 };
 use sqlparser::dialect::{Dialect, MySqlDialect, SQLiteDialect};
 use sqlparser::parser::Parser;
@@ -11,12 +15,13 @@ use sqlparser::tokenizer::{Token, Tokenizer, Whitespace};
 use std::ops::ControlFlow;
 
 use super::compiler::{Compiled, Effect};
-use super::{Action, Change, Inspection, Syntax};
+use super::{Action, Change, Grammar, Inspection, Syntax};
 use crate::schema::{MAX_GROUP_ITEMS, SchemaKind, Snapshot, unsupported};
 use crate::view_preview::{self, Flavor, Source};
+use postgresql::ViewOptions;
 
 pub(super) fn check_inspection(change: &Change, inspection: &Inspection) -> Result<Effect> {
-    match (&change.action, inspection.view_exists) {
+    match (change.action(), inspection.view_exists) {
         (Action::DropView, Some(true)) if inspection.dependencies_known => Ok(Effect::Apply),
         (Action::CreateView { .. }, Some(false)) | (Action::AlterView { .. }, Some(true))
             if !inspection.destination_exists && inspection.dependencies_known =>
@@ -105,51 +110,42 @@ fn select_expression(body: &SetExpr) -> bool {
     }
 }
 
-pub(super) fn compile(change: &Change, syntax: &Syntax) -> Result<Compiled> {
-    let (dialect, mysql): (&dyn Dialect, bool) = match syntax.delimiter {
-        '"' if change.database == "main" => (&SQLiteDialect {}, false),
-        '`' if !matches!(
-            change.database.as_str(),
-            "information_schema" | "mysql" | "performance_schema" | "sys" | "sqarvo_guard"
-        ) =>
-        {
-            (&MySqlDialect {}, true)
-        }
-        _ => return Err(crate::schema::unsupported()),
-    };
+pub(super) fn compile(change: &Change, syntax: &Syntax, namespace: &str) -> Result<Compiled> {
+    let grammar = syntax.grammar;
+    let dialect = grammar.parser();
+    let mysql = grammar == Grammar::MySql;
     let target = format!(
         "{}.{}",
-        (syntax.quote)(&change.database),
+        (syntax.quote)(namespace),
         (syntax.quote)(&change.table)
     );
-    let (sql, redacted_sql) = match &change.action {
+    let (sql, redacted_sql) = match change.action() {
         Action::CreateView { query } => {
-            let body = query_body(query);
-            let validated = checked_query(body, dialect, mysql)?;
             let prefix = if mysql {
                 "CREATE SQL SECURITY INVOKER VIEW"
             } else {
                 "CREATE VIEW"
             };
-            let head = format!("{prefix} {target} AS");
-            let sql = format!("{head}\n{body}");
-            if sql.len() > 16 * 1024 {
-                return Err(invalid());
-            }
-            let parsed = Parser::parse_sql(dialect, &sql).map_err(|_| invalid())?;
-            if !matches!(parsed.as_slice(), [Statement::CreateView(view)]
-                if !view.or_replace && !view.or_alter && !view.temporary && !view.if_not_exists
-                    && super::compiler::ast_name(&view.name, &[&change.database, &change.table])
-                    && view.columns.is_empty() && view.query == validated)
-            {
-                return Err(invalid());
-            }
-            (sql, format!("{head} …"))
+            let options = if grammar == Grammar::PostgreSql {
+                ViewOptions::invoker()
+            } else {
+                ViewOptions::default()
+            };
+            return compile_definition(
+                query,
+                grammar,
+                prefix,
+                &target,
+                &[namespace, &change.table],
+                false,
+                &options,
+            );
         }
         Action::DropView if !mysql => {
             let sql = format!("DROP VIEW {target}");
             let parsed = Parser::parse_sql(dialect, &sql).map_err(|_| invalid())?;
-            if !matches!(parsed.as_slice(), [drop] if drops_target(drop, change)) {
+            if !matches!(parsed.as_slice(), [drop] if drops_target(drop, &[namespace, &change.table]))
+            {
                 return Err(invalid());
             }
             (sql.clone(), sql)
@@ -159,12 +155,79 @@ pub(super) fn compile(change: &Change, syntax: &Syntax) -> Result<Compiled> {
     Ok(Compiled { sql, redacted_sql })
 }
 
-fn drops_target(statement: &Statement, change: &Change) -> bool {
+fn compile_definition(
+    query: &str,
+    grammar: Grammar,
+    prefix: &str,
+    target: &str,
+    name: &[&str],
+    replace: bool,
+    options: &ViewOptions,
+) -> Result<Compiled> {
+    let body = query_body(query);
+    let dialect = grammar.parser();
+    let validated = checked_query(body, dialect, grammar == Grammar::MySql)?;
+    if grammar == Grammar::PostgreSql
+        && (body.contains('\\') || validated.visit(&mut PostgreSqlViewQuery).is_break())
+    {
+        return Err(invalid());
+    }
+    let head = format!("{prefix} {target}{} AS", options.sql_suffix());
+    let sql = format!("{head}\n{body}");
+    if sql.len() > 16 * 1024 {
+        return Err(invalid());
+    }
+    let parsed = Parser::parse_sql(dialect, &sql).map_err(|_| invalid())?;
+    if !matches!(parsed.as_slice(), [Statement::CreateView(view)]
+        if view.or_replace == replace && !view.or_alter && !view.temporary && !view.if_not_exists
+            && super::compiler::ast_name(&view.name, name)
+            && ViewOptions::from_ast(&view.options).as_ref() == Some(options)
+            && view.columns.is_empty() && view.query == validated)
+    {
+        return Err(invalid());
+    }
+    Ok(Compiled {
+        sql,
+        redacted_sql: format!("{head} …"),
+    })
+}
+
+struct PostgreSqlViewQuery;
+
+impl Visitor for PostgreSqlViewQuery {
+    type Break = ();
+
+    fn pre_visit_query(&mut self, query: &Query) -> ControlFlow<()> {
+        if query.locks.is_empty() && select_expression(&query.body) {
+            ControlFlow::Continue(())
+        } else {
+            ControlFlow::Break(())
+        }
+    }
+
+    fn pre_visit_relation(&mut self, relation: &ObjectName) -> ControlFlow<()> {
+        match relation.0.as_slice() {
+            [name] if name.as_ident().is_some() => ControlFlow::Continue(()),
+            [schema, name]
+                if name.as_ident().is_some()
+                    && schema.as_ident().is_some_and(|id| {
+                        let schema = id.value.to_ascii_lowercase();
+                        schema != "pg_temp" && !schema.starts_with("pg_temp_")
+                    }) =>
+            {
+                ControlFlow::Continue(())
+            }
+            _ => ControlFlow::Break(()),
+        }
+    }
+}
+
+fn drops_target(statement: &Statement, target: &[&str]) -> bool {
     matches!(statement, Statement::Drop {
         object_type: sqlparser::ast::ObjectType::View, names, if_exists: false,
         cascade: false, restrict: false, purge: false, temporary: false, table: None,
     } if matches!(names.as_slice(), [name]
-         if super::compiler::ast_name(name, &[&change.database, &change.table])))
+         if super::compiler::ast_name(name, target)))
 }
 
 /// Render the exact SQLite statements for a replacement under a driver-owned write transaction.
@@ -175,12 +238,13 @@ pub fn compile_alter(
     native_definition: &str,
 ) -> Result<Compiled> {
     let unsupported = crate::schema::unsupported;
-    let Action::AlterView { query } = &change.action else {
+    let Action::AlterView { query } = change.action() else {
         return Err(unsupported());
     };
-    if syntax.delimiter != '"' || !syntax.transactional || change.database != "main" {
+    if syntax.grammar != Grammar::Sqlite || !syntax.transactional {
         return Err(unsupported());
     }
+    let namespace = super::compiler::namespace(change, syntax.grammar)?;
     let dialect = SQLiteDialect {};
     let native = Parser::parse_sql(&dialect, native_definition).map_err(|_| unsupported())?;
     let [Statement::CreateView(view)] = native.as_slice() else {
@@ -248,7 +312,7 @@ pub fn compile_alter(
     }
     let parsed = Parser::parse_sql(&dialect, &sql).map_err(|_| invalid())?;
     if !matches!(parsed.as_slice(), [drop, Statement::CreateView(replacement)]
-        if drops_target(drop, change)
+        if drops_target(drop, &[namespace, &change.table])
             && super::compiler::ast_name(&replacement.name, &[&change.database, &change.table])
             && replacement.columns.len() == view.columns.len()
             && replacement.columns.iter().zip(&view.columns).all(|(new, old)| new.name.value == old.name.value)
@@ -271,9 +335,7 @@ pub fn compile_snapshot_alter(
 ) -> Result<Compiled> {
     if !snapshot.exists
         || snapshot.target.kind != SchemaKind::View
-        || snapshot.target.schema.is_some()
-        || snapshot.target.catalog != change.database
-        || snapshot.target.name != change.table
+        || !change.matches_target(&snapshot.target)
     {
         return Err(unsupported());
     }
@@ -281,16 +343,67 @@ pub fn compile_snapshot_alter(
         .native_definition
         .as_deref()
         .ok_or_else(unsupported)?;
-    if syntax.delimiter == '`' {
-        let columns: Vec<_> = snapshot
-            .columns
-            .iter()
-            .map(|column| column.name.as_str())
-            .collect();
-        compile_mariadb_alter(change, syntax, native_definition, &columns)
-    } else {
-        compile_alter(change, syntax, native_definition)
+    match syntax.grammar {
+        Grammar::Sqlite => compile_alter(change, syntax, native_definition),
+        Grammar::MySql => {
+            let columns: Vec<_> = snapshot
+                .columns
+                .iter()
+                .map(|column| column.name.as_str())
+                .collect();
+            compile_mariadb_alter(change, syntax, native_definition, &columns)
+        }
+        Grammar::PostgreSql => {
+            compile_postgresql_alter(change, syntax, snapshot, native_definition)
+        }
     }
+}
+
+fn compile_postgresql_alter(
+    change: &Change,
+    syntax: &Syntax,
+    snapshot: &Snapshot,
+    native_definition: &str,
+) -> Result<Compiled> {
+    let Action::AlterView { query } = change.action() else {
+        return Err(unsupported());
+    };
+    let namespace = super::compiler::namespace(change, syntax.grammar)?;
+    let name = [namespace, &change.table];
+    let parsed =
+        Parser::parse_sql(syntax.grammar.parser(), native_definition).map_err(|_| unsupported())?;
+    let [Statement::CreateView(view)] = parsed.as_slice() else {
+        return Err(unsupported());
+    };
+    if !ordinary_view_shape(view)
+        || view.params.is_some()
+        || !super::compiler::ast_name(&view.name, &name)
+    {
+        return Err(unsupported());
+    }
+    let declared = ViewOptions::from_ast(&view.options).ok_or_else(unsupported)?;
+    let options = ViewOptions::from_snapshot(snapshot).ok_or_else(unsupported)?;
+    if !options.contains(&declared) {
+        return Err(unsupported());
+    }
+
+    // Native replacement preserves the view identity and validates the existing
+    // column contract. The session must confirm that its native options and
+    // dependencies allow this operation before dispatch.
+    let target = format!(
+        "{}.{}",
+        (syntax.quote)(namespace),
+        (syntax.quote)(&change.table)
+    );
+    compile_definition(
+        query,
+        syntax.grammar,
+        "CREATE OR REPLACE VIEW",
+        &target,
+        &name,
+        true,
+        &options,
+    )
 }
 
 /// Compile exactly one native MariaDB ALTER, preserving the observed security,
@@ -301,10 +414,11 @@ pub fn compile_mariadb_alter(
     native_definition: &str,
     published_columns: &[&str],
 ) -> Result<Compiled> {
-    let Action::AlterView { query } = &change.action else {
+    let Action::AlterView { query } = change.action() else {
         return Err(unsupported());
     };
-    if syntax.delimiter != '`'
+    if syntax.grammar != Grammar::MySql
+        || change.schema().is_some()
         || syntax.transactional
         || [
             "information_schema",
@@ -373,6 +487,10 @@ fn maria_identifier(value: &str) -> bool {
 }
 
 fn maria_view_shape(view: &CreateView) -> bool {
+    ordinary_view_shape(view) && view.options == CreateTableOptions::None
+}
+
+fn ordinary_view_shape(view: &CreateView) -> bool {
     !view.or_alter
         && !view.or_replace
         && !view.materialized
@@ -381,7 +499,6 @@ fn maria_view_shape(view: &CreateView) -> bool {
         && !view.if_not_exists
         && !view.copy_grants
         && !view.with_no_schema_binding
-        && view.options == CreateTableOptions::None
         && view.to.is_none()
         && view.cluster_by.is_empty()
         && view.comment.is_none()
@@ -529,9 +646,8 @@ mod tests {
     fn syntax() -> Syntax {
         Syntax {
             quote: |name| format!("`{}`", name.replace('`', "``")),
-            delimiter: '`',
+            grammar: Grammar::MySql,
             transactional: false,
-            index_scope: crate::ddl::IndexScope::Table,
             table_suffix: "",
             inline_identity: false,
             column_type: |_| String::new(),

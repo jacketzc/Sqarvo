@@ -297,6 +297,8 @@ pub struct RowOpsState {
     pub add: bool,
     /// 删除选中行。
     pub delete: bool,
+    /// 选中行缺少已提交后的行身份，需要刷新。
+    pub delete_needs_refresh: bool,
     /// 提交更改。
     pub apply: bool,
     pub undo: bool,
@@ -1207,6 +1209,7 @@ pub struct DataPage {
     /// 最后一次成功读取数据的时间（状态栏「最后刷新」）。
     last_read: RefCell<Option<DataRead>>,
     browse_edit_proof: RefCell<String>,
+    edit_reload_required: Cell<bool>,
     read_failed: Cell<bool>,
     /// 最近一次读取完成时的摘要（`本页 500 行 · 还有下一页` / `空表`）。
     ///
@@ -1777,6 +1780,7 @@ impl DataPage {
             status_observer: RefCell::new(None),
             last_read: RefCell::new(None),
             browse_edit_proof: RefCell::default(),
+            edit_reload_required: Cell::new(false),
             read_failed: Cell::new(false),
             last_load_note: RefCell::new(String::new()),
             last_action_note: RefCell::new(String::new()),
@@ -2021,14 +2025,10 @@ impl DataPage {
         let Some(object) = self.table_reference() else {
             return Err(l10n::t("data_page.copy_no_table").to_owned());
         };
-        Ok(crate::export::SqlTable {
-            name: object.name,
-            dialect: crate::export::SqlDialect::from_driver(
-                self.driver_id().as_deref().unwrap_or(""),
-            ),
-            comment: None,
-            prelude: None,
-        })
+        let dialect =
+            crate::export::SqlDialect::from_driver(self.driver_id().as_deref().unwrap_or(""));
+        crate::export::SqlTable::from_object(&object, dialect)
+            .ok_or_else(|| l10n::t("data_page.copy_no_table").to_owned())
     }
 
     /// 「字段 / 值」视图是否可用：选择能解析出有效行。
@@ -3872,7 +3872,11 @@ impl DataPage {
         }
         self.render_isolation_options();
         self.txn_card.set_visible(true);
-        self.readonly_check.grab_focus();
+        if self.readonly_check.is_visible() {
+            self.readonly_check.grab_focus();
+        } else if let Some((_, default)) = self.isolation_choices.borrow().first() {
+            default.grab_focus();
+        }
     }
 
     /// 重建隔离级别选项（每次打开都重建：换库/换驱动后不能沿用旧能力表）。
@@ -3888,6 +3892,12 @@ impl DataPage {
             .as_deref()
             .and_then(crate::backend::connection::DriverFamily::for_id);
         let options: Vec<IsolationOption> = isolation_options(family);
+        let read_only_available =
+            family != Some(crate::backend::connection::DriverFamily::SqlServer);
+        self.readonly_check.set_visible(read_only_available);
+        if !read_only_available {
+            self.readonly_check.set_active(false);
+        }
         let mut first: Option<gtk::CheckButton> = None;
         for option in &options {
             let label = if option.available {
@@ -4501,7 +4511,8 @@ impl DataPage {
 
     /// 是否只读（表级或只读事务）。
     pub fn is_read_only(&self) -> bool {
-        self.reconnect_frozen.get()
+        self.edit_reload_required.get()
+            || self.reconnect_frozen.get()
             || self.structure_stale.get()
             || self.write_outcome_unknown.get()
             || self.read_only_cause.borrow().is_some()
@@ -4558,6 +4569,9 @@ impl DataPage {
 
     /// 只读原因的完整说明（可读性优先；没有只读时为 `None`）。
     pub fn read_only_reason(&self) -> Option<String> {
+        if self.edit_reload_required.get() {
+            return Some(l10n::t("data_page.transaction_reload_before_edit").to_owned());
+        }
         if self.reconnect_frozen.get() && self.schema_has_pending_edits() {
             return Some(l10n::t("data_page.reconnect_draft_frozen").to_owned());
         }
@@ -4771,6 +4785,7 @@ impl DataPage {
     /// Replace the rendered page. Reuse the native columns when their schema is unchanged
     /// so view visibility, order and manual widths survive a successful query.
     fn show_open(self: &Rc<Self>, open: TableOpen) {
+        self.edit_reload_required.set(false);
         self.browse_edit_proof
             .replace(open.browse_edit_proof.clone());
         self.write_outcome_unknown.set(false);
@@ -4809,7 +4824,23 @@ impl DataPage {
         self.recovery.set_visible(false);
 
         // 浏览协议对视图和无主键表返回相同的无主键原因，按对象类型显示说明。
+        let pg_system_catalog = open.read_only
+            && open.driver_id.as_deref() == Some(crate::backend::database_scope::DRIVER_ID)
+            && matches!(
+                open.table.reference.schema.as_str(),
+                "pg_catalog" | "information_schema"
+            );
         let read_only_cause = match ReadOnlyCause::from_browse_reason(open.read_only_reason) {
+            Some(ReadOnlyCause::ConnectionReadOnly) => Some(ReadOnlyCause::ConnectionReadOnly),
+            _ if pg_system_catalog => Some(ReadOnlyCause::SystemCatalog),
+            Some(ReadOnlyCause::DriverUnsupported)
+                if open
+                    .capabilities
+                    .iter()
+                    .any(|capability| capability == "row_editing") =>
+            {
+                Some(ReadOnlyCause::ServerReadOnly)
+            }
             Some(ReadOnlyCause::NoPrimaryKey)
                 if matches!(
                     open.table.kind,
@@ -5018,6 +5049,10 @@ impl DataPage {
             self.update_buttons();
             return;
         }
+        if !report.cancelled && !report.browse_edit_proof.is_empty() {
+            self.browse_edit_proof
+                .replace(report.browse_edit_proof.clone());
+        }
         let targets = batch
             .as_ref()
             .map(|batch| batch.targets.clone())
@@ -5029,7 +5064,9 @@ impl DataPage {
             Vec::new()
         } else {
             match (batch.as_ref(), self.draft.borrow_mut().as_mut()) {
-                (Some(batch), Some(draft)) => draft.apply_results(batch, &report.results),
+                (Some(batch), Some(draft)) => {
+                    draft.apply_results(batch, &report.results, self.requires_browse_row_refresh())
+                }
                 _ => Vec::new(),
             }
         };
@@ -5149,7 +5186,8 @@ impl DataPage {
                         Some(ReadOnlyCause::ConnectionReadOnly) => {
                             ReadOnlyReason::ConnectionReadOnly
                         }
-                        Some(_) => ReadOnlyReason::DriverUnsupported,
+                        Some(ReadOnlyCause::DriverUnsupported) => ReadOnlyReason::DriverUnsupported,
+                        Some(_) => ReadOnlyReason::Unspecified,
                         None => ReadOnlyReason::Unspecified,
                     },
                     ordering: RowOrder::Unspecified,
@@ -5201,7 +5239,7 @@ impl DataPage {
             ) {
                 ReadOnlyCause::ReadOnlyTransaction
             } else {
-                ReadOnlyCause::DriverUnsupported
+                ReadOnlyCause::ServerReadOnly
             };
             self.read_only_cause.replace(Some(cause));
         } else if matches!(failure, TableFailure::CursorInvalid { .. }) {
@@ -5244,7 +5282,13 @@ impl DataPage {
             previous.status(),
             current.label()
         );
-        if previous_active && !current.can_commit() && !current.can_rollback() {
+        let active = current.can_commit() || current.can_rollback();
+        let pg_began = !previous_active
+            && active
+            && self.driver_id.borrow().as_deref()
+                == Some(crate::backend::database_scope::DRIVER_ID);
+        if previous_active && !active || pg_began {
+            self.edit_reload_required.set(true);
             // 提交/回滚完成：放弃尚未提交的界面更改（回滚时它们已不可能生效），
             // 再重新浏览当前表，界面显示数据库的真实状态。
             let discarded = self
@@ -5257,6 +5301,7 @@ impl DataPage {
             }
             if let Some(draft) = self.draft.borrow_mut().as_mut() {
                 draft.discard();
+                draft.invalidate_keys();
             }
             self.pending_batch.replace(None);
             self.history.clear();
@@ -5538,6 +5583,7 @@ impl DataPage {
             cancelled: true,
             executed_changes,
             query_id,
+            browse_edit_proof: String::new(),
         });
     }
 
@@ -5840,9 +5886,11 @@ impl DataPage {
     /// 见 [`Self::apply_available`]）。
     #[must_use]
     pub fn row_ops_state(&self) -> RowOpsState {
+        let delete = self.delete_available();
         let state = RowOpsState {
             add: self.add_row_available(),
-            delete: self.delete_available(),
+            delete,
+            delete_needs_refresh: !delete && self.delete_needs_refresh(),
             apply: self.apply_available(),
             undo: self.undo_available(),
             discard: self.discard_available(),
@@ -5971,6 +6019,28 @@ impl DataPage {
                 .store
                 .row(index)
                 .is_some_and(|row| !row.borrow().missing)
+    }
+
+    fn requires_browse_row_refresh(&self) -> bool {
+        use crate::backend::database_scope::{DRIVER_ID as POSTGRESQL, SQL_SERVER};
+        matches!(
+            self.driver_id.borrow().as_deref(),
+            Some("mysql" | POSTGRESQL | SQL_SERVER)
+        )
+    }
+
+    fn delete_needs_refresh(&self) -> bool {
+        !self.is_read_only()
+            && !self.has_active_edit()
+            && !self.operation_in_flight()
+            && self.draft.borrow().as_ref().is_some_and(|draft| {
+                self.selected_rows().into_iter().any(|index| {
+                    draft
+                        .rows()
+                        .get(index)
+                        .is_some_and(|row| !row.removed && row.key.is_empty())
+                })
+            })
     }
 
     /// 为什么行操作一个都不能点（状态栏 tooltip 用，按当前状态给具体原因）。
@@ -6542,6 +6612,9 @@ impl DataPage {
         let grid_row = self.store.row(row);
         if draft_row.removed || grid_row.as_ref().is_some_and(|row| row.borrow().missing) {
             return Some(l10n::t("data_page.row_removed").to_owned());
+        }
+        if draft_row.key.is_empty() {
+            return Some(l10n::t("data_page.row_refresh_before_edit").to_owned());
         }
         if draft_row.deleted {
             return Some(l10n::t("data_page.row_marked_deleted").to_owned());
@@ -7578,7 +7651,11 @@ impl DataPage {
         // [`Self::delete_available`] 这两个谓词表达，状态栏与菜单读同一份判定。
         let has_columns = !self.columns.borrow().is_empty();
         let export_rows = self.export_row_count();
-        let dump = self.table.borrow().is_some() && has_columns && !disconnected;
+        let snapshot = crate::export_ui::supports_table_snapshot(
+            self.driver_id().as_deref().unwrap_or_default(),
+        );
+        let dump = snapshot && self.table.borrow().is_some() && has_columns && !disconnected;
+        self.buttons.export_dump.set_visible(snapshot);
         self.buttons
             .export
             .set_sensitive(!busy && (export_rows > 0 || dump));
@@ -7933,6 +8010,10 @@ mod top_toolbar_tests {
     use super::*;
 
     fn test_page() -> Rc<DataPage> {
+        test_page_with_reload(Rc::new(|| {}))
+    }
+
+    fn test_page_with_reload(reload: Rc<dyn Fn()>) -> Rc<DataPage> {
         DataPage::new(DataCallbacks {
             browse_to: Rc::new(|_| {}),
             refresh_page: Rc::new(|| {}),
@@ -7943,7 +8024,7 @@ mod top_toolbar_tests {
             begin: Rc::new(|_| {}),
             commit_txn: Rc::new(|| {}),
             rollback_txn: Rc::new(|| {}),
-            reload: Rc::new(|| {}),
+            reload,
             backend_failure: Rc::new(|| {}),
             on_column: Rc::new(|_, _| {}),
         })
@@ -8263,6 +8344,100 @@ mod top_toolbar_tests {
             assert!(page.apply_cell_candidates(receipt).is_err());
             assert_eq!(page.pending_change_count(), 0);
             window.close();
+        });
+    }
+
+    #[test]
+    #[ignore = "requires the isolated GTK display"]
+    fn settlement_blocks_row_actions_until_a_fresh_browse() {
+        gtk::test_synced(|| {
+            adw::init().unwrap();
+            let reloaded = Rc::new(Cell::new(0));
+            let call_count = Rc::clone(&reloaded);
+            let page = test_page_with_reload(Rc::new(move || call_count.set(call_count.get() + 1)));
+            let mut fixture = edit_fixture();
+            fixture.driver_id = Some("postgresql".to_owned());
+            page.show_browse(fixture.clone(), None);
+            page.select_only(0);
+            assert!(page.row_is_deletable(0));
+
+            // Retain the displayed transaction snapshot if its automatic reload fails.
+            page.show_transaction(&TxnSnapshot {
+                transaction_id: Some("synthetic-transaction".to_owned()),
+                read_only: false,
+                state: TransactionState::Active,
+            });
+            assert!(
+                page.loading_page.get(),
+                "PostgreSQL must reload as soon as a transaction opens"
+            );
+            assert_eq!(reloaded.get(), 1);
+            assert!(!page.add_row_available());
+            page.show_browse(fixture.clone(), None);
+            page.select_only(0);
+            assert!(page.badge.borrow().can_rollback());
+            assert!(page.add_row_available());
+            assert!(page.row_is_deletable(0));
+            assert!(page.capture_edit_target(0, 0).is_some());
+
+            page.show_transaction(&TxnSnapshot::none());
+            assert_eq!(reloaded.get(), 2);
+            page.show_browse(fixture.clone(), None);
+            page.show_transaction(&TxnSnapshot {
+                transaction_id: Some("synthetic-fixed-snapshot".to_owned()),
+                read_only: false,
+                state: TransactionState::Active,
+            });
+            let mut fixed_snapshot_page = fixture.clone();
+            fixed_snapshot_page.read_only = true;
+            fixed_snapshot_page.read_only_reason = ReadOnlyReason::DriverUnsupported;
+            page.show_browse(fixed_snapshot_page, None);
+            assert!(!page.add_row_available());
+            page.show_transaction(&TxnSnapshot::none());
+            page.show_browse_failure(
+                &TableFailure::Other {
+                    code: "synthetic.read_timeout".to_owned(),
+                    message: "synthetic read timeout".to_owned(),
+                },
+                None,
+            );
+            assert!(!page.row_is_deletable(0));
+            assert!(!page.add_row_available());
+            assert!(!page.delete_available());
+            assert_eq!(
+                page.read_only_reason().as_deref(),
+                Some(l10n::t("data_page.transaction_reload_before_edit"))
+            );
+
+            page.show_browse(fixture, None);
+            page.select_only(0);
+            assert!(page.row_is_deletable(0));
+        });
+    }
+
+    #[test]
+    #[ignore = "requires the isolated GTK display"]
+    fn postgresql_system_catalog_explains_object_read_only() {
+        gtk::test_synced(|| {
+            adw::init().unwrap();
+            let page = test_page();
+            let mut table = edit_fixture();
+            table.driver_id = Some("postgresql".to_owned());
+            table.table.reference.schema = "pg_catalog".to_owned();
+            table.table.reference.name = "pg_am".to_owned();
+            table.read_only = true;
+            table.read_only_reason = ReadOnlyReason::DriverUnsupported;
+            table.capabilities.push("row_editing".to_owned());
+            page.show_browse(table, None);
+            assert_eq!(
+                *page.read_only_cause.borrow(),
+                Some(ReadOnlyCause::SystemCatalog)
+            );
+            assert_eq!(
+                page.read_only_reason(),
+                Some(ReadOnlyCause::SystemCatalog.description())
+            );
+            assert!(!page.add_row_available());
         });
     }
 

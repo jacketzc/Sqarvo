@@ -29,7 +29,7 @@
 //! 唯一权威**：这里只做「提前拒绝」，不做「提前接受」，也不复制驱动的握手逻辑。
 //!
 //! 新增驱动必须同时加一条规则分支（未知 `driver_id` 一律拒绝启动，fail-closed）；
-//! `builtin_driver_ids_match_rules` 测试会在内置驱动集合变化时失败提醒。
+//! 共享档案的运行时数据库策略由 `AccessGuard` 检查。
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -122,8 +122,7 @@ pub const DEFAULT_MAX_CONCURRENCY: usize = 2;
 /// 进程级并发硬上限。
 pub const HARD_MAX_CONCURRENCY: usize = 4;
 
-/// 本版本内置驱动标识（与 `sqarvo_drivers::DriverRegistry::with_builtin_drivers()`
-/// 对齐，由 `builtin_driver_ids_match_rules` 测试锁定）。
+/// Drivers accepted in the legacy `connections` migration input.
 const KNOWN_DRIVER_IDS: [&str; 2] = ["sqlite", "mariadb"];
 
 pub(crate) const MARIADB_MISSING_CREDENTIAL: &str = "A MariaDB connection profile has no credential_ref. Sqarvo will try an empty password if the profile is used. To use a password, save it in the system credential store and add the reference to the profile";
@@ -145,6 +144,12 @@ pub struct McpConfig {
     /// DBA-approved MariaDB profile UUIDs and their exact revisions.
     #[serde(default)]
     pub mariadb_write_profiles: BTreeMap<uuid::Uuid, u64>,
+    /// Profile revisions opted into the MySQL DBA deployment contract.
+    #[serde(default)]
+    pub mysql_write_profiles: BTreeMap<uuid::Uuid, u64>,
+    /// Dedicated PostgreSQL profiles opted into structured DML at their exact revisions.
+    #[serde(default)]
+    pub postgresql_write_profiles: BTreeMap<uuid::Uuid, u64>,
 }
 
 impl fmt::Debug for McpConfig {
@@ -370,6 +375,8 @@ pub struct ValidatedConfig {
     tools: ToolPolicy,
     limits: EffectiveLimits,
     mariadb_write_profiles: BTreeMap<uuid::Uuid, u64>,
+    mysql_write_profiles: BTreeMap<uuid::Uuid, u64>,
+    postgresql_write_profiles: BTreeMap<uuid::Uuid, u64>,
     warnings: Vec<String>,
 }
 
@@ -416,6 +423,14 @@ impl ValidatedConfig {
     /// Whether the exact profile revision was opted into the DBA deployment contract.
     pub fn allows_mariadb_write(&self, id: uuid::Uuid, revision: u64) -> bool {
         self.mariadb_write_profiles.get(&id) == Some(&revision)
+    }
+
+    pub(crate) fn allows_postgresql_write(&self, id: uuid::Uuid, revision: u64) -> bool {
+        self.postgresql_write_profiles.get(&id) == Some(&revision)
+    }
+
+    pub(crate) fn allows_mysql_write(&self, id: uuid::Uuid, revision: u64) -> bool {
+        self.mysql_write_profiles.get(&id) == Some(&revision)
     }
 
     /// 校验期产生的告警（非致命）。
@@ -536,6 +551,8 @@ impl McpConfig {
             enabled_tools,
             query_limits,
             mariadb_write_profiles,
+            mysql_write_profiles,
+            postgresql_write_profiles,
         } = self;
         for profile in profiles {
             validate_profile(&profile, &mut warnings)?;
@@ -553,6 +570,8 @@ impl McpConfig {
             tools,
             limits,
             mariadb_write_profiles,
+            mysql_write_profiles,
+            postgresql_write_profiles,
             warnings,
         })
     }
@@ -635,7 +654,7 @@ fn validate_profile(profile: &ConnectionProfile, warnings: &mut Vec<String>) -> 
         "sqlite" => validate_sqlite(profile),
         "mariadb" => validate_mariadb(profile, warnings),
         _ => Err(config_error(format!(
-            "Unsupported driver_id for connection {}. Built-in drivers in this version: {}",
+            "Unsupported legacy driver_id for connection {}. Supported migration drivers: {}",
             profile.alias,
             KNOWN_DRIVER_IDS.join("、")
         ))),
@@ -842,20 +861,27 @@ mod tests {
     }
 
     #[test]
-    fn builtin_driver_ids_match_rules() {
+    fn builtin_drivers_have_an_explicit_mcp_policy() {
+        #[cfg(feature = "odbc18")]
+        let registry = sqarvo_drivers::DriverRegistry::with_odbc18();
+        #[cfg(not(feature = "odbc18"))]
         let registry = sqarvo_drivers::DriverRegistry::with_builtin_drivers();
-        let mut ids: Vec<String> = registry
-            .descriptors()
-            .iter()
-            .map(|descriptor| descriptor.id.as_str().to_owned())
+        let drivers = registry.descriptors();
+        let allowed = crate::access::MCP_DRIVER_IDS;
+        let mut ids: Vec<_> = drivers.iter().map(|driver| driver.id.as_str()).collect();
+        ids.sort_unstable();
+        let mut policies: Vec<_> = allowed
+            .into_iter()
+            .chain(crate::access::MCP_SQL_READ_DRIVER_IDS)
             .collect();
-        ids.sort();
-        let mut known: Vec<String> = KNOWN_DRIVER_IDS.iter().map(|id| (*id).to_owned()).collect();
-        known.sort();
-        assert_eq!(
-            ids, known,
-            "内置驱动集合变化时必须同步 config::KNOWN_DRIVER_IDS 与按驱动规则"
-        );
+        if cfg!(feature = "odbc18") {
+            policies.push(crate::policy::sqlserver::DRIVER_ID);
+        }
+        policies.sort_unstable();
+        assert_eq!(ids, policies);
+        for legacy_id in KNOWN_DRIVER_IDS {
+            assert!(allowed.contains(&legacy_id));
+        }
     }
 
     #[test]

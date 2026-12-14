@@ -20,6 +20,7 @@ struct RunTarget {
     action: ActionTarget,
     revision: u64,
     browse_session: Option<String>,
+    catalog: String,
 }
 
 impl RunTarget {
@@ -32,6 +33,9 @@ impl RunTarget {
         let registry = registry.as_ref()?;
         let (action, browse_session) = if let Some(row) = row {
             let profile = registry.key_for_session(&row.session_id)?;
+            if !registry.tree_reference_is_current(&profile, &row) {
+                return None;
+            }
             let action = ActionTarget::new(&profile, Some(&row));
             (action, Some(row.session_id))
         } else {
@@ -41,12 +45,18 @@ impl RunTarget {
             };
             (action, target.browse_session)
         };
-        action.scope_name()?;
+        let catalog = if registry.has_database_schema(&action.profile_id) {
+            crate::backend::database_scope::database(action.scope.as_ref()?)?
+        } else {
+            action.scope_name()?
+        }
+        .to_owned();
         let revision = registry.saved(&action.profile_id)?.revision;
         Some(Self {
             action,
             revision,
             browse_session,
+            catalog,
         })
     }
 
@@ -57,7 +67,8 @@ impl RunTarget {
                     .saved(&self.action.profile_id)
                     .is_some_and(|profile| profile.revision == self.revision)
                     && self.browse_session.as_ref().is_none_or(|session| {
-                        registry.session_for_key(&self.action.profile_id).as_ref() == Some(session)
+                        registry.key_for_session(session).as_deref()
+                            == Some(self.action.profile_id.as_str())
                     })
                     && registry.params_for_key(&self.action.profile_id).is_some()
             })
@@ -243,13 +254,10 @@ fn confirm(
             );
             return;
         }
-        let Some(catalog) = target.action.scope_name() else {
-            return;
-        };
         let script = ConfirmedScript {
             profile: target.action.profile_id.clone(),
             revision: target.revision,
-            catalog: catalog.to_owned(),
+            catalog: target.catalog.clone(),
             sql,
         };
         if let Err(reason) = workspace.tabs.run_sql_file(target.action.clone(), script) {

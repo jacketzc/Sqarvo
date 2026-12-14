@@ -292,6 +292,7 @@ async fn browse_table_pages_over_grpc_without_duplicates() {
         "GetColumns",
         metadata
             .get_columns(GetColumnsRequest {
+                require_no_transaction: false,
                 object: Some(table_ref(&session_id, "items")),
             })
             .await,

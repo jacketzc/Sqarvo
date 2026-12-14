@@ -169,8 +169,14 @@ impl TlsMode {
 /// 草稿组装集中在 [`crate::driver_form`]，避免两层各写一半规则。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DriverFamily {
-    /// 服务器型（MariaDB）：主机 / 端口 / 库 / 用户 / TLS / 密码。
+    /// MariaDB 服务器。
     MariaDb,
+    /// MySQL 服务器。
+    MySql,
+    /// PostgreSQL 服务器。
+    PostgreSql,
+    /// SQL Server 服务器。
+    SqlServer,
     /// 文件型（SQLite）：数据库文件路径 + 只读开关，没有网络与凭据。
     Sqlite,
 }
@@ -181,6 +187,9 @@ impl DriverFamily {
     pub fn for_id(driver_id: &str) -> Option<Self> {
         match driver_id {
             "mariadb" => Some(Self::MariaDb),
+            "mysql" => Some(Self::MySql),
+            "postgresql" => Some(Self::PostgreSql),
+            "sqlserver" => Some(Self::SqlServer),
             "sqlite" => Some(Self::Sqlite),
             _ => None,
         }
@@ -192,7 +201,7 @@ impl DriverFamily {
     /// `SqliteConfig::from_params`），因此这条链路上不调用 `StoreCredential`。
     #[must_use]
     pub fn needs_credential(self) -> bool {
-        matches!(self, Self::MariaDb)
+        self != Self::Sqlite
     }
 }
 
@@ -349,6 +358,8 @@ pub struct TestReport {
 /// 一个活动会话的展示信息。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionView {
+    /// 与会话对应的物理连接，用于精确释放。
+    pub(crate) connection_id: String,
     /// 会话显示名。
     pub display_name: String,
     /// 驱动 ID。
@@ -362,6 +373,7 @@ pub struct SessionView {
 impl From<SessionSummary> for SessionView {
     fn from(summary: SessionSummary) -> Self {
         Self {
+            connection_id: summary.connection_id,
             display_name: summary.display_name,
             driver_id: summary.driver_id,
             session_id: summary.session_id,
@@ -706,6 +718,29 @@ impl BackendClient {
         display_name: &str,
         schema_binding: Option<SchemaSessionBinding>,
     ) -> Result<SessionOpen, ConnectionFailure> {
+        self.connect_database_request(params, display_name, schema_binding, Some(DATABASE_TIMEOUT))
+            .await
+    }
+
+    pub(crate) async fn connect_database_for_browse(
+        &self,
+        params: ConnectionParams,
+        display_name: &str,
+    ) -> Result<SessionOpen, ConnectionFailure> {
+        // Retain the reply from the companion's bounded PostgreSQL connection
+        // attempt. Dropping the RPC locally cannot distinguish a server error
+        // from a published session whose response is still in transit.
+        self.connect_database_request(params, display_name, None, None)
+            .await
+    }
+
+    async fn connect_database_request(
+        &self,
+        params: ConnectionParams,
+        display_name: &str,
+        schema_binding: Option<SchemaSessionBinding>,
+        deadline: Option<Duration>,
+    ) -> Result<SessionOpen, ConnectionFailure> {
         let mut client: ConnectionClient = self
             .connection_service()
             .map_err(|error| Self::map_local(&error))?;
@@ -715,14 +750,20 @@ impl BackendClient {
             display_name: display_name.to_owned(),
         };
         eprintln!("[db-rpc] Connect");
-        let response = tokio::time::timeout(DATABASE_TIMEOUT, client.connect(request))
-            .await
-            .map_err(|_| ConnectionFailure::Other {
-                code: "transport.unconfirmed".to_owned(),
-                message: ConnectionFailure::timeout("建立会话", DATABASE_TIMEOUT)
-                    .detail()
-                    .to_owned(),
-            })?
+        let connecting = client.connect(request);
+        let result = if let Some(deadline) = deadline {
+            tokio::time::timeout(deadline, connecting)
+                .await
+                .map_err(|_| ConnectionFailure::Other {
+                    code: "transport.unconfirmed".to_owned(),
+                    message: ConnectionFailure::timeout("建立会话", deadline)
+                        .detail()
+                        .to_owned(),
+                })?
+        } else {
+            connecting.await
+        };
+        let response = result
             .map_err(|status| {
                 if status.metadata().get(ERROR_CODE_METADATA_KEY).is_none()
                     && matches!(
@@ -1045,15 +1086,27 @@ mod tests {
     }
 
     #[test]
-    fn only_mariadb_needs_a_credential() {
-        assert!(DriverFamily::MariaDb.needs_credential());
+    fn server_drivers_need_credentials_and_unknown_drivers_fail_closed() {
+        for (driver_id, family) in [
+            ("mariadb", DriverFamily::MariaDb),
+            ("mysql", DriverFamily::MySql),
+            ("postgresql", DriverFamily::PostgreSql),
+            ("sqlserver", DriverFamily::SqlServer),
+        ] {
+            let draft = ConnectionDraft {
+                driver_id: driver_id.to_owned(),
+                ..sqlite_draft(false)
+            };
+            assert_eq!(draft.family(), Some(family));
+            assert!(draft.needs_credential());
+        }
         assert!(!DriverFamily::Sqlite.needs_credential());
         assert!(!sqlite_draft(false).needs_credential());
         assert!(sqlite_draft(false).has_password(), "明文仍在草稿里");
         // 不认识的驱动按「需要密码」处理：宁可多要一次密码，也不静默免密连接。
         let unknown = ConnectionDraft {
             existing_profile: None,
-            driver_id: "postgresql".to_owned(),
+            driver_id: "oracle".to_owned(),
             ..sqlite_draft(false)
         };
         assert_eq!(unknown.family(), None);

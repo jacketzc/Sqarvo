@@ -21,14 +21,22 @@ pub(crate) fn identifier(value: &str) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn action(action: &Action) -> Result<()> {
+pub(crate) fn identifier_key(name: &str, exact_identifiers: bool) -> String {
+    if exact_identifiers {
+        name.to_owned()
+    } else {
+        name.to_ascii_lowercase()
+    }
+}
+
+pub(crate) fn action(action: &Action, exact_identifiers: bool) -> Result<()> {
     match action {
         Action::CreateTable {
             columns,
             primary_key,
             unique_constraints,
             if_not_exists: false,
-        } => create(columns, primary_key, unique_constraints),
+        } => create(columns, primary_key, unique_constraints, exact_identifiers),
         Action::AddColumn { column } => {
             validate_column(column, false)?;
             if !column.nullable && column.default.is_none() {
@@ -42,7 +50,9 @@ pub(crate) fn action(action: &Action) -> Result<()> {
             new_name,
         } => {
             identifier(column_name)?;
-            if column_name.eq_ignore_ascii_case(new_name) {
+            if column_name == new_name
+                || !exact_identifiers && column_name.eq_ignore_ascii_case(new_name)
+            {
                 return Err(invalid(
                     "The destination must differ from the original column",
                 ));
@@ -53,7 +63,7 @@ pub(crate) fn action(action: &Action) -> Result<()> {
         Action::DropTable { if_exists: false } | Action::DropView => Ok(()),
         Action::CreateIndex { index, columns, .. } => {
             identifier(index)?;
-            key(columns)
+            key(columns, exact_identifiers)
         }
         Action::DropIndex { index } => identifier(index),
         Action::CreateView { query } | Action::AlterView { query }
@@ -65,13 +75,18 @@ pub(crate) fn action(action: &Action) -> Result<()> {
     }
 }
 
-fn create(columns: &[Column], primary: &[String], unique: &[Vec<String>]) -> Result<()> {
+fn create(
+    columns: &[Column],
+    primary: &[String],
+    unique: &[Vec<String>],
+    exact_identifiers: bool,
+) -> Result<()> {
     if columns.is_empty() || columns.len() > 64 || unique.len() > 16 {
         return Err(invalid("Invalid number of columns or keys"));
     }
     let mut seen = HashSet::new();
     for column in columns {
-        if !seen.insert(column.name.to_ascii_lowercase()) {
+        if !seen.insert(identifier_key(&column.name, exact_identifiers)) {
             return Err(invalid("Duplicate column name"));
         }
         validate_column(column, primary.len() == 1 && primary[0] == column.name)?;
@@ -84,7 +99,7 @@ fn create(columns: &[Column], primary: &[String], unique: &[Vec<String>]) -> Res
         .map(Vec::as_slice)
         .chain((!primary.is_empty()).then_some(primary))
     {
-        key(columns_in_key)?;
+        key(columns_in_key, exact_identifiers)?;
         if columns_in_key
             .iter()
             .any(|name| !columns.iter().any(|col| col.name == *name))
@@ -95,14 +110,14 @@ fn create(columns: &[Column], primary: &[String], unique: &[Vec<String>]) -> Res
     Ok(())
 }
 
-fn key(columns: &[String]) -> Result<()> {
+fn key(columns: &[String], exact_identifiers: bool) -> Result<()> {
     let mut seen = HashSet::new();
     if columns.is_empty() || columns.len() > 16 {
         return Err(invalid("Invalid number of key columns"));
     }
     for name in columns {
         identifier(name)?;
-        if !seen.insert(name.to_ascii_lowercase()) {
+        if !seen.insert(identifier_key(name, exact_identifiers)) {
             return Err(invalid("Duplicate key column"));
         }
     }

@@ -911,8 +911,14 @@ status = "done"
 
 [[entry]]
 key = "object_tree.search_remote_scope"
-zh = "远程搜索仅覆盖已连接数据库的目录及各库搜索结果的第一页。"
-en = "Remote search covers the first catalog page and first result page per database of connected profiles."
+zh = "远程搜索读取目录和结果的第一页。PostgreSQL 仅搜索已打开数据库内的 Schema。"
+en = "Remote search reads the first catalog and result pages. PostgreSQL searches schemas in already-open databases."
+status = "done"
+
+[[entry]]
+key = "object_tree.search_database_schema_limit"
+zh = "每个数据库最多搜索前 {count} 个 Schema。"
+en = "Search checks at most the first {count} schemas per database."
 status = "done"
 
 [[entry]]
@@ -1291,4 +1297,16 @@ status = "done"
 key = "object_tree.table_action_result"
 zh = "表操作结果"
 en = "Table Action Result"
+status = "done"
+
+[[entry]]
+key = "object_tree.database_unverified"
+zh = "无法确认 PostgreSQL 会话的实际数据库。请检查连接后重试。"
+en = "The actual database of the PostgreSQL session could not be verified. Check the connection and try again."
+status = "done"
+
+[[entry]]
+key = "object_tree.database_session_limit"
+zh = "已达到 PostgreSQL 数据库浏览会话上限。请断开不再使用的连接后重试。"
+en = "The PostgreSQL database browsing session limit has been reached. Disconnect an unused connection and try again."
 status = "done"

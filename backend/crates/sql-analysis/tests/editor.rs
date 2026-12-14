@@ -283,3 +283,63 @@ fn identifiers_and_shared_worker_limit() {
     assert_eq!(identifier_sql("a`b", Profile::MariaUnknown), "`a``b`");
     assert_eq!(try_job(|| try_job(|| try_job(|| true))), Some(Some(None)));
 }
+#[test]
+fn postgres_uses_native_lexing_and_preserves_identifier_case() {
+    use sqarvo_sql_analysis::{Refusal, analyse, identifier_sql, lex};
+    let profile = Profile::from_driver(Some("postgresql"));
+    let sql = "SELECT $tag$one; two$tag$, $1 /* outer /* inner */ */; SELECT 2";
+    let (_, statements) = analyse(sql, profile, &AtomicBool::new(false)).unwrap();
+    assert_eq!(statements.len(), 2);
+    assert_eq!(&sql[statements[1].0.clone()], "SELECT 2");
+    assert_eq!(identifier_sql("MixedCase", profile), "\"MixedCase\"");
+    assert_eq!(identifier_sql("snake_case", profile), "snake_case");
+    let cancel = AtomicBool::new(false);
+    for sql in [r"SELECT '文\n'", r"SELECT N'文\n'", r"SELECT n'文\n'"] {
+        assert_eq!(lex(sql, profile, &cancel).unwrap_err(), Refusal::Dialect);
+    }
+    assert!(lex(r"SELECT E'文\n'", profile, &cancel).is_ok());
+}
+
+#[test]
+fn sql_server_splits_only_at_unquoted_go_lines() {
+    use sqarvo_sql_analysis::{Refusal, identifier_sql, sql_server_batches};
+    let sql = "SELECT N'one\r\nGO\r\ntwo';\r\n/* outer /* nested */\r\n GO\r\n*/\r\ngO 2 -- repeat\r\nSELECT [GO];\r\nGO\r\n";
+    let ranges = sql_server_batches(sql, &AtomicBool::new(false)).unwrap();
+    assert_eq!(ranges.len(), 3);
+    assert_eq!(ranges[0], ranges[1]);
+    assert!(sql[ranges[0].clone()].contains("nested"));
+    assert_eq!(&sql[ranges[2].clone()], "SELECT [GO];\r\n");
+    assert_eq!(identifier_sql("x]y", Profile::SqlServer), "[x]]y]");
+    let commented = "SELECT 1; /* one\n */ GO /* two\n */ SELECT 2;";
+    let ranges = sql_server_batches(commented, &AtomicBool::new(false)).unwrap();
+    let batches: Vec<_> = ranges.into_iter().map(|range| &commented[range]).collect();
+    assert_eq!(batches, ["SELECT 1; /* one\n */", "/* two\n */ SELECT 2;"]);
+    assert_eq!(
+        sql_server_batches("SELECT 1\nGO 10000", &AtomicBool::new(false)),
+        Err(Refusal::Size)
+    );
+    for separator in ["GO;", "GO 2;", "GO 2 twice"] {
+        let malformed = format!("SELECT 1;\n{separator}\nSELECT 2;");
+        assert_eq!(
+            sql_server_batches(&malformed, &AtomicBool::new(false)),
+            Err(Refusal::Syntax)
+        );
+    }
+    let script = "SELECT N'文'\nGO 2\nSELECT 3";
+    let cancel = AtomicBool::new(false);
+    let profile = Profile::SqlServer;
+    let go = script.find("GO").unwrap();
+    let next = script.find("SELECT 3").unwrap();
+    assert_eq!(
+        &script[current_statement(script, 7, profile, &cancel).unwrap()],
+        "SELECT N'文'"
+    );
+    assert_eq!(
+        current_statement(script, go, profile, &cancel),
+        Err(Refusal::NoStatement)
+    );
+    assert_eq!(
+        &script[current_statement(script, next, profile, &cancel).unwrap()],
+        "SELECT 3"
+    );
+}

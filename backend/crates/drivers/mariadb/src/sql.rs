@@ -23,6 +23,7 @@ use sqarvo_common::{Error, ErrorCode, StatementFailure};
 pub(crate) struct SplitMode {
     ansi_quotes: bool,
     no_backslash_escapes: bool,
+    unverified_client_charset: bool,
 }
 
 impl SplitMode {
@@ -30,7 +31,14 @@ impl SplitMode {
         Self {
             ansi_quotes: mode.split(',').any(|flag| flag == "ANSI_QUOTES"),
             no_backslash_escapes: mode.split(',').any(|flag| flag == "NO_BACKSLASH_ESCAPES"),
+            unverified_client_charset: false,
         }
+    }
+
+    pub(crate) fn with_client_charset(mut self, charset: &str) -> Self {
+        self.unverified_client_charset =
+            !matches!(charset, "utf8mb4" | "utf8mb3" | "utf8" | "ascii");
+        self
     }
 
     fn backslash_escapes(self, state: State) -> bool {
@@ -165,7 +173,7 @@ enum State {
 ///
 /// 依据 MariaDB 文档列的「会导致隐式提交的语句」：DDL（`CREATE` / `ALTER` / `DROP` /
 /// `RENAME`）、`TRUNCATE`、权限与复制管理命令、`LOCK TABLES`、`FLUSH`、`RESET`、
-/// `ANALYZE` / `OPTIMIZE` / `REPAIR TABLE`，以及事务控制语句本身
+/// `ANALYZE` / `CHECK` / `OPTIMIZE` / `REPAIR TABLE`，以及事务控制语句本身
 /// （`BEGIN` / `START TRANSACTION` / `COMMIT` / `ROLLBACK`）与 `SET autocommit`。
 ///
 /// 例外：`CREATE TEMPORARY TABLE` / `DROP TEMPORARY TABLE` **不**隐式提交，
@@ -209,6 +217,7 @@ pub(crate) fn implicit_commit_statement(sql: &str) -> Option<&'static str> {
         ("install", "INSTALL"),
         ("uninstall", "UNINSTALL"),
         ("analyze", "ANALYZE"),
+        ("check", "CHECK"),
         ("optimize", "OPTIMIZE"),
         ("repair", "REPAIR"),
         ("cache", "CACHE"),
@@ -221,6 +230,34 @@ pub(crate) fn implicit_commit_statement(sql: &str) -> Option<&'static str> {
     ]
     .into_iter()
     .find_map(|(keyword, label)| first.eq_ignore_ascii_case(keyword).then_some(label))
+}
+
+/// These commands can hide session changes or an implicit commit from the
+/// shared splitter. Leave them to native SQL outside a managed transaction.
+pub(crate) fn mysql_transaction_refusal(
+    sql: &str,
+    segments: &[&str],
+    mode: SplitMode,
+) -> Option<&'static str> {
+    if mode.unverified_client_charset {
+        return Some("unverified MySQL SQL encoding");
+    }
+    // Be conservative even if the apparent executable comment is in a literal.
+    if sql.contains("/*!") {
+        return Some("MySQL executable comment");
+    }
+    segments.iter().find_map(|segment| {
+        let words = leading_words(segment, 1);
+        let first = words.first()?.to_ascii_uppercase();
+        match first.as_str() {
+            "SET" => Some("SET"),
+            "CALL" => Some("CALL"),
+            "EXECUTE" => Some("EXECUTE"),
+            "XA" => Some("XA"),
+            "LOAD" => Some("LOAD"),
+            _ => None,
+        }
+    })
 }
 
 /// 语句的首个关键字是否为 `USE`（ADR 0030 的库上下文缓存失效判据）。
@@ -283,6 +320,50 @@ fn leading_words(sql: &str, limit: usize) -> Vec<&str> {
         words.push(&sql[start..index]);
     }
     words
+}
+
+/// A single unquoted SHOW WARNINGS or SHOW ERRORS command can be sent without
+/// probing SQL mode first. Quoted input and executable comments require the
+/// normal session-aware path.
+pub(crate) fn show_diagnostics(sql: &str) -> bool {
+    use sqlparser::dialect::MySqlDialect;
+    use sqlparser::tokenizer::{Token, Tokenizer};
+
+    if sql.len() > 1024
+        || !sql.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric() || byte.is_ascii_whitespace() || b"(*) ,;".contains(&byte)
+        })
+    {
+        return false;
+    }
+    let Ok(tokens) = Tokenizer::new(&MySqlDialect {}, sql).tokenize() else {
+        return false;
+    };
+    let tokens: Vec<_> = tokens
+        .into_iter()
+        .filter(|token| !matches!(token, Token::Whitespace(_)))
+        .collect();
+    let tokens = tokens.strip_suffix(&[Token::SemiColon]).unwrap_or(&tokens);
+    let word = |token: &Token, name: &str| matches!(token, Token::Word(word) if word.value.eq_ignore_ascii_case(name));
+    let diagnostic = |token: &Token| word(token, "WARNINGS") || word(token, "ERRORS");
+    let integer = |token: &Token| matches!(token, Token::Number(value, false) if value.bytes().all(|byte| byte.is_ascii_digit()));
+    let [show, remaining @ ..] = tokens else {
+        return false;
+    };
+    if !word(show, "SHOW") {
+        return false;
+    }
+    match remaining {
+        [kind] => diagnostic(kind),
+        [count, Token::LParen, Token::Mul, Token::RParen, kind] => {
+            word(count, "COUNT") && diagnostic(kind)
+        }
+        [kind, limit, rows] => diagnostic(kind) && word(limit, "LIMIT") && integer(rows),
+        [kind, limit, offset, Token::Comma, rows] => {
+            diagnostic(kind) && word(limit, "LIMIT") && integer(offset) && integer(rows)
+        }
+        _ => false,
+    }
 }
 
 #[cfg(test)]

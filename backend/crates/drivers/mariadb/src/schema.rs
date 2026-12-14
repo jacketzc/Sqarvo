@@ -17,6 +17,7 @@ use sqarvo_driver_api::schema::{
     SchemaIndex, SchemaKind, SchemaTarget, Snapshot, Step, VIEW_ACTIONS,
 };
 
+use crate::engine::{Engine, reserved_catalog, with_mysql_lock_timeout};
 use crate::error::{map_error, server_code};
 use crate::metadata::quote_identifier;
 
@@ -109,10 +110,7 @@ fn validate_target(target: &SchemaTarget) -> Result<()> {
                 || name.chars().any(char::is_control)
                 || name.ends_with(' ')
         })
-        || matches!(
-            target.catalog.to_ascii_lowercase().as_str(),
-            "information_schema" | "mysql" | "performance_schema" | "sys" | "sqarvo_guard"
-        )
+        || reserved_catalog(&target.catalog)
     {
         return Err(schema::unsupported());
     }
@@ -216,11 +214,17 @@ async fn show_definition(conn: &mut Conn, target: &SchemaTarget) -> Result<Defin
         SchemaKind::Table => "TABLE",
         SchemaKind::View => "VIEW",
     };
-    let sql = format!(
-        "SET STATEMENT lock_wait_timeout=5 FOR SHOW CREATE {kind} {}",
-        target_name(target)
-    );
-    match conn.query_first::<Row, _>(sql).await {
+    let target = target_name(target);
+    let sql = if Engine::on(conn) == Engine::MariaDb {
+        format!("SET STATEMENT lock_wait_timeout=5 FOR SHOW CREATE {kind} {target}")
+    } else {
+        format!("SHOW CREATE {kind} {target}")
+    };
+    let response = with_mysql_lock_timeout(conn, 5, async |conn| {
+        Ok(conn.query_first::<Row, _>(sql).await)
+    })
+    .await?;
+    match response {
         Ok(Some(row)) => {
             let definition: String = row
                 .get_opt(1)
@@ -229,7 +233,7 @@ async fn show_definition(conn: &mut Conn, target: &SchemaTarget) -> Result<Defin
             if definition.len() > MAX_SNAPSHOT_BYTES {
                 return Err(limit());
             }
-            if target.kind == SchemaKind::Table && !definition.starts_with("CREATE TABLE ") {
+            if kind == "TABLE" && !definition.starts_with("CREATE TABLE ") {
                 return Ok(Definition::DifferentKind(schema::unsupported()));
             }
             Ok(Definition::Present(definition))
@@ -255,14 +259,15 @@ struct SessionSettings {
 
 impl SessionSettings {
     async fn read(conn: &mut Conn) -> Result<Self> {
-        let (catalog, version, mode, autocommit, transaction, case) = conn
+        let (catalog, version, mode, autocommit, case) = conn
             .query_first(
                 "SELECT DATABASE(), VERSION(), @@SESSION.sql_mode, @@SESSION.autocommit, \
-                        @@SESSION.in_transaction, @@GLOBAL.lower_case_table_names",
+                        @@GLOBAL.lower_case_table_names",
             )
             .await
             .map_err(map)?
             .ok_or_else(schema::unsupported)?;
+        let transaction = Engine::on(conn).transaction_open(conn).await?;
         Ok(Self {
             catalog,
             version,
@@ -320,9 +325,14 @@ async fn verified_write_settings(
     );
     if settings.catalog.as_deref() != Some(target.catalog.as_str())
         || settings.case != 0
-        || !settings.version.starts_with("11.8.6-MariaDB")
         || !settings.verified_write_mode()
     {
+        return Ok(None);
+    }
+    if Engine::on(conn) == Engine::MySql {
+        return mysql_write_settings(conn, settings).await;
+    }
+    if !settings.version.starts_with("11.8.6-MariaDB") {
         return Ok(None);
     }
 
@@ -361,6 +371,35 @@ async fn verified_write_settings(
         || !strict
         || read_only
         || global_read_only
+    {
+        return Ok(None);
+    }
+    Ok(Some(schema::hash(settings.mode.as_bytes())))
+}
+
+async fn mysql_write_settings(
+    conn: &mut Conn,
+    settings: &SessionSettings,
+) -> Result<Option<String>> {
+    let valid: Option<bool> = conn
+        .query_first(
+            "SELECT @@character_set_client = 'utf8mb4' AND @@character_set_connection = 'utf8mb4'
+                 AND COALESCE(@@character_set_results = 'utf8mb4', FALSE)
+                 AND @@explicit_defaults_for_timestamp AND @@foreign_key_checks
+                 AND @@innodb_strict_mode AND NOT @@transaction_read_only
+                 AND NOT @@GLOBAL.read_only AND @@sql_quote_show_create",
+        )
+        .await
+        .map_err(map)?;
+    if valid != Some(true) || !crate::metadata::native_columns_visible(conn).await? {
+        return Ok(None);
+    }
+    if conn.server_version() >= (8, 0, 30)
+        && conn
+            .query_first("SELECT @@SESSION.sql_generate_invisible_primary_key")
+            .await
+            .map_err(map)?
+            != Some(false)
     {
         return Ok(None);
     }
@@ -417,6 +456,7 @@ async fn current_grantee(conn: &mut Conn) -> Result<Option<(String, Option<Strin
     if user.is_empty() || [user, host].iter().any(|part| part.contains(['\'', '\\'])) {
         return Ok(None);
     }
+    let role = role.filter(|role| Engine::on(conn) != Engine::MySql || role != "NONE");
     Ok(Some((format!("'{user}'@'{host}'"), role)))
 }
 
@@ -547,7 +587,9 @@ async fn read_snapshot(
         .await
         .map_err(retired)?;
     let result = read_locked(conn, target, settings).await;
-    conn.query_drop("ROLLBACK").await.map_err(retired)?;
+    conn.query_drop("ROLLBACK AND NO CHAIN NO RELEASE")
+        .await
+        .map_err(retired)?;
     result
 }
 
@@ -556,12 +598,13 @@ async fn read_locked(
     target: SchemaTarget,
     settings: &SessionSettings,
 ) -> Result<Snapshot> {
-    conn.query_drop(format!(
-        "SET STATEMENT lock_wait_timeout=5 FOR SELECT * FROM {} LIMIT 0",
-        target_name(&target)
-    ))
-    .await
-    .map_err(map)?;
+    let name = target_name(&target);
+    let sql = if Engine::on(conn) == Engine::MySql {
+        format!("SELECT /*+ SET_VAR(lock_wait_timeout=5) */ * FROM {name} LIMIT 0")
+    } else {
+        format!("SET STATEMENT lock_wait_timeout=5 FOR SELECT * FROM {name} LIMIT 0")
+    };
+    conn.query_drop(sql).await.map_err(map)?;
     let Definition::Present(definition) = show_definition(conn, &target).await? else {
         return Err(schema::stale());
     };
@@ -570,7 +613,8 @@ async fn read_locked(
         return Err(schema::stale());
     }
 
-    let complete = crate::metadata::native_definition_complete(&settings.mode);
+    let complete = crate::metadata::native_definition_complete(&settings.mode)
+        && crate::metadata::native_columns_visible(conn).await?;
     let mut budget = Budget::default();
     budget.account(definition.len())?;
     let mut snapshot = Snapshot::new(target, true);
@@ -595,18 +639,20 @@ async fn read_locked(
         ("dependencies".into(), Availability::Unknown),
     ]
     .into();
-    snapshot.columns = read_columns(conn, &snapshot.target, &mut budget).await?;
+    snapshot.columns = read_columns(conn, &snapshot.target, &mut budget, &settings.mode).await?;
     if snapshot.columns.is_empty() {
         return Err(schema::stale());
     }
     if snapshot.target.kind == SchemaKind::Table {
         read_table_details(conn, &mut snapshot, &mut budget).await?;
-        let availability = privilege(conn, &snapshot.target, "ALTER").await?;
-        snapshot
-            .coverage
-            .insert("field_editing".into(), availability);
+        if Engine::on(conn) == Engine::MariaDb {
+            let availability = privilege(conn, &snapshot.target, "ALTER").await?;
+            snapshot
+                .coverage
+                .insert("field_editing".into(), availability);
+        }
     } else {
-        read_view_options(conn, &mut snapshot, &mut budget).await?;
+        read_view_options(conn, &mut snapshot, &mut budget, &definition).await?;
         if complete {
             snapshot.view_query = sqarvo_driver_api::ddl::view::native_query(
                 &definition,
@@ -645,20 +691,26 @@ async fn read_columns(
     conn: &mut Conn,
     target: &SchemaTarget,
     budget: &mut Budget,
+    mode: &str,
 ) -> Result<Vec<SchemaColumn>> {
+    let engine = Engine::on(conn);
+    let generated = engine.generated();
     budget
         .rows(
             conn,
-            "SELECT COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, COLUMN_DEFAULT, DATA_TYPE,
+            &format!(
+                "SELECT COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, COLUMN_DEFAULT, DATA_TYPE,
                     CAST(CHARACTER_MAXIMUM_LENGTH AS CHAR) AS CHARACTER_MAXIMUM_LENGTH,
                     CAST(NUMERIC_PRECISION AS CHAR) AS NUMERIC_PRECISION,
                     CAST(NUMERIC_SCALE AS CHAR) AS NUMERIC_SCALE,
                     CAST(DATETIME_PRECISION AS CHAR) AS DATETIME_PRECISION,
                     CHARACTER_SET_NAME, COLLATION_NAME, COLUMN_COMMENT, EXTRA,
-                    IS_GENERATED, GENERATION_EXPRESSION
+                    {generated} AS IS_GENERATED, GENERATION_EXPRESSION,
+                    HEX(COLUMN_DEFAULT) AS DEFAULT_HEX
                FROM information_schema.COLUMNS
               WHERE BINARY TABLE_SCHEMA = BINARY ? AND BINARY TABLE_NAME = BINARY ?
-              ORDER BY ORDINAL_POSITION",
+              ORDER BY ORDINAL_POSITION"
+            ),
             target,
         )
         .await?
@@ -688,22 +740,60 @@ async fn read_columns(
                 (generated || (!extra.is_empty() && !identity)).to_string(),
             );
             properties.insert("identity".into(), identity.to_string());
+            let nullable = match value::<String>(row, "IS_NULLABLE")?.as_str() {
+                "YES" => Some(true),
+                "NO" => Some(false),
+                _ => None,
+            };
+            let default = if engine == Engine::MySql {
+                mysql_column_default(row, &extra, nullable == Some(true), mode)?
+            } else {
+                default_value(value(row, "COLUMN_DEFAULT")?, generated)
+            };
             Ok(SchemaColumn {
                 name: value(row, "COLUMN_NAME")?,
                 declared_type: value(row, "COLUMN_TYPE")?,
-                nullable: match value::<String>(row, "IS_NULLABLE")?.as_str() {
-                    "YES" => Some(true),
-                    "NO" => Some(false),
-                    _ => None,
-                },
-                default: default_value(
-                    value(row, "COLUMN_DEFAULT")?,
-                    value::<String>(row, "IS_GENERATED")? == "ALWAYS",
-                ),
+                nullable,
+                default,
                 properties,
             })
         })
         .collect()
+}
+
+fn mysql_column_default(
+    row: &Row,
+    extra: &str,
+    nullable: bool,
+    mode: &str,
+) -> Result<DefaultValue> {
+    use sqarvo_driver_api::ColumnDefault;
+    let data_type: String = value(row, "DATA_TYPE")?;
+    let field = if matches!(data_type.as_str(), "binary" | "varbinary")
+        && !extra.contains("DEFAULT_GENERATED")
+    {
+        "DEFAULT_HEX"
+    } else {
+        "COLUMN_DEFAULT"
+    };
+    let no_backslash = mode.split(',').any(|flag| flag == "NO_BACKSLASH_ESCAPES");
+    Ok(
+        match crate::metadata::mysql_default(
+            value(row, field)?,
+            &data_type,
+            extra,
+            nullable,
+            no_backslash,
+        ) {
+            ColumnDefault::NoDefault => DefaultValue::Absent,
+            ColumnDefault::Null => DefaultValue::Null,
+            ColumnDefault::Unspecified => DefaultValue::Unknown,
+            ColumnDefault::Expression(text) if extra.contains("DEFAULT_GENERATED") => {
+                DefaultValue::Expression(text)
+            }
+            ColumnDefault::Expression(text) => DefaultValue::Constant(text),
+        },
+    )
 }
 
 async fn read_table_details(
@@ -803,11 +893,13 @@ async fn read_table_details(
 
 async fn table_identity(conn: &mut Conn, table_id: u64) -> Result<Option<String>> {
     type Server = (Option<String>, String, String, u32, u32);
+    let engine = Engine::on(conn);
+    let server_identity = engine.server_id();
     let server: Option<Server> = match conn
-        .query_first(
-            "SELECT @@GLOBAL.server_uid, @@GLOBAL.hostname, @@GLOBAL.datadir,
+        .query_first(format!(
+            "SELECT {server_identity}, @@GLOBAL.hostname, @@GLOBAL.datadir,
                     @@GLOBAL.port, @@GLOBAL.server_id",
-        )
+        ))
         .await
     {
         Ok(server) => server,
@@ -817,7 +909,10 @@ async fn table_identity(conn: &mut Conn, table_id: u64) -> Result<Option<String>
     Ok(server.and_then(|(uid, host, dir, port, server_id)| {
         let uid = uid.filter(|value| !value.is_empty())?;
         let evidence = [
-            "mariadb-table-v1",
+            match engine {
+                Engine::MySql => "mysql-table-v1",
+                Engine::MariaDb => "mariadb-table-v1",
+            },
             &uid,
             &host,
             &dir,
@@ -834,14 +929,22 @@ async fn read_view_options(
     conn: &mut Conn,
     snapshot: &mut Snapshot,
     budget: &mut Budget,
+    definition: &str,
 ) -> Result<()> {
+    let engine = Engine::on(conn);
+    let algorithm = match engine {
+        Engine::MariaDb => "ALGORITHM",
+        Engine::MySql => "NULL AS ALGORITHM",
+    };
     let rows = budget
         .rows(
             conn,
-            "SELECT CHECK_OPTION, IS_UPDATABLE, SECURITY_TYPE, DEFINER,
-                    CHARACTER_SET_CLIENT, COLLATION_CONNECTION, ALGORITHM
+            &format!(
+                "SELECT CHECK_OPTION, IS_UPDATABLE, SECURITY_TYPE, DEFINER,
+                    CHARACTER_SET_CLIENT, COLLATION_CONNECTION, {algorithm}
                FROM information_schema.VIEWS
-              WHERE BINARY TABLE_SCHEMA = BINARY ? AND BINARY TABLE_NAME = BINARY ?",
+              WHERE BINARY TABLE_SCHEMA = BINARY ? AND BINARY TABLE_NAME = BINARY ?"
+            ),
             &snapshot.target,
         )
         .await?;
@@ -858,6 +961,16 @@ async fn read_view_options(
                 ("ALGORITHM", "algorithm"),
             ],
         )?;
+        if engine == Engine::MySql
+            && let Some(algorithm) = definition
+                .strip_prefix("CREATE ALGORITHM=")
+                .and_then(|tail| tail.split_ascii_whitespace().next())
+                .filter(|algorithm| matches!(*algorithm, "UNDEFINED" | "MERGE" | "TEMPTABLE"))
+        {
+            snapshot
+                .options
+                .insert("algorithm".into(), algorithm.into());
+        }
         snapshot
             .coverage
             .insert("options".into(), Availability::Available);
@@ -879,14 +992,24 @@ async fn read_indexes(
     target: &SchemaTarget,
     budget: &mut Budget,
 ) -> Result<Vec<SchemaIndex>> {
+    let engine = Engine::on(conn);
+    let (visibility, expression) = match engine {
+        Engine::MariaDb => ("IGNORED AS VISIBILITY", "NULL AS EXPRESSION"),
+        Engine::MySql if conn.server_version() >= (8, 0, 13) => {
+            ("IS_VISIBLE AS VISIBILITY", "EXPRESSION")
+        }
+        Engine::MySql => ("IS_VISIBLE AS VISIBILITY", "NULL AS EXPRESSION"),
+    };
     let rows = budget
         .rows(
             conn,
-            "SELECT INDEX_NAME, NON_UNIQUE, INDEX_TYPE, COMMENT, INDEX_COMMENT, IGNORED,
-                    COLUMN_NAME, COLLATION, CAST(SUB_PART AS CHAR) AS SUB_PART
+            &format!(
+                "SELECT INDEX_NAME, NON_UNIQUE, INDEX_TYPE, COMMENT, INDEX_COMMENT, {visibility},
+                    COLUMN_NAME, COLLATION, CAST(SUB_PART AS CHAR) AS SUB_PART, {expression}
                FROM information_schema.STATISTICS
               WHERE BINARY TABLE_SCHEMA = BINARY ? AND BINARY TABLE_NAME = BINARY ?
-              ORDER BY BINARY INDEX_NAME, SEQ_IN_INDEX",
+              ORDER BY BINARY INDEX_NAME, SEQ_IN_INDEX"
+            ),
             target,
         )
         .await?;
@@ -903,7 +1026,14 @@ async fn read_indexes(
                         ("INDEX_TYPE", "index_type"),
                         ("COMMENT", "engine_comment"),
                         ("INDEX_COMMENT", "comment"),
-                        ("IGNORED", "ignored"),
+                        (
+                            "VISIBILITY",
+                            if engine == Engine::MySql {
+                                "visible"
+                            } else {
+                                "ignored"
+                            },
+                        ),
                     ],
                 )?,
                 parts: Vec::new(),
@@ -915,7 +1045,11 @@ async fn read_indexes(
                 column: value(&row, "COLUMN_NAME")?,
                 properties: properties(
                     &row,
-                    &[("COLLATION", "order"), ("SUB_PART", "prefix_length")],
+                    &[
+                        ("COLLATION", "order"),
+                        ("SUB_PART", "prefix_length"),
+                        ("EXPRESSION", "expression"),
+                    ],
                 )?,
             });
         }
@@ -928,12 +1062,34 @@ async fn read_constraints(
     target: &SchemaTarget,
     budget: &mut Budget,
 ) -> Result<Vec<SchemaConstraint>> {
+    let engine = Engine::on(conn);
+    let (check_expression, enforced, check_join) = match engine {
+        Engine::MariaDb => (
+            "ck.CHECK_CLAUSE",
+            "NULL",
+            "LEFT JOIN information_schema.CHECK_CONSTRAINTS AS ck
+                 ON tc.CONSTRAINT_TYPE = 'CHECK'
+                AND BINARY ck.CONSTRAINT_SCHEMA = BINARY tc.TABLE_SCHEMA
+                AND BINARY ck.TABLE_NAME = BINARY tc.TABLE_NAME
+                AND BINARY ck.CONSTRAINT_NAME = BINARY tc.CONSTRAINT_NAME",
+        ),
+        Engine::MySql if conn.server_version() >= (8, 0, 16) => (
+            "ck.CHECK_CLAUSE",
+            "tc.ENFORCED",
+            "LEFT JOIN information_schema.CHECK_CONSTRAINTS AS ck
+                 ON tc.CONSTRAINT_TYPE = 'CHECK'
+                AND BINARY ck.CONSTRAINT_SCHEMA = BINARY tc.TABLE_SCHEMA
+                AND BINARY ck.CONSTRAINT_NAME = BINARY tc.CONSTRAINT_NAME",
+        ),
+        Engine::MySql => ("NULL", "NULL", ""),
+    };
     let rows = budget
         .rows(
             conn,
-            "SELECT tc.CONSTRAINT_NAME, tc.CONSTRAINT_TYPE, k.COLUMN_NAME,
+            &format!("SELECT tc.CONSTRAINT_NAME, tc.CONSTRAINT_TYPE, k.COLUMN_NAME,
                     k.REFERENCED_TABLE_SCHEMA, k.REFERENCED_TABLE_NAME, k.REFERENCED_COLUMN_NAME,
-                    fk.UPDATE_RULE, fk.DELETE_RULE, fk.MATCH_OPTION, ck.CHECK_CLAUSE
+                    fk.UPDATE_RULE, fk.DELETE_RULE, fk.MATCH_OPTION, {check_expression} AS CHECK_CLAUSE,
+                    {enforced} AS ENFORCED
                FROM information_schema.TABLE_CONSTRAINTS AS tc
                LEFT JOIN information_schema.KEY_COLUMN_USAGE AS k
                  ON BINARY k.TABLE_SCHEMA = BINARY tc.TABLE_SCHEMA
@@ -944,13 +1100,9 @@ async fn read_constraints(
                 AND BINARY fk.CONSTRAINT_SCHEMA = BINARY tc.TABLE_SCHEMA
                 AND BINARY fk.TABLE_NAME = BINARY tc.TABLE_NAME
                 AND BINARY fk.CONSTRAINT_NAME = BINARY tc.CONSTRAINT_NAME
-               LEFT JOIN information_schema.CHECK_CONSTRAINTS AS ck
-                 ON tc.CONSTRAINT_TYPE = 'CHECK'
-                AND BINARY ck.CONSTRAINT_SCHEMA = BINARY tc.TABLE_SCHEMA
-                AND BINARY ck.TABLE_NAME = BINARY tc.TABLE_NAME
-                AND BINARY ck.CONSTRAINT_NAME = BINARY tc.CONSTRAINT_NAME
+               {check_join}
               WHERE BINARY tc.TABLE_SCHEMA = BINARY ? AND BINARY tc.TABLE_NAME = BINARY ?
-              ORDER BY BINARY tc.CONSTRAINT_TYPE, BINARY tc.CONSTRAINT_NAME, k.ORDINAL_POSITION",
+              ORDER BY BINARY tc.CONSTRAINT_TYPE, BINARY tc.CONSTRAINT_NAME, k.ORDINAL_POSITION"),
             target,
         )
         .await?;
@@ -971,6 +1123,7 @@ async fn read_constraints(
                         ("DELETE_RULE", "on_delete"),
                         ("MATCH_OPTION", "match"),
                         ("CHECK_CLAUSE", "expression"),
+                        ("ENFORCED", "enforced"),
                     ],
                 )?,
                 kind,
@@ -1005,11 +1158,13 @@ async fn recovery_marker(conn: &mut Conn) -> Result<RecoveryMarker> {
         String,
         Option<String>,
     );
+    let engine = Engine::on(conn);
+    let server_identity = engine.server_id();
     let identity: Option<Identity> = conn
-        .query_first(
-            "SELECT VERSION(), @@GLOBAL.server_uid, @@GLOBAL.hostname, @@GLOBAL.datadir,
+        .query_first(format!(
+            "SELECT VERSION(), {server_identity}, @@GLOBAL.hostname, @@GLOBAL.datadir,
                     @@GLOBAL.port, @@GLOBAL.server_id, USER(), CURRENT_USER(), @@proxy_user",
-        )
+        ))
         .await
         .map_err(map)?;
     let Some((version, Some(uid), host, dir, port, server_id, login, account, None)) = identity
@@ -1019,7 +1174,7 @@ async fn recovery_marker(conn: &mut Conn) -> Result<RecoveryMarker> {
     let Some((username, _)) = account.rsplit_once('@') else {
         return Err(schema::unsupported());
     };
-    if !version.contains("MariaDB")
+    if !engine.accepts(&version, conn.server_version())
         || uid.is_empty()
         || username.is_empty()
         || login.rsplit_once('@').map(|(name, _)| name) != Some(username)
@@ -1039,7 +1194,10 @@ async fn recovery_marker(conn: &mut Conn) -> Result<RecoveryMarker> {
     }
     let mut scope = Vec::new();
     for part in [
-        "mariadb.schema.recovery.v1",
+        match engine {
+            Engine::MariaDb => "mariadb.schema.recovery.v1",
+            Engine::MySql => "mysql.schema.recovery.v1",
+        },
         &uid,
         &host,
         &dir,

@@ -5,11 +5,15 @@ use std::time::Duration;
 
 use sqarvo_common::{Error, ErrorCategory, ErrorCode, QueryId, Result, TransactionId};
 use sqarvo_connection::{SessionHandle, TransactionStatus};
-use sqarvo_driver_api::{IsolationLevel, ParameterizedExecuteRequest, TransactionOptions};
+use sqarvo_driver_api::{
+    ExecutionStart, IsolationLevel, ParameterizedExecuteRequest, TransactionOptions,
+};
 use sqarvo_query_engine::QueryRegistry;
 use tokio::time::Instant;
 
 use crate::policy::write::{WritePlan, check_generated_sql, prepare_sql};
+
+use super::postgresql_write::{self, Purpose};
 
 /// Separate budget for resolving a transaction after DML has stopped.
 pub(crate) const TERMINAL_BUDGET: Duration = Duration::from_secs(5);
@@ -53,13 +57,16 @@ pub async fn execute(
     preflight: impl AsyncFnOnce(&SessionHandle, &WritePlan, QueryId) -> Result<Option<u64>>,
     before_commit: impl AsyncFnOnce(u64) -> Result<()>,
 ) -> TransactionOutcome {
+    if handle.summary().driver_id.as_str() == "postgresql" {
+        return TransactionOutcome::NotStarted(postgresql_policy_required());
+    }
     execute_inner(
         handle,
         queries,
         plan,
         timeout,
         cancelled,
-        preflight,
+        async |handle, plan, query_id, _| preflight(handle, plan, query_id).await,
         before_commit,
         || None::<std::future::Ready<Result<()>>>,
     )
@@ -74,12 +81,12 @@ pub(super) async fn execute_inner<Policy, Authorization: Future<Output = Result<
     plan: &WritePlan,
     timeout: Duration,
     cancelled: impl Future<Output = ()>,
-    preflight: impl AsyncFnOnce(&SessionHandle, &WritePlan, QueryId) -> Result<Option<u64>>,
+    preflight: impl AsyncFnOnce(&SessionHandle, &WritePlan, QueryId, Option<u64>) -> Result<Option<u64>>,
     before_commit: impl AsyncFnOnce(u64) -> Result<()>,
     authorize: impl Fn() -> Option<Authorization>,
 ) -> TransactionOutcome {
     let deadline = Instant::now() + timeout;
-    let (sql, params) = match prepare(handle, plan) {
+    let statement = match select_statement(handle, plan, None) {
         Ok(statement) => statement,
         Err(error) => return TransactionOutcome::NotStarted(error),
     };
@@ -95,7 +102,7 @@ pub(super) async fn execute_inner<Policy, Authorization: Future<Output = Result<
             handle,
             queries,
             plan,
-            (sql, params),
+            statement,
             deadline,
             cancelled.as_mut(),
             preflight,
@@ -142,7 +149,7 @@ pub(super) async fn execute_inner<Policy, Authorization: Future<Output = Result<
 
 // A failed enqueue leaves the transaction open for rollback. After a successful enqueue,
 // a missing or unsuccessful acknowledgement retains the existing unknown-commit outcome.
-async fn commit_once<Policy>(
+pub(super) async fn commit_once<Policy>(
     handle: &SessionHandle,
     transaction: TransactionId,
     policy: Option<Policy>,
@@ -159,16 +166,21 @@ async fn commit_once<Policy>(
         )
         .await
     };
+    if !confirmed && handle.summary().driver_id.as_str() == "postgresql" {
+        // A subsequent disconnect must not send another command on this transport.
+        let _ = tokio::time::timeout(TERMINAL_BUDGET, handle.abort_isolated()).await;
+    }
     Ok(confirmed)
 }
 
-/// Execute one checked statement inside an already open, exclusively owned transaction.
+/// Exercise the legacy statement route in tests.
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)] // Keep the statement budget and driver context explicit.
 pub(super) async fn execute_statement(
     handle: &SessionHandle,
     queries: &QueryRegistry,
     plan: &WritePlan,
-    statement: PreparedStatement,
+    statement: (String, Vec<sqarvo_driver_api::Value>),
     deadline: Instant,
     cancelled: std::pin::Pin<&mut impl Future<Output = ()>>,
     preflight: impl AsyncFnOnce(&SessionHandle, &WritePlan, QueryId) -> Result<Option<u64>>,
@@ -178,10 +190,10 @@ pub(super) async fn execute_statement(
         handle,
         queries,
         plan,
-        statement,
+        PreparedStatement::Legacy(statement.0, statement.1),
         deadline,
         cancelled,
-        preflight,
+        async |handle, plan, query_id, _| preflight(handle, plan, query_id).await,
         affected,
         None::<(TransactionId, std::future::Ready<Result<()>>)>,
     )
@@ -189,29 +201,49 @@ pub(super) async fn execute_statement(
 }
 
 #[allow(clippy::too_many_arguments)] // Keep the statement budget and driver context explicit.
-async fn execute_statement_inner<Policy>(
+pub(super) async fn execute_statement_inner<Policy>(
     handle: &SessionHandle,
     queries: &QueryRegistry,
     plan: &WritePlan,
     statement: PreparedStatement,
     deadline: Instant,
     mut cancelled: std::pin::Pin<&mut impl Future<Output = ()>>,
-    preflight: impl AsyncFnOnce(&SessionHandle, &WritePlan, QueryId) -> Result<Option<u64>>,
+    preflight: impl AsyncFnOnce(&SessionHandle, &WritePlan, QueryId, Option<u64>) -> Result<Option<u64>>,
     affected: &mut Option<u64>,
     authorization: Option<(TransactionId, impl Future<Output = Result<Policy>>)>,
 ) -> Result<u64> {
-    let query_id = queries.register(handle.summary().session_id)?;
-    let expected = tokio::select! {
+    let session = handle.summary();
+    let mysql = session.driver_id.as_str() == "mysql";
+    if matches!(statement, PreparedStatement::PostgreSql(_)) && authorization.is_none() {
+        return Err(postgresql_policy_required());
+    }
+    let query_id = queries.register(session.session_id)?;
+    let prepared = tokio::select! {
         biased;
         () = cancelled.as_mut() => Err(cancelled_error()),
         () = tokio::time::sleep_until(deadline) => Err(timeout_error()),
-        result = preflight(handle, plan, query_id) => result,
+        result = async {
+            if mysql {
+                super::mysql::require_observable_write_diagnostics(handle, query_id).await?;
+            }
+            let (sql, params, native_rows) = match statement {
+                PreparedStatement::Legacy(sql, params) => (sql, params, None),
+                PreparedStatement::PostgreSql(expected_schema) => {
+                    let (sql, params, rows) = postgresql_write::inspect(
+                        handle, plan, &plan.database, expected_schema, Purpose::Execute, query_id, deadline
+                    ).await?.into_statement()?;
+                    (sql, params, Some(rows))
+                }
+            };
+            let verified = preflight(handle, plan, query_id, native_rows).await?;
+            Ok((sql, params, native_rows, native_rows.or(verified)))
+        } => result,
     };
     let _ = queries.complete(&query_id);
-    let expected = match expected {
-        Ok(expected) => expected,
+    let (sql, params, native_rows, expected) = match prepared {
+        Ok(prepared) => prepared,
         Err(error) => {
-            finish(handle, handle.cancel(&query_id), TERMINAL_BUDGET).await;
+            cancel_query(handle, &query_id).await;
             return Err(error);
         }
     };
@@ -226,51 +258,45 @@ async fn execute_statement_inner<Policy>(
     } else {
         None
     };
-    let query_id = queries.register(handle.summary().session_id)?;
+    let query_id = queries.register(session.session_id)?;
     let request = ParameterizedExecuteRequest {
         query_id,
-        sql: statement.0,
-        params: statement.1,
+        sql,
+        params,
         max_rows: None,
-        timeout: None,
+        timeout: native_rows.map(|_| deadline.saturating_duration_since(Instant::now())),
     };
     let result = tokio::select! {
         biased;
         () = cancelled.as_mut() => Err(cancelled_error()),
         () = tokio::time::sleep_until(deadline) => Err(timeout_error()),
         result = async {
-            if let Some((transaction, lock)) = policy {
+            let start = if let Some((transaction, lock)) = policy {
                 let dispatch = handle.dispatch_parameterized(&transaction, request);
                 drop(lock);
                 dispatch?.await
             } else {
                 handle.execute_parameterized(request).await
+            }?;
+            let count = affected_rows(handle, query_id, &start).await?;
+            *affected = Some(count);
+            if let Some(expected) = native_rows {
+                postgresql_write::verify_dml(&start, expected)?;
             }
+            if mysql {
+                super::mysql::require_clean_write_diagnostics(handle, query_id).await?;
+            }
+            Ok::<_, Error>(count)
         } => Ok(result),
     };
     let _ = queries.complete(&query_id);
-    let start = match result {
+    let count = match result {
         Ok(result) => result?,
         Err(error) => {
-            finish(handle, handle.cancel(&query_id), TERMINAL_BUDGET).await;
+            cancel_query(handle, &query_id).await;
             return Err(error);
         }
     };
-    let [statement] = start.statements.as_slice() else {
-        return Err(Error::internal(
-            "The driver did not return a single write summary",
-        ));
-    };
-    if statement.has_result_set {
-        let _ = handle.close_query(&query_id).await;
-        return Err(Error::internal(
-            "The write unexpectedly returned a result set",
-        ));
-    }
-    let count = statement
-        .rows_affected
-        .ok_or_else(|| Error::internal("The driver did not return the affected row count"))?;
-    *affected = Some(count);
     if count > plan.action.max_rows() as u64 {
         return Err(Error::resource_exhausted(
             ErrorCode::MCP_INVALID_ARGUMENT,
@@ -286,7 +312,50 @@ async fn execute_statement_inner<Policy>(
     Ok(count)
 }
 
-type PreparedStatement = (String, Vec<sqarvo_driver_api::Value>);
+async fn affected_rows(handle: &SessionHandle, id: QueryId, start: &ExecutionStart) -> Result<u64> {
+    let [statement] = start.statements.as_slice() else {
+        return Err(Error::internal(
+            "The driver did not return a single write summary",
+        ));
+    };
+    if statement.index != 0 || statement.has_result_set || start.first_batch.is_some() {
+        let _ = handle.close_query(&id).await;
+        return Err(Error::internal(
+            "The write unexpectedly returned a result set",
+        ));
+    }
+    statement
+        .rows_affected
+        .ok_or_else(|| Error::internal("The driver did not return the affected row count"))
+}
+
+pub(super) enum PreparedStatement {
+    Legacy(String, Vec<sqarvo_driver_api::Value>),
+    PostgreSql(Option<postgresql_write::SchemaOid>),
+}
+
+pub(super) fn transaction_options(handle: &SessionHandle, read_only: bool) -> TransactionOptions {
+    if handle.summary().driver_id.as_str() == "postgresql" {
+        let purpose = if read_only {
+            Purpose::Preview
+        } else {
+            Purpose::Execute
+        };
+        purpose.transaction_options()
+    } else {
+        TransactionOptions {
+            isolation: IsolationLevel::Serializable,
+            read_only,
+        }
+    }
+}
+
+pub(super) async fn cancel_query(handle: &SessionHandle, id: &QueryId) {
+    let settled = finish(handle, handle.cancel(id), TERMINAL_BUDGET).await;
+    if !settled && handle.summary().driver_id.as_str() == "postgresql" {
+        let _ = tokio::time::timeout(TERMINAL_BUDGET, handle.abort_isolated()).await;
+    }
+}
 
 /// Begin a transaction without letting an unacknowledged BEGIN proceed to DML.
 pub(super) async fn begin(
@@ -299,12 +368,14 @@ pub(super) async fn begin(
         biased;
         () = cancelled => cancelled_error(),
         () = tokio::time::sleep_until(deadline) => timeout_error(),
-        result = handle.begin_transaction(TransactionOptions {
-            isolation: IsolationLevel::Serializable,
-            read_only,
-        }) => return result,
+        result = async {
+            if handle.summary().driver_id.as_str() == "mysql" {
+                super::mysql::require_strict_write_mode(handle).await?;
+            }
+            handle.begin_transaction(transaction_options(handle, read_only)).await
+        } => return result,
     };
-    handle.abort_isolated().await;
+    let _ = tokio::time::timeout(TERMINAL_BUDGET, handle.abort_isolated()).await;
     Err(error)
 }
 
@@ -318,12 +389,34 @@ pub(super) async fn finish(
     if let Ok(result) = tokio::time::timeout(budget, command).await {
         result.is_ok()
     } else {
-        handle.abort_isolated().await;
+        let _ = tokio::time::timeout(TERMINAL_BUDGET, handle.abort_isolated()).await;
         false
     }
 }
 
-pub(super) fn prepare(handle: &SessionHandle, plan: &WritePlan) -> Result<PreparedStatement> {
+pub(super) fn select_statement(
+    handle: &SessionHandle,
+    plan: &WritePlan,
+    expected_schema: Option<postgresql_write::SchemaOid>,
+) -> Result<PreparedStatement> {
+    if handle.summary().driver_id.as_str() == "postgresql" {
+        postgresql_write::validate_selection(&plan.database, plan.schema.as_deref())?;
+        return Ok(PreparedStatement::PostgreSql(expected_schema));
+    }
+    let (sql, params) = prepare(handle, plan)?;
+    Ok(PreparedStatement::Legacy(sql, params))
+}
+
+pub(super) fn prepare(
+    handle: &SessionHandle,
+    plan: &WritePlan,
+) -> Result<(String, Vec<sqarvo_driver_api::Value>)> {
+    if plan.schema.is_some() {
+        return Err(Error::invalid_argument(
+            ErrorCode::MCP_INVALID_ARGUMENT,
+            "A schema selector is available only for PostgreSQL structured writes",
+        ));
+    }
     let unsupported = || {
         Error::unsupported(
             ErrorCode::CAPABILITY_UNSUPPORTED,
@@ -339,6 +432,13 @@ pub(super) fn prepare(handle: &SessionHandle, plan: &WritePlan) -> Result<Prepar
     })?;
     check_generated_sql(plan, dialect, &sql, &params)?;
     Ok((sql, params))
+}
+
+fn postgresql_policy_required() -> Error {
+    Error::unsupported(
+        ErrorCode::CAPABILITY_UNSUPPORTED,
+        "PostgreSQL structured writes require guarded native dispatch",
+    )
 }
 
 fn timeout_error() -> Error {

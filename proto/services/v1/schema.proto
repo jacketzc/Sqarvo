@@ -63,6 +63,8 @@ message SchemaSessionBinding {
 enum SchemaSessionPurpose {
   SCHEMA_SESSION_PURPOSE_UNSPECIFIED = 0;
   SCHEMA_SESSION_PURPOSE_STRUCTURE = 1;
+  // Ordinary session bound to the verified profile and physical database.
+  SCHEMA_SESSION_PURPOSE_PROFILE = 2;
 }
 
 enum SchemaObjectKind {

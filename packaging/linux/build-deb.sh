@@ -55,10 +55,13 @@ export SQARVO_EXPECTED_SOURCE_COMMIT="$SOURCE_COMMIT"
 
 command -v dpkg-deb >/dev/null || die "缺少 dpkg-deb（apt install dpkg）"
 command -v dpkg-shlibdeps >/dev/null || die "缺少 dpkg-shlibdeps（apt install dpkg-dev）"
+command -v readelf >/dev/null || die "缺少 readelf（apt install binutils）"
 
 if [ "$BUILD" = "1" ]; then
   step "构建后端（release）"
-  ( cd "$REPO_ROOT/backend" && cargo build --locked --release -p sqarvo-backend-service -p sqarvo-mcp )
+  ( cd "$REPO_ROOT/backend" && cargo build --locked --release \
+      -p sqarvo-backend-service -p sqarvo-mcp \
+      --features sqarvo-backend-service/odbc18,sqarvo-mcp/odbc18 )
   step "构建前端（release）"
   ( cd "$REPO_ROOT/frontend/linux" && cargo build --locked --release )
 elif [ "$BUILD" = "0" ]; then
@@ -82,6 +85,11 @@ for bin in "$FRONTEND_BIN" "$BACKEND_BIN" "$MCP_BIN"; do
   staged="$PKG/usr/bin/${bin##*/}"
   install -Dm755 "$bin" "$staged"
   verify_program_build_info "$staged" "$VERSION" "$SOURCE_COMMIT" || die "构建来源验收失败，请重新构建"
+done
+for program in sqarvo-backend sqarvo-mcp; do
+  dynamic_section=$(LC_ALL=C readelf -d "$PKG/usr/bin/$program") || die "无法读取 $program 的动态依赖"
+  grep -Eq '\(NEEDED\).*\[libodbc\.so\.2\]$' <<< "$dynamic_section" \
+    || die "$program 没有实际链接 unixODBC（libodbc.so.2），请启用对应的 odbc18 feature 重建"
 done
 mkdir -p "$(dirname -- "$PKG$BUILD_INFO_PATH")"
 build_info_json "$VERSION" "$SOURCE_COMMIT" > "$PKG$BUILD_INFO_PATH"
@@ -143,6 +151,8 @@ SHLIBS=$( cd "$WORK/shlibs" && dpkg-shlibdeps -O \
   | sed -n 's/^shlibs:Depends=//p' )
 
 [ -n "$SHLIBS" ] || die "dpkg-shlibdeps 未给出依赖"
+[[ ",$SHLIBS," =~ ,[[:space:]]*libodbc2([[:space:]]|,) ]] \
+  || die "dpkg-shlibdeps 未解析出 unixODBC 的 libodbc2 包依赖"
 
 # shlibs 只声明库 ABI 的最低版本；这里按实际编译期要求抬到 GTK 4.16 / libadwaita 1.6
 # （见 frontend/linux/README.md「依赖」），其余保持 shlibs 的结果。
@@ -192,8 +202,8 @@ Description: 轻量原生数据库客户端（GTK4 + libadwaita）
  The Linux frontend uses GTK4, libadwaita and GtkSourceView, and talks to a local
  Rust backend over a Unix domain socket (gRPC).
  .
- 本包同时安装前端与后端；当前版本提供 SQLite 与 MariaDB 驱动、SQL 工作区、
- 对象树、DDL 查看与表数据浏览/编辑。Windows 与 macOS 前端尚未提供。
+ 本包安装桌面端、伴生后端与 MCP 服务。各数据库的功能范围见版本说明。
+ 使用 SQL Server 需要独立安装并注册 Microsoft ODBC Driver 18。
 EOF
 
 step "打包"

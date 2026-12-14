@@ -16,6 +16,7 @@
 ```rust
 pub trait Driver: Send + Sync {
     fn descriptor(&self) -> &DriverDescriptor;
+    fn catalog_requires_connection(&self) -> bool { false }
     async fn test_connection(
         &self,
         params: &ConnectionParams,
@@ -146,6 +147,10 @@ pub trait MetadataProvider: Send + Sync {
 
 MCP V2.3 新增有界对象目录页、字段属性、索引键项、外键、约束、原生对象定义和表统计。
 这些读取使用 `MetadataRead` 将同一逻辑请求的 Query ID 和取消状态传到会话 worker。
+SQL Server 的目录读取和 DDL 定义读取分别通过 `list_children_for_read` 和 `ddl_for_read` 将同一个
+请求 ID 交给 ODBC 操作。连续的 Database、Schema 和对象查找复用该 ID，每一步结算后才调度下一步。
+驱动通过 `DriverSession::is_retiring` 报告会话已停止接纳操作。SQL Server 在释放在途操作前发布退役状态，
+使取消分批读取的调用方能够在本次清理中移除该会话。
 缺少相应能力的驱动默认返回 `capability.unsupported`。旧 `ColumnMeta`、`ddl` 和
 `list_children` 仍服务 gRPC 及结果集。见 [ADR 0040](../decisions/0040-mcp-schema-intelligence.md)。
 
@@ -486,15 +491,20 @@ pub struct InsertReport { pub results: Vec<InsertRowResult>, pub deferred: usize
 
 ## 已实现能力与待补边界
 
-- PostgreSQL 驱动（连接请求返回 `driver.not_found`）；
-- 两驱动都没有独立 schema 层。各类对象可列表、可展开及可读原文的范围分别见
+- PostgreSQL 在 v0.2.3.5 支持独立的 Database 物理连接及 Schema 作用域。校验 TLS 时验证证书和主机名。
+  元数据 SPI 可重建表和视图定义并标明来源。SQL 编辑器仍可执行原生 DDL。
+  受管表、视图、MCP DDL 及相应回执恢复延后，驱动保留受管入口的拒绝语义。
+  见 [v0.2.3.5 支持矩阵](../releases/v0.2.3.5.md#数据库支持矩阵)。
+- MySQL 在 MariaDB 驱动 crate 内提供独立驱动注册，保留各自的能力与方言。SQL Server 的启用构建
+  通过系统 ODBC Driver Manager 查找 Microsoft ODBC Driver 18。[SQL Server 安装说明](../../packaging/linux/README.md#sql-server-客户端)
+- SQLite 与 MariaDB 没有独立 schema 层。各类对象可列表、可展开及可读原文的范围分别见
   [SQLite](sqlite.md) 和 [MariaDB](mariadb.md)；
-- 表数据浏览与行编辑：两驱动已实现（`table_data()` 返回 provider，`supports_row_edits()`
+- SQLite 与 MariaDB 表数据浏览和行编辑（`table_data()` 返回 provider，`supports_row_edits()`
   为 `true`），`Capabilities.row_editing` 已在 `ListDrivers` 中展示；**插入新行**
   （`insert_rows`，契约见 #81 / ADR 0019）已由 #85 在两驱动落地：
   `supports_row_insertion()` 为 `true`，参数化 `INSERT`、自增/默认值、唯一与 NOT NULL
   错误码、整批原子（隐式事务 / savepoint）见各驱动文档。非主键排序走 offset 浏览，兼容游标仍按主键顺序；
-- 参数化执行的 gRPC RPC：SPI（`execute_parameterized`）两驱动已实现，查询侧的参数化 RPC
+- 参数化执行的 gRPC RPC：SQLite、MariaDB 与 PostgreSQL 的 SPI 支持 `execute_parameterized`，查询侧的参数化 RPC
   留给 S7；
 - MariaDB 驱动的单次执行超时（请求时明确返回 `capability.unsupported`）；
 - 旧 gRPC 元数据列表的服务端分页（旧路径在内存切页）；

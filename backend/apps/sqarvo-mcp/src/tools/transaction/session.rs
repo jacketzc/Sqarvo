@@ -5,17 +5,17 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use sqarvo_common::{Error, ErrorCategory, ErrorCode, Result, TransactionId};
+use sqarvo_common::{Error, ErrorCategory, ErrorCode, QueryId, Result, TransactionId};
 use sqarvo_connection::SessionHandle;
-use sqarvo_local_store::profiles::ProfileDocument;
+use sqarvo_local_store::{ConnectionProfile, profiles::ProfileDocument};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use tokio::sync::mpsc;
 use tokio::time::{Instant, timeout, timeout_at};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use super::super::{write, write_preflight, write_transaction};
-use super::{Begin, denied, invalid};
+use super::super::{postgresql_write, write, write_preflight, write_transaction};
+use super::{Begin, Isolation, denied, invalid};
 use crate::access::OperationType;
 use crate::audit::{AuditRecord, TransactionAudit};
 use crate::policy::write::WritePlan;
@@ -33,8 +33,8 @@ struct Target {
     id: Uuid,
     alias: String,
     database: String,
-    profile: Uuid,
-    profile_revision: u64,
+    schema: Option<String>,
+    profile: ConnectionProfile,
     document_revision: u64,
 }
 
@@ -43,9 +43,7 @@ impl Target {
         if !document.mcp.enabled
             || document.mcp.read_only
             || document.revision != self.document_revision
-            || !document.profiles.iter().any(|profile| {
-                profile.profile_id == self.profile && profile.revision == self.profile_revision
-            })
+            || !document.profiles.contains(&self.profile)
         {
             return Err(denied(
                 "Transaction authorization or the connection profile changed",
@@ -58,7 +56,7 @@ impl Target {
         let authorization = server
             .access()
             .guard()
-            .authorize_request(operation, Some(self.profile.to_string()))
+            .authorize_write_request(operation, self.profile.profile_id.to_string())
             .await
             .map_err(|_| Stop::Revoked.error())?;
         self.check(authorization.document())?;
@@ -68,9 +66,26 @@ impl Target {
         Ok(())
     }
 
+    fn postgres(&self) -> bool {
+        self.schema.is_some()
+    }
+
+    async fn lock_for_write(&self, server: &ServerContext) -> Result<impl Send + use<>> {
+        let (document, lock) = server
+            .access()
+            .guard()
+            .transaction_snapshot()
+            .await
+            .map_err(|_| Stop::Revoked.error())?;
+        self.check(&document)?;
+        server.access().require_write_profile(&self.profile)?;
+        Ok(lock)
+    }
+
     async fn audit(&self, server: &ServerContext, request: &str, event: Event<'_>) -> bool {
         let mut record = AuditRecord::new(request, event.name)
-            .with_target(Some(&self.alias), Some(&self.database));
+            .with_target(Some(&self.alias), Some(&self.database))
+            .with_schema(self.schema.as_deref());
         if let Some(error) = event.error {
             record = record.failed(error);
         }
@@ -117,10 +132,12 @@ impl Event<'_> {
 struct Open {
     handle: SessionHandle,
     driver_id: TransactionId,
+    schema_oid: Option<postgresql_write::SchemaOid>,
     deadline: Instant,
     idle_deadline: Instant,
     operations: HashSet<String>,
     rows: u64,
+    row_limit_exceeded: bool,
     failed: bool,
 }
 
@@ -183,28 +200,11 @@ pub(super) async fn run(
             return;
         }
     };
-    let stop = if Instant::now() >= open.idle_deadline {
-        Some(Stop::Expired)
-    } else if cancellation.is_cancelled()
-        || owner.lifetime.is_cancelled()
-        || server.transactions.shutdown.is_cancelled()
-    {
-        Some(Stop::Cancelled)
-    } else {
-        None
-    };
-    let mut end = if let Some(stop) = stop {
-        End { request, reply: Some(reply), ..End::automatic(stop) }
-    } else if reply.send(Ok(json!({
-        "request_id": request, "transaction_id": id, "connection_alias": target.alias,
-        "database": target.database, "isolation_level": "serializable",
-        "expires_at": timestamp(open.deadline), "idle_expires_at": timestamp(open.idle_deadline),
-        "state": "open",
-    }))).is_err() {
-        End::automatic(Stop::Cancelled)
-    } else {
-        manage(server, owner, &target, &mut open, &mut commands).await
-    };
+    let mut end =
+        match publish_open(server, owner, &target, &open, request, &cancellation, reply).await {
+            Some(end) => end,
+            None => manage(server, owner, &target, &mut open, &mut commands).await,
+        };
     let (state, audit_warning) = terminate(server, owner, &target, &open, &mut end).await;
     server
         .transactions
@@ -221,6 +221,77 @@ pub(super) async fn run(
     complete(&target, &open, end, state, audit_warning, cleanup_warning);
 }
 
+async fn publish_open(
+    server: &ServerContext,
+    owner: &Owner,
+    target: &Target,
+    open: &Open,
+    request: String,
+    cancellation: &CancellationToken,
+    reply: Reply,
+) -> Option<End> {
+    // The namespace lookup and its audit ran without the profile lock. Order the
+    // open reply against revocation after the lookup, holding the lock only for the send.
+    let _policy = if target.postgres() {
+        let budget = open
+            .idle_deadline
+            .min(Instant::now() + server.access().limits().query_timeout);
+        let policy = tokio::select! {
+            biased;
+            () = service_stop(server, owner) => Err(cancelled()),
+            () = cancellation.cancelled() => Err(cancelled()),
+            result = timeout_at(budget, target.lock_for_write(server)) => {
+                result.unwrap_or_else(|_| Err(expired()))
+            }
+        };
+        match policy {
+            Ok(lock) => Some(lock),
+            Err(error) => {
+                return Some(End {
+                    request,
+                    reply: Some(reply),
+                    cause: Some(error),
+                    stop: None,
+                    commit: false,
+                    cancellation: None,
+                });
+            }
+        }
+    } else {
+        None
+    };
+    let stop = if Instant::now() >= open.idle_deadline {
+        Some(Stop::Expired)
+    } else if cancellation.is_cancelled()
+        || owner.lifetime.is_cancelled()
+        || server.transactions.shutdown.is_cancelled()
+    {
+        Some(Stop::Cancelled)
+    } else {
+        None
+    };
+    if let Some(stop) = stop {
+        return Some(End {
+            request,
+            reply: Some(reply),
+            ..End::automatic(stop)
+        });
+    }
+    let mut started = json!({
+        "request_id": request, "transaction_id": target.id, "connection_alias": target.alias,
+        "database": target.database, "isolation_level": if target.postgres() { "read_committed" } else { "serializable" },
+        "expires_at": timestamp(open.deadline), "idle_expires_at": timestamp(open.idle_deadline),
+        "state": "open",
+    });
+    if let Some(schema) = &target.schema {
+        started["schema"] = json!(schema);
+    }
+    reply
+        .send(Ok(started))
+        .is_err()
+        .then(|| End::automatic(Stop::Cancelled))
+}
+
 async fn initialize(
     server: &Arc<ServerContext>,
     id: Uuid,
@@ -232,7 +303,8 @@ async fn initialize(
     let Begin {
         connection_alias,
         database,
-        _isolation_level: _,
+        schema,
+        isolation_level,
         timeout_seconds,
     } = args;
     let seconds = timeout_seconds.unwrap_or(LIFETIME_SECONDS);
@@ -250,19 +322,18 @@ async fn initialize(
         biased;
         () = &mut stop => return Err(cancelled()),
         result = timeout_at(setup_deadline, async {
-            let (mut profile, revision) = access.guard().transaction_profile(connection_alias.clone()).await?;
+            let (profile, revision) = access.guard().transaction_profile(connection_alias.clone()).await?;
             access.require_write_profile(&profile)?;
-            match profile.params.driver_id.as_str() {
-                "sqlite" if database == "main" => {}
-                "mariadb" if write_preflight::mariadb_target_segment(&database) => {
-                    profile.params.database = Some(database.clone());
-                }
-                _ => return Err(invalid("The driver does not support the specified transaction database")),
+            let mut params = profile.params.clone();
+            if let Some(database) = transaction_database(
+                params.driver_id.as_str(), &database, schema.as_deref(), isolation_level,
+            )? {
+                params.database = Some(database.to_owned());
             }
             Ok::<_, Error>((Target {
-                id, alias: connection_alias, database, profile: profile.profile_id,
-                profile_revision: profile.revision, document_revision: revision,
-            }, profile.params))
+                id, alias: connection_alias, database, schema, profile,
+                document_revision: revision,
+            }, params))
         }) => result.map_err(|_| expired())??,
     };
     let session = tokio::select! {
@@ -276,7 +347,7 @@ async fn initialize(
                 return Err(write::audit_unavailable());
             }
             target.reauthorize(server, OperationType::Insert).await?;
-            access.sessions().connect_isolated(target.profile.to_string(), params).await
+            access.sessions().connect_isolated(target.profile.profile_id.to_string(), params).await
         }) => result.unwrap_or_else(|_| Err(expired())),
     };
     let session = match session {
@@ -327,6 +398,43 @@ async fn initialize(
     Ok((target, session, Ok(open)))
 }
 
+fn transaction_database<'a>(
+    driver: &str,
+    database: &'a str,
+    schema: Option<&str>,
+    requested: Option<Isolation>,
+) -> Result<Option<&'a str>> {
+    let postgres = driver == "postgresql";
+    let supported = if postgres {
+        Isolation::ReadCommitted
+    } else {
+        Isolation::Serializable
+    };
+    if requested.is_some_and(|requested| requested != supported) {
+        return Err(invalid(
+            "The requested isolation level is unsupported for this structured transaction",
+        ));
+    }
+    if postgres {
+        postgresql_write::validate_selection(database, schema)?;
+        return Ok(Some(database));
+    }
+    if schema.is_some() {
+        return Err(invalid(
+            "A schema selector is available only for PostgreSQL structured writes",
+        ));
+    }
+    match driver {
+        "sqlite" if database == "main" => Ok(None),
+        driver if write_preflight::network_transaction_database(driver, database) => {
+            Ok(Some(database))
+        }
+        _ => Err(invalid(
+            "The driver does not support the specified transaction database",
+        )),
+    }
+}
+
 async fn start(
     server: &ServerContext,
     target: &Target,
@@ -342,19 +450,53 @@ async fn start(
         () = &mut stop => return Err(cancelled()),
         result = timeout_at(budget, async {
             let permit = access.acquire_permit().await?;
-            let (snapshot, _lock) = access.guard().transaction_snapshot().await?;
+            let (snapshot, lock) = access.guard().transaction_snapshot().await?;
             target.check(&snapshot)?;
+            drop(lock);
+            if handle.summary().driver_id.as_str() == "mysql" {
+                crate::tools::mysql::require_version(&handle, QueryId::new()).await?;
+            }
             Ok::<_, Error>(permit)
         }) => result.map_err(|_| expired())??,
     };
-    let driver = write_transaction::begin(&handle, false, budget, stop).await?;
+    let driver = write_transaction::begin(&handle, false, budget, &mut stop).await?;
+    let schema_oid = if let Some(schema) = &target.schema {
+        let id = QueryId::new();
+        let admission = tokio::select! {
+            biased;
+            () = &mut stop => Err(cancelled()),
+            result = timeout_at(budget, postgresql_write::bind_schema(
+                &handle, &target.database, schema, id, budget,
+            )) => result.unwrap_or_else(|_| Err(expired())),
+        };
+        match admission {
+            Ok(oid) => Some(oid),
+            Err(error) => {
+                write_transaction::cancel_query(&handle, &id).await;
+                if !write_transaction::finish(
+                    &handle,
+                    handle.rollback_isolated_transaction(&driver.transaction_id),
+                    BUDGET,
+                )
+                .await
+                {
+                    server.transactions.mark_unconfirmed();
+                }
+                return Err(error);
+            }
+        }
+    } else {
+        None
+    };
     Ok(Open {
         handle,
         driver_id: driver.transaction_id,
+        schema_oid,
         deadline,
         idle_deadline: deadline.min(Instant::now() + IDLE),
         operations: HashSet::new(),
         rows: 0,
+        row_limit_exceeded: false,
         failed: false,
     })
 }
@@ -372,9 +514,17 @@ impl Disposable {
             let mut closed = true;
             if let Some(handle) = handle {
                 closed = close_connection(handle.close(), handle.abort_isolated()).await;
-            }
-            if !closed && let Some(reservation) = &reservation {
-                reservation.server.transactions.mark_unconfirmed();
+                if !closed {
+                    if let Some(reservation) = &reservation {
+                        reservation.server.transactions.mark_unconfirmed();
+                    }
+                    if handle.summary().driver_id.as_str() == "postgresql" {
+                        // The reservation remains owned until physical exit is confirmed.
+                        while timeout(BUDGET, handle.abort_isolated()).await != Ok(true) {
+                            tokio::time::sleep(Duration::from_millis(200)).await;
+                        }
+                    }
+                }
             }
             closed
         })
@@ -544,7 +694,11 @@ async fn manage(
             } else {
                 None
             };
-            if stop.is_some() || open.rows > MAX_ROWS {
+            if stop.is_some()
+                || open.row_limit_exceeded
+                || open.rows > MAX_ROWS
+                || (target.postgres() && open.failed)
+            {
                 return End {
                     request: command.request_id,
                     reply: Some(command.reply),
@@ -583,13 +737,19 @@ async fn execute(
             !value.is_empty() && value.len() <= 64 && !value.chars().any(char::is_control)
         })
         .ok_or_else(|| invalid("Invalid operation_id"))?;
-    if arguments.contains_key("connection_alias") || arguments.contains_key("database") {
+    if ["connection_alias", "database", "schema"]
+        .into_iter()
+        .any(|key| arguments.contains_key(key))
+    {
         return Err(invalid(
-            "Transaction writes use the connection and database selected at BEGIN",
+            "Transaction writes use the connection, database and schema selected at BEGIN",
         ));
     }
     arguments.insert("connection_alias".into(), json!(target.alias));
     arguments.insert("database".into(), json!(target.database));
+    if let Some(schema) = &target.schema {
+        arguments.insert("schema".into(), json!(schema));
+    }
     let plan = WritePlan::decode(Value::Object(arguments), None)?;
     let op = plan.action.operation();
     let operation = write::label(op);
@@ -624,13 +784,19 @@ async fn execute(
     }
     let rows = result?;
     open.idle_deadline = open.deadline.min(Instant::now() + IDLE);
-    Ok(json!({
+    let mut payload = json!({
         "request_id": command.request_id, "transaction_id": target.id,
         "operation_id": operation_id, "operation": operation, "affected_rows": rows,
         "count_kind": if op == OperationType::Update { "matched" } else { "direct" },
         "operation_count": open.operations.len(), "accumulated_affected_rows": open.rows,
         "idle_expires_at": timestamp(open.idle_deadline), "state": "open",
-    }))
+    });
+    if let Some(schema) = &target.schema {
+        payload["database"] = json!(target.database);
+        payload["schema"] = json!(schema);
+        payload["table"] = json!(plan.table);
+    }
+    Ok(payload)
 }
 
 #[allow(clippy::too_many_arguments)] // The same state and row counter are used for the result audit.
@@ -656,7 +822,7 @@ async fn execute_checked(
             "The transaction has reached its DML operation limit",
         ));
     }
-    let statement = write_transaction::prepare(&open.handle, plan)?;
+    let statement = write_transaction::select_statement(&open.handle, plan, open.schema_oid)?;
     let access = server.access();
     let deadline = open
         .deadline
@@ -690,42 +856,61 @@ async fn execute_checked(
         reason = Some(cancellation.await);
     };
     tokio::pin!(stop);
-    let result = write_transaction::execute_statement(
+    let remaining = MAX_ROWS.saturating_sub(open.rows);
+    let mut row_limit_exceeded = false;
+    let authorization = target
+        .postgres()
+        .then(|| (open.driver_id, target.lock_for_write(server)));
+    let result = write_transaction::execute_statement_inner(
         &open.handle,
         access.queries(),
         plan,
         statement,
         deadline,
         stop.as_mut(),
-        async |handle, plan, query_id| {
-            let rows = write::inspect(handle, plan, query_id)
-                .await?
-                .allowed_rows()?;
-            target.reauthorize(server, plan.action.operation()).await?;
+        async |handle, plan, query_id, native_rows| {
+            let rows = if let Some(rows) = native_rows {
+                rows
+            } else {
+                write::inspect(handle, plan, query_id)
+                    .await?
+                    .allowed_rows()?
+            };
+            row_limit_exceeded = rows > remaining;
+            ensure_row_budget(rows, remaining)?;
+            if native_rows.is_none() {
+                target.reauthorize(server, plan.action.operation()).await?;
+            }
             Ok(Some(rows))
         },
         affected,
+        authorization,
     )
     .await;
+    open.row_limit_exceeded |= row_limit_exceeded;
     if let Some(count) = *affected {
         open.rows = open.rows.saturating_add(count);
     }
     let result = reason
         .map_or(result, |reason| Err(reason.error()))
         .and_then(|rows| {
-            if open.rows > MAX_ROWS {
-                Err(Error::resource_exhausted(
-                    ErrorCode::MCP_INVALID_ARGUMENT,
-                    "The transaction exceeds the cumulative affected row limit",
-                ))
-            } else {
-                Ok(rows)
-            }
+            ensure_row_budget(open.rows, MAX_ROWS)?;
+            Ok(rows)
         });
     if result.is_err() {
         open.failed = true;
     }
     result
+}
+
+fn ensure_row_budget(rows: u64, limit: u64) -> Result<()> {
+    if rows > limit {
+        return Err(Error::resource_exhausted(
+            ErrorCode::MCP_INVALID_ARGUMENT,
+            "The transaction exceeds the cumulative affected row limit",
+        ));
+    }
+    Ok(())
 }
 
 async fn terminate(
@@ -841,14 +1026,18 @@ async fn commit(
     {
         return Err(cancelled());
     }
-    // The shared profile lock covers authorization through dispatch and terminal acknowledgement.
-    let confirmed = write_transaction::finish(
-        &open.handle,
-        open.handle.commit_transaction(&open.driver_id),
-        BUDGET,
-    )
-    .await;
-    drop(lock);
+    let confirmed = if target.postgres() {
+        write_transaction::commit_once(&open.handle, open.driver_id, Some(lock)).await?
+    } else {
+        let confirmed = write_transaction::finish(
+            &open.handle,
+            open.handle.commit_transaction(&open.driver_id),
+            BUDGET,
+        )
+        .await;
+        drop(lock);
+        confirmed
+    };
     let (state, name) = if confirmed {
         ("committed", "transaction_commit")
     } else {

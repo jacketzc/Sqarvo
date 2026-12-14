@@ -841,6 +841,12 @@ impl Toolbar {
             }
             _ => Some(l10n::t("object_tree.target_database_required")),
         };
+        let saved_queries_ready = {
+            let target = self.target.borrow();
+            ready
+                && target.profile_revision.is_some()
+                && matches!(&target.action, TargetState::Available(action) if action.scope.is_some())
+        };
         for (i, key) in [
             "shell.tooltip_kind_tables",
             "shell.tooltip_kind_views",
@@ -852,6 +858,14 @@ impl Toolbar {
         .into_iter()
         .enumerate()
         {
+            let reason = if Self::KINDS[i] == KindShortcut::Queries
+                && self.supported.get()[i]
+                && saved_queries_ready
+            {
+                None
+            } else {
+                reason
+            };
             self.categories[i].set_sensitive(reason.is_none());
             let message = reason.unwrap_or_else(|| l10n::t(key));
             let tooltip = details.map_or_else(

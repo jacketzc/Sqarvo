@@ -446,37 +446,35 @@ impl ExportSource {
     #[must_use]
     pub fn sql_table(&self) -> Option<crate::export::SqlTable> {
         match self {
-            Self::Table(data) => {
-                let object = data.table_reference()?;
-                Some(crate::export::SqlTable {
-                    name: object.name,
-                    dialect: crate::export::SqlDialect::from_driver(
-                        data.driver_id().as_deref().unwrap_or(""),
-                    ),
-                    comment: None,
-                    prelude: None,
-                })
-            }
-            Self::Object { reference, driver } => Some(crate::export::SqlTable {
-                name: reference.name.clone(),
-                dialect: crate::export::SqlDialect::from_driver(driver),
-                comment: None,
-                prelude: None,
-            }),
+            Self::Table(data) => crate::export::SqlTable::from_object(
+                &data.table_reference()?,
+                crate::export::SqlDialect::from_driver(data.driver_id().as_deref().unwrap_or("")),
+            ),
+            Self::Object { reference, driver } => crate::export::SqlTable::from_object(
+                reference,
+                crate::export::SqlDialect::from_driver(driver),
+            ),
             Self::Query(results) => {
-                let detected = results.edit().map(|edit| edit.object.name.clone());
-                let comment = detected
-                    .is_none()
-                    .then(|| l10n::t("dialogs.export_sql_table_comment").to_owned());
+                let dialect = results.dialect();
+                if let Some(edit) = results.edit() {
+                    return crate::export::SqlTable::from_object(&edit.object, dialect);
+                }
                 Some(crate::export::SqlTable {
-                    name: detected.unwrap_or_else(|| "result".to_owned()),
-                    dialect: results.dialect(),
-                    comment,
+                    name: "result".to_owned(),
+                    scope: None,
+                    dialect,
+                    comment: Some(l10n::t("dialogs.export_sql_table_comment").to_owned()),
                     prelude: None,
                 })
             }
         }
     }
+}
+
+pub(crate) fn supports_table_snapshot(driver: &str) -> bool {
+    // The SQL Server SPI does not provide the verified read-only snapshot
+    // required by the whole-table export RPC.
+    driver != crate::backend::database_scope::SQL_SERVER
 }
 
 /// 导出范围（表数据点 EX 时先选它；查询结果没有这个选择）。
@@ -521,6 +519,20 @@ pub fn begin(parent: &gtk::Widget, source: ExportSource, kind: ExportKind) {
                     parent,
                     l10n::t("dialogs.export_notice_no_rows_title"),
                     l10n::t("dialogs.export_notice_query_no_rows_body"),
+                );
+                return;
+            }
+            pick_target(parent, source, Rc::new(plan), kind, false);
+        }
+        (ExportSource::Table(data), _)
+            if !supports_table_snapshot(data.driver_id().as_deref().unwrap_or_default()) =>
+        {
+            let plan = source.plan();
+            if plan.row_count == 0 {
+                show_notice(
+                    parent,
+                    l10n::t("dialogs.export_notice_no_rows_title"),
+                    l10n::t("dialogs.export_notice_table_empty_body"),
                 );
                 return;
             }

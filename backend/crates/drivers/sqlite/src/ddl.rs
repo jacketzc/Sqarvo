@@ -1,12 +1,11 @@
 //! SQLite rendering rules for structured schema changes.
 
-use sqarvo_driver_api::ddl::{ColumnType, IndexScope, Syntax};
+use sqarvo_driver_api::ddl::{ColumnType, Grammar, Syntax};
 
 pub(crate) fn syntax() -> Syntax {
     Syntax {
-        delimiter: '"',
+        grammar: Grammar::Sqlite,
         transactional: true,
-        index_scope: IndexScope::Catalog,
         table_suffix: "",
         inline_identity: true,
         quote: crate::table_data::quote_identifier,
@@ -95,7 +94,7 @@ use sqarvo_common::{Error, ErrorCode, Result};
 use sqarvo_driver_api::ddl::{Action, Change, Index, Inspection, Table, TableColumn};
 
 pub(crate) fn inspect(connection: &Connection, change: &Change) -> Result<Inspection> {
-    if change.database != "main" {
+    if change.database != "main" || change.schema().is_some() {
         return Err(unsupported());
     }
     let table = &change.table;

@@ -6,6 +6,10 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
+[features]
+# Requires the system ODBC Driver Manager at link time. The Microsoft driver is loaded on connect.
+odbc18 = ["sqarvo-drivers/odbc18"]
+
 [[bin]]
 name = "sqarvo-backend"
 path = "src/main.rs"

@@ -80,6 +80,7 @@ async fn exec(access: &AccessService, sql: &str) {
 
 fn sample_params(table: &str, limit: i64) -> query::GetTableSampleParams {
     query::GetTableSampleParams {
+        schema: String::new(),
         connection_alias: "dev".to_owned(),
         database: "main".to_owned(),
         table: table.to_owned(),
@@ -135,6 +136,7 @@ async fn schema_discovery_and_sample_round_trip() {
         &access,
         &schema::ListDatabasesParams {
             connection_alias: "dev".to_owned(),
+            ..schema::ListDatabasesParams::default()
         },
     )
     .await

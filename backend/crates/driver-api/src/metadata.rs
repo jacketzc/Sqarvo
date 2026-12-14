@@ -545,6 +545,14 @@ pub trait MetadataProvider: Send + Sync {
     /// 获取 DDL；数据库不提供时返回 `capability.unsupported`。
     async fn ddl(&self, object: &ObjectRef) -> Result<Ddl>;
 
+    /// Read the DDL definition using the request's native cancellation identity.
+    async fn ddl_for_read(&self, _object: &ObjectRef, _read: &MetadataRead) -> Result<Ddl> {
+        Err(Error::unsupported(
+            ErrorCode::CAPABILITY_UNSUPPORTED,
+            "The driver does not provide cancellable DDL reads",
+        ))
+    }
+
     /// Read a primary key as part of a cancellable metadata request.
     async fn primary_key_for_read(
         &self,
@@ -592,6 +600,20 @@ pub trait MetadataProvider: Send + Sync {
         _page: &PageRequest,
     ) -> Result<Page<ObjectNode>> {
         Err(unsupported_metadata_filtering())
+    }
+
+    /// List one metadata page using the request's native cancellation identity.
+    async fn list_children_for_read(
+        &self,
+        _parent: Option<ObjectRef>,
+        _filter: &ObjectFilter,
+        _page: &PageRequest,
+        _read: &MetadataRead,
+    ) -> Result<Page<ObjectNode>> {
+        Err(Error::unsupported(
+            ErrorCode::CAPABILITY_UNSUPPORTED,
+            "The driver does not provide cancellable child listing",
+        ))
     }
 
     /// List the same child page with any batch properties supported by the driver.

@@ -161,6 +161,10 @@ message ListNodesRequest {
   // Request optional batch properties for the returned page. This projection
   // does not affect ordering, filtering or page tokens. Defaults to false.
   bool include_list_metadata = 4;
+  // Refuse to query the physical session unless it is known to be outside a
+  // transaction. Background editor lookups use this to avoid taking a snapshot
+  // or changing transaction state. Defaults to false.
+  bool require_no_transaction = 5;
 }
 
 message ListNodesResponse {
@@ -172,6 +176,8 @@ message ListNodesResponse {
 
 message GetColumnsRequest {
   ObjectRef object = 1;
+  // Apply the same transaction guard as ListNodesRequest.require_no_transaction.
+  bool require_no_transaction = 2;
 }
 
 message GetColumnsResponse {

@@ -213,6 +213,7 @@ async fn schema_keys_and_index_names_are_reported() {
         &access,
         &schema::ListDatabasesParams {
             connection_alias: "maria".to_owned(),
+            ..schema::ListDatabasesParams::default()
         },
     )
     .await
@@ -287,6 +288,7 @@ async fn schema_keys_and_index_names_are_reported() {
     let sample = query::get_table_sample(
         &access,
         &query::GetTableSampleParams {
+            schema: String::new(),
             connection_alias: "maria".to_owned(),
             database: target.database.clone(),
             table: table.clone(),

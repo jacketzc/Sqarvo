@@ -57,7 +57,7 @@ impl ScriptAdmission {
             if !snapshot.profiles.iter().any(|profile| {
                 profile.profile_id == self.profile_id
                     && profile.revision == self.revision
-                    && handle.matches_connection_target(&profile.params)
+                    && handle.matches_connection_target(profile, &self.catalog)
             }) {
                 return Err(to_status(script_target_changed()));
             }

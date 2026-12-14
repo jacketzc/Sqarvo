@@ -7,7 +7,19 @@ use sourceview5::{Buffer, StyleSchemeManager, prelude::*};
 const SCHEME_DIR: &str = "resource:///io/sqarvo/sql-editor/styles";
 
 thread_local! {
+    static SQL_RESOURCES: bool = {
+        if let Err(error) = gio::resources_register_include!("sqarvo-sql-editor.gresource") {
+            eprintln!("[sql editor] 无法注册 SQL 编辑器资源：{error}");
+            false
+        } else {
+            true
+        }
+    };
     static SQL_SCHEMES: Option<StyleSchemeManager> = load_schemes();
+}
+
+pub(super) fn resources_registered() -> bool {
+    SQL_RESOURCES.with(|registered| *registered)
 }
 
 /// Apply the editor theme and follow the system appearance for this buffer.
@@ -31,11 +43,7 @@ pub(super) fn bind(manager: &adw::StyleManager, buffer: &Buffer) {
 fn load_schemes() -> Option<StyleSchemeManager> {
     // The library added GResource URIs to scheme search paths in 5.16.
     // Older supported versions continue to use their installed schemes.
-    if !sourceview5::check_version(5, 16, 0) {
-        return None;
-    }
-    if let Err(error) = gio::resources_register_include!("sqarvo-sql-editor.gresource") {
-        eprintln!("[sql editor] 无法注册语法主题资源：{error}");
+    if !sourceview5::check_version(5, 16, 0) || !resources_registered() {
         return None;
     }
     let manager = StyleSchemeManager::new();

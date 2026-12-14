@@ -454,6 +454,10 @@ pub struct Execution {
     pub steps: Vec<StepResult>,
 }
 
+/// Await a typed structure operation after it has entered the driver queue.
+pub type Dispatch =
+    std::pin::Pin<Box<dyn std::future::Future<Output = sqarvo_common::Result<Execution>> + Send>>;
+
 /// Persistable evidence of the original worker and its database scope.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RecoveryMarker {

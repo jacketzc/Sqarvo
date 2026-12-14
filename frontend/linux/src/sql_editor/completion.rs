@@ -328,7 +328,7 @@ mod imp {
             }
             if !explicit && context.word().chars().count() < 2 {
                 let mut prev = buffer.iter_at_offset(cursor);
-                if !prev.backward_char() || !matches!(prev.char(), '.' | ' ') {
+                if !prev.backward_char() || !matches!(prev.char(), '.' | ' ' | '*') {
                     store.remove_all();
                     return Box::pin(async {});
                 }
@@ -486,7 +486,7 @@ fn schedule_typing(view: &sourceview5::View, source: &Rc<Source>) {
             let mut previous = buffer.iter_at_offset(pos);
             let ch = previous.char();
             let word = |c: char| c == '_' || c.is_alphanumeric();
-            if !matches!(ch, '.' | ' ')
+            if !matches!(ch, '.' | ' ' | '*')
                 && !(word(ch) && previous.backward_char() && word(previous.char()))
             {
                 return;

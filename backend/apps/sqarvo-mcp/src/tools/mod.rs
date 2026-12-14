@@ -32,6 +32,9 @@
 pub mod connection;
 pub(crate) mod ddl;
 pub mod explain;
+pub(crate) mod mysql;
+pub(crate) mod postgresql;
+pub(crate) mod postgresql_write;
 pub mod query;
 pub mod schema;
 pub mod value;
@@ -240,8 +243,8 @@ impl SqarvoMcpServer {
     }
 
     #[tool]
-    /// 列出连接上可见的数据库（MariaDB 来自 `information_schema.SCHEMATA`；
-    /// SQLite 为 `main` / `temp` / 附加库）。单页最多 500 项，`truncated=true`
+    /// 列出连接上可见的数据库。PostgreSQL 查询档案所连接服务器的数据库目录。
+    /// SQLite 返回 `main` / `temp` / 附加库。单页最多 500 项，`truncated=true`
     /// 表示还有更多。同一连接上的工具调用串行执行，排队不是故障。
     async fn list_databases(
         &self,
@@ -252,7 +255,9 @@ impl SqarvoMcpServer {
         let call =
             ToolCall::from_request(self.context(), &request, schema::LIST_DATABASES_TOOL_NAME)
                 .with_target(&params.connection_alias, None);
-        match schema::list_databases(self.context().access(), &params).await {
+        match schema::list_databases_with_cancel(self.context().access(), &params, &request.ct)
+            .await
+        {
             Ok(output) => {
                 call.succeeded(Some(output.count), Some(output.truncated))
                     .await?;
@@ -264,8 +269,7 @@ impl SqarvoMcpServer {
 
     #[tool]
     /// 列出指定数据库里的表与视图（kind 字段如实转出驱动给的对象种类）。
-    /// schema 参数：本版本的 MariaDB 与 SQLite 驱动都没有独立 schema 层，
-    /// 传非空值会返回 capability.unsupported（不会静默忽略）。
+    /// PostgreSQL 必须指定 Database 和 Schema 的原始名称。SQLite、MariaDB 和 MySQL 省略 schema。
     /// 单页最多 500 项；同一连接上的调用串行执行。
     async fn list_tables(
         &self,
@@ -275,7 +279,7 @@ impl SqarvoMcpServer {
         let params = params.0;
         let call = ToolCall::from_request(self.context(), &request, schema::LIST_TABLES_TOOL_NAME)
             .with_target(&params.connection_alias, optional_trimmed(&params.database));
-        match schema::list_tables(self.context().access(), &params).await {
+        match schema::list_tables_with_cancel(self.context().access(), &params, &request.ct).await {
             Ok(output) => {
                 call.succeeded(Some(output.count), Some(output.truncated))
                     .await?;
@@ -341,7 +345,7 @@ impl SqarvoMcpServer {
     }
 
     #[tool]
-    /// 读取数据库提供的原生对象定义、来源及完整性。
+    /// 读取对象定义、来源及完整性。PostgreSQL 目录重建的定义标注为 synthesized。
     async fn get_table_ddl(
         &self,
         params: Parameters<schema::DescribeTableParams>,
@@ -413,7 +417,7 @@ impl SqarvoMcpServer {
     /// 读取表/视图的列定义与主键。返回列名、序号、逻辑类型、原始类型名、NULL 属性、
     /// 默认值状态与表达式原文、字符集/排序规则，以及按主键顺序排列的主键列。
     /// 附加属性在驱动能可靠读取时返回。
-    /// schema 非空时返回 capability.unsupported。
+    /// PostgreSQL 必须指定 Schema 的原始名称。SQLite、MariaDB 和 MySQL 省略 schema。
     async fn describe_table(
         &self,
         params: Parameters<schema::DescribeTableParams>,
@@ -437,7 +441,7 @@ impl SqarvoMcpServer {
 
     #[tool]
     /// 读取表上的索引、唯一性、主键属性和有序索引键项。
-    /// schema 非空时返回 capability.unsupported。
+    /// PostgreSQL 必须指定 Schema 的原始名称。SQLite、MariaDB 和 MySQL 省略 schema。
     async fn list_indexes(
         &self,
         params: Parameters<schema::ListIndexesParams>,
@@ -458,8 +462,8 @@ impl SqarvoMcpServer {
     }
 
     #[tool]
-    /// 读取一页表数据样本（有主键按主键升序，无主键为不稳定顺序）。标识符引用由驱动完成，
-    /// 不拼接 SQL。limit 省略/0 用服务端默认（200），硬上限 1000；单次结果另有 1 MiB 上限。
+    /// 读取一页表数据样本。SQL Server 需要 schema，采用只读查询策略且不保证样本顺序。
+    /// limit 省略/0 用服务端默认（200），硬上限 1000；单次结果另有 1 MiB 上限。
     /// truncated 是结果级截断（行数或字节）；被截断的单元格输出为
     /// {"truncated":true,"type":...,"value":...} 对象，短值是裸 JSON 值，二者可区分。
     /// 同一连接上的调用串行执行。
@@ -472,7 +476,8 @@ impl SqarvoMcpServer {
         let call =
             ToolCall::from_request(self.context(), &request, query::GET_TABLE_SAMPLE_TOOL_NAME)
                 .with_target(&params.connection_alias, optional_trimmed(&params.database));
-        match query::get_table_sample(self.context().access(), &params).await {
+        let cancel = request_cancel_factory(&request);
+        match query::get_table_sample_with_cancel(self.context().access(), &params, &cancel).await {
             Ok(output) => {
                 call.succeeded(Some(output.row_count), Some(output.truncated))
                     .await?;
@@ -490,6 +495,7 @@ impl SqarvoMcpServer {
     /// 超时会请求取消数据库查询。`truncated` / `truncated_reason` 是结果级截断；
     /// 单元格级截断见 `{"truncated":true,...}` 对象。`database` 非空时先切库再执行
     /// （驱动不支持切库会返回 `capability.unsupported`）。同一连接串行执行。
+    /// SQL Server requires a natively `READ_ONLY` user database and accepts a restricted SELECT subset.
     async fn execute_readonly_query(
         &self,
         params: Parameters<query::ExecuteReadonlyQueryParams>,
@@ -521,7 +527,7 @@ impl SqarvoMcpServer {
 
     #[tool]
     /// 对一条只读 SELECT / 只读 WITH 生成并执行 EXPLAIN，不执行原始查询。
-    /// MariaDB 使用普通 EXPLAIN，SQLite 使用 EXPLAIN QUERY PLAN。
+    /// MariaDB 使用普通 EXPLAIN，MySQL 使用 EXPLAIN FORMAT=TRADITIONAL，SQLite 使用 EXPLAIN QUERY PLAN。
     /// SQL 与 `execute_readonly_query` 走同一只读策略；用户自带 EXPLAIN/ANALYZE 前缀
     /// 会被拒绝。限额与 `execute_readonly_query` 相同。同一连接串行执行。
     async fn explain_query(

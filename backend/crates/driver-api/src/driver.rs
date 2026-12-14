@@ -520,13 +520,16 @@ pub trait DriverSession: Send + Sync {
     ) -> Result<crate::ddl::compiler::Compiled> {
         use crate::ddl::{Action, compiler, view};
 
+        if !change.matches_target(&observed.target) {
+            return Err(crate::schema::stale());
+        }
         let syntax = self.ddl_syntax().ok_or_else(crate::schema::unsupported)?;
         if compiler::check_inspection(change, &inspection.metadata, &syntax)?
             != compiler::Effect::Apply
         {
             return Err(crate::schema::stale());
         }
-        if matches!(change.action, Action::AlterView { .. }) {
+        if matches!(change.action(), Action::AlterView { .. }) {
             view::compile_snapshot_alter(change, &syntax, observed)
         } else {
             compiler::compile(change, &syntax)
@@ -544,6 +547,15 @@ pub trait DriverSession: Send + Sync {
         _steps: Vec<crate::schema::Step>,
         _marker: crate::schema::RecoveryMarker,
     ) -> Result<crate::schema::Execution> {
+        Err(crate::schema::unsupported())
+    }
+
+    /// Enqueue the same guarded operation while the caller still holds its policy lock.
+    fn dispatch_schema_apply(
+        &self,
+        _steps: Vec<crate::schema::Step>,
+        _marker: crate::schema::RecoveryMarker,
+    ) -> Result<crate::schema::Dispatch> {
         Err(crate::schema::unsupported())
     }
 
@@ -804,6 +816,12 @@ pub trait DriverSession: Send + Sync {
     /// the session execution lease when an ordinary query cannot be settled.
     fn retire_unsettled_operation(&self) {}
 
+    /// Whether the driver has permanently stopped admitting work on this session.
+    /// Drivers publish this before acknowledging the operation that caused retirement.
+    fn is_retiring(&self) -> bool {
+        false
+    }
+
     /// Wait for the native owner of a retired query session to exit.
     /// Returns false if the driver provides no completion notification.
     async fn wait_unsettled_operation_retired(&self) -> bool {
@@ -871,6 +889,8 @@ pub enum WriteDialect {
     Sqlite,
     /// MariaDB grammar.
     MariaDb,
+    /// MySQL grammar.
+    MySql,
 }
 
 /// Target of a standalone, parameterized insert.
@@ -899,6 +919,13 @@ pub struct InsertTarget {
 pub trait Driver: Send + Sync {
     /// 驱动描述符。
     fn descriptor(&self) -> &DriverDescriptor;
+
+    /// Whether a saved profile can open a separate physical session for a
+    /// named catalog by changing only its `database` parameter. The physical
+    /// session must report the observed catalog through `session_context`.
+    fn catalog_requires_connection(&self) -> bool {
+        false
+    }
 
     /// 测试连接可达性，不建立长期会话。
     async fn test_connection(

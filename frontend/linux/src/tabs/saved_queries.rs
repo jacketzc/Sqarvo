@@ -399,8 +399,21 @@ impl Panel {
 }
 
 impl TabSet {
+    pub(crate) fn can_browse_saved_queries(&self, action: &ActionTarget) -> bool {
+        self.saved_query_target(action.clone()).is_some()
+    }
+
     fn saved_query_target(&self, mut action: ActionTarget) -> Option<Target> {
         let profile = self.context.registry.as_ref()?.saved(&action.profile_id)?;
+        if crate::backend::database_scope::has_database_schema(&profile.driver) {
+            let catalog = crate::backend::database_scope::database(action.scope.as_ref()?)?;
+            action.scope = Some(crate::proto::services::v1::ObjectRef {
+                name: catalog.to_owned(),
+                catalog: catalog.to_owned(),
+                kind: crate::proto::services::v1::ObjectKind::Catalog as i32,
+                ..Default::default()
+            });
+        }
         let scope = Scope::new(
             &action.profile_id,
             action.scope.as_ref()?,

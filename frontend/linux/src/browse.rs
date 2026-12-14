@@ -46,6 +46,8 @@ use crate::proto::services::v1::{
     ConnectionParams, DisconnectRequest, connection_service_client::ConnectionServiceClient,
 };
 
+mod database;
+
 /// 建立会话的超时（与 `backend::connection` 的 `DATABASE_TIMEOUT` 同量级）。
 const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 /// 断开会话的超时：断开是本地清理 + 回滚事务，不该无限等。
@@ -267,6 +269,7 @@ fn resolved_labels<'a>(profiles: impl Iterator<Item = &'a SavedConnection>) -> V
 struct Entry {
     saved: SavedConnection,
     key: String,
+    listed: bool,
     state: ConnectionState,
     /// `ConnectionService.Connect` 返回的连接 ID（`Disconnect` 用它）。
     connection_id: String,
@@ -277,6 +280,34 @@ struct Entry {
     detail: String,
     /// 该连接自己的元数据通道（一个连接一条）。
     hub: Option<Rc<MetadataHub>>,
+    database: Option<(String, Box<ConnectionParams>)>,
+    client: Option<BackendClient>,
+    root_owner: Option<Rc<database::BrowseBackend>>,
+    root_request: Option<u64>,
+}
+
+impl Entry {
+    fn hide(&mut self) {
+        self.listed = false;
+        self.hub = None;
+        self.database = None;
+        if self.state == ConnectionState::Connecting {
+            self.state = ConnectionState::DisconnectUnconfirmed;
+            self.detail = l10n::t("object_tree.disconnect_timeout").to_owned();
+        }
+    }
+
+    fn clear_root(&mut self, reason: &str) {
+        self.hub = None;
+        self.database = None;
+        self.session_id.clear();
+        self.connection_id.clear();
+        self.client = None;
+        self.root_owner = None;
+        self.root_request = None;
+        self.state = ConnectionState::Disconnected;
+        self.detail = reason.to_owned();
+    }
 }
 
 /// 一条连接在树上的身份 = 保存配置里的条目身份。
@@ -300,7 +331,7 @@ pub fn params_from_saved(saved: &SavedConnection) -> ConnectionParams {
 /// 带齐 `ConnectResponse` 的字段（`driver_id` / `server_version` / `capabilities`）：
 /// 「按保存的凭据连接」成功后要合成一份与「保存并连接」同形状的工作区连接信息
 /// （ADR 0021），不能只拿两个 ID 去猜其余字段。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone)]
 pub struct BrowseSession {
     /// 后端给的连接 ID（`Disconnect` 用它）。
     pub connection_id: String,
@@ -314,6 +345,7 @@ pub struct BrowseSession {
     pub capabilities: Vec<String>,
     /// 从发起到拿到的毫秒数。
     pub latency_millis: u64,
+    database: Option<(String, Box<ConnectionParams>)>,
 }
 
 /// 主线程发给浏览会话 worker 的请求。
@@ -324,12 +356,30 @@ enum SessionCommand {
         key: String,
         display_name: String,
         params: ConnectionParams,
+        client: Option<BackendClient>,
+    },
+    OpenDatabase {
+        client: BackendClient,
+        display_name: String,
+        params: ConnectionParams,
+        reply: database::OpenReply,
+    },
+    WatchDatabaseBackend {
+        process: std::sync::Arc<std::os::fd::OwnedFd>,
+        exited: oneshot::Sender<()>,
+    },
+    CloseDatabase {
+        client: BackendClient,
+        display_name: String,
+        target: Option<database::ReleaseTarget>,
+        reply: oneshot::Sender<Result<(), Option<database::ReleaseTarget>>>,
     },
     /// 断开一条浏览会话（`connection_id` 来自 `Connect` 的返回）。
     Close {
         request: u64,
         key: String,
         connection_id: String,
+        client: BackendClient,
     },
     ReleaseStale {
         client: BackendClient,
@@ -351,6 +401,14 @@ pub enum SessionEvent {
         key: String,
         /// `Connect` 的完整结果（含驱动 / 版本 / 能力位）。
         session: BrowseSession,
+        client: BackendClient,
+    },
+    /// The companion opened a root transport whose cleanup remains unconfirmed.
+    OpenReleaseUnconfirmed {
+        request: u64,
+        key: String,
+        connection_id: String,
+        session_id: String,
         client: BackendClient,
     },
     /// 建立/断开失败（文案可直接展示）。
@@ -454,19 +512,39 @@ async fn session_loop(
                 key,
                 display_name,
                 params,
+                client,
             } => {
                 // 每条命令一个任务：一条慢库的连接不会挡住其它连接的断开/建立。
                 let events = events.clone();
                 let endpoint_path = endpoint_path.clone();
                 tokio::spawn(async move {
-                    let event = match connect_once(&endpoint_path, &display_name, params).await {
-                        Ok((session, client)) => SessionEvent::Opened {
+                    let opened = match client.as_ref() {
+                        Some(client) => connect_with(client, &display_name, params, false)
+                            .await
+                            .map(|session| (session, client.clone())),
+                        None => connect_once(&endpoint_path, &display_name, params).await,
+                    };
+                    let event = match (opened, client) {
+                        (Ok((session, client)), _) => SessionEvent::Opened {
                             request,
                             key,
                             session,
                             client,
                         },
-                        Err(failure) => SessionEvent::Failed {
+                        (
+                            Err(database::OpenFailure {
+                                release: Some(release),
+                                ..
+                            }),
+                            Some(client),
+                        ) => SessionEvent::OpenReleaseUnconfirmed {
+                            request,
+                            key,
+                            connection_id: release.connection_id,
+                            session_id: release.session_id,
+                            client,
+                        },
+                        (Err(database::OpenFailure { failure, .. }), _) => SessionEvent::Failed {
                             request,
                             key,
                             stage: l10n::t("object_tree.session_stage_open"),
@@ -477,15 +555,74 @@ async fn session_loop(
                     let _ = events.send(event).await;
                 });
             }
+            SessionCommand::OpenDatabase {
+                client,
+                display_name,
+                params,
+                reply,
+            } => {
+                tokio::spawn(async move {
+                    let result = connect_with(&client, &display_name, params, true).await;
+                    if let Err(result) = reply.send(result) {
+                        let target = match result {
+                            Ok(session) => Some(database::ReleaseTarget::from_session(&session)),
+                            Err(database::OpenFailure { failure, release }) => {
+                                if failure.code() != "transport.unconfirmed" {
+                                    return;
+                                }
+                                release
+                            }
+                        };
+                        let _ = release_database(&client, &display_name, target).await;
+                    }
+                });
+            }
+            SessionCommand::WatchDatabaseBackend {
+                process,
+                mut exited,
+            } => {
+                tokio::spawn(async move {
+                    // SAFETY: the Arc owns the same open process descriptor until
+                    // AsyncFd deregisters it. The watcher only waits for readability.
+                    let process = unsafe {
+                        tokio::io::unix::AsyncFd::register_with_interest(
+                            process,
+                            tokio::io::Interest::READABLE,
+                        )
+                    };
+                    let Ok(process) = process else {
+                        return;
+                    };
+                    tokio::select! {
+                        result = process.readable() => {
+                            if result.is_ok() {
+                                let _ = exited.send(());
+                            }
+                        }
+                        () = exited.closed() => {}
+                    }
+                });
+            }
+            SessionCommand::CloseDatabase {
+                client,
+                display_name,
+                target,
+                reply,
+            } => {
+                tokio::spawn(async move {
+                    let result = release_database(&client, &display_name, target).await;
+                    let _ = reply.send(result);
+                });
+            }
             SessionCommand::Close {
                 request,
                 key,
                 connection_id,
+                client,
             } => {
                 let events = events.clone();
-                let endpoint_path = endpoint_path.clone();
                 tokio::spawn(async move {
-                    let result = disconnect_once(&endpoint_path, &connection_id).await;
+                    let result = disconnect_with(&client, &connection_id).await;
                     #[cfg(debug_assertions)]
                     let result = if result.is_ok()
                         && crate::backend::worker::drop_success_reply_for_qa("BrowseDisconnect")
@@ -558,43 +695,128 @@ async fn connect_once(
     endpoint_path: &Path,
     display_name: &str,
     params: ConnectionParams,
-) -> Result<(BrowseSession, BackendClient), ConnectionFailure> {
+) -> Result<(BrowseSession, BackendClient), database::OpenFailure> {
     let client = client_for(endpoint_path)
         .await
         .map_err(|message| ConnectionFailure::Other {
             code: "transport.failed".to_owned(),
             message,
         })?;
+    let opened = connect_with(&client, display_name, params, false).await?;
+    Ok((opened, client))
+}
+
+async fn connect_with(
+    client: &BackendClient,
+    display_name: &str,
+    params: ConnectionParams,
+    routed: bool,
+) -> Result<BrowseSession, database::OpenFailure> {
     let started = Instant::now();
-    let opened = tokio::time::timeout(
-        CONNECT_TIMEOUT,
-        client.connect_database(params, display_name),
-    )
-    .await
-    .map_err(|_| {
-        ConnectionFailure::timeout(l10n::t("object_tree.session_stage_open"), CONNECT_TIMEOUT)
-    })??;
+    let opened = if routed {
+        client
+            .connect_database_for_browse(params.clone(), display_name)
+            .await?
+    } else {
+        tokio::time::timeout(
+            CONNECT_TIMEOUT,
+            client.connect_database(params.clone(), display_name),
+        )
+        .await
+        .map_err(|_| ConnectionFailure::Other {
+            code: "transport.unconfirmed".to_owned(),
+            message: ConnectionFailure::timeout(
+                l10n::t("object_tree.session_stage_open"),
+                CONNECT_TIMEOUT,
+            )
+            .detail()
+            .to_owned(),
+        })??
+    };
+    #[cfg(debug_assertions)]
+    if routed && crate::backend::worker::drop_success_reply_for_qa("DatabaseBrowseConnect") {
+        return Err(ConnectionFailure::Other {
+            code: "transport.unconfirmed".to_owned(),
+            message: ConnectionFailure::timeout(
+                l10n::t("object_tree.session_stage_open"),
+                CONNECT_TIMEOUT,
+            )
+            .detail()
+            .to_owned(),
+        }
+        .into());
+    }
+    let database =
+        match crate::backend::database_scope::verify_database(client, &params, &opened).await {
+            Ok(database) => database,
+            Err(failure) => {
+                if disconnect_with(client, &opened.connection_id)
+                    .await
+                    .is_err()
+                {
+                    return Err(database::OpenFailure {
+                        failure: ConnectionFailure::Other {
+                            code: "transport.unconfirmed".to_owned(),
+                            message: failure.detail().to_owned(),
+                        },
+                        release: Some(database::ReleaseTarget {
+                            connection_id: opened.connection_id,
+                            session_id: opened.session_id,
+                        }),
+                    });
+                }
+                return Err(failure.into());
+            }
+        };
     let latency_millis = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     eprintln!(
         "[browse] 浏览会话已建立：驱动 {}，连接 {}，会话 {}，{latency_millis} ms",
         opened.driver_id, opened.connection_id, opened.session_id
     );
-    Ok((
-        BrowseSession {
-            connection_id: opened.connection_id,
-            session_id: opened.session_id,
-            driver_id: opened.driver_id,
-            server_version: opened.server_version,
-            capabilities: opened.capabilities,
-            latency_millis,
-        },
-        client,
-    ))
+    Ok(BrowseSession {
+        connection_id: opened.connection_id,
+        session_id: opened.session_id,
+        driver_id: opened.driver_id,
+        server_version: opened.server_version,
+        capabilities: opened.capabilities,
+        latency_millis,
+        database: database.map(|database| (database, Box::new(params))),
+    })
 }
 
-async fn disconnect_once(endpoint_path: &Path, connection_id: &str) -> Result<(), String> {
-    let client = client_for(endpoint_path).await?;
-    disconnect_with(&client, connection_id).await
+async fn release_database(
+    client: &BackendClient,
+    display_name: &str,
+    target: Option<database::ReleaseTarget>,
+) -> Result<(), Option<database::ReleaseTarget>> {
+    let target = match target {
+        Some(target) => target,
+        None => {
+            // A successful listing confirms only that a named session exists. An empty
+            // listing can race a late Connect and does not settle its resource slot.
+            let sessions = client.list_sessions().await.map_err(|_| None)?;
+            let mut matches = sessions.into_iter().filter(|session| {
+                session.display_name == display_name
+                    && session.driver_id == crate::backend::database_scope::DRIVER_ID
+            });
+            let session = matches.next().ok_or(None)?;
+            if matches.next().is_some() {
+                return Err(None);
+            }
+            database::ReleaseTarget {
+                connection_id: session.connection_id,
+                session_id: session.session_id,
+            }
+        }
+    };
+    let result = disconnect_with(client, &target.connection_id).await;
+    #[cfg(debug_assertions)]
+    if result.is_ok()
+        && crate::backend::worker::drop_success_reply_for_qa("DatabaseBrowseDisconnect")
+    {
+        return Err(Some(target));
+    }
+    result.map_err(|_| Some(target))
 }
 
 async fn disconnect_with(client: &BackendClient, connection_id: &str) -> Result<(), String> {
@@ -642,7 +864,7 @@ async fn list_sessions_once(endpoint_path: &Path) -> Result<Vec<(String, String)
                 if session.display_name.is_empty() {
                     session.driver_id
                 } else {
-                    session.display_name
+                    database::browse_label(&session.display_name).to_owned()
                 },
             )
         })
@@ -660,6 +882,9 @@ async fn list_sessions_once(endpoint_path: &Path) -> Result<Vec<(String, String)
 pub struct ConnectionRegistry {
     endpoint_path: PathBuf,
     entries: RefCell<Vec<Entry>>,
+    database_routes: RefCell<Vec<Rc<database::Route>>>,
+    database_backend: RefCell<Option<Rc<database::BrowseBackend>>>,
+    closing_database_routes: Cell<bool>,
     worker: SessionWorker,
     /// 当前数据页绑定的那条连接（键）。
     active: RefCell<Option<String>>,
@@ -685,6 +910,9 @@ impl ConnectionRegistry {
         let registry = Rc::new(Self {
             endpoint_path,
             entries: RefCell::new(Vec::new()),
+            database_routes: RefCell::new(Vec::new()),
+            database_backend: RefCell::new(None),
+            closing_database_routes: Cell::new(false),
             worker,
             active: RefCell::new(None),
             data_session: RefCell::new(None),
@@ -742,6 +970,7 @@ impl ConnectionRegistry {
             let entry = match old.remove(&key) {
                 Some(mut entry) => {
                     entry.saved = connection;
+                    entry.listed = true;
                     entry
                 }
                 None => Self::new_entry(connection),
@@ -749,7 +978,13 @@ impl ConnectionRegistry {
             entries.push(entry);
         }
         eprintln!("[browse] 连接注册表：{} 条连接", entries.len());
+        entries.extend(old.into_values().map(|mut entry| {
+            entry.hide();
+            entry
+        }));
         drop(entries);
+        self.discard_released_profiles();
+        self.close_obsolete_database_routes();
         self.notify();
     }
 
@@ -762,10 +997,12 @@ impl ConnectionRegistry {
                 entry.server_version.clear();
             }
             entry.saved = saved;
+            entry.listed = true;
         } else {
             entries.push(Self::new_entry(saved));
         }
         drop(entries);
+        self.close_obsolete_database_routes();
         self.notify();
         key
     }
@@ -773,16 +1010,41 @@ impl ConnectionRegistry {
     /// 删除经服务端确认的档案及其浏览会话。
     pub fn remove_profile(self: &Rc<Self>, profile_id: &str) {
         self.disconnect(profile_id);
-        self.entries
+        if let Some(entry) = self
+            .entries
             .borrow_mut()
-            .retain(|entry| entry.key != profile_id);
+            .iter_mut()
+            .find(|entry| entry.key == profile_id)
+        {
+            entry.hide();
+        }
+        self.discard_released_profiles();
         self.notify();
+    }
+
+    fn discard_released_profiles(&self) {
+        self.entries.borrow_mut().retain(|entry| {
+            if entry.listed
+                || entry
+                    .root_owner
+                    .as_ref()
+                    .is_some_and(|owner| !owner.exited())
+            {
+                return true;
+            }
+            if let Some(request) = entry.root_request {
+                self.pending.borrow_mut().remove(&request);
+                self.disconnect_receipts.borrow_mut().remove(&request);
+            }
+            false
+        });
     }
 
     fn new_entry(saved: SavedConnection) -> Entry {
         Entry {
             key: connection_key(&saved),
             saved,
+            listed: true,
             state: ConnectionState::Disconnected,
             connection_id: String::new(),
             session_id: String::new(),
@@ -791,6 +1053,10 @@ impl ConnectionRegistry {
             latency_millis: None,
             detail: l10n::t("object_tree.detail_click_to_connect").to_owned(),
             hub: None,
+            database: None,
+            client: None,
+            root_owner: None,
+            root_request: None,
         }
     }
 
@@ -799,9 +1065,9 @@ impl ConnectionRegistry {
     pub fn snapshots(&self) -> Vec<ConnectionSnapshot> {
         let active = self.active.borrow().clone();
         let entries = self.entries.borrow();
-        let labels = resolved_labels(entries.iter().map(|entry| &entry.saved));
-        entries
-            .iter()
+        let listed = entries.iter().filter(|entry| entry.listed);
+        let labels = resolved_labels(listed.clone().map(|entry| &entry.saved));
+        listed
             .zip(labels)
             .map(|(entry, label)| ConnectionSnapshot {
                 key: entry.key.clone(),
@@ -844,7 +1110,7 @@ impl ConnectionRegistry {
         self.entries
             .borrow()
             .iter()
-            .find(|entry| entry.key == key)
+            .find(|entry| entry.key == key && entry.listed)
             .map(|entry| entry.saved.clone())
     }
 
@@ -889,27 +1155,49 @@ impl ConnectionRegistry {
         self.notify();
     }
 
-    /// 后端断开 / 重新握手：所有会话都不再有效（会话不跨后端进程）。
-    ///
-    /// 保留连接列表（它们来自配置），只把状态清成「未连接」并给出原因：
-    /// 重连之后点一下节点即可。
+    /// Invalidate the displayed sessions. Keep PostgreSQL root ownership until
+    /// the original companion confirms closure or exits.
     pub fn reset_sessions(&self, reason: &str) {
-        self.pending.borrow_mut().clear();
-        self.disconnect_receipts.borrow_mut().clear();
         self.sessions.replace(None);
         let mut entries = self.entries.borrow_mut();
         let mut dropped = 0usize;
+        let mut protected = HashSet::new();
+        let mut close = Vec::new();
         for entry in entries.iter_mut() {
             if entry.state != ConnectionState::Disconnected {
                 dropped += 1;
             }
-            entry.hub = None;
-            entry.session_id.clear();
-            entry.connection_id.clear();
-            entry.state = ConnectionState::Disconnected;
-            entry.detail = reason.to_owned();
+            if entry
+                .root_owner
+                .as_ref()
+                .is_some_and(|owner| !owner.exited())
+            {
+                entry.hub = None;
+                entry.database = None;
+                protected.extend(entry.root_request);
+                if entry.state == ConnectionState::Connected {
+                    close.push(entry.key.clone());
+                }
+                if entry.state != ConnectionState::Disconnecting {
+                    entry.state = ConnectionState::DisconnectUnconfirmed;
+                    entry.detail = reason.to_owned();
+                }
+            } else {
+                entry.clear_root(reason);
+            }
         }
         drop(entries);
+        self.discard_released_profiles();
+        self.pending
+            .borrow_mut()
+            .retain(|id, _| protected.contains(id));
+        self.disconnect_receipts
+            .borrow_mut()
+            .retain(|id, _| protected.contains(id));
+        for key in close {
+            self.request_disconnect(&key);
+        }
+        self.close_obsolete_database_routes();
         self.data_session.replace(None);
         if dropped > 0 {
             eprintln!("[browse] 全部浏览会话作废（{dropped} 条）");
@@ -919,6 +1207,9 @@ impl ConnectionRegistry {
 
     /// Clear the binding only if it still owns the retired native session.
     pub fn retire_snapshot_session(&self, session_id: &str, reason: &str) {
+        if self.retire_database_route(session_id) {
+            return;
+        }
         {
             let mut entries = self.entries.borrow_mut();
             let Some(entry) = entries
@@ -928,23 +1219,37 @@ impl ConnectionRegistry {
                 return;
             };
             entry.hub = None;
+            entry.database = None;
             entry.session_id.clear();
             entry.connection_id.clear();
+            entry.client = None;
             // An already-requested Close must finish before this key can reopen.
             if entry.state != ConnectionState::Disconnecting {
-                entry.state = ConnectionState::Disconnected;
+                entry.clear_root(reason);
             }
             entry.detail = reason.to_owned();
         }
         eprintln!("[browse] 整表导出结束后，浏览会话 {session_id} 已断开");
+        self.close_obsolete_database_routes();
         self.notify();
     }
 
     /// 建立一条连接的浏览会话（已连接/连接中时忽略：幂等）。
     pub fn open(self: &Rc<Self>, key: &str) {
-        let (params, name) = {
+        let owner = if self.is_postgresql(key) {
+            let Some(owner) = self.current_database_backend() else {
+                return;
+            };
+            Some(owner)
+        } else {
+            None
+        };
+        let (params, name, request) = {
             let mut entries = self.entries.borrow_mut();
-            let Some(entry) = entries.iter_mut().find(|entry| entry.key == key) else {
+            let Some(entry) = entries
+                .iter_mut()
+                .find(|entry| entry.key == key && entry.listed)
+            else {
                 eprintln!("[browse] 连接注册表里没有 {key}，忽略连接请求");
                 return;
             };
@@ -957,17 +1262,24 @@ impl ConnectionRegistry {
             ) {
                 return;
             }
+            let request = self.take_request("open");
             entry.state = ConnectionState::Connecting;
             entry.detail = l10n::t("object_tree.detail_connecting").to_owned();
-            (params_from_saved(&entry.saved), entry.saved.name.clone())
+            entry.root_owner = owner.clone();
+            entry.root_request = Some(request);
+            (
+                params_from_saved(&entry.saved),
+                entry.saved.name.clone(),
+                request,
+            )
         };
-        let request = self.take_request("open");
         eprintln!("[browse] 建立浏览会话：连接 {key}（请求 {request}）");
         self.worker.send(SessionCommand::Open {
             request,
             key: key.to_owned(),
             display_name: name,
             params,
+            client: owner.map(|owner| owner.client()),
         });
         self.notify();
     }
@@ -988,23 +1300,27 @@ impl ConnectionRegistry {
     }
 
     fn request_disconnect(&self, key: &str) -> Option<u64> {
-        let connection_id = {
+        let (connection_id, client, request) = {
             let mut entries = self.entries.borrow_mut();
             let entry = entries.iter_mut().find(|entry| entry.key == key)?;
             if !entry.state.can_request_disconnect() || entry.connection_id.is_empty() {
                 return None;
             }
+            let client = entry.client.clone()?;
+            let request = self.take_request("close");
+            entry.root_request = Some(request);
             entry.state = ConnectionState::Disconnecting;
             entry.detail = l10n::t("object_tree.detail_disconnecting").to_owned();
-            entry.connection_id.clone()
+            (entry.connection_id.clone(), client, request)
         };
-        let request = self.take_request("close");
         eprintln!("[browse] 断开浏览会话：连接 {key}（连接 {connection_id}，请求 {request}）");
         self.worker.send(SessionCommand::Close {
             request,
             key: key.to_owned(),
             connection_id,
+            client,
         });
+        self.close_obsolete_database_routes();
         self.notify();
         Some(request)
     }
@@ -1027,8 +1343,11 @@ impl ConnectionRegistry {
         self.entries
             .borrow()
             .iter()
-            .find(|entry| entry.session_id == session_id && entry.state.is_connected())
+            .find(|entry| {
+                entry.listed && entry.session_id == session_id && entry.state.is_connected()
+            })
             .and_then(|entry| entry.hub.clone())
+            .or_else(|| self.database_route_hub(session_id))
     }
 
     /// 某条连接的浏览会话 ID（按连接取库列表时要把父引用填上会话）。
@@ -1040,7 +1359,7 @@ impl ConnectionRegistry {
         self.entries
             .borrow()
             .iter()
-            .find(|entry| entry.key == key && entry.state.is_connected())
+            .find(|entry| entry.listed && entry.key == key && entry.state.is_connected())
             .map(|entry| entry.session_id.clone())
             .filter(|session_id| !session_id.is_empty())
     }
@@ -1071,17 +1390,17 @@ impl ConnectionRegistry {
         self.entries
             .borrow()
             .iter()
-            .find(|entry| entry.session_id == session_id && entry.state.is_connected())
+            .find(|entry| {
+                entry.listed && entry.session_id == session_id && entry.state.is_connected()
+            })
             .map(|entry| entry.key.clone())
+            .or_else(|| self.database_route_owner(session_id))
     }
 
     /// Capability advertised by the active browsing session.
     pub fn session_supports(&self, session_id: &str, capability: &str) -> bool {
-        self.entries.borrow().iter().any(|entry| {
-            entry.state.is_connected()
-                && entry.session_id == session_id
-                && entry.capabilities.iter().any(|name| name == capability)
-        })
+        self.capabilities_for_session(session_id)
+            .is_some_and(|names| names.iter().any(|name| name == capability))
     }
 
     /// Capabilities bound to the currently connected browsing session.
@@ -1089,8 +1408,11 @@ impl ConnectionRegistry {
         self.entries
             .borrow()
             .iter()
-            .find(|entry| entry.state.is_connected() && entry.session_id == session_id)
+            .find(|entry| {
+                entry.listed && entry.state.is_connected() && entry.session_id == session_id
+            })
             .map(|entry| entry.capabilities.clone())
+            .or_else(|| self.database_route_capabilities(session_id))
     }
 
     /// 某条会话所在连接的驱动 ID（SQL 引号风格按它选）。
@@ -1099,8 +1421,12 @@ impl ConnectionRegistry {
         self.entries
             .borrow()
             .iter()
-            .find(|entry| entry.session_id == session_id)
+            .find(|entry| entry.listed && entry.session_id == session_id)
             .map(|entry| entry.saved.driver.clone())
+            .or_else(|| {
+                self.database_route_owner(session_id)
+                    .map(|_| crate::backend::database_scope::DRIVER_ID.to_owned())
+            })
     }
 
     /// 某条连接保存的参数（打开标签时 `Connect` 用；只含凭据引用，不含密码）。
@@ -1109,7 +1435,7 @@ impl ConnectionRegistry {
         self.entries
             .borrow()
             .iter()
-            .find(|entry| entry.key == key)
+            .find(|entry| entry.key == key && entry.listed)
             .map(|entry| params_from_saved(&entry.saved))
     }
 
@@ -1119,7 +1445,7 @@ impl ConnectionRegistry {
         self.entries
             .borrow()
             .iter()
-            .find(|entry| entry.key == key)
+            .find(|entry| entry.key == key && entry.listed)
             .map(|entry| entry.saved.name.clone())
     }
 
@@ -1134,7 +1460,7 @@ impl ConnectionRegistry {
         self.entries
             .borrow()
             .iter()
-            .find(|entry| entry.key == active)
+            .find(|entry| entry.key == active && entry.listed)
             .map(|entry| entry.session_id.clone())
             .filter(|session| !session.is_empty())
     }
@@ -1143,10 +1469,21 @@ impl ConnectionRegistry {
 
     pub fn accepts_event(&self, event: &SessionEvent) -> bool {
         let request = match event {
-            SessionEvent::Opened { request, .. }
-            | SessionEvent::Failed { request, .. }
-            | SessionEvent::Closed { request, .. }
-            | SessionEvent::Sessions { request, .. } => request,
+            SessionEvent::Opened { request, key, .. }
+            | SessionEvent::OpenReleaseUnconfirmed { request, key, .. }
+            | SessionEvent::Failed { request, key, .. }
+            | SessionEvent::Closed { request, key, .. } => {
+                if !self
+                    .entries
+                    .borrow()
+                    .iter()
+                    .any(|entry| &entry.key == key && entry.root_request == Some(*request))
+                {
+                    return false;
+                }
+                request
+            }
+            SessionEvent::Sessions { request, .. } => request,
             SessionEvent::Broken(_) => return true,
         };
         self.pending.borrow().contains_key(request)
@@ -1155,14 +1492,26 @@ impl ConnectionRegistry {
     /// 处理一条 worker 事件（只在主线程调用）。
     pub fn dispatch(self: &Rc<Self>, event: SessionEvent) {
         if !self.accepts_event(&event) {
-            if let SessionEvent::Opened {
-                session, client, ..
-            } = event
-            {
-                self.worker.send(SessionCommand::ReleaseStale {
+            match event {
+                SessionEvent::Opened {
+                    session, client, ..
+                } => {
+                    self.worker.send(SessionCommand::ReleaseStale {
+                        client,
+                        connection_id: session.connection_id,
+                    });
+                }
+                SessionEvent::OpenReleaseUnconfirmed {
+                    connection_id,
                     client,
-                    connection_id: session.connection_id,
-                });
+                    ..
+                } => {
+                    self.worker.send(SessionCommand::ReleaseStale {
+                        client,
+                        connection_id,
+                    });
+                }
+                _ => {}
             }
             return;
         }
@@ -1180,38 +1529,46 @@ impl ConnectionRegistry {
                     latency_millis,
                     server_version,
                     capabilities,
+                    database,
                     ..
                 } = session;
-                if !self.entries.borrow().iter().any(|entry| entry.key == key) {
+                let can_publish = self
+                    .entries
+                    .borrow()
+                    .iter()
+                    .find(|entry| entry.key == key)
+                    .map(|entry| {
+                        entry.listed
+                            && entry.state == ConnectionState::Connecting
+                            && entry.root_owner.as_ref().is_none_or(|owner| {
+                                self.current_database_backend()
+                                    .is_some_and(|current| Rc::ptr_eq(owner, &current))
+                            })
+                    });
+                let Some(can_publish) = can_publish else {
                     self.worker.send(SessionCommand::ReleaseStale {
                         client,
                         connection_id,
                     });
                     return;
-                }
-                let hub = match MetadataHub::spawn(self.endpoint_path.clone(), session_id.clone()) {
-                    Ok((hub, events)) => {
-                        let pump = Rc::clone(&hub);
-                        gtk::glib::spawn_future_local(async move {
-                            while let Ok(event) = events.recv().await {
-                                pump.dispatch(event);
-                            }
-                        });
-                        Some(hub)
-                    }
-                    Err(_) => {
-                        eprintln!("[browse] 元数据通道启动失败（{key}）");
-                        None
-                    }
                 };
+                let hub = can_publish
+                    .then(|| self.start_metadata_hub(&session_id, Some(client.clone())))
+                    .flatten();
                 {
                     let mut entries = self.entries.borrow_mut();
                     let Some(entry) = entries.iter_mut().find(|entry| entry.key == key) else {
                         eprintln!("[browse] 会话回来了但连接已不在注册表：{key}");
                         return;
                     };
-                    entry.state = ConnectionState::Connected;
+                    entry.state = if can_publish {
+                        ConnectionState::Connected
+                    } else {
+                        ConnectionState::DisconnectUnconfirmed
+                    };
+                    entry.root_request = None;
                     entry.connection_id = connection_id;
+                    entry.client = Some(client);
                     entry.session_id = session_id.clone();
                     entry.server_version = server_version;
                     entry.capabilities = capabilities;
@@ -1221,6 +1578,11 @@ impl ConnectionRegistry {
                         &[("latency_millis", latency_millis.to_string())],
                     );
                     entry.hub = hub;
+                    entry.database = database.filter(|_| can_publish);
+                }
+                if !can_publish {
+                    self.request_disconnect(&key);
+                    return;
                 }
                 eprintln!(
                     "[browse] 连接 {key} 已可浏览：会话 {session_id}（{latency_millis} ms，\
@@ -1230,6 +1592,39 @@ impl ConnectionRegistry {
                 self.notify();
                 // 会话计数的验收证据：建立后立刻数一次（数据会话 + 每条浏览会话）。
                 self.log_sessions("浏览会话建立后");
+            }
+            SessionEvent::OpenReleaseUnconfirmed {
+                request,
+                key,
+                connection_id,
+                session_id,
+                client,
+            } => {
+                self.pending.borrow_mut().remove(&request);
+                let mut retire_hidden = false;
+                if let Some(entry) = self
+                    .entries
+                    .borrow_mut()
+                    .iter_mut()
+                    .find(|entry| entry.key == key)
+                {
+                    entry.state = ConnectionState::DisconnectUnconfirmed;
+                    entry.root_request = None;
+                    entry.detail = l10n::t("object_tree.disconnect_timeout").to_owned();
+                    entry.connection_id = connection_id;
+                    entry.session_id = session_id;
+                    entry.client = Some(client);
+                    retire_hidden = !entry.listed;
+                } else {
+                    self.worker.send(SessionCommand::ReleaseStale {
+                        client,
+                        connection_id,
+                    });
+                }
+                if retire_hidden {
+                    self.request_disconnect(&key);
+                }
+                self.notify();
             }
             SessionEvent::Failed {
                 request,
@@ -1244,10 +1639,23 @@ impl ConnectionRegistry {
                     let Some(entry) = entries.iter_mut().find(|entry| entry.key == key) else {
                         return;
                     };
-                    entry.state = ConnectionState::Failed;
+                    let uncertain_postgresql =
+                        code == "transport.unconfirmed" && entry.root_owner.is_some();
+                    entry.root_request = None;
+                    if !uncertain_postgresql {
+                        entry.root_owner = None;
+                    }
+                    // A transport reset cannot settle an unacknowledged connection.
+                    entry.state = if uncertain_postgresql {
+                        ConnectionState::DisconnectUnconfirmed
+                    } else {
+                        ConnectionState::Failed
+                    };
                     entry.connection_id.clear();
+                    entry.client = None;
                     entry.session_id.clear();
                     entry.hub = None;
+                    entry.root_request = None;
                     entry.detail = l10n::tf(
                         "object_tree.detail_stage_failed",
                         &[
@@ -1257,6 +1665,7 @@ impl ConnectionRegistry {
                         ],
                     );
                 }
+                self.discard_released_profiles();
                 eprintln!("[browse] 连接 {key} {stage}失败：[{code}]");
                 self.notify();
             }
@@ -1276,11 +1685,9 @@ impl ConnectionRegistry {
                     // The snapshot retirement path may already have confirmed closure.
                     let confirmed = result.is_ok() || entry.connection_id.is_empty();
                     if confirmed {
-                        entry.session_id.clear();
-                        entry.connection_id.clear();
-                        entry.state = ConnectionState::Disconnected;
-                        entry.detail = l10n::t("object_tree.detail_closed").to_owned();
+                        entry.clear_root(l10n::t("object_tree.detail_closed"));
                     } else if let Err(error) = &result {
+                        entry.root_request = None;
                         entry.state = ConnectionState::DisconnectUnconfirmed;
                         entry.detail = l10n::tf(
                             "object_tree.detail_disconnect_failed",
@@ -1289,6 +1696,7 @@ impl ConnectionRegistry {
                     }
                     confirmed
                 };
+                self.discard_released_profiles();
                 match &result {
                     Ok(()) => eprintln!(
                         "[browse] 连接 {key} 的浏览会话已断开（剩余已连接 {} 条）",
@@ -1333,6 +1741,61 @@ impl ConnectionRegistry {
 mod tests {
     use super::*;
     use crate::proto::services::v1::TlsMode as ProtoTlsMode;
+
+    #[tokio::test]
+    async fn same_companion_reconnect_keeps_unknown_postgresql_root_guarded() {
+        let (registry, _events) = ConnectionRegistry::load(PathBuf::new()).unwrap();
+        let companion = crate::backend::worker::Companion {
+            client: BackendClient::test_client(),
+            pid: 1234,
+            process: None,
+        };
+        registry.set_database_backend(companion.clone());
+        let saved = SavedConnection {
+            driver: "postgresql".to_owned(),
+            profile_id: "postgresql-fixture".to_owned(),
+            ..SavedConnection::default()
+        };
+        let key = registry.upsert_profile(saved.clone());
+        let request = registry.take_request("open");
+        {
+            let mut entries = registry.entries.borrow_mut();
+            entries[0].root_owner = registry.current_database_backend();
+            entries[0].root_request = Some(request);
+            entries[0].state = ConnectionState::Connecting;
+        }
+
+        registry.reset_sessions("health probe failed");
+        registry.replace_profiles(Vec::new());
+        assert!(registry.snapshots().is_empty());
+        assert!(registry.saved(&key).is_none());
+        registry.replace_profiles(vec![saved]);
+        assert_eq!(registry.entries.borrow()[0].root_request, Some(request));
+        let stale = registry.take_request("close");
+        registry.dispatch(SessionEvent::Closed {
+            request: stale,
+            key: key.clone(),
+            result: Ok(()),
+        });
+        registry.pending.borrow_mut().remove(&stale);
+        assert_eq!(registry.entries.borrow()[0].root_request, Some(request));
+        registry.dispatch(SessionEvent::Failed {
+            request,
+            key: key.clone(),
+            stage: "open",
+            message: "receipt unavailable".to_owned(),
+            code: "transport.unconfirmed".to_owned(),
+        });
+        registry.set_database_backend(companion);
+        registry.open(&key);
+        let snapshot = registry.snapshots().pop().unwrap();
+        assert_eq!(snapshot.state, ConnectionState::DisconnectUnconfirmed);
+        assert!(registry.pending.borrow().is_empty());
+
+        registry.on_backend_sessions_released(1234);
+        let snapshot = registry.snapshots().pop().unwrap();
+        assert_eq!(snapshot.state, ConnectionState::Disconnected);
+    }
 
     fn sqlite(name: &str, path: &str) -> SavedConnection {
         SavedConnection {

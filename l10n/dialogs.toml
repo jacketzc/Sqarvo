@@ -55,8 +55,8 @@ status = "done"
 
 [[entry]]
 key = "dialogs.option_no_drivers"
-zh = "（后端未返回任何驱动）"
-en = "(the backend returned no drivers)"
+zh = "（没有可配置的驱动）"
+en = "(no configurable drivers)"
 status = "done"
 
 [[entry]]
@@ -67,8 +67,8 @@ status = "done"
 
 [[entry]]
 key = "dialogs.driver_list_empty_subtitle"
-zh = "后端 ListDrivers 没有返回驱动：无法新建连接"
-en = "The backend's ListDrivers returned no drivers: cannot create a connection"
+zh = "连接表单需要后端注册对应驱动"
+en = "Connection forms require a matching registered backend driver"
 status = "done"
 
 [[entry]]
@@ -111,6 +111,18 @@ status = "done"
 key = "dialogs.database_tooltip"
 zh = "留空则连接后浏览所有库（不填默认库）"
 en = "Leave empty to browse all databases after connecting (no default database)"
+status = "done"
+
+[[entry]]
+key = "dialogs.row_default_database"
+zh = "数据库（可选）"
+en = "Database (Optional)"
+status = "done"
+
+[[entry]]
+key = "dialogs.default_database_tooltip"
+zh = "留空时按驱动和服务器的默认规则选择连接库"
+en = "Leave empty to use the driver and server defaults for the initial database"
 status = "done"
 
 [[entry]]
@@ -200,21 +212,21 @@ status = "done"
 # -- 连接对话框：下拉项与状态行（dialog.rs） ---------------------------------
 
 [[entry]]
-key = "dialogs.driver_option_unsupported"
-zh = "{display_name}（{driver_id}，前端暂无表单）"
-en = "{display_name} ({driver_id}, no form in this frontend yet)"
+key = "dialogs.saved_driver_unavailable_title"
+zh = "无法编辑连接"
+en = "Cannot edit connection"
 status = "done"
 
 [[entry]]
-key = "dialogs.driver_no_form_status"
-zh = "此版本前端没有驱动「{driver}」的连接表单：请升级前端，或换一个驱动"
-en = "This frontend version has no connection form for driver “{driver}”: upgrade the frontend, or choose another driver"
+key = "dialogs.saved_driver_unavailable"
+zh = "已保存连接的驱动「{driver}」没有可用的连接表单"
+en = "No connection form is available for this saved connection’s driver “{driver}”"
 status = "done"
 
 [[entry]]
 key = "dialogs.no_drivers_status"
-zh = "后端没有注册任何驱动（ListDrivers 为空）：无法新建连接"
-en = "The backend registered no drivers (ListDrivers is empty): cannot create a connection"
+zh = "没有可配置的已注册驱动：无法新建连接"
+en = "Cannot create a connection because no registered driver has a connection form"
 status = "done"
 
 [[entry]]
@@ -292,9 +304,27 @@ en = "Enter the username"
 status = "done"
 
 [[entry]]
+key = "dialogs.form_sqlserver_tls"
+zh = "SQL Server 连接需要完整校验证书，或明确选择必需加密（不校验证书）。"
+en = "SQL Server connections require full certificate verification or an explicit choice to require encryption without certificate verification."
+status = "done"
+
+[[entry]]
+key = "dialogs.tls_sqlserver_required"
+zh = "必需加密（required，不校验证书）"
+en = "Encryption required (required, no certificate verification)"
+status = "done"
+
+[[entry]]
 key = "dialogs.form_password_required"
 zh = "请输入密码"
 en = "Enter the password"
+status = "done"
+
+[[entry]]
+key = "dialogs.form_password_required_database_changed"
+zh = "数据库已更改，请重新输入密码。"
+en = "The database has changed. Re-enter the password."
 status = "done"
 
 [[entry]]

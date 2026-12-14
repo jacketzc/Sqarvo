@@ -5,20 +5,24 @@ use std::time::Instant;
 use async_trait::async_trait;
 use mysql_async::prelude::*;
 use mysql_async::{Conn, Opts, OptsBuilder};
-use sqarvo_common::Result;
+use sqarvo_common::{Error, ErrorCode, Result};
 use sqarvo_driver_api::{
     Capabilities, ConnectionParams, ConnectionTestReport, DatabaseFlavor, Driver, DriverDescriptor,
     DriverId, DriverSession, Secret, Warning,
 };
 
 use crate::config::MariaDbConfig;
+use crate::engine::Engine;
 use crate::error::{connect_timeout, map_error};
 use crate::session::MariaDbSession;
 
 /// 驱动标识。
 pub const DRIVER_ID: &str = "mariadb";
 
-/// MariaDB 驱动。
+/// MySQL 驱动标识。
+pub const MYSQL_DRIVER_ID: &str = "mysql";
+
+/// 共享连接和会话实现的 MariaDB / MySQL 驱动。
 #[derive(Debug)]
 pub struct MariaDbDriver {
     descriptor: DriverDescriptor,
@@ -28,16 +32,29 @@ impl MariaDbDriver {
     /// 构造驱动。
     #[must_use]
     pub fn new() -> Self {
+        Self::for_engine(Engine::MariaDb)
+    }
+
+    /// 构造以独立 `mysql` 身份注册的驱动（MySQL 8.0、8.4）。
+    #[must_use]
+    pub fn mysql() -> Self {
+        Self::for_engine(Engine::MySql)
+    }
+
+    fn for_engine(engine: Engine) -> Self {
+        let (min, max) = match engine {
+            Engine::MariaDb => ("10.6", "11.4"),
+            Engine::MySql => ("8.0", "8.4"),
+        };
         Self {
             descriptor: DriverDescriptor {
-                id: DriverId::new(DRIVER_ID).expect("mariadb is a valid driver identifier"),
-                display_name: "MariaDB".to_owned(),
+                id: DriverId::new(engine.id()).expect("static driver identifier"),
+                display_name: engine.name().to_owned(),
                 version: env!("CARGO_PKG_VERSION").to_owned(),
                 supported_databases: vec![DatabaseFlavor {
-                    name: "mariadb".to_owned(),
-                    // 10.6 是 LTS 下限；11.4（当前 LTS）为已验证上限。
-                    min_version: Some("10.6".to_owned()),
-                    max_version: Some("11.4".to_owned()),
+                    name: engine.id().to_owned(),
+                    min_version: Some(min.to_owned()),
+                    max_version: Some(max.to_owned()),
                 }],
                 capabilities: Capabilities {
                     // 显式事务在驱动层实现（会话内的 START TRANSACTION / COMMIT / ROLLBACK）；
@@ -85,6 +102,16 @@ impl MariaDbDriver {
             },
         }
     }
+
+    fn config(&self, params: &ConnectionParams, secret: Option<&Secret>) -> Result<MariaDbConfig> {
+        if params.driver_id != self.descriptor.id {
+            return Err(Error::invalid_argument(
+                ErrorCode::CONFIG_INVALID,
+                "Connection parameters belong to a different driver",
+            ));
+        }
+        MariaDbConfig::from_params(params, secret)
+    }
 }
 
 impl Default for MariaDbDriver {
@@ -104,19 +131,15 @@ impl Driver for MariaDbDriver {
         params: &ConnectionParams,
         secret: Option<&Secret>,
     ) -> Result<ConnectionTestReport> {
-        let config = MariaDbConfig::from_params(params, secret)?;
+        let config = self.config(params, secret)?;
         let started = Instant::now();
-        let (mut conn, warnings) = connect_conn(&config).await?;
-        let version: Option<String> = conn
-            .query_first("SELECT VERSION()")
-            .await
-            .map_err(|error| map_error(error, "Failed to read MariaDB version"))?;
+        let (conn, version, warnings) = connect_conn(&config).await?;
         let _ = conn.disconnect().await;
 
         Ok(ConnectionTestReport {
             reachable: true,
             latency: started.elapsed(),
-            server_version: version,
+            server_version: Some(version),
             warnings,
         })
     }
@@ -126,7 +149,7 @@ impl Driver for MariaDbDriver {
         params: &ConnectionParams,
         secret: Option<&Secret>,
     ) -> Result<Box<dyn DriverSession>> {
-        let config = MariaDbConfig::from_params(params, secret)?;
+        let config = self.config(params, secret)?;
         let session = MariaDbSession::connect(config).await?;
         Ok(Box::new(session))
     }
@@ -137,22 +160,51 @@ impl Driver for MariaDbDriver {
         secret: Option<&Secret>,
         preview: bool,
     ) -> Result<Box<dyn DriverSession>> {
-        let config = MariaDbConfig::from_params(params, secret)?;
+        let config = self.config(params, secret)?;
+        if config.engine == Engine::MySql {
+            // The old managed DDL entry point relies on a MariaDB-only DBA
+            // deployment. MySQL structure changes use the schema session SPI.
+            return Err(Error::unsupported(
+                ErrorCode::CAPABILITY_UNSUPPORTED,
+                "MySQL requires a separately verified managed DDL policy",
+            ));
+        }
         let session = MariaDbSession::connect_ddl(config, preview).await?;
         Ok(Box::new(session))
     }
 }
 
 /// 建立连接，`Preferred` 模式下 TLS 握手失败时回退明文并返回告警。
-pub(crate) async fn connect_conn(config: &MariaDbConfig) -> Result<(Conn, Vec<Warning>)> {
+pub(crate) async fn connect_conn(config: &MariaDbConfig) -> Result<(Conn, String, Vec<Warning>)> {
+    let (mut conn, warnings) = open_connection(config).await?;
+    let version: Option<String> =
+        tokio::time::timeout(config.connect_timeout, conn.query_first("SELECT VERSION()"))
+            .await
+            .map_err(|_| connect_timeout())?
+            .map_err(|error| map_error(error, "Failed to identify the database server"))?;
+    let version = version
+        .filter(|version| config.engine.accepts(version, conn.server_version()))
+        .ok_or_else(|| {
+            Error::failed_precondition(
+                ErrorCode::from_static("driver.server_mismatch"),
+                match config.engine {
+                    Engine::MariaDb => "The endpoint did not identify as MariaDB",
+                    Engine::MySql => "The endpoint did not identify as MySQL 8.0 or 8.4",
+                },
+            )
+        })?;
+    Ok((conn, version, warnings))
+}
+
+async fn open_connection(config: &MariaDbConfig) -> Result<(Conn, Vec<Warning>)> {
     match tokio::time::timeout(config.connect_timeout, Conn::new(config.opts.clone())).await {
         Err(_) => Err(connect_timeout()),
         Ok(Ok(conn)) => Ok((conn, Vec::new())),
         Ok(Err(error)) => {
             if !config.tls_fallback_allowed || config.opts.ssl_opts().is_none() {
-                return Err(map_error(error, "Failed to connect to MariaDB"));
+                return Err(map_error(error, "Failed to connect to the database"));
             }
-            let failure = map_error(error, "Failed to connect to MariaDB");
+            let failure = map_error(error, "Failed to connect to the database");
             tracing::warn!(
                 code = %failure.code(),
                 "The TLS handshake failed. The preferred TLS mode fell back to an unencrypted connection"
@@ -169,7 +221,7 @@ pub(crate) async fn connect_conn(config: &MariaDbConfig) -> Result<(Conn, Vec<Wa
                         message: "TLS is unavailable. The preferred TLS mode fell back to an unencrypted connection".to_owned(),
                     }],
                 )),
-                Ok(Err(fallback_error)) => Err(map_error(fallback_error, "Failed to connect to MariaDB")),
+                Ok(Err(fallback_error)) => Err(map_error(fallback_error, "Failed to connect to the database")),
             }
         }
     }

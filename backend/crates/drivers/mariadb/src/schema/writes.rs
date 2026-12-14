@@ -4,13 +4,15 @@ use mysql_async::{Conn, prelude::Queryable};
 use sqarvo_common::{Error, ErrorCategory, ErrorCode, Result};
 use sqarvo_driver_api::ddl::compiler::{Effect, check_inspection, compile, ordinary_definition};
 use sqarvo_driver_api::ddl::{
-    Acknowledgment, Action, Change, Index, Inspection, Table, TableColumn,
+    Acknowledgment, Action, Change, Grammar, Index, Inspection, Table, TableColumn,
 };
 use sqarvo_driver_api::schema::{
     self, Atomicity, Availability, ChangeInspection, ConcurrencyProtection, Dependency, Execution,
     ExecutionPolicy, MAX_GROUP_ITEMS, Outcome, RecoveryMarker, SchemaKind, SchemaTarget, Snapshot,
     Step, StepResult, StepState,
 };
+
+use crate::engine::Engine;
 
 use super::{
     Budget, CREATE, READ_TIMEOUT, RETIRE, SessionSettings, current_grantee, limit, map, privilege,
@@ -152,8 +154,10 @@ pub(super) async fn stamp_existing(
         && snapshot
             .stable_definition
             .as_deref()
-            .is_some_and(|definition| ordinary_definition(definition, '`'));
-    if ordinary
+            .is_some_and(|definition| ordinary_definition(definition, Grammar::MySql));
+    let engine = Engine::on(conn);
+    if engine == Engine::MariaDb
+        && ordinary
         && grants.dependency_visibility()
         && snapshot.dependencies.is_empty()
         && !snapshot.constraints.iter().any(|c| c.kind == "FOREIGN KEY")
@@ -168,15 +172,35 @@ pub(super) async fn stamp_existing(
     let closed_dependencies =
         snapshot.coverage.get("dependencies") == Some(&Availability::Available);
     for (action, permissions) in EXISTING {
+        let additive = engine == Engine::MySql && action == "add_column";
+        let permissions = if additive {
+            &["ALTER", "CREATE", "INSERT"][..]
+        } else {
+            permissions
+        };
         let availability = match grants.permits(permissions) {
+            // Only independent and additive changes have a verified MySQL lock scope.
+            _ if engine == Engine::MySql && !additive && action != "create_index" => {
+                Availability::Unsupported
+            }
             Availability::Available
-                if !ordinary || (action != "create_index" && !closed_dependencies) =>
+                if !ordinary || (action != "create_index" && !additive && !closed_dependencies) =>
             {
                 Availability::Unknown
             }
             available => available,
         };
         snapshot.actions.insert(action.into(), availability);
+    }
+    if engine == Engine::MySql {
+        snapshot
+            .coverage
+            .insert("field_editing".into(), snapshot.actions["add_column"]);
+        for column in &mut snapshot.columns {
+            column
+                .properties
+                .insert("design_locked".into(), "true".into());
+        }
     }
     if let (Some(id), Some(context)) = (&snapshot.concurrency, write_context) {
         snapshot.concurrency = Some(format!("{id}:{context}"));
@@ -290,7 +314,7 @@ async fn verify_trigger_visibility(conn: &mut Conn) -> Result<()> {
 fn target(change: &Change) -> SchemaTarget {
     SchemaTarget {
         catalog: change.database.clone(),
-        schema: None,
+        schema: change.schema().map(str::to_owned),
         kind: if change.action.is_view() {
             SchemaKind::View
         } else {
@@ -442,12 +466,14 @@ async fn inspect_observed(
             .any(|existing| existing.name.eq_ignore_ascii_case(index)),
         _ => false,
     };
+    let native_additive =
+        Engine::on(conn) == Engine::MySql && matches!(change.action, Action::AddColumn { .. });
     Ok(Inspection {
         view_exists: None,
         table: Some(table_evidence(observed)?),
         destination_exists,
-        dependencies_known: true,
-        native_additive: false,
+        dependencies_known: !native_additive,
+        native_additive,
     })
 }
 
@@ -590,7 +616,7 @@ async fn execute_steps(conn: &mut Conn, steps: Vec<Step>) -> Applied {
 }
 
 async fn execute_step(conn: &mut Conn, step: Step) -> (StepState, Option<Error>, bool) {
-    if target(&step.change) != step.target {
+    if step.change.schema().is_some() || !step.change.matches_target(&step.target) {
         return (StepState::NotRun, Some(schema::unsupported()), false);
     }
     if step.policy.protection == ConcurrencyProtection::Optimistic {
@@ -629,7 +655,9 @@ async fn execute_step(conn: &mut Conn, step: Step) -> (StepState, Option<Error>,
     if lock_existing {
         // MariaDB's implicit DDL commit keeps this explicit native lock until
         // dispatch. Protected reads below cannot be replaced by an earlier snapshot.
-        let system_locks = if matches!(step.change.action, Action::CreateIndex { .. }) {
+        let system_locks = if Engine::on(conn) == Engine::MySql
+            || matches!(step.change.action, Action::CreateIndex { .. })
+        {
             ""
         } else {
             ", mysql.proc READ, mysql.event READ"

@@ -1,4 +1,4 @@
-//! MariaDB 驱动（MySQL 协议族）。
+//! MariaDB 与 MySQL 驱动，共享 MySQL 协议实现。
 //!
 //! 设计依据见 ADR 0011：
 //!
@@ -22,8 +22,10 @@
 mod config;
 mod ddl;
 mod driver;
+mod engine;
 pub mod error;
 mod metadata;
+mod native_close;
 mod query_edit;
 mod schema;
 mod session;
@@ -32,7 +34,7 @@ mod table_action;
 mod table_data;
 mod value;
 
-pub use driver::{DRIVER_ID, MariaDbDriver};
+pub use driver::{DRIVER_ID, MYSQL_DRIVER_ID, MariaDbDriver};
 
 #[cfg(test)]
 mod tests;

@@ -1,6 +1,6 @@
 //! 会话管理器实现。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, MutexGuard, PoisonError};
@@ -9,12 +9,12 @@ use sqarvo_common::{
     ConnectionId, Error, ErrorCategory, ErrorCode, QueryId, Result, SessionId, TransactionId,
 };
 use sqarvo_driver_api::{
-    BrowseOptions, ColumnMeta, ConnectionParams, ConnectionTestReport, Ddl, DriverId,
-    DriverSession, ExecuteRequest, ExecutionStart, InsertReport, InsertRowsRequest, IsolationLevel,
-    MetadataProvider, ObjectFilter, ObjectListPage, ObjectNode, ObjectRef, Page, PageRequest,
-    ParameterizedExecuteRequest, PrimaryKey, QueryEditTarget, QueryWriteGuard, ResultBatch,
-    RowChangeCancel, RowChangeReport, RowChangeRequest, Secret, SessionContext, TableDataProvider,
-    TablePage, TransactionOptions,
+    BrowseOptions, Cell, ColumnChange, ColumnMeta, ConnectionParams, ConnectionTestReport, Ddl,
+    DriverId, DriverSession, ExecuteRequest, ExecutionStart, InsertReport, InsertRowsRequest,
+    IsolationLevel, MetadataProvider, ObjectFilter, ObjectListPage, ObjectNode, ObjectRef, Page,
+    PageRequest, ParameterizedExecuteRequest, PrimaryKey, QueryEditTarget, QueryWriteGuard,
+    ResultBatch, Row, RowChange, RowChangeCancel, RowChangeReport, RowChangeRequest, Secret,
+    SessionContext, TableDataProvider, TablePage, TransactionOptions, Value,
 };
 use sqarvo_drivers::DriverRegistry;
 use sqarvo_local_store::{ConnectionProfile, CredentialStore, UnavailableCredentialStore};
@@ -116,10 +116,160 @@ struct BrowseEdit {
     proof: QueryId,
     epoch: u64,
     object: ObjectRef,
+    snapshot: Option<BrowseWriteSnapshot>,
+}
+
+struct BrowseWriteSnapshot {
+    target: QueryEditTarget,
+    rows: Vec<Row>,
+}
+
+impl BrowseWriteSnapshot {
+    const MAX_BYTES: usize = 2 * 1024 * 1024;
+
+    fn new(target: QueryEditTarget, rows: &[Row]) -> Option<Self> {
+        let mut budget = Self::MAX_BYTES;
+        for row in rows {
+            budget = budget.checked_sub(Self::row_bytes(&target, row)?)?;
+        }
+        Some(Self {
+            target,
+            rows: rows.to_vec(),
+        })
+    }
+
+    fn row_bytes(target: &QueryEditTarget, row: &[Cell]) -> Option<usize> {
+        if row.len() != target.columns.len() {
+            return None;
+        }
+        row.iter()
+            .zip(&target.columns)
+            .try_fold(0, |total, (cell, column)| {
+                if cell.truncated {
+                    return None;
+                }
+                let payload = match &cell.value {
+                    Value::Text(value) | Value::Json(value) => value.len(),
+                    Value::Bytes(value) => value.len(),
+                    Value::Decimal(value) => value.unscaled().len(),
+                    Value::Float(value) if !value.is_finite() => return None,
+                    Value::Unsupported { .. } | Value::Array(_) => return None,
+                    _ => 0,
+                };
+                Some(
+                    total
+                        + std::mem::size_of::<ColumnChange>().max(std::mem::size_of::<Cell>())
+                        + column.name.len()
+                        + payload,
+                )
+            })
+    }
+
+    fn guard(&self, changes: &[RowChange]) -> Result<(QueryWriteGuard, Vec<usize>)> {
+        let key_positions = self
+            .target
+            .primary_key
+            .columns
+            .iter()
+            .map(|key| {
+                self.target
+                    .columns
+                    .iter()
+                    .position(|column| column.name == key.name)
+                    .ok_or_else(browse_values_unavailable)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let mut distinct = HashSet::new();
+        let mut positions = Vec::with_capacity(changes.len());
+        let originals = changes
+            .iter()
+            .map(|change| {
+                let key = change.key();
+                let (index, row) = self
+                    .rows
+                    .iter()
+                    .enumerate()
+                    .find(|(_, row)| {
+                        !row.is_empty()
+                            && key_positions.len() == key.values.len()
+                            && key_positions
+                                .iter()
+                                .zip(&key.values)
+                                .all(|(&index, value)| &row[index].value == value)
+                    })
+                    .ok_or_else(browse_values_unavailable)?;
+                if !distinct.insert(index) {
+                    return Err(sqarvo_driver_api::table_data::invalid_change(
+                        "A browse edit batch cannot change the same row twice",
+                    ));
+                }
+                positions.push(index);
+                Ok(self
+                    .target
+                    .columns
+                    .iter()
+                    .zip(row)
+                    .map(|(column, cell)| ColumnChange {
+                        column: column.name.clone(),
+                        value: cell.value.clone(),
+                    })
+                    .collect())
+            })
+            .collect::<Result<Vec<_>>>()?;
+        Ok((
+            QueryWriteGuard {
+                target: self.target.clone(),
+                originals,
+            },
+            positions,
+        ))
+    }
+
+    fn renew(
+        &mut self,
+        positions: &[usize],
+        report: &RowChangeReport,
+        rows: Vec<Option<Row>>,
+    ) -> Vec<(usize, Row)> {
+        let mut rows = rows.into_iter();
+        for result in &report.results {
+            let renewed = rows.next().flatten();
+            if result.outcome.is_applied()
+                && let Some(&position) = positions.get(result.index)
+            {
+                self.rows[position] = renewed.unwrap_or_default();
+            }
+        }
+        let mut budget = Self::MAX_BYTES;
+        for row in &mut self.rows {
+            match Self::row_bytes(&self.target, row).and_then(|size| budget.checked_sub(size)) {
+                Some(remaining) => budget = remaining,
+                None => row.clear(),
+            }
+        }
+        report
+            .results
+            .iter()
+            .filter(|result| result.outcome.is_applied())
+            .filter_map(|result| {
+                let row = self.rows.get(*positions.get(result.index)?)?;
+                (!row.is_empty()).then(|| (result.index, row.clone()))
+            })
+            .collect()
+    }
+}
+
+fn browse_values_unavailable() -> Error {
+    Error::failed_precondition(
+        ErrorCode::TABLE_DATA_READ_ONLY,
+        "Original values are unavailable for this table edit. Refresh the table before editing",
+    )
 }
 
 struct Session {
     params: Arc<ConnectionParams>,
+    profile: Option<Arc<ConnectionProfile>>,
+    catalog_connection: bool,
     summary: SessionSummary,
     driver: Arc<dyn DriverSession>,
     ddl: bool,
@@ -176,6 +326,8 @@ impl Session {
     fn handle(&self) -> SessionHandle {
         SessionHandle {
             params: Arc::clone(&self.params),
+            profile: self.profile.clone(),
+            catalog_connection: self.catalog_connection,
             summary: self.summary.clone(),
             session: Arc::clone(&self.driver),
             ddl: self.ddl,
@@ -201,6 +353,8 @@ impl Session {
 #[derive(Clone)]
 pub struct SessionHandle {
     params: Arc<ConnectionParams>,
+    profile: Option<Arc<ConnectionProfile>>,
+    catalog_connection: bool,
     summary: SessionSummary,
     session: Arc<dyn DriverSession>,
     ddl: bool,
@@ -318,7 +472,7 @@ fn check_execute_cancellation(cancel: Option<&QueryCancellation>) -> Result<()> 
 
 /// Verified profile ownership of a structure-purpose session.
 pub struct SchemaBinding {
-    profile: ConnectionProfile,
+    profile: Arc<ConnectionProfile>,
     epoch: AtomicU64,
     closed: AtomicBool,
     _slot: OwnedSemaphorePermit,
@@ -380,6 +534,15 @@ impl SchemaLease<'_> {
     pub async fn apply(&self, steps: Vec<Step>, marker: RecoveryMarker) -> Result<Execution> {
         self.session.schema_apply(steps, marker).await
     }
+
+    /// Enqueue an immutable plan before releasing an external authorization guard.
+    pub fn dispatch_apply(
+        &self,
+        steps: Vec<Step>,
+        marker: RecoveryMarker,
+    ) -> Result<sqarvo_driver_api::schema::Dispatch> {
+        self.session.dispatch_schema_apply(steps, marker)
+    }
 }
 
 struct QueryEdit {
@@ -391,10 +554,25 @@ struct QueryEdit {
 }
 
 impl SessionHandle {
-    /// Compare a saved script target with the parameters used to open this physical session.
-    pub fn matches_connection_target(&self, params: &ConnectionParams) -> bool {
+    /// Verify the saved script target and the connection profile used to open this session.
+    pub fn matches_connection_target(&self, profile: &ConnectionProfile, catalog: &str) -> bool {
+        if (self.profile.is_some() || self.catalog_connection)
+            && !self.profile.as_ref().is_some_and(|bound| {
+                bound.profile_id == profile.profile_id
+                    && bound.revision == profile.revision
+                    && bound.params == profile.params
+            })
+        {
+            return false;
+        }
+        let params = &profile.params;
         if self.params.as_ref() == params {
             return true;
+        }
+        if self.catalog_connection && self.params.database.as_deref() == Some(catalog) {
+            let mut expected = params.clone();
+            expected.database = Some(catalog.to_owned());
+            return self.params.as_ref() == &expected;
         }
         // SQLite defaults to writable when a saved profile omits read_only.
         // The desktop explicitly sends that default when opening a query tab.
@@ -510,10 +688,10 @@ impl SessionHandle {
         self.query_lifecycle.disconnecting.cancelled().await;
     }
 
-    /// Whether the session has stopped accepting Execute results.
+    /// Whether the manager or the physical driver has stopped admitting work.
     #[must_use]
     pub fn is_disconnecting(&self) -> bool {
-        self.query_lifecycle.disconnecting.is_cancelled()
+        self.query_lifecycle.disconnecting.is_cancelled() || self.session.is_retiring()
     }
 
     /// Await the driver's retirement notification without holding a session lock.
@@ -903,7 +1081,10 @@ impl SessionHandle {
         match (source, guard, browse_proof) {
             (None, None, None)
                 if Arc::ptr_eq(domain, &self.table_action_epoch)
-                    && self.legacy_edit_epoch == Some(epoch) =>
+                    && self.legacy_edit_epoch == Some(epoch)
+                    && !self
+                        .table_data()
+                        .is_some_and(TableDataProvider::requires_browse_edit_proof) =>
             {
                 Ok(())
             }
@@ -998,15 +1179,24 @@ impl SessionHandle {
         let _guard = self.execution.lock().await;
         let (domain, _) = self.target_action_epoch(object).await?;
         let epoch = domain.try_read().map_err(|_| table_action_busy())?;
-        let mut result = self
-            .table_data_provider()?
-            .browse(object, page, options)
-            .await?;
+        let provider = self.table_data_provider()?;
+        let (mut result, target) = if request_proof {
+            provider
+                .browse_with_edit_target(object, page, options)
+                .await?
+        } else {
+            (provider.browse(object, page, options).await?, None)
+        };
+        let snapshot = target.and_then(|target| BrowseWriteSnapshot::new(target, &result.rows));
         let proof = if *epoch == UNSETTLED_TABLE_ACTION {
             result.read_only = true;
             result.read_only_reason = None;
             None
         } else if result.read_only || !request_proof {
+            None
+        } else if provider.requires_browse_edit_target() && snapshot.is_none() {
+            result.read_only = true;
+            result.read_only_reason = None;
             None
         } else {
             let proof = QueryId::new();
@@ -1019,9 +1209,22 @@ impl SessionHandle {
                 proof,
                 epoch: *epoch,
                 object: object.clone(),
+                snapshot,
             });
             Some(proof)
         };
+        if proof.is_none() {
+            let mut prior_browse = self
+                .browse_edit
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if prior_browse
+                .as_ref()
+                .is_some_and(|read| &read.object == object)
+            {
+                prior_browse.take();
+            }
+        }
         Ok((result, proof))
     }
 
@@ -1038,8 +1241,7 @@ impl SessionHandle {
         parent: Option<ObjectRef>,
         page: &PageRequest,
     ) -> Result<Page<ObjectNode>> {
-        let _guard = self.execution.lock().await;
-        self.metadata_provider()?.list_children(parent, page).await
+        self.list_children_checked(parent, None, page, false).await
     }
 
     /// 在会话执行锁内按过滤条件列出元数据子节点（`ListNodes.filter`，#82）。
@@ -1059,9 +1261,37 @@ impl SessionHandle {
         filter: &ObjectFilter,
         page: &PageRequest,
     ) -> Result<Page<ObjectNode>> {
+        self.list_children_checked(parent, Some(filter), page, false)
+            .await
+    }
+
+    /// List metadata with an optional filter and optionally require a session without a transaction.
+    pub async fn list_children_checked(
+        &self,
+        parent: Option<ObjectRef>,
+        filter: Option<&ObjectFilter>,
+        page: &PageRequest,
+        require_no_transaction: bool,
+    ) -> Result<Page<ObjectNode>> {
+        let _guard = self.lock_for_metadata(require_no_transaction).await?;
+        let provider = self.metadata_provider()?;
+        match filter {
+            Some(filter) => provider.list_children_filtered(parent, filter, page).await,
+            None => provider.list_children(parent, page).await,
+        }
+    }
+
+    /// List one metadata page with the caller's cancellation identity.
+    pub async fn list_children_for_read(
+        &self,
+        parent: Option<ObjectRef>,
+        filter: &ObjectFilter,
+        page: &PageRequest,
+        read: &MetadataRead,
+    ) -> Result<Page<ObjectNode>> {
         let _guard = self.execution.lock().await;
         self.metadata_provider()?
-            .list_children_filtered(parent, filter, page)
+            .list_children_for_read(parent, filter, page, read)
             .await
     }
 
@@ -1075,8 +1305,9 @@ impl SessionHandle {
         parent: Option<ObjectRef>,
         filter: &ObjectFilter,
         page: &PageRequest,
+        require_no_transaction: bool,
     ) -> Result<ObjectListPage> {
-        let _guard = self.execution.lock().await;
+        let _guard = self.lock_for_metadata(require_no_transaction).await?;
         self.metadata_provider()?
             .list_children_with_metadata(parent, filter, page)
             .await
@@ -1088,9 +1319,30 @@ impl SessionHandle {
     ///
     /// - 驱动未实现元数据浏览：`capability.unsupported`；
     /// - 驱动错误原样透传（对象不存在、无权限等）。
-    pub async fn columns(&self, object: &ObjectRef) -> Result<Vec<ColumnMeta>> {
-        let _guard = self.execution.lock().await;
+    pub async fn columns(
+        &self,
+        object: &ObjectRef,
+        require_no_transaction: bool,
+    ) -> Result<Vec<ColumnMeta>> {
+        let _guard = self.lock_for_metadata(require_no_transaction).await?;
         self.metadata_provider()?.columns(object).await
+    }
+
+    // Keep the transaction check and metadata dispatch under the same execution lock.
+    async fn lock_for_metadata(
+        &self,
+        require_no_transaction: bool,
+    ) -> Result<ExecutionGuard<'_, ()>> {
+        let guard = self.execution.lock().await;
+        if require_no_transaction
+            && self.session.session_context().await?.transaction_open != Some(false)
+        {
+            return Err(Error::failed_precondition(
+                ErrorCode::TRANSACTION_ALREADY_ACTIVE,
+                "Metadata requires a physical session confirmed to be outside a transaction",
+            ));
+        }
+        Ok(guard)
     }
 
     /// 在会话执行锁内读取对象的 DDL（`GetDdl`，#83）。
@@ -1107,6 +1359,12 @@ impl SessionHandle {
     pub async fn ddl(&self, object: &ObjectRef) -> Result<Ddl> {
         let _guard = self.execution.lock().await;
         self.metadata_provider()?.ddl(object).await
+    }
+
+    /// Read the DDL definition with the caller's cancellation identity.
+    pub async fn ddl_for_read(&self, object: &ObjectRef, read: &MetadataRead) -> Result<Ddl> {
+        let _guard = self.execution.lock().await;
+        self.metadata_provider()?.ddl_for_read(object, read).await
     }
 
     /// Return the physical session's read-only plan format.
@@ -1483,17 +1741,18 @@ impl SessionHandle {
     ) -> Result<RowChangeReport> {
         self.apply_row_changes_from_query(requested_transaction, request, cancel, None, None)
             .await
+            .map(|(report, _, _)| report)
     }
 
     /// Check an optional query source under the same execution lock as the write.
     pub async fn apply_row_changes_from_query(
         &self,
         requested_transaction: Option<&TransactionId>,
-        request: RowChangeRequest,
+        mut request: RowChangeRequest,
         cancel: &RowChangeCancel,
         source: Option<&QueryId>,
         browse_proof: Option<&QueryId>,
-    ) -> Result<RowChangeReport> {
+    ) -> Result<(RowChangeReport, Option<QueryId>, Vec<(usize, Row)>)> {
         let _guard = self.execution.lock().await;
 
         // 校验与写入必须同处一把锁：登记快照在 `.await` 前拷出，锁本身已释放。
@@ -1522,7 +1781,77 @@ impl SessionHandle {
             ));
         }
 
-        let result = provider.apply_row_changes(request, cancel).await;
+        let object = request.object.clone();
+        let result = if source.is_none() && provider.requires_browse_edit_target() {
+            let (guard, positions) = self
+                .browse_edit
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .as_ref()
+                .filter(|read| Some(&read.proof) == browse_proof)
+                .and_then(|read| read.snapshot.as_ref())
+                .ok_or_else(browse_values_unavailable)?
+                .guard(request.effective_changes())?;
+            request.query_guard = Some(guard);
+            provider
+                .apply_browse_row_changes(request, cancel)
+                .await
+                .map(|(report, rows)| {
+                    let mut refreshed = Vec::new();
+                    if let Some(browse) = self
+                        .browse_edit
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .as_mut()
+                        .filter(|read| Some(&read.proof) == browse_proof)
+                        && let Some(snapshot) = browse.snapshot.as_mut()
+                        && report.results.iter().any(|row| row.outcome.is_applied())
+                    {
+                        refreshed = snapshot.renew(&positions, &report, rows);
+                    }
+                    (report, refreshed)
+                })
+        } else if source.is_none() {
+            provider
+                .apply_browse_row_changes(request, cancel)
+                .await
+                .map(|(report, rows)| {
+                    let refreshed = report
+                        .results
+                        .iter()
+                        .zip(rows)
+                        .filter(|(result, _)| result.outcome.is_applied())
+                        .filter_map(|(result, row)| row.map(|row| (result.index, row)))
+                        .collect();
+                    (report, refreshed)
+                })
+        } else {
+            provider
+                .apply_row_changes(request, cancel)
+                .await
+                .map(|report| (report, Vec::new()))
+        };
+        let result = result.map(|(report, refreshed)| {
+            let mut next = None;
+            if let Some(proof) = browse_proof
+                && (provider.requires_browse_edit_target() || provider.requires_browse_edit_proof())
+                && report.results.iter().any(|row| row.outcome.is_applied())
+                && let Some(browse) = self
+                    .browse_edit
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .as_mut()
+                    .filter(|read| &read.proof == proof)
+            {
+                // A late request must not reuse this proof after a row changes keys.
+                browse.proof = QueryId::new();
+                next = Some(browse.proof);
+            }
+            (report, next, refreshed)
+        });
+        if let Ok((_, Some(proof), _)) = &result {
+            self.retain_editor_scope(*proof, &object, None, false).await;
+        }
         if let Err(error) = &result {
             // 驱动可能已经中止了事务（SQLite 自动回滚、MariaDB 事务丢失）：
             // 在执行锁内把登记切到失败态，后续 Commit 不得再问驱动。
@@ -1647,11 +1976,20 @@ impl SessionHandle {
     /// 取出并移除指定事务的登记；ID 不匹配时不移动任何状态（幂等路径）。
     fn take_transaction(&self, transaction_id: &TransactionId) -> Option<Transaction> {
         let mut slot = lock_transactions(&self.transaction);
-        match slot.as_ref() {
+        let transaction = match slot.as_ref() {
             Some(open) if open.id() == *transaction_id => slot.take(),
             // 登记为空，或指向另一个事务：两种都是「没有可结束的事务」，不做任何改动。
             Some(_) | None => None,
+        };
+        drop(slot);
+        if transaction.is_some() {
+            // An edit proof can include keys read after a change that was later rolled back.
+            self.browse_edit
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take();
         }
+        transaction
     }
 
     /// 驱动报告事务已被数据库中止时，把登记切到失败态。
@@ -1757,21 +2095,92 @@ impl SessionManager {
         display_name: impl Into<String>,
         params: ConnectionParams,
     ) -> Result<SessionSummary> {
-        let entry = Arc::new(self.open_session(display_name.into(), params, None).await?);
-        let summary = entry.summary.clone();
-        self.sessions
-            .write()
-            .await
-            .insert(summary.connection_id, entry);
-        Ok(summary)
+        let entry = self.open_session(display_name.into(), params, None).await?;
+        Ok(self.publish_session(entry).await)
     }
 
-    /// Register a normal physical connection with a validated structure purpose.
+    /// Open an ordinary session on the requested physical catalog of a verified profile.
+    pub async fn connect_profile(
+        &self,
+        display_name: String,
+        profile: ConnectionProfile,
+        params: ConnectionParams,
+    ) -> Result<SessionSummary> {
+        let entry = self
+            .open_profile_session(display_name, Arc::new(profile), params)
+            .await?;
+        Ok(self.publish_session(entry).await)
+    }
+
+    async fn open_profile_session(
+        &self,
+        display_name: String,
+        profile: Arc<ConnectionProfile>,
+        params: ConnectionParams,
+    ) -> Result<Session> {
+        if profile.params != params {
+            let driver = self.driver(&profile.params.driver_id)?;
+            let mut expected = profile.params.clone();
+            expected.database.clone_from(&params.database);
+            if !driver.catalog_requires_connection()
+                || expected != params
+                || params.database.as_deref().is_none_or(str::is_empty)
+            {
+                return Err(sqarvo_driver_api::schema::stale());
+            }
+        }
+        let mut entry = self.open_session(display_name, params, None).await?;
+        if entry.catalog_connection
+            && let Some(target) = &entry.params.database
+        {
+            let context = entry.driver.session_context().await;
+            if !matches!(&context, Ok(observed) if observed.default_catalog.as_deref() == Some(target.as_str()))
+            {
+                if let Err(error) = entry.driver.close().await {
+                    self.cleanup
+                        .cleanup_failures
+                        .fetch_add(1, Ordering::Relaxed);
+                    tracing::warn!(code = %error.code(), "Could not close the unverified catalog session");
+                }
+                return Err(context
+                    .err()
+                    .unwrap_or_else(sqarvo_driver_api::schema::stale));
+            }
+        }
+        entry.profile = Some(profile);
+        Ok(entry)
+    }
+
+    /// Register a physical connection with its verified profile and structure purpose.
     pub async fn connect_schema(
         &self,
         display_name: String,
         profile: ConnectionProfile,
+        params: ConnectionParams,
     ) -> Result<SessionSummary> {
+        let entry = self.open_schema(display_name, profile, params).await?;
+        Ok(self.publish_session(entry).await)
+    }
+
+    /// Open a profile-bound structure connection owned only by the caller.
+    pub async fn connect_isolated_schema(
+        &self,
+        profile: ConnectionProfile,
+    ) -> Result<SessionHandle> {
+        let display_name = profile.name.clone();
+        let params = profile.params.clone();
+        Ok(self
+            .open_schema(display_name, profile, params)
+            .await?
+            .handle())
+    }
+
+    async fn open_schema(
+        &self,
+        display_name: String,
+        profile: ConnectionProfile,
+        params: ConnectionParams,
+    ) -> Result<Session> {
         let slot = Arc::clone(&self.schema_slots)
             .try_acquire_owned()
             .map_err(|_| {
@@ -1780,8 +2189,9 @@ impl SessionManager {
                     "The structure session limit was reached",
                 )
             })?;
+        let profile = Arc::new(profile);
         let mut entry = self
-            .open_session(display_name, profile.params.clone(), None)
+            .open_profile_session(display_name, Arc::clone(&profile), params)
             .await?;
         entry.schema = Some(Arc::new(SchemaBinding {
             profile,
@@ -1789,12 +2199,16 @@ impl SessionManager {
             closed: AtomicBool::new(false),
             _slot: slot,
         }));
+        Ok(entry)
+    }
+
+    async fn publish_session(&self, entry: Session) -> SessionSummary {
         let summary = entry.summary.clone();
         self.sessions
             .write()
             .await
             .insert(summary.connection_id, Arc::new(entry));
-        Ok(summary)
+        summary
     }
 
     /// Open a dedicated connection owned exclusively by the caller.
@@ -1879,6 +2293,8 @@ impl SessionManager {
 
         Ok(Session {
             params: Arc::new(params),
+            profile: None,
+            catalog_connection: driver.catalog_requires_connection(),
             summary,
             driver: Arc::from(session),
             ddl: ddl_preview.is_some(),
@@ -2217,16 +2633,27 @@ mod tests {
 
     struct TestDriver {
         descriptor: DriverDescriptor,
+        fixed_catalog: Option<String>,
     }
 
     struct TestSession {
         id: SessionId,
+        catalog: Option<String>,
     }
 
     #[async_trait]
     impl DriverSession for TestSession {
         fn session_id(&self) -> SessionId {
             self.id
+        }
+
+        async fn session_context(&self) -> Result<SessionContext> {
+            Ok(SessionContext {
+                default_catalog: self.catalog.clone(),
+                catalog_kind: sqarvo_driver_api::driver::CatalogKind::Database,
+                sql_mode: None,
+                transaction_open: Some(false),
+            })
         }
 
         async fn execute(&self, _request: ExecuteRequest) -> Result<ExecutionStart> {
@@ -2264,6 +2691,10 @@ mod tests {
             &self.descriptor
         }
 
+        fn catalog_requires_connection(&self) -> bool {
+            self.fixed_catalog.is_some()
+        }
+
         async fn test_connection(
             &self,
             _params: &ConnectionParams,
@@ -2284,6 +2715,7 @@ mod tests {
         ) -> Result<Box<dyn DriverSession>> {
             Ok(Box::new(TestSession {
                 id: SessionId::new(),
+                catalog: self.fixed_catalog.clone(),
             }))
         }
     }
@@ -2291,6 +2723,7 @@ mod tests {
     fn registry_with_test_driver() -> Arc<DriverRegistry> {
         registry_with_driver(Arc::new(TestDriver {
             descriptor: descriptor(),
+            fixed_catalog: None,
         }))
     }
 
@@ -2369,6 +2802,7 @@ mod tests {
             self.record(secret);
             Ok(Box::new(TestSession {
                 id: SessionId::new(),
+                catalog: None,
             }))
         }
     }
@@ -2384,6 +2818,108 @@ mod tests {
             tls: TlsMode::Preferred,
             tls_server_name: None,
             properties: BTreeMap::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn structure_catalog_override_verifies_endpoint_and_native_catalog() {
+        let profile = ConnectionProfile {
+            profile_id: *ConnectionId::new().as_uuid(),
+            revision: 1,
+            name: "test".to_owned(),
+            params: params(),
+            file_path: String::new(),
+            display_name: None,
+            last_used: None,
+        };
+        let mut target = profile.params.clone();
+        target.database = Some("reports".to_owned());
+
+        let legacy = SessionManager::new(registry_with_test_driver());
+        let error = legacy
+            .connect_schema(profile.name.clone(), profile.clone(), target.clone())
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), sqarvo_driver_api::schema::stale().code());
+
+        let registry = registry_with_driver(Arc::new(TestDriver {
+            descriptor: descriptor(),
+            fixed_catalog: target.database.clone(),
+        }));
+        let sessions = SessionManager::new(registry);
+        let mut wrong_catalog = target.clone();
+        wrong_catalog.database = Some("unavailable".to_owned());
+        let mut wrong_endpoint = target.clone();
+        wrong_endpoint.host = "unverified.example".to_owned();
+        for invalid in [wrong_catalog, wrong_endpoint] {
+            let error = sessions
+                .connect_schema(profile.name.clone(), profile.clone(), invalid)
+                .await
+                .unwrap_err();
+            assert_eq!(error.code(), sqarvo_driver_api::schema::stale().code());
+            assert_eq!(sessions.active_count().await, 0);
+        }
+        let summary = sessions
+            .connect_schema(profile.name.clone(), profile.clone(), target)
+            .await
+            .unwrap();
+        let handle = sessions.acquire_schema(&summary.session_id).await.unwrap();
+        assert_eq!(handle.schema_binding().unwrap().profile(), &profile);
+        assert!(handle.matches_connection_target(&profile, "reports"));
+        assert!(!handle.matches_connection_target(&profile, "unavailable"));
+        assert_eq!(
+            handle
+                .session_context()
+                .await
+                .unwrap()
+                .default_catalog
+                .as_deref(),
+            Some("reports"),
+        );
+        sessions.disconnect(&summary.connection_id).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn physical_script_catalog_requires_the_exact_bound_profile() {
+        let profile = ConnectionProfile {
+            profile_id: *ConnectionId::new().as_uuid(),
+            revision: 1,
+            name: "test".to_owned(),
+            params: params(),
+            file_path: String::new(),
+            display_name: None,
+            last_used: None,
+        };
+        let mut target = profile.params.clone();
+        target.database = Some("reports".to_owned());
+        let sessions = SessionManager::new(registry_with_driver(Arc::new(TestDriver {
+            descriptor: descriptor(),
+            fixed_catalog: target.database.clone(),
+        })));
+        let another = ConnectionProfile {
+            profile_id: *ConnectionId::new().as_uuid(),
+            params: target.clone(),
+            ..profile.clone()
+        };
+        let unbound = sessions.connect("unbound", target.clone()).await.unwrap();
+        let handle = sessions.acquire(&unbound.session_id).await.unwrap();
+        assert!(!handle.matches_connection_target(&another, "reports"));
+
+        let bound = sessions
+            .connect_profile("bound".into(), profile.clone(), target)
+            .await
+            .unwrap();
+        let handle = sessions.acquire(&bound.session_id).await.unwrap();
+        assert!(handle.schema_binding().is_none());
+        assert!(handle.matches_connection_target(&profile, "reports"));
+        assert!(!handle.matches_connection_target(&another, "reports"));
+        let stale = ConnectionProfile {
+            revision: 2,
+            ..profile
+        };
+        assert!(!handle.matches_connection_target(&stale, "reports"));
+        for summary in [unbound, bound] {
+            sessions.disconnect(&summary.connection_id).await.unwrap();
         }
     }
 
@@ -2503,6 +3039,8 @@ mod tests {
         };
         let handle = SessionHandle {
             params: Arc::new(params()),
+            profile: None,
+            catalog_connection: false,
             summary,
             session: Arc::clone(&counting) as Arc<dyn DriverSession>,
             ddl: false,
@@ -3167,6 +3705,57 @@ mod tests {
             .await
             .expect_err("会话不存在必须报错");
         assert_eq!(error.code(), ErrorCode::SESSION_NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn completed_transaction_rejects_the_old_browse_write_proof() {
+        let (manager, _) = ledger_manager(true);
+        let handle = connect_ledger(&manager).await;
+        let object = ObjectRef {
+            session_id: handle.summary.session_id,
+            kind: sqarvo_driver_api::ObjectKind::Table,
+            qualified_name: sqarvo_driver_api::QualifiedName::new(None, None, "fixture"),
+        };
+        for commit in [false, true] {
+            let status = handle
+                .begin_transaction(TransactionOptions {
+                    isolation: IsolationLevel::ReadCommitted,
+                    read_only: false,
+                })
+                .await
+                .unwrap();
+            let proof = QueryId::new();
+            let domain = &handle.table_action_epoch;
+            *handle.browse_edit.lock().unwrap() = Some(BrowseEdit {
+                domain: Arc::clone(domain),
+                proof,
+                epoch: 0,
+                object: object.clone(),
+                snapshot: None,
+            });
+            let transaction = &status.transaction_id;
+            assert!(
+                handle
+                    .ensure_query_write(
+                        None,
+                        None,
+                        &object,
+                        Some(transaction),
+                        (domain, 0),
+                        Some(&proof)
+                    )
+                    .is_ok()
+            );
+            if commit {
+                handle.commit_transaction(transaction).await.unwrap();
+            } else {
+                handle.rollback_transaction(transaction).await.unwrap();
+            }
+            let error = handle
+                .ensure_query_write(None, None, &object, None, (domain, 0), Some(&proof))
+                .unwrap_err();
+            assert_eq!(error.code(), ErrorCode::TABLE_DATA_READ_ONLY);
+        }
     }
 
     #[tokio::test]

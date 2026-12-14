@@ -1134,6 +1134,35 @@ pub trait TableDataProvider: Send + Sync {
         options: &BrowseOptions,
     ) -> Result<TablePage>;
 
+    /// Optionally return the native identity and projection for optimistic edits of this page.
+    async fn browse_with_edit_target(
+        &self,
+        object: &ObjectRef,
+        page: &PageRequest,
+        options: &BrowseOptions,
+    ) -> Result<(TablePage, Option<QueryEditTarget>)> {
+        Ok((self.browse(object, page, options).await?, None))
+    }
+
+    /// Require a native edit target and the original rows for ordinary browse updates and deletes.
+    fn requires_browse_edit_target(&self) -> bool {
+        false
+    }
+
+    /// Require the caller to identify the exact browse page before ordinary grid writes.
+    fn requires_browse_edit_proof(&self) -> bool {
+        false
+    }
+
+    /// Apply browse edits and return native values for successful updates in result order.
+    async fn apply_browse_row_changes(
+        &self,
+        request: RowChangeRequest,
+        cancel: &RowChangeCancel,
+    ) -> Result<(RowChangeReport, Vec<Option<crate::Row>>)> {
+        Ok((self.apply_row_changes(request, cancel).await?, Vec::new()))
+    }
+
     /// 是否支持表浏览的排序、筛选与精确总数（ADR 0022）。
     ///
     /// 默认为 `false`：契约（#109）只做增量，SQL 下推在 #110 / #111 实现，之后才

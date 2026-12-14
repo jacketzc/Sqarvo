@@ -12,7 +12,7 @@
 当前 `.deb` 的构建和安装校验目标是 **Ubuntu 26.04 amd64**。下载所需版本的包，核对发布页
 提供的 SHA-256，然后用 `sudo apt install ./<实际下载的文件名>.deb` 安装。APT 按包里的
 `Depends` 解析依赖。Ubuntu 24.04 自带的 GTK 和 libadwaita 低于构建要求。其他发行版、
-架构和桌面环境需有各自的安装证据。候选版本状态见 [v0.2.3.3 发布说明](../../docs/releases/v0.2.3.3.md)。
+架构和桌面环境需有各自的安装证据。候选版本状态见 [v0.2.3.5 候选说明](../../docs/releases/v0.2.3.5.md)。
 
 桌面启动器启动 `sqarvo-desktop`，前端从同一目录启动伴生后端。包也提供独立的
 `sqarvo-mcp` stdio 入口。保存数据库密码、MCP HTTP 认证和执行 MCP 受控 DDL 均要求
@@ -34,6 +34,16 @@ Git 短 SHA。打包前工作树须干净，包括暂存区、已追踪文件和
 编译两个 workspace 时均设置 `SQARVO_EXPECTED_SOURCE_COMMIT="$(git rev-parse HEAD)"`，
 并使用与打包相同的构建版本。
 
+构建依赖 `unixodbc-dev`。打包使用 `binutils` 的 `readelf` 分别确认伴生后端和 MCP 均链接
+unixODBC，APT 安装时解析 `libodbc2`。使用 `BUILD=0` 时，在 `backend/` 构建两个程序：
+
+```bash
+cargo build --locked --release -p sqarvo-backend-service -p sqarvo-mcp \
+  --features sqarvo-backend-service/odbc18,sqarvo-mcp/odbc18
+```
+
+随后在 `frontend/linux/` 构建桌面端。Linux 的 MCP HTTP 认证使用桌面会话中已解锁的 Secret Service。
+
 产物 `dist/sqarvo_<VERSION>_<ARCH>.deb`（`dist/` 已在 `.gitignore` 里）。
 依赖由 `dpkg-shlibdeps` 从二进制实际链接的库算出，打包时会确认 GtkSourceView 依赖。
 包声明 GTK ≥ 4.16、libadwaita ≥ 1.6 和 GtkSourceView ≥ 5.0。链接符号需要更高版本的
@@ -51,6 +61,17 @@ sudo apt install ./dist/sqarvo_0.2.3.3_amd64.deb   # 会一并装依赖
 dpkg-deb -x dist/sqarvo_0.2.3.3_amd64.deb /tmp/sqarvo-pkg
 install -m755 /tmp/sqarvo-pkg/usr/bin/sqarvo-* ~/.local/bin/
 ```
+
+## SQL Server 客户端
+
+在 Ubuntu 26.04 amd64 上，`libodbc2` 提供 unixODBC 运行库。连接 SQL Server 还需要由用户独立安装
+Microsoft 的 `msodbcsql18`。按发行版配置官方软件源，在安装时审阅 Microsoft 的许可条款。
+Sqarvo 安装包仅携带 Sqarvo 程序。[Microsoft 官方安装说明](https://learn.microsoft.com/en-us/sql/connect/odbc/linux-mac/installing-the-microsoft-odbc-driver-for-sql-server)
+
+可用 `odbcinst -q -d` 检查是否列出 `[ODBC Driver 18 for SQL Server]`。如果系统缺少
+`odbcinst` 命令，可以从发行版安装同名软件包。驱动未注册或动态库无法加载时，Sqarvo 返回
+`sqlserver.odbc_missing`。用 `odbcinst -j` 查找当前注册配置，确认注册项和驱动文件均可读取。
+MariaDB、SQLite、MySQL 和 PostgreSQL 可独立连接。[Microsoft unixODBC 排查说明](https://learn.microsoft.com/en-us/sql/connect/odbc/linux-mac/frequently-asked-questions-faq-for-odbc-linux)
 
 ## 安装布局
 
@@ -246,7 +267,3 @@ flock -w 900 /tmp/sqarvo-agent-gui.lock -c '
   为空目录 0700）——实测行为，不是打包问题。
 
 打包产物必须在目标发行版上实际安装并启动验证后才能标记为可用。
-
-`BUILD=0` 的预构建需按上文设置完整来源 SHA，在 `backend/` 用
-`cargo build --locked --release -p sqarvo-backend-service -p sqarvo-mcp` 生成两个后端程序，
-并在 `frontend/linux/` 构建桌面端。Linux 的 MCP HTTP 认证使用桌面会话中已解锁的 Secret Service。

@@ -559,7 +559,7 @@ fn preview_step(preview: engine::PreviewStep) -> pb::SchemaPlanStep {
     use model::ConcurrencyProtection as Protection;
     use pb::SchemaConcurrencyProtection as WireProtection;
 
-    let (risk, impact) = match preview.step.change.action {
+    let (risk, impact) = match preview.step.change.action() {
         ddl::Action::CreateTable { .. }
         | ddl::Action::AddColumn { .. }
         | ddl::Action::CreateView { .. } => (pb::SchemaRisk::Additive, "adds_structure"),
@@ -572,7 +572,7 @@ fn preview_step(preview: engine::PreviewStep) -> pb::SchemaPlanStep {
     };
     pb::SchemaPlanStep {
         target: Some(target(preview.step.target)),
-        action: preview.step.change.action.operation().to_owned(),
+        action: preview.step.change.action().operation().to_owned(),
         sql: preview.step.sql,
         risk: risk as i32,
         impact: impact.to_owned(),

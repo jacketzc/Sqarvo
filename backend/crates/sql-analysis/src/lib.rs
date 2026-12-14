@@ -1,11 +1,13 @@
 //! Bounded SQL editing analysis. Byte ranges refer to the original UTF-8 source.
 mod direct_projection;
+mod sql_server;
 pub mod structure;
 pub use direct_projection::DirectProjection;
+pub use sql_server::sql_server_batches;
 
 use sqlparser::{
     ast::{CreateViewAlgorithm, CreateViewSecurity, Statement},
-    dialect::{AnsiDialect, Dialect, MySqlDialect, SQLiteDialect},
+    dialect::{AnsiDialect, Dialect, MsSqlDialect, MySqlDialect, PostgreSqlDialect, SQLiteDialect},
     keywords::Keyword,
     parser::Parser,
     tokenizer::{Location, Token, Tokenizer, Whitespace},
@@ -21,6 +23,8 @@ use std::{
 pub enum Profile {
     Ansi,
     SQLite,
+    PostgreSql,
+    SqlServer,
     MariaDefault,
     MariaUnknown,
     /// MariaDB source lexing with a known nondefault quote or escape rule.
@@ -35,8 +39,17 @@ impl Profile {
         match driver {
             Some("sqlite") => Self::SQLite,
             Some("mariadb" | "mysql") => Self::MariaUnknown,
+            Some("postgresql") => Self::PostgreSql,
+            Some("sqlserver") => Self::SqlServer,
             _ => Self::Ansi,
         }
+    }
+
+    fn supports_immediate_from_completion(self) -> bool {
+        matches!(
+            self,
+            Self::PostgreSql | Self::MariaDefault | Self::MariaUnknown | Self::MariaSession { .. }
+        )
     }
 
     /// Map the mode observed on the target MariaDB session to supported source rules.
@@ -95,6 +108,8 @@ impl Profile {
         match self {
             Self::Ansi => &AnsiDialect {},
             Self::SQLite => &SQLiteDialect {},
+            Self::PostgreSql => &PostgreSqlDialect {},
+            Self::SqlServer => &MsSqlDialect {},
             _ => &MySqlDialect {},
         }
     }
@@ -264,10 +279,22 @@ pub fn lex(sql: &str, p: Profile, cancel: &AtomicBool) -> Result<Vec<SourceToken
         }
         previous = end;
         let raw = &sql[start..end];
-        if raw
-            .strip_prefix("/*")
-            .is_some_and(|body| body.contains("/*"))
+        if !matches!(p, Profile::PostgreSql | Profile::SqlServer)
+            && raw
+                .strip_prefix("/*")
+                .is_some_and(|body| body.contains("/*"))
         {
+            return Err(Refusal::Dialect);
+        }
+        if p == Profile::PostgreSql
+            && matches!(
+                item.token,
+                Token::SingleQuotedString(_) | Token::NationalStringLiteral(_)
+            )
+            && raw.contains('\\')
+        {
+            // Plain and national strings with backslashes depend on standard_conforming_strings.
+            // The editor profile has no authenticated session setting.
             return Err(Refusal::Dialect);
         }
         if p == Profile::SQLite
@@ -429,6 +456,26 @@ pub fn current_statement(
     if !sql.is_char_boundary(cursor_byte) {
         return Err(Refusal::Span);
     }
+    if profile == Profile::SqlServer {
+        let batch = sql_server_batches(sql, cancel)?
+            .into_iter()
+            .find(|batch| {
+                batch.contains(&cursor_byte) || cursor_byte == sql.len() && batch.end == cursor_byte
+            })
+            .ok_or(Refusal::NoStatement)?;
+        let start = batch.start;
+        let range = current_statement_in_batch(&sql[batch], cursor_byte - start, profile, cancel)?;
+        return Ok(start + range.start..start + range.end);
+    }
+    current_statement_in_batch(sql, cursor_byte, profile, cancel)
+}
+
+fn current_statement_in_batch(
+    sql: &str,
+    cursor_byte: usize,
+    profile: Profile,
+    cancel: &AtomicBool,
+) -> Result<Range<usize>, Refusal> {
     let (tokens, statements) = analyse(sql, profile, cancel)?;
     let (mut range, _) = statements
         .into_iter()
@@ -753,12 +800,14 @@ pub struct Completion {
     pub range: Range<usize>,
     pub prefix: String,
     pub quote: Option<char>,
+    /// An empty replacement span immediately follows a complete SQL token.
+    pub leading_space: bool,
     pub adjacent_word: bool,
     pub local: LocalTerms,
     pub scope: Scope,
 }
 
-fn relations(statement: &Statement) -> Option<Vec<Relation>> {
+fn relations(statement: &Statement, profile: Profile) -> Option<Vec<Relation>> {
     use sqlparser::ast::{ObjectNamePart, SetExpr, TableFactor};
     let Statement::Query(query) = statement else {
         return None;
@@ -786,7 +835,9 @@ fn relations(statement: &Statement) -> Option<Vec<Relation>> {
             .0
             .iter()
             .map(|part| match part {
-                ObjectNamePart::Identifier(id) => Some(id.value.clone()),
+                ObjectNamePart::Identifier(id) => {
+                    Some(identifier_name(&id.value, id.quote_style, profile))
+                }
                 ObjectNamePart::Function(_) => None,
             })
             .collect::<Option<Vec<_>>>()?;
@@ -798,13 +849,17 @@ fn relations(statement: &Statement) -> Option<Vec<Relation>> {
         if alias.as_ref().is_some_and(|a| !a.columns.is_empty()) {
             return None;
         }
-        let alias = alias.as_ref().map(|a| a.name.value.clone());
+        let alias = alias
+            .as_ref()
+            .map(|a| identifier_name(&a.name.value, a.name.quote_style, profile));
         let key = alias.as_ref().unwrap_or(&name);
         if found.iter().any(|r| {
-            r.alias
-                .as_ref()
-                .unwrap_or(&r.name)
-                .eq_ignore_ascii_case(key)
+            let found_key = r.alias.as_ref().unwrap_or(&r.name);
+            if profile == Profile::PostgreSql {
+                found_key == key
+            } else {
+                found_key.eq_ignore_ascii_case(key)
+            }
         }) {
             return None;
         }
@@ -1073,7 +1128,15 @@ fn statement_bounds(
     start..end
 }
 
-fn quoted_qualifier(sql: &str, before: &[&SourceToken]) -> Option<String> {
+fn identifier_name(value: &str, quote: Option<char>, profile: Profile) -> String {
+    if profile == Profile::PostgreSql && quote.is_none() {
+        value.to_ascii_lowercase()
+    } else {
+        value.to_owned()
+    }
+}
+
+fn dotted_qualifier(sql: &str, before: &[&SourceToken], profile: Profile) -> Option<String> {
     let t = before.iter().rev().nth(1)?;
     let Token::Word(w) = &t.token else {
         return None;
@@ -1083,7 +1146,7 @@ fn quoted_qualifier(sql: &str, before: &[&SourceToken]) -> Option<String> {
         let raw = &sql[t.range.start + open.len_utf8()..t.range.end - close.len_utf8()];
         return Some(raw.replace(&format!("{close}{close}"), &close.to_string()));
     }
-    Some(w.value.clone())
+    Some(identifier_name(&w.value, None, profile))
 }
 
 fn clause_continuations(prefix: &str, head: &str, tail: &str, p: Profile) -> Vec<&'static str> {
@@ -1184,7 +1247,21 @@ pub fn completion(
 ) -> Option<Completion> {
     let tokens = lex(sql, p, cancel).ok()?;
     let caret = byte_at(sql, cursor)?;
-    let (range, prefix, quote) = identifier_at(sql, &tokens, caret)?;
+    let (mut range, mut prefix, quote) = identifier_at(sql, &tokens, caret)?;
+    let immediate_relation = p.supports_immediate_from_completion();
+    let after_from = immediate_relation
+        && range.end == caret
+        && quote.is_none()
+        && prefix.eq_ignore_ascii_case("FROM")
+        && sql[caret..]
+            .trim_start()
+            .chars()
+            .next()
+            .is_none_or(|ch| ch == ';');
+    if after_from {
+        range = caret..caret;
+        prefix.clear();
+    }
     let Range { start, end } = statement_bounds(&tokens, &range, sql.len());
     let before = tokens
         .iter()
@@ -1199,7 +1276,7 @@ pub fn completion(
         _ => None,
     };
     let dotted = before.last().is_some_and(|t| t.token == Token::Period);
-    let qualifier = dotted.then(|| quoted_qualifier(sql, &before)).flatten();
+    let qualifier = dotted.then(|| dotted_qualifier(sql, &before, p)).flatten();
     let clause = before
         .iter()
         .rev()
@@ -1209,13 +1286,21 @@ pub fn completion(
         clause.as_deref(),
         Some("FROM" | "JOIN" | "SELECT" | "WHERE" | "BY" | "ON")
     );
-    if !explicit && prefix.chars().count() < 2 && !(prefix.is_empty() && (context || dotted)) {
+    let after_wildcard = immediate_relation
+        && prefix.is_empty()
+        && quote.is_none()
+        && before.last().is_some_and(|t| t.token == Token::Mul);
+    if !explicit
+        && prefix.chars().count() < 2
+        && !(prefix.is_empty() && (context || dotted || after_wildcard))
+    {
         return None;
     }
     let mut result = Completion {
         range: range.clone(),
         prefix,
         quote,
+        leading_space: after_from,
         adjacent_word: sql[range.end..].starts_with(|ch: char| ch == '_' || ch.is_alphanumeric()),
         local: fallback_terms(
             before.is_empty(),
@@ -1237,18 +1322,49 @@ pub fn completion(
     }
     let head = &sql[start..range.start];
     let tail = &sql[range.end..end];
-    let patched = format!("{head}{MARKER} {tail}");
-    let Ok(statement) = parse_one(&patched, p) else {
+    if after_wildcard
+        && parse_one(&format!("{head} FROM {MARKER} {tail}"), p)
+            .ok()
+            .and_then(|statement| relations(&statement, p))
+            .is_some_and(|tables| tables.iter().any(|relation| relation.name == MARKER))
+    {
+        result.local = LocalTerms::Clauses(vec!["FROM"]);
+        result.leading_space = head.ends_with('*');
         return Some(result);
+    }
+    Some(refine_select_completion(
+        result,
+        head,
+        tail,
+        p,
+        dotted,
+        qualifier.as_deref(),
+        clause.as_deref(),
+    ))
+}
+
+fn refine_select_completion(
+    mut result: Completion,
+    head: &str,
+    tail: &str,
+    p: Profile,
+    dotted: bool,
+    qualifier: Option<&str>,
+    clause: Option<&str>,
+) -> Completion {
+    let separator = if result.leading_space { " " } else { "" };
+    let patched = format!("{head}{separator}{MARKER} {tail}");
+    let Ok(statement) = parse_one(&patched, p) else {
+        return result;
     };
-    let terms = operand_terms(&statement, clause.as_deref() == Some("SELECT"), p);
+    let terms = operand_terms(&statement, clause == Some("SELECT"), p);
     // The AST identifies the syntactic role of the missing name. Even when an
     // alias is ambiguous the surrounding local grammar remains usable.
-    if !dotted && quote.is_none() {
+    if !dotted && result.quote.is_none() {
         result.local = terms.clone();
     }
-    let Some(tables) = relations(&statement) else {
-        return Some(result);
+    let Some(tables) = relations(&statement, p) else {
+        return result;
     };
     if let Some(target) = tables.iter().find(|r| r.name == MARKER) {
         result.scope = Scope::Objects(target.catalog.clone());
@@ -1257,12 +1373,12 @@ pub fn completion(
         terms,
         LocalTerms::Projection { .. } | LocalTerms::Expression | LocalTerms::AggregateExpression
     ) {
-        result.scope = field_scope(tables, dotted, qualifier.as_deref(), p);
+        result.scope = field_scope(tables, dotted, qualifier, p);
     } else if terms == LocalTerms::None
         && !dotted
-        && quote.is_none()
+        && result.quote.is_none()
         && !result.prefix.is_empty()
-        && clause.as_deref() != Some("AS")
+        && clause != Some("AS")
     {
         // Validate clause continuations against the suffix too, so an existing
         // WHERE/ORDER BY cannot silently become a second copy of that clause.
@@ -1271,15 +1387,17 @@ pub fn completion(
             result.local = LocalTerms::Clauses(clauses);
         }
     }
-    Some(result)
+    result
 }
 
 /// Preserve ordinary identifiers, quoting punctuation, reserved words and embedded delimiters.
 pub fn identifier_sql(name: &str, profile: Profile) -> String {
-    if name
-        .chars()
-        .next()
-        .is_some_and(|c| c == '_' || c.is_alphabetic())
+    if (profile != Profile::PostgreSql
+        || name.is_ascii() && !name.bytes().any(|b| b.is_ascii_uppercase()))
+        && name
+            .chars()
+            .next()
+            .is_some_and(|c| c == '_' || c.is_alphabetic())
         && name.chars().all(|c| c == '_' || c.is_alphanumeric())
         && sqlparser::keywords::ALL_KEYWORDS
             .binary_search(&name.to_ascii_uppercase().as_str())
@@ -1287,10 +1405,14 @@ pub fn identifier_sql(name: &str, profile: Profile) -> String {
     {
         return name.to_owned();
     }
-    let quote = if profile.is_maria() { '`' } else { '"' };
+    let (open, close) = match profile {
+        Profile::SqlServer => ('[', ']'),
+        profile if profile.is_maria() => ('`', '`'),
+        _ => ('"', '"'),
+    };
     format!(
-        "{quote}{}{quote}",
-        name.replace(quote, &format!("{quote}{quote}"))
+        "{open}{}{close}",
+        name.replace(close, &format!("{close}{close}"))
     )
 }
 
@@ -1303,7 +1425,7 @@ pub fn completion_identifier(name: &str, profile: Profile, quote: Option<char>) 
     let close = if open == '[' { ']' } else { open };
     // SQLite bracket identifiers cannot escape a closing bracket. Its standard
     // double quote syntax still represents that metadata name exactly.
-    if open == '[' && name.contains(']') {
+    if profile != Profile::SqlServer && open == '[' && name.contains(']') {
         return identifier_sql(name, profile);
     }
     format!(

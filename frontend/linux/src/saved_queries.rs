@@ -24,19 +24,22 @@ pub(crate) struct Scope {
     // Older MariaDB rows lack endpoint provenance. Keep them on disk without
     // attributing their SQL to whichever server the profile happens to use now.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    server: Option<MariaEndpoint>,
+    server: Option<ServerEndpoint>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct MariaEndpoint {
+pub(crate) struct ServerEndpoint {
     host: String,
     port: u32,
+    // Historical server records belong to MariaDB.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    driver: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Endpoint {
     Sqlite(String),
-    MariaDb(MariaEndpoint),
+    Server(ServerEndpoint),
 }
 
 impl Endpoint {
@@ -45,10 +48,13 @@ impl Endpoint {
             crate::config::SQLITE_DRIVER_ID if !params.host.is_empty() => {
                 Some(Self::Sqlite(params.host.clone()))
             }
-            "mariadb" if !params.host.trim().is_empty() && params.port != 0 => {
-                Some(Self::MariaDb(MariaEndpoint {
+            driver @ ("mariadb" | "mysql" | "postgresql" | "sqlserver")
+                if !params.host.trim().is_empty() && params.port != 0 =>
+            {
+                Some(Self::Server(ServerEndpoint {
                     host: params.host.trim().to_ascii_lowercase(),
                     port: params.port,
+                    driver: (driver != "mariadb").then(|| driver.to_owned()),
                 }))
             }
             _ => None,
@@ -64,7 +70,7 @@ impl Scope {
         }
         let (sqlite_file, server) = match endpoint {
             Endpoint::Sqlite(path) => (Some(path), None),
-            Endpoint::MariaDb(server) => (None, Some(server)),
+            Endpoint::Server(server) => (None, Some(server)),
         };
         Some(Self {
             profile: profile.to_owned(),
@@ -484,5 +490,33 @@ mod tests {
         fs::write(&path, b"invalid JSON").unwrap();
         assert!(matches!(create(primary, "new entry"), Err(Error::Storage)));
         assert_eq!(fs::read(&path).unwrap(), b"invalid JSON");
+    }
+
+    #[test]
+    fn sql_server_saved_queries_keep_driver_and_database_provenance() {
+        let scope = |driver: &str, database: &str| {
+            let endpoint = Endpoint::from_params(&ConnectionParams {
+                driver_id: driver.to_owned(),
+                host: "localhost".to_owned(),
+                port: 1433,
+                ..Default::default()
+            })
+            .unwrap();
+            Scope::new(
+                "same-profile",
+                &ObjectRef {
+                    kind: ObjectKind::Catalog as i32,
+                    name: database.to_owned(),
+                    ..Default::default()
+                },
+                endpoint,
+            )
+            .unwrap()
+        };
+        let query_scope = scope("sqlserver", "Sales");
+        assert!(query_scope != scope("sqlserver", "Other"));
+        assert!(query_scope != scope("mariadb", "Sales"));
+        let snapshot = serde_json::to_string(&query_scope).unwrap();
+        assert!(query_scope == serde_json::from_str::<Scope>(&snapshot).unwrap());
     }
 }

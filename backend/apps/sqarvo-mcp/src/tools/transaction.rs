@@ -27,16 +27,18 @@ mod session;
 struct Begin {
     connection_alias: String,
     database: String,
-    #[serde(rename = "isolation_level")]
-    _isolation_level: Option<Isolation>,
+    /// Explicit PostgreSQL schema, bound for the lifetime of the transaction.
+    schema: Option<String>,
+    isolation_level: Option<Isolation>,
     #[schemars(range(min = 1, max = 120))]
     timeout_seconds: Option<u64>,
 }
 
-#[derive(Deserialize, JsonSchema)]
+#[derive(Clone, Copy, Deserialize, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 enum Isolation {
     Serializable,
+    ReadCommitted,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -67,6 +69,7 @@ fn execute_schema() -> Value {
             if let Some(properties) = branch["properties"].as_object_mut() {
                 properties.remove("connection_alias");
                 properties.remove("database");
+                properties.remove("schema");
                 properties.insert(
                     "transaction_id".into(),
                     json!({"type": "string", "format": "uuid"}),

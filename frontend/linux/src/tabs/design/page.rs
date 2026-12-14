@@ -66,12 +66,12 @@ impl DesignPage for TableDesignPage {
         self.ready(Draft::new(String::new(), Some(capabilities)));
     }
 
-    fn ready_snapshot(&self, snapshot: ReadSnapshotResponse, _: Option<&str>) {
-        self.ready(Draft::from_snapshot(snapshot));
+    fn ready_snapshot(&self, snapshot: ReadSnapshotResponse, driver: Option<&str>) {
+        self.ready(Draft::from_snapshot(snapshot, driver));
     }
 
-    fn install_readback(&self, snapshot: ReadSnapshotResponse, _: Option<&str>) {
-        self.install_readback(Draft::from_snapshot(snapshot));
+    fn install_readback(&self, snapshot: ReadSnapshotResponse, driver: Option<&str>) {
+        self.install_readback(Draft::from_snapshot(snapshot, driver));
     }
 
     fn prepare_submission(self: Rc<Self>) -> Result<(u64, Submission), &'static str> {

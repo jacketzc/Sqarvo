@@ -129,7 +129,7 @@ pub fn ddl_supported_for(kind: ObjectKind, capabilities: &[String]) -> bool {
     }
     matches!(
         kind,
-        ObjectKind::Table | ObjectKind::View | ObjectKind::Sequence
+        ObjectKind::Table | ObjectKind::View | ObjectKind::MaterializedView | ObjectKind::Sequence
     ) && capabilities.iter().any(|name| name == "ddl_generation")
 }
 
@@ -623,6 +623,7 @@ pub fn list_request(
 ) -> crate::proto::services::v1::ListNodesRequest {
     crate::proto::services::v1::ListNodesRequest {
         include_list_metadata: false,
+        require_no_transaction: false,
         parent: Some(parent),
         page: Some(PageRequest {
             page_size: NODE_PAGE_SIZE,
@@ -741,6 +742,19 @@ pub enum MetadataEvent {
     Broken(std::io::ErrorKind),
 }
 
+impl MetadataEvent {
+    pub(crate) fn session_lost(&self) -> bool {
+        let failure = match self {
+            Self::Children { result, .. } => result.as_ref().err(),
+            Self::Ddl { result, .. } => result.as_ref().err(),
+            Self::Columns { result, .. } => result.as_ref().err(),
+            Self::PrimaryKey { result, .. } => result.as_ref().err(),
+            Self::Broken(_) => None,
+        };
+        matches!(failure, Some(MetadataError::SessionLost { .. }))
+    }
+}
+
 /// 元数据后台线程句柄。
 pub struct MetadataWorker {
     commands: UnboundedSender<MetadataCommand>,
@@ -752,6 +766,7 @@ impl MetadataWorker {
     pub fn spawn(
         endpoint_path: PathBuf,
         session_id: String,
+        client: Option<BackendClient>,
     ) -> Result<(Self, Receiver<MetadataEvent>), String> {
         let (events_tx, events_rx) = async_channel::unbounded();
         let (commands_tx, commands_rx) = unbounded_channel();
@@ -773,6 +788,7 @@ impl MetadataWorker {
                     events_tx,
                     endpoint_path,
                     session_id,
+                    client,
                 ));
             })
             .map_err(|error| format!("无法创建元数据线程：{error}"))?;
@@ -850,8 +866,8 @@ async fn worker_loop(
     events: Sender<MetadataEvent>,
     endpoint_path: PathBuf,
     session_id: String,
+    mut client: Option<BackendClient>,
 ) {
-    let mut client: Option<BackendClient> = None;
     while let Some(command) = commands.recv().await {
         match command {
             MetadataCommand::Shutdown => break,
@@ -1011,12 +1027,20 @@ pub struct MetadataHub {
 }
 
 impl MetadataHub {
-    /// 建立 hub（含后台线程）；第二个返回值是事件接收端，由 UI 主线程消费。
+    #[cfg(test)]
     pub fn spawn(
         endpoint_path: PathBuf,
         session_id: String,
     ) -> Result<(std::rc::Rc<Self>, Receiver<MetadataEvent>), String> {
-        let (worker, events) = MetadataWorker::spawn(endpoint_path, session_id)?;
+        Self::spawn_using(endpoint_path, session_id, None)
+    }
+
+    pub(crate) fn spawn_using(
+        endpoint_path: PathBuf,
+        session_id: String,
+        client: Option<BackendClient>,
+    ) -> Result<(std::rc::Rc<Self>, Receiver<MetadataEvent>), String> {
+        let (worker, events) = MetadataWorker::spawn(endpoint_path, session_id, client)?;
         Ok((
             std::rc::Rc::new(Self {
                 worker,

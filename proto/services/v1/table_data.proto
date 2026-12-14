@@ -422,6 +422,9 @@ message RowChangeResult {
   uint64 rows_affected = 3;
   // 可安全展示的原因说明；不得包含 SQL、参数值或凭据。
   string message = 4;
+  // Values after the guarded update as seen in the current transaction, in
+  // original browse column order. Present only after a complete row readback.
+  sqarvo.common.v1.Row refreshed_browse_row = 5;
 }
 
 message ApplyRowChangesResponse {
@@ -448,6 +451,9 @@ message ApplyRowChangesResponse {
   uint32 executed_changes = 6;
   // 本批次的 ID（回显请求里的 `query_id`；请求留空时为服务端生成的值）。
   string query_id = 7;
+  // Replaces the submitted proof for this page after a guarded browse write.
+  // Empty means that the response does not issue a replacement.
+  string browse_edit_proof = 8;
 }
 
 // 取消一个行变更批次。

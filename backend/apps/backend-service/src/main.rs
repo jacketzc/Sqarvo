@@ -189,6 +189,9 @@ async fn run(cli: Cli) -> Result<()> {
     };
     paths.ensure_dirs()?;
 
+    #[cfg(feature = "odbc18")]
+    let registry = Arc::new(DriverRegistry::with_odbc18());
+    #[cfg(not(feature = "odbc18"))]
     let registry = Arc::new(DriverRegistry::with_builtin_drivers());
     if registry.is_empty() {
         tracing::warn!(

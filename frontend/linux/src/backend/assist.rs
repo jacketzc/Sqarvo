@@ -1,7 +1,7 @@
 //! Bounded metadata reads for the active editor, scoped to its existing session.
 use super::{
     client::BackendClient,
-    metadata::{MetadataError, catalog_layer_parent, kind_label},
+    metadata::{MetadataError, catalog_layer_parent, contains_filter, kind_label},
 };
 use crate::proto::services::v1::{ObjectKind, ObjectRef};
 use sqarvo_sql_analysis::Scope;
@@ -178,4 +178,123 @@ pub async fn read(
         }
     }
     Ok(rows)
+}
+
+/// Resolve a two-part SQL relation as Schema + name in the current Database.
+pub async fn read_database_schema(
+    client: &BackendClient,
+    session: &str,
+    database: &str,
+    default_schema: Option<&str>,
+    require_no_transaction: bool,
+    lookup: &Lookup,
+) -> Result<Rows, MetadataError> {
+    let mut rows = Rows::default();
+    if database.is_empty() {
+        return Ok(rows);
+    }
+    let schema = |name: &str| ObjectRef {
+        session_id: session.to_owned(),
+        catalog: database.to_owned(),
+        name: name.to_owned(),
+        kind: ObjectKind::Schema as i32,
+        ..Default::default()
+    };
+    let catalog = ObjectRef {
+        session_id: session.to_owned(),
+        name: database.to_owned(),
+        kind: ObjectKind::Catalog as i32,
+        ..Default::default()
+    };
+    match &lookup.scope {
+        Scope::Local => {}
+        Scope::Objects(qualifier) => {
+            if qualifier.is_none() {
+                let page = client
+                    .list_schema_nodes(
+                        &catalog,
+                        contains_filter(&lookup.stem),
+                        require_no_transaction,
+                    )
+                    .await?;
+                rows.candidates
+                    .extend(page.nodes.into_iter().filter_map(|node| {
+                        let reference = &node.reference;
+                        (super::database_scope::schema_node(reference)
+                            && reference.catalog == database
+                            && reference.session_id == session)
+                            .then(|| Row {
+                                name: reference.name.clone(),
+                                detail: kind_label(ObjectKind::Schema).to_owned(),
+                                qualifier: None,
+                                kind: RowKind::Object(ObjectKind::Schema),
+                            })
+                    }));
+            }
+            // When a driver supplies a fallback, qualify its proposed objects explicitly.
+            let Some(qualified_schema) = qualifier.as_deref().or(default_schema) else {
+                return Ok(rows);
+            };
+            let parent = schema(qualified_schema);
+            let page = client
+                .list_schema_nodes(
+                    &parent,
+                    contains_filter(&lookup.stem),
+                    require_no_transaction,
+                )
+                .await?;
+            rows.candidates
+                .extend(page.nodes.into_iter().filter_map(|node| {
+                    schema_relation(&parent, &node.reference).then(|| Row {
+                        name: node.reference.name,
+                        detail: format!("{} · {}", kind_label(node.kind), parent.name),
+                        qualifier: qualifier.is_none().then(|| parent.name.clone()),
+                        kind: RowKind::Object(node.kind),
+                    })
+                }));
+        }
+        Scope::Fields {
+            relations, dotted, ..
+        } => {
+            for relation in relations.iter().take(8) {
+                let Some(qualifier) = relation.catalog.as_deref() else {
+                    continue;
+                };
+                let parent = schema(qualifier);
+                let page = client
+                    .list_schema_nodes(
+                        &parent,
+                        contains_filter(&relation.name),
+                        require_no_transaction,
+                    )
+                    .await?;
+                let Some(node) = page.nodes.into_iter().find(|node| {
+                    node.reference.name == relation.name
+                        && schema_relation(&parent, &node.reference)
+                }) else {
+                    continue;
+                };
+                rows.relations.push(node.reference.clone());
+                let label = relation.alias.as_ref().unwrap_or(&relation.name);
+                let columns = client
+                    .get_columns_checked(&node.reference, require_no_transaction)
+                    .await?;
+                rows.candidates
+                    .extend(columns.into_iter().take(500).map(|column| Row {
+                        name: column.name,
+                        detail: format!("{label} · {}", column.type_label),
+                        qualifier: (!dotted && relations.len() > 1).then(|| label.clone()),
+                        kind: RowKind::Field,
+                    }));
+            }
+        }
+    }
+    Ok(rows)
+}
+
+fn schema_relation(parent: &ObjectRef, object: &ObjectRef) -> bool {
+    matches!(
+        ObjectKind::try_from(object.kind),
+        Ok(ObjectKind::Table | ObjectKind::View)
+    ) && super::database_scope::scoped_object(parent, object)
 }

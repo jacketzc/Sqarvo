@@ -2,15 +2,79 @@ use sqarvo_sql_analysis::{Completion, LocalTerms, Profile, Scope, completion};
 use std::sync::atomic::AtomicBool;
 
 fn at(s: &str) -> Completion {
+    at_with_profile(s, Profile::SQLite)
+}
+
+fn at_with_profile(s: &str, profile: Profile) -> Completion {
     let cursor = s[..s.find('|').unwrap()].chars().count();
     completion(
         &s.replace('|', ""),
         cursor,
         true,
-        Profile::SQLite,
+        profile,
         &AtomicBool::new(false),
     )
     .unwrap()
+}
+
+#[test]
+fn postgresql_completion_folds_unquoted_names_and_preserves_quoted_case() {
+    use sqarvo_sql_analysis::Relation;
+
+    let at = |s| at_with_profile(s, Profile::PostgreSql).scope;
+    assert_eq!(
+        at("SELECT * FROM Sales.|"),
+        Scope::Objects(Some("sales".into()))
+    );
+    assert_eq!(
+        at("SELECT * FROM \"Sales\".|"),
+        Scope::Objects(Some("Sales".into()))
+    );
+    let fields = |schema: &str, table: &str, alias: &str| Scope::Fields {
+        relations: vec![Relation {
+            catalog: Some(schema.into()),
+            name: table.into(),
+            alias: Some(alias.into()),
+        }],
+        dotted: true,
+        profile: Profile::PostgreSql,
+    };
+    assert_eq!(
+        at("SELECT ITEMS.| FROM Sales.Orders ITEMS"),
+        fields("sales", "orders", "items")
+    );
+    assert_eq!(
+        at(
+            "SELECT \"Items\".| FROM \"Sales\".\"Orders\" \"Items\" JOIN sales.orders items ON true"
+        ),
+        fields("Sales", "Orders", "Items")
+    );
+}
+
+#[test]
+fn completes_wildcard_and_from_without_replacing_the_keyword() {
+    for profile in [Profile::PostgreSql, Profile::MariaUnknown] {
+        let complete = |sql: &str| {
+            completion(
+                sql,
+                sql.chars().count(),
+                false,
+                profile,
+                &AtomicBool::new(false),
+            )
+            .unwrap()
+        };
+        let wildcard = complete("SELECT *");
+        assert_eq!(wildcard.local, LocalTerms::Clauses(vec!["FROM"]));
+        assert!(wildcard.leading_space);
+        assert!(!complete("SELECT * ").leading_space);
+        let from = complete("select * from");
+        assert_eq!(from.scope, Scope::Objects(None));
+        assert_eq!(from.range, 13..13);
+        assert!(from.leading_space);
+        assert!(!complete("select * from ").leading_space);
+        assert_eq!(complete("SELECT 2 *").local, LocalTerms::Expression);
+    }
 }
 
 #[test]

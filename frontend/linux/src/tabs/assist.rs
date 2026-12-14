@@ -30,6 +30,8 @@ struct Identity {
     schema_epoch: u64,
 }
 fn identity(set: &TabSet, id: &str) -> Option<Identity> {
+    use crate::backend::database_scope::{DRIVER_ID, SQL_SERVER};
+
     let tab = set.current()?;
     if tab.id != id
         || tab.close_phase.get() != ClosePhase::Idle
@@ -38,17 +40,25 @@ fn identity(set: &TabSet, id: &str) -> Option<Identity> {
     {
         return None;
     }
+    let sql = tab.sql.as_ref()?;
+    let driver = tab.session().and_then(|_| tab.driver());
+    let local_only = match driver.as_deref() {
+        Some(SQL_SERVER) => !tab.catalog.saved_query_verified.get(),
+        Some(DRIVER_ID) => sql.transaction_gate().is_some(),
+        _ => false,
+    };
+    let session = if local_only { None } else { tab.session() };
     Some(Identity {
         tab: id.into(),
         profile: tab.binding.bound(),
-        session: tab.session(),
+        session,
         browse_metadata: false,
         generation: tab.binding.generation.get(),
         db_revision: tab.catalog.revision.get(),
         catalog: tab.catalog.truth().unwrap_or_default(),
-        driver: tab.session().and_then(|_| tab.driver.borrow().clone()),
+        driver,
         epoch: set.assist_epoch.get(),
-        schema_epoch: tab.sql.as_ref()?.completion_schema_epoch(),
+        schema_epoch: sql.completion_schema_epoch(),
     })
 }
 type Fetch = Shared<LocalBoxFuture<'static, Option<Result<crate::backend::assist::Rows, String>>>>;
@@ -143,7 +153,7 @@ fn local_candidates(analysis: &Completion, profile: Profile) -> Vec<Candidate> {
                 Profile::MariaDefault | Profile::MariaUnknown | Profile::MariaSession { .. } => {
                     "CONCAT CURDATE DATE_FORMAT IF IFNULL NOW VERSION"
                 }
-                Profile::Ansi => "",
+                Profile::Ansi | Profile::PostgreSql | Profile::SqlServer => "",
             };
             for word in dialect.split_ascii_whitespace() {
                 offer(word, CandidateKind::Function, function);
@@ -289,10 +299,19 @@ fn install_editor(
                         .ok()
                         .map(|rows| rows.relations.as_slice())
                 });
-                change.affects_completion(&identity.catalog, lookup, resolved)
+                change.affects_completion(
+                    &identity.catalog,
+                    lookup,
+                    resolved,
+                    identity.driver.as_deref(),
+                )
             });
             if affected {
-                cache.take();
+                if let Some(stale) = cache.take()
+                    && crate::qa::enabled()
+                {
+                    eprintln!("[qa.sql-completion] cache invalidated {}", stale.key.0.tab);
+                }
                 stamp.take();
                 if let Some(job) = active.take() {
                     job.abort();
@@ -403,9 +422,14 @@ fn install_editor(
                                 (ident.clone(), Lookup::new(analysis.scope, &analysis.prefix));
                             let fetch = {
                                 let mut slot = cache.borrow_mut();
-                                if slot.as_ref().is_none_or(|c| {
+                                let miss = slot.as_ref().is_none_or(|c| {
                                     c.key != key || c.at.elapsed() > Duration::from_secs(15)
-                                }) {
+                                });
+                                if crate::qa::enabled() {
+                                    let source = if miss { "miss" } else { "hit" };
+                                    eprintln!("[qa.sql-completion] cache {source} {}", ident.tab);
+                                }
+                                if miss {
                                     let worker = worker.clone();
                                     let scope = key.1.clone();
                                     let id = ident.tab.clone();
@@ -459,13 +483,15 @@ fn install_editor(
                         let mut seen = std::collections::HashSet::new();
                         candidates
                             .retain(|c| seen.insert((c.kind, c.text.clone(), c.detail.clone())));
-                        if analysis.adjacent_word {
-                            for c in &mut candidates {
-                                if c.text
+                        for c in &mut candidates {
+                            if analysis.leading_space {
+                                c.text.insert(0, ' ');
+                            }
+                            if analysis.adjacent_word
+                                && c.text
                                     .ends_with(|ch: char| ch == '_' || ch.is_alphanumeric())
-                                {
-                                    c.text.push(' ');
-                                }
+                            {
+                                c.text.push(' ');
                             }
                         }
                         (Instant::now() <= deadline).then_some(Batch {

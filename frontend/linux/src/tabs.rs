@@ -45,6 +45,7 @@ use std::time::Duration;
 use adw::prelude::*;
 use gtk::glib;
 
+use crate::backend::database_scope;
 use crate::backend::execution::{ExecutionSnapshot, RunInput, RunRequest};
 use crate::backend::metadata::{
     MetadataError, MetadataHub, NodePage, catalog_layer_parent, is_browsable, kind_icon,
@@ -221,13 +222,14 @@ pub fn supports_catalog_switch(capabilities: &[String]) -> bool {
 /// 查询标签的库上下文：**请求值**与**服务端真值**分开存（ADR 0030 §8）。
 ///
 /// - `request` 是用户意图（选择器选过什么），执行时进 `ExecuteQueryRequest.catalog`；
-/// - `truth` 只用于显示；刷新真值绝不改写 `request`，否则用户自己写的 `USE` 会把标签
-///   状态来回拉扯。
+/// - `truth` 记录当前物理会话的数据库。SQL Server 同步已确认的目标以跟随原生 USE，后续 SQL
+///   只在该数据库已核验的原会话执行。其他驱动保留原请求值。
 ///
 /// 两者都在 `RefCell` / `Cell` 里：`TabKind` 不可变（它是标签身份的稳定描述）。
 #[derive(Debug)]
 pub struct QueryCatalog {
     request: RefCell<Option<String>>,
+    physical_target: RefCell<Option<(String, String)>>,
     truth: RefCell<Option<String>>,
     kind: Cell<CatalogKind>,
     switchable: Cell<bool>,
@@ -243,6 +245,7 @@ impl QueryCatalog {
     pub fn new(request: Option<String>) -> Self {
         Self {
             request: RefCell::new(request),
+            physical_target: RefCell::new(None),
             truth: RefCell::new(None),
             kind: Cell::new(CatalogKind::Unknown),
             switchable: Cell::new(false),
@@ -262,6 +265,14 @@ impl QueryCatalog {
     /// 改写请求值（选择器选中成功后才改；失败不改）。
     pub fn set_request(&self, catalog: Option<String>) {
         self.request.replace(catalog);
+    }
+
+    fn physical_database(&self, profile: &str) -> Option<String> {
+        self.physical_target
+            .borrow()
+            .as_ref()
+            .filter(|(key, _)| key == profile)
+            .map(|(_, database)| database.clone())
     }
 
     /// 最近一次读到的服务端真值。
@@ -294,9 +305,12 @@ impl QueryCatalog {
         self.switchable.set(switchable);
     }
 
-    /// 写入服务端真值（只改显示，不改请求值）。
+    /// 写入服务端真值。SQL Server 的已确认数据库同时更新后续目标。
     pub fn apply(&self, context: &SessionDatabaseContext) {
         self.truth.replace(context.default_catalog.clone());
+        if context.driver_id == database_scope::SQL_SERVER {
+            self.set_request(context.default_catalog.clone());
+        }
         self.kind.set(context.catalog_kind);
         self.saved_query_verified.set(true);
     }
@@ -1831,6 +1845,19 @@ impl ObjectsPage {
         }
         self.loading.set(false);
         self.more.set_sensitive(true);
+        let result = result.and_then(|page| {
+            if let Some((scope, kinds)) = self.scope.borrow().as_ref()
+                && !scope.catalog.is_empty()
+                && scope.kind == ObjectKind::Schema as i32
+                && page.nodes.iter().any(|node| {
+                    !crate::backend::database_scope::scoped_object(scope, &node.reference)
+                        || !kinds.contains(&node.kind)
+                })
+            {
+                return Err(crate::backend::database_scope::scope_mismatch());
+            }
+            Ok(page)
+        });
         match result {
             Ok(nodes) => {
                 let loaded = self.store.n_items();
@@ -2299,6 +2326,7 @@ impl TabSet {
         RowOpsState {
             add: false,
             delete: false,
+            delete_needs_refresh: false,
             apply: false,
             undo: false,
             discard: false,
@@ -2390,7 +2418,7 @@ impl TabSet {
     fn close_session(&self, tab_id: &str) {
         let mut slots = self.session_slots.borrow_mut();
         if let Some((_, state)) = slots.get_mut(tab_id)
-            && *state != TabSessionState::Closing
+            && !self.close_requests.borrow().contains_key(tab_id)
         {
             *state = TabSessionState::Closing;
             if let Some(tab) = self.by_id(tab_id) {
@@ -2455,21 +2483,22 @@ impl TabSet {
         match &tab.kind {
             TabKind::Objects => TabPin::Tree,
             TabKind::Table { resource, .. } => {
-                let mut entry = tab
+                let entry = tab
                     .data
                     .as_ref()
-                    .and_then(|data| data.status_snapshot().table.clone());
-                // 元数据走连接的**浏览会话**（ADR 0021）：数据页的引用在打开后会带上
-                // 标签自己的会话 ID。改用浏览会话，才能与树路径使用同一对象身份和元数据通道。
-                if let Some(entry) = entry.as_mut()
-                    && let Some(session) = self
-                        .context
-                        .registry
-                        .as_ref()
-                        .and_then(|registry| registry.session_for_key(&resource.profile_id))
-                {
-                    entry.reference.session_id = session;
-                }
+                    .and_then(|data| data.status_snapshot().table.clone())
+                    .and_then(|mut entry| {
+                        if let Some(registry) = self.context.registry.as_ref() {
+                            if let Some(session) = registry
+                                .browse_session_for_object(&resource.profile_id, &entry.reference)
+                            {
+                                entry.reference.session_id = session;
+                            } else if registry.is_postgresql(&resource.profile_id) {
+                                return None;
+                            }
+                        }
+                        Some(entry)
+                    });
                 TabPin::Table { entry }
             }
             TabKind::Design { resource, .. } => self.design_pin(&tab, resource),
@@ -2666,6 +2695,20 @@ impl TabSet {
         }
     }
 
+    pub(crate) fn clear_stale_objects(&self) {
+        if let Some(objects) = self.objects.borrow().clone()
+            && let Some((scope, _)) = objects.saved_scope()
+            && self
+                .context
+                .registry
+                .as_ref()
+                .is_some_and(|registry| registry.key_for_session(&scope.session_id).is_none())
+        {
+            objects.show_empty();
+            self.sync_objects_status();
+        }
+    }
+
     /// Show a resolved Objects scope, or clear the page when explicitly given no scope.
     pub fn show_objects(&self, parent: Option<ObjectRef>, kinds: &[ObjectKind]) {
         let Some(objects) = self.objects.borrow().clone() else {
@@ -2673,11 +2716,13 @@ impl TabSet {
         };
         match parent {
             Some(parent) => {
-                let hub = self
-                    .context
-                    .registry
-                    .as_ref()
-                    .and_then(|registry| registry.hub_for_session(&parent.session_id));
+                let hub = self.context.registry.as_ref().and_then(|registry| {
+                    let profile = registry.key_for_session(&parent.session_id)?;
+                    registry
+                        .owns_browse_object(&profile, &parent)
+                        .then(|| registry.hub_for_session(&parent.session_id))
+                        .flatten()
+                });
                 objects.show(hub, parent, kinds.to_vec());
             }
             None => objects.show_empty(),
@@ -2786,12 +2831,28 @@ impl TabSet {
     }
 
     pub(crate) fn invalidate_objects_scope(&self, scope: &ObjectRef, kinds: &[ObjectKind]) {
+        self.invalidate_objects_if(|saved, saved_kinds| {
+            crate::object_commands::scope_covers(scope, saved)
+                && kinds.iter().any(|kind| saved_kinds.contains(kind))
+        });
+    }
+
+    pub(crate) fn invalidate_sql_server_objects_scope(
+        &self,
+        session: &str,
+        change: &structure::Change,
+    ) {
+        self.invalidate_objects_if(|saved, kinds| {
+            saved.session_id == session && change.affects_sql_server_scope(saved, kinds)
+        });
+    }
+
+    fn invalidate_objects_if(&self, affected: impl FnOnce(&ObjectRef, &[ObjectKind]) -> bool) {
         let page = self.objects.borrow().clone();
         if let Some(page) = page
-            && page.saved_scope().is_some_and(|(saved, saved_kinds)| {
-                crate::object_commands::same_scope(&saved, scope)
-                    && kinds.iter().any(|kind| saved_kinds.contains(kind))
-            })
+            && page
+                .saved_scope()
+                .is_some_and(|(saved, saved_kinds)| affected(&saved, &saved_kinds))
         {
             page.invalidate();
             if self.current_id().as_deref() == Some(OBJECTS_TAB_ID) {
@@ -3001,6 +3062,9 @@ impl TabSet {
     pub fn open_table(self: &Rc<Self>, entry: TableEntry) -> Result<String, String> {
         let binding = self.context.registry.as_ref().and_then(|registry| {
             let key = registry.key_for_session(&entry.reference.session_id)?;
+            if !registry.owns_browse_object(&key, &entry.reference) {
+                return None;
+            }
             let params = registry.params_for_key(&key)?;
             Some((key, params))
         });
@@ -3032,7 +3096,11 @@ impl TabSet {
             self.resume_active_table();
             return Ok(existing.id.clone());
         }
-        let browse_session = entry.reference.session_id.clone();
+        let browse_session = self
+            .context
+            .registry
+            .as_ref()
+            .and_then(|registry| registry.session_for_key(&connection_key));
         let seq = self.next_tab_seq.get();
         let tab_id = format!("tab-t{seq}");
         self.reserve_session(&tab_id)?;
@@ -3065,7 +3133,7 @@ impl TabSet {
             session_generation: Cell::new(None),
             table_binding: Some(reconnect::TableBinding {
                 params,
-                browse_session: RefCell::new(Some(browse_session)),
+                browse_session: RefCell::new(browse_session),
                 retry_on_activation: Cell::new(false),
             }),
             binding_settled: Cell::new(false),
@@ -3121,16 +3189,37 @@ impl TabSet {
                 return Err(reason.to_owned());
             }
         };
+        let mut physical_target = None;
+        let hierarchy = target
+            .as_ref()
+            .zip(self.context.registry.as_ref())
+            .filter(|(target, registry)| registry.has_database_schema(&target.profile_id));
+        let request_catalog = if let Some((target, registry)) = hierarchy {
+            if let Some(scope) = target.scope.as_ref() {
+                let Some(database) = crate::backend::database_scope::database(scope) else {
+                    let reason = crate::l10n::t("object_tree.target_unavailable");
+                    (self.context.command_feedback)(reason);
+                    return Err(reason.to_owned());
+                };
+                if registry.is_postgresql(&target.profile_id) {
+                    physical_target = Some((target.profile_id.clone(), database.to_owned()));
+                }
+                Some(database.to_owned())
+            } else {
+                None
+            }
+        } else {
+            target
+                .as_ref()
+                .and_then(ActionTarget::scope_name)
+                .map(str::to_owned)
+        };
         let number = self.next_query_number.get();
         let tab_id = format!("tab-q{number}");
         if target.is_some() {
             self.reserve_session(&tab_id)?;
         }
         self.next_query_number.set(number + 1);
-        let request_catalog = target
-            .as_ref()
-            .and_then(|target| target.scope_name())
-            .map(str::to_owned);
         let binding = QueryBinding::new("");
         let connection_key = target.map_or_else(String::new, |target| target.profile_id);
         if !connection_key.is_empty() {
@@ -3176,7 +3265,11 @@ impl TabSet {
             sql_summary: RefCell::new(None),
             dispatched_sql: RefCell::new(None),
             trace: RefCell::new(Vec::new()),
-            catalog: QueryCatalog::new(request_catalog.clone()),
+            catalog: {
+                let catalog = QueryCatalog::new(request_catalog.clone());
+                catalog.physical_target.replace(physical_target);
+                catalog
+            },
             binding,
             driver: RefCell::new(None),
         });
@@ -3293,11 +3386,48 @@ impl TabSet {
             TabKind::Query { .. } => tab.binding.effective(),
             _ => tab.bound_connection(),
         };
-        let params = self
-            .context
-            .registry
-            .as_ref()
-            .and_then(|registry| registry.params_for_key(&key));
+        let mut profile_binding = None;
+        let params = self.context.registry.as_ref().and_then(|registry| {
+            if let (TabKind::Design { resource, .. }, Some(design)) = (&tab.kind, &tab.design) {
+                if !self.design_owner_current(resource, design) {
+                    return None;
+                }
+                return registry.profile_database_params(
+                    &key,
+                    design.profile_revision,
+                    &resource.object.catalog,
+                );
+            }
+            if registry.is_postgresql(&key)
+                && let Some(file) = tab.sql.as_ref().and_then(|sql| sql.sql_file_target())
+            {
+                if file.profile_id != key
+                    || tab.catalog.physical_database(&key).as_deref() != Some(file.catalog.as_str())
+                {
+                    return None;
+                }
+                let params =
+                    registry.profile_database_params(&key, file.revision, &file.catalog)?;
+                profile_binding = Some(crate::proto::services::v1::SchemaSessionBinding {
+                    profile_id: file.profile_id,
+                    profile_revision: file.revision,
+                    purpose: crate::proto::services::v1::SchemaSessionPurpose::Profile as i32,
+                });
+                return Some(params);
+            }
+            let params = registry.params_for_key(&key)?;
+            let database = match &tab.kind {
+                TabKind::Table { resource, .. } => {
+                    crate::backend::database_scope::database(&resource.object).map(str::to_owned)
+                }
+                TabKind::Query { .. } => tab.catalog.physical_database(&key),
+                _ => None,
+            };
+            Some(crate::backend::database_scope::params_for_database(
+                params,
+                database.as_deref(),
+            ))
+        });
         if tab.sql.is_some() {
             tab.catalog.saved_query_endpoint.replace(
                 params
@@ -3306,17 +3436,37 @@ impl TabSet {
             );
             self.invalidate_saved_query_context(&tab);
         }
-        if let Some(params) = params
-            && self.context.worker.open_tab_session(
-                tab_id,
-                attempt,
-                &key,
-                params,
-                &self.connection_name_for(&key),
-                tab.design.as_ref().map(|design| design.binding(&key)),
-            )
-        {
-            return;
+        if let Some(params) = params {
+            let structure =
+                match (&tab.kind, &tab.design) {
+                    (TabKind::Design { resource, .. }, Some(design)) => {
+                        schema_commands::structure_session(
+                            design.binding(&key),
+                            &params.driver_id,
+                            &resource.object.catalog,
+                            &resource.object.schema,
+                        )
+                        .map(Some)
+                    }
+                    _ => Some(profile_binding.map(|binding| {
+                        crate::backend::worker::StructureSession {
+                            binding,
+                            mysql_catalog: None,
+                        }
+                    })),
+                };
+            if let Some(structure) = structure
+                && self.context.worker.open_tab_session(
+                    tab_id,
+                    attempt,
+                    &key,
+                    params,
+                    &self.connection_name_for(&key),
+                    structure,
+                )
+            {
+                return;
+            }
         }
         self.on_session_failed(
             tab_id,
@@ -3620,7 +3770,9 @@ impl TabSet {
         }
         if requested_catalog.is_some()
             && actual_catalog != requested_catalog
-            && (!tab.catalog.switchable() || page.transaction_gate().is_some())
+            && (tab.driver().as_deref() == Some(database_scope::SQL_SERVER)
+                || !tab.catalog.switchable()
+                || page.transaction_gate().is_some())
         {
             return false;
         }
@@ -3977,7 +4129,7 @@ impl TabSet {
             .context
             .registry
             .as_ref()?
-            .session_for_key(&resource.profile_id)?;
+            .browse_session_for_object(&resource.profile_id, &table.reference)?;
         Some(reference)
     }
 
@@ -4331,8 +4483,11 @@ impl TabSet {
         if let Some(run) = page.structure_run(ordinal)
             && tab.session().as_ref() == Some(&run.session_id)
         {
+            let sql_server = run.driver_id == database_scope::SQL_SERVER;
             let affected = match &event {
-                QueryEvent::Started { .. } if run.script.is_some() => usize::MAX,
+                // Native SQL Server summaries count results, while hints and failure
+                // positions follow GO batches. Success settles every batch.
+                QueryEvent::Started { .. } if run.script.is_some() || sql_server => usize::MAX,
                 QueryEvent::Started { statements, .. } => statements.len(),
                 QueryEvent::Failed(failure) => failure.statement_position().map_or_else(
                     || {
@@ -4348,7 +4503,15 @@ impl TabSet {
                             0
                         }
                     },
-                    |position| position.completed as usize,
+                    |position| {
+                        if sql_server {
+                            // Earlier statements inside the failed batch may already
+                            // have changed the schema despite the batch error.
+                            (position.failed_index as usize).saturating_add(1)
+                        } else {
+                            position.completed as usize
+                        }
+                    },
                 ),
                 QueryEvent::Cancelled { .. }
                 | QueryEvent::CancelUnconfirmed
@@ -4449,6 +4612,27 @@ impl TabSet {
                 tab.table_binding
                     .as_ref()
                     .is_some_and(|binding| binding.params != params)
+                    || (params.driver_id == crate::backend::database_scope::DRIVER_ID
+                        && (opened.physical_database.is_none()
+                            || match &tab.kind {
+                                TabKind::Table { resource, .. } => {
+                                    crate::backend::database_scope::database(&resource.object)
+                                        != opened.physical_database.as_deref()
+                                }
+                                TabKind::Design { resource, .. } => {
+                                    crate::backend::database_scope::database(&resource.object)
+                                        != opened.physical_database.as_deref()
+                                        || tab.design.as_ref().is_none_or(|design| {
+                                            !self.design_owner_current(resource, design)
+                                        })
+                                }
+                                TabKind::Query { .. } => {
+                                    tab.catalog.physical_database(&key).is_some_and(|wanted| {
+                                        Some(wanted.as_str()) != opened.physical_database.as_deref()
+                                    })
+                                }
+                                _ => false,
+                            }))
             })
         {
             self.close_session(&tab.id);
@@ -4521,7 +4705,19 @@ impl TabSet {
             opened.driver_id
         );
         if let Some(sql) = tab.sql.as_ref() {
-            let expected = restore.or_else(|| tab.catalog.request());
+            if let Some(database) = opened.physical_database.as_ref() {
+                tab.catalog
+                    .physical_target
+                    .replace(Some((key, database.clone())));
+                tab.catalog.set_request(Some(database.clone()));
+            } else {
+                tab.catalog.physical_target.replace(None);
+            }
+            let expected = opened
+                .physical_database
+                .clone()
+                .or(restore)
+                .or_else(|| tab.catalog.request());
             let pending = expected
                 .as_ref()
                 .map(|_| self.connection_name_for(&tab.binding.bound()));
@@ -4530,7 +4726,8 @@ impl TabSet {
             // SQL 导出的引号风格按驱动选（MariaDB 反引号 / SQLite 双引号）。
             sql.set_driver(&opened.driver_id);
             // 能力位来自服务端：没声明 `session_catalog_switch` 的驱动，选择器**整枚不渲染**。
-            let switchable = supports_catalog_switch(&opened.capabilities);
+            let switchable =
+                opened.physical_database.is_none() && supports_catalog_switch(&opened.capabilities);
             tab.catalog.set_switchable(switchable);
             // A new or reused session must confirm the requested scope before it can run SQL.
             tab.catalog.switching.set(expected.is_some());
@@ -4579,6 +4776,9 @@ impl TabSet {
         if expected.is_none() && tab.catalog.switching.get() {
             return;
         }
+        let physical = tab.catalog.physical_database(&tab.binding.bound());
+        let expected = physical.clone().or(expected);
+        let sql_server = tab.driver().as_deref() == Some(database_scope::SQL_SERVER);
         self.invalidate_saved_query_context(&tab);
         let revision = tab.catalog.revision.get() + 1;
         tab.catalog.revision.set(revision);
@@ -4609,9 +4809,34 @@ impl TabSet {
             {
                 return;
             }
-            if let Some(expected) = expected.as_deref() {
-                if !matches!(&result, Ok(Ok(context)) if context.default_catalog.as_deref() == Some(expected))
-                {
+            if sql_server || expected.is_some() {
+                let verified = match &result {
+                    Ok(Ok(context)) if sql_server => database_scope::confirms_sql_server_database(
+                        context,
+                        &session,
+                        expected.as_deref(),
+                    ),
+                    Ok(Ok(context)) if physical.is_some() => database_scope::confirms_database(
+                        context,
+                        &session,
+                        database_scope::DRIVER_ID,
+                        expected.as_deref(),
+                    ),
+                    Ok(Ok(context)) => context.default_catalog == expected,
+                    _ => false,
+                };
+                if !verified {
+                    if sql_server && expected.is_none() && tab.catalog.truth().is_some() {
+                        // Preserve the tab's session, including any open transaction. The next
+                        // Execute must recheck the native Database before dispatch.
+                        if let Some(sql) = tab.sql.as_ref() {
+                            sql.set_catalog_failure(crate::l10n::t(
+                                "tabs.query_sqlserver_database_unverified",
+                            ));
+                            sql.set_session_ready(true);
+                        }
+                        return;
+                    }
                     let failure = result.as_ref().ok().and_then(|reply| reply.as_ref().err());
                     set.fail_catalog_verification(&tab, failure);
                     return;
@@ -4635,8 +4860,20 @@ impl TabSet {
     }
 
     fn fail_catalog_verification(self: &Rc<Self>, tab: &TabHandle, failure: Option<&QueryFailure>) {
-        let reason = if tab.catalog.truth().is_some() {
-            crate::l10n::t("tabs.query_rebind_restore_failed").to_owned()
+        let sql_server = tab.driver().as_deref() == Some(database_scope::SQL_SERVER);
+        let reason = if tab
+            .catalog
+            .physical_database(&tab.binding.bound())
+            .is_some()
+        {
+            crate::l10n::t("object_tree.database_unverified").to_owned()
+        } else if tab.catalog.truth().is_some() {
+            crate::l10n::t(if sql_server {
+                "tabs.query_sqlserver_database_unverified"
+            } else {
+                "tabs.query_rebind_restore_failed"
+            })
+            .to_owned()
         } else {
             tab.binding.clear();
             tab.binding_settled.set(false);
@@ -4644,12 +4881,19 @@ impl TabSet {
             failure
                 .map(QueryFailure::detail)
                 .filter(|message| !message.is_empty())
-                .unwrap_or_else(|| crate::l10n::t("object_tree.target_unavailable").to_owned())
+                .unwrap_or_else(|| {
+                    crate::l10n::t(if sql_server {
+                        "tabs.query_sqlserver_database_unverified"
+                    } else {
+                        "object_tree.target_unavailable"
+                    })
+                    .to_owned()
+                })
         };
         self.on_tab_lost(&tab.id, &reason, false);
     }
 
-    /// 把服务端真值落到标签与选择器上（只改显示）。
+    /// 把核验的会话状态落到标签与选择器上。
     fn apply_catalog_context(&self, tab: &Rc<TabHandle>, context: &SessionDatabaseContext) {
         tab.catalog.apply(context);
         // 先落到控件上，再从控件把文字读回来写日志：日志说的是「界面现在写的是什么」。
@@ -4747,8 +4991,16 @@ impl TabSet {
         };
         let weak = Rc::downgrade(self);
         let result_key = key.clone();
+        let database_schema = registry
+            .as_ref()
+            .is_some_and(|registry| registry.has_database_schema(&key));
+        let parent = if database_schema {
+            crate::backend::metadata::root_parent(&session)
+        } else {
+            catalog_layer_parent(&session)
+        };
         hub.request_group(
-            catalog_layer_parent(&session),
+            parent,
             &[],
             "",
             Rc::new(move |result| {
@@ -4761,7 +5013,14 @@ impl TabSet {
                             .nodes
                             .iter()
                             .filter(|node| {
-                                matches!(node.kind, ObjectKind::Catalog | ObjectKind::Schema)
+                                if database_schema {
+                                    node.kind == ObjectKind::Catalog
+                                        && node.reference.session_id == session
+                                        && database_scope::database(&node.reference)
+                                            == Some(node.reference.name.as_str())
+                                } else {
+                                    matches!(node.kind, ObjectKind::Catalog | ObjectKind::Schema)
+                                }
                             })
                             .map(|node| node.reference.name.clone())
                             .filter(|name| !name.is_empty())
@@ -4861,8 +5120,32 @@ impl TabSet {
         let weak = Rc::downgrade(self);
         let id = tab_id.to_owned();
         let target = catalog.to_owned();
+        let sql_server = tab.driver().as_deref() == Some(database_scope::SQL_SERVER);
+        let original = tab.catalog.truth();
+        let worker = self.context.worker.clone();
         glib::spawn_future_local(async move {
             let result = wait.await;
+            #[cfg(debug_assertions)]
+            let result = result.map(|reply| {
+                reply.and_then(|context| {
+                    if crate::backend::worker::drop_success_reply_for_qa("CatalogPickerSwitch") {
+                        return Err(QueryFailure::Timeout {
+                            message: "QA: catalog picker reply withheld".to_owned(),
+                        });
+                    }
+                    Ok(context)
+                })
+            });
+            // A failed native switch can also mean that the USE reply was lost.
+            // Keep execution disabled until the same session confirms the prior Database.
+            let restored = if sql_server && !matches!(&result, Ok(Ok(_))) {
+                match worker.fetch_session_context(&id) {
+                    Some(wait) => wait.await.ok().and_then(Result::ok),
+                    None => None,
+                }
+            } else {
+                None
+            };
             let Some(set) = weak.upgrade() else {
                 return;
             };
@@ -4877,11 +5160,38 @@ impl TabSet {
             let Some(sql) = tab.sql.as_ref() else {
                 return;
             };
+            let verified = |context: &SessionDatabaseContext, database: &str| {
+                if sql_server {
+                    database_scope::confirms_sql_server_database(context, &session, Some(database))
+                } else {
+                    context.default_catalog.as_deref() == Some(database)
+                }
+            };
             if let Ok(Ok(context)) = &result
-                && context.default_catalog.as_deref() != Some(target.as_str())
+                && !verified(context, &target)
             {
                 sql.catalog_picker().restore();
                 set.fail_catalog_verification(&tab, None);
+                return;
+            }
+            if sql_server && !matches!(&result, Ok(Ok(_))) {
+                let Some(context) = restored.filter(|context| {
+                    original
+                        .as_deref()
+                        .is_some_and(|database| verified(context, database))
+                }) else {
+                    set.fail_catalog_verification(&tab, None);
+                    return;
+                };
+                tab.catalog.switching.set(false);
+                set.apply_catalog_context(&tab, &context);
+                if let Ok(Err(failure)) = result {
+                    sql.show_failure(&failure);
+                } else {
+                    sql.show_binding_status(Some(crate::l10n::t(
+                        "tabs.query_sqlserver_database_unverified",
+                    )));
+                }
                 return;
             }
             tab.catalog.switching.set(false);
@@ -5095,7 +5405,9 @@ impl TabSet {
                 if let Some(sql) = tab.sql.as_ref() {
                     sql.show_binding_status(Some(crate::l10n::t("tabs.query_unbound")));
                 }
-            } else {
+            } else if !self.context.registry.as_ref().is_some_and(|registry| {
+                registry.is_postgresql(&kept) || registry.is_postgresql(&rebind.to)
+            }) {
                 tab.restore_after_close.set(true);
                 self.resume_binding_after_release(tab_id);
             }
@@ -5229,8 +5541,9 @@ impl TabSet {
     }
 
     fn report_unconfirmed_release(&self, tab_id: &str, _error: &str) {
+        let message = crate::l10n::t("tabs.query_release_unconfirmed");
         eprintln!("[tabs] 标签 {tab_id} 的会话释放失败");
-        (self.context.command_feedback)(crate::l10n::t("tabs.query_release_unconfirmed"));
+        (self.context.command_feedback)(message);
         if let Some(tab) = self.by_id(tab_id) {
             self.remember_release_owners(&tab);
             tab.binding.finish(false);
@@ -5238,7 +5551,10 @@ impl TabSet {
             if let Some(sql) = tab.sql.as_ref() {
                 sql.connection_picker().set_cancellable(false);
                 sql.discard_sql_file("dialogs.sql_file_target_changed");
-                sql.show_binding_status(Some(crate::l10n::t("tabs.query_release_unconfirmed")));
+                sql.show_binding_status(Some(message));
+            }
+            if let Some(design) = tab.design.as_ref() {
+                design.session_failed(message);
             }
         }
     }
@@ -7865,6 +8181,7 @@ mod tests {
                 capabilities: Vec::new(),
                 latency_millis: 550,
                 adopted: false,
+                physical_database: None,
             };
             let clock = std::time::Instant::now();
             let delivered = Cell::new(false);
@@ -8960,6 +9277,21 @@ quit
             "table_browse_sort_filter_total".to_owned(),
         ]));
         assert!(!supports_catalog_switch(&[]));
+    }
+
+    #[test]
+    fn sql_server_query_catalog_adopts_confirmed_use_as_the_next_target() {
+        let state = QueryCatalog::new(Some("initial".to_owned()));
+        state.apply(&SessionDatabaseContext {
+            session_id: "sess-1".to_owned(),
+            driver_id: database_scope::SQL_SERVER.to_owned(),
+            default_catalog: Some("other".to_owned()),
+            sql_mode: None,
+            transaction_open: Some(true),
+            catalog_kind: CatalogKind::Database,
+        });
+        assert_eq!(state.truth().as_deref(), Some("other"));
+        assert_eq!(state.request(), state.truth());
     }
 
     #[test]

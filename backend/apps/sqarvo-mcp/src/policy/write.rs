@@ -30,6 +30,8 @@ pub enum WriteArguments {
         connection_alias: String,
         /// Database containing the target table.
         database: String,
+        /// Explicit PostgreSQL schema. Omit for SQLite, MariaDB and MySQL.
+        schema: Option<String>,
         /// Target table name.
         table: String,
         /// Records containing the same set of columns.
@@ -41,6 +43,8 @@ pub enum WriteArguments {
         connection_alias: String,
         /// Database containing the target table.
         database: String,
+        /// Explicit PostgreSQL schema. Omit for SQLite, MariaDB and MySQL.
+        schema: Option<String>,
         /// Target table name.
         table: String,
         /// Values to assign.
@@ -54,6 +58,8 @@ pub enum WriteArguments {
         connection_alias: String,
         /// Database containing the target table.
         database: String,
+        /// Explicit PostgreSQL schema. Omit for SQLite, MariaDB and MySQL.
+        schema: Option<String>,
         /// Target table name.
         table: String,
         /// Comparisons combined with AND.
@@ -136,6 +142,8 @@ pub struct WritePlan {
     pub connection_alias: String,
     /// Database containing the target table.
     pub database: String,
+    /// Explicit PostgreSQL schema when requested.
+    pub schema: Option<String>,
     /// Target table name.
     pub table: String,
     /// Operation and bound values.
@@ -189,10 +197,11 @@ impl WritePlan {
         }
         let input = serde_json::from_value::<WriteArguments>(arguments)
             .map_err(|_| invalid("Invalid write argument format"))?;
-        let (connection_alias, database, table, action) = match input {
+        let (connection_alias, database, schema, table, action) = match input {
             WriteArguments::Insert {
                 connection_alias,
                 database,
+                schema,
                 table,
                 rows,
             } => {
@@ -210,17 +219,25 @@ impl WritePlan {
                     .into_iter()
                     .map(|row| changes(row).map(InsertRow::new))
                     .collect::<Result<_>>()?;
-                (connection_alias, database, table, WriteAction::Insert(rows))
+                (
+                    connection_alias,
+                    database,
+                    schema,
+                    table,
+                    WriteAction::Insert(rows),
+                )
             }
             WriteArguments::Update {
                 connection_alias,
                 database,
+                schema,
                 table,
                 changes: record,
                 conditions,
             } => (
                 connection_alias,
                 database,
+                schema,
                 table,
                 WriteAction::Update {
                     changes: changes(record)?,
@@ -230,11 +247,13 @@ impl WritePlan {
             WriteArguments::Delete {
                 connection_alias,
                 database,
+                schema,
                 table,
                 conditions,
             } => (
                 connection_alias,
                 database,
+                schema,
                 table,
                 WriteAction::Delete(filter(conditions)?),
             ),
@@ -242,12 +261,17 @@ impl WritePlan {
         if expected.is_some_and(|expected| expected != action.operation()) {
             return Err(invalid("The write type does not match the tool"));
         }
-        if !identifier(&connection_alias) || !identifier(&database) || !identifier(&table) {
+        if !identifier(&connection_alias)
+            || !identifier(&database)
+            || !identifier(&table)
+            || schema.as_deref().is_some_and(|schema| !identifier(schema))
+        {
             return Err(invalid("Invalid connection or target name"));
         }
         Ok(Self {
             connection_alias,
             database,
+            schema,
             table,
             action,
         })
@@ -269,7 +293,7 @@ pub fn check_generated_sql(
 ) -> Result<()> {
     let (parser, quote): (&dyn Dialect, char) = match dialect {
         WriteDialect::Sqlite => (&SQLiteDialect {}, '"'),
-        WriteDialect::MariaDb => (&MySqlDialect {}, '`'),
+        WriteDialect::MariaDb | WriteDialect::MySql => (&MySqlDialect {}, '`'),
     };
     let failure = || invalid("The generated SQL does not match the controlled write plan");
     let quoted = |name: &str| Ident::with_quote(quote, name).to_string();
@@ -321,7 +345,7 @@ fn render<'a>(
     // conflicting row without including that deletion in the direct DML count.
     let conflict = match dialect {
         WriteDialect::Sqlite => " OR ABORT",
-        WriteDialect::MariaDb => "",
+        WriteDialect::MariaDb | WriteDialect::MySql => "",
     };
     let sql = match &plan.action {
         WriteAction::Insert(rows) => {

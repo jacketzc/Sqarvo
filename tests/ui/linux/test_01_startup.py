@@ -151,8 +151,22 @@ def test_connection_dialog_open_and_cancel(app_bare):
     注册表组件: dialogs.connection, dialogs.connection.header, dialogs.connection.driver,
     dialogs.connection.actions.cancel。
     """
+    frame = app_bare.frame()
+    with step("read_registered_drivers"):
+        connect = A.find_one(frame, role_in=("button",), name="连接", timeout=15)
+        A.wait_enabled(connect, 15, "握手后可新建连接")
+        A.window_action(frame, "win.about")
+        about = A.wait_dialog(app_bare.app, "关于 Squarvo")
+        registry = A.find_one(about, role_in=("label",), name_contains="已注册驱动：")
+        supported = {"mariadb", "mysql", "postgresql", "sqlserver", "sqlite"}
+        registered = A.nm(registry).split("已注册驱动：", 1)[1].split("、")
+        expected_options = {label for label in registered
+                            if label.rsplit("（", 1)[-1].removesuffix("）") in supported}
+        close, = [button for button in A.query(about, role_in=("button",))
+                  if A.nm(button) in ("关闭", "Close")]
+        A.click(close)
+        A.wait_gone(lambda: A.find_dialog(app_bare.app, "关于 Squarvo"), 5, "关于对话框关闭")
     with step("open_dialog"):
-        frame = app_bare.frame()
         dlg = ops.open_connection_dialog(app_bare.app, frame)
         expect("新建连接" in A.nm(dlg), "对话框标题为「新建连接」", A.nm(dlg))
     with step("dialog_controls"):
@@ -164,6 +178,18 @@ def test_connection_dialog_open_and_cancel(app_bare):
         for name in ("测试连接", "保存并连接", "取消"):
             b = A.find_one(dlg, role_in=("button",), name=name)
             expect("sensitive" in A.states(b), f"「{name}」按钮可用", A.states(b))
+    with step("registered_driver_options"):
+        A.mouse_click(combo)
+
+        def shown_options():
+            return {A.nm(label) for row in A.query(combo, role_in=("list item",))
+                    if "showing" in A.states(row)
+                    for label in A.query(row, role_in=("label",))}
+
+        A.wait_until(lambda: expected_options <= shown_options(), 5, "已注册驱动出现在下拉列表")
+        expect(shown_options() == expected_options, "只列出已注册且有连接表单的驱动", shown_options())
+        A.press_keys("Escape")
+        A.wait_gone(lambda: "SQLite（sqlite）" in shown_options(), 5, "关闭驱动下拉列表")
     with step("cancel_closes"):
         host = A.find_one(dlg, role_in=("text", "entry"), name="主机")
         A.set_text(host, "localhost")

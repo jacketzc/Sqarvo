@@ -65,6 +65,7 @@ use sqarvo_driver_api::{
 use sqarvo_metadata::pagination::SnapshotPage;
 use sqarvo_metadata::{child_key, filter_tag, mariadb_name_condition, paginate_children_filtered};
 
+use crate::engine::Engine;
 use crate::error::{NO_DATABASE, map_error, server_code};
 use crate::session::MariaDbSession;
 
@@ -1093,7 +1094,7 @@ pub(crate) async fn columns(conn: &mut Conn, object: &ObjectRef) -> Result<Vec<C
         .exec(
             "SELECT COLUMN_NAME, ORDINAL_POSITION, COLUMN_TYPE, DATA_TYPE, IS_NULLABLE, \
                     CHARACTER_MAXIMUM_LENGTH, NUMERIC_PRECISION, NUMERIC_SCALE, \
-                    COLUMN_DEFAULT, CHARACTER_SET_NAME, COLLATION_NAME \
+                    COLUMN_DEFAULT, CHARACTER_SET_NAME, COLLATION_NAME, EXTRA, HEX(COLUMN_DEFAULT) \
              FROM information_schema.COLUMNS \
              WHERE BINARY TABLE_SCHEMA = BINARY ? AND BINARY TABLE_NAME = BINARY ? \
              ORDER BY ORDINAL_POSITION",
@@ -1102,6 +1103,12 @@ pub(crate) async fn columns(conn: &mut Conn, object: &ObjectRef) -> Result<Vec<C
         .await
         .map_err(|error| map_error(error, "Failed to read MariaDB column information"))?;
 
+    let engine = Engine::on(conn);
+    let no_backslash_escapes = conn.last_ok_packet().is_some_and(|response| {
+        response
+            .status_flags()
+            .contains(mysql_async::consts::StatusFlags::SERVER_STATUS_NO_BACKSLASH_ESCAPES)
+    });
     let mut columns = Vec::with_capacity(rows.len());
     for row in &rows {
         let column_name = required_text(row, 0, "COLUMN_NAME")?;
@@ -1112,13 +1119,37 @@ pub(crate) async fn columns(conn: &mut Conn, object: &ObjectRef) -> Result<Vec<C
         let length = optional_u64(row, 5);
         let precision = optional_u64(row, 6);
         let scale = optional_i64(row, 7);
-        let default_value = column_default(optional_text(row, 8).as_deref());
+        let raw_default = if engine == Engine::MySql
+            && matches!(data_type.as_str(), "binary" | "varbinary")
+            && !optional_text(row, 11).is_some_and(|extra| extra.contains("DEFAULT_GENERATED"))
+        {
+            optional_text(row, 12)
+        } else {
+            optional_text(row, 8)
+        };
+        let default_value = if engine == Engine::MySql {
+            mysql_default(
+                raw_default,
+                &data_type,
+                optional_text(row, 11).as_deref().unwrap_or_default(),
+                nullable,
+                no_backslash_escapes,
+            )
+        } else {
+            column_default(raw_default.as_deref())
+        };
 
         columns.push(ColumnMeta {
             name: column_name,
             // `ORDINAL_POSITION` 从 1 开始，SPI 的 ordinal 与结果集一致按 0 开始。
             ordinal: u32::try_from(ordinal.saturating_sub(1)).unwrap_or(u32::MAX),
-            column_type: map_column_type(&data_type, &original_type, length, precision, scale),
+            column_type: if engine == Engine::MySql && data_type == "bit" {
+                ColumnType::Binary {
+                    length: precision.and_then(|bits| u32::try_from(bits.div_ceil(8)).ok()),
+                }
+            } else {
+                map_column_type(&data_type, &original_type, length, precision, scale)
+            },
             nullable,
             original_type_name: Some(original_type),
             default_value,
@@ -1218,12 +1249,17 @@ async fn schema_target(conn: &mut Conn, object: &ObjectRef) -> Result<(String, F
 
 async fn index_details(conn: &mut Conn, object: &ObjectRef) -> Result<Vec<IndexDetail>> {
     let (database, table) = schema_target(conn, object).await?;
+    let expression = if Engine::on(conn) == Engine::MySql && conn.server_version() >= (8, 0, 13) {
+        "EXPRESSION"
+    } else {
+        "NULL"
+    };
     let rows: Vec<MyRow> = conn
         .exec(
-            "SELECT INDEX_NAME, NON_UNIQUE, INDEX_TYPE, COLUMN_NAME, COLLATION, SUB_PART
+            format!("SELECT INDEX_NAME, NON_UNIQUE, INDEX_TYPE, COLUMN_NAME, COLLATION, SUB_PART, {expression}
          FROM information_schema.STATISTICS
          WHERE BINARY TABLE_SCHEMA = BINARY ? AND BINARY TABLE_NAME = BINARY ?
-         ORDER BY BINARY INDEX_NAME, SEQ_IN_INDEX LIMIT 1001",
+         ORDER BY BINARY INDEX_NAME, SEQ_IN_INDEX LIMIT 1001"),
             (database, table.name),
         )
         .await
@@ -1245,9 +1281,13 @@ async fn index_details(conn: &mut Conn, object: &ObjectRef) -> Result<Vec<IndexD
             });
         }
         if let Some(index) = indexes.last_mut() {
-            let name = optional_text(row, 3);
+            let (kind, name) = match (optional_text(row, 3), optional_text(row, 6)) {
+                (Some(name), _) => ("column", Some(name)),
+                (None, Some(expression)) => ("expression", Some(expression)),
+                (None, None) => ("unknown", None),
+            };
             index.parts.push(IndexPart {
-                kind: if name.is_some() { "column" } else { "unknown" },
+                kind,
                 name,
                 sort_order: match optional_text(row, 4).as_deref() {
                     Some("A") => Some("asc"),
@@ -1271,12 +1311,15 @@ fn schema_limit() -> Error {
 
 async fn describe_columns(conn: &mut Conn, object: &ObjectRef) -> Result<Vec<DescribedColumn>> {
     let (database, table) = schema_target(conn, object).await?;
+    let generated = Engine::on(conn).generated();
     let rows: Vec<MyRow> = conn
         .exec(
-            "SELECT COLUMN_NAME, EXTRA, COLUMN_COMMENT, IS_GENERATED, GENERATION_EXPRESSION
+            format!(
+                "SELECT COLUMN_NAME, EXTRA, COLUMN_COMMENT, {generated}, GENERATION_EXPRESSION
          FROM information_schema.COLUMNS
          WHERE BINARY TABLE_SCHEMA = BINARY ? AND BINARY TABLE_NAME = BINARY ?
-         ORDER BY ORDINAL_POSITION LIMIT 1001",
+         ORDER BY ORDINAL_POSITION LIMIT 1001"
+            ),
             (&database, &table.name),
         )
         .await
@@ -1405,13 +1448,23 @@ async fn fill_check_expressions(
     constraints: &mut [Constraint],
     warnings: &mut Vec<&'static str>,
 ) -> Result<()> {
-    let result: std::result::Result<Vec<MyRow>, _> = conn
-        .exec(
+    let engine = Engine::on(conn);
+    let sql = match engine {
+        Engine::MariaDb => {
             "SELECT CONSTRAINT_NAME, CHECK_CLAUSE FROM information_schema.CHECK_CONSTRAINTS
-         WHERE BINARY CONSTRAINT_SCHEMA = BINARY ? AND BINARY TABLE_NAME = BINARY ? LIMIT 1001",
-            (database, table),
-        )
-        .await;
+            WHERE BINARY CONSTRAINT_SCHEMA = BINARY ? AND BINARY TABLE_NAME = BINARY ? LIMIT 1001"
+        }
+        Engine::MySql => {
+            "SELECT c.CONSTRAINT_NAME, c.CHECK_CLAUSE
+            FROM information_schema.CHECK_CONSTRAINTS AS c
+            JOIN information_schema.TABLE_CONSTRAINTS AS t
+              ON BINARY c.CONSTRAINT_SCHEMA = BINARY t.CONSTRAINT_SCHEMA
+             AND BINARY c.CONSTRAINT_NAME = BINARY t.CONSTRAINT_NAME
+             AND t.CONSTRAINT_TYPE = 'CHECK'
+            WHERE BINARY t.TABLE_SCHEMA = BINARY ? AND BINARY t.TABLE_NAME = BINARY ? LIMIT 1001"
+        }
+    };
+    let result: std::result::Result<Vec<MyRow>, _> = conn.exec(sql, (database, table)).await;
     match result {
         Ok(rows) if rows.len() <= 1000 => {
             for row in &rows {
@@ -1431,7 +1484,10 @@ async fn fill_check_expressions(
         .iter()
         .any(|check| check.kind == ConstraintKind::Check && check.check_expression.is_none())
     {
-        warnings.push("mariadb_check_expression_unavailable");
+        warnings.push(match engine {
+            Engine::MariaDb => "mariadb_check_expression_unavailable",
+            Engine::MySql => "mysql_check_expression_unavailable",
+        });
     }
     Ok(())
 }
@@ -1447,7 +1503,9 @@ async fn native_table_ddl(conn: &mut Conn, object: &ObjectRef) -> Result<NativeT
         .query_first("SELECT @@SESSION.sql_mode")
         .await
         .map_err(|error| map_error(error, "Failed to read MariaDB SQL mode"))?;
-    let complete = mode.as_deref().is_some_and(native_definition_complete);
+    let engine = Engine::on(conn);
+    let complete = mode.as_deref().is_some_and(native_definition_complete)
+        && native_columns_visible(conn).await?;
     let ddl = show_create(
         conn,
         if kind == "view" { "VIEW" } else { "TABLE" },
@@ -1458,7 +1516,7 @@ async fn native_table_ddl(conn: &mut Conn, object: &ObjectRef) -> Result<NativeT
     if ddl.text.len() > sqarvo_driver_api::metadata::NATIVE_TABLE_DDL_LIMIT as usize {
         return Ok(NativeTableDdl {
             kind,
-            dialect: "mariadb",
+            dialect: engine.id(),
             ddl: None,
             complete: false,
         });
@@ -1470,10 +1528,21 @@ async fn native_table_ddl(conn: &mut Conn, object: &ObjectRef) -> Result<NativeT
     }
     Ok(NativeTableDdl {
         kind,
-        dialect: "mariadb",
+        dialect: engine.id(),
         ddl: Some(ddl),
         complete,
     })
+}
+
+/// MySQL can hide generated invisible keys from both SHOW CREATE and the catalog.
+pub(crate) async fn native_columns_visible(conn: &mut Conn) -> Result<bool> {
+    if Engine::on(conn) == Engine::MariaDb || conn.server_version() < (8, 0, 30) {
+        return Ok(true);
+    }
+    conn.query_first("SELECT @@SESSION.show_gipk_in_create_table_and_information_schema")
+        .await
+        .map(|visible| visible == Some(true))
+        .map_err(|error| map_error(error, "Could not verify MySQL invisible key visibility"))
 }
 
 pub(crate) fn native_definition_complete(mode: &str) -> bool {
@@ -1998,6 +2067,40 @@ fn column_default(raw: Option<&str>) -> ColumnDefault {
         Some(text) if text.eq_ignore_ascii_case("NULL") => ColumnDefault::Null,
         Some(text) => ColumnDefault::Expression(text.to_owned()),
     }
+}
+
+pub(crate) fn mysql_default(
+    raw: Option<String>,
+    data_type: &str,
+    extra: &str,
+    nullable: bool,
+    no_backslash_escapes: bool,
+) -> ColumnDefault {
+    if extra.contains("VIRTUAL GENERATED") || extra.contains("STORED GENERATED") {
+        return ColumnDefault::NoDefault;
+    }
+    let Some(raw) = raw else {
+        return if nullable {
+            ColumnDefault::Null
+        } else {
+            ColumnDefault::NoDefault
+        };
+    };
+    let text = match data_type {
+        _ if extra.contains("DEFAULT_GENERATED") => raw,
+        "char" | "varchar" | "tinytext" | "text" | "mediumtext" | "longtext" | "enum" | "set"
+        | "date" | "time" | "datetime" | "timestamp" => {
+            let escaped = if no_backslash_escapes {
+                raw
+            } else {
+                raw.replace('\\', "\\\\").replace('\0', "\\0")
+            };
+            format!("'{}'", escaped.replace('\'', "''"))
+        }
+        "binary" | "varbinary" => format!("X'{raw}'"),
+        _ => raw,
+    };
+    ColumnDefault::Expression(text)
 }
 
 /// `DATA_TYPE` + `COLUMN_TYPE` → 逻辑类型。

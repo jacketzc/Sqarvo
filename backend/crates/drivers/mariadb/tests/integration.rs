@@ -14,12 +14,12 @@ use std::time::{Duration, Instant};
 
 use sqarvo_common::{ErrorCategory, ErrorCode, QueryId, StatementFailure, TransactionId};
 use sqarvo_driver_api::{
-    Cell, ChangeOutcome, ColumnChange, ColumnDefault, ColumnMeta, ColumnType, ConnectionParams,
-    DEFAULT_MAX_CELL_BYTES, DdlSource, Driver, DriverSession, ExecuteRequest, IsolationLevel,
-    MAX_PAGE_SIZE, MetadataProvider, ObjectFilter, ObjectKind, ObjectNode, ObjectRef, PageRequest,
-    ParameterizedExecuteRequest, QualifiedName, ReadOnlyReason, Row, RowChange, RowChangeCancel,
-    RowChangeReport, RowChangeRequest, RowOrder, TableDataProvider, TlsMode, TransactionOptions,
-    Value,
+    BrowseOptions, Cell, ChangeOutcome, ColumnChange, ColumnDefault, ColumnMeta, ColumnType,
+    ConnectionParams, DEFAULT_MAX_CELL_BYTES, DdlSource, Driver, DriverSession, ExecuteRequest,
+    IsolationLevel, MAX_PAGE_SIZE, MetadataProvider, ObjectFilter, ObjectKind, ObjectNode,
+    ObjectRef, PageRequest, ParameterizedExecuteRequest, QualifiedName, ReadOnlyReason, Row,
+    RowChange, RowChangeCancel, RowChangeReport, RowChangeRequest, RowOrder, TableDataProvider,
+    TlsMode, TransactionOptions, Value,
 };
 use sqarvo_driver_mariadb::{MariaDbDriver, error};
 
@@ -40,6 +40,89 @@ async fn test_connection_reports_version() {
     let version = report.server_version.expect("应返回服务端版本");
     assert!(version.contains("MariaDB"), "版本串不符合预期：{version}");
     assert!(report.latency < Duration::from_secs(10));
+}
+
+#[tokio::test]
+async fn mysql_driver_rejects_a_real_mariadb_endpoint() {
+    let Some((mut params, secret)) = connection_params() else {
+        return;
+    };
+    params.driver_id = "mysql".parse().unwrap();
+    params.tls = TlsMode::Disabled;
+    let driver = MariaDbDriver::mysql();
+    let report = driver
+        .test_connection(&params, Some(&secret))
+        .await
+        .unwrap_err();
+    let connect = driver
+        .connect(&params, Some(&secret))
+        .await
+        .err()
+        .expect("the MySQL identity must reject MariaDB");
+    assert_eq!(report.code().as_str(), "driver.server_mismatch");
+    assert_eq!(connect.code(), report.code());
+}
+
+#[tokio::test]
+async fn snapshot_accepts_idle_mariadb_with_autocommit_disabled() {
+    let Some(session) = session().await else {
+        return;
+    };
+    let name = "d02_maria_snapshot";
+    exec(&*session, &format!("DROP TABLE IF EXISTS {name}")).await;
+    exec(
+        &*session,
+        &format!("CREATE TABLE {name} (id INT PRIMARY KEY) ENGINE=InnoDB"),
+    )
+    .await;
+    exec(&*session, &format!("INSERT INTO {name} VALUES (1),(2)")).await;
+    let catalog = session.session_context().await.unwrap().default_catalog;
+    let object = ObjectRef {
+        session_id: session.session_id(),
+        qualified_name: QualifiedName::new(catalog, None, name),
+        kind: ObjectKind::Table,
+    };
+    exec(&*session, "SET SESSION autocommit = 0").await;
+    assert_eq!(
+        session.session_context().await.unwrap().transaction_open,
+        Some(false)
+    );
+    let options = BrowseOptions::default();
+    let tx = session
+        .begin_table_snapshot(&object, &options)
+        .await
+        .unwrap();
+    let data = session
+        .table_data()
+        .unwrap()
+        .browse(&object, &PageRequest::default(), &options)
+        .await
+        .unwrap();
+    assert_eq!(data.rows.len(), 2);
+    session.rollback_transaction(&tx).await.unwrap();
+    assert_eq!(
+        session.session_context().await.unwrap().transaction_open,
+        Some(false)
+    );
+    let result = session
+        .execute(request("SELECT @@SESSION.autocommit"))
+        .await
+        .unwrap();
+    assert!(matches!(
+        result.first_batch.unwrap().rows[0][0].value,
+        Value::Int(0) | Value::UInt(0)
+    ));
+    exec(&*session, "START TRANSACTION").await;
+    assert_eq!(
+        session
+            .begin_table_snapshot(&object, &options)
+            .await
+            .unwrap_err()
+            .code(),
+        ErrorCode::TRANSACTION_ALREADY_ACTIVE
+    );
+    exec(&*session, "ROLLBACK").await;
+    session.close().await.unwrap();
 }
 
 #[tokio::test]

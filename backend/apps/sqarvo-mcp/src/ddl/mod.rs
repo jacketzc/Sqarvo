@@ -1,6 +1,7 @@
 //! Independent ownership and durable terminal state for schema changes.
 
 mod ledger;
+mod mysql;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -9,7 +10,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use sqarvo_common::{Error, ErrorCategory, ErrorCode, Result, TransactionId};
 use sqarvo_connection::SessionHandle;
-use sqarvo_driver_api::ddl::{Acknowledgment, Action, Dispatch, Table};
+use sqarvo_driver_api::ddl::{Acknowledgment, Action, Grammar, Syntax, Table};
 use sqarvo_driver_api::{ExecuteRequest, IsolationLevel, TransactionOptions};
 use sqarvo_local_store::credentials::{CredentialStore, open_mcp_ddl_credential_store};
 use tokio::sync::{RwLock, Semaphore, oneshot};
@@ -135,7 +136,7 @@ fn worker_failure(call: &Call) -> Value {
             Error::internal("The DDL preview task was interrupted"),
         )
     };
-    let mut result = payload(call, &outcome);
+    let mut result = payload(call, &outcome, None);
     result["audit_warning"] = json!(true);
     result
 }
@@ -208,13 +209,13 @@ async fn reject_call(server: &ServerContext, call: &Call, error: Error) -> Value
     if audit_warning {
         server.ddl.unconfirmed.store(true, Ordering::Release);
     }
-    let mut response = payload(call, &outcome);
+    let mut response = payload(call, &outcome, None);
     response["audit_warning"] = json!(audit_warning);
     response
 }
 
 async fn authorize(server: &ServerContext, call: &Call) -> Result<AuthorizedContext> {
-    server
+    let auth = server
         .access()
         .guard()
         .authorize_request(
@@ -225,7 +226,13 @@ async fn authorize(server: &ServerContext, call: &Call) -> Result<AuthorizedCont
             },
             Some(call.request.alias.clone()),
         )
-        .await
+        .await?;
+    if auth.profile.as_ref().is_some_and(|profile| {
+        profile.params.driver_id.as_str() == crate::policy::sqlserver::DRIVER_ID
+    }) {
+        return Err(crate::policy::sqlserver::unsupported());
+    }
+    Ok(auth)
 }
 
 async fn mutate(
@@ -339,15 +346,16 @@ async fn finish_mutation(
         return response;
     }
 
-    let (outcome, cleanup_warning) = match open(server, call, auth).await {
+    let (outcome, cleanup_warning, syntax) = match open(server, call, auth).await {
         Ok(handle) => {
+            let syntax = handle.ddl_syntax();
             let outcome = execute(server, call, auth, &handle).await;
             let warning = !close(&handle).await;
-            (outcome, warning)
+            (outcome, warning, syntax)
         }
-        Err(error) => (Outcome::rejected("not_started", error), false),
+        Err(error) => (Outcome::rejected("not_started", error), false, None),
     };
-    let mut response = payload(call, &outcome);
+    let mut response = payload(call, &outcome, syntax.as_ref());
     response["cleanup_warning"] = json!(cleanup_warning);
     response["audit_warning"] = json!(!audit(server, call, "terminal", &outcome).await);
     let unresolved = outcome.state == "outcome_unknown" || cleanup_warning;
@@ -381,6 +389,18 @@ async fn open(
         .profile
         .as_ref()
         .ok_or_else(|| Error::internal("The DDL connection profile is missing"))?;
+    if profile.params.driver_id.as_str() == "mysql" {
+        return stop_before(
+            server,
+            call,
+            SETUP,
+            server
+                .access()
+                .session_manager()
+                .connect_isolated_schema(profile.clone()),
+        )
+        .await;
+    }
     stop_before(
         server,
         call,
@@ -400,6 +420,9 @@ async fn execute(
     auth: &AuthorizedContext,
     handle: &SessionHandle,
 ) -> Outcome {
+    if handle.summary().driver_id.as_str() == "mysql" {
+        return mysql::execute(server, call, auth, handle).await;
+    }
     let preflight = stop_before(server, call, PREFLIGHT, async {
         let current = authorize(server, call).await?;
         same_authorization(auth, &current)?;
@@ -536,12 +559,12 @@ async fn close_with_abort(
     }
 }
 
-async fn gate(
+async fn gate<T>(
     server: &ServerContext,
     call: &Call,
     auth: &AuthorizedContext,
-    dispatch: impl FnOnce() -> Result<Dispatch>,
-) -> Result<Dispatch> {
+    dispatch: impl FnOnce() -> Result<T>,
+) -> Result<T> {
     stop_before(server, call, DISPATCH, async {
         let (current, _lock) = server.access().guard().transaction_snapshot().await?;
         let profile = auth
@@ -568,86 +591,23 @@ async fn gate(
 async fn preview_schema(server: &ServerContext, call: &Call) -> Result<Value> {
     let auth = stop_before(server, call, SETUP, authorize(server, call)).await?;
     let handle = open(server, call, &auth).await?;
-    let result = stop_before(server, call, PREFLIGHT, async {
-        let current = authorize(server, call).await?;
-        same_authorization(&auth, &current)?;
-        let syntax = handle.ddl_syntax().ok_or_else(unsupported)?;
-        let transactional = syntax.transactional;
-        if transactional {
-            handle.begin_transaction(options(true)).await?;
-        }
-        let mut blockers = Vec::new();
-        let directory = server.audit().dir().to_owned();
-        match tokio::task::spawn_blocking(move || ledger::has_unresolved(&directory)).await {
-            Ok(Ok(false)) => {},
-            Ok(Ok(true)) => blockers.push("mcp.ddl_unresolved".to_owned()),
-            _ => blockers.push("ddl_state_unavailable".to_owned()),
-        }
-        let operation_tool = match call.request.change.action {
-            Action::AddColumn { .. } | Action::DropColumn { .. }
-            | Action::RenameColumn { .. } | Action::RenameTable { .. } => "alter_table",
-            _ => call.request.change.action.operation(),
-        };
-        if !server.config().tools().allows(operation_tool) {
-            blockers.push("tool_disabled".to_owned());
-        }
-        if current.read_only() {
-            blockers.push("read_only".to_owned());
-        }
-        if auth.profile.as_ref().and_then(|profile| profile.params.properties.get("read_only"))
-            .is_some_and(|value| value.trim() == "1" || value.trim().eq_ignore_ascii_case("true")) {
-            blockers.push("profile_read_only".to_owned());
-        }
-        let (snapshot, effect) = match handle.inspect_ddl(call.request.change.clone()).await {
-            Ok(snapshot) => {
-                let effect = policy::check_inspection(&call.request.change, &snapshot, &syntax);
-                (Some(snapshot), effect)
-            }
-            Err(error) if error.code() == ErrorCode::CAPABILITY_UNSUPPORTED => (None, Err(error)),
-            Err(error) => return Err(error),
-        };
-        let compiled = if matches!(effect, Ok(Effect::Apply)) {
-            match policy::compile(&call.request.change, &syntax) {
-                Ok(sql) => Some(sql.redacted_sql),
-                Err(error) => {
-                    blockers.push(error.code().as_str().to_owned());
-                    None
-                }
-            }
-        } else {
-            if let Err(error) = &effect {
-                blockers.push(error.code().as_str().to_owned());
-            }
-            None
-        };
-        let native_additive = snapshot.as_ref().is_some_and(|inspection| inspection.native_additive);
-        let current_schema = snapshot.as_ref().and_then(|snapshot| snapshot.table.as_ref())
-            .map_or(Value::Null, |table| schema(table, !native_additive));
-        let proposed = if matches!(effect, Ok(Effect::Apply)) && compiled.is_some()
-            && (current_schema.is_object() || matches!(call.request.change.action, Action::CreateTable { .. }))
-        {
-            proposed_schema(call, &current_schema)
-        } else {
-            current_schema.clone()
-        };
-        let mut warnings = warnings(call, transactional);
-        if native_additive {
-            warnings.push("database_validates_ddl_on_execution");
-        }
-        if matches!(effect, Ok(Effect::AlreadyExists)) {
-            warnings.push("existing_table_definition_not_compared");
-        } else if matches!(effect, Ok(Effect::AlreadyAbsent)) {
-            warnings.push("target_already_absent");
-        }
-        Ok(json!({
-            "operation": call.request.change.action.operation(), "target": target(call),
-            "driver": handle.summary().driver_id.as_str(), "current_schema": current_schema,
-            "proposed_schema": proposed, "generated_sql": compiled, "generated_sql_redacted": compiled.is_some(),
-            "risk_level": risk(call), "transactional_ddl": transactional, "implicit_commit": !transactional,
-            "reversible": false, "warnings": warnings,
-            "can_execute": blockers.is_empty(), "blockers": blockers,
-        }))
-    }).await;
+    let result = if handle.summary().driver_id.as_str() == "mysql" {
+        stop_before(
+            server,
+            call,
+            PREFLIGHT,
+            mysql::preview(server, call, &auth, &handle),
+        )
+        .await
+    } else {
+        stop_before(
+            server,
+            call,
+            PREFLIGHT,
+            preview_legacy(server, call, &auth, &handle),
+        )
+        .await
+    };
     let cleanup_warning = !close(&handle).await;
     if cleanup_warning {
         server
@@ -660,6 +620,104 @@ async fn preview_schema(server: &ServerContext, call: &Call) -> Result<Value> {
     result["audit_warning"] =
         json!(!audit(server, call, "preview", &Outcome::completed("none")).await);
     Ok(result)
+}
+
+async fn preview_legacy(
+    server: &ServerContext,
+    call: &Call,
+    auth: &AuthorizedContext,
+    handle: &SessionHandle,
+) -> Result<Value> {
+    let current = authorize(server, call).await?;
+    same_authorization(auth, &current)?;
+    let syntax = handle.ddl_syntax().ok_or_else(unsupported)?;
+    let transactional = syntax.transactional;
+    if transactional {
+        handle.begin_transaction(options(true)).await?;
+    }
+    let mut blockers = Vec::new();
+    let directory = server.audit().dir().to_owned();
+    match tokio::task::spawn_blocking(move || ledger::has_unresolved(&directory)).await {
+        Ok(Ok(false)) => {}
+        Ok(Ok(true)) => blockers.push("mcp.ddl_unresolved".to_owned()),
+        _ => blockers.push("ddl_state_unavailable".to_owned()),
+    }
+    let operation_tool = match call.request.change.action {
+        Action::AddColumn { .. }
+        | Action::DropColumn { .. }
+        | Action::RenameColumn { .. }
+        | Action::RenameTable { .. } => "alter_table",
+        _ => call.request.change.action.operation(),
+    };
+    if !server.config().tools().allows(operation_tool) {
+        blockers.push("tool_disabled".to_owned());
+    }
+    if current.read_only() {
+        blockers.push("read_only".to_owned());
+    }
+    if auth
+        .profile
+        .as_ref()
+        .and_then(|profile| profile.params.properties.get("read_only"))
+        .is_some_and(|value| value.trim() == "1" || value.trim().eq_ignore_ascii_case("true"))
+    {
+        blockers.push("profile_read_only".to_owned());
+    }
+    let (snapshot, effect) = match handle.inspect_ddl(call.request.change.clone()).await {
+        Ok(snapshot) => {
+            let effect = policy::check_inspection(&call.request.change, &snapshot, &syntax);
+            (Some(snapshot), effect)
+        }
+        Err(error) if error.code() == ErrorCode::CAPABILITY_UNSUPPORTED => (None, Err(error)),
+        Err(error) => return Err(error),
+    };
+    let compiled = if matches!(effect, Ok(Effect::Apply)) {
+        match policy::compile(&call.request.change, &syntax) {
+            Ok(sql) => Some(sql.redacted_sql),
+            Err(error) => {
+                blockers.push(error.code().as_str().to_owned());
+                None
+            }
+        }
+    } else {
+        if let Err(error) = &effect {
+            blockers.push(error.code().as_str().to_owned());
+        }
+        None
+    };
+    let native_additive = snapshot
+        .as_ref()
+        .is_some_and(|inspection| inspection.native_additive);
+    let current_schema = snapshot
+        .as_ref()
+        .and_then(|snapshot| snapshot.table.as_ref())
+        .map_or(Value::Null, |table| schema(table, !native_additive));
+    let proposed = if matches!(effect, Ok(Effect::Apply))
+        && compiled.is_some()
+        && (current_schema.is_object()
+            || matches!(call.request.change.action, Action::CreateTable { .. }))
+    {
+        proposed_schema(call, &current_schema)
+    } else {
+        current_schema.clone()
+    };
+    let mut warnings = warnings(call, Some(&syntax));
+    if native_additive {
+        warnings.push("database_validates_ddl_on_execution");
+    }
+    if matches!(effect, Ok(Effect::AlreadyExists)) {
+        warnings.push("existing_table_definition_not_compared");
+    } else if matches!(effect, Ok(Effect::AlreadyAbsent)) {
+        warnings.push("target_already_absent");
+    }
+    Ok(json!({
+        "operation": call.request.change.action.operation(), "target": target(call),
+        "driver": handle.summary().driver_id.as_str(), "current_schema": current_schema,
+        "proposed_schema": proposed, "generated_sql": compiled, "generated_sql_redacted": compiled.is_some(),
+        "risk_level": risk(call), "transactional_ddl": transactional, "implicit_commit": !transactional,
+        "reversible": false, "warnings": warnings,
+        "can_execute": blockers.is_empty(), "blockers": blockers,
+    }))
 }
 
 fn schema(table: &Table, complete: bool) -> Value {
@@ -803,11 +861,11 @@ pub(crate) fn error_payload(error: &Error) -> Value {
     })
 }
 
-fn payload(call: &Call, outcome: &Outcome) -> Value {
+fn payload(call: &Call, outcome: &Outcome, syntax: Option<&Syntax>) -> Value {
     let mut response = json!({
         "operation_id": call.request.id, "operation": call.request.change.action.operation(),
         "target": target(call), "state": outcome.state, "effect": outcome.effect,
-        "risk_level": risk(call), "warnings": warnings(call, call.request.change.database == "main"),
+        "risk_level": risk(call), "warnings": warnings(call, syntax),
         "audit_warning": false, "cleanup_warning": false, "state_storage_warning": false, "replayed": false,
     });
     if let Some(error) = &outcome.error {
@@ -839,14 +897,16 @@ fn risk(call: &Call) -> &'static str {
     }
 }
 
-fn warnings(call: &Call, transactional: bool) -> Vec<&'static str> {
+fn warnings(call: &Call, syntax: Option<&Syntax>) -> Vec<&'static str> {
     let mut warnings = vec!["possible_lock_wait"];
-    if !transactional {
+    if syntax.is_some_and(|syntax| !syntax.transactional) {
         warnings.push("implicit_commit");
-    } else if matches!(
-        call.request.change.action,
-        Action::CreateTable { .. } | Action::AddColumn { .. }
-    ) {
+    } else if syntax.is_some_and(|syntax| syntax.grammar == Grammar::Sqlite)
+        && matches!(
+            call.request.change.action,
+            Action::CreateTable { .. } | Action::AddColumn { .. }
+        )
+    {
         warnings.push("sqlite_declared_types_use_affinity");
     }
     match call.request.change.action {
@@ -1477,9 +1537,11 @@ mod tests {
                 read_only: true,
             })
             .unwrap();
-        assert!(matches!(gate(&server, &call, &authorization, || {
+        assert!(
+            matches!(gate(&server, &call, &authorization, || -> Result<()> {
             panic!("revoked commands may not enter driver queue")
-        }).await, Err(error) if error.code() == ErrorCode::MCP_CONNECTION_DENIED));
+        }).await, Err(error) if error.code() == ErrorCode::MCP_CONNECTION_DENIED)
+        );
         assert!(sender.send(Acknowledgment::Confirmed).is_ok());
         assert!(matches!(dispatch.await, Acknowledgment::Confirmed));
     }

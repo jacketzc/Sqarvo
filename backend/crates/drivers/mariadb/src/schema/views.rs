@@ -144,7 +144,9 @@ pub(super) async fn verify_before_dispatch(conn: &mut Conn, step: &Step) -> Resu
         .await;
         // The native ALTER has its own implicit commit. The final comparison
         // is optimistic once this private metadata read transaction releases.
-        conn.query_drop("ROLLBACK").await.map_err(retired)?;
+        conn.query_drop("ROLLBACK AND NO CHAIN NO RELEASE")
+            .await
+            .map_err(retired)?;
         result
     })
     .await

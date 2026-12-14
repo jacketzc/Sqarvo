@@ -121,7 +121,7 @@ impl_notes = [
 [[component.interaction]]
 trigger = "double_click"
 precondition = "在对象树 / Objects 页双击表或视图，且没有同表标签、未达上限"
-result = "追加并激活表数据标签，按完整资源身份建立独占会话。打开期间可复用同一实例，后台完成保留用户当前活动页。"
+result = "追加并激活表数据标签，按完整资源身份建立独占会话。PostgreSQL 用目标 Database 建立并核对物理会话，读写保留原始 Schema 与对象名。打开期间可复用同一实例，后台完成保留用户当前活动页。"
 source = "src/tabs.rs:1806、src/tabs.rs:1843、src/tabs.rs:1914、src/tabs.rs:1947"
 
 [[component.interaction]]
@@ -138,8 +138,8 @@ source = "src/tabs.rs:2563、src/tabs.rs:2273"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "07147db7e04e"
-evidence = "test_16_workspace_context.py 验证默认短名、双连接同名、工作区类型、长名可达、别名刷新、限定信息保留和外部重命名。隔离 MariaDB 探针 run.IrirBlo2 验证同一连接下的同名表各自加载正确数据，并保留限定名和完整可访问描述。"
+spec_hash = "d77c12293563"
+evidence = "test_16_workspace_context.py 验证默认短名、双连接同名、工作区类型、长名可达、别名刷新、限定信息保留和外部重命名。隔离 MariaDB 探针 run.IrirBlo2 验证同一连接下的同名表各自加载正确数据，并保留限定名和完整可访问描述。 PostgreSQL 16.16、18.7 与 SQL Server 2022、2025 的联合隔离探针均从不同 Database 和 Schema 打开同名对象，核对独立标签的真实读值。"
 
 [[component]]
 id = "tabs.strip.tab.query"
@@ -249,7 +249,7 @@ platform_notes.linux = "加号使用原生末端动作槽。行为契约 §9 允
 [[component.interaction]]
 trigger = "click"
 precondition = "后端就绪、工作区已建立"
-result = "按导航优先、活动工作区回退解析目标。两者均无目标时可新建独立草稿，无需会话额度；明确不可用时提示。申请独立会话才检查 tabs.limit。新建后聚焦编辑器"
+result = "按导航优先、活动工作区回退解析目标。两者均无目标时可新建独立草稿，无需会话额度；明确不可用时提示。申请独立会话时检查 tabs.limit。PostgreSQL 根据目标的 Database 建立并核对新会话，Schema 名保持独立，SQL 采用新会话的原生名称解析。建立失败时查询不可执行。新建后聚焦编辑器。"
 source = "src/tabs.rs、src/ui.rs（win.new-tab）"
 
 [[component.interaction]]
@@ -261,8 +261,8 @@ source = "src/ui.rs（Ctrl+T → win.new-tab）、src/tabs.rs"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "f15835ef1ff4"
-evidence = "隔离 X11 test_18_unbound_query.py::test_unbound_queries_and_close_guards 验证加号与 Ctrl+T 创建未绑定草稿且不申请会话。test_20_header_toolbar.py::test_truncated_target_requires_confirmation_for_the_plus 验证可访问描述、确认/取消、失效目标保护与 Ctrl+T 绑定。非溢出时原生动作槽的留白按行为契约 §9 验收。"
+spec_hash = "e37a8f7b3dbb"
+evidence = "隔离 X11 test_18_unbound_query.py::test_unbound_queries_and_close_guards 验证加号与 Ctrl+T 创建未绑定草稿且不申请会话。test_20_header_toolbar.py::test_truncated_target_requires_confirmation_for_the_plus 验证可访问描述、确认/取消、失效目标保护与 Ctrl+T 绑定。非溢出时原生动作槽的留白按行为契约 §9 验收。 PostgreSQL 16.16 与 18.7 联合 GTK 核对新查询按目标 Database 建立物理会话，实际返回原生库名，拒绝连接时保持不可执行。"
 
 [[component]]
 id = "tabs.strip.menu"
@@ -409,20 +409,20 @@ source = "src/sql_page.rs::SqlPage::execute_editor_sql"
 trigger = "key"
 keys = ["Ctrl+Shift+Enter"]
 precondition = "局部输入未占用此快捷键"
-result = "仅执行光标所在、完整且边界可确认的语句。复杂体、未知模式或无明确范围时保留旧结果并提示。"
+result = "仅执行光标所在、完整且边界可确认的语句。按当前物理会话的驱动方言分析。MySQL 协议族使用会话确认的 SQL Mode。复杂体、未知模式或无明确范围时保留旧结果并提示。"
 source = "src/backend/execution.rs::RunRequest::resolve"
 
 [[component.interaction]]
 trigger = "key"
 keys = ["Esc"]
 precondition = "查询在途且局部输入、弹层和分隔控件未处理该键"
-result = "和 Stop、状态栏取消共用同一动作。取消意图只登记一次，当前轮次依真实响应确认完成、取消、失败或未知。空闲时清除当前结果选择。"
+result = "和 Stop、状态栏取消共用同一动作。取消意图只登记一次。断定 Execute 尚未发送时，按已取消结算该次运行并保留原会话；已发送的轮次依真实响应确认完成、取消、失败或未知。空闲时清除当前结果选择。"
 source = "src/sql_page.rs::SqlPage::request_cancel"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "9b0a6f2ce8c0"
-evidence = "隔离 test_forced_service_exit_releases_capacity_and_allows_explicit_retry 核对查询操作行的恢复与断开详情。test_whitespace_selection_and_tab_independence 核对执行范围。 tests/ui/linux/results/run.3jtK5EPM/report.json：已绑定 SQL 与行操作；tests/ui/linux/results/run.x16Mog9W/report.json：零连接和未绑定执行禁用；tests/ui/linux/results/run.d98WgmUQ/report.json 状态栏与断连用例通过。 S18 test_28_sql_workspace_layout.py：实际执行请求首批返回前开放结果，空白和未绑定不发送执行请求，专注编辑保留恢复入口。 S21 test_31_sql_toolbar.py、test_31_sql_cancel.py、test_32_sql_execution_range.py、s21_mariadb_execution_probe.py：动态可访问名、真实键鼠和四种执行范围、不可变原文、同会话模式与取消。 S21-R1 test_31_sql_toolbar.py 最终候选核对带文案执行、停止及格式化、真实独立执行范围、三档长名控制和一键布局。 S21-R2 tests/ui/linux/results/run.j794buvm/report.json 核对四种执行范围、Stop 和三档布局，tests/ui/linux/results/run.7uLddtcR/report.json 核对 Escape 和真实取消。 S21-R3 tests/ui/linux/results/run.fqOo1FZG/report.json 核对四种范围、真实鼠标、Scope 与 More Escape、Stop 和三档可达。 Q1 隔离 test_48_dispatch_settlement.py 核对未确认 Execute 禁用原会话重发，重绑后通过手动执行得到新结果。 隔离 q1_mariadb_dispatch_probe.py 核对原生对象不存在的明确拒绝后仍可执行，真实下游断连后禁止重派发。"
+spec_hash = "19df33b52be1"
+evidence = "隔离 test_forced_service_exit_releases_capacity_and_allows_explicit_retry 核对查询操作行的恢复与断开详情。test_whitespace_selection_and_tab_independence 核对执行范围。 tests/ui/linux/results/run.3jtK5EPM/report.json：已绑定 SQL 与行操作；tests/ui/linux/results/run.x16Mog9W/report.json：零连接和未绑定执行禁用；tests/ui/linux/results/run.d98WgmUQ/report.json 状态栏与断连用例通过。 S18 test_28_sql_workspace_layout.py：实际执行请求首批返回前开放结果，空白和未绑定不发送执行请求，专注编辑保留恢复入口。 S21 test_31_sql_toolbar.py、test_31_sql_cancel.py、test_32_sql_execution_range.py、s21_mariadb_execution_probe.py：动态可访问名、真实键鼠和四种执行范围、不可变原文、同会话模式与取消。 S21-R1 test_31_sql_toolbar.py 最终候选核对带文案执行、停止及格式化、真实独立执行范围、三档长名控制和一键布局。 S21-R2 tests/ui/linux/results/run.j794buvm/report.json 核对四种执行范围、Stop 和三档布局，tests/ui/linux/results/run.7uLddtcR/report.json 核对 Escape 和真实取消。 S21-R3 tests/ui/linux/results/run.fqOo1FZG/report.json 核对四种范围、真实鼠标、Scope 与 More Escape、Stop 和三档可达。 Q1 隔离 test_48_dispatch_settlement.py 核对未确认 Execute 禁用原会话重发，重绑后通过手动执行得到新结果。 隔离 q1_mariadb_dispatch_probe.py 核对原生对象不存在的明确拒绝后仍可执行，真实下游断连后禁止重派发。 SQL Server 2022、2025 的隔离 GTK 在真实 GetSessionContext 在途时取消。恢复伴生进程后未派发 SQL，原 SPID 可继续查询。"
 
 [[component]]
 id = "tabs.query.connection_picker"
@@ -514,20 +514,26 @@ impl_notes = [
   "摆放位置是 `tabs.query.actions` 那一行的左端、**连接选择器之后**（会话信息之前）：`parent` 记 `tabs.query` 是因为 id 的层级规则要求 `tabs.query.actions.*` 前缀，而本组件的 id 已按 `tabs.query.database_picker` 报备、不再改名。",
   "原生下拉沿用表数据筛选及排序字段的中性触发区。紧凑弹层沿用普通表工具的框与行高，当前项在末端呈现原生选中标记。",
   "**没有可见文字**（改动确认单 #7）：原来那行「库」caption 已删，界面上只有下拉框本身；层名（库 / Schema）只出现在 tooltip 与可访问名「当前库」里。",
-  "显示以 `ConnectionService` 返回的实际库上下文为准。没有默认库时显示「未指定库」（ADR 0030 §7）。执行成功后回读真值，刷新不改写请求用的 catalog（§8）。",
+  "显示以 `ConnectionService` 返回的实际库上下文为准。没有默认库时显示「未指定库」（ADR 0030 §7）。SQL Server 在同一会话回读后同步显示与执行目标。其他驱动保留原请求库（§8）。",
   "列表首项「未指定库」及当前库未指定时的显示和提示跟随界面语言，文案见 `tabs.picker_catalog_unspecified`。",
   "能力级不可用：驱动未在 `ConnectResponse.capabilities` 里声明 `session_catalog_switch` 时**整枚不渲染**（SQLite 的 main / temp / ATTACH 没有「切当前库」这个概念）——不是灰块、不是禁用，是根本没有这枚控件。",
   "会话未就绪、执行中、取消未结算或有未提交事务时**可见但禁用**，并用 tooltip 说明原因（「会话尚未建立：等标签会话就绪后才能切换库」/「事务已打开：先提交或回滚，再切换库」）。事务中切库由服务端返回 FAILED_PRECONDITION（`mariadb.catalog_switch_in_transaction`）。",
   "选中后走 `SetSessionContext`，用返回的上下文回读真值并刷新选择器与标签 tooltip。服务端拒绝切换时，查询页显示原生错误并恢复选择器此前的值（§6）。",
-  "列表项 = 可见库，来源于既有 `MetadataService.ListNodes`（目录层：`parent.kind = CATALOG` 且不带名字，一页 500），首次需要时取一次并**按连接键**缓存（同一条连接的多个查询标签共用一份）。取不到时浮层里只给一行说明，不编造条目。",
+  "列表项 = 可见库，来源于既有 `MetadataService.ListNodes`（目录层：`parent.kind = CATALOG` 且不带名字，一页 500；SQL Server 从空根读取 Database），首次需要时取一次并**按连接键**缓存（同一条连接的多个查询标签共用一份）。取不到时浮层里只给一行说明，不编造条目。",
   "标签 tooltip 的库段同步改成真值（无真值写「未指定」），不再写死「默认」；库名不进状态栏（v0.2.3.3）。",
 ]
 
 [[component.interaction]]
 trigger = "load"
 precondition = "新建查询命令捕获了明确的库或 Schema"
-result = "支持切换的驱动通过 SetSessionContext 应用目标。其他驱动读取会话当前上下文并核对目标。服务端确认目标后才启用查询操作，并以实际库更新选择器、标题和标签提示。"
+result = "支持切换的驱动通过 SetSessionContext 应用目标。SQL Server 从 Schema 打开时使用所属 Database。其他驱动读取会话当前上下文并核对目标。服务端确认目标后才启用查询操作，并以实际库更新选择器、标题和标签提示。"
 source = "src/tabs.rs::TabSet::on_session、TabSet::update_catalog_context"
+
+[[component.interaction]]
+trigger = "load"
+precondition = "SQL Server 查询标签从原生 T-SQL 取得库上下文"
+result = "手写 USE 生效后，以原物理会话的回读更新选择器、请求库和事务状态。关闭旧游标后，执行前重新核对同一会话的数据库和事务状态。核验失败时保留原会话并提示重试。核验成功后直接在当前库执行，事务提交和回滚沿用该会话。"
+source = "src/tabs.rs::TabSet::update_catalog_context、src/backend/worker.rs::dispatch_accepted_run"
 
 [[component.interaction]]
 trigger = "click"
@@ -538,7 +544,7 @@ source = "src/tabs.rs::TabSet::select_catalog、src/backend/query.rs::set_sessio
 [[component.interaction]]
 trigger = "click"
 precondition = "同上，但服务端拒绝切换（事务中 / 无权限 / 库不存在 / 后端未实现）"
-result = "查询页显示该失败（`QueryFailure` 的结论 + 后端错误码）；选择器显示恢复成原值（服务端真值），标签请求用的 catalog 不变——不回落、不假装切成功"
+result = "查询页显示该失败（`QueryFailure` 的结论 + 后端错误码）；选择器显示恢复成原值（服务端真值），标签请求用的 catalog 不变。SQL Server 须重新核对同一会话的原 Database 后才能恢复执行，无法核对时释放标签会话并保留草稿。"
 source = "src/tabs.rs:3076、src/sql_page.rs:1411、src/sql_page.rs:982"
 
 [[component.interaction]]
@@ -549,8 +555,8 @@ source = "src/tabs.rs:2943、src/tabs.rs:2975、src/sql_page.rs:1371、src/backe
 
 [component.sync.linux]
 state = "done"
-spec_hash = "a2f661209811"
-evidence = "隔离 q1_mariadb_table_data_probe.py 使用两个原生库名只差一个前导空格的合成库，核对选择器、实际切库回执与 Execute 在 SQL USE 改变会话后的目标。 tests/ui/linux/mariadb_catalog_probe.py：由无默认库档案打开指定库，执行前标题展示已确认的库，SELECT DATABASE() 与同名表数据核对实际目标。隔离 GTK qa_query_target_tracks_the_original_tab_session 验证旧回执不能覆盖实际上下文。 S21 s21_mariadb_execution_probe.py：真实 START TRANSACTION 锁定库选择器，ROLLBACK 复原，并核对物理 SQL 模式。 S21-R2 tests/ui/linux/results/run.yxUJ32u8/report.json 核对真实库选择可达、活动事务禁用及回滚后恢复。 S21-R3 tests/ui/linux/results/run.oueCXu0Z/report.json 核对真实库下拉键鼠、回焦、切库回读及事务禁用。 test_english_catalog_placeholder（run.I6pmoV1h）通过隔离 MariaDB 双库夹具读取未指定时的选中项及实际列表首项，均为 No database selected。"
+spec_hash = "91e499f040e3"
+evidence = "隔离 q1_mariadb_table_data_probe.py 使用两个原生库名只差一个前导空格的合成库，核对选择器、实际切库回执与 Execute 在 SQL USE 改变会话后的目标。 tests/ui/linux/mariadb_catalog_probe.py：由无默认库档案打开指定库，执行前标题展示已确认的库，SELECT DATABASE() 与同名表数据核对实际目标。隔离 GTK qa_query_target_tracks_the_original_tab_session 验证旧回执不能覆盖实际上下文。 S21 s21_mariadb_execution_probe.py：真实 START TRANSACTION 锁定库选择器，ROLLBACK 复原，并核对物理 SQL 模式。 S21-R2 tests/ui/linux/results/run.yxUJ32u8/report.json 核对真实库选择可达、活动事务禁用及回滚后恢复。 S21-R3 tests/ui/linux/results/run.oueCXu0Z/report.json 核对真实库下拉键鼠、回焦、切库回读及事务禁用。 test_english_catalog_placeholder（run.I6pmoV1h）通过隔离 MariaDB 双库夹具读取未指定时的选中项及实际列表首项，均为 No database selected。 SQL Server 2022/2025 的隔离 GTK 核对原生 USE 成功与失败、同物理 SPID 和事务状态。选择器的原生切库成功回执被扣留时，界面请求释放原物理会话、保留 SQL 草稿并禁止执行。"
 
 [[component]]
 id = "tabs.query.layout"
@@ -595,7 +601,7 @@ style.tokens = ["popover_bg_color", "popover_fg_color", "sqarvo_overlay", "sqarv
 impl_notes = [
   "连续式原生滚动编辑区，局部状态与选项属于编辑器一侧。分栏最小高度目标使用 query_editor_min_height。",
   "每实例拥有专用缓冲区和撤销历史。公共组件提供 Query、View、ReadOnly 三种配置，查询页使用 Query。ReadOnly 提供选择与复制，程序化加载走受控入口。",
-  "实际绑定驱动提供方言身份。优先使用已安装的驱动语言定义，MariaDB 可采用 MySQL 定义。缺少适用定义时使用通用 SQL 高亮，状态栏保留真实方言并说明回退。高亮只用于编辑显示。",
+  "实际绑定驱动提供方言身份。优先使用已安装的驱动语言定义，MariaDB 可采用 MySQL 定义。缺少适用定义时使用通用 SQL 高亮，状态栏保留真实方言并说明回退。高亮只用于编辑显示。SQL Server 使用 T-SQL 高亮和既有 GO 批次边界。",
   "默认查找行依次显示高级选项展开图标、查找输入、匹配计数、上一处、下一处、关闭。搜索选项默认折叠，展开、替换或跳行各按当前操作显示所需控件。浮层从编辑器上沿及尾侧内缩 gap_md。",
 ]
 platform_notes.linux = "字体族跟随 GTK 系统等宽字体。SQL 语法色由 GtkSourceView 原生 StyleScheme 资源提供，编辑反馈继承底层方案，细则见设计原则的 SQL 编辑器一节。"
@@ -603,7 +609,7 @@ platform_notes.linux = "字体族跟随 GTK 系统等宽字体。SQL 语法色�
 [[component.interaction]]
 trigger = "load"
 precondition = "已收到同连接的受影响结构范围"
-result = "按元数据请求的库、限定对象和已解析视图依赖淘汰旧候选，忽略过期回包。其它连接、库及已证实不受影响的关系保持原缓存。"
+result = "按元数据请求的库、限定对象和已解析视图依赖淘汰旧候选，忽略过期回包。SQL Server 按 GO 批次的执行结果更新受影响的资源树、Inspector、已打开数据页和补全缓存。条件 DDL 的候选范围保守失效。Schema 限定的候选用当前 Database 和 Schema 匹配。其它连接、库及已证实不受影响的关系保持原缓存。"
 source = "src/tabs/structure.rs、src/tabs/assist.rs"
 
 [[component.interaction]]
@@ -649,7 +655,7 @@ source = "src/sql_page.rs:SqlPage::apply_workspace_layout"
 trigger = "key"
 keys = ["Ctrl+Space", "Up", "Down", "Enter", "Tab", "Escape"]
 precondition = "当前查询编辑器有焦点，光标处于可分析的 SQL 文本"
-result = "普通输入两字符或显式请求显示原生候选；点号及关键子句后的空格按上下文触发。依据光标的语法位置筛选候选：语句起始给相符的关键字，SELECT 投影给通配符、适用的修饰词、函数及可靠字段，FROM/JOIN 给可用库、表和视图，谓词与排序按表达式位置提供候选。限定库后只列该库可见的对象，别名点号后只列可靠对应字段；上下文不足时不猜测远端对象。候选名称与次要的种类或字段类型说明分列，已明确的作用域不重复显示；方向键选择，Enter、Tab 或鼠标接受，一次撤销恢复原输入。弹层先处理 Escape。"
+result = "普通输入两字符或显式请求显示原生候选；点号及关键子句后的空格按上下文触发。依据光标的语法位置筛选候选：语句起始给相符的关键字，SELECT 投影给通配符、适用的修饰词、函数及可靠字段，FROM/JOIN 给适用的库、Schema、表和视图，谓词与排序按表达式位置提供候选。限定库后只列该库可见的对象。PostgreSQL、MariaDB 和 MySQL 的 SELECT * 后提示 FROM。完整输入 FROM 后，PostgreSQL 提示当前数据库可见的 Schema，输入 Schema 和点号后提示该 Schema 内可见的表和视图。PostgreSQL 补全按原生大小写规则解析标识符，事务打开或状态未确认时仅提供本地候选。MariaDB 和 MySQL 按当前会话提示可用库、表和视图。SQL Server 两段式对象名按当前 Database 的 Schema 查找表、视图及可靠字段。别名点号后只列可靠对应字段；上下文不足时不猜测远端对象。候选名称与次要的种类或字段类型说明分列，已明确的作用域不重复显示；方向键选择，Enter、Tab 或鼠标接受，一次撤销恢复原输入。弹层先处理 Escape。"
 source = "src/sql_editor/completion.rs、src/tabs/assist.rs"
 
 [[component.interaction]]
@@ -661,8 +667,8 @@ source = "src/sql_editor/panel.rs"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "ba954fc6b6ad"
-evidence = "隔离 runner 的 test_29_sql_editor.py：原生键盘缩进、反缩进、行注释和撤销重做，反向逻辑行选择，独立横纵滚动，三档与深浅方案，查询标签历史隔离，ReadOnly 键鼠和 AT-SPI 拒绝编辑。Ctrl+Enter 与真实右键分别执行正反 Unicode 选区，独立 SQLite 回读仅命中两条选中语句，且本地编辑零额外业务 RPC。 S19-R1 定向复验原生编辑、深浅状态切换、双向滚动、真实 Unicode 选区执行及分屏专注恢复。 S20 隔离 test_30_sql_completion.py、test_30_completion_lifecycle.py、test_30_editor_panel.py 和两个 MariaDB probe 核对原生键鼠与撤销、两类真实数据库、元数据迟到/失效、局部查找替换和跳行。S20-R1 在真实 SQLite 和 MariaDB 逐页对比原生候选名称与数量，核对投影、限定库及别名、JOIN ON 作用域、DISTINCT 替换边界、非首行鼠标接受和一次撤销。 S21-R1 test_30_editor_panel.py 和 test_31_sql_cancel.py 核对 Ctrl+F 焦点分派、已有查找回焦、Esc 先处理局部对象及 S20 保真格式化。 S21-R2 tests/ui/linux/results/run.7uLddtcR/report.json 核对查找默认折叠、鼠标导航、正则及替换、焦点及 Escape。 S21-R3 tests/ui/linux/results/run.Z9pTX62i/report.json 复验 Ctrl+F 焦点分派、查找 Escape 与格式化撤销。 S30 test_45_structure_linkage.py::test_other_query_tabs_get_fresh_completion_after_structure_change 核对 SQL 改列后另一查询标签取得新字段；completion_invalidation_respects_qualified_relations_and_view_dependencies 验证跨库限定、同库其它表及依赖视图匹配。"
+spec_hash = "cc484d74bbfb"
+evidence = "隔离 runner 的 test_29_sql_editor.py：原生键盘缩进、反缩进、行注释和撤销重做，反向逻辑行选择，独立横纵滚动，三档与深浅方案，查询标签历史隔离，ReadOnly 键鼠和 AT-SPI 拒绝编辑。Ctrl+Enter 与真实右键分别执行正反 Unicode 选区，独立 SQLite 回读仅命中两条选中语句，且本地编辑零额外业务 RPC。 S19-R1 定向复验原生编辑、深浅状态切换、双向滚动、真实 Unicode 选区执行及分屏专注恢复。 S20 隔离 test_30_sql_completion.py、test_30_completion_lifecycle.py、test_30_editor_panel.py 和两个 MariaDB probe 核对原生键鼠与撤销、两类真实数据库、元数据迟到/失效、局部查找替换和跳行。S20-R1 在真实 SQLite 和 MariaDB 逐页对比原生候选名称与数量，核对投影、限定库及别名、JOIN ON 作用域、DISTINCT 替换边界、非首行鼠标接受和一次撤销。 S21-R1 test_30_editor_panel.py 和 test_31_sql_cancel.py 核对 Ctrl+F 焦点分派、已有查找回焦、Esc 先处理局部对象及 S20 保真格式化。 S21-R2 tests/ui/linux/results/run.7uLddtcR/report.json 核对查找默认折叠、鼠标导航、正则及替换、焦点及 Escape。 S21-R3 tests/ui/linux/results/run.Z9pTX62i/report.json 复验 Ctrl+F 焦点分派、查找 Escape 与格式化撤销。 S30 test_45_structure_linkage.py::test_other_query_tabs_get_fresh_completion_after_structure_change 核对 SQL 改列后另一查询标签取得新字段；completion_invalidation_respects_qualified_relations_and_view_dependencies 验证跨库限定、同库其它表及依赖视图匹配。 SQL Server 2022/2025 实测 Schema 补全、GO 批次结构变更、同作用域缓存先命中再失效及树与 Objects 重读。 隔离 d03_postgresql_routing_probe.py::test_postgresql_from_completion_uses_current_database_schemas 验证 FROM、当前库的 Schema、限定表及查询结果。 PostgreSQL 18.7 同用例验证未加引号的大写 Schema 和事务期间无 ListNodes 或 GetColumns 派发。 隔离 s20_mariadb_completion_probe.py::test_mysql_family_from_completion 在 MariaDB 11.4.13、MySQL 8.4.13 核对 FROM、对象候选及库名前缀。"
 
 [[component]]
 id = "tabs.query.editor.status"
@@ -679,13 +685,13 @@ impl_notes = ["状态栏两侧内容垂直居中，局部选项按钮的纵向�
 [[component.interaction]]
 trigger = "load"
 precondition = "编辑器可见"
-result = "显示实际方言、以一为起点的逻辑光标行列、Spaces:4、UTF-8。UTF-8 表示内存缓冲区编码。"
+result = "显示实际方言、以一为起点的逻辑光标行列、Spaces:4、UTF-8。切到 MySQL、PostgreSQL 或 SQL Server 会话后使用对应引擎名称，安装的 GtkSourceView 无法载入对应语法时，状态说明使用通用 SQL 高亮。UTF-8 表示内存缓冲区编码。"
 source = "src/sql_editor.rs"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "4bf4e636ccaf"
-evidence = "隔离 runner 的 test_29_sql_editor.py：AT-SPI 读取分组「编辑器状态」及通用 SQL / SQLite、光标第 2 行第 41 列、Spaces:4 和 UTF-8，确认 SQLite 使用通用高亮时的可访问描述。 S19-R1 定向复验 SQLite 状态组、各字段及实际光标行列的可访问读取。"
+spec_hash = "23a2b2e9e0e9"
+evidence = "隔离 runner 的 test_29_sql_editor.py：AT-SPI 读取分组「编辑器状态」及通用 SQL / SQLite、光标第 2 行第 41 列、Spaces:4 和 UTF-8，确认 SQLite 使用通用高亮时的可访问描述。 S19-R1 定向复验 SQLite 状态组、各字段及实际光标行列的可访问读取。隔离 GTK 功能用例 sql_dialect_status_tracks_the_bound_driver 验证连接驱动变化后编辑器显示 MySQL、PostgreSQL、SQL Server、SQLite，以及解绑后显示通用 SQL。"
 
 [[component]]
 id = "tabs.query.editor.options"
@@ -1316,10 +1322,10 @@ style.metrics = ["table_top_button", "query_toolbar_item_gap"]
 [[component.interaction]]
 trigger = "click"
 precondition = "编辑器会话已确认连接档案和数据库"
-result = "缺少已确认数据库、执行后上下文待核对或档案目标与当前会话不一致时，按钮禁用并提供原因。为应用流式结果的行编辑而停止读取时，待行变更落定后重新确认数据库。首次保存需输入名称；保存现有查询检查归属和版本。连接或数据库变更后须切回原数据库才能保存已有查询。成功保存后仅后续修改视为草稿；存储失败保留编辑内容。"
+result = "缺少已确认数据库、执行后上下文待核对或档案目标与当前会话不一致时，按钮禁用并提供原因。为应用流式结果的行编辑而停止读取时，待行变更落定后重新确认数据库。首次保存需输入名称；保存现有查询检查归属和版本。MySQL、PostgreSQL 和 SQL Server 按档案、驱动、服务器端点和确认过的数据库保存。连接或数据库变更后须切回原数据库才能保存已有查询。成功保存后仅后续修改视为草稿；存储失败保留编辑内容。"
 source = "src/tabs/saved_queries.rs"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "8daa53d09408"
-evidence = "隔离用例 test_49_saved_queries.py 核对编辑器仅显示保存查询、SQLite 保存及更新生命周期与未绑定保存保护；v06_mariadb_saved_queries_probe.py 核对 MariaDB 同档案跨库隔离、USE 执行中禁用保存、重开回读及改址和删档案后的 SQL 保留。test_36_sql_result_editing.py::test_apply_with_fetch_in_flight_after_rejected_stop 核对行变更落定后恢复保存及实际归属。"
+spec_hash = "6397bd79ae3f"
+evidence = "隔离用例 test_49_saved_queries.py 核对编辑器仅显示保存查询、SQLite 保存及更新生命周期与未绑定保存保护；v06_mariadb_saved_queries_probe.py 核对 MariaDB 同档案跨库隔离、USE 执行中禁用保存、重开回读及改址和删档案后的 SQL 保留。test_36_sql_result_editing.py::test_apply_with_fetch_in_flight_after_rejected_stop 核对行变更落定后恢复保存及实际归属。 MySQL 8.0/8.4、PostgreSQL 16/18 和 SQL Server 2022/2025 经隔离 GTK 验证保存查询。MySQL 与 PostgreSQL 核对跨库隔离及重开后的实际数据库。"

@@ -192,25 +192,25 @@ a11y.name = "（行内容：库或 Schema 名）"
 [[component.interaction]]
 trigger = "click"
 precondition = "主动单击正文"
-result = "选择完整库或 Schema 范围并浏览固定 Objects。"
+result = "选择完整库或 Schema 范围。PostgreSQL 和 SQL Server 的 Database 行选择数据库。Schema 行按实际浏览会话和完整库及 Schema 名列出固定 Objects 的表。其他驱动按各自层级浏览固定 Objects。"
 source = "src/ui.rs::objects_target"
 
 [[component.interaction]]
 trigger = "double_click"
 precondition = "主动双击正文"
-result = "第一击浏览一次，第二击展开或收起。"
+result = "第一击选择行并在适用时浏览 Objects，第二击展开或收起。"
 source = "src/tree.rs::TreePanel::activate_row"
 
 [[component.interaction]]
 trigger = "load"
 precondition = "展开库或 Schema"
-result = "无 Schema 层的库与 Schema 节点创建支持的分组；驱动声明 Schema 层时按需读取该层。"
+result = "无 Schema 层的库与 Schema 节点创建支持的分组。PostgreSQL 展开 Database 才按需建立该库的浏览会话并分页读取 Schema。SQL Server Database 在同一浏览会话内分页读取各库的 Schema。连接、读取失败或达到额外浏览会话上限时显示可重试的错误。已确认的 PostgreSQL 库级 DDL 作废该库已加载的旧 Schema 页，并从同一物理会话重读。"
 source = "src/tree.rs::TreePanel::child_source"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "0d447657c279"
-evidence = "tests/ui/linux/test_04_tree.py::test_navigation_pointer_and_filter：库单击与 Enter 浏览固定页；tests/ui/linux/test_04_tree.py::test_tree_navigation：独立展开；objects_target_follows_the_selected_node_kind 单测核对 Schema 作用域。"
+spec_hash = "55e1e8bea58e"
+evidence = "tests/ui/linux/test_04_tree.py::test_navigation_pointer_and_filter：库单击与 Enter 浏览固定页；tests/ui/linux/test_04_tree.py::test_tree_navigation：独立展开；objects_target_follows_the_selected_node_kind 单测核对 Schema 作用域。 临时组合的 PostgreSQL 16.16 与 18.7 隔离 test_peer_schema_ddl_refreshes_the_loaded_tree 核对第二库新增和删除 Schema 即时反映、主库仍可浏览、原会话复用。 PostgreSQL 16.16 与 18.7 隔离 GTK 实测按需建立 Database 会话、拒绝切换不回落及原生 Schema DDL 后的同会话重读。SQL Server 2022/2025 实测展开 Database 和 Schema。"
 
 [[component]]
 id = "object_tree.tree.row.group"
@@ -220,7 +220,7 @@ kind = "row"
 status = "active"
 style.icon = ["tree.group.tables", "tree.group.views", "object.function", "object.trigger"]
 a11y.name = "（行内容：分组名）"
-impl_notes = ["按 Tables、Views、Functions、Procedures、Triggers 顺序列出当前连接支持的分类。SQLite 包含触发器，MariaDB 包含函数、过程和触发器。"]
+impl_notes = ["按 Tables、Views、Functions、Procedures、Triggers 顺序列出当前连接支持的分类。SQLite 包含触发器，MariaDB 包含函数、过程和触发器。PostgreSQL 在 Schema 下提供 Tables 和 Views，元数据请求保留 Database、Schema 和会话。SQL Server 在 Schema 下按描述符显示 Tables、Views、Functions 和 Procedures。"]
 
 [[component.interaction]]
 trigger = "click"
@@ -237,13 +237,13 @@ source = "src/tree.rs::TreePanel::activate_row"
 [[component.interaction]]
 trigger = "load"
 precondition = "通过独立箭头展开分类"
-result = "逐组使用已有 ListNodes 请求和分页；空列表保留分组，权限或读取失败保留重试入口。"
+result = "逐组使用已有 ListNodes 请求和分页，并校验分组、完整对象范围及会话；空列表保留分组，权限或读取失败保留重试入口。SQL Server 的 SQL 结构提示可让同一浏览会话中大小写变体的已有 Database 和 Schema 范围失效，重读始终使用各行原有的对象引用。"
 source = "src/tree.rs::TreePanel::finish_page"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "c60752b65aa6"
-evidence = "test_39_object_categories.py 与 s25_mariadb_objects_probe.py 验证两种驱动的分类能力、真实分类及数据库权限范围。"
+spec_hash = "4ec06a68c849"
+evidence = "test_39_object_categories.py 与 s25_mariadb_objects_probe.py 验证两种驱动的分类能力、真实分类及数据库权限范围。 PostgreSQL 16.16 与 18.7 的组合探针核对实际 Tables、Views 和完整 Schema。SQL Server 2022/2025 核对原生分类及大小写变体 DDL 后的原引用重读。"
 
 [[component]]
 id = "object_tree.tree.row.object"
@@ -264,13 +264,13 @@ source = "src/tree.rs::TreePanel::update_navigation"
 [[component.interaction]]
 trigger = "double_click"
 precondition = "可打开的对象"
-result = "按完整资源身份打开或复用数据工作区。"
+result = "按完整资源身份打开或复用数据工作区。SQL Server 同名对象按档案、Database、Schema 和类型区分。"
 source = "src/tree.rs::TreePanel::activate_row"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "8d91fbc4e50d"
-evidence = "s25_mariadb_objects_probe.py 验证同名函数、过程、触发器归属及实际 DDL，test_16_workspace_context.py 验证同名表的工作区归属。"
+spec_hash = "1ac7b2e95fc2"
+evidence = "s25_mariadb_objects_probe.py 验证同名函数、过程、触发器归属及实际 DDL，test_16_workspace_context.py 验证同名表的工作区归属。 SQL Server 2022/2025 隔离 GTK 打开两个 Database 和三个 Schema 的同名表，并核对各自真实内容。"
 
 [[component]]
 id = "object_tree.tree.row.field"
@@ -301,7 +301,7 @@ style.metrics = ["navigation_row_height", "font_status"]
 [[component.interaction]]
 trigger = "click"
 precondition = "当前层有加载更多或重试"
-result = "显式读取相应页。辅助动作保留原逻辑选择；刷新失败保留已读取数据。"
+result = "显式读取相应页。辅助动作保留原逻辑选择。普通刷新失败保留已读取数据。PostgreSQL 浏览会话失效时移除旧 Schema；重试在原伴生进程核对并释放该次请求的会话，再建立目标库会话。原进程退出得到确认后回收其浏览额度。"
 source = "src/tree.rs::TreePanel::activate_row"
 
 [[component.interaction]]
@@ -318,8 +318,8 @@ source = "src/tree.rs::TreePanel::install_handlers"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "e78d7c875b1f"
-evidence = "tests/ui/linux/test_04_tree.py::test_filter_can_page_without_matches：无匹配手动分页一次；tests/ui/linux/test_04_tree.py::test_local_refresh_error_can_retry_while_filtered：真实读取失败保留旧数据、一次手动重试；隔离 GTK page_failure_keeps_loaded_rows_and_only_unsupported_hides_a_group。"
+spec_hash = "8394ba18df32"
+evidence = "tests/ui/linux/test_04_tree.py::test_filter_can_page_without_matches 核对无匹配时手动分页。test_local_refresh_error_can_retry_while_filtered 与 page_failure_keeps_loaded_rows_and_only_unsupported_hides_a_group 核对读取失败后的重试。PostgreSQL 16.16 与 18.7 的联合隔离用例 d03_postgresql_routing_probe.py 验证失效后移除旧 Schema、回执丢失后的原连接释放与重试，以及伴生进程退出后回收额度。"
 
 [[component]]
 id = "object_tree.search"
@@ -671,7 +671,7 @@ a11y.name = "转储表…"
 status = "active"
 style.metrics = ["font_ui"]
 impl_notes = [
-  "只有表节点有；视图没有（往视图 INSERT 不可重放）。",
+  "在支持已验证快照的驱动上仅为表节点提供。SQL Server 当前没有该入口。",
   "建表语句、列名和行来自浏览会话上同一个已提交快照。确认框说明在线导出的适用范围。",
   "无稳定主键、无法验证快照、遇到截断值或二进制值时明确失败。",
   "取消或失败不留半截文件；SQL 引号按该连接驱动（MariaDB 反引号 / SQLite 双引号）。",
@@ -680,15 +680,15 @@ impl_notes = [
 
 [[component.interaction]]
 trigger = "click"
-precondition = "表节点且该连接有浏览会话"
+precondition = "表节点且该连接有支持整表快照的浏览会话"
 result = "选文件（默认 <表名>.sql，过滤 *.sql）→ 确认「转储表 <表名>？」→ 进度与取消，完成后原子发布；无需打开数据标签"
 source = "src/tree.rs::MenuItem::DumpTable、src/export_ui.rs::begin_object_dump"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "b2ee3daded41"
+spec_hash = "4bea9af954d4"
 commit = ""
-evidence = "tests/ui/linux/test_47_whole_table_export.py：树中 SQLite 转储回放、无主键、截断和二进制拒绝。q1_mariadb_export_probe.py：树中 MariaDB 转储在独立库回放、无主键拒绝和第二页取消清理。 MariaDB 隔离用例 tree-cancel_in_flight：取消锁住的导出，重连后从树重试，独立脚本回读。"
+evidence = "tests/ui/linux/test_47_whole_table_export.py：树中 SQLite 转储回放、无主键、截断和二进制拒绝。q1_mariadb_export_probe.py：树中 MariaDB 转储在独立库回放、无主键拒绝和第二页取消清理。 MariaDB 隔离用例 tree-cancel_in_flight：取消锁住的导出，重连后从树重试，独立脚本回读。 隔离 d04_sqlserver_probe.py 在 SQL Server 2022 与 2025 验证 SQL Server 表菜单隐藏整表转储。"
 
 [[component]]
 id = "object_tree.hint"
@@ -816,13 +816,13 @@ a11y.tab = "从 Connections 的更多菜单进入"
 [[component.interaction]]
 trigger = "click"
 precondition = "更多菜单打开且有非空白关键词；空白时禁用并提示输入关键词"
-result = "本地模式下执行显式远程搜索。Tooltip 与状态说明目录和各库仅取第一页。远程模式下返回本地并保留关键词。返回本地、改词或清词会使旧请求失效。"
+result = "本地模式下执行显式远程搜索。Tooltip 与状态说明仅取首页。PostgreSQL 在已打开的 Database 内按 Schema 搜索表和视图，SQL Server 在浏览会话中按各 Database 的 Schema 搜索当前描述符允许的分类。两者每库最多搜索前 16 个 Schema，返回完整 Database 与 Schema 路径。远程模式下返回本地并保留关键词。返回本地、改词或清词会使旧请求失效。参与搜索的 PostgreSQL 浏览会话失效时移除该库旧结果。读取仍在进行时作废该轮请求并返回本地筛选。"
 source = "src/tree.rs::TreePanel::search_now"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "2de772b8ab1b"
-evidence = "test_04_tree.py::test_navigation_pointer_and_filter：空关键词禁用，显式菜单操作才派发 MetadataHub 请求，返回本地保留关键词。隔离 GTK 的 late_remote_responses_leave_new_local_projection_untouched 验证迟到回包。"
+spec_hash = "5891e9c683d5"
+evidence = "test_04_tree.py::test_navigation_pointer_and_filter：空关键词禁用，显式菜单操作才派发 MetadataHub 请求，返回本地保留关键词。隔离 GTK 的 late_remote_responses_leave_new_local_projection_untouched 验证迟到回包。PostgreSQL 16.16 与 18.7 临时集成的隔离用例 d03_postgresql_routing_probe.py 读取完整 Database/Schema 命中，关闭一个会话后保留其他 Database 的命中。 PostgreSQL 16.16、18.7 和 SQL Server 2022、2025 的联合隔离探针核对实际跨库和跨 Schema 同名搜索结果。"
 
 [[component]]
 id = "object_tree.ctx_menu.commands"
@@ -838,13 +838,15 @@ impl_notes = [
   "批量复制仅使用 Objects 当前可见的已选行。限定名称按连接方言引用标识符。异步复制时验证捕获目标和最新复制动作，剪贴板超限时保留原值。",
   "设计表与新建表进入独立的本地设计工作区。只有声明表设计能力的表或 Tables 分组提供相应操作。",
   "普通视图以独立标签读取或设计。新建和删除入口按驱动及连接能力开放，删除仍由作用域快照复核。",
-  "重命名通过小型桌面模态输入目标名称。表与视图批量删除分别限于当前可见、同一命名空间且明确选中的同种对象，缺少驱动安全能力时隐藏。各动作使用只读计划核对服务端确切目标，默认取消。"
+  "重命名通过小型桌面模态输入目标名称。表与视图批量删除分别限于当前可见、同一命名空间且明确选中的同种对象，缺少驱动安全能力时隐藏。各动作使用只读计划核对服务端确切目标，默认取消。",
+  "MySQL 系统库保留实际浏览与元数据读取入口，省略托管结构、清空与截断命令。MySQL 用户库省略驱动未提供安全依赖覆盖的表改名、删表，以及未声明能力的删视图。",
+  "PostgreSQL 在 v0.2.3.5 提供真实名称及重建定义的查看与复制，隐藏受管结构变更入口。",
 ]
 
 [[component.interaction]]
 trigger = "click"
 precondition = "对象身份仍有效；查看 DDL 或复制 DDL 需要单一对象及读取能力"
-result = "复制真实名称或 DDL，打开只读 DDL 对话框，或刷新该范围的 Objects、已展开树分类和相关 Inspector。实际权限拒绝保留原有剪贴板。表设计命令打开或复用独立设计标签。表改名与删除先展示完整计划，再校验草稿、结构身份、事务和游标。明确确认后派发。成功、部分生效及未知按实际结算范围刷新。失败或无法继续时显示原因。"
+result = "复制真实名称或 DDL，打开只读 DDL 对话框，或刷新该范围的 Objects、已展开树分类和相关 Inspector。实际权限拒绝保留原有剪贴板。表设计命令打开或复用独立设计标签。PostgreSQL 按浏览会话的 Database 和完整 Schema 查看对象定义。表改名与删除先展示完整计划，再校验草稿、结构身份、事务和游标。明确确认后派发。成功、部分生效及未知按实际结算范围刷新。失败或无法继续时显示原因。"
 source = "src/object_commands.rs::Commands::execute"
 
 [[component.interaction]]
@@ -855,8 +857,9 @@ source = "src/tabs/table_actions.rs::TabSet::confirm_table_action"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "56637a9989eb"
-evidence = "test_39_object_commands.py 验证多选、剪贴板、真实 DDL、精确刷新与事务草稿保留。test_40_table_design.py 验证共享设计标签。test_44_schema_object_commands.py 在 S29 release 隔离 runner 中验证正式计划、改名身份迁移、精确删除以及数据、SQL 结果和事务游标冲突。 S30 test_45_view_design.py 核对普通视图对象入口及可用删除；test_45_structure_linkage.py 核对表改名、删除与工作区联动。 V07 隔离 test_48_table_actions.py 两处入口确认、取消和 SQLite 截断隐藏，独立 SQLite 回读。 同文件符号链接的档案用例验证草稿阻止派发及原标签刷新。 断线查询草稿用例经两个菜单验证本地删除标记保留、同文件别名及触发器保护，以及清空同域无关和异域表。Objects 入口另验证无结算回执时阻止同域无关操作，并独立回读 SQLite。"
+note = "维护者批准 v0.2.3.5 延期 PostgreSQL 受管表和视图操作及专属回执恢复。普通 SQL 和只读结构查看保留。"
+spec_hash = "b08a10034bd0"
+evidence = "test_39_object_commands.py 验证多选、剪贴板、真实 DDL、精确刷新与事务草稿保留。test_40_table_design.py 验证共享设计标签。test_44_schema_object_commands.py 在 S29 release 隔离 runner 中验证正式计划、改名身份迁移、精确删除以及数据、SQL 结果和事务游标冲突。 S30 test_45_view_design.py 核对普通视图对象入口及可用删除；test_45_structure_linkage.py 核对表改名、删除与工作区联动。 V07 隔离 test_48_table_actions.py 两处入口确认、取消和 SQLite 截断隐藏，独立 SQLite 回读。 同文件符号链接的档案用例验证草稿阻止派发及原标签刷新。 断线查询草稿用例经两个菜单验证本地删除标记保留、同文件别名及触发器保护，以及清空同域无关和异域表。Objects 入口另验证无结算回执时阻止同域无关操作，并独立回读 SQLite。 PostgreSQL 16 与 18 的隔离用例验证第二个 Database 的表和视图定义可看，受管设计和新建入口隐藏。原生 SQL 建删 Schema 仍刷新对象树。"
 
 [[component]]
 id = "object_tree.ctx_menu.commands.ddl"
@@ -871,14 +874,14 @@ a11y.name = "查看 DDL"
 
 [[component.interaction]]
 trigger = "load"
-precondition = "从树或 Objects 明确请求查看单个对象的 DDL"
+precondition = "从树或 Objects 明确请求查看单个对象的 DDL。支持的种类包括 PostgreSQL 物化视图。"
 result = "公共只读 SQL 编辑器呈现原生定义并支持选择、复制和查找。加载、无内容及读取失败保留真实状态，过期回执不展示。"
 source = "src/object_commands.rs::Commands::view_ddl"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "48648e3eefa4"
-evidence = "test_39_object_commands.py 验证 SQLite DDL 原文，s25_mariadb_objects_probe.py 验证 MariaDB 受限账号查看 DDL 的真实拒绝。 S30 test_39_object_commands.py 使用对象菜单实际读取 SQLite 原文并验证复制；test_45_view_design.py 核对原生只读 SQL 编辑器。"
+spec_hash = "a225ea72352d"
+evidence = "test_39_object_commands.py 验证 SQLite DDL 原文，s25_mariadb_objects_probe.py 验证 MariaDB 受限账号查看 DDL 的真实拒绝。 S30 test_39_object_commands.py 使用对象菜单实际读取 SQLite 原文并验证复制；test_45_view_design.py 核对原生只读 SQL 编辑器。 PostgreSQL 隔离 d03_postgresql_routing_probe.py 验证物化视图的查看 DDL 入口可用。"
 
 [[component]]
 id = "object_tree.ctx_menu.commands.recovery"
@@ -907,10 +910,10 @@ a11y.tab = "在菜单内用方向键选择，Enter 打开"
 [[component.interaction]]
 trigger = "click"
 precondition = "右键菜单捕获了可用库或 schema"
-result = "以右键库行作为目标打开 SQL 文件选择器，读取成功后走 shell.menu.run_sql_file.confirm。"
+result = "以右键库或 Schema 行作为目标打开 SQL 文件选择器。PostgreSQL 的 Schema 行使用其所属 Database，读取成功后走 shell.menu.run_sql_file.confirm。"
 source = "src/tree.rs::TreePanel::menu_action、src/ui/sql_files.rs::choose"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "e41c27727f74"
-evidence = "用例 tests/ui/linux/test_49_sql_files.py 与 v04_mariadb_sql_files_probe.py 覆盖库菜单。"
+spec_hash = "b55365470965"
+evidence = "用例 tests/ui/linux/test_49_sql_files.py 与 v04_mariadb_sql_files_probe.py 覆盖库菜单。临时组合的 PostgreSQL 16.16 与 18.7 隔离 d03_postgresql_routing_probe.py 核对跨库菜单、当前 Database 与脚本完成状态。"

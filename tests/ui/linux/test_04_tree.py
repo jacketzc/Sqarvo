@@ -193,7 +193,8 @@ def test_navigation_pointer_and_filter(ui_instance):
         A.set_text(entry, "no_matching_loaded_resource")
         A.find_one(navigation, role_in=("label",), name="已加载的资源中没有匹配项", timeout=10)
         A.set_text(entry, "view")
-        ops.activate_connection_row(row("uitest.db"))
+        ops.activate_connection_row(lookup=lambda: ops.find_row(
+            navigation, exact_name="uitest.db", showing=True))
         ops.expand_tree_row(row("main"))
         click_name("Views", button=3)
         A.wait_until(lambda: "selected" in A.states(row("Views")), 10, "搜索中明确选择 Views")

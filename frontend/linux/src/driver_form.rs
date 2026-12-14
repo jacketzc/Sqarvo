@@ -7,22 +7,73 @@
 //! 会话命名、配置持久化里。每加一个驱动就要改五处，漏一处就是「界面允许填主机，
 //! 后端报错说 SQLite 不支持端口」这种自相矛盾。
 //!
-//! 因此这里用**一张表**（[`fields_for`]）描述「某个驱动族显示哪些字段」，
+//! [`FormDriver`] 描述各驱动的连接字段和默认端口，
 //! 校验与草稿组装（[`build_draft`]）也按同一张表分支。界面层只做三件事：
 //! 按表显示/隐藏控件、把控件内容读进 [`FormInput`]、把错误文案写到状态行。
 //!
 //! # 驱动清单从哪来
 //!
 //! 驱动 ID 的**清单**来自 `SystemService.ListDrivers`（[`crate::backend::client::DriverSummary`]）。
-//! 本模块只知道「哪几个 ID 的字段集是什么」：后端多注册一个前端不认识的驱动时，
-//! 下拉里会出现它，但表单如实说明「此版本前端没有该驱动的连接表单」，而不是
-//! 猜一套字段、让用户在提交后才看到后端报错。
+//! 下拉仅列出已注册且在这里有连接表单的驱动。
 //!
 //! 本模块不依赖 GTK，可单测。
 
 use std::path::Path;
 
-use crate::backend::connection::{ConnectionDraft, DriverFamily, TlsMode};
+use crate::backend::connection::{ConnectionDraft, TlsMode};
+
+/// 连接表单支持的驱动。对象与事务能力由其他模块独立处理。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FormDriver {
+    MariaDb,
+    MySql,
+    PostgreSql,
+    SqlServer,
+    Sqlite,
+}
+
+impl FormDriver {
+    pub fn for_id(driver_id: &str) -> Option<Self> {
+        match driver_id {
+            "mariadb" => Some(Self::MariaDb),
+            "mysql" => Some(Self::MySql),
+            "postgresql" => Some(Self::PostgreSql),
+            "sqlserver" => Some(Self::SqlServer),
+            "sqlite" => Some(Self::Sqlite),
+            _ => None,
+        }
+    }
+
+    pub fn fields(self) -> FieldSet {
+        match self {
+            Self::Sqlite => FieldSet::FILE,
+            Self::MariaDb | Self::MySql | Self::PostgreSql | Self::SqlServer => FieldSet::SERVER,
+        }
+    }
+
+    /// 服务器型驱动的默认端口。SQLite 不使用端口。
+    pub fn default_port(self) -> Option<u16> {
+        match self {
+            Self::MariaDb | Self::MySql => Some(3306),
+            Self::PostgreSql => Some(5432),
+            Self::SqlServer => Some(1433),
+            Self::Sqlite => None,
+        }
+    }
+
+    /// PostgreSQL 和 SQL Server 在库名留空时各自决定初始连接库。
+    pub fn uses_default_database(self) -> bool {
+        matches!(self, Self::PostgreSql | Self::SqlServer)
+    }
+
+    pub fn tls_modes(self) -> &'static [TlsMode] {
+        match self {
+            Self::PostgreSql => &[TlsMode::VerifyFull, TlsMode::Disabled],
+            Self::SqlServer => &[TlsMode::VerifyFull, TlsMode::Required],
+            _ => &TlsMode::ALL,
+        }
+    }
+}
 
 /// 一个驱动族需要显示的字段集合。
 ///
@@ -86,21 +137,6 @@ impl FieldSet {
     };
 }
 
-/// 驱动族 → 字段集（描述表本体）。
-#[must_use]
-pub fn fields_for(family: DriverFamily) -> FieldSet {
-    match family {
-        DriverFamily::MariaDb => FieldSet::SERVER,
-        DriverFamily::Sqlite => FieldSet::FILE,
-    }
-}
-
-/// 驱动 ID → 字段集；前端不认识的驱动返回 `None`。
-#[must_use]
-pub fn fields_for_driver(driver_id: &str) -> Option<FieldSet> {
-    DriverFamily::for_id(driver_id).map(fields_for)
-}
-
 /// SQLite 的「内存数据库」路径：不需要文件存在，也不需要只读。
 pub const SQLITE_MEMORY_PATH: &str = ":memory:";
 
@@ -130,6 +166,8 @@ pub struct FormInput {
     pub tls_mode: TlsMode,
     /// 已保存的凭据引用（改密码时为新值，不改时复用）。
     pub credential_ref: Option<String>,
+    /// The saved credential matches the server and user but belongs to another database.
+    pub saved_database_changed: bool,
     /// 本次输入的密码。
     pub password: String,
     /// QA 档案指定的会话显示名。
@@ -138,20 +176,17 @@ pub struct FormInput {
 
 /// 按驱动字段集校验输入并组装草稿；失败时返回可直接展示的中文原因。
 ///
-/// 校验只覆盖本驱动真正用到的字段：给 SQLite 传了主机/端口也不会被接受，
-/// 反过来 MariaDB 的空主机、空端口、空用户名必须拦住。
+/// 校验只覆盖本驱动使用的字段。服务器型驱动要求主机、端口和用户名。
 ///
-/// 库名**不是**必填（ADR 0024 §3）：留空表示「连上服务器后浏览所有库」。
-/// 空库名会原样进入草稿（`database` 为空串），不会被解释成
-/// `information_schema` 或任何默认库。
+/// 库名可选，空值原样交给驱动处理。
 pub fn build_draft(input: &FormInput) -> Result<ConnectionDraft, String> {
-    let Some(family) = DriverFamily::for_id(&input.driver_id) else {
+    let Some(driver) = FormDriver::for_id(&input.driver_id) else {
         return Err(crate::l10n::tf(
             "dialogs.form_unsupported_driver",
             &[("driver", input.driver_id.clone())],
         ));
     };
-    let fields = fields_for(family);
+    let fields = driver.fields();
     let mut draft = ConnectionDraft {
         existing_profile: None,
         alias: String::new(),
@@ -168,7 +203,7 @@ pub fn build_draft(input: &FormInput) -> Result<ConnectionDraft, String> {
         read_only: false,
         existing_only: input.existing_only,
         file_identity: None,
-        credential_ref: input.credential_ref.clone(),
+        credential_ref: None,
         password: String::new(),
     };
 
@@ -207,14 +242,23 @@ pub fn build_draft(input: &FormInput) -> Result<ConnectionDraft, String> {
         draft.username = username.to_owned();
     }
     if fields.tls {
+        if driver == FormDriver::SqlServer && !driver.tls_modes().contains(&input.tls_mode) {
+            return Err(crate::l10n::t("dialogs.form_sqlserver_tls").to_owned());
+        }
         draft.tls_mode = input.tls_mode;
     }
     if fields.password {
         let password = input.password.clone();
         if password.is_empty() && input.credential_ref.is_none() {
-            return Err(crate::l10n::t("dialogs.form_password_required").to_owned());
+            let message = if input.saved_database_changed {
+                "dialogs.form_password_required_database_changed"
+            } else {
+                "dialogs.form_password_required"
+            };
+            return Err(crate::l10n::t(message).to_owned());
         }
         draft.password = password;
+        draft.credential_ref.clone_from(&input.credential_ref);
     }
     if fields.file_path {
         let path = input.file_path.trim();
@@ -242,7 +286,7 @@ pub fn build_draft(input: &FormInput) -> Result<ConnectionDraft, String> {
     draft.name = input
         .name_override
         .clone()
-        .unwrap_or_else(|| default_name(&draft, family));
+        .unwrap_or_else(|| default_name(&draft, driver));
     Ok(draft)
 }
 
@@ -255,10 +299,12 @@ pub fn build_draft(input: &FormInput) -> Result<ConnectionDraft, String> {
 ///
 /// 没有默认库时**不拼斜杠**：`user@host/` 这种残缺名字看不出「库为空」，
 /// 只会让用户以为库名丢了（ADR 0024 §3）。
-#[must_use]
-pub fn default_name(draft: &ConnectionDraft, family: DriverFamily) -> String {
-    match family {
-        DriverFamily::MariaDb => {
+fn default_name(draft: &ConnectionDraft, driver: FormDriver) -> String {
+    match driver {
+        FormDriver::MariaDb
+        | FormDriver::MySql
+        | FormDriver::PostgreSql
+        | FormDriver::SqlServer => {
             let database = draft.database.trim();
             if database.is_empty() {
                 format!("{}@{}", draft.username, draft.host)
@@ -266,7 +312,7 @@ pub fn default_name(draft: &ConnectionDraft, family: DriverFamily) -> String {
                 format!("{}@{}/{}", draft.username, draft.host, database)
             }
         }
-        DriverFamily::Sqlite => {
+        FormDriver::Sqlite => {
             let file = Path::new(&draft.file_path)
                 .file_name()
                 .map(|name| name.to_string_lossy().into_owned())
@@ -308,13 +354,13 @@ mod tests {
     #[test]
     fn field_sets_differ_between_families() {
         // MariaDB：网络与凭据字段可见，文件字段不可见。
-        let server = fields_for_driver("mariadb").expect("mariadb 是已知驱动");
+        let server = FormDriver::MariaDb.fields();
         assert!(server.host && server.port && server.database && server.username);
         assert!(server.tls && server.password);
         assert!(!server.file_path && !server.read_only);
 
         // SQLite：只有文件路径与只读开关，主机/端口/用户/TLS/密码一律不显示。
-        let file = fields_for_driver("sqlite").expect("sqlite 是已知驱动");
+        let file = FormDriver::Sqlite.fields();
         assert!(file.file_path && file.read_only);
         assert!(!file.host && !file.port && !file.database);
         assert!(!file.username && !file.tls && !file.password);
@@ -323,12 +369,31 @@ mod tests {
     #[test]
     fn unknown_driver_has_no_field_set() {
         // 后端可能注册前端还不认识的驱动：不猜字段，交给对话框如实说明。
-        assert_eq!(fields_for_driver("postgresql"), None);
+        assert_eq!(FormDriver::for_id("oracle"), None);
         let mut input = mariadb_input();
-        input.driver_id = "postgresql".to_owned();
+        input.driver_id = "oracle".to_owned();
         let error = build_draft(&input).unwrap_err();
-        assert!(error.contains("postgresql"), "{error}");
+        assert!(error.contains("oracle"), "{error}");
         assert!(error.contains("没有"), "{error}");
+    }
+
+    #[test]
+    fn sql_server_draft_requires_an_explicit_supported_tls_mode() {
+        let mut input = FormInput {
+            driver_id: "sqlserver".to_owned(),
+            port: "1433".to_owned(),
+            database: String::new(),
+            ..mariadb_input()
+        };
+        assert!(build_draft(&input).is_err());
+        for tls_mode in [TlsMode::VerifyFull, TlsMode::Required] {
+            input.tls_mode = tls_mode;
+            let draft = build_draft(&input).unwrap();
+            assert_eq!(draft.tls_mode, tls_mode);
+            assert_eq!(draft.port, 1433);
+            assert!(draft.database.is_empty());
+            assert!(draft.needs_credential());
+        }
     }
 
     #[test]

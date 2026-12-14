@@ -227,6 +227,31 @@ S23 MariaDB 查询结果编辑的显式用例 `s23_mariadb_result_edit_probe.py`
 Unix socket 核对实际绑定地址和端口。
 
 
+## D02 MySQL 结构和跨库目标
+
+在独立的 MySQL 8.0 与 8.4 LTS 回环实例准备现有 `d06-mysql80-ui-fixture.json` 与
+`d06-mysql84-ui-fixture.json` 夹具。每次完整验收使用新建的合成库，并在基础夹具后
+通过该实例的本地管理员连接加载 [结构增量夹具](mysql_structure_fixture.sql)。
+增量夹具只给合成账号在 peer 库授予结构写权限。该账号另外需要 MySQL 的 `PROCESS` 权限
+以读取 InnoDB 对象身份。测试修改 peer 库的合成数据及结构，运行结束后由夹具管理方回收。
+
+```sh
+SQARVO_UI_BIN=/absolute/path/to/sqarvo-desktop SQARVO_BACKEND_BIN=/absolute/path/to/sqarvo-backend \
+  scripts/run-ui-tests-isolated.sh tests/ui/linux/mysql_catalog_probe.py \
+  --d02-mysql-fixture=/absolute/path/to/d06-mysql80-ui-fixture.json
+```
+
+用 8.4 LTS 的 JSON 重复运行。探针核对实际版本及 TLS、同名表的原生定义与跨库路由、
+计划取消、确认后保存和独立查询会话读回，以及系统库、不可用 DDL 和不完整主键的保护。
+已保存查询用例核对两库的独立列表、重开 SQL 及执行的实际数据库。
+仅运行原基础用例 `test_mysql_catalog_and_transaction_choices` 时可沿用基础夹具。
+
+验证过期计划、失败切库和首次视图读取失败时，在两份私有 JSON 中填写 `fixture_admin`。
+该值是专用于对应一次性实例的可执行客户端绝对路径。客户端接收回环端口作为首个参数，
+从标准输入读取 SQL，以无列标题的批处理模式返回原生结果。探针仅修改合成表并撤销结构增量
+夹具中两个负向库的 `SELECT` 权限。缺少客户端时这三个场景会跳过，完整验收需要执行。
+失败切库的断开回执用例需使用 Debug 前端。它关闭结构标签并观察按原连接重试成功，随后核对原生会话数。
+
 ## S27 表结构设计器
 
 `scripts/run-ui-tests-isolated.sh tests/ui/linux/test_40_table_design.py tests/ui/linux/test_41_design_workspace_lease.py tests/ui/linux/test_41_table_design_properties.py`
@@ -365,3 +390,58 @@ MariaDB 用另一份全新的专用回环实例。其管理 socket 位于 `sqarv
 它们通过启动日志确认隔离 runner 内的 `SQARVO_QA_VERIFY_FETCH_SESSION_LOSS` 测试钩子已启用。
 发布版或安装包会跳过这两个参数用例，并继续运行 `objects-unconfirmed`。
 缺少 `curl` 时跳过该场景。用例通过独立 SQLite 连接回读同文件别名和异域表，并核对原草稿保留。
+
+## D03 PostgreSQL 多数据库路由
+
+使用专用回环 PostgreSQL 16 或 18 和普通合成账号。该账号可访问两个临时 Database，并可创建测试
+Schema、表和临时表。分别用同一账号向主库和第二个库加载
+[d03_postgresql_fixture.sql](d03_postgresql_fixture.sql)，主库传 `psql -v primary=1`，第二个库传
+`psql -v primary=0`。
+
+将临时环境的连接参数放在私有 JSON 的 `profile` 字段，内容与 `--qa-profile` 相同，包含
+`driver = postgresql`、回环地址、端口、主库、账号和适用的 TLS 设置。另设 `peer_database` 和
+`password`。私有 CA 可用 `ca_file` 的绝对路径传给隔离应用。只用可丢弃测试密码。
+要测连接拒绝，在同一专用实例中另备可发现的 Database，
+给普通账号 `CONNECT` 权限并设 `CONNECTION LIMIT 0`，将库名填入 `rejected_database`。
+
+```sh
+scripts/run-ui-tests-isolated.sh tests/ui/linux/d03_postgresql_routing_probe.py \
+  --d03-pg-fixture=/path/to/private-fixture.json
+```
+
+场景核对按需连接、同名跨库和跨 Schema 表、视图、远程搜索、查询实际数据库、事务与临时表隔离，
+以及连接失败时查询保持不可执行。结构用例核对第二个 Database 的表设计能读取独有字段。
+已保存查询用例从两个 Database 保存并分别检查列表，重开后执行 SQL 确认原库。
+会话失效用例通过私有伴生进程释放第二个库的浏览会话并检查旧 Schema 移除、主库保留和明确重试。
+使用 debug 构建时可在私有夹具 JSON 中设 `verify_release_retry` 为 `true`，
+使隔离用例验证丢失断开回执后重试同一连接。该场景需要支持 HTTP/2 的 `curl`。
+
+## D04 SQL Server Database 与 Schema
+
+在仅绑定回环的临时 SQL Server 2022 或 2025 实例中建立 `d04_primary` 和 `d04_peer` 两个专用数据库，
+分别加载 [合成夹具](d04_sqlserver_fixture.sql)。普通测试账号须能访问这两个数据库和各自的样本表，
+并可在 `d04_primary.d04_first` 创建、读取和修改合成表，在该 Schema 读取夹具视图定义。
+隔离伴生进程须启用 SQL Server 注册并可加载 ODBC Driver 18。
+
+私有 JSON 包含 `profile`、`peer_database` 和 `password`。其中 `profile` 采用
+`--qa-profile` 格式，指定 `name`、`driver = sqlserver`、`host = 127.0.0.1`、
+实例端口、账号和 `database = d04_primary`，`peer_database` 设为 `d04_peer`。
+优先使用受信证书的 `tls_mode = verify-full`。仅对明确使用临时自签名证书的专用回环夹具，
+可选择 `tls_mode = required`。密码由隔离环境经凭据库使用。
+
+```sh
+SQARVO_UI_BIN=/absolute/path/to/debug/sqarvo-desktop \
+  scripts/run-ui-tests-isolated.sh tests/ui/linux/d04_sqlserver_probe.py \
+  --d04-sqlserver-fixture=/path/to/private-fixture.json
+```
+
+用例核对跨库和跨 Schema 同名表、远程搜索、当前页 CSV 和限定目标的 INSERT SQL、按能力隐藏的快照与只读事务选项、
+T-SQL 的 GO 批次、事务期间的切库门控、原生切库后实际数据库、Schema 内补全和保存查询。
+手写 USE 后比较 `DB_NAME()`、`@@SPID` 与选择器，并在原会话分别验证回滚和提交。
+使用 Debug 前端时，选择器回执测试扣留真实成功回执，检查草稿保留、原会话释放请求和执行保护。
+执行前取消用例暂停并恢复隔离伴生进程，验证等待 Database 核验时取消不会派发 SQL，原会话可以继续查询。
+第二个查询标签在 GO 之后用条件语句创建唯一命名的合成表。首个编辑器重新映射后先读取并命中自己的候选缓存，
+用例核对命中、结构失效、重新请求的顺序，并检查原树与固定 Objects 列表。仅在数据库自身确认别名可用时，
+才用大小写变体的 Database 和 Schema 执行 DDL。
+另有原生连接表单与保存凭据重连、Inspector 原生及重建 DDL 来源、网格增删改和独立查询会话回读场景。
+计算主键用例让同批第二行取得第一行的旧键，检查第一行回读被截断时禁止编辑和删除，并通过独立查询核对两行的实际键和值。

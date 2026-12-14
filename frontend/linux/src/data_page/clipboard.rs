@@ -691,7 +691,13 @@ impl DataPage {
             Command::Details if !self.detail_available() => {
                 return Err(message("data_page.detail_need_selection"));
             }
-            Command::Delete if !self.delete_available() => return Err(self.row_ops_reason()),
+            Command::Delete if !self.delete_available() => {
+                return Err(if self.delete_needs_refresh() {
+                    message("data_page.row_refresh_before_edit")
+                } else {
+                    self.row_ops_reason()
+                });
+            }
             Command::RevertRows if !self.can_revert_rows(&self.selected_rows()) => {
                 return Err(self.row_ops_reason());
             }

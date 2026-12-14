@@ -455,9 +455,13 @@ impl WorkspaceOperations {
                 };
                 (base, reason)
             } else if context == OpsContext::Table {
-                let specific = (spec.op == RowOp::Refresh)
-                    .then_some(browse_reason)
-                    .flatten();
+                let specific = match spec.op {
+                    RowOp::Refresh => browse_reason,
+                    RowOp::Delete if ops.delete_needs_refresh => {
+                        Some(l10n::t("data_page.row_refresh_before_edit"))
+                    }
+                    _ => None,
+                };
                 (
                     l10n::t(spec.table_label),
                     specific

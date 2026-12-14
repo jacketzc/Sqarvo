@@ -22,6 +22,51 @@ mod scheme;
 const INDENT_WIDTH: u32 = 4;
 pub(crate) const FIND_ACTION: &str = "sql-editor.find";
 
+thread_local! {
+    static SQL_LANGUAGES: sourceview5::LanguageManager = {
+        // Resource URI support arrived in 5.4. Older supported builds use
+        // their installed languages, with the existing generic SQL fallback.
+        if sourceview5::check_version(5, 4, 0) && scheme::resources_registered() {
+            let manager = sourceview5::LanguageManager::new();
+            let default_paths = manager.search_path();
+            let mut paths = vec!["resource:///io/sqarvo/sql-editor/languages"];
+            paths.extend(default_paths.iter().map(|path| path.as_str()));
+            manager.set_search_path(&paths);
+            manager
+        } else {
+            sourceview5::LanguageManager::default()
+        }
+    };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// tabs.query.editor.status — switching sessions updates the reported SQL dialect.
+    #[test]
+    #[ignore = "requires the isolated GTK display"]
+    fn sql_dialect_status_tracks_the_bound_driver() {
+        adw::init().expect("isolated GTK display");
+        let editor = SqlEditor::new(EditorMode::Query);
+        for (driver, label) in [
+            ("mysql", "MySQL"),
+            ("postgresql", "PostgreSQL"),
+            ("sqlserver", "SQL Server"),
+            ("sqlite", "SQLite"),
+        ] {
+            editor.set_dialect(Some(driver));
+            assert_eq!(editor.dialect.label(), label);
+            assert_eq!(editor.dialect_id(), driver);
+        }
+        editor.set_dialect(None);
+        assert_eq!(
+            editor.dialect.label(),
+            l10n::t("tabs.query_editor_dialect_generic")
+        );
+    }
+}
+
 /// Capabilities for query, view definition and read-only editors.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum EditorMode {
@@ -296,16 +341,31 @@ impl SqlEditor {
                 l10n::t("tabs.query_editor_dialect_mariadb"),
                 &["mariadb", "mysql"][..],
             ),
-            Some("mysql") => (l10n::t("tabs.query_editor_dialect_mysql"), &["mysql"][..]),
+            Some("mysql") => (
+                l10n::t("tabs.query_editor_dialect_mysql"),
+                &["mysql", "sqarvo-mysql"][..],
+            ),
+            Some("postgresql") => (
+                l10n::t("tabs.query_editor_dialect_postgresql"),
+                &["postgresql", "sqarvo-postgresql"][..],
+            ),
+            Some("sqlserver") => (
+                l10n::t("tabs.query_editor_dialect_sqlserver"),
+                &["tsql", "sqarvo-sqlserver"][..],
+            ),
             Some(driver) => (driver, &[][..]),
         };
         self.requires_space_after_comment
             .set(matches!(driver, Some("mariadb" | "mysql")));
         self.dialect.set_label(name);
-        let manager = sourceview5::LanguageManager::default();
-        let dialect_language = language_ids.iter().find_map(|id| manager.language(id));
-        let generic = dialect_language.is_none();
-        let language = dialect_language.or_else(|| manager.language("sql"));
+        let (language, generic) = SQL_LANGUAGES.with(|manager| {
+            let dialect_language = language_ids.iter().find_map(|id| manager.language(id));
+            let generic = dialect_language.is_none();
+            (
+                dialect_language.or_else(|| manager.language("sql")),
+                generic,
+            )
+        });
         self.buffer.set_language(language.as_ref());
 
         let description = if language.is_none() {

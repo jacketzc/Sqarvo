@@ -462,9 +462,11 @@ async fn list_drivers_reports_row_editing_and_parameterized_statements() {
         .expect("ListDrivers 成功")
         .into_inner()
         .drivers;
-    assert_eq!(drivers.len(), 2, "内置驱动应为 SQLite 与 MariaDB");
+    let mut ids: Vec<_> = drivers.iter().map(|info| info.driver_id.as_str()).collect();
+    ids.sort_unstable();
+    assert_eq!(ids, ["mariadb", "mysql", "postgresql", "sqlite"]);
 
-    for driver_id in ["sqlite", "mariadb"] {
+    for driver_id in ids {
         let info = drivers
             .iter()
             .find(|driver| driver.driver_id == driver_id)

@@ -919,6 +919,58 @@ async fn native_mariadb_writes_over_http_and_stdio() {
     assert_eq!(result.is_err(), proxy_port.is_some());
 }
 
+#[tokio::test]
+async fn mysql_ddl_connection_failure_never_dispatches() {
+    let directory = tempfile::tempdir().unwrap();
+    let base = directory.path();
+    let paths = AppPaths::from_roots(base.join("config"), base.to_owned(), base.join("run"));
+    let store = ProfileStore::new(&paths);
+    let mut params = native_observer(1);
+    params.driver_id = sqarvo_driver_api::DriverId::new("mysql").unwrap();
+    store
+        .save(
+            sqarvo_local_store::ConnectionProfile {
+                profile_id: uuid::Uuid::nil(),
+                revision: 0,
+                name: "fixture".to_owned(),
+                display_name: None,
+                params,
+                file_path: String::new(),
+                last_used: None,
+            },
+            None,
+        )
+        .unwrap();
+    store
+        .set_mcp_access(McpAccessPolicy {
+            enabled: true,
+            read_only: false,
+        })
+        .unwrap();
+    let context = Arc::new(ServerContext::bootstrap_with(None, base).await.unwrap());
+    let (client, shutdown, sessions, service) = start_http(Arc::clone(&context)).await;
+    let session = client.initialize().await;
+    let result = client.tool(&session, "create_table", json!({
+        "connection_alias":"fixture", "database":"native_b", "table":"synthetic", "operation_id":ddl_test_id(),
+        "columns":[{"name":"id","type":"integer","nullable":false}]
+    })).await;
+    assert_eq!(result["isError"], true, "{result}");
+    assert_eq!(
+        result["structuredContent"]["state"], "not_started",
+        "{result}"
+    );
+    assert_eq!(result["structuredContent"]["effect"], "none", "{result}");
+    assert_eq!(
+        result["structuredContent"]["error"]["code"], "mariadb.connection_failed",
+        "{result}"
+    );
+    assert_eq!(context.access().session_manager().active_count().await, 0);
+    shutdown.cancel();
+    close_sessions(&sessions).await;
+    service.await.unwrap();
+    context.shutdown().await.unwrap();
+}
+
 async fn assert_native_stdio(
     context: &Arc<ServerContext>,
     store: &ProfileStore,

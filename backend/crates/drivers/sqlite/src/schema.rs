@@ -835,6 +835,9 @@ fn write_availability(
 }
 
 fn inspect_locked(connection: &Connection, change: &Change) -> Result<Inspection> {
+    if change.schema().is_some() {
+        return Err(unsupported());
+    }
     if change.action.is_view() {
         return views::inspect(connection, change);
     }
@@ -1130,9 +1133,7 @@ fn verify_baselines(
 fn validate_step(connection: &Connection, step: &Step) -> Result<()> {
     if step.target.catalog != MAIN_DATABASE
         || step.target.schema.is_some()
-        || (step.target.kind == SchemaKind::View) != step.change.action.is_view()
-        || step.change.database != MAIN_DATABASE
-        || step.change.table != step.target.name
+        || !step.change.matches_target(&step.target)
         || matches!(
             step.change.action,
             Action::CreateTable {
