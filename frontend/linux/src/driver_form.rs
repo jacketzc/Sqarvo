@@ -166,6 +166,8 @@ pub struct FormInput {
     pub tls_mode: TlsMode,
     /// 已保存的凭据引用（改密码时为新值，不改时复用）。
     pub credential_ref: Option<String>,
+    /// The saved credential matches the server and user but belongs to another database.
+    pub saved_database_changed: bool,
     /// 本次输入的密码。
     pub password: String,
     /// QA 档案指定的会话显示名。
@@ -248,7 +250,12 @@ pub fn build_draft(input: &FormInput) -> Result<ConnectionDraft, String> {
     if fields.password {
         let password = input.password.clone();
         if password.is_empty() && input.credential_ref.is_none() {
-            return Err(crate::l10n::t("dialogs.form_password_required").to_owned());
+            let message = if input.saved_database_changed {
+                "dialogs.form_password_required_database_changed"
+            } else {
+                "dialogs.form_password_required"
+            };
+            return Err(crate::l10n::t(message).to_owned());
         }
         draft.password = password;
         draft.credential_ref.clone_from(&input.credential_ref);

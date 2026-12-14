@@ -45,6 +45,13 @@ impl Profile {
         }
     }
 
+    fn supports_immediate_from_completion(self) -> bool {
+        matches!(
+            self,
+            Self::PostgreSql | Self::MariaDefault | Self::MariaUnknown | Self::MariaSession { .. }
+        )
+    }
+
     /// Map the mode observed on the target MariaDB session to supported source rules.
     /// Unknown and compatibility grammar modes require an explicit execution scope.
     pub fn from_maria_mode(mode: &str) -> Result<Self, Refusal> {
@@ -793,6 +800,8 @@ pub struct Completion {
     pub range: Range<usize>,
     pub prefix: String,
     pub quote: Option<char>,
+    /// An empty replacement span immediately follows a complete SQL token.
+    pub leading_space: bool,
     pub adjacent_word: bool,
     pub local: LocalTerms,
     pub scope: Scope,
@@ -1224,7 +1233,21 @@ pub fn completion(
 ) -> Option<Completion> {
     let tokens = lex(sql, p, cancel).ok()?;
     let caret = byte_at(sql, cursor)?;
-    let (range, prefix, quote) = identifier_at(sql, &tokens, caret)?;
+    let (mut range, mut prefix, quote) = identifier_at(sql, &tokens, caret)?;
+    let immediate_relation = p.supports_immediate_from_completion();
+    let after_from = immediate_relation
+        && range.end == caret
+        && quote.is_none()
+        && prefix.eq_ignore_ascii_case("FROM")
+        && sql[caret..]
+            .trim_start()
+            .chars()
+            .next()
+            .is_none_or(|ch| ch == ';');
+    if after_from {
+        range = caret..caret;
+        prefix.clear();
+    }
     let Range { start, end } = statement_bounds(&tokens, &range, sql.len());
     let before = tokens
         .iter()
@@ -1249,13 +1272,21 @@ pub fn completion(
         clause.as_deref(),
         Some("FROM" | "JOIN" | "SELECT" | "WHERE" | "BY" | "ON")
     );
-    if !explicit && prefix.chars().count() < 2 && !(prefix.is_empty() && (context || dotted)) {
+    let after_wildcard = immediate_relation
+        && prefix.is_empty()
+        && quote.is_none()
+        && before.last().is_some_and(|t| t.token == Token::Mul);
+    if !explicit
+        && prefix.chars().count() < 2
+        && !(prefix.is_empty() && (context || dotted || after_wildcard))
+    {
         return None;
     }
     let mut result = Completion {
         range: range.clone(),
         prefix,
         quote,
+        leading_space: after_from,
         adjacent_word: sql[range.end..].starts_with(|ch: char| ch == '_' || ch.is_alphanumeric()),
         local: fallback_terms(
             before.is_empty(),
@@ -1277,18 +1308,49 @@ pub fn completion(
     }
     let head = &sql[start..range.start];
     let tail = &sql[range.end..end];
-    let patched = format!("{head}{MARKER} {tail}");
-    let Ok(statement) = parse_one(&patched, p) else {
+    if after_wildcard
+        && parse_one(&format!("{head} FROM {MARKER} {tail}"), p)
+            .ok()
+            .and_then(|statement| relations(&statement))
+            .is_some_and(|tables| tables.iter().any(|relation| relation.name == MARKER))
+    {
+        result.local = LocalTerms::Clauses(vec!["FROM"]);
+        result.leading_space = head.ends_with('*');
         return Some(result);
+    }
+    Some(refine_select_completion(
+        result,
+        head,
+        tail,
+        p,
+        dotted,
+        qualifier.as_deref(),
+        clause.as_deref(),
+    ))
+}
+
+fn refine_select_completion(
+    mut result: Completion,
+    head: &str,
+    tail: &str,
+    p: Profile,
+    dotted: bool,
+    qualifier: Option<&str>,
+    clause: Option<&str>,
+) -> Completion {
+    let separator = if result.leading_space { " " } else { "" };
+    let patched = format!("{head}{separator}{MARKER} {tail}");
+    let Ok(statement) = parse_one(&patched, p) else {
+        return result;
     };
-    let terms = operand_terms(&statement, clause.as_deref() == Some("SELECT"), p);
+    let terms = operand_terms(&statement, clause == Some("SELECT"), p);
     // The AST identifies the syntactic role of the missing name. Even when an
     // alias is ambiguous the surrounding local grammar remains usable.
-    if !dotted && quote.is_none() {
+    if !dotted && result.quote.is_none() {
         result.local = terms.clone();
     }
     let Some(tables) = relations(&statement) else {
-        return Some(result);
+        return result;
     };
     if let Some(target) = tables.iter().find(|r| r.name == MARKER) {
         result.scope = Scope::Objects(target.catalog.clone());
@@ -1297,12 +1359,12 @@ pub fn completion(
         terms,
         LocalTerms::Projection { .. } | LocalTerms::Expression | LocalTerms::AggregateExpression
     ) {
-        result.scope = field_scope(tables, dotted, qualifier.as_deref(), p);
+        result.scope = field_scope(tables, dotted, qualifier, p);
     } else if terms == LocalTerms::None
         && !dotted
-        && quote.is_none()
+        && result.quote.is_none()
         && !result.prefix.is_empty()
-        && clause.as_deref() != Some("AS")
+        && clause != Some("AS")
     {
         // Validate clause continuations against the suffix too, so an existing
         // WHERE/ORDER BY cannot silently become a second copy of that clause.
@@ -1311,7 +1373,7 @@ pub fn completion(
             result.local = LocalTerms::Clauses(clauses);
         }
     }
-    Some(result)
+    result
 }
 
 /// Preserve ordinary identifiers, quoting punctuation, reserved words and embedded delimiters.

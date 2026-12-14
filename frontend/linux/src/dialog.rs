@@ -89,10 +89,9 @@ struct ServerInputs {
 }
 
 impl ServerInputs {
-    fn matches_saved_endpoint(&self, saved: &SavedConnection) -> bool {
+    fn matches_saved_server_and_user(&self, saved: &SavedConnection) -> bool {
         self.host.trim() == saved.host.trim()
             && self.port.trim().parse::<u16>().ok() == Some(saved.port)
-            && self.database.trim() == saved.database.trim()
             && self.username.trim() == saved.username.trim()
     }
 }
@@ -917,13 +916,15 @@ impl ConnectionDialog {
             .ok_or_else(|| crate::l10n::t("dialogs.pick_driver_first").to_owned())?;
         let server = self.read_server_inputs();
         let existing_profile = self.existing_profile.borrow();
-        let credential_ref = existing_profile
-            .as_ref()
-            .filter(|saved| {
-                saved.driver == driver_id
-                    && !saved.credential_ref.is_empty()
-                    && server.matches_saved_endpoint(saved)
-            })
+        let saved_credential = existing_profile.as_ref().filter(|saved| {
+            saved.driver == driver_id
+                && !saved.credential_ref.is_empty()
+                && server.matches_saved_server_and_user(saved)
+        });
+        let saved_database_changed =
+            saved_credential.is_some_and(|saved| server.database.trim() != saved.database.trim());
+        let credential_ref = saved_credential
+            .filter(|_| !saved_database_changed)
             .map(|saved| saved.credential_ref.clone());
         let input = FormInput {
             driver_id: driver_id.to_owned(),
@@ -936,6 +937,7 @@ impl ConnectionDialog {
             existing_only: self.existing_file.borrow().is_some(),
             tls_mode: server.tls_mode,
             credential_ref,
+            saved_database_changed,
             password: self.password_row.text().to_string(),
             name_override: self.name_override.borrow().clone(),
         };
@@ -1223,20 +1225,28 @@ mod tests {
                 Some("existing-reference")
             );
 
-            for (row, value, original) in [
-                (&dialog.port_row, "13308", "13307"),
-                (&dialog.database_row, "changed_db", saved.database.as_str()),
+            for (row, value, original, message) in [
+                (
+                    &dialog.port_row,
+                    "13308",
+                    "13307",
+                    "dialogs.form_password_required",
+                ),
+                (
+                    &dialog.database_row,
+                    "changed_db",
+                    saved.database.as_str(),
+                    "dialogs.form_password_required_database_changed",
+                ),
                 (
                     &dialog.username_row,
                     "changed_user",
                     saved.username.as_str(),
+                    "dialogs.form_password_required",
                 ),
             ] {
                 row.set_text(value);
-                assert_eq!(
-                    dialog.draft().unwrap_err(),
-                    crate::l10n::t("dialogs.form_password_required")
-                );
+                assert_eq!(dialog.draft().unwrap_err(), crate::l10n::t(message));
                 row.set_text(original);
             }
 

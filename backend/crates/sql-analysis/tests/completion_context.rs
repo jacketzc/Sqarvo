@@ -14,6 +14,32 @@ fn at(s: &str) -> Completion {
 }
 
 #[test]
+fn completes_wildcard_and_from_without_replacing_the_keyword() {
+    for profile in [Profile::PostgreSql, Profile::MariaUnknown] {
+        let complete = |sql: &str| {
+            completion(
+                sql,
+                sql.chars().count(),
+                false,
+                profile,
+                &AtomicBool::new(false),
+            )
+            .unwrap()
+        };
+        let wildcard = complete("SELECT *");
+        assert_eq!(wildcard.local, LocalTerms::Clauses(vec!["FROM"]));
+        assert!(wildcard.leading_space);
+        assert!(!complete("SELECT * ").leading_space);
+        let from = complete("select * from");
+        assert_eq!(from.scope, Scope::Objects(None));
+        assert_eq!(from.range, 13..13);
+        assert!(from.leading_space);
+        assert!(!complete("select * from ").leading_space);
+        assert_eq!(complete("SELECT 2 *").local, LocalTerms::Expression);
+    }
+}
+
+#[test]
 fn local_vocabulary_is_exclusive_to_its_slot() {
     assert_eq!(at("seL|").local, LocalTerms::Statement);
     assert_eq!(

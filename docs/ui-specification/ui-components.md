@@ -1016,14 +1016,14 @@ kind `control` · status `active` · parent `dialogs.connection.fields`
 
 - 样式：槽位 `dialogs`；尺寸 `font_ui`、`secondary_min_height`
 - 无障碍：可访问名「密码」
-- 同步：Linux done（隔离 X11 d01_mariadb_connection_probe.py::test_mariadb_saved_credential_reuse_and_auth_failure 核对 MariaDB 11.4.13 凭据复用、修改目标要求重新输入密码及 mariadb.auth_failed。隔离 GTK dialog::tests::registered_server_drivers_use_their_own_connection_parameters 验证密码不回显，凭据引用仅用于未更改的档案目标。）
+- 同步：Linux done（隔离 X11 d01_mariadb_connection_probe.py::test_mariadb_saved_credential_reuse_and_auth_failure 核对 MariaDB 11.4.13 凭据复用、修改目标要求重新输入密码及 mariadb.auth_failed。隔离 GTK dialog::tests::registered_server_drivers_use_their_own_connection_parameters 验证密码不回显，凭据引用仅用于未更改的档案目标。隔离 d03_postgresql_routing_probe.py::test_editing_saved_database_explains_password_requirement 核对清空库名的提示，以及恢复原库后继续复用凭据。）
 - 实现备注：输入框是密码专用的输入行（自带显示 / 隐藏切换），内容不进日志、不进配置。密码永不回显：没有「读出旧密码」的路径，编辑模式下这一行一定是空的。密码随草稿交给 worker 后即被对话框丢弃，本模块不保存它。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
 | load | 编辑模式（有已保存连接） | 密码行留空，并复用已有的 credential_ref：后端从操作系统凭据库取密码，界面不展示任何已存密码；引用为空时状态行提示「已填入保存的连接；请输入密码后连接」 | `src/dialog.rs:638、src/dialog.rs:643` |
 | load | 切换到另一服务器型驱动 | 清空输入的密码。切回档案原驱动会恢复该驱动的参数输入；只有主机、端口、库名和用户名仍与档案一致时，才会提交已有凭据引用。 | `src/dialog.rs::ConnectionDialog::apply_server_selection、src/dialog.rs::ConnectionDialog::draft` |
-| click | 提交时密码为空且没有 credential_ref | 状态行写「请输入密码」，不发任何 RPC | `src/driver_form.rs:203、src/dialog.rs:738` |
+| click | 提交时密码为空且没有 credential_ref | 沿用已保存档案的驱动、主机、端口和用户名，且原档案存有凭据时，改动数据库会显示「数据库已更改，请重新输入密码。」。其余情形写「请输入密码」。本地校验失败不发 RPC。 | `src/dialog.rs::ConnectionDialog::draft、src/driver_form.rs::build_draft` |
 
 ### `dialogs.connection.fields.tls` TLS 模式
 
@@ -1091,7 +1091,7 @@ kind `control` · status `active` · parent `dialogs.connection`
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| load | 保存前本地校验不通过 | 写校验原因（例如「请填写主机」「端口必须是 1-65535 之间的数字（当前：abc）」「请输入密码」），不发任何 RPC，对话框保持打开 | `src/driver_form.rs:145、src/dialog.rs:738` |
+| load | 保存前本地校验不通过 | 显示具体校验原因。已有凭据因数据库变更无法复用且密码为空时，显示「数据库已更改，请重新输入密码。」。测试或保存的本地校验失败时无 RPC，对话框保持打开。 | `src/driver_form.rs::build_draft、src/dialog.rs::ConnectionDialog::request` |
 | load | 「测试连接」成功 | 写「连接成功：延迟 <N> ms · 服务端版本 <version>」；后端未返回版本时写「未知（后端未返回版本）」，并把返回的凭据引用留在对话框里复用 | `src/dialog.rs:537、src/ui.rs:612` |
 | load | 测试或保存失败 | 在仍打开的发起对话框显示两行：分类主标题（如「认证失败：用户名或密码错误」「系统凭据库不可用（不会回退明文保存）」「连接超时」），下一行是后端文案加「[稳定错误码]」（如 mariadb.auth_failed / credential.not_found / timeout） | `src/dialog.rs::ConnectionDialog::finish_test、src/dialog.rs::ConnectionDialog::show_failure、src/ui.rs::PendingConnectionSave::finish` |
 | load | 切换驱动，或上一次的错误已不适用 | 状态行收起，旧驱动的错误不留在屏幕上 | `src/dialog.rs:457、src/dialog.rs:599` |
@@ -3937,7 +3937,7 @@ kind `control` · status `active` · parent `tabs.query`
 - 无障碍：可访问名「SQL 编辑器」；Tab 新建查询标签后自动获得焦点
 - 原生控件：gtk:GtkSourceView
 - 平台差异：Linux：字体族跟随 GTK 系统等宽字体。SQL 语法色由 GtkSourceView 原生 StyleScheme 资源提供，编辑反馈继承底层方案，细则见设计原则的 SQL 编辑器一节。
-- 同步：Linux done（隔离 runner 的 test_29_sql_editor.py：原生键盘缩进、反缩进、行注释和撤销重做，反向逻辑行选择，独立横纵滚动，三档与深浅方案，查询标签历史隔离，ReadOnly 键鼠和 AT-SPI 拒绝编辑。Ctrl+Enter 与真实右键分别执行正反 Unicode 选区，独立 SQLite 回读仅命中两条选中语句，且本地编辑零额外业务 RPC。 S19-R1 定向复验原生编辑、深浅状态切换、双向滚动、真实 Unicode 选区执行及分屏专注恢复。 S20 隔离 test_30_sql_completion.py、test_30_completion_lifecycle.py、test_30_editor_panel.py 和两个 MariaDB probe 核对原生键鼠与撤销、两类真实数据库、元数据迟到/失效、局部查找替换和跳行。S20-R1 在真实 SQLite 和 MariaDB 逐页对比原生候选名称与数量，核对投影、限定库及别名、JOIN ON 作用域、DISTINCT 替换边界、非首行鼠标接受和一次撤销。 S21-R1 test_30_editor_panel.py 和 test_31_sql_cancel.py 核对 Ctrl+F 焦点分派、已有查找回焦、Esc 先处理局部对象及 S20 保真格式化。 S21-R2 tests/ui/linux/results/run.7uLddtcR/report.json 核对查找默认折叠、鼠标导航、正则及替换、焦点及 Escape。 S21-R3 tests/ui/linux/results/run.Z9pTX62i/report.json 复验 Ctrl+F 焦点分派、查找 Escape 与格式化撤销。 S30 test_45_structure_linkage.py::test_other_query_tabs_get_fresh_completion_after_structure_change 核对 SQL 改列后另一查询标签取得新字段；completion_invalidation_respects_qualified_relations_and_view_dependencies 验证跨库限定、同库其它表及依赖视图匹配。 SQL Server 2022/2025 实测 Schema 补全、GO 批次结构变更、同作用域缓存先命中再失效及树与 Objects 重读。）
+- 同步：Linux done（隔离 runner 的 test_29_sql_editor.py：原生键盘缩进、反缩进、行注释和撤销重做，反向逻辑行选择，独立横纵滚动，三档与深浅方案，查询标签历史隔离，ReadOnly 键鼠和 AT-SPI 拒绝编辑。Ctrl+Enter 与真实右键分别执行正反 Unicode 选区，独立 SQLite 回读仅命中两条选中语句，且本地编辑零额外业务 RPC。 S19-R1 定向复验原生编辑、深浅状态切换、双向滚动、真实 Unicode 选区执行及分屏专注恢复。 S20 隔离 test_30_sql_completion.py、test_30_completion_lifecycle.py、test_30_editor_panel.py 和两个 MariaDB probe 核对原生键鼠与撤销、两类真实数据库、元数据迟到/失效、局部查找替换和跳行。S20-R1 在真实 SQLite 和 MariaDB 逐页对比原生候选名称与数量，核对投影、限定库及别名、JOIN ON 作用域、DISTINCT 替换边界、非首行鼠标接受和一次撤销。 S21-R1 test_30_editor_panel.py 和 test_31_sql_cancel.py 核对 Ctrl+F 焦点分派、已有查找回焦、Esc 先处理局部对象及 S20 保真格式化。 S21-R2 tests/ui/linux/results/run.7uLddtcR/report.json 核对查找默认折叠、鼠标导航、正则及替换、焦点及 Escape。 S21-R3 tests/ui/linux/results/run.Z9pTX62i/report.json 复验 Ctrl+F 焦点分派、查找 Escape 与格式化撤销。 S30 test_45_structure_linkage.py::test_other_query_tabs_get_fresh_completion_after_structure_change 核对 SQL 改列后另一查询标签取得新字段；completion_invalidation_respects_qualified_relations_and_view_dependencies 验证跨库限定、同库其它表及依赖视图匹配。 SQL Server 2022/2025 实测 Schema 补全、GO 批次结构变更、同作用域缓存先命中再失效及树与 Objects 重读。 隔离 d03_postgresql_routing_probe.py::test_postgresql_from_completion_uses_current_database_schemas 验证 FROM、当前库的 Schema、限定表及查询结果。 隔离 s20_mariadb_completion_probe.py::test_mysql_family_from_completion 在 MariaDB 11.4.13、MySQL 8.4.13 核对 FROM、对象候选及库名前缀。）
 - 实现备注：连续式原生滚动编辑区，局部状态与选项属于编辑器一侧。分栏最小高度目标使用 query_editor_min_height。每实例拥有专用缓冲区和撤销历史。公共组件提供 Query、View、ReadOnly 三种配置，查询页使用 Query。ReadOnly 提供选择与复制，程序化加载走受控入口。实际绑定驱动提供方言身份。优先使用已安装的驱动语言定义，MariaDB 可采用 MySQL 定义。缺少适用定义时使用通用 SQL 高亮，状态栏保留真实方言并说明回退。高亮只用于编辑显示。SQL Server 使用 T-SQL 高亮和既有 GO 批次边界。默认查找行依次显示高级选项展开图标、查找输入、匹配计数、上一处、下一处、关闭。搜索选项默认折叠，展开、替换或跳行各按当前操作显示所需控件。浮层从编辑器上沿及尾侧内缩 gap_md。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
@@ -3949,7 +3949,7 @@ kind `control` · status `active` · parent `tabs.query`
 | key Tab / Shift+Tab / Enter | 可编辑的 SQL 缓冲区有焦点 | Tab 按四空格的制表位缩进，Shift+Tab 反缩进，选区操作作用于相交的逻辑行并保留选区方向。Enter 沿用当前行缩进。 | `src/sql_editor.rs` |
 | key Ctrl+/ / Ctrl+Z / Ctrl+Shift+Z | 可编辑的 SQL 缓冲区有焦点 | 当前逻辑行或选中的逻辑行切换行注释，整次切换可撤销。撤销和重做作用于当前编辑器的原生历史。 | `src/sql_editor.rs` |
 | load | 新建查询标签（尚无可用结果） | 编辑器占满整个内容区：结果区与分隔把手隐藏（GtkPaned 对隐藏子节点不测量也不绘制把手） | `src/sql_page.rs:SqlPage::apply_workspace_layout` |
-| key Ctrl+Space / Up / Down / Enter / Tab / Escape | 当前查询编辑器有焦点，光标处于可分析的 SQL 文本 | 普通输入两字符或显式请求显示原生候选；点号及关键子句后的空格按上下文触发。依据光标的语法位置筛选候选：语句起始给相符的关键字，SELECT 投影给通配符、适用的修饰词、函数及可靠字段，FROM/JOIN 给可用库、表和视图，谓词与排序按表达式位置提供候选。限定库后只列该库可见的对象。SQL Server 两段式对象名按当前 Database 的 Schema 查找表、视图及可靠字段。别名点号后只列可靠对应字段；上下文不足时不猜测远端对象。候选名称与次要的种类或字段类型说明分列，已明确的作用域不重复显示；方向键选择，Enter、Tab 或鼠标接受，一次撤销恢复原输入。弹层先处理 Escape。 | `src/sql_editor/completion.rs、src/tabs/assist.rs` |
+| key Ctrl+Space / Up / Down / Enter / Tab / Escape | 当前查询编辑器有焦点，光标处于可分析的 SQL 文本 | 普通输入两字符或显式请求显示原生候选；点号及关键子句后的空格按上下文触发。依据光标的语法位置筛选候选：语句起始给相符的关键字，SELECT 投影给通配符、适用的修饰词、函数及可靠字段，FROM/JOIN 给适用的库、Schema、表和视图，谓词与排序按表达式位置提供候选。限定库后只列该库可见的对象。PostgreSQL、MariaDB 和 MySQL 的 SELECT * 后提示 FROM。完整输入 FROM 后，PostgreSQL 提示当前数据库可见的 Schema，输入 Schema 和点号后提示该 Schema 内可见的表和视图。MariaDB 和 MySQL 按当前会话提示可用库、表和视图。SQL Server 两段式对象名按当前 Database 的 Schema 查找表、视图及可靠字段。别名点号后只列可靠对应字段；上下文不足时不猜测远端对象。候选名称与次要的种类或字段类型说明分列，已明确的作用域不重复显示；方向键选择，Enter、Tab 或鼠标接受，一次撤销恢复原输入。弹层先处理 Escape。 | `src/sql_editor/completion.rs、src/tabs/assist.rs` |
 | key Ctrl+F / Ctrl+Alt+F / Ctrl+H / Ctrl+G / Escape | 编辑器内操作 | 编辑器内 Ctrl+F 打开右上角悬浮查找，面板内 Ctrl+F 聚焦现有查找输入，Ctrl+Alt+F 保持兼容。面板不挤占编辑区域，提供查找、替换和逻辑行跳转。查找支持大小写、全词、正则、计数和前后导航；可单次或全部替换。错误正则显示引擎原因，全部替换可一次撤销。关闭按钮和 Escape 关闭面板并归还焦点；每次 Escape 只作用于当前最高优先级。 | `src/sql_editor/panel.rs` |
 
 ### `tabs.query.editor.status` 编辑器状态

@@ -322,6 +322,12 @@ en = "Enter the password"
 status = "done"
 
 [[entry]]
+key = "dialogs.form_password_required_database_changed"
+zh = "数据库已更改，请重新输入密码。"
+en = "The database has changed. Re-enter the password."
+status = "done"
+
+[[entry]]
 key = "dialogs.form_path_required"
 zh = "请填写数据库文件路径（例如 /home/me/app.db）"
 en = "Enter the database file path (e.g. /home/me/app.db)"

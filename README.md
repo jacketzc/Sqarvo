@@ -54,9 +54,7 @@
   Each Nightly entry carries its commit SHA, Debian package version, and SHA-256. See the
   [Linux installation and packaging guide](packaging/linux/README.md).
 - **Stable** — use the `.deb` attached to a published versioned release when available. See the
-  [v0.2.3.4 release notes](docs/releases/v0.2.3.4.md) for its scope and verification status.
-
-The [v0.2.3.5 candidate notes](docs/releases/v0.2.3.5.md) describe database support and acceptance scope.
+  [v0.2.3.5 release notes](docs/releases/v0.2.3.5.md) for database support and verification.
 
 ## Supported platforms and databases
 

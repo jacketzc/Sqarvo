@@ -54,9 +54,7 @@
   每个 Nightly 条目都带对应 commit SHA、Debian 包版本与 SHA-256。
   见 [Linux 安装与打包说明](packaging/linux/README.md)。
 - **正式版本**——版本发布后，使用随该版本提供的 `.deb`。范围与验证状态见
-  [v0.2.3.4 发布说明](docs/releases/v0.2.3.4.md)。
-
-[v0.2.3.5 候选说明](docs/releases/v0.2.3.5.md)记录数据库支持与验收范围。
+  [v0.2.3.5 发布说明](docs/releases/v0.2.3.5.md)。
 
 ## 支持的平台与数据库
 

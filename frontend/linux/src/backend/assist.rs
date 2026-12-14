@@ -180,12 +180,12 @@ pub async fn read(
     Ok(rows)
 }
 
-/// The common editor analysis exposes a two-part relation as qualifier + name.
-/// For T-SQL that qualifier is the Schema in the current Database.
-pub async fn read_sql_server(
+/// Resolve a two-part SQL relation as Schema + name in the current Database.
+pub async fn read_database_schema(
     client: &BackendClient,
     session: &str,
     database: &str,
+    default_schema: Option<&str>,
     lookup: &Lookup,
 ) -> Result<Rows, MetadataError> {
     let mut rows = Rows::default();
@@ -200,9 +200,10 @@ pub async fn read_sql_server(
         ..Default::default()
     };
     let catalog = ObjectRef {
+        session_id: session.to_owned(),
         name: database.to_owned(),
         kind: ObjectKind::Catalog as i32,
-        ..schema(database)
+        ..Default::default()
     };
     match &lookup.scope {
         Scope::Local => {}
@@ -225,15 +226,17 @@ pub async fn read_sql_server(
                             })
                     }));
             }
-            // Propose dbo objects with an explicit qualifier. SQL Server can assign a
-            // different default Schema to each principal.
-            let parent = schema(qualifier.as_deref().unwrap_or("dbo"));
+            // When a driver supplies a fallback, qualify its proposed objects explicitly.
+            let Some(qualified_schema) = qualifier.as_deref().or(default_schema) else {
+                return Ok(rows);
+            };
+            let parent = schema(qualified_schema);
             let page = client
                 .list_nodes(&parent, "", contains_filter(&lookup.stem), session)
                 .await?;
             rows.candidates
                 .extend(page.nodes.into_iter().filter_map(|node| {
-                    sql_server_relation(&parent, &node.reference).then(|| Row {
+                    schema_relation(&parent, &node.reference).then(|| Row {
                         name: node.reference.name,
                         detail: format!("{} · {}", kind_label(node.kind), parent.name),
                         qualifier: qualifier.is_none().then(|| parent.name.clone()),
@@ -254,7 +257,7 @@ pub async fn read_sql_server(
                     .await?;
                 let Some(node) = page.nodes.into_iter().find(|node| {
                     node.reference.name == relation.name
-                        && sql_server_relation(&parent, &node.reference)
+                        && schema_relation(&parent, &node.reference)
                 }) else {
                     continue;
                 };
@@ -274,7 +277,7 @@ pub async fn read_sql_server(
     Ok(rows)
 }
 
-fn sql_server_relation(parent: &ObjectRef, object: &ObjectRef) -> bool {
+fn schema_relation(parent: &ObjectRef, object: &ObjectRef) -> bool {
     matches!(
         ObjectKind::try_from(object.kind),
         Ok(ObjectKind::Table | ObjectKind::View)

@@ -357,13 +357,13 @@ source = "src/dialog.rs::ConnectionDialog::apply_server_selection、src/dialog.r
 [[component.interaction]]
 trigger = "click"
 precondition = "提交时密码为空且没有 credential_ref"
-result = "状态行写「请输入密码」，不发任何 RPC"
-source = "src/driver_form.rs:203、src/dialog.rs:738"
+result = "沿用已保存档案的驱动、主机、端口和用户名，且原档案存有凭据时，改动数据库会显示「数据库已更改，请重新输入密码。」。其余情形写「请输入密码」。本地校验失败不发 RPC。"
+source = "src/dialog.rs::ConnectionDialog::draft、src/driver_form.rs::build_draft"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "23f8464a5421"
-evidence = "隔离 X11 d01_mariadb_connection_probe.py::test_mariadb_saved_credential_reuse_and_auth_failure 核对 MariaDB 11.4.13 凭据复用、修改目标要求重新输入密码及 mariadb.auth_failed。隔离 GTK dialog::tests::registered_server_drivers_use_their_own_connection_parameters 验证密码不回显，凭据引用仅用于未更改的档案目标。"
+spec_hash = "600bf46e4427"
+evidence = "隔离 X11 d01_mariadb_connection_probe.py::test_mariadb_saved_credential_reuse_and_auth_failure 核对 MariaDB 11.4.13 凭据复用、修改目标要求重新输入密码及 mariadb.auth_failed。隔离 GTK dialog::tests::registered_server_drivers_use_their_own_connection_parameters 验证密码不回显，凭据引用仅用于未更改的档案目标。隔离 d03_postgresql_routing_probe.py::test_editing_saved_database_explains_password_requirement 核对清空库名的提示，以及恢复原库后继续复用凭据。"
 
 [[component]]
 id = "dialogs.connection.fields.tls"
@@ -500,8 +500,8 @@ impl_notes = [
 [[component.interaction]]
 trigger = "load"
 precondition = "保存前本地校验不通过"
-result = "写校验原因（例如「请填写主机」「端口必须是 1-65535 之间的数字（当前：abc）」「请输入密码」），不发任何 RPC，对话框保持打开"
-source = "src/driver_form.rs:145、src/dialog.rs:738"
+result = "显示具体校验原因。已有凭据因数据库变更无法复用且密码为空时，显示「数据库已更改，请重新输入密码。」。测试或保存的本地校验失败时无 RPC，对话框保持打开。"
+source = "src/driver_form.rs::build_draft、src/dialog.rs::ConnectionDialog::request"
 
 [[component.interaction]]
 trigger = "load"
@@ -529,7 +529,7 @@ source = "src/backend/connection.rs::ConnectionFailure::sqlite_file_changed"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "0e6bd29e4c2f"
+spec_hash = "4cc35be32c64"
 evidence = "§7.1 失败三段文案口径。隔离原生 GTK save_reply_unlocks_only_the_new_dialog_that_submitted_it 读取原窗口的 backend.unavailable，并核对后打开的凭据提示文本。late_test_reply_preserves_the_current_dialog_operation 验证迟到测试结果对当前操作的隔离。 隔离 X11 test_replaced_file_cannot_be_tested_or_saved 核对身份变化状态文案。"
 
 [[component]]

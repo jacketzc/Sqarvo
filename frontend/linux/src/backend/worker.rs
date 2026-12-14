@@ -2669,16 +2669,20 @@ async fn worker_loop(
                         ) {
                             continue;
                         }
-                        let sql_server = tab_id.as_ref().and_then(|id| tabs.get(id))
-                            .is_some_and(|tab| tab.driver == super::database_scope::SQL_SERVER);
+                        let driver = tab_id.as_ref().and_then(|id| tabs.get(id))
+                            .map(|tab| tab.driver.clone());
                         let client = active.client.clone();
                         tokio::spawn(async move {
                             let _permit = permit;
                             let read = async {
-                                if sql_server {
-                                    super::assist::read_sql_server(&client, &session_id, &catalog, &scope).await
-                                } else {
-                                    super::assist::read(&client, &session_id, &catalog, &scope).await
+                                match driver.as_deref() {
+                                    Some(super::database_scope::SQL_SERVER) => {
+                                        super::assist::read_database_schema(&client, &session_id, &catalog, Some("dbo"), &scope).await
+                                    }
+                                    Some(super::database_scope::DRIVER_ID) => {
+                                        super::assist::read_database_schema(&client, &session_id, &catalog, None, &scope).await
+                                    }
+                                    _ => super::assist::read(&client, &session_id, &catalog, &scope).await,
                                 }
                             };
                             tokio::select! {

@@ -1,12 +1,71 @@
 """Run explicitly against disposable s20_east/west databases on port 55420."""
 
 import json
+from pathlib import Path
+
+import pytest
 
 import adapter as A
 import ops
 from test_28_sql_workspace_layout import _record, _rpc
-from test_29_sql_editor import _has_text
+from test_29_sql_editor import _caret, _focus, _has_text
 from test_30_sql_completion import _suggest
+
+
+@pytest.mark.parametrize("driver", ("mariadb", "mysql"))
+def test_mysql_family_from_completion(ui_instance, request, monkeypatch, driver):
+    """tabs.query.editor. Show FROM and database candidates on both real protocol drivers."""
+    option = "--d01-mariadb-fixture" if driver == "mariadb" else "--d02-mysql-fixture"
+    path = request.config.getoption(option)
+    if not path:
+        pytest.skip(f"pass {option} for a disposable loopback server")
+    fixture = json.loads(Path(path).read_text(encoding="utf-8"))
+    profile = fixture.get("profile") or {
+        **{key: fixture[key] for key in ("host", "port", "database", "username")},
+        "driver": "mariadb",
+        "tls_mode": "disabled",
+    }
+    assert profile["driver"] == driver and profile["host"] == "127.0.0.1"
+    catalog = profile["database"]
+    inst = ui_instance(f"from_completion_{driver}")
+    profile_path = inst.home / "profile.json"
+    profile_path.write_text(json.dumps(profile), encoding="utf-8")
+    monkeypatch.setenv("SQARVO_FROM_FIXTURE_PASSWORD", fixture["password"])
+    inst.start(extra_args=("--qa-profile", str(profile_path),
+                           "--qa-password-env", "SQARVO_FROM_FIXTURE_PASSWORD", "--lang", "zh"))
+    frame = inst.frame()
+    ops.wait_connected(frame, f"127.0.0.1:{profile['port']}", timeout=30)
+    page = ops.open_sql_page(frame)
+    display_driver = "MariaDB" if driver == "mariadb" else "MySQL"
+    A.find_one(frame, role_in=("label",), name=f"{display_driver} · {catalog}", timeout=15)
+
+    editor = ops.write_sql(page, "SELECT ")
+    _focus(editor)
+    _caret(editor, len("SELECT "))
+    A.press_keys("Shift_L", "8")
+    _has_text(editor, "SELECT *")
+    A.find_one(editor, name="FROM", timeout=8)
+    A.press_keys("Tab")
+    _has_text(editor, "SELECT * FROM")
+
+    ops.write_sql(page, "SELECT * FRO")
+    _caret(editor, len("SELECT * FRO"))
+    A.press_keys("Shift_L", "m")
+    A.find_one(editor, role_in=("list item",), timeout=8)
+    A.press_keys("Tab")
+    assert A.text_value(editor).startswith("SELECT * FROM ")
+
+    ops.write_sql(page, "SELECT * FROM")
+    _focus(editor)
+    _caret(editor, len("SELECT * FROM"))
+    A.press_keys("space")
+    A.find_one(editor, role_in=("list item",), timeout=8)
+    A.press_keys("Escape")
+
+    sql = f"SELECT * FROM {catalog[:-1]}"
+    editor, candidate = _suggest(inst, page, sql, len(sql), catalog)
+    A.mouse_click(candidate)
+    _has_text(editor, f"SELECT * FROM {catalog}")
 
 
 def test_real_mariadb_catalog_context(ui_instance, monkeypatch):

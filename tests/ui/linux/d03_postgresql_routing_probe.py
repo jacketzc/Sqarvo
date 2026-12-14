@@ -16,6 +16,7 @@ from test_14_inspector_no_cache import _inspector, _pane_button
 from test_19_workspace_tabs import tab
 from test_22_data_page_grid import row_cell
 from test_24_data_page_editing import entry
+from test_29_sql_editor import _caret, _focus, _has_text
 from test_40_table_design import object_menu
 from test_49_sql_files import RUN, button, choose_sql_file, current_query, start_from_catalog, wait_messages
 from test_21_data_page_top_toolbar import wait_export_confirmation
@@ -70,6 +71,79 @@ def query(page, sql, *values):
     ops.execute_sql(page)
     A.wait_until(lambda: any(set(values) <= set(result) for result in ops.data_rows(page)),
                  20, f"native PostgreSQL values {values}")
+
+
+def test_postgresql_from_completion_uses_current_database_schemas(postgresql_ui):
+    """tabs.query.editor. Complete FROM and resolve a qualified relation through GTK."""
+    _, frame, navigation, fixture = postgresql_ui
+    database = fixture["profile"]["database"]
+    select(navigation, database)
+    page = ops.open_sql_page(frame)
+    query(page, "SELECT current_database()", database)
+
+    editor = ops.write_sql(page, "SELECT ")
+    _focus(editor)
+    _caret(editor, len("SELECT "))
+    A.press_keys("Shift_L", "8")
+    _has_text(editor, "SELECT *")
+    A.find_one(editor, name="FROM", timeout=8)
+    A.press_keys("Tab")
+    _has_text(editor, "SELECT * FROM")
+
+    sql = "SELECT * FRO"
+    ops.write_sql(page, sql)
+    _caret(editor, len(sql))
+    A.press_keys("Shift_L", "m")
+    _has_text(editor, "SELECT * FROM")
+    schema = A.find_one(editor, name="d03_primary_schema", timeout=8)
+    A.find_one(editor, name="d03_alternate_schema", timeout=8)
+    assert not A.query(editor, name=fixture["peer_database"])
+    A.mouse_click(schema)
+    _has_text(editor, "SELECT * FROM d03_primary_schema")
+    A.press_keys("period")
+    A.mouse_click(A.find_one(editor, name="d03_same", timeout=8))
+    _has_text(editor, "SELECT * FROM d03_primary_schema.d03_same")
+    ops.execute_sql(page)
+    A.wait_until(lambda: any("primary-schema" in row for row in ops.data_rows(page)),
+                 20, "the completed relation belongs to the chosen Schema")
+
+    sql = "SELECT * FROM"
+    ops.write_sql(page, sql)
+    _focus(editor)
+    _caret(editor, len(sql))
+    A.press_keys("space")
+    A.find_one(editor, name="d03_primary_schema", timeout=8)
+    assert not A.query(editor, name=fixture["peer_database"])
+
+
+def test_editing_saved_database_explains_password_requirement(postgresql_ui):
+    """dialogs.connection.fields.password, dialogs.connection.status."""
+    inst, frame, navigation, fixture = postgresql_ui
+    profile = fixture["profile"]
+    name = f"{profile['host']}:{profile['port']}"
+    menu = object_menu(frame, lambda: A.find_one(
+        tree_row(navigation, name), role_in=("label",), name=name,
+    ), "ctx.edit-connection")
+    A.window_action(menu, "ctx.edit-connection")
+    confirmation = A.wait_dialog(inst.app, "编辑连接？")
+    A.click(A.find_one(confirmation, role_in=("button",), name="关闭并编辑"))
+    dialog = A.wait_dialog(inst.app, "编辑连接")
+    password = A.find_one(dialog, role_in=("password text",), name="密码")
+    test = A.find_one(dialog, role_in=("button",), name="测试连接")
+    expect(A.text_value(password) == "", "saved password stays hidden")
+    A.click(test)
+    A.find_one(dialog, role_in=("label",), name_contains="连接成功", timeout=15)
+
+    database = A.find_one(dialog, role_in=("text", "entry"), name="数据库（可选）")
+    assert A.text_value(database) == profile["database"]
+    A.set_text(database, "")
+    A.click(test)
+    A.find_one(dialog, role_in=("label",), name="数据库已更改，请重新输入密码。", timeout=5)
+    expect(A.text_value(password) == "", "changing the database does not reveal the saved password")
+
+    A.set_text(database, profile["database"])
+    A.click(test)
+    A.find_one(dialog, role_in=("label",), name_contains="连接成功", timeout=15)
 
 
 def test_saved_queries_stay_with_the_postgresql_database(postgresql_ui):

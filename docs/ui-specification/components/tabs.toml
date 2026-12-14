@@ -655,7 +655,7 @@ source = "src/sql_page.rs:SqlPage::apply_workspace_layout"
 trigger = "key"
 keys = ["Ctrl+Space", "Up", "Down", "Enter", "Tab", "Escape"]
 precondition = "当前查询编辑器有焦点，光标处于可分析的 SQL 文本"
-result = "普通输入两字符或显式请求显示原生候选；点号及关键子句后的空格按上下文触发。依据光标的语法位置筛选候选：语句起始给相符的关键字，SELECT 投影给通配符、适用的修饰词、函数及可靠字段，FROM/JOIN 给可用库、表和视图，谓词与排序按表达式位置提供候选。限定库后只列该库可见的对象。SQL Server 两段式对象名按当前 Database 的 Schema 查找表、视图及可靠字段。别名点号后只列可靠对应字段；上下文不足时不猜测远端对象。候选名称与次要的种类或字段类型说明分列，已明确的作用域不重复显示；方向键选择，Enter、Tab 或鼠标接受，一次撤销恢复原输入。弹层先处理 Escape。"
+result = "普通输入两字符或显式请求显示原生候选；点号及关键子句后的空格按上下文触发。依据光标的语法位置筛选候选：语句起始给相符的关键字，SELECT 投影给通配符、适用的修饰词、函数及可靠字段，FROM/JOIN 给适用的库、Schema、表和视图，谓词与排序按表达式位置提供候选。限定库后只列该库可见的对象。PostgreSQL、MariaDB 和 MySQL 的 SELECT * 后提示 FROM。完整输入 FROM 后，PostgreSQL 提示当前数据库可见的 Schema，输入 Schema 和点号后提示该 Schema 内可见的表和视图。MariaDB 和 MySQL 按当前会话提示可用库、表和视图。SQL Server 两段式对象名按当前 Database 的 Schema 查找表、视图及可靠字段。别名点号后只列可靠对应字段；上下文不足时不猜测远端对象。候选名称与次要的种类或字段类型说明分列，已明确的作用域不重复显示；方向键选择，Enter、Tab 或鼠标接受，一次撤销恢复原输入。弹层先处理 Escape。"
 source = "src/sql_editor/completion.rs、src/tabs/assist.rs"
 
 [[component.interaction]]
@@ -667,8 +667,8 @@ source = "src/sql_editor/panel.rs"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "194bd7237fb0"
-evidence = "隔离 runner 的 test_29_sql_editor.py：原生键盘缩进、反缩进、行注释和撤销重做，反向逻辑行选择，独立横纵滚动，三档与深浅方案，查询标签历史隔离，ReadOnly 键鼠和 AT-SPI 拒绝编辑。Ctrl+Enter 与真实右键分别执行正反 Unicode 选区，独立 SQLite 回读仅命中两条选中语句，且本地编辑零额外业务 RPC。 S19-R1 定向复验原生编辑、深浅状态切换、双向滚动、真实 Unicode 选区执行及分屏专注恢复。 S20 隔离 test_30_sql_completion.py、test_30_completion_lifecycle.py、test_30_editor_panel.py 和两个 MariaDB probe 核对原生键鼠与撤销、两类真实数据库、元数据迟到/失效、局部查找替换和跳行。S20-R1 在真实 SQLite 和 MariaDB 逐页对比原生候选名称与数量，核对投影、限定库及别名、JOIN ON 作用域、DISTINCT 替换边界、非首行鼠标接受和一次撤销。 S21-R1 test_30_editor_panel.py 和 test_31_sql_cancel.py 核对 Ctrl+F 焦点分派、已有查找回焦、Esc 先处理局部对象及 S20 保真格式化。 S21-R2 tests/ui/linux/results/run.7uLddtcR/report.json 核对查找默认折叠、鼠标导航、正则及替换、焦点及 Escape。 S21-R3 tests/ui/linux/results/run.Z9pTX62i/report.json 复验 Ctrl+F 焦点分派、查找 Escape 与格式化撤销。 S30 test_45_structure_linkage.py::test_other_query_tabs_get_fresh_completion_after_structure_change 核对 SQL 改列后另一查询标签取得新字段；completion_invalidation_respects_qualified_relations_and_view_dependencies 验证跨库限定、同库其它表及依赖视图匹配。 SQL Server 2022/2025 实测 Schema 补全、GO 批次结构变更、同作用域缓存先命中再失效及树与 Objects 重读。"
+spec_hash = "211ab6ba0a62"
+evidence = "隔离 runner 的 test_29_sql_editor.py：原生键盘缩进、反缩进、行注释和撤销重做，反向逻辑行选择，独立横纵滚动，三档与深浅方案，查询标签历史隔离，ReadOnly 键鼠和 AT-SPI 拒绝编辑。Ctrl+Enter 与真实右键分别执行正反 Unicode 选区，独立 SQLite 回读仅命中两条选中语句，且本地编辑零额外业务 RPC。 S19-R1 定向复验原生编辑、深浅状态切换、双向滚动、真实 Unicode 选区执行及分屏专注恢复。 S20 隔离 test_30_sql_completion.py、test_30_completion_lifecycle.py、test_30_editor_panel.py 和两个 MariaDB probe 核对原生键鼠与撤销、两类真实数据库、元数据迟到/失效、局部查找替换和跳行。S20-R1 在真实 SQLite 和 MariaDB 逐页对比原生候选名称与数量，核对投影、限定库及别名、JOIN ON 作用域、DISTINCT 替换边界、非首行鼠标接受和一次撤销。 S21-R1 test_30_editor_panel.py 和 test_31_sql_cancel.py 核对 Ctrl+F 焦点分派、已有查找回焦、Esc 先处理局部对象及 S20 保真格式化。 S21-R2 tests/ui/linux/results/run.7uLddtcR/report.json 核对查找默认折叠、鼠标导航、正则及替换、焦点及 Escape。 S21-R3 tests/ui/linux/results/run.Z9pTX62i/report.json 复验 Ctrl+F 焦点分派、查找 Escape 与格式化撤销。 S30 test_45_structure_linkage.py::test_other_query_tabs_get_fresh_completion_after_structure_change 核对 SQL 改列后另一查询标签取得新字段；completion_invalidation_respects_qualified_relations_and_view_dependencies 验证跨库限定、同库其它表及依赖视图匹配。 SQL Server 2022/2025 实测 Schema 补全、GO 批次结构变更、同作用域缓存先命中再失效及树与 Objects 重读。 隔离 d03_postgresql_routing_probe.py::test_postgresql_from_completion_uses_current_database_schemas 验证 FROM、当前库的 Schema、限定表及查询结果。 隔离 s20_mariadb_completion_probe.py::test_mysql_family_from_completion 在 MariaDB 11.4.13、MySQL 8.4.13 核对 FROM、对象候选及库名前缀。"
 
 [[component]]
 id = "tabs.query.editor.status"

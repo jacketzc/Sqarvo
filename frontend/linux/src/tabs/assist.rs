@@ -481,13 +481,15 @@ fn install_editor(
                         let mut seen = std::collections::HashSet::new();
                         candidates
                             .retain(|c| seen.insert((c.kind, c.text.clone(), c.detail.clone())));
-                        if analysis.adjacent_word {
-                            for c in &mut candidates {
-                                if c.text
+                        for c in &mut candidates {
+                            if analysis.leading_space {
+                                c.text.insert(0, ' ');
+                            }
+                            if analysis.adjacent_word
+                                && c.text
                                     .ends_with(|ch: char| ch == '_' || ch.is_alphanumeric())
-                                {
-                                    c.text.push(' ');
-                                }
+                            {
+                                c.text.push(' ');
                             }
                         }
                         (Instant::now() <= deadline).then_some(Batch {
