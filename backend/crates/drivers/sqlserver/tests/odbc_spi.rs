@@ -66,7 +66,10 @@ async fn scalar(session: &dyn DriverSession, sql: &str) -> Value {
 }
 
 async fn execute(session: &dyn DriverSession, sql: &str) {
-    session.execute(query(sql, 128)).await.unwrap();
+    session
+        .execute(query(sql, 128))
+        .await
+        .unwrap_or_else(|error| panic!("fixture statement {sql:?}: {}", error.message()));
 }
 
 #[tokio::test]
@@ -86,7 +89,7 @@ async fn connects_with_tls_and_reports_classified_failures() {
     let session = driver.connect(&params, Some(&secret)).await.unwrap();
     testkit::session_context_is_honest(&*session, Some(&fixture.database), true)
         .await
-        .unwrap();
+        .unwrap_or_else(|error| panic!("session context: {}", error.message()));
     let spid = scalar(&*session, "SELECT @@SPID").await;
     assert!(matches!(spid, Value::Int(_)));
     let bad_password = Secret::new("disposable-incorrect-password");
@@ -287,7 +290,7 @@ async fn observes_transaction_terminal_states_on_the_physical_session() {
     };
     testkit::transaction_commit_and_rollback_are_atomic(&*session, &probe)
         .await
-        .unwrap();
+        .unwrap_or_else(|error| panic!("transaction conformance: {}", error.message()));
     testkit::commit_and_rollback_are_idempotent(&*session)
         .await
         .unwrap();
@@ -306,13 +309,21 @@ async fn observes_transaction_terminal_states_on_the_physical_session() {
         isolation: IsolationLevel::Unspecified,
     };
     let id = session.begin_transaction(options).await.unwrap();
-    let bad = "BEGIN TRY INSERT INTO #spi_doomed VALUES (1); END TRY BEGIN CATCH IF XACT_STATE() <> -1 THROW; END CATCH";
-    execute(&*session, bad).await;
+    execute(&*session, "INSERT INTO #spi_doomed VALUES (2)").await;
+    let bad = "BEGIN TRY INSERT INTO #spi_doomed VALUES (1); END TRY \
+               BEGIN CATCH SELECT CONVERT(int, XACT_STATE()) AS transaction_state; END CATCH";
+    let error = session.execute(query(bad, 128)).await.unwrap_err();
+    assert_eq!(error.code(), ErrorCode::TRANSACTION_FAILED);
     assert_eq!(
         session.commit_transaction(&id).await.unwrap_err().code(),
         ErrorCode::TRANSACTION_FAILED
     );
     session.rollback_transaction(&id).await.unwrap();
+    assert_eq!(scalar(&*session, "SELECT @@TRANCOUNT").await, Value::Int(0));
+    assert_eq!(
+        scalar(&*session, "SELECT COUNT(*) FROM #spi_doomed WHERE n = 2").await,
+        Value::Int(0)
+    );
     let id = session.begin_transaction(options).await.unwrap();
     execute(&*session, "BEGIN TRANSACTION").await;
     assert_eq!(

@@ -103,6 +103,11 @@ fn classify(state: [u8; 5], native: i32, tls: bool) -> Option<Error> {
             ErrorCategory::FailedPrecondition,
             "SQL Server rejected a NULL value",
         ),
+        (_, 3998) => (
+            ErrorCode::TRANSACTION_FAILED,
+            ErrorCategory::FailedPrecondition,
+            "SQL Server rolled back an uncommittable transaction at the end of the batch",
+        ),
         (b"07001" | b"07002" | b"07006" | [b'2', b'2', ..], _) => (
             SQL_FAILED,
             ErrorCategory::InvalidArgument,

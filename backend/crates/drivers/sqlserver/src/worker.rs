@@ -383,13 +383,21 @@ impl<'conn> Worker<'conn> {
     ) -> Result<T> {
         let mut stmt = StatementHandle::new(self.conn, 5)?;
         stmt.execute(op, sql, None)?;
-        if check(stmt.stmt.num_result_cols(), &stmt.stmt)? != width || !stmt.fetch(op)? {
-            return Err(unexpected());
+        let observed_width = check(stmt.stmt.num_result_cols(), &stmt.stmt)?;
+        if observed_width != width {
+            return Err(Error::internal(format!(
+                "SQL Server control response has {observed_width} columns, expected {width}"
+            )));
+        }
+        if !stmt.fetch(op)? {
+            return Err(Error::internal("SQL Server control response has no row"));
         }
         // Control queries have a fixed shape. Fetch their known ODBC C types directly.
         let row = decode(&mut stmt)?;
         if stmt.fetch(op)? || stmt.more(op)? {
-            return Err(unexpected());
+            return Err(Error::internal(
+                "SQL Server control response has additional results",
+            ));
         }
         Ok(row)
     }
@@ -416,14 +424,18 @@ impl<'conn> Worker<'conn> {
             let state = control_int(stmt, op, 1)?.ok_or_else(unexpected)?;
             let depth = control_int(stmt, op, 2)?.ok_or_else(unexpected)?;
             let native_id = control_int(stmt, op, 3)?;
-            let state = TransactionState::from_observation(
-                i16::try_from(state).map_err(|_| unexpected())?,
+            // ODBC's autocommit SELECT can itself be committable while there
+            // is no explicit transaction. At depth zero it cannot be a
+            // transaction that survives this control statement.
+            let explicit_state = if (state, depth) == (1, 0) { 0 } else { state };
+            let decoded = TransactionState::from_observation(
+                i16::try_from(explicit_state).map_err(|_| unexpected())?,
                 i32::try_from(depth).map_err(|_| unexpected())?,
             )?;
-            if (state == TransactionState::Inactive) != native_id.is_none() {
+            if (decoded == TransactionState::Inactive) != native_id.is_none() {
                 return Err(outcome_unknown());
             }
-            Ok((state, native_id))
+            Ok((decoded, native_id))
         })
     }
 
@@ -609,7 +621,9 @@ impl<'conn> Worker<'conn> {
 fn control_int(stmt: &mut StatementHandle<'_>, op: &Operation, index: u16) -> Result<Option<i64>> {
     let mut value = Nullable::<i64>::null();
     if stmt.get(op, index, &mut value)? {
-        return Err(unexpected());
+        return Err(Error::internal(
+            "SQL Server integer control field was truncated",
+        ));
     }
     Ok(value.into_opt())
 }
