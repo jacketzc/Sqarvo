@@ -60,7 +60,12 @@ const TLS_FAILED: ErrorCode = ErrorCode::from_static("sqlserver.tls_failed");
 const CONNECTION_FAILED: ErrorCode = ErrorCode::from_static("sqlserver.connection_failed");
 const SQL_FAILED: ErrorCode = ErrorCode::from_static("sqlserver.statement_failed");
 
-fn classify(state: [u8; 5], native: i32, tls: bool) -> Option<Error> {
+fn classify(state: [u8; 5], native: i32, message: &[u16], connecting: bool) -> Option<Error> {
+    let odbc_missing = (
+        ODBC_MISSING,
+        ErrorCategory::Unavailable,
+        "Microsoft ODBC Driver 18 for SQL Server is unavailable",
+    );
     let (code, category, message) = match (&state, native) {
         (b"HY008", _) => return Some(cancelled()),
         (b"HYT00" | b"HYT01", _) => (
@@ -68,11 +73,10 @@ fn classify(state: [u8; 5], native: i32, tls: bool) -> Option<Error> {
             ErrorCategory::Timeout,
             "SQL Server operation timed out",
         ),
-        (b"IM002" | b"IM003" | b"IM004" | b"IM005", _) => (
-            ODBC_MISSING,
-            ErrorCategory::Unavailable,
-            "Microsoft ODBC Driver 18 for SQL Server is unavailable",
-        ),
+        (b"IM002" | b"IM003" | b"IM004" | b"IM005", _) => odbc_missing,
+        // unixODBC reports loader failures as a general warning regardless of how
+        // the library was named. Require its Driver Manager prefix on connect.
+        (b"01000", 0) if connecting && unixodbc_driver_load_failed(message) => odbc_missing,
         (b"28000", _) | (_, 18456 | 18452) => (
             LOGIN_FAILED,
             ErrorCategory::Unauthenticated,
@@ -113,7 +117,7 @@ fn classify(state: [u8; 5], native: i32, tls: bool) -> Option<Error> {
             ErrorCategory::InvalidArgument,
             "SQL Server rejected a value or parameter",
         ),
-        ([b'0', b'8', ..], _) if tls => (
+        ([b'0', b'8', ..], _) if tls_diagnostic(message) => (
             TLS_FAILED,
             ErrorCategory::Unavailable,
             "SQL Server TLS verification or negotiation failed",
@@ -133,14 +137,22 @@ pub(super) fn connection_lost(error: &Error) -> bool {
 }
 
 fn diagnostic(handle: &impl AnyHandle) -> Error {
+    read_diagnostic(handle, false)
+}
+
+fn read_diagnostic(handle: &impl AnyHandle, connecting: bool) -> Error {
     for index in 1..=8 {
-        // Diagnostic text is inspected locally for TLS classification and never emitted.
+        // Diagnostic text is inspected locally and never emitted.
         let mut message = Zeroizing::new([0_u16; 512]);
         let Some(record) = handle.diagnostic_record(index, &mut message[..]) else {
             break;
         };
-        let tls = record.state.0.starts_with(b"08") && tls_diagnostic(&message[..]);
-        if let Some(error) = classify(record.state.0, record.native_error, tls) {
+        if let Some(error) = classify(
+            record.state.0,
+            record.native_error,
+            &message[..],
+            connecting,
+        ) {
             return error;
         }
     }
@@ -149,6 +161,13 @@ fn diagnostic(handle: &impl AnyHandle) -> Error {
         ErrorCategory::FailedPrecondition,
         "SQL Server did not complete the operation",
     )
+}
+
+fn unixodbc_driver_load_failed(message: &[u16]) -> bool {
+    const PREFIX: &str = "[unixODBC][Driver Manager]Can't open lib '";
+    message
+        .get(..PREFIX.len())
+        .is_some_and(|message| message.iter().copied().eq(PREFIX.encode_utf16()))
 }
 
 fn tls_diagnostic(message: &[u16]) -> bool {
@@ -311,7 +330,7 @@ pub(super) fn connect(env: &Environment, config: Zeroizing<Vec<u16>>) -> Result<
     };
     drop(config);
     if !successful(status) {
-        return Err(diagnostic(&conn));
+        return Err(read_diagnostic(&conn, true));
     }
     let conn = Connected(conn);
     let name = info(&conn.0, InfoType::DriverName)?.to_ascii_lowercase();
@@ -579,13 +598,16 @@ mod tests {
 
     #[test]
     fn classifies_diagnostics_without_forwarding_native_text() {
-        assert_eq!(classify(*b"IM002", 0, false).unwrap().code(), ODBC_MISSING);
         assert_eq!(
-            classify(*b"HY008", 0, false).unwrap().code(),
+            classify(*b"IM002", 0, &[], true).unwrap().code(),
+            ODBC_MISSING
+        );
+        assert_eq!(
+            classify(*b"HY008", 0, &[], false).unwrap().code(),
             ErrorCode::QUERY_CANCELLED
         );
         assert_eq!(
-            classify(*b"28000", 18456, false).unwrap().code(),
+            classify(*b"28000", 18456, &[], true).unwrap().code(),
             LOGIN_FAILED
         );
         assert!(tls_diagnostic(
@@ -598,5 +620,29 @@ mod tests {
                 .encode_utf16()
                 .collect::<Vec<_>>()
         ));
+    }
+
+    #[test]
+    fn unixodbc_load_failure_requires_connection_phase_and_manager_diagnostic() {
+        let message: Vec<_> = "[unixODBC][Driver Manager]Can't open lib 'private-library.so'"
+            .encode_utf16()
+            .collect();
+        let error = classify(*b"01000", 0, &message, true).unwrap();
+        assert_eq!(error.code(), ODBC_MISSING);
+        assert_eq!(error.category(), ErrorCategory::Unavailable);
+        assert!(!error.message().contains("private-library.so"));
+        assert!(classify(*b"01000", 0, &message, false).is_none());
+        assert!(classify(*b"01000", 42, &message, true).is_none());
+        assert!(classify(*b"01004", 0, &message, true).is_none());
+
+        let driver_warning: Vec<_> =
+            "[unixODBC][Microsoft][ODBC Driver 18 for SQL Server]Can't open lib '"
+                .encode_utf16()
+                .collect();
+        assert!(classify(*b"01000", 0, &driver_warning, true).is_none());
+        let manager_warning: Vec<_> = "[unixODBC][Driver Manager]General warning"
+            .encode_utf16()
+            .collect();
+        assert!(classify(*b"01000", 0, &manager_warning, true).is_none());
     }
 }

@@ -130,6 +130,21 @@ async fn assert_auth(socket: &Path, token: &str, stale: Option<&str>) {
         .metadata_mut()
         .insert("x-sqarvo-token", token.parse().unwrap());
     assert!(client.get_version(request).await.is_ok());
+
+    let mut request = Request::new(Empty {});
+    request
+        .metadata_mut()
+        .insert("x-sqarvo-token", token.parse().unwrap());
+    let drivers = client
+        .list_drivers(request)
+        .await
+        .unwrap()
+        .into_inner()
+        .drivers;
+    assert_eq!(
+        drivers.iter().any(|driver| driver.driver_id == "sqlserver"),
+        cfg!(feature = "odbc18")
+    );
 }
 
 fn mode(path: &Path) -> u32 {

@@ -42,6 +42,17 @@ impl DriverRegistry {
         registry
     }
 
+    /// Load the backend's built-ins with SQL Server. ODBC is opened during a connection request.
+    #[cfg(feature = "odbc18")]
+    #[must_use]
+    pub fn with_odbc18() -> Self {
+        let mut registry = Self::with_builtin_drivers();
+        registry
+            .register(Arc::new(sqarvo_driver_sqlserver::SqlServerDriver::new()))
+            .expect("Failed to register the built-in SQL Server driver");
+        registry
+    }
+
     /// 注册驱动。重复的驱动 ID 被视为错误，避免静默覆盖。
     pub fn register(&mut self, driver: Arc<dyn Driver>) -> Result<()> {
         let id = driver.descriptor().id.clone();
@@ -224,7 +235,12 @@ mod tests {
     #[test]
     fn builtin_registry_contains_file_and_network_drivers() {
         let registry = DriverRegistry::with_builtin_drivers();
-        assert_eq!(registry.len(), 4);
+        let descriptors = registry.descriptors();
+        let ids: Vec<_> = descriptors
+            .iter()
+            .map(|descriptor| descriptor.id.as_str())
+            .collect();
+        assert_eq!(ids, ["mariadb", "mysql", "postgresql", "sqlite"]);
         assert!(registry.get(&DriverId::new("sqlite").unwrap()).is_some());
         let mysql = registry.get(&DriverId::new("mysql").unwrap()).unwrap();
         assert_eq!(mysql.descriptor().display_name, "MySQL");
@@ -238,5 +254,19 @@ mod tests {
         assert!(mariadb.descriptor().capabilities.query_cancellation);
         // #188：ADR 0006 长期策略落地，MariaDB 多语句能力位翻真。
         assert!(mariadb.descriptor().capabilities.multiple_statements);
+    }
+
+    #[cfg(feature = "odbc18")]
+    #[test]
+    fn backend_odbc18_registry_also_includes_sqlserver() {
+        let descriptors = DriverRegistry::with_odbc18().descriptors();
+        let ids: Vec<_> = descriptors
+            .iter()
+            .map(|driver| driver.id.as_str())
+            .collect();
+        assert_eq!(
+            ids,
+            ["mariadb", "mysql", "postgresql", "sqlite", "sqlserver"]
+        );
     }
 }

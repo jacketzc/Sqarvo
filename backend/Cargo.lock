@@ -2823,6 +2823,7 @@ dependencies = [
  "sqarvo-driver-mariadb",
  "sqarvo-driver-postgresql",
  "sqarvo-driver-sqlite",
+ "sqarvo-driver-sqlserver",
  "tokio",
 ]
 
