@@ -388,25 +388,26 @@ fn verify_detailed_page_and_snapshot_cleanup(stdio: &mut Stdio, database: &str) 
     assert_eq!(stdio.reader(SESSION_INFO)["rows"][0][0], pid);
 }
 
+fn catalog_fixture_process(database: &str, container: &str) -> Command {
+    let mut command = Command::new("podman");
+    command.args([
+        "exec",
+        "-i",
+        container,
+        "sh",
+        "-ec",
+        r#"database="$1"; shift; exec psql -XAtq -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$database" "$@""#,
+        "sh",
+        database,
+    ]);
+    command
+}
+
 fn verify_inflight_metadata_cleanup(stdio: &mut Stdio, database: &str, container: &str) {
     assert!(container.starts_with("sqarvo-") && database.starts_with("sqarvo_mcp_pg_"));
-    let admin = || {
-        let mut command = Command::new("podman");
-        command.args([
-            "exec",
-            "-i",
-            container,
-            "sh",
-            "-ec",
-            r#"database="$1"; shift; exec psql -XAtq -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$database" "$@""#,
-            "sh",
-            database,
-        ]);
-        command
-    };
     // Open and warm the observer before locking the system catalog so its login
     // and view expansion do not wait on the same lock as the request.
-    let mut observer = admin()
+    let mut observer = catalog_fixture_process(database, container)
         .stdin(ProcessStdio::piped())
         .stdout(ProcessStdio::piped())
         .spawn()
@@ -430,8 +431,8 @@ fn verify_inflight_metadata_cleanup(stdio: &mut Stdio, database: &str, container
     let waiting = "SELECT coalesce((SELECT pid::text FROM pg_stat_activity \
          WHERE usename='sqarvo_mcp_fixture_reader' AND datname=current_database() \
          AND wait_event_type='Lock' AND wait_event='relation' AND xact_start IS NOT NULL LIMIT 1), '')";
-    assert!(scalar(waiting).is_empty());
-    let mut locker = admin()
+    assert_eq!(scalar(waiting), "");
+    let mut locker = catalog_fixture_process(database, container)
         .stdin(ProcessStdio::piped())
         .stdout(ProcessStdio::piped())
         .spawn()
@@ -490,10 +491,10 @@ fn verify_inflight_metadata_cleanup(stdio: &mut Stdio, database: &str, container
     let restored = stdio.reader(SESSION_INFO)["rows"][0][0].as_i64().unwrap();
     assert_ne!(restored, pid);
     assert_eq!(
-        scalar(&format!(
+        scalar(
             "SELECT count(*) FROM pg_stat_activity WHERE usename='sqarvo_mcp_fixture_reader' \
-         AND state='idle in transaction'"
-        )),
+             AND state='idle in transaction'"
+        ),
         "0"
     );
     drop(observer_input);

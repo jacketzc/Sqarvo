@@ -232,36 +232,15 @@ pub(crate) async fn list_tables_with_cancel(
         if profile.params.driver_id.as_str() == crate::policy::sqlserver::DRIVER_ID {
             let database = require_non_empty(&params.database, "database")?.to_owned();
             let schema = optional_trimmed(&params.schema).map(str::to_owned);
-            let lookup_database = database.clone();
-            let lookup_schema = schema.clone();
-            let page_size = access.limits().max_rows.min(MAX_PAGE_SIZE);
-            let page = access
-                .run_metadata_on_profile(
-                    &profile,
-                    cancellation,
-                    deadline,
-                    move |handle, read| async move {
-                        let parent = sqlserver::schema_ref(
-                            &handle,
-                            &lookup_database,
-                            lookup_schema.as_deref(),
-                            &read,
-                        )
-                        .await?;
-                        handle
-                            .list_children_for_read(
-                                Some(parent),
-                                &sqlserver::table_filter(None),
-                                &PageRequest {
-                                    page_size,
-                                    page_token: None,
-                                },
-                                &read,
-                            )
-                            .await
-                    },
-                )
-                .await?;
+            let page = list_sqlserver_tables(
+                access,
+                &profile,
+                database.clone(),
+                schema.clone(),
+                deadline,
+                cancellation,
+            )
+            .await?;
             (page, database, schema)
         } else {
             let database = params.database.clone();
@@ -327,6 +306,39 @@ pub(crate) async fn list_tables_with_cancel(
         }
     }
     Ok(output)
+}
+
+async fn list_sqlserver_tables(
+    access: &AccessService,
+    profile: &sqarvo_local_store::ConnectionProfile,
+    database: String,
+    schema: Option<String>,
+    deadline: tokio::time::Instant,
+    cancellation: &CancellationToken,
+) -> Result<sqarvo_driver_api::Page<sqarvo_driver_api::ObjectNode>> {
+    let page_size = access.limits().max_rows.min(MAX_PAGE_SIZE);
+    access
+        .run_metadata_on_profile(
+            profile,
+            cancellation,
+            deadline,
+            move |handle, read| async move {
+                let parent =
+                    sqlserver::schema_ref(&handle, &database, schema.as_deref(), &read).await?;
+                handle
+                    .list_children_for_read(
+                        Some(parent),
+                        &sqlserver::table_filter(None),
+                        &PageRequest {
+                            page_size,
+                            page_token: None,
+                        },
+                        &read,
+                    )
+                    .await
+            },
+        )
+        .await
 }
 
 fn is_postgresql(handle: &SessionHandle) -> bool {

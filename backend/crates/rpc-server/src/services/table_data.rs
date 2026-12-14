@@ -216,6 +216,33 @@ impl Drop for SnapshotRegistration {
     }
 }
 
+fn row_change_results(
+    report: &sqarvo_driver_api::RowChangeReport,
+    refreshed: Vec<(usize, sqarvo_driver_api::Row)>,
+) -> Vec<RowChangeResult> {
+    let mut refreshed = refreshed.into_iter().peekable();
+    report
+        .results
+        .iter()
+        .map(|result| {
+            let refreshed_browse_row = refreshed
+                .next_if(|(index, _)| *index == result.index)
+                .and_then(|(_, row)| {
+                    // The database has settled the write. Failure to encode
+                    // a refreshed row must not replace its confirmed outcome.
+                    mapping::rows_to_proto(&[row]).ok()?.pop()
+                });
+            RowChangeResult {
+                change_index: u32::try_from(result.index).unwrap_or(u32::MAX),
+                outcome: outcome_to_proto(&result.outcome) as i32,
+                rows_affected: result.rows_affected(),
+                message: outcome_message(&result.outcome),
+                refreshed_browse_row,
+            }
+        })
+        .collect()
+}
+
 fn snapshot_terminal(
     snapshot: sqarvo_common::Result<bool>,
     explicit_cancel: bool,
@@ -556,27 +583,7 @@ impl TableDataService for TableDataServiceImpl {
         //
         // 被取消时驱动一定回 `results = []`：已执行的行都回滚了，把它们报成「已应用」
         // 会让界面显示「改了 N 行」而库里一行没动（ADR 0018）。
-        let mut refreshed = refreshed.into_iter().peekable();
-        let results = report
-            .results
-            .iter()
-            .map(|result| {
-                let refreshed_browse_row = refreshed
-                    .next_if(|(index, _)| *index == result.index)
-                    .and_then(|(_, row)| {
-                        // The database has settled the write. Failure to encode
-                        // a refreshed row must not replace its confirmed outcome.
-                        mapping::rows_to_proto(&[row]).ok()?.pop()
-                    });
-                RowChangeResult {
-                    change_index: u32::try_from(result.index).unwrap_or(u32::MAX),
-                    outcome: outcome_to_proto(&result.outcome) as i32,
-                    rows_affected: result.rows_affected(),
-                    message: outcome_message(&result.outcome),
-                    refreshed_browse_row,
-                }
-            })
-            .collect();
+        let results = row_change_results(&report, refreshed);
 
         Ok(Response::new(ApplyRowChangesResponse {
             results,

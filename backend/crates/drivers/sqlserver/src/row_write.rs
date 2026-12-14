@@ -659,40 +659,14 @@ impl Table {
         // Only the physical primary key goes into OUTPUT. The native key also
         // covers server-side value conversion and persisted computed keys.
         let renewed = if capture {
-            if returned.len() != keys.len()
-                || returned
-                    .iter()
-                    .any(|cell| cell.truncated || cell.is_null() || !comparable(&cell.value))
-            {
-                return Err(read_only(
-                    "SQL Server could not return a complete updated key",
-                ));
-            }
-            let new_key = returned.iter().map(|cell| cell.value.clone()).collect();
-            let original_columns = original_positions
-                .iter()
-                .map(|&position| projection[position])
-                .collect::<Vec<_>>()
-                .join(", ");
-            let sql = format!(
-                "SELECT {original_columns} FROM {} WHERE {predicate}",
-                self.sql
-            );
-            worker
-                .read_internal(batch.op, &sql, new_key, 1)?
-                .pop()
-                .filter(|row| {
-                    row.len() == originals.len()
-                        && row
-                            .iter()
-                            .all(|cell| !cell.truncated && comparable(&cell.value))
-                        && returned.iter().enumerate().all(|(key_position, returned)| {
-                            original_positions
-                                .iter()
-                                .position(|&position| position == key_position)
-                                .is_some_and(|position| identical(&row[position], &returned.value))
-                        })
-                })
+            self.read_updated_row(
+                worker,
+                batch.op,
+                &predicate,
+                &projection,
+                &original_positions,
+                &returned,
+            )?
         } else {
             if !matches!(returned.as_slice(), [cell] if cell.value == Value::Int(1)) {
                 return Err(unexpected());
@@ -701,6 +675,52 @@ impl Table {
         };
         Ok((classify_rows_affected(expected, 1), renewed))
     }
+
+    fn read_updated_row(
+        &self,
+        worker: &Worker<'_>,
+        op: &Operation,
+        predicate: &str,
+        projection: &[&str],
+        original_positions: &[usize],
+        returned: &[Cell],
+    ) -> Result<Option<Row>> {
+        if returned.len() != self.key.len()
+            || returned
+                .iter()
+                .any(|cell| cell.truncated || cell.is_null() || !comparable(&cell.value))
+        {
+            return Err(read_only(
+                "SQL Server could not return a complete updated key",
+            ));
+        }
+        let new_key = returned.iter().map(|cell| cell.value.clone()).collect();
+        let original_columns = original_positions
+            .iter()
+            .map(|&position| projection[position])
+            .collect::<Vec<_>>()
+            .join(", ");
+        let sql = format!(
+            "SELECT {original_columns} FROM {} WHERE {predicate}",
+            self.sql
+        );
+        Ok(worker
+            .read_internal(op, &sql, new_key, 1)?
+            .pop()
+            .filter(|row| {
+                row.len() == original_positions.len()
+                    && row
+                        .iter()
+                        .all(|cell| !cell.truncated && comparable(&cell.value))
+                    && returned.iter().enumerate().all(|(key_position, returned)| {
+                        original_positions
+                            .iter()
+                            .position(|&position| position == key_position)
+                            .is_some_and(|position| identical(&row[position], &returned.value))
+                    })
+            }))
+    }
+
     fn change_statement(
         &self,
         change: &RowChange,
