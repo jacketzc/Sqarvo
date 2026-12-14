@@ -34,9 +34,35 @@ pub(crate) struct Change {
     rename: Option<(ObjectRef, ObjectRef)>,
     // SQL can resolve differently cased identifiers. Service receipts retain exact names.
     sql_names: bool,
+    pub(crate) sql_server_hints: bool,
 }
 
 impl Change {
+    fn candidate_name(&self, left: &str, right: &str) -> bool {
+        left == right
+            || (self.sql_names && left.eq_ignore_ascii_case(right))
+            || (self.sql_server_hints
+                && (!left.is_ascii() || !right.is_ascii())
+                && left.to_lowercase() == right.to_lowercase())
+    }
+
+    /// Hint matching may retire several case variants. The caller reloads each
+    /// stored reference on its own verified session, regardless of collation.
+    pub(crate) fn affects_sql_server_scope(&self, scope: &ObjectRef, kinds: &[ObjectKind]) -> bool {
+        let Some(database) = crate::backend::database_scope::database(scope) else {
+            return false;
+        };
+        self.catalogs
+            .iter()
+            .any(|catalog| self.candidate_name(catalog, database))
+            || (scope.kind == ObjectKind::Schema as i32
+                && self.objects.iter().any(|target| {
+                    self.candidate_name(database, &target.catalog)
+                        && self.candidate_name(&scope.name, &target.schema)
+                        && ObjectKind::try_from(target.kind).is_ok_and(|kind| kinds.contains(&kind))
+                }))
+    }
+
     /// An unresolved preview may read any source table in its bound catalog.
     pub(super) fn affects_view_data_preview(
         &self,
@@ -45,8 +71,8 @@ impl Change {
         sqlite: bool,
     ) -> bool {
         let same_catalog = |candidate: &str| {
-            catalog == candidate
-                || ((sqlite || self.sql_names) && catalog.eq_ignore_ascii_case(candidate))
+            self.candidate_name(catalog, candidate)
+                || (sqlite && catalog.eq_ignore_ascii_case(candidate))
         };
         self.catalogs
             .iter()
@@ -64,21 +90,19 @@ impl Change {
     }
 
     pub(crate) fn matches(&self, reference: &ObjectRef) -> bool {
-        self.catalogs.iter().any(|catalog| {
-            catalog == &reference.catalog
-                || (self.sql_names && catalog.eq_ignore_ascii_case(&reference.catalog))
-        }) || (reference.kind == ObjectKind::View as i32
-            && self.views_in_catalogs.iter().any(|catalog| {
-                catalog == &reference.catalog
-                    || (self.sql_names && catalog.eq_ignore_ascii_case(&reference.catalog))
-            }))
+        self.catalogs
+            .iter()
+            .any(|catalog| self.candidate_name(catalog, &reference.catalog))
+            || (reference.kind == ObjectKind::View as i32
+                && self
+                    .views_in_catalogs
+                    .iter()
+                    .any(|catalog| self.candidate_name(catalog, &reference.catalog)))
             || self.objects.iter().any(|target| {
                 target.kind == reference.kind
-                    && target.schema == reference.schema
-                    && ((target.catalog == reference.catalog && target.name == reference.name)
-                        || (self.sql_names
-                            && target.catalog.eq_ignore_ascii_case(&reference.catalog)
-                            && target.name.eq_ignore_ascii_case(&reference.name)))
+                    && self.candidate_name(&target.catalog, &reference.catalog)
+                    && self.candidate_name(&target.schema, &reference.schema)
+                    && self.candidate_name(&target.name, &reference.name)
             })
     }
 
@@ -87,22 +111,31 @@ impl Change {
         catalog: &str,
         lookup: &crate::backend::assist::Lookup,
         resolved: Option<&[ObjectRef]>,
+        driver: Option<&str>,
     ) -> bool {
-        let same_catalog = |candidate: &str, target: &str| {
-            candidate == target || (self.sql_names && candidate.eq_ignore_ascii_case(target))
-        };
+        let sql_server = driver == Some(crate::backend::database_scope::SQL_SERVER);
+        let same_name = |candidate: &str, target: &str| self.candidate_name(candidate, target);
         let broad = |candidate: &str| {
             self.catalogs
                 .iter()
-                .any(|target| same_catalog(candidate, target))
+                .any(|target| same_name(candidate, target))
+        };
+        let matches_scope = |database: &str, schema: Option<&str>, object: &ObjectRef| {
+            same_name(database, &object.catalog)
+                && schema.is_none_or(|schema| same_name(schema, &object.schema))
         };
         match &lookup.scope {
             Scope::Local => false,
             Scope::Objects(qualified) => {
-                let candidate = qualified.as_deref().unwrap_or(catalog);
-                broad(candidate)
+                let qualifier = qualified.as_deref();
+                let (database, schema) = if sql_server {
+                    (catalog, Some(qualifier.unwrap_or("dbo")))
+                } else {
+                    (qualifier.unwrap_or(catalog), None)
+                };
+                broad(database)
                     || self.objects.iter().any(|object| {
-                        same_catalog(candidate, &object.catalog)
+                        matches_scope(database, schema, object)
                             && object
                                 .name
                                 .to_lowercase()
@@ -112,19 +145,22 @@ impl Change {
             Scope::Fields { relations, .. } => {
                 resolved.is_some_and(|objects| objects.iter().any(|object| self.matches(object)))
                     || relations.iter().any(|relation| {
-                        let candidate = relation.catalog.as_deref().unwrap_or(catalog);
-                        broad(candidate)
+                        let qualifier = relation.catalog.as_deref();
+                        let (database, schema) = if sql_server {
+                            (catalog, qualifier)
+                        } else {
+                            (qualifier.unwrap_or(catalog), None)
+                        };
+                        broad(database)
                             || self.objects.iter().any(|object| {
-                                same_catalog(candidate, &object.catalog)
-                                    && (object.name == relation.name
-                                        || (self.sql_names
-                                            && object.name.eq_ignore_ascii_case(&relation.name)))
+                                matches_scope(database, schema, object)
+                                    && same_name(&object.name, &relation.name)
                             })
                             || (resolved.is_none()
                                 && self
                                     .views_in_catalogs
                                     .iter()
-                                    .any(|target| same_catalog(candidate, target)))
+                                    .any(|target| same_name(database, target)))
                     })
             }
         }
@@ -352,10 +388,11 @@ fn query_structure_change(
     hints: &[StructureHint],
     count: usize,
 ) -> Change {
-    let postgresql = driver == crate::backend::postgresql::DRIVER_ID;
+    let postgresql = driver == crate::backend::database_scope::DRIVER_ID;
     // PostgreSQL's analyzer folds unquoted names and preserves quoted case.
     let mut change = Change {
         sql_names: !postgresql,
+        sql_server_hints: driver == crate::backend::database_scope::SQL_SERVER,
         ..Default::default()
     };
     let mut add_catalog = |catalog: &str| {
@@ -481,19 +518,93 @@ mod tests {
             views_in_catalogs: vec!["north".to_owned()],
             ..Default::default()
         };
-        assert!(change.affects_completion("south", &fields("north", "supply"), None));
-        assert!(!change.affects_completion("north", &fields("south", "supply"), None));
+        assert!(change.affects_completion("south", &fields("north", "supply"), None, None));
+        assert!(!change.affects_completion("north", &fields("south", "supply"), None, None));
         assert!(!change.affects_completion(
             "north",
             &fields("north", "peer"),
             Some(&[table("north", "peer")]),
+            None,
         ));
         let view = ObjectRef {
             kind: ObjectKind::View as i32,
             ..table("north", "peer")
         };
-        assert!(change.affects_completion("north", &fields("north", "peer"), Some(&[view])));
+        assert!(change.affects_completion("north", &fields("north", "peer"), Some(&[view]), None));
     }
+
+    #[test]
+    fn sql_server_lexical_invalidation_covers_case_variants_in_both_scope_levels() {
+        use sqarvo_sql_analysis::structure::StructureTarget;
+        let hints = [StructureHint::Objects(vec![StructureTarget {
+            catalog: "Main".to_owned(),
+            schema: Some("Sales".to_owned()),
+            name: "Current".to_owned(),
+            kind: StructureKind::Table,
+        }])];
+        let change = query_structure_change(
+            crate::backend::database_scope::SQL_SERVER,
+            Some("Main"),
+            &hints,
+            1,
+        );
+        let scope = |catalog: &str, schema: &str| ObjectRef {
+            session_id: "verified-browse-session".to_owned(),
+            kind: ObjectKind::Schema as i32,
+            catalog: catalog.to_owned(),
+            name: schema.to_owned(),
+            ..Default::default()
+        };
+        let exact = scope("Main", "Sales");
+        let variant = scope("main", "sales");
+        for listed in [&exact, &variant] {
+            assert!(change.affects_sql_server_scope(listed, &[ObjectKind::Table]));
+        }
+        assert!(!change.affects_sql_server_scope(&exact, &[ObjectKind::View]));
+        assert!(!change.affects_sql_server_scope(&scope("Other", "Sales"), &[ObjectKind::Table]));
+        assert!(!change.affects_sql_server_scope(&scope("Main", "Other"), &[ObjectKind::Table]));
+        assert!(!crate::object_commands::scope_covers(&exact, &variant));
+        assert!(!crate::object_commands::scope_covers(
+            &exact,
+            &ObjectRef {
+                session_id: "different-session".to_owned(),
+                ..exact.clone()
+            }
+        ));
+    }
+
+    #[test]
+    fn sql_server_completion_qualifiers_are_schemas_in_the_current_database() {
+        let target = ObjectRef {
+            catalog: "current".to_owned(),
+            schema: "Sales".to_owned(),
+            name: "invoice".to_owned(),
+            kind: ObjectKind::Table as i32,
+            ..Default::default()
+        };
+        let exact = Change {
+            objects: vec![target.clone()],
+            sql_names: true,
+            ..Default::default()
+        };
+        let objects = Lookup::new(Scope::Objects(Some("sales".to_owned())), "inv");
+        let other_schema = Lookup::new(Scope::Objects(Some("other".to_owned())), "inv");
+        let dbo = Lookup::new(Scope::Objects(None), "inv");
+        let driver = Some(crate::backend::database_scope::SQL_SERVER);
+        assert!(exact.affects_completion("current", &objects, None, driver));
+        assert!(!exact.affects_completion("other", &objects, None, driver));
+        assert!(!exact.affects_completion("current", &other_schema, None, driver));
+        assert!(!exact.affects_completion("current", &dbo, None, driver));
+        assert!(exact.affects_completion("current", &fields("sales", "invoice"), None, driver));
+        assert!(!exact.affects_completion("other", &fields("sales", "invoice"), None, driver));
+        let broad = Change {
+            catalogs: vec![target.catalog],
+            ..Default::default()
+        };
+        assert!(broad.affects_completion("current", &objects, None, driver));
+        assert!(!broad.affects_completion("other", &objects, None, driver));
+    }
+
     #[test]
     fn postgresql_ddl_refresh_keeps_the_physical_database_and_qualified_schema() {
         use sqarvo_sql_analysis::structure::StructureTarget;

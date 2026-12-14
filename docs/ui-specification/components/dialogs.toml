@@ -375,7 +375,7 @@ style.metrics = ["font_ui", "secondary_min_height"]
 style.slot = "dialogs"
 a11y.name = "TLS 模式"
 impl_notes = [
-  "支持五档的驱动按禁用（disabled）/ 优先（preferred）/ 必需（required）/ 校验 CA（verify-ca）/ 完整校验（verify-full）排列，默认「优先」。PostgreSQL 提供完整校验和禁用，默认完整校验。",
+  "支持五档的驱动按禁用（disabled）/ 优先（preferred）/ 必需（required）/ 校验 CA（verify-ca）/ 完整校验（verify-full）排列，默认「优先」。PostgreSQL 提供完整校验和禁用。SQL Server 提供完整校验和必需加密，明确标注必需加密档不校验证书。两者默认完整校验。",
   "标签随驱动能力重建：驱动做不到只校链时，第四档写「校验 CA（verify-ca，本驱动等同 verify-full）」并给副标题「本驱动无法只校验证书链：仍会校验主机名」。",
   "文件型驱动没有 TLS：不显示该行，落盘的 tls_mode 是 disabled，不写一个假的安全策略。",
 ]
@@ -383,7 +383,7 @@ impl_notes = [
 [[component.interaction]]
 trigger = "load"
 precondition = "服务器型驱动"
-result = "按驱动可用的模式重建列表与标签。首次切入 PostgreSQL 使用完整校验。回到编辑档案的原驱动时恢复该驱动的 TLS 输入；切入其他服务器驱动时保留已有输入与上一个驱动中较严格的有效档位。源驱动的校验 CA 已经验证主机名时，切到只校链的驱动会保留完整校验。SQLite 的文件参数不改变服务器表单的 TLS 档位。"
+result = "按驱动可用的模式重建列表与标签。首次切入 PostgreSQL 或 SQL Server 使用完整校验。SQL Server 支持用户主动选择必需加密。回到编辑档案的原驱动时恢复该驱动的 TLS 输入；切入其他服务器驱动时保留已有输入与上一个驱动中较严格的有效档位。源驱动的校验 CA 已经验证主机名时，切到只校链的驱动会保留完整校验。SQLite 的文件参数不改变服务器表单的 TLS 档位。"
 source = "src/dialog.rs::ConnectionDialog::apply_server_selection、src/dialog.rs::effective_tls_mode"
 
 [[component.interaction]]
@@ -394,8 +394,8 @@ source = "src/dialog.rs:502、src/dialog.rs:788"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "f29f7aca4e42"
-evidence = "隔离 X11 test_01_startup.py::test_connection_form_switch_validation_and_pending 核对 MariaDB 默认「优先」、证书链限制提示及切换档位。隔离 GTK registered_server_drivers_use_their_own_connection_parameters 核对首次从禁用 TLS 的驱动切入 PostgreSQL 默认完整校验、可主动选择禁用、切回原驱动恢复 TLS 设置。sqlite_profile_does_not_overwrite_server_fields 验证预填 SQLite 不影响服务器 TLS。"
+spec_hash = "5ea0f9d6544f"
+evidence = "隔离 X11 test_01_startup.py::test_connection_form_switch_validation_and_pending 核对 MariaDB 默认「优先」、证书链限制提示及切换档位。隔离 GTK registered_server_drivers_use_their_own_connection_parameters 核对首次从禁用 TLS 的驱动切入 PostgreSQL 默认完整校验、可主动选择禁用、切回原驱动恢复 TLS 设置。sqlite_profile_does_not_overwrite_server_fields 验证预填 SQLite 不影响服务器 TLS。 SQL Server 2022、2025 隔离 GTK 实测默认 verify-full、主动选择 required、使用保存凭据重新连接。严格证书与错误 CA 由 ODBC 实库用例验证。"
 
 [[component]]
 id = "dialogs.connection.fields.file_path"

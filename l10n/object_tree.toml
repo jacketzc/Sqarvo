@@ -916,9 +916,9 @@ en = "Remote search reads the first catalog and result pages. PostgreSQL searche
 status = "done"
 
 [[entry]]
-key = "object_tree.search_postgresql_schema_limit"
-zh = "PostgreSQL 每个数据库最多搜索前 {count} 个 Schema。"
-en = "PostgreSQL searches at most the first {count} schemas per database."
+key = "object_tree.search_database_schema_limit"
+zh = "每个数据库最多搜索前 {count} 个 Schema。"
+en = "Search checks at most the first {count} schemas per database."
 status = "done"
 
 [[entry]]

@@ -175,6 +175,8 @@ pub enum DriverFamily {
     MySql,
     /// PostgreSQL 服务器。
     PostgreSql,
+    /// SQL Server 服务器。
+    SqlServer,
     /// 文件型（SQLite）：数据库文件路径 + 只读开关，没有网络与凭据。
     Sqlite,
 }
@@ -187,6 +189,7 @@ impl DriverFamily {
             "mariadb" => Some(Self::MariaDb),
             "mysql" => Some(Self::MySql),
             "postgresql" => Some(Self::PostgreSql),
+            "sqlserver" => Some(Self::SqlServer),
             "sqlite" => Some(Self::Sqlite),
             _ => None,
         }
@@ -1083,15 +1086,27 @@ mod tests {
     }
 
     #[test]
-    fn only_mariadb_needs_a_credential() {
-        assert!(DriverFamily::MariaDb.needs_credential());
+    fn server_drivers_need_credentials_and_unknown_drivers_fail_closed() {
+        for (driver_id, family) in [
+            ("mariadb", DriverFamily::MariaDb),
+            ("mysql", DriverFamily::MySql),
+            ("postgresql", DriverFamily::PostgreSql),
+            ("sqlserver", DriverFamily::SqlServer),
+        ] {
+            let draft = ConnectionDraft {
+                driver_id: driver_id.to_owned(),
+                ..sqlite_draft(false)
+            };
+            assert_eq!(draft.family(), Some(family));
+            assert!(draft.needs_credential());
+        }
         assert!(!DriverFamily::Sqlite.needs_credential());
         assert!(!sqlite_draft(false).needs_credential());
         assert!(sqlite_draft(false).has_password(), "明文仍在草稿里");
         // 不认识的驱动按「需要密码」处理：宁可多要一次密码，也不静默免密连接。
         let unknown = ConnectionDraft {
             existing_profile: None,
-            driver_id: "postgresql".to_owned(),
+            driver_id: "oracle".to_owned(),
             ..sqlite_draft(false)
         };
         assert_eq!(unknown.family(), None);

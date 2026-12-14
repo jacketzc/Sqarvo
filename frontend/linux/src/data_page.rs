@@ -2021,14 +2021,10 @@ impl DataPage {
         let Some(object) = self.table_reference() else {
             return Err(l10n::t("data_page.copy_no_table").to_owned());
         };
-        Ok(crate::export::SqlTable {
-            name: object.name,
-            dialect: crate::export::SqlDialect::from_driver(
-                self.driver_id().as_deref().unwrap_or(""),
-            ),
-            comment: None,
-            prelude: None,
-        })
+        let dialect =
+            crate::export::SqlDialect::from_driver(self.driver_id().as_deref().unwrap_or(""));
+        crate::export::SqlTable::from_object(&object, dialect)
+            .ok_or_else(|| l10n::t("data_page.copy_no_table").to_owned())
     }
 
     /// 「字段 / 值」视图是否可用：选择能解析出有效行。
@@ -3872,7 +3868,11 @@ impl DataPage {
         }
         self.render_isolation_options();
         self.txn_card.set_visible(true);
-        self.readonly_check.grab_focus();
+        if self.readonly_check.is_visible() {
+            self.readonly_check.grab_focus();
+        } else if let Some((_, default)) = self.isolation_choices.borrow().first() {
+            default.grab_focus();
+        }
     }
 
     /// 重建隔离级别选项（每次打开都重建：换库/换驱动后不能沿用旧能力表）。
@@ -3888,6 +3888,12 @@ impl DataPage {
             .as_deref()
             .and_then(crate::backend::connection::DriverFamily::for_id);
         let options: Vec<IsolationOption> = isolation_options(family);
+        let read_only_available =
+            family != Some(crate::backend::connection::DriverFamily::SqlServer);
+        self.readonly_check.set_visible(read_only_available);
+        if !read_only_available {
+            self.readonly_check.set_active(false);
+        }
         let mut first: Option<gtk::CheckButton> = None;
         for option in &options {
             let label = if option.available {
@@ -7583,7 +7589,11 @@ impl DataPage {
         // [`Self::delete_available`] 这两个谓词表达，状态栏与菜单读同一份判定。
         let has_columns = !self.columns.borrow().is_empty();
         let export_rows = self.export_row_count();
-        let dump = self.table.borrow().is_some() && has_columns && !disconnected;
+        let snapshot = crate::export_ui::supports_table_snapshot(
+            self.driver_id().as_deref().unwrap_or_default(),
+        );
+        let dump = snapshot && self.table.borrow().is_some() && has_columns && !disconnected;
+        self.buttons.export_dump.set_visible(snapshot);
         self.buttons
             .export
             .set_sensitive(!busy && (export_rows > 0 || dump));

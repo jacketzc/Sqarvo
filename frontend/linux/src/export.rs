@@ -316,16 +316,16 @@ pub fn write_header<W: Write>(
 
 /// SQL 文件的头部：一行来源说明 + 可选注释 + 可选建表语句，末尾留一个空行。
 fn write_sql_header(out: &mut Vec<u8>, table: &SqlTable, columns: &[String]) {
+    // Keep display names on one comment line. The INSERT still uses the original identifier.
+    let label = table
+        .quoted_name()
+        .replace('\r', "\\r")
+        .replace('\n', "\\n");
     out.extend_from_slice(
-        format!(
-            "-- Sqarvo 导出：表 {}（{} 列）\n",
-            table.dialect.quote_ident(&table.name),
-            columns.len()
-        )
-        .as_bytes(),
+        format!("-- Sqarvo 导出：表 {label}（{} 列）\n", columns.len()).as_bytes(),
     );
     if let Some(comment) = table.comment.as_deref() {
-        for line in comment.lines() {
+        for line in comment.lines().flat_map(|line| line.split('\r')) {
             out.extend_from_slice(format!("-- {line}\n").as_bytes());
         }
     }
@@ -351,7 +351,7 @@ fn write_insert(
     values: &[ColumnValue],
     loss: &mut SqlLoss,
 ) {
-    let name = table.dialect.quote_ident(&table.name);
+    let name = table.quoted_name();
     if columns.is_empty() {
         // 没有列清单：只有 DEFAULT VALUES 是两种方言都认的写法。
         out.extend_from_slice(format!("INSERT INTO {name} DEFAULT VALUES;\n").as_bytes());
@@ -381,14 +381,14 @@ fn write_insert(
 /// `INSERT INTO … VALUES (…), (…);`，方便直接粘进编辑器执行。
 #[must_use]
 pub fn multi_row_insert(table: &SqlTable, columns: &[String], rows: &[Vec<ColumnValue>]) -> String {
-    let name = table.dialect.quote_ident(&table.name);
+    let name = table.quoted_name();
     if rows.is_empty() {
         return String::new();
     }
     let mut loss = SqlLoss::default();
     let mut text = String::new();
     if let Some(comment) = table.comment.as_deref() {
-        for line in comment.lines() {
+        for line in comment.lines().flat_map(|line| line.split('\r')) {
             text.push_str("-- ");
             text.push_str(line);
             text.push('\n');
@@ -495,6 +495,8 @@ pub enum SqlDialect {
     Standard,
     /// MariaDB / MySQL：标识符 `` `…` ``，字符串里 `\` 与 `'` 都要转义。
     Mysql,
+    /// T-SQL uses bracketed identifiers and Unicode string literals.
+    SqlServer,
 }
 
 impl SqlDialect {
@@ -503,6 +505,7 @@ impl SqlDialect {
     pub fn from_driver(driver: &str) -> Self {
         match driver {
             "mariadb" | "mysql" => Self::Mysql,
+            crate::backend::database_scope::SQL_SERVER => Self::SqlServer,
             _ => Self::Standard,
         }
     }
@@ -511,6 +514,11 @@ impl SqlDialect {
     #[must_use]
     pub fn quote_ident(self, name: &str) -> String {
         match self {
+            Self::SqlServer => sqarvo_sql_analysis::completion_identifier(
+                name,
+                sqarvo_sql_analysis::Profile::SqlServer,
+                Some('['),
+            ),
             Self::Standard => format!("\"{}\"", name.replace('"', "\"\"")),
             Self::Mysql => format!("`{}`", name.replace('`', "``")),
         }
@@ -528,6 +536,7 @@ impl SqlDialect {
                     .replace('\'', "''")
             ),
             Self::Standard => format!("'{}'", text.replace('\'', "''")),
+            Self::SqlServer => format!("N'{}'", text.replace('\'', "''")),
         }
     }
 }
@@ -535,14 +544,52 @@ impl SqlDialect {
 /// INSERT 输出的目标表描述（列名由 [`ExportSink::header`] 提供，避免存两份）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SqlTable {
-    /// 表名（不加库 / schema 前缀：转储文件应当能在另一个库里重放）。
+    /// 表名。
     pub name: String,
+    /// SQL Server 的数据库与 Schema。其他驱动沿用可重放的非限定表名。
+    pub scope: Option<(String, String)>,
     /// 方言。
     pub dialect: SqlDialect,
     /// 文件头注释（例如「结果集不携带来源表名，表名为占位」）；按行拆成 `-- …`。
     pub comment: Option<String>,
     /// 建表语句（转储表）；写在注释之后、数据之前。
     pub prelude: Option<String>,
+}
+
+impl SqlTable {
+    pub(crate) fn from_object(
+        object: &crate::proto::services::v1::ObjectRef,
+        dialect: SqlDialect,
+    ) -> Option<Self> {
+        let scope = if dialect == SqlDialect::SqlServer {
+            if object.catalog.is_empty() || object.schema.is_empty() {
+                return None;
+            }
+            Some((object.catalog.clone(), object.schema.clone()))
+        } else {
+            None
+        };
+        Some(Self {
+            name: object.name.clone(),
+            scope,
+            dialect,
+            comment: None,
+            prelude: None,
+        })
+    }
+
+    fn quoted_name(&self) -> String {
+        let name = self.dialect.quote_ident(&self.name);
+        if let Some((database, schema)) = &self.scope {
+            format!(
+                "{}.{}.{name}",
+                self.dialect.quote_ident(database),
+                self.dialect.quote_ident(schema)
+            )
+        } else {
+            name
+        }
+    }
 }
 
 /// 一个值在 SQL 里无法原样写出时的说明（文件末尾按类别汇总）。
@@ -563,9 +610,13 @@ pub fn sql_literal(value: &ColumnValue, dialect: SqlDialect, loss: &mut SqlLoss)
     let kind = ValueKind::try_from(value.kind).unwrap_or(ValueKind::Unspecified);
     match (kind, value.value.as_ref()) {
         (ValueKind::Null, _) => "NULL".to_owned(),
-        (ValueKind::Bool, Some(column_value::Value::BoolValue(flag))) => {
-            if *flag { "TRUE" } else { "FALSE" }.to_owned()
+        (ValueKind::Bool, Some(column_value::Value::BoolValue(flag))) => match (dialect, flag) {
+            (SqlDialect::SqlServer, true) => "1",
+            (SqlDialect::SqlServer, false) => "0",
+            (_, true) => "TRUE",
+            (_, false) => "FALSE",
         }
+        .to_owned(),
         (ValueKind::Int64, Some(column_value::Value::Int64Value(number))) => number.to_string(),
         (ValueKind::Uint64, Some(column_value::Value::Uint64Value(number))) => number.to_string(),
         (ValueKind::Float64, Some(column_value::Value::Float64Value(number))) => {
@@ -1920,10 +1971,67 @@ mod tests {
     fn sql_table(name: &str, dialect: SqlDialect) -> SqlTable {
         SqlTable {
             name: name.to_owned(),
+            scope: None,
             dialect,
             comment: None,
             prelude: None,
         }
+    }
+
+    #[test]
+    fn sql_export_annotations_keep_cr_and_lf_inside_comments() {
+        use crate::proto::services::v1::ObjectRef;
+        let object = ObjectRef {
+            catalog: "Sales\rsecond".to_owned(),
+            schema: "s\nthird".to_owned(),
+            name: "table\r\nfourth".to_owned(),
+            ..Default::default()
+        };
+        let mut table = SqlTable::from_object(&object, SqlDialect::SqlServer).unwrap();
+        table.comment = Some("label\rnote\nthird\r\nfourth".to_owned());
+        let mut header = Vec::new();
+        write_sql_header(&mut header, &table, &["id".to_owned()]);
+        let header = String::from_utf8(header).unwrap();
+        assert!(!header.contains('\r'));
+        assert!(
+            header
+                .lines()
+                .filter(|line| !line.is_empty())
+                .all(|line| line.starts_with("-- "))
+        );
+        let sql = multi_row_insert(&table, &["id".to_owned()], &[vec![ColumnValue::default()]]);
+        let (comments, insert) = sql.split_once("INSERT INTO ").unwrap();
+        assert!(!comments.contains('\r'));
+        assert!(comments.lines().all(|line| line.starts_with("-- ")));
+        assert!(insert.starts_with("[Sales\rsecond].[s\nthird].[table\r\nfourth]"));
+    }
+
+    #[test]
+    fn sql_server_insert_preserves_the_three_part_target_and_native_literals() {
+        use crate::proto::services::v1::ObjectRef;
+        let object = ObjectRef {
+            catalog: "Sales.DB".to_owned(),
+            schema: "s]2".to_owned(),
+            name: "Orders".to_owned(),
+            ..Default::default()
+        };
+        let table = SqlTable::from_object(&object, SqlDialect::SqlServer).unwrap();
+        assert_eq!(table.quoted_name(), "[Sales.DB].[s]]2].[Orders]");
+        assert_eq!(table.dialect.quote_text("销售's"), "N'销售''s'");
+        let bit = ColumnValue {
+            kind: ValueKind::Bool as i32,
+            value: Some(column_value::Value::BoolValue(true)),
+            ..Default::default()
+        };
+        assert_eq!(
+            sql_literal(&bit, table.dialect, &mut SqlLoss::default()),
+            "1"
+        );
+        let ambiguous = ObjectRef {
+            schema: String::new(),
+            ..object
+        };
+        assert!(SqlTable::from_object(&ambiguous, SqlDialect::SqlServer).is_none());
     }
 
     #[test]

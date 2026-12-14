@@ -426,7 +426,7 @@ style.slot = "workspace.content"
 style.metrics = ["table_top_button", "table_tool_button_radius", "icon_box"]
 impl_notes = [
   "工具入口只打开格式菜单。表分页与查询结果沿用原导出流程。",
-  "没有数据行时仍可从已加载的空表转储 DDL。在途操作禁用导出。",
+  "支持已验证快照的驱动可从已加载的空表转储 DDL。SQL Server 允许导出已加载行。在途操作禁用导出。",
 ]
 
 [[component.interaction]]
@@ -439,7 +439,7 @@ source = "src/data_page.rs::open_tool"
 state = "done"
 spec_hash = "7b5fbe5b79d4"
 commit = ""
-evidence = "tests/ui/linux/test_21_data_page_top_toolbar.py::test_export_menu_table_and_empty_table_paths：格式入口、空表状态、取消并写出空表 SQL。 隔离 GTK native_more_reuses_each_tool_and_its_anchor：v2 内嵌资源解析及实际控件图标引用。"
+evidence = "tests/ui/linux/test_21_data_page_top_toolbar.py::test_export_menu_table_and_empty_table_paths：格式入口、空表状态、取消并写出空表 SQL。 隔离 GTK native_more_reuses_each_tool_and_its_anchor：v2 内嵌资源解析及实际控件图标引用。 隔离 d04_sqlserver_probe.py 在 SQL Server 2022 与 2025 通过原生导出入口写出当前页 CSV 和 INSERT。"
 
 [[component]]
 id = "data_page.export_menu"
@@ -454,7 +454,7 @@ style.metrics = ["table_tool_panel_width", "table_tool_panel_radius", "table_too
 impl_notes = [
   "表数据导出使用顶部工具的原生弹层外框、标题及关闭按钮。",
   "原生弹层列出 CSV (.csv)、INSERT 语句 (.sql)、转储表 (.sql)，每行左侧使用批准的导出图标和格式名，右侧独立显示扩展名与前进图标。",
-  "选择格式后进入原范围、文件及确认流程；转储表使用整表流程。",
+  "支持快照的驱动提供范围选择及整表转储。SQL Server 仅导出当前页，选格式后直接进入文件及确认流程。",
   "查询结果维持原有 CSV 与 INSERT 两项，范围为已加载结果。",
 ]
 
@@ -462,7 +462,7 @@ impl_notes = [
 state = "done"
 spec_hash = "7b9f6559eecd"
 commit = ""
-evidence = "tests/ui/linux/test_21_data_page_top_toolbar.py::test_export_menu_table_and_empty_table_paths、test_query_export_menu_and_shortcut_reuse_loaded_results：三格式入口及原 SQL 两出口。 隔离 GTK native_more_reuses_each_tool_and_its_anchor：v2 内嵌资源解析及实际控件图标引用。"
+evidence = "tests/ui/linux/test_21_data_page_top_toolbar.py::test_export_menu_table_and_empty_table_paths、test_query_export_menu_and_shortcut_reuse_loaded_results：三格式入口及原 SQL 两出口。 隔离 GTK native_more_reuses_each_tool_and_its_anchor：v2 内嵌资源解析及实际控件图标引用。 隔离 d04_sqlserver_probe.py 在 SQL Server 2022 与 2025 验证 CSV 和 INSERT 直达文件选择，整表转储隐藏。"
 
 [[component]]
 id = "data_page.export_menu.csv"
@@ -474,7 +474,7 @@ style.icon = ["action.export"]
 style.metrics = ["font_ui", "font_status", "table_top_button", "table_tool_button_radius", "icon_box"]
 a11y.name = "CSV (.csv)"
 impl_notes = [
-  "范围对话框问当前页与整张表，默认当前页，整张表必须显式选择。",
+  "支持快照时可在当前页与整张表中选择，默认当前页。SQL Server 直接导出当前页。",
   "确认标题「导出已加载的 N 行为 CSV？」/「导出整张表为 CSV？」；正文给写出口径（空字段 = SQL NULL、空字符串写成空引号串、二进制写占位 (BLOB n bytes)、Decimal 保留原文、日期时间 ISO 8601）与截断警告。",
   "公式注入防护开关**只给 CSV**（文本值以等号 / 加号 / 减号 / at 号 / 制表符 / 回车开头时前置单引号），默认开启。",
   "文件对话框标题「导出为CSV」、过滤 *.csv、默认 sqarvo-export.csv；目标已存在时再确认一次，默认不覆盖。",
@@ -499,7 +499,7 @@ source = "src/export_ui.rs::choose_range"
 state = "done"
 spec_hash = "80f677774d83"
 commit = ""
-evidence = "tests/ui/linux/test_47_whole_table_export.py：整表 CSV 三页回读、无主键与截断拒绝。test_21_data_page_top_toolbar.py::test_hidden_columns_still_export_all_fields：当前页保留全部列和取消清理。 MariaDB 隔离用例 csv-cancel_in_flight：取消锁住的导出，从对象树重开同一标签并独立回读。"
+evidence = "tests/ui/linux/test_47_whole_table_export.py：整表 CSV 三页回读、无主键与截断拒绝。test_21_data_page_top_toolbar.py::test_hidden_columns_still_export_all_fields：当前页保留全部列和取消清理。 MariaDB 隔离用例 csv-cancel_in_flight：取消锁住的导出，从对象树重开同一标签并独立回读。 隔离 d04_sqlserver_probe.py 在 SQL Server 2022 与 2025 从第二个 Database 的当前页写出 CSV，并回读样本值。"
 
 [[component]]
 id = "data_page.export_menu.insert"
@@ -514,7 +514,7 @@ impl_notes = [
   "范围同样问当前页 / 整张表；确认标题「导出已加载的 N 行为 INSERT 语句？」/「导出整张表为 INSERT 语句？」。",
   "写出口径：一行一条 INSERT INTO 目标表 (列清单) VALUES (值清单);（LF 行尾）；NULL 写 NULL、空串写空引号串；数字 / Decimal 原文；日期时间加引号 ISO 8601；BLOB 写 NULL（客户端拿不到原始字节），文件末尾注释写明数量。",
   "整表 INSERT 按当前排序与筛选读已提交快照，要求稳定主键、可验证的一致性与未截断的值。遇到二进制值时停止发布。确认框说明在线导出的适用范围。",
-  "标识符与字符串按驱动：SQLite 双引号，MariaDB 反引号 + 反斜杠转义。",
+  "标识符与字符串按驱动：SQLite 双引号，MariaDB 反引号 + 反斜杠转义。SQL Server 当前页使用 Database、Schema、表的三段式名称、方括号、Unicode 字符串和 BIT 字面量。",
   "文件对话框标题「导出为INSERT 语句」、过滤 *.sql、默认 sqarvo-insert.sql。",
   "目标表名（查询结果导出时才需要推导）：只接受**唯一一个**顶层 FROM（跳过字符串 / 注释 / 括号）并取 `[库.]表` 的最后一段；JOIN 外的第二个 FROM、`FROM (`、没有 FROM 时推断不出，写占位名 `result` 并在文件头加注释「结果集不携带来源表名：目标表写成占位名 result，导入前请替换成真实表名。」。",
   "取消时等待快照释放确认。若原数据页会话已关闭，数据页进入断开状态。从对象树再次打开表可重建该标签的会话。",
@@ -523,14 +523,14 @@ impl_notes = [
 [[component.interaction]]
 trigger = "click"
 precondition = "有已加载行"
-result = "选范围 → 选文件 → 确认 → 写 SQL 脚本；不做公式注入防护（SQL 不经过表格软件）；当前页有截断单元格时在文件末尾追加注释"
+result = "选范围 → 选文件 → 确认 → 写 SQL 脚本；不做公式注入防护（SQL 不经过表格软件）；当前页有截断单元格时在文件末尾追加注释。SQL 文件头的来源名将回车和换行转义为可读文本，INSERT 的限定标识符保留原值。"
 source = "src/export_ui.rs::choose_range、src/export_ui.rs::confirm、src/export.rs::sql_literal"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "a434477ee81a"
+spec_hash = "7a7ef1134aec"
 commit = ""
-evidence = "tests/ui/linux/test_47_whole_table_export.py::test_whole_table_export_uses_complete_snapshot[insert-keyed]：按实际原生流程保存并在另一连接重放三页 INSERT。insert-binary 核对二进制拒绝和临时文件清理。 与整表 CSV 共用取消与标签重连路径。用例见 q1_mariadb_export_probe.py::test_mariadb_whole_table_export[csv-cancel_in_flight]。"
+evidence = "tests/ui/linux/test_47_whole_table_export.py::test_whole_table_export_uses_complete_snapshot[insert-keyed]：按实际原生流程保存并在另一连接重放三页 INSERT。insert-binary 核对二进制拒绝和临时文件清理。 与整表 CSV 共用取消与标签重连路径。用例见 q1_mariadb_export_probe.py::test_mariadb_whole_table_export[csv-cancel_in_flight]。 隔离 d04_sqlserver_probe.py 在 SQL Server 2022 与 2025 核对实际导出文件的三段式表名和 Unicode 字符串。"
 
 [[component]]
 id = "data_page.export_menu.dump"
@@ -552,15 +552,15 @@ impl_notes = [
 
 [[component.interaction]]
 trigger = "click"
-precondition = "已打开表（有浏览会话）"
+precondition = "已打开表且驱动支持已验证快照。SQL Server 当前隐藏此项"
 result = "选文件 → 确认「转储表 <表名>？」→ 进度对话框（已写行数）与「取消」；仅完成后原子发布"
 source = "src/export_ui.rs::begin、src/export_ui.rs::confirm、src/export_ui.rs::run_whole_table_export"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "f733079aba0b"
+spec_hash = "ee45d7ee8988"
 commit = ""
-evidence = "tests/ui/linux/test_47_whole_table_export.py::test_whole_table_export_uses_complete_snapshot[dump-keyed]：在另一连接执行原生定义并重放三页。test_21_data_page_top_toolbar.py::test_export_menu_table_and_empty_table_paths：空表写出实际 DDL。 数据页整表导出共同取消与重连路径见 MariaDB 隔离用例 csv-cancel_in_flight。"
+evidence = "tests/ui/linux/test_47_whole_table_export.py::test_whole_table_export_uses_complete_snapshot[dump-keyed]：在另一连接执行原生定义并重放三页。test_21_data_page_top_toolbar.py::test_export_menu_table_and_empty_table_paths：空表写出实际 DDL。 数据页整表导出共同取消与重连路径见 MariaDB 隔离用例 csv-cancel_in_flight。 隔离 d04_sqlserver_probe.py 在 SQL Server 2022 与 2025 校验已加载表仍隐藏无快照能力的转储格式。"
 
 [[component]]
 id = "data_page.badges"
@@ -1357,7 +1357,7 @@ impl_notes = [
   "隔离级别选项可滚动，只读选项获得初始键盘焦点；取消及确认保持可达。",
   "页内模态卡片（不是独立窗口，也不是 popover）：标题「开始事务」+ 隔离级别选项 +「只读」勾选 + 底部 取消 / 开始事务。",
   "不支持的隔离级别**在开始前**就禁用并标「· 不可用」，说明行给原因——不让用户点完才知道不支持。",
-  "MySQL 提供 READ UNCOMMITTED、READ COMMITTED、REPEATABLE READ、SERIALIZABLE；PostgreSQL 提供后三档。两者保留由服务器决定的默认级别。",
+  "MySQL 和 SQL Server 提供 READ UNCOMMITTED、READ COMMITTED、REPEATABLE READ、SERIALIZABLE。PostgreSQL 提供后三档。三者保留默认级别。SQL Server 隐藏只读选项，默认级别获得焦点。",
   "每次打开都按当前驱动重建选项（换库 / 换驱动后不能沿用旧能力表）；卡片宽 460 是代码常量，未进 metrics。",
   "打开卡片前已经过 begin_transaction 的自检（无事务、未断开、无未提交更改），被挡住时根本不打开。",
 ]
@@ -1365,7 +1365,7 @@ impl_notes = [
 [[component.interaction]]
 trigger = "click"
 precondition = "工具条「开始事务」可用"
-result = "卡片出现：隔离级别（默认选中第一个可用项）、「只读」勾选、按钮「开始事务」/「取消」"
+result = "卡片显示隔离级别（默认选中第一个可用项）、受支持时显示「只读」勾选，以及「开始事务」和「取消」按钮。"
 source = "src/data_page.rs:3710、src/data_page.rs:3719"
 
 [[component.interaction]]
@@ -1382,9 +1382,9 @@ source = "src/data_page.rs:1766"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "e7905deae59a"
+spec_hash = "60c415fe0e3d"
 commit = ""
-evidence = "隔离 X11 test_21_data_page_top_toolbar.py::test_tx_configuration_read_only_and_rollback_default 和 mariadb_catalog_probe.py 覆盖驱动隔离级别、只读键盘操作及真实回执。隔离 GTK registered_mysql_and_postgresql_have_native_isolation_options 校验两种新驱动的隔离级别和 PostgreSQL 不可用原因。"
+evidence = "隔离 X11 test_21_data_page_top_toolbar.py::test_tx_configuration_read_only_and_rollback_default 和 mariadb_catalog_probe.py 覆盖驱动隔离级别、只读键盘操作及真实回执。隔离 GTK registered_mysql_and_postgresql_have_native_isolation_options 校验两种新驱动的隔离级别和 PostgreSQL 不可用原因。 SQL Server 2022/2025 隔离 GTK 核对能力级隐藏只读选项，查询页验证显式原生提交和回滚。"
 
 [[component]]
 id = "data_page.placeholder"

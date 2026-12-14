@@ -103,6 +103,41 @@ def select_query(frame, catalog):
     return page
 
 
+def test_saved_queries_stay_with_the_mysql_database(mysql_ui):
+    """tabs.query.saved_queries, shell.toolbar.queries, objects_page.queries."""
+    from test_49_saved_queries import _button, _name, _queries
+
+    inst, frame, fixture, select_catalog = mysql_ui
+    databases = (fixture["profile"]["database"], fixture["peer_database"])
+    names = ("D02 primary saved query", "D02 peer saved query")
+    for index, (database, name) in enumerate(zip(databases, names, strict=True)):
+        select_catalog(database)
+        page = select_query(frame, database)
+        [result] = read_rows(inst, page, "SELECT DATABASE() AS database_name", "database_name")
+        assert result["database_name"] == database
+        _button(page, "保存查询")
+        _name(inst, name)
+        A.find_one(page, role_in=("label",), name="查询已保存", timeout=15)
+        ops.close_current_query_tab(frame)
+        select_catalog(database)
+        queries = _queries(frame)
+        A.find_one(queries, role_in=("label",), name=name, timeout=15)
+        assert not A.query(queries, role_in=("label",), name=names[1 - index])
+
+    select_catalog(databases[0])
+    queries = _queries(frame)
+    label = A.find_one(queries, role_in=("label",), name=names[0], timeout=15)
+    assert not A.query(queries, role_in=("label",), name=names[1])
+    before = len(ops.query_tab_names(frame))
+    A.mouse_click(label, count=2, horizontal_fraction=0.2)
+    A.wait_until(lambda: len(ops.query_tab_names(frame)) > before, 15, "saved MySQL query opens")
+    page = ops.active_query_page(frame, ops.query_tab_names(frame)[-1])
+    assert A.text_value(ops.editor(page)) == "SELECT DATABASE() AS database_name"
+    ops.execute_sql(page)
+    A.wait_until(lambda: any(databases[0] in row for row in ops.data_rows(page)),
+                 20, "saved query runs on its database")
+
+
 def test_mysql_catalog_and_transaction_choices(mysql_ui):
     """object_tree.tree.row.catalog, object_tree.search.remote, object_tree.search.results,
     objects_page.table, data_page.txn_chooser, tabs.query.state.

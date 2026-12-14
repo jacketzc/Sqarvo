@@ -1,13 +1,40 @@
-//! PostgreSQL binds a connection to one physical Database for its entire lifetime.
+//! Qualified Database and Schema references, and PostgreSQL physical routing.
 
 use crate::backend::{
     client::BackendClient,
     connection::{ConnectionFailure, SessionOpen},
-    query::CatalogKind,
+    query::{CatalogKind, SessionDatabaseContext},
 };
 use crate::proto::services::v1::{ConnectionParams, ObjectKind, ObjectRef};
 
 pub(crate) const DRIVER_ID: &str = "postgresql";
+pub(crate) const SQL_SERVER: &str = "sqlserver";
+
+pub(crate) fn has_database_schema(driver: &str) -> bool {
+    matches!(driver, DRIVER_ID | SQL_SERVER)
+}
+
+pub(crate) fn confirms_database(
+    context: &SessionDatabaseContext,
+    session: &str,
+    driver: &str,
+    expected: Option<&str>,
+) -> bool {
+    context.session_id == session
+        && context.driver_id == driver
+        && context.catalog_kind == CatalogKind::Database
+        && context.default_catalog.as_deref().is_some_and(|database| {
+            !database.is_empty() && expected.is_none_or(|expected| database == expected)
+        })
+}
+
+pub(crate) fn confirms_sql_server_database(
+    context: &SessionDatabaseContext,
+    session: &str,
+    expected: Option<&str>,
+) -> bool {
+    context.transaction_open.is_some() && confirms_database(context, session, SQL_SERVER, expected)
+}
 
 /// A Database name from discovery or a fully qualified Schema/object reference.
 pub(crate) fn database(reference: &ObjectRef) -> Option<&str> {
@@ -58,7 +85,7 @@ pub(crate) fn scoped_object(parent: &ObjectRef, object: &ObjectRef) -> bool {
 
 pub(crate) fn scope_mismatch() -> crate::backend::metadata::MetadataError {
     crate::backend::metadata::MetadataError::Other {
-        code: "postgresql.object_scope_mismatch".to_owned(),
+        code: "metadata.object_scope_mismatch".to_owned(),
         message: crate::l10n::t("object_tree.target_unavailable").to_owned(),
     }
 }
@@ -75,13 +102,14 @@ pub(crate) async fn verify_database(
     }
     if params.driver_id == opened.driver_id
         && let Ok(context) = client.session_context(&opened.session_id).await
-        && context.session_id == opened.session_id
-        && context.driver_id == DRIVER_ID
-        && context.catalog_kind == CatalogKind::Database
-        && let Some(database) = context.default_catalog
-        && (params.database.is_empty() || params.database == database)
+        && confirms_database(
+            &context,
+            &opened.session_id,
+            DRIVER_ID,
+            (!params.database.is_empty()).then_some(params.database.as_str()),
+        )
     {
-        return Ok(Some(database));
+        return Ok(context.default_catalog);
     }
     Err(ConnectionFailure::Other {
         code: "postgresql.database_unverified".to_owned(),
@@ -158,5 +186,43 @@ mod tests {
                 ..params
             }
         );
+    }
+
+    #[test]
+    fn sql_server_verifies_same_session_and_exact_database() {
+        assert!(has_database_schema(SQL_SERVER));
+        let context = SessionDatabaseContext {
+            session_id: "tab-session".into(),
+            driver_id: SQL_SERVER.into(),
+            catalog_kind: CatalogKind::Database,
+            default_catalog: Some(" Sales".into()),
+            sql_mode: None,
+            transaction_open: Some(false),
+        };
+        assert!(confirms_database(&context, "tab-session", SQL_SERVER, None));
+        assert!(confirms_database(
+            &context,
+            "tab-session",
+            SQL_SERVER,
+            Some(" Sales")
+        ));
+        assert!(!confirms_database(
+            &context,
+            "tab-session",
+            SQL_SERVER,
+            Some("Sales")
+        ));
+        assert!(!confirms_database(
+            &context,
+            "other-session",
+            SQL_SERVER,
+            Some(" Sales")
+        ));
+        assert!(!confirms_database(
+            &context,
+            "tab-session",
+            DRIVER_ID,
+            Some(" Sales")
+        ));
     }
 }

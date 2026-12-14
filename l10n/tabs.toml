@@ -1566,6 +1566,12 @@ en = "The current statement's range cannot be determined safely"
 status = "done"
 
 [[entry]]
+key = "tabs.query_sqlserver_database_unverified"
+zh = "无法确认 SQL Server 会话的当前数据库。请等待库上下文更新后重试。"
+en = "Could not verify the current database of the SQL Server session. Wait for the database context to update, then retry."
+status = "done"
+
+[[entry]]
 key = "tabs.query_execute_dirty"
 zh = "结果有未提交的更改，请先提交或放弃更改"
 en = "The result has pending changes. Apply or discard them first"

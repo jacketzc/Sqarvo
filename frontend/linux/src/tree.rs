@@ -2002,7 +2002,7 @@ impl TreePanel {
                         target
                             .scope
                             .as_ref()
-                            .and_then(crate::backend::postgresql::database),
+                            .and_then(crate::backend::database_scope::database),
                     )
                     .is_some_and(|session| registry.session_supports(&session, capability))
             })
@@ -3068,7 +3068,7 @@ impl TreePanel {
                     );
                 }
             });
-            let parent = catalog_discovery_parent(&session_id, registry.is_postgresql(&key));
+            let parent = catalog_discovery_parent(&session_id, registry.has_database_schema(&key));
             hub.request_children(Some(parent), "", sink);
         }
     }
@@ -3117,13 +3117,13 @@ impl TreePanel {
         let Some(registry) = self.registry() else {
             return;
         };
-        let postgresql = registry.is_postgresql(key);
+        let database_schema = registry.has_database_schema(key);
         for catalog in catalogs {
             if !registry.tree_reference_is_current(key, &catalog.reference) {
                 continue;
             }
             self.record_search_scope(key, &catalog, query);
-            if postgresql {
+            if database_schema {
                 let Some(database_session) =
                     registry.browse_session_for_object(key, &catalog.reference)
                 else {
@@ -3231,7 +3231,7 @@ impl TreePanel {
                         .take(MAX_SCHEMAS_PER_REMOTE_SEARCH)
                         .filter(|schema| {
                             schema.kind == ObjectKind::Schema
-                                && crate::backend::postgresql::schema_node(&schema.reference)
+                                && crate::backend::database_scope::schema_node(&schema.reference)
                                 && schema.reference.catalog == parent.name
                                 && schema.reference.session_id == parent.session_id
                                 && registry.owns_browse_object(key, &schema.reference)
@@ -3276,15 +3276,19 @@ impl TreePanel {
         }
         match result {
             Ok(mut page) => {
-                if registry.is_postgresql(key) {
+                if registry.has_database_schema(key) {
                     let parent = &catalog.reference;
                     page.nodes.retain(|node| {
                         let object = &node.reference;
-                        crate::backend::postgresql::scoped_object(parent, object)
-                            && matches!(
-                                node.kind,
-                                ObjectKind::Table | ObjectKind::View | ObjectKind::MaterializedView
-                            )
+                        crate::backend::database_scope::scoped_object(parent, object)
+                            && KindGroup::ALL.into_iter().any(|group| {
+                                group.accepts(node.kind)
+                                    && (!registry.is_postgresql(key)
+                                        || group.supported_in_postgresql())
+                                    && group.required_capability().is_none_or(|capability| {
+                                        registry.session_supports(&parent.session_id, capability)
+                                    })
+                            })
                     });
                 }
                 eprintln!(
@@ -3362,7 +3366,7 @@ impl TreePanel {
         if self.search_schema_limited.get() {
             scope.push(' ');
             scope.push_str(&l10n::tf(
-                "object_tree.search_postgresql_schema_limit",
+                "object_tree.search_database_schema_limit",
                 &[("count", MAX_SCHEMAS_PER_REMOTE_SEARCH.to_string())],
             ));
         }
@@ -3617,7 +3621,7 @@ impl TreePanel {
                 let key = registry.key_for_session(session)?;
                 if node.kind == ObjectKind::Schema
                     || (node.kind == ObjectKind::Catalog
-                        && !registry.is_postgresql(&key)
+                        && !registry.has_database_schema(&key)
                         && !registry.session_supports(session, "schemas"))
                 {
                     // 目录层下的子节点是**静态分组行**：这里不发 RPC，
@@ -3877,8 +3881,10 @@ impl TreePanel {
         };
         match level.source.clone() {
             LevelSource::Catalogs { .. } => {
-                let parent =
-                    catalog_discovery_parent(&session_id, registry.is_postgresql(level.key()));
+                let parent = catalog_discovery_parent(
+                    &session_id,
+                    registry.has_database_schema(level.key()),
+                );
                 hub.request_children(
                     Some(parent),
                     &token,
@@ -4068,7 +4074,7 @@ impl TreePanel {
         if !Self::level_is_current(&registry, &level) {
             return;
         }
-        let result = if registry.is_postgresql(level.key()) {
+        let result = if registry.has_database_schema(level.key()) {
             result.and_then(|page| {
                 let routed = level.routed_session.borrow();
                 let parent = level_parent(&level.source);
@@ -4082,25 +4088,26 @@ impl TreePanel {
                         && match parent {
                             None => {
                                 node.kind == ObjectKind::Catalog
-                                    && crate::backend::postgresql::database(reference)
+                                    && crate::backend::database_scope::database(reference)
                                         == Some(reference.name.as_str())
                             }
                             Some(parent) if parent.kind == ObjectKind::Catalog as i32 => {
                                 node.kind == ObjectKind::Schema
-                                    && crate::backend::postgresql::schema_node(reference)
-                                    && crate::backend::postgresql::database(parent)
+                                    && crate::backend::database_scope::schema_node(reference)
+                                    && crate::backend::database_scope::database(parent)
                                         == Some(&reference.catalog)
-                                    && routed.as_ref() == Some(&reference.session_id)
+                                    && routed.as_ref().unwrap_or(&parent.session_id)
+                                        == &reference.session_id
                             }
                             Some(parent) => {
-                                crate::backend::postgresql::scoped_object(parent, reference)
+                                crate::backend::database_scope::scoped_object(parent, reference)
                             }
                         }
                 });
                 if valid {
                     Ok(page)
                 } else {
-                    Err(crate::backend::postgresql::scope_mismatch())
+                    Err(crate::backend::database_scope::scope_mismatch())
                 }
             })
         } else {
@@ -4643,32 +4650,45 @@ impl TreePanel {
             }
             _ => None,
         };
-        entries.extend(Self::menu_items(&row).into_iter().map(|item| {
-            let unavailable_label = if item == MenuItem::ConnectSaved {
-                pending_connect_label.as_deref()
-            } else {
-                None
-            };
-            let action = self.menu_action(item, &row);
-            let owner = Rc::clone(&owner);
-            let path = Rc::clone(&path);
-            let panel = Rc::downgrade(self);
-            crate::context_menu::Entry::action(
-                unavailable_label.unwrap_or_else(|| item.label()),
-                unavailable_label.is_none(),
-                Rc::new(move || {
-                    let Some(panel) = panel.upgrade() else {
-                        return;
-                    };
-                    if panel.captured_path_available(&owner, &path) {
-                        action();
+        let can_dump = match &row {
+            Row::Object(node) => self
+                .registry()
+                .and_then(|registry| registry.driver_for_session(&node.reference.session_id))
+                .as_deref()
+                .is_none_or(crate::export_ui::supports_table_snapshot),
+            _ => true,
+        };
+        entries.extend(
+            Self::menu_items(&row)
+                .into_iter()
+                .filter(|item| *item != MenuItem::DumpTable || can_dump)
+                .map(|item| {
+                    let unavailable_label = if item == MenuItem::ConnectSaved {
+                        pending_connect_label.as_deref()
                     } else {
-                        panel.show_hint(l10n::t("object_tree.target_unavailable"));
-                    }
+                        None
+                    };
+                    let action = self.menu_action(item, &row);
+                    let owner = Rc::clone(&owner);
+                    let path = Rc::clone(&path);
+                    let panel = Rc::downgrade(self);
+                    crate::context_menu::Entry::action(
+                        unavailable_label.unwrap_or_else(|| item.label()),
+                        unavailable_label.is_none(),
+                        Rc::new(move || {
+                            let Some(panel) = panel.upgrade() else {
+                                return;
+                            };
+                            if panel.captured_path_available(&owner, &path) {
+                                action();
+                            } else {
+                                panel.show_hint(l10n::t("object_tree.target_unavailable"));
+                            }
+                        }),
+                    )
+                    .with_id(item.action_id())
                 }),
-            )
-            .with_id(item.action_id())
-        }));
+        );
         if entries.is_empty() {
             return;
         }
@@ -4724,6 +4744,39 @@ impl TreePanel {
         self.refresh_scope(profile, target, true);
     }
 
+    pub(crate) fn refresh_sql_server_structure_scopes(
+        self: &Rc<Self>,
+        profile: &str,
+        session: &str,
+        change: &crate::tabs::structure::Change,
+    ) {
+        let levels: Vec<_> = self
+            .levels
+            .borrow()
+            .values()
+            .filter(|level| {
+                if level.key() != profile || level.session.as_deref() != Some(session) {
+                    return false;
+                }
+                match &level.source {
+                    LevelSource::Group { parent, group, .. } => group
+                        .kinds()
+                        .is_some_and(|kinds| change.affects_sql_server_scope(parent, &kinds)),
+                    LevelSource::Children { parent, .. }
+                        if parent.kind == ObjectKind::Catalog as i32 =>
+                    {
+                        change.affects_sql_server_scope(parent, &[])
+                    }
+                    _ => false,
+                }
+            })
+            .cloned()
+            .collect();
+        for level in levels {
+            self.reload_structure_level(&level);
+        }
+    }
+
     fn refresh_scope(
         self: &Rc<Self>,
         profile: &str,
@@ -4745,7 +4798,7 @@ impl TreePanel {
                 {
                     return (target.scope.kind == ObjectKind::Catalog as i32
                         && target.scope.session_id == *session
-                        && crate::backend::postgresql::database(parent)
+                        && crate::backend::database_scope::database(parent)
                             == Some(&target.scope.catalog))
                     .then(|| (Rc::clone(level), retire_stale_pages));
                 }
@@ -4783,16 +4836,21 @@ impl TreePanel {
             .collect();
         for (level, retire) in ids {
             if retire {
-                // Any older page belongs to the pre-DDL snapshot. The next load changes
-                // the route attempt before accepting more results from this Database.
-                level.loading.set(false);
-                level.next_token.borrow_mut().clear();
-                level.loaded.set(0);
-                level.exhausted.set(false);
-                level.store.remove_all();
+                self.reload_structure_level(&level);
+            } else {
+                self.reload_level(level.id);
             }
-            self.reload_level(level.id);
         }
+    }
+
+    fn reload_structure_level(self: &Rc<Self>, level: &Level) {
+        // The next load advances the attempt before accepting another page.
+        level.loading.set(false);
+        level.next_token.borrow_mut().clear();
+        level.loaded.set(0);
+        level.exhausted.set(false);
+        level.store.remove_all();
+        self.reload_level(level.id);
     }
 
     fn captured_path_available(&self, owner: &ConnectionSnapshot, path: &[NodeObject]) -> bool {
@@ -5828,10 +5886,10 @@ impl TreePanel {
     }
 }
 
-fn catalog_discovery_parent(session: &str, postgresql: bool) -> ObjectRef {
-    // The PostgreSQL driver enumerates databases for the RPC root (SPI parent=None).
+fn catalog_discovery_parent(session: &str, database_schema: bool) -> ObjectRef {
+    // Both Database/Schema drivers enumerate databases for the RPC root (SPI parent=None).
     // The legacy empty Catalog marker is a named-parent request at the SPI boundary.
-    if postgresql {
+    if database_schema {
         root_parent(session)
     } else {
         catalog_layer_parent(session)

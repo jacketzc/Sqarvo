@@ -1347,7 +1347,7 @@ fn toolbar_target(state: &UiState, workspace: &Workspace) -> ToolbarTarget {
     let action = workspace.tabs.action_context();
     let browse_session = match &action {
         TargetState::Available(target) => state.registry.borrow().as_ref().and_then(|registry| {
-            if registry.is_postgresql(&target.profile_id) {
+            if registry.has_database_schema(&target.profile_id) {
                 let scope = target.scope.as_ref()?;
                 if scope.kind != ObjectKind::Schema as i32 {
                     return None;
@@ -1387,7 +1387,8 @@ fn toolbar_target(state: &UiState, workspace: &Workspace) -> ToolbarTarget {
 
 fn supports_category(workspace: &Workspace, action: &TargetState, kind: KindShortcut) -> bool {
     if kind == KindShortcut::Queries {
-        return matches!(action, TargetState::Available(target) if target.scope.is_some());
+        return matches!(action, TargetState::Available(target)
+            if workspace.tabs.can_browse_saved_queries(target));
     }
     let group = match kind {
         KindShortcut::Tables => KindGroup::Tables,
@@ -3180,9 +3181,9 @@ impl Workspace {
                             let database = parent.kind == ObjectKind::Catalog as i32
                                 && state.upgrade().is_some_and(|state| {
                                     state.registry.borrow().as_ref().is_some_and(|registry| {
-                                        registry
-                                            .key_for_session(&parent.session_id)
-                                            .is_some_and(|profile| registry.is_postgresql(&profile))
+                                        registry.key_for_session(&parent.session_id).is_some_and(
+                                            |profile| registry.has_database_schema(&profile),
+                                        )
                                     })
                                 });
                             if database {

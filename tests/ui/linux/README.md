@@ -243,6 +243,7 @@ SQARVO_UI_BIN=/absolute/path/to/sqarvo-desktop SQARVO_BACKEND_BIN=/absolute/path
 
 用 8.4 LTS 的 JSON 重复运行。探针核对实际版本及 TLS、同名表的原生定义与跨库路由、
 计划取消、确认后保存和独立查询会话读回，以及系统库、不可用 DDL 和不完整主键的保护。
+已保存查询用例核对两库的独立列表、重开 SQL 及执行的实际数据库。
 仅运行原基础用例 `test_mysql_catalog_and_transaction_choices` 时可沿用基础夹具。
 
 验证过期计划、失败切库和首次视图读取失败时，在两份私有 JSON 中填写 `fixture_admin`。
@@ -410,6 +411,36 @@ scripts/run-ui-tests-isolated.sh tests/ui/linux/d03_postgresql_routing_probe.py 
 
 场景核对按需连接、同名跨库和跨 Schema 表、视图、远程搜索、查询实际数据库、事务与临时表隔离，
 以及连接失败时查询保持不可执行。结构用例核对第二个 Database 的表设计能读取独有字段。
+已保存查询用例从两个 Database 保存并分别检查列表，重开后执行 SQL 确认原库。
 会话失效用例通过私有伴生进程释放第二个库的浏览会话并检查旧 Schema 移除、主库保留和明确重试。
 使用 debug 构建时可在私有夹具 JSON 中设 `verify_release_retry` 为 `true`，
 使隔离用例验证丢失断开回执后重试同一连接。该场景需要支持 HTTP/2 的 `curl`。
+
+## D04 SQL Server Database 与 Schema
+
+在仅绑定回环的临时 SQL Server 2022 或 2025 实例中建立 `d04_primary` 和 `d04_peer` 两个专用数据库，
+分别加载 [合成夹具](d04_sqlserver_fixture.sql)。普通测试账号须能访问这两个数据库和各自的样本表，
+并可在 `d04_primary.d04_first` 创建、读取和修改合成表，在该 Schema 读取夹具视图定义。
+隔离伴生进程须启用 SQL Server 注册并可加载 ODBC Driver 18。
+
+私有 JSON 包含 `profile`、`peer_database` 和 `password`。其中 `profile` 采用
+`--qa-profile` 格式，指定 `name`、`driver = sqlserver`、`host = 127.0.0.1`、
+实例端口、账号和 `database = d04_primary`，`peer_database` 设为 `d04_peer`。
+优先使用受信证书的 `tls_mode = verify-full`。仅对明确使用临时自签名证书的专用回环夹具，
+可选择 `tls_mode = required`。密码由隔离环境经凭据库使用。
+
+```sh
+SQARVO_UI_BIN=/absolute/path/to/debug/sqarvo-desktop \
+  scripts/run-ui-tests-isolated.sh tests/ui/linux/d04_sqlserver_probe.py \
+  --d04-sqlserver-fixture=/path/to/private-fixture.json
+```
+
+用例核对跨库和跨 Schema 同名表、远程搜索、当前页 CSV 和限定目标的 INSERT SQL、按能力隐藏的快照与只读事务选项、
+T-SQL 的 GO 批次、事务期间的切库门控、原生切库后实际数据库、Schema 内补全和保存查询。
+手写 USE 后比较 `DB_NAME()`、`@@SPID` 与选择器，并在原会话分别验证回滚和提交。
+使用 Debug 前端时，选择器回执测试扣留真实成功回执，检查草稿保留、原会话释放请求和执行保护。
+执行前取消用例暂停并恢复隔离伴生进程，验证等待 Database 核验时取消不会派发 SQL，原会话可以继续查询。
+第二个查询标签在 GO 之后用条件语句创建唯一命名的合成表。首个编辑器重新映射后先读取并命中自己的候选缓存，
+用例核对命中、结构失效、重新请求的顺序，并检查原树与固定 Objects 列表。仅在数据库自身确认别名可用时，
+才用大小写变体的 Database 和 Schema 执行 DDL。
+另有原生连接表单与保存凭据重连、Inspector 原生及重建 DDL 来源、网格增删改和独立查询会话回读场景。

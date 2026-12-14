@@ -38,15 +38,23 @@ fn identity(set: &TabSet, id: &str) -> Option<Identity> {
     {
         return None;
     }
+    let driver = tab.session().and_then(|_| tab.driver());
+    let session = if driver.as_deref() == Some(crate::backend::database_scope::SQL_SERVER)
+        && !tab.catalog.saved_query_verified.get()
+    {
+        None
+    } else {
+        tab.session()
+    };
     Some(Identity {
         tab: id.into(),
         profile: tab.binding.bound(),
-        session: tab.session(),
+        session,
         browse_metadata: false,
         generation: tab.binding.generation.get(),
         db_revision: tab.catalog.revision.get(),
         catalog: tab.catalog.truth().unwrap_or_default(),
-        driver: tab.session().and_then(|_| tab.driver.borrow().clone()),
+        driver,
         epoch: set.assist_epoch.get(),
         schema_epoch: tab.sql.as_ref()?.completion_schema_epoch(),
     })
@@ -289,10 +297,19 @@ fn install_editor(
                         .ok()
                         .map(|rows| rows.relations.as_slice())
                 });
-                change.affects_completion(&identity.catalog, lookup, resolved)
+                change.affects_completion(
+                    &identity.catalog,
+                    lookup,
+                    resolved,
+                    identity.driver.as_deref(),
+                )
             });
             if affected {
-                cache.take();
+                if let Some(stale) = cache.take()
+                    && crate::qa::enabled()
+                {
+                    eprintln!("[qa.sql-completion] cache invalidated {}", stale.key.0.tab);
+                }
                 stamp.take();
                 if let Some(job) = active.take() {
                     job.abort();
@@ -403,9 +420,14 @@ fn install_editor(
                                 (ident.clone(), Lookup::new(analysis.scope, &analysis.prefix));
                             let fetch = {
                                 let mut slot = cache.borrow_mut();
-                                if slot.as_ref().is_none_or(|c| {
+                                let miss = slot.as_ref().is_none_or(|c| {
                                     c.key != key || c.at.elapsed() > Duration::from_secs(15)
-                                }) {
+                                });
+                                if crate::qa::enabled() {
+                                    let source = if miss { "miss" } else { "hit" };
+                                    eprintln!("[qa.sql-completion] cache {source} {}", ident.tab);
+                                }
+                                if miss {
                                     let worker = worker.clone();
                                     let scope = key.1.clone();
                                     let id = ident.tab.clone();

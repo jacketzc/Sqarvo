@@ -16,13 +16,13 @@
 pub mod assist;
 pub mod client;
 pub mod connection;
+pub(crate) mod database_scope;
 pub mod endpoint;
 pub mod error;
 pub(crate) mod execution;
 pub mod mcp_access;
 pub mod mcp_server;
 pub mod metadata;
-pub(crate) mod postgresql;
 pub mod query;
 pub mod routing;
 pub mod supervisor;

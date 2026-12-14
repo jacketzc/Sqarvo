@@ -468,6 +468,12 @@ pub enum TaskUpdate {
         snapshot: ExecutionSnapshot,
         result: Result<(), QueryFailure>,
     },
+    /// The context check rejected the run before any Execute RPC was sent.
+    PreflightRejected {
+        tab_id: TabId,
+        epoch: u64,
+        failure: QueryFailure,
+    },
     /// `Execute` 返回（成功或失败）。
     Executed {
         /// 标签 ID。
@@ -1860,20 +1866,20 @@ async fn open_tab_connection(
             });
         }
     }
-    let physical_database = match super::postgresql::verify_database(client, &params, &opened).await
-    {
-        Ok(database) => database,
-        Err(failure) => {
-            if !release_rejected_tab(client, &opened.connection_id).await {
-                *rejected_connection = Some(opened.connection_id);
-                return Err(ConnectionFailure::Other {
-                    code: "transport.unconfirmed".to_owned(),
-                    message: failure.detail().to_owned(),
-                });
+    let physical_database =
+        match super::database_scope::verify_database(client, &params, &opened).await {
+            Ok(database) => database,
+            Err(failure) => {
+                if !release_rejected_tab(client, &opened.connection_id).await {
+                    *rejected_connection = Some(opened.connection_id);
+                    return Err(ConnectionFailure::Other {
+                        code: "transport.unconfirmed".to_owned(),
+                        message: failure.detail().to_owned(),
+                    });
+                }
+                return Err(failure);
             }
-            return Err(failure);
-        }
-    };
+        };
     Ok(ConnectedTab {
         connection_id: opened.connection_id,
         session_id: opened.session_id,
@@ -2189,7 +2195,7 @@ async fn worker_loop(
                         // 归属先登记：之后到达的关闭 / 执行 / 取消请求都能按 tab_id 命中。
                         slots.open(&tab_id);
                         if let Some(adopt) = pooled.take_if(|pooled| {
-                            params.driver_id != super::postgresql::DRIVER_ID
+                            params.driver_id != super::database_scope::DRIVER_ID
                                 && structure.is_none()
                                 && pooled.matches(&profile_id, &params)
                         }) {
@@ -2426,7 +2432,11 @@ async fn worker_loop(
                         let sender = commands_tx.clone();
                         tokio::spawn(async move {
                             let snapshot = if matches!(&request.input, RunInput::Current { .. }) {
-                                let ctx = client.session_context(&request.session_id).await.ok();
+                                let ctx = if request.driver_id == super::database_scope::SQL_SERVER {
+                                    None
+                                } else {
+                                    client.session_context(&request.session_id).await.ok()
+                                };
                                 let worker_cancel = cancelled.clone();
                                 let analysis = tokio::task::spawn_blocking(move || {
                                     request.resolve(ctx.as_ref(), &worker_cancel)
@@ -2659,12 +2669,21 @@ async fn worker_loop(
                         ) {
                             continue;
                         }
+                        let sql_server = tab_id.as_ref().and_then(|id| tabs.get(id))
+                            .is_some_and(|tab| tab.driver == super::database_scope::SQL_SERVER);
                         let client = active.client.clone();
                         tokio::spawn(async move {
                             let _permit = permit;
+                            let read = async {
+                                if sql_server {
+                                    super::assist::read_sql_server(&client, &session_id, &catalog, &scope).await
+                                } else {
+                                    super::assist::read(&client, &session_id, &catalog, &scope).await
+                                }
+                            };
                             tokio::select! {
                                 () = reply.closed() => (),
-                                result = super::assist::read(&client, &session_id, &catalog, &scope) => {
+                                result = read => {
                                     let _ = reply.send(result.map_err(|error| error.message().to_owned()));
                                 }
                             }
@@ -2729,8 +2748,8 @@ async fn worker_loop(
                             continue;
                         }
                         let mut object = *reference;
-                        if tab.driver == super::postgresql::DRIVER_ID
-                            && (tab.physical_database.as_deref() != super::postgresql::database(&object)
+                        if tab.driver == super::database_scope::DRIVER_ID
+                            && (tab.physical_database.as_deref() != super::database_scope::database(&object)
                                 || object.catalog.is_empty() || object.schema.is_empty() || object.name.is_empty())
                         {
                             send_tab_table(&events, &tab_id, tab.attempt, TableEvent::Failed(
@@ -3494,16 +3513,11 @@ async fn worker_loop(
                             let Some(tab) = tabs.get_mut(&tab_id) else { continue };
                             let ready = tab.is_ready();
                             let Some(query) = tab.query.as_mut() else { continue };
-                            let ordinal = query.ordinal;
                             let was_cancelled = query.cancel_requested;
                             let Some(snapshot) = snapshot.filter(|_| !was_cancelled) else {
-                                tab.query = query.previous.take().map(|mut previous| {
-                                    previous.ordinal = ordinal;
-                                    *previous
-                                });
-                                send_tab_query(&events, &tab_id, ordinal, QueryEvent::Rejected {
-                                    cancelled: was_cancelled,
-                                }).await;
+                                if let Some((ordinal, event)) = settle_undispatched_run(&mut tab.query, None) {
+                                    send_tab_query(&events, &tab_id, ordinal, event).await;
+                                }
                                 continue;
                             };
                             let Some(active_session) = session.as_ref().filter(|_| {
@@ -3548,6 +3562,20 @@ async fn worker_loop(
                                 send_tab_query(&events, &tab_id, ordinal, QueryEvent::Rejected { cancelled: true }).await;
                             } else if let Some(active_session) = session.as_ref() {
                                 dispatch_accepted_run(&active_session.client, snapshot, epoch, &events, &commands_tx, query.preparation_cancel.clone());
+                            }
+                        }
+                        TaskUpdate::PreflightRejected { tab_id, epoch, failure } => {
+                            if !matches!(slots.accepts(&tab_id, epoch), Delivery::Deliver) {
+                                continue;
+                            }
+                            let Some(tab) = tabs.get_mut(&tab_id) else { continue };
+                            let lost = failure.is_session_lost().then(|| failure.message());
+                            if let Some((ordinal, event)) = settle_undispatched_run(&mut tab.query, Some(failure)) {
+                                send_tab_query(&events, &tab_id, ordinal, event).await;
+                            }
+                            if let Some(reason) = lost {
+                                slots.close(&tab_id);
+                                send_tab_lost(&events, &tab_id, tab.attempt, &reason, false).await;
                             }
                         }
                         TaskUpdate::Executed {
@@ -4334,6 +4362,36 @@ fn dispatch_accepted_run(
             }));
             return;
         }
+        if snapshot.driver_id == super::database_scope::SQL_SERVER {
+            let context = client.session_context(&snapshot.session_id).await;
+            if cancelled.load(Ordering::Acquire) {
+                let _ = commands.send(Command::Task(TaskUpdate::Prepared {
+                    tab_id,
+                    epoch,
+                    snapshot: None,
+                }));
+                return;
+            }
+            if !context
+                .as_ref()
+                .is_ok_and(|context| snapshot.confirms_sql_server_dispatch(context))
+            {
+                let failure = context
+                    .err()
+                    .filter(QueryFailure::is_session_lost)
+                    .unwrap_or_else(|| QueryFailure::Other {
+                        code: "sqlserver.database_unverified".to_owned(),
+                        message: crate::l10n::t("tabs.query_sqlserver_database_unverified")
+                            .to_owned(),
+                    });
+                let _ = commands.send(Command::Task(TaskUpdate::PreflightRejected {
+                    tab_id,
+                    epoch,
+                    failure,
+                }));
+                return;
+            }
+        }
         send_tab_query(
             &events,
             &tab_id,
@@ -4342,16 +4400,12 @@ fn dispatch_accepted_run(
         )
         .await;
         eprintln!("[db-rpc] ExecuteQuery");
-        let catalog = snapshot
-            .requested_catalog
-            .as_deref()
-            .filter(|catalog| Some(*catalog) != snapshot.actual_catalog.as_deref());
         let result = client
             .execute_query(
                 &snapshot.session_id,
                 &snapshot.sql,
                 MAX_ROWS_PER_BATCH,
-                catalog,
+                snapshot.catalog_for_dispatch(),
                 snapshot.script.as_ref(),
             )
             .await;
@@ -4370,6 +4424,25 @@ fn dispatch_accepted_run(
             result,
         }));
     });
+}
+
+fn settle_undispatched_run(
+    active: &mut Option<ActiveQuery>,
+    failure: Option<QueryFailure>,
+) -> Option<(u64, QueryEvent)> {
+    let query = active.take()?;
+    let ordinal = query.ordinal;
+    *active = query.previous.map(|mut previous| {
+        previous.ordinal = ordinal;
+        *previous
+    });
+    let event = match failure {
+        Some(failure) if !query.cancel_requested => QueryEvent::Failed(failure),
+        _ => QueryEvent::Rejected {
+            cancelled: query.cancel_requested,
+        },
+    };
+    Some((ordinal, event))
 }
 
 /// Publish the reply to its originating tab. A returned reason invalidates that tab's session.
@@ -5840,6 +5913,35 @@ mod tests {
         query.has_more = true;
         query.query_id = Some("q-1".to_owned());
         query
+    }
+
+    #[test]
+    fn cancel_after_preflight_failure_is_known_and_releases_the_unsent_run() {
+        for cancelled in [true, false] {
+            let mut query = ActiveQuery::new(ResultBudget {
+                row_limit: 10,
+                byte_limit: u64::MAX,
+            });
+            query.ordinal = 17;
+            let failure = QueryFailure::Other {
+                code: "sqlserver.database_unverified".to_owned(),
+                message: "Database context could not be verified.".to_owned(),
+            };
+            // The failure reply has already been queued, but Cancel is handled first.
+            query.cancel_requested = cancelled;
+            let mut active = Some(query);
+            let (ordinal, event) = settle_undispatched_run(&mut active, Some(failure)).unwrap();
+            assert_eq!(ordinal, 17);
+            assert!(active.is_none());
+            if cancelled {
+                assert!(matches!(event, QueryEvent::Rejected { cancelled: true }));
+            } else {
+                assert!(matches!(
+                    event,
+                    QueryEvent::Failed(QueryFailure::Other { .. })
+                ));
+            }
+        }
     }
 
     #[test]

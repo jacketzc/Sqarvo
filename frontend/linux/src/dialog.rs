@@ -562,7 +562,10 @@ impl ConnectionDialog {
                     effective_tls_mode(inputs.tls_mode, &self.choices[previous].capabilities);
                 server_inputs.insert(previous, inputs);
             }
-            let default_tls = if self.choices[index].form == FormDriver::PostgreSql {
+            let default_tls = if matches!(
+                self.choices[index].form,
+                FormDriver::PostgreSql | FormDriver::SqlServer
+            ) {
                 TlsMode::VerifyFull
             } else {
                 inherited_tls
@@ -628,7 +631,14 @@ impl ConnectionDialog {
         let modes = self
             .selected_choice()
             .map_or(&TlsMode::ALL[..], |choice| choice.form.tls_modes());
-        let (labels, selected) = tls_model_for(current, capabilities, modes);
+        let (mut labels, selected) = tls_model_for(current, capabilities, modes);
+        if self
+            .selected_choice()
+            .is_some_and(|choice| choice.form == FormDriver::SqlServer)
+            && let Some(required) = modes.iter().position(|mode| *mode == TlsMode::Required)
+        {
+            labels[required] = crate::l10n::t("dialogs.tls_sqlserver_required").to_owned();
+        }
         let label_refs: Vec<&str> = labels.iter().map(String::as_str).collect();
         self.tls_modes.set(modes);
         self.tls_row
@@ -1140,9 +1150,7 @@ mod tests {
                     crate::l10n::t("dialogs.row_database")
                 );
                 assert_eq!(dialog.read_server_inputs().tls_mode, TlsMode::VerifyFull);
-                if id == "postgresql" {
-                    assert_eq!(dialog.tls_row.model().unwrap().n_items(), 2);
-                }
+                assert_eq!(dialog.tls_row.model().unwrap().n_items(), 2);
                 assert!(dialog.password_row.text().is_empty());
                 dialog.username_row.set_text("synthetic-user");
                 dialog.password_row.set_text("synthetic-password");
@@ -1158,8 +1166,19 @@ mod tests {
             dialog.tls_row.set_selected(1);
             assert_eq!(dialog.read_server_inputs().tls_mode, TlsMode::Disabled);
             dialog.driver_row.set_selected(2);
-            dialog.driver_row.set_selected(1);
             assert_eq!(dialog.read_server_inputs().tls_mode, TlsMode::VerifyFull);
+            dialog.tls_row.set_selected(1);
+            assert_eq!(dialog.read_server_inputs().tls_mode, TlsMode::Required);
+            let tls_items = dialog
+                .tls_row
+                .model()
+                .unwrap()
+                .downcast::<gtk::StringList>()
+                .unwrap();
+            assert_eq!(
+                tls_items.string(1).as_deref(),
+                Some(crate::l10n::t("dialogs.tls_sqlserver_required"))
+            );
 
             let saved = SavedConnection {
                 driver: "mysql".into(),

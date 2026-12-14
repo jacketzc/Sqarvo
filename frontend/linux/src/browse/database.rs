@@ -1,8 +1,8 @@
 //! Additional PostgreSQL browse sessions owned by a saved profile's discovery session.
 
 use super::*;
+use crate::backend::database_scope::{self, DRIVER_ID, database, params_for_database};
 use crate::backend::metadata::MetadataError;
-use crate::backend::postgresql::{DRIVER_ID, database, params_for_database};
 use crate::backend::worker::Companion;
 use crate::proto::services::v1::{ObjectKind, ObjectRef};
 
@@ -160,6 +160,12 @@ impl ConnectionRegistry {
             .any(|entry| entry.key == profile && entry.saved.driver == DRIVER_ID)
     }
 
+    pub(crate) fn has_database_schema(&self, profile: &str) -> bool {
+        self.entries.borrow().iter().any(|entry| {
+            entry.key == profile && database_scope::has_database_schema(&entry.saved.driver)
+        })
+    }
+
     /// Reuse the verified saved profile revision, changing only PostgreSQL's physical Database.
     pub(crate) fn profile_database_params(
         &self,
@@ -244,10 +250,8 @@ impl ConnectionRegistry {
             .filter_map(|entry| entry.root_owner.as_ref())
             .chain(routes.iter().map(|route| &route.backend))
             .chain(active.iter())
-            .filter_map(|owner| {
-                (owner.companion.pid == pid && !owner.exited.replace(true))
-                    .then(|| Rc::clone(owner))
-            })
+            .filter(|owner| owner.companion.pid == pid && !owner.exited.replace(true))
+            .cloned()
             .collect();
         drop((entries, routes, active));
         for owner in owners {
@@ -408,10 +412,7 @@ impl ConnectionRegistry {
     /// Catalog discovery rows belong to the root session. All other PostgreSQL
     /// references must come from the live browsing session of their own Database.
     pub(crate) fn tree_reference_is_current(&self, profile: &str, object: &ObjectRef) -> bool {
-        if !self.is_postgresql(profile) {
-            return self.session_for_key(profile).as_deref() == Some(&object.session_id);
-        }
-        if object.kind != ObjectKind::Catalog as i32 {
+        if !self.is_postgresql(profile) || object.kind != ObjectKind::Catalog as i32 {
             return self.owns_browse_object(profile, object);
         }
         !object.name.is_empty()
@@ -429,14 +430,14 @@ impl ConnectionRegistry {
     }
 
     pub(crate) fn owns_browse_object(&self, profile: &str, object: &ObjectRef) -> bool {
-        if self.is_postgresql(profile) {
+        if self.has_database_schema(profile) {
             let valid = match ObjectKind::try_from(object.kind) {
                 Ok(ObjectKind::Catalog) => {
                     !object.name.is_empty()
                         && object.schema.is_empty()
                         && database(object) == Some(object.name.as_str())
                 }
-                Ok(ObjectKind::Schema) => crate::backend::postgresql::schema_node(object),
+                Ok(ObjectKind::Schema) => database_scope::schema_node(object),
                 Ok(ObjectKind::Unspecified) | Err(_) => false,
                 Ok(_) => {
                     !object.schema.is_empty()

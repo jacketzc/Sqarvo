@@ -304,6 +304,18 @@ en = "Enter the username"
 status = "done"
 
 [[entry]]
+key = "dialogs.form_sqlserver_tls"
+zh = "SQL Server 连接需要完整校验证书，或明确选择必需加密（不校验证书）。"
+en = "SQL Server connections require full certificate verification or an explicit choice to require encryption without certificate verification."
+status = "done"
+
+[[entry]]
+key = "dialogs.tls_sqlserver_required"
+zh = "必需加密（required，不校验证书）"
+en = "Encryption required (required, no certificate verification)"
+status = "done"
+
+[[entry]]
 key = "dialogs.form_password_required"
 zh = "请输入密码"
 en = "Enter the password"

@@ -2027,6 +2027,24 @@ en = "Reads take shared locks too: the most concurrency conflicts"
 status = "done"
 
 [[entry]]
+key = "data_page.iso_note_sqlserver_read_committed"
+zh = "SQL Server 的默认隔离级别，只读已提交数据"
+en = "The SQL Server default isolation level reads committed data only"
+status = "done"
+
+[[entry]]
+key = "data_page.iso_note_sqlserver_repeatable_read"
+zh = "已读取行在事务结束前不可被其他事务修改，仍可能读到新插入的行"
+en = "Other transactions cannot change rows already read until this transaction ends. New rows may still appear."
+status = "done"
+
+[[entry]]
+key = "data_page.iso_note_sqlserver_serializable"
+zh = "在事务结束前防止已读范围内的行被其他事务修改或插入"
+en = "Prevents other transactions from changing or inserting rows in ranges read by this transaction."
+status = "done"
+
+[[entry]]
 key = "data_page.iso_note_serializable_sqlite"
 zh = "SQLite 只接受 SERIALIZABLE：本选项与数据库行为一致"
 en = "SQLite only accepts SERIALIZABLE: this option matches the database's behavior"

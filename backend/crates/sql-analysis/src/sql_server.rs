@@ -8,8 +8,15 @@ use crate::{MAX_STATEMENTS, Profile, Refusal, SourceToken, lex};
 /// Semicolons, comments and quoted content remain in their original batch.
 pub fn sql_server_batches(sql: &str, cancel: &AtomicBool) -> Result<Vec<Range<usize>>, Refusal> {
     let tokens = lex(sql, Profile::SqlServer, cancel)?;
+    sql_server_batch_ranges(sql, &tokens)
+}
+
+pub(super) fn sql_server_batch_ranges(
+    sql: &str,
+    tokens: &[SourceToken],
+) -> Result<Vec<Range<usize>>, Refusal> {
     let mut batches = Vec::new();
-    let mut remaining = tokens.as_slice();
+    let mut remaining = tokens;
     let mut line_start = 0;
     let mut batch_start = 0;
     let mut has_sql = false;

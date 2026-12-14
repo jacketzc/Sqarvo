@@ -45,8 +45,8 @@ impl RunTarget {
             };
             (action, target.browse_session)
         };
-        let catalog = if registry.is_postgresql(&action.profile_id) {
-            crate::backend::postgresql::database(action.scope.as_ref()?)?
+        let catalog = if registry.has_database_schema(&action.profile_id) {
+            crate::backend::database_scope::database(action.scope.as_ref()?)?
         } else {
             action.scope_name()?
         }

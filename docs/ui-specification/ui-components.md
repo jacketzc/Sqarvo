@@ -241,8 +241,8 @@ kind `control` · status `active` · parent `data_page.toolbar`
 - 样式：槽位 `workspace.content`；尺寸 `table_top_button`、`table_tool_button_radius`、`icon_box`
 - 无障碍：可访问名「导出」；Tab 工具组最后一枚，或经更多入口访问
 - 图标：`action.export`
-- 同步：Linux done（tests/ui/linux/test_21_data_page_top_toolbar.py::test_export_menu_table_and_empty_table_paths：格式入口、空表状态、取消并写出空表 SQL。 隔离 GTK native_more_reuses_each_tool_and_its_anchor：v2 内嵌资源解析及实际控件图标引用。）
-- 实现备注：工具入口只打开格式菜单。表分页与查询结果沿用原导出流程。没有数据行时仍可从已加载的空表转储 DDL。在途操作禁用导出。
+- 同步：Linux done（tests/ui/linux/test_21_data_page_top_toolbar.py::test_export_menu_table_and_empty_table_paths：格式入口、空表状态、取消并写出空表 SQL。 隔离 GTK native_more_reuses_each_tool_and_its_anchor：v2 内嵌资源解析及实际控件图标引用。 隔离 d04_sqlserver_probe.py 在 SQL Server 2022 与 2025 通过原生导出入口写出当前页 CSV 和 INSERT。）
+- 实现备注：工具入口只打开格式菜单。表分页与查询结果沿用原导出流程。支持已验证快照的驱动可从已加载的空表转储 DDL。SQL Server 允许导出已加载行。在途操作禁用导出。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
@@ -255,8 +255,8 @@ kind `container` · status `active` · parent `data_page`
 - 样式：槽位 `overlay`；尺寸 `table_tool_panel_width`、`table_tool_panel_radius`、`table_tool_button_radius`、`table_top_button`、`column_list_max_height`、`gap_xl`、`icon_box`
 - 图标：`action.export`
 - 原生控件：gtk:GtkPopover
-- 同步：Linux done（tests/ui/linux/test_21_data_page_top_toolbar.py::test_export_menu_table_and_empty_table_paths、test_query_export_menu_and_shortcut_reuse_loaded_results：三格式入口及原 SQL 两出口。 隔离 GTK native_more_reuses_each_tool_and_its_anchor：v2 内嵌资源解析及实际控件图标引用。）
-- 实现备注：表数据导出使用顶部工具的原生弹层外框、标题及关闭按钮。原生弹层列出 CSV (.csv)、INSERT 语句 (.sql)、转储表 (.sql)，每行左侧使用批准的导出图标和格式名，右侧独立显示扩展名与前进图标。选择格式后进入原范围、文件及确认流程；转储表使用整表流程。查询结果维持原有 CSV 与 INSERT 两项，范围为已加载结果。
+- 同步：Linux done（tests/ui/linux/test_21_data_page_top_toolbar.py::test_export_menu_table_and_empty_table_paths、test_query_export_menu_and_shortcut_reuse_loaded_results：三格式入口及原 SQL 两出口。 隔离 GTK native_more_reuses_each_tool_and_its_anchor：v2 内嵌资源解析及实际控件图标引用。 隔离 d04_sqlserver_probe.py 在 SQL Server 2022 与 2025 验证 CSV 和 INSERT 直达文件选择，整表转储隐藏。）
+- 实现备注：表数据导出使用顶部工具的原生弹层外框、标题及关闭按钮。原生弹层列出 CSV (.csv)、INSERT 语句 (.sql)、转储表 (.sql)，每行左侧使用批准的导出图标和格式名，右侧独立显示扩展名与前进图标。支持快照的驱动提供范围选择及整表转储。SQL Server 仅导出当前页，选格式后直接进入文件及确认流程。查询结果维持原有 CSV 与 INSERT 两项，范围为已加载结果。
 
 ### `data_page.export_menu.csv` CSV (.csv)
 
@@ -265,8 +265,8 @@ kind `item` · status `active` · parent `data_page.export_menu`
 - 样式：尺寸 `font_ui`、`font_status`、`table_top_button`、`table_tool_button_radius`、`icon_box`
 - 无障碍：可访问名「CSV (.csv)」
 - 图标：`action.export`
-- 同步：Linux done（tests/ui/linux/test_47_whole_table_export.py：整表 CSV 三页回读、无主键与截断拒绝。test_21_data_page_top_toolbar.py::test_hidden_columns_still_export_all_fields：当前页保留全部列和取消清理。 MariaDB 隔离用例 csv-cancel_in_flight：取消锁住的导出，从对象树重开同一标签并独立回读。）
-- 实现备注：范围对话框问当前页与整张表，默认当前页，整张表必须显式选择。确认标题「导出已加载的 N 行为 CSV？」/「导出整张表为 CSV？」；正文给写出口径（空字段 = SQL NULL、空字符串写成空引号串、二进制写占位 (BLOB n bytes)、Decimal 保留原文、日期时间 ISO 8601）与截断警告。公式注入防护开关**只给 CSV**（文本值以等号 / 加号 / 减号 / at 号 / 制表符 / 回车开头时前置单引号），默认开启。文件对话框标题「导出为CSV」、过滤 *.csv、默认 sqarvo-export.csv；目标已存在时再确认一次，默认不覆盖。整表 CSV 按当前排序与筛选读取同一个已提交快照。缺少稳定主键、无法验证排序或筛选的稳定性、无法验证快照或遇到截断值时明确失败。确认框说明在线导出的适用范围。取消和失败保留原目标。当前页导出的数据口径：写页面当前的值，含未提交编辑（对话框里写明）。取消时等待快照释放确认。若原数据页会话已关闭，数据页进入断开状态。从对象树再次打开表可重建该标签的会话。
+- 同步：Linux done（tests/ui/linux/test_47_whole_table_export.py：整表 CSV 三页回读、无主键与截断拒绝。test_21_data_page_top_toolbar.py::test_hidden_columns_still_export_all_fields：当前页保留全部列和取消清理。 MariaDB 隔离用例 csv-cancel_in_flight：取消锁住的导出，从对象树重开同一标签并独立回读。 隔离 d04_sqlserver_probe.py 在 SQL Server 2022 与 2025 从第二个 Database 的当前页写出 CSV，并回读样本值。）
+- 实现备注：支持快照时可在当前页与整张表中选择，默认当前页。SQL Server 直接导出当前页。确认标题「导出已加载的 N 行为 CSV？」/「导出整张表为 CSV？」；正文给写出口径（空字段 = SQL NULL、空字符串写成空引号串、二进制写占位 (BLOB n bytes)、Decimal 保留原文、日期时间 ISO 8601）与截断警告。公式注入防护开关**只给 CSV**（文本值以等号 / 加号 / 减号 / at 号 / 制表符 / 回车开头时前置单引号），默认开启。文件对话框标题「导出为CSV」、过滤 *.csv、默认 sqarvo-export.csv；目标已存在时再确认一次，默认不覆盖。整表 CSV 按当前排序与筛选读取同一个已提交快照。缺少稳定主键、无法验证排序或筛选的稳定性、无法验证快照或遇到截断值时明确失败。确认框说明在线导出的适用范围。取消和失败保留原目标。当前页导出的数据口径：写页面当前的值，含未提交编辑（对话框里写明）。取消时等待快照释放确认。若原数据页会话已关闭，数据页进入断开状态。从对象树再次打开表可重建该标签的会话。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
@@ -280,12 +280,12 @@ kind `item` · status `active` · parent `data_page.export_menu`
 - 样式：尺寸 `font_ui`、`font_status`、`table_top_button`、`table_tool_button_radius`、`icon_box`
 - 无障碍：可访问名「INSERT 语句 (.sql)」
 - 图标：`action.export`
-- 同步：Linux done（tests/ui/linux/test_47_whole_table_export.py::test_whole_table_export_uses_complete_snapshot[insert-keyed]：按实际原生流程保存并在另一连接重放三页 INSERT。insert-binary 核对二进制拒绝和临时文件清理。 与整表 CSV 共用取消与标签重连路径。用例见 q1_mariadb_export_probe.py::test_mariadb_whole_table_export[csv-cancel_in_flight]。）
-- 实现备注：范围同样问当前页 / 整张表；确认标题「导出已加载的 N 行为 INSERT 语句？」/「导出整张表为 INSERT 语句？」。写出口径：一行一条 INSERT INTO 目标表 (列清单) VALUES (值清单);（LF 行尾）；NULL 写 NULL、空串写空引号串；数字 / Decimal 原文；日期时间加引号 ISO 8601；BLOB 写 NULL（客户端拿不到原始字节），文件末尾注释写明数量。整表 INSERT 按当前排序与筛选读已提交快照，要求稳定主键、可验证的一致性与未截断的值。遇到二进制值时停止发布。确认框说明在线导出的适用范围。标识符与字符串按驱动：SQLite 双引号，MariaDB 反引号 + 反斜杠转义。文件对话框标题「导出为INSERT 语句」、过滤 *.sql、默认 sqarvo-insert.sql。目标表名（查询结果导出时才需要推导）：只接受**唯一一个**顶层 FROM（跳过字符串 / 注释 / 括号）并取 `[库.]表` 的最后一段；JOIN 外的第二个 FROM、`FROM (`、没有 FROM 时推断不出，写占位名 `result` 并在文件头加注释「结果集不携带来源表名：目标表写成占位名 result，导入前请替换成真实表名。」。取消时等待快照释放确认。若原数据页会话已关闭，数据页进入断开状态。从对象树再次打开表可重建该标签的会话。
+- 同步：Linux done（tests/ui/linux/test_47_whole_table_export.py::test_whole_table_export_uses_complete_snapshot[insert-keyed]：按实际原生流程保存并在另一连接重放三页 INSERT。insert-binary 核对二进制拒绝和临时文件清理。 与整表 CSV 共用取消与标签重连路径。用例见 q1_mariadb_export_probe.py::test_mariadb_whole_table_export[csv-cancel_in_flight]。 隔离 d04_sqlserver_probe.py 在 SQL Server 2022 与 2025 核对实际导出文件的三段式表名和 Unicode 字符串。）
+- 实现备注：范围同样问当前页 / 整张表；确认标题「导出已加载的 N 行为 INSERT 语句？」/「导出整张表为 INSERT 语句？」。写出口径：一行一条 INSERT INTO 目标表 (列清单) VALUES (值清单);（LF 行尾）；NULL 写 NULL、空串写空引号串；数字 / Decimal 原文；日期时间加引号 ISO 8601；BLOB 写 NULL（客户端拿不到原始字节），文件末尾注释写明数量。整表 INSERT 按当前排序与筛选读已提交快照，要求稳定主键、可验证的一致性与未截断的值。遇到二进制值时停止发布。确认框说明在线导出的适用范围。标识符与字符串按驱动：SQLite 双引号，MariaDB 反引号 + 反斜杠转义。SQL Server 当前页使用 Database、Schema、表的三段式名称、方括号、Unicode 字符串和 BIT 字面量。文件对话框标题「导出为INSERT 语句」、过滤 *.sql、默认 sqarvo-insert.sql。目标表名（查询结果导出时才需要推导）：只接受**唯一一个**顶层 FROM（跳过字符串 / 注释 / 括号）并取 `[库.]表` 的最后一段；JOIN 外的第二个 FROM、`FROM (`、没有 FROM 时推断不出，写占位名 `result` 并在文件头加注释「结果集不携带来源表名：目标表写成占位名 result，导入前请替换成真实表名。」。取消时等待快照释放确认。若原数据页会话已关闭，数据页进入断开状态。从对象树再次打开表可重建该标签的会话。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| click | 有已加载行 | 选范围 → 选文件 → 确认 → 写 SQL 脚本；不做公式注入防护（SQL 不经过表格软件）；当前页有截断单元格时在文件末尾追加注释 | `src/export_ui.rs::choose_range、src/export_ui.rs::confirm、src/export.rs::sql_literal` |
+| click | 有已加载行 | 选范围 → 选文件 → 确认 → 写 SQL 脚本；不做公式注入防护（SQL 不经过表格软件）；当前页有截断单元格时在文件末尾追加注释。SQL 文件头的来源名将回车和换行转义为可读文本，INSERT 的限定标识符保留原值。 | `src/export_ui.rs::choose_range、src/export_ui.rs::confirm、src/export.rs::sql_literal` |
 
 ### `data_page.export_menu.dump` 转储表 (.sql)
 
@@ -294,12 +294,12 @@ kind `item` · status `active` · parent `data_page.export_menu`
 - 样式：尺寸 `font_ui`、`font_status`、`table_top_button`、`table_tool_button_radius`、`icon_box`
 - 无障碍：可访问名「转储表 (.sql)」
 - 图标：`action.export`
-- 同步：Linux done（tests/ui/linux/test_47_whole_table_export.py::test_whole_table_export_uses_complete_snapshot[dump-keyed]：在另一连接执行原生定义并重放三页。test_21_data_page_top_toolbar.py::test_export_menu_table_and_empty_table_paths：空表写出实际 DDL。 数据页整表导出共同取消与重连路径见 MariaDB 隔离用例 csv-cancel_in_flight。）
+- 同步：Linux done（tests/ui/linux/test_47_whole_table_export.py::test_whole_table_export_uses_complete_snapshot[dump-keyed]：在另一连接执行原生定义并重放三页。test_21_data_page_top_toolbar.py::test_export_menu_table_and_empty_table_paths：空表写出实际 DDL。 数据页整表导出共同取消与重连路径见 MariaDB 隔离用例 csv-cancel_in_flight。 隔离 d04_sqlserver_probe.py 在 SQL Server 2022 与 2025 校验已加载表仍隐藏无快照能力的转储格式。）
 - 实现备注：**不问范围**（天然整表）：确认标题「转储表 <表名>？」。文件内容：文件头注释（Sqarvo 导出：表名与列数）→ 可选注释 → 建表语句（原生完整定义）→ 每行一条 INSERT。定义、列名及符合当前筛选的行来自同一快照。空表也允许导出，只写建表语句；默认文件名 <表名>.sql，文件对话框标题「导出为SQL 脚本」。无稳定主键、无法验证快照、遇到截断值或二进制值时明确失败。确认框说明在线导出的适用范围。树中表节点右键转储与数据页转储共用后台快照读取和原子发布流程。取消时等待快照释放确认。若原数据页会话已关闭，数据页进入断开状态。从对象树再次打开表可重建该标签的会话。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| click | 已打开表（有浏览会话） | 选文件 → 确认「转储表 <表名>？」→ 进度对话框（已写行数）与「取消」；仅完成后原子发布 | `src/export_ui.rs::begin、src/export_ui.rs::confirm、src/export_ui.rs::run_whole_table_export` |
+| click | 已打开表且驱动支持已验证快照。SQL Server 当前隐藏此项 | 选文件 → 确认「转储表 <表名>？」→ 进度对话框（已写行数）与「取消」；仅完成后原子发布 | `src/export_ui.rs::begin、src/export_ui.rs::confirm、src/export_ui.rs::run_whole_table_export` |
 
 ### `data_page.badges` 表头上方徽标行
 
@@ -613,12 +613,12 @@ kind `container` · status `active` · parent `data_page`
 
 - 样式：槽位 `overlay`；尺寸 `radius_lg`
 - 无障碍：可访问名「开始事务」
-- 同步：Linux done（隔离 X11 test_21_data_page_top_toolbar.py::test_tx_configuration_read_only_and_rollback_default 和 mariadb_catalog_probe.py 覆盖驱动隔离级别、只读键盘操作及真实回执。隔离 GTK registered_mysql_and_postgresql_have_native_isolation_options 校验两种新驱动的隔离级别和 PostgreSQL 不可用原因。）
-- 实现备注：隔离级别选项可滚动，只读选项获得初始键盘焦点；取消及确认保持可达。页内模态卡片（不是独立窗口，也不是 popover）：标题「开始事务」+ 隔离级别选项 +「只读」勾选 + 底部 取消 / 开始事务。不支持的隔离级别**在开始前**就禁用并标「· 不可用」，说明行给原因——不让用户点完才知道不支持。MySQL 提供 READ UNCOMMITTED、READ COMMITTED、REPEATABLE READ、SERIALIZABLE；PostgreSQL 提供后三档。两者保留由服务器决定的默认级别。每次打开都按当前驱动重建选项（换库 / 换驱动后不能沿用旧能力表）；卡片宽 460 是代码常量，未进 metrics。打开卡片前已经过 begin_transaction 的自检（无事务、未断开、无未提交更改），被挡住时根本不打开。
+- 同步：Linux done（隔离 X11 test_21_data_page_top_toolbar.py::test_tx_configuration_read_only_and_rollback_default 和 mariadb_catalog_probe.py 覆盖驱动隔离级别、只读键盘操作及真实回执。隔离 GTK registered_mysql_and_postgresql_have_native_isolation_options 校验两种新驱动的隔离级别和 PostgreSQL 不可用原因。 SQL Server 2022/2025 隔离 GTK 核对能力级隐藏只读选项，查询页验证显式原生提交和回滚。）
+- 实现备注：隔离级别选项可滚动，只读选项获得初始键盘焦点；取消及确认保持可达。页内模态卡片（不是独立窗口，也不是 popover）：标题「开始事务」+ 隔离级别选项 +「只读」勾选 + 底部 取消 / 开始事务。不支持的隔离级别**在开始前**就禁用并标「· 不可用」，说明行给原因——不让用户点完才知道不支持。MySQL 和 SQL Server 提供 READ UNCOMMITTED、READ COMMITTED、REPEATABLE READ、SERIALIZABLE。PostgreSQL 提供后三档。三者保留默认级别。SQL Server 隐藏只读选项，默认级别获得焦点。每次打开都按当前驱动重建选项（换库 / 换驱动后不能沿用旧能力表）；卡片宽 460 是代码常量，未进 metrics。打开卡片前已经过 begin_transaction 的自检（无事务、未断开、无未提交更改），被挡住时根本不打开。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| click | 工具条「开始事务」可用 | 卡片出现：隔离级别（默认选中第一个可用项）、「只读」勾选、按钮「开始事务」/「取消」 | `src/data_page.rs:3710、src/data_page.rs:3719` |
+| click | 工具条「开始事务」可用 | 卡片显示隔离级别（默认选中第一个可用项）、受支持时显示「只读」勾选，以及「开始事务」和「取消」按钮。 | `src/data_page.rs:3710、src/data_page.rs:3719` |
 | click | 已选可用隔离级别 | 「开始事务」按所选级别（及只读勾选）发 RPC；在途提示「开始事务：<隔离级别> · 读写」，事务状态落定后清除，圆点转棕 | `src/data_page.rs:3821、src/data_page.rs:1762` |
 | click | 卡片已打开 | 「取消」或 ✕ 收起卡片，不开始事务、不发 RPC | `src/data_page.rs:1766` |
 
@@ -1031,12 +1031,12 @@ kind `control` · status `active` · parent `dialogs.connection.fields`
 
 - 样式：槽位 `dialogs`；尺寸 `font_ui`、`secondary_min_height`
 - 无障碍：可访问名「TLS 模式」
-- 同步：Linux done（隔离 X11 test_01_startup.py::test_connection_form_switch_validation_and_pending 核对 MariaDB 默认「优先」、证书链限制提示及切换档位。隔离 GTK registered_server_drivers_use_their_own_connection_parameters 核对首次从禁用 TLS 的驱动切入 PostgreSQL 默认完整校验、可主动选择禁用、切回原驱动恢复 TLS 设置。sqlite_profile_does_not_overwrite_server_fields 验证预填 SQLite 不影响服务器 TLS。）
-- 实现备注：支持五档的驱动按禁用（disabled）/ 优先（preferred）/ 必需（required）/ 校验 CA（verify-ca）/ 完整校验（verify-full）排列，默认「优先」。PostgreSQL 提供完整校验和禁用，默认完整校验。标签随驱动能力重建：驱动做不到只校链时，第四档写「校验 CA（verify-ca，本驱动等同 verify-full）」并给副标题「本驱动无法只校验证书链：仍会校验主机名」。文件型驱动没有 TLS：不显示该行，落盘的 tls_mode 是 disabled，不写一个假的安全策略。
+- 同步：Linux done（隔离 X11 test_01_startup.py::test_connection_form_switch_validation_and_pending 核对 MariaDB 默认「优先」、证书链限制提示及切换档位。隔离 GTK registered_server_drivers_use_their_own_connection_parameters 核对首次从禁用 TLS 的驱动切入 PostgreSQL 默认完整校验、可主动选择禁用、切回原驱动恢复 TLS 设置。sqlite_profile_does_not_overwrite_server_fields 验证预填 SQLite 不影响服务器 TLS。 SQL Server 2022、2025 隔离 GTK 实测默认 verify-full、主动选择 required、使用保存凭据重新连接。严格证书与错误 CA 由 ODBC 实库用例验证。）
+- 实现备注：支持五档的驱动按禁用（disabled）/ 优先（preferred）/ 必需（required）/ 校验 CA（verify-ca）/ 完整校验（verify-full）排列，默认「优先」。PostgreSQL 提供完整校验和禁用。SQL Server 提供完整校验和必需加密，明确标注必需加密档不校验证书。两者默认完整校验。标签随驱动能力重建：驱动做不到只校链时，第四档写「校验 CA（verify-ca，本驱动等同 verify-full）」并给副标题「本驱动无法只校验证书链：仍会校验主机名」。文件型驱动没有 TLS：不显示该行，落盘的 tls_mode 是 disabled，不写一个假的安全策略。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| load | 服务器型驱动 | 按驱动可用的模式重建列表与标签。首次切入 PostgreSQL 使用完整校验。回到编辑档案的原驱动时恢复该驱动的 TLS 输入；切入其他服务器驱动时保留已有输入与上一个驱动中较严格的有效档位。源驱动的校验 CA 已经验证主机名时，切到只校链的驱动会保留完整校验。SQLite 的文件参数不改变服务器表单的 TLS 档位。 | `src/dialog.rs::ConnectionDialog::apply_server_selection、src/dialog.rs::effective_tls_mode` |
+| load | 服务器型驱动 | 按驱动可用的模式重建列表与标签。首次切入 PostgreSQL 或 SQL Server 使用完整校验。SQL Server 支持用户主动选择必需加密。回到编辑档案的原驱动时恢复该驱动的 TLS 输入；切入其他服务器驱动时保留已有输入与上一个驱动中较严格的有效档位。源驱动的校验 CA 已经验证主机名时，切到只校链的驱动会保留完整校验。SQLite 的文件参数不改变服务器表单的 TLS 档位。 | `src/dialog.rs::ConnectionDialog::apply_server_selection、src/dialog.rs::effective_tls_mode` |
 | load | 选中「校验 CA」且驱动不支持只校链 | 该行副标题写「本驱动无法只校验证书链：仍会校验主机名」；切到别的档位时副标题立刻消失 | `src/dialog.rs:502、src/dialog.rs:788` |
 
 ### `dialogs.connection.fields.file_path` 数据库文件（含「浏览」）
@@ -1685,11 +1685,11 @@ kind `container` · status `active` · parent `inspector.object.ddl`
 | `object_tree.tree.row` | 　　行模板（箭头 · 图标 · 名称 · 状态） | row | active | done |
 | `object_tree.tree.row.expander` | 　　　行首箭头 | control | active | done |
 | `object_tree.tree.row.conn` | 　　　连接行 | row | active | done |
-| `object_tree.tree.row.catalog` | 　　　库 / Schema 行 | row | active | partial |
-| `object_tree.tree.row.group` | 　　　资源分类行 | row | active | partial |
+| `object_tree.tree.row.catalog` | 　　　库 / Schema 行 | row | active | done |
+| `object_tree.tree.row.group` | 　　　资源分类行 | row | active | done |
 | `object_tree.tree.row.object` | 　　　资源对象行 | row | active | done |
 | `object_tree.tree.row.field` | 　　　列 / 索引 / 触发器行 | row | removed | 已清 |
-| `object_tree.tree.row.placeholder` | 　　　辅助行（读取中 / 加载更多 / 重试 / 空说明） | row | active | partial |
+| `object_tree.tree.row.placeholder` | 　　　辅助行（读取中 / 加载更多 / 重试 / 空说明） | row | active | done |
 | `object_tree.search` | 　对象树搜索区 | container | active | done |
 | `object_tree.search.box` | 　　搜索输入框 | control | active | done |
 | `object_tree.search.status` | 　　搜索状态行 | control | active | done |
@@ -1710,7 +1710,7 @@ kind `container` · status `active` · parent `inspector.object.ddl`
 | `object_tree.header.collapse_all` | 　　全部折叠 | control | active | done |
 | `object_tree.header.more` | 　　导航更多菜单 | control | active | done |
 | `object_tree.header.more.clear_selection` | 　　　清除选择 | item | active | done |
-| `object_tree.search.remote` | 　　搜索已连接的数据库 | item | active | partial |
+| `object_tree.search.remote` | 　　搜索已连接的数据库 | item | active | done |
 | `object_tree.ctx_menu.commands` | 　　公共对象命令 | item | active | partial |
 | `object_tree.ctx_menu.commands.ddl` | 　　　对象 DDL 对话框 | container | active | done |
 | `object_tree.ctx_menu.commands.recovery` | 　　　结构操作恢复 | container | removed | 已清 |
@@ -1795,13 +1795,13 @@ kind `row` · status `active` · parent `object_tree.tree.row`
 
 - 无障碍：可访问名「（行内容：库或 Schema 名）」
 - 图标：`object.catalog`、`object.schema`
-- 同步：Linux partial（PostgreSQL 路由已接线，待合入驱动与连接表单后执行隔离 D03 PostgreSQL 功能探针。）
+- 同步：Linux done（tests/ui/linux/test_04_tree.py::test_navigation_pointer_and_filter：库单击与 Enter 浏览固定页；tests/ui/linux/test_04_tree.py::test_tree_navigation：独立展开；objects_target_follows_the_selected_node_kind 单测核对 Schema 作用域。 临时组合的 PostgreSQL 16.16 与 18.7 隔离 test_peer_schema_ddl_refreshes_the_loaded_tree 核对第二库新增和删除 Schema 即时反映、主库仍可浏览、原会话复用。 PostgreSQL 16.16 与 18.7 隔离 GTK 实测按需建立 Database 会话、拒绝切换不回落及原生 Schema DDL 后的同会话重读。SQL Server 2022/2025 实测展开 Database 和 Schema。）
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| click | 主动单击正文 | 选择完整库或 Schema 范围。PostgreSQL 的 Database 行只选择数据库，Schema 行按实际浏览会话列出固定 Objects 的表。其他驱动按各自层级浏览固定 Objects。 | `src/ui.rs::objects_target` |
+| click | 主动单击正文 | 选择完整库或 Schema 范围。PostgreSQL 和 SQL Server 的 Database 行选择数据库。Schema 行按实际浏览会话和完整库及 Schema 名列出固定 Objects 的表。其他驱动按各自层级浏览固定 Objects。 | `src/ui.rs::objects_target` |
 | double_click | 主动双击正文 | 第一击选择行并在适用时浏览 Objects，第二击展开或收起。 | `src/tree.rs::TreePanel::activate_row` |
-| load | 展开库或 Schema | 无 Schema 层的库与 Schema 节点创建支持的分组。PostgreSQL 展开 Database 才按需建立该库的浏览会话并分页读取 Schema。连接失败或达到额外浏览会话上限时显示可重试的错误。已确认的 PostgreSQL 库级 DDL 作废该库已加载的旧 Schema 页，并从同一物理会话重读。 | `src/tree.rs::TreePanel::child_source` |
+| load | 展开库或 Schema | 无 Schema 层的库与 Schema 节点创建支持的分组。PostgreSQL 展开 Database 才按需建立该库的浏览会话并分页读取 Schema。SQL Server Database 在同一浏览会话内分页读取各库的 Schema。连接、读取失败或达到额外浏览会话上限时显示可重试的错误。已确认的 PostgreSQL 库级 DDL 作废该库已加载的旧 Schema 页，并从同一物理会话重读。 | `src/tree.rs::TreePanel::child_source` |
 
 ### `object_tree.tree.row.group` 资源分类行
 
@@ -1809,14 +1809,14 @@ kind `row` · status `active` · parent `object_tree.tree.row`
 
 - 无障碍：可访问名「（行内容：分组名）」
 - 图标：`tree.group.tables`、`tree.group.views`、`object.function`、`object.trigger`
-- 同步：Linux partial（PostgreSQL 路由已接线，待合入驱动与连接表单后执行隔离 D03 PostgreSQL 功能探针。）
-- 实现备注：按 Tables、Views、Functions、Procedures、Triggers 顺序列出当前连接支持的分类。SQLite 包含触发器，MariaDB 包含函数、过程和触发器。PostgreSQL 在 Schema 下提供 Tables 和 Views，元数据请求保留 Database、Schema 和会话。
+- 同步：Linux done（test_39_object_categories.py 与 s25_mariadb_objects_probe.py 验证两种驱动的分类能力、真实分类及数据库权限范围。 PostgreSQL 16.16 与 18.7 的组合探针核对实际 Tables、Views 和完整 Schema。SQL Server 2022/2025 核对原生分类及大小写变体 DDL 后的原引用重读。）
+- 实现备注：按 Tables、Views、Functions、Procedures、Triggers 顺序列出当前连接支持的分类。SQLite 包含触发器，MariaDB 包含函数、过程和触发器。PostgreSQL 在 Schema 下提供 Tables 和 Views，元数据请求保留 Database、Schema 和会话。SQL Server 在 Schema 下按描述符显示 Tables、Views、Functions 和 Procedures。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
 | click | 主动单击分类正文 | 选择该分类并按精确范围浏览固定 Objects。 | `src/tree.rs::TreePanel::update_navigation` |
 | double_click | 主动双击分类正文 | 一次浏览，同一手势的第二击无额外请求。 | `src/tree.rs::TreePanel::activate_row` |
-| load | 通过独立箭头展开分类 | 逐组使用已有 ListNodes 请求和分页；空列表保留分组，权限或读取失败保留重试入口。 | `src/tree.rs::TreePanel::finish_page` |
+| load | 通过独立箭头展开分类 | 逐组使用已有 ListNodes 请求和分页，并校验分组、完整对象范围及会话；空列表保留分组，权限或读取失败保留重试入口。SQL Server 的 SQL 结构提示可让同一浏览会话中大小写变体的已有 Database 和 Schema 范围失效，重读始终使用各行原有的对象引用。 | `src/tree.rs::TreePanel::finish_page` |
 
 ### `object_tree.tree.row.object` 资源对象行
 
@@ -1824,13 +1824,13 @@ kind `row` · status `active` · parent `object_tree.tree.row`
 
 - 无障碍：可访问名「（行内容：对象名；可访问描述：种类）」
 - 图标：`object.table`、`object.view`、`object.function`、`object.trigger`
-- 同步：Linux done（s25_mariadb_objects_probe.py 验证同名函数、过程、触发器归属及实际 DDL，test_16_workspace_context.py 验证同名表的工作区归属。）
+- 同步：Linux done（s25_mariadb_objects_probe.py 验证同名函数、过程、触发器归属及实际 DDL，test_16_workspace_context.py 验证同名表的工作区归属。 SQL Server 2022/2025 隔离 GTK 打开两个 Database 和三个 Schema 的同名表，并核对各自真实内容。）
 - 实现备注：表、视图、函数、过程和触发器在导航分类中均为叶节点。表信息在 Inspector 中显示字段、索引和触发器，数据网格列菜单提供字段详情。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
 | click | 具体对象 | 更新选择和原有 Inspector 预览，保留当前工作区与 Objects 范围。 | `src/tree.rs::TreePanel::update_navigation` |
-| double_click | 可打开的对象 | 按完整资源身份打开或复用数据工作区。 | `src/tree.rs::TreePanel::activate_row` |
+| double_click | 可打开的对象 | 按完整资源身份打开或复用数据工作区。SQL Server 同名对象按档案、Database、Schema 和类型区分。 | `src/tree.rs::TreePanel::activate_row` |
 
 ### `object_tree.tree.row.field` 列 / 索引 / 触发器行
 
@@ -1848,7 +1848,7 @@ kind `row` · status `active` · parent `object_tree.tree.row`
 - 样式：尺寸 `navigation_row_height`、`font_status`
 - 无障碍：可访问名「（行内容：加载状态或可用操作）」
 - 图标：`tree.note.loading`、`tree.note.warning`、`tree.note.info`
-- 同步：Linux partial（PostgreSQL 16/18 的多 Database 探针已在临时组合验证。待正式集成驱动能力后复验。）
+- 同步：Linux done（tests/ui/linux/test_04_tree.py::test_filter_can_page_without_matches 核对无匹配时手动分页。test_local_refresh_error_can_retry_while_filtered 与 page_failure_keeps_loaded_rows_and_only_unsupported_hides_a_group 核对读取失败后的重试。PostgreSQL 16.16 与 18.7 的联合隔离用例 d03_postgresql_routing_probe.py 验证失效后移除旧 Schema、回执丢失后的原连接释放与重试，以及伴生进程退出后回收额度。）
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
@@ -2044,12 +2044,12 @@ kind `item` · status `active` · parent `object_tree.ctx_menu`
 
 - 样式：尺寸 `font_ui`
 - 无障碍：可访问名「转储表…」
-- 同步：Linux done（tests/ui/linux/test_47_whole_table_export.py：树中 SQLite 转储回放、无主键、截断和二进制拒绝。q1_mariadb_export_probe.py：树中 MariaDB 转储在独立库回放、无主键拒绝和第二页取消清理。 MariaDB 隔离用例 tree-cancel_in_flight：取消锁住的导出，重连后从树重试，独立脚本回读。）
-- 实现备注：只有表节点有；视图没有（往视图 INSERT 不可重放）。建表语句、列名和行来自浏览会话上同一个已提交快照。确认框说明在线导出的适用范围。无稳定主键、无法验证快照、遇到截断值或二进制值时明确失败。取消或失败不留半截文件；SQL 引号按该连接驱动（MariaDB 反引号 / SQLite 双引号）。取消时等待快照释放确认。若原浏览会话已关闭，清除该连接的浏览绑定，重新连接后可再次转储。
+- 同步：Linux done（tests/ui/linux/test_47_whole_table_export.py：树中 SQLite 转储回放、无主键、截断和二进制拒绝。q1_mariadb_export_probe.py：树中 MariaDB 转储在独立库回放、无主键拒绝和第二页取消清理。 MariaDB 隔离用例 tree-cancel_in_flight：取消锁住的导出，重连后从树重试，独立脚本回读。 隔离 d04_sqlserver_probe.py 在 SQL Server 2022 与 2025 验证 SQL Server 表菜单隐藏整表转储。）
+- 实现备注：在支持已验证快照的驱动上仅为表节点提供。SQL Server 当前没有该入口。建表语句、列名和行来自浏览会话上同一个已提交快照。确认框说明在线导出的适用范围。无稳定主键、无法验证快照、遇到截断值或二进制值时明确失败。取消或失败不留半截文件；SQL 引号按该连接驱动（MariaDB 反引号 / SQLite 双引号）。取消时等待快照释放确认。若原浏览会话已关闭，清除该连接的浏览绑定，重新连接后可再次转储。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| click | 表节点且该连接有浏览会话 | 选文件（默认 <表名>.sql，过滤 *.sql）→ 确认「转储表 <表名>？」→ 进度与取消，完成后原子发布；无需打开数据标签 | `src/tree.rs::MenuItem::DumpTable、src/export_ui.rs::begin_object_dump` |
+| click | 表节点且该连接有支持整表快照的浏览会话 | 选文件（默认 <表名>.sql，过滤 *.sql）→ 确认「转储表 <表名>？」→ 进度与取消，完成后原子发布；无需打开数据标签 | `src/tree.rs::MenuItem::DumpTable、src/export_ui.rs::begin_object_dump` |
 
 ### `object_tree.hint` 侧栏底部临时提示行
 
@@ -2118,11 +2118,11 @@ kind `item` · status `active` · parent `object_tree.search`
 
 - 样式：槽位 `sidebar`
 - 无障碍：可访问名「搜索已连接的数据库 / 返回本地筛选」；Tab 从 Connections 的更多菜单进入
-- 同步：Linux partial（PostgreSQL 路由已接线，待合入驱动与连接表单后执行隔离 D03 PostgreSQL 功能探针。）
+- 同步：Linux done（test_04_tree.py::test_navigation_pointer_and_filter：空关键词禁用，显式菜单操作才派发 MetadataHub 请求，返回本地保留关键词。隔离 GTK 的 late_remote_responses_leave_new_local_projection_untouched 验证迟到回包。PostgreSQL 16.16 与 18.7 临时集成的隔离用例 d03_postgresql_routing_probe.py 读取完整 Database/Schema 命中，关闭一个会话后保留其他 Database 的命中。 PostgreSQL 16.16、18.7 和 SQL Server 2022、2025 的联合隔离探针核对实际跨库和跨 Schema 同名搜索结果。）
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| click | 更多菜单打开且有非空白关键词；空白时禁用并提示输入关键词 | 本地模式下执行显式远程搜索。Tooltip 与状态说明仅取首页。PostgreSQL 在已打开的 Database 内按 Schema 搜索表和视图，每库最多搜索前 16 个 Schema，返回完整 Database 与 Schema 路径。远程模式下返回本地并保留关键词。返回本地、改词或清词会使旧请求失效。参与搜索的 PostgreSQL 浏览会话失效时移除该库旧结果。读取仍在进行时作废该轮请求并返回本地筛选。 | `src/tree.rs::TreePanel::search_now` |
+| click | 更多菜单打开且有非空白关键词；空白时禁用并提示输入关键词 | 本地模式下执行显式远程搜索。Tooltip 与状态说明仅取首页。PostgreSQL 在已打开的 Database 内按 Schema 搜索表和视图，SQL Server 在浏览会话中按各 Database 的 Schema 搜索当前描述符允许的分类。两者每库最多搜索前 16 个 Schema，返回完整 Database 与 Schema 路径。远程模式下返回本地并保留关键词。返回本地、改词或清词会使旧请求失效。参与搜索的 PostgreSQL 浏览会话失效时移除该库旧结果。读取仍在进行时作废该轮请求并返回本地筛选。 | `src/tree.rs::TreePanel::search_now` |
 
 ### `object_tree.ctx_menu.commands` 公共对象命令
 
@@ -2130,7 +2130,7 @@ kind `item` · status `active` · parent `object_tree.ctx_menu`
 
 - 样式：槽位 `overlay`；尺寸 `font_ui`
 - 无障碍：可访问名「设计表 / 新建表 / 设计视图 / 新建视图 / 查看 DDL / 复制名称 / 复制限定名称 / 复制 DDL / 重命名表 / 清空表 / 截断表 / 删除表 / 删除视图 / 刷新」
-- 同步：Linux partial（PostgreSQL 16/18 的多 Database 探针已在临时组合验证。待正式集成驱动能力后复验。）
+- 同步：Linux partial（PostgreSQL 跨 Database 浏览已复验。受管 DDL 的 PostgreSQL 普通角色权限、正式结构租约及回执仍待验收。）
 - 实现备注：按稳定的档案、会话、库、Schema、种类和原始对象名派发。DDL 命令随能力开放，实际读取由数据库权限控制。批量复制仅使用 Objects 当前可见的已选行。限定名称按连接方言引用标识符。异步复制时验证捕获目标和最新复制动作，剪贴板超限时保留原值。设计表与新建表进入独立的本地设计工作区。只有声明表设计能力的表或 Tables 分组提供相应操作。普通视图以独立标签读取或设计。新建和删除入口按驱动及连接能力开放，删除仍由作用域快照复核。重命名通过小型桌面模态输入目标名称。表与视图批量删除分别限于当前可见、同一命名空间且明确选中的同种对象，缺少驱动安全能力时隐藏。各动作使用只读计划核对服务端确切目标，默认取消。MySQL 系统库保留实际浏览与元数据读取入口，省略托管结构、清空与截断命令。MySQL 用户库省略驱动未提供安全依赖覆盖的表改名、删表，以及未声明能力的删视图。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
@@ -2182,7 +2182,7 @@ kind `item` · status `active` · parent `object_tree.ctx_menu`
 | `objects_page.toolbar.refresh` | 　　刷新对象范围 | control | active | done |
 | `objects_page.toolbar.more` | 　　更多对象操作 | control | active | done |
 | `objects_page.filter` | 　Objects 检索框 | control | active | done |
-| `objects_page.table` | 　三列表格（行号 · 表名 · 类型） | container | active | partial |
+| `objects_page.table` | 　三列表格（行号 · 表名 · 类型） | container | active | done |
 | `objects_page.table.columns` | 　　列显隐 | control | active | done |
 | `objects_page.table.row` | 　　行模板（行号 · 图标 + 名称 · 类型） | row | active | done |
 | `objects_page.table.row.menu` | 　　　对象行菜单 | container | active | done |
@@ -2302,7 +2302,7 @@ kind `container` · status `active` · parent `objects_page`
 - 原生控件：gtk:GtkColumnView
 - 自绘：WinUI 3 没有等价的列式表格控件：GridView 不支持「虚拟化 + 可拖列宽 + 行号列」三者组合，ItemsControl 的虚拟化不带列宽状态；这里按 Linux 同口径自绘虚拟化三列表格（§7.1）。
 - 平台差异：Linux：PostgreSQL 对象列表和行操作使用当前 Schema 的完整限定名与 Database 浏览会话。
-- 同步：Linux partial（PostgreSQL 路由已接线，待合入驱动与连接表单后执行隔离 D03 PostgreSQL 功能探针。）
+- 同步：Linux done（test_15_refresh_regressions.py::test_objects_sorted_visible_row_selection_and_inspector：本地排序、选择、刷新、Enter 与 RPC 增量。test_objects_filter_at_each_density_in_narrow_workspace 验证三档检索。test_38_objects_width.py 验证原生列头拖动和双击适配。 S30 test_15_refresh_regressions.py::test_sql_editor_ddl_refreshes_objects_on_reentry 验证 SQL DDL 联动单次重载。 PostgreSQL 16.16 与 18.7 的联合隔离探针从各 Schema 的 Objects 页读取同名表和视图。SQL Server 2022/2025 核对 GO 后受影响 Objects 列表更新。）
 - 实现备注：GtkColumnView 复用公共网格呈现与 Rows 选择语义。初次加载和切换作用域时从空选择开始。选择以浏览会话、库、Schema、类型及名称核对。默认列序「行号 → 表名 → 类型」，列顺序固定。驱动按作用域支持的可选元数据列位于默认列后方。行号列使用 table_grid_row_number_width，固定且不可拖；表名列扩展、可拖，初值 column_width；类型列沿用 OBJECTS_KIND_COLUMN_WIDTH。Linux 复用 S11 网格的背景、行高、表头、字体、内距、分隔线和选中态。网格无独立外框，沿用页面根容器的 gap_xl 左右边距，与页首及统计信息对齐。横竖滚动条常驻可见（overlay_scrolling(false)）：把「表名」拖宽后仍能滚回行号列。切换密度时按当前档恢复列宽，保留列显隐、对象与选择，本地操作零额外 RPC。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
@@ -2457,11 +2457,11 @@ kind `control` · status `active` · parent `objects_page`
 - 样式：尺寸 `font_ui`、`table_top_button`
 - 无障碍：可访问名「已保存查询」
 - 原生控件：gtk:GtkListView
-- 同步：Linux done（隔离用例 test_49_saved_queries.py 与 v06_mariadb_saved_queries_probe.py 核对 SQLite 生命周期、MariaDB 同档案跨库隔离、USE 执行中禁用保存、重开回读及改址和删档案后的 SQL 保留。）
+- 同步：Linux done（隔离用例 test_49_saved_queries.py 与 v06_mariadb_saved_queries_probe.py 核对 SQLite 生命周期、MariaDB 同档案跨库隔离、USE 执行中禁用保存、重开回读及改址和删档案后的 SQL 保留。 SQL Server 2022/2025 打开 Database 的已保存查询。MySQL 8.0/8.4 与 PostgreSQL 16/18 验证跨库列表隔离与重开 SQL 后的原生数据库回读。）
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| load | 从已确认的数据库目标进入 Queries | 按连接档案、原服务器目标和数据库列出本地查询名称及修改时间。沿用 Objects 检索和刷新。新建打开对应数据库的空白编辑器。双击或选择「打开查询」载入 SQL 并核对原数据库上下文，不执行。选中行及其右键菜单可重命名或确认删除；同名、过期或存储错误有提示，打开的编辑器保留草稿。 | `src/tabs/saved_queries.rs` |
+| load | 从已确认的数据库目标进入 Queries | 按连接档案、驱动、原服务器端点和数据库列出本地查询名称及修改时间。选择 PostgreSQL 或 SQL Server Schema 时列出所属 Database 的查询。沿用 Objects 检索和刷新。新建打开对应数据库的空白编辑器。双击或选择「打开查询」载入 SQL 并核对原数据库上下文，不执行。选中行及其右键菜单可重命名或确认删除；同名、过期或存储错误有提示，打开的编辑器保留草稿。 | `src/tabs/saved_queries.rs` |
 
 ## 窗口壳与主工具条（`shell`）
 
@@ -2784,11 +2784,11 @@ kind `control` · status `active` · parent `shell.toolbar`
 - 样式：槽位 `toolbar`；尺寸 `toolbar_button_height`、`font_ui`
 - 无障碍：可访问名「Queries」
 - 原生控件：gtk:GtkButton
-- 同步：Linux done（scripts/run-ui-tests-isolated.sh tests/ui/linux/test_49_saved_queries.py）
+- 同步：Linux done（隔离 test_49_saved_queries.py 验证 SQLite 保存、重开和删除。隔离 d04_sqlserver_probe.py 在 SQL Server 2022 和 2025 从 Database 作用域打开原生已保存查询列表。 MySQL 8.0/8.4 与 PostgreSQL 16/18 隔离探针核对从各自 Database 入口打开独立列表。）
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| click | 当前操作目标为已连接档案的数据库 | 在固定 Objects 页打开目标数据库的本地已保存查询列表。空间不足时从全局 More 进入。 | `src/ui.rs::execute_toolbar_command` |
+| click | 当前操作目标为已连接档案的数据库 | 在固定 Objects 页打开目标数据库的本地已保存查询列表。PostgreSQL 和 SQL Server 的 Database 目标可直接打开该列表。空间不足时从全局 More 进入。 | `src/ui.rs::execute_toolbar_command` |
 
 ### `shell.toolbar.target` 操作目标
 
@@ -3661,10 +3661,10 @@ kind `container` · status `removed` · parent `table_design` · → `table_desi
 | `tabs` | 标签条与查询标签工作区 | area | active | done |
 | `tabs.strip` | 　标签条容器 | container | active | blocked |
 | `tabs.strip.tab` | 　　标签项（标题 · 关闭 ×） | row | active | done |
-| `tabs.strip.tab.table` | 　　　表数据标签（标题与 tooltip） | item | active | partial |
+| `tabs.strip.tab.table` | 　　　表数据标签（标题与 tooltip） | item | active | done |
 | `tabs.strip.tab.query` | 　　　查询标签（标题与 tooltip） | item | active | done |
 | `tabs.strip.tab.close` | 　　　标签关闭按钮（×） | control | active | done |
-| `tabs.strip.new` | 　　「＋」新建查询标签 | control | active | partial |
+| `tabs.strip.new` | 　　「＋」新建查询标签 | control | active | done |
 | `tabs.strip.menu` | 　　标签右键菜单 | control | active | done |
 | `tabs.strip.list` | 　　可搜索标签列表 | control | active | done |
 | `tabs.limit` | 　「无法新建标签」提示 | control | active | done |
@@ -3739,7 +3739,7 @@ kind `item` · status `active` · parent `tabs.strip.tab`
 
 - 无障碍：可访问名「（对象名及必要的消歧义上下文）」
 - 图标：`tab.data`
-- 同步：Linux partial（PostgreSQL 路由已接线，待合入驱动与连接表单后执行隔离 D03 PostgreSQL 功能探针。）
+- 同步：Linux done（test_16_workspace_context.py 验证默认短名、双连接同名、工作区类型、长名可达、别名刷新、限定信息保留和外部重命名。隔离 MariaDB 探针 run.IrirBlo2 验证同一连接下的同名表各自加载正确数据，并保留限定名和完整可访问描述。 PostgreSQL 16.16、18.7 与 SQL Server 2022、2025 的联合隔离探针均从不同 Database 和 Schema 打开同名对象，核对独立标签的真实读值。）
 - 实现备注：默认显示工作区原始名称。同名组按 catalog、Schema、连接或工作区类型消歧义。已增加的限定保留至该实例关闭，档案别名按实际归属刷新。Tooltip 提供完整对象名、实际库或 Schema 和安全连接名。窗口标题继续读取工作区原始名称。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
@@ -3789,7 +3789,7 @@ kind `control` · status `active` · parent `tabs.strip`
 - 无障碍：可访问名「新建查询标签」
 - 图标：`action.new_query`
 - 平台差异：Linux：加号使用原生末端动作槽。行为契约 §9 允许非溢出时槽位与最后标签之间留白。
-- 同步：Linux partial（PostgreSQL 路由已接线，待合入驱动与连接表单后执行隔离 D03 PostgreSQL 功能探针。）
+- 同步：Linux done（隔离 X11 test_18_unbound_query.py::test_unbound_queries_and_close_guards 验证加号与 Ctrl+T 创建未绑定草稿且不申请会话。test_20_header_toolbar.py::test_truncated_target_requires_confirmation_for_the_plus 验证可访问描述、确认/取消、失效目标保护与 Ctrl+T 绑定。非溢出时原生动作槽的留白按行为契约 §9 验收。 PostgreSQL 16.16 与 18.7 联合 GTK 核对新查询按目标 Database 建立物理会话，实际返回原生库名，拒绝连接时保持不可执行。）
 - 实现备注：四个入口同一条路径，没有旁路：工具条「新建查询」、标签条 ＋、`Ctrl+T`、菜单「文件 → 新建查询标签」；成功后把焦点交给编辑器。使用与工具条相同的目标 tooltip 和可访问描述，摘要截断时显示同一目标确认，继续时校验捕获的目标。普通标签末端的原生动作槽。溢出时位于滚动视口之外。超限时弹 tabs.limit，连点保持单个提示框。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
@@ -3854,7 +3854,7 @@ kind `control` · status `active` · parent `tabs.query`
 - 无障碍：可访问名「查询动作」
 - 图标：`query.execute`、`action.cancel`、`query.format`、`query.layout.split`、`workspace.more`
 - 原生控件：gtk:GtkButton + GtkMenuButton + GtkPopover + GtkBox
-- 同步：Linux done（隔离 test_forced_service_exit_releases_capacity_and_allows_explicit_retry 核对查询操作行的恢复与断开详情。test_whitespace_selection_and_tab_independence 核对执行范围。 tests/ui/linux/results/run.3jtK5EPM/report.json：已绑定 SQL 与行操作；tests/ui/linux/results/run.x16Mog9W/report.json：零连接和未绑定执行禁用；tests/ui/linux/results/run.d98WgmUQ/report.json 状态栏与断连用例通过。 S18 test_28_sql_workspace_layout.py：实际执行请求首批返回前开放结果，空白和未绑定不发送执行请求，专注编辑保留恢复入口。 S21 test_31_sql_toolbar.py、test_31_sql_cancel.py、test_32_sql_execution_range.py、s21_mariadb_execution_probe.py：动态可访问名、真实键鼠和四种执行范围、不可变原文、同会话模式与取消。 S21-R1 test_31_sql_toolbar.py 最终候选核对带文案执行、停止及格式化、真实独立执行范围、三档长名控制和一键布局。 S21-R2 tests/ui/linux/results/run.j794buvm/report.json 核对四种执行范围、Stop 和三档布局，tests/ui/linux/results/run.7uLddtcR/report.json 核对 Escape 和真实取消。 S21-R3 tests/ui/linux/results/run.fqOo1FZG/report.json 核对四种范围、真实鼠标、Scope 与 More Escape、Stop 和三档可达。 Q1 隔离 test_48_dispatch_settlement.py 核对未确认 Execute 禁用原会话重发，重绑后通过手动执行得到新结果。 隔离 q1_mariadb_dispatch_probe.py 核对原生对象不存在的明确拒绝后仍可执行，真实下游断连后禁止重派发。）
+- 同步：Linux done（隔离 test_forced_service_exit_releases_capacity_and_allows_explicit_retry 核对查询操作行的恢复与断开详情。test_whitespace_selection_and_tab_independence 核对执行范围。 tests/ui/linux/results/run.3jtK5EPM/report.json：已绑定 SQL 与行操作；tests/ui/linux/results/run.x16Mog9W/report.json：零连接和未绑定执行禁用；tests/ui/linux/results/run.d98WgmUQ/report.json 状态栏与断连用例通过。 S18 test_28_sql_workspace_layout.py：实际执行请求首批返回前开放结果，空白和未绑定不发送执行请求，专注编辑保留恢复入口。 S21 test_31_sql_toolbar.py、test_31_sql_cancel.py、test_32_sql_execution_range.py、s21_mariadb_execution_probe.py：动态可访问名、真实键鼠和四种执行范围、不可变原文、同会话模式与取消。 S21-R1 test_31_sql_toolbar.py 最终候选核对带文案执行、停止及格式化、真实独立执行范围、三档长名控制和一键布局。 S21-R2 tests/ui/linux/results/run.j794buvm/report.json 核对四种执行范围、Stop 和三档布局，tests/ui/linux/results/run.7uLddtcR/report.json 核对 Escape 和真实取消。 S21-R3 tests/ui/linux/results/run.fqOo1FZG/report.json 核对四种范围、真实鼠标、Scope 与 More Escape、Stop 和三档可达。 Q1 隔离 test_48_dispatch_settlement.py 核对未确认 Execute 禁用原会话重发，重绑后通过手动执行得到新结果。 隔离 q1_mariadb_dispatch_probe.py 核对原生对象不存在的明确拒绝后仍可执行，真实下游断连后禁止重派发。 SQL Server 2022、2025 的隔离 GTK 在真实 GetSessionContext 在途时取消。恢复伴生进程后未派发 SQL，原 SPID 可继续查询。）
 - 实现备注：连接与数据库为一组。执行、停止、格式化、布局为同一等间距动作组，按内容自然定宽并垂直居中。组间留白，More 位于最右侧。共享数据页事务工具栏的高度、按钮和图标尺寸。窄窗通过截断长名称与原生横向空间分配保留入口。执行两片共用一个中性圆角外形与细分隔。主按钮显示三角形与「执行」，按智能范围切换可访问名称及 Tooltip。窄下拉拥有独立点击区域、可访问名与 Tooltip。下拉含智能执行、执行全文、执行选区、执行当前语句。主按钮每次按新选区判定。格式化以原有图标和「格式化」文本直达。撤销、重做保留原生键盘操作与 More，查找主要经局部 Ctrl+F；More 保留查找、查找替换、跳行、行注释、折行和行号等局部操作。四个动作共用低强调的圆角、字号、普通、悬停、按下、禁用和原生键盘焦点样式。执行范围与 More 沿用表数据工具弹层的紧凑样式。所有执行入口先检查标签会话、运行状态、脏结果及在途提交。全文和选区的 SQL 原样发送。当前语句基于同一会话的实际方言和原文边界。范围不明确、选区为空白或无法确认会话时保留旧结果。执行接受后保存标签、会话代次、运行序号、实际与请求库、执行原文和原缓冲区字符区间。后续编辑、续拉、跨标签、消息及编辑提交后重跑始终使用该运行归属。「停止」使用已冻结的实心方块与本地化文本，沿用普通主题按钮状态。执行中禁用执行主按钮和下拉，Stop 可用。取消中三者均禁用，等待该轮次的实际结算。普通 Execute 已派发但执行结论未确认时，当前会话的执行按钮和快捷键均不可再派发。补建会话后恢复手动执行。绑定反馈、空 SQL 等操作提示和适用的重启或重新连接入口与操作按钮同一行，tooltip 提供全文。禁用的执行入口保留会话原因。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
@@ -3862,7 +3862,7 @@ kind `control` · status `active` · parent `tabs.query`
 | click | 会话就绪、空闲且无待提交结果 | 默认按选区或全文执行，或从下拉选择四种范围。执行通过校验后即开放结果区。专注编辑保留恢复入口。 | `src/sql_toolbar.rs、src/sql_page.rs::SqlPage::execute_editor_sql` |
 | key Ctrl+Enter | 局部输入未占用此快捷键 | 智能执行。选区存在时发出选区原文，其他情况下发出全文。空白范围被拒绝。 | `src/sql_page.rs::SqlPage::execute_editor_sql` |
 | key Ctrl+Shift+Enter | 局部输入未占用此快捷键 | 仅执行光标所在、完整且边界可确认的语句。按当前物理会话的驱动方言分析。MySQL 协议族使用会话确认的 SQL Mode。复杂体、未知模式或无明确范围时保留旧结果并提示。 | `src/backend/execution.rs::RunRequest::resolve` |
-| key Esc | 查询在途且局部输入、弹层和分隔控件未处理该键 | 和 Stop、状态栏取消共用同一动作。取消意图只登记一次，当前轮次依真实响应确认完成、取消、失败或未知。空闲时清除当前结果选择。 | `src/sql_page.rs::SqlPage::request_cancel` |
+| key Esc | 查询在途且局部输入、弹层和分隔控件未处理该键 | 和 Stop、状态栏取消共用同一动作。取消意图只登记一次。断定 Execute 尚未发送时，按已取消结算该次运行并保留原会话；已发送的轮次依真实响应确认完成、取消、失败或未知。空闲时清除当前结果选择。 | `src/sql_page.rs::SqlPage::request_cancel` |
 
 ### `tabs.query.connection_picker` 查询标签的连接选择器
 
@@ -3903,14 +3903,15 @@ kind `control` · status `active` · parent `tabs.query`
 - 样式：尺寸 `gap_xs`、`min_target`、`table_top_button`、`table_tool_button_radius`、`table_tool_panel_radius`
 - 无障碍：可访问名「当前库」
 - 原生控件：gtk:GtkDropDown
-- 同步：Linux done（隔离 q1_mariadb_table_data_probe.py 使用两个原生库名只差一个前导空格的合成库，核对选择器、实际切库回执与 Execute 在 SQL USE 改变会话后的目标。 tests/ui/linux/mariadb_catalog_probe.py：由无默认库档案打开指定库，执行前标题展示已确认的库，SELECT DATABASE() 与同名表数据核对实际目标。隔离 GTK qa_query_target_tracks_the_original_tab_session 验证旧回执不能覆盖实际上下文。 S21 s21_mariadb_execution_probe.py：真实 START TRANSACTION 锁定库选择器，ROLLBACK 复原，并核对物理 SQL 模式。 S21-R2 tests/ui/linux/results/run.yxUJ32u8/report.json 核对真实库选择可达、活动事务禁用及回滚后恢复。 S21-R3 tests/ui/linux/results/run.oueCXu0Z/report.json 核对真实库下拉键鼠、回焦、切库回读及事务禁用。 test_english_catalog_placeholder（run.I6pmoV1h）通过隔离 MariaDB 双库夹具读取未指定时的选中项及实际列表首项，均为 No database selected。）
-- 实现备注：摆放位置是 `tabs.query.actions` 那一行的左端、**连接选择器之后**（会话信息之前）：`parent` 记 `tabs.query` 是因为 id 的层级规则要求 `tabs.query.actions.*` 前缀，而本组件的 id 已按 `tabs.query.database_picker` 报备、不再改名。原生下拉沿用表数据筛选及排序字段的中性触发区。紧凑弹层沿用普通表工具的框与行高，当前项在末端呈现原生选中标记。**没有可见文字**（改动确认单 #7）：原来那行「库」caption 已删，界面上只有下拉框本身；层名（库 / Schema）只出现在 tooltip 与可访问名「当前库」里。显示以 `ConnectionService` 返回的实际库上下文为准。没有默认库时显示「未指定库」（ADR 0030 §7）。执行成功后回读真值，刷新不改写请求用的 catalog（§8）。列表首项「未指定库」及当前库未指定时的显示和提示跟随界面语言，文案见 `tabs.picker_catalog_unspecified`。能力级不可用：驱动未在 `ConnectResponse.capabilities` 里声明 `session_catalog_switch` 时**整枚不渲染**（SQLite 的 main / temp / ATTACH 没有「切当前库」这个概念）——不是灰块、不是禁用，是根本没有这枚控件。会话未就绪、执行中、取消未结算或有未提交事务时**可见但禁用**，并用 tooltip 说明原因（「会话尚未建立：等标签会话就绪后才能切换库」/「事务已打开：先提交或回滚，再切换库」）。事务中切库由服务端返回 FAILED_PRECONDITION（`mariadb.catalog_switch_in_transaction`）。选中后走 `SetSessionContext`，用返回的上下文回读真值并刷新选择器与标签 tooltip。服务端拒绝切换时，查询页显示原生错误并恢复选择器此前的值（§6）。列表项 = 可见库，来源于既有 `MetadataService.ListNodes`（目录层：`parent.kind = CATALOG` 且不带名字，一页 500），首次需要时取一次并**按连接键**缓存（同一条连接的多个查询标签共用一份）。取不到时浮层里只给一行说明，不编造条目。标签 tooltip 的库段同步改成真值（无真值写「未指定」），不再写死「默认」；库名不进状态栏（v0.2.3.3）。
+- 同步：Linux done（隔离 q1_mariadb_table_data_probe.py 使用两个原生库名只差一个前导空格的合成库，核对选择器、实际切库回执与 Execute 在 SQL USE 改变会话后的目标。 tests/ui/linux/mariadb_catalog_probe.py：由无默认库档案打开指定库，执行前标题展示已确认的库，SELECT DATABASE() 与同名表数据核对实际目标。隔离 GTK qa_query_target_tracks_the_original_tab_session 验证旧回执不能覆盖实际上下文。 S21 s21_mariadb_execution_probe.py：真实 START TRANSACTION 锁定库选择器，ROLLBACK 复原，并核对物理 SQL 模式。 S21-R2 tests/ui/linux/results/run.yxUJ32u8/report.json 核对真实库选择可达、活动事务禁用及回滚后恢复。 S21-R3 tests/ui/linux/results/run.oueCXu0Z/report.json 核对真实库下拉键鼠、回焦、切库回读及事务禁用。 test_english_catalog_placeholder（run.I6pmoV1h）通过隔离 MariaDB 双库夹具读取未指定时的选中项及实际列表首项，均为 No database selected。 SQL Server 2022/2025 的隔离 GTK 核对原生 USE 成功与失败、同物理 SPID 和事务状态。选择器的原生切库成功回执被扣留时，界面请求释放原物理会话、保留 SQL 草稿并禁止执行。）
+- 实现备注：摆放位置是 `tabs.query.actions` 那一行的左端、**连接选择器之后**（会话信息之前）：`parent` 记 `tabs.query` 是因为 id 的层级规则要求 `tabs.query.actions.*` 前缀，而本组件的 id 已按 `tabs.query.database_picker` 报备、不再改名。原生下拉沿用表数据筛选及排序字段的中性触发区。紧凑弹层沿用普通表工具的框与行高，当前项在末端呈现原生选中标记。**没有可见文字**（改动确认单 #7）：原来那行「库」caption 已删，界面上只有下拉框本身；层名（库 / Schema）只出现在 tooltip 与可访问名「当前库」里。显示以 `ConnectionService` 返回的实际库上下文为准。没有默认库时显示「未指定库」（ADR 0030 §7）。SQL Server 在同一会话回读后同步显示与执行目标。其他驱动保留原请求库（§8）。列表首项「未指定库」及当前库未指定时的显示和提示跟随界面语言，文案见 `tabs.picker_catalog_unspecified`。能力级不可用：驱动未在 `ConnectResponse.capabilities` 里声明 `session_catalog_switch` 时**整枚不渲染**（SQLite 的 main / temp / ATTACH 没有「切当前库」这个概念）——不是灰块、不是禁用，是根本没有这枚控件。会话未就绪、执行中、取消未结算或有未提交事务时**可见但禁用**，并用 tooltip 说明原因（「会话尚未建立：等标签会话就绪后才能切换库」/「事务已打开：先提交或回滚，再切换库」）。事务中切库由服务端返回 FAILED_PRECONDITION（`mariadb.catalog_switch_in_transaction`）。选中后走 `SetSessionContext`，用返回的上下文回读真值并刷新选择器与标签 tooltip。服务端拒绝切换时，查询页显示原生错误并恢复选择器此前的值（§6）。列表项 = 可见库，来源于既有 `MetadataService.ListNodes`（目录层：`parent.kind = CATALOG` 且不带名字，一页 500；SQL Server 从空根读取 Database），首次需要时取一次并**按连接键**缓存（同一条连接的多个查询标签共用一份）。取不到时浮层里只给一行说明，不编造条目。标签 tooltip 的库段同步改成真值（无真值写「未指定」），不再写死「默认」；库名不进状态栏（v0.2.3.3）。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| load | 新建查询命令捕获了明确的库或 Schema | 支持切换的驱动通过 SetSessionContext 应用目标。其他驱动读取会话当前上下文并核对目标。服务端确认目标后才启用查询操作，并以实际库更新选择器、标题和标签提示。 | `src/tabs.rs::TabSet::on_session、TabSet::update_catalog_context` |
+| load | 新建查询命令捕获了明确的库或 Schema | 支持切换的驱动通过 SetSessionContext 应用目标。SQL Server 从 Schema 打开时使用所属 Database。其他驱动读取会话当前上下文并核对目标。服务端确认目标后才启用查询操作，并以实际库更新选择器、标题和标签提示。 | `src/tabs.rs::TabSet::on_session、TabSet::update_catalog_context` |
+| load | SQL Server 查询标签从原生 T-SQL 取得库上下文 | 手写 USE 生效后，以原物理会话的回读更新选择器、请求库和事务状态。关闭旧游标后，执行前重新核对同一会话的数据库和事务状态。核验失败时保留原会话并提示重试。核验成功后直接在当前库执行，事务提交和回滚沿用该会话。 | `src/tabs.rs::TabSet::update_catalog_context、src/backend/worker.rs::dispatch_accepted_run` |
 | click | 会话已就绪、没有未提交事务，驱动声明了 session_catalog_switch，且用户在下拉里选中了另一个库 | 发 `SetSessionContext` 时原样传递目录返回的库名，保留有效前导空白。切换在途期间暂停会话操作。确认回执与请求逐字一致后，才以原始库名刷新选择器、标签提示和后续执行目标。回执指向另一库时释放该标签会话并保留草稿。 | `src/tabs.rs::TabSet::select_catalog、src/backend/query.rs::set_session_context_request、src/backend/query.rs::execute_request` |
-| click | 同上，但服务端拒绝切换（事务中 / 无权限 / 库不存在 / 后端未实现） | 查询页显示该失败（`QueryFailure` 的结论 + 后端错误码）；选择器显示恢复成原值（服务端真值），标签请求用的 catalog 不变——不回落、不假装切成功 | `src/tabs.rs:3076、src/sql_page.rs:1411、src/sql_page.rs:982` |
+| click | 同上，但服务端拒绝切换（事务中 / 无权限 / 库不存在 / 后端未实现） | 查询页显示该失败（`QueryFailure` 的结论 + 后端错误码）；选择器显示恢复成原值（服务端真值），标签请求用的 catalog 不变。SQL Server 须重新核对同一会话的原 Database 后才能恢复执行，无法核对时释放标签会话并保留草稿。 | `src/tabs.rs:3076、src/sql_page.rs:1411、src/sql_page.rs:982` |
 | click | 选择器已渲染且可用，下拉首次展开（该连接还没有库列表缓存） | 按连接取一次 `ListNodes`（目录层）并缓存；取到后把库名填进列表，取不到就在浮层里留一行「取不到库列表：<原因>」，不摆假库名 | `src/tabs.rs:2943、src/tabs.rs:2975、src/sql_page.rs:1371、src/backend/metadata.rs:545` |
 
 ### `tabs.query.layout` 查询布局
@@ -3936,19 +3937,19 @@ kind `control` · status `active` · parent `tabs.query`
 - 无障碍：可访问名「SQL 编辑器」；Tab 新建查询标签后自动获得焦点
 - 原生控件：gtk:GtkSourceView
 - 平台差异：Linux：字体族跟随 GTK 系统等宽字体。SQL 语法色由 GtkSourceView 原生 StyleScheme 资源提供，编辑反馈继承底层方案，细则见设计原则的 SQL 编辑器一节。
-- 同步：Linux done（隔离 runner 的 test_29_sql_editor.py：原生键盘缩进、反缩进、行注释和撤销重做，反向逻辑行选择，独立横纵滚动，三档与深浅方案，查询标签历史隔离，ReadOnly 键鼠和 AT-SPI 拒绝编辑。Ctrl+Enter 与真实右键分别执行正反 Unicode 选区，独立 SQLite 回读仅命中两条选中语句，且本地编辑零额外业务 RPC。 S19-R1 定向复验原生编辑、深浅状态切换、双向滚动、真实 Unicode 选区执行及分屏专注恢复。 S20 隔离 test_30_sql_completion.py、test_30_completion_lifecycle.py、test_30_editor_panel.py 和两个 MariaDB probe 核对原生键鼠与撤销、两类真实数据库、元数据迟到/失效、局部查找替换和跳行。S20-R1 在真实 SQLite 和 MariaDB 逐页对比原生候选名称与数量，核对投影、限定库及别名、JOIN ON 作用域、DISTINCT 替换边界、非首行鼠标接受和一次撤销。 S21-R1 test_30_editor_panel.py 和 test_31_sql_cancel.py 核对 Ctrl+F 焦点分派、已有查找回焦、Esc 先处理局部对象及 S20 保真格式化。 S21-R2 tests/ui/linux/results/run.7uLddtcR/report.json 核对查找默认折叠、鼠标导航、正则及替换、焦点及 Escape。 S21-R3 tests/ui/linux/results/run.Z9pTX62i/report.json 复验 Ctrl+F 焦点分派、查找 Escape 与格式化撤销。 S30 test_45_structure_linkage.py::test_other_query_tabs_get_fresh_completion_after_structure_change 核对 SQL 改列后另一查询标签取得新字段；completion_invalidation_respects_qualified_relations_and_view_dependencies 验证跨库限定、同库其它表及依赖视图匹配。）
-- 实现备注：连续式原生滚动编辑区，局部状态与选项属于编辑器一侧。分栏最小高度目标使用 query_editor_min_height。每实例拥有专用缓冲区和撤销历史。公共组件提供 Query、View、ReadOnly 三种配置，查询页使用 Query。ReadOnly 提供选择与复制，程序化加载走受控入口。实际绑定驱动提供方言身份。优先使用已安装的驱动语言定义，MariaDB 可采用 MySQL 定义。缺少适用定义时使用通用 SQL 高亮，状态栏保留真实方言并说明回退。高亮只用于编辑显示。默认查找行依次显示高级选项展开图标、查找输入、匹配计数、上一处、下一处、关闭。搜索选项默认折叠，展开、替换或跳行各按当前操作显示所需控件。浮层从编辑器上沿及尾侧内缩 gap_md。
+- 同步：Linux done（隔离 runner 的 test_29_sql_editor.py：原生键盘缩进、反缩进、行注释和撤销重做，反向逻辑行选择，独立横纵滚动，三档与深浅方案，查询标签历史隔离，ReadOnly 键鼠和 AT-SPI 拒绝编辑。Ctrl+Enter 与真实右键分别执行正反 Unicode 选区，独立 SQLite 回读仅命中两条选中语句，且本地编辑零额外业务 RPC。 S19-R1 定向复验原生编辑、深浅状态切换、双向滚动、真实 Unicode 选区执行及分屏专注恢复。 S20 隔离 test_30_sql_completion.py、test_30_completion_lifecycle.py、test_30_editor_panel.py 和两个 MariaDB probe 核对原生键鼠与撤销、两类真实数据库、元数据迟到/失效、局部查找替换和跳行。S20-R1 在真实 SQLite 和 MariaDB 逐页对比原生候选名称与数量，核对投影、限定库及别名、JOIN ON 作用域、DISTINCT 替换边界、非首行鼠标接受和一次撤销。 S21-R1 test_30_editor_panel.py 和 test_31_sql_cancel.py 核对 Ctrl+F 焦点分派、已有查找回焦、Esc 先处理局部对象及 S20 保真格式化。 S21-R2 tests/ui/linux/results/run.7uLddtcR/report.json 核对查找默认折叠、鼠标导航、正则及替换、焦点及 Escape。 S21-R3 tests/ui/linux/results/run.Z9pTX62i/report.json 复验 Ctrl+F 焦点分派、查找 Escape 与格式化撤销。 S30 test_45_structure_linkage.py::test_other_query_tabs_get_fresh_completion_after_structure_change 核对 SQL 改列后另一查询标签取得新字段；completion_invalidation_respects_qualified_relations_and_view_dependencies 验证跨库限定、同库其它表及依赖视图匹配。 SQL Server 2022/2025 实测 Schema 补全、GO 批次结构变更、同作用域缓存先命中再失效及树与 Objects 重读。）
+- 实现备注：连续式原生滚动编辑区，局部状态与选项属于编辑器一侧。分栏最小高度目标使用 query_editor_min_height。每实例拥有专用缓冲区和撤销历史。公共组件提供 Query、View、ReadOnly 三种配置，查询页使用 Query。ReadOnly 提供选择与复制，程序化加载走受控入口。实际绑定驱动提供方言身份。优先使用已安装的驱动语言定义，MariaDB 可采用 MySQL 定义。缺少适用定义时使用通用 SQL 高亮，状态栏保留真实方言并说明回退。高亮只用于编辑显示。SQL Server 使用 T-SQL 高亮和既有 GO 批次边界。默认查找行依次显示高级选项展开图标、查找输入、匹配计数、上一处、下一处、关闭。搜索选项默认折叠，展开、替换或跳行各按当前操作显示所需控件。浮层从编辑器上沿及尾侧内缩 gap_md。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| load | 已收到同连接的受影响结构范围 | 按元数据请求的库、限定对象和已解析视图依赖淘汰旧候选，忽略过期回包。其它连接、库及已证实不受影响的关系保持原缓存。 | `src/tabs/structure.rs、src/tabs/assist.rs` |
+| load | 已收到同连接的受影响结构范围 | 按元数据请求的库、限定对象和已解析视图依赖淘汰旧候选，忽略过期回包。SQL Server 按 GO 批次的执行结果更新受影响的资源树、Inspector、已打开数据页和补全缓存。条件 DDL 的候选范围保守失效。Schema 限定的候选用当前 Database 和 Schema 匹配。其它连接、库及已证实不受影响的关系保持原缓存。 | `src/tabs/structure.rs、src/tabs/assist.rs` |
 | load | 新建查询标签成功 | 键盘焦点直接落在编辑器上。默认显示逻辑行号、当前行高亮和括号匹配，关闭自动折行，可独立横滚与纵滚。未绑定时采用通用 SQL。 | `src/sql_page.rs:SqlPage::new、src/sql_editor.rs:SqlEditor::new` |
 | key Ctrl+Enter | 编辑器有焦点 | 有选区仅执行精确原文，无选区执行全文；与动作行共用状态校验。原生编辑弹层和输入法组合优先处理按键。 | `src/sql_page.rs:SqlPage::execute` |
 | right_click | 编辑器存在非空文本选区 | 首项显示「执行选中内容」，原生编辑项保持原顺序；纯空白选区或不能执行时首项禁用。动作触发时重新读取选区，若选区已失效则忽略。无选区时不显示该项。 | `src/sql_page.rs:SqlPage::connect_execute_controls` |
 | key Tab / Shift+Tab / Enter | 可编辑的 SQL 缓冲区有焦点 | Tab 按四空格的制表位缩进，Shift+Tab 反缩进，选区操作作用于相交的逻辑行并保留选区方向。Enter 沿用当前行缩进。 | `src/sql_editor.rs` |
 | key Ctrl+/ / Ctrl+Z / Ctrl+Shift+Z | 可编辑的 SQL 缓冲区有焦点 | 当前逻辑行或选中的逻辑行切换行注释，整次切换可撤销。撤销和重做作用于当前编辑器的原生历史。 | `src/sql_editor.rs` |
 | load | 新建查询标签（尚无可用结果） | 编辑器占满整个内容区：结果区与分隔把手隐藏（GtkPaned 对隐藏子节点不测量也不绘制把手） | `src/sql_page.rs:SqlPage::apply_workspace_layout` |
-| key Ctrl+Space / Up / Down / Enter / Tab / Escape | 当前查询编辑器有焦点，光标处于可分析的 SQL 文本 | 普通输入两字符或显式请求显示原生候选；点号及关键子句后的空格按上下文触发。依据光标的语法位置筛选候选：语句起始给相符的关键字，SELECT 投影给通配符、适用的修饰词、函数及可靠字段，FROM/JOIN 给可用库、表和视图，谓词与排序按表达式位置提供候选。限定库后只列该库可见的对象，别名点号后只列可靠对应字段；上下文不足时不猜测远端对象。候选名称与次要的种类或字段类型说明分列，已明确的作用域不重复显示；方向键选择，Enter、Tab 或鼠标接受，一次撤销恢复原输入。弹层先处理 Escape。 | `src/sql_editor/completion.rs、src/tabs/assist.rs` |
+| key Ctrl+Space / Up / Down / Enter / Tab / Escape | 当前查询编辑器有焦点，光标处于可分析的 SQL 文本 | 普通输入两字符或显式请求显示原生候选；点号及关键子句后的空格按上下文触发。依据光标的语法位置筛选候选：语句起始给相符的关键字，SELECT 投影给通配符、适用的修饰词、函数及可靠字段，FROM/JOIN 给可用库、表和视图，谓词与排序按表达式位置提供候选。限定库后只列该库可见的对象。SQL Server 两段式对象名按当前 Database 的 Schema 查找表、视图及可靠字段。别名点号后只列可靠对应字段；上下文不足时不猜测远端对象。候选名称与次要的种类或字段类型说明分列，已明确的作用域不重复显示；方向键选择，Enter、Tab 或鼠标接受，一次撤销恢复原输入。弹层先处理 Escape。 | `src/sql_editor/completion.rs、src/tabs/assist.rs` |
 | key Ctrl+F / Ctrl+Alt+F / Ctrl+H / Ctrl+G / Escape | 编辑器内操作 | 编辑器内 Ctrl+F 打开右上角悬浮查找，面板内 Ctrl+F 聚焦现有查找输入，Ctrl+Alt+F 保持兼容。面板不挤占编辑区域，提供查找、替换和逻辑行跳转。查找支持大小写、全词、正则、计数和前后导航；可单次或全部替换。错误正则显示引擎原因，全部替换可一次撤销。关闭按钮和 Escape 关闭面板并归还焦点；每次 Escape 只作用于当前最高优先级。 | `src/sql_editor/panel.rs` |
 
 ### `tabs.query.editor.status` 编辑器状态
@@ -4219,11 +4220,11 @@ kind `control` · status `active` · parent `tabs.query`
 - 样式：尺寸 `table_top_button`、`query_toolbar_item_gap`
 - 无障碍：可访问名「保存查询」
 - 原生控件：gtk:GtkButton
-- 同步：Linux done（隔离用例 test_49_saved_queries.py 核对编辑器仅显示保存查询、SQLite 保存及更新生命周期与未绑定保存保护；v06_mariadb_saved_queries_probe.py 核对 MariaDB 同档案跨库隔离、USE 执行中禁用保存、重开回读及改址和删档案后的 SQL 保留。test_36_sql_result_editing.py::test_apply_with_fetch_in_flight_after_rejected_stop 核对行变更落定后恢复保存及实际归属。）
+- 同步：Linux done（隔离用例 test_49_saved_queries.py 核对编辑器仅显示保存查询、SQLite 保存及更新生命周期与未绑定保存保护；v06_mariadb_saved_queries_probe.py 核对 MariaDB 同档案跨库隔离、USE 执行中禁用保存、重开回读及改址和删档案后的 SQL 保留。test_36_sql_result_editing.py::test_apply_with_fetch_in_flight_after_rejected_stop 核对行变更落定后恢复保存及实际归属。 MySQL 8.0/8.4、PostgreSQL 16/18 和 SQL Server 2022/2025 经隔离 GTK 验证保存查询。MySQL 与 PostgreSQL 核对跨库隔离及重开后的实际数据库。）
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| click | 编辑器会话已确认连接档案和数据库 | 缺少已确认数据库、执行后上下文待核对或档案目标与当前会话不一致时，按钮禁用并提供原因。为应用流式结果的行编辑而停止读取时，待行变更落定后重新确认数据库。首次保存需输入名称；保存现有查询检查归属和版本。连接或数据库变更后须切回原数据库才能保存已有查询。成功保存后仅后续修改视为草稿；存储失败保留编辑内容。 | `src/tabs/saved_queries.rs` |
+| click | 编辑器会话已确认连接档案和数据库 | 缺少已确认数据库、执行后上下文待核对或档案目标与当前会话不一致时，按钮禁用并提供原因。为应用流式结果的行编辑而停止读取时，待行变更落定后重新确认数据库。首次保存需输入名称；保存现有查询检查归属和版本。MySQL、PostgreSQL 和 SQL Server 按档案、驱动、服务器端点和确认过的数据库保存。连接或数据库变更后须切回原数据库才能保存已有查询。成功保存后仅后续修改视为草稿；存储失败保留编辑内容。 | `src/tabs/saved_queries.rs` |
 
 ## 视图设计器（`view_design`）
 

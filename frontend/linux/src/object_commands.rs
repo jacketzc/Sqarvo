@@ -538,6 +538,37 @@ impl Commands {
             profile: profile.to_owned(),
             revision,
         };
+        if change.sql_server_hints {
+            if registry.saved(profile).is_some_and(|saved| {
+                saved.revision == revision
+                    && saved.driver == crate::backend::database_scope::SQL_SERVER
+            }) && let Some(session) = registry.session_for_key(profile)
+            {
+                if let Some(tree) = self.tree.upgrade() {
+                    tree.refresh_sql_server_structure_scopes(profile, &session, change);
+                }
+                if let Some(tabs) = self.tabs.upgrade() {
+                    tabs.invalidate_sql_server_objects_scope(&session, change);
+                }
+            }
+        } else {
+            self.refresh_exact_structure_scopes(&registry, &owner, change);
+        }
+        if let Some(inspector) = self.inspector.upgrade()
+            && let Some(session) = inspector.session_id()
+            && registry.key_for_session(&session).as_deref() == Some(profile)
+        {
+            inspector.refresh_structure_change(&session, change);
+        }
+    }
+
+    fn refresh_exact_structure_scopes(
+        &self,
+        registry: &ConnectionRegistry,
+        owner: &Owner,
+        change: &crate::tabs::structure::Change,
+    ) {
+        let profile = &owner.profile;
         let mut scopes: Vec<Target> = Vec::new();
         for item in &change.objects {
             let Some(session_id) = registry.browse_session_for_object(profile, item) else {
@@ -589,7 +620,7 @@ impl Commands {
         let tabs = self.tabs.upgrade();
         let tree = self.tree.upgrade();
         for target in scopes {
-            if self.owner(&target).as_ref() != Some(&owner) {
+            if self.owner(&target).as_ref() != Some(owner) {
                 continue;
             }
             if let Some(tree) = &tree {
@@ -598,12 +629,6 @@ impl Commands {
             if let Some(tabs) = &tabs {
                 tabs.invalidate_objects_scope(&target.scope, &target.kinds);
             }
-        }
-        if let Some(inspector) = self.inspector.upgrade()
-            && let Some(session) = inspector.session_id()
-            && registry.key_for_session(&session).as_deref() == Some(profile)
-        {
-            inspector.refresh_structure_change(&session, change);
         }
     }
 

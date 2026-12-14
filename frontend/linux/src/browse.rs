@@ -746,28 +746,28 @@ async fn connect_with(
         }
         .into());
     }
-    let database = match crate::backend::postgresql::verify_database(client, &params, &opened).await
-    {
-        Ok(database) => database,
-        Err(failure) => {
-            if disconnect_with(client, &opened.connection_id)
-                .await
-                .is_err()
-            {
-                return Err(database::OpenFailure {
-                    failure: ConnectionFailure::Other {
-                        code: "transport.unconfirmed".to_owned(),
-                        message: failure.detail().to_owned(),
-                    },
-                    release: Some(database::ReleaseTarget {
-                        connection_id: opened.connection_id,
-                        session_id: opened.session_id,
-                    }),
-                });
+    let database =
+        match crate::backend::database_scope::verify_database(client, &params, &opened).await {
+            Ok(database) => database,
+            Err(failure) => {
+                if disconnect_with(client, &opened.connection_id)
+                    .await
+                    .is_err()
+                {
+                    return Err(database::OpenFailure {
+                        failure: ConnectionFailure::Other {
+                            code: "transport.unconfirmed".to_owned(),
+                            message: failure.detail().to_owned(),
+                        },
+                        release: Some(database::ReleaseTarget {
+                            connection_id: opened.connection_id,
+                            session_id: opened.session_id,
+                        }),
+                    });
+                }
+                return Err(failure.into());
             }
-            return Err(failure.into());
-        }
-    };
+        };
     let latency_millis = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     eprintln!(
         "[browse] 浏览会话已建立：驱动 {}，连接 {}，会话 {}，{latency_millis} ms",
@@ -797,7 +797,7 @@ async fn release_database(
             let sessions = client.list_sessions().await.map_err(|_| None)?;
             let mut matches = sessions.into_iter().filter(|session| {
                 session.display_name == display_name
-                    && session.driver_id == crate::backend::postgresql::DRIVER_ID
+                    && session.driver_id == crate::backend::database_scope::DRIVER_ID
             });
             let session = matches.next().ok_or(None)?;
             if matches.next().is_some() {
@@ -1425,7 +1425,7 @@ impl ConnectionRegistry {
             .map(|entry| entry.saved.driver.clone())
             .or_else(|| {
                 self.database_route_owner(session_id)
-                    .map(|_| crate::backend::postgresql::DRIVER_ID.to_owned())
+                    .map(|_| crate::backend::database_scope::DRIVER_ID.to_owned())
             })
     }
 

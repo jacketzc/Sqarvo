@@ -15,6 +15,7 @@ from test_10_layout import _backend_pidfd
 from test_40_table_design import design_from_objects, field_names
 from test_49_sql_files import RUN, button, choose_sql_file, current_query, start_from_catalog, wait_messages
 from test_21_data_page_top_toolbar import wait_export_confirmation
+from test_49_saved_queries import _button as saved_query_button, _name, _queries
 
 
 @pytest.fixture
@@ -65,6 +66,38 @@ def query(page, sql, *values):
     ops.execute_sql(page)
     A.wait_until(lambda: any(set(values) <= set(result) for result in ops.data_rows(page)),
                  20, f"native PostgreSQL values {values}")
+
+
+def test_saved_queries_stay_with_the_postgresql_database(postgresql_ui):
+    """tabs.query.saved_queries, shell.toolbar.queries, objects_page.queries."""
+    inst, frame, navigation, fixture = postgresql_ui
+    databases = (fixture["profile"]["database"], fixture["peer_database"])
+    names = ("D03 primary saved query", "D03 peer saved query")
+    for index, (database, name) in enumerate(zip(databases, names, strict=True)):
+        select(navigation, database)
+        page = ops.open_sql_page(frame)
+        query(page, "SELECT current_database()", database)
+        saved_query_button(page, "保存查询")
+        _name(inst, name)
+        A.find_one(page, role_in=("label",), name="查询已保存", timeout=15)
+        ops.close_current_query_tab(frame)
+        select(navigation, database)
+        queries = _queries(frame)
+        A.find_one(queries, role_in=("label",), name=name, timeout=15)
+        assert not A.query(queries, role_in=("label",), name=names[1 - index])
+
+    select(navigation, databases[0])
+    queries = _queries(frame)
+    label = A.find_one(queries, role_in=("label",), name=names[0], timeout=15)
+    assert not A.query(queries, role_in=("label",), name=names[1])
+    before = len(ops.query_tab_names(frame))
+    A.mouse_click(label, count=2, horizontal_fraction=0.2)
+    A.wait_until(lambda: len(ops.query_tab_names(frame)) > before, 15, "saved PostgreSQL query opens")
+    page = ops.active_query_page(frame, ops.query_tab_names(frame)[-1])
+    assert A.text_value(ops.editor(page)) == "SELECT current_database()"
+    ops.execute_sql(page)
+    A.wait_until(lambda: any(databases[0] in row for row in ops.data_rows(page)),
+                 20, "saved query runs on its database")
 
 
 def test_catalog_schema_objects_and_query_sessions(postgresql_ui):

@@ -69,6 +69,7 @@ impl FormDriver {
     pub fn tls_modes(self) -> &'static [TlsMode] {
         match self {
             Self::PostgreSql => &[TlsMode::VerifyFull, TlsMode::Disabled],
+            Self::SqlServer => &[TlsMode::VerifyFull, TlsMode::Required],
             _ => &TlsMode::ALL,
         }
     }
@@ -239,6 +240,9 @@ pub fn build_draft(input: &FormInput) -> Result<ConnectionDraft, String> {
         draft.username = username.to_owned();
     }
     if fields.tls {
+        if driver == FormDriver::SqlServer && !driver.tls_modes().contains(&input.tls_mode) {
+            return Err(crate::l10n::t("dialogs.form_sqlserver_tls").to_owned());
+        }
         draft.tls_mode = input.tls_mode;
     }
     if fields.password {
@@ -364,6 +368,25 @@ mod tests {
         let error = build_draft(&input).unwrap_err();
         assert!(error.contains("oracle"), "{error}");
         assert!(error.contains("没有"), "{error}");
+    }
+
+    #[test]
+    fn sql_server_draft_requires_an_explicit_supported_tls_mode() {
+        let mut input = FormInput {
+            driver_id: "sqlserver".to_owned(),
+            port: "1433".to_owned(),
+            database: String::new(),
+            ..mariadb_input()
+        };
+        assert!(build_draft(&input).is_err());
+        for tls_mode in [TlsMode::VerifyFull, TlsMode::Required] {
+            input.tls_mode = tls_mode;
+            let draft = build_draft(&input).unwrap();
+            assert_eq!(draft.tls_mode, tls_mode);
+            assert_eq!(draft.port, 1433);
+            assert!(draft.database.is_empty());
+            assert!(draft.needs_credential());
+        }
     }
 
     #[test]

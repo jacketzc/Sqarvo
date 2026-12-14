@@ -1870,7 +1870,7 @@ pub fn isolation_options(family: Option<DriverFamily>) -> Vec<IsolationOption> {
                     (false, l10n::t("data_page.iso_note_snapshot").to_owned())
                 }
                 (
-                    Some(DriverFamily::MariaDb | DriverFamily::MySql),
+                    Some(DriverFamily::MariaDb | DriverFamily::MySql | DriverFamily::SqlServer),
                     IsolationLevel::ReadUncommitted,
                 ) => (
                     true,
@@ -1908,6 +1908,18 @@ pub fn isolation_options(family: Option<DriverFamily>) -> Vec<IsolationOption> {
                 (Some(DriverFamily::PostgreSql), IsolationLevel::Serializable) => (
                     true,
                     l10n::t("data_page.iso_note_postgresql_serializable").to_owned(),
+                ),
+                (Some(DriverFamily::SqlServer), IsolationLevel::ReadCommitted) => (
+                    true,
+                    l10n::t("data_page.iso_note_sqlserver_read_committed").to_owned(),
+                ),
+                (Some(DriverFamily::SqlServer), IsolationLevel::RepeatableRead) => (
+                    true,
+                    l10n::t("data_page.iso_note_sqlserver_repeatable_read").to_owned(),
+                ),
+                (Some(DriverFamily::SqlServer), IsolationLevel::Serializable) => (
+                    true,
+                    l10n::t("data_page.iso_note_sqlserver_serializable").to_owned(),
                 ),
                 (Some(DriverFamily::Sqlite), IsolationLevel::Serializable) => (
                     true,

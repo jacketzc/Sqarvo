@@ -158,12 +158,8 @@ impl ResultsView {
             let edit = self
                 .edit()
                 .ok_or_else(|| message("tabs.query_row_ops_readonly"))?;
-            let table = SqlTable {
-                name: edit.object.name.clone(),
-                dialect: self.dialect(),
-                comment: None,
-                prelude: None,
-            };
+            let table = SqlTable::from_object(&edit.object, self.dialect())
+                .ok_or_else(|| message("data_page.copy_no_table"))?;
             let names: Vec<_> = columns
                 .iter()
                 .map(|&index| edit.columns[index].name.clone())

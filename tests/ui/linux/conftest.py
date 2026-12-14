@@ -49,6 +49,7 @@ def pytest_addoption(parser):
     parser.addoption("--d01-mariadb-fixture", help="Private D01 loopback MariaDB fixture JSON")
     parser.addoption("--d02-mysql-fixture", help="Private disposable MySQL fixture JSON")
     parser.addoption("--d03-pg-fixture", help="Private disposable PostgreSQL fixture JSON")
+    parser.addoption("--d04-sqlserver-fixture", help="Private disposable SQL Server fixture JSON")
     parser.addoption("--v06-mariadb-fixture", help="Private two-server V06 MariaDB fixture JSON")
     parser.addoption("--mcp-stop-mariadb-fixture",
                      help="Private MariaDB and delayed MCP shutdown fixture JSON")

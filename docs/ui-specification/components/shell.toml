@@ -585,13 +585,13 @@ style.metrics = ["toolbar_button_height", "font_ui"]
 [[component.interaction]]
 trigger = "click"
 precondition = "当前操作目标为已连接档案的数据库"
-result = "在固定 Objects 页打开目标数据库的本地已保存查询列表。空间不足时从全局 More 进入。"
+result = "在固定 Objects 页打开目标数据库的本地已保存查询列表。PostgreSQL 和 SQL Server 的 Database 目标可直接打开该列表。空间不足时从全局 More 进入。"
 source = "src/ui.rs::execute_toolbar_command"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "342be3427070"
-evidence = "scripts/run-ui-tests-isolated.sh tests/ui/linux/test_49_saved_queries.py"
+spec_hash = "95fe439e5675"
+evidence = "隔离 test_49_saved_queries.py 验证 SQLite 保存、重开和删除。隔离 d04_sqlserver_probe.py 在 SQL Server 2022 和 2025 从 Database 作用域打开原生已保存查询列表。 MySQL 8.0/8.4 与 PostgreSQL 16/18 隔离探针核对从各自 Database 入口打开独立列表。"
 
 [[component]]
 id = "shell.toolbar.target"
