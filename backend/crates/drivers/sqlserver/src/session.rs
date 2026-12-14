@@ -387,8 +387,10 @@ fn settle_auxiliary<T>(
     {
         *retired = true;
         // Preserve any native failure already classified by the worker, including an
-        // unknown transaction outcome. A successful reply without confirmation is unsafe.
-        return result.and_then(|_| Err(unconfirmed()));
+        // unknown transaction outcome, or a terminal state already verified by the worker.
+        if !operation.terminal_confirmed.load(Ordering::Acquire) {
+            return result.and_then(|_| Err(unconfirmed()));
+        }
     }
     result
 }
@@ -686,6 +688,8 @@ mod tests {
             assert_eq!(error.code(), ErrorCode::TRANSACTION_FAILED);
             assert_eq!(error.category(), sqarvo_common::ErrorCategory::Unavailable);
         }
+        operation.terminal_confirmed.store(true, Ordering::Release);
+        settle_auxiliary(Ok(()), &operation, &mut retired, outcome_unknown).unwrap();
         assert!(retired);
     }
 }

@@ -640,6 +640,7 @@ impl<'conn> Worker<'conn> {
         match self.observe(op) {
             Ok((TransactionState::Inactive, None)) if result.is_ok() => {
                 self.record_terminal(expected);
+                op.terminal_confirmed.store(true, Ordering::Release);
                 // The receipt is confirmed. Failure to restore the session setting retires
                 // the connection and cannot change that transaction outcome.
                 let _ = self.restore_isolation();

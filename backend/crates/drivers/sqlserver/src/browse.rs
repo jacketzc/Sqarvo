@@ -12,7 +12,7 @@ use sqarvo_driver_api::{
     PrimaryKey, TableDataProvider, TablePage, Value,
 };
 
-use crate::metadata::{Target, describe, primary_key};
+use crate::metadata::{Target, describe, primary_key, unlimited_rows_batch};
 use crate::native::{Operation, connection_lost, invalid, limit, unsupported};
 use crate::session::Session;
 use crate::worker::{LiveCursor, Worker, identifier, int, unexpected};
@@ -146,9 +146,10 @@ fn open<'conn>(
         values.push(Value::Int(
             i64::try_from(offset).map_err(|_| invalid("SQL Server browse offset is too large"))?,
         ));
-        sql.push_str(" OFFSET ? ROWS");
+        let position = values.len();
+        sql.push_str(&format!(" OFFSET @p{position} ROWS"));
     }
-    let cursor = worker.open_browse(op, &sql, values)?;
+    let cursor = worker.open_browse(op, &unlimited_rows_batch(&sql, &values)?, values)?;
     Ok(BrowseCursor {
         object,
         ordering: if pk.is_empty() {
@@ -180,6 +181,8 @@ fn count(
     values: Vec<Value>,
     timeout: Duration,
 ) -> Result<(Option<u64>, bool)> {
+    let sql = format!("SELECT COUNT_BIG(*) FROM {table}{predicate}");
+    let sql = unlimited_rows_batch(&sql, &values)?;
     // Scope the deadline to the count statement. The page's separate operation can still run
     // after acknowledged cancellation of the count.
     let count = Arc::new(Operation::new(QueryCancellation::new(
@@ -194,7 +197,6 @@ fn count(
             _ = done => {}
         }
     });
-    let sql = format!("SELECT COUNT_BIG(*) FROM {table}{predicate}");
     let result = worker.read_internal(&count, &sql, values, 1);
     let expired = tokio::time::Instant::now() >= deadline;
     let _ = finished.send(());
@@ -291,22 +293,24 @@ fn where_sql(options: &BrowseOptions, columns: &[ColumnMeta]) -> Result<(String,
     for condition in &filter.conditions {
         let column = listed(columns, &condition.column)?;
         let operator = match condition.operator {
-            FilterOperator::Eq => "= ?",
-            FilterOperator::Ne => "<> ?",
-            FilterOperator::Lt => "< ?",
-            FilterOperator::Le => "<= ?",
-            FilterOperator::Gt => "> ?",
-            FilterOperator::Ge => ">= ?",
-            FilterOperator::Like => "LIKE ?",
+            FilterOperator::Eq => "=",
+            FilterOperator::Ne => "<>",
+            FilterOperator::Lt => "<",
+            FilterOperator::Le => "<=",
+            FilterOperator::Gt => ">",
+            FilterOperator::Ge => ">=",
+            FilterOperator::Like => "LIKE",
             FilterOperator::IsNull => "IS NULL",
             FilterOperator::IsNotNull => "IS NOT NULL",
         };
         match (condition.operator.requires_value(), &condition.value) {
-            (true, Some(value)) if !value.is_null() => values.push(value.clone()),
-            (false, None) => {}
+            (true, Some(value)) if !value.is_null() => {
+                values.push(value.clone());
+                clauses.push(format!("{column} {operator} @p{}", values.len()));
+            }
+            (false, None) => clauses.push(format!("{column} {operator}")),
             _ => return Err(invalid("Invalid SQL Server browse filter value")),
         }
-        clauses.push(format!("{column} {operator}"));
     }
     Ok((format!(" WHERE {}", clauses.join(" AND ")), values))
 }

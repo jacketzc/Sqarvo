@@ -29,12 +29,12 @@ fn read_metadata(
     params: Vec<Value>,
     max_rows: usize,
 ) -> Result<Vec<Row>> {
-    worker.read_internal(op, &metadata_batch(sql, &params)?, params, max_rows)
+    worker.read_internal(op, &unlimited_rows_batch(sql, &params)?, params, max_rows)
 }
 
-fn metadata_batch(sql: &str, values: &[Value]) -> Result<String> {
+pub(super) fn unlimited_rows_batch(sql: &str, values: &[Value]) -> Result<String> {
     // SQL Server restores SET options after sp_executesql. Scope ROWCOUNT to this
-    // metadata batch so neither pagination nor the caller's own setting is truncated.
+    // batch so pagination is complete and the caller's setting remains intact.
     let body = sql.replace('\'', "''");
     let mut batch = format!("EXEC sys.sp_executesql N'SET NOCOUNT ON; SET ROWCOUNT 0; {body}'");
     if !values.is_empty() {
@@ -43,9 +43,21 @@ fn metadata_batch(sql: &str, values: &[Value]) -> Result<String> {
             .zip(1..)
             .map(|(value, position)| {
                 let sql_type = match value {
+                    Value::Bool(_) => "bit",
                     Value::Int(_) => "bigint",
+                    Value::UInt(_) => "decimal(20,0)",
+                    Value::Float(_) => "float",
+                    Value::Decimal(value) if value.scale() <= 38 => {
+                        return Ok(format!("@p{position} decimal(38,{})", value.scale()));
+                    }
                     Value::Text(text) if text.encode_utf16().count() <= 4000 => "nvarchar(4000)",
-                    Value::Text(_) => "nvarchar(max)",
+                    Value::Text(_) | Value::Json(_) => "nvarchar(max)",
+                    Value::Bytes(_) => "varbinary(max)",
+                    Value::Date(_)
+                    | Value::Time(_)
+                    | Value::DateTime(_)
+                    | Value::Timestamp(_)
+                    | Value::Uuid(_) => "nvarchar(4000)",
                     _ => return Err(unexpected()),
                 };
                 Ok(format!("@p{position} {sql_type}"))
@@ -823,7 +835,7 @@ mod tests {
     #[test]
     fn metadata_scopes_rowcount_and_keeps_input_in_bindings() {
         let sql = "SELECT name FROM [d'b?].sys.objects WHERE name = @p1 AND object_id = @p2";
-        let batch = metadata_batch(
+        let batch = unlimited_rows_batch(
             sql,
             &[Value::Text("kept out of SQL".into()), Value::Int(17)],
         )

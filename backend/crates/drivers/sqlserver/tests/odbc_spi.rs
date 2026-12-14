@@ -471,7 +471,7 @@ async fn check_rowcount_metadata(
     table: &sqarvo_driver_api::ObjectRef,
     parent: &sqarvo_driver_api::ObjectRef,
 ) {
-    use sqarvo_driver_api::{NameMatch, ObjectFilter, ObjectKind, PageRequest};
+    use sqarvo_driver_api::{BrowseOptions, NameMatch, ObjectFilter, ObjectKind, PageRequest};
 
     execute(session, "SET ROWCOUNT 1").await;
     let metadata = session.metadata().unwrap();
@@ -512,6 +512,34 @@ async fn check_rowcount_metadata(
         metadata.primary_key(parent).await.unwrap().column_names(),
         ["id", "part"]
     );
+    let browse = session.table_data().unwrap();
+    let options = BrowseOptions::default();
+    let first = browse
+        .browse(
+            table,
+            &PageRequest {
+                page_size: 1,
+                page_token: None,
+            },
+            &options,
+        )
+        .await
+        .unwrap();
+    assert_eq!(first.rows.len(), 1);
+    assert!(first.has_more);
+    let next = browse
+        .browse(
+            table,
+            &PageRequest {
+                page_size: 1,
+                page_token: first.next_page_token,
+            },
+            &options,
+        )
+        .await
+        .unwrap();
+    assert_eq!(next.rows.len(), 1);
+    assert_ne!(next.rows[0][0].value, first.rows[0][0].value);
     let result = session
         .execute(query(
             "SELECT n FROM (VALUES (1), (2)) AS d(n) ORDER BY n",
