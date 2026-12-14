@@ -1,6 +1,6 @@
 # Oracle 运行时验证（D05／D01）
 
-这个独立测试 crate 用于评估 `oracle 0.6.3` 和 `odpic-sys 0.1.1`（ODPI-C 5.4.1）。ODPI-C 在首次 Oracle 调用时动态加载 Oracle Client 库。验证时分别记录 full-client 和 Instant Client 的运行时来源。Sqarvo 的发布驱动注册表里没有 Oracle，正式支持仍取决于 D05 验收门禁。
+这个独立测试 crate 用于评估 `oracle 0.6.3` 和 `odpic-sys 0.1.1`（ODPI-C 5.4.1）。ODPI-C 在首次 Oracle 调用时动态加载 Oracle Client 库。v0.2.3.5 接受 Oracle 26ai Free `23.26.4.0.0` 的实验性验证，使用服务器随附的 full-client。Sqarvo 应用与 MCP 无 Oracle 连接入口。独立 Instant Client、Oracle 19c 和其余未验证能力属于本版限制。
 
 `oracle`、`oracle_procmacro`、`odpic-sys` 和随 sys crate 编译的 ODPI-C 源码声明 UPL 1.0 或 Apache 2.0。Instant Client 适用 Oracle 单独的许可及分发条件。本工作包只构建开源依赖。后续打包仍需确认产品选用的客户端版本及其条款。[Rust oracle manifest](https://docs.rs/crate/oracle/0.6.3/source/Cargo.toml.orig) · [ODPI-C 安装与加载](https://oracle.github.io/odpi/doc/installation.html) · [Oracle Instant Client 许可](https://www.oracle.com/downloads/licenses/instant-client-lic.html)
 
@@ -20,7 +20,7 @@ cargo test --manifest-path backend/crates/drivers/oracle/Cargo.toml --test runti
 
 ## 已预置的临时 Oracle 实例
 
-在批准的测试环境分别复跑 Oracle 26ai Free 与 19c，并记录客户端、服务端版本和平台。用预先提供的 Oracle Client 与客户端信任配置。只对本机的临时实例运行，在该实例新建普通账号 `SQARVO_D05_FIXTURE`，允许建立会话和执行 `DBMS_SESSION.SLEEP`。该账号自有的专用表 `SQARVO_D05_TX (ID NUMBER PRIMARY KEY)` 应为空。测试会写入、回滚、提交、观察并清理合成行。
+在批准的临时 Oracle 26ai Free 环境复跑，并记录客户端、服务端版本和平台。用预先提供的 Oracle Client 与客户端信任配置。只对本机的临时实例运行，在该实例新建普通账号 `SQARVO_D05_FIXTURE`，允许建立会话和执行 `DBMS_SESSION.SLEEP`。该账号自有的专用表 `SQARVO_D05_TX (ID NUMBER PRIMARY KEY)` 应为空。测试会写入、回滚、提交、观察并清理合成行。
 
 使用数据库安装随附的 full-client 时，在启动测试前设置 `ORACLE_HOME` 和库搜索路径。保留该版本随附的 NLS、时区、消息数据及加密模块。OCI 可在这些文件缺失时于初始化或 TLS 握手阶段失败。[ODPI-C Oracle Client 加载](https://oracle.github.io/odpi/doc/installation.html)
 
