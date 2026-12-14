@@ -339,6 +339,39 @@ async fn observes_transaction_terminal_states_on_the_physical_session() {
     );
     assert_eq!(scalar(&*session, "SELECT @@TRANCOUNT").await, Value::Int(1));
     execute(&*session, "ROLLBACK TRANSACTION").await;
+    check_isolation_restored(&*session).await;
+}
+
+async fn check_isolation_restored(session: &dyn DriverSession) {
+    const ISOLATION_SQL: &str = "SELECT CAST(transaction_isolation_level AS int) FROM sys.dm_exec_sessions WHERE session_id = @@SPID";
+    let original = scalar(session, ISOLATION_SQL).await;
+    assert_eq!(original, Value::Int(2));
+    let override_options = TransactionOptions {
+        read_only: false,
+        isolation: IsolationLevel::ReadUncommitted,
+    };
+    for commit in [false, true] {
+        let tx = session.begin_transaction(override_options).await.unwrap();
+        assert_eq!(scalar(session, ISOLATION_SQL).await, Value::Int(1));
+        if commit {
+            session.commit_transaction(&tx).await.unwrap();
+        } else {
+            session.rollback_transaction(&tx).await.unwrap();
+        }
+        assert_eq!(scalar(session, ISOLATION_SQL).await, original);
+    }
+    let tx = session.begin_transaction(override_options).await.unwrap();
+    execute(session, "ROLLBACK TRANSACTION").await;
+    session.rollback_transaction(&tx).await.unwrap();
+    let default = session
+        .begin_transaction(TransactionOptions {
+            isolation: IsolationLevel::Unspecified,
+            ..override_options
+        })
+        .await
+        .unwrap();
+    assert_eq!(scalar(session, ISOLATION_SQL).await, original);
+    session.rollback_transaction(&default).await.unwrap();
 }
 
 #[tokio::test]
@@ -360,7 +393,7 @@ async fn reads_scoped_metadata_and_browses_with_native_sort_and_filter() {
     let parent = format!("{table}_p");
     let schema_name = "sqarvo_fixture";
     let setup = format!(
-        "CREATE TABLE {schema_name}.[{parent}] (id int PRIMARY KEY);
+        "CREATE TABLE {schema_name}.[{parent}] (id int UNIQUE NOT NULL, part int NOT NULL, PRIMARY KEY (id, part));
          CREATE TABLE {schema_name}.[{table}] (id int IDENTITY(7,2) PRIMARY KEY, parent_id int NULL REFERENCES {schema_name}.[{parent}](id), label nvarchar(12) DEFAULT N'值');
          CREATE INDEX ix_d04_label ON {schema_name}.[{table}](label DESC);
          INSERT INTO {schema_name}.[{table}](label) VALUES (N'甲'),(N'乙'),(N'甲');"
@@ -374,6 +407,7 @@ async fn reads_scoped_metadata_and_browses_with_native_sort_and_filter() {
     };
     let schema = reference(ObjectKind::Schema, None, schema_name);
     let object = reference(ObjectKind::Table, Some(schema_name.into()), &table);
+    let parent_object = reference(ObjectKind::Table, Some(schema_name.into()), &parent);
     let metadata = session.metadata().unwrap();
     let page = PageRequest {
         page_size: 1,
@@ -384,7 +418,7 @@ async fn reads_scoped_metadata_and_browses_with_native_sort_and_filter() {
         kinds: vec![ObjectKind::Table],
     };
     let nodes = metadata
-        .list_children_filtered(Some(schema), &filter, &page)
+        .list_children_filtered(Some(schema.clone()), &filter, &page)
         .await
         .unwrap();
     assert_eq!(nodes.items[0].qualified_name, object.qualified_name);
@@ -415,12 +449,81 @@ async fn reads_scoped_metadata_and_browses_with_native_sort_and_filter() {
     assert_eq!(ddl.source, DdlSource::Synthesized);
     assert!(ddl.text.contains("IDENTITY(7,2)"));
 
+    check_rowcount_metadata(&*session, schema, &object, &parent_object).await;
     check_native_browse(&*session, &object, &page).await;
+    check_browse_count_timeout(
+        &*session,
+        &object,
+        &page,
+        &format!("{schema_name}.[{table}]"),
+    )
+    .await;
     execute(
         &*session,
         &format!("DROP TABLE {schema_name}.[{table}]; DROP TABLE {schema_name}.[{parent}]"),
     )
     .await;
+}
+
+async fn check_rowcount_metadata(
+    session: &dyn DriverSession,
+    schema: sqarvo_driver_api::ObjectRef,
+    table: &sqarvo_driver_api::ObjectRef,
+    parent: &sqarvo_driver_api::ObjectRef,
+) {
+    use sqarvo_driver_api::{NameMatch, ObjectFilter, ObjectKind, PageRequest};
+
+    execute(session, "SET ROWCOUNT 1").await;
+    let metadata = session.metadata().unwrap();
+    let filter = ObjectFilter {
+        name: Some(NameMatch::Contains(table.qualified_name.name.clone())),
+        kinds: vec![ObjectKind::Table],
+    };
+    let first = metadata
+        .list_children_filtered(
+            Some(schema.clone()),
+            &filter,
+            &PageRequest {
+                page_size: 1,
+                page_token: None,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(first.items[0].qualified_name, table.qualified_name);
+    let token = first
+        .next_page_token
+        .expect("the second table must remain visible");
+    let second = metadata
+        .list_children_filtered(
+            Some(schema),
+            &filter,
+            &PageRequest {
+                page_size: 1,
+                page_token: Some(token),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(second.items[0].qualified_name, parent.qualified_name);
+    assert!(second.next_page_token.is_none());
+    assert_eq!(metadata.columns(table).await.unwrap().len(), 3);
+    assert_eq!(
+        metadata.primary_key(parent).await.unwrap().column_names(),
+        ["id", "part"]
+    );
+    let result = session
+        .execute(query(
+            "SELECT n FROM (VALUES (1), (2)) AS d(n) ORDER BY n",
+            4,
+        ))
+        .await
+        .unwrap();
+    let batch = result.first_batch.unwrap();
+    assert_eq!(batch.rows.len(), 1);
+    assert_eq!(batch.rows[0][0].value, Value::Int(1));
+    assert!(!batch.has_more);
+    execute(session, "SET ROWCOUNT 0").await;
 }
 
 async fn check_native_browse(
@@ -466,4 +569,46 @@ async fn check_native_browse(
     };
     let single = provider.browse(object, page, &offset).await.unwrap();
     assert_eq!(single.rows[0][0].value, Value::Int(7));
+}
+
+async fn check_browse_count_timeout(
+    reader: &dyn DriverSession,
+    object: &sqarvo_driver_api::ObjectRef,
+    page: &sqarvo_driver_api::PageRequest,
+    table: &str,
+) {
+    use sqarvo_driver_api::BrowseOptions;
+    use sqarvo_driver_api::table_data::TotalKind;
+
+    let spid = scalar(reader, "SELECT @@SPID").await;
+    execute(reader, "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ").await;
+    let writer = session().await;
+    execute(
+        &*writer,
+        &format!(
+            "BEGIN TRANSACTION; UPDATE {table} WITH (TABLOCKX) SET label = label WHERE id = 7"
+        ),
+    )
+    .await;
+    let options = BrowseOptions {
+        include_total: true,
+        total_timeout: Some(Duration::from_millis(150)),
+        ..BrowseOptions::default()
+    };
+    let (result, ()) = tokio::join!(
+        reader.table_data().unwrap().browse(object, page, &options),
+        async {
+            tokio::time::sleep(Duration::from_millis(900)).await;
+            execute(&*writer, "ROLLBACK TRANSACTION").await;
+        },
+    );
+    let batch = result.unwrap();
+    assert_eq!(batch.rows.len(), 1);
+    assert_eq!(batch.rows[0][0].value, Value::Int(7));
+    assert!(batch.has_more);
+    assert_eq!(batch.total_kind, TotalKind::Unknown);
+    assert_eq!(batch.total_rows, None);
+    assert!(batch.total_skipped);
+    assert_eq!(scalar(reader, "SELECT @@SPID").await, spid);
+    execute(reader, "SET TRANSACTION ISOLATION LEVEL READ COMMITTED").await;
 }

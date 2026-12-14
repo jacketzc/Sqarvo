@@ -1,7 +1,6 @@
 //! Read-only table browsing with server-side filtering, sorting and a forward-only cursor.
 
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -14,7 +13,7 @@ use sqarvo_driver_api::{
 };
 
 use crate::metadata::{Target, describe, primary_key};
-use crate::native::{Operation, closed, invalid, limit, unsupported};
+use crate::native::{Operation, connection_lost, invalid, limit, unsupported};
 use crate::session::Session;
 use crate::worker::{LiveCursor, Worker, identifier, int, unexpected};
 
@@ -186,25 +185,22 @@ fn count(
     let count = Arc::new(Operation::new(QueryCancellation::new(
         operation.cancel.id(),
     )));
-    let deadline = count.clone();
+    let cancel_count = count.clone();
     let (finished, done) = tokio::sync::oneshot::channel();
-    let expires = tokio::time::Instant::now() + timeout;
+    let deadline = tokio::time::Instant::now() + timeout;
     tokio::spawn(async move {
         tokio::select! {
-            () = tokio::time::sleep_until(expires) => { deadline.request_cancel(); }
+            () = tokio::time::sleep_until(deadline) => { cancel_count.request_cancel(); }
             _ = done => {}
         }
     });
     let sql = format!("SELECT COUNT_BIG(*) FROM {table}{predicate}");
     let result = worker.read_internal(&count, &sql, values, 1);
+    let expired = tokio::time::Instant::now() >= deadline;
     let _ = finished.send(());
-    if count.interrupted.load(Ordering::Acquire) && !count.native_ack.load(Ordering::Acquire) {
-        worker.retired = true;
-        return Err(closed());
-    }
-    match result {
-        Ok(_) if tokio::time::Instant::now() >= expires => Ok((None, true)),
-        Ok(rows) => {
+    match count_completion(result, expired)? {
+        CountCompletion::Late => Ok((None, true)),
+        CountCompletion::Complete(rows) => {
             let cell = rows
                 .first()
                 .and_then(|row| row.first())
@@ -212,17 +208,42 @@ fn count(
             let count = u64::try_from(int(&cell.value)?).map_err(|_| unexpected())?;
             Ok((Some(count), false))
         }
-        Err(err)
-            if matches!(
-                err.category(),
-                ErrorCategory::Cancelled | ErrorCategory::Timeout
-            ) =>
-        {
+        CountCompletion::Interrupted => {
             worker.reconcile_after_read()?;
             Ok((None, true))
         }
-        Err(err) if err.category() == ErrorCategory::PermissionDenied => Ok((None, false)),
-        Err(err) => Err(err),
+        CountCompletion::PermissionDenied => Ok((None, false)),
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum CountCompletion<T> {
+    Complete(T),
+    Late,
+    Interrupted,
+    PermissionDenied,
+}
+
+fn count_completion<T>(result: Result<T>, expired: bool) -> Result<CountCompletion<T>> {
+    match result {
+        // The completed statement is safe to close even when its count arrived late.
+        Ok(_) if expired => Ok(CountCompletion::Late),
+        Ok(rows) => Ok(CountCompletion::Complete(rows)),
+        Err(error) if connection_lost(&error) => Err(error),
+        // A cancelled read can also stop between native calls and never produce HY008.
+        Err(error)
+            if expired
+                || matches!(
+                    error.category(),
+                    ErrorCategory::Cancelled | ErrorCategory::Timeout
+                ) =>
+        {
+            Ok(CountCompletion::Interrupted)
+        }
+        Err(error) if error.category() == ErrorCategory::PermissionDenied => {
+            Ok(CountCompletion::PermissionDenied)
+        }
+        Err(error) => Err(error),
     }
 }
 
@@ -288,4 +309,33 @@ fn where_sql(options: &BrowseOptions, columns: &[ColumnMeta]) -> Result<(String,
         clauses.push(format!("{column} {operator}"));
     }
     Ok((format!(" WHERE {}", clauses.join(" AND ")), values))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn count_deadline_distinguishes_late_completion_from_unconfirmed_native_state() {
+        assert_eq!(
+            count_completion(Ok(4), true).unwrap(),
+            CountCompletion::Late
+        );
+        assert_eq!(
+            count_completion(Ok(4), false).unwrap(),
+            CountCompletion::Complete(4)
+        );
+        assert_eq!(
+            count_completion::<()>(Err(crate::native::cancelled()), true).unwrap(),
+            CountCompletion::Interrupted,
+        );
+        let disconnect = Error::new(
+            ErrorCode::from_static("sqlserver.connection_failed"),
+            ErrorCategory::Unavailable,
+            "fixture connection lost",
+        );
+        assert!(connection_lost(
+            &count_completion::<()>(Err(disconnect), true).unwrap_err()
+        ));
+    }
 }

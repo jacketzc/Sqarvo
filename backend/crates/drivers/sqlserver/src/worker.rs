@@ -44,6 +44,7 @@ pub(super) struct Worker<'conn> {
     results: Option<QueryResults<'conn>>,
     pub browse: Option<crate::browse::BrowseCursor<'conn>>,
     transaction: Option<(TransactionId, i64)>,
+    prior_isolation: Option<IsolationLevel>,
     terminal: VecDeque<(TransactionId, Terminal)>,
     pub retired: bool,
 }
@@ -79,6 +80,7 @@ impl<'conn> Worker<'conn> {
             results: None,
             browse: None,
             transaction: None,
+            prior_isolation: None,
             terminal: VecDeque::new(),
             retired: false,
         }
@@ -281,11 +283,14 @@ impl<'conn> Worker<'conn> {
             self.results = None;
         }
         let tracks_transaction = self.transaction.is_some();
-        if self.results.is_none() && (tracks_transaction || acknowledged) && !self.retired {
+        if !matches!(self.results, Some(QueryResults::Streaming(_)))
+            && (tracks_transaction || self.prior_isolation.is_some() || acknowledged)
+            && !self.retired
+        {
             // A failed recovery probe retires the session. It cannot undo an acknowledged cancel.
             let _ = self.reconcile_after_read();
         }
-        if self.retired && tracks_transaction {
+        if self.retired && self.transaction.is_some() {
             return Err(outcome_unknown());
         }
         result
@@ -310,12 +315,17 @@ impl<'conn> Worker<'conn> {
             sql,
             (!params.is_empty()).then(|| bind(params)).transpose()?,
         )?;
-        let cols = columns(&mut stmt)?;
-        if cols.is_empty() {
-            return Err(Error::internal(
-                "SQL Server metadata query returned no columns",
-            ));
-        }
+        let cols = loop {
+            let cols = columns(&mut stmt)?;
+            if !cols.is_empty() {
+                break cols;
+            }
+            if !stmt.more(op)? {
+                return Err(Error::internal(
+                    "SQL Server internal query returned no columns",
+                ));
+            }
+        };
         let mut rows = Vec::new();
         let mut bytes = 0;
         while let Some(row) = next_row(&mut stmt, op, &cols)? {
@@ -325,10 +335,12 @@ impl<'conn> Worker<'conn> {
             }
             rows.push(row);
         }
-        if stmt.more(op)? {
-            return Err(Error::internal(
-                "Unexpected extra result from an internal SQL Server query",
-            ));
+        while stmt.more(op)? {
+            if check(stmt.stmt.num_result_cols(), &stmt.stmt)? != 0 {
+                return Err(Error::internal(
+                    "Unexpected extra row set from an internal SQL Server query",
+                ));
+            }
         }
         Ok(rows)
     }
@@ -360,6 +372,9 @@ impl<'conn> Worker<'conn> {
     pub fn reconcile_after_read(&mut self) -> Result<()> {
         if let Ok((_, native_id)) = self.observe(&internal_operation()) {
             self.reconcile(native_id);
+            if native_id.is_none() {
+                self.restore_isolation()?;
+            }
             Ok(())
         } else {
             self.retired = true;
@@ -448,6 +463,43 @@ impl<'conn> Worker<'conn> {
         }
     }
 
+    fn set_isolation(&self, op: &Operation, level: IsolationLevel) -> Result<()> {
+        let sql = match level {
+            IsolationLevel::ReadUncommitted => "SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED",
+            IsolationLevel::ReadCommitted => "SET TRANSACTION ISOLATION LEVEL READ COMMITTED",
+            IsolationLevel::RepeatableRead => "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ",
+            IsolationLevel::Serializable => "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE",
+            IsolationLevel::Snapshot => "SET TRANSACTION ISOLATION LEVEL SNAPSHOT",
+            IsolationLevel::Unspecified => return Err(unexpected()),
+        };
+        self.action(op, sql)
+    }
+
+    fn current_isolation(&self, op: &Operation) -> Result<IsolationLevel> {
+        self.read_control_row(
+            op,
+            "SELECT transaction_isolation_level FROM sys.dm_exec_sessions WHERE session_id = @@SPID",
+            1,
+            |stmt| match control_int(stmt, op, 1)? {
+                Some(1) => Ok(IsolationLevel::ReadUncommitted),
+                Some(2) => Ok(IsolationLevel::ReadCommitted),
+                Some(3) => Ok(IsolationLevel::RepeatableRead),
+                Some(4) => Ok(IsolationLevel::Serializable),
+                Some(5) => Ok(IsolationLevel::Snapshot),
+                _ => Err(unexpected()),
+            },
+        )
+    }
+
+    fn restore_isolation(&mut self) -> Result<()> {
+        if let Some(level) = self.prior_isolation.take() {
+            let result = self.set_isolation(&internal_operation(), level);
+            self.retired |= result.is_err();
+            result?;
+        }
+        Ok(())
+    }
+
     pub fn context(&self, op: &Operation) -> Result<SessionContext> {
         self.read_control_row(op, "SELECT DB_NAME(), @@TRANCOUNT", 2, |stmt| {
             let default_catalog = control_text(stmt, op, 1)?;
@@ -485,6 +537,7 @@ impl<'conn> Worker<'conn> {
             ));
         }
         self.record_terminal(Terminal::EndedOutsideSpi);
+        self.restore_isolation()?;
         let flags = self.read_control_row(op, "SELECT @@OPTIONS", 1, |stmt| {
             control_int(stmt, op, 1)?.ok_or_else(unexpected)
         })?;
@@ -493,16 +546,15 @@ impl<'conn> Worker<'conn> {
                 "Explicit SQL Server transactions require IMPLICIT_TRANSACTIONS OFF",
             ));
         }
-        let level = match options.isolation {
-            IsolationLevel::Unspecified => None,
-            IsolationLevel::ReadUncommitted => Some("READ UNCOMMITTED"),
-            IsolationLevel::ReadCommitted => Some("READ COMMITTED"),
-            IsolationLevel::RepeatableRead => Some("REPEATABLE READ"),
-            IsolationLevel::Serializable => Some("SERIALIZABLE"),
-            IsolationLevel::Snapshot => Some("SNAPSHOT"),
-        };
-        if let Some(level) = level {
-            self.action(op, &format!("SET TRANSACTION ISOLATION LEVEL {level}"))?;
+        if options.isolation != IsolationLevel::Unspecified {
+            let prior = self.current_isolation(op)?;
+            if prior != options.isolation {
+                self.prior_isolation = Some(prior);
+                if let Err(error) = self.set_isolation(op, options.isolation) {
+                    let _ = self.restore_isolation();
+                    return Err(error);
+                }
+            }
         }
         let result = self.action(op, "BEGIN TRANSACTION");
         match (result, self.observe(op)) {
@@ -513,7 +565,10 @@ impl<'conn> Worker<'conn> {
                 self.transaction = Some((id, native_id));
                 Ok(id)
             }
-            (Err(error), Ok((TransactionState::Inactive, None))) => Err(error),
+            (Err(error), Ok((TransactionState::Inactive, None))) => {
+                let _ = self.restore_isolation();
+                Err(error)
+            }
             _ => {
                 self.retired = true;
                 Err(outcome_unknown())
@@ -543,6 +598,9 @@ impl<'conn> Worker<'conn> {
         let previously_owned = self.transaction.is_some_and(|(known, _)| known == id);
         self.reconcile(native_id);
         if !owned {
+            if native_id.is_none() {
+                let _ = self.restore_isolation();
+            }
             return if previously_owned && commit {
                 Err(transaction_failed(
                     "SQL Server ended the transaction outside the commit request",
@@ -582,10 +640,14 @@ impl<'conn> Worker<'conn> {
         match self.observe(op) {
             Ok((TransactionState::Inactive, None)) if result.is_ok() => {
                 self.record_terminal(expected);
+                // The receipt is confirmed. Failure to restore the session setting retires
+                // the connection and cannot change that transaction outcome.
+                let _ = self.restore_isolation();
                 Ok(())
             }
             Ok((TransactionState::Inactive, None)) => {
                 self.record_terminal(Terminal::EndedOutsideSpi);
+                let _ = self.restore_isolation();
                 Err(outcome_unknown())
             }
             Ok(_) => result

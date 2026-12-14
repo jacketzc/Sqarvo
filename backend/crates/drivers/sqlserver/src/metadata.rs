@@ -22,6 +22,41 @@ use crate::worker::{Worker, as_text, identifier, int, unexpected};
 
 const NAME_ORDER: &str = "Latin1_General_100_BIN2";
 
+fn read_metadata(
+    worker: &Worker<'_>,
+    op: &Operation,
+    sql: &str,
+    params: Vec<Value>,
+    max_rows: usize,
+) -> Result<Vec<Row>> {
+    worker.read_internal(op, &metadata_batch(sql, &params)?, params, max_rows)
+}
+
+fn metadata_batch(sql: &str, values: &[Value]) -> Result<String> {
+    // SQL Server restores SET options after sp_executesql. Scope ROWCOUNT to this
+    // metadata batch so neither pagination nor the caller's own setting is truncated.
+    let body = sql.replace('\'', "''");
+    let mut batch = format!("EXEC sys.sp_executesql N'SET NOCOUNT ON; SET ROWCOUNT 0; {body}'");
+    if !values.is_empty() {
+        let types = values
+            .iter()
+            .zip(1..)
+            .map(|(value, position)| {
+                let sql_type = match value {
+                    Value::Int(_) => "bigint",
+                    Value::Text(text) if text.encode_utf16().count() <= 4000 => "nvarchar(4000)",
+                    Value::Text(_) => "nvarchar(max)",
+                    _ => return Err(unexpected()),
+                };
+                Ok(format!("@p{position} {sql_type}"))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        write!(batch, ", N'{}'", types.join(", ")).map_err(|_| unexpected())?;
+        batch.push_str(&", ?".repeat(values.len()));
+    }
+    Ok(batch)
+}
+
 fn read_id() -> QueryCancellation {
     QueryCancellation::new(QueryId::new())
 }
@@ -119,8 +154,8 @@ impl Target {
         let sys = self.sys()?;
         let predicate = self.kind_predicate();
         let sql = format!("SELECT o.object_id FROM {sys}.objects o JOIN {sys}.schemas s ON s.schema_id = o.schema_id
-            WHERE s.name = ? AND o.name = ? AND {predicate}");
-        let rows = worker.read_internal(op, &sql, self.params(), 1)?;
+            WHERE s.name = @p1 AND o.name = @p2 AND {predicate}");
+        let rows = read_metadata(worker, op, &sql, self.params(), 1)?;
         let Some(cell) = rows.first().and_then(|row| row.first()) else {
             return Err(missing());
         };
@@ -242,7 +277,7 @@ impl List {
                 list.from =
                     format!("{sys}.objects n JOIN {sys}.schemas s ON n.schema_id = s.schema_id");
                 list.predicates
-                    .push("s.name = ? AND n.is_ms_shipped = 0".into());
+                    .push("s.name = @p1 AND n.is_ms_shipped = 0".into());
                 list.parameters.push(Value::Text(name.clone()));
                 list.catalog = Some(catalog);
                 list.schema = Some(name);
@@ -285,19 +320,19 @@ impl List {
             format!("({})", kind_conditions.join(" OR "))
         });
         if let Some(name) = &filter.name {
-            self.predicates.push(
-                match name {
-                    NameMatch::Contains(_) => "CHARINDEX(?, n.name) > 0",
-                    NameMatch::Exact(_) => "n.name = ?",
-                }
-                .into(),
-            );
             self.parameters.push(Value::Text(name.value().to_owned()));
+            let position = self.parameters.len();
+            self.predicates.push(match name {
+                NameMatch::Contains(_) => format!("CHARINDEX(@p{position}, n.name) > 0"),
+                NameMatch::Exact(_) => format!("n.name = @p{position}"),
+            });
         }
         if let Some(last) = resume(page.page_token.as_deref(), key)? {
-            self.predicates
-                .push(format!("n.name COLLATE {NAME_ORDER} > ?"));
             self.parameters.push(Value::Text(last.to_owned()));
+            self.predicates.push(format!(
+                "n.name COLLATE {NAME_ORDER} > @p{}",
+                self.parameters.len()
+            ));
         }
         let sql = format!(
             "SELECT TOP ({}) n.name, {} FROM {} WHERE {} ORDER BY n.name COLLATE {NAME_ORDER}",
@@ -306,7 +341,7 @@ impl List {
             self.from,
             self.predicates.join(" AND "),
         );
-        let rows = worker.read_internal(op, &sql, self.parameters, size as usize + 1)?;
+        let rows = read_metadata(worker, op, &sql, self.parameters, size as usize + 1)?;
         let more = rows.len() > size as usize;
         let items: Vec<_> = rows
             .iter()
@@ -362,8 +397,8 @@ pub(super) fn primary_key(
     let sql = format!("SELECT c.name, ic.key_ordinal FROM {sys}.indexes i
         JOIN {sys}.index_columns ic ON ic.object_id = i.object_id AND ic.index_id = i.index_id
         JOIN {sys}.columns c ON c.object_id = ic.object_id AND c.column_id = ic.column_id
-        WHERE i.object_id = ? AND i.is_primary_key = 1 AND ic.key_ordinal > 0 ORDER BY ic.key_ordinal");
-    let rows = worker.read_internal(op, &sql, vec![Value::Int(id)], 32)?;
+        WHERE i.object_id = @p1 AND i.is_primary_key = 1 AND ic.key_ordinal > 0 ORDER BY ic.key_ordinal");
+    let rows = read_metadata(worker, op, &sql, vec![Value::Int(id)], 32)?;
     let columns = rows
         .iter()
         .map(|row| {
@@ -393,9 +428,8 @@ pub(super) fn describe(
         LEFT JOIN {sys}.types bt ON bt.user_type_id = c.system_type_id
         LEFT JOIN {sys}.default_constraints dc ON dc.object_id = c.default_object_id
         LEFT JOIN {sys}.computed_columns cc ON cc.object_id = c.object_id AND cc.column_id = c.column_id
-        WHERE c.object_id = ? ORDER BY c.column_id");
-    worker
-        .read_internal(op, &sql, vec![Value::Int(id)], 256)?
+        WHERE c.object_id = @p1 ORDER BY c.column_id");
+    read_metadata(worker, op, &sql, vec![Value::Int(id)], 256)?
         .iter()
         .map(|row| {
             let [
@@ -531,10 +565,10 @@ impl MetadataProvider for Session {
                     return rebuild_table(worker, op, &target, id);
                 }
                 let sql = format!(
-                    "SELECT definition FROM {}.sql_modules WHERE object_id = ?",
+                    "SELECT definition FROM {}.sql_modules WHERE object_id = @p1",
                     target.sys()?
                 );
-                let rows = worker.read_internal(op, &sql, vec![Value::Int(id)], 1)?;
+                let rows = read_metadata(worker, op, &sql, vec![Value::Int(id)], 1)?;
                 let definition = rows
                     .first()
                     .and_then(|row| row.first())
@@ -589,9 +623,9 @@ fn rebuild_table(worker: &Worker<'_>, op: &Operation, target: &Target, id: i64) 
          LEFT JOIN {sys}.default_constraints dc ON dc.object_id = c.default_object_id
          LEFT JOIN {sys}.computed_columns cc ON cc.object_id = c.object_id AND cc.column_id = c.column_id
          LEFT JOIN {sys}.identity_columns ic ON ic.object_id = c.object_id AND ic.column_id = c.column_id
-         WHERE c.object_id = ? ORDER BY c.column_id"
+         WHERE c.object_id = @p1 ORDER BY c.column_id"
     );
-    let rows = worker.read_internal(op, &sql, vec![Value::Int(id)], 256)?;
+    let rows = read_metadata(worker, op, &sql, vec![Value::Int(id)], 256)?;
     if rows.is_empty() {
         return Err(missing());
     }
@@ -691,9 +725,9 @@ fn indexes(
     let sql = format!("SELECT i.name, i.is_unique, i.is_primary_key, i.type_desc, c.name, ic.is_descending_key, ic.key_ordinal
         FROM {sys}.indexes i JOIN {sys}.index_columns ic ON ic.object_id = i.object_id AND ic.index_id = i.index_id
         LEFT JOIN {sys}.columns c ON c.object_id = ic.object_id AND c.column_id = ic.column_id
-        WHERE i.object_id = ? AND i.name IS NOT NULL AND i.is_hypothetical = 0
+        WHERE i.object_id = @p1 AND i.name IS NOT NULL AND i.is_hypothetical = 0
         ORDER BY i.index_id, ic.key_ordinal, ic.index_column_id");
-    let rows = worker.read_internal(op, &sql, vec![Value::Int(id)], 512)?;
+    let rows = read_metadata(worker, op, &sql, vec![Value::Int(id)], 512)?;
     let mut indexes: Vec<IndexDetail> = Vec::new();
     for row in &rows {
         let [name, unique, primary, kind, column, descending, order] = row.as_slice() else {
@@ -746,8 +780,8 @@ fn foreign_keys(
         JOIN {sys}.tables t ON t.object_id = fc.referenced_object_id JOIN {sys}.schemas s ON s.schema_id = t.schema_id
         JOIN {sys}.columns c ON c.object_id = fc.parent_object_id AND c.column_id = fc.parent_column_id
         JOIN {sys}.columns r ON r.object_id = fc.referenced_object_id AND r.column_id = fc.referenced_column_id
-        WHERE fk.parent_object_id = ? ORDER BY fk.object_id, fc.constraint_column_id");
-    let rows: Vec<Row> = worker.read_internal(op, &sql, vec![Value::Int(id)], 512)?;
+        WHERE fk.parent_object_id = @p1 ORDER BY fk.object_id, fc.constraint_column_id");
+    let rows: Vec<Row> = read_metadata(worker, op, &sql, vec![Value::Int(id)], 512)?;
     let catalog = match &target.catalog {
         Some(catalog) => Some(catalog.clone()),
         None => worker.context(op)?.default_catalog,
@@ -780,4 +814,23 @@ fn foreign_keys(
             });
     }
     Ok(keys)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn metadata_scopes_rowcount_and_keeps_input_in_bindings() {
+        let sql = "SELECT name FROM [d'b?].sys.objects WHERE name = @p1 AND object_id = @p2";
+        let batch = metadata_batch(
+            sql,
+            &[Value::Text("kept out of SQL".into()), Value::Int(17)],
+        )
+        .unwrap();
+        assert_eq!(
+            batch,
+            "EXEC sys.sp_executesql N'SET NOCOUNT ON; SET ROWCOUNT 0; SELECT name FROM [d''b?].sys.objects WHERE name = @p1 AND object_id = @p2', N'@p1 nvarchar(4000), @p2 bigint', ?, ?"
+        );
+    }
 }

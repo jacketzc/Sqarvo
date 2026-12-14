@@ -8,8 +8,8 @@
 - 最多 16 个阻塞会话，每会话一个工作队列和一条物理连接。查询执行、拉取、原生结果切换沿用同一 Query ID。跨线程取消只借用在途调用的语句句柄，释放句柄前等待取消调用退出。收到原生取消确认后在同一物理会话检查事务状态。无法确认时使会话失效。 [SQLCancel](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlcancel-function?view=sql-server-2017)
 - 可确认的单条 SELECT 按需拉取，每批最多 512 行、1 MiB，并保留一行前瞻。单元格最多 64 KiB，宽结果集按 256 KiB 的单行字段数据预算收紧。使用有界 `SQLGetData` 缓冲和原生截断信号，UTF-16 前缀按 UTF-8 完整字符边界落入 SPI。仅在 `SQLMoreResults` 到达终态后报告流已结束。SQL Server 自身通过 SQL 表达式或会话设置改变的值按服务器返回值处理。 [SQLMoreResults](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlmoreresults-function?view=sql-server-ver17)
 - 保留 T-SQL 原生批次，复用共享 `GO` splitter，最多解析 64 KiB SQL 文本。交互复合批次在 8,192 行、4 MiB 行缓冲和 128 个原生结果的预算内返回所有摘要。超限返回 `query.script_too_large`，成功执行过的原生语句按 SQL Server 的事务语义结算。SQL 文件入口可消费并丢弃各批结果。批间遇错停止，批内错误后的行为遵循 SQL Server。查询超时以 ODBC 原生语句为单位，向上取整到秒。
-- 事务在同一连接上读取 `XACT_STATE()`、`@@TRANCOUNT` 和原生事务 ID。禁止通过旧的 SPI 事务 ID 提交手工 SQL 新开的事务。不可提交和嵌套事务仍可回滚。失去连接导致无法确认提交结算时返回未知结果。 [CURRENT_TRANSACTION_ID](https://learn.microsoft.com/en-us/sql/t-sql/functions/current-transaction-id-transact-sql?view=sql-server-ver15)
-- 支持 Database/Schema 树、下推名称与种类过滤、列、主键、索引、外键、模块原文及表列定义重建。元数据续页使用当前数据库中的名称边界，页间变更可能反映在后续页。表浏览下推排序、筛选和偏移，续页使用同一物理游标。该会话启动另一条原生操作时，旧浏览游标过期。表结构重建来源标为 `Synthesized`，范围为列定义。结构化行编辑与 Identity 写入回执仍待实现。
+- 事务在同一连接上读取 `XACT_STATE()`、`@@TRANCOUNT` 和原生事务 ID。SPI 临时设置的隔离级别在会话回到无事务状态后恢复。禁止通过旧的 SPI 事务 ID 提交手工 SQL 新开的事务。不可提交和嵌套事务仍可回滚。会话回收或断线导致无法确认已派发的提交时，事务回执仍报告结果未知。 [CURRENT_TRANSACTION_ID](https://learn.microsoft.com/en-us/sql/t-sql/functions/current-transaction-id-transact-sql?view=sql-server-ver15)
+- 支持 Database/Schema 树、下推名称与种类过滤、列、主键、索引、外键、模块原文及表列定义重建。元数据查询在原生批次内清除 `ROWCOUNT` 的限制，返回后保留用户会话的设置。元数据续页使用当前数据库中的名称边界，页间变更可能反映在后续页。表浏览下推排序、筛选和偏移，续页使用同一物理游标。计数超时且原会话可继续使用时，返回本页及 `Unknown`、`total_skipped = true`。该会话启动另一条原生操作时，旧浏览游标过期。表结构重建来源标为 `Synthesized`，范围为列定义。结构化行编辑与 Identity 写入回执仍待实现。 [SET 语句作用域](https://learn.microsoft.com/en-us/sql/t-sql/statements/set-statements-transact-sql?view=sql-server-ver17)
 
 ## Proxy 真实 SPI 复验
 
@@ -21,7 +21,7 @@ cargo test --locked -p sqarvo-driver-sqlserver --features odbc18 --test odbc_spi
   reads_and_discards_large_fields_with_bounded_buffers --ignored --exact --nocapture
 ```
 
-[真实 SPI 用例](tests/odbc_spi.rs)覆盖 TLS 登录和错误分类、十万行分批、原生多结果及影响行数、精确值与绑定、取消、事务、LOB、元数据及浏览。未知 CA、普通会话加密 DMV 与提交期间断线仍应由 Proxy 在对应隔离环境复核；后文的原生探针结果只代表依赖层。
+[真实 SPI 用例](tests/odbc_spi.rs)覆盖 TLS 登录和错误分类、十万行分批、原生多结果及影响行数、精确值与绑定、取消、事务、LOB、元数据及浏览。事务用例用原生会话观测核对隔离级别恢复。元数据和浏览用例核对 `ROWCOUNT 1` 下的续页、完整列和复合主键，以及写锁下 COUNT 超时后同一连接仍能返回数据页。Proxy 另在隔离环境复核 SPI 未知 CA 拒绝、普通连接加密 DMV、同名对象跨库与跨架构隔离，以及 COMMIT 派发后断线并由独立连接核对实际写入。后文的原生探针结果只代表依赖层。
 
 ## D04 / D01 依赖检查
 

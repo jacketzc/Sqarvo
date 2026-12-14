@@ -308,17 +308,12 @@ impl Session {
                 if !preserve_browse {
                     worker.browse = None;
                 }
-                let mut result = if current.cancel.is_cancelled() {
+                let result = if current.cancel.is_cancelled() {
                     Err(cancelled())
                 } else {
                     work(worker, &current)
                 };
-                if current.interrupted.load(Ordering::Acquire)
-                    && !current.native_ack.load(Ordering::Acquire)
-                {
-                    worker.retired = true;
-                    result = Err(closed());
-                }
+                let result = settle_auxiliary(result, &current, &mut worker.retired, dropped);
                 control.release(&current);
                 result
             },
@@ -379,6 +374,23 @@ impl Session {
         let mut ended = self.ended.clone();
         let _ = ended.wait_for(|ended| *ended).await;
     }
+}
+
+fn settle_auxiliary<T>(
+    result: Result<T>,
+    operation: &Operation,
+    retired: &mut bool,
+    unconfirmed: fn() -> Error,
+) -> Result<T> {
+    if operation.interrupted.load(Ordering::Acquire)
+        && !operation.native_ack.load(Ordering::Acquire)
+    {
+        *retired = true;
+        // Preserve any native failure already classified by the worker, including an
+        // unknown transaction outcome. A successful reply without confirmation is unsafe.
+        return result.and_then(|_| Err(unconfirmed()));
+    }
+    result
 }
 
 struct WorkerLifetime {
@@ -652,5 +664,28 @@ impl DriverSession for Session {
             outcome_unknown,
         )?
         .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unacknowledged_retirement_retains_the_transaction_outcome() {
+        let operation = Operation::new(QueryCancellation::new(QueryId::new()));
+        operation.cancel.cancel();
+        operation.interrupted.store(true, Ordering::Release);
+        let mut retired = false;
+        let classified =
+            settle_auxiliary::<()>(Err(outcome_unknown()), &operation, &mut retired, closed)
+                .unwrap_err();
+        let interrupted =
+            settle_auxiliary(Ok(()), &operation, &mut retired, outcome_unknown).unwrap_err();
+        for error in [classified, interrupted] {
+            assert_eq!(error.code(), ErrorCode::TRANSACTION_FAILED);
+            assert_eq!(error.category(), sqarvo_common::ErrorCategory::Unavailable);
+        }
+        assert!(retired);
     }
 }
