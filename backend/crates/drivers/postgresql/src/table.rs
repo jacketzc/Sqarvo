@@ -131,6 +131,7 @@ impl TupleVersion {
 pub(crate) struct BrowseVersions {
     object: ObjectRef,
     rows: Vec<(RowKey, TupleVersion)>,
+    ambiguous_keys: Vec<RowKey>,
 }
 
 impl BrowseVersions {
@@ -161,13 +162,18 @@ impl BrowseVersions {
             })
             .collect::<Vec<_>>();
         self.rows.retain(|(key, _)| !ambiguous.contains(key));
+        for key in ambiguous {
+            if !self.ambiguous_keys.contains(&key) {
+                self.ambiguous_keys.push(key);
+            }
+        }
         for entry in refreshed {
             let Some(updated) = entry.as_ref() else {
                 continue;
             };
-            if ambiguous.contains(&updated.key) {
-                // An untouched grid row still displays this key. Do not let its
-                // stale row or the refreshed row target either identity until reload.
+            if self.ambiguous_keys.contains(&updated.key) {
+                // An untouched grid row may still display this key. The entire
+                // page must be reread before either identity can be edited.
                 *entry = None;
             } else {
                 self.rows
@@ -1089,6 +1095,10 @@ impl TableDataProvider for Session {
         true
     }
 
+    fn requires_browse_edit_proof(&self) -> bool {
+        true
+    }
+
     async fn primary_key(&self, object: &ObjectRef) -> Result<PrimaryKey> {
         sqarvo_driver_api::MetadataProvider::primary_key(self, object).await
     }
@@ -1178,6 +1188,7 @@ impl TableDataProvider for Session {
             state.browse_versions = (trusted && keys_roundtrip).then(|| BrowseVersions {
                 object: object.clone(),
                 rows: versions,
+                ambiguous_keys: Vec::new(),
             });
             reason
         };

@@ -8010,6 +8010,10 @@ mod top_toolbar_tests {
     use super::*;
 
     fn test_page() -> Rc<DataPage> {
+        test_page_with_reload(Rc::new(|| {}))
+    }
+
+    fn test_page_with_reload(reload: Rc<dyn Fn()>) -> Rc<DataPage> {
         DataPage::new(DataCallbacks {
             browse_to: Rc::new(|_| {}),
             refresh_page: Rc::new(|| {}),
@@ -8020,7 +8024,7 @@ mod top_toolbar_tests {
             begin: Rc::new(|_| {}),
             commit_txn: Rc::new(|| {}),
             rollback_txn: Rc::new(|| {}),
-            reload: Rc::new(|| {}),
+            reload,
             backend_failure: Rc::new(|| {}),
             on_column: Rc::new(|_, _| {}),
         })
@@ -8348,7 +8352,9 @@ mod top_toolbar_tests {
     fn settlement_blocks_row_actions_until_a_fresh_browse() {
         gtk::test_synced(|| {
             adw::init().unwrap();
-            let page = test_page();
+            let reloaded = Rc::new(Cell::new(0));
+            let call_count = Rc::clone(&reloaded);
+            let page = test_page_with_reload(Rc::new(move || call_count.set(call_count.get() + 1)));
             let mut fixture = edit_fixture();
             fixture.driver_id = Some("postgresql".to_owned());
             page.show_browse(fixture.clone(), None);
@@ -8365,6 +8371,7 @@ mod top_toolbar_tests {
                 page.loading_page.get(),
                 "PostgreSQL must reload as soon as a transaction opens"
             );
+            assert_eq!(reloaded.get(), 1);
             assert!(!page.add_row_available());
             page.show_browse(fixture.clone(), None);
             page.select_only(0);
@@ -8374,6 +8381,7 @@ mod top_toolbar_tests {
             assert!(page.capture_edit_target(0, 0).is_some());
 
             page.show_transaction(&TxnSnapshot::none());
+            assert_eq!(reloaded.get(), 2);
             page.show_browse(fixture.clone(), None);
             page.show_transaction(&TxnSnapshot {
                 transaction_id: Some("synthetic-fixed-snapshot".to_owned()),

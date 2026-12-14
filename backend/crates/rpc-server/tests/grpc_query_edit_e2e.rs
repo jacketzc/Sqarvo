@@ -1542,6 +1542,178 @@ async fn disconnected_sqlite_same_file_must_still_be_independent_at_dispatch() {
 
 #[tokio::test]
 #[ignore = "requires a disposable TLS PostgreSQL fixture"]
+#[allow(clippy::too_many_lines)] // Both rekey paths deliberately reuse the same stale page.
+async fn postgresql_browse_proof_cannot_reauthorise_a_reused_key() {
+    use sqarvo_rpc_server::proto::services::v1::{BrowseTableRequest, ObjectKind, ObjectRef};
+
+    let fixture = Fixture::new().await;
+    let editor = fixture.connect_postgresql().await;
+    let writer = fixture.connect_postgresql().await;
+    let schema = format!("d03_browse_rpc_{}", uuid::Uuid::new_v4().simple());
+    let table = format!("{schema}.items");
+    fixture
+        .query(&writer, &format!("CREATE SCHEMA {schema}"), 10)
+        .await;
+    fixture.query(&writer, &format!(
+        "CREATE TABLE {table} (id int GENERATED ALWAYS AS (qty * 10) STORED PRIMARY KEY, qty int, name text)"
+    ), 10).await;
+    fixture
+        .query(
+            &writer,
+            &format!(
+                "INSERT INTO {table} (qty, name) VALUES (1, 'A'), (2, 'B'), (3, 'C'), (4, 'D')"
+            ),
+            10,
+        )
+        .await;
+    let object = ObjectRef {
+        session_id: editor.session_id.clone(),
+        catalog: "postgres".to_owned(),
+        schema: schema.clone(),
+        name: "items".to_owned(),
+        kind: ObjectKind::Table as i32,
+    };
+    let mut data =
+        TableDataServiceClient::with_interceptor(fixture.channel.clone(), fixture.auth());
+    let browse = BrowseTableRequest {
+        object: Some(object.clone()),
+        ..Default::default()
+    };
+    let page = data
+        .browse_table(browse.clone())
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(page.rows.len(), 4);
+    assert!(!page.read_only && !page.browse_edit_proof.is_empty());
+    let value = |number| ColumnValue {
+        kind: ValueKind::Int64 as i32,
+        value: Some(column_value::Value::Int64Value(number)),
+        ..Default::default()
+    };
+    let key = |id| {
+        Some(RowKey {
+            values: vec![PrimaryKeyValue {
+                column: "id".to_owned(),
+                value: Some(value(id)),
+            }],
+        })
+    };
+    let change_qty = |id, qty| RowUpdate {
+        key: key(id),
+        changes: vec![ColumnChange {
+            column: "qty".to_owned(),
+            value: Some(value(qty)),
+        }],
+        expected_rows_affected: 1,
+        ..Default::default()
+    };
+    let submission = |proof: &str| ApplyRowChangesRequest {
+        session_id: editor.session_id.clone(),
+        object: Some(object.clone()),
+        browse_edit_proof: proof.to_owned(),
+        ..Default::default()
+    };
+    let deletion = |proof: &str, id| ApplyRowChangesRequest {
+        deletes: vec![RowDelete {
+            key: key(id),
+            expected_rows_affected: 1,
+            ..Default::default()
+        }],
+        ..submission(proof)
+    };
+    let late = deletion(&page.browse_edit_proof, 10);
+    let first = fixture
+        .apply(ApplyRowChangesRequest {
+            updates: vec![change_qty(10, 5), change_qty(20, 1)],
+            ..submission(&page.browse_edit_proof)
+        })
+        .await
+        .unwrap();
+    assert_eq!(first.results.len(), 2);
+    assert!(
+        first
+            .results
+            .iter()
+            .all(|row| row.refreshed_browse_row.is_some())
+    );
+    assert_ne!(first.browse_edit_proof, "");
+    assert_ne!(first.browse_edit_proof, page.browse_edit_proof);
+    assert_eq!(
+        fixture.apply(late).await.unwrap_err().code(),
+        Code::FailedPrecondition
+    );
+    assert_eq!(
+        fixture.apply(deletion("", 10)).await.unwrap_err().code(),
+        Code::FailedPrecondition
+    );
+
+    fixture
+        .query(&writer, &format!("DELETE FROM {table} WHERE id = 30"), 10)
+        .await;
+    let update = fixture
+        .apply(ApplyRowChangesRequest {
+            updates: vec![change_qty(50, 3)],
+            ..submission(&first.browse_edit_proof)
+        })
+        .await
+        .unwrap();
+    assert_eq!(update.results[0].outcome, ChangeOutcome::Applied as i32);
+    assert!(update.results[0].refreshed_browse_row.is_none());
+    fixture
+        .query(&writer, &format!("DELETE FROM {table} WHERE id = 30"), 10)
+        .await;
+
+    let second_owner = fixture
+        .apply(ApplyRowChangesRequest {
+            updates: vec![change_qty(40, 3)],
+            ..submission(&update.browse_edit_proof)
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        second_owner.results[0].outcome,
+        ChangeOutcome::Applied as i32
+    );
+    assert!(second_owner.results[0].refreshed_browse_row.is_none());
+    assert_eq!(
+        fixture
+            .apply(deletion(&second_owner.browse_edit_proof, 30))
+            .await
+            .unwrap_err()
+            .code(),
+        Code::NotFound
+    );
+
+    let result = fixture
+        .query(
+            &writer,
+            &format!("SELECT name FROM {table} ORDER BY id"),
+            10,
+        )
+        .await;
+    assert_eq!(
+        result
+            .rows
+            .iter()
+            .map(|row| &row.values[0])
+            .collect::<Vec<_>>(),
+        [&text("B"), &text("D")]
+    );
+    let reloaded = data.browse_table(browse).await.unwrap().into_inner();
+    let deleted = fixture
+        .apply(deletion(&reloaded.browse_edit_proof, 30))
+        .await
+        .unwrap();
+    assert_eq!(deleted.results[0].outcome, ChangeOutcome::Applied as i32);
+    fixture
+        .query(&writer, &format!("DROP SCHEMA {schema} CASCADE"), 10)
+        .await;
+    fixture.finish(&[editor, writer]).await;
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable TLS PostgreSQL fixture"]
 async fn postgresql_query_edit_contention_through_uds() {
     let fixture = Fixture::with_timeout(Duration::from_secs(20)).await;
     let first = fixture.connect_postgresql().await;

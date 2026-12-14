@@ -1081,7 +1081,10 @@ impl SessionHandle {
         match (source, guard, browse_proof) {
             (None, None, None)
                 if Arc::ptr_eq(domain, &self.table_action_epoch)
-                    && self.legacy_edit_epoch == Some(epoch) =>
+                    && self.legacy_edit_epoch == Some(epoch)
+                    && !self
+                        .table_data()
+                        .is_some_and(TableDataProvider::requires_browse_edit_proof) =>
             {
                 Ok(())
             }
@@ -1759,7 +1762,6 @@ impl SessionHandle {
                 .apply_browse_row_changes(request, cancel)
                 .await
                 .map(|(report, rows)| {
-                    let mut next = None;
                     let mut refreshed = Vec::new();
                     if let Some(browse) = self
                         .browse_edit
@@ -1771,10 +1773,8 @@ impl SessionHandle {
                         && report.results.iter().any(|row| row.outcome.is_applied())
                     {
                         refreshed = snapshot.renew(&positions, &report, rows);
-                        browse.proof = QueryId::new();
-                        next = Some(browse.proof);
                     }
-                    (report, next, refreshed)
+                    (report, refreshed)
                 })
         } else if source.is_none() {
             provider
@@ -1788,14 +1788,32 @@ impl SessionHandle {
                         .filter(|(result, _)| result.outcome.is_applied())
                         .filter_map(|(result, row)| row.map(|row| (result.index, row)))
                         .collect();
-                    (report, None, refreshed)
+                    (report, refreshed)
                 })
         } else {
             provider
                 .apply_row_changes(request, cancel)
                 .await
-                .map(|report| (report, None, Vec::new()))
+                .map(|report| (report, Vec::new()))
         };
+        let result = result.map(|(report, refreshed)| {
+            let mut next = None;
+            if let Some(proof) = browse_proof
+                && (provider.requires_browse_edit_target() || provider.requires_browse_edit_proof())
+                && report.results.iter().any(|row| row.outcome.is_applied())
+                && let Some(browse) = self
+                    .browse_edit
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .as_mut()
+                    .filter(|read| &read.proof == proof)
+            {
+                // A late request must not reuse this proof after a row changes keys.
+                browse.proof = QueryId::new();
+                next = Some(browse.proof);
+            }
+            (report, next, refreshed)
+        });
         if let Ok((_, Some(proof), _)) = &result {
             self.retain_editor_scope(*proof, &object, None, false).await;
         }

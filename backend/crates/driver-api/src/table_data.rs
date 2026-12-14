@@ -1149,6 +1149,11 @@ pub trait TableDataProvider: Send + Sync {
         false
     }
 
+    /// Require the caller to identify the exact browse page before ordinary grid writes.
+    fn requires_browse_edit_proof(&self) -> bool {
+        false
+    }
+
     /// Apply browse edits and return native values for successful updates in result order.
     async fn apply_browse_row_changes(
         &self,

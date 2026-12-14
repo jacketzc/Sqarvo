@@ -13,16 +13,24 @@ use sqarvo_driver_postgresql::PostgresqlDriver;
 use uuid::Uuid;
 
 async fn connect(database: &str) -> Box<dyn DriverSession> {
+    connect_with_role(database, "d03_test", "D03_PG_TEST_PASSWORD").await
+}
+
+async fn connect_with_role(
+    database: &str,
+    role: &str,
+    password_env: &str,
+) -> Box<dyn DriverSession> {
     let port = std::env::var("D03_PG_TEST_PORT").unwrap().parse().unwrap();
     assert_ne!(port, 5432);
     let ca = std::fs::read_to_string(std::env::var("D03_PG_TEST_CA").unwrap()).unwrap();
-    let password = Secret::new(std::env::var("D03_PG_TEST_PASSWORD").unwrap());
+    let password = Secret::new(std::env::var(password_env).unwrap());
     let params = ConnectionParams {
         driver_id: DriverId::new("postgresql").unwrap(),
         host: "127.0.0.1".to_owned(),
         port,
         database: Some(database.to_owned()),
-        username: Some("d03_test".to_owned()),
+        username: Some(role.to_owned()),
         credential_ref: None,
         tls: TlsMode::VerifyFull,
         tls_server_name: Some("localhost".to_owned()),
@@ -702,6 +710,50 @@ async fn browse_batch_refuses_trigger_that_changes_another_rows_identity() {
     assert_eq!(page.rows[1][0].value, Value::Int(20));
     assert_eq!(page.rows[1][1].value, Value::Text("original B".to_owned()));
     fixture.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable TLS PostgreSQL fixture"]
+async fn system_catalog_is_read_only_for_a_native_admin() {
+    let session = connect_with_role("postgres", "postgres", "D03_PG_TEST_ADMIN_PASSWORD").await;
+    let role = first(
+        sql(
+            &*session,
+            "SELECT rolsuper FROM pg_catalog.pg_roles WHERE rolname = current_user",
+        )
+        .await,
+    );
+    assert_eq!(role[0].value, Value::Bool(true));
+    let object = sqarvo_driver_api::ObjectRef {
+        session_id: session.session_id(),
+        qualified_name: sqarvo_driver_api::QualifiedName::new(
+            Some("postgres".to_owned()),
+            Some("pg_catalog".to_owned()),
+            "pg_am",
+        ),
+        kind: sqarvo_driver_api::ObjectKind::Table,
+    };
+    let data = session.table_data().unwrap();
+    let page = data
+        .browse(&object, &PageRequest::default(), &BrowseOptions::default())
+        .await
+        .unwrap();
+    assert!(!page.rows.is_empty() && page.read_only);
+    let error = apply(
+        &*session,
+        RowChangeRequest {
+            object,
+            changes: vec![RowChange::Delete {
+                key: RowKey::new(vec![Value::Int(0)]),
+                expected_rows_affected: 1,
+            }],
+            query_guard: None,
+        },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.code(), ErrorCode::TABLE_DATA_READ_ONLY);
+    session.close().await.unwrap();
 }
 
 #[tokio::test]
