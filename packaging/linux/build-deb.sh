@@ -55,6 +55,7 @@ export SQARVO_EXPECTED_SOURCE_COMMIT="$SOURCE_COMMIT"
 
 command -v dpkg-deb >/dev/null || die "缺少 dpkg-deb（apt install dpkg）"
 command -v dpkg-shlibdeps >/dev/null || die "缺少 dpkg-shlibdeps（apt install dpkg-dev）"
+command -v readelf >/dev/null || die "缺少 readelf（apt install binutils）"
 
 if [ "$BUILD" = "1" ]; then
   step "构建后端（release）"
@@ -84,6 +85,11 @@ for bin in "$FRONTEND_BIN" "$BACKEND_BIN" "$MCP_BIN"; do
   staged="$PKG/usr/bin/${bin##*/}"
   install -Dm755 "$bin" "$staged"
   verify_program_build_info "$staged" "$VERSION" "$SOURCE_COMMIT" || die "构建来源验收失败，请重新构建"
+done
+for program in sqarvo-backend sqarvo-mcp; do
+  dynamic_section=$(LC_ALL=C readelf -d "$PKG/usr/bin/$program") || die "无法读取 $program 的动态依赖"
+  grep -Eq '\(NEEDED\).*\[libodbc\.so\.2\]$' <<< "$dynamic_section" \
+    || die "$program 没有实际链接 unixODBC（libodbc.so.2），请启用对应的 odbc18 feature 重建"
 done
 mkdir -p "$(dirname -- "$PKG$BUILD_INFO_PATH")"
 build_info_json "$VERSION" "$SOURCE_COMMIT" > "$PKG$BUILD_INFO_PATH"
@@ -146,7 +152,7 @@ SHLIBS=$( cd "$WORK/shlibs" && dpkg-shlibdeps -O \
 
 [ -n "$SHLIBS" ] || die "dpkg-shlibdeps 未给出依赖"
 [[ ",$SHLIBS," =~ ,[[:space:]]*libodbc2([[:space:]]|,) ]] \
-  || die "伴生程序没有实际链接 unixODBC libodbc2"
+  || die "dpkg-shlibdeps 未解析出 unixODBC 的 libodbc2 包依赖"
 
 # shlibs 只声明库 ABI 的最低版本；这里按实际编译期要求抬到 GTK 4.16 / libadwaita 1.6
 # （见 frontend/linux/README.md「依赖」），其余保持 shlibs 的结果。

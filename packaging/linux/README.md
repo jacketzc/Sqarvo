@@ -12,7 +12,7 @@
 当前 `.deb` 的构建和安装校验目标是 **Ubuntu 26.04 amd64**。下载所需版本的包，核对发布页
 提供的 SHA-256，然后用 `sudo apt install ./<实际下载的文件名>.deb` 安装。APT 按包里的
 `Depends` 解析依赖。Ubuntu 24.04 自带的 GTK 和 libadwaita 低于构建要求。其他发行版、
-架构和桌面环境需有各自的安装证据。候选版本状态见 [v0.2.3.3 发布说明](../../docs/releases/v0.2.3.3.md)。
+架构和桌面环境需有各自的安装证据。候选版本状态见 [v0.2.3.5 候选说明](../../docs/releases/v0.2.3.5.md)。
 
 桌面启动器启动 `sqarvo-desktop`，前端从同一目录启动伴生后端。包也提供独立的
 `sqarvo-mcp` stdio 入口。保存数据库密码、MCP HTTP 认证和执行 MCP 受控 DDL 均要求
@@ -34,8 +34,15 @@ Git 短 SHA。打包前工作树须干净，包括暂存区、已追踪文件和
 编译两个 workspace 时均设置 `SQARVO_EXPECTED_SOURCE_COMMIT="$(git rev-parse HEAD)"`，
 并使用与打包相同的构建版本。
 
-Linux `.deb` 的伴生后端和 MCP 分别启用 `sqarvo-backend-service/odbc18` 与 `sqarvo-mcp/odbc18`。
-预构建时也使用对应的 Cargo feature，构建依赖 `unixodbc-dev`。安装由 APT 解析 `libodbc2`。
+构建依赖 `unixodbc-dev`。打包使用 `binutils` 的 `readelf` 分别确认伴生后端和 MCP 均链接
+unixODBC，APT 安装时解析 `libodbc2`。使用 `BUILD=0` 时，在 `backend/` 构建两个程序：
+
+```bash
+cargo build --locked --release -p sqarvo-backend-service -p sqarvo-mcp \
+  --features sqarvo-backend-service/odbc18,sqarvo-mcp/odbc18
+```
+
+随后在 `frontend/linux/` 构建桌面端。Linux 的 MCP HTTP 认证使用桌面会话中已解锁的 Secret Service。
 
 产物 `dist/sqarvo_<VERSION>_<ARCH>.deb`（`dist/` 已在 `.gitignore` 里）。
 依赖由 `dpkg-shlibdeps` 从二进制实际链接的库算出，打包时会确认 GtkSourceView 依赖。
@@ -260,7 +267,3 @@ flock -w 900 /tmp/sqarvo-agent-gui.lock -c '
   为空目录 0700）——实测行为，不是打包问题。
 
 打包产物必须在目标发行版上实际安装并启动验证后才能标记为可用。
-
-`BUILD=0` 的预构建需按上文设置完整来源 SHA，在 `backend/` 用
-`cargo build --locked --release -p sqarvo-backend-service -p sqarvo-mcp` 生成两个后端程序，
-并在 `frontend/linux/` 构建桌面端。Linux 的 MCP HTTP 认证使用桌面会话中已解锁的 Secret Service。

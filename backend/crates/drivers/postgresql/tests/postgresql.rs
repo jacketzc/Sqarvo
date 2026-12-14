@@ -67,6 +67,16 @@ async fn sql(session: &dyn DriverSession, statement: &str) -> Vec<sqarvo_driver_
     })
 }
 
+#[test]
+fn definition_capabilities_match_the_supported_object_kinds() {
+    let driver = PostgresqlDriver::new();
+    let capabilities = &driver.descriptor().capabilities;
+    assert!(capabilities.ddl_generation);
+    assert!(!capabilities.metadata_functions);
+    assert!(!capabilities.metadata_procedures);
+    assert!(!capabilities.metadata_triggers);
+}
+
 #[tokio::test]
 #[ignore = "requires a temporary PostgreSQL cluster with TLS and SCRAM"]
 async fn tls_authentication_and_no_plaintext_fallback() {

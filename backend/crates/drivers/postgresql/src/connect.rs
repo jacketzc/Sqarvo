@@ -64,9 +64,8 @@ impl PostgresqlDriver {
                     row_editing: true,
                     schemas: true,
                     session_context: true,
-                    metadata_functions: true,
-                    metadata_procedures: true,
-                    metadata_triggers: true,
+                    // Catalogs list routines and triggers. The SPI flags also require
+                    // native definitions, which this driver only provides for relations.
                     ..Capabilities::default()
                 },
             },
