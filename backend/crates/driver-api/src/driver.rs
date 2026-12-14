@@ -550,6 +550,15 @@ pub trait DriverSession: Send + Sync {
         Err(crate::schema::unsupported())
     }
 
+    /// Enqueue the same guarded operation while the caller still holds its policy lock.
+    fn dispatch_schema_apply(
+        &self,
+        _steps: Vec<crate::schema::Step>,
+        _marker: crate::schema::RecoveryMarker,
+    ) -> Result<crate::schema::Dispatch> {
+        Err(crate::schema::unsupported())
+    }
+
     /// Capture opaque database and physical worker evidence before dispatch.
     async fn schema_recovery_marker(&self) -> Result<crate::schema::RecoveryMarker> {
         Err(crate::schema::unsupported())

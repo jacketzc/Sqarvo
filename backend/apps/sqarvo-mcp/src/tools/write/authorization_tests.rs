@@ -1,5 +1,6 @@
 //! One-shot authorization tests with synthetic profiles and a database-free driver.
 
+use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -514,6 +515,7 @@ impl Fixture {
 
 #[tokio::test]
 #[ignore = "requires a disposable MySQL MCP write fixture with verified native eligibility"]
+#[allow(clippy::too_many_lines)] // The test compares successive write outcomes on one shared policy.
 async fn mysql_one_shot_writes_commit_only_controlled_changes() {
     let directory = tempfile::tempdir().unwrap();
     let home = directory.path();
@@ -550,7 +552,7 @@ async fn mysql_one_shot_writes_commit_only_controlled_changes() {
                     credential_ref: Some(reference),
                     tls: TlsMode::Required,
                     tls_server_name: None,
-                    properties: Default::default(),
+                    properties: BTreeMap::default(),
                 },
                 display_name: None,
                 last_used: None,

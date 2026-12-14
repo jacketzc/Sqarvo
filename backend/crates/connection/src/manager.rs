@@ -386,6 +386,15 @@ impl SchemaLease<'_> {
     pub async fn apply(&self, steps: Vec<Step>, marker: RecoveryMarker) -> Result<Execution> {
         self.session.schema_apply(steps, marker).await
     }
+
+    /// Enqueue an immutable plan before releasing an external authorization guard.
+    pub fn dispatch_apply(
+        &self,
+        steps: Vec<Step>,
+        marker: RecoveryMarker,
+    ) -> Result<sqarvo_driver_api::schema::Dispatch> {
+        self.session.dispatch_schema_apply(steps, marker)
+    }
 }
 
 struct QueryEdit {
@@ -1841,6 +1850,29 @@ impl SessionManager {
         profile: ConnectionProfile,
         params: ConnectionParams,
     ) -> Result<SessionSummary> {
+        let entry = self.open_schema(display_name, profile, params).await?;
+        Ok(self.publish_session(entry).await)
+    }
+
+    /// Open a profile-bound structure connection owned only by the caller.
+    pub async fn connect_isolated_schema(
+        &self,
+        profile: ConnectionProfile,
+    ) -> Result<SessionHandle> {
+        let display_name = profile.name.clone();
+        let params = profile.params.clone();
+        Ok(self
+            .open_schema(display_name, profile, params)
+            .await?
+            .handle())
+    }
+
+    async fn open_schema(
+        &self,
+        display_name: String,
+        profile: ConnectionProfile,
+        params: ConnectionParams,
+    ) -> Result<Session> {
         let slot = Arc::clone(&self.schema_slots)
             .try_acquire_owned()
             .map_err(|_| {
@@ -1859,7 +1891,7 @@ impl SessionManager {
             closed: AtomicBool::new(false),
             _slot: slot,
         }));
-        Ok(self.publish_session(entry).await)
+        Ok(entry)
     }
 
     async fn publish_session(&self, entry: Session) -> SessionSummary {

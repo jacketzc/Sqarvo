@@ -935,6 +935,10 @@ FROM sqarvo_guard.approved_target AS a;
 
 普通 MariaDB 实例支持 `create_table` 和 `alter_table` 的 `add_column`，可显式指定业务库。
 SQLite `main` 的已有普通文件支持下表中的结构变更。MariaDB 的其他结构变更要求 11.8.6 受管实例。
+MySQL 8.0 和 8.4 可使用严格建表、给普通 InnoDB 表添加列和创建索引。三项均要求目标库匹配
+档案的默认库且 `lower_case_table_names=0`，后两项还要求目标表锁权限及可读取 InnoDB 原生
+对象身份的 `PROCESS` 权限。服务器在独立会话内复核目标和结构。可能依赖不可见对象的破坏性变更返回不可用。
+MySQL DDL 会隐式提交，预览和执行回执均标出这一点。丢失执行应答时按原操作 ID 查询回执。
 stdio 与认证 Streamable HTTP 使用相同输入。启用全局 MCP 数据访问并关闭只读后，数据库
 账号拥有对应权限时可以调用。现有 `enabled_tools` 显式列表配置也适用于新工具。
 DDL 从不加入 `begin_transaction` 返回的事务。执行需要系统凭据库可用，以保护用于本地去重的密钥。

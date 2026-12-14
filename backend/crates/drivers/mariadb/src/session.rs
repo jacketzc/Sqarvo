@@ -50,6 +50,28 @@ use crate::sql::{
 };
 use crate::value::{ColumnPlan, map_columns, map_row};
 
+async fn receive_schema_execution(
+    wait: oneshot::Receiver<Result<SchemaReply>>,
+    count: usize,
+) -> Result<sqarvo_driver_api::schema::Execution> {
+    use sqarvo_driver_api::schema::{Execution, Outcome, StepResult, StepState};
+
+    match wait.await {
+        Ok(Ok(SchemaReply::Execution(execution))) => Ok(execution),
+        Ok(Err(error)) => Err(error),
+        _ => Ok(Execution {
+            outcome: Outcome::Unknown,
+            steps: vec![
+                StepResult {
+                    state: StepState::Unconfirmed,
+                    error: Some(SESSION_CLOSED.as_str().into()),
+                };
+                count
+            ],
+        }),
+    }
+}
+
 /// 默认每批行数。
 const DEFAULT_BATCH_ROWS: u32 = 200;
 /// 单批硬上限（查询引擎上限一致，驱动侧再兜底一次）。
@@ -2934,7 +2956,6 @@ impl DriverSession for MariaDbSession {
         steps: Vec<sqarvo_driver_api::schema::Step>,
         marker: sqarvo_driver_api::schema::RecoveryMarker,
     ) -> Result<sqarvo_driver_api::schema::Execution> {
-        use sqarvo_driver_api::schema::{Execution, Outcome, StepResult, StepState};
         self.ensure_open()?;
         let count = steps.len();
         let (reply, wait) = oneshot::channel();
@@ -2945,20 +2966,24 @@ impl DriverSession for MariaDbSession {
             })
             .await
             .map_err(|_| Self::closed_error())?;
-        match wait.await {
-            Ok(Ok(SchemaReply::Execution(execution))) => Ok(execution),
-            Ok(Err(error)) => Err(error),
-            _ => Ok(Execution {
-                outcome: Outcome::Unknown,
-                steps: vec![
-                    StepResult {
-                        state: StepState::Unconfirmed,
-                        error: Some(SESSION_CLOSED.as_str().into()),
-                    };
-                    count
-                ],
-            }),
-        }
+        receive_schema_execution(wait, count).await
+    }
+
+    fn dispatch_schema_apply(
+        &self,
+        steps: Vec<sqarvo_driver_api::schema::Step>,
+        marker: sqarvo_driver_api::schema::RecoveryMarker,
+    ) -> Result<sqarvo_driver_api::schema::Dispatch> {
+        self.ensure_open()?;
+        let count = steps.len();
+        let (reply, wait) = oneshot::channel();
+        self.sender
+            .try_send(Command::Schema {
+                request: SchemaRequest::Apply(steps, marker),
+                reply,
+            })
+            .map_err(|_| Self::closed_error())?;
+        Ok(Box::pin(receive_schema_execution(wait, count)))
     }
 
     async fn schema_recovery_marker(&self) -> Result<sqarvo_driver_api::schema::RecoveryMarker> {
