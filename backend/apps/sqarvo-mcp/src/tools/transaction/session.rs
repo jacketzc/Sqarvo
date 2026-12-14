@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use sqarvo_common::{Error, ErrorCategory, ErrorCode, Result, TransactionId};
+use sqarvo_common::{Error, ErrorCategory, ErrorCode, QueryId, Result, TransactionId};
 use sqarvo_connection::SessionHandle;
 use sqarvo_local_store::profiles::ProfileDocument;
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
@@ -121,6 +121,7 @@ struct Open {
     idle_deadline: Instant,
     operations: HashSet<String>,
     rows: u64,
+    row_limit_exceeded: bool,
     failed: bool,
 }
 
@@ -254,7 +255,7 @@ async fn initialize(
             access.require_write_profile(&profile)?;
             match profile.params.driver_id.as_str() {
                 "sqlite" if database == "main" => {}
-                "mariadb" if write_preflight::mariadb_target_segment(&database) => {
+                driver if write_preflight::network_transaction_database(driver, &database) => {
                     profile.params.database = Some(database.clone());
                 }
                 _ => return Err(invalid("The driver does not support the specified transaction database")),
@@ -342,8 +343,12 @@ async fn start(
         () = &mut stop => return Err(cancelled()),
         result = timeout_at(budget, async {
             let permit = access.acquire_permit().await?;
-            let (snapshot, _lock) = access.guard().transaction_snapshot().await?;
+            let (snapshot, lock) = access.guard().transaction_snapshot().await?;
             target.check(&snapshot)?;
+            drop(lock);
+            if handle.summary().driver_id.as_str() == "mysql" {
+                crate::tools::mysql::require_version(&handle, QueryId::new()).await?;
+            }
             Ok::<_, Error>(permit)
         }) => result.map_err(|_| expired())??,
     };
@@ -355,6 +360,7 @@ async fn start(
         idle_deadline: deadline.min(Instant::now() + IDLE),
         operations: HashSet::new(),
         rows: 0,
+        row_limit_exceeded: false,
         failed: false,
     })
 }
@@ -544,7 +550,7 @@ async fn manage(
             } else {
                 None
             };
-            if stop.is_some() || open.rows > MAX_ROWS {
+            if stop.is_some() || open.row_limit_exceeded || open.rows > MAX_ROWS {
                 return End {
                     request: command.request_id,
                     reply: Some(command.reply),
@@ -690,6 +696,8 @@ async fn execute_checked(
         reason = Some(cancellation.await);
     };
     tokio::pin!(stop);
+    let remaining = MAX_ROWS.saturating_sub(open.rows);
+    let mut row_limit_exceeded = false;
     let result = write_transaction::execute_statement(
         &open.handle,
         access.queries(),
@@ -701,12 +709,20 @@ async fn execute_checked(
             let rows = write::inspect(handle, plan, query_id)
                 .await?
                 .allowed_rows()?;
+            if rows > remaining {
+                row_limit_exceeded = true;
+                return Err(Error::resource_exhausted(
+                    ErrorCode::MCP_INVALID_ARGUMENT,
+                    "The transaction exceeds the cumulative affected row limit",
+                ));
+            }
             target.reauthorize(server, plan.action.operation()).await?;
             Ok(Some(rows))
         },
         affected,
     )
     .await;
+    open.row_limit_exceeded |= row_limit_exceeded;
     if let Some(count) = *affected {
         open.rows = open.rows.saturating_add(count);
     }

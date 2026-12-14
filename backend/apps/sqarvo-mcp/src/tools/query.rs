@@ -17,8 +17,7 @@
 //! `Cell.truncated` 上（输出成 `{"truncated":true,...}` 对象），不会被压进同一个布尔。
 
 use std::future::Future;
-use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -28,9 +27,10 @@ use sqarvo_driver_api::{
     BrowseOptions, ColumnMeta, ExecuteRequest, ExecutionStart, MAX_PAGE_SIZE, ObjectKind,
     ObjectRef, PageRequest, QualifiedName,
 };
-use sqarvo_query_engine::QueryRegistry;
 
-use crate::access::{AccessService, OperationType};
+use crate::access::{
+    AccessService, OperationType, SqlSession, is_stale_session_error, sql_cancelled, sql_timeout,
+};
 use crate::policy;
 use crate::tools::value::RowBudget;
 use crate::tools::{effective_row_limit, ensure_enabled, require_non_empty};
@@ -265,9 +265,8 @@ pub async fn execute_readonly_query(
 /// 同 [`execute_readonly_query`]，但额外接收一个「取消信号工厂」。
 ///
 /// MCP 处理器把 rmcp 的请求取消令牌包成这个工厂：客户端断开或发
-/// `notifications/cancelled` 时，`run_sql` 会先 `SessionHandle::cancel` 打断驱动查询、
-/// 释放 `QueryRegistry` 登记，再返回 `query.cancelled`（V3.1 §9.3）。工厂而不是
-/// 单个 future，是因为 `AccessService::run` 在断连重连时可能调用闭包两次。
+/// `notifications/cancelled` 时返回 `query.cancelled`，会话清理继续占用原许可。
+/// 断连重试可以重新构造取消 future。
 pub async fn execute_readonly_query_with_cancel<C, F>(
     access: &AccessService,
     params: &ExecuteReadonlyQueryParams,
@@ -280,32 +279,36 @@ where
     ensure_enabled(access, EXECUTE_READONLY_QUERY_TOOL_NAME)?;
     let alias = require_non_empty(&params.connection_alias, "connection_alias")?;
     let sql = require_non_empty(&params.sql, "sql")?;
+    let limits = *access.limits();
+    let deadline = tokio::time::Instant::now() + limits.query_timeout;
     // 授权先于解析：未授权的 alias 不该消耗解析与策略检查。
-    let profile = access
-        .guard()
-        .authorize_profile(OperationType::Read, alias)
-        .await?;
-    let checked = policy::check_readonly(sql)?;
+    let profile = tokio::select! {
+        biased;
+        () = cancel() => return Err(sql_cancelled()),
+        result = tokio::time::timeout_at(deadline, access.guard().authorize_profile(OperationType::Read, alias)) =>
+            result.map_err(|_| sql_timeout())??,
+    };
+    let checked = if profile.params.driver_id.as_str() == "mysql" {
+        policy::check_mysql_readonly(sql)?
+    } else {
+        policy::check_readonly(sql)?
+    };
     let fingerprint = checked.fingerprint.sha256_hex.clone();
     let sql = checked.sql;
     let database = params.database.trim().to_owned();
-    let limits = *access.limits();
-    let queries = Arc::clone(access.queries());
     let data = access
-        .run_on_profile(&profile, |handle| {
+        .run_sql_on_profile(&profile, deadline, cancel, |session, deadline| {
             let sql = sql.clone();
             let database = database.clone();
-            let queries = Arc::clone(&queries);
             async move {
                 run_sql(
-                    queries,
-                    handle,
+                    session,
                     SqlRunRequest {
                         explain: false,
                         sql,
                         database,
                         max_rows: limits.max_rows,
-                        timeout: limits.query_timeout,
+                        deadline,
                         max_bytes: limits.max_result_bytes,
                     },
                     cancel(),
@@ -334,8 +337,8 @@ pub(crate) struct SqlRunRequest {
     pub(crate) database: String,
     /// 行数上限。
     pub(crate) max_rows: u32,
-    /// 超时。
-    pub(crate) timeout: Duration,
+    /// 执行、结果读取和游标释放共用的期限。
+    pub(crate) deadline: tokio::time::Instant,
     /// 数据量上限。
     pub(crate) max_bytes: u64,
 }
@@ -388,13 +391,10 @@ fn row_cap(max_rows: u32) -> usize {
     usize::try_from(max_rows).unwrap_or(usize::MAX)
 }
 
-/// 执行 SQL 并收集有界结果。
-///
-/// `cancelled` 由调用方给出「客户端断开」的 future（rmcp 的请求取消令牌）；
-/// 触发时先取消驱动查询、释放登记，再返回 `query.cancelled`。
+/// Execute, collect and release the cursor under one deadline. An unfinished
+/// operation hands its physical session and quota to the cleanup owner.
 pub(crate) async fn run_sql<C>(
-    queries: Arc<QueryRegistry>,
-    handle: SessionHandle,
+    mut session: SqlSession,
     request: SqlRunRequest,
     cancelled: C,
 ) -> Result<QueryData>
@@ -406,91 +406,57 @@ where
         sql,
         database,
         max_rows,
-        timeout,
+        deadline,
         max_bytes,
     } = request;
-    if !database.is_empty() && !handle.supports_catalog_switch() {
+    if !database.is_empty() && !session.handle().supports_catalog_switch() {
         return Err(Error::unsupported(
             ErrorCode::CAPABILITY_UNSUPPORTED,
             "The current driver cannot switch databases. Omit the database argument (SQLite defaults to main) or use qualified names in SQL",
         ));
     }
-    let session_id = handle.summary().session_id;
-    let query_id = queries.register(session_id)?;
     let started = Instant::now();
-    let max_rows = max_rows.max(1);
-    let execution = async {
-        let request = execute_request(query_id, sql, max_rows);
+    let execute = async {
+        let id = session.register()?;
+        let handle = session.handle();
+        let mysql = handle.summary().driver_id.as_str() == "mysql";
+        let envelope = explain || mysql;
+        let max_rows = max_rows.max(1);
+        // The MySQL SPI takes a row limit. Pull one row at a time so a wide
+        // result cannot allocate a full page before applying the byte budget.
+        let batch_rows = if mysql { 1 } else { max_rows };
+        let request = execute_request(id, sql, batch_rows);
         let catalog = (!database.is_empty()).then_some(database.as_str());
-        if explain {
-            handle.execute_explain_in_catalog(request, catalog).await
-        } else {
-            handle.execute_in_catalog(request, catalog).await
-        }
-    };
-    let deadline = tokio::time::Instant::now() + timeout;
-    tokio::pin!(execution);
-    tokio::pin!(cancelled);
-    let start = tokio::select! {
-        outcome = tokio::time::timeout_at(deadline, execution) => {
-            if let Ok(result) = outcome {
-                result
+        let result = async {
+            let start = if explain {
+                handle.execute_explain_in_catalog(request, catalog).await
             } else {
-                let _ = handle.cancel(&query_id).await;
-                if explain {
-                    let _ = handle.close_query(&query_id).await;
-                }
-                let _ = queries.complete(&query_id);
-                return Err(Error::new(
-                    ErrorCode::MCP_QUERY_TIMEOUT,
-                    ErrorCategory::Timeout,
-                    format!("The query exceeded the {} ms limit. Cancellation was requested", timeout.as_millis()),
-                ));
-            }
-        },
-        () = &mut cancelled => {
-            let _ = handle.cancel(&query_id).await;
-                if explain {
-                    let _ = handle.close_query(&query_id).await;
-                }
-            let _ = queries.complete(&query_id);
-            return Err(Error::new(
-                ErrorCode::QUERY_CANCELLED,
-                ErrorCategory::Cancelled,
-                "The client canceled this call. Query cancellation was requested",
-            ));
+                handle.execute_in_catalog(request, catalog).await
+            }?;
+            collect(
+                handle, &id, start, max_rows, batch_rows, max_bytes, envelope,
+            )
+            .await
         }
-    };
-    let start = match start {
-        Ok(start) => start,
-        Err(error) => {
-            let _ = queries.complete(&query_id);
-            return Err(error);
+        .await;
+        if result.as_ref().is_err_and(is_stale_session_error) {
+            return result;
         }
-    };
-    let collected = if explain {
-        tokio::select! {
-            biased;
-            () = &mut cancelled => {
-                let _ = handle.cancel(&query_id).await;
-                Err(Error::new(ErrorCode::QUERY_CANCELLED, ErrorCategory::Cancelled, "The client canceled the query plan"))
-            }
-            result = tokio::time::timeout_at(deadline, collect(&handle, &query_id, &start, max_rows, max_bytes, true)) => {
-                if let Ok(result) = result {
-                    result
-                } else {
-                    let _ = handle.cancel(&query_id).await;
-                    Err(Error::new(ErrorCode::MCP_QUERY_TIMEOUT, ErrorCategory::Timeout, "The query plan timed out"))
-                }
+        match handle.close_query(&id).await {
+            Ok(()) => {}
+            Err(error) if error.code() == ErrorCode::QUERY_NOT_FOUND => {}
+            Err(_) => {
+                return result.and(Err(Error::internal("The SQL cursor could not be released")));
             }
         }
-    } else {
-        collect(&handle, &query_id, &start, max_rows, max_bytes, false).await
+        session.settle();
+        result
     };
-    // 无论收集成功与否都释放游标与并发名额。
-    let _ = handle.close_query(&query_id).await;
-    let _ = queries.complete(&query_id);
-    let collected = collected?;
+    let collected = tokio::select! {
+        biased;
+        () = cancelled => return Err(sql_cancelled()),
+        result = tokio::time::timeout_at(deadline, execute) => result.map_err(|_| sql_timeout())??,
+    };
     let elapsed_ms = i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX);
     Ok(QueryData {
         columns: collected.columns,
@@ -513,8 +479,9 @@ struct Collected {
 async fn collect(
     handle: &SessionHandle,
     query_id: &QueryId,
-    start: &ExecutionStart,
+    start: ExecutionStart,
     max_rows: u32,
+    batch_rows: u32,
     max_bytes: u64,
     budget_envelope: bool,
 ) -> Result<Collected> {
@@ -534,7 +501,7 @@ async fn collect(
     let cap = row_cap(max_rows);
     let mut budget = RowBudget::new(max_bytes);
     let mut rows_cut = false;
-    let mut next_batch = start.first_batch.clone();
+    let mut next_batch = start.first_batch;
     while let Some(batch) = next_batch.take() {
         let mut stopped_mid_batch = false;
         for row in &batch.rows {
@@ -569,7 +536,7 @@ async fn collect(
                 query_id,
                 batch.statement_index,
                 batch.next_cursor.as_deref(),
-                remaining,
+                remaining.min(batch_rows),
             )
             .await?;
         if fetched.rows.is_empty() && fetched.has_more {
@@ -620,6 +587,8 @@ fn truncation(rows_cut: bool, bytes_cut: bool) -> (bool, &'static str) {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
     use crate::tools::test_support;
 

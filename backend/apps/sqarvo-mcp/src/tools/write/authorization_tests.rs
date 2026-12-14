@@ -2,41 +2,81 @@
 
 use std::fs::{self, OpenOptions};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
 use sqarvo_common::{SessionId, TransactionId};
 use sqarvo_connection::SessionManager;
-use sqarvo_driver_api::driver::CommandReply;
+use sqarvo_driver_api::driver::{CommandReply, ExplainFormat};
 use sqarvo_driver_api::{
     Capabilities, Cell, ConnectionParams, ConnectionTestReport, Driver, DriverDescriptor, DriverId,
     DriverSession, ExecuteRequest, ExecutionStart, ParameterizedExecuteRequest, ResultBatch,
-    Secret, StatementSummary, TransactionOptions, WriteDialect,
+    Secret, StatementSummary, TlsMode, TransactionOptions, Value as DbValue, WriteDialect,
 };
 use sqarvo_drivers::DriverRegistry;
 use sqarvo_local_store::file_lock::{LockMode, try_lock};
-use sqarvo_local_store::{AppPaths, McpAccessPolicy, MemoryCredentialStore, ProfileStore};
+use sqarvo_local_store::{
+    AppPaths, CredentialStore, McpAccessPolicy, MemoryCredentialStore, ProfileStore,
+};
 use tokio::sync::Notify;
 use tokio::time::timeout;
 use uuid::Uuid;
 
 use super::*;
 use crate::audit::RotationPolicy;
+use crate::tools::{explain, query};
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum PauseAt {
     Connect,
     Preflight,
     DmlReply,
+    DiagnosticsReply,
     CommitReply,
+    ReadSetup,
+    SqlExecute,
+    SqlFetch,
+    SqlClose,
+    #[default]
     Never,
 }
 
+impl PauseAt {
+    fn stalls_sql(self) -> bool {
+        matches!(self, Self::SqlExecute | Self::SqlFetch | Self::SqlClose)
+    }
+}
+
+#[derive(Clone, Copy)]
+struct MysqlFixture {
+    strict: bool,
+    diagnostics_visible: bool,
+    diagnostics: Option<u64>,
+    write_grant: bool,
+}
+
+impl Default for MysqlFixture {
+    fn default() -> Self {
+        Self {
+            strict: true,
+            diagnostics_visible: true,
+            diagnostics: Some(0),
+            write_grant: true,
+        }
+    }
+}
+
+#[derive(Default)]
 struct DriverState {
     pause: PauseAt,
     paused: Notify,
     resume: Notify,
+    close_entered: Notify,
+    close_resume: Notify,
+    cancel_entered: Notify,
+    mysql: Option<MysqlFixture>,
+    read_only_transaction: AtomicBool,
     profile_lock: PathBuf,
     begins: AtomicUsize,
     inspections: AtomicUsize,
@@ -44,6 +84,8 @@ struct DriverState {
     commits: AtomicUsize,
     rollbacks: AtomicUsize,
     unguarded: AtomicUsize,
+    aborts: AtomicUsize,
+    target_connections: AtomicUsize,
 }
 
 impl DriverState {
@@ -88,13 +130,20 @@ impl Driver for RecordingDriver {
 
     async fn connect(
         &self,
-        _: &ConnectionParams,
+        params: &ConnectionParams,
         _: Option<&Secret>,
     ) -> Result<Box<dyn DriverSession>> {
         self.state.pause(PauseAt::Connect).await;
         Ok(Box::new(RecordingSession {
             id: SessionId::new(),
             state: Arc::clone(&self.state),
+            stall_sql: self.state.pause.stalls_sql()
+                && params.port == 1
+                && self
+                    .state
+                    .target_connections
+                    .fetch_add(1, Ordering::Relaxed)
+                    == 0,
         }))
     }
 }
@@ -102,6 +151,7 @@ impl Driver for RecordingDriver {
 struct RecordingSession {
     id: SessionId,
     state: Arc<DriverState>,
+    stall_sql: bool,
 }
 
 fn execution_start(affected: Option<u64>) -> ExecutionStart {
@@ -123,40 +173,159 @@ fn execution_start(affected: Option<u64>) -> ExecutionStart {
     )
 }
 
+fn scalar_execution(value: DbValue) -> ExecutionStart {
+    let mut start = execution_start(None);
+    start.first_batch.as_mut().unwrap().rows = vec![vec![Cell::new(value)]];
+    start
+}
+
 #[async_trait]
 impl DriverSession for RecordingSession {
     fn session_id(&self) -> SessionId {
         self.id
     }
 
-    async fn execute(&self, _: ExecuteRequest) -> Result<ExecutionStart> {
-        unreachable!("the fixture only accepts parameterized statements")
+    async fn execute(&self, request: ExecuteRequest) -> Result<ExecutionStart> {
+        if matches!(
+            request.sql.as_str(),
+            "SELECT 1" | "EXPLAIN FORMAT=TRADITIONAL SELECT 1"
+        ) {
+            if self.stall_sql {
+                self.state.pause(PauseAt::SqlExecute).await;
+            }
+            let mut result = execution_start(None);
+            if self.stall_sql && self.state.pause == PauseAt::SqlFetch {
+                let batch = result.first_batch.as_mut().unwrap();
+                batch.has_more = true;
+                batch.next_cursor = Some("next".into());
+            }
+            return Ok(result);
+        }
+        assert_eq!(request.sql, "SHOW COUNT(*) WARNINGS");
+        let mysql = self
+            .state
+            .mysql
+            .expect("only MySQL reads native diagnostics");
+        if self.state.writes.load(Ordering::Relaxed) == 0 {
+            return Ok(scalar_execution(DbValue::UInt(u64::from(
+                mysql.diagnostics_visible,
+            ))));
+        }
+        self.state.pause(PauseAt::DiagnosticsReply).await;
+        Ok(mysql.diagnostics.map_or_else(
+            || execution_start(Some(0)),
+            |count| scalar_execution(DbValue::UInt(count)),
+        ))
     }
 
     async fn fetch(&self, _: &QueryId, _: u32, _: Option<&str>, _: u32) -> Result<ResultBatch> {
+        if self.stall_sql {
+            self.state.pause(PauseAt::SqlFetch).await;
+        }
         unreachable!("synthetic preflight results contain exactly one row")
     }
 
     async fn cancel(&self, _: &QueryId) -> Result<()> {
+        if self.stall_sql {
+            self.state.cancel_entered.notify_one();
+            if self.state.pause == PauseAt::SqlExecute {
+                pending::<()>().await;
+            }
+        }
+        Ok(())
+    }
+
+    async fn close_query(&self, _: &QueryId) -> Result<()> {
+        if self.stall_sql {
+            self.state.pause(PauseAt::SqlClose).await;
+        }
         Ok(())
     }
 
     async fn close(&self) -> Result<()> {
+        if self.state.pause == PauseAt::ReadSetup || self.stall_sql {
+            self.state.close_entered.notify_one();
+            self.state.close_resume.notified().await;
+        }
         Ok(())
     }
 
+    async fn abort_isolated(&self) -> bool {
+        if self.state.pause == PauseAt::ReadSetup {
+            self.state.aborts.fetch_add(1, Ordering::Relaxed);
+            self.state.close_resume.notify_one();
+            true
+        } else {
+            false
+        }
+    }
+
     fn write_dialect(&self) -> Option<WriteDialect> {
-        Some(WriteDialect::Sqlite)
+        Some(if self.state.mysql.is_some() {
+            WriteDialect::MySql
+        } else {
+            WriteDialect::Sqlite
+        })
+    }
+
+    fn explain_format(&self) -> Option<ExplainFormat> {
+        self.state.mysql.map(|_| ExplainFormat::Standard)
     }
 
     fn quote_identifier(&self, name: &str) -> Option<String> {
-        Some(format!("\"{}\"", name.replace('"', "\"\"")))
+        let delimiter = if self.state.mysql.is_some() { '`' } else { '"' };
+        Some(format!(
+            "{delimiter}{}{delimiter}",
+            name.replace(delimiter, &delimiter.to_string().repeat(2))
+        ))
     }
 
     async fn execute_parameterized(
         &self,
         request: ParameterizedExecuteRequest,
     ) -> Result<ExecutionStart> {
+        if let Some(mysql) = self.state.mysql {
+            let sql = request.sql.as_str();
+            if sql == "SELECT VERSION()" {
+                self.state.pause(PauseAt::ReadSetup).await;
+                return Ok(scalar_execution(DbValue::Text("8.4.13".into())));
+            }
+            if sql.contains("@@SESSION.sql_notes") {
+                return Ok(scalar_execution(DbValue::UInt(u64::from(mysql.strict))));
+            }
+            if sql.starts_with("SET SESSION transaction_read_only = ON") {
+                return Ok(execution_start(Some(0)));
+            }
+            if sql == "SELECT CAST('sqarvo diagnostic probe' AS UNSIGNED)" {
+                return Ok(scalar_execution(DbValue::UInt(0)));
+            }
+            if let Some(explained) = sql.strip_prefix("EXPLAIN FORMAT=TRADITIONAL ") {
+                assert!(!self.state.read_only_transaction.load(Ordering::Relaxed));
+                let expected = if explained.starts_with("UPDATE `main`.`things` SET") {
+                    vec![DbValue::Int(2), DbValue::Int(1)]
+                } else {
+                    assert!(
+                        explained.starts_with("INSERT INTO `main`.`things`")
+                            || explained.starts_with("DELETE FROM `main`.`things`")
+                    );
+                    vec![DbValue::Int(1)]
+                };
+                assert_eq!(request.params, expected);
+                return if mysql.write_grant {
+                    Ok(execution_start(None))
+                } else {
+                    Err(Error::new(
+                        ErrorCode::from_static("mysql.permission_denied"),
+                        ErrorCategory::PermissionDenied,
+                        "fixture denies the requested write",
+                    ))
+                };
+            }
+            if sql.starts_with("INSERT INTO `main`.`things`") {
+                self.state.writes.fetch_add(1, Ordering::Relaxed);
+                return Ok(execution_start(Some(1)));
+            }
+        }
         assert_eq!(request.sql.split_whitespace().next(), Some("SELECT"));
         if self.state.inspections.fetch_add(1, Ordering::Relaxed) == 0 {
             self.state.pause(PauseAt::Preflight).await;
@@ -180,7 +349,10 @@ impl DriverSession for RecordingSession {
         }))
     }
 
-    async fn begin_transaction(&self, _: TransactionOptions) -> Result<TransactionId> {
+    async fn begin_transaction(&self, options: TransactionOptions) -> Result<TransactionId> {
+        self.state
+            .read_only_transaction
+            .store(options.read_only, Ordering::Relaxed);
         self.state.begins.fetch_add(1, Ordering::Relaxed);
         Ok(TransactionId::new())
     }
@@ -215,6 +387,14 @@ impl Fixture {
     }
 
     fn with_properties(pause: PauseAt, properties: &Value) -> Self {
+        Self::with_driver(pause, properties, None)
+    }
+
+    fn mysql(pause: PauseAt, options: MysqlFixture) -> Self {
+        Self::with_driver(pause, &json!({}), Some(options))
+    }
+
+    fn with_driver(pause: PauseAt, properties: &Value, mysql: Option<MysqlFixture>) -> Self {
         let directory = tempfile::tempdir().unwrap();
         let config_dir = directory.path().join("config");
         let paths = AppPaths::from_roots(
@@ -223,27 +403,29 @@ impl Fixture {
             directory.path().join("run"),
         );
         let store = ProfileStore::new(&paths);
-        let config = crate::config::parse(
-            &json!({"connections": [{
-                "alias": "fixture", "driver_id": "sqlite", "port": 0,
-                "host": "synthetic.db", "properties": properties, "enabled": true,
-            }]})
-            .to_string(),
-        )
-        .unwrap()
-        .validate()
-        .unwrap();
-        let params = config.connections()["fixture"]
-            .to_connection_params()
-            .unwrap();
+        let (driver, host, port, file_path) = if mysql.is_some() {
+            ("mysql", "127.0.0.1", 1, "")
+        } else {
+            ("sqlite", "synthetic.db", 0, "synthetic.db")
+        };
         let profile = store
             .save(
                 ConnectionProfile {
                     profile_id: Uuid::nil(),
                     revision: 0,
                     name: "fixture".into(),
-                    file_path: params.host.clone(),
-                    params,
+                    file_path: file_path.into(),
+                    params: ConnectionParams {
+                        driver_id: DriverId::new(driver).unwrap(),
+                        host: host.into(),
+                        port,
+                        database: None,
+                        username: None,
+                        credential_ref: None,
+                        tls: TlsMode::Disabled,
+                        tls_server_name: None,
+                        properties: serde_json::from_value(properties.clone()).unwrap(),
+                    },
                     display_name: None,
                     last_used: None,
                 },
@@ -258,21 +440,15 @@ impl Fixture {
             .unwrap();
         let state = Arc::new(DriverState {
             pause,
-            paused: Notify::new(),
-            resume: Notify::new(),
+            mysql,
             profile_lock: config_dir.join("connections.json.lock"),
-            begins: AtomicUsize::new(0),
-            inspections: AtomicUsize::new(0),
-            writes: AtomicUsize::new(0),
-            commits: AtomicUsize::new(0),
-            rollbacks: AtomicUsize::new(0),
-            unguarded: AtomicUsize::new(0),
+            ..DriverState::default()
         });
         let mut drivers = DriverRegistry::new();
         drivers
             .register(Arc::new(RecordingDriver {
                 descriptor: DriverDescriptor {
-                    id: DriverId::new("sqlite").unwrap(),
+                    id: profile.params.driver_id.clone(),
                     display_name: "Synthetic write recorder".into(),
                     version: "fixture".into(),
                     supported_databases: vec![],
@@ -289,6 +465,18 @@ impl Fixture {
             Arc::new(drivers),
             Arc::new(MemoryCredentialStore::new()),
         ));
+        let settings = if mysql.is_some() {
+            json!({
+                "query_limits":{"max_concurrency":if pause.stalls_sql() { 2 } else { 1 }, "timeout_ms":750},
+                "mysql_write_profiles":{profile.profile_id.to_string():profile.revision},
+            })
+        } else {
+            json!({})
+        };
+        let config = crate::config::parse(&settings.to_string())
+            .unwrap()
+            .validate()
+            .unwrap();
         let access =
             AccessService::with_session_manager(Arc::new(config), sessions, store.clone()).unwrap();
         Self {
@@ -324,6 +512,394 @@ impl Fixture {
     }
 }
 
+#[tokio::test]
+#[ignore = "requires a disposable MySQL MCP write fixture with verified native eligibility"]
+async fn mysql_one_shot_writes_commit_only_controlled_changes() {
+    let directory = tempfile::tempdir().unwrap();
+    let home = directory.path();
+    let store = ProfileStore::new(&AppPaths::from_roots(
+        home.join("config"),
+        home.join("data"),
+        home.join("run"),
+    ));
+    let credentials = Arc::new(MemoryCredentialStore::new());
+    let reference = format!("sqarvo:conn/{}", Uuid::new_v4());
+    credentials
+        .set(
+            &reference,
+            &Secret::new(std::env::var("SQARVO_MCP_MYSQL_WRITER_PASSWORD").unwrap()),
+        )
+        .unwrap();
+    let database = "d02_mcp_writes";
+    let profile = store
+        .save(
+            ConnectionProfile {
+                profile_id: Uuid::nil(),
+                revision: 0,
+                name: "fixture".into(),
+                file_path: String::new(),
+                params: ConnectionParams {
+                    driver_id: DriverId::new("mysql").unwrap(),
+                    host: "127.0.0.1".into(),
+                    port: std::env::var("SQARVO_MCP_MYSQL_WRITER_PORT")
+                        .unwrap()
+                        .parse()
+                        .unwrap(),
+                    database: Some(database.to_owned()),
+                    username: Some("d02_mcp_writer".into()),
+                    credential_ref: Some(reference),
+                    tls: TlsMode::Required,
+                    tls_server_name: None,
+                    properties: Default::default(),
+                },
+                display_name: None,
+                last_used: None,
+            },
+            None,
+        )
+        .unwrap();
+    store
+        .set_mcp_access(McpAccessPolicy {
+            enabled: true,
+            read_only: false,
+        })
+        .unwrap();
+    let sessions = Arc::new(SessionManager::with_credential_store(
+        Arc::new(DriverRegistry::with_builtin_drivers()),
+        credentials,
+    ));
+    let settings =
+        json!({"mysql_write_profiles": {profile.profile_id.to_string(): profile.revision}});
+    let access = AccessService::with_session_manager(
+        Arc::new(
+            crate::config::parse(&settings.to_string())
+                .unwrap()
+                .validate()
+                .unwrap(),
+        ),
+        sessions,
+        store,
+    )
+    .unwrap();
+    let audit = AuditWriter::open(home, RotationPolicy::default()).unwrap();
+    let read = |sql: &str| query::ExecuteReadonlyQueryParams {
+        connection_alias: "fixture".into(),
+        database: database.to_owned(),
+        sql: sql.to_owned(),
+    };
+    let version = query::execute_readonly_query(&access, &read("SELECT VERSION()"))
+        .await
+        .unwrap();
+    let expected = std::env::var("SQARVO_MCP_MYSQL_VERSION").unwrap();
+    assert_eq!(version.output.rows, vec![vec![json!(&expected)]]);
+    let changes = [
+        (
+            "insert",
+            json!({"rows":[{"id": 1, "qty": 3}]}),
+            true,
+            json!([[1, 3], [99, 7]]),
+        ),
+        (
+            "insert",
+            json!({"rows":[{"id": 2, "qty": 300}]}),
+            false,
+            json!([[1, 3], [99, 7]]),
+        ),
+        (
+            "update",
+            json!({"changes":{"qty":4},"conditions":[{"column":"id","operator":"eq","value":1}]}),
+            true,
+            json!([[1, 4], [99, 7]]),
+        ),
+        (
+            "delete",
+            json!({"conditions":[{"column":"id","operator":"eq","value":1}]}),
+            true,
+            json!([[99, 7]]),
+        ),
+    ];
+    for (operation, args, should_commit, expected_rows) in changes {
+        let mut input = json!({"operation":operation,"connection_alias":"fixture","database":database,"table":"orders"});
+        input
+            .as_object_mut()
+            .unwrap()
+            .extend(args.as_object().unwrap().clone());
+        let request_id = Uuid::new_v4().to_string();
+        let CallToolResponse::Complete(response) = execute_write(
+            &access,
+            profile.clone(),
+            WritePlan::decode(input, None).unwrap(),
+            WriteCall {
+                audit: audit.clone(),
+                record: AuditRecord::new(request_id.clone(), "native_mysql_write"),
+                request_id,
+                started: Instant::now(),
+            },
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap() else {
+            panic!("expected a completed native write reply");
+        };
+        assert_eq!(
+            response.is_error.unwrap_or(false),
+            !should_commit,
+            "{operation}: {response:?}"
+        );
+        assert_eq!(
+            response.structured_content.unwrap()["transaction_state"],
+            if should_commit {
+                "committed"
+            } else {
+                "rolled_back"
+            },
+            "{operation}"
+        );
+        let observed =
+            query::execute_readonly_query(&access, &read("SELECT id, qty FROM orders ORDER BY id"))
+                .await
+                .unwrap();
+        assert_eq!(json!(observed.output.rows), expected_rows, "{operation}");
+    }
+    access.close_all().await;
+    assert_eq!(access.session_manager().active_count().await, 0);
+}
+
+#[tokio::test]
+async fn mysql_writes_require_strict_mode_and_clean_diagnostics() {
+    let denied = Fixture::mysql(
+        PauseAt::Never,
+        MysqlFixture {
+            strict: false,
+            ..MysqlFixture::default()
+        },
+    );
+    let response = denied
+        .write(OperationType::Insert)
+        .await
+        .structured_content
+        .unwrap();
+    assert_eq!(
+        response["error"]["code"], "capability.unsupported",
+        "{response}"
+    );
+    assert_eq!(denied.state.begins.load(Ordering::Relaxed), 0);
+    assert_eq!(denied.state.writes.load(Ordering::Relaxed), 0);
+
+    let wiped = Fixture::mysql(
+        PauseAt::Never,
+        MysqlFixture {
+            diagnostics_visible: false,
+            ..MysqlFixture::default()
+        },
+    );
+    let response = wiped
+        .write(OperationType::Insert)
+        .await
+        .structured_content
+        .unwrap();
+    assert_eq!(
+        response["error"]["code"], "capability.unsupported",
+        "{response}"
+    );
+    assert_eq!(response["transaction_state"], "rolled_back", "{response}");
+    assert_eq!(wiped.state.writes.load(Ordering::Relaxed), 0);
+    assert_eq!(wiped.state.commits.load(Ordering::Relaxed), 0);
+
+    for (diagnostics, expected_state) in [
+        (Some(0), "committed"),
+        (Some(1), "rolled_back"),
+        (None, "rolled_back"),
+    ] {
+        let fixture = Fixture::mysql(
+            PauseAt::Never,
+            MysqlFixture {
+                diagnostics,
+                ..MysqlFixture::default()
+            },
+        );
+        let response = fixture
+            .write(OperationType::Insert)
+            .await
+            .structured_content
+            .unwrap();
+        assert_eq!(response["transaction_state"], expected_state, "{response}");
+        assert_eq!(fixture.state.writes.load(Ordering::Relaxed), 1);
+        assert_eq!(
+            fixture.state.commits.load(Ordering::Relaxed),
+            usize::from(diagnostics == Some(0))
+        );
+        assert_eq!(
+            fixture.state.rollbacks.load(Ordering::Relaxed),
+            usize::from(diagnostics != Some(0))
+        );
+    }
+}
+
+#[tokio::test]
+async fn mysql_diagnostics_reject_the_explicit_transaction_statement() {
+    let fixture = Fixture::mysql(
+        PauseAt::Never,
+        MysqlFixture {
+            diagnostics: Some(1),
+            ..MysqlFixture::default()
+        },
+    );
+    let queries = Arc::clone(fixture.access.queries());
+    let (error, affected) = fixture
+        .access
+        .run_write("fixture", OperationType::Insert, |handle| async move {
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+            let transaction = write_transaction::begin(&handle, false, deadline, pending()).await?;
+            let plan = plan(OperationType::Insert);
+            let statement = write_transaction::prepare(&handle, &plan)?;
+            let mut affected = None;
+            let result = write_transaction::execute_statement(
+                &handle,
+                &queries,
+                &plan,
+                statement,
+                deadline,
+                std::pin::pin!(pending()),
+                async |_, _, _| Ok(Some(1)),
+                &mut affected,
+            )
+            .await;
+            handle
+                .rollback_isolated_transaction(&transaction.transaction_id)
+                .await?;
+            Ok((result.unwrap_err(), affected))
+        })
+        .await
+        .unwrap();
+    assert_eq!(error.code(), ErrorCode::MCP_INVALID_ARGUMENT);
+    assert_eq!(affected, Some(1));
+    assert_eq!(fixture.state.commits.load(Ordering::Relaxed), 0);
+    assert_eq!(fixture.state.rollbacks.load(Ordering::Relaxed), 1);
+}
+
+#[tokio::test]
+async fn mysql_diagnostic_deadline_prevents_commit_after_dml_acknowledgement() {
+    let fixture = Fixture::mysql(PauseAt::DiagnosticsReply, MysqlFixture::default());
+    let (response, ()) = timeout(Duration::from_secs(3), async {
+        tokio::join!(
+            fixture.write(OperationType::Insert),
+            fixture.state.paused.notified()
+        )
+    })
+    .await
+    .unwrap();
+    let payload = response.structured_content.unwrap();
+    assert_eq!(payload["error"]["code"], "mcp.query_timeout", "{payload}");
+    assert_eq!(payload["transaction_state"], "rolled_back", "{payload}");
+    assert_eq!(fixture.state.writes.load(Ordering::Relaxed), 1);
+    assert_eq!(fixture.state.rollbacks.load(Ordering::Relaxed), 1);
+    assert_eq!(fixture.state.commits.load(Ordering::Relaxed), 0);
+}
+
+#[tokio::test]
+async fn mysql_write_previews_require_native_permissions_and_diagnostics() {
+    for operation in [
+        OperationType::Insert,
+        OperationType::Update,
+        OperationType::Delete,
+    ] {
+        for (write_grant, diagnostics_visible) in [(false, true), (true, false), (true, true)] {
+            let fixture = Fixture::mysql(
+                PauseAt::Never,
+                MysqlFixture {
+                    diagnostics_visible,
+                    write_grant,
+                    ..MysqlFixture::default()
+                },
+            );
+            let CallToolResponse::Complete(response) = preview(
+                &fixture.access,
+                fixture.profile.clone(),
+                plan(operation),
+                WriteCall {
+                    audit: AuditWriter::open(fixture.directory.path(), RotationPolicy::default())
+                        .unwrap(),
+                    record: AuditRecord::new("synthetic", "preview_fixture"),
+                    request_id: "synthetic".into(),
+                    started: Instant::now(),
+                },
+                true,
+                &CancellationToken::new(),
+            )
+            .await
+            .unwrap() else {
+                panic!("expected a completed preview")
+            };
+            let contents = response.structured_content.unwrap();
+            if write_grant {
+                assert_eq!(contents["can_execute"], diagnostics_visible, "{contents}");
+            } else {
+                assert_eq!(
+                    contents["error"]["code"], "mysql.permission_denied",
+                    "{contents}"
+                );
+            }
+            assert_eq!(fixture.state.writes.load(Ordering::Relaxed), 0);
+            assert_eq!(fixture.state.commits.load(Ordering::Relaxed), 0);
+            assert_eq!(fixture.state.rollbacks.load(Ordering::Relaxed), 1);
+        }
+    }
+}
+
+#[tokio::test]
+async fn mysql_unpublished_read_keeps_its_quota_during_background_close() {
+    for cancel_setup in [true, false] {
+        let fixture = Fixture::mysql(PauseAt::ReadSetup, MysqlFixture::default());
+        let token = CancellationToken::new();
+        let cancel = || token.cancelled();
+        let (result, ()) = timeout(Duration::from_secs(5), async {
+            tokio::join!(
+                fixture
+                    .access
+                    .run_plan("fixture", &cancel, |_, _| async { Ok(()) }),
+                async {
+                    fixture.state.paused.notified().await;
+                    if cancel_setup {
+                        token.cancel();
+                    }
+                }
+            )
+        })
+        .await
+        .unwrap();
+        let expected = if cancel_setup {
+            ErrorCode::QUERY_CANCELLED
+        } else {
+            ErrorCode::MCP_QUERY_TIMEOUT
+        };
+        assert_eq!(result.unwrap_err().code(), expected);
+        timeout(
+            Duration::from_secs(2),
+            fixture.state.close_entered.notified(),
+        )
+        .await
+        .unwrap();
+        assert!(
+            timeout(Duration::from_millis(50), fixture.access.acquire_permit())
+                .await
+                .is_err()
+        );
+        if cancel_setup {
+            fixture.state.close_resume.notify_one();
+        }
+        let _permit = timeout(Duration::from_secs(8), fixture.access.acquire_permit())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            fixture.state.aborts.load(Ordering::Relaxed),
+            usize::from(!cancel_setup)
+        );
+        assert_eq!(fixture.access.session_manager().active_count().await, 0);
+    }
+}
+
 fn plan(operation: OperationType) -> WritePlan {
     let mut request = json!({
         "operation": label(operation), "connection_alias": "fixture",
@@ -339,6 +915,138 @@ fn plan(operation: OperationType) -> WritePlan {
         request["conditions"] = json!([{"column": "id", "operator": "eq", "value": 1}]);
     }
     WritePlan::decode(request, Some(operation)).unwrap()
+}
+
+fn sql_params(alias: &str) -> query::ExecuteReadonlyQueryParams {
+    query::ExecuteReadonlyQueryParams {
+        connection_alias: alias.to_owned(),
+        database: String::new(),
+        sql: "SELECT 1".into(),
+    }
+}
+
+async fn interrupt_pending_sql(fixture: &Fixture, pause: PauseAt) {
+    let access = &fixture.access;
+    let params = sql_params("fixture");
+    match pause {
+        PauseAt::SqlExecute => {
+            let token = CancellationToken::new();
+            let cancel = || token.cancelled();
+            let (response, ()) = timeout(Duration::from_secs(2), async {
+                tokio::join!(
+                    query::execute_readonly_query_with_cancel(access, &params, &cancel),
+                    async {
+                        fixture.state.paused.notified().await;
+                        token.cancel();
+                    }
+                )
+            })
+            .await
+            .unwrap();
+            assert_eq!(response.unwrap_err().code(), ErrorCode::QUERY_CANCELLED);
+        }
+        PauseAt::SqlFetch => {
+            let request = query::execute_readonly_query(access, &params);
+            tokio::select! {
+                result = request => panic!("fetch must still be pending: {result:?}"),
+                result = timeout(Duration::from_secs(2), fixture.state.paused.notified()) => result.unwrap(),
+            }
+            // The select drops the unfinished request, as a disconnected caller would.
+        }
+        PauseAt::SqlClose => {
+            let params = explain::ExplainQueryParams {
+                connection_alias: "fixture".into(),
+                database: String::new(),
+                sql: "SELECT 1".into(),
+            };
+            let response = timeout(
+                Duration::from_secs(2),
+                explain::explain_query(access, &params),
+            )
+            .await
+            .unwrap();
+            assert_eq!(response.unwrap_err().code(), ErrorCode::MCP_QUERY_TIMEOUT);
+        }
+        _ => unreachable!("each case must stall a SQL phase"),
+    }
+}
+
+#[tokio::test]
+async fn stalled_query_and_plan_cleanup_keep_quota_and_isolate_other_sessions() {
+    for pause in [PauseAt::SqlExecute, PauseAt::SqlFetch, PauseAt::SqlClose] {
+        let fixture = Fixture::mysql(pause, MysqlFixture::default());
+        let mut other = fixture.profile.clone();
+        other.profile_id = Uuid::nil();
+        other.revision = 0;
+        other.name = "other".into();
+        other.params.port = 2;
+        fixture.store.save(other, None).unwrap();
+        let access = &fixture.access;
+        let other_id = access
+            .run(
+                "other",
+                |handle| async move { Ok(handle.summary().session_id) },
+            )
+            .await
+            .unwrap();
+
+        interrupt_pending_sql(&fixture, pause).await;
+        timeout(
+            Duration::from_secs(1),
+            fixture.state.cancel_entered.notified(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(access.queries().active(), 1);
+        let spare = access.acquire_permit().await.unwrap();
+        assert!(
+            timeout(Duration::from_millis(50), access.acquire_permit())
+                .await
+                .is_err()
+        );
+        drop(spare);
+
+        let other_result = timeout(
+            Duration::from_secs(1),
+            query::execute_readonly_query(access, &sql_params("other")),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(other_result.output.rows, vec![vec![json!(1)]]);
+        assert_eq!(
+            access
+                .run(
+                    "other",
+                    |handle| async move { Ok(handle.summary().session_id) }
+                )
+                .await
+                .unwrap(),
+            other_id
+        );
+        // The stuck cancel or cursor close must yield to physical session cleanup.
+        timeout(
+            Duration::from_secs(7),
+            fixture.state.close_entered.notified(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(access.queries().active(), 1);
+        fixture.state.close_resume.notify_one();
+        let spare = access.acquire_permit().await.unwrap();
+        let cleaned = timeout(Duration::from_secs(2), access.acquire_permit())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(access.queries().active(), 0);
+        assert_eq!(access.session_manager().active_count().await, 1);
+        drop((spare, cleaned));
+        let reopened = query::execute_readonly_query(access, &sql_params("fixture"))
+            .await
+            .unwrap();
+        assert_eq!(reopened.output.rows, vec![vec![json!(1)]]);
+        access.close_all().await;
+    }
 }
 
 #[derive(Clone, Copy, Debug)]

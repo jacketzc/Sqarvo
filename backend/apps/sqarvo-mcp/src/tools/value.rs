@@ -225,16 +225,23 @@ impl RowBudget {
 
     /// 尝试接收一行；返回 `false` = 超出字节预算，调用方必须停止追加。
     pub(crate) fn push(&mut self, row: &Row) -> bool {
-        let encoded: Vec<serde_json::Value> = row.iter().map(cell_to_json).collect();
-        let size = serde_json::to_vec(&encoded).map_or(u64::MAX, |bytes| {
-            u64::try_from(bytes.len()).unwrap_or(u64::MAX)
-        });
         // 行间逗号：与最终 JSON 数组的字节数对齐（首行没有前导逗号）。
         let separator = u64::from(!self.is_empty());
-        let projected = self
-            .used_bytes
-            .saturating_add(size)
-            .saturating_add(separator);
+        let mut projected = self.used_bytes.saturating_add(separator).saturating_add(2);
+        let mut encoded = Vec::new();
+        for cell in row {
+            let value = cell_to_json(cell);
+            let size = serde_json::to_vec(&value).map_or(u64::MAX, |bytes| {
+                u64::try_from(bytes.len()).unwrap_or(u64::MAX)
+            });
+            projected = projected
+                .saturating_add(size)
+                .saturating_add(u64::from(!encoded.is_empty()));
+            if projected > self.max_bytes {
+                break;
+            }
+            encoded.push(value);
+        }
         if projected > self.max_bytes {
             self.bytes_exceeded = true;
             return false;
@@ -447,5 +454,10 @@ mod tests {
         assert!(!tiny.push(&row));
         assert!(tiny.is_empty());
         assert!(tiny.bytes_exceeded());
+
+        let wide = vec![Cell::new(Value::Text("\"".repeat(64 * 1024))); 32];
+        let mut bounded = RowBudget::new(256 * 1024);
+        assert!(!bounded.push(&wide));
+        assert!(bounded.is_empty());
     }
 }

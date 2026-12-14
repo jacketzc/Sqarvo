@@ -269,7 +269,7 @@ pub fn check_generated_sql(
 ) -> Result<()> {
     let (parser, quote): (&dyn Dialect, char) = match dialect {
         WriteDialect::Sqlite => (&SQLiteDialect {}, '"'),
-        WriteDialect::MariaDb => (&MySqlDialect {}, '`'),
+        WriteDialect::MariaDb | WriteDialect::MySql => (&MySqlDialect {}, '`'),
     };
     let failure = || invalid("The generated SQL does not match the controlled write plan");
     let quoted = |name: &str| Ident::with_quote(quote, name).to_string();
@@ -321,7 +321,7 @@ fn render<'a>(
     // conflicting row without including that deletion in the direct DML count.
     let conflict = match dialect {
         WriteDialect::Sqlite => " OR ABORT",
-        WriteDialect::MariaDb => "",
+        WriteDialect::MariaDb | WriteDialect::MySql => "",
     };
     let sql = match &plan.action {
         WriteAction::Insert(rows) => {

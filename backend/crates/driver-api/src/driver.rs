@@ -874,6 +874,8 @@ pub enum WriteDialect {
     Sqlite,
     /// MariaDB grammar.
     MariaDb,
+    /// MySQL grammar.
+    MySql,
 }
 
 /// Target of a standalone, parameterized insert.

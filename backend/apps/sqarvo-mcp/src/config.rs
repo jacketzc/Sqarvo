@@ -29,7 +29,7 @@
 //! 唯一权威**：这里只做「提前拒绝」，不做「提前接受」，也不复制驱动的握手逻辑。
 //!
 //! 新增驱动必须同时加一条规则分支（未知 `driver_id` 一律拒绝启动，fail-closed）；
-//! `builtin_driver_ids_match_rules` 测试会在内置驱动集合变化时失败提醒。
+//! 共享档案的运行时数据库策略由 `AccessGuard` 检查。
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -122,12 +122,8 @@ pub const DEFAULT_MAX_CONCURRENCY: usize = 2;
 /// 进程级并发硬上限。
 pub const HARD_MAX_CONCURRENCY: usize = 4;
 
-/// 本版本内置驱动标识（与 `sqarvo_drivers::DriverRegistry::with_builtin_drivers()`
-/// 对齐，由 `builtin_driver_ids_match_rules` 测试锁定）。
-pub(crate) const KNOWN_DRIVER_IDS: [&str; 2] = ["sqlite", "mariadb"];
-// Registered desktop drivers without an approved MCP policy.
-#[cfg(test)]
-const UNAVAILABLE_DRIVER_IDS: [&str; 2] = ["mysql", "postgresql"];
+/// Drivers accepted in the legacy `connections` migration input.
+const KNOWN_DRIVER_IDS: [&str; 2] = ["sqlite", "mariadb"];
 
 pub(crate) const MARIADB_MISSING_CREDENTIAL: &str = "A MariaDB connection profile has no credential_ref. Sqarvo will try an empty password if the profile is used. To use a password, save it in the system credential store and add the reference to the profile";
 
@@ -148,7 +144,7 @@ pub struct McpConfig {
     /// DBA-approved MariaDB profile UUIDs and their exact revisions.
     #[serde(default)]
     pub mariadb_write_profiles: BTreeMap<uuid::Uuid, u64>,
-    /// Preserved across migration while the MySQL MCP policy is unavailable.
+    /// Profile revisions opted into the MySQL DBA deployment contract.
     #[serde(default)]
     pub mysql_write_profiles: BTreeMap<uuid::Uuid, u64>,
 }
@@ -376,6 +372,7 @@ pub struct ValidatedConfig {
     tools: ToolPolicy,
     limits: EffectiveLimits,
     mariadb_write_profiles: BTreeMap<uuid::Uuid, u64>,
+    mysql_write_profiles: BTreeMap<uuid::Uuid, u64>,
     warnings: Vec<String>,
 }
 
@@ -422,6 +419,10 @@ impl ValidatedConfig {
     /// Whether the exact profile revision was opted into the DBA deployment contract.
     pub fn allows_mariadb_write(&self, id: uuid::Uuid, revision: u64) -> bool {
         self.mariadb_write_profiles.get(&id) == Some(&revision)
+    }
+
+    pub(crate) fn allows_mysql_write(&self, id: uuid::Uuid, revision: u64) -> bool {
+        self.mysql_write_profiles.get(&id) == Some(&revision)
     }
 
     /// 校验期产生的告警（非致命）。
@@ -544,9 +545,6 @@ impl McpConfig {
             mariadb_write_profiles,
             mysql_write_profiles,
         } = self;
-        if !mysql_write_profiles.is_empty() {
-            warnings.push("MySQL write profiles are inactive in this build".to_owned());
-        }
         for profile in profiles {
             validate_profile(&profile, &mut warnings)?;
             let alias = profile.alias.clone();
@@ -563,6 +561,7 @@ impl McpConfig {
             tools,
             limits,
             mariadb_write_profiles,
+            mysql_write_profiles,
             warnings,
         })
     }
@@ -645,7 +644,7 @@ fn validate_profile(profile: &ConnectionProfile, warnings: &mut Vec<String>) -> 
         "sqlite" => validate_sqlite(profile),
         "mariadb" => validate_mariadb(profile, warnings),
         _ => Err(config_error(format!(
-            "Unsupported driver_id for connection {}. MCP configuration supports: {}",
+            "Unsupported legacy driver_id for connection {}. Supported migration drivers: {}",
             profile.alias,
             KNOWN_DRIVER_IDS.join("、")
         ))),
@@ -852,41 +851,19 @@ mod tests {
     }
 
     #[test]
-    fn builtin_driver_ids_match_rules() {
+    fn builtin_drivers_have_an_explicit_mcp_policy() {
         let registry = sqarvo_drivers::DriverRegistry::with_builtin_drivers();
-        let mut ids: Vec<String> = registry
-            .descriptors()
-            .iter()
-            .map(|descriptor| descriptor.id.as_str().to_owned())
-            .collect();
-        ids.sort();
-        let mut known: Vec<String> = KNOWN_DRIVER_IDS
-            .into_iter()
-            .chain(UNAVAILABLE_DRIVER_IDS)
-            .map(str::to_owned)
-            .collect();
-        known.sort();
-        assert_eq!(
-            ids, known,
-            "每个内置驱动必须具有已验证的 MCP 策略或显式标为不可用"
-        );
-    }
-
-    #[test]
-    fn migrated_mysql_write_profiles_leave_other_mcp_tools_available() {
-        let profile_id = uuid::Uuid::new_v4();
-        let config = validate_json(&serde_json::json!({
-            "connections": [sqlite_profile("dev")],
-            "mysql_write_profiles": { (profile_id.to_string()): 3 },
-        }))
-        .expect("preserved MySQL settings must not prevent MCP startup");
-        assert_eq!(config.connection_count(), 1);
-        assert!(
-            config
-                .warnings
-                .iter()
-                .any(|message| message.contains("MySQL"))
-        );
+        let drivers = registry.descriptors();
+        let allowed = crate::access::MCP_DRIVER_IDS;
+        let unavailable = ["postgresql"];
+        let mut ids: Vec<_> = drivers.iter().map(|driver| driver.id.as_str()).collect();
+        ids.sort_unstable();
+        let mut policies: Vec<_> = allowed.into_iter().chain(unavailable).collect();
+        policies.sort_unstable();
+        assert_eq!(ids, policies);
+        for legacy_id in KNOWN_DRIVER_IDS {
+            assert!(allowed.contains(&legacy_id));
+        }
     }
 
     #[test]

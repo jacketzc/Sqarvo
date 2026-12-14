@@ -106,7 +106,7 @@ pub async fn mariadb(
     plan: &WritePlan,
     query_id: QueryId,
 ) -> Result<WriteScope> {
-    if !mariadb_target_segment(&plan.database) || !mariadb_target_segment(&plan.table) {
+    if !lowercase_identifier(&plan.database) || !lowercase_identifier(&plan.table) {
         return Err(ineligible());
     }
     let target = || {
@@ -166,12 +166,91 @@ pub async fn mariadb(
     }
 }
 
-pub(crate) fn mariadb_target_segment(name: &str) -> bool {
+fn lowercase_identifier(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 64
         && name
             .bytes()
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
+}
+
+/// Verify a MySQL target in a DBA-managed deployment. The MySQL-specific definer
+/// view must attest to the absence of triggers and inbound/outbound foreign keys,
+/// including dependencies invisible to the writer. The DBA must isolate DDL
+/// and review default expressions on the approved tables.
+pub(super) async fn mysql(
+    handle: &SessionHandle,
+    plan: &WritePlan,
+    query_id: QueryId,
+) -> Result<WriteScope> {
+    if !mysql_database(&plan.database) || !lowercase_identifier(&plan.table) {
+        return Err(ineligible());
+    }
+    super::mysql::require_version(handle, query_id).await?;
+    let target = || {
+        vec![
+            Value::Text(plan.database.clone()),
+            Value::Text(plan.table.clone()),
+        ]
+    };
+    let eligible = scalar(
+        handle,
+        query_id,
+        "SELECT COUNT(*) FROM sqarvo_guard.mysql_write_eligibility AS approved
+         JOIN information_schema.TABLES AS t
+           ON CAST(t.TABLE_SCHEMA AS BINARY) = CAST(approved.schema_name AS BINARY)
+          AND CAST(t.TABLE_NAME AS BINARY) = CAST(approved.table_name AS BINARY)
+         WHERE CAST(approved.schema_name AS BINARY) = ?
+           AND CAST(approved.table_name AS BINARY) = ? AND approved.eligible = 1
+           AND t.TABLE_TYPE = 'BASE TABLE' AND t.ENGINE = 'InnoDB'",
+        target(),
+    )
+    .await?;
+    if eligible != 1 {
+        return Err(ineligible());
+    }
+    for column in referenced_columns(&plan.action) {
+        let mut params = target();
+        params.push(Value::Text(column.to_owned()));
+        if scalar(
+            handle,
+            query_id,
+            "SELECT COUNT(*) FROM information_schema.COLUMNS
+             WHERE CAST(TABLE_SCHEMA AS BINARY) = ? AND CAST(TABLE_NAME AS BINARY) = ?
+               AND CAST(COLUMN_NAME AS BINARY) = ? AND GENERATION_EXPRESSION = ''",
+            params,
+        )
+        .await?
+            != 1
+        {
+            return Err(Error::invalid_argument(
+                ErrorCode::MCP_INVALID_ARGUMENT,
+                "The specified columns are unavailable for controlled MySQL writes",
+            ));
+        }
+    }
+    match &plan.action {
+        WriteAction::Insert(rows) => Ok(WriteScope::Bounded(rows.len() as u64)),
+        WriteAction::Update { filter, .. } | WriteAction::Delete(filter) => {
+            predicate_scope(handle, plan, filter, query_id).await
+        }
+    }
+}
+
+fn mysql_database(name: &str) -> bool {
+    lowercase_identifier(name)
+        && !matches!(
+            name,
+            "mysql" | "information_schema" | "performance_schema" | "sys" | "sqarvo_guard"
+        )
+}
+
+pub(super) fn network_transaction_database(driver: &str, name: &str) -> bool {
+    match driver {
+        "mariadb" => lowercase_identifier(name),
+        "mysql" => mysql_database(name),
+        _ => false,
+    }
 }
 
 fn referenced_columns(action: &WriteAction) -> BTreeSet<&str> {

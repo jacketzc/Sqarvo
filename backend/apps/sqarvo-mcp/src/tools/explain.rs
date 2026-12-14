@@ -1,7 +1,6 @@
 //! Database-native plans for a validated read-only query.
 
 use std::future::Future;
-use std::sync::Arc;
 
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -55,47 +54,48 @@ where
     let sql = require_non_empty(&params.sql, "sql")?;
     let database = params.database.trim();
     let limits = *access.limits();
-    let queries = Arc::clone(access.queries());
     access
-        .run_plan(alias, cancel, |handle, timeout| {
-            let queries = Arc::clone(&queries);
-            async move {
-                let (checked, database) = match handle.explain_format() {
-                    Some(ExplainFormat::Standard) => (policy::check_explain(sql)?, database),
-                    Some(ExplainFormat::SqliteQueryPlan) => (
-                        policy::check_sqlite_plan(sql)?,
-                        if database.eq_ignore_ascii_case("main") {
-                            ""
-                        } else {
-                            database
-                        },
-                    ),
-                    None => {
-                        return Err(Error::unsupported(
-                            ErrorCode::MCP_UNSUPPORTED,
-                            "The current driver does not provide read-only query plans",
-                        ));
-                    }
-                };
-                let data = run_sql(
-                    queries,
-                    handle,
-                    SqlRunRequest {
-                        explain: true,
-                        sql: checked.sql,
-                        database: database.to_owned(),
-                        max_rows: limits.max_rows,
-                        timeout,
-                        max_bytes: limits.max_result_bytes,
+        .run_plan(alias, cancel, |session, deadline| async move {
+            let handle = session.handle();
+            let (checked, database) = match handle.explain_format() {
+                Some(ExplainFormat::Standard) if handle.summary().driver_id.as_str() == "mysql" => {
+                    let mut checked = policy::check_mysql_readonly(sql)?;
+                    checked.sql = format!("EXPLAIN FORMAT=TRADITIONAL {}", checked.sql);
+                    (checked, database)
+                }
+                Some(ExplainFormat::Standard) => (policy::check_explain(sql)?, database),
+                Some(ExplainFormat::SqliteQueryPlan) => (
+                    policy::check_sqlite_plan(sql)?,
+                    if database.eq_ignore_ascii_case("main") {
+                        ""
+                    } else {
+                        database
                     },
-                    cancel(),
-                )
-                .await?;
-                Ok(ExecuteOutcome {
-                    output: data.into_output(),
-                    fingerprint: checked.fingerprint.sha256_hex,
-                })
-            }
+                ),
+                None => {
+                    return Err(Error::unsupported(
+                        ErrorCode::MCP_UNSUPPORTED,
+                        "The current driver does not provide read-only query plans",
+                    ));
+                }
+            };
+            let data = run_sql(
+                session,
+                SqlRunRequest {
+                    explain: true,
+                    sql: checked.sql,
+                    database: database.to_owned(),
+                    max_rows: limits.max_rows,
+                    deadline,
+                    max_bytes: limits.max_result_bytes,
+                },
+                cancel(),
+            )
+            .await?;
+            Ok(ExecuteOutcome {
+                output: data.into_output(),
+                fingerprint: checked.fingerprint.sha256_hex,
+            })
         })
         .await
 }

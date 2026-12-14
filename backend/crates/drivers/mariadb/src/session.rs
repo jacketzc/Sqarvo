@@ -3000,7 +3000,10 @@ impl DriverSession for MariaDbSession {
     }
 
     fn write_dialect(&self) -> Option<sqarvo_driver_api::WriteDialect> {
-        (self.engine == Engine::MariaDb).then_some(sqarvo_driver_api::WriteDialect::MariaDb)
+        Some(match self.engine {
+            Engine::MariaDb => sqarvo_driver_api::WriteDialect::MariaDb,
+            Engine::MySql => sqarvo_driver_api::WriteDialect::MySql,
+        })
     }
 
     fn quote_identifier(&self, name: &str) -> Option<String> {

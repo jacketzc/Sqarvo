@@ -214,7 +214,7 @@ async fn reject_call(server: &ServerContext, call: &Call, error: Error) -> Value
 }
 
 async fn authorize(server: &ServerContext, call: &Call) -> Result<AuthorizedContext> {
-    server
+    let auth = server
         .access()
         .guard()
         .authorize_request(
@@ -225,7 +225,18 @@ async fn authorize(server: &ServerContext, call: &Call) -> Result<AuthorizedCont
             },
             Some(call.request.alias.clone()),
         )
-        .await
+        .await?;
+    if auth
+        .profile
+        .as_ref()
+        .is_some_and(|profile| profile.params.driver_id.as_str() == "mysql")
+    {
+        return Err(Error::unsupported(
+            ErrorCode::CAPABILITY_UNSUPPORTED,
+            "Controlled MySQL DDL requires verified native inspection and dispatch safeguards",
+        ));
+    }
+    Ok(auth)
 }
 
 async fn mutate(

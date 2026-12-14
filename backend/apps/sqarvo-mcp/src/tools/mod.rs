@@ -32,6 +32,7 @@
 pub mod connection;
 pub(crate) mod ddl;
 pub mod explain;
+pub(crate) mod mysql;
 pub mod query;
 pub mod schema;
 pub mod value;
@@ -521,7 +522,7 @@ impl SqarvoMcpServer {
 
     #[tool]
     /// 对一条只读 SELECT / 只读 WITH 生成并执行 EXPLAIN，不执行原始查询。
-    /// MariaDB 使用普通 EXPLAIN，SQLite 使用 EXPLAIN QUERY PLAN。
+    /// MariaDB 使用普通 EXPLAIN，MySQL 使用 EXPLAIN FORMAT=TRADITIONAL，SQLite 使用 EXPLAIN QUERY PLAN。
     /// SQL 与 `execute_readonly_query` 走同一只读策略；用户自带 EXPLAIN/ANALYZE 前缀
     /// 会被拒绝。限额与 `execute_readonly_query` 相同。同一连接串行执行。
     async fn explain_query(

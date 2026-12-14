@@ -5,7 +5,9 @@ use std::time::Duration;
 
 use sqarvo_common::{Error, ErrorCategory, ErrorCode, QueryId, Result, TransactionId};
 use sqarvo_connection::{SessionHandle, TransactionStatus};
-use sqarvo_driver_api::{IsolationLevel, ParameterizedExecuteRequest, TransactionOptions};
+use sqarvo_driver_api::{
+    ExecutionStart, IsolationLevel, ParameterizedExecuteRequest, TransactionOptions,
+};
 use sqarvo_query_engine::QueryRegistry;
 use tokio::time::Instant;
 
@@ -200,12 +202,19 @@ async fn execute_statement_inner<Policy>(
     affected: &mut Option<u64>,
     authorization: Option<(TransactionId, impl Future<Output = Result<Policy>>)>,
 ) -> Result<u64> {
-    let query_id = queries.register(handle.summary().session_id)?;
+    let session = handle.summary();
+    let mysql = session.driver_id.as_str() == "mysql";
+    let query_id = queries.register(session.session_id)?;
     let expected = tokio::select! {
         biased;
         () = cancelled.as_mut() => Err(cancelled_error()),
         () = tokio::time::sleep_until(deadline) => Err(timeout_error()),
-        result = preflight(handle, plan, query_id) => result,
+        result = async {
+            if mysql {
+                super::mysql::require_observable_write_diagnostics(handle, query_id).await?;
+            }
+            preflight(handle, plan, query_id).await
+        } => result,
     };
     let _ = queries.complete(&query_id);
     let expected = match expected {
@@ -226,7 +235,7 @@ async fn execute_statement_inner<Policy>(
     } else {
         None
     };
-    let query_id = queries.register(handle.summary().session_id)?;
+    let query_id = queries.register(session.session_id)?;
     let request = ParameterizedExecuteRequest {
         query_id,
         sql: statement.0,
@@ -239,38 +248,29 @@ async fn execute_statement_inner<Policy>(
         () = cancelled.as_mut() => Err(cancelled_error()),
         () = tokio::time::sleep_until(deadline) => Err(timeout_error()),
         result = async {
-            if let Some((transaction, lock)) = policy {
+            let start = if let Some((transaction, lock)) = policy {
                 let dispatch = handle.dispatch_parameterized(&transaction, request);
                 drop(lock);
                 dispatch?.await
             } else {
                 handle.execute_parameterized(request).await
+            }?;
+            let count = affected_rows(handle, query_id, &start).await?;
+            *affected = Some(count);
+            if mysql {
+                super::mysql::require_clean_write_diagnostics(handle, query_id).await?;
             }
+            Ok::<_, Error>(count)
         } => Ok(result),
     };
     let _ = queries.complete(&query_id);
-    let start = match result {
+    let count = match result {
         Ok(result) => result?,
         Err(error) => {
             finish(handle, handle.cancel(&query_id), TERMINAL_BUDGET).await;
             return Err(error);
         }
     };
-    let [statement] = start.statements.as_slice() else {
-        return Err(Error::internal(
-            "The driver did not return a single write summary",
-        ));
-    };
-    if statement.has_result_set {
-        let _ = handle.close_query(&query_id).await;
-        return Err(Error::internal(
-            "The write unexpectedly returned a result set",
-        ));
-    }
-    let count = statement
-        .rows_affected
-        .ok_or_else(|| Error::internal("The driver did not return the affected row count"))?;
-    *affected = Some(count);
     if count > plan.action.max_rows() as u64 {
         return Err(Error::resource_exhausted(
             ErrorCode::MCP_INVALID_ARGUMENT,
@@ -286,6 +286,23 @@ async fn execute_statement_inner<Policy>(
     Ok(count)
 }
 
+async fn affected_rows(handle: &SessionHandle, id: QueryId, start: &ExecutionStart) -> Result<u64> {
+    let [statement] = start.statements.as_slice() else {
+        return Err(Error::internal(
+            "The driver did not return a single write summary",
+        ));
+    };
+    if statement.has_result_set {
+        let _ = handle.close_query(&id).await;
+        return Err(Error::internal(
+            "The write unexpectedly returned a result set",
+        ));
+    }
+    statement
+        .rows_affected
+        .ok_or_else(|| Error::internal("The driver did not return the affected row count"))
+}
+
 type PreparedStatement = (String, Vec<sqarvo_driver_api::Value>);
 
 /// Begin a transaction without letting an unacknowledged BEGIN proceed to DML.
@@ -299,12 +316,17 @@ pub(super) async fn begin(
         biased;
         () = cancelled => cancelled_error(),
         () = tokio::time::sleep_until(deadline) => timeout_error(),
-        result = handle.begin_transaction(TransactionOptions {
-            isolation: IsolationLevel::Serializable,
-            read_only,
-        }) => return result,
+        result = async {
+            if handle.summary().driver_id.as_str() == "mysql" {
+                super::mysql::require_strict_write_mode(handle).await?;
+            }
+            handle.begin_transaction(TransactionOptions {
+                isolation: IsolationLevel::Serializable,
+                read_only,
+            }).await
+        } => return result,
     };
-    handle.abort_isolated().await;
+    let _ = tokio::time::timeout(TERMINAL_BUDGET, handle.abort_isolated()).await;
     Err(error)
 }
 
@@ -318,7 +340,7 @@ pub(super) async fn finish(
     if let Ok(result) = tokio::time::timeout(budget, command).await {
         result.is_ok()
     } else {
-        handle.abort_isolated().await;
+        let _ = tokio::time::timeout(TERMINAL_BUDGET, handle.abort_isolated()).await;
         false
     }
 }

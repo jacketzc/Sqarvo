@@ -647,6 +647,36 @@ async fn explicit_transactions_over_stdio() {
     );
 
     let tx = call("begin_transaction", begin.clone(), false)["transaction_id"].clone();
+    for batch in 0..2 {
+        let rows = (1_000 + batch * 100..1_100 + batch * 100)
+            .map(|id| json!({"id": id, "note": "cumulative limit fixture"}))
+            .collect::<Vec<_>>();
+        let result = call(
+            "execute_in_transaction",
+            json!({
+                "transaction_id": tx, "operation_id": format!("limit-{batch}"),
+                "operation": "insert", "table": "orders", "rows": rows,
+            }),
+            false,
+        );
+        assert_eq!(result["accumulated_affected_rows"], (batch + 1) * 100);
+    }
+    let over_limit = call(
+        "execute_in_transaction",
+        json!({
+            "transaction_id": tx, "operation_id": "limit-exceeded", "operation": "insert",
+            "table": "orders", "rows": [{"id": 1, "note": "would conflict if dispatched"}],
+        }),
+        true,
+    );
+    assert_eq!(over_limit["error"]["code"], "mcp.invalid_argument");
+    assert_eq!(over_limit["state"], "rolled_back");
+    assert_eq!(
+        call("execute_readonly_query", query.clone(), false)["rows"],
+        json!([[1], [4]])
+    );
+
+    let tx = call("begin_transaction", begin.clone(), false)["transaction_id"].clone();
     let insert = |id| {
         json!({
             "transaction_id": tx, "operation_id": format!("insert-{id}"), "operation": "insert",

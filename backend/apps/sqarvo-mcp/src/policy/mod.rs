@@ -16,9 +16,11 @@
 mod ast;
 pub(crate) mod ddl;
 mod fingerprint;
+mod mysql;
 pub mod write;
 
 pub(crate) use fingerprint::sha256_hex;
+pub(crate) use mysql::check_mysql_readonly;
 use sqarvo_common::Result;
 
 /// 规范化 SQL 指纹：审计与错误回显里唯一允许出现的 SQL 形态。

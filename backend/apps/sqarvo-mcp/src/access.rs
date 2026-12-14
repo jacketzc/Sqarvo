@@ -34,7 +34,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use serde::Serialize;
-use sqarvo_common::{ConnectionId, Error, ErrorCategory, ErrorCode, Result, SessionId};
+use sqarvo_common::{ConnectionId, Error, ErrorCategory, ErrorCode, QueryId, Result, SessionId};
 use sqarvo_connection::{SessionHandle, SessionManager};
 use sqarvo_driver_api::metadata::MetadataRead;
 use sqarvo_drivers::DriverRegistry;
@@ -43,16 +43,14 @@ use sqarvo_local_store::{
     open_default_credential_store,
 };
 use sqarvo_query_engine::QueryRegistry;
-use tokio::sync::{
-    Mutex as AsyncMutex, OwnedRwLockReadGuard, OwnedSemaphorePermit, RwLock, Semaphore,
-};
+use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard, OwnedSemaphorePermit, RwLock, Semaphore};
 use tokio_util::sync::CancellationToken;
 
 use uuid::Uuid;
 
-use crate::config::{
-    EffectiveLimits, KNOWN_DRIVER_IDS, MARIADB_MISSING_CREDENTIAL, ValidatedConfig, validate_alias,
-};
+use crate::config::{EffectiveLimits, MARIADB_MISSING_CREDENTIAL, ValidatedConfig, validate_alias};
+
+pub(crate) const MCP_DRIVER_IDS: [&str; 3] = ["sqlite", "mariadb", "mysql"];
 
 struct MetadataRegistration {
     read: MetadataRead,
@@ -94,19 +92,19 @@ fn sanitize_metadata_error(error: &Error) -> Error {
     Error::new(error.code(), error.category(), message)
 }
 
-fn plan_cancelled() -> Error {
+pub(crate) fn sql_cancelled() -> Error {
     Error::new(
         ErrorCode::QUERY_CANCELLED,
         ErrorCategory::Cancelled,
-        "The query plan request was canceled",
+        "The SQL request was canceled",
     )
 }
 
-fn plan_timeout() -> Error {
+pub(crate) fn sql_timeout() -> Error {
     Error::new(
         ErrorCode::MCP_QUERY_TIMEOUT,
         ErrorCategory::Timeout,
-        "The query plan request timed out",
+        "The SQL request timed out",
     )
 }
 
@@ -196,12 +194,92 @@ pub struct ConnectionStatusView {
 struct CachedSession {
     connection_id: ConnectionId,
     session_id: SessionId,
-    activity: Arc<RwLock<()>>,
+    activity: Arc<AsyncMutex<()>>,
+}
+
+// A plan or metadata deadline can drop a connection attempt after the manager
+// opened it, but before its read policy was installed and the slot published.
+struct UnpublishedSession<'a> {
+    guard: &'a AccessGuard,
+    cached: Option<CachedSession>,
+    mysql_permit: Option<Arc<OwnedSemaphorePermit>>,
+}
+
+impl Drop for UnpublishedSession<'_> {
+    fn drop(&mut self) {
+        if let Some(cached) = self.cached.take() {
+            if let Some(permit) = self.mysql_permit.take() {
+                self.guard.retire_unpublished_mysql(&cached, permit);
+            } else {
+                self.guard.retire_session(cached);
+            }
+        }
+    }
 }
 
 struct LeasedSession {
     handle: SessionHandle,
-    _activity: OwnedRwLockReadGuard<()>,
+    slot: Arc<Slot>,
+    _activity: OwnedMutexGuard<()>,
+}
+
+/// Own the physical session and quota through SQL execution and cursor cleanup.
+pub(crate) struct SqlSession {
+    lease: Option<LeasedSession>,
+    guard: Arc<AccessGuard>,
+    permit: Arc<OwnedSemaphorePermit>,
+    query: Option<QueryId>,
+}
+
+impl SqlSession {
+    pub(crate) fn handle(&self) -> &SessionHandle {
+        // Only Drop takes the lease, after tool code has finished accessing it.
+        &self
+            .lease
+            .as_ref()
+            .expect("active SQL session lease")
+            .handle
+    }
+
+    pub(crate) fn register(&mut self) -> Result<QueryId> {
+        let id = self
+            .guard
+            .queries
+            .register(self.handle().summary().session_id)?;
+        self.query = Some(id);
+        Ok(id)
+    }
+
+    pub(crate) fn settle(&mut self) {
+        if let Some(id) = self.query.take() {
+            let _ = self.guard.queries.complete(&id);
+        }
+    }
+}
+
+impl Drop for SqlSession {
+    fn drop(&mut self) {
+        let (Some(lease), Some(id)) = (self.lease.take(), self.query.take()) else {
+            return;
+        };
+        let summary = lease.handle.summary();
+        lease.slot.clear_if_current(summary.session_id);
+        let permit = Arc::clone(&self.permit);
+        let sessions = Arc::clone(&self.guard.sessions);
+        let queries = Arc::clone(&self.guard.queries);
+        let _ = queries.cancel(&id);
+        tokio::spawn(async move {
+            let _permit = permit;
+            let _ = tokio::time::timeout(SESSION_CLOSE_BUDGET, async {
+                let _ = lease.handle.cancel(&id).await;
+                let _ = lease.handle.close_query(&id).await;
+            })
+            .await;
+            close_unsettled_session(&sessions, summary.connection_id, Some(&lease.handle)).await;
+            let _ = queries.complete(&id);
+            drop(lease);
+        });
+    }
 }
 
 #[derive(Default)]
@@ -256,10 +334,15 @@ impl Slot {
         guard.session = None;
     }
 
-    fn clear(&self) {
-        let mut guard = self.lock();
-        guard.state = ConnectionState::NotConnected;
-        guard.session = None;
+    fn clear_if_current(&self, id: SessionId) {
+        let mut state = self.lock();
+        if state
+            .session
+            .as_ref()
+            .is_some_and(|session| session.session_id == id)
+        {
+            *state = SlotState::default();
+        }
     }
 }
 
@@ -332,7 +415,7 @@ impl AccessGuard {
             .transpose()?;
         require_operation(&document, operation)?;
         if let Some(profile) = &profile {
-            require_supported_profile(profile)?;
+            require_mcp_driver(profile)?;
         }
         Ok(AuthorizedContext { document, profile })
     }
@@ -415,9 +498,7 @@ impl AccessGuard {
             return Err(access_denied("The MCP service is shutting down"));
         }
         require_bound_profile(&document, profile, operation)?;
-        if operation != OperationType::Insert {
-            self.require_write_profile(profile)?;
-        }
+        self.require_dml_profile(profile, operation)?;
         if profile.params.driver_id.as_str() == "sqlite"
             && let Some(value) = profile.params.properties.get("read_only")
             && value.trim() != "0"
@@ -433,17 +514,32 @@ impl AccessGuard {
     }
 
     fn require_write_profile(&self, profile: &ConnectionProfile) -> Result<()> {
-        if profile.params.driver_id.as_str() == "mariadb"
-            && !self
-                .config
-                .allows_mariadb_write(profile.profile_id, profile.revision)
-        {
-            return Err(Error::unsupported(
+        let id = profile.profile_id;
+        let revision = profile.revision;
+        match profile.params.driver_id.as_str() {
+            "mariadb" if !self.config.allows_mariadb_write(id, revision) => {
+                Err(Error::unsupported(
+                    ErrorCode::CAPABILITY_UNSUPPORTED,
+                    "This MariaDB profile is not configured for DBA writes",
+                ))
+            }
+            "mysql" if !self.config.allows_mysql_write(id, revision) => Err(Error::unsupported(
                 ErrorCode::CAPABILITY_UNSUPPORTED,
-                "This MariaDB profile is not configured for DBA writes",
-            ));
+                "This MySQL profile revision is not configured for DBA writes",
+            )),
+            _ => Ok(()),
         }
-        Ok(())
+    }
+
+    fn require_dml_profile(
+        &self,
+        profile: &ConnectionProfile,
+        operation: OperationType,
+    ) -> Result<()> {
+        if operation == OperationType::Insert && profile.params.driver_id.as_str() == "mariadb" {
+            return Ok(());
+        }
+        self.require_write_profile(profile)
     }
 
     pub(crate) async fn transaction_profile(
@@ -512,7 +608,7 @@ impl AccessGuard {
 
     fn retire_session(&self, cached: CachedSession) -> Option<tokio::task::JoinHandle<()>> {
         let activity = Arc::clone(&cached.activity);
-        let idle = Arc::clone(&activity).try_write_owned().ok();
+        let idle = Arc::clone(&activity).try_lock_owned().ok();
         let was_idle = idle.is_some();
         let sessions = Arc::clone(&self.sessions);
         let queries = Arc::clone(&self.queries);
@@ -520,11 +616,53 @@ impl AccessGuard {
         let task = tokio::spawn(async move {
             let _idle = match idle {
                 Some(guard) => guard,
-                None => activity.write_owned().await,
+                None => activity.lock_owned().await,
             };
             close_session(&sessions, &queries, &cached).await;
         });
         was_idle.then_some(task)
+    }
+
+    fn retire_unpublished_mysql(&self, cached: &CachedSession, permit: Arc<OwnedSemaphorePermit>) {
+        let CachedSession {
+            connection_id,
+            session_id,
+            ..
+        } = *cached;
+        let sessions = Arc::clone(&self.sessions);
+        self.queries.remove_session(&session_id);
+        // Setup never published a lease. Keep its quota charged until Disconnect
+        // acknowledges closure, including if the original request was dropped.
+        tokio::spawn(async move {
+            let _permit = permit;
+            let handle = sessions.acquire(&session_id).await.ok();
+            close_unsettled_session(&sessions, connection_id, handle.as_ref()).await;
+        });
+    }
+}
+
+const SESSION_CLOSE_BUDGET: std::time::Duration = crate::tools::write_transaction::TERMINAL_BUDGET;
+
+async fn close_unsettled_session(
+    sessions: &SessionManager,
+    connection_id: ConnectionId,
+    mut handle: Option<&SessionHandle>,
+) {
+    loop {
+        match tokio::time::timeout(SESSION_CLOSE_BUDGET, sessions.disconnect(&connection_id)).await
+        {
+            Ok(Ok(_)) => return,
+            Ok(Err(error)) if error.code() == ErrorCode::SESSION_NOT_FOUND => return,
+            _ => tracing::debug!("MCP session cleanup is unconfirmed"),
+        }
+        if let Some(session) = handle
+            && tokio::time::timeout(SESSION_CLOSE_BUDGET, session.abort_isolated()).await
+                == Ok(true)
+        {
+            handle = None;
+        }
+        // Keep the quota charged until a retired connection is confirmed closed.
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
     }
 }
 
@@ -582,16 +720,6 @@ fn require_operation(document: &ProfileDocument, operation: OperationType) -> Re
     Ok(())
 }
 
-fn require_supported_profile(profile: &ConnectionProfile) -> Result<()> {
-    if !KNOWN_DRIVER_IDS.contains(&profile.params.driver_id.as_str()) {
-        return Err(Error::unsupported(
-            ErrorCode::CAPABILITY_UNSUPPORTED,
-            "This database driver has no verified MCP policy",
-        ));
-    }
-    Ok(())
-}
-
 fn require_bound_profile(
     document: &ProfileDocument,
     bound: &ConnectionProfile,
@@ -607,7 +735,17 @@ fn require_bound_profile(
         return Err(profile_changed());
     }
     require_operation(document, operation)?;
-    require_supported_profile(bound)
+    require_mcp_driver(bound)
+}
+
+fn require_mcp_driver(profile: &ConnectionProfile) -> Result<()> {
+    if !MCP_DRIVER_IDS.contains(&profile.params.driver_id.as_str()) {
+        return Err(Error::unsupported(
+            ErrorCode::CAPABILITY_UNSUPPORTED,
+            "MCP has no verified database policy for this driver",
+        ));
+    }
+    Ok(())
 }
 
 /// 连接授权 + 懒会话 + 并发许可的统一入口。
@@ -769,22 +907,29 @@ impl AccessService {
             .guard
             .authorize_profile(OperationType::Read, alias)
             .await?;
-        self.lease_session(&profile)
+        let permit = Arc::new(self.acquire_permit().await?);
+        self.lease_session(&profile, &permit)
             .await
             .map(|session| session.handle)
     }
 
-    async fn lease_session(&self, profile: &ConnectionProfile) -> Result<LeasedSession> {
+    async fn lease_session(
+        &self,
+        profile: &ConnectionProfile,
+        permit: &Arc<OwnedSemaphorePermit>,
+    ) -> Result<LeasedSession> {
         let slot = self.guard.slot(profile).ok_or_else(profile_changed)?;
         let _connect = slot.connect.lock().await;
-        self.guard
-            .reauthorize_profile(OperationType::Read, profile)
-            .await?;
         self.require_current_slot(profile, &slot)?;
         let lease = if let Some(lease) = self.cached_handle(&slot).await {
             lease
         } else {
-            self.connect_profile(profile, &slot).await?
+            // Waiting for the previous lease can outlive a profile revocation.
+            self.guard
+                .reauthorize_profile(OperationType::Read, profile)
+                .await?;
+            self.require_current_slot(profile, &slot)?;
+            self.connect_profile(profile, &slot, permit).await?
         };
         self.guard
             .reauthorize_profile(OperationType::Read, profile)
@@ -805,6 +950,7 @@ impl AccessService {
         &self,
         profile: &ConnectionProfile,
         slot: &Arc<Slot>,
+        permit: &Arc<OwnedSemaphorePermit>,
     ) -> Result<LeasedSession> {
         let profile_id = profile.profile_id;
         let summary = match self
@@ -820,11 +966,33 @@ impl AccessService {
                 return Err(error);
             }
         };
-        let cached = CachedSession {
-            connection_id: summary.connection_id,
-            session_id: summary.session_id,
-            activity: Arc::new(RwLock::new(())),
+        let mysql = summary.driver_id.as_str() == "mysql";
+        let mut pending = UnpublishedSession {
+            guard: &self.guard,
+            cached: Some(CachedSession {
+                connection_id: summary.connection_id,
+                session_id: summary.session_id,
+                activity: Arc::new(AsyncMutex::new(())),
+            }),
+            mysql_permit: mysql.then(|| Arc::clone(permit)),
         };
+        if mysql {
+            let handle = self.sessions.acquire(&summary.session_id).await?;
+            let setup = crate::tools::mysql::initialize_read_session(&handle);
+            let guarded = tokio::time::timeout(self.limits().query_timeout, setup)
+                .await
+                .unwrap_or_else(|_| {
+                    Err(Error::new(
+                        ErrorCode::MCP_QUERY_TIMEOUT,
+                        ErrorCategory::Timeout,
+                        "MySQL read session initialization timed out",
+                    ))
+                });
+            if let Err(error) = guarded {
+                slot.mark_failed(&error);
+                return Err(error);
+            }
+        }
         {
             // Publish only while this slot belongs to the active registry.
             let slots = self.guard.slots();
@@ -832,9 +1000,9 @@ impl AccessService {
                 .get(&profile_id)
                 .is_some_and(|current| Arc::ptr_eq(current, slot))
             {
+                let cached = pending.cached.take().ok_or_else(profile_changed)?;
                 slot.mark_connected(cached);
             } else {
-                self.guard.retire_session(cached);
                 return Err(profile_changed());
             }
         }
@@ -867,8 +1035,8 @@ impl AccessService {
         F: Fn(SessionHandle) -> Fut,
         Fut: std::future::Future<Output = Result<T>>,
     {
-        let _permit = self.acquire_permit().await?;
-        let lease = self.lease_session(profile).await?;
+        let permit = Arc::new(self.acquire_permit().await?);
+        let lease = self.lease_session(profile, &permit).await?;
         let session_id = lease.handle.summary().session_id;
         match Self::run_leased(lease, &operation).await {
             Ok(value) => Ok(value),
@@ -876,7 +1044,7 @@ impl AccessService {
                 tracing::warn!(profile_id = %profile.profile_id, code = %error.code(),
                     "The session is no longer valid. Reconnecting and retrying once");
                 self.invalidate_session(profile, &session_id).await;
-                Self::run_leased(self.lease_session(profile).await?, &operation).await
+                Self::run_leased(self.lease_session(profile, &permit).await?, &operation).await
             }
             Err(error) => Err(error),
         }
@@ -918,40 +1086,51 @@ impl AccessService {
         operation: F,
     ) -> Result<T>
     where
-        F: Fn(SessionHandle, std::time::Duration) -> Fut,
+        F: Fn(SqlSession, tokio::time::Instant) -> Fut,
         Fut: std::future::Future<Output = Result<T>>,
         C: Fn() -> Cancelled + Sync,
         Cancelled: std::future::Future<Output = ()> + Send,
     {
         let deadline = tokio::time::Instant::now() + self.limits().query_timeout;
-        let (_permit, profile, lease) = tokio::select! {
+        let profile = tokio::select! {
             biased;
-            () = cancel() => return Err(plan_cancelled()),
-            result = tokio::time::timeout_at(deadline, async {
-                let profile = self.guard.authorize_profile(OperationType::Read, alias).await?;
-                let permit = self.acquire_permit().await?;
-                let lease = self.lease_session(&profile).await?;
-                Ok::<_, Error>((permit, profile, lease))
-            }) => result.map_err(|_| plan_timeout())??,
+            () = cancel() => return Err(sql_cancelled()),
+            result = tokio::time::timeout_at(deadline, self.guard.authorize_profile(OperationType::Read, alias)) =>
+                result.map_err(|_| sql_timeout())??,
         };
-        let execute = |handle| {
-            operation(
-                handle,
-                deadline.saturating_duration_since(tokio::time::Instant::now()),
-            )
+        self.run_sql_on_profile(&profile, deadline, cancel, operation)
+            .await
+    }
+
+    pub(crate) async fn run_sql_on_profile<T, F, Fut, C, Cancelled>(
+        &self,
+        profile: &ConnectionProfile,
+        deadline: tokio::time::Instant,
+        cancel: &C,
+        operation: F,
+    ) -> Result<T>
+    where
+        F: Fn(SqlSession, tokio::time::Instant) -> Fut,
+        Fut: std::future::Future<Output = Result<T>>,
+        C: Fn() -> Cancelled + Sync,
+        Cancelled: std::future::Future<Output = ()> + Send,
+    {
+        let execute = || async {
+            let session = tokio::select! {
+                biased;
+                () = cancel() => return Err(sql_cancelled()),
+                result = tokio::time::timeout_at(deadline, async {
+                    let permit = Arc::new(self.acquire_permit().await?);
+                    let lease = self.lease_session(profile, &permit).await?;
+                    Ok::<_, Error>(SqlSession { lease: Some(lease), guard: Arc::clone(&self.guard), permit, query: None })
+                }) => result.map_err(|_| sql_timeout())??,
+            };
+            Ok::<_, Error>(operation(session, deadline).await)
         };
-        let session_id = lease.handle.summary().session_id;
-        match Self::run_leased(lease, &execute).await {
-            Err(error) if is_stale_session_error(&error) => {
-                self.invalidate_session(&profile, &session_id).await;
-                let lease = tokio::select! {
-                    biased;
-                    () = cancel() => return Err(plan_cancelled()),
-                    lease = tokio::time::timeout_at(deadline, self.lease_session(&profile)) =>
-                        lease.map_err(|_| plan_timeout())??,
-                };
-                Self::run_leased(lease, &execute).await
-            }
+        match execute().await? {
+            // A lost physical session is retired by its SQL owner. A retry obtains
+            // its own permit while that cleanup retains the original permit.
+            Err(error) if is_stale_session_error(&error) => execute().await?,
             result => result,
         }
     }
@@ -974,8 +1153,8 @@ impl AccessService {
             () = cancellation.cancelled() => return Err(metadata_cancelled()),
             result = tokio::time::timeout_at(deadline, async {
                 let profile = self.guard.authorize_profile(OperationType::Read, alias).await?;
-                let permit = self.acquire_permit().await?;
-                let lease = self.lease_session(&profile).await?;
+                let permit = Arc::new(self.acquire_permit().await?);
+                let lease = self.lease_session(&profile, &permit).await?;
                 Ok::<_, Error>((permit, lease))
             }) => result.map_err(|_| metadata_timeout())?.map_err(|error| sanitize_metadata_error(&error))?,
         };
@@ -987,7 +1166,9 @@ impl AccessService {
         let _cancel_on_drop = worker_cancellation.clone().drop_guard();
         let worker = tokio::spawn(async move {
             let _permit = permit;
-            let LeasedSession { handle, _activity } = lease;
+            let LeasedSession {
+                handle, _activity, ..
+            } = lease;
             let future = operation(handle.clone(), track.read.clone());
             tokio::pin!(future);
             let error = tokio::select! {
@@ -1049,9 +1230,7 @@ impl AccessService {
             ));
         }
         self.guard.reauthorize_profile(operation, &profile).await?;
-        if operation != OperationType::Insert {
-            self.require_write_profile(&profile)?;
-        }
+        self.guard.require_dml_profile(&profile, operation)?;
         let (lifecycle, permit) = tokio::select! {
             biased;
             () = cancelled.cancelled() => return Err(write_cancelled()),
@@ -1065,8 +1244,6 @@ impl AccessService {
         let guard = Arc::clone(&self.guard);
         let sessions = Arc::clone(&self.sessions);
         tokio::spawn(async move {
-            let _permit = permit;
-            let _lifecycle = lifecycle;
             guard.reauthorize_profile(operation, &profile).await?;
             let summary = tokio::select! {
                 biased;
@@ -1087,20 +1264,23 @@ impl AccessService {
                 },
                 Err(error) => Err(Error::new(error.code(), error.category(), "The write session is unavailable")),
             };
-            match tokio::time::timeout(
+            let retry_cleanup = match tokio::time::timeout(
                 crate::tools::write_transaction::TERMINAL_BUDGET,
                 sessions.disconnect(&summary.connection_id),
             )
             .await
             {
-                Ok(Ok(_)) => {}
-                Ok(Err(error)) => tracing::warn!(code = %error.code(), "MCP write session cleanup returned an error"),
-                Err(_) => {
-                    if let Ok(handle) = handle {
-                        handle.abort_isolated().await;
-                    }
-                    tracing::warn!("The MCP write session was removed from the manager, but cleanup timed out");
-                }
+                Ok(Ok(_)) => false,
+                Ok(Err(error)) if error.code() == ErrorCode::SESSION_NOT_FOUND => false,
+                _ => true,
+            };
+            if retry_cleanup {
+                tracing::warn!("MCP write session cleanup is continuing until closure is confirmed");
+                tokio::spawn(async move {
+                    let _permit = permit;
+                    let _lifecycle = lifecycle;
+                    close_unsettled_session(&sessions, summary.connection_id, handle.as_ref().ok()).await;
+                });
             }
             result
         })
@@ -1113,7 +1293,9 @@ impl AccessService {
         F: Fn(SessionHandle) -> Fut,
         Fut: std::future::Future<Output = Result<T>>,
     {
-        let LeasedSession { handle, _activity } = lease;
+        let LeasedSession {
+            handle, _activity, ..
+        } = lease;
         operation(handle).await
     }
 
@@ -1160,17 +1342,24 @@ impl AccessService {
         tracing::info!("All MCP sessions have been closed");
     }
 
-    async fn cached_handle(&self, slot: &Slot) -> Option<LeasedSession> {
-        // 连接槽的锁保证只有仍在缓存中的会话能拿到新租约。
+    async fn cached_handle(&self, slot: &Arc<Slot>) -> Option<LeasedSession> {
+        // Keep execution, cursor consumption and retirement exclusive per physical session.
         let cached = slot.cache()?;
-        let activity = cached.activity.try_read_owned().ok()?;
+        let activity = cached.activity.lock_owned().await;
+        if slot
+            .cache()
+            .is_none_or(|current| current.session_id != cached.session_id)
+        {
+            return None;
+        }
         if let Ok(handle) = self.sessions.acquire(&cached.session_id).await {
             Some(LeasedSession {
                 handle,
+                slot: Arc::clone(slot),
                 _activity: activity,
             })
         } else {
-            slot.clear();
+            slot.clear_if_current(cached.session_id);
             None
         }
     }
@@ -1182,7 +1371,7 @@ impl AccessService {
 /// 以及驱动自定义的 `*.session_closed`（SQLite 关闭后返回 `sqlite.session_closed`，
 /// 见 `crates/drivers/sqlite/src/session.rs:172-205`）。保守是刻意的：把语法错误也
 /// 当断连去重试，会让「同一条 SQL 跑两遍」成为默认行为。
-fn is_stale_session_error(error: &Error) -> bool {
+pub(crate) fn is_stale_session_error(error: &Error) -> bool {
     if error.code() == ErrorCode::SESSION_NOT_FOUND || error.code() == ErrorCode::TRANSPORT_FAILED {
         return true;
     }
@@ -1270,37 +1459,94 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn desktop_driver_without_mcp_policy_is_rejected_before_connecting() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let config = sqlite_config(&dir.path().join("test.db"));
-        let service = service(config, Arc::new(MemoryCredentialStore::new()));
-        let mut profile = service.store.list().unwrap().pop().unwrap();
-        profile.profile_id = Uuid::nil();
-        profile.revision = 0;
-        profile.name = "unavailable".to_owned();
+    async fn shared_profiles_without_an_mcp_policy_are_discoverable_but_cannot_execute() {
+        let dir = tempfile::tempdir().unwrap();
+        let service = service(
+            sqlite_config(&dir.path().join("test.db")),
+            Arc::new(MemoryCredentialStore::new()),
+        );
+        let mut profile = service.store.list().unwrap().remove(0);
+        profile.params.driver_id = sqarvo_driver_api::DriverId::new("postgresql").unwrap();
+        profile.params.host = "127.0.0.1".to_owned();
+        profile.params.port = 1;
+        profile.params.properties.clear();
         profile.file_path.clear();
-        profile.params = sqarvo_driver_api::ConnectionParams {
-            driver_id: sqarvo_driver_api::DriverId::new("postgresql").unwrap(),
-            host: "127.0.0.1".to_owned(),
-            port: 1,
-            database: Some("synthetic".to_owned()),
-            username: Some("fixture".to_owned()),
-            properties: std::collections::BTreeMap::new(),
-            credential_ref: None,
-            tls: sqarvo_driver_api::TlsMode::Disabled,
-            tls_server_name: None,
-        };
-        let profile = service
+        let revision = profile.revision;
+        let profile = service.store.save(profile, Some(revision)).unwrap();
+        let statuses = service.statuses().await.unwrap();
+        assert_eq!(statuses[0].driver_id, "postgresql");
+        assert_eq!(statuses[0].connection_status, "not_connected");
+        service
             .store
-            .save(profile, None)
-            .expect("save desktop profile");
+            .set_mcp_access(sqarvo_local_store::McpAccessPolicy {
+                enabled: true,
+                read_only: false,
+            })
+            .unwrap();
 
-        let error = service
-            .session(&profile.profile_id.to_string())
-            .await
-            .expect_err("an unverified MCP policy must prevent connecting");
-        assert_eq!(error.code(), ErrorCode::CAPABILITY_UNSUPPORTED);
+        for operation in [
+            OperationType::Read,
+            OperationType::Insert,
+            OperationType::Update,
+            OperationType::Delete,
+            OperationType::Ddl,
+        ] {
+            let error = service
+                .guard()
+                .authorize_profile(operation, "dev")
+                .await
+                .unwrap_err();
+            assert_eq!(error.code(), ErrorCode::CAPABILITY_UNSUPPORTED);
+            let error = service
+                .guard()
+                .reauthorize_profile(operation, &profile)
+                .await
+                .unwrap_err();
+            assert_eq!(error.code(), ErrorCode::CAPABILITY_UNSUPPORTED);
+        }
         assert_eq!(service.session_manager().active_count().await, 0);
+    }
+
+    #[tokio::test]
+    async fn mysql_writes_require_separate_revision_authorization_even_for_insert() {
+        let dir = tempfile::tempdir().unwrap();
+        let service = service(
+            sqlite_config(&dir.path().join("test.db")),
+            Arc::new(MemoryCredentialStore::new()),
+        );
+        let mut profile = service.store.list().unwrap().remove(0);
+        profile.params.driver_id = sqarvo_driver_api::DriverId::new("mysql").unwrap();
+        profile.params.host = "127.0.0.1".to_owned();
+        profile.params.port = 1;
+        profile.params.properties.clear();
+        profile.file_path.clear();
+        let revision = profile.revision;
+        let profile = service.store.save(profile, Some(revision)).unwrap();
+        service
+            .store
+            .set_mcp_access(sqarvo_local_store::McpAccessPolicy {
+                enabled: true,
+                read_only: false,
+            })
+            .unwrap();
+        let config = serde_json::json!({"mariadb_write_profiles": {profile.profile_id.to_string(): profile.revision}});
+        let access = AccessService::with_session_manager(
+            Arc::new(
+                crate::config::parse(&config.to_string())
+                    .unwrap()
+                    .validate()
+                    .unwrap(),
+            ),
+            Arc::clone(service.session_manager()),
+            service.store.clone(),
+        )
+        .unwrap();
+        let error = access
+            .run_write("dev", OperationType::Insert, |_| async { Ok(()) })
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), ErrorCode::CAPABILITY_UNSUPPORTED);
+        assert_eq!(access.session_manager().active_count().await, 0);
     }
 
     #[tokio::test]

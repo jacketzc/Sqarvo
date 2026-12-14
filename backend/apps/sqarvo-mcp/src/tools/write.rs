@@ -222,8 +222,10 @@ async fn preview(
         access
             .run_write_on_profile(profile, op, cancelled, move |handle| async move {
                 let deadline = tokio::time::Instant::now() + timeout;
-                let tx =
-                    write_transaction::begin(&handle, true, deadline, token.cancelled()).await?;
+                // MySQL enforces the read-only restriction even when explaining DML.
+                // This disposable preview can issue the generated plan, but only rolls back.
+                let read_only = handle.summary().driver_id.as_str() != "mysql";
+                let tx = write_transaction::begin(&handle, read_only, deadline, token.cancelled()).await?;
                 let query_id = QueryId::new();
                 let result = tokio::select! {
                     biased;
@@ -252,7 +254,7 @@ async fn preview(
                 {
                     return Err(Error::failed_precondition(
                         ErrorCode::MCP_INTERNAL,
-                        "The write preview could not confirm that the read-only transaction ended",
+                        "The write preview could not confirm that the preview transaction ended",
                     ));
                 }
                 result
@@ -500,6 +502,14 @@ async fn inspect_standalone(
     query_id: QueryId,
     preview: bool,
 ) -> Result<WriteScope> {
+    if handle.summary().driver_id.as_str() == "mysql" {
+        let scope = write_preflight::mysql(handle, plan, query_id).await?;
+        if preview && matches!(scope, WriteScope::Bounded(_)) {
+            super::mysql::verify_write_privileges(handle, plan, query_id).await?;
+            super::mysql::require_observable_write_diagnostics(handle, query_id).await?;
+        }
+        return Ok(scope);
+    }
     if let WriteAction::Insert(rows) = &plan.action {
         let columns = rows
             .first()
@@ -532,6 +542,7 @@ pub(super) async fn inspect(
     match handle.summary().driver_id.as_str() {
         "sqlite" => write_preflight::sqlite(handle, plan, query_id).await,
         "mariadb" => write_preflight::mariadb(handle, plan, query_id).await,
+        "mysql" => write_preflight::mysql(handle, plan, query_id).await,
         _ => Err(Error::unsupported(
             ErrorCode::CAPABILITY_UNSUPPORTED,
             "The driver does not support controlled writes",
