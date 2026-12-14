@@ -227,6 +227,10 @@ async fn preview(
         started,
     } = call;
     let op = plan.action.operation();
+    if profile.params.driver_id.as_str() == crate::policy::sqlserver::DRIVER_ID {
+        let error = crate::policy::sqlserver::unsupported();
+        return reject(&audit, record, op, started, error).await;
+    }
     let table = plan.table.clone();
     let timeout = access.limits().query_timeout;
     let database = plan.database.clone();

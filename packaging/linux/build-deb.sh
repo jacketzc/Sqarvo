@@ -59,7 +59,8 @@ command -v dpkg-shlibdeps >/dev/null || die "缺少 dpkg-shlibdeps（apt install
 if [ "$BUILD" = "1" ]; then
   step "构建后端（release）"
   ( cd "$REPO_ROOT/backend" && cargo build --locked --release \
-      -p sqarvo-backend-service -p sqarvo-mcp --features sqarvo-backend-service/odbc18 )
+      -p sqarvo-backend-service -p sqarvo-mcp \
+      --features sqarvo-backend-service/odbc18,sqarvo-mcp/odbc18 )
   step "构建前端（release）"
   ( cd "$REPO_ROOT/frontend/linux" && cargo build --locked --release )
 elif [ "$BUILD" = "0" ]; then
@@ -195,8 +196,8 @@ Description: 轻量原生数据库客户端（GTK4 + libadwaita）
  The Linux frontend uses GTK4, libadwaita and GtkSourceView, and talks to a local
  Rust backend over a Unix domain socket (gRPC).
  .
- 本包同时安装前端与后端；当前版本提供 SQLite 与 MariaDB 驱动、SQL 工作区、
- 对象树、DDL 查看与表数据浏览/编辑。Windows 与 macOS 前端尚未提供。
+ 本包安装桌面端、伴生后端与 MCP 服务。各数据库的功能范围见版本说明。
+ 使用 SQL Server 需要独立安装并注册 Microsoft ODBC Driver 18。
 EOF
 
 step "打包"

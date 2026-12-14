@@ -51,13 +51,51 @@ cd backend && cargo build -p sqarvo-mcp --release
 | `serverInfo.name` | `sqarvo-mcp` |
 | 协议版本 | 支持 `2024-11-05` / `2025-03-26` / `2025-11-25` 旧握手，以及 `2026-07-28` 的无握手 `_meta` 通道（详见架构文档 §9） |
 | 工具 | 13 个只读工具、4 个 V2 工具、4 个 V2.1 事务工具、6 个 V2.2 工具。`tools/list` 按 `enabled_tools` 筛选 |
-| 资源 | 1 个静态 + 3 个模板（`resources/list` / `resources/templates/list`） |
+| 资源 | 1 个静态资源和 3 个通用模板。启用 SQL Server 时增加带 Schema 的表资源模板 |
 | 写操作 | 通过独立的 V2、V2.1、V2.2 结构化入口，受全局访问策略和数据库权限约束 |
 | 审计 | 每次 `tools/call` 落 `audit.jsonl`，只记 SQL 指纹。资源的全局策略拒绝、名称歧义和版本冲突也会记录 |
 
 `tools/list` 与资源发现提供静态描述。工具调用和资源读取会检查共享档案的全局访问策略。
 SQL 查询按档案串行执行，跨档案的并发受进程级上限约束。运行中的 MCP 在请求边界重新读取
 共享档案和访问策略。工具、查询限额及受管 MariaDB 写入配置在启动时加载，修改 `mcp.json` 后需重启。
+
+### SQL Server（ODBC 18）
+
+使用 `cd backend && cargo build -p sqarvo-mcp --features odbc18` 构建。MCP 使用桌面保存的
+`sqlserver` 共享档案和系统凭据库，并通过现有 ODBC 18 驱动注册入口打开连接。
+缺少构建功能或本机驱动时，SQL Server 调用会返回错误。连接发现仍可列出共享档案。
+
+先用 `list_databases` 获取账号可访问的 Database。可指定 `page_size`，并将响应的 `next_page_token`
+传给下一次调用。用 `get_database_schema` 获取可见 Schema，此时省略 `schema` 和表过滤、详情参数。
+`database://{connection_alias}/{database}/schema` 也返回首批 Schema。资源截断且
+`get_database_schema` 已启用时，将 `next_page_token` 原样传给同一档案和 Database 的该工具，继续省略
+`schema`。工具禁用时资源仍可读，截断提示会说明续页不可用。
+SQL Server 的续页令牌绑定物理会话及发现范围，会话重连后从首页开始。
+传独立的 `database` 和 `schema` 给 `list_tables`、`describe_table`、
+`get_table_sample` 和表元数据工具。表与视图详情也可通过
+`database://{connection_alias}/{database}/{schema}/tables/{table}` 读取，各路径段分别编码。
+指定 `schema` 时，`get_database_schema` 在该 Schema 内分页，支持一个精确表名过滤条件。
+`overview` 的跨 Schema 表和视图计数为 `null`。表 DDL 标明重建来源，视图 DDL 只在驱动能取得定义时返回。
+数据库原生统计或约束等详情由 SPI 能力决定。
+
+`execute_readonly_query` 使用请求的 Database，省略时使用共享档案中指定的 Database。
+每次执行都在同一条物理会话中验证目标是 SQL Server 原生 `READ_ONLY` 的用户数据库，且当前没有事务。
+SQL Server 要求独占访问才可将数据库切回可写状态。
+[SQL Server 数据库选项](https://learn.microsoft.com/en-us/sql/t-sql/statements/alter-database-transact-sql-set-options)
+
+工具接收 T-SQL SELECT 的受限子集。数据源要写成 `schema.table`，账号需要实际 SELECT 权限以及
+SQL Server 所要求的完整行级安全策略可见性（`ALTER ANY SECURITY POLICY`）。仅接纳能确认的本地普通表。
+含计算列、CLR 列、FILESTREAM、CHECK 约束、Stretch 或启用行级安全的表，以及视图、同义词、外部表均拒绝。
+跨数据库引用、用户定义函数、表提示、INTO、多语句、CTE 和集合运算也会被拒绝。
+`get_table_sample` 使用同一保护，SQL Server 样本没有行顺序保证。
+SQL Server 查询、样本及元数据的截止时间涵盖同档案排队与全局许可等待。排队的同档案请求
+会在取得档案锁后申请全局许可。取消已在途的登录或读取时，调用可先返回，后台任务保留许可直至
+原生操作完成清理。分批读取期间退役的物理会话会在当前请求的清理阶段移除。
+`ApplicationIntent` 是路由参数。可写数据库仍可按账号权限读取元数据。
+[行级安全目录权限](https://learn.microsoft.com/en-us/sql/relational-databases/system-catalog-views/sys-security-predicates-transact-sql)
+[ODBC ApplicationIntent](https://learn.microsoft.com/en-us/sql/connect/odbc/odbc-driver-support-for-high-availability-disaster-recovery)
+
+SQL Server 的写入、写入预览、事务、结构变更和 EXPLAIN 调用返回不支持。DDL 定义读取属于元数据。
 
 ## 3. V1 只读工具
 
@@ -112,8 +150,11 @@ SQL 查询按档案串行执行，跨档案的并发受进程级上限约束。�
 | 参数 | 类型 | 必填 | 默认 | 说明 |
 |---|---|---|---|---|
 | `connection_alias` | string | 是 | — | 去空白后不得为空 |
+| `page_size` | integer | 否 | `0` | SQL Server 单页上限，`0` 使用服务端行数上限 |
+| `page_token` | string | 否 | — | SQL Server 上一页返回的 `next_page_token` |
 
-返回：`connection_alias`、`databases: [{name}]`、`count`、`truncated`。
+返回 `connection_alias`、`databases: [{name}]`、`count`、`truncated`。
+SQL Server 还有下一页时返回 `next_page_token`。
 
 - MariaDB 走 `information_schema.SCHEMATA`，可见性受账号权限约束（没权限的库不出现，不是报错）。
 - SQLite 返回 `main` / `temp` / `ATTACH` 出来的库。
@@ -130,7 +171,7 @@ SQL 查询按档案串行执行，跨档案的并发受进程级上限约束。�
 |---|---|---|---|---|
 | `connection_alias` | string | 是 | — | |
 | `database` | string | 是 | — | SQLite 用 `list_databases` 的 `main` / `temp` / 附加库 |
-| `schema` | string | 否 | `""` | **传非空值 → `capability.unsupported`**（两个内置驱动都没有独立 schema 层，绝不静默忽略） |
+| `schema` | string | SQL Server 必填 | `""` | MariaDB / SQLite 传非空值返回 `capability.unsupported` |
 
 返回：`connection_alias`、`database`、`tables: [{name, kind}]`、`count`、`truncated`。
 
@@ -144,7 +185,7 @@ SQL 查询按档案串行执行，跨档案的并发受进程级上限约束。�
 | 参数 | 类型 | 必填 | 默认 | 说明 |
 |---|---|---|---|---|
 | `connection_alias` / `database` / `table` | string | 是 | — | `table` 可以是视图名 |
-| `schema` | string | 否 | `""` | 非空 → `capability.unsupported` |
+| `schema` | string | SQL Server 必填 | `""` | MariaDB / SQLite 传非空值返回 `capability.unsupported` |
 
 返回：`connection_alias`、`database`、`table`、`columns: [ColumnDetail]`、
 `primary_key: [{name, position}]`、`has_primary_key`。
@@ -175,7 +216,7 @@ SQL 查询按档案串行执行，跨档案的并发受进程级上限约束。�
 | 参数 | 类型 | 必填 | 默认 | 说明 |
 |---|---|---|---|---|
 | `connection_alias` / `database` / `table` | string | 是 | — | |
-| `schema` | string | 否 | `""` | 非空 → `capability.unsupported` |
+| `schema` | string | SQL Server 必填 | `""` | MariaDB / SQLite 传非空值返回 `capability.unsupported` |
 
 返回保留 `connection_alias`、`database`、`table`、`indexes[].name`、`count`、`truncated`。
 索引条目增加 `unique`、`primary`、`index_type`、`origin` 和有序 `columns`。
@@ -188,17 +229,18 @@ UNIQUE 约束和主键。隐式索引单列在可选的 `implicit_indexes`，`co
 
 | 参数 | 类型 | 必填 | 默认 | 说明 |
 |---|---|---|---|---|
-| `connection_alias` / `database` / `table` | string | 是 | — | 表名按标识符交给驱动，**不拼 SQL** |
+| `connection_alias` / `database` / `table` | string | 是 | — | `table` 为单个表名 |
+| `schema` | string | SQL Server 必填 | `""` | SQL Server 表所在的独立 Schema |
 | `limit` | int64 | 否 | `0` | `0`=用服务端默认（`query_limits.max_rows`，出厂 200）；负数 → `mcp.invalid_argument`；超过硬上限（1000）按上限钳制 |
 
 返回：`connection_alias`、`database`、`table`、`columns`、`rows`（见 §4）、`row_count`、
 `truncated`、`truncated_reason`。
 
-- 顺序：有主键按主键升序；**无主键是不稳定顺序**（驱动声明，本版不提供 rowid 近似定位）。
+- MariaDB / SQLite 有主键时按主键升序，无主键时顺序不保证。SQL Server 样本顺序不保证。
 - 取数走驱动的 browse/分页通道并逐页累加，同时受行数与字节两条预算；「恰好取满且驱动说还有
   更多」才算截断，取满但没有更多时 `truncated=false`。
-- 限额：行 200 默认 / 1000 硬上限、单次 1 MiB。**该路径不套用 10 s 查询超时**：它走驱动的分页
-  浏览通道，没有外层计时器；边界由行数、字节、页大小（≤500）与进程级并发许可共同约束。
+- 限额为默认 200 行、最多 1000 行、单次 1 MiB。SQL Server 样本使用只读查询的执行超时。
+  MariaDB / SQLite 的驱动分页按行数、字节、页大小（≤500）与进程级并发限制执行。
 - 错误：`mcp.invalid_argument`、`mcp.connection_not_found` / `_denied`、
   `metadata.object_not_found`，以及驱动原样透出的结构类子码（如库/表不存在）。
 - 审计：`returned_rows=row_count`、`truncated` 记结果级截断。
@@ -280,14 +322,14 @@ UNIQUE 约束和主键。隐式索引单列在可选的 `implicit_indexes`，`co
 
 ## 5. 四类资源与 URI 编码契约
 
-`resources/list` 只播 1 个静态资源；3 个参数化模板由 `resources/templates/list` 播发。两者都
+`resources/list` 只播 1 个静态资源。模板由 `resources/templates/list` 播发。两者都
 **不发起数据库连接**。所有资源 MIME 类型都是 `application/json`。
 
 | URI | 内容（字段互不重复） | 触发连接？ |
 |---|---|---|
 | `database://connections` | `connections: [{connection_id, display_name, alias, driver_id, connection_status}]`、`count` | 否 |
 | `database://{connection_alias}/{database}/overview` | `connection_alias`、`driver_id`、`database_name`、`server_version`、`schema_support{has_schema_level, capabilities[]}`、`table_count`、`view_count`、`counts_truncated` | 是 |
-| `database://{connection_alias}/{database}/schema` | `database_name`、`object_count`、`by_kind{}`、`objects: [{name, kind, comment}]`、`truncated`、`guidance?` | 是 |
+| `database://{connection_alias}/{database}/schema` | `database_name`、`object_count`、`by_kind{}`、`objects: [{name, kind, comment}]`、`truncated`、`guidance?`、SQL Server 截断时的 `next_page_token` | 是 |
 | `database://{connection_alias}/{database}/tables/{table}` | `database`、`table`、`columns: [ColumnDetail]`、`column_count`、`primary_key[]`、`has_primary_key` | 是 |
 
 字段口径：
@@ -297,8 +339,8 @@ UNIQUE 约束和主键。隐式索引单列在可选的 `implicit_indexes`，`co
 - `counts_truncated=true` 的含义是「**因为超过单页上限 500，所以给不出精确计数**」，此时
   `table_count` / `view_count` 为 `null`——不是「计数为 0」也不是「数到 500」。驱动不支持过滤
   下推时同样给 `null`，但 `counts_truncated=false`（拿不到 ≠ 被截断，两种情况不合并）。
-- `schema` 的对象目录受驱动单页上限 **500** 约束，超出时 `truncated=true` 且带 `guidance`
-  指向 `list_tables` 工具；`by_kind` 只统计**当前页**，不是全库分布。
+- `schema` 的对象目录受驱动单页上限 **500** 约束，超出时 `truncated=true` 且带 `guidance`。
+  SQL Server 用 `get_database_schema` 续取 Schema。`by_kind` 只统计当前页。
 - `tables/{table}` 的列定义与 `describe_table` **逐字段一致**（同一份取数、同一套输出类型，
   等价性由测试钉死）。
 - **资源不受 `enabled_tools` 管辖**：那是工具面的开关，资源是另一条协议面。所以

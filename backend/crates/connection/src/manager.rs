@@ -540,10 +540,10 @@ impl SessionHandle {
         self.query_lifecycle.disconnecting.cancelled().await;
     }
 
-    /// Whether the session has stopped accepting Execute results.
+    /// Whether the manager or the physical driver has stopped admitting work.
     #[must_use]
     pub fn is_disconnecting(&self) -> bool {
-        self.query_lifecycle.disconnecting.is_cancelled()
+        self.query_lifecycle.disconnecting.is_cancelled() || self.session.is_retiring()
     }
 
     /// Await the driver's retirement notification without holding a session lock.
@@ -1095,6 +1095,20 @@ impl SessionHandle {
             .await
     }
 
+    /// List one metadata page with the caller's cancellation identity.
+    pub async fn list_children_for_read(
+        &self,
+        parent: Option<ObjectRef>,
+        filter: &ObjectFilter,
+        page: &PageRequest,
+        read: &MetadataRead,
+    ) -> Result<Page<ObjectNode>> {
+        let _guard = self.execution.lock().await;
+        self.metadata_provider()?
+            .list_children_for_read(parent, filter, page, read)
+            .await
+    }
+
     /// Read a child page and its supported batch properties under the session lock.
     ///
     /// # Errors
@@ -1137,6 +1151,12 @@ impl SessionHandle {
     pub async fn ddl(&self, object: &ObjectRef) -> Result<Ddl> {
         let _guard = self.execution.lock().await;
         self.metadata_provider()?.ddl(object).await
+    }
+
+    /// Read the DDL definition with the caller's cancellation identity.
+    pub async fn ddl_for_read(&self, object: &ObjectRef, read: &MetadataRead) -> Result<Ddl> {
+        let _guard = self.execution.lock().await;
+        self.metadata_provider()?.ddl_for_read(object, read).await
     }
 
     /// Return the physical session's read-only plan format.

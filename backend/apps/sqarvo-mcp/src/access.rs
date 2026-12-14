@@ -74,8 +74,11 @@ fn metadata_cancelled() -> Error {
 }
 
 fn sanitize_metadata_error(error: &Error) -> Error {
-    if error.code() == ErrorCode::PROFILE_REVISION_CONFLICT {
-        return profile_changed();
+    match error.code() {
+        ErrorCode::PROFILE_REVISION_CONFLICT => return profile_changed(),
+        ErrorCode::MCP_QUERY_TIMEOUT => return metadata_timeout(),
+        ErrorCode::QUERY_CANCELLED => return metadata_cancelled(),
+        _ => {}
     }
     let message = match error.category() {
         ErrorCategory::NotFound => {
@@ -84,6 +87,9 @@ fn sanitize_metadata_error(error: &Error) -> Error {
         ErrorCategory::PermissionDenied => {
             "The current connection does not have permission to read metadata"
         }
+        ErrorCategory::InvalidArgument if error.code() == ErrorCode::MCP_INVALID_ARGUMENT => {
+            "Check the database and schema arguments or pagination cursor"
+        }
         ErrorCategory::Unsupported => {
             "The current driver or object does not support this metadata read"
         }
@@ -91,6 +97,32 @@ fn sanitize_metadata_error(error: &Error) -> Error {
         _ => "Failed to read database metadata",
     };
     Error::new(error.code(), error.category(), message)
+}
+
+fn read_cancelled() -> Error {
+    Error::new(
+        ErrorCode::QUERY_CANCELLED,
+        ErrorCategory::Cancelled,
+        "The query request was canceled",
+    )
+}
+
+fn read_timeout() -> Error {
+    Error::new(
+        ErrorCode::MCP_QUERY_TIMEOUT,
+        ErrorCategory::Timeout,
+        "The query request timed out",
+    )
+}
+
+fn check_read_start(token: &CancellationToken, deadline: tokio::time::Instant) -> Result<()> {
+    if token.is_cancelled() {
+        return Err(read_cancelled());
+    }
+    if tokio::time::Instant::now() >= deadline {
+        return Err(read_timeout());
+    }
+    Ok(())
 }
 
 pub(crate) fn sql_cancelled() -> Error {
@@ -294,6 +326,12 @@ impl Drop for SqlSession {
     }
 }
 
+struct ReadAdmission {
+    slot: Arc<Slot>,
+    permit: Arc<OwnedSemaphorePermit>,
+    _serial: Option<tokio::sync::OwnedMutexGuard<()>>,
+}
+
 #[derive(Default)]
 struct SlotState {
     state: ConnectionState,
@@ -304,6 +342,7 @@ struct SlotState {
 struct Slot {
     /// 建连过程的互斥（只在这个档案修订内生效）。
     connect: AsyncMutex<()>,
+    sqlserver_operation: Arc<AsyncMutex<()>>,
     revision: u64,
     /// 状态 + 会话缓存。
     state: Mutex<SlotState>,
@@ -313,6 +352,7 @@ impl Slot {
     fn new(revision: u64) -> Self {
         Self {
             connect: AsyncMutex::new(()),
+            sqlserver_operation: Arc::default(),
             revision,
             state: Mutex::new(SlotState::default()),
         }
@@ -466,7 +506,7 @@ impl AccessGuard {
             .transpose()?;
         require_operation(&document, operation)?;
         if let Some(profile) = &profile {
-            require_mcp_driver(profile, scope)?;
+            require_mcp_driver(profile, operation, scope)?;
         }
         Ok(AuthorizedContext { document, profile })
     }
@@ -689,7 +729,11 @@ impl AccessGuard {
     fn disconnect(&self, slot: &Slot) -> Option<tokio::task::JoinHandle<()>> {
         let cached = {
             let mut state = slot.lock();
-            std::mem::take(&mut *state).session
+            let cached = state.session.take();
+            if cached.is_some() {
+                state.state = ConnectionState::NotConnected;
+            }
+            cached
         };
         self.retire_session(cached?)
     }
@@ -828,11 +872,22 @@ fn require_bound_profile(
         return Err(profile_changed());
     }
     require_operation(document, operation)?;
-    require_mcp_driver(bound, scope)
+    require_mcp_driver(bound, operation, scope)
 }
 
-fn require_mcp_driver(profile: &ConnectionProfile, scope: DriverScope) -> Result<()> {
+fn require_mcp_driver(
+    profile: &ConnectionProfile,
+    operation: OperationType,
+    scope: DriverScope,
+) -> Result<()> {
     let driver = profile.params.driver_id.as_str();
+    if driver == crate::policy::sqlserver::DRIVER_ID {
+        return if operation == OperationType::Read {
+            Ok(())
+        } else {
+            Err(crate::policy::sqlserver::unsupported())
+        };
+    }
     if MCP_DRIVER_IDS.contains(&driver)
         || (matches!(scope, DriverScope::ReadSql) && MCP_SQL_READ_DRIVER_IDS.contains(&driver))
         || (matches!(scope, DriverScope::WriteDml) && driver == "postgresql")
@@ -849,13 +904,14 @@ fn require_mcp_driver(profile: &ConnectionProfile, scope: DriverScope) -> Result
 ///
 /// #209/#210 只通过这里拿会话：任何工具都不允许自己 `connect`，否则授权与并发
 /// 限制都会被绕开。
+#[derive(Clone)]
 pub struct AccessService {
     config: Arc<ValidatedConfig>,
     sessions: Arc<SessionManager>,
     queries: Arc<QueryRegistry>,
     semaphore: Arc<Semaphore>,
     guard: Arc<AccessGuard>,
-    write_lifecycle: Arc<RwLock<()>>,
+    native_lifecycle: Arc<RwLock<()>>,
 }
 
 fn write_cancelled() -> Error {
@@ -873,6 +929,9 @@ impl AccessService {
     /// `spawn_blocking`；任务自身异常时退回「不可用」实现而不是让服务起不来——
     /// 与 `open_default_credential_store` 永不 panic、永不回退明文的约定一致（ADR 0012）。
     pub async fn assemble(config: Arc<ValidatedConfig>, store: ProfileStore) -> Result<Self> {
+        #[cfg(feature = "odbc18")]
+        let registry = Arc::new(DriverRegistry::with_odbc18());
+        #[cfg(not(feature = "odbc18"))]
         let registry = Arc::new(DriverRegistry::with_builtin_drivers());
         let credentials = match tokio::task::spawn_blocking(open_default_credential_store).await {
             Ok(store) => store,
@@ -917,7 +976,7 @@ impl AccessService {
             semaphore: Arc::new(Semaphore::new(limits.max_concurrency)),
             sessions,
             guard: Arc::new(guard),
-            write_lifecycle: Arc::new(RwLock::new(())),
+            native_lifecycle: Arc::new(RwLock::new(())),
         })
     }
 
@@ -1010,6 +1069,23 @@ impl AccessService {
             .map(|session| session.handle)
     }
 
+    async fn admit_read(&self, profile: &ConnectionProfile) -> Result<ReadAdmission> {
+        let slot = self.guard.slot(profile).ok_or_else(profile_changed)?;
+        // Wait for the SQL Server profile before taking a process-wide permit. Hold
+        // both through result collection and physical cleanup, including a retry.
+        let serial = if profile.params.driver_id.as_str() == crate::policy::sqlserver::DRIVER_ID {
+            Some(Arc::clone(&slot.sqlserver_operation).lock_owned().await)
+        } else {
+            None
+        };
+        let permit = self.acquire_permit().await?;
+        Ok(ReadAdmission {
+            slot,
+            permit: Arc::new(permit),
+            _serial: serial,
+        })
+    }
+
     async fn lease_session(
         &self,
         profile: &ConnectionProfile,
@@ -1017,18 +1093,32 @@ impl AccessService {
         scope: DriverScope,
     ) -> Result<LeasedSession> {
         let slot = self.guard.slot(profile).ok_or_else(profile_changed)?;
+        self.lease_session_checked(profile, &slot, permit, scope, &|| Ok(()))
+            .await
+    }
+
+    async fn lease_session_checked(
+        &self,
+        profile: &ConnectionProfile,
+        slot: &Arc<Slot>,
+        permit: &Arc<OwnedSemaphorePermit>,
+        scope: DriverScope,
+        check: &(impl Fn() -> Result<()> + Sync),
+    ) -> Result<LeasedSession> {
         let _connect = slot.connect.lock().await;
-        self.require_current_slot(profile, &slot)?;
-        let lease = if let Some(lease) = self.cached_handle(&slot).await {
+        check()?;
+        self.guard.reauthorize_read(profile, scope).await?;
+        self.require_current_slot(profile, slot)?;
+        let lease = if let Some(lease) = self.cached_handle(slot).await {
             lease
         } else {
-            // Waiting for the previous lease can outlive a profile revocation.
             self.guard.reauthorize_read(profile, scope).await?;
-            self.require_current_slot(profile, &slot)?;
-            self.connect_profile(profile, &slot, permit).await?
+            self.require_current_slot(profile, slot)?;
+            self.connect_profile(profile, slot, permit, check).await?
         };
         self.guard.reauthorize_read(profile, scope).await?;
-        self.require_current_slot(profile, &slot)?;
+        self.require_current_slot(profile, slot)?;
+        check()?;
         Ok(lease)
     }
 
@@ -1045,18 +1135,40 @@ impl AccessService {
         profile: &ConnectionProfile,
         slot: &Arc<Slot>,
         permit: &Arc<OwnedSemaphorePermit>,
+        check: &(impl Fn() -> Result<()> + Sync),
     ) -> Result<LeasedSession> {
+        check()?;
         let profile_id = profile.profile_id;
         let mut pending = match self.open_read_session(profile, permit, None).await {
             Ok(pending) => pending,
             Err(error) => {
+                let error = if profile.params.driver_id.as_str()
+                    == crate::policy::sqlserver::DRIVER_ID
+                    && error.code() == ErrorCode::DRIVER_NOT_FOUND
+                {
+                    Error::new(
+                        ErrorCode::DRIVER_NOT_FOUND,
+                        ErrorCategory::Unavailable,
+                        "SQL Server requires an MCP build with ODBC 18 support",
+                    )
+                } else {
+                    error
+                };
                 slot.mark_failed(&error);
                 tracing::warn!(%profile_id, code = %error.code(), category = %error.category(),
                     "Failed to establish the database connection");
                 return Err(error);
             }
         };
-        {
+        if let Err(error) = check() {
+            if let Some(cached) = pending.cached.take()
+                && let Some(cleanup) = self.guard.retire_session(cached)
+            {
+                let _ = cleanup.await;
+            }
+            return Err(error);
+        }
+        let orphan = {
             // Publish only while this slot belongs to the active registry.
             let slots = self.guard.slots();
             if slots
@@ -1065,9 +1177,16 @@ impl AccessService {
             {
                 let cached = pending.cached.take().ok_or_else(profile_changed)?;
                 slot.mark_connected(cached);
+                None
             } else {
-                return Err(profile_changed());
+                pending.cached.take()
             }
+        };
+        if let Some(cached) = orphan {
+            if let Some(cleanup) = self.guard.retire_session(cached) {
+                let _ = cleanup.await;
+            }
+            return Err(profile_changed());
         }
         tracing::info!(%profile_id, driver = %profile.params.driver_id, "Established a database connection on demand");
         self.cached_handle(slot).await.ok_or_else(profile_changed)
@@ -1177,9 +1296,9 @@ impl AccessService {
         F: Fn(SessionHandle) -> Fut,
         Fut: std::future::Future<Output = Result<T>>,
     {
-        let permit = Arc::new(self.acquire_permit().await?);
+        let admission = self.admit_read(profile).await?;
         let lease = self
-            .lease_session(profile, &permit, DriverScope::General)
+            .lease_session(profile, &admission.permit, DriverScope::General)
             .await?;
         let session_id = lease.handle.summary().session_id;
         match Self::run_leased(lease, &operation).await {
@@ -1189,13 +1308,79 @@ impl AccessService {
                     "The session is no longer valid. Reconnecting and retrying once");
                 self.invalidate_session(profile, &session_id).await;
                 Self::run_leased(
-                    self.lease_session(profile, &permit, DriverScope::General)
+                    self.lease_session(profile, &admission.permit, DriverScope::General)
                         .await?,
                     &operation,
                 )
                 .await
             }
             Err(error) => Err(error),
+        }
+    }
+
+    /// A SQL Server read owns its cache lease and permit until native cleanup settles.
+    pub(crate) async fn run_sqlserver_query<T, F, Fut>(
+        &self,
+        profile: ConnectionProfile,
+        deadline: tokio::time::Instant,
+        cancel: impl std::future::Future<Output = ()> + Send,
+        execute: F,
+    ) -> Result<T>
+    where
+        T: Send + 'static,
+        F: Fn(SessionHandle, tokio::time::Instant, CancellationToken) -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = Result<T>> + Send + 'static,
+    {
+        tokio::pin!(cancel);
+        let admission = tokio::select! {
+            biased;
+            () = &mut cancel => return Err(read_cancelled()),
+            () = tokio::time::sleep_until(deadline) => return Err(read_timeout()),
+            result = self.admit_read(&profile) => result?,
+        };
+        let token = CancellationToken::new();
+        let _cancel_on_drop = token.clone().drop_guard();
+        let access = self.clone();
+        let lifecycle = self.native_read_lifecycle()?;
+        let worker = tokio::spawn(async move {
+            let admission = admission;
+            let _lifecycle = lifecycle;
+            let mut retry = true;
+            loop {
+                let lease = access
+                    .lease_session_checked(
+                        &profile,
+                        &admission.slot,
+                        &admission.permit,
+                        DriverScope::General,
+                        &|| check_read_start(&token, deadline),
+                    )
+                    .await?;
+                let handle = lease.handle.clone();
+                let id = handle.summary().session_id;
+                let result = execute(handle.clone(), deadline, token.clone()).await;
+                drop(lease);
+                let stale = result.as_ref().is_err_and(is_stale_session_error);
+                if stale || handle.is_disconnecting() {
+                    access
+                        .settle_retired_sqlserver_session(
+                            &profile,
+                            &id,
+                            &handle.summary().connection_id,
+                        )
+                        .await;
+                }
+                if !stale || !retry {
+                    return result;
+                }
+                retry = false;
+            }
+        });
+        tokio::select! {
+            biased;
+            () = &mut cancel => Err(read_cancelled()),
+            () = tokio::time::sleep_until(deadline) => Err(read_timeout()),
+            result = worker => result.map_err(|_| Error::internal("The SQL Server read task failed"))?,
         }
     }
 
@@ -1248,6 +1433,9 @@ impl AccessService {
             result = tokio::time::timeout_at(deadline, self.guard.authorize_sql_profile(alias)) =>
                 result.map_err(|_| sql_timeout())??,
         };
+        if profile.params.driver_id.as_str() == crate::policy::sqlserver::DRIVER_ID {
+            return Err(crate::policy::sqlserver::unsupported());
+        }
         self.run_sql_on_profile(&profile, database, deadline, cancel, operation)
             .await
     }
@@ -1318,43 +1506,124 @@ impl AccessService {
         Fut: std::future::Future<Output = Result<T>> + Send + 'static,
     {
         let deadline = tokio::time::Instant::now() + self.limits().query_timeout;
-        let (permit, lease) = tokio::select! {
+        let profile = tokio::select! {
             biased;
             () = cancellation.cancelled() => return Err(metadata_cancelled()),
-            result = tokio::time::timeout_at(deadline, async {
-                let profile = self.guard.authorize_profile(OperationType::Read, alias).await?;
-                let permit = Arc::new(self.acquire_permit().await?);
-                let lease = self.lease_session(&profile, &permit, DriverScope::General).await?;
-                Ok::<_, Error>((permit, lease))
-            }) => result.map_err(|_| metadata_timeout())?.map_err(|error| sanitize_metadata_error(&error))?,
+            result = tokio::time::timeout_at(deadline, self.guard.authorize_profile(OperationType::Read, alias)) =>
+                result.map_err(|_| metadata_timeout())?.map_err(|error| sanitize_metadata_error(&error))?,
         };
-        let track = MetadataRegistration {
-            read: MetadataRead::new(self.queries.register(lease.handle.summary().session_id)?),
-            registry: Arc::clone(&self.queries),
+        self.metadata_on_profile_and_deadline(&profile, cancellation, deadline, operation)
+            .await
+    }
+
+    pub(crate) async fn run_metadata_on_profile<T, F, Fut>(
+        &self,
+        profile: &ConnectionProfile,
+        cancellation: &CancellationToken,
+        operation: F,
+    ) -> Result<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(SessionHandle, MetadataRead) -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = Result<T>> + Send + 'static,
+    {
+        let deadline = tokio::time::Instant::now() + self.limits().query_timeout;
+        self.metadata_on_profile_and_deadline(profile, cancellation, deadline, operation)
+            .await
+    }
+
+    async fn metadata_on_profile_and_deadline<T, F, Fut>(
+        &self,
+        profile: &ConnectionProfile,
+        cancellation: &CancellationToken,
+        deadline: tokio::time::Instant,
+        operation: F,
+    ) -> Result<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(SessionHandle, MetadataRead) -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = Result<T>> + Send + 'static,
+    {
+        let admission = tokio::select! {
+            biased;
+            () = cancellation.cancelled() => return Err(metadata_cancelled()),
+            () = tokio::time::sleep_until(deadline) => return Err(metadata_timeout()),
+            result = self.admit_read(profile) => result.map_err(|error| sanitize_metadata_error(&error))?,
         };
         let worker_cancellation = cancellation.child_token();
         let _cancel_on_drop = worker_cancellation.clone().drop_guard();
+        let access = self.clone();
+        let profile = profile.clone();
+        let sqlserver = profile.params.driver_id.as_str() == crate::policy::sqlserver::DRIVER_ID;
+        let lifecycle = sqlserver
+            .then(|| self.native_read_lifecycle())
+            .transpose()?;
         let worker = tokio::spawn(async move {
-            let _permit = permit;
-            let LeasedSession {
-                handle, _activity, ..
-            } = lease;
+            let admission = admission;
+            let _lifecycle = lifecycle;
+            let lease = if sqlserver {
+                access
+                    .lease_session_checked(
+                        &profile,
+                        &admission.slot,
+                        &admission.permit,
+                        DriverScope::General,
+                        &|| check_read_start(&worker_cancellation, deadline),
+                    )
+                    .await
+            } else {
+                tokio::select! {
+                    biased;
+                    () = worker_cancellation.cancelled() => return Err(metadata_cancelled()),
+                    () = tokio::time::sleep_until(deadline) => return Err(metadata_timeout()),
+                    result = access.lease_session(&profile, &admission.permit, DriverScope::General) => result,
+                }
+            }
+            .map_err(|error| sanitize_metadata_error(&error))?;
+            let track = MetadataRegistration {
+                read: MetadataRead::new(
+                    access.queries.register(lease.handle.summary().session_id)?,
+                ),
+                registry: Arc::clone(&access.queries),
+            };
+            let handle = &lease.handle;
             let future = operation(handle.clone(), track.read.clone());
             tokio::pin!(future);
-            let error = tokio::select! {
+            let outcome = tokio::select! {
                 biased;
-                () = tokio::time::sleep_until(deadline) => metadata_timeout(),
-                () = worker_cancellation.cancelled() => metadata_cancelled(),
-                result = &mut future => return result.map_err(|error| sanitize_metadata_error(&error)),
+                () = tokio::time::sleep_until(deadline) => Err(metadata_timeout()),
+                () = worker_cancellation.cancelled() => Err(metadata_cancelled()),
+                result = &mut future => Ok(result),
             };
-
-            // Keep the driver's operation pinned until the worker acknowledges completion.
-            // Dropping an MCP request must not release its concurrency slot early.
-            track.read.cancel();
-            let _ = track.registry.cancel(&track.read.id());
-            let _ = handle.cancel(&track.read.id()).await;
-            let _ = future.await;
-            Err(error)
+            let (native, interrupted) = match outcome {
+                Ok(native) => (native, None),
+                Err(error) => {
+                    // Keep the driver's operation pinned until it acknowledges completion.
+                    track.read.cancel();
+                    let _ = track.registry.cancel(&track.read.id());
+                    let _ = handle.cancel(&track.read.id()).await;
+                    (future.await, Some(error))
+                }
+            };
+            let retire = sqlserver
+                && (handle.is_disconnecting()
+                    || native.as_ref().is_err_and(is_stale_session_error));
+            let session = handle.summary().clone();
+            drop(lease);
+            if retire {
+                access
+                    .settle_retired_sqlserver_session(
+                        &profile,
+                        &session.session_id,
+                        &session.connection_id,
+                    )
+                    .await;
+            }
+            drop(track);
+            interrupted.map_or_else(
+                || native.map_err(|error| sanitize_metadata_error(&error)),
+                Err,
+            )
         });
         tokio::select! {
             biased;
@@ -1421,7 +1690,7 @@ impl AccessService {
             biased;
             () = cancelled.cancelled() => return Err(write_cancelled()),
             permits = async {
-                let lifecycle = self.write_lifecycle.clone().read_owned().await;
+                let lifecycle = self.native_lifecycle.clone().read_owned().await;
                 Ok::<_, Error>((lifecycle, self.acquire_permit().await?))
             } => permits?,
         };
@@ -1498,6 +1767,37 @@ impl AccessService {
         }
     }
 
+    fn native_read_lifecycle(&self) -> Result<tokio::sync::OwnedRwLockReadGuard<()>> {
+        let closing =
+            || Error::failed_precondition(ErrorCode::MCP_INTERNAL, "The MCP server is closing");
+        let lifecycle = self
+            .native_lifecycle
+            .clone()
+            .try_read_owned()
+            .map_err(|_| closing())?;
+        if self.semaphore.is_closed() {
+            return Err(closing());
+        }
+        Ok(lifecycle)
+    }
+
+    async fn settle_retired_sqlserver_session(
+        &self,
+        profile: &ConnectionProfile,
+        session_id: &SessionId,
+        connection_id: &ConnectionId,
+    ) {
+        self.invalidate_session(profile, session_id).await;
+        // A concurrent profile revision can remove the cache slot first. The
+        // original connection identity still joins the manager's native close.
+        self.queries.remove_session(session_id);
+        if let Err(error) = self.sessions.disconnect(connection_id).await
+            && error.code() != ErrorCode::SESSION_NOT_FOUND
+        {
+            tracing::debug!(code = %error.code(), "SQL Server session closure is unconfirmed");
+        }
+    }
+
     /// 取一个进程级并发许可；满了就排队等待（不是失败）。
     pub async fn acquire_permit(&self) -> Result<OwnedSemaphorePermit> {
         Arc::clone(&self.semaphore)
@@ -1515,7 +1815,7 @@ impl AccessService {
     /// 关闭全部会话并清理查询登记，供进程退出（EOF / SIGINT / SIGTERM）调用。
     pub async fn close_all(&self) {
         self.semaphore.close();
-        let _drained = self.write_lifecycle.write().await;
+        let _drained = self.native_lifecycle.write().await;
         let cleanup = {
             let _read = self.guard.profile_reads.lock().await;
             self.guard.closed.store(true, Ordering::Relaxed);
@@ -1538,15 +1838,21 @@ impl AccessService {
         {
             return None;
         }
-        if let Ok(handle) = self.sessions.acquire(&cached.session_id).await {
-            Some(LeasedSession {
+        match self.sessions.acquire(&cached.session_id).await {
+            Ok(handle) if !handle.is_disconnecting() => Some(LeasedSession {
                 handle,
                 slot: Arc::clone(slot),
                 _activity: activity,
-            })
-        } else {
-            slot.clear_if_current(cached.session_id);
-            None
+            }),
+            _ => {
+                // acquire() hides retiring sessions, but their connection IDs
+                // still identify SessionManager entries that need disconnect().
+                drop(activity);
+                if let Some(cleanup) = self.guard.disconnect(slot) {
+                    let _ = cleanup.await;
+                }
+                None
+            }
         }
     }
 }

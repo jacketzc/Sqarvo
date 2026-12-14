@@ -137,7 +137,9 @@ fn run_legacy_matrix_session(protocol_version: &str) {
         vec![
             sqarvo_mcp::resources::OVERVIEW_TEMPLATE,
             sqarvo_mcp::resources::SCHEMA_TEMPLATE,
-            sqarvo_mcp::resources::TABLE_TEMPLATE
+            sqarvo_mcp::resources::TABLE_TEMPLATE,
+            #[cfg(feature = "odbc18")]
+            sqarvo_mcp::resources::SCOPED_TABLE_TEMPLATE,
         ],
         "{templates}"
     );

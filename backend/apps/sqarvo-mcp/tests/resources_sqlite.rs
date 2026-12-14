@@ -288,7 +288,7 @@ async fn resources_are_listed_advertised_and_read_over_stdio() {
     assert_eq!(resources[0]["mimeType"], "application/json");
     assert!(resources[0]["description"].is_string());
 
-    // resources/templates/list：三个模板。
+    // 原有三个模板保持顺序。启用 ODBC 时声明额外的 SQL Server 模式作用域模板。
     let templates = server.request("resources/templates/list", &serde_json::json!({}));
     let templates = templates["result"]["resourceTemplates"]
         .as_array()
@@ -303,6 +303,8 @@ async fn resources_are_listed_advertised_and_read_over_stdio() {
             "database://{connection_alias}/{database}/overview",
             "database://{connection_alias}/{database}/schema",
             "database://{connection_alias}/{database}/tables/{table}",
+            #[cfg(feature = "odbc18")]
+            "database://{connection_alias}/{database}/{schema}/tables/{table}",
         ]
     );
     for template in templates {

@@ -227,6 +227,11 @@ async fn authorize(server: &ServerContext, call: &Call) -> Result<AuthorizedCont
             Some(call.request.alias.clone()),
         )
         .await?;
+    if auth.profile.as_ref().is_some_and(|profile| {
+        profile.params.driver_id.as_str() == crate::policy::sqlserver::DRIVER_ID
+    }) {
+        return Err(crate::policy::sqlserver::unsupported());
+    }
     Ok(auth)
 }
 

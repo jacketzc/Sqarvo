@@ -147,6 +147,10 @@ pub trait MetadataProvider: Send + Sync {
 
 MCP V2.3 新增有界对象目录页、字段属性、索引键项、外键、约束、原生对象定义和表统计。
 这些读取使用 `MetadataRead` 将同一逻辑请求的 Query ID 和取消状态传到会话 worker。
+SQL Server 的目录读取和 DDL 定义读取分别通过 `list_children_for_read` 和 `ddl_for_read` 将同一个
+请求 ID 交给 ODBC 操作。连续的 Database、Schema 和对象查找复用该 ID，每一步结算后才调度下一步。
+驱动通过 `DriverSession::is_retiring` 报告会话已停止接纳操作。SQL Server 在释放在途操作前发布退役状态，
+使取消分批读取的调用方能够在本次清理中移除该会话。
 缺少相应能力的驱动默认返回 `capability.unsupported`。旧 `ColumnMeta`、`ddl` 和
 `list_children` 仍服务 gRPC 及结果集。见 [ADR 0040](../decisions/0040-mcp-schema-intelligence.md)。
 

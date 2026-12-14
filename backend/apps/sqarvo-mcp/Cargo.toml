@@ -14,6 +14,9 @@ path = "src/main.rs"
 name = "sqarvo_mcp"
 path = "src/lib.rs"
 
+[features]
+odbc18 = ["sqarvo-drivers/odbc18"]
+
 # 依赖一次在此落齐：#207 / #208 两条并行泳道都不再改 workspace manifest，
 # lockfile 只在骨架提交里动一次（改动确认单 #1 §3/§8）。
 [dependencies]

@@ -174,6 +174,17 @@ impl Control {
             *slot = None;
         }
     }
+
+    fn settle_query(&self, worker: &Worker<'_>, operation: &Arc<Operation>) {
+        if worker.retired {
+            // Cancellation can observe the operation slot as empty before the
+            // worker sends its reply. Publish retirement before clearing that slot.
+            self.closed.store(true, Ordering::Release);
+        }
+        if !worker.has_results() {
+            self.release(operation);
+        }
+    }
 }
 
 pub(super) struct Session {
@@ -264,9 +275,7 @@ impl Session {
                             .collect(),
                     )
                 });
-                if !worker.has_results() {
-                    control.release(&current);
-                }
+                control.settle_query(worker, &current);
                 result
             },
             closed,
@@ -580,9 +589,7 @@ impl DriverSession for Session {
                     return Err(missing_result());
                 }
                 let result = worker.fetch(index, cursor.as_deref(), rows, &operation);
-                if !worker.has_results() {
-                    control.release(&operation);
-                }
+                control.settle_query(worker, &operation);
                 result
             },
             closed,
@@ -606,6 +613,10 @@ impl DriverSession for Session {
 
     fn retire_unsettled_operation(&self) {
         self.retire();
+    }
+
+    fn is_retiring(&self) -> bool {
+        self.control.closed.load(Ordering::Acquire)
     }
 
     async fn wait_unsettled_operation_retired(&self) -> bool {

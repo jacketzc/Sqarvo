@@ -255,7 +255,9 @@ impl SqarvoMcpServer {
         let call =
             ToolCall::from_request(self.context(), &request, schema::LIST_DATABASES_TOOL_NAME)
                 .with_target(&params.connection_alias, None);
-        match schema::list_databases(self.context().access(), &params).await {
+        match schema::list_databases_with_cancel(self.context().access(), &params, &request.ct)
+            .await
+        {
             Ok(output) => {
                 call.succeeded(Some(output.count), Some(output.truncated))
                     .await?;
@@ -278,7 +280,7 @@ impl SqarvoMcpServer {
         let params = params.0;
         let call = ToolCall::from_request(self.context(), &request, schema::LIST_TABLES_TOOL_NAME)
             .with_target(&params.connection_alias, optional_trimmed(&params.database));
-        match schema::list_tables(self.context().access(), &params).await {
+        match schema::list_tables_with_cancel(self.context().access(), &params, &request.ct).await {
             Ok(output) => {
                 call.succeeded(Some(output.count), Some(output.truncated))
                     .await?;
@@ -461,8 +463,8 @@ impl SqarvoMcpServer {
     }
 
     #[tool]
-    /// 读取一页表数据样本（有主键按主键升序，无主键为不稳定顺序）。标识符引用由驱动完成，
-    /// 不拼接 SQL。limit 省略/0 用服务端默认（200），硬上限 1000；单次结果另有 1 MiB 上限。
+    /// 读取一页表数据样本。SQL Server 需要 schema，采用只读查询策略且不保证样本顺序。
+    /// limit 省略/0 用服务端默认（200），硬上限 1000；单次结果另有 1 MiB 上限。
     /// truncated 是结果级截断（行数或字节）；被截断的单元格输出为
     /// {"truncated":true,"type":...,"value":...} 对象，短值是裸 JSON 值，二者可区分。
     /// 同一连接上的调用串行执行。
@@ -475,7 +477,8 @@ impl SqarvoMcpServer {
         let call =
             ToolCall::from_request(self.context(), &request, query::GET_TABLE_SAMPLE_TOOL_NAME)
                 .with_target(&params.connection_alias, optional_trimmed(&params.database));
-        match query::get_table_sample(self.context().access(), &params).await {
+        let cancel = request_cancel_factory(&request);
+        match query::get_table_sample_with_cancel(self.context().access(), &params, &cancel).await {
             Ok(output) => {
                 call.succeeded(Some(output.row_count), Some(output.truncated))
                     .await?;
@@ -493,6 +496,7 @@ impl SqarvoMcpServer {
     /// 超时会请求取消数据库查询。`truncated` / `truncated_reason` 是结果级截断；
     /// 单元格级截断见 `{"truncated":true,...}` 对象。`database` 非空时先切库再执行
     /// （驱动不支持切库会返回 `capability.unsupported`）。同一连接串行执行。
+    /// SQL Server requires a natively `READ_ONLY` user database and accepts a restricted SELECT subset.
     async fn execute_readonly_query(
         &self,
         params: Parameters<query::ExecuteReadonlyQueryParams>,

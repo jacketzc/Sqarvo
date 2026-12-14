@@ -513,6 +513,17 @@ impl MetadataProvider for Session {
         filter: &ObjectFilter,
         page: &PageRequest,
     ) -> Result<Page<ObjectNode>> {
+        self.list_children_for_read(parent, filter, page, &read_id())
+            .await
+    }
+
+    async fn list_children_for_read(
+        &self,
+        parent: Option<ObjectRef>,
+        filter: &ObjectFilter,
+        page: &PageRequest,
+        read: &MetadataRead,
+    ) -> Result<Page<ObjectNode>> {
         if let Some(parent) = &parent {
             check_session(self.session_id(), parent)?;
         }
@@ -522,7 +533,7 @@ impl MetadataProvider for Session {
         let filter = filter.clone();
         let page = page.clone();
         self.auxiliary(
-            read_id(),
+            read.clone(),
             move |worker, op| list.read(worker, op, &filter, &page, key),
             closed,
         )?
@@ -571,9 +582,13 @@ impl MetadataProvider for Session {
     }
 
     async fn ddl(&self, object: &ObjectRef) -> Result<Ddl> {
+        self.ddl_for_read(object, &read_id()).await
+    }
+
+    async fn ddl_for_read(&self, object: &ObjectRef, read: &MetadataRead) -> Result<Ddl> {
         let target = Target::new(self.session_id(), object)?;
         self.auxiliary(
-            read_id(),
+            read.clone(),
             move |worker, op| {
                 let id = target.id(worker, op)?;
                 if target.kind == ObjectKind::Table {

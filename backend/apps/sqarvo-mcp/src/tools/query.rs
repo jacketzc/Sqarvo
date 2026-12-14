@@ -17,7 +17,8 @@
 //! `Cell.truncated` 上（输出成 `{"truncated":true,...}` 对象），不会被压进同一个布尔。
 
 use std::future::Future;
-use std::time::Instant;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -25,11 +26,11 @@ use sqarvo_common::{Error, ErrorCategory, ErrorCode, QueryId, Result};
 use sqarvo_connection::SessionHandle;
 use sqarvo_driver_api::{
     BrowseOptions, ColumnMeta, ExecuteRequest, ExecutionStart, MAX_PAGE_SIZE, ObjectKind,
-    ObjectRef, PageRequest, QualifiedName,
+    ObjectRef, PageRequest, QualifiedName, driver::QueryCancellation,
 };
 
 use crate::access::{
-    AccessService, SqlSession, is_stale_session_error, sql_cancelled, sql_timeout,
+    AccessService, OperationType, SqlSession, is_stale_session_error, sql_cancelled, sql_timeout,
 };
 use crate::policy;
 use crate::tools::value::RowBudget;
@@ -70,8 +71,11 @@ pub struct GetTableSampleParams {
     pub connection_alias: String,
     /// 数据库名。
     pub database: String,
-    /// 表名（标识符引用由驱动完成，不拼接 SQL）。
+    /// 表名，作为单独的标识符。
     pub table: String,
+    /// Independent schema name, required for SQL Server.
+    #[serde(default)]
+    pub schema: String,
     /// 行数上限；`0`（缺省）用服务端默认值（200），超过硬上限（1000）按上限钳制。
     #[serde(default)]
     pub limit: i64,
@@ -99,24 +103,74 @@ pub struct TableSampleOutput {
     pub truncated_reason: String,
 }
 
-/// 读取一页表数据样本。顺序由驱动决定（有主键按主键升序，无主键为不稳定顺序）。
+/// 读取一页表数据样本。SQL Server 不保证样本顺序。
 pub async fn get_table_sample(
     access: &AccessService,
     params: &GetTableSampleParams,
 ) -> Result<TableSampleOutput> {
+    get_table_sample_with_cancel(access, params, &|| std::future::pending::<()>()).await
+}
+
+pub(crate) async fn get_table_sample_with_cancel<C, F>(
+    access: &AccessService,
+    params: &GetTableSampleParams,
+    cancel: &C,
+) -> Result<TableSampleOutput>
+where
+    C: Fn() -> F + Sync,
+    F: Future<Output = ()> + Send,
+{
     ensure_enabled(access, GET_TABLE_SAMPLE_TOOL_NAME)?;
     let alias = require_non_empty(&params.connection_alias, "connection_alias")?;
     let database = require_non_empty(&params.database, "database")?;
     let table = require_non_empty(&params.table, "table")?;
     let limit = effective_row_limit(params.limit, access.limits())?;
     let max_bytes = access.limits().max_result_bytes;
-    let data = access
-        .run(alias, |handle| {
-            let database = database.to_owned();
-            let table = table.to_owned();
-            async move { sample(&handle, &database, &table, limit, max_bytes).await }
-        })
+    let deadline = tokio::time::Instant::now() + access.limits().query_timeout;
+    let profile = tokio::select! {
+        biased;
+        () = cancel() => return Err(sql_cancelled()),
+        result = tokio::time::timeout_at(deadline, access.guard().authorize_profile(OperationType::Read, alias)) =>
+            result.map_err(|_| sql_timeout())??,
+    };
+    let data = if profile.params.driver_id.as_str() == policy::sqlserver::DRIVER_ID {
+        let schema = require_non_empty(&params.schema, "schema")?;
+        let checked = policy::sqlserver::check(&policy::sqlserver::sample_select(schema, table)?)?;
+        let native_proof = checked.native_proof(database)?;
+        let result = run_sqlserver(
+            access,
+            profile,
+            SqlServerRunRequest {
+                sql: checked.checked.sql,
+                database: database.to_owned(),
+                max_rows: limit,
+                max_bytes,
+                native_proof,
+            },
+            deadline,
+            cancel(),
+        )
         .await?;
+        SampleData {
+            columns: result.columns,
+            rows: result.rows,
+            rows_len: result.row_count,
+            truncated: result.truncated,
+            truncated_reason: result.truncated_reason,
+        }
+    } else {
+        if !params.schema.trim().is_empty() {
+            return Err(Error::unsupported(
+                ErrorCode::CAPABILITY_UNSUPPORTED,
+                "Use the database argument to scope table samples for this driver",
+            ));
+        }
+        access
+            .run_on_profile(&profile, |handle| async move {
+                sample(&handle, database, table, limit, max_bytes).await
+            })
+            .await?
+    };
     Ok(TableSampleOutput {
         connection_alias: alias.to_owned(),
         database: database.to_owned(),
@@ -288,6 +342,35 @@ where
         result = tokio::time::timeout_at(deadline, access.guard().authorize_sql_profile(alias)) =>
             result.map_err(|_| sql_timeout())??,
     };
+    if profile.params.driver_id.as_str() == policy::sqlserver::DRIVER_ID {
+        let database = if params.database.trim().is_empty() {
+            profile.params.database.clone().filter(|name| !name.trim().is_empty())
+                .ok_or_else(|| Error::invalid_argument(ErrorCode::MCP_INVALID_ARGUMENT,
+                    "SQL Server MCP queries need a database argument or a database in the shared profile"))?
+        } else {
+            params.database.trim().to_owned()
+        };
+        let checked = policy::sqlserver::check(sql)?;
+        let native_proof = checked.native_proof(&database)?;
+        let data = run_sqlserver(
+            access,
+            profile,
+            SqlServerRunRequest {
+                sql: checked.checked.sql,
+                database,
+                max_rows: limits.max_rows,
+                max_bytes: limits.max_result_bytes,
+                native_proof,
+            },
+            deadline,
+            cancel(),
+        )
+        .await?;
+        return Ok(ExecuteOutcome {
+            output: data.into_output(),
+            fingerprint: checked.checked.fingerprint.sha256_hex,
+        });
+    }
     let checked = match profile.params.driver_id.as_str() {
         "mysql" => policy::check_mysql_readonly(sql)?,
         "postgresql" => policy::postgresql::check_readonly(sql)?,
@@ -329,11 +412,90 @@ where
     })
 }
 
+#[derive(Clone)]
+struct SqlServerRunRequest {
+    sql: String,
+    database: String,
+    max_rows: u32,
+    max_bytes: u64,
+    native_proof: String,
+}
+
+async fn run_sqlserver(
+    access: &AccessService,
+    profile: sqarvo_local_store::ConnectionProfile,
+    request: SqlServerRunRequest,
+    deadline: tokio::time::Instant,
+    cancel: impl Future<Output = ()> + Send,
+) -> Result<QueryData> {
+    let queries = Arc::clone(access.queries());
+    access
+        .run_sqlserver_query(profile, deadline, cancel, move |handle, deadline, token| {
+            let queries = Arc::clone(&queries);
+            let request = request.clone();
+            async move {
+                let id = queries.register(handle.summary().session_id)?;
+                let started = Instant::now();
+                let max_rows = request.max_rows.max(1);
+                let query = async {
+                    let mut statement = execute_request(id, request.sql, max_rows.min(128));
+                    statement.timeout =
+                        Some(deadline.saturating_duration_since(tokio::time::Instant::now()));
+                    let execution = execute_with_native_proof(
+                        &handle,
+                        statement,
+                        Some(&request.database),
+                        request.native_proof,
+                        deadline,
+                    )
+                    .await?;
+                    collect(
+                        &handle,
+                        &id,
+                        execution,
+                        max_rows,
+                        max_rows.min(128),
+                        request.max_bytes,
+                        true,
+                    )
+                    .await
+                };
+                let result = tokio::select! {
+                    biased;
+                    () = token.cancelled() => Err(sql_cancelled()),
+                    () = tokio::time::sleep_until(deadline) => Err(sql_timeout()),
+                    result = query => result,
+                };
+                if result.as_ref().is_err_and(|error| {
+                    matches!(
+                        error.code(),
+                        ErrorCode::QUERY_CANCELLED | ErrorCode::MCP_QUERY_TIMEOUT
+                    )
+                }) {
+                    let _ = handle.cancel(&id).await;
+                }
+                let _ = handle.close_query(&id).await;
+                let _ = queries.complete(&id);
+                result.map(|rows| QueryData {
+                    columns: rows.columns,
+                    rows: rows.rows,
+                    row_count: rows.row_count,
+                    truncated: rows.truncated,
+                    truncated_reason: rows.truncated_reason,
+                    execution_time_ms: i64::try_from(started.elapsed().as_millis())
+                        .unwrap_or(i64::MAX),
+                })
+            }
+        })
+        .await
+}
+
 // ---------------------------------------------------------------------------
 // 共用执行内核（EXPLAIN 也走这里）
 // ---------------------------------------------------------------------------
 
 /// 一次只读 SQL 执行的参数。
+#[derive(Clone)]
 pub(crate) struct SqlRunRequest {
     /// Whether the statement is a driver-native plan.
     pub(crate) explain: bool,
@@ -395,6 +557,54 @@ pub(crate) fn execute_request(query_id: QueryId, sql: String, max_rows: u32) -> 
 /// 结果行数上限（`usize`），与 `max_rows` 同源。
 fn row_cap(max_rows: u32) -> usize {
     usize::try_from(max_rows).unwrap_or(usize::MAX)
+}
+
+async fn execute_with_native_proof(
+    handle: &SessionHandle,
+    mut request: ExecuteRequest,
+    catalog: Option<&str>,
+    proof: String,
+    deadline: tokio::time::Instant,
+) -> Result<ExecutionStart> {
+    let id = request.query_id;
+    let mut lease = handle.lock_query().await?;
+    let proof = lease
+        .execute(
+            ExecuteRequest {
+                timeout: request.timeout,
+                ..execute_request(id, proof, 2)
+            },
+            catalog,
+            QueryCancellation::new(id),
+        )
+        .await;
+    let proof = match proof {
+        Ok(proof) => {
+            lease.discard(&id).await?;
+            lease.settled();
+            proof
+        }
+        Err(error) => {
+            lease.settled();
+            return Err(error);
+        }
+    };
+    policy::sqlserver::verify_native_proof(&proof)?;
+    // An explicit READ_ONLY database needs exclusive access to become writable. The
+    // same live connection stays in that database from proof through query dispatch.
+    request.timeout = Some(deadline.saturating_duration_since(tokio::time::Instant::now()));
+    if request.timeout == Some(Duration::ZERO) {
+        return Err(Error::new(
+            ErrorCode::MCP_QUERY_TIMEOUT,
+            ErrorCategory::Timeout,
+            "The SQL Server query timed out during native verification",
+        ));
+    }
+    let result = lease
+        .execute(request, None, QueryCancellation::new(id))
+        .await;
+    lease.settled();
+    result
 }
 
 /// Execute, collect and release the cursor under one deadline. An unfinished
@@ -719,6 +929,7 @@ mod tests {
             get_table_sample(
                 &access,
                 &GetTableSampleParams {
+                    schema: String::new(),
                     connection_alias: "dev".to_owned(),
                     database: "main".to_owned(),
                     table: "t".to_owned(),
@@ -760,6 +971,7 @@ mod tests {
             get_table_sample(
                 &access,
                 &GetTableSampleParams {
+                    schema: String::new(),
                     connection_alias: "nope".to_owned(),
                     database: "main".to_owned(),
                     table: "t".to_owned(),
@@ -782,6 +994,7 @@ mod tests {
             get_table_sample(
                 &access,
                 &GetTableSampleParams {
+                    schema: String::new(),
                     connection_alias: "dev".to_owned(),
                     database: String::new(),
                     table: "t".to_owned(),
@@ -793,6 +1006,7 @@ mod tests {
             get_table_sample(
                 &access,
                 &GetTableSampleParams {
+                    schema: String::new(),
                     connection_alias: "dev".to_owned(),
                     database: "main".to_owned(),
                     table: String::new(),
@@ -804,6 +1018,7 @@ mod tests {
             get_table_sample(
                 &access,
                 &GetTableSampleParams {
+                    schema: String::new(),
                     connection_alias: "dev".to_owned(),
                     database: "main".to_owned(),
                     table: "t".to_owned(),

@@ -58,12 +58,14 @@ use sqarvo_common::{Error, ErrorCategory, ErrorCode, Result};
 use sqarvo_connection::SessionHandle;
 use sqarvo_driver_api::{
     MAX_PAGE_SIZE, ObjectFilter, ObjectKind, ObjectRef, PageRequest, QualifiedName,
+    metadata::MetadataRead,
 };
 use tokio_util::sync::CancellationToken;
 
-use crate::access::AccessService;
+use crate::access::{AccessService, OperationType};
 use crate::tools::schema::{
-    ColumnDetail, PrimaryKeyColumnView, primary_key_columns, read_table_columns,
+    ColumnDetail, GET_DATABASE_SCHEMA_TOOL_NAME, PrimaryKeyColumnView, primary_key_columns,
+    read_table_columns, schema_discovery_token, sqlserver,
 };
 
 /// 资源 URI 的 scheme 前缀。
@@ -80,6 +82,10 @@ pub const SCHEMA_TEMPLATE: &str = "database://{connection_alias}/{database}/sche
 
 /// `database://{connection_alias}/{database}/tables/{table}` 模板。
 pub const TABLE_TEMPLATE: &str = "database://{connection_alias}/{database}/tables/{table}";
+
+/// Table resource for a driver with an independent schema namespace.
+pub const SCOPED_TABLE_TEMPLATE: &str =
+    "database://{connection_alias}/{database}/{schema}/tables/{table}";
 
 /// 所有资源的 MIME 类型：结构化 JSON。
 pub const MIME_TYPE: &str = "application/json";
@@ -214,6 +220,17 @@ pub enum ResourceRequest {
         /// 表/视图名（已解码，可含 `/`、`%`、空格、中文）。
         table: String,
     },
+    /// A table or view in an explicitly named schema.
+    ScopedTable {
+        /// Connection alias.
+        alias: String,
+        /// Database name.
+        database: String,
+        /// Schema name.
+        schema: String,
+        /// Table or view name.
+        table: String,
+    },
 }
 
 /// 解析资源 URI：先按原始 `/` 拆段，再逐段解码一次，最后判断形状。
@@ -232,9 +249,9 @@ pub fn parse(uri: &str) -> Result<ResourceRequest> {
             "The resource URI contains an empty path segment (extra or missing /). All path segments must be nonempty",
         ));
     }
-    if raw_segments.len() > 4 {
+    if raw_segments.len() > 5 {
         return Err(uri_error(
-            "The resource URI has too many path segments. The longest form is database://{alias}/{database}/tables/{table}",
+            "The resource URI has too many path segments. The longest form is database://{alias}/{database}/{schema}/tables/{table}",
         ));
     }
     let mut segments = Vec::with_capacity(raw_segments.len());
@@ -256,6 +273,14 @@ pub fn parse(uri: &str) -> Result<ResourceRequest> {
             database: database.clone(),
             table: table.clone(),
         }),
+        [alias, database, schema, prefix, table] if prefix == "tables" => {
+            Ok(ResourceRequest::ScopedTable {
+                alias: alias.clone(),
+                database: database.clone(),
+                schema: schema.clone(),
+                table: table.clone(),
+            })
+        }
         _ => Err(uri_error(
             "Unrecognized resource URI. Supported forms: database://connections,\n             database://{connection_alias}/{database}/overview, …/schema, and\n             database://{connection_alias}/{database}/tables/{table}",
         )),
@@ -282,7 +307,7 @@ pub fn list() -> Vec<Resource> {
     ]
 }
 
-/// `resources/templates/list` 的内容：三个参数化资源。
+/// `resources/templates/list` 的参数化资源。ODBC 构建还会声明模式作用域模板。
 ///
 /// 模板里的变量（`{connection_alias}` / `{database}` / `{table}`）按 RFC 6570 简单
 /// 展开：取值必须**逐段** percent-encode（[`encode_segment`]），因此表名里的 `/`
@@ -299,7 +324,7 @@ pub fn templates() -> Vec<ResourceTemplate> {
         ResourceTemplate::new(SCHEMA_TEMPLATE, "database-schema")
             .with_title("Database object catalog")
             .with_description(
-                "Object catalog: database_name, object_count, by_kind, and objects (table or view name, kind, and\n                 comment). Per-table column details are omitted. More than 500 objects sets truncated=true.",
+                "Object catalog. SQL Server lists database schemas. Other drivers list table and view names. Per-table column details are omitted.",
             )
             .with_mime_type(MIME_TYPE),
         ResourceTemplate::new(TABLE_TEMPLATE, "database-table")
@@ -307,6 +332,11 @@ pub fn templates() -> Vec<ResourceTemplate> {
             .with_description(
                 "Table schema: column definitions (name, ordinal, type, nullability, default, character set, and collation) and\n                 primary key columns. Percent-encode the `{table}` segment, including spaces, `/`, `%`, and non-ASCII characters.",
             )
+            .with_mime_type(MIME_TYPE),
+        #[cfg(feature = "odbc18")]
+        ResourceTemplate::new(SCOPED_TABLE_TEMPLATE, "database-scoped-table")
+            .with_title("Table or view in a SQL Server schema")
+            .with_description("Column definitions and primary key for a SQL Server table or view. Percent-encode each path segment independently.")
             .with_mime_type(MIME_TYPE),
     ]
 }
@@ -403,6 +433,9 @@ pub struct SchemaPayload {
     /// 截断时的分页指引；未截断时不出现。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub guidance: Option<String>,
+    /// SQL Server schema discovery continuation for `get_database_schema`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_page_token: Option<String>,
 }
 
 /// `database://{alias}/{database}/tables/{table}` 的内容。
@@ -440,22 +473,38 @@ pub struct ResourcePayload {
 /// 流程：解析 URI → 按资源类型经 [`AccessService`] 授权并取数 → 序列化 →
 /// 检查整体大小。授权（alias 是否存在/启用）一律发生在解码之后。
 pub async fn read(access: &AccessService, uri: &str) -> Result<ResourcePayload> {
+    read_with_cancel(access, uri, &CancellationToken::new()).await
+}
+
+pub(crate) async fn read_with_cancel(
+    access: &AccessService,
+    uri: &str,
+    cancellation: &CancellationToken,
+) -> Result<ResourcePayload> {
     let request = parse(uri)?;
     let json = match &request {
         ResourceRequest::Connections => {
             to_json(&connections(access).await.map_err(authorization_error)?)?
         }
         ResourceRequest::Overview { alias, database } => {
-            to_json(&overview(access, alias, database).await?)?
+            to_json(&overview(access, alias, database, cancellation).await?)?
         }
         ResourceRequest::Schema { alias, database } => {
-            to_json(&schema(access, alias, database).await?)?
+            to_json(&schema(access, alias, database, cancellation).await?)?
         }
         ResourceRequest::Table {
             alias,
             database,
             table,
-        } => to_json(&table_payload(access, alias, database, table).await?)?,
+        } => to_json(&table_payload(access, alias, database, None, table, cancellation).await?)?,
+        ResourceRequest::ScopedTable {
+            alias,
+            database,
+            schema,
+            table,
+        } => to_json(
+            &table_payload(access, alias, database, Some(schema), table, cancellation).await?,
+        )?,
     };
     let size = u64::try_from(json.len()).unwrap_or(u64::MAX);
     let limit = access.limits().max_result_bytes;
@@ -501,13 +550,49 @@ pub async fn connections(access: &AccessService) -> Result<ConnectionsPayload> {
     Ok(ConnectionsPayload { connections, count })
 }
 
+// SQL Server's catalog resources share the same operation ID as their native
+// ODBC metadata calls. Other engines retain their existing resource readers.
+async fn read_catalog<T, F, Fut>(
+    access: &AccessService,
+    alias: &str,
+    cancellation: &CancellationToken,
+    read: F,
+) -> Result<T>
+where
+    T: Send + 'static,
+    F: Fn(SessionHandle, Option<MetadataRead>) -> Fut + Send + Sync + 'static,
+    Fut: std::future::Future<Output = Result<T>> + Send + 'static,
+{
+    let profile = access
+        .guard()
+        .authorize_profile(OperationType::Read, alias)
+        .await?;
+    if profile.params.driver_id.as_str() == crate::policy::sqlserver::DRIVER_ID {
+        access
+            .run_metadata_on_profile(&profile, cancellation, move |handle, id| {
+                read(handle, Some(id))
+            })
+            .await
+    } else {
+        access
+            .run_on_profile(&profile, |handle| read(handle, None))
+            .await
+    }
+}
+
 /// `…/overview`：库级摘要。
-async fn overview(access: &AccessService, alias: &str, database: &str) -> Result<OverviewPayload> {
+async fn overview(
+    access: &AccessService,
+    alias: &str,
+    database: &str,
+    cancellation: &CancellationToken,
+) -> Result<OverviewPayload> {
     let alias = alias.to_owned();
     let database_name = database.to_owned();
-    let (driver_id, capabilities, tables, views) = access
-        .run(&alias, |handle| {
-            let database = database_name.clone();
+    let database = database_name.clone();
+    let (driver_id, capabilities, tables, views) =
+        read_catalog(access, &alias, cancellation, move |handle, read| {
+            let database = database.clone();
             async move {
                 let summary = handle.summary();
                 let driver_id = summary.driver_id.as_str().to_owned();
@@ -516,6 +601,25 @@ async fn overview(access: &AccessService, alias: &str, database: &str) -> Result
                     .iter()
                     .map(|name| (*name).to_owned())
                     .collect();
+                if let Some(read) = read {
+                    handle
+                        .list_children_for_read(
+                            Some(sqlserver::database_ref(&handle, &database)),
+                            &ObjectFilter::none(),
+                            &PageRequest {
+                                page_size: 1,
+                                page_token: None,
+                            },
+                            &read,
+                        )
+                        .await?;
+                    return Ok((
+                        driver_id,
+                        capabilities,
+                        ObjectCount::unknown(),
+                        ObjectCount::unknown(),
+                    ));
+                }
                 let tables = count_objects(&handle, &database, ObjectKind::Table).await?;
                 let views = count_objects(&handle, &database, ObjectKind::View).await?;
                 Ok((driver_id, capabilities, tables, views))
@@ -546,6 +650,15 @@ struct ObjectCount {
     truncated: bool,
 }
 
+impl ObjectCount {
+    fn unknown() -> Self {
+        Self {
+            count: None,
+            truncated: false,
+        }
+    }
+}
+
 /// 经 `list_children_filtered` 一次统计某类对象。
 ///
 /// 驱动没有实现过滤下推时返回 `capability.unsupported`——那不是故障，而是
@@ -572,31 +685,50 @@ async fn count_objects(
             };
             Ok(ObjectCount { count, truncated })
         }
-        Err(error) if error.code() == ErrorCode::CAPABILITY_UNSUPPORTED => Ok(ObjectCount {
-            count: None,
-            truncated: false,
-        }),
+        Err(error) if error.code() == ErrorCode::CAPABILITY_UNSUPPORTED => {
+            Ok(ObjectCount::unknown())
+        }
         Err(error) => Err(error),
     }
 }
 
 /// `…/schema`：对象目录（表/视图名 + 种类）。
-async fn schema(access: &AccessService, alias: &str, database: &str) -> Result<SchemaPayload> {
+async fn schema(
+    access: &AccessService,
+    alias: &str,
+    database: &str,
+    cancellation: &CancellationToken,
+) -> Result<SchemaPayload> {
     let alias = alias.to_owned();
     let database_name = database.to_owned();
-    let (driver_id, page) = access
-        .run(&alias, |handle| {
-            let database = database_name.clone();
-            async move {
-                let driver_id = handle.summary().driver_id.as_str().to_owned();
-                let page = handle
+    let database = database_name.clone();
+    let page_size = access.limits().max_rows.min(MAX_PAGE_SIZE);
+    let (driver_id, page) = read_catalog(access, &alias, cancellation, move |handle, read| {
+        let database = database.clone();
+        async move {
+            let driver_id = handle.summary().driver_id.as_str().to_owned();
+            let page = if let Some(read) = read {
+                handle
+                    .list_children_for_read(
+                        Some(sqlserver::database_ref(&handle, &database)),
+                        &ObjectFilter::none(),
+                        &PageRequest {
+                            page_size,
+                            page_token: None,
+                        },
+                        &read,
+                    )
+                    .await?
+            } else {
+                handle
                     .list_children(Some(catalog_ref(&handle, &database)), &first_page())
-                    .await?;
-                Ok((driver_id, page))
-            }
-        })
-        .await
-        .map_err(authorization_error)?;
+                    .await?
+            };
+            Ok((driver_id, page))
+        }
+    })
+    .await
+    .map_err(authorization_error)?;
 
     let objects: Vec<ObjectEntry> = page
         .items
@@ -613,6 +745,19 @@ async fn schema(access: &AccessService, alias: &str, database: &str) -> Result<S
         *counter = counter.saturating_add(1);
     }
     let truncated = page.truncated || page.next_page_token.is_some();
+    let sqlserver = driver_id == crate::policy::sqlserver::DRIVER_ID;
+    let schema_tool_enabled = access
+        .config()
+        .tools()
+        .allows(GET_DATABASE_SCHEMA_TOOL_NAME);
+    let next_page_token = if sqlserver && schema_tool_enabled {
+        page.next_page_token
+            .as_deref()
+            .map(|token| schema_discovery_token(&alias, &database_name, token))
+            .transpose()?
+    } else {
+        None
+    };
     Ok(SchemaPayload {
         connection_alias: alias,
         driver_id,
@@ -621,7 +766,13 @@ async fn schema(access: &AccessService, alias: &str, database: &str) -> Result<S
         by_kind,
         objects,
         truncated,
-        guidance: truncated.then(|| PAGINATION_GUIDANCE.to_owned()),
+        guidance: truncated.then(|| match (sqlserver, next_page_token.is_some()) {
+            (true, true) => "Continue with get_database_schema using this database and next_page_token. Omit schema while listing schemas.".to_owned(),
+            (true, false) if !schema_tool_enabled => "Additional schemas were omitted. Schema continuation is disabled in the tool configuration.".to_owned(),
+            (true, false) => "The SQL Server schema listing was truncated without a continuation token.".to_owned(),
+            (false, _) => PAGINATION_GUIDANCE.to_owned(),
+        }),
+        next_page_token,
     })
 }
 
@@ -630,18 +781,31 @@ async fn table_payload(
     access: &AccessService,
     alias: &str,
     database: &str,
+    schema: Option<&str>,
     table: &str,
+    cancellation: &CancellationToken,
 ) -> Result<TablePayload> {
     let alias = alias.to_owned();
     let database_name = database.to_owned();
     let table_name = table.to_owned();
+    let schema = schema.map(str::to_owned);
     let (columns, primary_key) = access
-        .run_metadata(&alias, &CancellationToken::new(), {
+        .run_metadata(&alias, cancellation, {
             let database = database_name.clone();
             let table = table_name.clone();
-            move |handle, read| {
-                let object = table_ref(&handle, &database, &table);
-                read_table_columns(handle, object, read)
+            move |handle, read| async move {
+                let object = if sqlserver::applies(&handle) {
+                    sqlserver::table_ref(&handle, &database, schema.as_deref(), &table, &read)
+                        .await?
+                } else if schema.is_some() {
+                    return Err(Error::unsupported(
+                        ErrorCode::CAPABILITY_UNSUPPORTED,
+                        "This driver does not support schema-scoped table resources",
+                    ));
+                } else {
+                    table_ref(&handle, &database, &table)
+                };
+                read_table_columns(handle, object, read).await
             }
         })
         .await

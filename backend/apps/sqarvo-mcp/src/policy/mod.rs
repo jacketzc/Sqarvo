@@ -18,6 +18,7 @@ pub(crate) mod ddl;
 mod fingerprint;
 mod mysql;
 pub(crate) mod postgresql;
+pub(crate) mod sqlserver;
 pub mod write;
 
 pub(crate) use fingerprint::sha256_hex;

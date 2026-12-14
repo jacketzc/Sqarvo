@@ -862,6 +862,9 @@ mod tests {
 
     #[test]
     fn builtin_drivers_have_an_explicit_mcp_policy() {
+        #[cfg(feature = "odbc18")]
+        let registry = sqarvo_drivers::DriverRegistry::with_odbc18();
+        #[cfg(not(feature = "odbc18"))]
         let registry = sqarvo_drivers::DriverRegistry::with_builtin_drivers();
         let drivers = registry.descriptors();
         let allowed = crate::access::MCP_DRIVER_IDS;
@@ -871,6 +874,9 @@ mod tests {
             .into_iter()
             .chain(crate::access::MCP_SQL_READ_DRIVER_IDS)
             .collect();
+        if cfg!(feature = "odbc18") {
+            policies.push(crate::policy::sqlserver::DRIVER_ID);
+        }
         policies.sort_unstable();
         assert_eq!(ids, policies);
         for legacy_id in KNOWN_DRIVER_IDS {

@@ -816,6 +816,12 @@ pub trait DriverSession: Send + Sync {
     /// the session execution lease when an ordinary query cannot be settled.
     fn retire_unsettled_operation(&self) {}
 
+    /// Whether the driver has permanently stopped admitting work on this session.
+    /// Drivers publish this before acknowledging the operation that caused retirement.
+    fn is_retiring(&self) -> bool {
+        false
+    }
+
     /// Wait for the native owner of a retired query session to exit.
     /// Returns false if the driver provides no completion notification.
     async fn wait_unsettled_operation_retired(&self) -> bool {
