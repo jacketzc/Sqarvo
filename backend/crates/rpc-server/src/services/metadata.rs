@@ -18,7 +18,7 @@
 //! # 会话执行锁（#69、#83）
 //!
 //! 四个查询 RPC 都经会话层方法在**执行锁内**调用驱动：
-//! [`SessionHandle::list_children_filtered`](sqarvo_connection::SessionHandle::list_children_filtered)、
+//! [`SessionHandle::list_children_checked`](sqarvo_connection::SessionHandle::list_children_checked)、
 //! [`SessionHandle::columns`](sqarvo_connection::SessionHandle::columns)、
 //! [`SessionHandle::primary_key`](sqarvo_connection::SessionHandle::primary_key)、
 //! [`SessionHandle::ddl`](sqarvo_connection::SessionHandle::ddl)。
@@ -116,9 +116,9 @@ impl MetadataService for MetadataServiceImpl {
             )
         } else {
             let page = handle
-                .list_children_filtered(
+                .list_children_checked(
                     parent,
-                    &filter,
+                    (!filter.is_empty()).then_some(&filter),
                     &page_request,
                     request.require_no_transaction,
                 )

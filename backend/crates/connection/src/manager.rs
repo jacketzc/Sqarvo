@@ -1241,8 +1241,7 @@ impl SessionHandle {
         parent: Option<ObjectRef>,
         page: &PageRequest,
     ) -> Result<Page<ObjectNode>> {
-        let _guard = self.execution.lock().await;
-        self.metadata_provider()?.list_children(parent, page).await
+        self.list_children_checked(parent, None, page, false).await
     }
 
     /// 在会话执行锁内按过滤条件列出元数据子节点（`ListNodes.filter`，#82）。
@@ -1261,14 +1260,24 @@ impl SessionHandle {
         parent: Option<ObjectRef>,
         filter: &ObjectFilter,
         page: &PageRequest,
+    ) -> Result<Page<ObjectNode>> {
+        self.list_children_checked(parent, Some(filter), page, false)
+            .await
+    }
+
+    /// List metadata with an optional filter and optionally require a session without a transaction.
+    pub async fn list_children_checked(
+        &self,
+        parent: Option<ObjectRef>,
+        filter: Option<&ObjectFilter>,
+        page: &PageRequest,
         require_no_transaction: bool,
     ) -> Result<Page<ObjectNode>> {
         let _guard = self.lock_for_metadata(require_no_transaction).await?;
         let provider = self.metadata_provider()?;
-        if filter.is_empty() {
-            provider.list_children(parent, page).await
-        } else {
-            provider.list_children_filtered(parent, filter, page).await
+        match filter {
+            Some(filter) => provider.list_children_filtered(parent, filter, page).await,
+            None => provider.list_children(parent, page).await,
         }
     }
 
