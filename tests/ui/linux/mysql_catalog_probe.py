@@ -364,9 +364,14 @@ def test_mysql_established_tab_close_recovers_original_session(mysql_ui):
     ops.close_current_query_tab(frame, discard_sql=True)
     A.wait_until(lambda: native_fixture(fixture, statement).strip() == "0", 15,
                  "the original established session has closed")
-    changes = inst.log_text()[offset:]
-    assert "[qa.reply] established tab Disconnect was not dispatched" in changes
-    assert "已按原连接确认关闭现有会话" in changes
+    A.wait_until(
+        lambda: (
+            "[qa.reply] established tab Disconnect was not dispatched" in inst.log_text()[offset:]
+            and "已按原连接确认关闭现有会话" in inst.log_text()[offset:]
+        ),
+        15,
+        "the worker confirms disconnect on the original connection",
+    )
 
 
 def test_mysql_view_preview_hidden_when_initial_catalog_binding_fails(mysql_ui):
