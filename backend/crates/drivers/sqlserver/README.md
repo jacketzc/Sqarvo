@@ -28,7 +28,7 @@ FreeTDS 探针核对 `Servername=d04_fixture` 实际配置段中的回环地址�
 
 FreeTDS 在三个版本上均将 `SQL_ATTR_MAX_LENGTH=128` 改回 `0` 并返回 `01S02`。用户批次中放宽 `TEXTSIZE` 后，32 MiB 字段依旧在原生层完整分配。单用 `SET TEXTSIZE 128` 会把 1024 字节源值的 128 字节返回值报告为完整字段，后续用户 SQL 可以再修改该会话设置。这两条路径均未满足可识别截断和端到端内存限制。 [ODBC 截断语义](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetdata-function?view=sql-server-ver17)
 
-维护者授权后，在隔离 Ubuntu 26.04 amd64 容器安装 Microsoft ODBC Driver `18.7.2.1-1` 与 unixODBC `2.3.14-1`。Sql Server Developer `15.0.4520.7`、`16.0.4335.5`、`17.0.5075.4` 均通过 TLS 证书反例、查询取消、十万行顺序读取、精确 MONEY/DECIMAL、Unicode 和事务夹具。Wide ODBC 调用保留 Unicode，DECIMAL 文本可省略前导零且保留 38 位小数。读取 32 MiB VARBINARY 的 128 字节前缀后，RSS 峰值增加 464–508 KiB。读取 32 MiB NVARCHAR 的有界前缀并前进到下一结果集，峰值增加 524–552 KiB。`SQL_ATTR_MAX_LENGTH=128` 仍返回 `01S02` 并改为 8000，继续保留该项失败。应用路径需读取原生截断标志并自行限制输出缓冲。此证据覆盖原生依赖，Driver SPI 和应用验收另行验证。[Microsoft ODBC 安装说明](https://learn.microsoft.com/en-us/sql/connect/odbc/linux/installing-the-microsoft-odbc-driver-for-sql-server-on-linux)
+维护者授权后，在隔离 Ubuntu 26.04 amd64 容器安装 Microsoft ODBC Driver `18.7.2.1-1` 与 unixODBC `2.3.14-1`。复验先逐实例断言 `ProductVersion`。SQL Server Developer `15.0.4520.7`、`16.0.4335.5`、`17.0.5075.4` 均通过未知 CA 与错名拒绝、普通会话 `encrypt_option=TRUE`、查询取消、十万行顺序读取、精确 MONEY/DECIMAL、Unicode 和事务夹具。Wide ODBC 调用保留 Unicode，DECIMAL 文本可省略前导零且保留 38 位小数。两类 LOB 的原生长度均为 32 MiB，前缀明确标记截断。读取 VARBINARY 的 128 字节前缀后，RSS 峰值增加 392–456 KiB。读取 NVARCHAR 的有界前缀并前进到下一结果集，峰值增加 520–548 KiB。初轮 2025 标签误用 2019 端口，原日志留存，仅使用精确复验作为三版本证据。`SQL_ATTR_MAX_LENGTH=128` 在已观测的初轮返回 `01S02` 并改为 8000。应用路径需读取原生截断标志并自行限制输出缓冲。此证据覆盖原生依赖，Driver SPI 和应用验收另行验证。[Microsoft ODBC 安装说明](https://learn.microsoft.com/en-us/sql/connect/odbc/linux/installing-the-microsoft-odbc-driver-for-sql-server-on-linux)
 
 结果行迭代通过后仍需用 Driver SPI 验证分页、背压及中断。当前证据不足以开放任一候选。
 

@@ -333,6 +333,27 @@ fn first_column(conn: &Connection<'_>, sql: &str) -> String {
 }
 
 #[test]
+#[ignore = "requires the fixture's expected SQL Server product version"]
+fn verifies_exact_fixture_version() {
+    let fixture = Fixture::load();
+    let env = checked(Environment::new(), "create ODBC environment");
+    let conn = checked(
+        connect(&env, &fixture, fixture.tls_name.as_deref()),
+        "connect ODBC fixture",
+    );
+    let version = first_column(
+        &conn,
+        "SELECT CAST(SERVERPROPERTY('ProductVersion') AS varchar(40))",
+    );
+    assert_eq!(version, required("D04_SQLSERVER_VERSION"));
+    assert_eq!(first_column(&conn, "SELECT DB_NAME()"), fixture.database);
+    println!(
+        "verified SQL Server {version} on loopback port {}",
+        fixture.port
+    );
+}
+
+#[test]
 #[ignore = "requires the disposable SQL Server fixture with FreeTDS configured to trust its CA"]
 fn rejects_wrong_tls_hostname() {
     let fixture = Fixture::load();
@@ -574,6 +595,10 @@ fn does_not_materialize_the_entire_native_lob() {
     );
     assert_eq!(prefix.as_bytes(), Some(&[b'x'; 128][..]));
     assert!(!prefix.is_complete());
+    assert_eq!(
+        prefix.indicator(),
+        odbc_api::buffers::Indicator::Length(common::LOB_BYTES)
+    );
     let growth = common::peak_resident_kib().saturating_sub(before);
     println!(
         "32 MiB VARBINARY(MAX) with a 128-byte SQLGetData buffer peak resident growth: {growth} KiB"
@@ -610,6 +635,10 @@ fn bounds_native_utf16_lob_through_result_set_transition() {
         checked(row.get_data(1, &mut prefix), "read bounded UTF-16 prefix");
         assert_eq!(prefix.as_slice(), Some(&[0x6c49; 64][..]));
         assert!(!prefix.is_complete());
+        assert_eq!(
+            prefix.indicator(),
+            odbc_api::buffers::Indicator::Length(common::LOB_BYTES)
+        );
     }
     let mut next = checked(cursor.more_results(), "discard unread Unicode LOB").unwrap();
     let mut row = checked(next.next_row(), "fetch following result set").unwrap();
