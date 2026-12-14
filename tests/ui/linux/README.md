@@ -245,6 +245,11 @@ SQARVO_UI_BIN=/absolute/path/to/sqarvo-desktop SQARVO_BACKEND_BIN=/absolute/path
 计划取消、确认后保存和独立查询会话读回，以及系统库、不可用 DDL 和不完整主键的保护。
 仅运行原基础用例 `test_mysql_catalog_and_transaction_choices` 时可沿用基础夹具。
 
+验证过期计划、失败切库和首次视图读取失败时，在两份私有 JSON 中填写 `fixture_admin`。
+该值是专用于对应一次性实例的可执行客户端绝对路径。客户端接收回环端口作为首个参数，
+从标准输入读取 SQL，以无列标题的批处理模式返回原生结果。探针仅修改合成表并撤销结构增量
+夹具中两个负向库的 `SELECT` 权限。缺少客户端时这三个场景会跳过，完整验收需要执行。
+
 ## S27 表结构设计器
 
 `scripts/run-ui-tests-isolated.sh tests/ui/linux/test_40_table_design.py tests/ui/linux/test_41_design_workspace_lease.py tests/ui/linux/test_41_table_design_properties.py`

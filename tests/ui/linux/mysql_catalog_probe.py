@@ -302,22 +302,51 @@ def test_mysql_failed_catalog_binding_releases_session_without_fallback(mysql_ui
     primary = fixture["profile"]["database"]
     denied = "d02_ui_revoked"
     table = "d06_structure"
+    if not fixture.get("fixture_admin"):
+        pytest.skip("失败切库用例需要测试专用 MySQL 客户端")
     select_catalog(denied)
     _object_cell(frame, table)
     original = native_fixture(fixture, f"SHOW CREATE TABLE `{primary}`.`{table}`;")
     native_fixture(fixture, "REVOKE SELECT ON d02_ui_revoked.* FROM 'd06_ui_fixture'@'%';")
     sessions = "SELECT ID FROM information_schema.PROCESSLIST WHERE USER = 'd06_ui_fixture' ORDER BY ID;"
-    before = native_fixture(fixture, sessions)
+    before = set(native_fixture(fixture, sessions).splitlines())
     offset = len(inst.log_text())
     page = design_from_objects(frame, table)
     A.find_one(page, role_in=("label",), name_contains="所选资源已不可用", timeout=25)
     assert not any("sensitive" in A.states(save) and "showing" in A.states(save)
                    for save in A.query(page, role_in=("button",), name="保存结构"))
-    A.wait_until(lambda: native_fixture(fixture, sessions) == before, 15, "失败会话已经释放")
+    A.wait_until(lambda: set(native_fixture(fixture, sessions).splitlines()) <= before,
+                 15, "失败会话已经释放")
     changes = inst.log_text()[offset:]
+    assert "[tab.context_unavailable]" in changes
     assert "[db-rpc] ApplyPlan" not in changes
     assert "[db-rpc] PreviewPlan" not in changes
     assert native_fixture(fixture, f"SHOW CREATE TABLE `{primary}`.`{table}`;") == original
+
+
+def test_mysql_view_preview_hidden_when_initial_catalog_binding_fails(mysql_ui):
+    """view_design.workspace, view_design.toolbar."""
+    inst, frame, fixture, select_catalog = mysql_ui
+    denied = "d02_ui_view_revoked"
+    view = "d02_initial_failure"
+    if not fixture.get("fixture_admin"):
+        pytest.skip("首次读取失败用例需要测试专用 MySQL 客户端")
+    before = native_fixture(fixture, f"SHOW FULL TABLES FROM `{denied}` LIKE '{view}';")
+    assert before.startswith(view), "须先加载合成视图夹具"
+    row = select_catalog(denied)
+    navigation = A.find_one(frame, role_in=("grouping",), name="导航")
+    if not ops.find_row(navigation, exact_name="Views"):
+        ops.expand_tree_row(row)
+    views = ops.find_row(navigation, exact_name="Views", timeout=15)
+    A.mouse_click(A.find_one(views, role_in=("label",), name="Views"))
+    _object_cell(frame, view)
+    native_fixture(fixture, "REVOKE SELECT ON d02_ui_view_revoked.* FROM 'd06_ui_fixture'@'%';")
+    page = design_view(frame, view)
+    A.find_one(page, role_in=("label",), name_contains="所选资源已不可用", timeout=25)
+    for name in ("预览数据", "停止"):
+        assert not any("showing" in A.states(button)
+                       for button in A.query(page, role_in=("button",), name=name))
+    assert "[db-rpc] ApplyPlan" not in inst.log_text()
 
 
 def test_mysql_peer_create_table_and_manage_view(mysql_ui):

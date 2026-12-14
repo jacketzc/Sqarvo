@@ -24,3 +24,13 @@ CREATE TABLE d06_mysql_primary.d06_edit (
 CREATE TABLE d06_mysql_peer.d06_edit LIKE d06_mysql_primary.d06_edit;
 INSERT INTO d06_mysql_primary.d06_edit VALUES (1, 1, 'primary-edit');
 INSERT INTO d06_mysql_peer.d06_edit VALUES (1, 1, 'peer-edit'), (1, 2, 'peer-other');
+
+CREATE DATABASE d02_ui_revoked;
+CREATE TABLE d02_ui_revoked.d06_structure (id INT PRIMARY KEY) ENGINE=InnoDB;
+GRANT SELECT ON d02_ui_revoked.* TO 'd06_ui_fixture'@'%';
+
+CREATE DATABASE d02_ui_view_revoked;
+CREATE TABLE d02_ui_view_revoked.sample (id INT PRIMARY KEY) ENGINE=InnoDB;
+CREATE SQL SECURITY INVOKER VIEW d02_ui_view_revoked.d02_initial_failure
+  AS SELECT id FROM d02_ui_view_revoked.sample;
+GRANT SELECT ON d02_ui_view_revoked.* TO 'd06_ui_fixture'@'%';
