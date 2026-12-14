@@ -11,6 +11,7 @@ WHERE NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'sqarvo_mcp_fi
 REVOKE TEMPORARY ON DATABASE :"DBNAME" FROM PUBLIC;
 CREATE SCHEMA mcp_fixture;
 CREATE TABLE mcp_fixture.samples (id integer PRIMARY KEY, payload text NOT NULL);
+COMMENT ON COLUMN mcp_fixture.samples.id IS :'DBNAME';
 INSERT INTO mcp_fixture.samples
 SELECT id, pg_catalog.repeat('x', 700) FROM pg_catalog.generate_series(1, 4) AS id;
 ALTER TABLE mcp_fixture.samples ENABLE ROW LEVEL SECURITY;
@@ -34,4 +35,15 @@ FROM pg_catalog.generate_series(1, 25) AS id;
 GRANT SELECT ON mcp_fixture.samples, mcp_fixture.session_info, mcp_fixture.slow,
                 mcp_fixture.slow_tail
 TO sqarvo_mcp_fixture_reader;
+ANALYZE mcp_fixture.samples;
+CREATE SCHEMA " mcp metadata ";
+CREATE TABLE " mcp metadata ".samples (ref integer REFERENCES mcp_fixture.samples (id));
+GRANT USAGE ON SCHEMA " mcp metadata " TO sqarvo_mcp_fixture_reader;
+GRANT SELECT ON " mcp metadata ".samples TO sqarvo_mcp_fixture_reader;
+CREATE SCHEMA mcp_metadata_before_rename;
+CREATE TABLE mcp_metadata_before_rename."  " (id integer);
+ALTER SCHEMA mcp_metadata_before_rename RENAME TO " ";
+CREATE SCHEMA mcp_metadata_before_rename;
+GRANT USAGE ON SCHEMA " ", mcp_metadata_before_rename TO sqarvo_mcp_fixture_reader;
+GRANT SELECT ON " "."  " TO sqarvo_mcp_fixture_reader;
 COMMIT;

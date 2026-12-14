@@ -908,6 +908,143 @@ async fn table_replacement_and_per_operation_permissions() {
 
 #[tokio::test]
 #[ignore = "requires a temporary PostgreSQL cluster"]
+#[allow(clippy::too_many_lines)] // Keep both sessions and both name swaps visible in one native scenario.
+async fn metadata_snapshot_keeps_one_relation_during_a_name_swap() {
+    use sqarvo_driver_api::metadata::{MetadataRead, SchemaObjectPage};
+
+    let reader = connect("postgres").await;
+    let ddl = connect("postgres").await;
+    let schema = format!("d03_meta_{}", uuid::Uuid::new_v4().simple());
+    for statement in [
+        format!("CREATE SCHEMA {schema}"),
+        format!(
+            "CREATE TABLE {schema}.target (original_id int PRIMARY KEY CHECK (original_id > 0), parent_id int REFERENCES {schema}.target(original_id))"
+        ),
+        format!("CREATE TABLE {schema}.replacement (other_id int PRIMARY KEY)"),
+    ] {
+        sql(&*ddl, &statement).await;
+    }
+
+    let snapshot = reader
+        .begin_transaction(TransactionOptions {
+            isolation: IsolationLevel::RepeatableRead,
+            read_only: true,
+        })
+        .await
+        .unwrap();
+    let catalog = ObjectRef {
+        session_id: reader.session_id(),
+        qualified_name: QualifiedName::new(Some("postgres".to_owned()), None, &schema),
+        kind: ObjectKind::Schema,
+    };
+    let metadata = reader.metadata().unwrap();
+    let read = MetadataRead::new(QueryId::new());
+    let page = SchemaObjectPage {
+        tables: vec!["target".to_owned()],
+        after: None,
+        limit: 1,
+    };
+    let objects = metadata
+        .schema_objects(&catalog, &page, &read)
+        .await
+        .unwrap();
+    let object = ObjectRef {
+        session_id: reader.session_id(),
+        qualified_name: objects[0].qualified_name.clone(),
+        kind: objects[0].kind.clone(),
+    };
+    let columns = metadata.describe_columns(&object, &read).await.unwrap();
+    assert_eq!(columns[0].column.name, "original_id");
+
+    for (old, new) in [("target", "parked"), ("replacement", "target")] {
+        sql(
+            &*ddl,
+            &format!("ALTER TABLE {schema}.{old} RENAME TO {new}"),
+        )
+        .await;
+    }
+    sql(
+        &*ddl,
+        &format!("ALTER TABLE {schema}.parked RENAME COLUMN original_id TO renamed_id"),
+    )
+    .await;
+    let current = table_ref(&*ddl, &schema, "target");
+    assert_eq!(
+        ddl.metadata()
+            .unwrap()
+            .primary_key(&current)
+            .await
+            .unwrap()
+            .columns[0]
+            .name,
+        "other_id"
+    );
+
+    let primary = metadata.primary_key_for_read(&object, &read).await.unwrap();
+    let indexes = metadata.index_details(&object, &read).await.unwrap();
+    assert_eq!(primary.columns[0].name, "original_id");
+    assert_eq!(indexes[0].parts[0].name.as_deref(), Some("original_id"));
+    let foreign_keys = metadata.foreign_keys(&object, &read).await.unwrap();
+    assert_eq!(foreign_keys[0].columns[0].local, "parent_id");
+    let definition = metadata
+        .native_table_ddl(&object, &read)
+        .await
+        .unwrap()
+        .ddl
+        .unwrap();
+    assert!(
+        definition
+            .text
+            .contains(&format!("REFERENCES {schema}.target (original_id)"))
+    );
+    assert!(definition.text.contains("PRIMARY KEY (original_id)"));
+    assert!(!definition.text.contains("renamed_id"));
+    let constraint_snapshot = metadata.table_constraints(&object, &read).await.unwrap();
+    let check = constraint_snapshot
+        .constraints
+        .iter()
+        .find(|constraint| constraint.kind == sqarvo_driver_api::metadata::ConstraintKind::Check)
+        .unwrap();
+    assert_eq!(check.columns.as_deref().unwrap(), ["original_id"]);
+    assert!(check.check_expression.is_none());
+    assert!(
+        !definition
+            .text
+            .contains(&format!("REFERENCES {schema}.parked"))
+    );
+
+    sql(
+        &*ddl,
+        &format!("ALTER TABLE {schema}.parked RENAME COLUMN renamed_id TO original_id"),
+    )
+    .await;
+    for (old, new) in [("target", "replacement"), ("parked", "target")] {
+        sql(
+            &*ddl,
+            &format!("ALTER TABLE {schema}.{old} RENAME TO {new}"),
+        )
+        .await;
+    }
+    let constraints = metadata.table_constraints(&object, &read).await.unwrap();
+    assert_eq!(constraints.foreign_keys[0].columns[0].local, "parent_id");
+    let definition = metadata
+        .native_table_ddl(&object, &read)
+        .await
+        .unwrap()
+        .ddl
+        .unwrap();
+    assert!(definition.text.contains("original_id"));
+
+    assert_eq!(
+        metadata.primary_key_for_read(&object, &read).await.unwrap(),
+        primary
+    );
+    reader.rollback_transaction(&snapshot).await.unwrap();
+    sql(&*ddl, &format!("DROP SCHEMA {schema} CASCADE")).await;
+}
+
+#[tokio::test]
+#[ignore = "requires a temporary PostgreSQL cluster"]
 async fn schema_rename_during_native_write_keeps_target_identity() {
     use sqarvo_driver_api::BrowseOptions;
     let writer = connect("postgres").await;

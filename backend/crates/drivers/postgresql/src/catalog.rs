@@ -3,7 +3,7 @@ use futures_util::TryStreamExt;
 use sqarvo_common::{Error, ErrorCode, Result};
 use sqarvo_driver_api::metadata::{
     Constraint, ConstraintKind, DescribedColumn, ForeignKey, ForeignKeyColumn, IndexDetail,
-    IndexPart, MetadataRead, NativeTableDdl, TableConstraints,
+    IndexPart, MetadataRead, NativeTableDdl, SchemaObjectPage, TableConstraints, TableStatistics,
 };
 use sqarvo_driver_api::{
     ColumnDefault, ColumnMeta, ColumnType, Ddl, MetadataProvider, NameMatch, ObjectFilter,
@@ -72,16 +72,18 @@ const SCHEMAS: &str = "
       AND (NOT pg_catalog.starts_with(nspname::pg_catalog.text, 'pg_temp_') OR oid = pg_catalog.pg_my_temp_schema())
       AND NOT pg_catalog.starts_with(nspname::pg_catalog.text, 'pg_toast')";
 
+const VISIBLE_SCHEMA: &str = r#"
+    SELECT oid AS schema_oid, nspname::pg_catalog.text AS schema_name
+    FROM pg_catalog.pg_namespace
+    WHERE nspname::pg_catalog.text COLLATE pg_catalog."C" = $1
+      AND pg_catalog.has_schema_privilege(oid, 'USAGE')"#;
+
 const OBJECTS: &str = "
-    WITH space AS (
-        SELECT oid FROM pg_catalog.pg_namespace WHERE nspname = $1
-          AND pg_catalog.has_schema_privilege(oid, 'USAGE')
-    )
     SELECT c.relname::pg_catalog.text AS name, CASE c.relkind
         WHEN 'r' THEN 'table' WHEN 'p' THEN 'table' WHEN 'f' THEN 'table'
         WHEN 'v' THEN 'view' WHEN 'm' THEN 'materialized_view'
         WHEN 'S' THEN 'sequence' ELSE 'index' END AS kind, c.oid
-    FROM pg_catalog.pg_class c JOIN space s ON s.oid = c.relnamespace
+    FROM pg_catalog.pg_class c JOIN space s ON s.schema_oid = c.relnamespace
     LEFT JOIN pg_catalog.pg_index i ON i.indexrelid = c.oid
     WHERE CASE c.relkind
         WHEN 'S' THEN pg_catalog.has_sequence_privilege(c.oid, 'USAGE, SELECT, UPDATE')
@@ -94,28 +96,73 @@ const OBJECTS: &str = "
     UNION ALL
     SELECT p.proname::pg_catalog.text || '(' || pg_catalog.pg_get_function_identity_arguments(p.oid) || ')',
         CASE p.prokind WHEN 'p' THEN 'procedure' ELSE 'function' END, p.oid
-    FROM pg_catalog.pg_proc p JOIN space s ON s.oid = p.pronamespace
+    FROM pg_catalog.pg_proc p JOIN space s ON s.schema_oid = p.pronamespace
     WHERE p.prokind IN ('f','p','w') AND pg_catalog.has_function_privilege(p.oid, 'EXECUTE')
     UNION ALL
     SELECT pg_catalog.quote_ident(c.relname::pg_catalog.text) || '.' || pg_catalog.quote_ident(t.tgname::pg_catalog.text),
         'trigger', t.oid
     FROM pg_catalog.pg_trigger t JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid
-    JOIN space s ON s.oid = c.relnamespace
+    JOIN space s ON s.schema_oid = c.relnamespace
     WHERE NOT t.tgisinternal AND pg_catalog.has_table_privilege(c.oid, 'SELECT, INSERT, UPDATE, DELETE, TRIGGER')
     UNION ALL
     SELECT t.typname::pg_catalog.text, 'type', t.oid
-    FROM pg_catalog.pg_type t JOIN space s ON s.oid = t.typnamespace
+    FROM pg_catalog.pg_type t JOIN space s ON s.schema_oid = t.typnamespace
     LEFT JOIN pg_catalog.pg_class c ON c.oid = t.typrelid
     WHERE t.typtype IN ('b','c','d','e','r','m') AND (c.oid IS NULL OR c.relkind = 'c')
       AND (t.typelem = 0 OR t.typlen <> -1) AND pg_catalog.has_type_privilege(t.oid, 'USAGE')";
 
-const RELATION: &str = "
+const RELATION: &str = r#"
     SELECT c.oid, c.relkind::pg_catalog.text,
         pg_catalog.has_table_privilege(c.oid, 'SELECT, INSERT, UPDATE, DELETE')
         OR pg_catalog.has_any_column_privilege(c.oid, 'SELECT, INSERT, UPDATE'), n.oid, c.relfilenode
     FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-    WHERE n.nspname = $1 AND c.relname = $2 AND c.relkind IN ('r','p','f','v','m')
-      AND pg_catalog.has_schema_privilege(n.oid, 'USAGE')";
+    WHERE n.nspname::pg_catalog.text COLLATE pg_catalog."C" = $1
+      AND c.relname::pg_catalog.text COLLATE pg_catalog."C" = $2 AND c.relkind IN ('r','p','f','v','m')
+      AND pg_catalog.has_schema_privilege(n.oid, 'USAGE')"#;
+
+const SCHEMA_RELATIONS: &str = r#"
+    SELECT c.relname::pg_catalog.text AS name, CASE c.relkind
+        WHEN 'v' THEN 'view' WHEN 'm' THEN 'materialized_view' ELSE 'table' END AS kind
+    FROM pg_catalog.pg_class c
+    WHERE c.relnamespace = space.schema_oid AND c.relkind IN ('r','p','f','v','m')
+      AND c.relname::pg_catalog.text COLLATE pg_catalog."C" > $2
+      AND (pg_catalog.cardinality($3::pg_catalog.text[]) = 0
+        OR c.relname::pg_catalog.text COLLATE pg_catalog."C" = ANY($3))
+      AND (pg_catalog.has_table_privilege(c.oid, 'SELECT, INSERT, UPDATE, DELETE')
+        OR pg_catalog.has_any_column_privilege(c.oid, 'SELECT, INSERT, UPDATE'))
+    ORDER BY c.relname::pg_catalog.text COLLATE pg_catalog."C" LIMIT $4"#;
+
+const NAME_ORDER: &str = r#"name COLLATE pg_catalog."C""#;
+const OBJECT_ORDER: &str = r#"name COLLATE pg_catalog."C", kind COLLATE pg_catalog."C", oid"#;
+
+// The namespace lookup and object page share one statement snapshot. The left
+// join distinguishes a visible schema with an empty page from a missing schema.
+fn schema_page_sql(page_sql: &str, order: &str) -> String {
+    format!(
+        "WITH space AS ({VISIBLE_SCHEMA})
+         SELECT objects.*, space.schema_name FROM space
+         LEFT JOIN LATERAL ({page_sql}) AS objects ON true ORDER BY {order}"
+    )
+}
+
+fn schema_page_rows<'a>(rows: &'a [Row], schema: &str) -> Result<&'a [Row]> {
+    let first = rows
+        .first()
+        .ok_or_else(|| sqarvo_driver_api::metadata::object_not_found(schema))?;
+    if get::<Option<&str>>(first, 0)?.is_none() {
+        Ok(&[])
+    } else {
+        Ok(rows)
+    }
+}
+
+const RELATION_STATISTICS: &str = "
+    SELECT CASE WHEN c.relkind IN ('r', 'p', 'f', 'm')
+        AND c.reltuples >= 0 AND c.reltuples < '9223372036854775808'::pg_catalog.float8
+        THEN c.reltuples::pg_catalog.int8 END,
+        CASE WHEN c.relkind IN ('r', 'm') THEN pg_catalog.pg_table_size(c.oid) END,
+        CASE WHEN c.relkind IN ('r', 'm') THEN pg_catalog.pg_indexes_size(c.oid) END
+    FROM pg_catalog.pg_class c WHERE c.oid = $1";
 
 const COLUMNS: &str = "
     SELECT a.attname::pg_catalog.text, a.attnum::pg_catalog.int4, a.atttypid, a.atttypmod, NOT a.attnotnull,
@@ -164,13 +211,63 @@ const FOREIGN_KEYS: &str = "
 
 const CONSTRAINTS: &str = "
     SELECT co.conname::pg_catalog.text, co.contype::pg_catalog.text,
-        CASE WHEN co.contype = 'c' THEN pg_catalog.left(pg_catalog.pg_get_expr(co.conbin, co.conrelid), 65537) END,
         ARRAY(SELECT a.attname::pg_catalog.text
               FROM pg_catalog.unnest(co.conkey) WITH ORDINALITY AS k(attnum, pos)
               JOIN pg_catalog.pg_attribute a ON (a.attrelid, a.attnum) = (co.conrelid, k.attnum)
               ORDER BY k.pos)
     FROM pg_catalog.pg_constraint co WHERE co.conrelid = $1 AND co.contype <> 'f'
     ORDER BY co.oid LIMIT 513";
+
+// Join key columns in the catalog snapshot. pg_get_constraintdef can resolve
+// local column names and referenced relations through newer system cache entries.
+const KEY_CONSTRAINT_DDL: &str = r#"
+    SELECT co.conname::pg_catalog.text, pg_catalog.format('%s (%s)%s',
+        CASE co.contype WHEN 'p' THEN 'PRIMARY KEY'
+             ELSE CASE WHEN idx.indnullsnotdistinct THEN 'UNIQUE NULLS NOT DISTINCT' ELSE 'UNIQUE' END END,
+        pg_catalog.string_agg(pg_catalog.quote_ident(a.attname::pg_catalog.text), ', ' ORDER BY k.pos),
+        CASE WHEN co.condeferred THEN ' DEFERRABLE INITIALLY DEFERRED'
+             WHEN co.condeferrable THEN ' DEFERRABLE INITIALLY IMMEDIATE' ELSE '' END)
+    FROM pg_catalog.pg_constraint co
+    JOIN pg_catalog.pg_index idx ON idx.indexrelid = co.conindid
+    CROSS JOIN LATERAL pg_catalog.unnest(co.conkey) WITH ORDINALITY AS k(num, pos)
+    JOIN pg_catalog.pg_attribute a ON (a.attrelid, a.attnum) = (co.conrelid, k.num)
+    WHERE co.conrelid = $1 AND co.contype IN ('p', 'u')
+      AND idx.indnkeyatts = idx.indnatts
+      AND NOT coalesce((pg_catalog.to_jsonb(co) OPERATOR(pg_catalog.->>) 'conperiod')::pg_catalog.bool, false)
+      AND coalesce((pg_catalog.to_jsonb(co) OPERATOR(pg_catalog.->>) 'conenforced')::pg_catalog.bool, true)
+    GROUP BY co.oid, idx.indnullsnotdistinct
+    HAVING pg_catalog.count(*) = pg_catalog.cardinality(co.conkey)
+    ORDER BY co.conname COLLATE pg_catalog."C" LIMIT 513"#;
+
+const FOREIGN_KEY_DDL: &str = r#"
+    SELECT co.conname::pg_catalog.text, pg_catalog.format(
+        'FOREIGN KEY (%s) REFERENCES %I.%I (%s)%s ON UPDATE %s ON DELETE %s%s%s%s',
+        pg_catalog.string_agg(pg_catalog.quote_ident(src.attname::pg_catalog.text), ', ' ORDER BY k.pos),
+        ns.nspname, dst.relname,
+        pg_catalog.string_agg(pg_catalog.quote_ident(ref.attname::pg_catalog.text), ', ' ORDER BY k.pos),
+        CASE co.confmatchtype WHEN 'f' THEN ' MATCH FULL' ELSE '' END,
+        CASE co.confupdtype WHEN 'a' THEN 'NO ACTION' WHEN 'r' THEN 'RESTRICT'
+            WHEN 'c' THEN 'CASCADE' WHEN 'n' THEN 'SET NULL' WHEN 'd' THEN 'SET DEFAULT' END,
+        CASE co.confdeltype WHEN 'a' THEN 'NO ACTION' WHEN 'r' THEN 'RESTRICT'
+            WHEN 'c' THEN 'CASCADE' WHEN 'n' THEN 'SET NULL' WHEN 'd' THEN 'SET DEFAULT' END,
+        coalesce((SELECT ' (' || pg_catalog.string_agg(pg_catalog.quote_ident(attr.attname::pg_catalog.text), ', ' ORDER BY cols.pos) || ')'
+            FROM pg_catalog.unnest(co.confdelsetcols) WITH ORDINALITY AS cols(num, pos)
+            JOIN pg_catalog.pg_attribute attr ON (attr.attrelid, attr.attnum) = (co.conrelid, cols.num)), ''),
+        CASE WHEN co.condeferred THEN ' DEFERRABLE INITIALLY DEFERRED'
+             WHEN co.condeferrable THEN ' DEFERRABLE INITIALLY IMMEDIATE' ELSE '' END,
+        CASE WHEN co.convalidated THEN '' ELSE ' NOT VALID' END)
+    FROM pg_catalog.pg_constraint co
+    JOIN pg_catalog.pg_class dst ON dst.oid = co.confrelid
+    JOIN pg_catalog.pg_namespace ns ON ns.oid = dst.relnamespace
+    CROSS JOIN LATERAL pg_catalog.unnest(co.conkey) WITH ORDINALITY AS k(num, pos)
+    JOIN pg_catalog.pg_attribute src ON (src.attrelid, src.attnum) = (co.conrelid, k.num)
+    JOIN pg_catalog.pg_attribute ref ON (ref.attrelid, ref.attnum) = (co.confrelid, co.confkey[k.pos::pg_catalog.int4])
+    WHERE co.conrelid = $1 AND co.contype = 'f'
+      AND NOT coalesce((pg_catalog.to_jsonb(co) OPERATOR(pg_catalog.->>) 'conperiod')::pg_catalog.bool, false)
+      AND coalesce((pg_catalog.to_jsonb(co) OPERATOR(pg_catalog.->>) 'conenforced')::pg_catalog.bool, true)
+    GROUP BY co.oid, ns.nspname, dst.relname
+    HAVING pg_catalog.count(*) = pg_catalog.cardinality(co.conkey)
+    ORDER BY co.conname COLLATE pg_catalog."C" LIMIT 513"#;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct NativeRelation {
@@ -394,21 +491,24 @@ impl Session {
         let count = page.effective_page_size() as usize;
         let offset = usize::from(schema.is_some());
         let n = |arg| arg + offset;
-        let sql = format!(
+        let page_sql = format!(
             "SELECT name, kind, oid FROM ({source}) AS objects
              WHERE (name COLLATE pg_catalog.\"C\", kind COLLATE pg_catalog.\"C\", oid) > (${}, ${}, ${})
                AND (pg_catalog.cardinality(${}::pg_catalog.text[]) = 0 OR kind = ANY(${}))
                AND CASE ${}::pg_catalog.text
-                   WHEN 'exact' THEN name = ${}
+                   WHEN 'exact' THEN name COLLATE pg_catalog.\"C\" = ${}
                    WHEN 'contains' THEN pg_catalog.strpos(name, ${}) > 0
                    ELSE true END
-             ORDER BY name COLLATE pg_catalog.\"C\", kind COLLATE pg_catalog.\"C\", oid LIMIT ${}",
+             ORDER BY {OBJECT_ORDER} LIMIT ${}",
             n(1), n(2), n(3), n(4), n(4), n(5), n(6), n(6), n(7),
         );
         let mut args: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> = Vec::with_capacity(8);
-        if schema.is_some() {
+        let sql = if schema.is_some() {
             args.push(&schema);
-        }
+            schema_page_sql(&page_sql, OBJECT_ORDER)
+        } else {
+            page_sql
+        };
         args.extend([
             &after_name as &(dyn tokio_postgres::types::ToSql + Sync),
             &after_kind,
@@ -419,29 +519,22 @@ impl Session {
             &limit,
         ]);
         let rows = self.catalog_rows(&sql, &args, count + 1).await?;
+        let rows = if let Some(schema) = schema {
+            schema_page_rows(&rows, schema)?
+        } else {
+            &rows
+        };
         let items = rows
             .iter()
             .take(count)
-            .map(|row| self.node(schema, row))
+            .map(|row| {
+                let schema = schema.map(|_| get(row, 3)).transpose()?;
+                self.node(schema, row)
+            })
             .collect::<Result<_>>()?;
-        let next_page_token = if rows.len() > count {
-            let row = &rows[count - 1];
-            let key = (
-                &tag,
-                get::<&str>(row, 0)?,
-                get::<&str>(row, 1)?,
-                get::<u32>(row, 2)?,
-            );
-            Some(
-                serde_json::to_string(&key)
-                    .map_err(|_| Error::internal("Could not encode PostgreSQL catalog cursor"))?,
-            )
-        } else {
-            None
-        };
         Ok(Page {
             items,
-            next_page_token,
+            next_page_token: next_object_page_token(rows, count, &tag)?,
             truncated: page.page_size > sqarvo_driver_api::metadata::MAX_PAGE_SIZE,
         })
     }
@@ -490,14 +583,17 @@ impl Session {
             };
             (
                 format!("CREATE {view_kind} {qualified} AS\n{query}"),
-                "Reconstructed from pg_get_viewdef. Storage, view options, privileges and dependency setup may be absent.",
+                "Reconstructed from pg_get_viewdef. Concurrent changes can affect deparsed dependency names. Storage, view options, privileges and dependency setup may be absent.",
             )
         } else {
             let columns = self.describe_relation(oid).await?;
             let mut fields = columns.iter().map(column_ddl).collect::<Result<Vec<_>>>()?;
-            let sql = "SELECT conname::pg_catalog.text, pg_catalog.left(pg_catalog.pg_get_constraintdef(oid, false), 65537)
-                FROM pg_catalog.pg_constraint WHERE conrelid = $1 ORDER BY conname COLLATE pg_catalog.\"C\" LIMIT 513";
-            let constraints = self.catalog_rows(sql, &[&oid], 512).await?;
+            let mut constraints = self.catalog_rows(KEY_CONSTRAINT_DDL, &[&oid], 512).await?;
+            let remaining = 512 - constraints.len();
+            constraints.extend(
+                self.catalog_rows(FOREIGN_KEY_DDL, &[&oid], remaining)
+                    .await?,
+            );
             let mut size = fields.iter().map(String::len).sum::<usize>();
             for row in constraints {
                 let name = quote(get(&row, 0)?);
@@ -513,7 +609,7 @@ impl Session {
                     "CREATE TABLE {qualified} (\n    {}\n);",
                     fields.join(",\n    ")
                 ),
-                "Partial reconstruction from PostgreSQL catalogs. Partitioning, foreign-table configuration, inheritance, index definitions, storage, identity sequence options, privileges and triggers are outside this definition.",
+                "Partial reconstruction from PostgreSQL catalogs. It omits check and exclusion constraints, keys with INCLUDE, temporal keys and unenforced keys. Partitioning, foreign-table configuration, inheritance, index definitions, storage, identity sequence options, privileges and triggers are outside this definition.",
             )
         };
         if text.len() > DEFINITION_LIMIT {
@@ -601,6 +697,22 @@ fn describe_column(
     })
 }
 
+fn next_object_page_token(rows: &[Row], count: usize, tag: &str) -> Result<Option<String>> {
+    if rows.len() <= count {
+        return Ok(None);
+    }
+    let row = &rows[count - 1];
+    let key = (
+        tag,
+        get::<&str>(row, 0)?,
+        get::<&str>(row, 1)?,
+        get::<u32>(row, 2)?,
+    );
+    serde_json::to_string(&key)
+        .map(Some)
+        .map_err(|_| Error::internal("Could not encode PostgreSQL catalog cursor"))
+}
+
 fn page_key(page: &PageRequest, tag: &str) -> Result<(String, String, u32)> {
     if let Some(token) = &page.page_token {
         if token.len() <= 64 * 1024
@@ -652,6 +764,42 @@ impl MetadataProvider for Session {
         page: &PageRequest,
     ) -> Result<Page<ObjectNode>> {
         self.list(parent, filter, page).await
+    }
+
+    async fn schema_objects(
+        &self,
+        schema: &ObjectRef,
+        page: &SchemaObjectPage,
+        read: &MetadataRead,
+    ) -> Result<Vec<ObjectNode>> {
+        if read.is_cancelled() {
+            return Err(crate::error::cancelled());
+        }
+        page.validate()?;
+        self.validate_ref(schema)?;
+        if schema.kind != ObjectKind::Schema || schema.qualified_name.schema.is_some() {
+            return Err(invalid_scope(
+                "PostgreSQL catalog pagination requires a schema",
+            ));
+        }
+        let schema = schema.qualified_name.name.as_str();
+        if !valid_name(schema) {
+            return Err(invalid_scope("Invalid PostgreSQL schema name"));
+        }
+        let _state = self.idle().await?;
+        let after = page.after.as_deref().unwrap_or("");
+        let sql = schema_page_sql(SCHEMA_RELATIONS, NAME_ORDER);
+        let rows = self
+            .catalog_rows(
+                &sql,
+                &[&schema, &after, &page.tables, &i64::from(page.limit)],
+                page.limit as usize,
+            )
+            .await?;
+        schema_page_rows(&rows, schema)?
+            .iter()
+            .map(|row| self.node(Some(get(row, 2)?), row))
+            .collect()
     }
 
     async fn columns(&self, object: &ObjectRef) -> Result<Vec<ColumnMeta>> {
@@ -768,19 +916,13 @@ impl MetadataProvider for Session {
                     "n" => ConstraintKind::Other("not_null".to_owned()),
                     other => ConstraintKind::Other(other.to_owned()),
                 };
-                let columns: Vec<String> = get(row, 3)?;
-                let expression: Option<String> = get(row, 2)?;
-                if expression
-                    .as_ref()
-                    .is_some_and(|value| value.len() > 65_536)
-                {
-                    return Err(result_limit());
-                }
+                let columns: Vec<String> = get(row, 2)?;
                 Ok(Constraint {
                     name: Some(get(row, 0)?),
                     kind,
                     columns: (!columns.is_empty()).then_some(columns),
-                    check_expression: expression,
+                    // Expression deparsing can use column names newer than the catalog snapshot.
+                    check_expression: None,
                 })
             })
             .collect::<Result<_>>()?;
@@ -816,6 +958,34 @@ impl MetadataProvider for Session {
             dialect: "postgresql",
             ddl: Some(self.relation_ddl(object).await?),
             complete: false,
+        })
+    }
+
+    async fn table_statistics(
+        &self,
+        object: &ObjectRef,
+        read: &MetadataRead,
+    ) -> Result<TableStatistics> {
+        if read.is_cancelled() {
+            return Err(crate::error::cancelled());
+        }
+        let _state = self.idle().await?;
+        let (oid, _) = self.relation(object).await?;
+        let row = self
+            .bounded(self.client.query_opt(RELATION_STATISTICS, &[&oid]))
+            .await?
+            .ok_or_else(|| {
+                sqarvo_driver_api::metadata::object_not_found(&object.qualified_name.name)
+            })?;
+        let nonnegative = |index| -> Result<Option<u64>> {
+            Ok(get::<Option<i64>>(&row, index)?.and_then(|bytes| u64::try_from(bytes).ok()))
+        };
+        Ok(TableStatistics {
+            row_count: nonnegative(0)?,
+            row_count_exact: false,
+            data_bytes: nonnegative(1)?,
+            index_bytes: nonnegative(2)?,
+            source: "pg_class",
         })
     }
 }

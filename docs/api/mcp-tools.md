@@ -1133,7 +1133,7 @@ sqarvo-mcp ddl-reconcile OPERATION_ID --verified-stopped
 | 新工具 | 响应及含义 |
 |---|---|
 | `list_foreign_keys` | `foreign_keys` 按真实列顺序返回 `columns[{column, referenced_column}]`、`target{database,schema,table}`、`name`、`on_update` 和 `on_delete`。SQLite 的约束名或无法解析的隐式引用列为 `null`。 |
-| `list_constraints` | `constraints` 含主键、唯一、外键、CHECK 和引擎报告的其他种类。外键与 `list_foreign_keys` 共用数据。SQLite 以隐式索引来源识别 UNIQUE 约束，仅在能验证原生声明时返回 CHECK 原文。可用的 CHECK 文本只作为元数据。未知约束名、列列表及执行状态为 `null`，覆盖缺口写入 `warnings`。 |
+| `list_constraints` | `constraints` 含主键、唯一、外键、CHECK 和引擎报告的其他种类。外键与 `list_foreign_keys` 共用数据。SQLite 以隐式索引来源识别 UNIQUE 约束，仅在能验证原生声明时返回 CHECK 原文。PostgreSQL 保留 CHECK 的名称和目录快照列，省略无法验证快照一致性的表达式。可用的 CHECK 文本只作为元数据。未知约束名、列列表及执行状态为 `null`。 |
 | `get_table_ddl` | `object_type` 区分 `table`、`view` 和 SQLite `virtual_table`。`source: "database_native"` 表示数据库返回的定义。MariaDB 定义可能受 SQL mode 裁剪，SQLite 内部对象或缺少原文的对象返回能力错误。超过响应预算时 `ddl: null`、`complete: false`。 |
 | `get_table_statistics` | `row_count_kind` 为 `exact`、`estimate` 或 `unknown`。MariaDB 来自 `information_schema.TABLES`，InnoDB 行数是估算，占用字节按引擎口径作为估算交付（`size_kind`）。SQLite 读取已有 `sqlite_stat1` 的可靠记录，行数为估算，缺失时为 `null`。SQLite 的单表大小和两端的 `last_analyzed_at` 目前为 `null`。 |
 | `get_database_schema` | 按二进制对象名顺序返回 `objects`、`count`、`next_page_token`、`truncated`、`truncated_reason`。省略详情开关时返回对象目录。 |

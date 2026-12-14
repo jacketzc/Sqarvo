@@ -37,6 +37,7 @@ use serde::Serialize;
 use sqarvo_common::{ConnectionId, Error, ErrorCategory, ErrorCode, QueryId, Result, SessionId};
 use sqarvo_connection::{SessionHandle, SessionManager};
 use sqarvo_driver_api::metadata::MetadataRead;
+use sqarvo_driver_api::{IsolationLevel, TransactionOptions};
 use sqarvo_drivers::DriverRegistry;
 use sqarvo_local_store::{
     ConnectionProfile, ProfileDocument, ProfileStore, UnavailableCredentialStore,
@@ -52,18 +53,6 @@ use crate::config::{EffectiveLimits, MARIADB_MISSING_CREDENTIAL, ValidatedConfig
 
 pub(crate) const MCP_DRIVER_IDS: [&str; 3] = ["sqlite", "mariadb", "mysql"];
 pub(crate) const MCP_SQL_READ_DRIVER_IDS: [&str; 1] = ["postgresql"];
-
-struct MetadataRegistration {
-    read: MetadataRead,
-    registry: Arc<QueryRegistry>,
-}
-
-impl Drop for MetadataRegistration {
-    fn drop(&mut self) {
-        self.read.cancel();
-        let _ = self.registry.complete(&self.read.id());
-    }
-}
 
 fn metadata_cancelled() -> Error {
     Error::new(
@@ -93,6 +82,7 @@ fn sanitize_metadata_error(error: &Error) -> Error {
         ErrorCategory::Unsupported => {
             "The current driver or object does not support this metadata read"
         }
+        ErrorCategory::InvalidArgument => "Invalid metadata target or pagination cursor",
         ErrorCategory::ResourceExhausted => "The metadata read exceeds the server limit",
         _ => "Failed to read database metadata",
     };
@@ -256,7 +246,7 @@ struct LeasedSession {
     _activity: OwnedMutexGuard<()>,
 }
 
-/// Own the physical session and quota through SQL execution and cursor cleanup.
+/// Own the physical read session and quota through execution and cleanup.
 pub(crate) struct SqlSession {
     lease: Option<LeasedSession>,
     guard: Arc<AccessGuard>,
@@ -323,6 +313,18 @@ impl Drop for SqlSession {
             }
             drop(lease);
         });
+    }
+}
+
+struct MetadataRegistration {
+    read: MetadataRead,
+    registry: Arc<QueryRegistry>,
+}
+
+impl Drop for MetadataRegistration {
+    fn drop(&mut self) {
+        self.read.cancel();
+        let _ = self.registry.complete(&self.read.id());
     }
 }
 
@@ -419,6 +421,50 @@ enum DriverScope {
     General,
     ReadSql,
     WriteDml,
+    ReadMetadata,
+}
+
+/// PostgreSQL metadata tools must choose the server catalog or an exact schema in a database.
+#[derive(Clone, Copy)]
+pub(crate) enum MetadataScope<'a> {
+    Server,
+    Database {
+        database: &'a str,
+        schema: &'a str,
+        table: Option<&'a str>,
+    },
+}
+
+impl<'a> MetadataScope<'a> {
+    fn database_for_driver(self, postgres: bool) -> Result<Option<&'a str>> {
+        let Self::Database {
+            database,
+            schema,
+            table,
+        } = self
+        else {
+            return Ok(None);
+        };
+        if postgres {
+            if [database, schema]
+                .into_iter()
+                .chain(table)
+                .any(|name| name.is_empty() || name.len() > 1024 || name.contains('\0'))
+            {
+                return Err(Error::invalid_argument(
+                    ErrorCode::MCP_INVALID_ARGUMENT,
+                    "PostgreSQL metadata requires an explicit database, schema and valid relation name",
+                ));
+            }
+            Ok(Some(database))
+        } else {
+            crate::tools::require_non_empty(database, "database")?;
+            if let Some(table) = table {
+                crate::tools::require_non_empty(table, "table")?;
+            }
+            Ok(None)
+        }
+    }
 }
 
 /// 一次请求在同一文档修订上作出的授权判定。
@@ -891,6 +937,7 @@ fn require_mcp_driver(
     if MCP_DRIVER_IDS.contains(&driver)
         || (matches!(scope, DriverScope::ReadSql) && MCP_SQL_READ_DRIVER_IDS.contains(&driver))
         || (matches!(scope, DriverScope::WriteDml) && driver == "postgresql")
+        || (matches!(scope, DriverScope::ReadMetadata) && driver == "postgresql")
     {
         return Ok(());
     }
@@ -1280,10 +1327,9 @@ impl AccessService {
         profile: &ConnectionProfile,
         database: &str,
         permit: &Arc<OwnedSemaphorePermit>,
+        scope: DriverScope,
     ) -> Result<LeasedSession> {
-        self.guard
-            .reauthorize_read(profile, DriverScope::ReadSql)
-            .await?;
+        self.guard.reauthorize_read(profile, scope).await?;
         let slot = self.guard.slot(profile).ok_or_else(profile_changed)?;
         let mut pending = self
             .open_read_session(profile, permit, Some(database))
@@ -1291,9 +1337,7 @@ impl AccessService {
         let cached = pending.cached.as_ref().ok_or_else(profile_changed)?;
         let handle = self.sessions.acquire(&cached.session_id).await?;
         let activity = Arc::clone(&cached.activity).lock_owned().await;
-        self.guard
-            .reauthorize_read(profile, DriverScope::ReadSql)
-            .await?;
+        self.guard.reauthorize_read(profile, scope).await?;
         self.require_current_slot(profile, &slot)?;
         pending.cached.take();
         Ok(LeasedSession {
@@ -1497,7 +1541,7 @@ impl AccessService {
                 result = tokio::time::timeout_at(deadline, async {
                     let permit = Arc::new(self.acquire_permit().await?);
                     let lease = if alternate {
-                        self.lease_postgresql_database(profile, database, &permit).await?
+                        self.lease_postgresql_database(profile, database, &permit, DriverScope::ReadSql).await?
                     } else {
                         self.lease_session(profile, &permit, DriverScope::ReadSql).await?
                     };
@@ -1537,7 +1581,10 @@ impl AccessService {
         F: FnOnce(SessionHandle, MetadataRead) -> Fut + Send + 'static,
         Fut: std::future::Future<Output = Result<T>> + Send + 'static,
     {
-        let (profile, deadline) = self.authorize_metadata(alias, cancellation).await?;
+        let deadline = tokio::time::Instant::now() + self.limits().query_timeout;
+        let profile = self
+            .metadata_profile(alias, DriverScope::General, cancellation, deadline)
+            .await?;
         self.run_metadata_on_profile(&profile, cancellation, deadline, operation)
             .await
     }
@@ -1548,12 +1595,9 @@ impl AccessService {
         cancellation: &CancellationToken,
     ) -> Result<(ConnectionProfile, tokio::time::Instant)> {
         let deadline = tokio::time::Instant::now() + self.limits().query_timeout;
-        let profile = tokio::select! {
-            biased;
-            () = cancellation.cancelled() => return Err(metadata_cancelled()),
-            result = tokio::time::timeout_at(deadline, self.guard.authorize_profile(OperationType::Read, alias)) =>
-                result.map_err(|_| metadata_timeout())?.map_err(|error| sanitize_metadata_error(&error))?,
-        };
+        let profile = self
+            .metadata_profile(alias, DriverScope::ReadMetadata, cancellation, deadline)
+            .await?;
         Ok((profile, deadline))
     }
 
@@ -1649,6 +1693,209 @@ impl AccessService {
                 || native.map_err(|error| sanitize_metadata_error(&error)),
                 Err,
             )
+        });
+        tokio::select! {
+            biased;
+            () = cancellation.cancelled() => Err(metadata_cancelled()),
+            () = tokio::time::sleep_until(deadline) => Err(metadata_timeout()),
+            result = worker => result.map_err(|_| Error::internal("The metadata request task failed"))?,
+        }
+    }
+
+    pub(crate) async fn run_metadata_tool<T, F, Fut>(
+        &self,
+        alias: &str,
+        target: MetadataScope<'_>,
+        consistent_snapshot: bool,
+        cancellation: &CancellationToken,
+        operation: F,
+    ) -> Result<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(SessionHandle, MetadataRead) -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = Result<T>> + Send + 'static,
+    {
+        self.run_metadata_request(
+            alias,
+            Some(target),
+            consistent_snapshot,
+            cancellation,
+            operation,
+        )
+        .await
+    }
+
+    pub(crate) async fn run_metadata_listing<T, F, Fut>(
+        &self,
+        profile: &ConnectionProfile,
+        target: MetadataScope<'_>,
+        cancellation: &CancellationToken,
+        deadline: tokio::time::Instant,
+        operation: F,
+    ) -> Result<T>
+    where
+        T: Send + 'static,
+        F: Fn(SessionHandle) -> Fut + Send + Sync + 'static,
+        Fut: std::future::Future<Output = Result<T>> + Send + 'static,
+    {
+        if profile.params.driver_id.as_str() == "postgresql" {
+            self.run_authorized_metadata(
+                profile.clone(),
+                Some(target),
+                false,
+                cancellation,
+                deadline,
+                move |handle, _| operation(handle),
+            )
+            .await
+        } else {
+            target.database_for_driver(false)?;
+            self.run_on_profile(profile, operation).await
+        }
+    }
+
+    async fn metadata_profile(
+        &self,
+        alias: &str,
+        scope: DriverScope,
+        cancellation: &CancellationToken,
+        deadline: tokio::time::Instant,
+    ) -> Result<ConnectionProfile> {
+        let context = tokio::select! {
+            biased;
+            () = cancellation.cancelled() => return Err(metadata_cancelled()),
+            result = tokio::time::timeout_at(deadline, self.guard.authorize_with_scope(OperationType::Read, Some(alias.to_owned()), scope)) =>
+                result.map_err(|_| metadata_timeout())?.map_err(|error| sanitize_metadata_error(&error))?,
+        };
+        context.profile.ok_or_else(|| {
+            Error::internal("The authorized request is missing a connection profile")
+        })
+    }
+
+    async fn run_metadata_request<T, F, Fut>(
+        &self,
+        alias: &str,
+        target: Option<MetadataScope<'_>>,
+        consistent_snapshot: bool,
+        cancellation: &CancellationToken,
+        operation: F,
+    ) -> Result<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(SessionHandle, MetadataRead) -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = Result<T>> + Send + 'static,
+    {
+        let deadline = tokio::time::Instant::now() + self.limits().query_timeout;
+        let scope = if target.is_some() {
+            DriverScope::ReadMetadata
+        } else {
+            DriverScope::General
+        };
+        let profile = self
+            .metadata_profile(alias, scope, cancellation, deadline)
+            .await?;
+        self.run_authorized_metadata(
+            profile,
+            target,
+            consistent_snapshot,
+            cancellation,
+            deadline,
+            operation,
+        )
+        .await
+    }
+
+    async fn run_authorized_metadata<T, F, Fut>(
+        &self,
+        profile: ConnectionProfile,
+        target: Option<MetadataScope<'_>>,
+        consistent_snapshot: bool,
+        cancellation: &CancellationToken,
+        deadline: tokio::time::Instant,
+        operation: F,
+    ) -> Result<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(SessionHandle, MetadataRead) -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = Result<T>> + Send + 'static,
+    {
+        if profile.params.driver_id.as_str() != "postgresql" {
+            if let Some(target) = target {
+                target.database_for_driver(false)?;
+            }
+            return self
+                .run_metadata_on_profile(&profile, cancellation, deadline, operation)
+                .await;
+        }
+        let scope = DriverScope::ReadMetadata;
+        let database = target
+            .ok_or_else(|| Error::internal("Missing PostgreSQL metadata scope"))?
+            .database_for_driver(true)?;
+        let mut session = tokio::select! {
+            biased;
+            () = cancellation.cancelled() => return Err(metadata_cancelled()),
+            result = tokio::time::timeout_at(deadline, async {
+                let alternate = database.filter(|database| profile.params.database.as_deref() != Some(*database));
+                let permit = Arc::new(self.acquire_permit().await?);
+                let lease = if let Some(database) = alternate {
+                    self.lease_postgresql_database(&profile, database, &permit, scope).await?
+                } else {
+                    self.lease_session(&profile, &permit, scope).await?
+                };
+                Ok::<_, Error>(SqlSession { lease: Some(lease), guard: Arc::clone(&self.guard), permit, query: None, retire_on_drop: alternate.is_some() })
+            }) => result.map_err(|_| metadata_timeout())?.map_err(|error| sanitize_metadata_error(&error))?,
+        };
+        let read = MetadataRead::new(session.register()?);
+        let timeout = self.limits().query_timeout;
+        let worker_cancellation = cancellation.child_token();
+        let _cancel_on_drop = worker_cancellation.clone().drop_guard();
+        let worker = tokio::spawn(async move {
+            let handle = session.handle().clone();
+            let guard = Arc::clone(&session.guard);
+            let future = async {
+                crate::tools::postgresql::verify_read_session(&handle, timeout, read.id()).await?;
+                guard.reauthorize_read(&profile, scope).await?;
+                // Catalog discovery and each dependent read must resolve names in
+                // one snapshot. Rechecking names after the read misses an A-B-A swap.
+                let snapshot = if consistent_snapshot {
+                    Some(
+                        handle
+                            .begin_transaction(TransactionOptions {
+                                isolation: IsolationLevel::RepeatableRead,
+                                read_only: true,
+                            })
+                            .await?,
+                    )
+                } else {
+                    None
+                };
+                let result = operation(handle.clone(), read.clone()).await;
+                if let Some(snapshot) = snapshot {
+                    // A confirmed rollback is required before releasing the lease.
+                    // An unconfirmed cleanup error leaves the query armed for retirement.
+                    handle
+                        .rollback_transaction(&snapshot.transaction_id)
+                        .await?;
+                }
+                Ok::<_, Error>(result)
+            };
+            let mut future = std::pin::pin!(future);
+            let error = tokio::select! {
+                biased;
+                () = tokio::time::sleep_until(deadline) => metadata_timeout(),
+                () = worker_cancellation.cancelled() => metadata_cancelled(),
+                result = &mut future => {
+                    let result = result.map_err(|error| sanitize_metadata_error(&error))?;
+                    if !result.as_ref().is_err_and(is_stale_session_error) {
+                        session.settle();
+                    }
+                    return result.map_err(|error| sanitize_metadata_error(&error));
+                }
+            };
+            read.cancel();
+            // PostgreSQL catalog calls retire their socket if dropped in flight.
+            // The lease owner retains the permit and registration through cleanup.
+            Err(error)
         });
         tokio::select! {
             biased;
@@ -1903,6 +2150,31 @@ mod tests {
     use sqarvo_local_store::MemoryCredentialStore;
 
     const PASSWORD: &str = "sup3r-s3cret-pw";
+
+    #[test]
+    fn metadata_scope_validates_names_for_the_bound_driver() {
+        let scope = MetadataScope::Database {
+            database: " ",
+            schema: "  ",
+            table: Some("   "),
+        };
+        assert_eq!(scope.database_for_driver(true).unwrap(), Some(" "));
+        assert_eq!(
+            scope.database_for_driver(false).unwrap_err().code(),
+            ErrorCode::MCP_INVALID_ARGUMENT
+        );
+        for table in ["", "bad\0name"] {
+            let invalid = MetadataScope::Database {
+                database: "fixture",
+                schema: " ",
+                table: Some(table),
+            };
+            assert_eq!(
+                invalid.database_for_driver(true).unwrap_err().code(),
+                ErrorCode::MCP_INVALID_ARGUMENT
+            );
+        }
+    }
 
     /// 「不会有人监听」的本机端口：先绑定再释放，避免撞上真实服务。
     fn closed_port() -> u16 {

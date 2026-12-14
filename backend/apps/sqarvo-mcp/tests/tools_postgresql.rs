@@ -12,6 +12,10 @@
 
 mod common;
 
+use std::io::{BufRead, BufReader, Write};
+use std::process::{Command, Stdio as ProcessStdio};
+use std::time::{Duration, Instant};
+
 use common::{Server, assert_call_result, call_tool, enable_access, handshake, manage_access};
 use serde_json::{Value, json};
 
@@ -106,11 +110,12 @@ fn verify_reads(stdio: &mut Stdio, database: &str, alternate: &str, major: i64) 
         )["error"]["code"],
         "postgresql.database_not_found"
     );
+    // Independent UNION ALL arms keep this plan multi-line even for a tiny fixture.
     let plan = stdio.query(
         EXPLAIN,
         "reader",
         alternate,
-        "SELECT a.id FROM mcp_fixture.samples a JOIN mcp_fixture.samples b ON a.id = b.id",
+        "SELECT 1 AS id UNION ALL SELECT 2 UNION ALL SELECT 3 ORDER BY id",
         false,
     );
     assert_eq!(plan["columns"][0]["name"], "QUERY PLAN");
@@ -154,10 +159,6 @@ fn verify_rejections(stdio: &mut Stdio) {
 fn verify_other_entries_are_closed(stdio: &mut Stdio, database: &str) {
     for (tool, args) in [
         (
-            "list_tables",
-            json!({ "connection_alias":"reader", "database":database }),
-        ),
-        (
             "get_table_sample",
             json!({ "connection_alias":"reader", "database":database, "table":"samples" }),
         ),
@@ -180,10 +181,25 @@ fn verify_other_entries_are_closed(stdio: &mut Stdio, database: &str) {
             "{tool}: {denied}"
         );
     }
+    let database = sqarvo_mcp::resources::encode_segment(database);
+    for suffix in ["overview", "schema", "tables/samples"] {
+        stdio.id += 1;
+        let response = stdio.server.request(
+            stdio.id,
+            "resources/read",
+            json!({
+                "uri":format!("database://reader/{database}/{suffix}"),
+            }),
+        );
+        assert_eq!(
+            response["error"]["data"]["error"]["code"], "capability.unsupported",
+            "{response}"
+        );
+    }
 }
 
 #[test]
-fn postgres_non_sql_tools_reject_the_profile_before_dialing() {
+fn postgres_metadata_requires_scope_and_keeps_unrelated_entries_closed_before_dialing() {
     let dir = tempfile::tempdir().unwrap();
     let config = common::write_config(
         dir.path(),
@@ -200,9 +216,291 @@ fn postgres_non_sql_tools_reject_the_profile_before_dialing() {
     );
     let mut stdio = Stdio::start(&config, dir.path());
     verify_other_entries_are_closed(&mut stdio, "fixture");
+    for tool in [
+        "list_tables",
+        "get_database_schema",
+        "describe_table",
+        "list_indexes",
+        "list_foreign_keys",
+        "list_constraints",
+        "get_table_ddl",
+        "get_table_statistics",
+    ] {
+        let denied = stdio.call(
+            tool,
+            json!({
+                "connection_alias": "reader", "database": "fixture", "table": "samples",
+            }),
+            true,
+        );
+        assert_eq!(
+            denied["error"]["code"], "mcp.invalid_argument",
+            "{tool}: {denied}"
+        );
+    }
+    assert_eq!(
+        stdio.call("list_connections", json!({}), false)["connections"][0]["connection_status"],
+        "not_connected"
+    );
     let denied = stdio.query(QUERY, "reader", "", "VALUES (1)", true);
     assert_eq!(denied["error"]["code"], "mcp.readonly_violation");
     stdio.close();
+}
+
+fn verify_metadata(stdio: &mut Stdio, database: &str, alternate: &str) {
+    let catalog = stdio.call(
+        "list_databases",
+        json!({"connection_alias":"reader"}),
+        false,
+    );
+    assert!((1..=2).contains(&catalog["count"].as_u64().unwrap()));
+    for database in [database, alternate] {
+        let schema =
+            json!({"connection_alias":"reader", "database":database, "schema":"mcp_fixture"});
+        let tables = stdio.call("list_tables", schema.clone(), false);
+        assert_eq!(tables["database"], database);
+        assert_eq!(tables["schema"], "mcp_fixture");
+        assert_eq!(
+            tables["tables"],
+            json!([{"name":"samples", "kind":"table"}, {"name":"session_info", "kind":"view"}])
+        );
+        assert_eq!(tables["truncated"], true);
+
+        let mut object = schema.clone();
+        object["table"] = json!("samples");
+        let described = stdio.call("describe_table", object.clone(), false);
+        assert_eq!(described["columns"][0]["comment"], database);
+        assert_eq!(described["primary_key"][0]["name"], "id");
+        let indexes = stdio.call("list_indexes", object.clone(), false);
+        assert_eq!(indexes["indexes"][0]["name"], "samples_pkey");
+        let stats = stdio.call("get_table_statistics", object.clone(), false);
+        assert_eq!(stats["source"], "pg_class");
+        assert_eq!(stats["row_count_kind"], "estimate");
+        assert!(stats["data_bytes"].as_u64().is_some_and(|size| size > 0));
+
+        let mut request = schema.clone();
+        request["page_size"] = json!(1);
+        let first = stdio.call("get_database_schema", request.clone(), false);
+        assert_eq!(first["objects"][0]["name"], "samples");
+        request["page_token"] = first["next_page_token"].clone();
+        let second = stdio.call("get_database_schema", request.clone(), false);
+        assert_eq!(second["objects"][0]["name"], "session_info");
+        request["schema"] = json!(" mcp metadata ");
+        let denied = stdio.call("get_database_schema", request, true);
+        assert_eq!(denied["error"]["code"], "mcp.invalid_argument");
+
+        object["schema"] = json!(" mcp metadata ");
+        let keys = stdio.call("list_foreign_keys", object.clone(), false);
+        assert_eq!(
+            keys["foreign_keys"][0]["target"],
+            json!({
+                "database":database, "schema":"mcp_fixture", "table":"samples",
+            })
+        );
+        let constraints = stdio.call("list_constraints", object.clone(), false);
+        assert_eq!(constraints["constraints"][0]["kind"], "foreign_key");
+        object["schema"] = json!("mcp metadata");
+        let denied = stdio.call("describe_table", object.clone(), true);
+        assert_eq!(denied["error"]["code"], "metadata.object_not_found");
+
+        object["schema"] = json!("mcp_fixture");
+        object["table"] = json!("session_info");
+        let view = stdio.call("get_table_ddl", object.clone(), false);
+        assert_eq!(view["object_type"], "view");
+        assert_eq!(view["source"], "synthesized");
+        assert_eq!(view["complete"], false);
+        assert!(view["ddl"].as_str().unwrap().contains("CREATE VIEW"));
+        assert!(
+            view["source_detail"]
+                .as_str()
+                .unwrap()
+                .contains("pg_get_viewdef")
+        );
+        assert_eq!(view["generator_version"], env!("CARGO_PKG_VERSION"));
+        let stats = stdio.call("get_table_statistics", object, false);
+        assert_eq!(stats["row_count_kind"], "unknown");
+        assert_eq!(stats["size_kind"], "unknown");
+    }
+    let missing = stdio.call(
+        "describe_table",
+        json!({
+            "connection_alias":"reader", "database":"sqarvo_missing_fixture_db",
+            "schema":"mcp_fixture", "table":"samples",
+        }),
+        true,
+    );
+    assert_eq!(missing["error"]["code"], "postgresql.database_not_found");
+    let denied = stdio.call("list_databases", json!({"connection_alias":"owner"}), true);
+    assert_eq!(denied["error"]["code"], "mcp.connection_denied");
+}
+
+fn verify_renamed_metadata_scope(stdio: &mut Stdio, database: &str) {
+    let mut target = json!({"connection_alias":"reader", "database":database,
+        "schema":"mcp_metadata_before_rename"});
+    for (tool, entries) in [
+        ("list_tables", "tables"),
+        ("get_database_schema", "objects"),
+    ] {
+        let empty = stdio.call(tool, target.clone(), false);
+        assert_eq!(empty[entries], json!([]));
+    }
+    target["schema"] = json!(" ");
+    for (tool, entries) in [
+        ("list_tables", "tables"),
+        ("get_database_schema", "objects"),
+    ] {
+        let page = stdio.call(tool, target.clone(), false);
+        assert_eq!(page["schema"], " ");
+        assert_eq!(page[entries][0]["name"], "  ");
+    }
+    target["table"] = json!("  ");
+    let table = stdio.call("describe_table", target.clone(), false);
+    assert_eq!(table["table"], "  ");
+    assert_eq!(table["columns"][0]["name"], "id");
+    let ddl = stdio.call("get_table_ddl", target, false);
+    assert_eq!(ddl["source"], "synthesized");
+    assert_eq!(ddl["complete"], false);
+    assert!(
+        ddl["source_detail"]
+            .as_str()
+            .unwrap()
+            .contains("Partitioning")
+    );
+    assert_eq!(ddl["generator_version"], env!("CARGO_PKG_VERSION"));
+}
+
+fn verify_detailed_page_and_snapshot_cleanup(stdio: &mut Stdio, database: &str) {
+    let pid = stdio.reader(SESSION_INFO)["rows"][0][0].clone();
+    let mut request = json!({"connection_alias":"reader", "database":database,
+        "schema":" mcp metadata ", "tables":["samples"], "include_columns":true,
+        "include_indexes":true, "include_foreign_keys":true});
+    let details = stdio.call("get_database_schema", request.clone(), false);
+    assert_eq!(details["objects"][0]["columns"][0]["name"], "ref");
+    assert_eq!(details["objects"][0]["indexes"], json!([]));
+    assert_eq!(
+        details["objects"][0]["foreign_keys"][0]["target"]["table"],
+        "samples"
+    );
+
+    request["page_token"] = json!("invalid");
+    let denied = stdio.call("get_database_schema", request, true);
+    assert_eq!(denied["error"]["code"], "mcp.invalid_argument");
+    assert_eq!(stdio.reader(SESSION_INFO)["rows"][0][0], pid);
+}
+
+fn verify_inflight_metadata_cleanup(stdio: &mut Stdio, database: &str, container: &str) {
+    assert!(container.starts_with("sqarvo-") && database.starts_with("sqarvo_mcp_pg_"));
+    let admin = || {
+        let mut command = Command::new("podman");
+        command.args([
+            "exec",
+            "-i",
+            container,
+            "sh",
+            "-ec",
+            r#"database="$1"; shift; exec psql -XAtq -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$database" "$@""#,
+            "sh",
+            database,
+        ]);
+        command
+    };
+    // Open and warm the observer before locking the system catalog so its login
+    // and view expansion do not wait on the same lock as the request.
+    let mut observer = admin()
+        .stdin(ProcessStdio::piped())
+        .stdout(ProcessStdio::piped())
+        .spawn()
+        .unwrap();
+    let mut observer_input = observer.stdin.take().unwrap();
+    let mut observer_output = BufReader::new(observer.stdout.take().unwrap());
+    let mut scalar = |sql: &str| {
+        writeln!(observer_input, "{sql};").unwrap();
+        observer_input.flush().unwrap();
+        let mut line = String::new();
+        assert_ne!(observer_output.read_line(&mut line).unwrap(), 0);
+        line.trim().to_owned()
+    };
+    let argument = json!({
+        "connection_alias": "reader",
+        "database": database,
+        "schema": " mcp metadata ",
+        "table": "samples",
+    });
+    stdio.call("list_constraints", argument.clone(), false);
+    let waiting = "SELECT coalesce((SELECT pid::text FROM pg_stat_activity \
+         WHERE usename='sqarvo_mcp_fixture_reader' AND datname=current_database() \
+         AND wait_event_type='Lock' AND wait_event='relation' AND xact_start IS NOT NULL LIMIT 1), '')";
+    assert!(scalar(waiting).is_empty());
+    let mut locker = admin()
+        .stdin(ProcessStdio::piped())
+        .stdout(ProcessStdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = locker.stdin.take().unwrap();
+    let mut output = BufReader::new(locker.stdout.take().unwrap());
+    writeln!(
+        input,
+        "SET idle_in_transaction_session_timeout='12s';\nBEGIN;\nLOCK TABLE pg_catalog.pg_constraint IN ACCESS EXCLUSIVE MODE NOWAIT;\n\\echo LOCKED"
+    )
+    .unwrap();
+    input.flush().unwrap();
+    let mut ready = String::new();
+    output.read_line(&mut ready).unwrap();
+    assert_eq!(ready.trim(), "LOCKED");
+
+    stdio.id += 1;
+    stdio.server.send(&json!({
+        "jsonrpc": "2.0", "id": stdio.id, "method": "tools/call",
+        "params": { "name": "list_constraints", "arguments": argument },
+    }));
+    let deadline = Instant::now() + Duration::from_millis(1800);
+    let blocked_pid = loop {
+        if let Ok(pid) = scalar(waiting).parse::<i64>() {
+            break Some(pid);
+        }
+        if Instant::now() >= deadline {
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(40));
+    };
+    let response = stdio.server.next_message();
+    let pid = blocked_pid.unwrap_or_else(|| {
+        let seen = scalar("SELECT coalesce(string_agg(concat_ws('|', pid, state, wait_event_type, wait_event, left(query, 100)), ','), '') FROM pg_stat_activity WHERE usename='sqarvo_mcp_fixture_reader'");
+        panic!("metadata catalog transaction wait: {seen}, result: {response}");
+    });
+    assert_eq!(response["id"], stdio.id);
+    assert_eq!(
+        assert_call_result(&response, true)["structuredContent"]["error"]["code"],
+        "mcp.query_timeout"
+    );
+    writeln!(input, "ROLLBACK;").unwrap();
+    drop(input);
+    assert!(locker.wait().unwrap().success());
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while scalar(&format!(
+        "SELECT count(*) FROM pg_stat_activity WHERE pid={pid}"
+    )) != "0"
+    {
+        assert!(
+            Instant::now() < deadline,
+            "metadata timeout must retire the original PID"
+        );
+        std::thread::sleep(Duration::from_millis(40));
+    }
+    let restored = stdio.reader(SESSION_INFO)["rows"][0][0].as_i64().unwrap();
+    assert_ne!(restored, pid);
+    assert_eq!(
+        scalar(&format!(
+            "SELECT count(*) FROM pg_stat_activity WHERE usename='sqarvo_mcp_fixture_reader' \
+         AND state='idle in transaction'"
+        )),
+        "0"
+    );
+    drop(observer_input);
+    assert!(observer.wait().unwrap().success());
+    println!(
+        "PostgreSQL catalog wait timed out inside metadata transaction, retired old PID and released the sole permit"
+    );
 }
 
 #[test]
@@ -238,6 +536,12 @@ fn postgres_stdio_read_and_explain_guard_native_sessions() {
     enable_access(&config, dir.path());
     let mut stdio = Stdio::start(&config, dir.path());
     verify_reads(&mut stdio, &database, &alternate, major);
+    verify_metadata(&mut stdio, &database, &alternate);
+    verify_renamed_metadata_scope(&mut stdio, &alternate);
+    verify_detailed_page_and_snapshot_cleanup(&mut stdio, &database);
+    if let Ok(container) = std::env::var("SQARVO_MCP_PG_CATALOG_TEST_CONTAINER") {
+        verify_inflight_metadata_cleanup(&mut stdio, &database, &container);
+    }
     assert!(
         manage_access(&config, dir.path(), &["read-only", "off", "--yes"])
             .status
@@ -271,10 +575,12 @@ fn postgres_stdio_read_and_explain_guard_native_sessions() {
         let revoked = stdio.query(tool, "reader", "", "SELECT 1", true);
         assert_eq!(revoked["error"]["code"], "mcp.connection_denied");
     }
+    let revoked = stdio.call("list_databases", json!({"connection_alias":"reader"}), true);
+    assert_eq!(revoked["error"]["code"], "mcp.connection_denied");
     enable_access(&config, dir.path());
     assert_ne!(stdio.reader(SESSION_INFO)["rows"][0][0], fresh);
     eprintln!(
-        "PostgreSQL {major} stdio verified: TLS, read-only mode, plans, roles, database routing, budgets, timeout and revocation"
+        "PostgreSQL {major} stdio verified: TLS, read-only mode, plans, roles, database and schema routing, metadata, budgets, timeout and revocation"
     );
     stdio.close();
 }

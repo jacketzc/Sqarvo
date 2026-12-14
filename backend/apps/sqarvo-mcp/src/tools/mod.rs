@@ -243,8 +243,8 @@ impl SqarvoMcpServer {
     }
 
     #[tool]
-    /// 列出连接上可见的数据库（MariaDB 来自 `information_schema.SCHEMATA`；
-    /// SQLite 为 `main` / `temp` / 附加库）。单页最多 500 项，`truncated=true`
+    /// 列出连接上可见的数据库。PostgreSQL 查询档案所连接服务器的数据库目录。
+    /// SQLite 返回 `main` / `temp` / 附加库。单页最多 500 项，`truncated=true`
     /// 表示还有更多。同一连接上的工具调用串行执行，排队不是故障。
     async fn list_databases(
         &self,
@@ -269,8 +269,7 @@ impl SqarvoMcpServer {
 
     #[tool]
     /// 列出指定数据库里的表与视图（kind 字段如实转出驱动给的对象种类）。
-    /// schema 参数：本版本的 MariaDB 与 SQLite 驱动都没有独立 schema 层，
-    /// 传非空值会返回 capability.unsupported（不会静默忽略）。
+    /// PostgreSQL 必须指定 Database 和 Schema 的原始名称。SQLite、MariaDB 和 MySQL 省略 schema。
     /// 单页最多 500 项；同一连接上的调用串行执行。
     async fn list_tables(
         &self,
@@ -346,7 +345,7 @@ impl SqarvoMcpServer {
     }
 
     #[tool]
-    /// 读取数据库提供的原生对象定义、来源及完整性。
+    /// 读取对象定义、来源及完整性。PostgreSQL 目录重建的定义标注为 synthesized。
     async fn get_table_ddl(
         &self,
         params: Parameters<schema::DescribeTableParams>,
@@ -418,7 +417,7 @@ impl SqarvoMcpServer {
     /// 读取表/视图的列定义与主键。返回列名、序号、逻辑类型、原始类型名、NULL 属性、
     /// 默认值状态与表达式原文、字符集/排序规则，以及按主键顺序排列的主键列。
     /// 附加属性在驱动能可靠读取时返回。
-    /// schema 非空时返回 capability.unsupported。
+    /// PostgreSQL 必须指定 Schema 的原始名称。SQLite、MariaDB 和 MySQL 省略 schema。
     async fn describe_table(
         &self,
         params: Parameters<schema::DescribeTableParams>,
@@ -442,7 +441,7 @@ impl SqarvoMcpServer {
 
     #[tool]
     /// 读取表上的索引、唯一性、主键属性和有序索引键项。
-    /// schema 非空时返回 capability.unsupported。
+    /// PostgreSQL 必须指定 Schema 的原始名称。SQLite、MariaDB 和 MySQL 省略 schema。
     async fn list_indexes(
         &self,
         params: Parameters<schema::ListIndexesParams>,

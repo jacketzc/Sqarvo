@@ -137,7 +137,7 @@ async fn check_read_tools(
         access,
         &schema::ListDatabasesParams {
             connection_alias: profile.to_owned(),
-            page_size: 100,
+            page_size: 0,
             page_token: None,
         },
     )
