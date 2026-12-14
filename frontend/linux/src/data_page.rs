@@ -5018,6 +5018,10 @@ impl DataPage {
             self.update_buttons();
             return;
         }
+        if !report.cancelled && !report.browse_edit_proof.is_empty() {
+            self.browse_edit_proof
+                .replace(report.browse_edit_proof.clone());
+        }
         let targets = batch
             .as_ref()
             .map(|batch| batch.targets.clone())
@@ -5538,6 +5542,7 @@ impl DataPage {
             cancelled: true,
             executed_changes,
             query_id,
+            browse_edit_proof: String::new(),
         });
     }
 

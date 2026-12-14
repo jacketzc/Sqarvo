@@ -373,6 +373,8 @@ pub struct ApplyReport {
     /// 服务端回显的批次 ID（#89）：应与请求里客户端自己生成的 `query_id` 逐字一致，
     /// 不一致说明这一批不是我们登记的那批，日志里要能看出来。
     pub query_id: String,
+    /// Replacement proof for guarded edits of the same browse page.
+    pub browse_edit_proof: String,
 }
 
 /// 状态行的语义色调（映射到 GTK 的 CSS class，但本模块不依赖 GTK）。
@@ -1264,6 +1266,7 @@ mod tests {
             cancelled: true,
             executed_changes,
             query_id: format!("query_{executed_changes}"),
+            browse_edit_proof: String::new(),
         }
     }
 
@@ -1276,6 +1279,7 @@ mod tests {
             cancelled: false,
             executed_changes: 0,
             query_id: String::new(),
+            browse_edit_proof: String::new(),
         }
     }
 
@@ -1321,12 +1325,14 @@ mod tests {
                     outcome: crate::proto::services::v1::ChangeOutcome::Applied as i32,
                     rows_affected: 1,
                     message: String::new(),
+                    ..Default::default()
                 },
                 RowChangeResult {
                     change_index: 1,
                     outcome: crate::proto::services::v1::ChangeOutcome::Conflict as i32,
                     rows_affected: 0,
                     message: "冲突".to_owned(),
+                    ..Default::default()
                 },
             ],
             1,
@@ -1348,6 +1354,7 @@ mod tests {
             cancelled: false,
             executed_changes: 0,
             query_id: String::new(),
+            browse_edit_proof: String::new(),
         };
         let status = report.status_line(0, 20);
         assert_eq!(status.tone, StatusTone::Warning);

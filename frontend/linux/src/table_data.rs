@@ -1088,6 +1088,11 @@ impl TableDraft {
                             row.removed = true;
                             row.deleted = false;
                         } else {
+                            if let Some(refreshed) = &result.refreshed_browse_row
+                                && refreshed.values.len() == row.current.len()
+                            {
+                                row.current.clone_from(&refreshed.values);
+                            }
                             row.original.clone_from(&row.current);
                             row.key = key_fields
                                 .iter()
@@ -2385,20 +2390,25 @@ mod tests {
                 change_index: 0,
                 outcome: ChangeOutcome::Applied as i32,
                 rows_affected: 1,
-                message: String::new(),
+                refreshed_browse_row: Some(crate::proto::common::v1::Row {
+                    values: vec![int(17), text("from the server"), null_value()],
+                }),
+                ..Default::default()
             },
             RowChangeResult {
                 change_index: 1,
                 outcome: ChangeOutcome::RowNotFound as i32,
                 rows_affected: 0,
                 message: "目标行已不存在".to_owned(),
+                ..Default::default()
             },
         ];
         let failures = draft.apply_results(&batch, &results);
         assert_eq!(failures.len(), 1);
         assert_eq!(failures[0].number, 2);
         assert_eq!(draft.dirty_rows(), 1);
-        assert_eq!(draft.rows()[0].current[1].kind, ValueKind::Text as i32);
+        assert_eq!(draft.rows()[0].current[1], text("from the server"));
+        assert_eq!(draft.rows()[0].key, vec![int(17)]);
     }
 
     #[test]

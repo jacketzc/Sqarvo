@@ -583,7 +583,7 @@ async fn check_native_browse(
     assert_eq!(first.rows[0][0].value, Value::Int(11));
     assert_eq!(first.total_kind, TotalKind::Exact);
     assert_eq!(first.total_rows, Some(2));
-    assert!(first.read_only);
+    assert!(!first.read_only);
     let next = PageRequest {
         page_size: 1,
         page_token: first.next_page_token,

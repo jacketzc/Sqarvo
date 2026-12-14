@@ -1,6 +1,6 @@
 //! 会话管理器实现。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, MutexGuard, PoisonError};
@@ -9,12 +9,12 @@ use sqarvo_common::{
     ConnectionId, Error, ErrorCategory, ErrorCode, QueryId, Result, SessionId, TransactionId,
 };
 use sqarvo_driver_api::{
-    BrowseOptions, ColumnMeta, ConnectionParams, ConnectionTestReport, Ddl, DriverId,
-    DriverSession, ExecuteRequest, ExecutionStart, InsertReport, InsertRowsRequest, IsolationLevel,
-    MetadataProvider, ObjectFilter, ObjectListPage, ObjectNode, ObjectRef, Page, PageRequest,
-    ParameterizedExecuteRequest, PrimaryKey, QueryEditTarget, QueryWriteGuard, ResultBatch,
-    RowChangeCancel, RowChangeReport, RowChangeRequest, Secret, SessionContext, TableDataProvider,
-    TablePage, TransactionOptions,
+    BrowseOptions, Cell, ColumnChange, ColumnMeta, ConnectionParams, ConnectionTestReport, Ddl,
+    DriverId, DriverSession, ExecuteRequest, ExecutionStart, InsertReport, InsertRowsRequest,
+    IsolationLevel, MetadataProvider, ObjectFilter, ObjectListPage, ObjectNode, ObjectRef, Page,
+    PageRequest, ParameterizedExecuteRequest, PrimaryKey, QueryEditTarget, QueryWriteGuard,
+    ResultBatch, Row, RowChange, RowChangeCancel, RowChangeReport, RowChangeRequest, Secret,
+    SessionContext, TableDataProvider, TablePage, TransactionOptions, Value,
 };
 use sqarvo_drivers::DriverRegistry;
 use sqarvo_local_store::{ConnectionProfile, CredentialStore, UnavailableCredentialStore};
@@ -116,6 +116,154 @@ struct BrowseEdit {
     proof: QueryId,
     epoch: u64,
     object: ObjectRef,
+    snapshot: Option<BrowseWriteSnapshot>,
+}
+
+struct BrowseWriteSnapshot {
+    target: QueryEditTarget,
+    rows: Vec<Row>,
+}
+
+impl BrowseWriteSnapshot {
+    const MAX_BYTES: usize = 2 * 1024 * 1024;
+
+    fn new(target: QueryEditTarget, rows: &[Row]) -> Option<Self> {
+        let mut budget = Self::MAX_BYTES;
+        for row in rows {
+            budget = budget.checked_sub(Self::row_bytes(&target, row)?)?;
+        }
+        Some(Self {
+            target,
+            rows: rows.to_vec(),
+        })
+    }
+
+    fn row_bytes(target: &QueryEditTarget, row: &[Cell]) -> Option<usize> {
+        if row.len() != target.columns.len() {
+            return None;
+        }
+        row.iter()
+            .zip(&target.columns)
+            .try_fold(0, |total, (cell, column)| {
+                if cell.truncated {
+                    return None;
+                }
+                let payload = match &cell.value {
+                    Value::Text(value) | Value::Json(value) => value.len(),
+                    Value::Bytes(value) => value.len(),
+                    Value::Decimal(value) => value.unscaled().len(),
+                    Value::Float(value) if !value.is_finite() => return None,
+                    Value::Unsupported { .. } | Value::Array(_) => return None,
+                    _ => 0,
+                };
+                Some(
+                    total
+                        + std::mem::size_of::<ColumnChange>().max(std::mem::size_of::<Cell>())
+                        + column.name.len()
+                        + payload,
+                )
+            })
+    }
+
+    fn guard(&self, changes: &[RowChange]) -> Result<(QueryWriteGuard, Vec<usize>)> {
+        let key_positions = self
+            .target
+            .primary_key
+            .columns
+            .iter()
+            .map(|key| {
+                self.target
+                    .columns
+                    .iter()
+                    .position(|column| column.name == key.name)
+                    .ok_or_else(browse_values_unavailable)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let mut distinct = HashSet::new();
+        let mut positions = Vec::with_capacity(changes.len());
+        let originals = changes
+            .iter()
+            .map(|change| {
+                let key = change.key();
+                let (index, row) = self
+                    .rows
+                    .iter()
+                    .enumerate()
+                    .find(|(_, row)| {
+                        !row.is_empty()
+                            && key_positions.len() == key.values.len()
+                            && key_positions
+                                .iter()
+                                .zip(&key.values)
+                                .all(|(&index, value)| &row[index].value == value)
+                    })
+                    .ok_or_else(browse_values_unavailable)?;
+                if !distinct.insert(index) {
+                    return Err(sqarvo_driver_api::table_data::invalid_change(
+                        "A browse edit batch cannot change the same row twice",
+                    ));
+                }
+                positions.push(index);
+                Ok(self
+                    .target
+                    .columns
+                    .iter()
+                    .zip(row)
+                    .map(|(column, cell)| ColumnChange {
+                        column: column.name.clone(),
+                        value: cell.value.clone(),
+                    })
+                    .collect())
+            })
+            .collect::<Result<Vec<_>>>()?;
+        Ok((
+            QueryWriteGuard {
+                target: self.target.clone(),
+                originals,
+            },
+            positions,
+        ))
+    }
+
+    fn renew(
+        &mut self,
+        positions: &[usize],
+        report: &RowChangeReport,
+        rows: Vec<Option<Row>>,
+    ) -> Vec<(usize, Row)> {
+        let mut rows = rows.into_iter();
+        for result in &report.results {
+            let renewed = rows.next().flatten();
+            if result.outcome.is_applied()
+                && let Some(&position) = positions.get(result.index)
+            {
+                self.rows[position] = renewed.unwrap_or_default();
+            }
+        }
+        let mut budget = Self::MAX_BYTES;
+        for row in &mut self.rows {
+            match Self::row_bytes(&self.target, row).and_then(|size| budget.checked_sub(size)) {
+                Some(remaining) => budget = remaining,
+                None => row.clear(),
+            }
+        }
+        report
+            .results
+            .iter()
+            .filter(|result| result.outcome.is_applied())
+            .filter_map(|result| {
+                let row = self.rows.get(*positions.get(result.index)?)?;
+                (!row.is_empty()).then(|| (result.index, row.clone()))
+            })
+            .collect()
+    }
+}
+
+fn browse_values_unavailable() -> Error {
+    Error::failed_precondition(
+        ErrorCode::TABLE_DATA_READ_ONLY,
+        "Original values are unavailable for this table edit. Refresh the table before editing",
+    )
 }
 
 struct Session {
@@ -1028,15 +1176,24 @@ impl SessionHandle {
         let _guard = self.execution.lock().await;
         let (domain, _) = self.target_action_epoch(object).await?;
         let epoch = domain.try_read().map_err(|_| table_action_busy())?;
-        let mut result = self
-            .table_data_provider()?
-            .browse(object, page, options)
-            .await?;
+        let provider = self.table_data_provider()?;
+        let (mut result, target) = if request_proof {
+            provider
+                .browse_with_edit_target(object, page, options)
+                .await?
+        } else {
+            (provider.browse(object, page, options).await?, None)
+        };
+        let snapshot = target.and_then(|target| BrowseWriteSnapshot::new(target, &result.rows));
         let proof = if *epoch == UNSETTLED_TABLE_ACTION {
             result.read_only = true;
             result.read_only_reason = None;
             None
         } else if result.read_only || !request_proof {
+            None
+        } else if provider.requires_browse_edit_target() && snapshot.is_none() {
+            result.read_only = true;
+            result.read_only_reason = None;
             None
         } else {
             let proof = QueryId::new();
@@ -1049,6 +1206,7 @@ impl SessionHandle {
                 proof,
                 epoch: *epoch,
                 object: object.clone(),
+                snapshot,
             });
             Some(proof)
         };
@@ -1533,17 +1691,18 @@ impl SessionHandle {
     ) -> Result<RowChangeReport> {
         self.apply_row_changes_from_query(requested_transaction, request, cancel, None, None)
             .await
+            .map(|(report, _, _)| report)
     }
 
     /// Check an optional query source under the same execution lock as the write.
     pub async fn apply_row_changes_from_query(
         &self,
         requested_transaction: Option<&TransactionId>,
-        request: RowChangeRequest,
+        mut request: RowChangeRequest,
         cancel: &RowChangeCancel,
         source: Option<&QueryId>,
         browse_proof: Option<&QueryId>,
-    ) -> Result<RowChangeReport> {
+    ) -> Result<(RowChangeReport, Option<QueryId>, Vec<(usize, Row)>)> {
         let _guard = self.execution.lock().await;
 
         // 校验与写入必须同处一把锁：登记快照在 `.await` 前拷出，锁本身已释放。
@@ -1572,7 +1731,48 @@ impl SessionHandle {
             ));
         }
 
-        let result = provider.apply_row_changes(request, cancel).await;
+        let object = request.object.clone();
+        let result = if source.is_none() && provider.requires_browse_edit_target() {
+            let (guard, positions) = self
+                .browse_edit
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .as_ref()
+                .filter(|read| Some(&read.proof) == browse_proof)
+                .and_then(|read| read.snapshot.as_ref())
+                .ok_or_else(browse_values_unavailable)?
+                .guard(request.effective_changes())?;
+            request.query_guard = Some(guard);
+            provider
+                .apply_browse_row_changes(request, cancel)
+                .await
+                .map(|(report, rows)| {
+                    let mut next = None;
+                    let mut refreshed = Vec::new();
+                    if let Some(browse) = self
+                        .browse_edit
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .as_mut()
+                        .filter(|read| Some(&read.proof) == browse_proof)
+                        && let Some(snapshot) = browse.snapshot.as_mut()
+                        && report.results.iter().any(|row| row.outcome.is_applied())
+                    {
+                        refreshed = snapshot.renew(&positions, &report, rows);
+                        browse.proof = QueryId::new();
+                        next = Some(browse.proof);
+                    }
+                    (report, next, refreshed)
+                })
+        } else {
+            provider
+                .apply_row_changes(request, cancel)
+                .await
+                .map(|report| (report, None, Vec::new()))
+        };
+        if let Ok((_, Some(proof), _)) = &result {
+            self.retain_editor_scope(*proof, &object, None, false).await;
+        }
         if let Err(error) = &result {
             // 驱动可能已经中止了事务（SQLite 自动回滚、MariaDB 事务丢失）：
             // 在执行锁内把登记切到失败态，后续 Commit 不得再问驱动。

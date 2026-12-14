@@ -25,6 +25,18 @@ pub enum TransactionState {
 }
 
 impl TransactionState {
+    #[cfg(feature = "odbc18")]
+    pub(super) fn from_odbc_observation(xact_state: i16, transaction_depth: i32) -> Result<Self> {
+        // ODBC autocommit SELECT can itself be committable. A positive state
+        // with zero user transaction depth does not outlive the control query.
+        let state = if (xact_state, transaction_depth) == (1, 0) {
+            0
+        } else {
+            xact_state
+        };
+        Self::from_observation(state, transaction_depth)
+    }
+
     /// 解读同一行的 `XACT_STATE()` 和 `@@TRANCOUNT`，拒绝矛盾或未知的观测。
     pub fn from_observation(xact_state: i16, transaction_depth: i32) -> Result<Self> {
         let depth = u32::try_from(transaction_depth)

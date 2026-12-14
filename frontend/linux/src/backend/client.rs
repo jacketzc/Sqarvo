@@ -885,6 +885,7 @@ impl BackendClient {
             cancelled: response.cancelled,
             executed_changes: response.executed_changes,
             query_id: response.query_id,
+            browse_edit_proof: response.browse_edit_proof,
         })
     }
 

@@ -30,7 +30,7 @@ pub struct SqlServerDriver {
 }
 
 impl SqlServerDriver {
-    /// Construct an experimental driver descriptor. The application registry is separate.
+    /// Construct the driver descriptor. The application registry is separate.
     pub fn new() -> Self {
         Self::default()
     }
@@ -54,6 +54,8 @@ impl Default for SqlServerDriver {
                     streaming_results: true,
                     multiple_statements: true,
                     parameterized_statements: true,
+                    ddl_generation: true,
+                    row_editing: true,
                     session_context: true,
                     server_side_pagination: true,
                     table_browse_sort_filter_total: true,

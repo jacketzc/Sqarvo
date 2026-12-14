@@ -61,6 +61,8 @@ pub(super) fn column_type(original: &str, size: Option<u32>, scale: i32) -> Colu
     // Driver 18 appends this suffix to result type names. The caller retains the full name.
     let base = match type_name.strip_suffix(" identity") {
         Some(base @ ("tinyint" | "smallint" | "int" | "bigint" | "decimal" | "numeric")) => base,
+        Some("decimal()") => "decimal",
+        Some("numeric()") => "numeric",
         _ => type_name.as_str(),
     };
     match base {
@@ -415,13 +417,15 @@ mod tests {
                 ColumnType::Integer { bits, unsigned }
             );
         }
-        assert_eq!(
-            column_type("numeric identity", Some(38), 0),
-            ColumnType::Decimal {
-                precision: Some(38),
-                scale: Some(0)
-            }
-        );
+        for native in ["numeric identity", "numeric() identity"] {
+            assert_eq!(
+                column_type(native, Some(38), 0),
+                ColumnType::Decimal {
+                    precision: Some(38),
+                    scale: Some(0)
+                }
+            );
+        }
         assert_eq!(
             column_type("custom identity", None, 0),
             ColumnType::Unsupported {

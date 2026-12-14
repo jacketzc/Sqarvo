@@ -8,9 +8,12 @@ use odbc_api::Nullable;
 use odbc_api::handles::{Connection, Statement};
 use odbc_api::parameter::VarWCharArray;
 use sqarvo_common::{
-    Error, ErrorCategory, ErrorCode, QueryId, Result, StatementFailure, TransactionId,
+    Error, ErrorCategory, ErrorCode, QueryId, Result, SessionId, StatementFailure, TransactionId,
 };
 use sqarvo_driver_api::driver::QueryCancellation;
+use sqarvo_driver_api::table_data::{
+    InsertReport, InsertRowsRequest, RowChangeCancel, RowChangeReport, RowChangeRequest,
+};
 use sqarvo_driver_api::{
     CatalogKind, ExecutionStart, IsolationLevel, ResultBatch, Row, SessionContext,
     StatementSummary, TransactionOptions, Value,
@@ -88,6 +91,38 @@ impl<'conn> Worker<'conn> {
 
     pub fn has_results(&self) -> bool {
         self.results.is_some()
+    }
+
+    pub fn apply_row_changes(
+        &mut self,
+        operation: &Operation,
+        session: SessionId,
+        request: &RowChangeRequest,
+        cancel: &RowChangeCancel,
+    ) -> Result<(RowChangeReport, Vec<Option<Row>>)> {
+        let tracked = self.transaction.map(|(_, native)| native);
+        let result = crate::row_write::apply_row_changes(
+            self, self.conn, operation, tracked, session, request, cancel,
+        );
+        if result.is_ok() {
+            operation.terminal_confirmed.store(true, Ordering::Release);
+        }
+        result
+    }
+
+    pub fn insert_rows(
+        &mut self,
+        operation: &Operation,
+        session: SessionId,
+        request: &InsertRowsRequest,
+    ) -> Result<InsertReport> {
+        let tracked = self.transaction.map(|(_, native)| native);
+        let result =
+            crate::row_write::insert_rows(self, self.conn, operation, tracked, session, request);
+        if result.is_ok() {
+            operation.terminal_confirmed.store(true, Ordering::Release);
+        }
+        result
     }
 
     pub fn query(&mut self, request: Request, operation: &Operation) -> Result<ExecutionStart> {
@@ -439,12 +474,8 @@ impl<'conn> Worker<'conn> {
             let state = control_int(stmt, op, 1)?.ok_or_else(unexpected)?;
             let depth = control_int(stmt, op, 2)?.ok_or_else(unexpected)?;
             let native_id = control_int(stmt, op, 3)?;
-            // ODBC's autocommit SELECT can itself be committable while there
-            // is no explicit transaction. At depth zero it cannot be a
-            // transaction that survives this control statement.
-            let explicit_state = if (state, depth) == (1, 0) { 0 } else { state };
-            let decoded = TransactionState::from_observation(
-                i16::try_from(explicit_state).map_err(|_| unexpected())?,
+            let decoded = TransactionState::from_odbc_observation(
+                i16::try_from(state).map_err(|_| unexpected())?,
                 i32::try_from(depth).map_err(|_| unexpected())?,
             )?;
             if (decoded == TransactionState::Inactive) != native_id.is_none() {

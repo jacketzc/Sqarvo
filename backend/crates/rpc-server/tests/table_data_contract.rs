@@ -188,6 +188,7 @@ fn table_data_message_field_numbers_are_frozen() {
             (2, "outcome"),
             (3, "rows_affected"),
             (4, "message"),
+            (5, "refreshed_browse_row"),
         ],
     );
     assert_fields(
@@ -201,6 +202,7 @@ fn table_data_message_field_numbers_are_frozen() {
             (5, "cancelled"),
             (6, "executed_changes"),
             (7, "query_id"),
+            (8, "browse_edit_proof"),
         ],
     );
     assert_fields(&table_data["CancelRowChangesRequest"], &[(1, "query_id")]);

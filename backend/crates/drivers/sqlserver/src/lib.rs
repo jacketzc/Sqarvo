@@ -14,6 +14,8 @@ mod native;
 #[cfg(feature = "odbc18")]
 mod result;
 #[cfg(feature = "odbc18")]
+mod row_write;
+#[cfg(feature = "odbc18")]
 mod session;
 #[cfg(feature = "odbc18")]
 mod worker;

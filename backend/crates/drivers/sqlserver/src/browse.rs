@@ -1,28 +1,32 @@
-//! Read-only table browsing with server-side filtering, sorting and a forward-only cursor.
+//! Table browsing with server-side filtering, sorting and a forward-only cursor.
 
 use std::fmt::Write as _;
 use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use sqarvo_common::{Error, ErrorCategory, ErrorCode, Result};
+use sqarvo_common::{Error, ErrorCategory, ErrorCode, QueryId, Result};
 use sqarvo_driver_api::driver::QueryCancellation;
-use sqarvo_driver_api::table_data::{FilterOperator, ReadOnlyReason, RowOrder, TotalKind};
+use sqarvo_driver_api::table_data::{
+    FilterOperator, InsertReport, InsertRowsRequest, ReadOnlyReason, RowChangeCancel,
+    RowChangeReport, RowChangeRequest, RowOrder, TotalKind,
+};
 use sqarvo_driver_api::{
     BrowseOptions, ColumnMeta, DriverSession, MetadataProvider, ObjectKind, ObjectRef, PageRequest,
-    PrimaryKey, TableDataProvider, TablePage, Value,
+    PrimaryKey, QueryEditTarget, TableDataProvider, TablePage, Value,
 };
 
 use crate::metadata::{Target, describe, primary_key, unlimited_rows_batch};
 use crate::native::{Operation, connection_lost, invalid, limit, unsupported};
 use crate::session::Session;
-use crate::worker::{LiveCursor, Worker, identifier, int, unexpected};
+use crate::worker::{LiveCursor, Worker, identifier, int, outcome_unknown, unexpected};
 
 pub(super) struct BrowseCursor<'conn> {
     object: ObjectRef,
     options: BrowseOptions,
     ordering: RowOrder,
-    read_only_reason: ReadOnlyReason,
+    read_only_reason: Option<ReadOnlyReason>,
+    edit_target: Option<QueryEditTarget>,
     total: Option<u64>,
     skipped: bool,
     cursor: LiveCursor<'conn>,
@@ -38,12 +42,74 @@ impl TableDataProvider for Session {
         true
     }
 
+    fn supports_row_edits(&self) -> bool {
+        true
+    }
+
+    fn requires_browse_edit_target(&self) -> bool {
+        true
+    }
+
+    fn supports_row_change_cancellation(&self) -> bool {
+        true
+    }
+
+    fn supports_row_insertion(&self) -> bool {
+        true
+    }
+
+    async fn apply_row_changes(
+        &self,
+        request: RowChangeRequest,
+        cancel: &RowChangeCancel,
+    ) -> Result<RowChangeReport> {
+        self.apply_browse_row_changes(request, cancel)
+            .await
+            .map(|(report, _)| report)
+    }
+
+    async fn apply_browse_row_changes(
+        &self,
+        request: RowChangeRequest,
+        cancel: &RowChangeCancel,
+    ) -> Result<(RowChangeReport, Vec<Option<sqarvo_driver_api::Row>>)> {
+        let cancel = cancel.clone();
+        let session = self.session_id();
+        self.auxiliary(
+            QueryCancellation::new(QueryId::new()),
+            move |worker, op| worker.apply_row_changes(op, session, &request, &cancel),
+            outcome_unknown,
+        )?
+        .await
+    }
+
+    async fn insert_rows(&self, request: InsertRowsRequest) -> Result<InsertReport> {
+        let session = self.session_id();
+        self.auxiliary(
+            QueryCancellation::new(QueryId::new()),
+            move |worker, op| worker.insert_rows(op, session, &request),
+            outcome_unknown,
+        )?
+        .await
+    }
+
     async fn browse(
         &self,
         object: &ObjectRef,
         page: &PageRequest,
         options: &BrowseOptions,
     ) -> Result<TablePage> {
+        self.browse_with_edit_target(object, page, options)
+            .await
+            .map(|(page, _)| page)
+    }
+
+    async fn browse_with_edit_target(
+        &self,
+        object: &ObjectRef,
+        page: &PageRequest,
+        options: &BrowseOptions,
+    ) -> Result<(TablePage, Option<QueryEditTarget>)> {
         if !matches!(object.kind, ObjectKind::Table | ObjectKind::View) {
             return Err(unsupported("SQL Server browsing requires a table or view"));
         }
@@ -75,7 +141,7 @@ fn browse(
     page: &PageRequest,
     options: BrowseOptions,
     target: &Target,
-) -> Result<TablePage> {
+) -> Result<(TablePage, Option<QueryEditTarget>)> {
     let mut browse = if let Some(token) = page.page_token.as_deref() {
         let state = worker.browse.as_ref().ok_or_else(cursor_invalid)?;
         if state.cursor.token.as_deref() != Some(token)
@@ -97,8 +163,8 @@ fn browse(
         rows: result.rows,
         next_page_token: result.next_cursor,
         has_more: result.has_more,
-        read_only: true,
-        read_only_reason: Some(browse.read_only_reason),
+        read_only: browse.read_only_reason.is_some(),
+        read_only_reason: browse.read_only_reason,
         ordering: browse.ordering,
         total_rows: browse.total,
         total_kind: if browse.total.is_some() {
@@ -108,10 +174,15 @@ fn browse(
         },
         total_skipped: browse.skipped,
     };
+    let mut edit_target = browse.edit_target.clone();
+    if let Some(target) = &mut edit_target {
+        // Use the actual wire projection, preserving the name and column order seen by the user.
+        target.columns.clone_from(&table_page.columns);
+    }
     if table_page.has_more {
         worker.browse = Some(browse);
     }
-    Ok(table_page)
+    Ok((table_page, edit_target))
 }
 
 fn open<'conn>(
@@ -130,6 +201,24 @@ fn open<'conn>(
     let table = target.qualified_sql()?;
     let order = order_sql(&options, &columns, &pk)?;
     let (predicate, mut values) = where_sql(&options, &columns)?;
+    let edit_target = if !pk.is_empty() && object.kind == ObjectKind::Table {
+        crate::row_write::browse_edit_version(worker, op, target)?.map(|version| QueryEditTarget {
+            object: object.clone(),
+            columns: Vec::new(),
+            primary_key: pk.clone(),
+            can_delete: true,
+            version,
+        })
+    } else {
+        None
+    };
+    let read_only_reason = if pk.is_empty() {
+        Some(ReadOnlyReason::NoPrimaryKey)
+    } else if edit_target.is_some() {
+        None
+    } else {
+        Some(ReadOnlyReason::DriverUnsupported)
+    };
     let (total, skipped) = if options.include_total {
         count(
             worker,
@@ -163,11 +252,8 @@ fn open<'conn>(
             RowOrder::Unstable
         },
         options,
-        read_only_reason: if pk.is_empty() {
-            ReadOnlyReason::NoPrimaryKey
-        } else {
-            ReadOnlyReason::DriverUnsupported
-        },
+        read_only_reason,
+        edit_target,
         total,
         skipped,
         cursor,
