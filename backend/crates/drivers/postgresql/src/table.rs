@@ -119,6 +119,13 @@ fn stale_relation() -> Error {
     )
 }
 
+fn is_system_catalog(object: &ObjectRef) -> bool {
+    matches!(
+        object.qualified_name.schema.as_deref(),
+        Some("pg_catalog" | "information_schema")
+    )
+}
+
 fn lossless_key(value: &Value) -> bool {
     !matches!(
         value,
@@ -365,6 +372,9 @@ impl Session {
         state: &State,
         guard: Option<&sqarvo_driver_api::QueryWriteGuard>,
     ) -> Result<(Table, String)> {
+        if is_system_catalog(object) {
+            return Err(read_only_object());
+        }
         query_edit::ensure_write_isolation(self).await?;
         let mut table = self.table_target(object).await?;
         if table.relation.kind != "r" {
@@ -712,7 +722,7 @@ impl Session {
         table: &Table,
         changes: &[RowChange],
         cancel: &RowChangeCancel,
-    ) -> Result<Vec<bool>> {
+    ) -> Result<()> {
         let projection = table.key_sql().join(", ");
         let predicate = query_edit::key_predicate(&table.key, 0);
         let sql = format!(
@@ -720,7 +730,6 @@ impl Session {
             table.sql
         );
         let statement = self.bounded(self.client.prepare(&sql)).await?;
-        let mut present = Vec::with_capacity(changes.len());
         let mut locked_keys = Vec::with_capacity(changes.len());
         for change in changes {
             if cancel.is_cancelled() {
@@ -731,27 +740,28 @@ impl Session {
             let native = self
                 .bounded(self.client.query_opt(&statement, &refs(&params)))
                 .await?;
-            if let Some(native) = native {
-                let (cells, _) = decode_row(&native)?;
-                if cells
-                    .iter()
-                    .any(|cell| cell.truncated || !lossless_key(&cell.value))
-                {
-                    return Err(read_only_object());
-                }
-                let key = RowKey::new(cells.into_iter().map(|cell| cell.value).collect());
-                if locked_keys.contains(&key) {
-                    return Err(invalid_change(
-                        "A browse edit batch cannot change the same row twice",
-                    ));
-                }
-                locked_keys.push(key);
-                present.push(true);
-            } else {
-                present.push(false);
+            let native = native.ok_or_else(|| {
+                Error::not_found(
+                    ErrorCode::TABLE_DATA_ROW_DELETED,
+                    "A PostgreSQL browse row no longer exists. Refresh the table before retrying the batch",
+                )
+            })?;
+            let (cells, _) = decode_row(&native)?;
+            if cells
+                .iter()
+                .any(|cell| cell.truncated || !lossless_key(&cell.value))
+            {
+                return Err(read_only_object());
             }
+            let key = RowKey::new(cells.into_iter().map(|cell| cell.value).collect());
+            if locked_keys.contains(&key) {
+                return Err(invalid_change(
+                    "A browse edit batch cannot change the same row twice",
+                ));
+            }
+            locked_keys.push(key);
         }
-        Ok(present)
+        Ok(())
     }
 
     async fn change_one(
@@ -1031,10 +1041,13 @@ impl TableDataProvider for Session {
             RowOrder::RequestedSort
         };
         self.verify_target(object, &table).await?;
-        let trusted = remember_origin(&mut state, object, &table);
-        let reason = self
-            .browse_read_only(&table, trusted && keys_roundtrip, state.in_transaction())
-            .await?;
+        let reason = if is_system_catalog(object) {
+            Some(ReadOnlyReason::DriverUnsupported)
+        } else {
+            let trusted = remember_origin(&mut state, object, &table);
+            self.browse_read_only(&table, trusted && keys_roundtrip, state.in_transaction())
+                .await?
+        };
         Ok(TablePage {
             columns,
             rows,
@@ -1084,13 +1097,11 @@ impl TableDataProvider for Session {
                 deferred: request.deferred_changes(),
                 ..Default::default()
             };
-            // Lock all existing rows before the first mutation. A missing old key
-            // must not match a different row that acquires it during this batch.
-            let present = if guard.is_none() && !changes.is_empty() {
-                Some(self.lock_browse_changes(&table, changes, cancel).await?)
-            } else {
-                None
-            };
+            // A failed target check cancels the entire browse batch before any
+            // statement changes a key that its retained draft may subsequently reuse.
+            if guard.is_none() && !changes.is_empty() {
+                self.lock_browse_changes(&table, changes, cancel).await?;
+            }
             let mut refreshed = Vec::new();
             let mut return_budget = PAGE_BYTES;
             for (index, change) in changes.iter().enumerate() {
@@ -1100,14 +1111,6 @@ impl TableDataProvider for Session {
                     report.results.clear();
                     refreshed.clear();
                     break;
-                }
-                if present.as_ref().is_some_and(|present| !present[index]) {
-                    report.results.push(RowChangeResult {
-                        index,
-                        outcome: classify_rows_affected(1, 0),
-                    });
-                    refreshed.push(None);
-                    continue;
                 }
                 if let Some(guard) = guard
                     && let Some(outcome) = query_edit::compare_original(

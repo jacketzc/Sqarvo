@@ -731,34 +731,31 @@ async fn browse_batch_does_not_delete_an_update_with_a_missing_neighbors_key() {
     assert_eq!(before.rows.len(), 2);
     let writer = connect("postgres").await;
     sql(&*writer, &format!("DELETE FROM {table} WHERE id = 20")).await;
-    let report = apply(
-        session,
-        RowChangeRequest {
-            object,
-            changes: vec![
-                RowChange::Update {
-                    key: RowKey::new(vec![Value::Int(10)]),
-                    changes: vec![ColumnChange {
-                        column: "qty".to_owned(),
-                        value: Value::Int(2),
-                    }],
-                    expected_rows_affected: 1,
-                },
-                RowChange::Delete {
-                    key: RowKey::new(vec![Value::Int(20)]),
-                    expected_rows_affected: 1,
-                },
-            ],
-            query_guard: None,
-        },
-    )
-    .await
-    .unwrap();
-    assert!(report.results[0].outcome.is_applied());
-    assert_eq!(report.results[1].outcome, ChangeOutcome::RowNotFound);
-    let row = first(sql(&*writer, &format!("SELECT id, marker FROM {table}")).await);
-    assert_eq!(row[0].value, Value::Int(20));
-    assert_eq!(row[1].value, Value::Text("A".to_owned()));
+    let request = RowChangeRequest {
+        object,
+        changes: vec![
+            RowChange::Update {
+                key: RowKey::new(vec![Value::Int(10)]),
+                changes: vec![ColumnChange {
+                    column: "qty".to_owned(),
+                    value: Value::Int(2),
+                }],
+                expected_rows_affected: 1,
+            },
+            RowChange::Delete {
+                key: RowKey::new(vec![Value::Int(20)]),
+                expected_rows_affected: 1,
+            },
+        ],
+        query_guard: None,
+    };
+    for _ in 0..2 {
+        let error = apply(session, request.clone()).await.unwrap_err();
+        assert_eq!(error.code(), ErrorCode::TABLE_DATA_ROW_DELETED);
+        let row = first(sql(&*writer, &format!("SELECT id, marker FROM {table}")).await);
+        assert_eq!(row[0].value, Value::Int(10));
+        assert_eq!(row[1].value, Value::Text("A".to_owned()));
+    }
     fixture.close().await;
 }
 
