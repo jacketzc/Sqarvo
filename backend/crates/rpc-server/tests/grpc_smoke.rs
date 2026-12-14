@@ -464,7 +464,7 @@ async fn list_drivers_reports_row_editing_and_parameterized_statements() {
         .drivers;
     let mut ids: Vec<_> = drivers.iter().map(|info| info.driver_id.as_str()).collect();
     ids.sort_unstable();
-    assert_eq!(ids, ["mariadb", "postgresql", "sqlite"]);
+    assert_eq!(ids, ["mariadb", "mysql", "postgresql", "sqlite"]);
 
     for driver_id in ids {
         let info = drivers

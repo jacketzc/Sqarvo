@@ -127,7 +127,7 @@ pub const HARD_MAX_CONCURRENCY: usize = 4;
 pub(crate) const KNOWN_DRIVER_IDS: [&str; 2] = ["sqlite", "mariadb"];
 // Registered desktop drivers without an approved MCP policy.
 #[cfg(test)]
-const UNAVAILABLE_DRIVER_IDS: [&str; 1] = ["postgresql"];
+const UNAVAILABLE_DRIVER_IDS: [&str; 2] = ["mysql", "postgresql"];
 
 pub(crate) const MARIADB_MISSING_CREDENTIAL: &str = "A MariaDB connection profile has no credential_ref. Sqarvo will try an empty password if the profile is used. To use a password, save it in the system credential store and add the reference to the profile";
 

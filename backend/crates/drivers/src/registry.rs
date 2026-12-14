@@ -34,6 +34,9 @@ impl DriverRegistry {
             .register(Arc::new(sqarvo_driver_mariadb::MariaDbDriver::new()))
             .expect("Failed to register the built-in MariaDB driver");
         registry
+            .register(Arc::new(sqarvo_driver_mariadb::MariaDbDriver::mysql()))
+            .expect("Failed to register the built-in MySQL driver");
+        registry
             .register(Arc::new(sqarvo_driver_postgresql::PostgresqlDriver::new()))
             .expect("Failed to register the built-in PostgreSQL driver");
         registry
@@ -221,8 +224,11 @@ mod tests {
     #[test]
     fn builtin_registry_contains_file_and_network_drivers() {
         let registry = DriverRegistry::with_builtin_drivers();
-        assert_eq!(registry.len(), 3);
+        assert_eq!(registry.len(), 4);
         assert!(registry.get(&DriverId::new("sqlite").unwrap()).is_some());
+        let mysql = registry.get(&DriverId::new("mysql").unwrap()).unwrap();
+        assert_eq!(mysql.descriptor().display_name, "MySQL");
+        assert!(mysql.descriptor().capabilities.query_cancellation);
         let postgresql = registry.get(&DriverId::new("postgresql").unwrap()).unwrap();
         assert!(postgresql.catalog_requires_connection());
         assert!(postgresql.descriptor().capabilities.schemas);
