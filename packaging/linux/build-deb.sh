@@ -58,7 +58,8 @@ command -v dpkg-shlibdeps >/dev/null || die "缺少 dpkg-shlibdeps（apt install
 
 if [ "$BUILD" = "1" ]; then
   step "构建后端（release）"
-  ( cd "$REPO_ROOT/backend" && cargo build --locked --release -p sqarvo-backend-service -p sqarvo-mcp )
+  ( cd "$REPO_ROOT/backend" && cargo build --locked --release \
+      -p sqarvo-backend-service -p sqarvo-mcp --features sqarvo-backend-service/odbc18 )
   step "构建前端（release）"
   ( cd "$REPO_ROOT/frontend/linux" && cargo build --locked --release )
 elif [ "$BUILD" = "0" ]; then
@@ -143,6 +144,8 @@ SHLIBS=$( cd "$WORK/shlibs" && dpkg-shlibdeps -O \
   | sed -n 's/^shlibs:Depends=//p' )
 
 [ -n "$SHLIBS" ] || die "dpkg-shlibdeps 未给出依赖"
+[[ ",$SHLIBS," =~ ,[[:space:]]*libodbc2([[:space:]]|,) ]] \
+  || die "伴生程序没有实际链接 unixODBC libodbc2"
 
 # shlibs 只声明库 ABI 的最低版本；这里按实际编译期要求抬到 GTK 4.16 / libadwaita 1.6
 # （见 frontend/linux/README.md「依赖」），其余保持 shlibs 的结果。

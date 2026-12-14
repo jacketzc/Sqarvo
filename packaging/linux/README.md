@@ -34,6 +34,10 @@ Git 短 SHA。打包前工作树须干净，包括暂存区、已追踪文件和
 编译两个 workspace 时均设置 `SQARVO_EXPECTED_SOURCE_COMMIT="$(git rev-parse HEAD)"`，
 并使用与打包相同的构建版本。
 
+Linux `.deb` 的伴生后端启用 `sqarvo-backend-service/odbc18`。构建依赖 `unixodbc-dev`，
+预构建后端时也使用该 Cargo feature。安装由 APT 解析 `libodbc2`。使用 SQL Server 时需另行安装
+并注册 Microsoft ODBC Driver 18。客户端缺失时 SQL Server 连接返回诊断，其他数据库仍可连接。
+
 产物 `dist/sqarvo_<VERSION>_<ARCH>.deb`（`dist/` 已在 `.gitignore` 里）。
 依赖由 `dpkg-shlibdeps` 从二进制实际链接的库算出，打包时会确认 GtkSourceView 依赖。
 包声明 GTK ≥ 4.16、libadwaita ≥ 1.6 和 GtkSourceView ≥ 5.0。链接符号需要更高版本的
