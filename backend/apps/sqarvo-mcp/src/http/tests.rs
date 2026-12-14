@@ -920,7 +920,7 @@ async fn native_mariadb_writes_over_http_and_stdio() {
 }
 
 #[tokio::test]
-async fn mysql_ddl_stays_closed_without_native_ddl_safeguards() {
+async fn mysql_ddl_connection_failure_never_dispatches() {
     let directory = tempfile::tempdir().unwrap();
     let base = directory.path();
     let paths = AppPaths::from_roots(base.join("config"), base.to_owned(), base.join("run"));
@@ -954,8 +954,14 @@ async fn mysql_ddl_stays_closed_without_native_ddl_safeguards() {
         "connection_alias":"fixture", "database":"native_b", "table":"synthetic", "operation_id":ddl_test_id(),
         "columns":[{"name":"id","type":"integer","nullable":false}]
     })).await;
+    assert_eq!(result["isError"], true, "{result}");
     assert_eq!(
-        result["structuredContent"]["error"]["code"], "capability.unsupported",
+        result["structuredContent"]["state"], "not_started",
+        "{result}"
+    );
+    assert_eq!(result["structuredContent"]["effect"], "none", "{result}");
+    assert_eq!(
+        result["structuredContent"]["error"]["code"], "mariadb.connection_failed",
         "{result}"
     );
     assert_eq!(context.access().session_manager().active_count().await, 0);
