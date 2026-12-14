@@ -88,6 +88,11 @@ pub(crate) fn postgres(error: &tokio_postgres::Error) -> Error {
             ErrorCategory::FailedPrecondition,
             "PostgreSQL constraint violation",
         ),
+        Some("55P03") => (
+            "postgresql.lock_unavailable",
+            ErrorCategory::FailedPrecondition,
+            "PostgreSQL could not acquire the requested lock",
+        ),
         Some("40001" | "40P01") => (
             "postgresql.transaction_conflict",
             ErrorCategory::FailedPrecondition,

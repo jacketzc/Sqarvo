@@ -21,7 +21,7 @@ use crate::error::ToolFailure;
 use crate::policy::write::{WriteAction, WriteArguments, WritePlan};
 use crate::server::ServerContext;
 
-use super::{write_preflight, write_transaction};
+use super::{postgresql_write, write_preflight, write_transaction};
 use write_preflight::WriteScope;
 use write_transaction::TransactionOutcome;
 
@@ -133,7 +133,7 @@ pub(crate) async fn call(
     };
     let profile_access = match access
         .guard()
-        .authorize_request(authorization, Some(alias.clone()))
+        .authorize_write_request(authorization, alias.clone())
         .await
     {
         Ok(access) => access,
@@ -144,7 +144,9 @@ pub(crate) async fn call(
         let error = Error::internal("The authorized request is missing a connection profile");
         return reject(&audit, record, op, started, error).await;
     };
-    record = record.with_target(Some(&alias), Some(&plan.database));
+    record = record
+        .with_target(Some(&alias), Some(&plan.database))
+        .with_schema(plan.schema.as_deref());
     let token = context.ct.child_token();
     let cancellation = token.clone();
     let _cancel_on_drop = token.clone().drop_guard();
@@ -188,6 +190,19 @@ pub(crate) async fn call(
     }
 }
 
+fn write_database(driver: &str, plan: &WritePlan) -> Result<Option<String>> {
+    if driver == "postgresql" {
+        postgresql_write::validate_selection(&plan.database, plan.schema.as_deref())?;
+        Ok(Some(plan.database.clone()))
+    } else if plan.schema.is_some() {
+        Err(invalid(
+            "A schema selector is available only for PostgreSQL structured writes",
+        ))
+    } else {
+        Ok(None)
+    }
+}
+
 type Response = std::result::Result<CallToolResponse, rmcp::ErrorData>;
 
 struct WriteCall {
@@ -215,49 +230,18 @@ async fn preview(
     let table = plan.table.clone();
     let timeout = access.limits().query_timeout;
     let database = plan.database.clone();
+    let selected = match write_database(profile.params.driver_id.as_str(), &plan) {
+        Ok(selected) => selected,
+        Err(error) => return reject(&audit, record, op, started, error).await,
+    };
+    let schema = plan.schema.clone();
     let summary = preview_summary(&plan.action);
     let row_limit = plan.action.max_rows();
     let inspection = if authorized {
         let token = cancelled.clone();
         access
-            .run_write_on_profile(profile, op, cancelled, move |handle| async move {
-                let deadline = tokio::time::Instant::now() + timeout;
-                // MySQL enforces the read-only restriction even when explaining DML.
-                // This disposable preview can issue the generated plan, but only rolls back.
-                let read_only = handle.summary().driver_id.as_str() != "mysql";
-                let tx = write_transaction::begin(&handle, read_only, deadline, token.cancelled()).await?;
-                let query_id = QueryId::new();
-                let result = tokio::select! {
-                    biased;
-                    () = token.cancelled() => Err(Error::new(
-                        ErrorCode::QUERY_CANCELLED, ErrorCategory::Cancelled, "The client canceled the preview",
-                    )),
-                    () = tokio::time::sleep_until(deadline) => Err(Error::new(
-                        ErrorCode::MCP_QUERY_TIMEOUT, ErrorCategory::Timeout, "The write preview timed out",
-                    )),
-                    result = inspect_standalone(&handle, &plan, query_id, true) => result,
-                };
-                if result.is_err() {
-                    write_transaction::finish(
-                        &handle,
-                        handle.cancel(&query_id),
-                        write_transaction::TERMINAL_BUDGET,
-                    )
-                    .await;
-                }
-                if !write_transaction::finish(
-                    &handle,
-                    handle.rollback_isolated_transaction(&tx.transaction_id),
-                    write_transaction::TERMINAL_BUDGET,
-                )
-                .await
-                {
-                    return Err(Error::failed_precondition(
-                        ErrorCode::MCP_INTERNAL,
-                        "The write preview could not confirm that the preview transaction ended",
-                    ));
-                }
-                result
+            .run_write_on_profile(profile, selected, op, cancelled, move |handle| async move {
+                inspect_preview(&handle, &plan, timeout, &token).await
             })
             .await
             .map(Some)
@@ -289,13 +273,64 @@ async fn preview(
     {
         return ToolFailure::new(audit_unavailable()).into_call_tool_result();
     }
-    Ok(CallToolResult::structured(json!({
+    let mut payload = json!({
         "request_id": request_id, "operation": label(op), "database": database, "table": table,
         "summary": summary, "estimated_rows": estimate, "scope": scope, "scope_reason": scope_reason,
         "risk_level": risk(op), "row_limit": row_limit, "authorized": authorized,
         "can_execute": authorized && can_execute,
-    }))
-    .into())
+    });
+    if let Some(schema) = schema {
+        payload["schema"] = json!(schema);
+    }
+    Ok(CallToolResult::structured(payload).into())
+}
+
+async fn inspect_preview(
+    handle: &SessionHandle,
+    plan: &WritePlan,
+    timeout: std::time::Duration,
+    token: &CancellationToken,
+) -> Result<WriteScope> {
+    let deadline = tokio::time::Instant::now() + timeout;
+    // MySQL enforces the read-only restriction even when explaining DML.
+    // This disposable preview can issue the generated plan, but only rolls back.
+    let read_only = handle.summary().driver_id.as_str() != "mysql";
+    let tx = write_transaction::begin(handle, read_only, deadline, token.cancelled()).await?;
+    let query_id = QueryId::new();
+    let result = tokio::select! {
+        biased;
+        () = token.cancelled() => Err(Error::new(
+            ErrorCode::QUERY_CANCELLED, ErrorCategory::Cancelled, "The client canceled the preview",
+        )),
+        () = tokio::time::sleep_until(deadline) => Err(Error::new(
+            ErrorCode::MCP_QUERY_TIMEOUT, ErrorCategory::Timeout, "The write preview timed out",
+        )),
+        result = async {
+            if handle.summary().driver_id.as_str() == "postgresql" {
+                postgresql_write::inspect(
+                    handle, plan, &plan.database, None, postgresql_write::Purpose::Preview, query_id, deadline
+                ).await.map(|inspection| inspection.scope)
+            } else {
+                inspect_standalone(handle, plan, query_id, true).await
+            }
+        } => result,
+    };
+    if result.is_err() {
+        write_transaction::cancel_query(handle, &query_id).await;
+    }
+    if !write_transaction::finish(
+        handle,
+        handle.rollback_isolated_transaction(&tx.transaction_id),
+        write_transaction::TERMINAL_BUDGET,
+    )
+    .await
+    {
+        return Err(Error::failed_precondition(
+            ErrorCode::MCP_INTERNAL,
+            "The write preview could not confirm that the preview transaction ended",
+        ));
+    }
+    result
 }
 
 fn preview_scope(
@@ -351,6 +386,11 @@ async fn execute_write(
     } = call;
     let op = plan.action.operation();
     let table = plan.table.clone();
+    let (database, schema) = (plan.database.clone(), plan.schema.clone());
+    let selected = match write_database(profile.params.driver_id.as_str(), &plan) {
+        Ok(selected) => selected,
+        Err(error) => return reject(&audit, record, op, started, error).await,
+    };
     let timeout = access.limits().query_timeout;
     if persist(
         &audit,
@@ -375,14 +415,17 @@ async fn execute_write(
     let guard = access.shared_guard();
     let authorized_profile = profile.clone();
     let result = access
-        .run_write_on_profile(profile, op, cancelled, move |handle| async move {
+        .run_write_on_profile(profile, selected, op, cancelled, move |handle| async move {
             let outcome = write_transaction::execute_inner(
                 &handle,
                 &queries,
                 &plan,
                 timeout,
                 token.cancelled(),
-                async |handle, plan, query_id| {
+                async |handle, plan, query_id, native_rows| {
+                    if let Some(rows) = native_rows {
+                        return Ok(Some(rows));
+                    }
                     let rows = inspect_standalone(handle, plan, query_id, false)
                         .await?
                         .allowed_rows()?;
@@ -425,7 +468,7 @@ async fn execute_write(
     match result {
         Ok((phase, rows, error, audit_warning)) => Ok(write_response(
             &request_id,
-            &table,
+            (&database, schema.as_deref(), &table),
             op,
             phase,
             rows,
@@ -438,7 +481,7 @@ async fn execute_write(
 
 fn write_response(
     request_id: &str,
-    table: &str,
+    (database, schema, table): (&str, Option<&str>, &str),
     op: OperationType,
     phase: WritePhase,
     rows: Option<u64>,
@@ -446,16 +489,27 @@ fn write_response(
     audit_warning: bool,
 ) -> CallToolResponse {
     match error {
-        None => CallToolResult::structured(json!({
+        None => {
+            let mut payload = json!({
             "request_id": request_id, "operation": label(op), "table": table, "affected_rows": rows,
             "count_kind": if op == OperationType::Update { "matched" } else { "direct" },
             "transaction_state": phase, "audit_warning": audit_warning,
-        }))
-        .into(),
+            });
+            if let Some(schema) = schema {
+                payload["database"] = json!(database);
+                payload["schema"] = json!(schema);
+            }
+            CallToolResult::structured(payload).into()
+        }
         Some(error) => {
             let error = safe_error(error);
             let mut payload = crate::error::structured_payload(&error);
             payload["request_id"] = json!(request_id);
+            if let Some(schema) = schema {
+                payload["database"] = json!(database);
+                payload["schema"] = json!(schema);
+                payload["table"] = json!(table);
+            }
             payload["transaction_state"] = json!(phase);
             payload["affected_rows"] = json!(rows);
             if op == OperationType::Insert {
@@ -633,6 +687,27 @@ const fn risk(op: OperationType) -> &'static str {
 pub(super) fn safe_error(error: Error) -> Error {
     if error.code() == ErrorCode::MCP_COMMIT_UNKNOWN {
         return error;
+    }
+    let safe_postgres = match error.code().as_str() {
+        "postgresql.database_not_found" => Some("The requested PostgreSQL database does not exist"),
+        "postgresql.object_not_found" => {
+            Some("The requested PostgreSQL object does not exist or is unavailable")
+        }
+        "postgresql.write_lock_failed" => {
+            Some("PostgreSQL could not lock the target table for this write")
+        }
+        "postgresql.write_schema_lock_failed" => {
+            Some("PostgreSQL could not pin the target schema for this write")
+        }
+        "postgresql.timeout" => Some("The PostgreSQL write timed out"),
+        "postgresql.transaction_conflict" => Some("PostgreSQL rejected a conflicting transaction"),
+        "postgresql.invalid_value" => Some("PostgreSQL rejected a bound value"),
+        "table_data.unique_violation" => Some("The write violates a unique constraint"),
+        "table_data.not_null_violation" => Some("The write violates a not-null constraint"),
+        _ => None,
+    };
+    if let Some(message) = safe_postgres {
+        return Error::new(error.code(), error.category(), message);
     }
     match error.code() {
         ErrorCode::MCP_INVALID_ARGUMENT

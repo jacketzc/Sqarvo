@@ -160,6 +160,9 @@ pub struct AuditRecord {
     pub connection_alias: Option<String>,
     /// 数据库名。
     pub database: Option<String>,
+    /// Explicit PostgreSQL schema for a structured write or transaction.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub schema: Option<String>,
     /// SQL 指纹（规范化 + SHA-256）；**永不**放原始 SQL。
     pub sql_fingerprint: Option<String>,
     /// 执行耗时（毫秒）。
@@ -194,6 +197,7 @@ impl AuditRecord {
             tool_name: tool_name.into(),
             connection_alias: None,
             database: None,
+            schema: None,
             sql_fingerprint: None,
             execution_time_ms: None,
             returned_rows: None,
@@ -219,6 +223,11 @@ impl AuditRecord {
     #[must_use]
     pub fn with_client(mut self, client_info: Option<String>) -> Self {
         self.client_info = client_info;
+        self
+    }
+
+    pub(crate) fn with_schema(mut self, schema: Option<&str>) -> Self {
+        self.schema = schema.map(str::to_owned);
         self
     }
 

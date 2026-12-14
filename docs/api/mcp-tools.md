@@ -807,6 +807,30 @@ SQLite 和受管写入继续检查表的副作用范围。参数上限 128 KiB�
 
 写入审计记录阶段、事务结果和直接影响行数，省略原始 SQL 和绑定值。提交后的审计失败通过 `audit_warning` 返回，数据库结果仍按实际状态反馈。
 
+### PostgreSQL 结构化写入
+
+本地 MCP 配置的 `postgresql_write_profiles` 默认是空对象。按档案 UUID 和当前修订
+显式授权，例如 `{"postgresql_write_profiles":{"<profile UUID>":3}}`。配置仅存档案标识和
+修订，密码仍由系统凭据库提供。全局 MCP 数据权限、只读保护和工具启用设置继续生效。
+档案修订变化时须重新核对授权。受管 DDL 沿用自己的权限和原生安全门禁。
+
+PostgreSQL 的 `database` 是物理数据库，`schema` 是必填的单个 Schema 名，`table`
+是该 Schema 下的单个表名。服务通过隔离连接使用请求中的实际库并再次校验。预览在独立
+只读事务中锁定并核对目标。单次写入使用独立的 `READ COMMITTED` 事务，验证 Schema
+和表的稳定性、登录与列权限、依赖、条件范围及原生影响行数。专用登录需有对应的
+DML 授权，以及能够取得表级 `SHARE ROW EXCLUSIVE` 锁的权限。仅有 INSERT 权限时
+无法取得该锁。表必须使用受支持的内置类型和普通索引。触发器、外键、规则、继承、
+分区、行级安全、默认值及其他未能验证的表达式会被拒绝。
+结构化写入需要目标维护版本的 Schema 重命名锁保护，最低为 PostgreSQL 15.20、16.16、
+17.12、18.7 或 PostgreSQL 19.0 正式版。19 的预发布构建拒绝结构化写入。该条件仅适用于结构化写入及其预览。
+[PostgreSQL 维护版本说明](https://www.postgresql.org/about/news/postgresql-187-1712-1616-1520-1425-and-19-rc-2-released-3442/)
+
+显式事务在 `begin_transaction` 中传入 `connection_alias`、`database`、`schema`。
+PostgreSQL 可省略 `isolation_level`，也可显式传 `read_committed`。隔离级别返回
+`read_committed`，后续 `execute_in_transaction` 使用开始时的 Database 和 Schema。
+写入及提交均在各自入队前复验授权。收到 `mcp.commit_unknown` 时核对目标数据与审计，
+再决定后续操作。
+
 ### MariaDB 普通实例的独立插入
 
 `insert_rows` 使用档案账号。开启 MCP 数据访问并关闭只读后，账号拥有目标表或列的

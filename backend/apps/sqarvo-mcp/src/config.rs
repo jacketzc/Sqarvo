@@ -147,6 +147,9 @@ pub struct McpConfig {
     /// Profile revisions opted into the MySQL DBA deployment contract.
     #[serde(default)]
     pub mysql_write_profiles: BTreeMap<uuid::Uuid, u64>,
+    /// Dedicated PostgreSQL profiles opted into structured DML at their exact revisions.
+    #[serde(default)]
+    pub postgresql_write_profiles: BTreeMap<uuid::Uuid, u64>,
 }
 
 impl fmt::Debug for McpConfig {
@@ -373,6 +376,7 @@ pub struct ValidatedConfig {
     limits: EffectiveLimits,
     mariadb_write_profiles: BTreeMap<uuid::Uuid, u64>,
     mysql_write_profiles: BTreeMap<uuid::Uuid, u64>,
+    postgresql_write_profiles: BTreeMap<uuid::Uuid, u64>,
     warnings: Vec<String>,
 }
 
@@ -419,6 +423,10 @@ impl ValidatedConfig {
     /// Whether the exact profile revision was opted into the DBA deployment contract.
     pub fn allows_mariadb_write(&self, id: uuid::Uuid, revision: u64) -> bool {
         self.mariadb_write_profiles.get(&id) == Some(&revision)
+    }
+
+    pub(crate) fn allows_postgresql_write(&self, id: uuid::Uuid, revision: u64) -> bool {
+        self.postgresql_write_profiles.get(&id) == Some(&revision)
     }
 
     pub(crate) fn allows_mysql_write(&self, id: uuid::Uuid, revision: u64) -> bool {
@@ -544,6 +552,7 @@ impl McpConfig {
             query_limits,
             mariadb_write_profiles,
             mysql_write_profiles,
+            postgresql_write_profiles,
         } = self;
         for profile in profiles {
             validate_profile(&profile, &mut warnings)?;
@@ -562,6 +571,7 @@ impl McpConfig {
             limits,
             mariadb_write_profiles,
             mysql_write_profiles,
+            postgresql_write_profiles,
             warnings,
         })
     }

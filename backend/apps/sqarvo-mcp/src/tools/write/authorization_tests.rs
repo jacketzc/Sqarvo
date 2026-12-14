@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -11,9 +11,10 @@ use sqarvo_common::{SessionId, TransactionId};
 use sqarvo_connection::SessionManager;
 use sqarvo_driver_api::driver::{CommandReply, ExplainFormat};
 use sqarvo_driver_api::{
-    Capabilities, Cell, ConnectionParams, ConnectionTestReport, Driver, DriverDescriptor, DriverId,
-    DriverSession, ExecuteRequest, ExecutionStart, ParameterizedExecuteRequest, ResultBatch,
-    Secret, StatementSummary, TlsMode, TransactionOptions, Value as DbValue, WriteDialect,
+    Capabilities, CatalogKind, Cell, ConnectionParams, ConnectionTestReport, Driver,
+    DriverDescriptor, DriverId, DriverSession, ExecuteRequest, ExecutionStart, IsolationLevel,
+    ParameterizedExecuteRequest, ResultBatch, Secret, SessionContext, StatementSummary, TlsMode,
+    TransactionOptions, Value as DbValue, WriteDialect,
 };
 use sqarvo_drivers::DriverRegistry;
 use sqarvo_local_store::file_lock::{LockMode, try_lock};
@@ -68,6 +69,11 @@ impl Default for MysqlFixture {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+struct PostgresFixture {
+    lose_commit_reply: bool,
+}
+
 #[derive(Default)]
 struct DriverState {
     pause: PauseAt,
@@ -77,6 +83,10 @@ struct DriverState {
     close_resume: Notify,
     cancel_entered: Notify,
     mysql: Option<MysqlFixture>,
+    postgres: Option<PostgresFixture>,
+    schema_oid: AtomicI64,
+    closes: AtomicUsize,
+    retired: AtomicBool,
     read_only_transaction: AtomicBool,
     profile_lock: PathBuf,
     begins: AtomicUsize,
@@ -138,6 +148,7 @@ impl Driver for RecordingDriver {
         Ok(Box::new(RecordingSession {
             id: SessionId::new(),
             state: Arc::clone(&self.state),
+            database: params.database.clone(),
             stall_sql: self.state.pause.stalls_sql()
                 && params.port == 1
                 && self
@@ -152,6 +163,7 @@ impl Driver for RecordingDriver {
 struct RecordingSession {
     id: SessionId,
     state: Arc<DriverState>,
+    database: Option<String>,
     stall_sql: bool,
 }
 
@@ -178,6 +190,52 @@ fn scalar_execution(value: DbValue) -> ExecutionStart {
     let mut start = execution_start(None);
     start.first_batch.as_mut().unwrap().rows = vec![vec![Cell::new(value)]];
     start
+}
+
+fn cells(values: Vec<DbValue>) -> ExecutionStart {
+    let mut start = execution_start(None);
+    start.first_batch.as_mut().unwrap().rows = vec![values.into_iter().map(Cell::new).collect()];
+    start
+}
+
+impl RecordingSession {
+    async fn postgres_probe(&self, request: &ParameterizedExecuteRequest) -> ExecutionStart {
+        let sql = request.sql.trim_start();
+        if sql.starts_with("SET LOCAL") {
+            execution_start(Some(0))
+        } else if sql.starts_with("SELECT pg_catalog.current_database()") {
+            assert_eq!(request.params[0], DbValue::Text("main".into()));
+            cells(vec![DbValue::Bool(true); 3])
+        } else if sql.contains("pg_get_object_address") {
+            assert_eq!(request.params, [DbValue::Text("fixture_schema".into())]);
+            if self.state.inspections.fetch_add(1, Ordering::Relaxed) == 0 {
+                self.state.pause(PauseAt::Preflight).await;
+            }
+            scalar_execution(DbValue::Int(self.state.schema_oid.load(Ordering::Relaxed)))
+        } else if sql.starts_with("SELECT n.oid::bigint") {
+            assert_eq!(request.params, [DbValue::Text("fixture_schema".into())]);
+            cells(vec![
+                DbValue::Int(self.state.schema_oid.load(Ordering::Relaxed)),
+                DbValue::Bool(true),
+                DbValue::Bool(true),
+            ])
+        } else if sql.starts_with("SELECT c.oid::bigint") {
+            scalar_execution(DbValue::Int(30_002))
+        } else if sql.starts_with("LOCK TABLE ONLY") {
+            assert!(sql.contains(r#""fixture_schema"."things""#));
+            execution_start(Some(0))
+        } else if sql.starts_with("SELECT pg_catalog.has_schema_privilege") {
+            cells(vec![DbValue::Bool(true); 2])
+        } else if sql.starts_with("SELECT pg_catalog.count(a.attnum)") {
+            cells(vec![
+                DbValue::Int(1),
+                DbValue::Bool(true),
+                DbValue::Text(r#"{"id":23}"#.into()),
+            ])
+        } else {
+            panic!("unexpected PostgreSQL preflight statement")
+        }
+    }
 }
 
 #[async_trait]
@@ -244,6 +302,7 @@ impl DriverSession for RecordingSession {
     }
 
     async fn close(&self) -> Result<()> {
+        self.state.closes.fetch_add(1, Ordering::Relaxed);
         if self.state.pause == PauseAt::ReadSetup || self.stall_sql {
             self.state.close_entered.notify_one();
             self.state.close_resume.notified().await;
@@ -252,6 +311,10 @@ impl DriverSession for RecordingSession {
     }
 
     async fn abort_isolated(&self) -> bool {
+        if self.state.postgres.is_some() {
+            self.state.retired.store(true, Ordering::Relaxed);
+            return true;
+        }
         if self.state.pause == PauseAt::ReadSetup {
             self.state.aborts.fetch_add(1, Ordering::Relaxed);
             self.state.close_resume.notify_one();
@@ -285,6 +348,9 @@ impl DriverSession for RecordingSession {
         &self,
         request: ParameterizedExecuteRequest,
     ) -> Result<ExecutionStart> {
+        if self.state.postgres.is_some() {
+            return Ok(self.postgres_probe(&request).await);
+        }
         if let Some(mysql) = self.state.mysql {
             let sql = request.sql.as_str();
             if sql == "SELECT VERSION()" {
@@ -350,7 +416,20 @@ impl DriverSession for RecordingSession {
         }))
     }
 
+    async fn session_context(&self) -> Result<SessionContext> {
+        assert!(self.state.postgres.is_some());
+        Ok(SessionContext {
+            default_catalog: self.database.clone(),
+            catalog_kind: CatalogKind::Database,
+            sql_mode: None,
+            transaction_open: Some(self.state.begins.load(Ordering::Relaxed) > 0),
+        })
+    }
+
     async fn begin_transaction(&self, options: TransactionOptions) -> Result<TransactionId> {
+        if self.state.postgres.is_some() {
+            assert_eq!(options.isolation, IsolationLevel::ReadCommitted);
+        }
         self.state
             .read_only_transaction
             .store(options.read_only, Ordering::Relaxed);
@@ -363,11 +442,27 @@ impl DriverSession for RecordingSession {
         let state = Arc::clone(&self.state);
         Ok(Box::pin(async move {
             state.pause(PauseAt::CommitReply).await;
+            if state
+                .postgres
+                .is_some_and(|fixture| fixture.lose_commit_reply)
+            {
+                return Err(Error::new(
+                    ErrorCode::TRANSPORT_FAILED,
+                    ErrorCategory::Unavailable,
+                    "injected lost commit reply",
+                ));
+            }
             Ok(())
         }))
     }
 
     async fn rollback_transaction(&self, _: &TransactionId) -> Result<()> {
+        if self.state.retired.load(Ordering::Relaxed) {
+            return Err(Error::not_found(
+                ErrorCode::SESSION_NOT_FOUND,
+                "fixture transport retired",
+            ));
+        }
         self.state.rollbacks.fetch_add(1, Ordering::Relaxed);
         Ok(())
     }
@@ -388,14 +483,23 @@ impl Fixture {
     }
 
     fn with_properties(pause: PauseAt, properties: &Value) -> Self {
-        Self::with_driver(pause, properties, None)
+        Self::with_driver(pause, properties, None, None)
     }
 
     fn mysql(pause: PauseAt, options: MysqlFixture) -> Self {
-        Self::with_driver(pause, &json!({}), Some(options))
+        Self::with_driver(pause, &json!({}), Some(options), None)
     }
 
-    fn with_driver(pause: PauseAt, properties: &Value, mysql: Option<MysqlFixture>) -> Self {
+    fn postgres(pause: PauseAt, options: PostgresFixture) -> Self {
+        Self::with_driver(pause, &json!({}), None, Some(options))
+    }
+
+    fn with_driver(
+        pause: PauseAt,
+        properties: &Value,
+        mysql: Option<MysqlFixture>,
+        postgres: Option<PostgresFixture>,
+    ) -> Self {
         let directory = tempfile::tempdir().unwrap();
         let config_dir = directory.path().join("config");
         let paths = AppPaths::from_roots(
@@ -404,7 +508,9 @@ impl Fixture {
             directory.path().join("run"),
         );
         let store = ProfileStore::new(&paths);
-        let (driver, host, port, file_path) = if mysql.is_some() {
+        let (driver, host, port, file_path) = if postgres.is_some() {
+            ("postgresql", "127.0.0.1", 1, "")
+        } else if mysql.is_some() {
             ("mysql", "127.0.0.1", 1, "")
         } else {
             ("sqlite", "synthetic.db", 0, "synthetic.db")
@@ -420,7 +526,7 @@ impl Fixture {
                         driver_id: DriverId::new(driver).unwrap(),
                         host: host.into(),
                         port,
-                        database: None,
+                        database: postgres.map(|_| "profile_default".into()),
                         username: None,
                         credential_ref: None,
                         tls: TlsMode::Disabled,
@@ -442,6 +548,8 @@ impl Fixture {
         let state = Arc::new(DriverState {
             pause,
             mysql,
+            postgres,
+            schema_oid: AtomicI64::new(30_001),
             profile_lock: config_dir.join("connections.json.lock"),
             ..DriverState::default()
         });
@@ -466,7 +574,9 @@ impl Fixture {
             Arc::new(drivers),
             Arc::new(MemoryCredentialStore::new()),
         ));
-        let settings = if mysql.is_some() {
+        let settings = if postgres.is_some() {
+            json!({"postgresql_write_profiles":{profile.profile_id.to_string():profile.revision}})
+        } else if mysql.is_some() {
             json!({
                 "query_limits":{"max_concurrency":if pause.stalls_sql() { 2 } else { 1 }, "timeout_ms":750},
                 "mysql_write_profiles":{profile.profile_id.to_string():profile.revision},
@@ -491,18 +601,30 @@ impl Fixture {
     }
 
     async fn write(&self, operation: OperationType) -> CallToolResult {
-        let token = CancellationToken::new();
+        self.write_with_token(operation, &CancellationToken::new())
+            .await
+    }
+
+    async fn write_with_token(
+        &self,
+        operation: OperationType,
+        token: &CancellationToken,
+    ) -> CallToolResult {
+        let mut plan = plan(operation);
+        if self.state.postgres.is_some() {
+            plan.schema = Some("fixture_schema".into());
+        }
         let CallToolResponse::Complete(response) = execute_write(
             &self.access,
             self.profile.clone(),
-            plan(operation),
+            plan,
             WriteCall {
                 audit: AuditWriter::open(self.directory.path(), RotationPolicy::default()).unwrap(),
                 record: AuditRecord::new("synthetic", "write_fixture"),
                 request_id: "synthetic".into(),
                 started: Instant::now(),
             },
-            &token,
+            token,
         )
         .await
         .unwrap() else {
@@ -1238,7 +1360,7 @@ async fn revocation_after_dml_blocks_commit_and_rolls_back() {
                 &plan(op),
                 Duration::from_secs(5),
                 pending(),
-                async |_, _, _| Ok(Some(1)),
+                async |_, _, _, _| Ok(Some(1)),
                 async |_| {
                     tokio::task::spawn_blocking(move || {
                         store.set_mcp_access(McpAccessPolicy::default())
@@ -1327,4 +1449,145 @@ async fn revoke_while_reply_is_pending(
     .await
     .expect("the write and policy update must finish");
     result
+}
+
+#[tokio::test]
+async fn postgres_one_shot_rechecks_revoke_at_both_dispatch_boundaries() {
+    let fixture = Fixture::postgres(PauseAt::Preflight, PostgresFixture::default());
+    let (response, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(fixture.write(OperationType::Insert), async {
+            fixture.state.paused.notified().await;
+            fixture
+                .store
+                .set_mcp_access(McpAccessPolicy::default())
+                .unwrap();
+            fixture.state.resume.notify_one();
+        })
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        response.structured_content.unwrap()["transaction_state"],
+        "rolled_back"
+    );
+    assert_eq!(fixture.state.writes.load(Ordering::Relaxed), 0);
+    assert_eq!(fixture.state.rollbacks.load(Ordering::Relaxed), 1);
+
+    let fixture = Fixture::postgres(PauseAt::DmlReply, PostgresFixture::default());
+    let response = revoke_while_reply_is_pending(&fixture, 0)
+        .await
+        .structured_content
+        .unwrap();
+    assert_eq!(response["error"]["code"], "mcp.connection_denied");
+    assert_eq!(response["transaction_state"], "rolled_back");
+    assert_eq!(fixture.state.commits.load(Ordering::Relaxed), 0);
+    assert_eq!(fixture.state.closes.load(Ordering::Relaxed), 1);
+}
+
+#[tokio::test]
+async fn postgres_one_shot_cancel_and_lost_commit_allow_no_replay() {
+    let fixture = Fixture::postgres(PauseAt::DmlReply, PostgresFixture::default());
+    let token = CancellationToken::new();
+    let (response, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(
+            fixture.write_with_token(OperationType::Insert, &token),
+            async {
+                fixture.state.paused.notified().await;
+                token.cancel();
+            }
+        )
+    })
+    .await
+    .unwrap();
+    let payload = response.structured_content.unwrap();
+    assert_eq!(payload["error"]["code"], "query.cancelled");
+    assert_eq!(payload["transaction_state"], "rolled_back");
+    assert_eq!(fixture.state.commits.load(Ordering::Relaxed), 0);
+    assert_eq!(fixture.state.closes.load(Ordering::Relaxed), 1);
+
+    let fixture = Fixture::postgres(
+        PauseAt::CommitReply,
+        PostgresFixture {
+            lose_commit_reply: true,
+        },
+    );
+    let response = revoke_while_reply_is_pending(&fixture, 1)
+        .await
+        .structured_content
+        .unwrap();
+    assert_eq!(response["transaction_state"], "commit_unknown");
+    assert_eq!(response["error"]["retryable"], false);
+    assert_eq!(fixture.state.commits.load(Ordering::Relaxed), 1);
+    assert_eq!(fixture.state.rollbacks.load(Ordering::Relaxed), 0);
+    assert!(fixture.state.retired.load(Ordering::Relaxed));
+    assert_eq!(fixture.state.closes.load(Ordering::Relaxed), 1);
+}
+
+#[tokio::test]
+async fn postgres_pinned_schema_rejects_a_replacement_before_any_further_dml() {
+    for preceding_writes in [0, 1] {
+        let fixture = Fixture::postgres(PauseAt::Never, PostgresFixture::default());
+        let driver = Arc::clone(&fixture.state);
+        let queries = Arc::clone(fixture.access.queries());
+        let guard = fixture.access.shared_guard();
+        let profile = fixture.profile.clone();
+        let op = OperationType::Insert;
+        fixture
+            .access
+            .run_write_on_profile(
+                profile.clone(),
+                Some("main".into()),
+                op,
+                &CancellationToken::new(),
+                move |handle| async move {
+                    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+                    let tx = write_transaction::begin(&handle, false, deadline, pending())
+                        .await?
+                        .transaction_id;
+                    let schema = "fixture_schema";
+                    let bound = postgresql_write::bind_schema(
+                        &handle,
+                        "main",
+                        schema,
+                        QueryId::new(),
+                        deadline,
+                    )
+                    .await?;
+                    let mut plan = plan(op);
+                    plan.schema = Some(schema.into());
+                    let execute = async || {
+                        let statement =
+                            write_transaction::select_statement(&handle, &plan, Some(bound))?;
+                        write_transaction::execute_statement_inner(
+                            &handle,
+                            &queries,
+                            &plan,
+                            statement,
+                            deadline,
+                            std::pin::pin!(pending()),
+                            async |_, _, _, native_rows| Ok(native_rows),
+                            &mut None,
+                            Some((tx, guard.lock_one_shot_write(&profile, op))),
+                        )
+                        .await
+                    };
+                    for _ in 0..preceding_writes {
+                        assert_eq!(execute().await?, 1);
+                    }
+                    driver.schema_oid.store(30_003, Ordering::Relaxed);
+                    let error = execute().await.unwrap_err();
+                    assert_eq!(error.code(), ErrorCode::MCP_INVALID_ARGUMENT);
+                    assert!(error.message().contains("schema no longer matches"));
+                    handle.rollback_isolated_transaction(&tx).await
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            fixture.state.writes.load(Ordering::Relaxed),
+            preceding_writes
+        );
+        assert_eq!(fixture.state.commits.load(Ordering::Relaxed), 0);
+        assert_eq!(fixture.state.rollbacks.load(Ordering::Relaxed), 1);
+    }
 }

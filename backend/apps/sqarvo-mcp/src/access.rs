@@ -373,11 +373,12 @@ pub enum OperationType {
     Ddl,
 }
 
-// Only the two validated SQL tools may request the PostgreSQL read policy.
+// PostgreSQL SQL reads and structured writes have independent admission scopes.
 #[derive(Clone, Copy)]
 enum DriverScope {
     General,
     ReadSql,
+    WriteDml,
 }
 
 /// 一次请求在同一文档修订上作出的授权判定。
@@ -417,6 +418,27 @@ impl AccessGuard {
     ) -> Result<AuthorizedContext> {
         self.authorize_with_scope(operation, alias, DriverScope::General)
             .await
+    }
+
+    pub(crate) async fn authorize_write_request(
+        &self,
+        operation: OperationType,
+        alias: String,
+    ) -> Result<AuthorizedContext> {
+        if operation == OperationType::Ddl {
+            return Err(access_denied(
+                "Structured DML authorization cannot admit DDL",
+            ));
+        }
+        let authorization = self
+            .authorize_with_scope(operation, Some(alias), DriverScope::WriteDml)
+            .await?;
+        if let Some(profile) = &authorization.profile
+            && profile.params.driver_id.as_str() == "postgresql"
+        {
+            self.require_write_profile(profile)?;
+        }
+        Ok(authorization)
     }
 
     async fn authorize_with_scope(
@@ -506,6 +528,7 @@ impl AccessGuard {
         .ok_or_else(|| Error::internal("The authorized request is missing a connection profile"))
     }
 
+    #[cfg(test)]
     pub(crate) async fn reauthorize_profile(
         &self,
         operation: OperationType,
@@ -513,6 +536,16 @@ impl AccessGuard {
     ) -> Result<()> {
         let document = self.current_document().await?;
         require_bound_profile(&document, profile, operation, DriverScope::General)
+    }
+
+    async fn reauthorize_write(
+        &self,
+        operation: OperationType,
+        profile: &ConnectionProfile,
+    ) -> Result<()> {
+        let document = self.current_document().await?;
+        require_bound_profile(&document, profile, operation, DriverScope::WriteDml)?;
+        self.require_dml_profile(profile, operation)
     }
 
     async fn reauthorize_read(
@@ -546,7 +579,7 @@ impl AccessGuard {
         if self.closed.load(Ordering::Relaxed) {
             return Err(access_denied("The MCP service is shutting down"));
         }
-        require_bound_profile(&document, profile, operation, DriverScope::General)?;
+        require_bound_profile(&document, profile, operation, DriverScope::WriteDml)?;
         self.require_dml_profile(profile, operation)?;
         if profile.params.driver_id.as_str() == "sqlite"
             && let Some(value) = profile.params.properties.get("read_only")
@@ -576,6 +609,12 @@ impl AccessGuard {
                 ErrorCode::CAPABILITY_UNSUPPORTED,
                 "This MySQL profile revision is not configured for DBA writes",
             )),
+            "postgresql" if !self.config.allows_postgresql_write(id, revision) => {
+                Err(Error::unsupported(
+                    ErrorCode::CAPABILITY_UNSUPPORTED,
+                    "This PostgreSQL profile revision is not configured for structured writes",
+                ))
+            }
             _ => Ok(()),
         }
     }
@@ -596,7 +635,7 @@ impl AccessGuard {
         alias: String,
     ) -> Result<(ConnectionProfile, u64)> {
         let authorized = self
-            .authorize_request(OperationType::Insert, Some(alias))
+            .authorize_write_request(OperationType::Insert, alias)
             .await?;
         let profile = authorized
             .profile
@@ -796,6 +835,7 @@ fn require_mcp_driver(profile: &ConnectionProfile, scope: DriverScope) -> Result
     let driver = profile.params.driver_id.as_str();
     if MCP_DRIVER_IDS.contains(&driver)
         || (matches!(scope, DriverScope::ReadSql) && MCP_SQL_READ_DRIVER_IDS.contains(&driver))
+        || (matches!(scope, DriverScope::WriteDml) && driver == "postgresql")
     {
         return Ok(());
     }
@@ -1338,13 +1378,14 @@ impl AccessService {
         Fut: std::future::Future<Output = Result<T>> + Send + 'static,
     {
         let profile = self.guard.authorize_profile(operation, alias).await?;
-        self.run_write_on_profile(profile, operation, cancelled, execute)
+        self.run_write_on_profile(profile, None, operation, cancelled, execute)
             .await
     }
 
     pub(crate) async fn run_write_on_profile<T, F, Fut>(
         &self,
         profile: ConnectionProfile,
+        database: Option<String>,
         operation: OperationType,
         cancelled: &CancellationToken,
         execute: F,
@@ -1354,13 +1395,28 @@ impl AccessService {
         F: FnOnce(SessionHandle) -> Fut + Send + 'static,
         Fut: std::future::Future<Output = Result<T>> + Send + 'static,
     {
-        if operation == OperationType::Read {
+        if matches!(operation, OperationType::Read | OperationType::Ddl) {
             return Err(Error::internal(
                 "A write session requires a DML operation type",
             ));
         }
-        self.guard.reauthorize_profile(operation, &profile).await?;
-        self.guard.require_dml_profile(&profile, operation)?;
+        self.guard.reauthorize_write(operation, &profile).await?;
+        let mut params = profile.params.clone();
+        match (params.driver_id.as_str(), database) {
+            ("postgresql", Some(database)) => params.database = Some(database),
+            ("postgresql", None) => {
+                return Err(Error::invalid_argument(
+                    ErrorCode::MCP_INVALID_ARGUMENT,
+                    "PostgreSQL structured writes require an explicit database",
+                ));
+            }
+            (_, None) => {}
+            (_, Some(_)) => {
+                return Err(Error::internal(
+                    "Only PostgreSQL structured writes set the physical database",
+                ));
+            }
+        }
         let (lifecycle, permit) = tokio::select! {
             biased;
             () = cancelled.cancelled() => return Err(write_cancelled()),
@@ -1374,11 +1430,11 @@ impl AccessService {
         let guard = Arc::clone(&self.guard);
         let sessions = Arc::clone(&self.sessions);
         tokio::spawn(async move {
-            guard.reauthorize_profile(operation, &profile).await?;
+            guard.reauthorize_write(operation, &profile).await?;
             let summary = tokio::select! {
                 biased;
                 () = cancelled.cancelled() => return Err(write_cancelled()),
-                result = tokio::time::timeout(timeout, sessions.connect(profile.profile_id.to_string(), profile.params.clone())) => {
+                result = tokio::time::timeout(timeout, sessions.connect(profile.profile_id.to_string(), params)) => {
                     result.map_err(|_| Error::new(
                         ErrorCode::MCP_QUERY_TIMEOUT,
                         ErrorCategory::Timeout,
@@ -1388,7 +1444,7 @@ impl AccessService {
             };
             let handle = sessions.acquire(&summary.session_id).await;
             let result = match &handle {
-                Ok(handle) => match guard.reauthorize_profile(operation, &profile).await {
+                Ok(handle) => match guard.reauthorize_write(operation, &profile).await {
                     Ok(()) => execute(handle.clone()).await,
                     Err(error) => Err(error),
                 },

@@ -195,23 +195,17 @@ async fn check_read_tools(
 }
 
 #[cfg(target_os = "linux")]
-#[test]
-#[ignore = "requires the disposable MySQL writer and a private Secret Service bus"]
-#[allow(clippy::too_many_lines)] // Compare commit and rollback in one stdio process.
-fn mysql_explicit_write_transaction_over_stdio() {
-    use serde_json::{Value, json};
+fn mysql_stdio_config(home: &std::path::Path, database: &str) -> std::path::PathBuf {
+    use serde_json::json;
     use sqarvo_local_store::{
         AppPaths, McpAccessPolicy, ProfileStore, open_default_credential_store,
     };
 
-    let home = tempfile::tempdir().unwrap();
-    let home = home.path();
     let store = ProfileStore::new(&AppPaths::from_roots(
         home.join("config/sqarvo"),
         home.join("data/sqarvo"),
         home.join("run"),
     ));
-    let database = "d02_mcp_writes";
     let reference = format!("sqarvo:conn/{}", uuid::Uuid::new_v4());
     open_default_credential_store()
         .set(
@@ -252,13 +246,25 @@ fn mysql_explicit_write_transaction_over_stdio() {
             read_only: false,
         })
         .unwrap();
-    let config = common::write_config(
+    common::write_config(
         home,
         &json!({
             "mysql_write_profiles": {profile.profile_id.to_string(): profile.revision},
             "query_limits": {"max_concurrency": 2},
         }),
-    );
+    )
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires the disposable MySQL writer and a private Secret Service bus"]
+fn mysql_explicit_write_transaction_over_stdio() {
+    use serde_json::{Value, json};
+
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path();
+    let database = "d02_mcp_writes";
+    let config = mysql_stdio_config(home, database);
     let mut server = common::Server::spawn(&config, home);
     common::handshake(&mut server, "2025-11-25", "2025-11-25", 1);
     let mut request_id = 1;
@@ -279,7 +285,10 @@ fn mysql_explicit_write_transaction_over_stdio() {
         json!([[expected]])
     );
     for commit in [false, true] {
-        let tx = call("begin_transaction", begin.clone(), false)["transaction_id"].clone();
+        let started = call("begin_transaction", begin.clone(), false);
+        assert_eq!(started["isolation_level"], "serializable");
+        assert!(started.get("schema").is_none());
+        let tx = started["transaction_id"].clone();
         let insert = json!({"transaction_id":tx,"operation_id":"insert-3","operation":"insert","table":"orders","rows":[{"id":3,"qty":4}]});
         assert_eq!(
             call("execute_in_transaction", insert, false)["affected_rows"],

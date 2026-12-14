@@ -814,6 +814,38 @@ impl Session {
 
     async fn end_transaction(&self, id: &TransactionId, commit: bool) -> Result<()> {
         let mut state = self.idle().await?;
+        self.settle_transaction(&mut state, id, commit).await
+    }
+
+    fn dispatch_transaction_state(&self) -> Result<tokio::sync::OwnedMutexGuard<State>> {
+        let state = self.state.clone().try_lock_owned().map_err(|_| {
+            Error::failed_precondition(
+                ErrorCode::QUERY_LIMIT_REACHED,
+                "PostgreSQL physical session is busy",
+            )
+        })?;
+        self.ensure_open()?;
+        if state.cursor.is_some() {
+            return Err(Error::failed_precondition(
+                ErrorCode::QUERY_LIMIT_REACHED,
+                "PostgreSQL has an open result stream",
+            ));
+        }
+        if state.transaction.is_none() {
+            return Err(Error::not_found(
+                ErrorCode::TRANSACTION_NOT_FOUND,
+                "PostgreSQL has no isolated transaction",
+            ));
+        }
+        Ok(state)
+    }
+
+    async fn settle_transaction(
+        &self,
+        state: &mut State,
+        id: &TransactionId,
+        commit: bool,
+    ) -> Result<()> {
         if state.last_finished.as_ref() == Some(id) {
             return Ok(());
         }
@@ -952,6 +984,44 @@ impl DriverSession for Session {
             QueryCancellation::new(request.query_id),
         )
         .await
+    }
+
+    fn dispatch_parameterized(
+        &self,
+        request: ParameterizedExecuteRequest,
+    ) -> Result<CommandReply<ExecutionStart>> {
+        if request.sql.len() > MAX_SQL_BYTES {
+            return Err(result_limit());
+        }
+        if crate::script::segments(&request.sql)?.is_some_and(|statements| statements.len() > 1) {
+            return Err(unsupported(
+                "PostgreSQL isolated dispatch requires a single native statement",
+            ));
+        }
+        let mut state = self.dispatch_transaction_state()?;
+        let execute = ExecuteRequest {
+            query_id: request.query_id,
+            sql: request.sql,
+            max_rows: request.max_rows,
+            timeout: request.timeout,
+        };
+        let operation = Operation::new(&execute, QueryCancellation::new(execute.query_id));
+        operation.check()?;
+        *self.active() = Some(operation.clone());
+        let session = self.clone();
+        let task = tokio::spawn(async move {
+            state.buffered = None;
+            let result = session
+                .start_inner(&mut state, &operation, &execute, &request.params)
+                .await;
+            if state.cursor.is_none() {
+                session.active().take();
+            }
+            result
+        });
+        Ok(Box::pin(
+            async move { task.await.map_err(|_| disconnected())? },
+        ))
     }
 
     async fn fetch(
@@ -1166,6 +1236,22 @@ impl DriverSession for Session {
         self.end_transaction(transaction_id, true).await
     }
 
+    fn dispatch_commit(&self, id: TransactionId) -> Result<CommandReply<()>> {
+        let mut state = self.dispatch_transaction_state()?;
+        if state.transaction.as_ref() != Some(&id) {
+            return Err(Error::not_found(
+                ErrorCode::TRANSACTION_NOT_FOUND,
+                "PostgreSQL transaction does not exist",
+            ));
+        }
+        let session = self.clone();
+        let task =
+            tokio::spawn(async move { session.settle_transaction(&mut state, &id, true).await });
+        Ok(Box::pin(
+            async move { task.await.map_err(|_| disconnected())? },
+        ))
+    }
+
     async fn rollback_transaction(&self, transaction_id: &TransactionId) -> Result<()> {
         self.end_transaction(transaction_id, false).await
     }
@@ -1187,6 +1273,20 @@ async fn wait_for_transport_exit(connection: &JoinHandle<()>, budget: Duration) 
     })
 }
 
+fn confirmed_interrupt(error: &tokio_postgres::Error) -> bool {
+    error.code() == Some(&tokio_postgres::error::SqlState::QUERY_CANCELED)
+        && error
+            .as_db_error()
+            .is_some_and(|native| native.routine() == Some("ProcessInterrupts"))
+}
+
+fn batch_size(requested: Option<u32>) -> u32 {
+    requested
+        .filter(|rows| *rows > 0)
+        .unwrap_or(DEFAULT_BATCH_ROWS)
+        .min(MAX_BATCH_ROWS)
+}
+
 #[cfg(test)]
 mod transport_tests {
     use super::*;
@@ -1204,18 +1304,4 @@ mod transport_tests {
             .await
             .unwrap();
     }
-}
-
-fn confirmed_interrupt(error: &tokio_postgres::Error) -> bool {
-    error.code() == Some(&tokio_postgres::error::SqlState::QUERY_CANCELED)
-        && error
-            .as_db_error()
-            .is_some_and(|native| native.routine() == Some("ProcessInterrupts"))
-}
-
-fn batch_size(requested: Option<u32>) -> u32 {
-    requested
-        .filter(|rows| *rows > 0)
-        .unwrap_or(DEFAULT_BATCH_ROWS)
-        .min(MAX_BATCH_ROWS)
 }

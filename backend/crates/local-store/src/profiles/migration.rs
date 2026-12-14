@@ -428,6 +428,8 @@ struct LegacyMcp {
     _mariadb_write_profiles: BTreeMap<Uuid, u64>,
     #[serde(default, rename = "mysql_write_profiles")]
     _mysql_write_profiles: BTreeMap<Uuid, u64>,
+    #[serde(default, rename = "postgresql_write_profiles")]
+    _postgresql_write_profiles: BTreeMap<Uuid, u64>,
 }
 
 // V1 接受缺失或数组；显式 null 是格式错误。
@@ -657,12 +659,17 @@ mod tests {
     }
 
     #[test]
-    fn mcp_migration_preserves_mysql_write_profile_revisions() {
+    fn mcp_migration_preserves_write_profile_revisions() {
         let profiles = json!({(Uuid::new_v4().to_string()): 3});
-        let input = json!({"connections": [], "mysql_write_profiles": profiles});
+        let expected = json!({
+            "mysql_write_profiles": profiles,
+            "postgresql_write_profiles": profiles,
+        });
+        let mut input = expected.clone();
+        input["connections"] = json!([]);
         let (_, replacement) = parse_mcp(&serde_json::to_vec(&input).unwrap()).unwrap();
         let output: Value = serde_json::from_slice(&replacement.unwrap()).unwrap();
-        assert_eq!(output, json!({"mysql_write_profiles": profiles}));
+        assert_eq!(output, expected);
     }
 
     #[test]
