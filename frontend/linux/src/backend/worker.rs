@@ -450,7 +450,7 @@ pub enum TaskUpdate {
         result: Box<Result<ConnectedTab, ConnectionFailure>>,
         rejected_connection: Option<String>,
     },
-    RejectedTabReleased {
+    TabReleaseSettled {
         tab_id: TabId,
         request: Option<u64>,
         backend_pid: u32,
@@ -1784,7 +1784,7 @@ struct UnconfirmedTabConnect {
     target: Option<(BackendClient, String)>,
 }
 
-fn retry_rejected_tab_release(
+fn retry_tab_release(
     commands: &UnboundedSender<Command>,
     tab_id: TabId,
     request: Option<u64>,
@@ -1797,7 +1797,7 @@ fn retry_rejected_tab_release(
         if result.is_ok() {
             eprintln!("[tabs] 标签 {tab_id} 已确认释放未能绑定的会话");
         }
-        let _ = commands.send(Command::Task(TaskUpdate::RejectedTabReleased {
+        let _ = commands.send(Command::Task(TaskUpdate::TabReleaseSettled {
             tab_id,
             request,
             backend_pid,
@@ -1885,12 +1885,29 @@ async fn open_tab_connection(
 }
 
 async fn release_rejected_tab(client: &BackendClient, connection_id: &str) -> bool {
+    #[cfg(debug_assertions)]
+    if qa_skip_rejected_tab_disconnect() {
+        return false;
+    }
     let released = disconnect_session(client, connection_id).await.is_ok();
     #[cfg(debug_assertions)]
     if released && drop_success_reply_for_qa("RejectedTabDisconnect") {
         return false;
     }
     released
+}
+
+#[cfg(debug_assertions)]
+fn qa_skip_rejected_tab_disconnect() -> bool {
+    static SKIPPED: AtomicBool = AtomicBool::new(false);
+    if std::env::var_os("SQARVO_UI_SCOPE").is_some()
+        && std::env::var_os("SQARVO_QA_REJECTED_TAB_DISCONNECT_UNSENT").is_some()
+        && !SKIPPED.swap(true, Ordering::Relaxed)
+    {
+        eprintln!("[qa.reply] rejected tab Disconnect was not dispatched");
+        return true;
+    }
+    false
 }
 
 /// 断开一条数据库会话（`ConnectionService.Disconnect`）。
@@ -2242,7 +2259,7 @@ async fn worker_loop(
                         let Some(mut tab) = tabs.remove(&tab_id) else {
                             let result = if let Some(pending) = unconfirmed_connects.get_mut(&tab_id) {
                                 if let Some(target) = pending.target.take() {
-                                    retry_rejected_tab_release(&commands_tx, tab_id, Some(request), pending.backend_pid, target);
+                                    retry_tab_release(&commands_tx, tab_id, Some(request), pending.backend_pid, target);
                                     continue;
                                 }
                                 Err(pending.error.clone())
@@ -2305,7 +2322,13 @@ async fn worker_loop(
                         match session.as_ref() {
                             Some(active_session) => {
                                 let client = active_session.client.clone();
-                                let sender = events.clone();
+                                let backend_pid = active_session.endpoint.pid;
+                                let sender = commands_tx.clone();
+                                unconfirmed_connects.insert(closing_tab.clone(), UnconfirmedTabConnect {
+                                    backend_pid,
+                                    error: "transport.unconfirmed".to_owned(),
+                                    target: None,
+                                });
                                 tokio::spawn(async move {
                                     if let Some(query_id) = query_id {
                                         if needs_cancel
@@ -2329,12 +2352,13 @@ async fn worker_loop(
                                     }
                                     let result = disconnect_session(&client, &connection_id).await;
                                     let _ = sender
-                                        .send(Event::TabSessionClosed {
+                                        .send(Command::Task(TaskUpdate::TabReleaseSettled {
                                             tab_id: closing_tab,
-                                            request,
+                                            request: Some(request),
+                                            backend_pid,
+                                            target: (client, connection_id),
                                             result,
-                                        })
-                                        .await;
+                                        }));
                                 });
                             }
                             None => {
@@ -3315,7 +3339,7 @@ async fn worker_loop(
                         });
                     }
                     Command::Task(update) => match update {
-                        TaskUpdate::RejectedTabReleased { tab_id, request, backend_pid, target, mut result } => {
+                        TaskUpdate::TabReleaseSettled { tab_id, request, backend_pid, target, mut result } => {
                             if let Some(pending) = unconfirmed_connects.get_mut(&tab_id)
                                 && pending.backend_pid == backend_pid
                             {
@@ -3339,26 +3363,24 @@ async fn worker_loop(
                                 && opening == attempt
                             {
                                 closing_connects.remove(&tab_id);
-                                if let Some(target) = rejected_target.take() {
+                                let late_connection = result.as_ref().as_ref().ok()
+                                    .map(|opened| (client.clone(), opened.connection_id.clone()));
+                                if let Some(target) = rejected_target.take().or(late_connection) {
                                     unconfirmed_connects.insert(tab_id.clone(), UnconfirmedTabConnect {
                                         backend_pid,
                                         error: "transport.unconfirmed".to_owned(),
                                         target: None,
                                     });
-                                    retry_rejected_tab_release(&commands_tx, tab_id, Some(request), backend_pid, target);
+                                    retry_tab_release(&commands_tx, tab_id, Some(request), backend_pid, target);
                                     continue;
                                 }
-                                let sender = events.clone();
-                                tokio::spawn(async move {
-                                    let result = match *result {
-                                        Ok(connected) => {
-                                            eprintln!("[tabs] 标签 {tab_id} 已关闭或取消绑定，释放迟到的会话 {}", short_session(&connected.session_id));
-                                            disconnect_session(&client, &connected.connection_id).await
-                                        }
-                                        Err(failure) => connect_failure_release(&failure),
-                                    };
-                                    let _ = sender.send(Event::TabSessionClosed { tab_id, request, result }).await;
-                                });
+                                let result = result.err().map_or(Ok(()), |failure| connect_failure_release(&failure));
+                                if let Err(error) = &result {
+                                    unconfirmed_connects.insert(tab_id.clone(), UnconfirmedTabConnect {
+                                        backend_pid, error: error.clone(), target: None,
+                                    });
+                                }
+                                let _ = events.send(Event::TabSessionClosed { tab_id, request, result }).await;
                                 continue;
                             }
                             match *result {
@@ -3415,7 +3437,7 @@ async fn worker_loop(
                                                 error: "transport.unconfirmed".to_owned(),
                                                 target: None,
                                             });
-                                            retry_rejected_tab_release(&commands_tx, tab_id, None, backend_pid, target);
+                                            retry_tab_release(&commands_tx, tab_id, None, backend_pid, target);
                                         }
                                         continue;
                                     }
