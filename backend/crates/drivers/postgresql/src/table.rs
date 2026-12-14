@@ -661,7 +661,27 @@ impl Session {
         }
     }
 
-    async fn change_one(&self, table: &Table, change: &RowChange, guarded: bool) -> Result<u64> {
+    async fn can_return_browse_row(&self, table: &Table) -> Result<bool> {
+        let row = self
+            .bounded(self.client.query_one(
+                "SELECT NOT pg_catalog.row_security_active($1::pg_catalog.oid)
+                    AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_trigger
+                    WHERE tgrelid = $1 AND tgenabled <> 'D' AND (tgtype & 24) <> 0)
+                    AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_rewrite
+                    WHERE ev_class = $1 AND ev_enabled <> 'D')",
+                &[&table.relation.oid],
+            ))
+            .await?;
+        get(&row, 0)
+    }
+
+    async fn change_one(
+        &self,
+        table: &Table,
+        change: &RowChange,
+        guarded: bool,
+        can_return_browse_row: bool,
+    ) -> Result<(u64, Option<(Row, usize)>)> {
         if !change.key().matches(&table.key)
             || !change.key().values.iter().all(lossless_key)
             || change.effective_expected_rows() != 1
@@ -714,11 +734,39 @@ impl Session {
                 .join(" AND ")
         };
         values.extend(change.key().values.iter().cloned());
-        let sql = format!("{prefix} WHERE {predicates}");
+        let mut sql = format!("{prefix} WHERE {predicates}");
+        let returns_row = can_return_browse_row && matches!(change, RowChange::Update { .. });
+        if returns_row {
+            sql.push_str(" RETURNING *");
+        }
         let statement = self.bounded(self.client.prepare(&sql)).await?;
         let params = bind(&statement, &values)?;
-        self.bounded(self.client.execute(&statement, &refs(&params)))
-            .await
+        if returns_row {
+            let native = self
+                .bounded(self.client.query_opt(&statement, &refs(&params)))
+                .await?;
+            let affected = u64::from(native.is_some());
+            // A committed edit with an unrepresentable row must still be reported as applied.
+            // The caller discards the old key when it receives no complete replacement.
+            let refreshed =
+                native
+                    .as_ref()
+                    .and_then(|row| decode_row(row).ok())
+                    .filter(|(row, _)| {
+                        row.iter().all(|cell| !cell.truncated)
+                            && table.key.columns.iter().all(|key| {
+                                table.columns.iter().zip(row).any(|(column, cell)| {
+                                    column.column.name == key.name && lossless_key(&cell.value)
+                                })
+                            })
+                    });
+            Ok((affected, refreshed))
+        } else {
+            let affected = self
+                .bounded(self.client.execute(&statement, &refs(&params)))
+                .await?;
+            Ok((affected, None))
+        }
     }
 
     async fn insert_one(
@@ -950,6 +998,16 @@ impl TableDataProvider for Session {
         request: RowChangeRequest,
         cancel: &RowChangeCancel,
     ) -> Result<RowChangeReport> {
+        self.apply_browse_row_changes(request, cancel)
+            .await
+            .map(|(report, _)| report)
+    }
+
+    async fn apply_browse_row_changes(
+        &self,
+        request: RowChangeRequest,
+        cancel: &RowChangeCancel,
+    ) -> Result<(RowChangeReport, Vec<Option<Row>>)> {
         let guard = request.query_guard.as_ref();
         let changes = request.effective_changes();
         if let Some(guard) = guard {
@@ -962,15 +1020,33 @@ impl TableDataProvider for Session {
             let (table, view) = self
                 .pin_write_target(&request.object, &state, guard)
                 .await?;
+            let can_return_browse_row = if guard.is_none()
+                && changes
+                    .iter()
+                    .any(|change| matches!(change, RowChange::Update { .. }))
+            {
+                // Hold the base-table write lock while proving its RETURNING row is authoritative.
+                self.bounded(
+                    self.client
+                        .batch_execute(&format!("LOCK TABLE {view} IN ROW EXCLUSIVE MODE")),
+                )
+                .await?;
+                self.can_return_browse_row(&table).await?
+            } else {
+                false
+            };
             let mut report = RowChangeReport {
                 deferred: request.deferred_changes(),
                 ..Default::default()
             };
+            let mut refreshed = Vec::new();
+            let mut return_budget = PAGE_BYTES;
             for (index, change) in changes.iter().enumerate() {
                 if cancel.is_cancelled() {
                     report.cancelled = true;
                     report.executed_changes = report.results.len();
                     report.results.clear();
+                    refreshed.clear();
                     break;
                 }
                 if let Some(guard) = guard
@@ -984,9 +1060,12 @@ impl TableDataProvider for Session {
                     .await?
                 {
                     report.results.push(RowChangeResult { index, outcome });
+                    refreshed.push(None);
                     continue;
                 }
-                let affected = self.change_one(&table, change, guard.is_some()).await?;
+                let (affected, row) = self
+                    .change_one(&table, change, guard.is_some(), can_return_browse_row)
+                    .await?;
                 if affected > 1 {
                     return Err(Error::failed_precondition(
                         ErrorCode::TABLE_DATA_ROWS_AFFECTED_MISMATCH,
@@ -997,16 +1076,20 @@ impl TableDataProvider for Session {
                     index,
                     outcome: classify_rows_affected(1, affected),
                 });
+                refreshed.push(row.and_then(|(row, size)| {
+                    return_budget = return_budget.checked_sub(size)?;
+                    Some(row)
+                }));
             }
             if let Some(guard) = guard {
                 query_edit::verify_pinned(self, guard, table.relation.oid).await?;
             }
             self.finish_target(&request.object, &table, &view).await?;
-            Ok(report)
+            Ok((report, refreshed))
         }
         .await;
         scope
-            .finish(result.as_ref().is_ok_and(|report| !report.cancelled))
+            .finish(result.as_ref().is_ok_and(|(report, _)| !report.cancelled))
             .await?;
         result
     }

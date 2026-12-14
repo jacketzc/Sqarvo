@@ -573,12 +573,13 @@ style.tokens = ["sqarvo_separator"]
 impl_notes = [
   "紧凑工具栏显示当前定义标题与两个操作符号，用细线与正文分隔。只读 GtkSourceView 使用与 SQL 工作区相同的正文字号，保留语法高亮、选择、横纵滚动和 Ctrl+C。数据库原文逐字保留。",
   "加载、空响应、权限不足、不支持、对象失效和无会话分别表达。非精确结果附可靠性警告。",
+  "PostgreSQL 物化视图使用同一入口查看重建定义。",
 ]
 
 [component.sync.linux]
 state = "done"
 spec_hash = "e63158f575be"
-evidence = "test_14_inspector_no_cache.py::test_phase4_info_detail_and_ddl_snapshot 验证原文与 SQLite 独立读取一致，只读复制。"
+evidence = "test_14_inspector_no_cache.py::test_phase4_info_detail_and_ddl_snapshot 验证原文与 SQLite 独立读取一致，只读复制。 PostgreSQL 隔离 d03_postgresql_routing_probe.py 核对第二个 Database 的物化视图定义读取。"
 
 [[component]]
 id = "inspector.object.ddl.warning"

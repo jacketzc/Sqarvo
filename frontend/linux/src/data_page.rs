@@ -5041,12 +5041,9 @@ impl DataPage {
             Vec::new()
         } else {
             match (batch.as_ref(), self.draft.borrow_mut().as_mut()) {
-                (Some(batch), Some(draft)) => draft.apply_results(
-                    batch,
-                    &report.results,
-                    self.driver_id.borrow().as_deref()
-                        == Some(crate::backend::database_scope::SQL_SERVER),
-                ),
+                (Some(batch), Some(draft)) => {
+                    draft.apply_results(batch, &report.results, self.requires_browse_row_refresh())
+                }
                 _ => Vec::new(),
             }
         };
@@ -5993,8 +5990,16 @@ impl DataPage {
                 .is_some_and(|row| !row.borrow().missing)
     }
 
+    fn requires_browse_row_refresh(&self) -> bool {
+        use crate::backend::database_scope::{DRIVER_ID as POSTGRESQL, SQL_SERVER};
+        matches!(
+            self.driver_id.borrow().as_deref(),
+            Some("mysql" | POSTGRESQL | SQL_SERVER)
+        )
+    }
+
     fn delete_needs_refresh(&self) -> bool {
-        self.driver_id.borrow().as_deref() == Some(crate::backend::database_scope::SQL_SERVER)
+        self.requires_browse_row_refresh()
             && !self.is_read_only()
             && !self.has_active_edit()
             && !self.operation_in_flight()

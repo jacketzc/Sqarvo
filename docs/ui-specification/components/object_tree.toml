@@ -874,14 +874,14 @@ a11y.name = "查看 DDL"
 
 [[component.interaction]]
 trigger = "load"
-precondition = "从树或 Objects 明确请求查看单个对象的 DDL"
+precondition = "从树或 Objects 明确请求查看单个对象的 DDL。支持的种类包括 PostgreSQL 物化视图。"
 result = "公共只读 SQL 编辑器呈现原生定义并支持选择、复制和查找。加载、无内容及读取失败保留真实状态，过期回执不展示。"
 source = "src/object_commands.rs::Commands::view_ddl"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "48648e3eefa4"
-evidence = "test_39_object_commands.py 验证 SQLite DDL 原文，s25_mariadb_objects_probe.py 验证 MariaDB 受限账号查看 DDL 的真实拒绝。 S30 test_39_object_commands.py 使用对象菜单实际读取 SQLite 原文并验证复制；test_45_view_design.py 核对原生只读 SQL 编辑器。"
+spec_hash = "a225ea72352d"
+evidence = "test_39_object_commands.py 验证 SQLite DDL 原文，s25_mariadb_objects_probe.py 验证 MariaDB 受限账号查看 DDL 的真实拒绝。 S30 test_39_object_commands.py 使用对象菜单实际读取 SQLite 原文并验证复制；test_45_view_design.py 核对原生只读 SQL 编辑器。 PostgreSQL 隔离 d03_postgresql_routing_probe.py 验证物化视图的查看 DDL 入口可用。"
 
 [[component]]
 id = "object_tree.ctx_menu.commands.recovery"

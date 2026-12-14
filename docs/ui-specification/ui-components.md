@@ -392,12 +392,12 @@ kind `container` · status `active` · parent `data_page`
 - 无障碍：可访问名「编辑单元格」
 - 原生控件：gtk:GtkText / GtkCheckButton / GtkPopover + GtkEntry + GtkTextView + GtkCalendar + GtkSpinButton
 - 自绘：GTK 没有完整的日期时间编辑控件。复用原生 GtkCalendar 和时分秒 GtkSpinButton 组成选择器（L2）。
-- 同步：Linux done（隔离 test_24_data_page_editing.py 验证 Native Entry、Boolean、长文本、日期秒与手输精度、输入保护及 SQLite 实写。test_10_data_page_insert_editor.py 验证 Value/NULL/Default 与真实 SQLite 三态写入。test_13_data_page_datetime_picker.py 验证原值警告。隔离 GTK 验证强类型 JSON 多行与切出回挂。 格内文本改用原生 GtkText 后，run.IRdD6MQa 复验可访问文本框、鼠标与键盘、非法输入保留、滚动重绑、密度切换及关闭守卫。 V08 隔离 test_v08_inline_focus.py 核对 Enter、Esc、Tab、网格空白、非法输入保留和本地撤销。隔离回归核对滚动回挂、两表页隔离和完整编辑器取消。见 tests/ui/linux/results/run.tLFI2pkf/report.json。 最终导航复验见 tests/ui/linux/results/run.C72y90eY/report.json。 SQL Server 2022、2025 独立回读同批计算键重用和长字段截断，核对回读不完整的原行不能继续写，邻行保留实际键和值。）
+- 同步：Linux done（隔离 test_24_data_page_editing.py 验证 Native Entry、Boolean、长文本、日期秒与手输精度、输入保护及 SQLite 实写。test_10_data_page_insert_editor.py 验证 Value/NULL/Default 与真实 SQLite 三态写入。test_13_data_page_datetime_picker.py 验证原值警告。隔离 GTK 验证强类型 JSON 多行与切出回挂。 格内文本改用原生 GtkText 后，run.IRdD6MQa 复验可访问文本框、鼠标与键盘、非法输入保留、滚动重绑、密度切换及关闭守卫。 V08 隔离 test_v08_inline_focus.py 核对 Enter、Esc、Tab、网格空白、非法输入保留和本地撤销。隔离回归核对滚动回挂、两表页隔离和完整编辑器取消。见 tests/ui/linux/results/run.tLFI2pkf/report.json。 最终导航复验见 tests/ui/linux/results/run.C72y90eY/report.json。 SQL Server 2022、2025 独立回读同批计算键重用和长字段截断，核对回读不完整的原行不能继续写，邻行保留实际键和值。 PostgreSQL 隔离浏览探针核对生成主键同批转移、完整原生回读及长字段回读不足。MySQL 临时库探针使用真实触发器改写主键，核对更新结算后刷新。）
 - 实现备注：每个工作区只有一个活动编辑目标。文本使用「格内值」可访问名称。编辑器按稳定的工作区、加载页、行和字段身份回挂；虚拟化控件不持有业务状态。格内文本占用原值的内容区，沿用网格字体和对齐，整格描边承载焦点。完整弹层使用统一工具弹层主题，分开显示字段标题和原始类型。长文本和 JSON 用原生多行输入。原有 SQL 结果编辑器沿用既有呈现及相同类型转换、资格和草稿模型。新行打开时显示实际 Value / NULL / Default 状态。选 Value 后空字符串也可明确暂存；Default 继续省略字段，由数据库计算默认、自增或隐式值。NULL 仅可空列可用。日期时间字段（强类型 Date/Time/Datetime/Timestamp，以及 SQLite 声明为这些类型、实际以 Text 返回的列）用 `GtkEntry` + `GtkMenuButton`（`linked` 组合）：点日历按钮弹出独立 `GtkPopover`，面板里 `GtkCalendar` 选年月日、分隔线下三个带 Hour / Minute / Second 标题的 `GtkSpinButton` 选时分秒、底部「现在 / 应用」。面板打开时按输入框文本同步控件；旋钮显示两位、范围 0–23/0–59；手动输入格式不合法时输入框就地标红（空文本例外，保留新行省略语义）。它只是文本框的另一入口，写回文本按字段投影 Date=YYYY-MM-DD / Time=HH:MM:SS / Datetime·Timestamp=YYYY-MM-DD HH:MM:SS，NULL / 省略 / 提交路径完全不变。面板没有额外说明文字；日历保持自然宽度并居中，时间行旋钮等宽，两者左右对齐。选择器精度到秒：原值带小数秒或时区时仍可直接编辑文本框保留；无法解析为日期时间的原值（SQLite 列里存了任意文本）会以当前时间初始化，并显示点名原值的警告说明应用会覆盖；新行空初值只初始化选择器、不写文本框，「省略该列」的默认语义不变。选择 NULL 或 Default 时选择器与文本框同步禁用。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| double_click | 单一可编辑格 | 短 CHAR/VARCHAR 文本与简单数值格进入单行原生编辑，Boolean 使用紧凑原生复选控件。长文本、JSON、NULL、日期时间、新行和其他支持的复杂值打开完整弹层。初始文本保留，光标在末尾。SQL Server 更新成功但缺少完整回读时，该行保留已提交状态，刷新当前页后才可继续编辑或删除。 | `src/data_page/editing.rs::start_grid_editor` |
+| double_click | 单一可编辑格 | 短 CHAR/VARCHAR 文本与简单数值格进入单行原生编辑，Boolean 使用紧凑原生复选控件。长文本、JSON、NULL、日期时间、新行和其他支持的复杂值打开完整弹层。初始文本保留，光标在末尾。MySQL 更新后须刷新当前页确认数据库端主键。PostgreSQL 或 SQL Server 缺少完整回读时保留已提交状态，刷新当前页后才可继续编辑或删除该行。 | `src/data_page/editing.rs::start_grid_editor` |
 | key F2 / Enter | 网格浏览且只有一个明确格 | F2 或 Enter 走同一个混合编辑入口。多选保持浏览。 | `src/data_page/selection.rs::grid_key` |
 | key Enter / Tab / Shift+Tab / Esc | 格内编辑且输入法当前没有正在组合的文本 | Enter 校验并暂存，下一行保持同字段；Tab 和 Shift+Tab 在本页向后或向前到可操作格，边界退出编辑并交还原生焦点导航。失败保留输入和焦点并说明原因。Esc 取消本次输入。 | `src/data_page/selection.rs::grid_key / advance_edit` |
 | click | 正在格内编辑，单击其他格、网格空白或将焦点移到其他控件 | 合法输入先校验再暂存。非法输入保留在当前格并标记错误。网格虚拟化回收或工作区切换时继续保留活动输入。暂存是本地操作。 | `src/data_page/editing.rs::finish_inline` |
@@ -453,8 +453,8 @@ kind `item` · status `active` · parent `data_page.row_menu`
 
 - 样式：尺寸 `font_ui`
 - 无障碍：可访问名「删除行」
-- 同步：Linux done（隔离 test_23_data_page_selection.py::test_actions_detail_and_page_identity：行号菜单真实激活后仅形成待删除草稿。Cells 下底栏和共享动作禁用，Delete 键无标删。只读限制见同文件第二表标签用例。 SQL Server 临时库回读不完整回归验证行菜单禁用删除，提示先刷新当前页。）
-- 实现备注：状态栏、窗口共享删除动作、行菜单共用 Rows 选择和现有写入资格。Delete 键不执行行删除。只标记待删除，不立刻写库；新行占位行不在删除范围。SQL Server 行已提交且缺少完整回读时，仅选中该行会禁用删除，菜单提示刷新当前页。结果不占可见文案，只写状态圆点 tooltip 末段「最近一次操作：…」。
+- 同步：Linux done（隔离 test_23_data_page_selection.py::test_actions_detail_and_page_identity：行号菜单真实激活后仅形成待删除草稿。Cells 下底栏和共享动作禁用，Delete 键无标删。只读限制见同文件第二表标签用例。 SQL Server 临时库回读不完整回归验证行菜单禁用删除，提示先刷新当前页。 PostgreSQL 生成主键长字段回读探针实际打开行菜单，核对删除禁用与刷新原因。）
+- 实现备注：状态栏、窗口共享删除动作、行菜单共用 Rows 选择和现有写入资格。Delete 键不执行行删除。只标记待删除，不立刻写库；新行占位行不在删除范围。MySQL、PostgreSQL 或 SQL Server 行已提交且缺少完整回读时，仅选中该行会禁用删除，菜单提示刷新当前页。结果不占可见文案，只写状态圆点 tooltip 末段「最近一次操作：…」。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
@@ -1557,8 +1557,8 @@ kind `container` · status `active` · parent `inspector.object.info`
 kind `container` · status `active` · parent `inspector.object`
 
 - 样式：槽位 `inspector`；尺寸 `font_data_cell`、`font_weight_ui`、`font_weight_cell`、`gap_md`、`gap_sm`、`gap_xs`；颜色 `sqarvo_separator`
-- 同步：Linux done（test_14_inspector_no_cache.py::test_phase4_info_detail_and_ddl_snapshot 验证原文与 SQLite 独立读取一致，只读复制。）
-- 实现备注：紧凑工具栏显示当前定义标题与两个操作符号，用细线与正文分隔。只读 GtkSourceView 使用与 SQL 工作区相同的正文字号，保留语法高亮、选择、横纵滚动和 Ctrl+C。数据库原文逐字保留。加载、空响应、权限不足、不支持、对象失效和无会话分别表达。非精确结果附可靠性警告。
+- 同步：Linux done（test_14_inspector_no_cache.py::test_phase4_info_detail_and_ddl_snapshot 验证原文与 SQLite 独立读取一致，只读复制。 PostgreSQL 隔离 d03_postgresql_routing_probe.py 核对第二个 Database 的物化视图定义读取。）
+- 实现备注：紧凑工具栏显示当前定义标题与两个操作符号，用细线与正文分隔。只读 GtkSourceView 使用与 SQL 工作区相同的正文字号，保留语法高亮、选择、横纵滚动和 Ctrl+C。数据库原文逐字保留。加载、空响应、权限不足、不支持、对象失效和无会话分别表达。非精确结果附可靠性警告。PostgreSQL 物化视图使用同一入口查看重建定义。
 
 ### `inspector.object.ddl.warning` DDL 琥珀警示（exact=false）
 
@@ -2145,11 +2145,11 @@ kind `container` · status `active` · parent `object_tree.ctx_menu.commands`
 - 样式：槽位 `dialogs`；尺寸 `workspace_target_width`、`workspace_target_height`、`font_panel`
 - 无障碍：可访问名「查看 DDL」
 - 原生控件：gtk:AdwDialog / GtkSourceView（公共只读 SqlEditor）
-- 同步：Linux done（test_39_object_commands.py 验证 SQLite DDL 原文，s25_mariadb_objects_probe.py 验证 MariaDB 受限账号查看 DDL 的真实拒绝。 S30 test_39_object_commands.py 使用对象菜单实际读取 SQLite 原文并验证复制；test_45_view_design.py 核对原生只读 SQL 编辑器。）
+- 同步：Linux done（test_39_object_commands.py 验证 SQLite DDL 原文，s25_mariadb_objects_probe.py 验证 MariaDB 受限账号查看 DDL 的真实拒绝。 S30 test_39_object_commands.py 使用对象菜单实际读取 SQLite 原文并验证复制；test_45_view_design.py 核对原生只读 SQL 编辑器。 PostgreSQL 隔离 d03_postgresql_routing_probe.py 验证物化视图的查看 DDL 入口可用。）
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| load | 从树或 Objects 明确请求查看单个对象的 DDL | 公共只读 SQL 编辑器呈现原生定义并支持选择、复制和查找。加载、无内容及读取失败保留真实状态，过期回执不展示。 | `src/object_commands.rs::Commands::view_ddl` |
+| load | 从树或 Objects 明确请求查看单个对象的 DDL。支持的种类包括 PostgreSQL 物化视图。 | 公共只读 SQL 编辑器呈现原生定义并支持选择、复制和查找。加载、无内容及读取失败保留真实状态，过期回执不展示。 | `src/object_commands.rs::Commands::view_ddl` |
 
 ### `object_tree.ctx_menu.commands.recovery` 结构操作恢复
 
@@ -3216,8 +3216,8 @@ kind `control` · status `active` · parent `status_bar.row1.ops`
 - 样式：尺寸 `table_bottom_button`、`table_bottom_icon`
 - 无障碍：可访问名「删除选中行：标记为待删除（提交前可撤销）」；Tab 按当前直接按钮顺序，或经更多行操作到达
 - 图标：`action.delete`
-- 同步：Linux done（真实 Rows 按钮标删、Apply 风险确认和批次取消；Cells 禁用。tests/ui/linux/results/run.fVuUB5po/report.json；tests/ui/linux/results/run.xqdLSFiJ/report.json S15-R1：Delete Rows 控件解析 sqarvo-data-delete-rows-symbolic，标删及下游批次回归通过。tests/ui/linux/results/run.zNbgzwkp/runner.log。tests/ui/linux/results/run.CBrTYHG4/report.json SQL Server 临时库回读不完整回归验证行号选择后的删除按钮禁用和可访问性描述。）
-- 实现备注：与行菜单和共享删除命令使用同一判定。SQL Server 选中行已提交且缺少完整回读时，按钮禁用提示刷新当前页。
+- 同步：Linux done（真实 Rows 按钮标删、Apply 风险确认和批次取消；Cells 禁用。tests/ui/linux/results/run.fVuUB5po/report.json；tests/ui/linux/results/run.xqdLSFiJ/report.json S15-R1：Delete Rows 控件解析 sqarvo-data-delete-rows-symbolic，标删及下游批次回归通过。tests/ui/linux/results/run.zNbgzwkp/runner.log。tests/ui/linux/results/run.CBrTYHG4/report.json SQL Server 临时库回读不完整回归验证行号选择后的删除按钮禁用和可访问性描述。 PostgreSQL 长字段与 MySQL 触发器改键的隔离浏览探针核对刷新提示及已确认键的删除。）
+- 实现备注：与行菜单和共享删除命令使用同一判定。MySQL、PostgreSQL 或 SQL Server 选中行已提交且缺少完整回读时，按钮禁用提示刷新当前页。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|

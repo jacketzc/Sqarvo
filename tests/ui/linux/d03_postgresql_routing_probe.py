@@ -13,6 +13,9 @@ import ops
 from ops import expect, step
 from test_10_layout import _backend_pidfd
 from test_14_inspector_no_cache import _inspector, _pane_button
+from test_19_workspace_tabs import tab
+from test_22_data_page_grid import row_cell
+from test_24_data_page_editing import entry
 from test_40_table_design import object_menu
 from test_49_sql_files import RUN, button, choose_sql_file, current_query, start_from_catalog, wait_messages
 from test_21_data_page_top_toolbar import wait_export_confirmation
@@ -219,6 +222,7 @@ def test_peer_structure_is_viewable_without_managed_ddl(postgresql_ui):
     for group, name, design, create, native_definition in (
         ("Tables", "d03_same", "设计表", "新建表", "peer_only"),
         ("Views", "d03_view", "设计视图", "新建视图", "d03_view"),
+        ("Views", "d03_materialized", "设计视图", "新建视图", "physical_peer"),
     ):
         select(navigation, group)
         def label():
@@ -239,6 +243,68 @@ def test_peer_structure_is_viewable_without_managed_ddl(postgresql_ui):
         A.wait_until(
             definition_loaded, 20, f"the displayed definition comes from the peer schema of {name}",
         )
+
+
+@pytest.mark.parametrize("large_row", [False, True], ids=["complete", "incomplete"])
+def test_browse_update_uses_the_new_generated_key(postgresql_ui, large_row):
+    """data_page.editor, data_page.row_menu.delete, status_bar.row1.ops.delete."""
+    inst, frame, navigation, fixture = postgresql_ui
+    peer = fixture["peer_database"]
+    ops.expand_tree_row(tree_row(navigation, peer))
+    ops.expand_tree_row(tree_row(navigation, "d03_peer_schema"))
+    select(navigation, "d03_peer_schema")
+    reader = ops.open_sql_page(frame)
+    reader_title = ops.query_tab_names(frame)[-1]
+    table = f"d03_rekey_{uuid4().hex[:10]}"
+    qualified = f"d03_peer_schema.{table}"
+    size = 69632 if large_row else 8
+    query(reader, f"CREATE TABLE {qualified} ("
+                  "id int GENERATED ALWAYS AS (quantity * 10) STORED PRIMARY KEY, "
+                  "marker varchar(40) NOT NULL, quantity int NOT NULL, "
+                  f"payload text GENERATED ALWAYS AS (repeat('x', CASE WHEN quantity = 3 THEN {size} ELSE 8 END)) STORED); "
+                  f"INSERT INTO {qualified} (marker, quantity) VALUES ('pg-first', 1), ('pg-neighbor', 2); "
+                  "SELECT 'ready'", "ready")
+    select(navigation, "Tables")
+    objects = A.find_one(frame, role_in=("grouping",), name="Objects", timeout=15)
+    A.mouse_click(A.find_one(objects, role_in=("label",), name=table, timeout=15), count=2)
+    tab(frame, table)
+
+    def cells(marker):
+        return A.query(row_cell(frame, marker).get_parent(), role_in=("table cell",))
+
+    for marker, quantity in (("pg-first", "3"), ("pg-neighbor", "1")):
+        A.mouse_click(cells(marker)[3])
+        A.press_keys("F2")
+        A.set_text(entry(frame), quantity)
+        A.press_keys("Return")
+    saved_query_button(frame, "应用更改")
+    A.find_one(frame, role_in=("label",), name_contains="已提交 2 行", timeout=15)
+    A.mouse_click(cells("pg-first")[0])
+    delete = A.find_one(frame, role_in=("button",), name="删除选中行：标记为待删除（提交前可撤销）")
+    if large_row:
+        reason = "请刷新当前页后再编辑或删除该行"
+        assert "sensitive" not in A.states(delete)
+        assert A.description(delete) == reason
+        A.mouse_click(cells("pg-first")[0], button=3)
+        menu = A.find_one(frame, role_in=("menu",), name="数据行菜单")
+        assert "sensitive" not in A.states(A.find_one(menu, role_in=("menu item",), name="删除行"))
+        A.find_one(menu, role_in=("menu item",), name=reason)
+        A.press_keys("Escape")
+    else:
+        A.wait_enabled(delete, 15)
+        A.click(delete)
+        saved_query_button(frame, "应用更改")
+        confirm = A.wait_dialog(inst.app, "确认提交变更？")
+        saved_query_button(confirm, "确认提交")
+        A.find_one(frame, role_in=("label",), name_contains="已提交 1 行", timeout=15)
+
+    A.mouse_click(tab(frame, reader_title), horizontal_fraction=0.25)
+    query(reader, f"SELECT id, marker, length(payload) FROM {qualified} ORDER BY id", "pg-neighbor")
+    rows = ops.wait_query_done(reader, min_rows=2 if large_row else 1)
+    expected = [["10", "pg-neighbor", "8"]]
+    if large_row:
+        expected.append(["30", "pg-first", str(size)])
+    assert [values[-3:] for values in rows] == expected
 
 
 def test_peer_sql_file_uses_the_confirmed_physical_database(postgresql_ui):

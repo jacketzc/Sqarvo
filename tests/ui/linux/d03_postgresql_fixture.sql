@@ -13,4 +13,5 @@ CREATE TABLE d03_peer_schema.d03_same(id integer PRIMARY KEY, payload text NOT N
 INSERT INTO d03_peer_schema.d03_same(id, payload) VALUES (1, 'peer-schema');
 CREATE VIEW d03_peer_schema.d03_view AS
 SELECT id, 'peer-view'::text AS payload FROM d03_peer_schema.d03_same;
+CREATE MATERIALIZED VIEW d03_peer_schema.d03_materialized AS SELECT 42 AS physical_peer;
 \endif

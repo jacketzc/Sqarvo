@@ -1149,7 +1149,7 @@ pub trait TableDataProvider: Send + Sync {
         false
     }
 
-    /// Apply guarded browse updates and return native values for successful updates in result order.
+    /// Apply browse edits and return native values for successful updates in result order.
     async fn apply_browse_row_changes(
         &self,
         request: RowChangeRequest,

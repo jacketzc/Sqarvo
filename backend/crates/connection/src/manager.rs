@@ -1764,6 +1764,20 @@ impl SessionHandle {
                     }
                     (report, next, refreshed)
                 })
+        } else if source.is_none() {
+            provider
+                .apply_browse_row_changes(request, cancel)
+                .await
+                .map(|(report, rows)| {
+                    let refreshed = report
+                        .results
+                        .iter()
+                        .zip(rows)
+                        .filter(|(result, _)| result.outcome.is_applied())
+                        .filter_map(|(result, row)| row.map(|row| (result.index, row)))
+                        .collect();
+                    (report, None, refreshed)
+                })
         } else {
             provider
                 .apply_row_changes(request, cancel)

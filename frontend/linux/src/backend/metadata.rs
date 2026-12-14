@@ -129,7 +129,7 @@ pub fn ddl_supported_for(kind: ObjectKind, capabilities: &[String]) -> bool {
     }
     matches!(
         kind,
-        ObjectKind::Table | ObjectKind::View | ObjectKind::Sequence
+        ObjectKind::Table | ObjectKind::View | ObjectKind::MaterializedView | ObjectKind::Sequence
     ) && capabilities.iter().any(|name| name == "ddl_generation")
 }
 

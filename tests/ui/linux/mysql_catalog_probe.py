@@ -516,6 +516,54 @@ def test_mysql_system_catalog_and_unsupported_structure_commands(mysql_ui):
         assert "ctx.drop-tables" not in A.action_names(menu)
 
 
+def test_mysql_browser_does_not_reuse_a_key_rewritten_by_a_trigger(mysql_ui):
+    """data_page.editor, data_page.row_menu.delete, status_bar.row1.ops.delete."""
+    inst, frame, fixture, select_catalog = mysql_ui
+    peer = fixture["peer_database"]
+    name = f"d02_rekey_{uuid.uuid4().hex[:10]}"
+    qualified = f"`{peer}`.`{name}`"
+    native_fixture(fixture, f"CREATE TABLE {qualified} (id int PRIMARY KEY, marker varchar(24), qty int) ENGINE=InnoDB; "
+                            f"INSERT INTO {qualified} VALUES (10, 'mysql-first', 1), (20, 'mysql-neighbor', 2); "
+                            f"CREATE TRIGGER `{peer}`.`{name}_key` BEFORE UPDATE ON {qualified} "
+                            "FOR EACH ROW SET NEW.id = NEW.qty * 10;")
+    _select_group(frame, select_catalog, peer, "Tables")
+    A.mouse_click(_object_cell(frame, name), count=2)
+
+    def cells(marker):
+        return A.query(row_cell(frame, marker).get_parent(), role_in=("table cell",))
+
+    for marker, quantity in (("mysql-first", "3"), ("mysql-neighbor", "1")):
+        A.mouse_click(cells(marker)[3])
+        A.press_keys("F2")
+        A.set_text(entry(frame), quantity)
+        A.press_keys("Return")
+    A.click(button(frame, "应用更改"))
+    A.find_one(frame, role_in=("label",), name_contains="已提交 2 行", timeout=15)
+    A.mouse_click(cells("mysql-first")[0])
+    label = "删除选中行：标记为待删除（提交前可撤销）"
+    delete = button(frame, label)
+    assert "sensitive" not in A.states(delete)
+    assert A.description(delete) == "请刷新当前页后再编辑或删除该行"
+    sql = f"SELECT id, marker FROM {qualified} ORDER BY id;"
+    assert native_fixture(fixture, sql) == "10\tmysql-neighbor\n30\tmysql-first"
+
+    offset = len(inst.log_text())
+    A.click(button(frame, "刷新当前页"))
+    A.wait_until(lambda: "id=30 marker=mysql-first" in inst.log_text()[offset:],
+                 15, "refresh reads the new key")
+    A.mouse_click(cells("mysql-first")[0])
+    delete = button(frame, label)
+    A.wait_enabled(delete, 10)
+    A.click(delete)
+    apply = button(frame, "应用更改")
+    A.wait_enabled(apply, 10)
+    A.click(apply)
+    confirmation = A.wait_dialog(inst.app, "确认提交变更？")
+    A.click(button(confirmation, "确认提交"))
+    A.find_one(frame, role_in=("label",), name_contains="已提交 1 行", timeout=15)
+    assert native_fixture(fixture, sql) == "10\tmysql-neighbor"
+
+
 def test_mysql_query_edits_need_the_full_key_and_keep_the_exact_target(mysql_ui):
     """data_page.query_edit, tabs.query.results.grid, status_bar.row1.ops.apply."""
     inst, frame, fixture, select_catalog = mysql_ui
