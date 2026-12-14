@@ -121,7 +121,7 @@ kind `control` · status `active` · parent `data_page.toolbar`
 - 样式：槽位 `workspace.content`；尺寸 `table_top_tx_width`、`table_top_button`、`icon_box`
 - 无障碍：可访问名「开始事务」；Tab 工具条内第一枚动作按钮（「提交」移除后）
 - 图标：`transaction.begin`
-- 同步：Linux done（隔离 test_unconfirmed_input_guards_and_two_table_tabs 验证 Tx 禁用及零 Begin 请求。test_tx_configuration_read_only_and_rollback_default 验证原生隔离级别、只读事务和回执。 隔离 GTK 的事务刷新测试验证 PostgreSQL 在事务边界前保留最后页面，只有收到可写新页后才恢复行操作。）
+- 同步：Linux done（隔离 test_unconfirmed_input_guards_and_two_table_tabs 验证 Tx 禁用及零 Begin 请求。test_tx_configuration_read_only_and_rollback_default 验证原生隔离级别、只读事务和回执。隔离 GTK settlement_blocks_row_actions_until_a_fresh_browse 验证 PostgreSQL Read Committed 事务重读后恢复新增、编辑和删除，固定快照事务保持只读。）
 - 实现备注：正文显示 Tx，工具提示与可访问名称说明开始事务。事务活动时以 Tx 状态标识及提交、回滚按钮替代。使用当前驱动的事务能力与隔离级别，保留只读选项。待处理的本地变更和在途操作会阻止开始事务。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |

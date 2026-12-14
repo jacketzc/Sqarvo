@@ -756,6 +756,40 @@ async fn browse_batch_does_not_delete_an_update_with_a_missing_neighbors_key() {
         assert_eq!(row[0].value, Value::Int(10));
         assert_eq!(row[1].value, Value::Text("A".to_owned()));
     }
+    let mut delete_neighbor = request.clone();
+    delete_neighbor.changes.remove(0);
+    sql(
+        &*writer,
+        &format!("INSERT INTO {table} (qty, marker) VALUES (2, 'replacement')"),
+    )
+    .await;
+    let error = apply(session, delete_neighbor.clone()).await.unwrap_err();
+    assert_eq!(error.code(), ErrorCode::TABLE_DATA_ROW_DELETED);
+    let replacement = first(
+        sql(
+            &*writer,
+            &format!("SELECT marker FROM {table} WHERE id = 20"),
+        )
+        .await,
+    );
+    assert_eq!(replacement[0].value, Value::Text("replacement".to_owned()));
+    sql(&*writer, &format!("DELETE FROM {table} WHERE id = 20")).await;
+    let mut change_only_a = request;
+    change_only_a.changes.pop();
+    let (report, refreshed) = data
+        .apply_browse_row_changes(change_only_a, &RowChangeCancel::new())
+        .await
+        .unwrap();
+    assert_eq!(report.rows_affected(), 1);
+    assert!(
+        refreshed[0].is_none(),
+        "the old and new row labels share the same key until refresh"
+    );
+    let error = apply(session, delete_neighbor).await.unwrap_err();
+    assert_eq!(error.code(), ErrorCode::TABLE_DATA_ROW_DELETED);
+    let remaining = first(sql(&*writer, &format!("SELECT id, marker FROM {table}")).await);
+    assert_eq!(remaining[0].value, Value::Int(20));
+    assert_eq!(remaining[1].value, Value::Text("A".to_owned()));
     fixture.close().await;
 }
 

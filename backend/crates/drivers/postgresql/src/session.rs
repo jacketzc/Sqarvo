@@ -76,6 +76,7 @@ pub(crate) struct State {
     manual_transaction: bool,
     pub(crate) browse_origins:
         std::collections::HashMap<sqarvo_driver_api::QualifiedName, crate::table::BrowseOrigin>,
+    pub(crate) browse_versions: Option<crate::table::BrowseVersions>,
 }
 
 impl State {

@@ -1210,6 +1210,18 @@ impl SessionHandle {
             });
             Some(proof)
         };
+        if proof.is_none() {
+            let mut prior_browse = self
+                .browse_edit
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if prior_browse
+                .as_ref()
+                .is_some_and(|read| &read.object == object)
+            {
+                prior_browse.take();
+            }
+        }
         Ok((result, proof))
     }
 

@@ -8366,6 +8366,20 @@ mod top_toolbar_tests {
                 "PostgreSQL must reload as soon as a transaction opens"
             );
             assert!(!page.add_row_available());
+            page.show_browse(fixture.clone(), None);
+            page.select_only(0);
+            assert!(page.badge.borrow().can_rollback());
+            assert!(page.add_row_available());
+            assert!(page.row_is_deletable(0));
+            assert!(page.capture_edit_target(0, 0).is_some());
+
+            page.show_transaction(&TxnSnapshot::none());
+            page.show_browse(fixture.clone(), None);
+            page.show_transaction(&TxnSnapshot {
+                transaction_id: Some("synthetic-fixed-snapshot".to_owned()),
+                read_only: false,
+                state: TransactionState::Active,
+            });
             let mut fixed_snapshot_page = fixture.clone();
             fixed_snapshot_page.read_only = true;
             fixed_snapshot_page.read_only_reason = ReadOnlyReason::DriverUnsupported;

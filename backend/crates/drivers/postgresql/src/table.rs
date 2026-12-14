@@ -112,6 +112,85 @@ pub(crate) struct BrowseOrigin {
     column_shape: String,
 }
 
+#[derive(Clone, PartialEq, Eq)]
+struct TupleVersion {
+    location: String,
+    transaction: String,
+}
+
+impl TupleVersion {
+    fn read(row: &tokio_postgres::Row, start: usize) -> Result<Self> {
+        Ok(Self {
+            location: get(row, start)?,
+            transaction: get(row, start + 1)?,
+        })
+    }
+}
+
+/// Native row identities from the most recent trusted page, never sent over gRPC.
+pub(crate) struct BrowseVersions {
+    object: ObjectRef,
+    rows: Vec<(RowKey, TupleVersion)>,
+}
+
+impl BrowseVersions {
+    fn renew(
+        &mut self,
+        changes: &[RowChange],
+        report: &RowChangeReport,
+        refreshed: &mut [Option<RefreshedRow>],
+    ) {
+        self.rows.retain(|(key, _)| {
+            !report
+                .results
+                .iter()
+                .any(|result| result.outcome.is_applied() && changes[result.index].key() == key)
+        });
+        let ambiguous = refreshed
+            .iter()
+            .flatten()
+            .filter_map(|updated| {
+                let retained = self.rows.iter().any(|(key, _)| key == &updated.key);
+                let repeated = refreshed
+                    .iter()
+                    .flatten()
+                    .filter(|other| other.key == updated.key)
+                    .count()
+                    > 1;
+                (retained || repeated).then(|| updated.key.clone())
+            })
+            .collect::<Vec<_>>();
+        self.rows.retain(|(key, _)| !ambiguous.contains(key));
+        for entry in refreshed {
+            let Some(updated) = entry.as_ref() else {
+                continue;
+            };
+            if ambiguous.contains(&updated.key) {
+                // An untouched grid row still displays this key. Do not let its
+                // stale row or the refreshed row target either identity until reload.
+                *entry = None;
+            } else {
+                self.rows
+                    .push((updated.key.clone(), updated.version.clone()));
+            }
+        }
+    }
+}
+
+struct RefreshedRow {
+    row: Row,
+    size: usize,
+    key: RowKey,
+    version: TupleVersion,
+}
+
+fn stale_browse_row() -> Error {
+    Error::not_found(
+        ErrorCode::TABLE_DATA_ROW_DELETED,
+        "A PostgreSQL browse row changed or no longer exists. Refresh the table before retrying the batch",
+    )
+}
+
 fn stale_relation() -> Error {
     Error::failed_precondition(
         ErrorCode::SCHEMA_STALE,
@@ -147,6 +226,7 @@ struct BrowseRows {
     has_more: bool,
     next_page_token: Option<String>,
     keys_roundtrip: bool,
+    versions: Vec<(RowKey, TupleVersion)>,
 }
 
 struct Table {
@@ -156,6 +236,7 @@ struct Table {
     key_index: Option<u32>,
     key_roundtrips: bool,
     columns: Vec<DescribedColumn>,
+    version_projection: Option<String>,
 }
 
 impl Table {
@@ -213,6 +294,28 @@ impl Table {
             ));
         }
         Ok(())
+    }
+
+    fn version_projection(&self) -> Result<&str> {
+        self.version_projection
+            .as_deref()
+            .ok_or_else(stale_relation)
+    }
+
+    fn key_from_projected_row(&self, row: &Row) -> Option<RowKey> {
+        self.key
+            .columns
+            .iter()
+            .map(|key_column| {
+                let (_, cell) = self
+                    .columns
+                    .iter()
+                    .zip(row)
+                    .find(|(column, _)| column.column.name == key_column.name)?;
+                (!cell.truncated && lossless_key(&cell.value)).then(|| cell.value.clone())
+            })
+            .collect::<Option<Vec<_>>>()
+            .map(RowKey::new)
     }
 
     fn key_sql(&self) -> Vec<String> {
@@ -354,6 +457,7 @@ impl Session {
             key_index,
             key_roundtrips,
             columns,
+            version_projection: None,
         })
     }
 
@@ -404,8 +508,11 @@ impl Session {
         // view pins the proven source OID even if its schema is renamed.
         let view_name = format!("sqarvo_write_{}", Uuid::new_v4().simple());
         let view = format!("pg_temp.{}", quote(&view_name));
+        let location = quote(&format!("{view_name}_tid"));
+        let transaction = quote(&format!("{view_name}_xid"));
         let sql = format!(
-            "CREATE TEMP VIEW {view} WITH (security_invoker = true) AS SELECT * FROM {}",
+            "CREATE TEMP VIEW {view} WITH (security_invoker = true) AS
+             SELECT *, ctid::pg_catalog.text AS {location}, xmin::pg_catalog.text AS {transaction} FROM {}",
             table.sql
         );
         self.bounded(self.client.batch_execute(&sql)).await?;
@@ -444,6 +551,7 @@ impl Session {
             query_edit::verify_pinned(self, guard, table.relation.oid).await?;
         }
         table.sql.clone_from(&view);
+        table.version_projection = Some(format!("{location}, {transaction}"));
         Ok((table, view))
     }
 
@@ -532,11 +640,16 @@ impl Session {
         values: &[Value],
         page_rows: usize,
         expected_oid: Option<u32>,
-    ) -> Result<(Vec<ColumnMeta>, Vec<Row>, bool)> {
+    ) -> Result<(Vec<ColumnMeta>, Vec<(Row, Option<TupleVersion>)>, bool)> {
         let statement = self.bounded(self.client.prepare(sql)).await?;
+        let system_columns = if expected_oid.is_some() { 3 } else { 0 };
+        let data_len = statement
+            .columns()
+            .len()
+            .checked_sub(system_columns)
+            .ok_or_else(stale_relation)?;
         if let Some(oid) = expected_oid
-            && statement
-                .columns()
+            && statement.columns()[..=data_len]
                 .iter()
                 .any(|column| column.table_oid() != Some(oid))
         {
@@ -544,9 +657,7 @@ impl Session {
         }
         let params = bind(&statement, values)?;
         let mut result_columns = columns(&statement);
-        if expected_oid.is_some() {
-            result_columns.pop();
-        }
+        result_columns.truncate(data_len);
         let (rows, more) = self
             .bounded(async {
                 let stream = self.client.query_raw(&statement, params).await?;
@@ -557,13 +668,19 @@ impl Session {
                     if output.len() == page_rows {
                         return Ok(Ok((output, true)));
                     }
-                    if let Some(oid) = expected_oid {
-                        match get::<u32>(&native, native.len() - 1) {
+                    let version = if let Some(oid) = expected_oid {
+                        match get::<u32>(&native, data_len) {
                             Ok(actual) if actual == oid => {}
                             Ok(_) => return Ok(Err(stale_relation())),
                             Err(error) => return Ok(Err(error)),
                         }
-                    }
+                        match TupleVersion::read(&native, data_len + 1) {
+                            Ok(version) => Some(version),
+                            Err(error) => return Ok(Err(error)),
+                        }
+                    } else {
+                        None
+                    };
                     let (mut row, size) = match decode_row(&native) {
                         Ok(row) => row,
                         Err(error) => return Ok(Err(error)),
@@ -571,11 +688,9 @@ impl Session {
                     if bytes + size > PAGE_BYTES {
                         return Ok(Ok((output, true)));
                     }
-                    if expected_oid.is_some() {
-                        row.pop();
-                    }
+                    row.truncate(data_len);
                     bytes += size;
-                    output.push(row);
+                    output.push((row, version));
                 }
                 Ok(Ok((output, false)))
             })
@@ -602,7 +717,7 @@ impl Session {
         let offset = i64::try_from(options.offset_or_zero())
             .map_err(|_| invalid_scope("PostgreSQL offset exceeds its native range"))?;
         let projection = if table.relation.kind == "r" {
-            "*, tableoid"
+            "*, tableoid, ctid::pg_catalog.text, xmin::pg_catalog.text"
         } else {
             "*"
         };
@@ -612,7 +727,7 @@ impl Session {
             predicate(conditions),
             limit + 1
         );
-        let (mut columns, rows, has_more) = self
+        let (mut columns, versioned, has_more) = self
             .table_page_rows(
                 &sql,
                 values,
@@ -640,16 +755,13 @@ impl Session {
                     .ok_or_else(|| Error::internal("PostgreSQL primary key column is missing"))
             })
             .collect::<Result<Vec<_>>>()?;
-        let keys_roundtrip = table.key_roundtrips
-            && rows.iter().all(|row| {
-                key_indices.iter().all(|&index| {
-                    let cell = &row[index];
-                    !cell.truncated
-                        && !cell.is_null()
-                        && !matches!(cell.value, Value::Unsupported { .. } | Value::Array(_))
-                        && !matches!(cell.value, Value::Float(value) if value.is_nan())
-                })
-            });
+        let (rows, versions): (Vec<Row>, Vec<Option<TupleVersion>>) = versioned.into_iter().unzip();
+        let versions = rows
+            .iter()
+            .zip(versions)
+            .map(|(row, version)| Some((table.key_from_projected_row(row)?, version?)))
+            .collect::<Option<Vec<_>>>();
+        let keys_roundtrip = table.key_roundtrips && versions.is_some();
         let next_page_token =
             if let Some(last) = rows.last().filter(|_| has_more && keyset && keys_roundtrip) {
                 let key = key_indices
@@ -666,6 +778,7 @@ impl Session {
             has_more,
             next_page_token,
             keys_roundtrip,
+            versions: versions.unwrap_or_default(),
         })
     }
 
@@ -720,10 +833,11 @@ impl Session {
     async fn lock_browse_changes(
         &self,
         table: &Table,
+        snapshot: &BrowseVersions,
         changes: &[RowChange],
         cancel: &RowChangeCancel,
     ) -> Result<()> {
-        let projection = table.key_sql().join(", ");
+        let projection = table.version_projection()?;
         let predicate = query_edit::key_predicate(&table.key, 0);
         let sql = format!(
             "SELECT {projection} FROM {} WHERE {predicate} FOR UPDATE",
@@ -740,20 +854,17 @@ impl Session {
             let native = self
                 .bounded(self.client.query_opt(&statement, &refs(&params)))
                 .await?;
-            let native = native.ok_or_else(|| {
-                Error::not_found(
-                    ErrorCode::TABLE_DATA_ROW_DELETED,
-                    "A PostgreSQL browse row no longer exists. Refresh the table before retrying the batch",
-                )
-            })?;
-            let (cells, _) = decode_row(&native)?;
-            if cells
+            let version = TupleVersion::read(&native.ok_or_else(stale_browse_row)?, 0)?;
+            let key = change.key();
+            if !snapshot
+                .rows
                 .iter()
-                .any(|cell| cell.truncated || !lossless_key(&cell.value))
+                .any(|(original_key, original_version)| {
+                    original_key == key && *original_version == version
+                })
             {
-                return Err(read_only_object());
+                return Err(stale_browse_row());
             }
-            let key = RowKey::new(cells.into_iter().map(|cell| cell.value).collect());
             if locked_keys.contains(&key) {
                 return Err(invalid_change(
                     "A browse edit batch cannot change the same row twice",
@@ -769,7 +880,7 @@ impl Session {
         table: &Table,
         change: &RowChange,
         guarded: bool,
-    ) -> Result<(u64, Option<(Row, usize)>)> {
+    ) -> Result<(u64, Option<RefreshedRow>)> {
         table.validate_change_key(change)?;
         let mut values = Vec::new();
         let prefix = match change {
@@ -804,11 +915,21 @@ impl Session {
         };
         let predicates = query_edit::key_predicate(&table.key, values.len());
         values.extend(change.key().values.iter().cloned());
-        let mut sql = format!("{prefix} WHERE {predicates}");
         let returns_row = !guarded && matches!(change, RowChange::Update { .. });
-        if returns_row {
-            sql.push_str(" RETURNING *");
-        }
+        let sql = if returns_row {
+            let projection = table
+                .columns
+                .iter()
+                .map(|column| quote(&column.column.name))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!(
+                "{prefix} WHERE {predicates} RETURNING {projection}, {}",
+                table.version_projection()?
+            )
+        } else {
+            format!("{prefix} WHERE {predicates}")
+        };
         let statement = self.bounded(self.client.prepare(&sql)).await?;
         let params = bind(&statement, &values)?;
         if returns_row {
@@ -818,18 +939,22 @@ impl Session {
             let affected = u64::from(native.is_some());
             // A committed edit with an unrepresentable row must still be reported as applied.
             // The caller discards the old key when it receives no complete replacement.
-            let refreshed =
-                native
-                    .as_ref()
-                    .and_then(|row| decode_row(row).ok())
-                    .filter(|(row, _)| {
-                        row.iter().all(|cell| !cell.truncated)
-                            && table.key.columns.iter().all(|key| {
-                                table.columns.iter().zip(row).any(|(column, cell)| {
-                                    column.column.name == key.name && lossless_key(&cell.value)
-                                })
-                            })
-                    });
+            let refreshed = native.as_ref().and_then(|native| {
+                let mut decoded = decode_row(native).ok()?;
+                decoded.0.truncate(table.columns.len());
+                let (row, size) = decoded;
+                if row.iter().any(|cell| cell.truncated) {
+                    return None;
+                }
+                let key = table.key_from_projected_row(&row)?;
+                let version = TupleVersion::read(native, table.columns.len()).ok()?;
+                Some(RefreshedRow {
+                    row,
+                    size,
+                    key,
+                    version,
+                })
+            });
             Ok((affected, refreshed))
         } else {
             let affected = self
@@ -1011,6 +1136,7 @@ impl TableDataProvider for Session {
             has_more,
             next_page_token,
             keys_roundtrip,
+            versions,
         } = self
             .load_browse_page(
                 object,
@@ -1042,11 +1168,18 @@ impl TableDataProvider for Session {
         };
         self.verify_target(object, &table).await?;
         let reason = if is_system_catalog(object) {
+            state.browse_versions = None;
             Some(ReadOnlyReason::DriverUnsupported)
         } else {
             let trusted = remember_origin(&mut state, object, &table);
-            self.browse_read_only(&table, trusted && keys_roundtrip, state.in_transaction())
-                .await?
+            let reason = self
+                .browse_read_only(&table, trusted && keys_roundtrip, state.in_transaction())
+                .await?;
+            state.browse_versions = (trusted && keys_roundtrip).then(|| BrowseVersions {
+                object: object.clone(),
+                rows: versions,
+            });
+            reason
         };
         Ok(TablePage {
             columns,
@@ -1087,7 +1220,7 @@ impl TableDataProvider for Session {
             query_edit::validate_object(&request.object, guard)?;
             guard.validate(changes)?;
         }
-        let state = self.idle().await?;
+        let mut state = self.idle().await?;
         let scope = WriteScope::open(self, state.in_transaction(), false).await?;
         let result = async {
             let (table, view) = self
@@ -1100,7 +1233,13 @@ impl TableDataProvider for Session {
             // A failed target check cancels the entire browse batch before any
             // statement changes a key that its retained draft may subsequently reuse.
             if guard.is_none() && !changes.is_empty() {
-                self.lock_browse_changes(&table, changes, cancel).await?;
+                let snapshot = state
+                    .browse_versions
+                    .as_ref()
+                    .filter(|snapshot| snapshot.object == request.object)
+                    .ok_or_else(stale_browse_row)?;
+                self.lock_browse_changes(&table, snapshot, changes, cancel)
+                    .await?;
             }
             let mut refreshed = Vec::new();
             let mut return_budget = PAGE_BYTES;
@@ -1137,8 +1276,8 @@ impl TableDataProvider for Session {
                     index,
                     outcome: classify_rows_affected(1, affected),
                 });
-                refreshed.push(row.and_then(|(row, size)| {
-                    return_budget = return_budget.checked_sub(size)?;
+                refreshed.push(row.and_then(|row| {
+                    return_budget = return_budget.checked_sub(row.size)?;
                     Some(row)
                 }));
             }
@@ -1152,7 +1291,20 @@ impl TableDataProvider for Session {
         scope
             .finish(result.as_ref().is_ok_and(|(report, _)| !report.cancelled))
             .await?;
-        result
+        let (report, mut refreshed) = result?;
+        if guard.is_none()
+            && !report.cancelled
+            && let Some(snapshot) = state.browse_versions.as_mut()
+        {
+            snapshot.renew(changes, &report, &mut refreshed);
+        }
+        Ok((
+            report,
+            refreshed
+                .into_iter()
+                .map(|row| row.map(|row| row.row))
+                .collect(),
+        ))
     }
 
     async fn insert_rows(&self, request: InsertRowsRequest) -> Result<InsertReport> {

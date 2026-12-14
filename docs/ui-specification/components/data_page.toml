@@ -167,7 +167,7 @@ source = "src/data_page.rs::update_buttons"
 state = "done"
 spec_hash = "a845546956a8"
 commit = ""
-evidence = "隔离 test_unconfirmed_input_guards_and_two_table_tabs 验证 Tx 禁用及零 Begin 请求。test_tx_configuration_read_only_and_rollback_default 验证原生隔离级别、只读事务和回执。 隔离 GTK 的事务刷新测试验证 PostgreSQL 在事务边界前保留最后页面，只有收到可写新页后才恢复行操作。"
+evidence = "隔离 test_unconfirmed_input_guards_and_two_table_tabs 验证 Tx 禁用及零 Begin 请求。test_tx_configuration_read_only_and_rollback_default 验证原生隔离级别、只读事务和回执。隔离 GTK settlement_blocks_row_actions_until_a_fresh_browse 验证 PostgreSQL Read Committed 事务重读后恢复新增、编辑和删除，固定快照事务保持只读。"
 
 [[component]]
 id = "data_page.toolbar.commit_txn"
