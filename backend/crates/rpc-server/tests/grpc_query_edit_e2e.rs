@@ -1542,6 +1542,99 @@ async fn disconnected_sqlite_same_file_must_still_be_independent_at_dispatch() {
 
 #[tokio::test]
 #[ignore = "requires a disposable TLS PostgreSQL fixture"]
+async fn postgresql_completion_metadata_preserves_open_transaction() {
+    use sqarvo_rpc_server::proto::services::v1::{
+        GetColumnsRequest, ListNodesRequest, ObjectKind, ObjectRef,
+        metadata_service_client::MetadataServiceClient,
+    };
+
+    let fixture = Fixture::new().await;
+    let editor = fixture.connect_postgresql().await;
+    let writer = fixture.connect_postgresql().await;
+    let schema = format!("completion_{}", uuid::Uuid::new_v4().simple());
+    let table = format!("{schema}.items");
+    fixture
+        .query(&writer, &format!("CREATE SCHEMA {schema}"), 10)
+        .await;
+    fixture
+        .query(&writer, &format!("CREATE TABLE {table}(id bigint)"), 10)
+        .await;
+    let reference = |kind: ObjectKind, name: &str| ObjectRef {
+        session_id: editor.session_id.clone(),
+        catalog: "postgres".to_owned(),
+        schema: if kind == ObjectKind::Table {
+            schema.clone()
+        } else {
+            String::new()
+        },
+        name: name.to_owned(),
+        kind: kind as i32,
+    };
+    let mut metadata =
+        MetadataServiceClient::with_interceptor(fixture.channel.clone(), fixture.auth());
+    let list = ListNodesRequest {
+        parent: Some(reference(ObjectKind::Schema, &schema)),
+        require_no_transaction: true,
+        ..Default::default()
+    };
+    let columns = GetColumnsRequest {
+        object: Some(reference(ObjectKind::Table, "items")),
+        require_no_transaction: true,
+    };
+    assert!(
+        metadata
+            .list_nodes(list.clone())
+            .await
+            .unwrap()
+            .into_inner()
+            .nodes
+            .iter()
+            .any(|node| node.display_name == "items")
+    );
+    assert_eq!(
+        metadata
+            .get_columns(columns.clone())
+            .await
+            .unwrap()
+            .into_inner()
+            .columns
+            .len(),
+        1
+    );
+
+    fixture
+        .query(&editor, "BEGIN ISOLATION LEVEL REPEATABLE READ", 10)
+        .await;
+    for status in [
+        metadata.list_nodes(list).await.unwrap_err(),
+        metadata.get_columns(columns).await.unwrap_err(),
+    ] {
+        assert_eq!(status.code(), Code::FailedPrecondition);
+        assert_eq!(
+            status.metadata().get("sqarvo-error-code").unwrap(),
+            "transaction.already_active"
+        );
+    }
+    fixture
+        .query(&writer, &format!("INSERT INTO {table} VALUES (42)"), 10)
+        .await;
+    let first_read = fixture
+        .query(&editor, &format!("SELECT id FROM {table}"), 10)
+        .await;
+    assert_eq!(
+        first_read.rows[0].values[0].value,
+        Some(column_value::Value::Int64Value(42))
+    );
+    fixture.close(&first_read).await;
+    fixture.query(&editor, "ROLLBACK", 10).await;
+    fixture
+        .query(&writer, &format!("DROP SCHEMA {schema} CASCADE"), 10)
+        .await;
+    fixture.finish(&[editor, writer]).await;
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable TLS PostgreSQL fixture"]
 #[allow(clippy::too_many_lines)] // Both rekey paths deliberately reuse the same stale page.
 async fn postgresql_browse_proof_cannot_reauthorise_a_reused_key() {
     use sqarvo_rpc_server::proto::services::v1::{BrowseTableRequest, ObjectKind, ObjectRef};

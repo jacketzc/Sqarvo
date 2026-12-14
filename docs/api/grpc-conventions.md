@@ -187,6 +187,7 @@ token 来自私有端点描述文件，各平台权限见 [本地 IPC](../archit
 - **子节点顺序**：先按种类（`ObjectKind` 声明顺序）、再按名字。v0.2.1 的纯字母序不再是契约，
   客户端按原始回执顺序消费 token；Objects 可以对已加载页的合并结果做本地投影和排序。
 - Objects 对象页通过 `ListNodesRequest.include_list_metadata` 读取同页批量属性。`ListNodesResponse.list_capabilities` 按作用域声明表属性和统计能力，`ObjectNode.list_metadata` 携带能力范围内的实际返回值。旧客户端默认沿用原来的对象树请求。SQLite 不提供这些表级批量属性。MariaDB 的表属性来自批量目录读取。统计在服务端允许安全读取时提供。MyISAM 报告精确行数，其他引擎的报告值以估算量标记。单个值缺失代表未知，视图条目不使用表统计。
+- PostgreSQL SQL 编辑器的后台补全在 `ListNodes` 和 `GetColumns` 请求中设置 `require_no_transaction`。服务端持有会话执行锁检查物理会话的事务状态，只有确认处于事务外才派发元数据读取。旧请求默认沿用现有行为。
 - `ConnectResponse.capabilities` 中的 `metadata_functions`、`metadata_procedures`、
   `metadata_triggers` 声明原生目录列表与定义读取能力。MariaDB 声明三项，SQLite 声明触发器。
   目录级列表通过 `filter.kinds` 显式请求这些种类，无种类过滤时保留既有默认列表。

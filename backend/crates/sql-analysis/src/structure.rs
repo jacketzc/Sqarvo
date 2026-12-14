@@ -247,10 +247,7 @@ fn qualified_identifier(token: &Token, profile: Profile) -> Option<String> {
                 .replace(&format!("{close}{close}"), &close.to_string()),
         );
     }
-    if profile == Profile::PostgreSql {
-        return Some(word.value.to_ascii_lowercase());
-    }
-    Some(word.value.clone())
+    Some(super::identifier_name(&word.value, None, profile))
 }
 
 fn broad(tokens: &[&Token], profile: Profile, catalog: &str) -> StructureHint {

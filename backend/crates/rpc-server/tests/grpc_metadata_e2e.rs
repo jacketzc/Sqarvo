@@ -205,6 +205,7 @@ async fn sqlite_advertises_catalog_trigger_list_and_preserves_ddl_identity() {
         "List catalog triggers",
         metadata
             .list_nodes(ListNodesRequest {
+                require_no_transaction: false,
                 parent: Some(ObjectRef {
                     session_id: connected.session_id.clone(),
                     catalog: "main".to_owned(),
@@ -301,6 +302,7 @@ async fn metadata_rpcs_are_wired_and_not_unimplemented() {
             "ListNodes",
             metadata
                 .list_nodes(ListNodesRequest {
+                    require_no_transaction: false,
                     include_list_metadata: false,
                     parent: Some(root_reference(&session_id)),
                     page: Some(PageRequest {
@@ -345,6 +347,7 @@ async fn metadata_rpcs_are_wired_and_not_unimplemented() {
         "GetColumns(alpha)",
         metadata
             .get_columns(GetColumnsRequest {
+                require_no_transaction: false,
                 object: Some(alpha.clone()),
             })
             .await,
@@ -381,6 +384,7 @@ async fn metadata_rpcs_are_wired_and_not_unimplemented() {
         "GetColumns(gamma)",
         metadata
             .get_columns(GetColumnsRequest {
+                require_no_transaction: false,
                 object: Some(gamma.clone()),
             })
             .await,
@@ -455,6 +459,7 @@ async fn metadata_rpcs_are_wired_and_not_unimplemented() {
     // ---- 非法 token：显式报错 ----
     let bad_token = metadata
         .list_nodes(ListNodesRequest {
+            require_no_transaction: false,
             include_list_metadata: false,
             parent: Some(root_reference(&session_id)),
             page: Some(PageRequest {
@@ -476,6 +481,7 @@ async fn metadata_rpcs_are_wired_and_not_unimplemented() {
         "ListNodes(catalog layer)",
         metadata
             .list_nodes(ListNodesRequest {
+                require_no_transaction: false,
                 include_list_metadata: false,
                 parent: Some(ObjectRef {
                     session_id: session_id.clone(),
@@ -505,6 +511,7 @@ async fn metadata_rpcs_are_wired_and_not_unimplemented() {
         "ListNodes(main)",
         metadata
             .list_nodes(ListNodesRequest {
+                require_no_transaction: false,
                 parent: Some(main_reference.clone()),
                 page: Some(PageRequest {
                     page_size: 100,
@@ -550,6 +557,7 @@ async fn metadata_rpcs_are_wired_and_not_unimplemented() {
         "GetColumns(catalog node)",
         metadata
             .get_columns(GetColumnsRequest {
+                require_no_transaction: false,
                 object: Some(alpha_from_catalog),
             })
             .await,
@@ -559,6 +567,7 @@ async fn metadata_rpcs_are_wired_and_not_unimplemented() {
     // ---- 不存在的层级：显式报错，绝不返回空列表 ----
     let schema_parent = metadata
         .list_nodes(ListNodesRequest {
+            require_no_transaction: false,
             include_list_metadata: false,
             parent: Some(ObjectRef {
                 session_id: session_id.clone(),
@@ -581,6 +590,7 @@ async fn metadata_rpcs_are_wired_and_not_unimplemented() {
     // 叶子节点不能再展开：种类不适用于该操作（不是「不存在」）。
     let leaf_parent = metadata
         .list_nodes(ListNodesRequest {
+            require_no_transaction: false,
             include_list_metadata: false,
             parent: Some(ObjectRef {
                 session_id: session_id.clone(),
@@ -603,6 +613,7 @@ async fn metadata_rpcs_are_wired_and_not_unimplemented() {
     // ---- 非空过滤：下推已实现（#84），服务端必须把条件交给驱动而不是静默忽略 ----
     let filtered = metadata
         .list_nodes(ListNodesRequest {
+            require_no_transaction: false,
             include_list_metadata: false,
             parent: Some(root_reference(&session_id)),
             page: Some(PageRequest::default()),
@@ -630,6 +641,7 @@ async fn metadata_rpcs_are_wired_and_not_unimplemented() {
     // 种类过滤同样下推：只要 VIEW 时只剩视图 epsilon。
     let views_only = metadata
         .list_nodes(ListNodesRequest {
+            require_no_transaction: false,
             include_list_metadata: false,
             parent: Some(root_reference(&session_id)),
             page: Some(PageRequest::default()),
@@ -651,6 +663,7 @@ async fn metadata_rpcs_are_wired_and_not_unimplemented() {
     // ---- 非法过滤条件：服务端先于驱动拒绝（metadata.filter_invalid） ----
     let invalid_filter = metadata
         .list_nodes(ListNodesRequest {
+            require_no_transaction: false,
             include_list_metadata: false,
             parent: Some(root_reference(&session_id)),
             page: Some(PageRequest::default()),
@@ -707,6 +720,7 @@ async fn metadata_rpcs_are_wired_and_not_unimplemented() {
     // ---- 未知会话 ----
     let unknown = metadata
         .get_columns(GetColumnsRequest {
+            require_no_transaction: false,
             object: Some(ObjectRef {
                 session_id: sqarvo_common::SessionId::new().to_string(),
                 name: "alpha".to_owned(),
@@ -779,6 +793,7 @@ async fn sqlite_declared_boolean_columns_are_reported_as_editable_integer() {
         "GetColumns(flags)",
         metadata
             .get_columns(GetColumnsRequest {
+                require_no_transaction: false,
                 object: Some(reference),
             })
             .await,
@@ -857,6 +872,7 @@ async fn sqlite_declared_datetime_columns_are_reported_as_editable_text() {
         "GetColumns(events)",
         metadata
             .get_columns(GetColumnsRequest {
+                require_no_transaction: false,
                 object: Some(reference),
             })
             .await,

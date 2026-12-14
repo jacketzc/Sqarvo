@@ -18,7 +18,7 @@
 //! # 会话执行锁（#69、#83）
 //!
 //! 四个查询 RPC 都经会话层方法在**执行锁内**调用驱动：
-//! [`SessionHandle::list_children`](sqarvo_connection::SessionHandle::list_children)、
+//! [`SessionHandle::list_children_filtered`](sqarvo_connection::SessionHandle::list_children_filtered)、
 //! [`SessionHandle::columns`](sqarvo_connection::SessionHandle::columns)、
 //! [`SessionHandle::primary_key`](sqarvo_connection::SessionHandle::primary_key)、
 //! [`SessionHandle::ddl`](sqarvo_connection::SessionHandle::ddl)。
@@ -96,12 +96,15 @@ impl MetadataService for MetadataServiceImpl {
         };
 
         // 元数据查询在会话执行锁内执行（#69）：与写入、浏览共用同一条连接。
-        // 空过滤与 `list_children` 等价（SPI 约定），因此仍走原路径，避免让
-        // 「没实现过滤」的驱动把普通浏览也一起拒掉。
         let filter = filter.unwrap_or_default();
         let (page, list_capabilities) = if request.include_list_metadata {
             let listing = handle
-                .list_children_with_metadata(parent, &filter, &page_request)
+                .list_children_with_metadata(
+                    parent,
+                    &filter,
+                    &page_request,
+                    request.require_no_transaction,
+                )
                 .await
                 .map_err(to_status)?;
             (
@@ -111,15 +114,14 @@ impl MetadataService for MetadataServiceImpl {
                     table_statistics: listing.capabilities.table_statistics,
                 }),
             )
-        } else if filter.is_empty() {
-            let page = handle
-                .list_children(parent, &page_request)
-                .await
-                .map_err(to_status)?;
-            (page, None)
         } else {
             let page = handle
-                .list_children_filtered(parent, &filter, &page_request)
+                .list_children_filtered(
+                    parent,
+                    &filter,
+                    &page_request,
+                    request.require_no_transaction,
+                )
                 .await
                 .map_err(to_status)?;
             (page, None)
@@ -150,7 +152,10 @@ impl MetadataService for MetadataServiceImpl {
             .await
             .map_err(to_status)?;
         // 元数据查询在会话执行锁内执行（#69）。
-        let columns = handle.columns(&object).await.map_err(to_status)?;
+        let columns = handle
+            .columns(&object, request.require_no_transaction)
+            .await
+            .map_err(to_status)?;
         Ok(Response::new(GetColumnsResponse {
             columns: mapping::columns_to_proto(&columns),
         }))

@@ -113,7 +113,10 @@ impl Change {
         resolved: Option<&[ObjectRef]>,
         driver: Option<&str>,
     ) -> bool {
-        let sql_server = driver == Some(crate::backend::database_scope::SQL_SERVER);
+        use crate::backend::database_scope::{SQL_SERVER, has_database_schema};
+
+        let database_has_schemas = driver.is_some_and(has_database_schema);
+        let default_schema = (driver == Some(SQL_SERVER)).then_some("dbo");
         let same_name = |candidate: &str, target: &str| self.candidate_name(candidate, target);
         let broad = |candidate: &str| {
             self.catalogs
@@ -128,8 +131,8 @@ impl Change {
             Scope::Local => false,
             Scope::Objects(qualified) => {
                 let qualifier = qualified.as_deref();
-                let (database, schema) = if sql_server {
-                    (catalog, Some(qualifier.unwrap_or("dbo")))
+                let (database, schema) = if database_has_schemas {
+                    (catalog, qualifier.or(default_schema))
                 } else {
                     (qualifier.unwrap_or(catalog), None)
                 };
@@ -146,7 +149,7 @@ impl Change {
                 resolved.is_some_and(|objects| objects.iter().any(|object| self.matches(object)))
                     || relations.iter().any(|relation| {
                         let qualifier = relation.catalog.as_deref();
-                        let (database, schema) = if sql_server {
+                        let (database, schema) = if database_has_schemas {
                             (catalog, qualifier)
                         } else {
                             (qualifier.unwrap_or(catalog), None)
@@ -639,6 +642,24 @@ mod tests {
             catalog: "Sales".into(),
             ..object.clone()
         }));
+        let driver = Some("postgresql");
+        let objects = |schema: &str| Lookup::new(Scope::Objects(Some(schema.into())), "Or");
+        let fields = Lookup::new(
+            Scope::Fields {
+                relations: vec![sqarvo_sql_analysis::Relation {
+                    catalog: Some("Sales".into()),
+                    name: "Orders".into(),
+                    alias: None,
+                }],
+                dotted: false,
+                profile: sqarvo_sql_analysis::Profile::PostgreSql,
+            },
+            "",
+        );
+        assert!(precise.affects_completion("Connected.Database", &objects("Sales"), None, driver));
+        assert!(precise.affects_completion("Connected.Database", &fields, None, driver));
+        assert!(!precise.affects_completion("Connected.Database", &objects("sales"), None, driver));
+        assert!(!precise.affects_completion("Other.Database", &fields, None, driver));
         let broad = query_structure_change("postgresql", Some("Connected.Database"), &hints, 2);
         assert_eq!(broad.catalogs, ["Connected.Database"]);
         let unknown = query_structure_change("postgresql", None, &hints, 2);

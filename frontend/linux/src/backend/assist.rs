@@ -186,6 +186,7 @@ pub async fn read_database_schema(
     session: &str,
     database: &str,
     default_schema: Option<&str>,
+    require_no_transaction: bool,
     lookup: &Lookup,
 ) -> Result<Rows, MetadataError> {
     let mut rows = Rows::default();
@@ -210,7 +211,11 @@ pub async fn read_database_schema(
         Scope::Objects(qualifier) => {
             if qualifier.is_none() {
                 let page = client
-                    .list_nodes(&catalog, "", contains_filter(&lookup.stem), session)
+                    .list_schema_nodes(
+                        &catalog,
+                        contains_filter(&lookup.stem),
+                        require_no_transaction,
+                    )
                     .await?;
                 rows.candidates
                     .extend(page.nodes.into_iter().filter_map(|node| {
@@ -232,7 +237,11 @@ pub async fn read_database_schema(
             };
             let parent = schema(qualified_schema);
             let page = client
-                .list_nodes(&parent, "", contains_filter(&lookup.stem), session)
+                .list_schema_nodes(
+                    &parent,
+                    contains_filter(&lookup.stem),
+                    require_no_transaction,
+                )
                 .await?;
             rows.candidates
                 .extend(page.nodes.into_iter().filter_map(|node| {
@@ -253,7 +262,11 @@ pub async fn read_database_schema(
                 };
                 let parent = schema(qualifier);
                 let page = client
-                    .list_nodes(&parent, "", contains_filter(&relation.name), session)
+                    .list_schema_nodes(
+                        &parent,
+                        contains_filter(&relation.name),
+                        require_no_transaction,
+                    )
                     .await?;
                 let Some(node) = page.nodes.into_iter().find(|node| {
                     node.reference.name == relation.name
@@ -263,7 +276,9 @@ pub async fn read_database_schema(
                 };
                 rows.relations.push(node.reference.clone());
                 let label = relation.alias.as_ref().unwrap_or(&relation.name);
-                let columns = client.get_columns(&node.reference).await?;
+                let columns = client
+                    .get_columns_checked(&node.reference, require_no_transaction)
+                    .await?;
                 rows.candidates
                     .extend(columns.into_iter().take(500).map(|column| Row {
                         name: column.name,

@@ -30,6 +30,8 @@ struct Identity {
     schema_epoch: u64,
 }
 fn identity(set: &TabSet, id: &str) -> Option<Identity> {
+    use crate::backend::database_scope::{DRIVER_ID, SQL_SERVER};
+
     let tab = set.current()?;
     if tab.id != id
         || tab.close_phase.get() != ClosePhase::Idle
@@ -38,14 +40,14 @@ fn identity(set: &TabSet, id: &str) -> Option<Identity> {
     {
         return None;
     }
+    let sql = tab.sql.as_ref()?;
     let driver = tab.session().and_then(|_| tab.driver());
-    let session = if driver.as_deref() == Some(crate::backend::database_scope::SQL_SERVER)
-        && !tab.catalog.saved_query_verified.get()
-    {
-        None
-    } else {
-        tab.session()
+    let local_only = match driver.as_deref() {
+        Some(SQL_SERVER) => !tab.catalog.saved_query_verified.get(),
+        Some(DRIVER_ID) => sql.transaction_gate().is_some(),
+        _ => false,
     };
+    let session = if local_only { None } else { tab.session() };
     Some(Identity {
         tab: id.into(),
         profile: tab.binding.bound(),
@@ -56,7 +58,7 @@ fn identity(set: &TabSet, id: &str) -> Option<Identity> {
         catalog: tab.catalog.truth().unwrap_or_default(),
         driver,
         epoch: set.assist_epoch.get(),
-        schema_epoch: tab.sql.as_ref()?.completion_schema_epoch(),
+        schema_epoch: sql.completion_schema_epoch(),
     })
 }
 type Fetch = Shared<LocalBoxFuture<'static, Option<Result<crate::backend::assist::Rows, String>>>>;

@@ -52,6 +52,7 @@ def postgresql_ui(ui_instance, request, monkeypatch):
     profile_path.write_text(json.dumps(profile), encoding="utf-8")
     inst.start(extra_args=("--qa-profile", str(profile_path),
                            "--qa-password-env", "SQARVO_D03_PG_PASSWORD",
+                           "--qa-sql-editor-probe",
                            "--lang", "zh", "--window-size", "1440x800"))
     frame = inst.frame()
     navigation = A.find_one(frame, role_in=("grouping",), name="导航", timeout=30)
@@ -75,7 +76,7 @@ def query(page, sql, *values):
 
 def test_postgresql_from_completion_uses_current_database_schemas(postgresql_ui):
     """tabs.query.editor. Complete FROM and resolve a qualified relation through GTK."""
-    _, frame, navigation, fixture = postgresql_ui
+    inst, frame, navigation, fixture = postgresql_ui
     database = fixture["profile"]["database"]
     select(navigation, database)
     page = ops.open_sql_page(frame)
@@ -100,9 +101,13 @@ def test_postgresql_from_completion_uses_current_database_schemas(postgresql_ui)
     assert not A.query(editor, name=fixture["peer_database"])
     A.mouse_click(schema)
     _has_text(editor, "SELECT * FROM d03_primary_schema")
+
+    sql = "SELECT * FROM D03_PRIMARY_SCHEMA"
+    ops.write_sql(page, sql)
+    _caret(editor, len(sql))
     A.press_keys("period")
     A.mouse_click(A.find_one(editor, name="d03_same", timeout=8))
-    _has_text(editor, "SELECT * FROM d03_primary_schema.d03_same")
+    _has_text(editor, "SELECT * FROM D03_PRIMARY_SCHEMA.d03_same")
     ops.execute_sql(page)
     A.wait_until(lambda: any("primary-schema" in row for row in ops.data_rows(page)),
                  20, "the completed relation belongs to the chosen Schema")
@@ -114,6 +119,19 @@ def test_postgresql_from_completion_uses_current_database_schemas(postgresql_ui)
     A.press_keys("space")
     A.find_one(editor, name="d03_primary_schema", timeout=8)
     assert not A.query(editor, name=fixture["peer_database"])
+
+    query(page, "BEGIN; SELECT 'completion-transaction'", "completion-transaction")
+    editor = ops.write_sql(page, "SELECT * FROM ")
+    _focus(editor)
+    _caret(editor, len("SELECT * FROM "))
+    offset = len(inst.log_text())
+    A.press_keys("Control_L", "space")
+    A.wait_until(lambda: "[qa.sql-completion] proposals=0" in inst.log_text()[offset:],
+                 8, "PostgreSQL only uses local completion during an open transaction")
+    assert "[qa.rpc] dispatch ListNodes" not in inst.log_text()[offset:]
+    assert "[qa.rpc] dispatch GetColumns" not in inst.log_text()[offset:]
+    assert not A.query(editor, name="d03_primary_schema")
+    query(page, "ROLLBACK; SELECT 'completion-transaction-closed'", "completion-transaction-closed")
 
 
 def test_editing_saved_database_explains_password_requirement(postgresql_ui):

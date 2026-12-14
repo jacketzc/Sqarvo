@@ -807,7 +807,7 @@ pub struct Completion {
     pub scope: Scope,
 }
 
-fn relations(statement: &Statement) -> Option<Vec<Relation>> {
+fn relations(statement: &Statement, profile: Profile) -> Option<Vec<Relation>> {
     use sqlparser::ast::{ObjectNamePart, SetExpr, TableFactor};
     let Statement::Query(query) = statement else {
         return None;
@@ -835,7 +835,9 @@ fn relations(statement: &Statement) -> Option<Vec<Relation>> {
             .0
             .iter()
             .map(|part| match part {
-                ObjectNamePart::Identifier(id) => Some(id.value.clone()),
+                ObjectNamePart::Identifier(id) => {
+                    Some(identifier_name(&id.value, id.quote_style, profile))
+                }
                 ObjectNamePart::Function(_) => None,
             })
             .collect::<Option<Vec<_>>>()?;
@@ -847,13 +849,17 @@ fn relations(statement: &Statement) -> Option<Vec<Relation>> {
         if alias.as_ref().is_some_and(|a| !a.columns.is_empty()) {
             return None;
         }
-        let alias = alias.as_ref().map(|a| a.name.value.clone());
+        let alias = alias
+            .as_ref()
+            .map(|a| identifier_name(&a.name.value, a.name.quote_style, profile));
         let key = alias.as_ref().unwrap_or(&name);
         if found.iter().any(|r| {
-            r.alias
-                .as_ref()
-                .unwrap_or(&r.name)
-                .eq_ignore_ascii_case(key)
+            let found_key = r.alias.as_ref().unwrap_or(&r.name);
+            if profile == Profile::PostgreSql {
+                found_key == key
+            } else {
+                found_key.eq_ignore_ascii_case(key)
+            }
         }) {
             return None;
         }
@@ -1122,7 +1128,15 @@ fn statement_bounds(
     start..end
 }
 
-fn quoted_qualifier(sql: &str, before: &[&SourceToken]) -> Option<String> {
+fn identifier_name(value: &str, quote: Option<char>, profile: Profile) -> String {
+    if profile == Profile::PostgreSql && quote.is_none() {
+        value.to_ascii_lowercase()
+    } else {
+        value.to_owned()
+    }
+}
+
+fn dotted_qualifier(sql: &str, before: &[&SourceToken], profile: Profile) -> Option<String> {
     let t = before.iter().rev().nth(1)?;
     let Token::Word(w) = &t.token else {
         return None;
@@ -1132,7 +1146,7 @@ fn quoted_qualifier(sql: &str, before: &[&SourceToken]) -> Option<String> {
         let raw = &sql[t.range.start + open.len_utf8()..t.range.end - close.len_utf8()];
         return Some(raw.replace(&format!("{close}{close}"), &close.to_string()));
     }
-    Some(w.value.clone())
+    Some(identifier_name(&w.value, None, profile))
 }
 
 fn clause_continuations(prefix: &str, head: &str, tail: &str, p: Profile) -> Vec<&'static str> {
@@ -1262,7 +1276,7 @@ pub fn completion(
         _ => None,
     };
     let dotted = before.last().is_some_and(|t| t.token == Token::Period);
-    let qualifier = dotted.then(|| quoted_qualifier(sql, &before)).flatten();
+    let qualifier = dotted.then(|| dotted_qualifier(sql, &before, p)).flatten();
     let clause = before
         .iter()
         .rev()
@@ -1311,7 +1325,7 @@ pub fn completion(
     if after_wildcard
         && parse_one(&format!("{head} FROM {MARKER} {tail}"), p)
             .ok()
-            .and_then(|statement| relations(&statement))
+            .and_then(|statement| relations(&statement, p))
             .is_some_and(|tables| tables.iter().any(|relation| relation.name == MARKER))
     {
         result.local = LocalTerms::Clauses(vec!["FROM"]);
@@ -1349,7 +1363,7 @@ fn refine_select_completion(
     if !dotted && result.quote.is_none() {
         result.local = terms.clone();
     }
-    let Some(tables) = relations(&statement) else {
+    let Some(tables) = relations(&statement, p) else {
         return result;
     };
     if let Some(target) = tables.iter().find(|r| r.name == MARKER) {

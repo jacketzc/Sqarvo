@@ -2677,10 +2677,10 @@ async fn worker_loop(
                             let read = async {
                                 match driver.as_deref() {
                                     Some(super::database_scope::SQL_SERVER) => {
-                                        super::assist::read_database_schema(&client, &session_id, &catalog, Some("dbo"), &scope).await
+                                        super::assist::read_database_schema(&client, &session_id, &catalog, Some("dbo"), false, &scope).await
                                     }
                                     Some(super::database_scope::DRIVER_ID) => {
-                                        super::assist::read_database_schema(&client, &session_id, &catalog, None, &scope).await
+                                        super::assist::read_database_schema(&client, &session_id, &catalog, None, true, &scope).await
                                     }
                                     _ => super::assist::read(&client, &session_id, &catalog, &scope).await,
                                 }

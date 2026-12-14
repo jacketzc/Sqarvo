@@ -611,6 +611,7 @@ impl BackendClient {
         let mut client = self.metadata_service().map_err(table_local_failure)?;
         let request = ListNodesRequest {
             include_list_metadata: false,
+            require_no_transaction: false,
             parent: Some(ObjectRef {
                 session_id: session_id.to_owned(),
                 catalog: String::new(),
@@ -670,9 +671,28 @@ impl BackendClient {
         session_id: &str,
         include_list_metadata: bool,
     ) -> Result<NodePage, MetadataError> {
-        let mut client = self.metadata_service().map_err(metadata_local_failure)?;
         let mut request = metadata::list_request(parent.clone(), page_token, filter);
         request.include_list_metadata = include_list_metadata;
+        self.read_node_page(request, session_id).await
+    }
+
+    pub(crate) async fn list_schema_nodes(
+        &self,
+        parent: &ObjectRef,
+        filter: Option<NodeFilter>,
+        require_no_transaction: bool,
+    ) -> Result<NodePage, MetadataError> {
+        let mut request = metadata::list_request(parent.clone(), "", filter);
+        request.require_no_transaction = require_no_transaction;
+        self.read_node_page(request, &parent.session_id).await
+    }
+
+    async fn read_node_page(
+        &self,
+        request: ListNodesRequest,
+        session_id: &str,
+    ) -> Result<NodePage, MetadataError> {
+        let mut client = self.metadata_service().map_err(metadata_local_failure)?;
         let response = tokio::time::timeout(METADATA_RPC_TIMEOUT, client.list_nodes(request))
             .await
             .map_err(|_| metadata_timeout("读取对象树"))?
@@ -723,9 +743,18 @@ impl BackendClient {
     /// 与浏览表数据时顺带拿到的 `columns` 是同一条 RPC 的结果：列的类型、可空、
     /// 默认值四态、字符集与排序规则都原样保留，不在界面层补默认值。
     pub async fn get_columns(&self, object: &ObjectRef) -> Result<Vec<TableColumn>, MetadataError> {
+        self.get_columns_checked(object, false).await
+    }
+
+    pub(crate) async fn get_columns_checked(
+        &self,
+        object: &ObjectRef,
+        require_no_transaction: bool,
+    ) -> Result<Vec<TableColumn>, MetadataError> {
         let mut client = self.metadata_service().map_err(metadata_local_failure)?;
         let request = GetColumnsRequest {
             object: Some(object.clone()),
+            require_no_transaction,
         };
         let response = tokio::time::timeout(METADATA_RPC_TIMEOUT, client.get_columns(request))
             .await

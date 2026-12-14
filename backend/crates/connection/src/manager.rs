@@ -1261,11 +1261,15 @@ impl SessionHandle {
         parent: Option<ObjectRef>,
         filter: &ObjectFilter,
         page: &PageRequest,
+        require_no_transaction: bool,
     ) -> Result<Page<ObjectNode>> {
-        let _guard = self.execution.lock().await;
-        self.metadata_provider()?
-            .list_children_filtered(parent, filter, page)
-            .await
+        let _guard = self.lock_for_metadata(require_no_transaction).await?;
+        let provider = self.metadata_provider()?;
+        if filter.is_empty() {
+            provider.list_children(parent, page).await
+        } else {
+            provider.list_children_filtered(parent, filter, page).await
+        }
     }
 
     /// List one metadata page with the caller's cancellation identity.
@@ -1292,8 +1296,9 @@ impl SessionHandle {
         parent: Option<ObjectRef>,
         filter: &ObjectFilter,
         page: &PageRequest,
+        require_no_transaction: bool,
     ) -> Result<ObjectListPage> {
-        let _guard = self.execution.lock().await;
+        let _guard = self.lock_for_metadata(require_no_transaction).await?;
         self.metadata_provider()?
             .list_children_with_metadata(parent, filter, page)
             .await
@@ -1305,9 +1310,30 @@ impl SessionHandle {
     ///
     /// - 驱动未实现元数据浏览：`capability.unsupported`；
     /// - 驱动错误原样透传（对象不存在、无权限等）。
-    pub async fn columns(&self, object: &ObjectRef) -> Result<Vec<ColumnMeta>> {
-        let _guard = self.execution.lock().await;
+    pub async fn columns(
+        &self,
+        object: &ObjectRef,
+        require_no_transaction: bool,
+    ) -> Result<Vec<ColumnMeta>> {
+        let _guard = self.lock_for_metadata(require_no_transaction).await?;
         self.metadata_provider()?.columns(object).await
+    }
+
+    // Keep the transaction check and metadata dispatch under the same execution lock.
+    async fn lock_for_metadata(
+        &self,
+        require_no_transaction: bool,
+    ) -> Result<ExecutionGuard<'_, ()>> {
+        let guard = self.execution.lock().await;
+        if require_no_transaction
+            && self.session.session_context().await?.transaction_open != Some(false)
+        {
+            return Err(Error::failed_precondition(
+                ErrorCode::TRANSACTION_ALREADY_ACTIVE,
+                "Metadata requires a physical session confirmed to be outside a transaction",
+            ));
+        }
+        Ok(guard)
     }
 
     /// 在会话执行锁内读取对象的 DDL（`GetDdl`，#83）。

@@ -623,6 +623,7 @@ pub fn list_request(
 ) -> crate::proto::services::v1::ListNodesRequest {
     crate::proto::services::v1::ListNodesRequest {
         include_list_metadata: false,
+        require_no_transaction: false,
         parent: Some(parent),
         page: Some(PageRequest {
             page_size: NODE_PAGE_SIZE,
