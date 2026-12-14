@@ -5039,7 +5039,12 @@ impl DataPage {
             Vec::new()
         } else {
             match (batch.as_ref(), self.draft.borrow_mut().as_mut()) {
-                (Some(batch), Some(draft)) => draft.apply_results(batch, &report.results),
+                (Some(batch), Some(draft)) => draft.apply_results(
+                    batch,
+                    &report.results,
+                    self.driver_id.borrow().as_deref()
+                        == Some(crate::backend::database_scope::SQL_SERVER),
+                ),
                 _ => Vec::new(),
             }
         };
@@ -6553,6 +6558,9 @@ impl DataPage {
         let grid_row = self.store.row(row);
         if draft_row.removed || grid_row.as_ref().is_some_and(|row| row.borrow().missing) {
             return Some(l10n::t("data_page.row_removed").to_owned());
+        }
+        if draft_row.key.is_empty() {
+            return Some(l10n::t("data_page.row_refresh_before_edit").to_owned());
         }
         if draft_row.deleted {
             return Some(l10n::t("data_page.row_marked_deleted").to_owned());

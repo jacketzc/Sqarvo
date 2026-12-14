@@ -849,7 +849,7 @@ impl_notes = [
 [[component.interaction]]
 trigger = "double_click"
 precondition = "单一可编辑格"
-result = "短 CHAR/VARCHAR 文本与简单数值格进入单行原生编辑，Boolean 使用紧凑原生复选控件。长文本、JSON、NULL、日期时间、新行和其他支持的复杂值打开完整弹层。初始文本保留，光标在末尾。"
+result = "短 CHAR/VARCHAR 文本与简单数值格进入单行原生编辑，Boolean 使用紧凑原生复选控件。长文本、JSON、NULL、日期时间、新行和其他支持的复杂值打开完整弹层。初始文本保留，光标在末尾。SQL Server 更新成功但缺少完整回读时，该行保留已提交状态，刷新当前页后才可继续编辑或删除。"
 source = "src/data_page/editing.rs::start_grid_editor"
 
 [[component.interaction]]
@@ -889,9 +889,9 @@ platform_notes.macos = "§7.1 未记录。"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "9e7800961079"
+spec_hash = "93a01162fed7"
 commit = ""
-evidence = "隔离 test_24_data_page_editing.py 验证 Native Entry、Boolean、长文本、日期秒与手输精度、输入保护及 SQLite 实写。test_10_data_page_insert_editor.py 验证 Value/NULL/Default 与真实 SQLite 三态写入。test_13_data_page_datetime_picker.py 验证原值警告。隔离 GTK 验证强类型 JSON 多行与切出回挂。 格内文本改用原生 GtkText 后，run.IRdD6MQa 复验可访问文本框、鼠标与键盘、非法输入保留、滚动重绑、密度切换及关闭守卫。 V08 隔离 test_v08_inline_focus.py 核对 Enter、Esc、Tab、网格空白、非法输入保留和本地撤销。隔离回归核对滚动回挂、两表页隔离和完整编辑器取消。见 tests/ui/linux/results/run.tLFI2pkf/report.json。 最终导航复验见 tests/ui/linux/results/run.C72y90eY/report.json。"
+evidence = "隔离 test_24_data_page_editing.py 验证 Native Entry、Boolean、长文本、日期秒与手输精度、输入保护及 SQLite 实写。test_10_data_page_insert_editor.py 验证 Value/NULL/Default 与真实 SQLite 三态写入。test_13_data_page_datetime_picker.py 验证原值警告。隔离 GTK 验证强类型 JSON 多行与切出回挂。 格内文本改用原生 GtkText 后，run.IRdD6MQa 复验可访问文本框、鼠标与键盘、非法输入保留、滚动重绑、密度切换及关闭守卫。 V08 隔离 test_v08_inline_focus.py 核对 Enter、Esc、Tab、网格空白、非法输入保留和本地撤销。隔离回归核对滚动回挂、两表页隔离和完整编辑器取消。见 tests/ui/linux/results/run.tLFI2pkf/report.json。 最终导航复验见 tests/ui/linux/results/run.C72y90eY/report.json。 SQL Server 2022、2025 独立回读同批计算键重用和长字段截断，核对回读不完整的原行不能继续写，邻行保留实际键和值。"
 
 [[component]]
 id = "data_page.cell_menu"

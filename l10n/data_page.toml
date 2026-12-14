@@ -822,6 +822,12 @@ en = "This row was already deleted"
 status = "done"
 
 [[entry]]
+key = "data_page.row_refresh_before_edit"
+zh = "请刷新当前页后再编辑或删除该行"
+en = "Refresh the current page before editing or deleting this row"
+status = "done"
+
+[[entry]]
 key = "data_page.row_marked_deleted"
 zh = "该行已标记删除：撤销删除后才能编辑"
 en = "This row is marked for deletion: undo the deletion before editing"

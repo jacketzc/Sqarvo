@@ -171,7 +171,7 @@ SQL Server 还有下一页时返回 `next_page_token`。
 |---|---|---|---|---|
 | `connection_alias` | string | 是 | — | |
 | `database` | string | 是 | — | SQLite 用 `list_databases` 的 `main` / `temp` / 附加库 |
-| `schema` | string | SQL Server 必填 | `""` | MariaDB / SQLite 传非空值返回 `capability.unsupported` |
+| `schema` | string | PostgreSQL / SQL Server 必填 | `""` | 使用目录中的精确 Schema 名。MariaDB / SQLite 传非空值返回 `capability.unsupported` |
 
 返回：`connection_alias`、`database`、`tables: [{name, kind}]`、`count`、`truncated`。
 
@@ -185,7 +185,7 @@ SQL Server 还有下一页时返回 `next_page_token`。
 | 参数 | 类型 | 必填 | 默认 | 说明 |
 |---|---|---|---|---|
 | `connection_alias` / `database` / `table` | string | 是 | — | `table` 可以是视图名 |
-| `schema` | string | SQL Server 必填 | `""` | MariaDB / SQLite 传非空值返回 `capability.unsupported` |
+| `schema` | string | PostgreSQL / SQL Server 必填 | `""` | 使用目录中的精确 Schema 名。MariaDB / SQLite 传非空值返回 `capability.unsupported` |
 
 返回：`connection_alias`、`database`、`table`、`columns: [ColumnDetail]`、
 `primary_key: [{name, position}]`、`has_primary_key`。
@@ -216,7 +216,7 @@ SQL Server 还有下一页时返回 `next_page_token`。
 | 参数 | 类型 | 必填 | 默认 | 说明 |
 |---|---|---|---|---|
 | `connection_alias` / `database` / `table` | string | 是 | — | |
-| `schema` | string | SQL Server 必填 | `""` | MariaDB / SQLite 传非空值返回 `capability.unsupported` |
+| `schema` | string | PostgreSQL / SQL Server 必填 | `""` | 使用目录中的精确 Schema 名。MariaDB / SQLite 传非空值返回 `capability.unsupported` |
 
 返回保留 `connection_alias`、`database`、`table`、`indexes[].name`、`count`、`truncated`。
 索引条目增加 `unique`、`primary`、`index_type`、`origin` 和有序 `columns`。

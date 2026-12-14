@@ -246,6 +246,27 @@ struct LeasedSession {
     _activity: OwnedMutexGuard<()>,
 }
 
+impl LeasedSession {
+    fn release_cached(self) -> bool {
+        let Self {
+            handle,
+            slot,
+            _activity: activity,
+        } = self;
+        let state = slot.lock();
+        // Revocation detaches the cached session under this same lock. Observe the
+        // detach before releasing activity so the request can retain its permit.
+        let retired = handle.is_disconnecting()
+            || state
+                .session
+                .as_ref()
+                .is_none_or(|cached| cached.session_id != handle.summary().session_id);
+        drop(activity);
+        drop(state);
+        retired
+    }
+}
+
 /// Own the physical read session and quota through execution and cleanup.
 pub(crate) struct SqlSession {
     lease: Option<LeasedSession>,
@@ -1435,9 +1456,9 @@ impl AccessService {
                 let handle = lease.handle.clone();
                 let id = handle.summary().session_id;
                 let result = execute(handle.clone(), deadline, token.clone()).await;
-                drop(lease);
+                let retired = lease.release_cached();
                 let stale = result.as_ref().is_err_and(is_stale_session_error);
-                if stale || handle.is_disconnecting() {
+                if stale || retired {
                     access
                         .settle_retired_sqlserver_session(
                             &profile,
@@ -1674,11 +1695,13 @@ impl AccessService {
                     (future.await, Some(error))
                 }
             };
-            let retire = sqlserver
-                && (handle.is_disconnecting()
-                    || native.as_ref().is_err_and(is_stale_session_error));
             let session = handle.summary().clone();
-            drop(lease);
+            let retire = if sqlserver {
+                lease.release_cached() || native.as_ref().is_err_and(is_stale_session_error)
+            } else {
+                drop(lease);
+                false
+            };
             if retire {
                 access
                     .settle_retired_sqlserver_session(

@@ -495,3 +495,52 @@ def test_sqlserver_grid_writes_read_back_on_a_separate_session(sqlserver_ui):
     grid = A.find_one(frame, role_in=("tree table",), name="数据网格", timeout=10)
     A.wait_gone(lambda: A.query(grid, role_in=("table cell",), name="d04-updated"),
                 15, "the refreshed grid no longer contains the deleted row")
+
+
+def test_sqlserver_incomplete_key_refresh_cannot_edit_the_neighbor(sqlserver_ui):
+    """data_page.editor blocks a stale key even after another row takes ownership."""
+    _, frame, nav, primary, _ = sqlserver_ui
+    ops.expand_tree_row(row(nav, primary))
+    ops.expand_tree_row(row(nav, "d04_first"))
+    ops.expand_tree_row(row(nav, "Tables"))
+    select(nav, "d04_first")
+    reader = ops.open_sql_page(frame)
+    reader_title = ops.query_tab_names(frame)[-1]
+    table = f"d04_rekey_{uuid4().hex[:10]}"
+    qualified = f"d04_first.{table}"
+    ops.write_sql(reader, f"CREATE TABLE {qualified} ("
+                          "id AS (quantity * 10) PERSISTED PRIMARY KEY, "
+                          "marker nvarchar(40) NOT NULL, quantity int NOT NULL, "
+                          "payload AS CONVERT(varbinary(max), REPLICATE(CONVERT(varchar(max),'x'), "
+                          "CASE WHEN quantity = 3 THEN 69632 ELSE 8 END)) PERSISTED); "
+                          f"INSERT INTO {qualified} (marker, quantity) "
+                          "VALUES (N'd04-first', 1), (N'd04-neighbor', 2);")
+    ops.execute_sql(reader)
+    select(nav, table)
+    A.press_keys("Return")
+    tab(frame, table)
+
+    def stage_quantity(marker, value):
+        row_widget = row_cell(frame, marker).get_parent()
+        cells = A.query(row_widget, role_in=("table cell",))
+        A.mouse_click(cells[3])
+        A.press_keys("F2")
+        A.set_text(entry(frame), value)
+        A.press_keys("Return")
+
+    stage_quantity("d04-first", "3")
+    stage_quantity("d04-neighbor", "1")
+    _button(frame, "应用更改")
+    A.find_one(frame, role_in=("label",), name_contains="已提交 2 行", timeout=15)
+    A.mouse_click(row_cell(frame, "d04-first"))
+    A.press_keys("F2")
+    A.find_one(frame, role_in=("label",), name_contains="请刷新当前页后再编辑或删除该行", timeout=15)
+    delete = A.find_one(frame, role_in=("button",), name="删除选中行：标记为待删除（提交前可撤销）")
+    assert "sensitive" not in A.states(delete)
+
+    A.mouse_click(tab(frame, reader_title), horizontal_fraction=0.25)
+    ops.write_sql(reader, f"SELECT id, marker, DATALENGTH(payload) FROM {qualified} ORDER BY id")
+    ops.execute_sql(reader)
+    rows = ops.wait_query_done(reader, min_rows=2)
+    assert [values[-3:] for values in rows] == [["10", "d04-neighbor", "8"],
+                                                ["30", "d04-first", "69632"]]

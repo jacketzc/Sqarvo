@@ -932,6 +932,9 @@ impl TableDraft {
         if row.removed || row.current.get(column).is_none() {
             return Err(l10n::t("data_page.row_removed").to_owned());
         }
+        if row.key.is_empty() {
+            return Err(l10n::t("data_page.row_refresh_before_edit").to_owned());
+        }
         if row.deleted {
             return Err(l10n::t("data_page.row_marked_deleted_comma").to_owned());
         }
@@ -974,6 +977,9 @@ impl TableDraft {
         if draft_row.removed {
             return Err(l10n::t("data_page.row_removed").to_owned());
         }
+        if draft_row.key.is_empty() {
+            return Err(l10n::t("data_page.row_refresh_before_edit").to_owned());
+        }
         draft_row.deleted = true;
         Ok(())
     }
@@ -996,7 +1002,7 @@ impl TableDraft {
         let mut batch = ChangeBatch::default();
         let mut delete_targets = Vec::new();
         for (index, row) in self.rows.iter().enumerate() {
-            if row.removed {
+            if row.removed || row.key.is_empty() {
                 continue;
             }
             if row.deleted {
@@ -1063,6 +1069,7 @@ impl TableDraft {
         &mut self,
         batch: &ChangeBatch,
         results: &[crate::proto::services::v1::RowChangeResult],
+        require_refreshed_row: bool,
     ) -> Vec<RowFailure> {
         use crate::proto::services::v1::ChangeOutcome;
 
@@ -1088,16 +1095,22 @@ impl TableDraft {
                             row.removed = true;
                             row.deleted = false;
                         } else {
-                            if let Some(refreshed) = &result.refreshed_browse_row
-                                && refreshed.values.len() == row.current.len()
-                            {
+                            let refreshed = result.refreshed_browse_row.as_ref().filter(|value| {
+                                value.values.len() == row.current.len()
+                                    && value.values.iter().all(|value| !value.truncated)
+                            });
+                            if let Some(refreshed) = refreshed {
                                 row.current.clone_from(&refreshed.values);
                             }
                             row.original.clone_from(&row.current);
-                            row.key = key_fields
-                                .iter()
-                                .filter_map(|&index| row.original.get(index).cloned())
-                                .collect();
+                            if require_refreshed_row && refreshed.is_none() {
+                                row.key.clear();
+                            } else {
+                                row.key = key_fields
+                                    .iter()
+                                    .filter_map(|&index| row.original.get(index).cloned())
+                                    .collect();
+                            }
                             row.dirty.iter_mut().for_each(|dirty| *dirty = false);
                         }
                     }
@@ -2415,7 +2428,7 @@ mod tests {
                 ..Default::default()
             },
         ];
-        let failures = draft.apply_results(&batch, &results);
+        let failures = draft.apply_results(&batch, &results, true);
         assert_eq!(failures.len(), 1);
         assert_eq!(failures[0].number, 2);
         assert_eq!(draft.dirty_rows(), 1);
@@ -2453,7 +2466,7 @@ mod tests {
                 ..Default::default()
             },
         ];
-        let failures = draft.apply_results(&batch, &results);
+        let failures = draft.apply_results(&batch, &results, false);
         assert_eq!(failures.len(), 1);
         assert_eq!(failures[0].number, 1);
         assert!(!draft.rows()[0].removed);
@@ -2463,6 +2476,43 @@ mod tests {
         let pending = draft.build_batch();
         assert!(pending.updates.is_empty());
         assert_eq!(pending.deletes, batch.deletes);
+    }
+
+    #[test]
+    fn an_unconfirmed_refreshed_key_cannot_target_the_other_row() {
+        use crate::proto::services::v1::{ChangeOutcome, RowChangeResult};
+        let mut draft = draft();
+        draft.set_cell_from_text(0, 1, "updated").unwrap();
+        draft.set_cell_from_text(1, 0, "1").unwrap();
+        let batch = draft.build_batch();
+        let results = [
+            RowChangeResult {
+                outcome: ChangeOutcome::Applied as i32,
+                rows_affected: 1,
+                ..Default::default()
+            },
+            RowChangeResult {
+                change_index: 1,
+                outcome: ChangeOutcome::Applied as i32,
+                rows_affected: 1,
+                refreshed_browse_row: Some(crate::proto::common::v1::Row {
+                    values: vec![int(1), text("neighbor"), null_value()],
+                }),
+                ..Default::default()
+            },
+        ];
+        assert!(draft.apply_results(&batch, &results, true).is_empty());
+        assert_eq!(draft.dirty_rows(), 0);
+        assert!(draft.set_cell_from_text(0, 1, "unsafe").is_err());
+        assert!(draft.delete_row(0).is_err());
+        assert!(draft.build_batch().targets.is_empty());
+        draft.set_cell_from_text(1, 1, "allowed").unwrap();
+        let neighbor = draft.build_batch();
+        assert_eq!(neighbor.targets[0].row, 1);
+        assert_eq!(
+            neighbor.updates[0].key.as_ref().unwrap().values[0].value,
+            Some(int(1))
+        );
     }
 
     #[test]

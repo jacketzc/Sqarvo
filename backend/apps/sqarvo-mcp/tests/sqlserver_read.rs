@@ -95,6 +95,7 @@ impl PausedOperation {
 #[derive(Default)]
 struct NativeGate {
     login: PausedOperation,
+    execute: PausedOperation,
     close: PausedOperation,
     stale_query: AtomicBool,
     stream_query: AtomicBool,
@@ -184,6 +185,9 @@ impl DriverSession for FixtureSession {
             ("sqarvo_readonly_proof", value)
         } else {
             self.calls.lock().unwrap().push(request.sql);
+            if self.native.execute.armed.swap(false, Ordering::Relaxed) {
+                self.native.execute.wait().await;
+            }
             if self.native.stale_query.swap(false, Ordering::Relaxed) {
                 return Err(Error::not_found(
                     ErrorCode::SESSION_NOT_FOUND,
@@ -1047,6 +1051,51 @@ async fn sqlserver_revocation_during_login_holds_admission_until_native_close() 
     session.native.close.proceed.notify_one();
     wait_for_read_cleanup(&access).await;
     assert_eq!(access.session_manager().active_count().await, 0);
+}
+
+#[tokio::test]
+async fn sqlserver_revocation_after_dispatch_holds_admission_until_native_close() {
+    let (access, session, profile) = fixture();
+    let params = query::ExecuteReadonlyQueryParams {
+        connection_alias: profile.profile_id.to_string(),
+        database: "primary".into(),
+        sql: "SELECT 1".into(),
+    };
+    session.native.execute.armed.store(true, Ordering::Relaxed);
+    session.native.close.armed.store(true, Ordering::Relaxed);
+    let cancellation = CancellationToken::new();
+    let cancel = || cancellation.cancelled();
+    let query = query::execute_readonly_query_with_cancel(&access, &params, &cancel);
+    tokio::pin!(query);
+    tokio::select! {
+        result = &mut query => panic!("query settled before native execution: {result:?}"),
+        () = wait_for_gate(&session.native.execute.entered) => {}
+    }
+    let connection = access.session_manager().list().await[0].connection_id;
+    access
+        .store
+        .set_mcp_access(McpAccessPolicy::default())
+        .unwrap();
+    assert_eq!(
+        access.statuses().await.unwrap_err().code(),
+        ErrorCode::MCP_CONNECTION_DENIED
+    );
+    cancellation.cancel();
+    assert_eq!(query.await.unwrap_err().code(), ErrorCode::QUERY_CANCELLED);
+    session.native.execute.proceed.notify_one();
+    wait_for_gate(&session.native.close.entered).await;
+    assert_one_read_permit_in_use(&access).await;
+    session.native.close.proceed.notify_one();
+    wait_for_read_cleanup(&access).await;
+    assert_eq!(
+        access
+            .session_manager()
+            .disconnect(&connection)
+            .await
+            .unwrap_err()
+            .code(),
+        ErrorCode::SESSION_NOT_FOUND
+    );
 }
 
 #[tokio::test]
