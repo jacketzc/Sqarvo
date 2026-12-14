@@ -154,7 +154,7 @@ impl_notes = [
 [[component.interaction]]
 trigger = "click"
 precondition = "有效会话支持事务，当前无事务、无未提交更改及在途操作"
-result = "打开开始事务配置。确认后才发送 BeginTransaction，取消关闭配置"
+result = "打开开始事务配置。确认后才发送 BeginTransaction，取消关闭配置。PostgreSQL 开启事务后重新核对网格的写入资格，等当前页重读后再显示可用的行操作。"
 source = "src/data_page.rs::open_txn_chooser"
 
 [[component.interaction]]
@@ -165,9 +165,9 @@ source = "src/data_page.rs::update_buttons"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "dcd37a686410"
+spec_hash = "a845546956a8"
 commit = ""
-evidence = "隔离 test_unconfirmed_input_guards_and_two_table_tabs 验证 Tx 禁用及零 Begin 请求。test_tx_configuration_read_only_and_rollback_default 验证原生隔离级别、只读事务和回执。"
+evidence = "隔离 test_unconfirmed_input_guards_and_two_table_tabs 验证 Tx 禁用及零 Begin 请求。test_tx_configuration_read_only_and_rollback_default 验证原生隔离级别、只读事务和回执。 隔离 GTK 的事务刷新测试验证 PostgreSQL 在事务边界前保留最后页面，只有收到可写新页后才恢复行操作。"
 
 [[component]]
 id = "data_page.toolbar.commit_txn"

@@ -174,6 +174,9 @@ impl Source {
         let Some(head) = rows.first() else {
             return Ok(None);
         };
+        if !grid_write_safe(session, oid).await? {
+            return Ok(None);
+        }
         let database: String = head.try_get(0)?;
         if database != session.database || rows.len() > 1600 {
             return Ok(None);
@@ -383,6 +386,36 @@ pub(crate) fn validate_object(object: &ObjectRef, guard: &QueryWriteGuard) -> Re
         return Err(stale());
     }
     Ok(())
+}
+
+/// A grid batch needs each submitted key to keep its identity until its statement runs.
+pub(crate) async fn grid_write_safe(
+    session: &Session,
+    oid: u32,
+) -> std::result::Result<bool, tokio_postgres::Error> {
+    session
+        .client
+        .query_one(
+            "SELECT NOT pg_catalog.row_security_active($1::pg_catalog.oid)
+           AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_trigger
+               WHERE tgrelid = $1 AND tgenabled <> 'D' AND NOT tgisinternal
+                 AND (tgtype & 28) <> 0)
+           AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_rewrite
+               WHERE ev_class = $1 AND ev_enabled <> 'D')
+           AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_constraint
+               WHERE confrelid = $1 AND contype = 'f'
+                 AND (confupdtype NOT IN ('a', 'r') OR confdeltype NOT IN ('a', 'r')))",
+            &[&oid],
+        )
+        .await?
+        .try_get(0)
+}
+
+pub(crate) fn grid_write_side_effects() -> Error {
+    Error::failed_precondition(
+        ErrorCode::TABLE_DATA_READ_ONLY,
+        "PostgreSQL grid editing cannot prove row identity for this table's triggers, rules, cascading references or row security. Use native SQL for intentional writes.",
+    )
 }
 
 /// Catalog SELECTs can retain stale metadata in a fixed-snapshot transaction,

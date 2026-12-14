@@ -828,6 +828,12 @@ en = "Refresh the current page before editing or deleting this row"
 status = "done"
 
 [[entry]]
+key = "data_page.transaction_reload_before_edit"
+zh = "请刷新当前页后再修改数据。"
+en = "Refresh the current page before changing data."
+status = "done"
+
+[[entry]]
 key = "data_page.row_marked_deleted"
 zh = "该行已标记删除：撤销删除后才能编辑"
 en = "This row is marked for deletion: undo the deletion before editing"

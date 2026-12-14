@@ -121,12 +121,12 @@ kind `control` · status `active` · parent `data_page.toolbar`
 - 样式：槽位 `workspace.content`；尺寸 `table_top_tx_width`、`table_top_button`、`icon_box`
 - 无障碍：可访问名「开始事务」；Tab 工具条内第一枚动作按钮（「提交」移除后）
 - 图标：`transaction.begin`
-- 同步：Linux done（隔离 test_unconfirmed_input_guards_and_two_table_tabs 验证 Tx 禁用及零 Begin 请求。test_tx_configuration_read_only_and_rollback_default 验证原生隔离级别、只读事务和回执。）
+- 同步：Linux done（隔离 test_unconfirmed_input_guards_and_two_table_tabs 验证 Tx 禁用及零 Begin 请求。test_tx_configuration_read_only_and_rollback_default 验证原生隔离级别、只读事务和回执。 隔离 GTK 的事务刷新测试验证 PostgreSQL 在事务边界前保留最后页面，只有收到可写新页后才恢复行操作。）
 - 实现备注：正文显示 Tx，工具提示与可访问名称说明开始事务。事务活动时以 Tx 状态标识及提交、回滚按钮替代。使用当前驱动的事务能力与隔离级别，保留只读选项。待处理的本地变更和在途操作会阻止开始事务。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| click | 有效会话支持事务，当前无事务、无未提交更改及在途操作 | 打开开始事务配置。确认后才发送 BeginTransaction，取消关闭配置 | `src/data_page.rs::open_txn_chooser` |
+| click | 有效会话支持事务，当前无事务、无未提交更改及在途操作 | 打开开始事务配置。确认后才发送 BeginTransaction，取消关闭配置。PostgreSQL 开启事务后重新核对网格的写入资格，等当前页重读后再显示可用的行操作。 | `src/data_page.rs::open_txn_chooser` |
 | load | 有尚未确认的编辑输入 | 禁用 Tx。处理输入后按现有事务资格恢复。 | `src/data_page.rs::update_buttons` |
 
 ### `data_page.toolbar.commit_txn` 「提交事务」按钮
@@ -3202,8 +3202,8 @@ kind `control` · status `active` · parent `status_bar.row1.ops`
 - 样式：尺寸 `table_bottom_button`、`table_bottom_icon`
 - 无障碍：可访问名「新增行：在当前表末尾新增一行」；Tab 按当前直接按钮顺序，或经更多行操作到达
 - 图标：`action.add`
-- 同步：Linux done（实际新增本地草稿，未确认输入期间禁用新增。tests/ui/linux/results/run.fVuUB5po/report.json；tests/ui/linux/results/run.xqdLSFiJ/report.json S15-R1：Add Row 控件解析 sqarvo-data-add-row-symbolic，直接与 More 同源。tests/ui/linux/results/run.zNbgzwkp/runner.log S15-R1：单页满 500 行时新增草稿后直接双击即可编辑，空表及事务内撤销通过。tests/ui/linux/results/run.Sv5FGjgX/report.json）
-- 实现备注：表页只保留一行新增草稿。
+- 同步：Linux done（实际新增本地草稿，未确认输入期间禁用新增。tests/ui/linux/results/run.fVuUB5po/report.json；tests/ui/linux/results/run.xqdLSFiJ/report.json S15-R1：Add Row 控件解析 sqarvo-data-add-row-symbolic，直接与 More 同源。tests/ui/linux/results/run.zNbgzwkp/runner.log S15-R1：单页满 500 行时新增草稿后直接双击即可编辑，空表及事务内撤销通过。tests/ui/linux/results/run.Sv5FGjgX/report.json 隔离 GTK settlement_blocks_row_actions_until_a_fresh_browse 用重读错误回调验证新增禁用，并核对重读后恢复。）
+- 实现备注：表页只保留一行新增草稿。事务边界使旧页的写入资格失效时，新增等待成功重读；重读失败后提示刷新当前页。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|

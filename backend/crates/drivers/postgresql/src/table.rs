@@ -403,7 +403,20 @@ impl Session {
         if dependencies.len() != 1 || get::<u32>(&dependencies[0], 0)? != table.relation.oid {
             return Err(stale_relation());
         }
+        // Block concurrent changes to triggers, rules and referential actions while
+        // evaluating their effects and throughout the batch that relies on this check.
+        self.bounded(
+            self.client
+                .batch_execute(&format!("LOCK TABLE {view} IN ROW EXCLUSIVE MODE")),
+        )
+        .await?;
         self.verify_target(object, &table).await?;
+        if !self
+            .bounded(query_edit::grid_write_safe(self, table.relation.oid))
+            .await?
+        {
+            return Err(query_edit::grid_write_side_effects());
+        }
         if let Some(guard) = guard {
             query_edit::lock_pinned(self, &view).await?;
             query_edit::verify_pinned(self, guard, table.relation.oid).await?;
@@ -441,6 +454,9 @@ impl Session {
             || !table.key_roundtrips
             || !trusted_origin
             || !get::<bool>(&status, 1)?
+            || !self
+                .bounded(query_edit::grid_write_safe(self, table.relation.oid))
+                .await?
         {
             Some(ReadOnlyReason::DriverUnsupported)
         } else {
@@ -660,26 +676,11 @@ impl Session {
         }
     }
 
-    async fn can_return_browse_row(&self, table: &Table) -> Result<bool> {
-        let row = self
-            .bounded(self.client.query_one(
-                "SELECT NOT pg_catalog.row_security_active($1::pg_catalog.oid)
-                    AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_trigger
-                    WHERE tgrelid = $1 AND tgenabled <> 'D' AND (tgtype & 24) <> 0)
-                    AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_rewrite
-                    WHERE ev_class = $1 AND ev_enabled <> 'D')",
-                &[&table.relation.oid],
-            ))
-            .await?;
-        get(&row, 0)
-    }
-
     async fn change_one(
         &self,
         table: &Table,
         change: &RowChange,
         guarded: bool,
-        can_return_browse_row: bool,
     ) -> Result<(u64, Option<(Row, usize)>)> {
         if !change.key().matches(&table.key)
             || !change.key().values.iter().all(lossless_key)
@@ -734,7 +735,7 @@ impl Session {
         };
         values.extend(change.key().values.iter().cloned());
         let mut sql = format!("{prefix} WHERE {predicates}");
-        let returns_row = can_return_browse_row && matches!(change, RowChange::Update { .. });
+        let returns_row = !guarded && matches!(change, RowChange::Update { .. });
         if returns_row {
             sql.push_str(" RETURNING *");
         }
@@ -1019,21 +1020,6 @@ impl TableDataProvider for Session {
             let (table, view) = self
                 .pin_write_target(&request.object, &state, guard)
                 .await?;
-            let can_return_browse_row = if guard.is_none()
-                && changes
-                    .iter()
-                    .any(|change| matches!(change, RowChange::Update { .. }))
-            {
-                // Hold the base-table write lock while proving its RETURNING row is authoritative.
-                self.bounded(
-                    self.client
-                        .batch_execute(&format!("LOCK TABLE {view} IN ROW EXCLUSIVE MODE")),
-                )
-                .await?;
-                self.can_return_browse_row(&table).await?
-            } else {
-                false
-            };
             let mut report = RowChangeReport {
                 deferred: request.deferred_changes(),
                 ..Default::default()
@@ -1062,9 +1048,7 @@ impl TableDataProvider for Session {
                     refreshed.push(None);
                     continue;
                 }
-                let (affected, row) = self
-                    .change_one(&table, change, guard.is_some(), can_return_browse_row)
-                    .await?;
+                let (affected, row) = self.change_one(&table, change, guard.is_some()).await?;
                 if affected > 1 {
                     return Err(Error::failed_precondition(
                         ErrorCode::TABLE_DATA_ROWS_AFFECTED_MISMATCH,

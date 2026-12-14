@@ -1209,6 +1209,7 @@ pub struct DataPage {
     /// 最后一次成功读取数据的时间（状态栏「最后刷新」）。
     last_read: RefCell<Option<DataRead>>,
     browse_edit_proof: RefCell<String>,
+    edit_reload_required: Cell<bool>,
     read_failed: Cell<bool>,
     /// 最近一次读取完成时的摘要（`本页 500 行 · 还有下一页` / `空表`）。
     ///
@@ -1779,6 +1780,7 @@ impl DataPage {
             status_observer: RefCell::new(None),
             last_read: RefCell::new(None),
             browse_edit_proof: RefCell::default(),
+            edit_reload_required: Cell::new(false),
             read_failed: Cell::new(false),
             last_load_note: RefCell::new(String::new()),
             last_action_note: RefCell::new(String::new()),
@@ -4509,7 +4511,8 @@ impl DataPage {
 
     /// 是否只读（表级或只读事务）。
     pub fn is_read_only(&self) -> bool {
-        self.reconnect_frozen.get()
+        self.edit_reload_required.get()
+            || self.reconnect_frozen.get()
             || self.structure_stale.get()
             || self.write_outcome_unknown.get()
             || self.read_only_cause.borrow().is_some()
@@ -4566,6 +4569,9 @@ impl DataPage {
 
     /// 只读原因的完整说明（可读性优先；没有只读时为 `None`）。
     pub fn read_only_reason(&self) -> Option<String> {
+        if self.edit_reload_required.get() {
+            return Some(l10n::t("data_page.transaction_reload_before_edit").to_owned());
+        }
         if self.reconnect_frozen.get() && self.schema_has_pending_edits() {
             return Some(l10n::t("data_page.reconnect_draft_frozen").to_owned());
         }
@@ -4779,6 +4785,7 @@ impl DataPage {
     /// Replace the rendered page. Reuse the native columns when their schema is unchanged
     /// so view visibility, order and manual widths survive a successful query.
     fn show_open(self: &Rc<Self>, open: TableOpen) {
+        self.edit_reload_required.set(false);
         self.browse_edit_proof
             .replace(open.browse_edit_proof.clone());
         self.write_outcome_unknown.set(false);
@@ -5258,7 +5265,13 @@ impl DataPage {
             previous.status(),
             current.label()
         );
-        if previous_active && !current.can_commit() && !current.can_rollback() {
+        let active = current.can_commit() || current.can_rollback();
+        let pg_began = !previous_active
+            && active
+            && self.driver_id.borrow().as_deref()
+                == Some(crate::backend::database_scope::DRIVER_ID);
+        if previous_active && !active || pg_began {
+            self.edit_reload_required.set(true);
             // 提交/回滚完成：放弃尚未提交的界面更改（回滚时它们已不可能生效），
             // 再重新浏览当前表，界面显示数据库的真实状态。
             let discarded = self
@@ -8332,9 +8345,20 @@ mod top_toolbar_tests {
                 state: TransactionState::Active,
             });
             page.show_transaction(&TxnSnapshot::none());
-            page.set_loading_page(false);
+            page.show_browse_failure(
+                &TableFailure::Other {
+                    code: "synthetic.read_timeout".to_owned(),
+                    message: "synthetic read timeout".to_owned(),
+                },
+                None,
+            );
             assert!(!page.row_is_deletable(0));
-            assert!(page.delete_needs_refresh());
+            assert!(!page.add_row_available());
+            assert!(!page.delete_available());
+            assert_eq!(
+                page.read_only_reason().as_deref(),
+                Some(l10n::t("data_page.transaction_reload_before_edit"))
+            );
 
             page.show_browse(fixture, None);
             page.select_only(0);

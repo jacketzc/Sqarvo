@@ -117,6 +117,7 @@ a11y.name = "新增行：在当前表末尾新增一行"
 a11y.tab = "按当前直接按钮顺序，或经更多行操作到达"
 impl_notes = [
   "表页只保留一行新增草稿。",
+  "事务边界使旧页的写入资格失效时，新增等待成功重读；重读失败后提示刷新当前页。",
 ]
 
 [[component.interaction]]
@@ -129,7 +130,7 @@ source = "src/data_page.rs::begin_insert"
 state = "done"
 spec_hash = "f0614bc29e64"
 commit = ""
-evidence = "实际新增本地草稿，未确认输入期间禁用新增。tests/ui/linux/results/run.fVuUB5po/report.json；tests/ui/linux/results/run.xqdLSFiJ/report.json S15-R1：Add Row 控件解析 sqarvo-data-add-row-symbolic，直接与 More 同源。tests/ui/linux/results/run.zNbgzwkp/runner.log S15-R1：单页满 500 行时新增草稿后直接双击即可编辑，空表及事务内撤销通过。tests/ui/linux/results/run.Sv5FGjgX/report.json"
+evidence = "实际新增本地草稿，未确认输入期间禁用新增。tests/ui/linux/results/run.fVuUB5po/report.json；tests/ui/linux/results/run.xqdLSFiJ/report.json S15-R1：Add Row 控件解析 sqarvo-data-add-row-symbolic，直接与 More 同源。tests/ui/linux/results/run.zNbgzwkp/runner.log S15-R1：单页满 500 行时新增草稿后直接双击即可编辑，空表及事务内撤销通过。tests/ui/linux/results/run.Sv5FGjgX/report.json 隔离 GTK settlement_blocks_row_actions_until_a_fresh_browse 用重读错误回调验证新增禁用，并核对重读后恢复。"
 
 [[component]]
 id = "status_bar.row1.ops.delete"

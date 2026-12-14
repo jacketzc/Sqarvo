@@ -631,6 +631,81 @@ async fn query_edit_rejects_a_fixed_snapshot_after_concurrent_ddl() {
 
 #[tokio::test]
 #[ignore = "requires a disposable TLS PostgreSQL fixture"]
+async fn browse_batch_refuses_trigger_that_changes_another_rows_identity() {
+    let fixture = Fixture::new().await;
+    let session = &*fixture.session;
+    let table = format!(r#""{}"."Rekey""#, fixture.schema);
+    sql(
+        session,
+        &format!("CREATE TABLE {table} (id int PRIMARY KEY, marker text); INSERT INTO {table} VALUES (10, 'original A'), (20, 'original B')"),
+    )
+    .await;
+    let object = sqarvo_driver_api::ObjectRef {
+        session_id: session.session_id(),
+        qualified_name: sqarvo_driver_api::QualifiedName::new(
+            Some("postgres".to_owned()),
+            Some(fixture.schema.clone()),
+            "Rekey",
+        ),
+        kind: sqarvo_driver_api::ObjectKind::Table,
+    };
+    let data = session.table_data().unwrap();
+    assert!(
+        !data
+            .browse(&object, &PageRequest::default(), &BrowseOptions::default())
+            .await
+            .unwrap()
+            .read_only
+    );
+    let function = format!(r#""{}"."MoveNeighbor""#, fixture.schema);
+    let writer = connect("postgres").await;
+    sql(
+        &*writer,
+        &format!(
+            "CREATE FUNCTION {function}() RETURNS trigger LANGUAGE plpgsql AS $$
+             BEGIN UPDATE {table} SET id = 30 WHERE id = 20; NEW.id = 20; RETURN NEW; END $$;
+             CREATE TRIGGER move_neighbor BEFORE UPDATE OF marker ON {table}
+               FOR EACH ROW EXECUTE FUNCTION {function}()",
+        ),
+    )
+    .await;
+    let request = RowChangeRequest {
+        object: object.clone(),
+        changes: vec![
+            RowChange::Update {
+                key: RowKey::new(vec![Value::Int(10)]),
+                changes: vec![ColumnChange {
+                    column: "marker".to_owned(),
+                    value: Value::Text("attempted edit".to_owned()),
+                }],
+                expected_rows_affected: 1,
+            },
+            RowChange::Delete {
+                key: RowKey::new(vec![Value::Int(20)]),
+                expected_rows_affected: 1,
+            },
+        ],
+        query_guard: None,
+    };
+    assert_eq!(
+        apply(session, request).await.unwrap_err().code(),
+        ErrorCode::TABLE_DATA_READ_ONLY
+    );
+    let page = data
+        .browse(&object, &PageRequest::default(), &BrowseOptions::default())
+        .await
+        .unwrap();
+    assert!(page.read_only);
+    assert_eq!(page.rows.len(), 2);
+    assert_eq!(page.rows[0][0].value, Value::Int(10));
+    assert_eq!(page.rows[0][1].value, Value::Text("original A".to_owned()));
+    assert_eq!(page.rows[1][0].value, Value::Int(20));
+    assert_eq!(page.rows[1][1].value, Value::Text("original B".to_owned()));
+    fixture.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable TLS PostgreSQL fixture"]
 async fn query_edit_rechecks_ddl_that_commits_while_the_pin_waits() {
     let fixture = Fixture::new().await;
     let session = &*fixture.session;
