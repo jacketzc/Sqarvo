@@ -162,7 +162,9 @@ def _object_cell(frame, name):
 
 
 def _planned_save(inst, page, label, catalog, name, verb):
-    A.click(button(page, label))
+    save = button(page, label)
+    A.wait_enabled(save, 10)
+    A.click(save)
     plan = _preview(inst)
     statement = A.text_value(_sql(plan))
     assert verb in statement.upper()
@@ -231,6 +233,9 @@ def test_mysql_catalog_structure_and_native_ddl(mysql_ui):
         apply = button(editor, "应用到草稿")
         A.wait_enabled(apply, 10)
         A.click(apply)
+        A.wait_gone(lambda: any("showing" in A.states(editor) for editor in
+                                A.query(page, role_in=("grouping",), name="索引属性")),
+                    10, "索引草稿已接收")
         plan = _planned_save(inst, page, "保存结构", peer, "d06_structure", "CREATE INDEX")
         _apply_once(inst, page, plan)
         choose_index(indexes, name)
