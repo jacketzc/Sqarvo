@@ -966,7 +966,8 @@ impl IndexPage {
                 .map(|field| (field.id, field.name.clone()))
                 .collect(),
             can_descend: draft.structure_capability(DESCENDING)
-                && !(draft.mysql_snapshot() && draft.snapshot().is_some_and(|snapshot| snapshot.exists)),
+                && !(draft.mysql_snapshot()
+                    && draft.snapshot().is_some_and(|snapshot| snapshot.exists)),
             can_collate: draft.structure_capability(COLLATION),
         });
         let selected = ui.selected().map(|row| row.id);

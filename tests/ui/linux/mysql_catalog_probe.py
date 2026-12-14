@@ -1,6 +1,7 @@
 """Exercise MySQL through the isolated Linux desktop and its companion backend."""
 import json
 import re
+import subprocess
 import uuid
 
 import pytest
@@ -180,6 +181,15 @@ def _apply_once(inst, page, plan):
     assert inst.log_text().count("[db-rpc] ApplyPlan") == before + 1
 
 
+def native_fixture(fixture, sql):
+    client = fixture.get("fixture_admin")
+    if not client:
+        pytest.skip("独立原生回读需要测试专用 MySQL 客户端")
+    return subprocess.check_output(
+        [client, str(fixture["profile"]["port"])], input=sql, text=True, timeout=12,
+    ).strip()
+
+
 def test_mysql_catalog_structure_and_native_ddl(mysql_ui):
     """object_tree.tree.row.catalog, inspector.object.ddl, table_design.workspace, table_design.save, table_design.indexes."""
     inst, frame, fixture, select_catalog = mysql_ui
@@ -258,6 +268,56 @@ def test_mysql_catalog_structure_and_native_ddl(mysql_ui):
         ]
         assert read_rows(inst, query, "SELECT id, peer_marker FROM d06_structure",
                          "id", "peer_marker") == [{"id": "1", "peer_marker": "peer"}]
+
+
+def test_mysql_native_change_rejects_stale_structure_plan(mysql_ui):
+    """table_design.plan, table_design.save, table_design.settlement."""
+    inst, frame, fixture, select_catalog = mysql_ui
+    peer = fixture["peer_database"]
+    table = f"d02_stale_{uuid.uuid4().hex[:10]}"
+    qualified = f"`{peer}`.`{table}`"
+    native_fixture(fixture, f"CREATE TABLE {qualified} (id INT NOT NULL PRIMARY KEY) ENGINE=InnoDB;")
+    select_catalog(peer)
+    page = design_from_objects(frame, table)
+    add = button(page, "添加字段")
+    A.wait_enabled(add, 15)
+    A.click(add)
+    draft = A.wait_until(lambda: fields if len(fields := field_names(page)) == 2 else None,
+                         10, "等候独立的结构草稿")
+    plan = _planned_save(inst, page, "保存结构", peer, table, "ALTER TABLE")
+    native_fixture(fixture, f"ALTER TABLE {qualified} ADD COLUMN external_value INT;")
+    A.click(button(plan, "确认执行"))
+    failure = A.wait_dialog(inst.app, "保存失败", timeout=25)
+    A.click(button(failure, "关闭"))
+    result = native_fixture(fixture, f"""SELECT COLUMN_NAME FROM information_schema.COLUMNS
+        WHERE TABLE_SCHEMA = '{peer}' AND TABLE_NAME = '{table}' ORDER BY ORDINAL_POSITION;""")
+    assert result.splitlines() == ["id", "external_value"]
+    assert field_names(page) == draft
+    assert inst.log_text().count("[db-rpc] ApplyPlan") == 1
+
+
+def test_mysql_failed_catalog_binding_releases_session_without_fallback(mysql_ui):
+    """object_tree.tree.row.catalog, table_design.workspace, table_design.save."""
+    inst, frame, fixture, select_catalog = mysql_ui
+    primary = fixture["profile"]["database"]
+    denied = "d02_ui_revoked"
+    table = "d06_structure"
+    select_catalog(denied)
+    _object_cell(frame, table)
+    original = native_fixture(fixture, f"SHOW CREATE TABLE `{primary}`.`{table}`;")
+    native_fixture(fixture, "REVOKE SELECT ON d02_ui_revoked.* FROM 'd06_ui_fixture'@'%';")
+    sessions = "SELECT ID FROM information_schema.PROCESSLIST WHERE USER = 'd06_ui_fixture' ORDER BY ID;"
+    before = native_fixture(fixture, sessions)
+    offset = len(inst.log_text())
+    page = design_from_objects(frame, table)
+    A.find_one(page, role_in=("label",), name_contains="所选资源已不可用", timeout=25)
+    assert not any("sensitive" in A.states(save) and "showing" in A.states(save)
+                   for save in A.query(page, role_in=("button",), name="保存结构"))
+    A.wait_until(lambda: native_fixture(fixture, sessions) == before, 15, "失败会话已经释放")
+    changes = inst.log_text()[offset:]
+    assert "[db-rpc] ApplyPlan" not in changes
+    assert "[db-rpc] PreviewPlan" not in changes
+    assert native_fixture(fixture, f"SHOW CREATE TABLE `{primary}`.`{table}`;") == original
 
 
 def test_mysql_peer_create_table_and_manage_view(mysql_ui):

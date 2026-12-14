@@ -295,10 +295,11 @@ impl ViewDesignPage {
                     .any(|value| value == capability)
             })
         };
-        let supports_preview = supports("view.preview") || snapshot.actions.get("preview_view").is_some_and(|status| {
-            *status != SchemaAvailability::Unsupported as i32
-                && *status != SchemaAvailability::NotImplemented as i32
-        });
+        let supports_preview = supports("view.preview")
+            || snapshot.actions.get("preview_view").is_some_and(|status| {
+                *status != SchemaAvailability::Unsupported as i32
+                    && *status != SchemaAvailability::NotImplemented as i32
+            });
         self.toolbar.run.widget().set_visible(supports_preview);
         self.toolbar.stop.widget().set_visible(supports_preview);
         self.can_preview_draft
@@ -587,8 +588,14 @@ impl DesignPage for ViewDesignPage {
         };
         self.can_preview.set(supports("view.preview"));
         self.can_cancel.set(supports("view.preview.cancel"));
-        self.toolbar.run.widget().set_visible(self.can_preview.get());
-        self.toolbar.stop.widget().set_visible(self.can_preview.get());
+        self.toolbar
+            .run
+            .widget()
+            .set_visible(self.can_preview.get());
+        self.toolbar
+            .stop
+            .widget()
+            .set_visible(self.can_preview.get());
         self.writable.set(writable);
         if writable {
             self.set_state(State::Ready);
