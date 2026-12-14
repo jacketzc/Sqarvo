@@ -1,4 +1,4 @@
-//! Native probes for the fallback FreeTDS ODBC backend, with no host-wide DSN.
+//! Native probes for an isolated ODBC client, with no shared DSN.
 
 mod common;
 
@@ -19,6 +19,11 @@ use odbc_sys::{HStmt, SQLCancel, SqlReturn};
 use common::{CertificateRejection, ENCRYPTION_LOOKUP, Fixture, RESULTS, TRANSACTIONS, required};
 
 const FIXTURE_ALIAS: &str = "d04_fixture";
+const MICROSOFT_DRIVER: &str = "ODBC Driver 18 for SQL Server";
+
+fn uses_microsoft_driver() -> bool {
+    std::env::var("D04_ODBC_DRIVER").as_deref() == Ok(MICROSOFT_DRIVER)
+}
 
 fn checked<T>(result: Result<T, Error>, step: &str) -> T {
     result.unwrap_or_else(|error| {
@@ -38,6 +43,22 @@ fn connect<'a>(
     fixture: &Fixture,
     name: Option<&str>,
 ) -> Result<Connection<'a>, Error> {
+    if uses_microsoft_driver() {
+        let attributes = [
+            ("Driver", MICROSOFT_DRIVER.to_owned()),
+            (
+                "Server",
+                format!("tcp:{},{}", fixture.endpoint().ip(), fixture.port),
+            ),
+            ("Database", fixture.database.clone()),
+            ("UID", fixture.user.clone()),
+            ("PWD", fixture.password.clone()),
+            ("Encrypt", "yes".to_owned()),
+            ("TrustServerCertificate", "no".to_owned()),
+            ("ConnectRetryCount", "0".to_owned()),
+        ];
+        return connect_with_attributes(env, &attributes, name, None);
+    }
     connect_with_trace(env, fixture, name, None)
 }
 
@@ -83,11 +104,20 @@ fn connect_with_trace<'a>(
         settings.get("port"),
         Some(&fixture.port.to_string().as_str())
     );
+    connect_with_attributes(env, &attributes, name, trace)
+}
+
+fn connect_with_attributes<'a>(
+    env: &'a Environment,
+    attributes: &[(&str, String)],
+    name: Option<&str>,
+    trace: Option<&Path>,
+) -> Result<Connection<'a>, Error> {
     let mut config = String::new();
     for (key, value) in attributes {
         config.push_str(key);
         config.push('=');
-        config.push_str(&escape_attribute_value(&value));
+        config.push_str(&escape_attribute_value(value));
         config.push(';');
     }
     if let Some(name) = name {
@@ -152,6 +182,10 @@ fn fixture_alias_settings(config: &str) -> Result<BTreeMap<String, &str>, &'stat
 }
 
 fn assert_tls_alias(ca: &str) {
+    if uses_microsoft_driver() {
+        // Microsoft ODBC uses the isolated container's OpenSSL trust store.
+        return;
+    }
     let config = std::fs::read_to_string(required("FREETDSCONF"))
         .expect("read private FreeTDS configuration");
     let settings = fixture_alias_settings(&config).expect("unambiguous FreeTDS fixture alias");
@@ -184,6 +218,32 @@ fn require_certificate_rejection(
     name: &str,
     expected: CertificateRejection,
 ) {
+    if uses_microsoft_driver() {
+        let Err(Error::Diagnostics { record, .. }) = connect(env, fixture, Some(name)) else {
+            panic!("expected Microsoft ODBC to reject the fixture certificate");
+        };
+        assert_eq!(&record.state.0[..2], b"08");
+        let message = record.to_string().to_ascii_lowercase();
+        let rejected = match expected {
+            CertificateRejection::HostnameMismatch => {
+                message.contains("hostname mismatch")
+                    || message.contains("subject name does not match")
+            }
+            CertificateRejection::UnknownAuthority => [
+                "unable to get local issuer certificate",
+                "self-signed certificate",
+                "unable to verify the first certificate",
+            ]
+            .iter()
+            .any(|reason| message.contains(reason)),
+        };
+        assert!(
+            rejected,
+            "expected Microsoft ODBC certificate reason {expected:?}"
+        );
+        println!("Microsoft ODBC certificate rejection: {expected:?}");
+        return;
+    }
     #[cfg(unix)]
     let scratch = {
         use std::os::unix::fs::PermissionsExt;
@@ -476,9 +536,10 @@ fn streams_ordered_results_and_preserves_money() {
     assert!(date.contains("12:34:56.1234567") && date.ends_with("+03:00"));
     assert_eq!(text(&mut row, 3).as_deref(), Some("922337203685477.5807"));
     assert_eq!(text(&mut row, 4).as_deref(), Some("-922337203685477.5808"));
+    let decimal = text(&mut row, 5).expect("non-null DECIMAL(38,38)");
     assert_eq!(
-        text(&mut row, 5).as_deref(),
-        Some("0.99999999999999999999999999999999999999")
+        decimal.strip_prefix('0').unwrap_or(&decimal),
+        ".99999999999999999999999999999999999999"
     );
     assert_eq!(text(&mut row, 6).as_deref(), Some("汉字😀"));
     assert_eq!(text(&mut row, 7).as_deref(), Some(""));
@@ -521,6 +582,43 @@ fn does_not_materialize_the_entire_native_lob() {
         growth < common::LOB_BYTES / 2048,
         "native decoder materialized the LOB"
     );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "run in a fresh process against the disposable fixture to measure native UTF-16 LOB memory"]
+fn bounds_native_utf16_lob_through_result_set_transition() {
+    let fixture = Fixture::load();
+    let env = checked(Environment::new(), "create ODBC environment");
+    let conn = checked(
+        connect(&env, &fixture, fixture.tls_name.as_deref()),
+        "connect ODBC fixture",
+    );
+    let before = common::peak_resident_kib();
+    let mut cursor = checked(
+        conn.execute(
+            "SELECT REPLICATE(CAST(N'汉' AS nvarchar(max)), 16777216); SELECT 73",
+            (),
+            Some(15),
+        ),
+        "submit Unicode LOB fixture",
+    )
+    .expect("expected Unicode result set");
+    {
+        let mut row = checked(cursor.next_row(), "fetch Unicode LOB row").unwrap();
+        let mut prefix = odbc_api::parameter::VarWCharArray::<65>::NULL;
+        checked(row.get_data(1, &mut prefix), "read bounded UTF-16 prefix");
+        assert_eq!(prefix.as_slice(), Some(&[0x6c49; 64][..]));
+        assert!(!prefix.is_complete());
+    }
+    let mut next = checked(cursor.more_results(), "discard unread Unicode LOB").unwrap();
+    let mut row = checked(next.next_row(), "fetch following result set").unwrap();
+    assert_eq!(text(&mut row, 1).as_deref(), Some("73"));
+    let growth = common::peak_resident_kib().saturating_sub(before);
+    println!(
+        "32 MiB NVARCHAR(MAX), explicit truncation and next result set: peak growth {growth} KiB"
+    );
+    assert!(growth < common::LOB_BYTES / 2048);
 }
 
 #[cfg(target_os = "linux")]

@@ -36,7 +36,7 @@ def prepare(destination: Path, shared_ref: str) -> None:
         member.mkdir()
         if label == "odbc":
             probe = native / "odbc_probe.rs"
-            dependencies = '''odbc-api = { version = "=30.1.0", default-features = false, features = ["odbc_version_3_80"] }
+            dependencies = '''odbc-api = { version = "=30.1.0", default-features = false, features = ["odbc_version_3_80", "wide"] }
 odbc-sys = "=0.31.3"
 tempfile.workspace = true'''
         else:

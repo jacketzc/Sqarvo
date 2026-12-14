@@ -16,7 +16,7 @@
 
 临时实例为 SQL Server 2019 Developer `15.0.4520.7`、2022 Developer `16.0.4335.5` 和 2025 Enterprise Developer `17.0.5075.4`。各候选在三个版本上均验证了正确证书下的普通登录、10 万行有序迭代、绑定参数过滤架构元数据和异常事务。复审复跑分别确认了主机名不匹配、未知 CA 和原生认证错误 `18456`。TLS 反例要求预期的证书诊断，网络或认证错误会使反例失败。普通探针会话的 `encrypt_option` 核对仍需要有权限的观测连接。以下依赖失败在三个版本上均复现。
 
-复审中，普通登录成功后的同会话 DMV 查询因权限被拒绝。2019 和 2022 分别由 Tiberius 路径收到 `300`、FreeTDS 路径收到 `297`，2025 的两条路径均收到 `371`。同会话原生加密正例列为 **BLOCKED**，等待有权限的观测账号。 [SQL Server 错误码](https://learn.microsoft.com/en-us/sql/relational-databases/errors-events/database-engine-events-and-errors-0-to-999?view=sql-server-ver17)
+初次复审中普通登录无权读取加密 DMV。之后用独立观测账号确认三版 FreeTDS 普通会话的原生 `encrypt_option=TRUE`，保留早期拒绝记录。[SQL Server DMV 权限](https://learn.microsoft.com/en-us/sql/relational-databases/system-dynamic-management-objects/sys-dm-exec-connections-transact-sql?view=sql-server-ver17)
 
 | 候选 | 取消 | 精确值 | 32 MiB `VARBINARY(MAX)` |
 | --- | --- | --- | --- |
@@ -27,6 +27,8 @@
 FreeTDS 探针核对 `Servername=d04_fixture` 实际配置段中的回环地址、端口、CA 和名称校验。证书失败原因来自单次连接的 FreeTDS 原生错误日志。该日志临时保存在私有目录，探针输出仅保留识别出的类别与 SQLSTATE。直连 `Server=` 的历史探针曾接受未知 CA。
 
 FreeTDS 在三个版本上均将 `SQL_ATTR_MAX_LENGTH=128` 改回 `0` 并返回 `01S02`。用户批次中放宽 `TEXTSIZE` 后，32 MiB 字段依旧在原生层完整分配。单用 `SET TEXTSIZE 128` 会把 1024 字节源值的 128 字节返回值报告为完整字段，后续用户 SQL 可以再修改该会话设置。这两条路径均未满足可识别截断和端到端内存限制。 [ODBC 截断语义](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetdata-function?view=sql-server-ver17)
+
+维护者授权后，在隔离 Ubuntu 26.04 amd64 容器安装 Microsoft ODBC Driver `18.7.2.1-1` 与 unixODBC `2.3.14-1`。Sql Server Developer `15.0.4520.7`、`16.0.4335.5`、`17.0.5075.4` 均通过 TLS 证书反例、查询取消、十万行顺序读取、精确 MONEY/DECIMAL、Unicode 和事务夹具。Wide ODBC 调用保留 Unicode，DECIMAL 文本可省略前导零且保留 38 位小数。读取 32 MiB VARBINARY 的 128 字节前缀后，RSS 峰值增加 464–508 KiB。读取 32 MiB NVARCHAR 的有界前缀并前进到下一结果集，峰值增加 524–552 KiB。`SQL_ATTR_MAX_LENGTH=128` 仍返回 `01S02` 并改为 8000，继续保留该项失败。应用路径需读取原生截断标志并自行限制输出缓冲。此证据覆盖原生依赖，Driver SPI 和应用验收另行验证。[Microsoft ODBC 安装说明](https://learn.microsoft.com/en-us/sql/connect/odbc/linux/installing-the-microsoft-odbc-driver-for-sql-server-on-linux)
 
 结果行迭代通过后仍需用 Driver SPI 验证分页、背压及中断。当前证据不足以开放任一候选。
 
