@@ -21,6 +21,7 @@ use uuid::Uuid;
 
 const READ_ONLY: &str = "d04_mcp_ro";
 const WRITABLE: &str = "d04_mcp_rw";
+const DENIED_TABLE_DATABASE: &str = "d04_mcp_ro_no_select";
 
 fn required(name: &str) -> String {
     std::env::var(name).unwrap_or_else(|_| panic!("fixture variable {name} is required"))
@@ -295,9 +296,9 @@ async fn sqlserver_mcp_live() {
     );
     let ro = save_profile(&access, &params, READ_ONLY);
     let rw = save_profile(&access, &params, WRITABLE);
-    let observer = SessionManager::with_credential_store(registry, credentials);
+    let observer = SessionManager::with_credential_store(registry, credentials.clone());
     let connection = observer
-        .connect("D04 fixture observer", params)
+        .connect("D04 fixture observer", params.clone())
         .await
         .unwrap();
     let handle = observer.acquire(&connection.session_id).await.unwrap();
@@ -310,9 +311,54 @@ async fn sqlserver_mcp_live() {
         panic!("SQL Server did not return a product version");
     };
     eprintln!("D04 SQL Server fixture product version {version}");
+    if let Ok(expected) = std::env::var("D04_SQLSERVER_VERSION") {
+        assert_eq!(version, expected);
+    }
     check_metadata(&access, &ro, &rw).await;
     check_readonly(&access, &ro).await;
     check_native_cancel(&access, &ro, &handle).await;
+    if let Ok(password) = std::env::var("D04_SQLSERVER_DENIED_PASSWORD") {
+        let reference = format!("sqarvo:conn/{}", Uuid::new_v4());
+        credentials.set(&reference, &Secret::new(password)).unwrap();
+        let denied = ConnectionParams {
+            database: Some(DENIED_TABLE_DATABASE.into()),
+            username: Some("d04_mcp_no_select".into()),
+            credential_ref: Some(reference),
+            ..params
+        };
+        let profile = save_profile(&access, &denied, DENIED_TABLE_DATABASE);
+        let connection = observer
+            .connect("D04 permissions fixture", denied)
+            .await
+            .unwrap();
+        let handle = observer.acquire(&connection.session_id).await.unwrap();
+        assert_eq!(
+            scalar(&handle,
+                "SELECT CASE WHEN HAS_PERMS_BY_NAME(DB_NAME(),'DATABASE','ALTER ANY SECURITY POLICY')=1
+                        AND OBJECT_ID(N'mcp_a.entries','U') IS NOT NULL
+                        AND HAS_PERMS_BY_NAME(N'mcp_a.entries','OBJECT','SELECT')=0 THEN 1 ELSE 0 END"
+            ).await,
+            Value::Int(1),
+        );
+        let response = query::execute_readonly_query(
+            &access,
+            &query::ExecuteReadonlyQueryParams {
+                connection_alias: profile,
+                database: DENIED_TABLE_DATABASE.into(),
+                sql: "SELECT id FROM mcp_a.entries".into(),
+            },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(response.code(), ErrorCode::METADATA_PERMISSION_DENIED);
+        observer
+            .disconnect(&connection.connection_id)
+            .await
+            .unwrap();
+        eprintln!(
+            "SQL Server denied SELECT on a visible test table with complete policy visibility"
+        );
+    }
     observer
         .disconnect(&connection.connection_id)
         .await

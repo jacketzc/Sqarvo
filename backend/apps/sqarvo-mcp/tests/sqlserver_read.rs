@@ -1011,6 +1011,46 @@ async fn sqlserver_shutdown_waits_for_cancelled_login_and_native_close() {
 }
 
 #[tokio::test]
+async fn sqlserver_revocation_during_login_holds_admission_until_native_close() {
+    let (access, session, profile) = fixture();
+    let params = query::ExecuteReadonlyQueryParams {
+        connection_alias: profile.profile_id.to_string(),
+        database: "primary".into(),
+        sql: "SELECT 1".into(),
+    };
+    session.native.login.armed.store(true, Ordering::Relaxed);
+    session.native.close.armed.store(true, Ordering::Relaxed);
+    let cancellation = CancellationToken::new();
+    let cancel = || cancellation.cancelled();
+    let query = query::execute_readonly_query_with_cancel(&access, &params, &cancel);
+    tokio::pin!(query);
+    tokio::select! {
+        result = &mut query => panic!("login settled before revocation: {result:?}"),
+        () = wait_for_gate(&session.native.login.entered) => {}
+    }
+    access
+        .store
+        .set_mcp_access(McpAccessPolicy {
+            enabled: false,
+            read_only: true,
+            ..Default::default()
+        })
+        .unwrap();
+    session.native.login.proceed.notify_one();
+    tokio::select! {
+        result = &mut query => panic!("request settled before native close: {result:?}"),
+        () = wait_for_gate(&session.native.close.entered) => {}
+    }
+    cancellation.cancel();
+    assert_eq!(query.await.unwrap_err().code(), ErrorCode::QUERY_CANCELLED);
+    assert_one_read_permit_in_use(&access).await;
+    assert!(session.calls.lock().unwrap().is_empty());
+    session.native.close.proceed.notify_one();
+    wait_for_read_cleanup(&access).await;
+    assert_eq!(access.session_manager().active_count().await, 0);
+}
+
+#[tokio::test]
 async fn sqlserver_metadata_timeout_keeps_admission_during_login() {
     let (access, session, profile) = fixture_with_config(
         r#"{"query_limits":{"timeout_ms":100,"max_rows":1,"max_concurrency":2}}"#,

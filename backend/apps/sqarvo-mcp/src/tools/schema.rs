@@ -22,7 +22,7 @@ use sqarvo_driver_api::{
 };
 use tokio_util::sync::CancellationToken;
 
-use crate::access::{AccessService, OperationType};
+use crate::access::AccessService;
 use crate::config::EffectiveLimits;
 use crate::tools::{ensure_enabled, optional_trimmed, require_non_empty};
 
@@ -90,10 +90,7 @@ pub(crate) async fn list_databases_with_cancel(
 ) -> Result<ListDatabasesOutput> {
     ensure_enabled(access, LIST_DATABASES_TOOL_NAME)?;
     let alias = require_non_empty(&params.connection_alias, "connection_alias")?;
-    let profile = access
-        .guard()
-        .authorize_profile(OperationType::Read, alias)
-        .await?;
+    let (profile, deadline) = access.authorize_metadata(alias, cancellation).await?;
     let sqlserver = profile.params.driver_id.as_str() == crate::policy::sqlserver::DRIVER_ID;
     let page = if sqlserver {
         let cap = access.limits().max_rows.min(MAX_PAGE_SIZE);
@@ -106,11 +103,16 @@ pub(crate) async fn list_databases_with_cancel(
             page_token: params.page_token.clone(),
         };
         access
-            .run_metadata_on_profile(&profile, cancellation, move |handle, read| async move {
-                handle
-                    .list_children_for_read(None, &ObjectFilter::none(), &request, &read)
-                    .await
-            })
+            .run_metadata_on_profile(
+                &profile,
+                cancellation,
+                deadline,
+                move |handle, read| async move {
+                    handle
+                        .list_children_for_read(None, &ObjectFilter::none(), &request, &read)
+                        .await
+                },
+            )
             .await?
     } else {
         if params.page_size != 0 || params.page_token.is_some() {
@@ -218,30 +220,32 @@ pub(crate) async fn list_tables_with_cancel(
     let alias = require_non_empty(&params.connection_alias, "connection_alias")?;
     let database = require_non_empty(&params.database, "database")?;
     let schema = optional_trimmed(&params.schema);
-    let profile = access
-        .guard()
-        .authorize_profile(OperationType::Read, alias)
-        .await?;
+    let (profile, deadline) = access.authorize_metadata(alias, cancellation).await?;
     let page = if profile.params.driver_id.as_str() == crate::policy::sqlserver::DRIVER_ID {
         let database = database.to_owned();
         let schema = schema.map(str::to_owned);
         let page_size = access.limits().max_rows.min(MAX_PAGE_SIZE);
         access
-            .run_metadata_on_profile(&profile, cancellation, move |handle, read| async move {
-                let parent =
-                    sqlserver::schema_ref(&handle, &database, schema.as_deref(), &read).await?;
-                handle
-                    .list_children_for_read(
-                        Some(parent),
-                        &sqlserver::table_filter(None),
-                        &PageRequest {
-                            page_size,
-                            page_token: None,
-                        },
-                        &read,
-                    )
-                    .await
-            })
+            .run_metadata_on_profile(
+                &profile,
+                cancellation,
+                deadline,
+                move |handle, read| async move {
+                    let parent =
+                        sqlserver::schema_ref(&handle, &database, schema.as_deref(), &read).await?;
+                    handle
+                        .list_children_for_read(
+                            Some(parent),
+                            &sqlserver::table_filter(None),
+                            &PageRequest {
+                                page_size,
+                                page_token: None,
+                            },
+                            &read,
+                        )
+                        .await
+                },
+            )
             .await?
     } else {
         access

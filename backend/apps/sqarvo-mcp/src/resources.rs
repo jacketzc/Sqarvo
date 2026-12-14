@@ -62,7 +62,7 @@ use sqarvo_driver_api::{
 };
 use tokio_util::sync::CancellationToken;
 
-use crate::access::{AccessService, OperationType};
+use crate::access::AccessService;
 use crate::tools::schema::{
     ColumnDetail, GET_DATABASE_SCHEMA_TOOL_NAME, PrimaryKeyColumnView, primary_key_columns,
     read_table_columns, schema_discovery_token, sqlserver,
@@ -563,13 +563,10 @@ where
     F: Fn(SessionHandle, Option<MetadataRead>) -> Fut + Send + Sync + 'static,
     Fut: std::future::Future<Output = Result<T>> + Send + 'static,
 {
-    let profile = access
-        .guard()
-        .authorize_profile(OperationType::Read, alias)
-        .await?;
+    let (profile, deadline) = access.authorize_metadata(alias, cancellation).await?;
     if profile.params.driver_id.as_str() == crate::policy::sqlserver::DRIVER_ID {
         access
-            .run_metadata_on_profile(&profile, cancellation, move |handle, id| {
+            .run_metadata_on_profile(&profile, cancellation, deadline, move |handle, id| {
                 read(handle, Some(id))
             })
             .await

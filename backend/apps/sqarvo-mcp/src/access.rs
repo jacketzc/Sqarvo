@@ -1105,7 +1105,7 @@ impl AccessService {
         scope: DriverScope,
         check: &(impl Fn() -> Result<()> + Sync),
     ) -> Result<LeasedSession> {
-        let _connect = slot.connect.lock().await;
+        let connect_guard = slot.connect.lock().await;
         check()?;
         self.guard.reauthorize_read(profile, scope).await?;
         self.require_current_slot(profile, slot)?;
@@ -1116,9 +1116,26 @@ impl AccessService {
             self.require_current_slot(profile, slot)?;
             self.connect_profile(profile, slot, permit, check).await?
         };
-        self.guard.reauthorize_read(profile, scope).await?;
-        self.require_current_slot(profile, slot)?;
-        check()?;
+        let authorized = self
+            .guard
+            .reauthorize_read(profile, scope)
+            .await
+            .and_then(|()| self.require_current_slot(profile, slot))
+            .and_then(|()| check());
+        if let Err(error) = authorized {
+            let summary = lease.handle.summary().clone();
+            drop(lease);
+            drop(connect_guard);
+            if profile.params.driver_id.as_str() == crate::policy::sqlserver::DRIVER_ID {
+                self.settle_retired_sqlserver_session(
+                    profile,
+                    &summary.session_id,
+                    &summary.connection_id,
+                )
+                .await;
+            }
+            return Err(error);
+        }
         Ok(lease)
     }
 
@@ -1160,15 +1177,7 @@ impl AccessService {
                 return Err(error);
             }
         };
-        if let Err(error) = check() {
-            if let Some(cached) = pending.cached.take()
-                && let Some(cleanup) = self.guard.retire_session(cached)
-            {
-                let _ = cleanup.await;
-            }
-            return Err(error);
-        }
-        let orphan = {
+        let published = check().and_then(|()| {
             // Publish only while this slot belongs to the active registry.
             let slots = self.guard.slots();
             if slots
@@ -1177,16 +1186,21 @@ impl AccessService {
             {
                 let cached = pending.cached.take().ok_or_else(profile_changed)?;
                 slot.mark_connected(cached);
-                None
+                Ok(())
             } else {
-                pending.cached.take()
+                Err(profile_changed())
             }
-        };
-        if let Some(cached) = orphan {
-            if let Some(cleanup) = self.guard.retire_session(cached) {
-                let _ = cleanup.await;
+        });
+        if let Err(error) = published {
+            // The guarded MySQL/PostgreSQL pending session transfers its permit
+            // in Drop. The SQL Server native worker waits for physical closure.
+            if profile.params.driver_id.as_str() == crate::policy::sqlserver::DRIVER_ID
+                && let Some(cached) = pending.cached.take()
+            {
+                self.queries.remove_session(&cached.session_id);
+                close_unsettled_session(&self.sessions, cached.connection_id, None).await;
             }
-            return Err(profile_changed());
+            return Err(error);
         }
         tracing::info!(%profile_id, driver = %profile.params.driver_id, "Established a database connection on demand");
         self.cached_handle(slot).await.ok_or_else(profile_changed)
@@ -1505,6 +1519,16 @@ impl AccessService {
         F: FnOnce(SessionHandle, MetadataRead) -> Fut + Send + 'static,
         Fut: std::future::Future<Output = Result<T>> + Send + 'static,
     {
+        let (profile, deadline) = self.authorize_metadata(alias, cancellation).await?;
+        self.run_metadata_on_profile(&profile, cancellation, deadline, operation)
+            .await
+    }
+
+    pub(crate) async fn authorize_metadata(
+        &self,
+        alias: &str,
+        cancellation: &CancellationToken,
+    ) -> Result<(ConnectionProfile, tokio::time::Instant)> {
         let deadline = tokio::time::Instant::now() + self.limits().query_timeout;
         let profile = tokio::select! {
             biased;
@@ -1512,27 +1536,10 @@ impl AccessService {
             result = tokio::time::timeout_at(deadline, self.guard.authorize_profile(OperationType::Read, alias)) =>
                 result.map_err(|_| metadata_timeout())?.map_err(|error| sanitize_metadata_error(&error))?,
         };
-        self.metadata_on_profile_and_deadline(&profile, cancellation, deadline, operation)
-            .await
+        Ok((profile, deadline))
     }
 
     pub(crate) async fn run_metadata_on_profile<T, F, Fut>(
-        &self,
-        profile: &ConnectionProfile,
-        cancellation: &CancellationToken,
-        operation: F,
-    ) -> Result<T>
-    where
-        T: Send + 'static,
-        F: FnOnce(SessionHandle, MetadataRead) -> Fut + Send + 'static,
-        Fut: std::future::Future<Output = Result<T>> + Send + 'static,
-    {
-        let deadline = tokio::time::Instant::now() + self.limits().query_timeout;
-        self.metadata_on_profile_and_deadline(profile, cancellation, deadline, operation)
-            .await
-    }
-
-    async fn metadata_on_profile_and_deadline<T, F, Fut>(
         &self,
         profile: &ConnectionProfile,
         cancellation: &CancellationToken,
@@ -1791,11 +1798,7 @@ impl AccessService {
         // A concurrent profile revision can remove the cache slot first. The
         // original connection identity still joins the manager's native close.
         self.queries.remove_session(session_id);
-        if let Err(error) = self.sessions.disconnect(connection_id).await
-            && error.code() != ErrorCode::SESSION_NOT_FOUND
-        {
-            tracing::debug!(code = %error.code(), "SQL Server session closure is unconfirmed");
-        }
+        close_unsettled_session(&self.sessions, *connection_id, None).await;
     }
 
     /// 取一个进程级并发许可；满了就排队等待（不是失败）。
