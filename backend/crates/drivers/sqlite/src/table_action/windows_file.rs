@@ -18,6 +18,18 @@ struct FileIdInfo {
 }
 
 const FILE_ID_INFO: i32 = 18;
+const FILE_STANDARD_INFO: i32 = 1;
+
+#[derive(Default)]
+#[repr(C)]
+struct FileStandardInfo {
+    allocation_size: i64,
+    end_of_file: i64,
+    number_of_links: u32,
+    delete_pending: u8,
+    directory: u8,
+}
+
 const FILE_READ_ATTRIBUTES: u32 = 0x80;
 const FILE_SHARE_READ_WRITE: u32 = 0x3;
 
@@ -65,6 +77,46 @@ pub(super) fn verified_domain(
     catalog: &str,
     path: &str,
 ) -> Option<String> {
+    let (opened, _) = verified_file(connection, catalog, path)?;
+    Some(format!(
+        "sqlite:win32:{:016x}:{:032x}",
+        opened.volume_serial_number,
+        u128::from_be_bytes(opened.file_id)
+    ))
+}
+
+// The main file ID still identifies editor conflicts across aliases. It cannot
+// prove that two paths share the same -wal and -shm locks for a destructive write.
+pub(super) fn verified_write_target(connection: &Connection) -> bool {
+    let Some((_, file)) = connection
+        .path()
+        .and_then(|path| verified_file(connection, "main", path))
+    else {
+        return false;
+    };
+    let mut info = FileStandardInfo::default();
+    let Ok(size) = u32::try_from(size_of::<FileStandardInfo>()) else {
+        return false;
+    };
+    // SAFETY: The verified File owns this handle for the full call. The output
+    // buffer matches the Win32 FILE_STANDARD_INFO layout and length.
+    #[allow(unsafe_code)]
+    let ok = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FILE_STANDARD_INFO,
+            ptr::from_mut(&mut info).cast(),
+            size,
+        )
+    };
+    ok != 0 && info.number_of_links == 1 && info.delete_pending == 0 && info.directory == 0
+}
+
+fn verified_file(
+    connection: &Connection,
+    catalog: &str,
+    path: &str,
+) -> Option<(FileIdInfo, std::fs::File)> {
     if !Path::new(path).is_absolute() {
         return None;
     }
@@ -114,11 +166,7 @@ pub(super) fn verified_domain(
     if file_id(reopened.as_raw_handle())? != opened {
         return None;
     }
-    Some(format!(
-        "sqlite:win32:{:016x}:{:032x}",
-        opened.volume_serial_number,
-        u128::from_be_bytes(opened.file_id)
-    ))
+    Some((opened, reopened))
 }
 
 #[cfg(test)]
@@ -138,7 +186,7 @@ mod tests {
         std::fs::hard_link(&original, &alias).unwrap();
 
         let domain = verified_domain(&connection, "main", original.to_str().unwrap()).unwrap();
-        let independent = Connection::open(&original).unwrap();
+        let independent = Connection::open(&alias).unwrap();
         assert_eq!(
             verified_domain(&independent, "main", independent.path().unwrap()).as_ref(),
             Some(&domain)
@@ -150,12 +198,73 @@ mod tests {
         let write =
             rusqlite::Transaction::new_unchecked(&connection, TransactionBehavior::Immediate)
                 .unwrap();
-        verify_main_file(&write).unwrap();
-        assert!(
-            independent
-                .execute_batch("PRAGMA busy_timeout=0; BEGIN IMMEDIATE")
-                .is_err()
+        let busy = independent
+            .execute_batch("PRAGMA busy_timeout=0; BEGIN IMMEDIATE")
+            .unwrap_err();
+        assert_eq!(busy.sqlite_error_code(), Some(ffi::ErrorCode::DatabaseBusy));
+        assert!(independent.is_autocommit());
+        write.rollback().unwrap();
+        assert!(connection.is_autocommit());
+    }
+
+    #[test]
+    fn windows_file_domain_rejects_wal_aliases_before_delete() {
+        let dir = tempfile::tempdir().unwrap();
+        let original = dir.path().join("original.sqlite");
+        let alias = dir.path().join("alias.sqlite");
+        let writer = Connection::open(&original).unwrap();
+        let mode: String = writer
+            .query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(mode, "wal");
+        writer
+            .execute_batch(
+                "PRAGMA foreign_keys=ON; CREATE TABLE target(id INTEGER);
+                 INSERT INTO target VALUES(42); PRAGMA wal_checkpoint(TRUNCATE)",
+            )
+            .unwrap();
+        std::fs::hard_link(&original, &alias).unwrap();
+        let other = Connection::open(&alias).unwrap();
+        other
+            .execute_batch("PRAGMA foreign_keys=ON; PRAGMA busy_timeout=0")
+            .unwrap();
+        let mode: String = other
+            .query_row("PRAGMA journal_mode", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(mode, "wal");
+        let object = ObjectRef {
+            session_id: SessionId::new(),
+            qualified_name: QualifiedName::new(Some("main".into()), None, "target"),
+            kind: ObjectKind::Table,
+        };
+        let empty =
+            |db: &Connection| execute(db, EditTransaction::None, &object, TableAction::Empty, &[]);
+        writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+        assert!(main_write_transaction(&writer));
+        let error = empty(&other).unwrap_err();
+        assert_eq!(error.code(), ErrorCode::CAPABILITY_UNSUPPORTED);
+        assert!(other.is_autocommit());
+        assert!(main_write_transaction(&writer));
+        writer.execute_batch("ROLLBACK").unwrap();
+        assert_eq!(
+            empty(&writer).unwrap_err().code(),
+            ErrorCode::CAPABILITY_UNSUPPORTED
         );
+        for db in [&writer, &other] {
+            assert!(db.is_autocommit());
+            let value: i64 = db
+                .query_row("SELECT id FROM target", [], |row| row.get(0))
+                .unwrap();
+            assert_eq!(value, 42);
+        }
+        drop(other);
+        std::fs::remove_file(&alias).unwrap();
+        empty(&writer).unwrap();
+        assert!(writer.is_autocommit());
+        let count: i64 = writer
+            .query_row("SELECT count(*) FROM target", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(count, 0);
     }
 
     #[test]

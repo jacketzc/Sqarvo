@@ -156,10 +156,7 @@ fn verify_main_file(connection: &Connection) -> Result<()> {
 fn verify_main_file(connection: &Connection) -> Result<()> {
     #[cfg(windows)]
     if windows_file::main_write_transaction(connection)
-        && connection
-            .path()
-            .and_then(|path| file_domain(connection, "main", path))
-            .is_some()
+        && windows_file::verified_write_target(connection)
     {
         return Ok(());
     }
