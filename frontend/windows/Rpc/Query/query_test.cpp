@@ -5,11 +5,9 @@
 #include <windows.h>
 #include <array>
 #include <charconv>
-#include <cstring>
+#include <filesystem>
 #include <iostream>
 #include <string_view>
-
-
 
 using namespace sqarvo::rpc;
 namespace api = sqarvo::services::v1;
@@ -76,6 +74,52 @@ void fixture(const std::shared_ptr<const LocalClient>& client, const std::string
     throw std::runtime_error("Closed cursor was still readable");
 }
 
+std::string database_path(const wchar_t* argument) {
+    const std::filesystem::path path(argument);
+    const auto root = path.root_name().native();
+    check(path.is_absolute() && root.size() == 2 && root.back() == L':' &&
+          path.native().find(L':', 2) == std::wstring::npos && path.has_filename());
+    const auto drive = GetDriveTypeW(path.root_path().c_str());
+    check(drive == DRIVE_FIXED || drive == DRIVE_RAMDISK);
+    check(GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES &&
+          GetLastError() == ERROR_FILE_NOT_FOUND);
+    const auto utf8 = path.u8string();
+    return {utf8.begin(), utf8.end()};
+}
+
+void check_cancel_and_failure(const std::shared_ptr<const LocalClient>& client,
+                              const std::string& session) {
+    api::ExecuteQueryRequest request;
+    request.set_session_id(session);
+    request.set_auto_commit(true);
+    request.set_max_rows_per_batch(1);
+    request.set_sql("SELECT 21 UNION ALL SELECT 22");
+    Query query(client, request);
+    const auto published = take<api::ExecuteQueryResponse>(query);
+    check(published.has_more());
+    query.cancel();
+    query.cancel();
+    const auto cancelled = take<QuerySettlement>(query);
+    check(cancelled.reason == QuerySettlement::Reason::cancelled &&
+          !cancelled.query_id.empty() && cancelled.query_id == published.query_id() &&
+          !cancelled.execute_unconfirmed && !cancelled.operation_error &&
+          !cancelled.cancel_error && !cancelled.close_error);
+    check(!query.fetch(published.statements(0).statement_index()) &&
+          !query.take() && published.rows_size() == 1 &&
+          published.rows(0).values(0).int64_value() == 21);
+
+    request.set_sql("SELECT FROM");
+    Query failing(client, std::move(request));
+    const auto failed = take<QuerySettlement>(failing);
+    check(failed.reason == QuerySettlement::Reason::failed && failed.operation_error &&
+          failed.query_id.empty() && !failing.fetch(0) && !failing.take());
+    try {
+        std::rethrow_exception(failed.operation_error);
+    } catch (const RpcError& error) {
+        check(error.status() != grpc::StatusCode::OK);
+    }
+}
+
 struct Token {
     std::array<char, 258> bytes{};
     ~Token() { SecureZeroMemory(bytes.data(), bytes.size()); }
@@ -83,9 +127,9 @@ struct Token {
 
 } // namespace
 
-int main(int argc, char** argv) {
+int wmain(int argc, wchar_t** argv) {
     try {
-        if (argc == 2 && std::string_view(argv[1]) == "--offline") {
+        if (argc == 2 && std::wstring_view(argv[1]) == L"--offline") {
             try {
                 Query invalid(nullptr, {});
             } catch (const std::invalid_argument&) {
@@ -95,13 +139,18 @@ int main(int argc, char** argv) {
             return 1;
         }
 
-        if (argc != 3 || std::string_view(argv[1]) != "--isolated-sqlite") {
-            std::cerr << "Usage: sqarvo_query_test --isolated-sqlite PORT < fixture-token\n";
+        if (argc != 4 || std::wstring_view(argv[1]) != L"--isolated-sqlite") {
+            std::cerr << "Usage: sqarvo_query_test --isolated-sqlite PORT DATABASE < fixture-token\n";
             return 2;
         }
+        const auto path = database_path(argv[3]);
+        const std::wstring_view wide_port(argv[2]);
+        check(!wide_port.empty() && wide_port.size() <= 5 &&
+              wide_port.find_first_not_of(L"0123456789") == std::wstring_view::npos);
+        const std::string port_text(wide_port.begin(), wide_port.end());
         std::uint16_t port{};
-        const auto end = argv[2] + std::strlen(argv[2]);
-        const auto [ptr, error] = std::from_chars(argv[2], end, port);
+        const auto end = port_text.data() + port_text.size();
+        const auto [ptr, error] = std::from_chars(port_text.data(), end, port);
         check(error == std::errc{} && ptr == end && port != 0);
         std::shared_ptr<const LocalClient> client;
         {
@@ -113,12 +162,13 @@ int main(int argc, char** argv) {
         check(client->version({}).protocol_version() == "v1");
         api::ConnectRequest connect;
         connect.mutable_params()->set_driver_id("sqlite");
-        connect.mutable_params()->set_host(":memory:");
+        connect.mutable_params()->set_host(path);
         const auto connection = client->connect(connect);
         api::DisconnectRequest disconnect;
         disconnect.set_connection_id(connection.connection_id());
         try {
             fixture(client, connection.session_id());
+            check_cancel_and_failure(client, connection.session_id());
         } catch (...) {
             try {
                 client->disconnect(disconnect);
@@ -128,7 +178,7 @@ int main(int argc, char** argv) {
             throw;
         }
         client->disconnect(disconnect);
-        std::cout << "PASS typed SQLite batches, multi-result routing and cursor close\n";
+        std::cout << "PASS typed SQLite batches, multi-result routing, cursor close, cancel and error settlement\n";
         return 0;
     } catch (const RpcError& error) {
         std::cerr << "FAIL RPC status " << static_cast<int>(error.status()) << '\n';

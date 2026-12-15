@@ -29,9 +29,12 @@ validation and requires no endpoint.
 
 Proxy must supply a verified disposable loopback backend in an isolated test
 environment with no access to personal config, credentials or product
-endpoints. Run sqarvo_query_test --isolated-sqlite PORT and provide the disposable
-fixture token as one line via redirected stdin. The executable never starts a
-backend or discovers an endpoint. It connects to SQLite :memory:, reads across
-two result sets, closes with an unread batch remaining, verifies that fetching
-the closed cursor fails, and disconnects. Exit 0 indicates success, 1 is a
-test failure, and 2 indicates incorrect invocation.
+endpoints. Run sqarvo_query_test --isolated-sqlite PORT DATABASE and provide the
+disposable fixture token as one line via redirected stdin. DATABASE must be a
+new absolute path in the fixture's existing temporary directory on a local
+drive. Unicode paths are accepted. The executable never starts a backend or
+discovers an endpoint. It uses the supplied SQLite database to check typed
+batches across two result sets, closure with unread rows, cursor rejection
+after closure, cancellation with a previously delivered batch, and failed
+query settlement. It disconnects before exiting. Exit 0 indicates success,
+1 is a test failure, and 2 indicates incorrect invocation.
