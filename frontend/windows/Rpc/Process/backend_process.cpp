@@ -3,6 +3,7 @@
 #include <sddl.h>
 #include <objbase.h>
 
+#include <cstdint>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -99,36 +100,49 @@ BackendProcess::BackendProcess(const std::filesystem::path& install_directory,
     if (!SetInformationJobObject(job.get(), JobObjectExtendedLimitInformation, &limits, sizeof(limits)))
         fail("Configure companion Job");
 
+    Handle shutdown(CreateEventW(nullptr, TRUE, FALSE, nullptr));
+    if (!shutdown) fail("Create companion shutdown event");
+    HANDLE inherited{};
+    const auto self = GetCurrentProcess();
+    if (!DuplicateHandle(self, shutdown.get(), self, &inherited, SYNCHRONIZE, TRUE, 0))
+        fail("Duplicate companion shutdown event");
+    Handle child_event(inherited);
+
     // Assign at creation, so even a launcher crash cannot strand a suspended child.
     SIZE_T bytes{};
-    if (InitializeProcThreadAttributeList(nullptr, 1, 0, &bytes) ||
+    if (InitializeProcThreadAttributeList(nullptr, 2, 0, &bytes) ||
         GetLastError() != ERROR_INSUFFICIENT_BUFFER) fail("Size process attributes");
     std::vector<unsigned char> storage(bytes);
     auto list = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(storage.data());
-    if (!InitializeProcThreadAttributeList(list, 1, 0, &bytes)) fail("Initialize process attributes");
+    if (!InitializeProcThreadAttributeList(list, 2, 0, &bytes)) fail("Initialize process attributes");
     std::unique_ptr<std::remove_pointer_t<LPPROC_THREAD_ATTRIBUTE_LIST>, DeleteAttributes> attributes(list);
     auto job_handle = job.get();
     if (!UpdateProcThreadAttribute(list, 0, PROC_THREAD_ATTRIBUTE_JOB_LIST, &job_handle,
                                    sizeof(job_handle), nullptr, nullptr)) fail("Set companion Job attribute");
+    if (!UpdateProcThreadAttribute(list, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, &inherited,
+                                   sizeof(inherited), nullptr, nullptr)) fail("Set companion handle list");
 
     directory_ = create_private_directory(runtime);
     const auto endpoint = directory_ / endpoint_filename();
     std::wstring command = L"\"" + binary.native() + L"\" --listen 127.0.0.1:0 --endpoint-file \"" +
-                           endpoint.native() + L"\" --parent-pid " + std::to_wstring(GetCurrentProcessId());
+                           endpoint.native() + L"\" --parent-pid " + std::to_wstring(GetCurrentProcessId()) +
+                           L" --shutdown-event " + std::to_wstring(reinterpret_cast<std::uintptr_t>(inherited));
     STARTUPINFOEXW startup{};
     startup.StartupInfo.cb = sizeof(startup);
     startup.lpAttributeList = list;
     PROCESS_INFORMATION child{};
-    if (!CreateProcessW(binary.c_str(), command.data(), nullptr, nullptr, FALSE,
+    if (!CreateProcessW(binary.c_str(), command.data(), nullptr, nullptr, TRUE,
                         CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT, nullptr,
                         install.c_str(), &startup.StartupInfo, &child)) fail("Start companion");
     CloseHandle(child.hThread);
     process_ = child.hProcess;
     job_ = job.release();
+    shutdown_event_ = shutdown.release();
 }
 
 BackendProcess::~BackendProcess() {
     if (job_) CloseHandle(job_);
+    CloseHandle(shutdown_event_);
     CloseHandle(process_);
 }
 
@@ -145,11 +159,24 @@ BackendProcess::StopResult BackendProcess::stop(DWORD grace_ms) noexcept {
         }
         return stop_result_;
     }
-    const auto wait = WaitForSingleObject(process_, timeout);
+    auto wait = WaitForSingleObject(process_, 0);
+    if (wait == WAIT_TIMEOUT && SetEvent(shutdown_event_)) {
+        wait = WaitForSingleObject(process_, timeout);
+    }
+
+    StopResult outcome = StopResult::unconfirmed;
+    if (wait == WAIT_OBJECT_0) {
+        DWORD code{};
+        if (!GetExitCodeProcess(process_, &code)) return outcome;
+        outcome = code == 0 ? StopResult::exited : StopResult::failed;
+    }
     if (!CloseHandle(job_)) return StopResult::unconfirmed;
     job_ = nullptr;
-    if (wait == WAIT_OBJECT_0) stop_result_ = StopResult::exited;
-    else if (WaitForSingleObject(process_, 5000) == WAIT_OBJECT_0) stop_result_ = StopResult::forced;
+    if (outcome == StopResult::unconfirmed &&
+        WaitForSingleObject(process_, 5000) == WAIT_OBJECT_0) {
+        outcome = StopResult::forced;
+    }
+    stop_result_ = outcome;
     return stop_result_;
 }
 

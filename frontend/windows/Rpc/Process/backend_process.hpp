@@ -14,6 +14,7 @@ public:
     // a fresh private child of runtime_root. The backend publishes its endpoint.
     BackendProcess(const std::filesystem::path& install_directory,
                    const std::filesystem::path& runtime_root);
+    // Emergency teardown closes the Job without signaling or waiting.
     ~BackendProcess();
     BackendProcess(const BackendProcess&) = delete;
     BackendProcess& operator=(const BackendProcess&) = delete;
@@ -24,17 +25,18 @@ public:
     std::wstring_view endpoint_filename() const noexcept { return L"endpoint.json"; }
     bool running() const noexcept;
 
-    enum class StopResult { exited, forced, unconfirmed };
+    enum class StopResult { exited, failed, forced, unconfirmed };
 
     // Call after cancelling requests and releasing queries, cursors and sessions.
-    // The headless backend has no stop RPC. This waits for an exit already in
-    // progress, then closes this instance's Job as a bounded fallback.
+    // Signals this instance, then waits for exit. Only exit code zero is a
+    // successful exit. A timeout falls back to closing the instance Job.
     StopResult stop(DWORD grace_ms) noexcept;
 
 private:
     std::filesystem::path directory_;
     HANDLE process_{};
     HANDLE job_{};
+    HANDLE shutdown_event_{};
     StopResult stop_result_{StopResult::unconfirmed};
 };
 

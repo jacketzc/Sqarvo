@@ -140,16 +140,29 @@ int wmain(int argc, wchar_t** argv) {
         require(wait == WAIT_OBJECT_0, "Job close failed to reap second fixture");
         require(first.running(), "Job close affected other fixture");
 
-        require(bool(std::ofstream(first.launch_directory() / L"exit") << "exit"), "signal fixture exit");
         require(first.stop(5000) == BackendProcess::StopResult::exited, "expected natural fixture exit");
         DWORD code{};
         require(GetExitCodeProcess(first.child_process(), &code) && code == 0, "fixture exit code");
         require(first.stop(0) == BackendProcess::StopResult::exited, "stop must be repeatable");
 
+        BackendProcess peer(argv[1], argv[2]);
+        ready(peer);
+        BackendProcess failing(argv[1], argv[2]);
+        ready(failing);
+        require(bool(std::ofstream(failing.launch_directory() / L"fail") << "fail"), "select failure mode");
+        require(failing.stop(5000) == BackendProcess::StopResult::failed, "nonzero exit treated as success");
+        require(GetExitCodeProcess(failing.child_process(), &code) && code == 17, "unexpected failure code");
+        require(failing.stop(0) == BackendProcess::StopResult::failed, "failure must be repeatable");
+        require(peer.running(), "stop affected peer fixture");
+
         BackendProcess hung(argv[1], argv[2]);
         ready(hung);
-        require(hung.stop(0) == BackendProcess::StopResult::forced, "expected Job fallback");
+        require(bool(std::ofstream(hung.launch_directory() / L"hang") << "hang"), "select hung mode");
+        require(hung.stop(100) == BackendProcess::StopResult::forced, "expected Job fallback");
         require(!hung.running(), "fixture survived fallback");
+        require(hung.stop(0) == BackendProcess::StopResult::forced, "fallback must be repeatable");
+        require(peer.running(), "fallback affected peer fixture");
+        require(peer.stop(5000) == BackendProcess::StopResult::exited, "peer did not stop independently");
 
         std::cout << "PASS relative path, private DACL, independent instances, natural exit, Job fallback and launcher crash isolation\n";
         return 0;
