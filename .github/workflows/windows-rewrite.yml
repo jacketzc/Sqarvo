@@ -9,7 +9,8 @@ permissions:
 jobs:
   build-and-test:
     runs-on: windows-2022
-    timeout-minutes: 120
+    # A cold vcpkg build took 2.7 hours before the backend build and tests.
+    timeout-minutes: 300
     defaults:
       run:
         shell: pwsh
