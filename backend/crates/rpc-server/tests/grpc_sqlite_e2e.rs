@@ -1833,20 +1833,23 @@ async fn windows_cpp_query_lifecycle() {
     input.write_all(b"\n").await.expect("结束握手");
     let output = child.stdout.take().expect("查询事件管道");
     let mut lines = BufReader::new(output.take(8192)).lines();
-    let mut started = false;
-    let mut drained = false;
+    let mut scenarios = ["cancel", "close", "timeout"].into_iter();
+    let mut pending = None;
     let status = tokio::time::timeout(Duration::from_secs(60), async {
         while let Some(line) = lines.next_line().await.expect("读取查询事件") {
-            if let Some(session) = line.strip_prefix("FETCH ") {
-                assert!(!started);
+            if let Some(event) = line.strip_prefix("FETCH ") {
+                assert!(pending.is_none());
+                let (scenario, session) = event.split_once(' ').expect("续批场景与会话");
+                let expected = scenarios.next().expect("额外的续批场景");
+                assert_eq!(scenario, expected);
                 wait_for_fetch(&server, session).await;
-                started = true;
+                pending = Some(expected);
                 input.write_all(b"READY\n").await.expect("应答在途请求");
             } else if line == "DRAIN" {
-                assert!(started && !drained);
+                let scenario = pending.take().expect("尚未确认在途请求");
                 assert_eq!(server.sessions.active_count().await, 1);
                 assert_eq!(server.queries.active(), 0, "断开前尚有查询登记");
-                drained = true;
+                eprintln!("已验证续批 {scenario} 后同一会话可用、查询登记清空");
                 input.write_all(b"READY\n").await.expect("核对查询清理");
             }
         }
@@ -1854,7 +1857,10 @@ async fn windows_cpp_query_lifecycle() {
     })
     .await
     .expect("查询客户端超时");
-    assert!(drained, "未验证在途取消与断开前查询登记");
+    assert!(
+        pending.is_none() && scenarios.next().is_none(),
+        "续批场景未完成"
+    );
     assert!(status.success(), "查询客户端返回 {status}");
     assert_eq!(server.sessions.active_count().await, 0, "会话未释放");
     assert_eq!(server.queries.active(), 0, "查询登记未清空");
