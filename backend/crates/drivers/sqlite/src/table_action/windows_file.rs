@@ -3,7 +3,10 @@
 use std::ffi::{CStr, CString, c_void};
 use std::fs::OpenOptions;
 use std::mem::size_of;
-use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+use std::os::windows::{
+    fs::{MetadataExt, OpenOptionsExt},
+    io::AsRawHandle,
+};
 use std::path::Path;
 use std::ptr;
 
@@ -32,6 +35,8 @@ struct FileStandardInfo {
 
 const FILE_READ_ATTRIBUTES: u32 = 0x80;
 const FILE_SHARE_READ_WRITE: u32 = 0x3;
+const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
 
 // The bundled implementation maps win32 and win32-longpath to winIoMethod,
 // which supplies both Win32 byte-range locks and WAL shared-memory locks.
@@ -158,15 +163,33 @@ fn verified_file(
         return None;
     }
     let opened = file_id(handle)?;
+    // A file symlink does not increase NumberOfLinks. Open the last component
+    // itself so its attributes and ID cannot silently refer to its target.
     let reopened = OpenOptions::new()
         .access_mode(FILE_READ_ATTRIBUTES)
         .share_mode(FILE_SHARE_READ_WRITE)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
         .open(path)
         .ok()?;
-    if file_id(reopened.as_raw_handle())? != opened {
+    if !direct_database_name(
+        reopened.metadata().ok()?.file_attributes(),
+        Path::new(path),
+        &Path::new(path).canonicalize().ok()?,
+    ) || file_id(reopened.as_raw_handle())? != opened
+    {
         return None;
     }
     Some((opened, reopened))
+}
+
+// SQLite derives sidecar names from the filename it opened. A DOS short
+// filename can identify the same database but derive different sidecars.
+fn direct_database_name(attributes: u32, requested: &Path, resolved: &Path) -> bool {
+    attributes & FILE_ATTRIBUTE_REPARSE_POINT == 0
+        && requested
+            .file_name()
+            .zip(resolved.file_name())
+            .is_some_and(|(name, actual)| name.eq_ignore_ascii_case(actual))
 }
 
 #[cfg(test)]
@@ -176,6 +199,16 @@ mod tests {
     use rusqlite::{OpenFlags, TransactionBehavior};
     use sqarvo_common::{ErrorCode, SessionId};
     use sqarvo_driver_api::{ObjectKind, ObjectRef, QualifiedName};
+
+    #[test]
+    fn windows_file_domain_filters_reparse_and_short_names() {
+        let name = Path::new(r"C:\data\database-long.sqlite");
+        let normalized = Path::new(r"\\?\C:\data\Database-long.sqlite");
+        let short = Path::new(r"C:\data\DATABA~1.SQL");
+        assert!(direct_database_name(0x20, name, normalized));
+        assert!(!direct_database_name(0x420, name, normalized));
+        assert!(!direct_database_name(0x20, short, normalized));
+    }
 
     #[test]
     fn windows_file_domain_matches_hard_links() {
@@ -209,6 +242,16 @@ mod tests {
 
     #[test]
     fn windows_file_domain_rejects_wal_aliases_before_delete() {
+        check_wal_alias(false);
+    }
+
+    #[test]
+    #[ignore = "requires Windows file symlink creation permission"]
+    fn windows_file_domain_rejects_wal_file_symlink() {
+        check_wal_alias(true);
+    }
+
+    fn check_wal_alias(symlink: bool) {
         let dir = tempfile::tempdir().unwrap();
         let original = dir.path().join("original.sqlite");
         let alias = dir.path().join("alias.sqlite");
@@ -223,7 +266,11 @@ mod tests {
                  INSERT INTO target VALUES(42); PRAGMA wal_checkpoint(TRUNCATE)",
             )
             .unwrap();
-        std::fs::hard_link(&original, &alias).unwrap();
+        if symlink {
+            std::os::windows::fs::symlink_file(&original, &alias).unwrap();
+        } else {
+            std::fs::hard_link(&original, &alias).unwrap();
+        }
         let other = Connection::open(&alias).unwrap();
         other
             .execute_batch("PRAGMA foreign_keys=ON; PRAGMA busy_timeout=0")
@@ -246,10 +293,12 @@ mod tests {
         assert!(other.is_autocommit());
         assert!(main_write_transaction(&writer));
         writer.execute_batch("ROLLBACK").unwrap();
-        assert_eq!(
-            empty(&writer).unwrap_err().code(),
-            ErrorCode::CAPABILITY_UNSUPPORTED
-        );
+        if !symlink {
+            assert_eq!(
+                empty(&writer).unwrap_err().code(),
+                ErrorCode::CAPABILITY_UNSUPPORTED
+            );
+        }
         for db in [&writer, &other] {
             assert!(db.is_autocommit());
             let value: i64 = db
