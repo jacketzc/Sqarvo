@@ -526,7 +526,7 @@ async fn shutdown_signal(
 
 #[cfg(windows)]
 async fn wait_shutdown_event(event: Option<shutdown_event::ShutdownEvent>) -> ShutdownReason {
-    if let Some(event) = event {
+    if let Some(mut event) = event {
         loop {
             match event.is_signaled() {
                 Some(true) => return ShutdownReason::LauncherEvent,
