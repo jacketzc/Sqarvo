@@ -599,6 +599,7 @@ evidence = "隔离 q1_mariadb_table_data_probe.py 用真实 MyISAM 表验证能�
 
 [[component]]
 id = "data_page.grid"
+platform_notes.windows = "重写线的独立验收配置用 WinUI ScrollViewer 和双轴控件池验证合成数据。真实表浏览、完整网格 Provider 和分页仍待接入。"
 parent = "data_page"
 display_name = "数据网格（表格外框 · 行号列 · 表头 · 数据行）"
 kind = "container"
@@ -692,6 +693,7 @@ evidence = "隔离 test_25_data_page_clipboard.py 验证网格 Ctrl+C/V、Shift+
 
 [[component]]
 id = "data_page.grid.header"
+platform_notes.windows = "网格宿主按逻辑列提供可访问名称，列宽拖动使用原生指针捕获。独立夹具尚未验证真实指针反拖及产品排序。"
 parent = "data_page.grid"
 display_name = "列头（列名 · 原始类型 · 排序标记）"
 kind = "row"
@@ -778,6 +780,7 @@ evidence = "隔离 test_25_data_page_clipboard.py 实际右击未选及已选行
 
 [[component]]
 id = "data_page.grid.cell"
+platform_notes.windows = "独立夹具复用原生交互控件，按逻辑地址恢复选区与草稿。仅验证 TSV 内容，尚未接入系统剪贴板或真实数据提交。"
 parent = "data_page.grid"
 display_name = "数据单元格（值 · NULL / 空串 · 脏色）"
 kind = "cell"
