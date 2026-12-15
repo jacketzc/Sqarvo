@@ -120,6 +120,62 @@ void check_cancel_and_failure(const std::shared_ptr<const LocalClient>& client,
     }
 }
 
+void await_ready() {
+    std::array<char, 8> reply{};
+    check(static_cast<bool>(std::cin.getline(reply.data(), reply.size())) &&
+          std::string_view(reply.data()) == "READY");
+}
+
+void check_inflight_cancel(const std::shared_ptr<const LocalClient>& client,
+                           const std::string& session) {
+    api::ExecuteQueryRequest request;
+    request.set_session_id(session);
+    request.set_auto_commit(true);
+    for (const auto* sql : {"CREATE TABLE slow_fetch(id INTEGER PRIMARY KEY)",
+                            "INSERT INTO slow_fetch VALUES (1), (2), (3)"}) {
+        request.set_sql(sql);
+        api::CloseQueryRequest close;
+        close.set_query_id(client->execute(request).query_id());
+        check(!close.query_id().empty());
+        client->close(close);
+    }
+
+    // SQLite reads one row ahead. Only the continuation reaches the slow row.
+    request.set_max_rows_per_batch(1);
+    request.set_sql(R"(
+        SELECT CASE WHEN id = 3 THEN (
+            WITH RECURSIVE numbers(n) AS (
+                VALUES (1) UNION ALL SELECT n + 1 FROM numbers WHERE n < 1000000000
+            ) SELECT sum(n) FROM numbers
+        ) ELSE id END FROM slow_fetch ORDER BY id
+    )");
+    Query query(client, std::move(request));
+    const auto first = take<api::ExecuteQueryResponse>(query);
+    check(!first.query_id().empty() && first.has_more() && first.statements_size() == 1);
+    const auto index = first.statements(0).statement_index();
+    check(query.fetch(index));
+    std::cout << "FETCH " << session << std::endl;
+    await_ready();
+    query.cancel();
+
+    const auto settled = take<QuerySettlement>(query);
+    check(settled.reason == QuerySettlement::Reason::cancelled &&
+          settled.query_id == first.query_id() && !settled.execute_unconfirmed &&
+          settled.operation_error && !settled.cancel_error && !settled.close_error);
+    try {
+        std::rethrow_exception(settled.operation_error);
+    } catch (const RpcError& error) {
+        // ClientContext cancellation may arrive before server error trailers.
+        check(error.status() == grpc::StatusCode::CANCELLED && !error.not_dispatched() &&
+              (error.code().empty() || error.code() == "query.cancelled"));
+    }
+    check(first.rows_size() == 1 && first.rows(0).values(0).int64_value() == 1 &&
+          !query.fetch(index) && !query.take());
+
+    std::cout << "DRAIN" << std::endl;
+    await_ready();
+}
+
 struct Token {
     std::array<char, 258> bytes{};
     ~Token() { SecureZeroMemory(bytes.data(), bytes.size()); }
@@ -169,6 +225,7 @@ int wmain(int argc, wchar_t** argv) {
         try {
             fixture(client, connection.session_id());
             check_cancel_and_failure(client, connection.session_id());
+            check_inflight_cancel(client, connection.session_id());
         } catch (...) {
             try {
                 client->disconnect(disconnect);
@@ -178,7 +235,7 @@ int wmain(int argc, wchar_t** argv) {
             throw;
         }
         client->disconnect(disconnect);
-        std::cout << "PASS typed SQLite batches, multi-result routing, cursor close, cancel and error settlement\n";
+        std::cout << "PASS typed SQLite batches, multi-result routing, cursor close, in-flight cancel and error settlement\n";
         return 0;
     } catch (const RpcError& error) {
         std::cerr << "FAIL RPC status " << static_cast<int>(error.status()) << '\n';

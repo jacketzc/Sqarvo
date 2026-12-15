@@ -120,6 +120,9 @@ void Query::run(const LocalClient& client, const api::ExecuteQueryRequest& reque
                 publish(QueryBatch{result.query_id, index, std::move(batch)});
             }
         }
+    } catch (const RpcError& error) {
+        result.execute_unconfirmed = result.execute_unconfirmed && !error.not_dispatched();
+        result.operation_error = std::current_exception();
     } catch (...) {
         result.operation_error = std::current_exception();
     }

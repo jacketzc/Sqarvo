@@ -38,3 +38,9 @@ batches across two result sets, closure with unread rows, cursor rejection
 after closure, cancellation with a previously delivered batch, and failed
 query settlement. It disconnects before exiting. Exit 0 indicates success,
 1 is a test failure, and 2 indicates incorrect invocation.
+
+After the token line, the harness must keep stdin open. On receiving
+`FETCH <session_id>`, wait until the session has a Fetch in flight, then send
+`READY` followed by a newline. On receiving `DRAIN`, confirm the same session
+is still alive and the backend query registry has zero active entries, then
+send a second `READY` line. Apply a timeout to the fixture process.
