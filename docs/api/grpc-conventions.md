@@ -5,6 +5,16 @@
 `proto/` 下的 `.proto` 文件是前后端契约的唯一事实来源。任何语言绑定必须由构建过程生成，
 生成代码不提交、不手工修改。
 
+### Windows C++ 绑定（重写工作线）
+
+使用 VS Build Tools 的 x64 C++ 工具链、CMake、Ninja 和 vcpkg。从仓库根目录运行
+`./frontend/windows/tools/build-rpc.ps1 -BuildDir <短构建目录> -Configuration Release`。
+标准构建按 `frontend/windows/vcpkg.json` 的 baseline 安装依赖，可通过 `-VcpkgRoot`
+指定 vcpkg 根目录。离线时可加 `-InstalledDir <预装根目录>`，例如 PoC 的
+`build/audit-vcpkg`，只读复用含生成工具的 `x64-windows` 安装。切换依赖来源时使用新的构建目录。
+CMake 从当前 `proto/` 生成并编译全部 C++ 消息和服务 stub，产物位于构建目录；
+CTest 校验两个元数据请求的事务保护字段编号、缺省兼容和序列化往返。
+
 ## 命名与版本
 
 - package 使用 `sqarvo.<domain>.v1`：`sqarvo.common.v1`、`sqarvo.services.v1`；
