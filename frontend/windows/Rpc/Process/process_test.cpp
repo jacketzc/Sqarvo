@@ -1,6 +1,8 @@
 #include "backend_process.hpp"
 
 #include <aclapi.h>
+#include <cstdint>
+#include <memory>
 #include <fstream>
 #include <iostream>
 #include <stdexcept>
@@ -48,11 +50,71 @@ void check_acl(const std::filesystem::path& directory) {
     require(matches, "launch DACL is not private and inheritable");
 }
 
+constexpr DWORD launcher_crash_code = 73;
+
+struct CloseHandleDeleter {
+    void operator()(HANDLE handle) const noexcept { CloseHandle(handle); }
+};
+using Handle = std::unique_ptr<void, CloseHandleDeleter>;
+
+int crash_launcher(const std::filesystem::path& fixture, const std::filesystem::path& exchange) {
+    require(SetEnvironmentVariableW(L"SQARVO_TEST_JOB_ONLY", L"1"), "set fixture mode");
+    BackendProcess child(fixture, exchange);
+    ready(child);
+
+    const auto pending = exchange / L"handle.pending";
+    const auto published = exchange / L"handle.ready";
+    const auto handle = reinterpret_cast<std::uintptr_t>(child.child_process());
+    require(bool(std::ofstream(pending) << handle), "publish child handle");
+    std::filesystem::rename(pending, published);
+    for (int attempt = 0; attempt < 500; ++attempt) {
+        if (std::filesystem::exists(exchange / L"crash")) ExitProcess(launcher_crash_code);
+        Sleep(10);
+    }
+    return 7;
+}
+
+void check_launcher_crash(const std::filesystem::path& executable,
+                          const std::filesystem::path& fixture, const BackendProcess& survivor) {
+    const auto exchange = survivor.launch_directory();
+    auto command = L"\"" + executable.native() + L"\" --crash-launcher \"" +
+        fixture.native() + L"\" \"" + exchange.native() + L"\"";
+    STARTUPINFOW startup{};
+    startup.cb = sizeof(startup);
+    PROCESS_INFORMATION info{};
+    require(CreateProcessW(executable.c_str(), command.data(), nullptr, nullptr,
+        FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &startup, &info), "start synthetic launcher");
+    Handle launcher(info.hProcess);
+    CloseHandle(info.hThread);
+
+    const auto published = exchange / L"handle.ready";
+    for (int attempt = 0; attempt < 500 && !std::filesystem::exists(published); ++attempt) {
+        require(WaitForSingleObject(launcher.get(), 10) == WAIT_TIMEOUT, "launcher exited before handshake");
+    }
+    std::uintptr_t remote{};
+    require(bool(std::ifstream(published) >> remote) && remote != 0, "read synthetic child handle");
+    HANDLE local{};
+    require(DuplicateHandle(launcher.get(), reinterpret_cast<HANDLE>(remote), GetCurrentProcess(),
+        &local, SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, 0), "retain synthetic child handle");
+    Handle child(local);
+    require(WaitForSingleObject(child.get(), 0) == WAIT_TIMEOUT, "child exited before launcher crash");
+
+    require(bool(std::ofstream(exchange / L"crash") << "exit"), "trigger synthetic launcher crash");
+    require(WaitForSingleObject(launcher.get(), 5000) == WAIT_OBJECT_0, "launcher crash timed out");
+    DWORD code{};
+    require(GetExitCodeProcess(launcher.get(), &code) && code == launcher_crash_code, "launcher exit code");
+    require(WaitForSingleObject(child.get(), 5000) == WAIT_OBJECT_0, "launcher crash left an orphan");
+    require(GetExitCodeProcess(child.get(), &code) && code != 6, "fixture escaped Job termination");
+    require(survivor.running(), "launcher crash affected the other instance");
+}
+
 } // namespace
 
 int wmain(int argc, wchar_t** argv) {
     try {
-        require(argc == 3, "expected fixture and runtime root");
+        if (argc == 4 && std::wstring_view(argv[1]) == L"--crash-launcher")
+            return crash_launcher(argv[2], argv[3]);
+        require(argc == 4, "expected fixture, runtime root, and test executable");
         bool rejected = false;
         try {
             BackendProcess relative(L"synthetic", argv[2]);
@@ -63,6 +125,7 @@ int wmain(int argc, wchar_t** argv) {
         BackendProcess first(argv[1], argv[2]);
         ready(first);
         check_acl(first.launch_directory());
+        check_launcher_crash(argv[3], argv[1], first);
 
         HANDLE observer{};
         {
@@ -88,7 +151,7 @@ int wmain(int argc, wchar_t** argv) {
         require(hung.stop(0) == BackendProcess::StopResult::forced, "expected Job fallback");
         require(!hung.running(), "fixture survived fallback");
 
-        std::cout << "PASS relative path, private DACL, independent instances, natural exit and Job fallback\n";
+        std::cout << "PASS relative path, private DACL, independent instances, natural exit, Job fallback and launcher crash isolation\n";
         return 0;
     } catch (const std::exception& error) {
         std::cerr << "FAIL " << error.what() << '\n';

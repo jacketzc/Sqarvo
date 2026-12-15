@@ -36,7 +36,6 @@ private:
     HANDLE process_{};
     HANDLE job_{};
     StopResult stop_result_{StopResult::unconfirmed};
-    bool stopped_{};
 };
 
 } // namespace sqarvo::rpc

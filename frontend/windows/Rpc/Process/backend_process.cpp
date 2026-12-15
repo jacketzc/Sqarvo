@@ -137,11 +137,17 @@ bool BackendProcess::running() const noexcept {
 }
 
 BackendProcess::StopResult BackendProcess::stop(DWORD grace_ms) noexcept {
-    if (stopped_) return stop_result_;
-    const auto wait = WaitForSingleObject(process_, grace_ms == INFINITE ? 5000 : grace_ms);
+    const DWORD timeout = grace_ms == INFINITE ? 5000 : grace_ms;
+    if (!job_) {
+        if (stop_result_ == StopResult::unconfirmed &&
+            WaitForSingleObject(process_, timeout) == WAIT_OBJECT_0) {
+            stop_result_ = StopResult::forced;
+        }
+        return stop_result_;
+    }
+    const auto wait = WaitForSingleObject(process_, timeout);
     if (!CloseHandle(job_)) return StopResult::unconfirmed;
     job_ = nullptr;
-    stopped_ = true;
     if (wait == WAIT_OBJECT_0) stop_result_ = StopResult::exited;
     else if (WaitForSingleObject(process_, 5000) == WAIT_OBJECT_0) stop_result_ = StopResult::forced;
     return stop_result_;

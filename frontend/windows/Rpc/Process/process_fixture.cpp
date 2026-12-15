@@ -15,6 +15,12 @@ int wmain(int argc, wchar_t** argv) {
     const std::filesystem::path endpoint(argv[4]);
     if (!(std::ofstream(endpoint) << "synthetic")) return 4;
     const auto signal = endpoint.parent_path() / L"exit";
+    const bool job_only = GetEnvironmentVariableW(L"SQARVO_TEST_JOB_ONLY", nullptr, 0) != 0;
+    if (job_only) {
+        Sleep(15000);
+        CloseHandle(parent);
+        return 6;
+    }
     for (int attempt = 0; attempt < 1000; ++attempt) {
         if (WaitForSingleObject(parent, 10) == WAIT_OBJECT_0 ||
             std::filesystem::exists(signal)) {

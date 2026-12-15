@@ -17,7 +17,7 @@ if(BUILD_TESTING)
     target_link_libraries(process_test PRIVATE sqarvo_backend_process)
     add_dependencies(process_test process_fixture)
     add_test(NAME companion_process COMMAND process_test "$<TARGET_FILE_DIR:process_fixture>"
-        "${CMAKE_CURRENT_BINARY_DIR}")
+        "${CMAKE_CURRENT_BINARY_DIR}" "$<TARGET_FILE:process_test>")
     set_tests_properties(companion_process PROPERTIES TIMEOUT 30)
 endif()
 
