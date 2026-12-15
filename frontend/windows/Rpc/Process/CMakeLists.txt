@@ -1,0 +1,30 @@
+cmake_minimum_required(VERSION 3.24)
+project(SqarvoWindowsProcess LANGUAGES CXX)
+
+add_library(sqarvo_backend_process STATIC backend_process.cpp)
+target_compile_features(sqarvo_backend_process PUBLIC cxx_std_20)
+target_include_directories(sqarvo_backend_process PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+target_compile_definitions(sqarvo_backend_process PUBLIC WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00)
+target_link_libraries(sqarvo_backend_process PRIVATE advapi32 ole32)
+
+include(CTest)
+if(BUILD_TESTING)
+    add_executable(process_fixture process_fixture.cpp)
+    target_compile_features(process_fixture PRIVATE cxx_std_20)
+    set_target_properties(process_fixture PROPERTIES OUTPUT_NAME sqarvo-backend
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/synthetic")
+    add_executable(process_test process_test.cpp)
+    target_link_libraries(process_test PRIVATE sqarvo_backend_process)
+    add_dependencies(process_test process_fixture)
+    add_test(NAME companion_process COMMAND process_test "$<TARGET_FILE_DIR:process_fixture>"
+        "${CMAKE_CURRENT_BINARY_DIR}")
+    set_tests_properties(companion_process PROPERTIES TIMEOUT 30)
+endif()
+
+if(MSVC)
+    target_compile_options(sqarvo_backend_process PRIVATE /W4 /WX)
+    if(BUILD_TESTING)
+        target_compile_options(process_test PRIVATE /W4 /WX)
+        target_compile_options(process_fixture PRIVATE /W4 /WX)
+    endif()
+endif()
