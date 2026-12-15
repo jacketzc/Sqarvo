@@ -49,6 +49,30 @@ inline winrt::hstring theme_svg(std::string_view bytes, winrt::Windows::UI::Colo
     }
     return document.GetXml();
 }
+inline winrt::Windows::Foundation::IAsyncOperation<winrt::Microsoft::UI::Xaml::Controls::Image>
+load_svg(std::string bytes)
+{
+    using namespace winrt::Microsoft::UI::Xaml;
+    using namespace winrt::Microsoft::UI::Xaml::Media::Imaging;
+    using namespace winrt::Windows::Storage::Streams;
+
+    InMemoryRandomAccessStream stream;
+    DataWriter writer{stream};
+    const auto* data = reinterpret_cast<const std::uint8_t*>(bytes.data());
+    writer.WriteBytes({data, data + bytes.size()});
+    co_await writer.StoreAsync();
+    writer.DetachStream();
+    stream.Seek(0);
+
+    SvgImageSource image_source;
+    if (co_await image_source.SetSourceAsync(stream) != SvgImageSourceLoadStatus::Success) {
+        throw std::runtime_error("Unable to load SVG artwork");
+    }
+    Controls::Image image;
+    image.Stretch(Media::Stretch::Uniform);
+    image.Source(image_source);
+    co_return image;
+}
 }
 
 // Call on the XAML thread with the current theme/state brush. Recreate the
@@ -59,8 +83,6 @@ make_icon(std::string id, resources::Density density,
 {
     using namespace winrt::Microsoft::UI::Xaml;
     using namespace winrt::Microsoft::UI::Xaml::Controls;
-    using namespace winrt::Microsoft::UI::Xaml::Media::Imaging;
-    using namespace winrt::Windows::Storage::Streams;
 
     const auto source = resolve_icon(id, density);
     if (!foreground) {
@@ -80,23 +102,17 @@ make_icon(std::string id, resources::Density density,
     const auto opacity = foreground.Opacity() * color.A / 255.0;
     const auto svg = detail::theme_svg(std::get<resources::Svg>(source.artwork).bytes, color);
 
-    InMemoryRandomAccessStream stream;
-    DataWriter writer{stream};
-    writer.WriteString(svg);
-    co_await writer.StoreAsync();
-    writer.DetachStream();
-    stream.Seek(0);
-
-    SvgImageSource image_source;
-    if (co_await image_source.SetSourceAsync(stream) != SvgImageSourceLoadStatus::Success) {
-        throw std::runtime_error("Unable to load symbolic SVG");
-    }
-    Image image;
+    auto image = co_await detail::load_svg(winrt::to_string(svg));
     image.Width(source.size_dips);
     image.Height(source.size_dips);
-    image.Stretch(Media::Stretch::Uniform);
     image.Opacity(opacity);
-    image.Source(image_source);
     co_return image;
+}
+
+// Call on the XAML thread. Layout comes from the SVG and the caller's container.
+inline winrt::Windows::Foundation::IAsyncOperation<winrt::Microsoft::UI::Xaml::FrameworkElement>
+make_icon(BrandLogo logo)
+{
+    co_return co_await detail::load_svg(std::string(resolve_icon(logo).bytes));
 }
 }

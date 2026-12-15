@@ -8,7 +8,7 @@
 int main(int argc, char** argv)
 {
     using namespace sqarvo;
-    if (argc != 2) {
+    if (argc != 3) {
         return 1;
     }
     const std::filesystem::path originals{argv[1]};
@@ -43,5 +43,36 @@ int main(int argc, char** argv)
         } catch (const std::invalid_argument&) {
         }
     }
-    std::cout << "PASS: catalog source selection, original SVG bytes and invalid requests\n";
+    const auto& logo = windows::resolve_icon(windows::BrandLogo{});
+    const std::filesystem::path logo_path{argv[2]};
+    std::ifstream logo_file(logo_path, std::ios::binary);
+    const std::string logo_bytes{std::istreambuf_iterator<char>{logo_file}, {}};
+    if (!logo_file || logo.filename != logo_path.filename().string() || logo.bytes != logo_bytes) {
+        return 6;
+    }
+
+    winrt::init_apartment();
+    for (const auto svg : {
+            R"(<svg><path style="fill:inherit"/></svg>)",
+            R"(<svg><path fill="inherit"/></svg>)",
+            R"(<svg><path fill="none"/></svg>)"}) {
+        try {
+            windows::detail::theme_svg(svg, {});
+            return 7;
+        } catch (const winrt::hresult_invalid_argument&) {
+        }
+    }
+    try {
+        windows::detail::theme_svg("<svg>", {});
+        return 8;
+    } catch (const winrt::hresult_error&) {
+    }
+    try {
+        windows::make_icon("objects.create", resources::Density::compact, nullptr).get();
+        return 9;
+    } catch (const winrt::hresult_invalid_argument&) {
+    }
+    winrt::uninit_apartment();
+
+    std::cout << "PASS: catalog and brand SVG bytes, invalid requests and SVG errors\n";
 }

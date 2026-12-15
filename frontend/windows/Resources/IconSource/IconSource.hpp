@@ -6,6 +6,16 @@
 #include <variant>
 
 namespace sqarvo::windows {
+struct BrandLogo {};
+
+inline const resources::Svg& resolve_icon(BrandLogo)
+{
+    if (resources::logo.bytes.empty()) {
+        throw std::logic_error("Missing brand logo artwork");
+    }
+    return resources::logo;
+}
+
 struct Glyph {
     std::string_view name;
     wchar_t code;
