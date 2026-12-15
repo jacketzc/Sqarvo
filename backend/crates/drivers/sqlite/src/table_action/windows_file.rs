@@ -216,11 +216,14 @@ fn begin_clear(uses: &mut FileUses, id: FileIdInfo) -> sqarvo_common::Result<()>
 /// replacements have been acquired, including on a partially failed script.
 #[derive(Default)]
 pub(crate) struct Attachments {
-    guards: Mutex<Vec<Reservation>>,
+    // Keep a slot even for a private or read-only database. SQLite appends
+    // exactly one new slot per ATTACH and compacts the array on DETACH.
+    guards: Mutex<Vec<Option<Reservation>>>,
 }
 
 impl Attachments {
     pub(crate) fn refresh(&self, connection: &Connection) -> sqarvo_common::Result<()> {
+        let mut previous = self.guards.lock().map_err(|_| lost_session(connection))?;
         let mut current = Vec::new();
         // SQLite slots 0 and 1 are main and temp. Only this actor steps the
         // connection. Read SQLite's actual catalogs instead of parsing SQL.
@@ -238,14 +241,28 @@ impl Attachments {
                 if (!filename.is_null() && *filename == 0)
                     || ffi::sqlite3_db_readonly(db, name) == 1
                 {
+                    current.push(None);
                     continue;
                 }
                 CStr::from_ptr(name).to_owned()
             };
             let id = opened_file(connection, &name).map(|(id, _)| id);
-            current.push(register_alias(id)?);
+            match register_alias(id) {
+                Ok(guard) => current.push(Some(guard)),
+                Err(error) => {
+                    // Undo only the new ATTACH. Bind its actual catalog name
+                    // as a value; never reconstruct or replay the user's SQL.
+                    if current.len() == previous.len()
+                        && let Ok(alias) = name.to_str()
+                        && connection.execute("DETACH DATABASE ?1", [alias]).is_ok()
+                    {
+                        return Err(error);
+                    }
+                    return Err(lost_session(connection));
+                }
+            }
         }
-        *self.guards.lock().map_err(|_| uncertain_lock())? = current;
+        *previous = current;
         Ok(())
     }
 
@@ -263,6 +280,23 @@ impl Attachments {
             }
         }
         OnExit(self)
+    }
+}
+
+// An untracked attachment cannot remain available for a later command.
+// Report transaction loss to the manager before the actor rolls back and exits.
+fn lost_session(connection: &Connection) -> sqarvo_common::Error {
+    use sqarvo_common::{Error, ErrorCode};
+    if connection.is_autocommit() {
+        Error::not_found(
+            ErrorCode::SESSION_NOT_FOUND,
+            "SQLite attachment cleanup failed; reconnect",
+        )
+    } else {
+        Error::failed_precondition(
+            ErrorCode::TRANSACTION_FAILED,
+            "SQLite attachment cleanup failed; the transaction cannot continue. Reconnect",
+        )
     }
 }
 
@@ -640,6 +674,39 @@ mod tests {
     }
 
     #[test]
+    fn windows_file_domain_failed_detach_reports_transaction_loss() {
+        use rusqlite::hooks::{AuthContext, Authorization};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("busy.sqlite");
+        let target = Connection::open(&path).unwrap();
+        let _action = reserve_write(&target).unwrap().unwrap();
+        let mut db = Connection::open_in_memory().unwrap();
+        db.execute_batch("BEGIN; CREATE TABLE staged(id INTEGER)")
+            .unwrap();
+        db.execute("ATTACH ?1 AS aux", [path.to_str().unwrap()])
+            .unwrap();
+        // Bound DETACH arguments need not be available to the prepare hook.
+        // Reject all prepares only within the cleanup attempt.
+        db.authorizer(Some(|_: AuthContext<'_>| Authorization::Deny))
+            .unwrap();
+        let attachments = Attachments::default();
+        assert_eq!(
+            attachments.refresh(&db).unwrap_err().code(),
+            ErrorCode::TRANSACTION_FAILED
+        );
+        db.authorizer(None::<fn(AuthContext<'_>) -> Authorization>)
+            .unwrap();
+        db.execute_batch("ROLLBACK").unwrap();
+        db.authorizer(Some(|_: AuthContext<'_>| Authorization::Deny))
+            .unwrap();
+        assert_eq!(
+            attachments.refresh(&db).unwrap_err().code(),
+            ErrorCode::SESSION_NOT_FOUND
+        );
+    }
+
+    #[test]
     fn windows_file_domain_independent_deletes_can_overlap() {
         let dir = tempfile::tempdir().unwrap();
         let left = Connection::open(dir.path().join("left.sqlite")).unwrap();
@@ -649,6 +716,68 @@ mod tests {
         assert!(reserve_write(&left).is_err());
         drop(left_action);
         assert!(reserve_write(&left).is_ok());
+    }
+
+    #[tokio::test]
+    async fn windows_file_domain_conflict_preserves_open_transaction() {
+        use crate::session::SqliteSession;
+        use sqarvo_common::QueryId;
+        use sqarvo_driver_api::{
+            DriverSession, ExecuteRequest, IsolationLevel, TransactionOptions,
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("clearing.sqlite");
+        let target = Connection::open(&path).unwrap();
+        let action = reserve_write(&target).unwrap().unwrap();
+        let main = dir.path().join("active.sqlite");
+        let session = SqliteSession::connect(main.to_str().unwrap().into(), false)
+            .await
+            .unwrap();
+        let request = |sql: &str| ExecuteRequest {
+            query_id: QueryId::new(),
+            sql: sql.to_owned(),
+            max_rows: Some(10),
+            timeout: None,
+        };
+        session
+            .execute(request("CREATE TABLE staged(id INTEGER)"))
+            .await
+            .unwrap();
+        let tx = session
+            .begin_transaction(TransactionOptions {
+                isolation: IsolationLevel::Serializable,
+                read_only: false,
+            })
+            .await
+            .unwrap();
+        session
+            .execute(request("INSERT INTO staged VALUES(42)"))
+            .await
+            .unwrap();
+        let attach = format!(
+            "ATTACH '{}' AS \"a.b\"",
+            path.to_str().unwrap().replace('\'', "''")
+        );
+        let rejected = session.execute(request(&attach)).await.unwrap_err();
+        assert_eq!(rejected.code(), ErrorCode::CAPABILITY_UNSUPPORTED);
+        let visible = session
+            .execute(request("SELECT id FROM staged"))
+            .await
+            .unwrap();
+        assert_eq!(visible.first_batch.unwrap().rows.len(), 1);
+        session.rollback_transaction(&tx).await.unwrap();
+        let visible = session
+            .execute(request("SELECT id FROM staged"))
+            .await
+            .unwrap();
+        assert_eq!(
+            visible.first_batch.unwrap().rows,
+            Vec::<sqarvo_driver_api::Row>::new()
+        );
+        drop(action);
+        session.execute(request(&attach)).await.unwrap();
+        session.close().await.unwrap();
     }
 
     #[tokio::test]

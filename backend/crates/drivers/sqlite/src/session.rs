@@ -1070,9 +1070,16 @@ fn execute_statement(
         // Cancellation can arrive between stepping a statement and observing
         // its result. Never resume this actor with an unregistered attachment.
         #[cfg(windows)]
-        let retire = result.is_err()
-            && (state.snapshot_retired.load(Ordering::Acquire)
-                || state.attachments.refresh(connection).is_err());
+        let (result, retire) = match result {
+            Err(error) if state.snapshot_retired.load(Ordering::Acquire) => (Err(error), true),
+            Err(error) => match state.attachments.refresh(connection) {
+                Err(cleanup) if cleanup.code() != ErrorCode::CAPABILITY_UNSUPPORTED => {
+                    (Err(cleanup), true)
+                }
+                _ => (Err(error), false),
+            },
+            Ok(start) => (Ok(start), false),
+        };
         #[cfg(not(windows))]
         let retire = false;
         let _ = reply.send(result);
@@ -1166,9 +1173,9 @@ fn execute_file(
         }
         #[cfg(windows)]
         if let Err(error) = state.attachments.refresh(connection) {
-            // ATTACH may already have succeeded. Never publish the altered
-            // session after rejecting it, even if the competing action ends.
-            state.snapshot_retired.store(true, Ordering::Release);
+            if error.code() != ErrorCode::CAPABILITY_UNSUPPORTED {
+                state.snapshot_retired.store(true, Ordering::Release);
+            }
             return Err(script_error(error, index));
         }
         offset = segment.next;
@@ -1278,8 +1285,9 @@ fn serve_query(
         let execution = statement.execute(rusqlite::params_from_iter(bound.iter()));
         #[cfg(windows)]
         if let Err(error) = state.attachments.refresh(connection) {
+            let retire = error.code() != ErrorCode::CAPABILITY_UNSUPPORTED;
             let _ = reply.send(Err(error));
-            return true;
+            return retire;
         }
         let affected = match execution {
             Ok(affected) => affected,
@@ -1641,8 +1649,9 @@ fn serve_script(
             let execution = statement.execute([]);
             #[cfg(windows)]
             if let Err(error) = state.attachments.refresh(connection) {
+                let retire = error.code() != ErrorCode::CAPABILITY_UNSUPPORTED;
                 let _ = reply.send(Err(script_error(error, index)));
-                return true;
+                return retire;
             }
             match execution {
                 Ok(affected) => {
