@@ -1,0 +1,18 @@
+cmake_minimum_required(VERSION 3.20)
+project(SqarvoWindowsLayout LANGUAGES CXX)
+
+add_library(sqarvo_windows_layout PanelLayout.cpp)
+target_include_directories(sqarvo_windows_layout PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+target_compile_features(sqarvo_windows_layout PUBLIC cxx_std_20)
+
+enable_testing()
+add_executable(panel_layout_tests PanelLayoutTests.cpp)
+target_link_libraries(panel_layout_tests PRIVATE sqarvo_windows_layout)
+foreach(target sqarvo_windows_layout panel_layout_tests)
+    if(MSVC)
+        target_compile_options(${target} PRIVATE /W4 /WX)
+    else()
+        target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic -Werror)
+    endif()
+endforeach()
+add_test(NAME shell.layout COMMAND panel_layout_tests)
