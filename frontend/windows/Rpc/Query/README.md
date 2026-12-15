@@ -1,5 +1,34 @@
 # Windows query lifecycle
 
+## Managed companion
+
+Create, use and destroy Companion on one background worker. Call connect()
+once and execute() with an empty or matching session ID. Companion binds the
+request to that session and keeps its authenticated client private to the
+worker and the query thread. The existing client() borrow is for synchronous
+worker calls only. Never wrap it in a shared pointer or retain it across calls.
+
+Pass the returned Query handle to consumers for take(), fetch(), close() and
+cancel(). Keep one handle per execution. Closing suppresses later publications
+but leaves unread events available. Call Companion::close_query() on the owner
+worker to join before starting another execution. disconnect() also drains
+the query. stop_after_release() drains, disconnects, drops the client and
+then stops the process. Its grace period applies only to process exit.
+Check the retained handle's QuerySettlement, disconnect_error() and the
+process stop result separately. A failed disconnect prevents reuse. A child
+exit ends the execution without reconnecting or replaying SQL.
+
+The optional test command is
+`companion_test --isolated-sqlite INSTALL_DIR TEMP_ROOT SERVICE_VERSION`.
+Supply an isolated fixture installation with a dedicated test backend, a
+fresh local temporary directory and its exact service version. This mode
+starts that backend and creates a synthetic SQLite file under TEMP_ROOT.
+The fixture owner removes the directory after the run. Default CTest uses
+only the malformed publication fixture for the handshake. The registry
+checks below remain the evidence for in-flight Fetch dispatch.
+
+## Standalone query
+
 The caller supplies a LocalClient for a verified backend instance and a complete
 Execute request. Keep the session valid until QuerySettlement arrives. Use one
 Query per execution and use the caller's generation when delivering events.
@@ -23,7 +52,7 @@ existing gRPC and Protobuf package configuration. Set SQARVO_RPC_CLIENT_SOURCE
 to the LocalClient directory, SQARVO_PROTO_LIBRARY to the prebuilt static stub
 library matching the build configuration, and SQARVO_PROTO_INCLUDE to its
 generated include root. Build and run CTest. CTest only checks local argument
-validation and requires no endpoint.
+validation, drain and publication ordering and requires no endpoint.
 
 ## Isolated SQLite fixture
 

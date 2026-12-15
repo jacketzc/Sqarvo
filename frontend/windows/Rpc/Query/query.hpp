@@ -2,6 +2,7 @@
 
 #include "local_client.hpp"
 
+#include <windows.h>
 #include <condition_variable>
 #include <exception>
 #include <map>
@@ -46,6 +47,15 @@ public:
     void close();
 
 private:
+    friend class Companion;
+    friend struct QueryTest;
+    Query() = default;
+    Query(std::shared_ptr<const LocalClient> client, services::v1::ExecuteQueryRequest request,
+          HANDLE child);
+    bool running() const noexcept;
+    void require_running() const;
+    // Only the owning background thread joins. Readers may keep the events.
+    void drain();
     enum class Stop { none, close, cancel };
     void finish(Stop intent);
     void run(const LocalClient& client, const services::v1::ExecuteQueryRequest& request);
@@ -61,6 +71,8 @@ private:
     std::optional<std::uint32_t> demand_;
     std::optional<QueryEvent> event_;
     std::optional<QuerySettlement> settlement_;
+    // Borrowed only until drain joins, before Companion drops the process.
+    HANDLE child_{};
     std::thread worker_;
 };
 

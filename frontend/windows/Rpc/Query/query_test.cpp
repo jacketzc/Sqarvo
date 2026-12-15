@@ -1,7 +1,7 @@
-#include "query.hpp"
-
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
+#include "query.hpp"
+
 #include <windows.h>
 #include <array>
 #include <charconv>
@@ -204,9 +204,53 @@ struct Token {
 
 } // namespace
 
+// Drive the publication boundary directly, without a channel or scheduler race.
+namespace sqarvo::rpc {
+struct QueryTest {
+    static void check_publication() {
+        Query closed;
+        closed.publish(QueryBatch{"kept", 0, {}});
+        closed.worker_ = std::thread([&] {
+            std::unique_lock lock(closed.mutex_);
+            closed.ready_.wait(lock, [&] { return closed.intent_ != Query::Stop::none; });
+            lock.unlock();
+            closed.publish(QueryBatch{"late", 0, {}});
+        });
+        closed.drain();
+        check(!closed.worker_.joinable());
+        auto kept = closed.take();
+        check(kept && std::get<QueryBatch>(*kept).query_id == "kept");
+        closed.publish(api::ExecuteQueryResponse{});
+        check(!closed.take() && !closed.fetch(0));
+
+        Query cancelled;
+        cancelled.cancel();
+        cancelled.publish(QueryBatch{"late", 0, {}});
+        check(!cancelled.take());
+
+        // A signalled wait handle models a child that exited between batches.
+        Query exited;
+        exited.child_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        check(exited.child_ != nullptr);
+        exited.cursors_.emplace(0, "cursor");
+        exited.publish(QueryBatch{"first", 0, {}});
+        check(SetEvent(exited.child_) && exited.take() && !exited.fetch(0));
+        try {
+            exited.publish(QueryBatch{"late", 0, {}});
+            check(false);
+        } catch (const RpcError& error) {
+            check(error.status() == grpc::StatusCode::UNAVAILABLE && !exited.take());
+        }
+        CloseHandle(exited.child_);
+    }
+};
+} // namespace sqarvo::rpc
+
 int wmain(int argc, wchar_t** argv) {
     try {
         if (argc == 2 && std::wstring_view(argv[1]) == L"--offline") {
+            QueryTest::check_publication();
+            std::cout << "PASS worker drain, retained batches and late result rejection on close, cancel and exit\n";
             try {
                 Query invalid(nullptr, {});
             } catch (const std::invalid_argument&) {

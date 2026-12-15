@@ -19,15 +19,15 @@ void require_running(const BackendProcess& process) {
     if (!process.running()) throw StartupError(StartupFailure::child_exited);
 }
 
-std::unique_ptr<LocalClient> await_client(const BackendProcess& process,
-                                         Clock::time_point deadline, std::stop_token stop) {
+std::shared_ptr<const LocalClient> await_client(const BackendProcess& process,
+                                                Clock::time_point deadline, std::stop_token stop) {
     for (;;) {
         check_startup(deadline, stop);
         require_running(process);
         try {
             const auto endpoint = read_endpoint(process.launch_directory(),
                                                 process.endpoint_filename(), process.child_process());
-            return std::make_unique<LocalClient>(endpoint.port(), endpoint.token());
+            return std::make_shared<LocalClient>(endpoint.port(), endpoint.token());
         } catch (const EndpointError& error) {
             if (error.reason != EndpointFailure::unavailable) throw;
         }
@@ -64,13 +64,92 @@ Companion::Companion(const std::filesystem::path& install_directory,
     require_running(*process_);
 }
 
+Companion::~Companion() {
+    // Stack unwinding must also drain any externally retained Query.
+    if (client_) shutdown(5000);
+}
+
+void Companion::require_worker() const {
+    if (std::this_thread::get_id() != worker_) {
+        throw std::logic_error("Companion requires its owning worker");
+    }
+}
+
 const LocalClient& Companion::client() const {
-    if (!client_) throw std::logic_error("Companion has stopped");
+    require_worker();
+    if (!client_ || disconnect_error_) throw std::logic_error("Companion unavailable");
     require_running(*process_);
     return *client_;
 }
 
+services::v1::ConnectResponse Companion::connect(const services::v1::ConnectRequest& request,
+                                                CallOptions options) {
+    const auto& rpc = client();
+    if (!session_id_.empty()) throw std::logic_error("Session already open");
+    auto response = rpc.connect(request, options);
+    disconnect_.set_connection_id(response.connection_id());
+    if (response.connection_id().empty() || response.session_id().empty()) {
+        release_session();
+        throw std::runtime_error("Missing companion session identity");
+    }
+    session_id_ = response.session_id();
+    return response;
+}
+
+std::shared_ptr<Query> Companion::execute(services::v1::ExecuteQueryRequest request) {
+    client();
+    if (query_ || session_id_.empty() ||
+        (!request.session_id().empty() && request.session_id() != session_id_)) {
+        throw std::logic_error("Query requires the current idle session");
+    }
+    request.set_session_id(session_id_);
+    query_.reset(new Query(client_, std::move(request), process_->child_process()));
+    return query_;
+}
+
+void Companion::close_query() {
+    require_worker();
+    drain_query();
+}
+
+void Companion::drain_query() {
+    if (query_) {
+        query_->drain();
+        query_.reset();
+    }
+}
+
+void Companion::release_session() {
+    drain_query();
+    if (disconnect_.connection_id().empty()) return;
+    try {
+        require_running(*process_);
+        client_->disconnect(disconnect_);
+    } catch (...) {
+        disconnect_error_ = std::current_exception();
+    }
+    disconnect_.Clear();
+    session_id_.clear();
+}
+
+void Companion::disconnect() {
+    require_worker();
+    release_session();
+    if (disconnect_error_) std::rethrow_exception(disconnect_error_);
+}
+
+std::exception_ptr Companion::disconnect_error() const {
+    require_worker();
+    return disconnect_error_;
+}
+
 BackendProcess::StopResult Companion::stop_after_release(DWORD grace_ms) noexcept {
+    if (std::this_thread::get_id() != worker_) return BackendProcess::StopResult::unconfirmed;
+    return shutdown(grace_ms);
+}
+
+BackendProcess::StopResult Companion::shutdown(DWORD grace_ms) noexcept {
+    release_session();
     client_.reset();
     // INFINITE is a Win32 sentinel. Keep even that input bounded.
     return process_->stop(std::min(grace_ms, DWORD{60000}));

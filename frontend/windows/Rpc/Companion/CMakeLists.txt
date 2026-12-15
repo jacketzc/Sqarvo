@@ -16,12 +16,13 @@ if(PROJECT_IS_TOP_LEVEL)
     add_subdirectory("../Process" process)
     add_subdirectory("../Endpoint" endpoint)
     add_subdirectory("${SQARVO_RPC_CLIENT_DIR}" client)
+    add_subdirectory("../Query" query)
 endif()
 
 add_library(sqarvo_windows_companion STATIC companion.cpp)
 target_compile_features(sqarvo_windows_companion PUBLIC cxx_std_20)
 target_include_directories(sqarvo_windows_companion PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
-target_link_libraries(sqarvo_windows_companion PUBLIC sqarvo_rpc_client sqarvo_backend_process
+target_link_libraries(sqarvo_windows_companion PUBLIC sqarvo_windows_query sqarvo_backend_process
     PRIVATE sqarvo_windows_endpoint)
 if(MSVC)
     # The installed gRPC headers instantiate a deprecated TLS provider type.

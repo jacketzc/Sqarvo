@@ -6,7 +6,11 @@
 namespace sqarvo::rpc {
 namespace api = services::v1;
 
-Query::Query(std::shared_ptr<const LocalClient> client, api::ExecuteQueryRequest request) {
+Query::Query(std::shared_ptr<const LocalClient> client, api::ExecuteQueryRequest request)
+    : Query(std::move(client), std::move(request), nullptr) {}
+
+Query::Query(std::shared_ptr<const LocalClient> client, api::ExecuteQueryRequest request, HANDLE child)
+    : child_(child) {
     if (!client) {
         throw std::invalid_argument("Query requires a client");
     }
@@ -15,9 +19,24 @@ Query::Query(std::shared_ptr<const LocalClient> client, api::ExecuteQueryRequest
     });
 }
 
+bool Query::running() const noexcept {
+    return !child_ || WaitForSingleObject(child_, 0) == WAIT_TIMEOUT;
+}
+
+void Query::require_running() const {
+    if (!running()) throw RpcError(grpc::StatusCode::UNAVAILABLE, {}, true);
+}
+
 Query::~Query() {
+    drain();
+}
+
+void Query::drain() {
+    if (!worker_.joinable()) return;
     close();
     worker_.join();
+    std::lock_guard lock(mutex_);
+    child_ = nullptr;
 }
 
 std::optional<QueryEvent> Query::take() {
@@ -33,7 +52,7 @@ std::optional<QueryEvent> Query::take() {
 
 bool Query::fetch(std::uint32_t statement_index) {
     std::lock_guard lock(mutex_);
-    if (!idle_ || event_ || intent_ != Stop::none || !cursors_.contains(statement_index)) {
+    if (!idle_ || event_ || intent_ != Stop::none || !running() || !cursors_.contains(statement_index)) {
         return false;
     }
     idle_ = false;
@@ -59,6 +78,10 @@ void Query::finish(Stop intent) {
 
 void Query::publish(QueryEvent event) {
     std::lock_guard lock(mutex_);
+    // Finish and publication share a linearization point. Keep an earlier
+    // unread event, but never enqueue a successful RPC that lost this race.
+    if (intent_ != Stop::none) return;
+    if (!running()) throw RpcError(grpc::StatusCode::UNAVAILABLE, {});
     event_ = std::move(event);
     idle_ = true;
 }
@@ -74,6 +97,7 @@ void Query::run(const LocalClient& client, const api::ExecuteQueryRequest& reque
     }
     try {
         if (!options.stop.stop_requested()) {
+            require_running();
             result.execute_unconfirmed = true;
             auto first = client.execute(request, options);
             result.query_id = first.query_id();
@@ -98,10 +122,15 @@ void Query::run(const LocalClient& client, const api::ExecuteQueryRequest& reque
 
             for (;;) {
                 std::unique_lock lock(mutex_);
-                ready_.wait(lock, [this] { return demand_ || intent_ != Stop::none; });
+                // An idle cursor must also settle if the child exits between RPCs.
+                while (!demand_ && intent_ == Stop::none && running()) {
+                    if (child_) ready_.wait_for(lock, std::chrono::milliseconds(250));
+                    else ready_.wait(lock);
+                }
                 if (intent_ != Stop::none) {
                     break;
                 }
+                require_running();
                 const auto index = *std::exchange(demand_, std::nullopt);
                 lock.unlock();
                 auto cursor = cursors_.find(index);
@@ -148,6 +177,7 @@ void Query::run(const LocalClient& client, const api::ExecuteQueryRequest& reque
         // stop may have ended our wait while the driver is still reading.
         if (intent == Stop::cancel || fetch_interrupted) {
             try {
+                require_running();
                 api::CancelQueryRequest cancel;
                 cancel.set_query_id(result.query_id);
                 client.cancel(cancel);
@@ -156,6 +186,7 @@ void Query::run(const LocalClient& client, const api::ExecuteQueryRequest& reque
             }
         }
         try {
+            require_running();
             api::CloseQueryRequest close;
             close.set_query_id(result.query_id);
             client.close(close);
