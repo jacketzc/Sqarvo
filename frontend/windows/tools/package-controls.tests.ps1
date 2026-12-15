@@ -2,11 +2,12 @@
 param(
     [Parameter(Mandatory)][string]$BuildDir,
     [Parameter(Mandatory)][string]$EditorRoot,
+    [Parameter(Mandatory)][string]$EditorManifest,
     [Parameter(Mandatory)][string]$OutputDirectory
 )
 $ErrorActionPreference = 'Stop'
 function Test-ControlPackage([scriptblock]$Packager) {
-    $result = & $Packager -BuildDir $BuildDir -EditorRoot $EditorRoot -OutputDirectory $OutputDirectory
+    $result = & $Packager -BuildDir $BuildDir -EditorRoot $EditorRoot -EditorManifest $EditorManifest -OutputDirectory $OutputDirectory
     $result | Write-Output
     $zip = ($result -match '^PACKAGE=')[0].Substring(8)
     $sha = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash
@@ -43,18 +44,49 @@ function Test-ControlPackage([scriptblock]$Packager) {
     } finally { $archive.Dispose() }
 
     try {
-        & $Packager -BuildDir $BuildDir -EditorRoot $BuildDir -OutputDirectory $OutputDirectory
+        & $Packager -BuildDir $BuildDir -EditorRoot $BuildDir -EditorManifest $EditorManifest -OutputDirectory $OutputDirectory
         throw 'Mismatched EditorRoot was accepted.'
     } catch {
-        if ($_ -notlike '*for the supplied build and editor paths*') { throw }
+        if ($_ -notlike '*Editor inventory*') { throw }
     }
     try {
-        & $Packager -BuildDir $BuildDir -EditorRoot $EditorRoot -OutputDirectory $BuildDir
+        & $Packager -BuildDir $BuildDir -EditorRoot $EditorRoot -EditorManifest $EditorManifest -OutputDirectory $BuildDir
         throw 'Nested OutputDirectory was accepted.'
     } catch {
         if ($_ -notlike '*must be outside the build and editor inputs*') { throw }
     }
-    Write-Output 'PASS: ZIP inventory, payload digests, archive digest and path rejection.'
+    # Keep the real build untouched. Output checks run before evidence hashes
+    # and SDK traversal, so this fixture needs no restored package contents.
+    $fixture = Join-Path (Resolve-Path -LiteralPath $OutputDirectory).Path "controls-test-$([guid]::NewGuid().ToString('N'))"
+    $fixturePayload = Join-Path $fixture 'x64/Release'
+    New-Item -ItemType Directory -Path $fixturePayload, (Join-Path $fixture 'packages') | Out-Null
+    $original = (Get-Item -LiteralPath $BuildDir).FullName.TrimEnd('\')
+    foreach ($name in 'controls-source.json', 'controls-inventory.json', 'build.log', 'build.binlog', 'exit-code.txt') {
+        Copy-Item -LiteralPath (Join-Path $original $name) -Destination $fixture
+    }
+    (Get-Content -LiteralPath (Join-Path $original 'command.txt') -Raw).Replace($original, $fixture) |
+        Set-Content -LiteralPath (Join-Path $fixture 'command.txt')
+    Get-ChildItem -LiteralPath (Join-Path $original 'x64/Release') -Force |
+        Copy-Item -Destination $fixturePayload -Recurse
+    function Assert-Rejected([string]$Expected) {
+        try {
+            & $Packager -BuildDir $fixture -EditorRoot $EditorRoot -EditorManifest $EditorManifest -OutputDirectory $OutputDirectory
+            throw 'Altered fixture was accepted.'
+        } catch {
+            if ($_ -notlike "*$Expected*") { throw }
+        }
+    }
+    $extra = Join-Path $fixturePayload 'extra.dll'
+    Set-Content -LiteralPath $extra -Value 'extra'
+    Assert-Rejected 'Build output inventory file count differs'
+    Remove-Item -LiteralPath $extra
+    $dll = Join-Path $fixturePayload 'Scintilla.dll'
+    $backup = Join-Path $fixture 'Scintilla.backup'
+    Move-Item -LiteralPath $dll -Destination $backup
+    Assert-Rejected 'Build output inventory file count differs'
+    Set-Content -LiteralPath $dll -Value 'replacement'
+    Assert-Rejected 'Build output inventory mismatch: Scintilla.dll'
+    Write-Output 'PASS: ZIP and payload digests, paths, and build output addition/removal/replacement rejection.'
 }
 
 Test-ControlPackage ([scriptblock]::Create(

@@ -1,11 +1,18 @@
 #Requires -Version 5.1
 [CmdletBinding()]
+# EditorManifest is independent evidence supplied by Proxy after running the
+# reviewed editor builder. Use UTF-8 JSON mapping every file under EditorRoot
+# (including bin, include and licenses), with slash-separated relative keys,
+# to its 64-digit SHA256. Keep the manifest outside EditorRoot.
 param(
-    [Parameter(Mandatory)][string]$BuildDir,
+    [Parameter(Mandatory, ParameterSetName='Package')]
+    [Parameter(Mandatory, ParameterSetName='Record')][string]$BuildDir,
     [Parameter(Mandatory)][string]$EditorRoot,
-    [Parameter(Mandatory)][string]$OutputDirectory
+    [Parameter(Mandatory)][string]$EditorManifest,
+    [Parameter(Mandatory, ParameterSetName='Package')][string]$OutputDirectory,
+    [Parameter(Mandatory, ParameterSetName='Editor')][switch]$CheckEditor,
+    [Parameter(Mandatory, ParameterSetName='Record')][switch]$RecordBuildInventory
 )
-
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
@@ -63,13 +70,44 @@ function Assert-X64([string]$Path) {
     }
 }
 
-$run = Get-LocalItem $BuildDir -Directory
+function Get-Inventory([IO.DirectoryInfo]$Root) {
+    $inventory = [ordered]@{}
+    foreach ($file in Get-PlainFiles $Root | Sort-Object FullName) {
+        $key = $file.FullName.Substring($Root.FullName.Length + 1).Replace('\','/')
+        $inventory.Add($key, (Get-Hash $file.FullName))
+    }
+    $inventory
+}
+
+function Assert-Inventory($Actual, $Expected, [string]$Label) {
+    $entries = @($Expected.PSObject.Properties)
+    if ($Actual.Count -ne $entries.Count) { throw "$Label inventory file count differs." }
+    foreach ($entry in $entries) {
+        if ($entry.Value -isnot [string] -or $entry.Value -notmatch '^[0-9a-f]{64}$' -or
+            $Actual[$entry.Name] -ne $entry.Value) {
+            throw "$Label inventory mismatch: $($entry.Name)"
+        }
+    }
+}
+
 $editor = Get-LocalItem $EditorRoot -Directory
-$out = Get-LocalItem $OutputDirectory -Directory
-foreach ($inputRoot in $run, $editor) {
-    if ($out.FullName.TrimEnd('\') -eq $inputRoot.FullName.TrimEnd('\') -or
-        $out.FullName.StartsWith($inputRoot.FullName.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) {
-        throw 'OutputDirectory must be outside the build and editor inputs.'
+$editorEvidence = Get-LocalItem $EditorManifest
+$editorEvidenceHash = Get-Hash $editorEvidence.FullName
+$editorFiles = Get-Inventory $editor
+Assert-Inventory $editorFiles (Get-Content -Raw -LiteralPath $editorEvidence.FullName | ConvertFrom-Json) 'Editor'
+if ($CheckEditor) {
+    Write-Output $editorEvidenceHash
+    return
+}
+
+$run = Get-LocalItem $BuildDir -Directory
+if (-not $RecordBuildInventory) {
+    $out = Get-LocalItem $OutputDirectory -Directory
+    foreach ($inputRoot in $run, $editor) {
+        if ($out.FullName.TrimEnd('\') -eq $inputRoot.FullName.TrimEnd('\') -or
+            $out.FullName.StartsWith($inputRoot.FullName.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) {
+            throw 'OutputDirectory must be outside the build and editor inputs.'
+        }
     }
 }
 $commandFile = Get-LocalItem (Join-Path $run.FullName 'command.txt')
@@ -89,21 +127,16 @@ $project = Get-LocalItem $command[1]
 $projectRelative = 'frontend/windows/App/App.vcxproj'
 $source = [IO.Path]::GetFullPath((Join-Path $project.DirectoryName '../../..'))
 if ($project.FullName -ne (Join-Path $source $projectRelative)) { throw 'Unexpected build project.' }
-$sourcePaths = @('frontend/windows/App', 'frontend/windows/Controls', 'frontend/windows/Dependencies.props',
-    'frontend/windows/tools/build-app.ps1', 'docs/ui-specification/metrics.toml', 'LICENSE')
+$stamp = Get-LocalItem (Join-Path $run.FullName 'controls-source.json')
+$stampHash = Get-Hash $stamp.FullName
+$recordedSource = Get-Content -Raw -LiteralPath $stamp.FullName | ConvertFrom-Json
 $head = Invoke-SourceGit @('rev-parse', '--verify', 'HEAD')
-$buildTime = $commandFile.LastWriteTimeUtc.ToString('yyyy-MM-ddTHH:mm:ss.fffffffZ')
-# The build script records the command before invoking MSBuild, but does not stamp Git.
-$reflog = @(Invoke-SourceGit @('reflog', '--format=%H %gD', '--date=unix', 'HEAD'))
-$buildSeconds = ([DateTimeOffset]$commandFile.LastWriteTimeUtc).ToUnixTimeSeconds()
-$entry = $reflog | Where-Object {
-    $_ -match '^[0-9a-f]{40} HEAD@\{(\d+)\}$' -and [long]$Matches[1] -le $buildSeconds
-} | Select-Object -First 1
-if (-not $entry -or $entry.Split(' ')[0] -ne $head -or
-    (Invoke-SourceGit (@('status', '--porcelain', '--untracked-files=all', '--') + $sourcePaths))) {
-    throw 'Build source must still be at the clean commit recorded by its reflog at build time.'
-}
 $tree = Invoke-SourceGit @('rev-parse', '--verify', "$head^{tree}")
+if ($head -ne $recordedSource.sourceCommit -or $tree -ne $recordedSource.sourceTree -or
+    $editorEvidenceHash -ne $recordedSource.editorManifestSha256 -or
+    (Invoke-SourceGit @('status', '--porcelain', '--untracked-files=all'))) {
+    throw 'Source checkout or editor evidence differs from the controls build.'
+}
 $props = Get-LocalItem (Join-Path $source 'frontend/windows/Dependencies.props')
 [xml]$dependencies = Get-Content -LiteralPath $props.FullName -Raw
 $sdk = [string]$dependencies.Project.PropertyGroup.SqarvoWindowsAppSdkVersion
@@ -121,43 +154,34 @@ function Add-Payload([string]$Relative, [string]$SourcePath) {
     $files.Add($Relative, (Get-LocalItem $SourcePath).FullName)
 }
 
-foreach ($file in Get-PlainFiles $payload) {
-    $relative = $file.FullName.Substring($payload.FullName.Length + 1)
-    if ($file.Extension -eq '.exe' -and $relative -ne 'Sqarvo.exe') {
-        # This SDK helper is copied by MSBuild even for the controls app.
-        if ($relative -eq 'RestartAgent.exe') {
-            $helper = Get-LocalItem (Join-Path $cache.FullName "microsoft.windowsappsdk.foundation/$sdk/runtimes-framework/win-x64/native/RestartAgent.exe")
-            if ((Get-Hash $helper.FullName) -eq (Get-Hash $file.FullName)) { continue }
-        }
-        throw "Unexpected executable: $relative"
-    }
-    if ($relative -match 'webview2|backend|sqarvo[-_.]?mcp|(?:^|\\)(?:obj|debug|logs?)(?:\\|$)') { continue }
-    if ($file.Extension -in '.exe', '.dll', '.pri', '.xbf', '.mui', '.png' -or
-        $relative -eq 'Microsoft.UI.Xaml\Assets\map.html') {
-        Add-Payload $relative $file.FullName
-    }
+$buildFiles = Get-Inventory $payload
+$evidenceHashes = [ordered]@{
+    command = Get-Hash $commandFile.FullName
+    log = Get-Hash $buildLog.FullName
+    binlog = Get-Hash $binLog.FullName
+    exitCode = Get-Hash $exitFile.FullName
 }
-foreach ($name in 'Sqarvo.exe', 'Microsoft.ui.xaml.dll', 'Microsoft.WindowsAppRuntime.dll',
-    'Sqarvo.pri', 'App.xbf', 'MainWindow.xbf', 'Scintilla.dll', 'lexilla.dll') {
-    if (-not $files.ContainsKey($name)) { throw "Missing Release payload: $name" }
+$inventoryPath = Join-Path $run.FullName 'controls-inventory.json'
+if (-not $RecordBuildInventory) {
+    $inventoryFile = Get-LocalItem $inventoryPath
+    $record = Get-Content -Raw -LiteralPath $inventoryFile.FullName | ConvertFrom-Json
+    if ($record.sourceStampSha256 -ne $stampHash) { throw 'Build source stamp differs from inventory.' }
+    Assert-Inventory $buildFiles $record.buildOutput 'Build output'
+    Assert-Inventory $evidenceHashes $record.buildEvidence 'Build evidence'
 }
-
 foreach ($name in 'scintilla', 'lexilla') {
-    $version, $archiveHash = if ($name -eq 'scintilla') {
-        '569', 'FDDC637AFA6E3A9205A5AD67C777D711A921ED2797D792F3034010C1BE1539D6'
-    } else {
-        '555', '713ADA097B7DA0594638E2C5723D8DEA486653C23EC2E0C12631DF7E5B7F0991'
+    $dll = "$name.dll"
+    if (-not $editorFiles.Contains("bin/$dll") -or
+        $buildFiles[$dll] -ne $editorFiles["bin/$dll"]) {
+        throw "Editor runtime does not match independent evidence: $dll"
     }
-    $archive = Get-LocalItem (Join-Path $editor.Parent.FullName "$name$version.zip")
-    $dll = Get-LocalItem (Join-Path $editor.FullName "bin/$name.dll")
-    if ((Get-Hash $archive.FullName) -ne $archiveHash -or
-        (Get-Hash $dll.FullName) -ne (Get-Hash $files["$name.dll"])) {
-        throw "Editor inputs do not match: $name"
-    }
+    if (-not $editorFiles.Contains("licenses/$name.txt")) { throw "Missing editor license evidence: $name" }
     Add-Payload "licenses\$name.txt" (Join-Path $editor.FullName "licenses/$name.txt")
-    $dependencyVersions[$name] = @{ archiveVersion = $version; archiveSha256 = $archiveHash }
 }
-
+$dependencyVersions['Editor'] = [ordered]@{
+    reviewedBuilderCommit = '0ff25babe4e9b8b0595353c88bc711b526250952'
+    independentManifestSha256 = $editorEvidenceHash
+}
 $msbuild = Get-LocalItem $command[0]
 if ($msbuild.FullName -notmatch '^(.*\\2022\\[^\\]+)\\MSBuild\\Current\\Bin\\amd64\\MSBuild\.exe$') {
     throw 'Expected the VS 2022 x64 MSBuild recorded by build-app.ps1.'
@@ -176,24 +200,90 @@ foreach ($name in 'msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll') {
     if (-not $files.ContainsKey($name)) { throw "Missing app-local VC143 runtime: $name" }
 }
 $dependencyVersions['VC143 CRT'] = $crt.Name
+Add-Type -AssemblyName System.IO.Compression
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$sdkFiles = @{}
+$sha256 = [Security.Cryptography.SHA256]::Create()
+try {
+    foreach ($component in 'base', 'foundation', 'interactiveexperiences', 'winui', 'runtime', 'dwrite') {
+        $id = "microsoft.windowsappsdk.$component"
+        $dir = Get-LocalItem (Join-Path $cache.FullName "$id/$sdk") -Directory
+        $archive = Get-LocalItem (Join-Path $dir.FullName "$id.$sdk.nupkg")
+        $dependencyVersions[$id] = [ordered]@{ version = $sdk; archiveSha256 = Get-Hash $archive.FullName }
+        $nuget = [IO.Compression.ZipFile]::OpenRead($archive.FullName)
+        try {
+            foreach ($entry in $nuget.Entries) {
+                $notice = $entry.FullName -in 'license.txt', 'NOTICE.txt'
+                if (-not $notice -and
+                    $entry.FullName -notmatch '^(?:runtimes-framework|runtimes)/win-x64/native/.+\.(dll|exe|mui|pri|png|html)$') {
+                    continue
+                }
+                $stream = $entry.Open()
+                try { $digest = [BitConverter]::ToString($sha256.ComputeHash($stream)).Replace('-', '') }
+                finally { $stream.Dispose() }
+                if ($notice) {
+                    $relative = "licenses\$id-$($entry.Name)"
+                    Add-Payload $relative (Join-Path $dir.FullName $entry.Name)
+                    if ((Get-Hash $files[$relative]) -ne $digest) { throw "SDK notice differs from archive: $relative" }
+                } else {
+                    $relative = $entry.FullName -replace '^(?:runtimes-framework|runtimes)/win-x64/native/', ''
+                    $sdkFiles["$relative|$digest"] = $true
+                }
+            }
+        } finally { $nuget.Dispose() }
+    }
+} finally { $sha256.Dispose() }
+
+$appFiles = @('Sqarvo.exe', 'Sqarvo.pri', 'App.xbf', 'MainWindow.xbf', 'Scintilla.dll', 'lexilla.dll')
+foreach ($relative in $buildFiles.Keys) {
+    $extension = [IO.Path]::GetExtension($relative)
+    if ($relative -match 'webview2' -and $extension -ne '.exe') { continue }
+    if ($relative -eq 'RestartAgent.exe' -and $sdkFiles.ContainsKey("$relative|$($buildFiles[$relative])")) {
+        continue
+    }
+    if ($relative -notin $appFiles) {
+        if ($extension -in '.pdb', '.ilk', '.lib', '.exp', '.winmd', '.obj', '.log', '.config') { continue }
+        if ($extension -notin '.dll', '.mui', '.pri', '.png', '.html' -or
+            -not $sdkFiles.ContainsKey("$relative|$($buildFiles[$relative])")) {
+            throw "Unexpected or unmatched build output: $relative"
+        }
+    }
+    Add-Payload ($relative.Replace('/','\')) (Join-Path $payload.FullName $relative)
+}
+foreach ($required in $appFiles + @('Microsoft.ui.xaml.dll', 'Microsoft.WindowsAppRuntime.dll')) {
+    if (-not $files.ContainsKey($required)) { throw "Missing Release payload: $required" }
+}
 foreach ($file in $files.Values) {
     if ([IO.Path]::GetExtension($file) -in '.exe', '.dll') { Assert-X64 $file }
 }
-
-foreach ($component in 'base', 'foundation', 'interactiveexperiences', 'winui', 'runtime', 'dwrite') {
-    $id = "microsoft.windowsappsdk.$component"
-    $dir = Get-LocalItem (Join-Path $cache.FullName "$id/$sdk") -Directory
-    $archive = Get-LocalItem (Join-Path $dir.FullName "$id.$sdk.nupkg")
-    $dependencyVersions[$id] = @{ version = $sdk; archiveSha256 = Get-Hash $archive.FullName }
-    foreach ($notice in 'license.txt', 'NOTICE.txt') {
-        $path = Join-Path $dir.FullName $notice
-        if (Test-Path -LiteralPath $path) { Add-Payload "licenses\$id-$notice" $path }
-    }
-}
 Add-Payload 'licenses\Sqarvo-LICENSE' (Join-Path $source 'LICENSE')
 
-Add-Type -AssemblyName System.IO.Compression
-Add-Type -AssemblyName System.IO.Compression.FileSystem
+$payloadHashes = [ordered]@{}
+foreach ($relative in $files.Keys | Sort-Object) {
+    $key = $relative.Replace('\','/')
+    $payloadHashes[$key] = Get-Hash $files[$relative]
+    if ($editorFiles.Contains($key) -and $key -in 'licenses/scintilla.txt', 'licenses/lexilla.txt' -and
+        $payloadHashes[$key] -ne $editorFiles[$key]) { throw "Editor license changed: $key" }
+    if ($buildFiles.Contains($key) -and $payloadHashes[$key] -ne $buildFiles[$key]) {
+        throw "Build output changed during validation: $key"
+    }
+}
+$dependencyRecord = $dependencyVersions | ConvertTo-Json -Depth 5 -Compress
+if ($RecordBuildInventory) {
+    $json = [ordered]@{
+        sourceStampSha256 = $stampHash
+        buildOutput = $buildFiles
+        buildEvidence = $evidenceHashes
+        payload = $payloadHashes
+        dependencies = $dependencyRecord
+    } | ConvertTo-Json -Depth 5
+    $stream = [IO.File]::Open($inventoryPath, [IO.FileMode]::CreateNew)
+    $writer = [IO.StreamWriter]::new($stream)
+    try { $writer.WriteLine($json) } finally { $writer.Dispose() }
+    return
+}
+Assert-Inventory $payloadHashes $record.payload 'Package payload'
+if ($record.dependencies -cne $dependencyRecord) { throw 'Dependency sources differ from build inventory.' }
 $name = "sqarvo-controls-win-x64-$([guid]::NewGuid().ToString('N'))"
 $runOutput = Join-Path $out.FullName $name
 New-Item -ItemType Directory -Path $runOutput | Out-Null
@@ -204,7 +294,9 @@ foreach ($relative in $files.Keys | Sort-Object) {
     $target = Join-Path $package $relative
     [IO.Directory]::CreateDirectory((Split-Path -Parent $target)) | Out-Null
     [IO.File]::Copy($files[$relative], $target, $false)
-    $hashes[$relative.Replace('\','/')] = Get-Hash $target
+    $key = $relative.Replace('\','/')
+    $hashes[$key] = Get-Hash $target
+    if ($hashes[$key] -ne $payloadHashes[$key]) { throw "Payload changed during copy: $key" }
 }
 [ordered]@{
     scope = 'W1.8 basic controls acceptance only'
@@ -213,9 +305,9 @@ foreach ($relative in $files.Keys | Sort-Object) {
     licenseStatus = 'Available notices only; distribution license review pending.'
     sourceCommit = $head
     sourceTree = $tree
-    sourceMethod = 'Clean source at packaging, HEAD corroborated by build-command timestamp and reflog.'
-    buildCommandUtc = $buildTime
+    sourceMethod = 'Clean source SHA and tree recorded before and after build.'
     buildEvidence = [ordered]@{
+        inventorySha256 = Get-Hash $inventoryFile.FullName
         commandSha256 = Get-Hash $commandFile.FullName
         logSha256 = Get-Hash $buildLog.FullName
         binlogSha256 = Get-Hash $binLog.FullName

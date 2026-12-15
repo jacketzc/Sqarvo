@@ -2,7 +2,9 @@ param(
     [ValidateSet('Debug', 'Release')][string]$Configuration = 'Release',
     [Parameter(Mandatory)][string]$PackageSource,
     [Parameter(Mandatory)][string]$EditorRoot,
-    [string]$BuildRoot = [IO.Path]::GetTempPath()
+    [string]$BuildRoot = [IO.Path]::GetTempPath(),
+    [switch]$ControlsAcceptance,
+    [string]$EditorManifest
 )
 
 $ErrorActionPreference = 'Stop'
@@ -22,6 +24,25 @@ foreach ($relativePath in 'include/scintilla/Scintilla.h', 'include/lexilla/Lexi
     }
 }
 $repo = Resolve-Path (Join-Path $PSScriptRoot '../../..')
+function Get-CleanBuildSource {
+    $dirty = & git --no-optional-locks -C $repo.Path status --porcelain --untracked-files=all
+    if ($LASTEXITCODE -ne 0 -or $dirty) { throw 'Controls acceptance requires a clean source worktree.' }
+    $ids = & git -C $repo.Path rev-parse --verify HEAD
+    if ($LASTEXITCODE -ne 0) { throw 'Cannot read source commit.' }
+    $tree = & git -C $repo.Path rev-parse --verify "$ids^{tree}"
+    if ($LASTEXITCODE -ne 0) { throw 'Cannot read source tree.' }
+    "$ids $tree"
+}
+
+if ($ControlsAcceptance) {
+    if ($Configuration -ne 'Release' -or -not $EditorManifest) {
+        throw 'Controls acceptance requires Release and -EditorManifest.'
+    }
+    $sourceBefore = Get-CleanBuildSource
+    $packager = Join-Path $PSScriptRoot 'package-controls.ps1'
+    $editorBefore = & $packager -EditorRoot $editor.FullName -EditorManifest $EditorManifest -CheckEditor
+}
+
 $metrics = Get-Content -Raw -LiteralPath (Join-Path $repo 'docs/ui-specification/metrics.toml')
 $compact = [regex]::Match($metrics, '(?ms)^\[tier\.compact\][^\r\n]*\r?\n(.*?)(?=^\[|\z)').Groups[1].Value
 function Get-CompactMetric([string]$Name) {
@@ -69,4 +90,17 @@ $argsForBuild = @(
 $code = $LASTEXITCODE
 Set-Content -LiteralPath (Join-Path $run 'exit-code.txt') -Value $code
 Write-Host "Build evidence: $run"
+if ($ControlsAcceptance -and $code -eq 0) {
+    $editorAfter = & $packager -EditorRoot $editor.FullName -EditorManifest $EditorManifest -CheckEditor
+    if ((Get-CleanBuildSource) -ne $sourceBefore -or $editorAfter -ne $editorBefore) {
+        throw 'Source or editor inputs changed during build.'
+    }
+    $commit, $tree = $sourceBefore.Split(' ')
+    @{
+        sourceCommit = $commit
+        sourceTree = $tree
+        editorManifestSha256 = $editorBefore
+    } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $run 'controls-source.json') -Encoding UTF8
+    & $packager -BuildDir $run -EditorRoot $editor.FullName -EditorManifest $EditorManifest -RecordBuildInventory
+}
 exit $code
