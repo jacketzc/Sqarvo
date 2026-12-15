@@ -49,6 +49,27 @@ function Wait-Check($step, $expected, [scriptblock]$check) {
     throw "Timed out waiting for $expected"
 }
 
+function Assert-NoGridItem($reason, [int]$row, [int]$column, [switch]$Invalid) {
+    $result.step = "GridPattern $reason ($row,$column) page $page"
+    $result.expected = 'No item for this address'
+    $result.actual = ''
+    $item = $null
+    try {
+        $item = $pattern.GetItem($row, $column)
+        $result.actual = 'No item'
+    } catch [Windows.Automation.ElementNotAvailableException] {
+        $result.actual = 'Element unavailable'
+    } catch [ArgumentException] {
+        if (-not $Invalid) { throw }
+        $result.actual = 'Invalid address'
+    }
+    if ($null -ne $item) {
+        $result.actual = 'Unexpected item'
+        throw 'GridPattern returned an unavailable cell'
+    }
+    $result.checks += "$($result.step) - $($result.actual)"
+}
+
 try {
     Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
     $role = [Windows.Automation.ControlType]
@@ -79,6 +100,23 @@ try {
         }
         $grid = Find-Control $window 'data_page.grid' $role::Pane
         $cell = Find-Control $grid 'data_page.grid.cell.0.0' $role::Button
+        $rows, $columns = [int[]]$size.Split('.')
+        $result.step = "GridPattern page $page ($size)"
+        $result.expected = 'Native DataGrid with GridPattern'
+        $result.actual = ''
+        $provider = Find-Control $window 'data_page.grid.provider' $role::DataGrid
+        $pattern = $provider.GetCurrentPattern([Windows.Automation.GridPattern]::Pattern)
+        Wait-Check "GridPattern page $page ($size)" 'Logical dimensions and same first button' {
+            $info = $pattern.Current
+            $first = $pattern.GetItem(0, 0)
+            if ($info.RowCount -eq $rows -and $info.ColumnCount -eq $columns -and
+                $first -and [Windows.Automation.Automation]::Compare($first, $cell)) {
+                "$($info.RowCount) x $($info.ColumnCount), same first button"
+            }
+        }
+        Assert-NoGridItem 'negative row' -1 0 -Invalid
+        Assert-NoGridItem 'past last column' 0 $columns -Invalid
+        Assert-NoGridItem 'offscreen end' ($rows - 1) ($columns - 1)
         Wait-Check "Fresh page $page ($size)" 'Original header, value and no selection' {
             $header = Find-Control $window 'data_page.grid.header.0' $role::Text
             if ($header -and $header.Current.Name -ceq 'Column 0' -and
@@ -110,11 +148,16 @@ try {
             Where-Object { $_.Current.AutomationId -like 'data_page.grid.cell.*' } |
             ForEach-Object { $_.GetRuntimeId() -join '.' })
         $scroll.SetScrollPercent(100, 100)
-        $rows, $columns = $size.Split('.')
         $last = "data_page.grid.cell.$([int]$rows - 1).$([int]$columns - 1)"
         Wait-Check "Scroll $size" 'Last logical cell exists and first binding is gone' {
             $tail = Find-Control $grid $last $role::Button
             if ($tail -and -not (Find-Control $grid 'data_page.grid.cell.0.0' $role::Button)) { $tail.Current.AutomationId }
+        }
+        Assert-NoGridItem 'recycled origin' 0 0
+        Wait-Check "GridPattern end $size" 'Same last button after scrolling' {
+            $tail = Find-Control $grid $last $role::Button
+            $item = $pattern.GetItem(($rows - 1), ($columns - 1))
+            if ($tail -and $item -and [Windows.Automation.Automation]::Compare($item, $tail)) { $last }
         }
         Wait-Check "Reuse interactive cell $size" 'A live button peer is reused at a new address' {
             $tail = Find-Control $grid $last $role::Button
@@ -136,6 +179,7 @@ try {
                 if ($row -gt 0 -and $row -lt [int]$rows -and $column -lt [int]$columns -and
                     $header -and $header.Current.Name -ceq "Column $column" -and
                     $rebound -and ($rebound.GetRuntimeId() -join '.') -ceq $selectedSlot -and
+                    [Windows.Automation.Automation]::Compare($pattern.GetItem($row, $column), $rebound) -and
                     $rebound.Current.Name -ceq "R${row}C$column" -and $rebound.Current.IsEnabled -and
                     $rebound.GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern).Current.ToggleState -eq 'Off') {
                     "$selectedSlot -> $id, R${row}C$column, Off"
@@ -148,16 +192,26 @@ try {
             $first = Find-Control $grid 'data_page.grid.cell.0.0' $role::Button
             if ($first -and $first.Current.Name -ceq 'draft' -and $first.GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern).Current.ToggleState -eq 'On') { 'Selection restored' }
         }
-        # Drop client-side UIA references before checking native weak references.
-        $cell = $scroll = $grid = $null
+        Wait-Check "GridPattern restore $size" 'Original button with its draft' {
+            $item = $pattern.GetItem(0, 0)
+            if ($item -and $item.Current.Name -ceq 'draft' -and
+                [Windows.Automation.Automation]::Compare($item, $cell)) { 'Same button, draft' }
+        }
+        # Keep only the pattern for a stale lookup, then drop it before the weak-reference check.
+        $provider = $cell = $scroll = $grid = $null
         [GC]::Collect()
         [GC]::WaitForPendingFinalizers()
         (Find-Control $window 'grid-fixture.close' $role::Button).GetCurrentPattern(
             [Windows.Automation.InvokePattern]::Pattern).Invoke()
         Wait-Check "Release $size" 'Grid and header removed' {
-            if (-not (Find-Control $window 'data_page.grid' $role::Pane) -and
+            if (-not (Find-Control $window 'data_page.grid.provider' $role::DataGrid) -and
+                -not (Find-Control $window 'data_page.grid' $role::Pane) -and
                 -not (Find-Control $window 'data_page.grid.header.0' $role::Text)) { 'Unmounted' }
         }
+        Assert-NoGridItem 'unmounted' 0 0
+        $pattern = $null
+        [GC]::Collect()
+        [GC]::WaitForPendingFinalizers()
         Wait-Check "Native release page $page ($size)" 'All tracked controls expired for this page' {
             $close = Find-Control $window 'grid-fixture.close' $role::Button
             $result.actual = $close.Current.ItemStatus

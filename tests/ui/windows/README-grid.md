@@ -44,10 +44,21 @@ That button must have the same runtime ID, the new cell and column names,
 enabled state and Toggle Off. Scrolling back must restore the original
 draft and selection. The probe uses native UIA patterns without global input.
 
+The outer WinUI Grid exposes a DataGrid peer (`data_page.grid.provider`).
+The nested Pane (`data_page.grid`) still supplies ScrollPattern. On each
+mount the probe requires GridPattern on the DataGrid, checks its full logical
+row and column counts and compares GetItem results with the native Toggle
+buttons by UIA identity. It checks the origin, the last cell, the rebound
+slot and the restored draft. A negative row, a column beyond the end and
+offscreen addresses must yield no cell. GetItem only searches the current
+pool and never scrolls or creates an offscreen control.
+
 ## Release and resource evidence
 
-Before closing, the probe drops its grid references and collects pending
-UIA wrappers in the probe process. The fixture checks live WinRT weak
+Before closing, the probe drops all grid references except GridPattern.
+After removal it checks that the old pattern cannot return the origin,
+then releases the pattern and collects pending UIA wrappers before checking
+the native counts. The fixture checks live WinRT weak
 references to the host root, ScrollViewer, pooled header labels and cell
 buttons before detaching them. It polls those references on the UI thread
 after closing. The Close grid button exposes the page number and live/total
@@ -73,9 +84,8 @@ handle trends require separate review.
   pointer input.
 - Retain the acceptance build's `uia.json` and `report.json` for all five
   cycles and review the process samples across repeated runs.
-- W1 uses native ScrollViewer, text and toggle-button peers. Logical IDs
-  identify realized bindings. Full Grid/Table/Selection patterns and stable
-  virtual peers for offscreen cells belong to W3.4.
+- W1 covers visible GetItem lookups only. Full Grid/Table/Selection support
+  and stable virtual peers for offscreen cells belong to W3.4.
 
 On the designated acceptance desktop, hold a pointer press or Space on a
 cell, scroll that cell offscreen using a separate input, then release.

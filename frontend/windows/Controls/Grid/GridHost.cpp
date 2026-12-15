@@ -6,10 +6,14 @@
 #include <cmath>
 #include <stdexcept>
 #include <utility>
+#include <UIAutomationCore.h>
+#include <UIAutomationCoreApi.h>
 #include <winrt/Microsoft.UI.h>
 #include <winrt/Microsoft.UI.Dispatching.h>
 #include <winrt/Microsoft.UI.Input.h>
 #include <winrt/Microsoft.UI.Xaml.Automation.h>
+#include <winrt/Microsoft.UI.Xaml.Automation.Peers.h>
+#include <winrt/Microsoft.UI.Xaml.Automation.Provider.h>
 #include <winrt/Microsoft.UI.Xaml.Controls.Primitives.h>
 #include <winrt/Microsoft.UI.Xaml.Input.h>
 #include <winrt/Microsoft.UI.Xaml.Media.h>
@@ -46,6 +50,63 @@ std::vector<double> widths(std::vector<GridColumn> const& columns) {
 
 // ScrollViewer + Canvas and reusable native controls adapted from the WinUI PoC.
 struct GridHost::State : std::enable_shared_from_this<State> {
+    // The outer panel owns GridPattern. The native viewer and buttons keep
+    // their Scroll and Toggle peers, including across slot rebindings.
+    struct GridPeer : Peers::FrameworkElementAutomationPeerT<GridPeer, Provider::IGridProvider> {
+        GridPeer(FrameworkElement const& owner, std::weak_ptr<State> host)
+            : FrameworkElementAutomationPeerT(owner), state(std::move(host)) {}
+
+        bool IsControlElementCore() const { return true; }
+        Peers::AutomationControlType GetAutomationControlTypeCore() const {
+            return Peers::AutomationControlType::DataGrid;
+        }
+        IInspectable GetPatternCore(Peers::PatternInterface pattern) const {
+            if (pattern == Peers::PatternInterface::Grid) return *this;
+            return FrameworkElementAutomationPeerT::GetPatternCore(pattern);
+        }
+
+        std::shared_ptr<State> mounted() const {
+            auto host = state.lock();
+            if (!host || host->closed || !host->root.IsLoaded()) {
+                throw hresult_error{static_cast<HRESULT>(UIA_E_ELEMENTNOTAVAILABLE)};
+            }
+            return host;
+        }
+
+        int32_t RowCount() const { return static_cast<int32_t>(mounted()->rows); }
+        int32_t ColumnCount() const { return static_cast<int32_t>(mounted()->columns.size()); }
+
+        Provider::IRawElementProviderSimple GetItem(int32_t row, int32_t column) const {
+            auto host = mounted();
+            if (row < 0 || column < 0 || static_cast<uint32_t>(row) >= host->rows ||
+                static_cast<size_t>(column) >= host->columns.size()) {
+                throw hresult_invalid_argument{};
+            }
+            const Address target{host->page, static_cast<size_t>(row), static_cast<size_t>(column)};
+            if (!host->limited && !host->painting && !host->resizing && host->model.visible().contains(target)) {
+                for (auto const& cell : host->cells) {
+                    if (cell.address != target || !cell.button || !cell.button.IsLoaded()) continue;
+                    auto peer = Peers::FrameworkElementAutomationPeer::CreatePeerForElement(cell.button);
+                    if (peer) return ProviderFromPeer(peer);
+                    break;
+                }
+            }
+            throw hresult_error{static_cast<HRESULT>(UIA_E_ELEMENTNOTAVAILABLE)};
+        }
+
+        std::weak_ptr<State> state;
+    };
+
+    struct GridRoot : GridT<GridRoot> {
+        explicit GridRoot(std::weak_ptr<State> host) : state(std::move(host)) {}
+
+        Peers::AutomationPeer OnCreateAutomationPeer() const {
+            return make<GridPeer>(*this, state);
+        }
+
+        std::weak_ptr<State> state;
+    };
+
     struct Cell {
         Border frame;
         ToggleButton button{nullptr};
@@ -58,7 +119,7 @@ struct GridHost::State : std::enable_shared_from_this<State> {
     GridMetrics metrics;
     GridModel model;
     ReadCell read;
-    Grid root;
+    Grid root{nullptr};
     ScrollViewer scroll;
     Canvas body;
     Canvas header;
@@ -89,6 +150,12 @@ struct GridHost::State : std::enable_shared_from_this<State> {
     }
 
     void mount() {
+        if (!std::in_range<int32_t>(rows) || !std::in_range<int32_t>(columns.size())) {
+            throw std::out_of_range("grid dimensions exceed UI Automation limits");
+        }
+        root = make<GridRoot>(weak_from_this());
+        AutomationProperties::SetAutomationId(root, L"data_page.grid.provider");
+        AutomationProperties::SetName(root, L"\u6570\u636e\u7f51\u683c");
         RowDefinition top;
         top.Height({metrics.header_height, GridUnitType::Pixel});
         root.RowDefinitions().Append(top);
