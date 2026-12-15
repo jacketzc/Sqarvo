@@ -154,6 +154,9 @@ impl E2eServer {
             .expect("服务在超时前退出")
             .expect("服务任务未 panic");
         joined.expect("服务正常退出");
+        // 同伴生进程的停机顺序一致。Windows 不能在 SQLite 仍持有文件时删除临时库。
+        self.sessions.close_all().await;
+        assert_eq!(self.sessions.active_count().await, 0);
 
         #[cfg(unix)]
         let closed = UnixStream::connect(&self.socket).await.is_err();
@@ -164,7 +167,7 @@ impl E2eServer {
         let dir = self.dir.take().expect("临时目录只取一次");
         let root = dir.path().to_path_buf();
         assert!(root.join("e2e.db").exists(), "断开连接后数据库文件应仍在");
-        drop(dir);
+        dir.close().expect("释放临时数据库和运行时目录");
         assert!(!root.exists(), "临时目录（socket + 数据库）应被清理");
     }
 }
@@ -446,13 +449,35 @@ async fn sqlite_lifecycle_over_local_ipc() {
     server.stop().await;
 }
 
+// 这两个测试在 Execute 返回后只派发一次 Fetch。该会话的执行锁被占用
+// 才说明 Fetch 已抵达服务端，不能用任务尚未返回或固定延迟代替。
+async fn wait_for_fetch(server: &E2eServer, session: &str) {
+    use futures_util::FutureExt;
+
+    let id = session.parse().expect("会话标识");
+    let handle = server.sessions.acquire(&id).await.expect("获取测试会话");
+    tokio::time::timeout(Duration::from_secs(4), async {
+        loop {
+            // 单次轮询禁用 Tokio 的协作预算，避免因预算耗尽误判锁竞争。
+            match tokio::task::unconstrained(handle.lock_query()).now_or_never() {
+                None => break,
+                Some(Ok(guard)) => drop(guard),
+                Some(Err(_)) => panic!("会话已关闭"),
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("Fetch 未进入服务端执行锁");
+}
+
 /// 验证独立 C++ 客户端与真实 Rust 服务互通。仅显式运行，令牌只经子进程的匿名管道传递。
 #[cfg(windows)]
 #[tokio::test]
 #[ignore = "requires SQARVO_RPC_SMOKE_EXE pointing to the freshly built Windows C++ client"]
 async fn windows_cpp_sqlite_client() {
     use std::process::Stdio;
-    use tokio::io::AsyncWriteExt;
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
     let executable = PathBuf::from(std::env::var_os("SQARVO_RPC_SMOKE_EXE").expect("客户端路径"));
     assert!(executable.is_absolute() && executable.is_file());
@@ -461,6 +486,7 @@ async fn windows_cpp_sqlite_client() {
         .arg(&server.database)
         .current_dir(server.dir.as_ref().expect("临时目录").path())
         .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
         .kill_on_drop(true)
         .spawn()
         .expect("启动原生客户端");
@@ -474,15 +500,31 @@ async fn windows_cpp_sqlite_client() {
         .await
         .expect("传递测试服务令牌");
     input.write_all(b"\n").await.expect("结束握手");
-    drop(input);
-    let status = tokio::time::timeout(Duration::from_secs(60), child.wait())
-        .await
-        .expect("原生客户端超时")
-        .expect("等待原生客户端");
+    let output = child.stdout.take().expect("测试同步管道");
+    let mut lines = BufReader::new(output.take(8192)).lines();
+    let mut observed = 0;
+    let mut complete = false;
+    let status = tokio::time::timeout(Duration::from_secs(60), async {
+        while let Some(line) = lines.next_line().await.expect("读取测试状态") {
+            if let Some(session) = line.strip_prefix("FETCH ") {
+                wait_for_fetch(&server, session).await;
+                input.write_all(b"READY\n").await.expect("应答在途拉取");
+                observed += 1;
+            } else if line == "SMOKE_RESULT ok=1" {
+                complete = true;
+            }
+        }
+        child.wait().await.expect("等待原生客户端")
+    })
+    .await
+    .expect("原生客户端超时");
     assert!(status.success(), "客户端返回 {status}");
+    assert_eq!(observed, 2, "显式取消和 stop_token 都要验证在途拉取");
+    assert!(complete, "未收到客户端完成标记");
     assert_eq!(server.sessions.active_count().await, 0, "会话未释放");
     assert_eq!(server.queries.active(), 0, "查询登记未清空");
     server.stop().await;
+    println!("SMOKE_RESULT ok=1");
 }
 
 /// 慢查询在执行中被 `Cancel` 中断，2 秒内生效且登记被回收。
@@ -544,7 +586,7 @@ async fn cancel_interrupts_running_fetch_within_deadline() {
             .await
     });
 
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    wait_for_fetch(&server, &session_id).await;
 
     let started = Instant::now();
     stage(
