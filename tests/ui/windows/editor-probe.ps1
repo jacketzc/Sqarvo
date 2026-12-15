@@ -1,10 +1,12 @@
 param(
     [Parameter(Mandatory)][int]$AppProcessId,
-    [Parameter(Mandatory)][string]$ResultPath
+    [Parameter(Mandatory)][string]$ResultPath,
+    [switch]$InputOnly
 )
 
 $ErrorActionPreference = 'Stop'
 $result = [ordered]@{
+    test = if ($InputOnly) { 'editor.targeted-input-close' } else { 'editor.input-restore-close' }
     step = 'Locate shell.window'
     expected = 'Visible UIA Window owned by the launched process'
     actual = ''
@@ -165,7 +167,6 @@ public sealed class EditorProbe {
         throw 'UIA reported an unexpected process owner.'
     }
     $probe = [EditorProbe]::new($handle, $root, $AppProcessId)
-    $pattern = $window.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern)
     $timer = [Diagnostics.Stopwatch]::new()
     function Wait-EditorFocus {
         $timer.Restart()
@@ -187,9 +188,21 @@ public sealed class EditorProbe {
         throw 'The launched editor did not acquire foreground keyboard focus.'
     }
 
-    $result.step = 'Observe initial editor focus'
-    $result.expected = 'Launched editor owns foreground keyboard focus'
-    Wait-EditorFocus
+    $blockedFocus = $null
+    if (-not $InputOnly) {
+        $result.step = 'Observe initial editor focus'
+        $result.expected = 'Launched editor owns foreground keyboard focus'
+        try {
+            Wait-EditorFocus
+        } catch {
+            if ($code -ne 3) { throw }
+            # Preserve the initial observation. A later input or close failure must
+            # still fail the run even when the foreground was unavailable.
+            $blockedFocus = $result + @{}
+            $blockedFocus.error = $_.Exception.Message
+            $code = 1
+        }
+    }
 
     $result.step = 'Send bounded native editor input and undo'
     $result.expected = 'WM_CHAR inserts 1 and WM_UNDO restores the empty buffer'
@@ -221,34 +234,38 @@ public sealed class EditorProbe {
     $probe.SelectRange($start, $end)
     $probe.AssertSelection($start, $end)
 
-    $result.step = 'Minimize and restore tabs.query.editor'
-    $result.expected = 'WindowPattern minimizes and restores the window and focus returns to the same editor'
-    if (-not $pattern.Current.CanMinimize) {
-        $code = 3
-        throw 'The window provider cannot minimize this window.'
-    }
-    $pattern.SetWindowVisualState([Windows.Automation.WindowVisualState]::Minimized)
-    $timer.Restart()
-    while ($pattern.Current.WindowVisualState -ne [Windows.Automation.WindowVisualState]::Minimized -and
-        $timer.ElapsedMilliseconds -lt 3000) { Start-Sleep -Milliseconds 50 }
-    if ($pattern.Current.WindowVisualState -ne [Windows.Automation.WindowVisualState]::Minimized) {
-        throw 'The window did not minimize.'
-    }
-    $pattern.SetWindowVisualState([Windows.Automation.WindowVisualState]::Normal)
-    Wait-EditorFocus
-    if ($pattern.Current.WindowVisualState -ne [Windows.Automation.WindowVisualState]::Normal) {
-        throw 'The window did not return to its normal visual state.'
-    }
+    $verifyRestore = -not $InputOnly -and -not $blockedFocus
+    if ($verifyRestore) {
+        $result.step = 'Minimize and restore tabs.query.editor'
+        $result.expected = 'WindowPattern minimizes and restores the window and focus returns to the same editor'
+        $pattern = $window.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern)
+        if (-not $pattern.Current.CanMinimize) {
+            $code = 3
+            throw 'The window provider cannot minimize this window.'
+        }
+        $pattern.SetWindowVisualState([Windows.Automation.WindowVisualState]::Minimized)
+        $timer.Restart()
+        while ($pattern.Current.WindowVisualState -ne [Windows.Automation.WindowVisualState]::Minimized -and
+            $timer.ElapsedMilliseconds -lt 3000) { Start-Sleep -Milliseconds 50 }
+        if ($pattern.Current.WindowVisualState -ne [Windows.Automation.WindowVisualState]::Minimized) {
+            throw 'The window did not minimize.'
+        }
+        $pattern.SetWindowVisualState([Windows.Automation.WindowVisualState]::Normal)
+        Wait-EditorFocus
+        if ($pattern.Current.WindowVisualState -ne [Windows.Automation.WindowVisualState]::Normal) {
+            throw 'The window did not return to its normal visual state.'
+        }
 
-    $result.step = 'Recheck tabs.query.editor after restore'
-    $result.expected = 'Same named, focusable UIA Edit and child HWND with text and selection intact'
-    $restored = Find-Editor
-    if ($restored.Current.ProcessId -ne $AppProcessId -or
-        [IntPtr]$restored.Current.NativeWindowHandle -ne $handle) {
-        throw 'The restored Edit does not match the original editor.'
+        $result.step = 'Recheck tabs.query.editor after restore'
+        $result.expected = 'Same named, focusable UIA Edit and child HWND with text and selection intact'
+        $restored = Find-Editor
+        if ($restored.Current.ProcessId -ne $AppProcessId -or
+            [IntPtr]$restored.Current.NativeWindowHandle -ne $handle) {
+            throw 'The restored Edit does not match the original editor.'
+        }
+        $probe.AssertBuffer($mixed)
+        $probe.AssertSelection($start, $end)
     }
-    $probe.AssertBuffer($mixed)
-    $probe.AssertSelection($start, $end)
 
     $result.step = 'Replace the selected character'
     $result.expected = 'Only the non-BMP character changes to B and the selection collapses after B'
@@ -263,10 +280,14 @@ public sealed class EditorProbe {
     $probe.Undo()
     $probe.AssertBuffer($mixed)
     $result.step = 'Redo selection replacement'
-    $result.expected = 'SCI_REDO restores the replacement and the editor still has focus'
+    $result.expected = 'SCI_REDO restores the replacement'
     $probe.Redo()
     $probe.AssertBuffer($replacement)
-    Wait-EditorFocus
+    if ($verifyRestore) {
+        $result.step = 'Observe editor focus after redo'
+        $result.expected = 'The same editor still has foreground keyboard focus'
+        Wait-EditorFocus
+    }
 
     $result.step = 'Close shell.window'
     $result.expected = 'UIA WindowPattern.Close destroys the editor HWND'
@@ -276,10 +297,21 @@ public sealed class EditorProbe {
         Start-Sleep -Milliseconds 50
     }
     if ([EditorProbe]::IsWindow($handle)) { throw 'Editor HWND survived window closure.' }
-    $result.actual = 'UIA identity, focus and selection restored, synthetic Unicode input, UTF-8 boundaries, undo and redo verified, editor HWND destroyed'
-    $code = 0
+    $verified = 'Editor ownership, targeted synthetic Unicode input, UTF-8 boundaries, selection, undo and redo verified, editor HWND destroyed'
+    if ($blockedFocus) {
+        $result = $blockedFocus
+        $result.actual = "$verified. Initial foreground unavailable, restore and post-redo focus checks blocked."
+        $code = 3
+    } else {
+        $result.actual = $verified
+        if (-not $InputOnly) { $result.actual += '. UIA identity, focus and selection restored' }
+        $code = 0
+    }
 } catch {
     $result.error = $_.Exception.Message
+    if ($blockedFocus) {
+        $result.actual = "$($result.error) Initial focus check was blocked: $($blockedFocus.error)"
+    }
 } finally {
     $result | ConvertTo-Json | Set-Content -LiteralPath $ResultPath -Encoding UTF8
 }

@@ -15,9 +15,11 @@ brushes are unavailable, the editor uses Scintilla's native colors. Selection
 and other unmapped styles retain native defaults. The Windows monospace family
 is Consolas.
 
-Run this scenario for each executable on a designated, unlocked Windows test
-desktop at the same integrity level as the app. Keep the session foreground
-available for observing focus restoration.
+Run each executable on a designated, unlocked Windows test desktop at the
+same integrity level as the app. The default scenario needs the foreground
+to observe initial focus and restoration.
+
+## Full scenario (default)
 
 ```powershell
 powershell.exe -NoProfile -File tests/ui/windows/run-editor.ps1 -AppPath <path-to-Sqarvo.exe>
@@ -44,10 +46,30 @@ child ancestry and Scintilla class. It targets only that child HWND with a
 5. Check focus and request closure through UIA. Verify child HWND destruction
    and app exit code 0.
 
-The runner follows the shell scenario's isolation and watchdog conventions.
-It writes a unique
-`results/run.*/report.json` and failure logs. Exit codes are 0 for PASS, 1 for
-FAIL and 3 for BLOCKED.
+If the launched window cannot obtain the foreground at the initial check,
+the probe records that observation, runs the independent input and close
+checks and leaves the full scenario **BLOCKED**. The report identifies the
+blocked focus step and any completed checks. A failed input or close assertion
+still produces **FAIL**, as does missing editor focus while the app is in
+the foreground. The full scenario requires all focus and restore checks to pass.
+
+## Targeted input only (explicit)
+
+```powershell
+powershell.exe -NoProfile -File tests/ui/windows/run-editor.ps1 -AppPath <path-to-Sqarvo.exe> -InputOnly
+```
+
+`editor.targeted-input-close` uses the same editor probe, ownership checks,
+UIA properties, text and selection assertions, replacement, undo/redo and
+closure checks. It verifies HWND destruction and process exit code 0.
+It requires an unlocked test desktop but neither reads nor requests foreground
+focus and never minimizes the window. A PASS applies only to this test ID.
+Run the default scenario separately for focus and selection restoration.
+
+Both runs isolate app data and write a unique `results/run.*/report.json`
+with the selected test ID and failure diagnostics when applicable. The probe
+has a 35-second watchdog and the app has 10 seconds to exit after a successful
+probe. Exit codes are 0 for PASS, 1 for FAIL and 3 for BLOCKED.
 
 ## Remaining acceptance
 

@@ -1,12 +1,13 @@
 param(
     [Parameter(Mandatory)][string]$AppPath,
-    [ValidateSet('Shell', 'Editor', 'Grid')][string]$Scenario = 'Shell'
+    [ValidateSet('Shell', 'Editor', 'EditorInput', 'Grid')][string]$Scenario = 'Shell'
 )
 
-$probeName = $Scenario.ToLowerInvariant()
+$probeName = if ($Scenario -eq 'EditorInput') { 'editor' } else { $Scenario.ToLowerInvariant() }
 $scenarios = @{
     Shell = @{ test = 'shell.start-close'; components = @('shell.window', 'shell.title') }
     Editor = @{ test = 'editor.input-restore-close'; components = @('tabs.query.editor') }
+    EditorInput = @{ test = 'editor.targeted-input-close'; components = @('tabs.query.editor') }
     Grid = @{ test = 'grid.recycle-selection-draft'; components = @('data_page.grid', 'data_page.grid.header', 'data_page.grid.cell') }
 }
 
@@ -118,12 +119,16 @@ try {
     $probeStart.CreateNoWindow = $true
     $probeStart.WorkingDirectory = $run
     $probeStart.Arguments = "-NoProfile -NonInteractive -Mta -File `"$probeScript`" -AppProcessId $($app.Id) -ResultPath `"$probeResult`""
+    if ($Scenario -eq 'EditorInput') { $probeStart.Arguments += ' -InputOnly' }
     $probe = [Diagnostics.Process]::Start($probeStart)
     if (-not $probe.WaitForExit(35000)) { throw 'UIA worker exceeded the 35-second deadline.' }
     if (-not (Test-Path -LiteralPath $probeResult -PathType Leaf)) {
         throw "UIA worker exited with code $($probe.ExitCode) without a result."
     }
     $result = Get-Content -Raw -LiteralPath $probeResult | ConvertFrom-Json
+    if ($Scenario -eq 'EditorInput' -and $result.test -cne $case.test) {
+        throw 'Unexpected editor probe scenario.'
+    }
     foreach ($key in 'step', 'expected', 'actual') { $case[$key] = $result.$key }
     if ($probe.ExitCode -eq 3 -and $Scenario -ne 'Shell') {
         $case.outcome = 'BLOCKED'
@@ -133,6 +138,9 @@ try {
 
     $case.step = 'Wait for process exit'
     $case.expected = 'UIA WindowPattern.Close, followed by process exit code 0'
+    if ($Scenario -eq 'EditorInput') {
+        $case.expected = 'Targeted Unicode input, selection, undo/redo, editor HWND destruction and process exit code 0'
+    }
     $case.actual = 'App still running'
     if (-not $app.WaitForExit(10000)) { throw 'App did not exit after UIA close.' }
     $case.actual = "$($result.actual), process exit code $($app.ExitCode)"

@@ -1,4 +1,8 @@
-param([Parameter(Mandatory)][string]$AppPath)
+param(
+    [Parameter(Mandatory)][string]$AppPath,
+    [switch]$InputOnly
+)
 
-& (Join-Path $PSScriptRoot 'run-shell.ps1') -AppPath $AppPath -Scenario Editor
+$scenario = if ($InputOnly) { 'EditorInput' } else { 'Editor' }
+& (Join-Path $PSScriptRoot 'run-shell.ps1') -AppPath $AppPath -Scenario $scenario
 exit $LASTEXITCODE
