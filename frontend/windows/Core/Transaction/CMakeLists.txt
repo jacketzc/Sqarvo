@@ -1,0 +1,20 @@
+cmake_minimum_required(VERSION 3.20)
+project(SqarvoTransaction LANGUAGES CXX)
+
+add_library(sqarvo_transaction STATIC TransactionState.cpp)
+target_include_directories(sqarvo_transaction PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+target_compile_features(sqarvo_transaction PUBLIC cxx_std_20)
+
+include(CTest)
+if(BUILD_TESTING)
+    add_executable(transaction_tests TransactionTests.cpp)
+    target_link_libraries(transaction_tests PRIVATE sqarvo_transaction)
+    add_test(NAME transaction_state COMMAND transaction_tests)
+endif()
+
+if(MSVC)
+    target_compile_options(sqarvo_transaction PRIVATE /W4 /WX /permissive-)
+    if(BUILD_TESTING)
+        target_compile_options(transaction_tests PRIVATE /W4 /WX /permissive-)
+    endif()
+endif()
