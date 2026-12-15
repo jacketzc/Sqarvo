@@ -7,6 +7,7 @@
 #include <stdexcept>
 #include <utility>
 #include <winrt/Microsoft.UI.h>
+#include <winrt/Microsoft.UI.Dispatching.h>
 #include <winrt/Microsoft.UI.Input.h>
 #include <winrt/Microsoft.UI.Xaml.Automation.h>
 #include <winrt/Microsoft.UI.Xaml.Controls.Primitives.h>
@@ -115,7 +116,7 @@ struct GridHost::State : std::enable_shared_from_this<State> {
         auto weak = weak_from_this();
         view_changed = scroll.ViewChanged([weak](auto const&, ScrollViewerViewChangedEventArgs const& args) {
             if (auto self = weak.lock()) {
-                if (!args.IsIntermediate()) self->drag_sync.complete();
+                if (!args.IsIntermediate()) self->schedule_drag_correction(self->drag_sync.sample());
                 self->refresh();
             }
         });
@@ -189,6 +190,7 @@ struct GridHost::State : std::enable_shared_from_this<State> {
         if (!pointer) return;
         auto captured = std::exchange(pointer, nullptr);
         model.end_column_drag();
+        drag_sync.cancel();
         header.ReleasePointerCapture(captured);
         refresh();
     }
@@ -198,12 +200,24 @@ struct GridHost::State : std::enable_shared_from_this<State> {
         return read(address);
     }
 
+    void schedule_drag_correction(DragScrollSync::Sample sample) {
+        auto continuation = drag_sync.complete(sample);
+        if (!continuation) return;
+        // ViewChanged may run inside ChangeView while resizing suppresses refresh.
+        // Re-read both offsets on the UI queue rather than replaying an old target.
+        root.DispatcherQueue().TryEnqueue([weak = weak_from_this(), token = *continuation] {
+            if (auto self = weak.lock(); self && self->pointer && self->drag_sync.can_resume(token)) {
+                self->refresh();
+            }
+        });
+    }
     void sync_drag_offset() {
         // Captured header input owns the horizontal drag target. ScrollViewer
         // offsets during capture are extent/layout feedback, even on later turns.
         const auto offset = model.column_width(0) - model.column_edge(0);
-        if (std::abs(offset - scroll.HorizontalOffset()) > 0.01 && drag_sync.request()) {
-            if (!scroll.ChangeView(offset, nullptr, nullptr, true)) drag_sync.complete();
+        if (drag_sync.request(std::abs(offset - scroll.HorizontalOffset()) > 0.01)) {
+            const auto sample = drag_sync.sample();
+            if (!scroll.ChangeView(offset, nullptr, nullptr, true)) schedule_drag_correction(sample);
         }
     }
 
