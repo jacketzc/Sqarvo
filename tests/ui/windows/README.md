@@ -10,6 +10,8 @@ The test launches its own process with a private working directory and config/da
 
 The scenario checks the native window role and the accessible window title, requests closure through UI Automation, and waits for a successful process exit. Exit codes are 0 for PASS, 1 for FAIL, and 3 for BLOCKED.
 
+The runner checks for the unlocked default input desktop before launching the app. UI Automation runs in a separate process with a 35-second watchdog. The runner then allows up to 10 seconds for the app to exit and cleans up the two processes it launched.
+
 ## Known limitations
 
 An interactive Windows desktop with UI Automation is required. Run on the designated test desktop. Theme and other visual properties require manual verification.

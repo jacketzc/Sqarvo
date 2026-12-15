@@ -4,7 +4,7 @@ $ErrorActionPreference = 'Stop'
 $run = Join-Path $PSScriptRoot "results/run.$([guid]::NewGuid())"
 New-Item -ItemType Directory -Path $run | Out-Null
 $timer = [Diagnostics.Stopwatch]::StartNew()
-$window = $null
+$probe = $null
 $app = $null
 $case = [ordered]@{
     test = 'shell.start-close'
@@ -19,33 +19,74 @@ $case = [ordered]@{
 }
 $code = 3
 
-function Wait-ForWindow($Process) {
-    $pidCondition = [Windows.Automation.PropertyCondition]::new(
-        [Windows.Automation.AutomationElement]::ProcessIdProperty, $Process.Id)
-    $roleCondition = [Windows.Automation.PropertyCondition]::new(
-        [Windows.Automation.AutomationElement]::ControlTypeProperty,
-        [Windows.Automation.ControlType]::Window)
-    $condition = [Windows.Automation.AndCondition]::new($pidCondition, $roleCondition)
-    $deadline = [Diagnostics.Stopwatch]::StartNew()
-    do {
-        if ($Process.HasExited) { throw "App exited during startup ($($Process.ExitCode))." }
-        $element = [Windows.Automation.AutomationElement]::RootElement.FindFirst(
-            [Windows.Automation.TreeScope]::Children, $condition)
-        if ($element -and -not $element.Current.IsOffscreen) { return $element }
-        Start-Sleep -Milliseconds 100
-    } while ($deadline.Elapsed.TotalSeconds -lt 20)
-    throw 'Timed out waiting for a visible UIA Window owned by the app.'
+function Test-InteractiveDesktop {
+    if (-not [Environment]::UserInteractive -or (Get-Process -Id $PID).SessionId -eq 0) {
+        return $false
+    }
+
+    Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+
+public static class ShellTestDesktop
+{
+    [DllImport("wtsapi32.dll", CharSet = CharSet.Unicode)]
+    private static extern bool WTSQuerySessionInformation(
+        IntPtr server, int session, int informationClass, out IntPtr buffer, out int bytes);
+    [DllImport("wtsapi32.dll")]
+    private static extern void WTSFreeMemory(IntPtr buffer);
+    [DllImport("user32.dll")]
+    private static extern IntPtr OpenInputDesktop(uint flags, bool inherit, uint access);
+    [DllImport("user32.dll")]
+    private static extern bool CloseDesktop(IntPtr desktop);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern bool GetUserObjectInformation(
+        IntPtr handle, int index, StringBuilder buffer, int bytes, out int needed);
+
+    public static bool IsDefaultInputDesktop()
+    {
+        IntPtr state;
+        int bytes;
+        // Query WTSConnectState for the current session. WTSActive is zero.
+        if (!WTSQuerySessionInformation(IntPtr.Zero, -1, 8, out state, out bytes)) return false;
+        try
+        {
+            if (bytes < sizeof(int) || Marshal.ReadInt32(state) != 0) return false;
+        }
+        finally
+        {
+            WTSFreeMemory(state);
+        }
+
+        var desktop = OpenInputDesktop(0, false, 1); // DESKTOP_READOBJECTS
+        if (desktop == IntPtr.Zero) return false;
+        try
+        {
+            var name = new StringBuilder(256);
+            int needed;
+            return GetUserObjectInformation(desktop, 2, name, name.Capacity * 2, out needed) &&
+                String.Equals(name.ToString(), "Default", StringComparison.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            CloseDesktop(desktop);
+        }
+    }
+}
+"@
+    return [ShellTestDesktop]::IsDefaultInputDesktop()
 }
 
 try {
-    if (-not [Environment]::UserInteractive -or (Get-Process -Id $PID).SessionId -eq 0) {
-        throw 'Interactive Windows desktop required.'
+    if (-not (Test-InteractiveDesktop)) {
+        throw 'An unlocked interactive Windows desktop is required.'
     }
     $exe = Get-Item -LiteralPath $AppPath
     if ($exe.PSIsContainer -or $exe.Extension -ne '.exe') { throw 'AppPath must be an executable file.' }
     Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 
-    $case.step = 'Launch and locate shell.window'
+    $case.step = 'Launch app'
     $case.expected = 'Visible UIA Window owned by the launched process'
     $code = 1
     $case.outcome = 'FAIL'
@@ -58,17 +99,27 @@ try {
         $start.EnvironmentVariables[$key] = $directory
     }
     $app = [Diagnostics.Process]::Start($start)
-    $window = Wait-ForWindow $app
+    $case.step = 'Run UIA watchdog'
+    $case.expected = 'UIA locates the window, reads the title, and requests close within 35 seconds'
+    $probeResult = Join-Path $run 'uia.json'
+    $probeScript = Join-Path $PSScriptRoot 'shell-probe.ps1'
+    $probeStart = [Diagnostics.ProcessStartInfo]::new((Join-Path $PSHOME 'powershell.exe'))
+    $probeStart.UseShellExecute = $false
+    $probeStart.CreateNoWindow = $true
+    $probeStart.WorkingDirectory = $run
+    $probeStart.Arguments = "-NoProfile -NonInteractive -Mta -File `"$probeScript`" -AppProcessId $($app.Id) -ResultPath `"$probeResult`""
+    $probe = [Diagnostics.Process]::Start($probeStart)
+    if (-not $probe.WaitForExit(35000)) { throw 'UIA worker exceeded the 35-second deadline.' }
+    if (-not (Test-Path -LiteralPath $probeResult -PathType Leaf)) {
+        throw "UIA worker exited with code $($probe.ExitCode) without a result."
+    }
+    $result = Get-Content -Raw -LiteralPath $probeResult | ConvertFrom-Json
+    foreach ($key in 'step', 'expected', 'actual') { $case[$key] = $result.$key }
+    if ($probe.ExitCode -ne 0) { throw $result.error }
 
-    $case.step = 'Read shell.title'
-    $case.expected = 'Sqarvo'
-    $case.actual = $window.Current.Name
-    if ($case.actual -cne $case.expected) { throw 'Unexpected accessible window title.' }
-
-    $case.step = 'Close shell.window and wait for process exit'
+    $case.step = 'Wait for process exit'
     $case.expected = 'UIA WindowPattern.Close, followed by process exit code 0'
     $case.actual = 'App still running'
-    $window.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern).Close()
     if (-not $app.WaitForExit(10000)) { throw 'App did not exit after UIA close.' }
     $case.actual = "Accessible title Sqarvo, process exit code $($app.ExitCode)"
     if ($app.ExitCode -ne 0) { throw 'App exited unsuccessfully.' }
@@ -81,18 +132,19 @@ try {
     $case.diagnostic = Join-Path $run 'logs/shell.txt'
     $_ | Out-String | Set-Content -LiteralPath $case.diagnostic
 } finally {
-    if ($app) {
+    foreach ($process in @($probe, $app)) {
+        if (-not $process) { continue }
         try {
-            if (-not $app.HasExited) {
-                $app.Kill()
-                if (-not $app.WaitForExit(5000)) { throw 'Test app survived cleanup.' }
+            if (-not $process.HasExited) {
+                $process.Kill()
+                if (-not $process.WaitForExit(5000)) { throw "Test process $($process.Id) survived cleanup." }
             }
         } catch {
             $case.error = "$($case.error) Cleanup: $($_.Exception.Message)"
             $case.outcome = 'FAIL'
             $code = 1
         } finally {
-            $app.Dispose()
+            $process.Dispose()
         }
     }
     $case.duration = [Math]::Round($timer.Elapsed.TotalSeconds, 3)
