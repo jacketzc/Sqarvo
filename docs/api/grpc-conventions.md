@@ -7,7 +7,9 @@
 
 ### Windows C++ 绑定（重写工作线）
 
-使用 VS Build Tools 的 x64 C++ 工具链、CMake、Ninja 和 vcpkg。从仓库根目录运行
+使用 VS 2022 Build Tools 的 x64 C++ 工具链、CMake、Ninja 和 vcpkg。
+构建脚本要求 MSVC 14.44.35207 和 Windows SDK 10.0.26100.0，导入开发环境时
+核对实际版本，任一不匹配即停止。从仓库根目录运行
 `./frontend/windows/tools/build-rpc.ps1 -BuildDir <短构建目录> -Configuration Release`。
 标准构建按 `frontend/windows/vcpkg.json` 的 baseline 安装依赖，可通过 `-VcpkgRoot`
 指定 vcpkg 根目录。离线时可加 `-InstalledDir <预装根目录>`，例如 PoC 的

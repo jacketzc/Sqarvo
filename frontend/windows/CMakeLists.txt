@@ -32,18 +32,27 @@ add_custom_command(
 
 add_library(sqarvo_proto STATIC ${generated})
 target_compile_features(sqarvo_proto PUBLIC cxx_std_20)
-target_include_directories(sqarvo_proto PUBLIC "${generated_dir}")
+target_include_directories(sqarvo_proto PRIVATE "${generated_dir}")
+# Match the standalone imported library for consumers with /W4 /WX.
+target_include_directories(sqarvo_proto SYSTEM INTERFACE "${generated_dir}")
 target_link_libraries(sqarvo_proto PUBLIC protobuf::libprotobuf gRPC::grpc++)
 if(MSVC)
     target_compile_options(sqarvo_proto PRIVATE /utf-8 /bigobj)
 endif()
 
+include(CTest)
 enable_testing()
 add_executable(sqarvo_rpc_contract_test Rpc/contract_test.cpp)
 target_link_libraries(sqarvo_rpc_contract_test PRIVATE sqarvo_proto)
 add_test(NAME windows_rpc_contract COMMAND sqarvo_rpc_contract_test)
 if(WIN32 AND VCPKG_INSTALLED_DIR)
     set(triplet_dir "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}")
-    set_tests_properties(windows_rpc_contract PROPERTIES ENVIRONMENT_MODIFICATION
-        "PATH=path_list_prepend:${triplet_dir}/$<$<CONFIG:Debug>:debug/>bin")
+    set(SQARVO_RPC_TEST_ENV "PATH=path_list_prepend:${triplet_dir}/$<$<CONFIG:Debug>:debug/>bin")
+    set_tests_properties(windows_rpc_contract PROPERTIES ENVIRONMENT_MODIFICATION "${SQARVO_RPC_TEST_ENV}")
 endif()
+
+add_subdirectory(Rpc/Client)
+add_subdirectory(Rpc/Endpoint)
+add_subdirectory(Rpc/Process)
+add_subdirectory(Rpc/Companion)
+add_subdirectory(Rpc/Query)

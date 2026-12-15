@@ -26,6 +26,38 @@ $editor = Join-Path $work 'out'
 Debug 配置相应替换构建参数和路径。网格构建及语义用例见
 [网格验收](../../tests/ui/windows/README-grid.md)。
 
+## 本地 RPC 与 SQLite 联测
+
+以下命令在 Windows PowerShell 中使用独立临时目录，默认按 vcpkg 清单安装依赖。
+已有同一基线的安装目录时可向构建脚本传入 `-InstalledDir`，并将下方
+`$installed` 改为该安装目录。使用较短的本机路径，避免 C++ 依赖构建路径超限。
+
+```powershell
+$rpc = Join-Path $env:TEMP ('sqRPC-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+& powershell.exe -NoProfile -File frontend/windows/tools/build-rpc.ps1 -BuildDir $rpc -Configuration Release
+if ($LASTEXITCODE) { throw 'RPC build or CTest failed' }
+$installed = Join-Path $rpc 'vcpkg_installed'
+$oldPath = $env:PATH
+$oldClient = $env:SQARVO_RPC_SMOKE_EXE
+$oldQuery = $env:SQARVO_QUERY_TEST_EXE
+try {
+    $env:PATH = "$installed\x64-windows\bin;$oldPath"
+    $env:SQARVO_RPC_SMOKE_EXE = Join-Path $rpc 'Rpc\Client\Release\sqarvo_rpc_smoke.exe'
+    $env:SQARVO_QUERY_TEST_EXE = Join-Path $rpc 'Rpc\Query\Release\sqarvo_query_test.exe'
+    cargo test --manifest-path backend/Cargo.toml --locked -p sqarvo-rpc-server --test grpc_sqlite_e2e -- --include-ignored --test-threads=2
+    if ($LASTEXITCODE) { throw 'SQLite RPC verification failed' }
+} finally {
+    $env:PATH = $oldPath
+    $env:SQARVO_RPC_SMOKE_EXE = $oldClient
+    $env:SQARVO_QUERY_TEST_EXE = $oldQuery
+}
+```
+
+Rust 用例负责启动独立回环测试服务并分配临时 SQLite 文件。测试实例认证材料
+只经匿名管道传给本次构建的客户端。不得将变量指向其他软件、正式端点或用户数据库。
+查询用例在服务端确认在途取数后取消，并在断开会话前核对查询登记已清空。
+这组测试不启动产品窗口，也不包含实际 Windows 桌面的功能验收。
+
 ## 基础控件验收包
 
 在干净的专用工作树中，独立保存经核对的编辑器依赖清单。清单为 UTF-8 JSON，
