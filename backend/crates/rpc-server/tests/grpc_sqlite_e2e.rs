@@ -1804,3 +1804,59 @@ async fn sqlite_whole_table_action_over_local_ipc() {
     drop(observer);
     server.stop().await;
 }
+
+#[cfg(windows)]
+#[tokio::test]
+#[ignore = "requires SQARVO_QUERY_TEST_EXE pointing to the Windows query lifecycle test"]
+async fn windows_cpp_query_lifecycle() {
+    use std::process::Stdio;
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+
+    let executable = PathBuf::from(std::env::var_os("SQARVO_QUERY_TEST_EXE").expect("客户端路径"));
+    assert!(executable.is_absolute() && executable.is_file());
+    let server = E2eServer::start();
+    let mut child = tokio::process::Command::new(executable)
+        .arg("--isolated-sqlite")
+        .arg(server.address.port().to_string())
+        .arg(&server.database)
+        .current_dir(server.dir.as_ref().expect("临时目录").path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .expect("启动查询生命周期测试");
+    let mut input = child.stdin.take().expect("匿名管道");
+    input
+        .write_all(server.token.expose().as_bytes())
+        .await
+        .expect("测试认证");
+    input.write_all(b"\n").await.expect("结束握手");
+    let output = child.stdout.take().expect("查询事件管道");
+    let mut lines = BufReader::new(output.take(8192)).lines();
+    let mut started = false;
+    let mut drained = false;
+    let status = tokio::time::timeout(Duration::from_secs(60), async {
+        while let Some(line) = lines.next_line().await.expect("读取查询事件") {
+            if let Some(session) = line.strip_prefix("FETCH ") {
+                assert!(!started);
+                wait_for_fetch(&server, session).await;
+                started = true;
+                input.write_all(b"READY\n").await.expect("应答在途请求");
+            } else if line == "DRAIN" {
+                assert!(started && !drained);
+                assert_eq!(server.sessions.active_count().await, 1);
+                assert_eq!(server.queries.active(), 0, "断开前尚有查询登记");
+                drained = true;
+                input.write_all(b"READY\n").await.expect("核对查询清理");
+            }
+        }
+        child.wait().await.expect("等待查询客户端")
+    })
+    .await
+    .expect("查询客户端超时");
+    assert!(drained, "未验证在途取消与断开前查询登记");
+    assert!(status.success(), "查询客户端返回 {status}");
+    assert_eq!(server.sessions.active_count().await, 0, "会话未释放");
+    assert_eq!(server.queries.active(), 0, "查询登记未清空");
+    server.stop().await;
+}
