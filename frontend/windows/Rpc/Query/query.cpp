@@ -66,6 +66,7 @@ void Query::publish(QueryEvent event) {
 void Query::run(const LocalClient& client, const api::ExecuteQueryRequest& request) {
     using Reason = QuerySettlement::Reason;
     QuerySettlement result{Reason::closed};
+    bool fetch_interrupted = false;
     CallOptions options;
     options.stop = stop_.get_token();
     if (request.timeout_millis()) {
@@ -109,7 +110,9 @@ void Query::run(const LocalClient& client, const api::ExecuteQueryRequest& reque
                 next.set_statement_index(index);
                 next.set_page_token(cursor->second);
                 next.set_max_rows(request.max_rows_per_batch());
+                fetch_interrupted = true;
                 auto batch = client.fetch(next, options);
+                fetch_interrupted = false;
                 if (batch.complete()) {
                     cursors_.clear();
                 } else if (batch.has_more()) {
@@ -121,6 +124,7 @@ void Query::run(const LocalClient& client, const api::ExecuteQueryRequest& reque
             }
         }
     } catch (const RpcError& error) {
+        fetch_interrupted = fetch_interrupted && !error.not_dispatched();
         result.execute_unconfirmed = result.execute_unconfirmed && !error.not_dispatched();
         result.operation_error = std::current_exception();
     } catch (...) {
@@ -140,7 +144,9 @@ void Query::run(const LocalClient& client, const api::ExecuteQueryRequest& reque
     }
 
     if (!result.query_id.empty()) {
-        if (intent == Stop::cancel) {
+        // Close queues behind the driver's Fetch. The RPC deadline or a local
+        // stop may have ended our wait while the driver is still reading.
+        if (intent == Stop::cancel || fetch_interrupted) {
             try {
                 api::CancelQueryRequest cancel;
                 cancel.set_query_id(result.query_id);

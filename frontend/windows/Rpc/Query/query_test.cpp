@@ -126,13 +126,14 @@ void await_ready() {
           std::string_view(reply.data()) == "READY");
 }
 
-void check_inflight_cancel(const std::shared_ptr<const LocalClient>& client,
-                           const std::string& session) {
+void check_inflight_stop(const std::shared_ptr<const LocalClient>& client,
+                         const std::string& session, QuerySettlement::Reason expected) {
+    using Reason = QuerySettlement::Reason;
     api::ExecuteQueryRequest request;
     request.set_session_id(session);
     request.set_auto_commit(true);
-    for (const auto* sql : {"CREATE TABLE slow_fetch(id INTEGER PRIMARY KEY)",
-                            "INSERT INTO slow_fetch VALUES (1), (2), (3)"}) {
+    for (const auto* sql : {"CREATE TABLE IF NOT EXISTS slow_fetch(id INTEGER PRIMARY KEY)",
+                            "INSERT OR IGNORE INTO slow_fetch VALUES (1), (2), (3)"}) {
         request.set_sql(sql);
         api::CloseQueryRequest close;
         close.set_query_id(client->execute(request).query_id());
@@ -154,24 +155,44 @@ void check_inflight_cancel(const std::shared_ptr<const LocalClient>& client,
     check(!first.query_id().empty() && first.has_more() && first.statements_size() == 1);
     const auto index = first.statements(0).statement_index();
     check(query.fetch(index));
-    std::cout << "FETCH " << session << std::endl;
+    const auto scenario = expected == Reason::cancelled ? "cancel" :
+                          expected == Reason::closed ? "close" : "timeout";
+    std::cout << "FETCH " << scenario << " " << session << std::endl;
     await_ready();
-    query.cancel();
+    if (expected == Reason::cancelled) {
+        query.cancel();
+    } else if (expected == Reason::closed) {
+        query.close();
+    }
 
     const auto settled = take<QuerySettlement>(query);
-    check(settled.reason == QuerySettlement::Reason::cancelled &&
+    check(settled.reason == expected &&
           settled.query_id == first.query_id() && !settled.execute_unconfirmed &&
           settled.operation_error && !settled.cancel_error && !settled.close_error);
     try {
         std::rethrow_exception(settled.operation_error);
     } catch (const RpcError& error) {
         // ClientContext cancellation may arrive before server error trailers.
-        check(error.status() == grpc::StatusCode::CANCELLED && !error.not_dispatched() &&
-              (error.code().empty() || error.code() == "query.cancelled"));
+        check(!error.not_dispatched());
+        if (expected == Reason::failed) {
+            check(error.status() == grpc::StatusCode::DEADLINE_EXCEEDED);
+        } else {
+            check(error.status() == grpc::StatusCode::CANCELLED &&
+                  (error.code().empty() || error.code() == "query.cancelled"));
+        }
     }
     check(first.rows_size() == 1 && first.rows(0).values(0).int64_value() == 1 &&
           !query.fetch(index) && !query.take());
 
+    api::ExecuteQueryRequest probe;
+    probe.set_session_id(session);
+    probe.set_auto_commit(true);
+    probe.set_sql("SELECT 42");
+    auto response = client->execute(probe);
+    check(response.rows_size() == 1 && response.rows(0).values(0).int64_value() == 42);
+    api::CloseQueryRequest close;
+    close.set_query_id(response.query_id());
+    client->close(close);
     std::cout << "DRAIN" << std::endl;
     await_ready();
 }
@@ -225,7 +246,11 @@ int wmain(int argc, wchar_t** argv) {
         try {
             fixture(client, connection.session_id());
             check_cancel_and_failure(client, connection.session_id());
-            check_inflight_cancel(client, connection.session_id());
+            for (auto reason : {QuerySettlement::Reason::cancelled,
+                                QuerySettlement::Reason::closed,
+                                QuerySettlement::Reason::failed}) {
+                check_inflight_stop(client, connection.session_id(), reason);
+            }
         } catch (...) {
             try {
                 client->disconnect(disconnect);
