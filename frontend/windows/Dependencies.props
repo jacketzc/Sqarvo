@@ -1,0 +1,9 @@
+<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <PropertyGroup>
+    <SqarvoPlatformToolset>v143</SqarvoPlatformToolset>
+    <SqarvoWindowsSdkVersion>10.0.26100.0</SqarvoWindowsSdkVersion>
+    <SqarvoWindowsAppSdkVersion>2.6.5</SqarvoWindowsAppSdkVersion>
+    <SqarvoCppWinRTVersion>2.0.250303.1</SqarvoCppWinRTVersion>
+    <SqarvoBuildDir Condition="'$(SqarvoBuildDir)' == ''">$(MSBuildThisFileDirectory)build\</SqarvoBuildDir>
+  </PropertyGroup>
+</Project>
