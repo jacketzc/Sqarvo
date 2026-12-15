@@ -11,7 +11,8 @@ enum class Purpose { Open, Run };
 enum class Error { Cancelled, Extension, ReadFailed, NotRegularFile, TooLarge, Encoding, EmptySql };
 using Result = std::variant<std::string, Error>;
 
-// Call on a worker thread. Cancellation is cooperative between synchronous I/O
+// Takes an absolute local drive path. Reparse points and alternate streams are
+// rejected. Call on a worker thread. Cancellation is cooperative between synchronous I/O
 // calls. Success contains UTF-8 SQL with one leading BOM removed.
 [[nodiscard]] Result Read(const std::filesystem::path& path, Purpose purpose,
                           std::stop_token stop = {});
