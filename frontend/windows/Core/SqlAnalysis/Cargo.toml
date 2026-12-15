@@ -1,0 +1,18 @@
+[workspace]
+resolver = "3"
+
+[package]
+name = "sqarvo-windows-sql-analysis"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+publish = false
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+sqarvo-sql-analysis = { path = "../../../../backend/crates/sql-analysis" }
+
+[profile.release]
+panic = "unwind"
