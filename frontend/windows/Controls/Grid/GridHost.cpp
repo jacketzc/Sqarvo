@@ -1,0 +1,374 @@
+#include "pch.h"
+#include "GridHost.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <stdexcept>
+#include <utility>
+#include <winrt/Microsoft.UI.h>
+#include <winrt/Microsoft.UI.Input.h>
+#include <winrt/Microsoft.UI.Xaml.Automation.h>
+#include <winrt/Microsoft.UI.Xaml.Controls.Primitives.h>
+#include <winrt/Microsoft.UI.Xaml.Input.h>
+#include <winrt/Microsoft.UI.Xaml.Media.h>
+#include <winrt/Windows.UI.Core.h>
+
+namespace sqarvo::grid {
+namespace {
+
+using namespace winrt;
+using namespace Microsoft::UI::Xaml;
+using namespace Microsoft::UI::Xaml::Automation;
+using namespace Microsoft::UI::Xaml::Controls;
+using namespace Microsoft::UI::Xaml::Controls::Primitives;
+using namespace Microsoft::UI::Xaml::Input;
+using namespace Windows::Foundation;
+
+void place(FrameworkElement const& element, double x, double y, double width, double height) {
+    Canvas::SetLeft(element, x);
+    Canvas::SetTop(element, y);
+    element.Width(width);
+    element.Height(height);
+}
+
+std::vector<double> widths(std::vector<GridColumn> const& columns) {
+    std::vector<double> result;
+    result.reserve(columns.size());
+    for (auto const& column : columns) {
+        result.push_back(column.width);
+    }
+    return result;
+}
+
+} // namespace
+
+// ScrollViewer + Canvas and reusable native controls adapted from the WinUI PoC.
+struct GridHost::State : std::enable_shared_from_this<State> {
+    struct Cell {
+        ToggleButton button;
+        std::optional<Address> address;
+    };
+
+    std::uint64_t page;
+    std::uint32_t rows;
+    std::vector<GridColumn> columns;
+    GridMetrics metrics;
+    GridModel model;
+    ReadCell read;
+    Grid root;
+    ScrollViewer scroll;
+    Canvas body;
+    Canvas header;
+    std::vector<Cell> cells;
+    std::vector<Border> headers;
+    std::vector<double> column_starts;
+    Pointer pointer{nullptr};
+    event_token view_changed{}, size_changed{}, pressed{}, moved{}, released{}, lost{}, canceled{};
+    bool closed{};
+    bool painting{};
+    bool resizing{};
+
+    State(std::uint64_t page_id, std::uint32_t row_count, std::vector<GridColumn> schema,
+          GridMetrics dimensions, std::size_t limit, DraftBudget drafts, ReadCell reader)
+        : page(page_id), rows(row_count), columns(std::move(schema)), metrics(dimensions),
+          model(page, rows, widths(columns), metrics.row_height, metrics.minimum_width, limit, drafts),
+          read(std::move(reader)) {
+        if (!read || !std::isfinite(metrics.header_height) || metrics.header_height <= 0 ||
+            !std::isfinite(metrics.resize_hit) || metrics.resize_hit <= 0 ||
+            !std::isfinite(metrics.font_size) || metrics.font_size <= 0 ||
+            !std::isfinite(metrics.cell_padding) || metrics.cell_padding < 0) {
+            throw std::invalid_argument("invalid grid metrics or reader");
+        }
+    }
+
+    void mount() {
+        RowDefinition top;
+        top.Height({metrics.header_height, GridUnitType::Pixel});
+        root.RowDefinitions().Append(top);
+        root.RowDefinitions().Append(RowDefinition{});
+        root.Children().Append(header);
+        root.Children().Append(scroll);
+        Grid::SetRow(scroll, 1);
+        scroll.HorizontalScrollMode(ScrollMode::Enabled);
+        scroll.HorizontalScrollBarVisibility(ScrollBarVisibility::Auto);
+        scroll.VerticalScrollMode(ScrollMode::Enabled);
+        scroll.VerticalScrollBarVisibility(ScrollBarVisibility::Auto);
+        scroll.ZoomMode(ZoomMode::Disabled);
+        AutomationProperties::SetAutomationId(scroll, L"data_page.grid");
+        AutomationProperties::SetName(scroll, L"\u6570\u636e\u7f51\u683c");
+        scroll.Content(body);
+        body.Height(rows * metrics.row_height);
+        update_extent();
+
+        auto weak = weak_from_this();
+        view_changed = scroll.ViewChanged([weak](auto const&, auto const&) {
+            if (auto self = weak.lock()) self->refresh();
+        });
+        size_changed = scroll.SizeChanged([weak](auto const&, auto const&) {
+            if (auto self = weak.lock()) self->refresh();
+        });
+        pressed = header.PointerPressed([weak](auto const&, PointerRoutedEventArgs const& args) {
+            if (auto self = weak.lock()) self->start_drag(args);
+        });
+        moved = header.PointerMoved([weak](auto const&, PointerRoutedEventArgs const& args) {
+            if (auto self = weak.lock()) self->move_drag(args);
+        });
+        auto finish = [weak](auto const&, PointerRoutedEventArgs const& args) {
+            if (auto self = weak.lock(); self && self->pointer &&
+                self->pointer.PointerId() == args.Pointer().PointerId()) {
+                args.Handled(true);
+                self->finish_drag();
+            }
+        };
+        released = header.PointerReleased(finish);
+        lost = header.PointerCaptureLost(finish);
+        canceled = header.PointerCanceled(finish);
+    }
+
+    void update_extent() {
+        double width = 0;
+        column_starts.resize(columns.size());
+        for (std::size_t col = 0; col < columns.size(); ++col) {
+            column_starts[col] = width;
+            width += model.column_width(col);
+        }
+        body.Width(width);
+    }
+
+    void start_drag(PointerRoutedEventArgs const& args) {
+        auto point = args.GetCurrentPoint(header);
+        if (pointer || !point.Properties().IsLeftButtonPressed()) return;
+        const double x = point.Position().X;
+        const auto visible = model.visible();
+        for (auto col = visible.column_begin; col < visible.column_end; ++col) {
+            const auto edge = model.column_edge(col);
+            if (x >= edge - metrics.resize_hit && x <= edge && header.CapturePointer(args.Pointer())) {
+                pointer = args.Pointer();
+                model.begin_column_drag(col, x);
+                args.Handled(true);
+                return;
+            }
+        }
+    }
+
+    void move_drag(PointerRoutedEventArgs const& args) {
+        if (!pointer || args.Pointer().PointerId() != pointer.PointerId()) return;
+        args.Handled(true);
+        try {
+            model.update_column_drag(args.GetCurrentPoint(header).Position().X);
+            // Synchronize the extent and offset before consuming scroll feedback.
+            resizing = true;
+            struct Reset { bool& flag; ~Reset() { flag = false; } } reset{resizing};
+            update_extent();
+            scroll.UpdateLayout();
+            const auto offset = model.column_width(0) - model.column_edge(0);
+            if (std::abs(offset - scroll.HorizontalOffset()) > 0.01) {
+                scroll.ChangeView(offset, nullptr, nullptr, true);
+            }
+            render();
+        } catch (const std::length_error&) {
+            // Core rejected this width because it would exceed the viewport budget.
+        }
+    }
+
+    void finish_drag() {
+        if (!pointer) return;
+        auto captured = std::exchange(pointer, nullptr);
+        model.end_column_drag();
+        header.ReleasePointerCapture(captured);
+    }
+
+    hstring value(Address address) const {
+        if (auto draft = model.draft(address)) return to_hstring(*draft);
+        return read(address);
+    }
+
+    void refresh() {
+        if (closed || painting || resizing) return;
+        try {
+            model.layout({scroll.HorizontalOffset(), scroll.VerticalOffset(),
+                          scroll.ViewportWidth(), scroll.ViewportHeight()});
+        } catch (const std::length_error&) {
+            model.layout({});
+        }
+        render();
+    }
+
+    void append_cell() {
+        const auto index = cells.size();
+        auto& cell = cells.emplace_back();
+        cell.button.FontSize(metrics.font_size);
+        cell.button.Padding({metrics.cell_padding, 0, metrics.cell_padding, 0});
+        cell.button.MinWidth(0);
+        cell.button.MinHeight(0);
+        cell.button.HorizontalContentAlignment(HorizontalAlignment::Left);
+        auto change = [weak = weak_from_this(), index](auto const&, auto const&) {
+            if (auto self = weak.lock(); self && !self->closed && !self->painting &&
+                self->cells[index].address) {
+                using Microsoft::UI::Input::InputKeyboardSource;
+                using Windows::System::VirtualKey;
+                using Windows::UI::Core::CoreVirtualKeyStates;
+                auto shift = InputKeyboardSource::GetKeyStateForCurrentThread(VirtualKey::Shift);
+                self->model.select(*self->cells[index].address,
+                    (shift & CoreVirtualKeyStates::Down) == CoreVirtualKeyStates::Down);
+                self->render();
+            }
+        };
+        cell.button.Checked(change);
+        cell.button.Unchecked(change);
+        body.Children().Append(cell.button);
+    }
+
+    void render() {
+        if (painting || closed) return;
+        painting = true;
+        struct Reset { bool& flag; ~Reset() { flag = false; } } reset{painting};
+
+        Media::RectangleGeometry clip;
+        clip.Rect({0, 0, static_cast<float>(scroll.ViewportWidth()),
+                        static_cast<float>(metrics.header_height)});
+        header.Clip(clip);
+
+        const auto visible = model.visible();
+        const auto count = visible.column_end - visible.column_begin;
+        while (headers.size() < count) {
+            auto& frame = headers.emplace_back();
+            TextBlock label;
+            label.FontSize(metrics.font_size);
+            label.Padding({metrics.cell_padding, 0, metrics.cell_padding, 0});
+            label.TextTrimming(TextTrimming::CharacterEllipsis);
+            frame.Background(Media::SolidColorBrush{Microsoft::UI::Colors::Transparent()});
+            frame.Child(label);
+            header.Children().Append(frame);
+        }
+        for (std::size_t index = 0; index < headers.size(); ++index) {
+            auto const& frame = headers[index];
+            frame.Visibility(index < count ? Visibility::Visible : Visibility::Collapsed);
+            if (index >= count) continue;
+            auto col = visible.column_begin + index;
+            auto label = frame.Child().as<TextBlock>();
+            label.Text(columns[col].name);
+            AutomationProperties::SetName(label, columns[col].name);
+            AutomationProperties::SetAutomationId(label, hstring{L"data_page.grid.header." + std::to_wstring(col)});
+            const auto width = model.column_width(col);
+            place(frame, model.column_edge(col) - width, 0, width, metrics.header_height);
+        }
+
+        auto slots = model.slots();
+        while (cells.size() < slots.size()) append_cell();
+        for (std::size_t index = 0; index < cells.size(); ++index) {
+            auto& [button, bound] = cells[index];
+            auto next = index < slots.size() ? slots[index] : std::nullopt;
+            if (bound != next && button.FocusState() != FocusState::Unfocused) {
+                scroll.Focus(FocusState::Programmatic);
+            }
+            bound = next;
+            button.Visibility(bound ? Visibility::Visible : Visibility::Collapsed);
+            if (!bound) {
+                button.Content(nullptr);
+                AutomationProperties::SetName(button, L"");
+                AutomationProperties::SetAutomationId(button, L"");
+                button.IsChecked(false);
+                continue;
+            }
+            const auto row = bound->row;
+            const auto col = bound->column;
+            auto label = value(*bound);
+            button.Content(box_value(label));
+            AutomationProperties::SetName(button, label);
+            AutomationProperties::SetAutomationId(button,
+                hstring{L"data_page.grid.cell." + std::to_wstring(row) + L"." + std::to_wstring(col)});
+            button.IsChecked(model.selected(*bound));
+            const auto width = model.column_width(col);
+            place(button, column_starts[col],
+                  row * metrics.row_height, width, metrics.row_height);
+        }
+    }
+
+    void close() {
+        if (closed) return;
+        closed = true;
+        finish_drag();
+        header.PointerPressed(pressed);
+        header.PointerMoved(moved);
+        header.PointerReleased(released);
+        header.PointerCaptureLost(lost);
+        header.PointerCanceled(canceled);
+        scroll.ViewChanged(view_changed);
+        scroll.SizeChanged(size_changed);
+        body.Children().Clear();
+        header.Children().Clear();
+        scroll.Content(nullptr);
+        root.Children().Clear();
+        cells.clear();
+        headers.clear();
+        columns.clear();
+        column_starts.clear();
+        read = {};
+        model.release();
+    }
+};
+
+GridHost::GridHost(std::uint64_t page, std::uint32_t rows, std::vector<GridColumn> columns,
+                   GridMetrics metrics, std::size_t slot_limit, DraftBudget drafts, ReadCell read)
+    : state_(std::make_shared<State>(page, rows, std::move(columns), metrics, slot_limit, drafts, std::move(read))) {
+    state_->mount();
+}
+
+GridHost::~GridHost() {
+    close();
+}
+
+FrameworkElement GridHost::element() const {
+    return state_->root;
+}
+
+void GridHost::stage(Address cell, std::string_view text) {
+    if (state_->closed) throw std::logic_error("grid is closed");
+    state_->model.set_draft(cell, text);
+    state_->render();
+}
+
+void GridHost::discard(Address cell) {
+    state_->model.erase_draft(cell);
+    state_->render();
+}
+
+std::optional<Rect> GridHost::selection() const {
+    return state_->model.selection();
+}
+
+std::wstring GridHost::copy_selection(std::size_t max_cells, std::size_t max_chars) const {
+    const auto range = selection();
+    if (!range) return {};
+    const auto columns = range->column_end - range->column_begin;
+    if (range->row_end - range->row_begin > max_cells / columns) {
+        throw std::length_error("grid copy cell budget exceeded");
+    }
+    std::wstring result;
+    auto append = [&](wchar_t ch) {
+        if (result.size() == max_chars) throw std::length_error("grid copy text budget exceeded");
+        result.push_back(ch);
+    };
+    for (auto row = range->row_begin; row < range->row_end; ++row) {
+        if (row != range->row_begin) append(L'\n');
+        for (auto col = range->column_begin; col < range->column_end; ++col) {
+            if (col != range->column_begin) append(L'\t');
+            auto text = state_->value({state_->page, row, col});
+            bool quote = std::wstring_view{text}.find_first_of(L"\t\r\n\"") != std::wstring_view::npos;
+            if (quote) append(L'"');
+            for (auto ch : text) {
+                if (ch == L'"') append(L'"');
+                append(ch);
+            }
+            if (quote) append(L'"');
+        }
+    }
+    return result;
+}
+
+void GridHost::close() {
+    state_->close();
+}
+
+} // namespace sqarvo::grid
