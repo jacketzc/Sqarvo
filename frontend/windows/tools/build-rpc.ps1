@@ -27,17 +27,31 @@ if (-not $VisualStudio) {
     if (-not $VisualStudio) { throw 'Visual Studio x64 C++ Build Tools were not found.' }
 }
 $VisualStudio = (Resolve-Path -LiteralPath $VisualStudio).Path
+$msvcVersion = '14.44.35207'
+$sdkVersion = '10.0.26100.0'
 Push-Location (Join-Path $VisualStudio 'Common7\Tools')
 try {
-    $devEnvironment = & $env:ComSpec /d /c 'VsDevCmd.bat -no_logo -arch=x64 -host_arch=x64 && set'
-    if ($LASTEXITCODE -ne 0) { throw "VsDevCmd failed with exit code $LASTEXITCODE." }
+    $devCommand = "VsDevCmd.bat -no_logo -arch=x64 -host_arch=x64 -vcvars_ver=$msvcVersion -winsdk=$sdkVersion && set"
+    $devEnvironment = & $env:ComSpec /d /c $devCommand
+    if ($LASTEXITCODE -ne 0) {
+        throw "VsDevCmd failed with exit code $LASTEXITCODE for MSVC $msvcVersion and Windows SDK ${sdkVersion}."
+    }
 } finally {
     Pop-Location
 }
+$devVariables = @{}
 foreach ($line in $devEnvironment) {
     if ($line -match '^([^=]+)=(.*)$') {
-        [Environment]::SetEnvironmentVariable($Matches[1], $Matches[2], 'Process')
+        $devVariables[$Matches[1]] = $Matches[2]
     }
+}
+$actualMsvc = ([string]$devVariables['VCToolsVersion']).TrimEnd('\')
+$actualSdk = ([string]$devVariables['WindowsSDKVersion']).TrimEnd('\')
+if ($actualMsvc -ne $msvcVersion -or $actualSdk -ne $sdkVersion) {
+    throw "Expected MSVC $msvcVersion and Windows SDK $sdkVersion, but VsDevCmd selected MSVC '$actualMsvc' and Windows SDK '$actualSdk'."
+}
+foreach ($variable in $devVariables.GetEnumerator()) {
+    [Environment]::SetEnvironmentVariable($variable.Key, $variable.Value, 'Process')
 }
 
 $cmakeRoot = Join-Path $VisualStudio 'Common7\IDE\CommonExtensions\Microsoft\CMake'
