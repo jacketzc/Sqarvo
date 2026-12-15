@@ -28,9 +28,10 @@ bool Rect::contains(Address cell) const noexcept {
 }
 
 GridModel::GridModel(std::uint64_t page, std::uint32_t rows, std::vector<double> widths,
-                     double row_height, double minimum_width, std::size_t slot_limit)
+                     double row_height, double minimum_width, std::size_t slot_limit,
+                     DraftBudget draft_budget)
     : page_(page), rows_(rows), widths_(std::move(widths)), row_height_(row_height),
-      minimum_width_(minimum_width), slot_limit_(slot_limit) {
+      minimum_width_(minimum_width), slot_limit_(slot_limit), draft_budget_(draft_budget) {
     if (!std::isfinite(row_height) || row_height <= 0 ||
         !std::isfinite(rows * row_height) ||
         !std::isfinite(minimum_width) || minimum_width <= 0 || slot_limit == 0) {
@@ -40,6 +41,14 @@ GridModel::GridModel(std::uint64_t page, std::uint32_t rows, std::vector<double>
 }
 
 void GridModel::layout(Viewport viewport) {
+    const double previous_x = viewport_.x;
+    bind_viewport(viewport);
+    if (drag_) {
+        drag_->scroll_delta += viewport_.x - previous_x;
+    }
+}
+
+void GridModel::bind_viewport(Viewport viewport) {
     if (!std::isfinite(viewport.x) || !std::isfinite(viewport.y) ||
         !std::isfinite(viewport.width) || !std::isfinite(viewport.height) ||
         viewport.width < 0 || viewport.height < 0) {
@@ -97,24 +106,44 @@ double GridModel::column_edge(std::size_t column) const {
     return edges_[column + 1] - viewport_.x;
 }
 
-void GridModel::drag_column(std::size_t column, double pointer_x, double grab_offset) {
-    auto widths = widths_;
-    auto& width = widths.at(column);
-    const double requested = pointer_x - grab_offset + viewport_.x - edges_[column];
+void GridModel::begin_column_drag(std::size_t column, double pointer_x) {
+    if (!std::isfinite(pointer_x)) {
+        throw std::invalid_argument("invalid drag position");
+    }
+    drag_ = ColumnDrag{column, pointer_x, widths_.at(column)};
+}
+
+void GridModel::update_column_drag(double pointer_x) {
+    if (!drag_) {
+        throw std::logic_error("no active column drag");
+    }
+    const auto& drag = *drag_;
+    const double requested = drag.initial_width +
+                             (pointer_x - drag.initial_pointer) + drag.scroll_delta;
     if (!std::isfinite(requested)) {
         throw std::invalid_argument("invalid drag position");
     }
-    width = std::max(minimum_width_, requested);
+    const double width = std::max(minimum_width_, requested);
+    if (width == widths_[drag.column]) {
+        return;
+    }
+    auto widths = widths_;
+    widths[drag.column] = width;
     auto edges = edges_for(widths, minimum_width_);
     widths_.swap(widths);
     edges_.swap(edges);
     try {
-        layout(viewport_);
+        // A clamp caused by this resize is not a host scroll input.
+        bind_viewport(viewport_);
     } catch (...) {
         widths_.swap(widths);
         edges_.swap(edges);
         throw;
     }
+}
+
+void GridModel::end_column_drag() noexcept {
+    drag_.reset();
 }
 
 void GridModel::validate(Address cell) const {
@@ -154,7 +183,16 @@ void GridModel::clear_selection() noexcept {
 
 void GridModel::set_draft(Address cell, std::string text) {
     validate(cell);
+    const auto previous = drafts_.find(cell);
+    const bool inserting = previous == drafts_.end();
+    const auto other_bytes = draft_bytes_ - (inserting ? 0 : previous->second.size());
+    if ((inserting && drafts_.size() >= draft_budget_.entries) ||
+        text.size() > draft_budget_.bytes - other_bytes) {
+        throw std::length_error("grid draft budget exceeded");
+    }
+    const auto total_bytes = other_bytes + text.size();
     drafts_.insert_or_assign(cell, std::move(text));
+    draft_bytes_ = total_bytes;
 }
 
 const std::string* GridModel::draft(Address cell) const {
@@ -163,7 +201,11 @@ const std::string* GridModel::draft(Address cell) const {
 }
 
 void GridModel::erase_draft(Address cell) {
-    drafts_.erase(cell);
+    const auto found = drafts_.find(cell);
+    if (found != drafts_.end()) {
+        draft_bytes_ -= found->second.size();
+        drafts_.erase(found);
+    }
 }
 
 void GridModel::release() noexcept {
@@ -173,6 +215,8 @@ void GridModel::release() noexcept {
     std::vector<std::optional<Address>>{}.swap(slots_);
     clear_selection();
     drafts_.clear();
+    draft_bytes_ = 0;
+    end_column_drag();
     visible_ = {};
     viewport_ = {};
 }

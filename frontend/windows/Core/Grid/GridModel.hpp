@@ -27,12 +27,17 @@ struct Viewport {
     double x{}, y{}, width{}, height{}; // Content offsets and body size in DIPs.
 };
 
+struct DraftBudget {
+    std::size_t entries;
+    std::size_t bytes;
+};
+
 // One ordered page/result snapshot. The owner supplies a fresh page ID when
 // row/column ordering or identity changes, and owns any database identity mapping.
 class GridModel {
 public:
     GridModel(std::uint64_t page, std::uint32_t rows, std::vector<double> widths,
-              double row_height, double minimum_width, std::size_t slot_limit);
+              double row_height, double minimum_width, std::size_t slot_limit, DraftBudget draft_budget);
     GridModel(const GridModel&) = delete;
     GridModel& operator=(const GridModel&) = delete;
 
@@ -43,9 +48,11 @@ public:
     std::span<const std::optional<Address>> slots() const noexcept { return slots_; }
 
     // Edge positions are relative to the data viewport (exclude header/gutter
-    // offsets in the host). Capture the grab offset at pointer-down.
+    // offsets in the host). Begin on pointer-down and end on release/capture loss.
     double column_edge(std::size_t column) const;
-    void drag_column(std::size_t column, double pointer_x, double grab_offset);
+    void begin_column_drag(std::size_t column, double pointer_x);
+    void update_column_drag(double pointer_x);
+    void end_column_drag() noexcept;
     double column_width(std::size_t column) const { return widths_.at(column); }
 
     void select(Address cell, bool extend);
@@ -55,6 +62,7 @@ public:
     std::optional<Rect> selection() const noexcept;
 
     // Sparse display draft only. The caller owns typed edits and write policy.
+    // Counts entries and stored text bytes. Rejection leaves existing drafts intact.
     void set_draft(Address cell, std::string text);
     const std::string* draft(Address cell) const;
     void erase_draft(Address cell);
@@ -63,7 +71,15 @@ public:
     void release() noexcept;
 
 private:
+    struct ColumnDrag {
+        std::size_t column;
+        double initial_pointer;
+        double initial_width;
+        double scroll_delta{};
+    };
+
     void validate(Address cell) const;
+    void bind_viewport(Viewport viewport);
 
     std::uint64_t page_;
     std::uint32_t rows_;
@@ -72,6 +88,9 @@ private:
     double row_height_;
     double minimum_width_;
     std::size_t slot_limit_;
+    DraftBudget draft_budget_;
+    std::size_t draft_bytes_{};
+    std::optional<ColumnDrag> drag_;
     Viewport viewport_;
     Rect visible_;
     std::vector<std::optional<Address>> slots_;
