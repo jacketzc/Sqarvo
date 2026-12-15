@@ -229,6 +229,10 @@ VerifiedEndpoint read_endpoint(const std::filesystem::path& launch_directory,
         fail(Failure::wrong_instance);
     }
 
+    FILETIME started{};
+    GetSystemTimePreciseAsFileTime(&started);
+    if (ticks(started) < ticks(created)) fail(Failure::clock_anomaly);
+
     const auto& directory = launch_directory.native();
     check_component(endpoint_filename);
     if (directory.size() < 4 || directory.size() + endpoint_filename.size() > 32000 ||
@@ -289,10 +293,13 @@ VerifiedEndpoint read_endpoint(const std::filesystem::path& launch_directory,
     FILETIME now{};
     GetSystemTimePreciseAsFileTime(&now);
     const auto published = publication_time(timestamp);
-    if (decimal<DWORD>(pid_text) != pid || published < ticks(created) || published > ticks(now) ||
+    if (decimal<DWORD>(pid_text) != pid ||
         WaitForSingleObject(child_process, 0) != WAIT_TIMEOUT) {
         fail(Failure::wrong_instance);
     }
+    if (ticks(now) < ticks(started) || published > ticks(now)) fail(Failure::clock_anomaly);
+    // An older publication is indistinguishable from a stale descriptor.
+    if (published < ticks(created)) fail(Failure::wrong_instance);
     return VerifiedEndpoint(port, token);
 }
 

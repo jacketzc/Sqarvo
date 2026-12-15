@@ -10,7 +10,7 @@
 
 namespace sqarvo::rpc {
 
-enum class EndpointFailure { unavailable, unsafe_path, invalid_descriptor, wrong_instance, system };
+enum class EndpointFailure { unavailable, unsafe_path, invalid_descriptor, wrong_instance, system, clock_anomaly };
 
 class EndpointError final : public std::runtime_error {
 public:
