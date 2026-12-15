@@ -4,8 +4,25 @@ param(
     [Parameter(Mandatory)][string]$ResultPath
 )
 $ErrorActionPreference = 'Stop'
-$result = [ordered]@{ step = ''; expected = ''; actual = ''; error = ''; checks = @() }
+$result = [ordered]@{ step = ''; expected = ''; actual = ''; error = ''; checks = @(); samples = @() }
 $code = 1
+
+function Record-Sample($phase) {
+    $app = [Diagnostics.Process]::GetProcessById($AppProcessId)
+    try {
+        $app.Refresh()
+        $result.samples += [ordered]@{
+            page = $page
+            size = $size
+            phase = $phase
+            privateBytes = $app.PrivateMemorySize64
+            workingSetBytes = $app.WorkingSet64
+            handles = $app.HandleCount
+        }
+    } finally {
+        $app.Dispose()
+    }
+}
 
 function Find-Control($root, $id, $role) {
     $byId = [Windows.Automation.PropertyCondition]::new(
@@ -47,7 +64,11 @@ try {
     }
     $window = $desktop.FindFirst('Children', $windowCondition)
 
-    foreach ($size in @('1000.20', '100000.30', '1000000.20', '10000.200')) {
+    $page = 0
+    $size = ''
+    Record-Sample 'baseline'
+    foreach ($size in @('1000.20', '100000.30', '1000000.20', '10000.200', '1000.20')) {
+        ++$page
         $open = Find-Control $window "grid-fixture.open.$size" $role::Button
         $open.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
         Wait-Check "Mount $size" 'Named grid with first header and cell' {
@@ -58,6 +79,16 @@ try {
         }
         $grid = Find-Control $window 'data_page.grid' $role::Pane
         $cell = Find-Control $grid 'data_page.grid.cell.0.0' $role::Button
+        Wait-Check "Fresh page $page ($size)" 'Original header, value and no selection' {
+            $header = Find-Control $window 'data_page.grid.header.0' $role::Text
+            if ($header -and $header.Current.Name -ceq 'Column 0' -and
+                $cell.Current.Name -ceq 'R0C0' -and $cell.Current.IsEnabled -and
+                $cell.GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern).Current.ToggleState -eq 'Off') {
+                'Column 0, R0C0, Off'
+            }
+        }
+        Record-Sample 'mounted'
+        $selectedSlot = $cell.GetRuntimeId() -join '.'
         $cell.GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern).Toggle()
         Wait-Check "Select $size" 'First cell selected' {
             if ($cell.GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern).Current.ToggleState -eq 'On') { 'Selected' }
@@ -95,17 +126,46 @@ try {
                 'Button reused; the new address is unselected'
             }
         }
+        Wait-Check "Rebind selected button $size" 'Same slot exposes its new address, value and Off state' {
+            $id = $cell.Current.AutomationId
+            if ($id -cmatch '^data_page\.grid\.cell\.(\d+)\.(\d+)$') {
+                $row = [int]$Matches[1]
+                $column = [int]$Matches[2]
+                $rebound = Find-Control $grid $id $role::Button
+                $header = Find-Control $window "data_page.grid.header.$column" $role::Text
+                if ($row -gt 0 -and $row -lt [int]$rows -and $column -lt [int]$columns -and
+                    $header -and $header.Current.Name -ceq "Column $column" -and
+                    $rebound -and ($rebound.GetRuntimeId() -join '.') -ceq $selectedSlot -and
+                    $rebound.Current.Name -ceq "R${row}C$column" -and $rebound.Current.IsEnabled -and
+                    $rebound.GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern).Current.ToggleState -eq 'Off') {
+                    "$selectedSlot -> $id, R${row}C$column, Off"
+                }
+            }
+        }
+        Record-Sample 'scrolled'
         $scroll.SetScrollPercent(0, 0)
         Wait-Check "Restore $size" 'First logical cell is still selected' {
             $first = Find-Control $grid 'data_page.grid.cell.0.0' $role::Button
             if ($first -and $first.Current.Name -ceq 'draft' -and $first.GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern).Current.ToggleState -eq 'On') { 'Selection restored' }
         }
+        # Drop client-side UIA references before checking native weak references.
+        $cell = $scroll = $grid = $null
+        [GC]::Collect()
+        [GC]::WaitForPendingFinalizers()
         (Find-Control $window 'grid-fixture.close' $role::Button).GetCurrentPattern(
             [Windows.Automation.InvokePattern]::Pattern).Invoke()
         Wait-Check "Release $size" 'Grid and header removed' {
             if (-not (Find-Control $window 'data_page.grid' $role::Pane) -and
                 -not (Find-Control $window 'data_page.grid.header.0' $role::Text)) { 'Unmounted' }
         }
+        Wait-Check "Native release page $page ($size)" 'All tracked controls expired for this page' {
+            $close = Find-Control $window 'grid-fixture.close' $role::Button
+            $result.actual = $close.Current.ItemStatus
+            if ($result.actual -cmatch "^page=$page root=0/1 scroll=0/1 headers=0/[1-9]\d* cells=0/[1-9]\d*$") {
+                $result.actual
+            }
+        }
+        Record-Sample 'released'
     }
     (Find-Control $window 'grid-fixture.limit' $role::Button).GetCurrentPattern(
         [Windows.Automation.InvokePattern]::Pattern).Invoke()
@@ -125,6 +185,6 @@ try {
 } catch {
     $result.error = $_.Exception.Message
 } finally {
-    $result | ConvertTo-Json | Set-Content -LiteralPath $ResultPath -Encoding UTF8
+    $result | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $ResultPath -Encoding UTF8
 }
 exit $code

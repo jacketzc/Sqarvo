@@ -36,9 +36,32 @@ tests/ui/windows/run-shell.ps1 -Scenario Grid -AppPath "$build\x64\Release\Sqarv
 The probe closes the fixture via WindowPattern. Inspect the per-run
 `uia.json` for completed checks and `report.json` for the exit status.
 
-The probe reads UIA roles and names, uses native Scroll, Toggle and Invoke
-patterns, and checks logical rebinding, offscreen draft and selection
-restoration, TSV contents and repeated unload. It sends no global input.
+The probe runs all four sizes, then reopens 1,000 × 20 in the same process.
+Each mount must start with `Column 0`, `R0C0` and Toggle Off. After selection,
+draft and TSV checks, the probe scrolls both axes to the end. It reads the
+selected button's new logical ID and resolves it again under the grid.
+That button must have the same runtime ID, the new cell and column names,
+enabled state and Toggle Off. Scrolling back must restore the original
+draft and selection. The probe uses native UIA patterns without global input.
+
+## Release and resource evidence
+
+Before closing, the probe drops its grid references and collects pending
+UIA wrappers in the probe process. The fixture checks live WinRT weak
+references to the host root, ScrollViewer, pooled header labels and cell
+buttons before detaching them. It polls those references on the UI thread
+after closing. The Close grid button exposes the page number and live/total
+counts through UIA ItemStatus. In addition to semantic removal, each page
+must reach zero live references in every group within the probe's wait.
+Missing controls, empty pools and stale page reports cannot pass.
+
+In `uia.json`, `checks` records the rebound address and release counts.
+`samples` records the fixture process's private bytes, working set in bytes
+and handle count at baseline and at the mounted, scrolled and released
+stages of each page. Compare the first and last cycles under the same
+conditions. These observations have no pass threshold. Expired references
+only establish the lifetime of the tracked controls. Process memory and
+handle trends require separate review.
 
 ## Evidence still required
 
@@ -48,16 +71,11 @@ restoration, TSV contents and repeated unload. It sends no global input.
   release/capture loss. Verify subsequent motion does not resize and that
   scrolling preserves the changed column width. This probe does not inject
   pointer input.
-- Record the UIA result for all four sizes and collect repeated mount/unmount
-  resource measurements in the acceptance build. The UIA unload assertion
-  checks semantic removal. Memory reclamation requires separate measurement.
+- Retain the acceptance build's `uia.json` and `report.json` for all five
+  cycles and review the process samples across repeated runs.
 - W1 uses native ScrollViewer, text and toggle-button peers. Logical IDs
   identify realized bindings. Full Grid/Table/Selection patterns and stable
   virtual peers for offscreen cells belong to W3.4.
-
-The probe compares runtime IDs across disjoint viewports to verify native
-button reuse. Actions always resolve the current logical ID. A retained
-UIA peer can represent a different address after recycling.
 
 On the designated acceptance desktop, hold a pointer press or Space on a
 cell, scroll that cell offscreen using a separate input, then release.

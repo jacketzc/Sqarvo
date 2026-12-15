@@ -1,6 +1,8 @@
 #include "pch.h"
 #include "GridFixture.hpp"
 
+#include <algorithm>
+#include <chrono>
 #include <winrt/Microsoft.UI.Xaml.Automation.h>
 #include <winrt/Microsoft.UI.Xaml.Controls.Primitives.h>
 
@@ -10,6 +12,8 @@ using namespace winrt;
 using namespace Microsoft::UI::Xaml;
 using namespace Microsoft::UI::Xaml::Automation;
 using namespace Microsoft::UI::Xaml::Controls;
+
+constexpr auto alive = [](auto const& ref) { return static_cast<bool>(ref.get()); };
 }
 
 struct GridFixture::State {
@@ -21,14 +25,69 @@ struct GridFixture::State {
     TextBlock status;
     std::uint64_t page{};
     std::unique_ptr<GridHost> host;
+    Button close_button{nullptr};
+    DispatcherTimer release_timer;
+    weak_ref<Grid> old_root;
+    weak_ref<ScrollViewer> old_scroll;
+    std::vector<weak_ref<TextBlock>> old_headers;
+    std::vector<weak_ref<Primitives::ToggleButton>> old_cells;
+    unsigned polls{};
 
     State(GridMetrics m, double w) : metrics(m), width(w) {}
 
     void unmount() {
+        release_timer.Stop();
         if (host) host->close();
         mount.Children().Clear();
         host.reset();
         status.Text(L"");
+    }
+
+    // Inspect the host's own panels before close() detaches their children.
+    // Include inactive pool slots without walking control templates or retaining peers.
+    bool track_controls() {
+        auto grid = host->element().as<Grid>();
+        old_root = make_weak(grid);
+        old_scroll = {};
+        old_headers.clear();
+        old_cells.clear();
+        for (auto const& child : grid.Children()) {
+            if (auto scroll = child.try_as<ScrollViewer>()) {
+                old_scroll = make_weak(scroll);
+                for (auto const& frame : scroll.Content().as<Canvas>().Children()) {
+                    if (auto button = frame.as<Border>().Child().try_as<Primitives::ToggleButton>()) {
+                        old_cells.push_back(make_weak(button));
+                    }
+                }
+            } else if (auto header = child.try_as<Canvas>()) {
+                for (auto const& frame : header.Children()) {
+                    old_headers.push_back(make_weak(frame.as<Border>().Child().as<TextBlock>()));
+                }
+            }
+        }
+        return alive(old_root) && alive(old_scroll) && !old_headers.empty() && !old_cells.empty() &&
+               std::all_of(old_headers.begin(), old_headers.end(), alive) &&
+               std::all_of(old_cells.begin(), old_cells.end(), alive);
+    }
+
+    void report_release() {
+        if (!release_timer.IsEnabled()) return;
+        const auto roots = alive(old_root);
+        const auto viewers = alive(old_scroll);
+        const auto labels = std::count_if(old_headers.begin(), old_headers.end(), alive);
+        const auto buttons = std::count_if(old_cells.begin(), old_cells.end(), alive);
+        AutomationProperties::SetItemStatus(close_button, hstring{
+            L"page=" + std::to_wstring(page) +
+            L" root=" + std::to_wstring(roots) + L"/1 scroll=" + std::to_wstring(viewers) +
+            L"/1 headers=" + std::to_wstring(labels) + L"/" + std::to_wstring(old_headers.size()) +
+            L" cells=" + std::to_wstring(buttons) + L"/" + std::to_wstring(old_cells.size())});
+        if ((!roots && !viewers && !labels && !buttons) || ++polls >= 80) {
+            release_timer.Stop();
+            old_root = {};
+            old_scroll = {};
+            old_headers.clear();
+            old_cells.clear();
+        }
     }
 
     void open(std::uint32_t rows, std::size_t columns, std::size_t slots = 8192) {
@@ -65,6 +124,7 @@ GridFixture::GridFixture(GridMetrics metrics, double column_width)
             if (auto state = weak.lock()) action(*state);
         });
         s.actions.Children().Append(control);
+        return control;
     };
     constexpr std::pair<std::uint32_t, std::size_t> cases[]{
         {1000, 20}, {100000, 30}, {1000000, 20}, {10000, 200}
@@ -83,7 +143,21 @@ GridFixture::GridFixture(GridMetrics metrics, double column_width)
         grid.HorizontalAlignment(HorizontalAlignment::Left);
         grid.VerticalAlignment(VerticalAlignment::Top);
     });
-    button(L"grid-fixture.close", L"Close grid", [](State& state) { state.unmount(); });
+    s.release_timer.Interval(std::chrono::milliseconds{50});
+    s.release_timer.Tick([weak = std::weak_ptr{state_}](auto const&, auto const&) {
+        if (auto state = weak.lock()) state->report_release();
+    });
+    s.close_button = button(L"grid-fixture.close", L"Close grid", [](State& state) {
+        if (!state.host) return;
+        const bool tracked = state.track_controls();
+        state.unmount();
+        if (!tracked) {
+            AutomationProperties::SetItemStatus(state.close_button, L"Missing live grid controls before close");
+            return;
+        }
+        state.polls = 0;
+        state.release_timer.Start();
+    });
     button(L"grid-fixture.draft", L"Stage draft", [](State& state) {
         if (state.host) state.host->stage({state.page, 0, 0}, "draft");
     });
