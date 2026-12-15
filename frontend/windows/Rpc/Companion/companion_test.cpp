@@ -60,6 +60,21 @@ void check_drained(Query& query, const api::ExecuteQueryResponse& first, bool in
 
 namespace sqarvo::rpc {
 struct CompanionTest {
+    static std::shared_ptr<Query> lose_execute_reply(Companion& owner, api::ExecuteQueryRequest request) {
+        return owner.start_query(std::move(request), [](const LocalClient& rpc,
+            const api::ExecuteQueryRequest& sql, CallOptions options) -> api::ExecuteQueryResponse {
+            // Only simulate receipt loss after the real server returned a live cursor.
+            try {
+                const auto first = rpc.execute(sql, options);
+                check(!first.query_id().empty() && first.has_more() && first.rows_size() == 1 &&
+                      first.rows(0).values(0).int64_value() == 1);
+            } catch (const RpcError&) {
+                throw std::runtime_error("Execute failed before reply loss");
+            }
+            throw RpcError(grpc::StatusCode::DEADLINE_EXCEEDED, {});
+        });
+    }
+
     static void check_connect_outcomes() {
         using Code = grpc::StatusCode;
         for (auto status : {Code::CANCELLED, Code::DEADLINE_EXCEEDED}) {
@@ -111,8 +126,7 @@ namespace {
 
 void check_uncertain_query(Companion& owner, const api::ConnectRequest& connect,
                            api::ExecuteQueryRequest request, bool fail_close) {
-    if (!fail_close) request.set_sql("SELECT FROM");
-    auto query = owner.execute(request);
+    auto query = fail_close ? owner.execute(request) : CompanionTest::lose_execute_reply(owner, request);
     if (fail_close) {
         check(take<api::ExecuteQueryResponse>(*query).has_more());
         query->close();
@@ -126,7 +140,14 @@ void check_uncertain_query(Companion& owner, const api::ConnectRequest& connect,
             check(error.status() == grpc::StatusCode::FAILED_PRECONDITION);
         }
     } else {
-        check(settled.execute_unconfirmed && settled.operation_error && !settled.close_error);
+        check(settled.reason == QuerySettlement::Reason::failed && settled.query_id.empty() &&
+              settled.execute_unconfirmed && settled.operation_error && !settled.close_error);
+        try {
+            std::rethrow_exception(settled.operation_error);
+        } catch (const RpcError& error) {
+            check(!error.not_dispatched() && error.status() == grpc::StatusCode::DEADLINE_EXCEEDED);
+        }
+        std::cout << "PASS successful Execute with cursor followed by simulated reply loss\n";
     }
     check(!query->take());
     owner.close_query();
@@ -202,12 +223,25 @@ void isolated_sqlite(const std::filesystem::path& install, const std::filesystem
     if (!scenario.empty()) {
         return check_uncertain_query(owner, connect, request, scenario == L"close-fail");
     }
+    auto empty = request;
+    empty.clear_sql();
+    auto invalid = owner.execute(std::move(empty));
+    const auto failure = take<QuerySettlement>(*invalid);
+    check(failure.reason == QuerySettlement::Reason::failed && failure.operation_error &&
+          failure.query_id.empty() && !failure.execute_unconfirmed && !failure.close_error);
+    try {
+        std::rethrow_exception(failure.operation_error);
+    } catch (const RpcError& error) {
+        check(!error.not_dispatched() && error.status() == grpc::StatusCode::INVALID_ARGUMENT);
+    }
+    owner.close_query();
     auto old = owner.execute(request);
     const auto first = take<api::ExecuteQueryResponse>(*old);
     check(first.has_more() && first.statements_size() == 1 &&
           rejected([&] { owner.execute(request); }));
     owner.close_query();
     check_drained(*old, first);
+    std::cout << "PASS empty SQL rejected before registration, same session queried again\n";
     auto next = owner.execute(request);
     const auto again = take<api::ExecuteQueryResponse>(*next);
     check(again.query_id() != first.query_id() && again.statements_size() == 1);

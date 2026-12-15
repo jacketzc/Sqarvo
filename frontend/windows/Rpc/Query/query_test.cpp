@@ -207,6 +207,19 @@ struct Token {
 // Drive the publication boundary directly, without a channel or scheduler race.
 namespace sqarvo::rpc {
 struct QueryTest {
+    static void check_execute_rejection() {
+        using Code = grpc::StatusCode;
+        api::ExecuteQueryRequest request;
+        check(Query::execute_rejected(request, RpcError(Code::INVALID_ARGUMENT, {})));
+        for (auto status : {Code::CANCELLED, Code::DEADLINE_EXCEEDED, Code::UNAVAILABLE}) {
+            check(!Query::execute_rejected(request, RpcError(status, {})));
+        }
+        request.set_sql("SELECT 1");
+        check(Query::execute_rejected(request, RpcError(Code::CANCELLED, {}, true)));
+        check(!Query::execute_rejected(request, RpcError(Code::INVALID_ARGUMENT, {})));
+        check(!Query::execute_rejected(request, RpcError(Code::INVALID_ARGUMENT, "query.failed")));
+    }
+
     static void check_cleanup_after_take() {
         for (int failure : {0, 1, 2}) {
             Query query;
@@ -269,6 +282,8 @@ int wmain(int argc, wchar_t** argv) {
     try {
         if (argc == 2 && std::wstring_view(argv[1]) == L"--offline") {
             QueryTest::check_publication();
+            QueryTest::check_execute_rejection();
+            std::cout << "PASS Execute preflight and empty SQL distinguished from uncertain outcomes\n";
             QueryTest::check_cleanup_after_take();
             std::cout << "PASS owner cleanup decision survives settlement consumption\n";
             std::cout << "PASS worker drain, retained batches and late result rejection on close, cancel and exit\n";

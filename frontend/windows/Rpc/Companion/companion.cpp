@@ -123,13 +123,17 @@ services::v1::ConnectResponse Companion::open_session(
 }
 
 std::shared_ptr<Query> Companion::execute(services::v1::ExecuteQueryRequest request) {
+    return start_query(std::move(request), Query::execute_rpc);
+}
+
+std::shared_ptr<Query> Companion::start_query(services::v1::ExecuteQueryRequest request, Query::Execute call) {
     client();
     if (session_id_.empty() ||
         (!request.session_id().empty() && request.session_id() != session_id_)) {
         throw std::logic_error("Query requires the current idle session");
     }
     request.set_session_id(session_id_);
-    query_.reset(new Query(client_, std::move(request), process_->child_process()));
+    query_.reset(new Query(client_, std::move(request), process_->child_process(), call));
     return query_;
 }
 

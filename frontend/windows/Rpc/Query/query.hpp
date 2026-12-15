@@ -49,9 +49,14 @@ public:
 private:
     friend class Companion;
     friend struct QueryTest;
+    using Execute = services::v1::ExecuteQueryResponse (*)(
+        const LocalClient&, const services::v1::ExecuteQueryRequest&, CallOptions);
+    static services::v1::ExecuteQueryResponse execute_rpc(
+        const LocalClient& client, const services::v1::ExecuteQueryRequest& request, CallOptions options);
+    static bool execute_rejected(const services::v1::ExecuteQueryRequest& request, const RpcError& error);
     Query() = default;
     Query(std::shared_ptr<const LocalClient> client, services::v1::ExecuteQueryRequest request,
-          HANDLE child);
+          HANDLE child, Execute execute);
     bool running() const noexcept;
     void require_running() const;
     // Only the owning background thread joins. True requires session cleanup.
@@ -59,7 +64,7 @@ private:
     void settle(QuerySettlement result);
     enum class Stop { none, close, cancel };
     void finish(Stop intent);
-    void run(const LocalClient& client, const services::v1::ExecuteQueryRequest& request);
+    void run(const LocalClient& client, const services::v1::ExecuteQueryRequest& request, Execute execute);
     void publish(QueryEvent event);
 
     std::mutex mutex_;

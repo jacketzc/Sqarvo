@@ -6,16 +6,29 @@
 namespace sqarvo::rpc {
 namespace api = services::v1;
 
-Query::Query(std::shared_ptr<const LocalClient> client, api::ExecuteQueryRequest request)
-    : Query(std::move(client), std::move(request), nullptr) {}
+api::ExecuteQueryResponse Query::execute_rpc(const LocalClient& client,
+                                           const api::ExecuteQueryRequest& request, CallOptions options) {
+    return client.execute(request, options);
+}
 
-Query::Query(std::shared_ptr<const LocalClient> client, api::ExecuteQueryRequest request, HANDLE child)
+bool Query::execute_rejected(const api::ExecuteQueryRequest& request, const RpcError& error) {
+    // execute_sql rejects empty SQL before register_execution. A driver may
+    // also return INVALID_ARGUMENT after registration for a nonempty request.
+    return error.not_dispatched() || (request.sql().empty() &&
+           error.status() == grpc::StatusCode::INVALID_ARGUMENT && error.code().empty());
+}
+
+Query::Query(std::shared_ptr<const LocalClient> client, api::ExecuteQueryRequest request)
+    : Query(std::move(client), std::move(request), nullptr, execute_rpc) {}
+
+Query::Query(std::shared_ptr<const LocalClient> client, api::ExecuteQueryRequest request,
+             HANDLE child, Execute execute)
     : child_(child) {
     if (!client) {
         throw std::invalid_argument("Query requires a client");
     }
-    worker_ = std::thread([this, client = std::move(client), request = std::move(request)] {
-        run(*client, request);
+    worker_ = std::thread([this, client = std::move(client), request = std::move(request), execute] {
+        run(*client, request, execute);
     });
 }
 
@@ -88,7 +101,7 @@ void Query::publish(QueryEvent event) {
     idle_ = true;
 }
 
-void Query::run(const LocalClient& client, const api::ExecuteQueryRequest& request) {
+void Query::run(const LocalClient& client, const api::ExecuteQueryRequest& request, Execute execute) {
     using Reason = QuerySettlement::Reason;
     QuerySettlement result{Reason::closed};
     bool fetch_interrupted = false;
@@ -101,7 +114,7 @@ void Query::run(const LocalClient& client, const api::ExecuteQueryRequest& reque
         if (!options.stop.stop_requested()) {
             require_running();
             result.execute_unconfirmed = true;
-            auto first = client.execute(request, options);
+            auto first = execute(client, request, options);
             result.query_id = first.query_id();
             if (result.query_id.empty()) {
                 throw std::runtime_error("Missing query ID");
@@ -156,7 +169,7 @@ void Query::run(const LocalClient& client, const api::ExecuteQueryRequest& reque
         }
     } catch (const RpcError& error) {
         fetch_interrupted = fetch_interrupted && !error.not_dispatched();
-        result.execute_unconfirmed = result.execute_unconfirmed && !error.not_dispatched();
+        result.execute_unconfirmed = result.execute_unconfirmed && !execute_rejected(request, error);
         result.operation_error = std::current_exception();
     } catch (...) {
         result.operation_error = std::current_exception();

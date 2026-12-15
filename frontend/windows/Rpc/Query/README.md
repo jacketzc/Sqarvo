@@ -19,6 +19,9 @@ Check the retained handle's QuerySettlement, disconnect_error() and the
 process stop result separately. A failed disconnect prevents reuse. A child
 exit ends the execution without reconnecting or replaying SQL.
 
+Local preflight rejection and an empty SQL request rejected with an untagged
+INVALID_ARGUMENT leave the session usable after close_query(). The status
+alone cannot prove that a nonempty request failed before registration.
 If Execute is unconfirmed or Close fails, the owner refuses further work
 even after the consumer takes the settlement. Disconnect successfully before
 opening a fresh session. Connect can be retried after local preflight failure
@@ -36,13 +39,15 @@ The fixture owner removes the directory after the run. Default CTest uses
 only the malformed publication fixture for the handshake. The registry
 checks below remain the evidence for in-flight Fetch dispatch.
 
-For failure tests append one scenario to the same command. Use a fresh
-temporary root per invocation. Only the last case needs a backend QA flag.
+The default SQLite case checks that the original session can query again
+after the server rejects empty SQL. For failure tests append one scenario
+to the same command. Use a fresh temporary root per invocation. Only the
+last case needs a backend QA flag.
 
 - `connect-lost` verifies registration via GetSessionContext and simulates a
   lost response at the C++ owner boundary by throwing DEADLINE_EXCEEDED.
-- `execute-unconfirmed` sends malformed synthetic SQL to exercise Execute
-  failure without a returned query ID.
+- `execute-unconfirmed` checks a real first row and open cursor, then drops
+  the response and raises DEADLINE_EXCEEDED before Query receives its ID.
 - `close-fail` requires `SQARVO_QA_QUERY_CLOSE=fail` only in this test
   process's environment so its child rejects Close. Both query cases take
   the settlement before draining and check a new session with SELECT 42.

@@ -50,6 +50,7 @@ private:
     static bool connect_rejected(const RpcError& error);
     services::v1::ConnectResponse open_session(
         const std::function<services::v1::ConnectResponse(const LocalClient&)>& call);
+    std::shared_ptr<Query> start_query(services::v1::ExecuteQueryRequest request, Query::Execute call);
     void require_worker() const;
     void drain_query();
     void release_session();
