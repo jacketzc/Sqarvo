@@ -4,10 +4,15 @@ param(
     [Parameter(Mandatory)][string]$EditorRoot,
     [string]$BuildRoot = [IO.Path]::GetTempPath(),
     [switch]$ControlsAcceptance,
-    [string]$EditorManifest
+    [string]$EditorManifest,
+    [switch]$GridFixture,
+    [string]$Python = 'python'
 )
 
 $ErrorActionPreference = 'Stop'
+if ($GridFixture -and $ControlsAcceptance) {
+    throw 'The synthetic grid fixture cannot be used for the controls package.'
+}
 $source = Get-Item -LiteralPath $PackageSource
 if (-not $source.PSIsContainer -or $source.FullName.StartsWith('\\')) {
     throw 'PackageSource must be a local NuGet feed directory.'
@@ -85,6 +90,11 @@ $argsForBuild = @(
     "/p:RestorePackagesPath=$cache", '/p:RestoreNoHttpCache=true',
     "/bl:$run/build.binlog", '/fl', "/flp:LogFile=$run/build.log;Verbosity=normal"
 )
+if ($GridFixture) {
+    & $Python -I -B -X utf8 (Join-Path $windows 'Resources/generate_resources.py') --out (Join-Path $run 'WindowsResources.g.h')
+    if ($LASTEXITCODE -ne 0) { throw 'Grid fixture resource generation failed.' }
+    $argsForBuild += '/p:SqarvoGridFixture=true'
+}
 @($msbuild) + $argsForBuild | Set-Content -LiteralPath (Join-Path $run 'command.txt')
 & $msbuild @argsForBuild
 $msbuildCode = $LASTEXITCODE

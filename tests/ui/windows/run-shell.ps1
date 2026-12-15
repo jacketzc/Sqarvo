@@ -1,10 +1,14 @@
 param(
     [Parameter(Mandatory)][string]$AppPath,
-    [ValidateSet('Shell', 'Editor')][string]$Scenario = 'Shell'
+    [ValidateSet('Shell', 'Editor', 'Grid')][string]$Scenario = 'Shell'
 )
 
-$isEditor = $Scenario -eq 'Editor'
-$probeName = if ($isEditor) { 'editor' } else { 'shell' }
+$probeName = $Scenario.ToLowerInvariant()
+$scenarios = @{
+    Shell = @{ test = 'shell.start-close'; components = @('shell.window', 'shell.title') }
+    Editor = @{ test = 'editor.input-restore-close'; components = @('tabs.query.editor') }
+    Grid = @{ test = 'grid.recycle-selection-draft'; components = @('data_page.grid', 'data_page.grid.header', 'data_page.grid.cell') }
+}
 
 $ErrorActionPreference = 'Stop'
 $run = Join-Path $PSScriptRoot "results/run.$([guid]::NewGuid())"
@@ -13,8 +17,8 @@ $timer = [Diagnostics.Stopwatch]::StartNew()
 $probe = $null
 $app = $null
 $case = [ordered]@{
-    test = if ($isEditor) { 'editor.input-restore-close' } else { 'shell.start-close' }
-    components = if ($isEditor) { @('tabs.query.editor') } else { @('shell.window', 'shell.title') }
+    test = $scenarios[$Scenario].test
+    components = $scenarios[$Scenario].components
     outcome = 'BLOCKED'
     step = 'Check prerequisites'
     expected = 'Interactive Windows desktop, app executable, and UI Automation'
@@ -121,7 +125,7 @@ try {
     }
     $result = Get-Content -Raw -LiteralPath $probeResult | ConvertFrom-Json
     foreach ($key in 'step', 'expected', 'actual') { $case[$key] = $result.$key }
-    if ($probe.ExitCode -eq 3 -and $isEditor) {
+    if ($probe.ExitCode -eq 3 -and $Scenario -ne 'Shell') {
         $case.outcome = 'BLOCKED'
         $code = 3
     }

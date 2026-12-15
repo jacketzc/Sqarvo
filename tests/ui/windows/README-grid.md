@@ -6,34 +6,19 @@ The fixture generates display values on demand for 1,000 × 20, 100,000 × 30,
 
 ## Build and mount
 
-Use a separate x64 Release WinUI acceptance project/configuration with the
-same Windows SDK, Windows App SDK, C++/WinRT and v143 toolset as
-`frontend/windows/Dependencies.props`. Include these translation units:
+Build a separate x64 Release fixture from the repository root using Windows
+PowerShell 5.1. Supply the local NuGet feed, verified editor output, and a
+Python 3.11+ executable. The generated header lives in the new build directory.
 
-- `frontend/windows/Controls/Grid/GridHost.cpp`
-- `frontend/windows/Controls/Grid/GridFixture.cpp`
-- `frontend/windows/Core/Grid/GridModel.cpp`
+```powershell
+frontend/windows/tools/build-app.ps1 -Configuration Release -PackageSource $feed -EditorRoot $editor -GridFixture -Python $python
+```
 
-Use `/std:c++20 /EHsc /permissive- /W4 /utf-8 /MD` and the existing App
-definitions `WIN32_LEAN_AND_MEAN;NOMINMAX`. Add the acceptance App directory
-and its generated projection headers to the include search path. Compile the
-host and fixture with the project's `pch.h` (`/Yu"pch.h"`, using the PCH
-produced by `pch.cpp`). Compile `GridModel.cpp` with precompiled headers
-disabled for that file. Keep the existing WinUI/XAML build and runtime setup.
-
-In the acceptance window, keep a `std::unique_ptr<sqarvo::grid::GridFixture>`
-as a UI-thread-owned member. Include `Controls/Grid/GridFixture.hpp` from
-`frontend/windows`, construct it after XAML initialization, and set the
-window content to `fixture->element()`. Destroy the owner on the UI thread
-when the window closes.
-
-Pass `GridMetrics` using the chosen density from
-`docs/ui-specification/metrics.toml`. The aggregate order is
-`table_grid_row_height`, `table_grid_header_height`,
-`table_grid_column_min`, `table_grid_resize_hit`, `table_grid_font`, and
-`table_grid_cell_padding`. Pass `table_grid_column_max` as the fixture's
-initial column width. Give the window a finite layout with both scroll axes
-available for the smallest dataset.
+The switch compiles the grid fixture and its drag regression assertions.
+The fixture reads the compact grid metrics from the generated catalog.
+It is excluded from normal builds and cannot be combined with
+`-ControlsAcceptance`. Use the build evidence path printed by the script
+as `$build` below.
 
 The reusable host accepts a UI-thread cache reader, a viewport slot budget
 and a sparse draft budget. The caller owns page identity, typed edits and
@@ -42,14 +27,14 @@ through a text control and keeps the system clipboard untouched.
 
 ## Run in the designated acceptance session
 
-Use an isolated copy of the existing `run-shell.ps1` runner alongside the
-probe, with its probe filename changed to `grid-probe.ps1`. Keep its isolated
-working directory, desktop guard, watchdog, process cleanup and exit checks.
-The probe accepts the runner's `-AppProcessId` and `-ResultPath`, writes
-`step`, `expected`, `actual`, `error` and completed checks, and closes the
-fixture window via `WindowPattern` after a successful run. The runner's
-existing shell-title success text must be adapted for the acceptance copy
-to preserve the probe's grid evidence.
+Run the shared isolated runner with its grid scenario.
+
+```powershell
+tests/ui/windows/run-shell.ps1 -Scenario Grid -AppPath "$build\x64\Release\Sqarvo.exe"
+```
+
+The probe closes the fixture via WindowPattern. Inspect the per-run
+`uia.json` for completed checks and `report.json` for the exit status.
 
 The probe reads UIA roles and names, uses native Scroll, Toggle and Invoke
 patterns, and checks logical rebinding, offscreen draft and selection

@@ -100,6 +100,10 @@
     <Midl Include="MainWindow.idl" />
   </ItemGroup>
   <ItemGroup>
+    <ClCompile Include="..\Controls\Grid\GridHost.cpp;..\Controls\Grid\GridFixture.cpp" Condition="'$(SqarvoGridFixture)'=='true'" />
+    <ClCompile Include="..\Core\Grid\GridModel.cpp;..\Controls\Grid\DragScrollSyncTests.cpp" Condition="'$(SqarvoGridFixture)'=='true'">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+    </ClCompile>
     <ClCompile Include="..\Controls\Editor\ScintillaPane.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
       <AdditionalIncludeDirectories>$(EditorRoot)\include\scintilla;$(EditorRoot)\include\lexilla;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
@@ -110,6 +114,8 @@
     </ClCompile>
     <ClCompile Include="$(GeneratedFilesDir)module.g.cpp" />
     <ClCompile Include="App.xaml.cpp;MainWindow.xaml.cpp">
+      <PreprocessorDefinitions Condition="'$(SqarvoGridFixture)'=='true'">SQARVO_GRID_FIXTURE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories Condition="'$(SqarvoGridFixture)'=='true'">$(SqarvoBuildDir);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <!-- The code-behind includes C++/WinRT implementations emitted by XAML
            pass 2. Use the installed native targets' generated compiler pass. -->
       <CompilerIteration>XamlGenerated</CompilerIteration>
