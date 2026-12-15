@@ -1,4 +1,5 @@
 #include "endpoint.hpp"
+#include "endpoint_security_internal.hpp"
 
 #include <objbase.h>
 #include <sddl.h>
@@ -200,6 +201,36 @@ void test_reparse(const Fixture& fixture) {
     std::puts("PASS reparse directory");
 }
 
+void test_descriptor_owner(const std::wstring& sid) {
+    PSID raw_user{};
+    require(ConvertStringSidToSidW(sid.c_str(), &raw_user), "parse current user SID");
+    const auto free_sid = [](void* value) { LocalFree(value); };
+    const std::unique_ptr<void, decltype(free_sid)> user(raw_user, free_sid);
+
+    const auto synthetic_sid = sid == L"S-1-5-21-1-2-3-424242"
+        ? L"S-1-5-21-1-2-3-424243" : L"S-1-5-21-1-2-3-424242";
+    const auto dacl = L"D:P(A;;FA;;;" + sid + L")";
+    Security own(L"O:" + sid + dacl);
+    Security foreign(std::wstring(L"O:") + synthetic_sid + dacl);
+    PSID owner{};
+    BOOL defaulted{};
+    require(GetSecurityDescriptorOwner(own.attributes.lpSecurityDescriptor, &owner, &defaulted)
+        && owner, "read matching descriptor owner");
+    detail::require_owner(owner, user.get());
+    std::puts("PASS security descriptor with current user owner");
+
+    require(GetSecurityDescriptorOwner(foreign.attributes.lpSecurityDescriptor, &owner, &defaulted)
+        && owner && IsValidSid(owner), "read synthetic descriptor owner");
+    try {
+        detail::require_owner(owner, user.get());
+    } catch (const EndpointError& error) {
+        require(error.reason == EndpointFailure::unsafe_path, "foreign descriptor rejection category");
+        std::puts("PASS security descriptor with foreign owner rejected");
+        return;
+    }
+    throw "accepted foreign descriptor owner";
+}
+
 void test_foreign_owner(const Fixture& fixture, const std::wstring& sid) {
     const auto foreign = sid == L"S-1-5-18" ? L"S-1-5-19" : L"S-1-5-18";
     Security security(std::wstring(L"O:") + foreign + L"D:P(A;;FA;;;" + sid + L")");
@@ -225,6 +256,7 @@ int main(int argc, char**) {
     }
     try {
         const auto sid = user_sid();
+        test_descriptor_owner(sid);
         const auto owner = L"O:" + sid;
         Security directory(owner + L"D:P(A;OICI;FA;;;" + sid + L")");
         Security private_file(owner + L"D:P(A;;FA;;;" + sid + L")");

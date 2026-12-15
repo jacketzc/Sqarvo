@@ -1,4 +1,5 @@
 #include "endpoint.hpp"
+#include "endpoint_security_internal.hpp"
 
 #include <aclapi.h>
 
@@ -98,7 +99,8 @@ void check_private(HANDLE handle, PSID user, BYTE flags) {
     SECURITY_DESCRIPTOR_CONTROL control{};
     DWORD revision{};
     void* entry{};
-    if (!raw || !owner || !EqualSid(owner, user) || !acl || !IsValidAcl(acl) ||
+    detail::require_owner(owner, user);
+    if (!raw || !acl || !IsValidAcl(acl) ||
         !GetSecurityDescriptorControl(raw, &control, &revision) || !(control & SE_DACL_PROTECTED) ||
         acl->AceCount != 1 || !GetAce(acl, 0, &entry)) {
         fail(Failure::unsafe_path);
