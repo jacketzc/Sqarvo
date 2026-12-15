@@ -8,6 +8,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+#[cfg(windows)]
+use crate::table_action::windows_file::Attachments;
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, InterruptHandle, OpenFlags, Rows, Statement};
 use sqarvo_common::{
@@ -243,6 +245,8 @@ impl OpenTransaction {
 
 /// 会话与执行线程共享的查询状态，用于取消。
 struct QueryState {
+    #[cfg(windows)]
+    attachments: Attachments,
     session_id: SessionId,
     active: Mutex<Option<QueryId>>,
     cancelled: AtomicBool,
@@ -291,6 +295,8 @@ impl SqliteSession {
         let (ready_sender, ready_receiver) = oneshot::channel();
         let session_id = SessionId::new();
         let state = Arc::new(QueryState {
+            #[cfg(windows)]
+            attachments: Attachments::default(),
             session_id,
             active: Mutex::new(None),
             cancelled: AtomicBool::new(false),
@@ -341,6 +347,10 @@ impl SqliteSession {
                 {
                     return;
                 }
+                #[cfg(windows)]
+                let owner = Arc::clone(&thread_state);
+                #[cfg(windows)]
+                let _attachments = owner.attachments.lifetime();
                 run_connection(connection, receiver, thread_state, uses_file_uri);
             })
             .map_err(|error| {
@@ -1056,8 +1066,17 @@ fn execute_statement(
         *active = Some(request.query_id);
     }
     let close = if script {
-        let _ = reply.send(execute_file(connection, &request.sql, state, cancel));
-        false
+        let result = execute_file(connection, &request.sql, state, cancel);
+        // Cancellation can arrive between stepping a statement and observing
+        // its result. Never resume this actor with an unregistered attachment.
+        #[cfg(windows)]
+        let retire = result.is_err()
+            && (state.snapshot_retired.load(Ordering::Acquire)
+                || state.attachments.refresh(connection).is_err());
+        #[cfg(not(windows))]
+        let retire = false;
+        let _ = reply.send(result);
+        retire
     } else {
         execute_with_results(
             connection,
@@ -1144,6 +1163,13 @@ fn execute_file(
             if rows.next().map_err(row_error)?.is_none() {
                 break;
             }
+        }
+        #[cfg(windows)]
+        if let Err(error) = state.attachments.refresh(connection) {
+            // ATTACH may already have succeeded. Never publish the altered
+            // session after rejecting it, even if the competing action ends.
+            state.snapshot_retired.store(true, Ordering::Release);
+            return Err(script_error(error, index));
         }
         offset = segment.next;
         index += 1;
@@ -1249,7 +1275,13 @@ fn serve_query(
         // 逐语句计时（#238）：起点在语句真正下发之前，终点是 update count 已知。
         // 准备语句、参数绑定在这之前完成，因此不计入本条语句的执行时间。
         let started = Instant::now();
-        let affected = match statement.execute(rusqlite::params_from_iter(bound.iter())) {
+        let execution = statement.execute(rusqlite::params_from_iter(bound.iter()));
+        #[cfg(windows)]
+        if let Err(error) = state.attachments.refresh(connection) {
+            let _ = reply.send(Err(error));
+            return true;
+        }
+        let affected = match execution {
             Ok(affected) => affected,
             Err(error) => {
                 let _ = reply.send(Err(map_sqlite_error(
@@ -1606,7 +1638,13 @@ fn serve_script(
         } else {
             // 写语句：时钟从下发到 update count 已知（`execute` 返回）。
             let started = Instant::now();
-            match statement.execute([]) {
+            let execution = statement.execute([]);
+            #[cfg(windows)]
+            if let Err(error) = state.attachments.refresh(connection) {
+                let _ = reply.send(Err(script_error(error, index)));
+                return true;
+            }
+            match execution {
                 Ok(affected) => {
                     summary.rows_affected = Some(u64::try_from(affected).unwrap_or(u64::MAX));
                     summary.elapsed = Some(started.elapsed());
@@ -2625,6 +2663,8 @@ mod execute_cancellation_tests {
             .unwrap();
         let interrupt = connection.get_interrupt_handle();
         let state = Arc::new(QueryState {
+            #[cfg(windows)]
+            attachments: Attachments::default(),
             session_id: SessionId::new(),
             active: Mutex::new(Some(QueryId::new())),
             cancelled: AtomicBool::new(false),
@@ -2754,6 +2794,8 @@ mod snapshot_close_tests {
             native_exit,
             interrupt,
             state: Arc::new(QueryState {
+                #[cfg(windows)]
+                attachments: Attachments::default(),
                 session_id,
                 active: Mutex::new(None),
                 cancelled: AtomicBool::new(false),

@@ -1,4 +1,6 @@
-//! Match the Windows VFS handle against the file currently named by the path.
+//! Match Windows VFS handles and exclude local aliases during Empty Table.
+//! Reservations cover this process's SQLite actors only. Other processes rely
+//! on SQLite's own VFS locks and must use the same filesystem and WAL paths.
 
 use std::collections::BTreeMap;
 use std::ffi::{CStr, CString, c_void};
@@ -127,9 +129,12 @@ enum FileUse {
     Clearing,
 }
 
-static ACTIVE: Mutex<BTreeMap<FileIdInfo, FileUse>> = Mutex::new(BTreeMap::new());
+// None is a file-backed alias whose identity is unavailable. It excludes
+// destructive actions only. Independent known files never share a reservation.
+type FileUses = BTreeMap<Option<FileIdInfo>, FileUse>;
+static ACTIVE: Mutex<FileUses> = Mutex::new(BTreeMap::new());
 
-pub(crate) struct Reservation(FileIdInfo);
+pub(crate) struct Reservation(Option<FileIdInfo>);
 
 impl Drop for Reservation {
     fn drop(&mut self) {
@@ -161,18 +166,31 @@ pub(crate) fn track_session(
     }
     // Use SQLite's live handle, not a second lookup of an alias that may
     // already point elsewhere. A missing identity cannot authorize a write.
-    let Some((id, _)) = opened_file(connection, c"main") else {
-        return Ok(None);
-    };
+    register_alias(opened_file(connection, c"main").map(|(id, _)| id)).map(Some)
+}
+
+fn register_alias(id: Option<FileIdInfo>) -> sqarvo_common::Result<Reservation> {
     let mut uses = ACTIVE.lock().map_err(|_| uncertain_lock())?;
+    add_alias(&mut uses, id.clone())?;
+    Ok(Reservation(id))
+}
+
+fn add_alias(uses: &mut FileUses, id: Option<FileIdInfo>) -> sqarvo_common::Result<()> {
+    if id.is_none()
+        && uses
+            .values()
+            .any(|usage| matches!(usage, FileUse::Clearing))
+    {
+        return Err(uncertain_lock());
+    }
     match uses.get_mut(&id) {
         Some(FileUse::Clearing) => return Err(uncertain_lock()),
         Some(FileUse::Aliases(count)) => *count += 1,
         None => {
-            uses.insert(id.clone(), FileUse::Aliases(1));
+            uses.insert(id, FileUse::Aliases(1));
         }
     }
-    Ok(Some(Reservation(id)))
+    Ok(())
 }
 
 pub(super) fn reserve_write(connection: &Connection) -> sqarvo_common::Result<Option<Reservation>> {
@@ -181,11 +199,71 @@ pub(super) fn reserve_write(connection: &Connection) -> sqarvo_common::Result<Op
     }
     let (id, _) = opened_file(connection, c"main").ok_or_else(uncertain_lock)?;
     let mut uses = ACTIVE.lock().map_err(|_| uncertain_lock())?;
-    if uses.contains_key(&id) {
+    begin_clear(&mut uses, id.clone())?;
+    Ok(Some(Reservation(Some(id))))
+}
+
+fn begin_clear(uses: &mut FileUses, id: FileIdInfo) -> sqarvo_common::Result<()> {
+    let key = Some(id);
+    if uses.contains_key(&None) || uses.contains_key(&key) {
         return Err(uncertain_lock());
     }
-    uses.insert(id.clone(), FileUse::Clearing);
-    Ok(Some(Reservation(id)))
+    uses.insert(key, FileUse::Clearing);
+    Ok(())
+}
+
+/// The SQLite actor owns the live attachments. Keep the old guards until all
+/// replacements have been acquired, including on a partially failed script.
+#[derive(Default)]
+pub(crate) struct Attachments {
+    guards: Mutex<Vec<Reservation>>,
+}
+
+impl Attachments {
+    pub(crate) fn refresh(&self, connection: &Connection) -> sqarvo_common::Result<()> {
+        let mut current = Vec::new();
+        // SQLite slots 0 and 1 are main and temp. Only this actor steps the
+        // connection. Read SQLite's actual catalogs instead of parsing SQL.
+        for index in 2.. {
+            // SAFETY: The connection outlives all lookups. SQLite owns the
+            // names, which are copied before another statement can run.
+            #[allow(unsafe_code)]
+            let name = unsafe {
+                let db = connection.handle();
+                let name = ffi::sqlite3_db_name(db, index);
+                if name.is_null() {
+                    break;
+                }
+                let filename = ffi::sqlite3_db_filename(db, name);
+                if (!filename.is_null() && *filename == 0)
+                    || ffi::sqlite3_db_readonly(db, name) == 1
+                {
+                    continue;
+                }
+                CStr::from_ptr(name).to_owned()
+            };
+            let id = opened_file(connection, &name).map(|(id, _)| id);
+            current.push(register_alias(id)?);
+        }
+        *self.guards.lock().map_err(|_| uncertain_lock())? = current;
+        Ok(())
+    }
+
+    // QueryState is also held by the client. Release at actor exit, even if
+    // the client retains the closed session or the worker unwinds.
+    pub(crate) fn lifetime(&self) -> impl Drop + '_ {
+        struct OnExit<'a>(&'a Attachments);
+        impl Drop for OnExit<'_> {
+            fn drop(&mut self) {
+                self.0
+                    .guards
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clear();
+            }
+        }
+        OnExit(self)
+    }
 }
 
 fn opened_file(connection: &Connection, catalog: &CStr) -> Option<(FileIdInfo, bool)> {
@@ -462,6 +540,176 @@ mod tests {
         assert!(track_session(&alias, false).is_err());
         drop(action);
         empty().unwrap();
+    }
+
+    #[tokio::test]
+    async fn windows_file_domain_tracks_writable_attachments_to_detach_and_exit() {
+        use crate::session::SqliteSession;
+        use sqarvo_common::QueryId;
+        use sqarvo_driver_api::{DriverSession, ExecuteRequest, driver::QueryCancellation};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("attached.sqlite");
+        let target = Connection::open(&path).unwrap();
+        target
+            .execute_batch(
+                "PRAGMA foreign_keys=ON; CREATE TABLE t(id INTEGER); INSERT INTO t VALUES(42)",
+            )
+            .unwrap();
+        let other = Connection::open(dir.path().join("other.sqlite")).unwrap();
+        let session = SqliteSession::connect(":memory:".into(), false)
+            .await
+            .unwrap();
+        let request = |sql: &str| ExecuteRequest {
+            query_id: QueryId::new(),
+            sql: sql.to_owned(),
+            max_rows: Some(10),
+            timeout: None,
+        };
+        let attach = format!(
+            "ATTACH DATABASE 'file:/{}?nolock=1' AS aux",
+            path.to_str()
+                .unwrap()
+                .replace('\\', "/")
+                .replace('\'', "''")
+        );
+        let object = ObjectRef {
+            session_id: SessionId::new(),
+            qualified_name: QualifiedName::new(Some("main".into()), None, "t"),
+            kind: ObjectKind::Table,
+        };
+        let empty = || {
+            execute(
+                &target,
+                EditTransaction::None,
+                &object,
+                TableAction::Empty,
+                &[],
+            )
+        };
+        session.execute(request(&attach)).await.unwrap();
+        assert_eq!(
+            empty().unwrap_err().code(),
+            ErrorCode::CAPABILITY_UNSUPPORTED
+        );
+        assert!(target.is_autocommit());
+        assert!(reserve_write(&other).is_ok());
+        let check = session
+            .execute(request("SELECT id FROM aux.t"))
+            .await
+            .unwrap();
+        assert_eq!(check.first_batch.unwrap().rows.len(), 1);
+        assert!(
+            session
+                .execute(request("DETACH missing_alias"))
+                .await
+                .is_err()
+        );
+        assert!(reserve_write(&target).is_err());
+        session.execute(request("DETACH aux")).await.unwrap();
+        assert!(reserve_write(&target).is_ok());
+
+        // A later statement failure does not undo a successful ATTACH.
+        let script = format!("{attach}; INSERT INTO nonexistent_table VALUES(1)");
+        assert!(session.execute(request(&script)).await.is_err());
+        assert!(reserve_write(&target).is_err());
+        let file = request("DETACH aux; ATTACH ':memory:' AS scratch");
+        let cancel = QueryCancellation::new(file.query_id);
+        session
+            .dispatch_script(file, cancel)
+            .unwrap()
+            .await
+            .unwrap();
+        assert!(reserve_write(&target).is_ok());
+        let file = request(&attach);
+        let cancel = QueryCancellation::new(file.query_id);
+        session
+            .dispatch_script(file, cancel)
+            .unwrap()
+            .await
+            .unwrap();
+        assert!(reserve_write(&target).is_err());
+        session.close().await.unwrap();
+        assert_eq!(
+            target
+                .query_row("SELECT id FROM t", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            42
+        );
+        empty().unwrap();
+    }
+
+    #[test]
+    fn windows_file_domain_independent_deletes_can_overlap() {
+        let dir = tempfile::tempdir().unwrap();
+        let left = Connection::open(dir.path().join("left.sqlite")).unwrap();
+        let right = Connection::open(dir.path().join("right.sqlite")).unwrap();
+        let left_action = reserve_write(&left).unwrap().unwrap();
+        let _right_action = reserve_write(&right).unwrap().unwrap();
+        assert!(reserve_write(&left).is_err());
+        drop(left_action);
+        assert!(reserve_write(&left).is_ok());
+    }
+
+    #[tokio::test]
+    async fn windows_file_domain_rejects_attach_during_clear_before_script_write() {
+        use crate::session::SqliteSession;
+        use sqarvo_common::QueryId;
+        use sqarvo_driver_api::{DriverSession, ExecuteRequest};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("busy.sqlite");
+        let target = Connection::open(&path).unwrap();
+        target.execute_batch("CREATE TABLE t(id INTEGER)").unwrap();
+        let action = reserve_write(&target).unwrap().unwrap();
+        let alias = SqliteSession::connect(":memory:".into(), false)
+            .await
+            .unwrap();
+        let sql = format!(
+            "ATTACH '{}' AS aux; INSERT INTO aux.t VALUES(42)",
+            path.to_str().unwrap().replace('\'', "''")
+        );
+        let result = alias
+            .execute(ExecuteRequest {
+                query_id: QueryId::new(),
+                sql,
+                max_rows: Some(1),
+                timeout: None,
+            })
+            .await;
+        assert_eq!(
+            result.unwrap_err().code(),
+            ErrorCode::CAPABILITY_UNSUPPORTED
+        );
+        alias.close().await.unwrap();
+        drop(action);
+        assert!(reserve_write(&target).is_ok());
+        assert_eq!(
+            target
+                .query_row("SELECT COUNT(*) FROM t", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+    }
+
+    #[test]
+    fn windows_file_domain_missing_identity_is_never_private() {
+        let mut uses = FileUses::new();
+        let a = FileIdInfo {
+            volume_serial_number: 1,
+            ..Default::default()
+        };
+        let b = FileIdInfo {
+            volume_serial_number: 2,
+            ..Default::default()
+        };
+        add_alias(&mut uses, None).unwrap();
+        assert!(begin_clear(&mut uses, a.clone()).is_err());
+        uses.clear();
+        add_alias(&mut uses, Some(b.clone())).unwrap();
+        begin_clear(&mut uses, a).unwrap();
+        assert!(begin_clear(&mut uses, b).is_err());
+        assert!(add_alias(&mut uses, None).is_err());
     }
 
     #[test]
