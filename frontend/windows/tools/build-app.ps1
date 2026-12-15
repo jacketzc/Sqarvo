@@ -1,6 +1,7 @@
 param(
     [ValidateSet('Debug', 'Release')][string]$Configuration = 'Release',
     [Parameter(Mandatory)][string]$PackageSource,
+    [Parameter(Mandatory)][string]$EditorRoot,
     [string]$BuildRoot = [IO.Path]::GetTempPath()
 )
 
@@ -9,6 +10,27 @@ $source = Get-Item -LiteralPath $PackageSource
 if (-not $source.PSIsContainer -or $source.FullName.StartsWith('\\')) {
     throw 'PackageSource must be a local NuGet feed directory.'
 }
+
+$editor = Get-Item -LiteralPath $EditorRoot
+if (-not $editor.PSIsContainer -or $editor.FullName.StartsWith('\')) {
+    throw 'EditorRoot must be a local editor dependency output directory.'
+}
+foreach ($relativePath in 'include/scintilla/Scintilla.h', 'include/lexilla/Lexilla.h',
+    'bin/Scintilla.dll', 'bin/lexilla.dll') {
+    if (-not (Test-Path -LiteralPath (Join-Path $editor.FullName $relativePath) -PathType Leaf)) {
+        throw "EditorRoot is missing $relativePath."
+    }
+}
+$repo = Resolve-Path (Join-Path $PSScriptRoot '../../..')
+$metrics = Get-Content -Raw -LiteralPath (Join-Path $repo 'docs/ui-specification/metrics.toml')
+$compact = [regex]::Match($metrics, '(?ms)^\[tier\.compact\][^\r\n]*\r?\n(.*?)(?=^\[|\z)').Groups[1].Value
+function Get-CompactMetric([string]$Name) {
+    $match = [regex]::Match($compact, "(?m)^${Name}\s*=\s*([1-9][0-9]*)\s*(?:#.*)?$")
+    if (-not $match.Success) { throw "Missing or invalid compact metric $Name." }
+    $match.Groups[1].Value
+}
+$fontDip = Get-CompactMetric 'font_data_cell'
+$fontWeight = Get-CompactMetric 'font_weight_cell'
 
 $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
 $msbuild = & $vswhere -latest -products '*' -version '[17.0,18.0)' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -find 'MSBuild/Current/Bin/amd64/MSBuild.exe' |
@@ -37,6 +59,7 @@ $argsForBuild = @(
     $project, '/restore', '/m', '/nologo', '/nr:false',
     "/p:Configuration=$Configuration", '/p:Platform=x64',
     "/p:SqarvoBuildDir=$run/",
+    "/p:EditorRoot=$($editor.FullName)", "/p:EditorFontDip=$fontDip", "/p:EditorFontWeight=$fontWeight",
     "/p:RestoreConfigFile=$config", "/p:RestoreSources=$($source.FullName)",
     "/p:RestorePackagesPath=$cache", '/p:RestoreNoHttpCache=true',
     "/bl:$run/build.binlog", '/fl', "/flp:LogFile=$run/build.log;Verbosity=normal"

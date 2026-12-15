@@ -605,6 +605,7 @@ impl_notes = [
   "默认查找行依次显示高级选项展开图标、查找输入、匹配计数、上一处、下一处、关闭。搜索选项默认折叠，展开、替换或跳行各按当前操作显示所需控件。浮层从编辑器上沿及尾侧内缩 gap_md。",
 ]
 platform_notes.linux = "字体族跟随 GTK 系统等宽字体。SQL 语法色由 GtkSourceView 原生 StyleScheme 资源提供，编辑反馈继承底层方案，细则见设计原则的 SQL 编辑器一节。"
+platform_notes.windows = "Windows 重写线 W1.5 使用 WinUI 3 宿主及 Scintilla 子 HWND，Lexilla 提供通用 SQL 显示高亮，缓冲区使用 UTF-8。当前独立编辑器提供原生编辑和基础 UIA 名称及角色，完整查询页行为待后续接入。"
 
 [[component.interaction]]
 trigger = "load"
