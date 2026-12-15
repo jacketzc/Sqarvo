@@ -61,10 +61,16 @@ struct Fixture {
         wchar_t temp[MAX_PATH]{};
         const auto length = GetTempPathW(MAX_PATH, temp);
         require(length && length < MAX_PATH, "temporary directory");
+        // Windows can supply TMP in 8.3 form. Build the synthetic launch
+        // directory under its long name so the production reader can still
+        // require an exact match with the normalized path on the open handle.
+        wchar_t expanded[MAX_PATH]{};
+        const auto count = GetLongPathNameW(temp, expanded, MAX_PATH);
+        require(count && count < MAX_PATH, "expand fixture temporary directory");
         GUID guid{};
         wchar_t name[40]{};
         require(SUCCEEDED(CoCreateGuid(&guid)) && StringFromGUID2(guid, name, 40), "fixture name");
-        dir = fs::path(temp) / name;
+        dir = fs::path(expanded) / name;
         file = dir / L"endpoint.json";
         link = dir / L"alias.json";
         pending = dir / L"endpoint.json.sqarvo-pending";
