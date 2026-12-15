@@ -7,6 +7,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace sqarvo::grid {
@@ -63,7 +64,7 @@ public:
 
     // Sparse display draft only. The caller owns typed edits and write policy.
     // Counts entries and stored text bytes. Rejection leaves existing drafts intact.
-    void set_draft(Address cell, std::string text);
+    void set_draft(Address cell, std::string_view text);
     const std::string* draft(Address cell) const;
     void erase_draft(Address cell);
 
@@ -75,6 +76,7 @@ private:
         std::size_t column;
         double initial_pointer;
         double initial_width;
+        double target_x;
         double scroll_delta{};
     };
 

@@ -113,9 +113,16 @@ void drag_at_right_edge() {
     model.update_column_drag(80);
     CHECK(model.column_width(1) == 80);
     CHECK(model.slots()[0].has_value() && model.slots()[0]->row == 1);
+    model.update_column_drag(100);
+    CHECK(model.column_width(1) == 100 && model.column_edge(1) == 100);
+    CHECK(model.visible().column_begin == 1);
+    check_bindings(model);
+    model.update_column_drag(80);
     model.layout({70, 20, 100, 20}); // Real horizontal scroll.
     model.update_column_drag(80);
     CHECK(model.column_width(1) == 70);
+    model.update_column_drag(110);
+    CHECK(model.column_width(1) == 100 && model.column_edge(1) == 130);
     model.end_column_drag();
     rejects<std::logic_error>([&] { model.update_column_drag(80); });
 }
@@ -129,7 +136,10 @@ void draft_budget() {
     CHECK(!model.draft(third));
     rejects<std::length_error>([&] { model.set_draft(second, "def"); });
     CHECK(model.draft(second) && *model.draft(second) == "de");
-    model.set_draft(first, "a");
+    std::string oversized = "a";
+    oversized.reserve(1024 * 1024);
+    model.set_draft(first, std::move(oversized));
+    CHECK(model.draft(first) && model.draft(first)->capacity() < 1024 * 1024);
     model.set_draft(second, "bcde");
     CHECK(*model.draft(first) == "a" && *model.draft(second) == "bcde");
     model.erase_draft(second);

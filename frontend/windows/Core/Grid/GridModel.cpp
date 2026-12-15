@@ -43,7 +43,9 @@ GridModel::GridModel(std::uint64_t page, std::uint32_t rows, std::vector<double>
 void GridModel::layout(Viewport viewport) {
     const double previous_x = viewport_.x;
     bind_viewport(viewport);
-    if (drag_) {
+    if (drag_ && viewport_.x != previous_x) {
+        // Feedback at the current clamped offset leaves the drag target intact.
+        drag_->target_x = viewport_.x;
         drag_->scroll_delta += viewport_.x - previous_x;
     }
 }
@@ -110,7 +112,7 @@ void GridModel::begin_column_drag(std::size_t column, double pointer_x) {
     if (!std::isfinite(pointer_x)) {
         throw std::invalid_argument("invalid drag position");
     }
-    drag_ = ColumnDrag{column, pointer_x, widths_.at(column)};
+    drag_ = ColumnDrag{column, pointer_x, widths_.at(column), viewport_.x};
 }
 
 void GridModel::update_column_drag(double pointer_x) {
@@ -134,7 +136,9 @@ void GridModel::update_column_drag(double pointer_x) {
     edges_.swap(edges);
     try {
         // A clamp caused by this resize is not a host scroll input.
-        bind_viewport(viewport_);
+        auto viewport = viewport_;
+        viewport.x = drag.target_x;
+        bind_viewport(viewport);
     } catch (...) {
         widths_.swap(widths);
         edges_.swap(edges);
@@ -181,7 +185,7 @@ void GridModel::clear_selection() noexcept {
     focus_.reset();
 }
 
-void GridModel::set_draft(Address cell, std::string text) {
+void GridModel::set_draft(Address cell, std::string_view text) {
     validate(cell);
     const auto previous = drafts_.find(cell);
     const bool inserting = previous == drafts_.end();
@@ -191,7 +195,7 @@ void GridModel::set_draft(Address cell, std::string text) {
         throw std::length_error("grid draft budget exceeded");
     }
     const auto total_bytes = other_bytes + text.size();
-    drafts_.insert_or_assign(cell, std::move(text));
+    drafts_.insert_or_assign(cell, std::string{text});
     draft_bytes_ = total_bytes;
 }
 
