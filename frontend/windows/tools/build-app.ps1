@@ -87,20 +87,29 @@ $argsForBuild = @(
 )
 @($msbuild) + $argsForBuild | Set-Content -LiteralPath (Join-Path $run 'command.txt')
 & $msbuild @argsForBuild
-$code = $LASTEXITCODE
-Set-Content -LiteralPath (Join-Path $run 'exit-code.txt') -Value $code
-Write-Host "Build evidence: $run"
-if ($ControlsAcceptance -and $code -eq 0) {
-    $editorAfter = & $packager -EditorRoot $editor.FullName -EditorManifest $EditorManifest -CheckEditor
-    if ((Get-CleanBuildSource) -ne $sourceBefore -or $editorAfter -ne $editorBefore) {
-        throw 'Source or editor inputs changed during build.'
+$msbuildCode = $LASTEXITCODE
+$code = $msbuildCode
+Set-Content -LiteralPath (Join-Path $run 'msbuild-exit-code.txt') -Value $msbuildCode
+try {
+    if ($ControlsAcceptance -and $msbuildCode -eq 0) {
+        $code = 1
+        $editorAfter = & $packager -EditorRoot $editor.FullName -EditorManifest $EditorManifest -CheckEditor
+        if ((Get-CleanBuildSource) -ne $sourceBefore -or $editorAfter -ne $editorBefore) {
+            throw 'Source or editor inputs changed during build.'
+        }
+        $commit, $tree = $sourceBefore.Split(' ')
+        @{
+            sourceCommit = $commit
+            sourceTree = $tree
+            editorManifestSha256 = $editorBefore
+        } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $run 'controls-source.json') -Encoding UTF8
+        & $packager -BuildDir $run -EditorRoot $editor.FullName -EditorManifest $EditorManifest -RecordBuildInventory
+        $code = 0
     }
-    $commit, $tree = $sourceBefore.Split(' ')
-    @{
-        sourceCommit = $commit
-        sourceTree = $tree
-        editorManifestSha256 = $editorBefore
-    } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $run 'controls-source.json') -Encoding UTF8
-    & $packager -BuildDir $run -EditorRoot $editor.FullName -EditorManifest $EditorManifest -RecordBuildInventory
+} catch {
+    Write-Error -ErrorRecord $_ -ErrorAction Continue
+} finally {
+    Set-Content -LiteralPath (Join-Path $run 'exit-code.txt') -Value $code
+    Write-Host "Build evidence: $run"
 }
 exit $code

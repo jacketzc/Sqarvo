@@ -61,7 +61,7 @@ function Test-ControlPackage([scriptblock]$Packager) {
     $fixturePayload = Join-Path $fixture 'x64/Release'
     New-Item -ItemType Directory -Path $fixturePayload, (Join-Path $fixture 'packages') | Out-Null
     $original = (Get-Item -LiteralPath $BuildDir).FullName.TrimEnd('\')
-    foreach ($name in 'controls-source.json', 'controls-inventory.json', 'build.log', 'build.binlog', 'exit-code.txt') {
+    foreach ($name in 'controls-source.json', 'controls-inventory.json', 'build.log', 'build.binlog', 'exit-code.txt', 'msbuild-exit-code.txt') {
         Copy-Item -LiteralPath (Join-Path $original $name) -Destination $fixture
     }
     (Get-Content -LiteralPath (Join-Path $original 'command.txt') -Raw).Replace($original, $fixture) |

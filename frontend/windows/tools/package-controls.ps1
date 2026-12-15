@@ -112,10 +112,16 @@ if (-not $RecordBuildInventory) {
 }
 $commandFile = Get-LocalItem (Join-Path $run.FullName 'command.txt')
 $command = @(Get-Content -LiteralPath $commandFile.FullName)
-$exitFile = Get-LocalItem (Join-Path $run.FullName 'exit-code.txt')
+$msbuildExitFile = Get-LocalItem (Join-Path $run.FullName 'msbuild-exit-code.txt')
+if (-not $RecordBuildInventory) {
+    $exitFile = Get-LocalItem (Join-Path $run.FullName 'exit-code.txt')
+    if ((Get-Content -LiteralPath $exitFile.FullName -Raw).Trim() -ne '0') {
+        throw 'Controls build did not complete successfully.'
+    }
+}
 $buildLog = Get-LocalItem (Join-Path $run.FullName 'build.log')
 $binLog = Get-LocalItem (Join-Path $run.FullName 'build.binlog')
-if ((Get-Content -LiteralPath $exitFile.FullName -Raw).Trim() -ne '0' -or
+if ((Get-Content -LiteralPath $msbuildExitFile.FullName -Raw).Trim() -ne '0' -or
     $buildLog.Length -eq 0 -or $binLog.Length -eq 0 -or
     (Get-PropertyArgument Configuration) -ne 'Release' -or (Get-PropertyArgument Platform) -ne 'x64' -or
     (Get-LocalItem (Get-PropertyArgument SqarvoBuildDir) -Directory).FullName.TrimEnd('\') -ne $run.FullName.TrimEnd('\') -or
@@ -159,7 +165,7 @@ $evidenceHashes = [ordered]@{
     command = Get-Hash $commandFile.FullName
     log = Get-Hash $buildLog.FullName
     binlog = Get-Hash $binLog.FullName
-    exitCode = Get-Hash $exitFile.FullName
+    msbuildExitCode = Get-Hash $msbuildExitFile.FullName
 }
 $inventoryPath = Join-Path $run.FullName 'controls-inventory.json'
 if (-not $RecordBuildInventory) {
