@@ -300,6 +300,7 @@ public sealed class EditorProbe {
     $verified = 'Editor ownership, targeted synthetic Unicode input, UTF-8 boundaries, selection, undo and redo verified, editor HWND destroyed'
     if ($blockedFocus) {
         $result = $blockedFocus
+        $result['editorHwndDestroyed'] = $true
         $result.actual = "$verified. Initial foreground unavailable, restore and post-redo focus checks blocked."
         $code = 3
     } else {

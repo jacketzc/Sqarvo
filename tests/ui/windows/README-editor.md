@@ -47,9 +47,11 @@ child ancestry and Scintilla class. It targets only that child HWND with a
    and app exit code 0.
 
 If the launched window cannot obtain the foreground at the initial check,
-the probe records that observation, runs the independent input and close
-checks and leaves the full scenario **BLOCKED**. The report identifies the
-blocked focus step and any completed checks. A failed input or close assertion
+the probe records that observation and runs the independent input and close
+checks. After HWND destruction, the runner still waits up to 10 seconds for
+app exit. Exit code 0 preserves **BLOCKED** and the report identifies the
+blocked focus step and completed checks. A timeout or nonzero exit
+produces **FAIL**. A failed input or close assertion
 still produces **FAIL**, as does missing editor focus while the app is in
 the foreground. The full scenario requires all focus and restore checks to pass.
 

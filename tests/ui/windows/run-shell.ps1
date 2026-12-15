@@ -129,22 +129,29 @@ try {
     if ($Scenario -eq 'EditorInput' -and $result.test -cne $case.test) {
         throw 'Unexpected editor probe scenario.'
     }
-    foreach ($key in 'step', 'expected', 'actual') { $case[$key] = $result.$key }
-    if ($probe.ExitCode -eq 3 -and $Scenario -ne 'Shell') {
-        $case.outcome = 'BLOCKED'
-        $code = 3
+    # A deferred focus block still requires a clean exit after the editor closed.
+    $blockedAfterClose = $Scenario -eq 'Editor' -and $probe.ExitCode -eq 3 -and $result.editorHwndDestroyed
+    if ($probe.ExitCode -eq 0 -or $blockedAfterClose) {
+        $case.step = 'Wait for process exit'
+        $case.expected = 'UIA WindowPattern.Close, followed by process exit code 0'
+        if ($Scenario -eq 'EditorInput') {
+            $case.expected = 'Targeted Unicode input, selection, undo/redo, editor HWND destruction and process exit code 0'
+        }
+        $case.actual = 'App still running'
+        if (-not $app.WaitForExit(10000)) { throw 'App did not exit after UIA close.' }
+        $case.actual = "$($result.actual), process exit code $($app.ExitCode)"
+        if ($app.ExitCode -ne 0) { throw 'App exited unsuccessfully.' }
     }
-    if ($probe.ExitCode -ne 0) { throw $result.error }
-
-    $case.step = 'Wait for process exit'
-    $case.expected = 'UIA WindowPattern.Close, followed by process exit code 0'
-    if ($Scenario -eq 'EditorInput') {
-        $case.expected = 'Targeted Unicode input, selection, undo/redo, editor HWND destruction and process exit code 0'
+    if ($probe.ExitCode -ne 0) {
+        $case.step = $result.step
+        $case.expected = $result.expected
+        if (-not $blockedAfterClose) { $case.actual = $result.actual }
+        if ($probe.ExitCode -eq 3 -and $Scenario -ne 'Shell') {
+            $case.outcome = 'BLOCKED'
+            $code = 3
+        }
+        throw $result.error
     }
-    $case.actual = 'App still running'
-    if (-not $app.WaitForExit(10000)) { throw 'App did not exit after UIA close.' }
-    $case.actual = "$($result.actual), process exit code $($app.ExitCode)"
-    if ($app.ExitCode -ne 0) { throw 'App exited unsuccessfully.' }
     $case.outcome = 'PASS'
     $code = 0
 } catch {
