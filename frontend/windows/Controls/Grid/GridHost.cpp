@@ -1,5 +1,6 @@
 #include "pch.h"
 #include "GridHost.hpp"
+#include "DragScrollSync.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -71,7 +72,7 @@ struct GridHost::State : std::enable_shared_from_this<State> {
     bool resizing{};
     bool limited{};
     double drag_origin{};
-    std::optional<double> pending_offset;
+    DragScrollSync drag_sync;
 
     State(std::uint64_t page_id, std::uint32_t row_count, std::vector<GridColumn> schema,
           GridMetrics dimensions, std::size_t limit, DraftBudget drafts, ReadCell reader)
@@ -112,8 +113,11 @@ struct GridHost::State : std::enable_shared_from_this<State> {
         update_extent();
 
         auto weak = weak_from_this();
-        view_changed = scroll.ViewChanged([weak](auto const&, auto const&) {
-            if (auto self = weak.lock()) self->refresh();
+        view_changed = scroll.ViewChanged([weak](auto const&, ScrollViewerViewChangedEventArgs const& args) {
+            if (auto self = weak.lock()) {
+                if (!args.IsIntermediate()) self->drag_sync.complete();
+                self->refresh();
+            }
         });
         size_changed = scroll.SizeChanged([weak](auto const&, auto const&) {
             if (auto self = weak.lock()) self->refresh();
@@ -173,7 +177,7 @@ struct GridHost::State : std::enable_shared_from_this<State> {
             struct Reset { bool& flag; ~Reset() { flag = false; } } reset{resizing};
             update_extent();
             scroll.UpdateLayout();
-            pending_offset.reset();
+            drag_sync.reset();
             sync_drag_offset();
             render();
         } catch (const std::length_error&) {
@@ -185,7 +189,6 @@ struct GridHost::State : std::enable_shared_from_this<State> {
         if (!pointer) return;
         auto captured = std::exchange(pointer, nullptr);
         model.end_column_drag();
-        pending_offset.reset();
         header.ReleasePointerCapture(captured);
         refresh();
     }
@@ -199,14 +202,8 @@ struct GridHost::State : std::enable_shared_from_this<State> {
         // Captured header input owns the horizontal drag target. ScrollViewer
         // offsets during capture are extent/layout feedback, even on later turns.
         const auto offset = model.column_width(0) - model.column_edge(0);
-        if (std::abs(offset - scroll.HorizontalOffset()) <= 0.01) {
-            pending_offset.reset();
-        } else if (pending_offset != offset) {
-            pending_offset = offset;
-            if (!scroll.ChangeView(offset, nullptr, nullptr, true)) {
-                // A later layout/view notification can retry a rejected request.
-                pending_offset.reset();
-            }
+        if (std::abs(offset - scroll.HorizontalOffset()) > 0.01 && drag_sync.request()) {
+            if (!scroll.ChangeView(offset, nullptr, nullptr, true)) drag_sync.complete();
         }
     }
 
@@ -227,47 +224,56 @@ struct GridHost::State : std::enable_shared_from_this<State> {
         render();
     }
 
-    void bind_cell(Cell& cell, std::optional<Address> next) {
+    void bind_cell(std::size_t index, std::optional<Address> next) {
+        auto& cell = cells[index];
         if (cell.address == next) return;
+
         if (cell.button) {
+            // Pressed covers native keyboard activation; capture also covers a
+            // pointer dragged outside the button before release.
+            auto captures = cell.button.PointerCaptures();
+            const bool active = cell.button.IsPressed() || (captures && captures.Size() != 0);
+            cell.address.reset();
             if (cell.button.FocusState() != FocusState::Unfocused) {
                 scroll.Focus(FocusState::Programmatic);
             }
-            cell.address.reset();
-            cell.button.IsEnabled(false);
-            cell.frame.Child(nullptr);
-            cell.button = nullptr;
+            if (active || closed) {
+                cell.button.IsEnabled(false);
+                cell.frame.Child(nullptr);
+                cell.button = nullptr;
+            }
         }
-        if (!next) return;
 
-        // A native input sequence and its UIA peer belong to one address.
-        // Recycle the shell, and retire the entire interactive control on rebind.
-        ToggleButton button;
-        button.FontSize(metrics.font_size);
-        button.Padding({metrics.cell_padding, 0, metrics.cell_padding, 0});
-        button.MinWidth(0);
-        button.MinHeight(0);
-        button.HorizontalAlignment(HorizontalAlignment::Stretch);
-        button.VerticalAlignment(VerticalAlignment::Stretch);
-        button.HorizontalContentAlignment(HorizontalAlignment::Left);
-        const auto address = *next;
-        auto change = [weak = weak_from_this(), address](IInspectable const& sender, auto const&) {
-            if (auto self = weak.lock(); self && !self->closed && !self->painting &&
-                sender.as<ToggleButton>().IsEnabled()) {
+        if (next && !cell.button) {
+            ToggleButton button;
+            button.FontSize(metrics.font_size);
+            button.Padding({metrics.cell_padding, 0, metrics.cell_padding, 0});
+            button.MinWidth(0);
+            button.MinHeight(0);
+            button.HorizontalAlignment(HorizontalAlignment::Stretch);
+            button.VerticalAlignment(VerticalAlignment::Stretch);
+            button.HorizontalContentAlignment(HorizontalAlignment::Left);
+            auto change = [weak = weak_from_this(), index](IInspectable const& sender, auto const&) {
+                auto self = weak.lock();
+                if (!self || self->closed || self->painting) return;
+                auto const& current = self->cells[index];
+                if (!current.address || current.button != sender.as<ToggleButton>()) return;
+
                 using Microsoft::UI::Input::InputKeyboardSource;
                 using Windows::System::VirtualKey;
                 using Windows::UI::Core::CoreVirtualKeyStates;
                 auto shift = InputKeyboardSource::GetKeyStateForCurrentThread(VirtualKey::Shift);
-                self->model.select(address,
+                self->model.select(*current.address,
                     (shift & CoreVirtualKeyStates::Down) == CoreVirtualKeyStates::Down);
                 self->render();
-            }
-        };
-        button.Checked(change);
-        button.Unchecked(change);
+            };
+            button.Checked(change);
+            button.Unchecked(change);
+            cell.button = button;
+            cell.frame.Child(button);
+        }
         cell.address = next;
-        cell.button = button;
-        cell.frame.Child(button);
+        if (cell.button) cell.button.IsEnabled(next.has_value());
     }
 
     void render() {
@@ -313,10 +319,18 @@ struct GridHost::State : std::enable_shared_from_this<State> {
         for (std::size_t index = 0; index < cells.size(); ++index) {
             auto& cell = cells[index];
             auto next = !limited && index < slots.size() ? slots[index] : std::nullopt;
-            bind_cell(cell, next);
+            bind_cell(index, next);
             auto& [frame, button, bound] = cell;
             frame.Visibility(bound ? Visibility::Visible : Visibility::Collapsed);
-            if (!bound) continue;
+            if (!bound) {
+                if (button) {
+                    button.Content(nullptr);
+                    AutomationProperties::SetName(button, L"");
+                    AutomationProperties::SetAutomationId(button, L"");
+                    button.IsChecked(false);
+                }
+                continue;
+            }
             const auto row = bound->row;
             const auto col = bound->column;
             auto label = value(*bound);
@@ -342,7 +356,7 @@ struct GridHost::State : std::enable_shared_from_this<State> {
         header.PointerCanceled(canceled);
         scroll.ViewChanged(view_changed);
         scroll.SizeChanged(size_changed);
-        for (auto& cell : cells) bind_cell(cell, std::nullopt);
+        for (std::size_t index = 0; index < cells.size(); ++index) bind_cell(index, std::nullopt);
         body.Children().Clear();
         header.Children().Clear();
         scroll.Content(nullptr);

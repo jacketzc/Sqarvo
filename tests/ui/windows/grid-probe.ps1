@@ -75,6 +75,9 @@ try {
         }
 
         $scroll = $grid.GetCurrentPattern([Windows.Automation.ScrollPattern]::Pattern)
+        $before = @($grid.FindAll('Descendants', [Windows.Automation.Condition]::TrueCondition) |
+            Where-Object { $_.Current.AutomationId -like 'data_page.grid.cell.*' } |
+            ForEach-Object { $_.GetRuntimeId() -join '.' })
         $scroll.SetScrollPercent(100, 100)
         $rows, $columns = $size.Split('.')
         $last = "data_page.grid.cell.$([int]$rows - 1).$([int]$columns - 1)"
@@ -82,17 +85,14 @@ try {
             $tail = Find-Control $grid $last $role::Button
             if ($tail -and -not (Find-Control $grid 'data_page.grid.cell.0.0' $role::Button)) { $tail.Current.AutomationId }
         }
-        $stale = $false
-        try {
-            $cell.GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern).Toggle()
-        } catch [Windows.Automation.ElementNotAvailableException], [Windows.Automation.ElementNotEnabledException], [InvalidOperationException] {
-            $stale = $true
-        }
-        Wait-Check "Retired provider $size" 'Old provider cannot toggle a recycled binding' {
+        Wait-Check "Reuse interactive cell $size" 'A live button peer is reused at a new address' {
             $tail = Find-Control $grid $last $role::Button
-            if ($stale -and $tail -and
+            $firstSlot = $grid.FindAll('Descendants', [Windows.Automation.Condition]::TrueCondition) |
+                Where-Object { $_.Current.AutomationId -like 'data_page.grid.cell.*' -and ($before -contains ($_.GetRuntimeId() -join '.')) } |
+                Select-Object -First 1
+            if ($tail -and $firstSlot -and
                 $tail.GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern).Current.ToggleState -eq 'Off') {
-                'Old provider unavailable; new cell unselected'
+                'Button reused; the new address is unselected'
             }
         }
         $scroll.SetScrollPercent(0, 0)

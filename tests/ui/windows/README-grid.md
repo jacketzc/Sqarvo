@@ -1,4 +1,4 @@
-﻿# W1.6 independent Windows grid acceptance
+# W1.6 independent Windows grid acceptance
 
 Component IDs are `data_page.grid`, `data_page.grid.header` and `data_page.grid.cell`.
 The fixture generates display values on demand for 1,000 × 20, 100,000 × 30,
@@ -69,3 +69,13 @@ restoration, TSV contents and repeated unload. It sends no global input.
 - W1 uses native ScrollViewer, text and toggle-button peers. Logical IDs
   identify realized bindings. Full Grid/Table/Selection patterns and stable
   virtual peers for offscreen cells belong to W3.4.
+
+The probe compares runtime IDs across disjoint viewports to verify native
+button reuse. Actions always resolve the current logical ID. A retained
+UIA peer can represent a different address after recycling.
+
+On the designated acceptance desktop, hold a pointer press or Space on a
+cell, scroll that cell offscreen using a separate input, then release.
+Verify the new cell remains unselected and can be selected by a fresh
+activation. Repeat the last-column reverse drag while scroll feedback
+arrives after a resize. The native probe does not inject these gestures.
