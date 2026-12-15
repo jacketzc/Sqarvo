@@ -54,8 +54,9 @@ private:
           HANDLE child);
     bool running() const noexcept;
     void require_running() const;
-    // Only the owning background thread joins. Readers may keep the events.
-    void drain();
+    // Only the owning background thread joins. True requires session cleanup.
+    bool drain();
+    void settle(QuerySettlement result);
     enum class Stop { none, close, cancel };
     void finish(Stop intent);
     void run(const LocalClient& client, const services::v1::ExecuteQueryRequest& request);
@@ -71,6 +72,8 @@ private:
     std::optional<std::uint32_t> demand_;
     std::optional<QueryEvent> event_;
     std::optional<QuerySettlement> settlement_;
+    // Written once by the worker, read after join even if take() moved the event.
+    bool needs_disconnect_{};
     // Borrowed only until drain joins, before Companion drops the process.
     HANDLE child_{};
     std::thread worker_;

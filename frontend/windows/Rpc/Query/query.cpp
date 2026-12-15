@@ -31,12 +31,14 @@ Query::~Query() {
     drain();
 }
 
-void Query::drain() {
-    if (!worker_.joinable()) return;
-    close();
-    worker_.join();
-    std::lock_guard lock(mutex_);
-    child_ = nullptr;
+bool Query::drain() {
+    if (worker_.joinable()) {
+        close();
+        worker_.join();
+        std::lock_guard lock(mutex_);
+        child_ = nullptr;
+    }
+    return needs_disconnect_;
 }
 
 std::optional<QueryEvent> Query::take() {
@@ -194,7 +196,12 @@ void Query::run(const LocalClient& client, const api::ExecuteQueryRequest& reque
             result.close_error = std::current_exception();
         }
     }
+    settle(std::move(result));
+}
+
+void Query::settle(QuerySettlement result) {
     std::lock_guard lock(mutex_);
+    needs_disconnect_ = result.execute_unconfirmed || result.close_error;
     settlement_ = std::move(result);
 }
 

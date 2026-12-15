@@ -77,28 +77,54 @@ void Companion::require_worker() const {
 
 const LocalClient& Companion::client() const {
     require_worker();
-    if (!client_ || disconnect_error_) throw std::logic_error("Companion unavailable");
+    if (!client_ || query_ || needs_disconnect_ || disconnect_error_) {
+        throw std::logic_error("Companion unavailable");
+    }
     require_running(*process_);
     return *client_;
 }
 
+// Connect returns domain errors with a stable trailer. Parameter and profile
+// validation may also reject the call directly, before session registration.
+bool Companion::connect_rejected(const RpcError& error) {
+    return error.not_dispatched() || !error.code().empty() ||
+           error.status() == grpc::StatusCode::INVALID_ARGUMENT ||
+           error.status() == grpc::StatusCode::FAILED_PRECONDITION ||
+           error.status() == grpc::StatusCode::UNAUTHENTICATED ||
+           error.status() == grpc::StatusCode::PERMISSION_DENIED;
+}
+
 services::v1::ConnectResponse Companion::connect(const services::v1::ConnectRequest& request,
                                                 CallOptions options) {
+    return open_session([&](const LocalClient& rpc) { return rpc.connect(request, options); });
+}
+
+services::v1::ConnectResponse Companion::open_session(
+    const std::function<services::v1::ConnectResponse(const LocalClient&)>& call) {
     const auto& rpc = client();
     if (!session_id_.empty()) throw std::logic_error("Session already open");
-    auto response = rpc.connect(request, options);
-    disconnect_.set_connection_id(response.connection_id());
-    if (response.connection_id().empty() || response.session_id().empty()) {
-        release_session();
-        throw std::runtime_error("Missing companion session identity");
+    try {
+        auto response = call(rpc);
+        disconnect_.set_connection_id(response.connection_id());
+        if (response.connection_id().empty() || response.session_id().empty()) {
+            throw std::runtime_error("Missing companion session identity");
+        }
+        session_id_ = response.session_id();
+        return response;
+    } catch (const RpcError& error) {
+        // A lost reply can leave a registered session without a usable ID.
+        if (!connect_rejected(error)) disconnect_error_ = std::current_exception();
+        throw;
+    } catch (...) {
+        if (disconnect_.connection_id().empty()) disconnect_error_ = std::current_exception();
+        else release_session();
+        throw;
     }
-    session_id_ = response.session_id();
-    return response;
 }
 
 std::shared_ptr<Query> Companion::execute(services::v1::ExecuteQueryRequest request) {
     client();
-    if (query_ || session_id_.empty() ||
+    if (session_id_.empty() ||
         (!request.session_id().empty() && request.session_id() != session_id_)) {
         throw std::logic_error("Query requires the current idle session");
     }
@@ -114,7 +140,7 @@ void Companion::close_query() {
 
 void Companion::drain_query() {
     if (query_) {
-        query_->drain();
+        needs_disconnect_ = query_->drain();
         query_.reset();
     }
 }
@@ -125,6 +151,7 @@ void Companion::release_session() {
     try {
         require_running(*process_);
         client_->disconnect(disconnect_);
+        needs_disconnect_ = false;
     } catch (...) {
         disconnect_error_ = std::current_exception();
     }

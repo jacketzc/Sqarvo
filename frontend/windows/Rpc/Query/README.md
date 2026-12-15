@@ -6,7 +6,8 @@ Create, use and destroy Companion on one background worker. Call connect()
 once and execute() with an empty or matching session ID. Companion binds the
 request to that session and keeps its authenticated client private to the
 worker and the query thread. The existing client() borrow is for synchronous
-worker calls only. Never wrap it in a shared pointer or retain it across calls.
+worker calls outside an execution. Never wrap it in a shared pointer or
+retain it across calls.
 
 Pass the returned Query handle to consumers for take(), fetch(), close() and
 cancel(). Keep one handle per execution. Closing suppresses later publications
@@ -18,6 +19,14 @@ Check the retained handle's QuerySettlement, disconnect_error() and the
 process stop result separately. A failed disconnect prevents reuse. A child
 exit ends the execution without reconnecting or replaying SQL.
 
+If Execute is unconfirmed or Close fails, the owner refuses further work
+even after the consumer takes the settlement. Disconnect successfully before
+opening a fresh session. Connect can be retried after local preflight failure
+or a definite server rejection. A lost Connect reply without a connection ID
+blocks reuse of that Companion. Stop it and confirm child exit before starting
+another instance. disconnect_error() preserves the unconfirmed outcome even
+when the child exits normally.
+
 The optional test command is
 `companion_test --isolated-sqlite INSTALL_DIR TEMP_ROOT SERVICE_VERSION`.
 Supply an isolated fixture installation with a dedicated test backend, a
@@ -26,6 +35,17 @@ starts that backend and creates a synthetic SQLite file under TEMP_ROOT.
 The fixture owner removes the directory after the run. Default CTest uses
 only the malformed publication fixture for the handshake. The registry
 checks below remain the evidence for in-flight Fetch dispatch.
+
+For failure tests append one scenario to the same command. Use a fresh
+temporary root per invocation. Only the last case needs a backend QA flag.
+
+- `connect-lost` verifies registration via GetSessionContext and simulates a
+  lost response at the C++ owner boundary by throwing DEADLINE_EXCEEDED.
+- `execute-unconfirmed` sends malformed synthetic SQL to exercise Execute
+  failure without a returned query ID.
+- `close-fail` requires `SQARVO_QA_QUERY_CLOSE=fail` only in this test
+  process's environment so its child rejects Close. Both query cases take
+  the settlement before draining and check a new session with SELECT 42.
 
 ## Standalone query
 

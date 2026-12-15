@@ -207,6 +207,25 @@ struct Token {
 // Drive the publication boundary directly, without a channel or scheduler race.
 namespace sqarvo::rpc {
 struct QueryTest {
+    static void check_cleanup_after_take() {
+        for (int failure : {0, 1, 2}) {
+            Query query;
+            query.worker_ = std::thread([&] {
+                QuerySettlement result{QuerySettlement::Reason::closed};
+                result.execute_unconfirmed = failure == 1;
+                if (failure == 2) {
+                    result.close_error = std::make_exception_ptr(
+                        RpcError(grpc::StatusCode::FAILED_PRECONDITION, {}));
+                }
+                query.settle(std::move(result));
+            });
+            const auto result = take<QuerySettlement>(query);
+            check(result.execute_unconfirmed == (failure == 1) &&
+                  bool(result.close_error) == (failure == 2));
+            check(!query.take() && query.drain() == (failure != 0));
+        }
+    }
+
     static void check_publication() {
         Query closed;
         closed.publish(QueryBatch{"kept", 0, {}});
@@ -250,6 +269,8 @@ int wmain(int argc, wchar_t** argv) {
     try {
         if (argc == 2 && std::wstring_view(argv[1]) == L"--offline") {
             QueryTest::check_publication();
+            QueryTest::check_cleanup_after_take();
+            std::cout << "PASS owner cleanup decision survives settlement consumption\n";
             std::cout << "PASS worker drain, retained batches and late result rejection on close, cancel and exit\n";
             try {
                 Query invalid(nullptr, {});

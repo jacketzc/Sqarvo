@@ -25,15 +25,16 @@ bool rejected(F operation) {
     return false;
 }
 
-api::ExecuteQueryResponse first_batch(Query& query) {
+template<class T>
+T take(Query& query) {
     const auto deadline = std::chrono::steady_clock::now() + 10s;
     while (std::chrono::steady_clock::now() < deadline) {
         if (auto event = query.take()) {
-            return std::get<api::ExecuteQueryResponse>(std::move(*event));
+            return std::get<T>(std::move(*event));
         }
         std::this_thread::sleep_for(5ms);
     }
-    throw std::runtime_error("Missing first batch");
+    throw std::runtime_error("Missing query event");
 }
 
 void check_drained(Query& query, const api::ExecuteQueryResponse& first, bool interrupted = false) {
@@ -55,8 +56,109 @@ void check_drained(Query& query, const api::ExecuteQueryResponse& first, bool in
     }
 }
 
+} // namespace
+
+namespace sqarvo::rpc {
+struct CompanionTest {
+    static void check_connect_outcomes() {
+        using Code = grpc::StatusCode;
+        for (auto status : {Code::CANCELLED, Code::DEADLINE_EXCEEDED}) {
+            check(Companion::connect_rejected(RpcError(status, {}, true)));
+            check(!Companion::connect_rejected(RpcError(status, {})));
+        }
+        for (auto status : {Code::UNKNOWN, Code::UNAVAILABLE, Code::INTERNAL, Code::RESOURCE_EXHAUSTED}) {
+            check(!Companion::connect_rejected(RpcError(status, {})));
+        }
+        check(Companion::connect_rejected(RpcError(Code::INVALID_ARGUMENT, {})));
+        check(Companion::connect_rejected(RpcError(Code::NOT_FOUND, "driver.not_found")));
+        std::cout << "PASS Connect preflight, business rejection and lost reply classification\n";
+    }
+
+    static void lose_reply(Companion& owner, const api::ConnectRequest& request) {
+        bool registered = false;
+        try {
+            owner.open_session([&](const LocalClient& rpc) -> api::ConnectResponse {
+                const auto response = rpc.connect(request);
+                api::GetSessionContextRequest context;
+                context.set_session_id(response.session_id());
+                rpc.session_context(context);
+                registered = true;
+                // Drop both IDs before the owner receives them.
+                throw RpcError(grpc::StatusCode::DEADLINE_EXCEEDED, {});
+            });
+            check(false);
+        } catch (const RpcError& error) {
+            check(registered && !error.not_dispatched() &&
+                  error.status() == grpc::StatusCode::DEADLINE_EXCEEDED);
+        }
+        check(owner.disconnect_error() && rejected([&] { owner.connect(request); }) &&
+              rejected([&] { owner.client(); }) && rejected([&] { owner.execute({}); }));
+        try {
+            owner.disconnect();
+            check(false);
+        } catch (const RpcError& error) {
+            check(error.status() == grpc::StatusCode::DEADLINE_EXCEEDED);
+        }
+        check(rejected([&] { owner.connect(request); }));
+        check(owner.stop_after_release(5000) == BackendProcess::StopResult::exited &&
+              owner.disconnect_error());
+        std::cout << "PASS registered session with lost Connect reply blocks reuse through shutdown\n";
+    }
+};
+} // namespace sqarvo::rpc
+
+namespace {
+
+void check_uncertain_query(Companion& owner, const api::ConnectRequest& connect,
+                           api::ExecuteQueryRequest request, bool fail_close) {
+    if (!fail_close) request.set_sql("SELECT FROM");
+    auto query = owner.execute(request);
+    if (fail_close) {
+        check(take<api::ExecuteQueryResponse>(*query).has_more());
+        query->close();
+    }
+    const auto settled = take<QuerySettlement>(*query);
+    if (fail_close) {
+        check(settled.close_error && !settled.operation_error && !settled.execute_unconfirmed);
+        try {
+            std::rethrow_exception(settled.close_error);
+        } catch (const RpcError& error) {
+            check(error.status() == grpc::StatusCode::FAILED_PRECONDITION);
+        }
+    } else {
+        check(settled.execute_unconfirmed && settled.operation_error && !settled.close_error);
+    }
+    check(!query->take());
+    owner.close_query();
+    owner.close_query();
+    request.set_sql("SELECT 42");
+    check(rejected([&] { owner.execute(request); }) && rejected([&] { owner.client(); }) &&
+          rejected([&] { owner.connect(connect); }));
+    owner.disconnect();
+    check(!owner.disconnect_error());
+    api::GetSessionContextRequest context;
+    context.set_session_id(request.session_id());
+    try {
+        owner.client().session_context(context);
+        check(false);
+    } catch (const RpcError& error) {
+        check(error.code() == "session.not_found");
+    }
+    const auto fresh = owner.connect(connect);
+    check(fresh.session_id() != request.session_id() && rejected([&] { owner.execute(request); }));
+    request.set_session_id(fresh.session_id());
+    auto probe = owner.execute(request);
+    const auto first = take<api::ExecuteQueryResponse>(*probe);
+    check(first.rows_size() == 1 && first.rows(0).values(0).int64_value() == 42);
+    owner.disconnect();
+    check(bool(take<QuerySettlement>(*probe).close_error) == fail_close);
+    check(owner.stop_after_release(5000) == BackendProcess::StopResult::exited &&
+          !owner.disconnect_error());
+    std::cout << "PASS consumed settlement blocks reuse until disconnect and fresh session\n";
+}
+
 void isolated_sqlite(const std::filesystem::path& install, const std::filesystem::path& root,
-                     std::wstring_view version) {
+                     std::wstring_view version, std::wstring_view scenario) {
     check(!version.empty() && std::ranges::all_of(version, [](wchar_t ch) {
         return ch >= 33 && ch <= 126;
     }));
@@ -69,6 +171,20 @@ void isolated_sqlite(const std::filesystem::path& install, const std::filesystem
     api::ConnectRequest connect;
     connect.mutable_params()->set_driver_id("sqlite");
     connect.mutable_params()->set_host(std::string(path.begin(), path.end()));
+    try {
+        owner.connect(connect, {0ms});
+        check(false);
+    } catch (const RpcError& error) {
+        check(error.not_dispatched());
+    }
+    try {
+        owner.connect({});
+        check(false);
+    } catch (const RpcError& error) {
+        check(!error.not_dispatched() && error.status() == grpc::StatusCode::INVALID_ARGUMENT);
+    }
+    check(!owner.disconnect_error());
+    if (scenario == L"connect-lost") return CompanionTest::lose_reply(owner, connect);
     api::ExecuteQueryRequest request;
     request.set_auto_commit(true);
     request.set_max_rows_per_batch(1);
@@ -83,14 +199,17 @@ void isolated_sqlite(const std::filesystem::path& install, const std::filesystem
     request.set_session_id("stale");
     check(rejected([&] { owner.execute(request); }));
     request.set_session_id(session.session_id());
+    if (!scenario.empty()) {
+        return check_uncertain_query(owner, connect, request, scenario == L"close-fail");
+    }
     auto old = owner.execute(request);
-    const auto first = first_batch(*old);
+    const auto first = take<api::ExecuteQueryResponse>(*old);
     check(first.has_more() && first.statements_size() == 1 &&
           rejected([&] { owner.execute(request); }));
     owner.close_query();
     check_drained(*old, first);
     auto next = owner.execute(request);
-    const auto again = first_batch(*next);
+    const auto again = take<api::ExecuteQueryResponse>(*next);
     check(again.query_id() != first.query_id() && again.statements_size() == 1);
     owner.disconnect();
     check_drained(*next, again);
@@ -116,7 +235,7 @@ void isolated_sqlite(const std::filesystem::path& install, const std::filesystem
         )
     )");
     auto active = owner.execute(request);
-    const auto published = first_batch(*active);
+    const auto published = take<api::ExecuteQueryResponse>(*active);
     check(published.has_more() && published.statements_size() == 1 &&
           active->fetch(published.statements(0).statement_index()));
     // Give Fetch a chance to dispatch. The registry-backed test checks actual dispatch.
@@ -143,11 +262,15 @@ bool rejected_before_launch(CallOptions options, StartupFailure expected) {
 int wmain(int argc, wchar_t** argv) {
     try {
         if (argc >= 2 && std::wstring_view(argv[1]) == L"--isolated-sqlite") {
-            if (argc != 5) return 1;
-            isolated_sqlite(argv[2], argv[3], argv[4]);
+            if (argc != 5 && argc != 6) return 1;
+            const std::wstring_view scenario = argc == 6 ? argv[5] : L"";
+            if (argc == 6 && scenario != L"connect-lost" && scenario != L"close-fail" &&
+                scenario != L"execute-unconfirmed") return 1;
+            isolated_sqlite(argv[2], argv[3], argv[4], scenario);
             return 0;
         }
         if (argc != 3) return 1;
+        CompanionTest::check_connect_outcomes();
         std::stop_source stop;
         stop.request_stop();
         if (!rejected_before_launch({5s, stop.get_token()}, StartupFailure::cancelled) ||
