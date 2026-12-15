@@ -120,9 +120,19 @@ void drag_at_right_edge() {
     model.update_column_drag(80);
     model.layout({70, 20, 100, 20}); // Real horizontal scroll.
     model.update_column_drag(80);
-    CHECK(model.column_width(1) == 70);
+    CHECK(model.column_width(1) == 50);
     model.update_column_drag(110);
-    CHECK(model.column_width(1) == 100 && model.column_edge(1) == 130);
+    CHECK(model.column_width(1) == 80 && model.column_edge(1) == 110);
+
+    model.layout({60, 20, 100, 20});
+    model.update_column_drag(110);
+    CHECK(model.column_width(1) == 70 && model.column_edge(1) == 110);
+    model.layout({50, 20, 100, 20});
+    model.update_column_drag(120);
+    CHECK(model.column_width(1) == 70 && model.column_edge(1) == 120);
+    model.update_column_drag(110);
+    CHECK(model.column_width(1) == 60 && model.column_edge(1) == 110);
+    check_bindings(model);
     model.end_column_drag();
     rejects<std::logic_error>([&] { model.update_column_drag(80); });
 }

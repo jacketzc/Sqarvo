@@ -76,8 +76,8 @@ private:
         std::size_t column;
         double initial_pointer;
         double initial_width;
+        double initial_x;
         double target_x;
-        double scroll_delta{};
     };
 
     void validate(Address cell) const;

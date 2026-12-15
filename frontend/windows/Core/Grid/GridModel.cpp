@@ -46,7 +46,6 @@ void GridModel::layout(Viewport viewport) {
     if (drag_ && viewport_.x != previous_x) {
         // Feedback at the current clamped offset leaves the drag target intact.
         drag_->target_x = viewport_.x;
-        drag_->scroll_delta += viewport_.x - previous_x;
     }
 }
 
@@ -112,7 +111,7 @@ void GridModel::begin_column_drag(std::size_t column, double pointer_x) {
     if (!std::isfinite(pointer_x)) {
         throw std::invalid_argument("invalid drag position");
     }
-    drag_ = ColumnDrag{column, pointer_x, widths_.at(column), viewport_.x};
+    drag_ = ColumnDrag{column, pointer_x, widths_.at(column), viewport_.x, viewport_.x};
 }
 
 void GridModel::update_column_drag(double pointer_x) {
@@ -121,7 +120,7 @@ void GridModel::update_column_drag(double pointer_x) {
     }
     const auto& drag = *drag_;
     const double requested = drag.initial_width +
-                             (pointer_x - drag.initial_pointer) + drag.scroll_delta;
+                             (pointer_x - drag.initial_pointer) + (drag.target_x - drag.initial_x);
     if (!std::isfinite(requested)) {
         throw std::invalid_argument("invalid drag position");
     }
