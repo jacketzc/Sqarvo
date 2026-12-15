@@ -112,16 +112,23 @@ void readback()
                   !state.start(Action::Commit, {}) && !state.start(Action::Rollback, {}) &&
                   state.closeGuard({}) == CloseGuard::ResolveTransaction && !state.canRebind({}),
                   "unresolved physical observation retains evidence and blocks mutations");
+            for (int repeat = 0; repeat < 2; ++repeat) {
+                observe(state, "s", {managed, "tx", {}, Isolation::Default, true});
+                check(state.observationUncertain() && !state.start(Action::Rollback, {}),
+                      "repeated managed summaries alone cannot unlock rollback");
+            }
             observe(state, "s", {State::NativeOpen, {}, "actual"});
-            check(state.observationUncertain(), "physical true cannot resolve managed conflict");
-            observe(state, "s", {managed, "tx", {}, Isolation::Default, true});
-            check(!state.observationUncertain(), "matched managed summary reconciles evidence");
+            check(!state.observationUncertain(), "fresh matching physical read reconciles evidence");
         }
         const auto missing = state.start(Action::ReadSummary, {});
         check(missing && state.settle(missing->ticket, "s", Outcome::Confirmed),
               "empty managed summary received");
         check(state.observationUncertain() && state.snapshot().transactionId == "tx",
               "missing summary evidence cannot settle known transaction");
+        observe(state, "s", {State::NativeOpen, {}, "actual"});
+        check(state.observationUncertain(), "empty summary conflicts with physical true");
+        observe(state, "s", {managed, "tx", {}, Isolation::Default, true});
+        check(!state.observationUncertain(), "fresh managed summary matches physical true");
     }
 }
 void reconnect()
@@ -161,11 +168,64 @@ void reconnect()
           "late begin receipt cannot revive disconnected session");
 }
 
+void idleRecoveryAndClose()
+{
+    for (const bool summaryFirst : {false, true}) {
+        TransactionState state;
+        check(state.bind("c", "s", {true, false, {Isolation::Default}}), "bind recovery session");
+        observe(state, "s", {State::Active, "tx"});
+        const auto emptySummary = [&] {
+            const auto read = state.start(Action::ReadSummary, {});
+            check(read && state.settle(read->ticket, "s", Outcome::Confirmed), "empty summary");
+        };
+        if (summaryFirst) {
+            emptySummary();
+            emptySummary();
+        } else {
+            observe(state, "s", {State::Idle, {}, "actual"});
+            observe(state, "s", {State::Idle, {}, "actual"});
+        }
+        check(state.observationUncertain() && state.snapshot().transactionId == "tx",
+              "repeated closure evidence from one source is insufficient");
+        if (summaryFirst) {
+            observe(state, "s", {State::Idle, {}, "actual"});
+        } else {
+            const auto missing = state.start(Action::ReadContext, {});
+            check(missing && state.settleContext(missing->ticket, "s", Outcome::Confirmed,
+                                                std::nullopt, "actual"), "missing physical field");
+            emptySummary();
+            check(state.observationUncertain(), "missing physical field invalidates prior false");
+            observe(state, "s", {State::Idle, {}, "actual"});
+        }
+        check(state.snapshot().state == State::Idle && state.snapshot().transactionId.empty() &&
+              state.snapshot().catalog == "actual" && state.canRebind({}),
+              "matching closure evidence recovers idle in either order");
+
+        const auto stale = state.start(Action::ReadContext, {});
+        check(stale && state.disconnect(stale->ticket.generation), "disconnect during read");
+        check(state.bind("c2", "s2", {true, false, {Isolation::Default}}), "fresh binding");
+        observe(state, "s2", {State::Active, "tx2"});
+        LocalWork work{.dirty = true, .activeCursor = true, .draftEvidence = state.evidence()};
+        check(state.closeGuard(work) == CloseGuard::ReviewDraft, "review draft and rollback intent");
+        work.dirty = false;
+        check(state.closeGuard(work) == CloseGuard::Rollback && !state.start(Action::Rollback, work),
+              "confirmed intent still requires cursor cleanup");
+        work.activeCursor = false;
+        const auto rollback = state.start(Action::Rollback, work);
+        check(rollback && state.closeGuard(work) == CloseGuard::Wait, "dispatch after cursor cleanup");
+        check(!state.settleContext(stale->ticket, "s2", Outcome::Confirmed, false, {}),
+              "late read cannot affect the new binding or rollback");
+        check(state.settle(rollback->ticket, "s2", Outcome::Confirmed) &&
+              state.closeGuard(work) == CloseGuard::Allow, "recheck after rollback receipt");
+    }
+}
+
 } // namespace
 
 int main()
 {
     lifecycle();
     readback();
+    idleRecoveryAndClose();
     reconnect();
 }

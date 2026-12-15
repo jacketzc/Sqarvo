@@ -57,6 +57,8 @@ enum class Outcome { Confirmed, Rejected, Unknown };
 
 // One instance per independent tab session owner. Serialize all calls on that owner.
 // Deliver completions only to the originating live instance.
+// While observationUncertain(), serialize recovery reads against all writes,
+// including SQL dispatched outside this model.
 class TransactionState {
 public:
     TransactionState() = default;
@@ -75,6 +77,9 @@ public:
     [[nodiscard]] bool connected() const { return connected_; }
     [[nodiscard]] bool observationUncertain() const { return observationUncertain_; }
     [[nodiscard]] bool previousOutcomeUnknown() const { return previousOutcomeUnknown_; }
+    // Confirm draft/transaction intent first. Then clear activeCursor by closing
+    // the cursor and awaiting its receipt before starting any transaction action.
+    // Recheck after cleanup and after settlement before disconnecting.
     [[nodiscard]] CloseGuard closeGuard(const LocalWork& work) const;
     [[nodiscard]] bool canRebind(const LocalWork& work) const;
 
@@ -91,6 +96,7 @@ public:
                        std::optional<bool> transactionOpen, std::string catalog);
 
 private:
+    void reconcile(Snapshot snapshot);
     void updateObservation(Snapshot snapshot, bool uncertain);
     std::string connectionId_;
     std::string sessionId_;
@@ -102,6 +108,9 @@ private:
     std::uint64_t evidence_{};
     bool connected_{};
     bool observationUncertain_{};
+    // Latest confirmed reads collected since entering uncertainty.
+    std::optional<Snapshot> summaryEvidence_;
+    std::optional<bool> physicalEvidence_;
     bool previousOutcomeUnknown_{};
 };
 

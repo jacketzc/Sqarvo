@@ -29,6 +29,8 @@ bool TransactionState::bind(std::string connectionId, std::string sessionId, Cap
     snapshot_ = {};
     connected_ = true;
     observationUncertain_ = false;
+    summaryEvidence_.reset();
+    physicalEvidence_.reset();
     ++generation_;
     ++evidence_;
     return true;
@@ -47,6 +49,8 @@ bool TransactionState::disconnect(std::uint64_t generation)
     capabilities_ = {};
     connected_ = false;
     observationUncertain_ = false;
+    summaryEvidence_.reset();
+    physicalEvidence_.reset();
     ++evidence_;
     return true;
 }
@@ -115,6 +119,10 @@ std::optional<Request> TransactionState::start(Action action, const LocalWork& w
 
     pending_ = Request{{generation_, ++request_}, action, sessionId_,
                        snapshot_.transactionId, isolation, readOnly};
+    if (!observation(action)) {
+        summaryEvidence_.reset();
+        physicalEvidence_.reset();
+    }
     return pending_;
 }
 
@@ -129,13 +137,18 @@ bool TransactionState::settle(Ticket ticket, const std::string& sessionId, Outco
     pending_.reset();
 
     if (action == Action::ReadSummary) {
-        if (outcome == Outcome::Confirmed && managed(snapshot.state) &&
-            !snapshot.transactionId.empty()) {
+        const bool present = managed(snapshot.state) && !snapshot.transactionId.empty();
+        const bool empty = snapshot.state == State::Unobserved && snapshot.transactionId.empty();
+        if (outcome == Outcome::Confirmed && present && !observationUncertain_) {
             snapshot.catalog = snapshot_.catalog;
             updateObservation(std::move(snapshot), false);
-        } else if (outcome != Outcome::Confirmed || snapshot.state != State::Unobserved ||
-                   !snapshot.transactionId.empty() || managed(snapshot_.state)) {
-            updateObservation(snapshot_, true);
+        } else if (observationUncertain_ || outcome != Outcome::Confirmed || !empty ||
+                   managed(snapshot_.state)) {
+            summaryEvidence_.reset();
+            if (outcome == Outcome::Confirmed && (present || empty)) {
+                summaryEvidence_ = std::move(snapshot);
+            }
+            reconcile(snapshot_);
         }
         return true;
     }
@@ -172,17 +185,34 @@ bool TransactionState::settleContext(Ticket ticket, const std::string& sessionId
     if (outcome == Outcome::Confirmed) {
         snapshot.catalog = std::move(catalog);
     }
-    if (managed(snapshot.state)) {
-        // A physical read cannot reconcile conflicting managed transaction evidence.
-        updateObservation(std::move(snapshot), observationUncertain_ || !observed ||
-                          !transactionOpen.value_or(false));
+    if (observationUncertain_ ||
+        (managed(snapshot.state) && (!observed || !transactionOpen.value_or(false)))) {
+        physicalEvidence_ = observed ? transactionOpen : std::nullopt;
+        reconcile(std::move(snapshot));
     } else {
-        if (observed) {
+        if (observed && !managed(snapshot.state)) {
             snapshot.state = *transactionOpen ? State::NativeOpen : State::Idle;
         }
         updateObservation(std::move(snapshot), !observed);
     }
     return true;
+}
+
+void TransactionState::reconcile(Snapshot snapshot)
+{
+    if (!summaryEvidence_ || !physicalEvidence_ ||
+        managed(summaryEvidence_->state) != *physicalEvidence_) {
+        updateObservation(std::move(snapshot), true);
+        return;
+    }
+    auto confirmed = std::move(*summaryEvidence_);
+    confirmed.catalog = std::move(snapshot.catalog);
+    if (!*physicalEvidence_) {
+        confirmed.state = State::Idle;
+    }
+    summaryEvidence_.reset();
+    physicalEvidence_.reset();
+    updateObservation(std::move(confirmed), false);
 }
 
 void TransactionState::updateObservation(Snapshot snapshot, bool uncertain)
