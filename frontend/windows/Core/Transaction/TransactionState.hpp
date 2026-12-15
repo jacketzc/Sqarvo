@@ -9,8 +9,8 @@ namespace sqarvo::transaction {
 
 enum class Isolation { Default, ReadUncommitted, ReadCommitted, RepeatableRead, Serializable, Snapshot };
 enum class State { Unobserved, Idle, NativeOpen, Active, Failed, OutcomeUnknown };
-enum class Action { Observe, Begin, Commit, Rollback };
-enum class CloseGuard { Allow, Wait, ConfirmDiscard, ReviewDraft, ResolveTransaction, Rollback };
+enum class Action { ReadContext, ReadSummary, Begin, Commit, Rollback };
+enum class CloseGuard { Allow, Wait, ConfirmDiscard, ReviewDraft, ResolveTransaction, Rollback, CloseCursor };
 
 struct Capabilities {
     bool transactions{}; // ConnectResponse.capabilities contains "transactions".
@@ -43,8 +43,8 @@ struct Request {
     bool readOnly;
 };
 
-// Projection of a matched session summary or physical session context.
-// NativeOpen has no managed transaction ID. An absent transaction_open is Unobserved.
+// Current state and retained managed transaction evidence. Check
+// observationUncertain() before treating this snapshot as current.
 struct Snapshot {
     State state{State::Unobserved};
     std::string transactionId;
@@ -73,6 +73,7 @@ public:
     [[nodiscard]] const Capabilities& capabilities() const { return capabilities_; }
     [[nodiscard]] const std::string& connectionId() const { return connectionId_; }
     [[nodiscard]] bool connected() const { return connected_; }
+    [[nodiscard]] bool observationUncertain() const { return observationUncertain_; }
     [[nodiscard]] bool previousOutcomeUnknown() const { return previousOutcomeUnknown_; }
     [[nodiscard]] CloseGuard closeGuard(const LocalWork& work) const;
     [[nodiscard]] bool canRebind(const LocalWork& work) const;
@@ -82,11 +83,15 @@ public:
     std::optional<Request> start(Action action, const LocalWork& work,
                                  Isolation isolation = Isolation::Default, bool readOnly = false);
     // Rejected means definitively no effect and unchanged state. A lost receipt is Unknown.
-    // Confirmed Observe/Begin requires the corresponding server snapshot.
+    // Begin and ReadSummary accept managed evidence for the matched session.
+    // A confirmed ReadSummary with no transaction field uses the default snapshot.
     bool settle(Ticket ticket, const std::string& sessionId, Outcome outcome,
                 Snapshot snapshot = {});
+    bool settleContext(Ticket ticket, const std::string& sessionId, Outcome outcome,
+                       std::optional<bool> transactionOpen, std::string catalog);
 
 private:
+    void updateObservation(Snapshot snapshot, bool uncertain);
     std::string connectionId_;
     std::string sessionId_;
     Capabilities capabilities_;
@@ -96,6 +101,7 @@ private:
     std::uint64_t request_{};
     std::uint64_t evidence_{};
     bool connected_{};
+    bool observationUncertain_{};
     bool previousOutcomeUnknown_{};
 };
 

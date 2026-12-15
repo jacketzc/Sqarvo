@@ -11,6 +11,11 @@ bool managed(State state)
     return state == State::Active || state == State::Failed;
 }
 
+bool observation(Action action)
+{
+    return action == Action::ReadContext || action == Action::ReadSummary;
+}
+
 } // namespace
 
 bool TransactionState::bind(std::string connectionId, std::string sessionId, Capabilities capabilities)
@@ -23,6 +28,7 @@ bool TransactionState::bind(std::string connectionId, std::string sessionId, Cap
     capabilities_ = std::move(capabilities);
     snapshot_ = {};
     connected_ = true;
+    observationUncertain_ = false;
     ++generation_;
     ++evidence_;
     return true;
@@ -34,11 +40,13 @@ bool TransactionState::disconnect(std::uint64_t generation)
         return false;
     }
     previousOutcomeUnknown_ |= snapshot_.state == State::OutcomeUnknown ||
-                               (pending_ && pending_->action != Action::Observe);
+                               (observationUncertain_ && managed(snapshot_.state)) ||
+                               (pending_ && !observation(pending_->action));
     pending_.reset();
     snapshot_ = {};
     capabilities_ = {};
     connected_ = false;
+    observationUncertain_ = false;
     ++evidence_;
     return true;
 }
@@ -55,19 +63,19 @@ CloseGuard TransactionState::closeGuard(const LocalWork& work) const
     if (work.dirty || work.unconfirmedInput) {
         return CloseGuard::ReviewDraft;
     }
-    if (managed(snapshot_.state)) {
-        return CloseGuard::Rollback;
-    }
-    if (snapshot_.state == State::NativeOpen ||
+    if (observationUncertain_ || snapshot_.state == State::NativeOpen ||
         (connected_ && snapshot_.state == State::Unobserved)) {
         return CloseGuard::ResolveTransaction;
     }
-    return CloseGuard::Allow;
+    if (managed(snapshot_.state)) {
+        return CloseGuard::Rollback;
+    }
+    return work.activeCursor ? CloseGuard::CloseCursor : CloseGuard::Allow;
 }
 
 bool TransactionState::canRebind(const LocalWork& work) const
 {
-    return !work.activeCursor && closeGuard(work) == CloseGuard::Allow;
+    return closeGuard(work) == CloseGuard::Allow;
 }
 
 std::optional<Request> TransactionState::start(Action action, const LocalWork& work,
@@ -76,13 +84,14 @@ std::optional<Request> TransactionState::start(Action action, const LocalWork& w
     if (!connected_ || pending_ || work.busy || snapshot_.state == State::OutcomeUnknown) {
         return std::nullopt;
     }
-    if (action != Action::Observe &&
-        (!capabilities_.transactions || work.activeCursor || work.unconfirmedInput ||
-         work.writeOutcomeUnknown)) {
+    if (!observation(action) &&
+        (observationUncertain_ || !capabilities_.transactions || work.activeCursor ||
+         work.unconfirmedInput || work.writeOutcomeUnknown)) {
         return std::nullopt;
     }
     switch (action) {
-    case Action::Observe:
+    case Action::ReadContext:
+    case Action::ReadSummary:
         break;
     case Action::Begin:
         if (snapshot_.state != State::Idle || work.dirty ||
@@ -112,27 +121,26 @@ std::optional<Request> TransactionState::start(Action action, const LocalWork& w
 bool TransactionState::settle(Ticket ticket, const std::string& sessionId, Outcome outcome,
                               Snapshot snapshot)
 {
-    if (!pending_ || pending_->ticket != ticket || sessionId != sessionId_) {
+    if (!pending_ || pending_->ticket != ticket || sessionId != sessionId_ ||
+        pending_->action == Action::ReadContext) {
         return false;
     }
     const auto action = pending_->action;
     pending_.reset();
 
-    if (outcome == Outcome::Rejected) {
+    if (action == Action::ReadSummary) {
+        if (outcome == Outcome::Confirmed && managed(snapshot.state) &&
+            !snapshot.transactionId.empty()) {
+            snapshot.catalog = snapshot_.catalog;
+            updateObservation(std::move(snapshot), false);
+        } else if (outcome != Outcome::Confirmed || snapshot.state != State::Unobserved ||
+                   !snapshot.transactionId.empty() || managed(snapshot_.state)) {
+            updateObservation(snapshot_, true);
+        }
         return true;
     }
 
-    if (action == Action::Observe) {
-        if (outcome == Outcome::Unknown || snapshot.state == State::OutcomeUnknown ||
-            managed(snapshot.state) == snapshot.transactionId.empty()) {
-            snapshot = {};
-        }
-        if (snapshot.state != snapshot_.state || snapshot.catalog != snapshot_.catalog ||
-            snapshot.transactionId != snapshot_.transactionId ||
-            snapshot.isolation != snapshot_.isolation || snapshot.readOnly != snapshot_.readOnly) {
-            ++evidence_;
-        }
-        snapshot_ = std::move(snapshot);
+    if (outcome == Outcome::Rejected) {
         return true;
     }
 
@@ -149,6 +157,43 @@ bool TransactionState::settle(Ticket ticket, const std::string& sessionId, Outco
         snapshot_ = Snapshot{State::Idle, {}, std::move(snapshot_.catalog)};
     }
     return true;
+}
+
+bool TransactionState::settleContext(Ticket ticket, const std::string& sessionId, Outcome outcome,
+                                     std::optional<bool> transactionOpen, std::string catalog)
+{
+    if (!pending_ || pending_->ticket != ticket || sessionId != sessionId_ ||
+        pending_->action != Action::ReadContext) {
+        return false;
+    }
+    pending_.reset();
+    auto snapshot = snapshot_;
+    const bool observed = outcome == Outcome::Confirmed && transactionOpen.has_value();
+    if (outcome == Outcome::Confirmed) {
+        snapshot.catalog = std::move(catalog);
+    }
+    if (managed(snapshot.state)) {
+        // A physical read cannot reconcile conflicting managed transaction evidence.
+        updateObservation(std::move(snapshot), observationUncertain_ || !observed ||
+                          !transactionOpen.value_or(false));
+    } else {
+        if (observed) {
+            snapshot.state = *transactionOpen ? State::NativeOpen : State::Idle;
+        }
+        updateObservation(std::move(snapshot), !observed);
+    }
+    return true;
+}
+
+void TransactionState::updateObservation(Snapshot snapshot, bool uncertain)
+{
+    if (uncertain != observationUncertain_ || snapshot.state != snapshot_.state ||
+        snapshot.catalog != snapshot_.catalog || snapshot.transactionId != snapshot_.transactionId ||
+        snapshot.isolation != snapshot_.isolation || snapshot.readOnly != snapshot_.readOnly) {
+        ++evidence_;
+    }
+    snapshot_ = std::move(snapshot);
+    observationUncertain_ = uncertain;
 }
 
 } // namespace sqarvo::transaction

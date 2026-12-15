@@ -18,12 +18,17 @@ void check(bool condition, std::string_view message)
 
 void observe(TransactionState& state, const std::string& session, Snapshot snapshot)
 {
-    const auto request = state.start(Action::Observe, {});
-    check(request.has_value(), "observation can start");
-    check(state.settle(request->ticket, session, Outcome::Confirmed, snapshot),
-          "observation settles");
+    if (snapshot.state == State::Active || snapshot.state == State::Failed) {
+        const auto request = state.start(Action::ReadSummary, {});
+        check(request && state.settle(request->ticket, session, Outcome::Confirmed, snapshot),
+              "summary settles");
+    } else {
+        const auto request = state.start(Action::ReadContext, {});
+        check(request && state.settleContext(request->ticket, session, Outcome::Confirmed,
+                                             snapshot.state == State::NativeOpen, snapshot.catalog),
+              "context settles");
+    }
 }
-
 void lifecycle()
 {
     TransactionState state;
@@ -37,6 +42,10 @@ void lifecycle()
     check(state.closeGuard({}) == CloseGuard::ResolveTransaction, "native close guard");
     observe(state, "session", {State::Idle, {}, "actual"});
     check(!state.start(Action::Begin, {}), "unsupported isolation filtered");
+    const LocalWork cursor{.activeCursor = true};
+    check(state.closeGuard(cursor) == CloseGuard::CloseCursor && !state.canRebind(cursor),
+          "idle close and rebind require cursor cleanup");
+    check(state.closeGuard({}) == CloseGuard::Allow, "cleanup releases close guard");
 
     auto request = state.start(Action::Begin, {}, Isolation::ReadCommitted, true);
     check(request && request->sessionId == "session" && request->readOnly,
@@ -68,6 +77,53 @@ void lifecycle()
     check(state.closeGuard(draft) == CloseGuard::ConfirmDiscard, "stale draft cannot be saved");
 }
 
+void readback()
+{
+    TransactionState state;
+    check(state.bind("c", "s", {true, true, {Isolation::Default}}), "bind for readback");
+    observe(state, "s", {State::NativeOpen, {}, "actual"});
+    const auto empty = state.start(Action::ReadSummary, {});
+    check(empty && state.settle(empty->ticket, "s", Outcome::Confirmed),
+          "summary has no managed transaction");
+    check(state.snapshot().state == State::NativeOpen, "summary cannot close a native transaction");
+    observe(state, "s", {State::Idle, {}, "actual"});
+    const auto begin = state.start(Action::Begin, {});
+    check(begin && state.settle(begin->ticket, "s", Outcome::Confirmed,
+                                {State::Active, "tx", {}, Isolation::Default, true}), "begin settles");
+    for (const auto managed : {State::Active, State::Failed}) {
+        observe(state, "s", {managed, "tx", {}, Isolation::Default, true});
+        observe(state, "s", {State::NativeOpen, {}, "actual"});
+        check(state.snapshot().state == managed && state.snapshot().transactionId == "tx" &&
+              state.snapshot().readOnly && !state.observationUncertain(),
+              "physical true retains managed evidence");
+        check(state.closeGuard({.activeCursor = true}) == CloseGuard::Rollback,
+              "cursor does not hide the transaction guard");
+        check(state.closeGuard({.dirty = true, .activeCursor = true,
+                                .draftEvidence = state.evidence()}) == CloseGuard::ReviewDraft,
+              "cursor does not hide the draft guard");
+        for (const auto physical : {std::optional<bool>{false}, std::optional<bool>{}}) {
+            const auto context = state.start(Action::ReadContext, {});
+            check(context && !state.settle(context->ticket, "s", Outcome::Confirmed,
+                                          {State::Idle}), "wrong receipt source rejected");
+            check(state.settleContext(context->ticket, "s", Outcome::Confirmed, physical, "actual"),
+                  "conflicting or absent physical observation received");
+            check(state.observationUncertain() && state.snapshot().transactionId == "tx" &&
+                  state.snapshot().state == managed && !state.start(Action::Begin, {}) &&
+                  !state.start(Action::Commit, {}) && !state.start(Action::Rollback, {}) &&
+                  state.closeGuard({}) == CloseGuard::ResolveTransaction && !state.canRebind({}),
+                  "unresolved physical observation retains evidence and blocks mutations");
+            observe(state, "s", {State::NativeOpen, {}, "actual"});
+            check(state.observationUncertain(), "physical true cannot resolve managed conflict");
+            observe(state, "s", {managed, "tx", {}, Isolation::Default, true});
+            check(!state.observationUncertain(), "matched managed summary reconciles evidence");
+        }
+        const auto missing = state.start(Action::ReadSummary, {});
+        check(missing && state.settle(missing->ticket, "s", Outcome::Confirmed),
+              "empty managed summary received");
+        check(state.observationUncertain() && state.snapshot().transactionId == "tx",
+              "missing summary evidence cannot settle known transaction");
+    }
+}
 void reconnect()
 {
     TransactionState state;
@@ -79,15 +135,15 @@ void reconnect()
     check(state.settle(commit->ticket, "s1", Outcome::Unknown), "unknown receipt recorded");
     check(state.closeGuard({}) == CloseGuard::ConfirmDiscard, "unknown outcome guards close");
     check(!state.start(Action::Commit, {}) && !state.start(Action::Rollback, {}) &&
-          !state.start(Action::Observe, {}), "lost receipt cannot be replayed or erased by read");
+          !state.start(Action::ReadContext, {}), "lost receipt cannot be replayed or erased by read");
     check(state.disconnect(commit->ticket.generation), "disconnect old generation");
     check(!state.bind("c1", "s1", {}), "recovery requires fresh session");
     check(state.bind("c2", "s2", {}), "bind fresh session");
-    const auto read = state.start(Action::Observe, {});
+    const auto read = state.start(Action::ReadContext, {});
     check(read.has_value(), "observe new session");
     check(!state.disconnect(commit->ticket.generation), "stale disconnect ignored");
     check(!state.settle(commit->ticket, "s2", Outcome::Confirmed), "stale receipt ignored");
-    check(state.settle(read->ticket, "s2", Outcome::Confirmed, {State::Idle}), "new receipt accepted");
+    check(state.settleContext(read->ticket, "s2", Outcome::Confirmed, false, {}), "new receipt accepted");
     check(state.previousOutcomeUnknown(), "new read preserves previous unknown outcome");
     check(!state.start(Action::Begin, {}), "unsupported capability filtered");
     check(state.closeGuard(draft) == CloseGuard::ConfirmDiscard, "old evidence remains stale");
@@ -110,5 +166,6 @@ void reconnect()
 int main()
 {
     lifecycle();
+    readback();
     reconnect();
 }
