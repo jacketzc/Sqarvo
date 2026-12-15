@@ -1,0 +1,176 @@
+name: Windows rewrite
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    runs-on: windows-2022
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Check integrated sources and VS 2022 x64 prerequisites
+        run: |
+          foreach ($file in @(
+            'tools/build-app.ps1', 'tools/build-editor-libs.ps1',
+            'tools/build-rpc.ps1', 'tools/build-backend.ps1',
+            'App/App.vcxproj', 'Dependencies.props', 'CMakeLists.txt', 'vcpkg.json',
+            'Core/Grid/CMakeLists.txt', 'Core/SqlAnalysis/Cargo.lock',
+            'Core/SqlAnalysis/tests/abi.cpp'
+          )) {
+            if (-not (Test-Path "frontend/windows/$file" -PathType Leaf)) {
+              throw "Integrate the Windows candidates first. Missing frontend/windows/$file"
+            }
+          }
+          $root = Join-Path $env:RUNNER_TEMP 'sqw'
+          New-Item -ItemType Directory -Path "$root/diagnostics" -Force | Out-Null
+          "SQW_ROOT=$root" >> $env:GITHUB_ENV
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          if (-not (Test-Path $vswhere -PathType Leaf)) { throw 'Missing VS installer and vswhere.' }
+          $vs = & $vswhere -latest -products '*' -version '[17.0,18.0)' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if ($LASTEXITCODE -ne 0 -or -not $vs) { throw 'VS 2022 with x64 C++ tools is required.' }
+          $cmake = Join-Path $vs 'Common7/IDE/CommonExtensions/Microsoft/CMake'
+          foreach ($file in @(
+            "$vs/Common7/Tools/VsDevCmd.bat",
+            "$vs/VC/Tools/MSVC/14.44.35207/bin/Hostx64/x64/cl.exe",
+            "$vs/MSBuild/Current/Bin/amd64/MSBuild.exe",
+            "$cmake/CMake/bin/cmake.exe", "$cmake/CMake/bin/ctest.exe",
+            "$cmake/Ninja/ninja.exe",
+            "${env:ProgramFiles(x86)}/Windows Kits/10/Include/10.0.26100.0/winrt/wrl.h"
+          )) {
+            if (-not (Test-Path $file -PathType Leaf)) { throw "Missing required toolchain file $file" }
+          }
+          "SQW_VS=$vs" >> $env:GITHUB_ENV
+          "$cmake/CMake/bin" >> $env:GITHUB_PATH
+          "$cmake/Ninja" >> $env:GITHUB_PATH
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Build Windows x64 candidates and run console tests
+        run: |
+          # Keep this environment process-local. Never print the VsDevCmd environment.
+          Push-Location "$env:SQW_VS/Common7/Tools"
+          try {
+            $dev = & cmd.exe /d /c 'VsDevCmd.bat -no_logo -arch=x64 -host_arch=x64 -vcvars_ver=14.44.35207 -winsdk=10.0.26100.0 && set'
+            if ($LASTEXITCODE -ne 0) { throw 'VS 2022 x64 environment initialization failed.' }
+          } finally {
+            Pop-Location
+          }
+          foreach ($line in $dev) {
+            if ($line -match '^([^=]+)=(.*)$') {
+              [Environment]::SetEnvironmentVariable($Matches[1], $Matches[2], 'Process')
+            }
+          }
+          if ($env:VSCMD_ARG_TGT_ARCH -ne 'x64' -or $env:VCToolsVersion -ne '14.44.35207' -or
+              ([string]$env:WindowsSDKVersion).TrimEnd('\') -ne '10.0.26100.0') {
+            throw 'Expected x64 MSVC 14.44.35207 and Windows SDK 10.0.26100.0.'
+          }
+
+          $root = $env:SQW_ROOT
+          $windows = Join-Path $PWD 'frontend/windows'
+          $diagnostics = Join-Path $root 'diagnostics'
+          function Invoke-Checked([string]$Program, [string[]]$Arguments) {
+            Write-Host "> $Program $($Arguments -join ' ')"
+            & $Program @Arguments
+            $code = $LASTEXITCODE
+            "$Program exit code: $code" | Tee-Object -FilePath "$diagnostics/exit-codes.txt" -Append
+            if ($code -ne 0) { throw "$Program failed with exit code $code." }
+          }
+
+          $archives = New-Item -ItemType Directory "$root/editor-archives"
+          foreach ($archive in 'scintilla569.zip', 'lexilla555.zip') {
+            Invoke-WebRequest "https://www.scintilla.org/$archive" -OutFile "$archives/$archive"
+          }
+          $editor = Join-Path $PWD 'build/windows-ci-editor'
+          $pwsh = (Get-Process -Id $PID).Path
+          Invoke-Checked $pwsh @('-NoProfile', '-File', "$windows/tools/build-editor-libs.ps1",
+            '-ArchiveDirectory', "$archives", '-IntermediateDirectory', $editor)
+
+          # Resolve the complete NuGet closure from the official source before staging
+          # the local feed required by build-app.ps1. Keep NuGet auditing enabled.
+          $config = Join-Path $root 'NuGet.Config'
+          @'
+          <configuration>
+            <packageSources><clear /><add key="nuget.org" value="https://api.nuget.org/v3/index.json" /></packageSources>
+            <fallbackPackageFolders><clear /></fallbackPackageFolders>
+          </configuration>
+          '@ | Set-Content -LiteralPath $config
+          $msbuild = Join-Path $env:SQW_VS 'MSBuild/Current/Bin/amd64/MSBuild.exe'
+          Invoke-Checked $msbuild @("$windows/App/App.vcxproj", '/t:Restore', '/nologo', '/nr:false',
+            '/p:Configuration=Release', '/p:Platform=x64', "/p:SqarvoBuildDir=$root/stage/",
+            "/p:RestoreConfigFile=$config", "/p:RestorePackagesPath=$root/nuget-cache",
+            '/p:RestoreNoHttpCache=true')
+          $feed = New-Item -ItemType Directory "$root/feed"
+          $packages = @(Get-ChildItem "$root/nuget-cache" -Recurse -File -Filter '*.nupkg')
+          if ($packages.Count -eq 0) { throw 'Official NuGet restore yielded no packages.' }
+          $packages | Copy-Item -Destination $feed.FullName
+          foreach ($configuration in 'Debug', 'Release') {
+            Invoke-Checked $pwsh @('-NoProfile', '-File', "$windows/tools/build-app.ps1",
+              '-Configuration', $configuration, '-PackageSource', $feed.FullName,
+              '-EditorRoot', "$editor/out", '-BuildRoot', "$root/app")
+          }
+
+          # Use the checked-in manifest baseline for both the vcpkg checkout and ports.
+          $baseline = (Get-Content "$windows/vcpkg.json" -Raw | ConvertFrom-Json).'builtin-baseline'
+          if ($baseline -cnotmatch '^[a-f0-9]{40}$') { throw 'Missing a valid vcpkg baseline.' }
+          $vcpkg = Join-Path $root 'v'
+          Invoke-Checked git @('clone', '--filter=blob:none', '--no-checkout', 'https://github.com/microsoft/vcpkg.git', $vcpkg)
+          Invoke-Checked git @('-C', $vcpkg, 'checkout', '--detach', $baseline)
+          $env:VCPKG_DISABLE_METRICS = '1'
+          Invoke-Checked "$vcpkg/bootstrap-vcpkg.bat" @('-disableMetrics')
+          Invoke-Checked "$vcpkg/vcpkg.exe" @('install', '--triplet=x64-windows', '--host-triplet=x64-windows',
+            "--x-manifest-root=$windows", "--x-install-root=$root/i", "--x-buildtrees-root=$root/b",
+            "--x-packages-root=$root/p")
+          Invoke-Checked $pwsh @('-NoProfile', '-File', "$windows/tools/build-rpc.ps1",
+            '-BuildDir', "$root/rpc", '-Configuration', 'Release', '-VcpkgRoot', $vcpkg,
+            '-InstalledDir', "$root/i", '-VisualStudio', $env:SQW_VS)
+
+          Invoke-Checked $pwsh @('-NoProfile', '-File', "$windows/tools/build-backend.ps1",
+            '-Configuration', 'Release', '-OutputDirectory', "$root/backend")
+
+          Invoke-Checked cmake @('-S', "$windows/Core/Grid", '-B', "$root/grid",
+            '-G', 'Ninja', '-DCMAKE_BUILD_TYPE=Debug', '-DBUILD_TESTING=ON')
+          Invoke-Checked cmake @('--build', "$root/grid")
+          Invoke-Checked ctest @('--test-dir', "$root/grid", '--output-on-failure', '--no-tests=error')
+
+          $sql = "$windows/Core/SqlAnalysis/Cargo.toml"
+          Invoke-Checked cargo @('test', '--locked', '--manifest-path', $sql, '--target-dir', "$root/sql")
+          Write-Host '> cargo rustc --locked --release -- --print native-static-libs'
+          $output = & cargo rustc --locked --release --manifest-path $sql --target-dir "$root/sql" -- --print native-static-libs 2>&1
+          $code = $LASTEXITCODE
+          $output | ForEach-Object { Write-Host $_ }
+          "cargo rustc exit code: $code" | Tee-Object -FilePath "$diagnostics/exit-codes.txt" -Append
+          if ($code -ne 0) { throw "cargo rustc failed with exit code $code." }
+          $native = [regex]::Match(($output -join "`n"), '(?m)^note: native-static-libs: ([^\r\n]+)')
+          if (-not $native.Success) { throw 'rustc did not report the required static link inputs.' }
+          $libraries = $native.Groups[1].Value.Trim() -split '\s+'
+          Invoke-Checked cl.exe (@('/nologo', '/std:c++20', '/utf-8', '/W4', '/WX', '/EHsc', '/MD',
+            "/Fo$root/abi.obj", "/Fe$root/abi.exe", "$windows/Core/SqlAnalysis/tests/abi.cpp",
+            "$root/sql/release/sqarvo_windows_sql_analysis.lib") + $libraries)
+          Invoke-Checked "$root/abi.exe" @()
+
+      # Runner logs retain compiler/restore output. Upload only known test logs
+      # and exit codes. MSBuild binlogs can contain inherited environment variables.
+      - name: Retain build and test diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-rewrite-diagnostics
+          path: |
+            ${{ runner.temp }}/sqw/diagnostics/exit-codes.txt
+            ${{ runner.temp }}/sqw/app/sqw1-*/exit-code.txt
+            ${{ runner.temp }}/sqw/rpc/Testing/Temporary/LastTest.log
+            ${{ runner.temp }}/sqw/grid/Testing/Temporary/LastTest.log
+          if-no-files-found: ignore
+          retention-days: 7
