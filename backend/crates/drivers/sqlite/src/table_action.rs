@@ -154,13 +154,17 @@ fn verify_main_file(connection: &Connection) -> Result<()> {
 
 #[cfg(not(unix))]
 fn verify_main_file(connection: &Connection) -> Result<()> {
-    if connection
-        .path()
-        .and_then(|path| file_domain(connection, "main", path))
-        .is_some()
+    #[cfg(windows)]
+    if windows_file::main_write_transaction(connection)
+        && connection
+            .path()
+            .and_then(|path| file_domain(connection, "main", path))
+            .is_some()
     {
         return Ok(());
     }
+    #[cfg(not(windows))]
+    let _ = connection;
     Err(Error::unsupported(
         ErrorCode::CAPABILITY_UNSUPPORTED,
         "Empty Table requires verification of the opened SQLite file's identity",
