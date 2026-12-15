@@ -21,13 +21,16 @@ struct CallOptions {
 
 class RpcError final : public std::runtime_error {
 public:
-    RpcError(grpc::StatusCode status, std::string_view code);
+    RpcError(grpc::StatusCode status, std::string_view code, bool not_dispatched = false);
     grpc::StatusCode status() const noexcept { return status_; }
     std::string_view code() const noexcept { return code_; }
+    // True only when local preflight rejected the call before invoking the stub.
+    bool not_dispatched() const noexcept { return not_dispatched_; }
 
 private:
     grpc::StatusCode status_;
     std::string code_;
+    bool not_dispatched_;
 };
 
 // Blocking transport for worker threads. The caller owns endpoint verification,

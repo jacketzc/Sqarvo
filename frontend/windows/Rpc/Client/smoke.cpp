@@ -30,11 +30,12 @@ void require(bool condition, const char* assertion) {
 
 template<class Call>
 void expect_error(Call call, grpc::StatusCode status, const char* assertion,
-                  std::string_view code = {}) {
+                  std::string_view code = {}, bool not_dispatched = false) {
     try {
         call();
     } catch (const RpcError& error) {
         require(error.status() == status && (code.empty() || error.code() == code), assertion);
+        require(error.not_dispatched() == not_dispatched, "unexpected RPC dispatch marker");
         return;
     }
     throw AssertionFailure{assertion};
@@ -208,6 +209,15 @@ int wmain(int argc, wchar_t** argv) {
         SecureZeroMemory(token.bytes.data(), token.bytes.size());
 
         const LocalClient unauthenticated(port, {});
+        std::stop_source preflight_stop;
+        preflight_stop.request_stop();
+        expect_error([&] { client.version({}, CallOptions{5s, preflight_stop.get_token()}); },
+                     grpc::StatusCode::CANCELLED, "preflight stop", {}, true);
+        for (const auto timeout : {0ms, -1ms}) {
+            expect_error([&] { client.version({}, CallOptions{timeout}); },
+                         grpc::StatusCode::DEADLINE_EXCEEDED, "preflight timeout", {}, true);
+        }
+        std::cout << "PASS local RPC preflight dispatch markers\n";
         expect_error([&] { unauthenticated.version({}); }, grpc::StatusCode::UNAUTHENTICATED,
                      "server rejects unauthenticated handshake");
         expect_error([&] { wrong_token.version({}); }, grpc::StatusCode::UNAUTHENTICATED,

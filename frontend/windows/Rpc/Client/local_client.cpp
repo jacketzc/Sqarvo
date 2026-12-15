@@ -11,8 +11,9 @@
 
 namespace sqarvo::rpc {
 
-RpcError::RpcError(grpc::StatusCode status, std::string_view code)
-    : std::runtime_error("Local RPC failed"), status_(status), code_(code) {}
+RpcError::RpcError(grpc::StatusCode status, std::string_view code, bool not_dispatched)
+    : std::runtime_error("Local RPC failed"), status_(status), code_(code),
+      not_dispatched_(not_dispatched) {}
 
 LocalClient::LocalClient(std::uint16_t verified_port, std::string_view token) {
     if (verified_port == 0 || token.size() > 256 ||
@@ -42,10 +43,10 @@ Response LocalClient::call(Stub& stub,
                            grpc::Status (Stub::*method)(grpc::ClientContext*, const Request&, Response*),
                            const Request& request, CallOptions options) const {
     if (options.stop.stop_requested()) {
-        throw RpcError(grpc::StatusCode::CANCELLED, {});
+        throw RpcError(grpc::StatusCode::CANCELLED, {}, true);
     }
     if (options.timeout <= std::chrono::milliseconds::zero()) {
-        throw RpcError(grpc::StatusCode::DEADLINE_EXCEEDED, {});
+        throw RpcError(grpc::StatusCode::DEADLINE_EXCEEDED, {}, true);
     }
 
     grpc::ClientContext context;
