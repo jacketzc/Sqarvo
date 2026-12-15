@@ -17,6 +17,14 @@ from l10n_gen import L10nError, load_entries
 TIERS = ("compact", "comfortable", "large")
 VARIANTS = (16, 20, 24)
 SVG = "{http://www.w3.org/2000/svg}svg"
+# DESIGN section 3.2 entries outside the shared icon registry.
+REQUIRED_EXTRA_SVG_IDS = {
+    "designer.delete",
+    "designer.ddl_preview",
+    "designer.save",
+    "inspector.collapsed",
+    "inspector.expanded",
+}
 
 
 def read_toml(path):
@@ -67,7 +75,11 @@ def load_icons(spec, art, windows):
         elif key not in glyphs:
             raise ValueError(f"missing approved Windows glyph: {key}")
 
-    for key, source in windows["extra_svg"].items():
+    extra_svg = windows.get("extra_svg", {})
+    missing = REQUIRED_EXTRA_SVG_IDS - extra_svg.keys()
+    if missing:
+        raise ValueError(f"missing required Windows SVG mapping: {', '.join(sorted(missing))}")
+    for key, source in extra_svg.items():
         if key in seen:
             raise ValueError(f"extra SVG duplicates registered icon: {key}")
         artwork[key] = source

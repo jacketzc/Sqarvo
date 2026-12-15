@@ -33,6 +33,11 @@ class ResourcesTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, r"objects.create: .*create-20-symbolic.svg"):
                 load_icons(self.spec, Path(temp), self.mapping)
 
+    def test_missing_required_supplemental_svg_is_rejected(self):
+        del self.mapping["extra_svg"]["designer.save"]
+        with self.assertRaisesRegex(ValueError, r"missing required Windows SVG mapping: designer\.save"):
+            load_icons(self.spec, self.art, self.mapping)
+
     def test_unmapped_system_icon_is_rejected(self):
         del self.mapping["glyph"]["object.table"]
         with self.assertRaisesRegex(ValueError, "missing approved Windows glyph: object.table"):
@@ -76,8 +81,10 @@ class ResourcesTest(unittest.TestCase):
             outputs = [Path(temp) / name for name in ("first.h", "second.h")]
             for output in outputs:
                 subprocess.run([sys.executable, "-B", str(script), "--out", str(output)], check=True)
-            self.assertEqual(outputs[0].read_bytes(), outputs[1].read_bytes())
-            self.assertIn(b"inline constexpr TierValues icon_box{16, 20, 24};", outputs[0].read_bytes())
+            header = outputs[0].read_bytes()
+            self.assertEqual(header, outputs[1].read_bytes())
+            self.assertIn(b"inline constexpr TierValues icon_box{16, 20, 24};", header)
+            self.assertRegex(header, rb'"view\.detail_toggle", [^\r\n]+metrics::table_bottom_icon\}')
 
 
 if __name__ == "__main__":

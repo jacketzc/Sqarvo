@@ -54,6 +54,7 @@
 
 # Component-specific slots. Hit targets remain separate metrics.
 [size_key]
+"view.detail_toggle" = "table_bottom_icon"
 "layout.navigation" = "toolbar_layout_icon"
 "layout.focus" = "toolbar_layout_icon"
 "layout.exit_focus" = "toolbar_layout_icon"
