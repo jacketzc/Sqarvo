@@ -1,5 +1,6 @@
 //! Match the Windows VFS handle against the file currently named by the path.
 
+use std::collections::BTreeMap;
 use std::ffi::{CStr, CString, c_void};
 use std::fs::OpenOptions;
 use std::mem::size_of;
@@ -9,11 +10,12 @@ use std::os::windows::{
 };
 use std::path::Path;
 use std::ptr;
+use std::sync::Mutex;
 
 use rusqlite::{Connection, ffi};
 
 // Win32 FILE_ID_INFO and FILE_INFO_BY_HANDLE_CLASS::FileIdInfo.
-#[derive(Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(C)]
 struct FileIdInfo {
     volume_serial_number: u64,
@@ -117,6 +119,125 @@ pub(super) fn verified_write_target(connection: &Connection) -> bool {
     ok != 0 && info.number_of_links == 1 && info.delete_pending == 0 && info.directory == 0
 }
 
+// Unknown paths may have their own WAL even when the verified path has only
+// one hard link. Register such sessions before publication and until the
+// SQLite actor exits. Only the bookkeeping below holds the mutex, never SQL.
+enum FileUse {
+    Aliases(usize),
+    Clearing,
+}
+
+static ACTIVE: Mutex<BTreeMap<FileIdInfo, FileUse>> = Mutex::new(BTreeMap::new());
+
+pub(crate) struct Reservation(FileIdInfo);
+
+impl Drop for Reservation {
+    fn drop(&mut self) {
+        let mut uses = ACTIVE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match uses.get_mut(&self.0) {
+            Some(FileUse::Aliases(count)) if *count > 1 => *count -= 1,
+            _ => {
+                uses.remove(&self.0);
+            }
+        }
+    }
+}
+
+fn uncertain_lock() -> sqarvo_common::Error {
+    sqarvo_common::Error::unsupported(
+        sqarvo_common::ErrorCode::CAPABILITY_UNSUPPORTED,
+        "Could not verify a common SQLite locking domain during Empty Table",
+    )
+}
+
+pub(crate) fn track_session(
+    connection: &Connection,
+    verified: bool,
+) -> sqarvo_common::Result<Option<Reservation>> {
+    if verified || connection.path() == Some("") {
+        return Ok(None);
+    }
+    // Use SQLite's live handle, not a second lookup of an alias that may
+    // already point elsewhere. A missing identity cannot authorize a write.
+    let Some((id, _)) = opened_file(connection, c"main") else {
+        return Ok(None);
+    };
+    let mut uses = ACTIVE.lock().map_err(|_| uncertain_lock())?;
+    match uses.get_mut(&id) {
+        Some(FileUse::Clearing) => return Err(uncertain_lock()),
+        Some(FileUse::Aliases(count)) => *count += 1,
+        None => {
+            uses.insert(id.clone(), FileUse::Aliases(1));
+        }
+    }
+    Ok(Some(Reservation(id)))
+}
+
+pub(super) fn reserve_write(connection: &Connection) -> sqarvo_common::Result<Option<Reservation>> {
+    if connection.path() == Some("") {
+        return Ok(None);
+    }
+    let (id, _) = opened_file(connection, c"main").ok_or_else(uncertain_lock)?;
+    let mut uses = ACTIVE.lock().map_err(|_| uncertain_lock())?;
+    if uses.contains_key(&id) {
+        return Err(uncertain_lock());
+    }
+    uses.insert(id.clone(), FileUse::Clearing);
+    Ok(Some(Reservation(id)))
+}
+
+fn opened_file(connection: &Connection, catalog: &CStr) -> Option<(FileIdInfo, bool)> {
+    let mut handle: *mut c_void = ptr::null_mut();
+    let mut vfs: *mut ffi::sqlite3_vfs = ptr::null_mut();
+    // SAFETY: SQLite owns the database, filename, and VFS for these calls.
+    // Each file control receives a writable slot of the documented type.
+    // The returned HANDLE is borrowed and no private layout is accessed.
+    #[allow(unsafe_code)]
+    let (code, locking) = unsafe {
+        let db = connection.handle();
+        let filename = ffi::sqlite3_db_filename(db, catalog.as_ptr());
+        // URI options can bypass pager locking even with a locking VFS.
+        if CStr::from_ptr(ffi::sqlite3_sourceid()) != LOCKING_VFS_SOURCE
+            || filename.is_null()
+            || ffi::sqlite3_file_control(
+                db,
+                catalog.as_ptr(),
+                ffi::SQLITE_FCNTL_VFS_POINTER,
+                ptr::from_mut(&mut vfs).cast(),
+            ) != ffi::SQLITE_OK
+            || vfs.is_null()
+        {
+            return None;
+        }
+        let supports_locking = vfs == ffi::sqlite3_vfs_find(c"win32".as_ptr())
+            || vfs == ffi::sqlite3_vfs_find(c"win32-longpath".as_ptr());
+        // Non-locking instances can still identify the file for exclusion.
+        // They must never authorize an action.
+        if !supports_locking
+            && vfs != ffi::sqlite3_vfs_find(c"win32-none".as_ptr())
+            && vfs != ffi::sqlite3_vfs_find(c"win32-longpath-none".as_ptr())
+        {
+            return None;
+        }
+        let locking = supports_locking
+            && ffi::sqlite3_uri_boolean(filename, c"nolock".as_ptr(), 0) == 0
+            && ffi::sqlite3_uri_boolean(filename, c"immutable".as_ptr(), 0) == 0;
+        let code = ffi::sqlite3_file_control(
+            db,
+            catalog.as_ptr(),
+            ffi::SQLITE_FCNTL_WIN32_GET_HANDLE,
+            ptr::from_mut(&mut handle).cast(),
+        );
+        (code, locking)
+    };
+    if code != ffi::SQLITE_OK {
+        return None;
+    }
+    Some((file_id(handle)?, locking))
+}
+
 fn verified_file(
     connection: &Connection,
     catalog: &str,
@@ -126,43 +247,10 @@ fn verified_file(
         return None;
     }
     let catalog = CString::new(catalog).ok()?;
-    let mut handle: *mut c_void = ptr::null_mut();
-    let mut vfs: *mut ffi::sqlite3_vfs = ptr::null_mut();
-    // SAFETY: SQLite owns the database, filename, and VFS for these calls.
-    // Each file control receives a writable slot of the documented type.
-    // The returned HANDLE is borrowed and no private layout is accessed.
-    #[allow(unsafe_code)]
-    let code = unsafe {
-        let db = connection.handle();
-        let filename = ffi::sqlite3_db_filename(db, catalog.as_ptr());
-        // URI options can bypass pager locking even with a locking VFS.
-        if CStr::from_ptr(ffi::sqlite3_sourceid()) != LOCKING_VFS_SOURCE
-            || filename.is_null()
-            || ffi::sqlite3_uri_boolean(filename, c"nolock".as_ptr(), 0) != 0
-            || ffi::sqlite3_uri_boolean(filename, c"immutable".as_ptr(), 0) != 0
-            || ffi::sqlite3_file_control(
-                db,
-                catalog.as_ptr(),
-                ffi::SQLITE_FCNTL_VFS_POINTER,
-                ptr::from_mut(&mut vfs).cast(),
-            ) != ffi::SQLITE_OK
-            || vfs.is_null()
-            || (vfs != ffi::sqlite3_vfs_find(c"win32".as_ptr())
-                && vfs != ffi::sqlite3_vfs_find(c"win32-longpath".as_ptr()))
-        {
-            return None;
-        }
-        ffi::sqlite3_file_control(
-            db,
-            catalog.as_ptr(),
-            ffi::SQLITE_FCNTL_WIN32_GET_HANDLE,
-            ptr::from_mut(&mut handle).cast(),
-        )
-    };
-    if code != ffi::SQLITE_OK {
+    let (opened, locking) = opened_file(connection, &catalog)?;
+    if !locking {
         return None;
     }
-    let opened = file_id(handle)?;
     // A file symlink does not increase NumberOfLinks. Open the last component
     // itself so its attributes and ID cannot silently refer to its target.
     let reopened = OpenOptions::new()
@@ -272,6 +360,12 @@ mod tests {
             std::fs::hard_link(&original, &alias).unwrap();
         }
         let other = Connection::open(&alias).unwrap();
+        let alias_session = track_session(
+            &other,
+            verified_domain(&other, "main", other.path().unwrap()).is_some(),
+        )
+        .unwrap();
+        assert_eq!(alias_session.is_some(), symlink);
         other
             .execute_batch("PRAGMA foreign_keys=ON; PRAGMA busy_timeout=0")
             .unwrap();
@@ -293,12 +387,13 @@ mod tests {
         assert!(other.is_autocommit());
         assert!(main_write_transaction(&writer));
         writer.execute_batch("ROLLBACK").unwrap();
-        if !symlink {
-            assert_eq!(
-                empty(&writer).unwrap_err().code(),
-                ErrorCode::CAPABILITY_UNSUPPORTED
-            );
-        }
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        assert_eq!(
+            empty(&writer).unwrap_err().code(),
+            ErrorCode::CAPABILITY_UNSUPPORTED
+        );
+        assert!(main_write_transaction(&other));
+        other.execute_batch("ROLLBACK").unwrap();
         for db in [&writer, &other] {
             assert!(db.is_autocommit());
             let value: i64 = db
@@ -307,6 +402,7 @@ mod tests {
             assert_eq!(value, 42);
         }
         drop(other);
+        drop(alias_session);
         std::fs::remove_file(&alias).unwrap();
         empty(&writer).unwrap();
         assert!(writer.is_autocommit());
@@ -314,6 +410,58 @@ mod tests {
             .query_row("SELECT count(*) FROM target", [], |row| row.get(0))
             .unwrap();
         assert_eq!(count, 0);
+    }
+
+    #[tokio::test]
+    async fn windows_file_domain_guards_unverified_session_until_disconnect() {
+        use crate::session::SqliteSession;
+        use sqarvo_driver_api::DriverSession;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("target.sqlite");
+        let normal = Connection::open(&path).unwrap();
+        normal.execute_batch(
+            "PRAGMA foreign_keys=ON; CREATE TABLE target(id INTEGER); INSERT INTO target VALUES(42)"
+        ).unwrap();
+        let object = ObjectRef {
+            session_id: SessionId::new(),
+            qualified_name: QualifiedName::new(Some("main".into()), None, "target"),
+            kind: ObjectKind::Table,
+        };
+        let empty = || {
+            execute(
+                &normal,
+                EditTransaction::None,
+                &object,
+                TableAction::Empty,
+                &[],
+            )
+        };
+        let alias = Connection::open(&path).unwrap();
+        // Exercise the unknown-domain path without needing a symlink privilege.
+        let first = track_session(&alias, false).unwrap().unwrap();
+        let uri = format!(
+            "file:/{}?nolock=1",
+            path.to_str().unwrap().replace('\\', "/")
+        );
+        let second = SqliteSession::connect(uri, false).await.unwrap();
+        drop(first);
+        assert_eq!(
+            empty().unwrap_err().code(),
+            ErrorCode::CAPABILITY_UNSUPPORTED
+        );
+        assert!(normal.is_autocommit());
+        let value: i64 = normal
+            .query_row("SELECT id FROM target", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(value, 42);
+        let unrelated = Connection::open(dir.path().join("other.sqlite")).unwrap();
+        assert!(reserve_write(&unrelated).is_ok());
+        second.close().await.unwrap();
+        let action = reserve_write(&normal).unwrap();
+        assert!(track_session(&alias, false).is_err());
+        drop(action);
+        empty().unwrap();
     }
 
     #[test]

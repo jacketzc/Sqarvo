@@ -3,7 +3,7 @@
 use rusqlite::{Connection, Transaction, TransactionBehavior};
 
 #[cfg(windows)]
-mod windows_file;
+pub(super) mod windows_file;
 
 /// Identify a native file and verify that SQLite still owns that file at the
 /// catalog path. Temporary or in-memory attachments are not a shared domain.
@@ -86,6 +86,9 @@ pub(super) fn execute(
             "Enable foreign key checks before emptying the table",
         ));
     }
+    // Keep the reservation through commit or rollback, including early returns.
+    #[cfg(windows)]
+    let _reservation = windows_file::reserve_write(connection)?;
     let write =
         Transaction::new_unchecked(connection, TransactionBehavior::Immediate).map_err(map)?;
     let temp_triggers: bool = write

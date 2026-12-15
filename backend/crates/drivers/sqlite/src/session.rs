@@ -324,6 +324,17 @@ impl SqliteSession {
                     }
                     crate::table_action::file_domain(&connection, "main", path)
                 });
+                #[cfg(windows)]
+                let _alias_guard = match crate::table_action::windows_file::track_session(
+                    &connection,
+                    domain.is_some(),
+                ) {
+                    Ok(guard) => guard,
+                    Err(error) => {
+                        let _ = ready_sender.send(Err(error));
+                        return;
+                    }
+                };
                 if ready_sender
                     .send(Ok((Arc::clone(&interrupt), domain)))
                     .is_err()
