@@ -45,7 +45,8 @@ std::vector<double> widths(std::vector<GridColumn> const& columns) {
 // ScrollViewer + Canvas and reusable native controls adapted from the WinUI PoC.
 struct GridHost::State : std::enable_shared_from_this<State> {
     struct Cell {
-        ToggleButton button;
+        Border frame;
+        ToggleButton button{nullptr};
         std::optional<Address> address;
     };
 
@@ -59,6 +60,7 @@ struct GridHost::State : std::enable_shared_from_this<State> {
     ScrollViewer scroll;
     Canvas body;
     Canvas header;
+    TextBlock viewport_limit;
     std::vector<Cell> cells;
     std::vector<Border> headers;
     std::vector<double> column_starts;
@@ -67,6 +69,9 @@ struct GridHost::State : std::enable_shared_from_this<State> {
     bool closed{};
     bool painting{};
     bool resizing{};
+    bool limited{};
+    double drag_origin{};
+    std::optional<double> pending_offset;
 
     State(std::uint64_t page_id, std::uint32_t row_count, std::vector<GridColumn> schema,
           GridMetrics dimensions, std::size_t limit, DraftBudget drafts, ReadCell reader)
@@ -89,6 +94,12 @@ struct GridHost::State : std::enable_shared_from_this<State> {
         root.Children().Append(header);
         root.Children().Append(scroll);
         Grid::SetRow(scroll, 1);
+        viewport_limit.Text(L"Grid viewport exceeds the cell limit. Reduce the viewport size.");
+        AutomationProperties::SetAutomationId(viewport_limit, L"data_page.grid.viewport_limit");
+        viewport_limit.IsHitTestVisible(false);
+        viewport_limit.Visibility(Visibility::Collapsed);
+        root.Children().Append(viewport_limit);
+        Grid::SetRow(viewport_limit, 1);
         scroll.HorizontalScrollMode(ScrollMode::Enabled);
         scroll.HorizontalScrollBarVisibility(ScrollBarVisibility::Auto);
         scroll.VerticalScrollMode(ScrollMode::Enabled);
@@ -137,13 +148,14 @@ struct GridHost::State : std::enable_shared_from_this<State> {
 
     void start_drag(PointerRoutedEventArgs const& args) {
         auto point = args.GetCurrentPoint(header);
-        if (pointer || !point.Properties().IsLeftButtonPressed()) return;
+        if (pointer || limited || !point.Properties().IsLeftButtonPressed()) return;
         const double x = point.Position().X;
         const auto visible = model.visible();
         for (auto col = visible.column_begin; col < visible.column_end; ++col) {
             const auto edge = model.column_edge(col);
             if (x >= edge - metrics.resize_hit && x <= edge && header.CapturePointer(args.Pointer())) {
                 pointer = args.Pointer();
+                drag_origin = scroll.HorizontalOffset();
                 model.begin_column_drag(col, x);
                 args.Handled(true);
                 return;
@@ -161,10 +173,8 @@ struct GridHost::State : std::enable_shared_from_this<State> {
             struct Reset { bool& flag; ~Reset() { flag = false; } } reset{resizing};
             update_extent();
             scroll.UpdateLayout();
-            const auto offset = model.column_width(0) - model.column_edge(0);
-            if (std::abs(offset - scroll.HorizontalOffset()) > 0.01) {
-                scroll.ChangeView(offset, nullptr, nullptr, true);
-            }
+            pending_offset.reset();
+            sync_drag_offset();
             render();
         } catch (const std::length_error&) {
             // Core rejected this width because it would exceed the viewport budget.
@@ -175,7 +185,9 @@ struct GridHost::State : std::enable_shared_from_this<State> {
         if (!pointer) return;
         auto captured = std::exchange(pointer, nullptr);
         model.end_column_drag();
+        pending_offset.reset();
         header.ReleasePointerCapture(captured);
+        refresh();
     }
 
     hstring value(Address address) const {
@@ -183,40 +195,79 @@ struct GridHost::State : std::enable_shared_from_this<State> {
         return read(address);
     }
 
+    void sync_drag_offset() {
+        // Captured header input owns the horizontal drag target. ScrollViewer
+        // offsets during capture are extent/layout feedback, even on later turns.
+        const auto offset = model.column_width(0) - model.column_edge(0);
+        if (std::abs(offset - scroll.HorizontalOffset()) <= 0.01) {
+            pending_offset.reset();
+        } else if (pending_offset != offset) {
+            pending_offset = offset;
+            if (!scroll.ChangeView(offset, nullptr, nullptr, true)) {
+                // A later layout/view notification can retry a rejected request.
+                pending_offset.reset();
+            }
+        }
+    }
+
     void refresh() {
         if (closed || painting || resizing) return;
         try {
-            model.layout({scroll.HorizontalOffset(), scroll.VerticalOffset(),
+            model.layout({pointer ? drag_origin : scroll.HorizontalOffset(), scroll.VerticalOffset(),
                           scroll.ViewportWidth(), scroll.ViewportHeight()});
+            limited = false;
         } catch (const std::length_error&) {
-            model.layout({});
+            limited = true;
+        }
+        if (pointer && !limited) {
+            resizing = true;
+            struct Reset { bool& flag; ~Reset() { flag = false; } } reset{resizing};
+            sync_drag_offset();
         }
         render();
     }
 
-    void append_cell() {
-        const auto index = cells.size();
-        auto& cell = cells.emplace_back();
-        cell.button.FontSize(metrics.font_size);
-        cell.button.Padding({metrics.cell_padding, 0, metrics.cell_padding, 0});
-        cell.button.MinWidth(0);
-        cell.button.MinHeight(0);
-        cell.button.HorizontalContentAlignment(HorizontalAlignment::Left);
-        auto change = [weak = weak_from_this(), index](auto const&, auto const&) {
+    void bind_cell(Cell& cell, std::optional<Address> next) {
+        if (cell.address == next) return;
+        if (cell.button) {
+            if (cell.button.FocusState() != FocusState::Unfocused) {
+                scroll.Focus(FocusState::Programmatic);
+            }
+            cell.address.reset();
+            cell.button.IsEnabled(false);
+            cell.frame.Child(nullptr);
+            cell.button = nullptr;
+        }
+        if (!next) return;
+
+        // A native input sequence and its UIA peer belong to one address.
+        // Recycle the shell, and retire the entire interactive control on rebind.
+        ToggleButton button;
+        button.FontSize(metrics.font_size);
+        button.Padding({metrics.cell_padding, 0, metrics.cell_padding, 0});
+        button.MinWidth(0);
+        button.MinHeight(0);
+        button.HorizontalAlignment(HorizontalAlignment::Stretch);
+        button.VerticalAlignment(VerticalAlignment::Stretch);
+        button.HorizontalContentAlignment(HorizontalAlignment::Left);
+        const auto address = *next;
+        auto change = [weak = weak_from_this(), address](IInspectable const& sender, auto const&) {
             if (auto self = weak.lock(); self && !self->closed && !self->painting &&
-                self->cells[index].address) {
+                sender.as<ToggleButton>().IsEnabled()) {
                 using Microsoft::UI::Input::InputKeyboardSource;
                 using Windows::System::VirtualKey;
                 using Windows::UI::Core::CoreVirtualKeyStates;
                 auto shift = InputKeyboardSource::GetKeyStateForCurrentThread(VirtualKey::Shift);
-                self->model.select(*self->cells[index].address,
+                self->model.select(address,
                     (shift & CoreVirtualKeyStates::Down) == CoreVirtualKeyStates::Down);
                 self->render();
             }
         };
-        cell.button.Checked(change);
-        cell.button.Unchecked(change);
-        body.Children().Append(cell.button);
+        button.Checked(change);
+        button.Unchecked(change);
+        cell.address = next;
+        cell.button = button;
+        cell.frame.Child(button);
     }
 
     void render() {
@@ -229,7 +280,7 @@ struct GridHost::State : std::enable_shared_from_this<State> {
                         static_cast<float>(metrics.header_height)});
         header.Clip(clip);
 
-        const auto visible = model.visible();
+        const auto visible = limited ? Rect{} : model.visible();
         const auto count = visible.column_end - visible.column_begin;
         while (headers.size() < count) {
             auto& frame = headers.emplace_back();
@@ -254,23 +305,18 @@ struct GridHost::State : std::enable_shared_from_this<State> {
             place(frame, model.column_edge(col) - width, 0, width, metrics.header_height);
         }
 
+        viewport_limit.Visibility(limited ? Visibility::Visible : Visibility::Collapsed);
         auto slots = model.slots();
-        while (cells.size() < slots.size()) append_cell();
+        while (cells.size() < slots.size()) {
+            body.Children().Append(cells.emplace_back().frame);
+        }
         for (std::size_t index = 0; index < cells.size(); ++index) {
-            auto& [button, bound] = cells[index];
-            auto next = index < slots.size() ? slots[index] : std::nullopt;
-            if (bound != next && button.FocusState() != FocusState::Unfocused) {
-                scroll.Focus(FocusState::Programmatic);
-            }
-            bound = next;
-            button.Visibility(bound ? Visibility::Visible : Visibility::Collapsed);
-            if (!bound) {
-                button.Content(nullptr);
-                AutomationProperties::SetName(button, L"");
-                AutomationProperties::SetAutomationId(button, L"");
-                button.IsChecked(false);
-                continue;
-            }
+            auto& cell = cells[index];
+            auto next = !limited && index < slots.size() ? slots[index] : std::nullopt;
+            bind_cell(cell, next);
+            auto& [frame, button, bound] = cell;
+            frame.Visibility(bound ? Visibility::Visible : Visibility::Collapsed);
+            if (!bound) continue;
             const auto row = bound->row;
             const auto col = bound->column;
             auto label = value(*bound);
@@ -280,7 +326,7 @@ struct GridHost::State : std::enable_shared_from_this<State> {
                 hstring{L"data_page.grid.cell." + std::to_wstring(row) + L"." + std::to_wstring(col)});
             button.IsChecked(model.selected(*bound));
             const auto width = model.column_width(col);
-            place(button, column_starts[col],
+            place(frame, column_starts[col],
                   row * metrics.row_height, width, metrics.row_height);
         }
     }
@@ -296,6 +342,7 @@ struct GridHost::State : std::enable_shared_from_this<State> {
         header.PointerCanceled(canceled);
         scroll.ViewChanged(view_changed);
         scroll.SizeChanged(size_changed);
+        for (auto& cell : cells) bind_cell(cell, std::nullopt);
         body.Children().Clear();
         header.Children().Clear();
         scroll.Content(nullptr);

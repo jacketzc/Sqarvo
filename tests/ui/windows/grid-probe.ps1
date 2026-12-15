@@ -82,6 +82,19 @@ try {
             $tail = Find-Control $grid $last $role::Button
             if ($tail -and -not (Find-Control $grid 'data_page.grid.cell.0.0' $role::Button)) { $tail.Current.AutomationId }
         }
+        $stale = $false
+        try {
+            $cell.GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern).Toggle()
+        } catch [Windows.Automation.ElementNotAvailableException], [Windows.Automation.ElementNotEnabledException], [InvalidOperationException] {
+            $stale = $true
+        }
+        Wait-Check "Retired provider $size" 'Old provider cannot toggle a recycled binding' {
+            $tail = Find-Control $grid $last $role::Button
+            if ($stale -and $tail -and
+                $tail.GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern).Current.ToggleState -eq 'Off') {
+                'Old provider unavailable; new cell unselected'
+            }
+        }
         $scroll.SetScrollPercent(0, 0)
         Wait-Check "Restore $size" 'First logical cell is still selected' {
             $first = Find-Control $grid 'data_page.grid.cell.0.0' $role::Button
@@ -93,6 +106,19 @@ try {
             if (-not (Find-Control $window 'data_page.grid' $role::Pane) -and
                 -not (Find-Control $window 'data_page.grid.header.0' $role::Text)) { 'Unmounted' }
         }
+    }
+    (Find-Control $window 'grid-fixture.limit' $role::Button).GetCurrentPattern(
+        [Windows.Automation.InvokePattern]::Pattern).Invoke()
+    Wait-Check 'Slot budget exceeded' 'Accessible viewport limit and no realized cells' {
+        $limit = Find-Control $window 'data_page.grid.viewport_limit' $role::Text
+        if ($limit -and $limit.Current.Name -and -not $limit.Current.IsOffscreen -and
+            -not (Find-Control $window 'data_page.grid.cell.0.0' $role::Button)) { $limit.Current.Name }
+    }
+    (Find-Control $window 'grid-fixture.fit' $role::Button).GetCurrentPattern(
+        [Windows.Automation.InvokePattern]::Pattern).Invoke()
+    Wait-Check 'Slot budget recovered' 'Original page becomes usable when viewport fits' {
+        if (-not (Find-Control $window 'data_page.grid.viewport_limit' $role::Text) -and
+            (Find-Control $window 'data_page.grid.cell.0.0' $role::Button)) { 'Cell available again' }
     }
     $window.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern).Close()
     $code = 0

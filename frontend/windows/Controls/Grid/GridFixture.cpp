@@ -31,14 +31,14 @@ struct GridFixture::State {
         status.Text(L"");
     }
 
-    void open(std::uint32_t rows, std::size_t columns) {
+    void open(std::uint32_t rows, std::size_t columns, std::size_t slots = 8192) {
         unmount();
         std::vector<GridColumn> schema;
         for (std::size_t col = 0; col < columns; ++col) {
             schema.push_back({hstring{L"Column " + std::to_wstring(col)}, width});
         }
         host = std::make_unique<GridHost>(++page, rows, std::move(schema), metrics,
-            8192, DraftBudget{16, 4096}, [](Address address) {
+            slots, DraftBudget{16, 4096}, [](Address address) {
                 return hstring{L"R" + std::to_wstring(address.row) + L"C" + std::to_wstring(address.column)};
             });
         mount.Children().Append(host->element());
@@ -74,6 +74,15 @@ GridFixture::GridFixture(GridMetrics metrics, double column_width)
                hstring{std::to_wstring(rows) + L"x" + std::to_wstring(columns)},
                [rows, columns](State& state) { state.open(rows, columns); });
     }
+    button(L"grid-fixture.limit", L"Limit", [](State& state) { state.open(100, 20, 4); });
+    button(L"grid-fixture.fit", L"Fit", [](State& state) {
+        if (!state.host) return;
+        auto grid = state.host->element();
+        grid.Width(state.width);
+        grid.Height(state.metrics.header_height + 2 * state.metrics.row_height);
+        grid.HorizontalAlignment(HorizontalAlignment::Left);
+        grid.VerticalAlignment(VerticalAlignment::Top);
+    });
     button(L"grid-fixture.close", L"Close grid", [](State& state) { state.unmount(); });
     button(L"grid-fixture.draft", L"Stage draft", [](State& state) {
         if (state.host) state.host->stage({state.page, 0, 0}, "draft");
