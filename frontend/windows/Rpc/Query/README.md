@@ -1,0 +1,37 @@
+# Windows query lifecycle
+
+The caller supplies a LocalClient for a verified backend instance and a complete
+Execute request. Keep the session valid until QuerySettlement arrives. Use one
+Query per execution and use the caller's generation when delivering events.
+Poll take(), move batches to caller-owned storage as needed, and request another
+batch only when ready to consume it. A false fetch return means no demand was
+queued. The initial response keeps statement summaries, warnings and typed rows
+in their wire representation. Its rows belong to the first result-set statement.
+
+Cancel and close are asynchronous, with the first request winning. Previously
+published data remains available before settlement. Inspect the separate
+operation, cancel and close errors. If Execute was interrupted before a server
+ID was received or close failed, the session owner must handle session cleanup.
+Destroy the Query off the UI thread because destruction joins the RPC worker.
+The worker uses the LocalClient default deadlines, with the explicit SQL timeout
+plus the default transport allowance for Execute when provided.
+
+## Focused Windows build
+
+Configure this directory with CMake, an offline MSVC x64 environment and the
+existing gRPC and Protobuf package configuration. Set SQARVO_RPC_CLIENT_SOURCE
+to the LocalClient directory, SQARVO_PROTO_LIBRARY to the prebuilt static stub
+library matching the build configuration, and SQARVO_PROTO_INCLUDE to its
+generated include root. Build and run CTest. CTest only checks local argument
+validation and requires no endpoint.
+
+## Isolated SQLite fixture
+
+Proxy must supply a verified disposable loopback backend in an isolated test
+environment with no access to personal config, credentials or product
+endpoints. Run sqarvo_query_test --isolated-sqlite PORT and provide the disposable
+fixture token as one line via redirected stdin. The executable never starts a
+backend or discovers an endpoint. It connects to SQLite :memory:, reads across
+two result sets, closes with an unread batch remaining, verifies that fetching
+the closed cursor fails, and disconnects. Exit 0 indicates success, 1 is a
+test failure, and 2 indicates incorrect invocation.

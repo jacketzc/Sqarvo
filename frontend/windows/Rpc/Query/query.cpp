@@ -1,0 +1,161 @@
+#include "query.hpp"
+
+#include <stdexcept>
+#include <utility>
+
+namespace sqarvo::rpc {
+namespace api = services::v1;
+
+Query::Query(std::shared_ptr<const LocalClient> client, api::ExecuteQueryRequest request) {
+    if (!client) {
+        throw std::invalid_argument("Query requires a client");
+    }
+    worker_ = std::thread([this, client = std::move(client), request = std::move(request)] {
+        run(*client, request);
+    });
+}
+
+Query::~Query() {
+    close();
+    worker_.join();
+}
+
+std::optional<QueryEvent> Query::take() {
+    std::lock_guard lock(mutex_);
+    if (event_) {
+        return std::exchange(event_, std::nullopt);
+    }
+    if (settlement_) {
+        return QueryEvent{std::move(*std::exchange(settlement_, std::nullopt))};
+    }
+    return std::nullopt;
+}
+
+bool Query::fetch(std::uint32_t statement_index) {
+    std::lock_guard lock(mutex_);
+    if (!idle_ || event_ || intent_ != Stop::none || !cursors_.contains(statement_index)) {
+        return false;
+    }
+    idle_ = false;
+    demand_ = statement_index;
+    ready_.notify_one();
+    return true;
+}
+
+void Query::cancel() { finish(Stop::cancel); }
+void Query::close() { finish(Stop::close); }
+
+void Query::finish(Stop intent) {
+    {
+        std::lock_guard lock(mutex_);
+        if (intent_ != Stop::none) {
+            return;
+        }
+        intent_ = intent;
+    }
+    stop_.request_stop();
+    ready_.notify_one();
+}
+
+void Query::publish(QueryEvent event) {
+    std::lock_guard lock(mutex_);
+    event_ = std::move(event);
+    idle_ = true;
+}
+
+void Query::run(const LocalClient& client, const api::ExecuteQueryRequest& request) {
+    using Reason = QuerySettlement::Reason;
+    QuerySettlement result{Reason::closed};
+    CallOptions options;
+    options.stop = stop_.get_token();
+    if (request.timeout_millis()) {
+        options.timeout += std::chrono::milliseconds(request.timeout_millis());
+    }
+    try {
+        if (!options.stop.stop_requested()) {
+            result.execute_unconfirmed = true;
+            auto first = client.execute(request, options);
+            result.query_id = first.query_id();
+            if (result.query_id.empty()) {
+                throw std::runtime_error("Missing query ID");
+            }
+            result.execute_unconfirmed = false;
+
+            bool first_result = true;
+            for (const auto& statement : first.statements()) {
+                if (!statement.has_result_set()) {
+                    continue;
+                }
+                if (!first_result || first.has_more()) {
+                    cursors_.emplace(statement.statement_index(),
+                                    first_result ? first.page_token() : "");
+                }
+                first_result = false;
+            }
+            publish(std::move(first));
+            options.timeout = CallOptions{}.timeout;
+
+            for (;;) {
+                std::unique_lock lock(mutex_);
+                ready_.wait(lock, [this] { return demand_ || intent_ != Stop::none; });
+                if (intent_ != Stop::none) {
+                    break;
+                }
+                const auto index = *std::exchange(demand_, std::nullopt);
+                lock.unlock();
+                auto cursor = cursors_.find(index);
+                api::FetchBatchRequest next;
+                next.set_query_id(result.query_id);
+                next.set_statement_index(index);
+                next.set_page_token(cursor->second);
+                next.set_max_rows(request.max_rows_per_batch());
+                auto batch = client.fetch(next, options);
+                if (batch.complete()) {
+                    cursors_.clear();
+                } else if (batch.has_more()) {
+                    cursor->second = batch.page_token();
+                } else {
+                    cursors_.erase(cursor);
+                }
+                publish(QueryBatch{result.query_id, index, std::move(batch)});
+            }
+        }
+    } catch (...) {
+        result.operation_error = std::current_exception();
+    }
+
+    Stop intent;
+    {
+        std::lock_guard lock(mutex_);
+        idle_ = false;
+        intent = intent_;
+    }
+    if (intent == Stop::cancel) {
+        result.reason = Reason::cancelled;
+    } else if (result.operation_error && intent == Stop::none) {
+        result.reason = Reason::failed;
+    }
+
+    if (!result.query_id.empty()) {
+        if (intent == Stop::cancel) {
+            try {
+                api::CancelQueryRequest cancel;
+                cancel.set_query_id(result.query_id);
+                client.cancel(cancel);
+            } catch (...) {
+                result.cancel_error = std::current_exception();
+            }
+        }
+        try {
+            api::CloseQueryRequest close;
+            close.set_query_id(result.query_id);
+            client.close(close);
+        } catch (...) {
+            result.close_error = std::current_exception();
+        }
+    }
+    std::lock_guard lock(mutex_);
+    settlement_ = std::move(result);
+}
+
+} // namespace sqarvo::rpc
