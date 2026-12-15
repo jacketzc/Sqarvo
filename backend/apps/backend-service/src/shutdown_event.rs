@@ -66,7 +66,7 @@ impl ShutdownEvent {
                 process,
                 ptr::without_provenance_mut(value),
                 process,
-                &mut duplicate,
+                &raw mut duplicate,
                 0,
                 0,
                 DUPLICATE_SAME_ACCESS,
@@ -95,9 +95,14 @@ impl ShutdownEvent {
     }
 
     fn is_event(&self) -> bool {
+        const EVENT: [u16; 5] = [69, 118, 101, 110, 116];
+
         // ObjectTypeInformation begins with a UNICODE_STRING whose text
         // points into the result buffer. No access beyond the handle is needed.
         let mut storage = [0usize; 128];
+        let Ok(capacity) = u32::try_from(size_of_val(&storage)) else {
+            return false;
+        };
         let mut written = 0;
         // SAFETY: The handle is owned and the aligned output buffer and
         // return-length pointer are writable for the supplied sizes.
@@ -107,8 +112,8 @@ impl ShutdownEvent {
                 self.handle.as_raw_handle(),
                 OBJECT_TYPE_INFORMATION,
                 storage.as_mut_ptr().cast(),
-                size_of_val(&storage) as u32,
-                &mut written,
+                capacity,
+                &raw mut written,
             )
         };
         let written = written as usize;
@@ -119,7 +124,6 @@ impl ShutdownEvent {
         // suitably aligned storage. The embedded pointer is only read as an address.
         #[allow(unsafe_code)]
         let name = unsafe { &*storage.as_ptr().cast::<UnicodeString>() };
-        const EVENT: [u16; 5] = [69, 118, 101, 110, 116];
         if usize::from(name.length) != size_of_val(&EVENT) {
             return false;
         }
@@ -128,7 +132,7 @@ impl ShutdownEvent {
         };
         if offset < size_of::<UnicodeString>()
             || offset > written - size_of_val(&EVENT)
-            || offset % align_of::<u16>() != 0
+            || offset % size_of::<u16>() != 0
         {
             return false;
         }
@@ -137,7 +141,10 @@ impl ShutdownEvent {
         #[allow(unsafe_code)]
         let text = unsafe {
             std::slice::from_raw_parts(
-                storage.as_ptr().cast::<u8>().add(offset).cast::<u16>(),
+                storage
+                    .as_ptr()
+                    .cast::<u16>()
+                    .add(offset / size_of::<u16>()),
                 EVENT.len(),
             )
         };
@@ -204,7 +211,7 @@ mod tests {
                 process,
                 launcher.as_raw_handle(),
                 process,
-                &mut inherited,
+                &raw mut inherited,
                 0x0010_0000,
                 1,
                 0,

@@ -190,29 +190,8 @@ async fn run(cli: Cli) -> Result<()> {
     }
 
     let paths = AppPaths::discover()?;
-    let endpoint_path = resolve_endpoint_path(
-        cli.endpoint_file,
-        std::env::var_os(ENDPOINT_FILE_ENV),
-        paths.endpoint_file(),
-    );
-
-    let mut publication = EndpointPublication::acquire(&endpoint_path)?;
-    if let Some(previous) = publication.previous()?
-        && endpoint_still_listening(&previous)?
-    {
-        return Err(Error::new(
-            ErrorCode::TRANSPORT_FAILED,
-            ErrorCategory::AlreadyExists,
-            "The existing IPC endpoint is still accepting connections",
-        ));
-    }
-
-    let listener = match (cli.listen, cli.socket) {
-        (Some(addr), _) => LocalListener::bind_tcp(addr)?,
-        (None, Some(path)) => bind_socket(&path)?,
-        (None, None) => default_listener(&paths)?,
-    };
-    paths.ensure_dirs()?;
+    let (mut publication, listener) =
+        prepare_local_ipc(&paths, cli.endpoint_file, cli.listen, cli.socket.as_deref())?;
 
     #[cfg(feature = "odbc18")]
     let registry = Arc::new(DriverRegistry::with_odbc18());
@@ -301,6 +280,39 @@ async fn run(cli: Cli) -> Result<()> {
     sessions.close_all().await;
     drop(publication);
     result
+}
+
+/// Acquire publication ownership and bind the listener in startup order.
+fn prepare_local_ipc(
+    paths: &AppPaths,
+    endpoint_file: Option<PathBuf>,
+    listen: Option<SocketAddr>,
+    socket: Option<&Path>,
+) -> Result<(EndpointPublication, LocalListener)> {
+    let endpoint_path = resolve_endpoint_path(
+        endpoint_file,
+        std::env::var_os(ENDPOINT_FILE_ENV),
+        paths.endpoint_file(),
+    );
+
+    let publication = EndpointPublication::acquire(&endpoint_path)?;
+    if let Some(previous) = publication.previous()?
+        && endpoint_still_listening(&previous)?
+    {
+        return Err(Error::new(
+            ErrorCode::TRANSPORT_FAILED,
+            ErrorCategory::AlreadyExists,
+            "The existing IPC endpoint is still accepting connections",
+        ));
+    }
+
+    let listener = match (listen, socket) {
+        (Some(addr), _) => LocalListener::bind_tcp(addr)?,
+        (None, Some(path)) => bind_socket(path)?,
+        (None, None) => default_listener(paths)?,
+    };
+    paths.ensure_dirs()?;
+    Ok((publication, listener))
 }
 
 async fn reap_managed_mcp(mcp: &McpServerManager, launched: bool) {
