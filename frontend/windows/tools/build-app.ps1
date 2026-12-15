@@ -30,7 +30,7 @@ function Get-CompactMetric([string]$Name) {
     $match.Groups[1].Value
 }
 $fontDip = Get-CompactMetric 'font_data_cell'
-$fontWeight = Get-CompactMetric 'font_weight_cell'
+$fontWeight = Get-CompactMetric 'font_weight_ui'
 
 $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
 $msbuild = & $vswhere -latest -products '*' -version '[17.0,18.0)' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -find 'MSBuild/Current/Bin/amd64/MSBuild.exe' |

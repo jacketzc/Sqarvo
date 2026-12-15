@@ -1,4 +1,10 @@
-param([Parameter(Mandatory)][string]$AppPath)
+param(
+    [Parameter(Mandatory)][string]$AppPath,
+    [ValidateSet('Shell', 'Editor')][string]$Scenario = 'Shell'
+)
+
+$isEditor = $Scenario -eq 'Editor'
+$probeName = if ($isEditor) { 'editor' } else { 'shell' }
 
 $ErrorActionPreference = 'Stop'
 $run = Join-Path $PSScriptRoot "results/run.$([guid]::NewGuid())"
@@ -7,8 +13,8 @@ $timer = [Diagnostics.Stopwatch]::StartNew()
 $probe = $null
 $app = $null
 $case = [ordered]@{
-    test = 'shell.start-close'
-    components = @('shell.window', 'shell.title')
+    test = if ($isEditor) { 'editor.input-restore-close' } else { 'shell.start-close' }
+    components = if ($isEditor) { @('tabs.query.editor') } else { @('shell.window', 'shell.title') }
     outcome = 'BLOCKED'
     step = 'Check prerequisites'
     expected = 'Interactive Windows desktop, app executable, and UI Automation'
@@ -100,9 +106,9 @@ try {
     }
     $app = [Diagnostics.Process]::Start($start)
     $case.step = 'Run UIA watchdog'
-    $case.expected = 'UIA locates the window, reads the title, and requests close within 35 seconds'
+    $case.expected = 'Selected UIA scenario completes within 35 seconds'
     $probeResult = Join-Path $run 'uia.json'
-    $probeScript = Join-Path $PSScriptRoot 'shell-probe.ps1'
+    $probeScript = Join-Path $PSScriptRoot "$probeName-probe.ps1"
     $probeStart = [Diagnostics.ProcessStartInfo]::new((Join-Path $PSHOME 'powershell.exe'))
     $probeStart.UseShellExecute = $false
     $probeStart.CreateNoWindow = $true
@@ -115,13 +121,17 @@ try {
     }
     $result = Get-Content -Raw -LiteralPath $probeResult | ConvertFrom-Json
     foreach ($key in 'step', 'expected', 'actual') { $case[$key] = $result.$key }
+    if ($probe.ExitCode -eq 3 -and $isEditor) {
+        $case.outcome = 'BLOCKED'
+        $code = 3
+    }
     if ($probe.ExitCode -ne 0) { throw $result.error }
 
     $case.step = 'Wait for process exit'
     $case.expected = 'UIA WindowPattern.Close, followed by process exit code 0'
     $case.actual = 'App still running'
     if (-not $app.WaitForExit(10000)) { throw 'App did not exit after UIA close.' }
-    $case.actual = "Accessible title Sqarvo, process exit code $($app.ExitCode)"
+    $case.actual = "$($result.actual), process exit code $($app.ExitCode)"
     if ($app.ExitCode -ne 0) { throw 'App exited unsuccessfully.' }
     $case.outcome = 'PASS'
     $code = 0
@@ -129,7 +139,7 @@ try {
     $case.error = $_.Exception.Message
     if (-not $case.actual) { $case.actual = $case.error }
     New-Item -ItemType Directory -Path (Join-Path $run 'logs') | Out-Null
-    $case.diagnostic = Join-Path $run 'logs/shell.txt'
+    $case.diagnostic = Join-Path $run "logs/$probeName.txt"
     $_ | Out-String | Set-Content -LiteralPath $case.diagnostic
 } finally {
     foreach ($process in @($probe, $app)) {

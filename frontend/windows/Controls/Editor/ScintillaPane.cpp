@@ -222,7 +222,11 @@ namespace sqarvo::editor
         if (!visible_ || IsIconic(parent_) || !IntersectRect(&clipped, &requestedBounds_, &client))
         {
             if (GetFocus() == child_)
-                SetFocus(parent_);
+            {
+                restoreFocus_ = true;
+                if (GetForegroundWindow() == parent_ && !IsIconic(parent_) && IsWindowVisible(parent_))
+                    SetFocus(parent_);
+            }
             ShowWindow(child_, SW_HIDE);
             return;
         }
@@ -232,11 +236,19 @@ namespace sqarvo::editor
                 clipped.right - clipped.left, clipped.bottom - clipped.top, SWP_NOACTIVATE | SWP_SHOWWINDOW))
                 bounds_ = clipped;
         }
+        if (restoreFocus_ && GetForegroundWindow() == parent_)
+        {
+            const auto focused = GetFocus();
+            if (focused && focused != parent_ && focused != child_)
+                restoreFocus_ = false;
+            else if (Focus())
+                restoreFocus_ = false;
+        }
     }
 
     bool ScintillaPane::Focus() noexcept
     {
-        if (child_ && IsWindowVisible(child_) && !IsIconic(parent_))
+        if (child_ && IsWindowVisible(child_) && !IsIconic(parent_) && GetForegroundWindow() == parent_)
             SetFocus(child_);
         return child_ && GetFocus() == child_;
     }
@@ -249,6 +261,13 @@ namespace sqarvo::editor
         {
             RemoveWindowSubclass(window, ParentProc, id);
             pane->parent_ = nullptr;
+        }
+        else if ((message == WM_SYSCOMMAND && (first & 0xfff0) == SC_MINIMIZE) ||
+            (message == WM_SHOWWINDOW && !first) ||
+            (message == WM_ACTIVATE && LOWORD(first) == WA_INACTIVE))
+        {
+            if (pane->child_ && GetFocus() == pane->child_)
+                pane->restoreFocus_ = true;
         }
         else if (message == WM_SIZE)
         {
@@ -263,6 +282,12 @@ namespace sqarvo::editor
         auto* state = reinterpret_cast<ChildState*>(data);
         if (message == WM_GETOBJECT && static_cast<LONG>(second) == UiaRootObjectId)
             return UiaReturnRawElementProvider(window, first, second, state->provider.Get());
+        if (message == WM_KILLFOCUS)
+        {
+            auto* pane = state->pane;
+            if (pane->parent_ && (IsIconic(pane->parent_) || !IsWindowVisible(pane->parent_)))
+                pane->restoreFocus_ = true;
+        }
         if (message == WM_NCDESTROY)
         {
             RemoveWindowSubclass(window, ChildProc, id);

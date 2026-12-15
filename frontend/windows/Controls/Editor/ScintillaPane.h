@@ -31,5 +31,6 @@ namespace sqarvo::editor
         RECT requestedBounds_{};
         RECT bounds_{};
         bool visible_{};
+        bool restoreFocus_{};
     };
 }

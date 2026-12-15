@@ -16,17 +16,19 @@ and other unmapped styles retain native defaults. The Windows monospace family
 is Consolas.
 
 Run this scenario for each executable on a designated, unlocked Windows test
-desktop at the same integrity level as the app. Keep the session foreground
-available for keyboard input.
+desktop at the same integrity level as the app. Keep the session foreground available for observing focus restoration.
 
 ```powershell
 powershell.exe -NoProfile -File tests/ui/windows/run-editor.ps1 -AppPath <path-to-Sqarvo.exe>
 ```
 
 The scenario finds the named Edit through UIA within the launched window,
-checks actual keyboard focus, types synthetic SQL, selects and deletes it,
-checks undo, and requests closure with the UIA Window pattern. Native
-`WM_GETTEXT` reads the buffer after keyboard actions. The probe verifies child
+observes initial focus and uses UIA WindowPattern to minimize and restore the
+window. It observes focus returning without calling SetFocus. It verifies
+the process, native class and ancestry before sending bounded WM_CHAR and
+WM_UNDO messages directly to the editor HWND. WM_GETTEXT verifies insertion
+and undo. This covers the message path. Real keyboard and IME input require
+separate verification. The scenario requests closure through UIA. The probe verifies child
 HWND destruction, and the runner verifies app exit code 0. The runner follows
 the shell scenario's isolation and watchdog conventions. It writes a unique
 `results/run.*/report.json` and failure logs. Exit codes are 0 for PASS, 1 for
@@ -34,7 +36,7 @@ FAIL and 3 for BLOCKED.
 
 ## Remaining acceptance
 
-Real CJK IME, multi-monitor DPI, minimization and restoration, overlay
+Real CJK IME, multi-monitor DPI, overlay
 interaction, Narrator and visual styles require separate verification.
 The minimal UIA provider exposes name and role. Text and selection patterns,
 cross-region Tab/F6 navigation, SQL Analysis C ABI and read-only DDL formatting
