@@ -40,7 +40,7 @@ void expect_error(Call call, grpc::StatusCode status, const char* assertion,
     throw AssertionFailure{assertion};
 }
 
-// Read only the two bounded lines. Never echo input or store the token on disk.
+// Read a bounded protocol line without echoing input.
 std::string_view read_line(HANDLE input, std::span<char> buffer) {
     for (std::size_t size = 0; size < buffer.size(); ++size) {
         DWORD read = 0;
@@ -51,6 +51,16 @@ std::string_view read_line(HANDLE input, std::span<char> buffer) {
         }
     }
     throw AssertionFailure{"oversized fixture input"};
+}
+
+void await_fetch_ready(HANDLE input, const std::string& session,
+                       const std::future<FetchBatchResponse>& fetch) {
+    // Proxy consumes this line privately and replies after the service acquires the fetch lock.
+    std::cout << "FETCH " << session << '\n' << std::flush;
+    require(static_cast<bool>(std::cout), "could not signal fixture fetch");
+    std::array<char, 7> reply{};
+    require(read_line(input, reply) == "READY", "expected fixture READY");
+    require(fetch.wait_for(0ms) == std::future_status::timeout, "fetch finished before cancellation");
 }
 
 struct TokenBuffer {
@@ -89,7 +99,7 @@ FetchBatchRequest next_batch(const ExecuteQueryResponse& page, unsigned rows) {
     return request;
 }
 
-void check_queries(const LocalClient& client, const std::string& session) {
+void check_queries(const LocalClient& client, const std::string& session, HANDLE input) {
     ExecuteQueryRequest query;
     query.set_session_id(session);
     query.set_auto_commit(true);
@@ -145,7 +155,7 @@ void check_queries(const LocalClient& client, const std::string& session) {
     CancelQueryRequest cancel;
     cancel.set_query_id(slow.query_id());
     auto pending = std::async(std::launch::async, [&] { return client.fetch(slow); });
-    require(pending.wait_for(150ms) == std::future_status::timeout, "fetch pending before Cancel");
+    await_fetch_ready(input, session, pending);
     client.cancel(cancel);
     client.cancel(cancel);
     expect_error([&] { pending.get(); }, grpc::StatusCode::CANCELLED,
@@ -165,7 +175,7 @@ void check_queries(const LocalClient& client, const std::string& session) {
     auto stopping = std::async(std::launch::async, [&] {
         return client.fetch(stopped, CallOptions{5s, stop.get_token()});
     });
-    require(stopping.wait_for(150ms) == std::future_status::timeout, "fetch pending before stop");
+    await_fetch_ready(input, session, stopping);
     stop.request_stop();
     expect_error([&] { stopping.get(); }, grpc::StatusCode::CANCELLED, "stop_token interrupts fetch");
     cancel.set_query_id(stopped.query_id());
@@ -217,7 +227,7 @@ int wmain(int argc, wchar_t** argv) {
         try {
             require(connection.driver_id() == "sqlite" && !connection.session_id().empty() &&
                     !connection.connection_id().empty(), "SQLite session opened");
-            check_queries(client, connection.session_id());
+            check_queries(client, connection.session_id(), input);
         } catch (...) {
             try {
                 client.disconnect(disconnect);
