@@ -7,7 +7,6 @@ use crate::backend::table::TableEntry;
 use crate::grid_style;
 use crate::l10n;
 use crate::layout::{self, Gap, Metrics, Tier, gap};
-use crate::object_commands::Command;
 use crate::proto::services::v1::{ObjectListCapabilities, ObjectListMetadata, ObjectRef};
 use gtk::{gdk, glib, prelude::*};
 use std::cell::Cell;
@@ -483,8 +482,11 @@ impl ObjectsPage {
                 gdk::Key::Return | gdk::Key::KP_Enter
                     if modifiers.is_empty() && !page.focus_in_header() =>
                 {
-                    if page.single_selected().is_some() {
-                        page.run_command(Command::Open);
+                    if let Some(command) = page
+                        .single_selected()
+                        .and_then(|entry| Self::activation_command(entry.kind))
+                    {
+                        page.run_command(command);
                     }
                 }
                 gdk::Key::Escape => {
@@ -518,8 +520,9 @@ impl ObjectsPage {
                 && page
                     .entry_at(position)
                     .is_some_and(|entry| entry.reference == selected.reference)
+                && let Some(command) = Self::activation_command(selected.kind)
             {
-                page.run_command(Command::Open);
+                page.run_command(command);
             }
         });
     }

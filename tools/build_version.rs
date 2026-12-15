@@ -15,13 +15,13 @@ pub fn emit_build_version(repo_root: &Path) {
     let product = contents.trim();
     let parts: Vec<_> = product.split('.').collect();
     assert!(
-        (2..=4).contains(&parts.len())
+        (2..=5).contains(&parts.len())
             && parts.iter().all(|part| {
                 !part.is_empty()
                     && (part.len() == 1 || !part.starts_with('0'))
                     && part.bytes().all(|byte| byte.is_ascii_digit())
             }),
-        "VERSION must contain a numeric product version with two to four components"
+        "VERSION must contain a numeric product version with two to five components"
     );
 
     let build = match env::var("SQARVO_BUILD_VERSION") {

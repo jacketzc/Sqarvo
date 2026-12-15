@@ -33,7 +33,9 @@ def _check_no_warning(root):
 
 def _check_ddl(root, name, expected):
     body = A.find_one(root, role_in=("text", "entry"), name=name, timeout=15)
-    A.wait_until(lambda: A.text_value(body) == expected, 15, "只读正文与目标的 DDL 一致")
+    header, columns = expected[:-1].split("(", 1)
+    formatted = header + " (\n    " + columns.replace(", ", ",\n    ") + "\n)"
+    A.wait_until(lambda: A.text_value(body) == formatted, 15, "只读正文保留完整定义并缩进列")
     expect("editable" not in A.states(body), "DDL 正文只读", A.states(body))
 
 
@@ -94,7 +96,7 @@ def test_synthesized_ddl_warning_is_captured_and_cleared(ui_instance):
         _check_no_warning(panel)
         A.click(_pane_button(frame, "DDL"))
         A.find_one(panel, role_in=("label",), name="原生定义", timeout=15)
-        _check_ddl(panel, "DDL 原文", exact_ddl)
+        _check_ddl(panel, "原生定义", exact_ddl)
         _check_no_warning(panel)
         expect(snapshot in A.windows(inst.app), "切换对象后原快照窗口仍然存在")
         A.find_one(snapshot, role_in=("label",), name=source, timeout=10)
@@ -110,5 +112,5 @@ def test_synthesized_ddl_warning_is_captured_and_cleared(ui_instance):
 
         native = A.wait_until(exact_snapshot, 15, "原生定义有自己的只读快照窗口")
         A.find_one(native, role_in=("label",), name="uitest.db / main / widgets_empty", timeout=10)
-        _check_ddl(native, "DDL 原文", exact_ddl)
+        _check_ddl(native, "原生定义", exact_ddl)
         _check_no_warning(native)

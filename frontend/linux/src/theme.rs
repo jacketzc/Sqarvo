@@ -1218,7 +1218,7 @@ pub fn stylesheet_for(dark: bool, high_contrast: bool, tier: Tier) -> String {
             padding-right: {gap_xs}px;
         }}
 
-        /* 通用对象命令的独立 DDL 对话框保留原有字号。 */
+        /* 通用面板正文。DDL 统一使用 Inspector 正文字号。 */
         .sqarvo-panel-text {{ font-size: {panel_font}px; font-weight: {fw_ui}; }}
 
         /* The grouped native toggles use the workspace tabs' neutral tones. */
@@ -1908,14 +1908,14 @@ mod tests {
     }
 
     #[test]
-    fn plain_ddl_uses_panel_metric() {
+    fn ddl_uses_inspector_metric() {
         let css = stylesheet();
         let text = format!(
-            ".sqarvo-panel-text {{ font-size: {}px; font-weight: {}; }}",
-            layout::FONT_PANEL,
+            ".sqarvo-inspector-ddl-text {{ font-size: {}px; font-weight: {}; }}",
+            layout::FONT_DATA_CELL,
             layout::Metrics::for_tier(Tier::Compact).font_weight_ui
         );
-        assert!(css.contains(&text), "面板正文类缺失：{css}");
+        assert!(css.contains(&text), "DDL 正文类缺失：{css}");
     }
 
     #[test]

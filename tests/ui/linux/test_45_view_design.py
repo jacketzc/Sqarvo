@@ -55,8 +55,9 @@ def inspector_view_ddl(frame, native):
         A.click(ddl)
     panel = _inspector(frame)
     A.find_one(panel, role_in=("label",), name="原生定义", timeout=15)
-    editor = A.find_one(panel, role_in=("text", "entry"), name="DDL 原文", timeout=15)
-    A.wait_until(lambda: A.text_value(editor) == native, 15, "Inspector 显示真实原生定义")
+    editor = A.find_one(panel, role_in=("text", "entry"), name="原生定义", timeout=15)
+    A.wait_until(lambda: re.sub(r"\s+", "", A.text_value(editor)) == re.sub(r"\s+", "", native),
+                 15, "Inspector 保留原生定义的完整内容")
     assert "editable" not in A.states(editor)
     return editor
 
@@ -240,14 +241,16 @@ def test_existing_sqlite_view_shows_readonly_select_and_inspector_ddl(ui_instanc
 
     with step("copy_native_ddl_from_the_inspector_while_designing"):
         editor = inspector_view_ddl(frame, native)
+        formatted = "CREATE VIEW s30_present AS\nSELECT id AS original_id\nFROM widgets"
+        assert A.text_value(editor) == formatted
         A.mouse_click(editor)
         A.press_keys("Control_L", "a")
-        A.wait_until(lambda: A.Atspi.Text.get_n_selections(editor) == 1, 5, "原生编辑器已选中原文")
+        A.wait_until(lambda: A.Atspi.Text.get_n_selections(editor) == 1, 5, "已选中格式化的定义")
         A.press_keys("Control_L", "c")
 
-        def copied_original():
+        def copied(expected):
             try:
-                return clipboard_raw() == native
+                return clipboard_raw() == expected
             except StepFailure as error:
                 # The X11 clipboard owner advertises its MIME types asynchronously.
                 if (error.expected == "raw clipboard bytes received"
@@ -255,7 +258,9 @@ def test_existing_sqlite_view_shows_readonly_select_and_inspector_ddl(ui_instanc
                     return False
                 raise
 
-        A.wait_until(copied_original, 8, "复制真实原始字节")
+        A.wait_until(lambda: copied(formatted), 8, "Ctrl+C 复制所选的排版文本")
+        A.click(button(_inspector(frame), "复制 DDL"))
+        A.wait_until(lambda: copied(native), 8, "复制 DDL 保留真实原始字节")
         expect(A.text_value(query).lower().startswith("select "), "Inspector 不切换设计器内容")
         expect(not any("showing" in A.states(node) for node in A.query(page, role_in=("button",), name="保存")),
                "无法安全替换的视图没有保存入口")

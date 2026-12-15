@@ -194,7 +194,7 @@ def test_navigation_target_and_clear_selection(ui_instance):
         inspector_location("uitest.db")
         ddl = A.find_one(inspector, role_in=("toggle button",), name="DDL")
         A.click(ddl)
-        A.find_one(inspector, role_in=("text", "entry"), name="DDL 原文", timeout=10)
+        A.find_one(inspector, role_in=("text", "entry"), name="原生定义", timeout=10)
         A.find_one(frame, role_in=("page tab",), name="orders", timeout=10)
         tree_menu("ctx.open-object", "orders", "表")
         A.wait_until(lambda: "复用已有表标签" in inst.log_text(), 10, "重复打开复用工作区")
@@ -210,7 +210,7 @@ def test_navigation_target_and_clear_selection(ui_instance):
             A.find_one(frame, role_in=("page tab",), name=title, timeout=10)
         A.mouse_click(A.find_one(frame, role_in=("page tab",), name="orders @ uitest.db"))
         inspector_location("uitest.db")
-        A.find_one(inspector, role_in=("text", "entry"), name="DDL 原文", timeout=10)
+        A.find_one(inspector, role_in=("text", "entry"), name="原生定义", timeout=10)
         A.window_action(frame, "win.tab-2")
 
     with step("objects_filter_never_crosses_profile_or_category"):

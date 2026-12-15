@@ -236,12 +236,6 @@ en = "Modified"
 status = "done"
 
 [[entry]]
-key = "objects_page.queries_new"
-zh = "新建已保存查询"
-en = "New Saved Query"
-status = "done"
-
-[[entry]]
 key = "objects_page.queries_open"
 zh = "打开查询"
 en = "Open Query"

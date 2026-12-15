@@ -110,7 +110,7 @@ impl SqlEditor {
         Self::with_presentation(EditorMode::ReadOnly, true)
     }
 
-    /// Keep the Inspector's existing compact text presentation around the shared buffer.
+    /// Shared read-only presentation for Inspector, snapshots and object dialogs.
     pub(crate) fn new_ddl_panel() -> Self {
         let editor = Self::new(EditorMode::ReadOnly);
         editor.status.set_visible(false);
@@ -118,19 +118,19 @@ impl SqlEditor {
         editor.view.set_cursor_visible(false);
         editor.view.set_highlight_current_line(false);
         editor.view.set_show_line_numbers(false);
-        editor.view.set_monospace(false);
+        editor.view.set_monospace(true);
         editor.view.remove_css_class("sqarvo-sql-editor");
-        editor.view.add_css_class("sqarvo-panel-text");
+        editor.view.add_css_class("sqarvo-inspector-ddl-text");
         editor.view.set_top_margin(gap(Gap::Md));
         editor.view.set_bottom_margin(gap(Gap::Md));
-        editor.view.set_left_margin(gap(Gap::None));
-        editor.view.set_right_margin(gap(Gap::Lg));
+        editor.view.set_left_margin(gap(Gap::Md));
+        editor.view.set_right_margin(gap(Gap::Md));
         editor.set_dialect(None);
         editor.buffer.set_highlight_matching_brackets(false);
         editor
             .view()
             .update_property(&[gtk::accessible::Property::Label(l10n::t(
-                "view_design.native_definition",
+                "table_design.native_definition",
             ))]);
         editor
     }

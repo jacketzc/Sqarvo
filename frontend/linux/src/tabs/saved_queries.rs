@@ -2,13 +2,14 @@
 
 use super::{KindShortcut, ObjectsPage, TabHandle, TabSet};
 use crate::context_menu::{ContextMenu, Entry};
+use crate::grid_style;
 use crate::l10n::t;
-use crate::layout::{Gap, gap};
+use crate::layout::{self, Gap, Tier, gap};
 use crate::saved_queries::{self as store, Endpoint, Query, Scope, Summary};
 use crate::workspace_context::{ActionTarget, TargetState};
 
 use std::cell::{Cell, RefCell};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 use adw::prelude::*;
 use gtk::{gio, glib};
@@ -16,7 +17,6 @@ use gtk::{gio, glib};
 pub(super) const PAGE: &str = "saved-queries";
 
 const OPEN: &str = "objects_page.queries_open";
-const NEW: &str = "objects_page.queries_new";
 const RENAME: &str = "objects_page.queries_rename";
 const DELETE: &str = "objects_page.queries_delete";
 
@@ -26,17 +26,6 @@ enum Command {
     New,
     Rename,
     Delete,
-}
-
-impl Command {
-    fn key(self) -> &'static str {
-        match self {
-            Self::Open => OPEN,
-            Self::New => NEW,
-            Self::Rename => RENAME,
-            Self::Delete => DELETE,
-        }
-    }
 }
 
 type Dispatch = dyn Fn(Command, Option<Summary>);
@@ -53,15 +42,17 @@ pub(super) struct Panel {
     filter: gtk::CustomFilter,
     term: Rc<RefCell<glib::GString>>,
     list: gtk::SingleSelection,
-    view: gtk::ListView,
+    view: gtk::ColumnView,
+    number: gtk::ColumnViewColumn,
+    name: gtk::ColumnViewColumn,
+    modified: gtk::ColumnViewColumn,
     status: gtk::Label,
-    actions: [gtk::Button; 4],
+    page: RefCell<Weak<ObjectsPage>>,
     target: RefCell<Option<Target>>,
     loading: Cell<bool>,
     opening: Cell<bool>,
     refresh_pending: Cell<bool>,
     dispatch: RefCell<Option<Rc<Dispatch>>>,
-    menu: RefCell<Option<Rc<ContextMenu>>>,
 }
 
 impl Panel {
@@ -82,36 +73,69 @@ impl Panel {
         list.set_autoselect(false);
         list.set_can_unselect(true);
 
-        let commands = [
-            Command::New,
-            Command::Open,
-            Command::Rename,
-            Command::Delete,
-        ];
-        let actions = commands.map(|command| gtk::Button::with_label(t(command.key())));
-        let buttons = gtk::Box::new(gtk::Orientation::Horizontal, gap(Gap::Sm));
-        for button in &actions {
-            button.add_css_class("query-control");
-            buttons.append(button);
-        }
-
-        let factory = gtk::SignalListItemFactory::new();
-        let view = gtk::ListView::new(Some(list.clone()), Some(factory.clone()));
+        let view = grid_style::view(list.clone());
+        view.set_single_click_activate(false);
         view.update_property(&[gtk::accessible::Property::Label(t("objects_page.queries"))]);
-        let headings = gtk::Box::new(gtk::Orientation::Horizontal, gap(Gap::Sm));
-        for (key, expand) in [
-            ("objects_page.queries_name", true),
-            ("objects_page.queries_modified", false),
-        ] {
-            let heading = gtk::Label::builder()
-                .label(t(key))
-                .xalign(0.0)
-                .hexpand(expand)
-                .build();
-            heading.set_margin_start(gap(Gap::Sm));
-            heading.set_margin_end(gap(Gap::Sm));
-            headings.append(&heading);
+        let number_factory = ObjectsPage::number_factory();
+        let name_factory = ObjectsPage::name_factory();
+        name_factory.connect_bind(|_, item| {
+            let item = item.downcast_ref::<gtk::ListItem>().expect("query item");
+            let cell = item.child().and_downcast::<gtk::Box>().expect("name cell");
+            let (icon, name) = super::name_cell_parts(&cell).expect("query name");
+            let data = item
+                .item()
+                .and_downcast::<glib::BoxedAnyObject>()
+                .expect("query summary");
+            let query = data.borrow::<Summary>();
+            icon.set_icon_name(Some(crate::tree::KindGroup::Queries.icon()));
+            name.set_text(&query.name);
+            cell.set_tooltip_text(Some(&query.name));
+        });
+        let modified_factory = gtk::SignalListItemFactory::new();
+        modified_factory.connect_setup(|_, item| {
+            let item = item.downcast_ref::<gtk::ListItem>().expect("query item");
+            item.set_child(Some(&grid_style::value_label()));
+        });
+        modified_factory.connect_bind(|_, item| {
+            let item = item.downcast_ref::<gtk::ListItem>().expect("query item");
+            let label = item
+                .child()
+                .and_downcast::<gtk::Label>()
+                .expect("modified cell");
+            let data = item
+                .item()
+                .and_downcast::<glib::BoxedAnyObject>()
+                .expect("query summary");
+            let date = glib::DateTime::from_unix_local(data.borrow::<Summary>().modified)
+                .and_then(|date| date.format("%x %X"))
+                .unwrap_or_default();
+            label.set_text(&date);
+            label.set_tooltip_text(Some(&date));
+        });
+        let metrics = layout::metrics();
+        let number = gtk::ColumnViewColumn::new(
+            Some(t("objects_page.header_row")),
+            Some(number_factory.clone()),
+        );
+        number.set_fixed_width(metrics.table_grid_row_number_width);
+        let name = gtk::ColumnViewColumn::new(
+            Some(t("objects_page.queries_name")),
+            Some(name_factory.clone()),
+        );
+        name.set_expand(true);
+        let modified = gtk::ColumnViewColumn::new(
+            Some(t("objects_page.queries_modified")),
+            Some(modified_factory.clone()),
+        );
+        for column in [&name, &modified] {
+            column.set_resizable(true);
+            column.set_fixed_width(metrics.column_width);
         }
+        view.append_column(&number);
+        view.append_column(&name);
+        view.append_column(&modified);
+        view.append_column(&grid_style::resize_sentinel());
+
         let root = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .spacing(gap(Gap::Sm))
@@ -120,15 +144,9 @@ impl Panel {
             .build();
         root.update_property(&[gtk::accessible::Property::Label(t("objects_page.queries"))]);
         let status = gtk::Label::new(None);
-        status.set_wrap(true);
-        root.append(&buttons);
-        root.append(&headings);
-        root.append(
-            &gtk::ScrolledWindow::builder()
-                .vexpand(true)
-                .child(&view)
-                .build(),
-        );
+        ObjectsPage::style_status(&status);
+        status.connect_label_notify(|label| label.set_tooltip_text(Some(&label.label())));
+        root.append(&grid_style::viewport(&view));
         root.append(&status);
         let panel = Rc::new(Self {
             root,
@@ -138,70 +156,39 @@ impl Panel {
             list,
             view: view.clone(),
             status,
-            actions,
+            page: RefCell::new(Weak::new()),
+            number,
+            name,
+            modified,
             target: RefCell::new(None),
             loading: Cell::new(false),
             opening: Cell::new(false),
             refresh_pending: Cell::new(false),
             dispatch: RefCell::new(None),
-            menu: RefCell::new(None),
         });
-        let weak = Rc::downgrade(&panel);
-        factory.connect_setup(move |_, item| {
-            let item = item
-                .downcast_ref::<gtk::ListItem>()
-                .expect("query list item");
-            let row = gtk::Box::new(gtk::Orientation::Horizontal, gap(Gap::Sm));
-            row.set_margin_start(gap(Gap::Sm));
-            row.set_margin_end(gap(Gap::Sm));
-            let name = crate::grid_style::value_label();
-            name.set_hexpand(true);
-            let modified = crate::grid_style::value_label();
-            row.append(&name);
-            row.append(&modified);
-            let gesture = gtk::GestureClick::new();
-            gesture.set_button(gtk::gdk::BUTTON_SECONDARY);
-            gesture.set_propagation_phase(gtk::PropagationPhase::Capture);
-            let weak = weak.clone();
-            let bound_item = item.downgrade();
-            gesture.connect_pressed(move |gesture, _, x, y| {
-                let (Some(panel), Some(item), Some(widget)) =
-                    (weak.upgrade(), bound_item.upgrade(), gesture.widget())
-                else {
-                    return;
-                };
-                gesture.set_state(gtk::EventSequenceState::Claimed);
-                panel.list.set_selected(item.position());
-                panel.popup_menu(&widget, x, y);
+        for factory in [number_factory, name_factory, modified_factory] {
+            let weak = Rc::downgrade(&panel);
+            factory.connect_setup(move |_, item| {
+                let item = item.downcast_ref::<gtk::ListItem>().expect("query item");
+                let cell = item.child().expect("query cell");
+                let gesture = gtk::GestureClick::new();
+                gesture.set_button(gtk::gdk::BUTTON_SECONDARY);
+                gesture.set_propagation_phase(gtk::PropagationPhase::Capture);
+                let weak = weak.clone();
+                let bound_item = item.downgrade();
+                gesture.connect_pressed(move |gesture, _, x, y| {
+                    let (Some(panel), Some(item), Some(widget)) =
+                        (weak.upgrade(), bound_item.upgrade(), gesture.widget())
+                    else {
+                        return;
+                    };
+                    gesture.set_state(gtk::EventSequenceState::Claimed);
+                    panel.list.set_selected(item.position());
+                    panel.popup_menu(&widget, x, y);
+                });
+                cell.add_controller(gesture);
             });
-            row.add_controller(gesture);
-            item.set_child(Some(&row));
-        });
-        factory.connect_bind(move |_, item| {
-            let item = item
-                .downcast_ref::<gtk::ListItem>()
-                .expect("query list item");
-            let data = item
-                .item()
-                .and_downcast::<glib::BoxedAnyObject>()
-                .expect("query summary");
-            let query = data.borrow::<Summary>();
-            let row = item.child().and_downcast::<gtk::Box>().expect("query row");
-            let name = row
-                .first_child()
-                .and_downcast::<gtk::Label>()
-                .expect("query label");
-            let modified = row
-                .last_child()
-                .and_downcast::<gtk::Label>()
-                .expect("modified label");
-            name.set_text(&query.name);
-            name.set_tooltip_text(Some(&query.name));
-            let date = glib::DateTime::from_unix_local(query.modified)
-                .and_then(|date| date.format("%x %X"))
-                .unwrap_or_default();
-            modified.set_text(&date);
-        });
+        }
         view.connect_activate({
             let weak = Rc::downgrade(&panel);
             move |_, position| {
@@ -218,24 +205,25 @@ impl Panel {
                 }
             }
         });
-        for (button, command) in panel.actions.iter().zip(commands) {
-            let weak = Rc::downgrade(&panel);
-            button.connect_clicked(move |_| {
-                if let Some(panel) = weak.upgrade() {
-                    panel.run(command, panel.at(panel.list.selected()));
-                }
-            });
-        }
-        panel.root.connect_unmap({
-            let weak = Rc::downgrade(&panel);
-            move |_| {
-                if let Some(panel) = weak.upgrade() {
-                    panel.close_menu();
-                }
-            }
-        });
-        panel.sync_actions();
         panel
+    }
+
+    pub(super) fn attach(&self, page: &Rc<ObjectsPage>) {
+        self.page.replace(Rc::downgrade(page));
+    }
+
+    pub(super) fn reapply_tier(&self, old: Tier, new: Tier) {
+        let metrics = layout::Metrics::for_tier(new);
+        self.number
+            .set_fixed_width(metrics.table_grid_row_number_width);
+        for column in [&self.name, &self.modified] {
+            let width = column.fixed_width();
+            if width == layout::Metrics::for_tier(old).column_width {
+                column.set_fixed_width(metrics.column_width);
+            } else if width > 0 {
+                column.set_fixed_width(grid_style::manual_width_for_tier((width, old), new));
+            }
+        }
     }
 
     pub(super) fn focus_result(&self) -> bool {
@@ -254,6 +242,7 @@ impl Panel {
     fn focus_row(&self, position: u32) {
         self.view.scroll_to(
             position,
+            None,
             gtk::ListScrollFlags::FOCUS | gtk::ListScrollFlags::SELECT,
             None,
         );
@@ -268,58 +257,78 @@ impl Panel {
         Some(item.borrow::<Summary>().clone())
     }
 
+    pub(super) fn busy(&self) -> bool {
+        self.loading.get() || self.opening.get()
+    }
+
+    pub(super) fn has_selection(&self) -> bool {
+        self.list.selected_item().is_some()
+    }
+
+    pub(super) fn new_query(&self) {
+        self.run(Command::New, None);
+    }
+
     fn sync_actions(&self) {
-        let selected = self.list.selected_item().is_some();
-        let busy = self.loading.get() || self.opening.get();
-        for (index, button) in self.actions.iter().enumerate() {
-            let available = !busy && (index == 0 || selected);
-            button.set_sensitive(available);
-            button.set_tooltip_text((!available).then(|| {
-                t(if busy {
-                    "objects_page.status_loading"
-                } else {
-                    "objects_page.toolbar_no_selection"
-                })
-            }));
+        if let Some(page) = self.page.borrow().upgrade()
+            && page.kind_shortcut() == Some(KindShortcut::Queries)
+        {
+            page.close_row_menu();
+            page.update_toolbar();
         }
     }
 
-    fn close_menu(&self) {
-        if let Some(menu) = self.menu.take() {
-            menu.popdown();
-        }
-    }
-
-    fn popup_menu(self: &Rc<Self>, widget: &gtk::Widget, x: f64, y: f64) {
-        self.close_menu();
+    pub(super) fn entries(self: &Rc<Self>) -> Vec<Entry> {
         let Some(row) = self.at(self.list.selected()) else {
-            return;
+            return Vec::new();
         };
-        let entries = [Command::Open, Command::Rename, Command::Delete].map(|command| {
+        [
+            (Command::Open, OPEN, "open-query"),
+            (Command::Rename, RENAME, "rename-query"),
+            (Command::Delete, DELETE, "delete-query"),
+        ]
+        .into_iter()
+        .map(|(command, key, id)| {
             let weak = Rc::downgrade(self);
             let row = row.clone();
             Entry::action(
-                t(command.key()),
-                !self.loading.get(),
+                t(key),
+                !self.busy(),
                 Rc::new(move || {
-                    if let Some(panel) = weak.upgrade() {
+                    if let Some(panel) = weak.upgrade()
+                        && panel.root.is_mapped()
+                        && panel
+                            .at(panel.list.selected())
+                            .is_some_and(|selected| selected.id == row.id)
+                    {
                         panel.run(command, Some(row.clone()));
                     }
                 }),
             )
-        });
-        self.menu.replace(Some(ContextMenu::popup_sections(
-            widget,
-            x,
-            y,
-            Some(t("objects_page.queries")),
-            [Vec::from(entries)],
-        )));
+            .with_id(id)
+        })
+        .collect()
+    }
+
+    fn popup_menu(self: &Rc<Self>, widget: &gtk::Widget, x: f64, y: f64) {
+        let Some(page) = self.page.borrow().upgrade() else {
+            return;
+        };
+        page.close_row_menu();
+        let entries = self.entries();
+        if !entries.is_empty() {
+            page.track_menu(ContextMenu::popup_sections(
+                widget,
+                x,
+                y,
+                Some(t("objects_page.queries")),
+                [entries],
+            ));
+        }
     }
 
     fn run(&self, command: Command, summary: Option<Summary>) {
-        if !self.loading.get()
-            && !self.opening.get()
+        if !self.busy()
             && let Some(dispatch) = self.dispatch.borrow().clone()
         {
             dispatch(command, summary);
@@ -328,28 +337,29 @@ impl Panel {
 
     pub(super) fn apply_filter(&self, text: &str) {
         self.term.replace(glib::casefold(text));
-        self.close_menu();
         self.filter.changed(gtk::FilterChange::Different);
+        self.sync_actions();
         if !self.loading.get() && self.rows.n_items() != 0 {
             self.show_count();
         }
     }
 
     fn show_count(&self) {
-        let key = if self.rows.n_items() == 0 {
-            Some("objects_page.queries_empty")
-        } else if self.list.n_items() == 0 {
-            Some("objects_page.queries_no_match")
+        let total = self.rows.n_items();
+        let matched = self.list.n_items();
+        if total == 0 {
+            self.status.set_text(t("objects_page.queries_empty"));
+        } else if matched == 0 {
+            self.status.set_text(t("objects_page.queries_no_match"));
         } else {
-            None
-        };
-        self.status.set_text(key.map(t).unwrap_or_default());
+            self.status
+                .set_text(&ObjectsPage::count_text(matched, total, false));
+        }
     }
 
     fn change_target(&self, target: Target) -> bool {
         let changed = self.target.borrow().as_ref() != Some(&target);
         if changed {
-            self.close_menu();
             self.target.replace(Some(target));
             self.rows.remove_all();
         }
@@ -364,7 +374,6 @@ impl Panel {
             self.refresh_pending.set(true);
             return;
         }
-        self.close_menu();
         self.status.set_text(t("objects_page.status_loading"));
         self.sync_actions();
         let weak = Rc::downgrade(self);

@@ -47,7 +47,8 @@ def _activate(frame, widget, action, label):
 def test_mariadb_catalog_stored_object_commands(ui_instance, monkeypatch, request):
     """object_tree.tree.row.group, objects_page.table, objects_page.table.row.menu,
     shell.toolbar.procedures, shell.toolbar.triggers, inspector.object.info.children.view_ddl,
-    inspector.object.info.trigger_ddl."""
+    inspector.object.info.trigger_ddl, inspector.object.ddl, objects_page.table.row,
+    object_tree.ctx_menu.commands.ddl."""
     frame = _connect(ui_instance, monkeypatch, "s25_owner", request.config.getoption("--s25-mariadb-port"))
     for category, kind, definition in (
         ("Functions", "函数", "RETURN 29"),
@@ -64,6 +65,17 @@ def test_mariadb_catalog_stored_object_commands(ui_instance, monkeypatch, reques
                 _objects_grid(frame), role_in=("label",), name=kind),
                 15, f"读取 {category} 真实对象")
             cell = A.find_one(_objects_grid(frame), role_in=("label",), name="s25_check")
+            A.mouse_click(cell, count=2)
+            dialog = A.find_one(frame, role_in=("dialog",), timeout=10)
+            body = A.find_one(dialog, role_in=("text",), name="原生定义", timeout=10)
+            A.wait_until(lambda: "\n    " + definition in A.text_value(body),
+                         10, f"{category} 双击打开缩进的定义")
+            assert "editable" not in A.states(body)
+            formatted = A.text_value(body)
+            A.press_keys("Escape")
+            A.wait_gone(lambda: A.query(frame, role_in=("dialog",)), 10, "关闭 DDL 对话框")
+            editor = A.find_one(_inspector(frame), role_in=("text",), name="原生定义", timeout=10)
+            A.wait_until(lambda: A.text_value(editor) == formatted, 10, "Inspector 与对话框排版一致")
             actions = _activate(frame, cell, "copy-object-ddl", "复制 DDL")
             assert "ctx.open-object" not in actions
             A.wait_until(lambda: definition in (_clipboard_text() or ""), 10,

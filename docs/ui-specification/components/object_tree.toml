@@ -869,19 +869,19 @@ kind = "container"
 status = "active"
 native_control = "gtk:AdwDialog / GtkSourceView（公共只读 SqlEditor）"
 style.slot = "dialogs"
-style.metrics = ["workspace_target_width", "workspace_target_height", "font_panel"]
+style.metrics = ["workspace_target_width", "workspace_target_height", "font_data_cell", "font_weight_ui", "gap_md"]
 a11y.name = "查看 DDL"
 
 [[component.interaction]]
 trigger = "load"
 precondition = "从树或 Objects 明确请求查看单个对象的 DDL。支持的种类包括 PostgreSQL 物化视图。"
-result = "公共只读 SQL 编辑器呈现原生定义并支持选择、复制和查找。加载、无内容及读取失败保留真实状态，过期回执不展示。"
+result = "使用与 Inspector 相同字号的只读等宽 SQL 编辑器，按同一规则换行和缩进定义。支持选择、复制和查找。加载、无内容及读取失败保留真实状态，过期回执不展示。"
 source = "src/object_commands.rs::Commands::view_ddl"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "a225ea72352d"
-evidence = "test_39_object_commands.py 验证 SQLite DDL 原文，s25_mariadb_objects_probe.py 验证 MariaDB 受限账号查看 DDL 的真实拒绝。 S30 test_39_object_commands.py 使用对象菜单实际读取 SQLite 原文并验证复制；test_45_view_design.py 核对原生只读 SQL 编辑器。 PostgreSQL 隔离 d03_postgresql_routing_probe.py 验证物化视图的查看 DDL 入口可用。"
+spec_hash = "70b23b560142"
+evidence = "test_39_object_commands.py 验证 SQLite DDL 原文，s25_mariadb_objects_probe.py 验证 MariaDB 受限账号查看 DDL 的真实拒绝。 S30 test_39_object_commands.py 使用对象菜单实际读取 SQLite 原文并验证复制；test_45_view_design.py 核对原生只读 SQL 编辑器。 PostgreSQL 隔离 d03_postgresql_routing_probe.py 验证物化视图的查看 DDL 入口可用。 test_tree_and_objects_share_read_commands 核对右键查看表列缩进。test_mariadb_catalog_stored_object_commands 比对弹窗和 Inspector 的分行正文。"
 
 [[component]]
 id = "object_tree.ctx_menu.commands.recovery"

@@ -276,6 +276,8 @@ impl NodePage {
 pub struct DdlView {
     /// DDL 原文（或拼装结果），不做截断。
     pub ddl: String,
+    /// 仅供只读展示，无法安全排版时使用原文。
+    pub formatted: Option<String>,
     /// 是否为数据库返回的原文；`false` 表示由客户端拼装。
     pub exact: bool,
     /// 来源（三态；`Unspecified` 表示服务端**没有说明**）。
@@ -293,6 +295,7 @@ impl DdlView {
         let source = DdlSource::try_from(response.source).unwrap_or(DdlSource::Unspecified);
         Self {
             ddl: response.ddl.clone(),
+            formatted: None,
             exact: response.exact,
             source,
             source_detail: response.source_detail.clone(),
@@ -767,6 +770,7 @@ impl MetadataWorker {
         endpoint_path: PathBuf,
         session_id: String,
         client: Option<BackendClient>,
+        profile: sqarvo_sql_analysis::Profile,
     ) -> Result<(Self, Receiver<MetadataEvent>), String> {
         let (events_tx, events_rx) = async_channel::unbounded();
         let (commands_tx, commands_rx) = unbounded_channel();
@@ -789,6 +793,7 @@ impl MetadataWorker {
                     endpoint_path,
                     session_id,
                     client,
+                    profile,
                 ));
             })
             .map_err(|error| format!("无法创建元数据线程：{error}"))?;
@@ -867,6 +872,7 @@ async fn worker_loop(
     endpoint_path: PathBuf,
     session_id: String,
     mut client: Option<BackendClient>,
+    profile: sqarvo_sql_analysis::Profile,
 ) {
     while let Some(command) = commands.recv().await {
         match command {
@@ -922,7 +928,11 @@ async fn worker_loop(
             }
             MetadataCommand::Ddl { id, object } => {
                 let result = match client_for(&mut client, &endpoint_path).await {
-                    Ok(client) => client.get_ddl(&object).await,
+                    Ok(client) => client.get_ddl(&object).await.map(|mut view| {
+                        view.formatted =
+                            sqarvo_sql_analysis::format_ddl_for_display(&view.ddl, profile).ok();
+                        view
+                    }),
                     Err(error) => Err(error),
                 };
                 if events
@@ -1032,15 +1042,21 @@ impl MetadataHub {
         endpoint_path: PathBuf,
         session_id: String,
     ) -> Result<(std::rc::Rc<Self>, Receiver<MetadataEvent>), String> {
-        Self::spawn_using(endpoint_path, session_id, None)
+        Self::spawn_using(
+            endpoint_path,
+            session_id,
+            None,
+            sqarvo_sql_analysis::Profile::Ansi,
+        )
     }
 
     pub(crate) fn spawn_using(
         endpoint_path: PathBuf,
         session_id: String,
         client: Option<BackendClient>,
+        profile: sqarvo_sql_analysis::Profile,
     ) -> Result<(std::rc::Rc<Self>, Receiver<MetadataEvent>), String> {
-        let (worker, events) = MetadataWorker::spawn(endpoint_path, session_id, client)?;
+        let (worker, events) = MetadataWorker::spawn(endpoint_path, session_id, client, profile)?;
         Ok((
             std::rc::Rc::new(Self {
                 worker,
