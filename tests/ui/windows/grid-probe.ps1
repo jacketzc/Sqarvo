@@ -197,21 +197,18 @@ try {
             if ($item -and $item.Current.Name -ceq 'draft' -and
                 [Windows.Automation.Automation]::Compare($item, $cell)) { 'Same button, draft' }
         }
-        # Keep only the pattern for a stale lookup, then drop it before the weak-reference check.
+        # Keep the same pattern that just returned the restored draft through both release checks.
         $provider = $cell = $scroll = $grid = $null
         [GC]::Collect()
         [GC]::WaitForPendingFinalizers()
         (Find-Control $window 'grid-fixture.close' $role::Button).GetCurrentPattern(
             [Windows.Automation.InvokePattern]::Pattern).Invoke()
-        Wait-Check "Release $size" 'Grid and header removed' {
+        Wait-Check "Release page $page ($size)" 'Grid, header and first cell removed' {
             if (-not (Find-Control $window 'data_page.grid.provider' $role::DataGrid) -and
                 -not (Find-Control $window 'data_page.grid' $role::Pane) -and
-                -not (Find-Control $window 'data_page.grid.header.0' $role::Text)) { 'Unmounted' }
+                -not (Find-Control $window 'data_page.grid.header.0' $role::Text) -and
+                -not (Find-Control $window 'data_page.grid.cell.0.0' $role::Button)) { 'Unmounted' }
         }
-        Assert-NoGridItem 'unmounted' 0 0
-        $pattern = $null
-        [GC]::Collect()
-        [GC]::WaitForPendingFinalizers()
         Wait-Check "Native release page $page ($size)" 'All tracked controls expired for this page' {
             $close = Find-Control $window 'grid-fixture.close' $role::Button
             $result.actual = $close.Current.ItemStatus
@@ -219,6 +216,19 @@ try {
                 $result.actual
             }
         }
+        # A torn-down WinUI bridge can fail before GetItem reaches the peer.
+        # Only this stale call, after independent proof of release, may report E_FAIL.
+        try {
+            Assert-NoGridItem 'unmounted' 0 0
+        } catch [Runtime.InteropServices.COMException] {
+            $hr = $_.Exception.HResult
+            if ($hr -ne 0x80004005) { throw }
+            $result.actual = 'Old GridPattern returned E_FAIL (0x{0:X8}) after native release' -f $hr
+            $result.checks += "$($result.step) - $($result.actual)"
+        }
+        $pattern = $null
+        [GC]::Collect()
+        [GC]::WaitForPendingFinalizers()
         Record-Sample 'released'
     }
     (Find-Control $window 'grid-fixture.limit' $role::Button).GetCurrentPattern(

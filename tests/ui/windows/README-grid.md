@@ -55,10 +55,8 @@ pool and never scrolls or creates an offscreen control.
 
 ## Release and resource evidence
 
-Before closing, the probe drops all grid references except GridPattern.
-After removal it checks that the old pattern cannot return the origin,
-then releases the pattern and collects pending UIA wrappers before checking
-the native counts. The fixture checks live WinRT weak
+Before closing, the probe keeps only the GridPattern that returned the
+restored draft. The fixture checks live WinRT weak
 references to the host root, ScrollViewer, pooled header labels and cell
 buttons before detaching them. It polls those references on the UI thread
 after closing. The Close grid button exposes the page number and live/total
@@ -66,7 +64,14 @@ counts through UIA ItemStatus. In addition to semantic removal, each page
 must reach zero live references in every group within the probe's wait.
 Missing controls, empty pools and stale page reports cannot pass.
 
-In `uia.json`, `checks` records the rebound address and release counts.
+Only after both checks pass does the probe call `GetItem(0, 0)` on that
+same pattern. A returned cell fails the test. The WinUI bridge may already
+be gone, so this call alone also permits a COM `E_FAIL` (`0x80004005`).
+Any other COM error fails the test. An `E_FAIL` during a live lookup or
+either release check also fails the test.
+
+In `uia.json`, `checks` records the rebound address, tree removal, native
+counts and stale lookup result (including the HRESULT for `E_FAIL`) per page.
 `samples` records the fixture process's private bytes, working set in bytes
 and handle count at baseline and at the mounted, scrolled and released
 stages of each page. Compare the first and last cycles under the same
