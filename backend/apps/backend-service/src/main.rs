@@ -12,7 +12,7 @@
 //!
 //! # 退出与清理（三平台）
 //!
-//! Ctrl-C、Unix `SIGTERM`（Linux 上也可能来自 `PR_SET_PDEATHSIG`）与父进程消失三条
+//! Ctrl-C、Unix `SIGTERM`（Linux 上也可能来自 `PR_SET_PDEATHSIG`）、父进程消失和 Windows 启动方事件
 //! 触发路径都汇入 [`shutdown_signal`]。停止监听时释放 Unix socket，关闭会话之后
 //! 释放本进程发布的端点文件。两条路径都在各自的所有权锁内核对文件身份。
 //!
@@ -24,7 +24,7 @@
 //!   `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`，把后端放进该 Job）；
 //! - 被 `TerminateProcess` 之后残留的端点文件也由前端删除，或由前端凭文件中的 pid
 //!   判活后当作残留忽略；
-//! - 后端保证的是：只要它还在运行且收到了可捕获的退出信号（Ctrl-C、父进程消失），
+//! - 后端保证的是：只要它还在运行且收到了可捕获的退出信号（Ctrl-C、父进程消失、启动方事件），
 //!   就一定走同一条清理路径。详见 `docs/decisions/0002-local-ipc-transport.md` 附记。
 //!
 //! # 端点描述文件路径
@@ -33,6 +33,9 @@
 //! （Unix 兼容口径）、默认运行时目录。Windows 没有 `XDG_RUNTIME_DIR`，前端应始终
 //! 显式传 `--endpoint-file`，让「后端写哪儿」和「前端读哪儿」来自同一个参数，
 //! 而不是依赖两套约定恰好一致。
+
+#[cfg(windows)]
+mod shutdown_event;
 
 use std::ffi::OsString;
 use std::io::Write as _;
@@ -103,6 +106,19 @@ struct Cli {
     /// 无条件设置 `PR_SET_PDEATHSIG` 会被误杀。
     #[arg(long, value_name = "PID", hide = true)]
     parent_pid: Option<u32>,
+
+    #[cfg(windows)]
+    #[arg(long, hide = true, requires = "parent_pid", value_parser = parse_shutdown_event)]
+    shutdown_event: Option<usize>,
+}
+
+#[cfg(windows)]
+fn parse_shutdown_event(text: &str) -> std::result::Result<usize, &'static str> {
+    if !text.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err("Expected an unsigned decimal shutdown event handle");
+    }
+    text.parse()
+        .map_err(|_| "Expected an unsigned decimal shutdown event handle")
 }
 
 #[tokio::main]
@@ -151,6 +167,15 @@ async fn main() -> ExitCode {
 }
 
 async fn run(cli: Cli) -> Result<()> {
+    #[cfg(windows)]
+    let shutdown_event = cli
+        .shutdown_event
+        .map(|value| {
+            shutdown_event::ShutdownEvent::open(value).ok_or_else(|| {
+                Error::invalid_argument(ErrorCode::CONFIG_INVALID, "Invalid shutdown event handle")
+            })
+        })
+        .transpose()?;
     // 先注册 SIGTERM 处理器，再设置 PR_SET_PDEATHSIG：反过来会留下一个窗口期，
     // 父进程在这段时间退出时 SIGTERM 走默认处置（立刻终止），来不及清理。
     let signals = Signals::register();
@@ -259,7 +284,12 @@ async fn run(cli: Cli) -> Result<()> {
             reap_mcp.await;
             result
         }
-        reason = shutdown_signal(signals, parent) => {
+        reason = shutdown_signal(
+            signals,
+            parent,
+            #[cfg(windows)]
+            shutdown_event,
+        ) => {
             reason.log();
             let _ = stop_grpc.send(());
             // gRPC requests can still be draining. Start MCP cleanup on the
@@ -431,22 +461,28 @@ impl Signals {
     }
 }
 
-/// 退出触发原因。三条路径的**作用完全相同**，保留这个枚举只为日志措辞。
+/// 退出触发原因。各路径的**作用完全相同**，保留这个枚举只为日志措辞。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ShutdownReason {
     /// Ctrl-C（Windows 控制台对应 `CTRL_C_EVENT`）。
     Interrupt,
     /// Unix `SIGTERM`（Linux 上也可能来自 `PR_SET_PDEATHSIG`）。
+    #[cfg(not(windows))]
     Terminate,
     /// 前端父进程消失。
     ParentGone(u32),
+    #[cfg(windows)]
+    LauncherEvent,
 }
 
 impl ShutdownReason {
     /// 记录触发原因；不参与清理逻辑本身。
     fn log(self) {
         match self {
+            #[cfg(windows)]
+            Self::LauncherEvent => tracing::info!("Received launcher shutdown event. Exiting"),
             Self::Interrupt => tracing::info!("Received Ctrl-C. Exiting"),
+            #[cfg(not(windows))]
             Self::Terminate => tracing::info!("Received SIGTERM. Exiting"),
             Self::ParentGone(pid) => {
                 tracing::warn!(
@@ -458,10 +494,11 @@ impl ShutdownReason {
     }
 }
 
-/// 等待停机触发；三条分支返回同一个 [`ShutdownReason`]，作用完全相同。
+/// 等待停机触发；各分支返回 [`ShutdownReason`]，作用完全相同。
 async fn shutdown_signal(
     signals: Signals,
     parent: sqarvo_parent_watch::Installed,
+    #[cfg(windows)] shutdown_event: Option<shutdown_event::ShutdownEvent>,
 ) -> ShutdownReason {
     let ctrl_c = async {
         if let Err(error) = tokio::signal::ctrl_c().await {
@@ -469,14 +506,43 @@ async fn shutdown_signal(
         }
     };
 
+    #[cfg(windows)]
+    let platform_signal = {
+        let _ = signals;
+        wait_shutdown_event(shutdown_event)
+    };
+    #[cfg(not(windows))]
+    let platform_signal = async {
+        wait_terminate(signals).await;
+        ShutdownReason::Terminate
+    };
+
     tokio::select! {
         () = ctrl_c => ShutdownReason::Interrupt,
-        () = wait_terminate(signals) => ShutdownReason::Terminate,
+        reason = platform_signal => reason,
         pid = sqarvo_parent_watch::wait_until_gone(parent) => ShutdownReason::ParentGone(pid),
     }
 }
 
+#[cfg(windows)]
+async fn wait_shutdown_event(event: Option<shutdown_event::ShutdownEvent>) -> ShutdownReason {
+    if let Some(event) = event {
+        loop {
+            match event.is_signaled() {
+                Some(true) => return ShutdownReason::LauncherEvent,
+                Some(false) => tokio::time::sleep(Duration::from_millis(50)).await,
+                None => {
+                    tracing::warn!("Failed to wait for launcher shutdown event");
+                    break;
+                }
+            }
+        }
+    }
+    std::future::pending().await
+}
+
 /// 等待 SIGTERM；注册失败时永不返回（其余退出路径仍然有效）。
+#[cfg(not(windows))]
 async fn wait_terminate(signals: Signals) {
     #[cfg(unix)]
     match signals.terminate {
@@ -543,6 +609,7 @@ mod tests {
 
     #[test]
     fn shutdown_reasons_are_distinct_and_keep_parent_pid() {
+        #[cfg(not(windows))]
         assert_ne!(ShutdownReason::Interrupt, ShutdownReason::Terminate);
         assert_eq!(
             ShutdownReason::ParentGone(4321),
