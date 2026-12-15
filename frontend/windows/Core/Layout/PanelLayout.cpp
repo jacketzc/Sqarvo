@@ -7,14 +7,19 @@ namespace sqarvo::layout {
 
 PanelLayout::PanelLayout(Metrics compact, std::optional<Preferences> saved)
     : metrics_(compact),
-      defaults_{compact.panels[0].preferred, compact.panels[1].preferred},
-      preferences_(saved.value_or(Preferences{defaults_}))
+      preferences_(saved.value_or(Preferences{}))
 {
 }
 
 void PanelLayout::resize(int content_width, Metrics tier)
 {
-    width_ = std::max(0, content_width);
+    content_width = std::max(0, content_width);
+    // Repeated size notifications keep the exact drag allocation in this tier.
+    // A real size or tier change reapplies the normalized preference.
+    if (content_width == width_ && tier == metrics_) {
+        return;
+    }
+    width_ = content_width;
     metrics_ = tier;
     solve();
 }
@@ -22,11 +27,11 @@ void PanelLayout::resize(int content_width, Metrics tier)
 int PanelLayout::preferred(std::size_t panel) const
 {
     const auto limits = metrics_.panels[panel];
-    const int saved = preferences_.widths[panel];
-    if (saved == defaults_[panel]) {
+    const auto saved = preferences_.widths[panel];
+    if (!saved) {
         return limits.preferred;
     }
-    return static_cast<int>(std::clamp(std::round(saved * metrics_.scale),
+    return static_cast<int>(std::clamp(std::round(*saved * metrics_.scale),
         static_cast<double>(limits.minimum), static_cast<double>(limits.maximum)));
 }
 
@@ -83,7 +88,7 @@ void PanelLayout::reset_width(Panel panel)
 {
     const auto index = static_cast<std::size_t>(panel);
     if (allocation_.panels[index] > 0) {
-        preferences_.widths[index] = defaults_[index];
+        preferences_.widths[index].reset();
         solve();
     }
 }

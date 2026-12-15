@@ -8,7 +8,7 @@ using namespace sqarvo::layout;
 namespace {
 // Synthetic logical metrics exercise the contract independently of catalog values.
 constexpr Metrics compact{{{30, 20, 60}, {40, 25, 70}}, 100, 2, 5, 1.0};
-constexpr Metrics large{{{45, 30, 90}, {60, 38, 105}}, 150, 3, 8, 1.5};
+constexpr Metrics large{{{47, 30, 90}, {60, 38, 105}}, 150, 3, 8, 1.5};
 
 void check(bool passed, const char* step)
 {
@@ -46,9 +46,10 @@ int main()
     check(layout.allocation() == Allocation{{0, 40}, 100}, "explicit show takes priority");
     layout.resize(164, compact);
     check(layout.allocation() == Allocation{{30, 30}, 100}, "normal priority returns");
+    const auto untouched = layout.preferences();
     layout.drag(Panel::Inspector, 70);
     check(layout.allocation() == Allocation{{20, 40}, 100}, "drag retains opposite visible panel");
-    check(layout.preferences().widths[0] == 30, "drag preserves opposite preference");
+    check(layout.preferences().widths[0] == untouched.widths[0], "drag preserves opposite preference");
     layout.resize(300, compact);
     layout.drag(Panel::Inspector, 53);
     const auto saved = layout.preferences();
@@ -72,5 +73,43 @@ int main()
     check(layout.allocation().panels[1] == 40, "double-click resets current preference");
     layout.resize(0, compact);
     check(layout.allocation() == Allocation{}, "empty content allocation");
+    PanelLayout custom(compact);
+    custom.resize(300, compact);
+    custom.drag(Panel::Navigation, 30);
+    PanelLayout restored(compact, custom.preferences());
+    restored.resize(400, large);
+    check(restored.allocation().panels[0] == 45, "saved custom width equal to compact default");
+    restored.reset_width(Panel::Navigation);
+    check(restored.allocation().panels[0] == 47, "reset uses explicit tier default");
+    PanelLayout reset_restored(compact, restored.preferences());
+    reset_restored.resize(400, large);
+    check(reset_restored.allocation().panels[0] == 47, "reset survives preference round trip");
+
+    // Snapshots of the three tiers in docs/ui-specification/metrics.toml.
+    constexpr Metrics real_compact{{{260, 180, 500}, {280, 220, 600}}, 600, 6, 24, 1.0};
+    constexpr Metrics comfortable{{{325, 225, 625}, {350, 275, 750}}, 750, 8, 30, 1.25};
+    constexpr Metrics real_large{{{390, 270, 750}, {420, 330, 900}}, 900, 9, 36, 1.5};
+    for (const auto tier : {real_compact, comfortable, real_large}) {
+        PanelLayout boundary(real_compact);
+        const int limit = tier.workspace_target + tier.panels[0].preferred
+            + tier.panels[1].minimum + 2 * tier.handle;
+        boundary.resize(limit, tier);
+        check(boundary.allocation().panels[1] == tier.panels[1].minimum, "real tier inspector at minimum");
+        boundary.resize(limit - 1, tier);
+        check(boundary.allocation().panels[1] == 0, "real tier inspector folds below minimum");
+        boundary.resize(limit + tier.recovery - 1, tier);
+        check(boundary.allocation().panels[1] == 0, "real tier inspector waits for margin");
+        boundary.resize(limit + tier.recovery, tier);
+        check(boundary.allocation().panels[1] > 0, "real tier inspector recovers at margin");
+    }
+    PanelLayout drag_boundary(real_compact);
+    drag_boundary.resize(1368, comfortable);
+    check(drag_boundary.allocation() == Allocation{{325, 277}, 750}, "comfortable before drag");
+    drag_boundary.drag(Panel::Navigation, 327);
+    check(drag_boundary.preferences().widths[0] == 262, "drag persists rounded Compact width");
+    drag_boundary.resize(1368, comfortable);
+    check(drag_boundary.allocation() == Allocation{{327, 275}, 750}, "same inputs preserve drag allocation");
+    drag_boundary.resize(1369, comfortable);
+    check(drag_boundary.allocation() == Allocation{{328, 275}, 750}, "changed width applies normalized preference");
     std::cout << "shell.layout contract checks passed\n";
 }

@@ -11,6 +11,7 @@ struct PanelMetrics {
     int preferred;
     int minimum;
     int maximum;
+    bool operator==(const PanelMetrics&) const = default;
 };
 
 // Supply the selected tier's sidebar/inspector, workspace_target_width,
@@ -21,10 +22,11 @@ struct Metrics {
     int handle;
     int recovery;
     double scale;
+    bool operator==(const Metrics&) const = default;
 };
 
 struct Preferences {
-    std::array<int, 2> widths; // Compact logical units
+    std::array<std::optional<int>, 2> widths{}; // Compact units, or the tier default.
     std::array<bool, 2> shown{true, true};
     bool operator==(const Preferences&) const = default;
 };
@@ -55,7 +57,6 @@ private:
     void solve();
 
     Metrics metrics_;
-    std::array<int, 2> defaults_;
     Preferences preferences_;
     int width_{};
     Allocation allocation_;
