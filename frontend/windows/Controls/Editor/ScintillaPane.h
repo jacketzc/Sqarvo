@@ -14,6 +14,8 @@ namespace sqarvo::editor
 
         void Layout(RECT bounds, bool visible) noexcept;
         bool Focus() noexcept;
+        bool NeedsFocusRestore() const noexcept;
+        void RestoreFocus(bool xamlOwnsFocus) noexcept;
         void ResetColors() noexcept;
         void SetColors(COLORREF background, COLORREF foreground, COLORREF accent) noexcept;
 
@@ -32,5 +34,6 @@ namespace sqarvo::editor
         RECT bounds_{};
         bool visible_{};
         bool restoreFocus_{};
+        bool focusedBeforeDeactivation_{};
     };
 }

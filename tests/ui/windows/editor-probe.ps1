@@ -124,6 +124,12 @@ public static class EditorProbe {
             Start-Sleep -Milliseconds 50
         } while ($timer.ElapsedMilliseconds -lt 3000)
         if ([EditorProbe]::GetForegroundWindow() -ne $root) { $script:code = 3 }
+        if ([EditorProbe]::GetForegroundWindow() -eq $root) {
+            $focused = [Windows.Automation.AutomationElement]::FocusedElement
+            if ($focused -and $focused.Current.ProcessId -eq $AppProcessId) {
+                throw "The launched editor did not acquire focus. App focus type: $($focused.Current.ControlType.ProgrammaticName)."
+            }
+        }
         throw 'The launched editor did not acquire foreground keyboard focus.'
     }
 

@@ -17,6 +17,7 @@ namespace winrt::Sqarvo::implementation
         Microsoft::UI::Xaml::XamlRoot::Changed_revoker rootChanged_;
         bool active_{};
         bool initialFocus_{true};
+        bool focusRestoreQueued_{};
     };
 }
 

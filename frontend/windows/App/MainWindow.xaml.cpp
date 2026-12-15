@@ -5,6 +5,8 @@
 
 #include <microsoft.ui.xaml.window.h>
 #include <winrt/Microsoft.UI.Xaml.Media.h>
+#include <winrt/Microsoft.UI.Xaml.Input.h>
+#include <winrt/Microsoft.UI.Dispatching.h>
 #include <cmath>
 #include <optional>
 
@@ -117,6 +119,28 @@ namespace winrt::Sqarvo::implementation
         editor_->Layout(bounds, true);
         if (initialFocus_ && active_)
             initialFocus_ = !editor_->Focus();
+
+        if (!active_ || focusRestoreQueued_ || !editor_->NeedsFocusRestore())
+            return;
+
+        // Let WinUI finish activation and its own focus routing first.
+        focusRestoreQueued_ = DispatcherQueue().TryEnqueue(
+            Microsoft::UI::Dispatching::DispatcherQueuePriority::Low, [weak = get_weak()]
+            {
+                if (auto self = weak.get())
+                {
+                    self->focusRestoreQueued_ = false;
+                    if (!self->editor_ || !self->active_ || !self->editor_->NeedsFocusRestore())
+                        return;
+
+                    const auto viewport = self->EditorViewport();
+                    if (const auto root = viewport.XamlRoot())
+                    {
+                        const auto focused = xaml::Input::FocusManager::GetFocusedElement(root);
+                        self->editor_->RestoreFocus(focused && focused != root.Content() && focused != viewport);
+                    }
+                }
+            });
     }
 
     void MainWindow::ApplyEditorTheme()

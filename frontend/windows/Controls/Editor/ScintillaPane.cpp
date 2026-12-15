@@ -236,14 +236,25 @@ namespace sqarvo::editor
                 clipped.right - clipped.left, clipped.bottom - clipped.top, SWP_NOACTIVATE | SWP_SHOWWINDOW))
                 bounds_ = clipped;
         }
-        if (restoreFocus_ && GetForegroundWindow() == parent_)
-        {
-            const auto focused = GetFocus();
-            if (focused && focused != parent_ && focused != child_)
-                restoreFocus_ = false;
-            else if (Focus())
-                restoreFocus_ = false;
-        }
+    }
+
+    bool ScintillaPane::NeedsFocusRestore() const noexcept
+    {
+        return restoreFocus_ && visible_ && child_ && parent_ && IsWindowVisible(child_) &&
+            !IsIconic(parent_) && GetForegroundWindow() == parent_;
+    }
+
+    void ScintillaPane::RestoreFocus(bool xamlOwnsFocus) noexcept
+    {
+        if (!NeedsFocusRestore())
+            return;
+
+        const auto focused = GetFocus();
+        restoreFocus_ = false;
+        // WinUI may park native focus on its input site during activation.
+        // The standalone window has no other native content to reclaim focus from.
+        if (!xamlOwnsFocus && (!focused || focused == parent_ || IsChild(parent_, focused)))
+            Focus();
     }
 
     bool ScintillaPane::Focus() noexcept
@@ -262,12 +273,20 @@ namespace sqarvo::editor
             RemoveWindowSubclass(window, ParentProc, id);
             pane->parent_ = nullptr;
         }
+        else if (message == WM_ACTIVATE)
+        {
+            pane->focusedBeforeDeactivation_ =
+                LOWORD(first) == WA_INACTIVE && (pane->focusedBeforeDeactivation_ ||
+                    (pane->child_ && GetFocus() == pane->child_));
+        }
         else if ((message == WM_SYSCOMMAND && (first & 0xfff0) == SC_MINIMIZE) ||
             (message == WM_SHOWWINDOW && !first) ||
-            (message == WM_ACTIVATE && LOWORD(first) == WA_INACTIVE))
+            (message == WM_SIZE && first == SIZE_MINIMIZED))
         {
-            if (pane->child_ && GetFocus() == pane->child_)
-                pane->restoreFocus_ = true;
+            pane->restoreFocus_ |= pane->focusedBeforeDeactivation_ ||
+                (pane->child_ && GetFocus() == pane->child_);
+            if (message == WM_SIZE)
+                pane->ApplyLayout();
         }
         else if (message == WM_SIZE)
         {
@@ -285,6 +304,10 @@ namespace sqarvo::editor
         if (message == WM_KILLFOCUS)
         {
             auto* pane = state->pane;
+            const auto next = reinterpret_cast<HWND>(first);
+            if (pane->parent_)
+                pane->focusedBeforeDeactivation_ =
+                    !next || (next != pane->parent_ && !IsChild(pane->parent_, next));
             if (pane->parent_ && (IsIconic(pane->parent_) || !IsWindowVisible(pane->parent_)))
                 pane->restoreFocus_ = true;
         }
