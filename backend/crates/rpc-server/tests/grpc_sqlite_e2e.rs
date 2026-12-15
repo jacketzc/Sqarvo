@@ -1,17 +1,19 @@
-//! SQLite gRPC 端到端测试（M2 #15）：真实 UDS + 临时 SQLite 库。
+//! SQLite gRPC 端到端测试（M2 #15）：Unix 使用 UDS，Windows 使用回环 TCP。
 //!
 //! 这些用例证明「传输 → 认证 → 服务 → 会话管理 → 驱动 → SQLite」整条链路连通，
 //! 而不只是各层单元测试通过。全部使用临时目录与合成数据，不依赖网络或外部数据库。
 //!
 //! 失败时的定位方式：每个 RPC 都经 [`stage`] 包装，panic 信息里带有阶段名与 gRPC 状态码。
 
-#![cfg(unix)]
+#![cfg(any(unix, windows))]
 
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+#[cfg(unix)]
 use http::Uri;
+#[cfg(unix)]
 use hyper_util::rt::TokioIo;
 use sqarvo_common::ErrorCode;
 use sqarvo_connection::SessionManager;
@@ -31,19 +33,24 @@ use sqarvo_rpc_server::proto::services::v1::{
 };
 use sqarvo_rpc_server::{LocalListener, PROTOCOL_VERSION, Services, serve};
 use tempfile::TempDir;
+#[cfg(unix)]
 use tokio::net::UnixStream;
 use tokio::sync::oneshot;
 use tonic::transport::{Channel, Endpoint};
 use tonic::{Code, Request, Status};
+#[cfg(unix)]
 use tower::service_fn;
 
 /// 取消生效的验收上限。
 const CANCEL_DEADLINE: Duration = Duration::from_secs(2);
 
-/// 端到端测试服务：真实 UDS、真实 SQLite 文件、可观测的会话与查询登记表。
+/// 端到端测试服务：真实本地传输、临时 SQLite 文件、可观测的会话与查询登记表。
 struct E2eServer {
     dir: Option<TempDir>,
+    #[cfg(unix)]
     socket: PathBuf,
+    #[cfg(windows)]
+    address: std::net::SocketAddr,
     database: PathBuf,
     token: AuthToken,
     sessions: Arc<SessionManager>,
@@ -55,6 +62,7 @@ struct E2eServer {
 impl E2eServer {
     fn start() -> Self {
         let dir = tempfile::tempdir().expect("创建临时目录");
+        #[cfg(unix)]
         let socket = dir.path().join("backend.sock");
         let database = dir.path().join("e2e.db");
         let token = AuthToken::generate();
@@ -79,7 +87,13 @@ impl E2eServer {
         );
         let services = services.with_profile_store(sqarvo_local_store::ProfileStore::new(&paths));
 
+        #[cfg(unix)]
         let listener = LocalListener::bind_unix(&socket).expect("绑定 UDS");
+        #[cfg(windows)]
+        let listener = LocalListener::bind_tcp((std::net::Ipv4Addr::LOCALHOST, 0).into())
+            .expect("绑定本机动态端口");
+        #[cfg(windows)]
+        let address = listener.tcp_addr().expect("读取实际端口");
         let (shutdown, receiver) = oneshot::channel();
         let handle = tokio::spawn(serve(listener, token.clone(), services, async move {
             let _ = receiver.await;
@@ -87,7 +101,10 @@ impl E2eServer {
 
         Self {
             dir: Some(dir),
+            #[cfg(unix)]
             socket,
+            #[cfg(windows)]
+            address,
             database,
             token,
             sessions,
@@ -105,6 +122,17 @@ impl E2eServer {
         }
     }
 
+    #[cfg(windows)]
+    async fn channel(&self) -> Channel {
+        Endpoint::from_shared(format!("http://{}", self.address))
+            .expect("回环端点")
+            .connect_timeout(Duration::from_secs(5))
+            .connect()
+            .await
+            .expect("连接回环 TCP")
+    }
+
+    #[cfg(unix)]
     async fn channel(&self) -> Channel {
         let path = self.socket.clone();
         Endpoint::from_static("http://[::]:50051")
@@ -127,10 +155,11 @@ impl E2eServer {
             .expect("服务任务未 panic");
         joined.expect("服务正常退出");
 
-        assert!(
-            UnixStream::connect(&self.socket).await.is_err(),
-            "服务停止后不应再接受连接"
-        );
+        #[cfg(unix)]
+        let closed = UnixStream::connect(&self.socket).await.is_err();
+        #[cfg(windows)]
+        let closed = tokio::net::TcpStream::connect(self.address).await.is_err();
+        assert!(closed, "服务停止后不应再接受连接");
 
         let dir = self.dir.take().expect("临时目录只取一次");
         let root = dir.path().to_path_buf();
@@ -189,9 +218,16 @@ fn error_code_of(status: &Status) -> Option<&str> {
 /// Cancel → Close → Disconnect，并验证会话与查询登记归零。
 #[tokio::test]
 #[allow(clippy::too_many_lines)] // 端到端用例按阶段顺序串行验证，拆分会丢失链路顺序
-async fn sqlite_lifecycle_over_uds() {
+async fn sqlite_lifecycle_over_local_ipc() {
     let server = E2eServer::start();
     let channel = server.channel().await;
+    let mut anonymous = SystemServiceClient::new(channel.clone());
+    let denied = anonymous
+        .get_version(Empty {})
+        .await
+        .expect_err("未认证调用必须被拒绝");
+    assert_eq!(denied.code(), Code::Unauthenticated);
+    drop(anonymous);
     let mut system =
         SystemServiceClient::with_interceptor(channel.clone(), auth(server.token.clone()));
     let mut connections =
@@ -407,6 +443,45 @@ async fn sqlite_lifecycle_over_uds() {
         .expect_err("会话已断开");
     assert_eq!(after_disconnect.code(), Code::NotFound);
 
+    server.stop().await;
+}
+
+/// 验证独立 C++ 客户端与真实 Rust 服务互通。仅显式运行，令牌只经子进程的匿名管道传递。
+#[cfg(windows)]
+#[tokio::test]
+#[ignore = "requires SQARVO_RPC_SMOKE_EXE pointing to the freshly built Windows C++ client"]
+async fn windows_cpp_sqlite_client() {
+    use std::process::Stdio;
+    use tokio::io::AsyncWriteExt;
+
+    let executable = PathBuf::from(std::env::var_os("SQARVO_RPC_SMOKE_EXE").expect("客户端路径"));
+    assert!(executable.is_absolute() && executable.is_file());
+    let server = E2eServer::start();
+    let mut child = tokio::process::Command::new(executable)
+        .arg(&server.database)
+        .current_dir(server.dir.as_ref().expect("临时目录").path())
+        .stdin(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .expect("启动原生客户端");
+    let mut input = child.stdin.take().expect("匿名管道");
+    input
+        .write_all(format!("{}\n", server.address.port()).as_bytes())
+        .await
+        .expect("传递回环端口");
+    input
+        .write_all(server.token.expose().as_bytes())
+        .await
+        .expect("传递测试服务令牌");
+    input.write_all(b"\n").await.expect("结束握手");
+    drop(input);
+    let status = tokio::time::timeout(Duration::from_secs(60), child.wait())
+        .await
+        .expect("原生客户端超时")
+        .expect("等待原生客户端");
+    assert!(status.success(), "客户端返回 {status}");
+    assert_eq!(server.sessions.active_count().await, 0, "会话未释放");
+    assert_eq!(server.queries.active(), 0, "查询登记未清空");
     server.stop().await;
 }
 
@@ -831,7 +906,7 @@ async fn set_session_context_shares_catalog_switch_semantics() {
 /// `complete` 的查询级语义（某个结果集读完不等于查询结束）、读完即释放。
 #[tokio::test]
 #[allow(clippy::too_many_lines)] // 连接→脚本→逐语句取数→释放→断连是一条不可拆分的链路
-async fn multi_statement_script_over_uds() {
+async fn multi_statement_script_over_local_ipc() {
     let server = E2eServer::start();
     let channel = server.channel().await;
     let mut connections =
@@ -1058,7 +1133,7 @@ async fn multi_statement_script_over_uds() {
 /// 普通单语句错误不得携带这两个键。
 #[tokio::test]
 #[allow(clippy::too_many_lines)] // 失败定位→副作用核对→恢复是一条完整验收链路
-async fn script_failure_position_metadata_over_uds() {
+async fn script_failure_position_metadata_over_local_ipc() {
     let server = E2eServer::start();
     let channel = server.channel().await;
     let mut connections =
@@ -1172,7 +1247,7 @@ async fn script_failure_position_metadata_over_uds() {
 /// #187：脚本缓冲超预算经 gRPC——`ResourceExhausted` + `query.script_too_large` +
 /// 失败位置 metadata；文案建议拆分脚本或加 LIMIT。
 #[tokio::test]
-async fn script_row_budget_metadata_over_uds() {
+async fn script_row_budget_metadata_over_local_ipc() {
     let server = E2eServer::start();
     let channel = server.channel().await;
     let mut connections =
@@ -1545,7 +1620,7 @@ async fn file_execution_settles_without_rows_or_cursor() {
 
 #[tokio::test]
 #[allow(clippy::too_many_lines)] // One physical database and session are observed across the checks.
-async fn sqlite_whole_table_action_over_uds() {
+async fn sqlite_whole_table_action_over_local_ipc() {
     use sqarvo_rpc_server::proto::services::v1::{
         BeginTransactionRequest, ExecuteTableActionRequest, ObjectKind, ObjectRef, TableAction,
         TransactionRef, table_data_service_client::TableDataServiceClient,

@@ -71,7 +71,7 @@
 
 | 完成标准 | 证据 |
 |---|---|
-| 真实 gRPC 客户端完成 SQLite 查询与分批拉取 | `sqarvo-rpc-server/tests/grpc_sqlite_e2e.rs::sqlite_lifecycle_over_uds`：真实 UDS + 临时库，7 行按每批 3 行拉成 3 批并逐值校验 |
+| 真实 gRPC 客户端完成 SQLite 查询与分批拉取 | `sqarvo-rpc-server/tests/grpc_sqlite_e2e.rs::sqlite_lifecycle_over_local_ipc`：Unix 使用 UDS，Windows 使用回环 TCP，临时库 7 行按每批 3 行拉成 3 批并逐值校验 |
 | 取消 2 秒内生效且幂等 | `::cancel_interrupts_running_fetch_within_deadline`：取批进行中 `Cancel`，实测耗时断言 `< 2s`，重复取消仍成功；错误码 `query.cancelled` |
 | 断开连接后会话/查询计数归零 | 每个 e2e 用例结束时断言 `SessionManager::active_count() == 0` 且 `QueryRegistry::active() == 0` |
 | CI 运行 SQLite 测试 | 作业 `41786163030`（commit 98c57a6）成功；显式步骤输出 `type_mapping` 12 用例、`grpc_sqlite_e2e` 3 用例全部通过，无 ignored/skipped |
