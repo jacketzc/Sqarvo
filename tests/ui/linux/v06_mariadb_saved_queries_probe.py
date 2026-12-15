@@ -6,7 +6,7 @@ import subprocess
 import adapter as A
 import ops
 from test_40_table_design import object_menu
-from test_49_saved_queries import _button, _name, _queries, _select_query
+from test_49_saved_queries import _button, _name, _queries, _query_action
 
 
 CATALOG_A = "v06_first"
@@ -99,8 +99,7 @@ def test_mariadb_saved_queries_follow_verified_catalog_and_original_endpoint(ui_
     _connected(frame, original)
     _catalog(frame, CATALOG_B)
     queries = _queries(frame)
-    _select_query(queries, "V06 server A second")
-    _button(queries, "打开查询")
+    _query_action(frame, queries, "V06 server A second", "打开查询")
     A.wait_until(lambda: ops.query_tab_names(frame), 15, "reopen saved query")
     page = ops.active_query_page(frame, ops.query_tab_names(frame)[-1])
     assert A.text_value(ops.editor(page)) == "SELECT DATABASE()"
@@ -108,8 +107,7 @@ def test_mariadb_saved_queries_follow_verified_catalog_and_original_endpoint(ui_
     assert ops.wait_query_done(page) == [["1", CATALOG_B]]
     _catalog(frame, CATALOG_B)
     queries = _queries(frame)
-    _select_query(queries, "V06 server A second")
-    _button(queries, "删除查询")
+    _query_action(frame, queries, "V06 server A second", "删除查询")
     _button(A.wait_dialog(inst.app, "删除查询"), "删除")
     A.find_one(queries, name="此数据库暂无已保存查询。", timeout=15)
 

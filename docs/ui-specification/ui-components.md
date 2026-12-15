@@ -1474,12 +1474,12 @@ kind `container` · status `active` · parent `inspector.object.info`
 - 样式：槽位 `inspector`；尺寸 `font_data_cell`、`font_weight_ui`、`gap_md`、`gap_sm`、`gap_xs`、`radius_sm`；颜色 `sqarvo_frame`
 - 无障碍：可访问名「触发器 DDL」
 - 原生控件：gtk:GtkStack + GtkSourceView
-- 同步：Linux done（隔离用例 test_14_inspector_no_cache.py 验证复用只读面板中的真实触发器原文、复制、隔离及重试。）
+- 同步：Linux done（隔离用例 test_14_inspector_no_cache.py 验证复用只读面板中的真实触发器原文、复制、隔离及重试。 test_trigger_ddl_view_copy_and_object_isolation 断言触发器缩进、原文复制和切换隔离。）
 - 实现备注：使用同一紧凑工具栏、来源标题与带边框的只读编辑器。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| load | 已明确请求当前 SQLite 或 MariaDB 触发器的 DDL | 复用具有公共只读 SQL 编辑器的 DDL 面板显示数据库原文和所属触发器。切换对象或离开正文使在途结果失效。 | `src/ddl.rs::DdlPanel::show_trigger` |
+| load | 已明确请求当前 SQLite 或 MariaDB 触发器的 DDL | 复用公共只读 DDL 面板，分行显示触发时机、所属表和缩进后的正文。切换对象或离开正文使在途结果失效。 | `src/ddl.rs::DdlPanel::show_trigger` |
 
 ### `inspector.object.info.trigger_ddl.copy` 复制触发器 DDL
 
@@ -1557,8 +1557,8 @@ kind `container` · status `active` · parent `inspector.object.info`
 kind `container` · status `active` · parent `inspector.object`
 
 - 样式：槽位 `inspector`；尺寸 `font_data_cell`、`font_weight_ui`、`font_weight_cell`、`gap_md`、`gap_sm`、`gap_xs`；颜色 `sqarvo_separator`
-- 同步：Linux done（test_14_inspector_no_cache.py::test_phase4_info_detail_and_ddl_snapshot 验证原文与 SQLite 独立读取一致，只读复制。 PostgreSQL 隔离 d03_postgresql_routing_probe.py 核对第二个 Database 的物化视图定义读取。）
-- 实现备注：紧凑工具栏显示当前定义标题与两个操作符号，用细线与正文分隔。只读 GtkSourceView 使用与 SQL 工作区相同的正文字号，保留语法高亮、选择、横纵滚动和 Ctrl+C。数据库原文逐字保留。加载、空响应、权限不足、不支持、对象失效和无会话分别表达。非精确结果附可靠性警告。PostgreSQL 物化视图使用同一入口查看重建定义。
+- 同步：Linux done（test_14_inspector_no_cache.py::test_phase4_info_detail_and_ddl_snapshot 验证原文与 SQLite 独立读取一致，只读复制。 PostgreSQL 隔离 d03_postgresql_routing_probe.py 核对第二个 Database 的物化视图定义读取。 test_phase4_info_detail_and_ddl_snapshot 和 test_existing_sqlite_view_shows_readonly_select_and_inspector_ddl 验证排版和复制原文。）
+- 实现备注：紧凑工具栏显示当前定义标题与两个操作符号，用细线与正文分隔。只读 GtkSourceView 与对象 DDL 对话框、快照共用等宽字号。保留语法高亮、选择和横纵滚动，Ctrl+C 复制所选排版文本。加载、空响应、权限不足、不支持、对象失效和无会话分别表达。非精确结果附可靠性警告。DDL 和 Definition 按方言分行展示表列、查询子句和存储对象正文，嵌套层级缩进四个空格。保留标识符、字面量和注释。超出分析上限或无法可靠分词时展示完整原文。PostgreSQL 物化视图使用同一入口查看重建定义。
 
 ### `inspector.object.ddl.warning` DDL 琥珀警示（exact=false）
 
@@ -1649,7 +1649,7 @@ kind `control` · status `active` · parent `inspector.object.ddl`
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| click | DDL 正文已就绪 | 只复制当前正文，不读取数据库 | `src/ddl.rs::snapshot` |
+| click | DDL 正文已就绪 | 复制排版前的完整定义，不读取数据库 | `src/ddl.rs::snapshot` |
 
 ### `inspector.object.ddl.enlarge` 扩大查看 DDL
 
@@ -1659,7 +1659,7 @@ kind `control` · status `active` · parent `inspector.object.ddl`
 - 无障碍：可访问名「扩大查看 DDL」
 - 原生控件：gtk:GtkButton
 - 同步：Linux done（test_14_inspector_no_cache.py::test_phase4_info_detail_and_ddl_snapshot 验证独立窗口、只读和零额外 RPC。）
-- 实现备注：扩大查看符号按钮保留可访问名称，提示说明操作或不可用原因。正文就绪时打开独立原生窗口，捕获当前身份、DDL 原文和可靠性警告。
+- 实现备注：扩大查看符号按钮保留可访问名称，提示说明操作或不可用原因。正文就绪时打开独立原生窗口，捕获当前身份、排版文本、DDL 原文和可靠性警告。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
@@ -1671,8 +1671,8 @@ kind `container` · status `active` · parent `inspector.object.ddl`
 
 - 样式：槽位 `inspector`；尺寸 `workspace_target_width`、`workspace_target_height`、`font_data_cell`、`font_weight_ui`、`gap_md`、`gap_xs`
 - 无障碍：可访问名「DDL 只读快照」
-- 同步：Linux done（test_14_inspector_no_cache.py::test_phase4_info_detail_and_ddl_snapshot 验证快照完整身份及切换工作区后旧身份和正文不变。）
-- 实现备注：独立原生只读窗口，支持选择、复制及关闭。对象切换、面板刷新和断连不改变已打开快照。
+- 同步：Linux done（test_14_inspector_no_cache.py::test_phase4_info_detail_and_ddl_snapshot 验证快照完整身份及切换工作区后旧身份和正文不变。 test_phase4_info_detail_and_ddl_snapshot 比对只读快照与面板排版。）
+- 实现备注：独立原生只读窗口沿用打开时的排版和字号。Ctrl+C 复制所选文本，复制 DDL 按钮复制完整原文。对象切换、面板刷新和断连不改变已打开快照。
 
 ## 对象树（`object_tree`）
 
@@ -2142,14 +2142,14 @@ kind `item` · status `active` · parent `object_tree.ctx_menu`
 
 kind `container` · status `active` · parent `object_tree.ctx_menu.commands`
 
-- 样式：槽位 `dialogs`；尺寸 `workspace_target_width`、`workspace_target_height`、`font_panel`
+- 样式：槽位 `dialogs`；尺寸 `workspace_target_width`、`workspace_target_height`、`font_data_cell`、`font_weight_ui`、`gap_md`
 - 无障碍：可访问名「查看 DDL」
 - 原生控件：gtk:AdwDialog / GtkSourceView（公共只读 SqlEditor）
-- 同步：Linux done（test_39_object_commands.py 验证 SQLite DDL 原文，s25_mariadb_objects_probe.py 验证 MariaDB 受限账号查看 DDL 的真实拒绝。 S30 test_39_object_commands.py 使用对象菜单实际读取 SQLite 原文并验证复制；test_45_view_design.py 核对原生只读 SQL 编辑器。 PostgreSQL 隔离 d03_postgresql_routing_probe.py 验证物化视图的查看 DDL 入口可用。）
+- 同步：Linux done（test_39_object_commands.py 验证 SQLite DDL 原文，s25_mariadb_objects_probe.py 验证 MariaDB 受限账号查看 DDL 的真实拒绝。 S30 test_39_object_commands.py 使用对象菜单实际读取 SQLite 原文并验证复制；test_45_view_design.py 核对原生只读 SQL 编辑器。 PostgreSQL 隔离 d03_postgresql_routing_probe.py 验证物化视图的查看 DDL 入口可用。 test_tree_and_objects_share_read_commands 核对右键查看表列缩进。test_mariadb_catalog_stored_object_commands 比对弹窗和 Inspector 的分行正文。）
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| load | 从树或 Objects 明确请求查看单个对象的 DDL。支持的种类包括 PostgreSQL 物化视图。 | 公共只读 SQL 编辑器呈现原生定义并支持选择、复制和查找。加载、无内容及读取失败保留真实状态，过期回执不展示。 | `src/object_commands.rs::Commands::view_ddl` |
+| load | 从树或 Objects 明确请求查看单个对象的 DDL。支持的种类包括 PostgreSQL 物化视图。 | 使用与 Inspector 相同字号的只读等宽 SQL 编辑器，按同一规则换行和缩进定义。支持选择、复制和查找。加载、无内容及读取失败保留真实状态，过期回执不展示。 | `src/object_commands.rs::Commands::view_ddl` |
 
 ### `object_tree.ctx_menu.commands.recovery` 结构操作恢复
 
@@ -2229,8 +2229,8 @@ kind `container` · status `active` · parent `objects_page`
 - 无障碍：可访问名「对象操作」
 - 图标：`objects.create`
 - 原生控件：gtk:GtkBox
-- 同步：Linux done（test_15_refresh_regressions.py 验证工具栏、刷新与列显隐。S27 隔离验证表作用域进入新建。test_44_schema_object_commands.py 验证结构结算和更多菜单。 S30 test_45_view_design.py 在 Views 选中源验证新建视图按钮及独立设计标签。）
-- 实现备注：左侧从高频动作进入新建表、刷新和更多操作，右侧是列显隐和对象检索。弹性留白吸收宽度变化，检索框可在首选宽度与最小宽度间收缩。动作使用查询工具栏的中性按钮表面，图文间距和圆角沿用同一套度量。表作用域按驱动能力显示新建表，视图作用域按连接能力显示新建视图。更多菜单沿用公共对象命令，提供表重命名、表删除及驱动可安全执行的视图删除。
+- 同步：Linux done（test_49_saved_queries.py 验证 Queries 的新建查询和刷新同属对象工具栏，返回 Tables 时移除查询入口。 test_15_refresh_regressions.py 验证工具栏、刷新与列显隐。S27 隔离验证表作用域进入新建。test_44_schema_object_commands.py 验证结构结算和更多菜单。 S30 test_45_view_design.py 在 Views 选中源验证新建视图按钮及独立设计标签。）
+- 实现备注：左侧依次为当前分类支持的新建操作、刷新和更多操作。右侧为对象检索，元数据分类另有列显隐。弹性留白吸收宽度变化，检索框可在首选宽度与最小宽度间收缩。动作使用查询工具栏的中性按钮表面，图文间距和圆角沿用同一套度量。表作用域按驱动能力显示新建表，视图作用域按连接能力显示新建视图。Queries 在刷新左侧显示新建查询，沿用同一新建图标和按钮。更多菜单沿用公共对象命令，提供表重命名、表删除及驱动可安全执行的视图删除。
 
 ### `objects_page.toolbar.new_table` 新建表
 
@@ -2268,11 +2268,11 @@ kind `control` · status `active` · parent `objects_page.toolbar`
 - 无障碍：可访问名「更多对象操作」
 - 图标：`workspace.more`
 - 原生控件：gtk:GtkMenuButton
-- 同步：Linux done（test_15_refresh_regressions.py 验证选中对象后出现复制名称。test_44_schema_object_commands.py 验证范围级菜单只提供当前对象逻辑，并核对事务、游标和草稿保护。）
+- 同步：Linux done（test_49_saved_queries.py 验证选中查询后可从更多对象操作重命名。 test_15_refresh_regressions.py 验证选中对象后出现复制名称。test_44_schema_object_commands.py 验证范围级菜单只提供当前对象逻辑，并核对事务、游标和草稿保护。）
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| click | 存在有效浏览范围 | 原生紧凑菜单呈现当前选择的公共命令和范围命令。选择、检索、范围或代次变化使旧命令失效。 | `src/tabs.rs::ObjectsPage::install_toolbar` |
+| click | 存在有效浏览范围 | 原生紧凑菜单呈现当前选择的公共命令和范围命令。Queries 选中一行后提供打开查询、重命名查询和删除查询，和行右键菜单一致。选择、检索、范围或代次变化使旧命令失效。 | `src/tabs.rs::ObjectsPage::install_toolbar` |
 
 ### `objects_page.filter` Objects 检索框
 
@@ -2302,13 +2302,13 @@ kind `container` · status `active` · parent `objects_page`
 - 原生控件：gtk:GtkColumnView
 - 自绘：WinUI 3 没有等价的列式表格控件：GridView 不支持「虚拟化 + 可拖列宽 + 行号列」三者组合，ItemsControl 的虚拟化不带列宽状态；这里按 Linux 同口径自绘虚拟化三列表格（§7.1）。
 - 平台差异：Linux：PostgreSQL 对象列表和行操作使用当前 Schema 的完整限定名与 Database 浏览会话。
-- 同步：Linux done（test_15_refresh_regressions.py::test_objects_sorted_visible_row_selection_and_inspector：本地排序、选择、刷新、Enter 与 RPC 增量。test_objects_filter_at_each_density_in_narrow_workspace 验证三档检索。test_38_objects_width.py 验证原生列头拖动和双击适配。 S30 test_15_refresh_regressions.py::test_sql_editor_ddl_refreshes_objects_on_reentry 验证 SQL DDL 联动单次重载。 PostgreSQL 16.16 与 18.7 的联合隔离探针从各 Schema 的 Objects 页读取同名表和视图。SQL Server 2022/2025 核对 GO 后受影响 Objects 列表更新。）
+- 同步：Linux done（test_15_refresh_regressions.py::test_objects_sorted_visible_row_selection_and_inspector：本地排序、选择、刷新、Enter 与 RPC 增量。test_objects_filter_at_each_density_in_narrow_workspace 验证三档检索。test_38_objects_width.py 验证原生列头拖动和双击适配。 S30 test_15_refresh_regressions.py::test_sql_editor_ddl_refreshes_objects_on_reentry 验证 SQL DDL 联动单次重载。 PostgreSQL 16.16 与 18.7 的联合隔离探针从各 Schema 的 Objects 页读取同名表和视图。SQL Server 2022/2025 核对 GO 后受影响 Objects 列表更新。 test_39_object_categories.py 验证单选触发器后 Enter 打开相同定义。）
 - 实现备注：GtkColumnView 复用公共网格呈现与 Rows 选择语义。初次加载和切换作用域时从空选择开始。选择以浏览会话、库、Schema、类型及名称核对。默认列序「行号 → 表名 → 类型」，列顺序固定。驱动按作用域支持的可选元数据列位于默认列后方。行号列使用 table_grid_row_number_width，固定且不可拖；表名列扩展、可拖，初值 column_width；类型列沿用 OBJECTS_KIND_COLUMN_WIDTH。Linux 复用 S11 网格的背景、行高、表头、字体、内距、分隔线和选中态。网格无独立外框，沿用页面根容器的 gap_xl 左右边距，与页首及统计信息对齐。横竖滚动条常驻可见（overlay_scrolling(false)）：把「表名」拖宽后仍能滚回行号列。切换密度时按当前档恢复列宽，保留列显隐、对象与选择，本地操作零额外 RPC。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
 | key ↑ / ↓ | 表格有焦点且已有行 | 移动网格焦点或选择，主动单选更新右侧信息面板 | `src/tabs/objects_grid.rs::ObjectsPage::install_grid_input` |
-| key Enter | 恰有一个可见的选中对象 | 打开或复用该对象的数据标签；多选时保持当前页面。 | `src/tabs/objects_grid.rs::ObjectsPage::install_grid_input` |
+| key Enter | 恰有一个可见的选中对象 | 与双击同一行一致。表和普通视图打开或复用数据标签，函数、存储过程、触发器和物化视图查看只读 DDL。多选时保持当前页面。 | `src/tabs/objects_grid.rs::ObjectsPage::install_grid_input` |
 | load | 单击库、Schema 或表分类正文，或主动点击 Tables 入口 | 列出该库的表（filter.kinds=[TABLE]）；页面自己请求，树没展开过也能看到完整列表 | `src/ui.rs:1346、src/ui.rs:1357、src/ui.rs:2093` |
 | load | 单击 Views 分组正文，或主动点击 Views 入口 | 列出该库的视图（[VIEW, MATERIALIZED_VIEW]） | `src/ui.rs:1354、src/ui.rs:1360、src/ui.rs:1366` |
 | load | 只选择连接、具体对象、辅助行或显式清除选择 | 维持已有的 Objects 浏览范围。单纯选择、程序化定位或重建不派发列表请求 | `src/ui.rs:1377、src/tabs.rs:1016` |
@@ -2340,13 +2340,13 @@ kind `row` · status `active` · parent `objects_page.table`
 
 - 样式：槽位 `workspace.content`；尺寸 `table_grid_row_height`、`table_grid_cell_padding`、`table_grid_line`、`gap_md`、`icon_box`；颜色 `sqarvo_brand_soft`、`sqarvo_brand_on_soft`、`accent_bg_color`、`accent_fg_color`；状态 hover=`sqarvo_brand_soft`、selected=`sqarvo_brand_soft`
 - 无障碍：可访问名「（行内容：行号 + 对象名 + 种类）」
-- 同步：Linux done（test_15_refresh_regressions.py::test_objects_sorted_visible_row_selection_and_inspector，按名称与类型排序，Ctrl / Shift / Ctrl+A / Esc、Enter 和 Inspector 状态；test_objects_filter_keeps_selection_and_scope_local 验证双击。）
+- 同步：Linux done（test_15_refresh_regressions.py::test_objects_sorted_visible_row_selection_and_inspector，按名称与类型排序，Ctrl / Shift / Ctrl+A / Esc、Enter 和 Inspector 状态；test_objects_filter_keeps_selection_and_scope_local 验证双击。 s25_mariadb_objects_probe.py::test_mariadb_catalog_stored_object_commands 验证双击函数、存储过程和触发器打开只读定义。）
 - 实现备注：Linux 沿用 S11 网格的悬停与选中状态，高对比度使用系统强调色与对应前景。行只由可见行创建控件（GtkColumnView 虚拟化），几百行也不卡主线程；模型里只放数据。S11 网格的单元格上下内距为零，左右内距由 table_grid_cell_padding 提供。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
 | click | 行存在 | 单击整行，Ctrl 切换当前行，Shift 选择当前排序中从锚点到目标的可见行。主动单选可沿用 Inspector 预览，多选只显示数量。 | `src/tabs/objects_grid.rs::ObjectsPage::select_row` |
-| double_click | 命中当前唯一选中且支持行浏览的对象 | 按可见对象完整身份，经公共命令打开或复用数据标签。 | `src/tabs/objects_grid.rs::ObjectsPage::install_grid_input` |
+| double_click | 命中当前唯一选中的可见对象，且当前会话支持相应命令 | 核对对象完整身份。表和普通视图打开或复用数据标签，函数、存储过程、触发器和物化视图复用「查看 DDL」对话框，不执行定义。 | `src/tabs/objects_grid.rs::ObjectsPage::install_grid_input` |
 | hover | 行存在 | 使用 S11 网格的悬停底色，已选中的行保留网格的选中状态。 | `src/theme.rs::stylesheet_for` |
 
 ### `objects_page.table.row.menu` 对象行菜单
@@ -2388,12 +2388,12 @@ kind `cell` · status `active` · parent `objects_page.table.row`
 
 - 样式：尺寸 `column_width`、`icon_box`、`gap_md`、`table_grid_cell_padding`、`table_grid_font`、`font_weight_cell`
 - 无障碍：可访问名「（行内容：图标 + 对象名）」
-- 同步：Linux done（test_38_objects_width.py::test_objects_native_column_drag_and_fit 验证可访问名称和原生列宽交互；test_39_object_categories.py 验证触发器名称、类型和菜单。）
+- 同步：Linux done（test_38_objects_width.py::test_objects_native_column_drag_and_fit 验证可访问名称和原生列宽交互；test_39_object_categories.py 验证触发器名称、类型和菜单。 test_39_object_categories.py 读取触发器名称的双击提示。）
 - 实现备注：GtkBox（图标 + Label）：图标与对象树共用 kind_icon 映射（表 view-grid、视图 view-reveal），尺寸取 icon_box；名称 xalign 0、hexpand、过长省略号。左右内距由 S11 网格的 table_grid_cell_padding 提供，图标与名称间距使用 gap_md。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| hover | 行存在 | 整格悬停显示「<名称>（<种类>）」。支持行浏览的对象附「双击打开」。 | `src/tabs.rs::ObjectsPage::new` |
+| hover | 行存在 | 整格悬停显示「<名称>（<种类>）」。支持打开数据或查看定义的对象附「双击打开」，可访问描述同步提示。 | `src/tabs.rs::ObjectsPage::new` |
 
 ### `objects_page.table.row.kind` 类型格
 
@@ -2454,14 +2454,15 @@ kind `control` · status `active` · parent `objects_page`
 
 kind `control` · status `active` · parent `objects_page`
 
-- 样式：尺寸 `font_ui`、`table_top_button`
+- 样式：尺寸 `table_grid_row_height`、`table_grid_header_height`、`table_grid_font`、`table_grid_cell_padding`、`table_grid_line`、`table_grid_row_number_width`、`column_width`
 - 无障碍：可访问名「已保存查询」
-- 原生控件：gtk:GtkListView
-- 同步：Linux done（隔离用例 test_49_saved_queries.py 与 v06_mariadb_saved_queries_probe.py 核对 SQLite 生命周期、MariaDB 同档案跨库隔离、USE 执行中禁用保存、重开回读及改址和删档案后的 SQL 保留。 SQL Server 2022/2025 打开 Database 的已保存查询。MySQL 8.0/8.4 与 PostgreSQL 16/18 验证跨库列表隔离与重开 SQL 后的原生数据库回读。）
+- 原生控件：gtk:GtkColumnView
+- 同步：Linux done（test_49_saved_queries.py 验证三列表头与行号、检索刷新、新建、双击打开、菜单重命名与删除、保留草稿和档案隔离。 隔离用例 test_49_saved_queries.py 与 v06_mariadb_saved_queries_probe.py 核对 SQLite 生命周期、MariaDB 同档案跨库隔离、USE 执行中禁用保存、重开回读及改址和删档案后的 SQL 保留。 SQL Server 2022/2025 打开 Database 的已保存查询。MySQL 8.0/8.4 与 PostgreSQL 16/18 验证跨库列表隔离与重开 SQL 后的原生数据库回读。）
+- 实现备注：与 Tables 共用原生网格、行号、图标和名称单元格及状态行样式。行号按筛选后的位置连续编号，查询名称和修改时间可调整列宽。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| load | 从已确认的数据库目标进入 Queries | 按连接档案、驱动、原服务器端点和数据库列出本地查询名称及修改时间。选择 PostgreSQL 或 SQL Server Schema 时列出所属 Database 的查询。沿用 Objects 检索和刷新。新建打开对应数据库的空白编辑器。双击或选择「打开查询」载入 SQL 并核对原数据库上下文，不执行。选中行及其右键菜单可重命名或确认删除；同名、过期或存储错误有提示，打开的编辑器保留草稿。 | `src/tabs/saved_queries.rs` |
+| load | 从已确认的数据库目标进入 Queries | 按连接档案、驱动、原服务器端点和数据库列出本地查询名称及修改时间。选择 PostgreSQL 或 SQL Server Schema 时列出所属 Database 的查询。沿用 Objects 工具栏的检索、刷新和新建查询，底部显示匹配数和总数、空态或错误。新建查询打开对应数据库的空白编辑器。双击行或选择「打开查询」载入 SQL 并核对原数据库上下文，不执行。选中行后通过更多对象操作或右键菜单可重命名或确认删除。同名、过期或存储错误有提示，打开的编辑器保留草稿。 | `src/tabs/saved_queries.rs` |
 
 ## 窗口壳与主工具条（`shell`）
 

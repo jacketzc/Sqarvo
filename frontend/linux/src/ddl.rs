@@ -1,6 +1,6 @@
 //! DDL 面板（#86）：显示 `GetDdl` 的结果。
 //!
-//! Inspector 使用同一个只读 SQL 控件展示原文、复制及在独立窗口查看快照。
+//! 对象对话框、Inspector 和快照共用只读 SQL 控件。显示排版后的定义，复制按钮保留原文。
 //! `exact = false` 的警示保留在两个显示位置。
 //!
 //! 正文只读、可选中及复制，保留原文与横纵滚动。加载、空响应、错误及不支持分别显示。
@@ -18,20 +18,9 @@ use crate::layout::{Gap, gap};
 use crate::proto::services::v1::ObjectRef;
 use crate::sql_editor::SqlEditor;
 
-fn inspector_editor() -> SqlEditor {
-    let editor = SqlEditor::new_ddl_panel();
-    let view = editor.view();
-    view.set_monospace(true);
-    view.remove_css_class("sqarvo-panel-text");
-    view.add_css_class("sqarvo-inspector-ddl-text");
-    view.set_left_margin(gap(Gap::Md));
-    view.set_right_margin(gap(Gap::Md));
-    editor
-}
-
 fn set_ddl_accessible_name(editor: &SqlEditor, exact: bool) {
     let name = l10n::t(if exact {
-        "view_design.native_definition"
+        "table_design.native_definition"
     } else {
         "inspector.synthesized_ddl_text"
     });
@@ -266,11 +255,7 @@ impl DdlPanel {
             warning.set_margin_end(gap(Gap::Lg));
             warning.add_css_class("caption");
         }
-        let editor = if plain {
-            SqlEditor::new_ddl_panel()
-        } else {
-            inspector_editor()
-        };
+        let editor = SqlEditor::new_ddl_panel();
 
         let spinner = gtk::Spinner::new();
         spinner.set_visible(false);
@@ -530,7 +515,8 @@ impl DdlPanel {
                     );
                     return;
                 }
-                self.editor.set_sql(&view.ddl);
+                self.editor
+                    .set_sql(view.formatted.as_deref().unwrap_or(&view.ddl));
                 set_ddl_accessible_name(&self.editor, view.exact);
                 let warning = if view.exact {
                     // 原文：不再写「数据库原文（DDL_SOURCE_DATABASE）」这类说明行。
@@ -664,8 +650,9 @@ impl DdlPanel {
         let copy = gtk::Button::with_label(l10n::t("inspector.copy_ddl"));
         header.pack_start(&copy);
 
-        let editor = inspector_editor();
-        editor.set_sql(&sql);
+        let editor = SqlEditor::new_ddl_panel();
+        let buffer = self.buffer();
+        editor.set_sql(&buffer.text(&buffer.start_iter(), &buffer.end_iter(), true));
         set_ddl_accessible_name(&editor, warning.is_empty());
         copy.connect_clicked(move |button| button.clipboard().set_text(&sql));
 

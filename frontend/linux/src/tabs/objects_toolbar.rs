@@ -9,7 +9,7 @@ use crate::object_commands::Command;
 
 pub(super) struct ObjectsToolbar {
     pub(super) root: gtk::Box,
-    pub(super) new_table: gtk::Button,
+    pub(super) create: gtk::Button,
     pub(super) refresh: gtk::Button,
     pub(super) more: gtk::MenuButton,
     new_icon: gtk::Image,
@@ -37,12 +37,12 @@ impl ObjectsToolbar {
         new_content.append(&new_icon);
         let new_caption = gtk::Label::new(Some(new_label));
         new_content.append(&new_caption);
-        let new_table = gtk::Button::builder().child(&new_content).build();
-        new_table.update_property(&[gtk::accessible::Property::Label(new_label)]);
+        let create = gtk::Button::builder().child(&new_content).build();
+        create.update_property(&[gtk::accessible::Property::Label(new_label)]);
 
-        new_table.set_valign(gtk::Align::Center);
-        new_table.add_css_class("query-control");
-        new_table.set_visible(false);
+        create.set_valign(gtk::Align::Center);
+        create.add_css_class("query-control");
+        create.set_visible(false);
 
         let refresh_name = Command::Refresh.label();
         let refresh_icon = gtk::Image::from_icon_name(icons::REFRESH_PAGE);
@@ -70,7 +70,7 @@ impl ObjectsToolbar {
         // the last allocated search width back into window measurement.
         let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         spacer.set_hexpand(true);
-        root.append(&new_table);
+        root.append(&create);
         root.append(&refresh);
         root.append(&more);
         root.append(&spacer);
@@ -79,7 +79,7 @@ impl ObjectsToolbar {
 
         let toolbar = Self {
             root,
-            new_table,
+            create,
             new_icon,
             new_caption,
             new_content,
@@ -107,18 +107,20 @@ impl ObjectsToolbar {
         self.more_icon.set_pixel_size(metrics.icon_box);
     }
 
-    pub(super) fn set_create_command(&self, command: Option<Command>) {
-        if let Some(command) = command {
-            let title = command.label();
+    pub(super) fn set_create_label(&self, label: Option<&str>) {
+        if let Some(title) = label {
             self.new_caption.set_text(title);
-            self.new_table
+            self.create
                 .update_property(&[gtk::accessible::Property::Label(title)]);
         }
-        self.new_table.set_visible(command.is_some());
+        self.create.set_visible(label.is_some());
     }
 
     pub(super) fn set_availability(&self, has_scope: bool, loading: bool, has_commands: bool) {
         let no_scope = l10n::t("objects_page.toolbar_no_scope");
+        self.create.set_sensitive(has_scope && !loading);
+        self.create
+            .set_tooltip_text(loading.then(|| l10n::t("objects_page.status_loading")));
         self.refresh.set_sensitive(has_scope && !loading);
         self.refresh.set_tooltip_text(Some(if !has_scope {
             no_scope

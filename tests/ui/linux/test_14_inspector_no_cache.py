@@ -121,7 +121,8 @@ def _clipboard_text():
 
 def test_phase4_info_detail_and_ddl_snapshot(ui_instance):
     """inspector.header, inspector.field, inspector.object.info, inspector.object.info.columns.row,
-    inspector.column, inspector.object.ddl, inspector.object.ddl.copy, inspector.object.ddl.enlarge.
+    inspector.column, inspector.object.ddl, inspector.object.ddl.copy, inspector.object.ddl.enlarge,
+    inspector.object.ddl.snapshot.
     """
     inst = _start(ui_instance, "insp_phase4_snapshot", "--qa-tree-open", "widgets_empty")
     frame = inst.frame()
@@ -209,7 +210,8 @@ def test_phase4_info_detail_and_ddl_snapshot(ui_instance):
         ddl = A.wait_until(lambda: _ddl_text(frame), 15, "DDL 显示")
         with sqlite3.connect(inst.db) as db:
             expected = db.execute("SELECT sql FROM sqlite_schema WHERE name='widgets'").fetchone()[0]
-        expect(ddl == expected, "DDL 与 SQLite 原文完全一致", ddl)
+        expect(ddl == "CREATE TABLE widgets (\n    id INTEGER PRIMARY KEY,\n"
+               "    name TEXT NOT NULL,\n    qty INTEGER NOT NULL\n)", "列按行缩进", ddl)
         before = _counts(inst)
         rpc_before = inst.log_text().count("[qa.rpc] dispatch ")
         A.click(button("复制 DDL"))
@@ -219,8 +221,8 @@ def test_phase4_info_detail_and_ddl_snapshot(ui_instance):
         expect(snapshot != frame, "扩大查看独立于主工作区")
         source_path = "uitest.db / main / widgets"
         A.find_one(snapshot, role_in=("label",), name=source_path, timeout=10)
-        editor = A.find_one(snapshot, role_in=("text", "entry"), name="DDL 原文", timeout=15)
-        expect(A.text_value(editor) == expected, "独立窗口捕获打开时原文")
+        editor = A.find_one(snapshot, role_in=("text", "entry"), name="原生定义", timeout=15)
+        expect(A.text_value(editor) == ddl, "独立窗口保留格式化正文")
         expect("editable" not in A.states(editor), "快照编辑器只读")
         expect(_counts(inst) == before, "复制和扩大查看不提交元数据请求")
         expect(inst.log_text().count("[qa.rpc] dispatch ") == rpc_before,
@@ -233,7 +235,7 @@ def test_phase4_info_detail_and_ddl_snapshot(ui_instance):
         A.find_one(snapshot, role_in=("label",), name=source_path, timeout=10)
         expect(A.find_window(inst.app, "DDL 只读快照") == snapshot,
                "切换主工作区对象后仍是同一个快照窗口")
-        expect(A.text_value(editor) == expected, "更换对象后，独立窗口仍显示旧对象原文")
+        expect(A.text_value(editor) == ddl, "更换对象后，快照保留原有排版")
 
 
 def test_phase4_hidden_inspector_uses_latest_tree_target(ui_instance):
@@ -640,6 +642,8 @@ def test_trigger_ddl_view_copy_and_object_isolation(ui_instance):
     object_tree.tree.row.object."""
     first = "CREATE TRIGGER trg_s4_a AFTER INSERT ON widgets BEGIN SELECT 17; END"
     second = "CREATE TRIGGER trg_s4_b AFTER INSERT ON widgets_empty BEGIN SELECT 42; END"
+    first_display = "CREATE TRIGGER trg_s4_a\nAFTER INSERT ON widgets\nBEGIN\n    SELECT 17;\nEND"
+    second_display = "CREATE TRIGGER trg_s4_b\nAFTER INSERT ON widgets_empty\nBEGIN\n    SELECT 42;\nEND"
     inst = ui_instance("inspector_trigger_ddl")
     with sqlite3.connect(inst.db) as db:
         db.execute("CREATE TRIGGER trg_s4_0 AFTER INSERT ON widgets BEGIN SELECT 8; END")
@@ -687,7 +691,7 @@ def test_trigger_ddl_view_copy_and_object_isolation(ui_instance):
                      and bool(A.query(picker, role_in=("label",), name="trg_s4_a")),
                      10, "提交非首个触发器的选择")
         A.click(view)
-        A.wait_until(lambda: first in texts(), 15, "显示 widgets 触发器的完整 SQLite 原文")
+        A.wait_until(lambda: first_display in texts(), 15, "显示带缩进的 widgets 触发器定义")
         menu = _inspector_more(panel)
         A.click(A.find_one(menu, role_in=("menu item",), name="复制名称", timeout=10))
         A.wait_until(lambda: _clipboard_text() == "trg_s4_a", 10, "More 复制正文所属的触发器")
@@ -707,7 +711,7 @@ def test_trigger_ddl_view_copy_and_object_isolation(ui_instance):
             return row and "selected" in A.states(row)
 
         A.wait_until(trigger_selected, 15, "定位选中正在显示 DDL 的触发器")
-        expect(A.nm(frame) == title and first in texts(), "定位保留工作区和触发器正文")
+        expect(A.nm(frame) == title and first_display in texts(), "定位保留工作区和触发器正文")
 
     with step("copy_and_passive_actions_have_no_rpc"):
         before = rpc_count()
@@ -728,7 +732,7 @@ def test_trigger_ddl_view_copy_and_object_isolation(ui_instance):
         A.wait_until(lambda: "pressed" in A.states(focus), 10, "进入专注模式")
         A.click(focus)
         A.wait_until(lambda: "pressed" not in A.states(focus), 10, "退出专注模式")
-        A.wait_until(lambda: first in texts(), 10, "恢复布局后仍是原触发器")
+        A.wait_until(lambda: first_display in texts(), 10, "恢复布局后仍是原触发器")
         expect(rpc_count() == before, "复制、导航过滤和布局变化新增零业务 RPC",
                (before, rpc_count()))
 
@@ -746,8 +750,8 @@ def test_trigger_ddl_view_copy_and_object_isolation(ui_instance):
             A.wait_until(lambda: "widgets_empty" in _labels(frame), 10, "切到另一个表")
         _expand_group(panel, "触发器")
         A.click(button("查看触发器 DDL"))
-        A.wait_until(lambda: second in texts(), 15, "只显示新表触发器的原文")
-        expect(first not in texts(), "旧表触发器的迟到响应未覆盖新目标")
+        A.wait_until(lambda: second_display in texts(), 15, "只显示新表触发器的定义")
+        expect(first_display not in texts(), "旧表触发器的迟到响应未覆盖新目标")
 
     with step("retry_failed_trigger_ddl"):
         A.click(button("返回表信息"))
@@ -755,10 +759,10 @@ def test_trigger_ddl_view_copy_and_object_isolation(ui_instance):
             lock.execute("BEGIN EXCLUSIVE")
             A.click(button("查看触发器 DDL"))
             retry = button("重试读取触发器 DDL")
-            expect(first not in texts() and second not in texts(), "失败时旧正文已经清除")
+            expect(first_display not in texts() and second_display not in texts(), "失败时旧正文已经清除")
         before = _counts(inst)
         A.click(retry)
-        A.wait_until(lambda: second in texts(), 15, "手动重试后恢复同一触发器正文")
+        A.wait_until(lambda: second_display in texts(), 15, "手动重试后恢复同一触发器正文")
         expect(_counts(inst) == {**before, "ddl": before["ddl"] + 1}, "重试只发一个 GetDdl")
 
 

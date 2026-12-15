@@ -1137,12 +1137,13 @@ pub struct ObjectsPage {
 
 impl ObjectsPage {
     /// Reapply the shared grid metrics and restore widths based on their source tier.
-    pub(crate) fn reapply_tier(&self, _old: crate::layout::Tier, new: crate::layout::Tier) {
+    pub(crate) fn reapply_tier(&self, old: crate::layout::Tier, new: crate::layout::Tier) {
         let metrics = crate::layout::Metrics::for_tier(new);
         self.toolbar.apply_metrics(new, &metrics);
         self.footer.set_spacing(metrics.gap_px(Gap::Sm));
         self.filter_layout.apply_metrics(&metrics);
         self.columns.reapply_tier(new);
+        self.queries.reapply_tier(old, new);
     }
 
     pub(crate) fn new() -> Rc<Self> {
@@ -1177,36 +1178,7 @@ impl ObjectsPage {
         let visible_rows = gtk::SortListModel::new(Some(filtered), None::<gtk::Sorter>);
         let selection = gtk::MultiSelection::new(Some(visible_rows.clone()));
 
-        // 行号 = 模型位置 + 1，不可拖。
-        let number_factory = gtk::SignalListItemFactory::new();
-        number_factory.connect_setup(|_, item| {
-            let Some(item) = item.downcast_ref::<gtk::ListItem>() else {
-                return;
-            };
-            item.set_child(Some(&grid_style::number_label()));
-            item.connect_position_notify(ObjectsPage::bind_row_number);
-        });
-        number_factory.connect_bind(|_, item| {
-            if let Some(item) = item.downcast_ref::<gtk::ListItem>() {
-                Self::bind_row_number(item);
-            }
-        });
-
-        // 表名列：图标 + 名称（图标与对象树同一个 `kind_icon` 映射）。
-        let name_factory = gtk::SignalListItemFactory::new();
-        name_factory.connect_setup(|_, item| {
-            let Some(item) = item.downcast_ref::<gtk::ListItem>() else {
-                return;
-            };
-            let icon = gtk::Image::new();
-            icon.set_pixel_size(crate::layout::ICON_BOX);
-            let name = grid_style::value_label();
-            name.set_hexpand(true);
-            let cell = gtk::Box::new(gtk::Orientation::Horizontal, gap(Gap::Md));
-            cell.append(&icon);
-            cell.append(&name);
-            item.set_child(Some(&cell));
-        });
+        let name_factory = Self::name_factory();
         name_factory.connect_bind(|_, item| {
             let Some(item) = item.downcast_ref::<gtk::ListItem>() else {
                 return;
@@ -1226,8 +1198,8 @@ impl ObjectsPage {
             // 图标与对象树同一个映射（`kind_icon`）：表 view-grid、视图 view-reveal。
             icon.set_icon_name(Some(kind_icon(entry.kind)));
             name.set_text(&entry.display_name);
-            cell.set_tooltip_text(Some(&crate::l10n::tf(
-                if is_browsable(entry.kind) {
+            let description = crate::l10n::tf(
+                if Self::activation_command(entry.kind).is_some() {
                     "objects_page.tooltip_open_row"
                 } else {
                     "objects_page.tooltip_row"
@@ -1236,12 +1208,14 @@ impl ObjectsPage {
                     ("name", entry.display_name.clone()),
                     ("kind", entry.kind_label().to_owned()),
                 ],
-            )));
+            );
+            cell.set_tooltip_text(Some(&description));
+            name.update_property(&[gtk::accessible::Property::Description(&description)]);
         });
 
         let grid = grid_style::view(selection.clone());
         grid.set_single_click_activate(false);
-        let columns = ObjectsColumns::new(&grid, number_factory, name_factory);
+        let columns = ObjectsColumns::new(&grid, Self::number_factory(), name_factory);
         let toolbar = ObjectsToolbar::new(&columns.button, &filter_slot);
 
         let status = gtk::Label::new(None);
@@ -1249,11 +1223,7 @@ impl ObjectsPage {
         let count_label = gtk::Label::new(None);
         let no_match = gtk::Label::new(Some(crate::l10n::t("objects_page.no_matches")));
         for label in [&count_label, &no_match, &status] {
-            label.set_xalign(0.0);
-            label.set_ellipsize(gtk::pango::EllipsizeMode::End);
-            label.set_single_line_mode(true);
-            label.add_css_class("dim-label");
-            label.add_css_class("caption");
+            Self::style_status(label);
             label.set_visible(false);
         }
         status.set_hexpand(true);
@@ -1405,6 +1375,7 @@ impl ObjectsPage {
             page.filter_entry.add_controller(keys);
         }
         page.install_grid_input();
+        page.queries.attach(&page);
         page.install_toolbar();
         {
             let weak = Rc::downgrade(&page);
@@ -1435,6 +1406,42 @@ impl ObjectsPage {
         page
     }
 
+    fn number_factory() -> gtk::SignalListItemFactory {
+        let number_factory = gtk::SignalListItemFactory::new();
+        number_factory.connect_setup(|_, item| {
+            let Some(item) = item.downcast_ref::<gtk::ListItem>() else {
+                return;
+            };
+            item.set_child(Some(&grid_style::number_label()));
+            item.connect_position_notify(ObjectsPage::bind_row_number);
+        });
+        number_factory.connect_bind(|_, item| {
+            if let Some(item) = item.downcast_ref::<gtk::ListItem>() {
+                Self::bind_row_number(item);
+            }
+        });
+
+        number_factory
+    }
+
+    fn name_factory() -> gtk::SignalListItemFactory {
+        let name_factory = gtk::SignalListItemFactory::new();
+        name_factory.connect_setup(|_, item| {
+            let Some(item) = item.downcast_ref::<gtk::ListItem>() else {
+                return;
+            };
+            let icon = gtk::Image::new();
+            icon.set_pixel_size(crate::layout::ICON_BOX);
+            let name = grid_style::value_label();
+            name.set_hexpand(true);
+            let cell = gtk::Box::new(gtk::Orientation::Horizontal, gap(Gap::Md));
+            cell.append(&icon);
+            cell.append(&name);
+            item.set_child(Some(&cell));
+        });
+        name_factory
+    }
+
     fn bind_row_number(item: &gtk::ListItem) {
         let Some(label) = item.child().and_downcast::<gtk::Label>() else {
             return;
@@ -1459,6 +1466,14 @@ impl ObjectsPage {
         self.update_counts();
     }
 
+    fn style_status(label: &gtk::Label) {
+        label.set_xalign(0.0);
+        label.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        label.set_single_line_mode(true);
+        label.add_css_class("dim-label");
+        label.add_css_class("caption");
+    }
+
     fn update_counts(&self) {
         let loaded = self.store.n_items();
         let matched = self.visible_rows.n_items();
@@ -1467,7 +1482,12 @@ impl ObjectsPage {
         self.no_match.set_visible(
             self.loaded.get() && !self.filter_term.borrow().is_empty() && matched == 0,
         );
-        self.count_label.set_text(&crate::l10n::tf(
+        self.count_label
+            .set_text(&Self::count_text(matched, loaded, has_more));
+    }
+
+    fn count_text(matched: u32, loaded: u32, has_more: bool) -> String {
+        crate::l10n::tf(
             "objects_page.status_total",
             &[
                 ("matched", matched.to_string()),
@@ -1481,14 +1501,16 @@ impl ObjectsPage {
                     },
                 ),
             ],
-        ));
+        )
     }
 
     fn install_toolbar(self: &Rc<Self>) {
         let weak = Rc::downgrade(self);
-        self.toolbar.new_table.connect_clicked(move |_| {
-            if let Some(page) = weak.upgrade()
-                && let Some((commands, target, guard)) = page.capture_target()
+        self.toolbar.create.connect_clicked(move |_| {
+            let Some(page) = weak.upgrade() else { return };
+            if page.kind_shortcut() == Some(KindShortcut::Queries) {
+                page.queries.new_query();
+            } else if let Some((commands, target, guard)) = page.capture_target()
                 && let Some(command) = commands.create_command(&target)
             {
                 commands.run(command, target, guard);
@@ -1524,11 +1546,14 @@ impl ObjectsPage {
     }
 
     fn update_toolbar(&self) {
-        let queries = self.kind_shortcut() == Some(KindShortcut::Queries);
-        self.toolbar.more.set_visible(!queries);
-        if queries {
-            self.toolbar.set_create_command(None);
-            self.toolbar.set_availability(true, false, false);
+        if self.kind_shortcut() == Some(KindShortcut::Queries) {
+            self.toolbar
+                .set_create_label(Some(crate::l10n::t("shell.toolbar_new_query")));
+            self.toolbar.set_availability(
+                true,
+                self.queries.busy(),
+                !self.queries.busy() && self.queries.has_selection(),
+            );
             return;
         }
         let has_scope = self.scope.borrow().is_some() && self.commands.borrow().is_some();
@@ -1539,10 +1564,7 @@ impl ObjectsPage {
                 objects: Vec::new(),
             })
         });
-        self.toolbar.set_create_command(create);
-        self.toolbar
-            .new_table
-            .set_sensitive(has_scope && !self.loading.get());
+        self.toolbar.set_create_label(create.map(Command::label));
         self.toolbar.set_availability(
             has_scope,
             self.loading.get(),
@@ -1578,10 +1600,29 @@ impl ObjectsPage {
     }
 
     fn command_entries(self: &Rc<Self>) -> Vec<crate::context_menu::Entry> {
+        if self.kind_shortcut() == Some(KindShortcut::Queries) {
+            return self.queries.entries();
+        }
         self.capture_target()
             .map_or_else(Vec::new, |(commands, target, guard)| {
                 commands.entries(target, guard)
             })
+    }
+
+    fn activation_command(kind: ObjectKind) -> Option<Command> {
+        if is_browsable(kind) {
+            Some(Command::Open)
+        } else if matches!(
+            kind,
+            ObjectKind::Function
+                | ObjectKind::Procedure
+                | ObjectKind::Trigger
+                | ObjectKind::MaterializedView
+        ) {
+            Some(Command::ViewDdl)
+        } else {
+            None
+        }
     }
 
     fn run_command(self: &Rc<Self>, command: Command) {

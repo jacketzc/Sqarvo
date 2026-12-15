@@ -427,13 +427,13 @@ impl_notes = ["使用同一紧凑工具栏、来源标题与带边框的只读�
 [[component.interaction]]
 trigger = "load"
 precondition = "已明确请求当前 SQLite 或 MariaDB 触发器的 DDL"
-result = "复用具有公共只读 SQL 编辑器的 DDL 面板显示数据库原文和所属触发器。切换对象或离开正文使在途结果失效。"
+result = "复用公共只读 DDL 面板，分行显示触发时机、所属表和缩进后的正文。切换对象或离开正文使在途结果失效。"
 source = "src/ddl.rs::DdlPanel::show_trigger"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "32f1fea1529f"
-evidence = "隔离用例 test_14_inspector_no_cache.py 验证复用只读面板中的真实触发器原文、复制、隔离及重试。"
+spec_hash = "5842e848a02e"
+evidence = "隔离用例 test_14_inspector_no_cache.py 验证复用只读面板中的真实触发器原文、复制、隔离及重试。 test_trigger_ddl_view_copy_and_object_isolation 断言触发器缩进、原文复制和切换隔离。"
 
 [[component]]
 id = "inspector.object.info.trigger_ddl.copy"
@@ -571,15 +571,16 @@ style.slot = "inspector"
 style.metrics = ["font_data_cell", "font_weight_ui", "font_weight_cell", "gap_md", "gap_sm", "gap_xs"]
 style.tokens = ["sqarvo_separator"]
 impl_notes = [
-  "紧凑工具栏显示当前定义标题与两个操作符号，用细线与正文分隔。只读 GtkSourceView 使用与 SQL 工作区相同的正文字号，保留语法高亮、选择、横纵滚动和 Ctrl+C。数据库原文逐字保留。",
+  "紧凑工具栏显示当前定义标题与两个操作符号，用细线与正文分隔。只读 GtkSourceView 与对象 DDL 对话框、快照共用等宽字号。保留语法高亮、选择和横纵滚动，Ctrl+C 复制所选排版文本。",
   "加载、空响应、权限不足、不支持、对象失效和无会话分别表达。非精确结果附可靠性警告。",
+  "DDL 和 Definition 按方言分行展示表列、查询子句和存储对象正文，嵌套层级缩进四个空格。保留标识符、字面量和注释。超出分析上限或无法可靠分词时展示完整原文。",
   "PostgreSQL 物化视图使用同一入口查看重建定义。",
 ]
 
 [component.sync.linux]
 state = "done"
 spec_hash = "e63158f575be"
-evidence = "test_14_inspector_no_cache.py::test_phase4_info_detail_and_ddl_snapshot 验证原文与 SQLite 独立读取一致，只读复制。 PostgreSQL 隔离 d03_postgresql_routing_probe.py 核对第二个 Database 的物化视图定义读取。"
+evidence = "test_14_inspector_no_cache.py::test_phase4_info_detail_and_ddl_snapshot 验证原文与 SQLite 独立读取一致，只读复制。 PostgreSQL 隔离 d03_postgresql_routing_probe.py 核对第二个 Database 的物化视图定义读取。 test_phase4_info_detail_and_ddl_snapshot 和 test_existing_sqlite_view_shows_readonly_select_and_inspector_ddl 验证排版和复制原文。"
 
 [[component]]
 id = "inspector.object.ddl.warning"
@@ -753,12 +754,12 @@ impl_notes = [
 [[component.interaction]]
 trigger = "click"
 precondition = "DDL 正文已就绪"
-result = "只复制当前正文，不读取数据库"
+result = "复制排版前的完整定义，不读取数据库"
 source = "src/ddl.rs::snapshot"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "5591a21d5e33"
+spec_hash = "95d17accb745"
 evidence = "test_14_inspector_no_cache.py::test_phase4_info_detail_and_ddl_snapshot 断言真实剪贴板与原文完全一致且零 RPC。"
 
 [[component]]
@@ -772,7 +773,7 @@ style.slot = "inspector"
 native_control = "gtk:GtkButton"
 style.metrics = ["icon_box", "icon_button_width", "icon_button_height", "radius_sm"]
 impl_notes = [
-  "扩大查看符号按钮保留可访问名称，提示说明操作或不可用原因。正文就绪时打开独立原生窗口，捕获当前身份、DDL 原文和可靠性警告。",
+  "扩大查看符号按钮保留可访问名称，提示说明操作或不可用原因。正文就绪时打开独立原生窗口，捕获当前身份、排版文本、DDL 原文和可靠性警告。",
 ]
 
 [[component.interaction]]
@@ -796,10 +797,10 @@ a11y.name = "DDL 只读快照"
 style.slot = "inspector"
 style.metrics = ["workspace_target_width", "workspace_target_height", "font_data_cell", "font_weight_ui", "gap_md", "gap_xs"]
 impl_notes = [
-  "独立原生只读窗口，支持选择、复制及关闭。对象切换、面板刷新和断连不改变已打开快照。",
+  "独立原生只读窗口沿用打开时的排版和字号。Ctrl+C 复制所选文本，复制 DDL 按钮复制完整原文。对象切换、面板刷新和断连不改变已打开快照。",
 ]
 
 [component.sync.linux]
 state = "done"
 spec_hash = "032d56f83b28"
-evidence = "test_14_inspector_no_cache.py::test_phase4_info_detail_and_ddl_snapshot 验证快照完整身份及切换工作区后旧身份和正文不变。"
+evidence = "test_14_inspector_no_cache.py::test_phase4_info_detail_and_ddl_snapshot 验证快照完整身份及切换工作区后旧身份和正文不变。 test_phase4_info_detail_and_ddl_snapshot 比对只读快照与面板排版。"

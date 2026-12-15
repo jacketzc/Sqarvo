@@ -101,14 +101,14 @@ style.slot = "workspace.content"
 style.metrics = ["table_top_height", "table_top_button", "icon_box", "table_top_padding", "query_toolbar_item_gap", "query_toolbar_icon_text_gap", "table_tool_button_radius"]
 a11y.name = "对象操作"
 impl_notes = [
-  "左侧从高频动作进入新建表、刷新和更多操作，右侧是列显隐和对象检索。弹性留白吸收宽度变化，检索框可在首选宽度与最小宽度间收缩。",
-  "动作使用查询工具栏的中性按钮表面，图文间距和圆角沿用同一套度量。表作用域按驱动能力显示新建表，视图作用域按连接能力显示新建视图。更多菜单沿用公共对象命令，提供表重命名、表删除及驱动可安全执行的视图删除。",
+  "左侧依次为当前分类支持的新建操作、刷新和更多操作。右侧为对象检索，元数据分类另有列显隐。弹性留白吸收宽度变化，检索框可在首选宽度与最小宽度间收缩。",
+  "动作使用查询工具栏的中性按钮表面，图文间距和圆角沿用同一套度量。表作用域按驱动能力显示新建表，视图作用域按连接能力显示新建视图。Queries 在刷新左侧显示新建查询，沿用同一新建图标和按钮。更多菜单沿用公共对象命令，提供表重命名、表删除及驱动可安全执行的视图删除。",
 ]
 
 [component.sync.linux]
 state = "done"
 spec_hash = "3a0337494db4"
-evidence = "test_15_refresh_regressions.py 验证工具栏、刷新与列显隐。S27 隔离验证表作用域进入新建。test_44_schema_object_commands.py 验证结构结算和更多菜单。 S30 test_45_view_design.py 在 Views 选中源验证新建视图按钮及独立设计标签。"
+evidence = "test_49_saved_queries.py 验证 Queries 的新建查询和刷新同属对象工具栏，返回 Tables 时移除查询入口。 test_15_refresh_regressions.py 验证工具栏、刷新与列显隐。S27 隔离验证表作用域进入新建。test_44_schema_object_commands.py 验证结构结算和更多菜单。 S30 test_45_view_design.py 在 Views 选中源验证新建视图按钮及独立设计标签。"
 
 [[component]]
 id = "objects_page.toolbar.new_table"
@@ -167,13 +167,13 @@ a11y.name = "更多对象操作"
 [[component.interaction]]
 trigger = "click"
 precondition = "存在有效浏览范围"
-result = "原生紧凑菜单呈现当前选择的公共命令和范围命令。选择、检索、范围或代次变化使旧命令失效。"
+result = "原生紧凑菜单呈现当前选择的公共命令和范围命令。Queries 选中一行后提供打开查询、重命名查询和删除查询，和行右键菜单一致。选择、检索、范围或代次变化使旧命令失效。"
 source = "src/tabs.rs::ObjectsPage::install_toolbar"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "2c754d7f71b2"
-evidence = "test_15_refresh_regressions.py 验证选中对象后出现复制名称。test_44_schema_object_commands.py 验证范围级菜单只提供当前对象逻辑，并核对事务、游标和草稿保护。"
+spec_hash = "81d7d875d05d"
+evidence = "test_49_saved_queries.py 验证选中查询后可从更多对象操作重命名。 test_15_refresh_regressions.py 验证选中对象后出现复制名称。test_44_schema_object_commands.py 验证范围级菜单只提供当前对象逻辑，并核对事务、游标和草稿保护。"
 
 [[component]]
 id = "objects_page.filter"
@@ -282,7 +282,7 @@ source = "src/tabs/objects_grid.rs::ObjectsPage::install_grid_input"
 trigger = "key"
 keys = ["Enter"]
 precondition = "恰有一个可见的选中对象"
-result = "打开或复用该对象的数据标签；多选时保持当前页面。"
+result = "与双击同一行一致。表和普通视图打开或复用数据标签，函数、存储过程、触发器和物化视图查看只读 DDL。多选时保持当前页面。"
 source = "src/tabs/objects_grid.rs::ObjectsPage::install_grid_input"
 
 [[component.interaction]]
@@ -343,8 +343,8 @@ source = "src/tabs.rs::TabSet::invalidate_objects_scope"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "4a0a6b4f1eda"
-evidence = "test_15_refresh_regressions.py::test_objects_sorted_visible_row_selection_and_inspector：本地排序、选择、刷新、Enter 与 RPC 增量。test_objects_filter_at_each_density_in_narrow_workspace 验证三档检索。test_38_objects_width.py 验证原生列头拖动和双击适配。 S30 test_15_refresh_regressions.py::test_sql_editor_ddl_refreshes_objects_on_reentry 验证 SQL DDL 联动单次重载。 PostgreSQL 16.16 与 18.7 的联合隔离探针从各 Schema 的 Objects 页读取同名表和视图。SQL Server 2022/2025 核对 GO 后受影响 Objects 列表更新。"
+spec_hash = "ca09c90e2af3"
+evidence = "test_15_refresh_regressions.py::test_objects_sorted_visible_row_selection_and_inspector：本地排序、选择、刷新、Enter 与 RPC 增量。test_objects_filter_at_each_density_in_narrow_workspace 验证三档检索。test_38_objects_width.py 验证原生列头拖动和双击适配。 S30 test_15_refresh_regressions.py::test_sql_editor_ddl_refreshes_objects_on_reentry 验证 SQL DDL 联动单次重载。 PostgreSQL 16.16 与 18.7 的联合隔离探针从各 Schema 的 Objects 页读取同名表和视图。SQL Server 2022/2025 核对 GO 后受影响 Objects 列表更新。 test_39_object_categories.py 验证单选触发器后 Enter 打开相同定义。"
 
 [[component]]
 id = "objects_page.table.columns"
@@ -399,8 +399,8 @@ source = "src/tabs/objects_grid.rs::ObjectsPage::select_row"
 
 [[component.interaction]]
 trigger = "double_click"
-precondition = "命中当前唯一选中且支持行浏览的对象"
-result = "按可见对象完整身份，经公共命令打开或复用数据标签。"
+precondition = "命中当前唯一选中的可见对象，且当前会话支持相应命令"
+result = "核对对象完整身份。表和普通视图打开或复用数据标签，函数、存储过程、触发器和物化视图复用「查看 DDL」对话框，不执行定义。"
 source = "src/tabs/objects_grid.rs::ObjectsPage::install_grid_input"
 
 [[component.interaction]]
@@ -411,8 +411,8 @@ source = "src/theme.rs::stylesheet_for"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "4821e76e1e1f"
-evidence = "test_15_refresh_regressions.py::test_objects_sorted_visible_row_selection_and_inspector，按名称与类型排序，Ctrl / Shift / Ctrl+A / Esc、Enter 和 Inspector 状态；test_objects_filter_keeps_selection_and_scope_local 验证双击。"
+spec_hash = "acdcb1d54970"
+evidence = "test_15_refresh_regressions.py::test_objects_sorted_visible_row_selection_and_inspector，按名称与类型排序，Ctrl / Shift / Ctrl+A / Esc、Enter 和 Inspector 状态；test_objects_filter_keeps_selection_and_scope_local 验证双击。 s25_mariadb_objects_probe.py::test_mariadb_catalog_stored_object_commands 验证双击函数、存储过程和触发器打开只读定义。"
 
 [[component]]
 id = "objects_page.table.row.menu"
@@ -493,13 +493,13 @@ impl_notes = [
 [[component.interaction]]
 trigger = "hover"
 precondition = "行存在"
-result = "整格悬停显示「<名称>（<种类>）」。支持行浏览的对象附「双击打开」。"
+result = "整格悬停显示「<名称>（<种类>）」。支持打开数据或查看定义的对象附「双击打开」，可访问描述同步提示。"
 source = "src/tabs.rs::ObjectsPage::new"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "8957bffc5238"
-evidence = "test_38_objects_width.py::test_objects_native_column_drag_and_fit 验证可访问名称和原生列宽交互；test_39_object_categories.py 验证触发器名称、类型和菜单。"
+spec_hash = "7acc295096c2"
+evidence = "test_38_objects_width.py::test_objects_native_column_drag_and_fit 验证可访问名称和原生列宽交互；test_39_object_categories.py 验证触发器名称、类型和菜单。 test_39_object_categories.py 读取触发器名称的双击提示。"
 
 [[component]]
 id = "objects_page.table.row.kind"
@@ -640,17 +640,18 @@ parent = "objects_page"
 display_name = "已保存查询"
 kind = "control"
 status = "active"
-native_control = "gtk:GtkListView"
+native_control = "gtk:GtkColumnView"
 a11y.name = "已保存查询"
-style.metrics = ["font_ui", "table_top_button"]
+style.metrics = ["table_grid_row_height", "table_grid_header_height", "table_grid_font", "table_grid_cell_padding", "table_grid_line", "table_grid_row_number_width", "column_width"]
+impl_notes = ["与 Tables 共用原生网格、行号、图标和名称单元格及状态行样式。行号按筛选后的位置连续编号，查询名称和修改时间可调整列宽。"]
 
 [[component.interaction]]
 trigger = "load"
 precondition = "从已确认的数据库目标进入 Queries"
-result = "按连接档案、驱动、原服务器端点和数据库列出本地查询名称及修改时间。选择 PostgreSQL 或 SQL Server Schema 时列出所属 Database 的查询。沿用 Objects 检索和刷新。新建打开对应数据库的空白编辑器。双击或选择「打开查询」载入 SQL 并核对原数据库上下文，不执行。选中行及其右键菜单可重命名或确认删除；同名、过期或存储错误有提示，打开的编辑器保留草稿。"
+result = "按连接档案、驱动、原服务器端点和数据库列出本地查询名称及修改时间。选择 PostgreSQL 或 SQL Server Schema 时列出所属 Database 的查询。沿用 Objects 工具栏的检索、刷新和新建查询，底部显示匹配数和总数、空态或错误。新建查询打开对应数据库的空白编辑器。双击行或选择「打开查询」载入 SQL 并核对原数据库上下文，不执行。选中行后通过更多对象操作或右键菜单可重命名或确认删除。同名、过期或存储错误有提示，打开的编辑器保留草稿。"
 source = "src/tabs/saved_queries.rs"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "8528d44df85a"
-evidence = "隔离用例 test_49_saved_queries.py 与 v06_mariadb_saved_queries_probe.py 核对 SQLite 生命周期、MariaDB 同档案跨库隔离、USE 执行中禁用保存、重开回读及改址和删档案后的 SQL 保留。 SQL Server 2022/2025 打开 Database 的已保存查询。MySQL 8.0/8.4 与 PostgreSQL 16/18 验证跨库列表隔离与重开 SQL 后的原生数据库回读。"
+spec_hash = "265993c3e047"
+evidence = "test_49_saved_queries.py 验证三列表头与行号、检索刷新、新建、双击打开、菜单重命名与删除、保留草稿和档案隔离。 隔离用例 test_49_saved_queries.py 与 v06_mariadb_saved_queries_probe.py 核对 SQLite 生命周期、MariaDB 同档案跨库隔离、USE 执行中禁用保存、重开回读及改址和删档案后的 SQL 保留。 SQL Server 2022/2025 打开 Database 的已保存查询。MySQL 8.0/8.4 与 PostgreSQL 16/18 验证跨库列表隔离与重开 SQL 后的原生数据库回读。"

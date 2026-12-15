@@ -30,20 +30,17 @@ def _queries(frame):
     return A.find_one(frame, role_in=("grouping", "panel"), name="已保存查询", timeout=15)
 
 
-def _select_query(queries, name):
-    def label():
-        return A.find_one(queries, role_in=("label",), name=name, timeout=15)
-
-    return ops.click_tree_until(
-        label,
-        lambda: next((row for row in A.query(queries, role_in=("list item",))
-                      if "selected" in A.states(row) and A.query(row, name=name)), None),
-        what=f"saved query row {name} is selected",
+def _query_action(frame, queries, name, action):
+    menu = ops.click_tree_until(
+        lambda: A.find_one(queries, role_in=("label",), name=name, timeout=15),
+        lambda: next(iter(A.query(frame, role_in=("menu",), name="已保存查询")), None),
+        button=3, what=f"saved query row {name} context menu opens",
     )
+    A.mouse_click(A.find_one(menu, role_in=("menu item",), name=action))
 
 
 def test_saved_query_lifecycle(ui_instance):
-    """Save, update, rename, restart, reopen and delete through native controls."""
+    """objects_page.queries grid and row menu support the saved query lifecycle."""
     inst = ui_instance("v06_saved_queries")
     inst.start(autoconnect=True, extra_args=("--qa-tree-expand", "main", "--lang", "zh"))
     frame = inst.frame()
@@ -62,8 +59,18 @@ def test_saved_query_lifecycle(ui_instance):
     _name(inst, "V06 copy")
     A.find_one(page, role_in=("label",), name="查询已保存", timeout=15)
     queries = _queries(frame)
-    _select_query(queries, "V06 copy")
-    _button(queries, "重命名查询")
+    grid = A.find_one(queries, role_in=("tree table",), name="已保存查询", timeout=15)
+    for label in ("行号", "查询名称", "修改时间", "1", "2"):
+        A.find_one(grid, role_in=("label",), name=label, timeout=10)
+    # objects_page.toolbar.more keeps row actions accessible without a right click.
+    toolbar = A.find_one(_objects_page(frame), role_in=("tool bar",), name="对象操作")
+    more = A.find_one(toolbar, role_in=("button", "toggle button", "menu button"), name="更多对象操作")
+    A.mouse_click(A.find_one(grid, role_in=("label",), name="V06 copy"))
+    A.wait_enabled(more, 5)
+    A.mouse_click(more)
+    menu = A.find_one(frame, role_in=("menu",), name="更多对象操作", timeout=5)
+    A.find_one(menu, role_in=("menu item",), name="重命名查询", timeout=5)
+    A.window_action(menu, "ctx.rename-query")
     _name(inst, "V06 renamed")
     A.find_one(queries, role_in=("label",), name="V06 renamed", timeout=15)
     entry = _objects_filter(frame)
@@ -112,24 +119,15 @@ def test_saved_query_lifecycle(ui_instance):
         ).fetchall()
 
     queries = _queries(frame)
-    def copied_label():
-        return A.find_one(queries, role_in=("label",), name="V06 renamed", timeout=15)
-
     before = len(ops.query_tab_names(frame))
-    menu = ops.click_tree_until(
-        copied_label,
-        lambda: next(iter(A.query(frame, role_in=("menu",), name="已保存查询")), None),
-        button=3, what="saved query row context menu opens",
-    )
-    A.mouse_click(A.find_one(menu, role_in=("menu item",), name="打开查询"))
+    _query_action(frame, queries, "V06 renamed", "打开查询")
     A.wait_until(lambda: len(ops.query_tab_names(frame)) > before, 15, "context menu opens saved SQL")
     copy_title = ops.query_tab_names(frame)[-1]
     copy_page = ops.active_query_page(frame, copy_title)
     assert A.text_value(ops.editor(copy_page)) == SQL
     ops.write_sql(copy_page, "SELECT 555")
     queries = _queries(frame)
-    _select_query(queries, "V06 renamed")
-    _button(queries, "删除查询")
+    _query_action(frame, queries, "V06 renamed", "删除查询")
     dialog = A.wait_dialog(inst.app, "删除查询")
     _button(dialog, "删除")
     A.wait_until(lambda: not A.query(queries, role_in=("label",), name="V06 renamed"),
@@ -141,7 +139,7 @@ def test_saved_query_lifecycle(ui_instance):
 
 
 def test_saved_queries_are_isolated_between_profiles(ui_instance):
-    """shell.toolbar.queries and objects_page.queries isolate identical catalog names."""
+    """objects_page.toolbar opens a new editor bound to the objects_page.queries scope."""
     inst = ui_instance("v06_two_profiles")
     peer = inst.db.with_name("peer.db")
     with sqlite3.connect(peer) as connection:
@@ -160,9 +158,13 @@ def test_saved_queries_are_isolated_between_profiles(ui_instance):
     frame = inst.frame()
     ops.wait_connected(frame, "uitest.db", timeout=40)
     _browse_tables(frame)
-    queries = _queries(frame)
-    _button(queries, "新建已保存查询")
-    A.wait_until(lambda: ops.query_tab_names(frame), 15, "New Saved Query opens an editor")
+    _queries(frame)
+    toolbar = A.find_one(_objects_page(frame), role_in=("tool bar",), name="对象操作")
+    A.find_one(toolbar, role_in=("button",), name="刷新")
+    for name in ("新建已保存查询", "打开查询", "重命名查询", "删除查询"):
+        assert not A.query(_objects_page(frame), role_in=("button",), name=name)
+    _button(toolbar, "新建查询")
+    A.wait_until(lambda: ops.query_tab_names(frame), 15, "New Query opens an editor")
     page = ops.active_query_page(frame, ops.query_tab_names(frame)[-1])
     assert A.text_value(ops.editor(page)) == ""
     ops.write_sql(page, "SELECT 11")
@@ -190,6 +192,9 @@ def test_saved_queries_are_isolated_between_profiles(ui_instance):
     queries = _queries(frame)
     A.find_one(queries, role_in=("label",), name="此数据库暂无已保存查询。", timeout=15)
     assert not A.query(queries, role_in=("label",), name="Scope A")
+    _button(frame, "Tables")
+    A.find_one(_objects_page(frame), role_in=("label",), name="peers", timeout=15)
+    assert not A.query(_objects_page(frame), role_in=("button",), name="新建查询")
 
 
 def test_unbound_query_cannot_be_saved(app_bare):

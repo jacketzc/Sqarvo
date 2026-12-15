@@ -127,10 +127,15 @@ impl ConnectionRegistry {
         self: &Rc<Self>,
         session: &str,
         client: Option<BackendClient>,
+        driver_id: &str,
     ) -> Option<Rc<MetadataHub>> {
-        let (hub, events) =
-            MetadataHub::spawn_using(self.endpoint_path.clone(), session.to_owned(), client)
-                .ok()?;
+        let (hub, events) = MetadataHub::spawn_using(
+            self.endpoint_path.clone(),
+            session.to_owned(),
+            client,
+            sqarvo_sql_analysis::Profile::from_driver(Some(driver_id)),
+        )
+        .ok()?;
         let pump = Rc::downgrade(&hub);
         let registry = Rc::downgrade(self);
         let session = session.to_owned();
@@ -629,8 +634,11 @@ impl ConnectionRegistry {
                 Ok(Ok(session)) => {
                     let id = session.session_id.clone();
                     if registry.route_current(&route)
-                        && let Some(hub) = registry
-                            .start_metadata_hub(&id, Some(route.backend.companion.client.clone()))
+                        && let Some(hub) = registry.start_metadata_hub(
+                            &id,
+                            Some(route.backend.companion.client.clone()),
+                            &session.driver_id,
+                        )
                     {
                         route.state.replace(RouteState::Ready {
                             session: Box::new(session),

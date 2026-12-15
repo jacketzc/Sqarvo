@@ -17,7 +17,8 @@ pytestmark = pytest.mark.sql
 
 
 def test_tree_and_objects_share_read_commands(ui_instance):
-    """objects_page.table.row.menu, object_tree.ctx_menu.open, object_tree.ctx_menu.commands."""
+    """objects_page.table.row.menu, object_tree.ctx_menu.open, object_tree.ctx_menu.commands,
+    object_tree.ctx_menu.commands.ddl."""
     inst = _start(ui_instance, "s25_actions", "--qa-tree-select-group", "tables",
                   "--window-size", "1440x850")
     frame = inst.frame()
@@ -58,10 +59,10 @@ def test_tree_and_objects_share_read_commands(ui_instance):
         A.wait_until(lambda: "CREATE TABLE widgets" in (_clipboard_text() or ""), 10,
                      "剪贴板收到数据库 DDL")
         command(tree_label, "view-object-ddl")
-        A.wait_until(lambda: any("CREATE TABLE widgets" in A.text_value(text)
+        A.wait_until(lambda: any("CREATE TABLE widgets (\n    id INTEGER PRIMARY KEY," in A.text_value(text)
                                  for dialog in A.query(frame, role_in=("dialog",))
                                  for text in A.query(dialog, role_in=("text",))),
-                     15, "查看 DDL 显示数据库原文")
+                     15, "查看 DDL 按列换行、缩进")
         A.press_keys("Escape")
 
     with step("multi_selection_copy_uses_only_visible_rows"):

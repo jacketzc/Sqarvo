@@ -1530,7 +1530,7 @@ impl ConnectionRegistry {
                     server_version,
                     capabilities,
                     database,
-                    ..
+                    driver_id,
                 } = session;
                 let can_publish = self
                     .entries
@@ -1553,7 +1553,7 @@ impl ConnectionRegistry {
                     return;
                 };
                 let hub = can_publish
-                    .then(|| self.start_metadata_hub(&session_id, Some(client.clone())))
+                    .then(|| self.start_metadata_hub(&session_id, Some(client.clone()), &driver_id))
                     .flatten();
                 {
                     let mut entries = self.entries.borrow_mut();

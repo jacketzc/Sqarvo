@@ -8,10 +8,10 @@ readonly BUILD_INFO_PATH=/usr/share/sqarvo/build-info.json
 read_product_version() {
   local contents
   contents="$(cat "$1")" || return 1
-  if [[ "$contents" =~ ^[[:space:]]*((0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){1,3})[[:space:]]*$ ]]; then
+  if [[ "$contents" =~ ^[[:space:]]*((0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){1,4})[[:space:]]*$ ]]; then
     printf '%s\n' "${BASH_REMATCH[1]}"
   else
-    printf 'VERSION must contain a numeric product version with two to four components\n' >&2
+    printf 'VERSION must contain a numeric product version with two to five components\n' >&2
     return 1
   fi
 }

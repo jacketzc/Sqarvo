@@ -1,7 +1,9 @@
 //! Bounded SQL editing analysis. Byte ranges refer to the original UTF-8 source.
+mod ddl;
 mod direct_projection;
 mod sql_server;
 pub mod structure;
+pub use ddl::format_ddl_for_display;
 pub use direct_projection::DirectProjection;
 pub use sql_server::sql_server_batches;
 
