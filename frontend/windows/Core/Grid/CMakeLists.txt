@@ -1,0 +1,20 @@
+cmake_minimum_required(VERSION 3.20)
+project(SqarvoGrid LANGUAGES CXX)
+
+add_library(sqarvo_grid STATIC GridModel.cpp)
+target_include_directories(sqarvo_grid PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+target_compile_features(sqarvo_grid PUBLIC cxx_std_20)
+
+include(CTest)
+if(BUILD_TESTING)
+    add_executable(grid_tests GridTests.cpp)
+    target_link_libraries(grid_tests PRIVATE sqarvo_grid)
+    add_test(NAME grid_model COMMAND grid_tests)
+endif()
+
+if(MSVC)
+    target_compile_options(sqarvo_grid PRIVATE /W4 /WX /permissive-)
+    if(BUILD_TESTING)
+        target_compile_options(grid_tests PRIVATE /W4 /WX /permissive-)
+    endif()
+endif()
