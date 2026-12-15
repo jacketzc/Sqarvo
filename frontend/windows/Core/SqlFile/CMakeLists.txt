@@ -1,0 +1,22 @@
+cmake_minimum_required(VERSION 3.20)
+project(SqarvoSqlFile LANGUAGES CXX)
+
+add_library(sqarvo_sql_file STATIC SqlFile.cpp)
+target_include_directories(sqarvo_sql_file PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+target_compile_features(sqarvo_sql_file PUBLIC cxx_std_20)
+target_compile_definitions(sqarvo_sql_file PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+
+if(MSVC)
+    target_compile_options(sqarvo_sql_file PRIVATE /W4 /WX /permissive-)
+endif()
+
+include(CTest)
+if(BUILD_TESTING)
+    add_executable(sql_file_tests SqlFileTests.cpp)
+    target_link_libraries(sql_file_tests PRIVATE sqarvo_sql_file)
+    if(MSVC)
+        target_compile_options(sql_file_tests PRIVATE /W4 /WX /permissive-)
+    endif()
+    add_test(NAME sql_file_read COMMAND sql_file_tests)
+    set_tests_properties(sql_file_read PROPERTIES TIMEOUT 30)
+endif()
