@@ -5,7 +5,7 @@ add_library(sqarvo_windows_endpoint STATIC endpoint.cpp)
 target_compile_features(sqarvo_windows_endpoint PUBLIC cxx_std_20)
 target_include_directories(sqarvo_windows_endpoint PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_definitions(sqarvo_windows_endpoint PUBLIC NOMINMAX WIN32_LEAN_AND_MEAN)
-target_link_libraries(sqarvo_windows_endpoint PRIVATE advapi32)
+target_link_libraries(sqarvo_windows_endpoint PRIVATE advapi32 windowsapp)
 
 if(PROJECT_IS_TOP_LEVEL)
     include(CTest)

@@ -30,7 +30,7 @@ public:
 
 private:
     friend VerifiedEndpoint read_endpoint(const std::filesystem::path&, std::wstring_view, HANDLE);
-    VerifiedEndpoint(std::uint16_t port, std::string_view token);
+    VerifiedEndpoint(std::uint16_t port, std::wstring_view token);
 
     std::uint16_t port_;
     std::array<char, 64> token_;

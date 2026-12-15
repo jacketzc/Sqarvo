@@ -2,6 +2,9 @@
 #include "endpoint_security_internal.hpp"
 
 #include <aclapi.h>
+#include <roapi.h>
+#include <winrt/Windows.Foundation.Collections.h>
+#include <winrt/Windows.Data.Json.h>
 
 #include <algorithm>
 #include <charconv>
@@ -123,54 +126,58 @@ Integer decimal(std::string_view text) {
     return value;
 }
 
-// The Rust publisher emits a flat object with ASCII strings and unsigned
-// integers. Accept only this wire subset and reject duplicate/unknown fields.
-class DescriptorReader {
-public:
-    explicit DescriptorReader(std::string_view input) : input_(input) {}
+// Windows.Data.Json owns syntax and value parsing. Check wire spellings before
+// it normalizes numbers, escapes or duplicate names.
+constexpr std::size_t member_count = 8;
 
-    bool take(char c) {
-        trim();
-        if (input_.empty() || input_.front() != c) return false;
-        input_.remove_prefix(1);
-        return true;
+void check_wire_spelling(std::string_view text) {
+    constexpr std::string_view whitespace = " \t\r\n";
+    const auto first = text.find_first_not_of(whitespace);
+    const auto last = text.find_last_not_of(whitespace);
+    if (first == text.npos || first == last || text[first] != '{' || text[last] != '}') {
+        fail(Failure::invalid_descriptor);
     }
+    text = text.substr(first + 1, last - first - 1);
+    const auto end = text.find_last_not_of(whitespace);
+    if (end == text.npos || text[end] == ',') fail(Failure::invalid_descriptor);
 
-    void expect(char c) {
-        if (!take(c)) fail(Failure::invalid_descriptor);
-    }
-
-    std::string_view string() {
-        expect('"');
-        const auto end = input_.find('"');
-        if (end == input_.npos) fail(Failure::invalid_descriptor);
-        const auto value = input_.substr(0, end);
-        for (unsigned char c : value) {
+    bool in_string = false;
+    std::size_t colons = 0;
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        const char c = text[i];
+        if (c == '"') {
+            in_string = !in_string;
+        } else if (in_string) {
             if (c < 32 || c > 126 || c == '\\') fail(Failure::invalid_descriptor);
-        }
-        input_.remove_prefix(end + 1);
-        return value;
-    }
-
-    std::string_view number() {
-        trim();
-        const auto value = input_.substr(0, input_.find_first_not_of("0123456789"));
-        if (value.empty() || (value.size() > 1 && value.front() == '0')) {
+        } else if (c >= '0' && c <= '9') {
+            const auto start = i;
+            while (i + 1 < text.size() && text[i + 1] >= '0' && text[i + 1] <= '9') ++i;
+            if (c == '0' && i != start) fail(Failure::invalid_descriptor);
+        } else if (c == ':') {
+            ++colons;
+        } else if (c != ',' && whitespace.find(c) == whitespace.npos) {
             fail(Failure::invalid_descriptor);
         }
-        input_.remove_prefix(value.size());
-        return value;
     }
+    if (in_string || colons != member_count) fail(Failure::invalid_descriptor);
+}
 
-    bool finished() const { return input_.find_first_not_of(" \t\r\n") == input_.npos; }
-
+class JsonApartment {
+public:
+    JsonApartment() {
+        const auto result = RoInitialize(RO_INIT_MULTITHREADED);
+        if (FAILED(result) && result != RPC_E_CHANGED_MODE) {
+            fail(Failure::system, static_cast<DWORD>(result));
+        }
+        initialized_ = SUCCEEDED(result);
+    }
+    ~JsonApartment() {
+        if (initialized_) RoUninitialize();
+    }
+    JsonApartment(const JsonApartment&) = delete;
+    JsonApartment& operator=(const JsonApartment&) = delete;
 private:
-    void trim() {
-        const auto first = input_.find_first_not_of(" \t\r\n");
-        input_.remove_prefix(std::min(first, input_.size()));
-    }
-
-    std::string_view input_;
+    bool initialized_{};
 };
 
 std::uint64_t ticks(FILETIME value) {
@@ -214,8 +221,9 @@ struct Payload {
 EndpointError::EndpointError(EndpointFailure reason, DWORD code)
     : std::runtime_error("Local endpoint verification failed"), reason(reason), win32_code(code) {}
 
-VerifiedEndpoint::VerifiedEndpoint(std::uint16_t port, std::string_view token) : port_(port) {
-    std::copy(token.begin(), token.end(), token_.begin());
+VerifiedEndpoint::VerifiedEndpoint(std::uint16_t port, std::wstring_view token) : port_(port) {
+    std::transform(token.begin(), token.end(), token_.begin(),
+        [](wchar_t c) { return static_cast<char>(c); });
 }
 
 VerifiedEndpoint::~VerifiedEndpoint() {
@@ -269,33 +277,55 @@ VerifiedEndpoint read_endpoint(const std::filesystem::path& launch_directory,
     }
     if (count > max_bytes) fail(Failure::invalid_descriptor);
 
-    DescriptorReader reader({payload.buffer.data(), count});
-    constexpr std::array<std::string_view, 8> keys{
-        "transport", "host", "port", "token", "pid", "protocol_version", "service_version", "created_at"};
-    std::array<std::string_view, keys.size()> fields{};
-    reader.expect('{');
-    do {
-        const auto key = reader.string();
-        const auto match = std::find(keys.begin(), keys.end(), key);
-        if (match == keys.end()) fail(Failure::invalid_descriptor);
-        const auto index = static_cast<std::size_t>(match - keys.begin());
-        if (fields[index].data()) fail(Failure::invalid_descriptor);
-        reader.expect(':');
-        fields[index] = key == "port" || key == "pid" ? reader.number() : reader.string();
-    } while (reader.take(','));
-    reader.expect('}');
-    const auto& [transport, host, port_text, token, pid_text, protocol, service, timestamp] = fields;
-    if (!reader.finished() || transport != "tcp" || host != "127.0.0.1" || protocol != "v1" ||
-        service.empty() || port_text.empty() || pid_text.empty() || token.size() != 64 ||
-        token.find_first_not_of("0123456789abcdefABCDEF") != token.npos) {
+    const std::string_view wire(payload.buffer.data(), count);
+    check_wire_spelling(wire);
+    JsonApartment apartment;
+    using winrt::Windows::Data::Json::JsonObject;
+    struct WidePayload {
+        std::wstring text;
+        ~WidePayload() { SecureZeroMemory(text.data(), text.size() * sizeof(wchar_t)); }
+    } input{std::wstring(wire.begin(), wire.end())};
+
+    std::uint16_t port{};
+    DWORD published_pid{};
+    std::uint64_t published{};
+    winrt::hstring token;
+    try {
+        // The activation factory must stay within this call's WinRT apartment lifetime.
+        const auto factory = winrt::get_activation_factory<winrt::Windows::Data::Json::IJsonObjectStatics>(
+            winrt::name_of<JsonObject>());
+        JsonObject object{nullptr};
+        if (!factory.TryParse(std::wstring_view(input.text), object) || object.Size() != member_count ||
+            object.GetNamedString(L"transport") != L"tcp" ||
+            object.GetNamedString(L"host") != L"127.0.0.1" ||
+            object.GetNamedString(L"protocol_version") != L"v1" ||
+            object.GetNamedString(L"service_version").empty()) {
+            fail(Failure::invalid_descriptor);
+        }
+        const auto port_number = object.GetNamedNumber(L"port");
+        const auto pid_number = object.GetNamedNumber(L"pid");
+        if (!(port_number >= 1 && port_number <= UINT16_MAX &&
+              pid_number >= 0 && pid_number <= UINT32_MAX)) {
+            fail(Failure::invalid_descriptor);
+        }
+        port = static_cast<std::uint16_t>(port_number);
+        published_pid = static_cast<DWORD>(pid_number);
+        if (port != port_number || published_pid != pid_number) fail(Failure::invalid_descriptor);
+        token = object.GetNamedString(L"token");
+        if (token.size() != 64 ||
+            std::wstring_view(token).find_first_not_of(L"0123456789abcdefABCDEF") != std::wstring_view::npos) {
+            fail(Failure::invalid_descriptor);
+        }
+        const auto timestamp = object.GetNamedString(L"created_at");
+        published = publication_time(winrt::to_string(timestamp));
+    } catch (const winrt::hresult_error&) {
+        // WinRT errors can contain input-derived text.
         fail(Failure::invalid_descriptor);
     }
-    const auto port = decimal<std::uint16_t>(port_text);
-    if (!port) fail(Failure::invalid_descriptor);
+
     FILETIME now{};
     GetSystemTimePreciseAsFileTime(&now);
-    const auto published = publication_time(timestamp);
-    if (decimal<DWORD>(pid_text) != pid ||
+    if (published_pid != pid ||
         WaitForSingleObject(child_process, 0) != WAIT_TIMEOUT) {
         fail(Failure::wrong_instance);
     }
