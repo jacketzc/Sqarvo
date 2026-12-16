@@ -7,6 +7,9 @@ using Sqarvo.Services.V1;
 
 namespace Sqarvo.Infrastructure.Rpc;
 
+/// <summary>The RPC ended before a receipt. Retire this session and never replay the SQL.</summary>
+internal sealed class ExecutionUnknownException() : Exception("query.outcome_unknown");
+
 /// <summary>
 /// One execution on a borrowed session. The owner must drain this run before
 /// releasing the session, and retire it on an unknown Execute or failed Close.
@@ -19,6 +22,7 @@ internal sealed class QueryRun : IAsyncDisposable
     private readonly string sessionId;
     private readonly object gate = new();
     private readonly Queue<uint> results = new();
+    private readonly CancellationTokenSource executing = new();
     private string? queryId;
     private string token = "";
     private bool started;
@@ -52,7 +56,8 @@ internal sealed class QueryRun : IAsyncDisposable
             Sql = sql,
             MaxRowsPerBatch = (uint)batch,
             TimeoutMillis = ExecuteSeconds * 1000
-        }, deadline: DateTime.UtcNow.AddSeconds(ExecuteSeconds + ControlSeconds)), AcceptFirst);
+        }, deadline: DateTime.UtcNow.AddSeconds(ExecuteSeconds + ControlSeconds),
+            cancellationToken: executing.Token), AcceptFirst);
     }
 
     internal Task<FetchBatchResponse> NextAsync(int batch, CancellationToken ct) =>
@@ -91,8 +96,7 @@ internal sealed class QueryRun : IAsyncDisposable
 
         try
         {
-            // The caller's token requests server cancellation. Aborting the local
-            // wait could lose the Execute ID or hide the real Fetch outcome.
+            // Prefer a received response, including a write acknowledgement racing a stop.
             T reply;
             using (call)
             using (ct.Register(() => _ = CancelAsync()))
@@ -108,7 +112,7 @@ internal sealed class QueryRun : IAsyncDisposable
                 return reply;
             }
         }
-        catch
+        catch (Exception error)
         {
             // A failed Fetch may already have advanced the server cursor.
             lock (gate)
@@ -116,6 +120,10 @@ internal sealed class QueryRun : IAsyncDisposable
                 results.Clear();
                 FinishRequest();
             }
+            if (execute && (error is OperationCanceledException ||
+                error is RpcException { StatusCode: StatusCode.Cancelled or StatusCode.Unavailable
+                    or StatusCode.DeadlineExceeded or StatusCode.Unknown }))
+                throw new ExecutionUnknownException();
             throw;
         }
     }
@@ -171,7 +179,13 @@ internal sealed class QueryRun : IAsyncDisposable
         // Only Execute must settle first. Fetch must remain in flight while
         // Cancel is sent out of band, without holding the session execution lock.
         if (queryId == null && active != null)
-            await active.Task.ConfigureAwait(false);
+        {
+            // No ID yet. Closing Execute signals the server's wait_for_stop path.
+            // Await settlement as a normal response can still supply an ID.
+            Task settled = active.Task;
+            await executing.CancelAsync().ConfigureAwait(false);
+            await settled.ConfigureAwait(false);
+        }
         if (queryId == null) return;
         using var cancel = client.CancelAsync(new CancelQueryRequest { QueryId = queryId },
             deadline: DateTime.UtcNow.AddSeconds(ControlSeconds));
@@ -196,6 +210,7 @@ internal sealed class QueryRun : IAsyncDisposable
         }
         finally
         {
+            executing.Dispose();
             // Even a missing Cancel acknowledgement must not prevent Close.
             if (queryId != null)
             {

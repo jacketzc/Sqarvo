@@ -20,6 +20,19 @@ internal static class CompanionChecks
         if (string.IsNullOrEmpty(roaming) || string.IsNullOrEmpty(local))
             throw new InvalidOperationException("Known folders unavailable");
         string config = Path.Join(roaming, "sqarvo", "Sqarvo", "config");
+        GuardConfig(config, local);
+        Console.WriteLine("PASS profile preflight: no saved, temporary or migratable connection files");
+    }
+
+    private static void GuardConfig(string config, string local)
+    {
+        try
+        {
+            if (Directory.EnumerateFileSystemEntries(config).Any(file =>
+                Path.GetFileName(file).StartsWith("connections.json.tmp-", StringComparison.OrdinalIgnoreCase)))
+                throw new InvalidOperationException("Interrupted profile write");
+        }
+        catch (DirectoryNotFoundException) { }
         foreach (string file in new[] {
             Path.Join(config, "connections.json"), Path.Join(config, "mcp.json"),
             Path.Join(config, "Sqarvo", "connections.json"), Path.Join(local, "Sqarvo", "connections.json")
@@ -30,7 +43,24 @@ internal static class CompanionChecks
             catch (DirectoryNotFoundException) { continue; }
             throw new InvalidOperationException("Use a test account without saved profiles");
         }
-        Console.WriteLine("PASS profile preflight: no saved or migratable connection files");
+    }
+
+    internal static void CheckProfileGuard()
+    {
+        var root = Directory.CreateTempSubdirectory("sqarvo-profile-check-");
+        var file = Path.Join(root.FullName, "connections.json.tmp-synthetic");
+        try
+        {
+            File.WriteAllText(file, "synthetic");
+            try { GuardConfig(root.FullName, root.FullName); }
+            catch (InvalidOperationException) when (File.ReadAllText(file) == "synthetic") { return; }
+            throw new InvalidOperationException("Temporary profile was not protected");
+        }
+        finally
+        {
+            File.Delete(file);
+            root.Delete();
+        }
     }
 
     public static async Task RunAsync(CancellationToken token)
@@ -82,6 +112,7 @@ internal static class CompanionChecks
             {
                 Console.WriteLine("Connected. Checking query lifecycle");
                 await QueryChecks.ProbeAsync(first.Calls, connection.SessionId, token);
+                await QueryChecks.StopExecuteAsync(first.Calls, connection.SessionId, token);
             }
             finally
             {

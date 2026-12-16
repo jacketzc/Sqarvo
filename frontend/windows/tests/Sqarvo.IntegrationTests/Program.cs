@@ -13,6 +13,7 @@ foreach (bool guarded in new[] { false, true })
         throw new InvalidOperationException("Metadata guard wire compatibility");
 }
 Console.WriteLine("PASS metadata guards: field numbers, default omission and round trips");
+CompanionChecks.CheckProfileGuard();
 
 if (args is ["--child-owner"] or ["--sqlite"])
     CompanionChecks.RequireUnusedProfile();
@@ -38,5 +39,7 @@ else if (args is ["--sqlite"])
         Environment.ExitCode = 1;
     }
 }
+else if (args is ["--abi"])
+    AnalysisChecks.Run();
 else if (args.Length != 0)
     throw new ArgumentException("Unknown test suite");

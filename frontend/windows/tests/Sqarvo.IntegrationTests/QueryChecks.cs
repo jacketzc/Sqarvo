@@ -11,6 +11,31 @@ using Sqarvo.Infrastructure.Rpc;
 
 internal static class QueryChecks
 {
+    internal static async Task StopExecuteAsync(CallInvoker calls, string sessionId, CancellationToken ct)
+    {
+        const string sql = "WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<100000000) SELECT sum(x) FROM n";
+        await using var run = new QueryRun(calls, sessionId);
+        var execution = run.ExecuteAsync(sql, 1, ct);
+        var sessions = new ConnectionService.ConnectionServiceClient(calls);
+        await Task.Delay(100, ct);
+        using var context = sessions.GetSessionContextAsync(new GetSessionContextRequest { SessionId = sessionId },
+            deadline: DateTime.UtcNow.AddSeconds(8), cancellationToken: ct);
+        await Task.Delay(100, ct);
+        var live = await sessions.ListSessionsAsync(new Empty(), deadline: DateTime.UtcNow.AddSeconds(2), cancellationToken: ct);
+        Require(live.Sessions.Any(s => s.SessionId == sessionId) && !context.ResponseAsync.IsCompleted &&
+            !execution.IsCompleted, "execute_not_in_flight");
+        await run.CancelAsync().WaitAsync(TimeSpan.FromSeconds(3), ct);
+        try
+        {
+            await execution;
+            throw new InvalidOperationException("expected_unknown_receipt");
+        }
+        catch (ExecutionUnknownException) { }
+        // Verify the service execution lock was released. The caller retires the session.
+        Require((await context.ResponseAsync).SessionId == sessionId, "execute_lock_release");
+        Console.WriteLine("PASS first-batch cancellation, unknown receipt and execution lock release");
+    }
+
     // Same correlated workload as grpc_sqlite_e2e::cancel_interrupts_running_fetch_within_deadline.
     internal const string SlowSql = """
         SELECT i, (SELECT sum(x) FROM (WITH RECURSIVE c(x) AS
