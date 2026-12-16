@@ -13,7 +13,7 @@ using static GridTests.Fixtures;
 
 namespace GridTests;
 
-/// <summary>Test-only WPF fixture. No product window, database, or clipboard access.</summary>
+/// <summary>Test-only WPF fixture. Only an explicit manual run enables system copy.</summary>
 internal sealed class GridHost : Window
 {
     private readonly Shape shape;
@@ -26,10 +26,13 @@ internal sealed class GridHost : Window
     private GridPages pages;
     private ResultGrid grid;
 
-    public GridHost(Shape shape)
+    private readonly bool manual;
+    public GridHost(Shape shape, bool manual)
     {
+        this.manual = manual;
         this.shape = shape;
-        Title = "Grid fixture";
+        Title = manual ? $"Sqarvo · {shape.Rows} × {shape.Columns} · Ctrl+C 复制到系统剪贴板" : "Grid fixture";
+        if (manual) exercise.Visibility = Visibility.Collapsed;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
         Width = Math.Min(900, SystemParameters.WorkArea.Width);
         Height = Math.Min(600, SystemParameters.WorkArea.Height);
@@ -68,7 +71,8 @@ internal sealed class GridHost : Window
 
     private ResultGrid Mount()
     {
-        var view = new ResultGrid(shape.Id, shape.Name, shape.Headers, "NULL", text => copied = text);
+        var view = new ResultGrid(shape.Id, shape.Name, shape.Headers, "NULL",
+            manual ? null : text => copied = text);
         view.GotMouseCapture += (_, _) => Mark(capture, Mouse.Captured == view ? "captured" : "child capture");
         view.LostMouseCapture += (_, _) => Mark(capture, Mouse.Captured == null ? "released" : "transferred");
         int[] RowNumbers() => view.SelectedItems.Cast<GridRow>().Select(r => r.Number).Order().ToArray();
@@ -79,6 +83,11 @@ internal sealed class GridHost : Window
         };
         view.CopyCompleted += status =>
         {
+            if (manual)
+            {
+                Mark(state, status.ToString());
+                return;
+            }
             if (status != CopyStatus.Copied && copied != null)
             {
                 Mark(state, "unexpected sink write");

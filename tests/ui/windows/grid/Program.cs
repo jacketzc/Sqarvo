@@ -14,9 +14,12 @@ internal static class Program
         }
         if (args is ["--uia"] or ["--uia", "-IsolatedDesktop"])
             return GridScenarios.Run(args.Length == 2);
-        if (args is not ["--host", var rows, "-IsolatedDesktop"]) return 3;
-        var shape = Fixtures.Shapes.Single(s => s.Rows.ToString() == rows);
-        using var watchdog = new Timer(_ => Environment.Exit(1), null, TimeSpan.FromSeconds(100), Timeout.InfiniteTimeSpan);
+        bool manual = args is ["--manual", _];
+        if (!manual && args is not ["--host", _, "-IsolatedDesktop"]) return 3;
+        var shape = Fixtures.Shapes.SingleOrDefault(s => s.Rows.ToString() == args[1]);
+        if (shape == null) return 3;
+        using var watchdog = manual ? null :
+            new Timer(_ => Environment.Exit(1), null, TimeSpan.FromSeconds(100), Timeout.InfiniteTimeSpan);
         var app = new Application();
 #pragma warning disable WPF0001 // Match the product's Fluent ThemeMode in this isolated host.
         app.ThemeMode = ThemeMode.Dark;
@@ -25,6 +28,6 @@ internal static class Program
         {
             Source = new Uri("Generated/Resources.compact.xaml", UriKind.Relative)
         });
-        return app.Run(new GridHost(shape));
+        return app.Run(new GridHost(shape, manual));
     }
 }
