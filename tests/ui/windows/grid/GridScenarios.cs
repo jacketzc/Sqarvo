@@ -40,7 +40,8 @@ internal static class GridScenarios
                 {
                     outcome = "FAIL";
                     actual = ex.GetType().Name + " " + ex.Message;
-                    Console.WriteLine($"Test: {test} | Step: {step} | Expected: {expected} | Actual: {actual} | Error: UIA | Diagnostic: {root}");
+                    var diagnostic = Path.Combine(root, "logs", $"{shape.Rows}.log");
+                    Console.WriteLine($"Test: {test} | Step: {step} | Expected: {expected} | Actual: {actual} | Error: UIA | Diagnostic: {diagnostic}");
                     failed++;
                 }
             }
@@ -61,62 +62,203 @@ internal static class GridScenarios
         var start = new ProcessStartInfo(Environment.ProcessPath!, $"--host {shape.Rows} -IsolatedDesktop")
         {
             WorkingDirectory = dir,
-            UseShellExecute = false
+            UseShellExecute = false,
+            RedirectStandardError = true
         };
         foreach (var key in new[] { "APPDATA", "LOCALAPPDATA", "DOTNET_CLI_HOME" })
             start.Environment[key] = Directory.CreateDirectory(Path.Combine(dir, key)).FullName;
         using var process = Process.Start(start)!;
+        var errors = process.StandardError.ReadToEndAsync();
+        var trace = new List<string>();
+        string observed = "host starting";
+        AutomationElement? state = null, capture = null;
+        void Await(string phase, string target, Func<bool> test, int seconds = 10)
+        {
+            step = phase;
+            expected = target;
+            observed = "pending";
+            bool Ready()
+            {
+                if (process.HasExited) throw new InvalidOperationException($"host exit {process.ExitCode}");
+                try { return test(); }
+                catch (ElementNotAvailableException) { observed = "element unavailable"; return false; }
+            }
+            if (!SpinWait.SpinUntil(Ready, TimeSpan.FromSeconds(seconds)))
+                throw new TimeoutException(observed);
+            trace.Add($"{phase}: {target} ({observed})");
+        }
+
+        bool success = false;
         try
         {
-            Until(() => { process.Refresh(); return (window = process.MainWindowHandle) != 0; });
+            Await("launch", "host window", () => { process.Refresh(); return (window = process.MainWindowHandle) != 0; });
             var host = AutomationElement.FromHandle(window);
             AutomationElement? Find(string id) => host.FindFirst(TreeScope.Descendants,
                 new PropertyCondition(AutomationElement.AutomationIdProperty, id));
-            Until(() => Find("ready") != null);
+            Await("load", "first page ready", () =>
+            {
+                state ??= Find("grid.state");
+                capture ??= Find("grid.capture");
+                observed = state?.Current.Name ?? "no state";
+                return observed == "ready" && capture != null;
+            });
             step = "native providers";
             expected = "named grid with page-relative coordinates, column headers and selection";
-            var grid = Find(shape.Id)!;
+            var grid = Find(shape.Id) ?? throw new InvalidOperationException($"missing {shape.Id}");
+            observed = Describe(grid);
             Check(grid.Current.ControlType == ControlType.DataGrid && grid.Current.Name == shape.Name);
             var table = (TablePattern)grid.GetCurrentPattern(TablePattern.Pattern);
             var cells = (GridPattern)grid.GetCurrentPattern(GridPattern.Pattern);
             var selection = (SelectionPattern)grid.GetCurrentPattern(SelectionPattern.Pattern);
+            observed = $"rows={cells.Current.RowCount} columns={cells.Current.ColumnCount}";
             Check(cells.Current.RowCount == 500 && cells.Current.ColumnCount == shape.Columns);
             var first = cells.GetItem(0, 0);
-            var item = (GridItemPattern)first.GetCurrentPattern(GridItemPattern.Pattern);
-            Check(item.Current.Row == 0 && item.Current.Column == 0);
+            Check(Address(first) == (0, 0));
             ((SelectionItemPattern)first.GetCurrentPattern(SelectionItemPattern.Pattern)).Select();
-            Until(() => selection.Current.GetSelection().Length == 1);
 
-            step = "pointer resize";
-            expected = "widen then narrow C1 with released capture";
-            AutomationElement Header() => table.Current.GetColumnHeaders().First(h => h.Current.Name == "C1");
-            double Width() => Header().Current.BoundingRectangle.Width;
-            var initial = Width();
-            Drag(Header(), 0.35, () => Find("captured") != null);
-            Until(() => Width() > initial && Find("captured") == null);
-            var wider = Width();
-            Drag(Header(), -0.15, () => Find("captured") != null);
-            Until(() => Width() < wider && Find("captured") == null);
+            bool Selected(params (int, int)[] wanted)
+            {
+                var actual = selection.Current.GetSelection();
+                var positions = actual.Take(8).Select(Address).ToArray();
+                observed = $"count={actual.Length} cells={string.Join(" ", positions)}";
+                return actual.Length == wanted.Length && positions.ToHashSet().SetEquals(wanted);
+            }
+            Await("provider select", "only R1C1", () => Selected((0, 0)));
 
-            step = "rectangle and copy";
-            expected = "four selected cells and exact synthetic TSV delivered to memory";
+            // WPF's Table provider only reads an existing presenter peer. Walk the header
+            // branch first and cross-check the realized item against both native providers.
+            AutomationElement Header()
+            {
+                AutomationElement? result = null;
+                Await("header association", "R1C1 linked to table HeaderItem C1", () =>
+                {
+                    var presenter = grid.FindFirst(TreeScope.Children,
+                        new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Header));
+                    var realized = presenter?.FindFirst(TreeScope.Children, new AndCondition(
+                        new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.HeaderItem),
+                        new PropertyCondition(AutomationElement.NameProperty, "C1")));
+                    var cell = cells.GetItem(0, 0);
+                    var item = (TableItemPattern)cell.GetCurrentPattern(TableItemPattern.Pattern);
+                    var linked = item.Current.GetColumnHeaderItems();
+                    var headers = table.Current.GetColumnHeaders();
+                    observed = $"presenter={presenter != null} realized={realized != null} " +
+                        $"linked={DescribeHeaders(linked)} table={DescribeHeaders(headers)}";
+                    if (linked.Length != 1 || !IsFirstHeader(linked[0]) || !headers.Any(IsFirstHeader))
+                        return false;
+                    result = realized ?? linked[0];
+                    return !result.Current.IsOffscreen && !result.Current.BoundingRectangle.IsEmpty;
+                });
+                return result!;
+            }
+
+            void Resize(double fraction, string direction)
+            {
+                var header = Header();
+                var rect = Bounds(header);
+                var x = Math.Floor(rect.Right) - 1;
+                var y = rect.Top + rect.Height / 2;
+                Await(direction, "fixture owns foreground", () => GetForegroundWindow() == window);
+                Move(x, y);
+                mouse_event(2, 0, 0, 0, 0);
+                try
+                {
+                    Await(direction + " down", "grid captured pointer", () =>
+                        (observed = capture!.Current.Name) == "captured");
+                    for (int i = 1; i <= 8; i++) Move(x + rect.Width * fraction * i / 8, y);
+                    Await(direction + " drag", "C1 width changed in requested direction while captured", () =>
+                    {
+                        double delta = Bounds(header).Width - rect.Width;
+                        string owner = capture!.Current.Name;
+                        observed = $"capture={owner} change={Math.Sign(delta)}";
+                        return owner == "captured" && delta * fraction > 0;
+                    });
+                }
+                finally { mouse_event(4, 0, 0, 0, 0); }
+
+                Await(direction + " up", "pointer released and width retained", () =>
+                {
+                    double delta = Bounds(header).Width - rect.Width;
+                    string owner = capture!.Current.Name;
+                    observed = $"capture={owner} change={Math.Sign(delta)}";
+                    return owner == "released" && delta * fraction > 0;
+                });
+            }
+
+            Resize(0.35, "widen");
+            Resize(-0.15, "narrow");
+
+            step = "rectangle anchor";
+            expected = "pointer click R1C1";
+            first = cells.GetItem(0, 0);
             Click(first);
-            WithModifier(0x10, () => Click(cells.GetItem(1, 1)));
-            Until(() => selection.Current.GetSelection().Length == 4);
-            WithModifier(0x11, () => { Key(0x43, false); Key(0x43, true); });
-            Until(() => Find("copied") != null);
+            Await("anchor", "R1C1 focused and selected", () =>
+            {
+                bool selected = Selected((0, 0));
+                bool focused = first.Current.HasKeyboardFocus;
+                observed += $" focused={focused}";
+                return selected && focused;
+            });
+            var end = cells.GetItem(1, 1);
+            Check(Address(end) == (1, 1));
+            WithModifier(0x10, () =>
+            {
+                Click(end);
+                Await("rectangle", "four cells R1C1 through R2C2", () =>
+                    Selected((0, 0), (0, 1), (1, 0), (1, 1)));
+            });
+            WithModifier(0x11, () =>
+            {
+                Key(0x43, false);
+                Key(0x43, true);
+                Await("copy", "exact synthetic TSV delivered to memory", () => (observed = state!.Current.Name) == "copied");
+            });
             step = "scroll and release";
             expected = "dual-axis recycling, retained draft/selection, row copy, eviction and disposal";
-            ((InvokePattern)Find("exercise")!.GetCurrentPattern(InvokePattern.Pattern)).Invoke();
-            Until(() => Find("finished") != null || process.HasExited, 45);
-            Check(!process.HasExited);
+            var exercise = Find("exercise") ?? throw new InvalidOperationException("missing exercise");
+            ((InvokePattern)exercise.GetCurrentPattern(InvokePattern.Pattern)).Invoke();
+            Await(step, expected, () => (observed = state!.Current.Name) == "finished", 45);
+            step = "close";
+            expected = "normal host exit";
             ((WindowPattern)host.GetCurrentPattern(WindowPattern.Pattern)).Close();
             Check(process.WaitForExit(5000) && process.ExitCode == 0);
+            success = true;
         }
         finally
         {
+            if (!success)
+            {
+                trace.Add($"{step}: expected {expected}, observed {observed}");
+                trace.Add($"state={ReadName(state)} capture={ReadName(capture)} foreground={GetForegroundWindow() == window}");
+            }
             if (!process.HasExited) { process.Kill(); Check(process.WaitForExit(5000)); }
+            if (!success)
+            {
+                trace.Add(errors.GetAwaiter().GetResult());
+                var logs = Directory.CreateDirectory(Path.Combine(root, "logs"));
+                File.WriteAllLines(Path.Combine(logs.FullName, $"{shape.Rows}.log"), trace);
+            }
         }
+    }
+
+    private static string ReadName(AutomationElement? element)
+    {
+        try { return element?.Current.Name ?? "missing"; }
+        catch (Exception error) { return error.GetType().Name; }
+    }
+
+    private static bool IsFirstHeader(AutomationElement header) =>
+        header.Current.ControlType == ControlType.HeaderItem && header.Current.Name == "C1";
+
+    private static string Describe(AutomationElement element) =>
+        $"{element.Current.ControlType.ProgrammaticName} id='{element.Current.AutomationId}' name='{element.Current.Name}'";
+
+    private static string DescribeHeaders(AutomationElement[] headers) =>
+        $"{headers.Length} [{string.Join(", ", headers.Take(2).Select(Describe))}]";
+
+    private static (int Row, int Column) Address(AutomationElement cell)
+    {
+        var item = (GridItemPattern)cell.GetCurrentPattern(GridItemPattern.Pattern);
+        return (item.Current.Row, item.Current.Column);
     }
 
     private static void Check(bool ok)
@@ -124,35 +266,25 @@ internal static class GridScenarios
         if (!ok) throw new InvalidOperationException(step);
     }
 
-    private static void Until(Func<bool> condition, int seconds = 10)
+    private static System.Windows.Rect Bounds(AutomationElement element)
     {
-        if (!SpinWait.SpinUntil(condition, TimeSpan.FromSeconds(seconds))) throw new TimeoutException(step);
+        var rect = element.Current.BoundingRectangle;
+        if (rect.IsEmpty || rect.Width <= 0 || rect.Height <= 0 || element.Current.IsOffscreen)
+            throw new InvalidOperationException("no pointer target for " + Describe(element));
+        return rect;
     }
 
     private static void Move(double x, double y)
     {
-        Check(GetForegroundWindow() == window && SetCursorPos((int)Math.Round(x), (int)Math.Round(y)));
+        if (GetForegroundWindow() != window) throw new InvalidOperationException("host lost foreground");
+        if (!SetPhysicalCursorPos((int)Math.Round(x), (int)Math.Round(y)))
+            throw new InvalidOperationException("pointer move rejected");
     }
 
-    private static void Drag(AutomationElement header, double fraction, Func<bool> captured)
+    private static void Click(AutomationElement cell)
     {
-        var rect = header.Current.BoundingRectangle;
-        Check(!rect.IsEmpty && rect.Width > 0);
-        double x = Math.Floor(rect.Right) - 1, y = rect.Top + rect.Height / 2;
-        Move(x, y);
-        mouse_event(2, 0, 0, 0, 0);
-        try
-        {
-            Until(captured);
-            for (int i = 1; i <= 8; i++) Move(x + rect.Width * fraction * i / 8, y);
-        }
-        finally { mouse_event(4, 0, 0, 0, 0); }
-    }
-
-    private static void Click(AutomationElement element)
-    {
-        var point = element.GetClickablePoint();
-        Move(point.X, point.Y);
+        var rect = Bounds(cell);
+        Move(rect.Left + rect.Width / 2, rect.Top + rect.Height / 2);
         mouse_event(2, 0, 0, 0, 0);
         mouse_event(4, 0, 0, 0, 0);
     }
@@ -168,7 +300,7 @@ internal static class GridScenarios
     private static void Key(byte key, bool up) => keybd_event(key, 0, up ? 2u : 0u, 0);
 
     [DllImport("user32.dll")] private static extern nint GetForegroundWindow();
-    [DllImport("user32.dll")] private static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] private static extern bool SetPhysicalCursorPos(int x, int y);
     [DllImport("user32.dll")] private static extern void mouse_event(uint flags, uint x, uint y, uint data, nuint extra);
     [DllImport("user32.dll")] private static extern void keybd_event(byte key, byte scan, uint flags, nuint extra);
 }

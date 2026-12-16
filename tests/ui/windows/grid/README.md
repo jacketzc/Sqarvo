@@ -24,8 +24,10 @@ $test = ".\bin\Release\net10.0-windows\GridTests.exe"
 
 `--uia` 默认只报告 BLOCKED 并退出 3。仅在获得授权的独立交互测试桌面、专用测试账户中，按上级 README 的隔离要求运行 `& $test --uia -IsolatedDesktop`。
 使用 apphost 可执行文件启动，每档单独进程。报告路径见输出，详细结果在对应目录的 report.json。
-外部 UIA 从 Grid/Table/Selection 读取当前页坐标、列头与选择，按列头实时边界发送指针操作，
-核对捕获、拖宽、反拖、释放，并用 Shift 选区和 Ctrl+C 验证内存 TSV。
+外部 UIA 先展开表头语义树，再核对 R1C1 的 TableItem 关联和 Table 列头列表中的 C1。
+按表头运行时边界发送指针操作，分别核对拖宽和反拖期间的捕获、宽度变化及松手释放。
+Shift 选区核对 Selection 返回的四个逻辑坐标，Ctrl+C 验证内存 TSV。
+失败时查看报告目录下 logs/<行数>.log 的语义记录，包含表头关联、捕获、焦点和选区状态。
 宿主检查双轴连续滚动、有限容器与复用、表头随动、选区焦点、草稿和反复创建释放。
 
 ## 接入边界

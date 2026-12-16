@@ -14,6 +14,14 @@ internal static class CoreTests
                 using var pages = Create(shape);
                 var first = await pages.GetAsync(0);
                 Check(first.Rows.Count == 500 && first.Rows[0][0].Text == "R1C1", "first");
+                Check(GridTsv.Encode(first, [(0, 0), (1, 0), (0, 1), (1, 1)], out var rectangle)
+                    == CopyStatus.Copied && rectangle == "R1C1\tR1C2\r\nR2C1\tR2C2", "UIA rectangle TSV");
+                var rowStatus = GridTsv.Encode(first, Enumerable.Range(0, shape.Columns).Select(c => (0, c)),
+                    out var row);
+                Check(shape.Columns > GridTsv.ColumnLimit
+                    ? rowStatus == CopyStatus.Limit && row == ""
+                    : rowStatus == CopyStatus.Copied && row == string.Join('\t', shape.Headers.Select(h => "R1" + h)),
+                    "UIA row TSV");
                 Check(first.Rows[0].TryDraft(0, "草稿🙂"), "draft");
                 Check(ReferenceEquals(first, await pages.GetAsync(0)), "cache hit");
                 for (int i = 1; i < Math.Min(pages.PageCount, 6); i++)
@@ -35,7 +43,7 @@ internal static class CoreTests
                 Check(pages.CachedCount == 0 && !again.Rows[0].TryDraft(1, "stale"), "release");
                 await Reject<ObjectDisposedException>(() => pages.GetAsync(0));
             }
-            Console.WriteLine($"PASS {shape.Rows}x{shape.Columns} 3 cycles, first/last/cache/drafts/TSV/dispose");
+            Console.WriteLine($"PASS {shape.Rows}x{shape.Columns} 3 cycles, first/last/cache/drafts/rectangle+row TSV/dispose");
         }
         await CopyBounds();
         await Lifetime();

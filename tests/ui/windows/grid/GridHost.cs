@@ -33,6 +33,10 @@ internal sealed class GridHost : Window
         Height = Math.Min(600, SystemParameters.WorkArea.Height);
         Content = panel;
         AutomationProperties.SetAutomationId(exercise, "exercise");
+        AutomationProperties.SetAutomationId(state, "grid.state");
+        AutomationProperties.SetAutomationId(capture, "grid.capture");
+        Mark(state, "loading");
+        Mark(capture, "idle");
         foreach (var control in new FrameworkElement[] { exercise, state, capture })
         {
             DockPanel.SetDock(control, Dock.Top);
@@ -55,10 +59,22 @@ internal sealed class GridHost : Window
         var view = new ResultGrid(shape.Id, shape.Name, shape.Headers, "NULL", text =>
         {
             copied = text;
-            if (text == "R1C1\tR1C2\r\nR2C1\tR2C2") Mark(state, "copied");
         });
-        view.GotMouseCapture += (_, _) => Mark(capture, "captured");
-        view.LostMouseCapture += (_, _) => Mark(capture, "released");
+        view.GotMouseCapture += (_, _) => Mark(capture, Mouse.Captured == view ? "captured" : "child capture");
+        view.LostMouseCapture += (_, _) => Mark(capture, Mouse.Captured == null ? "released" : "transferred");
+        view.CopyCompleted += status =>
+        {
+            Mark(state, status != CopyStatus.Copied ? status.ToString() :
+                copied == "R1C1\tR1C2\r\nR2C1\tR2C2" ? "copied" : "different TSV");
+        };
+        view.CurrentCellChanged += (_, _) =>
+        {
+            var cell = view.CurrentCell;
+            if (cell.Item is GridRow row && cell.Column != null)
+                Console.Error.WriteLine($"current=({row.Ordinal},{cell.Column.DisplayIndex})");
+        };
+        view.SelectedCellsChanged += (_, _) =>
+            Console.Error.WriteLine($"selected={view.SelectedCells.Count} focusWithin={view.IsKeyboardFocusWithin}");
         panel.Children.Add(view);
         return view;
     }
@@ -66,7 +82,8 @@ internal sealed class GridHost : Window
     private static void Mark(TextBlock block, string id)
     {
         block.Text = id;
-        AutomationProperties.SetAutomationId(block, id);
+        AutomationProperties.SetName(block, id);
+        Console.Error.WriteLine($"{AutomationProperties.GetAutomationId(block)}={id}");
     }
 
     private static async Task Run(Func<Task> action)
@@ -91,7 +108,9 @@ internal sealed class GridHost : Window
     {
         exercise.IsEnabled = false;
         var page = await pages.GetAsync(0);
-        var viewer = Descendants<ScrollViewer>(grid).First(v => v.TemplatedParent == grid);
+        Mark(state, "scroll");
+        var viewer = Descendants<ScrollViewer>(grid).FirstOrDefault(v => v.TemplatedParent == grid)
+            ?? throw new InvalidOperationException("grid ScrollViewer not realized");
         Check(grid.SelectedCells.Count == 4, "retained selection");
         var current = grid.CurrentCell;
         Check(page.Rows[0].TryDraft(0, "draft"), "draft");
@@ -114,15 +133,22 @@ internal sealed class GridHost : Window
         await Idle();
         Check(grid.CurrentCell == current && grid.SelectedCells.Count == 4, "stable cell and selection");
         CheckVisible(page.Rows[0], grid.Columns[0]);
+        Mark(state, "wheel");
         await HorizontalWheel(viewer);
+        Mark(state, "row copy");
+        copied = null;
         grid.SelectedCells.Clear();
         grid.SelectedItems.Add(page.Rows[0]);
+        Check(grid.SelectedCells.Count == shape.Columns, "entire first row selected");
         Check(grid.CopySelection() == (shape.Columns > GridTsv.ColumnLimit ? CopyStatus.Limit : CopyStatus.Copied),
             "row selection");
         if (shape.Columns <= GridTsv.ColumnLimit)
             Check(copied == string.Join('\t', shape.Headers.Select((h, c) => c == 0 ? "draft" : "R1" + h)), "row TSV");
+        else
+            Check(copied == null, "over-budget row must not write to sink");
 
         grid.SelectedCells.Clear();
+        Mark(state, "edit");
         grid.CurrentCell = new DataGridCellInfo(page.Rows[0], grid.Columns[0]);
         if (!grid.SelectedCells.Contains(grid.CurrentCell)) grid.SelectedCells.Add(grid.CurrentCell);
         Check(!grid.BeginEdit(), "read-only default");
@@ -137,6 +163,7 @@ internal sealed class GridHost : Window
         Check(grid.CommitEdit(DataGridEditingUnit.Row, true) && page.Rows[0][0].Text == "retained", "stage edit");
         grid.IsReadOnly = true;
 
+        Mark(state, "paging");
         for (int index = 1; index < Math.Min(5, pages.PageCount); index++)
         {
             Check(grid.ShowPage(await pages.GetAsync(index)), "navigate");
@@ -146,6 +173,7 @@ internal sealed class GridHost : Window
         var back = await pages.GetAsync(0);
         Check(grid.ShowPage(back) && back.Rows[0][0].Text == "retained", "restore draft");
         await Idle();
+        Mark(state, "recreate");
         for (int i = 0; i < 2; i++)
         {
             Release();
@@ -163,7 +191,8 @@ internal sealed class GridHost : Window
     {
         Check(Descendants<DataGridColumnHeader>(grid).Any(h => h.Column == column && Equals(h.Content, column.Header)),
             "header follows");
-        var cell = Descendants<DataGridCell>(grid).First(c => c.Column == column && c.DataContext == row);
+        var cell = Descendants<DataGridCell>(grid).FirstOrDefault(c => c.Column == column && c.DataContext == row)
+            ?? throw new InvalidOperationException($"missing cell ({row.Ordinal},{column.DisplayIndex})");
         Check(((TextBlock)cell.Content).Text == row[column.DisplayIndex].Text, "cell rebind");
     }
 
