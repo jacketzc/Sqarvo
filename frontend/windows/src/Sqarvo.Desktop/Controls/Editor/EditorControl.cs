@@ -18,8 +18,15 @@ internal sealed class EditorControl() : TextEditor(new InputArea())
         string IValueProvider.Value => ((TextEditor)Owner).Document?.Text ?? string.Empty;
         void IValueProvider.SetValue(string value) => throw new InvalidOperationException();
 
-        public override object GetPattern(PatternInterface pattern) =>
-            pattern == PatternInterface.Value ? this : base.GetPattern(pattern);
+        public override object GetPattern(PatternInterface pattern) => pattern switch
+        {
+            PatternInterface.Value => this,
+            // The outer AvalonEdit peer normally returns the area peer itself.
+            // Our wrapper delegates Text to its native provider instead.
+            PatternInterface.Text => CreatePeerForElement(((TextEditor)Owner).TextArea)
+                .GetPattern(PatternInterface.Text),
+            _ => base.GetPattern(pattern)
+        };
     }
 
     private sealed class InputArea : TextArea

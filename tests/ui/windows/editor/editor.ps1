@@ -85,6 +85,14 @@ function Test-EditorFocus([string]$expectedText, [switch]$VerifyValue) {
     if (!$nameMatches -or !$enabled -or $offscreen) { return $false }
     if (!$VerifyValue) { return $true }
 
+    foreach ($provider in @($control, $focus)) {
+        $case.actual = 'checking TextPattern document and selection'
+        $text = $provider.GetCurrentPattern([Windows.Automation.TextPattern]::Pattern)
+        if ($text.DocumentRange.GetText(-1) -cne $expectedText -or $text.GetSelection().Length -ne 1) {
+            return $false
+        }
+    }
+
     $case.actual = 'reading editor ValuePattern'
     $value = $control.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value
     if (![string]::Equals($value, $expectedText, [StringComparison]::Ordinal)) {

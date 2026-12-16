@@ -88,6 +88,9 @@ public sealed partial class SqlEditor
         if (!IsLong(longest)) return false;
         // Let an already accepted long line be shortened in place.
         if (first == last && longest <= first.Length) return false;
+        // The document version and selection are unchanged, but older work
+        // must never commit over this newer edit intent.
+        inputEpoch++;
         PendingPaste = new PastePreview(document.CreateSnapshot(), Position, text, start, length);
         PasteRejected?.Invoke(EditorResult.PreviewRequired);
         return true;
@@ -98,7 +101,21 @@ public sealed partial class SqlEditor
         // AvalonEdit calls TextEntering for ordinary typing and the final IME result.
         // Do not discard committed text just because the native IME has yet to end.
         if (e.Handled || e.Text.Length == 0) return;
-        if (editor.IsReadOnly || NeedsPreview(editor.SelectionStart, editor.SelectionLength, e.Text))
+        if (editor.IsReadOnly) { e.Handled = true; return; }
+        int start = editor.SelectionStart;
+        string input = e.Text;
+        if (input is "\r" or "\n" or "\r\n")
+        {
+            // AvalonEdit applies the default indentation after TextEntering.
+            // Only the prefix surviving the selection can supply indentation.
+            var doc = editor.Document;
+            var first = doc.GetLineByOffset(start);
+            int indent = Math.Min(start - first.Offset,
+                TextUtilities.GetLeadingWhitespace(doc, first).Length);
+            input = TextUtilities.GetNewLineFromDocument(doc, first.LineNumber)
+                + doc.GetText(first.Offset, indent);
+        }
+        if (NeedsPreview(start, editor.SelectionLength, input))
             e.Handled = true;
     }
 

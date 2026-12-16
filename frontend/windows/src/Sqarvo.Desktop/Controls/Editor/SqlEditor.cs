@@ -98,6 +98,7 @@ public sealed partial class SqlEditor : ISqlEditor
     {
         ArgumentNullException.ThrowIfNull(raw);
         var target = Position;
+        var epoch = inputEpoch;
         if (IsComposing) return EditorResult.Composing;
         if (pending != null) return EditorResult.Busy;
         using var operation = pending = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -114,7 +115,7 @@ public sealed partial class SqlEditor : ISqlEditor
                 return (size, document, count);
             }, operation.Token).ConfigureAwait(ResumeOnDispatcher);
             operation.Token.ThrowIfCancellationRequested();
-            if (!IsCurrent(target) || IsComposing) return EditorResult.Stale;
+            if (!IsCurrent(target) || inputEpoch != epoch || IsComposing) return EditorResult.Stale;
             if (document == null) return EditorResult.PreviewRequired;
 
             document.SetOwnerThread(Thread.CurrentThread);

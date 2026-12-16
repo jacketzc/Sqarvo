@@ -26,6 +26,7 @@ internal static partial class Checks
         await CheckAutomationWrites(page);
         await CheckRoutedHistory(page);
         await CheckNativeLimits(page, control);
+        await CheckPreviewOrder(page, control);
         await CheckClipboardCommands();
     }
 
@@ -69,6 +70,9 @@ internal static partial class Checks
             foreach (var element in new System.Windows.UIElement[] { editor, editor.TextArea })
             {
                 var peer = UIElementAutomationPeer.CreatePeerForElement(element);
+                var text = (ITextProvider)peer.GetPattern(PatternInterface.Text);
+                Require(text.DocumentRange.GetText(-1) == before.Raw && text.GetSelection().Length == 1,
+                    $"TextPattern preserves text and selection {instance.Mode} {peer.GetAutomationId()}");
                 var value = (IValueProvider)peer.GetPattern(PatternInterface.Value);
                 bool rejected = false;
                 try { value.SetValue(new string('x', 102400)); }
@@ -78,6 +82,35 @@ internal static partial class Checks
             }
         }
         Require(page.Undo() && page.Capture().Raw == "SELECT 1;", "automation leaves native history intact");
+    }
+
+    private static async Task CheckPreviewOrder(SqlEditor page, TextEditor editor)
+    {
+        var area = editor.TextArea;
+        var line = new string('x', 102399);
+        string raw = "    aX\r\n" + line;
+        await page.LoadAsync(raw);
+        page.Select(5, 3);
+        area.PerformTextInput("\r");
+        Require(page.PendingPaste != null && page.Capture().Raw == raw, "guard inherited indentation");
+        page.CancelPaste();
+        Require(page.Capture().Raw == raw && !page.Undo(), "cancel inherited indentation");
+        area.PerformTextInput("\r");
+        Require(page.PendingPaste is { } indent && page.AcceptPaste(indent) == EditorResult.Applied &&
+            page.Capture().Raw == "    a\r\n    " + line && page.Undo() && page.Capture().Raw == raw,
+            "accept and undo inherited indentation");
+
+        foreach (bool load in new[] { false, true })
+        {
+            await page.LoadAsync(line);
+            var previous = load ? page.LoadAsync("obsolete") : page.PasteAsync("\n");
+            area.PerformTextInput("x");
+            var preview = page.PendingPaste;
+            Require(await previous == EditorResult.Stale && preview != null &&
+                ReferenceEquals(page.PendingPaste, preview) && page.Capture().Raw == line &&
+                page.AcceptPaste(preview) == EditorResult.Applied && page.Capture().Raw == "x" + line,
+                $"native preview supersedes in-flight {(load ? "load" : "paste")}");
+        }
     }
 
     private static async Task CheckRoutedHistory(SqlEditor page)
