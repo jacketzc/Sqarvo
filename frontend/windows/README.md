@@ -1,0 +1,54 @@
+# Sqarvo Windows 开发与验证
+
+Windows 处于 Rewriting。当前窗口用于启动与控件验证，数据库流程通过单独的
+集成测试访问同一正式服务。历史实现和实验不参与构建。架构见
+[ADR 0059](../../docs/decisions/0059-windows-wpf.md)。
+
+## 工具与构建
+
+Windows 11 x64、MSVC x64 构建工具与 Windows SDK、Rust stable MSVC、
+Python 3.11+、本目录 global.json 指定的 .NET SDK。Python 用于构建期资源生成，
+运行时不加载 Python。使用仓库根的 VERSION，程序集信息版本保留全部分段。
+
+从本目录执行。空缓存首次还原需要可信的 NuGet 源。离线源可追加
+`--configfile <NuGet.Config>`。使用非默认 SDK 时，将其目录放到当前进程 PATH
+首位并设置 DOTNET_ROOT。勿使用旧工作树的产物。
+
+```powershell
+dotnet restore Sqarvo.slnx --locked-mode
+python -B -m unittest discover -s tools -v
+dotnet build Sqarvo.slnx --no-restore --no-incremental -p:Platform=x64 -c Debug
+dotnet build Sqarvo.slnx --no-restore --no-incremental -p:Platform=x64 -c Release
+dotnet tests/Sqarvo.CoreTests/bin/Release/net10.0/Sqarvo.CoreTests.dll
+cargo build --manifest-path native/Cargo.toml --locked --release
+cargo build --manifest-path ../../backend/Cargo.toml --locked --release -p sqarvo-backend-service -p sqarvo-mcp --features odbc18
+```
+
+## 进程与契约测试
+
+下例假设使用默认 Cargo 目标目录。指定 CARGO_TARGET_DIR 时使用实际构建目录。
+无参数只验证元数据字段和测试前置保护。`--abi` 调用真实 DLL，见
+[ABI v1](native/README.md)。`--sqlite` 会启动正式进程，包含主动终止专用测试父进程、
+验证 Job 回收、占用旧端口及正常重启。该用例只能使用无既有档案的测试环境。
+默认使用独立账户。启动前核对系统 Known Folders，发现既有档案、历史来源或临时档案时
+停止。只使用临时新建的 SQLite 文件，测试不保存连接，不传真实凭据。
+服务在正式配置路径创建的锁和本机 IPC 空锁可复用。不得手动删除共享锁。
+
+```powershell
+$suite = 'tests/Sqarvo.IntegrationTests/bin/Release/net10.0-windows'
+Copy-Item native/target/release/sqarvo_windows_sql_analysis.dll $suite
+Copy-Item ../../backend/target/release/sqarvo-backend.exe $suite
+dotnet "$suite/Sqarvo.IntegrationTests.dll" --abi
+dotnet "$suite/Sqarvo.IntegrationTests.dll" --sqlite
+```
+
+控件交互需要实际的 Windows 交互桌面，见 [UIA 说明](../../tests/ui/windows/README.md)。
+CI 只覆盖非交互检查，不能证明设备兼容、视觉效果或系统部署。
+
+## 内部验证包
+
+在干净、已提交的工作树执行 `../../packaging/windows/build-portable.ps1 -OutputDirectory <新目录>`。
+可选 `-NuGetConfig` 指向离线源。脚本不会启动服务或访问数据库。
+保留源码提交、逐文件摘要和 ZIP 哈希。便携输出仅用于本机工程验证。
+外部分发前仍需逐项核对 NuGet 与 Rust 传递许可、AvalonEdit 声明、VC 运行库、
+ODBC 18 外部依赖和干净系统离线启动。
