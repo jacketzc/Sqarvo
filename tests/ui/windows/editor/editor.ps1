@@ -34,9 +34,17 @@ function Get-TextShape([string]$value) {
 }
 
 function Test-EditorFocus([string]$expectedText, [switch]$VerifyValue) {
-    $case.actual = 'no focused element'
-    $focus = [Windows.Automation.AutomationElement]::FocusedElement
-    if (!$focus) { return $false }
+    $foreground = [EditorChecks.EditorWindow]::GetForegroundWindow().ToInt64()
+    $case.actual = "host not foreground, no foreground=$($foreground -eq 0)"
+    if (!$foreground -or $foreground -ne $hostHandle) { return $false }
+    # Query the host's own provider. Global UIA focus may refer to another provider.
+    $inputId = [Windows.Automation.PropertyCondition]::new(
+        [Windows.Automation.AutomationElement]::AutomationIdProperty, 'tabs.query.editor.input')
+    $inputs = $window.FindAll([Windows.Automation.TreeScope]::Descendants, $inputId)
+    $focused = @($inputs | Where-Object { $_.Current.HasKeyboardFocus })
+    $case.actual = "input count=$($inputs.Count) focused=$($focused.Count)"
+    if ($focused.Count -ne 1) { return $false }
+    $focus = $focused[0]
     if ($focus.Current.ProcessId -ne $process.Id) {
         $case.actual = 'focus outside test process'
         return $false
@@ -96,6 +104,7 @@ function Assert-EditorText($step, $text) {
 
 function Send-EditorKeys($keys) {
     if (!(Test-EditorFocus)) { throw 'Lost editor focus' }
+    if ([EditorChecks.EditorWindow]::GetForegroundWindow().ToInt64() -ne $hostHandle) { throw 'Host deactivated' }
     [Windows.Forms.SendKeys]::SendWait($keys)
 }
 
@@ -106,6 +115,10 @@ try {
         [IO.Path]::GetFileName($Exe) -eq 'EditorHost.exe' -and
         !(Get-Process -Name EditorHost,Sqarvo,sqarvo-backend -ErrorAction SilentlyContinue)) {
         Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,System.Windows.Forms
+        Add-Type -Name EditorWindow -Namespace EditorChecks -MemberDefinition @'
+            [System.Runtime.InteropServices.DllImport("user32.dll")]
+            public static extern System.IntPtr GetForegroundWindow();
+'@
         $editorName = "SQL $([char]0x7f16)$([char]0x8f91)$([char]0x5668)"
         $launch = [Diagnostics.ProcessStartInfo]::new((Resolve-Path -LiteralPath $Exe).Path, '--isolated-ui')
         $launch.UseShellExecute = $false
@@ -127,6 +140,12 @@ try {
                 [Windows.Automation.TreeScope]::Children, $pidCondition)
             $window -and $window.Current.AutomationId -eq 'editor.host' -and
                 $window.Current.ControlType -eq [Windows.Automation.ControlType]::Window
+        }
+        $hostHandle = $window.Current.NativeWindowHandle
+        if (!$hostHandle) { throw 'No host HWND' }
+        # Request activation of this test window once. Never reactivate between keystrokes.
+        if ([EditorChecks.EditorWindow]::GetForegroundWindow().ToInt64() -ne $hostHandle) {
+            $window.SetFocus()
         }
         $first = "a'$([char]0x4e2d)'$([char]13)$([char]10)b$([char]10)c$([char]13)d"
         Assert-EditorText 'initial focus' $first
