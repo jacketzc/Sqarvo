@@ -14,6 +14,7 @@ foreach (bool guarded in new[] { false, true })
 }
 Console.WriteLine("PASS metadata guards: field numbers, default omission and round trips");
 CompanionChecks.CheckProfileGuard();
+QueryChecks.CheckReceipts();
 
 if (args is ["--child-owner"] or ["--sqlite"])
     CompanionChecks.RequireUnusedProfile();

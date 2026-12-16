@@ -11,6 +11,22 @@ using Sqarvo.Infrastructure.Rpc;
 
 internal static class QueryChecks
 {
+    internal static void CheckReceipts()
+    {
+        var busy = new RpcException(new Status(StatusCode.Unavailable, ""), new Metadata
+        {
+            { "sqarvo-error-code", "connection.busy" },
+            { "sqarvo-failed-statement", "2" },
+            { "sqarvo-completed-statements", "2" }
+        });
+        Require(QueryRun.HasFailureReceipt(busy), "partial_script");
+        Require(!QueryRun.HasFailureReceipt(new RpcException(new Status(StatusCode.Internal, ""))),
+            "internal_without_receipt");
+        Require(QueryRun.HasFailureReceipt(new RpcException(new Status(StatusCode.Internal, ""),
+            new Metadata { { "sqarvo-error-code", "io.error" } })), "driver_failure");
+        Require(!QueryRun.HasFailureReceipt(new OperationCanceledException()), "unconfirmed_stop");
+    }
+
     internal static async Task StopExecuteAsync(CallInvoker calls, string sessionId, CancellationToken ct)
     {
         const string sql = "WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<100000000) SELECT sum(x) FROM n";
@@ -47,6 +63,25 @@ internal static class QueryChecks
     // Only for a dedicated, isolated SQLite session supplied by the test host.
     internal static async Task ProbeAsync(CallInvoker calls, string sessionId, CancellationToken ct)
     {
+        await using (var partial = new QueryRun(calls, sessionId))
+        {
+            try
+            {
+                await partial.ExecuteAsync("CREATE TEMP TABLE receipt(n); INSERT INTO receipt VALUES (7); SELECT * FROM missing_receipt", 1, ct);
+                throw new InvalidOperationException("expected_partial_script");
+            }
+            catch (RpcException error) when (QueryRun.HasFailureReceipt(error))
+            {
+                Require(error.Trailers.GetValue("sqarvo-failed-statement") == "2" &&
+                    error.Trailers.GetValue("sqarvo-completed-statements") == "2", "partial_receipt");
+            }
+        }
+        await using (var verify = new QueryRun(calls, sessionId))
+        {
+            var receipt = await verify.ExecuteAsync("SELECT n FROM receipt", 1, ct);
+            Require(SingleValue(receipt.Rows, 7), "confirmed_write");
+        }
+        Console.WriteLine("PASS partial statement receipts and confirmed write");
         await InterruptAsync(closing: false).ConfigureAwait(false);
         await RecoverAsync().ConfigureAwait(false);
 

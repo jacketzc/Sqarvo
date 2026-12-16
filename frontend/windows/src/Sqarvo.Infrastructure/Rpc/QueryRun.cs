@@ -120,13 +120,16 @@ internal sealed class QueryRun : IAsyncDisposable
                 results.Clear();
                 FinishRequest();
             }
-            if (execute && (error is OperationCanceledException ||
-                error is RpcException { StatusCode: StatusCode.Cancelled or StatusCode.Unavailable
-                    or StatusCode.DeadlineExceeded or StatusCode.Unknown }))
+            if (execute && !HasFailureReceipt(error))
                 throw new ExecutionUnknownException();
             throw;
         }
     }
+
+    // A status alone cannot distinguish a failed transport or response mapping
+    // from a driver error. Preserve the original trailers for partial scripts.
+    internal static bool HasFailureReceipt(Exception error) =>
+        error is RpcException rpc && !string.IsNullOrWhiteSpace(rpc.Trailers.GetValue("sqarvo-error-code"));
 
     private void FinishRequest()
     {
