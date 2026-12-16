@@ -79,7 +79,9 @@ internal static class QueryChecks
         await using (var verify = new QueryRun(calls, sessionId))
         {
             var receipt = await verify.ExecuteAsync("SELECT n FROM receipt", 1, ct);
-            Require(SingleValue(receipt.Rows, 7), "confirmed_write");
+            Require(SingleValue(receipt.Rows, 7) &&
+                CellReader.Read(receipt.Rows[0].Values[0]).Data is Sqarvo.Core.Data.CellData.Signed(7),
+                "confirmed_write");
         }
         Console.WriteLine("PASS partial statement receipts and confirmed write");
         await InterruptAsync(closing: false).ConfigureAwait(false);
