@@ -24,7 +24,8 @@ try {
         $case.outcome = 'FAIL'
         $case.step = 'start'
         $case.expected = 'Sqarvo window'
-        $process = Start-Process -FilePath $Exe -WorkingDirectory $root -PassThru
+        $process = Start-Process -FilePath $Exe -WorkingDirectory $root -PassThru -ArgumentList @(
+            '--theme=dark', '--lang=zh', '--qa-tier=compact')
         $window = Wait-MainWindow $process
         $case.step = 'close'
         $case.expected = 'exit 0 without companion'

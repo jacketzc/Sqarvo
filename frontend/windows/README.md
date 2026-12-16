@@ -10,6 +10,12 @@ Windows 11 x64、MSVC x64 构建工具与 Windows SDK、Rust stable MSVC、
 Python 3.11+、本目录 global.json 指定的 .NET SDK。Python 用于构建期资源生成，
 运行时不加载 Python。使用仓库根的 VERSION，程序集信息版本保留全部分段。
 
+启动只读 `%LOCALAPPDATA%\Sqarvo\window.json` 的 v2 显示字段。可指定
+`--theme=dark|light|system`、`--lang=zh|en|system` 和
+`--qa-tier=compact|comfortable|large`。三项均有效时跳过配置读取。
+系统语言为中文时使用中文，其余使用英语。WPF 10 对 Fluent 主题的代码设置入口
+标记了 WPF0001，当前只在创建首个窗口前使用该入口。无效或缺失的主题默认深色。
+
 从本目录执行。空缓存首次还原需要可信的 NuGet 源。离线源可追加
 `--configfile <NuGet.Config>`。使用非默认 SDK 时，将其目录放到当前进程 PATH
 首位并设置 DOTNET_ROOT。勿使用旧工作树的产物。

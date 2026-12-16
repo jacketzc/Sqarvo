@@ -16,6 +16,7 @@ Console.WriteLine("PASS metadata guards: field numbers, default omission and rou
 CompanionChecks.CheckProfileGuard();
 QueryChecks.CheckReceipts();
 CellChecks.Run();
+if (args is not ["--child-owner"]) await PreferenceChecks.RunAsync();
 
 if (args is ["--child-owner"] or ["--sqlite"])
     CompanionChecks.RequireUnusedProfile();
