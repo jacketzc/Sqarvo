@@ -4,6 +4,7 @@
     <ContractRoot>$(RepoRoot)proto</ContractRoot>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="Sqarvo.IntegrationTests" />
     <ProjectReference Include="../Sqarvo.Core/Sqarvo.Core.csproj" />
     <PackageReference Include="Grpc.Net.Client" />
     <PackageReference Include="Grpc.Tools" PrivateAssets="all" />

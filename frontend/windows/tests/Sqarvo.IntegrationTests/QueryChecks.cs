@@ -1,0 +1,135 @@
+using System;
+using System.Diagnostics;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using Grpc.Core;
+using Sqarvo.Common.V1;
+using Sqarvo.Services.V1;
+
+using Sqarvo.Infrastructure.Rpc;
+
+internal static class QueryChecks
+{
+    // Same correlated workload as grpc_sqlite_e2e::cancel_interrupts_running_fetch_within_deadline.
+    internal const string SlowSql = """
+        SELECT i, (SELECT sum(x) FROM (WITH RECURSIVE c(x) AS
+          (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 2000 + i) SELECT x FROM c)) AS total
+        FROM (WITH RECURSIVE r(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM r WHERE i < 5000)
+          SELECT i FROM r)
+        """;
+
+    // Only for a dedicated, isolated SQLite session supplied by the test host.
+    internal static async Task ProbeAsync(CallInvoker calls, string sessionId, CancellationToken ct)
+    {
+        await InterruptAsync(closing: false).ConfigureAwait(false);
+        await RecoverAsync().ConfigureAwait(false);
+
+        await using (var broken = new QueryRun(calls, sessionId))
+        {
+            try
+            {
+                await broken.ExecuteAsync("SELECT FROM", 1, ct).ConfigureAwait(false);
+                throw new InvalidOperationException("query_expected_sql_error");
+            }
+            catch (RpcException e) when (e.StatusCode == StatusCode.Internal &&
+                e.Trailers.GetValue("sqarvo-error-code") == "io.error")
+            {
+                Require(!broken.HasMore, "query_error_cursor");
+            }
+        }
+        await RecoverAsync().ConfigureAwait(false);
+        await InterruptAsync(closing: true).ConfigureAwait(false);
+        await RecoverAsync().ConfigureAwait(false);
+
+        async Task RecoverAsync()
+        {
+            await using var run = new QueryRun(calls, sessionId);
+            var start = await run.ExecuteAsync("SELECT 41 UNION ALL SELECT 42", 1, ct).ConfigureAwait(false);
+            Require(run.HasMore && SingleValue(start.Rows, 41), "query_recovery_first");
+            var last = await run.NextAsync(1, ct).ConfigureAwait(false);
+            Require(!run.HasMore && last.Complete && SingleValue(last.Rows, 42), "query_recovery_last");
+        }
+
+        async Task InterruptAsync(bool closing)
+        {
+            await using var run = new QueryRun(calls, sessionId);
+            var first = await run.ExecuteAsync(SlowSql, 1, ct).ConfigureAwait(false);
+            Require(run.HasMore && first.Rows.Count == 1 && first.Rows[0].Values.Count == 2 &&
+                first.Rows[0].Values[0].Int64Value == 1, "query_slow_first");
+            var delivered = first.Clone();
+            Task fetch = run.NextAsync(5000, ct);
+            try
+            {
+                await CheckInterruptAsync(run, fetch, closing).ConfigureAwait(false);
+                Require(!run.HasMore && first.Equals(delivered), "query_cancel_settlement");
+            }
+            catch
+            {
+                // A failed precondition can leave Fetch pending. Drain it and
+                // observe its terminal status without masking the failed check.
+                try { await run.DisposeAsync().ConfigureAwait(false); }
+                finally { await fetch.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing); }
+                throw;
+            }
+        }
+
+        async Task CheckInterruptAsync(QueryRun run, Task fetch, bool closing)
+        {
+            // GetSessionContext shares Fetch's execution lock. ListSessions bypasses it.
+            // Check that the same backend is responsive while the context read queues.
+            var sessions = new ConnectionService.ConnectionServiceClient(calls);
+            await Task.Delay(50, ct).ConfigureAwait(false);
+            using var context = sessions.GetSessionContextAsync(new GetSessionContextRequest
+            {
+                SessionId = sessionId
+            }, deadline: DateTime.UtcNow.AddSeconds(5), cancellationToken: ct);
+            await Task.Delay(50, ct).ConfigureAwait(false);
+            using var list = sessions.ListSessionsAsync(new Empty(),
+                deadline: DateTime.UtcNow.AddSeconds(2), cancellationToken: ct);
+            var live = await list.ResponseAsync.ConfigureAwait(false);
+            Require(live.Sessions.Any(s => s.SessionId == sessionId) &&
+                !context.ResponseAsync.IsCompleted && !fetch.IsCompleted, "query_fetch_not_in_flight");
+
+            var timer = Stopwatch.StartNew();
+            if (closing)
+            {
+                var drain = run.DisposeAsync();
+                try
+                {
+                    await run.NextAsync(1, ct).ConfigureAwait(false);
+                    throw new InvalidOperationException("query_admitted_after_close");
+                }
+                catch (ObjectDisposedException) { }
+                await drain.ConfigureAwait(false);
+            }
+            else
+            {
+                await run.CancelAsync().ConfigureAwait(false);
+                await run.CancelAsync().ConfigureAwait(false);
+            }
+
+            try
+            {
+                await fetch.ConfigureAwait(false);
+                throw new InvalidOperationException("query_expected_interrupt");
+            }
+            catch (RpcException e) when (e.StatusCode == StatusCode.Cancelled &&
+                e.Trailers.GetValue("sqarvo-error-code") == "query.cancelled")
+            {
+                Require(timer.Elapsed < TimeSpan.FromSeconds(2), "query_cancel_deadline");
+            }
+            var released = await context.ResponseAsync.ConfigureAwait(false);
+            Require(released.SessionId == sessionId, "query_context_release");
+        }
+    }
+
+    private static bool SingleValue(Google.Protobuf.Collections.RepeatedField<Row> rows, long value) =>
+        rows.Count == 1 && rows[0].Values.Count == 1 && rows[0].Values[0].Kind == ValueKind.Int64 &&
+        rows[0].Values[0].Int64Value == value;
+
+    private static void Require(bool condition, string code)
+    {
+        if (!condition) throw new InvalidOperationException(code);
+    }
+}

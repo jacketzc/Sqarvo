@@ -13,3 +13,27 @@ foreach (bool guarded in new[] { false, true })
         throw new InvalidOperationException("Metadata guard wire compatibility");
 }
 Console.WriteLine("PASS metadata guards: field numbers, default omission and round trips");
+
+if (args is ["--child-owner"])
+{
+    using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+    await using var owner = await Sqarvo.Infrastructure.Rpc.Companion.StartAsync(limit.Token);
+    Console.WriteLine($"READY {owner.ProcessId} {Path.GetFileName(owner.EndpointPath)}");
+    await Task.Delay(Timeout.InfiniteTimeSpan, limit.Token);
+}
+else if (args is ["--sqlite"])
+{
+    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
+    try
+    {
+        await CompanionChecks.RunAsync(timeout.Token);
+        Console.WriteLine("PASS production SQLite RPC, active cancellation, recovery, concurrent instances and shutdown");
+    }
+    catch (Exception ex)
+    {
+        Console.Error.WriteLine($"FAIL {ex.GetType().Name} at {ex.TargetSite?.Name}");
+        Environment.ExitCode = 1;
+    }
+}
+else if (args.Length != 0)
+    throw new ArgumentException("Unknown test suite");
