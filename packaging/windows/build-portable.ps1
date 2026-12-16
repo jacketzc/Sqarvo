@@ -33,9 +33,10 @@ try {
     $restore = @('restore','Sqarvo.slnx','--locked-mode')
     if ($NuGetConfig) { $restore += @('--configfile',$NuGetConfig) }
     Invoke-CheckedBuild dotnet $restore
-    Invoke-CheckedBuild dotnet @('build','Sqarvo.slnx','--no-restore','--no-incremental','-c','Release','-p:Platform=x64')
+    $symbols = @('-p:DebugType=None','-p:DebugSymbols=false')
+    Invoke-CheckedBuild dotnet (@('build','Sqarvo.slnx','--no-restore','--no-incremental','-c','Release','-p:Platform=x64') + $symbols)
     # The solution maps x64 to the project's default output folder. PlatformTarget is x64.
-    Invoke-CheckedBuild dotnet @('publish','src/Sqarvo.Desktop','-c','Release','--no-build','--no-restore','-o',$stage,'-p:CopyOutputSymbolsToPublishDirectory=false')
+    Invoke-CheckedBuild dotnet (@('publish','src/Sqarvo.Desktop','-c','Release','--no-build','--no-restore','-o',$stage,'-p:CopyOutputSymbolsToPublishDirectory=false') + $symbols)
     $desktop = Get-Item "$stage/Sqarvo.exe"
     if ($desktop.VersionInfo.ProductVersion -ne $version) { throw 'Wrong desktop version' }
     $runtime = Get-Content "$stage/Sqarvo.runtimeconfig.json" -Raw | ConvertFrom-Json
