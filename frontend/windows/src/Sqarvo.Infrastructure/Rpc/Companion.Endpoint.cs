@@ -63,11 +63,14 @@ internal sealed partial class Companion
 
     // Only Rust may reclaim the previous endpoint under its own lock.
     // A separate, exclusive lease reserves the slot until process exit.
-    private static SafeFileHandle ReserveSlot(string directory, CancellationToken token, out string endpoint)
+    private static SafeFileHandle ReserveSlot(string directory, CancellationToken token,
+        ref int nextSlot, out string endpoint)
     {
-        for (int slot = 0; ; slot = checked(slot + 1))
+        while (true)
         {
             token.ThrowIfCancellationRequested();
+            int slot = nextSlot;
+            nextSlot = checked(slot + 1);
             endpoint = Path.Join(directory, FormattableString.Invariant($"endpoint-{slot}.json"));
             var lease = CreateFileW(endpoint + ".owner", 0x80000000, FileShare.None, 0,
                 FileMode.OpenOrCreate, 0x00200000, 0);

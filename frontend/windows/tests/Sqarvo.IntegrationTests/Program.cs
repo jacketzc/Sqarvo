@@ -14,11 +14,14 @@ foreach (bool guarded in new[] { false, true })
 }
 Console.WriteLine("PASS metadata guards: field numbers, default omission and round trips");
 
+if (args is ["--child-owner"] or ["--sqlite"])
+    CompanionChecks.RequireUnusedProfile();
+
 if (args is ["--child-owner"])
 {
     using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(45));
     await using var owner = await Sqarvo.Infrastructure.Rpc.Companion.StartAsync(limit.Token);
-    Console.WriteLine($"READY {owner.ProcessId} {Path.GetFileName(owner.EndpointPath)}");
+    Console.WriteLine($"READY {owner.ProcessId} {Path.GetFileName(owner.EndpointPath)} {owner.Address.Port}");
     await Task.Delay(Timeout.InfiniteTimeSpan, limit.Token);
 }
 else if (args is ["--sqlite"])

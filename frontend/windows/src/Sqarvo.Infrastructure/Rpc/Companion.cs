@@ -62,27 +62,31 @@ internal sealed partial class Companion : IAsyncDisposable
             string root = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
             ValidateLocal(root, directory: true);
             ValidateLocal(exe, directory: false);
+            string directory = PrivateDirectory(root);
+            int nextSlot = 0;
             string path;
-            using (File.Open(exe, FileMode.Open, FileAccess.Read, FileShare.Read))
-            {
-                token.ThrowIfCancellationRequested();
-                lease = ReserveSlot(PrivateDirectory(root), token, out path);
-                token.ThrowIfCancellationRequested();
-                process = Child.Launch(exe, path);
-            }
             Endpoint endpoint;
             while (true)
             {
                 token.ThrowIfCancellationRequested();
-                process.RequireRunning();
+                using (File.Open(exe, FileMode.Open, FileAccess.Read, FileShare.Read))
+                {
+                    lease = ReserveSlot(directory, token, ref nextSlot, out path);
+                    token.ThrowIfCancellationRequested();
+                    process = Child.Launch(exe, path);
+                }
                 try
                 {
-                    endpoint = ReadEndpoint(path, process);
+                    endpoint = await WaitForEndpointAsync(path, process, token).ConfigureAwait(false);
                     break;
                 }
-                catch (Exception error) when (error is FileNotFoundException or InvalidDataException)
+                catch (InvalidOperationException) when (process.ExitedBusy)
                 {
-                    await Task.Delay(25, token).ConfigureAwait(false);
+                    // Preserve this publication. A different process may now own its port.
+                    process.Stop(starting: true);
+                    process = null;
+                    lease.Dispose();
+                    lease = null;
                 }
             }
 
@@ -131,7 +135,21 @@ internal sealed partial class Companion : IAsyncDisposable
         {
             using var reservation = lease;
             try { channel?.Dispose(); }
-            finally { process?.Stop(); }
+            finally { process?.Stop(starting: true); }
+        }
+    }
+
+    private static async Task<Endpoint> WaitForEndpointAsync(string path, Child process, CancellationToken token)
+    {
+        while (true)
+        {
+            token.ThrowIfCancellationRequested();
+            process.RequireRunning();
+            try { return ReadEndpoint(path, process); }
+            catch (Exception error) when (error is FileNotFoundException or InvalidDataException)
+            {
+                await Task.Delay(25, token).ConfigureAwait(false);
+            }
         }
     }
 

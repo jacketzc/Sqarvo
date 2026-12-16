@@ -112,13 +112,18 @@ internal sealed partial class Companion
                 throw new InvalidOperationException("Companion exited.");
         }
 
-        internal void Stop()
+        // The backend reserves exit status 75 for an existing IPC listener.
+        internal bool ExitedBusy => WaitForSingleObject(process, 0) == 0 &&
+            GetExitCodeProcess(process, out var code) && code == 75;
+
+        internal void Stop(bool starting = false)
         {
             using (process)
             using (shutdown)
             using (job)
             {
                 var status = WaitForSingleObject(process, 0);
+                if (starting && status == 0) return;
                 if (status != WaitTimeout) throw new InvalidOperationException("Companion already exited.");
                 if (shutdown.Set())
                     status = WaitForSingleObject(process, 5000);

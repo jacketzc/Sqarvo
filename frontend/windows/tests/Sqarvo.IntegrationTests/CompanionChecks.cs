@@ -1,5 +1,7 @@
 using Grpc.Core;
 using System.Diagnostics;
+using System.Net;
+using System.Net.Sockets;
 using Grpc.Net.Client;
 using Sqarvo.Common.V1;
 using Sqarvo.Infrastructure.Rpc;
@@ -9,11 +11,43 @@ internal static class CompanionChecks
 {
     private static DateTime Deadline => DateTime.UtcNow.AddSeconds(10);
 
+    // Known folders, not redirected environment variables, determine AppPaths.
+    // Never start profile initialization with actual or migratable user data.
+    internal static void RequireUnusedProfile()
+    {
+        string roaming = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+        string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        if (string.IsNullOrEmpty(roaming) || string.IsNullOrEmpty(local))
+            throw new InvalidOperationException("Known folders unavailable");
+        string config = Path.Join(roaming, "sqarvo", "Sqarvo", "config");
+        foreach (string file in new[] {
+            Path.Join(config, "connections.json"), Path.Join(config, "mcp.json"),
+            Path.Join(config, "Sqarvo", "connections.json"), Path.Join(local, "Sqarvo", "connections.json")
+        })
+        {
+            try { _ = File.GetAttributes(file); }
+            catch (FileNotFoundException) { continue; }
+            catch (DirectoryNotFoundException) { continue; }
+            throw new InvalidOperationException("Use a test account without saved profiles");
+        }
+        Console.WriteLine("PASS profile preflight: no saved or migratable connection files");
+    }
+
     public static async Task RunAsync(CancellationToken token)
     {
         Console.WriteLine("Starting companion");
         await using var first = await Companion.StartAsync(token);
-        string recovered = await CrashOwnerAsync(token);
+        var (recovered, port) = await CrashOwnerAsync(token);
+        string stale = Path.Join(Path.GetDirectoryName(first.EndpointPath)!, recovered);
+        if (!File.Exists(stale)) throw new InvalidOperationException("No interrupted publication");
+        using (var other = new TcpListener(IPAddress.Loopback, port))
+        {
+            other.Start();
+            await using var alternate = await Companion.StartAsync(token);
+            if (alternate.EndpointPath == stale || !File.Exists(stale))
+                throw new InvalidOperationException("Busy slot was reused");
+            Console.WriteLine("PASS busy publication preserved and skipped");
+        }
         await using (var second = await Companion.StartAsync(token))
         {
             if (Path.GetFileName(second.EndpointPath) != recovered)
@@ -61,7 +95,7 @@ internal static class CompanionChecks
         finally { File.Delete(path); }
     }
 
-    private static async Task<string> CrashOwnerAsync(CancellationToken token)
+    private static async Task<(string Slot, int Port)> CrashOwnerAsync(CancellationToken token)
     {
         var start = new ProcessStartInfo(Environment.ProcessPath!)
         {
@@ -75,7 +109,7 @@ internal static class CompanionChecks
         {
             while (await owner.StandardOutput.ReadLineAsync(token) is string line)
             {
-                if (line.Split(' ') is not ["READY", var pid, var slot]) continue;
+                if (line.Split(' ') is not ["READY", var pid, var slot, var port]) continue;
                 using var service = Process.GetProcessById(int.Parse(pid));
                 _ = service.SafeHandle;
                 // Kill only our test harness. The service must exit through its own job/parent watch.
@@ -83,7 +117,7 @@ internal static class CompanionChecks
                 await owner.WaitForExitAsync(token);
                 await service.WaitForExitAsync(token).WaitAsync(TimeSpan.FromSeconds(10), token);
                 Console.WriteLine("PASS abnormal owner exit reaped its companion");
-                return slot;
+                return (slot, int.Parse(port));
             }
             throw new InvalidOperationException("Child startup failed");
         }
