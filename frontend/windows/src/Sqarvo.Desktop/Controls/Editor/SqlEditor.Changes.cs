@@ -103,6 +103,7 @@ public sealed partial class SqlEditor
         if (e.Handled || e.Text.Length == 0) return;
         if (editor.IsReadOnly) { e.Handled = true; return; }
         int start = editor.SelectionStart;
+        int length = editor.SelectionLength;
         string input = e.Text;
         if (input is "\r" or "\n" or "\r\n")
         {
@@ -112,10 +113,14 @@ public sealed partial class SqlEditor
             var first = doc.GetLineByOffset(start);
             int indent = Math.Min(start - first.Offset,
                 TextUtilities.GetLeadingWhitespace(doc, first).Length);
-            input = TextUtilities.GetNewLineFromDocument(doc, first.LineNumber)
+            // ReplaceSelectionWithNewLine takes the delimiter from the caret
+            // (not always the selection start). DefaultIndentationStrategy
+            // replaces the new line's leading spaces/tabs in the surviving tail.
+            length += TextUtilities.GetWhitespaceAfter(doc, start + length).Length;
+            input = TextUtilities.GetNewLineFromDocument(doc, editor.TextArea.Caret.Line)
                 + doc.GetText(first.Offset, indent);
         }
-        if (NeedsPreview(start, editor.SelectionLength, input))
+        if (NeedsPreview(start, length, input))
             e.Handled = true;
     }
 

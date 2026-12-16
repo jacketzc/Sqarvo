@@ -100,6 +100,30 @@ internal static partial class Checks
             page.Capture().Raw == "    a\r\n    " + line && page.Undo() && page.Capture().Raw == raw,
             "accept and undo inherited indentation");
 
+        // Compare with an unattached native control. It uses the caret line's
+        // delimiter and replaces, rather than prepends to, existing indentation.
+        foreach (var (spaces, count, guarded) in new[] { ("    ", 102395, false), (" \t", 102396, true) })
+        {
+            string mixed = "    aX\r\n" + spaces + new string('x', count) + "\ntail";
+            var native = new TextEditor { Text = mixed };
+            native.Select(5, 3);
+            native.TextArea.PerformTextInput("\r");
+            await page.LoadAsync(mixed);
+            page.Select(5, 3);
+            area.PerformTextInput("\r");
+            if (guarded)
+            {
+                Require(page.PendingPaste is { } preview &&
+                    string.Concat(preview.Segments(default)) == native.Text, "native mixed EOL preview");
+                page.CancelPaste();
+                Require(page.Capture().Raw == mixed && !page.Undo(), "cancel mixed EOL indentation");
+                area.PerformTextInput("\r");
+                Require(page.PendingPaste is { } retry && page.AcceptPaste(retry) == EditorResult.Applied,
+                    "accept mixed EOL indentation");
+            }
+            Require(page.PendingPaste == null && page.Capture().Raw == native.Text &&
+                page.Undo() && page.Capture().Raw == mixed, $"native indent replacement and undo {guarded}");
+        }
         foreach (bool load in new[] { false, true })
         {
             await page.LoadAsync(line);
