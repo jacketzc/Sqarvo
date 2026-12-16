@@ -5,6 +5,14 @@
 `proto/` 下的 `.proto` 文件是前后端契约的唯一事实来源。任何语言绑定必须由构建过程生成，
 生成代码不提交、不手工修改。
 
+Windows 重写线在 `frontend/windows` 以固定 .NET SDK 执行
+`dotnet restore Sqarvo.slnx --locked-mode` 和
+`dotnet build Sqarvo.slnx --no-restore -p:Platform=x64`。
+`Sqarvo.Infrastructure` 使用构建期 Grpc.Tools，以仓库 `proto` 为根，
+生成 common/v1 消息及 services/v1 消息和客户端。产物位于 obj，
+业务状态层不引用生成类型。元数据请求的兼容默认值和字段号由
+`tests/Sqarvo.IntegrationTests` 验证。
+
 ## 命名与版本
 
 - package 使用 `sqarvo.<domain>.v1`：`sqarvo.common.v1`、`sqarvo.services.v1`；

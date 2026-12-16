@@ -1,0 +1,17 @@
+<Window x:Class="Sqarvo.Desktop.Views.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="clr-namespace:Sqarvo.Desktop.ViewModels"
+        Title="{Binding Title}" AutomationProperties.AutomationId="shell.window"
+        WindowStartupLocation="CenterScreen">
+    <Window.DataContext>
+        <vm:MainWindowViewModel />
+    </Window.DataContext>
+    <Window.InputBindings>
+        <KeyBinding Gesture="Ctrl+Shift+W" Command="ApplicationCommands.Close"/>
+        <KeyBinding Gesture="Ctrl+Q" Command="ApplicationCommands.Close"/>
+    </Window.InputBindings>
+    <Window.CommandBindings>
+        <CommandBinding Command="ApplicationCommands.Close" Executed="CloseWindow"/>
+    </Window.CommandBindings>
+</Window>
