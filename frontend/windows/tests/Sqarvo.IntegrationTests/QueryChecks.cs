@@ -4,6 +4,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Grpc.Core;
+using Grpc.Core.Interceptors;
 using Sqarvo.Common.V1;
 using Sqarvo.Services.V1;
 
@@ -11,6 +12,45 @@ using Sqarvo.Infrastructure.Rpc;
 
 internal static class QueryChecks
 {
+    // Inject a terminal status at the client call boundary. Do not send or retry a statement.
+    private sealed class FailedExecute(RpcException failure) : Interceptor
+    {
+        internal int Attempts { get; private set; }
+
+        public override AsyncUnaryCall<TResponse> AsyncUnaryCall<TRequest, TResponse>(TRequest request,
+            ClientInterceptorContext<TRequest, TResponse> context,
+            AsyncUnaryCallContinuation<TRequest, TResponse> continuation)
+        {
+            Require(request is ExecuteQueryRequest && ++Attempts == 1, "unexpected_dispatch");
+            return new(Task.FromException<TResponse>(failure), Task.FromResult(new Metadata()),
+                () => failure.Status, () => failure.Trailers, () => { });
+        }
+    }
+
+    private static async Task CheckFailurePathsAsync(CallInvoker calls, string sessionId)
+    {
+        var confirmed = new RpcException(new Status(StatusCode.Unavailable, ""), new Metadata
+        {
+            { "sqarvo-error-code", "connection.busy" },
+            { "sqarvo-completed-statements", "1" },
+            { "sqarvo-failed-statement", "1" }
+        });
+        foreach (var failure in new[] { confirmed, new RpcException(new Status(StatusCode.Internal, "")) })
+        {
+            var interceptor = new FailedExecute(failure);
+            await using var run = new QueryRun(calls.Intercept(interceptor), sessionId);
+            try
+            {
+                await run.ExecuteAsync("SELECT 1", 1, default);
+                throw new InvalidOperationException("missing_failure");
+            }
+            catch (RpcException error) when (ReferenceEquals(error, confirmed)) { }
+            catch (ExecutionUnknownException) when (!ReferenceEquals(failure, confirmed)) { }
+            Require(interceptor.Attempts == 1 && !run.HasMore, "terminal_failure");
+        }
+        Console.WriteLine("PASS ExecuteAsync preserves receipts, classifies missing receipts and never retries");
+    }
+
     internal static void CheckReceipts()
     {
         var busy = new RpcException(new Status(StatusCode.Unavailable, ""), new Metadata
@@ -63,6 +103,7 @@ internal static class QueryChecks
     // Only for a dedicated, isolated SQLite session supplied by the test host.
     internal static async Task ProbeAsync(CallInvoker calls, string sessionId, CancellationToken ct)
     {
+        await CheckFailurePathsAsync(calls, sessionId);
         await using (var partial = new QueryRun(calls, sessionId))
         {
             try
