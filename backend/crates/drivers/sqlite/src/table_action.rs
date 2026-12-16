@@ -37,12 +37,16 @@ use sqarvo_driver_api::{
 use crate::error::{OBJECT_NOT_FOUND, map_sqlite_error};
 use crate::table_data::{EditTransaction, quote_identifier};
 
+pub(super) const OUTCOME_UNKNOWN: ErrorCode =
+    ErrorCode::from_static("table_data.action_outcome_unknown");
+
 pub(super) fn execute(
     connection: &Connection,
     transaction: EditTransaction,
     object: &ObjectRef,
     action: TableAction,
     editors: &[ProtectedEditor],
+    #[cfg(windows)] reservation: &mut Option<windows_file::Reservation>,
 ) -> Result<()> {
     if matches!(action, TableAction::Truncate) {
         return Err(Error::unsupported(
@@ -86,11 +90,40 @@ pub(super) fn execute(
             "Enable foreign key checks before emptying the table",
         ));
     }
-    // Keep the reservation through commit or rollback, including early returns.
+    // The actor owns the reservation beyond this call if settlement fails.
     #[cfg(windows)]
-    let _reservation = windows_file::reserve_write(connection)?;
-    let write =
-        Transaction::new_unchecked(connection, TransactionBehavior::Immediate).map_err(map)?;
+    {
+        *reservation = windows_file::reserve_write(connection)?;
+    }
+    // Do not depend on Transaction::drop, which discards rollback failures.
+    // SQLite can also roll back automatically (e.g. SQLITE_INTERRUPT).
+    let result = connection
+        .execute_batch("BEGIN IMMEDIATE")
+        .map_err(map)
+        .and_then(|()| delete_rows(connection, object, editors))
+        .and_then(|()| {
+            connection
+                .execute_batch("COMMIT")
+                .map_err(|error| unconfirmed_settlement("commit", error))
+        });
+    if !connection.is_autocommit() {
+        connection
+            .execute_batch("ROLLBACK")
+            .map_err(|error| unconfirmed_settlement("rollback", error))?;
+        if !connection.is_autocommit() || result.is_ok() {
+            return Err(Error::new(
+                OUTCOME_UNKNOWN,
+                sqarvo_common::ErrorCategory::Unavailable,
+                "SQLite could not confirm the table action settlement",
+            ));
+        }
+    }
+    result
+}
+
+fn delete_rows(write: &Connection, object: &ObjectRef, editors: &[ProtectedEditor]) -> Result<()> {
+    let name = &object.qualified_name;
+    let map = |error| map_sqlite_error(error, "Could not empty the SQLite table");
     let temp_triggers: bool = write
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM temp.sqlite_schema WHERE type = 'trigger')",
@@ -106,7 +139,7 @@ pub(super) fn execute(
     }
     match write.path() {
         Some("") => {} // Temporary and in-memory databases have no backing file.
-        Some(_) => verify_main_file(&write)?,
+        Some(_) => verify_main_file(write)?,
         None => {
             return Err(Error::unsupported(
                 ErrorCode::CAPABILITY_UNSUPPORTED,
@@ -115,29 +148,24 @@ pub(super) fn execute(
         }
     }
     // table_list distinguishes ordinary tables from virtual and shadow tables.
-    if !ordinary_table(&write, &name.name).map_err(map)? {
+    if !ordinary_table(write, &name.name).map_err(map)? {
         return Err(Error::not_found(
             OBJECT_NOT_FOUND,
             "The exact ordinary SQLite table was not found",
         ));
     }
-    if !editors.is_empty() && !independent(&write, object, editors).unwrap_or(false) {
-        write
-            .rollback()
-            .map_err(|error| unconfirmed_settlement("rollback", error))?;
+    if !editors.is_empty() && !independent(write, object, editors).unwrap_or(false) {
         return Err(impact_changed());
     }
     let target = format!("main.{}", quote_identifier(&name.name));
-    let rows_remain = bounded_delete(&write, &target)?;
+    let rows_remain = bounded_delete(write, &target)?;
     if rows_remain {
         return Err(Error::failed_precondition(
             ErrorCode::from_static("table_data.rows_remain"),
             "Some rows remained after DELETE; the table action was rolled back",
         ));
     }
-    write
-        .commit()
-        .map_err(|error| unconfirmed_settlement("commit", error))
+    Ok(())
 }
 
 #[cfg(unix)]
@@ -173,7 +201,7 @@ fn verify_main_file(connection: &Connection) -> Result<()> {
 
 fn unconfirmed_settlement(operation: &str, error: rusqlite::Error) -> Error {
     Error::new(
-        ErrorCode::from_static("table_data.action_outcome_unknown"),
+        OUTCOME_UNKNOWN,
         sqarvo_common::ErrorCategory::Unavailable,
         format!("SQLite could not confirm the table action {operation}"),
     )
@@ -255,7 +283,7 @@ fn ordinary_table(connection: &Connection, name: &str) -> rusqlite::Result<bool>
 }
 
 // Join before commit or rollback so an interrupt cannot affect later work.
-fn bounded_delete(write: &Transaction<'_>, target: &str) -> Result<bool> {
+fn bounded_delete(write: &Connection, target: &str) -> Result<bool> {
     use std::sync::mpsc::{RecvTimeoutError, channel};
     use std::time::Duration;
 

@@ -12,7 +12,8 @@ use std::os::windows::{
 };
 use std::path::Path;
 use std::ptr;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use rusqlite::{Connection, ffi};
 
@@ -216,14 +217,63 @@ fn begin_clear(uses: &mut FileUses, id: FileIdInfo) -> sqarvo_common::Result<()>
 /// replacements have been acquired, including on a partially failed script.
 #[derive(Default)]
 pub(crate) struct Attachments {
+    preparing_attach: Arc<AtomicBool>,
+    reservations: Mutex<AttachmentReservations>,
+}
+
+#[derive(Default)]
+struct AttachmentReservations {
+    opening: Option<Reservation>,
     // Keep a slot even for a private or read-only database. SQLite appends
     // exactly one new slot per ATTACH and compacts the array on DETACH.
-    guards: Mutex<Vec<Option<Reservation>>>,
+    guards: Vec<Option<Reservation>>,
 }
 
 impl Attachments {
+    /// SQLite knows which statements can open an attachment, even when the
+    /// filename is an expression or a bound parameter (no authorizer argument).
+    pub(crate) fn watch(&self, connection: &mut Connection) -> sqarvo_common::Result<()> {
+        use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+        let marker = Arc::clone(&self.preparing_attach);
+        connection
+            .authorizer(Some(move |ctx: AuthContext<'_>| {
+                if matches!(
+                    ctx.action,
+                    AuthAction::Attach { .. }
+                        | AuthAction::Unknown {
+                            code: ffi::SQLITE_ATTACH,
+                            ..
+                        }
+                ) {
+                    marker.store(true, Ordering::Relaxed);
+                }
+                Authorization::Allow
+            }))
+            .map_err(|_| uncertain_lock())
+    }
+
+    // Probing a script can prepare later statements. Only the executable
+    // prepare on this actor determines whether its next step opens a file.
+    pub(crate) fn reset_probe(&self) {
+        self.preparing_attach.store(false, Ordering::Relaxed);
+    }
+
+    /// ATTACH may recover a hot journal before the file ID is observable.
+    /// Exclude clears for this short interval, including interrupted steps,
+    /// until refresh has installed the actual writable-file reservations.
+    pub(crate) fn before_step(&self) -> sqarvo_common::Result<()> {
+        if self.preparing_attach.load(Ordering::Relaxed) {
+            let mut reservations = self.reservations.lock().map_err(|_| uncertain_lock())?;
+            reservations.opening = Some(register_alias(None)?);
+        }
+        Ok(())
+    }
+
     pub(crate) fn refresh(&self, connection: &Connection) -> sqarvo_common::Result<()> {
-        let mut previous = self.guards.lock().map_err(|_| lost_session(connection))?;
+        let mut reservations = self
+            .reservations
+            .lock()
+            .map_err(|_| lost_session(connection))?;
         let mut current = Vec::new();
         // SQLite slots 0 and 1 are main and temp. Only this actor steps the
         // connection. Read SQLite's actual catalogs instead of parsing SQL.
@@ -252,17 +302,19 @@ impl Attachments {
                 Err(error) => {
                     // Undo only the new ATTACH. Bind its actual catalog name
                     // as a value; never reconstruct or replay the user's SQL.
-                    if current.len() == previous.len()
+                    if current.len() == reservations.guards.len()
                         && let Ok(alias) = name.to_str()
                         && connection.execute("DETACH DATABASE ?1", [alias]).is_ok()
                     {
+                        reservations.opening = None;
                         return Err(error);
                     }
                     return Err(lost_session(connection));
                 }
             }
         }
-        *previous = current;
+        reservations.guards = current;
+        reservations.opening = None;
         Ok(())
     }
 
@@ -272,11 +324,12 @@ impl Attachments {
         struct OnExit<'a>(&'a Attachments);
         impl Drop for OnExit<'_> {
             fn drop(&mut self) {
-                self.0
-                    .guards
+                *self
+                    .0
+                    .reservations
                     .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .clear();
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                    AttachmentReservations::default();
             }
         }
         OnExit(self)
@@ -392,13 +445,32 @@ fn direct_database_name(attributes: u32, requested: &Path, resolved: &Path) -> b
             .is_some_and(|(name, actual)| name.eq_ignore_ascii_case(actual))
 }
 
+// Unknown ATTACH targets exclude all file clears during the native open.
+// Keep scenarios using the process-wide registry independent of test order.
+#[cfg(test)]
+pub(crate) static REGISTRY_TEST: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::table_action::{EditTransaction, TableAction, execute, verify_main_file};
+    use crate::table_action::{EditTransaction, ProtectedEditor, TableAction, verify_main_file};
     use rusqlite::{OpenFlags, TransactionBehavior};
     use sqarvo_common::{ErrorCode, SessionId};
     use sqarvo_driver_api::{ObjectKind, ObjectRef, QualifiedName};
+
+    fn execute(
+        db: &Connection,
+        transaction: EditTransaction,
+        object: &ObjectRef,
+        action: TableAction,
+        editors: &[ProtectedEditor],
+    ) -> sqarvo_common::Result<()> {
+        let mut guard = None;
+        let result =
+            crate::table_action::execute(db, transaction, object, action, editors, &mut guard);
+        assert!(db.is_autocommit());
+        result
+    }
 
     #[test]
     fn windows_file_domain_filters_reparse_and_short_names() {
@@ -452,6 +524,7 @@ mod tests {
     }
 
     fn check_wal_alias(symlink: bool) {
+        let _isolation = REGISTRY_TEST.blocking_lock();
         let dir = tempfile::tempdir().unwrap();
         let original = dir.path().join("original.sqlite");
         let alias = dir.path().join("alias.sqlite");
@@ -528,6 +601,7 @@ mod tests {
     async fn windows_file_domain_guards_unverified_session_until_disconnect() {
         use crate::session::SqliteSession;
         use sqarvo_driver_api::DriverSession;
+        let _isolation = REGISTRY_TEST.lock().await;
 
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("target.sqlite");
@@ -581,6 +655,7 @@ mod tests {
         use crate::session::SqliteSession;
         use sqarvo_common::QueryId;
         use sqarvo_driver_api::{DriverSession, ExecuteRequest, driver::QueryCancellation};
+        let _isolation = REGISTRY_TEST.lock().await;
 
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("attached.sqlite");
@@ -676,6 +751,7 @@ mod tests {
     #[test]
     fn windows_file_domain_failed_detach_reports_transaction_loss() {
         use rusqlite::hooks::{AuthContext, Authorization};
+        let _isolation = REGISTRY_TEST.blocking_lock();
 
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("busy.sqlite");
@@ -712,6 +788,7 @@ mod tests {
         use sqarvo_common::QueryId;
         use sqarvo_driver_api::{DriverSession, ExecuteRequest, driver::QueryCancellation};
         use tokio::time::{Duration, sleep, timeout};
+        let _isolation = REGISTRY_TEST.lock().await;
 
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("cancel.sqlite");
@@ -756,23 +833,25 @@ mod tests {
         assert_eq!(error.code(), ErrorCode::QUERY_CANCELLED);
         assert!(reserve_write(&target).is_err());
         session.execute(request("DETACH aux".into())).await.unwrap();
-        let _action = reserve_write(&target).unwrap().unwrap();
+        assert!(reserve_write(&target).is_ok());
         assert_eq!(
             target
                 .query_row("SELECT count(*) FROM t", [], |r| r.get::<_, i64>(0))
                 .unwrap(),
             0
         );
-        // Read-only attachments must not contend for a writable slot.
+        // Once SQLite confirms read-only mode, the open no longer excludes a clear.
         session
             .execute(request(format!("ATTACH 'file:/{path}?mode=ro' AS aux")))
             .await
             .unwrap();
+        let _action = reserve_write(&target).unwrap().unwrap();
         session.close().await.unwrap();
     }
 
     #[test]
     fn windows_file_domain_independent_deletes_can_overlap() {
+        let _isolation = REGISTRY_TEST.blocking_lock();
         let dir = tempfile::tempdir().unwrap();
         let left = Connection::open(dir.path().join("left.sqlite")).unwrap();
         let right = Connection::open(dir.path().join("right.sqlite")).unwrap();
@@ -790,6 +869,7 @@ mod tests {
         use sqarvo_driver_api::{
             DriverSession, ExecuteRequest, IsolationLevel, TransactionOptions,
         };
+        let _isolation = REGISTRY_TEST.lock().await;
 
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("clearing.sqlite");
@@ -850,6 +930,7 @@ mod tests {
         use crate::session::SqliteSession;
         use sqarvo_common::QueryId;
         use sqarvo_driver_api::{DriverSession, ExecuteRequest};
+        let _isolation = REGISTRY_TEST.lock().await;
 
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("busy.sqlite");
@@ -886,6 +967,162 @@ mod tests {
         );
     }
 
+    fn empty_target(writer: &Connection) -> sqarvo_common::Result<()> {
+        let object = ObjectRef {
+            session_id: SessionId::new(),
+            qualified_name: QualifiedName::new(Some("main".into()), None, "target"),
+            kind: ObjectKind::Table,
+        };
+        execute(
+            writer,
+            EditTransaction::None,
+            &object,
+            TableAction::Empty,
+            &[],
+        )
+    }
+
+    #[tokio::test]
+    async fn windows_file_domain_failed_open_and_confirmed_rollback_release_guards() {
+        use crate::session::SqliteSession;
+        use sqarvo_common::QueryId;
+        use sqarvo_driver_api::{DriverSession, ExecuteRequest};
+
+        let _isolation = REGISTRY_TEST.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let target = Connection::open(dir.path().join("rollback.sqlite")).unwrap();
+        target
+            .execute_batch(
+                "PRAGMA foreign_keys=ON; CREATE TABLE target(id INTEGER);
+             INSERT INTO target VALUES(1),(2);
+             CREATE TRIGGER keep_one BEFORE DELETE ON target WHEN old.id=2
+             BEGIN SELECT RAISE(IGNORE); END",
+            )
+            .unwrap();
+        let session = SqliteSession::connect(":memory:".into(), false)
+            .await
+            .unwrap();
+        let failed = session
+            .execute(ExecuteRequest {
+                query_id: QueryId::new(),
+                sql: "ATTACH ':memory:' AS main".into(),
+                max_rows: None,
+                timeout: None,
+            })
+            .await;
+        assert!(failed.is_err());
+        assert_eq!(
+            empty_target(&target).unwrap_err().code(),
+            ErrorCode::from_static("table_data.rows_remain")
+        );
+        assert_eq!(
+            target
+                .query_row("SELECT count(*) FROM target", [], |row| row
+                    .get::<_, i64>(0))
+                .unwrap(),
+            2
+        );
+        target.execute_batch("DROP TRIGGER keep_one").unwrap();
+        empty_target(&target).unwrap();
+        session.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn windows_file_domain_real_clear_excludes_attach_before_native_open() {
+        use crate::session::SqliteSession;
+        use sqarvo_common::QueryId;
+        use sqarvo_driver_api::{
+            DriverSession, ExecuteRequest, ParameterizedExecuteRequest, Value,
+            driver::QueryCancellation,
+        };
+        use std::sync::mpsc::sync_channel;
+        use std::time::Duration;
+
+        let _isolation = REGISTRY_TEST.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("clearing.sqlite");
+        let journal = dir.path().join("clearing.sqlite-journal");
+        let mut writer = Connection::open(&path).unwrap();
+        writer
+            .execute_batch(
+                "PRAGMA foreign_keys=ON; PRAGMA journal_mode=DELETE;
+             CREATE TABLE target(id INTEGER); INSERT INTO target VALUES(42)",
+            )
+            .unwrap();
+        let (entered, committing) = sync_channel(1);
+        let (release, wait) = sync_channel(1);
+        writer
+            .commit_hook(Some(move || {
+                entered.send(()).is_err() || wait.recv_timeout(Duration::from_secs(10)).is_err()
+            }))
+            .unwrap();
+        let clear = std::thread::spawn(move || empty_target(&writer));
+        committing.recv_timeout(Duration::from_secs(10)).unwrap();
+        let before = std::fs::read(&journal).unwrap();
+        assert_ne!(before.len(), 0);
+        let alias = SqliteSession::connect(":memory:".into(), false)
+            .await
+            .unwrap();
+        let uri = format!(
+            "file:/{}?vfs=win32-none&nolock=1",
+            path.to_str().unwrap().replace('\\', "/")
+        );
+        let request = |sql| ExecuteRequest {
+            query_id: QueryId::new(),
+            sql,
+            max_rows: None,
+            timeout: None,
+        };
+        let conflict = alias
+            .execute_parameterized(ParameterizedExecuteRequest {
+                query_id: QueryId::new(),
+                sql: "ATTACH ?1 AS aux".into(),
+                params: vec![Value::Text(uri.clone())],
+                max_rows: None,
+                timeout: None,
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(conflict.code(), ErrorCode::CAPABILITY_UNSUPPORTED);
+        assert_eq!(std::fs::read(&journal).unwrap(), before);
+
+        // A new file is observable even if a post-step DETACH succeeds.
+        let absent = dir.path().join("must-not-be-created.sqlite");
+        let sql = format!(
+            "SELECT 1; ATTACH '{}' || '' AS aux",
+            absent.to_str().unwrap().replace('\'', "''")
+        );
+        for file in [false, true] {
+            let req = request(sql.clone());
+            let result = if file {
+                let cancel = QueryCancellation::new(req.query_id);
+                alias.dispatch_script(req, cancel).unwrap().await
+            } else {
+                alias.execute(req).await
+            };
+            assert!(!absent.exists());
+            let error = result.unwrap_err();
+            assert_eq!(error.code(), ErrorCode::CAPABILITY_UNSUPPORTED);
+            assert_eq!(error.statement_failure().unwrap().failed_index, 1);
+        }
+        release.send(()).unwrap();
+        clear.join().unwrap().unwrap();
+        assert!(!journal.exists());
+        alias
+            .execute(request(format!(
+                "ATTACH '{}' AS aux",
+                uri.replace('\'', "''")
+            )))
+            .await
+            .unwrap();
+        let check = alias
+            .execute(request("SELECT id FROM aux.target".into()))
+            .await
+            .unwrap();
+        assert_eq!(check.first_batch.unwrap().rows.len(), 0);
+        alias.close().await.unwrap();
+    }
+
     #[test]
     fn windows_file_domain_missing_identity_is_never_private() {
         let mut uses = FileUses::new();
@@ -919,6 +1156,7 @@ mod tests {
 
     #[test]
     fn windows_file_domain_rejects_unlocked_writes_without_deleting_data() {
+        let _isolation = REGISTRY_TEST.blocking_lock();
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("target.sqlite");
         let standard = Connection::open(&path).unwrap();

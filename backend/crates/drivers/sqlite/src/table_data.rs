@@ -154,6 +154,7 @@ pub(crate) fn handle(
     connection: &Connection,
     transaction: EditTransaction,
     request: TableDataRequest,
+    #[cfg(windows)] reservation: &mut Option<super::table_action::windows_file::Reservation>,
 ) -> Result<TableDataReply> {
     match request {
         TableDataRequest::ResolveDomain(object) => {
@@ -165,7 +166,15 @@ pub(crate) fn handle(
             action,
             editors,
         } => {
-            super::table_action::execute(connection, transaction, &object, action, &editors)?;
+            super::table_action::execute(
+                connection,
+                transaction,
+                &object,
+                action,
+                &editors,
+                #[cfg(windows)]
+                reservation,
+            )?;
             Ok(TableDataReply::Action)
         }
         TableDataRequest::CheckAction {
