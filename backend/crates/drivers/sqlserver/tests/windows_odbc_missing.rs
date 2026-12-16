@@ -29,14 +29,13 @@ async fn missing_driver_18_is_unavailable() {
         credential_ref: None,
         tls: TlsMode::VerifyFull,
         tls_server_name: None,
-        properties: Default::default(),
+        properties: std::collections::BTreeMap::new(),
     };
     let secret = Secret::new("synthetic_odbc_password".to_owned());
     let test_error = driver
         .test_connection(&params, Some(&secret))
         .await
-        .err()
-        .expect("test_connection must fail before connecting");
+        .expect_err("test_connection must fail before connecting");
     let connect_error = driver
         .connect(&params, Some(&secret))
         .await

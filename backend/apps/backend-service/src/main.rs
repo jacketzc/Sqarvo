@@ -168,14 +168,7 @@ async fn main() -> ExitCode {
 
 async fn run(cli: Cli) -> Result<()> {
     #[cfg(windows)]
-    let mut shutdown_event = cli
-        .shutdown_event
-        .map(|value| {
-            shutdown_event::ShutdownEvent::open(value).ok_or_else(|| {
-                Error::invalid_argument(ErrorCode::CONFIG_INVALID, "Invalid shutdown event handle")
-            })
-        })
-        .transpose()?;
+    let mut shutdown_event = cli.shutdown_event.map(open_shutdown_event).transpose()?;
     // 先注册 SIGTERM 处理器，再设置 PR_SET_PDEATHSIG：反过来会留下一个窗口期，
     // 父进程在这段时间退出时 SIGTERM 走默认处置（立刻终止），来不及清理。
     let signals = Signals::register();
@@ -292,6 +285,13 @@ async fn run(cli: Cli) -> Result<()> {
     #[cfg(not(windows))]
     let _ = mcp_clean;
     Ok(())
+}
+
+#[cfg(windows)]
+fn open_shutdown_event(value: usize) -> Result<shutdown_event::ShutdownEvent> {
+    shutdown_event::ShutdownEvent::open(value).ok_or_else(|| {
+        Error::invalid_argument(ErrorCode::CONFIG_INVALID, "Invalid shutdown event handle")
+    })
 }
 
 #[cfg(windows)]
