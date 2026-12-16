@@ -2,6 +2,9 @@
 
 use rusqlite::{Connection, Transaction, TransactionBehavior};
 
+#[cfg(windows)]
+pub(super) mod windows_file;
+
 /// Identify a native file and verify that SQLite still owns that file at the
 /// catalog path. Temporary or in-memory attachments are not a shared domain.
 pub(super) fn file_domain(connection: &Connection, catalog: &str, path: &str) -> Option<String> {
@@ -15,7 +18,11 @@ pub(super) fn file_domain(connection: &Connection, catalog: &str, path: &str) ->
             .ok()?;
         (moved == 0).then(|| format!("sqlite:{}:{}", file.dev(), file.ino()))
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        windows_file::verified_domain(connection, catalog, path)
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = (connection, catalog, path);
         None
@@ -79,6 +86,9 @@ pub(super) fn execute(
             "Enable foreign key checks before emptying the table",
         ));
     }
+    // Keep the reservation through commit or rollback, including early returns.
+    #[cfg(windows)]
+    let _reservation = windows_file::reserve_write(connection)?;
     let write =
         Transaction::new_unchecked(connection, TransactionBehavior::Immediate).map_err(map)?;
     let temp_triggers: bool = write
@@ -146,7 +156,15 @@ fn verify_main_file(connection: &Connection) -> Result<()> {
 }
 
 #[cfg(not(unix))]
-fn verify_main_file(_connection: &Connection) -> Result<()> {
+fn verify_main_file(connection: &Connection) -> Result<()> {
+    #[cfg(windows)]
+    if windows_file::main_write_transaction(connection)
+        && windows_file::verified_write_target(connection)
+    {
+        return Ok(());
+    }
+    #[cfg(not(windows))]
+    let _ = connection;
     Err(Error::unsupported(
         ErrorCode::CAPABILITY_UNSUPPORTED,
         "Empty Table requires verification of the opened SQLite file's identity",

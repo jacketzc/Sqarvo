@@ -54,6 +54,10 @@ impl FileIdentity {
     }
 
     #[cfg(not(unix))]
+    #[expect(
+        clippy::unused_self,
+        reason = "Match the Unix identity verifier on unsupported platforms"
+    )]
     fn verify_metadata(self, _: &std::fs::Metadata) -> Result<()> {
         Err(identity_unavailable())
     }
@@ -125,6 +129,10 @@ impl FileIdentity {
     }
 
     #[cfg(not(target_os = "linux"))]
+    #[expect(
+        clippy::unused_self,
+        reason = "The saved device/inode verifier requires Linux descriptors"
+    )]
     pub(crate) fn verify_connection(self, _: &Connection) -> Result<()> {
         Err(identity_unavailable())
     }
