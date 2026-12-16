@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <PlatformTarget>x64</PlatformTarget>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <UseWPF>true</UseWPF>
+    <WindowsRoot>$(MSBuildProjectDirectory)/../../../../frontend/windows</WindowsRoot>
+    <PythonExe Condition="'$(PythonExe)' == ''">python</PythonExe>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="$(WindowsRoot)/src/Sqarvo.Core/Grid/*.cs" Link="Core/%(Filename).cs" />
+    <Compile Include="$(WindowsRoot)/src/Sqarvo.Desktop/Controls/Grid/*.cs" Link="Controls/%(Filename).cs" />
+    <Using Include="System.IO" />
+  </ItemGroup>
+  <Target Name="GridResources" BeforeTargets="PrepareForBuild">
+    <Exec Command="&quot;$(PythonExe)&quot; -B &quot;$(WindowsRoot)/tools/generate_resources.py&quot; --output-dir &quot;$(IntermediateOutputPath)Generated&quot;" />
+    <ItemGroup>
+      <Page Include="$(IntermediateOutputPath)Generated/Resources.compact.xaml" Link="Generated/Resources.compact.xaml" />
+    </ItemGroup>
+  </Target>
+</Project>

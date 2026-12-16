@@ -1,0 +1,180 @@
+using System.Globalization;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Input;
+using System.Windows.Interop;
+using System.Windows.Media;
+
+namespace Sqarvo.Desktop.Controls.Grid;
+
+public sealed partial class ResultGrid
+{
+    private HwndSource? source;
+    private Window? window;
+    private ScrollViewer? pending;
+    private double target;
+    private DataGridColumn? resizing;
+    private double startX, startWidth;
+
+    private void Attach(object sender, RoutedEventArgs e)
+    {
+        Disconnect();
+        if (PresentationSource.FromVisual(this) is not HwndSource { RootVisual: Window owner } host) return;
+        window = owner;
+        source = host;
+        window.Deactivated += Deactivated;
+        source.AddHook(Wheel);
+        AddHandler(ScrollViewer.ScrollChangedEvent, new ScrollChangedEventHandler(Scrolled));
+    }
+
+    private void Detach(object sender, RoutedEventArgs e) => Disconnect();
+
+    private void Disconnect()
+    {
+        EndResize();
+        if (window != null) window.Deactivated -= Deactivated;
+        if (source is { IsDisposed: false }) source.RemoveHook(Wheel);
+        RemoveHandler(ScrollViewer.ScrollChangedEvent, new ScrollChangedEventHandler(Scrolled));
+        window = null;
+        source = null;
+        pending = null;
+    }
+
+    private static DependencyObject? ParentOf(DependencyObject node) =>
+        node is ContentElement content
+            ? ContentOperations.GetParent(content) ?? (content as FrameworkContentElement)?.Parent
+            : VisualTreeHelper.GetParent(node);
+
+    // Hit-test from the window so overlays and nested grids cannot scroll the grid behind them.
+    private ScrollViewer? ViewerAt(Point screen)
+    {
+        if (window == null) return null;
+        var node = window.InputHitTest(window.PointFromScreen(screen)) as DependencyObject;
+        ScrollViewer? viewer = null;
+        for (; node != null; node = ParentOf(node))
+        {
+            if (node is DataGrid grid) return grid == this ? viewer : null;
+            if (node is ScrollViewer scroll && scroll.TemplatedParent == this) viewer = scroll;
+        }
+        return null;
+    }
+
+    private nint Wheel(nint hwnd, int message, nint wParam, nint lParam, ref bool handled)
+    {
+        const int MouseHWheel = 0x020E;
+        if (handled || message != MouseHWheel || !IsVisible || !IsEnabled || resizing != null ||
+            source is not { IsDisposed: false } || hwnd != source.Handle) return 0;
+        var point = new Point(unchecked((short)lParam), unchecked((short)(lParam >> 16)));
+        if (ViewerAt(point) is not { } viewer) return 0;
+        // WPF queues ScrollTo commands. Preserve small deltas and reversals before layout catches up.
+        double from = pending == viewer ? target : viewer.HorizontalOffset;
+        double next = Math.Clamp(from + unchecked((short)(wParam >> 16)), 0, viewer.ScrollableWidth);
+        if (next == from) return 0;
+        target = next;
+        pending = viewer;
+        viewer.ScrollToHorizontalOffset(next);
+        handled = true;
+        return 0;
+    }
+
+    private void Scrolled(object sender, ScrollChangedEventArgs e)
+    {
+        if (e.OriginalSource == pending && (e.HorizontalChange != 0 || e.ExtentWidthChange != 0 ||
+            e.ViewportWidthChange != 0)) pending = null;
+    }
+
+    // Accept either side of a shared edge, even when the theme's Thumb misses the pointer.
+    // Capture the grid, not a virtualized header. Track displacement in grid coordinates.
+    private DataGridColumn? Edge(MouseEventArgs e)
+    {
+        if (!CanUserResizeColumns) return null;
+        for (var node = e.OriginalSource as DependencyObject; node != null && node != this; node = ParentOf(node))
+        {
+            if (node is not DataGridColumnHeader header || header.Column is not { } column) continue;
+            double x = e.GetPosition(header).X, hit = Metric("table_grid_resize_hit");
+            if (x <= hit && column.DisplayIndex > 0) column = ColumnFromDisplayIndex(column.DisplayIndex - 1);
+            else if (header.ActualWidth - x > hit) return null;
+            return column.CanUserResize ? column : null;
+        }
+        return null;
+    }
+
+    protected override void OnPreviewMouseLeftButtonDown(MouseButtonEventArgs e)
+    {
+        if (!e.Handled && Edge(e) is { } column)
+        {
+            if (e.ClickCount == 2)
+            {
+                Fit(column);
+                e.Handled = true;
+            }
+            else if (CaptureMouse())
+            {
+                resizing = column;
+                startWidth = column.ActualWidth;
+                startX = e.GetPosition(this).X;
+                e.Handled = true;
+            }
+        }
+        if (!e.Handled) base.OnPreviewMouseLeftButtonDown(e);
+    }
+
+    protected override void OnPreviewMouseMove(MouseEventArgs e)
+    {
+        if (resizing == null) { base.OnPreviewMouseMove(e); return; }
+        if (e.LeftButton == MouseButtonState.Released) EndResize();
+        else ResizeTo(e.GetPosition(this).X);
+        e.Handled = true;
+    }
+
+    protected override void OnPreviewMouseLeftButtonUp(MouseButtonEventArgs e)
+    {
+        if (resizing == null) { base.OnPreviewMouseLeftButtonUp(e); return; }
+        ResizeTo(e.GetPosition(this).X);
+        EndResize();
+        e.Handled = true;
+    }
+
+    private void ResizeTo(double x)
+    {
+        if (resizing is { } column)
+            column.Width = new DataGridLength(Math.Clamp(startWidth + x - startX, column.MinWidth, column.MaxWidth));
+    }
+
+    private void Deactivated(object? sender, EventArgs e) => EndResize();
+
+    protected override void OnLostMouseCapture(MouseEventArgs e)
+    {
+        if (e.OriginalSource == this) resizing = null;
+        base.OnLostMouseCapture(e);
+    }
+
+    private void EndResize()
+    {
+        if (resizing == null) return;
+        resizing = null;
+        if (IsMouseCaptured) ReleaseMouseCapture();
+    }
+
+    private void Fit(DataGridColumn column)
+    {
+        double padding = 2 * Metric("table_grid_cell_padding");
+        double max = Metric("table_grid_column_max");
+        var face = new Typeface(FontFamily, FontStyle, FontWeight, FontStretch);
+        var dpi = VisualTreeHelper.GetDpi(this);
+        double Measure(string text) => text.Length > 1024 ? max :
+            new FormattedText(text, CultureInfo.CurrentCulture, FlowDirection, face, FontSize,
+                Foreground, dpi.PixelsPerDip).WidthIncludingTrailingWhitespace + padding;
+        double width = Measure((string)column.Header);
+        if (page != null)
+        {
+            foreach (var row in page.Rows)
+            {
+                if (width >= max) break;
+                width = Math.Max(width, Measure(row[column.DisplayIndex].Text ?? nullText));
+            }
+        }
+        column.Width = new DataGridLength(Math.Clamp(Math.Ceiling(width), column.MinWidth, max));
+    }
+}

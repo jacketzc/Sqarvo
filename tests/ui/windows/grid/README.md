@@ -1,0 +1,48 @@
+# W1.6 数据网格
+
+覆盖 `data_page.grid` 与 `tabs.query.results`（网格子项 `tabs.query.results.grid`）。
+仅使用合成数据。宿主链接正式 Grid 源码，沿用正式资源生成器和 Fluent 主题。
+测试进程用内存回调接收 TSV，不读写系统剪贴板。
+
+## 运行
+
+在本目录使用与正式工程一致的 .NET 10 Windows SDK、Python 3.11+ 和离线源。
+先将 APPDATA、LOCALAPPDATA、DOTNET_CLI_HOME 设为独立目录。
+将 DOTNET_ROOT 指向 SDK 根目录，并设置 PythonExe 环境变量或传入同名 MSBuild 属性。
+
+```powershell
+dotnet restore GridTests.csproj --configfile $config
+dotnet build GridTests.csproj -c Release --no-restore "-p:PythonExe=$python"
+$test = ".\bin\Release\net10.0-windows\GridTests.exe"
+& $test --core
+& $test --uia
+```
+
+
+`--core` 不打开窗口。四档分别为 1k×20、100k×30、1M×20、10k×200。
+每档三轮检查首尾行、分页、回收、草稿与 TSV。另测编码、预算、取消、失败和销毁。
+
+`--uia` 默认只报告 BLOCKED 并退出 3。仅在获得授权的独立交互测试桌面、专用测试账户中，按上级 README 的隔离要求运行 `& $test --uia -IsolatedDesktop`。
+使用 apphost 可执行文件启动，每档单独进程。报告路径见输出，详细结果在对应目录的 report.json。
+外部 UIA 从 Grid/Table/Selection 读取当前页坐标、列头与选择，按列头实时边界发送指针操作，
+核对捕获、拖宽、反拖、释放，并用 Shift 选区和 Ctrl+C 验证内存 TSV。
+宿主检查双轴连续滚动、有限容器与复用、表头随动、选区焦点、草稿和反复创建释放。
+
+## 接入边界
+
+- GridPages 对应一个不可重排的结果快照。行身份为快照内绝对序号，列身份为原始下标。
+  异步读取由调用方提供，必须先在来源限制行数和负载，响应取消并管理游标。
+  每次只允许一个读取请求。缓存最多三页，每页最多 500 行、200 列和 8 MiB UTF-16 文本。
+  数据页翻页由调用方显式触发，滚动不拉取下一页。切换对象或排序重建快照。
+- 在 UI 线程创建 ResultGrid，传入自动化 ID、共享文案、表头和 NULL 显示值。
+  读取完成核对快照身份后调用 ShowPage，失败时保留原页。默认只读。
+  草稿仅用于验证显示文本暂存，真实写入资格、类型校验和脏页切换保护由后续业务层负责。
+  调用方处理 CopyCompleted 和 DraftRejected，在页面关闭时释放控件及 GridPages。
+- 横滚命中路由和分页缓存参考 archive/windows-wpf-r9 的 Experiments/R6/Grid。
+  稳定地址与草稿预算参考 archive/windows-cpp-winui3-final 的 Core/Grid/GridModel.hpp。
+
+## 已知限制
+
+UIA 仅验证当前页面的原生 Provider 基础。合成水平滚轮消息不能证明实体触摸板手势有效。
+需在获授权的测试桌面人工复验实体触摸板远列往返、边界与非网格区、竖滚互不干扰，
+以及拖动中切出、松手、双击自适应和系统复制。控件样式另行人工确认。

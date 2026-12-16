@@ -1,0 +1,209 @@
+using System.Runtime.InteropServices;
+using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Input;
+using System.Windows.Interop;
+using System.Windows.Media;
+using System.Windows.Threading;
+using Sqarvo.Core.Grid;
+using Sqarvo.Desktop.Controls.Grid;
+using static GridTests.Fixtures;
+
+namespace GridTests;
+
+/// <summary>Test-only WPF fixture. No product window, database, or clipboard access.</summary>
+internal sealed class GridHost : Window
+{
+    private readonly Shape shape;
+    private readonly DockPanel panel = new();
+    private readonly TextBlock state = new(), capture = new();
+    private readonly Button exercise = new() { Content = "Exercise" };
+    private string? copied;
+    private GridPages pages;
+    private ResultGrid grid;
+
+    public GridHost(Shape shape)
+    {
+        this.shape = shape;
+        Title = "Grid fixture";
+        WindowStartupLocation = WindowStartupLocation.CenterScreen;
+        Width = Math.Min(900, SystemParameters.WorkArea.Width);
+        Height = Math.Min(600, SystemParameters.WorkArea.Height);
+        Content = panel;
+        AutomationProperties.SetAutomationId(exercise, "exercise");
+        foreach (var control in new FrameworkElement[] { exercise, state, capture })
+        {
+            DockPanel.SetDock(control, Dock.Top);
+            panel.Children.Add(control);
+        }
+        pages = Create(shape);
+        grid = Mount();
+        Loaded += async (_, _) => await Run(async () =>
+        {
+            Check(grid.ShowPage(await pages.GetAsync(0)), "bind");
+            await Idle();
+            Mark(state, "ready");
+        });
+        exercise.Click += async (_, _) => await Run(Exercise);
+        Closed += (_, _) => Release();
+    }
+
+    private ResultGrid Mount()
+    {
+        var view = new ResultGrid(shape.Id, shape.Name, shape.Headers, "NULL", text =>
+        {
+            copied = text;
+            if (text == "R1C1\tR1C2\r\nR2C1\tR2C2") Mark(state, "copied");
+        });
+        view.GotMouseCapture += (_, _) => Mark(capture, "captured");
+        view.LostMouseCapture += (_, _) => Mark(capture, "released");
+        panel.Children.Add(view);
+        return view;
+    }
+
+    private static void Mark(TextBlock block, string id)
+    {
+        block.Text = id;
+        AutomationProperties.SetAutomationId(block, id);
+    }
+
+    private static async Task Run(Func<Task> action)
+    {
+        try { await action(); }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"{ex.GetType().Name} {ex.Message}");
+            Application.Current.Shutdown(1);
+        }
+    }
+
+    private void Release()
+    {
+        panel.Children.Remove(grid);
+        grid.Dispose();
+        pages.Dispose();
+        Check(grid.Items.Count == 0 && pages.CachedCount == 0 && !grid.IsMouseCaptured, "release");
+    }
+
+    private async Task Exercise()
+    {
+        exercise.IsEnabled = false;
+        var page = await pages.GetAsync(0);
+        var viewer = Descendants<ScrollViewer>(grid).First(v => v.TemplatedParent == grid);
+        Check(grid.SelectedCells.Count == 4, "retained selection");
+        var current = grid.CurrentCell;
+        Check(page.Rows[0].TryDraft(0, "draft"), "draft");
+        var containers = Descendants<DataGridRow>(grid).ToDictionary(row => row, row => row.Item);
+        bool recycled = false;
+        for (int i = 0; i <= 12; i++)
+        {
+            viewer.ScrollToVerticalOffset(viewer.ScrollableHeight * i / 12);
+            viewer.ScrollToHorizontalOffset(viewer.ScrollableWidth * i / 12);
+            await Idle();
+            var rows = Descendants<DataGridRow>(grid).ToArray();
+            var cells = Descendants<DataGridCell>(grid).ToArray();
+            Check(rows.Length > 0 && rows.Length < page.Rows.Count &&
+                cells.Length > 0 && cells.Length < rows.Length * shape.Columns, "bounded realization");
+            recycled |= rows.Any(r => containers.TryGetValue(r, out var old) && r.Item != old);
+        }
+        Check(recycled && viewer.VerticalOffset > 0 && viewer.HorizontalOffset > 0, "recycling");
+        CheckVisible(page.Rows[^1], grid.Columns[^1]);
+        viewer.ScrollToHome();
+        await Idle();
+        Check(grid.CurrentCell == current && grid.SelectedCells.Count == 4, "stable cell and selection");
+        CheckVisible(page.Rows[0], grid.Columns[0]);
+        await HorizontalWheel(viewer);
+        grid.SelectedCells.Clear();
+        grid.SelectedItems.Add(page.Rows[0]);
+        Check(grid.CopySelection() == (shape.Columns > GridTsv.ColumnLimit ? CopyStatus.Limit : CopyStatus.Copied),
+            "row selection");
+        if (shape.Columns <= GridTsv.ColumnLimit)
+            Check(copied == string.Join('\t', shape.Headers.Select((h, c) => c == 0 ? "draft" : "R1" + h)), "row TSV");
+
+        grid.SelectedCells.Clear();
+        grid.CurrentCell = new DataGridCellInfo(page.Rows[0], grid.Columns[0]);
+        if (!grid.SelectedCells.Contains(grid.CurrentCell)) grid.SelectedCells.Add(grid.CurrentCell);
+        Check(!grid.BeginEdit(), "read-only default");
+        grid.IsReadOnly = false;
+        Check(grid.BeginEdit(), "editable cell");
+        await Idle();
+        Descendants<TextBox>(grid).Single().Text = "cancel";
+        Check(grid.CancelEdit(DataGridEditingUnit.Cell) && page.Rows[0][0].Text == "draft", "cancel edit");
+        Check(grid.BeginEdit(), "reopen editor");
+        await Idle();
+        Descendants<TextBox>(grid).Single().Text = "retained";
+        Check(grid.CommitEdit(DataGridEditingUnit.Row, true) && page.Rows[0][0].Text == "retained", "stage edit");
+        grid.IsReadOnly = true;
+
+        for (int index = 1; index < Math.Min(5, pages.PageCount); index++)
+        {
+            Check(grid.ShowPage(await pages.GetAsync(index)), "navigate");
+            await Idle();
+            Check(grid.SelectedCells.Count == 0 && pages.CachedCount <= GridPages.CacheLimit, "page reset");
+        }
+        var back = await pages.GetAsync(0);
+        Check(grid.ShowPage(back) && back.Rows[0][0].Text == "retained", "restore draft");
+        await Idle();
+        for (int i = 0; i < 2; i++)
+        {
+            Release();
+            pages = Create(shape);
+            grid = Mount();
+            var last = await pages.GetAsync(pages.PageCount - 1);
+            Check(grid.ShowPage(last) && last.Rows[^1].Number == shape.Rows, "recreate");
+            await Idle();
+            CheckVisible(last.Rows[0], grid.Columns[0]);
+        }
+        Mark(state, "finished");
+    }
+
+    private void CheckVisible(GridRow row, DataGridColumn column)
+    {
+        Check(Descendants<DataGridColumnHeader>(grid).Any(h => h.Column == column && Equals(h.Content, column.Header)),
+            "header follows");
+        var cell = Descendants<DataGridCell>(grid).First(c => c.Column == column && c.DataContext == row);
+        Check(((TextBlock)cell.Content).Text == row[column.DisplayIndex].Text, "cell rebind");
+    }
+
+    private async Task HorizontalWheel(ScrollViewer viewer)
+    {
+        var hwnd = new WindowInteropHelper(this).Handle;
+        var focus = Keyboard.FocusedElement;
+        double vertical = viewer.VerticalOffset;
+        async Task Wheel(FrameworkElement hit, short delta, int count, double expected)
+        {
+            var p = hit.PointToScreen(new Point(hit.ActualWidth / 2, hit.ActualHeight / 2));
+            for (int i = 0; i < count; i++)
+                SendMessageW(hwnd, 0x020E, delta << 16, ((int)p.Y << 16) | ((int)p.X & 0xffff));
+            await Idle();
+            Check(Math.Abs(viewer.HorizontalOffset - expected) < 0.01 &&
+                viewer.VerticalOffset == vertical && Keyboard.FocusedElement == focus, "horizontal wheel");
+        }
+        await Wheel(exercise, 120, 1, 0);
+        await Wheel(grid, -120, 1, 0);
+        await Wheel(grid, 1, 12, 12);
+        await Wheel(grid, -2, 3, 6);
+        int steps = (int)Math.Ceiling(viewer.ScrollableWidth / short.MaxValue);
+        await Wheel(grid, short.MaxValue, steps, viewer.ScrollableWidth);
+        CheckVisible((GridRow)grid.Items[0], grid.Columns[^1]);
+        await Wheel(grid, 120, 1, viewer.ScrollableWidth);
+        await Wheel(grid, short.MinValue, steps, 0);
+    }
+
+    [DllImport("user32.dll", ExactSpelling = true)]
+    private static extern nint SendMessageW(nint hwnd, int message, nint wParam, nint lParam);
+
+    private static async Task Idle() => await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+
+    private static IEnumerable<T> Descendants<T>(DependencyObject parent)
+    {
+        for (int i = 0; i < VisualTreeHelper.GetChildrenCount(parent); i++)
+        {
+            var child = VisualTreeHelper.GetChild(parent, i);
+            if (child is T match) yield return match;
+            foreach (var item in Descendants<T>(child)) yield return item;
+        }
+    }
+}
