@@ -20,14 +20,14 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          ref: ${{ github.event_name == 'push' && '0f29775f652222603cc84fdb833bd40c2623f87f' || '' }}
+          ref: ${{ github.event_name == 'push' && '64844a7e71acbed298b1cf63f10cd5d64f986b1e' || '' }}
 
       - name: Verify Windows candidate HEAD
         if: github.event_name == 'push'
         run: |
           $actual = git rev-parse HEAD
           Write-Host "Windows candidate HEAD=$actual"
-          if ($LASTEXITCODE -ne 0 -or $actual -ne '0f29775f652222603cc84fdb833bd40c2623f87f') {
+          if ($LASTEXITCODE -ne 0 -or $actual -ne '64844a7e71acbed298b1cf63f10cd5d64f986b1e') {
             throw 'Unexpected Windows candidate HEAD'
           }
 
