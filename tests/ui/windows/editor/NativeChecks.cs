@@ -124,6 +124,31 @@ internal static partial class Checks
             Require(page.PendingPaste == null && page.Capture().Raw == native.Text &&
                 page.Undo() && page.Capture().Raw == mixed, $"native indent replacement and undo {guarded}");
         }
+        foreach (string previous in new[] { "\r", "\n", "\r\n" })
+        foreach (string next in new[] { "\r", "\n", "\r\n" })
+        {
+            string prefix = "    a" + previous;
+            string adjacent = prefix + line + next + "tail";
+            var native = new TextEditor { Text = adjacent };
+            native.Select(prefix.Length, 0);
+            native.TextArea.PerformTextInput("\r");
+            await page.LoadAsync(adjacent);
+            page.Select(prefix.Length, 0);
+            area.PerformTextInput("\r");
+            bool guard = native.Document.Lines.Any(item => item.Length >= 102400);
+            Require(guard == (page.PendingPaste != null), "adjacent newline guard matches AvalonEdit");
+            if (guard)
+            {
+                Require(string.Concat(page.PendingPaste!.Segments(default)) == native.Text,
+                    "adjacent newline exact preview");
+                page.CancelPaste();
+                Require(page.Capture().Raw == adjacent && !page.Undo(), "cancel adjacent newline");
+                area.PerformTextInput("\r");
+                Require(page.AcceptPaste(page.PendingPaste!) == EditorResult.Applied, "accept adjacent newline");
+            }
+            Require(page.Capture().Raw == native.Text && page.Undo() && page.Capture().Raw == adjacent,
+                "adjacent newline text and undo");
+        }
         foreach (bool load in new[] { false, true })
         {
             await page.LoadAsync(line);

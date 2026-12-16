@@ -111,14 +111,19 @@ public sealed partial class SqlEditor
             // Only the prefix surviving the selection can supply indentation.
             var doc = editor.Document;
             var first = doc.GetLineByOffset(start);
+            var delimiter = TextUtilities.GetNewLineFromDocument(doc, editor.TextArea.Caret.Line);
+            // An inserted LF can complete the preceding stand-alone CR. This
+            // leaves no empty line between the old line and the caret.
+            if (delimiter == "\n" && first.Offset == start && start > 0 &&
+                doc.GetCharAt(start - 1) == '\r')
+                first = first.PreviousLine;
             int indent = Math.Min(start - first.Offset,
                 TextUtilities.GetLeadingWhitespace(doc, first).Length);
             // ReplaceSelectionWithNewLine takes the delimiter from the caret
             // (not always the selection start). DefaultIndentationStrategy
             // replaces the new line's leading spaces/tabs in the surviving tail.
             length += TextUtilities.GetWhitespaceAfter(doc, start + length).Length;
-            input = TextUtilities.GetNewLineFromDocument(doc, editor.TextArea.Caret.Line)
-                + doc.GetText(first.Offset, indent);
+            input = delimiter + doc.GetText(first.Offset, indent);
         }
         if (NeedsPreview(start, length, input))
             e.Handled = true;
