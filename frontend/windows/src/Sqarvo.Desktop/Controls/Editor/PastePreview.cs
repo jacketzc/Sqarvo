@@ -7,15 +7,18 @@ namespace Sqarvo.Desktop.Controls.Editor;
 
 /// <summary>Share the immutable snapshot across inspection and preview. Never flatten
 /// a large existing buffer just to splice in the clipboard contents.</summary>
-internal sealed class PastePreview(ITextSource snapshot, EditorPosition target, string text) : IPastePreview
+internal sealed class PastePreview(ITextSource snapshot, EditorPosition target, string text, int? start = null,
+    int? length = null) : IPastePreview
 {
     internal EditorPosition Target { get; } = target;
+    internal int Start { get; } = start ?? target.Start;
+    internal int Length { get; } = length ?? target.Length;
     internal string Text { get; } = text;
 
     internal TextReader OpenReader()
     {
-        int end = Target.Start + Target.Length;
-        return new JoinedReader(snapshot.CreateReader(0, Target.Start), new StringReader(Text),
+        int end = Start + Length;
+        return new JoinedReader(snapshot.CreateReader(0, Start), new StringReader(Text),
             snapshot.CreateReader(end, snapshot.TextLength - end));
     }
 

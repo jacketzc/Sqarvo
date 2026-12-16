@@ -179,6 +179,14 @@ try {
         }
         $pattern.SetWindowVisualState([Windows.Automation.WindowVisualState]::Normal)
         Assert-EditorText 'restore' 'second'
+        Send-EditorKeys '{F6}'
+        Assert-EditorText 'return before delete' "x$first"
+        Send-EditorKeys '^{HOME}'
+        Send-EditorKeys '{END}'
+        Send-EditorKeys '{DEL}'
+        Assert-EditorText 'delete CRLF' ("x" + $first.Remove(4, 2))
+        Send-EditorKeys '^z'
+        Assert-EditorText 'undo CRLF deletion' "x$first"
         $case.step = 'close'
         $case.expected = 'exit 0'
         $pattern.Close()

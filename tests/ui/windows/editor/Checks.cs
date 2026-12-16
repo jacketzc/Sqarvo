@@ -8,7 +8,7 @@ using Sqarvo.Core.Documents;
 using Sqarvo.Core.Editor;
 using Sqarvo.Desktop.Controls.Editor;
 
-internal static class Checks
+internal static partial class Checks
 {
     private static void Require(bool passed, string step)
     {
@@ -78,6 +78,7 @@ internal static class Checks
         await CheckPreflight(page);
         await CheckPasteBudget(page);
         await CheckStale(page);
+        await CheckNativeEdits();
     }
 
     private static async Task CheckComposition(SqlEditor page)

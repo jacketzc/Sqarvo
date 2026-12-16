@@ -17,6 +17,7 @@ public sealed partial class SqlEditor
 
     public event EventHandler? InputStateChanged;
     public event Action<EditorResult>? PasteRejected;
+    public event Action<EditorResult>? ClipboardFailed;
 
     public bool IsComposing => nativeComposition || routedComposition;
     private bool AcceptsCommands => !disposed && editor.TextArea.IsKeyboardFocused && !IsComposing;
@@ -54,6 +55,7 @@ public sealed partial class SqlEditor
 
     private void AttachInput()
     {
+        editor.TextArea.TextEntering += OnTextEntering;
         editor.TextArea.GotKeyboardFocus += OnFocus;
         editor.TextArea.LostKeyboardFocus += OnBlur;
         editor.TextArea.Loaded += OnLoaded;
@@ -63,10 +65,13 @@ public sealed partial class SqlEditor
             editor.TextArea.AddHandler(phase, new TextCompositionEventHandler(OnComposition), true);
         CommandManager.AddPreviewExecutedHandler(editor, OnCommand);
         CommandManager.AddPreviewCanExecuteHandler(editor, OnCanExecute);
+        CommandManager.AddPreviewExecutedHandler(editor.TextArea, OnCommand);
+        CommandManager.AddPreviewCanExecuteHandler(editor.TextArea, OnCanExecute);
     }
 
     private void DetachInput()
     {
+        editor.TextArea.TextEntering -= OnTextEntering;
         focusPending = false;
         focusRequest?.Abort();
         focusRequest = null;
@@ -79,6 +84,8 @@ public sealed partial class SqlEditor
             editor.TextArea.RemoveHandler(phase, new TextCompositionEventHandler(OnComposition));
         CommandManager.RemovePreviewExecutedHandler(editor, OnCommand);
         CommandManager.RemovePreviewCanExecuteHandler(editor, OnCanExecute);
+        CommandManager.RemovePreviewExecutedHandler(editor.TextArea, OnCommand);
+        CommandManager.RemovePreviewCanExecuteHandler(editor.TextArea, OnCanExecute);
         ResetInput();
     }
 
@@ -152,7 +159,8 @@ public sealed partial class SqlEditor
         if (IsComposing)
         {
             // Leave candidate navigation, commit and cancellation to the IME.
-            if (BlocksExecution(e.Key, mods)) e.Handled = true;
+            if (BlocksExecution(e.Key, mods) ||
+                (mods.HasFlag(ModifierKeys.Control) && e.Key is Key.Z or Key.Y)) e.Handled = true;
             return;
         }
         if (e.Key == Key.Z && mods == (ModifierKeys.Control | ModifierKeys.Shift))
@@ -168,20 +176,74 @@ public sealed partial class SqlEditor
         }
     }
 
-    // Route menu and keyboard paste through the same preflight. Never read the
-    // clipboard in CanExecute, or allow AvalonEdit to normalize the line endings.
+    private bool BlockHistory(ICommand command) =>
+        (IsComposing || editor.IsReadOnly) && (command == ApplicationCommands.Undo || command == ApplicationCommands.Redo);
+
+    // Catch both command targets, including a detached TextArea. Never access
+    // the clipboard from CanExecute or use AvalonEdit's newline normalization.
     private void OnCanExecute(object sender, CanExecuteRoutedEventArgs e)
     {
-        if (e.Command != ApplicationCommands.Paste) return;
-        e.CanExecute = AcceptsCommands && !editor.IsReadOnly && pending == null;
+        if (BlockHistory(e.Command)) e.CanExecute = false;
+        else if (e.Command == ApplicationCommands.Copy || e.Command == ApplicationCommands.Cut)
+            e.CanExecute = !IsComposing && editor.SelectionLength > 0 &&
+                (e.Command == ApplicationCommands.Copy || !editor.IsReadOnly);
+        else if (e.Command == ApplicationCommands.Paste)
+            e.CanExecute = AcceptsCommands && !editor.IsReadOnly && pending == null;
+        else return;
         e.Handled = true;
     }
 
     private void OnCommand(object sender, ExecutedRoutedEventArgs e)
     {
-        if (e.Command != ApplicationCommands.Paste) return;
-        e.Handled = true;
-        if (AcceptsCommands && !editor.IsReadOnly) PasteClipboard();
+        if (BlockHistory(e.Command)) e.Handled = true;
+        else if (e.Command == ApplicationCommands.Copy || e.Command == ApplicationCommands.Cut)
+        {
+            e.Handled = true;
+            CopySelection(e.Command == ApplicationCommands.Cut);
+        }
+        else if (e.Command == ApplicationCommands.Paste)
+        {
+            e.Handled = true;
+            if (AcceptsCommands && !editor.IsReadOnly) PasteClipboard();
+        }
+        else if (!editor.IsReadOnly && GuardEdit(e.Command)) e.Handled = true;
+    }
+
+    private void CopySelection(bool cut)
+    {
+        if (IsComposing || (cut && editor.IsReadOnly)) return;
+        var target = Position;
+        var epoch = inputEpoch;
+        if (target.Length == 0) return;
+        if (target.Length > EditorClipboard.PayloadUnits)
+        {
+            ClipboardFailed?.Invoke(EditorResult.PasteTooLarge);
+            return;
+        }
+        var text = editor.Document.GetText(target.Start, target.Length);
+        if (text.Contains('\0'))
+        {
+            ClipboardFailed?.Invoke(EditorResult.InvalidText);
+            return;
+        }
+        try { writeClipboard(text); }
+        catch (Exception e) when (e is ExternalException or UnauthorizedAccessException or
+            System.Security.SecurityException or InvalidOperationException)
+        {
+            ClipboardFailed?.Invoke(EditorResult.ClipboardUnavailable);
+            return;
+        }
+        // Clipboard owners can pump messages. Delete only the exact selection
+        // successfully published, never a selection changed by a callback.
+        if (!cut || disposed) return;
+        if (epoch != inputEpoch || !IsCurrent(target) || IsComposing || editor.IsReadOnly)
+        {
+            ClipboardFailed?.Invoke(EditorResult.Stale);
+            return;
+        }
+        if (NeedsPreview(target.Start, target.Length, "")) return;
+        editor.Document.Remove(target.Start, target.Length);
+        editor.Select(target.Start, 0);
     }
 
     private async void PasteClipboard()

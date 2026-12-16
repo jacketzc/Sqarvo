@@ -48,4 +48,5 @@ public interface ISqlEditor : IDisposable
     bool CanComplete { get; }
     event EventHandler? InputStateChanged;
     event Action<EditorResult>? PasteRejected;
+    event Action<EditorResult>? ClipboardFailed;
 }

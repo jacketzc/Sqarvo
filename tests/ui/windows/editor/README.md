@@ -14,12 +14,17 @@ dotnet "$project/bin/Release/net10.0-windows/EditorHost.dll" --check
 `--check` 只使用未显示的控件、合成文本、合成组合事件和本地自动化对等对象。
 它不操作系统剪贴板或桌面。按页创建 SqlEditor，传入本地化可访问名称，挂载 View。
 宿主在执行或补全前检查 CanExecuteQuery / CanComplete，监听 InputStateChanged 收起补全，
-用 PasteRejected 展示粘贴失败原因。遇到 PreviewRequired 保留原页，在独立只读页按段
+用 ClipboardFailed 展示复制或剪切失败原因，用 PasteRejected 展示粘贴失败或原生编辑触发的长行预警。
+遇到 PreviewRequired 保留原页，在独立只读页按段
 显示 SqlDocument.Segments。文件载入经用户明确接受后才用 acceptLongLines 加载完整原文。
-粘贴则保留本次 PendingPaste，按其 Segments 读取合并后的原文，取消时调用 CancelPaste。
+粘贴、键入、IME 提交、缩进或删除换行触发预警时，保留本次 PendingPaste，
+按其 Segments 读取合并后的原文，取消时调用 CancelPaste。
 仅在用户明确接受长行停顿后调用 AcceptPaste 并传回同一预览，避免重新读取剪贴板。
 过期的版本、选区或已取消的预览不能提交。普通多行粘贴跨过轻量阈值时应向用户说明
-DocumentMode 变化和补全限制。粘贴和模式变化共用一条原生撤销记录。
+DocumentMode 变化和补全限制。原生编辑和撤销重做按改动片段更新字节数与长行计数。
+两个 UIA ValuePattern 提供原文读取，拒绝同步整文写入。可编辑页仍支持键盘输入。
+复制和剪切使用所选原文以及下述剪贴板预算，剪切仅在写入成功且目标未变化时才允许删除。
+无窗口用例注入内存写入函数，覆盖写失败和重入，真实剪贴板往返仍需在隔离桌面复验。
 关闭页面时 Dispose。
 
 ## 粘贴资源预算

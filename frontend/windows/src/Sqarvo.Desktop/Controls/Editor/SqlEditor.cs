@@ -12,7 +12,8 @@ namespace Sqarvo.Desktop.Controls.Editor;
 /// <summary>Owns one AvalonEdit document and its native history. Attach View to a single page.</summary>
 public sealed partial class SqlEditor : ISqlEditor
 {
-    private readonly TextEditor editor = new();
+    private readonly TextEditor editor = new EditorControl();
+    private readonly Action<string> writeClipboard;
     private readonly Guid id = Guid.NewGuid();
     // Even when a tiny preflight finishes immediately, commit on the next dispatcher
     // turn. Revalidate after the originating input event has finished routing.
@@ -23,13 +24,18 @@ public sealed partial class SqlEditor : ISqlEditor
     private bool disposed;
 
     public SqlEditor(SqlEditorMode mode, string accessibleName)
+        : this(mode, accessibleName, text => Clipboard.SetText(text, TextDataFormat.UnicodeText)) { }
+
+    internal SqlEditor(SqlEditorMode mode, string accessibleName, Action<string> writeClipboard)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(accessibleName);
+        this.writeClipboard = writeClipboard;
         Mode = mode;
         editor.IsReadOnly = mode == SqlEditorMode.ReadOnly;
         editor.ShowLineNumbers = true;
         editor.WordWrap = false;
         editor.Options.EnableImeSupport = true;
+        editor.Options.AllowToggleOverstrikeMode = false;
         editor.Options.IndentationSize = 4;
         editor.Options.ConvertTabsToSpaces = true;
         editor.Options.EnableHyperlinks = editor.Options.EnableEmailHyperlinks = false;
@@ -40,6 +46,7 @@ public sealed partial class SqlEditor : ISqlEditor
         AutomationProperties.SetAutomationId(editor, "tabs.query.editor");
         AutomationProperties.SetAutomationId(editor.TextArea, "tabs.query.editor.input");
         editor.Document.Changed += OnChanged;
+        editor.Document.Changing += OnChanging;
         AttachInput();
     }
 
@@ -64,12 +71,6 @@ public sealed partial class SqlEditor : ISqlEditor
     {
         editor.VerifyAccess();
         ObjectDisposedException.ThrowIf(disposed, this);
-    }
-
-    private void OnChanged(object? sender, DocumentChangeEventArgs e)
-    {
-        version++;
-        PendingPaste = null;
     }
 
     public void Select(int start, int length)
@@ -102,14 +103,15 @@ public sealed partial class SqlEditor : ISqlEditor
         using var operation = pending = CancellationTokenSource.CreateLinkedTokenSource(token);
         try
         {
-            var (size, document) = await Task.Run<(DocumentSize, TextDocument?)>(async () =>
+            var (size, document, longLines) = await Task.Run<(DocumentSize, TextDocument?, int)>(async () =>
             {
                 var size = await SqlDocument.InspectAsync(new StringReader(raw), operation.Token);
                 operation.Token.ThrowIfCancellationRequested();
-                if (size.Mode == DocumentMode.Preview && !acceptLongLines) return (size, null);
+                if (size.Mode == DocumentMode.Preview && !acceptLongLines) return (size, null, 0);
                 var document = new TextDocument(raw);
+                int count = size.Mode == DocumentMode.Preview ? CountLongLines(document, 0, raw.Length) : 0;
                 document.SetOwnerThread(null);
-                return (size, document);
+                return (size, document, count);
             }, operation.Token).ConfigureAwait(ResumeOnDispatcher);
             operation.Token.ThrowIfCancellationRequested();
             if (!IsCurrent(target) || IsComposing) return EditorResult.Stale;
@@ -118,13 +120,18 @@ public sealed partial class SqlEditor : ISqlEditor
             document.SetOwnerThread(Thread.CurrentThread);
             PendingPaste = null;
             editor.Document.Changed -= OnChanged;
+            editor.Document.Changing -= OnChanging;
             // Reload, including equal text, invalidates outstanding responses and clears history.
             version++;
+            utf8Bytes = size.Utf8Bytes;
+            longLineCount = longLines;
             DocumentMode = size.Mode == DocumentMode.Standard ? DocumentMode.Standard : DocumentMode.Lightweight;
             editor.Document = document;
             document.Changed += OnChanged;
+            document.Changing += OnChanging;
             editor.Select(0, 0);
             editor.ScrollToHome();
+            InputStateChanged?.Invoke(this, EventArgs.Empty);
             return EditorResult.Applied;
         }
         catch (EncoderFallbackException) { return EditorResult.InvalidText; }
@@ -163,7 +170,7 @@ public sealed partial class SqlEditor : ISqlEditor
                 PendingPaste = paste;
                 return EditorResult.PreviewRequired;
             }
-            return ApplyPaste(paste, size.Value.Mode);
+            return ApplyPaste(paste);
         }
         catch (EncoderFallbackException) { return EditorResult.InvalidText; }
         finally { pending = null; }
@@ -185,32 +192,17 @@ public sealed partial class SqlEditor : ISqlEditor
         if (pending != null) return EditorResult.Busy;
         if (IsComposing) return EditorResult.Composing;
         PendingPaste = null;
-        return IsCurrent(paste.Target) ? ApplyPaste(paste, DocumentMode.Lightweight) : EditorResult.Stale;
+        return IsCurrent(paste.Target) ? ApplyPaste(paste) : EditorResult.Stale;
     }
 
-    private EditorResult ApplyPaste(PastePreview paste, DocumentMode mode)
+    private EditorResult ApplyPaste(PastePreview paste)
     {
-        var target = paste.Target;
-        using (editor.Document.RunUpdate())
-        {
-            editor.Document.Replace(target.Start, target.Length, paste.Text);
-            if (DocumentMode != mode)
-            {
-                editor.Document.UndoStack.PushOptional(new ModeChange(this, DocumentMode, mode));
-                DocumentMode = mode;
-            }
-        }
-        var end = target.Start + paste.Text.Length;
+        editor.Document.Replace(paste.Start, paste.Length, paste.Text);
+        var end = paste.Start + paste.Text.Length;
         // A pasted trailing CR can join an existing LF.
         editor.Select(SplitsPair(end) ? end + 1 : end, 0);
         editor.TextArea.Caret.BringCaretToView();
         return EditorResult.Applied;
-    }
-
-    private sealed class ModeChange(SqlEditor owner, DocumentMode before, DocumentMode after) : IUndoableOperation
-    {
-        public void Undo() => owner.DocumentMode = before;
-        public void Redo() => owner.DocumentMode = after;
     }
 
     public void Dispose()
@@ -222,8 +214,10 @@ public sealed partial class SqlEditor : ISqlEditor
         pending?.Cancel();
         DetachInput();
         editor.Document.Changed -= OnChanged;
+        editor.Document.Changing -= OnChanging;
         editor.Document = null;
         InputStateChanged = null;
         PasteRejected = null;
+        ClipboardFailed = null;
     }
 }
