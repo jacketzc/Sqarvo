@@ -1,6 +1,8 @@
 using System.Text;
 using Sqarvo.Core.Documents;
 
+LayoutChecks.Run();
+
 static async Task Check(string sql, DocumentMode mode, int longest)
 {
     var result = await SqlDocument.InspectAsync(new StringReader(sql), default);
