@@ -42,6 +42,13 @@
   本实例退出，不能用于 RPC 认证。内部参数 `--shutdown-event` 要求同时传入
   `--parent-pid`，句柄经继承白名单传递。详见
   [ADR 0058](../decisions/0058-windows-companion-stop.md)。
+- WPF 启动器只启动应用目录中的 `sqarvo-backend.exe`。实例在当前用户的
+  LocalApplicationData 下创建私有 `Sqarvo-IPC` 目录，独占空的
+  `endpoint-N.json.owner` 文件直至子进程退出。该文件只分配槽位。Rust 仍独占
+  对应端点的发布锁，核对既有端点并按原有归属规则回收，空锁文件可复用。
+  Windows 的回环拒绝可能延迟数秒，探测最多等待五秒，超时不视为端口空闲。
+  WPF 按句柄核对文件权限、硬链接数、路径、PID、实例时间与协议及服务版本，
+  通过认证握手再派发请求。正常关闭还需确认进程成功退出、端点已移除。
 
 Named Pipe + ACL 仍是目标方案（可省掉 token 文件与端口），但需要与 gRPC 传输层
 组合验证。

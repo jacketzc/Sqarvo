@@ -442,8 +442,14 @@ fn endpoint_still_listening(endpoint: &EndpointInfo) -> Result<bool> {
                 .filter(IpAddr::is_loopback)
                 .ok_or_else(invalid)?;
             let port = endpoint.port.filter(|port| *port > 0).ok_or_else(invalid)?;
-            match TcpStream::connect_timeout(&SocketAddr::new(ip, port), Duration::from_millis(250))
-            {
+            // On Windows loopback a closed port can take over two seconds to
+            // return ConnectionRefused. A timeout is never proof of absence.
+            let timeout = if cfg!(windows) {
+                Duration::from_secs(5)
+            } else {
+                Duration::from_millis(250)
+            };
+            match TcpStream::connect_timeout(&SocketAddr::new(ip, port), timeout) {
                 Ok(_) => Ok(true),
                 Err(error) if error.kind() == std::io::ErrorKind::ConnectionRefused => Ok(false),
                 Err(error) => Err(Error::from(error)),
@@ -602,6 +608,16 @@ mod tests {
         assert!(confirm_shutdown(true, 0).is_ok());
         assert!(confirm_shutdown(false, 0).is_err());
         assert!(confirm_shutdown(true, 1).is_err());
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn distinguishes_live_and_closed_windows_loopback() {
+        let listener = LocalListener::bind_tcp(SocketAddr::from(([127, 0, 0, 1], 0))).unwrap();
+        let info = build_endpoint_info(&listener, &AuthToken::generate());
+        assert!(endpoint_still_listening(&info).unwrap());
+        drop(listener);
+        assert!(!endpoint_still_listening(&info).unwrap());
     }
 
     fn path(raw: &str) -> PathBuf {
