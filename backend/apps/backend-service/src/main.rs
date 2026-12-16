@@ -168,7 +168,7 @@ async fn main() -> ExitCode {
 
 async fn run(cli: Cli) -> Result<()> {
     #[cfg(windows)]
-    let shutdown_event = cli
+    let mut shutdown_event = cli
         .shutdown_event
         .map(|value| {
             shutdown_event::ShutdownEvent::open(value).ok_or_else(|| {
@@ -189,6 +189,14 @@ async fn run(cli: Cli) -> Result<()> {
         return Ok(());
     }
 
+    #[cfg(windows)]
+    if let Some(event) = &mut shutdown_event {
+        match event.is_signaled() {
+            Some(true) => return Ok(()),
+            Some(false) => {}
+            None => return Err(Error::internal("Cannot observe launcher shutdown event")),
+        }
+    }
     let paths = AppPaths::discover()?;
     let (mut publication, listener) =
         prepare_local_ipc(&paths, cli.endpoint_file, cli.listen, cli.socket.as_deref())?;
@@ -258,11 +266,8 @@ async fn run(cli: Cli) -> Result<()> {
     tokio::pin!(grpc);
 
     let reap_mcp = reap_managed_mcp(&mcp, cli.parent_pid.is_some());
-    let result = tokio::select! {
-        result = &mut grpc => {
-            reap_mcp.await;
-            result
-        }
+    let (result, mcp_clean) = tokio::select! {
+        result = &mut grpc => (result, reap_mcp.await),
         reason = shutdown_signal(
             signals,
             parent,
@@ -273,13 +278,28 @@ async fn run(cli: Cli) -> Result<()> {
             let _ = stop_grpc.send(());
             // gRPC requests can still be draining. Start MCP cleanup on the
             // same signal, and acknowledge reaping before desktop session cleanup.
-            let (result, ()) = tokio::join!(grpc, reap_mcp);
-            result
+            tokio::join!(grpc, reap_mcp)
         }
     };
     sessions.close_all().await;
     drop(publication);
-    result
+    result?;
+    // Only the Windows event launcher uses process success as a cleanup receipt.
+    #[cfg(windows)]
+    if cli.shutdown_event.is_some() {
+        confirm_shutdown(mcp_clean, sessions.cleanup_failure_count())?;
+    }
+    #[cfg(not(windows))]
+    let _ = mcp_clean;
+    Ok(())
+}
+
+#[cfg(windows)]
+fn confirm_shutdown(mcp_clean: bool, cleanup_failures: u64) -> Result<()> {
+    if !mcp_clean || cleanup_failures != 0 {
+        return Err(Error::internal("Companion cleanup was not confirmed"));
+    }
+    Ok(())
 }
 
 /// Acquire publication ownership and bind the listener in startup order.
@@ -315,21 +335,23 @@ fn prepare_local_ipc(
     Ok((publication, listener))
 }
 
-async fn reap_managed_mcp(mcp: &McpServerManager, launched: bool) {
+async fn reap_managed_mcp(mcp: &McpServerManager, launched: bool) -> bool {
     if !mcp.shutdown().await {
         tracing::error!("Could not confirm that the managed MCP companion was reaped");
-        return;
+        return false;
     }
     let status = mcp.status();
-    if matches!(
+    let unconfirmed = matches!(
         status.error_code.as_str(),
         sqarvo_common::managed_mcp::FORCED | sqarvo_common::managed_mcp::UNKNOWN
-    ) {
+    );
+    if unconfirmed {
         tracing::warn!(code = %status.error_code, "Managed MCP stop was not confirmed clean");
     }
     if launched && std::env::var_os(LAUNCHER_PIPE_ENV).is_some() {
         let _ = writeln!(std::io::stdout().lock(), "{MCP_REAPED}");
     }
+    !unconfirmed
 }
 
 /// 端点描述文件路径：显式参数 > 环境变量 > 默认推导。
@@ -573,6 +595,14 @@ async fn wait_terminate(signals: Signals) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn launcher_requires_confirmed_cleanup() {
+        assert!(confirm_shutdown(true, 0).is_ok());
+        assert!(confirm_shutdown(false, 0).is_err());
+        assert!(confirm_shutdown(true, 1).is_err());
+    }
 
     fn path(raw: &str) -> PathBuf {
         PathBuf::from(raw)
