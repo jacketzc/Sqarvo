@@ -1,0 +1,76 @@
+# DESIGN.md sections 3.2 and 3.3, Windows Rewrite v0.2.3.5.1.
+# Registered project art is resolved directly from icons.toml.
+[extra_svg]
+"designer.delete" = "sqarvo-phase3-object-delete-{size}-symbolic"
+"designer.ddl_preview" = "sqarvo-phase3-ddl-preview-{size}-symbolic"
+"designer.save" = "sqarvo-phase3-designer-save-{size}-symbolic"
+"inspector.collapsed" = "inspector-chevron-right-symbolic"
+"inspector.expanded" = "inspector-chevron-down-symbolic"
+
+[glyph]
+"object.catalog" = ["HardDrive", 0xEDA2]
+"tree.connection.local" = ["HardDrive", 0xEDA2]
+"object.schema" = ["Folder", 0xE8B7]
+"object.table" = ["GridView", 0xF0E2]
+"tree.group.tables" = ["GridView", 0xF0E2]
+"tab.data" = ["GridView", 0xF0E2]
+"tab.objects" = ["GridView", 0xF0E2]
+"object.view" = ["View", 0xE890]
+"tree.group.views" = ["View", 0xE890]
+"object.column" = ["Characters", 0xE8C1]
+"object.index" = ["Sort", 0xE8CB]
+"object.sequence" = ["List", 0xEA37]
+"tab.list" = ["List", 0xEA37]
+"object.function" = ["Code", 0xE943]
+"tree.group.functions" = ["Code", 0xE943]
+"object.trigger" = ["LightningBolt", 0xE945]
+"object.type" = ["Document", 0xE8A5]
+"tree.group.queries" = ["Document", 0xE8A5]
+"tab.query" = ["Document", 0xE8A5]
+"tree.connection" = ["Remote", 0xE8AF]
+"tree.connection.generic" = ["Globe", 0xE774]
+"tree.collapse_all" = ["ChevronUp", 0xE70E]
+"tree.more" = ["More", 0xE712]
+"tree.note.loading" = ["Sync", 0xE895]
+"tree.note.warning" = ["Warning", 0xE7BA]
+"tree.note.info" = ["Info", 0xE946]
+"action.new_query" = ["PageAdd", 0xEA1A]
+"action.close_tab" = ["ChromeClose", 0xE8BB]
+"menu.open" = ["GlobalNavButton", 0xE700]
+"sort.descending" = ["ChevronDown", 0xE70D]
+"sort.ascending" = ["ChevronUp", 0xE70E]
+"tab.unsaved" = ["CircleFill", 0xEA3B]
+"layout.navigation" = ["DockLeft", 0xE90C]
+"layout.focus" = ["FullScreen", 0xE740]
+"layout.exit_focus" = ["BackToWindow", 0xE73F]
+"layout.inspector" = ["DockRight", 0xE90D]
+"tree.collapsed" = ["ChevronRight", 0xE76C]
+"tree.expanded" = ["ChevronDown", 0xE70D]
+"action.copy" = ["Copy", 0xE8C8]
+"action.open_window" = ["OpenInNewWindow", 0xE8A7]
+"action.back" = ["ChevronLeft", 0xE76B]
+"action.save" = ["Save", 0xE74E]
+"mcp.protection" = ["Shield", 0xEA18]
+
+# Component-specific slots. Hit targets remain separate metrics.
+[size_key]
+# Data operations and pager in shell/workspace_operations.rs.
+"action.add" = "table_bottom_icon"
+"action.delete" = "table_bottom_icon"
+"action.apply" = "table_bottom_icon"
+"action.undo" = "table_bottom_icon"
+"action.discard" = "table_bottom_icon"
+"action.refresh" = "table_bottom_icon"
+"action.cancel" = "table_bottom_icon"
+"pager.first" = "table_bottom_icon"
+"pager.previous" = "table_bottom_icon"
+"pager.next" = "table_bottom_icon"
+"pager.last" = "table_bottom_icon"
+"view.detail_toggle" = "table_bottom_icon"
+"layout.navigation" = "toolbar_layout_icon"
+"layout.focus" = "toolbar_layout_icon"
+"layout.exit_focus" = "toolbar_layout_icon"
+"layout.inspector" = "toolbar_layout_icon"
+"action.close_tab" = "tab_close_icon"
+"tree.collapsed" = "navigation_arrow_icon"
+"tree.expanded" = "navigation_arrow_icon"
