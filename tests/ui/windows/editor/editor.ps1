@@ -11,36 +11,86 @@ $process = $null
 function Wait-EditorState($step, $expected, [scriptblock]$probe) {
     $case.step = $step
     $case.expected = $expected
+    $case.actual = 'condition not yet observed'
     $deadline = $timer.Elapsed.TotalSeconds + 8
     do {
-        if ($process.HasExited) { throw 'Host exited' }
+        if ($process.HasExited) {
+            $case.actual = "host exited, code=$($process.ExitCode)"
+            throw 'Host exited'
+        }
         try { if (& $probe) { return } }
-        catch [Windows.Automation.ElementNotAvailableException] { }
+        catch [Windows.Automation.ElementNotAvailableException] { $case.actual = 'element unavailable' }
         Start-Sleep -Milliseconds 80
     } while ($timer.Elapsed.TotalSeconds -lt $deadline)
+    $case.actual = "timeout after 8s, $($case.actual)"
     throw 'Condition timed out'
 }
 
-function Find-EditorElement($parent, $id) {
-    $condition = [Windows.Automation.PropertyCondition]::new(
-        [Windows.Automation.AutomationElement]::AutomationIdProperty, $id)
-    $parent.FindFirst([Windows.Automation.TreeScope]::Descendants, $condition)
+function Get-TextShape([string]$value) {
+    $pairs = [regex]::Matches($value, "\r\n").Count
+    $cr = [regex]::Matches($value, "\r").Count - $pairs
+    $lf = [regex]::Matches($value, "\n").Count - $pairs
+    "units=$($value.Length) CRLF=$pairs CR=$cr LF=$lf"
 }
 
-function Test-EditorFocus {
+function Test-EditorFocus([string]$expectedText, [switch]$VerifyValue) {
+    $case.actual = 'no focused element'
     $focus = [Windows.Automation.AutomationElement]::FocusedElement
-    $focus -and $focus.Current.ProcessId -eq $process.Id -and
-        $focus.Current.AutomationId -eq 'tabs.query.editor.input' -and
-        $focus.Current.Name -ceq $editorName
+    if (!$focus) { return $false }
+    if ($focus.Current.ProcessId -ne $process.Id) {
+        $case.actual = 'focus outside test process'
+        return $false
+    }
+    $idMatches = $focus.Current.AutomationId -ceq 'tabs.query.editor.input'
+    $nameMatches = $focus.Current.Name -ceq $editorName
+    $hasFocus = $focus.Current.HasKeyboardFocus
+    $role = $focus.Current.ControlType
+    $case.actual = "input role=$($role.ProgrammaticName) idMatch=$idMatches nameMatch=$nameMatches keyboardFocus=$hasFocus"
+    if (!$idMatches -or !$nameMatches -or !$hasFocus -or $role -ne [Windows.Automation.ControlType]::Document) {
+        return $false
+    }
+
+    # Follow the focused input to its own editor. Both tabs legitimately use the same ID.
+    $walker = [Windows.Automation.TreeWalker]::RawViewWalker
+    $control = $walker.GetParent($focus)
+    while ($control -and $control.Current.ProcessId -eq $process.Id -and
+           $control.Current.AutomationId -cne 'tabs.query.editor') {
+        $control = $walker.GetParent($control)
+    }
+    if (!$control -or $control.Current.ProcessId -ne $process.Id) {
+        $case.actual = 'focused input has no SQL editor ancestor'
+        return $false
+    }
+    $ancestor = $walker.GetParent($control)
+    while ($ancestor -and $ancestor.Current.ProcessId -eq $process.Id -and
+           $ancestor.Current.ControlType -ne [Windows.Automation.ControlType]::Window) {
+        $ancestor = $walker.GetParent($ancestor)
+    }
+    if (!$ancestor -or ![Windows.Automation.Automation]::Compare($ancestor, $window)) {
+        $case.actual = 'focused editor outside host window'
+        return $false
+    }
+    $nameMatches = $control.Current.Name -ceq $editorName
+    $enabled = $control.Current.IsEnabled
+    $offscreen = $control.Current.IsOffscreen
+    $case.actual = "editor nameMatch=$nameMatches enabled=$enabled offscreen=$offscreen"
+    if (!$nameMatches -or !$enabled -or $offscreen) { return $false }
+    if (!$VerifyValue) { return $true }
+
+    $case.actual = 'reading editor ValuePattern'
+    $value = $control.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value
+    if (![string]::Equals($value, $expectedText, [StringComparison]::Ordinal)) {
+        $i = 0
+        while ($i -lt $value.Length -and $i -lt $expectedText.Length -and $value[$i] -ceq $expectedText[$i]) { $i++ }
+        $case.actual = "value mismatch at UTF-16 index $i, expected $(Get-TextShape $expectedText), observed $(Get-TextShape $value)"
+        return $false
+    }
+    return $true
 }
 
 function Assert-EditorText($step, $text) {
     Wait-EditorState $step 'focused SQL editor with exact synthetic text' {
-        $control = Find-EditorElement $window 'tabs.query.editor'
-        $control -and $control.Current.Name -ceq $editorName -and
-            $control.Current.IsEnabled -and !$control.Current.IsOffscreen -and
-            $control.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq $text -and
-            (Test-EditorFocus)
+        Test-EditorFocus -ExpectedText $text -VerifyValue
     }
 }
 
@@ -59,6 +109,8 @@ try {
         $editorName = "SQL $([char]0x7f16)$([char]0x8f91)$([char]0x5668)"
         $launch = [Diagnostics.ProcessStartInfo]::new((Resolve-Path -LiteralPath $Exe).Path, '--isolated-ui')
         $launch.UseShellExecute = $false
+        # EditorHost also supports console checks. Do not create a competing console for UIA.
+        $launch.CreateNoWindow = $true
         $launch.WorkingDirectory = $root
         foreach ($name in 'APPDATA','LOCALAPPDATA','DOTNET_CLI_HOME') {
             $path = Join-Path $root $name
@@ -70,6 +122,7 @@ try {
         $pidCondition = [Windows.Automation.PropertyCondition]::new(
             [Windows.Automation.AutomationElement]::ProcessIdProperty, $process.Id)
         Wait-EditorState 'start' 'editor test window' {
+            $case.actual = 'test window not found by process, ID and Window role'
             $script:window = [Windows.Automation.AutomationElement]::RootElement.FindFirst(
                 [Windows.Automation.TreeScope]::Children, $pidCondition)
             $window -and $window.Current.AutomationId -eq 'editor.host' -and
@@ -79,6 +132,7 @@ try {
         Assert-EditorText 'initial focus' $first
         Send-EditorKeys '^{ENTER}'
         Wait-EditorState 'execution route' 'one permitted gesture without executing SQL' {
+            $case.actual = 'gesture counter did not advance to one'
             $window.Current.Name -ceq 'EditorHost 1'
         }
         Assert-EditorText 'execution leaves input intact' $first
@@ -100,7 +154,10 @@ try {
         Assert-EditorText 'peer undo' 'second'
         $pattern = $window.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern)
         $pattern.SetWindowVisualState([Windows.Automation.WindowVisualState]::Minimized)
-        Wait-EditorState 'minimize' 'minimized' { $pattern.Current.WindowVisualState -eq 'Minimized' }
+        Wait-EditorState 'minimize' 'minimized' {
+            $case.actual = [string]$pattern.Current.WindowVisualState
+            $case.actual -eq 'Minimized'
+        }
         $pattern.SetWindowVisualState([Windows.Automation.WindowVisualState]::Normal)
         Assert-EditorText 'restore' 'second'
         $case.step = 'close'
@@ -110,7 +167,19 @@ try {
         $case.actual = $case.expected
         $case.outcome = 'PASS'
     }
-} catch { $case.actual = $_.Exception.GetType().Name }
+} catch {
+    # Never log UIA values, titles, foreign process details, exception messages or paths.
+    $errorType = $_.Exception.GetBaseException().GetType().Name
+    $case.actual = "$($case.actual), exception=$errorType line=$($_.InvocationInfo.ScriptLineNumber)"
+    if ($window -and $process -and !$process.HasExited) {
+        try {
+            $state = $window.Current.ItemStatus
+            if ($state -cmatch '\Aactive=(True|False) tab=[01] visible=(True|False) within=(True|False) composing=(True|False)\z') {
+                $case.actual += ", $state"
+            }
+        } catch { $case.actual += ', host status unavailable' }
+    }
+}
 finally {
     if ($process -and !$process.HasExited) {
         $process.Kill()
@@ -126,7 +195,7 @@ finally {
 "Duration: $($case.duration)s"
 if ($case.outcome -eq 'BLOCKED') { exit 3 }
 if ($case.outcome -eq 'FAIL') {
-    "Test: $($case.test) | Step: $($case.step) | Expected: $($case.expected) | Actual: $($case.actual) | Error: editor interaction | Diagnostic: $root"
+    "Test: $($case.test) | Step: $($case.step) | Expected: $($case.expected) | Actual: $($case.actual) | Error: editor interaction | Diagnostic: $([IO.Path]::GetFileName($root))/report.json"
     exit 1
 }
 exit 0

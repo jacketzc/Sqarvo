@@ -66,7 +66,11 @@ public sealed partial class SqlEditor : ISqlEditor
         ObjectDisposedException.ThrowIf(disposed, this);
     }
 
-    private void OnChanged(object? sender, DocumentChangeEventArgs e) => version++;
+    private void OnChanged(object? sender, DocumentChangeEventArgs e)
+    {
+        version++;
+        PendingPaste = null;
+    }
 
     public void Select(int start, int length)
     {
@@ -112,6 +116,7 @@ public sealed partial class SqlEditor : ISqlEditor
             if (document == null) return EditorResult.PreviewRequired;
 
             document.SetOwnerThread(Thread.CurrentThread);
+            PendingPaste = null;
             editor.Document.Changed -= OnChanged;
             // Reload, including equal text, invalidates outstanding responses and clears history.
             version++;
@@ -134,35 +139,78 @@ public sealed partial class SqlEditor : ISqlEditor
         if (editor.IsReadOnly) return EditorResult.ReadOnly;
         if (IsComposing) return EditorResult.Composing;
         if (pending != null) return EditorResult.Busy;
-        if (text.Length > EditorClipboard.Limit) return EditorResult.PasteTooLarge;
-        if (text.Length == 0 || text.Contains('\0') || SplitsPair(target.Start) ||
+        PendingPaste = null;
+        if (text.Length > EditorClipboard.PayloadUnits ||
+            editor.Document.TextLength - target.Length > int.MaxValue - text.Length)
+            return EditorResult.PasteTooLarge;
+        if (text.Length == 0 || SplitsPair(target.Start) ||
             SplitsPair(target.Start + target.Length)) return EditorResult.InvalidText;
-        // As in R9, only small edits in a standard buffer use the direct paste path.
-        // Even the lower bound (one UTF-8 byte per UTF-16 unit) caps materialization.
-        if (new DocumentSize(editor.Document.TextLength, 0).Mode != DocumentMode.Standard)
-            return EditorResult.LightweightRequired;
         using var operation = pending = CancellationTokenSource.CreateLinkedTokenSource(token);
         try
         {
-            var snapshot = editor.Document.CreateSnapshot();
-            var size = await Task.Run(async () =>
+            var paste = new PastePreview(editor.Document.CreateSnapshot(), target, text);
+            var size = await Task.Run<DocumentSize?>(async () =>
             {
-                var combined = snapshot.Text.Remove(target.Start, target.Length).Insert(target.Start, text);
-                return await SqlDocument.InspectAsync(new StringReader(combined), operation.Token);
+                if (text.Contains('\0')) return null;
+                using var combined = paste.OpenReader();
+                return await SqlDocument.InspectAsync(combined, operation.Token);
             }, operation.Token).ConfigureAwait(ResumeOnDispatcher);
             operation.Token.ThrowIfCancellationRequested();
             if (!IsCurrent(target) || inputEpoch != epoch || IsComposing) return EditorResult.Stale;
-            if (size.Mode == DocumentMode.Preview) return EditorResult.PreviewRequired;
-            if (size.Mode == DocumentMode.Lightweight) return EditorResult.LightweightRequired;
-            editor.Document.Replace(target.Start, target.Length, text);
-            var end = target.Start + text.Length;
-            // A pasted trailing CR can join an existing LF.
-            editor.Select(SplitsPair(end) ? end + 1 : end, 0);
-            editor.TextArea.Caret.BringCaretToView();
-            return EditorResult.Applied;
+            if (size == null) return EditorResult.InvalidText;
+            if (size.Value.Mode == DocumentMode.Preview)
+            {
+                PendingPaste = paste;
+                return EditorResult.PreviewRequired;
+            }
+            return ApplyPaste(paste, size.Value.Mode);
         }
         catch (EncoderFallbackException) { return EditorResult.InvalidText; }
         finally { pending = null; }
+    }
+
+    public IPastePreview? PendingPaste { get; private set; }
+
+    public void CancelPaste()
+    {
+        VerifyAlive();
+        PendingPaste = null;
+    }
+
+    public EditorResult AcceptPaste(IPastePreview preview)
+    {
+        VerifyAlive();
+        if (preview is not PastePreview paste || !ReferenceEquals(preview, PendingPaste))
+            return EditorResult.Stale;
+        if (pending != null) return EditorResult.Busy;
+        if (IsComposing) return EditorResult.Composing;
+        PendingPaste = null;
+        return IsCurrent(paste.Target) ? ApplyPaste(paste, DocumentMode.Lightweight) : EditorResult.Stale;
+    }
+
+    private EditorResult ApplyPaste(PastePreview paste, DocumentMode mode)
+    {
+        var target = paste.Target;
+        using (editor.Document.RunUpdate())
+        {
+            editor.Document.Replace(target.Start, target.Length, paste.Text);
+            if (DocumentMode != mode)
+            {
+                editor.Document.UndoStack.PushOptional(new ModeChange(this, DocumentMode, mode));
+                DocumentMode = mode;
+            }
+        }
+        var end = target.Start + paste.Text.Length;
+        // A pasted trailing CR can join an existing LF.
+        editor.Select(SplitsPair(end) ? end + 1 : end, 0);
+        editor.TextArea.Caret.BringCaretToView();
+        return EditorResult.Applied;
+    }
+
+    private sealed class ModeChange(SqlEditor owner, DocumentMode before, DocumentMode after) : IUndoableOperation
+    {
+        public void Undo() => owner.DocumentMode = before;
+        public void Redo() => owner.DocumentMode = after;
     }
 
     public void Dispose()
@@ -170,6 +218,7 @@ public sealed partial class SqlEditor : ISqlEditor
         if (disposed) return;
         editor.VerifyAccess();
         disposed = true;
+        PendingPaste = null;
         pending?.Cancel();
         DetachInput();
         editor.Document.Changed -= OnChanged;

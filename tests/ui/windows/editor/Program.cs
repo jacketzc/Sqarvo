@@ -44,18 +44,42 @@ internal static class Program
         int gestures = 0;
         var window = new Window { Title = "EditorHost 0", Content = tabs };
         AutomationProperties.SetAutomationId(window, "editor.host");
+        // Diagnostic only. UIA still has to prove focus, ancestry and exact Value independently.
+        void ReportFocus(object? sender, EventArgs args)
+        {
+            var page = tabs.SelectedIndex == 0 ? first : second;
+            AutomationProperties.SetItemStatus(window,
+                $"active={window.IsActive} tab={tabs.SelectedIndex} visible={page.View.IsVisible} within={page.View.IsKeyboardFocusWithin} composing={page.IsComposing}");
+        }
+        window.Activated += ReportFocus;
+        window.Deactivated += ReportFocus;
+        first.InputStateChanged += ReportFocus;
+        second.InputStateChanged += ReportFocus;
+        tabs.SelectionChanged += ReportFocus;
         var watchdog = new Timer(_ => Environment.Exit(1), null, TimeSpan.FromSeconds(90), Timeout.InfiniteTimeSpan);
         using (watchdog)
         {
-            window.Loaded += async (_, _) =>
+            window.ContentRendered += async (_, _) =>
             {
                 try
                 {
                     if (await first.LoadAsync("a'中'\r\nb\nc\rd") != EditorResult.Applied ||
                         await second.LoadAsync("second") != EditorResult.Applied) app.Shutdown(1);
-                    else first.FocusEditor();
+                    else
+                    {
+                        if (!window.IsActive) window.Activate();
+                        first.FocusEditor();
+                        ReportFocus(null, EventArgs.Empty);
+                    }
                 }
                 catch (Exception) { app.Shutdown(1); }
+            };
+            bool minimized = false;
+            window.StateChanged += (_, _) =>
+            {
+                if (minimized && window.WindowState != WindowState.Minimized)
+                    (tabs.SelectedIndex == 0 ? first : second).FocusEditor();
+                minimized = window.WindowState == WindowState.Minimized;
             };
             window.PreviewKeyDown += (_, e) =>
             {

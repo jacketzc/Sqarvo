@@ -2,6 +2,7 @@ using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Input;
 using System.Windows.Interop;
+using System.Windows.Threading;
 using Sqarvo.Core.Documents;
 using Sqarvo.Core.Editor;
 
@@ -11,6 +12,7 @@ public sealed partial class SqlEditor
 {
     private HwndSource? source;
     private bool nativeComposition, routedComposition, focusPending;
+    private DispatcherOperation? focusRequest;
     private long inputEpoch;
 
     public event EventHandler? InputStateChanged;
@@ -24,8 +26,23 @@ public sealed partial class SqlEditor
     public void FocusEditor()
     {
         VerifyAlive();
-        focusPending = !editor.TextArea.IsVisible;
-        if (!focusPending) Keyboard.Focus(editor.TextArea);
+        focusPending = true;
+        QueueFocus();
+    }
+
+    // WPF tab selection and template attachment can both move focus. Wait for
+    // Loaded and layout to finish, then focus the actual AvalonEdit input peer.
+    private void QueueFocus()
+    {
+        var area = editor.TextArea;
+        if (!focusPending || !area.IsLoaded || !area.IsVisible || focusRequest != null) return;
+        focusRequest = area.Dispatcher.InvokeAsync(() =>
+        {
+            focusRequest = null;
+            if (!focusPending || disposed || !area.IsLoaded || !area.IsVisible) return;
+            focusPending = false;
+            if (area.IsEnabled && !area.IsKeyboardFocused) Keyboard.Focus(area);
+        }, DispatcherPriority.Input);
     }
 
     private static readonly RoutedEvent[] CompositionEvents =
@@ -39,6 +56,7 @@ public sealed partial class SqlEditor
     {
         editor.TextArea.GotKeyboardFocus += OnFocus;
         editor.TextArea.LostKeyboardFocus += OnBlur;
+        editor.TextArea.Loaded += OnLoaded;
         editor.TextArea.IsVisibleChanged += OnVisibility;
         editor.PreviewKeyDown += OnKey;
         foreach (var phase in CompositionEvents)
@@ -50,8 +68,11 @@ public sealed partial class SqlEditor
     private void DetachInput()
     {
         focusPending = false;
+        focusRequest?.Abort();
+        focusRequest = null;
         editor.TextArea.GotKeyboardFocus -= OnFocus;
         editor.TextArea.LostKeyboardFocus -= OnBlur;
+        editor.TextArea.Loaded -= OnLoaded;
         editor.TextArea.IsVisibleChanged -= OnVisibility;
         editor.PreviewKeyDown -= OnKey;
         foreach (var phase in CompositionEvents)
@@ -61,10 +82,16 @@ public sealed partial class SqlEditor
         ResetInput();
     }
 
+    private void OnLoaded(object sender, RoutedEventArgs e) => QueueFocus();
+
     private void OnVisibility(object sender, DependencyPropertyChangedEventArgs e)
     {
-        if (!editor.TextArea.IsVisible) ResetInput();
-        else if (focusPending) FocusEditor();
+        if (!editor.TextArea.IsVisible)
+        {
+            focusPending = false;
+            ResetInput();
+        }
+        else QueueFocus();
     }
 
     private void OnFocus(object sender, KeyboardFocusChangedEventArgs e)

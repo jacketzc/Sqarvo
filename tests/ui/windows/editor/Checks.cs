@@ -1,4 +1,5 @@
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Windows.Automation.Peers;
 using System.Windows.Automation.Provider;
 using System.Windows.Input;
@@ -33,10 +34,13 @@ internal static class Checks
             initial.Position.Id != other.Position.Id && !page.IsCurrent(other.Position) &&
             !page.Undo() && !peer.Undo(), "independent buffers");
         var control = (TextEditor)page.View;
+        control.ApplyTemplate();
         var peerControl = UIElementAutomationPeer.CreatePeerForElement(control);
         var peerArea = UIElementAutomationPeer.CreatePeerForElement(control.TextArea);
         Require(peerControl.GetAutomationId() == "tabs.query.editor" && peerControl.GetName() == Program.EditorName &&
             peerControl.GetPattern(PatternInterface.Value) is IValueProvider value && value.Value == original &&
+            peerArea.GetAutomationControlType() == AutomationControlType.Document &&
+            peerArea.GetPattern(PatternInterface.Value) is IValueProvider input && input.Value == original &&
             peerArea.GetAutomationId() == "tabs.query.editor.input" && peerArea.GetName() == Program.EditorName,
             "detached automation peers and exact Value");
         page.Select(8, selection.Length);
@@ -51,8 +55,7 @@ internal static class Checks
         }
         Require(await page.PasteAsync("\ud800") == EditorResult.InvalidText &&
             await page.PasteAsync("a\0b") == EditorResult.InvalidText &&
-            await page.PasteAsync(new string('x', 32769)) == EditorResult.PasteTooLarge &&
-            page.IsCurrent(selected) && !page.Undo(), "reject partial scalars, NUL and oversized paste");
+            page.IsCurrent(selected) && !page.Undo(), "reject partial scalars and NUL");
         Require(await page.PasteAsync(replacement) == EditorResult.Applied, "paste");
         var edited = page.Capture();
         Require(edited.Raw == "SELECT 'a\nb\r\nc';\r\n" && edited.Position.Length == 0 &&
@@ -73,6 +76,7 @@ internal static class Checks
         Require(!page.CanComplete && !page.CanExecuteQuery, "no command without focus");
         await CheckComposition(page);
         await CheckPreflight(page);
+        await CheckPasteBudget(page);
         await CheckStale(page);
     }
 
@@ -131,12 +135,69 @@ internal static class Checks
         var target = page.Position;
         Require(await page.PasteAsync("x") == EditorResult.PreviewRequired && page.IsCurrent(target) &&
             page.Capture().Raw == split && !page.Undo(), "joined line preflight");
+        var joined = page.PendingPaste!;
+        Require(string.Concat(joined.Segments(default)) == half + "x" + half &&
+            page.AcceptPaste(joined) == EditorResult.Applied && page.Capture().Raw == half + "x" + half &&
+            page.DocumentMode == DocumentMode.Lightweight && page.Undo() && page.Capture().Raw == split &&
+            page.DocumentMode == DocumentMode.Standard, "explicit preview acceptance and undo");
         string large = string.Concat(Enumerable.Repeat(new string('中', 1024) + "\n", 341));
         Require(await page.LoadAsync(large) == EditorResult.Applied && page.DocumentMode == DocumentMode.Standard &&
-            await page.PasteAsync(new string('中', 228)) == EditorResult.LightweightRequired &&
-            page.Capture().Raw == large, "UTF-8 paste threshold");
+            await page.PasteAsync(new string('中', 228)) == EditorResult.Applied &&
+            page.DocumentMode == DocumentMode.Lightweight && page.Capture().Raw == new string('中', 228) + large &&
+            page.Undo() && page.DocumentMode == DocumentMode.Standard && page.Redo() &&
+            page.DocumentMode == DocumentMode.Lightweight, "UTF-8 paste threshold and native history");
         Require(await page.LoadAsync(large + new string('中', 228)) == EditorResult.Applied &&
             page.DocumentMode == DocumentMode.Lightweight, "UTF-8 lightweight load");
+    }
+
+    private static async Task CheckPasteBudget(SqlEditor page)
+    {
+        await page.LoadAsync("abc");
+        string normal = new string('x', 32769) + "🙂\r\n中\n尾\r";
+        Require(await page.PasteAsync(normal) == EditorResult.Applied &&
+            page.Capture().Raw == normal + "abc" && page.Undo(), "above experimental cap, exact paste and undo");
+        page.Select(0, 0);
+        var target = page.Position;
+        string longLine = new('x', 102400);
+        Require(await page.PasteAsync(longLine) == EditorResult.PreviewRequired &&
+            page.IsCurrent(target), "long clipboard line awaits explicit choice");
+        var preview = page.PendingPaste!;
+        page.CancelPaste();
+        Require(page.AcceptPaste(preview) == EditorResult.Stale && page.IsCurrent(target) && !page.Undo(),
+            "cancel preview never mutates document");
+        await page.PasteAsync(longLine);
+        preview = page.PendingPaste!;
+        page.Select(1, 0);
+        Require(page.AcceptPaste(preview) == EditorResult.Stale && page.Capture().Raw == "abc",
+            "changed preview target rejected");
+
+        // ACCEPTANCE: 5 MiB ASCII pressure sample. Measure API work only, including native undo.
+        string block = new string('x', 1022) + "\r\n";
+        string payload = string.Concat(Enumerable.Repeat(block, 5120));
+        // Emulate a locked CF_UNICODETEXT block. Do not access the system clipboard.
+        nint memory = Marshal.StringToHGlobalUni(payload + "x");
+        try
+        {
+            Require(EditorClipboard.ReadPayload(memory, payload.Length + 2) == null,
+                "clipboard terminator beyond budget rejects entire block");
+            Marshal.WriteInt16(memory, payload.Length * sizeof(char), 0);
+            Require(EditorClipboard.ReadPayload(memory, payload.Length + 1) == payload,
+                "clipboard terminator at budget preserves entire block");
+        }
+        finally { Marshal.FreeHGlobal(memory); }
+        var allocated = GC.GetTotalAllocatedBytes(true);
+        var timer = System.Diagnostics.Stopwatch.StartNew();
+        Require(await page.PasteAsync(payload) == EditorResult.Applied && page.DocumentMode == DocumentMode.Lightweight &&
+            page.Capture().Raw == "a" + payload + "bc" && page.Undo() && page.Capture().Raw == "abc",
+            "5 MiB mixed buffer exact insertion and undo");
+        Console.WriteLine($"paste-api units={payload.Length} elapsedMs={timer.ElapsedMilliseconds} allocatedBytes={GC.GetTotalAllocatedBytes(true) - allocated}");
+        target = page.Position;
+        Require(await page.PasteAsync(payload + "x") == EditorResult.PasteTooLarge &&
+            page.IsCurrent(target) && page.Redo() && page.Capture().Raw == "a" + payload + "bc",
+            "over budget never truncates or clears redo");
+        page.Select(0, 0);
+        Require(await page.PasteAsync("🙂") == EditorResult.Applied && page.Capture().Raw == "🙂a" + payload + "bc",
+            "paste into existing lightweight document");
     }
 
     private static async Task CheckStale(SqlEditor page)

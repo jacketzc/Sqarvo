@@ -6,7 +6,7 @@ public enum SqlEditorMode { Query, View, ReadOnly }
 
 public enum EditorResult
 {
-    Applied, PreviewRequired, LightweightRequired, InvalidText, PasteTooLarge,
+    Applied, PreviewRequired, InvalidText, PasteTooLarge,
     ReadOnly, Composing, Stale, Busy, ClipboardUnavailable
 }
 
@@ -16,6 +16,12 @@ public readonly record struct EditorPosition(Guid Id, long Version, int Start, i
 public sealed record EditorSnapshot(EditorPosition Position, string Raw)
 {
     public override string ToString() => $"EditorSnapshot {Position.Id} v{Position.Version}";
+}
+
+/// <summary>Exact post-paste document, read sequentially in bounded read-only segments.</summary>
+public interface IPastePreview
+{
+    IEnumerable<string> Segments(CancellationToken token);
 }
 
 /// <summary>One UI-thread document per page. Capture text only on demand.
@@ -30,6 +36,9 @@ public interface ISqlEditor : IDisposable
     bool IsCurrent(EditorPosition position);
     Task<EditorResult> LoadAsync(string raw, bool acceptLongLines = false, CancellationToken token = default);
     Task<EditorResult> PasteAsync(string text, CancellationToken token = default);
+    IPastePreview? PendingPaste { get; }
+    EditorResult AcceptPaste(IPastePreview preview);
+    void CancelPaste();
     void Select(int start, int length);
     bool Undo();
     bool Redo();

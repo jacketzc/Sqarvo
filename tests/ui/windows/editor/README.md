@@ -15,14 +15,29 @@ dotnet "$project/bin/Release/net10.0-windows/EditorHost.dll" --check
 它不操作系统剪贴板或桌面。按页创建 SqlEditor，传入本地化可访问名称，挂载 View。
 宿主在执行或补全前检查 CanExecuteQuery / CanComplete，监听 InputStateChanged 收起补全，
 用 PasteRejected 展示粘贴失败原因。遇到 PreviewRequired 保留原页，在独立只读页按段
-显示 SqlDocument.Segments。只有用户明确接受后才用 acceptLongLines 加载完整原文。
+显示 SqlDocument.Segments。文件载入经用户明确接受后才用 acceptLongLines 加载完整原文。
+粘贴则保留本次 PendingPaste，按其 Segments 读取合并后的原文，取消时调用 CancelPaste。
+仅在用户明确接受长行停顿后调用 AcceptPaste 并传回同一预览，避免重新读取剪贴板。
+过期的版本、选区或已取消的预览不能提交。普通多行粘贴跨过轻量阈值时应向用户说明
+DocumentMode 变化和补全限制。粘贴和模式变化共用一条原生撤销记录。
 关闭页面时 Dispose。
+
+## 粘贴资源预算
+
+按 W1.5 验收的 5 MiB ASCII 压力样本，每次最多接受 10 MiB 的 UTF-16 剪贴板正文
+（5,242,880 个码元，终止符另计）。按块查找终止符，超过预算整次拒绝并返回
+PasteTooLarge，保留原文、选区和历史。该上限单独约束一次粘贴的输入，已有文档通过
+不可变快照分段参与预检，不限制在 1 MiB 内。长行仍由 SqlDocument 判定。
+`--check` 用合成内存块验证终止符边界；`paste-api` 输出同长度的多行粘贴、全文比对和
+撤销合计耗时及进程托管分配增量，包含测试用字符串，不代表峰值内存或桌面输入延迟。
 
 ## 隔离桌面与已知限制
 
 仅在 [Windows UIA 说明](../README.md) 要求的专用账户、已授权的独立交互桌面，
 使用 Windows PowerShell 5.1 STA、英文键盘布局。脚本会向已核对进程和焦点的宿主发送按键，
 正常关闭窗口。省略隔离开关返回 BLOCKED（3）。报告在临时目录的 sqarvo-editor-*/report.json。
+失败时先看焦点所属进程、输入区角色与标识匹配结果、编辑器祖先和宿主激活状态。
+原文按 UTF-16 序列比较，仅输出首个差异索引、码元数和 CRLF、独立 CR、独立 LF 数量。
 
 ```powershell
 $exe = (Resolve-Path "$project/bin/Release/net10.0-windows/EditorHost.exe").Path
