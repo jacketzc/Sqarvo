@@ -1198,14 +1198,21 @@ fn execute_file(
                 .map_err(|error| script_error(error, index))?;
         }
         let mut rows = statement.query([]).map_err(row_error)?;
-        loop {
+        // A nested ATTACH can be denied while stepping VACUUM INTO. Reconcile
+        // before returning SQLite's error so the conflict keeps its statement
+        // index and the open reservation lasts through native cleanup.
+        let execution = loop {
             if file_cancelled(state, cancel) {
-                return Err(cancelled_error());
+                break Err(cancelled_error());
             }
-            if rows.next().map_err(row_error)?.is_none() {
-                break;
+            match rows.next() {
+                Ok(Some(_)) => {}
+                Ok(None) => break Ok(()),
+                Err(error) => break Err(row_error(error)),
             }
-        }
+        };
+        drop(rows);
+        drop(statement);
         #[cfg(windows)]
         if let Err(error) = state.attachments.refresh(connection) {
             if error.code() != ErrorCode::CAPABILITY_UNSUPPORTED {
@@ -1213,6 +1220,7 @@ fn execute_file(
             }
             return Err(script_error(error, index));
         }
+        execution?;
         offset = segment.next;
         index += 1;
     }
