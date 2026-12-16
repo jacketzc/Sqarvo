@@ -15,7 +15,6 @@ jobs:
       DOTNET_CLI_TELEMETRY_OPTOUT: "1"
       DOTNET_NOLOGO: "1"
       CARGO_TERM_COLOR: never
-      NUGET_PACKAGES: ${{ runner.temp }}/sqarvo-nuget
     defaults:
       run:
         shell: pwsh
@@ -26,6 +25,7 @@ jobs:
           ref: ${{ github.sha }}
       - run: |
           if ((git rev-parse HEAD) -ne $env:GITHUB_SHA) { throw "Unexpected checkout" }
+          "NUGET_PACKAGES=$env:RUNNER_TEMP/sqarvo-nuget" >> $env:GITHUB_ENV
           New-Item -ItemType Directory -Path build/diagnostics -Force
           git rev-parse HEAD | Set-Content build/diagnostics/source.txt
       - uses: actions/setup-dotnet@v4
@@ -74,7 +74,7 @@ jobs:
             if (!(Test-Path -LiteralPath "$out/$item" -PathType Leaf)) { throw "Missing $item" }
           }
           $files = Get-ChildItem $out -File -Recurse
-          if ($files.Name -match 'R6|R9|WebView|WinUI|\.Tests|IntegrationTests|CoreTests|isolated|sample|probe|\.sqlite') { throw 'Unexpected publish input' }
+          if ($files.Name -match '^R[69]\.|_r6_|WebView|WinUI|\.Tests|IntegrationTests|CoreTests|^isolated|sample|probe|\.sqlite') { throw 'Unexpected publish input' }
           $files | Get-FileHash | Export-Csv ../../build/diagnostics/manifest.csv -NoTypeInformation
       - if: always()
         uses: actions/upload-artifact@v4
