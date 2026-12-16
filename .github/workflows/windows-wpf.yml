@@ -1,0 +1,84 @@
+name: Windows WPF
+on:
+  push:
+    branches: [ci/windows-wpf-w1-74366493]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: windows-2025
+    timeout-minutes: 75
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+      DOTNET_NOLOGO: "1"
+      CARGO_TERM_COLOR: never
+      NUGET_PACKAGES: ${{ runner.temp }}/sqarvo-nuget
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - run: |
+          if ((git rev-parse HEAD) -ne $env:GITHUB_SHA) { throw "Unexpected checkout" }
+          New-Item -ItemType Directory -Path build/diagnostics -Force
+          git rev-parse HEAD | Set-Content build/diagnostics/source.txt
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: frontend/windows/global.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build service and MCP with the Windows driver set
+        working-directory: backend
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          cargo build --locked --release -p sqarvo-backend-service -p sqarvo-mcp --features odbc18
+          cargo test --locked -p sqarvo-backend-service --bin sqarvo-backend
+          cargo test --locked -p sqarvo-local-store -p sqarvo-parent-watch --lib
+      - name: Build and test SQL analysis
+        working-directory: frontend/windows/native
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          cargo test --locked --release
+          cargo build --locked --release
+      - name: Generate contracts and resources, build and test
+        working-directory: frontend/windows
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          python -B -m unittest discover -s tools -v
+          dotnet restore Sqarvo.slnx --locked-mode
+          foreach ($configuration in 'Debug','Release') {
+            dotnet build Sqarvo.slnx --no-restore -c $configuration -p:Platform=x64 --no-incremental
+          }
+          dotnet tests/Sqarvo.CoreTests/bin/Release/net10.0/Sqarvo.CoreTests.dll
+          $suite = 'tests/Sqarvo.IntegrationTests/bin/Release/net10.0-windows'
+          Copy-Item ../../backend/target/release/sqarvo-backend.exe $suite
+          Copy-Item native/target/release/sqarvo_windows_sql_analysis.dll $suite
+          dotnet "$suite/Sqarvo.IntegrationTests.dll" --abi
+          dotnet "$suite/Sqarvo.IntegrationTests.dll" --sqlite
+      - name: Check self-contained publish
+        working-directory: frontend/windows
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $out = '../../build/wpf'
+          dotnet publish src/Sqarvo.Desktop -c Release --no-restore --no-build -o $out
+          Copy-Item ../../backend/target/release/sqarvo-backend.exe,../../backend/target/release/sqarvo-mcp.exe,native/target/release/sqarvo_windows_sql_analysis.dll $out
+          foreach ($item in 'Sqarvo.exe','Sqarvo.dll','Sqarvo.Infrastructure.dll','Sqarvo.Core.dll','PresentationFramework.dll','coreclr.dll','ICSharpCode.AvalonEdit.dll','sqarvo-backend.exe','sqarvo-mcp.exe','sqarvo_windows_sql_analysis.dll') {
+            if (!(Test-Path -LiteralPath "$out/$item" -PathType Leaf)) { throw "Missing $item" }
+          }
+          $files = Get-ChildItem $out -File -Recurse
+          if ($files.Name -match 'R6|R9|WebView|WinUI|\.Tests|IntegrationTests|CoreTests|isolated|sample|probe|\.sqlite') { throw 'Unexpected publish input' }
+          $files | Get-FileHash | Export-Csv ../../build/diagnostics/manifest.csv -NoTypeInformation
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wpf-diagnostics-${{ github.sha }}
+          path: build/diagnostics
+          retention-days: 7
