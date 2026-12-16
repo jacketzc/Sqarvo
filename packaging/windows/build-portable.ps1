@@ -70,6 +70,7 @@ try {
     $sdk = Split-Path (Get-Command dotnet -CommandType Application | Select-Object -First 1).Source
     Copy-Item "$sdk/LICENSE.txt" "$stage/DOTNET-LICENSE.txt"
     Copy-Item "$sdk/ThirdPartyNotices.txt" "$stage/DOTNET-NOTICES.txt"
+    Invoke-CheckedBuild python @('-B',"$PSScriptRoot/collect_notices.py",$stage)
     if ((Get-SourceCommit) -ne $revision) { throw 'Source changed during build' }
     $package = "Sqarvo-$version-win-x64-$($revision.Substring(0,12))"
     @("Source $revision", "Version $version", 'Internal verification only. Not for redistribution.') |

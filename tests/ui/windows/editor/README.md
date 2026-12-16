@@ -49,7 +49,7 @@ $exe = (Resolve-Path "$project/bin/Release/net10.0-windows/EditorHost.exe").Path
 & "$project/editor.ps1" -Exe $exe -IsolatedDesktop
 ```
 
-同等隔离条件下，可用 `EditorHost.exe --isolated-ui` 手验。标题计数只记录获准的执行手势，
+同等隔离条件下，可用 `EditorHost.exe --manual` 手验，无自动化时限。标题计数只记录获准的执行手势，
 不执行 SQL。F6 切页，分别用微软拼音输入“中文测试”，检查候选跟随、单次提交、Esc 取消、
 撤销重做。组合期间方向键、空格、Enter、Ctrl+Enter 和 F5 不增加计数。结束组合后
 Ctrl+Enter 和 F5 各加一。用合成内容核对选择复制、混合换行粘贴、最小化恢复、跨屏 DPI

@@ -13,7 +13,7 @@ internal static class Program
     [STAThread]
     private static int Main(string[] args)
     {
-        if (args is ["--isolated-ui"]) return RunWindow();
+        if (args is ["--isolated-ui"] or ["--manual"]) return RunWindow(args[0] == "--manual");
         if (args is not ["--check"]) return 3;
 
         // Exercise detached WPF controls only. No Window, keyboard, clipboard or UIA client.
@@ -33,7 +33,7 @@ internal static class Program
         return status;
     }
 
-    private static int RunWindow()
+    private static int RunWindow(bool manual)
     {
         var app = new Application();
         using var first = new SqlEditor(SqlEditorMode.Query, EditorName);
@@ -56,7 +56,8 @@ internal static class Program
         first.InputStateChanged += ReportFocus;
         second.InputStateChanged += ReportFocus;
         tabs.SelectionChanged += ReportFocus;
-        var watchdog = new Timer(_ => Environment.Exit(1), null, TimeSpan.FromSeconds(90), Timeout.InfiniteTimeSpan);
+        var watchdog = manual ? null :
+            new Timer(_ => Environment.Exit(1), null, TimeSpan.FromSeconds(90), Timeout.InfiniteTimeSpan);
         using (watchdog)
         {
             window.ContentRendered += async (_, _) =>

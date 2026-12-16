@@ -63,6 +63,11 @@ jobs:
           Copy-Item native/target/release/sqarvo_windows_sql_analysis.dll $suite
           dotnet "$suite/Sqarvo.IntegrationTests.dll" --abi
           dotnet "$suite/Sqarvo.IntegrationTests.dll" --sqlite
+      - name: Verify isolated control hosts without desktop automation
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          ./tests/ui/windows/build-controls.ps1 -OutputDirectory "$env:RUNNER_TEMP/g2"
+          Copy-Item "$env:RUNNER_TEMP/g2/manifest.sha256" build/diagnostics/controls.sha256
       - name: Check self-contained publish
         working-directory: frontend/windows
         run: |
