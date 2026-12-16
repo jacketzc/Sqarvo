@@ -22,6 +22,14 @@ internal static class CoreTests
                     ? rowStatus == CopyStatus.Limit && row == ""
                     : rowStatus == CopyStatus.Copied && row == string.Join('\t', shape.Headers.Select(h => "R1" + h)),
                     "UIA row TSV");
+                var sparse = GridTsv.EncodeRows(first, [499, 0], out var sparseText);
+                Check(shape.Columns > GridTsv.ColumnLimit
+                    ? sparse == CopyStatus.Limit && sparseText == ""
+                    : sparse == CopyStatus.Copied && sparseText == string.Join("\r\n", new[] { 1, 500 }
+                        .Select(n => string.Join('\t', shape.Headers.Select(h => $"R{n}{h}")))),
+                    "reverse selection across nonadjacent rows");
+                Check(GridTsv.Encode(first, [(0, 0), (2, 0)], out _) == CopyStatus.InvalidSelection,
+                    "cell gaps stay invalid");
                 Check(first.Rows[0].TryDraft(0, "草稿🙂"), "draft");
                 Check(ReferenceEquals(first, await pages.GetAsync(0)), "cache hit");
                 for (int i = 1; i < Math.Min(pages.PageCount, 6); i++)
@@ -46,8 +54,33 @@ internal static class CoreTests
             Console.WriteLine($"PASS {shape.Rows}x{shape.Columns} 3 cycles, first/last/cache/drafts/rectangle+row TSV/dispose");
         }
         await CopyBounds();
+        await RowAndDraftBounds();
         await Lifetime();
         Console.WriteLine("PASS TSV escaping, resource limits, empty/partial pages, errors, single flight, cancellation");
+    }
+
+    private static async Task RowAndDraftBounds()
+    {
+        using var pages = new GridPages(3, 2, (_, _, _) => Task.FromResult<GridValue[][]>(
+            [[new(null), new("a\tb")], [new("...", true), new("")], [new("third"), new("")]]));
+        var page = await pages.GetAsync(0);
+        Check(GridTsv.EncodeRows(page, [2, 0], out var text) == CopyStatus.Copied &&
+            text == "\\N\t\"a\tb\"\r\nthird\t\"\"", "row quoting");
+        Check(GridTsv.EncodeRows(page, [0, 1], out text) == CopyStatus.Incomplete && text == "", "partial row");
+        foreach (int[] invalid in new int[][] { [], [2, 2], [-1], [3] })
+            Check(GridTsv.EncodeRows(page, invalid, out text) == CopyStatus.InvalidSelection && text == "",
+                "invalid row target");
+        Check(GridTsv.Encode(page, [(0, 0), (0, 1), (2, 0), (2, 1)], out _) == CopyStatus.InvalidSelection,
+            "full-width cell rectangle with hole");
+        var row = page.Rows[2];
+        string limit = new('x', GridTsv.FieldLimit);
+        Check(!row.TryDraft(0, limit + "x") && row[0].Text == "third", "overlong edit preserves original");
+        Check(row.TryDraft(0, limit) && !row.TryDraft(0, limit[..^1] + "中") && row[0].Text == limit,
+            "UTF8 overflow preserves prior draft");
+        using var many = Create(new Shape(500, 20, false));
+        Check(GridTsv.EncodeRows(await many.GetAsync(0), Enumerable.Range(0, 205), out text) == CopyStatus.Limit &&
+            text == "", "whole row cell limit");
+        Console.WriteLine("PASS sparse rows, cell holes, row budgets and atomic over-limit edits");
     }
 
     private static async Task CopyBounds()

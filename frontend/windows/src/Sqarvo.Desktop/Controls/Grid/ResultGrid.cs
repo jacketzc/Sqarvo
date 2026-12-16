@@ -55,6 +55,8 @@ public sealed partial class ResultGrid : DataGrid, IDisposable
         }
         Loaded += Attach;
         Unloaded += Detach;
+        // Also restore multi-selection if a child handled the press without selecting.
+        AddHandler(Mouse.MouseUpEvent, new MouseButtonEventHandler((_, _) => FinishSelectionStart()), true);
     }
 
     private double Metric(string key) => (double)FindResource(key);
@@ -69,6 +71,7 @@ public sealed partial class ResultGrid : DataGrid, IDisposable
         if (next.Columns != Columns.Count) throw new ArgumentException(nameof(next));
         if (ReferenceEquals(next, page)) return true;
         if (!CommitEdit(DataGridEditingUnit.Row, true)) return false;
+        FinishSelectionStart();
         EndResize();
         SelectedCells.Clear();
         CurrentCell = default;
@@ -98,7 +101,8 @@ public sealed partial class ResultGrid : DataGrid, IDisposable
         base.OnPreparingCellForEdit(e);
         if (e.EditingElement is TextBox editor)
         {
-            editor.MaxLength = GridTsv.FieldLimit;
+            // MaxLength truncates a paste before validation. TryDraft must see the whole
+            // proposal and reject it atomically against the UTF-8 and draft budgets.
             AutomationProperties.SetName(editor, (string)e.Column.Header);
         }
     }
@@ -143,16 +147,27 @@ public sealed partial class ResultGrid : DataGrid, IDisposable
         VerifyAccess();
         if (page == null || page.Rows.Count == 0) return CopyStatus.InvalidSelection;
         if (SelectedCells.Count > GridTsv.CellLimit) return CopyStatus.Limit;
-        var cells = new List<(int, int)>(SelectedCells.Count);
-        foreach (var cell in SelectedCells)
+        int PageIndex(object item)
         {
-            if (cell.Item is not GridRow row || cell.Column == null) return CopyStatus.InvalidSelection;
+            if (item is not GridRow row) return -1;
             int index = row.Ordinal - page.Rows[0].Ordinal;
-            if ((uint)index >= page.Rows.Count || !ReferenceEquals(page.Rows[index], row))
-                return CopyStatus.InvalidSelection;
-            cells.Add((index, cell.Column.DisplayIndex));
+            return (uint)index < page.Rows.Count && ReferenceEquals(page.Rows[index], row) ? index : -1;
         }
-        var status = GridTsv.Encode(page, cells, out string text);
+
+        string text;
+        CopyStatus status;
+        if (SelectedItems.Count != 0)
+        {
+            // WPF mirrors row-header selections into SelectedCells. Never drop extra
+            // partial cells from a mixed selection or infer row mode from its geometry.
+            if (SelectedCells.Count != SelectedItems.Count * page.Columns) return CopyStatus.InvalidSelection;
+            status = GridTsv.EncodeRows(page, SelectedItems.Cast<object>().Select(PageIndex), out text);
+        }
+        else
+        {
+            status = GridTsv.Encode(page, SelectedCells.Select(cell =>
+                (PageIndex(cell.Item), cell.Column?.DisplayIndex ?? -1)), out text);
+        }
         if (status != CopyStatus.Copied) return status;
         try { writeText(text); }
         catch (ExternalException) { return CopyStatus.Unavailable; }

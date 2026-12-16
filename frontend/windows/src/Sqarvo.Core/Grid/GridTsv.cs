@@ -4,7 +4,7 @@ namespace Sqarvo.Core.Grid;
 
 public enum CopyStatus { Copied, InvalidSelection, Incomplete, Limit, InvalidText, Unavailable }
 
-/// <summary>Serialize only an exact rectangle in page order. Never return a partial copy.</summary>
+/// <summary>Serialize a cell rectangle or complete rows in result order. Never return a partial copy.</summary>
 public static class GridTsv
 {
     public const int FieldLimit = 64 * 1024, ByteLimit = 1024 * 1024, CellLimit = 4096, ColumnLimit = 128;
@@ -30,11 +30,31 @@ public static class GridTsv
         if (cells.Count == 0 || cells.Count != (right - left + 1) * (bottom - top + 1))
             return CopyStatus.InvalidSelection;
 
-        var output = new StringBuilder();
-        int remaining = ByteLimit - (bottom - top) * 2 - (bottom - top + 1) * (right - left);
-        for (int r = top; r <= bottom; r++)
+        return Write(page, Enumerable.Range(top, bottom - top + 1).ToArray(), left, right, out text);
+    }
+
+    public static CopyStatus EncodeRows(GridPage page, IEnumerable<int> selection, out string text)
+    {
+        text = "";
+        var rows = new SortedSet<int>();
+        foreach (int row in selection)
         {
-            if (r > top) output.Append("\r\n");
+            if ((uint)row >= page.Rows.Count || !rows.Add(row)) return CopyStatus.InvalidSelection;
+            if (page.Columns > ColumnLimit || rows.Count > GridPages.MaxRows || rows.Count * page.Columns > CellLimit)
+                return CopyStatus.Limit;
+        }
+        if (rows.Count == 0) return CopyStatus.InvalidSelection;
+        return Write(page, rows, 0, page.Columns - 1, out text);
+    }
+
+    private static CopyStatus Write(GridPage page, IReadOnlyCollection<int> rows, int left, int right, out string text)
+    {
+        text = "";
+        var output = new StringBuilder();
+        int remaining = ByteLimit - (rows.Count - 1) * 2 - rows.Count * (right - left);
+        foreach (int r in rows)
+        {
+            if (output.Length != 0) output.Append("\r\n");
             for (int c = left; c <= right; c++)
             {
                 if (c > left) output.Append('\t');

@@ -20,6 +20,8 @@ internal sealed class GridHost : Window
     private readonly DockPanel panel = new();
     private readonly TextBlock state = new(), capture = new();
     private readonly Button exercise = new() { Content = "Exercise" };
+    private readonly Button turn = new() { Content = "Turn page" };
+    private int pageIndex;
     private string? copied;
     private GridPages pages;
     private ResultGrid grid;
@@ -33,11 +35,12 @@ internal sealed class GridHost : Window
         Height = Math.Min(600, SystemParameters.WorkArea.Height);
         Content = panel;
         AutomationProperties.SetAutomationId(exercise, "exercise");
+        AutomationProperties.SetAutomationId(turn, "grid.turn");
         AutomationProperties.SetAutomationId(state, "grid.state");
         AutomationProperties.SetAutomationId(capture, "grid.capture");
         Mark(state, "loading");
         Mark(capture, "idle");
-        foreach (var control in new FrameworkElement[] { exercise, state, capture })
+        foreach (var control in new FrameworkElement[] { exercise, turn, state, capture })
         {
             DockPanel.SetDock(control, Dock.Top);
             panel.Children.Add(control);
@@ -51,19 +54,53 @@ internal sealed class GridHost : Window
             Mark(state, "ready");
         });
         exercise.Click += async (_, _) => await Run(Exercise);
+        turn.Click += async (_, _) => await Run(async () =>
+        {
+            turn.Focus();
+            pageIndex = 1 - pageIndex;
+            Check(grid.ShowPage(await pages.GetAsync(pageIndex)), "switch anchor page");
+            await Idle();
+            Check(grid.SelectedItems.Count == 0 && grid.SelectedCells.Count == 0, "stale page selection");
+            Mark(state, $"page {pageIndex}");
+        });
         Closed += (_, _) => Release();
     }
 
     private ResultGrid Mount()
     {
-        var view = new ResultGrid(shape.Id, shape.Name, shape.Headers, "NULL", text =>
-        {
-            copied = text;
-        });
+        var view = new ResultGrid(shape.Id, shape.Name, shape.Headers, "NULL", text => copied = text);
         view.GotMouseCapture += (_, _) => Mark(capture, Mouse.Captured == view ? "captured" : "child capture");
         view.LostMouseCapture += (_, _) => Mark(capture, Mouse.Captured == null ? "released" : "transferred");
+        int[] RowNumbers() => view.SelectedItems.Cast<GridRow>().Select(r => r.Number).Order().ToArray();
+        view.SelectionChanged += (_, _) =>
+        {
+            if (turn.IsEnabled && view.SelectedItems.Count != 0)
+                Mark(state, "rows " + string.Join(",", RowNumbers()));
+        };
         view.CopyCompleted += status =>
         {
+            if (status != CopyStatus.Copied && copied != null)
+            {
+                Mark(state, "unexpected sink write");
+                return;
+            }
+            if (view.SelectedItems.Count > 0)
+            {
+                var rows = RowNumbers();
+                string expected = string.Join("\r\n", rows.Select(n =>
+                    string.Join('\t', shape.Headers.Select(h => $"R{n}{h}"))));
+                bool valid = view.SelectedCells.Count == rows.Length * shape.Columns &&
+                    (shape.Columns > GridTsv.ColumnLimit
+                        ? status == CopyStatus.Limit && copied == null
+                        : status == CopyStatus.Copied && copied == expected);
+                Mark(state, $"{(valid ? "verified" : "invalid")} {status} {string.Join(",", rows)}");
+                return;
+            }
+            if (status == CopyStatus.Copied && copied == "R3C2")
+            {
+                Mark(state, "copied R3C2");
+                return;
+            }
             Mark(state, status != CopyStatus.Copied ? status.ToString() :
                 copied == "R1C1\tR1C2\r\nR2C1\tR2C2" ? "copied" : "different TSV");
         };
@@ -74,7 +111,10 @@ internal sealed class GridHost : Window
                 Console.Error.WriteLine($"current=({row.Ordinal},{cell.Column.DisplayIndex})");
         };
         view.SelectedCellsChanged += (_, _) =>
+        {
+            copied = null;
             Console.Error.WriteLine($"selected={view.SelectedCells.Count} focusWithin={view.IsKeyboardFocusWithin}");
+        };
         panel.Children.Add(view);
         return view;
     }
@@ -107,6 +147,7 @@ internal sealed class GridHost : Window
     private async Task Exercise()
     {
         exercise.IsEnabled = false;
+        turn.IsEnabled = false;
         var page = await pages.GetAsync(0);
         Mark(state, "scroll");
         var viewer = Descendants<ScrollViewer>(grid).FirstOrDefault(v => v.TemplatedParent == grid)
@@ -157,6 +198,22 @@ internal sealed class GridHost : Window
         await Idle();
         Descendants<TextBox>(grid).Single().Text = "cancel";
         Check(grid.CancelEdit(DataGridEditingUnit.Cell) && page.Rows[0][0].Text == "draft", "cancel edit");
+        Mark(state, "reject oversized edit");
+        int rejected = 0;
+        grid.DraftRejected += () => rejected++;
+        foreach (string input in new[] { new string('x', GridTsv.FieldLimit + 1), new string('中', 22000) })
+        {
+            Check(grid.BeginEdit(), "begin oversized edit");
+            await Idle();
+            var editor = Descendants<TextBox>(grid).Single();
+            Check(editor.MaxLength == 0, "no WPF prefix truncation");
+            editor.SelectAll();
+            editor.SelectedText = input;
+            int before = rejected;
+            Check(editor.Text == input && !grid.CommitEdit(DataGridEditingUnit.Cell, true) &&
+                rejected == before + 1 && page.Rows[0][0].Text == "draft", "atomic edit rejection");
+            Check(grid.CancelEdit(DataGridEditingUnit.Cell), "cancel rejected edit");
+        }
         Check(grid.BeginEdit(), "reopen editor");
         await Idle();
         Descendants<TextBox>(grid).Single().Text = "retained";

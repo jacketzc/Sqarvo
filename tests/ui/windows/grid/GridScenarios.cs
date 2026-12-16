@@ -3,6 +3,7 @@ using System.IO;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Windows.Automation;
+using Sqarvo.Core.Grid;
 
 namespace GridTests;
 
@@ -187,6 +188,68 @@ internal static class GridScenarios
             Resize(0.35, "widen");
             Resize(-0.15, "narrow");
 
+            void WaitForState(string phase, string value) =>
+                Await(phase, value, () => (observed = state!.Current.Name) == value);
+
+            void TurnPage(int index)
+            {
+                var button = Find("grid.turn") ?? throw new InvalidOperationException("missing grid.turn");
+                ((InvokePattern)button.GetCurrentPattern(InvokePattern.Pattern)).Invoke();
+                WaitForState("turn page", $"page {index}");
+            }
+
+            void Copy(string value) => WithModifier(0x11, () =>
+            {
+                Key(0x43, false);
+                Key(0x43, true);
+                WaitForState("copy", value);
+            });
+
+            void ClickRow(int localRow, string numbers)
+            {
+                step = "row header";
+                expected = $"row {localRow} linked header";
+                var cell = cells.GetItem(localRow, 0);
+                Check(Address(cell) == (localRow, 0));
+                var item = (TableItemPattern)cell.GetCurrentPattern(TableItemPattern.Pattern);
+                var headers = item.Current.GetRowHeaderItems();
+                observed = DescribeHeaders(headers);
+                Check(headers.Length == 1 && headers[0].Current.ControlType == ControlType.HeaderItem);
+                Click(headers[0]);
+                WaitForState("selected rows", "rows " + numbers);
+            }
+
+            // Establish a real native mouse anchor, then cross the page boundary in both directions.
+            first = cells.GetItem(0, 0);
+            Click(first);
+            Await("old page anchor", "focused R1C1", () => first.Current.HasKeyboardFocus && Selected((0, 0)));
+            TurnPage(1);
+            WithModifier(0x10, () => ClickRow(2, "503"));
+            string rowStatus = shape.Columns > GridTsv.ColumnLimit ? "Limit" : "Copied";
+            Copy($"verified {rowStatus} 503");
+            WithModifier(0x10, () => ClickRow(1, "502,503"));
+            ClickRow(2, "503");
+            WithModifier(0x11, () => ClickRow(0, "501,503"));
+            Copy($"verified {rowStatus} 501,503");
+            TurnPage(0);
+            WithModifier(0x10, () =>
+            {
+                Click(cells.GetItem(2, 1));
+                Await("new page cell anchor", "R3C2 only", () => Selected((2, 1)));
+            });
+            Copy("copied R3C2");
+            WithModifier(0x10, () =>
+            {
+                Click(cells.GetItem(2, 0));
+                Await("new page range", "R3C1 through R3C2", () => Selected((2, 0), (2, 1)));
+            });
+            WithModifier(0x11, () =>
+            {
+                Click(cells.GetItem(0, 1));
+                Await("cell gap", "R1C2 and R3C1 through R3C2", () => Selected((0, 1), (2, 0), (2, 1)));
+            });
+            Copy("InvalidSelection");
+
             step = "rectangle anchor";
             expected = "pointer click R1C1";
             first = cells.GetItem(0, 0);
@@ -206,12 +269,7 @@ internal static class GridScenarios
                 Await("rectangle", "four cells R1C1 through R2C2", () =>
                     Selected((0, 0), (0, 1), (1, 0), (1, 1)));
             });
-            WithModifier(0x11, () =>
-            {
-                Key(0x43, false);
-                Key(0x43, true);
-                Await("copy", "exact synthetic TSV delivered to memory", () => (observed = state!.Current.Name) == "copied");
-            });
+            Copy("copied");
             step = "scroll and release";
             expected = "dual-axis recycling, retained draft/selection, row copy, eviction and disposal";
             var exercise = Find("exercise") ?? throw new InvalidOperationException("missing exercise");

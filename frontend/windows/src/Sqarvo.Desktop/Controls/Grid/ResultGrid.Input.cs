@@ -16,6 +16,7 @@ public sealed partial class ResultGrid
     private double target;
     private DataGridColumn? resizing;
     private double startX, startWidth;
+    private bool startingSelection;
 
     private void Attach(object sender, RoutedEventArgs e)
     {
@@ -32,6 +33,7 @@ public sealed partial class ResultGrid
 
     private void Disconnect()
     {
+        FinishSelectionStart();
         EndResize();
         if (window != null) window.Deactivated -= Deactivated;
         if (source is { IsDisposed: false }) source.RemoveHook(Wheel);
@@ -117,7 +119,31 @@ public sealed partial class ResultGrid
                 e.Handled = true;
             }
         }
-        if (!e.Handled) base.OnPreviewMouseLeftButtonDown(e);
+        if (e.Handled) return;
+        // WPF retains its old (now index -1) anchor across an ItemsSource reset.
+        // Let the native cell or row header establish a new one before allowing
+        // extension. Do not synthesize a click or modify the keyboard state.
+        if (CanSelectMultipleItems && SelectedCells.Count == 0 && SelectedItems.Count == 0 &&
+            Keyboard.Modifiers.HasFlag(ModifierKeys.Shift) && e.OriginalSource is DependencyObject source &&
+            ContainerFromElement(this, source) is DataGridRow)
+        {
+            startingSelection = true;
+            CanSelectMultipleItems = false;
+        }
+        base.OnPreviewMouseLeftButtonDown(e);
+    }
+
+    protected override void OnSelectedCellsChanged(SelectedCellsChangedEventArgs e)
+    {
+        FinishSelectionStart();
+        base.OnSelectedCellsChanged(e);
+    }
+
+    private void FinishSelectionStart()
+    {
+        if (!startingSelection) return;
+        startingSelection = false;
+        CanSelectMultipleItems = SelectionMode == DataGridSelectionMode.Extended;
     }
 
     protected override void OnPreviewMouseMove(MouseEventArgs e)
@@ -142,7 +168,11 @@ public sealed partial class ResultGrid
             column.Width = new DataGridLength(Math.Clamp(startWidth + x - startX, column.MinWidth, column.MaxWidth));
     }
 
-    private void Deactivated(object? sender, EventArgs e) => EndResize();
+    private void Deactivated(object? sender, EventArgs e)
+    {
+        FinishSelectionStart();
+        EndResize();
+    }
 
     protected override void OnLostMouseCapture(MouseEventArgs e)
     {
