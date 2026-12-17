@@ -3,7 +3,7 @@
 param([ValidateSet('Debug', 'Release')] [string] $Configuration = 'Release')
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path "$PSScriptRoot/../../../../frontend/windows").Path
-$bin = "$root/src/Sqarvo.Desktop/bin/x64/$Configuration/net10.0-windows/win-x64"
+$bin = "$root/src/Sqarvo.Desktop/bin/$Configuration/net10.0-windows/win-x64"
 $out = "$PSScriptRoot/obj/checks"
 New-Item -ItemType Directory -Path $out -Force | Out-Null
 $dotnet = (Get-Command dotnet.exe).Source

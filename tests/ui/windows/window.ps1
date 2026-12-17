@@ -1,6 +1,6 @@
 # shell.window: discover the application's own window, then request normal close.
 param([Parameter(Mandatory)][string]$Exe, [switch]$IsolatedDesktop, [switch]$Workspace,
-    [switch]$MissingService)
+    [switch]$MissingService, [switch]$Connection)
 $ErrorActionPreference = 'Stop'
 $timer = [Diagnostics.Stopwatch]::StartNew()
 $root = Join-Path ([IO.Path]::GetTempPath()) ("sqarvo-uia-" + [guid]::NewGuid())
@@ -41,6 +41,30 @@ function Find-Control($id, $scope = $window) {
         Start-Sleep -Milliseconds 100
     } while ($limit.Elapsed.TotalSeconds -lt 20 -and !$process.HasExited)
     throw "Missing $id"
+}
+function Invoke-Control($control) {
+    $control.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+}
+# shell.toolbar.connect, dialogs.connection. A fresh file is created in the per-run directory.
+# Exercise the production TestConnection RPC without saving a profile or touching the clipboard.
+function Test-ConnectionDialog {
+    $case.step = 'connection dialog'
+    $case.expected = 'successful SQLite test and unchanged file selection'
+    $database = Join-Path $root 'synthetic.sqlite'
+    & python -B -c "import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.executescript('CREATE TABLE item(id INTEGER PRIMARY KEY, label TEXT); CREATE VIEW names AS SELECT label FROM item;'); c.close()" $database
+    if ($LASTEXITCODE) { throw 'Fixture unavailable' }
+    Invoke-Control (Find-Control 'shell.toolbar.connect')
+    $dialog = Find-Control 'dialogs.connection'
+    $drivers = Find-Control 'connection.driver' $dialog
+    $drivers.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+    (Find-Control 'driver.sqlite' $drivers).GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    $drivers.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Collapse()
+    $pathValue = (Find-Control 'connection.path' $dialog).GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)
+    $pathValue.SetValue($database)
+    Invoke-Control (Find-Control 'connection.test' $dialog)
+    $null = Find-Control 'connection.success' $dialog
+    if ($pathValue.Current.Value -ne $database) { throw 'Selection changed' }
+    Invoke-Control (Find-Control 'connection.cancel' $dialog)
 }
 # shell.menu, shell.density: changing an option must not discard the workspace.
 function Set-DisplayOption($section, $value) {
@@ -106,10 +130,11 @@ try {
                 $null = Find-Control 'objects.page'
                 if (!(Get-Process -Name sqarvo-backend -ErrorAction SilentlyContinue)) { throw 'No service' }
                 Set-DisplayOption 'language' 'en'
-                if ((Find-Control 'layout.focus').Current.Name -ne 'Focus mode') { throw 'English' }
+                if ((Find-Control 'layout.focus').Current.Name -cne 'Focus Mode') { throw 'English' }
                 Set-DisplayOption 'theme' 'light'
                 Set-DisplayOption 'theme' 'system'
                 Set-DisplayOption 'theme' 'dark'
+                if ($Connection) { Test-ConnectionDialog }
                 Set-DisplayOption 'language' 'zh'
                 if ((Find-Control 'layout.focus').Current.Name -ne ([string][char]0x4E13 + [char]0x6CE8 + [char]0x6A21 + [char]0x5F0F)) { throw 'Chinese' }
                 $null = Find-Control 'objects.page'
