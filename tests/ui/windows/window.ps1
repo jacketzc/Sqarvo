@@ -1,6 +1,6 @@
 # shell.window: discover the application's own window, then request normal close.
 param([Parameter(Mandatory)][string]$Exe, [switch]$IsolatedDesktop, [switch]$Workspace,
-    [switch]$MissingService, [switch]$Connection, [switch]$Drafts)
+    [switch]$MissingService, [switch]$Connection, [switch]$Drafts, [switch]$ServiceExit)
 $ErrorActionPreference = 'Stop'
 $timer = [Diagnostics.Stopwatch]::StartNew()
 $root = Join-Path ([IO.Path]::GetTempPath()) ("sqarvo-uia-" + [guid]::NewGuid())
@@ -70,6 +70,39 @@ function Test-Drafts {
     if (!(Find-Control 'objects.page').GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Current.IsSelected) {
         throw 'Objects was not restored'
     }
+}
+# shell.window: deliberate fault only on this test window's exact owned, newly launched child.
+function Test-ServiceExit {
+    $case.step = 'owned service exit'
+    $case.expected = 'draft survives, explicit restart, new owned service, no duplicate workspace'
+    $childPath = Join-Path (Split-Path $Exe) 'sqarvo-backend.exe'
+    Invoke-Control (Find-Control 'shell.toolbar.new_query')
+    $before = (Find-Control 'query.unbound').GetRuntimeId() -join '-'
+    $peers = @(Get-Process -Name sqarvo-backend)
+    if ($peers.Count -ne 1) { throw 'Unexpected service count' }
+    $peer = $peers[0]
+    $null = $peer.Handle
+    $owned = Get-CimInstance Win32_Process -Filter "ProcessId=$($peer.Id) AND ParentProcessId=$($process.Id)" -Property ProcessId,ParentProcessId
+    if (!$owned -or $peer.Path -ne $childPath -or $peer.StartTime -lt $process.StartTime -or
+        $peer.HasExited -or $process.HasExited) { throw 'Unverified instance' }
+    $peer.Kill()
+    if (!$peer.WaitForExit(5000)) { throw 'Exit timeout' }
+    $restart = Find-Control 'shell.service.restart'
+    if (!$restart.Current.IsEnabled -or (Get-Process -Name sqarvo-backend -ErrorAction SilentlyContinue)) {
+        throw 'Unexpected automatic restart'
+    }
+    Invoke-Control $restart
+    $limit = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        Start-Sleep -Milliseconds 150
+        $new = @(Get-Process -Name sqarvo-backend -ErrorAction SilentlyContinue)
+        if ($new.Count -eq 1 -and $new[0].Path -eq $childPath -and
+            (Find-Control 'shell.toolbar.connect').Current.IsEnabled) { break }
+    } while ($limit.Elapsed.TotalSeconds -lt 15)
+    if ($new.Count -ne 1 -or $new[0].Path -ne $childPath -or !(Find-Control 'shell.toolbar.connect').Current.IsEnabled -or
+        $before -ne ((Find-Control 'query.unbound').GetRuntimeId() -join '-')) { throw 'Lost workspace' }
+    Invoke-Control (Find-Control 'tabs.tab_close')
+    $null = Find-Control 'objects.page'
 }
 # shell.toolbar.connect, dialogs.connection. A fresh file is created in the per-run directory.
 # Exercise the production TestConnection RPC without saving a profile or touching the clipboard.
@@ -177,6 +210,7 @@ try {
                 Set-DisplayOption 'density' 'large'
                 Set-DisplayOption 'density' 'compact'
                 if ($Drafts) { Test-Drafts }
+                if ($ServiceExit) { Test-ServiceExit }
                 if ($Connection) { Test-ConnectionDialog }
                 Set-DisplayOption 'language' 'zh'
                 if ((Find-Control 'layout.focus').Current.Name -ne ([string][char]0x4E13 + [char]0x6CE8 + [char]0x6A21 + [char]0x5F0F)) { throw 'Chinese' }

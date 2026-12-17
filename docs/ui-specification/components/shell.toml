@@ -47,7 +47,7 @@ kind = "container"
 status = "active"
 style.metrics = ["min_window_width", "min_window_height"]
 a11y.name = "Sqarvo 主窗口"
-platform_notes.windows = "WPF 原生窗口，AutomationId 为 shell.window。窗口加载后异步启动所属服务，退出等待回收。v2 显示与侧栏偏好按原始快照保护，显式启动参数不回写。几何恢复及事务关闭守卫待接入。"
+platform_notes.windows = "WPF 原生窗口，AutomationId 为 shell.window。窗口加载后异步启动所属服务，退出等待回收。已确认进程退出时保留草稿并提供重新连接，只重建服务和重新列出档案，不自动连接数据库或重放 SQL。v2 显示与侧栏偏好按原始快照保护，显式启动参数不回写。几何恢复及事务关闭守卫待接入。"
 impl_notes = [
   "最小尺寸由 window_size::relayout 算出后交给 set_size_request，GTK 转成 toplevel 的最小尺寸（Wayland 走 xdg_toplevel.set_min_size，X11 走 WM normal hints）。",
   "位置不恢复是平台事实：GTK4 没有读写 toplevel 位置的 API，window_x / window_y 照常写入与校验但不拿来挪窗口（blocked 的替代口径见 README「同步」一节）。",

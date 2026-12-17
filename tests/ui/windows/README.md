@@ -9,6 +9,9 @@
 加 `-Workspace` 检查布局、语言与主题切换、服务和关窗回收。在专用的无服务构建
 目录追加 `-MissingService` 验证失败及重试入口。两种模式启动前均检查 Known Folders。
 附加 `-Drafts` 验证两个未绑定查询页、语言切换、关闭顺序及固定 Objects 页。
+可单独追加 `-ServiceExit` 做故障注入，仅限专用测试窗口。保留进程句柄并验证唯一子进程、
+父进程、可执行文件和启动时间后，终止该测试服务，确认不会自动重启，手工命令恢复后草稿仍在。
+与 `-Connection` 合用会在重启后通过新服务验证 SQLite 测试连接。
 工作区模式还会切换当前屏幕可用的密度档，受工作区限制的档单列 BLOCKED。
 附加 `-Connection` 用 Python 在本轮临时目录创建 SQLite 合成表和视图，检查 SQL Server
 所需 ODBC 18 提示及 SQLite 空路径校验，再测试 SQLite 连接并取消，不保存档案。

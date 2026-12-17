@@ -106,6 +106,8 @@ internal sealed partial class Companion
         }
 
         private const uint WaitTimeout = 258;
+        internal bool HasExited => WaitForSingleObject(process, 0) == 0;
+
         internal void RequireRunning()
         {
             if (WaitForSingleObject(process, 0) != WaitTimeout)

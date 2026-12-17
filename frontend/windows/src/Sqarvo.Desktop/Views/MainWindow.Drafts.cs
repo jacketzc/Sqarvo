@@ -45,7 +45,7 @@ public partial class MainWindow
                 host.Inspector.SetVisible(Panes.InspectorVisible);
         };
         var create = new RoutedUICommand();
-        CommandBindings.Add(new CommandBinding(create, (_, _) => AddDraft(), (_, e) => e.CanExecute = !closing && !editing));
+        CommandBindings.Add(new CommandBinding(create, (_, _) => AddDraft(), (_, e) => e.CanExecute = !closing && !editing && !offline));
         InputBindings.Add(new KeyBinding(create, Key.T, ModifierKeys.Control));
         var button = ActionButton("shell.toolbar.new_query", "shell.toolbar_new_query", "action.new_query");
         button.Command = create;
@@ -125,7 +125,7 @@ public partial class MainWindow
     {
         foreach (var draft in drafts.Values)
         {
-            draft.Choose.IsEnabled = profiles.Count > 0 && draft.Transition.IsCompleted;
+            draft.Choose.IsEnabled = !offline && profiles.Count > 0 && draft.Transition.IsCompleted;
             draft.Choose.SetResourceReference(ToolTipProperty,
                 profiles.Count == 0 ? "shell.menu.new_connection" : "tabs.query_choose_connection");
             ToolTipService.SetShowOnDisabled(draft.Choose, true);
@@ -140,7 +140,7 @@ public partial class MainWindow
             var choice = new MenuItem { Header = profile.Name, IsChecked = draft.Session?.Profile.Id == profile.Id };
             choice.Click += (_, _) =>
             {
-                if (!draft.Transition.IsCompleted || closing || editing || !profiles.TryGetValue(profile.Id, out var current) || current != profile) return;
+                if (!draft.Transition.IsCompleted || closing || editing || offline || !profiles.TryGetValue(profile.Id, out var current) || current != profile) return;
                 var tab = draft.Model;
                 var result = tab.Target?.ProfileId == profile.Id && tab.Session == null
                     ? pages.Reconnect(tab) : pages.Bind(tab, Target(profile));
@@ -201,7 +201,7 @@ public partial class MainWindow
             else pages.ConnectionFailed(lease);
             draft.Status.Text = Text("shell.title_connect_failed") + " · " + code;
         }
-        finally { draft.Choose.IsEnabled = !closing && profiles.Count > 0; }
+        finally { draft.Choose.IsEnabled = !closing && !offline && profiles.Count > 0; }
     }
 
     private async Task ReleaseAsync(Draft draft, SessionLease lease)

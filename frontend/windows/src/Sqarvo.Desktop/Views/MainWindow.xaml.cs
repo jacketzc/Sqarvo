@@ -149,6 +149,7 @@ public partial class MainWindow : Window
         }
         if (closing) return;
         ShowWorkspace();
+        monitoring = ObserveAsync(service);
         Startup.Visibility = Visibility.Collapsed;
     }
 
@@ -170,11 +171,9 @@ public partial class MainWindow : Window
         try
         {
             await starting;
-            if (service != null)
-            {
-                try { await DrainWorkspaceAsync(); }
-                finally { await service.DisposeAsync(); }
-            }
+            await monitoring;
+            try { await DrainWorkspaceAsync(); }
+            finally { if (service != null) await service.DisposeAsync(); }
         }
         catch (Exception)
         {

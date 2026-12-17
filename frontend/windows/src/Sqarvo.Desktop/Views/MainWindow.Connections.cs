@@ -75,7 +75,7 @@ public partial class MainWindow
 
         CommandBindings.Add(new CommandBinding(newConnection,
             (_, _) => RunConnectionAction(() => EditAsync(null)),
-            (_, e) => e.CanExecute = !editing && !closing));
+            (_, e) => e.CanExecute = !editing && !closing && !offline));
         InputBindings.Add(new KeyBinding(newConnection, Key.N, ModifierKeys.Control));
         var menu = new MenuItem { Command = newConnection, InputGestureText = "Ctrl+N" };
         menu.SetResourceReference(HeaderedItemsControl.HeaderProperty, "shell.menu.new_connection");
@@ -83,6 +83,14 @@ public partial class MainWindow
         var connectButton = ActionButton("shell.toolbar.connect", "shell.menu.new_connection");
         connectButton.Command = newConnection;
         Commands.Items.Add(connectButton);
+        restart = ActionButton("shell.service.restart", "shell.error_disconnected_reconnect");
+        restart.Visibility = Visibility.Collapsed;
+        restart.Click += (_, _) =>
+        {
+            if (offline && !closing && starting.IsCompleted && monitoring.IsCompleted)
+                starting = RestartAsync();
+        };
+        Commands.Items.Add(restart);
         Commands.Visibility = Visibility.Visible;
         SetupDrafts();
         RunConnectionAction(ReloadAsync);
@@ -90,7 +98,7 @@ public partial class MainWindow
 
     private void RunConnectionAction(Func<Task> action)
     {
-        if (closing || editing) return;
+        if (closing || editing || offline) return;
         editing = true;
         pending = RunAsync();
         async Task RunAsync()

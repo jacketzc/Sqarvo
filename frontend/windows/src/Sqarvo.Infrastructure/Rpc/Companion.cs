@@ -23,6 +23,7 @@ internal sealed partial class Companion : IAsyncDisposable
     internal string EndpointPath { get; }
     internal Uri Address { get; }
     internal int ProcessId => child.Id;
+    internal bool HasExited => child.HasExited;
     internal CallInvoker Calls { get; }
 
     private Companion(string path, Uri address, Child child, GrpcChannel channel, SafeFileHandle lease)
