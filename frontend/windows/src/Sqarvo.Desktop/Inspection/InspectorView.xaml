@@ -1,0 +1,143 @@
+<UserControl x:Class="Sqarvo.Desktop.Inspection.InspectorView"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    AutomationProperties.AutomationId="inspector" AutomationProperties.Name="{DynamicResource inspector.title_panel}"
+    Language="{DynamicResource display.language}" FontSize="{DynamicResource font_ui}"
+    HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch">
+    <UserControl.Resources>
+        <!-- Replace only the presentation. The native Expander owns expansion, UIA and keyboard state. -->
+        <Style TargetType="Expander">
+            <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+            <Setter Property="AutomationProperties.Name" Value="{Binding Header, RelativeSource={RelativeSource Self}}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Expander">
+                        <DockPanel>
+                            <ToggleButton x:Name="HeaderSite" DockPanel.Dock="Top" Background="Transparent"
+                                BorderThickness="0" MinHeight="{DynamicResource min_target}"
+                                HorizontalContentAlignment="Stretch" Padding="{DynamicResource gap_xxs_all}"
+                                AutomationProperties.Name="{TemplateBinding Header}"
+                                IsChecked="{Binding IsExpanded, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}">
+                                <DockPanel>
+                                    <ContentControl DockPanel.Dock="Right" x:Name="Arrow" Focusable="False"
+                                        Width="{DynamicResource icon_box}" Height="{DynamicResource icon_box}"
+                                        VerticalAlignment="Center" Content="{DynamicResource inspector.collapsed}"/>
+                                    <TextBlock DockPanel.Dock="Right" Text="{TemplateBinding Tag}" VerticalAlignment="Center"
+                                        Margin="{DynamicResource gap_sm_end}"/>
+                                    <TextBlock Text="{TemplateBinding Header}" TextTrimming="CharacterEllipsis"
+                                        VerticalAlignment="Center" FontSize="{DynamicResource font_title}"/>
+                                </DockPanel>
+                            </ToggleButton>
+                            <ContentPresenter x:Name="Body" Visibility="Collapsed"/>
+                        </DockPanel>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsExpanded" Value="True">
+                                <Setter TargetName="Body" Property="Visibility" Value="Visible"/>
+                                <Setter TargetName="Arrow" Property="Content" Value="{DynamicResource inspector.expanded}"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="PageButton" TargetType="RadioButton">
+            <Setter Property="MinHeight" Value="{DynamicResource min_target}"/>
+            <Setter Property="HorizontalContentAlignment" Value="Center"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+            <Setter Property="AutomationProperties.Name" Value="{Binding Content, RelativeSource={RelativeSource Self}}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="RadioButton">
+                        <Border x:Name="Track" Background="Transparent" BorderThickness="1" BorderBrush="Transparent">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="Track" Property="BorderBrush" Value="{DynamicResource display.accent}"/>
+                            </Trigger>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Track" Property="BorderBrush" Value="{DynamicResource display.border}"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </UserControl.Resources>
+    <DockPanel Margin="{DynamicResource inspector_gap_all}">
+        <DockPanel DockPanel.Dock="Top" MinHeight="{DynamicResource navigation_header_height}">
+            <Button x:Name="Refresh" DockPanel.Dock="Right" Click="RefreshPage" Visibility="Collapsed"
+                Width="{DynamicResource navigation_header_button}" Height="{DynamicResource navigation_header_button}"
+                Padding="0" Content="{DynamicResource action.refresh}" ToolTip="{DynamicResource inspector.refresh}"
+                AutomationProperties.Name="{DynamicResource inspector.refresh}"
+                AutomationProperties.AutomationId="inspector.object.info.refresh"/>
+            <TextBlock Text="{DynamicResource inspector.title_panel}" VerticalAlignment="Center"/>
+        </DockPanel>
+        <DockPanel x:Name="PreviewBar" DockPanel.Dock="Top" Visibility="Collapsed">
+            <Button x:Name="Restore" DockPanel.Dock="Right" Click="RestoreTarget" Content="{DynamicResource action.back}"
+                Padding="0" Width="{DynamicResource icon_button_width}" Height="{DynamicResource icon_button_height}"
+                ToolTip="{DynamicResource inspector.restore_target}" AutomationProperties.Name="{DynamicResource inspector.restore_target}"
+                AutomationProperties.AutomationId="inspector.header.restore"/>
+            <TextBlock Text="{DynamicResource inspector.preview}" VerticalAlignment="Center"/>
+        </DockPanel>
+        <ContentControl x:Name="Identity" DockPanel.Dock="Top" HorizontalContentAlignment="Stretch" Focusable="False"/>
+        <UniformGrid x:Name="Pages" DockPanel.Dock="Top" Rows="1" Visibility="Collapsed"
+            AutomationProperties.Name="{DynamicResource inspector.pages}" AutomationProperties.AutomationId="inspector.pane_switch">
+            <RadioButton x:Name="Info" Style="{StaticResource PageButton}" Content="{DynamicResource inspector.toggle_info}"
+                AutomationProperties.AutomationId="inspector.pane_switch.info" ToolTip="{DynamicResource inspector.tooltip_info}" Checked="ChangePage"/>
+            <RadioButton x:Name="Ddl" Style="{StaticResource PageButton}" Content="{DynamicResource inspector.toggle_ddl}"
+                AutomationProperties.AutomationId="inspector.pane_switch.ddl" ToolTip="{DynamicResource inspector.tooltip_ddl}" Checked="ChangePage"/>
+        </UniformGrid>
+        <TextBlock x:Name="Status" DockPanel.Dock="Top" TextWrapping="Wrap" Visibility="Collapsed"
+            AutomationProperties.AutomationId="inspector.state" AutomationProperties.LiveSetting="Polite"/>
+        <Grid>
+            <DockPanel x:Name="Overview" Visibility="Collapsed">
+                <Expander x:Name="Basic" DockPanel.Dock="Top" IsExpanded="True" Header="{DynamicResource inspector.section_basic}">
+                    <ContentControl x:Name="Facts" Focusable="False" HorizontalContentAlignment="Stretch"/>
+                </Expander>
+                <Expander x:Name="Fields" AutomationProperties.AutomationId="inspector.object.info.columns"
+                    IsExpanded="True" Header="{DynamicResource inspector.section_columns}">
+                    <ListBox x:Name="Rows" BorderThickness="0" Background="Transparent" HorizontalContentAlignment="Stretch"
+                        VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling"
+                        ScrollViewer.CanContentScroll="True" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                        AutomationProperties.Name="{Binding Header, ElementName=Fields}">
+                        <ListBox.ItemTemplate>
+                            <DataTemplate>
+                                <Button HorizontalContentAlignment="Stretch" MinHeight="{DynamicResource min_target}"
+                                    Background="Transparent" BorderThickness="0" Padding="{DynamicResource gap_xxs_all}"
+                                    Click="EnterColumn" AutomationProperties.AutomationId="inspector.object.info.columns.row"
+                                    ToolTip="{Binding RelativeSource={RelativeSource Self}, Path=(AutomationProperties.Name)}">
+                                    <AutomationProperties.Name>
+                                        <MultiBinding StringFormat="{}{0} · {1}">
+                                            <Binding Path="Name"/>
+                                            <Binding Path="Type.OriginalTypeName"/>
+                                        </MultiBinding>
+                                    </AutomationProperties.Name>
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition/>
+                                            <ColumnDefinition/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis"/>
+                                        <TextBlock Grid.Column="1" Text="{Binding Type.OriginalTypeName}" TextAlignment="Right"
+                                            TextTrimming="CharacterEllipsis" Margin="{DynamicResource gap_sm_end}"/>
+                                        <ContentControl Grid.Column="2" Focusable="False" Content="{DynamicResource inspector.collapsed}"
+                                            Width="{DynamicResource icon_box}" Height="{DynamicResource icon_box}"/>
+                                    </Grid>
+                                </Button>
+                            </DataTemplate>
+                        </ListBox.ItemTemplate>
+                    </ListBox>
+                </Expander>
+            </DockPanel>
+            <DockPanel x:Name="ColumnDetail" Visibility="Collapsed">
+                <Button DockPanel.Dock="Top" Content="{DynamicResource inspector.back_to_object_info}"
+                    AutomationProperties.AutomationId="inspector.column.back" Click="BackToObject"/>
+                <ScrollViewer x:Name="Detail" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                    AutomationProperties.AutomationId="inspector.column" AutomationProperties.Name="{DynamicResource inspector.section_field_detail}"/>
+            </DockPanel>
+            <ContentControl x:Name="Definition" Focusable="False" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"/>
+        </Grid>
+    </DockPanel>
+</UserControl>
