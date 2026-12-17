@@ -10,7 +10,7 @@ internal static class ConnectionChecks
     internal static void Run()
     {
         CheckAsync().GetAwaiter().GetResult();
-        Console.WriteLine("PASS offline connection RPCs, five drivers, TLS scope, aliases, PostgreSQL errors and receipts");
+        Console.WriteLine("PASS offline connection RPCs, five drivers, TLS trust and identity, aliases and driver receipts");
     }
 
     private static void Require(bool valid, string check)
@@ -156,8 +156,10 @@ internal static class ConnectionChecks
         await ReadAndReplaceAsync();
         await CancellationAsync(server);
         await TlsScopeAsync();
-        await PostgreSqlFailuresAsync();
+        await MySqlTrustAsync();
+        await DriverFailuresAsync();
         await AliasesAsync();
+        await EmptyDisplayNamesAsync();
     }
 
     private const string Replacement = "sqarvo:conn/02143a03-62d7-4859-a321-49622f0eb0dc";
@@ -176,7 +178,7 @@ internal static class ConnectionChecks
         Require(wire.Test is { Host: "db.test", CredentialRef: Reference }, "immutable_prefill");
         var next = await edit.SaveAsync(saved.Draft with { Database = "other" }, Marker, default);
         Require(wire.Save is { ExpectedRevision: 4 } && wire.Save.Profile.Params is
-            { Database: "other", CredentialRef: Replacement, TlsServerName: "" } &&
+            { Database: "other", CredentialRef: Replacement, TlsServerName: "tls.test" } &&
             wire.Save.Profile.Params.Properties["connect_timeout_ms"] == "3000" &&
             wire.Save.Profile.HasLastUsed && wire.Save.Profile.DisplayName == "display" && next.Revision == 5 &&
             wire.Methods.SequenceEqual(["ListDrivers", "ListProfiles", "GetProfile", "TestConnection",
@@ -219,9 +221,15 @@ internal static class ConnectionChecks
                 await edit.SaveAsync(changed, password, default);
                 foreach (var parameters in new[] { wire.Test!, wire.Save!.Profile.Params })
                 {
-                    Require(parameters.TlsMode == changed.Tls && parameters.TlsServerName == "" &&
-                        !parameters.Properties.Keys.Any(k => k is "ssl_ca" or "ssl_cert" or "ssl_key" or "tls_ca_pem"),
+                    bool retainTrust = changed.Host == draft.Host && changed.Port == draft.Port &&
+                        changed.Tls == draft.Tls;
+                    Require(parameters.TlsMode == changed.Tls &&
+                        parameters.TlsServerName == (retainTrust ? source.TlsServerName : "") &&
+                        !parameters.Properties.ContainsKey("ssl_cert") && !parameters.Properties.ContainsKey("ssl_key"),
                         "tls_identity_scope");
+                    foreach (string key in new[] { "ssl_ca", "tls_ca_pem" })
+                        Require(parameters.Properties.GetValueOrDefault(key) ==
+                            (retainTrust ? source.Properties.GetValueOrDefault(key) : null), "tls_ca_scope");
                     if (driver is "mysql" or "mariadb")
                         Require(parameters.Properties["connect_timeout_ms"] == "3000", "retain_timeout");
                 }
@@ -241,19 +249,78 @@ internal static class ConnectionChecks
         }
     }
 
-    private static async Task PostgreSqlFailuresAsync()
+    private static async Task MySqlTrustAsync()
     {
-        foreach (var (code, status) in new[]
+        foreach (var tls in new[] { TlsMode.Preferred, TlsMode.Required, TlsMode.Unspecified })
         {
-            ("postgresql.database_not_found", StatusCode.NotFound),
-            ("postgresql.permission_denied", StatusCode.PermissionDenied),
-            ("postgresql.timeout", StatusCode.DeadlineExceeded),
-            ("postgresql.protocol", StatusCode.Unavailable)
+            await CheckMySqlTrustAsync(tls);
+            var wire = new Wire();
+            wire.Source.Params.TlsMode = tls;
+            wire.Source.Params.TlsServerName = "";
+            wire.Source.Params.Properties["ssl_cert"] = "fixture-cert";
+            wire.Source.Params.Properties["ssl_key"] = "fixture-key";
+            var client = new ConnectionClient(wire);
+            var saved = await client.GetAsync(Id, default);
+            await using var edit = client.BeginEdit(saved);
+            var changed = saved.Draft with { Host = "other.test" };
+            await edit.TestAsync(changed, Marker, default);
+            await edit.SaveAsync(changed, Marker, default);
+            foreach (var p in new[] { wire.Test!, wire.Save!.Profile.Params })
+                Require(p is { Host: "other.test", TlsServerName: "", CredentialRef: Replacement } &&
+                    p.TlsMode == tls && p.Properties.Count == 1 && p.Properties["connect_timeout_ms"] == "3000",
+                    "mysql_move_without_client_identity");
+        }
+    }
+
+    private static async Task CheckMySqlTrustAsync(TlsMode tls)
+    {
+        foreach (var (ca, serverName) in new[] { (true, true), (true, false), (false, true) })
+        {
+            var wire = new Wire();
+            var source = wire.Source.Params;
+            source.TlsMode = tls;
+            if (ca) source.Properties["ssl_ca"] = "fixture-ca";
+            if (!serverName) source.TlsServerName = "";
+            var client = new ConnectionClient(wire);
+            var saved = await client.GetAsync(Id, default);
+            foreach (var changed in new[] { saved.Draft with { Host = "other.test" }, saved.Draft with { Port = 3307 } })
+            {
+                await using var edit = client.BeginEdit(saved);
+                await ExpectAsync("connection.tls_trust_requires_new_profile", () => edit.TestAsync(changed, Marker, default));
+                await ExpectAsync("connection.tls_trust_requires_new_profile", () => edit.SaveAsync(changed, Marker, default));
+                Require(wire.Methods.SequenceEqual(["GetProfile"]), "reject_before_credential_store");
+            }
+            foreach (var changed in new[] { saved.Draft with { Database = "other" }, saved.Draft with { Username = "other" } })
+            {
+                await using var edit = client.BeginEdit(saved);
+                await edit.TestAsync(changed, Marker, default);
+                await edit.SaveAsync(changed, Marker, default);
+                var expected = source.Clone();
+                expected.Database = changed.Database;
+                expected.Username = changed.Username;
+                expected.CredentialRef = Replacement;
+                Require(expected.Equals(wire.Test) && expected.Equals(wire.Save!.Profile.Params), "mysql_preserve_trust");
+            }
+        }
+    }
+
+    private static async Task DriverFailuresAsync()
+    {
+        foreach (var (driver, code, status) in new[]
+        {
+            ("postgresql", "postgresql.database_not_found", StatusCode.NotFound),
+            ("postgresql", "postgresql.permission_denied", StatusCode.PermissionDenied),
+            ("postgresql", "postgresql.timeout", StatusCode.DeadlineExceeded),
+            ("postgresql", "postgresql.protocol", StatusCode.Unavailable),
+            ("mysql", "driver.server_mismatch", StatusCode.FailedPrecondition),
+            ("mariadb", "driver.server_mismatch", StatusCode.FailedPrecondition),
+            ("mysql", "mariadb.permission_denied", StatusCode.PermissionDenied),
+            ("mariadb", "mariadb.permission_denied", StatusCode.PermissionDenied)
         })
         {
             var wire = new Wire();
-            wire.Source.Params.DriverId = "postgresql";
-            wire.Source.Params.Port = 5432;
+            wire.Source.Params.DriverId = driver;
+            wire.Source.Params.Port = (uint)ConnectionDraft.Create(driver).Port;
             wire.Source.Params.Properties.Clear();
             var client = new ConnectionClient(wire);
             var saved = await client.GetAsync(Id, default);
@@ -265,7 +332,30 @@ internal static class ConnectionChecks
             wire.Fail("Connect", null, status);
             await ExpectAsync("connection.outcome_unknown", () => client.ConnectAsync(saved, default), status);
             Require(wire.Methods.SequenceEqual(["GetProfile", "TestConnection", "Connect", "Connect"]),
-                "postgresql_no_replay");
+                "driver_failure_no_replay");
+        }
+    }
+
+    private static async Task EmptyDisplayNamesAsync()
+    {
+        foreach (var display in new[] { "", "   " })
+        {
+            var wire = new Wire();
+            wire.Source.Name = "shared-mcp";
+            wire.Source.DisplayName = display;
+            var client = new ConnectionClient(wire);
+            var saved = new SavedConnection(ConnectionProfile.Parser.ParseFrom(wire.Source.ToByteArray()));
+            await using var edit = client.BeginEdit(saved);
+            var updated = await edit.SaveAsync(saved.Draft, "", default);
+            Require(wire.Save!.Profile is { Name: "shared-mcp", HasDisplayName: true } &&
+                wire.Save.Profile.DisplayName == display, "preserve_mcp_name");
+            var session = await client.ConnectAsync(updated, default);
+            Require(wire.Connect!.DisplayName == "shared-mcp", "connect_mcp_name");
+            await session.DisconnectAsync(default);
+            await using var clear = client.BeginEdit(updated);
+            await clear.SaveAsync(updated.Draft with { Name = "" }, "", default);
+            Require(wire.Save.Profile is { Name: "demo@db.test/initial", HasDisplayName: false },
+                "explicitly_clear_mcp_alias");
         }
     }
 

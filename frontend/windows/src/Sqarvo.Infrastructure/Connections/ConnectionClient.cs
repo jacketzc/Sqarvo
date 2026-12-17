@@ -15,9 +15,10 @@ internal sealed class ConnectionFailure(string code, StatusCode? status = null) 
     {
         "profile.not_found" or "profile.revision_conflict" or "profile.ambiguous_name" or "profile.locked" or
         "profile.invalid" or "config.invalid" or "credential.not_found" or "credential.unavailable" or
-        "session.not_found" or "driver.not_found" or "capability.unsupported" or "schema.stale" or
-        "transport.timeout" or "connection.busy" or "sqlite.file_changed" or "sqlite.invalid_file" or
-        "sqlite.identity_unavailable" or "sqlite.open_failed" or "mariadb.auth_failed" or
+        "session.not_found" or "driver.not_found" or "driver.server_mismatch" or "capability.unsupported" or
+        "schema.stale" or "transport.timeout" or "connection.busy" or "sqlite.file_changed" or
+        "sqlite.invalid_file" or "sqlite.identity_unavailable" or "sqlite.open_failed" or
+        "mariadb.auth_failed" or "mariadb.permission_denied" or
         "mariadb.connect_timeout" or "mariadb.connection_failed" or "mariadb.unknown_database" or
         "postgresql.authentication" or "postgresql.connection" or "postgresql.database_not_found" or
         "postgresql.permission_denied" or "postgresql.timeout" or "postgresql.protocol" or

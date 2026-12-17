@@ -24,8 +24,10 @@ internal sealed record ConnectionDraft(string DriverId, int Port, TlsMode Tls)
         _ => throw new ConnectionFailure("config.invalid")
     };
 
-    internal bool SameServer(ConnectionDraft other) => DriverId == other.DriverId &&
-        Host == other.Host && Port == other.Port && Username == other.Username;
+    private bool SameEndpoint(ConnectionDraft other) => DriverId == other.DriverId &&
+        Host == other.Host && Port == other.Port;
+
+    internal bool SameServer(ConnectionDraft other) => SameEndpoint(other) && Username == other.Username;
 
     internal bool SameTarget(ConnectionDraft other) => SameServer(other) && Database == other.Database;
 
@@ -56,11 +58,37 @@ internal sealed record ConnectionDraft(string DriverId, int Port, TlsMode Tls)
             throw new ConnectionFailure("config.invalid");
     }
 
+    private void ScopeTls(ConnectionParams parameters, ConnectionDraft previous)
+    {
+        bool sameEndpoint = SameEndpoint(previous);
+        // MySQL verifies the peer in these modes only when a CA or verification name is set.
+        // Neither can be transferred to a new endpoint. Reject before storing a replacement password.
+        if (!sameEndpoint && previous.DriverId == "mysql" && DriverId is "mysql" or "mariadb" &&
+            Tls is TlsMode.Preferred or TlsMode.Required or TlsMode.Unspecified &&
+            (parameters.Properties.ContainsKey("ssl_ca") || parameters.TlsServerName.Length != 0))
+            throw new ConnectionFailure("connection.tls_trust_requires_new_profile");
+
+        bool incompatible = Tls == TlsMode.Disabled || (DriverId == "sqlserver" && Tls == TlsMode.Required);
+        if (!sameEndpoint || incompatible)
+        {
+            parameters.TlsServerName = "";
+            parameters.Properties.Remove("ssl_ca");
+            parameters.Properties.Remove("tls_ca_pem");
+        }
+        // The client certificate authenticates the caller. Never carry it to another login or database.
+        if (!SameTarget(previous) || incompatible)
+        {
+            parameters.Properties.Remove("ssl_cert");
+            parameters.Properties.Remove("ssl_key");
+        }
+    }
+
     internal ConnectionProfile Build(SavedConnection? original)
     {
         Validate();
         var profile = original?.Snapshot() ?? new ConnectionProfile();
         bool file = DriverId == "sqlite";
+        if (!file && original != null) ScopeTls(profile.Params, original.Draft);
         if (profile.Params?.DriverId != DriverId) profile.Params = new ConnectionParams { DriverId = DriverId };
         var p = profile.Params;
         if (file)
@@ -69,16 +97,6 @@ internal sealed record ConnectionDraft(string DriverId, int Port, TlsMode Tls)
             p.Properties["read_only"] = ReadOnly ? "true" : "false";
             if (FilePath == ":memory:") p.Properties.Remove("existing_only");
             else p.Properties["existing_only"] = "true";
-        }
-        else if (original != null && (!SameTarget(original.Draft) || Tls == TlsMode.Disabled ||
-                 (DriverId == "sqlserver" && Tls == TlsMode.Required)))
-        {
-            // Scope trust and client identity to the saved target. Keep unrelated driver options.
-            p.TlsServerName = "";
-            p.Properties.Remove("ssl_ca");
-            p.Properties.Remove("ssl_cert");
-            p.Properties.Remove("ssl_key");
-            p.Properties.Remove("tls_ca_pem");
         }
         p.CredentialRef = "";
         p.Host = file ? FilePath : Host;
@@ -93,7 +111,7 @@ internal sealed record ConnectionDraft(string DriverId, int Port, TlsMode Tls)
             profile.Name = DefaultName;
             profile.ClearDisplayName();
         }
-        else if (alias != original?.Draft.Name)
+        else if (alias != original?.Draft.Name.Trim())
         {
             profile.Name = alias;
             profile.DisplayName = alias;
@@ -132,8 +150,8 @@ internal sealed class SavedConnection
             ReadOnly = file && p.Properties.TryGetValue("read_only", out var flag) &&
                 (flag.Trim() == "1" || flag.Trim().Equals("true", StringComparison.OrdinalIgnoreCase))
         };
-        // Legacy profiles may have a custom name but no separate GUI alias.
-        if (!profile.HasDisplayName && profile.Name != Draft.DefaultName)
+        // A blank GUI alias is not a request to clear a shared MCP name.
+        if (string.IsNullOrWhiteSpace(profile.DisplayName) && profile.Name != Draft.DefaultName)
             Draft = Draft with { Name = profile.Name };
     }
 
