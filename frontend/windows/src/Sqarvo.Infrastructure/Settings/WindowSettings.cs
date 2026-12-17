@@ -11,6 +11,7 @@ public sealed class WindowSettings
     private readonly string? path;
     private readonly byte[]? original;
     public PanelPreferences Panels { get; }
+    public DisplayPreferences Display { get; private init; } = new();
 
     private WindowSettings(string? path, byte[]? original, PanelPreferences panels) =>
         (this.path, this.original, Panels) = (path, original, panels);
@@ -66,8 +67,12 @@ public sealed class WindowSettings
                 !value.TryGetValue<bool>(out bool shown) || shown;
             double? Width(string key) => obj[key] is JsonValue value &&
                 value.TryGetValue<int>(out int width) && width > 0 ? width : null;
+            string? Text(string key) => obj[key] is JsonValue value && value.TryGetValue<string>(out var s) ? s : null;
             return new(path, bytes, new(Shown("sidebar_shown"), Shown("inspector_shown"),
-                Width("last_sidebar_width"), Width("last_inspector_width")));
+                Width("last_sidebar_width"), Width("last_inspector_width")))
+            {
+                Display = DisplayReader.FromFields(Text("theme"), Text("tier"), Text("language"))
+            };
         }
         catch (Exception e) when (Unavailable(e)) { return new(null, null, new()); }
     }

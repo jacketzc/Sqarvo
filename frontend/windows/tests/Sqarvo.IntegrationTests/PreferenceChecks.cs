@@ -22,7 +22,7 @@ internal static class PreferenceChecks
             var initial = await WindowSettings.OpenAsync(path);
             if (!await initial.SaveAsync(selected, saved)) throw new InvalidOperationException("First save");
             var reopened = await WindowSettings.OpenAsync(path);
-            if (reopened.Panels != saved || await DisplayReader.ReadAsync(path) != selected)
+            if (reopened.Panels != saved || reopened.Display != selected || await DisplayReader.ReadAsync(path) != selected)
                 throw new InvalidOperationException("Round trip");
             await File.WriteAllTextAsync(path, """{"version":2,"other":true}""");
             if (await reopened.SaveAsync(selected, saved)) throw new InvalidOperationException("Concurrent change");

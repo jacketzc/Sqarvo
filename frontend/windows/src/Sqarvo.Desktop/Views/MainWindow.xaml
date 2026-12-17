@@ -1,8 +1,10 @@
 <Window x:Class="Sqarvo.Desktop.Views.MainWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:views="clr-namespace:Sqarvo.Desktop.Views"
         xmlns:vm="clr-namespace:Sqarvo.Desktop.ViewModels"
         Title="{Binding Title}" AutomationProperties.AutomationId="shell.window"
+        Language="{DynamicResource display.language}" FontSize="{DynamicResource font_ui}"
         WindowStartupLocation="CenterScreen">
     <Window.DataContext>
         <vm:MainWindowViewModel />
@@ -14,4 +16,55 @@
     <Window.CommandBindings>
         <CommandBinding Command="ApplicationCommands.Close" Executed="CloseWindow"/>
     </Window.CommandBindings>
+    <DockPanel>
+        <DockPanel DockPanel.Dock="Top" MinHeight="{DynamicResource toolbar_height}"
+                   AutomationProperties.AutomationId="shell.toolbar"
+                   AutomationProperties.Name="{DynamicResource shell.toolbar_name}">
+            <views:LayoutCommands x:Name="LayoutButtons" DockPanel.Dock="Right"
+                                  VerticalAlignment="Center" Margin="{DynamicResource gap_md_end}" />
+            <Menu DockPanel.Dock="Left" VerticalAlignment="Center" AutomationProperties.AutomationId="shell.menu">
+                <MenuItem x:Name="FileMenu" Header="{DynamicResource shell.menu.file}">
+                    <MenuItem Header="{DynamicResource shell.menu.quit}" Command="ApplicationCommands.Close" InputGestureText="Ctrl+Q" />
+                </MenuItem>
+                <MenuItem Header="{DynamicResource shell.menu.view}" AutomationProperties.AutomationId="shell.menu.view">
+                    <MenuItem x:Name="themeMenu" Header="{DynamicResource shell.menu.theme_section}" AutomationProperties.AutomationId="shell.menu.theme">
+                        <MenuItem Header="{DynamicResource shell.menu.theme_dark}" AutomationProperties.AutomationId="shell.theme.dark" Tag="dark" Click="ChooseDisplay" />
+                        <MenuItem Header="{DynamicResource shell.menu.theme_light}" AutomationProperties.AutomationId="shell.theme.light" Tag="light" Click="ChooseDisplay" />
+                        <MenuItem Header="{DynamicResource shell.menu.theme_system}" AutomationProperties.AutomationId="shell.theme.system" Tag="system" Click="ChooseDisplay" />
+                    </MenuItem>
+                    <MenuItem x:Name="languageMenu" Header="{DynamicResource shell.menu.view_language}" AutomationProperties.AutomationId="shell.menu.language">
+                        <MenuItem Header="{DynamicResource shell.menu.lang_zh}" AutomationProperties.AutomationId="shell.language.zh" Tag="zh" Click="ChooseDisplay" />
+                        <MenuItem Header="{DynamicResource shell.menu.lang_en}" AutomationProperties.AutomationId="shell.language.en" Tag="en" Click="ChooseDisplay" />
+                        <MenuItem Header="{DynamicResource shell.menu.lang_system}" AutomationProperties.AutomationId="shell.language.system" Tag="system" Click="ChooseDisplay" />
+                    </MenuItem>
+                    <MenuItem x:Name="densityMenu" Header="{DynamicResource shell.menu.density_section}" AutomationProperties.AutomationId="shell.menu.density">
+                        <MenuItem Header="{DynamicResource shell.menu.tier_compact}" AutomationProperties.AutomationId="shell.density.compact" Tag="compact" Click="ChooseDisplay" />
+                        <MenuItem Header="{DynamicResource shell.menu.tier_comfortable}" AutomationProperties.AutomationId="shell.density.comfortable" Tag="comfortable" Click="ChooseDisplay" />
+                        <MenuItem Header="{DynamicResource shell.menu.tier_large}" AutomationProperties.AutomationId="shell.density.large" Tag="large" Click="ChooseDisplay" />
+                    </MenuItem>
+                    <Separator />
+                    <MenuItem Header="{DynamicResource shell.reset_layout}" Click="ResetLayout" AutomationProperties.AutomationId="shell.menu.reset_layout" />
+                </MenuItem>
+            </Menu>
+            <ToolBarTray IsLocked="True" VerticalAlignment="Center">
+                <ToolBar x:Name="Commands" Visibility="Collapsed" AutomationProperties.Name="{DynamicResource shell.toolbar_name}" />
+            </ToolBarTray>
+        </DockPanel>
+        <StatusBar DockPanel.Dock="Bottom" MinHeight="{DynamicResource status_height}"
+                   AutomationProperties.AutomationId="shell.status" AutomationProperties.Name="{DynamicResource shell.layout_status}">
+            <StatusBarItem><TextBlock x:Name="SqlSummary" /></StatusBarItem>
+            <StatusBarItem><TextBlock x:Name="LastRefresh" /></StatusBarItem>
+        </StatusBar>
+        <Grid>
+            <views:WorkspacePanels x:Name="Panes" />
+            <Border x:Name="Startup" Background="{DynamicResource {x:Static SystemColors.WindowBrushKey}}">
+                <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center">
+                    <TextBlock x:Name="Stage" Text="{DynamicResource startup.loading_title}"
+                               AutomationProperties.LiveSetting="Polite" Margin="{DynamicResource gap_lg_all}"/>
+                    <Button x:Name="Retry" Content="{DynamicResource shell.error_backend_retry}" Visibility="Collapsed"
+                            AutomationProperties.AutomationId="shell.error.retry" Click="RetryStartup" HorizontalAlignment="Center"/>
+                </StackPanel>
+            </Border>
+        </Grid>
+    </DockPanel>
 </Window>

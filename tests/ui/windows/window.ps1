@@ -32,15 +32,29 @@ function Assert-UnusedProfile {
         throw 'Interrupted profile write'
     }
 }
-function Find-Control($id) {
+function Find-Control($id, $scope = $window) {
     $condition = New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::AutomationIdProperty, $id)
     $limit = [Diagnostics.Stopwatch]::StartNew()
     do {
-        $control = $window.FindFirst([Windows.Automation.TreeScope]::Descendants, $condition)
+        $control = $scope.FindFirst([Windows.Automation.TreeScope]::Descendants, $condition)
         if ($control) { return $control }
         Start-Sleep -Milliseconds 100
     } while ($limit.Elapsed.TotalSeconds -lt 20 -and !$process.HasExited)
     throw "Missing $id"
+}
+# shell.menu, shell.density: changing an option must not discard the workspace.
+function Set-DisplayOption($section, $value) {
+    $case.step = "display $value"
+    $case.expected = 'accessible command and live workspace'
+    $menu = Find-Control 'shell.menu.view'
+    $expand = [Windows.Automation.ExpandCollapsePattern]::Pattern
+    $menu.GetCurrentPattern($expand).Expand()
+    $sub = Find-Control "shell.menu.$section" $menu
+    $sub.GetCurrentPattern($expand).Expand()
+    $item = Find-Control "shell.$section.$value" $sub
+    if (!$item.Current.Name) { throw 'Missing name' }
+    $item.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+    Start-Sleep -Milliseconds 200
 }
 # shell.layout, shell.toolbar.layout: assert visible-panel semantics using TogglePattern.
 function Test-Panels {
@@ -55,9 +69,17 @@ function Test-Panels {
     $pattern = [Windows.Automation.TogglePattern]::Pattern
     $toggle = $focus.GetCurrentPattern($pattern)
     $toggle.Toggle()
+    $wait = [Diagnostics.Stopwatch]::StartNew()
+    while ($toggle.Current.ToggleState -ne 'On' -and $wait.Elapsed.TotalSeconds -lt 3) {
+        Start-Sleep -Milliseconds 50
+    }
     if ($toggle.Current.ToggleState -ne 'On' -or $nav.GetCurrentPattern($pattern).Current.ToggleState -ne 'Off' -or
         $info.GetCurrentPattern($pattern).Current.ToggleState -ne 'Off') { throw 'Focus state' }
     $nav.GetCurrentPattern($pattern).Toggle()
+    $wait.Restart()
+    while ($toggle.Current.ToggleState -ne 'Off' -and $wait.Elapsed.TotalSeconds -lt 3) {
+        Start-Sleep -Milliseconds 50
+    }
     if ($toggle.Current.ToggleState -ne 'Off' -or $nav.GetCurrentPattern($pattern).Current.ToggleState -ne 'On') {
         throw 'Navigation request'
     }
@@ -83,6 +105,14 @@ try {
                 $case.expected = 'authenticated service ready'
                 $null = Find-Control 'objects.page'
                 if (!(Get-Process -Name sqarvo-backend -ErrorAction SilentlyContinue)) { throw 'No service' }
+                Set-DisplayOption 'language' 'en'
+                if ((Find-Control 'layout.focus').Current.Name -ne 'Focus mode') { throw 'English' }
+                Set-DisplayOption 'theme' 'light'
+                Set-DisplayOption 'theme' 'system'
+                Set-DisplayOption 'theme' 'dark'
+                Set-DisplayOption 'language' 'zh'
+                if ((Find-Control 'layout.focus').Current.Name -ne ([string][char]0x4E13 + [char]0x6CE8 + [char]0x6A21 + [char]0x5F0F)) { throw 'Chinese' }
+                $null = Find-Control 'objects.page'
             }
         }
         $case.step = 'close'
@@ -93,7 +123,12 @@ try {
         $case.actual = $case.expected
         $case.outcome = 'PASS'
     }
-} catch { $case.actual = $_.Exception.GetType().Name }
+} catch {
+    $case.actual = "$($_.Exception.GetType().Name) at line $($_.InvocationInfo.ScriptLineNumber)"
+    if ($_.Exception.Message -match '^(Focus state|Navigation request|Missing [a-z.]+|Unnamed layout command|English|Chinese|No service|Exit failed)$') {
+        $case.actual += " $($_.Exception.Message)"
+    }
+}
 finally {
     if ($process -and !$process.HasExited) { $process.Kill(); $null = $process.WaitForExit(5000) }
     $case.duration = $timer.Elapsed.TotalSeconds

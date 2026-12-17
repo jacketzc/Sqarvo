@@ -53,13 +53,16 @@ public static class DisplayReader
             string? Read(string key) => root.TryGetProperty(key, out var value) &&
                 value.ValueKind == JsonValueKind.String ? value.GetString() : null;
 
-            return new(Read("theme") switch { "light" => "light", "system" => "system", _ => "dark" },
-                Read("tier") switch { "comfortable" => "comfortable", "large" => "large", _ => "compact" },
-                Read("language") switch { "zh" => "zh", "en" => "en", _ => "system" });
+            return FromFields(Read("theme"), Read("tier"), Read("language"));
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException)
         {
             return new();
         }
     }
+
+    internal static DisplayPreferences FromFields(string? theme, string? tier, string? language) =>
+        new(theme is "light" or "system" ? theme : "dark",
+            tier is "comfortable" or "large" ? tier : "compact",
+            language is "zh" or "en" ? language : "system");
 }

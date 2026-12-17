@@ -47,7 +47,7 @@ kind = "container"
 status = "active"
 style.metrics = ["min_window_width", "min_window_height"]
 a11y.name = "Sqarvo 主窗口"
-platform_notes.windows = "WPF 原生窗口，AutomationId 为 shell.window。启动只读 v2 显示偏好，关闭路径统一。几何恢复及会话关闭守卫待接入。"
+platform_notes.windows = "WPF 原生窗口，AutomationId 为 shell.window。窗口加载后异步启动所属服务，退出等待回收。v2 显示与侧栏偏好按原始快照保护，显式启动参数不回写。几何恢复及事务关闭守卫待接入。"
 impl_notes = [
   "最小尺寸由 window_size::relayout 算出后交给 set_size_request，GTK 转成 toplevel 的最小尺寸（Wayland 走 xdg_toplevel.set_min_size，X11 走 WM normal hints）。",
   "位置不恢复是平台事实：GTK4 没有读写 toplevel 位置的 API，window_x / window_y 照常写入与校验但不拿来挪窗口（blocked 的替代口径见 README「同步」一节）。",
@@ -143,6 +143,7 @@ evidence = "tests/ui/linux/results/run.cmSUm8oW/report.json：SQLite 实际库�
 
 [[component]]
 id = "shell.menu"
+platform_notes.windows = "WPF 采用系统标题栏与原生 Menu，文件和视图按已接通能力提供命令。语言原位切换。"
 parent = "shell"
 display_name = "主菜单"
 kind = "control"
@@ -737,6 +738,7 @@ evidence = "§1.5 三档之一；--theme dark 与菜单同一落点"
 
 [[component]]
 id = "shell.density"
+platform_notes.windows = "视图菜单和键盘切换三档，当前屏逻辑工作区不足时拒绝切档。主题与语言原位更新，系统高对比度优先。"
 parent = "shell"
 display_name = "界面密度档（紧凑 / 舒适 / 大）"
 kind = "container"
@@ -894,6 +896,7 @@ evidence = "test_18_unbound_query.py：Objects 单页失连回到恢复页，存
 
 [[component]]
 id = "shell.error.retry"
+platform_notes.windows = "本地服务启动失败后可显式重试，关闭期间拒绝再次启动。"
 parent = "shell.error"
 display_name = "「重试」/「重新连接」"
 kind = "control"

@@ -1,7 +1,7 @@
 # Sqarvo Windows 开发与验证
 
-Windows 处于 Rewriting。当前窗口用于启动与控件验证，数据库流程通过单独的
-集成测试访问同一正式服务。历史实现和实验不参与构建。架构见
+Windows 处于 Rewriting。主窗口异步启动同目录正式服务，校验协议与版本，
+关窗等待所属实例回收。历史实现和实验不参与构建。架构见
 [ADR 0059](../../docs/decisions/0059-windows-wpf.md)。
 
 ## 工具与构建
@@ -10,11 +10,12 @@ Windows 11 x64、MSVC x64 构建工具与 Windows SDK、Rust stable MSVC、
 Python 3.11+、本目录 global.json 指定的 .NET SDK。Python 用于构建期资源生成，
 运行时不加载 Python。使用仓库根的 VERSION，程序集信息版本保留全部分段。
 
-启动只读 `%LOCALAPPDATA%\Sqarvo\window.json` 的 v2 显示字段。可指定
+正常启动恢复 `%LOCALAPPDATA%\Sqarvo\window.json` 的 v2 显示与侧栏偏好。
+正常退出只在原文件没有变化时保存，保留未知字段。显式启动参数不回写。可指定
 `--theme=dark|light|system`、`--lang=zh|en|system` 和
 `--qa-tier=compact|comfortable|large`。三项均有效时跳过配置读取。
 系统语言为中文时使用中文，其余使用英语。WPF 10 对 Fluent 主题的代码设置入口
-标记了 WPF0001，当前只在创建首个窗口前使用该入口。无效或缺失的主题默认深色。
+标记了 WPF0001，局限于显示服务。无效或缺失的主题默认深色。
 
 从本目录执行。空缓存首次还原需要可信的 NuGet 源。离线源可追加
 `--configfile <NuGet.Config>`。使用非默认 SDK 时，将其目录放到当前进程 PATH

@@ -13,13 +13,13 @@
         </StackPanel.Resources>
         <ToggleButton x:Name="Navigation" AutomationProperties.AutomationId="layout.navigation"
             AutomationProperties.Name="{DynamicResource shell.layout_navigation}"
-            Content="{DynamicResource layout.navigation}" Click="ToggleNavigation" />
+            Content="{DynamicResource layout.navigation}" Checked="ToggleNavigation" Unchecked="ToggleNavigation" />
         <ToggleButton x:Name="FocusMode" AutomationProperties.AutomationId="layout.focus"
             AutomationProperties.Name="{DynamicResource shell.layout_focus}"
             ToolTip="{DynamicResource shell.layout_focus}"
-            Content="{DynamicResource layout.focus}" Click="ToggleFocus" />
+            Content="{DynamicResource layout.focus}" Checked="ToggleFocus" Unchecked="ToggleFocus" />
         <ToggleButton x:Name="Information" AutomationProperties.AutomationId="layout.inspector"
             AutomationProperties.Name="{DynamicResource shell.layout_inspector}"
-            Content="{DynamicResource layout.inspector}" Click="ToggleInspector" />
+            Content="{DynamicResource layout.inspector}" Checked="ToggleInspector" Unchecked="ToggleInspector" />
     </StackPanel>
 </UserControl>
