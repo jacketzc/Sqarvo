@@ -6,6 +6,7 @@ public sealed partial class TabWorkspace
 {
     public const int SessionLimit = 8;
     private readonly List<SessionLease> leases = [];
+    private readonly HashSet<Guid> exited = [];
     public int Occupied => leases.Count;
     public IReadOnlyList<SessionLease> Leases => leases.AsReadOnly();
     public Guid? Backend { get; private set; }
@@ -15,7 +16,7 @@ public sealed partial class TabWorkspace
     public void Online(Guid instance)
     {
         if (instance == Guid.Empty) throw new ArgumentException(nameof(instance));
-        if (Backend != instance) ChangeBackend(instance);
+        if (Backend != instance && !exited.Contains(instance)) ChangeBackend(instance);
     }
 
     public void Lost(Guid instance)
@@ -23,7 +24,7 @@ public sealed partial class TabWorkspace
         if (Backend == instance) ChangeBackend(null);
     }
 
-    private void ChangeBackend(Guid? next)
+    private void ChangeBackend(Guid? next, bool confirmedExit = false)
     {
         var previous = Backend;
         Backend = next;
@@ -36,12 +37,21 @@ public sealed partial class TabWorkspace
         foreach (var lease in leases)
             if (lease.Backend == previous && Invalidate(lease.Tab) is { } cancel)
                 callbacks.Add(cancel);
+        if (confirmedExit) ReleaseExited(previous.Value);
         foreach (var cancel in callbacks) cancel();
     }
 
+    /// <summary>Process exit is final. Unlike Lost, it forbids even a reentrant handshake.</summary>
     public void Exited(Guid instance)
     {
-        Lost(instance);
+        if (!exited.Add(instance)) return;
+        if (Backend == instance) ChangeBackend(null, confirmedExit: true);
+        else ReleaseExited(instance);
+    }
+
+    private void ReleaseExited(Guid instance)
+    {
+        browseSessions.RemoveWhere(b => b.Backend == instance);
         foreach (var lease in leases.Where(l => l.Backend == instance).ToArray())
             Release(lease);
     }
@@ -125,7 +135,9 @@ public sealed partial class TabWorkspace
         if (string.IsNullOrWhiteSpace(identity.ConnectionId) || string.IsNullOrWhiteSpace(identity.SessionId) ||
             leases.Any(l => l.Backend == lease.Backend && (l.Identity?.ConnectionId == identity.ConnectionId ||
                 l.Identity?.SessionId == identity.SessionId)) ||
-            lease.Excludes(identity.SessionId) || Browsing.Contains(identity.SessionId))
+            lease.Excludes(identity.SessionId) ||
+            browseSessions.Any(b => b.Backend == lease.Backend &&
+                (b.SessionId == identity.SessionId || b.ConnectionId == identity.ConnectionId)))
         {
             // No safe disconnect handle. Keep the reservation until release is proven.
             if (lease.Phase == LeasePhase.Connecting) lease.Tab.Binding = BindingState.Failed;

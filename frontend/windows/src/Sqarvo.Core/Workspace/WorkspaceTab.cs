@@ -16,6 +16,19 @@ public sealed record DataObject(ConnectionTarget Target, string Kind, string Nam
 /// <summary>Null selection clears navigation. A selected but lost session blocks fallback.</summary>
 public sealed record NavigationTarget(ConnectionTarget Target, string? BrowseSessionId);
 
+/// <summary>
+/// One live browse session. Retain this instance through Disconnect so a stale receipt cannot
+/// remove a later registration that reused the same IDs. Navigation alone supplies only SessionId.
+/// </summary>
+public sealed class BrowseRegistration
+{
+    internal BrowseRegistration(Guid backend, string sessionId) => (Backend, SessionId) = (backend, sessionId);
+
+    public Guid Backend { get; }
+    public string SessionId { get; }
+    public string? ConnectionId { get; internal set; }
+}
+
 internal readonly record struct BrowseSessions(string? Navigation, string? Objects)
 {
     public bool Contains(string sessionId) => sessionId == Navigation || sessionId == Objects;

@@ -14,6 +14,8 @@ public sealed partial class TabWorkspace
 {
     private readonly List<WorkspaceTab> pages = [];
     private readonly List<WorkspaceTab> history = [];
+    private readonly HashSet<BrowseRegistration> browseSessions = [];
+    private NavigationTarget? navigation, objectsScope;
     private int queryNumber;
 
     public TabWorkspace()
@@ -27,8 +29,71 @@ public sealed partial class TabWorkspace
     public IReadOnlyList<WorkspaceTab> Pages { get; }
     public WorkspaceTab Objects { get; } = new(TabKind.Objects);
     public WorkspaceTab Active { get; private set; }
-    public NavigationTarget? Navigation { get; set; }
-    public NavigationTarget? ObjectsScope { get; set; }
+    public NavigationTarget? Navigation
+    {
+        get => navigation;
+        set => navigation = ObserveBrowse(value);
+    }
+
+    public NavigationTarget? ObjectsScope
+    {
+        get => objectsScope;
+        set => objectsScope = ObserveBrowse(value);
+    }
+
+    private NavigationTarget? ObserveBrowse(NavigationTarget? selection)
+    {
+        if (selection?.BrowseSessionId is not { } id) return selection;
+        if (Backend is { } backend && TrackBrowse(backend, id, null) != null) return selection;
+        return selection with { BrowseSessionId = null };
+    }
+
+    /// <summary>Capture an automatically observed registration before requesting its release.</summary>
+    public BrowseRegistration? FindBrowseSession(Guid instance, string sessionId) =>
+        browseSessions.FirstOrDefault(b => b.Backend == instance && b.SessionId == sessionId);
+
+    /// <summary>
+    /// Register both IDs on browse Connect before publishing the session. Returns null on stale
+    /// backend or ownership conflict. Clearing navigation or losing transport never frees the IDs.
+    /// </summary>
+    public BrowseRegistration? RegisterBrowseSession(Guid instance, SessionIdentity identity) =>
+        instance == Backend && !string.IsNullOrWhiteSpace(identity.ConnectionId)
+            ? TrackBrowse(instance, identity.SessionId, identity.ConnectionId) : null;
+
+    private BrowseRegistration? TrackBrowse(Guid instance, string sessionId, string? connectionId)
+    {
+        if (string.IsNullOrWhiteSpace(sessionId) ||
+            leases.Any(l => l.Backend == instance && l.Identity is { } owned &&
+                (owned.SessionId == sessionId || owned.ConnectionId == connectionId))) return null;
+
+        var registration = FindBrowseSession(instance, sessionId);
+        if (connectionId != null &&
+            (registration?.ConnectionId is { } existing && existing != connectionId ||
+             browseSessions.Any(b => b.Backend == instance && b != registration && b.ConnectionId == connectionId)))
+            return null;
+
+        if (registration == null)
+        {
+            registration = new(instance, sessionId);
+            browseSessions.Add(registration);
+        }
+        registration.ConnectionId ??= connectionId;
+        return registration;
+    }
+
+    /// <summary>Only after confirmed release. Preserve logical selection as unavailable.</summary>
+    public bool ConfirmBrowseReleased(BrowseRegistration registration)
+    {
+        if (!browseSessions.Remove(registration)) return false;
+        if (Backend == registration.Backend)
+        {
+            if (Navigation?.BrowseSessionId == registration.SessionId)
+                Navigation = Navigation with { BrowseSessionId = null };
+            if (ObjectsScope?.BrowseSessionId == registration.SessionId)
+                ObjectsScope = ObjectsScope with { BrowseSessionId = null };
+        }
+        return true;
+    }
 
     public bool Activate(WorkspaceTab tab)
     {

@@ -18,6 +18,13 @@ internal static class WorkspaceChecks
         BrowseBinding();
         BrowseRebinding();
         BrowseReconnect();
+        InheritedBrowseAfterClear();
+        ReconnectAfterClear();
+        BrowseLifecycle();
+        BrowseBackendIsolation();
+        LateBrowseReceipt();
+        ExitReentry();
+        ReplacementDuringExit();
         QueryTransaction();
         DataTransaction();
         UnknownTransaction();
@@ -303,6 +310,152 @@ internal static class WorkspaceChecks
         Check(w.Reconnect(tab) == Allowed);
         w.Navigation = w.ObjectsScope = null;
         RejectBrowse(w, tab, A, "scope-a");
+    }
+
+    private static void InheritedBrowseAfterClear()
+    {
+        var w = Ready();
+        w.Navigation = new(A, "browse-a");
+        var source = Open(w);
+        Connect(w, source, "x", A);
+        w.Navigation = null;
+        var inherited = Open(w);
+        var lease = inherited.Lease!;
+        Check(!w.Connected(lease, new("browse-connection", "browse-a"), A));
+        Check(w.CanExecute(inherited, "x") != Allowed && w.RequestClose(inherited) == Allowed);
+        Check(lease.Identity == null && source.Session?.SessionId == "x" && w.Occupied == 2);
+    }
+
+    private static void ReconnectAfterClear()
+    {
+        var w = Ready();
+        w.Navigation = new(A, "browse-a");
+        var tab = Open(w);
+        Connect(w, tab, "x", A);
+        w.Navigation = null;
+        Check(w.Disconnect(tab.Lease!) && w.ConfirmReleased(tab.Lease!));
+        Check(w.Reconnect(tab) == Allowed);
+        RejectBrowse(w, tab, A, "browse-a");
+    }
+
+    private static void BrowseLifecycle()
+    {
+        var w = Ready();
+        var backend = w.Backend!.Value;
+        var identity = new SessionIdentity("browse-connection", "browse-a");
+        w.ObjectsScope = new(A, identity.SessionId);
+        w.ObjectsScope = null;
+        var observed = w.FindBrowseSession(backend, identity.SessionId);
+        Check(observed != null && observed.ConnectionId == null);
+        var registration = w.RegisterBrowseSession(backend, identity)!;
+        Check(registration == observed && registration.ConnectionId == identity.ConnectionId);
+        Check(w.RegisterBrowseSession(backend, identity) == registration && w.Occupied == 0);
+        Check(w.RegisterBrowseSession(backend, new("other", identity.SessionId)) == null);
+        Check(w.RegisterBrowseSession(backend, new(identity.ConnectionId, "other")) == null);
+
+        var tab = Open(w);
+        Check(w.Bind(tab, A) == Allowed);
+        var lease = tab.Lease!;
+        Check(!w.Connected(lease, new(identity.ConnectionId, "different"), A));
+        Check(lease.Identity == null && w.ConfirmReleased(lease));
+        w.Navigation = new(A, identity.SessionId);
+        var captured = w.CaptureTarget();
+        Check(w.ConfirmBrowseReleased(registration));
+        Check(w.CaptureTarget().Status == Unavailable && w.NewQuery(captured) == Stale);
+        var replacement = w.RegisterBrowseSession(backend, identity)!;
+        Check(replacement != registration && !w.ConfirmBrowseReleased(registration));
+        Check(w.FindBrowseSession(backend, identity.SessionId) == replacement);
+        Check(w.ConfirmBrowseReleased(replacement));
+        Check(w.Bind(tab, A) == Allowed && w.Connected(tab.Lease!, identity, A));
+        Check(w.RegisterBrowseSession(backend, identity) == null && w.CanExecute(tab, "x") == Allowed);
+    }
+
+    private static void BrowseBackendIsolation()
+    {
+        var w = Ready();
+        var old = w.Backend!.Value;
+        var identity = new SessionIdentity("c", "s");
+        var registered = w.RegisterBrowseSession(old, identity)!;
+        w.Lost(old);
+        w.Online(old);
+        var tab = Open(w);
+        Check(w.Bind(tab, A) == Allowed);
+        Check(!w.Connected(tab.Lease!, new("other", "s"), A) && tab.Lease!.Identity == null);
+        var next = Guid.NewGuid();
+        w.Online(next);
+        Check(w.RegisterBrowseSession(old, identity) == null);
+        var current = w.RegisterBrowseSession(next, identity)!;
+        w.Navigation = new(A, "s");
+        w.Exited(old);
+        Check(!w.ConfirmBrowseReleased(registered) && w.FindBrowseSession(old, "s") == null);
+        Check(w.FindBrowseSession(next, "s") == current && w.CaptureTarget().Status == Allowed);
+        Check(w.ConfirmBrowseReleased(current) && w.CaptureTarget().Status == Unavailable);
+    }
+
+    private static void LateBrowseReceipt()
+    {
+        var w = Ready();
+        var old = w.Backend!.Value;
+        var identity = new SessionIdentity("browse", "catalog");
+        var oldBrowse = w.RegisterBrowseSession(old, identity)!;
+        var tab = Open(w);
+        Check(w.Bind(tab, A) == Allowed);
+        var pending = tab.Lease!;
+        var next = Guid.NewGuid();
+        w.Online(next);
+        var newBrowse = w.RegisterBrowseSession(next, identity)!;
+        w.ObjectsScope = new(A, identity.SessionId);
+        Check(!w.Connected(pending, new(identity.ConnectionId, "late"), A));
+        Check(pending.Identity == null && pending.Phase == LeasePhase.Releasing);
+        Check(w.ConfirmBrowseReleased(oldBrowse) && w.FindBrowseSession(next, "catalog") == newBrowse);
+        Check(w.ObjectsScope?.BrowseSessionId == "catalog" && w.ConfirmBrowseReleased(newBrowse));
+        Check(w.ObjectsScope?.BrowseSessionId == null);
+    }
+
+    private static void ExitReentry()
+    {
+        var w = Ready();
+        var old = w.Backend!.Value;
+        var draft = Open(w);
+        var running = Open(w);
+        Check(w.Bind(running, A) == Allowed);
+        Connect(w, running, "x", A);
+        var run = w.BeginExecution(running, "sent")!;
+        Check(w.Dispatch(run));
+        CommandStatus? bind = null;
+        using var callback = run.Cancellation.Register(() =>
+        {
+            w.Online(old);
+            bind = w.Bind(draft, B);
+        });
+        w.Exited(old);
+        Check(bind == Offline && w.Backend == null && w.CaptureTarget().Status == Offline);
+        Check(draft.Binding == BindingState.Unbound && draft.Lease == null && draft.PendingTarget == null);
+        Check(w.Occupied == 0 && running.Binding == BindingState.Disconnected);
+        Check(run.Cancellation.IsCancellationRequested && !run.Lease.CancellationFailed);
+        w.Online(old);
+        Check(w.Backend == null);
+    }
+
+    private static void ReplacementDuringExit()
+    {
+        var w = OpenDraftWithSession();
+        var old = w.Backend!.Value;
+        var next = Guid.NewGuid();
+        var tab = w.Active;
+        var run = w.BeginExecution(tab, "x")!;
+        var pending = Open(w).Lease!;
+        using var callback = run.Cancellation.Register(() =>
+        {
+            w.Exited(old);
+            w.Online(next);
+            w.Online(old);
+            if (w.Reconnect(tab) == Allowed) Connect(w, tab, "new", A);
+        });
+        w.Exited(old);
+        Check(!run.Lease.CancellationFailed && pending.Cancellation.IsCancellationRequested);
+        Check(w.Backend == next && w.Occupied == 1 && tab.Session?.SessionId == "new");
+        Check(tab.Lease?.Backend == next && w.CanExecute(tab, "x") == Allowed);
     }
 
     private static void QueryTransaction()
