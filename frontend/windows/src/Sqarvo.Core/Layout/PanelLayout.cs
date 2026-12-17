@@ -2,6 +2,9 @@ namespace Sqarvo.Core.Layout;
 
 public enum Side { Navigation, Inspector }
 
+public sealed record PanelPreferences(bool Navigation = true, bool Inspector = true,
+    double? NavigationWidth = null, double? InspectorWidth = null);
+
 public readonly record struct PanelRange(double Minimum, double Default, double Maximum)
 {
     public double Clamp(double value) => Math.Clamp(value, Minimum, Maximum);
@@ -34,6 +37,33 @@ public sealed class PanelLayout
     private readonly PanelState[] panels = [new(), new()];
     private Side? priority;
     public bool Focus { get; set; }
+
+    // Persist only explicit choices. Widths in the v2 format are compact logical units.
+    public PanelPreferences Capture(double scale)
+    {
+        if (!double.IsFinite(scale) || scale <= 0) throw new ArgumentOutOfRangeException(nameof(scale));
+        double? Width(PanelState panel) => panel.Preferred is double value
+            ? Math.Round(value / scale, MidpointRounding.AwayFromZero) : null;
+        return new(panels[0].Shown, panels[1].Shown, Width(panels[0]), Width(panels[1]));
+    }
+
+    public void Restore(PanelPreferences saved, double scale)
+    {
+        if (!double.IsFinite(scale) || scale <= 0) throw new ArgumentOutOfRangeException(nameof(scale));
+        Reset();
+        panels[0].Shown = saved.Navigation;
+        panels[1].Shown = saved.Inspector;
+        panels[0].Preferred = saved.NavigationWidth * scale;
+        panels[1].Preferred = saved.InspectorWidth * scale;
+    }
+
+    public void ChangeDensity(double from, double to)
+    {
+        var normalized = Capture(from);
+        if (!double.IsFinite(to) || to <= 0) throw new ArgumentOutOfRangeException(nameof(to));
+        panels[0].Preferred = normalized.NavigationWidth * to;
+        panels[1].Preferred = normalized.InspectorWidth * to;
+    }
 
     public void Reset()
     {

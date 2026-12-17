@@ -18,6 +18,21 @@ internal static class PreferenceChecks
         string path = Path.Combine(folder.FullName, "window.json");
         try
         {
+            var saved = new PanelPreferences(false, true, 280, 304);
+            var initial = await WindowSettings.OpenAsync(path);
+            if (!await initial.SaveAsync(selected, saved)) throw new InvalidOperationException("First save");
+            var reopened = await WindowSettings.OpenAsync(path);
+            if (reopened.Panels != saved || await DisplayReader.ReadAsync(path) != selected)
+                throw new InvalidOperationException("Round trip");
+            await File.WriteAllTextAsync(path, """{"version":2,"other":true}""");
+            if (await reopened.SaveAsync(selected, saved)) throw new InvalidOperationException("Concurrent change");
+            var extended = await WindowSettings.OpenAsync(path);
+            if (!await extended.SaveAsync(selected, saved) || !(await File.ReadAllTextAsync(path)).Contains("\"other\":true"))
+                throw new InvalidOperationException("Unknown fields lost");
+            await File.WriteAllTextAsync(path, """{"version":3}""");
+            if (await (await WindowSettings.OpenAsync(path)).SaveAsync(selected, saved))
+                throw new InvalidOperationException("Unknown version overwritten");
+            File.Delete(path);
             if (await DisplayReader.ReadAsync(path) != new DisplayPreferences())
                 throw new InvalidOperationException("Missing display preferences");
             foreach (var invalid in new[] { "{", "null", "[]", "{\"version\":3,\"theme\":\"light\"}",

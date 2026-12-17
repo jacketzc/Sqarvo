@@ -1,5 +1,6 @@
 # shell.window: discover the application's own window, then request normal close.
-param([Parameter(Mandatory)][string]$Exe, [switch]$IsolatedDesktop)
+param([Parameter(Mandatory)][string]$Exe, [switch]$IsolatedDesktop, [switch]$Workspace,
+    [switch]$MissingService)
 $ErrorActionPreference = 'Stop'
 $timer = [Diagnostics.Stopwatch]::StartNew()
 $root = Join-Path ([IO.Path]::GetTempPath()) ("sqarvo-uia-" + [guid]::NewGuid())
@@ -17,9 +18,54 @@ function Wait-MainWindow($process) {
     }
     throw 'Window unavailable'
 }
+function Assert-UnusedProfile {
+    $local = [Environment]::GetFolderPath('LocalApplicationData')
+    $roaming = [Environment]::GetFolderPath('ApplicationData')
+    if (!$local -or !$roaming) { throw 'Known folders unavailable' }
+    $config = Join-Path $roaming 'sqarvo\Sqarvo\config'
+    foreach ($file in @("$config\connections.json", "$config\mcp.json",
+        "$config\Sqarvo\connections.json", "$local\Sqarvo\connections.json")) {
+        if (Test-Path -LiteralPath $file) { throw 'Profile already in use' }
+    }
+    if ((Test-Path -LiteralPath $config) -and
+        (Get-ChildItem -LiteralPath $config -Force -Filter 'connections.json.tmp-*')) {
+        throw 'Interrupted profile write'
+    }
+}
+function Find-Control($id) {
+    $condition = New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::AutomationIdProperty, $id)
+    $limit = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        $control = $window.FindFirst([Windows.Automation.TreeScope]::Descendants, $condition)
+        if ($control) { return $control }
+        Start-Sleep -Milliseconds 100
+    } while ($limit.Elapsed.TotalSeconds -lt 20 -and !$process.HasExited)
+    throw "Missing $id"
+}
+# shell.layout, shell.toolbar.layout: assert visible-panel semantics using TogglePattern.
+function Test-Panels {
+    $case.step = 'focus and restore'
+    $case.expected = 'both sidebars hidden in focus, requested sidebar restored'
+    $nav = Find-Control 'layout.navigation'
+    $focus = Find-Control 'layout.focus'
+    $info = Find-Control 'layout.inspector'
+    foreach ($control in @($nav,$focus,$info)) {
+        if (!$control.Current.Name) { throw 'Unnamed layout command' }
+    }
+    $pattern = [Windows.Automation.TogglePattern]::Pattern
+    $toggle = $focus.GetCurrentPattern($pattern)
+    $toggle.Toggle()
+    if ($toggle.Current.ToggleState -ne 'On' -or $nav.GetCurrentPattern($pattern).Current.ToggleState -ne 'Off' -or
+        $info.GetCurrentPattern($pattern).Current.ToggleState -ne 'Off') { throw 'Focus state' }
+    $nav.GetCurrentPattern($pattern).Toggle()
+    if ($toggle.Current.ToggleState -ne 'Off' -or $nav.GetCurrentPattern($pattern).Current.ToggleState -ne 'On') {
+        throw 'Navigation request'
+    }
+}
 try {
     if ($IsolatedDesktop -and [Environment]::UserInteractive -and (Test-Path -LiteralPath $Exe -PathType Leaf) -and
         !(Get-Process -Name Sqarvo,sqarvo-backend -ErrorAction SilentlyContinue)) {
+        Assert-UnusedProfile
         Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
         $case.outcome = 'FAIL'
         $case.step = 'start'
@@ -27,6 +73,18 @@ try {
         $process = Start-Process -FilePath $Exe -WorkingDirectory $root -PassThru -ArgumentList @(
             '--theme=dark', '--lang=zh', '--qa-tier=compact')
         $window = Wait-MainWindow $process
+        if ($Workspace) {
+            Test-Panels
+            $case.step = 'companion'
+            if ($MissingService) {
+                $case.expected = 'startup failure and retry available'
+                $null = Find-Control 'shell.error.retry'
+            } else {
+                $case.expected = 'authenticated service ready'
+                $null = Find-Control 'objects.page'
+                if (!(Get-Process -Name sqarvo-backend -ErrorAction SilentlyContinue)) { throw 'No service' }
+            }
+        }
         $case.step = 'close'
         $case.expected = 'exit 0 without companion'
         $window.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern).Close()

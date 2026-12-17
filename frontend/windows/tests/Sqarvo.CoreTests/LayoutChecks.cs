@@ -8,6 +8,16 @@ internal static class LayoutChecks
 
     public static void Run()
     {
+        var preferences = new PanelPreferences(false, true, 280, 304);
+        var restored = new PanelLayout();
+        restored.Restore(preferences, 1.25);
+        Equal(restored.Arrange(1300, Metrics), 0, 914, 380);
+        restored.Focus = true;
+        Equal(restored.Arrange(700, Metrics), 0, 700, 0);
+        if (restored.Capture(1.25) != preferences)
+            throw new InvalidOperationException("Focus overwrote saved panel state");
+        restored.Restore(preferences, 1);
+        Equal(restored.Arrange(1200, Metrics), 0, 890, 304);
         var layout = new PanelLayout();
         var frame = layout.Arrange(1152, Metrics);
         Equal(frame, 260, 600, 280);

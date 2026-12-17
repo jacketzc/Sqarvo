@@ -981,7 +981,7 @@ parent = "shell"
 display_name = "窗口三栏布局"
 kind = "container"
 status = "active"
-platform_notes.windows = "Core 的 PanelLayout 已验证自动折叠、恢复余量、临时优先、专注和拖动分配。WPF 三栏及偏好写回待接入。"
+platform_notes.windows = "WPF WorkspacePanels 由 PanelLayout 求解三栏，支持自动折叠、恢复余量、临时优先、专注、分隔条拖动和双击复位。只保存主动显隐与归一化首选宽度。"
 native_control = "gtk:GtkPaned"
 style.metrics = ["workspace_target_width", "workspace_target_height", "panel_handle", "panel_recovery", "sidebar_width", "sidebar_min", "sidebar_max", "inspector_width", "inspector_min", "inspector_max"]
 style.tokens = ["window_bg_color", "sqarvo_separator"]
@@ -1013,6 +1013,7 @@ evidence = "test_10_layout.py 自动折叠恢复、两侧拖拽及双击、偏�
 [[component]]
 id = "shell.toolbar.layout"
 parent = "shell.toolbar"
+platform_notes.windows = "布局命令依次使用原生 ToggleButton 和对应生成字形，选中态取自实际分配结果。"
 display_name = "导航、专注模式、信息面板"
 kind = "control"
 status = "active"

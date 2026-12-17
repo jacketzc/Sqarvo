@@ -1,0 +1,25 @@
+<UserControl x:Class="Sqarvo.Desktop.Views.LayoutCommands"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    AutomationProperties.Name="{DynamicResource shell.layout_operations}">
+    <StackPanel Orientation="Horizontal">
+        <StackPanel.Resources>
+            <Style TargetType="ToggleButton" BasedOn="{StaticResource {x:Type ToggleButton}}">
+                <Setter Property="MinWidth" Value="{DynamicResource min_target}" />
+                <Setter Property="MinHeight" Value="{DynamicResource min_target}" />
+                <Setter Property="Height" Value="{DynamicResource toolbar_button_height}" />
+                <Setter Property="Margin" Value="{DynamicResource gap_xxs_end}" />
+            </Style>
+        </StackPanel.Resources>
+        <ToggleButton x:Name="Navigation" AutomationProperties.AutomationId="layout.navigation"
+            AutomationProperties.Name="{DynamicResource shell.layout_navigation}"
+            Content="{DynamicResource layout.navigation}" Click="ToggleNavigation" />
+        <ToggleButton x:Name="FocusMode" AutomationProperties.AutomationId="layout.focus"
+            AutomationProperties.Name="{DynamicResource shell.layout_focus}"
+            ToolTip="{DynamicResource shell.layout_focus}"
+            Content="{DynamicResource layout.focus}" Click="ToggleFocus" />
+        <ToggleButton x:Name="Information" AutomationProperties.AutomationId="layout.inspector"
+            AutomationProperties.Name="{DynamicResource shell.layout_inspector}"
+            Content="{DynamicResource layout.inspector}" Click="ToggleInspector" />
+    </StackPanel>
+</UserControl>
