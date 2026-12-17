@@ -13,6 +13,15 @@ internal static class WorkspaceChecks
         Rebinding();
         Capacity();
         FailureIsolation();
+        ReentrantLoss();
+        ThrowingCancellation();
+        BrowseBinding();
+        BrowseRebinding();
+        BrowseReconnect();
+        QueryTransaction();
+        DataTransaction();
+        UnknownTransaction();
+        ReconnectDuringLoss();
         Closing();
         Console.WriteLine("PASS workspace targets, tabs, session ownership, cancellation, receipts and guards");
     }
@@ -199,6 +208,170 @@ internal static class WorkspaceChecks
         Check(w.Bind(tab, A) == Allowed);
         Connect(w, tab, "a", A);
         return w;
+    }
+
+    private static void ReentrantLoss()
+    {
+        var w = OpenDraftWithSession();
+        var backend = w.Backend!.Value;
+        var first = w.BeginExecution(w.Active, "first")!;
+        var second = Open(w);
+        Connect(w, second, "second", A);
+        var prepared = w.BeginExecution(second, "prepared")!;
+        var third = Open(w);
+        Connect(w, third, "third", A);
+        var sent = w.BeginExecution(third, "sent")!;
+        Check(w.Dispatch(sent));
+        var connecting = Open(w).Lease!;
+        bool called = false, dispatched = false, settled = false, late = false, invalidated = false;
+        using var registration = first.Cancellation.Register(() =>
+        {
+            called = true;
+            invalidated = w.Backend == null && second.Session == null && third.Session == null &&
+                connecting.Phase == LeasePhase.Cancelling;
+            dispatched = w.Dispatch(prepared);
+            settled = w.Settle(prepared, QueryOutcome.Success);
+            late = w.Settle(sent, QueryOutcome.Success);
+            w.Online(backend);
+        });
+        w.Lost(backend);
+        Check(called && !dispatched && !settled && !late && invalidated);
+        Check(second.Outcome == QueryOutcome.NotSent && third.Outcome == QueryOutcome.Unknown);
+        Check(prepared.Cancellation.IsCancellationRequested && sent.Cancellation.IsCancellationRequested);
+        Check(connecting.Cancellation.IsCancellationRequested && !w.Dispatch(prepared));
+        Check(!w.Connected(connecting, new("late", "late"), A) && w.Occupied == 4);
+    }
+
+    private static void ThrowingCancellation()
+    {
+        var w = OpenDraftWithSession();
+        var backend = w.Backend!.Value;
+        var first = w.BeginExecution(w.Active, "first")!;
+        var other = Open(w);
+        Connect(w, other, "other", A);
+        var last = w.BeginExecution(other, "last")!;
+        var pending = Open(w).Lease!;
+        Check(w.Dispatch(last));
+        using var one = first.Cancellation.Register(() => throw new InvalidOperationException());
+        using var two = pending.Cancellation.Register(() => throw new InvalidOperationException());
+        w.Lost(backend);
+        w.Online(Guid.NewGuid());
+        Check(first.Lease.CancellationFailed && pending.CancellationFailed && !last.Lease.CancellationFailed);
+        Check(pending.Cancellation.IsCancellationRequested && last.Cancellation.IsCancellationRequested);
+        Check(!w.Settle(last, QueryOutcome.Success) && other.Outcome == QueryOutcome.Unknown);
+        Check(w.CanExecute(other, "again") != Allowed && w.Occupied == 3);
+        w.Exited(backend);
+        Check(w.Occupied == 0 && w.Reconnect(other) == Allowed);
+    }
+
+    private static void RejectBrowse(TabWorkspace w, WorkspaceTab tab, ConnectionTarget target, string id)
+    {
+        var lease = tab.Lease!;
+        Check(!w.Connected(lease, new("c-" + id, id), target));
+        Check(lease.Identity == null && tab.Session == null && w.CanExecute(tab, "x") != Allowed);
+        Check(w.RequestClose(tab) == Allowed && lease.Identity == null && w.Occupied == 1);
+    }
+
+    private static void BrowseBinding()
+    {
+        var w = Ready();
+        var tab = Open(w);
+        w.Navigation = new(B, "browse-b");
+        Check(w.Bind(tab, B) == Allowed);
+        w.Navigation = null;
+        RejectBrowse(w, tab, B, "browse-b");
+    }
+
+    private static void BrowseRebinding()
+    {
+        var w = OpenDraftWithSession();
+        var tab = w.Active;
+        w.Navigation = new(B, "browse-b");
+        Check(w.Bind(tab, B) == Allowed);
+        w.Navigation = null;
+        Check(w.ConfirmReleased(tab.Lease!));
+        RejectBrowse(w, tab, B, "browse-b");
+    }
+
+    private static void BrowseReconnect()
+    {
+        var w = OpenDraftWithSession();
+        var tab = w.Active;
+        Check(w.Disconnect(tab.Lease!) && w.ConfirmReleased(tab.Lease!));
+        w.Navigation = new(B, "browse-b");
+        w.ObjectsScope = new(A, "scope-a");
+        Check(w.Reconnect(tab) == Allowed);
+        w.Navigation = w.ObjectsScope = null;
+        RejectBrowse(w, tab, A, "scope-a");
+    }
+
+    private static void QueryTransaction()
+    {
+        var w = OpenDraftWithSession();
+        var tab = w.Active;
+        tab.Guards = TabGuard.Sql | TabGuard.Transaction;
+        Check(w.Disconnect(tab.Lease!) && w.ConfirmReleased(tab.Lease!) && w.Reconnect(tab) == Allowed);
+        Check(tab.HasUnconfirmedPreviousTransaction && tab.Guards == TabGuard.Sql);
+        Connect(w, tab, "new", A);
+        Check(tab.Guards == TabGuard.Sql && tab.HasUnconfirmedPreviousTransaction);
+        Check(w.CanExecute(tab, "x") == Allowed && w.Bind(tab, B) == Allowed);
+    }
+
+    private static void DataTransaction()
+    {
+        var w = Ready();
+        Check(w.OpenData(new(A, "table", "Orders")) == Allowed);
+        var tab = w.Active;
+        Connect(w, tab, "old", A);
+        tab.Guards = TabGuard.Rows | TabGuard.Transaction;
+        Check(w.Disconnect(tab.Lease!) && w.ConfirmReleased(tab.Lease!) && w.Reconnect(tab) == Allowed);
+        Connect(w, tab, "new", A);
+        Check(tab.HasUnconfirmedPreviousTransaction);
+        Check(w.RequestClose(tab) == Protected && tab.Prompt!.Guards == TabGuard.Rows);
+        Check(!w.ResolveClose(tab.Prompt!));
+        tab.Guards = TabGuard.Transaction;
+        Check(w.RequestClose(tab) == Protected && tab.Prompt!.Guards == TabGuard.Transaction);
+    }
+
+    private static void UnknownTransaction()
+    {
+        var w = OpenDraftWithSession();
+        var tab = w.Active;
+        var other = Open(w);
+        Connect(w, other, "other", A);
+        tab.Guards = TabGuard.TransactionUnknown;
+        Check(w.RequestClose(tab) == Protected);
+        var prompt = tab.Prompt!;
+        w.Exited(w.Backend!.Value);
+        Check(!w.ResolveClose(prompt, discard: true));
+        Check(tab.HasUnconfirmedPreviousTransaction && !other.HasUnconfirmedPreviousTransaction);
+        w.Online(Guid.NewGuid());
+        Check(w.Reconnect(tab) == Allowed);
+        Connect(w, tab, "new", A);
+        Check(tab.HasUnconfirmedPreviousTransaction && tab.Guards == TabGuard.None);
+        Check(w.CanExecute(tab, "x") == Allowed && w.RequestClose(tab) == Allowed);
+    }
+
+    private static void ReconnectDuringLoss()
+    {
+        var w = OpenDraftWithSession();
+        var old = w.Backend!.Value;
+        var first = w.BeginExecution(w.Active, "first")!;
+        var other = Open(w);
+        Connect(w, other, "other", A);
+        var sent = w.BeginExecution(other, "sent")!;
+        Check(w.Dispatch(sent));
+        var pending = Open(w).Lease!;
+        using var callback = first.Cancellation.Register(() =>
+        {
+            w.Exited(old);
+            w.Online(Guid.NewGuid());
+            if (w.Reconnect(other) == Allowed) Connect(w, other, "new", A);
+        });
+        w.Lost(old);
+        Check(!first.Lease.CancellationFailed && pending.Cancellation.IsCancellationRequested);
+        Check(sent.Cancellation.IsCancellationRequested && !w.Settle(sent, QueryOutcome.Success));
+        Check(other.Session?.SessionId == "new" && w.CanExecute(other, "again") == Allowed);
     }
 
     private static void Capacity()

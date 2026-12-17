@@ -9,22 +9,34 @@ public sealed partial class TabWorkspace
     public int Occupied => leases.Count;
     public IReadOnlyList<SessionLease> Leases => leases.AsReadOnly();
     public Guid? Backend { get; private set; }
+    private BrowseSessions Browsing => new(Navigation?.BrowseSessionId, ObjectsScope?.BrowseSessionId);
 
     /// <summary>Use a stable per-process identity across handshakes, never the IPC credential.</summary>
     public void Online(Guid instance)
     {
         if (instance == Guid.Empty) throw new ArgumentException(nameof(instance));
-        if (Backend is { } old && old != instance) Lost(old);
-        Backend = instance;
+        if (Backend != instance) ChangeBackend(instance);
     }
 
     public void Lost(Guid instance)
     {
-        if (Backend != instance) return;
-        Backend = null;
+        if (Backend == instance) ChangeBackend(null);
+    }
+
+    private void ChangeBackend(Guid? next)
+    {
+        var previous = Backend;
+        Backend = next;
+        if (previous == null) return;
         if (Navigation != null) Navigation = Navigation with { BrowseSessionId = null };
         if (ObjectsScope != null) ObjectsScope = ObjectsScope with { BrowseSessionId = null };
-        foreach (var lease in leases.Where(l => l.Backend == instance).ToArray()) Retire(lease.Tab);
+        // Cancel runs external callbacks synchronously. Detach every old request first,
+        // then notify only the captured operations, even if a callback reconnects a tab.
+        List<Action> callbacks = [];
+        foreach (var lease in leases)
+            if (lease.Backend == previous && Invalidate(lease.Tab) is { } cancel)
+                callbacks.Add(cancel);
+        foreach (var cancel in callbacks) cancel();
     }
 
     public void Exited(Guid instance)
@@ -47,7 +59,7 @@ public sealed partial class TabWorkspace
         if (tab.Lease is { } current)
         {
             // Reserve the existing slot for the replacement, including at the limit.
-            tab.NextBinding = target;
+            tab.NextBinding = (target, Browsing);
             tab.Binding = BindingState.Binding;
             current.Phase = LeasePhase.Releasing;
             return Allowed;
@@ -70,10 +82,11 @@ public sealed partial class TabWorkspace
         return Allowed;
     }
 
-    private void Reserve(WorkspaceTab tab, ConnectionTarget target, string? browseSessionId = null)
+    private void Reserve(WorkspaceTab tab, ConnectionTarget target, BrowseSessions deferred = default)
     {
         tab.Binding = BindingState.Binding;
-        tab.Lease = new(Backend!.Value, tab, target, browseSessionId);
+        // A rebind can wait for Disconnect while navigation and the fixed Objects scope change.
+        tab.Lease = new(Backend!.Value, tab, target, deferred, Browsing);
         leases.Add(tab.Lease);
     }
 
@@ -112,8 +125,7 @@ public sealed partial class TabWorkspace
         if (string.IsNullOrWhiteSpace(identity.ConnectionId) || string.IsNullOrWhiteSpace(identity.SessionId) ||
             leases.Any(l => l.Backend == lease.Backend && (l.Identity?.ConnectionId == identity.ConnectionId ||
                 l.Identity?.SessionId == identity.SessionId)) ||
-            lease.BrowseSessionId == identity.SessionId || Navigation?.BrowseSessionId == identity.SessionId ||
-            ObjectsScope?.BrowseSessionId == identity.SessionId)
+            lease.Excludes(identity.SessionId) || Browsing.Contains(identity.SessionId))
         {
             // No safe disconnect handle. Keep the reservation until release is proven.
             if (lease.Phase == LeasePhase.Connecting) lease.Tab.Binding = BindingState.Failed;
@@ -153,21 +165,26 @@ public sealed partial class TabWorkspace
         return true;
     }
 
-    private static void Retire(WorkspaceTab tab)
+    private static void Retire(WorkspaceTab tab) => Invalidate(tab)?.Invoke();
+
+    private static Action? Invalidate(WorkspaceTab tab)
     {
         tab.NextBinding = null;
         if (tab.Binding is BindingState.Ready or BindingState.Binding)
             tab.Binding = BindingState.Disconnected;
         var lease = tab.Lease;
-        if (lease?.Phase == LeasePhase.Connected) lease.Phase = LeasePhase.Releasing;
+        if (lease?.Phase == LeasePhase.Connected)
+        {
+            if (lease.TransactionGuards != TabGuard.None) tab.HasUnconfirmedPreviousTransaction = true;
+            lease.Phase = LeasePhase.Releasing;
+        }
         if (tab.Execution is { } run)
         {
             tab.Execution = null;
             if (run.Dispatched) tab.Outcome = QueryOutcome.Unknown;
-            run.Stop();
-            run.Finish();
+            return run.CancelAndFinish;
         }
-        if (lease?.Phase == LeasePhase.Connecting) lease.Cancel();
+        return lease?.Phase == LeasePhase.Connecting ? lease.PrepareCancel() : null;
     }
 
     /// <summary>After Cancel, cursor Close and confirmed Disconnect. Duplicate receipts are inert.</summary>
@@ -188,7 +205,7 @@ public sealed partial class TabWorkspace
         if (tab.NextBinding is { } next)
         {
             tab.NextBinding = null;
-            Reserve(tab, next);
+            Reserve(tab, next.Target, next.Excluded);
         }
     }
 }

@@ -67,7 +67,7 @@ public sealed partial class TabWorkspace
         if (captured != CaptureTarget()) return Stale;
         if (captured.Status != Allowed) return captured.Status;
         if (captured.Target != null && Occupied >= SessionLimit) return Limit;
-        Append(new(TabKind.Query, ++queryNumber), captured.Target, captured.BrowseSessionId);
+        Append(new(TabKind.Query, ++queryNumber), captured.Target);
         return Allowed;
     }
 
@@ -83,14 +83,14 @@ public sealed partial class TabWorkspace
         }
         if (Backend == null) return Offline;
         if (Occupied >= SessionLimit) return Limit;
-        Append(new(TabKind.Data, data: data), data.Target, Navigation?.BrowseSessionId ?? ObjectsScope?.BrowseSessionId);
+        Append(new(TabKind.Data, data: data), data.Target);
         return Allowed;
     }
 
-    private void Append(WorkspaceTab page, ConnectionTarget? target, string? browseSessionId)
+    private void Append(WorkspaceTab page, ConnectionTarget? target)
     {
         pages.Add(page);
-        if (target != null) Reserve(page, target, browseSessionId);
+        if (target != null) Reserve(page, target);
         Activate(page);
     }
 

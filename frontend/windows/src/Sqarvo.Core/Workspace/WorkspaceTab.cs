@@ -16,6 +16,11 @@ public sealed record DataObject(ConnectionTarget Target, string Kind, string Nam
 /// <summary>Null selection clears navigation. A selected but lost session blocks fallback.</summary>
 public sealed record NavigationTarget(ConnectionTarget Target, string? BrowseSessionId);
 
+internal readonly record struct BrowseSessions(string? Navigation, string? Objects)
+{
+    public bool Contains(string sessionId) => sessionId == Navigation || sessionId == Objects;
+}
+
 public enum CommandStatus
 {
     Allowed, Offline, FixedPage, SelectConnection, Unavailable, Stale, Limit, Busy,
@@ -38,6 +43,9 @@ public enum QueryOutcome { NotSent, Success, Empty, Error, Cancelled, Unknown }
 /// <summary>Identity is the page instance, never a position, caption, or connection name.</summary>
 public sealed class WorkspaceTab
 {
+    private const TabGuard TransactionFlags = TabGuard.Transaction | TabGuard.TransactionUnknown;
+    private TabGuard pageGuards;
+
     internal WorkspaceTab(TabKind kind, int queryNumber = 0, DataObject? data = null) =>
         (Kind, QueryNumber, Data) = (kind, queryNumber, data);
 
@@ -46,15 +54,30 @@ public sealed class WorkspaceTab
     public DataObject? Data { get; }
     public BindingState Binding { get; internal set; }
     public ConnectionTarget? Target { get; internal set; }
-    public ConnectionTarget? PendingTarget => NextBinding ??
+    public ConnectionTarget? PendingTarget => NextBinding?.Target ??
         (Lease?.Phase == LeasePhase.Connecting ? Lease.Requested : null);
     public SessionLease? Lease { get; internal set; }
     public SessionIdentity? Session => Lease is { Phase: LeasePhase.Connected } ? Lease.Identity : null;
     public QueryExecution? Execution { get; internal set; }
     public QueryOutcome Outcome { get; internal set; }
     public ClosePrompt? Prompt { get; internal set; }
-    public TabGuard Guards { get; set; }
-    internal ConnectionTarget? NextBinding { get; set; }
+    /// <summary>Historical warning only. It cannot cause a rollback or protect a new transaction.</summary>
+    public bool HasUnconfirmedPreviousTransaction { get; internal set; }
+
+    /// <summary>Drafts belong to the page. Only a live lease can own current transaction state.</summary>
+    public TabGuard Guards
+    {
+        get => pageGuards | (Lease is { Phase: LeasePhase.Connected } current
+            ? current.TransactionGuards : TabGuard.None);
+        set
+        {
+            pageGuards = value & ~TransactionFlags;
+            if (Lease is { Phase: LeasePhase.Connected } current)
+                current.TransactionGuards = value & TransactionFlags;
+        }
+    }
+
+    internal (ConnectionTarget Target, BrowseSessions Excluded)? NextBinding { get; set; }
 
     internal bool NeedsPrompt => Guards != TabGuard.None || Execution != null || Outcome == QueryOutcome.Unknown;
 }
@@ -82,31 +105,61 @@ public enum LeasePhase { Connecting, Connected, Cancelling, Releasing, Released 
 public sealed class SessionLease
 {
     private readonly CancellationTokenSource cancellation = new();
+    private bool pendingCancellation;
+    internal TabGuard TransactionGuards { get; set; }
 
-    internal SessionLease(Guid backend, WorkspaceTab tab, ConnectionTarget requested, string? browseSessionId)
+    internal SessionLease(Guid backend, WorkspaceTab tab, ConnectionTarget requested,
+        BrowseSessions atRequest, BrowseSessions atReservation)
     {
         Backend = backend;
         Tab = tab;
         Requested = requested;
-        BrowseSessionId = browseSessionId;
+        this.atRequest = atRequest;
+        this.atReservation = atReservation;
         Cancellation = cancellation.Token;
     }
 
-    internal string? BrowseSessionId { get; }
+    private readonly BrowseSessions atRequest, atReservation;
+    internal bool Excludes(string sessionId) => atRequest.Contains(sessionId) || atReservation.Contains(sessionId);
     public Guid Backend { get; }
     public WorkspaceTab Tab { get; }
     public ConnectionTarget Requested { get; }
     public CancellationToken Cancellation { get; }
     public SessionIdentity? Identity { get; internal set; }
     public LeasePhase Phase { get; internal set; }
+    public bool CancellationFailed { get; private set; }
 
-    internal void Cancel()
+    internal void Cancel() => PrepareCancel().Invoke();
+
+    internal Action PrepareCancel()
     {
         Phase = LeasePhase.Cancelling;
-        cancellation.Cancel();
+        pendingCancellation = true;
+        return NotifyCancellation;
     }
 
-    internal void Finish() => cancellation.Dispose();
+    private void NotifyCancellation()
+    {
+        Signal(cancellation);
+        pendingCancellation = false;
+        if (Phase == LeasePhase.Released) cancellation.Dispose();
+    }
+
+    internal void Signal(CancellationTokenSource source)
+    {
+        try { source.Cancel(); }
+        catch (AggregateException)
+        {
+            // A callback failure is not a release receipt. Keep the failure local to its lease.
+            CancellationFailed = true;
+        }
+    }
+
+    internal void Finish()
+    {
+        // A different page's callback can confirm process exit before this notification runs.
+        if (!pendingCancellation) cancellation.Dispose();
+    }
 }
 
 /// <summary>Immutable dispatch input. No SQL is queued for retry or included in ToString().</summary>
@@ -122,6 +175,11 @@ public sealed class QueryExecution
     public CancellationToken Cancellation { get; }
     public bool Dispatched { get; internal set; }
 
-    internal void Stop() => cancellation.Cancel();
+    internal void Stop() => Lease.Signal(cancellation);
+    internal void CancelAndFinish()
+    {
+        Stop();
+        Finish();
+    }
     internal void Finish() => cancellation.Dispose();
 }

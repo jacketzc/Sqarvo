@@ -12,6 +12,7 @@ public sealed partial class TabWorkspace
         if (tab.Prompt != null || tab.Execution != null ||
             tab.Lease is { Phase: not LeasePhase.Connected }) return Busy;
         if (tab.Session == null) return tab.Target == null ? SelectConnection : Disconnected;
+        if (tab.Lease?.Backend != Backend) return Disconnected;
         return string.IsNullOrWhiteSpace(sql) ? EmptySql : CheckGuards(tab);
     }
 
@@ -29,6 +30,7 @@ public sealed partial class TabWorkspace
     }
 
     private bool Current(QueryExecution request) =>
+        Backend == request.Lease.Backend &&
         request.Lease.Tab.Execution == request && request.Lease.Tab.Lease == request.Lease &&
         request.Lease.Phase == LeasePhase.Connected && leases.Contains(request.Lease);
 
