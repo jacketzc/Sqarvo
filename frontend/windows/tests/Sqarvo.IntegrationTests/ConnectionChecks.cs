@@ -1,0 +1,322 @@
+using Google.Protobuf;
+using Grpc.Core;
+using Sqarvo.Common.V1;
+using Sqarvo.Infrastructure.Connections;
+using Sqarvo.Services.V1;
+using Sqarvo.Services.V1.Profiles;
+
+internal static class ConnectionChecks
+{
+    internal static void Run()
+    {
+        CheckAsync().GetAwaiter().GetResult();
+        Console.WriteLine("PASS offline connection RPCs, five drivers, credential scope, revisions and lost receipts");
+    }
+
+    private static void Require(bool valid, string check)
+    {
+        if (!valid) throw new InvalidOperationException(check);
+    }
+
+    private static async Task ExpectAsync(string code, Func<Task> action)
+    {
+        try { await action(); }
+        catch (ConnectionFailure error)
+        {
+            Require(error.Code == code && error.InnerException == null &&
+                !error.ToString().Contains(Marker), "safe_error");
+            return;
+        }
+        throw new InvalidOperationException("expected_connection_failure");
+    }
+
+    private const string Marker = "synthetic-only-marker";
+    private const string Id = "23d6db15-848e-48e0-93f3-6bf5a6e80236";
+    private const string Reference = "sqarvo:conn/77fa74e1-99bd-4806-99ba-d4ec37629dba";
+
+    private static async Task CheckAsync()
+    {
+        foreach (var (driver, port, tls) in new[]
+        {
+            ("mysql", 3306, TlsMode.Preferred), ("mariadb", 3306, TlsMode.Preferred),
+            ("postgresql", 5432, TlsMode.VerifyFull), ("sqlserver", 1433, TlsMode.VerifyFull)
+        })
+        {
+            var wire = new Wire();
+            var client = new ConnectionClient(wire);
+            var draft = ConnectionDraft.Create(driver) with { Host = "db.example.test", Username = "demo" };
+            Require(draft.Port == port && draft.Tls == tls, "driver_defaults");
+            await using var edit = client.BeginEdit();
+            var report = await edit.TestAsync(draft, Marker, default);
+            Require(report.Reachable && wire.Store is { Secret: "", CredentialRef: "" }, "secret_lifetime");
+            Require(wire.Methods.SequenceEqual(["StoreCredential", "TestConnection", "DeleteCredential"]),
+                "test_releases_temporary_reference");
+            await ExpectAsync("credential.required", () => edit.SaveAsync(draft, "", default));
+            var saved = await edit.SaveAsync(draft with { Name = "alias" }, Marker, default);
+            Require(wire.Methods.SequenceEqual(["StoreCredential", "TestConnection", "DeleteCredential",
+                    "StoreCredential", "SaveProfile"]) &&
+                wire.Save is { AllowDuplicateTarget: true, HasExpectedRevision: false } &&
+                wire.Save.Profile.ProfileId == "" && wire.Save.Profile.FilePath == "" &&
+                wire.Test is { Host: "db.example.test", Username: "demo", Database: "", CredentialRef: Reference } &&
+                wire.Test.DriverId == driver && wire.Test.Port == port && wire.Test.TlsMode == tls, "server_create");
+            var savedParams = wire.Save!.Profile.Params.Clone();
+            Require(savedParams.CredentialRef == Replacement, "distinct_store");
+            savedParams.CredentialRef = Reference;
+            Require(savedParams.Equals(wire.Test), "same_target_test_save");
+            await ExpectAsync("connection.closed", () => edit.SaveAsync(draft, Marker, default));
+            await using var update = client.BeginEdit(saved);
+            int before = wire.Methods.Count;
+            foreach (var changed in new[] { draft with { Host = "other.test" }, draft with { Port = 1 },
+                draft with { Username = "Demo" }, draft with { DriverId = driver == "mysql" ? "mariadb" : "mysql" } })
+                await ExpectAsync("credential.required", () => update.TestAsync(changed, "", default));
+            await ExpectAsync("credential.database_changed", () =>
+                update.SaveAsync(draft with { Database = "other" }, "", default));
+            Require(wire.Methods.Count == before, "target_guard");
+            var revised = await update.SaveAsync(saved.Draft with { Name = "renamed" }, "", default);
+            Require(wire.Save is { ExpectedRevision: 1, HasExpectedRevision: true } &&
+                wire.Save.Profile.ProfileId == Id && wire.Save.Profile.Params.CredentialRef == Replacement &&
+                wire.Methods.Count == before + 1 && revised.Revision == 2, "revision_guard");
+            var first = await client.ConnectAsync(revised, default);
+            var second = await first.ReconnectAsync(default);
+            await second.DisconnectAsync(default);
+            Require(wire.Connect?.SchemaBinding is
+                { ProfileId: Id, ProfileRevision: 2, Purpose: SchemaSessionPurpose.Profile } &&
+                wire.Connect.Params.Equals(wire.Save!.Profile.Params) && first.SessionId != second.SessionId &&
+                wire.Disconnected.SequenceEqual([first.ConnectionId, second.ConnectionId]), "bound_reconnect");
+            await client.DeleteAsync(revised, default);
+            Require(wire.Delete is { ProfileId: Id, ExpectedRevision: 2 } &&
+                wire.Methods.Skip(before).SequenceEqual(["SaveProfile", "Connect", "Disconnect", "Connect",
+                    "Disconnect", "DeleteProfile"]), "profile_delete_keeps_credentials");
+        }
+
+        var file = ConnectionDraft.Create("sqlite") with { FilePath = @"C:\synthetic\sample.db", ReadOnly = true };
+        var sqlite = new Wire();
+        await using (var edit = new ConnectionClient(sqlite).BeginEdit())
+        {
+            foreach (var invalid in new[] { file with { FilePath = ":memory:" }, file with { FilePath = "" },
+                file with { FilePath = "relative.db" }, file with { DriverId = "oracle" } })
+                await ExpectAsync("config.invalid", () => edit.TestAsync(invalid, "", default));
+            await edit.TestAsync(file, "", default);
+            await edit.SaveAsync(file, "", default);
+            Require(sqlite.Methods.SequenceEqual(["TestConnection", "SaveProfile"]) &&
+                sqlite.Test is { DriverId: "sqlite", Port: 0, Database: "", Username: "", CredentialRef: "",
+                    TlsMode: TlsMode.Disabled } && sqlite.Test.Properties["read_only"] == "true" &&
+                sqlite.Test.Properties["existing_only"] == "true" &&
+                sqlite.Test.Host == file.FilePath && sqlite.Save?.Profile.FilePath == file.FilePath, "sqlite_mapping");
+        }
+        await using (var memory = new ConnectionClient(sqlite).BeginEdit())
+        {
+            await memory.TestAsync(file with { FilePath = ":memory:", ReadOnly = false }, "", default);
+            Require(!sqlite.Test!.Properties.ContainsKey("existing_only"), "memory_is_not_a_disk_file");
+        }
+
+        var server = ConnectionDraft.Create("sqlserver") with { Host = "db.test", Username = "demo" };
+        var failure = new Wire();
+        await using (var edit = new ConnectionClient(failure).BeginEdit())
+        {
+            foreach (var invalid in new[] { server with { Port = 0 }, server with { Port = 65536 },
+                server with { Tls = TlsMode.Disabled }, server with { Host = "" }, server with { Username = "" },
+                server with { DriverId = "postgresql", Tls = TlsMode.Required } })
+                await ExpectAsync("config.invalid", () => edit.TestAsync(invalid, Marker, default));
+            try { await edit.SaveAsync(server, Marker, new CancellationToken(true)); throw new InvalidOperationException(); }
+            catch (OperationCanceledException) { }
+            Require(failure.Methods.Count == 0, "invalid_or_cancelled_dispatch");
+            failure.Fail("TestConnection", "sqlserver.odbc_missing");
+            await ExpectAsync("sqlserver.odbc_missing", () => edit.TestAsync(server, Marker, default));
+        }
+        Require(failure.Methods.SequenceEqual(["StoreCredential", "TestConnection", "DeleteCredential"]),
+            "temporary_only_cleanup");
+
+        foreach (string? receipt in new string?[] { null, "profile.revision_conflict" })
+        {
+            var wire = new Wire();
+            wire.Fail("SaveProfile", receipt);
+            await using (var edit = new ConnectionClient(wire).BeginEdit())
+            {
+                await ExpectAsync(receipt ?? "connection.outcome_unknown", () => edit.SaveAsync(server, Marker, default));
+                if (receipt == null)
+                    await ExpectAsync("connection.closed", () => edit.SaveAsync(server, Marker, default));
+            }
+            Require(wire.Methods.SequenceEqual(receipt == null ? ["StoreCredential", "SaveProfile"] :
+                new[] { "StoreCredential", "SaveProfile", "DeleteCredential" }), "unknown_save_no_replay");
+        }
+
+        var lost = new Wire();
+        var rpc = new ConnectionClient(lost);
+        await using var create = rpc.BeginEdit();
+        var profile = await create.SaveAsync(server, Marker, default);
+        var active = await rpc.ConnectAsync(profile, default);
+        lost.Fail("Disconnect", null);
+        await ExpectAsync("connection.outcome_unknown", () => active.ReconnectAsync(default));
+        await ExpectAsync("connection.closed", () => active.ReconnectAsync(default));
+        Require(lost.Methods.SequenceEqual(["StoreCredential", "SaveProfile", "Connect", "Disconnect"]),
+            "lost_disconnect_no_reconnect");
+
+        await ReadAndReplaceAsync();
+        await CancellationAsync(server);
+    }
+
+    private const string Replacement = "sqarvo:conn/02143a03-62d7-4859-a321-49622f0eb0dc";
+
+    private static async Task ReadAndReplaceAsync()
+    {
+        var wire = new Wire();
+        var client = new ConnectionClient(wire);
+        var drivers = await client.ListDriversAsync(default);
+        Require(drivers.Count == 1 && drivers[0].DriverId == "mysql", "registered_drivers_only");
+        var listed = (await client.ListAsync(default)).Single();
+        var saved = await client.GetAsync(listed.Id, default);
+        wire.Source.Params.Host = "changed.example.test";
+        await using var edit = client.BeginEdit(saved);
+        await edit.TestAsync(saved.Draft, "", default);
+        Require(wire.Test is { Host: "db.test", CredentialRef: Reference }, "immutable_prefill");
+        var next = await edit.SaveAsync(saved.Draft with { Database = "other" }, Marker, default);
+        Require(wire.Save is { ExpectedRevision: 4 } && wire.Save.Profile.Params is
+            { Database: "other", CredentialRef: Replacement, TlsServerName: "tls.test" } &&
+            wire.Save.Profile.Params.Properties["connect_timeout_ms"] == "3000" &&
+            wire.Save.Profile.HasLastUsed && wire.Save.Profile.DisplayName == "display" && next.Revision == 5 &&
+            wire.Methods.SequenceEqual(["ListDrivers", "ListProfiles", "GetProfile", "TestConnection",
+                "StoreCredential", "SaveProfile"]), "edit_preserves_profile_metadata");
+        wire.Fail("Connect", Marker);
+        await ExpectAsync("connection.outcome_unknown", () => client.ConnectAsync(next, default));
+        Require(wire.Methods.Count(m => m == "Connect") == 1, "untrusted_trailer_no_replay");
+    }
+
+    private static async Task CancellationAsync(ConnectionDraft draft)
+    {
+        using var stop = new CancellationTokenSource();
+        var wire = new Wire { AfterStore = stop.Cancel };
+        await using var edit = new ConnectionClient(wire).BeginEdit();
+        try { await edit.SaveAsync(draft, Marker, stop.Token); throw new InvalidOperationException(); }
+        catch (OperationCanceledException) { }
+        Require(wire.Methods.SequenceEqual(["StoreCredential", "DeleteCredential"]) &&
+            wire.Store is { Secret: "" }, "cancel_before_publish");
+
+        using var late = new CancellationTokenSource();
+        var racing = new Wire { AfterSave = late.Cancel };
+        await using var publish = new ConnectionClient(racing).BeginEdit();
+        racing.AfterStore = () =>
+        {
+            try { _ = publish.SaveAsync(draft, "", default); }
+            catch (ConnectionFailure error) when (error.Code == "connection.busy") { return; }
+            throw new InvalidOperationException("overlapping_dispatch");
+        };
+        var committed = await publish.SaveAsync(draft, Marker, late.Token);
+        Require(late.IsCancellationRequested && committed.Id == Id &&
+            racing.Methods.SequenceEqual(["StoreCredential", "SaveProfile"]), "late_cancel_preserves_receipt");
+    }
+
+    // Only the generated unary client can reach this boundary. No channel or local service.
+    private sealed class Wire : CallInvoker
+    {
+        internal List<string> Methods { get; } = [];
+        internal List<string> Disconnected { get; } = [];
+        internal StoreCredentialRequest? Store;
+        internal ConnectionParams? Test;
+        internal SaveProfileRequest? Save;
+        internal DeleteProfileRequest? Delete;
+        internal ConnectRequest? Connect;
+        internal Action? AfterStore;
+        internal Action? AfterSave;
+        internal ConnectionProfile Source { get; } = new()
+        {
+            Name = "example", ProfileId = Id, Revision = 4, DisplayName = "display",
+            LastUsed = "2026-01-01T00:00:00Z", Params = new ConnectionParams
+            {
+                DriverId = "mysql", Host = "db.test", Port = 3306, Username = "demo", Database = "initial",
+                TlsMode = TlsMode.VerifyFull, TlsServerName = "tls.test", CredentialRef = Reference,
+                Properties = { ["connect_timeout_ms"] = "3000" }
+            }
+        };
+        private string? fail;
+        private string? code;
+
+        internal void Fail(string method, string? receipt) => (fail, code) = (method, receipt);
+
+        public override AsyncUnaryCall<TResponse> AsyncUnaryCall<TRequest, TResponse>(
+            Method<TRequest, TResponse> method, string? host, CallOptions options, TRequest request)
+        {
+            Methods.Add(method.Name);
+            Require(options.Deadline.HasValue && options.Headers == null, "bounded_authenticated_transport");
+            if (request is StoreCredentialRequest store)
+            {
+                Require(store.Secret == Marker && store.CredentialRef == "", "only_new_references");
+                Store = store;
+            }
+            else Require(!request.ToString()!.Contains(Marker), "secret_outside_store");
+
+            if (fail == method.Name)
+            {
+                var trailers = new Metadata();
+                if (code != null) trailers.Add("sqarvo-error-code", code);
+                var error = new RpcException(new Status(StatusCode.Unavailable, Marker), trailers);
+                return new(Task.FromException<TResponse>(error), Task.FromResult(new Metadata()),
+                    () => error.Status, () => trailers, () => { });
+            }
+
+            object response;
+            switch (request)
+            {
+                case Empty when method.Name == "ListDrivers":
+                    response = new ListDriversResponse { Drivers =
+                        { new DriverInfo { DriverId = "oracle" }, new DriverInfo { DriverId = "mysql" } } };
+                    break;
+                case Empty when method.Name == "ListProfiles":
+                    response = new ListProfilesResponse { Profiles = { Source }, Revision = 37 };
+                    break;
+                case GetProfileRequest { ProfileId: Id }:
+                    response = Source;
+                    break;
+                case StoreCredentialRequest:
+                    AfterStore?.Invoke();
+                    response = new StoreCredentialResponse
+                    {
+                        CredentialRef = Methods.Contains("GetProfile") || Methods.Contains("DeleteCredential")
+                            ? Replacement : Reference
+                    };
+                    break;
+                case DeleteCredentialRequest { CredentialRef: Reference }:
+                    response = new Empty();
+                    break;
+                case TestConnectionRequest test:
+                    Test = TestConnectionRequest.Parser.ParseFrom(test.ToByteArray()).Params;
+                    response = new TestConnectionResponse { Reachable = true };
+                    break;
+                case SaveProfileRequest save:
+                    Save = SaveProfileRequest.Parser.ParseFrom(save.ToByteArray());
+                    var saved = save.Profile.Clone();
+                    saved.ProfileId = Id;
+                    saved.Revision = save.ExpectedRevision + 1;
+                    AfterSave?.Invoke();
+                    response = saved;
+                    break;
+                case ConnectRequest connect:
+                    Connect = connect.Clone();
+                    response = new ConnectResponse { DriverId = connect.Params.DriverId,
+                        ConnectionId = Guid.NewGuid().ToString(), SessionId = Guid.NewGuid().ToString() };
+                    break;
+                case DisconnectRequest disconnect:
+                    Disconnected.Add(disconnect.ConnectionId);
+                    response = new Empty();
+                    break;
+                case DeleteProfileRequest delete:
+                    Delete = delete.Clone();
+                    response = new Empty();
+                    break;
+                default: throw new InvalidOperationException("unexpected_rpc");
+            }
+            return new(Task.FromResult((TResponse)response), Task.FromResult(new Metadata()),
+                () => Status.DefaultSuccess, () => new Metadata(), () => { });
+        }
+
+        public override TResponse BlockingUnaryCall<TRequest, TResponse>(Method<TRequest, TResponse> method,
+            string? host, CallOptions options, TRequest request) => throw new NotSupportedException();
+        public override AsyncServerStreamingCall<TResponse> AsyncServerStreamingCall<TRequest, TResponse>(
+            Method<TRequest, TResponse> method, string? host, CallOptions options, TRequest request) =>
+            throw new NotSupportedException();
+        public override AsyncClientStreamingCall<TRequest, TResponse> AsyncClientStreamingCall<TRequest, TResponse>(
+            Method<TRequest, TResponse> method, string? host, CallOptions options) => throw new NotSupportedException();
+        public override AsyncDuplexStreamingCall<TRequest, TResponse> AsyncDuplexStreamingCall<TRequest, TResponse>(
+            Method<TRequest, TResponse> method, string? host, CallOptions options) => throw new NotSupportedException();
+    }
+}
