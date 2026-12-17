@@ -4,7 +4,7 @@ using System.Text;
 namespace Sqarvo.Infrastructure.Sql;
 
 /// <summary>ABI v1. Only resolved statement ranges may be submitted for execution.</summary>
-internal static class Analysis
+public static class Analysis
 {
     private const string Library = "sqarvo_windows_sql_analysis.dll";
     private static readonly UTF8Encoding Utf8 = new(false, true);
@@ -77,7 +77,7 @@ internal static class Analysis
     }
 
     // Display only. Null means retain the original text without any formatting.
-    internal static string? FormatDdl(string original, string driver, string? observedMode)
+    public static string? FormatDdl(string original, string driver, string? observedMode)
     {
         try
         {

@@ -38,6 +38,7 @@ evidence = "tests/ui/linux/test_04_tree.py::test_navigation_pointer_and_filter�
 
 [[component]]
 id = "object_tree.tree"
+platform_notes.windows = "WPF TreeView 按真实元数据引用展开，导航和 Objects 分开分页。主窗口持有浏览连接；跨库上下文须另验。"
 parent = "object_tree"
 display_name = "树本体"
 kind = "container"

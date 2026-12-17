@@ -3,7 +3,7 @@
 param([Parameter(Mandatory)][string]$AnalysisDll)
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path "$PSScriptRoot/../../../../frontend/windows").Path
-$bin = "$root/src/Sqarvo.Desktop/bin/x64/Release/net10.0-windows/win-x64"
+$bin = "$root/src/Sqarvo.Desktop/bin/Release/net10.0-windows/win-x64"
 $dotnet = (Get-Command dotnet.exe).Source
 $sdk = (Get-Content -Raw "$root/global.json" | ConvertFrom-Json).sdk.version
 $csc = "$(Split-Path $dotnet)/sdk/$sdk/Roslyn/bincore/csc.dll"

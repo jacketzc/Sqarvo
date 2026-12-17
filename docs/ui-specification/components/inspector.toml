@@ -16,6 +16,7 @@ legacy_ref = "ui-behavior-contract.md §6；workspace-model.md §5（原章节�
 [[component]]
 id = "inspector"
 parent = ""
+platform_notes.windows = "WPF 只读 Inspector 通过元数据服务读取字段与原文，正式 Analysis 只处理显示副本。隐藏时取消，快照冻结，系统剪贴板仅限手动验收。"
 display_name = "信息面板"
 kind = "area"
 status = "active"

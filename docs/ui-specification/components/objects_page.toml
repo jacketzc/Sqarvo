@@ -19,6 +19,7 @@ legacy_ref = "ui-behavior-contract.md §3（原章节已退役为指针，行为
 [[component]]
 id = "objects_page"
 parent = ""
+platform_notes.windows = "WPF ObjectsPanel 仅持有当前会话的分页和筛选，原生 DataGrid 负责单选与多选。单选打开按对象身份交给工作区，数据页另随 W3 验收。"
 display_name = "Objects 固定页"
 kind = "area"
 status = "active"

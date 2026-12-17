@@ -17,7 +17,13 @@ internal static class WorkspaceMetadataChecks
         var reader = new MetadataReader(calls, sessionId);
         var root = await reader.ListNodesAsync(new(RequireNoTransaction: true), ct);
         Console.WriteLine($"SQLite root kinds: {string.Join(',', root.Nodes.Select(n => n.Reference.Kind))}");
-        var parent = root.Nodes.FirstOrDefault(n => n.Reference.Kind is MetadataKind.Schema or MetadataKind.Catalog)?.Reference;
+        var catalogs = await reader.ListNodesAsync(new(reader.CatalogRoot), ct);
+        var parent = catalogs.Nodes.Single(n => n.Reference is { Kind: MetadataKind.Catalog, Name: "main" }).Reference;
+        var views = await reader.ListNodesAsync(new(parent, Kinds: [MetadataKind.View],
+            IncludeListMetadata: true), ct);
+        if (!views.Nodes.Any(n => n.Reference.Name == "sample_view"))
+            throw new InvalidOperationException("Unexpected view category");
+        Console.WriteLine("PASS SQLite main catalog and categorized view metadata");
         var query = new NodeQuery(parent, PageSize: 1, Kinds: [MetadataKind.Table, MetadataKind.View],
             RequireNoTransaction: true);
         var objects = new List<MetadataObject>();

@@ -1,4 +1,4 @@
-using System.Reflection;
+using Sqarvo.Infrastructure.Sql;
 using Sqarvo.Infrastructure.Metadata;
 
 namespace Sqarvo.Desktop.Inspection;
@@ -9,17 +9,9 @@ internal sealed record DefinitionSnapshot(MetadataDdl Source, string? Formatted)
     internal string Display => Formatted ?? Source.Raw;
     public override string ToString() => nameof(DefinitionSnapshot);
 
-    // Infrastructure currently exposes Analysis only internally. Bind the existing implementation
-    // once, with its exact signature. This adapter can go away when FormatDdl is public.
-    private static readonly Func<string, string, string?, string?>? Format =
-        typeof(MetadataReader).Assembly.GetType("Sqarvo.Infrastructure.Sql.Analysis")?
-            .GetMethod("FormatDdl", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public,
-                [typeof(string), typeof(string), typeof(string)])?
-            .CreateDelegate<Func<string, string, string?, string?>>();
-
     internal static DefinitionSnapshot Create(MetadataDdl source, string driver)
     {
-        try { return new(source, Format?.Invoke(source.Raw, driver, null)); }
+        try { return new(source, Analysis.FormatDdl(source.Raw, driver, null)); }
         catch (Exception e) when (e is DllNotFoundException or BadImageFormatException or
             EntryPointNotFoundException or NotSupportedException)
         {
