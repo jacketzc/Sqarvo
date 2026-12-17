@@ -9,6 +9,9 @@ internal static class WorkspaceChecks
     public static void Run()
     {
         Commands();
+        ConfirmationAfterTabSwitch();
+        NavigationConfirmation();
+        ObjectsConfirmation();
         Ownership();
         Rebinding();
         Capacity();
@@ -89,6 +92,48 @@ internal static class WorkspaceChecks
         w.Navigation = new(A with { Database = "other" }, "pg2");
         Check(w.Bind(draft, w.Navigation.Target) == SameConnection && draft.Target == A);
         Check(Open(w).Lease!.Requested.Database == "other" && draft.Session!.SessionId == "one");
+    }
+
+    private static void ConfirmationAfterTabSwitch()
+    {
+        var w = OpenDraftWithSession();
+        var first = w.Active;
+        w.Navigation = new(B, "browse-b");
+        var second = Open(w);
+        Connect(w, second, "b", B);
+        w.Navigation = new(A, "browse-a");
+        Check(w.Activate(first));
+        var captured = w.CaptureTarget();
+        Check(w.Activate(second));
+        Check(w.NewQuery(captured) == Stale);
+        Check(w.Active == second && w.Pages.Count == 3 && w.Occupied == 2);
+        Check(captured != w.CaptureTarget() && Open(w).PendingTarget == A);
+    }
+
+    private static void NavigationConfirmation() => ReplacedBrowseConfirmation(true);
+    private static void ObjectsConfirmation() => ReplacedBrowseConfirmation(false);
+
+    private static void ReplacedBrowseConfirmation(bool navigation)
+    {
+        var w = Ready();
+        var backend = w.Backend!.Value;
+        void SelectTarget()
+        {
+            if (navigation) w.Navigation = new(A, "shared");
+            else w.ObjectsScope = new(A, "shared");
+        }
+
+        var old = w.RegisterBrowseSession(backend, new("old", "shared"))!;
+        SelectTarget();
+        var captured = w.CaptureTarget();
+        Check(captured.Status == Allowed && w.ConfirmBrowseReleased(old));
+        Check(w.RegisterBrowseSession(backend, new("new", "shared")) != null);
+        SelectTarget();
+        Check(w.NewQuery(captured) == Stale);
+        Check(w.Active == w.Objects && w.Pages.Count == 1 && w.Occupied == 0);
+        var current = w.CaptureTarget();
+        SelectTarget();
+        Check(current != captured && w.NewQuery(current) == Allowed && w.Occupied == 1);
     }
 
     private static void Ownership()

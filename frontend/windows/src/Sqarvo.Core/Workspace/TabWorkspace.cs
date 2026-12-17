@@ -4,7 +4,12 @@ using static CommandStatus;
 
 /// <summary>Capture at menu/confirmation time. Revalidate before applying the command.</summary>
 public sealed record CommandTarget(CommandStatus Status, ConnectionTarget? Target, Guid? Backend,
-    string? BrowseSessionId, WorkspaceTab? Page, SessionLease? Lease);
+    string? BrowseSessionId, WorkspaceTab? Page, SessionLease? Lease)
+{
+    // Include the confirmation context in record equality without changing the command source.
+    // Session IDs can be reused after a browse registration is released.
+    internal (WorkspaceTab Page, SessionLease? Lease, BrowseRegistration? Registration)? BrowseContext { get; init; }
+}
 
 /// <summary>
 /// One window, serialized on its owning dispatcher. Marshal RPC receipts back before calling.
@@ -113,12 +118,16 @@ public sealed partial class TabWorkspace
 
     public CommandTarget CaptureTarget()
     {
-        if (Backend == null) return new(Offline, null, null, null, null, null);
+        if (Backend is not { } backend) return new(Offline, null, null, null, null, null);
         if ((Navigation ?? (Active == Objects ? ObjectsScope : null)) is { } selection)
         {
-            bool usable = selection.Target.Valid && !string.IsNullOrWhiteSpace(selection.BrowseSessionId);
-            return new(usable ? Allowed : Unavailable, selection.Target, Backend,
-                selection.BrowseSessionId, Navigation == null ? Objects : null, null);
+            var registration = selection.BrowseSessionId is { } id ? FindBrowseSession(backend, id) : null;
+            bool usable = selection.Target.Valid && registration != null;
+            return new(usable ? Allowed : Unavailable, selection.Target, backend,
+                selection.BrowseSessionId, Navigation == null ? Objects : null, null)
+            {
+                BrowseContext = (Active, Active.Lease, registration)
+            };
         }
 
         var status = Active.Lease is { Phase: not LeasePhase.Connected } ? Busy :
