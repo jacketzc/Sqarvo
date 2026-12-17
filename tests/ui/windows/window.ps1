@@ -1,6 +1,6 @@
 # shell.window: discover the application's own window, then request normal close.
 param([Parameter(Mandatory)][string]$Exe, [switch]$IsolatedDesktop, [switch]$Workspace,
-    [switch]$MissingService, [switch]$Connection)
+    [switch]$MissingService, [switch]$Connection, [switch]$Drafts)
 $ErrorActionPreference = 'Stop'
 $timer = [Diagnostics.Stopwatch]::StartNew()
 $root = Join-Path ([IO.Path]::GetTempPath()) ("sqarvo-uia-" + [guid]::NewGuid())
@@ -44,6 +44,28 @@ function Find-Control($id, $scope = $window) {
 }
 function Invoke-Control($control) {
     $control.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+}
+# tabs, shell.toolbar.new_query. Two local pages must not displace the fixed Objects page.
+function Test-Drafts {
+    $case.step = 'independent query drafts'
+    $case.expected = 'two unbound drafts, local reason, MRU and fixed Objects'
+    foreach ($i in 1,2) {
+        Invoke-Control (Find-Control 'shell.toolbar.new_query')
+        $page = Find-Control "query.$i"
+        $null = Find-Control 'tabs.query.editor' $page
+        $null = Find-Control 'query.unbound' $page
+    }
+    foreach ($i in 2,1) {
+        $page = Find-Control "query.$i"
+        if (!$page.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Current.IsSelected) {
+            throw 'Unexpected page'
+        }
+        Invoke-Control (Find-Control 'tabs.tab_close' $page)
+        Start-Sleep -Milliseconds 200
+    }
+    if (!(Find-Control 'objects.page').GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Current.IsSelected) {
+        throw 'Objects was not restored'
+    }
 }
 # shell.toolbar.connect, dialogs.connection. A fresh file is created in the per-run directory.
 # Exercise the production TestConnection RPC without saving a profile or touching the clipboard.
@@ -134,6 +156,7 @@ try {
                 Set-DisplayOption 'theme' 'light'
                 Set-DisplayOption 'theme' 'system'
                 Set-DisplayOption 'theme' 'dark'
+                if ($Drafts) { Test-Drafts }
                 if ($Connection) { Test-ConnectionDialog }
                 Set-DisplayOption 'language' 'zh'
                 if ((Find-Control 'layout.focus').Current.Name -ne ([string][char]0x4E13 + [char]0x6CE8 + [char]0x6A21 + [char]0x5F0F)) { throw 'Chinese' }
