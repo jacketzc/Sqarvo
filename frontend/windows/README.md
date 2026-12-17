@@ -47,7 +47,7 @@ cargo build --manifest-path ../../backend/Cargo.toml --locked --release -p sqarv
 ## 进程与契约测试
 
 下例假设使用默认 Cargo 目标目录。指定 CARGO_TARGET_DIR 时使用实际构建目录。
-无参数只验证元数据字段和测试前置保护。`--abi` 调用真实 DLL，见
+无参数运行离线契约和状态检查。`--abi` 调用真实 DLL，见
 [ABI v1](native/README.md)。`--sqlite` 会启动正式进程，包含主动终止专用测试父进程、
 验证 Job 回收、占用旧端口及正常重启。该用例只能使用无既有档案的测试环境。
 默认使用独立账户。启动前核对系统 Known Folders，发现既有档案、历史来源或临时档案时
@@ -59,8 +59,13 @@ $suite = 'tests/Sqarvo.IntegrationTests/bin/Release/net10.0-windows'
 Copy-Item native/target/release/sqarvo_windows_sql_analysis.dll $suite
 Copy-Item ../../backend/target/release/sqarvo-backend.exe $suite
 dotnet "$suite/Sqarvo.IntegrationTests.dll" --abi
-dotnet "$suite/Sqarvo.IntegrationTests.dll" --sqlite
+dotnet "$suite/Sqarvo.IntegrationTests.dll" --sqlite-scopes
 ```
+
+`--sqlite-scopes` 包含 `--sqlite` 的全部测试，另需同目录正式 SQL 分析 DLL。
+用合成文档经真实服务核对智能范围、选区、当前语句、全文和多个结果集。
+准备阶段拒绝空白选区、过期文档或会话、取消和无法确认的当前语句。
+这条测试只覆盖执行准备与 RPC，工作区的执行命令仍待控件专项通过。
 
 控件交互需要实际的 Windows 交互桌面，见 [UIA 说明](../../tests/ui/windows/README.md)。
 CI 只覆盖非交互检查，不能证明设备兼容、视觉效果或系统部署。

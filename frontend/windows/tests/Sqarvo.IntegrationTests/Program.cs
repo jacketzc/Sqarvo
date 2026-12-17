@@ -20,7 +20,7 @@ MetadataChecks.Run();
 ConnectionChecks.Run();
 if (args is not ["--child-owner"]) await PreferenceChecks.RunAsync();
 
-if (args is ["--child-owner"] or ["--sqlite"])
+if (args is ["--child-owner"] or ["--sqlite"] or ["--sqlite-scopes"])
     CompanionChecks.RequireUnusedProfile();
 
 if (args is ["--child-owner"])
@@ -30,12 +30,12 @@ if (args is ["--child-owner"])
     Console.WriteLine($"READY {owner.ProcessId} {Path.GetFileName(owner.EndpointPath)} {owner.Address.Port}");
     await Task.Delay(Timeout.InfiniteTimeSpan, limit.Token);
 }
-else if (args is ["--sqlite"])
+else if (args is ["--sqlite"] or ["--sqlite-scopes"])
 {
     using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
     try
     {
-        await CompanionChecks.RunAsync(timeout.Token);
+        await CompanionChecks.RunAsync(timeout.Token, args[0] == "--sqlite-scopes");
         Console.WriteLine("PASS production SQLite RPC, active cancellation, recovery, concurrent instances and shutdown");
     }
     catch (Exception ex)

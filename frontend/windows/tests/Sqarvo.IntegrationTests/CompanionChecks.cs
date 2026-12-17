@@ -63,7 +63,7 @@ internal static class CompanionChecks
         }
     }
 
-    public static async Task RunAsync(CancellationToken token)
+    public static async Task RunAsync(CancellationToken token, bool scopes = false)
     {
         Console.WriteLine("Starting companion");
         await using var first = await Companion.StartAsync(token);
@@ -125,6 +125,8 @@ internal static class CompanionChecks
                 await FaultChecks.CrashPeerAsync(first, connection.SessionId, token);
                 await QueryChecks.ProbeAsync(first.Calls, connection.SessionId, token);
                 await QueryChecks.StopExecuteAsync(first.Calls, connection.SessionId, token);
+                if (scopes)
+                    await QueryScopeChecks.RunAsync(first.Calls, connection.ConnectionId, connection.SessionId, token);
                 await WorkspaceMetadataChecks.RunAsync(first.Calls, connection.SessionId, token);
             }
             finally
