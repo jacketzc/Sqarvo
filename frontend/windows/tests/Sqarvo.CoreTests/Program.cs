@@ -2,6 +2,7 @@ using System.Text;
 using Sqarvo.Core.Documents;
 
 LayoutChecks.Run();
+WorkspaceChecks.Run();
 
 static async Task Check(string sql, DocumentMode mode, int longest)
 {

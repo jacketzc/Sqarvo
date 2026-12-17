@@ -8,6 +8,7 @@ namespace Sqarvo.Desktop.Views;
 
 internal sealed class ConnectionDialog : Window
 {
+    private readonly TextBlock odbc = new() { Text = "Microsoft ODBC Driver 18 for SQL Server", TextWrapping = TextWrapping.Wrap };
     private readonly ComboBox drivers = new(), tls = new();
     private readonly TextBox alias = new(), path = new(), host = new(), port = new(), user = new(), database = new();
     private readonly CheckBox readOnly = new();
@@ -59,6 +60,8 @@ internal sealed class ConnectionDialog : Window
         readOnly.SetResourceReference(ContentProperty, "dialogs.row_read_only");
         fileFields.Children.Add(readOnly);
         form.Children.Add(serverFields);
+        AutomationProperties.SetAutomationId(odbc, "connection.odbc");
+        serverFields.Children.Add(odbc);
         Row(serverFields, host, "host");
         Row(serverFields, port, "port");
         Row(serverFields, user, "username");
@@ -125,6 +128,7 @@ internal sealed class ConnectionDialog : Window
         var fields = original?.Fields ?? ProfileFields.Defaults(Driver);
         var file = Driver == "sqlite";
         fileFields.Visibility = file ? Visibility.Visible : Visibility.Collapsed;
+        odbc.Visibility = Driver == "sqlserver" ? Visibility.Visible : Visibility.Collapsed;
         serverFields.Visibility = file ? Visibility.Collapsed : Visibility.Visible;
         password.Clear();
         host.Text = fields.Host;
@@ -192,10 +196,12 @@ internal sealed class ConnectionDialog : Window
             string key = code switch
             {
                 "profile.revision_conflict" => "dialogs.profile_revision_conflict",
+                "credential.database_changed" => "dialogs.form_password_required_database_changed",
                 "credential.required" => "dialogs.profile_password_required",
                 _ => "shell.title_connect_failed"
             };
             feedback.Text = Text(key) + " · " + code;
+            if (code == "sqlserver.odbc_missing") feedback.Text += " · " + odbc.Text;
             if (code == "connection.tls_trust_requires_new_profile")
                 feedback.Text += " · " + Text("dialogs.title_new");
         }

@@ -1,0 +1,98 @@
+using System.Windows;
+using System.Windows.Controls;
+using Sqarvo.Core.Workspace;
+using Sqarvo.Desktop.Browser;
+using Sqarvo.Desktop.Inspection;
+using Sqarvo.Infrastructure.Metadata;
+using Sqarvo.Infrastructure.Rpc;
+
+namespace Sqarvo.Desktop.Views;
+
+public partial class MainWindow
+{
+    private sealed class BrowserHost(BrowserView view, InspectorView inspector) : IDisposable
+    {
+        internal BrowserView View => view;
+        internal InspectorView Inspector => inspector;
+        internal MetadataObject? Selection { get; set; }
+        public void Dispose()
+        {
+            view.Dispose();
+            inspector.Dispose();
+        }
+    }
+
+    private readonly Dictionary<WorkspaceConnection, BrowserHost> browsers = [];
+
+    private static ConnectionTarget Target(ProfileInfo profile) =>
+        new(profile.Id, profile.Revision, profile.Fields.Driver);
+
+    private async Task CreateBrowserAsync(WorkspaceConnection connection)
+    {
+        var profile = connection.Profile;
+        var view = new BrowserView(connection.Metadata, profile.Fields.Driver);
+        var inspector = new InspectorView(connection.Metadata, profile.Fields.Driver);
+        var host = new BrowserHost(view, inspector);
+        browsers.Add(connection, host);
+        view.SelectionChanged += target =>
+        {
+            host.Selection = target;
+            if (closing || connection != selected) return;
+            inspector.Select(target, tabs.SelectedItem != objects);
+        };
+        view.OpenRequested += async target =>
+        {
+            if (closing || connection != selected || target.SessionId != connection.SessionId) return;
+            if (target.Kind is MetadataKind.Table or MetadataKind.View) return;
+            try
+            {
+                var raw = await connection.Metadata.GetDdlAsync(target, Token);
+                var snapshot = await Task.Run(() => DefinitionSnapshot.Create(raw, profile.Fields.Driver), Token);
+                if (!closing && selected == connection && host.Selection == target)
+                    DefinitionPane.Open(this, snapshot);
+            }
+            catch (Exception)
+            {
+                if (!closing && selected == connection && host.Selection == target)
+                    connectionMessage.Text = Text("inspector.note_read_failed");
+            }
+        };
+        Activate(connection);
+        await view.LoadAsync(Token);
+    }
+
+    private void SelectDisconnected(ProfileInfo profile)
+    {
+        if (selected != null) browsers[selected].Inspector.SetVisible(false);
+        selected = null;
+        pages.Navigation = new(Target(profile), null);
+        pages.ObjectsScope = null;
+        explorer.Content = null;
+        objects.Content = LabelFor("objects_page.empty_body_startup");
+        Panes.Inspector.Content = LabelFor("objects_page.empty_title");
+        tabs.SelectedItem = objects;
+    }
+
+    private void Activate(WorkspaceConnection connection)
+    {
+        if (!browsers.TryGetValue(connection, out var host)) return;
+        if (selected != null && selected != connection) browsers[selected].Inspector.SetVisible(false);
+        selected = connection;
+        pages.Navigation = pages.ObjectsScope = new(Target(connection.Profile), connection.SessionId);
+        explorer.Content = host.View.Navigation;
+        objects.Content = host.View.Objects;
+        Panes.Inspector.Content = host.Inspector;
+        tabs.SelectedItem = objects;
+        if (!nodes[connection.Profile.Id].IsSelected) nodes[connection.Profile.Id].IsSelected = true;
+        host.Inspector.SetVisible(Panes.InspectorVisible);
+        host.Inspector.Select(host.Selection);
+    }
+
+    private void RetireBrowser(WorkspaceConnection connection)
+    {
+        if (!browsers.TryGetValue(connection, out var host)) return;
+        if (selected == connection) SelectDisconnected(connection.Profile);
+        browsers.Remove(connection);
+        host.Dispose();
+    }
+}

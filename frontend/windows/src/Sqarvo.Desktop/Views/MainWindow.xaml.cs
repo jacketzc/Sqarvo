@@ -94,6 +94,7 @@ public partial class MainWindow : Window
             item.ToolTip = item.IsEnabled ? null : display.Text("shell.menu.tier_unavailable")
                 .Replace("{tier}", display.Text("shell.menu.tier_" + tier));
         }
+        foreach (var draft in drafts.Values) RefreshDraft(draft);
         Panes.Refresh();
     }
 
@@ -151,36 +152,13 @@ public partial class MainWindow : Window
         Startup.Visibility = Visibility.Collapsed;
     }
 
-    private void ShowWorkspace()
-    {
-        var tree = new TreeView();
-        var connections = new TreeViewItem { IsExpanded = true };
-        connections.SetResourceReference(HeaderedItemsControl.HeaderProperty, "object_tree.connections");
-        tree.Items.Add(connections);
-        Panes.Navigation.Content = tree;
-
-        var tabs = new TabControl();
-        var page = new TabItem { Header = "Objects" };
-        System.Windows.Automation.AutomationProperties.SetAutomationId(page, "objects.page");
-        var hint = new TextBlock { HorizontalAlignment = HorizontalAlignment.Center,
-            VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap };
-        hint.SetResourceReference(TextBlock.TextProperty, "shell.title_not_connected");
-        page.Content = hint;
-        tabs.Items.Add(page);
-        Panes.Workspace.Content = tabs;
-        var identity = new TextBlock();
-        identity.SetResourceReference(MarginProperty, "gap_lg_all");
-        identity.SetResourceReference(TextBlock.TextProperty, "objects_page.empty_title");
-        Panes.Inspector.Content = identity;
-    }
-
     private void CloseWindow(object sender, ExecutedRoutedEventArgs args) => Close();
 
     private async void Drain(object? sender, CancelEventArgs args)
     {
         if (drained) return;
         args.Cancel = true;
-        if (closing) return;
+        if (closing || !AllowExit()) return;
         closing = true;
         display.Changed -= DisplayChanged;
         IsEnabled = false;
@@ -192,7 +170,11 @@ public partial class MainWindow : Window
         try
         {
             await starting;
-            if (service != null) await service.DisposeAsync();
+            if (service != null)
+            {
+                try { await DrainWorkspaceAsync(); }
+                finally { await service.DisposeAsync(); }
+            }
         }
         catch (Exception)
         {

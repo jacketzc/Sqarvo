@@ -26,7 +26,7 @@
                 <MenuItem x:Name="FileMenu" Header="{DynamicResource shell.menu.file}">
                     <MenuItem Header="{DynamicResource shell.menu.quit}" Command="ApplicationCommands.Close" InputGestureText="Ctrl+Q" />
                 </MenuItem>
-                <MenuItem Header="{DynamicResource shell.menu.view}" AutomationProperties.AutomationId="shell.menu.view">
+                <MenuItem x:Name="ViewMenu" Header="{DynamicResource shell.menu.view}" AutomationProperties.AutomationId="shell.menu.view">
                     <MenuItem x:Name="themeMenu" Header="{DynamicResource shell.menu.theme_section}" AutomationProperties.AutomationId="shell.menu.theme">
                         <MenuItem Header="{DynamicResource shell.menu.theme_dark}" AutomationProperties.AutomationId="shell.theme.dark" Tag="dark" Click="ChooseDisplay" />
                         <MenuItem Header="{DynamicResource shell.menu.theme_light}" AutomationProperties.AutomationId="shell.theme.light" Tag="light" Click="ChooseDisplay" />

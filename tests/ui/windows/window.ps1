@@ -55,6 +55,10 @@ function Test-Drafts {
         $null = Find-Control 'tabs.query.editor' $page
         $null = Find-Control 'query.unbound' $page
     }
+    Set-DisplayOption 'language' 'zh'
+    if ((Find-Control 'query.2').Current.Name -ne ([string][char]0x67E5 + [char]0x8BE2 + ' 2')) { throw 'Chinese draft' }
+    Set-DisplayOption 'language' 'en'
+    if ((Find-Control 'query.2').Current.Name -cne 'Query 2') { throw 'English draft' }
     foreach ($i in 2,1) {
         $page = Find-Control "query.$i"
         if (!$page.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Current.IsSelected) {
@@ -79,9 +83,17 @@ function Test-ConnectionDialog {
     $dialog = Find-Control 'dialogs.connection'
     $drivers = Find-Control 'connection.driver' $dialog
     $drivers.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+    (Find-Control 'driver.sqlserver' $drivers).GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    $drivers.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Collapse()
+    if ((Find-Control 'connection.odbc' $dialog).Current.Name -cne 'Microsoft ODBC Driver 18 for SQL Server') {
+        throw 'Missing driver requirement'
+    }
+    $drivers.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
     (Find-Control 'driver.sqlite' $drivers).GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
     $drivers.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Collapse()
     $pathValue = (Find-Control 'connection.path' $dialog).GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)
+    Invoke-Control (Find-Control 'connection.test' $dialog)
+    if (!(Find-Control 'connection.feedback' $dialog).Current.Name) { throw 'Missing validation' }
     $pathValue.SetValue($database)
     Invoke-Control (Find-Control 'connection.test' $dialog)
     $null = Find-Control 'connection.success' $dialog
@@ -99,6 +111,11 @@ function Set-DisplayOption($section, $value) {
     $sub.GetCurrentPattern($expand).Expand()
     $item = Find-Control "shell.$section.$value" $sub
     if (!$item.Current.Name) { throw 'Missing name' }
+    if ($section -eq 'density' -and !$item.Current.IsEnabled) {
+        $menu.GetCurrentPattern($expand).Collapse()
+        Write-Output "BLOCKED density $value (work area)"
+        return
+    }
     $item.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
     Start-Sleep -Milliseconds 200
 }
@@ -156,6 +173,9 @@ try {
                 Set-DisplayOption 'theme' 'light'
                 Set-DisplayOption 'theme' 'system'
                 Set-DisplayOption 'theme' 'dark'
+                Set-DisplayOption 'density' 'comfortable'
+                Set-DisplayOption 'density' 'large'
+                Set-DisplayOption 'density' 'compact'
                 if ($Drafts) { Test-Drafts }
                 if ($Connection) { Test-ConnectionDialog }
                 Set-DisplayOption 'language' 'zh'

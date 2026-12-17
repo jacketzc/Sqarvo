@@ -8,8 +8,11 @@
 窗口启动同目录正式服务。显式指定全部三项显示参数跳过读取和写回 window.json。
 加 `-Workspace` 检查布局、语言与主题切换、服务和关窗回收。在专用的无服务构建
 目录追加 `-MissingService` 验证失败及重试入口。两种模式启动前均检查 Known Folders。
-附加 `-Connection` 用 Python 在本轮临时目录创建 SQLite 合成表和视图，再通过
-新建连接窗口测试连接并取消，不保存档案。只可在未配置连接的授权测试账户执行。
+附加 `-Drafts` 验证两个未绑定查询页、语言切换、关闭顺序及固定 Objects 页。
+工作区模式还会切换当前屏幕可用的密度档，受工作区限制的档单列 BLOCKED。
+附加 `-Connection` 用 Python 在本轮临时目录创建 SQLite 合成表和视图，检查 SQL Server
+所需 ODBC 18 提示及 SQLite 空路径校验，再测试 SQLite 连接并取消，不保存档案。
+只可在未配置连接的授权测试账户执行。
 使用解决方案 x64 输出运行 `display/check.ps1`，验证无桌面的显示资源切换。
 
 在同样的隔离条件下运行 `browser/run.ps1 -Backend <正式服务> -AnalysisDll <正式 ABI> -IsolatedDesktop -Scenario Browse`。

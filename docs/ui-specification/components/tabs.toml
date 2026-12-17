@@ -23,6 +23,7 @@ legacy_ref = "ui-behavior-contract.md §4、§5.11、§7.1（原章节已退役�
 [[component]]
 id = "tabs"
 parent = ""
+platform_notes.windows = "WPF 固定 Objects，普通查询草稿按实例持有独立编辑器和目标，关闭后按最近访问次序恢复。未绑定时在页内提示。查询派发、数据页及结果网格尚未接入。"
 display_name = "标签条与查询标签工作区"
 kind = "area"
 status = "active"

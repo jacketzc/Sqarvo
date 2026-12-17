@@ -392,6 +392,7 @@ evidence = "tests/ui/linux/results/run.cmSUm8oW/report.json：Compact 840×600 �
 
 [[component]]
 id = "shell.toolbar.connect"
+platform_notes.windows = "WPF 文件菜单、Ctrl+N 和工具栏共用新建连接命令。正式服务列出驱动，测试成功不自动保存或执行 SQL。"
 parent = "shell.toolbar"
 display_name = "「连接」"
 kind = "control"
@@ -418,6 +419,7 @@ evidence = "tests/ui/linux/results/run.TJeqNMo1/report.json：原生连接对话
 
 [[component]]
 id = "shell.toolbar.new_query"
+platform_notes.windows = "WPF 工具栏、Ctrl+T 和文件菜单共用查询草稿命令。沿用标签目标优先级，绑定时建立独立会话。"
 parent = "shell.toolbar"
 display_name = "「新建查询」"
 kind = "control"
