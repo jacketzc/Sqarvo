@@ -201,6 +201,18 @@ try {
                 $case.expected = 'authenticated service ready'
                 $null = Find-Control 'objects.page'
                 if (!(Get-Process -Name sqarvo-backend -ErrorAction SilentlyContinue)) { throw 'No service' }
+                $case.step = 'window state'
+                $case.expected = 'native maximize and restore retain the same workspace'
+                $state = $window.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern)
+                foreach ($target in 'Maximized','Normal') {
+                    $state.SetWindowVisualState([Windows.Automation.WindowVisualState]$target)
+                    $limit = [Diagnostics.Stopwatch]::StartNew()
+                    while ($state.Current.WindowVisualState -ne $target -and $limit.Elapsed.TotalSeconds -lt 5) {
+                        Start-Sleep -Milliseconds 100
+                    }
+                    if ($state.Current.WindowVisualState -ne $target) { throw 'Window state' }
+                    $null = Find-Control 'objects.page'
+                }
                 Set-DisplayOption 'language' 'en'
                 if ((Find-Control 'layout.focus').Current.Name -cne 'Focus Mode') { throw 'English' }
                 Set-DisplayOption 'theme' 'light'

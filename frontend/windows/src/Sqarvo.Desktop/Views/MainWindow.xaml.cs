@@ -35,6 +35,7 @@ public partial class MainWindow : Window
         var work = WorkArea();
         Width = Math.Clamp(preferred.Width, MinWidth, work.Width);
         Height = Math.Clamp(preferred.Height, MinHeight, work.Height);
+        PlanRestore();
         Loaded += (_, _) =>
         {
             if (!closing && service == null && starting.IsCompleted) starting = StartAsync();
@@ -161,6 +162,7 @@ public partial class MainWindow : Window
         args.Cancel = true;
         if (closing || !AllowExit()) return;
         closing = true;
+        var geometry = settings == null ? null : CaptureGeometry();
         display.Changed -= DisplayChanged;
         IsEnabled = false;
         Startup.Visibility = Visibility.Visible;
@@ -183,7 +185,7 @@ public partial class MainWindow : Window
         finally
         {
             lifetime.Dispose();
-            if (settings != null && !await settings.SaveAsync(display.Preferences, Panes.Preferences))
+            if (settings != null && !await settings.SaveAsync(display.Preferences, Panes.Preferences, geometry))
                 System.Diagnostics.Trace.TraceWarning("Window preferences not saved.");
             drained = true;
             Close();

@@ -11,6 +11,7 @@ public sealed class WindowSettings
     private readonly string? path;
     private readonly byte[]? original;
     public PanelPreferences Panels { get; }
+    public WindowGeometry? Geometry { get; private init; }
     public DisplayPreferences Display { get; private init; } = new();
 
     private WindowSettings(string? path, byte[]? original, PanelPreferences panels) =>
@@ -68,16 +69,23 @@ public sealed class WindowSettings
             double? Width(string key) => obj[key] is JsonValue value &&
                 value.TryGetValue<int>(out int width) && width > 0 ? width : null;
             string? Text(string key) => obj[key] is JsonValue value && value.TryGetValue<string>(out var s) ? s : null;
+            int? Number(string key) => obj[key] is JsonValue value && value.TryGetValue<int>(out int n) ? n : null;
             return new(path, bytes, new(Shown("sidebar_shown"), Shown("inspector_shown"),
                 Width("last_sidebar_width"), Width("last_inspector_width")))
             {
+                Geometry = Number("window_x") is int x && Number("window_y") is int y &&
+                    Number("window_width") is int width && width > 0 &&
+                    Number("window_height") is int height && height > 0
+                    ? new(x, y, width, height, obj["maximized"] is JsonValue m &&
+                        m.TryGetValue<bool>(out bool maximized) && maximized) : null,
                 Display = DisplayReader.FromFields(Text("theme"), Text("tier"), Text("language"))
             };
         }
         catch (Exception e) when (Unavailable(e)) { return new(null, null, new()); }
     }
 
-    public Task<bool> SaveAsync(DisplayPreferences display, PanelPreferences panels) => Task.Run(() =>
+    public Task<bool> SaveAsync(DisplayPreferences display, PanelPreferences panels,
+        WindowGeometry? geometry = null) => Task.Run(() =>
     {
         if (path == null) return false;
         try
@@ -86,6 +94,14 @@ public sealed class WindowSettings
             obj["theme"] = display.Theme;
             obj["tier"] = display.Tier;
             obj["language"] = display.Language;
+            if (geometry != null)
+            {
+                obj["window_x"] = geometry.X;
+                obj["window_y"] = geometry.Y;
+                obj["window_width"] = geometry.Width;
+                obj["window_height"] = geometry.Height;
+                obj["maximized"] = geometry.Maximized;
+            }
             obj["sidebar_shown"] = panels.Navigation;
             obj["inspector_shown"] = panels.Inspector;
             void SetWidth(string key, double? value)

@@ -8,6 +8,18 @@ internal static class LayoutChecks
 
     public static void Run()
     {
+        var geometry = new WindowGeometry(-1900, -12, 1200, 780, true);
+        if (geometry.Fit(-1920, 0, 0, 1080, 1.25, 800, 540) != new WindowGeometry(-1900, 0, 1200, 780, true) ||
+            geometry.Fit(0, 0, 1920, 1080, 1, 800, 540) != null ||
+            (geometry with { X = int.MaxValue }).Fit(-1920, 0, 0, 1080, 1, 800, 540) != null ||
+            (geometry with { Width = 0 }).Fit(-1920, 0, 0, 1080, 1, 800, 540) != null ||
+            (geometry with { X = -33 }).Fit(0, 0, 1920, 1080, 1, 800, 540) != null ||
+            (geometry with { Width = 1, Height = 1 }).Fit(-1920, 0, 0, 1080, 1, 800, 540)
+                != new WindowGeometry(-1900, 0, 800, 540, true) ||
+            new WindowGeometry(0, 0, 1920, 1080, false).Fit(0, 0, 1920, 1080, 1, 800, 540)
+                != new WindowGeometry(0, 0, 1888, 1032, false))
+            throw new InvalidOperationException("Invalid monitor or restore bounds");
+        Console.WriteLine("PASS window geometry: mixed DPI, off-screen, negative coordinates, bounds");
         var preferences = new PanelPreferences(false, true, 280, 304);
         var restored = new PanelLayout();
         restored.Restore(preferences, 1.25);

@@ -20,10 +20,15 @@ internal static class PreferenceChecks
         {
             var saved = new PanelPreferences(false, true, 280, 304);
             var initial = await WindowSettings.OpenAsync(path);
-            if (!await initial.SaveAsync(selected, saved)) throw new InvalidOperationException("First save");
+            var geometry = new WindowGeometry(-1800, 42, 1400, 838, true);
+            if (!await initial.SaveAsync(selected, saved, geometry)) throw new InvalidOperationException("First save");
             var reopened = await WindowSettings.OpenAsync(path);
-            if (reopened.Panels != saved || reopened.Display != selected || await DisplayReader.ReadAsync(path) != selected)
+            if (reopened.Panels != saved || reopened.Display != selected || reopened.Geometry != geometry ||
+                await DisplayReader.ReadAsync(path) != selected)
                 throw new InvalidOperationException("Round trip");
+            await File.WriteAllTextAsync(path, """{"version":2,"window_width":800,"window_x":0,"window_y":0,"maximized":true}""");
+            if ((await WindowSettings.OpenAsync(path)).Geometry != null)
+                throw new InvalidOperationException("Partial geometry restored");
             await File.WriteAllTextAsync(path, """{"version":2,"other":true}""");
             if (await reopened.SaveAsync(selected, saved)) throw new InvalidOperationException("Concurrent change");
             var extended = await WindowSettings.OpenAsync(path);

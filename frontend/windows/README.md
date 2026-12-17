@@ -21,7 +21,10 @@ Python 3.11+、本目录 global.json 指定的 .NET SDK。Python 用于构建期
 运行时不加载 Python。使用仓库根的 VERSION，程序集信息版本保留全部分段。
 
 正常启动恢复 `%LOCALAPPDATA%\Sqarvo\window.json` 的 v2 显示与侧栏偏好。
-正常退出只在原文件没有变化时保存，保留未知字段。显式启动参数不回写。可指定
+正常退出只在原文件没有变化时保存，保留未知字段。保存正常窗口的虚拟桌面坐标、逻辑宽高
+及最大化状态。恢复时校验目标工作区，记忆位置越界时使用推荐布局。
+服务意外退出时保留草稿，点重新连接只重启服务并刷新档案列表，仍需显式连接数据库。
+显式启动参数不回写。可指定
 `--theme=dark|light|system`、`--lang=zh|en|system` 和
 `--qa-tier=compact|comfortable|large`。三项均有效时跳过配置读取。
 系统语言为中文时使用中文，其余使用英语。WPF 10 对 Fluent 主题的代码设置入口
