@@ -10,7 +10,7 @@ internal static class ConnectionChecks
     internal static void Run()
     {
         CheckAsync().GetAwaiter().GetResult();
-        Console.WriteLine("PASS offline connection RPCs, five drivers, credential scope, revisions and lost receipts");
+        Console.WriteLine("PASS offline connection RPCs, five drivers, TLS scope, aliases, PostgreSQL errors and receipts");
     }
 
     private static void Require(bool valid, string check)
@@ -18,12 +18,12 @@ internal static class ConnectionChecks
         if (!valid) throw new InvalidOperationException(check);
     }
 
-    private static async Task ExpectAsync(string code, Func<Task> action)
+    private static async Task ExpectAsync(string code, Func<Task> action, StatusCode? status = null)
     {
         try { await action(); }
         catch (ConnectionFailure error)
         {
-            Require(error.Code == code && error.InnerException == null &&
+            Require(error.Code == code && (status == null || error.Status == status) && error.InnerException == null &&
                 !error.ToString().Contains(Marker), "safe_error");
             return;
         }
@@ -57,6 +57,7 @@ internal static class ConnectionChecks
                     "StoreCredential", "SaveProfile"]) &&
                 wire.Save is { AllowDuplicateTarget: true, HasExpectedRevision: false } &&
                 wire.Save.Profile.ProfileId == "" && wire.Save.Profile.FilePath == "" &&
+                wire.Save.Profile is { Name: "alias", DisplayName: "alias" } &&
                 wire.Test is { Host: "db.example.test", Username: "demo", Database: "", CredentialRef: Reference } &&
                 wire.Test.DriverId == driver && wire.Test.Port == port && wire.Test.TlsMode == tls, "server_create");
             var savedParams = wire.Save!.Profile.Params.Clone();
@@ -154,6 +155,9 @@ internal static class ConnectionChecks
 
         await ReadAndReplaceAsync();
         await CancellationAsync(server);
+        await TlsScopeAsync();
+        await PostgreSqlFailuresAsync();
+        await AliasesAsync();
     }
 
     private const string Replacement = "sqarvo:conn/02143a03-62d7-4859-a321-49622f0eb0dc";
@@ -172,7 +176,7 @@ internal static class ConnectionChecks
         Require(wire.Test is { Host: "db.test", CredentialRef: Reference }, "immutable_prefill");
         var next = await edit.SaveAsync(saved.Draft with { Database = "other" }, Marker, default);
         Require(wire.Save is { ExpectedRevision: 4 } && wire.Save.Profile.Params is
-            { Database: "other", CredentialRef: Replacement, TlsServerName: "tls.test" } &&
+            { Database: "other", CredentialRef: Replacement, TlsServerName: "" } &&
             wire.Save.Profile.Params.Properties["connect_timeout_ms"] == "3000" &&
             wire.Save.Profile.HasLastUsed && wire.Save.Profile.DisplayName == "display" && next.Revision == 5 &&
             wire.Methods.SequenceEqual(["ListDrivers", "ListProfiles", "GetProfile", "TestConnection",
@@ -180,6 +184,112 @@ internal static class ConnectionChecks
         wire.Fail("Connect", Marker);
         await ExpectAsync("connection.outcome_unknown", () => client.ConnectAsync(next, default));
         Require(wire.Methods.Count(m => m == "Connect") == 1, "untrusted_trailer_no_replay");
+    }
+
+    private static async Task TlsScopeAsync()
+    {
+        foreach (string driver in new[] { "mysql", "mariadb", "postgresql", "sqlserver" })
+        {
+            var wire = new Wire();
+            var client = new ConnectionClient(wire);
+            var source = wire.Source.Params;
+            source.DriverId = driver;
+            source.Port = (uint)ConnectionDraft.Create(driver).Port;
+            if (driver is "mysql" or "mariadb")
+            {
+                source.Properties["ssl_ca"] = "fixture-ca";
+                source.Properties["ssl_cert"] = "fixture-cert";
+                source.Properties["ssl_key"] = "fixture-key";
+            }
+            else
+            {
+                source.Properties.Clear();
+                if (driver == "postgresql") source.Properties["tls_ca_pem"] = "fixture-ca";
+            }
+
+            var saved = await client.GetAsync(Id, default);
+            var draft = saved.Draft;
+            var incompatible = driver == "sqlserver" ? TlsMode.Required : TlsMode.Disabled;
+            foreach (var changed in new[] { draft with { Host = "other.test" }, draft with { Port = 1234 },
+                draft with { Username = "other" }, draft with { Database = "other" }, draft with { Tls = incompatible } })
+            {
+                await using var edit = client.BeginEdit(saved);
+                string password = changed.Tls == incompatible ? "" : Marker;
+                await edit.TestAsync(changed, password, default);
+                await edit.SaveAsync(changed, password, default);
+                foreach (var parameters in new[] { wire.Test!, wire.Save!.Profile.Params })
+                {
+                    Require(parameters.TlsMode == changed.Tls && parameters.TlsServerName == "" &&
+                        !parameters.Properties.Keys.Any(k => k is "ssl_ca" or "ssl_cert" or "ssl_key" or "tls_ca_pem"),
+                        "tls_identity_scope");
+                    if (driver is "mysql" or "mariadb")
+                        Require(parameters.Properties["connect_timeout_ms"] == "3000", "retain_timeout");
+                }
+                Require(edit.CleanupFailureCode == null, "temporary_test_cleanup");
+            }
+            await using var keep = client.BeginEdit(saved);
+            await keep.TestAsync(draft, "", default);
+            await keep.SaveAsync(draft with { Name = "other alias" }, "", default);
+            Require(source.Equals(wire.Test) && source.Equals(wire.Save!.Profile.Params), "retain_tls_settings");
+
+            var compatible = driver == "postgresql" ? TlsMode.Unspecified : TlsMode.VerifyCa;
+            await using var changeMode = client.BeginEdit(saved);
+            await changeMode.SaveAsync(draft with { Tls = compatible }, "", default);
+            var expected = source.Clone();
+            expected.TlsMode = compatible;
+            Require(expected.Equals(wire.Save!.Profile.Params), "retain_compatible_tls_settings");
+        }
+    }
+
+    private static async Task PostgreSqlFailuresAsync()
+    {
+        foreach (var (code, status) in new[]
+        {
+            ("postgresql.database_not_found", StatusCode.NotFound),
+            ("postgresql.permission_denied", StatusCode.PermissionDenied),
+            ("postgresql.timeout", StatusCode.DeadlineExceeded),
+            ("postgresql.protocol", StatusCode.Unavailable)
+        })
+        {
+            var wire = new Wire();
+            wire.Source.Params.DriverId = "postgresql";
+            wire.Source.Params.Port = 5432;
+            wire.Source.Params.Properties.Clear();
+            var client = new ConnectionClient(wire);
+            var saved = await client.GetAsync(Id, default);
+            await using var edit = client.BeginEdit(saved);
+            wire.Fail("TestConnection", code, status);
+            await ExpectAsync(code, () => edit.TestAsync(saved.Draft, "", default), status);
+            wire.Fail("Connect", code, status);
+            await ExpectAsync(code, () => client.ConnectAsync(saved, default), status);
+            wire.Fail("Connect", null, status);
+            await ExpectAsync("connection.outcome_unknown", () => client.ConnectAsync(saved, default), status);
+            Require(wire.Methods.SequenceEqual(["GetProfile", "TestConnection", "Connect", "Connect"]),
+                "postgresql_no_replay");
+        }
+    }
+
+    private static async Task AliasesAsync()
+    {
+        var wire = new Wire();
+        var client = new ConnectionClient(wire);
+        var saved = await client.GetAsync(Id, default);
+        Require(saved.Draft.Name == "display", "prefill_alias");
+        foreach (string alias in new[] { "  new-alias  ", "  " })
+        {
+            await using var edit = client.BeginEdit(saved);
+            saved = await edit.SaveAsync(saved.Draft with { Name = alias }, "", default);
+            var profile = wire.Save!.Profile;
+            string expected = alias.Trim() == "" ? "demo@db.test/initial" : "new-alias";
+            Require(profile.ProfileId == Id && profile.Name == expected && saved.Draft.Name == alias.Trim() &&
+                profile.HasDisplayName == (alias.Trim() != "") && profile.DisplayName == alias.Trim(),
+                "saved_alias");
+            var session = await client.ConnectAsync(saved, default);
+            Require(wire.Connect!.DisplayName == expected, "connected_alias");
+            var replacement = await session.ReconnectAsync(default);
+            Require(wire.Connect.DisplayName == expected, "reconnected_alias");
+            await replacement.DisconnectAsync(default);
+        }
     }
 
     private static async Task CancellationAsync(ConnectionDraft draft)
@@ -230,8 +340,10 @@ internal static class ConnectionChecks
         };
         private string? fail;
         private string? code;
+        private StatusCode status;
 
-        internal void Fail(string method, string? receipt) => (fail, code) = (method, receipt);
+        internal void Fail(string method, string? receipt, StatusCode statusCode = StatusCode.Unavailable) =>
+            (fail, code, status) = (method, receipt, statusCode);
 
         public override AsyncUnaryCall<TResponse> AsyncUnaryCall<TRequest, TResponse>(
             Method<TRequest, TResponse> method, string? host, CallOptions options, TRequest request)
@@ -249,7 +361,7 @@ internal static class ConnectionChecks
             {
                 var trailers = new Metadata();
                 if (code != null) trailers.Add("sqarvo-error-code", code);
-                var error = new RpcException(new Status(StatusCode.Unavailable, Marker), trailers);
+                var error = new RpcException(new Status(status, Marker), trailers);
                 return new(Task.FromException<TResponse>(error), Task.FromResult(new Metadata()),
                     () => error.Status, () => trailers, () => { });
             }
@@ -275,7 +387,8 @@ internal static class ConnectionChecks
                             ? Replacement : Reference
                     };
                     break;
-                case DeleteCredentialRequest { CredentialRef: Reference }:
+                case DeleteCredentialRequest removal when removal.CredentialRef ==
+                    (Methods.Contains("GetProfile") ? Replacement : Reference):
                     response = new Empty();
                     break;
                 case TestConnectionRequest test:

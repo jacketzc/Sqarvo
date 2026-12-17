@@ -19,8 +19,9 @@ internal sealed class ConnectionFailure(string code, StatusCode? status = null) 
         "transport.timeout" or "connection.busy" or "sqlite.file_changed" or "sqlite.invalid_file" or
         "sqlite.identity_unavailable" or "sqlite.open_failed" or "mariadb.auth_failed" or
         "mariadb.connect_timeout" or "mariadb.connection_failed" or "mariadb.unknown_database" or
-        "postgresql.authentication" or "postgresql.connection" or "sqlserver.odbc_missing" or
-        "sqlserver.login_failed" or "sqlserver.tls_failed" or "sqlserver.connection_failed"
+        "postgresql.authentication" or "postgresql.connection" or "postgresql.database_not_found" or
+        "postgresql.permission_denied" or "postgresql.timeout" or "postgresql.protocol" or
+        "sqlserver.odbc_missing" or "sqlserver.login_failed" or "sqlserver.tls_failed" or "sqlserver.connection_failed"
             => code,
         _ => null
     };

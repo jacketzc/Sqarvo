@@ -29,6 +29,9 @@ internal sealed record ConnectionDraft(string DriverId, int Port, TlsMode Tls)
 
     internal bool SameTarget(ConnectionDraft other) => SameServer(other) && Database == other.Database;
 
+    internal string DefaultName => DriverId == "sqlite" ? Path.GetFileName(FilePath) :
+        $"{Username}@{Host}" + (Database == "" ? "" : "/" + Database);
+
     internal void Validate()
     {
         bool tlsValid = DriverId switch
@@ -67,6 +70,16 @@ internal sealed record ConnectionDraft(string DriverId, int Port, TlsMode Tls)
             if (FilePath == ":memory:") p.Properties.Remove("existing_only");
             else p.Properties["existing_only"] = "true";
         }
+        else if (original != null && (!SameTarget(original.Draft) || Tls == TlsMode.Disabled ||
+                 (DriverId == "sqlserver" && Tls == TlsMode.Required)))
+        {
+            // Scope trust and client identity to the saved target. Keep unrelated driver options.
+            p.TlsServerName = "";
+            p.Properties.Remove("ssl_ca");
+            p.Properties.Remove("ssl_cert");
+            p.Properties.Remove("ssl_key");
+            p.Properties.Remove("tls_ca_pem");
+        }
         p.CredentialRef = "";
         p.Host = file ? FilePath : Host;
         p.Port = (uint)Port;
@@ -74,8 +87,17 @@ internal sealed record ConnectionDraft(string DriverId, int Port, TlsMode Tls)
         p.Database = Database;
         p.TlsMode = Tls;
         profile.FilePath = FilePath;
-        profile.Name = !string.IsNullOrWhiteSpace(Name) ? Name.Trim() :
-            file ? Path.GetFileName(FilePath) : $"{Username}@{Host}" + (Database == "" ? "" : "/" + Database);
+        string alias = Name.Trim();
+        if (alias.Length == 0)
+        {
+            profile.Name = DefaultName;
+            profile.ClearDisplayName();
+        }
+        else if (alias != original?.Draft.Name)
+        {
+            profile.Name = alias;
+            profile.DisplayName = alias;
+        }
         if (string.IsNullOrWhiteSpace(profile.Name) || profile.Name.Any(char.IsControl))
             throw new ConnectionFailure("config.invalid");
         return profile;
@@ -105,11 +127,14 @@ internal sealed class SavedConnection
             throw new ConnectionFailure("profile.invalid");
         Draft = new ConnectionDraft(p.DriverId, (int)p.Port, p.TlsMode)
         {
-            Name = profile.Name, FilePath = profile.FilePath, Host = file ? "" : p.Host,
+            Name = profile.DisplayName, FilePath = profile.FilePath, Host = file ? "" : p.Host,
             Username = p.Username, Database = p.Database,
             ReadOnly = file && p.Properties.TryGetValue("read_only", out var flag) &&
                 (flag.Trim() == "1" || flag.Trim().Equals("true", StringComparison.OrdinalIgnoreCase))
         };
+        // Legacy profiles may have a custom name but no separate GUI alias.
+        if (!profile.HasDisplayName && profile.Name != Draft.DefaultName)
+            Draft = Draft with { Name = profile.Name };
     }
 
     internal static bool ValidId(string id) => Guid.TryParseExact(id, "D", out var uuid) &&
