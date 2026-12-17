@@ -70,13 +70,16 @@ internal static class CompanionChecks
         var (recovered, port) = await CrashOwnerAsync(token);
         string stale = Path.Join(Path.GetDirectoryName(first.EndpointPath)!, recovered);
         if (!File.Exists(stale)) throw new InvalidOperationException("No interrupted publication");
+        await FaultChecks.FailStartupAsync(stale, token);
         using (var other = new TcpListener(IPAddress.Loopback, port))
         {
             other.Start();
+            await FaultChecks.CancelStartupAsync(other, stale, token);
             await using var alternate = await Companion.StartAsync(token);
             if (alternate.EndpointPath == stale || !File.Exists(stale))
                 throw new InvalidOperationException("Busy slot was reused");
             Console.WriteLine("PASS busy publication preserved and skipped");
+            await FaultChecks.CheckShutdownAsync(alternate);
         }
         await using (var second = await Companion.StartAsync(token))
         {
@@ -111,6 +114,7 @@ internal static class CompanionChecks
             try
             {
                 Console.WriteLine("Connected. Checking query lifecycle");
+                await FaultChecks.CrashPeerAsync(first, connection.SessionId, token);
                 await QueryChecks.ProbeAsync(first.Calls, connection.SessionId, token);
                 await QueryChecks.StopExecuteAsync(first.Calls, connection.SessionId, token);
             }

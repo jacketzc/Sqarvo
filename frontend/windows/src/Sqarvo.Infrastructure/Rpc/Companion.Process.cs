@@ -113,8 +113,9 @@ internal sealed partial class Companion
         }
 
         // The backend reserves exit status 75 for an existing IPC listener.
+        private const uint BusyExitCode = 75;
         internal bool ExitedBusy => WaitForSingleObject(process, 0) == 0 &&
-            GetExitCodeProcess(process, out var code) && code == 75;
+            GetExitCodeProcess(process, out var code) && code == BusyExitCode;
 
         internal void Stop(bool starting = false)
         {
@@ -134,7 +135,10 @@ internal sealed partial class Companion
                         throw new InvalidOperationException("Companion exit unconfirmed.");
                     throw new TimeoutException("Companion required forced shutdown.");
                 }
-                if (!GetExitCodeProcess(process, out var code) || code != 0)
+                // A probe can finish busy while startup cancellation waits for exit.
+                // Preserve the cancellation just as if the child had already exited.
+                if (!GetExitCodeProcess(process, out var code) ||
+                    (code != 0 && !(starting && code == BusyExitCode)))
                     throw new InvalidOperationException("Companion exited abnormally.");
             }
         }
