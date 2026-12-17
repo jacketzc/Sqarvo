@@ -117,6 +117,7 @@ internal static class CompanionChecks
                 await FaultChecks.CrashPeerAsync(first, connection.SessionId, token);
                 await QueryChecks.ProbeAsync(first.Calls, connection.SessionId, token);
                 await QueryChecks.StopExecuteAsync(first.Calls, connection.SessionId, token);
+                await WorkspaceMetadataChecks.RunAsync(first.Calls, connection.SessionId, token);
             }
             finally
             {
