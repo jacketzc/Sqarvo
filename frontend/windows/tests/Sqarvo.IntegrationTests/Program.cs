@@ -17,6 +17,7 @@ CompanionChecks.CheckProfileGuard();
 QueryChecks.CheckReceipts();
 CellChecks.Run();
 MetadataChecks.Run();
+ConnectionChecks.Run();
 if (args is not ["--child-owner"]) await PreferenceChecks.RunAsync();
 
 if (args is ["--child-owner"] or ["--sqlite"])

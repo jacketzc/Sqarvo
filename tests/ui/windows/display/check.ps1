@@ -1,4 +1,4 @@
-# Run after building Sqarvo.Desktop. Compile a headless STA check against the actual
+# Run after building Sqarvo.slnx. Compile a headless STA check against the actual
 # product DLLs and BAML, without changing the solution or starting the app.
 param([ValidateSet('Debug', 'Release')] [string] $Configuration = 'Release')
 $ErrorActionPreference = 'Stop'

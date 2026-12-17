@@ -106,6 +106,14 @@ internal static class CompanionChecks
         using (File.Open(path, FileMode.CreateNew, FileAccess.Write, FileShare.None)) { }
         try
         {
+            var connections = new Sqarvo.Infrastructure.Connections.ConnectionClient(first.Calls);
+            var registered = await connections.ListDriversAsync(token);
+            Console.WriteLine("Registered drivers: " + string.Join(", ", registered.Select(d => d.DriverId)));
+            await using (var draft = new ProfileEditor(connections.BeginEdit()))
+            {
+                await draft.TestAsync(ProfileFields.Defaults("sqlite") with { Path = path }, "", token);
+                Console.WriteLine("PASS production SQLite TestConnection without saved profile");
+            }
             var sessions = new ConnectionService.ConnectionServiceClient(first.Calls);
             var connection = await sessions.ConnectAsync(new ConnectRequest
             {
