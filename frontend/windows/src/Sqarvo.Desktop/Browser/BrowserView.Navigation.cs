@@ -1,0 +1,338 @@
+using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Controls;
+using System.Windows.Input;
+using Sqarvo.Infrastructure.Metadata;
+
+namespace Sqarvo.Desktop.Browser;
+
+public sealed partial class BrowserView
+{
+    private readonly Dictionary<ItemsControl, BrowserPage> levels = [];
+    private readonly TextBlock searchStatus = new() { Visibility = Visibility.Collapsed, TextWrapping = TextWrapping.Wrap };
+    private bool replacing;
+    private bool WithSchemas => driver is "postgresql" or "sqlserver";
+
+    private FrameworkElement BuildNavigation()
+    {
+        var root = new DockPanel();
+        AutomationProperties.SetAutomationId(root, "object_tree");
+        var bar = new DockPanel();
+        bar.SetResourceReference(FrameworkElement.MarginProperty, "gap_xs_all");
+        DockPanel.SetDock(bar, Dock.Top);
+        root.Children.Add(bar);
+        AutomationProperties.SetAutomationId(reload, "object_tree.refresh");
+        reload.SetResourceReference(ContentControl.ContentProperty, "action.refresh");
+        reload.SetResourceReference(FrameworkElement.WidthProperty, "icon_button_width");
+        reload.SetResourceReference(FrameworkElement.HeightProperty, "icon_button_height");
+        reload.SetResourceReference(AutomationProperties.NameProperty, "object_tree.ctx_menu_refresh_connection");
+        reload.SetResourceReference(FrameworkElement.ToolTipProperty, "object_tree.ctx_menu_refresh_connection");
+        reload.Click += async (_, _) => await LoadAsync(default);
+        DockPanel.SetDock(reload, Dock.Right);
+        bar.Children.Add(reload);
+        AutomationProperties.SetAutomationId(search, "object_tree.search.box");
+        search.SetResourceReference(AutomationProperties.NameProperty, "object_tree.search_placeholder");
+        search.SetResourceReference(FrameworkElement.ToolTipProperty, "object_tree.search_placeholder");
+        search.SetResourceReference(FrameworkElement.HeightProperty, "objects_filter_height");
+        search.VerticalContentAlignment = VerticalAlignment.Center;
+        search.TextChanged += (_, _) => ApplySearch();
+        bar.Children.Add(search);
+        AutomationProperties.SetAutomationId(searchStatus, "object_tree.search.status");
+        searchStatus.SetResourceReference(TextBlock.TextProperty, "objects_page.no_matches");
+        DockPanel.SetDock(searchStatus, Dock.Bottom);
+        root.Children.Add(searchStatus);
+        AutomationProperties.SetAutomationId(tree, "object_tree.tree");
+        tree.SetResourceReference(AutomationProperties.NameProperty, "object_tree.tree_name");
+        tree.SelectedItemChanged += async (_, e) =>
+        {
+            if (disposed || replacing) return;
+            if (e.NewValue is not TreeViewItem item) { Select(null); return; }
+            Select(item.Tag as MetadataObject);
+            if (!Keyboard.IsKeyDown(Key.Up) && !Keyboard.IsKeyDown(Key.Down) &&
+                !Keyboard.IsKeyDown(Key.Left) && !Keyboard.IsKeyDown(Key.Right) &&
+                Mouse.LeftButton != MouseButtonState.Pressed && Mouse.RightButton != MouseButtonState.Pressed)
+                await ActivateScopeAsync(item);
+        };
+        root.Children.Add(tree);
+        return root;
+    }
+
+    private Task ActivateScopeAsync(TreeViewItem item) => item.Tag switch
+    {
+        Scope scope => BrowseAsync(scope),
+        MetadataObject id when IsNamespace(id) => BrowseAsync(new(id, MetadataKind.Table)),
+        _ => Task.CompletedTask
+    };
+
+    private bool IsNamespace(MetadataObject item) => item.Kind == MetadataKind.Schema ||
+        (item.Kind == MetadataKind.Catalog && !WithSchemas);
+
+    /// <summary>Read real catalogs. SQLite initially browses the returned main catalog, if present.</summary>
+    public Task LoadAsync(CancellationToken ct)
+    {
+        tree.Dispatcher.VerifyAccess();
+        ObjectDisposedException.ThrowIf(disposed, this);
+        if (!levels.ContainsKey(tree))
+            levels.Add(tree, Page(new(driver == "sqlserver" ? null : reader.CatalogRoot)));
+        return ReadLevelAsync(tree, false, ct);
+    }
+
+    private Task RefreshTreeAsync()
+    {
+        var item = tree.SelectedItem as TreeViewItem;
+        if (item?.Tag is MetadataObject leaf && Command(leaf.Kind) != null)
+            item = ItemsControl.ItemsControlFromItemContainer(item) as TreeViewItem;
+        if (item?.Tag is Scope || item?.Tag is MetadataObject { Kind: MetadataKind.Catalog } && WithSchemas)
+            return ExpandOrReload(item);
+        return LoadAsync(default);
+    }
+
+    private async Task ReadLevelAsync(ItemsControl owner, bool more, CancellationToken ct = default)
+    {
+        if (disposed || !levels.TryGetValue(owner, out var page)) return;
+        var oldCount = page.Nodes.Count;
+        var task = more ? page.ContinueAsync() : page.RefreshAsync(ct);
+        RenderNote(owner, page);
+        if (!await task || disposed || !levels.TryGetValue(owner, out var active) || active != page) return;
+        if (page.Error != null)
+        {
+            RenderNote(owner, page);
+            return;
+        }
+
+        // A retry may replace the first page even if rows were retained after failure.
+        var append = page.Appended;
+        var expanded = owner == tree && !append
+            ? tree.Items.OfType<TreeViewItem>().Where(item => item.IsExpanded)
+                .SelectMany(item => item.Items.OfType<TreeViewItem>())
+                .Where(child => child.IsExpanded).Select(child => child.Tag).OfType<Scope>().ToHashSet()
+            : [];
+        replacing = true;
+        try
+        {
+            RemoveNote(owner);
+            if (!append)
+            {
+                foreach (TreeViewItem child in owner.Items) ReleaseTree(child);
+                owner.Items.Clear();
+            }
+            foreach (var node in page.Nodes.Skip(append ? oldCount : 0))
+                owner.Items.Add(Node(node, owner));
+            RenderNote(owner, page);
+            ApplySearch();
+        }
+        finally { replacing = false; }
+
+        if (append) return;
+        if (owner != tree)
+        {
+            if (tree.SelectedItem == null && SelectedRow == null) Select(null);
+            return;
+        }
+        Select(SelectedRow?.Target);
+        var previous = current;
+        var catalogs = tree.Items.OfType<TreeViewItem>().Where(x => x.Tag is MetadataObject).ToArray();
+        var chosen = catalogs.FirstOrDefault(x => x.Tag is MetadataObject id && id == previous?.Parent)
+            ?? (driver == "sqlite" && previous == null
+                ? catalogs.FirstOrDefault(x => x.Tag is MetadataObject { Name: "main" }) : null);
+        if (chosen?.Tag is MetadataObject parent)
+        {
+            chosen.IsExpanded = true;
+            if (expanded.Count != 0)
+            {
+                foreach (TreeViewItem child in chosen.Items)
+                    if (child.Tag is Scope scope && expanded.Contains(scope)) child.IsExpanded = true;
+            }
+            if (previous == null) await BrowseAsync(new(parent, MetadataKind.Table), ct);
+            else await ReadObjectsAsync(ct: ct);
+        }
+        else await BrowseAsync(null);
+    }
+
+    private TreeViewItem Node(MetadataNode node, ItemsControl owner)
+    {
+        var id = node.Reference;
+        var label = string.IsNullOrEmpty(node.DisplayName) ? id.Name : node.DisplayName;
+        var item = Row(id, Icon(id.Kind), label, id.Kind switch
+        {
+            MetadataKind.Catalog => "catalog." + id.Name,
+            MetadataKind.Schema => "schema." + id.Name,
+            _ => "object." + id.Name
+        });
+        item.ToolTip = Hint(id);
+        AutomationProperties.SetHelpText(item, Hint(id));
+        if (IsNamespace(id))
+        {
+            foreach (var kind in Groups())
+            {
+                var scope = new Scope(id, kind);
+                var group = Row(scope, GroupIcon(kind), Text(GroupKey(kind)), "group." + GroupSuffix(kind));
+                group.ToolTip = $"{Path(id)} / {Text(GroupKey(kind))}";
+                Lazy(group, scope.Query(false));
+                item.Items.Add(group);
+            }
+            item.ContextMenu = Menu(() => null, () => RefreshNamespaceAsync(item, id));
+        }
+        else if (id.Kind == MetadataKind.Catalog)
+        {
+            Lazy(item, new(id, Kinds: [MetadataKind.Schema]));
+        }
+        else
+        {
+            item.PreviewMouseDoubleClick += (_, e) =>
+            {
+                if (e.ChangedButton != MouseButton.Left || !item.IsSelected) return;
+                e.Handled = true;
+                Open(id);
+            };
+            item.ContextMenu = Menu(() => item.IsSelected ? id : null, () => ReadLevelAsync(owner, false));
+        }
+        return item;
+    }
+
+    private async Task RefreshNamespaceAsync(TreeViewItem item, MetadataObject parent)
+    {
+        foreach (TreeViewItem group in item.Items)
+            if (levels.ContainsKey(group)) await ReadLevelAsync(group, false);
+        if (current?.Parent == parent) await ReadObjectsAsync();
+    }
+
+    private void Lazy(TreeViewItem item, NodeQuery query)
+    {
+        item.Items.Add(new TreeViewItem { Visibility = Visibility.Collapsed, IsEnabled = false });
+        item.Expanded += async (_, e) =>
+        {
+            if (disposed || e.OriginalSource != item || levels.ContainsKey(item)) return;
+            levels.Add(item, Page(query));
+            await ReadLevelAsync(item, false);
+        };
+        item.ContextMenu = Menu(() => null, () => ExpandOrReload(item));
+    }
+
+    private Task ExpandOrReload(TreeViewItem item)
+    {
+        if (!levels.ContainsKey(item))
+        {
+            item.IsExpanded = true;
+            return Task.CompletedTask;
+        }
+        return ReadLevelAsync(item, false);
+    }
+
+    private TreeViewItem Row(object tag, string icon, string name, string suffix)
+    {
+        var image = new ContentControl { Focusable = false };
+        image.SetResourceReference(ContentControl.ContentProperty, icon);
+        image.SetResourceReference(FrameworkElement.MarginProperty, "gap_xs_end");
+        var header = new StackPanel { Orientation = Orientation.Horizontal };
+        header.SetResourceReference(FrameworkElement.MinHeightProperty, "navigation_row_height");
+        header.Children.Add(image);
+        header.Children.Add(new TextBlock { Text = name, VerticalAlignment = VerticalAlignment.Center });
+        var row = new TreeViewItem { Header = header, Tag = tag };
+        AutomationProperties.SetAutomationId(row, "object_tree.tree.row." + suffix);
+        AutomationProperties.SetName(row, name);
+        header.MouseLeftButtonUp += async (_, _) =>
+        {
+            if (row.IsSelected && !disposed) await ActivateScopeAsync(row);
+        };
+        header.PreviewMouseRightButtonDown += (_, _) => row.IsSelected = true;
+        return row;
+    }
+
+    private IEnumerable<MetadataKind> Groups()
+    {
+        yield return MetadataKind.Table;
+        yield return MetadataKind.View;
+        if (driver is "mariadb" or "mysql" or "sqlserver")
+        {
+            yield return MetadataKind.Function;
+            yield return MetadataKind.Procedure;
+        }
+        if (driver is "sqlite" or "mariadb" or "mysql") yield return MetadataKind.Trigger;
+    }
+
+    private static string GroupSuffix(MetadataKind kind) => kind.ToString().ToLowerInvariant() + "s";
+    private static string GroupKey(MetadataKind kind) => "shell.kind_" + GroupSuffix(kind);
+    private static string GroupIcon(MetadataKind kind) => kind switch
+    {
+        MetadataKind.Procedure => "tree.group.functions",
+        MetadataKind.Trigger => "object.trigger",
+        _ => "tree.group." + GroupSuffix(kind)
+    };
+
+    private static void RemoveNote(ItemsControl owner)
+    {
+        if (owner.Items.Count > 0 && owner.Items[^1] is TreeViewItem { Tag: null })
+            owner.Items.RemoveAt(owner.Items.Count - 1);
+    }
+
+    private void RenderNote(ItemsControl owner, BrowserPage page)
+    {
+        RemoveNote(owner);
+        var info = Notice(page);
+        var retry = page.Error != null;
+        var next = !page.Loading && (retry || page.HasMore);
+        if (!next && info.Length == 0 && page.Nodes.Count != 0) return;
+        var header = new StackPanel();
+        if (!next && info.Length == 0) info = Text("object_tree.state_level_empty_title");
+        if (info.Length != 0) header.Children.Add(new TextBlock { Text = info, TextWrapping = TextWrapping.Wrap });
+        if (next)
+        {
+            var label = retry ? Text("objects_page.btn_retry") :
+                Text("object_tree.row_load_more").Replace("{loaded}", page.Nodes.Count.ToString());
+            var button = new Button { Content = label };
+            AutomationProperties.SetAutomationId(button, retry ? "object_tree.retry" : "object_tree.more");
+            button.Click += async (_, _) => await ReadLevelAsync(owner, true);
+            header.Children.Add(button);
+        }
+        var note = new TreeViewItem { Header = header, Focusable = false };
+        AutomationProperties.SetAutomationId(note, "object_tree.tree.row.placeholder");
+        AutomationProperties.SetName(note, info);
+        owner.Items.Add(note);
+    }
+
+    private void ApplySearch()
+    {
+        var any = FilterTree(tree, false);
+        searchStatus.Visibility = search.Text.Length > 0 && !any ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private bool FilterTree(ItemsControl owner, bool ancestor)
+    {
+        var matched = false;
+        foreach (TreeViewItem item in owner.Items)
+        {
+            if (item.Tag == null)
+            {
+                matched |= item.Visibility == Visibility.Visible;
+                continue;
+            }
+            var hit = ancestor || AutomationProperties.GetName(item).Contains(search.Text, StringComparison.OrdinalIgnoreCase)
+                || item.Tag is MetadataObject id && id.Name.Contains(search.Text, StringComparison.OrdinalIgnoreCase);
+            var child = FilterTree(item, hit);
+            item.Visibility = hit || child ? Visibility.Visible : Visibility.Collapsed;
+            matched |= hit || child;
+        }
+        return matched;
+    }
+
+    private void UpdateTreeLanguage(ItemsControl owner)
+    {
+        foreach (TreeViewItem item in owner.Items)
+        {
+            if (item.Tag is MetadataObject target)
+            {
+                item.ToolTip = Hint(target);
+                AutomationProperties.SetHelpText(item, Hint(target));
+            }
+            UpdateTreeLanguage(item);
+        }
+        if (levels.TryGetValue(owner, out var page)) RenderNote(owner, page);
+    }
+
+    private void ReleaseTree(ItemsControl owner)
+    {
+        if (levels.Remove(owner, out var page)) page.Dispose();
+        foreach (TreeViewItem item in owner.Items) ReleaseTree(item);
+    }
+}

@@ -1,0 +1,78 @@
+<UserControl x:Class="Sqarvo.Desktop.Browser.ObjectsPanel" x:ClassModifier="internal"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Language="{DynamicResource display.language}"
+    AutomationProperties.AutomationId="objects_page" AutomationProperties.Name="Objects">
+    <DockPanel Margin="{DynamicResource gap_sm_all}">
+        <DockPanel DockPanel.Dock="Top" AutomationProperties.AutomationId="objects_page.toolbar"
+                   AutomationProperties.Name="{DynamicResource objects_page.toolbar}">
+            <Button x:Name="Refresh" DockPanel.Dock="Left" Content="{DynamicResource action.refresh}"
+                    Width="{DynamicResource icon_button_width}" Height="{DynamicResource icon_button_height}"
+                    AutomationProperties.AutomationId="objects_page.toolbar.refresh"
+                    AutomationProperties.Name="{DynamicResource object_tree.ctx_menu_refresh_objects}"
+                    ToolTip="{DynamicResource object_tree.ctx_menu_refresh_objects}" />
+            <TextBox x:Name="Filter" DockPanel.Dock="Right" MaxWidth="{DynamicResource objects_filter_width}"
+                     MinWidth="{DynamicResource objects_filter_min_width}" Height="{DynamicResource objects_filter_height}"
+                     VerticalContentAlignment="Center" AutomationProperties.AutomationId="objects_page.filter"
+                     AutomationProperties.Name="{DynamicResource objects_page.filter_placeholder}"
+                     ToolTip="{DynamicResource objects_page.filter_placeholder}" />
+            <TextBlock x:Name="Scope" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
+                       Margin="{DynamicResource gap_sm_all}" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" />
+        </DockPanel>
+        <DockPanel DockPanel.Dock="Bottom">
+            <Button x:Name="More" DockPanel.Dock="Right" Visibility="Collapsed"
+                    AutomationProperties.AutomationId="objects_page.more" Content="{DynamicResource objects_page.btn_load_more}"/>
+            <Button x:Name="Retry" DockPanel.Dock="Right" Visibility="Collapsed"
+                    AutomationProperties.AutomationId="objects_page.retry" Content="{DynamicResource objects_page.btn_retry}"/>
+            <TextBlock x:Name="Status" TextWrapping="Wrap" VerticalAlignment="Center"
+                       AutomationProperties.AutomationId="objects_page.status" AutomationProperties.LiveSetting="Polite" />
+        </DockPanel>
+        <Grid Margin="{DynamicResource gap_xs_all}">
+            <DataGrid x:Name="Rows" AutoGenerateColumns="False" IsReadOnly="True" HeadersVisibility="Column"
+                      CanUserReorderColumns="False" RowHeight="{DynamicResource table_grid_row_height}"
+                      ColumnHeaderHeight="{DynamicResource table_grid_header_height}" FontSize="{DynamicResource table_grid_font}"
+                      CanUserAddRows="False" CanUserDeleteRows="False" CanUserSortColumns="False"
+                      EnableRowVirtualization="True" EnableColumnVirtualization="True"
+                      VirtualizingPanel.VirtualizationMode="Recycling" SelectionMode="Extended" SelectionUnit="FullRow"
+                      AutomationProperties.AutomationId="objects_page.table" AutomationProperties.Name="Objects">
+                <DataGrid.RowStyle>
+                    <Style TargetType="DataGridRow">
+                        <Setter Property="AutomationProperties.AutomationId" Value="{Binding Id}" />
+                        <Setter Property="AutomationProperties.Name" Value="{Binding Label}" />
+                        <Setter Property="AutomationProperties.HelpText" Value="{Binding Hint}" />
+                        <Setter Property="ToolTip" Value="{Binding Hint}" />
+                    </Style>
+                </DataGrid.RowStyle>
+                <DataGrid.Columns>
+                    <DataGridTextColumn Binding="{Binding Number}" Width="Auto" CanUserResize="False">
+                        <DataGridTextColumn.Header>
+                            <TextBlock Text="{DynamicResource objects_page.header_row}"/>
+                        </DataGridTextColumn.Header>
+                    </DataGridTextColumn>
+                    <DataGridTemplateColumn Width="*">
+                        <DataGridTemplateColumn.Header>
+                            <TextBlock Text="{DynamicResource objects_page.header_name}"/>
+                        </DataGridTemplateColumn.Header>
+                        <DataGridTemplateColumn.CellTemplate>
+                            <DataTemplate>
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <ContentControl DataContextChanged="BindIcon" Focusable="False"
+                                                    Margin="{DynamicResource gap_xs_end}" />
+                                    <TextBlock Text="{Binding Target.Name}" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </DataTemplate>
+                        </DataGridTemplateColumn.CellTemplate>
+                    </DataGridTemplateColumn>
+                    <DataGridTextColumn Binding="{Binding Kind}" Width="Auto">
+                        <DataGridTextColumn.Header>
+                            <TextBlock Text="{DynamicResource objects_page.header_type}"/>
+                        </DataGridTextColumn.Header>
+                    </DataGridTextColumn>
+                </DataGrid.Columns>
+            </DataGrid>
+            <TextBlock x:Name="Empty" HorizontalAlignment="Center" VerticalAlignment="Center"
+                       TextWrapping="Wrap" IsHitTestVisible="False" AutomationProperties.AutomationId="objects_page.empty"
+                       Text="{DynamicResource objects_page.empty_body}" />
+        </Grid>
+    </DockPanel>
+</UserControl>
