@@ -41,6 +41,7 @@ evidence = "dialog.rs（AdwDialog + AdwPreferencesPage）与 ui.rs show_about �
 [[component]]
 id = "dialogs.connection"
 parent = "dialogs"
+platform_notes.windows = "WPF 使用原生有主窗口的连接对话框，按服务注册的驱动生成选项。密码仅提交时传给凭据流程，已存密码不回显。测试与保存分开，未知结果阻止再次提交。"
 display_name = "连接对话框（新建 / 编辑）"
 kind = "container"
 status = "active"

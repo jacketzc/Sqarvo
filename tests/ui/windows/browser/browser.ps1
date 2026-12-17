@@ -118,6 +118,17 @@ try {
             throw 'Missing namespace or action hint'
         }
         if (!$activation) {
+            Select-BrowserItem $row
+            $case.step = 'view definition'
+            $inspector = Wait-BrowserElement $window 'inspector'
+            Select-BrowserItem (Wait-BrowserElement $inspector 'inspector.pane_switch.ddl')
+            $null = Wait-BrowserElement $inspector 'inspector.object.ddl.copy'
+            $definition = Wait-BrowserElement $inspector 'inspector.object.ddl'
+            $value = $definition.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current
+            if (!$value.IsReadOnly -or $value.Value -notmatch 'v_first' -or $value.Value -notmatch 't_first') {
+                throw 'Unexpected SQLite definition'
+            }
+            Select-BrowserItem (Wait-BrowserElement $inspector 'inspector.pane_switch.info')
             $views = Wait-BrowserElement $main 'object_tree.tree.row.group.views'
             $views.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
             $null = Wait-BrowserElement $views 'object_tree.tree.row.object.v_first'

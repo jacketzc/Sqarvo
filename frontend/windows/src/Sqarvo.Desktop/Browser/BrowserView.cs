@@ -99,7 +99,8 @@ public sealed partial class BrowserView : IDisposable
 
     private static string? Command(MetadataKind kind) => kind switch
     {
-        MetadataKind.Table or MetadataKind.View => "object_tree.ctx_menu_open",
+        // Selection drives Inspector. The default data-page command is gated on W3.5.
+        MetadataKind.Table or MetadataKind.View => null,
         MetadataKind.Function or MetadataKind.Procedure or MetadataKind.Trigger or MetadataKind.MaterializedView
             => "object_tree.ctx_menu_view_ddl",
         _ => null
