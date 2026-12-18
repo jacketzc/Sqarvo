@@ -12,6 +12,7 @@
             <ColumnDefinition x:Name="RightPane" Width="Auto" />
         </Grid.ColumnDefinitions>
         <ContentControl x:Name="Navigation" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"
+            Background="{DynamicResource display.surface}" Foreground="{DynamicResource display.foreground}"
             AutomationProperties.Name="{DynamicResource shell.layout_navigation}" />
         <GridSplitter Grid.Column="1" x:Name="NavigationSplitter"
             AutomationProperties.Name="{DynamicResource shell.layout_navigation}"
@@ -24,6 +25,7 @@
             ResizeDirection="Columns" ResizeBehavior="PreviousAndNext" HorizontalAlignment="Stretch"
             ShowsPreview="True" DragCompleted="FinishDrag" MouseDoubleClick="ResetWidth" PreviewKeyDown="ResizeKey" />
         <ContentControl Grid.Column="4" x:Name="Inspector" HorizontalContentAlignment="Stretch"
+            Background="{DynamicResource display.surface}" Foreground="{DynamicResource display.foreground}"
             VerticalContentAlignment="Stretch" AutomationProperties.Name="{DynamicResource shell.layout_inspector}" />
     </Grid>
 </UserControl>

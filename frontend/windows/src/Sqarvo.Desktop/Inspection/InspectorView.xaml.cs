@@ -185,6 +185,7 @@ public sealed partial class InspectorView : UserControl, IDisposable
         title.Children.Add(name);
         root.Children.Add(title);
         var type = new TextBlock();
+        type.SetResourceReference(TextBlock.ForegroundProperty, "display.secondary");
         type.SetResourceReference(TextBlock.TextProperty, "object_tree.kind_" + kind);
         root.Children.Add(type);
         if (target.Catalog.Length > 0) root.Children.Add(Line(target.Catalog, "catalog"));
@@ -194,6 +195,7 @@ public sealed partial class InspectorView : UserControl, IDisposable
         static TextBlock Line(string value, string id)
         {
             var line = new TextBlock { Text = value, ToolTip = value, TextTrimming = TextTrimming.CharacterEllipsis };
+            line.SetResourceReference(TextBlock.ForegroundProperty, "display.foreground");
             AutomationProperties.SetName(line, value);
             AutomationProperties.SetAutomationId(line, "inspector.header." + id);
             return line;

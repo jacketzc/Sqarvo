@@ -34,6 +34,10 @@ public partial class MainWindow
         var inspector = new InspectorView(connection.Metadata, profile.Fields.Driver);
         var host = new BrowserHost(view, inspector);
         browsers.Add(connection, host);
+        view.ScopeActivated += () =>
+        {
+            if (!closing && selected == connection) tabs.SelectedItem = objects;
+        };
         view.SelectionChanged += target =>
         {
             host.Selection = target;

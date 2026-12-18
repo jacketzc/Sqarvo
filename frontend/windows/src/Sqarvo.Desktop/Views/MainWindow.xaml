@@ -5,7 +5,31 @@
         xmlns:vm="clr-namespace:Sqarvo.Desktop.ViewModels"
         Title="{Binding Title}" AutomationProperties.AutomationId="shell.window"
         Language="{DynamicResource display.language}" FontSize="{DynamicResource font_ui}"
+        Background="{DynamicResource display.background}" Foreground="{DynamicResource display.foreground}"
         WindowStartupLocation="CenterScreen">
+    <Window.Resources>
+        <Style TargetType="TabItem" BasedOn="{StaticResource {x:Type TabItem}}">
+            <Setter Property="MinHeight" Value="{DynamicResource tab_strip_height}"/>
+            <Style.Triggers>
+                <Trigger Property="IsSelected" Value="True">
+                    <Setter Property="Background" Value="{DynamicResource display.accent}"/>
+                    <Setter Property="Foreground" Value="{DynamicResource brand.onAccent}"/>
+                </Trigger>
+            </Style.Triggers>
+        </Style>
+        <Style TargetType="TreeViewItem" BasedOn="{StaticResource {x:Type TreeViewItem}}">
+            <Style.Triggers>
+                <Trigger Property="IsMouseDirectlyOver" Value="True">
+                    <Setter Property="Background" Value="{DynamicResource brand.hover}"/>
+                    <Setter Property="Foreground" Value="{DynamicResource brand.onHover}"/>
+                </Trigger>
+                <Trigger Property="IsSelected" Value="True">
+                    <Setter Property="Background" Value="{DynamicResource display.accent}"/>
+                    <Setter Property="Foreground" Value="{DynamicResource brand.onAccent}"/>
+                </Trigger>
+            </Style.Triggers>
+        </Style>
+    </Window.Resources>
     <Window.DataContext>
         <vm:MainWindowViewModel />
     </Window.DataContext>
@@ -17,9 +41,12 @@
         <CommandBinding Command="ApplicationCommands.Close" Executed="CloseWindow"/>
     </Window.CommandBindings>
     <DockPanel>
-        <DockPanel DockPanel.Dock="Top" MinHeight="{DynamicResource toolbar_height}"
+        <DockPanel DockPanel.Dock="Top" MinHeight="{DynamicResource toolbar_height}" Margin="{DynamicResource gap_xs_all}"
                    AutomationProperties.AutomationId="shell.toolbar"
                    AutomationProperties.Name="{DynamicResource shell.toolbar_name}">
+            <ContentControl DockPanel.Dock="Left" Content="{DynamicResource brand.logo}" Focusable="False"
+                            Width="{DynamicResource icon_button_height}" Height="{DynamicResource icon_button_height}"
+                            Margin="{DynamicResource gap_sm_all}" VerticalAlignment="Center"/>
             <views:LayoutCommands x:Name="LayoutButtons" DockPanel.Dock="Right"
                                   VerticalAlignment="Center" Margin="{DynamicResource gap_md_end}" />
             <Menu DockPanel.Dock="Left" VerticalAlignment="Center" AutomationProperties.AutomationId="shell.menu">
@@ -57,7 +84,7 @@
         </StatusBar>
         <Grid>
             <views:WorkspacePanels x:Name="Panes" />
-            <Border x:Name="Startup" Background="{DynamicResource {x:Static SystemColors.WindowBrushKey}}">
+            <Border x:Name="Startup" Background="{DynamicResource display.background}">
                 <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center">
                     <TextBlock x:Name="Stage" Text="{DynamicResource startup.loading_title}"
                                AutomationProperties.LiveSetting="Polite" Margin="{DynamicResource gap_lg_all}"/>

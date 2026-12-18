@@ -107,6 +107,8 @@ public partial class MainWindow
         DockPanel.SetDock(bar, Dock.Top);
         content.Children.Add(bar);
         var editor = new SqlEditor(SqlEditorMode.Query, Text("tabs.query_editor_a11y"));
+        editor.View.SetResourceReference(Control.BackgroundProperty, "display.background");
+        editor.View.SetResourceReference(Control.ForegroundProperty, "display.foreground");
         content.Children.Add(editor.View);
         tab.Content = content;
         var draft = new Draft(page, editor, tab, status, choose, title);

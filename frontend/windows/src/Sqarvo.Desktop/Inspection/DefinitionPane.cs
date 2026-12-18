@@ -72,6 +72,8 @@ internal sealed class DefinitionPane : DockPanel, IDisposable
         editor.View.SetResourceReference(AutomationProperties.NameProperty, label);
         AutomationProperties.SetAutomationId(editor.View, "inspector.object.ddl");
         editor.View.SetResourceReference(Control.FontSizeProperty, "font_data_cell");
+        editor.View.SetResourceReference(Control.BackgroundProperty, "display.background");
+        editor.View.SetResourceReference(Control.ForegroundProperty, "display.foreground");
         editor.View.Visibility = Visibility.Hidden;
         Children.Add(editor.View);
         _ = LoadAsync(0);
@@ -196,6 +198,8 @@ internal sealed class DefinitionPane : DockPanel, IDisposable
             MaxWidth = SystemParameters.WorkArea.Width, MaxHeight = SystemParameters.WorkArea.Height
         };
         window.SetResourceReference(Window.TitleProperty, "inspector.ddl_snapshot");
+        window.SetResourceReference(Window.BackgroundProperty, "display.background");
+        window.SetResourceReference(Window.ForegroundProperty, "display.foreground");
         window.SetResourceReference(Control.FontSizeProperty, "font_ui");
         window.SetResourceReference(WidthProperty, "workspace_target_width");
         window.SetResourceReference(HeightProperty, "workspace_target_height");

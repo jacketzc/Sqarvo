@@ -29,7 +29,20 @@ public sealed class DisplayService : IDisposable
     private readonly Func<string> uiCulture;
     private readonly ResourceDictionary resources = new();
     private readonly Dictionary<string, ResourceDictionary> tiers = new();
+    // docs/ui-specification/design-principles.md, shared Sqarvo palette.
+    private static readonly Brush Deep = Brand(0x5B, 0x32, 0x56);
+    private static readonly Brush Mid = Brand(0xA6, 0x6F, 0xA0);
+    private static readonly Brush Soft = Brand(0xD8, 0xB7, 0xD3);
+    private static readonly Brush SelectedPane = Brand(0xA6, 0x6F, 0xA0, .45);
+
+    private static Brush Brand(byte r, byte g, byte b, double opacity = 1)
+    {
+        var brush = new SolidColorBrush(Color.FromRgb(r, g, b)) { Opacity = opacity };
+        brush.Freeze();
+        return brush;
+    }
     private int refreshPending;
+    private string? requestedTheme;
     private bool disposed;
 
     public DisplayPreferences Preferences { get; private set; }
@@ -177,6 +190,23 @@ public sealed class DisplayService : IDisposable
         host.SetResourceReference(FrameworkElement.ToolTipProperty, tooltipKey ?? nameKey);
     }
 
+    // Let MenuItem finish routing Click and closing its popup before WPF rebuilds
+    // Fluent resources. Collapse multiple requests arriving in the same dispatcher turn.
+    internal void RequestTheme(string theme)
+    {
+        VerifyAccess();
+        bool pending = requestedTheme != null;
+        requestedTheme = theme;
+        if (pending) return;
+        app.Dispatcher.InvokeAsync(() =>
+        {
+            var latest = requestedTheme;
+            requestedTheme = null;
+            if (!disposed && !app.Dispatcher.HasShutdownStarted && latest != null)
+                SetTheme(latest);
+        }, DispatcherPriority.Background);
+    }
+
     public void SetTheme(string theme)
     {
         VerifyAccess();
@@ -191,8 +221,8 @@ public sealed class DisplayService : IDisposable
     {
         HighContrast = highContrast();
         EffectiveTheme = HighContrast ? "system" : theme;
-        // The native WPF 10 Fluent setter is experimental. Keep it behind this
-        // boundary so system mode stays native and no color table is duplicated.
+        // Native Fluent owns neutral surfaces and high contrast. Keep its experimental
+        // theme setter here so templates never have to infer the effective system theme.
 #pragma warning disable WPF0001
         var mode = EffectiveTheme switch
         {
@@ -205,12 +235,29 @@ public sealed class DisplayService : IDisposable
         Preferences = Preferences with { Theme = theme };
         Brush Token(string fluentKey, Brush systemBrush) =>
             HighContrast ? systemBrush : app.TryFindResource(fluentKey) as Brush ?? systemBrush;
-        resources["display.foreground"] = Token("TextFillColorPrimaryBrush", SystemColors.WindowTextBrush);
-        resources["display.background"] = Token("ApplicationBackgroundBrush", SystemColors.WindowBrush);
-        resources["display.disabled"] = Token("TextFillColorDisabledBrush", SystemColors.GrayTextBrush);
-        resources["display.accent"] = Token("AccentFillColorDefaultBrush", SystemColors.HighlightBrush);
-        resources["display.border"] = Token("ControlStrokeColorDefaultBrush", SystemColors.WindowTextBrush);
-        resources["display.highContrast"] = HighContrast;
+        void Put(string key, object value)
+        {
+            if (!Equals(resources[key], value)) resources[key] = value;
+        }
+        var foreground = Token("TextFillColorPrimaryBrush", SystemColors.WindowTextBrush);
+        var background = Token("ApplicationBackgroundBrush", SystemColors.WindowBrush);
+        var primary = HighContrast ? SystemColors.HighlightBrush : Deep;
+        var selected = HighContrast ? SystemColors.HighlightBrush : Mid;
+        var onAccent = HighContrast ? SystemColors.HighlightTextBrush : Brushes.White;
+        Put("display.foreground", foreground);
+        Put("display.secondary", Token("TextFillColorSecondaryBrush", SystemColors.WindowTextBrush));
+        Put("display.background", background);
+        Put("display.surface", Token("SolidBackgroundFillColorSecondaryBrush", background));
+        Put("display.disabled", Token("TextFillColorDisabledBrush", SystemColors.GrayTextBrush));
+        Put("display.border", Token("CardStrokeColorDefaultBrush", SystemColors.WindowTextBrush));
+        Put("display.accent", selected);
+        Put("brand.primary", primary);
+        Put("brand.onAccent", onAccent);
+        Put("brand.hover", HighContrast ? SystemColors.HighlightBrush : Soft);
+        Put("brand.onHover", HighContrast ? SystemColors.HighlightTextBrush : Token("TextFillColorLightPrimaryBrush", Deep));
+        Put("brand.pane", HighContrast ? SystemColors.HighlightBrush : SelectedPane);
+        Put("brand.onPane", HighContrast ? SystemColors.HighlightTextBrush : foreground);
+        Put("display.highContrast", HighContrast);
     }
 
     public void RefreshSystem()

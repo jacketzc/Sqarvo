@@ -108,6 +108,13 @@ internal static class DisplayChecks
 
         display.SetTheme("light");
         Check(display.EffectiveTheme == "light", "light mode");
+        display.RequestTheme("dark");
+        display.RequestTheme("system");
+        display.RequestTheme("dark");
+        Check(display.EffectiveTheme == "light", "theme command returns before native switch");
+        app.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+        Check(display.EffectiveTheme == "dark", "latest theme wins");
+        display.SetTheme("light");
         contrast = true;
         int beforeRefresh = changes;
         display.QueueRefresh();

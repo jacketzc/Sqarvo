@@ -26,6 +26,7 @@ public sealed partial class BrowserView : IDisposable
     public FrameworkElement Navigation { get; }
     public FrameworkElement Objects => panel;
     public event Action<MetadataObject?>? SelectionChanged;
+    public event Action? ScopeActivated;
     public event Action<MetadataObject>? OpenRequested;
 
     public BrowserView(MetadataReader reader, string driverId)
@@ -39,7 +40,7 @@ public sealed partial class BrowserView : IDisposable
         panel.Refresh.Click += async (_, _) => await ReadObjectsAsync();
         panel.More.Click += async (_, _) => await ReadObjectsAsync(more: true);
         panel.Retry.Click += async (_, _) => await ReadObjectsAsync(more: true);
-        panel.Filter.TextChanged += (_, _) => Project();
+        panel.Filter.TextChanged += (_, _) => { if (!projecting) Project(); };
         panel.Rows.SelectionChanged += (_, _) => { if (!projecting) Select(SelectedRow?.Target); };
         panel.Rows.PreviewMouseRightButtonDown += (_, e) =>
         {
@@ -193,8 +194,16 @@ public sealed partial class BrowserView : IDisposable
         objects?.Dispose();
         current = scope;
         objects = scope == null ? null : Page(scope.Query(true));
-        panel.Filter.Clear();
-        Project();
+        projecting = true;
+        try
+        {
+            panel.Filter.Clear();
+            visible = [];
+            panel.Rows.ItemsSource = visible;
+        }
+        finally { projecting = false; }
+        Select(null);
+        if (objects == null) ShowStatus();
         return ReadObjectsAsync(ct: ct);
     }
 
@@ -305,6 +314,7 @@ public sealed partial class BrowserView : IDisposable
         ReleaseTree(tree);
         Navigation.IsEnabled = panel.IsEnabled = false;
         SelectionChanged = null;
+        ScopeActivated = null;
         OpenRequested = null;
     }
 }

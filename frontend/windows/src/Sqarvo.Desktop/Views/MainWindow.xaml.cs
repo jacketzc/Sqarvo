@@ -103,7 +103,7 @@ public partial class MainWindow : Window
     {
         var item = (MenuItem)sender;
         var value = (string)item.Tag;
-        if (item.Parent == themeMenu) display.SetTheme(value);
+        if (item.Parent == themeMenu) display.RequestTheme(value);
         else if (item.Parent == languageMenu) display.SetLanguage(value);
         else display.TrySetTier(value);
     }

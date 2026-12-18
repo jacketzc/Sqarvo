@@ -19,7 +19,8 @@ internal sealed class PropertiesPanel : Grid
         if (string.IsNullOrWhiteSpace(value)) return this;
         int index = RowDefinitions.Count;
         RowDefinitions.Add(new() { Height = GridLength.Auto });
-        var label = new TextBlock { TextWrapping = TextWrapping.Wrap };
+        var label = new TextBlock { TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center };
+        label.SetResourceReference(TextBlock.ForegroundProperty, "display.secondary");
         label.SetResourceReference(TextBlock.TextProperty, key);
         label.SetResourceReference(MarginProperty, "gap_sm_end");
         SetRow(label, index);
@@ -32,6 +33,8 @@ internal sealed class PropertiesPanel : Grid
             IsUndoEnabled = false
         };
         AutomationProperties.SetLabeledBy(fact, label);
+        fact.SetResourceReference(Control.ForegroundProperty, "display.foreground");
+        fact.SetResourceReference(TextBox.CaretBrushProperty, "display.foreground");
         if (localized) fact.SetResourceReference(TextBox.TextProperty, value);
         else fact.Text = value;
         SetRow(fact, index);

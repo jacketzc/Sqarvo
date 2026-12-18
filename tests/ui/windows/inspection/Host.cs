@@ -9,6 +9,9 @@ using System.Windows.Controls;
 using Grpc.Core;
 using Sqarvo.Common.V1;
 using Sqarvo.Desktop.Display;
+using Sqarvo.Desktop.Browser;
+using System.Windows.Threading;
+using System.Windows.Input;
 using Sqarvo.Desktop.Inspection;
 using Sqarvo.Infrastructure.Metadata;
 using Sqarvo.Services.V1;
@@ -33,6 +36,8 @@ internal sealed class Host : CallInvoker
         if (args is ["--isolated-uia"]) return host.Show(reader);
         host.Check(reader).WaitAsync(TimeSpan.FromSeconds(15)).GetAwaiter().GetResult();
         CheckResources(reader);
+        try { host.Switches(reader); }
+        catch (Exception e) { Console.Error.WriteLine(e); return 1; }
         return 0;
     }
 
@@ -53,6 +58,91 @@ internal sealed class Host : CallInvoker
             "expander template");
         view.Select(null);
         Console.WriteLine("PASS inspector: compiled resources and unloaded component");
+    }
+
+    // Detached production controls, no HWND, account, clipboard or visual checks.
+    private void Switches(MetadataReader reader)
+    {
+        var app = Application.Current;
+        app.Resources.MergedDictionaries.Clear();
+        using var display = new DisplayService(app, new(Language: "en"));
+        using var browser = new BrowserView(reader, "sqlite");
+        using var view = new InspectorView(reader, "sqlite");
+        var shell = (Window)Activator.CreateInstance(typeof(Sqarvo.Desktop.Views.MainWindow),
+            BindingFlags.Instance | BindingFlags.NonPublic, null, [display, null], null)!;
+        // Construct BAML only. Never show the shell or run its Loaded/production startup path.
+        var themes = (MenuItem)shell.FindName("themeMenu");
+        void Theme(string value) => themes.Items.OfType<MenuItem>().Single(m => (string)m.Tag == value)
+            .RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+        var root = new DockPanel();
+        root.Resources.MergedDictionaries.Add(app.Resources);
+        browser.Navigation.Width = view.Width = (double)app.FindResource("sidebar_width");
+        root.Children.Add(browser.Navigation);
+        root.Children.Add(view);
+        root.Children.Add(browser.Objects);
+        var frame = new DispatcherFrame();
+        Exception? failure = null;
+        Dispatcher.CurrentDispatcher.InvokeAsync(async () =>
+        {
+            try
+            {
+                using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+                var session = typeof(InspectorView).GetField("session", BindingFlags.Instance | BindingFlags.NonPublic)!
+                    .GetValue(view)!;
+                view.Select(Table);
+                await (Task)session.GetType().GetMethod("SetVisibleAsync", BindingFlags.NonPublic | BindingFlags.Instance)!
+                    .Invoke(session, [true])!;
+                await browser.LoadAsync(limit.Token);
+                var tree = ((DockPanel)browser.Navigation).Children.OfType<TreeView>().Single();
+                var catalog = tree.Items.OfType<TreeViewItem>().Single();
+                var tables = catalog.Items.OfType<TreeViewItem>().First();
+                var views = catalog.Items.OfType<TreeViewItem>().Skip(1).First();
+                var grid = (DataGrid)browser.Objects.FindName("Rows");
+                Require(grid.Items.Count == 1, "initial table");
+                var activations = 0;
+                browser.ScopeActivated += () => activations++;
+                void Press(TreeViewItem item)
+                {
+                    int before = activations;
+                    ((FrameworkElement)item.Header).RaiseEvent(new MouseButtonEventArgs(
+                        Mouse.PrimaryDevice, Environment.TickCount, MouseButton.Left)
+                    { RoutedEvent = Mouse.PreviewMouseDownEvent });
+                    Require(activations == before + 1 && item.IsSelected, "category press");
+                }
+                var size = (Size)app.FindResource("layout_reference_window");
+                for (int pass = 0; pass < 6; pass++)
+                {
+                    root.Measure(size);
+                    root.Arrange(new Rect(size));
+                    Theme("light");
+                    await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+                    Require(display.EffectiveTheme == "light" || display.HighContrast, "light command");
+                    Theme("dark");
+                    await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+                    Require(display.EffectiveTheme == "dark" || display.HighContrast, "dark command");
+                    Require(((ListBox)view.FindName("Rows")).Items.Count == 2, "lost inspector");
+                    Press(views);
+                    Require(grid.Items.Count == 0 || grid.Items[0].ToString()!.Contains("v_first"), "stale table");
+                    if (pass == 0)
+                    {
+                        while (grid.Items.Count == 0) await Task.Delay(5, limit.Token);
+                        Require(grid.Items[0].ToString()!.Contains("v_first"), "missing view");
+                        Press(views);
+                    }
+                    Press(tables);
+                    while (grid.Items.Count == 0)
+                        await Task.Delay(5, limit.Token);
+                    Require(grid.Items[0].ToString()!.Contains("t_first"), "stale view");
+                }
+                await Task.Delay(60, limit.Token);
+                Require(grid.Items.Count == 1 && grid.Items[0].ToString()!.Contains("t_first"), "late view");
+                Console.WriteLine("PASS shell.theme, inspector and objects: six live round trips, rapid scope changes");
+            }
+            catch (Exception error) { failure = error; }
+            finally { frame.Continue = false; }
+        });
+        Dispatcher.PushFrame(frame);
+        if (failure != null) throw new InvalidOperationException("Switching", failure);
     }
 
     private async Task Check(MetadataReader reader)
@@ -131,7 +221,23 @@ internal sealed class Host : CallInvoker
         async Task<TResponse> Reply()
         {
             object value;
-            if (request is GetColumnsRequest columns)
+            if (request is ListNodesRequest nodes)
+            {
+                var catalog = nodes.Parent.Name == "";
+                var isView = nodes.Filter?.Kinds.Contains(ObjectKind.View) == true;
+                var name = catalog ? "main" : isView ? "v_first" : "t_first";
+                if (isView) await Task.Delay(30);
+                value = new ListNodesResponse
+                {
+                    Page = new(),
+                    Nodes = { new ObjectNode { DisplayName = name, Reference = new ObjectRef
+                    {
+                        SessionId = Table.SessionId, Name = name, Catalog = catalog ? "" : "main",
+                        Kind = catalog ? ObjectKind.Catalog : isView ? ObjectKind.View : ObjectKind.Table
+                    } } }
+                };
+            }
+            else if (request is GetColumnsRequest columns)
             {
                 Require(!columns.RequireNoTransaction && columns.Object.SessionId == Table.SessionId, "identity");
                 if (columns.Object.Name == "slow")

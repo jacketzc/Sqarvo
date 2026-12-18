@@ -34,6 +34,8 @@ internal sealed class ConnectionDialog : Window
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
         SetResourceReference(TitleProperty, profile == null ? "dialogs.title_new" : "dialogs.title_edit");
         SetResourceReference(FontSizeProperty, "font_ui");
+        SetResourceReference(BackgroundProperty, "display.background");
+        SetResourceReference(ForegroundProperty, "display.foreground");
         SetResourceReference(LanguageProperty, "display.language");
         SetResourceReference(WidthProperty, "schema_dialog_small_width");
         MaxHeight = SystemParameters.WorkArea.Height;
@@ -77,6 +79,11 @@ internal sealed class ConnectionDialog : Window
         foreach (var command in new[] { "test", "save", "save_connect", "cancel" })
         {
             var button = ButtonFor("dialogs.btn_" + command, command);
+            if (command == "save_connect")
+            {
+                button.SetResourceReference(BackgroundProperty, "brand.primary");
+                button.SetResourceReference(ForegroundProperty, "brand.onAccent");
+            }
             if (command == "cancel") button.IsCancel = true;
             else button.Click += async (_, _) => await SubmitAsync(command);
             actions.Children.Add(button);

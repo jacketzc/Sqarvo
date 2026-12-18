@@ -81,6 +81,9 @@ public partial class MainWindow
         menu.SetResourceReference(HeaderedItemsControl.HeaderProperty, "shell.menu.new_connection");
         FileMenu.Items.Insert(0, menu);
         var connectButton = ActionButton("shell.toolbar.connect", "shell.menu.new_connection");
+        connectButton.SetResourceReference(BackgroundProperty, "brand.primary");
+        connectButton.SetResourceReference(ForegroundProperty, "brand.onAccent");
+        connectButton.SetResourceReference(MarginProperty, "gap_sm_end");
         connectButton.Command = newConnection;
         Commands.Items.Add(connectButton);
         restart = ActionButton("shell.service.restart", "shell.error_disconnected_reconnect");

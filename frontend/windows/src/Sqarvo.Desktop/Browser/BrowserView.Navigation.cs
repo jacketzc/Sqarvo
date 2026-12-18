@@ -57,12 +57,18 @@ public sealed partial class BrowserView
         return root;
     }
 
-    private Task ActivateScopeAsync(TreeViewItem item) => item.Tag switch
+    private Task ActivateScopeAsync(TreeViewItem item)
     {
-        Scope scope => BrowseAsync(scope),
-        MetadataObject id when IsNamespace(id) => BrowseAsync(new(id, MetadataKind.Table)),
-        _ => Task.CompletedTask
-    };
+        var scope = item.Tag switch
+        {
+            Scope group => group,
+            MetadataObject id when IsNamespace(id) => new Scope(id, MetadataKind.Table),
+            _ => null
+        };
+        if (disposed || scope == null) return Task.CompletedTask;
+        ScopeActivated?.Invoke();
+        return BrowseAsync(scope);
+    }
 
     private bool IsNamespace(MetadataObject item) => item.Kind == MetadataKind.Schema ||
         (item.Kind == MetadataKind.Catalog && !WithSchemas);
@@ -224,16 +230,25 @@ public sealed partial class BrowserView
         var image = new ContentControl { Focusable = false };
         image.SetResourceReference(ContentControl.ContentProperty, icon);
         image.SetResourceReference(FrameworkElement.MarginProperty, "gap_xs_end");
-        var header = new StackPanel { Orientation = Orientation.Horizontal };
+        var header = new StackPanel { Orientation = Orientation.Horizontal,
+            Background = System.Windows.Media.Brushes.Transparent };
         header.SetResourceReference(FrameworkElement.MinHeightProperty, "navigation_row_height");
         header.Children.Add(image);
         header.Children.Add(new TextBlock { Text = name, VerticalAlignment = VerticalAlignment.Center });
-        var row = new TreeViewItem { Header = header, Tag = tag };
+        var row = new TreeViewItem { Header = header, Tag = tag, HorizontalContentAlignment = HorizontalAlignment.Stretch };
         AutomationProperties.SetAutomationId(row, "object_tree.tree.row." + suffix);
         AutomationProperties.SetName(row, name);
-        header.MouseLeftButtonUp += async (_, _) =>
+        // Activate the entire header on press, even when already selected. A release may
+        // land outside it after the tree reflows. The separate disclosure toggle never browses.
+        header.PreviewMouseDown += async (_, args) =>
         {
-            if (row.IsSelected && !disposed) await ActivateScopeAsync(row);
+            if (disposed || replacing || args.ChangedButton != MouseButton.Left ||
+                !(tag is Scope || tag is MetadataObject id && IsNamespace(id))) return;
+            replacing = true;
+            try { row.IsSelected = true; }
+            finally { replacing = false; }
+            Select(tag as MetadataObject);
+            await ActivateScopeAsync(row);
         };
         header.PreviewMouseRightButtonDown += (_, _) => row.IsSelected = true;
         return row;

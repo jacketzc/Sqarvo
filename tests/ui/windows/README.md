@@ -20,6 +20,9 @@
 所需 ODBC 18 提示及 SQLite 空路径校验，再测试 SQLite 连接并取消，不保存档案。
 只可在未配置连接的授权测试账户执行。
 使用解决方案 x64 输出运行 `display/check.ps1`，验证无桌面的显示资源切换。
+运行 `inspection/check.ps1 -AnalysisDll <正式 ABI>`，会在 STA 中加载主窗口菜单、对象浏览与
+检查器，使用内存合成元数据验证反复切换主题、按下分类、快速往返和拒绝迟到响应。
+不显示窗口、不启动服务。真实窗口的主题菜单另由 `window.ps1 -Workspace` 验证。
 
 在同样的隔离条件下运行 `browser/run.ps1 -Backend <正式服务> -AnalysisDll <正式 ABI> -IsolatedDesktop -Scenario Browse`。
 该独立宿主以临时 SQLite 文件直接调用生产 RPC，验证对象树、表与视图切换、过滤及刷新。

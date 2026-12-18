@@ -215,6 +215,7 @@ evidence = "tests/ui/linux/test_04_tree.py::test_navigation_pointer_and_filter�
 
 [[component]]
 id = "object_tree.tree.row.group"
+platform_notes.windows = "WPF 按下分类正文时立即激活固定 Objects 并切换范围，重新按同一分类可返回固定页。箭头开合与方向键导航不切范围。新范围先清除旧行并显示加载状态，迟到的旧请求不能改写新页。"
 parent = "object_tree.tree.row"
 display_name = "资源分类行"
 kind = "row"

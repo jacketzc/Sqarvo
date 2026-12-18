@@ -2,6 +2,7 @@
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     Language="{DynamicResource display.language}"
+    Foreground="{DynamicResource display.foreground}" Background="{DynamicResource display.background}"
     AutomationProperties.AutomationId="objects_page" AutomationProperties.Name="Objects">
     <DockPanel Margin="{DynamicResource gap_sm_all}">
         <DockPanel DockPanel.Dock="Top" AutomationProperties.AutomationId="objects_page.toolbar"
@@ -17,6 +18,8 @@
                      AutomationProperties.Name="{DynamicResource objects_page.filter_placeholder}"
                      ToolTip="{DynamicResource objects_page.filter_placeholder}" />
             <TextBlock x:Name="Scope" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
+                       AutomationProperties.AutomationId="objects_page.scope" AutomationProperties.LiveSetting="Polite"
+                       Foreground="{DynamicResource display.foreground}" FontSize="{DynamicResource font_title}"
                        Margin="{DynamicResource gap_sm_all}" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" />
         </DockPanel>
         <DockPanel DockPanel.Dock="Bottom">
@@ -25,16 +28,35 @@
             <Button x:Name="Retry" DockPanel.Dock="Right" Visibility="Collapsed"
                     AutomationProperties.AutomationId="objects_page.retry" Content="{DynamicResource objects_page.btn_retry}"/>
             <TextBlock x:Name="Status" TextWrapping="Wrap" VerticalAlignment="Center"
+                       Margin="{DynamicResource gap_xs_all}" Foreground="{DynamicResource display.secondary}"
                        AutomationProperties.AutomationId="objects_page.status" AutomationProperties.LiveSetting="Polite" />
         </DockPanel>
         <Grid Margin="{DynamicResource gap_xs_all}">
             <DataGrid x:Name="Rows" AutoGenerateColumns="False" IsReadOnly="True" HeadersVisibility="Column"
+                      GridLinesVisibility="Horizontal" HorizontalGridLinesBrush="{DynamicResource display.border}"
+                      BorderBrush="{DynamicResource display.border}" Foreground="{DynamicResource display.foreground}"
+                      Background="{DynamicResource display.surface}"
                       CanUserReorderColumns="False" RowHeight="{DynamicResource table_grid_row_height}"
                       ColumnHeaderHeight="{DynamicResource table_grid_header_height}" FontSize="{DynamicResource table_grid_font}"
                       CanUserAddRows="False" CanUserDeleteRows="False" CanUserSortColumns="False"
                       EnableRowVirtualization="True" EnableColumnVirtualization="True"
                       VirtualizingPanel.VirtualizationMode="Recycling" SelectionMode="Extended" SelectionUnit="FullRow"
                       AutomationProperties.AutomationId="objects_page.table" AutomationProperties.Name="Objects">
+                <DataGrid.CellStyle>
+                    <Style TargetType="DataGridCell">
+                        <Setter Property="Foreground" Value="{DynamicResource display.foreground}"/>
+                        <Style.Triggers>
+                            <DataTrigger Binding="{Binding IsMouseOver, RelativeSource={RelativeSource AncestorType=DataGridRow}}" Value="True">
+                                <Setter Property="Background" Value="{DynamicResource brand.hover}"/>
+                                <Setter Property="Foreground" Value="{DynamicResource brand.onHover}"/>
+                            </DataTrigger>
+                            <Trigger Property="IsSelected" Value="True">
+                                <Setter Property="Background" Value="{DynamicResource display.accent}"/>
+                                <Setter Property="Foreground" Value="{DynamicResource brand.onAccent}"/>
+                            </Trigger>
+                        </Style.Triggers>
+                    </Style>
+                </DataGrid.CellStyle>
                 <DataGrid.RowStyle>
                     <Style TargetType="DataGridRow">
                         <Setter Property="AutomationProperties.AutomationId" Value="{Binding Id}" />

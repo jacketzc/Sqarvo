@@ -3,10 +3,12 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     AutomationProperties.AutomationId="inspector" AutomationProperties.Name="{DynamicResource inspector.title_panel}"
     Language="{DynamicResource display.language}" FontSize="{DynamicResource font_ui}"
+    Foreground="{DynamicResource display.foreground}" Background="{DynamicResource display.surface}"
     HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch">
     <UserControl.Resources>
         <!-- Replace only the presentation. The native Expander owns expansion, UIA and keyboard state. -->
         <Style TargetType="Expander">
+            <Setter Property="Foreground" Value="{DynamicResource display.foreground}"/>
             <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
             <Setter Property="AutomationProperties.Name" Value="{Binding Header, RelativeSource={RelativeSource Self}}"/>
             <Setter Property="Template">
@@ -14,6 +16,7 @@
                     <ControlTemplate TargetType="Expander">
                         <DockPanel>
                             <ToggleButton x:Name="HeaderSite" DockPanel.Dock="Top" Background="Transparent"
+                                Foreground="{DynamicResource display.foreground}"
                                 BorderThickness="0" MinHeight="{DynamicResource min_target}"
                                 HorizontalContentAlignment="Stretch" Padding="{DynamicResource gap_xxs_all}"
                                 AutomationProperties.Name="{TemplateBinding Header}"
@@ -23,12 +26,14 @@
                                         Width="{DynamicResource icon_box}" Height="{DynamicResource icon_box}"
                                         VerticalAlignment="Center" Content="{DynamicResource inspector.collapsed}"/>
                                     <TextBlock DockPanel.Dock="Right" Text="{TemplateBinding Tag}" VerticalAlignment="Center"
+                                        Foreground="{DynamicResource display.foreground}"
                                         Margin="{DynamicResource gap_sm_end}"/>
                                     <TextBlock Text="{TemplateBinding Header}" TextTrimming="CharacterEllipsis"
+                                        Foreground="{DynamicResource display.foreground}"
                                         VerticalAlignment="Center" FontSize="{DynamicResource font_title}"/>
                                 </DockPanel>
                             </ToggleButton>
-                            <ContentPresenter x:Name="Body" Visibility="Collapsed"/>
+                            <ContentPresenter x:Name="Body" Visibility="Collapsed" TextElement.Foreground="{DynamicResource display.foreground}"/>
                         </DockPanel>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsExpanded" Value="True">
@@ -41,6 +46,7 @@
             </Setter>
         </Style>
         <Style x:Key="PageButton" TargetType="RadioButton">
+            <Setter Property="Foreground" Value="{DynamicResource display.foreground}"/>
             <Setter Property="MinHeight" Value="{DynamicResource min_target}"/>
             <Setter Property="HorizontalContentAlignment" Value="Center"/>
             <Setter Property="VerticalContentAlignment" Value="Center"/>
@@ -53,6 +59,8 @@
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="Track" Property="Background" Value="{DynamicResource brand.pane}"/>
+                                <Setter Property="Foreground" Value="{DynamicResource brand.onPane}"/>
                                 <Setter TargetName="Track" Property="BorderBrush" Value="{DynamicResource display.accent}"/>
                             </Trigger>
                             <Trigger Property="IsMouseOver" Value="True">
@@ -71,7 +79,8 @@
                 Padding="0" Content="{DynamicResource action.refresh}" ToolTip="{DynamicResource inspector.refresh}"
                 AutomationProperties.Name="{DynamicResource inspector.refresh}"
                 AutomationProperties.AutomationId="inspector.object.info.refresh"/>
-            <TextBlock Text="{DynamicResource inspector.title_panel}" VerticalAlignment="Center"/>
+            <TextBlock Text="{DynamicResource inspector.title_panel}" VerticalAlignment="Center"
+                       Foreground="{DynamicResource display.foreground}" FontSize="{DynamicResource font_title}"/>
         </DockPanel>
         <DockPanel x:Name="PreviewBar" DockPanel.Dock="Top" Visibility="Collapsed">
             <Button x:Name="Restore" DockPanel.Dock="Right" Click="RestoreTarget" Content="{DynamicResource action.back}"
@@ -80,7 +89,8 @@
                 AutomationProperties.AutomationId="inspector.header.restore"/>
             <TextBlock Text="{DynamicResource inspector.preview}" VerticalAlignment="Center"/>
         </DockPanel>
-        <ContentControl x:Name="Identity" DockPanel.Dock="Top" HorizontalContentAlignment="Stretch" Focusable="False"/>
+        <ContentControl x:Name="Identity" DockPanel.Dock="Top" HorizontalContentAlignment="Stretch" Focusable="False"
+                        Foreground="{DynamicResource display.foreground}" Margin="{DynamicResource gap_sm_all}"/>
         <UniformGrid x:Name="Pages" DockPanel.Dock="Top" Rows="1" Visibility="Collapsed"
             AutomationProperties.Name="{DynamicResource inspector.pages}" AutomationProperties.AutomationId="inspector.pane_switch">
             <RadioButton x:Name="Info" Style="{StaticResource PageButton}" Content="{DynamicResource inspector.toggle_info}"
@@ -93,7 +103,8 @@
         <Grid>
             <DockPanel x:Name="Overview" Visibility="Collapsed">
                 <Expander x:Name="Basic" DockPanel.Dock="Top" IsExpanded="True" Header="{DynamicResource inspector.section_basic}">
-                    <ContentControl x:Name="Facts" Focusable="False" HorizontalContentAlignment="Stretch"/>
+                    <ContentControl x:Name="Facts" Focusable="False" HorizontalContentAlignment="Stretch"
+                                    Foreground="{DynamicResource display.foreground}"/>
                 </Expander>
                 <Expander x:Name="Fields" AutomationProperties.AutomationId="inspector.object.info.columns"
                     IsExpanded="True" Header="{DynamicResource inspector.section_columns}">
@@ -104,6 +115,7 @@
                         <ListBox.ItemTemplate>
                             <DataTemplate>
                                 <Button HorizontalContentAlignment="Stretch" MinHeight="{DynamicResource min_target}"
+                                    Foreground="{DynamicResource display.foreground}"
                                     Background="Transparent" BorderThickness="0" Padding="{DynamicResource gap_xxs_all}"
                                     Click="EnterColumn" AutomationProperties.AutomationId="inspector.object.info.columns.row"
                                     ToolTip="{Binding RelativeSource={RelativeSource Self}, Path=(AutomationProperties.Name)}">
@@ -119,8 +131,10 @@
                                             <ColumnDefinition/>
                                             <ColumnDefinition Width="Auto"/>
                                         </Grid.ColumnDefinitions>
-                                        <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis"/>
+                                        <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis"
+                                                   Foreground="{DynamicResource display.foreground}"/>
                                         <TextBlock Grid.Column="1" Text="{Binding Type.OriginalTypeName}" TextAlignment="Right"
+                                            Foreground="{DynamicResource display.secondary}"
                                             TextTrimming="CharacterEllipsis" Margin="{DynamicResource gap_sm_end}"/>
                                         <ContentControl Grid.Column="2" Focusable="False" Content="{DynamicResource inspector.collapsed}"
                                             Width="{DynamicResource icon_box}" Height="{DynamicResource icon_box}"/>
