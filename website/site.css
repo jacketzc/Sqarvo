@@ -208,7 +208,7 @@ h2 {
   text-wrap: balance;
 }
 .copy p { margin-top: 20px; font-size: 17px; }
-.copy a,footer a:hover,.down p a {
+.copy a,footer a:hover,.down p a,.checksum {
   color: var(--a);
   text-decoration: underline;
   text-underline-offset: 4px;
@@ -302,7 +302,8 @@ footer div { display: flex; gap: 21px; flex-wrap: wrap; justify-content: center;
 }
 
 .package { margin: 28px auto 0; overflow-wrap: anywhere; }
-.package a { display: inline; }
+.package .actions { margin-top: 16px; }
+.checksum { min-height: 44px; }
 .command {
   display: flex;
   margin: 12px auto 0;

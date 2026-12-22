@@ -99,6 +99,10 @@ class CommerceTest(unittest.TestCase):
             self.db.execute(sql).fetchall() for sql in queries if sql.strip()
         ]
         self.assertEqual([row[0] for row in recent], list(range(10000, 9975, -1)))
+        self.assertEqual([row[3] for row in recent], [
+            amount for amount, in self.db.execute(
+                "SELECT total_cents FROM orders ORDER BY ordered_at DESC, id DESC LIMIT 25")
+        ])
         self.assertTrue(restock)
         self.assertTrue(all(0 <= row[-1] < 15 for row in restock))
         self.assertEqual(len(pending), 10)

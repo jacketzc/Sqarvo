@@ -76,10 +76,14 @@ def packages(release):
         if name.endswith(".tar.gz"):
             path = f"./{dest}/{root}/bin/sqarvo-desktop"
             launch = f'<p data-cn="启动路径 {path}">Launch from {path}</p>'
+        suffix = ".deb" if name.endswith(".deb") else ".tar.gz"
         result.append(f"""
       <article class="package">
         <h3>{label}</h3>
-        <p><a href="{base}{name}">{name}</a> · <a href="{base}{checksum}">SHA-256</a></p>
+        <div class="actions">
+          <a class="btn primary" href="{base}{name}" data-cn="下载 {suffix}">Download {suffix}</a>
+          <a class="checksum" href="{base}{checksum}" data-cn="SHA-256 校验文件">SHA-256 checksum</a>
+        </div>
         <div class="command">
           <code>{html.escape(command)}</code>
           <button class="btn" data-cn="复制命令">Copy command</button>
@@ -117,6 +121,7 @@ def platforms():
 def build(out, release):
     page = (HERE / "index.html").read_text()
     downloads = packages(release)
+    page = page.replace("{{release_button}}", "btn" if downloads else "btn primary")
     page = page.replace("{{packages}}", downloads or (
         '<p data-cn="暂无可核实的 Linux 正式安装包，请查看版本页。">'
         'No verified Linux packages available. Check the releases page.</p>'))
