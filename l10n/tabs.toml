@@ -1680,6 +1680,12 @@ en = "More rows available"
 status = "done"
 
 [[entry]]
+key = "tabs.results_read_discarded"
+zh = "未保留结果集"
+en = "Result sets not retained"
+status = "done"
+
+[[entry]]
 key = "tabs.results_read_complete"
 zh = "读取完成"
 en = "Reading complete"
@@ -1911,6 +1917,12 @@ status = "done"
 key = "tabs.sql_file_cancelling"
 zh = "正在请求停止 SQL 文件…"
 en = "Requesting SQL file cancellation…"
+status = "done"
+
+[[entry]]
+key = "tabs.sql_file_results_discarded"
+zh = "脚本执行结束，未保留结果集"
+en = "Script finished. Result sets were not retained."
 status = "done"
 
 [[entry]]

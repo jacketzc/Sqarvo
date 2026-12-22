@@ -512,7 +512,7 @@ source = "src/dialog.rs:537、src/ui.rs:612"
 [[component.interaction]]
 trigger = "load"
 precondition = "测试或保存失败"
-result = "在仍打开的发起对话框显示两行：分类主标题（如「认证失败：用户名或密码错误」「系统凭据库不可用（不会回退明文保存）」「连接超时」），下一行是后端文案加「[稳定错误码]」（如 mariadb.auth_failed / credential.not_found / timeout）"
+result = "在仍打开的发起对话框显示两行：分类主标题（如「认证失败：用户名或密码错误」「系统凭据库不可用（不会回退明文保存）」「连接超时」），下一行是后端文案加「[稳定错误码]」（如 mariadb.auth_failed / credential.not_found / timeout）。数据库连接失败保留 mariadb.connection_failed 等驱动码。连接超时保留服务端原码，缺少原码时使用 timeout。只有明确的凭据错误码才提示凭据故障，不能仅凭通用 RPC 状态推断。"
 source = "src/dialog.rs::ConnectionDialog::finish_test、src/dialog.rs::ConnectionDialog::show_failure、src/ui.rs::PendingConnectionSave::finish"
 
 [[component.interaction]]
@@ -535,8 +535,8 @@ source = "src/backend/connection.rs::ConnectionFailure::sqlite_file_changed"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "439178fe2a53"
-evidence = "§7.1 失败三段文案口径。隔离原生 GTK save_reply_unlocks_only_the_new_dialog_that_submitted_it 读取原窗口的 backend.unavailable，并核对后打开的凭据提示文本。late_test_reply_preserves_the_current_dialog_operation 验证迟到测试结果对当前操作的隔离。 隔离 X11 test_replaced_file_cannot_be_tested_or_saved 核对身份变化状态文案。隔离 d04_sqlserver_probe.py::test_missing_odbc_driver 读取安装提示和 sqlserver.odbc_missing。"
+spec_hash = "1390712566f5"
+evidence = "单测 timeouts_are_recognised_by_code_and_status 核对超时原码。Arch 隔离入口 d01_mariadb_connection_probe.py、d04_sqlserver_probe.py::test_missing_odbc_driver 通过，拒绝端口保留驱动错误码，同表单改回服务端口成功。§7.1 失败三段文案口径。隔离原生 GTK save_reply_unlocks_only_the_new_dialog_that_submitted_it 读取原窗口的 backend.unavailable，并核对后打开的凭据提示文本。late_test_reply_preserves_the_current_dialog_operation 验证迟到测试结果对当前操作的隔离。 隔离 X11 test_replaced_file_cannot_be_tested_or_saved 核对身份变化状态文案。隔离 d04_sqlserver_probe.py::test_missing_odbc_driver 读取安装提示和 sqlserver.odbc_missing。"
 
 [[component]]
 id = "dialogs.connection.actions"
