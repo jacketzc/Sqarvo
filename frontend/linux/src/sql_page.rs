@@ -1391,6 +1391,22 @@ impl SqlPage {
             .set_results_tab_visible(statements.iter().any(|item| item.has_result_set));
         self.touch_run_finish();
 
+        // A successful file run reports completion without delivering rows.
+        // Feeding that receipt to append_rows would manufacture an empty SELECT.
+        if self.is_sql_file_run() {
+            self.results.set_state(
+                RunState::NoResultSet,
+                0,
+                false,
+                Some(l10n::t("tabs.sql_file_results_discarded")),
+            );
+            self.set_state(PageState::Complete, None);
+            self.refresh_run_panels();
+            self.apply_default_tab(false);
+            self.ensure_scroll_target();
+            return;
+        }
+
         if let Some(statement) = statement {
             eprintln!(
                 "[query] 语句 {}：{} 列（has_result_set={}）",

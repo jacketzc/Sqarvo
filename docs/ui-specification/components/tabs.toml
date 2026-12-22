@@ -774,6 +774,7 @@ a11y.name = "结果区"
 impl_notes = [
   "每组保存独立行库、列定义、读取状态和呈现状态。在途批次使用发起时的结果身份、查询代次和游标；不随当前选择漂移。参见 docs/architecture/sql-result-lifecycle.md。",
   "查询导出持有原结果身份。目标文件确认或导出批次发现结果已换成其他轮次或结果集时停止并清理临时文件。",
+  "运行 SQL 文件只有在收到成功回执后才在状态行显示「脚本执行结束，未保留结果集」，不显示空结果集或零行总数。后续普通查询按本轮结果显示，真实空结果仍显示零行。",
   "查询结果工具栏是单行语义分组。左侧依次为结果集下拉、消息、摘要、结果，右侧为状态圆点、导出与关闭。弹性空间分隔两组；结果集文字可省略，工具栏保持单行。特殊状态和反馈可在内容上方显示。",
   "工具栏高度包含上下留白，外沿无额外边框或空行。结果状态及反馈只在有内容时独立显示。导出弹层沿用表数据工具弹层的紧凑样式。",
   "「结果」页显示原生网格或对应占位内容。取消、错误、断连之后已加载的行仍可查看；表头与网格尺寸沿用原规则。",
@@ -826,7 +827,7 @@ source = "src/results.rs:1377、src/sql_page.rs:886、src/sql_page.rs:1391、src
 [component.sync.linux]
 state = "done"
 spec_hash = "6c87784608fe"
-evidence = "S22 tests/ui/linux/test_33_sql_result_toolbar.py 与 test_35_sql_result_lifecycle.py：独立网格、零行结果保留列头、延迟首拉和跨槽批次。 历史证据。 §5.11 版面收敛；ResultsView::new 的装配（src/results.rs:730）与 `.sqarvo-table-frame`；#189 显隐 src/sql_page.rs:2252（show_results）/ 2265（hide_results）；#231 定稿版式由编排者亲跑 tests/ui/linux/test_03_sql.py 10/10 PASSED（dbus-run-session 私有会话总线 + SQARVO_UI_BIN=worktree debug 二进制 + SQARVO_BACKEND_BIN=backend debug 二进制 + GDK_BACKEND=x11 DISPLAY=:0，隔离 XDG；本次复核再跑一次仍 10/10 PASS）：4 语句脚本可见页签 [\"messages\",\"summary\",\"results\"]、「结果」页签只 1 枚、默认页 results；20 条多行 INSERT 可见页签 [\"messages\",\"summary\"]（没有「结果」）、默认页 messages、窗口外框宽 1400 → 1400（`[layout-audit] 1200x800` 与 `960x640` 均「14 项中 0 项超限」，修复前基线 3472）；AT-SPI 子树每个节点恰好 1 份（换原生 gtk::Stack 后 3 refs / 3 distinct）；单测 cargo test 494 passed / clippy --all-targets -- -D warnings 0 警告 / fmt 通过 S15-R2：结果区显示，消息、摘要和结果页可切换，结果网格返回后保留行。tests/ui/linux/results/run.vO4zDNJo/report.json S18 test_28_sql_workspace_layout.py：首批返回前可用、显隐与焦点、真实 SQL 查询、取消保留结果、未读结果显式 Close。 S21-R1 test_33_sql_result_toolbar.py 最终候选在三档深浅主题按语义核对查询结果工具栏、按钮、状态圆点、可用导出及关闭。 S21-R2 tests/ui/linux/results/run.jz3FWLX7/report.json 核对三档原生工具栏、状态行、导出及活动游标。 S21-R3 tests/ui/linux/results/run.eSQcLe8p/report.json 核对真实分屏、结果状态行、三档主题及导出和关闭。 Q1 隔离 test_48_dispatch_settlement.py 核对真实成功回执被截断后无结果行，摘要不显示成功和影响行数。 隔离 q1_mariadb_dispatch_probe.py 核对原生 DDL 已生效但应答丢失时结果区不出现成功结果。"
+evidence = "Arch 隔离入口 test_49_sql_files.py 验证脚本成功与真实零行、同页执行和 CSV、结果切换、失败及取消；独立只读连接确认 INSERT 一次。 S22 tests/ui/linux/test_33_sql_result_toolbar.py 与 test_35_sql_result_lifecycle.py：独立网格、零行结果保留列头、延迟首拉和跨槽批次。 历史证据。 §5.11 版面收敛；ResultsView::new 的装配（src/results.rs:730）与 `.sqarvo-table-frame`；#189 显隐 src/sql_page.rs:2252（show_results）/ 2265（hide_results）；#231 定稿版式由编排者亲跑 tests/ui/linux/test_03_sql.py 10/10 PASSED（dbus-run-session 私有会话总线 + SQARVO_UI_BIN=worktree debug 二进制 + SQARVO_BACKEND_BIN=backend debug 二进制 + GDK_BACKEND=x11 DISPLAY=:0，隔离 XDG；本次复核再跑一次仍 10/10 PASS）：4 语句脚本可见页签 [\"messages\",\"summary\",\"results\"]、「结果」页签只 1 枚、默认页 results；20 条多行 INSERT 可见页签 [\"messages\",\"summary\"]（没有「结果」）、默认页 messages、窗口外框宽 1400 → 1400（`[layout-audit] 1200x800` 与 `960x640` 均「14 项中 0 项超限」，修复前基线 3472）；AT-SPI 子树每个节点恰好 1 份（换原生 gtk::Stack 后 3 refs / 3 distinct）；单测 cargo test 494 passed / clippy --all-targets -- -D warnings 0 警告 / fmt 通过 S15-R2：结果区显示，消息、摘要和结果页可切换，结果网格返回后保留行。tests/ui/linux/results/run.vO4zDNJo/report.json S18 test_28_sql_workspace_layout.py：首批返回前可用、显隐与焦点、真实 SQL 查询、取消保留结果、未读结果显式 Close。 S21-R1 test_33_sql_result_toolbar.py 最终候选在三档深浅主题按语义核对查询结果工具栏、按钮、状态圆点、可用导出及关闭。 S21-R2 tests/ui/linux/results/run.jz3FWLX7/report.json 核对三档原生工具栏、状态行、导出及活动游标。 S21-R3 tests/ui/linux/results/run.eSQcLe8p/report.json 核对真实分屏、结果状态行、三档主题及导出和关闭。 Q1 隔离 test_48_dispatch_settlement.py 核对真实成功回执被截断后无结果行，摘要不显示成功和影响行数。 隔离 q1_mariadb_dispatch_probe.py 核对原生 DDL 已生效但应答丢失时结果区不出现成功结果。"
 
 [[component]]
 id = "tabs.query.results.views"
@@ -899,13 +900,13 @@ source = "src/results/messages.rs"
 [[component.interaction]]
 trigger = "load"
 precondition = "已确认并提交运行 SQL 文件"
-result = "默认进入 Messages，显示执行和取消进度、整份脚本的结论、错误与可确认的执行范围；成功提示只确认脚本执行结束。逐行丢弃结果，完成回执不含结果集或成功语句计数；首个回执前停止时释放独立 SQL 文件会话；没有可靠回执时明确标出范围未知，等待用户核对数据库。尊重用户随后选择的结果页签。"
+result = "默认进入 Messages，显示执行和取消进度、整份脚本的结论、错误与可确认的执行范围；消息首行只确认脚本执行结束，状态行说明结果未保留。逐行丢弃结果，完成回执不含结果集或成功语句计数；首个回执前停止时释放独立 SQL 文件会话；没有可靠回执时明确标出范围未知，等待用户核对数据库。尊重用户随后选择的结果页签。"
 source = "src/sql_page/sql_files.rs、src/sql_page.rs::SqlPage::accept_run"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "ebc434990283"
-evidence = "S22 tests/ui/linux/test_34_sql_execution_report.py 与 test_33_sql_result_toolbar.py：不可变原文、可靠序号与结果关联、完整错误、Ctrl+F 和 Escape。 历史证据。 tests/ui/linux/test_03_sql.py::test_message_page_format PASS：4 语句脚本（2 多行 INSERT + 2 SELECT）消息页 4 段 / 17 行，首段逐字『INSERT INTO widgets (name, qty)\\nVALUES ('qa1', 1)\\n> Affected rows: 1\\n> Query Time: 0.008 seconds』；断言「> Affected rows: 1」2 处、「> OK」2 处、「> Query Time:」4 处且全部匹配 `^> Query Time: \\d+\\.\\d{3} seconds$`、段间正好 3 处空行、首段是完整 SQL 且全文无「（预览）」；tests/ui/linux/test_03_sql.py::test_multi_insert_message_and_summary PASS：20 条多行 INSERT → 20 段、20 行「> Affected rows: 1」、20 行耗时全部合规；QA 只读探针 `[qa] 消息页全文：…`；纯函数 message_log_text / seconds_text / split_statements 的单测在 src/statements.rs（cargo test 494 passed，编排者复核）；test_execute_selection 的按钮、快捷键和菜单用例均断言消息页只含实际执行的选中语句。 Q1 隔离 test_48_dispatch_settlement.py 核对消息显示执行结论未确认，无成功记录及影响行数。 隔离 q1_mariadb_dispatch_probe.py 核对实时下游断连保留未确认文案，缺少成功与影响行数条目。 隔离 test_03_sql.py::test_messages_scroll_to_latest 与 test_multi_insert_message_and_summary 通过，核对日志末端、手动翻阅和逐条写入回执。 组合候选隔离 test_49_sql_files.py 和 v04_mariadb_sql_files_probe.py 核对脚本结算、未知范围、停止和自有转储恢复。"
+spec_hash = "81f2b9567c61"
+evidence = "Arch 隔离入口 test_49_sql_files.py 验证脚本成功与真实零行、同页执行和 CSV、结果切换、失败及取消；独立只读连接确认 INSERT 一次。 S22 tests/ui/linux/test_34_sql_execution_report.py 与 test_33_sql_result_toolbar.py：不可变原文、可靠序号与结果关联、完整错误、Ctrl+F 和 Escape。 历史证据。 tests/ui/linux/test_03_sql.py::test_message_page_format PASS：4 语句脚本（2 多行 INSERT + 2 SELECT）消息页 4 段 / 17 行，首段逐字『INSERT INTO widgets (name, qty)\\nVALUES ('qa1', 1)\\n> Affected rows: 1\\n> Query Time: 0.008 seconds』；断言「> Affected rows: 1」2 处、「> OK」2 处、「> Query Time:」4 处且全部匹配 `^> Query Time: \\d+\\.\\d{3} seconds$`、段间正好 3 处空行、首段是完整 SQL 且全文无「（预览）」；tests/ui/linux/test_03_sql.py::test_multi_insert_message_and_summary PASS：20 条多行 INSERT → 20 段、20 行「> Affected rows: 1」、20 行耗时全部合规；QA 只读探针 `[qa] 消息页全文：…`；纯函数 message_log_text / seconds_text / split_statements 的单测在 src/statements.rs（cargo test 494 passed，编排者复核）；test_execute_selection 的按钮、快捷键和菜单用例均断言消息页只含实际执行的选中语句。 Q1 隔离 test_48_dispatch_settlement.py 核对消息显示执行结论未确认，无成功记录及影响行数。 隔离 q1_mariadb_dispatch_probe.py 核对实时下游断连保留未确认文案，缺少成功与影响行数条目。 隔离 test_03_sql.py::test_messages_scroll_to_latest 与 test_multi_insert_message_and_summary 通过，核对日志末端、手动翻阅和逐条写入回执。 组合候选隔离 test_49_sql_files.py 和 v04_mariadb_sql_files_probe.py 核对脚本结算、未知范围、停止和自有转储恢复。"
 
 [[component]]
 id = "tabs.query.results.summary"

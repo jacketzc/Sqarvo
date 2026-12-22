@@ -1,6 +1,7 @@
 """SQL file open and run through the native workspace against a disposable SQLite file."""
 
 from contextlib import closing
+import csv
 import sqlite3
 
 import adapter as A
@@ -8,12 +9,18 @@ import ops
 import pytest
 from ops import expect
 from test_15_refresh_regressions import _select_tree_row, _start, _wait_list_loaded
-from test_21_data_page_top_toolbar import button, wait_export_confirmation
+from test_21_data_page_top_toolbar import button, pick_export_target, wait_export_confirmation
 from test_47_whole_table_export import confirm_whole_export
 
 pytestmark = pytest.mark.sql
 OPEN = "打开 SQL 文件…"
 RUN = "运行 SQL 文件…"
+DISCARDED = "脚本执行结束，未保留结果集"
+
+
+def visible_labels(page):
+    return [A.nm(item) for item in A.query(page, role_in=("label",)) if "showing" in A.states(item)]
+
 
 
 def choose_sql_file(inst, title, path):
@@ -90,6 +97,7 @@ def test_open_sql_then_run_stops_on_error(ui_instance):
         lambda: next((A.text_value(t) for t in A.query(page, role_in=("text",))
                       if "read-only" in A.states(t) and "SQL 执行失败" in A.text_value(t)), None),
         30, "Messages 报告出错语句")
+    assert DISCARDED not in visible_labels(page)
     expect("absent_table" in messages and "must not execute" in messages,
            "Messages 保留完整输入，独立回读核对已执行范围")
     with closing(sqlite3.connect(inst.db)) as db:
@@ -158,6 +166,7 @@ def test_cancel_sql_file_keeps_committed_prefix(ui_instance):
             10, "取消前首条 DDL 已提交")
         A.window_action(frame, "win.cancel")
         messages = wait_messages(page, "无法确认实际执行范围")
+        assert DISCARDED not in visible_labels(page)
         expect("取消" in messages, "Messages 报告取消，实际执行范围需核对")
         A.wait_until(lambda: "会话已释放" in inst.log_text(), 10, "脚本独立会话确认释放")
         expect(db.execute("SELECT * FROM cancel_probe").fetchall() == [],
@@ -186,3 +195,61 @@ def test_sql_file_drains_wide_sqlite_results(ui_instance):
     with closing(sqlite3.connect(inst.db)) as db:
         expect(db.execute("SELECT id FROM wide_probe").fetchall() == [(2,)],
                "累计宽结果之后仍保持原生事务语义")
+
+
+def run_review_file(inst, sql):
+    path = inst.home / "Review.sql"
+    path.write_text(sql, encoding="utf-8")
+    frame = inst.frame()
+    _select_tree_row(frame, "main")
+    A.window_action(frame, "win.run-sql-file")
+    choose_sql_file(inst, RUN, path)
+    A.click(button(wait_export_confirmation(inst, "运行 SQL 文件？"), "运行"))
+    page = A.wait_until(lambda: current_query(frame), 15, "脚本标签")
+    wait_messages(page, "SQL 文件执行结束。")
+    labels = visible_labels(page)
+    assert DISCARDED in labels
+    assert not any("空结果集" in text or "共 0 行" in text for text in labels)
+    return page
+
+
+def test_file_run_then_execute_on_same_page(ui_instance):
+    """tabs.query.results, tabs.query.results.message, tabs.query.results.result_picker."""
+    inst = ui_instance("reviewfile").start(autoconnect=True, extra_args=("--qa-tree-expand", "main"))
+    inst.wait_autoconnected()
+    with closing(sqlite3.connect(inst.db)) as db:
+        db.executescript("CREATE TABLE items(id INTEGER PRIMARY KEY, name TEXT, qty INTEGER);"
+                         "INSERT INTO items VALUES(1,'Tea',7),(2,'Coffee',12),(3,'Water',18);")
+    page = run_review_file(inst, "SELECT id, name, qty FROM items ORDER BY id;\n")
+    assert not ops.data_rows(page)
+    ops.execute_sql(page)
+    rows = ops.wait_query_done(page, min_rows=3)
+    expected = [["1", "Tea", "7"], ["2", "Coffee", "12"], ["3", "Water", "18"]]
+    assert [row[1:] for row in rows] == expected
+    assert DISCARDED not in visible_labels(page)
+
+    A.press_keys("Control_L", "Shift_L", "e")
+    target = inst.home / "review.csv"
+    pick_export_target(inst, "sqarvo-export.csv", target)
+    A.click(button(wait_export_confirmation(inst, "导出已加载的 3 行为 CSV？"), "导出"))
+    A.click(button(A.wait_dialog(inst.app, "导出完成"), "关闭"))
+    with target.open(encoding="utf-8-sig", newline="") as stream:
+        assert list(csv.reader(stream)) == [["id", "name", "qty"], *expected]
+
+    ops.write_sql(page, "SELECT id FROM items WHERE 0")
+    ops.execute_sql(page)
+    A.wait_until(lambda: "空结果集 · 共 0 行" in visible_labels(page), 15, "真实空结果")
+    assert DISCARDED not in visible_labels(page)
+    ops.write_sql(page, "SELECT 11; SELECT 22;")
+    ops.execute_sql(page)
+    assert ops.wait_query_done(page) == [["1", "11"]]
+    ops.pick_result(page, "结果 2")
+    A.wait_until(lambda: ops.data_rows(page) == [["1", "22"]], 15, "第二个结果集")
+
+
+def test_file_insert_runs_once(ui_instance):
+    """tabs.query.results.message: check effects outside the script session."""
+    inst = _start(ui_instance, "insertfile")
+    run_review_file(inst, "INSERT INTO widgets(name, qty) VALUES ('run once', 42);")
+    with closing(sqlite3.connect(inst.db.as_uri() + "?mode=ro", uri=True)) as db:
+        assert db.execute("SELECT count(*) FROM widgets WHERE name='run once'").fetchone() == (1,)
