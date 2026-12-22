@@ -30,7 +30,7 @@ python3 -B -m unittest discover -s tools/demo -v
 
 在隔离的演示环境中打开生成的数据库，逐条执行 [queries.sql](queries.sql) 中的只读查询。可按注释标题保存查询。
 
-- **Recent orders** 返回最近 25 笔订单，包含客户、金额和发货时间。
+- **Recent orders** 返回最近 25 笔订单，包含客户、订单总额（`total_cents`，单位为美分）和发货时间。
 - **Monthly sales by category** 按付款月份和商品分类统计销量及销售额。同一订单可计入多个分类，销售额按明细分摊。
 - **Restock list** 列出库存低于 15 件的商品及仓库。
 - **Awaiting payment** 按下单时间列出待付款订单。

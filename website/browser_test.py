@@ -10,7 +10,7 @@ from pathlib import Path
 from playwright.sync_api import expect, sync_playwright
 
 import build
-from test_site import DEB, TAR, fixture
+from test_site import DEB, TAG, TAR, fixture
 
 
 def exercise(browser, site, prefix, width):
@@ -40,6 +40,12 @@ def exercise(browser, site, prefix, width):
     assert len(expected) == 2
 
     def check_copy(label):
+        for filename, suffix in ((DEB, ".deb"), (TAR, ".tar.gz")):
+            text = ("下载 " if label == "已复制" else "Download ") + suffix
+            link = page.get_by_role("link", name=text, exact=True)
+            expect(link).to_have_attribute("href", f"{build.RELEASES}/download/{TAG}/{filename}")
+            expect(link).to_be_visible()
+
         for article, command in zip(page.locator(".package").all(), expected, strict=True):
             article.locator("button").click()
             expect(article.get_by_role("status")).to_have_text(label)

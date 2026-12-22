@@ -49,6 +49,8 @@ def prepare(inst, scene):
 def show(inst, frame, scene, en):
     if scene in (2, 8):
         A.wait_until(lambda: "结果读完，共 25 行" in inst.log_text(), 15, "orders query")
+        if scene == 2:
+            A.find_one(frame, role_in=("column header", "filler"), name="total_cents · INTEGER", timeout=10)
         if scene == 8:
             _button(frame, "Save Query")
             dialog = A.wait_dialog(inst.app, "Query Name")
@@ -97,7 +99,7 @@ def test_capture(ui_instance, scene, lang):
     show(inst, frame, scene, lang == "en")
     # The initial pointer and the Design Table menu both leave the pointer over
     # grid cells. Park it on the static sidebar heading, outside the data grid.
-    if scene in (1, 3, 4, 5):
+    if scene in (1, 2, 3, 4, 5):
         heading = A.find_one(frame, role_in=("label",),
                              name="连接" if lang == "zh" else "Connections", timeout=10)
         A.mouse_move(heading)

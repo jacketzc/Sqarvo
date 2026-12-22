@@ -54,6 +54,13 @@ class SiteTests(unittest.TestCase):
         self.assertEqual((self.out / "sqarvo-logo.svg").read_bytes(),
                          (build.ASSETS / "brand/sqarvo-logo.svg").read_bytes())
 
+    def test_deb_download(self):
+        page = self.render(fixture(DEB, DEB + ".sha256"))
+        self.assertIn(f'href="{build.RELEASES}/download/{TAG}/{DEB}" data-cn="下载 .deb">Download .deb</a>', page)
+        self.assertIn(f'href="{build.RELEASES}/download/{TAG}/{DEB}.sha256"', page)
+        self.assertNotIn('Download .tar.gz', page)
+        self.assertNotIn('sqarvo-bin', page)
+
     def test_download_commands(self):
         page = self.render(fixture(DEB, DEB + ".sha256", TAR, TAR + ".sha256"))
         commands = [html.unescape(code) for code in re.findall(r"<code>(.*?)</code>", page)]
@@ -194,6 +201,7 @@ class SiteTests(unittest.TestCase):
                 self.assertIn("No verified Linux packages", page)
                 self.assertIn("/releases/tag/nightly", page)
                 self.assertNotIn("sha256sum", page)
+                self.assertNotIn("Download .deb", page)
 
     def test_bad_metadata_aborts(self):
         for changes in ({"draft": True}, {"prerelease": True}, {"tag_name": "nightly"},

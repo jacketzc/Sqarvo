@@ -1,6 +1,6 @@
 -- Recent orders
 SELECT o.id, c.name AS customer, o.status,
-       printf('%.2f', o.total_cents / 100.0) AS total_usd,
+       o.total_cents,
        o.ordered_at, o.shipped_at
 FROM orders AS o
 JOIN customers AS c ON c.id = o.customer_id
