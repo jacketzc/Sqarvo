@@ -925,13 +925,13 @@ impl_notes = [
 [[component.interaction]]
 trigger = "load"
 precondition = "接收 Execute、FetchBatch、Cancel 或 Close 的实际状态"
-result = "更新当前执行轮次的摘要；切换结果不重置计数，也不请求 COUNT 或其他业务 SQL"
+result = "更新当前执行轮次的摘要；切换结果不重置计数，也不请求 COUNT 或其他业务 SQL。已确认成功的 SQL 文件在读取状态显示「未保留结果集」，保留实际执行摘要。"
 source = "src/statements.rs::summary_values"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "0d48f3854c29"
-evidence = "S22 tests/ui/linux/test_34_sql_execution_report.py 与 s22_mariadb_results_probe.py：整轮记录、已确认 DML、读取耗时及部分失败未知占位。 历史证据。 tests/ui/linux/test_03_sql.py::test_summary_two_columns PASS：4 语句脚本摘要六项 {已执行语句=4, 成功=4, 失败=0, 开始时间=12:08:21, 结束时间=12:08:21, 总耗时=0.017 s}；断言三行计数 4/4/0、开始/结束匹配 `^\\d{2}:\\d{2}:\\d{2}$`、总耗时匹配 `^\\d+\\.\\d{3} s$`，并用可访问性父容器 path 断言「已执行语句/成功/失败」同属一列、「开始时间/结束时间/总耗时」同属另一列（两列不同）；tests/ui/linux/test_03_sql.py::test_multi_insert_message_and_summary PASS：20 条 INSERT → 20 · 20 · 0、结束时间已写、总耗时「N.NNN s」、底部「客户端计时」口径行在；QA 只读探针 `[qa] 摘要取值：…`；纯函数 totals 的单测在 src/statements.rs（cargo test 494 passed，编排者复核）；test_execute_selection 的按钮、快捷键和菜单用例均断言消息页只含实际执行的选中语句。"
+spec_hash = "0479655893f4"
+evidence = "隔离入口 test_file_run_then_execute_on_same_page 确认脚本读取状态与后续查询。S22 tests/ui/linux/test_34_sql_execution_report.py 与 s22_mariadb_results_probe.py：整轮记录、已确认 DML、读取耗时及部分失败未知占位。 历史证据。 tests/ui/linux/test_03_sql.py::test_summary_two_columns PASS：4 语句脚本摘要六项 {已执行语句=4, 成功=4, 失败=0, 开始时间=12:08:21, 结束时间=12:08:21, 总耗时=0.017 s}；断言三行计数 4/4/0、开始/结束匹配 `^\\d{2}:\\d{2}:\\d{2}$`、总耗时匹配 `^\\d+\\.\\d{3} s$`，并用可访问性父容器 path 断言「已执行语句/成功/失败」同属一列、「开始时间/结束时间/总耗时」同属另一列（两列不同）；tests/ui/linux/test_03_sql.py::test_multi_insert_message_and_summary PASS：20 条 INSERT → 20 · 20 · 0、结束时间已写、总耗时「N.NNN s」、底部「客户端计时」口径行在；QA 只读探针 `[qa] 摘要取值：…`；纯函数 totals 的单测在 src/statements.rs（cargo test 494 passed，编排者复核）；test_execute_selection 的按钮、快捷键和菜单用例均断言消息页只含实际执行的选中语句。"
 
 [[component]]
 id = "tabs.query.results.header"

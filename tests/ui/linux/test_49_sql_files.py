@@ -10,6 +10,7 @@ import pytest
 from ops import expect
 from test_15_refresh_regressions import _select_tree_row, _start, _wait_list_loaded
 from test_21_data_page_top_toolbar import button, pick_export_target, wait_export_confirmation
+from test_34_sql_execution_report import _summary
 from test_47_whole_table_export import confirm_whole_export
 
 pytestmark = pytest.mark.sql
@@ -214,7 +215,7 @@ def run_review_file(inst, sql):
 
 
 def test_file_run_then_execute_on_same_page(ui_instance):
-    """tabs.query.results, tabs.query.results.message, tabs.query.results.result_picker."""
+    """tabs.query.results, tabs.query.results.summary, tabs.query.results.result_picker."""
     inst = ui_instance("reviewfile").start(autoconnect=True, extra_args=("--qa-tree-expand", "main"))
     inst.wait_autoconnected()
     with closing(sqlite3.connect(inst.db)) as db:
@@ -222,6 +223,9 @@ def test_file_run_then_execute_on_same_page(ui_instance):
                          "INSERT INTO items VALUES(1,'Tea',7),(2,'Coffee',12),(3,'Water',18);")
     page = run_review_file(inst, "SELECT id, name, qty FROM items ORDER BY id;\n")
     assert not ops.data_rows(page)
+    ops.switch_results_tab(page, "摘要")
+    assert _summary(page, "读取状态")["读取状态"] == "未保留结果集"
+    ops.switch_results_tab(page, "消息")
     ops.execute_sql(page)
     rows = ops.wait_query_done(page, min_rows=3)
     expected = [["1", "Tea", "7"], ["2", "Coffee", "12"], ["3", "Water", "18"]]

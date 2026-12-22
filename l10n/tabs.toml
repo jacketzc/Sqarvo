@@ -1680,6 +1680,12 @@ en = "More rows available"
 status = "done"
 
 [[entry]]
+key = "tabs.results_read_discarded"
+zh = "未保留结果集"
+en = "Result sets not retained"
+status = "done"
+
+[[entry]]
 key = "tabs.results_read_complete"
 zh = "读取完成"
 en = "Reading complete"

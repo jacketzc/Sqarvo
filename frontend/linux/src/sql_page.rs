@@ -1852,6 +1852,12 @@ impl SqlPage {
             PageState::Closing => ResultReadState::Closing,
             PageState::Cancelled => ResultReadState::Cancelled,
             PageState::Disconnected => ResultReadState::Invalidated,
+            PageState::Complete
+                if self.is_sql_file_run()
+                    && self.run_execution.get() == ExecutionStatus::Reported =>
+            {
+                ResultReadState::Discarded
+            }
             _ if self.fetch_in_flight.get().is_some() => ResultReadState::Fetching,
             PageState::Streaming if self.cursor_open.get() => ResultReadState::Available,
             PageState::Complete

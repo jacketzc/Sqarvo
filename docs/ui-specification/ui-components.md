@@ -1086,14 +1086,14 @@ kind `control` · status `active` · parent `dialogs.connection`
 
 - 样式：槽位 `dialogs`；尺寸 `font_status`
 - 无障碍：可访问名「连接状态」
-- 同步：Linux done（Arch 隔离入口 d01_mariadb_connection_probe.py、d04_sqlserver_probe.py::test_missing_odbc_driver 通过，拒绝端口保留驱动错误码，同表单改回服务端口成功。§7.1 失败三段文案口径。隔离原生 GTK save_reply_unlocks_only_the_new_dialog_that_submitted_it 读取原窗口的 backend.unavailable，并核对后打开的凭据提示文本。late_test_reply_preserves_the_current_dialog_operation 验证迟到测试结果对当前操作的隔离。 隔离 X11 test_replaced_file_cannot_be_tested_or_saved 核对身份变化状态文案。隔离 d04_sqlserver_probe.py::test_missing_odbc_driver 读取安装提示和 sqlserver.odbc_missing。）
+- 同步：Linux done（单测 timeouts_are_recognised_by_code_and_status 核对超时原码。Arch 隔离入口 d01_mariadb_connection_probe.py、d04_sqlserver_probe.py::test_missing_odbc_driver 通过，拒绝端口保留驱动错误码，同表单改回服务端口成功。§7.1 失败三段文案口径。隔离原生 GTK save_reply_unlocks_only_the_new_dialog_that_submitted_it 读取原窗口的 backend.unavailable，并核对后打开的凭据提示文本。late_test_reply_preserves_the_current_dialog_operation 验证迟到测试结果对当前操作的隔离。 隔离 X11 test_replaced_file_cannot_be_tested_or_saved 核对身份变化状态文案。隔离 d04_sqlserver_probe.py::test_missing_odbc_driver 读取安装提示和 sqlserver.odbc_missing。）
 - 实现备注：单行区，失败时按两行显示三段：分类主标题、后端文案、稳定错误码（形如「认证失败：用户名或密码错误」/「<detail> [<code>]」），可换行、左对齐、占满可用宽度。成功 / 失败 / 说明三种语义只靠样式类区分，不换控件。状态行只在对话框里，不落到状态栏、不弹第二个提示框。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
 | load | 保存前本地校验不通过 | 显示具体校验原因。已有凭据因数据库变更无法复用且密码为空时，显示「数据库已更改，请重新输入密码。」。测试或保存的本地校验失败时无 RPC，对话框保持打开。 | `src/driver_form.rs::build_draft、src/dialog.rs::ConnectionDialog::request` |
 | load | 「测试连接」成功 | 写「连接成功：延迟 <N> ms · 服务端版本 <version>」；后端未返回版本时写「未知（后端未返回版本）」，并把返回的凭据引用留在对话框里复用 | `src/dialog.rs:537、src/ui.rs:612` |
-| load | 测试或保存失败 | 在仍打开的发起对话框显示两行：分类主标题（如「认证失败：用户名或密码错误」「系统凭据库不可用（不会回退明文保存）」「连接超时」），下一行是后端文案加「[稳定错误码]」（如 mariadb.auth_failed / credential.not_found / timeout）。数据库连接失败保留 mariadb.connection_failed 等驱动码。只有明确的凭据错误码才提示凭据故障，不能仅凭通用 RPC 状态推断。 | `src/dialog.rs::ConnectionDialog::finish_test、src/dialog.rs::ConnectionDialog::show_failure、src/ui.rs::PendingConnectionSave::finish` |
+| load | 测试或保存失败 | 在仍打开的发起对话框显示两行：分类主标题（如「认证失败：用户名或密码错误」「系统凭据库不可用（不会回退明文保存）」「连接超时」），下一行是后端文案加「[稳定错误码]」（如 mariadb.auth_failed / credential.not_found / timeout）。数据库连接失败保留 mariadb.connection_failed 等驱动码。连接超时保留服务端原码，缺少原码时使用 timeout。只有明确的凭据错误码才提示凭据故障，不能仅凭通用 RPC 状态推断。 | `src/dialog.rs::ConnectionDialog::finish_test、src/dialog.rs::ConnectionDialog::show_failure、src/ui.rs::PendingConnectionSave::finish` |
 | load | SQL Server 连接返回 sqlserver.odbc_missing | 提示安装并注册 Microsoft ODBC Driver 18 for SQL Server，保留驱动错误码，避免误报系统凭据库不可用。 | `src/backend/connection.rs::ConnectionFailure::from_status` |
 | load | 切换驱动，或上一次的错误已不适用 | 状态行收起，旧驱动的错误不留在屏幕上 | `src/dialog.rs:457、src/dialog.rs:599` |
 | load | 快速打开预填的 SQLite 文件已经被替换，再测试或保存连接 | 显示「所选 SQLite 文件已更换。请关闭此窗口并重新打开文件。」并保留表单 | `src/backend/connection.rs::ConnectionFailure::sqlite_file_changed` |
@@ -4054,12 +4054,12 @@ kind `container` · status `active` · parent `tabs.query.results`
 - 样式：尺寸 `gap_sm`、`gap_md`、`gap_xl`
 - 无障碍：可访问名「执行摘要」
 - 原生控件：gtk:键值行 Box（键 Label + 值 selectable Label）∈ GtkScrolledWindow（横向策略 Never）
-- 同步：Linux done（S22 tests/ui/linux/test_34_sql_execution_report.py 与 s22_mariadb_results_probe.py：整轮记录、已确认 DML、读取耗时及部分失败未知占位。 历史证据。 tests/ui/linux/test_03_sql.py::test_summary_two_columns PASS：4 语句脚本摘要六项 {已执行语句=4, 成功=4, 失败=0, 开始时间=12:08:21, 结束时间=12:08:21, 总耗时=0.017 s}；断言三行计数 4/4/0、开始/结束匹配 `^\d{2}:\d{2}:\d{2}$`、总耗时匹配 `^\d+\.\d{3} s$`，并用可访问性父容器 path 断言「已执行语句/成功/失败」同属一列、「开始时间/结束时间/总耗时」同属另一列（两列不同）；tests/ui/linux/test_03_sql.py::test_multi_insert_message_and_summary PASS：20 条 INSERT → 20 · 20 · 0、结束时间已写、总耗时「N.NNN s」、底部「客户端计时」口径行在；QA 只读探针 `[qa] 摘要取值：…`；纯函数 totals 的单测在 src/statements.rs（cargo test 494 passed，编排者复核）；test_execute_selection 的按钮、快捷键和菜单用例均断言消息页只含实际执行的选中语句。）
+- 同步：Linux done（隔离入口 test_file_run_then_execute_on_same_page 确认脚本读取状态与后续查询。S22 tests/ui/linux/test_34_sql_execution_report.py 与 s22_mariadb_results_probe.py：整轮记录、已确认 DML、读取耗时及部分失败未知占位。 历史证据。 tests/ui/linux/test_03_sql.py::test_summary_two_columns PASS：4 语句脚本摘要六项 {已执行语句=4, 成功=4, 失败=0, 开始时间=12:08:21, 结束时间=12:08:21, 总耗时=0.017 s}；断言三行计数 4/4/0、开始/结束匹配 `^\d{2}:\d{2}:\d{2}$`、总耗时匹配 `^\d+\.\d{3} s$`，并用可访问性父容器 path 断言「已执行语句/成功/失败」同属一列、「开始时间/结束时间/总耗时」同属另一列（两列不同）；tests/ui/linux/test_03_sql.py::test_multi_insert_message_and_summary PASS：20 条 INSERT → 20 · 20 · 0、结束时间已写、总耗时「N.NNN s」、底部「客户端计时」口径行在；QA 只读探针 `[qa] 摘要取值：…`；纯函数 totals 的单测在 src/statements.rs（cargo test 494 passed，编排者复核）；test_execute_selection 的按钮、快捷键和菜单用例均断言消息页只含实际执行的选中语句。）
 - 实现备注：整个执行轮次的已执行、成功、失败、取消、未确认、已确认结果集、已加载记录和已确认影响行数。未知显示「—」。结果记录与 DML 影响行数分别统计。保留开始、结束及客户端 Execute 观察耗时。另列服务端逐语句报告耗时、FetchBatch 累计观察耗时及当前读取状态。后台续拉仅更新对应读取数据。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
-| load | 接收 Execute、FetchBatch、Cancel 或 Close 的实际状态 | 更新当前执行轮次的摘要；切换结果不重置计数，也不请求 COUNT 或其他业务 SQL | `src/statements.rs::summary_values` |
+| load | 接收 Execute、FetchBatch、Cancel 或 Close 的实际状态 | 更新当前执行轮次的摘要；切换结果不重置计数，也不请求 COUNT 或其他业务 SQL。已确认成功的 SQL 文件在读取状态显示「未保留结果集」，保留实际执行摘要。 | `src/statements.rs::summary_values` |
 
 ### `tabs.query.results.header` 结果表头（列名 · 原始类型）
 

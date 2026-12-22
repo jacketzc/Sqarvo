@@ -441,7 +441,7 @@ pub enum ConnectionFailure {
     /// 驱动不支持该能力（`capability.unsupported`）。
     CapabilityUnsupported { message: String },
     /// 超时（客户端超时或 `DEADLINE_EXCEEDED`）。
-    Timeout { message: String },
+    Timeout { code: String, message: String },
     /// 后端会话 token 无效（不应出现；出现时说明端点文件被换过）。
     Unauthenticated { message: String },
     /// 参数不合法（`config.invalid`）。
@@ -493,7 +493,7 @@ impl ConnectionFailure {
             "driver.not_found" => Self::DriverNotFound { message },
             "capability.unsupported" => Self::CapabilityUnsupported { message },
             "config.invalid" => Self::InvalidInput { message },
-            "transport.timeout" | "mariadb.connect_timeout" => Self::Timeout { message },
+            "transport.timeout" | "mariadb.connect_timeout" => Self::Timeout { code, message },
             "sqlite.file_changed" => Self::sqlite_file_changed(),
             "sqlite.invalid_file" => Self::Other {
                 code,
@@ -524,7 +524,10 @@ impl ConnectionFailure {
                 // 只有数据库驱动会给出 `mariadb.auth_failed`；没有错误码的
                 // UNAUTHENTICATED 是「本地后端 token 无效」，不能谎报成密码错误。
                 tonic::Code::Unauthenticated => Self::Unauthenticated { message },
-                tonic::Code::DeadlineExceeded => Self::Timeout { message },
+                tonic::Code::DeadlineExceeded => Self::Timeout {
+                    code: "timeout".to_owned(),
+                    message,
+                },
                 tonic::Code::InvalidArgument => Self::InvalidInput { message },
                 _ => Self::Other {
                     code: status.code().to_string(),
@@ -538,6 +541,7 @@ impl ConnectionFailure {
     #[must_use]
     pub fn timeout(operation: &str, limit: Duration) -> Self {
         Self::Timeout {
+            code: "timeout".to_owned(),
             message: format!("{operation}在 {} 秒内未返回", limit.as_secs()),
         }
     }
@@ -577,7 +581,7 @@ impl ConnectionFailure {
             | Self::CredentialUnavailable { message }
             | Self::DriverNotFound { message }
             | Self::CapabilityUnsupported { message }
-            | Self::Timeout { message }
+            | Self::Timeout { message, .. }
             | Self::Unauthenticated { message }
             | Self::InvalidInput { message }
             | Self::BackendUnavailable { message }
@@ -594,7 +598,7 @@ impl ConnectionFailure {
             Self::CredentialUnavailable { .. } => "credential.unavailable",
             Self::DriverNotFound { .. } => "driver.not_found",
             Self::CapabilityUnsupported { .. } => "capability.unsupported",
-            Self::Timeout { .. } => "timeout",
+            Self::Timeout { code, .. } => code,
             Self::Unauthenticated { .. } => "unauthenticated",
             Self::InvalidInput { .. } => "config.invalid",
             Self::BackendUnavailable { .. } => "backend.unavailable",
@@ -929,18 +933,22 @@ mod tests {
 
     #[test]
     fn timeouts_are_recognised_by_code_and_status() {
-        for failure in [
-            ConnectionFailure::from_status(&status(
+        for reason in [
+            None,
+            Some("transport.timeout"),
+            Some("mariadb.connect_timeout"),
+        ] {
+            let failure = ConnectionFailure::from_status(&status(
                 tonic::Code::DeadlineExceeded,
                 "超时",
-                Some("mariadb.connect_timeout"),
-            )),
-            ConnectionFailure::from_status(&status(tonic::Code::DeadlineExceeded, "超时", None)),
-            ConnectionFailure::timeout("测试连接", Duration::from_secs(30)),
-        ] {
+                reason,
+            ));
             assert!(matches!(failure, ConnectionFailure::Timeout { .. }));
             assert_eq!(failure.headline(), "连接超时");
+            assert_eq!(failure.code(), reason.unwrap_or("timeout"));
         }
+        let local = ConnectionFailure::timeout("测试连接", Duration::from_secs(30));
+        assert_eq!(local.code(), "timeout");
     }
 
     #[test]
