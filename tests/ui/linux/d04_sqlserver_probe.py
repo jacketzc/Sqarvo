@@ -554,3 +554,19 @@ def test_sqlserver_incomplete_key_refresh_cannot_edit_the_neighbor(sqlserver_ui)
     rows = ops.wait_query_done(reader, min_rows=2)
     assert [values[-3:] for values in rows] == [["10", "d04-neighbor", "8"],
                                                 ["30", "d04-first", "69632"]]
+
+
+def test_missing_odbc_driver(ui_instance, monkeypatch):
+    """dialogs.connection.status distinguishes a missing driver from a locked keyring."""
+    inst = ui_instance("missing_odbc")
+    monkeypatch.setenv("ODBCSYSINI", str(inst.home))
+    (inst.home / "odbcinst.ini").touch()
+    monkeypatch.setenv("SQARVO_D04_TEST_PASSWORD", uuid4().hex)
+    profile = inst.home / "driver.json"
+    profile.write_text(json.dumps(dict(driver="sqlserver", host="127.0.0.1", port=1433,
+                                       username="demo", database="commerce", tls_mode="required")))
+    inst.start(extra_args=("--lang", "zh", "--qa-profile", str(profile),
+                           "--qa-password-env", "SQARVO_D04_TEST_PASSWORD"))
+    message = A.find_one(inst.app, role_in=("label",), name_contains="[sqlserver.odbc_missing]", timeout=15)
+    assert "Microsoft ODBC Driver 18" in A.nm(message)
+    assert "凭据库" not in A.nm(message)

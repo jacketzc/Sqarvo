@@ -34,27 +34,14 @@ jobs:
           BEFORE: ${{ github.event.before }}
         run: |
           set -euo pipefail
-          if [[ "$EVENT" == "workflow_dispatch" || "$REF" == refs/tags/* ]]; then
-            echo "run=true" >> "$GITHUB_OUTPUT"
-            echo "发布标签 / 手动触发：一律打包"
-            exit 0
-          fi
-          if [[ -z "${BEFORE:-}" || "$BEFORE" == "0000000000000000000000000000000000000000" ]]; then
-            # 新分支或拿不到 before：按全历史判断，宁可多打一次。
-            BASE="$(git rev-list --max-parents=0 HEAD | tail -n1)"
+          if [[ "$EVENT" == workflow_dispatch || "$REF" == refs/tags/* || -z "$BEFORE" ]] ||
+             ! git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+            RUN=true
           else
-            BASE="$BEFORE"
+            RUN=$(git diff --name-only --no-renames -z "$BEFORE" HEAD |
+              packaging/linux/should-build.sh "$EVENT" "$REF")
           fi
-          CHANGED="$(git diff --name-only "$BASE" HEAD)"
-          echo "变更文件："
-          echo "${CHANGED:-<空>}"
-          if [[ -n "$CHANGED" ]] && ! grep -qvE '^(docs/.*|.*\.md|scripts/check-[a-z-]+\.(py|sh))$' <<< "$CHANGED"; then
-            echo "run=false" >> "$GITHUB_OUTPUT"
-            echo "纯文档改动：跳过打包"
-          else
-            echo "run=true" >> "$GITHUB_OUTPUT"
-            echo "有代码 / 构建相关改动：打包"
-          fi
+          echo "run=$RUN" >> "$GITHUB_OUTPUT"
 
   deb:
     needs: guard
@@ -63,3 +50,56 @@ jobs:
     uses: ./.github/workflows/linux-deb.yml
     with:
       nightly: false
+
+  # A failed sibling must not suppress an independently verified channel.
+  attest:
+    needs: deb
+    if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/v') && (needs.deb.outputs.deb_hash != '' || needs.deb.outputs.tar_hash != '') }}
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    strategy:
+      fail-fast: false
+      matrix:
+        format: >-
+          ${{ fromJSON(needs.deb.outputs.deb_hash == '' && '["tar"]' ||
+              needs.deb.outputs.tar_hash == '' && '["deb"]' || '["deb","tar"]') }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: sqarvo-${{ matrix.format }}-${{ github.ref_name }}
+          path: candidate
+      - id: verify
+        env:
+          FORMAT: ${{ matrix.format }}
+          VERSION: ${{ needs.deb.outputs.version }}
+          DEB_HASH: ${{ needs.deb.outputs.deb_hash }}
+          TAR_HASH: ${{ needs.deb.outputs.tar_hash }}
+        run: |
+          set -euo pipefail
+          cd candidate
+          if [[ "$FORMAT" == deb ]]; then
+            NAME="sqarvo_${VERSION}_amd64.deb"
+            HASH="$DEB_HASH"
+          else
+            NAME="sqarvo-$VERSION-linux-x86_64.tar.gz"
+            HASH="$TAR_HASH"
+          fi
+          [[ "$HASH" =~ ^[a-f0-9]{64}$ && "$GITHUB_REF_NAME" == "v$VERSION" ]]
+          printf '%s  %s\n' "$HASH" "$NAME" | cmp - "$NAME.sha256"
+          sha256sum -c "$NAME.sha256"
+          echo "path=candidate/$NAME" >> "$GITHUB_OUTPUT"
+      - uses: actions/attest-build-provenance@v3
+        with:
+          subject-path: ${{ steps.verify.outputs.path }}
+
+  arch:
+    needs: deb
+    if: ${{ !cancelled() && needs.deb.outputs.tar_hash != '' }}
+    uses: ./.github/workflows/arch.yml
+    with:
+      artifact: ${{ needs.deb.outputs.tar_artifact }}
+      hash: ${{ needs.deb.outputs.tar_hash }}
+      commit: ${{ needs.deb.outputs.commit }}

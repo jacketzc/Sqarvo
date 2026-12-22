@@ -503,6 +503,10 @@ impl ConnectionFailure {
                 code,
                 message: crate::l10n::t("dialogs.sqlite_open_identity_unavailable").to_owned(),
             },
+            "sqlserver.odbc_missing" => Self::Other {
+                code,
+                message: crate::l10n::t("dialogs.sqlserver_odbc_missing").to_owned(),
+            },
             "sqlite.open_failed" => Self::Other { code, message },
             "profile.revision_conflict" => Self::Other {
                 code,
@@ -850,6 +854,17 @@ mod tests {
         assert_eq!(failure.code(), "mariadb.auth_failed");
         // 分类必须可区分：不能和超时/凭据不可用合并。
         assert_ne!(failure.headline(), "连接失败");
+    }
+
+    #[test]
+    fn missing_odbc_is_not_a_credential_failure() {
+        let failure = ConnectionFailure::from_status(&status(
+            tonic::Code::Unavailable,
+            "Driver unavailable",
+            Some("sqlserver.odbc_missing"),
+        ));
+        assert_eq!(failure.code(), "sqlserver.odbc_missing");
+        assert!(failure.detail().contains("Microsoft ODBC Driver 18"));
     }
 
     #[test]

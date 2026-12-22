@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.sqarvo.Sqarvo</id>
+  <metadata_license>FSFAP</metadata_license>
+  <project_license>Apache-2.0</project_license>
+  <name>Sqarvo</name>
+  <summary>Browse databases, edit tables and run SQL</summary>
+  <summary xml:lang="zh-CN">浏览数据库、编辑表数据和执行 SQL</summary>
+  <developer id="io.sqarvo"><name>Sqarvo contributors</name></developer>
+  <description>
+    <p>Sqarvo is a lightweight, open source native database client. Explore schemas, save queries and edit data with SQLite, MariaDB, MySQL, PostgreSQL and SQL Server.</p>
+    <p xml:lang="zh-CN">Sqarvo 是轻量、开源的原生数据库客户端。浏览结构、保存查询和编辑数据，支持 SQLite、MariaDB、MySQL、PostgreSQL 和 SQL Server。</p>
+    <p>SQL Server needs Microsoft ODBC Driver 18. The optional MCP service provides read-only access for SQL Server. Managed schema design is unavailable for PostgreSQL.</p>
+    <p xml:lang="zh-CN">SQL Server 需要另装 Microsoft ODBC Driver 18，可选的 MCP 服务对该驱动仅支持只读访问。PostgreSQL 暂不支持受管结构设计。</p>
+  </description>
+  <launchable type="desktop-id">io.sqarvo.Sqarvo.desktop</launchable>
+  <provides>
+    <binary>sqarvo-desktop</binary>
+    <binary>sqarvo-backend</binary>
+    <binary>sqarvo-mcp</binary>
+  </provides>
+  <url type="homepage">https://github.com/jacketzc/Sqarvo</url>
+  <url type="bugtracker">https://github.com/jacketzc/Sqarvo/issues</url>
+  <screenshots>
+    <screenshot type="default">
+      <caption>Database workspace</caption>
+      <caption xml:lang="zh-CN">数据库工作区</caption>
+      <image>https://raw.githubusercontent.com/jacketzc/Sqarvo/04e6adc376f64c8ddf61dcfe981a590114c8d104/docs/assets/screenshots/linux-main-window.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>SQL editor and results</caption>
+      <caption xml:lang="zh-CN">SQL 编辑器与查询结果</caption>
+      <image>https://raw.githubusercontent.com/jacketzc/Sqarvo/04e6adc376f64c8ddf61dcfe981a590114c8d104/docs/assets/screenshots/linux-sql-query.png</image>
+    </screenshot>
+  </screenshots>
+  <releases>
+    <release version="0.2.3.5.1" date="2026-12-15">
+      <url>https://github.com/jacketzc/Sqarvo/releases/tag/v0.2.3.5.1</url>
+    </release>
+  </releases>
+</component>

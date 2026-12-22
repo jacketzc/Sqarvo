@@ -1,0 +1,48 @@
+name: Restore verified Linux payload
+description: Restore the shared stage and gate evidence from this run.
+inputs:
+  artifact:
+    required: true
+    description: Stage artifact name
+  digest:
+    required: true
+    description: Expected stage archive SHA-256
+  commit:
+    required: true
+    description: Expected source commit
+  version:
+    required: true
+    description: Expected build version
+runs:
+  using: composite
+  steps:
+    - uses: actions/download-artifact@v4
+      with:
+        name: ${{ inputs.artifact }}
+        path: ${{ runner.temp }}/shared
+    - shell: bash
+      env:
+        SHA256: ${{ inputs.digest }}
+        COMMIT: ${{ inputs.commit }}
+        BUILD_VERSION: ${{ inputs.version }}
+      run: |
+        set -euo pipefail
+        source packaging/linux/version.sh
+        [[ "$(checked_source_commit .)" == "$COMMIT" ]]
+        sudo apt-get update -o Acquire::Retries=3
+        sudo apt-get install -y --no-install-recommends \
+          libgtk-4-1 libadwaita-1-0 libgtksourceview-5-0 libodbc2 binutils
+        cd "$RUNNER_TEMP/shared"
+        printf '%s  stage.tar\n' "$SHA256" | sha256sum -c -
+        tar -xf stage.tar
+        (cd stage && sha256sum -c payload.sha256)
+        if [[ -f evidence/candidate.txt ]]; then
+          cp stage/{payload.sha256,abi.log} evidence/
+        fi
+        {
+          echo "BUILD=0"
+          echo "SQARVO_STAGE_DIR=$PWD/stage"
+          echo "OUT_DIR=$PWD/evidence"
+          echo "SQARVO_BUILD_VERSION=$BUILD_VERSION"
+          echo "SQARVO_EXPECTED_SOURCE_COMMIT=$COMMIT"
+        } >> "$GITHUB_ENV"

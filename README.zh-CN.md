@@ -8,74 +8,136 @@
 
 <h1 align="center">Sqarvo</h1>
 
-<p align="center">面向 SQLite 和 MariaDB 的开源、轻量、真原生桌面客户端</p>
+<p align="center">轻量、开源的 Linux 原生桌面数据库客户端</p>
 
-## 为什么是 Sqarvo
+<p align="center">
+  <a href="https://github.com/jacketzc/Sqarvo/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/jacketzc/Sqarvo/actions/workflows/ci.yml/badge.svg"></a>
+  <a href="LICENSE"><kbd>Apache-2.0</kbd></a>
+  <a href="https://github.com/jacketzc/Sqarvo/releases/latest"><kbd>Linux · amd64</kbd></a>
+</p>
 
-- **真原生**——Linux 界面使用 GTK4 和 libadwaita，运行时无需嵌入浏览器引擎。
-- **轻量**——维护者在 Linux 日常使用中实测内存约 **220–252 MiB**，实际占用随工作负载而变化。
-
-## 核心功能
-
-- **浏览和编辑数据**——从对象树浏览数据库，查看结构和 DDL，提交前先在本地暂存编辑。
-- **编写和执行 SQL**——原生 GTK4 编辑器提供语法高亮、补全和独立结果集。
-- **连接本地 Agent**——可选的 MCP 服务复用连接档案，并提供明确的访问控制。
-
-**浏览合成订单，查看字段类型、主键和索引**
+在同一款客户端中浏览五种数据库的表、编写 SQL、核对待提交的修改。Sqarvo 使用 GTK4 和 libadwaita 构建原生界面，搭配 Rust 后端，支持明暗主题，无需嵌入浏览器引擎。
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/linux-main-window-dark.png">
-  <img alt="浏览合成订单，查看字段类型、主键和索引" src="docs/assets/screenshots/linux-main-window.png">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/s01-zh-dark.png">
+  <img alt="浏览合成订单，查看字段类型、主键和索引" src="docs/assets/screenshots/s01-zh-light.png">
 </picture>
+
+## Linux 安装
+
+**Ubuntu 26.04 amd64** 用户可从[最新正式版](https://github.com/jacketzc/Sqarvo/releases/latest)下载 `.deb` 和对应的 `.deb.sha256` 文件。
+在下载目录中将示例版本号换成实际下载的版本，再校验并安装。
+
+```bash
+version=0.2.3.5.1
+sha256sum -c "sqarvo_${version}_amd64.deb.sha256" && sudo apt install "./sqarvo_${version}_amd64.deb"
+```
+
+若该版本提供 Linux x86_64 `.tar.gz`，请先用配套的 SHA-256 文件校验，再解压到空目录。进入解压后的版本目录，运行 `./bin/sqarvo-desktop`。系统依赖见 [Linux 安装说明](packaging/linux/README.md)。
+
+[Nightly 测试版 DEB](https://github.com/jacketzc/Sqarvo/releases/tag/nightly) 仅供使用临时数据试用。
+
+## 数据库支持
+
+| 数据库 | 桌面功能 | 可选 MCP 访问 |
+| --- | --- | --- |
+| SQLite | 浏览和编辑文件，设计表和视图 | 读取、结构化写入及 `main` 上支持的 DDL |
+| MariaDB | 浏览和编辑数据，设计表和视图 | 读取及符合条件的插入。更新、删除和写事务需要 DBA 配置 |
+| MySQL | 跨库操作，设计表和视图 | 读取、结构化写入、事务和部分 DDL |
+| PostgreSQL | 浏览 Schema、编辑行、执行原生 SQL。受管表和视图设计延期 | 读取、结构化写入和事务。受管 DDL 延期 |
+| SQL Server | 跨库和 Schema 浏览及编辑数据。需单独安装 Microsoft ODBC Driver 18 | 只读，要求数据库为 `READ_ONLY` |
+
+参阅[已验证版本与限制](docs/releases/v0.2.3.5.md)、[已保存查询与 DDL 查看](https://github.com/jacketzc/Sqarvo/releases/tag/v0.2.3.5.1)和[历版说明](docs/releases/)。
+
+## 工作区功能
+
+借助语法高亮和补全编写 SQL，分别查看每条语句的结果，在原数据库中重新打开已保存的查询。可以在检查器中查看字段和索引，核对待提交的更改，导出 CSV 或 SQL。
 
 <details>
 <summary>SQL 编辑器和查询结果</summary>
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/linux-sql-query-dark.png">
-  <img alt="在 SQL 编辑器中查询合成订单并查看结果" src="docs/assets/screenshots/linux-sql-query.png">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/s02-zh-dark.png">
+  <img alt="在 SQL 编辑器中查询合成订单并查看结果" src="docs/assets/screenshots/s02-zh-light.png">
 </picture>
 
 </details>
 
-## 下载与安装
+[浏览全部截图](docs/assets/screenshots/) · 英文截图 ([S01](docs/assets/screenshots/s01-en-light.png) · [S02](docs/assets/screenshots/s02-en-light.png))
 
-- **Nightly（Linux amd64）**——每天 10:00（北京时间）用 `main` 最新提交构建，验证通过后
-  发布到固定的 [Sqarvo Nightly Release](https://github.com/jacketzc/Sqarvo/releases/tag/nightly)
-  （pre-release）。实验性构建，仅供提前试用与反馈，请勿用于生产数据。
-
-  ```bash
-  sudo apt install ./sqarvo_<version>_amd64.deb
-  ```
-
-  将示例文件名换成实际下载的资产名。包的目标环境为 Ubuntu 26.04 amd64。
-  用 `dpkg-deb -f ./sqarvo_<version>_amd64.deb Depends` 查看下载包的实际运行依赖。
-  GtkSourceView 的编译下限是 5.0。
-  每个 Nightly 条目都带对应 commit SHA、Debian 包版本与 SHA-256。
-  见 [Linux 安装与打包说明](packaging/linux/README.md)。
-- **正式版本**——版本发布后，使用随该版本提供的 `.deb`。范围与验证状态见
-  [v0.2.3.5 发布说明](docs/releases/v0.2.3.5.md)。
-
-## 支持的平台与数据库
-
-Linux 是 Active 前端。旧 Windows C# 前端已退役，Windows 为
-Rewriting，macOS 为 Planned。前端发布与 UI 验收只覆盖 Active 平台。Rust 后端与 MCP 保留 Windows 支持。
-参见[平台配置](frontend/platforms.toml)与[退役决策](docs/decisions/0043-frontend-platform-scope.md)。
-
-- **已有**：连接档案与系统凭据库、对象及元数据按需浏览、SQL 编辑器中的多语句执行与独立结果集、
-  表数据浏览和编辑、显式事务、CSV 和 SQL 导出、原生 DDL 查看，以及符合条件的表与视图设计操作。
-- **v0.2.3.5 候选**支持 MariaDB、SQLite、MySQL、PostgreSQL 和 SQL Server。
-  MySQL 提供受管结构操作。PostgreSQL 提供日常使用和 MCP 读写，受管 DDL 延后。
-  SQL Server 提供日常使用和 MCP 只读，需要独立安装 Microsoft ODBC Driver 18。
-  Oracle 26ai Free 实验保留在源码中。数据导入、结构对比、ER 图和远程 Sqarvo 服务仍在规划中或暂不可用。
-- 能力清单与支持矩阵以 [产品需求](docs/product/requirements.md)、
-  [发布计划](docs/planning/release-plan.md) 为准；版本说明见 [`docs/releases/`](docs/releases/)。
+<details>
+<summary>网格快捷键与结构设计</summary>
 
 表数据网格支持 TSV 复制和本地暂存粘贴。选中一格或矩形后可按 Ctrl+C 或 Ctrl+V。多格粘贴在暂存前预览，Ctrl+Z 撤销一笔本地操作。右击行号可复制整行，包含隐藏字段。
 
 在 Objects 页选择**新建表**，或从表的右键菜单选择**设计表**。设计器在独立标签中打开，可编辑字段和撤销操作。更改以本地草稿保留在标签中。
 
 在 Objects 页选择**新建视图**并输入 SELECT。支持预览时，可在创建前用**预览数据**以当前数据库账号读取最多 100 行。两种设计器都可用**保存**预览支持的变更对应的实际 SQL 和风险。符合条件的 SQLite 和 MariaDB 已有视图可以编辑，保留原有输出列名和顺序。MariaDB 会在派发 `ALTER VIEW` 前核对结构，其他客户端仍可能在这期间修改对象。只读视图会说明原因。可在右侧信息面板的 **DDL** 页查看或复制已有视图的数据库原文。见[结构管理契约](docs/api/schema-service.md)。
+
+</details>
+
+## MCP Server
+
+`sqarvo-mcp` 是独立的 MCP Server，默认启用只读保护。MCP 客户端（Claude Desktop、Cherry Studio、Inspector、
+各类 Agent 运行时）将其作为子进程启动，通过 stdio 通信。MCP 独立于 GUI 后端运行，
+与 GTK 应用使用同一份本地连接档案。
+
+- **只读工具与结构化写入**。开启访问后，Agent 可使用只读工具和资源。写入还需关闭只读保护，
+  并且数据库账号须具备对应权限。MariaDB 更新、删除和显式写事务要求 DBA 受管部署。
+  对符合条件的 InnoDB 表执行独立插入使用账号的 INSERT 权限。
+- **MariaDB 与 SQLite**：两者均支持结构发现、只读查询和原生查询计划。
+- **服务端查询限额**：默认 200 行（硬上限 1000）、单次 1 MiB、10 秒超时，每进程默认
+  2 个并发调用。Agent 自己写的 `LIMIT` 无法提高服务端限额。
+
+```bash
+cd backend && cargo build -p sqarvo-mcp --release
+./target/release/sqarvo-mcp access status
+./target/release/sqarvo-mcp access on                  # 授权前确认
+./target/release/sqarvo-mcp                           # stdio 服务
+```
+
+在客户端配置中指定服务启动命令。
+
+```json
+{
+  "mcpServers": {
+    "sqarvo": {
+      "command": "/absolute/path/to/backend/target/release/sqarvo-mcp"
+    }
+  }
+}
+```
+
+默认关闭访问、开启只读保护。保存连接档案后，可以在 GTK 的 MCP 管理页启用 **MCP 数据访问**，
+或运行 `sqarvo-mcp access on`，授权当前和以后新增的全部档案。运行中的 MCP 在后续请求中读取
+档案与权限变更。运行 `sqarvo-mcp access off` 即可撤销后续请求的访问权限。`mcp.json` 中的服务
+配置变更在重启后生效。关闭只读保护后，V1 工具仍只提供只读功能。
+查询结果可能包含敏感数据。请使用可信的 AI 客户端和专用只读数据库账号，或以只读模式
+打开 SQLite 文件。
+
+操作系统凭据库保存密码，共享档案保存凭据引用。`mcp.json` 存放可选的工具和限额设置。
+本地审计记录工具调用和 SQL 指纹。[共享档案与迁移](docs/api/connection-profiles.md) ·
+[MCP 架构](docs/architecture/mcp.md) · [工具与配置参考](docs/api/mcp-tools.md) ·
+[第三方许可](docs/licenses.md)。
+
+在 Linux 上，打开主菜单的 **MCP** 启动本地 Streamable HTTP 服务、管理授权并复制 Agent 配置提示词。服务默认地址为 `http://127.0.0.1:8765/mcp`，认证令牌由系统密钥环提供。现有 stdio 配置继续有效。
+
+需要在同一连接上执行多次结构化写入时，使用 `begin_transaction`、
+`execute_in_transaction` 和 `commit_transaction`，或用 `rollback_transaction` 撤销。
+stdio 和认证 Streamable HTTP 均支持显式事务。原有写入工具仍按调用独立提交。
+见[显式事务指南](docs/api/mcp-tools.md#v21-explicit-transactions)。
+
+Agent 可预览和执行受支持的结构化表、字段及索引变更。MariaDB 普通实例支持建表和添加受限普通列。
+破坏性变更、重命名和索引变更需要 MariaDB 11.8.6 受管实例。见[受控 DDL 指南](docs/api/mcp-tools.md#v22-controlled-ddl)。
+
+通过 [Schema Intelligence 工具](docs/api/mcp-tools.md#v23-schema-intelligence) 分页读取结构、
+约束、索引、原生 DDL 和引擎统计。
+
+## 平台
+
+Linux 是 Active 前端。旧 Windows C# 前端已退役，Windows 为
+Rewriting，macOS 为 Planned。前端发布与 UI 验收只覆盖 Active 平台。Rust 后端与 MCP 保留 Windows 支持。
+参见[平台配置](frontend/platforms.toml)与[退役决策](docs/decisions/0043-frontend-platform-scope.md)。
 
 ## 架构与目录结构
 
@@ -91,7 +153,7 @@ tests/                 契约 / 集成测试与测试数据
 packaging/             各平台打包
 ```
 
-GTK4 桌面端启动 Rust 伴生进程，并通过本机私有 gRPC 通信。后端通过 Driver SPI 接入 SQLite 和 MariaDB。
+GTK4 桌面端启动 Rust 伴生进程，并通过本机私有 gRPC 通信。后端通过 Driver SPI 接入上述五种数据库。
 模块边界见 [AGENTS.md](AGENTS.md)。
 
 ## 构建与运行
@@ -130,63 +192,6 @@ SQARVO_MARIADB_URL='mysql://sqarvo_test:***@127.0.0.1:53306/sqarvo_test' \
 测试库启动方式见 [tests/integration/README.md](tests/integration/README.md)。
 
 > Linux 是当前前端构建与发布目标。Windows 上构建后端或 MCP 时，使用 Windows Rust 工具链与同一 Cargo 工作区。
-
-## MCP Server
-
-`sqarvo-mcp` 是独立的 MCP Server，默认启用只读保护。MCP 客户端（Claude Desktop、Cherry Studio、Inspector、
-各类 Agent 运行时）将其作为子进程启动，通过 stdio 通信。MCP 独立于 GUI 后端运行，
-与 GTK 应用使用同一份本地连接档案。
-
-- **只读工具与结构化写入**。开启访问后，Agent 可使用只读工具和资源。写入还需关闭只读保护，
-  并且数据库账号须具备对应权限。MariaDB 更新、删除和显式写事务要求 DBA 受管部署。
-  对符合条件的 InnoDB 表执行独立插入使用账号的 INSERT 权限。
-- **MariaDB 与 SQLite**：两者均支持结构发现、只读查询和原生查询计划。
-- **服务端查询限额**：默认 200 行（硬上限 1000）、单次 1 MiB、10 秒超时，每进程默认
-  2 个并发调用。Agent 自己写的 `LIMIT` 无法提高服务端限额。
-
-```bash
-cd backend && cargo build -p sqarvo-mcp --release
-./target/release/sqarvo-mcp access status
-./target/release/sqarvo-mcp access on                  # 授权前确认
-./target/release/sqarvo-mcp                           # stdio 服务
-```
-
-客户端配置：
-
-```json
-{
-  "mcpServers": {
-    "sqarvo": {
-      "command": "/absolute/path/to/backend/target/release/sqarvo-mcp"
-    }
-  }
-}
-```
-
-默认关闭访问、开启只读保护。保存连接档案后，可以在 GTK 的 MCP 管理页启用 **MCP 数据访问**，
-或运行 `sqarvo-mcp access on`，授权当前和以后新增的全部档案。运行中的 MCP 在后续请求中读取
-档案与权限变更。运行 `sqarvo-mcp access off` 即可撤销后续请求的访问权限。`mcp.json` 中的服务
-配置变更在重启后生效。关闭只读保护后，V1 工具仍只提供只读功能。
-查询结果可能包含敏感数据。请使用可信的 AI 客户端和专用只读数据库账号，或以只读模式
-打开 SQLite 文件。
-
-操作系统凭据库保存密码，共享档案保存凭据引用。`mcp.json` 存放可选的工具和限额设置。
-本地审计记录工具调用和 SQL 指纹。[共享档案与迁移](docs/api/connection-profiles.md) ·
-[MCP 架构](docs/architecture/mcp.md) · [工具与配置参考](docs/api/mcp-tools.md) ·
-[第三方许可](docs/licenses.md)。
-
-在 Linux 上，打开主菜单的 **MCP** 启动本地 Streamable HTTP 服务、管理授权并复制 Agent 配置提示词。服务默认地址为 `http://127.0.0.1:8765/mcp`，认证令牌由系统密钥环提供。现有 stdio 配置继续有效。
-
-需要在同一连接上执行多次结构化写入时，使用 `begin_transaction`、
-`execute_in_transaction` 和 `commit_transaction`，或用 `rollback_transaction` 撤销。
-stdio 和认证 Streamable HTTP 均支持显式事务。原有写入工具仍按调用独立提交。
-见[显式事务指南](docs/api/mcp-tools.md#v21-explicit-transactions)。
-
-Agent 可预览和执行受支持的结构化表、字段及索引变更。MariaDB 普通实例支持建表和添加受限普通列。
-破坏性变更、重命名和索引变更需要 MariaDB 11.8.6 受管实例。见[受控 DDL 指南](docs/api/mcp-tools.md#v22-controlled-ddl)。
-
-通过 [Schema Intelligence 工具](docs/api/mcp-tools.md#v23-schema-intelligence) 分页读取结构、
-约束、索引、原生 DDL 和引擎统计。
 
 ## 文档
 

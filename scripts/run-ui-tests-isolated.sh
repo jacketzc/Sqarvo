@@ -115,7 +115,7 @@ run_display() {
     # The provisional entry is only a server-side cookie source.
     touch "$run/server.auth" "$XAUTHORITY"
     printf 'add :0 MIT-MAGIC-COOKIE-1 %s\n' "$cookie" | xauth -q -f "$run/server.auth"
-    Xvfb -displayfd 3 -screen 0 1600x1000x24 -nolisten tcp -noreset -extension GLX \
+    Xvfb -displayfd 3 -screen 0 "${SQARVO_UI_SCREEN:-1600x1000x24}" -nolisten tcp -noreset -extension GLX \
         -auth "$run/server.auth" 3>"$run/display" &
     xvfb_pid=$!
     wait_for "$xvfb_pid" Xvfb test -s "$run/display"
@@ -228,6 +228,9 @@ binary() {
 }
 
 extra_env=()
+if [[ "${SQARVO_UI_DEMO:-}" == 1 ]]; then
+    extra_env+=("SQARVO_UI_SCREEN=1920x1280x24")
+fi
 if [[ "${1:-}" == --gtk-tests ]]; then
     shift
     [[ "${1:-}" == /* && -x "$1" && -f "$1" ]] || blocked "provide an absolute GTK test binary path"

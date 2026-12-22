@@ -1,0 +1,28 @@
+pkgname=sqarvo-bin
+pkgver=@VERSION@
+pkgrel=@RELEASE@
+pkgdesc='Native GTK database client with local backend and MCP server'
+arch=('x86_64')
+url='https://github.com/jacketzc/Sqarvo'
+license=('Apache-2.0')
+depends=('glibc' 'gcc-libs' 'glib2' 'gtk4>=4.16' 'libadwaita>=1.6' 'gtksourceview5>=5'
+         'graphene' 'cairo' 'pango' 'gdk-pixbuf2' 'unixodbc' 'openssl')
+optdepends=('gnome-keyring: Secret Service for credentials and protected MCP operations')
+provides=("sqarvo=$pkgver")
+conflicts=('sqarvo')
+options=('!strip' '!debug')
+_archive="sqarvo-$pkgver-linux-x86_64"
+source=("$url/releases/download/v$pkgver/$_archive.tar.gz")
+sha256sums=('@SHA256@')
+
+package() {
+  cd "$srcdir/$_archive"
+  install -Dm755 -t "$pkgdir/usr/bin" bin/sqarvo-{desktop,backend,mcp}
+  for path in share/applications/io.sqarvo.Sqarvo.desktop \
+              share/icons/hicolor/scalable/apps/io.sqarvo.Sqarvo.svg \
+              share/metainfo/io.sqarvo.Sqarvo.metainfo.xml share/sqarvo/build-info.json; do
+    install -Dm644 "$path" "$pkgdir/usr/$path"
+  done
+  install -Dm644 -t "$pkgdir/usr/share/licenses/$pkgname" LICENSE THIRD-PARTY-NOTICES
+  install -Dm644 README "$pkgdir/usr/share/sqarvo/README"
+}
