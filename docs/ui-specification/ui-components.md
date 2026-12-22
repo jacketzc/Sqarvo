@@ -1086,14 +1086,14 @@ kind `control` · status `active` · parent `dialogs.connection`
 
 - 样式：槽位 `dialogs`；尺寸 `font_status`
 - 无障碍：可访问名「连接状态」
-- 同步：Linux done（§7.1 失败三段文案口径。隔离原生 GTK save_reply_unlocks_only_the_new_dialog_that_submitted_it 读取原窗口的 backend.unavailable，并核对后打开的凭据提示文本。late_test_reply_preserves_the_current_dialog_operation 验证迟到测试结果对当前操作的隔离。 隔离 X11 test_replaced_file_cannot_be_tested_or_saved 核对身份变化状态文案。隔离 d04_sqlserver_probe.py::test_missing_odbc_driver 读取安装提示和 sqlserver.odbc_missing。）
+- 同步：Linux done（Arch 隔离入口 d01_mariadb_connection_probe.py、d04_sqlserver_probe.py::test_missing_odbc_driver 通过，拒绝端口保留驱动错误码，同表单改回服务端口成功。§7.1 失败三段文案口径。隔离原生 GTK save_reply_unlocks_only_the_new_dialog_that_submitted_it 读取原窗口的 backend.unavailable，并核对后打开的凭据提示文本。late_test_reply_preserves_the_current_dialog_operation 验证迟到测试结果对当前操作的隔离。 隔离 X11 test_replaced_file_cannot_be_tested_or_saved 核对身份变化状态文案。隔离 d04_sqlserver_probe.py::test_missing_odbc_driver 读取安装提示和 sqlserver.odbc_missing。）
 - 实现备注：单行区，失败时按两行显示三段：分类主标题、后端文案、稳定错误码（形如「认证失败：用户名或密码错误」/「<detail> [<code>]」），可换行、左对齐、占满可用宽度。成功 / 失败 / 说明三种语义只靠样式类区分，不换控件。状态行只在对话框里，不落到状态栏、不弹第二个提示框。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
 |---|---|---|---|
 | load | 保存前本地校验不通过 | 显示具体校验原因。已有凭据因数据库变更无法复用且密码为空时，显示「数据库已更改，请重新输入密码。」。测试或保存的本地校验失败时无 RPC，对话框保持打开。 | `src/driver_form.rs::build_draft、src/dialog.rs::ConnectionDialog::request` |
 | load | 「测试连接」成功 | 写「连接成功：延迟 <N> ms · 服务端版本 <version>」；后端未返回版本时写「未知（后端未返回版本）」，并把返回的凭据引用留在对话框里复用 | `src/dialog.rs:537、src/ui.rs:612` |
-| load | 测试或保存失败 | 在仍打开的发起对话框显示两行：分类主标题（如「认证失败：用户名或密码错误」「系统凭据库不可用（不会回退明文保存）」「连接超时」），下一行是后端文案加「[稳定错误码]」（如 mariadb.auth_failed / credential.not_found / timeout） | `src/dialog.rs::ConnectionDialog::finish_test、src/dialog.rs::ConnectionDialog::show_failure、src/ui.rs::PendingConnectionSave::finish` |
+| load | 测试或保存失败 | 在仍打开的发起对话框显示两行：分类主标题（如「认证失败：用户名或密码错误」「系统凭据库不可用（不会回退明文保存）」「连接超时」），下一行是后端文案加「[稳定错误码]」（如 mariadb.auth_failed / credential.not_found / timeout）。数据库连接失败保留 mariadb.connection_failed 等驱动码。只有明确的凭据错误码才提示凭据故障，不能仅凭通用 RPC 状态推断。 | `src/dialog.rs::ConnectionDialog::finish_test、src/dialog.rs::ConnectionDialog::show_failure、src/ui.rs::PendingConnectionSave::finish` |
 | load | SQL Server 连接返回 sqlserver.odbc_missing | 提示安装并注册 Microsoft ODBC Driver 18 for SQL Server，保留驱动错误码，避免误报系统凭据库不可用。 | `src/backend/connection.rs::ConnectionFailure::from_status` |
 | load | 切换驱动，或上一次的错误已不适用 | 状态行收起，旧驱动的错误不留在屏幕上 | `src/dialog.rs:457、src/dialog.rs:599` |
 | load | 快速打开预填的 SQLite 文件已经被替换，再测试或保存连接 | 显示「所选 SQLite 文件已更换。请关闭此窗口并重新打开文件。」并保留表单 | `src/backend/connection.rs::ConnectionFailure::sqlite_file_changed` |

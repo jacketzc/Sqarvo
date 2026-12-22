@@ -1,6 +1,7 @@
 """Run explicitly with --d01-mariadb-fixture against a disposable loopback server."""
 
 import json
+import socket
 from pathlib import Path
 
 import adapter as A
@@ -81,3 +82,32 @@ def test_mariadb_saved_credential_reuse_and_auth_failure(ui_instance, request, m
         for key in sorted(before.keys() - {"revision", "display_name", "name", "last_used"}):
             expect(updated[key] == before[key], f"编辑别名保留 {key}")
         expect(updated["revision"] == before["revision"] + 1, "同档案修订号递增")
+
+
+def test_refused_port_preserves_driver_error(ui_instance, request):
+    """dialogs.connection.status: a refused connection is not a keyring failure."""
+    fixture = json.loads(Path(request.config.getoption("--d01-mariadb-fixture")).read_text())
+    assert fixture["host"] == "127.0.0.1"
+    inst = ui_instance("d01_refused").start(extra_args=("--lang", "zh"))
+    dialog = ops.open_connection_dialog(inst.app, inst.frame())
+
+    def put(name, value):
+        field = A.find_one(dialog, role_in=("entry", "text", "password text"), name=name)
+        A.set_text(field, str(value))
+
+    put("主机", fixture["host"])
+    put("用户名", fixture["username"])
+    put("数据库（可选：留空则连接后浏览所有库）", fixture["database"])
+    put("密码", fixture["password"])
+    test = A.find_one(dialog, role_in=("button",), name="测试连接")
+    # Keep this ephemeral port reserved without ever calling listen().
+    with socket.socket() as refused:
+        refused.bind((fixture["host"], 0))
+        put("端口", refused.getsockname()[1])
+        A.click(test)
+        result = A.find_one(dialog, role_in=("label",),
+                            name_contains="[mariadb.connection_failed]", timeout=15)
+        assert "凭据库" not in A.nm(result)
+    put("端口", fixture["port"])
+    A.click(test)
+    A.find_one(dialog, role_in=("label",), name_contains=fixture["version"], timeout=15)

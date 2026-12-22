@@ -507,7 +507,6 @@ impl ConnectionFailure {
                 code,
                 message: crate::l10n::t("dialogs.sqlserver_odbc_missing").to_owned(),
             },
-            "sqlite.open_failed" => Self::Other { code, message },
             "profile.revision_conflict" => Self::Other {
                 code,
                 message: crate::l10n::t("dialogs.profile_revision_conflict").to_owned(),
@@ -516,7 +515,9 @@ impl ConnectionFailure {
                 code,
                 message: crate::l10n::t("dialogs.profile_name_ambiguous").to_owned(),
             },
-            _ if code.starts_with("profile.") => Self::Other { code, message },
+            // A driver failure can share its RPC status with a locked keyring.
+            // Only explicit credential codes above identify a credential failure.
+            _ if !code.is_empty() => Self::Other { code, message },
             _ => match status.code() {
                 // 没有稳定错误码时按状态码兜底；仍未识别的一律进 Other，
                 // 界面会显示状态码 + 后端文案，而不是伪造一个具体原因。
@@ -524,16 +525,9 @@ impl ConnectionFailure {
                 // UNAUTHENTICATED 是「本地后端 token 无效」，不能谎报成密码错误。
                 tonic::Code::Unauthenticated => Self::Unauthenticated { message },
                 tonic::Code::DeadlineExceeded => Self::Timeout { message },
-                tonic::Code::NotFound => Self::CredentialNotFound { message },
-                tonic::Code::Unavailable => Self::CredentialUnavailable { message },
-                tonic::Code::PermissionDenied => Self::CredentialUnavailable { message },
                 tonic::Code::InvalidArgument => Self::InvalidInput { message },
                 _ => Self::Other {
-                    code: if code.is_empty() {
-                        status.code().to_string()
-                    } else {
-                        code
-                    },
+                    code: status.code().to_string(),
                     message,
                 },
             },
@@ -570,7 +564,7 @@ impl ConnectionFailure {
             Self::Unauthenticated { .. } => "本地后端会话未授权",
             Self::InvalidInput { .. } => "参数不合法",
             Self::BackendUnavailable { .. } => "本地后端未连接",
-            Self::Other { .. } => "连接失败",
+            Self::Other { .. } => crate::l10n::t("shell.title_connect_failed"),
         }
     }
 
@@ -865,6 +859,30 @@ mod tests {
         ));
         assert_eq!(failure.code(), "sqlserver.odbc_missing");
         assert!(failure.detail().contains("Microsoft ODBC Driver 18"));
+    }
+
+    #[test]
+    fn generic_rpc_errors_do_not_imply_credential_failures() {
+        for rpc in [
+            tonic::Code::Unavailable,
+            tonic::Code::PermissionDenied,
+            tonic::Code::NotFound,
+        ] {
+            for reason in [
+                None,
+                Some("mariadb.connection_failed"),
+                Some("transport.unconfirmed"),
+            ] {
+                let failure =
+                    ConnectionFailure::from_status(&status(rpc, "detail\nprivate", reason));
+                assert!(matches!(failure, ConnectionFailure::Other { .. }));
+                assert_eq!(failure.detail(), "detail");
+                assert_eq!(
+                    failure.code(),
+                    reason.map_or_else(|| rpc.to_string(), str::to_owned)
+                );
+            }
+        }
     }
 
     #[test]
