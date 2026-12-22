@@ -1,0 +1,89 @@
+name: Arch x86_64 candidate check
+
+on:
+  workflow_call:
+    inputs:
+      artifact:
+        type: string
+        required: true
+      hash:
+        type: string
+        required: true
+      commit:
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  quick:
+    runs-on: ubuntu-24.04
+    container: archlinux:base-devel
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Install check dependencies
+        run: |
+          set -euo pipefail
+          pacman -Syu --needed --noconfirm git python gtk4 libadwaita gtksourceview5 unixodbc
+          useradd -m builder
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.artifact }}
+          path: dist
+      - name: Verify ABI and build from the local tar without publishing
+        env:
+          EXPECTED: ${{ inputs.hash }}
+          COMMIT: ${{ inputs.commit }}
+        run: |
+          set -euo pipefail
+          source packaging/linux/version.sh
+          [[ "$COMMIT" == "$(git -c safe.directory="$PWD" rev-parse HEAD)" ]]
+          version=$(read_product_version VERSION)
+          name="sqarvo-$version-linux-x86_64"
+          file="$PWD/dist/$name.tar.gz"
+          [[ "$(sha256sum < "$file")" == "$EXPECTED  -" ]]
+          [[ $(vercmp "$version-2" "$version-1") == 1 ]]
+          [[ $(vercmp "$version.1-1" "$version-2") == 1 ]]
+          chown builder dist
+          runuser -u builder -- packaging/linux/verify-tar.sh "$file" "$version" "$COMMIT" | tee dist/arch.log
+          runuser -u builder -- packaging/linux/arch/generate.sh "$file" "$EXPECTED" dist/aur
+          cp "$file" dist/aur/
+          (
+            cd dist/aur
+            sha256sum -c SHA256SUMS
+            runuser -u builder -- makepkg --printsrcinfo | cmp - .SRCINFO
+            runuser -u builder -- makepkg --verifysource
+            runuser -u builder -- makepkg --cleanbuild
+          )
+          pacman -U --noconfirm dist/aur/sqarvo-bin-*.pkg.tar.zst
+          runuser -u builder -- packaging/linux/arch/check-installed.sh "$COMMIT" 1 "$PWD/dist/aur/src/$name" |
+            tee -a dist/arch.log
+          echo "Simulated packaging-only upgrade, pkgrel 1 -> 2" | tee -a dist/arch.log
+          runuser -u builder -- packaging/linux/arch/generate.sh "$file" "$EXPECTED" dist/upgrade dist/aur
+          cp "$file" dist/upgrade/
+          (cd dist/upgrade && runuser -u builder -- makepkg --cleanbuild)
+          pacman -U --noconfirm dist/upgrade/sqarvo-bin-*.pkg.tar.zst
+          runuser -u builder -- packaging/linux/arch/check-installed.sh "$COMMIT" 2 "$PWD/dist/aur/src/$name" |
+            tee -a dist/arch.log
+          pacman -R --noconfirm sqarvo-bin
+          source packaging/linux/payload.sh
+          for path in "${PAYLOAD[@]}"; do [[ ! -e "/usr/$path" ]]; done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: arch-check-${{ github.run_id }}-${{ github.run_attempt }}
+          include-hidden-files: true
+          path: |
+            dist/arch.log
+            dist/aur/PKGBUILD
+            dist/aur/.SRCINFO
+            dist/aur/SHA256SUMS
+            dist/aur/review.diff
+          if-no-files-found: error
+          retention-days: 14

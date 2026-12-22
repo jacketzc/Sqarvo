@@ -2,7 +2,9 @@
 Type=Application
 Name=Sqarvo
 GenericName=Database Client
+GenericName[zh_CN]=数据库客户端
 Comment=Lightweight native database client
+Comment[zh_CN]=轻量原生数据库客户端
 TryExec=sqarvo-desktop
 Exec=sqarvo-desktop %F
 Icon=io.sqarvo.Sqarvo
@@ -10,5 +12,6 @@ Terminal=false
 Categories=Development;Database;GTK;
 MimeType=application/vnd.sqlite3;
 Keywords=database;sql;postgres;mysql;sqlite;
+Keywords[zh_CN]=数据库;SQL;PostgreSQL;MariaDB;MySQL;SQLite;SQL Server;
 StartupNotify=true
 StartupWMClass=io.sqarvo.Sqarvo

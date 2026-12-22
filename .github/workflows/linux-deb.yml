@@ -8,23 +8,35 @@ on:
         required: true
     outputs:
       version:
-        value: ${{ jobs.deb.outputs.version }}
+        value: ${{ jobs.build.outputs.version }}
       deb_name:
-        value: ${{ jobs.deb.outputs.deb_name }}
+        value: ${{ jobs.build.outputs.deb_name }}
       asset_name:
         value: ${{ jobs.deb.outputs.asset_name }}
+
+      deb_hash:
+        value: ${{ jobs.deb.outputs.hash }}
+      tar_hash:
+        value: ${{ jobs.tar.outputs.hash }}
+      tar_artifact:
+        value: ${{ jobs.tar.outputs.artifact }}
+      commit:
+        value: ${{ jobs.build.outputs.commit }}
 
 permissions:
   contents: read
 
 jobs:
-  deb:
+  build:
     runs-on: ubuntu-26.04
     timeout-minutes: 40
     outputs:
       version: ${{ steps.version.outputs.version }}
       deb_name: ${{ steps.version.outputs.deb_name }}
-      asset_name: ${{ steps.integrity.outputs.asset_name }}
+      artifact: ${{ steps.version.outputs.artifact }}
+      commit: ${{ steps.stage.outputs.commit }}
+      stage_name: ${{ steps.stage.outputs.name }}
+      digest: ${{ steps.stage.outputs.digest }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -82,11 +94,8 @@ jobs:
             ARTIFACT="sqarvo-deb-$TAG"
             # 必须针对目标版本运行完整门禁。保留输出供候选审核。
             scripts/check-ui-sync.sh release-check --release "$TAG" --full | tee "$OUT/release-check.log"
-            {
-              printf 'tag=%s\ntag_object=%s\ncommit=%s\nproduct_version=%s\n' "$TAG" "$TAG_OBJECT" "$COMMIT" "$BASE"
-              printf 'release_notes=%s\n' "$NOTES"
-              printf 'run_id=%s\nrun_attempt=%s\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
-            } > "$OUT/candidate.txt"
+            source packaging/linux/candidate.sh
+            candidate_build "$TAG" "$TAG_OBJECT" "$COMMIT" "$BASE" "$NOTES" > "$OUT/candidate.txt"
           elif [[ "$GITHUB_REF" == refs/heads/main ]]; then
             ARTIFACT=sqarvo-deb-main
           fi
@@ -141,7 +150,10 @@ jobs:
           set -euo pipefail
           sudo apt-get update -o Acquire::Retries=3
           sudo apt-get install -y --no-install-recommends \
-            libgtk-4-dev libadwaita-1-dev libgtksourceview-5-dev build-essential pkg-config dpkg-dev unixodbc-dev
+            libgtk-4-dev libadwaita-1-dev libgtksourceview-5-dev build-essential pkg-config unixodbc-dev \
+            desktop-file-utils appstream
+          desktop-file-validate packaging/linux/io.sqarvo.Sqarvo.desktop
+          appstreamcli validate --no-net packaging/linux/io.sqarvo.Sqarvo.metainfo.xml
           check_library() {
             local installed
             installed="$(pkg-config --modversion "$1")"
@@ -162,8 +174,50 @@ jobs:
             backend
             frontend/linux
 
-      - name: 构建并打包三个程序
-        run: packaging/linux/build-deb.sh
+      - name: 构建三个程序并封存公共文件和门禁证据
+        id: stage
+        run: |
+          set -euo pipefail
+          packaging/linux/stage.sh "$RUNNER_TEMP/stage"
+          mv "$OUT_DIR" "$RUNNER_TEMP/evidence"
+          cd "$RUNNER_TEMP"
+          tar -cf stage.tar stage evidence
+          {
+            echo "commit=$SQARVO_EXPECTED_SOURCE_COMMIT"
+            echo "digest=$(sha256sum stage.tar | cut -d ' ' -f1)"
+            echo "name=linux-stage-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          } >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.stage.outputs.name }}
+          path: ${{ runner.temp }}/stage.tar
+          if-no-files-found: error
+          retention-days: 14
+
+  deb:
+    needs: build
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    outputs:
+      asset_name: ${{ steps.integrity.outputs.asset_name }}
+      hash: ${{ steps.accepted.outputs.hash }}
+    env:
+      DEB_NAME: ${{ needs.build.outputs.deb_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/linux-payload
+        with:
+          artifact: ${{ needs.build.outputs.stage_name }}
+          digest: ${{ needs.build.outputs.digest }}
+          commit: ${{ needs.build.outputs.commit }}
+          version: ${{ needs.build.outputs.version }}
+      - name: 独立打包 DEB
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y --no-install-recommends dpkg-dev
+          packaging/linux/build-deb.sh
 
       # GitHub 会把 Nightly Release 资产文件名里的 ~ 改写成 .。
       # 校验文件记录下载名，本次 run 仍用原始文件名校验和安装。
@@ -182,9 +236,13 @@ jobs:
           printf 'asset_name=%s\nhash=%s\n' "$ASSET_NAME" "$HASH" >> "$GITHUB_OUTPUT"
 
       - name: 实际安装 .deb 并校验
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
         run: |
           set -euo pipefail
-          packaging/linux/verify-deb.sh "$OUT_DIR/$DEB_NAME" "$SQARVO_BUILD_VERSION" "$SQARVO_EXPECTED_SOURCE_COMMIT" |
+          VERIFY=packaging/linux/verify-deb.sh
+          if [[ "${{ inputs.nightly }}" == false ]]; then VERIFY=packaging/linux/verify-deb-lifecycle.sh; fi
+          "$VERIFY" "$OUT_DIR/$DEB_NAME" "$SQARVO_BUILD_VERSION" "$SQARVO_EXPECTED_SOURCE_COMMIT" |
             tee "$RUNNER_TEMP/sqarvo-install.log"
 
       - name: 核对受验字节并记录候选哈希
@@ -196,8 +254,8 @@ jobs:
           printf '%s  %s\n' "$HASH" "$DEB_NAME" | sha256sum -c -
           if [[ -f candidate.txt ]]; then
             cp "$RUNNER_TEMP/sqarvo-install.log" install-check.log
-            printf 'build_version=%s\n' "$SQARVO_BUILD_VERSION" >> candidate.txt
-            sha256sum "$DEB_NAME" release-notes.md release-check.log install-check.log >> candidate.txt
+            source "$GITHUB_WORKSPACE/packaging/linux/candidate.sh"
+            candidate_verified deb "$DEB_NAME"
             {
               echo '```'
               cat candidate.txt
@@ -208,7 +266,57 @@ jobs:
       - name: 上传已验收的安装包与证据
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ steps.version.outputs.artifact }}
+          name: ${{ needs.build.outputs.artifact }}
           path: ${{ env.OUT_DIR }}
           if-no-files-found: error
           retention-days: 14
+
+      - id: accepted
+        run: echo "hash=${{ steps.integrity.outputs.hash }}" >> "$GITHUB_OUTPUT"
+
+  tar:
+    needs: build
+    if: ${{ !inputs.nightly }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    outputs:
+      hash: ${{ steps.accepted.outputs.hash }}
+      artifact: ${{ steps.check.outputs.artifact }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/linux-payload
+        with:
+          artifact: ${{ needs.build.outputs.stage_name }}
+          digest: ${{ needs.build.outputs.digest }}
+          commit: ${{ needs.build.outputs.commit }}
+          version: ${{ needs.build.outputs.version }}
+      - name: 独立打包和验收 tar
+        id: check
+        env:
+          DEB_ARTIFACT: ${{ needs.build.outputs.artifact }}
+        run: |
+          set -euo pipefail
+          packaging/linux/build-tar.sh
+          NAME="sqarvo-$SQARVO_BUILD_VERSION-linux-x86_64.tar.gz"
+          HASH="$(sha256sum "$OUT_DIR/$NAME" | cut -d ' ' -f1)"
+          packaging/linux/verify-tar.sh "$OUT_DIR/$NAME" "$SQARVO_BUILD_VERSION" "$SQARVO_EXPECTED_SOURCE_COMMIT" |
+            tee "$OUT_DIR/install-check.log"
+          cd "$OUT_DIR"
+          printf '%s  %s\n' "$HASH" "$NAME" | sha256sum -c -
+          if [[ -f candidate.txt ]]; then
+            source "$GITHUB_WORKSPACE/packaging/linux/candidate.sh"
+            candidate_verified tar "$NAME"
+            cat candidate.txt >> "$GITHUB_STEP_SUMMARY"
+          fi
+          echo "hash=$HASH" >> "$GITHUB_OUTPUT"
+          echo "artifact=${DEB_ARTIFACT/sqarvo-deb-/sqarvo-tar-}" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.check.outputs.artifact }}
+          path: ${{ env.OUT_DIR }}
+          if-no-files-found: error
+          retention-days: 14
+      - id: accepted
+        run: echo "hash=${{ steps.check.outputs.hash }}" >> "$GITHUB_OUTPUT"

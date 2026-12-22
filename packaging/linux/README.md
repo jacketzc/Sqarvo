@@ -9,8 +9,20 @@
 
 ## 安装支持
 
-当前 `.deb` 的构建和安装校验目标是 **Ubuntu 26.04 amd64**。下载所需版本的包，核对发布页
-提供的 SHA-256，然后用 `sudo apt install ./<实际下载的文件名>.deb` 安装。APT 按包里的
+当前 `.deb` 的构建和安装校验目标是 **Ubuntu 26.04 amd64**。下载对应版本的包和同名追加 `.sha256` 的清单。
+先独立核对发布来源。摘要仅检查文件一致性，不能确认发布者身份。将版本号替换为实际版本，在下载目录用 Bash 执行。
+
+```bash
+version=0.2.3.5.1
+(
+  set -o pipefail
+  pkg="sqarvo_${version}_amd64.deb"
+  sha256sum -- "$pkg" | cmp - "$pkg.sha256" || { echo "SHA-256 verification failed" >&2; exit 1; }
+  sudo apt install "./$pkg"
+)
+```
+
+APT 按包里的
 `Depends` 解析依赖。Ubuntu 24.04 自带的 GTK 和 libadwaita 低于构建要求。其他发行版、
 架构和桌面环境需有各自的安装证据。候选版本状态见 [v0.2.3.5 候选说明](../../docs/releases/v0.2.3.5.md)。
 
@@ -62,6 +74,56 @@ dpkg-deb -x dist/sqarvo_0.2.3.3_amd64.deb /tmp/sqarvo-pkg
 install -m755 /tmp/sqarvo-pkg/usr/bin/sqarvo-* ~/.local/bin/
 ```
 
+## 手动运行的 x86_64 压缩包
+
+`packaging/linux/build-tar.sh` 单独构建，`BUILD=0` 复用已验证的 release 三程序。
+同时生成两种格式时，可从仓库根执行一次共用构建，再独立执行两条打包命令。
+须使用新暂存目录。工作树、产品版本、来源和锁文件规则与 DEB 一致。
+
+```bash
+mkdir -p dist
+stage="$PWD/dist/stage"
+packaging/linux/stage.sh "$stage"
+BUILD=0 SQARVO_STAGE_DIR="$stage" packaging/linux/build-deb.sh
+BUILD=0 SQARVO_STAGE_DIR="$stage" packaging/linux/build-tar.sh
+```
+
+`SQARVO_STAGE_DIR` 默认未设置，仅本次进程有效，限可信暂存输入，配合 `BUILD=0`
+使用。两种格式均重新校验公共文件及程序来源。暂存目录中的 `payload.sha256`
+覆盖七个公共文件，`abi.log` 记录 ELF、实际动态库与版本符号。打包使用 Bash、
+Python 3.11+、binutils、GNU tar/coreutils、gzip，DEB 另需 dpkg-dev。
+`packaging/linux/test-packaging.sh` 在 Ubuntu 上以合成 ELF 和元数据离线测试，
+不调用 Cargo 或安装程序。生成的测试包不用于分发。
+
+压缩包和同名 `.sha256` 在 `dist/`。下载正式资产时先核对下文的来源和摘要。
+在下载目录用 Bash 执行，替换示例版本号。目标已存在时换一个新的目录名，并相应调整启动路径。
+
+```bash
+version=0.2.3.5.1
+(
+  set -o pipefail
+  pkg="sqarvo-${version}-linux-x86_64.tar.gz"
+  sha256sum -- "$pkg" | cmp - "$pkg.sha256" || { echo "SHA-256 verification failed" >&2; exit 1; }
+  dest="Sqarvo-${version}-portable"
+  mkdir -- "$dest" || { echo "Choose a new destination directory" >&2; exit 1; }
+  tar -xzf "$pkg" -C "$dest"
+)
+```
+
+解压成功后，从下载目录运行 `env -u SQARVO_BACKEND_BIN "./Sqarvo-${version}-portable/sqarvo-${version}-linux-x86_64/bin/sqarvo-desktop"`。
+
+根目录包含 README、LICENSE、THIRD-PARTY-NOTICES，bin 和 share 对应下列
+DEB 布局去掉 /usr 前缀，不含 Debian 专用文档。MCP 可直接用 `bin/sqarvo-mcp`
+启动 stdio。依赖兼容的系统 glibc、GTK、libadwaita、GtkSourceView、unixODBC
+和桌面 Secret Service，详见包内 README。SQLite 已内置，微软驱动需另装。
+手动集成时将绝对 bin 目录和 share 目录分别置于桌面会话 PATH 和 XDG_DATA_DIRS
+前端，保留原值后重新登录。不要同时注册两个相同 ID 的入口。切换版本前退出已有实例，
+复核单实例和同目录后端选择。卸载只撤回环境改动和解压目录，不清除档案、凭据、
+MCP 授权、查询、界面设置和日志。回退仅限已验证兼容的版本。
+
+[Arch 验收及人工投递](arch/README.md) 单独记录。当前 Ubuntu 目标不变。
+Arch x86_64 待独立验收，其他架构和发行版未验证。
+
 ## SQL Server 客户端
 
 在 Ubuntu 26.04 amd64 上，`libodbc2` 提供 unixODBC 运行库。连接 SQL Server 还需要由用户独立安装
@@ -81,8 +143,9 @@ MariaDB、SQLite、MySQL 和 PostgreSQL 可独立连接。[Microsoft unixODBC �
 /usr/bin/sqarvo-mcp
 /usr/share/applications/io.sqarvo.Sqarvo.desktop
 /usr/share/icons/hicolor/scalable/apps/io.sqarvo.Sqarvo.svg
+/usr/share/metainfo/io.sqarvo.Sqarvo.metainfo.xml
 /usr/share/sqarvo/build-info.json
-/usr/share/doc/sqarvo/{copyright,changelog.Debian.gz}
+/usr/share/doc/sqarvo/{copyright,changelog.Debian.gz,NOTICE,THIRD-PARTY-NOTICES}
 ```
 
 ## CI（`.github/workflows/packaging.yml`）
@@ -94,7 +157,7 @@ MariaDB、SQLite、MySQL 和 PostgreSQL 可独立连接。[Microsoft unixODBC �
 
 | 事件 | 条件 |
 |---|---|
-| `push` | 分支 `main` 先经过变更范围检查，纯文档改动及检查脚本改动可跳过构建；标签 `v*` 一律打包 |
+| `push` | 分支 `main` 先经过变更范围检查，仅官网、普通文档及检查脚本可跳过，Logo、metrics.toml、docs/licenses.md 或混合代码变更须构建；标签 `v*` 一律打包 |
 | `workflow_dispatch` | 手动触发 |
 
 **不在 `pull_request` 上跑**：release 构建两个 workspace 各一次，约 5 分钟；PR 阶段的编译
@@ -106,6 +169,14 @@ Stable 和 Nightly 都调用 [Linux .deb 构建与验收工作流](../../.github
 然后校验包元数据、完整来源、文件清单及 SHA-256。实际 APT 安装后核对三个程序的版本、来源和桌面入口，
 并验证伴生后端发布私有 IPC 端点及正常退出后的清理。GUI 功能使用仓库的 Linux 隔离测试入口单独验收。
 
+普通构建和 Stable 共用一次编译及暂存，DEB 与 tar 分别在新 runner 恢复同一份
+已校验输入，单独打包和验收。DEB 执行低版本 control 夹具模拟升级与卸载，tar
+在两个新目录含空格路径验证解压、程序来源、IPC 和 MCP。真实旧版升级、配置保留、
+桌面关联和单实例仍需在隔离环境独立验收。tar 通过后触发 Arch 快速检查。
+公共门禁或来源失败阻止全部相关正式资产，DEB 故障仅阻止 DEB，tar 故障同时阻止
+Arch，Arch 失败只暂停 Arch。单渠道失败时按各自工件、证明和验收记录核实。
+设计依据见 [ADR 0057](../../docs/decisions/0057-linux-distribution.md)。
+
 ### Stable 候选与正式发布
 
 1. 维护者确认候选提交并按授权创建对应的版本标签。标签名必须为 `v` 加根 `VERSION`。
@@ -113,12 +184,45 @@ Stable 和 Nightly 都调用 [Linux .deb 构建与验收工作流](../../.github
    必须等于该提交或远端标签对象 ID。候选清单的 `tag_object` 记录远端对象 ID，注解标签保留其标签对象 ID。
 2. 标签构建必须找到 `docs/releases/<标签>.md`，并成功运行
    `scripts/check-ui-sync.sh release-check --release <标签> --full`。门禁失败会阻止生成 Stable 产物。
-3. 下载该标签工作流的 `sqarvo-deb-<标签>` Artifact。核对 `candidate.txt` 中的标签对象、
+3. 下载该标签工作流的 `sqarvo-deb-<标签>` 和 `sqarvo-tar-<标签>` Artifact 到独立目录。核对 `candidate.txt` 中的标签对象、
    完整提交号、产品版本、构建版本和运行编号，并校验其中的包、发布说明、门禁日志和安装日志摘要。
-   从 Artifact 目录执行 `sha256sum -c -- *.sha256` 校验包字节。
+   从各自 Artifact 目录使用下方 Bash 命令校验包字节，`NAME` 按正式版本和渠道确定。展开文件清单 `payload.sha256` 仅在解压后的包根目录或 DEB 解包的 usr 目录校验。
 4. 维护者验收相同提交及产物后，按正式发布授权使用已有标签、验证过的包、校验文件及发布说明创建 Release。
    发布前再次核对远端标签对象和解析后的提交与验收清单一致。发布完成后回读标签指向、Release 资产名与下载内容摘要。
-   构建工作流只上传验收 Artifact。
+   构建工作流对合格标签包生成 GitHub Artifact Attestations，无 Release 写权限。
+
+对照两份 `candidate.txt`，各字段必须唯一，标签对象和提交分别对应远端 ref 和剥离后的 commit。
+
+- `run_id`、`run_attempt` 记录公共构建。核对 `linux-stage-<run_id>-<run_attempt>` 和构建日志，比较两渠道的 `payload.sha256` 与 `abi.log`，确认公共载荷相同。
+- `channel` 为 `deb` 或 `tar`。`verification_run_id`、`verification_run_attempt` 记录该渠道通过验收的运行和轮次，分别核对对应作业、包摘要和 `install-check.log`。
+- 例如首次构建后仅重跑 DEB，复用原载荷时两个清单的 `run_attempt` 都是 1，DEB 的 `verification_run_attempt` 为 2，tar 仍为 1。普通分支和 Nightly 不生成标签候选清单。
+
+发布前及正式发布后对固定版本 URL 的回读
+均验证来源，禁止覆盖已发布同名资产。以下命令从候选目录执行，NAME 为该包文件名，
+TAG 和 COMMIT 来自独立审核过的标签和完整 SHA。回读步骤仅适用于已获授权的正式发布。
+
+```bash
+set -euo pipefail
+sha256sum -c candidate.txt
+sha256sum -- "$NAME" | cmp - "$NAME.sha256"
+verify_origin() {
+  gh attestation verify "$1" --repo jacketzc/Sqarvo \
+    --signer-workflow jacketzc/Sqarvo/.github/workflows/packaging.yml \
+    --source-ref "refs/tags/$TAG" --source-digest "$COMMIT"
+}
+verify_origin "$NAME"
+mkdir readback
+for asset in "$NAME" "$NAME.sha256"; do
+  curl --fail --location --proto '=https' --proto-redir '=https' \
+    "https://github.com/jacketzc/Sqarvo/releases/download/$TAG/$asset" -o "readback/$asset"
+  cmp "$asset" "readback/$asset"
+done
+(cd readback && sha256sum -- "$NAME" | cmp - "$NAME.sha256")
+verify_origin "readback/$NAME"
+```
+
+先用本地候选验收 Arch，公开后只用回读匹配的 tar 重新生成最终包装并复验。
+按开发、候选、上线分别记录结果，未经授权不创建标签、发布或投递。
 
 产品版本取自仓库根 `VERSION`。三程序对外报告构建版本，Stable 与产品版本相同，
 Nightly 含提交时间和短 SHA。Cargo crate 内部版本、gRPC 主协议版本及 MCP 协议日期各自演进。
@@ -145,7 +249,7 @@ Nightly 与普通打包均调用 `linux-deb.yml`。Nightly 在共用验收中增
    排序断言逐条跑一遍，失败即不发。
 2. **SHA-256**：`.deb` 与 `.sha256` 一起生成、一起发布。GitHub 会把 Release 资产文件名
    里的 `~` 转义成 `.`（包内 `Version` 字段不受影响），因此校验文件按**转义后的资产名**
-   生成，用户下载后 `sha256sum -c` 可直接通过；发布前工作流先比对 hash 值。
+   生成。下载后按实际资产名称逐字节比对单行清单。发布前工作流先比对 hash 值。
 
 发布策略（发布只用内置 `GITHUB_TOKEN` + 预装的 `gh`；构建与门禁作业只读，
 写权限仅 `publish` 作业持有且只在 `main` 上运行）：
@@ -257,12 +361,9 @@ flock -w 900 /tmp/sqarvo-agent-gui.lock -c '
 - 没有 Flatpak / AppImage 清单；
 - 后端由前端以子进程方式拉起与回收（见 `frontend/linux/README.md`「启动顺序」
   与「退出清理」），包内不含 systemd 单元或 D-Bus 服务；
-- 基线源码中，包版本取根 `VERSION`，界面、后端握手和 MCP 的实现版本取各自编译时的
-  Cargo 包版本。最终候选的版本显示须按实际产物回读；
 - Nightly 新旧 Release 交替期间，固定入口可能暂时缺失。创建或回读失败时，先核对实际
   Release、资产和 tag，再根据工作流产物决定恢复方式。当次 run 的 Artifact 保留 14 天；
-- CI 覆盖范围只有 Linux / Ubuntu 26.04 的 .deb；没有 GUI 冒烟（原因见「CI」节），
-  也没做从旧版本升级（`dpkg -i` 覆盖安装）与卸载后残留检查；
+- 自动化模拟升级只验证包管理流程，真实旧版本升级、配置兼容和桌面行为仍需候选证据；
 - 后端退出时删除 socket 与端点文件，但保留运行时目录本身（`$XDG_RUNTIME_DIR/sqarvo/`
   为空目录 0700）——实测行为，不是打包问题。
 

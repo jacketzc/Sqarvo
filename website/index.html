@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="An open-source, native Linux client for SQLite, MariaDB, MySQL, PostgreSQL and SQL Server.">
+  <title data-cn="Sqarvo · Linux 原生数据库客户端">Sqarvo · Native database client for Linux</title>
+  <link rel="icon" href="sqarvo-logo.svg">
+  <link rel="stylesheet" href="site.css">
+  <script defer src="site.js"></script>
+</head>
+<body id="frame">
+  <header>
+    <a class="logo" href="#frame"><img src="sqarvo-logo.svg" alt="">Sqarvo</a>
+    <nav id="navigation">
+      <a href="#features" data-cn="功能">Features</a>
+      <a href="#download" data-cn="下载">Download</a>
+      <a href="https://github.com/jacketzc/Sqarvo">GitHub <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M5 19 19 5M6 5h13v13"/></svg></a>
+    </nav>
+    <div class="tools">
+      <button class="lang" id="language" aria-label="Switch language" data-label="切换语言"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M2 12h20M12 2C6.5 7 6.5 17 12 22c5.5-5 5.5-15 0-20Z"/></svg><span>EN</span></button>
+      <button id="theme" aria-label="Switch theme" data-label="切换主题"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M20.9 13.35A9.2 9.2 0 0 1 10.65 3.1 9.1 9.1 0 1 0 20.9 13.35Z"/></svg> <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M17 12a5 5 0 1 1-10 0 5 5 0 1 1 10 0M12 1v2M12 21v2M1 12h2M21 12h2M4 4l1.6 1.6M18.4 18.4 20 20M20 4l-1.6 1.6M5.6 18.4 4 20"/></svg></button>
+      <button id="menu" aria-label="Menu" data-label="菜单" aria-expanded="false" aria-controls="navigation"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5h18M3 12h18M3 19h18"/></svg></button>
+    </div>
+  </header>
+  <main>
+    <div class="intro">
+      <div class="ripple"><svg viewBox="0 0 1440 540" preserveAspectRatio="none" fill="none" stroke="currentColor" aria-hidden="true"><g id=waves></g><use href="#waves" transform="translate(1440 24) scale(-1 1)"/></svg></div>
+      <section class="hero">
+        <h1>Sqarvo</h1>
+        <div class="tag" data-cn="轻量的原生数据库客户端">A lightweight, native database client.</div>
+        <p class="desc" data-cn="在 Linux 桌面上浏览表、编写 SQL、编辑数据。">Browse tables, write SQL and edit data on Linux.</p>
+        <div class="actions">
+          <a class="btn primary" href="#download"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m-5-5 5 5 5-5M3 15v4a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-4"/></svg><span data-cn="下载 Linux 版">Download for Linux</span></a>
+          <a class="btn" href="https://github.com/jacketzc/Sqarvo"><svg viewBox="0 0 24 24" aria-hidden="true" fill="currentColor"><path d="M12 .7a11.6 11.6 0 0 0-3.67 22.6c.58.1.8-.25.8-.56v-2.17c-3.24.7-3.92-1.38-3.92-1.38-.53-1.35-1.29-1.7-1.29-1.7-1.05-.73.08-.71.08-.71 1.17.08 1.78 1.2 1.78 1.2 1.04 1.78 2.72 1.26 3.39.96.1-.75.4-1.26.74-1.55-2.59-.29-5.31-1.29-5.31-5.74 0-1.27.45-2.31 1.2-3.12-.12-.29-.52-1.48.12-3.08 0 0 .98-.32 3.19 1.19a11.4 11.4 0 0 1 5.81 0c2.21-1.51 3.19-1.19 3.19-1.19.64 1.6.24 2.79.12 3.08.75.81 1.2 1.85 1.2 3.12 0 4.46-2.72 5.44-5.32 5.73.42.36.79 1.07.79 2.16v3.21c0 .31.21.66.8.55A11.6 11.6 0 0 0 12 .7Z"/></svg><span data-cn="在 GitHub 上查看">View on GitHub</span></a>
+        </div>
+        <button class="shot" aria-label="Enlarge main window" data-label="放大主窗口">
+          <img {{s01}} alt="Table browser and Inspector" data-alt="表数据与检查器">
+        </button>
+      </section>
+      <section class="points" id="features">
+        <article>
+          <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M4 3.5h16c1.1 0 2 .9 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-10c0-1.1.9-2 2-2ZM8 21h8M12 17.5V21"/></svg>
+          <div>
+            <h3 data-cn="原生桌面">Native</h3>
+            <p data-cn="基于 GTK4 和 libadwaita，融入你的 Linux 桌面。">Built with GTK4 and libadwaita to feel at home on Linux.</p>
+          </div>
+        </article>
+        <article>
+          <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M3 21 16 8M5 19l.7-5.2L15 4.5A4.4 4.4 0 0 1 21.2 11L13 19H5ZM10 14h7.8"/></svg>
+          <div>
+            <h3 data-cn="轻量">Lightweight</h3>
+            <p data-cn="后端使用 Rust 编写，无需嵌入浏览器引擎。">A Rust backend and no embedded browser engine.</p>
+          </div>
+        </article>
+        <article>
+          <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="m7 6-6 6 6 6M17 6l6 6-6 6M14 4l-4 16"/></svg>
+          <div>
+            <h3 data-cn="开源">Open source</h3>
+            <p data-cn="按 Apache 2.0 许可协议发布，源代码可在 GitHub 查看。">Free under Apache 2.0, with source code on GitHub.</p>
+          </div>
+        </article>
+      </section>
+    </div>
+    <div class="band">
+      <section>
+        <p data-cn="支持的数据库">Supported databases</p>
+        <div class="engines">
+          <span>SQLite</span><span>MariaDB</span><span>MySQL</span><span>PostgreSQL</span><span>SQL Server</span>
+        </div>
+        <small data-cn="SQL Server 需要单独安装 Microsoft ODBC Driver 18。">SQL Server requires Microsoft ODBC Driver 18.</small>
+      </section>
+    </div>
+    <section class="show">
+      <div class="copy">
+        <h2 data-cn="从一条查询到一行数据">From query to row</h2>
+        <p data-cn="借助语法高亮和自动补全编写 SQL。分开查看每条语句的结果，提交前核对编辑的内容。">Write SQL with syntax highlighting and completion. Explore separate result sets and review your edits before committing.</p>
+        <p data-cn="在检查器中查看字段、索引和 DDL。SQLite、MariaDB 和 MySQL 支持表和视图设计。PostgreSQL 暂用原生 SQL 修改结构。">Inspect columns, indexes and DDL. Design tables and views on SQLite, MariaDB and MySQL. For PostgreSQL, use native SQL for schema changes.</p>
+      </div>
+      <button class="shot" aria-label="Enlarge SQL editor" data-label="放大 SQL 编辑器">
+        <img {{s02}} alt="SQL editor and query results" data-alt="SQL 编辑器与查询结果">
+      </button>
+    </section>
+    <section class="mcp">
+      <h2 data-cn="通过 MCP 连接本地助手">Connect local agents with MCP</h2>
+      <div class="copy">
+        <p data-cn="可选的 MCP 服务复用桌面连接档案。数据访问默认关闭，开启后覆盖当前和未来的所有档案。默认启用只读保护，SQL Server 仅支持只读访问。密码保存在系统凭据库中。">The optional MCP server shares your desktop connections. Data access is off by default. Enabling it covers all current and future profiles. Read-only protection is on by default. SQL Server supports reads only. Passwords stay in the system credential store.</p>
+        <a href="https://github.com/jacketzc/Sqarvo/blob/main/docs/api/mcp-tools.md"><span data-cn="查看 MCP 文档">Explore the MCP tools</span><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M5 19 19 5M6 5h13v13"/></svg></a>
+      </div>
+    </section>
+    <div class="down" id="download">
+      <section>
+        <h2 data-cn="下载 Linux 版">Download for Linux</h2>
+        {{packages}}
+        <div class="actions">
+          <a class="btn primary" href="https://github.com/jacketzc/Sqarvo/releases"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m-5-5 5 5 5-5M3 15v4a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-4"/></svg><span data-cn="查看版本">View releases</span></a>
+          <a class="btn" href="https://github.com/jacketzc/Sqarvo/blob/main/packaging/linux/README.md"><span data-cn="安装说明">Installation guide</span><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M5 19 19 5M6 5h13v13"/></svg></a>
+        </div>
+        <p><a href="https://github.com/jacketzc/Sqarvo/releases/tag/nightly" data-cn="Nightly 测试版">Nightly builds for testing</a></p>
+        <div class="platforms">{{platforms}}</div>
+      </section>
+    </div>
+  </main>
+  <footer>
+    <span>Sqarvo · Apache License 2.0</span>
+    <div>
+      <a href="https://github.com/jacketzc/Sqarvo">GitHub</a>
+      <a href="https://github.com/jacketzc/Sqarvo/issues" data-cn="反馈">Issues</a>
+      <a href="https://github.com/jacketzc/Sqarvo/releases" data-cn="版本">Releases</a>
+    </div>
+  </footer>
+  <dialog aria-label="Screenshot" data-label="应用截图">
+    <div class="controls">
+      <button id="zoom" data-cn="放大">Zoom in</button>
+      <button id="reset" data-cn="复位">Reset</button>
+      <button id="close" autofocus aria-label="Close" data-label="关闭"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M5 5l14 14M19 5 5 19"/></svg></button>
+    </div>
+    <div id="viewport" tabindex="0"><img alt=""></div>
+  </dialog>
+</body>
+</html>

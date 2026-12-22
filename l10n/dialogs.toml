@@ -1459,3 +1459,9 @@ key = "dialogs.sqlite_open_duplicate_unverified"
 zh = "无法确认已有 SQLite 档案是否指向此文件。请检查已有档案的路径和 VFS 设置后重试。 [sqlite.duplicate_unverified]"
 en = "Could not determine whether a saved SQLite profile points to this file. Check the saved profile paths and VFS settings, then try again. [sqlite.duplicate_unverified]"
 status = "done"
+
+[[entry]]
+key = "dialogs.sqlserver_odbc_missing"
+zh = "请安装并注册 Microsoft ODBC Driver 18 for SQL Server。"
+en = "Install and register Microsoft ODBC Driver 18 for SQL Server."
+status = "done"

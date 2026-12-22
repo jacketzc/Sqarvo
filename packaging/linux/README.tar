@@ -1,0 +1,19 @@
+Sqarvo for Linux x86_64
+https://github.com/jacketzc/Sqarvo
+
+Verify the .sha256 and GitHub attestation before extracting to a new directory.
+From this folder run ./bin/sqarvo-desktop. Keep all three programs together.
+Unset SQARVO_BACKEND_BIN and close other Sqarvo instances before switching
+versions. ./bin/sqarvo-mcp speaks stdio. Extraction grants no MCP access.
+
+Built for Ubuntu 26.04 amd64. Requires compatible system glibc, GTK >= 4.16,
+libadwaita >= 1.6, GtkSourceView >= 5, unixODBC (libodbc.so.2) and a desktop
+Secret Service for stored credentials. SQLite is bundled. For SQL Server,
+install and register Microsoft ODBC Driver 18 separately.
+
+Optional desktop integration: add this absolute bin directory to your desktop
+session PATH and prepend this share directory to XDG_DATA_DIRS, preserving
+the existing entries (default /usr/local/share:/usr/share). Sign in again.
+The launcher uses sqarvo-desktop from PATH. Avoid duplicate desktop IDs.
+To remove, undo those changes and remove the extracted folder only.
+Settings, profiles, logs and credentials are shared with the installed app.

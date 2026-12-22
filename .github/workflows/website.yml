@@ -1,0 +1,87 @@
+name: Website
+
+on:
+  pull_request:
+    paths:
+      - 'website/**'
+      - 'docs/assets/brand/sqarvo-logo.svg'
+      - 'docs/assets/screenshots/**'
+      - 'frontend/platforms.toml'
+      - '.github/workflows/website.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'website/**'
+      - 'docs/assets/brand/sqarvo-logo.svg'
+      - 'docs/assets/screenshots/**'
+      - 'frontend/platforms.toml'
+      - '.github/workflows/website.yml'
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      deploy:
+        description: 'Publish to GitHub Pages (requires maintainer authorization on main)'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: github.event_name != 'release' || !github.event.release.prerelease
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'release' && 'main' || github.sha }}
+          persist-credentials: false
+      - name: Test the static site
+        run: |
+          python3 -B website/test_site.py
+          node --check website/site.js
+          python3 scripts/check-readme-pair.py
+      - name: Build from the public stable release
+        run: python3 website/build.py --live
+      - name: Check published package and checksum URLs
+        run: |
+          python3 - <<'PY'
+          import re
+          import subprocess
+          from pathlib import Path
+
+          page = Path("website/_site/index.html").read_text()
+          for url in re.findall(r'href="(https://github\.com/jacketzc/Sqarvo/releases/download/[^"]+)"', page):
+              subprocess.run(["curl", "--head", "--fail", "--silent", "--show-error",
+                              "--location", "--proto", "=https", "--retry", "2",
+                              "--max-time", "30", "--output", "/dev/null", url], check=True)
+          PY
+      - name: Save preview
+        uses: actions/upload-artifact@v4
+        with:
+          name: website-preview
+          path: website/_site/
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-pages-artifact@v3
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.deploy
+        with:
+          path: website/_site/
+
+  deploy:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.deploy
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      pages: write
+      id-token: write
+    concurrency:
+      group: website-pages
+      cancel-in-progress: false
+    environment:
+      name: github-pages
+      url: ${{ steps.publish.outputs.page_url }}
+    steps:
+      - uses: actions/deploy-pages@v4
+        id: publish

@@ -8,74 +8,70 @@
 
 <h1 align="center">Sqarvo</h1>
 
-<p align="center">An open-source, lightweight, truly native desktop client for SQLite and MariaDB.</p>
+<p align="center">A lightweight, open-source native database client for Linux.</p>
 
-## Why Sqarvo
+<p align="center">
+  <a href="https://github.com/jacketzc/Sqarvo/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/jacketzc/Sqarvo/actions/workflows/ci.yml/badge.svg"></a>
+  <a href="LICENSE"><kbd>Apache-2.0</kbd></a>
+  <a href="https://github.com/jacketzc/Sqarvo/releases/latest"><kbd>Linux · amd64</kbd></a>
+</p>
 
-- **Truly native** — GTK4 and libadwaita provide the Linux desktop interface. Sqarvo runs without an embedded browser engine.
-- **Lightweight** — approximately **220–252 MiB** in the maintainer’s everyday Linux use. Memory use varies with the workload.
-
-## Core features
-
-- **Browse and edit data** — explore the object tree, inspect schema and DDL, and stage edits before committing.
-- **Write and run SQL** — use the native GTK4 editor with syntax highlighting, completion, and separate result sets.
-- **Connect local agents** — use the optional MCP server with the same connection profiles and explicit access controls.
-
-**Table browsing with synthetic orders, column types, primary key, and indexes**
+Browse tables, write SQL and review edits across five databases. Sqarvo combines a native GTK4 and libadwaita interface with a Rust backend. Switch between light and dark themes without running an embedded browser engine.
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/linux-main-window-dark.png">
-  <img alt="Table browsing with synthetic orders, column types, primary key, and indexes" src="docs/assets/screenshots/linux-main-window.png">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/s01-en-dark.png">
+  <img alt="Table browsing with synthetic orders, column types, primary key, and indexes" src="docs/assets/screenshots/s01-en-light.png">
 </picture>
+
+## Install on Linux
+
+For **Ubuntu 26.04 amd64**, open [the latest stable release](https://github.com/jacketzc/Sqarvo/releases/latest).
+Download the `.deb` and its matching `.deb.sha256`. Replace the example version with the downloaded version and run this in Bash in the download directory. The checksum verifies file integrity only. Verify the publisher separately.
+
+```bash
+version=0.2.3.5.1
+(
+  set -o pipefail
+  pkg="sqarvo_${version}_amd64.deb"
+  sha256sum -- "$pkg" | cmp - "$pkg.sha256" || { echo "SHA-256 verification failed" >&2; exit 1; }
+  sudo apt install "./$pkg"
+)
+```
+
+If the release offers a Linux x86_64 `.tar.gz`, verify its matching SHA-256 file before extracting it into a newly created directory. Run `./bin/sqarvo-desktop` from the extracted version directory. Check system dependencies in the [Linux installation guide](packaging/linux/README.md).
+
+[DEB Nightly builds](https://github.com/jacketzc/Sqarvo/releases/tag/nightly) are for testing with disposable data only.
+
+## Database support
+
+| Database | Desktop workflows | Optional MCP access |
+| --- | --- | --- |
+| SQLite | Browse and edit files, design tables and views | Reads, structured writes and supported DDL on `main` |
+| MariaDB | Browse and edit data, design tables and views | Reads and inserts on eligible tables. Updates, deletes and write transactions require DBA setup |
+| MySQL | Work across databases and design tables and views | Reads, structured writes, transactions and selected DDL |
+| PostgreSQL | Browse schemas, edit rows and run native SQL. Managed table and view design is deferred | Reads, structured writes and transactions. Managed DDL is deferred |
+| SQL Server | Browse and edit data across databases and schemas. Install Microsoft ODBC Driver 18 separately | Read-only, requires a `READ_ONLY` database |
+
+See [verified versions and limitations](docs/releases/v0.2.3.5.md), [saved queries and DDL viewing](https://github.com/jacketzc/Sqarvo/releases/tag/v0.2.3.5.1) and [release notes](docs/releases/).
+
+## Explore the workspace
+
+Write SQL with syntax highlighting and completion, inspect each statement’s results separately, and reopen saved queries in their original database. Browse columns and indexes in the Inspector, review pending changes and export CSV or SQL.
 
 <details>
 <summary>SQL editor and query results</summary>
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/linux-sql-query-dark.png">
-  <img alt="SQL editor and query results from synthetic orders" src="docs/assets/screenshots/linux-sql-query.png">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/s02-en-dark.png">
+  <img alt="SQL editor and query results from synthetic orders" src="docs/assets/screenshots/s02-en-light.png">
 </picture>
 
 </details>
 
-## Download and install
+[Browse all screenshots](docs/assets/screenshots/) · Chinese screenshots ([S01](docs/assets/screenshots/s01-zh-light.png) · [S02](docs/assets/screenshots/s02-zh-light.png))
 
-- **Nightly (Linux amd64)** — the scheduled build runs at 10:00 Beijing time using the latest `main`
-  commit. Successful builds are published to the fixed [Sqarvo Nightly release](https://github.com/jacketzc/Sqarvo/releases/tag/nightly)
-  (pre-release). Experimental builds for early testing; do not point them at production data.
-
-  ```bash
-  sudo apt install ./sqarvo_<version>_amd64.deb
-  ```
-
-  Replace the example filename with the downloaded asset. The package targets Ubuntu 26.04 amd64.
-  Check the downloaded package's runtime requirements with
-  `dpkg-deb -f ./sqarvo_<version>_amd64.deb Depends`. The GtkSourceView build minimum is 5.0.
-  Each Nightly entry carries its commit SHA, Debian package version, and SHA-256. See the
-  [Linux installation and packaging guide](packaging/linux/README.md).
-- **Stable** — use the `.deb` attached to a published versioned release when available. See the
-  [v0.2.3.5 release notes](docs/releases/v0.2.3.5.md) for database support and verification.
-
-## Supported platforms and databases
-
-Linux is the Active frontend. The old Windows C# frontend
-has been retired. Windows is Rewriting and macOS is Planned. Frontend releases and UI checks cover Active
-platforms only. The Rust backend and MCP retain Windows support. See the [platform configuration](frontend/platforms.toml)
-and the [retirement decision](docs/decisions/0043-frontend-platform-scope.md).
-
-- **Available**: saved connections with credentials in the OS credential store, on-demand object
-  browsing and metadata, a SQL editor with multi-statement execution and separate result sets, table
-  browsing and editing, explicit transactions, CSV and SQL exports, native DDL viewing, and
-  table and view design for supported operations.
-- **v0.2.3.5 candidate** supports MariaDB, SQLite, MySQL, PostgreSQL, and SQL Server.
-  MySQL includes managed structure tools. PostgreSQL covers daily use and MCP reads and writes,
-  with managed DDL deferred. SQL Server covers daily use and MCP read-only access, and needs
-  Microsoft ODBC Driver 18 installed separately. Oracle 26ai Free experiments are available in
-  source form. Data import, schema comparison, ER diagrams, and remote Sqarvo services remain planned or unavailable.
-- Capability lists and the support matrix live in
-  [requirements](docs/product/requirements.md) and the
-  [release plan](docs/planning/release-plan.md); per-version notes are in
-  [`docs/releases/`](docs/releases/).
+<details>
+<summary>Grid shortcuts and schema design</summary>
 
 Table grids support TSV copy and staged paste. Select a cell or a rectangle, then use Ctrl+C or Ctrl+V. Review multi-cell pastes before staging and use Ctrl+Z to undo one local operation. Right-click a row number to copy complete rows, including hidden fields.
 
@@ -83,62 +79,7 @@ In the Objects page, choose **New Table** or open a table’s context menu and c
 
 Choose **New View** in Objects and enter a SELECT. When available, **Preview Data** reads up to 100 rows using your database account before the view exists. In both designers, **Save** previews the actual SQL and its risks for supported changes. Eligible existing SQLite and MariaDB views can be edited while retaining their published column names and order. MariaDB checks the structure before sending `ALTER VIEW`, and another client can still change it in between. Read-only views show the reason. Open **DDL** in the Inspector to see or copy the existing view's exact database definition. See the [structure management contract](docs/api/schema-service.md).
 
-## Architecture and repository layout
-
-```text
-proto/                 Protobuf contracts (single source of truth)
-backend/               Rust workspace: driver SPI, built-in database drivers,
-                       query and transactions, metadata, credentials, local
-                       transport, gRPC services
-frontend/
-  linux/               GTK4 + libadwaita + Rust (wired to the backend)
-  macos/               Planned frontend prototype
-docs/                  Product, planning, architecture, API, drivers, UI spec, ADRs
-tests/                 Contract / integration tests and fixtures
-packaging/             Per-platform packaging
-```
-
-The GTK4 desktop starts a Rust companion process and communicates with it over private local gRPC.
-The backend uses Driver SPI for SQLite and MariaDB. See [AGENTS.md](AGENTS.md) for module boundaries.
-
-## Build and run
-
-Requires Rust 1.88+; `protoc` is **not** needed (bundled with the build script).
-
-```bash
-cd backend
-cargo build && cargo test
-cargo clippy --all-targets && cargo fmt --check
-```
-
-Run the backend (it writes an endpoint file with a token, mode 0600, and removes it on a clean exit):
-
-```bash
-cargo run -p sqarvo-backend-service
-# --socket /tmp/sqarvo.sock   --listen 127.0.0.1:0 (debugging)   --log-filter debug
-```
-
-Run the Linux frontend. It requires Rust 1.92+, GTK 4.16+, libadwaita 1.6+, and GtkSourceView 5.0+.
-The frontend starts the backend and performs the handshake.
-
-```bash
-sudo apt install libgtk-4-dev libadwaita-1-dev libgtksourceview-5-dev build-essential pkg-config
-cd frontend/linux && cargo run
-```
-
-MariaDB integration tests need a real database (they skip with a printed reason when the variable is
-unset):
-
-```bash
-cd backend
-SQARVO_MARIADB_URL='mysql://sqarvo_test:***@127.0.0.1:53306/sqarvo_test' \
-  cargo test -p sqarvo-driver-mariadb --test integration
-```
-
-Starting the test database: [tests/integration/README.md](tests/integration/README.md).
-
-> Linux is the frontend build and release target. For a Windows backend or MCP build, use the same
-> Cargo workspace from a Windows Rust toolchain.
+</details>
 
 ## MCP Server
 
@@ -161,7 +102,7 @@ cd backend && cargo build -p sqarvo-mcp --release
 ./target/release/sqarvo-mcp                           # stdio server
 ```
 
-Client configuration:
+Configure the client to launch the server.
 
 ```json
 {
@@ -201,6 +142,70 @@ renames, and index changes require a managed MariaDB 11.8.6 deployment. See the
 
 Read paginated schemas, constraints, indexes, native DDL, and engine statistics through the
 [Schema Intelligence tools](docs/api/mcp-tools.md#v23-schema-intelligence).
+
+## Platforms
+
+Linux is the Active frontend. The old Windows C# frontend
+has been retired. Windows is Rewriting and macOS is Planned. Frontend releases and UI checks cover Active
+platforms only. The Rust backend and MCP retain Windows support. See the [platform configuration](frontend/platforms.toml)
+and the [retirement decision](docs/decisions/0043-frontend-platform-scope.md).
+
+## Architecture and repository layout
+
+```text
+proto/                 Protobuf contracts (single source of truth)
+backend/               Rust workspace: driver SPI, built-in database drivers,
+                       query and transactions, metadata, credentials, local
+                       transport, gRPC services
+frontend/
+  linux/               GTK4 + libadwaita + Rust (wired to the backend)
+  macos/               Planned frontend prototype
+docs/                  Product, planning, architecture, API, drivers, UI spec, ADRs
+tests/                 Contract / integration tests and fixtures
+packaging/             Per-platform packaging
+```
+
+The GTK4 desktop starts a Rust companion process and communicates with it over private local gRPC.
+The backend connects to all five databases through Driver SPI. See [AGENTS.md](AGENTS.md) for module boundaries.
+
+## Build and run
+
+Requires Rust 1.88+; `protoc` is **not** needed (bundled with the build script).
+
+```bash
+cd backend
+cargo build && cargo test
+cargo clippy --all-targets && cargo fmt --check
+```
+
+Run the backend (it writes an endpoint file with a token, mode 0600, and removes it on a clean exit):
+
+```bash
+cargo run -p sqarvo-backend-service
+# --socket /tmp/sqarvo.sock   --listen 127.0.0.1:0 (debugging)   --log-filter debug
+```
+
+Run the Linux frontend. It requires Rust 1.92+, GTK 4.16+, libadwaita 1.6+, and GtkSourceView 5.0+.
+The frontend starts the backend and performs the handshake.
+
+```bash
+sudo apt install libgtk-4-dev libadwaita-1-dev libgtksourceview-5-dev build-essential pkg-config
+cd frontend/linux && cargo run
+```
+
+MariaDB integration tests need a real database (they skip with a printed reason when the variable is
+unset):
+
+```bash
+cd backend
+SQARVO_MARIADB_URL='mysql://sqarvo_test:***@127.0.0.1:53306/sqarvo_test' \
+  cargo test -p sqarvo-driver-mariadb --test integration
+```
+
+Starting the test database: [tests/integration/README.md](tests/integration/README.md).
+
+> Linux is the frontend build and release target. For a Windows backend or MCP build, use the same
+> Cargo workspace from a Windows Rust toolchain.
 
 ## Documentation
 

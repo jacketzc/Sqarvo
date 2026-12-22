@@ -1,22 +1,32 @@
 name: CI
 
-# 代码 CI。纯文档改动不再触发这些作业 —— 注册表 / 规格文档的校验在
-# ui-contract.yml 里（按路径触发）。注意 paths-ignore 只在整个 diff 都命中时才跳过。
+# Include build-time inputs even under docs/. Each changed file is matched separately.
 on:
   push:
     branches: [main]
-    paths-ignore:
-      - 'docs/**'
-      - '**/*.md'
-      # 校验脚本由各自的 workflow 负责。
-      - 'scripts/*.sh'
-      - 'scripts/check-ui-sync.*'
+    paths:
+      - '**'
+      - '!docs/**'
+      - '!**/*.md'
+      - '!website/**'
+      - '!.github/workflows/website*.yml'
+      - '!.github/workflows/pages*.yml'
+      - '!scripts/*.sh'
+      - '!scripts/check-ui-sync.*'
+      - 'docs/ui-specification/metrics.toml'
+      - 'docs/assets/brand/sqarvo-logo.svg'
   pull_request:
-    paths-ignore:
-      - 'docs/**'
-      - '**/*.md'
-      - 'scripts/*.sh'
-      - 'scripts/check-ui-sync.*'
+    paths:
+      - '**'
+      - '!docs/**'
+      - '!**/*.md'
+      - '!website/**'
+      - '!.github/workflows/website*.yml'
+      - '!.github/workflows/pages*.yml'
+      - '!scripts/*.sh'
+      - '!scripts/check-ui-sync.*'
+      - 'docs/ui-specification/metrics.toml'
+      - 'docs/assets/brand/sqarvo-logo.svg'
 
 jobs:
   backend:

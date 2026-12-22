@@ -19,85 +19,21 @@
 #   /usr/share/icons/hicolor/scalable/apps/io.sqarvo.Sqarvo.svg
 set -euo pipefail
 
-ARCH="${ARCH:-amd64}"
-BUILD="${BUILD:-1}"
-
-SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-REPO_ROOT=$(cd "$SCRIPT_DIR/../.." && pwd)
-OUT_DIR="${OUT_DIR:-$REPO_ROOT/dist}"
-
-FRONTEND_BIN="$REPO_ROOT/frontend/linux/target/release/sqarvo-desktop"
-BACKEND_BIN="$REPO_ROOT/backend/target/release/sqarvo-backend"
-MCP_BIN="$REPO_ROOT/backend/target/release/sqarvo-mcp"
-
-step() { printf '\n== %s ==\n' "$*"; }
-die() { printf 'build-deb: %s\n' "$*" >&2; exit 1; }
-
-# shellcheck source=packaging/linux/version.sh
-source "$SCRIPT_DIR/version.sh"
-SOURCE_COMMIT="$(checked_source_commit "$REPO_ROOT")" || die "无法确认打包工作树的来源"
-if [[ "${SQARVO_EXPECTED_SOURCE_COMMIT-$SOURCE_COMMIT}" != "$SOURCE_COMMIT" ]]; then
-  die "期望的来源提交与当前 HEAD 不一致"
-fi
-PRODUCT_VERSION="$(read_product_version "$REPO_ROOT/VERSION")"
-if [[ -n "${SQARVO_BUILD_VERSION:-}" && -n "${VERSION:-}" && "$SQARVO_BUILD_VERSION" != "$VERSION" ]]; then
-  die "SQARVO_BUILD_VERSION 与 VERSION 不一致"
-fi
-VERSION="${SQARVO_BUILD_VERSION-${VERSION:-$PRODUCT_VERSION}}"
-valid_build_version "$PRODUCT_VERSION" "$VERSION" || die "构建版本必须为产品版本或其 Nightly"
-if [[ "$VERSION" != "$PRODUCT_VERSION" ]]; then
-  NIGHTLY_VERSION="$(nightly_build_version "$REPO_ROOT" "$PRODUCT_VERSION" "$SOURCE_COMMIT")"
-  [[ "$VERSION" == "$NIGHTLY_VERSION" ]] || die "Nightly 版本后缀与当前来源提交不一致"
-fi
-export SQARVO_BUILD_VERSION="$VERSION"
-export SQARVO_EXPECTED_SOURCE_COMMIT="$SOURCE_COMMIT"
+# shellcheck source=packaging/linux/common.sh
+source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 [[ "$ARCH" =~ ^[a-z0-9][a-z0-9-]*$ ]] || die "无效的 Debian 架构"
 
 command -v dpkg-deb >/dev/null || die "缺少 dpkg-deb（apt install dpkg）"
 command -v dpkg-shlibdeps >/dev/null || die "缺少 dpkg-shlibdeps（apt install dpkg-dev）"
 command -v readelf >/dev/null || die "缺少 readelf（apt install binutils）"
 
-if [ "$BUILD" = "1" ]; then
-  step "构建后端（release）"
-  ( cd "$REPO_ROOT/backend" && cargo build --locked --release \
-      -p sqarvo-backend-service -p sqarvo-mcp \
-      --features sqarvo-backend-service/odbc18,sqarvo-mcp/odbc18 )
-  step "构建前端（release）"
-  ( cd "$REPO_ROOT/frontend/linux" && cargo build --locked --release )
-elif [ "$BUILD" = "0" ]; then
-  step "跳过构建（BUILD=0）"
-else
-  die "BUILD 必须为 0 或 1"
-fi
-
-WORK=$(mktemp -d "${TMPDIR:-/tmp}/sqarvo-deb.XXXXXX")
-trap 'rm -rf "$WORK"' EXIT
+make_work_dir
 PKG="$WORK/pkg"
-mkdir -p "$PKG/DEBIAN" \
-         "$PKG/usr/bin" \
-         "$PKG/usr/share/applications" \
-         "$PKG/usr/share/icons/hicolor/scalable/apps" \
-         "$PKG/usr/share/doc/sqarvo"
-
-step "安装文件到暂存目录"
-for bin in "$FRONTEND_BIN" "$BACKEND_BIN" "$MCP_BIN"; do
-  [[ -x "$bin" ]] || die "找不到可执行文件：$bin"
-  staged="$PKG/usr/bin/${bin##*/}"
-  install -Dm755 "$bin" "$staged"
-  verify_program_build_info "$staged" "$VERSION" "$SOURCE_COMMIT" || die "构建来源验收失败，请重新构建"
+prepare_payload "$PKG/usr"
+mkdir -p "$PKG/DEBIAN" "$PKG/usr/share/doc/sqarvo"
+for file in NOTICE THIRD-PARTY-NOTICES; do
+  install -m644 "$WORK/$file" "$PKG/usr/share/doc/sqarvo/$file"
 done
-for program in sqarvo-backend sqarvo-mcp; do
-  dynamic_section=$(LC_ALL=C readelf -d "$PKG/usr/bin/$program") || die "无法读取 $program 的动态依赖"
-  grep -Eq '\(NEEDED\).*\[libodbc\.so\.2\]$' <<< "$dynamic_section" \
-    || die "$program 没有实际链接 unixODBC（libodbc.so.2），请启用对应的 odbc18 feature 重建"
-done
-mkdir -p "$(dirname -- "$PKG$BUILD_INFO_PATH")"
-build_info_json "$VERSION" "$SOURCE_COMMIT" > "$PKG$BUILD_INFO_PATH"
-chmod 644 "$PKG$BUILD_INFO_PATH"
-install -Dm644 "$SCRIPT_DIR/io.sqarvo.Sqarvo.desktop" \
-  "$PKG/usr/share/applications/io.sqarvo.Sqarvo.desktop"
-install -Dm644 "$SCRIPT_DIR/../../docs/assets/brand/sqarvo-logo.svg" \
-  "$PKG/usr/share/icons/hicolor/scalable/apps/io.sqarvo.Sqarvo.svg"
 
 cat > "$PKG/usr/share/doc/sqarvo/copyright" <<'EOF'
 Sqarvo — 开源、轻量的原生数据库客户端
@@ -112,26 +48,7 @@ You may obtain a copy of the License at
 On Debian systems the full text of the Apache-2.0 license is available at
 /usr/share/common-licenses/Apache-2.0.
 
-The sourceview5 and sourceview5-sys Rust bindings are MIT licensed.
-Upstream: https://gitlab.gnome.org/World/Rust/sourceview5-rs/
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+See /usr/share/doc/sqarvo/NOTICE and THIRD-PARTY-NOTICES for dependencies.
 EOF
 chmod 644 "$PKG/usr/share/doc/sqarvo/copyright"
 
@@ -154,30 +71,21 @@ SHLIBS=$( cd "$WORK/shlibs" && dpkg-shlibdeps -O \
 [[ ",$SHLIBS," =~ ,[[:space:]]*libodbc2([[:space:]]|,) ]] \
   || die "dpkg-shlibdeps 未解析出 unixODBC 的 libodbc2 包依赖"
 
-# shlibs 只声明库 ABI 的最低版本；这里按实际编译期要求抬到 GTK 4.16 / libadwaita 1.6
-# （见 frontend/linux/README.md「依赖」），其余保持 shlibs 的结果。
-DEPS=$(printf '%s' "$SHLIBS" \
-  | sed -E 's/libgtk-4-1 \(>= [^)]*\)/libgtk-4-1 (>= 4.16)/; s/libadwaita-1-0 \(>= [^)]*\)/libadwaita-1-0 (>= 1.6)/')
-case "$DEPS" in
-  *"libgtk-4-1 (>= 4.16)"*) ;;
-  *) DEPS="$DEPS, libgtk-4-1 (>= 4.16)" ;;
-esac
-case "$DEPS" in
-  *"libadwaita-1-0 (>= 1.6)"*) ;;
-  *) DEPS="$DEPS, libadwaita-1-0 (>= 1.6)" ;;
-esac
-
-# GtkSourceView must be in the real ELF dependency set. Keep a stronger
-# requirement inferred from linked symbols if the implementation needs one.
-SOURCEVIEW_MIN=$(tr ',' '\n' <<< "$SHLIBS" \
-  | sed -nE 's/^ *libgtksourceview-5-0 \(>= ([^)]+)\)$/\1/p')
-if [ -z "$SOURCEVIEW_MIN" ]; then
-  SOURCEVIEW_DEP=$(tr ',' '\n' <<< "$SHLIBS" | sed -nE 's/^ *(libgtksourceview-5-0)$/\1/p')
-  [ -n "$SOURCEVIEW_DEP" ] || die "前端没有实际链接 libgtksourceview-5-0"
-  DEPS=${DEPS/libgtksourceview-5-0/libgtksourceview-5-0 (>= 5.0)}
-elif dpkg --compare-versions "$SOURCEVIEW_MIN" lt 5.0; then
-  DEPS=${DEPS/"libgtksourceview-5-0 (>= $SOURCEVIEW_MIN)"/libgtksourceview-5-0 (>= 5.0)}
-fi
+# Raise lower bounds without losing stronger symbol requirements from dpkg-shlibdeps.
+DEPS=$SHLIBS
+require_library() {
+  local package=$1 minimum=$2 detected
+  detected=$(tr ',' '\n' <<< "$SHLIBS" | sed -nE "s/^ *$package \(>= ([^)]+)\)$/\1/p")
+  if [[ -z "$detected" ]]; then
+    tr ',' '\n' <<< "$SHLIBS" | grep -Eq "^ *$package$" || die "缺少 $package"
+    DEPS=${DEPS/"$package"/"$package (>= $minimum)"}
+  elif dpkg --compare-versions "$detected" lt "$minimum"; then
+    DEPS=${DEPS/"$package (>= $detected)"/"$package (>= $minimum)"}
+  fi
+}
+require_library libgtk-4-1 4.16
+require_library libadwaita-1-0 1.6
+require_library libgtksourceview-5-0 5.0
 
 INSTALLED_SIZE=$(du -sk --exclude=DEBIAN "$PKG" | cut -f1)
 
@@ -207,7 +115,7 @@ Description: 轻量原生数据库客户端（GTK4 + libadwaita）
 EOF
 
 step "打包"
-[[ "$(checked_source_commit "$REPO_ROOT")" == "$SOURCE_COMMIT" ]] || die "打包期间工作树或来源提交发生变化"
+assert_source
 mkdir -p "$OUT_DIR"
 DEB="$OUT_DIR/sqarvo_${VERSION}_${ARCH}.deb"
 dpkg-deb --root-owner-group -Zxz --build "$PKG" "$DEB" >/dev/null

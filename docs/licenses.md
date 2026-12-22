@@ -8,8 +8,7 @@
   crate/app 的 `Cargo.toml` 里点名的包）里许可形态不是「MIT / Apache-2.0 双许可、随附即可」
   的那几个，以及带 `NOTICE` 文件的包。传递依赖的完整清单以 `backend/Cargo.lock` 为准，
   不在本文逐条枚举——那份清单会随每次 `cargo update` 漂移，抄进文档必然过期。
-- 落点理由：本仓库没有 `NOTICE` 文件先例（根目录只有 `LICENSE`，`packaging/linux/build-deb.sh`
-  的 `copyright` 只声明 Sqarvo 自身的 Apache-2.0，不涉及依赖）。`docs/` 是既有惯例里唯一
+- 落点理由：Linux 打包从本文提取上游声明。`docs/` 是既有惯例里唯一
   「与代码同仓、中英同目录、CI 会校验链接」的文档层，因此声明落在这里，并从
   [架构总览](architecture/overview.md) 与 [MCP 架构](architecture/mcp.md) 两处链入；
   打包脚本要在发布物里随附本文（见 §4）。
@@ -106,7 +105,7 @@ grep -A2 'name = "sqlparser"' Cargo.lock
 
 | 目标 | 要做的事 | 现状 |
 |---|---|---|
-| Linux `.deb` | `packaging/linux/build-deb.sh` 把 §1 的 NOTICE 正文装进 `/usr/share/doc/sqarvo/NOTICE`，并在 `copyright` 里加一行指向它 | 未做（本次泳道只写文档，脚本属代码改动） |
+| Linux | [生成脚本](../packaging/linux/notices.py) 提取 §1 声明并附上 Apache 正文、SourceView MIT 文本和两个工作区的锁定依赖清单 | DEB 在 `/usr/share/doc/sqarvo/` 提供 NOTICE、THIRD-PARTY-NOTICES 和 copyright 指引，tar 根目录和 Arch 许可目录在 THIRD-PARTY-NOTICES 内包含同一声明。锁定清单含构建和测试依赖，不代表完整许可证审计 |
 | Windows 安装包 | 随附 `NOTICE.txt` 到安装目录 | 未做，依赖 #218 的 Windows CI 作业先落地 |
 | macOS | 同上 | 未接入（macOS 前端尚未接后端） |
 | GitHub Release 附件 | 发布说明里链接本文与生成的 `THIRD-PARTY-NOTICES.txt` | 未做，属发版流程 |

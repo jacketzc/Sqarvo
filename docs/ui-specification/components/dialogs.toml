@@ -517,6 +517,12 @@ source = "src/dialog.rs::ConnectionDialog::finish_test、src/dialog.rs::Connecti
 
 [[component.interaction]]
 trigger = "load"
+precondition = "SQL Server 连接返回 sqlserver.odbc_missing"
+result = "提示安装并注册 Microsoft ODBC Driver 18 for SQL Server，保留驱动错误码，避免误报系统凭据库不可用。"
+source = "src/backend/connection.rs::ConnectionFailure::from_status"
+
+[[component.interaction]]
+trigger = "load"
 precondition = "切换驱动，或上一次的错误已不适用"
 result = "状态行收起，旧驱动的错误不留在屏幕上"
 source = "src/dialog.rs:457、src/dialog.rs:599"
@@ -529,8 +535,8 @@ source = "src/backend/connection.rs::ConnectionFailure::sqlite_file_changed"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "4cc35be32c64"
-evidence = "§7.1 失败三段文案口径。隔离原生 GTK save_reply_unlocks_only_the_new_dialog_that_submitted_it 读取原窗口的 backend.unavailable，并核对后打开的凭据提示文本。late_test_reply_preserves_the_current_dialog_operation 验证迟到测试结果对当前操作的隔离。 隔离 X11 test_replaced_file_cannot_be_tested_or_saved 核对身份变化状态文案。"
+spec_hash = "439178fe2a53"
+evidence = "§7.1 失败三段文案口径。隔离原生 GTK save_reply_unlocks_only_the_new_dialog_that_submitted_it 读取原窗口的 backend.unavailable，并核对后打开的凭据提示文本。late_test_reply_preserves_the_current_dialog_operation 验证迟到测试结果对当前操作的隔离。 隔离 X11 test_replaced_file_cannot_be_tested_or_saved 核对身份变化状态文案。隔离 d04_sqlserver_probe.py::test_missing_odbc_driver 读取安装提示和 sqlserver.odbc_missing。"
 
 [[component]]
 id = "dialogs.connection.actions"
