@@ -26,14 +26,19 @@
 ## Linux 安装
 
 **Ubuntu 26.04 amd64** 用户可从[最新正式版](https://github.com/jacketzc/Sqarvo/releases/latest)下载 `.deb` 和对应的 `.deb.sha256` 文件。
-在下载目录中将示例版本号换成实际下载的版本，再校验并安装。
+将示例版本号换成实际下载的版本，在下载目录用 Bash 执行。摘要仅校验文件一致性，发布者身份需另行验证。
 
 ```bash
 version=0.2.3.5.1
-sha256sum -c "sqarvo_${version}_amd64.deb.sha256" && sudo apt install "./sqarvo_${version}_amd64.deb"
+(
+  set -o pipefail
+  pkg="sqarvo_${version}_amd64.deb"
+  sha256sum -- "$pkg" | cmp - "$pkg.sha256" || { echo "SHA-256 verification failed" >&2; exit 1; }
+  sudo apt install "./$pkg"
+)
 ```
 
-若该版本提供 Linux x86_64 `.tar.gz`，请先用配套的 SHA-256 文件校验，再解压到空目录。进入解压后的版本目录，运行 `./bin/sqarvo-desktop`。系统依赖见 [Linux 安装说明](packaging/linux/README.md)。
+若该版本提供 Linux x86_64 `.tar.gz`，请先用配套的 SHA-256 文件校验，再解压到新建目录。进入解压后的版本目录，运行 `./bin/sqarvo-desktop`。系统依赖见 [Linux 安装说明](packaging/linux/README.md)。
 
 [Nightly 测试版 DEB](https://github.com/jacketzc/Sqarvo/releases/tag/nightly) 仅供使用临时数据试用。
 

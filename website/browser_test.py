@@ -1,6 +1,8 @@
 """Optional Playwright checks with isolated contexts and intercepted local requests only."""
 
+import html
 import os
+import re
 import shutil
 import tempfile
 from pathlib import Path
@@ -8,7 +10,7 @@ from pathlib import Path
 from playwright.sync_api import expect, sync_playwright
 
 import build
-from test_site import DEB, fixture
+from test_site import DEB, TAR, fixture
 
 
 def exercise(browser, site, prefix, width):
@@ -33,6 +35,16 @@ def exercise(browser, site, prefix, width):
     page.add_init_script("""Object.defineProperty(navigator, 'clipboard', {
         value: { writeText: async value => window.copied = value }
     })""")
+    expected = [html.unescape(code) for code in re.findall(
+        r"<code>(.*?)</code>", (site / "index.html").read_text())]
+    assert len(expected) == 2
+
+    def check_copy(label):
+        for article, command in zip(page.locator(".package").all(), expected, strict=True):
+            article.locator("button").click()
+            expect(article.get_by_role("status")).to_have_text(label)
+            assert page.evaluate("window.copied") == command
+
     page.goto(base)
     root = page.locator("html")
     expect(root).to_have_attribute("data-theme", "dark")
@@ -46,6 +58,7 @@ def exercise(browser, site, prefix, width):
     expect(root).to_have_attribute("lang", "zh-CN")
     expect(page.locator("h1")).to_have_text("Sqarvo")
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    check_copy("已复制")
     if width < 730:
         menu = page.locator("#menu")
         menu.press("Enter")
@@ -78,13 +91,12 @@ def exercise(browser, site, prefix, width):
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     page.locator(".hero .primary").click()
     expect(page).to_have_url(base + "#download")
-    page.get_by_role("button", name="Copy command").click()
-    expect(page.get_by_role("status")).to_have_text("Copied")
-    assert page.evaluate("window.copied") == page.locator("code").inner_text()
+    check_copy("Copied")
     page.evaluate("() => { navigator.clipboard.writeText = async () => { throw Error('denied') } }")
-    page.get_by_role("button", name="Copy command").click()
-    expect(page.get_by_role("status")).to_have_text("Copy the selected command manually.")
-    assert page.evaluate("getSelection().toString()") == page.locator("code").inner_text()
+    for article, command in zip(page.locator(".package").all(), expected, strict=True):
+        article.get_by_role("button", name="Copy command").click()
+        expect(article.get_by_role("status")).to_have_text("Copy the selected command manually.")
+        assert page.evaluate("getSelection().toString()") == command
     assert not errors, errors
     context.close()
     print("PASS", prefix, width)
@@ -93,7 +105,7 @@ def exercise(browser, site, prefix, width):
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(dir=build.HERE) as tmp, sync_playwright() as pw:
         site = Path(tmp) / "site"
-        build.build(site, fixture(DEB, DEB + ".sha256"))
+        build.build(site, fixture(DEB, DEB + ".sha256", TAR, TAR + ".sha256"))
         chrome = os.getenv("CHROME_BIN") or shutil.which("google-chrome")
         browser = pw.chromium.launch(executable_path=chrome, headless=True)
         for path in ("/", "/Sqarvo/"):

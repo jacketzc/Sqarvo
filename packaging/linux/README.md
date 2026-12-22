@@ -9,8 +9,20 @@
 
 ## 安装支持
 
-当前 `.deb` 的构建和安装校验目标是 **Ubuntu 26.04 amd64**。下载所需版本的包，核对发布页
-提供的 SHA-256，然后用 `sudo apt install ./<实际下载的文件名>.deb` 安装。APT 按包里的
+当前 `.deb` 的构建和安装校验目标是 **Ubuntu 26.04 amd64**。下载对应版本的包和同名追加 `.sha256` 的清单。
+先独立核对发布来源。摘要仅检查文件一致性，不能确认发布者身份。将版本号替换为实际版本，在下载目录用 Bash 执行。
+
+```bash
+version=0.2.3.5.1
+(
+  set -o pipefail
+  pkg="sqarvo_${version}_amd64.deb"
+  sha256sum -- "$pkg" | cmp - "$pkg.sha256" || { echo "SHA-256 verification failed" >&2; exit 1; }
+  sudo apt install "./$pkg"
+)
+```
+
+APT 按包里的
 `Depends` 解析依赖。Ubuntu 24.04 自带的 GTK 和 libadwaita 低于构建要求。其他发行版、
 架构和桌面环境需有各自的安装证据。候选版本状态见 [v0.2.3.5 候选说明](../../docs/releases/v0.2.3.5.md)。
 
@@ -84,15 +96,21 @@ Python 3.11+、binutils、GNU tar/coreutils、gzip，DEB 另需 dpkg-dev。
 不调用 Cargo 或安装程序。生成的测试包不用于分发。
 
 压缩包和同名 `.sha256` 在 `dist/`。下载正式资产时先核对下文的来源和摘要。
-以下示例从含包和摘要的目录执行，`VERSION` 取所下载的正式版本号。
+在下载目录用 Bash 执行，替换示例版本号。目标已存在时换一个新的目录名，并相应调整启动路径。
 
 ```bash
-name="sqarvo-$VERSION-linux-x86_64"
-sha256sum -c "$name.tar.gz.sha256" &&
-  mkdir "Sqarvo test" &&
-  tar -xzf "$name.tar.gz" -C "Sqarvo test" &&
-  env -u SQARVO_BACKEND_BIN "./Sqarvo test/$name/bin/sqarvo-desktop"
+version=0.2.3.5.1
+(
+  set -o pipefail
+  pkg="sqarvo-${version}-linux-x86_64.tar.gz"
+  sha256sum -- "$pkg" | cmp - "$pkg.sha256" || { echo "SHA-256 verification failed" >&2; exit 1; }
+  dest="Sqarvo-${version}-portable"
+  mkdir -- "$dest" || { echo "Choose a new destination directory" >&2; exit 1; }
+  tar -xzf "$pkg" -C "$dest"
+)
 ```
+
+解压成功后，从下载目录运行 `env -u SQARVO_BACKEND_BIN "./Sqarvo-${version}-portable/sqarvo-${version}-linux-x86_64/bin/sqarvo-desktop"`。
 
 根目录包含 README、LICENSE、THIRD-PARTY-NOTICES，bin 和 share 对应下列
 DEB 布局去掉 /usr 前缀，不含 Debian 专用文档。MCP 可直接用 `bin/sqarvo-mcp`
@@ -168,21 +186,25 @@ Arch，Arch 失败只暂停 Arch。单渠道失败时按各自工件、证明和
    `scripts/check-ui-sync.sh release-check --release <标签> --full`。门禁失败会阻止生成 Stable 产物。
 3. 下载该标签工作流的 `sqarvo-deb-<标签>` 和 `sqarvo-tar-<标签>` Artifact 到独立目录。核对 `candidate.txt` 中的标签对象、
    完整提交号、产品版本、构建版本和运行编号，并校验其中的包、发布说明、门禁日志和安装日志摘要。
-   从各自 Artifact 目录执行 `sha256sum -c "$NAME.sha256"` 校验包字节，NAME 取对应包名。展开文件清单 `payload.sha256` 仅在解压后的包根目录或 DEB 解包的 usr 目录校验。
+   从各自 Artifact 目录使用下方 Bash 命令校验包字节，`NAME` 按正式版本和渠道确定。展开文件清单 `payload.sha256` 仅在解压后的包根目录或 DEB 解包的 usr 目录校验。
 4. 维护者验收相同提交及产物后，按正式发布授权使用已有标签、验证过的包、校验文件及发布说明创建 Release。
    发布前再次核对远端标签对象和解析后的提交与验收清单一致。发布完成后回读标签指向、Release 资产名与下载内容摘要。
    构建工作流对合格标签包生成 GitHub Artifact Attestations，无 Release 写权限。
 
-对每份候选逐项检查，比较两份 payload.sha256 和 abi.log，确认同一公共输入。核对
-候选清单中的 run_id、run_attempt 和提交与已接受的运行记录一致，标签对象和提交
-分别对应远端 ref 和剥离后的 commit。发布前及正式发布后对固定版本 URL 的回读
+对照两份 `candidate.txt`，各字段必须唯一，标签对象和提交分别对应远端 ref 和剥离后的 commit。
+
+- `run_id`、`run_attempt` 记录公共构建。核对 `linux-stage-<run_id>-<run_attempt>` 和构建日志，比较两渠道的 `payload.sha256` 与 `abi.log`，确认公共载荷相同。
+- `channel` 为 `deb` 或 `tar`。`verification_run_id`、`verification_run_attempt` 记录该渠道通过验收的运行和轮次，分别核对对应作业、包摘要和 `install-check.log`。
+- 例如首次构建后仅重跑 DEB，复用原载荷时两个清单的 `run_attempt` 都是 1，DEB 的 `verification_run_attempt` 为 2，tar 仍为 1。普通分支和 Nightly 不生成标签候选清单。
+
+发布前及正式发布后对固定版本 URL 的回读
 均验证来源，禁止覆盖已发布同名资产。以下命令从候选目录执行，NAME 为该包文件名，
 TAG 和 COMMIT 来自独立审核过的标签和完整 SHA。回读步骤仅适用于已获授权的正式发布。
 
 ```bash
 set -euo pipefail
 sha256sum -c candidate.txt
-sha256sum -c "$NAME.sha256"
+sha256sum -- "$NAME" | cmp - "$NAME.sha256"
 verify_origin() {
   gh attestation verify "$1" --repo jacketzc/Sqarvo \
     --signer-workflow jacketzc/Sqarvo/.github/workflows/packaging.yml \
@@ -195,7 +217,7 @@ for asset in "$NAME" "$NAME.sha256"; do
     "https://github.com/jacketzc/Sqarvo/releases/download/$TAG/$asset" -o "readback/$asset"
   cmp "$asset" "readback/$asset"
 done
-(cd readback && sha256sum -c "$NAME.sha256")
+(cd readback && sha256sum -- "$NAME" | cmp - "$NAME.sha256")
 verify_origin "readback/$NAME"
 ```
 
@@ -227,7 +249,7 @@ Nightly 与普通打包均调用 `linux-deb.yml`。Nightly 在共用验收中增
    排序断言逐条跑一遍，失败即不发。
 2. **SHA-256**：`.deb` 与 `.sha256` 一起生成、一起发布。GitHub 会把 Release 资产文件名
    里的 `~` 转义成 `.`（包内 `Version` 字段不受影响），因此校验文件按**转义后的资产名**
-   生成，用户下载后 `sha256sum -c` 可直接通过；发布前工作流先比对 hash 值。
+   生成。下载后按实际资产名称逐字节比对单行清单。发布前工作流先比对 hash 值。
 
 发布策略（发布只用内置 `GITHUB_TOKEN` + 预装的 `gh`；构建与门禁作业只读，
 写权限仅 `publish` 作业持有且只在 `main` 上运行）：

@@ -104,6 +104,49 @@ dpkg-deb -x dist/sqarvo_0.0_amd64.deb extracted
 (cd extracted/usr && sha256sum -c "$SQARVO_STAGE_DIR/payload.sha256")
 cmp extracted/usr/share/doc/sqarvo/THIRD-PARTY-NOTICES "empty/$name/THIRD-PARTY-NOTICES"
 echo "PASS fixture channel isolation and identical payloads"
+# Verify the metadata functions on independent copies of the same staged evidence.
+(
+  source "$here/candidate.sh"
+  SQARVO_EXPECTED_SOURCE_COMMIT=$(printf '%040d' 0)
+  SQARVO_BUILD_VERSION=0.0
+  GITHUB_REF=refs/tags/v0.0
+  GITHUB_RUN_ID=123
+  cd dist
+  cp ../stage/{payload.sha256,abi.log} .
+  echo notes > release-notes.md
+  echo gate > release-check.log
+  for attempts in '1 1 1' '1 2 1' '1 1 2' '2 2 2'; do
+    read -r build deb_attempt tar_attempt <<< "$attempts"
+    GITHUB_RUN_ATTEMPT=$build
+    candidate_build v0.0 object "$SQARVO_EXPECTED_SOURCE_COMMIT" 0.0 docs/releases/v0.0.md > shared.txt
+    for channel in deb tar; do
+      if [[ "$channel" == deb ]]; then
+        package=sqarvo_0.0_amd64.deb
+        GITHUB_RUN_ATTEMPT=$deb_attempt
+      else
+        package="$name.tar.gz"
+        GITHUB_RUN_ATTEMPT=$tar_attempt
+      fi
+      cp shared.txt candidate.txt
+      echo "$channel $GITHUB_RUN_ATTEMPT" > install-check.log
+      candidate_verified "$channel" "$package"
+      for field in tag=v0.0 tag_object=object commit="$SQARVO_EXPECTED_SOURCE_COMMIT" \
+          product_version=0.0 release_notes=docs/releases/v0.0.md run_id=123 run_attempt="$build" \
+          build_version=0.0 channel="$channel" verification_run_id=123 verification_run_attempt="$GITHUB_RUN_ATTEMPT"; do
+        [[ $(grep -Fxc "$field" candidate.txt) == 1 ]]
+      done
+      [[ $(wc -l < candidate.txt) == 17 ]]
+      sha256sum "$package" release-notes.md release-check.log install-check.log payload.sha256 abi.log |
+        cmp - <(tail -6 candidate.txt)
+      reject candidate_verified "$channel" "$package"
+    done
+    echo "PASS candidate attempts (build deb tar) $attempts"
+  done
+  cp shared.txt candidate.txt
+  GITHUB_REF=refs/heads/main
+  reject candidate_verified tar "$package"
+  cmp shared.txt candidate.txt
+)
 echo tampered >> stage/bin/sqarvo-backend
 reject "$tarball"
 reject "$deb"

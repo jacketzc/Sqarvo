@@ -26,14 +26,19 @@ Browse tables, write SQL and review edits across five databases. Sqarvo combines
 ## Install on Linux
 
 For **Ubuntu 26.04 amd64**, open [the latest stable release](https://github.com/jacketzc/Sqarvo/releases/latest).
-Download the `.deb` and its matching `.deb.sha256`. In the download directory, replace the example version with the one you downloaded.
+Download the `.deb` and its matching `.deb.sha256`. Replace the example version with the downloaded version and run this in Bash in the download directory. The checksum verifies file integrity only. Verify the publisher separately.
 
 ```bash
 version=0.2.3.5.1
-sha256sum -c "sqarvo_${version}_amd64.deb.sha256" && sudo apt install "./sqarvo_${version}_amd64.deb"
+(
+  set -o pipefail
+  pkg="sqarvo_${version}_amd64.deb"
+  sha256sum -- "$pkg" | cmp - "$pkg.sha256" || { echo "SHA-256 verification failed" >&2; exit 1; }
+  sudo apt install "./$pkg"
+)
 ```
 
-If the release offers a Linux x86_64 `.tar.gz`, verify its matching SHA-256 file before extracting it into an empty directory. Run `./bin/sqarvo-desktop` from the extracted version directory. Check system dependencies in the [Linux installation guide](packaging/linux/README.md).
+If the release offers a Linux x86_64 `.tar.gz`, verify its matching SHA-256 file before extracting it into a newly created directory. Run `./bin/sqarvo-desktop` from the extracted version directory. Check system dependencies in the [Linux installation guide](packaging/linux/README.md).
 
 [DEB Nightly builds](https://github.com/jacketzc/Sqarvo/releases/tag/nightly) are for testing with disposable data only.
 

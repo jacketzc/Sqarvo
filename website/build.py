@@ -1,6 +1,7 @@
 """Build a self-contained Pages directory with Python 3.11+."""
 
 import argparse
+import html
 import json
 import re
 import shutil
@@ -50,9 +51,14 @@ def packages(release):
     if len(names) != len(assets):
         raise ValueError("Duplicate asset")
     result = []
-    for name, label, command in (
-        (f"sqarvo_{version}_amd64.deb", "Ubuntu 26.04 · amd64 · DEB", "sudo apt install ./"),
-        (f"sqarvo-{version}-linux-x86_64.tar.gz", "Linux · x86_64 · tar.gz", "tar -xzf "),
+    dest = f"Sqarvo-{version}-portable"
+    root = f"sqarvo-{version}-linux-x86_64"
+    for name, label, action in (
+        (f"sqarvo_{version}_amd64.deb", "Ubuntu 26.04 · amd64 · DEB", 'sudo apt install "./$pkg"'),
+        (f"{root}.tar.gz", "Linux · x86_64 · tar.gz",
+         f'dest={dest}; mkdir -- "$dest" || '
+         '{ echo "Choose a new destination directory" >&2; exit 1; }; '
+         'tar -xzf "$pkg" -C "$dest"'),
     ):
         checksum = name + ".sha256"
         base = f"{RELEASES}/download/{tag}/"
@@ -64,20 +70,26 @@ def packages(release):
                     raise ValueError(f"Invalid release asset for {filename}")
         if name not in names or checksum not in names:
             continue
+        command = (f'(set -o pipefail; pkg={name}; sha256sum -- "$pkg" | cmp - "$pkg.sha256" || '
+                   '{ echo "SHA-256 verification failed" >&2; exit 1; }; ' + action + ')')
+        launch = ""
+        if name.endswith(".tar.gz"):
+            path = f"./{dest}/{root}/bin/sqarvo-desktop"
+            launch = f'<p data-cn="启动路径 {path}">Launch from {path}</p>'
         result.append(f"""
       <article class="package">
         <h3>{label}</h3>
         <p><a href="{base}{name}">{name}</a> · <a href="{base}{checksum}">SHA-256</a></p>
         <div class="command">
-          <code>sha256sum -c {checksum} &amp;&amp; {command}{name}</code>
+          <code>{html.escape(command)}</code>
           <button class="btn" data-cn="复制命令">Copy command</button>
         </div>
-        <span role="status"></span>
+        <span role="status"></span>{launch}
       </article>""")
     if not result:
         return ""
     return f"""<p><a href="{RELEASES}/tag/{tag}">{tag}</a></p>
-      <p data-cn="请下载软件包和对应的 SHA-256 文件，在下载目录运行命令。">Download both the package and its SHA-256 file, then run the command in that directory.</p>""" + "".join(result)
+      <p data-cn="下载软件包与配套的 SHA-256 文件，在下载目录用 Bash 执行。摘要仅校验文件一致性，发布者身份需另行验证。">Download the package and its SHA-256 file. Run the command in Bash in that directory. The checksum verifies file integrity only. Verify the publisher separately.</p>""" + "".join(result)
 
 
 def screenshot(source, scene, language, theme):

@@ -1,6 +1,9 @@
 """Offline build checks. All release data here is synthetic."""
 
+import html
 import io
+import subprocess
+import tarfile
 import json
 import re
 import tempfile
@@ -42,7 +45,7 @@ class SiteTests(unittest.TestCase):
         for name in (DEB, TAR):
             for suffix in ("", ".sha256"):
                 self.assertIn(f'href="{build.RELEASES}/download/{TAG}/{name}{suffix}"', page)
-            self.assertIn(f"sha256sum -c {name}.sha256", page)
+            self.assertIn(f"pkg={name};", page)
         self.assertNotIn("sqarvo-bin", page)
         self.assertIn("Windows", page)
         self.assertNotIn("{{", page)
@@ -50,6 +53,99 @@ class SiteTests(unittest.TestCase):
         self.assertNotIn('src="https:', page)
         self.assertEqual((self.out / "sqarvo-logo.svg").read_bytes(),
                          (build.ASSETS / "brand/sqarvo-logo.svg").read_bytes())
+
+    def test_download_commands(self):
+        page = self.render(fixture(DEB, DEB + ".sha256", TAR, TAR + ".sha256"))
+        commands = [html.unescape(code) for code in re.findall(r"<code>(.*?)</code>", page)]
+        self.assertEqual(len(commands), 2)
+        self.assertIn("Bash", page)
+        self.assertIn("Sqarvo-1.2.3.4-portable/sqarvo-1.2.3.4-linux-x86_64/bin/sqarvo-desktop", page)
+        for package, command in zip((DEB, TAR), commands):
+            self.exercise_command(package, command)
+
+    def test_readme_commands(self):
+        root = build.HERE.parent
+        examples = []
+        for name in ("README.md", "README.zh-CN.md", "packaging/linux/README.md"):
+            blocks = re.findall(r"```bash\n(.*?)\n```", (root / name).read_text(), re.S)
+            deb, = [block for block in blocks if 'pkg="sqarvo_$' in block]
+            examples.append(deb)
+        self.assertEqual(examples, [examples[0]] * 3)
+        self.exercise_command(DEB, re.sub(r"^version=[0-9.]+", "version=" + TAG[1:], examples[0]))
+        portable, = [block for block in blocks if 'pkg="sqarvo-$' in block]
+        self.exercise_command(TAR, re.sub(r"^version=[0-9.]+", "version=" + TAG[1:], portable))
+
+    def exercise_command(self, package, command):
+        with tempfile.TemporaryDirectory(prefix="downloads with spaces ") as tmp:
+            work = Path(tmp)
+            # Only the tools under test and the recording sudo stub are reachable.
+            for tool in ("sha256sum", "cmp", "mkdir", "tar", "gzip"):
+                (work / tool).symlink_to("/usr/bin/" + tool)
+            sudo = work / "sudo"
+            sudo.write_text('#!/bin/sh\necho "$@" >> installed\n')
+            sudo.chmod(0o755)
+            marker = work / "installed"
+            dest = work / "Sqarvo-1.2.3.4-portable"
+            pkg = work / package
+            manifest = work / (package + ".sha256")
+            payload = work / "fixture"
+            payload.write_bytes(b"synthetic")
+            entry = "sqarvo-1.2.3.4-linux-x86_64/bin/sqarvo-desktop"
+            if package == TAR:
+                with tarfile.open(pkg, "w:gz") as archive:
+                    archive.add(payload, arcname=entry)
+            else:
+                pkg.write_bytes(b"synthetic")
+            valid = subprocess.check_output(["sha256sum", package], cwd=work)
+            other = subprocess.check_output(["sha256sum", "fixture"], cwd=work)
+
+            def run(ok=False):
+                result = subprocess.run(["/bin/bash", "-c", command], cwd=work,
+                                        env={"PATH": tmp}, capture_output=True, timeout=10)
+                self.assertEqual(result.returncode == 0, ok, result)
+                if not ok:
+                    self.assertTrue(result.stderr)
+                    self.assertFalse(marker.exists())
+
+            for bad in (None, b"", other, valid + other, valid.rstrip(), valid.replace(b"  ", b" "),
+                        b"0" * 64 + valid[64:]):
+                with self.subTest(package=package, manifest=bad):
+                    if bad is not None:
+                        manifest.write_bytes(bad)
+                    run()
+                    self.assertFalse(dest.exists())
+            manifest.write_bytes(valid)
+            moved = pkg.rename(work / "missing")
+            run()
+            self.assertFalse(dest.exists())
+            moved.rename(pkg)
+            if package == DEB:
+                run(ok=True)
+                self.assertEqual(marker.read_text(), f"apt install ./{DEB}\n")
+                return
+            dest.write_bytes(b"keep")
+            run()
+            self.assertEqual(dest.read_bytes(), b"keep")
+            dest.unlink()
+            dest.mkdir()
+            run()
+            self.assertEqual(list(dest.iterdir()), [])
+            dest.rmdir()
+            target = work / "existing"
+            target.mkdir()
+            (target / "original").write_bytes(b"keep")
+            dest.symlink_to(target)
+            run()
+            self.assertTrue(dest.is_symlink())
+            self.assertEqual(list(target.iterdir()), [target / "original"])
+            self.assertEqual((target / "original").read_bytes(), b"keep")
+            dest.unlink()
+            run(ok=True)
+            binary = dest / entry
+            self.assertEqual(binary.read_bytes(), b"synthetic")
+            binary.write_bytes(b"keep")
+            run()
+            self.assertEqual(binary.read_bytes(), b"keep")
 
     def test_channels_are_independent(self):
         page = self.render(fixture(DEB, TAR, TAR + ".sha256"))

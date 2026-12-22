@@ -94,11 +94,8 @@ jobs:
             ARTIFACT="sqarvo-deb-$TAG"
             # 必须针对目标版本运行完整门禁。保留输出供候选审核。
             scripts/check-ui-sync.sh release-check --release "$TAG" --full | tee "$OUT/release-check.log"
-            {
-              printf 'tag=%s\ntag_object=%s\ncommit=%s\nproduct_version=%s\n' "$TAG" "$TAG_OBJECT" "$COMMIT" "$BASE"
-              printf 'release_notes=%s\n' "$NOTES"
-              printf 'run_id=%s\nrun_attempt=%s\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
-            } > "$OUT/candidate.txt"
+            source packaging/linux/candidate.sh
+            candidate_build "$TAG" "$TAG_OBJECT" "$COMMIT" "$BASE" "$NOTES" > "$OUT/candidate.txt"
           elif [[ "$GITHUB_REF" == refs/heads/main ]]; then
             ARTIFACT=sqarvo-deb-main
           fi
@@ -257,8 +254,8 @@ jobs:
           printf '%s  %s\n' "$HASH" "$DEB_NAME" | sha256sum -c -
           if [[ -f candidate.txt ]]; then
             cp "$RUNNER_TEMP/sqarvo-install.log" install-check.log
-            printf 'build_version=%s\n' "$SQARVO_BUILD_VERSION" >> candidate.txt
-            sha256sum "$DEB_NAME" release-notes.md release-check.log install-check.log payload.sha256 abi.log >> candidate.txt
+            source "$GITHUB_WORKSPACE/packaging/linux/candidate.sh"
+            candidate_verified deb "$DEB_NAME"
             {
               echo '```'
               cat candidate.txt
@@ -309,8 +306,8 @@ jobs:
           cd "$OUT_DIR"
           printf '%s  %s\n' "$HASH" "$NAME" | sha256sum -c -
           if [[ -f candidate.txt ]]; then
-            echo "build_version=$SQARVO_BUILD_VERSION" >> candidate.txt
-            sha256sum "$NAME" release-notes.md release-check.log install-check.log payload.sha256 abi.log >> candidate.txt
+            source "$GITHUB_WORKSPACE/packaging/linux/candidate.sh"
+            candidate_verified tar "$NAME"
             cat candidate.txt >> "$GITHUB_STEP_SUMMARY"
           fi
           echo "hash=$HASH" >> "$GITHUB_OUTPUT"
