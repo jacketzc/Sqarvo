@@ -8572,15 +8572,21 @@ mod tests {
         gtk::test_synced(|| {
             adw::init().unwrap();
             let page = ObjectsPage::new();
-            let nodes = |name: &str, next: &str| NodePage {
+            let batch = |parent: &ObjectRef, kind: ObjectKind, name: &str, next: &str| NodePage {
                 nodes: vec![NodeView {
                     reference: ObjectRef {
+                        session_id: parent.session_id.clone(),
+                        catalog: parent.catalog.clone(),
+                        schema: if parent.kind == ObjectKind::Schema as i32 {
+                            parent.name.clone()
+                        } else {
+                            String::new()
+                        },
                         name: name.to_owned(),
-                        kind: ObjectKind::Table as i32,
-                        ..Default::default()
+                        kind: kind as i32,
                     },
                     display_name: name.to_owned(),
-                    kind: ObjectKind::Table,
+                    kind,
                     has_children: true,
                     comment: String::new(),
                     list_metadata: None,
@@ -8606,9 +8612,11 @@ mod tests {
             let parent = ObjectRef {
                 session_id: "browse".to_owned(),
                 name: "main".to_owned(),
+                catalog: "main".to_owned(),
                 kind: ObjectKind::Catalog as i32,
                 ..Default::default()
             };
+            let nodes = |name: &str, next: &str| batch(&parent, ObjectKind::Table, name, next);
             page.show(
                 Some(Rc::clone(&hub)),
                 parent.clone(),
@@ -8690,7 +8698,7 @@ mod tests {
             assert_eq!(page.store.n_items(), 2);
             assert_eq!(page.filter_entry.text(), "second");
             assert!(page.loading.get());
-            let mut scope = parent;
+            let mut scope = parent.clone();
             scope.catalog = "peer_catalog".to_owned();
             scope.name.clone_from(&scope.catalog);
             page.show(
@@ -8700,12 +8708,19 @@ mod tests {
             );
             assert!(page.filter_entry.text().is_empty());
             respond(6, Ok(nodes("late_old_catalog", "wrong_token")));
+            assert!(page.token.borrow().is_empty());
             assert_eq!(page.store.n_items(), 0);
             assert!(page.loading.get());
-            respond(7, Ok(nodes("peer_row", "peer_next")));
+            respond(
+                7,
+                Ok(batch(&scope, ObjectKind::Table, "peer_row", "peer_next")),
+            );
+            let peer = page.entry_at(0).unwrap();
+            assert_eq!(peer.display_name, "peer_row");
+            assert_eq!(peer.reference.catalog, "peer_catalog");
+            assert_eq!(page.token.borrow().as_str(), "peer_next");
             page.filter_entry.set_text("peer");
-            scope.schema = "peer_schema".to_owned();
-            scope.name.clone_from(&scope.schema);
+            scope.name = "peer_schema".to_owned();
             scope.kind = ObjectKind::Schema as i32;
             page.show(
                 Some(Rc::clone(&hub)),
@@ -8714,7 +8729,11 @@ mod tests {
             );
             assert!(page.filter_entry.text().is_empty());
             assert_eq!(page.store.n_items(), 0);
-            respond(8, Ok(nodes("in_schema", "")));
+            respond(8, Ok(batch(&scope, ObjectKind::Table, "in_schema", "")));
+            let table = page.entry_at(0).unwrap();
+            assert_eq!(table.display_name, "in_schema");
+            assert_eq!(table.kind, ObjectKind::Table);
+            assert_eq!(table.reference.schema, "peer_schema");
             page.filter_entry.set_text("schema");
             page.show(Some(Rc::clone(&hub)), scope.clone(), vec![ObjectKind::View]);
             assert!(page.filter_entry.text().is_empty());
@@ -8728,6 +8747,7 @@ mod tests {
             )
             .unwrap();
             scope.session_id = "replacement".to_owned();
+            let view_page = |name: &str| batch(&scope, ObjectKind::View, name, "");
             page.show(
                 Some(Rc::clone(&replacement)),
                 scope.clone(),
@@ -8740,9 +8760,13 @@ mod tests {
             assert!(!page.more.is_visible());
             replacement.dispatch(MetadataEvent::Children {
                 id: 1,
-                result: Ok(nodes("replacement_row", "")),
+                result: Ok(view_page("replacement_row")),
             });
-            assert_eq!(page.entry_at(0).unwrap().display_name, "replacement_row");
+            let replacement_row = page.entry_at(0).unwrap();
+            assert_eq!(replacement_row.display_name, "replacement_row");
+            assert_eq!(replacement_row.kind, ObjectKind::View);
+            assert_eq!(replacement_row.reference.session_id, "replacement");
+            assert_eq!(replacement_row.reference.schema, "peer_schema");
             assert!(!page.loading.get());
 
             assert_eq!(page.selection_state(false), ObjectsSelection::None);
@@ -8751,7 +8775,7 @@ mod tests {
             page.reload(Some(Rc::clone(&replacement)));
             replacement.dispatch(MetadataEvent::Children {
                 id: 2,
-                result: Ok(nodes("replacement_row", "")),
+                result: Ok(view_page("replacement_row")),
             });
             assert_eq!(
                 page.single_selected().unwrap().display_name,
@@ -8771,7 +8795,11 @@ mod tests {
                 vec![ObjectKind::View],
             );
             let refreshing_generation = page.generation.get();
-            page.show(Some(Rc::clone(&replacement)), scope, vec![ObjectKind::View]);
+            page.show(
+                Some(Rc::clone(&replacement)),
+                scope.clone(),
+                vec![ObjectKind::View],
+            );
             assert_eq!(page.generation.get(), refreshing_generation);
             replacement.dispatch(MetadataEvent::Children {
                 id: 3,
@@ -8786,7 +8814,7 @@ mod tests {
             page.more.emit_clicked();
             replacement.dispatch(MetadataEvent::Children {
                 id: 4,
-                result: Ok(nodes("fresh", "")),
+                result: Ok(view_page("fresh")),
             });
             assert_eq!(page.entry_at(0).unwrap().display_name, "fresh");
             assert!(!page.refresh_pending() && !page.loading.get());

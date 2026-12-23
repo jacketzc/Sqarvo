@@ -1815,6 +1815,21 @@ mod tests {
         }
     }
 
+    impl ConnectionRegistry {
+        pub(crate) fn bind_test_sqlite(&self, key: &str, session: &str) {
+            self.upsert_profile(sqlite(key, key));
+            {
+                let mut entries = self.entries.borrow_mut();
+                let entry = entries.iter_mut().find(|entry| entry.key == key).unwrap();
+                assert_eq!(entry.state, ConnectionState::Disconnected);
+                entry.state = ConnectionState::Connected;
+                entry.connection_id = format!("connection-{session}");
+                entry.session_id = session.to_owned();
+            }
+            self.notify();
+        }
+    }
+
     fn mariadb(name: &str) -> SavedConnection {
         SavedConnection {
             name: name.to_owned(),

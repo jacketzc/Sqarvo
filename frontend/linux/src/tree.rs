@@ -6302,6 +6302,38 @@ mod tests {
         })
     }
 
+    fn wait_for_tree(done: impl Fn() -> bool) {
+        glib::MainContext::default()
+            .block_on(glib::future_with_timeout(Duration::from_secs(2), async {
+                while !done() {
+                    glib::timeout_future(Duration::from_millis(10)).await;
+                }
+            }))
+            .expect("tree update timed out");
+    }
+
+    fn connected_panel(key: &str) -> Rc<TreePanel> {
+        let (registry, _events) = ConnectionRegistry::load(Default::default()).unwrap();
+        registry.bind_test_sqlite(key, "s");
+        let panel = test_panel();
+        // Let attach publish the root, but leave page delivery to the test.
+        panel.remember_collapsed(key, false);
+        panel.attach(registry);
+        wait_for_tree(|| !panel.refresh_scheduled.get());
+        assert_eq!(panel.browse_session_for(key).as_deref(), Some("s"));
+        panel
+    }
+
+    fn single_node_page(node: NodeView) -> NodePage {
+        NodePage {
+            nodes: vec![node],
+            next_page_token: String::new(),
+            total_size: 1,
+            truncated: false,
+            list_capabilities: Default::default(),
+        }
+    }
+
     #[test]
     #[ignore = "requires a GTK display"]
     fn late_remote_responses_leave_new_local_projection_untouched() {
@@ -6344,57 +6376,90 @@ mod tests {
     fn retired_session_pages_cannot_publish_results_or_replace_new_cache() {
         gtk::test_synced(|| {
             adw::init().unwrap();
-            let panel = test_panel();
-            let catalog = view("db", ObjectKind::Catalog, "db", "");
-            panel.remote_mode.set(true);
-            panel.search_state.set(SearchState::Loading);
-            panel.search_pending.set(1);
-            panel.search_runs.borrow_mut().push(ConnectionSearch {
-                key: "old".to_owned(),
-                name: "old".to_owned(),
-                badge: String::new(),
-                name_hit: true,
-                session: Some(catalog.reference.session_id.clone()),
-                catalogs: Vec::new(),
-            });
-            let page = || {
-                Ok(NodePage {
-                    nodes: vec![catalog.clone()],
-                    next_page_token: String::new(),
-                    total_size: 1,
-                    truncated: false,
-                    list_capabilities: Default::default(),
-                })
+            let key = "old";
+            let panel = connected_panel(key);
+            let registry = panel.registry().unwrap();
+            let source = LevelSource::Catalogs {
+                key: key.to_owned(),
             };
-            let generation = panel.search_generation.get();
-            panel.finish_catalog_list("old", "s", "old", generation, page());
-            panel.finish_catalog_search("old", &catalog, "old", generation, page());
+            let retired_id =
+                panel.new_level(source.clone(), "old", gio::ListStore::new::<NodeObject>());
+            let retired = panel.levels.borrow()[&retired_id].clone();
+            let catalog = view("db", ObjectKind::Catalog, "db", "");
+            let table = view("old_table", ObjectKind::Table, "db", "");
+            let begin_search = |scope: &NodeView| {
+                let snapshot = registry.snapshot(key).unwrap();
+                panel.remote_mode.set(true);
+                panel.search_state.set(SearchState::Loading);
+                panel.search_pending.set(1);
+                panel.search_runs.borrow_mut().push(ConnectionSearch {
+                    key: key.to_owned(),
+                    name: snapshot.label().to_owned(),
+                    badge: String::new(),
+                    name_hit: true,
+                    session: Some(snapshot.session_id),
+                    catalogs: Vec::new(),
+                });
+                panel.record_search_scope(key, scope, "old");
+                panel.search_generation.get()
+            };
+            let generation = begin_search(&catalog);
+            assert!(panel.search_runs_current(&registry.snapshots()));
+            assert!(TreePanel::level_is_current(&registry, &retired));
+
+            // Deliver stale callbacks before the queued registry refresh purges the old level.
+            registry.retire_snapshot_session("s", "test reconnect");
+            registry.bind_test_sqlite(key, "new");
+            assert_eq!(panel.browse_session_for(key).as_deref(), Some("new"));
+            assert!(!panel.search_runs_current(&registry.snapshots()));
+            assert!(!TreePanel::level_is_current(&registry, &retired));
+            let old_page = || Ok(single_node_page(catalog.clone()));
+            panel.finish_catalog_list(key, "s", "old", generation, old_page());
+            assert_eq!(panel.search_pending.get(), 1);
+            panel.finish_catalog_search(
+                key,
+                &catalog,
+                "old",
+                generation,
+                Ok(single_node_page(table.clone())),
+            );
+            assert_eq!(panel.search_pending.get(), 0);
+            assert!(panel.search_runs.borrow()[0].catalogs[0].objects.is_empty());
             panel.finish_search_all("old");
             assert_eq!(panel.search_state.get(), SearchState::Loading);
             assert_eq!(panel.search_store.n_items(), 0);
-
-            let source = LevelSource::Catalogs {
-                key: "old".to_owned(),
-            };
-            let retired = Rc::new(Level::new(
-                0,
-                source.clone(),
-                "old".to_owned(),
-                gio::ListStore::new::<NodeObject>(),
-                Some("s".to_owned()),
-            ));
-            panel
-                .levels
-                .borrow_mut()
-                .insert(retired.id, retired.clone());
-            panel.finish_page(retired.id, true, page());
+            panel.finish_page(retired_id, true, old_page());
             assert_eq!(retired.store.n_items(), 0);
-            panel.purge_levels_where(|_| true);
+
+            wait_for_tree(|| !panel.refresh_scheduled.get());
+            assert!(!panel.levels.borrow().contains_key(&retired_id));
+            assert!(panel.search_runs.borrow().is_empty());
+            let mut new_catalog = catalog.clone();
+            new_catalog.reference.session_id = "new".to_owned();
             let current = gio::ListStore::new::<NodeObject>();
             let current_id = panel.new_level(source, "current", current.clone());
-            panel.finish_page(current_id, true, page());
-            panel.finish_page(retired.id, false, page());
+            panel.finish_page(current_id, true, Ok(single_node_page(new_catalog.clone())));
             assert_eq!(current.n_items(), 1);
+            panel.finish_page(retired_id, false, old_page());
+            assert_eq!(retired.store.n_items(), 0);
+            assert_eq!(current.n_items(), 1);
+            let row = current.item(0).and_downcast::<NodeObject>().unwrap();
+            assert_eq!(row.row().node(), Some(&new_catalog));
+
+            let generation = begin_search(&new_catalog);
+            let mut new_table = table;
+            new_table.reference.session_id = "new".to_owned();
+            panel.finish_catalog_search(
+                key,
+                &new_catalog,
+                "old",
+                generation,
+                Ok(single_node_page(new_table.clone())),
+            );
+            assert_eq!(panel.search_state.get(), SearchState::Results);
+            assert!(panel.search_rows.borrow().iter().any(|row| {
+                matches!(&row.target, Some(SearchTarget::Object(owner, node)) if owner == key && node == &new_table)
+            }));
         });
     }
 
@@ -6459,10 +6524,7 @@ mod tests {
     fn reveal_distinguishes_page_limit_complete_absence_and_incomplete_data() {
         gtk::test_synced(|| {
             adw::init().unwrap();
-            let panel = test_panel();
-            panel
-                .root_store
-                .append(&NodeObject::new(connection(ConnectionState::Connected)));
+            let panel = connected_panel("k1");
             let id = panel.new_level(
                 LevelSource::Catalogs {
                     key: "k1".to_owned(),
@@ -6471,7 +6533,6 @@ mod tests {
                 gio::ListStore::new::<NodeObject>(),
             );
             let mut target = view("missing", ObjectKind::Catalog, "missing", "");
-            target.reference.session_id = "sess".to_owned();
             let mut pages = HashMap::from([(
                 LevelSource::Catalogs {
                     key: "k1".to_owned(),
@@ -6502,11 +6563,30 @@ mod tests {
                 panel.reveal_step("k1", &target, &mut pages),
                 RevealProgress::Missing
             ));
-            target.reference.session_id = "reconnected".to_owned();
+
+            // The same resource exists in the live session. A stale reference must not select it.
+            panel.finish_page(id, true, Ok(single_node_page(target.clone())));
             assert!(matches!(
                 panel.reveal_step("k1", &target, &mut pages),
-                RevealProgress::Pending
+                RevealProgress::Found(_)
             ));
+            panel.select_position(0, SelectionOrigin::UserBrowse);
+            let selected = panel.navigation_target();
+            assert_eq!(
+                selected,
+                TargetState::Available(ActionTarget::new("k1", None))
+            );
+            target.reference.session_id = "retired".to_owned();
+            let failure = l10n::tf(
+                "object_tree.status_reveal_failed",
+                &[("path", target.path_label())],
+            );
+            panel.reveal_object("k1".to_owned(), target);
+            assert!(panel.reveal_timer.borrow().is_some());
+            wait_for_tree(|| panel.reveal_timer.borrow().is_none());
+            assert_eq!(panel.hint.text().as_str(), failure);
+            assert_eq!(panel.selected_position(), Some(0));
+            assert_eq!(panel.navigation_target(), selected);
         });
     }
 
@@ -6515,8 +6595,8 @@ mod tests {
     fn page_failure_keeps_loaded_rows_and_only_unsupported_hides_a_group() {
         gtk::test_synced(|| {
             adw::init().unwrap();
-            let panel = test_panel();
             let key = "p";
+            let panel = connected_panel(key);
             let parent = view("db", ObjectKind::Catalog, "db", "").reference;
             let target = ActionTarget::new(key, Some(&parent));
             let groups = gio::ListStore::new::<NodeObject>();
@@ -6560,12 +6640,11 @@ mod tests {
             assert!(matches!(note(0), Some(Row::Note(row)) if row.kind == NoteKind::Empty));
             assert_eq!(groups.n_items(), 1);
             assert!(panel.supports_group(&target, KindGroup::Tables));
-            let existing = NodeObject::in_level(
-                Row::Object(view("old", ObjectKind::Table, "db", "")),
-                level_id,
-            );
-            objects.remove_all();
-            objects.append(&existing);
+            let table = view("old", ObjectKind::Table, "db", "");
+            panel.finish_page(level_id, true, Ok(single_node_page(table.clone())));
+            assert_eq!(objects.n_items(), 1);
+            let existing = objects.item(0).and_downcast::<NodeObject>().unwrap();
+            assert_eq!(existing.row().node(), Some(&table));
             for error in [
                 MetadataError::PermissionDenied {
                     message: String::new(),
