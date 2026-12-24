@@ -90,7 +90,7 @@ public partial class MainWindow
                 view?.SetNavigationCurrent(!searching || selected == connection);
                 bool show = own || view?.Projection.Visible == true;
                 matched |= own || view?.Projection.Matched == true;
-                row.ShowResults(searching ? view?.Navigation : null);
+                row.ShowResults(searching ? view?.Navigation : null, connections.ResultHeight);
                 row.Visibility = !searching || show ? Visibility.Visible : Visibility.Collapsed;
             }
             if (!searching)
@@ -100,6 +100,7 @@ public partial class MainWindow
                 explorer.Visibility = Visibility.Visible;
             }
             search.Report(searching, matched);
+            UpdateCollapseAction();
         }
         finally { updatingSearch = false; }
     }

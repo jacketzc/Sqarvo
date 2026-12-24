@@ -48,10 +48,18 @@ public sealed partial class BrowserView
 
     // Cached selection remains per session. Only the active session owns the
     // current-row marker when multiple trees are mounted in the search results.
+    private bool navigationCurrent = true;
+
     internal void SetNavigationCurrent(bool current)
     {
+        navigationCurrent = current;
+        ApplyCurrentMarker();
+    }
+
+    private void ApplyCurrentMarker()
+    {
         if (tree.SelectedItem is not NavigationItem row) return;
-        if (current) row.ClearValue(NavigationRow.IsCurrentProperty);
+        if (navigationCurrent) row.ClearValue(NavigationRow.IsCurrentProperty);
         else NavigationRow.SetIsCurrent(row, false);
     }
 
@@ -97,7 +105,11 @@ public sealed partial class BrowserView
             try
             {
                 base.OnPropertyChanged(e);
-                if (browser.tree.SelectedItem == this) selected.IsSelected = true;
+                if (browser.tree.SelectedItem == this)
+                {
+                    selected.IsSelected = true;
+                    browser.ApplyCurrentMarker();
+                }
             }
             finally { browser.collapsing = false; }
         }
@@ -113,7 +125,7 @@ public sealed partial class BrowserView
         {
             foreach (var branch in owner.Items.OfType<NavigationItem>())
             {
-                if (!branch.HasItems) continue;
+                if (!branch.HasItems || branch.Visibility != Visibility.Visible) continue;
                 Collapse(branch);
                 branch.IsExpanded = false;
             }
@@ -144,8 +156,9 @@ public sealed partial class BrowserView
         ScrollViewer.SetHorizontalScrollBarVisibility(tree, ScrollBarVisibility.Disabled);
         tree.SelectedItemChanged += async (_, e) =>
         {
+            if (collapsing) { e.Handled = true; return; }
             if (e.OldValue is NavigationItem previous) previous.ClearValue(NavigationRow.IsCurrentProperty);
-            if (collapsing || replacing) { e.Handled = true; return; }
+            if (replacing) { e.Handled = true; return; }
             if (disposed) return;
             if (e.NewValue is not NavigationItem item)
             {
@@ -411,17 +424,28 @@ public sealed partial class BrowserView
         row.SetResourceReference(FrameworkElement.StyleProperty, typeof(TreeViewItem));
         AutomationProperties.SetAutomationId(row, "object_tree.tree.row." + suffix);
         AutomationProperties.SetName(row, name);
+        bool SelectHeader()
+        {
+            if (disposed || replacing) return false;
+            pressingHeader = true;
+            try { row.IsSelected = true; }
+            finally { pressingHeader = false; }
+            return tree.SelectedItem == row;
+        }
         // Activate the entire header on press, even when already selected. A release may
         // land outside it after the tree reflows. The separate disclosure toggle never browses.
         header.PreviewMouseDown += async (_, args) =>
         {
-            if (disposed || replacing || args.ChangedButton != MouseButton.Left) return;
-            pressingHeader = true;
-            try { row.IsSelected = true; }
-            finally { pressingHeader = false; }
-            await ActivateRowAsync(row);
+            if (args.ChangedButton == MouseButton.Left && SelectHeader()) await ActivateRowAsync(row);
         };
-        header.PreviewMouseRightButtonDown += (_, _) => row.IsSelected = true;
+        header.PreviewMouseRightButtonDown += (_, _) =>
+        {
+            // A cached selection in another session won't raise SelectedItemChanged.
+            // Bind the preview and menu without activating the Objects scope.
+            if (!SelectHeader()) return;
+            NavigationRequested?.Invoke();
+            Select(row.Tag as MetadataObject);
+        };
         return row;
     }
 
@@ -487,6 +511,7 @@ public sealed partial class BrowserView
     internal event Action? ProjectionChanged;
     internal event Action? NavigationRequested;
     internal (bool Visible, bool Matched) Projection { get; private set; }
+    internal bool HasProjectedBranches { get; private set; }
 
     internal void FilterLoaded(string query, bool inherited)
     {
@@ -499,6 +524,7 @@ public sealed partial class BrowserView
     private void ApplySearch()
     {
         if (disposed) return;
+        HasProjectedBranches = false;
         Projection = FilterTree(tree, term, profileMatch);
         localSearch?.Report(term.Length != 0, Projection.Matched);
         ProjectionChanged?.Invoke();
@@ -538,8 +564,11 @@ public sealed partial class BrowserView
             item.Visibility = hit || child.Visible ? Visibility.Visible : Visibility.Collapsed;
             // Only cached children can be visible. The lazy sentinel must never
             // cause expansion or an RPC just because the search text changed.
-            if (term.Length != 0 && child.Visible && item is NavigationItem { CollapsedDuringSearch: false })
-                item.IsExpanded = true;
+            if (term.Length != 0 && child.Visible)
+            {
+                HasProjectedBranches = true;
+                if (item is NavigationItem { CollapsedDuringSearch: false }) item.IsExpanded = true;
+            }
             visible |= hit || child.Visible;
             matched |= hit || child.Matched;
         }

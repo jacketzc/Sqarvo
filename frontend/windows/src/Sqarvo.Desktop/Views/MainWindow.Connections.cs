@@ -12,7 +12,7 @@ namespace Sqarvo.Desktop.Views;
 
 public partial class MainWindow
 {
-    private readonly TreeView connections = new();
+    private readonly ConnectionTree connections = new();
     private readonly Button navigationMore = ActionButton("object_tree.header.more", "object_tree.more", "tree.more");
     private readonly Button collapseAll = ActionButton("object_tree.header.collapse_all", "object_tree.collapse_all", "tree.collapse_all");
     private readonly ContentControl explorer = new() { HorizontalContentAlignment = HorizontalAlignment.Stretch,
@@ -79,7 +79,10 @@ public partial class MainWindow
         collapseAll.Click += (_, _) =>
         {
             if (searching)
-                foreach (var host in browsers.Values) host.View.CollapseAll();
+            {
+                foreach (var host in browsers.Values)
+                    if (host.View.HasProjectedBranches) host.View.CollapseAll();
+            }
             else NavigationBrowser()?.CollapseAll();
         };
         foreach (var button in new[] { navigationMore, collapseAll })
@@ -186,7 +189,11 @@ public partial class MainWindow
     private async Task ReloadAsync()
     {
         var snapshot = await service!.ProfilesAsync(Token);
-        if (closing) return;
+        if (!closing) ApplyProfileSnapshot(snapshot);
+    }
+
+    private void ApplyProfileSnapshot(ProfileInfo[] snapshot)
+    {
         var ids = snapshot.Select(p => p.Id).ToHashSet(StringComparer.Ordinal);
         // The snapshot is applied synchronously. Reproject once after the batch, so
         // intermediate removals do not disable the editor and take away focus.
@@ -201,6 +208,9 @@ public partial class MainWindow
         }
         finally
         {
+            // Never turn a replacement chosen by TreeView into a new navigation target.
+            if (pages.Navigation == null && connections.SelectedItem is ProfileItem automatic)
+                automatic.IsSelected = false;
             updatingSearch = false;
             ProjectSearch();
         }
@@ -211,7 +221,13 @@ public partial class MainWindow
         if (pages.Navigation?.Target.ProfileId == profile.Id) pages.Navigation = null;
         profiles.Remove(profile.Id);
         UpdateChoices();
-        if (nodes.Remove(profile.Id, out var item)) connections.Items.Remove(item);
+        if (nodes.Remove(profile.Id, out var item))
+        {
+            // Deselect before removing the container. Otherwise TreeView promotes
+            // its first remaining item even while snapshot notifications are muted.
+            item.IsSelected = false;
+            connections.Items.Remove(item);
+        }
     }
 
     // Track the actual list, including the reset on service loss. Only the 1 ↔ 2
@@ -248,6 +264,25 @@ public partial class MainWindow
         }
     }
 
+    // The outer scrolling items host measures rows with infinite height. Pass the
+    // actual pane constraint down before the inner TreeViews generate containers.
+    private sealed class ConnectionTree : TreeView
+    {
+        internal double ResultHeight { get; private set; } = double.PositiveInfinity;
+
+        protected override Size MeasureOverride(Size constraint)
+        {
+            if (ResultHeight != constraint.Height)
+            {
+                ResultHeight = constraint.Height;
+                foreach (ProfileItem row in Items)
+                    if (row.HasItems && row.Items[0] is FrameworkElement results)
+                        results.MaxHeight = ResultHeight;
+            }
+            return base.MeasureOverride(constraint);
+        }
+    }
+
     private sealed class ProfileItem(UIElement indicator, TextBlock label) : TreeViewItem
     {
         private string? identity;
@@ -258,11 +293,20 @@ public partial class MainWindow
         protected override bool IsItemItsOwnContainerOverride(object item) =>
             item is DockPanel || base.IsItemItsOwnContainerOverride(item);
 
-        internal void ShowResults(FrameworkElement? navigation)
+        internal void ShowResults(FrameworkElement? navigation, double viewportHeight)
         {
             if (Items.Count != 0 && Items[0] == navigation) return;
-            if (Items.Count != 0) Items.Clear();
-            if (navigation != null) Items.Add(navigation);
+            if (Items.Count != 0)
+            {
+                var previous = (FrameworkElement)Items[0];
+                Items.Clear();
+                previous.ClearValue(MaxHeightProperty);
+            }
+            if (navigation != null)
+            {
+                navigation.MaxHeight = viewportHeight;
+                Items.Add(navigation);
+            }
             IsExpanded = navigation != null;
         }
 

@@ -56,14 +56,22 @@ public partial class MainWindow
     private BrowserView? NavigationBrowser() =>
         !closing && !offline && selected != null && browsers.TryGetValue(selected, out var host) ? host.View : null;
 
+    private void UpdateCollapseAction()
+    {
+        bool available = searching
+            ? browsers.Values.Any(host => host.View.HasProjectedBranches)
+            : NavigationBrowser() != null;
+        collapseAll.Visibility = available ? Visibility.Visible : Visibility.Collapsed;
+        collapseAll.IsEnabled = available && navigationMore.IsEnabled;
+    }
+
     private void UpdateToolbar()
     {
         navigationMore.IsEnabled = !closing && !editing && !offline && pages.Backend != null;
         search.Refresh.IsEnabled = !editing && NavigationBrowser() is { SessionUnavailable: false };
         search.Refresh.SetResourceReference(ToolTipProperty, search.Refresh.IsEnabled
             ? "object_tree.ctx_menu_refresh_connection" : "object_tree.target_connection_required");
-        collapseAll.Visibility = NavigationBrowser() == null ? Visibility.Collapsed : Visibility.Visible;
-        collapseAll.IsEnabled = navigationMore.IsEnabled;
+        UpdateCollapseAction();
         var targets = CaptureToolbarTargets();
         // Never leave the overflow menu open with a previous target's actions.
         if (Commands.IsOverflowOpen && targets != displayedTargets) Commands.IsOverflowOpen = false;

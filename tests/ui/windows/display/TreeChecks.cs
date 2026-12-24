@@ -10,6 +10,7 @@ using System.Windows.Media;
 using System.Windows.Threading;
 using Grpc.Core;
 using Grpc.Core.Interceptors;
+using Sqarvo.Common.V1;
 using Sqarvo.Core.Workspace;
 using Sqarvo.Desktop.Browser;
 using Sqarvo.Desktop.Display;
@@ -155,7 +156,7 @@ internal static class TreeChecks
         Check(AutomationProperties.GetItemStatus(first) == display.Text("object_tree.badge_connected"), "online status");
         await ReturnFocusToConnection(shell, list, first);
         var aliased = Add("Fixture 西区", storedName: "Archive-North");
-        await LocalSearch(shell, list, aliased, distinct, search);
+        await LocalSearch(shell, list, aliased, distinct, Add("Fixture offline"), search);
         var fallback = Add("", storedName: "");
         search.Text = "fixture.sqlite";
         Check(AutomationProperties.GetName(fallback) == "fixture.sqlite" && fallback.Visibility == Visibility.Visible &&
@@ -193,11 +194,19 @@ internal static class TreeChecks
         internal string? LastSession;
         internal TaskCompletionSource? PendingRoot;
         internal TaskCompletionSource? Release;
+        internal bool FullPage;
+        internal GetDdlRequest? Ddl;
         public override AsyncUnaryCall<TResponse> AsyncUnaryCall<TRequest, TResponse>(TRequest request,
             ClientInterceptorContext<TRequest, TResponse> context, AsyncUnaryCallContinuation<TRequest, TResponse> next)
         {
             async Task<TResponse> Reply()
             {
+                if (request is GetDdlRequest ddl)
+                {
+                    // Verify the actual request and stop before the shell can open a definition window.
+                    Ddl = ddl;
+                    throw new RpcException(new Status(StatusCode.Unavailable, "fixture"));
+                }
                 if (request is ListNodesRequest nodes)
                 {
                     LastSession = nodes.Parent.SessionId;
@@ -217,6 +226,20 @@ internal static class TreeChecks
                         node.Reference.SessionId = query.Parent.SessionId;
                         if (node.Reference.Name == "t_first") node.Reference.Name = node.DisplayName = Name;
                     }
+                    if (query.Filter?.Kinds.Contains(ObjectKind.Trigger) == true)
+                    {
+                        page.Nodes[0].Reference.Kind = ObjectKind.Trigger;
+                        page.Nodes[0].Reference.Name = page.Nodes[0].DisplayName = "match_trigger";
+                    }
+                    else if (FullPage && query.Filter?.Kinds.Contains(ObjectKind.Table) == true)
+                    {
+                        for (int i = 1; i < 100; i++)
+                        {
+                            var node = page.Nodes[0].Clone();
+                            node.Reference.Name = node.DisplayName = $"match_{i}";
+                            page.Nodes.Add(node);
+                        }
+                    }
                 }
                 return response;
             }
@@ -224,8 +247,12 @@ internal static class TreeChecks
         }
     }
 
+    private sealed record SessionTree(WorkspaceConnection Owner, BrowserView View, TreeView Tree,
+        TreeViewItem Catalog, TreeViewItem Tables);
+
     // object_tree.search.box, object_tree.search.status, object_tree.tree, object_tree.tree.row.group
-    private static async Task LocalSearch(MainWindow shell, TreeView list, TreeViewItem a, TreeViewItem b, TextBox box)
+    private static async Task LocalSearch(MainWindow shell, TreeView list, TreeViewItem a, TreeViewItem b,
+        TreeViewItem offline, TextBox box)
     {
         object Field(string name) => typeof(MainWindow).GetField(name, Instance)!.GetValue(shell)!;
         object Make(Type type, params object?[] args) =>
@@ -235,8 +262,7 @@ internal static class TreeChecks
         var explorer = (ContentControl)Field("explorer");
         var replies = new SearchReplies();
         var size = (Size)shell.FindResource("layout_reference_window");
-        async Task<(WorkspaceConnection Owner, BrowserView View, TreeView Tree, TreeViewItem Catalog, TreeViewItem Tables)> Load(
-            TreeViewItem row, string id)
+        async Task<SessionTree> Load(TreeViewItem row, string id)
         {
             var info = (ProfileInfo)row.Tag;
             var session = Make(typeof(ProfileInfo).Assembly.GetType("Sqarvo.Infrastructure.Connections.ConnectionSession", true)!,
@@ -258,7 +284,7 @@ internal static class TreeChecks
             while (!tables.Items.OfType<TreeViewItem>().Any(x => x.Tag is MetadataObject)) await Dispatcher.Yield();
             var host = ((System.Collections.IDictionary)Field("browsers"))[owner]!;
             var view = (BrowserView)host.GetType().GetProperty("View", Instance)!.GetValue(host)!;
-            return (owner, view, tree, main, tables);
+            return new(owner, view, tree, main, tables);
         }
         void Retire(WorkspaceConnection owner)
         {
@@ -310,6 +336,8 @@ internal static class TreeChecks
         Check(a.Visibility == Visibility.Collapsed && b.Visibility == Visibility.Collapsed &&
             pages.Navigation == target && pages.ObjectsScope == scope && Field("selected") == right.Owner,
             "hiding selection does not redirect commands");
+        Check(((Button)Field("collapseAll")).Visibility == Visibility.Collapsed,
+            "active browser alone cannot make an empty projection collapsible");
         box.Text = "Fixture";
         Check(leaf.Visibility == Visibility.Visible && right.Tables.IsExpanded && left.Catalog.IsExpanded,
             "parent hit reveals cached descendants");
@@ -328,6 +356,11 @@ internal static class TreeChecks
             left.Tree.SelectedItem == firstLeaf && box.Text == "t_first" &&
             NavigationRow.GetIsCurrent(firstLeaf) && !NavigationRow.GetIsCurrent(leaf),
             "explicit hit activates its own session with only one current result");
+        right.Tables.IsExpanded = false;
+        right.Tables.IsExpanded = true;
+        Check(right.Tree.SelectedItem == leaf && NavigationRow.GetIsCurrent(firstLeaf) &&
+            !NavigationRow.GetIsCurrent(leaf) && pages.Navigation?.BrowseSessionId == "first" &&
+            replies.Calls == calls, "same-name cached hit stays inactive after collapse and re-expansion");
         var refresh = (Button)Host.Find((DependencyObject)list.Parent, "object_tree.refresh")!;
         replies.Name = "t_changed";
         refresh.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
@@ -356,8 +389,121 @@ internal static class TreeChecks
             "late refresh cannot replace a reconnected browser or its initial expansion");
         Retire(fresh.Owner);
         Retire(left.Owner);
+
         FocusManager.SetFocusedElement(shell, null);
         Console.WriteLine("PASS local search across loaded sessions, clear, switch and reconnect");
+
+        replies.Name = "match_first";
+        replies.FullPage = true;
+        size = new Size((double)shell.FindResource("sidebar_width"), (double)shell.FindResource("workspace_target_height"));
+        left = await Load(a, "first-large");
+        right = await Load(b, "second-large");
+        await CheckProjection(shell, list, box, offline, left, right, replies, size);
+        Retire(right.Owner);
+        Retire(left.Owner);
+    }
+
+    // object_tree.search.box, object_tree.tree.row.expander, object_tree.header.collapse_all,
+    // object_tree.ctx_menu.commands.ddl. Keep both native session trees in one bounded sidebar.
+    private static async Task CheckProjection(MainWindow shell, TreeView list, TextBox box, TreeViewItem offline,
+        SessionTree left, SessionTree right, SearchReplies replies, Size bounds)
+    {
+        object? Field(string name) => typeof(MainWindow).GetField(name, Instance)!.GetValue(shell);
+        var pages = (TabWorkspace)Field("pages")!;
+        var sidebar = (DockPanel)list.Parent;
+        async Task Layout()
+        {
+            sidebar.Measure(bounds);
+            sidebar.Arrange(new Rect(bounds));
+            sidebar.UpdateLayout();
+            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+        }
+        static int Realized(TreeViewItem group) => Enumerable.Range(0, group.Items.Count)
+            .Count(index => group.ItemContainerGenerator.ContainerFromIndex(index) != null);
+        await Layout();
+        int ordinary = Realized(right.Tables);
+        Check(right.Tables.Items.Count == 100 && left.Tables.Items.Count == 100 &&
+            ordinary is > 0 and < 100, "ordinary tree virtualizes a full page");
+        int calls = replies.Calls;
+        box.Text = "match_";
+        await Layout();
+        foreach (var branch in new[] { left.Tables, right.Tables })
+        {
+            branch.BringIntoView();
+            await Layout();
+            var count = Realized(branch);
+            Check(count is > 0 and < 100, $"search realizes a bounded subset ({count}/100)");
+        }
+        var projected = (Realized(left.Tables), Realized(right.Tables));
+        box.Clear();
+        await Layout();
+        Check(Realized(right.Tables) is > 0 and < 100 && Realized(left.Tables) < 100 &&
+            replies.Calls == calls, "clear keeps virtualized trees without additional requests");
+        Console.WriteLine($"PASS virtualized 100-row groups, ordinary {ordinary}, search {projected}, " +
+            $"clear ({Realized(left.Tables)}, {Realized(right.Tables)})");
+
+        var triggers = right.Catalog.Items.OfType<TreeViewItem>().Single(item =>
+            AutomationProperties.GetAutomationId(item) == "object_tree.tree.row.group.triggers");
+        triggers.BringIntoView();
+        await Layout();
+        triggers.IsExpanded = true;
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        while (!triggers.Items.OfType<TreeViewItem>().Any(x => x.Tag is MetadataObject))
+        {
+            timeout.Token.ThrowIfCancellationRequested();
+            await Dispatcher.Yield(DispatcherPriority.Background);
+        }
+        var trigger = (TreeViewItem)triggers.Items[0];
+        trigger.IsSelected = true;
+        box.Text = "match_";
+        await Layout();
+        var activeLeaf = (TreeViewItem)left.Tables.Items[0];
+        ((FrameworkElement)activeLeaf.Header).RaiseEvent(new MouseButtonEventArgs(
+            Mouse.PrimaryDevice, Environment.TickCount, MouseButton.Left) { RoutedEvent = Mouse.PreviewMouseDownEvent });
+        bool OnlyFirst() => pages.Navigation?.BrowseSessionId == "first-large" && right.Tree.SelectedItem == trigger &&
+            NavigationRow.GetIsCurrent(activeLeaf) && !NavigationRow.GetIsCurrent(trigger);
+        Check(OnlyFirst(), "only the active search hit owns the current marker");
+        triggers.IsExpanded = false;
+        triggers.IsExpanded = true;
+        Check(OnlyFirst(), "collapse and re-expand must not mark the cached selection current");
+        var collapse = (Button)Field("collapseAll")!;
+        collapse.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        right.Catalog.IsExpanded = triggers.IsExpanded = left.Catalog.IsExpanded = left.Tables.IsExpanded = true;
+        Check(OnlyFirst(), "collapse all preserves single current result");
+
+        ((FrameworkElement)trigger.Header).RaiseEvent(new MouseButtonEventArgs(
+            Mouse.PrimaryDevice, Environment.TickCount, MouseButton.Right)
+            { RoutedEvent = UIElement.PreviewMouseRightButtonDownEvent });
+        var menu = trigger.ContextMenu!;
+        menu.RaiseEvent(new RoutedEventArgs(ContextMenu.OpenedEvent));
+        menu.Items.OfType<MenuItem>().Single(item => Equals(item.Header, shell.FindResource("object_tree.ctx_menu_view_ddl")))
+            .RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+        await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+        Check(pages.Navigation?.BrowseSessionId == "second-large" && Field("selected") == right.Owner &&
+            replies.Ddl?.Object is { SessionId: "second-large", Name: "match_trigger", Kind: ObjectKind.Trigger },
+            "right-click on cached trigger routes View DDL to its own session");
+
+        box.Text = "Fixture";
+        offline.IsSelected = true;
+        Check(left.Catalog.IsExpanded && right.Catalog.IsExpanded && collapse.Visibility == Visibility.Visible &&
+            collapse.IsEnabled, "loaded matches keep collapse available on a disconnected profile");
+        collapse.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Check(!left.Catalog.IsExpanded && !right.Catalog.IsExpanded && pages.Navigation?.Target.ProfileId ==
+            ((ProfileInfo)offline.Tag).Id, "collapse all affects both visible trees without selecting a session");
+        box.Text = "no-such-result";
+        Check(collapse.Visibility == Visibility.Collapsed, "empty projection has no branches to collapse");
+        box.Text = "Fixture";
+        var snapshot = list.Items.OfType<TreeViewItem>().Where(row => row != offline)
+            .Select(row => (ProfileInfo)row.Tag).ToArray();
+        typeof(MainWindow).GetMethod("ApplyProfileSnapshot", Instance)!.Invoke(shell, [snapshot]);
+        Check(list.SelectedItem == null && pages.Navigation == null && Field("selected") == null,
+            "batch removal cannot silently select a fallback profile");
+        box.Clear();
+        var firstProfile = (TreeViewItem)list.Items[0];
+        firstProfile.IsSelected = true;
+        Check(pages.Navigation?.Target.ProfileId == ((ProfileInfo)firstProfile.Tag).Id &&
+            NavigationRow.GetIsCurrent(firstProfile), "explicit selection after removal restores navigation");
+        Console.WriteLine("PASS cached selection, trigger DDL owner, projected collapse and profile removal");
     }
 
     // object_tree.tree.row.conn / object_tree.tree.row.group: the shell owns two lists.
