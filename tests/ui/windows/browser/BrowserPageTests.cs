@@ -381,6 +381,9 @@ internal static class BrowserControls
         void DoubleClick(int index, int column) => grid.RaiseEvent(new MouseButtonEventArgs(
             Mouse.PrimaryDevice, Environment.TickCount, MouseButton.Left)
             { RoutedEvent = Control.PreviewMouseDoubleClickEvent, Source = Cell(index, column) });
+        // ObjectsPanel is internal to the desktop assembly. Read the mode inherited by the row.
+        var keyboardInput = panel.GetType().GetMethod("GetKeyboardInput", BindingFlags.Public | BindingFlags.Static)!
+            .CreateDelegate<Func<DependencyObject, bool>>();
         void Enter(int index)
         {
             // A detached panel has no HWND. Propagate WPF's focus-within state only along
@@ -393,15 +396,21 @@ internal static class BrowserControls
             change.Invoke(within, [null, cell, null]);
             try
             {
+                Check(!keyboardInput(Row(index)), "right click enters the row in mouse mode");
                 var arrow = new KeyEventArgs(Keyboard.PrimaryDevice, new DetachedSource(), Environment.TickCount, Key.Right)
                     { RoutedEvent = Keyboard.PreviewKeyDownEvent };
                 cell.RaiseEvent(arrow);
                 Check(!arrow.Handled, "preview leaves arrow navigation to the grid");
+                Check(keyboardInput(Row(index)), "arrow enables keyboard input on the focused row");
+                RightClick(index, 1);
+                Check(!keyboardInput(Row(index)) && Row(index).IsKeyboardFocusWithin,
+                    "mouse input resets keyboard mode without moving row focus");
                 var key = new KeyEventArgs(Keyboard.PrimaryDevice, new DetachedSource(), Environment.TickCount, Key.Enter)
                     { RoutedEvent = Keyboard.PreviewKeyDownEvent };
                 cell.RaiseEvent(key);
                 Check(grid.IsKeyboardFocusWithin && Row(index).IsKeyboardFocusWithin && key.Handled,
                     "Enter handled in the focused row");
+                Check(keyboardInput(Row(index)), "handled Enter restores keyboard input on the same row");
             }
             finally { change.Invoke(within, [cell, null, null]); }
         }
@@ -467,7 +476,7 @@ internal static class BrowserControls
         await Scroll(false);
         Check(original.Any(row => row.GetIndex() >= 0) && Row(2).IsSelected && !Row(0).IsSelected &&
             grid.SelectedItems.Count == 1 && replies.Calls == before, "recycled rows restore selection locally");
-        Console.WriteLine("PASS Objects full row, column focus, right click, Enter, double click, filtering and recycling");
+        Console.WriteLine("PASS Objects full row, column focus, keyboard/mouse switching, right click, Enter, double click, filtering and recycling");
     }
 
     // object_tree.tree.row.catalog, object_tree.tree.row.group, object_tree.tree.row.expander,
