@@ -83,7 +83,6 @@ internal static class ShellChecks
         const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
         var type = window.GetType();
         type.GetMethod("ShowWorkspace", flags)!.Invoke(window, null);
-        CheckChrome(window, display);
         var tabs = (TabControl)type.GetField("tabs", flags)!.GetValue(window)!;
         var toolbar = (ToolBar)window.FindName("Commands");
         Button Command(string id) => toolbar.Items.OfType<Button>()
@@ -224,6 +223,26 @@ internal static class ShellChecks
         CheckHint(false);
         QueryHelp(profile.Name, "main");
         Help(Command("shell.toolbar.views"), profile.Name, "main");
+        var panel = (FrameworkElement)((TabItem)tabs.Items[0]).Content;
+        var filter = (TextBox)panel.FindName("Filter");
+        var grid = (DataGrid)panel.FindName("Rows");
+        filter.Text = "t_f";
+        grid.SelectedIndex = 0;
+        var initialTier = display.Preferences.Tier;
+        foreach (var tier in new[] { "compact", "comfortable", "large", initialTier })
+        {
+            if (!display.TrySetTier(tier))
+            {
+                Console.WriteLine($"BLOCKED {tier} due to available work area");
+                continue;
+            }
+            CheckHint(false);
+            if (filter.Text != "t_f" || grid.SelectedItem?.ToString()?.Contains("t_first") != true ||
+                tree.SelectedItem != tables)
+                throw new InvalidOperationException("Lost filtered selection across density change");
+        }
+        filter.Clear();
+        Console.WriteLine("PASS filtered Objects and same-target selection across available densities");
         if (pages.CaptureTarget().Target?.Database != null)
             throw new InvalidOperationException("Presentation changed query binding");
         if (!Command("shell.toolbar.views").IsEnabled || Command("shell.toolbar.functions").IsEnabled)
@@ -237,10 +256,9 @@ internal static class ShellChecks
         void ConstrainToolbar(double width)
         {
             toolbar.MaxWidth = width;
-            var root = (FrameworkElement)window.Content;
-            root.Measure(size);
-            root.Arrange(new Rect(size));
-            root.UpdateLayout();
+            toolbar.Measure(size);
+            toolbar.Arrange(new Rect(toolbar.DesiredSize));
+            toolbar.UpdateLayout();
         }
         var activeCategory = Command("shell.toolbar.views");
         ConstrainToolbar(Command("shell.toolbar.connect").DesiredSize.Width + create.DesiredSize.Width);
@@ -553,5 +571,7 @@ internal static class ShellChecks
         RejectDraft();
         Retire(postgres);
         Console.WriteLine("PASS catalog, schema, duplicate aliases, confirmation cancel/revalidation and reported session loss");
+        // Arrange the entire shell last. Detached Inspector tests above own their visibility lifecycle.
+        CheckChrome(window, display);
     }
 }

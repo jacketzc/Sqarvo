@@ -61,6 +61,8 @@ public partial class MainWindow
         collapseAll.Visibility = NavigationBrowser() == null ? Visibility.Collapsed : Visibility.Visible;
         collapseAll.IsEnabled = navigationMore.IsEnabled;
         var targets = CaptureToolbarTargets();
+        // Never leave the overflow menu open with a previous target's actions.
+        if (Commands.IsOverflowOpen && targets != displayedTargets) Commands.IsOverflowOpen = false;
         var browser = targets.Browser;
         var available = targets.Available && targets.Objects != null ? browser?.AvailableKinds.ToHashSet() : null;
         var browseTarget = targets.Objects == null ? null : TargetText(targets.Objects);

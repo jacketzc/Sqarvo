@@ -214,6 +214,7 @@
                         <ControlTemplate TargetType="ToolBar">
                             <DockPanel Background="Transparent">
                                 <ToggleButton x:Name="MoreCategories" DockPanel.Dock="Right" Visibility="Collapsed"
+                                              ClickMode="Press" MinHeight="{DynamicResource toolbar_button_height}"
                                               Template="{StaticResource CommandFace}" Background="Transparent" BorderBrush="Transparent" BorderThickness="1"
                                               Width="{DynamicResource toolbar_button_height}" Content="{DynamicResource tree.more}"
                                               IsChecked="{Binding IsOverflowOpen, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}"
