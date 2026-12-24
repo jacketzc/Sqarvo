@@ -121,7 +121,7 @@ evidence = "tests/ui/linux/test_04_tree.py::test_navigation_pointer_and_filter�
 
 [[component]]
 id = "object_tree.tree.row.expander"
-platform_notes.windows = "独立的原生 ToggleButton 绑定 IsExpanded，使用 tree_arrow_box 和 navigation_arrow_icon 对应的 tree.collapsed / tree.expanded。叶行保留对齐位置，箭头不占 Tab 顺序。"
+platform_notes.windows = "独立的原生 ToggleButton 绑定 IsExpanded，使用 tree_arrow_box 和 navigation_arrow_icon 对应的 tree.collapsed / tree.expanded。叶行保留对齐位置，箭头不占 Tab 顺序。收起父节点时保留子项选择，阻止 WPF 临时选中父项触发导航、预览或重读。"
 parent = "object_tree.tree.row"
 display_name = "行首箭头"
 kind = "control"
@@ -343,7 +343,7 @@ evidence = "test_04_tree.py::test_navigation_pointer_and_filter：在导航容�
 
 [[component]]
 id = "object_tree.search.box"
-platform_notes.windows = "原生 TextBox 在空值时显示用途提示，有词时提供可聚焦的清空按钮。清空与 Esc 都保留输入焦点，恢复已加载树的本地筛选结果。"
+platform_notes.windows = "原生 TextBox 在空值时显示用途提示，有词时提供可聚焦的清空按钮。点击清空或在输入框、清空按钮上按 Esc，焦点均回到输入框并恢复已加载树。"
 parent = "object_tree.search"
 display_name = "搜索输入框"
 kind = "control"
@@ -746,6 +746,7 @@ evidence = "tests/ui/linux/test_04_tree.py::test_navigation_pointer_and_filter�
 
 [[component]]
 id = "object_tree.header.collapse_all"
+platform_notes.windows = "BrowserView.CollapseAll 仅收起已加载分支，保留树选择、预览对象和 Objects 的范围与筛选。搜索期间全部折叠后，清空搜索恢复搜索前的展开状态。"
 parent = "object_tree.header"
 display_name = "全部折叠"
 kind = "control"

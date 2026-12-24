@@ -179,7 +179,7 @@ evidence = "test_49_saved_queries.py 验证选中查询后可从更多对象操�
 
 [[component]]
 id = "objects_page.filter"
-platform_notes.windows = "原生 TextBox 显示本地化用途提示，非空时可用清空按钮或 Esc 恢复当前范围已加载的行，焦点回到检索框。"
+platform_notes.windows = "原生 TextBox 显示本地化用途提示。点击清空或在检索框、清空按钮上按 Esc，恢复当前范围已加载的行，焦点回到检索框。"
 parent = "objects_page"
 display_name = "Objects 检索框"
 kind = "control"

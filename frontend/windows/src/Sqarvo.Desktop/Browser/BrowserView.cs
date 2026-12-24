@@ -176,20 +176,12 @@ public sealed partial class BrowserView : IDisposable
             if (sender == panel) await ReadObjectsAsync();
             else await RefreshTreeAsync();
         }
-        else if (panel.Filter.IsKeyboardFocusWithin || search.IsKeyboardFocusWithin)
+        else if (e.Key == Key.Down && panel.Filter.IsKeyboardFocusWithin && panel.Rows.Items.Count != 0)
         {
-            if (e.Key == Key.Escape)
-            {
-                (sender == panel ? panel.Filter : search).Clear();
-                e.Handled = true;
-            }
-            else if (e.Key == Key.Down && sender == panel && panel.Rows.Items.Count != 0)
-            {
-                panel.Rows.SelectedIndex = 0;
-                panel.Rows.CurrentCell = new(panel.Rows.Items[0], panel.Rows.Columns[1]);
-                panel.Rows.Focus();
-                e.Handled = true;
-            }
+            panel.Rows.SelectedIndex = 0;
+            panel.Rows.CurrentCell = new(panel.Rows.Items[0], panel.Rows.Columns[1]);
+            panel.Rows.Focus();
+            e.Handled = true;
         }
         else if (e.Key == Key.Enter && panel.Rows.IsKeyboardFocusWithin &&
             (e.OriginalSource == panel.Rows || ItemsControl.ContainerFromElement(panel.Rows,

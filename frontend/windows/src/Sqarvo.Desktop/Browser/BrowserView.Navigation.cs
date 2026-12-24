@@ -37,7 +37,49 @@ public sealed partial class BrowserView
     private readonly Dictionary<ItemsControl, BrowserPage> levels = [];
     private readonly TextBlock searchStatus = new() { Visibility = Visibility.Collapsed, TextWrapping = TextWrapping.Wrap };
     private bool replacing;
+    private bool collapsing;
     private bool WithSchemas => driver is "postgresql" or "sqlserver";
+
+    private sealed class NavigationItem(BrowserView browser) : TreeViewItem
+    {
+        internal bool? ExpandedBeforeSearch { get; set; }
+
+        protected override void OnPropertyChanged(DependencyPropertyChangedEventArgs e)
+        {
+            // WPF promotes the selected descendant to its parent during the IsExpanded
+            // callback, before Collapsed is raised. Guard both that change and its reversal.
+            if (e.Property != IsExpandedProperty || (bool)e.NewValue || browser.collapsing ||
+                browser.tree.SelectedItem is not TreeViewItem selected || selected == this)
+            {
+                base.OnPropertyChanged(e);
+                return;
+            }
+            browser.collapsing = true;
+            try
+            {
+                base.OnPropertyChanged(e);
+                if (browser.tree.SelectedItem == this) selected.IsSelected = true;
+            }
+            finally { browser.collapsing = false; }
+        }
+    }
+
+    /// <summary>Collapse loaded branches without navigating or loading children.</summary>
+    public void CollapseAll()
+    {
+        tree.Dispatcher.VerifyAccess();
+        if (!disposed) Collapse(tree);
+
+        static void Collapse(ItemsControl owner)
+        {
+            foreach (var branch in owner.Items.OfType<NavigationItem>())
+            {
+                if (!branch.HasItems) continue;
+                Collapse(branch);
+                branch.IsExpanded = false;
+            }
+        }
+    }
 
     private FrameworkElement BuildNavigation()
     {
@@ -68,8 +110,8 @@ public sealed partial class BrowserView
         search.SetResourceReference(FrameworkElement.ToolTipProperty, "object_tree.search_placeholder");
         search.SetResourceReference(FrameworkElement.StyleProperty, "BrowserSearch");
         search.SetResourceReference(FrameworkElement.MarginProperty, "gap_xs_end");
-        search.AddHandler(Button.ClickEvent, new RoutedEventHandler(ClearSearch));
-        panel.Filter.AddHandler(Button.ClickEvent, new RoutedEventHandler(ClearSearch));
+        RegisterClear(search);
+        RegisterClear(panel.Filter);
         search.TextChanged += (_, _) => ApplySearch();
         bar.Children.Add(search);
         AutomationProperties.SetAutomationId(searchStatus, "object_tree.search.status");
@@ -84,6 +126,7 @@ public sealed partial class BrowserView
         ScrollViewer.SetHorizontalScrollBarVisibility(tree, ScrollBarVisibility.Disabled);
         tree.SelectedItemChanged += async (_, e) =>
         {
+            if (collapsing) { e.Handled = true; return; }
             if (disposed || replacing) return;
             if (e.NewValue is not TreeViewItem item) { Select(null); return; }
             Select(item.Tag as MetadataObject);
@@ -96,12 +139,25 @@ public sealed partial class BrowserView
         return root;
     }
 
-    private void ClearSearch(object sender, RoutedEventArgs e)
+    private void RegisterClear(TextBox box)
     {
-        if (disposed || sender is not TextBox box || e.OriginalSource is not Button { Name: "Clear" }) return;
-        e.Handled = true;
-        box.Clear();
-        box.Focus();
+        box.AddHandler(Button.ClickEvent, new RoutedEventHandler((_, e) =>
+        {
+            if (e.OriginalSource is Button { Name: "Clear" }) Clear(e);
+        }));
+        box.PreviewKeyDown += (_, e) =>
+        {
+            if (e.Key == Key.Escape && Keyboard.Modifiers == ModifierKeys.None) Clear(e);
+        };
+
+        void Clear(RoutedEventArgs e)
+        {
+            if (disposed) return;
+            e.Handled = true;
+            // Move focus before clearing the text hides the button.
+            if (!box.Focus()) FocusManager.SetFocusedElement(FocusManager.GetFocusScope(box), box);
+            box.Clear();
+        }
     }
 
     private Task ActivateScopeAsync(TreeViewItem item)
@@ -287,7 +343,8 @@ public sealed partial class BrowserView
             panel.TryFindResource("font_weight_heading") is double weight)
             label.FontWeight = FontWeight.FromOpenTypeWeight((int)weight);
         header.Children.Add(label);
-        var row = new TreeViewItem { Header = header, Tag = tag, HorizontalContentAlignment = HorizontalAlignment.Stretch };
+        var row = new NavigationItem(this) { Header = header, Tag = tag };
+        row.SetResourceReference(FrameworkElement.StyleProperty, typeof(TreeViewItem));
         AutomationProperties.SetAutomationId(row, "object_tree.tree.row." + suffix);
         AutomationProperties.SetName(row, name);
         // Activate the entire header on press, even when already selected. A release may
@@ -369,6 +426,15 @@ public sealed partial class BrowserView
         var matched = false;
         foreach (TreeViewItem item in owner.Items)
         {
+            if (item is NavigationItem branch && branch.HasItems)
+            {
+                if (search.Text.Length != 0) branch.ExpandedBeforeSearch ??= branch.IsExpanded;
+                else if (branch.ExpandedBeforeSearch is bool expanded)
+                {
+                    branch.ExpandedBeforeSearch = null;
+                    branch.IsExpanded = expanded;
+                }
+            }
             if (item.Tag == null)
             {
                 matched |= item.Visibility == Visibility.Visible;

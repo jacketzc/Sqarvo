@@ -14,10 +14,11 @@ using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
+using System.Windows.Media;
 using System.Windows.Threading;
 using Sqarvo.Desktop.Display;
 
-// object_tree.tree.row, object_tree.tree.row.expander, object_tree.tree.row.group,
+// object_tree.tree.row, object_tree.tree.row.expander, object_tree.tree.row.group, object_tree.header.collapse_all,
 // object_tree.search.box, objects_page.filter, objects_page.table, objects_page.status.
 // Reuse the inspection fixture's in-memory CallInvoker. No Window, service or SQL analysis.
 internal static class BrowserControls
@@ -36,7 +37,7 @@ internal static class BrowserControls
         _ = test.ContinueWith(_ => frame.Continue = false, TaskScheduler.Default);
         Dispatcher.PushFrame(frame);
         test.GetAwaiter().GetResult();
-        Console.WriteLine("PASS browser controls: scope, toolbar, selection, local clear, retirement");
+        Console.WriteLine("PASS browser controls: scope, toolbar, collapse, selection, clear focus, retirement");
     }
 
     private static async Task Run(MetadataReader reader, DisplayService display, Host fixture)
@@ -54,6 +55,7 @@ internal static class BrowserControls
         await browser.ActivateKindAsync(MetadataKind.Function);
         Check(changes == 1 && activations == 0, "unsupported kind");
         var host = new DockPanel();
+        FocusManager.SetIsFocusScope(host, true);
         host.Children.Add(browser.Navigation);
         host.Children.Add(browser.Objects);
         var size = (Size)Application.Current.FindResource("layout_reference_window");
@@ -68,8 +70,9 @@ internal static class BrowserControls
         Check(!catalog.IsExpanded && activations == 0 && changes == 1, "collapse only");
         toggle.IsChecked = true;
         Check(catalog.IsExpanded && activations == 0 && changes == 1, "expand only");
-        ((FrameworkElement)tables.Header).RaiseEvent(new MouseButtonEventArgs(
+        static void Press(TreeViewItem item) => ((FrameworkElement)item.Header).RaiseEvent(new MouseButtonEventArgs(
             Mouse.PrimaryDevice, Environment.TickCount, MouseButton.Left) { RoutedEvent = Mouse.PreviewMouseDownEvent });
+        Press(tables);
         Check(tables.IsSelected && activations == 1 && changes == 1, "press current category");
         await browser.ActivateKindAsync(MetadataKind.View);
         var rows = (DataGrid)browser.Objects.FindName("Rows");
@@ -85,7 +88,7 @@ internal static class BrowserControls
         Check(rows.Items.Count == 0, "filtered");
         await browser.ActivateKindAsync(MetadataKind.View);
         Check(filter.Text == "missing" && changes == 2 && activations == 3, "reactivation");
-        Clear(filter);
+        Clear(filter, escape: false);
         Check(rows.Items.Count == 1, "restore loaded objects");
         var search = ((DockPanel)browser.Navigation).Children.OfType<DockPanel>().Single()
             .Children.OfType<TextBox>().Single();
@@ -95,9 +98,68 @@ internal static class BrowserControls
         display.SetTheme("light");
         host.Measure(size);
         host.Arrange(new Rect(size));
-        Clear(search);
+        Clear(search, escape: false);
         Check(views.Visibility == Visibility.Visible && tables.IsSelected && changes == 2, "restore tree");
         Check(Calls() == before, "filter, clear and reactivation must be local");
+
+        Press(views);
+        filter.Text = "v_f";
+        rows.SelectedIndex = 0;
+        var preview = rows.SelectedItem;
+        Check(views.IsSelected && tree.SelectedItem == views && preview != null, "selected filtered Views");
+        int previews = 0, navigationChanges = 0;
+        browser.SelectionChanged += _ => previews++;
+        browser.Navigation.AddHandler(TreeView.SelectedItemChangedEvent,
+            new RoutedPropertyChangedEventHandler<object>((_, _) => navigationChanges++));
+        var active = activations;
+        void CheckPreserved(string step)
+        {
+            Check(views.IsSelected && tree.SelectedItem == views && !catalog.IsSelected &&
+                browser.ActiveKind == MetadataKind.View && filter.Text == "v_f" && rows.SelectedItem == preview &&
+                navigationChanges == 0 && previews == 0 && changes == 2 && activations == active &&
+                Calls() == before, step);
+        }
+        toggle.SetCurrentValue(ToggleButton.IsCheckedProperty, false);
+        await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+        Check(!catalog.IsExpanded, "collapsed main");
+        CheckPreserved("collapse main with selected Views");
+        toggle.SetCurrentValue(ToggleButton.IsCheckedProperty, true);
+        await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+        Check(catalog.IsExpanded, "expanded main");
+        CheckPreserved("reopen main with selected Views");
+        views.IsExpanded = true;
+        while (!views.Items.OfType<TreeViewItem>().Any(item => item.Tag is MetadataObject))
+            await Task.Delay(5, timeout.Token);
+        before = Calls();
+        search.Text = "Views";
+        browser.CollapseAll();
+        Check(!catalog.IsExpanded && !views.IsExpanded, "collapse filtered branches");
+        CheckPreserved("filtered collapse all");
+        search.Clear();
+        Check(catalog.IsExpanded && views.IsExpanded, "restore ordinary expansion after search");
+        browser.CollapseAll();
+        browser.CollapseAll();
+        Check(!catalog.IsExpanded && !views.IsExpanded, "collapse all loaded branches");
+        CheckPreserved("repeat collapse all");
+        catalog.IsExpanded = true;
+        CheckPreserved("reopen after collapse all");
+        filter.Text = "missing";
+        Clear(filter, escape: true);
+        Check(rows.Items.Count == 1, "restore loaded objects after Escape");
+        search.Text = "Views";
+        Clear(search, escape: true);
+        Check(tables.Visibility == Visibility.Visible && views.IsSelected, "restore tree after Escape");
+        Check(Calls() == before, "clear must be local");
+        previews = 0;
+        views.IsExpanded = true;
+        var leaf = views.Items.OfType<TreeViewItem>().Single(item => item.Tag is MetadataObject);
+        leaf.IsSelected = true;
+        Check(tree.SelectedItem == leaf && navigationChanges == 1 && previews == 1, "explicit object selection");
+        browser.CollapseAll();
+        catalog.IsExpanded = views.IsExpanded = true;
+        await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+        Check(tree.SelectedItem == leaf && leaf.IsSelected && navigationChanges == 1 && previews == 1 &&
+            activations == active && Calls() == before, "nested selection survives collapse all");
         await browser.ActivateKindAsync(MetadataKind.Table);
         var late = browser.ActivateKindAsync(MetadataKind.View);
         await browser.ActivateKindAsync(MetadataKind.Table);
@@ -106,19 +168,39 @@ internal static class BrowserControls
         await browser.LoadAsync(timeout.Token);
         Check(browser.ActiveKind == MetadataKind.Table && changes == 5, "same scope refresh");
         browser.Dispose();
+        browser.CollapseAll();
         await browser.ActivateKindAsync(MetadataKind.View);
         Check(changes == 6 && browser.ActiveKind == null && !browser.AvailableKinds.Any(), "retired");
     }
 
-    private static void Clear(TextBox box)
+    // KeyEventArgs requires a source. Keep the routed event and logical focus in the detached tree.
+    private sealed class DetachedSource : PresentationSource
+    {
+        public override Visual RootVisual { get; set; } = null!;
+        public override bool IsDisposed => false;
+        protected override CompositionTarget GetCompositionTargetCore() => null!;
+    }
+
+    private static void Clear(TextBox box, bool escape)
     {
         box.ApplyTemplate();
         var button = (Button)box.Template.FindName("Clear", box);
         Check(button.Visibility == Visibility.Visible && AutomationProperties.GetName(button).Length != 0 &&
             AutomationProperties.GetAutomationId(button) == AutomationProperties.GetAutomationId(box) + ".clear",
             "named clear");
-        button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        var scope = FocusManager.GetFocusScope(box);
+        FocusManager.SetFocusedElement(scope, button);
+        Check(FocusManager.GetFocusedElement(scope) == button, "clear button logical focus");
+        if (escape)
+        {
+            var key = new KeyEventArgs(Keyboard.PrimaryDevice, new DetachedSource(), Environment.TickCount, Key.Escape)
+                { RoutedEvent = Keyboard.PreviewKeyDownEvent };
+            button.RaiseEvent(key);
+            Check(key.Handled, "Escape from clear button");
+        }
+        else button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         Check(box.Text == "" && button.Visibility == Visibility.Collapsed, "clear");
+        Check(FocusManager.GetFocusedElement(scope) == box, "focus returns to input");
     }
 
     private static void Check(bool result, string step)
