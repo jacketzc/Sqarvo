@@ -127,6 +127,8 @@ internal sealed class SavedConnection
 {
     private readonly ConnectionProfile profile;
     internal string Id => profile.ProfileId;
+    internal string StoredName => profile.Name;
+    internal string Alias => profile.DisplayName;
     internal ulong Revision => profile.Revision;
     internal ConnectionDraft Draft { get; }
     internal bool HasCredential => profile.Params.CredentialRef.Length != 0;

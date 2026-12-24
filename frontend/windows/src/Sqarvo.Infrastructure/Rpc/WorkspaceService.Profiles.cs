@@ -33,6 +33,12 @@ public sealed class ProfileInfo
     public ProfileFields Fields => ProfileFields.From(Source.Draft);
     public string Name => string.IsNullOrWhiteSpace(Source.Draft.Name) ? Source.Draft.DefaultName : Source.Draft.Name;
     public bool HasCredential => Source.HasCredential;
+
+    /// <summary>Match only the saved names and the label currently shown in navigation.</summary>
+    public bool MatchesName(string term) =>
+        Source.StoredName.Contains(term, StringComparison.OrdinalIgnoreCase) ||
+        Source.Alias.Contains(term, StringComparison.OrdinalIgnoreCase) ||
+        Name.Contains(term, StringComparison.OrdinalIgnoreCase);
 }
 
 public sealed class ProfileEditor : IAsyncDisposable

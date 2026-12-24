@@ -83,13 +83,15 @@ internal static class TreeChecks
         var bar = order.Single(row => Host.Find(row, "object_tree.search.box") != null);
         Check(order.IndexOf(header) < order.IndexOf(bar) && order.IndexOf(bar) < order.IndexOf(list),
             "navigation heading then fixed search then saved connections");
-        TreeViewItem Add(string name, string? id = null)
+        TreeViewItem Add(string name, string? id = null, string storedName = "fixture.sqlite",
+            ConnectionParams? server = null)
         {
             id ??= Guid.NewGuid().ToString();
             var saved = typeof(ProfileInfo).Assembly.GetType("Sqarvo.Infrastructure.Connections.SavedConnection", true)!;
             var raw = Activator.CreateInstance(saved, Instance | BindingFlags.Public, null,
-                [new ConnectionProfile { ProfileId = id, Name = "fixture.sqlite", DisplayName = name, Revision = 1,
-                    FilePath = "fixture.sqlite", Params = new ConnectionParams { DriverId = "sqlite", Host = "fixture.sqlite" } }], null);
+                [new ConnectionProfile { ProfileId = id, Name = storedName, DisplayName = name, Revision = 1,
+                    FilePath = server == null ? "fixture.sqlite" : "",
+                    Params = server ?? new ConnectionParams { DriverId = "sqlite", Host = "fixture.sqlite" } }], null);
             Invoke("AddProfile", Activator.CreateInstance(typeof(ProfileInfo), Instance, null, [raw], null)!);
             return list.Items.OfType<TreeViewItem>().Single(i => AutomationProperties.GetAutomationId(i) == "profile." + id);
         }
@@ -152,7 +154,24 @@ internal static class TreeChecks
         Invoke("SetOnline", firstId, true);
         Check(AutomationProperties.GetItemStatus(first) == display.Text("object_tree.badge_connected"), "online status");
         await ReturnFocusToConnection(shell, list, first);
-        await LocalSearch(shell, list, first, distinct, search);
+        var aliased = Add("Fixture 西区", storedName: "Archive-North");
+        await LocalSearch(shell, list, aliased, distinct, search);
+        var fallback = Add("", storedName: "");
+        search.Text = "fixture.sqlite";
+        Check(AutomationProperties.GetName(fallback) == "fixture.sqlite" && fallback.Visibility == Visibility.Visible &&
+            aliased.Visibility == Visibility.Collapsed, "only the visible fallback label exposes a file name");
+        search.Clear();
+        var server = Add("Warehouse", storedName: "Reporting", server: new ConnectionParams
+        {
+            DriverId = "mysql", Host = "private.invalid", Username = "hidden-account", Database = "hidden-db",
+            CredentialRef = "sqarvo:conn/" + Guid.NewGuid()
+        });
+        foreach (var hidden in new[] { "private.invalid", "hidden-account", "hidden-db", "sqarvo:conn/" })
+        {
+            search.Text = hidden;
+            Check(server.Visibility == Visibility.Collapsed, "hidden connection fields are not searchable");
+        }
+        search.Clear();
         Invoke("SetOnline", firstId, false);
         Check(AutomationProperties.GetItemStatus(first) == display.Text("object_tree.badge_disconnected"), "offline status");
         // ObserveAsync clears the two dictionaries and the list together on service loss.
@@ -260,6 +279,24 @@ internal static class TreeChecks
         var scope = pages.ObjectsScope;
         int calls = replies.Calls;
         FocusManager.SetFocusedElement(shell, box);
+        // object_tree.search.box: the inactive profile has distinct stored and visible
+        // names. Its file name is neither, and filtering must not activate it.
+        foreach (var name in new[] { "  ARCHIVE-north ", "西区" })
+        {
+            box.Text = name;
+            Check(a.Visibility == Visibility.Visible && b.Visibility == Visibility.Collapsed &&
+                left.Catalog.IsExpanded && Host.Find(a, "object_tree.tree") == left.Tree,
+                "stored name and GUI alias each reveal the same loaded branch");
+            Check(replies.Calls == calls && Field("selected") == right.Owner && list.SelectedItem == b &&
+                pages.Navigation == target && pages.ObjectsScope == scope, "name search preserves active session without RPC");
+            box.Clear();
+            Check(replies.Calls == calls && Field("selected") == right.Owner && list.SelectedItem == b &&
+                pages.Navigation == target && pages.ObjectsScope == scope && right.Tree.SelectedItem == leaf &&
+                !left.Catalog.IsExpanded && !right.Tables.IsExpanded, "clearing a name restores both trees without RPC");
+        }
+        box.Text = "fixture.sqlite";
+        Check(a.Visibility == Visibility.Collapsed && b.Visibility == Visibility.Visible,
+            "file name matches only when it is a profile name");
         box.Text = "  T_FIRST ";
         list.Measure(size);
         list.Arrange(new Rect(size));

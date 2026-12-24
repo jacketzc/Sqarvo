@@ -3,7 +3,6 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using Sqarvo.Core.Layout;
 using Sqarvo.Desktop.Browser;
-using Sqarvo.Infrastructure.Rpc;
 
 namespace Sqarvo.Desktop.Views;
 
@@ -58,18 +57,6 @@ public partial class MainWindow
         }
     }
 
-    private static bool Matches(ProfileInfo profile, string term)
-    {
-        var fields = profile.Fields;
-        // ProfileInfo.Name prefers the alias. Also match ConnectionDraft.DefaultName
-        // without including the directory or any connection credentials.
-        var name = fields.Driver == "sqlite" ? System.IO.Path.GetFileName(fields.Path) :
-            $"{fields.Username}@{fields.Host}" + (fields.Database == "" ? "" : "/" + fields.Database);
-        return profile.Name.Contains(term, StringComparison.OrdinalIgnoreCase) ||
-            fields.Alias.Contains(term, StringComparison.OrdinalIgnoreCase) ||
-            name.Contains(term, StringComparison.OrdinalIgnoreCase);
-    }
-
     // Keep the real browser trees and their identity-bound commands. While filtering,
     // each is hosted under its own profile instead of the single active explorer slot.
     private void ProjectSearch()
@@ -96,7 +83,7 @@ public partial class MainWindow
             foreach (ProfileItem row in connections.Items)
             {
                 var profile = row.Profile;
-                bool own = searching && Matches(profile, term);
+                bool own = searching && profile.MatchesName(term);
                 var view = active.TryGetValue(profile.Id, out var connection) &&
                     browsers.TryGetValue(connection, out var host) ? host.View : null;
                 view?.FilterLoaded(term, own);
