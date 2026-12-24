@@ -94,9 +94,25 @@ internal static class BrowserControls
         Check(rows.Items.Count == 1, "restore loaded objects");
         var search = ((DockPanel)browser.Navigation).Children.OfType<DockPanel>().Single()
             .Children.OfType<TextBox>().Single();
+        // object_tree.search.box: let the native IME see Escape before treating it as clear.
+        search.Text = "中文";
+        var composition = new TextComposition(InputManager.Current, search, "", TextCompositionAutoComplete.Off);
+        void Compose(RoutedEvent phase) => search.RaiseEvent(new TextCompositionEventArgs(
+            Keyboard.PrimaryDevice, composition) { RoutedEvent = phase });
+        Compose(TextCompositionManager.PreviewTextInputStartEvent);
+        Compose(TextCompositionManager.PreviewTextInputUpdateEvent);
+        var imeEscape = new KeyEventArgs(Keyboard.PrimaryDevice, new DetachedSource(), Environment.TickCount, Key.Escape)
+            { RoutedEvent = Keyboard.PreviewKeyDownEvent };
+        search.RaiseEvent(imeEscape);
+        Check(!imeEscape.Handled && search.Text == "中文", "IME cancellation keeps committed text");
+        Compose(TextCompositionManager.PreviewTextInputEvent);
+        Clear(search, escape: true);
         search.Text = "Tables";
         Check(views.Visibility == Visibility.Collapsed, "tree filter");
         display.SetLanguage("zh");
+        search.Text = display.Text("shell.kind_views");
+        Check(views.Visibility == Visibility.Visible && tables.Visibility == Visibility.Collapsed,
+            "search follows localized group names");
         display.SetTheme("light");
         host.Measure(size);
         host.Arrange(new Rect(size));

@@ -27,6 +27,8 @@ public partial class MainWindow : Window
         this.display = display;
         this.settings = settings;
         InitializeComponent();
+        ShowNavigation();
+        Panes.Arranged += (frame, _) => StartupInset.Width = new GridLength(frame.Navigation);
         // Translated captions are shared strings without WPF access-key markers.
         AccessKeyManager.Register("F", FileMenu);
         AccessKeyManager.Register("V", ViewMenu);

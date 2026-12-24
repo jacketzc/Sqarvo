@@ -14,8 +14,7 @@ public sealed partial class BrowserView : IDisposable
     private readonly string driver;
     private readonly ObjectsPanel panel = new();
     private readonly TreeView tree = new();
-    private readonly TextBox search = new();
-    private readonly Button reload = new();
+    private readonly NavigationSearch? localSearch;
     private ObservableCollection<ObjectRow> visible = [];
     private BrowserPage? objects;
     private Scope? current;
@@ -59,8 +58,11 @@ public sealed partial class BrowserView : IDisposable
         return BrowseAsync(scope);
     }
 
-    public BrowserView(MetadataReader reader, string driverId)
+    public BrowserView(MetadataReader reader, string driverId) : this(reader, driverId, standalone: true) { }
+
+    internal BrowserView(MetadataReader reader, string driverId, bool standalone)
     {
+        if (standalone) localSearch = new NavigationSearch();
         ArgumentNullException.ThrowIfNull(reader);
         ArgumentException.ThrowIfNullOrWhiteSpace(driverId);
         this.reader = reader;
@@ -185,10 +187,11 @@ public sealed partial class BrowserView : IDisposable
 
     private async void Keys(object sender, KeyEventArgs e)
     {
-        if (disposed) return;
-        if (e.Key == Key.F && Keyboard.Modifiers is ModifierKeys.Control or (ModifierKeys.Control | ModifierKeys.Shift))
+        if (disposed || localSearch?.Composing == true) return;
+        if (localSearch != null && e.Key == Key.F &&
+            Keyboard.Modifiers is ModifierKeys.Control or (ModifierKeys.Control | ModifierKeys.Shift))
         {
-            var box = Keyboard.Modifiers.HasFlag(ModifierKeys.Shift) ? panel.Filter : search;
+            var box = Keyboard.Modifiers.HasFlag(ModifierKeys.Shift) ? panel.Filter : localSearch.Box;
             box.Focus();
             box.SelectAll();
             e.Handled = true;
@@ -375,6 +378,8 @@ public sealed partial class BrowserView : IDisposable
         if (disposed) return;
         tree.Dispatcher.VerifyAccess();
         disposed = true;
+        NavigationRequested = null;
+        ProjectionChanged = null;
         objects?.Dispose();
         ReleaseTree(tree);
         Navigation.IsEnabled = panel.IsEnabled = false;

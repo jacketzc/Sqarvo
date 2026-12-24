@@ -58,7 +58,10 @@ public partial class MainWindow
 
     private void UpdateToolbar()
     {
-        navigationMore.IsEnabled = !closing && !editing && !offline;
+        navigationMore.IsEnabled = !closing && !editing && !offline && pages.Backend != null;
+        search.Refresh.IsEnabled = !editing && NavigationBrowser() is { SessionUnavailable: false };
+        search.Refresh.SetResourceReference(ToolTipProperty, search.Refresh.IsEnabled
+            ? "object_tree.ctx_menu_refresh_connection" : "object_tree.target_connection_required");
         collapseAll.Visibility = NavigationBrowser() == null ? Visibility.Collapsed : Visibility.Visible;
         collapseAll.IsEnabled = navigationMore.IsEnabled;
         var targets = CaptureToolbarTargets();

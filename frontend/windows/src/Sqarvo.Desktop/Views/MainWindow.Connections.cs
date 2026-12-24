@@ -53,12 +53,17 @@ public partial class MainWindow
         return button;
     }
 
-    private void ShowWorkspace()
+    private void ShowNavigation()
     {
         var navigation = new DockPanel();
+        navigation.Resources.MergedDictionaries.Add(new ResourceDictionary
+        {
+            Source = new Uri("/Sqarvo;component/Browser/BrowserStyles.xaml", UriKind.Relative)
+        });
         var heading = new DockPanel();
-        heading.SetResourceReference(MinHeightProperty, "icon_button_height");
-        heading.SetResourceReference(MarginProperty, "gap_xs_all");
+        heading.SetResourceReference(MinHeightProperty, "navigation_header_height");
+        heading.SetResourceReference(MarginProperty, "gap_sm_horizontal");
+        AutomationProperties.SetAutomationId(heading, "object_tree.header");
         var refresh = new MenuItem();
         AutomationProperties.SetAutomationId(refresh, "connections.refresh");
         refresh.SetResourceReference(HeaderedItemsControl.HeaderProperty, "object_tree.ctx_menu_refresh_objects");
@@ -71,7 +76,12 @@ public partial class MainWindow
             Items = { ClearSelectionItem(), refresh }
         };
         navigationMore.Click += (_, _) => navigationMore.ContextMenu.IsOpen = true;
-        collapseAll.Click += (_, _) => NavigationBrowser()?.CollapseAll();
+        collapseAll.Click += (_, _) =>
+        {
+            if (searching)
+                foreach (var host in browsers.Values) host.View.CollapseAll();
+            else NavigationBrowser()?.CollapseAll();
+        };
         foreach (var button in new[] { navigationMore, collapseAll })
         {
             DockPanel.SetDock(button, Dock.Right);
@@ -84,8 +94,8 @@ public partial class MainWindow
         title.TextWrapping = TextWrapping.NoWrap;
         title.TextTrimming = TextTrimming.CharacterEllipsis;
         title.VerticalAlignment = VerticalAlignment.Center;
-        title.SetResourceReference(MarginProperty, "gap_sm_horizontal");
-        title.SetResourceReference(FontWeightProperty, "font_weight_cell_weight");
+        title.Margin = default;
+        title.SetResourceReference(FontWeightProperty, "font_weight_ui_weight");
         heading.Children.Add(title);
         DockPanel.SetDock(heading, Dock.Top);
         navigation.Children.Add(heading);
@@ -93,10 +103,8 @@ public partial class MainWindow
         AutomationProperties.SetLiveSetting(connectionMessage, AutomationLiveSetting.Polite);
         // Keep transient feedback inside the existing header, above the saved profiles.
         heading.Children.Add(connectionMessage);
-        connections.Resources.MergedDictionaries.Add(new ResourceDictionary
-        {
-            Source = new Uri("/Sqarvo;component/Browser/BrowserStyles.xaml", UriKind.Relative)
-        });
+        MountSearch(navigation);
+        VirtualizingPanel.SetIsVirtualizing(connections, true);
         ((INotifyCollectionChanged)connections.Items).CollectionChanged += ProfileRowsChanged;
         connections.SetResourceReference(AutomationProperties.NameProperty, "object_tree.connections");
         AutomationProperties.SetAutomationId(connections, "object_tree.connections");
@@ -108,6 +116,10 @@ public partial class MainWindow
         navigation.Children.Add(connections);
         navigation.Children.Add(explorer);
         Panes.Navigation.Content = navigation;
+    }
+
+    private void ShowWorkspace()
+    {
         AutomationProperties.SetAutomationId(objects, "objects.page");
         objects.SetResourceReference(HeaderedContentControl.HeaderProperty, "tab.objects");
         objects.ToolTip = "Objects";
@@ -176,13 +188,22 @@ public partial class MainWindow
         var snapshot = await service!.ProfilesAsync(Token);
         if (closing) return;
         var ids = snapshot.Select(p => p.Id).ToHashSet(StringComparer.Ordinal);
-        foreach (var old in profiles.Values.ToArray())
+        // The snapshot is applied synchronously. Reproject once after the batch, so
+        // intermediate removals do not disable the editor and take away focus.
+        updatingSearch = true;
+        try
         {
-            if (active.ContainsKey(old.Id)) continue;
-            if (!ids.Contains(old.Id)) RemoveProfile(old);
+            foreach (var old in profiles.Values.ToArray())
+                if (!active.ContainsKey(old.Id) && !ids.Contains(old.Id)) RemoveProfile(old);
+            foreach (var profile in snapshot)
+                if (!active.ContainsKey(profile.Id) && profiles.GetValueOrDefault(profile.Id)?.Revision != profile.Revision)
+                    AddProfile(profile);
         }
-        foreach (var profile in snapshot)
-            if (!active.ContainsKey(profile.Id)) AddProfile(profile);
+        finally
+        {
+            updatingSearch = false;
+            ProjectSearch();
+        }
     }
 
     private void RemoveProfile(ProfileInfo profile)
@@ -202,6 +223,7 @@ public partial class MainWindow
         {
             profileNames.Clear();
             foreach (ProfileItem row in connections.Items) Index(row);
+            ProjectSearch();
             return;
         }
         if (change.OldItems != null)
@@ -214,6 +236,7 @@ public partial class MainWindow
             }
         if (change.NewItems != null)
             foreach (ProfileItem row in change.NewItems) Index(row);
+        ProjectSearch();
 
         void Index(ProfileItem row)
         {
@@ -230,6 +253,18 @@ public partial class MainWindow
         private string? identity;
 
         public ProfileInfo Profile => (ProfileInfo)Tag;
+
+        // The result is the session's native tree, with its own selection and input routing.
+        protected override bool IsItemItsOwnContainerOverride(object item) =>
+            item is DockPanel || base.IsItemItsOwnContainerOverride(item);
+
+        internal void ShowResults(FrameworkElement? navigation)
+        {
+            if (Items.Count != 0 && Items[0] == navigation) return;
+            if (Items.Count != 0) Items.Clear();
+            if (navigation != null) Items.Add(navigation);
+            IsExpanded = navigation != null;
+        }
 
         public void Describe(bool duplicate)
         {
@@ -328,7 +363,10 @@ public partial class MainWindow
         item.SetResourceReference(TemplateProperty, "ProfileRow");
         item.MouseLeave += (_, _) => item.DismissHint();
         item.Unloaded += (_, _) => item.DismissHint();
-        item.Unselected += (_, _) => SetProfileHighlight(item, false);
+        item.Unselected += (_, e) =>
+        {
+            if (e.OriginalSource == item) SetProfileHighlight(item, false);
+        };
         item.SetResourceReference(AutomationProperties.ItemStatusProperty, "object_tree.badge_disconnected");
         AutomationProperties.SetName(item, profile.Name);
         AutomationProperties.SetAutomationId(item, "profile." + profile.Id);
@@ -376,9 +414,13 @@ public partial class MainWindow
         };
         item.Selected += (_, e) =>
         {
-            if (e.OriginalSource != item) return;
+            if (e.OriginalSource != item || updatingSearch || closing || offline) return;
             SetProfileHighlight(item, true);
-            if (active.TryGetValue(profile.Id, out var connection)) Activate(connection);
+            if (active.TryGetValue(profile.Id, out var connection))
+            {
+                if (selected != connection || pages.Navigation == null) Activate(connection);
+                else SetProfileHighlight(item, !browsers[connection].TreeSelection);
+            }
             else SelectDisconnected(profile);
         };
         nodes.Add(profile.Id, item);

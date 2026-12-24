@@ -342,13 +342,25 @@ internal static class ShellChecks
         ((Button)type.GetField("collapseAll", flags)!.GetValue(window)!).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         if (catalog.IsExpanded || !tables.IsSelected) throw new InvalidOperationException("Collapse navigation");
         CheckHint(false);
-        var search = ((DockPanel)navigation.Content).Children.OfType<DockPanel>().Single().Children.OfType<TextBox>().Single();
+        // object_tree.search.box, object_tree.search.status, objects_page.filter
+        var sidebar = (ContentControl)((FrameworkElement)window.FindName("Panes")).FindName("Navigation");
+        var search = (TextBox)Host.Find(sidebar, "object_tree.search.box")!;
+        var status = (TextBlock)Host.Find(sidebar, "object_tree.search.status")!;
+        if (Host.Find(navigation, "object_tree.search.box") != null)
+            throw new InvalidOperationException("Browser duplicated the workspace search");
+        filter.Text = "v_f";
         search.Text = "no-match";
         display.SetLanguage("zh");
+        if (status.Text != display.Text("object_tree.search_local_empty") || filter.Text != "v_f" ||
+            Host.Find(sidebar, "object_tree.search.box") != search || !tables.IsSelected)
+            throw new InvalidOperationException("Local search changed Objects, selection or search ownership");
         CheckHint(false);
         QueryHelp(profile.Name, "main");
         display.SetLanguage("en");
         search.Clear();
+        filter.Clear();
+        if (catalog.IsExpanded || tree != NavigationTree() || !tables.IsSelected || status.Visibility != Visibility.Collapsed)
+            throw new InvalidOperationException("Clearing search lost the collapsed tree or selection");
         catalog.IsExpanded = tables.IsExpanded = true;
         for (int n = 0; n < 100 && !tables.Items.OfType<TreeViewItem>().Any(i => i.Tag is MetadataObject); n++)
             await Task.Delay(10);

@@ -8,6 +8,8 @@ using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
+using Grpc.Core;
+using Grpc.Core.Interceptors;
 using Sqarvo.Core.Workspace;
 using Sqarvo.Desktop.Browser;
 using Sqarvo.Desktop.Display;
@@ -68,14 +70,25 @@ internal static class TreeChecks
         var shell = new MainWindow(display, null);
         void Invoke(string method, params object[] args) =>
             typeof(MainWindow).GetMethod(method, Instance)!.Invoke(shell, args);
-        Invoke("ShowWorkspace");
         var list = (TreeView)typeof(MainWindow).GetField("connections", Instance)!.GetValue(shell)!;
+        // object_tree.header, object_tree.search.box, object_tree.search.status, object_tree.tree.row.conn
+        var sidebar = (DockPanel)list.Parent;
+        var search = Host.Find(sidebar, "object_tree.search.box") as TextBox;
+        Check(search != null && !search.IsEnabled && !string.IsNullOrEmpty(AutomationProperties.GetName(search)) &&
+            search.ToolTip != null, "search remains present with no profiles");
+        Invoke("ShowWorkspace");
+        Check(Host.Find(sidebar, "object_tree.search.box") == search, "workspace retains the startup editor");
+        var order = sidebar.Children.OfType<FrameworkElement>().ToList();
+        var header = order.Single(row => Host.Find(row, "object_tree.header.more") != null);
+        var bar = order.Single(row => Host.Find(row, "object_tree.search.box") != null);
+        Check(order.IndexOf(header) < order.IndexOf(bar) && order.IndexOf(bar) < order.IndexOf(list),
+            "navigation heading then fixed search then saved connections");
         TreeViewItem Add(string name, string? id = null)
         {
             id ??= Guid.NewGuid().ToString();
             var saved = typeof(ProfileInfo).Assembly.GetType("Sqarvo.Infrastructure.Connections.SavedConnection", true)!;
             var raw = Activator.CreateInstance(saved, Instance | BindingFlags.Public, null,
-                [new ConnectionProfile { ProfileId = id, DisplayName = name, Revision = 1,
+                [new ConnectionProfile { ProfileId = id, Name = "fixture.sqlite", DisplayName = name, Revision = 1,
                     FilePath = "fixture.sqlite", Params = new ConnectionParams { DriverId = "sqlite", Host = "fixture.sqlite" } }], null);
             Invoke("AddProfile", Activator.CreateInstance(typeof(ProfileInfo), Instance, null, [raw], null)!);
             return list.Items.OfType<TreeViewItem>().Single(i => AutomationProperties.GetAutomationId(i) == "profile." + id);
@@ -97,6 +110,11 @@ internal static class TreeChecks
         Arrange(500);
         Check(first.ToolTip == null, "widen removes tooltip");
         var twin = Add("Fixture");
+        Check(search!.IsEnabled, "disconnected profiles are searchable");
+        search.Text = " 中文 ";
+        Check(first.Visibility == Visibility.Collapsed && twin.Visibility == Visibility.Collapsed,
+            "filter disconnected profiles");
+        search.Clear();
         Arrange(500);
         foreach (var item in new[] { first, twin })
         {
@@ -109,6 +127,12 @@ internal static class TreeChecks
         twin.IsSelected = true;
         Check(!first.IsSelected && twin.IsSelected, "switch profile");
         var renamed = Add("中文连接" + new string('x', 200), ((ProfileInfo)twin.Tag).Id);
+        search.Text = "中文";
+        Check(first.Visibility == Visibility.Collapsed && renamed.Visibility == Visibility.Visible,
+            "Chinese alias matches without connecting");
+        search.Text = "FIXTURE.sqlite";
+        Check(renamed.Visibility == Visibility.Visible, "profile name remains searchable behind an alias");
+        search.Clear();
         Arrange(500);
         string firstId = ((ProfileInfo)first.Tag).Id;
         Check(first.ToolTip == null && !AutomationProperties.GetHelpText(first).Contains(firstId), "rename duplicate");
@@ -128,16 +152,175 @@ internal static class TreeChecks
         Invoke("SetOnline", firstId, true);
         Check(AutomationProperties.GetItemStatus(first) == display.Text("object_tree.badge_connected"), "online status");
         await ReturnFocusToConnection(shell, list, first);
+        await LocalSearch(shell, list, first, distinct, search);
         Invoke("SetOnline", firstId, false);
         Check(AutomationProperties.GetItemStatus(first) == display.Text("object_tree.badge_disconnected"), "offline status");
         // ObserveAsync clears the two dictionaries and the list together on service loss.
         foreach (var field in new[] { "profiles", "nodes" })
             ((System.Collections.IDictionary)typeof(MainWindow).GetField(field, Instance)!.GetValue(shell)!).Clear();
         list.Items.Clear();
+        Check(!search.IsEnabled && Host.Find(sidebar, "object_tree.search.box") == search, "offline search state");
         var restored = Add("Fixture", firstId);
         Arrange(500);
         Check(restored.ToolTip == null && AutomationProperties.GetHelpText(restored) == "",
             "service reset does not leave a duplicate");
+    }
+
+    // Reuse Host's replies with separate physical identities. Never call a real channel.
+    private sealed class SearchReplies : Interceptor
+    {
+        internal int Calls;
+        internal string Name = "t_first";
+        internal string? LastSession;
+        internal TaskCompletionSource? PendingRoot;
+        internal TaskCompletionSource? Release;
+        public override AsyncUnaryCall<TResponse> AsyncUnaryCall<TRequest, TResponse>(TRequest request,
+            ClientInterceptorContext<TRequest, TResponse> context, AsyncUnaryCallContinuation<TRequest, TResponse> next)
+        {
+            async Task<TResponse> Reply()
+            {
+                if (request is ListNodesRequest nodes)
+                {
+                    LastSession = nodes.Parent.SessionId;
+                    if (nodes.Parent.Name == "" && PendingRoot != null)
+                    {
+                        PendingRoot.TrySetResult();
+                        await Release!.Task;
+                    }
+                }
+                Interlocked.Increment(ref Calls);
+                using var call = next(request, context);
+                var response = await call.ResponseAsync;
+                if (request is ListNodesRequest query && response is ListNodesResponse page)
+                {
+                    foreach (var node in page.Nodes)
+                    {
+                        node.Reference.SessionId = query.Parent.SessionId;
+                        if (node.Reference.Name == "t_first") node.Reference.Name = node.DisplayName = Name;
+                    }
+                }
+                return response;
+            }
+            return new(Reply(), Task.FromResult(new Metadata()), () => Status.DefaultSuccess, () => new(), () => { });
+        }
+    }
+
+    // object_tree.search.box, object_tree.search.status, object_tree.tree, object_tree.tree.row.group
+    private static async Task LocalSearch(MainWindow shell, TreeView list, TreeViewItem a, TreeViewItem b, TextBox box)
+    {
+        object Field(string name) => typeof(MainWindow).GetField(name, Instance)!.GetValue(shell)!;
+        object Make(Type type, params object?[] args) =>
+            Activator.CreateInstance(type, Instance | BindingFlags.Public, null, args, null)!;
+        var pages = (TabWorkspace)Field("pages");
+        var active = (System.Collections.IDictionary)Field("active");
+        var explorer = (ContentControl)Field("explorer");
+        var replies = new SearchReplies();
+        var size = (Size)shell.FindResource("layout_reference_window");
+        async Task<(WorkspaceConnection Owner, BrowserView View, TreeView Tree, TreeViewItem Catalog, TreeViewItem Tables)> Load(
+            TreeViewItem row, string id)
+        {
+            var info = (ProfileInfo)row.Tag;
+            var session = Make(typeof(ProfileInfo).Assembly.GetType("Sqarvo.Infrastructure.Connections.ConnectionSession", true)!,
+                null, typeof(ProfileInfo).GetProperty("Source", Instance)!.GetValue(info),
+                new ConnectResponse { ConnectionId = id + "-connection", SessionId = id });
+            var reader = Make(typeof(MetadataReader), new Host().Intercept(replies), id);
+            var owner = (WorkspaceConnection)Make(typeof(WorkspaceConnection), info, session, reader);
+            var registration = pages.RegisterBrowseSession(pages.Backend!.Value,
+                new(owner.ConnectionId, owner.SessionId)) ?? throw new InvalidOperationException("browse registration");
+            ((System.Collections.IDictionary)Field("registrations")).Add(owner, registration);
+            active.Add(info.Id, owner);
+            await (Task)typeof(MainWindow).GetMethod("CreateBrowserAsync", Instance)!.Invoke(shell, [owner])!;
+            var tree = (TreeView)(Host.Find(row, "object_tree.tree") ?? Host.Find(explorer, "object_tree.tree")!);
+            tree.Measure(size);
+            tree.Arrange(new Rect(size));
+            var main = tree.Items.OfType<TreeViewItem>().Single();
+            var tables = main.Items.OfType<TreeViewItem>().First();
+            tables.IsExpanded = true;
+            while (!tables.Items.OfType<TreeViewItem>().Any(x => x.Tag is MetadataObject)) await Dispatcher.Yield();
+            var host = ((System.Collections.IDictionary)Field("browsers"))[owner]!;
+            var view = (BrowserView)host.GetType().GetProperty("View", Instance)!.GetValue(host)!;
+            return (owner, view, tree, main, tables);
+        }
+        void Retire(WorkspaceConnection owner)
+        {
+            active.Remove(owner.Profile.Id);
+            typeof(MainWindow).GetMethod("RetireBrowser", Instance)!.Invoke(shell, [owner]);
+            var registration = pages.FindBrowseSession(pages.Backend!.Value, owner.SessionId)!;
+            ((System.Collections.IDictionary)Field("registrations")).Remove(owner);
+            Check(pages.ConfirmBrowseReleased(registration), "release synthetic session");
+        }
+        var left = await Load(a, "first");
+        ((TreeViewItem)left.Tables.Items[0]).IsSelected = true;
+        left.Catalog.IsExpanded = false;
+        var right = await Load(b, "second");
+        var leaf = (TreeViewItem)right.Tables.Items[0];
+        leaf.IsSelected = true;
+        right.Tables.IsExpanded = false;
+        var target = pages.Navigation;
+        var scope = pages.ObjectsScope;
+        int calls = replies.Calls;
+        FocusManager.SetFocusedElement(shell, box);
+        box.Text = "  T_FIRST ";
+        list.Measure(size);
+        list.Arrange(new Rect(size));
+        Check(Host.Find(a, "object_tree.tree") == left.Tree && Host.Find(b, "object_tree.tree") == right.Tree &&
+            a.IsAncestorOf(left.Tree) && b.IsAncestorOf(right.Tree) &&
+            a.Visibility == Visibility.Visible && b.Visibility == Visibility.Visible &&
+            left.Catalog.IsExpanded && right.Tables.IsExpanded && leaf.Visibility == Visibility.Visible &&
+            ((MetadataObject)((TreeViewItem)left.Tables.Items[0]).Tag).SessionId == "first" &&
+            ((MetadataObject)leaf.Tag).SessionId == "second", "simultaneous loaded results under their own profiles");
+        box.Text = "missing";
+        Check(a.Visibility == Visibility.Collapsed && b.Visibility == Visibility.Collapsed &&
+            pages.Navigation == target && pages.ObjectsScope == scope && Field("selected") == right.Owner,
+            "hiding selection does not redirect commands");
+        box.Text = "Fixture";
+        Check(leaf.Visibility == Visibility.Visible && right.Tables.IsExpanded && left.Catalog.IsExpanded,
+            "parent hit reveals cached descendants");
+        box.Clear();
+        explorer.Measure(size);
+        explorer.Arrange(new Rect(size));
+        Check(!left.Catalog.IsExpanded && !right.Tables.IsExpanded && right.Tree.SelectedItem == leaf &&
+            pages.Navigation == target && pages.ObjectsScope == scope && list.SelectedItem == b &&
+            Host.Find(explorer, "object_tree.tree") == right.Tree && replies.Calls == calls &&
+            FocusManager.GetFocusedElement(shell) == box, "clear restores selection, focus and expansion without RPC");
+        box.Text = "t_first";
+        var firstLeaf = (TreeViewItem)left.Tables.Items[0];
+        ((FrameworkElement)firstLeaf.Header).RaiseEvent(new MouseButtonEventArgs(
+            Mouse.PrimaryDevice, Environment.TickCount, MouseButton.Left) { RoutedEvent = Mouse.PreviewMouseDownEvent });
+        Check(Field("selected") == left.Owner && pages.Navigation?.BrowseSessionId == "first" &&
+            left.Tree.SelectedItem == firstLeaf && box.Text == "t_first" &&
+            NavigationRow.GetIsCurrent(firstLeaf) && !NavigationRow.GetIsCurrent(leaf),
+            "explicit hit activates its own session with only one current result");
+        var refresh = (Button)Host.Find((DependencyObject)list.Parent, "object_tree.refresh")!;
+        replies.Name = "t_changed";
+        refresh.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        while (!left.Tables.Items.OfType<TreeViewItem>().Any(x => x.Tag is MetadataObject { Name: "t_changed" }))
+            await Dispatcher.Yield();
+        Check(replies.LastSession == "first" && a.Visibility == Visibility.Collapsed && b.Visibility == Visibility.Visible &&
+            Field("selected") == left.Owner, "refresh affects current connection without switching to a visible hit");
+        replies.PendingRoot = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        replies.Release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var late = right.View.LoadAsync(default);
+        await replies.PendingRoot.Task;
+        replies.PendingRoot = null;
+        Retire(right.Owner);
+        Check(Host.Find(b, "object_tree.tree") == null && b.Visibility == Visibility.Collapsed,
+            "retired hits removed");
+        replies.Name = "t_fresh";
+        var fresh = await Load(b, "replacement");
+        replies.Release.SetResult();
+        await late;
+        Check(b.Visibility == Visibility.Collapsed && box.Text == "t_first", "reconnect cannot reuse stale hits");
+        box.Text = "t_fresh";
+        Check(a.Visibility == Visibility.Collapsed && Host.Find(b, "object_tree.tree") == fresh.Tree,
+            "replacement owns new results");
+        box.Clear();
+        Check(fresh.Catalog.IsExpanded && Host.Find(explorer, "object_tree.tree") == fresh.Tree,
+            "late refresh cannot replace a reconnected browser or its initial expansion");
+        Retire(fresh.Owner);
+        Retire(left.Owner);
+        FocusManager.SetFocusedElement(shell, null);
+        Console.WriteLine("PASS local search across loaded sessions, clear, switch and reconnect");
     }
 
     // object_tree.tree.row.conn / object_tree.tree.row.group: the shell owns two lists.

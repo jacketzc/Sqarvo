@@ -36,8 +36,6 @@ public sealed partial class BrowserView
 {
     private readonly Dictionary<ItemsControl, BrowserPage> levels = [];
     private long connectionRefresh;
-    private readonly TextBlock searchStatus = new() { Visibility = Visibility.Collapsed,
-        TextTrimming = TextTrimming.CharacterEllipsis };
     private bool replacing;
     private bool pressingHeader;
     private bool collapsing;
@@ -47,6 +45,15 @@ public sealed partial class BrowserView
     private bool WithSchemas => driver is "postgresql" or "sqlserver";
 
     internal event Action? GroupCountsChanged;
+
+    // Cached selection remains per session. Only the active session owns the
+    // current-row marker when multiple trees are mounted in the search results.
+    internal void SetNavigationCurrent(bool current)
+    {
+        if (tree.SelectedItem is not NavigationItem row) return;
+        if (current) row.ClearValue(NavigationRow.IsCurrentProperty);
+        else NavigationRow.SetIsCurrent(row, false);
+    }
 
     // Mirror TreePanel::group_counts. Only loaded tree groups are evidence, never
     // filtered Objects rows, unopened groups or a same-named catalog in another session.
@@ -121,36 +128,14 @@ public sealed partial class BrowserView
         root.SetResourceReference(FrameworkElement.LanguageProperty, "display.language");
         root.SetResourceReference(TextBlock.ForegroundProperty, "display.foreground");
         AutomationProperties.SetAutomationId(root, "object_tree");
-        var bar = new DockPanel();
-        bar.SetResourceReference(FrameworkElement.MarginProperty, "gap_xs_all");
-        DockPanel.SetDock(bar, Dock.Top);
-        root.Children.Add(bar);
-        AutomationProperties.SetAutomationId(reload, "object_tree.refresh");
-        reload.SetResourceReference(ContentControl.ContentProperty, "action.refresh");
-        reload.SetResourceReference(FrameworkElement.WidthProperty, "icon_button_width");
-        reload.SetResourceReference(FrameworkElement.HeightProperty, "icon_button_height");
-        reload.MinWidth = reload.MinHeight = 0;
-        reload.Padding = default;
-        reload.VerticalAlignment = VerticalAlignment.Center;
-        reload.SetResourceReference(AutomationProperties.NameProperty, "object_tree.ctx_menu_refresh_connection");
-        reload.SetResourceReference(FrameworkElement.ToolTipProperty, "object_tree.ctx_menu_refresh_connection");
-        reload.Click += async (_, _) => await LoadAsync(default);
-        DockPanel.SetDock(reload, Dock.Right);
-        bar.Children.Add(reload);
-        AutomationProperties.SetAutomationId(search, "object_tree.search.box");
-        search.SetResourceReference(AutomationProperties.NameProperty, "object_tree.search_placeholder");
-        search.SetResourceReference(FrameworkElement.ToolTipProperty, "object_tree.search_placeholder");
-        search.SetResourceReference(FrameworkElement.StyleProperty, "BrowserSearch");
-        search.SetResourceReference(FrameworkElement.MarginProperty, "gap_xs_end");
-        RegisterClear(search);
-        RegisterClear(panel.Filter);
-        search.TextChanged += (_, _) => ApplySearch();
-        bar.Children.Add(search);
-        AutomationProperties.SetAutomationId(searchStatus, "object_tree.search.status");
-        searchStatus.SetResourceReference(TextBlock.FontSizeProperty, "font_status");
-        AutomationProperties.SetLiveSetting(searchStatus, AutomationLiveSetting.Polite);
-        DockPanel.SetDock(searchStatus, Dock.Bottom);
-        root.Children.Add(searchStatus);
+        if (localSearch != null)
+        {
+            localSearch.Mount(root);
+            localSearch.Refresh.Click += async (_, _) => { if (!disposed) await LoadAsync(default); };
+            localSearch.Box.TextChanged += (_, _) => FilterLoaded(localSearch.Box.Text.Trim(), false);
+        }
+        NavigationSearch.RegisterClear(panel.Filter);
+        VirtualizingPanel.SetIsVirtualizing(tree, true);
         AutomationProperties.SetAutomationId(tree, "object_tree.tree");
         tree.SetResourceReference(AutomationProperties.NameProperty, "object_tree.tree_name");
         tree.SetResourceReference(Control.FontSizeProperty, "font_ui");
@@ -159,6 +144,7 @@ public sealed partial class BrowserView
         ScrollViewer.SetHorizontalScrollBarVisibility(tree, ScrollBarVisibility.Disabled);
         tree.SelectedItemChanged += async (_, e) =>
         {
+            if (e.OldValue is NavigationItem previous) previous.ClearValue(NavigationRow.IsCurrentProperty);
             if (collapsing || replacing) { e.Handled = true; return; }
             if (disposed) return;
             if (e.NewValue is not NavigationItem item)
@@ -172,6 +158,7 @@ public sealed partial class BrowserView
             navigationTag = item.Tag;
             NavigationUnavailable = false;
             if (pressingHeader) return;
+            NavigationRequested?.Invoke();
             Select(item.Tag as MetadataObject);
             if (!Keyboard.IsKeyDown(Key.Up) && !Keyboard.IsKeyDown(Key.Down) &&
                 !Keyboard.IsKeyDown(Key.Left) && !Keyboard.IsKeyDown(Key.Right) &&
@@ -182,31 +169,11 @@ public sealed partial class BrowserView
         return root;
     }
 
-    private void RegisterClear(TextBox box)
-    {
-        box.AddHandler(Button.ClickEvent, new RoutedEventHandler((_, e) =>
-        {
-            if (e.OriginalSource is Button { Name: "Clear" }) Clear(e);
-        }));
-        box.PreviewKeyDown += (_, e) =>
-        {
-            if (e.Key == Key.Escape && Keyboard.Modifiers == ModifierKeys.None) Clear(e);
-        };
-
-        void Clear(RoutedEventArgs e)
-        {
-            if (disposed) return;
-            e.Handled = true;
-            // Move focus before clearing the text hides the button.
-            if (!box.Focus()) FocusManager.SetFocusedElement(FocusManager.GetFocusScope(box), box);
-            box.Clear();
-        }
-    }
-
     private Task ActivateRowAsync(NavigationItem item)
     {
         if (disposed || replacing || tree.SelectedItem != item) return Task.CompletedTask;
         // Re-activating the current row does not raise SelectedItemChanged.
+        NavigationRequested?.Invoke();
         Select(item.Tag as MetadataObject);
         return ActivateScopeAsync(item);
     }
@@ -251,7 +218,7 @@ public sealed partial class BrowserView
         }
     }
 
-    private Task RefreshTreeAsync()
+    internal Task RefreshTreeAsync()
     {
         var item = tree.SelectedItem as TreeViewItem;
         if (item?.Tag is MetadataObject leaf && Command(leaf.Kind) != null)
@@ -269,12 +236,12 @@ public sealed partial class BrowserView
         var oldCount = page.Nodes.Count;
         var task = more ? page.ContinueAsync() : page.RefreshAsync(ct);
         RenderNote(owner, page);
-        if (search.Text.Length != 0) ApplySearch();
+        if (term.Length != 0) ApplySearch();
         if (!await task || disposed || !levels.TryGetValue(owner, out var active) || active != page) return;
         if (page.Error != null)
         {
             RenderNote(owner, page);
-            if (search.Text.Length != 0) ApplySearch();
+            if (term.Length != 0) ApplySearch();
             return;
         }
 
@@ -342,6 +309,8 @@ public sealed partial class BrowserView
         {
             if (previous == null)
             {
+                if (chosen is NavigationItem { ExpandedBeforeSearch: not null } initial)
+                    initial.ExpandedBeforeSearch = true;
                 chosen.IsExpanded = true;
                 await BrowseAsync(new(parent, MetadataKind.Table), ct);
             }
@@ -513,14 +482,26 @@ public sealed partial class BrowserView
         owner.Items.Add(note);
     }
 
+    private string term = "";
+    private bool profileMatch;
+    internal event Action? ProjectionChanged;
+    internal event Action? NavigationRequested;
+    internal (bool Visible, bool Matched) Projection { get; private set; }
+
+    internal void FilterLoaded(string query, bool inherited)
+    {
+        if (disposed || term == query && profileMatch == inherited) return;
+        term = query;
+        profileMatch = inherited;
+        ApplySearch();
+    }
+
     private void ApplySearch()
     {
-        var term = search.Text.Trim();
-        var result = FilterTree(tree, term, false);
-        searchStatus.Visibility = term.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
-        var key = result.Matched ? "object_tree.search_local_scope" : "object_tree.search_local_empty";
-        searchStatus.SetResourceReference(TextBlock.TextProperty, key);
-        searchStatus.SetResourceReference(FrameworkElement.ToolTipProperty, key);
+        if (disposed) return;
+        Projection = FilterTree(tree, term, profileMatch);
+        localSearch?.Report(term.Length != 0, Projection.Matched);
+        ProjectionChanged?.Invoke();
     }
 
     private (bool Visible, bool Matched) FilterTree(ItemsControl owner, string term, bool ancestor)

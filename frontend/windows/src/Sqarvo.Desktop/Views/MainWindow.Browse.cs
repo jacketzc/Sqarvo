@@ -15,6 +15,7 @@ public partial class MainWindow
         internal BrowserView View => view;
         internal InspectorView Inspector => inspector;
         internal bool TreeSelection => View.NavigationReference != null;
+        internal RoutedPropertyChangedEventHandler<object>? NavigationChanged { get; set; }
         internal MetadataObject? Selection { get; set; }
         internal void ShowSelection(bool preview = false)
         {
@@ -31,6 +32,9 @@ public partial class MainWindow
 
         public void Dispose()
         {
+            if (NavigationChanged != null)
+                view.Navigation.RemoveHandler(TreeView.SelectedItemChangedEvent, NavigationChanged);
+            NavigationChanged = null;
             view.Dispose();
             inspector.Dispose();
         }
@@ -44,7 +48,7 @@ public partial class MainWindow
     private async Task CreateBrowserAsync(WorkspaceConnection connection)
     {
         var profile = connection.Profile;
-        var view = new BrowserView(connection.Metadata, profile.Fields.Driver);
+        var view = new BrowserView(connection.Metadata, profile.Fields.Driver, standalone: false);
         var inspector = new InspectorView(connection.Metadata, profile.Fields.Driver);
         inspector.ConnectionName = profile.Name;
         var host = new BrowserHost(view, inspector);
@@ -52,16 +56,23 @@ public partial class MainWindow
         view.GroupCountsChanged += host.UpdateCounts;
         view.TargetAvailabilityChanged += UpdateToolbar;
         inspector.SessionLost += view.ReportSessionLost;
-        view.Navigation.AddHandler(TreeView.SelectedItemChangedEvent,
-            new RoutedPropertyChangedEventHandler<object>((_, _) =>
-            {
-                if (closing || connection != selected) return;
-                if (host.TreeSelection) pages.Navigation = new(Target(profile), connection.SessionId);
-                UpdateToolbar();
-                if (nodes.TryGetValue(profile.Id, out var row))
-                    SetProfileHighlight(row, row.IsSelected && !host.TreeSelection);
-            }));
+        host.NavigationChanged = (_, _) =>
+        {
+            if (closing || updatingSearch || connection != selected) return;
+            if (host.TreeSelection) pages.Navigation = new(Target(profile), connection.SessionId);
+            UpdateToolbar();
+            if (nodes.TryGetValue(profile.Id, out var row))
+                SetProfileHighlight(row, row.IsSelected && !host.TreeSelection);
+        };
+        view.Navigation.AddHandler(TreeView.SelectedItemChangedEvent, host.NavigationChanged);
         browsers.Add(connection, host);
+        view.ProjectionChanged += ProjectSearch;
+        view.NavigationRequested += () =>
+        {
+            if (searching && !updatingSearch && selected != connection && !closing && !offline &&
+                active.GetValueOrDefault(profile.Id) == connection)
+                Activate(connection);
+        };
         view.ScopeActivated += () =>
         {
             if (!closing && selected == connection) tabs.SelectedItem = objects;
@@ -105,6 +116,7 @@ public partial class MainWindow
         objects.Content = LabelFor("objects_page.empty_body_startup");
         Panes.Inspector.Content = Panes.EmptyInspector;
         tabs.SelectedItem = objects;
+        if (searching) ProjectSearch();
     }
 
     private void Activate(WorkspaceConnection connection)
@@ -113,7 +125,7 @@ public partial class MainWindow
         if (selected != null && selected != connection) browsers[selected].Inspector.SetVisible(false);
         selected = connection;
         pages.Navigation = pages.ObjectsScope = new(Target(connection.Profile), connection.SessionId);
-        explorer.Content = host.View.Navigation;
+        if (!searching) explorer.Content = host.View.Navigation;
         objects.Content = host.View.Objects;
         Panes.Inspector.Content = host.Inspector;
         tabs.SelectedItem = objects;
@@ -122,6 +134,7 @@ public partial class MainWindow
         UpdateToolbar();
         host.Inspector.SetVisible(Panes.InspectorVisible);
         host.ShowSelection();
+        if (searching) ProjectSearch();
     }
 
     private void RetireBrowser(WorkspaceConnection connection)
@@ -130,5 +143,6 @@ public partial class MainWindow
         if (selected == connection) SelectDisconnected(connection.Profile);
         browsers.Remove(connection);
         host.Dispose();
+        ProjectSearch();
     }
 }
