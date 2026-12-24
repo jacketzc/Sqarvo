@@ -51,6 +51,8 @@ public partial class MainWindow
         var view = new BrowserView(connection.Metadata, profile.Fields.Driver, standalone: false);
         var inspector = new InspectorView(connection.Metadata, profile.Fields.Driver);
         inspector.ConnectionName = profile.Name;
+        inspector.ResolveComment = view.LoadedComment;
+        view.CommentChanged += inspector.UpdateComment;
         var host = new BrowserHost(view, inspector);
         view.KindChanged += UpdateToolbar;
         view.GroupCountsChanged += host.UpdateCounts;

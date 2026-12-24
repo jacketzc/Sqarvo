@@ -478,7 +478,7 @@ internal static class ShellChecks
         Retire(twin);
 
         // object_tree, objects_page.scope, inspector.header, inspector.empty, shell.toolbar.target.
-        var sqliteRpc = new Host { EmptyTemp = true };
+        var sqliteRpc = new Host { EmptyTemp = true, TableComment = "Local fixture comment" };
         var sqlite = Synthetic("SQLite selection", "fixture", metadata:
             (MetadataReader)Make(typeof(MetadataReader), sqliteRpc, "fixture"));
         await Browse(sqlite);
@@ -533,10 +533,30 @@ internal static class ShellChecks
         var firstTable = mainTables.Items.OfType<TreeViewItem>().Single(i => i.Tag is MetadataObject { Name: "t_first" });
         firstTable.IsSelected = true;
         CheckScope(firstTable, "main", "t_first");
+        var sqliteSession = sqliteInspector.GetType().GetField("session", flags)!.GetValue(sqliteInspector)!;
+        await (Task)sqliteSession.GetType().GetMethod("SetVisibleAsync", flags)!.Invoke(sqliteSession, [true])!;
+        var basic = (Expander)sqliteInspector.FindName("Basic");
+        if (basic.Visibility != Visibility.Visible || basic.Content is not Grid facts ||
+            !facts.Children.OfType<TextBox>().Any(box => box.Text == sqliteRpc.TableComment &&
+                AutomationProperties.GetLabeledBy(box) is TextBlock label && label.Text == display.Text("inspector.fact_comment")))
+            throw new InvalidOperationException("Current object comment not available in Inspector");
+        sqliteRpc.TableComment = "   ";
+        var sqliteView = (BrowserView)BrowserPart(sqlite, "View");
+        await sqliteView.LoadAsync(default);
+        if (basic.Visibility != Visibility.Collapsed)
+            throw new InvalidOperationException("Blank comment retained after reloading the same object");
+        sqliteRpc.TableComment = "Updated fixture";
+        await sqliteView.LoadAsync(default);
+        if (basic.Content is not Grid refreshedFacts || !refreshedFacts.Children.OfType<TextBox>().Any(t => t.Text == sqliteRpc.TableComment))
+            throw new InvalidOperationException("Inspector did not follow the current object metadata");
+        firstTable = mainTables.Items.OfType<TreeViewItem>().Single(i => i.Tag is MetadataObject { Name: "t_first" });
         temp.IsExpanded = true;
         CheckScope(firstTable, "main", "t_first");
         temp.IsSelected = true;
         CheckScope(temp, "temp", "temp");
+        if (basic.Visibility != Visibility.Collapsed)
+            throw new InvalidOperationException("Previous object comment leaked into catalog");
+        Console.WriteLine("PASS loaded table comment limited to the selected object");
         string? sqlitePrompt = null;
         int originalCount = pages.Pages.Count;
         request.Invoke(window, [(Func<string, bool>)(text => { sqlitePrompt = text; return false; })]);

@@ -20,7 +20,7 @@ internal sealed class KeyVisibility : IMultiValueConverter
 
 public sealed partial class InspectorView
 {
-    private void RenderStructure()
+    internal void UpdateComment()
     {
         string? comment = session.ShowingInfo && session.Target is { } target ? ResolveComment?.Invoke(target) : null;
         if (string.IsNullOrWhiteSpace(comment)) comment = null;
@@ -31,6 +31,12 @@ public sealed partial class InspectorView
             Basic.Visibility = Show(comment != null);
         }
 
+        Divider.Visibility = Show((comment != null || session.Columns != null) &&
+            (session.KeyNames != null || session.ChildrenRead));
+    }
+
+    private void RenderStructure()
+    {
         RetryColumns.Visibility = Show(session.ShowingInfo && session.Page.CanRetry);
         Rows.Tag = session.Positions;
         KeyNames.ItemsSource = session.KeyNames;
@@ -61,8 +67,7 @@ public sealed partial class InspectorView
         LoadChildren.IsEnabled = !session.Children.Loading;
         RetryChildren.Visibility = Show(session.Children.CanRetry);
         SyncPaging();
-        Divider.Visibility = Show((comment != null || session.Columns != null) &&
-            (session.KeyNames != null || session.ChildrenRead));
+        UpdateComment();
     }
 
     private static void BindChildren(ListBox list, InspectionSession.ChildNames rows)

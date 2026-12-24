@@ -309,6 +309,8 @@ public sealed partial class BrowserView
         finally { replacing = false; }
 
         if (append) return;
+        if (!previewFromGrid && owner is TreeViewItem { Tag: Scope scope } && scope.Kind == selection?.Kind)
+            CommentChanged?.Invoke();
         if (owner != tree)
         {
             if (owner is TreeViewItem { Tag: MetadataObject { Kind: MetadataKind.Catalog } catalog } &&

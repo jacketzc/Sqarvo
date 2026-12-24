@@ -35,6 +35,7 @@ public sealed partial class BrowserView : IDisposable
     internal MetadataObject? ObjectsNamespace => current?.Parent;
     internal bool SessionUnavailable { get; private set; }
     internal event Action? TargetAvailabilityChanged;
+    internal event Action? CommentChanged;
     internal MetadataObject? NavigationReference => navigationTag switch
     {
         Scope group => group.Parent,
@@ -127,6 +128,23 @@ public sealed partial class BrowserView : IDisposable
             query.IncludeListMetadata ? null : () => 10_000 - levels.Values.Sum(level => level.Nodes.Count),
             ReportSessionLost);
 
+    // The source is the currently selected row's live page. Never fetch metadata
+    // here or borrow facts from a matching name in another scope or session.
+    internal string? LoadedComment(MetadataObject target)
+    {
+        if (disposed || SessionUnavailable || target.SessionId != reader.CatalogRoot.SessionId) return null;
+        static string? From(BrowserPage? page, MetadataObject target)
+        {
+            var node = page?.Nodes.FirstOrDefault(n => n.Reference == target);
+            return string.IsNullOrWhiteSpace(node?.Comment) ? node?.ListMetadata?.Comment : node.Comment;
+        }
+
+        if (previewFromGrid) return From(objects, target);
+        foreach (var page in levels.Values)
+            if (From(page, target) is { } comment) return comment;
+        return null;
+    }
+
     private ObjectRow? SelectedRow => panel.Rows.SelectedItems.Count == 1
         ? panel.Rows.SelectedItem as ObjectRow : null;
 
@@ -139,7 +157,11 @@ public sealed partial class BrowserView : IDisposable
         // The same reference can be selected in both controls. Only the owner
         // of the preview may clear it when its rows are replaced.
         previewFromGrid = fromGrid;
-        if (selection == item) return;
+        if (selection == item)
+        {
+            if (item != null) CommentChanged?.Invoke();
+            return;
+        }
         selection = item;
         SelectionChanged?.Invoke(item);
     }
@@ -391,6 +413,7 @@ public sealed partial class BrowserView : IDisposable
         KindChanged = null;
         TargetAvailabilityChanged = null;
         GroupCountsChanged = null;
+        CommentChanged = null;
         SelectionChanged = null;
         ScopeActivated = null;
         OpenRequested = null;

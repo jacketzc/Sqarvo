@@ -1142,6 +1142,7 @@ internal sealed class Host : CallInvoker
         if (!condition) throw new InvalidOperationException(step);
     }
 
+    internal string TableComment { get; set; } = "";
     internal bool EmptyTemp { get; set; }
     internal bool SchemaFixture { get; set; }
     internal int CatalogCount { get; set; } = 4;
@@ -1209,7 +1210,8 @@ internal sealed class Host : CallInvoker
                 var reply = new ListNodesResponse
                 {
                     Page = new(),
-                    Nodes = { new ObjectNode { DisplayName = name, Reference = new ObjectRef
+                    Nodes = { new ObjectNode { DisplayName = name,
+                        Comment = !catalog && !isView ? TableComment : "", Reference = new ObjectRef
                     {
                         SessionId = Table.SessionId, Name = name, Catalog = catalog ? "" : "main",
                         Kind = catalog ? ObjectKind.Catalog : isView ? ObjectKind.View : ObjectKind.Table
