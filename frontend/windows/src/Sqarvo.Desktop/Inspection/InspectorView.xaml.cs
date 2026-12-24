@@ -201,6 +201,7 @@ public sealed partial class InspectorView : UserControl, IDisposable
         {
             More.ContextMenu.IsOpen = false;
             SetField(column);
+            SetStatus(session.Status, session.ErrorCode);
             ShowCurrentPage();
             Detail.ScrollToHome();
             Back.Focus();
