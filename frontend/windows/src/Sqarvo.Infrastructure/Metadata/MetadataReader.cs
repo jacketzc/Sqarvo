@@ -24,6 +24,7 @@ public sealed class MetadataException : Exception
 /// </summary>
 public sealed class MetadataReader
 {
+    private const int MaxColumns = 65536;
     private readonly MetadataService.MetadataServiceClient client;
     private readonly string sessionId;
     // The server serializes metadata on the session execution lock. Allow eight queued reads.
@@ -59,7 +60,8 @@ public sealed class MetadataReader
             if (response.Page is not { } page || response.Nodes.Count > (query.PageSize == 0 ? 500 : query.PageSize))
                 throw new InvalidDataException("metadata.page");
             var capabilities = response.ListCapabilities;
-            return new MetadataPage(sessionId, query.Parent, response.Nodes.Select(Node).ToImmutableArray(),
+            var nodes = response.Nodes.Select(node => Node(node, query)).ToImmutableArray();
+            return new MetadataPage(sessionId, query.Parent, nodes,
                 page.NextPageToken, page.TotalSize == 0 ? null : page.TotalSize, page.Truncated,
                 capabilities is null ? null : new(capabilities.TableProperties, capabilities.TableStatistics));
         }, ct);
@@ -71,8 +73,35 @@ public sealed class MetadataReader
         var request = new GetColumnsRequest { Object = Reference(target), RequireNoTransaction = requireNoTransaction };
         return ReadAsync(options => client.GetColumnsAsync(request, options), response =>
         {
-            if (response.Columns.Count > 65536) throw new InvalidDataException("metadata.columns_limit");
+            if (response.Columns.Count > MaxColumns) throw new InvalidDataException("metadata.columns_limit");
             return new MetadataColumns(target, response.Columns.Select(Column).ToImmutableArray());
+        }, ct);
+    }
+
+    /// <summary>Exact table column names in key order. Only a successful empty response means no key.</summary>
+    public Task<ImmutableArray<string>> GetPrimaryKeyAsync(MetadataObject table, CancellationToken ct)
+    {
+        var request = new GetPrimaryKeyRequest { Object = Reference(table) };
+        if (table.Kind != MetadataKind.Table)
+            throw new ArgumentException("metadata.reference", nameof(table));
+        return ReadAsync(options => client.GetPrimaryKeyAsync(request, options), response =>
+        {
+            int count = response.Columns.Count;
+            if (count > MaxColumns) throw new InvalidDataException("metadata.columns_limit");
+            var names = new HashSet<string>(StringComparer.Ordinal);
+            var ordered = ImmutableArray.CreateBuilder<string>(count);
+            ordered.Count = count;
+            // Unique positions in 1..count fill every slot, even for out-of-order replies.
+            foreach (var column in response.Columns)
+            {
+                if (column.Position == 0 || column.Position > count ||
+                    string.IsNullOrWhiteSpace(column.Name) || column.Name.Contains('\0') || !names.Add(column.Name))
+                    throw new InvalidDataException("metadata.primary_key");
+                int index = (int)column.Position - 1;
+                if (ordered[index] is not null) throw new InvalidDataException("metadata.primary_key");
+                ordered[index] = column.Name;
+            }
+            return ordered.MoveToImmutable();
         }, ct);
     }
 
@@ -170,10 +199,14 @@ public sealed class MetadataReader
         return filter;
     }
 
-    private MetadataNode Node(ObjectNode node)
+    private MetadataNode Node(ObjectNode node, NodeQuery query)
     {
         if (node.Reference is not { } id || id.SessionId != sessionId || id.Name.Length == 0 ||
             !Enum.IsDefined((MetadataKind)id.Kind))
+            throw new InvalidDataException("metadata.node_reference");
+        if (query.Parent is { Kind: MetadataKind.Table } table &&
+            (id.Catalog != table.Catalog || id.Schema != table.Schema ||
+                (!query.Kinds.IsDefaultOrEmpty && !query.Kinds.Contains((MetadataKind)id.Kind))))
             throw new InvalidDataException("metadata.node_reference");
         var properties = node.ListMetadata;
         return new(new(sessionId, id.Catalog, id.Schema, id.Name, (MetadataKind)id.Kind),

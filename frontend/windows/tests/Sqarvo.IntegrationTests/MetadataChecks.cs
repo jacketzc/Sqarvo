@@ -12,7 +12,7 @@ internal static class MetadataChecks
     internal static void Run()
     {
         CheckAsync().WaitAsync(TimeSpan.FromSeconds(10)).GetAwaiter().GetResult();
-        Console.WriteLine("PASS offline metadata RPC: namespaces, paging, identity, guards, columns, raw DDL, errors and cancellation");
+        Console.WriteLine("PASS offline metadata RPC: identity, guards, columns, primary keys, index/trigger paging, raw DDL, errors and cancellation");
     }
 
     private static async Task CheckAsync()
@@ -84,6 +84,8 @@ internal static class MetadataChecks
         Require(sent.Equals(calls.Request), "continuation");
         await reader.ListNodesAsync(new(parent, Name: " %_表 ", ExactName: true), default);
         Require(calls.Request is ListNodesRequest { Filter.Name.Exact: " %_表 " }, "literal_exact");
+        await CheckTableChildrenAsync(calls, reader, table);
+        await CheckPrimaryKeyAsync(calls, reader, table);
 
         calls.Reply = new GetColumnsResponse
         {
@@ -186,6 +188,106 @@ internal static class MetadataChecks
         Require(calls.Disposed == calls.Count, "call_lifetime");
     }
 
+    private static async Task CheckPrimaryKeyAsync(OfflineCalls calls, MetadataReader reader, ObjectRef table)
+    {
+        static GetPrimaryKeyResponse Key(params (uint Position, string Name)[] columns)
+        {
+            var response = new GetPrimaryKeyResponse();
+            foreach (var (position, name) in columns)
+                response.Columns.Add(new PrimaryKeyColumn { Position = position, Name = name });
+            return response;
+        }
+
+        var reply = Key((2, "team_id"), (1, "role_id"));
+        calls.Reply = reply;
+        var key = await reader.GetPrimaryKeyAsync(Target, default);
+        reply.Columns.Clear();
+        Require(calls.Request is GetPrimaryKeyRequest request &&
+            GetPrimaryKeyRequest.Parser.ParseFrom(request.ToByteArray()).Object.Equals(table) &&
+            key.SequenceEqual(["role_id", "team_id"]), "primary_key_order");
+        var other = Target with { Catalog = "temp", Schema = "" };
+        Require((await reader.GetPrimaryKeyAsync(other, default)).IsEmpty &&
+            calls.Request is GetPrimaryKeyRequest { Object: { Catalog: "temp", Schema: "" } }, "no_key");
+        calls.Reply = Key((1, "ID"), (2, "id"), (3, " 列 "));
+        Require((await reader.GetPrimaryKeyAsync(Target, default)).SequenceEqual(["ID", "id", " 列 "]),
+            "primary_key_exact_names");
+
+        int before = calls.Count;
+        await Reject<ArgumentNullException>(() => reader.GetPrimaryKeyAsync(null!, default));
+        foreach (var invalid in new[] { Target with { SessionId = "other" }, Target with { Name = "" },
+            Target with { Kind = MetadataKind.View }, Target with { Kind = MetadataKind.Index }, reader.CatalogRoot })
+            await Reject<ArgumentException>(() => reader.GetPrimaryKeyAsync(invalid, default));
+        await Reject<OperationCanceledException>(() => reader.GetPrimaryKeyAsync(Target, new(true)));
+        Require(calls.Count == before, "primary_key_invalid_dispatch");
+
+        var oversized = Key();
+        for (uint i = 1; i <= 65537; i++)
+            oversized.Columns.Add(new PrimaryKeyColumn { Position = i, Name = $"c{i}" });
+        foreach (var malformed in new[] { oversized, Key((0, "x")), Key((uint.MaxValue, "x")),
+            Key((1, "x"), (3, "y")), Key((1, "x"), (1, "y")), Key((1, "x"), (2, "x")),
+            Key((1, "")), Key((1, "  ")), Key((1, "x\0y")) })
+        {
+            calls.Reply = malformed;
+            await Reject<InvalidDataException>(() => reader.GetPrimaryKeyAsync(Target, default));
+        }
+
+        calls.Reply = new RpcException(new Status(StatusCode.Unimplemented, "private detail"),
+            new Grpc.Core.Metadata { { "sqarvo-error-code", "capability.unsupported" } });
+        var failure = await Reject<MetadataException>(() => reader.GetPrimaryKeyAsync(Target, default));
+        Require(failure is { Code: "capability.unsupported", Status: "Unimplemented" } &&
+            !failure.ToString().Contains("private detail"), "primary_key_failure");
+        calls.Reply = new RpcException(new Status(StatusCode.Cancelled, ""));
+        await Reject<OperationCanceledException>(() => reader.GetPrimaryKeyAsync(Target, default));
+
+        using var active = new CancellationTokenSource();
+        var delayed = new TaskCompletionSource<object>(TaskCreationOptions.RunContinuationsAsynchronously);
+        calls.Reply = delayed.Task;
+        var pending = reader.GetPrimaryKeyAsync(Target, active.Token);
+        active.Cancel();
+        Require(calls.Token == active.Token, "primary_key_cancel_forwarded");
+        delayed.SetResult(Key((1, "late")));
+        await Reject<OperationCanceledException>(() => pending);
+        calls.Reply = Key((1, "id"));
+        Require((await reader.GetPrimaryKeyAsync(Target, default)).Single() == "id", "primary_key_retry");
+    }
+
+    private static async Task CheckTableChildrenAsync(OfflineCalls calls, MetadataReader reader, ObjectRef table)
+    {
+        var query = new NodeQuery(Target, PageSize: 1, Kinds: [MetadataKind.Index, MetadataKind.Trigger]);
+        var child = table.Clone();
+        child.Name = "ix_region";
+        child.Kind = ObjectKind.Index;
+        var reply = Page(child);
+        reply.Nodes[0].HasChildren = false;
+        reply.Page.NextPageToken = "shared +/=";
+        calls.Reply = reply;
+        var first = await reader.ListNodesAsync(query, default);
+        var sent = (ListNodesRequest)calls.Request;
+        Require(sent.Parent.Equals(table) && sent.Page is { PageSize: 1, PageToken: "" } &&
+            sent.Filter.Kinds.SequenceEqual([ObjectKind.Index, ObjectKind.Trigger]) &&
+            first.Parent == Target && first.NextPageToken == "shared +/=" &&
+            first.Nodes.Single().Reference == (Target with { Name = "ix_region", Kind = MetadataKind.Index }),
+            "table_children");
+
+        child.Name = "tr_insert";
+        child.Kind = ObjectKind.Trigger;
+        reply.Page = new() { Truncated = true };
+        var second = await reader.ListNodesAsync(query with { PageToken = first.NextPageToken }, default);
+        sent.Page.PageToken = first.NextPageToken;
+        Require(sent.Equals(calls.Request) && second is { Truncated: true, NextPageToken: "" } &&
+            second.Nodes.Single().Reference == (Target with { Name = "tr_insert", Kind = MetadataKind.Trigger }),
+            "table_children_continuation");
+
+        child.Catalog = "other";
+        await Reject<InvalidDataException>(() => reader.ListNodesAsync(query, default));
+        child.Catalog = table.Catalog;
+        child.Schema = "sales";
+        await Reject<InvalidDataException>(() => reader.ListNodesAsync(query, default));
+        child.Schema = table.Schema;
+        child.Kind = ObjectKind.Column;
+        await Reject<InvalidDataException>(() => reader.ListNodesAsync(query, default));
+    }
+
     private static async Task CheckCancellationAsync(OfflineCalls calls, MetadataReader reader)
     {
         int before = calls.Count;
@@ -240,7 +342,7 @@ internal static class MetadataChecks
             Method<TRequest, TResponse> method, string? host, CallOptions options, TRequest request)
         {
             Require(method.ServiceName == "sqarvo.services.v1.MetadataService" &&
-                method.Name is "ListNodes" or "GetColumns" or "GetDdl" && options.Deadline.HasValue, "rpc");
+                method.Name is "ListNodes" or "GetColumns" or "GetPrimaryKey" or "GetDdl" && options.Deadline.HasValue, "rpc");
             Count++;
             Request = request;
             Token = options.CancellationToken;

@@ -13,6 +13,11 @@ foreach (bool guarded in new[] { false, true })
         throw new InvalidOperationException("Metadata guard wire compatibility");
 }
 Console.WriteLine("PASS metadata guards: field numbers, default omission and round trips");
+if (args is ["--metadata"])
+{
+    MetadataChecks.Run();
+    return;
+}
 CompanionChecks.CheckProfileGuard();
 QueryChecks.CheckReceipts();
 CellChecks.Run();
