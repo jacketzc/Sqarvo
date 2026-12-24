@@ -18,19 +18,22 @@ $refs = 'System.Private.CoreLib','System.Runtime','System.Console','System.Colle
         'System.ObjectModel','System.ComponentModel','System.Threading','WindowsBase',
         'System.Xaml','PresentationCore','PresentationFramework','UIAutomationTypes',
         'Sqarvo','Sqarvo.Core' | ForEach-Object { "-reference:$bin/$_.dll" }
-$source = "$PSScriptRoot/DisplayChecks.cs"
+$source = @("$PSScriptRoot/DisplayChecks.cs")
 if ($Tree) {
-    $source = "$PSScriptRoot/TreeChecks.cs"
+    # Reuse the inspection host's in-memory metadata fixture, never its entry point.
+    $source = '-main:TreeChecks',"$PSScriptRoot/TreeChecks.cs",
+        "$PSScriptRoot/../inspection/Host.cs","$PSScriptRoot/../inspection/ShellChecks.cs"
     foreach ($name in 'Sqarvo.Infrastructure','ICSharpCode.AvalonEdit','Google.Protobuf','Grpc.Core.Api',
         'Grpc.Net.Client','Grpc.Net.Common','Microsoft.Extensions.Logging.Abstractions') {
         Copy-Item -LiteralPath "$bin/$name.dll" -Destination $out -Force
         $refs += "-reference:$bin/$name.dll"
     }
     $refs += "-reference:$bin/System.Private.Uri.dll","-reference:$bin/System.Linq.dll",
-        "-reference:$bin/System.ComponentModel.Primitives.dll","-reference:$bin/netstandard.dll"
+        "-reference:$bin/System.ComponentModel.Primitives.dll","-reference:$bin/netstandard.dll",
+        "-reference:$bin/System.Collections.Immutable.dll","-reference:$bin/System.Threading.Tasks.dll"
 }
 $target = "$out/Sqarvo.DisplayChecks"
-& $dotnet $compiler -nologo -noconfig -nostdlib -warnaserror+ -nullable:enable -target:exe "-out:$target.dll" @refs $source
+& $dotnet $compiler -nologo -noconfig -nostdlib -warnaserror+ -nullable:enable -target:exe "-out:$target.dll" @refs @source
 if ($LASTEXITCODE) { exit 1 }
 '{"runtimeOptions":{"framework":{"name":"Microsoft.WindowsDesktop.App","version":"10.0.0"}}}' |
     Set-Content -Encoding Ascii "$target.runtimeconfig.json"

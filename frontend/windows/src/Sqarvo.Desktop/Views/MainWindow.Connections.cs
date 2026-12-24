@@ -1,3 +1,4 @@
+using System.Collections.Specialized;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
@@ -24,6 +25,7 @@ public partial class MainWindow
     private readonly Dictionary<WorkspaceConnection, Sqarvo.Core.Workspace.BrowseRegistration> registrations = [];
     private readonly Dictionary<string, ProfileInfo> profiles = [];
     private readonly Dictionary<string, TreeViewItem> nodes = [];
+    private readonly Dictionary<string, HashSet<ProfileItem>> profileNames = new(StringComparer.Ordinal);
     private Task pending = Task.CompletedTask;
     private bool editing;
     private WorkspaceConnection? selected;
@@ -95,6 +97,7 @@ public partial class MainWindow
         {
             Source = new Uri("/Sqarvo;component/Browser/BrowserStyles.xaml", UriKind.Relative)
         });
+        ((INotifyCollectionChanged)connections.Items).CollectionChanged += ProfileRowsChanged;
         connections.SetResourceReference(AutomationProperties.NameProperty, "object_tree.connections");
         AutomationProperties.SetAutomationId(connections, "object_tree.connections");
         DockPanel.SetDock(connections, Dock.Top);
@@ -172,10 +175,11 @@ public partial class MainWindow
     {
         var snapshot = await service!.ProfilesAsync(Token);
         if (closing) return;
+        var ids = snapshot.Select(p => p.Id).ToHashSet(StringComparer.Ordinal);
         foreach (var old in profiles.Values.ToArray())
         {
             if (active.ContainsKey(old.Id)) continue;
-            if (snapshot.All(p => p.Id != old.Id)) RemoveProfile(old);
+            if (!ids.Contains(old.Id)) RemoveProfile(old);
         }
         foreach (var profile in snapshot)
             if (!active.ContainsKey(profile.Id)) AddProfile(profile);
@@ -187,23 +191,49 @@ public partial class MainWindow
         profiles.Remove(profile.Id);
         UpdateChoices();
         if (nodes.Remove(profile.Id, out var item)) connections.Items.Remove(item);
-        UpdateProfileDescriptions(profile.Name);
     }
 
-    private void UpdateProfileDescriptions(string name)
+    // Track the actual list, including the reset on service loss. Only the 1 ↔ 2
+    // transition changes the description of an existing row.
+    private void ProfileRowsChanged(object? sender, NotifyCollectionChangedEventArgs change)
     {
-        var matches = profiles.Values.Where(p => p.Name == name).ToArray();
-        foreach (var profile in matches)
-            if (nodes[profile.Id] is ProfileItem row)
-                row.Describe(matches.Length > 1 ? $"{name} ({profile.Id})" : name);
+        if (change.Action == NotifyCollectionChangedAction.Move) return;
+        if (change.Action == NotifyCollectionChangedAction.Reset)
+        {
+            profileNames.Clear();
+            foreach (ProfileItem row in connections.Items) Index(row);
+            return;
+        }
+        if (change.OldItems != null)
+            foreach (ProfileItem row in change.OldItems)
+            {
+                var group = profileNames[row.Profile.Name];
+                group.Remove(row);
+                if (group.Count == 0) profileNames.Remove(row.Profile.Name);
+                else if (group.Count == 1) group.Single().Describe(false);
+            }
+        if (change.NewItems != null)
+            foreach (ProfileItem row in change.NewItems) Index(row);
+
+        void Index(ProfileItem row)
+        {
+            var name = row.Profile.Name;
+            if (!profileNames.TryGetValue(name, out var group)) profileNames.Add(name, group = []);
+            if (group.Count == 1) group.Single().Describe(true);
+            group.Add(row);
+            row.Describe(group.Count > 1);
+        }
     }
 
     private sealed class ProfileItem(UIElement indicator, TextBlock label) : TreeViewItem
     {
         private string? identity;
 
-        public void Describe(string description)
+        public ProfileInfo Profile => (ProfileInfo)Tag;
+
+        public void Describe(bool duplicate)
         {
+            var description = duplicate ? $"{label.Text} ({Profile.Id})" : label.Text;
             if (identity == description) return;
             identity = description;
             DismissHint();
@@ -353,7 +383,6 @@ public partial class MainWindow
         };
         nodes.Add(profile.Id, item);
         connections.Items.Add(item);
-        UpdateProfileDescriptions(profile.Name);
         UpdateChoices();
     }
 

@@ -104,6 +104,16 @@
                     <ContentPresenter x:Name="PART_Header" ContentSource="Header"/>
                 </Border>
             </browser:NavigationRow>
+            <ControlTemplate.Triggers>
+                <MultiTrigger>
+                    <MultiTrigger.Conditions>
+                        <Condition SourceName="Row" Property="IsMouseOver" Value="True"/>
+                        <Condition Property="browser:NavigationRow.IsCurrent" Value="False"/>
+                    </MultiTrigger.Conditions>
+                    <Setter Property="Background" Value="{DynamicResource navigation.hover}"/>
+                    <Setter Property="Foreground" Value="{DynamicResource navigation.onHover}"/>
+                </MultiTrigger>
+            </ControlTemplate.Triggers>
         </ControlTemplate>
         <Style TargetType="TabItem" BasedOn="{StaticResource {x:Type TabItem}}">
             <Setter Property="MinHeight" Value="{DynamicResource tab_height}"/>

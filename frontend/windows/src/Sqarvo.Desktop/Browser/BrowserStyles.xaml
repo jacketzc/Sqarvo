@@ -90,13 +90,22 @@
     <!-- WPF requests this adorner for keyboard navigation. Limit it to the header,
          even when an expanded TreeViewItem also contains its descendants. -->
     <Style x:Key="NavigationFocus" TargetType="Control">
+        <Setter Property="Tag" Value="{DynamicResource display.highContrast}"/>
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="Control">
-                    <Border VerticalAlignment="Top" IsHitTestVisible="False"
+                    <Border x:Name="Ring" VerticalAlignment="Top" IsHitTestVisible="False"
                             Height="{Binding AdornedElement.Header.ActualHeight, RelativeSource={RelativeSource AncestorType=Adorner}}"
                             Margin="{DynamicResource gap_xs_horizontal}" CornerRadius="{DynamicResource radius_sm_corners}"
-                            BorderThickness="1" BorderBrush="{DynamicResource navigation.focus}"/>
+                            BorderThickness="1" BorderBrush="{DynamicResource {x:Static SystemColors.HighlightBrushKey}}"/>
+                    <ControlTemplate.Triggers>
+                        <!-- The profile can own focus while its child owns selection.
+                             Follow the foreground paired with the actual row background. -->
+                        <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource TemplatedParent}}" Value="True">
+                            <Setter TargetName="Ring" Property="BorderBrush"
+                                    Value="{Binding AdornedElement.Foreground, RelativeSource={RelativeSource AncestorType=Adorner}}"/>
+                        </DataTrigger>
+                    </ControlTemplate.Triggers>
                 </ControlTemplate>
             </Setter.Value>
         </Setter>
@@ -131,15 +140,6 @@
         <Setter Property="CornerRadius" Value="{DynamicResource radius_sm_corners}"/>
         <Setter Property="Margin" Value="{DynamicResource gap_xs_horizontal}"/>
         <Setter Property="Background" Value="{Binding Background, RelativeSource={RelativeSource TemplatedParent}}"/>
-        <Style.Triggers>
-            <MultiDataTrigger>
-                <MultiDataTrigger.Conditions>
-                    <Condition Binding="{Binding IsMouseOver, RelativeSource={RelativeSource AncestorType=browser:NavigationRow}}" Value="True"/>
-                    <Condition Binding="{Binding (browser:NavigationRow.IsCurrent), RelativeSource={RelativeSource TemplatedParent}}" Value="False"/>
-                </MultiDataTrigger.Conditions>
-                <Setter Property="Background" Value="{DynamicResource navigation.hover}"/>
-            </MultiDataTrigger>
-        </Style.Triggers>
     </Style>
 
     <!-- Indent only the header contents. Children remain full width and own their selection and hover. -->
@@ -196,6 +196,14 @@
                         <Trigger Property="IsExpanded" Value="False">
                             <Setter TargetName="ItemsHost" Property="Visibility" Value="Collapsed"/>
                         </Trigger>
+                        <MultiTrigger>
+                            <MultiTrigger.Conditions>
+                                <Condition SourceName="Row" Property="IsMouseOver" Value="True"/>
+                                <Condition Property="browser:NavigationRow.IsCurrent" Value="False"/>
+                            </MultiTrigger.Conditions>
+                            <Setter Property="Background" Value="{DynamicResource navigation.hover}"/>
+                            <Setter Property="Foreground" Value="{DynamicResource navigation.onHover}"/>
+                        </MultiTrigger>
                         <Trigger Property="Focusable" Value="False">
                             <Setter Property="FontSize" Value="{DynamicResource font_status}"/>
                             <Setter Property="Foreground" Value="{DynamicResource display.secondary}"/>

@@ -7,8 +7,12 @@ using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Threading;
+using Sqarvo.Core.Workspace;
+using Sqarvo.Desktop.Browser;
 using Sqarvo.Desktop.Display;
 using Sqarvo.Desktop.Views;
+using Sqarvo.Infrastructure.Metadata;
 using Sqarvo.Infrastructure.Rpc;
 using Sqarvo.Services.V1;
 using Sqarvo.Services.V1.Profiles;
@@ -32,10 +36,15 @@ internal static class TreeChecks
         try
         {
             var app = new Application();
-            bool contrast = false;
+            bool contrast = true;
             using var display = new DisplayService(app, new(Language: "en"),
                 () => new Rect(0, 0, 4096, 4096), () => contrast, () => "en");
-            Profiles(display);
+            var frame = new DispatcherFrame();
+            var test = app.Dispatcher.InvokeAsync(() => Profiles(display)).Task.Unwrap()
+                .WaitAsync(TimeSpan.FromSeconds(20));
+            _ = test.ContinueWith(_ => frame.Continue = false, TaskScheduler.Default);
+            Dispatcher.PushFrame(frame);
+            test.GetAwaiter().GetResult();
             foreach (string tier in new[] { "comfortable", "large", "compact" })
             {
                 contrast = tier == "large";
@@ -54,7 +63,7 @@ internal static class TreeChecks
         }
     }
 
-    private static void Profiles(DisplayService display)
+    private static async Task Profiles(DisplayService display)
     {
         var shell = new MainWindow(display, null);
         void Invoke(string method, params object[] args) =>
@@ -106,12 +115,73 @@ internal static class TreeChecks
         Check(renamed.ToolTip is ToolTip full && Equals(full.Content, AutomationProperties.GetName(renamed)) &&
             Equals(full.Content, ((ProfileInfo)renamed.Tag).Name), "long name survives rename");
         var duplicate = Add("Fixture");
+        var third = Add("Fixture");
+        var distinct = Add("fixture");
+        Arrange(500);
+        Check(distinct.ToolTip == null && AutomationProperties.GetHelpText(third).Contains(((ProfileInfo)third.Tag).Id),
+            "case-sensitive groups and third matching name");
+        Invoke("RemoveProfile", third.Tag);
+        Check(AutomationProperties.GetHelpText(first).Contains(firstId) && duplicate.ToolTip is ToolTip,
+            "two remaining matches still need disambiguation");
         Invoke("RemoveProfile", duplicate.Tag);
         Check(first.ToolTip == null && !AutomationProperties.GetHelpText(first).Contains(firstId), "remove duplicate");
         Invoke("SetOnline", firstId, true);
         Check(AutomationProperties.GetItemStatus(first) == display.Text("object_tree.badge_connected"), "online status");
+        await ReturnFocusToConnection(shell, list, first);
         Invoke("SetOnline", firstId, false);
         Check(AutomationProperties.GetItemStatus(first) == display.Text("object_tree.badge_disconnected"), "offline status");
+        // ObserveAsync clears the two dictionaries and the list together on service loss.
+        foreach (var field in new[] { "profiles", "nodes" })
+            ((System.Collections.IDictionary)typeof(MainWindow).GetField(field, Instance)!.GetValue(shell)!).Clear();
+        list.Items.Clear();
+        var restored = Add("Fixture", firstId);
+        Arrange(500);
+        Check(restored.ToolTip == null && AutomationProperties.GetHelpText(restored) == "",
+            "service reset does not leave a duplicate");
+    }
+
+    // object_tree.tree.row.conn / object_tree.tree.row.group: the shell owns two lists.
+    // Moving logical focus back to the owning profile must leave Tables current.
+    private static async Task ReturnFocusToConnection(MainWindow shell, TreeView list, TreeViewItem owner)
+    {
+        object Field(string name) => typeof(MainWindow).GetField(name, Instance)!.GetValue(shell)!;
+        object Make(Type type, params object?[] args) =>
+            Activator.CreateInstance(type, Instance | BindingFlags.Public, null, args, null)!;
+        var profile = (ProfileInfo)owner.Tag;
+        var saved = typeof(ProfileInfo).GetProperty("Source", Instance)!.GetValue(profile);
+        var session = Make(typeof(ProfileInfo).Assembly.GetType("Sqarvo.Infrastructure.Connections.ConnectionSession", true)!,
+            null, saved, new ConnectResponse { ConnectionId = "fixture-connection", SessionId = "fixture" });
+        var reader = Make(typeof(MetadataReader), new Host(), "fixture");
+        var connection = (WorkspaceConnection)Make(typeof(WorkspaceConnection), profile, session, reader);
+        var pages = (TabWorkspace)Field("pages");
+        var registration = pages.RegisterBrowseSession(pages.Backend!.Value,
+            new(connection.ConnectionId, connection.SessionId)) ?? throw new InvalidOperationException("browse registration");
+        var active = (System.Collections.IDictionary)Field("active");
+        var registrations = (System.Collections.IDictionary)Field("registrations");
+        active.Add(profile.Id, connection);
+        registrations.Add(connection, registration);
+        await (Task)typeof(MainWindow).GetMethod("CreateBrowserAsync", Instance)!.Invoke(shell, [connection])!;
+        var explorer = (ContentControl)Field("explorer");
+        var size = (Size)shell.FindResource("layout_reference_window");
+        explorer.Measure(size);
+        explorer.Arrange(new Rect(size));
+        var tree = ((DockPanel)explorer.Content).Children.OfType<TreeView>().Single();
+        var main = tree.Items.OfType<TreeViewItem>().Single();
+        var tables = main.Items.OfType<TreeViewItem>().Single(row =>
+            AutomationProperties.GetAutomationId(row) == "object_tree.tree.row.group.tables");
+        tables.IsSelected = true;
+        FocusManager.SetFocusedElement(shell, tables);
+        Check(FocusManager.GetFocusedElement(shell) == tables && NavigationRow.GetIsCurrent(tables) &&
+            list.SelectedItem == owner && !NavigationRow.GetIsCurrent(owner), "child owns navigation under its profile");
+        FocusManager.SetFocusedElement(shell, owner);
+        Check(FocusManager.GetFocusedElement(shell) == owner && owner.Focusable &&
+            tree.SelectedItem == tables && main.IsExpanded && NavigationRow.GetIsCurrent(tables) &&
+            !NavigationRow.GetIsCurrent(owner), "return to owner without replacing child selection");
+        FocusManager.SetFocusedElement(shell, null);
+        active.Remove(profile.Id);
+        typeof(MainWindow).GetMethod("RetireBrowser", Instance)!.Invoke(shell, [connection]);
+        registrations.Remove(connection);
+        Check(pages.ConfirmBrowseReleased(registration), "retire synthetic browser");
     }
 
     private static void Rows(DisplayService display)
