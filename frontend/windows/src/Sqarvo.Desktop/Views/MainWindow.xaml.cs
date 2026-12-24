@@ -27,6 +27,14 @@ public partial class MainWindow : Window
         this.display = display;
         this.settings = settings;
         InitializeComponent();
+        // Translated captions are shared strings without WPF access-key markers.
+        AccessKeyManager.Register("F", FileMenu);
+        AccessKeyManager.Register("V", ViewMenu);
+        Closed += (_, _) =>
+        {
+            AccessKeyManager.Unregister("F", FileMenu);
+            AccessKeyManager.Unregister("V", ViewMenu);
+        };
         LayoutButtons.Attach(Panes);
         Panes.Restore(settings?.Panels ?? new());
         display.Changed += DisplayChanged;

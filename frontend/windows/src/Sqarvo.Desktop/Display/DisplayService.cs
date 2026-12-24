@@ -29,6 +29,10 @@ public sealed class DisplayService : IDisposable
     private readonly Func<string> uiCulture;
     private readonly ResourceDictionary resources = new();
     private readonly Dictionary<string, ResourceDictionary> tiers = new();
+    private readonly ResourceDictionary surfaces = new()
+    {
+        Source = new Uri("/Sqarvo;component/Display/Surfaces.xaml", UriKind.Relative)
+    };
     // docs/ui-specification/design-principles.md, shared Sqarvo palette.
     private sealed record Palette(Brush Deep, Brush Mid, Brush Soft, Brush OnSoft);
     private static readonly Palette Light = new(Brand(0x5B, 0x32, 0x56), Brand(0xA6, 0x6F, 0xA0),
@@ -226,7 +230,7 @@ public sealed class DisplayService : IDisposable
     {
         HighContrast = highContrast();
         EffectiveTheme = HighContrast ? "system" : theme;
-        // Native Fluent owns neutral surfaces and high contrast. Keep its experimental
+        // Native Fluent owns controls and high contrast. Keep its experimental
         // theme setter here so templates never have to infer the effective system theme.
 #pragma warning disable WPF0001
         var mode = EffectiveTheme switch
@@ -254,10 +258,12 @@ public sealed class DisplayService : IDisposable
         var onAccent = HighContrast ? SystemColors.HighlightTextBrush : Brushes.White;
         Put("display.foreground", foreground);
         Put("display.secondary", Token("TextFillColorSecondaryBrush", SystemColors.WindowTextBrush));
-        Put("display.background", background);
-        Put("display.surface", Token("SolidBackgroundFillColorSecondaryBrush", background));
+        var scheme = dark ? "dark." : "light.";
+        Put("display.background", HighContrast ? SystemColors.WindowBrush : surfaces[scheme + "workspace"]);
+        Put("display.surface", HighContrast ? SystemColors.WindowBrush : surfaces[scheme + "panel"]);
+        Put("display.muted", Token("TextFillColorTertiaryBrush", SystemColors.WindowTextBrush));
         Put("display.disabled", Token("TextFillColorDisabledBrush", SystemColors.GrayTextBrush));
-        Put("display.border", Token("CardStrokeColorDefaultBrush", SystemColors.WindowTextBrush));
+        Put("display.border", Token("DividerStrokeColorDefaultBrush", SystemColors.WindowTextBrush));
         Put("display.accent", selected);
         Put("brand.primary", primary);
         Put("brand.onAccent", onAccent);

@@ -31,8 +31,10 @@ bool applied = display.TrySetTier("comfortable"); // compact、comfortable、lar
   `display.language` 为可绑定到根元素 Language 的 XmlLanguage。
 - 度量如 `font_ui`、`min_window_width`、`icon_button_height` 是 Double，
   `gap_sm_all` 是 Thickness，`layout_reference_window` 是 Size，`tier.id` 是字符串。
-  `display.foreground`、`display.background`、`display.disabled`、
-  `display.border` 为 Fluent / 系统 Brush，`display.highContrast` 为 Boolean。
+  `display.foreground`、`display.secondary`、`display.muted`、`display.disabled`、
+  `display.border` 使用 Fluent / 系统画刷。`display.background` 和 `display.surface`
+  分别映射到 `Surfaces.xaml` 的工作底和面板主题 token。系统高对比度下改用系统底色，
+  `display.highContrast` 为 Boolean。
 - 主操作使用 `brand.primary`，当前对象种类使用 `display.accent` 与 `brand.onMid`，
   树选择使用 `brand.hover`，活动标签、布局和面板切换使用中性 `brand.pane`。
   高对比度优先系统资源。SQL 语义画刷由生成器读取原项目的深浅色方案。

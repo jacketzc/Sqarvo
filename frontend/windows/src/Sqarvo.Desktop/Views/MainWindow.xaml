@@ -3,12 +3,50 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:views="clr-namespace:Sqarvo.Desktop.Views"
         xmlns:vm="clr-namespace:Sqarvo.Desktop.ViewModels"
+        Icon="/Sqarvo;component/Assets/Sqarvo.ico"
         Title="{Binding Title}" AutomationProperties.AutomationId="shell.window"
-        FontFamily="{DynamicResource display.fontFamily}"
+        FontFamily="{DynamicResource display.fontFamily}" FontWeight="{DynamicResource font_weight_ui_weight}"
         Language="{DynamicResource display.language}" FontSize="{DynamicResource font_ui}"
         Background="{DynamicResource display.background}" Foreground="{DynamicResource display.foreground}"
         WindowStartupLocation="CenterScreen">
     <Window.Resources>
+        <!-- Only top-level headers need the compact inset. Submenu items retain the native menu style. -->
+        <Style x:Key="MenuHeading" TargetType="MenuItem">
+            <Setter Property="MinHeight" Value="{DynamicResource status_height}"/>
+            <Setter Property="FontWeight" Value="{DynamicResource font_weight_ui_weight}"/>
+            <Setter Property="Foreground" Value="{DynamicResource display.foreground}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="MenuItem">
+                        <Border x:Name="Heading" Background="Transparent" BorderBrush="Transparent" BorderThickness="1"
+                                Padding="{DynamicResource tab_padding_h_horizontal}">
+                            <Grid>
+                                <ContentPresenter ContentSource="Header" RecognizesAccessKey="True" VerticalAlignment="Center"/>
+                                <Popup x:Name="PART_Popup" Placement="Bottom" Focusable="False" AllowsTransparency="True"
+                                       IsOpen="{Binding IsSubmenuOpen, RelativeSource={RelativeSource TemplatedParent}}">
+                                    <Border Background="{DynamicResource display.surface}" BorderThickness="1"
+                                            BorderBrush="{DynamicResource display.border}" Padding="{DynamicResource gap_xs_all}">
+                                        <ScrollViewer VerticalScrollBarVisibility="Auto" CanContentScroll="True">
+                                            <ItemsPresenter KeyboardNavigation.DirectionalNavigation="Cycle"
+                                                            KeyboardNavigation.TabNavigation="Cycle"/>
+                                        </ScrollViewer>
+                                    </Border>
+                                </Popup>
+                            </Grid>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsHighlighted" Value="True">
+                                <Setter TargetName="Heading" Property="Background" Value="{DynamicResource brand.pane}"/>
+                                <Setter Property="Foreground" Value="{DynamicResource brand.onPane}"/>
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="Heading" Property="BorderBrush" Value="{DynamicResource brand.onPane}"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
         <ControlTemplate x:Key="CommandFace" TargetType="ButtonBase">
             <Border x:Name="Face" Background="{TemplateBinding Background}" CornerRadius="{DynamicResource radius_sm_corners}"
                     Padding="{TemplateBinding Padding}" BorderThickness="{TemplateBinding BorderThickness}"
@@ -19,6 +57,9 @@
                 <Trigger Property="IsMouseOver" Value="True">
                     <Setter TargetName="Face" Property="BorderBrush" Value="{DynamicResource display.secondary}"/>
                 </Trigger>
+                <Trigger Property="IsKeyboardFocused" Value="True">
+                    <Setter TargetName="Face" Property="BorderBrush" Value="{Binding Foreground, RelativeSource={RelativeSource TemplatedParent}}"/>
+                </Trigger>
                 <Trigger Property="IsPressed" Value="True">
                     <Setter TargetName="Face" Property="BorderBrush" Value="{DynamicResource display.foreground}"/>
                 </Trigger>
@@ -28,6 +69,14 @@
                 </Trigger>
             </ControlTemplate.Triggers>
         </ControlTemplate>
+        <Style x:Key="ConnectionMessage" TargetType="TextBlock">
+            <Setter Property="Margin" Value="{DynamicResource gap_sm_horizontal}"/>
+            <Style.Triggers>
+                <Trigger Property="Text" Value="">
+                    <Setter Property="Visibility" Value="Collapsed"/>
+                </Trigger>
+            </Style.Triggers>
+        </Style>
         <Style x:Key="WorkspaceAction" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
             <Setter Property="Template" Value="{StaticResource CommandFace}"/>
             <Setter Property="Padding" Value="{DynamicResource tab_padding_h_horizontal}"/>
@@ -36,7 +85,7 @@
             <Setter Property="Background" Value="{DynamicResource display.neutral}"/>
             <Setter Property="Foreground" Value="{DynamicResource display.foreground}"/>
             <Setter Property="Margin" Value="{DynamicResource gap_xs_end}"/>
-            <Setter Property="FontWeight" Value="{DynamicResource font_weight_title_weight}"/>
+            <Setter Property="FontWeight" Value="{DynamicResource font_weight_ui_weight}"/>
         </Style>
         <Style x:Key="WorkspaceIcon" TargetType="Button" BasedOn="{StaticResource WorkspaceAction}">
             <Setter Property="Padding" Value="{DynamicResource gap_xxs_all}"/>
@@ -61,11 +110,12 @@
         </ControlTemplate>
         <Style TargetType="TabItem" BasedOn="{StaticResource {x:Type TabItem}}">
             <Setter Property="MinHeight" Value="{DynamicResource tab_height}"/>
+            <Setter Property="FontWeight" Value="{DynamicResource font_weight_ui_weight}"/>
             <Setter Property="Foreground" Value="{DynamicResource display.foreground}"/>
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="TabItem">
-                        <Border x:Name="Face" Padding="{DynamicResource tab_padding_h_horizontal}"
+                        <Border x:Name="Face" BorderThickness="1" Padding="{DynamicResource tab_padding_h_horizontal}"
                                 Margin="{DynamicResource gap_xxs_end}" Background="Transparent"
                                 CornerRadius="{DynamicResource tab_radius_corners}">
                             <ContentPresenter ContentSource="Header" VerticalAlignment="Center" HorizontalAlignment="Center"/>
@@ -73,6 +123,9 @@
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
                                 <Setter TargetName="Face" Property="Background" Value="{DynamicResource display.hover}"/>
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="Face" Property="BorderBrush" Value="{DynamicResource display.foreground}"/>
                             </Trigger>
                             <Trigger Property="IsSelected" Value="True">
                                 <Setter TargetName="Face" Property="Background" Value="{DynamicResource brand.pane}"/>
@@ -115,15 +168,15 @@
         <CommandBinding Command="ApplicationCommands.Close" Executed="CloseWindow"/>
     </Window.CommandBindings>
     <DockPanel>
-        <DockPanel DockPanel.Dock="Top" Background="{DynamicResource display.surface}">
-            <ContentControl DockPanel.Dock="Left" Content="{DynamicResource brand.logo}" Focusable="False"
-                            Width="{DynamicResource icon_button_height}" Height="{DynamicResource icon_button_height}"
-                            Margin="{DynamicResource gap_sm_all}" VerticalAlignment="Center"/>
-            <Menu VerticalAlignment="Center" AutomationProperties.AutomationId="shell.menu">
-                <MenuItem x:Name="FileMenu" Header="{DynamicResource shell.menu.file}">
+        <Border DockPanel.Dock="Top" Background="{DynamicResource display.surface}"
+                BorderThickness="0,0,0,1" BorderBrush="{DynamicResource display.border}">
+            <Menu IsMainMenu="True" Background="Transparent" AutomationProperties.AutomationId="shell.menu">
+                <MenuItem x:Name="FileMenu" Style="{StaticResource MenuHeading}"
+                          AutomationProperties.AutomationId="shell.menu.file" AutomationProperties.AccessKey="Alt+F" Header="{DynamicResource shell.menu.file}">
                     <MenuItem Header="{DynamicResource shell.menu.quit}" Command="ApplicationCommands.Close" InputGestureText="Ctrl+Q" />
                 </MenuItem>
-                <MenuItem x:Name="ViewMenu" Header="{DynamicResource shell.menu.view}" AutomationProperties.AutomationId="shell.menu.view">
+                <MenuItem x:Name="ViewMenu" Style="{StaticResource MenuHeading}"
+                          AutomationProperties.AccessKey="Alt+V" Header="{DynamicResource shell.menu.view}" AutomationProperties.AutomationId="shell.menu.view">
                     <MenuItem x:Name="themeMenu" Header="{DynamicResource shell.menu.theme_section}" AutomationProperties.AutomationId="shell.menu.theme">
                         <MenuItem Header="{DynamicResource shell.menu.theme_dark}" AutomationProperties.AutomationId="shell.theme.dark" Tag="dark" Click="ChooseDisplay" />
                         <MenuItem Header="{DynamicResource shell.menu.theme_light}" AutomationProperties.AutomationId="shell.theme.light" Tag="light" Click="ChooseDisplay" />
@@ -143,23 +196,44 @@
                     <MenuItem Header="{DynamicResource shell.reset_layout}" Click="ResetLayout" AutomationProperties.AutomationId="shell.menu.reset_layout" />
                 </MenuItem>
             </Menu>
-        </DockPanel>
-        <DockPanel DockPanel.Dock="Top" MinHeight="{DynamicResource toolbar_height}" Margin="{DynamicResource gap_xs_all}"
-                   AutomationProperties.AutomationId="shell.toolbar"
-                   AutomationProperties.Name="{DynamicResource shell.toolbar_name}">
-            <views:LayoutCommands x:Name="LayoutButtons" DockPanel.Dock="Right"
-                                  VerticalAlignment="Center" Margin="{DynamicResource gap_md_end}" />
-            <TextBlock x:Name="CommandTarget" DockPanel.Dock="Right" MaxWidth="{DynamicResource tab_max_width}"
-                       TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Margin="{DynamicResource gap_sm_horizontal}"
-                       Foreground="{DynamicResource display.secondary}" AutomationProperties.AutomationId="shell.toolbar.target"/>
-            <ToolBarTray IsLocked="True" VerticalAlignment="Center">
-                <ToolBar x:Name="Commands" Visibility="Collapsed" AutomationProperties.Name="{DynamicResource shell.toolbar_name}" />
-            </ToolBarTray>
-        </DockPanel>
-        <StatusBar DockPanel.Dock="Bottom" MinHeight="{DynamicResource status_height}" Background="{DynamicResource display.surface}" FontSize="{DynamicResource font_status}"
-                   AutomationProperties.AutomationId="shell.status" AutomationProperties.Name="{DynamicResource shell.layout_status}">
+        </Border>
+        <Border DockPanel.Dock="Top" Background="{DynamicResource display.surface}"
+                MinHeight="{DynamicResource toolbar_height}" Padding="{DynamicResource toolbar_padding_h_horizontal}"
+                BorderThickness="0,0,0,1" BorderBrush="{DynamicResource display.border}"
+                AutomationProperties.AutomationId="shell.toolbar" AutomationProperties.Name="{DynamicResource shell.toolbar_name}">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <!-- Give the native overflow panel a finite width after reserving the layout controls. -->
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <ToolBar x:Name="Commands" ToolBarTray.IsLocked="True" Visibility="Collapsed" Background="Transparent" BorderThickness="0"
+                         Padding="0" HorizontalAlignment="Left" VerticalAlignment="Center"
+                         AutomationProperties.Name="{DynamicResource shell.toolbar_name}"/>
+                <views:LayoutCommands x:Name="LayoutButtons" Grid.Column="1" VerticalAlignment="Center"/>
+            </Grid>
+        </Border>
+        <TextBlock x:Name="CommandTarget" DockPanel.Dock="Top" TextTrimming="CharacterEllipsis"
+                   Padding="{DynamicResource toolbar_padding_h_horizontal}"
+                   AutomationProperties.LiveSetting="Polite" AutomationProperties.AutomationId="shell.toolbar.target"/>
+        <StatusBar DockPanel.Dock="Bottom" MinHeight="{DynamicResource status_height}" Background="{DynamicResource display.surface}"
+                   Padding="{DynamicResource toolbar_padding_h_horizontal}" BorderThickness="0,1,0,0"
+                   BorderBrush="{DynamicResource display.border}" Foreground="{DynamicResource display.muted}"
+                   FontSize="{DynamicResource font_status}" AutomationProperties.AutomationId="shell.status"
+                   AutomationProperties.Name="{DynamicResource shell.layout_status}">
+            <StatusBar.ItemContainerStyle>
+                <Style TargetType="StatusBarItem" BasedOn="{StaticResource {x:Type StatusBarItem}}">
+                    <Setter Property="Padding" Value="0"/>
+                    <Setter Property="VerticalAlignment" Value="Center"/>
+                    <Style.Triggers>
+                        <DataTrigger Binding="{Binding Content.Text, RelativeSource={RelativeSource Self}}" Value="">
+                            <Setter Property="Visibility" Value="Collapsed"/>
+                        </DataTrigger>
+                    </Style.Triggers>
+                </Style>
+            </StatusBar.ItemContainerStyle>
             <StatusBarItem><TextBlock x:Name="SqlSummary" /></StatusBarItem>
-            <StatusBarItem><TextBlock x:Name="LastRefresh" /></StatusBarItem>
+            <StatusBarItem DockPanel.Dock="Right"><TextBlock x:Name="LastRefresh" /></StatusBarItem>
         </StatusBar>
         <Grid>
             <views:WorkspacePanels x:Name="Panes" />

@@ -1,0 +1,8 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <!-- Windows workspace theme tokens. System high contrast bypasses this palette. -->
+    <SolidColorBrush x:Key="dark.workspace" Color="#1D1D20"/>
+    <SolidColorBrush x:Key="dark.panel" Color="#222226"/>
+    <SolidColorBrush x:Key="light.workspace" Color="#FFFFFF"/>
+    <SolidColorBrush x:Key="light.panel" Color="#FAFAFB"/>
+</ResourceDictionary>

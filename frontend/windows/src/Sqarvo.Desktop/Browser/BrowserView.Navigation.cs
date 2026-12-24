@@ -383,9 +383,8 @@ public sealed partial class BrowserView
         header.Children.Add(image);
         var label = new TextBlock { Text = name, VerticalAlignment = VerticalAlignment.Center,
             TextTrimming = TextTrimming.CharacterEllipsis };
-        if ((tag is Scope or MetadataObject { Kind: MetadataKind.Catalog or MetadataKind.Schema }) &&
-            panel.TryFindResource("font_weight_heading") is double weight)
-            label.FontWeight = FontWeight.FromOpenTypeWeight((int)weight);
+        if (tag is Scope or MetadataObject { Kind: MetadataKind.Catalog or MetadataKind.Schema })
+            label.SetResourceReference(TextBlock.FontWeightProperty, "font_weight_cell_weight");
         header.Children.Add(label);
         var row = new NavigationItem(this, label) { Header = header, Tag = tag };
         row.SetResourceReference(FrameworkElement.StyleProperty, typeof(TreeViewItem));

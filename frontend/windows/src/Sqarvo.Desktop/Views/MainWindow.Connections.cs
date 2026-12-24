@@ -52,6 +52,8 @@ public partial class MainWindow
     {
         var navigation = new DockPanel();
         var heading = new DockPanel();
+        heading.SetResourceReference(MinHeightProperty, "icon_button_height");
+        heading.SetResourceReference(MarginProperty, "gap_xs_all");
         var refresh = new MenuItem();
         AutomationProperties.SetAutomationId(refresh, "connections.refresh");
         refresh.SetResourceReference(HeaderedItemsControl.HeaderProperty, "object_tree.ctx_menu_refresh_objects");
@@ -73,11 +75,13 @@ public partial class MainWindow
             heading.Children.Add(button);
         }
         var title = LabelFor("object_tree.connections");
-        title.SetResourceReference(FontWeightProperty, "font_weight_heading_weight");
+        title.VerticalAlignment = VerticalAlignment.Center;
+        title.SetResourceReference(MarginProperty, "gap_sm_horizontal");
+        title.SetResourceReference(FontWeightProperty, "font_weight_cell_weight");
         heading.Children.Add(title);
         DockPanel.SetDock(heading, Dock.Top);
         navigation.Children.Add(heading);
-        connectionMessage.SetResourceReference(MarginProperty, "gap_sm_horizontal");
+        connectionMessage.SetResourceReference(StyleProperty, "ConnectionMessage");
         AutomationProperties.SetLiveSetting(connectionMessage, AutomationLiveSetting.Polite);
         DockPanel.SetDock(connectionMessage, Dock.Top);
         navigation.Children.Add(connectionMessage);
@@ -85,7 +89,7 @@ public partial class MainWindow
         AutomationProperties.SetAutomationId(connections, "object_tree.connections");
         DockPanel.SetDock(connections, Dock.Top);
         connections.SetResourceReference(MaxHeightProperty, "workspace_target_height");
-        connections.BorderThickness = new Thickness(0);
+        connections.BorderThickness = connections.Padding = new Thickness(0);
         connections.SetResourceReference(BackgroundProperty, "display.surface");
         ScrollViewer.SetHorizontalScrollBarVisibility(connections, ScrollBarVisibility.Disabled);
         navigation.Children.Add(connections);
@@ -211,14 +215,14 @@ public partial class MainWindow
         online.SetResourceReference(ToolTipProperty, "object_tree.badge_connected");
         DockPanel.SetDock(online, Dock.Right);
         header.Children.Add(online);
-        var image = new ContentControl();
+        var image = new ContentControl { Focusable = false, VerticalAlignment = VerticalAlignment.Center };
         image.SetResourceReference(ContentProperty, profile.Fields.Driver == "sqlite" ?
             "tree.connection.local" : "tree.connection");
         image.SetResourceReference(MarginProperty, "gap_sm_end");
         header.Children.Add(image);
         var name = new TextBlock { Text = profile.Name, TextTrimming = TextTrimming.CharacterEllipsis,
             VerticalAlignment = VerticalAlignment.Center };
-        name.SetResourceReference(FontWeightProperty, "font_weight_heading_weight");
+        name.SetResourceReference(FontWeightProperty, "font_weight_cell_weight");
         name.SetResourceReference(MarginProperty, "gap_sm_end");
         header.Children.Add(name);
         var item = new ProfileItem(online) { Header = header, Tag = profile };
