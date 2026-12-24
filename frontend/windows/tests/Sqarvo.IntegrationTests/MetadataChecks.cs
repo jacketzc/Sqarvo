@@ -211,6 +211,9 @@ internal static class MetadataChecks
         calls.Reply = Key((1, "ID"), (2, "id"), (3, " 列 "));
         Require((await reader.GetPrimaryKeyAsync(Target, default)).SequenceEqual(["ID", "id", " 列 "]),
             "primary_key_exact_names");
+        calls.Reply = Key((2, "  "), (1, "k"));
+        Require((await reader.GetPrimaryKeyAsync(Target, default)).SequenceEqual(["k", "  "]),
+            "primary_key_whitespace_identifier");
 
         int before = calls.Count;
         await Reject<ArgumentNullException>(() => reader.GetPrimaryKeyAsync(null!, default));
@@ -225,7 +228,7 @@ internal static class MetadataChecks
             oversized.Columns.Add(new PrimaryKeyColumn { Position = i, Name = $"c{i}" });
         foreach (var malformed in new[] { oversized, Key((0, "x")), Key((uint.MaxValue, "x")),
             Key((1, "x"), (3, "y")), Key((1, "x"), (1, "y")), Key((1, "x"), (2, "x")),
-            Key((1, "")), Key((1, "  ")), Key((1, "x\0y")) })
+            Key((1, "")), Key((1, "x\0y")) })
         {
             calls.Reply = malformed;
             await Reject<InvalidDataException>(() => reader.GetPrimaryKeyAsync(Target, default));

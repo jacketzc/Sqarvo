@@ -95,7 +95,7 @@ public sealed class MetadataReader
             foreach (var column in response.Columns)
             {
                 if (column.Position == 0 || column.Position > count ||
-                    string.IsNullOrWhiteSpace(column.Name) || column.Name.Contains('\0') || !names.Add(column.Name))
+                    string.IsNullOrEmpty(column.Name) || column.Name.Contains('\0') || !names.Add(column.Name))
                     throw new InvalidDataException("metadata.primary_key");
                 int index = (int)column.Position - 1;
                 if (ordered[index] is not null) throw new InvalidDataException("metadata.primary_key");
