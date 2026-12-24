@@ -34,7 +34,18 @@ public sealed class DisplayService : IDisposable
         Source = new Uri("/Sqarvo;component/Display/Surfaces.xaml", UriKind.Relative)
     };
     // docs/ui-specification/design-principles.md, shared Sqarvo palette.
-    private sealed record Palette(Brush Deep, Brush Mid, Brush Soft, Brush OnSoft);
+    private sealed record Palette(Brush Deep, Brush Mid, Brush Soft, Brush OnSoft)
+    {
+        public Brush NavigationHover { get; } = Hover(Soft);
+
+        private static Brush Hover(Brush soft)
+        {
+            var brush = soft.Clone();
+            brush.Opacity = 0.55;
+            brush.Freeze();
+            return brush;
+        }
+    }
     private static readonly Palette Light = new(Brand(0x5B, 0x32, 0x56), Brand(0xA6, 0x6F, 0xA0),
         Brand(0xD8, 0xB7, 0xD3), Brushes.Black);
     private static readonly Palette Dark = new(Brand(0x7A, 0x45, 0x6F), Brand(0xB9, 0x8A, 0xB2),
@@ -270,6 +281,15 @@ public sealed class DisplayService : IDisposable
         Put("brand.onMid", HighContrast ? SystemColors.HighlightTextBrush : Brushes.Black);
         Put("brand.hover", HighContrast ? SystemColors.HighlightBrush : palette.Soft);
         Put("brand.onHover", HighContrast ? SystemColors.HighlightTextBrush : palette.OnSoft);
+        // Navigation has distinct focus-within and hover states. Keep editor and grid
+        // selection tokens independent of the tree's active/inactive transitions.
+        Put("navigation.hover", HighContrast ? SystemColors.ControlBrush : palette.NavigationHover);
+        Put("navigation.inactive", HighContrast ? SystemColors.InactiveSelectionHighlightBrush : palette.Soft);
+        Put("navigation.onInactive", HighContrast ? SystemColors.InactiveSelectionHighlightTextBrush :
+            dark ? palette.OnSoft : foreground);
+        Put("navigation.onActive", HighContrast ? SystemColors.HighlightTextBrush :
+            dark ? surfaces[scheme + "workspace"] : Brushes.White);
+        Put("navigation.focus", HighContrast ? SystemColors.HighlightTextBrush : SystemColors.HighlightBrush);
         Put("display.neutral", Token("ControlFillColorDefaultBrush", SystemColors.ControlBrush));
         Put("display.hover", Token("SubtleFillColorSecondaryBrush", SystemColors.ControlLightBrush));
         Put("brand.pane", HighContrast ? SystemColors.HighlightBrush :

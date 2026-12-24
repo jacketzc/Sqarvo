@@ -96,20 +96,14 @@
             <Setter Property="Height" Value="{DynamicResource icon_button_height}"/>
             <Setter Property="Background" Value="Transparent"/>
         </Style>
-        <ControlTemplate x:Key="ProfileRow" TargetType="TreeViewItem">
-            <Border x:Name="Row" BorderThickness="1" Padding="{DynamicResource gap_sm_horizontal}" MinHeight="{DynamicResource navigation_row_height}"
-                    Margin="{DynamicResource gap_xs_horizontal}" CornerRadius="{DynamicResource radius_sm_corners}"
-                    Background="{TemplateBinding Background}">
-                <ContentPresenter x:Name="PART_Header" ContentSource="Header" VerticalAlignment="Center"/>
-            </Border>
-            <ControlTemplate.Triggers>
-                <Trigger Property="IsMouseOver" Value="True">
-                    <Setter TargetName="Row" Property="BorderBrush" Value="{DynamicResource display.secondary}"/>
-                </Trigger>
-                <Trigger Property="IsKeyboardFocused" Value="True">
-                    <Setter TargetName="Row" Property="BorderBrush" Value="{DynamicResource display.foreground}"/>
-                </Trigger>
-            </ControlTemplate.Triggers>
+        <ControlTemplate x:Key="ProfileRow" TargetType="TreeViewItem"
+                         xmlns:browser="clr-namespace:Sqarvo.Desktop.Browser">
+            <browser:NavigationRow x:Name="Row" Background="Transparent">
+                <Border Style="{DynamicResource NavigationSurface}" IsHitTestVisible="False"/>
+                <Border Margin="{DynamicResource gap_xs_horizontal}" Padding="{DynamicResource gap_sm_horizontal}">
+                    <ContentPresenter x:Name="PART_Header" ContentSource="Header"/>
+                </Border>
+            </browser:NavigationRow>
         </ControlTemplate>
         <Style TargetType="TabItem" BasedOn="{StaticResource {x:Type TabItem}}">
             <Setter Property="MinHeight" Value="{DynamicResource tab_height}"/>

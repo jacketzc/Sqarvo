@@ -1,10 +1,10 @@
 # Run after building Sqarvo.slnx. Compile a headless STA check against the actual
 # product DLLs and BAML, without changing the solution or starting the app.
-param([ValidateSet('Debug', 'Release')] [string] $Configuration = 'Release')
+param([ValidateSet('Debug', 'Release')] [string] $Configuration = 'Release', [switch] $Tree)
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path "$PSScriptRoot/../../../../frontend/windows").Path
 $bin = "$root/src/Sqarvo.Desktop/bin/$Configuration/net10.0-windows/win-x64"
-$out = "$PSScriptRoot/obj/checks"
+$out = if ($Tree) { "$PSScriptRoot/obj/tree" } else { "$PSScriptRoot/obj/checks" }
 New-Item -ItemType Directory -Path $out -Force | Out-Null
 $dotnet = (Get-Command dotnet.exe).Source
 $sdk = (Get-Content -Raw "$root/global.json" | ConvertFrom-Json).sdk.version
@@ -18,8 +18,19 @@ $refs = 'System.Private.CoreLib','System.Runtime','System.Console','System.Colle
         'System.ObjectModel','System.ComponentModel','System.Threading','WindowsBase',
         'System.Xaml','PresentationCore','PresentationFramework','UIAutomationTypes',
         'Sqarvo','Sqarvo.Core' | ForEach-Object { "-reference:$bin/$_.dll" }
+$source = "$PSScriptRoot/DisplayChecks.cs"
+if ($Tree) {
+    $source = "$PSScriptRoot/TreeChecks.cs"
+    foreach ($name in 'Sqarvo.Infrastructure','ICSharpCode.AvalonEdit','Google.Protobuf','Grpc.Core.Api',
+        'Grpc.Net.Client','Grpc.Net.Common','Microsoft.Extensions.Logging.Abstractions') {
+        Copy-Item -LiteralPath "$bin/$name.dll" -Destination $out -Force
+        $refs += "-reference:$bin/$name.dll"
+    }
+    $refs += "-reference:$bin/System.Private.Uri.dll","-reference:$bin/System.Linq.dll",
+        "-reference:$bin/System.ComponentModel.Primitives.dll","-reference:$bin/netstandard.dll"
+}
 $target = "$out/Sqarvo.DisplayChecks"
-& $dotnet $compiler -nologo -noconfig -nostdlib -warnaserror+ -nullable:enable -target:exe "-out:$target.dll" @refs "$PSScriptRoot/DisplayChecks.cs"
+& $dotnet $compiler -nologo -noconfig -nostdlib -warnaserror+ -nullable:enable -target:exe "-out:$target.dll" @refs $source
 if ($LASTEXITCODE) { exit 1 }
 '{"runtimeOptions":{"framework":{"name":"Microsoft.WindowsDesktop.App","version":"10.0.0"}}}' |
     Set-Content -Encoding Ascii "$target.runtimeconfig.json"

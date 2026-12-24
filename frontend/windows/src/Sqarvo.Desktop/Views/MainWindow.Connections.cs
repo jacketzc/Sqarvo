@@ -1,7 +1,10 @@
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
+using System.Windows.Media;
+using Sqarvo.Desktop.Browser;
 using Sqarvo.Infrastructure.Rpc;
 
 namespace Sqarvo.Desktop.Views;
@@ -88,6 +91,10 @@ public partial class MainWindow
         AutomationProperties.SetLiveSetting(connectionMessage, AutomationLiveSetting.Polite);
         // Keep transient feedback inside the existing header, above the saved profiles.
         heading.Children.Add(connectionMessage);
+        connections.Resources.MergedDictionaries.Add(new ResourceDictionary
+        {
+            Source = new Uri("/Sqarvo;component/Browser/BrowserStyles.xaml", UriKind.Relative)
+        });
         connections.SetResourceReference(AutomationProperties.NameProperty, "object_tree.connections");
         AutomationProperties.SetAutomationId(connections, "object_tree.connections");
         DockPanel.SetDock(connections, Dock.Top);
@@ -180,13 +187,67 @@ public partial class MainWindow
         profiles.Remove(profile.Id);
         UpdateChoices();
         if (nodes.Remove(profile.Id, out var item)) connections.Items.Remove(item);
+        UpdateProfileDescriptions(profile.Name);
     }
 
-    private sealed class ProfileItem(UIElement indicator) : TreeViewItem
+    private void UpdateProfileDescriptions(string name)
     {
+        var matches = profiles.Values.Where(p => p.Name == name).ToArray();
+        foreach (var profile in matches)
+            if (nodes[profile.Id] is ProfileItem row)
+                row.Describe(matches.Length > 1 ? $"{name} ({profile.Id})" : name);
+    }
+
+    private sealed class ProfileItem(UIElement indicator, TextBlock label) : TreeViewItem
+    {
+        private string? identity;
+
+        public void Describe(string description)
+        {
+            if (identity == description) return;
+            identity = description;
+            DismissHint();
+            AutomationProperties.SetHelpText(this, description == label.Text ? "" : description);
+            UpdateHint();
+        }
+
+        public void DismissHint()
+        {
+            if (ToolTip is ToolTip { IsOpen: true } hint) hint.IsOpen = false;
+        }
+
+        protected override Size ArrangeOverride(Size arrangeBounds)
+        {
+            var result = base.ArrangeOverride(arrangeBounds);
+            UpdateHint();
+            return result;
+        }
+
+        private void UpdateHint()
+        {
+            if (identity == null) return;
+            bool needed = identity != label.Text;
+            if (!needed && label.IsArrangeValid)
+            {
+                var text = new FormattedText(label.Text, label.Language.GetSpecificCulture(), label.FlowDirection,
+                    new Typeface(label.FontFamily, label.FontStyle, label.FontWeight, label.FontStretch),
+                    label.FontSize, label.Foreground, null, TextOptions.GetTextFormattingMode(label),
+                    VisualTreeHelper.GetDpi(label).PixelsPerDip);
+                needed = text.WidthIncludingTrailingWhitespace > label.ActualWidth;
+            }
+            if (!needed)
+            {
+                DismissHint();
+                if (ToolTip != null) ToolTip = null;
+            }
+            else if (ToolTip is ToolTip hint) hint.Content = identity;
+            else ToolTip = new ToolTip { Content = identity, Placement = PlacementMode.Right };
+        }
+
         public void SetOnline(bool connected)
         {
-            indicator.Visibility = connected ? Visibility.Visible : Visibility.Collapsed;
+            if (!connected && IsSelected) SetProfileHighlight(this, true);
+            indicator.Visibility = connected ? Visibility.Visible : Visibility.Hidden;
             SetResourceReference(AutomationProperties.ItemStatusProperty,
                 connected ? "object_tree.badge_connected" : "object_tree.badge_disconnected");
         }
@@ -200,17 +261,16 @@ public partial class MainWindow
 
     private static void SetProfileHighlight(TreeViewItem node, bool highlighted)
     {
-        if (highlighted) node.SetResourceReference(BackgroundProperty, "brand.hover");
-        else node.Background = System.Windows.Media.Brushes.Transparent;
-        node.SetResourceReference(ForegroundProperty, highlighted ? "brand.onHover" : "display.foreground");
+        NavigationRow.SetIsCurrent(node, highlighted);
+        if (node is ProfileItem profile) profile.DismissHint();
     }
 
     private void AddProfile(ProfileInfo profile)
     {
-        if (nodes.ContainsKey(profile.Id)) RemoveProfile(profile);
+        if (profiles.TryGetValue(profile.Id, out var previous)) RemoveProfile(previous);
         profiles[profile.Id] = profile;
         var header = new DockPanel();
-        var online = new System.Windows.Shapes.Ellipse { Visibility = Visibility.Collapsed };
+        var online = new System.Windows.Shapes.Ellipse { Visibility = Visibility.Hidden };
         online.SetResourceReference(WidthProperty, "status_dot_diameter");
         online.SetResourceReference(HeightProperty, "status_dot_diameter");
         online.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, "display.online");
@@ -218,8 +278,14 @@ public partial class MainWindow
         DockPanel.SetDock(online, Dock.Right);
         header.Children.Add(online);
         var image = new ContentControl { Focusable = false, VerticalAlignment = VerticalAlignment.Center };
-        image.SetResourceReference(ContentProperty, profile.Fields.Driver == "sqlite" ?
-            "tree.connection.local" : "tree.connection");
+        image.SetResourceReference(ContentProperty, profile.Fields.Driver switch
+        {
+            "sqlite" => "tree.connection.local",
+            "mariadb" or "mysql" => "tree.connection",
+            _ => "tree.connection.generic"
+        });
+        image.SetResourceReference(WidthProperty, "icon_box");
+        image.SetResourceReference(HeightProperty, "icon_box");
         image.SetResourceReference(MarginProperty, "gap_sm_end");
         header.Children.Add(image);
         var name = new TextBlock { Text = profile.Name, TextTrimming = TextTrimming.CharacterEllipsis,
@@ -227,11 +293,11 @@ public partial class MainWindow
         name.SetResourceReference(FontWeightProperty, "font_weight_cell_weight");
         name.SetResourceReference(MarginProperty, "gap_sm_end");
         header.Children.Add(name);
-        var item = new ProfileItem(online) { Header = header, Tag = profile };
+        var item = new ProfileItem(online, name) { Header = header, Tag = profile };
+        item.SetResourceReference(StyleProperty, "NavigationItem");
         item.SetResourceReference(TemplateProperty, "ProfileRow");
-        item.ToolTip = profile.Name;
-        item.Background = System.Windows.Media.Brushes.Transparent;
-        item.SetResourceReference(ForegroundProperty, "display.foreground");
+        item.MouseLeave += (_, _) => item.DismissHint();
+        item.Unloaded += (_, _) => item.DismissHint();
         item.Unselected += (_, _) => SetProfileHighlight(item, false);
         item.SetResourceReference(AutomationProperties.ItemStatusProperty, "object_tree.badge_disconnected");
         AutomationProperties.SetName(item, profile.Name);
@@ -287,6 +353,7 @@ public partial class MainWindow
         };
         nodes.Add(profile.Id, item);
         connections.Items.Add(item);
+        UpdateProfileDescriptions(profile.Name);
         UpdateChoices();
     }
 

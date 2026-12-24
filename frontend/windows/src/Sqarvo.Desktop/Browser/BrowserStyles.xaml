@@ -87,14 +87,63 @@
         <Setter Property="FontSize" Value="{DynamicResource font_status}"/>
     </Style>
 
-    <!-- Indent only the header contents. Children remain full width and own their selection and hover. -->
-    <Style TargetType="TreeViewItem">
+    <!-- WPF requests this adorner for keyboard navigation. Limit it to the header,
+         even when an expanded TreeViewItem also contains its descendants. -->
+    <Style x:Key="NavigationFocus" TargetType="Control">
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="Control">
+                    <Border VerticalAlignment="Top" IsHitTestVisible="False"
+                            Height="{Binding AdornedElement.Header.ActualHeight, RelativeSource={RelativeSource AncestorType=Adorner}}"
+                            Margin="{DynamicResource gap_xs_horizontal}" CornerRadius="{DynamicResource radius_sm_corners}"
+                            BorderThickness="1" BorderBrush="{DynamicResource navigation.focus}"/>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+    <Style x:Key="NavigationItem" TargetType="TreeViewItem">
         <Setter Property="MinHeight" Value="0"/>
+        <Setter Property="FocusVisualStyle" Value="{StaticResource NavigationFocus}"/>
+        <Setter Property="browser:NavigationRow.IsCurrent" Value="{Binding IsSelected, RelativeSource={RelativeSource Self}}"/>
+        <Setter Property="Background" Value="Transparent"/>
         <Setter Property="FontFamily" Value="{DynamicResource display.fontFamily}"/>
         <Setter Property="FontSize" Value="{DynamicResource font_ui}"/>
         <Setter Property="FontWeight" Value="{DynamicResource font_weight_ui_weight}"/>
         <Setter Property="Foreground" Value="{DynamicResource display.foreground}"/>
         <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+        <Style.Triggers>
+            <Trigger Property="browser:NavigationRow.IsCurrent" Value="True">
+                <Setter Property="Background" Value="{DynamicResource navigation.inactive}"/>
+                <Setter Property="Foreground" Value="{DynamicResource navigation.onInactive}"/>
+            </Trigger>
+            <MultiDataTrigger>
+                <MultiDataTrigger.Conditions>
+                    <Condition Binding="{Binding (browser:NavigationRow.IsCurrent), RelativeSource={RelativeSource Self}}" Value="True"/>
+                    <Condition Binding="{Binding IsKeyboardFocusWithin, RelativeSource={RelativeSource AncestorType=TreeView}}" Value="True"/>
+                </MultiDataTrigger.Conditions>
+                <Setter Property="Background" Value="{DynamicResource display.accent}"/>
+                <Setter Property="Foreground" Value="{DynamicResource navigation.onActive}"/>
+            </MultiDataTrigger>
+        </Style.Triggers>
+    </Style>
+    <Style x:Key="NavigationSurface" TargetType="Border">
+        <Setter Property="MinHeight" Value="{DynamicResource navigation_row_height}"/>
+        <Setter Property="CornerRadius" Value="{DynamicResource radius_sm_corners}"/>
+        <Setter Property="Margin" Value="{DynamicResource gap_xs_horizontal}"/>
+        <Setter Property="Background" Value="{Binding Background, RelativeSource={RelativeSource TemplatedParent}}"/>
+        <Style.Triggers>
+            <MultiDataTrigger>
+                <MultiDataTrigger.Conditions>
+                    <Condition Binding="{Binding IsMouseOver, RelativeSource={RelativeSource AncestorType=browser:NavigationRow}}" Value="True"/>
+                    <Condition Binding="{Binding (browser:NavigationRow.IsCurrent), RelativeSource={RelativeSource TemplatedParent}}" Value="False"/>
+                </MultiDataTrigger.Conditions>
+                <Setter Property="Background" Value="{DynamicResource navigation.hover}"/>
+            </MultiDataTrigger>
+        </Style.Triggers>
+    </Style>
+
+    <!-- Indent only the header contents. Children remain full width and own their selection and hover. -->
+    <Style TargetType="TreeViewItem" BasedOn="{StaticResource NavigationItem}">
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="TreeViewItem">
@@ -103,13 +152,16 @@
                             <RowDefinition Height="Auto"/>
                             <RowDefinition Height="Auto"/>
                         </Grid.RowDefinitions>
-                        <Border x:Name="Row" MinHeight="{DynamicResource navigation_row_height}"
-                                Background="Transparent" BorderThickness="1" BorderBrush="Transparent">
-                            <DockPanel>
+                        <browser:NavigationRow x:Name="Row" Background="Transparent">
+                            <Border Style="{StaticResource NavigationSurface}" IsHitTestVisible="False"/>
+                            <DockPanel Margin="{DynamicResource gap_xs_horizontal}" MinHeight="{DynamicResource navigation_row_height}">
+                                <!-- The connection is one level above the browser's root catalog. -->
+                                <FrameworkElement Width="{DynamicResource navigation_indent}"/>
                                 <browser:TreeIndent Step="{DynamicResource navigation_indent}"/>
                                 <ToggleButton x:Name="Expander" Focusable="False" IsTabStop="False"
                                               MinWidth="0" MinHeight="0" Width="{DynamicResource tree_arrow_box}"
-                                              Foreground="{DynamicResource display.secondary}"
+                                              Height="{DynamicResource tree_arrow_box}" VerticalAlignment="Center"
+                                              Margin="{DynamicResource gap_sm_end}" Foreground="{TemplateBinding Foreground}"
                                               IsChecked="{Binding IsExpanded, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}"
                                               AutomationProperties.Name="{DynamicResource object_tree.toggle_branch}"
                                               ToolTip="{DynamicResource object_tree.toggle_branch}">
@@ -117,6 +169,8 @@
                                         <ControlTemplate TargetType="ToggleButton">
                                             <Border Background="Transparent">
                                                 <ContentControl x:Name="Arrow" Focusable="False"
+                                                                Width="{DynamicResource navigation_arrow_icon}"
+                                                                Height="{DynamicResource navigation_arrow_icon}"
                                                                 HorizontalAlignment="Center" VerticalAlignment="Center"
                                                                 Foreground="{TemplateBinding Foreground}"
                                                                 Content="{DynamicResource tree.collapsed}"/>
@@ -132,7 +186,7 @@
                                 <ContentPresenter x:Name="PART_Header" ContentSource="Header"
                                                   Margin="{DynamicResource gap_xs_end}" />
                             </DockPanel>
-                        </Border>
+                        </browser:NavigationRow>
                         <ItemsPresenter x:Name="ItemsHost" Grid.Row="1"/>
                     </Grid>
                     <ControlTemplate.Triggers>
@@ -146,17 +200,6 @@
                             <Setter Property="FontSize" Value="{DynamicResource font_status}"/>
                             <Setter Property="Foreground" Value="{DynamicResource display.secondary}"/>
                             <Setter TargetName="PART_Header" Property="VerticalAlignment" Value="Center"/>
-                        </Trigger>
-                        <Trigger SourceName="Row" Property="IsMouseOver" Value="True">
-                            <Setter TargetName="Row" Property="Background" Value="{DynamicResource display.hover}"/>
-                        </Trigger>
-                        <Trigger Property="IsSelected" Value="True">
-                            <Setter TargetName="Row" Property="Background" Value="{DynamicResource brand.hover}"/>
-                            <Setter TargetName="Expander" Property="Foreground" Value="{DynamicResource brand.onHover}"/>
-                            <Setter Property="Foreground" Value="{DynamicResource brand.onHover}"/>
-                        </Trigger>
-                        <Trigger Property="IsKeyboardFocused" Value="True">
-                            <Setter TargetName="Row" Property="BorderBrush" Value="{Binding Foreground, RelativeSource={RelativeSource TemplatedParent}}"/>
                         </Trigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>
