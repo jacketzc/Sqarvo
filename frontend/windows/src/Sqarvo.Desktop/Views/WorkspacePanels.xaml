@@ -27,12 +27,12 @@
         <ContentControl Grid.Column="4" x:Name="Inspector" HorizontalContentAlignment="Stretch"
             Background="{DynamicResource display.surface}" Foreground="{DynamicResource display.foreground}"
             VerticalContentAlignment="Stretch" AutomationProperties.Name="{DynamicResource shell.layout_inspector}">
-            <Grid x:Name="EmptyInspector" VerticalAlignment="Top" Margin="{DynamicResource gap_xs_all}"
-                  MinHeight="{DynamicResource icon_button_height}" AutomationProperties.AutomationId="inspector"
+            <Grid x:Name="EmptyInspector" VerticalAlignment="Top" Margin="{DynamicResource gap_sm_horizontal}"
+                  MinHeight="{DynamicResource navigation_header_height}" AutomationProperties.AutomationId="inspector"
                   AutomationProperties.Name="{DynamicResource inspector.title_panel}">
                 <TextBlock Text="{DynamicResource inspector.title_panel}" VerticalAlignment="Center"
                            AutomationProperties.AutomationId="inspector.empty" TextTrimming="CharacterEllipsis"
-                           FontWeight="{DynamicResource font_weight_title_weight}" FontSize="{DynamicResource font_ui}"/>
+                           FontWeight="{DynamicResource font_weight_ui_weight}" FontSize="{DynamicResource font_ui}"/>
             </Grid>
         </ContentControl>
     </Grid>

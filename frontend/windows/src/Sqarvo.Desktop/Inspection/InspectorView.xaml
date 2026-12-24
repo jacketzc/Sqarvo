@@ -162,7 +162,7 @@
         </Style>
     </UserControl.Resources>
     <DockPanel>
-        <DockPanel DockPanel.Dock="Top" MinHeight="{DynamicResource navigation_header_button}" Margin="{DynamicResource gap_xs_all}">
+        <DockPanel DockPanel.Dock="Top" MinHeight="{DynamicResource navigation_header_height}" Margin="{DynamicResource gap_sm_horizontal}">
             <Button x:Name="More" DockPanel.Dock="Right" Click="OpenMore" Visibility="Collapsed"
                 Style="{DynamicResource WorkspaceIcon}"
                 Width="{DynamicResource navigation_header_button}" Height="{DynamicResource navigation_header_button}"
@@ -179,7 +179,7 @@
                 </Button.ContextMenu>
             </Button>
             <TextBlock Text="{DynamicResource inspector.title_panel}" VerticalAlignment="Center"
-                       Margin="{DynamicResource gap_sm_horizontal}" TextTrimming="CharacterEllipsis"
+                       TextTrimming="CharacterEllipsis"
                        FontWeight="{DynamicResource font_weight_ui_weight}"
                        Foreground="{DynamicResource display.foreground}" FontSize="{DynamicResource font_ui}"/>
         </DockPanel>
