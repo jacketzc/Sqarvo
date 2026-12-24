@@ -51,6 +51,7 @@ evidence = "test_14_inspector_no_cache.py::test_phase4_hidden_inspector_uses_lat
 [[component]]
 id = "inspector.header"
 parent = "inspector"
+platform_notes.windows = "对象图标与原名、类型与命名空间、连接显示名分行展示。宿主可后赋 ConnectionName，空值省略。更新名称只重建身份区，从面板打开的独立快照保留当时的名称。"
 display_name = "信息面板标题与对象身份"
 kind = "container"
 status = "active"
@@ -172,6 +173,7 @@ evidence = "test_14_inspector_no_cache.py::test_phase4_info_detail_and_ddl_snaps
 [[component]]
 id = "inspector.pane_switch"
 parent = "inspector"
+platform_notes.windows = "WPF 互斥按钮使用 brand.pane 与 brand.onPane，高对比模式加系统色描边。下钻字段时隐藏，返回复用原信息页。"
 display_name = "信息／DDL 切换条"
 kind = "container"
 status = "active"
@@ -239,6 +241,7 @@ evidence = "test_14_inspector_no_cache.py::test_phase4_preview_restore_and_more 
 [[component]]
 id = "inspector.object.info"
 parent = "inspector.object"
+platform_notes.windows = "基本信息与字段使用默认展开的 Expander。标题整行可切换，字段数量来自 GetColumns，右侧使用 icon_box 内的原件箭头。"
 display_name = "对象信息分组"
 kind = "container"
 status = "active"
@@ -389,6 +392,7 @@ evidence = "test_14_inspector_no_cache.py::test_table_info_pages_retry_and_refre
 [[component]]
 id = "inspector.object.info.more"
 parent = "inspector.object.info"
+platform_notes.windows = "标题右侧原生 ContextMenu 仅提供刷新当前页，无适用动作时隐藏入口。切换目标、页面或字段详情时关闭菜单。"
 display_name = "信息面板更多操作"
 kind = "control"
 status = "active"
@@ -523,6 +527,7 @@ evidence = "test_14_inspector_no_cache.py::test_phase4_info_detail_and_ddl_snaps
 [[component]]
 id = "inspector.object.info.columns.row"
 parent = "inspector.object.info.columns"
+platform_notes.windows = "虚拟化列表中整行按钮显示字段名与右对齐的原始类型，省略时可由提示及可访问名称读取全文。Windows MetadataReader 暂未提供主键元数据，不猜测主键。"
 display_name = "字段入口"
 kind = "control"
 status = "active"

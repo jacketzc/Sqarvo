@@ -14,6 +14,7 @@ public sealed partial class InspectorView : UserControl, IDisposable
     private bool requested = true;
     private bool disposed;
     private MetadataObject? displayed;
+    private string? connectionName;
     private string? field;
     private DefinitionPane? pane;
 
@@ -24,10 +25,30 @@ public sealed partial class InspectorView : UserControl, IDisposable
         driver = driverId;
         session = new(reader, driverId);
         InitializeComponent();
+        // A closed ContextMenu is outside the resource tree during live language changes.
+        More.ContextMenu.DataContext = More;
+        More.ContextMenu.PlacementTarget = More;
+        // These numeric metrics are shared by all three densities.
+        Resources["inspector.stroke"] = new Thickness((double)FindResource("border_width_px_never_scaled"));
+        Resources["inspector.titleWeight"] = Weight("font_weight_title");
+        Resources["inspector.headingWeight"] = Weight("font_weight_heading");
         session.Changed += Render;
         Loaded += VisibilityChanged;
         Unloaded += VisibilityChanged;
         IsVisibleChanged += OnVisibilityChanged;
+    }
+
+    /// <summary>Display alias for this browsing session. Changing it leaves the current page and reads intact.</summary>
+    public string? ConnectionName
+    {
+        get => connectionName;
+        set
+        {
+            VerifyAccess();
+            if (disposed || connectionName == value) return;
+            connectionName = value;
+            if (displayed != null) Identity.Content = ObjectHeader(displayed, value);
+        }
     }
 
     /// <summary>Null clears the current object and preview, including pending reads.</summary>
@@ -53,7 +74,7 @@ public sealed partial class InspectorView : UserControl, IDisposable
         VerifyAccess();
         ArgumentNullException.ThrowIfNull(owner);
         if (pane?.Ready == true && session.Definition is { } snapshot)
-            DefinitionPane.Open(owner, snapshot);
+            DefinitionPane.Open(owner, snapshot, ConnectionName);
     }
 
     private void VisibilityChanged(object sender, RoutedEventArgs e) => SyncVisibility();
@@ -61,12 +82,15 @@ public sealed partial class InspectorView : UserControl, IDisposable
     private void SyncVisibility() => _ = session.SetVisibleAsync(requested && IsLoaded && IsVisible);
     private static Visibility Show(bool show) => show ? Visibility.Visible : Visibility.Collapsed;
 
+    private void OpenMore(object sender, RoutedEventArgs e) => More.ContextMenu.IsOpen = true;
+
     private void RefreshPage(object sender, RoutedEventArgs e) => _ = session.RefreshAsync();
     private void RestoreTarget(object sender, RoutedEventArgs e) => _ = session.RestoreAsync();
     private void ChangePage(object sender, RoutedEventArgs e) => _ = session.SetPageAsync(sender == Ddl);
 
     private void Render()
     {
+        More.ContextMenu.IsOpen = false;
         pane?.Dispose();
         pane = null;
         Definition.Content = null;
@@ -80,10 +104,10 @@ public sealed partial class InspectorView : UserControl, IDisposable
             Basic.IsExpanded = Fields.IsExpanded = true;
         }
         displayed = target;
-        Identity.Content = target == null ? null : ObjectHeader(target);
+        Identity.Content = target == null ? null : ObjectHeader(target, ConnectionName);
         PreviewBar.Visibility = Show(session.Preview);
         Restore.Visibility = Show(session.CanRestore);
-        Refresh.Visibility = Show(session.CanRead);
+        More.Visibility = Show(session.CanRead);
         Pages.Visibility = Show(session.HasColumns);
         (session.Ddl ? Ddl : Info).IsChecked = true;
         SetStatus(session.Status);
@@ -134,6 +158,8 @@ public sealed partial class InspectorView : UserControl, IDisposable
 
     private void ShowColumn(MetadataColumn column)
     {
+        More.ContextMenu.IsOpen = false;
+        Pages.Visibility = Visibility.Collapsed;
         field = column.Name;
         Overview.Visibility = Visibility.Collapsed;
         ColumnDetail.Visibility = Visibility.Visible;
@@ -144,6 +170,8 @@ public sealed partial class InspectorView : UserControl, IDisposable
 
     private void BackToObject(object sender, RoutedEventArgs e)
     {
+        More.ContextMenu.IsOpen = false;
+        Pages.Visibility = Show(session.HasColumns);
         var name = field;
         field = null;
         Detail.Content = null;
@@ -160,7 +188,10 @@ public sealed partial class InspectorView : UserControl, IDisposable
         }, DispatcherPriority.Loaded);
     }
 
-    internal static FrameworkElement ObjectHeader(MetadataObject target)
+    private static FontWeight Weight(string key) =>
+        FontWeight.FromOpenTypeWeight((int)(double)Application.Current.FindResource(key));
+
+    internal static FrameworkElement ObjectHeader(MetadataObject target, string? connectionName)
     {
         var root = new StackPanel();
         AutomationProperties.SetAutomationId(root, "inspector.header");
@@ -181,21 +212,54 @@ public sealed partial class InspectorView : UserControl, IDisposable
             title.Children.Add(icon);
         }
         var name = Line(target.Name, "name");
+        name.FontWeight = Weight("font_weight_title");
         name.SetResourceReference(FontSizeProperty, "font_inspector_identity");
         title.Children.Add(name);
         root.Children.Add(title);
-        var type = new TextBlock();
-        type.SetResourceReference(TextBlock.ForegroundProperty, "display.secondary");
+        var subtitle = new DockPanel();
+        subtitle.SetResourceReference(TextBlock.ForegroundProperty, "display.secondary");
+        var type = new TextBlock { TextTrimming = TextTrimming.CharacterEllipsis };
+        AutomationProperties.SetAutomationId(type, "inspector.header.type");
         type.SetResourceReference(TextBlock.TextProperty, "object_tree.kind_" + kind);
-        root.Children.Add(type);
-        if (target.Catalog.Length > 0) root.Children.Add(Line(target.Catalog, "catalog"));
-        if (target.Schema.Length > 0) root.Children.Add(Line(target.Schema, "schema"));
+        type.SetResourceReference(AutomationProperties.NameProperty, "object_tree.kind_" + kind);
+        type.SetResourceReference(ToolTipProperty, "object_tree.kind_" + kind);
+        subtitle.Children.Add(type);
+        if (target.Catalog.Length > 0 || target.Schema.Length > 0)
+        {
+            subtitle.Children.Add(new TextBlock { Text = " · " });
+            if (target.Catalog.Length > 0 && target.Schema.Length > 0)
+            {
+                // Bound both names independently so a long catalog cannot push the schema out.
+                var path = new Grid { HorizontalAlignment = HorizontalAlignment.Left, ToolTip = target.Catalog + "." + target.Schema };
+                path.ColumnDefinitions.Add(new());
+                path.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+                path.ColumnDefinitions.Add(new());
+                var catalog = Line(target.Catalog, "catalog");
+                catalog.TextAlignment = TextAlignment.Right;
+                var dot = new TextBlock { Text = "." };
+                var schema = Line(target.Schema, "schema");
+                Grid.SetColumn(dot, 1);
+                Grid.SetColumn(schema, 2);
+                path.Children.Add(catalog);
+                path.Children.Add(dot);
+                path.Children.Add(schema);
+                subtitle.Children.Add(path);
+            }
+            else subtitle.Children.Add(target.Catalog.Length > 0
+                ? Line(target.Catalog, "catalog") : Line(target.Schema, "schema"));
+        }
+        root.Children.Add(subtitle);
+        if (!string.IsNullOrWhiteSpace(connectionName))
+        {
+            var connection = Line(connectionName, "connection");
+            connection.SetResourceReference(TextBlock.ForegroundProperty, "display.secondary");
+            root.Children.Add(connection);
+        }
         return root;
 
         static TextBlock Line(string value, string id)
         {
             var line = new TextBlock { Text = value, ToolTip = value, TextTrimming = TextTrimming.CharacterEllipsis };
-            line.SetResourceReference(TextBlock.ForegroundProperty, "display.foreground");
             AutomationProperties.SetName(line, value);
             AutomationProperties.SetAutomationId(line, "inspector.header." + id);
             return line;

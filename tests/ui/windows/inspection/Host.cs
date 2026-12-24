@@ -96,6 +96,7 @@ internal sealed class Host : CallInvoker
                 view.Select(Table);
                 await (Task)session.GetType().GetMethod("SetVisibleAsync", BindingFlags.NonPublic | BindingFlags.Instance)!
                     .Invoke(session, [true])!;
+                await InspectorActions(view, display, limit.Token);
                 await browser.LoadAsync(limit.Token);
                 var tree = ((DockPanel)browser.Navigation).Children.OfType<TreeView>().Single();
                 var catalog = tree.Items.OfType<TreeViewItem>().Single();
@@ -147,6 +148,76 @@ internal sealed class Host : CallInvoker
         });
         Dispatcher.PushFrame(frame);
         if (failure != null) throw new InvalidOperationException("Switching", failure);
+    }
+
+    // inspector.header, inspector.object.info, inspector.object.info.more, inspector.object.info.refresh,
+    // inspector.object.info.columns.row, inspector.column.back, inspector.pane_switch.
+    // Use the detached menu item directly. Opening a popup requires an interactive desktop.
+    private async Task InspectorActions(InspectorView view, DisplayService display, CancellationToken token)
+    {
+        static FrameworkElement? Find(DependencyObject parent, string id)
+        {
+            foreach (var child in LogicalTreeHelper.GetChildren(parent).OfType<FrameworkElement>())
+            {
+                if (AutomationProperties.GetAutomationId(child) == id) return child;
+                if (Find(child, id) is { } nested) return nested;
+            }
+            return null;
+        }
+        string? Header(string part) => Find(view, "inspector.header." + part) is { } line
+            ? AutomationProperties.GetName(line) : null;
+        var rows = (ListBox)view.FindName("Rows");
+        var pages = (FrameworkElement)view.FindName("Pages");
+        var fields = (Expander)view.FindName("Fields");
+        var more = (Button)Find(view, "inspector.object.info.more")!;
+        var refresh = more.ContextMenu.Items.OfType<MenuItem>()
+            .Single(item => AutomationProperties.GetAutomationId(item) == "inspector.object.info.refresh");
+        await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+        int before = calls;
+        Require(Header("name") == Table.Name && Header("catalog") == Table.Catalog &&
+            Header("connection") == null && Header("type") == "Table", "identity without alias");
+        Require(more.Visibility == Visibility.Visible && AutomationProperties.GetName(more) == display.Text("inspector.more")
+            && (string)refresh.Header == display.Text("inspector.refresh"), "refresh in More");
+        Require(fields.IsExpanded && ((Expander)view.FindName("Basic")).IsExpanded &&
+            (string)fields.Tag == "2", "initial groups and count");
+        fields.ApplyTemplate();
+        var toggle = (System.Windows.Controls.Primitives.ToggleButton)fields.Template.FindName("HeaderSite", fields);
+        toggle.SetCurrentValue(System.Windows.Controls.Primitives.ToggleButton.IsCheckedProperty, false);
+        Require(!fields.IsExpanded, "collapse from group header");
+        toggle.SetCurrentValue(System.Windows.Controls.Primitives.ToggleButton.IsCheckedProperty, true);
+        Require(fields.IsExpanded, "expand from group header");
+        var row = (Button)rows.ItemTemplate.LoadContent();
+        row.DataContext = rows.Items[0];
+        await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+        Require(AutomationProperties.GetName(row) == "id · INT" && (string)row.ToolTip == "id · INT", "field identity");
+        row.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        view.ConnectionName = "Fixture_alias";
+        Require(Header("connection") == "Fixture_alias" && pages.Visibility == Visibility.Collapsed &&
+            ((FrameworkElement)view.FindName("ColumnDetail")).Visibility == Visibility.Visible, "late alias in detail");
+        ((Button)Find(view, "inspector.column.back")!).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Require(pages.Visibility == Visibility.Visible && calls == before, "detail round trip without reads");
+        display.SetLanguage("zh");
+        await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+        Require(Header("type") == display.Text("object_tree.kind_table"), "localized identity");
+        Require((string)refresh.Header == display.Text("inspector.refresh"), "localized refresh");
+        display.SetLanguage("en");
+        refresh.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+        while (rows.Items.Count != 2) await Task.Delay(5, token);
+        Require(calls == before + 1 && Header("connection") == "Fixture_alias", "refresh exactly once");
+        var longName = new string('t', 200);
+        view.Select(Other with { Schema = "other_schema", Name = longName }, true);
+        while (rows.Items.Count != 2) await Task.Delay(5, token);
+        Require(Header("name") == longName && (string)Find(view, "inspector.header.name")!.ToolTip == longName &&
+            Header("catalog") == Other.Catalog && Header("schema") == "other_schema" &&
+            Header("connection") == "Fixture_alias", "preview namespace");
+        ((Button)view.FindName("Restore")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        while (rows.Items.Count != 2) await Task.Delay(5, token);
+        Require(Header("catalog") == Table.Catalog && Header("schema") == null, "restored namespace");
+        view.Select(null);
+        Require(more.Visibility == Visibility.Collapsed && Header("connection") == null, "empty inspector");
+        view.Select(Table);
+        while (rows.Items.Count != 2) await Task.Delay(5, token);
+        Console.WriteLine("PASS inspector: identity, alias, More refresh, column detail, preview and restore");
     }
 
     private async Task Check(MetadataReader reader)

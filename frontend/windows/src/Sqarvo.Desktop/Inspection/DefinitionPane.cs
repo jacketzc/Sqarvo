@@ -183,11 +183,11 @@ internal sealed class DefinitionPane : DockPanel, IDisposable
         status.Visibility = Visibility.Visible;
     }
 
-    internal static void Open(Window owner, DefinitionSnapshot snapshot)
+    internal static void Open(Window owner, DefinitionSnapshot snapshot, string? connectionName = null)
     {
         var body = new DockPanel();
         body.SetResourceReference(MarginProperty, "gap_md_all");
-        var header = InspectorView.ObjectHeader(snapshot.Source.Target);
+        var header = InspectorView.ObjectHeader(snapshot.Source.Target, connectionName);
         SetDock(header, Dock.Top);
         body.Children.Add(header);
         var pane = new DefinitionPane(snapshot, null);
@@ -201,6 +201,7 @@ internal sealed class DefinitionPane : DockPanel, IDisposable
         window.SetResourceReference(Window.BackgroundProperty, "display.background");
         window.SetResourceReference(Window.ForegroundProperty, "display.foreground");
         window.SetResourceReference(Control.FontSizeProperty, "font_ui");
+        window.SetResourceReference(Control.FontFamilyProperty, "display.fontFamily");
         window.SetResourceReference(WidthProperty, "workspace_target_width");
         window.SetResourceReference(HeightProperty, "workspace_target_height");
         AutomationProperties.SetAutomationId(window, "inspector.object.ddl.snapshot");
