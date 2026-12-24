@@ -117,7 +117,7 @@ public sealed partial class ResultGrid : DataGrid, IDisposable
             return;
         var row = (GridRow)e.Row.Item;
         int column = e.Column.DisplayIndex;
-        if (editor.Text == EditorText(row[column]) && !(bool)editor.GetValue(NullEditedProperty)) return;
+        if (editor.Text == EditorText(row[column]) && (int)editor.GetValue(NullUndoDepthProperty) == 0) return;
         if (!row.TryDraft(column, editor.Text))
         {
             e.Cancel = true;
@@ -199,10 +199,11 @@ public sealed partial class ResultGrid : DataGrid, IDisposable
     // Display markers are never editor input. An untouched null stays null on commit.
     private static string EditorText(GridValue value) => value.Text ?? "";
 
-    // A null and an explicit empty string share the same editor buffer. Track
-    // changes on that editor alone so cancelling cannot affect the next edit.
-    private static readonly DependencyProperty NullEditedProperty = DependencyProperty.RegisterAttached(
-        "NullEdited", typeof(bool), typeof(ResultGrid), new PropertyMetadata(false));
+    // Count native undo units from the initial SQL NULL, without retaining text.
+    // Once that origin is evicted, exhausting undo can restore an explicit empty string.
+    private const int OriginLost = -1;
+    private static readonly DependencyProperty NullUndoDepthProperty = DependencyProperty.RegisterAttached(
+        "NullUndoDepth", typeof(int), typeof(ResultGrid), new PropertyMetadata(0));
 
     private sealed class ResultColumn(int index) : DataGridTextColumn
     {
@@ -217,9 +218,18 @@ public sealed partial class ResultGrid : DataGrid, IDisposable
 
         private static void TrackNullEdit(object sender, TextChangedEventArgs e)
         {
-            var editor = (TextBox)sender;
             if (e.Changes.Count == 0) return;
-            editor.SetValue(NullEditedProperty, e.UndoAction != UndoAction.Undo || editor.CanUndo);
+            var editor = (TextBox)sender;
+            int depth = (int)editor.GetValue(NullUndoDepthProperty);
+            if (depth == OriginLost) return;
+            int next = e.UndoAction switch
+            {
+                UndoAction.Create or UndoAction.Redo when depth < editor.UndoLimit => depth + 1,
+                UndoAction.Merge when depth > 0 => depth,
+                UndoAction.Undo when depth > 0 => depth - 1,
+                _ => OriginLost
+            };
+            if (next != depth) editor.SetValue(NullUndoDepthProperty, next);
         }
     }
 }

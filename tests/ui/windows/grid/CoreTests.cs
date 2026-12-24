@@ -9,6 +9,17 @@ namespace GridTests;
 
 internal static class CoreTests
 {
+    private static Decorator Bind(ResultGrid grid, GridPage page)
+    {
+        Check(grid.ShowPage(page), "bind special values");
+        var viewport = new Size(1600, 300);
+        var host = new Decorator { Child = grid };
+        host.Measure(viewport);
+        host.Arrange(new Rect(viewport));
+        grid.UpdateLayout();
+        return host;
+    }
+
     /// <summary>data_page.grid.cell, data_page.editor, tabs.query.results.grid. STA without a window.</summary>
     public static void CellContent(Application app)
     {
@@ -19,12 +30,7 @@ internal static class CoreTests
         string? copied = null;
         var shape = new Shape(1, values.Length, false);
         using var grid = new ResultGrid(shape.Id, shape.Name, shape.Headers, "(null)", text => copied = text);
-        Check(grid.ShowPage(page), "bind special values");
-        var viewport = new Size(1600, 300);
-        var host = new Decorator { Child = grid };
-        host.Measure(viewport);
-        host.Arrange(new Rect(viewport));
-        grid.UpdateLayout();
+        var host = Bind(grid, page);
         string Label(int c) => (grid.Columns[c].GetCellContent(row) as TextBlock)?.Text
             ?? throw new InvalidOperationException($"missing cell {c}, {grid.ItemContainerGenerator.Status}");
         Check(Label(0) == "(null)" && Label(1) == "\"\"" && Label(2) == "NULL" &&
@@ -107,6 +113,8 @@ internal static class CoreTests
         CheckCopy(@"\N");
         var undo = Edit(0);
         undo.SelectedText = "x";
+        Check(undo.Undo() && undo.Text == "" && undo.Redo() && undo.Text == "x",
+            "redo restores input after undo to SQL NULL");
         Check(undo.Undo() && undo.Text == "" && grid.CommitEdit(DataGridEditingUnit.Row, true) &&
             row[0].Text == null, "undo back to original preserves SQL NULL");
         ClearNull();
@@ -122,6 +130,61 @@ internal static class CoreTests
             row.TryDraft(2, "NULL") && Label(2) == "NULL" && Help(2) == englishTip,
             "draft and revert update the bound label");
         Console.WriteLine("PASS windowless grid labels, localized NULL help, catalog switch, cancel/unchanged/clear, drafts and copy");
+        NullUndoHistory();
+    }
+
+    /// <summary>data_page.editor, data_page.grid.cell, tabs.query.results.grid. Native bounded undo without a window.</summary>
+    private static void NullUndoHistory()
+    {
+        var shape = new Shape(4, 1, true);
+        using var pages = new GridPages(shape.Rows, 1, (_, count, _) => Task.FromResult(
+            Enumerable.Range(0, count).Select(_ => new GridValue[] { new(null) }).ToArray()));
+        var page = pages.GetAsync(0).WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
+        string? copied = null;
+        using var grid = new ResultGrid(shape.Id, shape.Name, shape.Headers, "NULL", text => copied = text);
+        Bind(grid, page);
+        grid.IsReadOnly = false;
+        var column = grid.Columns[0];
+
+        void Verify(int index, bool clear, int inserts, int undos, string? expected)
+        {
+            var row = page.Rows[index];
+            string scenario = $"clear={clear}, inserts={inserts}, undos={undos}";
+            grid.SelectedCells.Clear();
+            grid.CurrentCell = new DataGridCellInfo(row, column);
+            grid.SelectedCells.Add(grid.CurrentCell);
+            Check(grid.BeginEdit(), $"begin NULL edit: {scenario}");
+            grid.UpdateLayout();
+            var input = (TextBox)column.GetCellContent(row);
+            if (clear)
+            {
+                input.SelectedText = "x";
+                input.SelectAll();
+                input.SelectedText = "";
+            }
+            for (int i = 0; i < inserts; i++)
+            {
+                input.CaretIndex = input.Text.Length;
+                input.SelectedText = "y";
+            }
+            Check(input.Text.Length == inserts, $"independent inserts: {scenario}");
+            for (int i = 0; i < undos; i++) Check(input.Undo(), $"undo {i + 1}: {scenario}");
+            // Input and clear occupy two units. Only the 99-undo case retains
+            // the clear itself, even though both 99 and 100 must commit empty.
+            int retained = Math.Min(100, inserts + (clear ? 2 : 0));
+            Check(input.Text == "" && input.CanUndo == (undos < retained), $"bounded native history: {scenario}");
+            Check(grid.CommitEdit(DataGridEditingUnit.Row, true) && row[0].Text == expected,
+                $"committed value after undo: {scenario}");
+            copied = null;
+            Check(grid.CopySelection() == CopyStatus.Copied && copied == (expected is null ? @"\N" : "\"\""),
+                $"copied value after undo: {scenario}");
+        }
+
+        Verify(0, false, 100, 100, null);
+        Verify(1, true, 98, 100, null);
+        Verify(2, true, 99, 99, "");
+        Verify(3, true, 100, 100, "");
+        Console.WriteLine("PASS bounded undo at 98/99/100 inserts, SQL NULL vs explicit empty drafts and TSV");
     }
 
     public static async Task Run()
