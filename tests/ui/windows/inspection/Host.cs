@@ -924,12 +924,105 @@ internal sealed class Host : CallInvoker
         Click(retry);
         await Until(() => indexes.Tag is "0");
         Require(Visible(Part<TextBlock>("EmptyIndexes")) && ix.Items.Count == 0, "restart with confirmed zero");
+        childRead = null;
+        await Select("parcel_rules");
+        indexes.IsExpanded = triggers.IsExpanded = true;
+        ix.SelectedIndex = 1;
+        Require(indexes.Tag is "2" && pk.Tag is "1" && Visible(divider), "previously supported structure");
         keyRead = _ => throw Failure("capability.unsupported", StatusCode.Unimplemented);
         childRead = _ => throw Failure("capability.unsupported", StatusCode.Unimplemented);
+        budget = (calls, keyCalls, childCalls);
+        refresh.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+        await Until(() => fields.Tag is "11" && !Visible(pk) && Visible(Part<FrameworkElement>("ChildError")));
+        UnknownCounts();
+        Require((calls, keyCalls, childCalls) == (budget.calls + 1, budget.keyCalls + 1, budget.childCalls + 1) &&
+            ix.Items.Count == 0 && tr.Items.Count == 0 && ix.SelectedIndex == -1 &&
+            !Visible(indexes) && !Visible(triggers) && !Visible(divider) && !Visible(paging) &&
+            !Visible(next) && !Visible(retry) && !Visible(retryKey) && Visible(basic),
+            "refresh to unsupported clears previous structure and paging but retains the overview");
         await Select("unsupported");
         Require(fields.Tag is "2" && pk.Tag == null && !Visible(pk) && !Visible(indexes) && !Visible(triggers) &&
             !Visible(divider) && !Visible(retryKey), "unsupported structure cannot imply empty");
         keyRead = null;
+        // inspector.object.info.refresh, inspector.object.info.children.load_more. Revalidate only
+        // the new first page, even if another page had been loaded before both menu activations.
+        var pageNames = Enumerable.Range(1, 100).Select(n => $"ix_{n}").ToArray();
+        childRead = request => Task.FromResult(request.Page.PageToken switch
+        {
+            "" => Page(request, "tail", pageNames),
+            "tail" => Page(request, "", "ix_101"),
+            _ => throw new InvalidOperationException("unexpected continuation")
+        });
+        await Select("t_first");
+        indexes.IsExpanded = true;
+        Require(ix.Items.Count == 100 && Visible(next), "one full index page");
+        Click(next);
+        await Until(() => indexes.Tag is "101");
+        ix.SelectedIndex = 0;
+        await RepeatRefresh(refresh, fields, token);
+        await Until(() => Visible(next) && next.IsEnabled);
+        UnknownCounts();
+        Require(ix.Items.Cast<string>().SequenceEqual(pageNames) && ix.SelectedIndex == 0 &&
+            ix.SelectedItem is "ix_1", "repeated refresh keeps confirmed index selection and removes the old tail");
+        Click(next);
+        await Until(() => indexes.Tag is "101");
+        Require(ix.SelectedIndex == 0 && ix.Items[100] is "ix_101", "reloaded tail leaves first selection intact");
+        ix.SelectedIndex = 100;
+        await Run("RefreshAsync");
+        Require(ix.Items.Count == 100 && ix.SelectedIndex == -1, "unconfirmed tail selection removed");
+        Click(next);
+        await Until(() => indexes.Tag is "101");
+        Require(ix.SelectedIndex == -1, "no deferred restoration of an old selection");
+
+        ix.SelectedIndex = 0;
+        childRead = request => Task.FromResult(Page(request, "", "ix_2", "ix_1", "tr_old"));
+        await Run("RefreshAsync");
+        Require(ix.SelectedIndex == 1 && ix.SelectedItem is "ix_1", "confirmed index follows its identity after reorder");
+        childRead = request =>
+        {
+            var page = Page(request, "", "ix_2", "ix_1", "tr_old");
+            page.Nodes[1].DisplayName = "label";
+            return Task.FromResult(page);
+        };
+        await Run("RefreshAsync");
+        Require(ix.SelectedIndex == 1 && ix.SelectedItem is "label", "confirmed index retains selection on label change");
+        tr.SelectedIndex = 0;
+        childRead = request =>
+        {
+            var page = Page(request, "", "ix_2", "ix_replacement", "tr_replacement");
+            page.Nodes[1].DisplayName = "label";
+            page.Nodes[2].DisplayName = "tr_old";
+            return Task.FromResult(page);
+        };
+        await Run("RefreshAsync");
+        Require(ix.Items[1] is "label" && tr.Items[0] is "tr_old" && ix.SelectedIndex == -1 && tr.SelectedIndex == -1,
+            $"same display name cannot transfer selection, got index={ix.SelectedIndex}, trigger={tr.SelectedIndex}");
+        childRead = request =>
+        {
+            bool firstPage = request.Page.PageToken == "";
+            var page = Page(request, firstPage ? "tail" : "", firstPage ? "tr_first" : "tr_second");
+            page.Nodes[0].DisplayName = "same label";
+            return Task.FromResult(page);
+        };
+        await Run("RefreshAsync");
+        triggers.IsExpanded = true;
+        Click(next);
+        await Until(() => triggers.Tag is "2");
+        tr.SelectedIndex = 1;
+        await Run("RefreshAsync");
+        Require(tr.Items.Count == 1 && tr.SelectedIndex == -1, "duplicate trigger label cannot inherit tail selection");
+        tr.SelectedIndex = 0;
+        await Run("SelectAsync", Other with { Name = "t_first" }, false);
+        Require(tr.Items.Count == 1 && tr.SelectedIndex == -1, "same child name under a different parent has no selection");
+        triggers.IsExpanded = true;
+        childRead = _ => throw Failure("metadata.object_kind_unsupported");
+        Click(next);
+        await Until(() => Visible(Part<FrameworkElement>("ChildError")));
+        Require(ix.Items.Count == 0 && tr.Items.Count == 0 && !Visible(indexes) && !Visible(triggers) &&
+            pk.Tag is "1" && Visible(divider) && !Visible(next) && !Visible(retry),
+            "unsupported continuation clears the cursor and preserves the independent primary key");
+        Console.WriteLine("PASS inspector children: capability loss, 100+1 refresh, reorder and exact selection identity");
+
         var gate = new TaskCompletionSource<ListNodesResponse>(TaskCreationOptions.RunContinuationsAsynchronously);
         var startedPage = new TaskCompletionSource<ListNodesRequest>(TaskCreationOptions.RunContinuationsAsynchronously);
         childRead = request =>

@@ -83,8 +83,8 @@ internal sealed class InspectionSession(MetadataReader reader, string driver) : 
     internal string? ErrorCode => Page.Code;
     internal Dictionary<string, int>? Positions { get; private set; }
     internal string[]? KeyNames { get; private set; }
-    internal ObservableCollection<string> Indexes { get; } = [];
-    internal ObservableCollection<string> Triggers { get; } = [];
+    internal ChildNames Indexes { get; private set; } = new();
+    internal ChildNames Triggers { get; private set; } = new();
     internal bool ChildrenRead { get; private set; }
     internal bool Complete { get; private set; }
     internal bool HasMore => next.Length != 0 && (Children.Loading || Children.Status == null);
@@ -126,8 +126,14 @@ internal sealed class InspectionSession(MetadataReader reader, string driver) : 
         return ReloadAsync();
     }
 
-    private void ResetPaging()
+    private void ResetPaging(bool discardRows = false)
     {
+        if (discardRows)
+        {
+            if (Indexes.Count != 0) Indexes.Clear();
+            if (Triggers.Count != 0) Triggers.Clear();
+            ChildrenRead = false;
+        }
         seen.Clear();
         cursors.Clear();
         characters = 0;
@@ -147,15 +153,12 @@ internal sealed class InspectionSession(MetadataReader reader, string driver) : 
             Columns = null;
             Positions = null;
             KeyNames = null;
-            if (Indexes.Count != 0) Indexes.Clear();
-            if (Triggers.Count != 0) Triggers.Clear();
-            ChildrenRead = false;
         }
         Definition = null;
         Page.Finish();
         Key.Finish();
         Children.Finish();
-        ResetPaging();
+        ResetPaging(discardRows: !keepSnapshot);
     }
 
     // Only the explicit refresh command may reuse the current info snapshot. Every target,
@@ -299,35 +302,65 @@ internal sealed class InspectionSession(MetadataReader reader, string driver) : 
         if (first) ResetPaging();
         expectedChildren = total;
         ChildrenRead = true;
-        var indexes = new List<string>();
-        var triggers = new List<string>();
+        var indexPage = new List<(string Name, string Label)>();
+        var triggerPage = new List<(string Name, string Label)>();
         bool limited = false;
         foreach (var node in page.Nodes)
         {
-            string name = string.IsNullOrWhiteSpace(node.DisplayName) ? node.Reference.Name : node.DisplayName;
-            characters += name.Length + node.Reference.Name.Length;
+            string label = string.IsNullOrWhiteSpace(node.DisplayName) ? node.Reference.Name : node.DisplayName;
+            characters += label.Length + node.Reference.Name.Length;
             if (seen.Count == MaxChildren || characters > MaxCharacters)
             {
                 limited = true;
                 break;
             }
             seen.Add((node.Reference.Kind, node.Reference.Name));
-            (node.Reference.Kind == MetadataKind.Index ? indexes : triggers).Add(name);
+            (node.Reference.Kind == MetadataKind.Index ? indexPage : triggerPage).Add((node.Reference.Name, label));
         }
-        UpdateNames(Indexes, indexes);
-        UpdateNames(Triggers, triggers);
+        Indexes = Indexes.Apply(indexPage, first);
+        Triggers = Triggers.Apply(triggerPage, first);
         Complete = !limited && after.Length == 0 && !page.Truncated;
         next = limited || seen.Count >= MaxChildren || cursors.Count >= MaxPages - 1 ? "" : after;
         if (next.Length != 0) cursors.Add(next);
+    }
 
-        void UpdateNames(ObservableCollection<string> rows, List<string> names)
+    // One validated parent and kind per collection. Keep exact reference names separate
+    // from display labels, which can change or coincide for distinct children.
+    internal sealed class ChildNames : ReadOnlyObservableCollection<string>
+    {
+        private readonly List<string> names = [];
+
+        internal ChildNames() : base(new ObservableCollection<string>()) { }
+
+        internal void Clear()
         {
-            if (first)
+            names.Clear();
+            Items.Clear();
+        }
+
+        internal int ConfirmedIndex(ChildNames previous, int index) =>
+            index >= 0 && index < previous.names.Count ? names.IndexOf(previous.names[index]) : -1;
+
+        internal ChildNames Apply(List<(string Name, string Label)> page, bool first)
+        {
+            // Trim a matching prefix in place, but never send more than a page of removal
+            // notifications to WPF. For a larger tail or a changed page, rebind by identity.
+            if (first && Count - page.Count <= page.Count && page.SequenceEqual(names.Zip(this).Take(page.Count)))
             {
-                if (rows.SequenceEqual(names)) return;
-                if (rows.Count > 0) rows.Clear();
+                while (Count > page.Count)
+                {
+                    names.RemoveAt(Count - 1);
+                    Items.RemoveAt(Count - 1);
+                }
+                return this;
             }
-            foreach (var name in names) rows.Add(name);
+            ChildNames rows = first ? new() : this;
+            foreach (var (name, label) in page)
+            {
+                rows.names.Add(name);
+                rows.Items.Add(label);
+            }
+            return rows;
         }
     }
 
@@ -381,6 +414,8 @@ internal sealed class InspectionSession(MetadataReader reader, string driver) : 
                 MetadataException { Status: "PermissionDenied" } => "data_page.err_permission_denied_head",
                 _ => "data_page.err_other_head"
             }, rpc?.Code);
+            // Only a retryable child failure may retain the previously displayed page.
+            if (state == Children && state.Unsupported) ResetPaging(discardRows: true);
         }
         Changed?.Invoke();
     }

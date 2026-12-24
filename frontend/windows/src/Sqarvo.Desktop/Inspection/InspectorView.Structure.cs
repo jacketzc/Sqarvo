@@ -42,6 +42,8 @@ public sealed partial class InspectorView
         Feedback(KeyStatus, session.Key);
         RetryKey.Visibility = Show(session.Key.CanRetry);
 
+        BindChildren(IndexNames, session.Indexes);
+        BindChildren(TriggerNames, session.Triggers);
         bool groups = session.ChildrenRead || session.Children.Loading || session.Children.CanRetry;
         Indexes.Visibility = TriggerGroup.Visibility = Show(groups);
         Indexes.Tag = session.Complete ? session.Indexes.Count.ToString() : null;
@@ -61,6 +63,15 @@ public sealed partial class InspectorView
         SyncPaging();
         Divider.Visibility = Show((comment != null || session.Columns != null) &&
             (session.KeyNames != null || session.ChildrenRead));
+    }
+
+    private static void BindChildren(ListBox list, InspectionSession.ChildNames rows)
+    {
+        if (ReferenceEquals(list.ItemsSource, rows)) return;
+        int confirmed = list.ItemsSource is InspectionSession.ChildNames previous
+            ? rows.ConfirmedIndex(previous, list.SelectedIndex) : -1;
+        list.ItemsSource = rows;
+        list.SelectedIndex = confirmed;
     }
 
     private static void Feedback(TextBlock label, InspectionSession.ReadState state, string? fallback = null)

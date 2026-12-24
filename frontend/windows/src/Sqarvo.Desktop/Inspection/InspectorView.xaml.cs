@@ -42,8 +42,6 @@ public sealed partial class InspectorView : UserControl, IDisposable
         More.ContextMenu.PlacementTarget = More;
         // The border metric is shared by all three densities.
         Resources["inspector.stroke"] = new Thickness((double)FindResource("border_width_px_never_scaled"));
-        IndexNames.ItemsSource = session.Indexes;
-        TriggerNames.ItemsSource = session.Triggers;
         session.Changed += Render;
         Loaded += VisibilityChanged;
         Unloaded += VisibilityChanged;
