@@ -213,6 +213,7 @@ internal static class BrowserControls
         Check(changes == 6 && browser.ActiveKind == null && !browser.AvailableKinds.Any(), "retired");
         await CatalogSelection(timeout.Token);
         await GridReselection(timeout.Token);
+        await ObjectRows(display, timeout.Token);
         fixture.SchemaFixture = true;
         foreach (var driver in new[] { "postgresql", "sqlserver", "mysql", "mariadb" })
             await NestedRefresh(reader, driver, fixture, Calls, timeout.Token);
@@ -240,6 +241,17 @@ internal static class BrowserControls
                 var root = RootGate;
                 var temp = TempGate;
                 Interlocked.Increment(ref Calls);
+                if (query.IncludeListMetadata && query.Filter.Kinds.Contains(ObjectKind.Trigger))
+                {
+                    var triggers = new ListNodesResponse { Page = new() };
+                    for (int i = 0; i < 100; i++)
+                    {
+                        var name = $"trigger_{i:D2}";
+                        triggers.Nodes.Add(new ObjectNode { DisplayName = name, Reference = new ObjectRef
+                            { SessionId = "fixture", Catalog = "main", Name = name, Kind = ObjectKind.Trigger } });
+                    }
+                    return (TResponse)(object)triggers;
+                }
                 if (query.Parent.Name == "temp")
                 {
                     if (temp != null) await temp; // Intentionally ignores cancellation.
@@ -332,6 +344,130 @@ internal static class BrowserControls
         Check(rows.SelectedItems.Count == 2 && Equals(history.Last(), view.Tag) && replies.Calls == before,
             "no speculative single preview during multi-selection");
         Console.WriteLine("PASS tree leaf, catalog and group to selected grid row, paging, filter and multi-selection");
+    }
+
+    // objects_page.table, objects_page.table.row, objects_page.table.row.menu, objects_page.filter.
+    // Triggers support opening DDL even while table and view data pages are unavailable.
+    private static async Task ObjectRows(DisplayService display, CancellationToken ct)
+    {
+        var replies = new CatalogReplies { IncludeTemp = false };
+        var reader = (MetadataReader)Activator.CreateInstance(typeof(MetadataReader),
+            BindingFlags.Instance | BindingFlags.NonPublic, null, [new Host().Intercept(replies), "fixture"], null)!;
+        using var browser = new BrowserView(reader, "sqlite");
+        await browser.LoadAsync(ct);
+        await browser.ActivateKindAsync(MetadataKind.Trigger);
+        var panel = browser.Objects;
+        var grid = (DataGrid)panel.FindName("Rows");
+        var filter = (TextBox)panel.FindName("Filter");
+        var size = (Size)panel.FindResource("layout_reference_window");
+        FocusManager.SetIsFocusScope(panel, true);
+        void Layout()
+        {
+            panel.Measure(size);
+            panel.Arrange(new Rect(size));
+            panel.UpdateLayout();
+        }
+        Layout();
+        Check(grid.Items.Count == 100 && grid.SelectedItems.Count == 0, "new scope has no selection");
+        var before = replies.Calls;
+        var opened = new System.Collections.Generic.List<MetadataObject>();
+        browser.OpenRequested += opened.Add;
+        DataGridRow Row(int index) => grid.ItemContainerGenerator.ContainerFromIndex(index) as DataGridRow
+            ?? throw new InvalidDataException($"missing Objects row {index}");
+        FrameworkElement Cell(int index, int column) => grid.Columns[column].GetCellContent(grid.Items[index])
+            ?? throw new InvalidDataException("missing Objects cell");
+        void RightClick(int index, int column) => Cell(index, column).RaiseEvent(new MouseButtonEventArgs(
+            Mouse.PrimaryDevice, Environment.TickCount, MouseButton.Right) { RoutedEvent = Mouse.PreviewMouseDownEvent });
+        void DoubleClick(int index, int column) => grid.RaiseEvent(new MouseButtonEventArgs(
+            Mouse.PrimaryDevice, Environment.TickCount, MouseButton.Left)
+            { RoutedEvent = Control.PreviewMouseDoubleClickEvent, Source = Cell(index, column) });
+        void Enter(int index)
+        {
+            // A detached panel has no HWND. Propagate WPF's focus-within state only along
+            // this synthetic route, without changing the keyboard device or desktop focus.
+            var cell = (DataGridCell)Cell(index, 1).Parent;
+            var within = typeof(UIElement).GetField("FocusWithinProperty", BindingFlags.Static |
+                BindingFlags.NonPublic)!.GetValue(null)!;
+            var change = within.GetType().GetMethods(BindingFlags.Instance | BindingFlags.NonPublic)
+                .Single(m => m.Name == "OnOriginValueChanged" && m.GetParameters().Length == 3);
+            change.Invoke(within, [null, cell, null]);
+            try
+            {
+                var arrow = new KeyEventArgs(Keyboard.PrimaryDevice, new DetachedSource(), Environment.TickCount, Key.Right)
+                    { RoutedEvent = Keyboard.PreviewKeyDownEvent };
+                cell.RaiseEvent(arrow);
+                Check(!arrow.Handled, "preview leaves arrow navigation to the grid");
+                var key = new KeyEventArgs(Keyboard.PrimaryDevice, new DetachedSource(), Environment.TickCount, Key.Enter)
+                    { RoutedEvent = Keyboard.PreviewKeyDownEvent };
+                cell.RaiseEvent(key);
+                Check(grid.IsKeyboardFocusWithin && Row(index).IsKeyboardFocusWithin && key.Handled,
+                    "Enter handled in the focused row");
+            }
+            finally { change.Invoke(within, [cell, null, null]); }
+        }
+
+        RightClick(0, 0);
+        Check(Row(0).IsSelected && grid.SelectedItems.Count == 1, "right click number selects row");
+        grid.SelectedItems.Add(grid.Items[1]);
+        RightClick(1, 2);
+        DoubleClick(1, 1);
+        Enter(1);
+        Check(opened.Count == 0 && Row(0).IsSelected && Row(1).IsSelected,
+            "right click preserves selection and activation ignores multiple rows");
+        RightClick(2, 1);
+        Check(grid.SelectedItems.Count == 1 && Row(2).IsSelected, "right click outside selection replaces it");
+        Enter(2);
+        var target = new MetadataObject("fixture", "main", "", "trigger_02", MetadataKind.Trigger);
+        Check(opened.Single() == target && !grid.IsKeyboardFocusWithin && Row(2).IsSelected,
+            "single Enter opens once and focus loss preserves selection");
+        foreach (var column in grid.Columns)
+        {
+            grid.CurrentCell = new(grid.Items[2], column);
+            var cell = (DataGridCell)Cell(2, column.DisplayIndex).Parent;
+            FocusManager.SetFocusedElement(panel, cell);
+            Check(FocusManager.GetFocusedElement(panel) == cell && Row(2).IsSelected &&
+                grid.SelectedCells.Count == grid.Columns.Count, "column focus keeps full row selection");
+        }
+        FocusManager.SetFocusedElement(panel, filter);
+        Check(FocusManager.GetFocusedElement(panel) == filter && Row(2).IsSelected, "focus leaves selection intact");
+        var theme = display.Preferences.Theme;
+        display.SetTheme(theme == "dark" ? "light" : "dark");
+        Layout();
+        Check(Row(2).IsSelected && grid.SelectedItems.Count == 1 && FocusManager.GetFocusedElement(panel) == filter,
+            "theme change preserves selection without stealing focus");
+        display.SetTheme(theme);
+        Layout();
+        DoubleClick(2, 2);
+        Check(opened.Count == 2 && opened.Last() == target,
+            "type cell opens selected identity once");
+
+        grid.SelectedItems.Add(grid.Items[0]);
+        filter.Text = "TRIGGER_02";
+        Layout();
+        Check(grid.Items.Count == 1 && Row(0).IsSelected &&
+            AutomationProperties.GetAutomationId(Row(0)) == "objects_page.table.row.trigger_02",
+            "filter intersects selected identities");
+        filter.Clear();
+        Layout();
+        Check(grid.SelectedItems.Count == 1 && Row(2).IsSelected && !Row(0).IsSelected, "hidden selection stays cleared");
+        var original = Enumerable.Range(0, grid.Items.Count)
+            .Select(grid.ItemContainerGenerator.ContainerFromIndex).OfType<DataGridRow>().ToArray();
+        var scroll = (ScrollViewer)grid.Template.FindName("DG_ScrollViewer", grid);
+        async Task Scroll(bool end)
+        {
+            if (end) scroll.ScrollToEnd(); else scroll.ScrollToTop();
+            Layout();
+            await grid.Dispatcher.InvokeAsync(Layout, DispatcherPriority.ApplicationIdle, ct);
+        }
+        await Scroll(true);
+        Check(grid.ItemContainerGenerator.ContainerFromIndex(2) == null &&
+            original.Any(row => row.GetIndex() >= original.Length && !row.IsSelected) &&
+            !Row(99).IsSelected && AutomationProperties.GetName(Row(99)).Contains("trigger_99"),
+            "scroll retires selected container without selecting its replacement");
+        await Scroll(false);
+        Check(original.Any(row => row.GetIndex() >= 0) && Row(2).IsSelected && !Row(0).IsSelected &&
+            grid.SelectedItems.Count == 1 && replies.Calls == before, "recycled rows restore selection locally");
+        Console.WriteLine("PASS Objects full row, column focus, right click, Enter, double click, filtering and recycling");
     }
 
     // object_tree.tree.row.catalog, object_tree.tree.row.group, object_tree.tree.row.expander,

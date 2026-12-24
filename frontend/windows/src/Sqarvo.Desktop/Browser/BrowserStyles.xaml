@@ -77,7 +77,7 @@
         <Setter Property="Foreground" Value="{DynamicResource display.secondary}"/>
         <Style.Triggers>
             <DataTrigger Binding="{Binding IsSelected, RelativeSource={RelativeSource AncestorType=DataGridRow}}" Value="True">
-                <Setter Property="Foreground" Value="{DynamicResource brand.onPane}"/>
+                <Setter Property="Foreground" Value="{Binding Foreground, RelativeSource={RelativeSource AncestorType=DataGridRow}}"/>
             </DataTrigger>
         </Style.Triggers>
     </Style>

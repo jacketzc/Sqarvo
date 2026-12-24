@@ -281,6 +281,9 @@ public sealed class DisplayService : IDisposable
         Put("brand.onMid", HighContrast ? SystemColors.HighlightTextBrush : Brushes.Black);
         Put("brand.hover", HighContrast ? SystemColors.HighlightBrush : palette.Soft);
         Put("brand.onHover", HighContrast ? SystemColors.HighlightTextBrush : palette.OnSoft);
+        Put("objects.selected", HighContrast ? SystemColors.HighlightBrush : palette.Soft);
+        Put("objects.onSelected", HighContrast ? SystemColors.HighlightTextBrush :
+            dark ? palette.OnSoft : foreground);
         // Navigation has distinct focus-within and hover states. Keep editor and grid
         // selection tokens independent of the tree's active/inactive transitions.
         Put("navigation.hover", HighContrast ? SystemColors.ControlBrush : palette.NavigationHover);
