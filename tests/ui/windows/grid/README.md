@@ -3,6 +3,7 @@
 覆盖 `data_page.grid` 与 `tabs.query.results`（网格子项 `tabs.query.results.grid`）。
 仅使用合成数据。宿主链接正式 Grid 源码，沿用正式资源生成器和 Fluent 主题。
 自动化进程用内存回调接收 TSV，不读写系统剪贴板。
+鼠标位于网格内时，按住 Shift 向下滚动可查看右侧列，向上滚动返回左侧列；松开 Shift 后滚轮纵向滚动。
 人工验收用 `GridTests.exe --manual 10000`，在 200 列上用触摸板往返横滚并拖动表头。
 选左上四格后按 Ctrl+C，粘贴至空白文本核对两行两列。该入口仅在主动复制时写入
 系统剪贴板，不读取剪贴板。可换成 1000 行以验证非连续整行复制。
@@ -23,6 +24,7 @@ $test = ".\bin\Release\net10.0-windows\GridTests.exe"
 
 
 `--core` 不打开窗口。四档分别为 1k×20、100k×30、1M×20、10k×200。
+隔离测试桌面上可单独执行 `GridTests.exe --wheel -IsolatedDesktop`，用 200 列合成数据验证原生水平滚轮与 Shift 加纵向滚轮的方向、边界、命中区域及焦点。
 每档三轮检查首尾行、分页、回收、草稿与 TSV。另测编码、预算、取消、失败和销毁。
 
 `--uia` 默认只报告 BLOCKED 并退出 3。仅在获得授权的独立交互测试桌面、专用测试账户中，按上级 README 的隔离要求运行 `& $test --uia -IsolatedDesktop`。

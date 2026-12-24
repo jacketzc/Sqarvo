@@ -27,7 +27,7 @@ internal sealed class GridHost : Window
     private ResultGrid grid;
 
     private readonly bool manual;
-    public GridHost(Shape shape, bool manual)
+    public GridHost(Shape shape, bool manual, bool wheelOnly)
     {
         this.manual = manual;
         this.shape = shape;
@@ -55,6 +55,13 @@ internal sealed class GridHost : Window
             Check(grid.ShowPage(await pages.GetAsync(0)), "bind");
             await Idle();
             Mark(state, "ready");
+            if (wheelOnly)
+            {
+                var viewer = Descendants<ScrollViewer>(grid).Single(v => v.TemplatedParent == grid);
+                await HorizontalWheel(viewer);
+                Console.WriteLine("PASS native horizontal wheel and Shift+wheel");
+                Close();
+            }
         });
         exercise.Click += async (_, _) => await Run(Exercise);
         turn.Click += async (_, _) => await Run(async () =>
@@ -267,14 +274,17 @@ internal sealed class GridHost : Window
         var hwnd = new WindowInteropHelper(this).Handle;
         var focus = Keyboard.FocusedElement;
         double vertical = viewer.VerticalOffset;
-        async Task Wheel(FrameworkElement hit, short delta, int count, double expected)
+        const int mouseWheel = 0x020A, mouseHWheel = 0x020E, shift = 0x0004;
+        async Task Wheel(FrameworkElement hit, short delta, int count, double expected,
+            int message = mouseHWheel, int modifiers = 0)
         {
             var p = hit.PointToScreen(new Point(hit.ActualWidth / 2, hit.ActualHeight / 2));
             for (int i = 0; i < count; i++)
-                SendMessageW(hwnd, 0x020E, delta << 16, ((int)p.Y << 16) | ((int)p.X & 0xffff));
+                SendMessageW(hwnd, message, (delta << 16) | modifiers, ((int)p.Y << 16) | ((int)p.X & 0xffff));
             await Idle();
             Check(Math.Abs(viewer.HorizontalOffset - expected) < 0.01 &&
-                viewer.VerticalOffset == vertical && Keyboard.FocusedElement == focus, "horizontal wheel");
+                viewer.VerticalOffset == vertical && Keyboard.FocusedElement == focus,
+                $"wheel {message:X} modifiers={modifiers} delta={delta}: expected x={expected}, got {viewer.HorizontalOffset}");
         }
         await Wheel(exercise, 120, 1, 0);
         await Wheel(grid, -120, 1, 0);
@@ -285,6 +295,22 @@ internal sealed class GridHost : Window
         CheckVisible((GridRow)grid.Items[0], grid.Columns[^1]);
         await Wheel(grid, 120, 1, viewer.ScrollableWidth);
         await Wheel(grid, short.MinValue, steps, 0);
+        await Wheel(exercise, -120, 1, 0, mouseWheel, shift);
+        await Wheel(grid, -120, 1, 120, mouseWheel, shift);
+        await Wheel(grid, 1, 12, 108, mouseWheel, shift);
+        await Wheel(grid, 120, 1, 0, mouseWheel, shift);
+        await Wheel(grid, 120, 1, 0, mouseWheel, shift);
+        await Wheel(grid, short.MinValue, steps, viewer.ScrollableWidth, mouseWheel, shift);
+        await Wheel(grid, -120, 1, viewer.ScrollableWidth, mouseWheel, shift);
+        await Wheel(grid, short.MaxValue, steps, 0, mouseWheel, shift);
+        // Exercise WPF's ordinary wheel route on a realized cell without moving the system pointer.
+        var cell = Descendants<DataGridCell>(grid).First(c => c.IsVisible);
+        cell.RaiseEvent(new MouseWheelEventArgs(Mouse.PrimaryDevice, Environment.TickCount, -120)
+            { RoutedEvent = Mouse.MouseWheelEvent });
+        await Idle();
+        Check(viewer.VerticalOffset > vertical && viewer.HorizontalOffset == 0, "plain wheel scrolls rows");
+        viewer.ScrollToVerticalOffset(vertical);
+        await Idle();
     }
 
     [DllImport("user32.dll", ExactSpelling = true)]

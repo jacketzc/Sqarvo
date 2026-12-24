@@ -23,6 +23,8 @@
 运行 `inspection/check.ps1 -AnalysisDll <正式 ABI>`，会在 STA 中加载主窗口菜单、对象浏览与
 检查器，使用内存合成元数据验证反复切换主题、按下分类、快速往返和拒绝迟到响应。
 不显示窗口、不启动服务。真实窗口的主题菜单另由 `window.ps1 -Workspace` 验证。
+仅复验主题菜单、字段列表和 Tables/Views 快速切换时，运行 `inspection/check.ps1 -SwitchesOnly`。
+该子集使用合成元数据，只需 Release x64 Desktop 构建。DDL 格式化及 ABI 验证仍需完整用例。
 
 在同样的隔离条件下运行 `browser/run.ps1 -Backend <正式服务> -AnalysisDll <正式 ABI> -IsolatedDesktop -Scenario Browse`。
 该独立宿主以临时 SQLite 文件直接调用生产 RPC，验证对象树、表与视图切换、过滤及刷新。

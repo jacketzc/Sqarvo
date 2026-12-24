@@ -11,7 +11,7 @@ For activation supply the AutomationId of the external result and its exact acce
 param(
     [int]$ProcessId, [switch]$IsolatedDesktop,
     [ValidateSet('Browse','Paging','Retry','Enter','DoubleClick','Multi','Empty')][string]$Scenario = 'Browse',
-    [string]$ResultId, [string]$ResultName
+    [string]$ResultId, [string]$ResultName, [int]$WindowHandle
 )
 $ErrorActionPreference = 'Stop'
 $timer = [Diagnostics.Stopwatch]::StartNew()
@@ -36,6 +36,10 @@ function Wait-BrowserElement($scope, $id, $name = '*') {
         } catch [Windows.Automation.ElementNotAvailableException] { }
         Start-Sleep -Milliseconds 80
     } while ($limit.Elapsed.TotalSeconds -lt 15 -and !$process.HasExited)
+    $state = if ($item) {
+        "enabled=$($item.Current.IsEnabled) offscreen=$($item.Current.IsOffscreen) named=$([bool]$item.Current.Name)"
+    } else { 'absent' }
+    Write-Host "UIA $id $state; scope class=$($scope.Current.ClassName) id=$($scope.Current.AutomationId)"
     throw 'UIA condition timed out'
 }
 function Invoke-BrowserButton($id) {
@@ -57,8 +61,9 @@ try {
         [Threading.Thread]::CurrentThread.ApartmentState -ne 'STA') { throw 'Isolation required' }
     Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,System.Windows.Forms
     $process = Get-Process -Id $ProcessId
-    if (!$process.MainWindowHandle.ToInt64()) { throw 'No fixture window' }
-    $window = [Windows.Automation.AutomationElement]::FromHandle($process.MainWindowHandle)
+    $handle = if ($WindowHandle) { [IntPtr]$WindowHandle } else { $process.MainWindowHandle }
+    if (!$handle.ToInt64()) { throw 'No fixture window' }
+    $window = [Windows.Automation.AutomationElement]::FromHandle($handle)
     if ($window.Current.ProcessId -ne $ProcessId) { throw 'Wrong fixture window' }
     $activation = $Scenario -in @('Enter','DoubleClick')
     if (($activation -or $Scenario -eq 'Multi') -and (!$ResultId -or !$ResultName)) { throw 'External observer required' }
@@ -162,7 +167,7 @@ public static class BrowserInput {
     [DllImport("user32.dll")] public static extern void mouse_event(uint flags,int x,int y,int data,IntPtr extra);
 }
 '@
-            if ([BrowserInput]::GetForegroundWindow() -ne $process.MainWindowHandle) { throw 'Fixture lost focus' }
+            if ([BrowserInput]::GetForegroundWindow() -ne $handle) { throw 'Fixture lost focus' }
             if ($Scenario -eq 'Enter') {
                 $row.SetFocus()
                 [Windows.Forms.SendKeys]::SendWait('{ENTER}')

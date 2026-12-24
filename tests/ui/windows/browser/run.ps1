@@ -26,20 +26,34 @@ $target = "$out/BrowserHost"
 if ($LASTEXITCODE) { exit 1 }
 '{"runtimeOptions":{"framework":{"name":"Microsoft.WindowsDesktop.App","version":"10.0.0"}}}' |
     Set-Content -Encoding Ascii "$target.runtimeconfig.json"
+Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
 $owner = Start-Process -FilePath $dotnet -WorkingDirectory $out -PassThru -ArgumentList @(
     ('"' + "$target.dll" + '"'),$Scenario)
+$window = $null
 $clock = [Diagnostics.Stopwatch]::StartNew()
 try {
+    $processCondition = [Windows.Automation.PropertyCondition]::new(
+        [Windows.Automation.AutomationElement]::ProcessIdProperty, $owner.Id)
+    $windowCondition = [Windows.Automation.PropertyCondition]::new(
+        [Windows.Automation.AutomationElement]::AutomationIdProperty, 'qa.browser')
+    $condition = [Windows.Automation.AndCondition]::new($processCondition,$windowCondition)
     do {
         Start-Sleep -Milliseconds 150
-        $owner.Refresh()
         if ($owner.HasExited) { throw 'Host stopped before startup' }
-    } while (!$owner.MainWindowHandle.ToInt64() -and $clock.Elapsed.TotalSeconds -lt 30)
-    & "$PSScriptRoot/browser.ps1" -ProcessId $owner.Id -IsolatedDesktop -Scenario $Scenario
+        $window = [Windows.Automation.AutomationElement]::RootElement.FindFirst(
+            [Windows.Automation.TreeScope]::Children,$condition)
+    } while (!$window -and $clock.Elapsed.TotalSeconds -lt 30)
+    if (!$window) { throw 'Browser fixture window unavailable' }
+    & "$PSScriptRoot/browser.ps1" -ProcessId $owner.Id -WindowHandle $window.Current.NativeWindowHandle -IsolatedDesktop -Scenario $Scenario
     $code = $LASTEXITCODE
 } finally {
-    if (!$owner.HasExited) { $null = $owner.CloseMainWindow() }
-    if (!$owner.WaitForExit(15000)) { $owner.Kill(); throw 'Host timeout' }
-    if ($owner.ExitCode -or (Get-Process -Name sqarvo-backend -ErrorAction SilentlyContinue)) { throw 'Host teardown' }
+    try {
+        if (!$owner.HasExited -and $window) {
+            $window.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern).Close()
+        }
+    } finally {
+        if (!$owner.WaitForExit(15000)) { $owner.Kill(); throw 'Host timeout' }
+        if ($owner.ExitCode -or (Get-Process -Name sqarvo-backend -ErrorAction SilentlyContinue)) { throw 'Host teardown' }
+    }
 }
 exit $code

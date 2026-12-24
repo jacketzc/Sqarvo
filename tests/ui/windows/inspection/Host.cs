@@ -34,7 +34,10 @@ internal sealed class Host : CallInvoker
         var reader = (MetadataReader)Activator.CreateInstance(typeof(MetadataReader),
             BindingFlags.Instance | BindingFlags.NonPublic, null, [host, Table.SessionId], null)!;
         if (args is ["--isolated-uia"]) return host.Show(reader);
-        host.Check(reader).WaitAsync(TimeSpan.FromSeconds(15)).GetAwaiter().GetResult();
+        if (args.Length == 0)
+            host.Check(reader).WaitAsync(TimeSpan.FromSeconds(15)).GetAwaiter().GetResult();
+        else if (args is not ["--switches-only"])
+            return 3;
         CheckResources(reader);
         try { host.Switches(reader); }
         catch (Exception e) { Console.Error.WriteLine(e); return 1; }

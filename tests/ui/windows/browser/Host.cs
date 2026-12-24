@@ -37,6 +37,7 @@ internal static class Host
                         Width = Math.Min(SystemParameters.WorkArea.Width, ((Size)app.FindResource("layout_reference_window")).Width),
                         Height = Math.Min(SystemParameters.WorkArea.Height, ((Size)app.FindResource("layout_reference_window")).Height) };
                     var closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                    System.Windows.Automation.AutomationProperties.SetAutomationId(window, "qa.browser");
                     window.Closed += (_, _) => closed.TrySetResult();
                     window.Show();
                     inspector.SetVisible(true);

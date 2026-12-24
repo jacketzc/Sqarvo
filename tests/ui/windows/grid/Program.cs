@@ -15,8 +15,9 @@ internal static class Program
         if (args is ["--uia"] or ["--uia", "-IsolatedDesktop"])
             return GridScenarios.Run(args.Length == 2);
         bool manual = args is ["--manual", _];
-        if (!manual && args is not ["--host", _, "-IsolatedDesktop"]) return 3;
-        var shape = Fixtures.Shapes.SingleOrDefault(s => s.Rows.ToString() == args[1]);
+        bool wheelOnly = args is ["--wheel", "-IsolatedDesktop"];
+        if (!manual && !wheelOnly && args is not ["--host", _, "-IsolatedDesktop"]) return 3;
+        var shape = wheelOnly ? Fixtures.Shapes[^1] : Fixtures.Shapes.SingleOrDefault(s => s.Rows.ToString() == args[1]);
         if (shape == null) return 3;
         using var watchdog = manual ? null :
             new Timer(_ => Environment.Exit(1), null, TimeSpan.FromSeconds(100), Timeout.InfiniteTimeSpan);
@@ -28,6 +29,6 @@ internal static class Program
         {
             Source = new Uri("Generated/Resources.compact.xaml", UriKind.Relative)
         });
-        return app.Run(new GridHost(shape, manual));
+        return app.Run(new GridHost(shape, manual, wheelOnly));
     }
 }
