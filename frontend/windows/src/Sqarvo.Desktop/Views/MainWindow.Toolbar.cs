@@ -2,7 +2,6 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Media;
-using Sqarvo.Core.Workspace;
 using Sqarvo.Desktop.Browser;
 using Sqarvo.Infrastructure.Metadata;
 
@@ -40,7 +39,10 @@ public partial class MainWindow
             ToolTipService.SetShowOnDisabled(button, true);
             button.Click += async (_, _) =>
             {
-                if (CurrentBrowser() is { } browser) await browser.ActivateKindAsync(kind);
+                var targets = CaptureToolbarTargets();
+                if (targets.Browser is { } browser && targets.Objects != null &&
+                    CheckTarget(targets, TargetConfirmation("shell.kind_" + name)))
+                    await browser.ActivateKindAsync(kind);
             };
             categories.Add((kind, name, button));
             Commands.Items.Add(button);
@@ -51,23 +53,15 @@ public partial class MainWindow
     private BrowserView? NavigationBrowser() =>
         !closing && !offline && selected != null && browsers.TryGetValue(selected, out var host) ? host.View : null;
 
-    private BrowserView? CurrentBrowser()
-    {
-        if (editing || selected == null) return null;
-        // Never direct a draft's toolbar at an unrelated browsing session.
-        if (tabs.SelectedItem != objects &&
-            (!drafts.TryGetValue(pages.Active, out var draft) || draft.Session?.Profile.Id != selected.Profile.Id))
-            return null;
-        return NavigationBrowser();
-    }
-
     private void UpdateToolbar()
     {
         navigationMore.IsEnabled = !closing && !editing && !offline;
         collapseAll.Visibility = NavigationBrowser() == null ? Visibility.Collapsed : Visibility.Visible;
         collapseAll.IsEnabled = navigationMore.IsEnabled;
-        var browser = CurrentBrowser();
-        var available = browser?.AvailableKinds.ToHashSet();
+        var targets = CaptureToolbarTargets();
+        var browser = targets.Browser;
+        var available = targets.Available && targets.Objects != null ? browser?.AvailableKinds.ToHashSet() : null;
+        var browseTarget = targets.Objects == null ? null : TargetText(targets.Objects);
         Button? activeCategory = null;
         foreach (var (kind, name, button) in categories)
         {
@@ -76,8 +70,10 @@ public partial class MainWindow
             button.Visibility = supported || (available is not { Count: > 0 } && kind is MetadataKind.Table or MetadataKind.View)
                 ? Visibility.Visible : Visibility.Collapsed;
             button.IsEnabled = supported;
-            button.SetResourceReference(ToolTipProperty, supported ? "shell.tooltip_kind_" + name :
-                browser == null ? "object_tree.target_connection_required" : "object_tree.target_database_required");
+            Describe(button, supported
+                ? Text("shell.tooltip_kind_" + name) + "\n" + browseTarget
+                : Text(!targets.Available ? "object_tree.target_unavailable" :
+                    browser == null ? "object_tree.target_connection_required" : "object_tree.target_database_required"));
             if (current)
             {
                 activeCategory = button;
@@ -87,18 +83,6 @@ public partial class MainWindow
             button.SetResourceReference(ForegroundProperty, current ? "brand.onMid" : "display.foreground");
         }
         Commands.Tag = activeCategory;
-        // Ctrl+T, the toolbar and the tab strip prioritize the navigation target.
-        // The active draft's own connection stays visible on its local command row.
-        var command = pages.CaptureTarget();
-        CommandTarget.Text = "";
-        if (!offline && command.Target is { } target)
-        {
-            profiles.TryGetValue(target.ProfileId, out var profile);
-            bool valid = profile != null && profile.Revision == target.Revision &&
-                profile.Fields.Driver == target.DriverId;
-            var key = valid && command.Status == CommandStatus.Allowed ? "shell.target" : "shell.target_unavailable";
-            CommandTarget.Text = Text(key).Replace("{target}", valid ? profile!.Name : Text("object_tree.connections"));
-        }
-        CommandTarget.ToolTip = CommandTarget.Text.Length == 0 ? null : CommandTarget.Text;
+        UpdateTargetHint(targets);
     }
 }

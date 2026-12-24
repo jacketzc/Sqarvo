@@ -32,6 +32,15 @@ public sealed partial class BrowserView : IDisposable
     /// <summary>Toolbar categories follow the current Objects namespace, independent of previews.</summary>
     public IEnumerable<MetadataKind> AvailableKinds => current == null ? [] : Groups();
     public MetadataKind? ActiveKind => current?.Kind;
+    internal MetadataObject? ObjectsNamespace => current?.Parent;
+    internal bool SessionUnavailable { get; private set; }
+    internal event Action? SessionAvailabilityChanged;
+    internal MetadataObject? NavigationReference => (tree.SelectedItem as TreeViewItem)?.Tag switch
+    {
+        Scope group => group.Parent,
+        MetadataObject item => item,
+        _ => null
+    };
     public event Action? KindChanged;
 
     public Task ActivateKindAsync(MetadataKind kind)
@@ -227,6 +236,7 @@ public sealed partial class BrowserView : IDisposable
         var request = more ? page.ContinueAsync() : page.RefreshAsync(ct);
         ShowStatus();
         if (!await request || disposed || objects != page) return;
+        ReportSessionAvailability(page);
         if (page.Error != null) ShowStatus();
         else if (page.Appended)
         {
@@ -237,6 +247,15 @@ public sealed partial class BrowserView : IDisposable
             ShowStatus();
         }
         else Project();
+    }
+
+    private void ReportSessionAvailability(BrowserPage page)
+    {
+        if (page.Error is not (null or "session.not_found")) return;
+        bool unavailable = page.Error != null;
+        if (SessionUnavailable == unavailable) return;
+        SessionUnavailable = unavailable;
+        SessionAvailabilityChanged?.Invoke();
     }
 
     private ObjectRow ToRow(MetadataObject target, int number) =>
@@ -333,6 +352,7 @@ public sealed partial class BrowserView : IDisposable
             KindChanged?.Invoke();
         }
         KindChanged = null;
+        SessionAvailabilityChanged = null;
         SelectionChanged = null;
         ScopeActivated = null;
         OpenRequested = null;

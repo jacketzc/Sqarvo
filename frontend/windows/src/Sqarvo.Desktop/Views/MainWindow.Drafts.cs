@@ -77,9 +77,13 @@ public partial class MainWindow
         CommandBindings.Add(new CommandBinding(create, (_, _) => AddDraft(), (_, e) => e.CanExecute = !closing && !editing && !offline));
         InputBindings.Add(new KeyBinding(create, Key.T, ModifierKeys.Control));
         var button = ToolbarAction("new_query", "action.new_query");
+        queryAction = button;
         button.Command = create;
         Commands.Items.Add(button);
         var menu = new MenuItem { Command = create, InputGestureText = "Ctrl+T" };
+        queryMenu = menu;
+        tabs.ApplyTemplate();
+        tabs.Loaded += (_, _) => UpdateToolbar();
         menu.SetResourceReference(HeaderedItemsControl.HeaderProperty, "shell.menu.new_tab");
         FileMenu.Items.Insert(1, menu);
         ViewMenu.Items.Insert(0, ClearSelectionItem());
@@ -116,10 +120,13 @@ public partial class MainWindow
             draft.Status.Text = Text("shell.target").Replace("{target}", activeSession.Profile.Name);
     }
 
-    private void AddDraft()
+    private void AddDraft() => RequestDraft(TargetConfirmation("shell.toolbar_new_query"));
+
+    private void RequestDraft(Func<string, bool>? confirm)
     {
-        var captured = pages.CaptureTarget();
-        if (pages.NewQuery(captured) != CommandStatus.Allowed)
+        var captured = CaptureToolbarTargets();
+        if (!CheckTarget(captured, confirm)) return;
+        if (pages.NewQuery(captured.Command) != CommandStatus.Allowed)
         {
             connectionMessage.Text = Text("shell.target_unavailable").Replace("{target}", Text("object_tree.connections"));
             return;
@@ -209,6 +216,7 @@ public partial class MainWindow
 
     private async Task EstablishAsync(Draft draft, SessionLease lease)
     {
+        UpdateToolbar();
         draft.Choose.IsEnabled = false;
         draft.Status.SetResourceReference(TextBlock.TextProperty, "shell.title_connecting");
         AutomationProperties.SetAutomationId(draft.Status, "query.binding");

@@ -221,6 +221,7 @@ public sealed partial class BrowserView
         var task = more ? page.ContinueAsync() : page.RefreshAsync(ct);
         RenderNote(owner, page);
         if (!await task || disposed || !levels.TryGetValue(owner, out var active) || active != page) return;
+        ReportSessionAvailability(page);
         if (page.Error != null)
         {
             RenderNote(owner, page);

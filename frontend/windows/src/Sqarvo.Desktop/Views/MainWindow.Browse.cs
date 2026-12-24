@@ -36,16 +36,14 @@ public partial class MainWindow
         inspector.ConnectionName = profile.Name;
         var host = new BrowserHost(view, inspector);
         view.KindChanged += UpdateToolbar;
+        view.SessionAvailabilityChanged += UpdateToolbar;
         view.Navigation.AddHandler(TreeView.SelectedItemChangedEvent,
             new RoutedPropertyChangedEventHandler<object>((_, args) =>
             {
                 host.TreeSelection = args.NewValue != null;
                 if (closing || connection != selected) return;
-                if (host.TreeSelection)
-                {
-                    pages.Navigation = new(Target(profile), connection.SessionId);
-                    UpdateToolbar();
-                }
+                if (host.TreeSelection) pages.Navigation = new(Target(profile), connection.SessionId);
+                UpdateToolbar();
                 if (nodes.TryGetValue(profile.Id, out var row))
                     SetProfileHighlight(row, row.IsSelected && !host.TreeSelection);
             }));

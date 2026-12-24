@@ -2,6 +2,7 @@ using System.Reflection;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Input;
 using Sqarvo.Core.Editor;
 using Sqarvo.Core.Workspace;
 using Sqarvo.Desktop.Display;
@@ -98,8 +99,39 @@ internal static class ShellChecks
             throw new InvalidOperationException("Toolbar command names");
         tabs.ApplyTemplate();
         var add = (Button)tabs.Template.FindName("AddQuery", tabs);
-        if (add.Command == null || add.Command != create.Command)
+        // shell.toolbar.target, shell.toolbar.new_query, tabs.strip.new, shell.menu.new_tab
+        var file = (MenuItem)window.FindName("FileMenu");
+        var newTab = file.Items.OfType<MenuItem>().Single(item => item.Command == create.Command);
+        if (add.Command == null || add.Command != create.Command ||
+            !window.InputBindings.OfType<KeyBinding>().Any(key => key.Key == Key.T &&
+                key.Modifiers == ModifierKeys.Control && key.Command == add.Command))
             throw new InvalidOperationException("Shared new draft command");
+        var hint = (TextBlock)window.FindName("CommandTarget");
+        var pages = (TabWorkspace)type.GetField("pages", flags)!.GetValue(window)!;
+        void CheckHint(bool visible, params string[] parts)
+        {
+            if (hint.Visibility != (visible ? Visibility.Visible : Visibility.Collapsed) ||
+                visible && (parts.Any(part => !hint.Text.Contains(part)) || !Equals(hint.ToolTip, hint.Text) ||
+                AutomationProperties.GetHelpText(hint) != hint.Text || AutomationProperties.GetName(hint).Length == 0))
+                throw new InvalidOperationException($"Target reminder: expected visible={visible}, {string.Join(", ", parts)}");
+        }
+        static string Help(FrameworkElement element, params string[] parts)
+        {
+            var help = AutomationProperties.GetHelpText(element);
+            if (!Equals(element.ToolTip, help) || parts.Any(part => !help.Contains(part)))
+                throw new InvalidOperationException($"Incomplete command target: {AutomationProperties.GetAutomationId(element)}");
+            return help;
+        }
+        string QueryHelp(params string[] parts)
+        {
+            var help = Help(create, parts);
+            if (!help.Contains(display.Text("shell.tooltip_new_query")) ||
+                Help(add, parts) != help || Help(newTab, parts) != help)
+                throw new InvalidOperationException("Query commands disagree");
+            return help;
+        }
+        CheckHint(true, display.Text("shell.target_unbound"));
+        QueryHelp(display.Text("shell.target_unbound"));
         type.GetMethod("AddDraft", flags)!.Invoke(window, null);
         var draft = (TabItem)tabs.SelectedItem;
         var drafts = (System.Collections.IDictionary)type.GetField("drafts", flags)!.GetValue(window)!;
@@ -133,32 +165,66 @@ internal static class ShellChecks
             flags | BindingFlags.Public, null, args, null)!;
         Type ConnectionType(string name) => typeof(ProfileInfo).Assembly.GetType(
             "Sqarvo.Infrastructure.Connections." + name, true)!;
-        WorkspaceConnection Synthetic(string alias, string id)
+        WorkspaceConnection Synthetic(string alias, string id, string driver = "sqlite",
+            string database = "", MetadataReader? metadata = null)
         {
             var saved = Make(ConnectionType("SavedConnection"), new ConnectionProfile
             {
-                ProfileId = Guid.NewGuid().ToString(), Revision = 1, DisplayName = alias, FilePath = id + ".sqlite",
-                Params = new ConnectionParams { DriverId = "sqlite", Host = id + ".sqlite" }
+                ProfileId = Guid.NewGuid().ToString(), Revision = 1, DisplayName = alias,
+                FilePath = driver == "sqlite" ? id + ".sqlite" : "",
+                Params = new ConnectionParams { DriverId = driver, Database = database,
+                    Host = driver == "sqlite" ? id + ".sqlite" : "fixture.invalid" }
             });
             var info = (ProfileInfo)Make(typeof(ProfileInfo), saved);
             var session = Make(ConnectionType("ConnectionSession"), null, saved,
                 new ConnectResponse { ConnectionId = id + "-connection", SessionId = id });
             type.GetMethod("AddProfile", flags)!.Invoke(window, [info]);
-            return (WorkspaceConnection)Make(typeof(WorkspaceConnection), info, session, reader);
+            return (WorkspaceConnection)Make(typeof(WorkspaceConnection), info, session, metadata ?? reader);
         }
         var connection = Synthetic("Navigation A", "fixture");
         var profile = connection.Profile;
-        ((System.Collections.IDictionary)type.GetField("active", flags)!.GetValue(window)!).Add(profile.Id, connection);
-        await (Task)type.GetMethod("CreateBrowserAsync", flags)!.Invoke(window, [connection])!;
+        var active = (System.Collections.IDictionary)type.GetField("active", flags)!.GetValue(window)!;
+        var registrations = (System.Collections.IDictionary)type.GetField("registrations", flags)!.GetValue(window)!;
+        async Task Browse(WorkspaceConnection session)
+        {
+            var registration = pages.RegisterBrowseSession(pages.Backend!.Value,
+                new(session.ConnectionId, session.SessionId)) ?? throw new InvalidOperationException("Browse registration");
+            registrations.Add(session, registration);
+            active.Add(session.Profile.Id, session);
+            await (Task)type.GetMethod("CreateBrowserAsync", flags)!.Invoke(window, [session])!;
+        }
+        void Retire(WorkspaceConnection session)
+        {
+            active.Remove(session.Profile.Id);
+            type.GetMethod("RetireBrowser", flags)!.Invoke(window, [session]);
+            var registration = pages.FindBrowseSession(pages.Backend!.Value, session.SessionId)!;
+            registrations.Remove(session);
+            if (!pages.ConfirmBrowseReleased(registration))
+                throw new InvalidOperationException("Synthetic browse session was not released");
+        }
+        await Browse(connection);
+        CheckHint(true, profile.Name, display.Text("shell.target_connection_only"));
+        QueryHelp(profile.Name, display.Text("shell.target_connection_only"));
+        if (!Equals(Command("shell.toolbar.connect").ToolTip, display.Text("shell.tooltip_connect")))
+            throw new InvalidOperationException("Connection dialog cannot inherit a query target");
         var navigation = (ContentControl)type.GetField("explorer", flags)!.GetValue(window)!;
         var size = (Size)window.FindResource("layout_reference_window");
-        navigation.Measure(size);
-        navigation.Arrange(new Rect(size));
-        var tree = ((DockPanel)navigation.Content).Children.OfType<TreeView>().Single();
+        TreeView NavigationTree()
+        {
+            navigation.Measure(size);
+            navigation.Arrange(new Rect(size));
+            return ((DockPanel)navigation.Content).Children.OfType<TreeView>().Single();
+        }
+        var tree = NavigationTree();
         var catalog = tree.Items.OfType<TreeViewItem>().Single();
         var tables = catalog.Items.OfType<TreeViewItem>().First();
         tables.IsSelected = true;
         if (tree.SelectedItem != tables) throw new InvalidOperationException("Select Tables");
+        CheckHint(false);
+        QueryHelp(profile.Name, "main");
+        Help(Command("shell.toolbar.views"), profile.Name, "main");
+        if (pages.CaptureTarget().Target?.Database != null)
+            throw new InvalidOperationException("Presentation changed query binding");
         if (!Command("shell.toolbar.views").IsEnabled || Command("shell.toolbar.functions").IsEnabled)
             throw new InvalidOperationException("SQLite category capabilities");
         Command("shell.toolbar.views").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
@@ -190,10 +256,30 @@ internal static class ShellChecks
         Console.WriteLine("PASS native toolbar overflow and active category recovery");
         ((Button)type.GetField("collapseAll", flags)!.GetValue(window)!).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         if (catalog.IsExpanded || !tables.IsSelected) throw new InvalidOperationException("Collapse navigation");
+        CheckHint(false);
+        var search = ((DockPanel)navigation.Content).Children.OfType<DockPanel>().Single().Children.OfType<TextBox>().Single();
+        search.Text = "no-match";
+        display.SetLanguage("zh");
+        CheckHint(false);
+        QueryHelp(profile.Name, "main");
+        display.SetLanguage("en");
+        search.Clear();
+        catalog.IsExpanded = tables.IsExpanded = true;
+        for (int n = 0; n < 100 && !tables.Items.OfType<TreeViewItem>().Any(i => i.Tag is MetadataObject); n++)
+            await Task.Delay(10);
+        NavigationTree();
+        var first = tables.Items.OfType<TreeViewItem>().Single(i => i.Tag is MetadataObject { Name: "t_first" });
+        first.IsSelected = true;
+        if (tree.SelectedItem != first) throw new InvalidOperationException("Select t_first");
+        CheckHint(false);
+        QueryHelp(profile.Name, "main");
+        tabs.SelectedItem = draft;
+        CheckHint(true, profile.Name);
+        tabs.SelectedIndex = 0;
         ((MenuItem)more.ContextMenu.Items[0]).RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
         if (tree.SelectedItem != null || rows.Items.Count != 1 || tabs.SelectedIndex != 0)
             throw new InvalidOperationException("Clear selection changed Objects");
-        var pages = (TabWorkspace)type.GetField("pages", flags)!.GetValue(window)!;
+        CheckHint(false);
         var bound = Synthetic("Draft B", "second");
         var model = (WorkspaceTab)draft.Tag;
         var target = new ConnectionTarget(bound.Profile.Id, bound.Profile.Revision, "sqlite");
@@ -203,22 +289,137 @@ internal static class ShellChecks
         entry.GetType().GetField("Session", flags)!.SetValue(entry, bound);
         type.GetMethod("Activate", flags)!.Invoke(window, [connection]);
         tabs.SelectedItem = draft;
-        var hint = (TextBlock)window.FindName("CommandTarget");
-        void CheckTarget(ProfileInfo expected)
+        void CheckTarget(ProfileInfo expected, bool visible)
         {
-            if (pages.CaptureTarget().Target?.ProfileId != expected.Id ||
-                hint.Text != display.Text("shell.target").Replace("{target}", expected.Name))
+            if (pages.CaptureTarget().Target?.ProfileId != expected.Id)
                 throw new InvalidOperationException("Toolbar target differs from new query target");
+            CheckHint(visible, expected.Name);
+            QueryHelp(expected.Name, "main");
         }
-        CheckTarget(profile);
+        CheckTarget(profile, true);
         ((MenuItem)more.ContextMenu.Items[0]).RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
-        CheckTarget(bound.Profile);
+        CheckTarget(bound.Profile, false);
         catalog.IsExpanded = true;
         tables.IsSelected = true;
         tabs.SelectedItem = draft;
-        CheckTarget(profile);
+        CheckTarget(profile, true);
         Console.WriteLine("PASS toolbar follows navigation A, bound draft B after clear and A after reselection");
-        type.GetMethod("RetireBrowser", flags)!.Invoke(window, [connection]);
+        void Refresh() => type.GetMethod("UpdateToolbar", flags)!.Invoke(window, null);
+        void RejectDraft()
+        {
+            int count = pages.Pages.Count;
+            type.GetMethod("AddDraft", flags)!.Invoke(window, null);
+            if (pages.Pages.Count != count || tabs.Items.Count != count)
+                throw new InvalidOperationException("Invalid selection fell back to draft");
+        }
+        var original = pages.Navigation!;
+        pages.Navigation = original with { BrowseSessionId = "different-session" };
+        Refresh();
+        CheckHint(true, "Target unavailable");
+        RejectDraft();
+        pages.Navigation = original with { Target = original.Target with { Revision = 2 } };
+        Refresh();
+        CheckHint(true, "Target unavailable");
+        RejectDraft();
+        pages.Navigation = original with { BrowseSessionId = null };
+        Refresh();
+        CheckHint(true, "Target unavailable", profile.Name);
+        QueryHelp("Target unavailable", profile.Name);
+        RejectDraft();
+        Retire(connection);
+        CheckHint(true, "Target unavailable");
+        RejectDraft();
+        Console.WriteLine("PASS same scope, connection only, unbound, stale revision and lost navigation without fallback");
         Console.WriteLine("PASS shell SQLite categories, tree selection, collapse and clear without losing Objects");
+
+        var twin = Synthetic(bound.Profile.Name, "fixture");
+        await Browse(twin);
+        NavigationTree().Items.OfType<TreeViewItem>().Single().IsSelected = true;
+        CheckHint(false);
+        tabs.SelectedItem = draft;
+        CheckHint(true, twin.Profile.Name, twin.Profile.Id, "main");
+        QueryHelp(twin.Profile.Id, "main");
+        Retire(twin);
+
+        // shell.toolbar.tables, shell.toolbar.views: use real namespaces, never the profile alias.
+        var fixture = new Host { SchemaFixture = true };
+        var nested = (MetadataReader)Make(typeof(MetadataReader), fixture, "fixture");
+        var server = Synthetic(bound.Profile.Name, "fixture", "mysql", "catalog0", nested);
+        await Browse(server);
+        var catalogs = NavigationTree().Items.OfType<TreeViewItem>().ToArray();
+        catalogs[0].IsSelected = true;
+        CheckHint(false);
+        QueryHelp(server.Profile.Name, "catalog0");
+        catalogs[1].IsSelected = true;
+        CheckHint(true, "catalog1", "catalog0");
+        Help(Command("shell.toolbar.tables"), "catalog1");
+        if (QueryHelp(server.Profile.Name, "catalog0").Contains("catalog1") ||
+            pages.CaptureTarget().Target?.Database != null)
+            throw new InvalidOperationException("Objects catalog leaked into query target");
+        int before = pages.Pages.Count;
+        var request = type.GetMethod("RequestDraft", flags)!;
+        bool prompted = false;
+        Func<string, bool> cancel = prompt =>
+        {
+            prompted = prompt.Contains("catalog0") && prompt.Contains("catalog1");
+            return false;
+        };
+        request.Invoke(window, [cancel]);
+        if (!prompted || pages.Pages.Count != before)
+            throw new InvalidOperationException("Cancelled confirmation opened a draft");
+        Func<string, bool> changed = prompt =>
+        {
+            if (!prompt.Contains("catalog0")) throw new InvalidOperationException("Incomplete confirmation");
+            catalogs[0].IsSelected = true;
+            return true;
+        };
+        request.Invoke(window, [changed]);
+        if (pages.Pages.Count != before || !catalogs[0].IsSelected)
+            throw new InvalidOperationException("Scope changed during confirmation");
+        CheckHint(true, display.Text("object_tree.target_unavailable"));
+        tabs.SelectedItem = draft;
+        CheckHint(true, server.Profile.Name, "catalog0");
+        Retire(server);
+        var noDefault = Synthetic("No database", "fixture", "mysql", "", nested);
+        await Browse(noDefault);
+        NavigationTree().Items.OfType<TreeViewItem>().First().IsSelected = true;
+        CheckHint(true, "catalog0", display.Text("shell.target_connection_only"));
+        if (QueryHelp(noDefault.Profile.Name).Contains("catalog0"))
+            throw new InvalidOperationException("A connection without a database borrowed the Objects scope");
+        var selected = pages.Navigation!;
+        var objectsScope = pages.ObjectsScope!;
+        if (!pages.ConfirmBrowseReleased((BrowseRegistration)registrations[noDefault]!) ||
+            pages.RegisterBrowseSession(pages.Backend!.Value, new(noDefault.ConnectionId, noDefault.SessionId)) == null)
+            throw new InvalidOperationException("Replace registration with identical session IDs");
+        pages.Navigation = selected;
+        pages.ObjectsScope = objectsScope;
+        Refresh();
+        CheckHint(true, "Target unavailable");
+        RejectDraft();
+        Retire(noDefault);
+
+        var postgres = Synthetic("Schemas", "fixture", "postgresql", "catalog0", nested);
+        await Browse(postgres);
+        var database = NavigationTree().Items.OfType<TreeViewItem>().First();
+        database.IsExpanded = true;
+        for (int n = 0; n < 100 && !database.Items.OfType<TreeViewItem>().Any(i => i.Tag is MetadataObject); n++)
+            await Task.Delay(10);
+        NavigationTree();
+        database.Items.OfType<TreeViewItem>().Single(i => i.Tag is MetadataObject).IsSelected = true;
+        CheckHint(true, "catalog0", "public", display.Text("shell.target_schema_unspecified"));
+        Help(Command("shell.toolbar.tables"), "catalog0", "public");
+        if (QueryHelp("Schemas", "catalog0").Contains("public"))
+            throw new InvalidOperationException("Unknown query schema was inferred from Objects");
+        fixture.ChildGate = Task.FromException(new Grpc.Core.RpcException(
+            new Grpc.Core.Status(Grpc.Core.StatusCode.NotFound, "fixture"),
+            new Grpc.Core.Metadata { { "sqarvo-error-code", "session.not_found" } }));
+        Command("shell.toolbar.views").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        for (int n = 0; n < 100 && Command("shell.toolbar.views").IsEnabled; n++) await Task.Delay(10);
+        CheckHint(true, "Target unavailable", "Schemas");
+        if (Command("shell.toolbar.tables").IsEnabled)
+            throw new InvalidOperationException("Lost browsing session is still actionable");
+        RejectDraft();
+        Retire(postgres);
+        Console.WriteLine("PASS catalog, schema, duplicate aliases, confirmation cancel/revalidation and reported session loss");
     }
 }
