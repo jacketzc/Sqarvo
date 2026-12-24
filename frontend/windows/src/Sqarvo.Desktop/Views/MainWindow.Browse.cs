@@ -79,9 +79,9 @@ public partial class MainWindow
     {
         if (selected != null) browsers[selected].Inspector.SetVisible(false);
         selected = null;
-        UpdateToolbar();
         pages.Navigation = new(Target(profile), null);
         pages.ObjectsScope = null;
+        UpdateToolbar();
         explorer.Content = null;
         objects.Content = LabelFor("objects_page.empty_body_startup");
         Panes.Inspector.Content = LabelFor("objects_page.empty_title");

@@ -169,10 +169,22 @@ internal static class BrowserControls
         browser.CollapseAll();
         await browser.LoadAsync(timeout.Token);
         Check(browser.ActiveKind == MetadataKind.Table && changes == 5, "same scope refresh");
+        before = Calls();
         search.Clear();
+        Check(Calls() == before, "clear after root refresh must not read metadata");
         var refreshed = tree.Items.OfType<TreeViewItem>().Single();
         Check(refreshed.IsExpanded && refreshed.Items.OfType<TreeViewItem>().ElementAt(1).IsExpanded,
             "refresh during search preserves pre-search expansion");
+        host.Measure(size);
+        host.Arrange(new Rect(size));
+        refreshed.Items.OfType<TreeViewItem>().First().IsSelected = true;
+        rows.SelectedIndex = 0;
+        var selectedRow = rows.SelectedItem;
+        int previewChanges = previews;
+        typeof(BrowserView).GetMethod("ClearTreeSelection", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .Invoke(browser, null);
+        Check(tree.SelectedItem == null && selectedRow != null && selectedRow == rows.SelectedItem &&
+            previews == previewChanges, "clear tree without losing row preview");
         browser.Dispose();
         browser.CollapseAll();
         await browser.ActivateKindAsync(MetadataKind.View);

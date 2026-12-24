@@ -3,6 +3,7 @@ using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
 using Sqarvo.Core.Editor;
+using Sqarvo.Core.Workspace;
 using Sqarvo.Desktop.Display;
 using Sqarvo.Infrastructure.Metadata;
 using Sqarvo.Infrastructure.Rpc;
@@ -68,16 +69,21 @@ internal static class ShellChecks
             flags | BindingFlags.Public, null, args, null)!;
         Type ConnectionType(string name) => typeof(ProfileInfo).Assembly.GetType(
             "Sqarvo.Infrastructure.Connections." + name, true)!;
-        var saved = Make(ConnectionType("SavedConnection"), new ConnectionProfile
+        WorkspaceConnection Synthetic(string alias, string id)
         {
-            ProfileId = Guid.NewGuid().ToString(), Revision = 1, DisplayName = "fixture", FilePath = "synthetic.sqlite",
-            Params = new ConnectionParams { DriverId = "sqlite", Host = "synthetic.sqlite" }
-        });
-        var profile = (ProfileInfo)Make(typeof(ProfileInfo), saved);
-        var session = Make(ConnectionType("ConnectionSession"), null, saved,
-            new ConnectResponse { ConnectionId = "fixture-connection", SessionId = "fixture" });
-        var connection = (WorkspaceConnection)Make(typeof(WorkspaceConnection), profile, session, reader);
-        type.GetMethod("AddProfile", flags)!.Invoke(window, [profile]);
+            var saved = Make(ConnectionType("SavedConnection"), new ConnectionProfile
+            {
+                ProfileId = Guid.NewGuid().ToString(), Revision = 1, DisplayName = alias, FilePath = id + ".sqlite",
+                Params = new ConnectionParams { DriverId = "sqlite", Host = id + ".sqlite" }
+            });
+            var info = (ProfileInfo)Make(typeof(ProfileInfo), saved);
+            var session = Make(ConnectionType("ConnectionSession"), null, saved,
+                new ConnectResponse { ConnectionId = id + "-connection", SessionId = id });
+            type.GetMethod("AddProfile", flags)!.Invoke(window, [info]);
+            return (WorkspaceConnection)Make(typeof(WorkspaceConnection), info, session, reader);
+        }
+        var connection = Synthetic("Navigation A", "fixture");
+        var profile = connection.Profile;
         ((System.Collections.IDictionary)type.GetField("active", flags)!.GetValue(window)!).Add(profile.Id, connection);
         await (Task)type.GetMethod("CreateBrowserAsync", flags)!.Invoke(window, [connection])!;
         var navigation = (ContentControl)type.GetField("explorer", flags)!.GetValue(window)!;
@@ -101,6 +107,27 @@ internal static class ShellChecks
         ((MenuItem)more.ContextMenu.Items[0]).RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
         if (tree.SelectedItem != null || rows.Items.Count != 1 || tabs.SelectedIndex != 0)
             throw new InvalidOperationException("Clear selection changed Objects");
+        var pages = (TabWorkspace)type.GetField("pages", flags)!.GetValue(window)!;
+        var bound = Synthetic("Draft B", "second");
+        var model = (WorkspaceTab)draft.Tag;
+        var target = new ConnectionTarget(bound.Profile.Id, bound.Profile.Revision, "sqlite");
+        if (pages.Bind(model, target) != CommandStatus.Allowed ||
+            !pages.Connected(model.Lease!, new(bound.ConnectionId, bound.SessionId), target))
+            throw new InvalidOperationException("Synthetic binding");
+        entry.GetType().GetField("Session", flags)!.SetValue(entry, bound);
+        type.GetMethod("Activate", flags)!.Invoke(window, [connection]);
+        tabs.SelectedItem = draft;
+        var hint = (TextBlock)window.FindName("CommandTarget");
+        void CheckTarget(ProfileInfo expected)
+        {
+            if (pages.CaptureTarget().Target?.ProfileId != expected.Id ||
+                hint.Text != display.Text("shell.target").Replace("{target}", expected.Name))
+                throw new InvalidOperationException("Toolbar target differs from new query target");
+        }
+        CheckTarget(profile);
+        ((MenuItem)more.ContextMenu.Items[0]).RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+        CheckTarget(bound.Profile);
+        Console.WriteLine("PASS toolbar follows navigation A then bound draft B after clear");
         type.GetMethod("RetireBrowser", flags)!.Invoke(window, [connection]);
         Console.WriteLine("PASS shell SQLite categories, tree selection, collapse and clear without losing Objects");
     }

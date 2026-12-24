@@ -601,6 +601,7 @@ evidence = "隔离 test_49_saved_queries.py 验证 SQLite 保存、重开和删�
 
 [[component]]
 id = "shell.toolbar.target"
+platform_notes.windows = "WPF 目标提示与新建查询使用同一工作区快照。优先显示导航目标，清除选择后按活动页解析。失效目标不回退至其他连接，查询页内始终保留本页绑定提示。"
 parent = "shell.toolbar"
 display_name = "操作目标"
 kind = "control"

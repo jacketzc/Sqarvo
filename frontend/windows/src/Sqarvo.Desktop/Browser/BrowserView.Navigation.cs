@@ -128,7 +128,7 @@ public sealed partial class BrowserView
         {
             if (collapsing) { e.Handled = true; return; }
             if (disposed || replacing) return;
-            if (e.NewValue is not TreeViewItem item) { Select(null); return; }
+            if (e.NewValue is not TreeViewItem item) { Select(SelectedRow?.Target); return; }
             Select(item.Tag as MetadataObject);
             if (!Keyboard.IsKeyDown(Key.Up) && !Keyboard.IsKeyDown(Key.Down) &&
                 !Keyboard.IsKeyDown(Key.Left) && !Keyboard.IsKeyDown(Key.Right) &&
@@ -241,6 +241,14 @@ public sealed partial class BrowserView
             ApplySearch();
         }
         finally { replacing = false; }
+
+        // The explicit refresh, not clearing the local filter, owns the reads for
+        // branches that were open before filtering. Their new containers have no cache.
+        if (beforeSearch != null)
+        {
+            foreach (var branch in Branches(owner).Where(b => b.ExpandedBeforeSearch == true).ToArray())
+                branch.IsExpanded = true;
+        }
 
         if (append) return;
         if (owner != tree)
