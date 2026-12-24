@@ -2,7 +2,6 @@ using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
-using System.Windows.Data;
 using System.Windows.Input;
 using Sqarvo.Core.Grid;
 
@@ -42,14 +41,18 @@ public sealed partial class ResultGrid : DataGrid, IDisposable
         ClipboardCopyMode = DataGridClipboardCopyMode.None;
         SetResourceReference(RowHeightProperty, "table_grid_row_height");
         SetResourceReference(ColumnHeaderHeightProperty, "table_grid_header_height");
-        SetResourceReference(RowHeaderWidthProperty, "table_grid_row_number_width");
         SetResourceReference(FontSizeProperty, "table_grid_font");
         SetResourceReference(MinColumnWidthProperty, "table_grid_column_min");
+        var secondary = BrushKey("display.secondary", "TextFillColorSecondaryBrush", SystemColors.WindowTextBrushKey);
+        ConfigureAppearance(secondary);
+        var editorStyle = EditorStyle();
         for (int c = 0; c < headers.Count; c++)
         {
-            Columns.Add(new ResultColumn(c, nullText)
+            Columns.Add(new ResultColumn(c)
             {
                 Header = headers[c],
+                ElementStyle = LabelStyle(c, secondary),
+                EditingElementStyle = editorStyle,
                 Width = new DataGridLength(Metric("table_grid_column_max"))
             });
         }
@@ -114,7 +117,7 @@ public sealed partial class ResultGrid : DataGrid, IDisposable
             return;
         var row = (GridRow)e.Row.Item;
         int column = e.Column.DisplayIndex;
-        if (editor.Text == (row[column].Text ?? nullText)) return;
+        if (editor.Text == EditorText(row[column])) return;
         if (!row.TryDraft(column, editor.Text))
         {
             e.Cancel = true;
@@ -193,25 +196,15 @@ public sealed partial class ResultGrid : DataGrid, IDisposable
         DraftRejected = null;
     }
 
-    // A OneWay Binding on DataGridBoundColumn itself would force it read-only.
-    // Bind only the display element and stage edits explicitly at cell commit.
-    private sealed class ResultColumn(int index, string nullText) : DataGridTextColumn
-    {
-        protected override FrameworkElement GenerateElement(DataGridCell cell, object dataItem)
-        {
-            var label = (TextBlock)base.GenerateElement(cell, dataItem);
-            label.SetBinding(TextBlock.TextProperty, new Binding($"[{index}].Text")
-            {
-                Mode = BindingMode.OneWay,
-                TargetNullValue = nullText
-            });
-            return label;
-        }
+    // Display markers are never editor input. An untouched null stays null on commit.
+    private static string EditorText(GridValue value) => value.Text ?? "";
 
+    private sealed class ResultColumn(int index) : DataGridTextColumn
+    {
         protected override FrameworkElement GenerateEditingElement(DataGridCell cell, object dataItem)
         {
             var editor = (TextBox)base.GenerateEditingElement(cell, dataItem);
-            editor.Text = ((GridRow)dataItem)[index].Text ?? nullText;
+            editor.Text = EditorText(((GridRow)dataItem)[index]);
             return editor;
         }
     }

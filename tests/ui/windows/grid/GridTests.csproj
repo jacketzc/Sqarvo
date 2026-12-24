@@ -19,6 +19,9 @@
     <Exec Command="&quot;$(PythonExe)&quot; -B &quot;$(WindowsRoot)/tools/generate_resources.py&quot; --output-dir &quot;$(IntermediateOutputPath)Generated&quot;" />
     <ItemGroup>
       <Page Include="$(IntermediateOutputPath)Generated/Resources.compact.xaml" Link="Generated/Resources.compact.xaml" />
+      <Page Include="$(IntermediateOutputPath)Generated/Resources.large.xaml" Link="Generated/Resources.large.xaml" />
+      <Page Include="$(IntermediateOutputPath)Generated/Strings.zh.xaml" Link="Generated/Strings.zh.xaml" />
+      <Page Include="$(IntermediateOutputPath)Generated/Strings.en.xaml" Link="Generated/Strings.en.xaml" />
     </ItemGroup>
   </Target>
 </Project>

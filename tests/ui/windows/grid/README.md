@@ -15,17 +15,18 @@
 将 DOTNET_ROOT 指向 SDK 根目录，并设置 PythonExe 环境变量或传入同名 MSBuild 属性。
 
 ```powershell
-dotnet restore GridTests.csproj --configfile $config
-dotnet build GridTests.csproj -c Release --no-restore "-p:PythonExe=$python"
-$test = ".\bin\Release\net10.0-windows\GridTests.exe"
+dotnet restore GridTests.csproj --locked-mode -r win-x64 --configfile $config
+dotnet build GridTests.csproj -c Release -p:Platform=x64 -r win-x64 --no-restore "-p:PythonExe=$python"
+$test = ".\bin\x64\Release\net10.0-windows\win-x64\GridTests.exe"
 & $test --core
-& $test --uia
 ```
 
 
 `--core` 不打开窗口。四档分别为 1k×20、100k×30、1M×20、10k×200。
 隔离测试桌面上可单独执行 `GridTests.exe --wheel -IsolatedDesktop`，用 200 列合成数据验证原生水平滚轮与 Shift 加纵向滚轮的方向、边界、命中区域及焦点。
 每档三轮检查首尾行、分页、回收、草稿与 TSV。另测编码、预算、取消、失败和销毁。
+同一入口在内存中装配原生控件，核对 SQL NULL、空串、字面文本与截断前缀的展示和辅助说明，
+以及切换密度和语言资源后的选区、输入、取消、草稿和内存复制。无窗口，不模拟设备输入。
 
 `--uia` 默认只报告 BLOCKED 并退出 3。仅在获得授权的独立交互测试桌面、专用测试账户中，按上级 README 的隔离要求运行 `& $test --uia -IsolatedDesktop`。
 使用 apphost 可执行文件启动，每档单独进程。报告路径见输出，详细结果在对应目录的 report.json。
@@ -46,6 +47,9 @@ Shift 选区核对 Selection 返回的四个逻辑坐标，Ctrl+C 验证内存 T
   每次只允许一个读取请求。缓存最多三页，每页最多 500 行、200 列和 8 MiB UTF-16 文本。
   数据页翻页由调用方显式触发，滚动不拉取下一页。切换对象或排序重建快照。
 - 在 UI 线程创建 ResultGrid，传入自动化 ID、共享文案、表头和 NULL 显示值。
+  表头保留调用方提供的名称、类型和标记。当前值模型没有数值类型或行修改状态，
+  不从字符串推断类型、草稿或删除状态。空串仅在浏览时显示 `""`，
+  SQL NULL 打开编辑器时为空白，未修改提交仍保留 NULL。复制沿用 GridTsv 原值编码。
   读取完成核对快照身份后调用 ShowPage，失败时保留原页。默认只读。
   草稿仅用于验证显示文本暂存，真实写入资格、类型校验和脏页切换保护由后续业务层负责。
   调用方处理 CopyCompleted 和 DraftRejected，在页面关闭时释放控件及 GridPages。

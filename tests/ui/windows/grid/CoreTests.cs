@@ -1,10 +1,86 @@
+using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Controls;
 using Sqarvo.Core.Grid;
+using Sqarvo.Desktop.Controls.Grid;
 using static GridTests.Fixtures;
 
 namespace GridTests;
 
 internal static class CoreTests
 {
+    /// <summary>data_page.grid.cell, data_page.editor, tabs.query.results.grid. STA without a window.</summary>
+    public static void CellContent(Application app)
+    {
+        GridValue[] values = [new(null), new(""), new("NULL"), new("\"\""), new("001.00"), new("", true)];
+        using var pages = new GridPages(1, values.Length, (_, _, _) => Task.FromResult<GridValue[][]>([values]));
+        var page = pages.GetAsync(0).WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
+        var row = page.Rows[0];
+        string? copied = null;
+        var shape = new Shape(1, values.Length, false);
+        using var grid = new ResultGrid(shape.Id, shape.Name, shape.Headers, "(null)", text => copied = text);
+        Check(grid.ShowPage(page), "bind special values");
+        var viewport = new Size(1600, 300);
+        var host = new Decorator { Child = grid };
+        host.Measure(viewport);
+        host.Arrange(new Rect(viewport));
+        grid.UpdateLayout();
+        string Label(int c) => (grid.Columns[c].GetCellContent(row) as TextBlock)?.Text
+            ?? throw new InvalidOperationException($"missing cell {c}, {grid.ItemContainerGenerator.Status}");
+        Check(Label(0) == "(null)" && Label(1) == "\"\"" && Label(2) == "NULL" &&
+            Label(3) == "\"\"" && Label(4) == "001.00", "NULL, empty and literal cell labels");
+        string Help(int c) => AutomationProperties.GetHelpText(grid.Columns[c].GetCellContent(row));
+        Check(Help(0) == (string)app.FindResource("data_page.value_null_tip") &&
+            Help(1) == (string)app.FindResource("data_page.value_empty_text_tip") &&
+            Help(2) != Help(0) && Help(3) != Help(1), "accessible value distinctions");
+        Check(Label(5) == "" && Help(5) == (string)app.FindResource("data_page.cell_truncated_tip"),
+            "truncated prefix is not a known empty string");
+        foreach (var column in grid.Columns.Take(5))
+            grid.SelectedCells.Add(new DataGridCellInfo(row, column));
+        Check(grid.CopySelection() == CopyStatus.Copied && copied == "\\N\t\"\"\tNULL\t\"\"\"\"\"\"\t001.00",
+            "copy uses original values");
+        grid.SelectedCells.Clear();
+        grid.IsReadOnly = false;
+        grid.CurrentCell = new DataGridCellInfo(row, grid.Columns[5]);
+        Check(!grid.BeginEdit(), "truncated cell stays read-only");
+        TextBox Edit(int c)
+        {
+            grid.CurrentCell = new DataGridCellInfo(row, grid.Columns[c]);
+            Check(grid.BeginEdit(), "begin special value edit");
+            grid.UpdateLayout();
+            return (TextBox)grid.Columns[c].GetCellContent(row);
+        }
+        grid.CurrentCell = new DataGridCellInfo(row, grid.Columns[4]);
+        grid.SelectedCells.Add(grid.CurrentCell);
+        var editor = Edit(4);
+        Check(editor.Text == "001.00", "numeric-looking text retains original spelling");
+        editor.Text = "输入中";
+        string previous = Help(0);
+        // Detached trees have no Window to propagate application resource invalidation.
+        var catalogs = host.Resources.MergedDictionaries;
+        catalogs.Add(new ResourceDictionary { Source = new Uri("Generated/Resources.large.xaml", UriKind.Relative) });
+        catalogs.Add(new ResourceDictionary { Source = new Uri("Generated/Strings.en.xaml", UriKind.Relative) });
+        grid.UpdateLayout();
+        var selected = grid.SelectedCells.Single();
+        Check(selected.Item == row && selected.Column == grid.Columns[4] &&
+            grid.CurrentCell.Item == row && grid.CurrentCell.Column == selected.Column, "catalog switch keeps selection");
+        Check(grid.Columns[4].GetCellContent(row) == editor && editor.Text == "输入中", "catalog switch keeps input");
+        Check(Help(0) != previous && Help(0) == (string)host.FindResource("data_page.value_null_tip"),
+            "catalog switch refreshes accessible help");
+        Check(grid.CancelEdit(DataGridEditingUnit.Row) && row[4].Text == "001.00", "cancel restores raw value");
+        Check(Edit(1).Text == "" && grid.CommitEdit(DataGridEditingUnit.Row, true) && row[1].Text == "",
+            "empty editor has no display quotes");
+        Check(Edit(0).Text == "" && grid.CommitEdit(DataGridEditingUnit.Row, true) && row[0].Text == null,
+            "untouched SQL NULL stays null");
+        Edit(0).Text = "(null)";
+        Check(grid.CommitEdit(DataGridEditingUnit.Row, true) && row[0].Text == "(null)",
+            "literal null label remains editable text");
+        Check(row.TryDraft(2, "") && Label(2) == "\"\"" && Help(2) == Help(1) &&
+            row.TryDraft(2, "NULL") && Label(2) == "NULL" && Help(2) != Help(1),
+            "draft and revert update the bound label");
+        Console.WriteLine("PASS windowless grid labels, accessible help, catalog switch, raw edits, drafts and copy");
+    }
+
     public static async Task Run()
     {
         foreach (var shape in Shapes)

@@ -208,20 +208,23 @@ public sealed partial class ResultGrid
 
     private void Fit(DataGridColumn column)
     {
-        double padding = 2 * Metric("table_grid_cell_padding");
+        double padding = 2 * (Metric("table_grid_cell_padding") + Metric("table_grid_line"));
         double max = Metric("table_grid_column_max");
         var face = new Typeface(FontFamily, FontStyle, FontWeight, FontStretch);
+        var title = new Typeface(FontFamily, FontStyle, Weight("font_weight_title"), FontStretch);
+        var italic = new Typeface(FontFamily, FontStyles.Italic, FontWeight, FontStretch);
         var dpi = VisualTreeHelper.GetDpi(this);
-        double Measure(string text) => text.Length > 1024 ? max :
-            new FormattedText(text, CultureInfo.CurrentCulture, FlowDirection, face, FontSize,
+        double Measure(string text, Typeface typeface) => text.Length > 1024 ? max :
+            new FormattedText(text, CultureInfo.CurrentCulture, FlowDirection, typeface, FontSize,
                 Foreground, dpi.PixelsPerDip).WidthIncludingTrailingWhitespace + padding;
-        double width = Measure((string)column.Header);
+        double width = Measure((string)column.Header, title);
         if (page != null)
         {
             foreach (var row in page.Rows)
             {
                 if (width >= max) break;
-                width = Math.Max(width, Measure(row[column.DisplayIndex].Text ?? nullText));
+                var value = row[column.DisplayIndex];
+                width = Math.Max(width, Measure(DisplayText(value), value.Text == null ? italic : face));
             }
         }
         column.Width = new DataGridLength(Math.Clamp(Math.Ceiling(width), column.MinWidth, max));
