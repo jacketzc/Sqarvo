@@ -5,8 +5,7 @@ using ICSharpCode.AvalonEdit.Rendering;
 
 namespace Sqarvo.Desktop.Controls.Editor;
 
-// Brush inputs for a dialect-aware highlighting definition. The editor has
-// no dialect yet, so don't apply AvalonEdit's T-SQL rules to every document.
+// Resolve the current theme at draw time, including for already open snapshots.
 internal static class SqlPalette
 {
     internal static readonly HighlightingBrush Keyword = new Token("sql.keyword");

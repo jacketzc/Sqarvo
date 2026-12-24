@@ -92,6 +92,7 @@ internal static partial class Checks
         Require(await page.LoadAsync(original) == EditorResult.Applied &&
             await readOnly.LoadAsync("CREATE TABLE t (i INT);") == EditorResult.Applied &&
             await page.PasteAsync("-- ") == EditorResult.Applied, "edit before resource switch");
+        readOnly.ConfigureDefinition("inspector.synthesized_ddl_text", segmented: false);
         page.Select(3, 6);
         readOnly.Select(0, 6);
         var draft = page.Capture();

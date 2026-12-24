@@ -7,6 +7,7 @@ using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
 using Grpc.Core;
+using Sqarvo.Core.Editor;
 using Sqarvo.Common.V1;
 using Sqarvo.Desktop.Display;
 using Sqarvo.Desktop.Browser;
@@ -213,6 +214,50 @@ internal sealed class Host : CallInvoker
         ((Button)view.FindName("Restore")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         while (rows.Items.Count != 2) await Task.Delay(5, token);
         Require(Header("catalog") == Table.Catalog && Header("schema") == null, "restored namespace");
+
+        // inspector.object.ddl, inspector.object.ddl.copy, inspector.object.ddl.enlarge.
+        // Only query command availability here. EditorHost exercises Copy with an in-memory writer.
+        async Task<ISqlEditor> ReadyDefinition()
+        {
+            FrameworkElement? ddl;
+            while ((ddl = Find(view, "inspector.object.ddl"))?.Visibility != Visibility.Visible)
+                await Task.Delay(5, token);
+            var pane = ((ContentControl)view.FindName("Definition")).Content;
+            var editor = (ISqlEditor)pane.GetType().GetField("editor", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .GetValue(pane)!;
+            Require(editor.Mode == SqlEditorMode.ReadOnly && editor.Position is { Length: 0, Caret: 0 } &&
+                !ddl.IsKeyboardFocusWithin && !ApplicationCommands.Copy.CanExecute(null, ddl),
+                "fresh DDL has no selection or copy target");
+            Require(Find(view, "inspector.object.ddl.copy") is Button { IsEnabled: true } &&
+                Find(view, "inspector.object.ddl.enlarge") is Button { IsEnabled: true },
+                "raw copy and independent snapshot available without selection");
+            return editor;
+        }
+        void OpenDefinition() => ((RadioButton)Find(view, "inspector.pane_switch.ddl")!).IsChecked = true;
+        OpenDefinition();
+        var first = await ReadyDefinition();
+        first.Select(first.Capture().Raw.IndexOf("TABLE", StringComparison.Ordinal), "TABLE".Length);
+        var selection = first.Position;
+        var body = Find(view, "inspector.object.ddl")!;
+        var input = (FrameworkElement)body.GetType().GetProperty("TextArea")!.GetValue(body)!;
+        display.SetLanguage("zh");
+        display.SetTheme("light");
+        await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+        Require(first.IsCurrent(selection) && ApplicationCommands.Copy.CanExecute(null, input),
+            "manual DDL selection survives resource changes");
+        Require(AutomationProperties.GetName(body) == display.Text("inspector.synthesized_ddl_text") &&
+            AutomationProperties.GetName(input) == AutomationProperties.GetName(body), "localized DDL input");
+        display.SetLanguage("en");
+        display.SetTheme("dark");
+        refresh.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+        var refreshed = await ReadyDefinition();
+        refreshed.Select(0, 6);
+        view.Select(Table with { Name = "t_first" });
+        while (rows.Items.Count != 2) await Task.Delay(5, token);
+        OpenDefinition();
+        var switched = await ReadyDefinition();
+        Require(switched.Capture().Raw.Contains("t_first"), "new object definition");
+        Console.WriteLine("PASS inspector.object.ddl: open, selection, localization, refresh and object switch");
         view.Select(null);
         Require(more.Visibility == Visibility.Collapsed && Header("connection") == null, "empty inspector");
         view.Select(Table);
@@ -360,7 +405,12 @@ internal sealed class Host : CallInvoker
             {
                 Require(ddl.Object.Catalog == "main", "catalog");
                 value = new GetDdlResponse { Source = DdlSource.Synthesized, SourceDetail = "fixture",
-                    GeneratorVersion = "v7", Ddl = ddl.Object.Name == "big" ? new string('x', 65537) : Raw };
+                    GeneratorVersion = "v7", Ddl = ddl.Object.Name switch
+                    {
+                        "big" => new string('x', 65537),
+                        "t_first" => "CREATE TABLE t_first (id INTEGER PRIMARY KEY, label TEXT NOT NULL);",
+                        _ => Raw
+                    } };
             }
             else throw new InvalidOperationException();
             return (TResponse)value;

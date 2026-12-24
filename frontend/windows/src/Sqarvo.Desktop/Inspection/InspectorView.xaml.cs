@@ -28,10 +28,8 @@ public sealed partial class InspectorView : UserControl, IDisposable
         // A closed ContextMenu is outside the resource tree during live language changes.
         More.ContextMenu.DataContext = More;
         More.ContextMenu.PlacementTarget = More;
-        // These numeric metrics are shared by all three densities.
+        // The border metric is shared by all three densities.
         Resources["inspector.stroke"] = new Thickness((double)FindResource("border_width_px_never_scaled"));
-        Resources["inspector.titleWeight"] = Weight("font_weight_title");
-        Resources["inspector.headingWeight"] = Weight("font_weight_heading");
         session.Changed += Render;
         Loaded += VisibilityChanged;
         Unloaded += VisibilityChanged;
@@ -188,9 +186,6 @@ public sealed partial class InspectorView : UserControl, IDisposable
         }, DispatcherPriority.Loaded);
     }
 
-    private static FontWeight Weight(string key) =>
-        FontWeight.FromOpenTypeWeight((int)(double)Application.Current.FindResource(key));
-
     internal static FrameworkElement ObjectHeader(MetadataObject target, string? connectionName)
     {
         var root = new StackPanel();
@@ -212,7 +207,7 @@ public sealed partial class InspectorView : UserControl, IDisposable
             title.Children.Add(icon);
         }
         var name = Line(target.Name, "name");
-        name.FontWeight = Weight("font_weight_title");
+        name.SetResourceReference(FontWeightProperty, "font_weight_title_weight");
         name.SetResourceReference(FontSizeProperty, "font_inspector_identity");
         title.Children.Add(name);
         root.Children.Add(title);

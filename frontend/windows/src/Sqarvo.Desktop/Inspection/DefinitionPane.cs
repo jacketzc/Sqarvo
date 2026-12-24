@@ -13,6 +13,7 @@ namespace Sqarvo.Desktop.Inspection;
 /// <summary>Shared read-only surface. No reader, live selection or query commands.</summary>
 internal sealed class DefinitionPane : DockPanel, IDisposable
 {
+    private const string EditorLabel = "inspector.synthesized_ddl_text";
     private readonly DefinitionSnapshot snapshot;
     private readonly SqlEditor editor;
     private readonly TextBlock status = new() { TextWrapping = TextWrapping.Wrap };
@@ -44,6 +45,7 @@ internal sealed class DefinitionPane : DockPanel, IDisposable
         tools.Children.Add(copy);
         var title = new TextBlock { VerticalAlignment = VerticalAlignment.Center };
         title.SetResourceReference(TextBlock.TextProperty, "inspector.toggle_ddl");
+        title.SetResourceReference(TextBlock.FontWeightProperty, "font_weight_title_weight");
         tools.Children.Add(title);
 
         if (!snapshot.Source.Exact)
@@ -51,12 +53,14 @@ internal sealed class DefinitionPane : DockPanel, IDisposable
             var warning = new SourceWarning(snapshot) { TextWrapping = TextWrapping.Wrap };
             AutomationProperties.SetAutomationId(warning, "inspector.object.ddl.warning");
             warning.SetBinding(AutomationProperties.NameProperty, new Binding("Text") { Source = warning });
-            warning.SetResourceReference(TextBlock.ForegroundProperty, "SystemFillColorCautionBrush");
+            warning.SetResourceReference(TextBlock.ForegroundProperty, "display.dirty");
             AddTop(warning);
             warning.SetResourceReference(SourceWarning.MessageProperty, "data_page.ddl_synth_warning");
         }
         AddTop(status);
         status.SetResourceReference(TextBlock.TextProperty, "data_page.ddl_loading_title");
+        status.SetResourceReference(TextBlock.FontSizeProperty, "font_status");
+        status.SetResourceReference(TextBlock.ForegroundProperty, "display.secondary");
         AutomationProperties.SetLiveSetting(status, AutomationLiveSetting.Polite);
         pager.Visibility = Visibility.Collapsed;
         AddTop(pager);
@@ -66,14 +70,8 @@ internal sealed class DefinitionPane : DockPanel, IDisposable
         pager.Children.Add(position);
         pager.Children.Add(next);
 
-        const string label = "inspector.synthesized_ddl_text";
-        editor = new(SqlEditorMode.ReadOnly, (string)FindResource(label));
+        editor = new(SqlEditorMode.ReadOnly, (string)FindResource(EditorLabel));
         editor.ClipboardFailed += _ => ClipboardError();
-        editor.View.SetResourceReference(AutomationProperties.NameProperty, label);
-        AutomationProperties.SetAutomationId(editor.View, "inspector.object.ddl");
-        editor.View.SetResourceReference(Control.FontSizeProperty, "font_data_cell");
-        editor.View.SetResourceReference(Control.BackgroundProperty, "display.background");
-        editor.View.SetResourceReference(Control.ForegroundProperty, "display.foreground");
         editor.View.Visibility = Visibility.Hidden;
         Children.Add(editor.View);
         _ = LoadAsync(0);
@@ -142,6 +140,7 @@ internal sealed class DefinitionPane : DockPanel, IDisposable
             }
             if (disposed) return;
             if (result != EditorResult.Applied) throw new InvalidDataException();
+            if (!Ready) editor.ConfigureDefinition(EditorLabel, segments != null);
             page = index;
             status.Visibility = Visibility.Collapsed;
             editor.View.Visibility = Visibility.Visible;
@@ -201,6 +200,7 @@ internal sealed class DefinitionPane : DockPanel, IDisposable
         window.SetResourceReference(Window.BackgroundProperty, "display.background");
         window.SetResourceReference(Window.ForegroundProperty, "display.foreground");
         window.SetResourceReference(Control.FontSizeProperty, "font_ui");
+        window.SetResourceReference(Control.FontWeightProperty, "font_weight_ui_weight");
         window.SetResourceReference(Control.FontFamilyProperty, "display.fontFamily");
         window.SetResourceReference(WidthProperty, "workspace_target_width");
         window.SetResourceReference(HeightProperty, "workspace_target_height");

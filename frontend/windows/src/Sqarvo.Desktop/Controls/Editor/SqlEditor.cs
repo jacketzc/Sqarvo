@@ -2,7 +2,6 @@ using System.IO;
 using System.Text;
 using System.Windows;
 using System.Windows.Automation;
-using ICSharpCode.AvalonEdit;
 using ICSharpCode.AvalonEdit.Document;
 using Sqarvo.Core.Documents;
 using Sqarvo.Core.Editor;
@@ -12,7 +11,7 @@ namespace Sqarvo.Desktop.Controls.Editor;
 /// <summary>Owns one AvalonEdit document and its native history. Attach View to a single page.</summary>
 public sealed partial class SqlEditor : ISqlEditor
 {
-    private readonly TextEditor editor = new EditorControl();
+    private readonly EditorControl editor = new();
     private readonly Action<string> writeClipboard;
     private readonly Guid id = Guid.NewGuid();
     // Even when a tiny preflight finishes immediately, commit on the next dispatcher
@@ -51,6 +50,9 @@ public sealed partial class SqlEditor : ISqlEditor
     }
 
     public FrameworkElement View => editor;
+    internal void ConfigureDefinition(string nameKey, bool segmented) =>
+        editor.ConfigureDefinition(nameKey, !segmented && DocumentMode == DocumentMode.Standard);
+
     internal bool HasText => editor.Document.TextLength != 0;
     internal event EventHandler TextChanged
     {

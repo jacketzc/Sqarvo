@@ -296,10 +296,28 @@ internal static partial class Checks
         ApplicationCommands.Cut.Execute(null, ((TextEditor)reentrant.View).TextArea);
         Require(reentrant.Capture().Raw == raw && !reentrant.Undo(), "reentrant clipboard write cannot delete changed target");
         using var readOnly = new SqlEditor(SqlEditorMode.ReadOnly, Program.EditorName, text => written = text);
+        // inspector.object.ddl and inspector.object.ddl.snapshot use this same routed Copy path.
+        const string ddl = "CREATE TABLE t_first (\r\n    id INTEGER PRIMARY KEY,\n    label TEXT NOT NULL\n);";
+        await readOnly.LoadAsync(ddl);
+        readOnly.ConfigureDefinition("inspector.synthesized_ddl_text", segmented: false);
+        var preview = (TextEditor)readOnly.View;
+        preview.ApplyTemplate();
+        var input = preview.TextArea;
+        Require(readOnly.Position.Length == 0 && !ApplicationCommands.Copy.CanExecute(null, input),
+            "no implicit first-line copy");
+        EditingCommands.MoveRightByCharacter.Execute(null, input);
+        EditingCommands.SelectRightByCharacter.Execute(null, input);
+        Require(preview.SelectedText == "R", "read-only DDL supports caret movement and keyboard selection");
+        readOnly.Select(ddl.IndexOf("id", StringComparison.Ordinal), "id INTEGER PRIMARY KEY,\n    label".Length);
+        var selected = readOnly.Position;
+        written = null;
+        ApplicationCommands.Copy.Execute(null, input);
+        Require(written == "id INTEGER PRIMARY KEY,\n    label" && readOnly.IsCurrent(selected) &&
+            readOnly.Capture().Raw == ddl, "copy only selected DDL and preserve selection");
         await readOnly.LoadAsync(raw);
+        Require(readOnly.Position.Length == 0, "replacement definition starts unselected");
         readOnly.Select(0, raw.Length);
         written = null;
-        var input = ((TextEditor)readOnly.View).TextArea;
         ApplicationCommands.Cut.Execute(null, input);
         Require(written == null && readOnly.Capture().Raw == raw, "read-only cut denied");
         ApplicationCommands.Copy.Execute(null, input);
