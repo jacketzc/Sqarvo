@@ -101,7 +101,7 @@
                     <ControlTemplate.Triggers>
                         <!-- The profile can own focus while its child owns selection.
                              Follow the foreground paired with the actual row background. -->
-                        <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource TemplatedParent}}" Value="True">
+                        <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="True">
                             <Setter TargetName="Ring" Property="BorderBrush"
                                     Value="{Binding AdornedElement.Foreground, RelativeSource={RelativeSource AncestorType=Adorner}}"/>
                         </DataTrigger>
