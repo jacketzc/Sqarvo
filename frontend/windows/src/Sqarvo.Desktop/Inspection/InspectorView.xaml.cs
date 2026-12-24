@@ -18,6 +18,12 @@ public sealed partial class InspectorView : UserControl, IDisposable
     private string? field;
     private DefinitionPane? pane;
 
+    internal event Action SessionLost
+    {
+        add => session.SessionLost += value;
+        remove => session.SessionLost -= value;
+    }
+
     public InspectorView(MetadataReader reader, string driverId)
     {
         ArgumentNullException.ThrowIfNull(reader);

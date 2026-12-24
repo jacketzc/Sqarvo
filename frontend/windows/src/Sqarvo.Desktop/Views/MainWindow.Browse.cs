@@ -14,7 +14,7 @@ public partial class MainWindow
     {
         internal BrowserView View => view;
         internal InspectorView Inspector => inspector;
-        internal bool TreeSelection { get; set; }
+        internal bool TreeSelection => View.NavigationReference != null;
         internal MetadataObject? Selection { get; set; }
         public void Dispose()
         {
@@ -36,11 +36,11 @@ public partial class MainWindow
         inspector.ConnectionName = profile.Name;
         var host = new BrowserHost(view, inspector);
         view.KindChanged += UpdateToolbar;
-        view.SessionAvailabilityChanged += UpdateToolbar;
+        view.TargetAvailabilityChanged += UpdateToolbar;
+        inspector.SessionLost += view.ReportSessionLost;
         view.Navigation.AddHandler(TreeView.SelectedItemChangedEvent,
-            new RoutedPropertyChangedEventHandler<object>((_, args) =>
+            new RoutedPropertyChangedEventHandler<object>((_, _) =>
             {
-                host.TreeSelection = args.NewValue != null;
                 if (closing || connection != selected) return;
                 if (host.TreeSelection) pages.Navigation = new(Target(profile), connection.SessionId);
                 UpdateToolbar();
@@ -69,8 +69,9 @@ public partial class MainWindow
                 if (!closing && selected == connection && host.Selection == target)
                     DefinitionPane.Open(this, snapshot, profile.Name);
             }
-            catch (Exception)
+            catch (Exception error)
             {
+                if (error is MetadataException { Code: "session.not_found" }) view.ReportSessionLost();
                 if (!closing && selected == connection && host.Selection == target)
                     connectionMessage.Text = Text("inspector.note_read_failed");
             }

@@ -349,6 +349,7 @@ internal sealed class Host : CallInvoker
     internal int CatalogCount { get; set; } = 4;
     internal bool RootPaging { get; set; }
     internal Task? ChildGate { get; set; }
+    internal Task? InspectionGate { get; set; }
     internal string TableName { get; set; } = "t_first";
 
     public override AsyncUnaryCall<TResponse> AsyncUnaryCall<TRequest, TResponse>(
@@ -399,6 +400,7 @@ internal sealed class Host : CallInvoker
             }
             else if (request is GetColumnsRequest columns)
             {
+                if (InspectionGate is { } gate) await gate;
                 Require(!columns.RequireNoTransaction && columns.Object.SessionId == Table.SessionId, "identity");
                 if (columns.Object.Name == "slow")
                 {
@@ -414,6 +416,7 @@ internal sealed class Host : CallInvoker
             }
             else if (request is GetDdlRequest ddl)
             {
+                if (InspectionGate is { } gate) await gate;
                 Require(ddl.Object.Catalog == "main", "catalog");
                 value = new GetDdlResponse { Source = DdlSource.Synthesized, SourceDetail = "fixture",
                     GeneratorVersion = "v7", Ddl = ddl.Object.Name switch

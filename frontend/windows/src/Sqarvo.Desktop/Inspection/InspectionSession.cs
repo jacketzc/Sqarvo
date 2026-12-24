@@ -39,6 +39,7 @@ internal sealed class InspectionSession(MetadataReader reader, string driver) : 
     internal DefinitionSnapshot? Definition { get; private set; }
     internal string? Status { get; private set; }
     internal event Action? Changed;
+    internal event Action? SessionLost;
 
     internal Task SelectAsync(MetadataObject? target, bool preview = false)
     {
@@ -123,6 +124,8 @@ internal sealed class InspectionSession(MetadataReader reader, string driver) : 
         catch (OperationCanceledException) { status = "tabs.results_ph_cancelled_title"; }
         catch (MetadataException e)
         {
+            // The session belongs to the browser, even when the inspected row has changed.
+            if (!disposed && e.Code == "session.not_found") SessionLost?.Invoke();
             status = e.Code switch
             {
                 "session.not_found" => "data_page.err_session_lost_head",
@@ -149,6 +152,7 @@ internal sealed class InspectionSession(MetadataReader reader, string driver) : 
     {
         disposed = true;
         Changed = null;
+        SessionLost = null;
         active?.Cancel();
         active = null;
         current = Target = null;

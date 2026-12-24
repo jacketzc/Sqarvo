@@ -80,7 +80,10 @@ public partial class MainWindow
         {
             objectsScope = BrowseScope(connection, browser.ObjectsNamespace);
             if (pages.Navigation != null)
+            {
                 navigation = BrowseScope(connection, browser.NavigationReference);
+                available &= !browser.NavigationUnavailable;
+            }
         }
         if (pages.Active == pages.Objects) workspace = objectsScope;
         else if (pages.Active.Target is { } bound && CurrentProfile(bound) &&
@@ -128,7 +131,8 @@ public partial class MainWindow
             CommandTarget.Visibility = Visibility.Collapsed;
             return;
         }
-        var query = targets.Query is { } scope ? TargetText(scope, targets.Available) :
+        var target = targets.Available ? targets.Query : targets.Navigation ?? targets.Query;
+        var query = target is { } scope ? TargetText(scope, targets.Available) :
             Text(targets.Available ? "shell.target_unbound" : "object_tree.target_unavailable");
         if (targets.Available && targets.Query is { Database: null })
             query += " · " + Text("shell.target_connection_only");

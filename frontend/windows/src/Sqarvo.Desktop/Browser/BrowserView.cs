@@ -34,8 +34,8 @@ public sealed partial class BrowserView : IDisposable
     public MetadataKind? ActiveKind => current?.Kind;
     internal MetadataObject? ObjectsNamespace => current?.Parent;
     internal bool SessionUnavailable { get; private set; }
-    internal event Action? SessionAvailabilityChanged;
-    internal MetadataObject? NavigationReference => (tree.SelectedItem as TreeViewItem)?.Tag switch
+    internal event Action? TargetAvailabilityChanged;
+    internal MetadataObject? NavigationReference => navigationTag switch
     {
         Scope group => group.Parent,
         MetadataObject item => item,
@@ -236,7 +236,7 @@ public sealed partial class BrowserView : IDisposable
         var request = more ? page.ContinueAsync() : page.RefreshAsync(ct);
         ShowStatus();
         if (!await request || disposed || objects != page) return;
-        ReportSessionAvailability(page);
+        if (page.Error == "session.not_found") ReportSessionLost();
         if (page.Error != null) ShowStatus();
         else if (page.Appended)
         {
@@ -249,13 +249,12 @@ public sealed partial class BrowserView : IDisposable
         else Project();
     }
 
-    private void ReportSessionAvailability(BrowserPage page)
+    // Loss is terminal for this physical session. Only a new BrowserView owns a new session.
+    internal void ReportSessionLost()
     {
-        if (page.Error is not (null or "session.not_found")) return;
-        bool unavailable = page.Error != null;
-        if (SessionUnavailable == unavailable) return;
-        SessionUnavailable = unavailable;
-        SessionAvailabilityChanged?.Invoke();
+        if (disposed || SessionUnavailable) return;
+        SessionUnavailable = true;
+        TargetAvailabilityChanged?.Invoke();
     }
 
     private ObjectRow ToRow(MetadataObject target, int number) =>
@@ -352,7 +351,7 @@ public sealed partial class BrowserView : IDisposable
             KindChanged?.Invoke();
         }
         KindChanged = null;
-        SessionAvailabilityChanged = null;
+        TargetAvailabilityChanged = null;
         SelectionChanged = null;
         ScopeActivated = null;
         OpenRequested = null;

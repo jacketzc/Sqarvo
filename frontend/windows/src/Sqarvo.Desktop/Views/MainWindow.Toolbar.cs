@@ -37,17 +37,19 @@ public partial class MainWindow
         {
             var button = ActionButton("shell.toolbar." + name, "shell.kind_" + name);
             ToolTipService.SetShowOnDisabled(button, true);
-            button.Click += async (_, _) =>
-            {
-                var targets = CaptureToolbarTargets();
-                if (targets.Browser is { } browser && targets.Objects != null &&
-                    CheckTarget(targets, TargetConfirmation("shell.kind_" + name)))
-                    await browser.ActivateKindAsync(kind);
-            };
+            button.Click += async (_, _) => await RequestCategoryAsync(kind, TargetConfirmation("shell.kind_" + name));
             categories.Add((kind, name, button));
             Commands.Items.Add(button);
         }
         UpdateToolbar();
+    }
+
+    private Task RequestCategoryAsync(MetadataKind kind, Func<string, bool>? confirm)
+    {
+        var targets = CaptureToolbarTargets();
+        if (targets.Browser is not { } browser || targets.Objects == null || !CheckTarget(targets, confirm))
+            return Task.CompletedTask;
+        return browser.ActivateKindAsync(kind);
     }
 
     private BrowserView? NavigationBrowser() =>

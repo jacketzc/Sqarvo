@@ -5,6 +5,7 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using Sqarvo.Core.Editor;
 using Sqarvo.Core.Workspace;
+using Sqarvo.Desktop.Browser;
 using Sqarvo.Desktop.Display;
 using Sqarvo.Infrastructure.Metadata;
 using Sqarvo.Infrastructure.Rpc;
@@ -305,6 +306,27 @@ internal static class ShellChecks
         CheckTarget(profile, true);
         Console.WriteLine("PASS toolbar follows navigation A, bound draft B after clear and A after reselection");
         void Refresh() => type.GetMethod("UpdateToolbar", flags)!.Invoke(window, null);
+        object BrowserPart(WorkspaceConnection owner, string part)
+        {
+            var hosts = (System.Collections.IDictionary)type.GetField("browsers", flags)!.GetValue(window)!;
+            var host = hosts[owner]!;
+            return host.GetType().GetProperty(part, flags)!.GetValue(host)!;
+        }
+        bool Allowed()
+        {
+            var snapshot = type.GetMethod("CaptureToolbarTargets", flags)!.Invoke(window, null);
+            return (bool)type.GetMethod("CheckTarget", flags)!.Invoke(window, [snapshot, null])!;
+        }
+        void CheckBlocked(string source, string label)
+        {
+            CheckHint(true, "Target unavailable", label);
+            QueryHelp("Target unavailable", label);
+            var enabled = Command("shell.toolbar.tables").IsEnabled;
+            var allowed = Allowed();
+            if (enabled || allowed)
+                throw new InvalidOperationException($"{source}: Tables enabled={enabled}, CheckTarget={allowed}");
+            RejectDraft();
+        }
         void RejectDraft()
         {
             int count = pages.Pages.Count;
@@ -341,6 +363,68 @@ internal static class ShellChecks
         QueryHelp(twin.Profile.Id, "main");
         Retire(twin);
 
+        // inspector.pane_switch.ddl, inspector.object.info.children.view_ddl and shell.toolbar.target.
+        static Grpc.Core.RpcException LostSession() => new(
+            new Grpc.Core.Status(Grpc.Core.StatusCode.NotFound, "fixture"),
+            new Grpc.Core.Metadata { { "sqarvo-error-code", "session.not_found" } });
+        foreach (var source in new[] { "GetColumns", "GetDdl", "Independent DDL" })
+        {
+            var rpc = new Host();
+            var metadata = (MetadataReader)Make(typeof(MetadataReader), rpc, "fixture");
+            var owner = Synthetic(source, "fixture", metadata: metadata);
+            await Browse(owner);
+            NavigationTree().Items.OfType<TreeViewItem>().Single().IsSelected = true;
+            var view = (BrowserView)BrowserPart(owner, "View");
+            if (!Allowed() || !Command("shell.toolbar.tables").IsEnabled)
+                throw new InvalidOperationException("Retired session poisoned a new connection");
+            var item = new MetadataObject("fixture", "main", "", "t_first", MetadataKind.Table);
+            var inspector = BrowserPart(owner, "Inspector");
+            var session = inspector.GetType().GetField("session", flags)!.GetValue(inspector)!;
+            Task Inspect(string operation, params object[] args) =>
+                (Task)session.GetType().GetMethod(operation, flags)!.Invoke(session, args)!;
+            if (source == "Independent DDL")
+            {
+                var message = (TextBlock)type.GetField("connectionMessage", flags)!.GetValue(window)!;
+                message.Text = "";
+                rpc.InspectionGate = Task.FromException(LostSession());
+                typeof(BrowserView).GetMethod("Open", flags)!.Invoke(view, [item with { Kind = MetadataKind.Trigger }]);
+                for (int n = 0; n < 100 && message.Text == ""; n++) await Task.Delay(10);
+                if (message.Text == "") throw new InvalidOperationException("Independent DDL did not report failure");
+            }
+            else
+            {
+                await Inspect("SelectAsync", item, false);
+                if (source == "GetDdl") await Inspect("SetPageAsync", true);
+                rpc.InspectionGate = Task.FromException(LostSession());
+                await Inspect("SetVisibleAsync", true);
+                if ((string?)session.GetType().GetProperty("Status", flags)!.GetValue(session) != "data_page.err_session_lost_head")
+                    throw new InvalidOperationException(source + " did not receive session.not_found");
+            }
+            CheckBlocked(source, owner.Profile.Name);
+            await view.LoadAsync(default);
+            CheckBlocked(source + " followed by successful metadata", owner.Profile.Name);
+            Retire(owner);
+        }
+        // Deliver an independent DDL error after retirement, reusing both physical IDs.
+        var delayed = new TaskCompletionSource();
+        var oldReader = (MetadataReader)Make(typeof(MetadataReader), new Host { InspectionGate = delayed.Task }, "fixture");
+        var old = Synthetic("Retired", "fixture", metadata: oldReader);
+        await Browse(old);
+        var oldView = (BrowserView)BrowserPart(old, "View");
+        typeof(BrowserView).GetMethod("Open", flags)!.Invoke(oldView,
+            [new MetadataObject("fixture", "main", "", "old_trigger", MetadataKind.Trigger)]);
+        Retire(old);
+        var replacement = Synthetic("Replacement", "fixture");
+        await Browse(replacement);
+        delayed.SetException(LostSession());
+        // The reader serializes dispatch. Drain the old call and the UI continuation before checking.
+        await oldReader.ListNodesAsync(new(oldReader.CatalogRoot), default);
+        await window.Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.ContextIdle);
+        if (!Allowed() || !Command("shell.toolbar.tables").IsEnabled)
+            throw new InvalidOperationException("Late independent DDL failure poisoned replacement");
+        Retire(replacement);
+        Console.WriteLine("PASS inspector columns, DDL and independent DDL loss, persistent block and reconnect");
+
         // shell.toolbar.tables, shell.toolbar.views: use real namespaces, never the profile alias.
         var fixture = new Host { SchemaFixture = true };
         var nested = (MetadataReader)Make(typeof(MetadataReader), fixture, "fixture");
@@ -367,6 +451,11 @@ internal static class ShellChecks
         request.Invoke(window, [cancel]);
         if (!prompted || pages.Pages.Count != before)
             throw new InvalidOperationException("Cancelled confirmation opened a draft");
+        var browser = (BrowserView)BrowserPart(server, "View");
+        prompted = false;
+        await (Task)type.GetMethod("RequestCategoryAsync", flags)!.Invoke(window, [MetadataKind.View, cancel])!;
+        if (!prompted || browser.ActiveKind != MetadataKind.Table || !catalogs[1].IsSelected)
+            throw new InvalidOperationException("Cancelled category confirmation changed Objects");
         Func<string, bool> changed = prompt =>
         {
             if (!prompt.Contains("catalog0")) throw new InvalidOperationException("Incomplete confirmation");
@@ -377,6 +466,29 @@ internal static class ShellChecks
         if (pages.Pages.Count != before || !catalogs[0].IsSelected)
             throw new InvalidOperationException("Scope changed during confirmation");
         CheckHint(true, display.Text("object_tree.target_unavailable"));
+        // object_tree.tree: losing a selected catalog during projection never selects the profile default.
+        catalogs[1].IsSelected = true;
+        fixture.CatalogCount = 3;
+        await browser.LoadAsync(default);
+        CheckHint(true, "catalog1", "catalog0");
+        if (!Allowed()) throw new InvalidOperationException("Retained catalog was invalidated");
+        fixture.CatalogCount = 1;
+        await browser.LoadAsync(default);
+        CheckBlocked("Removed catalog", "catalog1");
+        fixture.CatalogCount = 2;
+        await browser.LoadAsync(default);
+        CheckBlocked("Returned catalog without reselection", "catalog1");
+        NavigationTree().Items.OfType<TreeViewItem>().First().IsSelected = true;
+        CheckHint(false);
+        if (!Allowed()) throw new InvalidOperationException("Explicit selection stayed blocked");
+        NavigationTree().Items.OfType<TreeViewItem>().Last().IsSelected = true;
+        fixture.CatalogCount = 1;
+        await browser.LoadAsync(default);
+        CheckBlocked("Removed again", "catalog1");
+        ((MenuItem)more.ContextMenu.Items[0]).RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+        if (!Allowed() || pages.Navigation != null) throw new InvalidOperationException("Explicit clear stayed blocked");
+        NavigationTree().Items.OfType<TreeViewItem>().First().IsSelected = true;
+        Console.WriteLine("PASS retained, removed and returned catalog, explicit reselection and clear");
         tabs.SelectedItem = draft;
         CheckHint(true, server.Profile.Name, "catalog0");
         Retire(server);
@@ -410,9 +522,7 @@ internal static class ShellChecks
         Help(Command("shell.toolbar.tables"), "catalog0", "public");
         if (QueryHelp("Schemas", "catalog0").Contains("public"))
             throw new InvalidOperationException("Unknown query schema was inferred from Objects");
-        fixture.ChildGate = Task.FromException(new Grpc.Core.RpcException(
-            new Grpc.Core.Status(Grpc.Core.StatusCode.NotFound, "fixture"),
-            new Grpc.Core.Metadata { { "sqarvo-error-code", "session.not_found" } }));
+        fixture.ChildGate = Task.FromException(LostSession());
         Command("shell.toolbar.views").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         for (int n = 0; n < 100 && Command("shell.toolbar.views").IsEnabled; n++) await Task.Delay(10);
         CheckHint(true, "Target unavailable", "Schemas");

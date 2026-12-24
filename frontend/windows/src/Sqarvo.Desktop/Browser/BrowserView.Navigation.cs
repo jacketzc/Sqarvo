@@ -38,7 +38,11 @@ public sealed partial class BrowserView
     private long connectionRefresh;
     private readonly TextBlock searchStatus = new() { Visibility = Visibility.Collapsed, TextWrapping = TextWrapping.Wrap };
     private bool replacing;
+    private bool pressingHeader;
     private bool collapsing;
+    // A metadata reference or a group scope, never a container or its display name.
+    private object? navigationTag;
+    internal bool NavigationUnavailable { get; private set; }
     private bool WithSchemas => driver is "postgresql" or "sqlserver";
 
     private sealed class NavigationItem(BrowserView browser, TextBlock caption) : TreeViewItem
@@ -128,9 +132,15 @@ public sealed partial class BrowserView
         ScrollViewer.SetHorizontalScrollBarVisibility(tree, ScrollBarVisibility.Disabled);
         tree.SelectedItemChanged += async (_, e) =>
         {
-            if (collapsing) { e.Handled = true; return; }
-            if (disposed || replacing) return;
+            if (collapsing || replacing) { e.Handled = true; return; }
+            if (disposed) return;
             if (e.NewValue is not TreeViewItem item) { Select(SelectedRow?.Target); return; }
+            if (item.Tag is Scope or MetadataObject)
+            {
+                navigationTag = item.Tag;
+                NavigationUnavailable = false;
+            }
+            if (pressingHeader) return;
             Select(item.Tag as MetadataObject);
             if (!Keyboard.IsKeyDown(Key.Up) && !Keyboard.IsKeyDown(Key.Down) &&
                 !Keyboard.IsKeyDown(Key.Left) && !Keyboard.IsKeyDown(Key.Right) &&
@@ -221,7 +231,7 @@ public sealed partial class BrowserView
         var task = more ? page.ContinueAsync() : page.RefreshAsync(ct);
         RenderNote(owner, page);
         if (!await task || disposed || !levels.TryGetValue(owner, out var active) || active != page) return;
-        ReportSessionAvailability(page);
+        if (page.Error == "session.not_found") ReportSessionLost();
         if (page.Error != null)
         {
             RenderNote(owner, page);
@@ -265,6 +275,7 @@ public sealed partial class BrowserView
                 else owner.Items.Add(Node(node, owner));
             }
             foreach (var removed in retained.Values) ReleaseTree(removed);
+            if (!append && !unchanged) RestoreNavigation();
             RenderNote(owner, page);
             ApplySearch();
         }
@@ -397,9 +408,9 @@ public sealed partial class BrowserView
         {
             if (disposed || replacing || args.ChangedButton != MouseButton.Left ||
                 !(tag is Scope || tag is MetadataObject id && IsNamespace(id))) return;
-            replacing = true;
+            pressingHeader = true;
             try { row.IsSelected = true; }
-            finally { replacing = false; }
+            finally { pressingHeader = false; }
             Select(tag as MetadataObject);
             await ActivateScopeAsync(row);
         };
@@ -508,8 +519,33 @@ public sealed partial class BrowserView
         if (levels.TryGetValue(owner, out var page)) RenderNote(owner, page);
     }
 
+    private void RestoreNavigation()
+    {
+        // WPF may clear or promote selection while replacing items. Reattach an exact
+        // match only while it is valid. Reappearance alone never authorizes a lost target.
+        if (navigationTag == null || NavigationUnavailable) return;
+        TreeViewItem? Find(ItemsControl owner)
+        {
+            foreach (var row in owner.Items.OfType<NavigationItem>())
+            {
+                if (Equals(row.Tag, navigationTag)) return row;
+                if (row.HasItems && Find(row) is { } match) return match;
+            }
+            return null;
+        }
+        if (Find(tree) is { } retained) retained.IsSelected = true;
+        else
+        {
+            if (tree.SelectedItem is TreeViewItem row) row.IsSelected = false;
+            NavigationUnavailable = true;
+            TargetAvailabilityChanged?.Invoke();
+        }
+    }
+
     internal void ClearTreeSelection()
     {
+        navigationTag = null;
+        NavigationUnavailable = false;
         if (tree.SelectedItem is TreeViewItem row) row.IsSelected = false;
     }
 
