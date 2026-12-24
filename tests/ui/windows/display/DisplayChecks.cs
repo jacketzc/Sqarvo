@@ -62,7 +62,7 @@ internal static class DisplayChecks
         {
             display.BindIcon(button, "action.new_query", "shell.toolbar_new_query", "shell.tooltip_new_query");
         }
-        Check(first.Content is TextBlock && first.Content != second.Content, "distinct glyph instances");
+        Check(first.Content is Viewbox && first.Content != second.Content, "distinct vector instances");
         Check(AutomationProperties.GetName(first) == "新建查询", "localized accessible name");
         var oldTip = first.ToolTip;
         int changes = 0;
@@ -88,13 +88,13 @@ internal static class DisplayChecks
         {
             var oldIcon = first.Content;
             Check(display.TrySetTier(tier) && (string)app.FindResource("tier.id") == tier, "tier " + tier);
-            Check(first.Content is TextBlock && first.Content != oldIcon && first.Content != second.Content,
+            Check(first.Content is Viewbox && first.Content != oldIcon && first.Content != second.Content,
                 "live icon replacement");
             Check(app.FindResource("action.refresh") is Viewbox &&
                 app.FindResource("inspector.collapsed") is Viewbox &&
                 app.FindResource("inspector.expanded") is Viewbox &&
                 app.FindResource("brand.logo") is Viewbox, "vector keys");
-            VerifyGlyphs(owner.MergedDictionaries[0]);
+            VerifyIcons(owner.MergedDictionaries[0]);
         }
         var medium = display.MinimumWorkArea("comfortable");
         area = new Rect(new Point(), medium);
@@ -150,19 +150,24 @@ internal static class DisplayChecks
         Check(fallback.Preferences.Tier == "comfortable", "startup fallback by one tier");
     }
 
-    // DESIGN §3.3. Verify availability of the mapped Windows glyphs, never their appearance.
-    private static void VerifyGlyphs(ResourceDictionary catalog)
+    // Force WPF to resolve deferred BAML for every generated icon. A second
+    // consumer must be able to attach the resource to its own logical tree.
+    private static void VerifyIcons(ResourceDictionary catalog)
     {
-        int count = 0;
         foreach (string key in catalog.Keys)
         {
-            if (catalog[key] is not TextBlock glyph) continue;
-            var face = new Typeface(glyph.FontFamily, glyph.FontStyle, glyph.FontWeight, glyph.FontStretch);
-            if (!face.TryGetGlyphTypeface(out var font) ||
-                !font.CharacterToGlyphMap.TryGetValue(char.ConvertToUtf32(glyph.Text, 0), out ushort id) || id == 0)
-                throw new InvalidOperationException("Missing system glyph for " + key);
-            count++;
+            var value = catalog[key];
+            Check(value is not TextBlock, "unexpected glyph fallback for " + key);
+            if (value is Viewbox icon)
+                Check(icon.Child != null && catalog[key] is Viewbox other && other != icon,
+                    "missing or shared vector for " + key);
         }
-        Check(count > 0, "generated glyph mappings");
+        foreach (string key in new[]
+        {
+            "tree.connection.local", "object.catalog", "object.table", "object.view",
+            "object.trigger", "object.function", "tree.collapsed", "tree.expanded",
+            "action.new_query", "tab.objects", "inspector.fullscreen"
+        })
+            Check(catalog[key] is Viewbox, "missing vector for " + key);
     }
 }
