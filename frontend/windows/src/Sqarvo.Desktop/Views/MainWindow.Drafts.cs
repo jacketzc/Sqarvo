@@ -174,11 +174,13 @@ public partial class MainWindow
         status.TextTrimming = TextTrimming.CharacterEllipsis;
         status.SetBinding(ToolTipProperty, new System.Windows.Data.Binding(nameof(TextBlock.Text)) { Source = status });
         AutomationProperties.SetAutomationId(status, "query.unbound");
-        bar.Children.Add(status);
         var targetHint = new TextBlock { VerticalAlignment = VerticalAlignment.Center,
-            TextTrimming = TextTrimming.CharacterEllipsis };
+            TextTrimming = TextTrimming.CharacterEllipsis, Visibility = Visibility.Collapsed };
         targetHint.SetResourceReference(ForegroundProperty, "display.secondary");
-        bar.Children.Add(targetHint);
+        bar.Children.Add(new System.Windows.Controls.Primitives.UniformGrid
+        {
+            Rows = 1, Children = { status, targetHint }
+        });
         DockPanel.SetDock(bar, Dock.Top);
         content.Children.Add(bar);
         var editor = new SqlEditor(SqlEditorMode.Query, Text("tabs.query_editor_a11y"));

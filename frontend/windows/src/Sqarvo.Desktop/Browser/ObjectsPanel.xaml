@@ -19,14 +19,25 @@
                                   MaxWidth="{DynamicResource objects_filter_width}"/>
                 <ColumnDefinition Width="Auto"/>
             </Grid.ColumnDefinitions>
-            <DockPanel Margin="{DynamicResource gap_sm_end}" VerticalAlignment="Center">
+            <!-- Only visible siblings share the path slot. Neither can consume the other's space. -->
+            <UniformGrid Rows="1" Margin="{DynamicResource gap_sm_end}" VerticalAlignment="Center">
                 <TextBlock x:Name="Scope" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
                            AutomationProperties.AutomationId="objects_page.scope" AutomationProperties.LiveSetting="Polite"
                            Foreground="{DynamicResource display.secondary}"
-                           ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" />
+                           ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}">
+                    <TextBlock.Style>
+                        <Style TargetType="TextBlock">
+                            <Style.Triggers>
+                                <Trigger Property="Text" Value="">
+                                    <Setter Property="Visibility" Value="Collapsed"/>
+                                </Trigger>
+                            </Style.Triggers>
+                        </Style>
+                    </TextBlock.Style>
+                </TextBlock>
                 <TextBlock x:Name="TargetHint" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
-                           Foreground="{DynamicResource display.secondary}" Margin="{DynamicResource gap_sm_horizontal}"/>
-            </DockPanel>
+                           Foreground="{DynamicResource display.secondary}" Visibility="Collapsed"/>
+            </UniformGrid>
             <TextBox x:Name="Filter" Grid.Column="1" Style="{StaticResource BrowserSearch}"
                      Margin="{DynamicResource gap_xs_end}" AutomationProperties.AutomationId="objects_page.filter"
                      AutomationProperties.Name="{DynamicResource objects_page.filter_placeholder}"

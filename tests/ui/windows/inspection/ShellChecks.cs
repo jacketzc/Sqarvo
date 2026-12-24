@@ -135,9 +135,29 @@ internal static class ShellChecks
             var content = (FrameworkElement)tabs.Items.OfType<TabItem>().Single(tab => tab.Tag == pages.Active).Content;
             if (content is TextBlock empty) return empty;
             if (pages.Active == pages.Objects) return (TextBlock)content.FindName("TargetHint");
-            return ((DockPanel)content).Children.OfType<DockPanel>()
-                .SelectMany(bar => bar.Children.OfType<TextBlock>())
+            static System.Collections.Generic.IEnumerable<TextBlock> Labels(Panel parent) =>
+                parent.Children.OfType<TextBlock>().Concat(parent.Children.OfType<Panel>().SelectMany(Labels));
+            return Labels((Panel)content)
                 .Single(label => AutomationProperties.GetAutomationId(label) == "shell.toolbar.target");
+        }
+        // shell.toolbar.target: keep the real context, labels and identity checks. A detached
+        // WPF tree cannot supply visibility, so vary only the disclosure inputs at the policy boundary.
+        bool NeedsConfirmation(Func<TextBlock, (bool Visible, bool Complete)> read)
+        {
+            var captured = type.GetMethod("CaptureToolbarTargets", flags)!.Invoke(window, null);
+            var copy = type.GetMethod("TargetDescription", flags)!.Invoke(window, [captured]);
+            return (bool)type.GetMethod("NeedsConfirmation", flags)!.Invoke(window, [captured, copy, read])!;
+        }
+        void CheckDisclosure(params TextBlock[] required)
+        {
+            if (NeedsConfirmation(_ => (true, true)))
+                throw new InvalidOperationException("Fully disclosed target prompted");
+            foreach (var label in required)
+            {
+                if (!NeedsConfirmation(item => (item != label, true)) ||
+                    !NeedsConfirmation(item => (true, item != label)))
+                    throw new InvalidOperationException("Missing hidden or truncated guard for " + label.Text);
+            }
         }
         void CheckHint(bool visible, params string[] parts)
         {
@@ -215,9 +235,14 @@ internal static class ShellChecks
                     Host = driver == "sqlite" ? id + ".sqlite" : "fixture.invalid" }
             });
             var info = (ProfileInfo)Make(typeof(ProfileInfo), saved);
+            type.GetMethod("AddProfile", flags)!.Invoke(window, [info]);
+            return Session(info, id, metadata);
+        }
+        WorkspaceConnection Session(ProfileInfo info, string id, MetadataReader? metadata = null)
+        {
+            var saved = typeof(ProfileInfo).GetProperty("Source", flags)!.GetValue(info);
             var session = Make(ConnectionType("ConnectionSession"), null, saved,
                 new ConnectResponse { ConnectionId = id + "-connection", SessionId = id });
-            type.GetMethod("AddProfile", flags)!.Invoke(window, [info]);
             return (WorkspaceConnection)Make(typeof(WorkspaceConnection), info, session, metadata ?? reader);
         }
         var connection = Synthetic("Navigation A", "fixture");
@@ -340,11 +365,16 @@ internal static class ShellChecks
         CheckHint(false);
         var bound = Synthetic("Draft B", "second");
         var model = (WorkspaceTab)draft.Tag;
-        var target = new ConnectionTarget(bound.Profile.Id, bound.Profile.Revision, "sqlite");
-        if (pages.Bind(model, target) != CommandStatus.Allowed ||
-            !pages.Connected(model.Lease!, new(bound.ConnectionId, bound.SessionId), target))
-            throw new InvalidOperationException("Synthetic binding");
-        entry.GetType().GetField("Session", flags)!.SetValue(entry, bound);
+        void Bind(WorkspaceTab page, WorkspaceConnection session)
+        {
+            var target = new ConnectionTarget(session.Profile.Id, session.Profile.Revision, session.Profile.Fields.Driver);
+            if (pages.Bind(page, target) != CommandStatus.Allowed ||
+                !pages.Connected(page.Lease!, new(session.ConnectionId, session.SessionId), target))
+                throw new InvalidOperationException("Synthetic binding");
+            var owner = drafts[page]!;
+            owner.GetType().GetField("Session", flags)!.SetValue(owner, session);
+        }
+        Bind(model, bound);
         type.GetMethod("Activate", flags)!.Invoke(window, [connection]);
         tabs.SelectedItem = draft;
         void CheckTarget(ProfileInfo expected, bool visible)
@@ -383,6 +413,8 @@ internal static class ShellChecks
             if (enabled || allowed)
                 throw new InvalidOperationException($"{source}: Tables enabled={enabled}, CheckTarget={allowed}");
             RejectDraft();
+            if (!LocalHint().Text.StartsWith("Target unavailable", StringComparison.Ordinal))
+                throw new InvalidOperationException(source + ": lost rejection reason");
         }
         void RejectDraft()
         {
@@ -627,9 +659,15 @@ internal static class ShellChecks
         // objects_page.toolbar, shell.toolbar.target. A single-profile catalog change only needs
         // the query catalog alongside the real path. Detached controls cannot prove disclosure.
         var single = Synthetic("Unique connection " + new string('A', 80), "fixture", "mysql", "catalog0", nested);
+        ((MenuItem)more.ContextMenu.Items[0]).RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+        request.Invoke(window, [(Func<string, bool>)(text => text.Contains(display.Text("shell.target_unbound")))]);
+        var sameProfileDraft = (TabItem)tabs.SelectedItem;
+        Bind((WorkspaceTab)sameProfileDraft.Tag, Session(single.Profile, "independent-query"));
         await Browse(single);
         var choices = NavigationTree().Items.OfType<TreeViewItem>().ToArray();
         choices[0].IsSelected = true;
+        if (NeedsConfirmation(_ => (false, false)))
+            throw new InvalidOperationException("Equivalent target depends on disclosure");
         await Category(MetadataKind.View, _ => throw new InvalidOperationException("Equivalent target prompted"));
         var singleView = (BrowserView)BrowserPart(single, "View");
         if (singleView.ActiveKind != MetadataKind.View) throw new InvalidOperationException("Equivalent dispatch");
@@ -646,10 +684,33 @@ internal static class ShellChecks
         if (!pathLabel.Text.Contains("catalog1") || pathLabel.Text.Contains("catalog0") ||
             !local.Text.Contains("catalog0") || local.Text.Contains("catalog1") || local.Text.Contains(single.Profile.Name))
             throw new InvalidOperationException("Repeated or misattributed catalog");
-        var narrow = display.MinimumWorkArea("compact");
-        local.MaxWidth = 0;
-        singleView.Objects.Measure(narrow);
-        singleView.Objects.Arrange(new Rect(narrow));
+        var nodes = (System.Collections.IDictionary)type.GetField("nodes", flags)!.GetValue(window)!;
+        var profileRow = (TreeViewItem)nodes[single.Profile.Id]!;
+        var profileName = ((DockPanel)profileRow.Header).Children.OfType<TextBlock>()
+            .Single(name => name.Text == single.Profile.Name);
+        CheckDisclosure(local, pathLabel, profileName);
+        profileRow.IsSelected = false;
+        if (!NeedsConfirmation(_ => (true, true)))
+            throw new InvalidOperationException("Readable but unmarked profile authorized a catalog-only hint");
+        ((MenuItem)more.ContextMenu.Items[0]).RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+        if (pages.Navigation != null || profileRow.IsSelected || pages.ObjectsScope?.Target.ProfileId != single.Profile.Id ||
+            !local.Text.Contains(single.Profile.Name) || !pathLabel.Text.Contains("catalog1"))
+            throw new InvalidOperationException("Cleared navigation used an unmarked profile row as identity");
+        CheckDisclosure(local, pathLabel);
+        type.GetMethod("Activate", flags)!.Invoke(window, [single]);
+        choices[1].IsSelected = true;
+        tabs.SelectedItem = sameProfileDraft;
+        var sameEntry = drafts[sameProfileDraft.Tag]!;
+        var sameStatus = (TextBlock)sameEntry.GetType().GetProperty("Status", flags)!.GetValue(sameEntry)!;
+        var draftHint = LocalHint();
+        CheckHint(true, "catalog0", "catalog1");
+        if (!sameStatus.Text.Contains(single.Profile.Name) || draftHint.Text.Contains(single.Profile.Name))
+            throw new InvalidOperationException("Long profile repeated or missing on draft");
+        Help(draftHint, single.Profile.Name, "catalog0", "catalog1");
+        QueryHelp(single.Profile.Name, "catalog0");
+        CheckDisclosure(draftHint, sameStatus);
+        tabs.SelectedIndex = 0;
+        Console.WriteLine("PASS complete, hidden and truncated target parts, clear selection and shared draft identity");
         var prompts = 0;
         bool VerifyPrompt(string prompt, bool accept)
         {
@@ -661,15 +722,18 @@ internal static class ShellChecks
         }
         var countBefore = pages.Pages.Count;
         request.Invoke(window, [(Func<string, bool>)(text => VerifyPrompt(text, false))]);
-        local.ClearValue(FrameworkElement.MaxWidthProperty);
-        local.Visibility = Visibility.Collapsed;
+        tabs.SelectedItem = sameProfileDraft;
+        request.Invoke(window, [(Func<string, bool>)(text => VerifyPrompt(text, false))]);
+        tabs.SelectedIndex = 0;
         local.Text = "stale caption";
+        if (!NeedsConfirmation(_ => (true, true)))
+            throw new InvalidOperationException("Stale disclosure treated as current");
         await Category(MetadataKind.View, text => VerifyPrompt(text, false));
-        if (prompts != 2 || pages.Pages.Count != countBefore)
-            throw new InvalidOperationException("Missing confirmation for clipped or hidden target");
+        if (prompts != 3 || pages.Pages.Count != countBefore)
+            throw new InvalidOperationException("Missing confirmation for detached or stale target");
         Refresh();
         await Category(MetadataKind.View, text => VerifyPrompt(text, true));
-        if (prompts != 3 || !choices[1].IsSelected || singleView.ActiveKind != MetadataKind.View ||
+        if (prompts != 4 || !choices[1].IsSelected || singleView.ActiveKind != MetadataKind.View ||
             !pathLabel.Text.Contains("catalog1") || !QueryHelp("catalog0").Contains(single.Profile.Name))
             throw new InvalidOperationException("Confirmed category used the query scope");
         request.Invoke(window, [(Func<string, bool>)(text =>
@@ -678,9 +742,15 @@ internal static class ShellChecks
             typeof(BrowserView).GetMethod("ReportSessionLost", flags)!.Invoke(singleView, null);
             return true;
         })]);
-        if (prompts != 4 || pages.Pages.Count != countBefore)
+        if (prompts != 5 || pages.Pages.Count != countBefore)
             throw new InvalidOperationException("Lost session accepted during confirmation");
         CheckBlocked("Lost during confirmation", single.Profile.Name);
+        Help(LocalHint(), single.Profile.Name, "catalog0", "catalog1");
+        tabs.SelectedItem = sameProfileDraft;
+        CheckBlocked("Lost navigation alongside long draft binding", single.Profile.Name);
+        Help(LocalHint(), single.Profile.Name, "catalog0", "catalog1");
+        if (!sameStatus.Text.Contains(single.Profile.Name))
+            throw new InvalidOperationException("Navigation loss rewrote draft binding");
         Retire(single);
         Console.WriteLine("PASS local catalog hint, shared confirmation, equivalent dispatch and session loss during confirmation");
         var server = Synthetic(bound.Profile.Name, "fixture", "mysql", "catalog0", nested);

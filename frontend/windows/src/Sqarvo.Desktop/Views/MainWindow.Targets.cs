@@ -101,7 +101,12 @@ public partial class MainWindow
         // A different or unbound draft cannot browse the selected connection's categories.
         if (editing || pages.Active != pages.Objects && workspace?.ProfileId != selected?.Profile.Id)
             browser = null;
-        return new(command, query, workspace, browser == null ? null : objectsScope, navigation,
+        if (browser == null) objectsScope = null;
+        // Keep the failed session's breadcrumb for disclosure only. Never restore its browser.
+        if (!available && selected is { } lost && command.BrowseSessionId == lost.SessionId &&
+            command.Target == Target(lost.Profile) && NavigationBrowser() is { SessionUnavailable: true } failed)
+            objectsScope = BrowseScope(lost, failed.ObjectsNamespace);
+        return new(command, query, workspace, objectsScope, navigation,
             browser, pages.Navigation != null && navigation == null, available);
     }
 
@@ -127,7 +132,7 @@ public partial class MainWindow
     }
 
     // Full disclosure is derived from the command, never reconstructed from visible text.
-    private sealed record TargetCopy(string Query, string Details, string Local, bool CatalogOnly);
+    private sealed record TargetCopy(string Query, string Details, string Local, bool RequiresProfileRow);
 
     private TargetCopy TargetDescription(ToolbarTargets targets)
     {
@@ -141,13 +146,13 @@ public partial class MainWindow
         if (targets.Available && targets.UnknownSchema)
             query += " · " + Text("shell.target_schema_unspecified");
 
-        var local = targets.Query == null ? query : Text("shell.toolbar_new_query") + " · " + query;
-        var details = local;
-        if (targets.Available && targets.Objects is { } browse && browse != targets.Query)
+        var details = targets.Query == null ? query : Text("shell.toolbar_new_query") + " · " + query;
+        var local = targets.Available ? details : query;
+        if (targets.Objects is { } browse && browse != target)
         {
-            var browseText = Text("shell.target_objects").Replace("{target}", TargetText(browse));
+            var browseText = Text("shell.target_objects").Replace("{target}", TargetText(browse, targets.Available));
             details += "\n" + browseText;
-            if (pages.Active != pages.Objects) local += " · " + browseText;
+            if (targets.Available && pages.Active != pages.Objects) local += " · " + browseText;
         }
         if (targets.Available && targets.Navigation is { } nav && nav != targets.Query && nav != targets.Objects)
         {
@@ -160,11 +165,20 @@ public partial class MainWindow
             details += "\n" + Caption(draft.Model) + " · " + TargetText(bound);
 
         if (targets.SameScope) return new(query, details, "", false);
-        if (targets.Available && !targets.ConnectionOnly && !targets.UnknownSchema && pages.Active == pages.Objects &&
-            targets.Query is { Database: { } database } source && targets.Objects is { Database: not null } path &&
-            (targets.Navigation == null || targets.Navigation == path) && path.Database != database &&
-            source with { Database = path.Database } == path && !DuplicateName(profiles[source.ProfileId]))
-            return new(query, details, Text("shell.target_new_query_uses").Replace("{database}", database), true);
+        if (targets.Available && !targets.ConnectionOnly && !targets.UnknownSchema &&
+            targets.Query is { Database: { } database } source && targets.Objects is { Database: { } catalog } path &&
+            (targets.Navigation == null || targets.Navigation == path) && catalog != database &&
+            source with { Database = catalog } == path)
+        {
+            var uses = Text("shell.target_new_query_uses").Replace("{database}", database);
+            // On a draft the binding itself identifies the profile. Never borrow an inactive
+            // Objects breadcrumb or repeat its long profile name in the same row.
+            if (pages.Active != pages.Objects && targets.Workspace == source)
+                return new(query, details, uses + " · " + Text("shell.target_objects").Replace("{target}", catalog), false);
+            // Clearing navigation keeps ObjectsScope but removes the active profile marker.
+            if (pages.Active == pages.Objects && targets.Navigation == path && !DuplicateName(profiles[source.ProfileId]))
+                return new(query, details, uses, true);
+        }
 
         return new(query, details, local, false);
     }
@@ -191,7 +205,7 @@ public partial class MainWindow
     }
 
     private string LocalText(TextBlock label, TargetCopy copy) =>
-        label == objects.Content ? Text(emptyPageKey) + " · " + copy.Local : copy.Local;
+        label == objects.Content ? copy.Local + " · " + Text(emptyPageKey) : copy.Local;
 
     private void ShowTargetHint(TargetCopy copy)
     {
@@ -205,9 +219,9 @@ public partial class MainWindow
         label.Visibility = text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
     }
 
-    private static bool FullyShown(TextBlock label)
+    private static bool Fits(TextBlock label)
     {
-        if (!label.IsVisible || !label.IsMeasureValid || !label.IsArrangeValid ||
+        if (!label.IsMeasureValid || !label.IsArrangeValid ||
             label.ActualWidth <= 0 || label.ActualHeight <= 0 || label.Text.Length == 0)
             return false;
         var line = new FormattedText(label.Text, label.Language.GetSpecificCulture(), label.FlowDirection,
@@ -227,8 +241,10 @@ public partial class MainWindow
         return true;
     }
 
-    private bool NeedsConfirmation(ToolbarTargets targets, TargetCopy copy)
+    private bool NeedsConfirmation(ToolbarTargets targets, TargetCopy copy,
+        Func<TextBlock, (bool Visible, bool Complete)> read)
     {
+        bool FullyShown(TextBlock part) => read(part) is (true, true);
         if (targets.SameScope) return false;
         if (LocalTarget() is not { } label || label.Text != LocalText(label, copy) || !FullyShown(label)) return true;
         if (pages.Active == pages.Objects && targets.Objects is { } browse)
@@ -237,10 +253,10 @@ public partial class MainWindow
             if (objects.Content is not ObjectsPanel panel || !FullyShown(panel.Scope) ||
                 !panel.Scope.Text.StartsWith(path + " ", StringComparison.Ordinal)) return true;
         }
-        if (copy.CatalogOnly)
+        if (copy.RequiresProfileRow)
         {
             // Omitting the shared profile is safe only while its identity is readable.
-            if (selected == null || !nodes.TryGetValue(selected.Profile.Id, out var node) ||
+            if (selected == null || !nodes.TryGetValue(selected.Profile.Id, out var node) || !node.IsSelected ||
                 node.Header is not DockPanel header || !header.Children.OfType<TextBlock>().Any(name =>
                     name.Text == selected.Profile.Name && FullyShown(name))) return true;
         }
@@ -259,7 +275,8 @@ public partial class MainWindow
         if (captured.Available && captured == shown)
         {
             var copy = TargetDescription(captured);
-            if (!NeedsConfirmation(captured, copy)) return true;
+            if (!NeedsConfirmation(captured, copy, static label =>
+                label.IsVisible ? (true, Fits(label)) : (false, false))) return true;
             if (!confirm(copy.Details) || closing || editing || offline) return false;
             if (ReferenceEquals(shown, displayedTargets) && captured == CaptureToolbarTargets() &&
                 copy == TargetDescription(captured)) return true;
