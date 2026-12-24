@@ -454,6 +454,8 @@ internal static class ShellChecks
         CheckCount(null); // No expanded temp group yet. Do not borrow the main count.
         var emptyTables = temp.Items.OfType<TreeViewItem>().First();
         emptyTables.IsExpanded = true;
+        for (int n = 0; n < 100 && ((Expander)sqliteInspector.FindName("CatalogOverview")).Visibility != Visibility.Visible; n++)
+            await Task.Delay(10);
         CheckScope(temp, "temp", "temp");
         CheckCount(0);
         emptyTables.IsSelected = true;
@@ -499,7 +501,7 @@ internal static class ShellChecks
                 var message = (TextBlock)type.GetField("connectionMessage", flags)!.GetValue(window)!;
                 message.Text = "";
                 rpc.InspectionGate = Task.FromException(LostSession());
-                typeof(BrowserView).GetMethod("Open", flags)!.Invoke(view, [item with { Kind = MetadataKind.Trigger }]);
+                typeof(BrowserView).GetMethod("Open", flags)!.Invoke(view, [item with { Kind = MetadataKind.Trigger }, false]);
                 for (int n = 0; n < 100 && message.Text == ""; n++) await Task.Delay(10);
                 if (message.Text == "" || !Equals(message.ToolTip, message.Text) ||
                     AutomationProperties.GetLiveSetting(message) != AutomationLiveSetting.Polite)
@@ -526,7 +528,7 @@ internal static class ShellChecks
         await Browse(old);
         var oldView = (BrowserView)BrowserPart(old, "View");
         typeof(BrowserView).GetMethod("Open", flags)!.Invoke(oldView,
-            [new MetadataObject("fixture", "main", "", "old_trigger", MetadataKind.Trigger)]);
+            [new MetadataObject("fixture", "main", "", "old_trigger", MetadataKind.Trigger), false]);
         Retire(old);
         var replacement = Synthetic("Replacement", "fixture");
         await Browse(replacement);

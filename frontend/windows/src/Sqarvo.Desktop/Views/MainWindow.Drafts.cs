@@ -66,7 +66,10 @@ public partial class MainWindow
             ((TabItem)tabs.SelectedItem).BringIntoView();
             UpdateToolbar();
             if (selected != null && browsers.TryGetValue(selected, out var host))
-                host.Inspector.Select(page == pages.Objects ? host.Selection : null);
+            {
+                if (page == pages.Objects) host.ShowSelection();
+                else host.Inspector.Select(null);
+            }
         };
         Panes.Arranged += (_, _) =>
         {

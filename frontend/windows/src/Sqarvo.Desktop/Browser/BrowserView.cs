@@ -385,6 +385,7 @@ public sealed partial class BrowserView : IDisposable
         }
         KindChanged = null;
         TargetAvailabilityChanged = null;
+        GroupCountsChanged = null;
         SelectionChanged = null;
         ScopeActivated = null;
         OpenRequested = null;

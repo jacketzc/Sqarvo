@@ -46,6 +46,28 @@ public sealed partial class BrowserView
     internal bool NavigationUnavailable { get; private set; }
     private bool WithSchemas => driver is "postgresql" or "sqlserver";
 
+    internal event Action? GroupCountsChanged;
+
+    // Mirror TreePanel::group_counts. Only loaded tree groups are evidence, never
+    // filtered Objects rows, unopened groups or a same-named catalog in another session.
+    internal (int? Tables, int? Views, bool Complete) GroupCounts(MetadataObject parent)
+    {
+        int? tables = null, views = null;
+        bool complete = true;
+        foreach (var (owner, page) in levels)
+        {
+            if (owner is not TreeViewItem { Tag: Scope scope } || scope.Parent != parent ||
+                scope.Kind is not (MetadataKind.Table or MetadataKind.View)) continue;
+            bool done = page.Loaded && !page.Loading && page.Error == null && !page.HasMore && !page.Limited;
+            int count = page.Nodes.Count;
+            if (count == 0 && !done) continue;
+            if (scope.Kind == MetadataKind.Table) tables = count;
+            else views = count;
+            complete &= done;
+        }
+        return (tables, views, complete && (tables.HasValue || views.HasValue));
+    }
+
     private sealed class NavigationItem(BrowserView browser, TextBlock caption) : TreeViewItem
     {
         internal TextBlock Caption => caption;
@@ -463,6 +485,8 @@ public sealed partial class BrowserView
 
     private void RenderNote(ItemsControl owner, BrowserPage page)
     {
+        if (owner is TreeViewItem { Tag: Scope { Kind: MetadataKind.Table or MetadataKind.View } scope } &&
+            scope.Parent == selection) GroupCountsChanged?.Invoke();
         RemoveNote(owner);
         var info = Notice(page);
         var retry = page.Error != null;

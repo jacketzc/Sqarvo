@@ -16,6 +16,19 @@ public partial class MainWindow
         internal InspectorView Inspector => inspector;
         internal bool TreeSelection => View.NavigationReference != null;
         internal MetadataObject? Selection { get; set; }
+        internal void ShowSelection(bool preview = false)
+        {
+            Inspector.Select(Selection, preview);
+            UpdateCounts();
+        }
+
+        internal void UpdateCounts()
+        {
+            if (Selection is not { Kind: MetadataKind.Catalog or MetadataKind.Schema } target) return;
+            var counts = View.GroupCounts(target);
+            Inspector.UpdateCatalogCounts(target, counts.Tables, counts.Views, counts.Complete);
+        }
+
         public void Dispose()
         {
             view.Dispose();
@@ -36,6 +49,7 @@ public partial class MainWindow
         inspector.ConnectionName = profile.Name;
         var host = new BrowserHost(view, inspector);
         view.KindChanged += UpdateToolbar;
+        view.GroupCountsChanged += host.UpdateCounts;
         view.TargetAvailabilityChanged += UpdateToolbar;
         inspector.SessionLost += view.ReportSessionLost;
         view.Navigation.AddHandler(TreeView.SelectedItemChangedEvent,
@@ -56,7 +70,7 @@ public partial class MainWindow
         {
             host.Selection = target;
             if (closing || connection != selected) return;
-            inspector.Select(target, tabs.SelectedItem != objects);
+            host.ShowSelection(tabs.SelectedItem != objects);
         };
         view.OpenRequested += async target =>
         {
@@ -107,7 +121,7 @@ public partial class MainWindow
         SetProfileHighlight(nodes[connection.Profile.Id], !host.TreeSelection);
         UpdateToolbar();
         host.Inspector.SetVisible(Panes.InspectorVisible);
-        host.Inspector.Select(host.Selection);
+        host.ShowSelection();
     }
 
     private void RetireBrowser(WorkspaceConnection connection)
