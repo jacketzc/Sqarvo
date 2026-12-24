@@ -255,11 +255,13 @@ internal static class ShellChecks
                 new(session.ConnectionId, session.SessionId)) ?? throw new InvalidOperationException("Browse registration");
             registrations.Add(session, registration);
             active.Add(session.Profile.Id, session);
+            type.GetMethod("SetOnline", flags)!.Invoke(window, [session.Profile.Id, true]);
             await (Task)type.GetMethod("CreateBrowserAsync", flags)!.Invoke(window, [session])!;
         }
         void Retire(WorkspaceConnection session)
         {
             active.Remove(session.Profile.Id);
+            type.GetMethod("SetOnline", flags)!.Invoke(window, [session.Profile.Id, false]);
             type.GetMethod("RetireBrowser", flags)!.Invoke(window, [session]);
             var registration = pages.FindBrowseSession(pages.Backend!.Value, session.SessionId)!;
             registrations.Remove(session);
@@ -656,6 +658,57 @@ internal static class ShellChecks
             Retire(owner);
         }
         Console.WriteLine("PASS superseded page loss, temporary failure on replacement page and reconnect isolation");
+        // shell.toolbar.target, shell.toolbar.new_query, shell.toolbar.views, object_tree.tree
+        // TreeSelection suppresses the profile marker
+        // even when IsSelected remains true. A group supplies no Inspector identity.
+        var nodes = (System.Collections.IDictionary)type.GetField("nodes", flags)!.GetValue(window)!;
+        var peerReader = (MetadataReader)Make(typeof(MetadataReader),
+            new Host { SchemaFixture = true, CatalogCount = 0 }, "peer");
+        var peer = Synthetic("East", "peer", "mysql", "catalog0", peerReader);
+        var west = Synthetic("West", "fixture", "mysql", "catalog0", nested);
+        await Browse(peer);
+        await Browse(west);
+        var westTree = NavigationTree();
+        var westCatalogs = westTree.Items.OfType<TreeViewItem>().ToArray();
+        westCatalogs[0].IsSelected = true;
+        if (NeedsConfirmation(_ => (false, false)))
+            throw new InvalidOperationException("Two online profiles prompted for the same scope");
+        westCatalogs[1].IsExpanded = true;
+        NavigationTree();
+        var group = westCatalogs[1].Items.OfType<TreeViewItem>().Single(item =>
+            AutomationProperties.GetAutomationId(item) == "object_tree.tree.row.group.tables");
+        group.IsSelected = true;
+        if (active.Count != 2 || !((TreeViewItem)nodes[west.Profile.Id]!).IsSelected ||
+            westTree.SelectedItem != group || !(bool)BrowserPart(west, "TreeSelection") ||
+            BrowserPart(west, "Selection") != null || pages.Navigation?.Target.ProfileId != west.Profile.Id)
+            throw new InvalidOperationException("Expected two online profiles and a selected group without an object");
+        CheckHint(true, "catalog0", "catalog1");
+        if (!NeedsConfirmation(_ => (true, true)))
+            throw new InvalidOperationException("Unmarked profile among two online profiles authorized a catalog-only hint");
+        QueryHelp(west.Profile.Name, "catalog0");
+        Help(Command("shell.toolbar.views"), west.Profile.Name, "catalog1");
+        int westPrompts = 0;
+        Func<string, bool> cancelWest = text =>
+        {
+            if (!text.Contains(west.Profile.Name) || text.Contains(peer.Profile.Name) ||
+                !text.Contains("catalog0") || !text.Contains("catalog1"))
+                throw new InvalidOperationException("Cross-catalog confirmation lost the active profile or scope");
+            westPrompts++;
+            return false;
+        };
+        var westPageCount = pages.Pages.Count;
+        request.Invoke(window, [cancelWest]);
+        await Category(MetadataKind.View, cancelWest);
+        if (westPrompts != 2 || pages.Pages.Count != westPageCount || westTree.SelectedItem != group ||
+            ((BrowserView)BrowserPart(west, "View")).ActiveKind != MetadataKind.Table)
+            throw new InvalidOperationException("Expected both prompts and no changes after cancellation");
+        Retire(peer);
+        Refresh();
+        if (westTree.SelectedItem != group || NeedsConfirmation(_ => (true, true)))
+            throw new InvalidOperationException("Single online profile still prompted for the fully disclosed group");
+        Retire(west);
+        Console.WriteLine("PASS two online profiles, non-default Tables group, cancellation and single-profile recovery");
+
         // objects_page.toolbar, shell.toolbar.target. A single-profile catalog change only needs
         // the query catalog alongside the real path. Detached controls cannot prove disclosure.
         var single = Synthetic("Unique connection " + new string('A', 80), "fixture", "mysql", "catalog0", nested);
@@ -684,7 +737,6 @@ internal static class ShellChecks
         if (!pathLabel.Text.Contains("catalog1") || pathLabel.Text.Contains("catalog0") ||
             !local.Text.Contains("catalog0") || local.Text.Contains("catalog1") || local.Text.Contains(single.Profile.Name))
             throw new InvalidOperationException("Repeated or misattributed catalog");
-        var nodes = (System.Collections.IDictionary)type.GetField("nodes", flags)!.GetValue(window)!;
         var profileRow = (TreeViewItem)nodes[single.Profile.Id]!;
         var profileName = ((DockPanel)profileRow.Header).Children.OfType<TextBlock>()
             .Single(name => name.Text == single.Profile.Name);

@@ -255,8 +255,10 @@ public partial class MainWindow
         }
         if (copy.RequiresProfileRow)
         {
-            // Omitting the shared profile is safe only while its identity is readable.
-            if (selected == null || !nodes.TryGetValue(selected.Profile.Id, out var node) || !node.IsSelected ||
+            // A subtree selection suppresses the profile marker without clearing IsSelected.
+            // With multiple online profiles, the catalog names alone cannot identify the owner.
+            if (active.Count != 1 || selected == null ||
+                !nodes.TryGetValue(selected.Profile.Id, out var node) || !node.IsSelected ||
                 node.Header is not DockPanel header || !header.Children.OfType<TextBlock>().Any(name =>
                     name.Text == selected.Profile.Name && FullyShown(name))) return true;
         }
