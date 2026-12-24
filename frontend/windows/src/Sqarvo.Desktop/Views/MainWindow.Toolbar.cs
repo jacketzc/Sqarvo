@@ -68,6 +68,7 @@ public partial class MainWindow
         collapseAll.IsEnabled = navigationMore.IsEnabled;
         var browser = CurrentBrowser();
         var available = browser?.AvailableKinds.ToHashSet();
+        Button? activeCategory = null;
         foreach (var (kind, name, button) in categories)
         {
             bool supported = available?.Contains(kind) == true;
@@ -77,10 +78,15 @@ public partial class MainWindow
             button.IsEnabled = supported;
             button.SetResourceReference(ToolTipProperty, supported ? "shell.tooltip_kind_" + name :
                 browser == null ? "object_tree.target_connection_required" : "object_tree.target_database_required");
-            if (current) button.SetResourceReference(BackgroundProperty, "display.accent");
+            if (current)
+            {
+                activeCategory = button;
+                button.SetResourceReference(BackgroundProperty, "display.accent");
+            }
             else button.Background = Brushes.Transparent;
             button.SetResourceReference(ForegroundProperty, current ? "brand.onMid" : "display.foreground");
         }
+        Commands.Tag = activeCategory;
         // Ctrl+T, the toolbar and the tab strip prioritize the navigation target.
         // The active draft's own connection stays visible on its local command row.
         var command = pages.CaptureTarget();

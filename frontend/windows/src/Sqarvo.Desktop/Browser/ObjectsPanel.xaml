@@ -34,7 +34,7 @@
                     AutomationProperties.Name="{DynamicResource object_tree.ctx_menu_refresh_objects}"
                     ToolTip="{DynamicResource object_tree.ctx_menu_refresh_objects}" />
         </Grid>
-        <DockPanel DockPanel.Dock="Bottom" MinHeight="{DynamicResource navigation_row_height}">
+        <DockPanel x:Name="Operations" DockPanel.Dock="Bottom" MinHeight="{DynamicResource navigation_row_height}">
             <Button x:Name="More" DockPanel.Dock="Right" Visibility="Collapsed"
                     AutomationProperties.AutomationId="objects_page.more" Content="{DynamicResource objects_page.btn_load_more}"/>
             <Button x:Name="Retry" DockPanel.Dock="Right" Visibility="Collapsed"

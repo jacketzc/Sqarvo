@@ -125,7 +125,7 @@
                                 <Setter TargetName="Face" Property="Background" Value="{DynamicResource display.hover}"/>
                             </Trigger>
                             <Trigger Property="IsKeyboardFocused" Value="True">
-                                <Setter TargetName="Face" Property="BorderBrush" Value="{DynamicResource display.foreground}"/>
+                                <Setter TargetName="Face" Property="BorderBrush" Value="{Binding Foreground, RelativeSource={RelativeSource TemplatedParent}}"/>
                             </Trigger>
                             <Trigger Property="IsSelected" Value="True">
                                 <Setter TargetName="Face" Property="Background" Value="{DynamicResource brand.pane}"/>
@@ -172,11 +172,11 @@
                 BorderThickness="0,0,0,1" BorderBrush="{DynamicResource display.border}">
             <Menu IsMainMenu="True" Background="Transparent" AutomationProperties.AutomationId="shell.menu">
                 <MenuItem x:Name="FileMenu" Style="{StaticResource MenuHeading}"
-                          AutomationProperties.AutomationId="shell.menu.file" AutomationProperties.AccessKey="Alt+F" Header="{DynamicResource shell.menu.file}">
+                          AutomationProperties.AutomationId="shell.menu.file" Header="{DynamicResource shell.menu.file}">
                     <MenuItem Header="{DynamicResource shell.menu.quit}" Command="ApplicationCommands.Close" InputGestureText="Ctrl+Q" />
                 </MenuItem>
                 <MenuItem x:Name="ViewMenu" Style="{StaticResource MenuHeading}"
-                          AutomationProperties.AccessKey="Alt+V" Header="{DynamicResource shell.menu.view}" AutomationProperties.AutomationId="shell.menu.view">
+                          Header="{DynamicResource shell.menu.view}" AutomationProperties.AutomationId="shell.menu.view">
                     <MenuItem x:Name="themeMenu" Header="{DynamicResource shell.menu.theme_section}" AutomationProperties.AutomationId="shell.menu.theme">
                         <MenuItem Header="{DynamicResource shell.menu.theme_dark}" AutomationProperties.AutomationId="shell.theme.dark" Tag="dark" Click="ChooseDisplay" />
                         <MenuItem Header="{DynamicResource shell.menu.theme_light}" AutomationProperties.AutomationId="shell.theme.light" Tag="light" Click="ChooseDisplay" />
@@ -209,7 +209,44 @@
                 </Grid.ColumnDefinitions>
                 <ToolBar x:Name="Commands" ToolBarTray.IsLocked="True" Visibility="Collapsed" Background="Transparent" BorderThickness="0"
                          Padding="0" HorizontalAlignment="Left" VerticalAlignment="Center"
-                         AutomationProperties.Name="{DynamicResource shell.toolbar_name}"/>
+                         AutomationProperties.Name="{DynamicResource shell.toolbar_name}">
+                    <ToolBar.Template>
+                        <ControlTemplate TargetType="ToolBar">
+                            <DockPanel Background="Transparent">
+                                <ToggleButton x:Name="MoreCategories" DockPanel.Dock="Right" Visibility="Collapsed"
+                                              Template="{StaticResource CommandFace}" Background="Transparent" BorderBrush="Transparent" BorderThickness="1"
+                                              Width="{DynamicResource toolbar_button_height}" Content="{DynamicResource tree.more}"
+                                              IsChecked="{Binding IsOverflowOpen, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}"
+                                              AutomationProperties.AutomationId="shell.toolbar.more"
+                                              AutomationProperties.Name="{DynamicResource shell.toolbar_more}"
+                                              ToolTip="{DynamicResource shell.toolbar_more}"/>
+                                <Popup x:Name="OverflowPopup" Placement="Bottom" PlacementTarget="{Binding ElementName=MoreCategories}"
+                                       IsOpen="{Binding IsOverflowOpen, RelativeSource={RelativeSource TemplatedParent}}"
+                                       Focusable="False" AllowsTransparency="True">
+                                    <Border Background="{DynamicResource display.surface}" BorderBrush="{DynamicResource display.border}"
+                                            BorderThickness="1" Padding="{DynamicResource gap_xs_all}">
+                                        <ToolBarOverflowPanel x:Name="PART_ToolBarOverflowPanel"
+                                                              KeyboardNavigation.DirectionalNavigation="Cycle"/>
+                                    </Border>
+                                </Popup>
+                                <ToolBarPanel x:Name="PART_ToolBarPanel" IsItemsHost="True" Orientation="Horizontal"/>
+                            </DockPanel>
+                            <ControlTemplate.Triggers>
+                                <Trigger Property="HasOverflowItems" Value="True">
+                                    <Setter TargetName="MoreCategories" Property="Visibility" Value="Visible"/>
+                                </Trigger>
+                                <DataTrigger Binding="{Binding Tag.(ToolBar.IsOverflowItem), RelativeSource={RelativeSource Self}}" Value="True">
+                                    <Setter TargetName="MoreCategories" Property="Background" Value="{DynamicResource display.accent}"/>
+                                    <Setter TargetName="MoreCategories" Property="Foreground" Value="{DynamicResource brand.onMid}"/>
+                                    <Setter TargetName="MoreCategories" Property="AutomationProperties.ItemStatus"
+                                            Value="{Binding Tag.(AutomationProperties.Name), RelativeSource={RelativeSource TemplatedParent}}"/>
+                                    <Setter TargetName="MoreCategories" Property="ToolTip"
+                                            Value="{Binding Tag.ToolTip, RelativeSource={RelativeSource TemplatedParent}}"/>
+                                </DataTrigger>
+                            </ControlTemplate.Triggers>
+                        </ControlTemplate>
+                    </ToolBar.Template>
+                </ToolBar>
                 <views:LayoutCommands x:Name="LayoutButtons" Grid.Column="1" VerticalAlignment="Center"/>
             </Grid>
         </Border>

@@ -13,11 +13,75 @@ using Sqarvo.Services.V1.Profiles;
 // Exercise the real shell without Loaded, service startup, user profiles or desktop input.
 internal static class ShellChecks
 {
+    // Use production command bindings without opening a native menu or creating an HWND.
+    private static void CheckChrome(Window window, DisplayService display)
+    {
+        var file = (MenuItem)window.FindName("FileMenu");
+        var view = (MenuItem)window.FindName("ViewMenu");
+        string KeyOf(MenuItem item) => new System.Windows.Automation.Peers.MenuItemAutomationPeer(item).GetAccessKey();
+        Console.WriteLine($"Keyboard {KeyOf(file)} / {KeyOf(view)}");
+        if (file.Parent is not Menu { IsMainMenu: true } menu || menu.Items[0] != file ||
+            menu.Items[1] != view || !file.Focusable || !view.Focusable ||
+            KeyOf(file) != "Alt+F" || KeyOf(view) != "Alt+V" ||
+            (string)file.Header != display.Text("shell.menu.file") || (string)view.Header != display.Text("shell.menu.view"))
+            throw new InvalidOperationException("Main menu order or keyboard access");
+        var initial = display.Preferences.Language;
+        display.SetLanguage("zh");
+        if (KeyOf(file) != "Alt+F" || KeyOf(view) != "Alt+V" ||
+            (string)file.Header != display.Text("shell.menu.file") || (string)view.Header != display.Text("shell.menu.view"))
+            throw new InvalidOperationException("Localized menu access keys");
+        display.SetLanguage(initial);
+        var create = (MenuItem)file.Items[1];
+        if (create.Command != Sqarvo.Desktop.Views.MainWindow.NewQuery ||
+            !window.InputBindings.OfType<System.Windows.Input.KeyBinding>().Any(k => k.Command == create.Command &&
+                k.Key == System.Windows.Input.Key.T && k.Modifiers == System.Windows.Input.ModifierKeys.Control))
+            throw new InvalidOperationException("File and Ctrl+T must share New Query");
+
+        var root = (FrameworkElement)window.Content;
+        var size = (Size)window.FindResource("layout_reference_window");
+        void Arrange(Size available)
+        {
+            root.Measure(available);
+            root.Arrange(new Rect(available));
+            root.UpdateLayout();
+        }
+        Arrange(size);
+        var layouts = (FrameworkElement)window.FindName("LayoutButtons");
+        var panes = (FrameworkElement)window.FindName("Panes");
+        var navigation = (FrameworkElement)panes.FindName("Navigation");
+        var inspector = (FrameworkElement)panes.FindName("Inspector");
+        void Toggle(string name)
+        {
+            var button = (System.Windows.Controls.Primitives.ToggleButton)layouts.FindName(name);
+            if (string.IsNullOrEmpty(AutomationProperties.GetName(button)) || !button.IsEnabled)
+                throw new InvalidOperationException("Layout action unavailable " + name);
+            button.IsChecked = !button.IsChecked;
+        }
+        Toggle("FocusMode");
+        if (navigation.Visibility != Visibility.Collapsed || inspector.Visibility != Visibility.Collapsed)
+            throw new InvalidOperationException("Enter focus mode");
+        Toggle("FocusMode");
+        foreach (var name in new[] { "Navigation", "Information" })
+        {
+            Toggle(name);
+            var pane = name == "Navigation" ? navigation : inspector;
+            if (pane.Visibility != Visibility.Collapsed) throw new InvalidOperationException("Hide " + name);
+            Toggle(name);
+            if (pane.Visibility != Visibility.Visible) throw new InvalidOperationException("Show " + name);
+        }
+        Arrange(display.MinimumWorkArea("compact"));
+        Arrange(size);
+        if (navigation.Visibility != Visibility.Visible || inspector.Visibility != Visibility.Visible)
+            throw new InvalidOperationException("Restore panels");
+        Console.WriteLine("PASS main menu semantics, shared query command, three layout toggles and panel recovery");
+    }
+
     public static async Task RunAsync(Window window, DisplayService display, MetadataReader reader)
     {
         const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
         var type = window.GetType();
         type.GetMethod("ShowWorkspace", flags)!.Invoke(window, null);
+        CheckChrome(window, display);
         var tabs = (TabControl)type.GetField("tabs", flags)!.GetValue(window)!;
         var toolbar = (ToolBar)window.FindName("Commands");
         Button Command(string id) => toolbar.Items.OfType<Button>()
@@ -102,6 +166,28 @@ internal static class ShellChecks
         for (int n = 0; n < 100 && rows.Items.Count == 0; n++) await Task.Delay(10);
         if (!tables.IsSelected || rows.Items.Count != 1 || !rows.Items[0].ToString()!.Contains("v_first"))
             throw new InvalidOperationException("Toolbar category did not preserve navigation");
+        // The native panel decides where categories fit. Only test the exposed command state.
+        void ConstrainToolbar(double width)
+        {
+            toolbar.MaxWidth = width;
+            var root = (FrameworkElement)window.Content;
+            root.Measure(size);
+            root.Arrange(new Rect(size));
+            root.UpdateLayout();
+        }
+        var activeCategory = Command("shell.toolbar.views");
+        ConstrainToolbar(Command("shell.toolbar.connect").DesiredSize.Width + create.DesiredSize.Width);
+        await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+        var toggle = (System.Windows.Controls.Primitives.ToggleButton)toolbar.Template.FindName("MoreCategories", toolbar);
+        if (toggle.Visibility != Visibility.Visible ||
+            !ToolBar.GetIsOverflowItem(activeCategory) ||
+            AutomationProperties.GetItemStatus(toggle) != AutomationProperties.GetName(activeCategory))
+            throw new InvalidOperationException("Missing active overflow category");
+        ConstrainToolbar(double.PositiveInfinity);
+        await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+        if (ToolBar.GetIsOverflowItem(activeCategory) || !string.IsNullOrEmpty(AutomationProperties.GetItemStatus(toggle)))
+            throw new InvalidOperationException("Stale overflow category");
+        Console.WriteLine("PASS native toolbar overflow and active category recovery");
         ((Button)type.GetField("collapseAll", flags)!.GetValue(window)!).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         if (catalog.IsExpanded || !tables.IsSelected) throw new InvalidOperationException("Collapse navigation");
         ((MenuItem)more.ContextMenu.Items[0]).RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));

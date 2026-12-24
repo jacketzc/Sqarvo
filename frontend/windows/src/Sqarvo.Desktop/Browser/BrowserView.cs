@@ -264,6 +264,7 @@ public sealed partial class BrowserView : IDisposable
     private void ShowStatus()
     {
         var page = objects;
+        panel.Operations.Visibility = page == null ? Visibility.Collapsed : Visibility.Visible;
         panel.Refresh.IsEnabled = panel.Filter.IsEnabled = page != null;
         ContextMenuService.SetIsEnabled(panel.Rows, page != null);
         panel.Scope.Text = current is { } scope ? $"{Path(scope.Parent)}  /  {Text(GroupKey(scope.Kind))}" : "";

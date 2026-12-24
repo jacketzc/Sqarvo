@@ -40,7 +40,8 @@ internal sealed class DefinitionPane : DockPanel, IDisposable
             SetDock(enlarge, Dock.Right);
             tools.Children.Add(enlarge);
         }
-        copy = Command("copy", "inspector.copy_ddl", "action.copy", CopyRaw);
+        copy = Command("copy", "inspector.copy_ddl", "action.copy",
+            () => CopyRaw(static text => Clipboard.SetText(text, TextDataFormat.UnicodeText)));
         SetDock(copy, Dock.Right);
         tools.Children.Add(copy);
         var title = new TextBlock { VerticalAlignment = VerticalAlignment.Center };
@@ -163,13 +164,13 @@ internal sealed class DefinitionPane : DockPanel, IDisposable
         }
     }
 
-    private void CopyRaw()
+    private void CopyRaw(Action<string> write)
     {
         if (disposed || !Ready) return;
         if (snapshot.Source.Raw.Contains('\0')) { ClipboardError(); return; }
         try
         {
-            Clipboard.SetText(snapshot.Source.Raw, TextDataFormat.UnicodeText);
+            write(snapshot.Source.Raw);
             status.Visibility = Visibility.Collapsed;
         }
         catch (Exception e) when (e is ExternalException or UnauthorizedAccessException or

@@ -627,6 +627,7 @@ evidence = "test_20_header_toolbar.py 验证同范围在导航隐藏后保持隐
 
 [[component]]
 id = "shell.toolbar.more"
+platform_notes.windows = "WPF 原生工具栏按可用空间收纳分类。当前分类溢出时，更多按钮同步当前分类提示与无障碍状态，恢复宽度后清除。"
 parent = "shell.toolbar"
 display_name = "更多分类"
 kind = "control"

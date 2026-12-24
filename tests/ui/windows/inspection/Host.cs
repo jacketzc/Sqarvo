@@ -98,7 +98,10 @@ internal sealed class Host : CallInvoker
                 await (Task)session.GetType().GetMethod("SetVisibleAsync", BindingFlags.NonPublic | BindingFlags.Instance)!
                     .Invoke(session, [true])!;
                 await InspectorActions(view, display, limit.Token);
+                var operations = (FrameworkElement)browser.Objects.FindName("Operations");
+                Require(operations is { Visibility: Visibility.Collapsed }, "hide unused Objects actions");
                 await browser.LoadAsync(limit.Token);
+                Require(operations.Visibility == Visibility.Visible, "show active Objects summary");
                 var tree = ((DockPanel)browser.Navigation).Children.OfType<TreeView>().Single();
                 var catalog = tree.Items.OfType<TreeViewItem>().Single();
                 var tables = catalog.Items.OfType<TreeViewItem>().First();
@@ -216,7 +219,7 @@ internal sealed class Host : CallInvoker
         Require(Header("catalog") == Table.Catalog && Header("schema") == null, "restored namespace");
 
         // inspector.object.ddl, inspector.object.ddl.copy, inspector.object.ddl.enlarge.
-        // Only query command availability here. EditorHost exercises Copy with an in-memory writer.
+        // Inject an in-memory writer. Never touch the desktop clipboard.
         async Task<ISqlEditor> ReadyDefinition()
         {
             FrameworkElement? ddl;
@@ -238,6 +241,14 @@ internal sealed class Host : CallInvoker
         var first = await ReadyDefinition();
         first.Select(first.Capture().Raw.IndexOf("TABLE", StringComparison.Ordinal), "TABLE".Length);
         var selection = first.Position;
+        var definition = ((ContentControl)view.FindName("Definition")).Content;
+        string? copied = null;
+        Action<string> capture = text => copied = text;
+        var copy = definition.GetType().GetMethod("CopyRaw", BindingFlags.Instance | BindingFlags.NonPublic,
+            null, [typeof(Action<string>)], null);
+        Require(copy != null, "raw copy writer");
+        copy!.Invoke(definition, [capture]);
+        Require(copied == Raw && first.IsCurrent(selection), "copy full source independently of selection and formatting");
         var body = Find(view, "inspector.object.ddl")!;
         var input = (FrameworkElement)body.GetType().GetProperty("TextArea")!.GetValue(body)!;
         display.SetLanguage("zh");
@@ -257,7 +268,7 @@ internal sealed class Host : CallInvoker
         OpenDefinition();
         var switched = await ReadyDefinition();
         Require(switched.Capture().Raw.Contains("t_first"), "new object definition");
-        Console.WriteLine("PASS inspector.object.ddl: open, selection, localization, refresh and object switch");
+        Console.WriteLine("PASS inspector.object.ddl: open, selection, complete raw copy, localization, refresh and object switch");
         view.Select(null);
         Require(more.Visibility == Visibility.Collapsed && Header("connection") == null, "empty inspector");
         view.Select(Table);
