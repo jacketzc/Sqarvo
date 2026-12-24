@@ -13,7 +13,19 @@ internal sealed record ObjectRow(int Number, MetadataObject Target, string Kind,
 
 internal partial class ObjectsPanel : UserControl
 {
-    internal ObjectsPanel() => InitializeComponent();
+    // Share the tier's horizontal inset across native headers and recycled cells.
+    private static readonly DependencyProperty CellInsetProperty = DependencyProperty.Register(
+        "CellInset", typeof(double), typeof(ObjectsPanel), new PropertyMetadata(0d, (owner, args) =>
+        {
+            var inset = (double)args.NewValue;
+            ((ObjectsPanel)owner).Rows.Resources["objects.cellInset"] = new Thickness(inset, 0, inset, 0);
+        }));
+
+    internal ObjectsPanel()
+    {
+        InitializeComponent();
+        SetResourceReference(CellInsetProperty, "table_grid_cell_padding");
+    }
 
     internal event Action? LanguageChanged;
 

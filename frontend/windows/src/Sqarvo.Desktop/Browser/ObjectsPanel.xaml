@@ -3,13 +3,15 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     Language="{DynamicResource display.language}"
     FontFamily="{DynamicResource display.fontFamily}" FontSize="{DynamicResource font_ui}"
+    FontWeight="{DynamicResource font_weight_ui_weight}"
     Foreground="{DynamicResource display.foreground}" Background="{DynamicResource display.background}"
     AutomationProperties.AutomationId="objects_page" AutomationProperties.Name="Objects">
     <UserControl.Resources>
         <ResourceDictionary Source="BrowserStyles.xaml"/>
     </UserControl.Resources>
-    <DockPanel Margin="{DynamicResource gap_sm_all}">
-        <Grid DockPanel.Dock="Top" AutomationProperties.AutomationId="objects_page.toolbar"
+    <DockPanel Margin="{DynamicResource gap_sm_horizontal}">
+        <Grid DockPanel.Dock="Top" MinHeight="{DynamicResource table_top_height}"
+              AutomationProperties.AutomationId="objects_page.toolbar"
               AutomationProperties.Name="{DynamicResource objects_page.toolbar}">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*"/>
@@ -19,7 +21,7 @@
             </Grid.ColumnDefinitions>
             <TextBlock x:Name="Scope" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
                        AutomationProperties.AutomationId="objects_page.scope" AutomationProperties.LiveSetting="Polite"
-                       FontSize="{DynamicResource font_title}" Margin="{DynamicResource gap_sm_end}"
+                       Foreground="{DynamicResource display.secondary}" Margin="{DynamicResource gap_sm_end}"
                        ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" />
             <TextBox x:Name="Filter" Grid.Column="1" Style="{StaticResource BrowserSearch}"
                      Margin="{DynamicResource gap_xs_end}" AutomationProperties.AutomationId="objects_page.filter"
@@ -32,21 +34,22 @@
                     AutomationProperties.Name="{DynamicResource object_tree.ctx_menu_refresh_objects}"
                     ToolTip="{DynamicResource object_tree.ctx_menu_refresh_objects}" />
         </Grid>
-        <Border DockPanel.Dock="Top" Height="{DynamicResource gap_sm}"/>
         <DockPanel DockPanel.Dock="Bottom" MinHeight="{DynamicResource navigation_row_height}">
             <Button x:Name="More" DockPanel.Dock="Right" Visibility="Collapsed"
                     AutomationProperties.AutomationId="objects_page.more" Content="{DynamicResource objects_page.btn_load_more}"/>
             <Button x:Name="Retry" DockPanel.Dock="Right" Visibility="Collapsed"
                     AutomationProperties.AutomationId="objects_page.retry" Content="{DynamicResource objects_page.btn_retry}"/>
             <TextBlock x:Name="Status" TextWrapping="Wrap" VerticalAlignment="Center"
-                       Foreground="{DynamicResource display.secondary}"
+                       FontSize="{DynamicResource font_status}" Foreground="{DynamicResource display.secondary}"
                        AutomationProperties.AutomationId="objects_page.status" AutomationProperties.LiveSetting="Polite" />
         </DockPanel>
         <Grid>
             <DataGrid x:Name="Rows" AutoGenerateColumns="False" IsReadOnly="True" HeadersVisibility="Column"
                       GridLinesVisibility="Horizontal" HorizontalGridLinesBrush="{DynamicResource display.border}"
                       BorderThickness="0" Foreground="{DynamicResource display.foreground}"
-                      Background="{DynamicResource display.background}" RowBackground="{DynamicResource display.background}"
+                      Background="{DynamicResource display.background}" Padding="0"
+                      FontFamily="{DynamicResource display.fontFamily}" FontWeight="{DynamicResource font_weight_ui_weight}"
+                      ColumnHeaderStyle="{StaticResource ObjectsColumnHeader}"
                       CanUserReorderColumns="False" RowHeight="{DynamicResource table_grid_row_height}"
                       ColumnHeaderHeight="{DynamicResource table_grid_header_height}" FontSize="{DynamicResource table_grid_font}"
                       CanUserAddRows="False" CanUserDeleteRows="False" CanUserSortColumns="False"
@@ -55,14 +58,12 @@
                       AutomationProperties.AutomationId="objects_page.table" AutomationProperties.Name="Objects">
                 <DataGrid.CellStyle>
                     <Style TargetType="DataGridCell">
+                        <Setter Property="Padding" Value="0"/>
+                        <Setter Property="Background" Value="Transparent"/>
                         <Setter Property="Foreground" Value="{DynamicResource display.foreground}"/>
                         <Setter Property="BorderBrush" Value="Transparent"/>
                         <Style.Triggers>
-                            <DataTrigger Binding="{Binding IsMouseOver, RelativeSource={RelativeSource AncestorType=DataGridRow}}" Value="True">
-                                <Setter Property="Background" Value="{DynamicResource display.hover}"/>
-                            </DataTrigger>
                             <Trigger Property="IsSelected" Value="True">
-                                <Setter Property="Background" Value="{DynamicResource brand.pane}"/>
                                 <Setter Property="Foreground" Value="{DynamicResource brand.onPane}"/>
                             </Trigger>
                             <Trigger Property="IsKeyboardFocusWithin" Value="True">
@@ -73,21 +74,26 @@
                 </DataGrid.CellStyle>
                 <DataGrid.RowStyle>
                     <Style TargetType="DataGridRow">
+                        <Setter Property="MinHeight" Value="0"/>
+                        <Setter Property="Background" Value="{DynamicResource display.background}"/>
                         <Setter Property="AutomationProperties.AutomationId" Value="{Binding Id}" />
                         <Setter Property="AutomationProperties.Name" Value="{Binding Label}" />
                         <Setter Property="AutomationProperties.HelpText" Value="{Binding Hint}" />
                         <Setter Property="ToolTip" Value="{Binding Hint}" />
+                        <Style.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter Property="Background" Value="{DynamicResource display.hover}"/>
+                            </Trigger>
+                            <Trigger Property="IsSelected" Value="True">
+                                <Setter Property="Background" Value="{DynamicResource brand.pane}"/>
+                            </Trigger>
+                        </Style.Triggers>
                     </Style>
                 </DataGrid.RowStyle>
                 <DataGrid.Columns>
-                    <DataGridTextColumn Binding="{Binding Number}" Width="Auto" CanUserResize="False">
-                        <DataGridTextColumn.ElementStyle>
-                            <Style TargetType="TextBlock">
-                                <Setter Property="TextAlignment" Value="Right"/>
-                                <Setter Property="VerticalAlignment" Value="Center"/>
-                                <Setter Property="Margin" Value="{DynamicResource gap_sm_end}"/>
-                            </Style>
-                        </DataGridTextColumn.ElementStyle>
+                    <DataGridTextColumn Binding="{Binding Number}" Width="Auto" CanUserResize="False"
+                                        HeaderStyle="{StaticResource ObjectsNumberHeader}"
+                                        ElementStyle="{StaticResource ObjectsNumber}">
                         <DataGridTextColumn.Header>
                             <TextBlock Text="{DynamicResource objects_page.header_row}"/>
                         </DataGridTextColumn.Header>
@@ -98,23 +104,17 @@
                         </DataGridTemplateColumn.Header>
                         <DataGridTemplateColumn.CellTemplate>
                             <DataTemplate>
-                                <DockPanel VerticalAlignment="Center">
+                                <DockPanel VerticalAlignment="Center" Margin="{DynamicResource objects.cellInset}">
                                     <ContentControl DataContextChanged="BindIcon" Focusable="False"
                                                     VerticalAlignment="Center"
                                                     Margin="{DynamicResource gap_xs_end}" />
                                     <TextBlock Text="{Binding Target.Name}" VerticalAlignment="Center"
-                                               TextTrimming="CharacterEllipsis" Margin="{DynamicResource gap_sm_end}" />
+                                               TextTrimming="CharacterEllipsis" />
                                 </DockPanel>
                             </DataTemplate>
                         </DataGridTemplateColumn.CellTemplate>
                     </DataGridTemplateColumn>
-                    <DataGridTextColumn Binding="{Binding Kind}" Width="Auto">
-                        <DataGridTextColumn.ElementStyle>
-                            <Style TargetType="TextBlock">
-                                <Setter Property="VerticalAlignment" Value="Center"/>
-                                <Setter Property="Margin" Value="{DynamicResource gap_sm_end}"/>
-                            </Style>
-                        </DataGridTextColumn.ElementStyle>
+                    <DataGridTextColumn Binding="{Binding Kind}" Width="Auto" ElementStyle="{StaticResource ObjectsMetadata}">
                         <DataGridTextColumn.Header>
                             <TextBlock Text="{DynamicResource objects_page.header_type}"/>
                         </DataGridTextColumn.Header>
@@ -122,6 +122,7 @@
                 </DataGrid.Columns>
             </DataGrid>
             <TextBlock x:Name="Empty" HorizontalAlignment="Center" VerticalAlignment="Center"
+                       Foreground="{DynamicResource display.secondary}"
                        TextWrapping="Wrap" IsHitTestVisible="False" AutomationProperties.AutomationId="objects_page.empty"
                        Text="{DynamicResource objects_page.empty_body}" />
         </Grid>
