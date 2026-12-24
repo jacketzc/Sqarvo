@@ -296,6 +296,9 @@ public partial class MainWindow
 
         internal void ShowResults(FrameworkElement? navigation, double viewportHeight)
         {
+            // A filtered-out profile does not participate in ConnectionTree.MeasureOverride.
+            // Refresh its constraint even when reusing the same session tree.
+            if (navigation != null) navigation.MaxHeight = viewportHeight;
             if (Items.Count != 0 && Items[0] == navigation) return;
             if (Items.Count != 0)
             {
@@ -303,11 +306,7 @@ public partial class MainWindow
                 Items.Clear();
                 previous.ClearValue(MaxHeightProperty);
             }
-            if (navigation != null)
-            {
-                navigation.MaxHeight = viewportHeight;
-                Items.Add(navigation);
-            }
+            if (navigation != null) Items.Add(navigation);
             IsExpanded = navigation != null;
         }
 

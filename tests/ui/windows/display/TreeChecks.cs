@@ -487,6 +487,25 @@ internal static class TreeChecks
             Check(count is > 0 and < 100, $"search realizes a bounded subset ({count}/100)");
         }
         var projected = (Realized(left.Tables), Realized(right.Tables));
+        var compact = bounds;
+        bounds = new Size(compact.Width, compact.Height * 6);
+        await Layout();
+        box.Text = "Archive-North";
+        await Layout();
+        bounds = compact;
+        await Layout();
+        box.Text = "match_99";
+        await Layout();
+        box.Text = "match_";
+        await Layout();
+        foreach (var branch in new[] { left.Tables, right.Tables })
+        {
+            branch.BringIntoView();
+            await Layout();
+            int count = Realized(branch);
+            Check(count is > 0 and < 100 && pages.Navigation == owner && replies.Calls == calls,
+                $"reappearing result uses current viewport without RPC ({count}/100)");
+        }
         var original = (TreeViewItem)right.Tables.Items[0];
         original.IsSelected = true;
         await Layout();
