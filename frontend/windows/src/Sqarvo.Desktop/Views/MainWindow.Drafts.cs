@@ -15,13 +15,15 @@ public partial class MainWindow
     private readonly HashSet<Task> retiring = [];
     private readonly Dictionary<WorkspaceTab, Draft> drafts = [];
 
-    private sealed class Draft(WorkspaceTab model, ISqlEditor buffer, TabItem tab, TextBlock status, Button choose, TextBlock title)
+    private sealed class Draft(WorkspaceTab model, ISqlEditor buffer, TabItem tab, TextBlock status,
+        TextBlock targetHint, Button choose, TextBlock title)
     {
         internal WorkspaceTab Model => model;
         internal ISqlEditor Buffer => buffer;
         internal TextBlock Title => title;
         internal TabItem Tab => tab;
         internal TextBlock Status => status;
+        internal TextBlock TargetHint => targetHint;
         internal Button Choose => choose;
         internal WorkspaceConnection? Session;
         internal Task Transition = Task.CompletedTask;
@@ -59,10 +61,23 @@ public partial class MainWindow
     {
         pages.Online(Guid.NewGuid());
         objects.Tag = pages.Objects;
+        // Disconnect can replace the empty page after the selection notification.
+        var content = System.ComponentModel.DependencyPropertyDescriptor.FromProperty(
+            ContentControl.ContentProperty, typeof(TabItem));
+        void PageChanged(object? sender, EventArgs e)
+        {
+            if (closing || objects.Content is not TextBlock) return;
+            emptyPageKey = offline ? "shell.error_disconnected_title" :
+                pages.Navigation == null ? "shell.title_not_connected" : "objects_page.empty_body_startup";
+            UpdateToolbar();
+        }
+        content.AddValueChanged(objects, PageChanged);
+        Closed += (_, _) => content.RemoveValueChanged(objects, PageChanged);
         tabs.SelectionChanged += (_, e) =>
         {
             if (e.OriginalSource != tabs || tabs.SelectedItem is not TabItem { Tag: WorkspaceTab page }) return;
             pages.Activate(page);
+            if (drafts.TryGetValue(page, out var activeDraft)) RefreshDraft(activeDraft);
             ((TabItem)tabs.SelectedItem).BringIntoView();
             UpdateToolbar();
             if (selected != null && browsers.TryGetValue(selected, out var host))
@@ -120,12 +135,13 @@ public partial class MainWindow
         draft.Title.Text = Caption(draft.Model);
         AutomationProperties.SetName(draft.Tab, draft.Title.Text);
         if (draft.Session is { } activeSession && draft.Model.Lease?.Phase == LeasePhase.Connected)
-            draft.Status.Text = Text("shell.target").Replace("{target}", activeSession.Profile.Name);
+            draft.Status.Text = TargetText(ProfileScope(activeSession.Profile),
+                profile: activeSession.Profile).ReplaceLineEndings(" ");
     }
 
     private void AddDraft() => RequestDraft(TargetConfirmation("shell.toolbar_new_query"));
 
-    private void RequestDraft(Func<string, bool>? confirm)
+    private void RequestDraft(Func<string, bool> confirm)
     {
         var captured = CaptureToolbarTargets();
         if (!CheckTarget(captured, confirm)) return;
@@ -159,6 +175,10 @@ public partial class MainWindow
         status.SetBinding(ToolTipProperty, new System.Windows.Data.Binding(nameof(TextBlock.Text)) { Source = status });
         AutomationProperties.SetAutomationId(status, "query.unbound");
         bar.Children.Add(status);
+        var targetHint = new TextBlock { VerticalAlignment = VerticalAlignment.Center,
+            TextTrimming = TextTrimming.CharacterEllipsis };
+        targetHint.SetResourceReference(ForegroundProperty, "display.secondary");
+        bar.Children.Add(targetHint);
         DockPanel.SetDock(bar, Dock.Top);
         content.Children.Add(bar);
         var editor = new SqlEditor(SqlEditorMode.Query, Text("tabs.query_editor_a11y"));
@@ -172,7 +192,7 @@ public partial class MainWindow
         };
         content.Children.Add(editor.View);
         tab.Content = content;
-        var draft = new Draft(page, editor, tab, status, choose, title);
+        var draft = new Draft(page, editor, tab, status, targetHint, choose, title);
         RefreshDraft(draft);
         drafts.Add(page, draft);
         close.Click += async (_, _) => await RetireDraftAsync(draft);
@@ -256,7 +276,7 @@ public partial class MainWindow
             }
             draft.Session = session;
             AutomationProperties.SetAutomationId(draft.Status, "query.bound");
-            draft.Status.Text = Text("shell.target").Replace("{target}", profile.Name);
+            RefreshDraft(draft);
         }
         catch (Exception error)
         {

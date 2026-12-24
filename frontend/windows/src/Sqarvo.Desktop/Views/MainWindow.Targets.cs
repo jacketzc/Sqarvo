@@ -14,6 +14,7 @@ public partial class MainWindow
     private Button? queryAction;
     private MenuItem? queryMenu;
     private ToolbarTargets? displayedTargets;
+    private string emptyPageKey = "shell.title_not_connected";
 
     // The workspace command owns the binding and session identities. These additional
     // scopes describe what the Windows controls will actually do, including during a prompt.
@@ -104,13 +105,14 @@ public partial class MainWindow
             browser, pages.Navigation != null && navigation == null, available);
     }
 
-    private string TargetText(ConnectionTarget target, bool available = true)
+    private string TargetText(ConnectionTarget target, bool available = true, ProfileInfo? profile = null)
     {
         var name = Text("object_tree.connections");
-        if (profiles.TryGetValue(target.ProfileId, out var profile))
+        profile ??= profiles.GetValueOrDefault(target.ProfileId);
+        if (profile != null)
         {
             name = profile.Name;
-            if (profiles.Values.Any(other => other.Id != profile.Id && other.Name == name))
+            if (DuplicateName(profile))
                 name += $" ({profile.Id})";
         }
         if (target.Database != null) name += " / " + target.Database;
@@ -124,13 +126,11 @@ public partial class MainWindow
         AutomationProperties.SetHelpText(element, text);
     }
 
-    private void UpdateTargetHint(ToolbarTargets targets)
+    // Full disclosure is derived from the command, never reconstructed from visible text.
+    private sealed record TargetCopy(string Query, string Details, string Local, bool CatalogOnly);
+
+    private TargetCopy TargetDescription(ToolbarTargets targets)
     {
-        if (queryAction == null || queryMenu == null)
-        {
-            CommandTarget.Visibility = Visibility.Collapsed;
-            return;
-        }
         var target = targets.Available ? targets.Query : targets.Navigation ?? targets.Query;
         var query = target is { } scope ? TargetText(scope, targets.Available) :
             Text(targets.Available ? "shell.target_unbound" : "object_tree.target_unavailable");
@@ -140,54 +140,141 @@ public partial class MainWindow
             query += " · " + Text("shell.layout_navigation") + " · " + Text("shell.target_connection_only");
         if (targets.Available && targets.UnknownSchema)
             query += " · " + Text("shell.target_schema_unspecified");
-        var help = Text("shell.tooltip_new_query") + "\n" + query;
+
+        var local = targets.Query == null ? query : Text("shell.toolbar_new_query") + " · " + query;
+        var details = local;
+        if (targets.Available && targets.Objects is { } browse && browse != targets.Query)
+        {
+            var browseText = Text("shell.target_objects").Replace("{target}", TargetText(browse));
+            details += "\n" + browseText;
+            if (pages.Active != pages.Objects) local += " · " + browseText;
+        }
+        if (targets.Available && targets.Navigation is { } nav && nav != targets.Query && nav != targets.Objects)
+        {
+            var selection = Text("shell.layout_navigation") + " · " + TargetText(nav);
+            details += "\n" + selection;
+            local += " · " + selection;
+        }
+        if (targets.Available && targets.Workspace is { } bound && bound != targets.Query &&
+            drafts.TryGetValue(pages.Active, out var draft))
+            details += "\n" + Caption(draft.Model) + " · " + TargetText(bound);
+
+        if (targets.SameScope) return new(query, details, "", false);
+        if (targets.Available && !targets.ConnectionOnly && !targets.UnknownSchema && pages.Active == pages.Objects &&
+            targets.Query is { Database: { } database } source && targets.Objects is { Database: not null } path &&
+            (targets.Navigation == null || targets.Navigation == path) && path.Database != database &&
+            source with { Database = path.Database } == path && !DuplicateName(profiles[source.ProfileId]))
+            return new(query, details, Text("shell.target_new_query_uses").Replace("{database}", database), true);
+
+        return new(query, details, local, false);
+    }
+
+    private bool DuplicateName(ProfileInfo profile) =>
+        profiles.Values.Any(other => other.Id != profile.Id && other.Name == profile.Name);
+
+    private TextBlock? LocalTarget() => drafts.TryGetValue(pages.Active, out var draft)
+        ? draft.TargetHint : objects.Content is ObjectsPanel panel ? panel.TargetHint : objects.Content as TextBlock;
+
+    private void UpdateTargetHint(ToolbarTargets targets)
+    {
+        if (queryAction == null || queryMenu == null) return;
+        var copy = TargetDescription(targets);
+        var help = Text("shell.tooltip_new_query") + "\n" + copy.Query;
         Describe(queryAction, help);
         Describe(queryMenu, help);
         if (tabs.Template?.FindName("AddQuery", tabs) is Button add) Describe(add, help);
 
-        var summary = targets.Query == null ? query : Text("shell.toolbar_new_query") + " · " + query;
-        if (targets.Available && targets.Objects is { } browse && browse != targets.Query)
-            summary += "   ·   " + AutomationProperties.GetName(objects) + " · " + TargetText(browse);
-        if (targets.Available && targets.Navigation is { } nav && nav != targets.Query && nav != targets.Objects)
-            summary += "   ·   " + Text("shell.layout_navigation") + " · " + TargetText(nav);
-        displayedTargets = targets;
-        ShowTargetHint(summary, !targets.SameScope);
+        // Keep the reference across harmless refreshes. A change and restoration during
+        // a modal prompt must still invalidate the original authorization.
+        if (displayedTargets != targets) displayedTargets = targets;
+        ShowTargetHint(copy);
     }
 
-    private void ShowTargetHint(string summary, bool visible)
+    private string LocalText(TextBlock label, TargetCopy copy) =>
+        label == objects.Content ? Text(emptyPageKey) + " · " + copy.Local : copy.Local;
+
+    private void ShowTargetHint(TargetCopy copy)
     {
-        CommandTarget.Text = summary;
-        AutomationProperties.SetName(CommandTarget, Text("shell.target_name"));
-        AutomationProperties.SetLiveSetting(CommandTarget, AutomationLiveSetting.Polite);
-        Describe(CommandTarget, summary);
-        CommandTarget.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+        if (LocalTarget() is not { } label) return;
+        var text = LocalText(label, copy);
+        label.Text = text.ReplaceLineEndings(" ");
+        AutomationProperties.SetAutomationId(label, "shell.toolbar.target");
+        AutomationProperties.SetName(label, Text("shell.target_name"));
+        AutomationProperties.SetLiveSetting(label, AutomationLiveSetting.Polite);
+        Describe(label, text.Length == 0 ? "" : copy.Details);
+        label.Visibility = text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
     }
 
-    private Func<string, bool>? TargetConfirmation(string action)
+    private static bool FullyShown(TextBlock label)
     {
-        var label = CommandTarget;
-        if (!label.IsVisible || label.TextWrapping == TextWrapping.Wrap) return null;
+        if (!label.IsVisible || !label.IsMeasureValid || !label.IsArrangeValid ||
+            label.ActualWidth <= 0 || label.ActualHeight <= 0 || label.Text.Length == 0)
+            return false;
         var line = new FormattedText(label.Text, label.Language.GetSpecificCulture(), label.FlowDirection,
             new Typeface(label.FontFamily, label.FontStyle, label.FontWeight, label.FontStretch),
             label.FontSize, label.Foreground, VisualTreeHelper.GetDpi(label).PixelsPerDip);
-        if (line.WidthIncludingTrailingWhitespace <= label.ActualWidth - label.Padding.Left - label.Padding.Right)
-            return null;
-        return text => MessageBox.Show(this, text, Text(action), MessageBoxButton.OKCancel,
-            MessageBoxImage.Question, MessageBoxResult.Cancel) == MessageBoxResult.OK;
+        if (line.WidthIncludingTrailingWhitespace > label.ActualWidth - label.Padding.Left - label.Padding.Right)
+            return false;
+
+        // IsVisible also holds for rows scrolled out of the connections viewport.
+        var bounds = new Rect(label.RenderSize);
+        for (Visual? visual = label; visual != null; visual = VisualTreeHelper.GetParent(visual) as Visual)
+        {
+            if (VisualTreeHelper.GetClip(visual) is not { } clip) continue;
+            var region = visual == label ? bounds : label.TransformToAncestor(visual).TransformBounds(bounds);
+            if (!clip.Bounds.Contains(region)) return false;
+        }
+        return true;
     }
 
-    private bool CheckTarget(ToolbarTargets captured, Func<string, bool>? confirm)
+    private bool NeedsConfirmation(ToolbarTargets targets, TargetCopy copy)
+    {
+        if (targets.SameScope) return false;
+        if (LocalTarget() is not { } label || label.Text != LocalText(label, copy) || !FullyShown(label)) return true;
+        if (pages.Active == pages.Objects && targets.Objects is { } browse)
+        {
+            var path = string.Join(" / ", new[] { browse.Database, browse.Schema }.Where(part => part != null));
+            if (objects.Content is not ObjectsPanel panel || !FullyShown(panel.Scope) ||
+                !panel.Scope.Text.StartsWith(path + " ", StringComparison.Ordinal)) return true;
+        }
+        if (copy.CatalogOnly)
+        {
+            // Omitting the shared profile is safe only while its identity is readable.
+            if (selected == null || !nodes.TryGetValue(selected.Profile.Id, out var node) ||
+                node.Header is not DockPanel header || !header.Children.OfType<TextBlock>().Any(name =>
+                    name.Text == selected.Profile.Name && FullyShown(name))) return true;
+        }
+        return drafts.TryGetValue(pages.Active, out var draft) && targets.Workspace is { } bound &&
+            (draft.Status.Text != TargetText(bound) || !FullyShown(draft.Status));
+    }
+
+    private Func<string, bool> TargetConfirmation(string action) =>
+        text => MessageBox.Show(this, text, Text(action), MessageBoxButton.OKCancel,
+            MessageBoxImage.Question, MessageBoxResult.Cancel) == MessageBoxResult.OK;
+
+    private bool CheckTarget(ToolbarTargets captured, Func<string, bool> confirm)
     {
         if (closing || editing || offline) return false;
-        if (captured.Available && captured == displayedTargets)
+        var shown = displayedTargets;
+        if (captured.Available && captured == shown)
         {
-            if (confirm == null) return true;
-            if (!confirm(CommandTarget.Text)) return false;
-            if (!closing && !editing && !offline && captured == CaptureToolbarTargets()) return true;
+            var copy = TargetDescription(captured);
+            if (!NeedsConfirmation(captured, copy)) return true;
+            if (!confirm(copy.Details) || closing || editing || offline) return false;
+            if (ReferenceEquals(shown, displayedTargets) && captured == CaptureToolbarTargets() &&
+                copy == TargetDescription(captured)) return true;
         }
         UpdateToolbar();
-        if (displayedTargets is { Available: true })
-            ShowTargetHint(Text("object_tree.target_unavailable") + " · " + CommandTarget.Text, true);
+        if (displayedTargets is { Available: true } current)
+        {
+            var copy = TargetDescription(current);
+            var warning = Text("object_tree.target_unavailable");
+            ShowTargetHint(copy with
+            {
+                Local = copy.Local.Length == 0 ? warning : warning + " · " + copy.Local,
+                Details = warning + "\n" + copy.Details
+            });
+        }
         return false;
     }
 }

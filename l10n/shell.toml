@@ -456,6 +456,18 @@ en = "Target"
 status = "done"
 
 [[entry]]
+key = "shell.target_objects"
+zh = "Objects · {target}"
+en = "Objects · {target}"
+status = "done"
+
+[[entry]]
+key = "shell.target_new_query_uses"
+zh = "新建查询使用 {database}"
+en = "New queries use {database}"
+status = "done"
+
+[[entry]]
 key = "shell.target_unbound"
 zh = "新建查询将不绑定连接。"
 en = "New queries will open without a connection."

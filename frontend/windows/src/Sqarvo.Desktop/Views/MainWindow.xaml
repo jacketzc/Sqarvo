@@ -254,9 +254,6 @@
                 <views:LayoutCommands x:Name="LayoutButtons" Grid.Column="1" VerticalAlignment="Center"/>
             </Grid>
         </Border>
-        <TextBlock x:Name="CommandTarget" DockPanel.Dock="Top" TextTrimming="CharacterEllipsis"
-                   Padding="{DynamicResource toolbar_padding_h_horizontal}"
-                   AutomationProperties.LiveSetting="Polite" AutomationProperties.AutomationId="shell.toolbar.target"/>
         <StatusBar DockPanel.Dock="Bottom" MinHeight="{DynamicResource status_height}" Background="{DynamicResource display.surface}"
                    Padding="{DynamicResource toolbar_padding_h_horizontal}" BorderThickness="0,1,0,0"
                    BorderBrush="{DynamicResource display.border}" Foreground="{DynamicResource display.muted}"

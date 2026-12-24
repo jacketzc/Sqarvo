@@ -44,10 +44,11 @@ public partial class MainWindow
         UpdateToolbar();
     }
 
-    private Task RequestCategoryAsync(MetadataKind kind, Func<string, bool>? confirm)
+    private Task RequestCategoryAsync(MetadataKind kind, Func<string, bool> confirm)
     {
         var targets = CaptureToolbarTargets();
-        if (targets.Browser is not { } browser || targets.Objects == null || !CheckTarget(targets, confirm))
+        if (targets.Browser is not { } browser || targets.Objects == null ||
+            !browser.AvailableKinds.Contains(kind) || !CheckTarget(targets, confirm))
             return Task.CompletedTask;
         return browser.ActivateKindAsync(kind);
     }

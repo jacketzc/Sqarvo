@@ -123,13 +123,33 @@ internal static class ShellChecks
             !window.InputBindings.OfType<KeyBinding>().Any(key => key.Key == Key.T &&
                 key.Modifiers == ModifierKeys.Control && key.Command == add.Command))
             throw new InvalidOperationException("Shared new draft command");
-        var hint = (TextBlock)window.FindName("CommandTarget");
+        if (window.FindName("CommandTarget") != null)
+            throw new InvalidOperationException("Unexpected global target row");
         var pages = (TabWorkspace)type.GetField("pages", flags)!.GetValue(window)!;
+        var request = type.GetMethod("RequestDraft", flags)!;
+        Task Category(MetadataKind kind, Func<string, bool> confirm) =>
+            (Task)type.GetMethod("RequestCategoryAsync", flags)!.Invoke(window, [kind, confirm])!;
+        // Only inspect the active page. Neither a hidden Objects page nor a tooltip is a visible reminder.
+        TextBlock LocalHint()
+        {
+            var content = (FrameworkElement)tabs.Items.OfType<TabItem>().Single(tab => tab.Tag == pages.Active).Content;
+            if (content is TextBlock empty) return empty;
+            if (pages.Active == pages.Objects) return (TextBlock)content.FindName("TargetHint");
+            return ((DockPanel)content).Children.OfType<DockPanel>()
+                .SelectMany(bar => bar.Children.OfType<TextBlock>())
+                .Single(label => AutomationProperties.GetAutomationId(label) == "shell.toolbar.target");
+        }
         void CheckHint(bool visible, params string[] parts)
         {
-            if (hint.Visibility != (visible ? Visibility.Visible : Visibility.Collapsed) ||
-                visible && (parts.Any(part => !hint.Text.Contains(part)) || !Equals(hint.ToolTip, hint.Text) ||
-                AutomationProperties.GetHelpText(hint) != hint.Text || AutomationProperties.GetName(hint).Length == 0))
+            var hint = LocalHint();
+            var path = tabs.SelectedIndex == 0 &&
+                ((FrameworkElement)((TabItem)tabs.SelectedItem).Content).FindName("Scope") is TextBlock scope
+                ? scope.Text : "";
+            if (AutomationProperties.GetAutomationId(hint) != "shell.toolbar.target" ||
+                visible != (hint.Visibility == Visibility.Visible && hint.Text.Length != 0) ||
+                !visible && (hint.Text.Length != 0 || Help(hint).Length != 0) ||
+                visible && (parts.Any(part => !(path + " " + hint.Text).Contains(part)) ||
+                AutomationProperties.GetName(hint).Length == 0 || Help(hint, parts).Length == 0))
                 throw new InvalidOperationException($"Target reminder: expected visible={visible}, {string.Join(", ", parts)}");
         }
         static string Help(FrameworkElement element, params string[] parts)
@@ -149,8 +169,10 @@ internal static class ShellChecks
         }
         CheckHint(true, display.Text("shell.target_unbound"));
         QueryHelp(display.Text("shell.target_unbound"));
-        type.GetMethod("AddDraft", flags)!.Invoke(window, null);
+        await Category(MetadataKind.View, _ => throw new InvalidOperationException("Disabled category prompted"));
+        request.Invoke(window, [(Func<string, bool>)(text => text.Contains(display.Text("shell.target_unbound")))]);
         var draft = (TabItem)tabs.SelectedItem;
+        CheckHint(true, display.Text("shell.target_unbound"));
         var drafts = (System.Collections.IDictionary)type.GetField("drafts", flags)!.GetValue(window)!;
         var entry = drafts[draft.Tag]!;
         var editor = (ISqlEditor)entry.GetType().GetProperty("Buffer", flags)!.GetValue(entry)!;
@@ -350,7 +372,7 @@ internal static class ShellChecks
         bool Allowed()
         {
             var snapshot = type.GetMethod("CaptureToolbarTargets", flags)!.Invoke(window, null);
-            return (bool)type.GetMethod("CheckTarget", flags)!.Invoke(window, [snapshot, null])!;
+            return (bool)type.GetMethod("CheckTarget", flags)!.Invoke(window, [snapshot, (Func<string, bool>)(_ => true)])!;
         }
         void CheckBlocked(string source, string label)
         {
@@ -396,6 +418,17 @@ internal static class ShellChecks
         tabs.SelectedItem = draft;
         CheckHint(true, twin.Profile.Name, twin.Profile.Id, "main");
         QueryHelp(twin.Profile.Id, "main");
+        var binding = (TextBlock)entry.GetType().GetProperty("Status", flags)!.GetValue(entry)!;
+        if (!binding.Text.Contains(bound.Profile.Id) || binding.Text.Contains(twin.Profile.Id))
+            throw new InvalidOperationException("Active binding lost its identity alongside a duplicate name");
+        bool distinguished = false;
+        request.Invoke(window, [(Func<string, bool>)(prompt =>
+        {
+            distinguished = prompt.Contains(twin.Profile.Id) && prompt.Contains(bound.Profile.Id);
+            return false;
+        })]);
+        if (!distinguished || pages.Active != model)
+            throw new InvalidOperationException("Same-name draft and query targets must be distinguishable");
         Retire(twin);
 
         // object_tree, objects_page.scope, inspector.header, inspector.empty, shell.toolbar.target.
@@ -591,6 +624,65 @@ internal static class ShellChecks
             Retire(owner);
         }
         Console.WriteLine("PASS superseded page loss, temporary failure on replacement page and reconnect isolation");
+        // objects_page.toolbar, shell.toolbar.target. A single-profile catalog change only needs
+        // the query catalog alongside the real path. Detached controls cannot prove disclosure.
+        var single = Synthetic("Unique connection " + new string('A', 80), "fixture", "mysql", "catalog0", nested);
+        await Browse(single);
+        var choices = NavigationTree().Items.OfType<TreeViewItem>().ToArray();
+        choices[0].IsSelected = true;
+        await Category(MetadataKind.View, _ => throw new InvalidOperationException("Equivalent target prompted"));
+        var singleView = (BrowserView)BrowserPart(single, "View");
+        if (singleView.ActiveKind != MetadataKind.View) throw new InvalidOperationException("Equivalent dispatch");
+        choices[1].IsSelected = true;
+        var local = LocalHint();
+        var pathLabel = (TextBlock)singleView.Objects.FindName("Scope");
+        CheckHint(true, "catalog1", "catalog0");
+        display.SetLanguage("zh");
+        CheckHint(true, "catalog1", "catalog0");
+        if (local.Text != display.Text("shell.target_new_query_uses").Replace("{database}", "catalog0"))
+            throw new InvalidOperationException("Localized catalog reminder");
+        QueryHelp(single.Profile.Name, "catalog0");
+        display.SetLanguage("en");
+        if (!pathLabel.Text.Contains("catalog1") || pathLabel.Text.Contains("catalog0") ||
+            !local.Text.Contains("catalog0") || local.Text.Contains("catalog1") || local.Text.Contains(single.Profile.Name))
+            throw new InvalidOperationException("Repeated or misattributed catalog");
+        var narrow = display.MinimumWorkArea("compact");
+        local.MaxWidth = 0;
+        singleView.Objects.Measure(narrow);
+        singleView.Objects.Arrange(new Rect(narrow));
+        var prompts = 0;
+        bool VerifyPrompt(string prompt, bool accept)
+        {
+            if (!prompt.Contains("catalog0") || !prompt.Contains("catalog1") || !prompt.Contains(single.Profile.Name) ||
+                prompt.Contains("stale caption"))
+                throw new InvalidOperationException("Incomplete target disclosure");
+            prompts++;
+            return accept;
+        }
+        var countBefore = pages.Pages.Count;
+        request.Invoke(window, [(Func<string, bool>)(text => VerifyPrompt(text, false))]);
+        local.ClearValue(FrameworkElement.MaxWidthProperty);
+        local.Visibility = Visibility.Collapsed;
+        local.Text = "stale caption";
+        await Category(MetadataKind.View, text => VerifyPrompt(text, false));
+        if (prompts != 2 || pages.Pages.Count != countBefore)
+            throw new InvalidOperationException("Missing confirmation for clipped or hidden target");
+        Refresh();
+        await Category(MetadataKind.View, text => VerifyPrompt(text, true));
+        if (prompts != 3 || !choices[1].IsSelected || singleView.ActiveKind != MetadataKind.View ||
+            !pathLabel.Text.Contains("catalog1") || !QueryHelp("catalog0").Contains(single.Profile.Name))
+            throw new InvalidOperationException("Confirmed category used the query scope");
+        request.Invoke(window, [(Func<string, bool>)(text =>
+        {
+            VerifyPrompt(text, true);
+            typeof(BrowserView).GetMethod("ReportSessionLost", flags)!.Invoke(singleView, null);
+            return true;
+        })]);
+        if (prompts != 4 || pages.Pages.Count != countBefore)
+            throw new InvalidOperationException("Lost session accepted during confirmation");
+        CheckBlocked("Lost during confirmation", single.Profile.Name);
+        Retire(single);
+        Console.WriteLine("PASS local catalog hint, shared confirmation, equivalent dispatch and session loss during confirmation");
         var server = Synthetic(bound.Profile.Name, "fixture", "mysql", "catalog0", nested);
         await Browse(server);
         var catalogs = NavigationTree().Items.OfType<TreeViewItem>().ToArray();
@@ -604,7 +696,6 @@ internal static class ShellChecks
             pages.CaptureTarget().Target?.Database != null)
             throw new InvalidOperationException("Objects catalog leaked into query target");
         int before = pages.Pages.Count;
-        var request = type.GetMethod("RequestDraft", flags)!;
         bool prompted = false;
         Func<string, bool> cancel = prompt =>
         {
@@ -616,7 +707,7 @@ internal static class ShellChecks
             throw new InvalidOperationException("Cancelled confirmation opened a draft");
         var browser = (BrowserView)BrowserPart(server, "View");
         prompted = false;
-        await (Task)type.GetMethod("RequestCategoryAsync", flags)!.Invoke(window, [MetadataKind.View, cancel])!;
+        await Category(MetadataKind.View, cancel);
         if (!prompted || browser.ActiveKind != MetadataKind.Table || !catalogs[1].IsSelected)
             throw new InvalidOperationException("Cancelled category confirmation changed Objects");
         Func<string, bool> changed = prompt =>
@@ -628,6 +719,17 @@ internal static class ShellChecks
         request.Invoke(window, [changed]);
         if (pages.Pages.Count != before || !catalogs[0].IsSelected)
             throw new InvalidOperationException("Scope changed during confirmation");
+        CheckHint(true, display.Text("object_tree.target_unavailable"));
+        // A changed scope cannot be authorized by restoring its original name before returning.
+        catalogs[1].IsSelected = true;
+        await Category(MetadataKind.View, prompt =>
+        {
+            catalogs[0].IsSelected = true;
+            catalogs[1].IsSelected = true;
+            return true;
+        });
+        if (browser.ActiveKind != MetadataKind.Table)
+            throw new InvalidOperationException("Reused confirmation after switching away and back");
         CheckHint(true, display.Text("object_tree.target_unavailable"));
         // object_tree.tree: losing a selected catalog during projection never selects the profile default.
         catalogs[1].IsSelected = true;
@@ -708,7 +810,8 @@ internal static class ShellChecks
         if (QueryHelp("Schemas", "catalog0").Contains("public"))
             throw new InvalidOperationException("Unknown query schema was inferred from Objects");
         fixture.ChildGate = Task.FromException(LostSession());
-        Command("shell.toolbar.views").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        await Category(MetadataKind.View, text => text.Contains("public") &&
+            text.Contains(display.Text("shell.target_schema_unspecified")));
         for (int n = 0; n < 100 && Command("shell.toolbar.views").IsEnabled; n++) await Task.Delay(10);
         CheckHint(true, "Target unavailable", "Schemas");
         if (Command("shell.toolbar.tables").IsEnabled)
