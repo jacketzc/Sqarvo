@@ -529,7 +529,7 @@ evidence = "test_14_inspector_no_cache.py::test_phase4_info_detail_and_ddl_snaps
 [[component]]
 id = "inspector.object.info.columns.row"
 parent = "inspector.object.info.columns"
-platform_notes.windows = "虚拟化列表中整行按钮显示字段名与右对齐的原始类型，省略时可由提示及可访问名称读取全文。Windows MetadataReader 暂未提供主键元数据，不猜测主键。"
+platform_notes.windows = "虚拟化列表中整行按钮显示字段名与右对齐的类型。优先保留原名，空白时使用逻辑类型，未知类型随语言切换。详情、提示及可访问名称采用相同规则。Windows MetadataReader 暂未提供主键元数据，不猜测主键。"
 display_name = "字段入口"
 kind = "control"
 status = "active"
