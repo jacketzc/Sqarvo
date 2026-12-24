@@ -23,6 +23,8 @@ internal sealed class Host : CallInvoker
 {
     private static readonly MetadataObject Table = new("fixture", "main", "", "t", MetadataKind.Table);
     private static readonly MetadataObject Other = Table with { Catalog = "temp" };
+    private static readonly string LongColumn = "parcel_" + new string('x', 180);
+    private static readonly string LongType = "DECIMAL(38, 12) " + new string('a', 100);
     private const string Raw = "CREATE TABLE t(id INT,x TEXT)";
     private readonly TaskCompletionSource<object> late = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource started = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -186,8 +188,18 @@ internal sealed class Host : CallInvoker
             Header("connection") == null && Header("type") == "Table", "identity without alias");
         Require(more.Visibility == Visibility.Visible && AutomationProperties.GetName(more) == display.Text("inspector.more")
             && (string)refresh.Header == display.Text("inspector.refresh"), "refresh in More");
-        Require(fields.IsExpanded && ((Expander)view.FindName("Basic")).IsExpanded &&
-            (string)fields.Tag == "2", "initial groups and count");
+        // inspector.object.info, inspector.field. A reference and a column count are not table facts.
+        void NoBasicFacts()
+        {
+            Require(!Descendants<Expander>(view).Any(group => group.Visibility == Visibility.Visible &&
+                    Equals(group.Header, display.Text("inspector.section_basic"))) &&
+                !Descendants<TextBox>(view).Any(box => AutomationProperties.GetLabeledBy(box) is TextBlock label &&
+                    (label.Text == display.Text("inspector.fact_driver") ||
+                     label.Text == display.Text("inspector.fact_loaded_rows"))),
+                "omit the entire basic group without object facts");
+        }
+        NoBasicFacts();
+        Require(fields.IsExpanded && (string)fields.Tag == "2", "initial fields and count");
         fields.ApplyTemplate();
         var toggle = (System.Windows.Controls.Primitives.ToggleButton)fields.Template.FindName("HeaderSite", fields);
         toggle.SetCurrentValue(System.Windows.Controls.Primitives.ToggleButton.IsCheckedProperty, false);
@@ -202,6 +214,24 @@ internal sealed class Host : CallInvoker
         view.ConnectionName = "Fixture_alias";
         Require(Header("connection") == "Fixture_alias" && pages.Visibility == Visibility.Collapsed &&
             ((FrameworkElement)view.FindName("ColumnDetail")).Visibility == Visibility.Visible, "late alias in detail");
+        Require(calls == before, "opening detail uses the loaded columns");
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        InspectionGate = gate.Task;
+        var identity = Find(view, "inspector.header");
+        var detail = (ScrollViewer)view.FindName("Detail");
+        var nameBox = Descendants<TextBox>(detail).Single(box => box.Text == "id");
+        nameBox.SelectAll();
+        refresh.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+        while (calls == before) await Task.Delay(5, token);
+        Require(pages.Visibility == Visibility.Collapsed && nameBox.SelectedText == "id" &&
+            Descendants<TextBox>(detail).Contains(nameBox), "pending refresh keeps the field detail active");
+        InspectionGate = null;
+        gate.SetResult();
+        while (rows.Items.Count != 2) await Task.Delay(5, token);
+        Require(ReferenceEquals(identity, Find(view, "inspector.header")) && pages.Visibility == Visibility.Collapsed &&
+            Descendants<TextBox>(detail).Contains(nameBox) && nameBox.SelectedText == "id" && calls == before + 1,
+            "unchanged field refresh preserves identity and selected text");
+        before = calls;
         ((Button)Find(view, "inspector.column.back")!).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         Require(pages.Visibility == Visibility.Visible && calls == before, "detail round trip without reads");
         display.SetLanguage("zh");
@@ -209,15 +239,21 @@ internal sealed class Host : CallInvoker
         Require(Header("type") == display.Text("object_tree.kind_table"), "localized identity");
         Require((string)refresh.Header == display.Text("inspector.refresh"), "localized refresh");
         display.SetLanguage("en");
+        identity = Find(view, "inspector.header");
         refresh.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
         while (rows.Items.Count != 2) await Task.Delay(5, token);
-        Require(calls == before + 1 && Header("connection") == "Fixture_alias", "refresh exactly once");
+        Require(calls == before + 1 && Header("connection") == "Fixture_alias" &&
+            ReferenceEquals(identity, Find(view, "inspector.header")), "refresh exactly once without replacing identity");
         var longName = new string('t', 200);
         view.Select(Other with { Schema = "other_schema", Name = longName }, true);
         while (rows.Items.Count != 2) await Task.Delay(5, token);
         Require(Header("name") == longName && (string)Find(view, "inspector.header.name")!.ToolTip == longName &&
             Header("catalog") == Other.Catalog && Header("schema") == "other_schema" &&
             Header("connection") == "Fixture_alias", "preview namespace");
+        Require(AutomationProperties.GetHelpText(Find(view, "inspector.header")!) == "Fixture_alias / temp / other_schema",
+            "full preview path available to assistive technology");
+        Require(Equals(Find(view, "inspector.header.connection")!.ToolTip, "Fixture_alias / temp / other_schema"),
+            "full preview path in the connection tooltip");
         ((Button)view.FindName("Restore")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         while (rows.Items.Count != 2) await Task.Delay(5, token);
         Require(Header("catalog") == Table.Catalog && Header("schema") == null, "restored namespace");
@@ -267,6 +303,14 @@ internal sealed class Host : CallInvoker
         refresh.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
         var refreshed = await ReadyDefinition();
         refreshed.Select(0, 6);
+        view.Select(Other, true);
+        while (rows.Items.Count != 2) await Task.Delay(5, token);
+        Require(Find(view, "inspector.pane_switch.info") is RadioButton { IsChecked: true } &&
+            Header("catalog") == Other.Catalog, "preview starts on its own info page");
+        ((Button)Find(view, "inspector.header.restore")!).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        await ReadyDefinition();
+        Require(Find(view, "inspector.pane_switch.ddl") is RadioButton { IsChecked: true } &&
+            Header("catalog") == Table.Catalog, "restoring the original target remembers DDL");
         view.Select(Table with { Name = "t_first" });
         while (rows.Items.Count != 2) await Task.Delay(5, token);
         OpenDefinition();
@@ -344,6 +388,7 @@ internal sealed class Host : CallInvoker
         while (calls == before) await Task.Delay(5, token);
         Require(status.Text == display.Text("inspector.info_loading") && fields.Visibility == Visibility.Collapsed &&
             fields.Tag == null, "loading is not a known empty field list");
+        NoBasicFacts();
         view.Select(temp);
         InspectionGate = null;
         pending.SetResult();
@@ -352,6 +397,7 @@ internal sealed class Host : CallInvoker
         Require(Header("name") == "temp", "late field response cannot replace a catalog");
         view.Select(Table with { Name = "empty_fields", Kind = MetadataKind.View });
         while (fields.Tag == null) await Task.Delay(5, token);
+        NoBasicFacts();
         Require((string)fields.Header == display.Text("inspector.section_output_columns") && (string)fields.Tag == "0" &&
             rows.Items.Count == 0 && fields.Visibility == Visibility.Visible &&
             view.FindName("EmptyFields") is TextBlock { Visibility: Visibility.Visible } empty &&
@@ -361,6 +407,7 @@ internal sealed class Host : CallInvoker
         string Denied() => display.Text("data_page.err_permission_denied_head") + "（metadata.permission_denied）";
         Require(status.Text == Denied() && status.Visibility == Visibility.Visible &&
             fields.Visibility == Visibility.Collapsed && fields.Tag == null, "failed read has no count");
+        NoBasicFacts();
         display.SetLanguage("zh");
         await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
         Require(status.Text == Denied(), "localized failure with stable code only");
@@ -379,8 +426,9 @@ internal sealed class Host : CallInvoker
         while (rows.Items.Count != 2) await Task.Delay(5, token);
         Require(pages.Visibility == Visibility.Visible, "return without re-entering old field");
         Console.WriteLine("PASS inspector.object.info.columns: pending, late, empty, permission failure and recovery");
-        Console.WriteLine("PASS inspector: identity, alias, More refresh, column detail, preview and restore");
+        Console.WriteLine("PASS inspector: absent table/view facts, identity, alias, detail refresh, preview and restore");
         await CheckFieldTypes(view, display, rows, (Button)Find(view, "inspector.column.back")!, token);
+        await CheckLargeFieldList(view, display, rows, refresh, token);
         view.Select(Table);
         while (rows.Items.Count != 2) await Task.Delay(5, token);
     }
@@ -390,7 +438,7 @@ internal sealed class Host : CallInvoker
         CancellationToken token)
     {
         view.Select(Table with { Name = "field_types" });
-        while (rows.Items.Count != 5) await Task.Delay(5, token);
+        while (rows.Items.Count != 6) await Task.Delay(5, token);
         int before = calls;
         var detail = (ScrollViewer)view.FindName("Detail");
         var row = (Button)rows.ItemTemplate.LoadContent();
@@ -428,11 +476,63 @@ internal sealed class Host : CallInvoker
         }
         await Check("untyped", "binary");
         await Check("blank", "datetime");
+        await Check(LongColumn, LongType);
         await Check("unknown", null);
         await Check("unsupported", "unsupported");
         await Check("declared", " VaRcHaR(32) ");
         Require(calls == before, "field type and language changes reuse the original metadata");
-        Console.WriteLine("PASS inspector field types: blank, unknown en/zh/en, unsupported, verbatim, identity and no reread");
+        Console.WriteLine("PASS inspector field types: long name/type, blank, unknown en/zh/en, unsupported, verbatim and no reread");
+    }
+
+    // inspector.object.info.columns, inspector.object.info.columns.row, inspector.column, inspector.state.
+    private async Task CheckLargeFieldList(InspectorView view, DisplayService display, ListBox rows,
+        MenuItem refresh, CancellationToken token)
+    {
+        fieldCount = 512;
+        view.Select(Table with { Name = "many_fields" });
+        while (rows.Items.Count != fieldCount) await Task.Delay(5, token);
+        var size = (Size)view.FindResource("layout_reference_window");
+        async Task Layout()
+        {
+            view.Measure(size);
+            view.Arrange(new Rect(size));
+            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+        }
+        await Layout();
+        var containers = rows.ItemContainerGenerator;
+        var last = fieldCount - 1;
+        Require(containers.ContainerFromIndex(0) != null && containers.ContainerFromIndex(last) == null,
+            "long field list realizes only the visible range and cache");
+        var lastColumn = (MetadataColumn)rows.Items[last];
+        rows.ScrollIntoView(lastColumn);
+        while (containers.ContainerFromIndex(last) == null)
+        {
+            token.ThrowIfCancellationRequested();
+            await Layout();
+        }
+        var item = (ListBoxItem)containers.ContainerFromIndex(last);
+        Require(ReferenceEquals(item.DataContext, lastColumn), "scrolling realizes the requested field");
+        var row = (Button)rows.ItemTemplate.LoadContent();
+        row.DataContext = item.DataContext;
+        row.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        var detail = (ScrollViewer)view.FindName("Detail");
+        Require(Descendants<TextBox>(detail).Any(box => box.Text == lastColumn.Name), "last field detail");
+        InspectionGate = Task.FromException(new RpcException(new Status(StatusCode.Unavailable, "fixture")));
+        refresh.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+        var status = (TextBlock)Find(view, "inspector.state")!;
+        while (status.Text == display.Text("inspector.info_loading")) await Task.Delay(5, token);
+        InspectionGate = null;
+        Require(status.Text.Contains(display.Text("inspector.not_updated")) &&
+            status.Text.Contains(display.Text("data_page.err_unavailable_head")) &&
+            Descendants<TextBox>(detail).Any(box => box.Text == lastColumn.Name),
+            "failed detail refresh identifies the retained snapshot");
+        fieldCount--;
+        refresh.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+        while (rows.Items.Count != fieldCount) await Task.Delay(5, token);
+        Require(detail.Content == null && Find(view, "inspector.pane_switch")?.Visibility == Visibility.Visible &&
+            status.Text == display.Text("inspector.state_column_gone_head"),
+            "removed field clears detail and restores the refreshed parent");
+        Console.WriteLine("PASS inspector fields: incremental realization, scroll, failed refresh and removal on retry");
     }
 
     private async Task Check(MetadataReader reader)
@@ -511,6 +611,7 @@ internal sealed class Host : CallInvoker
     internal Task? ChildGate { get; set; }
     internal Task? InspectionGate { get; set; }
     internal string TableName { get; set; } = "t_first";
+    private int fieldCount;
 
     public override AsyncUnaryCall<TResponse> AsyncUnaryCall<TRequest, TResponse>(
         Method<TRequest, TResponse> method, string? host, CallOptions options, TRequest request)
@@ -576,6 +677,13 @@ internal sealed class Host : CallInvoker
                     value = await late.Task;
                 }
                 else if (columns.Object.Name == "empty_fields") value = new GetColumnsResponse();
+                else if (columns.Object.Name == "many_fields")
+                {
+                    var reply = new GetColumnsResponse();
+                    for (int i = 0; i < fieldCount; i++)
+                        reply.Columns.Add(new ColumnMeta { Name = "field_" + i, Type = new() { OriginalTypeName = "TEXT" } });
+                    value = reply;
+                }
                 else if (columns.Object.Name == "field_types") value = new GetColumnsResponse
                 {
                     Columns =
@@ -584,6 +692,7 @@ internal sealed class Host : CallInvoker
                         new ColumnMeta { Name = "blank", Type = new()
                             { Kind = ColumnTypeKind.ColumnTypeDatetime, OriginalTypeName = " \t " } },
                         new ColumnMeta { Name = "unknown", Type = new() },
+                        new ColumnMeta { Name = LongColumn, Type = new() { OriginalTypeName = LongType } },
                         new ColumnMeta { Name = "unsupported", Type = new() { Kind = ColumnTypeKind.ColumnTypeUnsupported } },
                         new ColumnMeta { Name = "declared", Type = new()
                             { Kind = ColumnTypeKind.ColumnTypeText, OriginalTypeName = " VaRcHaR(32) " } }

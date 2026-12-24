@@ -31,10 +31,12 @@ internal sealed class PropertiesPanel : Grid
 
     private void AddRow(string key, TextBox fact)
     {
+        AddInset();
         int index = RowDefinitions.Count;
         RowDefinitions.Add(new() { Height = GridLength.Auto });
         var label = new TextBlock { TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Top };
         label.SetResourceReference(TextBlock.ForegroundProperty, "display.secondary");
+        label.SetResourceReference(TextBlock.FontWeightProperty, "font_weight_ui_weight");
         label.SetResourceReference(TextBlock.TextProperty, key);
         SetRow(label, index);
         Children.Add(label);
@@ -50,9 +52,20 @@ internal sealed class PropertiesPanel : Grid
         fact.SetResourceReference(Control.ForegroundProperty, "display.foreground");
         fact.SetResourceReference(TextBox.CaretBrushProperty, "display.foreground");
         fact.SetResourceReference(Control.FontSizeProperty, "font_ui");
+        fact.SetResourceReference(Control.FontWeightProperty, "font_weight_ui_weight");
         SetRow(fact, index);
         SetColumn(fact, 2);
         Children.Add(fact);
+        AddInset();
+    }
+
+    private void AddInset()
+    {
+        var inset = new Border();
+        inset.SetResourceReference(HeightProperty, "gap_xxs");
+        SetRow(inset, RowDefinitions.Count);
+        RowDefinitions.Add(new() { Height = GridLength.Auto });
+        Children.Add(inset);
     }
 
     // Reformat the same observed count when the active language changes.

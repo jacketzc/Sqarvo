@@ -2,6 +2,7 @@ using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Data;
+using System.Windows.Input;
 using System.Windows.Threading;
 using Sqarvo.Infrastructure.Metadata;
 
@@ -11,13 +12,12 @@ namespace Sqarvo.Desktop.Inspection;
 public sealed partial class InspectorView : UserControl, IDisposable
 {
     private readonly InspectionSession session;
-    private readonly string driver;
     private bool requested = true;
     private bool disposed;
     private MetadataObject? displayed;
     private (int? Tables, int? Views, bool Complete)? catalogCounts;
     private string? connectionName;
-    private string? field;
+    private MetadataColumn? field;
     private DefinitionPane? pane;
 
     internal event Action SessionLost
@@ -30,7 +30,6 @@ public sealed partial class InspectorView : UserControl, IDisposable
     {
         ArgumentNullException.ThrowIfNull(reader);
         ArgumentException.ThrowIfNullOrWhiteSpace(driverId);
-        driver = driverId;
         session = new(reader, driverId);
         InitializeComponent();
         // A closed ContextMenu is outside the resource tree during live language changes.
@@ -105,125 +104,141 @@ public sealed partial class InspectorView : UserControl, IDisposable
 
     private void RefreshPage(object sender, RoutedEventArgs e) => _ = session.RefreshAsync();
     private void RestoreTarget(object sender, RoutedEventArgs e) => _ = session.RestoreAsync();
-    private void ChangePage(object sender, RoutedEventArgs e) => _ = session.SetPageAsync(sender == Ddl);
+    private void ChangePage(object sender, RoutedEventArgs e)
+    {
+        More.ContextMenu.IsOpen = false;
+        _ = session.SetPageAsync(sender == Ddl);
+    }
 
     private void Render()
     {
-        More.ContextMenu.IsOpen = false;
-        pane?.Dispose();
-        pane = null;
-        Definition.Content = null;
-        Rows.ItemsSource = null;
-        Fields.Tag = null;
-        Fields.Visibility = EmptyFields.Visibility = Visibility.Collapsed;
-        Facts.Content = null;
-        Detail.Content = null;
-        ColumnDetail.Visibility = Overview.Visibility = Visibility.Collapsed;
         var target = session.Target;
-        if (displayed != target || session.Ddl)
+        if (displayed != target)
         {
-            field = null;
+            More.ContextMenu.IsOpen = false;
+            displayed = target;
+            Identity.Content = target == null ? null : ObjectHeader(target, ConnectionName);
             catalogCounts = null;
             CatalogOverview.Content = null;
             CatalogOverview.IsExpanded = false;
             CatalogOverview.Visibility = Visibility.Collapsed;
-            Basic.IsExpanded = Fields.IsExpanded = true;
+            Fields.IsExpanded = true;
+            Fields.SetResourceReference(HeaderedContentControl.HeaderProperty,
+                target?.Kind == MetadataKind.Table ? "inspector.section_columns" : "inspector.section_output_columns");
+            SetField(null);
         }
-        displayed = target;
-        Identity.Content = target == null ? null : ObjectHeader(target, ConnectionName);
+        if (session.Ddl || session.ErrorCode == "session.not_found") SetField(null);
         PreviewBar.Visibility = Show(session.Preview);
         Restore.Visibility = Show(session.CanRestore);
         More.Visibility = Show(session.CanRead);
-        Pages.Visibility = Show(session.HasColumns);
         (session.Ddl ? Ddl : Info).IsChecked = true;
         SetStatus(session.Status, session.ErrorCode);
-        if (target == null || target.Kind is MetadataKind.Catalog or MetadataKind.Schema) return;
 
-        if (session.Ddl)
+        pane?.Dispose();
+        pane = null;
+        Definition.Content = null;
+        if (session.Definition is { } snapshot)
         {
-            if (session.Definition is { } snapshot)
+            pane = new(snapshot, () =>
             {
-                pane = new(snapshot, () =>
-                {
-                    if (Window.GetWindow(this) is { } owner) OpenSnapshot(owner);
-                });
-                Definition.Content = pane;
-            }
-            return;
+                if (Window.GetWindow(this) is { } owner) OpenSnapshot(owner);
+            });
+            Definition.Content = pane;
         }
 
-        Overview.Visibility = Visibility.Visible;
-        Facts.Content = new PropertiesPanel().Add("inspector.fact_driver", driver);
-        Fields.SetResourceReference(HeaderedContentControl.HeaderProperty,
-            target.Kind == MetadataKind.Table ? "inspector.section_columns" : "inspector.section_output_columns");
-        if (session.Columns is not { } result) return;
-        Fields.Visibility = Visibility.Visible;
-        Fields.Tag = result.Columns.Length.ToString();
-        Rows.Visibility = Show(!result.Columns.IsEmpty);
-        EmptyFields.Visibility = Show(result.Columns.IsEmpty);
-        Rows.ItemsSource = result.Columns;
-        if (field == null) return;
-        var selected = result.Columns.FirstOrDefault(column => column.Name == field);
-        if (selected != null) ShowColumn(selected);
-        else
+        // An object reference has neither a comment nor a count of loaded data rows.
+        // Only a successful column read contributes an overview group and its count.
+        var result = session.Columns;
+        Fields.Visibility = Show(result != null);
+        Fields.Tag = result?.Columns.Length.ToString();
+        Rows.Visibility = Show(result is { Columns.IsEmpty: false });
+        if (result is { Columns.IsEmpty: true }) Fields.ClearValue(PaddingProperty);
+        EmptyFields.Visibility = Show(result is { Columns.IsEmpty: true });
+        Rows.ItemsSource = result?.Columns;
+        if (result != null && field != null)
         {
-            field = null;
-            SetStatus("inspector.state_column_gone_head");
+            var selected = result.Columns.FirstOrDefault(column => column.Name == field.Name);
+            SetField(selected);
+            if (selected == null) SetStatus("inspector.state_column_gone_head");
         }
+        ShowCurrentPage();
     }
 
     private void SetStatus(string? key, string? code = null)
     {
         Status.Visibility = Show(key != null);
         Status.ClearValue(TagProperty);
-        if (key == null) Status.ClearValue(TextBlock.TextProperty);
-        else if (code == null) Status.SetResourceReference(TextBlock.TextProperty, key);
-        else
+        Detail.ClearValue(AutomationProperties.HelpTextProperty);
+        if (key == null)
         {
-            Status.SetResourceReference(TagProperty, key);
-            Status.SetBinding(TextBlock.TextProperty, new Binding(nameof(Tag))
-            {
-                Source = Status, StringFormat = "{0}（" + code + "）"
-            });
+            Status.ClearValue(TextBlock.TextProperty);
+            return;
         }
+        Status.SetResourceReference(TagProperty, key);
+        var message = new MultiBinding { StringFormat = code == null ? "{0}" : "{0}（" + code + "）" };
+        message.Bindings.Add(new Binding(nameof(Tag)) { Source = Status });
+        if (field != null && key != "inspector.info_loading" && session.Columns == null)
+        {
+            Detail.SetResourceReference(AutomationProperties.HelpTextProperty, "inspector.not_updated");
+            message.Bindings.Add(new Binding { Source = Detail, Path = new PropertyPath(AutomationProperties.HelpTextProperty) });
+            message.StringFormat = "{1} " + message.StringFormat;
+        }
+        Status.SetBinding(TextBlock.TextProperty, message);
+    }
+
+    // The native scrollbar occupies part of the list, but not the expander header.
+    // Match the viewport without narrowing the header's hit target.
+    private void AlignFieldHeader(object sender, ScrollChangedEventArgs e)
+    {
+        if (Rows.HasItems && e.OriginalSource is ScrollViewer viewer && e.ViewportWidth > 0)
+            Fields.Padding = new Thickness(0, 0, Math.Max(0, viewer.ActualWidth - e.ViewportWidth), 0);
     }
 
     private void EnterColumn(object sender, RoutedEventArgs e)
     {
         if (sender is Button { DataContext: MetadataColumn column } &&
             session.Columns is { } current && current.Columns.Any(item => ReferenceEquals(item, column)))
-            ShowColumn(column);
+        {
+            More.ContextMenu.IsOpen = false;
+            SetField(column);
+            ShowCurrentPage();
+            Detail.ScrollToHome();
+            Back.Focus();
+        }
     }
 
-    private void ShowColumn(MetadataColumn column)
+    private void SetField(MetadataColumn? column)
     {
-        More.ContextMenu.IsOpen = false;
-        Pages.Visibility = Visibility.Collapsed;
-        field = column.Name;
-        Overview.Visibility = Visibility.Collapsed;
-        ColumnDetail.Visibility = Visibility.Visible;
-        Detail.Content = PropertiesPanel.Column(column);
-        Detail.ScrollToHome();
-        Detail.Focus();
+        // A refresh of the same field must not replace selected text or take keyboard focus.
+        if (field == column) return;
+        field = column;
+        Detail.Content = column == null ? null : PropertiesPanel.Column(column);
+    }
+
+    private void ShowCurrentPage()
+    {
+        Pages.Visibility = Show(session.HasColumns && field == null);
+        Overview.Visibility = Show(session.HasColumns && !session.Ddl && field == null);
+        ColumnDetail.Visibility = Show(field != null);
     }
 
     private void BackToObject(object sender, RoutedEventArgs e)
     {
         More.ContextMenu.IsOpen = false;
-        Pages.Visibility = Show(session.HasColumns);
-        var name = field;
-        field = null;
-        Detail.Content = null;
-        ColumnDetail.Visibility = Visibility.Collapsed;
-        Overview.Visibility = Visibility.Visible;
+        var name = field?.Name;
+        SetField(null);
+        ShowCurrentPage();
+        SetStatus(session.Status, session.ErrorCode);
         var result = session.Columns;
         if (result?.Columns.FirstOrDefault(column => column.Name == name) is not { } row) return;
+        var focus = Keyboard.FocusedElement;
         Rows.ScrollIntoView(row);
         Dispatcher.InvokeAsync(() =>
         {
             if (!disposed && field == null && session.Columns == result && Rows.IsVisible &&
+                Keyboard.FocusedElement == focus &&
                 Rows.ItemContainerGenerator.ContainerFromItem(row) is ListBoxItem item)
-                item.Focus();
+                item.MoveFocus(new(FocusNavigationDirection.First));
         }, DispatcherPriority.Loaded);
     }
 
@@ -232,6 +247,9 @@ public sealed partial class InspectorView : UserControl, IDisposable
         var root = new StackPanel();
         AutomationProperties.SetAutomationId(root, "inspector.header");
         root.SetResourceReference(AutomationProperties.NameProperty, "inspector.identity");
+        root.SetResourceReference(TextBlock.FontSizeProperty, "font_ui");
+        root.SetResourceReference(TextBlock.FontWeightProperty, "font_weight_ui_weight");
+        Gap("gap_xs");
         string kind = target.Kind == MetadataKind.MaterializedView ? "materialized_view" :
             target.Kind.ToString().ToLowerInvariant();
         var title = new DockPanel();
@@ -244,14 +262,18 @@ public sealed partial class InspectorView : UserControl, IDisposable
                 MetadataKind.Procedure => "object.function",
                 _ => "object." + kind
             });
+            icon.SetResourceReference(WidthProperty, "icon_box");
+            icon.SetResourceReference(HeightProperty, "icon_box");
             icon.SetResourceReference(MarginProperty, "gap_sm_end");
             title.Children.Add(icon);
         }
         var name = Line(target.Name, "name");
-        name.SetResourceReference(FontWeightProperty, "font_weight_title_weight");
+        name.VerticalAlignment = VerticalAlignment.Center;
+        name.SetResourceReference(FontWeightProperty, "font_weight_cell_weight");
         name.SetResourceReference(FontSizeProperty, "font_inspector_identity");
         title.Children.Add(name);
         root.Children.Add(title);
+        Gap("gap_xxs");
         var subtitle = new DockPanel();
         subtitle.SetResourceReference(TextBlock.ForegroundProperty, "display.secondary");
         var type = new TextBlock { TextTrimming = TextTrimming.CharacterEllipsis };
@@ -260,26 +282,29 @@ public sealed partial class InspectorView : UserControl, IDisposable
         type.SetResourceReference(AutomationProperties.NameProperty, "object_tree.kind_" + kind);
         type.SetResourceReference(ToolTipProperty, "object_tree.kind_" + kind);
         subtitle.Children.Add(type);
-        var hasCatalog = target.Kind != MetadataKind.Catalog && target.Catalog.Length > 0;
-        var hasSchema = target.Kind != MetadataKind.Schema && target.Schema.Length > 0 && target.Schema != target.Catalog;
+        var hasCatalog = target.Kind != MetadataKind.Catalog && !string.IsNullOrWhiteSpace(target.Catalog);
+        var hasSchema = target.Kind != MetadataKind.Schema && !string.IsNullOrWhiteSpace(target.Schema) && target.Schema != target.Catalog;
+        var fullPath = string.Join(" / ", new[] { connectionName, hasCatalog ? target.Catalog : null,
+            hasSchema ? target.Schema : null }.Where(part => !string.IsNullOrWhiteSpace(part)));
+        AutomationProperties.SetHelpText(root, fullPath);
         if (hasCatalog || hasSchema)
         {
             subtitle.Children.Add(new TextBlock { Text = " · " });
             if (hasCatalog && hasSchema)
             {
                 // Bound both names independently so a long catalog cannot push the schema out.
-                var path = new Grid { HorizontalAlignment = HorizontalAlignment.Left, ToolTip = target.Catalog + "." + target.Schema };
+                var path = new Grid { HorizontalAlignment = HorizontalAlignment.Left, ToolTip = fullPath };
                 path.ColumnDefinitions.Add(new());
                 path.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
                 path.ColumnDefinitions.Add(new());
                 var catalog = Line(target.Catalog, "catalog");
                 catalog.TextAlignment = TextAlignment.Right;
-                var dot = new TextBlock { Text = "." };
+                var separator = new TextBlock { Text = " / " };
                 var schema = Line(target.Schema, "schema");
-                Grid.SetColumn(dot, 1);
+                Grid.SetColumn(separator, 1);
                 Grid.SetColumn(schema, 2);
                 path.Children.Add(catalog);
-                path.Children.Add(dot);
+                path.Children.Add(separator);
                 path.Children.Add(schema);
                 subtitle.Children.Add(path);
             }
@@ -289,11 +314,22 @@ public sealed partial class InspectorView : UserControl, IDisposable
         root.Children.Add(subtitle);
         if (!string.IsNullOrWhiteSpace(connectionName))
         {
+            Gap("gap_xxs");
             var connection = Line(connectionName, "connection");
+            connection.ToolTip = fullPath;
+            AutomationProperties.SetHelpText(connection, fullPath);
             connection.SetResourceReference(TextBlock.ForegroundProperty, "display.secondary");
             root.Children.Add(connection);
         }
+        Gap("gap_xs");
         return root;
+
+        void Gap(string metric)
+        {
+            var space = new Border();
+            space.SetResourceReference(HeightProperty, metric);
+            root.Children.Add(space);
+        }
 
         static TextBlock Line(string value, string id)
         {
