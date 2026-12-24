@@ -31,8 +31,11 @@ bool applied = display.TrySetTier("comfortable"); // compact、comfortable、lar
   `display.language` 为可绑定到根元素 Language 的 XmlLanguage。
 - 度量如 `font_ui`、`min_window_width`、`icon_button_height` 是 Double，
   `gap_sm_all` 是 Thickness，`layout_reference_window` 是 Size，`tier.id` 是字符串。
-  `display.foreground`、`display.background`、`display.disabled`、`display.accent`、
+  `display.foreground`、`display.background`、`display.disabled`、
   `display.border` 为 Fluent / 系统 Brush，`display.highContrast` 为 Boolean。
+- 主操作使用 `brand.primary`，当前对象种类使用 `display.accent` 与 `brand.onMid`，
+  树选择使用 `brand.hover`，活动标签、布局和面板切换使用中性 `brand.pane`。
+  高对比度优先系统资源。SQL 语义画刷由生成器读取原项目的深浅色方案。
 - 图标用原始语义键绑定 Content，每次查找生成独立元素。图文按钮的图标槽可用
   `Content="{DynamicResource action.new_query}"`，父按钮的 AutomationProperties.Name
   和 ToolTip 分别绑定共享名称和提示。纯图标按钮可调用

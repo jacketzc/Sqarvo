@@ -765,6 +765,7 @@ evidence = "tests/ui/linux/test_04_tree.py::test_navigation_pointer_and_filter�
 
 [[component]]
 id = "object_tree.header.more"
+platform_notes.windows = "WPF 标题栏更多菜单复用清除树选择命令，提供重新读取已保存连接的入口。远程搜索未接入。"
 parent = "object_tree.header"
 display_name = "导航更多菜单"
 kind = "control"

@@ -345,6 +345,11 @@ public sealed partial class BrowserView
         if (levels.TryGetValue(owner, out var page)) RenderNote(owner, page);
     }
 
+    internal void ClearTreeSelection()
+    {
+        if (tree.SelectedItem is TreeViewItem row) row.IsSelected = false;
+    }
+
     private void ReleaseTree(ItemsControl owner)
     {
         if (levels.Remove(owner, out var page)) page.Dispose();

@@ -236,6 +236,7 @@ evidence = "test_18_unbound_query.py：win.new-tab 共用入口及未绑定可�
 
 [[component]]
 id = "shell.menu.clear_selection"
+platform_notes.windows = "WPF 的视图菜单和连接标题菜单均清除当前连接行及对象树选择。保留当前标签与 Objects 范围。"
 parent = "shell.menu"
 display_name = "视图 → 清除选择"
 kind = "item"

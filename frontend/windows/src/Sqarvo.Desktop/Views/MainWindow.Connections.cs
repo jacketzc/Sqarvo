@@ -9,6 +9,8 @@ namespace Sqarvo.Desktop.Views;
 public partial class MainWindow
 {
     private readonly TreeView connections = new();
+    private readonly Button navigationMore = ActionButton("object_tree.header.more", "object_tree.more", "tree.more");
+    private readonly Button collapseAll = ActionButton("object_tree.header.collapse_all", "object_tree.collapse_all", "tree.collapse_all");
     private readonly ContentControl explorer = new() { HorizontalContentAlignment = HorizontalAlignment.Stretch,
         VerticalContentAlignment = VerticalAlignment.Stretch };
     private readonly TabControl tabs = new();
@@ -50,10 +52,26 @@ public partial class MainWindow
     {
         var navigation = new DockPanel();
         var heading = new DockPanel();
-        var refresh = ActionButton("connections.refresh", "object_tree.ctx_menu_refresh_objects", "action.refresh");
+        var refresh = new MenuItem();
+        AutomationProperties.SetAutomationId(refresh, "connections.refresh");
+        refresh.SetResourceReference(HeaderedItemsControl.HeaderProperty, "object_tree.ctx_menu_refresh_objects");
+        refresh.SetResourceReference(AutomationProperties.NameProperty, "object_tree.ctx_menu_refresh_objects");
         refresh.Click += (_, _) => RunConnectionAction(ReloadAsync);
-        DockPanel.SetDock(refresh, Dock.Right);
-        heading.Children.Add(refresh);
+        navigationMore.ContextMenu = new ContextMenu
+        {
+            PlacementTarget = navigationMore,
+            Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom,
+            Items = { ClearSelectionItem(), refresh }
+        };
+        navigationMore.Click += (_, _) => navigationMore.ContextMenu.IsOpen = true;
+        collapseAll.Click += (_, _) => NavigationBrowser()?.CollapseAll();
+        foreach (var button in new[] { navigationMore, collapseAll })
+        {
+            DockPanel.SetDock(button, Dock.Right);
+            button.SetResourceReference(HeightProperty, "navigation_header_button");
+            button.SetResourceReference(WidthProperty, "navigation_header_button");
+            heading.Children.Add(button);
+        }
         var title = LabelFor("object_tree.connections");
         title.SetResourceReference(FontWeightProperty, "font_weight_heading_weight");
         heading.Children.Add(title);
@@ -113,6 +131,7 @@ public partial class MainWindow
     {
         if (closing || editing || offline) return;
         editing = true;
+        UpdateToolbar();
         pending = RunAsync();
         async Task RunAsync()
         {
@@ -129,6 +148,7 @@ public partial class MainWindow
             finally
             {
                 editing = false;
+                UpdateToolbar();
                 connections.IsEnabled = true;
                 CommandManager.InvalidateRequerySuggested();
             }

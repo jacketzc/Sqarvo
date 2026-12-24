@@ -82,21 +82,28 @@ public partial class MainWindow
         var menu = new MenuItem { Command = create, InputGestureText = "Ctrl+T" };
         menu.SetResourceReference(HeaderedItemsControl.HeaderProperty, "shell.menu.new_tab");
         FileMenu.Items.Insert(1, menu);
-        var clear = new MenuItem();
-        clear.SetResourceReference(HeaderedItemsControl.HeaderProperty, "shell.menu.clear_selection");
-        clear.Click += (_, _) =>
-        {
-            foreach (var node in nodes.Values) node.IsSelected = false;
-            pages.Navigation = null;
-            UpdateToolbar();
-        };
-        ViewMenu.Items.Insert(0, clear);
+        ViewMenu.Items.Insert(0, ClearSelectionItem());
         var close = new RoutedUICommand();
         CommandBindings.Add(new CommandBinding(close, async (_, _) =>
         {
             if (drafts.TryGetValue(pages.Active, out var draft)) await RetireDraftAsync(draft);
         }, (_, e) => e.CanExecute = !closing && drafts.ContainsKey(pages.Active)));
         InputBindings.Add(new KeyBinding(close, Key.W, ModifierKeys.Control));
+    }
+
+    private MenuItem ClearSelectionItem()
+    {
+        var clear = new MenuItem();
+        clear.SetResourceReference(HeaderedItemsControl.HeaderProperty, "shell.menu.clear_selection");
+        clear.SetResourceReference(AutomationProperties.NameProperty, "shell.menu.clear_selection");
+        clear.Click += (_, _) =>
+        {
+            foreach (var node in nodes.Values) node.IsSelected = false;
+            NavigationBrowser()?.ClearTreeSelection();
+            pages.Navigation = null;
+            UpdateToolbar();
+        };
+        return clear;
     }
 
     private string Caption(WorkspaceTab model) => Text("tabs.title_query").Replace("{n}", model.QueryNumber.ToString());
@@ -255,6 +262,7 @@ public partial class MainWindow
     {
         if (draft.Session is not { } session) return;
         draft.Session = null;
+        UpdateToolbar();
         await session.DisposeAsync();
         pages.ConfirmReleased(lease);
     }

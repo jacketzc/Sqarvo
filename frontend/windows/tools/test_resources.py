@@ -33,6 +33,16 @@ class CatalogTests(unittest.TestCase):
         cls.windows = gen.read(gen.WINDOWS)
         cls.metrics = gen.read(SPEC / "metrics.toml")
 
+    def test_workspace_resource_keys(self):
+        for tier in gen.DENSITIES:
+            items = resources(self.outputs[f"Resources.{tier}.xaml"])
+            for key in ("font_weight_title_weight", "font_weight_heading_weight",
+                        "tab_radius_corners", "radius_sm_corners", "tab_padding_h_horizontal"):
+                self.assertIn(key, items)
+            for theme in ("dark", "light"):
+                for role in ("keyword", "string", "number", "function", "comment"):
+                    self.assertIn(f"{theme}.sql.{role}", items)
+
     def test_all_tiers_and_catalogs(self):
         self.assertEqual(set(self.outputs), {
             "Resources.compact.xaml", "Resources.comfortable.xaml", "Resources.large.xaml",

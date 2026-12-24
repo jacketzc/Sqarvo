@@ -266,7 +266,8 @@ public sealed class DisplayService : IDisposable
         Put("brand.onHover", HighContrast ? SystemColors.HighlightTextBrush : palette.OnSoft);
         Put("display.neutral", Token("ControlFillColorDefaultBrush", SystemColors.ControlBrush));
         Put("display.hover", Token("SubtleFillColorSecondaryBrush", SystemColors.ControlLightBrush));
-        Put("brand.pane", Token("SubtleFillColorTertiaryBrush", SystemColors.HighlightBrush));
+        Put("brand.pane", HighContrast ? SystemColors.HighlightBrush :
+            Token("SubtleFillColorTertiaryBrush", SystemColors.ControlDarkBrush));
         Put("brand.onPane", HighContrast ? SystemColors.HighlightTextBrush : foreground);
         Put("display.online", Token("SystemFillColorSuccessBrush", foreground));
         Put("display.dirty", Token("SystemFillColorCautionBrush", foreground));

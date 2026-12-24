@@ -47,18 +47,24 @@ public partial class MainWindow
         UpdateToolbar();
     }
 
+    private BrowserView? NavigationBrowser() =>
+        !closing && !offline && selected != null && browsers.TryGetValue(selected, out var host) ? host.View : null;
+
     private BrowserView? CurrentBrowser()
     {
-        if (closing || offline || selected == null || !browsers.TryGetValue(selected, out var host)) return null;
+        if (editing || selected == null) return null;
         // Never direct a draft's toolbar at an unrelated browsing session.
         if (tabs.SelectedItem != objects &&
             (!drafts.TryGetValue(pages.Active, out var draft) || draft.Session?.Profile.Id != selected.Profile.Id))
             return null;
-        return host.View;
+        return NavigationBrowser();
     }
 
     private void UpdateToolbar()
     {
+        navigationMore.IsEnabled = !closing && !editing && !offline;
+        collapseAll.Visibility = NavigationBrowser() == null ? Visibility.Collapsed : Visibility.Visible;
+        collapseAll.IsEnabled = navigationMore.IsEnabled;
         var browser = CurrentBrowser();
         var available = browser?.AvailableKinds.ToHashSet();
         foreach (var (kind, name, button) in categories)
