@@ -28,7 +28,7 @@ public partial class MainWindow
         pages.Navigation = pages.ObjectsScope = null;
         explorer.Content = null;
         objects.Content = LabelFor("shell.error_disconnected_title");
-        Panes.Inspector.Content = LabelFor("objects_page.empty_title");
+        Panes.Inspector.Content = Panes.EmptyInspector;
         foreach (var host in browsers.Values) host.Dispose();
         browsers.Clear();
         registrations.Clear();

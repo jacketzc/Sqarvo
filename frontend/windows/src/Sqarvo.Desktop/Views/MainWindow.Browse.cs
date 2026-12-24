@@ -89,7 +89,7 @@ public partial class MainWindow
         UpdateToolbar();
         explorer.Content = null;
         objects.Content = LabelFor("objects_page.empty_body_startup");
-        Panes.Inspector.Content = LabelFor("objects_page.empty_title");
+        Panes.Inspector.Content = Panes.EmptyInspector;
         tabs.SelectedItem = objects;
     }
 

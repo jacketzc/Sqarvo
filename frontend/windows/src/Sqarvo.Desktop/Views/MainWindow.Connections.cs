@@ -106,7 +106,6 @@ public partial class MainWindow
         tabs.SetResourceReference(TemplateProperty, "WorkspaceTabs");
         tabs.Items.Add(objects);
         Panes.Workspace.Content = tabs;
-        Panes.Inspector.Content = LabelFor("objects_page.empty_title");
 
         CommandBindings.Add(new CommandBinding(newConnection,
             (_, _) => RunConnectionAction(() => EditAsync(null)),

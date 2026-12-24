@@ -98,6 +98,15 @@ internal static class ShellChecks
         var create = Command("shell.toolbar.new_query");
         if (Command("shell.toolbar.tables").IsEnabled || Command("shell.toolbar.views").IsEnabled)
             throw new InvalidOperationException("No target for toolbar kinds");
+        void CheckEmptyInspector()
+        {
+            var panes = (FrameworkElement)window.FindName("Panes");
+            var inspector = (ContentControl)panes.FindName("Inspector");
+            if (Host.Find(inspector, "inspector.empty") is not TextBlock heading ||
+                heading.Text != display.Text("inspector.title_panel") || Host.Find(inspector, "inspector.header") != null)
+                throw new InvalidOperationException("No selection must leave only the Inspector heading");
+        }
+        CheckEmptyInspector();
         var more = (Button)type.GetField("navigationMore", flags)!.GetValue(window)!;
         if (more.ContextMenu.Items.OfType<MenuItem>().Count() != 2 ||
             more.ContextMenu.Items.OfType<MenuItem>().Any(item => string.IsNullOrEmpty(AutomationProperties.GetName(item))))
@@ -445,6 +454,7 @@ internal static class ShellChecks
         sqliteFilter.Clear();
         CheckScope(temp, "temp", "temp");
         Retire(sqlite);
+        CheckEmptyInspector();
         Console.WriteLine("PASS SQLite t_first -> temp -> empty Tables -> main -> temp, expand, filter and independent query scope");
 
         // inspector.pane_switch.ddl, inspector.object.info.children.view_ddl and shell.toolbar.target.
