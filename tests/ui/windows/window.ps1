@@ -1,6 +1,7 @@
 # shell.window: discover the application's own window, then request normal close.
 param([Parameter(Mandatory)][string]$Exe, [switch]$IsolatedDesktop, [switch]$Workspace,
-    [switch]$MissingService, [switch]$Connection, [switch]$Drafts, [switch]$ServiceExit)
+    [switch]$MissingService, [switch]$Connection, [switch]$Drafts, [switch]$ServiceExit,
+    [switch]$HeadlessConnection)
 $ErrorActionPreference = 'Stop'
 $timer = [Diagnostics.Stopwatch]::StartNew()
 $root = Join-Path ([IO.Path]::GetTempPath()) ("sqarvo-uia-" + [guid]::NewGuid())
@@ -104,6 +105,137 @@ function Test-ServiceExit {
     Invoke-Control (Find-Control 'tabs.tab_close')
     $null = Find-Control 'objects.page'
 }
+# dialogs.connection.fields, dialogs.connection.fields.database, dialogs.connection.credential_note,
+# dialogs.connection.actions.save, dialogs.connection.status
+# -Exe <Release x64 Sqarvo.exe> -HeadlessConnection. Use the built WPF controls
+# without showing a window, opening a service or giving the form a profile editor.
+function Test-HeadlessConnection {
+    $case.test = 'dialogs.connection'
+    $case.expected = 'driver fields, local validation and mode-specific commands'
+    $bin = Split-Path -Parent $Exe
+    $sdk = (Get-Content -Raw "$PSScriptRoot/../../../frontend/windows/global.json" | ConvertFrom-Json).sdk.version
+    $dotnet = (Get-Command dotnet.exe -ErrorAction SilentlyContinue).Source
+    if (!$dotnet -or !(Test-Path "$bin/Sqarvo.dll")) { return }
+    $compiler = "$(Split-Path $dotnet)/sdk/$sdk/Roslyn/bincore/csc.dll"
+    if (!(Test-Path $compiler)) { return }
+    $case.outcome = 'FAIL'
+    $case.step = 'compile isolated form checks'
+    # Use the existing Infrastructure test assembly grant for synthetic ProfileInfo.
+    $target = "$root/Sqarvo.IntegrationTests"
+    $libs = 'Sqarvo','Sqarvo.Core','Sqarvo.Infrastructure','Google.Protobuf','Grpc.Core.Api'
+    foreach ($lib in $libs) { Copy-Item "$bin/$lib.dll" -Destination $root }
+    $refs = ($libs + @('System.Private.CoreLib','System.Runtime','System.Collections','System.Linq','System.Console',
+        'System.ObjectModel','System.ComponentModel','System.Threading','WindowsBase','System.Xaml',
+        'PresentationCore','PresentationFramework','UIAutomationTypes')) | ForEach-Object { "-reference:$bin/$_.dll" }
+    @'
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Reflection;
+using System.Threading;
+using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Controls;
+using Sqarvo.Desktop.Display;
+using Sqarvo.Infrastructure.Connections;
+using Sqarvo.Infrastructure.Rpc;
+using Sqarvo.Services.V1;
+using Sqarvo.Services.V1.Profiles;
+
+static class FormChecks
+{
+    static IEnumerable<FrameworkElement> Controls(FrameworkElement parent)
+    {
+        if (parent is not Window && parent.Visibility != Visibility.Visible) yield break;
+        yield return parent;
+        foreach (var child in LogicalTreeHelper.GetChildren(parent).OfType<FrameworkElement>())
+            foreach (var item in Controls(child)) yield return item;
+    }
+
+    [STAThread]
+    static int Main()
+    {
+        try { Run(); return 0; }
+        catch (Exception ex) { Console.Error.WriteLine(ex.GetBaseException().Message); return 1; }
+    }
+
+    static void Run()
+    {
+        using var display = new DisplayService(new Application(), new("dark", "compact", "en"),
+            () => new Rect(0, 0, 1920, 1280));
+        var type = typeof(DisplayService).Assembly.GetType("Sqarvo.Desktop.Views.ConnectionDialog", true);
+        DriverChoice[] drivers = [new("sqlserver", "SQL Server"), new("sqlite", "SQLite"), new("mysql", "MySQL")];
+        var saved = new ProfileInfo(new SavedConnection(new ConnectionProfile {
+            ProfileId = Guid.NewGuid().ToString(), Revision = 1, DisplayName = "fixture",
+            Params = new ConnectionParams { DriverId = "sqlserver", Port = 1433, TlsMode = TlsMode.VerifyFull }
+        }));
+        foreach (var profile in new[] { null, saved })
+        {
+            var dialog = (Window)Activator.CreateInstance(type, BindingFlags.Instance | BindingFlags.NonPublic,
+                null, new object[] { null, drivers, profile, null, CancellationToken.None }, null);
+            FrameworkElement Find(string id) => Controls(dialog).SingleOrDefault(
+                c => AutomationProperties.GetAutomationId(c) == "connection." + id);
+            var content = (FrameworkElement)dialog.Content;
+            var host = Find("host");
+            foreach (string tier in new[] { "compact", "comfortable", "large" })
+            {
+                if (!display.TrySetTier(tier)) throw new Exception("density switch");
+                foreach (var size in new[] { new Size(560, 540), new Size(300, 400), new Size(560, 540) })
+                {
+                    content.Measure(size);
+                    content.Arrange(new Rect(size));
+                    content.UpdateLayout();
+                    if (Find("host") != host || Find("port") == null || Find("test") == null)
+                        throw new Exception("controls lost after resize");
+                }
+            }
+            var driver = (ComboBox)Find("driver");
+            bool create = profile == null;
+            display.SetLanguage(create ? "zh" : "en");
+            if (driver.IsEnabled != create || Find(create ? "save" : "save_connect") != null ||
+                Find(create ? "save_connect" : "save") is not Button save ||
+                !Equals(save.Content, display.Text(create ? "dialogs.btn_save_connect" : "dialogs.btn_save")) ||
+                Find("cancel") is not Button { IsCancel: true }) throw new Exception("save mode");
+            save.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            if (((TextBlock)Find("feedback")).Text != display.Text("dialogs.form_host_required"))
+                throw new Exception("empty host validation");
+            foreach (var id in new[] { "host", "port", "database", "username", "tls", "password" })
+                if (Find(id) is not Control field || AutomationProperties.GetLabeledBy(field) is not Label { Target: var target }
+                    || target != field) throw new Exception(id);
+            if (Find("odbc") == null || Find("path") != null || Find("credential_note") == null ||
+                ((PasswordBox)Find("password")).Password != "" ||
+                !Equals(Find("database").ToolTip, display.Text("dialogs.default_database_tooltip")))
+                throw new Exception("server fields");
+            if (create)
+            {
+                driver.SelectedIndex = 1;
+                if (Find("path") == null || Find("read_only") is not CheckBox || Find("credential_note") != null ||
+                    Find("host") != null || Find("password") != null || Find("odbc") != null)
+                    throw new Exception("SQLite fields");
+                Find("test").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                if (((TextBlock)Find("feedback")).Text != display.Text("dialogs.file_chooser_title"))
+                    throw new Exception("empty file validation");
+                driver.SelectedIndex = 2;
+                if (!Equals(Find("database").ToolTip, display.Text("dialogs.database_tooltip")) ||
+                    Find("credential_note") == null || Find("odbc") != null) throw new Exception("MySQL fields");
+            }
+            else if (((TextBox)Find("alias")).Text != "fixture") throw new Exception("edit prefill");
+            dialog.Close();
+        }
+    }
+}
+'@ | Set-Content -Encoding Ascii "$target.cs"
+    & $dotnet $compiler -nologo -noconfig -nostdlib -target:exe "-out:$target.dll" @refs "$target.cs"
+    if ($LASTEXITCODE) { throw 'Form check compilation failed' }
+    '{"runtimeOptions":{"framework":{"name":"Microsoft.WindowsDesktop.App","version":"10.0.0"}}}' |
+        Set-Content -Encoding Ascii "$target.runtimeconfig.json"
+    $case.step = 'check new and edit forms'
+    & $dotnet "$target.dll"
+    if ($LASTEXITCODE) { throw 'Form checks failed' }
+    $case.actual = $case.expected
+    $case.outcome = 'PASS'
+}
+
 # shell.toolbar.connect, dialogs.connection. A fresh file is created in the per-run directory.
 # Exercise the production TestConnection RPC without saving a profile or touching the clipboard.
 function Test-ConnectionDialog {
@@ -181,7 +313,9 @@ function Test-Panels {
     }
 }
 try {
-    if ($IsolatedDesktop -and [Environment]::UserInteractive -and (Test-Path -LiteralPath $Exe -PathType Leaf) -and
+    if ($HeadlessConnection) {
+        Test-HeadlessConnection
+    } elseif ($IsolatedDesktop -and [Environment]::UserInteractive -and (Test-Path -LiteralPath $Exe -PathType Leaf) -and
         !(Get-Process -Name Sqarvo,sqarvo-backend -ErrorAction SilentlyContinue)) {
         Assert-UnusedProfile
         Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
@@ -258,7 +392,7 @@ finally {
 "Duration: $($case.duration)s"
 if ($case.outcome -eq 'BLOCKED') { exit 3 }
 if ($case.outcome -eq 'FAIL') {
-    "Test: shell.window | Step: $($case.step) | Expected: $($case.expected) | Actual: $($case.actual) | Error: window lifecycle | Diagnostic: $root"
+    "Test: $($case.test) | Step: $($case.step) | Expected: $($case.expected) | Actual: $($case.actual) | Error: window lifecycle | Diagnostic: $root"
     exit 1
 }
 exit 0

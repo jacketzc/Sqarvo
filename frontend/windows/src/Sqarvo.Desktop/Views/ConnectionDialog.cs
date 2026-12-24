@@ -1,6 +1,7 @@
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Documents;
 using Microsoft.Win32;
 using Sqarvo.Infrastructure.Rpc;
 
@@ -8,17 +9,20 @@ namespace Sqarvo.Desktop.Views;
 
 internal sealed class ConnectionDialog : Window
 {
+    // Preferred logical width from dialogs.connection, pending a shared metric.
+    private const double PreferredWidth = 560;
     private readonly TextBlock odbc = new() { Text = "Microsoft ODBC Driver 18 for SQL Server", TextWrapping = TextWrapping.Wrap };
     private readonly ComboBox drivers = new(), tls = new();
     private readonly TextBox alias = new(), path = new(), host = new(), port = new(), user = new(), database = new();
     private readonly CheckBox readOnly = new();
     private readonly PasswordBox password = new();
+    private readonly Label databaseLabel;
     private readonly StackPanel fileFields = new(), serverFields = new(), form = new();
     private readonly TextBlock feedback = new() { TextWrapping = TextWrapping.Wrap };
     private readonly ProfileEditor editor;
     private readonly ProfileInfo? original;
     private readonly CancellationToken token;
-    private readonly StackPanel actions = new() { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
+    private readonly Grid actions = new();
     private bool busy;
     internal ProfileInfo? Saved { get; private set; }
     internal bool Connect { get; private set; }
@@ -33,18 +37,26 @@ internal sealed class ConnectionDialog : Window
         AutomationProperties.SetAutomationId(this, "dialogs.connection");
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
         SetResourceReference(TitleProperty, profile == null ? "dialogs.title_new" : "dialogs.title_edit");
+        SetResourceReference(FontFamilyProperty, "display.fontFamily");
         SetResourceReference(FontSizeProperty, "font_ui");
         SetResourceReference(BackgroundProperty, "display.background");
         SetResourceReference(ForegroundProperty, "display.foreground");
         SetResourceReference(LanguageProperty, "display.language");
-        SetResourceReference(WidthProperty, "schema_dialog_small_width");
-        MaxHeight = SystemParameters.WorkArea.Height;
-        MaxWidth = SystemParameters.WorkArea.Width;
+        var work = parent is MainWindow shell ? shell.WorkArea() : SystemParameters.WorkArea;
+        MaxHeight = parent is { ActualHeight: > 0 } ? Math.Min(parent.ActualHeight, work.Height) : work.Height;
+        MaxWidth = parent is { ActualWidth: > 0 } ? Math.Min(parent.ActualWidth, work.Width) : work.Width;
+        Width = Math.Min(PreferredWidth, MaxWidth);
         SizeToContent = SizeToContent.Height;
-        var content = new StackPanel();
+        var content = new Grid();
         content.SetResourceReference(MarginProperty, "gap_page_all");
-        Content = new ScrollViewer { Content = content, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
-        content.Children.Add(form);
+        Content = content;
+        content.RowDefinitions.Add(new RowDefinition());
+        content.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        content.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        content.Children.Add(new ScrollViewer
+        {
+            Content = form, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Focusable = false
+        });
         Row(form, drivers, "driver");
         Row(form, alias, "alias");
         form.Children.Add(fileFields);
@@ -60,34 +72,38 @@ internal sealed class ConnectionDialog : Window
         };
         fileFields.Children.Add(pick);
         readOnly.SetResourceReference(ContentProperty, "dialogs.row_read_only");
+        AutomationProperties.SetAutomationId(readOnly, "connection.read_only");
         fileFields.Children.Add(readOnly);
         form.Children.Add(serverFields);
         AutomationProperties.SetAutomationId(odbc, "connection.odbc");
         serverFields.Children.Add(odbc);
-        Row(serverFields, host, "host");
-        Row(serverFields, port, "port");
+        serverFields.Children.Add(EndpointFields());
+        databaseLabel = Row(serverFields, database, "database");
         Row(serverFields, user, "username");
-        Row(serverFields, database, "database");
         Row(serverFields, tls, "tls");
         Row(serverFields, password, "password");
         if (profile?.HasCredential == true)
-            password.SetResourceReference(ToolTipProperty, "dialogs.profile_password_required");
+            password.SetResourceReference(ToolTipProperty, "dialogs.prefill_from_store");
+        var note = new TextBlock { TextWrapping = TextWrapping.Wrap };
+        var title = new Run();
+        title.SetResourceReference(Run.TextProperty, "dialogs.credential_note_title");
+        var detail = new Run();
+        detail.SetResourceReference(Run.TextProperty, "dialogs.credential_note_subtitle");
+        note.Inlines.Add(title);
+        note.Inlines.Add(new LineBreak());
+        note.Inlines.Add(detail);
+        note.SetResourceReference(TextBlock.ForegroundProperty, "display.secondary");
+        note.SetResourceReference(TextBlock.FontSizeProperty, "font_status");
+        note.SetResourceReference(MarginProperty, "gap_xs_all");
+        AutomationProperties.SetAutomationId(note, "connection.credential_note");
+        serverFields.Children.Add(note);
         feedback.SetResourceReference(MarginProperty, "gap_md_all");
         AutomationProperties.SetLiveSetting(feedback, AutomationLiveSetting.Polite);
+        Grid.SetRow(feedback, 1);
         content.Children.Add(feedback);
+        Grid.SetRow(actions, 2);
         content.Children.Add(actions);
-        foreach (var command in new[] { "test", "save", "save_connect", "cancel" })
-        {
-            var button = ButtonFor("dialogs.btn_" + command, command);
-            if (command == "save_connect")
-            {
-                button.SetResourceReference(BackgroundProperty, "brand.primary");
-                button.SetResourceReference(ForegroundProperty, "brand.onAccent");
-            }
-            if (command == "cancel") button.IsCancel = true;
-            else button.Click += async (_, _) => await SubmitAsync(command);
-            actions.Children.Add(button);
-        }
+        BuildActions();
 
         drivers.SelectionChanged += (_, _) => ChangeDriver();
         foreach (var driver in choices)
@@ -109,23 +125,98 @@ internal sealed class ConnectionDialog : Window
 
     private string Text(string key) => (string)FindResource(key);
 
+    private Grid EndpointFields()
+    {
+        var pair = new Grid();
+        var hostField = new StackPanel();
+        var portField = new StackPanel();
+        Row(hostField, host, "host");
+        Row(portField, port, "port");
+        pair.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        pair.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        pair.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(3, GridUnitType.Star) });
+        pair.ColumnDefinitions.Add(new ColumnDefinition());
+        hostField.SetResourceReference(MarginProperty, "gap_md_end");
+        Grid.SetColumn(portField, 1);
+        pair.Children.Add(hostField);
+        pair.Children.Add(portField);
+        // Keep the same controls and keyboard order when the port needs its own row.
+        port.SetResourceReference(MinWidthProperty, "design_property_label_width");
+        pair.SizeChanged += (_, e) =>
+        {
+            bool stack = e.NewSize.Width / 4 < port.MinWidth;
+            if (stack == (Grid.GetRow(portField) == 1)) return;
+            Grid.SetColumnSpan(hostField, stack ? 2 : 1);
+            Grid.SetRow(portField, stack ? 1 : 0);
+            Grid.SetColumn(portField, stack ? 0 : 1);
+            Grid.SetColumnSpan(portField, stack ? 2 : 1);
+            hostField.SetResourceReference(MarginProperty, stack ? "gap_none_end" : "gap_md_end");
+        };
+        return pair;
+    }
+
+    private void BuildActions()
+    {
+        var test = ButtonFor("dialogs.btn_test", "test");
+        test.HorizontalAlignment = HorizontalAlignment.Left;
+        test.Click += async (_, _) => await SubmitAsync("test");
+        var cancel = ButtonFor("dialogs.btn_cancel", "cancel");
+        cancel.IsCancel = true;
+        string command = original == null ? "save_connect" : "save";
+        var save = ButtonFor("dialogs.btn_" + command, command);
+        save.SetResourceReference(MinHeightProperty, "fs_action_min_height");
+        save.SetResourceReference(BackgroundProperty, "brand.primary");
+        save.SetResourceReference(ForegroundProperty, "brand.onAccent");
+        save.SetResourceReference(ToolTipProperty,
+            original == null ? "dialogs.save_connect_tooltip" : "dialogs.save_only_tooltip");
+        save.Click += async (_, _) => await SubmitAsync(command);
+        actions.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        actions.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        actions.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        actions.ColumnDefinitions.Add(new ColumnDefinition());
+        actions.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        actions.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        Grid.SetColumn(cancel, 2);
+        Grid.SetColumn(save, 3);
+        actions.Children.Add(test);
+        actions.Children.Add(cancel);
+        actions.Children.Add(save);
+        actions.SizeChanged += (_, e) =>
+        {
+            bool stack = e.NewSize.Width < test.DesiredSize.Width + cancel.DesiredSize.Width + save.DesiredSize.Width;
+            Grid.SetColumnSpan(test, stack ? 4 : 1);
+            Grid.SetRow(cancel, stack ? 1 : 0);
+            Grid.SetRow(save, stack ? 1 : 0);
+        };
+    }
+
     private static Button ButtonFor(string key, string id)
     {
         var button = new Button();
         button.SetResourceReference(ContentProperty, key);
+        button.SetResourceReference(AutomationProperties.NameProperty, key);
+        button.SetResourceReference(MinHeightProperty, "fs_button_min_height");
         button.SetResourceReference(MarginProperty, "gap_xs_all");
         AutomationProperties.SetAutomationId(button, "connection." + id);
         return button;
     }
 
-    private static void Row(Panel parent, Control control, string key, string? id = null)
+    private static Label Row(Panel parent, Control control, string key, string? id = null)
     {
-        var label = new Label { Target = control };
-        label.SetResourceReference(ContentProperty, "dialogs.row_" + key);
+        var label = new Label { Target = control, Content = new TextBlock { TextWrapping = TextWrapping.Wrap } };
+        SetLabel(label, key);
+        control.SetResourceReference(MinHeightProperty, "min_target");
         AutomationProperties.SetLabeledBy(control, label);
         AutomationProperties.SetAutomationId(control, "connection." + (id ?? key));
         parent.Children.Add(label);
         parent.Children.Add(control);
+        return label;
+    }
+
+    private static void SetLabel(Label label, string key)
+    {
+        ((TextBlock)label.Content).SetResourceReference(TextBlock.TextProperty, "dialogs.row_" + key);
+        label.SetResourceReference(AutomationProperties.NameProperty, "dialogs.row_" + key);
     }
 
     private string Driver => (string)((ComboBoxItem)drivers.SelectedItem).Tag;
@@ -137,6 +228,10 @@ internal sealed class ConnectionDialog : Window
         fileFields.Visibility = file ? Visibility.Visible : Visibility.Collapsed;
         odbc.Visibility = Driver == "sqlserver" ? Visibility.Visible : Visibility.Collapsed;
         serverFields.Visibility = file ? Visibility.Collapsed : Visibility.Visible;
+        bool useDefault = Driver is "postgresql" or "sqlserver";
+        SetLabel(databaseLabel, useDefault ? "default_database" : "database");
+        database.SetResourceReference(ToolTipProperty,
+            useDefault ? "dialogs.default_database_tooltip" : "dialogs.database_tooltip");
         password.Clear();
         host.Text = fields.Host;
         port.Text = fields.Port.ToString();
