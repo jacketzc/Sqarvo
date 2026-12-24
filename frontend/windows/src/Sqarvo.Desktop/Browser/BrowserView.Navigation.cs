@@ -248,9 +248,12 @@ public sealed partial class BrowserView
         var previousRevision = objects?.Revision;
         var oldCount = page.Nodes.Count;
         var task = more ? page.ContinueAsync() : page.RefreshAsync(ct);
+        ClearItemFilters();
         RenderNote(owner, page);
         if (term.Length != 0) ApplySearch();
         if (!await task || disposed || !levels.TryGetValue(owner, out var active) || active != page) return;
+        // The user may have changed the projection while this request was pending.
+        ClearItemFilters();
         if (page.Error != null)
         {
             RenderNote(owner, page);
@@ -521,11 +524,33 @@ public sealed partial class BrowserView
         ApplySearch();
     }
 
+    // Text filters affect the native view only. Reconcile reads, language and logical
+    // selection with all loaded rows, including a selected sibling hidden by a filter.
+    private void ClearItemFilters()
+    {
+        bool wasReplacing = replacing;
+        replacing = true;
+        try
+        {
+            foreach (var owner in levels.Keys)
+                if (owner.Items.Filter != null) owner.Items.Filter = null;
+        }
+        finally { replacing = wasReplacing; }
+    }
+
     private void ApplySearch()
     {
         if (disposed) return;
         HasProjectedBranches = false;
-        Projection = FilterTree(tree, term, profileMatch);
+        bool wasReplacing = replacing;
+        replacing = true;
+        try
+        {
+            ClearItemFilters();
+            Projection = FilterTree(tree, term, profileMatch);
+            ApplyCurrentMarker();
+        }
+        finally { replacing = wasReplacing; }
         localSearch?.Report(term.Length != 0, Projection.Matched);
         ProjectionChanged?.Invoke();
     }
@@ -572,11 +597,17 @@ public sealed partial class BrowserView
             visible |= hit || child.Visible;
             matched |= hit || child.Matched;
         }
+        // Collapsed containers have zero extent. Without a filtered item view WPF
+        // realizes every preceding sibling to reach a single match at the end.
+        if (visible && term.Length != 0 && owner is TreeViewItem { Tag: Scope } &&
+            owner.Items.Cast<TreeViewItem>().Any(row => row.Visibility != Visibility.Visible))
+            owner.Items.Filter = item => ((TreeViewItem)item).Visibility == Visibility.Visible;
         return (visible, matched);
     }
 
     private void UpdateTreeLanguage(ItemsControl owner)
     {
+        if (owner == tree) ClearItemFilters();
         foreach (TreeViewItem item in owner.Items)
         {
             if (item.Tag is MetadataObject target)

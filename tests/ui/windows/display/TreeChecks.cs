@@ -435,8 +435,31 @@ internal static class TreeChecks
             Check(count is > 0 and < 100, $"search realizes a bounded subset ({count}/100)");
         }
         var projected = (Realized(left.Tables), Realized(right.Tables));
+        var original = (TreeViewItem)right.Tables.Items[0];
+        original.IsSelected = true;
+        await Layout();
+        calls = replies.Calls;
+        var target = pages.Navigation;
+        box.Text = "match_99";
+        await Layout();
+        foreach (var branch in new[] { left.Tables, right.Tables })
+        {
+            branch.BringIntoView();
+            await Layout();
+            var hit = branch.Items.OfType<TreeViewItem>().Single(row => row.Visibility == Visibility.Visible);
+            int count = Realized(branch);
+            Check(hit.Tag is MetadataObject { Name: "match_99" } &&
+                branch.ItemContainerGenerator.ContainerFromItem(hit) != null && count is > 0 and < 100,
+                $"sparse search realizes the last match without the full page ({count}/100)");
+        }
+        box.Text = "match_";
+        await Layout();
+        Check(Realized(left.Tables) < 100 && Realized(right.Tables) < 100 && pages.Navigation == target &&
+            replies.Calls == calls, "widening the search preserves virtualization and target without RPC");
         box.Clear();
         await Layout();
+        Check(right.Tree.SelectedItem == original && original.IsSelected && pages.Navigation == target,
+            "sparse filtering and clear preserve the exact native selection");
         Check(Realized(right.Tables) is > 0 and < 100 && Realized(left.Tables) < 100 &&
             replies.Calls == calls, "clear keeps virtualized trees without additional requests");
         Console.WriteLine($"PASS virtualized 100-row groups, ordinary {ordinary}, search {projected}, " +
@@ -446,13 +469,29 @@ internal static class TreeChecks
             AutomationProperties.GetAutomationId(item) == "object_tree.tree.row.group.triggers");
         triggers.BringIntoView();
         await Layout();
+        // A sibling may complete while the selected table is absent from the projection.
         triggers.IsExpanded = true;
+        box.Text = "match_99";
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
         while (!triggers.Items.OfType<TreeViewItem>().Any(x => x.Tag is MetadataObject))
         {
             timeout.Token.ThrowIfCancellationRequested();
             await Dispatcher.Yield(DispatcherPriority.Background);
         }
+        box.Clear();
+        await Layout();
+        Check(pages.Navigation == target && right.Tree.SelectedItem == original && original.IsSelected,
+            "a sibling completing during sparse search preserves the hidden target");
+        box.Text = "match_99";
+        await right.View.LoadAsync(timeout.Token);
+        await Layout();
+        Check(Realized(right.Tables) is > 0 and < 100 && pages.Navigation == target,
+            "refresh projects sparse matches without losing the command target");
+        calls = replies.Calls;
+        box.Clear();
+        await Layout();
+        Check(right.Tables.Items.Count == 100 && right.Tree.SelectedItem is TreeViewItem selected &&
+            Equals(selected.Tag, original.Tag) && replies.Calls == calls, "clear restores refreshed rows and exact identity");
         var trigger = (TreeViewItem)triggers.Items[0];
         trigger.IsSelected = true;
         box.Text = "match_";
