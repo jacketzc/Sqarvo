@@ -429,6 +429,16 @@ internal static class ShellChecks
                 ((ContentControl)sqliteInspector.FindName("Definition")).Content != null))
                 throw new InvalidOperationException("Stale main rows, fields or DDL in temp");
         }
+        void CheckCount(int? expected)
+        {
+            var overview = (Expander)sqliteInspector.FindName("CatalogOverview");
+            if (expected == null && overview.Visibility == Visibility.Collapsed) return;
+            var fact = (overview.Content as Grid)?.Children.OfType<TextBox>().SingleOrDefault(box =>
+                AutomationProperties.GetLabeledBy(box) is TextBlock label && label.Text == display.Text("inspector.label_tables_count"));
+            if (expected == null || overview.Visibility != Visibility.Visible ||
+                fact?.Text != display.Text("inspector.value_count").Replace("{n}", expected.ToString()))
+                throw new InvalidOperationException($"SQLite catalog table count: expected {expected}, got {fact?.Text}");
+        }
         main.IsExpanded = true;
         var mainTables = main.Items.OfType<TreeViewItem>().First();
         mainTables.IsExpanded = true;
@@ -441,18 +451,22 @@ internal static class ShellChecks
         CheckScope(firstTable, "main", "t_first");
         temp.IsSelected = true;
         CheckScope(temp, "temp", "temp");
+        CheckCount(null); // No expanded temp group yet. Do not borrow the main count.
         var emptyTables = temp.Items.OfType<TreeViewItem>().First();
         emptyTables.IsExpanded = true;
         CheckScope(temp, "temp", "temp");
+        CheckCount(0);
         emptyTables.IsSelected = true;
         CheckScope(emptyTables, "temp", null);
         main.IsSelected = true;
         CheckScope(main, "main", "main");
+        CheckCount(1);
         temp.IsSelected = true;
         var sqliteFilter = (TextBox)sqlitePanel.FindName("Filter");
         sqliteFilter.Text = "absent";
         sqliteFilter.Clear();
         CheckScope(temp, "temp", "temp");
+        CheckCount(0);
         Retire(sqlite);
         CheckEmptyInspector();
         Console.WriteLine("PASS SQLite t_first -> temp -> empty Tables -> main -> temp, expand, filter and independent query scope");
