@@ -15,7 +15,7 @@ legacy_ref = "ui-behavior-contract.md §2（原章节已退役为指针，行为
 
 [[component]]
 id = "object_tree"
-platform_notes.windows = "WPF 连接与树分组使用分级字重。连接消息为空时折叠，树行与搜索框沿用当前密度，单一树选择与键盘焦点分别呈现。"
+platform_notes.windows = "WPF 连接与树分组使用分级字重。连接反馈在原有标题行内单行显示，保留完整提示与无障碍通知。搜索仍位于档案列表之后，仅筛选当前连接已加载的树节点。"
 parent = ""
 display_name = "对象树侧栏"
 kind = "area"
@@ -39,7 +39,7 @@ evidence = "tests/ui/linux/test_04_tree.py::test_navigation_pointer_and_filter�
 
 [[component]]
 id = "object_tree.tree"
-platform_notes.windows = "WPF TreeView 按真实元数据引用展开，导航和 Objects 分开分页。主窗口持有浏览连接；跨库上下文须另验。"
+platform_notes.windows = "WPF 按服务端引用区分会话、库与 Schema。树和 Objects 分开分页，刷新与筛选只清除归属失效的选择。"
 parent = "object_tree"
 display_name = "树本体"
 kind = "container"
@@ -97,7 +97,7 @@ evidence = "tests/ui/linux/test_04_tree.py::test_navigation_pointer_and_filter�
 
 [[component]]
 id = "object_tree.tree.row"
-platform_notes.windows = "WPF TreeViewItem 只在当前行使用 brand.hover / brand.onHover，缩进只作用于内容。库、Schema 与分类加重，资源名称单行省略，完整名称保留在提示和可访问名称中。字体随 display.fontFamily。"
+platform_notes.windows = "连接与树行只在内容区缩进。选中行在所属列表含键盘焦点时使用品牌中间色，移焦后改用柔和色，悬停只影响当前未选行。键盘焦点提示独立，高对比度使用系统色。图标与正文共用前景。"
 parent = "object_tree.tree"
 display_name = "行模板（箭头 · 图标 · 名称 · 状态）"
 kind = "row"
@@ -144,6 +144,7 @@ evidence = "test_04_tree.py::test_tree_navigation 验证三档密度下顶层无
 
 [[component]]
 id = "object_tree.tree.row.conn"
+platform_notes.windows = "按驱动复用 Linux connection_icon 的原件。名称完整且唯一时不重复提示，省略或重名时可读完整说明，保留连接名和状态的无障碍信息。"
 parent = "object_tree.tree.row"
 display_name = "连接行"
 kind = "row"
@@ -186,6 +187,7 @@ evidence = "test_04_tree.py::test_tree_navigation 验证三档密度的离线单
 
 [[component]]
 id = "object_tree.tree.row.catalog"
+platform_notes.windows = "选择有效库后保留库身份，即使表列表为空。只展开箭头不改变浏览范围。网格刷新不能清除当前树预览，分组与对象分别处理。"
 parent = "object_tree.tree.row"
 display_name = "库 / Schema 行"
 kind = "row"

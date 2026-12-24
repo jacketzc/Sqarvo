@@ -72,6 +72,7 @@ evidence = "test_14_inspector_no_cache.py::test_phase4_info_detail_and_ddl_snaps
 
 [[component]]
 id = "inspector.empty"
+platform_notes.windows = "启动、无选择、分组和断开后保留信息面板标题，清除旧身份、字段与定义。"
 parent = "inspector"
 display_name = "空态（内容区留白）"
 kind = "container"
@@ -137,6 +138,7 @@ evidence = "test_14_inspector_no_cache.py::test_phase4_info_detail_and_ddl_snaps
 
 [[component]]
 id = "inspector.catalog"
+platform_notes.windows = "库或 Schema 只显示当前身份与同会话、同命名空间已加载的树分组统计。未知项省略，已确认空组显示零，分页未完标明部分计数。复用既有读数，不扫描全库。"
 parent = "inspector"
 display_name = "库与 Schema 信息"
 kind = "container"

@@ -92,7 +92,7 @@ evidence = "test_19_workspace_tabs.py 验证固定 Objects 不可拖拽，支持
 
 [[component]]
 id = "objects_page.toolbar"
-platform_notes.windows = "页首按范围路径、检索、刷新排列，路径省略时可查看全文。主工具栏的分类来自当前库或 Schema 的驱动分组，切换后激活固定页并保留树选择；重选同一分类保留筛选和已加载页。"
+platform_notes.windows = "页首按真实浏览路径、检索、刷新排列。目标不同时在路径同行补充局部说明，不推动检索与刷新。主工具栏切换当前库或 Schema 支持的分类时激活固定页并保留树选择，重选同一分类保留筛选和已加载页。"
 parent = "objects_page"
 display_name = "对象工具栏"
 kind = "container"
@@ -524,7 +524,7 @@ evidence = "test_39_object_categories.py 与 s25_mariadb_objects_probe.py 实库
 
 [[component]]
 id = "objects_page.status"
-platform_notes.windows = "底部计数与列表共用内容区起点，保留匹配数、已加载数和读取状态。加载更多与重试靠右。"
+platform_notes.windows = "底部单行显示已读取的匹配数、已加载数及读取状态，可查看全文。首次尚未取得结果时不报零项。加载更多与重试靠右。"
 parent = "objects_page"
 display_name = "状态行"
 kind = "control"

@@ -602,7 +602,7 @@ evidence = "隔离 test_49_saved_queries.py 验证 SQLite 保存、重开和删�
 
 [[component]]
 id = "shell.toolbar.target"
-platform_notes.windows = "WPF 共用新建查询命令快照，另核对实际档案版本、会话、库和 Schema。可确认范围一致时收起提示，命令提示与无障碍说明保留完整目标。跨范围、仅选连接、未绑定、范围不确定或目标失效时在工具栏下提示。截断须确认，继续前重验，失效不回退。查询页内仍保留本页绑定提示。"
+platform_notes.windows = "WPF 从同一命令快照生成目标说明与确认内容。Objects 路径保留浏览范围，同档案仅库不同可附「新建查询使用 {database}」。其余冲突、仅连接、未绑定、未知 Schema 和失效状态在当前页说明。没有全局目标行。命令提示及无障碍说明保留完整目标，未完整呈现的冲突在执行时确认，默认取消，继续前重验，失效不回退。"
 parent = "shell.toolbar"
 display_name = "操作目标"
 kind = "control"
@@ -1021,8 +1021,8 @@ evidence = "test_10_layout.py 自动折叠恢复、两侧拖拽及双击、偏�
 
 [[component]]
 id = "shell.toolbar.layout"
+platform_notes.windows = "主工具栏右侧原生 ToggleButton 使用与 Linux 同源的矢量图标。选中态取自实际分配结果，专注切换保留可恢复的侧栏状态。"
 parent = "shell.toolbar"
-platform_notes.windows = "同一工具栏右侧依次使用原生 ToggleButton 和对应生成字形，选中态取自实际分配结果，专注切换保留可恢复的侧栏状态。"
 display_name = "导航、专注模式、信息面板"
 kind = "control"
 status = "active"
