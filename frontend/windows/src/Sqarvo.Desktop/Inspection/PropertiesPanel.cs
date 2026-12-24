@@ -11,36 +11,74 @@ internal sealed class PropertiesPanel : Grid
     internal PropertiesPanel()
     {
         ColumnDefinitions.Add(new());
+        ColumnDefinitions.Add(new() { Width = GridLength.Auto });
         ColumnDefinitions.Add(new());
+        var gap = new Border();
+        gap.SetResourceReference(WidthProperty, "gap_sm");
+        SetColumn(gap, 1);
+        Children.Add(gap);
     }
 
     internal PropertiesPanel Add(string key, string? value, bool localized = false)
     {
         if (string.IsNullOrWhiteSpace(value)) return this;
+        var fact = new TextBox();
+        if (localized) fact.SetResourceReference(TextBox.TextProperty, value);
+        else fact.Text = value;
+        AddRow(key, fact);
+        return this;
+    }
+
+    private void AddRow(string key, TextBox fact)
+    {
         int index = RowDefinitions.Count;
         RowDefinitions.Add(new() { Height = GridLength.Auto });
-        var label = new TextBlock { TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center };
+        var label = new TextBlock { TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Top };
         label.SetResourceReference(TextBlock.ForegroundProperty, "display.secondary");
         label.SetResourceReference(TextBlock.TextProperty, key);
-        label.SetResourceReference(MarginProperty, "gap_sm_end");
         SetRow(label, index);
         Children.Add(label);
 
-        var fact = new TextBox
-        {
-            IsReadOnly = true, IsReadOnlyCaretVisible = true, TextWrapping = TextWrapping.Wrap,
-            Background = System.Windows.Media.Brushes.Transparent, BorderThickness = default, Padding = default,
-            IsUndoEnabled = false
-        };
+        fact.IsReadOnly = fact.IsReadOnlyCaretVisible = true;
+        fact.IsUndoEnabled = false;
+        fact.TextAlignment = TextAlignment.Right;
+        fact.VerticalContentAlignment = VerticalAlignment.Top;
+        fact.TextWrapping = TextWrapping.Wrap;
+        fact.Background = System.Windows.Media.Brushes.Transparent;
+        fact.BorderThickness = fact.Padding = default;
         AutomationProperties.SetLabeledBy(fact, label);
         fact.SetResourceReference(Control.ForegroundProperty, "display.foreground");
         fact.SetResourceReference(TextBox.CaretBrushProperty, "display.foreground");
-        if (localized) fact.SetResourceReference(TextBox.TextProperty, value);
-        else fact.Text = value;
+        fact.SetResourceReference(Control.FontSizeProperty, "font_ui");
         SetRow(fact, index);
-        SetColumn(fact, 1);
+        SetColumn(fact, 2);
         Children.Add(fact);
-        return this;
+    }
+
+    // Reformat the same observed count when the active language changes.
+    private sealed class CountBox(int count) : TextBox
+    {
+        internal static readonly DependencyProperty FormatProperty = DependencyProperty.Register(
+            "Format", typeof(string), typeof(CountBox),
+            new PropertyMetadata(null, (sender, e) => ((CountBox)sender).Update(e.NewValue as string)));
+
+        private void Update(string? format) => Text = format?.Replace("{n}", count.ToString()) ?? "";
+    }
+
+    internal static PropertiesPanel Catalog(int? tables, int? views, bool complete)
+    {
+        var panel = new PropertiesPanel();
+        void Count(string key, int? value)
+        {
+            if (value is not int n) return;
+            var fact = new CountBox(n);
+            fact.SetResourceReference(CountBox.FormatProperty, "inspector.value_count");
+            panel.AddRow(key, fact);
+        }
+        Count("inspector.label_tables_count", tables);
+        Count("inspector.label_views_count", views);
+        if (!complete) panel.Add("inspector.label_count_note", "inspector.count_note_body", true);
+        return panel;
     }
 
     internal static StackPanel Column(MetadataColumn column)
@@ -48,7 +86,7 @@ internal sealed class PropertiesPanel : Grid
         var stack = new StackPanel();
         void Section(string key, PropertiesPanel body, bool expanded = false)
         {
-            if (body.Children.Count == 0) return;
+            if (body.RowDefinitions.Count == 0) return;
             var section = new Expander { Content = body, IsExpanded = expanded };
             section.SetResourceReference(HeaderedContentControl.HeaderProperty, key);
             stack.Children.Add(section);

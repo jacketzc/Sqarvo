@@ -97,7 +97,7 @@ internal sealed class Host : CallInvoker
                 view.Select(Table);
                 await (Task)session.GetType().GetMethod("SetVisibleAsync", BindingFlags.NonPublic | BindingFlags.Instance)!
                     .Invoke(session, [true])!;
-                await InspectorActions(view, display, limit.Token);
+                await InspectorActions(view, display, session, limit.Token);
                 var operations = (FrameworkElement)browser.Objects.FindName("Operations");
                 Require(operations is { Visibility: Visibility.Collapsed }, "hide unused Objects actions");
                 await browser.LoadAsync(limit.Token);
@@ -167,7 +167,7 @@ internal sealed class Host : CallInvoker
     // inspector.header, inspector.object.info, inspector.object.info.more, inspector.object.info.refresh,
     // inspector.object.info.columns.row, inspector.column.back, inspector.pane_switch.
     // Use the detached menu item directly. Opening a popup requires an interactive desktop.
-    private async Task InspectorActions(InspectorView view, DisplayService display, CancellationToken token)
+    private async Task InspectorActions(InspectorView view, DisplayService display, object session, CancellationToken token)
     {
         string? Header(string part) => Find(view, "inspector.header." + part) is { } line
             ? AutomationProperties.GetName(line) : null;
@@ -270,10 +270,112 @@ internal sealed class Host : CallInvoker
         var switched = await ReadyDefinition();
         Require(switched.Capture().Raw.Contains("t_first"), "new object definition");
         Console.WriteLine("PASS inspector.object.ddl: open, selection, complete raw copy, localization, refresh and object switch");
+
+        // inspector.catalog, inspector.empty, inspector.header, inspector.field.
+        var temp = new MetadataObject(Table.SessionId, "", "", "temp", MetadataKind.Catalog);
+        var main = temp with { Name = "main" };
+        var status = (TextBlock)view.FindName("Status");
+        void CheckCleared()
+        {
+            Require(rows.Items.Count == 0 && fields.Tag == null && fields.Visibility == Visibility.Collapsed &&
+                pages.Visibility == Visibility.Collapsed && ((ContentControl)view.FindName("Definition")).Content == null &&
+                ((ScrollViewer)view.FindName("Detail")).Content == null && status.Visibility == Visibility.Collapsed,
+                "no previous columns, field detail, definition, count or status");
+        }
+        before = calls;
+        view.Select(temp);
+        CheckCleared();
+        Require(Header("name") == "temp" && Header("type") == display.Text("object_tree.kind_catalog") &&
+            Header("connection") == "Fixture_alias" && Header("catalog") == null, "empty database identity");
+        var overview = (Expander)Find(view, "inspector.catalog")!;
+        Require(overview is { Visibility: Visibility.Collapsed }, "unknown counts omitted");
+        var update = typeof(InspectorView).GetMethod("UpdateCatalogCounts", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        void Counts(MetadataObject target, int? tables, int? views, bool complete) =>
+            update.Invoke(view, [target, tables, views, complete]);
+        TextBox? ValueBox(string key) => ((Grid)overview.Content).Children.OfType<TextBox>()
+            .SingleOrDefault(box => box.IsReadOnly && AutomationProperties.GetLabeledBy(box) is TextBlock label &&
+                label.Text == display.Text(key));
+        string? Fact(string key) => ValueBox(key)?.Text;
+        Counts(temp, 0, null, true);
+        Require(!overview.IsExpanded && overview.Visibility == Visibility.Visible &&
+            (string)overview.Header == display.Text("inspector.section_overview"), "known catalog overview");
+        overview.IsExpanded = true;
+        ValueBox("inspector.label_tables_count")!.SelectAll();
+        view.Select(temp);
+        Counts(temp, 0, null, true);
+        Counts(main, 12, 3, false);
+        Require(overview.IsExpanded && ValueBox("inspector.label_tables_count")?.SelectedText == "0" &&
+            Fact("inspector.label_views_count") == null && Fact("inspector.label_count_note") == null,
+            "known zero, unknown views and late counts from another catalog");
+        display.SetLanguage("zh");
+        await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+        Require(Fact("inspector.label_tables_count") == display.Text("inspector.value_count").Replace("{n}", "0") &&
+            Header("type") == display.Text("object_tree.kind_catalog"), "live localized catalog facts");
+        view.Select(main);
+        Counts(main, 100, 0, false);
+        Require(!overview.IsExpanded && Fact("inspector.label_count_note") == display.Text("inspector.count_note_body") &&
+            Fact("inspector.label_views_count") == display.Text("inspector.value_count").Replace("{n}", "0"),
+            "partial counts identified");
+        Counts(main, 101, 0, true);
+        Require(Fact("inspector.label_count_note") == null &&
+            Fact("inspector.label_tables_count") == display.Text("inspector.value_count").Replace("{n}", "101"),
+            "completed counts replace partial facts");
+        var schema = main with { Kind = MetadataKind.Schema, Name = "public", Catalog = "main" };
+        view.Select(schema);
+        Counts(main, 1, 0, true);
+        Require(Header("name") == schema.Name && Header("catalog") == schema.Catalog && Header("schema") == null &&
+            overview.Visibility == Visibility.Collapsed && overview.Content == null, "schema identity without old counts");
+        display.SetLanguage("en");
         view.Select(null);
-        Require(more.Visibility == Visibility.Collapsed && Header("connection") == null, "empty inspector");
+        Counts(schema, 0, 0, true);
+        CheckCleared();
+        Require(more.Visibility == Visibility.Collapsed && Header("connection") == null && Header("name") == null &&
+            overview.Content == null && calls == before, "empty inspector, local facts only");
+        Console.WriteLine("PASS inspector.catalog: identity, known zero, partial, localized and obsolete counts, no RPC");
+
+        // inspector.object.info.columns, inspector.object.info.status, inspector.state.
+        var pending = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        InspectionGate = pending.Task;
+        var read = (Task)session.GetType().GetMethod("SelectAsync", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .Invoke(session, [Table, false])!;
+        while (calls == before) await Task.Delay(5, token);
+        Require(status.Text == display.Text("inspector.info_loading") && fields.Visibility == Visibility.Collapsed &&
+            fields.Tag == null, "loading is not a known empty field list");
+        view.Select(temp);
+        InspectionGate = null;
+        pending.SetResult();
+        await read.WaitAsync(token);
+        CheckCleared();
+        Require(Header("name") == "temp", "late field response cannot replace a catalog");
+        view.Select(Table with { Name = "empty_fields", Kind = MetadataKind.View });
+        while (fields.Tag == null) await Task.Delay(5, token);
+        Require((string)fields.Header == display.Text("inspector.section_output_columns") && (string)fields.Tag == "0" &&
+            rows.Items.Count == 0 && fields.Visibility == Visibility.Visible &&
+            view.FindName("EmptyFields") is TextBlock { Visibility: Visibility.Visible } empty &&
+            empty.Text == display.Text("inspector.note_empty_columns"), "successful empty view fields");
+        view.Select(Table with { Name = "denied_fields" });
+        while (status.Text == display.Text("inspector.info_loading")) await Task.Delay(5, token);
+        string Denied() => display.Text("data_page.err_permission_denied_head") + "（metadata.permission_denied）";
+        Require(status.Text == Denied() && status.Visibility == Visibility.Visible &&
+            fields.Visibility == Visibility.Collapsed && fields.Tag == null, "failed read has no count");
+        display.SetLanguage("zh");
+        await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+        Require(status.Text == Denied(), "localized failure with stable code only");
+        display.SetLanguage("en");
         view.Select(Table);
         while (rows.Items.Count != 2) await Task.Delay(5, token);
+        Require(status.Visibility == Visibility.Collapsed && status.Text == "" && fields.Tag is "2",
+            "fields recover after failure");
+        row.DataContext = rows.Items[1];
+        row.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Require(((ScrollViewer)view.FindName("Detail")).Content != null, "field open before namespace switch");
+        view.Select(temp);
+        row.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        CheckCleared();
+        view.Select(Table);
+        while (rows.Items.Count != 2) await Task.Delay(5, token);
+        Require(pages.Visibility == Visibility.Visible, "return without re-entering old field");
+        Console.WriteLine("PASS inspector.object.info.columns: pending, late, empty, permission failure and recovery");
         Console.WriteLine("PASS inspector: identity, alias, More refresh, column detail, preview and restore");
     }
 
@@ -417,6 +519,10 @@ internal sealed class Host : CallInvoker
                     started.SetResult();
                     value = await late.Task;
                 }
+                else if (columns.Object.Name == "empty_fields") value = new GetColumnsResponse();
+                else if (columns.Object.Name == "denied_fields")
+                    throw new RpcException(new Status(StatusCode.PermissionDenied, "fixture"),
+                        new Grpc.Core.Metadata { { "sqarvo-error-code", "metadata.permission_denied" } });
                 else value = new GetColumnsResponse
                 {
                     Columns = { new ColumnMeta { Name = "id", Type = new() { OriginalTypeName = "INT" } },

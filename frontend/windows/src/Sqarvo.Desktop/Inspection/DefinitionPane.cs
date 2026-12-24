@@ -36,7 +36,7 @@ internal sealed class DefinitionPane : DockPanel, IDisposable
         AddTop(tools);
         if (open != null)
         {
-            enlarge = Command("enlarge", "inspector.enlarge_ddl", "action.open_window", open);
+            enlarge = Command("enlarge", "inspector.enlarge_ddl", "inspector.fullscreen", open);
             SetDock(enlarge, Dock.Right);
             tools.Children.Add(enlarge);
         }

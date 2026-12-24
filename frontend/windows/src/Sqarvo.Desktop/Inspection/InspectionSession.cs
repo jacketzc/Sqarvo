@@ -33,11 +33,14 @@ internal sealed class InspectionSession(MetadataReader reader, string driver) : 
     internal bool Preview { get; private set; }
     internal bool CanRestore => Preview && current != null;
     internal bool Ddl { get; private set; }
+    internal bool IsCatalog => Target is { Kind: MetadataKind.Catalog or MetadataKind.Schema } scope &&
+        scope.SessionId == reader.CatalogRoot.SessionId;
     internal bool HasColumns => Target?.Kind is MetadataKind.Table or MetadataKind.View or MetadataKind.MaterializedView;
     internal bool CanRead => HasColumns || Ddl;
     internal MetadataColumns? Columns { get; private set; }
     internal DefinitionSnapshot? Definition { get; private set; }
     internal string? Status { get; private set; }
+    internal string? ErrorCode { get; private set; }
     internal event Action? Changed;
     internal event Action? SessionLost;
 
@@ -84,7 +87,7 @@ internal sealed class InspectionSession(MetadataReader reader, string driver) : 
         previous?.Cancel();
         Columns = null;
         Definition = null;
-        Status = null;
+        Status = ErrorCode = null;
         if (!visible || Target is not { } target || !CanRead || target.SessionId != reader.CatalogRoot.SessionId)
         {
             if (visible && Target != null)
@@ -103,6 +106,7 @@ internal sealed class InspectionSession(MetadataReader reader, string driver) : 
         MetadataColumns? columns = null;
         DefinitionSnapshot? definition = null;
         string? status = null;
+        string? errorCode = null;
         try
         {
             if (ddl)
@@ -118,12 +122,13 @@ internal sealed class InspectionSession(MetadataReader reader, string driver) : 
             else
             {
                 columns = await Task.Run(() => reader.GetColumnsAsync(target, token), token);
-                if (columns.Columns.IsEmpty) status = "inspector.note_empty_columns";
             }
         }
         catch (OperationCanceledException) { status = "tabs.results_ph_cancelled_title"; }
         catch (MetadataException e)
         {
+            // MetadataReader exposes only allowlisted codes or the transport status.
+            errorCode = e.Code;
             // The session belongs to the browser, even when the inspected row has changed.
             if (!disposed && e.Code == "session.not_found") SessionLost?.Invoke();
             status = e.Code switch
@@ -132,6 +137,7 @@ internal sealed class InspectionSession(MetadataReader reader, string driver) : 
                 "metadata.object_not_found" => "data_page.err_not_found_head",
                 "metadata.permission_denied" => "data_page.err_permission_denied_head",
                 "metadata.object_kind_unsupported" => "data_page.err_kind_unsupported_head",
+                "metadata.filter_invalid" => "data_page.err_filter_invalid_head",
                 "capability.unsupported" => "data_page.err_unsupported_head",
                 _ when e.Status == "Unavailable" => "data_page.err_unavailable_head",
                 _ when e.Status == "PermissionDenied" => "data_page.err_permission_denied_head",
@@ -145,6 +151,7 @@ internal sealed class InspectionSession(MetadataReader reader, string driver) : 
         Columns = columns;
         Definition = definition;
         Status = status;
+        ErrorCode = errorCode;
         Changed?.Invoke();
     }
 
@@ -156,6 +163,8 @@ internal sealed class InspectionSession(MetadataReader reader, string driver) : 
         active?.Cancel();
         active = null;
         current = Target = null;
+        Ddl = Preview = false;
+        Status = ErrorCode = null;
         Columns = null;
         Definition = null;
     }

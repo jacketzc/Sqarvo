@@ -1,6 +1,7 @@
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Data;
 using System.Windows.Threading;
 using Sqarvo.Infrastructure.Metadata;
 
@@ -14,6 +15,7 @@ public sealed partial class InspectorView : UserControl, IDisposable
     private bool requested = true;
     private bool disposed;
     private MetadataObject? displayed;
+    private (int? Tables, int? Views, bool Complete)? catalogCounts;
     private string? connectionName;
     private string? field;
     private DefinitionPane? pane;
@@ -62,6 +64,19 @@ public sealed partial class InspectorView : UserControl, IDisposable
         _ = session.SelectAsync(target, preview);
     }
 
+    /// <summary>Apply only the loaded browser groups for the selected namespace. Null means unknown.</summary>
+    internal void UpdateCatalogCounts(MetadataObject target, int? tables, int? views, bool complete)
+    {
+        VerifyAccess();
+        if (disposed || !session.IsCatalog || session.Target != target) return;
+        // Replaying the same browser state must not discard a selection in a read-only value.
+        if (catalogCounts == (tables, views, complete)) return;
+        catalogCounts = (tables, views, complete);
+        bool known = tables.HasValue || views.HasValue;
+        CatalogOverview.Content = known ? PropertiesPanel.Catalog(tables, views, complete) : null;
+        CatalogOverview.Visibility = Show(known);
+    }
+
     /// <summary>The host may also collapse an ancestor. Either form of hiding pauses reads.</summary>
     public void SetVisible(bool visible)
     {
@@ -99,12 +114,19 @@ public sealed partial class InspectorView : UserControl, IDisposable
         pane = null;
         Definition.Content = null;
         Rows.ItemsSource = null;
+        Fields.Tag = null;
+        Fields.Visibility = EmptyFields.Visibility = Visibility.Collapsed;
+        Facts.Content = null;
         Detail.Content = null;
         ColumnDetail.Visibility = Overview.Visibility = Visibility.Collapsed;
         var target = session.Target;
         if (displayed != target || session.Ddl)
         {
             field = null;
+            catalogCounts = null;
+            CatalogOverview.Content = null;
+            CatalogOverview.IsExpanded = false;
+            CatalogOverview.Visibility = Visibility.Collapsed;
             Basic.IsExpanded = Fields.IsExpanded = true;
         }
         displayed = target;
@@ -114,8 +136,8 @@ public sealed partial class InspectorView : UserControl, IDisposable
         More.Visibility = Show(session.CanRead);
         Pages.Visibility = Show(session.HasColumns);
         (session.Ddl ? Ddl : Info).IsChecked = true;
-        SetStatus(session.Status);
-        if (target == null) return;
+        SetStatus(session.Status, session.ErrorCode);
+        if (target == null || target.Kind is MetadataKind.Catalog or MetadataKind.Schema) return;
 
         if (session.Ddl)
         {
@@ -134,9 +156,11 @@ public sealed partial class InspectorView : UserControl, IDisposable
         Facts.Content = new PropertiesPanel().Add("inspector.fact_driver", driver);
         Fields.SetResourceReference(HeaderedContentControl.HeaderProperty,
             target.Kind == MetadataKind.Table ? "inspector.section_columns" : "inspector.section_output_columns");
-        Fields.Visibility = Show(session.HasColumns);
-        Fields.Tag = session.Columns?.Columns.Length.ToString();
         if (session.Columns is not { } result) return;
+        Fields.Visibility = Visibility.Visible;
+        Fields.Tag = result.Columns.Length.ToString();
+        Rows.Visibility = Show(!result.Columns.IsEmpty);
+        EmptyFields.Visibility = Show(result.Columns.IsEmpty);
         Rows.ItemsSource = result.Columns;
         if (field == null) return;
         var selected = result.Columns.FirstOrDefault(column => column.Name == field);
@@ -148,16 +172,27 @@ public sealed partial class InspectorView : UserControl, IDisposable
         }
     }
 
-    private void SetStatus(string? key)
+    private void SetStatus(string? key, string? code = null)
     {
         Status.Visibility = Show(key != null);
+        Status.ClearValue(TagProperty);
         if (key == null) Status.ClearValue(TextBlock.TextProperty);
-        else Status.SetResourceReference(TextBlock.TextProperty, key);
+        else if (code == null) Status.SetResourceReference(TextBlock.TextProperty, key);
+        else
+        {
+            Status.SetResourceReference(TagProperty, key);
+            Status.SetBinding(TextBlock.TextProperty, new Binding(nameof(Tag))
+            {
+                Source = Status, StringFormat = "{0}（" + code + "）"
+            });
+        }
     }
 
     private void EnterColumn(object sender, RoutedEventArgs e)
     {
-        if (sender is Button { DataContext: MetadataColumn column }) ShowColumn(column);
+        if (sender is Button { DataContext: MetadataColumn column } &&
+            session.Columns is { } current && current.Columns.Any(item => ReferenceEquals(item, column)))
+            ShowColumn(column);
     }
 
     private void ShowColumn(MetadataColumn column)
@@ -225,10 +260,12 @@ public sealed partial class InspectorView : UserControl, IDisposable
         type.SetResourceReference(AutomationProperties.NameProperty, "object_tree.kind_" + kind);
         type.SetResourceReference(ToolTipProperty, "object_tree.kind_" + kind);
         subtitle.Children.Add(type);
-        if (target.Catalog.Length > 0 || target.Schema.Length > 0)
+        var hasCatalog = target.Kind != MetadataKind.Catalog && target.Catalog.Length > 0;
+        var hasSchema = target.Kind != MetadataKind.Schema && target.Schema.Length > 0 && target.Schema != target.Catalog;
+        if (hasCatalog || hasSchema)
         {
             subtitle.Children.Add(new TextBlock { Text = " · " });
-            if (target.Catalog.Length > 0 && target.Schema.Length > 0)
+            if (hasCatalog && hasSchema)
             {
                 // Bound both names independently so a long catalog cannot push the schema out.
                 var path = new Grid { HorizontalAlignment = HorizontalAlignment.Left, ToolTip = target.Catalog + "." + target.Schema };
@@ -246,7 +283,7 @@ public sealed partial class InspectorView : UserControl, IDisposable
                 path.Children.Add(schema);
                 subtitle.Children.Add(path);
             }
-            else subtitle.Children.Add(target.Catalog.Length > 0
+            else subtitle.Children.Add(hasCatalog
                 ? Line(target.Catalog, "catalog") : Line(target.Schema, "schema"));
         }
         root.Children.Add(subtitle);
