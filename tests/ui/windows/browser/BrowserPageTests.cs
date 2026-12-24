@@ -165,8 +165,14 @@ internal static class BrowserControls
         await browser.ActivateKindAsync(MetadataKind.Table);
         await late;
         Check(changes == 5 && rows.Items[0].ToString()!.Contains("t_first"), "latest scope wins");
+        search.Text = "Views";
+        browser.CollapseAll();
         await browser.LoadAsync(timeout.Token);
         Check(browser.ActiveKind == MetadataKind.Table && changes == 5, "same scope refresh");
+        search.Clear();
+        var refreshed = tree.Items.OfType<TreeViewItem>().Single();
+        Check(refreshed.IsExpanded && refreshed.Items.OfType<TreeViewItem>().ElementAt(1).IsExpanded,
+            "refresh during search preserves pre-search expansion");
         browser.Dispose();
         browser.CollapseAll();
         await browser.ActivateKindAsync(MetadataKind.View);

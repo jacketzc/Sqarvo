@@ -209,6 +209,15 @@ public sealed partial class BrowserView
 
         // A retry may replace the first page even if rows were retained after failure.
         var append = page.Appended;
+        // A refresh replaces containers. Transfer the unfiltered expansion snapshot
+        // by namespace/scope identity before ApplySearch sees the new containers.
+        Dictionary<object, bool>? beforeSearch = null;
+        if (!append && search.Text.Length != 0)
+        {
+            beforeSearch = [];
+            foreach (var branch in Branches(owner))
+                if (branch.ExpandedBeforeSearch is bool state) beforeSearch[branch.Tag] = state;
+        }
         var expanded = owner == tree && !append
             ? tree.Items.OfType<TreeViewItem>().Where(item => item.IsExpanded)
                 .SelectMany(item => item.Items.OfType<TreeViewItem>())
@@ -225,6 +234,9 @@ public sealed partial class BrowserView
             }
             foreach (var node in page.Nodes.Skip(append ? oldCount : 0))
                 owner.Items.Add(Node(node, owner));
+            if (beforeSearch != null)
+                foreach (var branch in Branches(owner))
+                    if (beforeSearch.TryGetValue(branch.Tag, out bool state)) branch.ExpandedBeforeSearch = state;
             RenderNote(owner, page);
             ApplySearch();
         }
@@ -413,6 +425,16 @@ public sealed partial class BrowserView
         AutomationProperties.SetAutomationId(note, "object_tree.tree.row.placeholder");
         AutomationProperties.SetName(note, info);
         owner.Items.Add(note);
+    }
+
+    private static IEnumerable<NavigationItem> Branches(ItemsControl owner)
+    {
+        foreach (var branch in owner.Items.OfType<NavigationItem>())
+        {
+            if (!branch.HasItems) continue;
+            yield return branch;
+            foreach (var nested in Branches(branch)) yield return nested;
+        }
     }
 
     private void ApplySearch()
