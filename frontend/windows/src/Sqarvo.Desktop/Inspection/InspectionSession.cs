@@ -106,7 +106,7 @@ internal sealed class InspectionSession(MetadataReader reader, string driver) : 
         Target = target;
         Preview = preview;
         Ddl = preview ? ddlOnly : currentDdl;
-        return RefreshAsync();
+        return ReloadAsync();
     }
 
     internal Task RestoreAsync() => CanRestore ? SelectAsync(current) : Task.CompletedTask;
@@ -115,7 +115,7 @@ internal sealed class InspectionSession(MetadataReader reader, string driver) : 
     {
         if (disposed || visible == value) return Task.CompletedTask;
         visible = value;
-        return RefreshAsync();
+        return ReloadAsync();
     }
 
     internal Task SetPageAsync(bool ddl)
@@ -123,42 +123,49 @@ internal sealed class InspectionSession(MetadataReader reader, string driver) : 
         if (disposed || !HasColumns || Ddl == ddl || lost) return Task.CompletedTask;
         Ddl = ddl;
         if (!Preview) currentDdl = ddl;
-        return RefreshAsync();
+        return ReloadAsync();
     }
 
-    private void ClearChildren()
+    private void ResetPaging()
     {
-        if (Indexes.Count != 0) Indexes.Clear();
-        if (Triggers.Count != 0) Triggers.Clear();
         seen.Clear();
         cursors.Clear();
         characters = 0;
         next = "";
         expectedChildren = null;
-        ChildrenRead = Complete = restart = false;
+        Complete = restart = false;
     }
 
-    private void Reset()
+    private void Reset(bool keepSnapshot = false)
     {
         var previous = active;
         active = null;
         previous?.Cancel();
         previous?.Dispose();
-        Columns = null;
+        if (!keepSnapshot)
+        {
+            Columns = null;
+            Positions = null;
+            KeyNames = null;
+            if (Indexes.Count != 0) Indexes.Clear();
+            if (Triggers.Count != 0) Triggers.Clear();
+            ChildrenRead = false;
+        }
         Definition = null;
-        Positions = null;
-        KeyNames = null;
         Page.Finish();
         Key.Finish();
         Children.Finish();
-        ClearChildren();
+        ResetPaging();
     }
 
-    internal Task RefreshAsync()
+    // Only the explicit refresh command may reuse the current info snapshot. Every target,
+    // visibility or page transition starts empty, even when returning to the same object.
+    internal Task RefreshAsync() => ReloadAsync(keepSnapshot: ShowingInfo);
+
+    private Task ReloadAsync(bool keepSnapshot = false)
     {
         if (disposed) return Task.CompletedTask;
-        var previous = Columns;
-        Reset();
+        Reset(keepSnapshot);
         if (!visible || Target is not { } target || !CanRead)
         {
             if (visible && Target != null)
@@ -197,7 +204,7 @@ internal sealed class InspectionSession(MetadataReader reader, string driver) : 
             Children.Begin("inspector.loading_children");
         }
         Changed?.Invoke();
-        var columns = ReadColumns(target, token, previous?.Target == target ? previous : null);
+        var columns = ReadColumns(target, token, Columns);
         return table ? Task.WhenAll(columns, ReadKey(target, token), ReadChildren(target, token)) : columns;
     }
 
@@ -233,13 +240,20 @@ internal sealed class InspectionSession(MetadataReader reader, string driver) : 
         {
             var result = await reader.GetColumnsAsync(target, token).ConfigureAwait(false);
             // Preserve row identity on an unchanged refresh. Compare off the dispatcher.
-            return previous != null && previous.Columns.SequenceEqual(result.Columns) ? previous : result;
+            return previous?.Target == target && previous.Columns.SequenceEqual(result.Columns) ? previous : result;
         }, result => Columns = result);
 
-    private Task ReadKey(MetadataObject target, CancellationToken token) =>
-        ReadAsync(Key, token, async () =>
+    private Task ReadKey(MetadataObject target, CancellationToken token)
+    {
+        var previous = Positions;
+        var previousLabels = KeyNames;
+        return ReadAsync(Key, token, async () =>
         {
             var names = await reader.GetPrimaryKeyAsync(target, token).ConfigureAwait(false);
+            if (previous != null && previousLabels != null && previous.Count == names.Length &&
+                Enumerable.Range(0, names.Length).All(i =>
+                    previous.TryGetValue(names[i], out int position) && position == i + 1))
+                return (previous, previousLabels);
             var positions = new Dictionary<string, int>(names.Length, StringComparer.Ordinal);
             var labels = new string[names.Length];
             for (int i = 0; i < names.Length; i++)
@@ -249,6 +263,7 @@ internal sealed class InspectionSession(MetadataReader reader, string driver) : 
             }
             return (positions, labels);
         }, result => (Positions, KeyNames) = result);
+    }
 
     private Task ReadChildren(MetadataObject target, CancellationToken token)
     {
@@ -281,24 +296,39 @@ internal sealed class InspectionSession(MetadataReader reader, string driver) : 
             (after.Length == 0 && !page.Truncated && received != expected)))
             throw new InvalidDataException();
 
-        if (first) ClearChildren();
+        if (first) ResetPaging();
         expectedChildren = total;
         ChildrenRead = true;
+        var indexes = new List<string>();
+        var triggers = new List<string>();
+        bool limited = false;
         foreach (var node in page.Nodes)
         {
             string name = string.IsNullOrWhiteSpace(node.DisplayName) ? node.Reference.Name : node.DisplayName;
             characters += name.Length + node.Reference.Name.Length;
             if (seen.Count == MaxChildren || characters > MaxCharacters)
             {
-                next = "";
-                return;
+                limited = true;
+                break;
             }
             seen.Add((node.Reference.Kind, node.Reference.Name));
-            (node.Reference.Kind == MetadataKind.Index ? Indexes : Triggers).Add(name);
+            (node.Reference.Kind == MetadataKind.Index ? indexes : triggers).Add(name);
         }
-        Complete = after.Length == 0 && !page.Truncated;
-        next = seen.Count >= MaxChildren || cursors.Count >= MaxPages - 1 ? "" : after;
+        UpdateNames(Indexes, indexes);
+        UpdateNames(Triggers, triggers);
+        Complete = !limited && after.Length == 0 && !page.Truncated;
+        next = limited || seen.Count >= MaxChildren || cursors.Count >= MaxPages - 1 ? "" : after;
         if (next.Length != 0) cursors.Add(next);
+
+        void UpdateNames(ObservableCollection<string> rows, List<string> names)
+        {
+            if (first)
+            {
+                if (rows.SequenceEqual(names)) return;
+                if (rows.Count > 0) rows.Clear();
+            }
+            foreach (var name in names) rows.Add(name);
+        }
     }
 
     private async Task ReadAsync<T>(ReadState state, CancellationToken token, Func<Task<T>> read, Action<T> apply)
@@ -323,6 +353,13 @@ internal sealed class InspectionSession(MetadataReader reader, string driver) : 
         {
             if (token.IsCancellationRequested) return;
             var rpc = error as MetadataException;
+            bool continuing = state == Children && !restart && next.Length != 0;
+            if (state == Page) Columns = null;
+            if (state == Key)
+            {
+                KeyNames = null;
+                Positions = null;
+            }
             if (state == Children)
             {
                 // The reader exposes snapshot/token failures as transport statuses or config.invalid.
@@ -336,6 +373,8 @@ internal sealed class InspectionSession(MetadataReader reader, string driver) : 
                 MetadataException { Code: "metadata.permission_denied" } => "data_page.err_permission_denied_head",
                 MetadataException { Code: "metadata.object_kind_unsupported" } => "data_page.err_kind_unsupported_head",
                 MetadataException { Code: "metadata.filter_invalid" } => "data_page.err_filter_invalid_head",
+                MetadataException { Code: "config.invalid" } when continuing =>
+                    "data_page.err_page_token_invalid_head",
                 MetadataException { Code: "capability.unsupported" } or
                     MetadataException { Status: "Unimplemented" } => "data_page.err_unsupported_head",
                 MetadataException { Status: "Unavailable" } => "data_page.err_unavailable_head",

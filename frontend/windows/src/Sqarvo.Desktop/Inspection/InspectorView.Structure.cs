@@ -34,10 +34,10 @@ public sealed partial class InspectorView
         RetryColumns.Visibility = Show(session.ShowingInfo && session.Page.CanRetry);
         Rows.Tag = session.Positions;
         KeyNames.ItemsSource = session.KeyNames;
-        PrimaryKey.Tag = session.KeyNames?.Length.ToString();
+        PrimaryKey.Tag = session.Key.Loading ? null : session.KeyNames?.Length.ToString();
         PrimaryKey.Visibility = Show(session.KeyNames != null);
         KeyNames.Visibility = Show(session.KeyNames is { Length: > 0 });
-        EmptyKey.Visibility = Show(session.KeyNames is { Length: 0 });
+        EmptyKey.Visibility = Show(!session.Key.Loading && session.KeyNames is { Length: 0 });
         KeyFeedback.Visibility = Show(session.Key.Status != null);
         Feedback(KeyStatus, session.Key);
         RetryKey.Visibility = Show(session.Key.CanRetry);

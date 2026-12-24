@@ -141,7 +141,7 @@ public sealed partial class InspectorView : UserControl, IDisposable
         Restore.Visibility = Show(session.CanRestore);
         More.Visibility = Show(session.CanRead);
         (session.Ddl ? Ddl : Info).IsChecked = true;
-        if (session.Columns == null) fieldGone = false;
+        if (session.Columns == null || session.Page.Loading) fieldGone = false;
         SetStatus(fieldGone ? "inspector.state_column_gone_head" : session.Status, session.ErrorCode);
 
         pane?.Dispose();
@@ -158,11 +158,8 @@ public sealed partial class InspectorView : UserControl, IDisposable
 
         RenderStructure();
         var result = session.Columns;
-        // Retain the viewport during an explicit refresh of the same object. EnterColumn
-        // still requires the current successful read before accepting a click.
-        bool pendingRefresh = session.ShowingInfo && session.Page.Loading && renderedColumns?.Target == target;
-        Fields.Tag = result?.Columns.Length.ToString();
-        if (!pendingRefresh && !ReferenceEquals(renderedColumns, result))
+        Fields.Tag = session.Page.Loading ? null : result?.Columns.Length.ToString();
+        if (!ReferenceEquals(renderedColumns, result))
         {
             renderedColumns = result;
             Fields.Visibility = Show(result != null);
