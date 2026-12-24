@@ -15,7 +15,7 @@ legacy_ref = "ui-behavior-contract.md §2（原章节已退役为指针，行为
 
 [[component]]
 id = "object_tree"
-platform_notes.windows = "WPF 连接与树分组使用分级字重。连接反馈在原有标题行内单行显示，保留完整提示与无障碍通知。搜索仍位于档案列表之后，仅筛选当前连接已加载的树节点。"
+platform_notes.windows = "左栏只保留一个搜索框，固定在连接标题与档案列表之间。切换会话不移动输入框，刷新当前连接与重新读取档案仍为两个命令。连接反馈保留在标题行内，支持完整提示与无障碍通知。"
 parent = ""
 display_name = "对象树侧栏"
 kind = "area"
@@ -330,6 +330,7 @@ evidence = "tests/ui/linux/test_04_tree.py::test_filter_can_page_without_matches
 
 [[component]]
 id = "object_tree.search"
+platform_notes.windows = "本地匹配档案名、别名及各连接已加载的资源，按档案和会话区分同名对象。保留命中的父路径和已加载后代，清词恢复可用选择与原展开状态。输入与清空不发请求，不切换 Objects 或查询目标。"
 parent = "object_tree"
 display_name = "对象树搜索区"
 kind = "container"

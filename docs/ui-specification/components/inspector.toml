@@ -243,7 +243,7 @@ evidence = "test_14_inspector_no_cache.py::test_phase4_preview_restore_and_more 
 [[component]]
 id = "inspector.object.info"
 parent = "inspector.object"
-platform_notes.windows = "基本信息与字段使用默认展开的 Expander。标题整行可切换，字段数量来自 GetColumns，右侧使用 icon_box 内的原件箭头。"
+platform_notes.windows = "只有当前对象的有效注释等已知事实才显示基本信息。表与视图不显示驱动，字段数来自 GetColumns。列默认展开，结构组默认折叠。使用项目原件箭头，组头和字段共用数量与类型的右边缘。"
 display_name = "对象信息分组"
 kind = "container"
 status = "active"
@@ -266,6 +266,7 @@ evidence = "test_14_inspector_no_cache.py::test_phase4_info_detail_and_ddl_snaps
 
 [[component]]
 id = "inspector.object.info.children"
+platform_notes.windows = "表下的索引与触发器共用 ListNodes 的种类筛选和分页标记。完整读完且未截断时才显示各自数量。分页或重试不会重读成功的列和主键。此处只展示结构，不提供触发器定义下钻。"
 parent = "inspector.object.info"
 display_name = "索引、触发器与共同分页"
 kind = "container"
@@ -529,7 +530,7 @@ evidence = "test_14_inspector_no_cache.py::test_phase4_info_detail_and_ddl_snaps
 [[component]]
 id = "inspector.object.info.columns.row"
 parent = "inspector.object.info.columns"
-platform_notes.windows = "虚拟化列表中整行按钮显示字段名与右对齐的类型。优先保留原名，空白时使用逻辑类型，未知类型随语言切换。详情、提示及可访问名称采用相同规则。Windows MetadataReader 暂未提供主键元数据，不猜测主键。"
+platform_notes.windows = "虚拟化列表中整行按钮显示字段名与右对齐的类型。保留原生类型，空白回退到逻辑类型，未知类型随语言切换。只在 GetPrimaryKey 确认后于对应字段名旁显示 dialog-password-symbolic。"
 display_name = "字段入口"
 kind = "control"
 status = "active"
@@ -555,6 +556,7 @@ evidence = "test_14_inspector_no_cache.py::test_phase4_info_detail_and_ddl_snaps
 
 [[component]]
 id = "inspector.object.info.pk"
+platform_notes.windows = "只对表读取主键，使用完整对象引用，按主键内 position 展示列名。成功空结果显示零，读取失败不推断主键或计数。"
 parent = "inspector.object.info"
 display_name = "主键分组"
 kind = "container"
@@ -683,6 +685,7 @@ evidence = "test_14_inspector_no_cache.py::test_phase4_restore_recovers_transact
 
 [[component]]
 id = "inspector.object.info.status"
+platform_notes.windows = "字段、主键、索引与触发器分页独立结算。失败时保留成功内容，隐藏面板或切换目标取消在途读取，迟到回复不得更新新对象。"
 parent = "inspector.object.info"
 display_name = "信息读取状态"
 kind = "container"
