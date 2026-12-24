@@ -9,6 +9,7 @@ internal static class Program
     {
         if (args is ["--core"])
         {
+            WheelRouting.CheckMessages();
             CoreTests.Run().WaitAsync(TimeSpan.FromSeconds(90)).GetAwaiter().GetResult();
             return 0;
         }

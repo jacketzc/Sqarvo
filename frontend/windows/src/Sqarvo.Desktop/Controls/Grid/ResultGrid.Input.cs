@@ -8,6 +8,26 @@ using System.Windows.Media;
 
 namespace Sqarvo.Desktop.Controls.Grid;
 
+internal readonly record struct HorizontalWheel(int Delta, bool Shifted)
+{
+    internal static HorizontalWheel? Decode(int message, nint wParam)
+    {
+        const int MouseWheel = 0x020A, MouseHWheel = 0x020E;
+        const int Shift = 0x0004, Control = 0x0008;
+        bool shifted = message == MouseWheel && (wParam & (Shift | Control)) == Shift;
+        if (message != MouseHWheel && !shifted) return null;
+        int delta = unchecked((short)(wParam >> 16));
+        return new HorizontalWheel(shifted ? -delta : delta, shifted);
+    }
+
+    internal (double Offset, bool Handled) Move(double from, double limit)
+    {
+        double next = Math.Clamp(from + Delta, 0, limit);
+        // A shifted wheel must not fall through to vertical scrolling at either limit.
+        return (next, Shifted || next != from);
+    }
+}
+
 public sealed partial class ResultGrid
 {
     private HwndSource? source;
@@ -64,19 +84,14 @@ public sealed partial class ResultGrid
 
     private nint Wheel(nint hwnd, int message, nint wParam, nint lParam, ref bool handled)
     {
-        const int MouseWheel = 0x020A, MouseHWheel = 0x020E;
-        const int Shift = 0x0004, Control = 0x0008;
-        bool shiftWheel = message == MouseWheel && (wParam & (Shift | Control)) == Shift;
-        if (handled || (message != MouseHWheel && !shiftWheel) || !IsVisible || !IsEnabled || resizing != null ||
+        if (handled || HorizontalWheel.Decode(message, wParam) is not { } wheel ||
+            !IsVisible || !IsEnabled || resizing != null ||
             source is not { IsDisposed: false } || hwnd != source.Handle) return 0;
         var point = new Point(unchecked((short)lParam), unchecked((short)(lParam >> 16)));
         if (ViewerAt(point) is not { } viewer) return 0;
         // WPF queues ScrollTo commands. Preserve small deltas and reversals before layout catches up.
         double from = pending == viewer ? target : viewer.HorizontalOffset;
-        int delta = unchecked((short)(wParam >> 16));
-        double next = Math.Clamp(from + (shiftWheel ? -delta : delta), 0, viewer.ScrollableWidth);
-        // At a horizontal limit a shifted wheel must not fall through to vertical scrolling.
-        handled = shiftWheel || next != from;
+        (double next, handled) = wheel.Move(from, viewer.ScrollableWidth);
         if (next == from) return 0;
         target = next;
         pending = viewer;
