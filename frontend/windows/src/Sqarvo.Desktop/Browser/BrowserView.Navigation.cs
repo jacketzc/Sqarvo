@@ -309,7 +309,8 @@ public sealed partial class BrowserView
         finally { replacing = false; }
 
         if (append) return;
-        if (!previewFromGrid && owner is TreeViewItem { Tag: Scope scope } && scope.Kind == selection?.Kind)
+        // A Views page may contain materialized views as well as ordinary ones.
+        if (!previewFromGrid && selection != null && page.Nodes.Any(node => node.Reference == selection))
             CommentChanged?.Invoke();
         if (owner != tree)
         {

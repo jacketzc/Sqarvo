@@ -56,7 +56,11 @@ public partial class MainWindow
         var host = new BrowserHost(view, inspector);
         view.KindChanged += UpdateToolbar;
         view.GroupCountsChanged += host.UpdateCounts;
-        view.TargetAvailabilityChanged += UpdateToolbar;
+        view.TargetAvailabilityChanged += () =>
+        {
+            if (view.SessionUnavailable) inspector.InvalidateSession();
+            UpdateToolbar();
+        };
         inspector.SessionLost += view.ReportSessionLost;
         host.NavigationChanged = (_, _) =>
         {

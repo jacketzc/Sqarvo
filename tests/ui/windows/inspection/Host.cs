@@ -31,6 +31,9 @@ internal sealed class Host : CallInvoker
     private readonly TaskCompletionSource started = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private int calls;
     private int keyCalls, childCalls;
+    internal int Requests => Volatile.Read(ref calls) + Volatile.Read(ref keyCalls) + Volatile.Read(ref childCalls);
+    internal bool Materialized { get; set; }
+    internal TaskCompletionSource? ColumnsStarted { get; set; }
     private Func<GetPrimaryKeyRequest, Task<GetPrimaryKeyResponse>>? keyRead;
     private Func<ListNodesRequest, Task<ListNodesResponse>>? childRead;
     private CancellationToken delayedToken;
@@ -1206,15 +1209,17 @@ internal sealed class Host : CallInvoker
                 var catalog = nodes.Parent.Name == "";
                 var isView = nodes.Filter?.Kinds.Contains(ObjectKind.View) == true;
                 var name = catalog ? "main" : isView ? "v_first" : TableName;
+                if (!catalog && ChildGate != null) await ChildGate;
                 if (isView) await Task.Delay(30);
                 var reply = new ListNodesResponse
                 {
                     Page = new(),
                     Nodes = { new ObjectNode { DisplayName = name,
-                        Comment = !catalog && !isView ? TableComment : "", Reference = new ObjectRef
+                        Comment = !catalog && (!isView || Materialized) ? TableComment : "", Reference = new ObjectRef
                     {
                         SessionId = Table.SessionId, Name = name, Catalog = catalog ? "" : "main",
-                        Kind = catalog ? ObjectKind.Catalog : isView ? ObjectKind.View : ObjectKind.Table
+                        Kind = catalog ? ObjectKind.Catalog : !isView ? ObjectKind.Table :
+                            Materialized ? ObjectKind.MaterializedView : ObjectKind.View
                     } } }
                 };
                 if (EmptyTemp && catalog)
@@ -1227,6 +1232,7 @@ internal sealed class Host : CallInvoker
             }
             else if (request is GetColumnsRequest columns)
             {
+                ColumnsStarted?.TrySetResult();
                 if (InspectionGate is { } gate) await gate;
                 Require(!columns.RequireNoTransaction && columns.Object.SessionId == Table.SessionId, "identity");
                 if (columns.Object.Name == "slow")

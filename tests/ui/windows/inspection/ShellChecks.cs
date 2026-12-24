@@ -585,6 +585,22 @@ internal static class ShellChecks
         tabs.SelectedItem = tabs.Items[0];
         CheckScope(temp, "temp", "temp");
         CheckCount(0);
+        sqliteRpc.Materialized = true;
+        var viewsGroup = main.Items.OfType<TreeViewItem>().Skip(1).First();
+        viewsGroup.IsExpanded = true;
+        for (int n = 0; n < 100 && !viewsGroup.Items.OfType<TreeViewItem>().Any(i => i.Tag is MetadataObject); n++)
+            await Task.Delay(10);
+        var materialized = viewsGroup.Items.OfType<TreeViewItem>().Single(
+            i => i.Tag is MetadataObject { Kind: MetadataKind.MaterializedView });
+        materialized.IsSelected = true;
+        await (Task)sqliteSession.GetType().GetMethod("SetVisibleAsync", flags)!.Invoke(sqliteSession, [true])!;
+        if (basic.Visibility != Visibility.Visible) throw new InvalidOperationException("Missing materialized view comment");
+        sqliteRpc.TableComment = "";
+        await sqliteView.LoadAsync(default);
+        if (basic.Visibility != Visibility.Collapsed || sqliteTree.SelectedItem is not TreeViewItem
+            { Tag: MetadataObject { Kind: MetadataKind.MaterializedView } })
+            throw new InvalidOperationException("Stale comment after materialized view refresh");
+        Console.WriteLine("PASS materialized view comment follows the Views group refresh");
         Retire(sqlite);
         CheckEmptyInspector();
         Console.WriteLine("PASS SQLite t_first -> temp -> empty Tables -> main -> temp, expand, filter and independent query scope");
@@ -593,7 +609,7 @@ internal static class ShellChecks
         static Grpc.Core.RpcException LostSession() => new(
             new Grpc.Core.Status(Grpc.Core.StatusCode.NotFound, "fixture"),
             new Grpc.Core.Metadata { { "sqarvo-error-code", "session.not_found" } });
-        foreach (var source in new[] { "GetColumns", "GetDdl", "Independent DDL" })
+        foreach (var source in new[] { "Objects", "GetColumns", "GetDdl", "Independent DDL" })
         {
             var rpc = new Host();
             var metadata = (MetadataReader)Make(typeof(MetadataReader), rpc, "fixture");
@@ -608,7 +624,56 @@ internal static class ShellChecks
             var session = inspector.GetType().GetField("session", flags)!.GetValue(inspector)!;
             Task Inspect(string operation, params object[] args) =>
                 (Task)session.GetType().GetMethod(operation, flags)!.Invoke(session, args)!;
-            if (source == "Independent DDL")
+            if (source == "Objects")
+            {
+                await Inspect("SelectAsync", item with { Name = "parcel_rules" }, false);
+                await Inspect("SetVisibleAsync", true);
+                object? Read(string name) => session.GetType().GetProperty(name, flags)!.GetValue(session);
+                if (Read("KeyNames") == null || Read("Columns") == null || !Equals(Read("ChildrenRead"), true))
+                    throw new InvalidOperationException("Missing initial structure after reconnect");
+
+                // Let Objects receive session.not_found first. Hold its UI callback until a
+                // new inspector read is in flight on the same serialized reader.
+                var browserPage = typeof(BrowserView).GetField("objects", flags)!.GetValue(view)!;
+                var browserReply = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                rpc.ChildGate = browserReply.Task;
+                var queued = new HeldCompletion();
+                var context = SynchronizationContext.Current;
+                Task<bool> readPage;
+                try
+                {
+                    SynchronizationContext.SetSynchronizationContext(queued);
+                    readPage = (Task<bool>)browserPage.GetType().GetMethod("RefreshAsync")!
+                        .Invoke(browserPage, [CancellationToken.None])!;
+                }
+                finally { SynchronizationContext.SetSynchronizationContext(context); }
+                browserReply.SetException(LostSession());
+                var notify = await queued.Posted.Task.WaitAsync(TimeSpan.FromSeconds(3));
+                rpc.ChildGate = null;
+                var lateColumns = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                rpc.InspectionGate = lateColumns.Task;
+                rpc.ColumnsStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                var pendingInfo = Inspect("RefreshAsync");
+                try
+                {
+                    await rpc.ColumnsStarted.Task.WaitAsync(TimeSpan.FromSeconds(3));
+                    notify();
+                    await readPage;
+                }
+                finally { lateColumns.SetResult(); }
+                await pendingInfo;
+                if (!Equals(Read("ErrorCode"), "session.not_found") || Read("Columns") != null ||
+                    Read("KeyNames") != null || !Equals(Read("ChildrenRead"), false))
+                    throw new InvalidOperationException("Inspector retained structure after Objects lost its session");
+                int stopped = rpc.Requests;
+                await Inspect("RefreshAsync");
+                await Inspect("SetPageAsync", true);
+                await Inspect("SetVisibleAsync", false);
+                await Inspect("SetVisibleAsync", true);
+                if (rpc.Requests != stopped) throw new InvalidOperationException("Inspector read a lost session");
+                Console.WriteLine("PASS Objects loss drops pending inspector reads and blocks further requests");
+            }
+            else if (source == "Independent DDL")
             {
                 var message = (TextBlock)type.GetField("connectionMessage", flags)!.GetValue(window)!;
                 message.Text = "";

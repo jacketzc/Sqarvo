@@ -25,6 +25,8 @@ public sealed partial class InspectorView : UserControl, IDisposable
 
     internal Func<MetadataObject, string?>? ResolveComment { get; set; }
 
+    internal void InvalidateSession() => session.InvalidateSession();
+
     internal event Action SessionLost
     {
         add => session.SessionLost += value;
@@ -133,6 +135,12 @@ public sealed partial class InspectorView : UserControl, IDisposable
             Fields.SetResourceReference(HeaderedContentControl.HeaderProperty,
                 target?.Kind == MetadataKind.Table ? "inspector.section_columns" : "inspector.section_output_columns");
             SetField(null);
+        }
+        if (session.ErrorCode == "session.not_found")
+        {
+            catalogCounts = null;
+            CatalogOverview.Content = null;
+            CatalogOverview.Visibility = Visibility.Collapsed;
         }
         if (session.Ddl || session.ErrorCode == "session.not_found") SetField(null);
         PreviewBar.Visibility = Show(session.Preview);

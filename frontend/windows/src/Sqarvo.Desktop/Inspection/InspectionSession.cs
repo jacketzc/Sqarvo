@@ -364,6 +364,18 @@ internal sealed class InspectionSession(MetadataReader reader, string driver) : 
         }
     }
 
+    // Browser and inspector share a physical session. A terminal error from either
+    // side invalidates all pages, including reads still awaiting UI dispatch.
+    internal bool InvalidateSession()
+    {
+        if (disposed || lost) return false;
+        lost = true;
+        Reset();
+        if (Target != null) Page.Finish("data_page.err_session_lost_head", "session.not_found");
+        Changed?.Invoke();
+        return true;
+    }
+
     private async Task ReadAsync<T>(ReadState state, CancellationToken token, Func<Task<T>> read, Action<T> apply)
     {
         try
@@ -376,11 +388,8 @@ internal sealed class InspectionSession(MetadataReader reader, string driver) : 
         catch (MetadataException e) when (e.Code == "session.not_found")
         {
             // The physical session belongs to the browser, even if a different object is selected.
-            if (disposed || lost) return;
-            lost = true;
-            Reset();
-            Page.Finish("data_page.err_session_lost_head", e.Code);
-            SessionLost?.Invoke();
+            if (InvalidateSession()) SessionLost?.Invoke();
+            return;
         }
         catch (Exception error)
         {
