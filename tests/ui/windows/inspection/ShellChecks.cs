@@ -15,6 +15,14 @@ using Sqarvo.Services.V1.Profiles;
 // Exercise the real shell without Loaded, service startup, user profiles or desktop input.
 internal static class ShellChecks
 {
+    // Hold only the page completion posted back to the UI, after the synthetic RPC has returned.
+    private sealed class HeldCompletion : SynchronizationContext
+    {
+        internal TaskCompletionSource<Action> Posted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public override void Post(SendOrPostCallback callback, object? state) =>
+            Posted.SetResult(() => callback(state));
+    }
+
     // Use production command bindings without opening a native menu or creating an HWND.
     private static void CheckChrome(Window window, DisplayService display)
     {
@@ -446,6 +454,53 @@ internal static class ShellChecks
         // shell.toolbar.tables, shell.toolbar.views: use real namespaces, never the profile alias.
         var fixture = new Host { SchemaFixture = true };
         var nested = (MetadataReader)Make(typeof(MetadataReader), fixture, "fixture");
+        // The old request has already failed when the UI replaces its page. Never publish its rows,
+        // but do propagate a terminal session error to its owning browser and only to that browser.
+        foreach (bool reconnect in new[] { false, true })
+        {
+            var owner = Synthetic("Interleaved", "fixture", "mysql", "catalog0", nested);
+            await Browse(owner);
+            NavigationTree().Items.OfType<TreeViewItem>().First().IsSelected = true;
+            var firstView = (BrowserView)BrowserPart(owner, "View");
+            var page = typeof(BrowserView).GetField("objects", flags)!.GetValue(firstView)!;
+            var response = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            fixture.ChildGate = response.Task;
+            var held = new HeldCompletion();
+            var previous = SynchronizationContext.Current;
+            Task<bool> refresh;
+            try
+            {
+                SynchronizationContext.SetSynchronizationContext(held);
+                refresh = (Task<bool>)page.GetType().GetMethod("RefreshAsync")!.Invoke(page, [CancellationToken.None])!;
+            }
+            finally { SynchronizationContext.SetSynchronizationContext(previous); }
+            response.SetException(LostSession());
+            var complete = await held.Posted.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            if (reconnect)
+            {
+                Retire(owner);
+                fixture.ChildGate = null;
+                owner = Synthetic("Replacement", "fixture", "mysql", "catalog0", nested);
+                await Browse(owner);
+                NavigationTree().Items.OfType<TreeViewItem>().First().IsSelected = true;
+            }
+            else
+            {
+                fixture.ChildGate = Task.FromException(new Grpc.Core.RpcException(
+                    new Grpc.Core.Status(Grpc.Core.StatusCode.Unavailable, "temporary")));
+                await firstView.ActivateKindAsync(MetadataKind.View);
+                fixture.ChildGate = null;
+            }
+            complete();
+            if (await refresh) throw new InvalidOperationException("Superseded page committed");
+            if (reconnect)
+            {
+                if (!Allowed()) throw new InvalidOperationException("Old page invalidated the replacement browser");
+            }
+            else CheckBlocked("Superseded page session loss", "Interleaved");
+            Retire(owner);
+        }
+        Console.WriteLine("PASS superseded page loss, temporary failure on replacement page and reconnect isolation");
         var server = Synthetic(bound.Profile.Name, "fixture", "mysql", "catalog0", nested);
         await Browse(server);
         var catalogs = NavigationTree().Items.OfType<TreeViewItem>().ToArray();

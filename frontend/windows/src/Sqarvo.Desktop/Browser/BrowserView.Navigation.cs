@@ -231,7 +231,6 @@ public sealed partial class BrowserView
         var task = more ? page.ContinueAsync() : page.RefreshAsync(ct);
         RenderNote(owner, page);
         if (!await task || disposed || !levels.TryGetValue(owner, out var active) || active != page) return;
-        if (page.Error == "session.not_found") ReportSessionLost();
         if (page.Error != null)
         {
             RenderNote(owner, page);

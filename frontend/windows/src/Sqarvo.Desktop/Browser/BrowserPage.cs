@@ -10,7 +10,7 @@ namespace Sqarvo.Desktop.Browser;
 
 /// <summary>One immutable request scope. Only the most recent read can commit rows or retry state.</summary>
 internal sealed class BrowserPage(NodeQuery query, Func<NodeQuery, CancellationToken, Task<MetadataPage>> read,
-    Func<int>? remaining = null)
+    Func<int>? remaining = null, Action? sessionLost = null)
     : IDisposable
 {
     private readonly List<MetadataNode> nodes = [];
@@ -71,6 +71,9 @@ internal sealed class BrowserPage(NodeQuery query, Func<NodeQuery, CancellationT
         }
         catch (Exception error)
         {
+            // The UI can replace this page between RPC completion and this continuation.
+            // Session identity belongs to the browser, independent of the current page revision.
+            if (error is MetadataException { Code: "session.not_found" }) sessionLost?.Invoke();
             if (pending != request) return false;
             Error = error switch
             {

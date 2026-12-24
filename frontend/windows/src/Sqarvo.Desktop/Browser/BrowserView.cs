@@ -112,7 +112,8 @@ public sealed partial class BrowserView : IDisposable
 
     private BrowserPage Page(NodeQuery query) =>
         new(query, (request, ct) => Task.Run(() => reader.ListNodesAsync(request, ct), ct),
-            query.IncludeListMetadata ? null : () => 10_000 - levels.Values.Sum(level => level.Nodes.Count));
+            query.IncludeListMetadata ? null : () => 10_000 - levels.Values.Sum(level => level.Nodes.Count),
+            ReportSessionLost);
 
     private ObjectRow? SelectedRow => panel.Rows.SelectedItems.Count == 1
         ? panel.Rows.SelectedItem as ObjectRow : null;
@@ -236,7 +237,6 @@ public sealed partial class BrowserView : IDisposable
         var request = more ? page.ContinueAsync() : page.RefreshAsync(ct);
         ShowStatus();
         if (!await request || disposed || objects != page) return;
-        if (page.Error == "session.not_found") ReportSessionLost();
         if (page.Error != null) ShowStatus();
         else if (page.Appended)
         {
