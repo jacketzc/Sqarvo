@@ -472,6 +472,28 @@ internal static class ShellChecks
         await browser.LoadAsync(default);
         CheckHint(true, "catalog1", "catalog0");
         if (!Allowed()) throw new InvalidOperationException("Retained catalog was invalidated");
+
+        // shell.toolbar.target, shell.toolbar.tables: transport failure alone does not revoke a session.
+        var captured = pages.CaptureTarget();
+        fixture.ChildGate = Task.FromException(new Grpc.Core.RpcException(
+            new Grpc.Core.Status(Grpc.Core.StatusCode.Unavailable, "fixture")));
+        await browser.ActivateKindAsync(MetadataKind.View);
+        var retry = (Button)browser.Objects.FindName("Retry");
+        var results = (DataGrid)browser.Objects.FindName("Rows");
+        if (retry.Visibility != Visibility.Visible || results.Items.Count != 0)
+            throw new InvalidOperationException("Transient failure did not offer a retry");
+        fixture.ChildGate = null;
+        retry.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        for (int n = 0; n < 100 && results.Items.Count == 0; n++) await Task.Delay(10);
+        if (results.Items.Count != 1 || retry.Visibility != Visibility.Collapsed || pages.CaptureTarget() != captured)
+            throw new InvalidOperationException("Retry did not recover on the same session");
+        bool tablesEnabled = Command("shell.toolbar.tables").IsEnabled;
+        bool canQuery = Allowed();
+        if (!tablesEnabled || !canQuery)
+            throw new InvalidOperationException($"Recovered UNAVAILABLE: Tables={tablesEnabled}, CheckTarget={canQuery}");
+        CheckHint(true, "catalog1", "catalog0");
+        Console.WriteLine("PASS transient UNAVAILABLE retry on the same session, Tables and CheckTarget enabled");
+
         fixture.CatalogCount = 1;
         await browser.LoadAsync(default);
         CheckBlocked("Removed catalog", "catalog1");

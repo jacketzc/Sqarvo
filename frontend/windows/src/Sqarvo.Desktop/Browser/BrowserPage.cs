@@ -75,7 +75,7 @@ internal sealed class BrowserPage(NodeQuery query, Func<NodeQuery, CancellationT
             Error = error switch
             {
                 OperationCanceledException => "cancelled",
-                MetadataException { Status: "Unavailable" } => "session.not_found",
+                // Only an explicit session.not_found is terminal. Transport failures can be retried.
                 MetadataException rpc => rpc.Code,
                 _ => "metadata.page"
             };
