@@ -14,6 +14,7 @@
 "action.copy" = "edit-copy-symbolic"
 "layout.exit_focus" = "view-fullscreen-symbolic"
 "inspector.fullscreen" = "view-fullscreen-symbolic"
+"inspector.primary_key" = "dialog-password-symbolic"
 # Compatibility for the existing DDL button only (ddl.rs, enlarge).
 "action.open_window" = "view-fullscreen-symbolic"
 

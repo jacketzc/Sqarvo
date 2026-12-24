@@ -124,6 +124,7 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(set(originals), set((THEME / "adwaita").glob("*.svg")))
         self.assertEqual(len(sources), 40)
         sources["inspector.fullscreen"] = sources["action.open_window"]
+        sources["inspector.primary_key"] = THEME / "adwaita/dialog-password-symbolic.svg"
         for path, original in originals.items():
             # Including context-only assets, which do not introduce resource keys.
             paths = vector(path).findall(".//Path")
