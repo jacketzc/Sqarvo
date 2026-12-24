@@ -569,6 +569,7 @@ evidence = "test_14_inspector_no_cache.py::test_phase4_info_detail_and_ddl_snaps
 
 [[component]]
 id = "inspector.object.ddl"
+platform_notes.windows = "WPF 信息面板与独立快照共用只读定义视图。首次加载、刷新和换对象不建立选区、不请求焦点，局部关闭当前行装饰。支持键盘选择、复制选段和复制完整原文。普通查询编辑器独立配置。"
 parent = "inspector.object"
 display_name = "DDL 正文"
 kind = "container"

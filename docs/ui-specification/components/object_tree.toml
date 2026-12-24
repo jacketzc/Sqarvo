@@ -15,6 +15,7 @@ legacy_ref = "ui-behavior-contract.md §2（原章节已退役为指针，行为
 
 [[component]]
 id = "object_tree"
+platform_notes.windows = "WPF 连接与树分组使用分级字重。连接消息为空时折叠，树行与搜索框沿用当前密度，单一树选择与键盘焦点分别呈现。"
 parent = ""
 display_name = "对象树侧栏"
 kind = "area"

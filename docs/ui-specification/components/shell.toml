@@ -94,6 +94,7 @@ evidence = "隔离 test_unconfirmed_input_guards_and_two_table_tabs 使用 Ctrl+
 
 [[component]]
 id = "shell.header"
+platform_notes.windows = "WPF 使用系统非客户区。窗口 Icon 和可执行程序 ApplicationIcon 共用项目内的 Sqarvo 多尺寸图标，保留系统菜单和贴靠行为。"
 parent = "shell"
 display_name = "标题栏（窗口外壳）"
 kind = "container"
@@ -143,7 +144,7 @@ evidence = "tests/ui/linux/results/run.cmSUm8oW/report.json：SQLite 实际库�
 
 [[component]]
 id = "shell.menu"
-platform_notes.windows = "WPF 采用系统标题栏与原生 Menu，文件和视图按已接通能力提供命令。语言原位切换。"
+platform_notes.windows = "WPF 原生主菜单从文件开始，随后是视图。Alt+F 与 Alt+V 分别访问两项。只调整顶级项的模板与最小行高，保留子菜单的原生命令路由和语言切换。"
 parent = "shell"
 display_name = "主菜单"
 kind = "control"
@@ -362,7 +363,7 @@ evidence = "§1.4 帮助 → 关于 Squarvo；show_about 的「已打开只前�
 
 [[component]]
 id = "shell.toolbar"
-platform_notes.windows = "原生 ToolBar 按当前浏览范围提供对象种类，切换时保留树选择。不同连接的草稿不借用浏览会话。低频操作随可用宽度进入溢出菜单。目标显示当前连接别名，面板控制独立于操作区。"
+platform_notes.windows = "WPF 在一个容器内承载透明的原生 ToolBar 和右侧布局切换。低频分类可溢出。分类跟随当前 Objects 范围，切换时保留树选择，不借用其他连接的草稿会话。"
 parent = "shell"
 display_name = "主工具条"
 kind = "container"
@@ -601,7 +602,7 @@ evidence = "隔离 test_49_saved_queries.py 验证 SQLite 保存、重开和删�
 
 [[component]]
 id = "shell.toolbar.target"
-platform_notes.windows = "WPF 目标提示与新建查询使用同一工作区快照。优先显示导航目标，清除选择后按活动页解析。失效目标不回退至其他连接，查询页内始终保留本页绑定提示。"
+platform_notes.windows = "WPF 共用新建查询命令快照，另核对实际档案版本、会话、库和 Schema。可确认范围一致时收起提示，命令提示与无障碍说明保留完整目标。跨范围、仅选连接、未绑定、范围不确定或目标失效时在工具栏下提示。截断须确认，继续前重验，失效不回退。查询页内仍保留本页绑定提示。"
 parent = "shell.toolbar"
 display_name = "操作目标"
 kind = "control"
@@ -652,7 +653,7 @@ parent = "shell"
 display_name = "深色模式（跟随系统 / 浅色 / 深色）"
 kind = "container"
 status = "active"
-platform_notes.windows = "WPF 内置 Fluent 三档主题。缺失或无效时默认深色。菜单指令在当前事件结束后原位切换，连续请求取最后一项。操作和选中状态采用共享品牌色，系统高对比度优先。启动及退出使用 v2 显示偏好。"
+platform_notes.windows = "WPF 采用 Fluent，工作底与面板分别取工作区主题资源。共享品牌色用于连接、分类与树选择，布局和信息面板分段使用中性选中态。系统高对比度优先。缺失或无效时默认深色，菜单请求在事件后原位应用最后一项，沿用 v2 显示偏好。"
 style.slot = "overlay"
 style.metrics = ["font_ui", "font_weight_menu"]
 a11y.name = "深色模式"
@@ -1020,7 +1021,7 @@ evidence = "test_10_layout.py 自动折叠恢复、两侧拖拽及双击、偏�
 [[component]]
 id = "shell.toolbar.layout"
 parent = "shell.toolbar"
-platform_notes.windows = "布局命令依次使用原生 ToggleButton 和对应生成字形，选中态取自实际分配结果。"
+platform_notes.windows = "同一工具栏右侧依次使用原生 ToggleButton 和对应生成字形，选中态取自实际分配结果，专注切换保留可恢复的侧栏状态。"
 display_name = "导航、专注模式、信息面板"
 kind = "control"
 status = "active"
