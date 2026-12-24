@@ -106,12 +106,12 @@ function Test-ServiceExit {
     $null = Find-Control 'objects.page'
 }
 # dialogs.connection.fields, dialogs.connection.fields.database, dialogs.connection.credential_note,
-# dialogs.connection.actions.save, dialogs.connection.status
+# dialogs.connection.actions.save, dialogs.connection.fields.password, dialogs.connection.status
 # -Exe <Release x64 Sqarvo.exe> -HeadlessConnection. Use the built WPF controls
-# without showing a window, opening a service or giving the form a profile editor.
+# without showing a window or connecting to a service.
 function Test-HeadlessConnection {
     $case.test = 'dialogs.connection'
-    $case.expected = 'driver fields, local validation and mode-specific commands'
+    $case.expected = 'driver fields, credential reuse hint, reachable default action and submit guards'
     $bin = Split-Path -Parent $Exe
     $sdk = (Get-Content -Raw "$PSScriptRoot/../../../frontend/windows/global.json" | ConvertFrom-Json).sdk.version
     $dotnet = (Get-Command dotnet.exe -ErrorAction SilentlyContinue).Source
@@ -125,7 +125,7 @@ function Test-HeadlessConnection {
     $libs = 'Sqarvo','Sqarvo.Core','Sqarvo.Infrastructure','Google.Protobuf','Grpc.Core.Api'
     foreach ($lib in $libs) { Copy-Item "$bin/$lib.dll" -Destination $root }
     $refs = ($libs + @('System.Private.CoreLib','System.Runtime','System.Collections','System.Linq','System.Console',
-        'System.ObjectModel','System.ComponentModel','System.Threading','WindowsBase','System.Xaml',
+        'System.ObjectModel','System.ComponentModel','System.ComponentModel.Primitives','System.Threading','WindowsBase','System.Xaml',
         'PresentationCore','PresentationFramework','UIAutomationTypes')) | ForEach-Object { "-reference:$bin/$_.dll" }
     @'
 using System;
@@ -136,6 +136,8 @@ using System.Threading;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
 using Sqarvo.Desktop.Display;
 using Sqarvo.Infrastructure.Connections;
 using Sqarvo.Infrastructure.Rpc;
@@ -144,6 +146,83 @@ using Sqarvo.Services.V1.Profiles;
 
 static class FormChecks
 {
+    // Use WPF's hit test in the constrained form. A clipped button still exists
+    // in the logical tree and can even raise Click when called directly.
+    static void InvokePrimary(FrameworkElement content, Button primary, string step)
+    {
+        var target = primary.TranslatePoint(new Point(primary.RenderSize.Width / 2,
+            primary.RenderSize.Height / 2), content);
+        var hit = VisualTreeHelper.HitTest(content, target)?.VisualHit;
+        if (!primary.IsEnabled || hit == null || (hit != primary && !primary.IsAncestorOf(hit)))
+            throw new Exception("unreachable primary command " + step);
+        primary.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+    }
+
+    static void CheckDefault(Button primary, FrameworkElement field)
+    {
+        if (!primary.IsDefault) throw new Exception("missing default save command");
+        var input = new TextComposition(InputManager.Current, field, "", TextCompositionAutoComplete.Off);
+        void Raise(RoutedEvent phase) => field.RaiseEvent(
+            new TextCompositionEventArgs(Keyboard.PrimaryDevice, input) { RoutedEvent = phase });
+        Raise(TextCompositionManager.PreviewTextInputStartEvent);
+        Raise(TextCompositionManager.PreviewTextInputUpdateEvent);
+        if (primary.IsDefault) throw new Exception("IME Enter would save");
+        Raise(TextCompositionManager.PreviewTextInputEvent);
+        if (!primary.IsDefault) throw new Exception("default command lost after IME");
+        Raise(TextCompositionManager.PreviewTextInputStartEvent);
+        field.RaiseEvent(new KeyboardFocusChangedEventArgs(Keyboard.PrimaryDevice, 0, field, null)
+            { RoutedEvent = Keyboard.LostKeyboardFocusEvent });
+        if (!primary.IsDefault) throw new Exception("default command lost on blur");
+    }
+
+    // Re-enter while the real submit path disables the controls. The first
+    // request stops at the missing credential check, before any RPC.
+    static void CheckReentry(Button primary, TextBlock feedback)
+    {
+        bool attempted = false, blocked = false;
+        void Repeat(object sender, DependencyPropertyChangedEventArgs e)
+        {
+            if (primary.IsEnabled || attempted) return;
+            attempted = true;
+            feedback.Text = "";
+            primary.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            blocked = feedback.Text == "" && !primary.IsEnabled;
+        }
+        primary.IsEnabledChanged += Repeat;
+        primary.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        primary.IsEnabledChanged -= Repeat;
+        if (!blocked || !primary.IsEnabled || !feedback.Text.Contains("credential.required"))
+            throw new Exception("repeat submit guard");
+    }
+
+    static void CheckReuse(Func<string, FrameworkElement> find, string hint)
+    {
+        var password = (PasswordBox)find("password");
+        void Expect(bool reuse, string step)
+        {
+            if (Equals(password.ToolTip, hint) != reuse) throw new Exception("credential hint " + step);
+        }
+        Expect(true, "after host restore");
+        ((TextBox)find("alias")).Text = "renamed";
+        ((ComboBox)find("tls")).SelectedIndex = 1;
+        Expect(true, "alias and TLS");
+        foreach (var id in new[] { "host", "port", "database", "username" })
+        {
+            var field = (TextBox)find(id);
+            var saved = field.Text;
+            field.Text = id == "port" ? "1434" : saved.ToUpperInvariant();
+            Expect(false, id);
+            field.Text = "";
+            Expect(false, "empty " + id);
+            field.Text = id == "port" ? "0" + saved : saved;
+            Expect(true, "restore " + id);
+        }
+        password.Password = Guid.NewGuid().ToString();
+        Expect(false, "replacement");
+        password.Clear();
+        Expect(true, "replacement cleared");
+    }
+
     static IEnumerable<FrameworkElement> Controls(FrameworkElement parent)
     {
         if (parent is not Window && parent.Visibility != Visibility.Visible) yield break;
@@ -167,30 +246,46 @@ static class FormChecks
         DriverChoice[] drivers = [new("sqlserver", "SQL Server"), new("sqlite", "SQLite"), new("mysql", "MySQL")];
         var saved = new ProfileInfo(new SavedConnection(new ConnectionProfile {
             ProfileId = Guid.NewGuid().ToString(), Revision = 1, DisplayName = "fixture",
-            Params = new ConnectionParams { DriverId = "sqlserver", Port = 1433, TlsMode = TlsMode.VerifyFull }
+            Params = new ConnectionParams { DriverId = "sqlserver", Port = 1433, TlsMode = TlsMode.VerifyFull,
+                Host = "fixture.invalid", Username = "tester", Database = "sample",
+                CredentialRef = "sqarvo:conn/" + Guid.NewGuid().ToString() }
         }));
         foreach (var profile in new[] { null, saved })
         {
+            var editor = new ProfileEditor(new ConnectionEdit(null, profile?.Source));
             var dialog = (Window)Activator.CreateInstance(type, BindingFlags.Instance | BindingFlags.NonPublic,
-                null, new object[] { null, drivers, profile, null, CancellationToken.None }, null);
+                null, new object[] { null, drivers, profile, editor, CancellationToken.None }, null);
             FrameworkElement Find(string id) => Controls(dialog).SingleOrDefault(
                 c => AutomationProperties.GetAutomationId(c) == "connection." + id);
             var content = (FrameworkElement)dialog.Content;
-            var host = Find("host");
+            var host = (TextBox)Find("host");
+            bool create = profile == null;
+            var primary = (Button)Find(create ? "save_connect" : "save");
+            bool reuseHint = Equals(Find("password").ToolTip, display.Text("dialogs.prefill_from_store"));
+            if (reuseHint != (profile?.HasCredential == true))
+                throw new Exception("initial credential hint");
+            string previousHost = host.Text;
+            host.Clear();
+            foreach (string language in new[] { "en", "zh" })
             foreach (string tier in new[] { "compact", "comfortable", "large" })
             {
+                display.SetLanguage(language);
                 if (!display.TrySetTier(tier)) throw new Exception("density switch");
                 foreach (var size in new[] { new Size(560, 540), new Size(300, 400), new Size(560, 540) })
                 {
+                    if (Find("feedback") is TextBlock status) status.Text = "";
                     content.Measure(size);
                     content.Arrange(new Rect(size));
                     content.UpdateLayout();
                     if (Find("host") != host || Find("port") == null || Find("test") == null)
                         throw new Exception("controls lost after resize");
+                    InvokePrimary(content, primary, language + " " + tier + (size.Width == 300 ? " narrow" : " wide"));
+                    if (((TextBlock)Find("feedback")).Text != display.Text("dialogs.form_host_required"))
+                        throw new Exception("primary command did not validate");
                 }
             }
             var driver = (ComboBox)Find("driver");
-            bool create = profile == null;
+            CheckDefault(primary, host);
             display.SetLanguage(create ? "zh" : "en");
             if (driver.IsEnabled != create || Find(create ? "save" : "save_connect") != null ||
                 Find(create ? "save_connect" : "save") is not Button save ||
@@ -208,6 +303,9 @@ static class FormChecks
                 throw new Exception("server fields");
             if (create)
             {
+                host.Text = "fixture.invalid";
+                ((TextBox)Find("username")).Text = "tester";
+                CheckReentry(primary, (TextBlock)Find("feedback"));
                 driver.SelectedIndex = 1;
                 if (Find("path") == null || Find("read_only") is not CheckBox || Find("credential_note") != null ||
                     Find("host") != null || Find("password") != null || Find("odbc") != null)
@@ -219,8 +317,14 @@ static class FormChecks
                 if (!Equals(Find("database").ToolTip, display.Text("dialogs.database_tooltip")) ||
                     Find("credential_note") == null || Find("odbc") != null) throw new Exception("MySQL fields");
             }
-            else if (((TextBox)Find("alias")).Text != "fixture") throw new Exception("edit prefill");
+            else
+            {
+                if (((TextBox)Find("alias")).Text != "fixture") throw new Exception("edit prefill");
+                host.Text = previousHost;
+                CheckReuse(Find, display.Text("dialogs.prefill_from_store"));
+            }
             dialog.Close();
+            editor.DisposeAsync().GetAwaiter().GetResult();
         }
     }
 }

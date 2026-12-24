@@ -2,6 +2,7 @@ using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Documents;
+using System.Windows.Input;
 using Microsoft.Win32;
 using Sqarvo.Infrastructure.Rpc;
 
@@ -22,7 +23,7 @@ internal sealed class ConnectionDialog : Window
     private readonly ProfileEditor editor;
     private readonly ProfileInfo? original;
     private readonly CancellationToken token;
-    private readonly Grid actions = new();
+    private readonly Grid actions;
     private bool busy;
     internal ProfileInfo? Saved { get; private set; }
     internal bool Connect { get; private set; }
@@ -82,8 +83,6 @@ internal sealed class ConnectionDialog : Window
         Row(serverFields, user, "username");
         Row(serverFields, tls, "tls");
         Row(serverFields, password, "password");
-        if (profile?.HasCredential == true)
-            password.SetResourceReference(ToolTipProperty, "dialogs.prefill_from_store");
         var note = new TextBlock { TextWrapping = TextWrapping.Wrap };
         var title = new Run();
         title.SetResourceReference(Run.TextProperty, "dialogs.credential_note_title");
@@ -101,9 +100,9 @@ internal sealed class ConnectionDialog : Window
         AutomationProperties.SetLiveSetting(feedback, AutomationLiveSetting.Polite);
         Grid.SetRow(feedback, 1);
         content.Children.Add(feedback);
+        actions = BuildActions();
         Grid.SetRow(actions, 2);
         content.Children.Add(actions);
-        BuildActions();
 
         drivers.SelectionChanged += (_, _) => ChangeDriver();
         foreach (var driver in choices)
@@ -118,12 +117,40 @@ internal sealed class ConnectionDialog : Window
         {
             drivers.IsEnabled = false;
             alias.Text = profile.Fields.Alias;
+            if (profile.HasCredential) TrackCredentialHint(profile.Fields);
         }
         Closing += (_, e) => e.Cancel = busy;
         Closed += (_, _) => password.Clear();
     }
 
     private string Text(string key) => (string)FindResource(key);
+
+    private void TrackCredentialHint(ProfileFields saved)
+    {
+        // Mirror ConnectionDraft.SameTarget for the hint only. ConnectionEdit
+        // still decides whether to use a stored credential on submission.
+        bool replacement = false;
+        void Refresh()
+        {
+            if (!replacement && Driver == saved.Driver && host.Text == saved.Host &&
+                int.TryParse(port.Text, out int number) && number == saved.Port &&
+                user.Text == saved.Username && database.Text == saved.Database)
+                password.SetResourceReference(ToolTipProperty, "dialogs.prefill_from_store");
+            else
+                password.ClearValue(ToolTipProperty);
+        }
+
+        foreach (var field in new[] { host, port, user, database })
+            field.TextChanged += (_, _) => Refresh();
+        drivers.SelectionChanged += (_, _) => Refresh();
+        password.PasswordChanged += (_, _) =>
+        {
+            using var entered = password.SecurePassword;
+            replacement = entered.Length != 0;
+            Refresh();
+        };
+        Refresh();
+    }
 
     private Grid EndpointFields()
     {
@@ -155,7 +182,7 @@ internal sealed class ConnectionDialog : Window
         return pair;
     }
 
-    private void BuildActions()
+    private Grid BuildActions()
     {
         var test = ButtonFor("dialogs.btn_test", "test");
         test.HorizontalAlignment = HorizontalAlignment.Left;
@@ -164,30 +191,67 @@ internal sealed class ConnectionDialog : Window
         cancel.IsCancel = true;
         string command = original == null ? "save_connect" : "save";
         var save = ButtonFor("dialogs.btn_" + command, command);
+        ConfigureDefault(save);
         save.SetResourceReference(MinHeightProperty, "fs_action_min_height");
         save.SetResourceReference(BackgroundProperty, "brand.primary");
         save.SetResourceReference(ForegroundProperty, "brand.onAccent");
         save.SetResourceReference(ToolTipProperty,
             original == null ? "dialogs.save_connect_tooltip" : "dialogs.save_only_tooltip");
         save.Click += async (_, _) => await SubmitAsync(command);
-        actions.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        actions.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        actions.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        actions.ColumnDefinitions.Add(new ColumnDefinition());
-        actions.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        actions.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        Grid.SetColumn(cancel, 2);
-        Grid.SetColumn(save, 3);
-        actions.Children.Add(test);
-        actions.Children.Add(cancel);
-        actions.Children.Add(save);
-        actions.SizeChanged += (_, e) =>
+        return new ActionGrid(test, cancel, save);
+    }
+
+    private void ConfigureDefault(Button save)
+    {
+        // Leave Enter to WPF and the IME. A composition commit must not also save.
+        save.IsDefault = true;
+        TextCompositionEventHandler composition = (_, e) =>
         {
-            bool stack = e.NewSize.Width < test.DesiredSize.Width + cancel.DesiredSize.Width + save.DesiredSize.Width;
-            Grid.SetColumnSpan(test, stack ? 4 : 1);
-            Grid.SetRow(cancel, stack ? 1 : 0);
-            Grid.SetRow(save, stack ? 1 : 0);
+            if (e.RoutedEvent == TextCompositionManager.PreviewTextInputStartEvent &&
+                e.TextComposition.AutoComplete == TextCompositionAutoComplete.On) return;
+            save.IsDefault = e.RoutedEvent == TextCompositionManager.PreviewTextInputEvent;
         };
+        form.AddHandler(TextCompositionManager.PreviewTextInputStartEvent, composition, true);
+        form.AddHandler(TextCompositionManager.PreviewTextInputUpdateEvent, composition, true);
+        form.AddHandler(TextCompositionManager.PreviewTextInputEvent, composition, true);
+        form.AddHandler(Keyboard.LostKeyboardFocusEvent,
+            new KeyboardFocusChangedEventHandler((_, _) => save.IsDefault = true), true);
+    }
+
+    private sealed class ActionGrid : Grid
+    {
+        private readonly Button test, cancel, save;
+
+        internal ActionGrid(Button test, Button cancel, Button save)
+        {
+            (this.test, this.cancel, this.save) = (test, cancel, save);
+            ColumnDefinitions.Add(new ColumnDefinition());
+            ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            SetColumn(save, 2);
+            foreach (var button in new[] { test, cancel, save })
+            {
+                RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+                Children.Add(button);
+            }
+            cancel.HorizontalAlignment = save.HorizontalAlignment = HorizontalAlignment.Right;
+        }
+
+        protected override Size MeasureOverride(Size available)
+        {
+            // Auto columns can make ActualWidth exceed the clipped viewport.
+            // Decide from the incoming constraint and the current localized labels.
+            var natural = new Size(double.PositiveInfinity, double.PositiveInfinity);
+            foreach (Button button in Children) button.Measure(natural);
+            double trailing = cancel.DesiredSize.Width + save.DesiredSize.Width;
+            bool wrap = test.DesiredSize.Width + trailing > available.Width;
+            bool separate = trailing > available.Width;
+            SetColumnSpan(test, wrap ? 3 : 1);
+            SetColumn(cancel, separate ? 2 : 1);
+            SetRow(cancel, wrap ? 1 : 0);
+            SetRow(save, separate ? 2 : wrap ? 1 : 0);
+            return base.MeasureOverride(available);
+        }
     }
 
     private static Button ButtonFor(string key, string id)
