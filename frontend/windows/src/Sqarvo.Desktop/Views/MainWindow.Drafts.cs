@@ -151,6 +151,9 @@ public partial class MainWindow
         DockPanel.SetDock(choose, Dock.Left);
         bar.Children.Add(choose);
         var status = LabelFor("tabs.query_unbound");
+        status.TextWrapping = TextWrapping.NoWrap;
+        status.TextTrimming = TextTrimming.CharacterEllipsis;
+        status.SetBinding(ToolTipProperty, new System.Windows.Data.Binding(nameof(TextBlock.Text)) { Source = status });
         AutomationProperties.SetAutomationId(status, "query.unbound");
         bar.Children.Add(status);
         DockPanel.SetDock(bar, Dock.Top);

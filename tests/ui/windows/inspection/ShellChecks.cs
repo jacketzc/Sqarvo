@@ -473,7 +473,9 @@ internal static class ShellChecks
                 rpc.InspectionGate = Task.FromException(LostSession());
                 typeof(BrowserView).GetMethod("Open", flags)!.Invoke(view, [item with { Kind = MetadataKind.Trigger }]);
                 for (int n = 0; n < 100 && message.Text == ""; n++) await Task.Delay(10);
-                if (message.Text == "") throw new InvalidOperationException("Independent DDL did not report failure");
+                if (message.Text == "" || !Equals(message.ToolTip, message.Text) ||
+                    AutomationProperties.GetLiveSetting(message) != AutomationLiveSetting.Polite)
+                    throw new InvalidOperationException("Missing full connection feedback after independent DDL failure");
             }
             else
             {

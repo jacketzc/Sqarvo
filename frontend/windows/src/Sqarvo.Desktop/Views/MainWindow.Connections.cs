@@ -15,7 +15,7 @@ public partial class MainWindow
         VerticalContentAlignment = VerticalAlignment.Stretch };
     private readonly TabControl tabs = new();
     private readonly TabItem objects = new();
-    private readonly TextBlock connectionMessage = new() { TextWrapping = TextWrapping.Wrap };
+    private readonly TextBlock connectionMessage = new();
     private readonly RoutedUICommand newConnection = new();
     private readonly Dictionary<string, WorkspaceConnection> active = [];
     private readonly Dictionary<WorkspaceConnection, Sqarvo.Core.Workspace.BrowseRegistration> registrations = [];
@@ -75,6 +75,9 @@ public partial class MainWindow
             heading.Children.Add(button);
         }
         var title = LabelFor("object_tree.connections");
+        DockPanel.SetDock(title, Dock.Left);
+        title.TextWrapping = TextWrapping.NoWrap;
+        title.TextTrimming = TextTrimming.CharacterEllipsis;
         title.VerticalAlignment = VerticalAlignment.Center;
         title.SetResourceReference(MarginProperty, "gap_sm_horizontal");
         title.SetResourceReference(FontWeightProperty, "font_weight_cell_weight");
@@ -83,8 +86,8 @@ public partial class MainWindow
         navigation.Children.Add(heading);
         connectionMessage.SetResourceReference(StyleProperty, "ConnectionMessage");
         AutomationProperties.SetLiveSetting(connectionMessage, AutomationLiveSetting.Polite);
-        DockPanel.SetDock(connectionMessage, Dock.Top);
-        navigation.Children.Add(connectionMessage);
+        // Keep transient feedback inside the existing header, above the saved profiles.
+        heading.Children.Add(connectionMessage);
         connections.SetResourceReference(AutomationProperties.NameProperty, "object_tree.connections");
         AutomationProperties.SetAutomationId(connections, "object_tree.connections");
         DockPanel.SetDock(connections, Dock.Top);

@@ -39,7 +39,8 @@
                     AutomationProperties.AutomationId="objects_page.more" Content="{DynamicResource objects_page.btn_load_more}"/>
             <Button x:Name="Retry" DockPanel.Dock="Right" Visibility="Collapsed"
                     AutomationProperties.AutomationId="objects_page.retry" Content="{DynamicResource objects_page.btn_retry}"/>
-            <TextBlock x:Name="Status" TextWrapping="Wrap" VerticalAlignment="Center"
+            <TextBlock x:Name="Status" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
+                       ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"
                        FontSize="{DynamicResource font_status}" Foreground="{DynamicResource display.secondary}"
                        AutomationProperties.AutomationId="objects_page.status" AutomationProperties.LiveSetting="Polite" />
         </DockPanel>

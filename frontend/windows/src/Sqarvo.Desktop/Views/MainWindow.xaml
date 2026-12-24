@@ -70,6 +70,9 @@
             </ControlTemplate.Triggers>
         </ControlTemplate>
         <Style x:Key="ConnectionMessage" TargetType="TextBlock">
+            <Setter Property="VerticalAlignment" Value="Center"/>
+            <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+            <Setter Property="ToolTip" Value="{Binding Text, RelativeSource={RelativeSource Self}}"/>
             <Setter Property="Margin" Value="{DynamicResource gap_sm_horizontal}"/>
             <Style.Triggers>
                 <Trigger Property="Text" Value="">
