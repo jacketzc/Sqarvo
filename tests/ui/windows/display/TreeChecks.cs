@@ -184,6 +184,31 @@ internal static class TreeChecks
         Arrange(500);
         Check(restored.ToolTip == null && AutomationProperties.GetHelpText(restored) == "",
             "service reset does not leave a duplicate");
+
+        Invoke("RemoveProfile", restored.Tag);
+        var savedProfiles = Enumerable.Range(0, 100).Select(i => Add($"profile_{i}")).ToArray();
+        savedProfiles[0].IsSelected = true;
+        foreach (var term in new[] { "", "profile_99", "profile_", "" })
+        {
+            search.Text = term;
+            Arrange(500);
+            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+            int realized = Enumerable.Range(0, list.Items.Count)
+                .Count(i => list.ItemContainerGenerator.ContainerFromIndex(i) != null);
+            int matches = list.Items.OfType<TreeViewItem>().Count(row => row.Visibility == Visibility.Visible);
+            Check(matches == (term == "profile_99" ? 1 : 100) && realized is > 0 and < 100,
+                $"profile projection {term} realizes a bounded subset ({realized}/100)");
+        }
+        Check(list.SelectedItem == savedProfiles[0], "clearing sparse filter restores profile selection");
+        search.Text = "profile_99";
+        var extraMatch = Add("profile_99");
+        Check(list.Items.Count == 2 && AutomationProperties.GetHelpText(extraMatch).Contains(((ProfileInfo)extraMatch.Tag).Id),
+            "index added profile without losing duplicates during search");
+        Invoke("RemoveProfile", savedProfiles[1].Tag);
+        Invoke("RemoveProfile", extraMatch.Tag);
+        Check(list.Items.Count == 1 && list.Items[0] == savedProfiles[99], "remove both hidden and matching profiles");
+        search.Clear();
+        Check(list.Items.Count == 99 && list.SelectedItem == savedProfiles[0], "full profile set and selection restored");
     }
 
     // Reuse Host's replies with separate physical identities. Never call a real channel.
@@ -225,6 +250,15 @@ internal static class TreeChecks
                     {
                         node.Reference.SessionId = query.Parent.SessionId;
                         if (node.Reference.Name == "t_first") node.Reference.Name = node.DisplayName = Name;
+                    }
+                    if (FullPage && query.Parent.Name == "")
+                    {
+                        for (int i = 1; i < 100; i++)
+                        {
+                            var node = page.Nodes[0].Clone();
+                            node.Reference.Name = node.DisplayName = $"catalog_{i}";
+                            page.Nodes.Add(node);
+                        }
                     }
                     if (query.Filter?.Kinds.Contains(ObjectKind.Trigger) == true)
                     {
@@ -278,7 +312,7 @@ internal static class TreeChecks
             var tree = (TreeView)(Host.Find(row, "object_tree.tree") ?? Host.Find(explorer, "object_tree.tree")!);
             tree.Measure(size);
             tree.Arrange(new Rect(size));
-            var main = tree.Items.OfType<TreeViewItem>().Single();
+            var main = tree.Items.OfType<TreeViewItem>().Single(row => row.Tag is MetadataObject { Name: "main" });
             var tables = main.Items.OfType<TreeViewItem>().First();
             tables.IsExpanded = true;
             while (!tables.Items.OfType<TreeViewItem>().Any(x => x.Tag is MetadataObject)) await Dispatcher.Yield();
@@ -425,6 +459,24 @@ internal static class TreeChecks
         Check(right.Tables.Items.Count == 100 && left.Tables.Items.Count == 100 &&
             ordinary is > 0 and < 100, "ordinary tree virtualizes a full page");
         int calls = replies.Calls;
+        var owner = pages.Navigation;
+        foreach (var term in new[] { "catalog_99", "catalog_", "" })
+        {
+            box.Text = term;
+            await Layout();
+            foreach (var tree in new[] { left.Tree, right.Tree })
+            {
+                tree.BringIntoView();
+                await Layout();
+                int count = Enumerable.Range(0, tree.Items.Count)
+                    .Count(i => tree.ItemContainerGenerator.ContainerFromIndex(i) != null);
+                int matches = tree.Items.OfType<TreeViewItem>().Count(row => row.Visibility == Visibility.Visible);
+                Check(matches == (term == "" ? 100 : term == "catalog_" ? 99 : 1) &&
+                    count < 100 && (count > 0 || (term == "" && tree == left.Tree)) &&
+                    pages.Navigation == owner && replies.Calls == calls,
+                    $"catalog projection {term} realizes a bounded subset ({count}/100) without RPC");
+            }
+        }
         box.Text = "match_";
         await Layout();
         foreach (var branch in new[] { left.Tables, right.Tables })

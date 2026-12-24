@@ -35,6 +35,7 @@ internal sealed class TreeIndent : FrameworkElement
 public sealed partial class BrowserView
 {
     private readonly Dictionary<ItemsControl, BrowserPage> levels = [];
+    private readonly Dictionary<ItemsControl, TreeViewItem[]> filteredLevels = [];
     private long connectionRefresh;
     private bool replacing;
     private bool pressingHeader;
@@ -105,8 +106,11 @@ public sealed partial class BrowserView
             try
             {
                 base.OnPropertyChanged(e);
-                if (browser.tree.SelectedItem == this)
+                // Off-screen descendants can be deselected before WPF promotes
+                // the parent, leaving SelectedItem null in a virtualized branch.
+                if (browser.tree.SelectedItem == this || browser.tree.SelectedItem == null)
                 {
+                    IsSelected = false;
                     selected.IsSelected = true;
                     browser.ApplyCurrentMarker();
                 }
@@ -309,17 +313,17 @@ public sealed partial class BrowserView
         {
             if (owner is TreeViewItem { Tag: MetadataObject { Kind: MetadataKind.Catalog } catalog } &&
                 current?.Parent is { Kind: MetadataKind.Schema } schema && schema.Catalog == catalog.Name &&
-                !owner.Items.OfType<TreeViewItem>().Any(item => Equals(item.Tag, schema)))
+                !LoadedRows(owner).Any(item => Equals(item.Tag, schema)))
                 await BrowseAsync(null);
             return;
         }
         var previous = current;
-        var catalogs = tree.Items.OfType<TreeViewItem>().Where(x => x.Tag is MetadataObject).ToArray();
+        var catalogs = LoadedRows(tree).Where(x => x.Tag is MetadataObject).ToArray();
         var chosen = catalogs.FirstOrDefault(x => x.Tag is MetadataObject id && id == previous?.Parent)
             ?? (driver == "sqlite" && previous == null && !NavigationUnavailable
                 ? catalogs.FirstOrDefault(x => x.Tag is MetadataObject { Name: "main" }) : null);
         if (previous?.Parent.Kind == MetadataKind.Schema)
-            chosen = catalogs.SelectMany(c => c.Items.OfType<TreeViewItem>())
+            chosen = catalogs.SelectMany(c => LoadedRows(c))
                 .FirstOrDefault(item => item.Tag is MetadataObject schema && schema == previous.Parent);
         if (chosen?.Tag is MetadataObject parent)
         {
@@ -526,14 +530,17 @@ public sealed partial class BrowserView
 
     // Text filters affect the native view only. Reconcile reads, language and logical
     // selection with all loaded rows, including a selected sibling hidden by a filter.
+    private IEnumerable<TreeViewItem> LoadedRows(ItemsControl owner) =>
+        filteredLevels.TryGetValue(owner, out var rows) ? rows : owner.Items.Cast<TreeViewItem>();
+
     private void ClearItemFilters()
     {
         bool wasReplacing = replacing;
         replacing = true;
         try
         {
-            foreach (var owner in levels.Keys)
-                if (owner.Items.Filter != null) owner.Items.Filter = null;
+            foreach (var owner in filteredLevels.Keys) owner.Items.Filter = null;
+            filteredLevels.Clear();
         }
         finally { replacing = wasReplacing; }
     }
@@ -599,9 +606,12 @@ public sealed partial class BrowserView
         }
         // Collapsed containers have zero extent. Without a filtered item view WPF
         // realizes every preceding sibling to reach a single match at the end.
-        if (visible && term.Length != 0 && owner is TreeViewItem { Tag: Scope } &&
+        if (visible && term.Length != 0 && levels.ContainsKey(owner) &&
             owner.Items.Cast<TreeViewItem>().Any(row => row.Visibility != Visibility.Visible))
+        {
+            filteredLevels.Add(owner, owner.Items.Cast<TreeViewItem>().ToArray());
             owner.Items.Filter = item => ((TreeViewItem)item).Visibility == Visibility.Visible;
+        }
         return (visible, matched);
     }
 
@@ -655,6 +665,7 @@ public sealed partial class BrowserView
     private void ReleaseTree(ItemsControl owner)
     {
         if (levels.Remove(owner, out var page)) page.Dispose();
-        foreach (TreeViewItem item in owner.Items) ReleaseTree(item);
+        foreach (var item in LoadedRows(owner)) ReleaseTree(item);
+        filteredLevels.Remove(owner);
     }
 }

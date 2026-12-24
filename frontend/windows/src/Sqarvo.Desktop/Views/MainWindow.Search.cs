@@ -11,6 +11,17 @@ public partial class MainWindow
     private readonly NavigationSearch search = new();
     private bool searching;
     private bool updatingSearch;
+    private bool changingProfileFilter;
+
+    // Refreshing a view raises Reset synchronously. It must not rebuild the
+    // duplicate-name index, which belongs to the full set of saved profiles.
+    private void SetProfileFilter(Predicate<object>? filter)
+    {
+        if (connections.Items.Filter == filter) return;
+        changingProfileFilter = true;
+        try { connections.Items.Filter = filter; }
+        finally { changingProfileFilter = false; }
+    }
 
     private void MountSearch(DockPanel navigation)
     {
@@ -65,6 +76,7 @@ public partial class MainWindow
         updatingSearch = true;
         try
         {
+            SetProfileFilter(null);
             var term = search.Box.Text.Trim();
             bool any = connections.Items.Count != 0;
             search.Box.IsEnabled = any;
@@ -93,6 +105,8 @@ public partial class MainWindow
                 row.ShowResults(searching ? view?.Navigation : null, connections.ResultHeight);
                 row.Visibility = !searching || show ? Visibility.Visible : Visibility.Collapsed;
             }
+            if (searching && connections.Items.Cast<ProfileItem>().Any(row => row.Visibility != Visibility.Visible))
+                SetProfileFilter(row => ((ProfileItem)row).Visibility == Visibility.Visible);
             if (!searching)
             {
                 connections.SetResourceReference(MaxHeightProperty, "workspace_target_height");

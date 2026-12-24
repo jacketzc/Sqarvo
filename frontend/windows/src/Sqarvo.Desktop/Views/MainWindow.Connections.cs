@@ -225,6 +225,7 @@ public partial class MainWindow
         {
             // Deselect before removing the container. Otherwise TreeView promotes
             // its first remaining item even while snapshot notifications are muted.
+            SetProfileFilter(null);
             item.IsSelected = false;
             connections.Items.Remove(item);
         }
@@ -234,7 +235,7 @@ public partial class MainWindow
     // transition changes the description of an existing row.
     private void ProfileRowsChanged(object? sender, NotifyCollectionChangedEventArgs change)
     {
-        if (change.Action == NotifyCollectionChangedAction.Move) return;
+        if (changingProfileFilter || change.Action == NotifyCollectionChangedAction.Move) return;
         if (change.Action == NotifyCollectionChangedAction.Reset)
         {
             profileNames.Clear();
@@ -458,7 +459,7 @@ public partial class MainWindow
         };
         item.Selected += (_, e) =>
         {
-            if (e.OriginalSource != item || updatingSearch || closing || offline) return;
+            if (e.OriginalSource != item || changingProfileFilter || updatingSearch || closing || offline) return;
             SetProfileHighlight(item, true);
             if (active.TryGetValue(profile.Id, out var connection))
             {

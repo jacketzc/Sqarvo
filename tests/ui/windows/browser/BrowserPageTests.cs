@@ -738,8 +738,13 @@ internal static class BrowserControls
             gate.SetResult();
             await reload;
             while (Loading(levels[tree]!)) await Task.Delay(1, ct);
-            Check(calls() == before + levels.Count + 1 && tree.Items.Count == 4,
-                "root pagination must not cancel child refresh");
+            Check(calls() == before + levels.Count + 1, "root pagination must not cancel child refresh");
+            // The new catalog has no loaded matching child. Verify the complete
+            // collection after clearing the projection, without any extra reads.
+            search.Clear();
+            Check(tree.Items.Count == 4 && calls() == before + levels.Count + 1,
+                "root pagination retains the unfiltered catalog and all refreshed child reads");
+            search.Text = "item";
             fixture.ChildGate = null;
             fixture.RootPaging = false;
             Console.WriteLine("PASS root pagination interleaved with queued child refresh");
