@@ -487,6 +487,13 @@ internal static class ShellChecks
             if (QueryHelp(sqlite.Profile.Name, "main").Contains("temp"))
                 throw new InvalidOperationException("New query borrowed SQLite temp");
             Help(Command("shell.toolbar.tables"), sqlite.Profile.Name, database);
+            if (database == "temp")
+            {
+                CheckHint(true, "temp", "main");
+                if (LocalHint().Text != display.Text("shell.target_new_query_uses").Replace("{database}", "main"))
+                    throw new InvalidOperationException("SQLite reminder repeated the profile or lost the actual target");
+            }
+            else CheckHint(false);
             if (Header("name") != identity || (identity == null ? Host.Find(sqliteInspector, "inspector.header") != null :
                 Header("connection") != sqlite.Profile.Name ||
                 Header("type") != display.Text(identity == "t_first" ? "object_tree.kind_table" : "object_tree.kind_catalog")))
@@ -518,6 +525,12 @@ internal static class ShellChecks
         CheckScope(firstTable, "main", "t_first");
         temp.IsSelected = true;
         CheckScope(temp, "temp", "temp");
+        string? sqlitePrompt = null;
+        int originalCount = pages.Pages.Count;
+        request.Invoke(window, [(Func<string, bool>)(text => { sqlitePrompt = text; return false; })]);
+        if (sqlitePrompt == null || !sqlitePrompt.Contains(sqlite.Profile.Name) || !sqlitePrompt.Contains("main") ||
+            !sqlitePrompt.Contains("temp") || originalCount != pages.Pages.Count)
+            throw new InvalidOperationException("Cancelling a detached SQLite target must leave the workspace intact");
         CheckCount(null); // No expanded temp group yet. Do not borrow the main count.
         var emptyTables = temp.Items.OfType<TreeViewItem>().First();
         emptyTables.IsExpanded = true;
