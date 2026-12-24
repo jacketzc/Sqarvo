@@ -186,6 +186,25 @@ internal static class BrowserControls
             .Invoke(browser, null);
         Check(tree.SelectedItem == null && selectedRow != null && selectedRow == rows.SelectedItem &&
             previews == previewChanges, "clear tree without losing row preview");
+        var group = refreshed.Items.OfType<TreeViewItem>().First();
+        group.IsExpanded = true;
+        string? TableName() => group.Items.OfType<TreeViewItem>().Select(i => i.Tag)
+            .OfType<MetadataObject>().SingleOrDefault()?.Name;
+        while (TableName() == null) await Task.Delay(5, timeout.Token);
+        Check(TableName() == "t_first", "original name");
+        search.Text = "t_";
+        fixture.TableName = "t_after";
+        var reload = ((DockPanel)browser.Navigation).Children.OfType<DockPanel>().Single()
+            .Children.OfType<Button>().Single(b => AutomationProperties.GetAutomationId(b) == "object_tree.refresh");
+        reload.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        for (var i = 0; i < 200 && (TableName() != "t_after" ||
+            rows.Items.Count != 1 || !rows.Items[0].ToString()!.Contains("t_after")); i++)
+            await Task.Delay(5, timeout.Token);
+        Check(TableName() == "t_after" && rows.Items.Count == 1 && rows.Items[0].ToString()!.Contains("t_after"),
+            "refresh connection updates renamed table in tree and Objects");
+        search.Clear();
+        Check(TableName() == "t_after", "renamed object after clearing filter");
+        Console.WriteLine("PASS SQLite connection refresh updates renamed object in tree and Objects");
         browser.Dispose();
         browser.CollapseAll();
         await browser.ActivateKindAsync(MetadataKind.View);
@@ -242,8 +261,9 @@ internal static class BrowserControls
         // ReadLevelAsync registers its page before scheduling RPC. Identity and
         // Loading therefore expose queued reads even before the fake sees them.
         void CheckCache() => Check(cache.Length == levels.Count &&
-            cache.All(p => levels.Values.Cast<object>().Contains(p) && !Loading(p)) &&
-            calls() == before + 1, driver + " root refresh must not fan out");
+            cache.All(p => levels.Values.Cast<object>().Contains(p) && !Loading(p) &&
+                p.GetType().GetProperty("Error")!.GetValue(p) == null) &&
+            calls() == before + cache.Length, driver + " refresh each established level exactly once");
         CheckCache();
         search.Clear();
         CheckCache();
@@ -258,8 +278,12 @@ internal static class BrowserControls
         await browser.LoadAsync(ct);
         Check(tree.Items.Count == 3 && levels.Count == 1 + (cache.Length - 1) / 4 * 3,
             "only missing namespaces release their child pages");
+        before = calls();
+        var pending = browser.LoadAsync(ct);
+        while (calls() < before + 2) await Task.Delay(1, ct);
         browser.Dispose();
-        Check(levels.Count == 0, "release nested pages");
+        await pending;
+        Check(levels.Count == 0 && calls() < before + cache.Length, "dispose stops queued child reads");
         Console.WriteLine("PASS " + driver + " filtered refresh, cached branches, zero reads on clear and disposal");
     }
 

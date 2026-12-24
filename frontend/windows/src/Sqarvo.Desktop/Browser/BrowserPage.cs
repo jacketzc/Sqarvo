@@ -21,6 +21,7 @@ internal sealed class BrowserPage(NodeQuery query, Func<NodeQuery, CancellationT
 
     public IReadOnlyList<MetadataNode> Nodes => nodes;
     public bool Loading => pending != null;
+    public long Revision { get; private set; }
     public bool Appended { get; private set; }
     public bool HasMore => next.Length != 0 && !Limited;
     public bool Limited { get; private set; }
@@ -39,6 +40,7 @@ internal sealed class BrowserPage(NodeQuery query, Func<NodeQuery, CancellationT
     private async Task<bool> FetchAsync(string token, CancellationToken ct)
     {
         if (disposed) return false;
+        Revision++;
         using var request = CancellationTokenSource.CreateLinkedTokenSource(ct);
         var previous = pending;
         pending = request;

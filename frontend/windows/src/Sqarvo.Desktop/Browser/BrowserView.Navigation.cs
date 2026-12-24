@@ -176,13 +176,27 @@ public sealed partial class BrowserView
         (item.Kind == MetadataKind.Catalog && !WithSchemas);
 
     /// <summary>Read real catalogs. SQLite initially browses the returned main catalog, if present.</summary>
-    public Task LoadAsync(CancellationToken ct)
+    public async Task LoadAsync(CancellationToken ct)
     {
         tree.Dispatcher.VerifyAccess();
         ObjectDisposedException.ThrowIf(disposed, this);
         if (!levels.ContainsKey(tree))
             levels.Add(tree, Page(new(driver == "sqlserver" ? null : reader.CatalogRoot)));
-        return ReadLevelAsync(tree, false, ct);
+        // Reload only established levels, parents first. A newer root refresh
+        // supersedes this queue. A newer per-level request wins over queued work.
+        var children = levels.Where(pair => pair.Key != tree)
+            .OrderBy(pair => pair.Key is TreeViewItem { Tag: Scope } ? 1 : 0)
+            .Select(pair => (Owner: pair.Key, Page: pair.Value, pair.Value.Revision)).ToArray();
+        var root = levels[tree];
+        var expected = root.Revision + 1;
+        await ReadLevelAsync(tree, false, ct);
+        foreach (var child in children)
+        {
+            if (disposed || ct.IsCancellationRequested || root.Revision != expected || root.Error != null) return;
+            if (levels.TryGetValue(child.Owner, out var active) && active == child.Page &&
+                active.Revision == child.Revision)
+                await ReadLevelAsync(child.Owner, false, ct);
+        }
     }
 
     private Task RefreshTreeAsync()
@@ -210,31 +224,24 @@ public sealed partial class BrowserView
 
         // A retry may replace the first page even if rows were retained after failure.
         var append = page.Appended;
-        // A filtered refresh updates this level only. Keep a matching namespace's
-        // loaded descendants, paging state and pre-filter expansion flags attached.
-        // Re-expanding replacement containers would dispatch one RPC per branch.
-        Dictionary<MetadataObject, NavigationItem>? retained = null;
-        if (!append && search.Text.Length != 0)
-        {
-            retained = [];
+        // Match existing namespaces by service identity, including the session.
+        // Keeping their containers avoids triggering a wave of Expanded requests.
+        Dictionary<MetadataObject, NavigationItem> retained = [];
+        if (!append)
             foreach (var row in owner.Items.OfType<NavigationItem>())
                 if (row.Tag is MetadataObject { Kind: MetadataKind.Catalog or MetadataKind.Schema } id)
                     retained.TryAdd(id, row);
-        }
-        var expanded = retained == null && owner == tree && !append
-            ? tree.Items.OfType<TreeViewItem>().Where(item => item.IsExpanded)
-                .SelectMany(item => item.Items.OfType<TreeViewItem>())
-                .Where(child => child.IsExpanded).Select(child => child.Tag).OfType<Scope>().ToHashSet()
-            : [];
         replacing = true;
         try
         {
             RemoveNote(owner);
-            if (!append)
+            bool unchanged = !append && retained.Count == owner.Items.Count &&
+                owner.Items.Cast<TreeViewItem>().Select(row => row.Tag).SequenceEqual(page.Nodes.Select(n => n.Reference));
+            if (!append && !unchanged)
             {
                 foreach (TreeViewItem child in owner.Items)
                 {
-                    if (child.Tag is MetadataObject id && retained != null &&
+                    if (child.Tag is MetadataObject id &&
                         retained.TryGetValue(id, out var kept) && kept == child) continue;
                     ReleaseTree(child);
                 }
@@ -242,17 +249,16 @@ public sealed partial class BrowserView
             }
             foreach (var node in page.Nodes.Skip(append ? oldCount : 0))
             {
-                if (retained != null && retained.Remove(node.Reference, out var kept))
+                if (retained.Remove(node.Reference, out var kept))
                 {
                     string name = string.IsNullOrEmpty(node.DisplayName) ? node.Reference.Name : node.DisplayName;
                     kept.Caption.Text = name;
                     AutomationProperties.SetName(kept, name);
-                    owner.Items.Add(kept);
+                    if (!unchanged) owner.Items.Add(kept);
                 }
                 else owner.Items.Add(Node(node, owner));
             }
-            if (retained != null)
-                foreach (var removed in retained.Values) ReleaseTree(removed);
+            foreach (var removed in retained.Values) ReleaseTree(removed);
             RenderNote(owner, page);
             ApplySearch();
         }
@@ -261,6 +267,10 @@ public sealed partial class BrowserView
         if (append) return;
         if (owner != tree)
         {
+            if (owner is TreeViewItem { Tag: MetadataObject { Kind: MetadataKind.Catalog } catalog } &&
+                current?.Parent is { Kind: MetadataKind.Schema } schema && schema.Catalog == catalog.Name &&
+                !owner.Items.OfType<TreeViewItem>().Any(item => Equals(item.Tag, schema)))
+                await BrowseAsync(null);
             if (tree.SelectedItem == null && SelectedRow == null) Select(null);
             return;
         }
@@ -270,18 +280,16 @@ public sealed partial class BrowserView
         var chosen = catalogs.FirstOrDefault(x => x.Tag is MetadataObject id && id == previous?.Parent)
             ?? (driver == "sqlite" && previous == null
                 ? catalogs.FirstOrDefault(x => x.Tag is MetadataObject { Name: "main" }) : null);
-        if (retained != null && previous?.Parent.Kind == MetadataKind.Schema)
+        if (previous?.Parent.Kind == MetadataKind.Schema)
             chosen = catalogs.SelectMany(c => c.Items.OfType<TreeViewItem>())
                 .FirstOrDefault(item => item.Tag is MetadataObject schema && schema == previous.Parent);
         if (chosen?.Tag is MetadataObject parent)
         {
-            if (retained == null || previous == null) chosen.IsExpanded = true;
-            if (expanded.Count != 0)
+            if (previous == null)
             {
-                foreach (TreeViewItem child in chosen.Items)
-                    if (child.Tag is Scope scope && expanded.Contains(scope)) child.IsExpanded = true;
+                chosen.IsExpanded = true;
+                await BrowseAsync(new(parent, MetadataKind.Table), ct);
             }
-            if (previous == null) await BrowseAsync(new(parent, MetadataKind.Table), ct);
             else await ReadObjectsAsync(ct: ct);
         }
         else await BrowseAsync(null);

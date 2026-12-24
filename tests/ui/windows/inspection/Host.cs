@@ -291,6 +291,7 @@ internal sealed class Host : CallInvoker
 
     internal bool SchemaFixture { get; set; }
     internal int CatalogCount { get; set; } = 4;
+    internal string TableName { get; set; } = "t_first";
 
     public override AsyncUnaryCall<TResponse> AsyncUnaryCall<TRequest, TResponse>(
         Method<TRequest, TResponse> method, string? host, CallOptions options, TRequest request)
@@ -324,7 +325,7 @@ internal sealed class Host : CallInvoker
             {
                 var catalog = nodes.Parent.Name == "";
                 var isView = nodes.Filter?.Kinds.Contains(ObjectKind.View) == true;
-                var name = catalog ? "main" : isView ? "v_first" : "t_first";
+                var name = catalog ? "main" : isView ? "v_first" : TableName;
                 if (isView) await Task.Delay(30);
                 value = new ListNodesResponse
                 {

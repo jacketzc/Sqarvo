@@ -514,6 +514,7 @@ evidence = "隔离 test_05_disconnect.py::test_menu_driven_active_disconnect 验
 
 [[component]]
 id = "object_tree.ctx_menu.refresh_connection"
+platform_notes.windows = "WPF 导航刷新按钮按目录层级顺序重读已建立的页面，保留匹配命名空间的展开状态。跳过已释放或另有更新请求的层，后续刷新和销毁可终止旧队列。"
 parent = "object_tree.ctx_menu"
 display_name = "「刷新连接」"
 kind = "item"
