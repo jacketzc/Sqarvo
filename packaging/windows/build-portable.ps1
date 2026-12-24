@@ -76,7 +76,8 @@ try {
     @("Source $revision", "Version $version", 'Internal verification only. Not for redistribution.') |
         Set-Content -Encoding UTF8 "$stage/BUILD.txt"
     $files = Get-ChildItem $stage -Recurse -File
-    foreach ($required in 'PresentationFramework.dll','coreclr.dll','ICSharpCode.AvalonEdit.dll','Grpc.Net.Client.dll',
+    foreach ($required in 'Adwaita/COPYRIGHT','Adwaita/NOTICE.md',
+        'PresentationFramework.dll','coreclr.dll','ICSharpCode.AvalonEdit.dll','Grpc.Net.Client.dll',
         'Sqarvo.Core.dll','Sqarvo.Infrastructure.dll','Sqarvo.dll','Sqarvo.exe','sqarvo_windows_sql_analysis.dll','sqarvo-backend.exe','sqarvo-mcp.exe') {
         if (!(Test-Path -LiteralPath "$stage/$required" -PathType Leaf)) { throw "Missing $required" }
     }
