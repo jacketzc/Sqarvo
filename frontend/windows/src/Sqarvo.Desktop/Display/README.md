@@ -36,7 +36,10 @@ bool applied = display.TrySetTier("comfortable"); // compact、comfortable、lar
   分别映射到 `Surfaces.xaml` 的工作底和面板主题 token。系统高对比度下改用系统底色，
   `display.highContrast` 为 Boolean。
 - 主操作使用 `brand.primary`，当前对象种类使用 `display.accent` 与 `brand.onMid`，
-  树选择使用 `brand.hover`，活动标签、布局和面板切换使用中性 `brand.pane`。
+  活动标签、布局和面板切换使用中性 `brand.pane`。
+  连接列表与对象树分别判断 `IsKeyboardFocusWithin`。当前选中行在列表内有焦点时使用
+  `display.accent` 与 `navigation.onActive`，移焦后使用 `navigation.inactive` 与
+  `navigation.onInactive`。只有未选行使用 `navigation.hover` 与 `navigation.onHover`。
   高对比度优先系统资源。SQL 语义画刷由生成器读取原项目的深浅色方案。
 - 图标用原始语义键绑定 Content，每次查找生成独立元素。图文按钮的图标槽可用
   `Content="{DynamicResource action.new_query}"`，父按钮的 AutomationProperties.Name
