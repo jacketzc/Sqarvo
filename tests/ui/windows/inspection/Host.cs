@@ -289,6 +289,9 @@ internal sealed class Host : CallInvoker
         if (!condition) throw new InvalidOperationException(step);
     }
 
+    internal bool SchemaFixture { get; set; }
+    internal int CatalogCount { get; set; } = 4;
+
     public override AsyncUnaryCall<TResponse> AsyncUnaryCall<TRequest, TResponse>(
         Method<TRequest, TResponse> method, string? host, CallOptions options, TRequest request)
     {
@@ -296,7 +299,28 @@ internal sealed class Host : CallInvoker
         async Task<TResponse> Reply()
         {
             object value;
-            if (request is ListNodesRequest nodes)
+            if (SchemaFixture && request is ListNodesRequest nested)
+            {
+                var reply = new ListNodesResponse { Page = new() };
+                var root = string.IsNullOrEmpty(nested.Parent?.Name);
+                var schemas = nested.Filter?.Kinds.Contains(ObjectKind.Schema) == true;
+                if (!root) await Task.Delay(15, options.CancellationToken);
+                for (int i = 0; i < (root ? CatalogCount : 1); i++)
+                {
+                    var name = root ? "catalog" + i : schemas ? "public" : "item";
+                    reply.Nodes.Add(new ObjectNode { DisplayName = name, Reference = new ObjectRef
+                    {
+                        SessionId = Table.SessionId, Name = name,
+                        Catalog = root ? "" : nested.Parent!.Kind == ObjectKind.Catalog
+                            ? nested.Parent.Name : nested.Parent.Catalog,
+                        Schema = !root && nested.Parent!.Kind == ObjectKind.Schema ? nested.Parent.Name : "",
+                        Kind = root ? ObjectKind.Catalog : schemas ? ObjectKind.Schema :
+                            nested.Filter!.Kinds.First()
+                    } });
+                }
+                value = reply;
+            }
+            else if (request is ListNodesRequest nodes)
             {
                 var catalog = nodes.Parent.Name == "";
                 var isView = nodes.Filter?.Kinds.Contains(ObjectKind.View) == true;

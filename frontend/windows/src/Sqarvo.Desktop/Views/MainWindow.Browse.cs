@@ -40,7 +40,13 @@ public partial class MainWindow
             new RoutedPropertyChangedEventHandler<object>((_, args) =>
             {
                 host.TreeSelection = args.NewValue != null;
-                if (connection == selected && nodes.TryGetValue(profile.Id, out var row))
+                if (closing || connection != selected) return;
+                if (host.TreeSelection)
+                {
+                    pages.Navigation = new(Target(profile), connection.SessionId);
+                    UpdateToolbar();
+                }
+                if (nodes.TryGetValue(profile.Id, out var row))
                     SetProfileHighlight(row, row.IsSelected && !host.TreeSelection);
             }));
         browsers.Add(connection, host);

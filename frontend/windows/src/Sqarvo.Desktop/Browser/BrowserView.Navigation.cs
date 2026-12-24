@@ -40,8 +40,9 @@ public sealed partial class BrowserView
     private bool collapsing;
     private bool WithSchemas => driver is "postgresql" or "sqlserver";
 
-    private sealed class NavigationItem(BrowserView browser) : TreeViewItem
+    private sealed class NavigationItem(BrowserView browser, TextBlock caption) : TreeViewItem
     {
+        internal TextBlock Caption => caption;
         internal bool? ExpandedBeforeSearch { get; set; }
 
         protected override void OnPropertyChanged(DependencyPropertyChangedEventArgs e)
@@ -209,16 +210,18 @@ public sealed partial class BrowserView
 
         // A retry may replace the first page even if rows were retained after failure.
         var append = page.Appended;
-        // A refresh replaces containers. Transfer the unfiltered expansion snapshot
-        // by namespace/scope identity before ApplySearch sees the new containers.
-        Dictionary<object, bool>? beforeSearch = null;
+        // A filtered refresh updates this level only. Keep a matching namespace's
+        // loaded descendants, paging state and pre-filter expansion flags attached.
+        // Re-expanding replacement containers would dispatch one RPC per branch.
+        Dictionary<MetadataObject, NavigationItem>? retained = null;
         if (!append && search.Text.Length != 0)
         {
-            beforeSearch = [];
-            foreach (var branch in Branches(owner))
-                if (branch.ExpandedBeforeSearch is bool state) beforeSearch[branch.Tag] = state;
+            retained = [];
+            foreach (var row in owner.Items.OfType<NavigationItem>())
+                if (row.Tag is MetadataObject { Kind: MetadataKind.Catalog or MetadataKind.Schema } id)
+                    retained.TryAdd(id, row);
         }
-        var expanded = owner == tree && !append
+        var expanded = retained == null && owner == tree && !append
             ? tree.Items.OfType<TreeViewItem>().Where(item => item.IsExpanded)
                 .SelectMany(item => item.Items.OfType<TreeViewItem>())
                 .Where(child => child.IsExpanded).Select(child => child.Tag).OfType<Scope>().ToHashSet()
@@ -229,26 +232,31 @@ public sealed partial class BrowserView
             RemoveNote(owner);
             if (!append)
             {
-                foreach (TreeViewItem child in owner.Items) ReleaseTree(child);
+                foreach (TreeViewItem child in owner.Items)
+                {
+                    if (child.Tag is MetadataObject id && retained != null &&
+                        retained.TryGetValue(id, out var kept) && kept == child) continue;
+                    ReleaseTree(child);
+                }
                 owner.Items.Clear();
             }
             foreach (var node in page.Nodes.Skip(append ? oldCount : 0))
-                owner.Items.Add(Node(node, owner));
-            if (beforeSearch != null)
-                foreach (var branch in Branches(owner))
-                    if (beforeSearch.TryGetValue(branch.Tag, out bool state)) branch.ExpandedBeforeSearch = state;
+            {
+                if (retained != null && retained.Remove(node.Reference, out var kept))
+                {
+                    string name = string.IsNullOrEmpty(node.DisplayName) ? node.Reference.Name : node.DisplayName;
+                    kept.Caption.Text = name;
+                    AutomationProperties.SetName(kept, name);
+                    owner.Items.Add(kept);
+                }
+                else owner.Items.Add(Node(node, owner));
+            }
+            if (retained != null)
+                foreach (var removed in retained.Values) ReleaseTree(removed);
             RenderNote(owner, page);
             ApplySearch();
         }
         finally { replacing = false; }
-
-        // The explicit refresh, not clearing the local filter, owns the reads for
-        // branches that were open before filtering. Their new containers have no cache.
-        if (beforeSearch != null)
-        {
-            foreach (var branch in Branches(owner).Where(b => b.ExpandedBeforeSearch == true).ToArray())
-                branch.IsExpanded = true;
-        }
 
         if (append) return;
         if (owner != tree)
@@ -262,9 +270,12 @@ public sealed partial class BrowserView
         var chosen = catalogs.FirstOrDefault(x => x.Tag is MetadataObject id && id == previous?.Parent)
             ?? (driver == "sqlite" && previous == null
                 ? catalogs.FirstOrDefault(x => x.Tag is MetadataObject { Name: "main" }) : null);
+        if (retained != null && previous?.Parent.Kind == MetadataKind.Schema)
+            chosen = catalogs.SelectMany(c => c.Items.OfType<TreeViewItem>())
+                .FirstOrDefault(item => item.Tag is MetadataObject schema && schema == previous.Parent);
         if (chosen?.Tag is MetadataObject parent)
         {
-            chosen.IsExpanded = true;
+            if (retained == null || previous == null) chosen.IsExpanded = true;
             if (expanded.Count != 0)
             {
                 foreach (TreeViewItem child in chosen.Items)
@@ -363,7 +374,7 @@ public sealed partial class BrowserView
             panel.TryFindResource("font_weight_heading") is double weight)
             label.FontWeight = FontWeight.FromOpenTypeWeight((int)weight);
         header.Children.Add(label);
-        var row = new NavigationItem(this) { Header = header, Tag = tag };
+        var row = new NavigationItem(this, label) { Header = header, Tag = tag };
         row.SetResourceReference(FrameworkElement.StyleProperty, typeof(TreeViewItem));
         AutomationProperties.SetAutomationId(row, "object_tree.tree.row." + suffix);
         AutomationProperties.SetName(row, name);
@@ -433,16 +444,6 @@ public sealed partial class BrowserView
         AutomationProperties.SetAutomationId(note, "object_tree.tree.row.placeholder");
         AutomationProperties.SetName(note, info);
         owner.Items.Add(note);
-    }
-
-    private static IEnumerable<NavigationItem> Branches(ItemsControl owner)
-    {
-        foreach (var branch in owner.Items.OfType<NavigationItem>())
-        {
-            if (!branch.HasItems) continue;
-            yield return branch;
-            foreach (var nested in Branches(branch)) yield return nested;
-        }
     }
 
     private void ApplySearch()

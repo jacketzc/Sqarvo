@@ -746,7 +746,7 @@ evidence = "tests/ui/linux/test_04_tree.py::test_navigation_pointer_and_filter�
 
 [[component]]
 id = "object_tree.header.collapse_all"
-platform_notes.windows = "BrowserView.CollapseAll 仅收起已加载分支，保留树选择、预览对象和 Objects 的范围与筛选。搜索期间全部折叠后，清空搜索恢复搜索前的展开状态。"
+platform_notes.windows = "BrowserView.CollapseAll 仅收起已加载分支，保留树选择、预览对象和 Objects 的范围与筛选。搜索期间刷新当前层时保留同一命名空间的已加载子树，释放消失的分支。清空搜索本地恢复搜索前的展开状态。"
 parent = "object_tree.header"
 display_name = "全部折叠"
 kind = "control"

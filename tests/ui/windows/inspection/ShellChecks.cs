@@ -127,7 +127,11 @@ internal static class ShellChecks
         CheckTarget(profile);
         ((MenuItem)more.ContextMenu.Items[0]).RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
         CheckTarget(bound.Profile);
-        Console.WriteLine("PASS toolbar follows navigation A then bound draft B after clear");
+        catalog.IsExpanded = true;
+        tables.IsSelected = true;
+        tabs.SelectedItem = draft;
+        CheckTarget(profile);
+        Console.WriteLine("PASS toolbar follows navigation A, bound draft B after clear and A after reselection");
         type.GetMethod("RetireBrowser", flags)!.Invoke(window, [connection]);
         Console.WriteLine("PASS shell SQLite categories, tree selection, collapse and clear without losing Objects");
     }

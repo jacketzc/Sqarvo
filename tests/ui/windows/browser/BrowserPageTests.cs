@@ -170,8 +170,9 @@ internal static class BrowserControls
         await browser.LoadAsync(timeout.Token);
         Check(browser.ActiveKind == MetadataKind.Table && changes == 5, "same scope refresh");
         before = Calls();
+        var loaded = Levels(browser).Count;
         search.Clear();
-        Check(Calls() == before, "clear after root refresh must not read metadata");
+        Check(Levels(browser).Count == loaded && Calls() == before, "clear after root refresh must not read metadata");
         var refreshed = tree.Items.OfType<TreeViewItem>().Single();
         Check(refreshed.IsExpanded && refreshed.Items.OfType<TreeViewItem>().ElementAt(1).IsExpanded,
             "refresh during search preserves pre-search expansion");
@@ -189,6 +190,77 @@ internal static class BrowserControls
         browser.CollapseAll();
         await browser.ActivateKindAsync(MetadataKind.View);
         Check(changes == 6 && browser.ActiveKind == null && !browser.AvailableKinds.Any(), "retired");
+        fixture.SchemaFixture = true;
+        foreach (var driver in new[] { "postgresql", "sqlserver", "mysql", "mariadb" })
+            await NestedRefresh(reader, driver, fixture, Calls, timeout.Token);
+    }
+
+    private static System.Collections.IDictionary Levels(BrowserView browser) =>
+        (System.Collections.IDictionary)typeof(BrowserView).GetField("levels",
+            BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(browser)!;
+
+    private static async Task NestedRefresh(MetadataReader reader, string driver, Host fixture,
+        Func<int> calls, CancellationToken ct)
+    {
+        fixture.CatalogCount = 4;
+        bool schemas = driver is "postgresql" or "sqlserver";
+        using var browser = new BrowserView(reader, driver);
+        await browser.LoadAsync(ct);
+        var panel = (DockPanel)browser.Navigation;
+        var tree = panel.Children.OfType<TreeView>().Single();
+        var search = panel.Children.OfType<DockPanel>().Single().Children.OfType<TextBox>().Single();
+        var levels = Levels(browser);
+        static bool Loading(object page) => (bool)page.GetType().GetProperty("Loading")!.GetValue(page)!;
+        async Task Expand(TreeViewItem item)
+        {
+            item.IsExpanded = true;
+            while (levels[item] is { } page && Loading(page)) await Task.Delay(5, ct);
+        }
+        var catalogs = tree.Items.OfType<TreeViewItem>().ToArray();
+        Check(catalogs.Length == 4, "fixture catalogs");
+        foreach (var catalog in catalogs)
+        {
+            await Expand(catalog);
+            var parent = catalog;
+            if (schemas)
+            {
+                parent = catalog.Items.OfType<TreeViewItem>().Single();
+                await Expand(parent);
+            }
+            foreach (TreeViewItem group in parent.Items)
+            {
+                await Expand(group);
+                Check(group.Items.OfType<TreeViewItem>().Any(i => i.Tag is MetadataObject), "primed branch");
+            }
+        }
+        var cache = levels.Values.Cast<object>().ToArray();
+        Check(cache.Length > 9, "more open branches than the reader admission limit");
+        search.Text = "item";
+        browser.CollapseAll();
+        int before = calls();
+        await browser.LoadAsync(ct);
+        // ReadLevelAsync registers its page before scheduling RPC. Identity and
+        // Loading therefore expose queued reads even before the fake sees them.
+        void CheckCache() => Check(cache.Length == levels.Count &&
+            cache.All(p => levels.Values.Cast<object>().Contains(p) && !Loading(p)) &&
+            calls() == before + 1, driver + " root refresh must not fan out");
+        CheckCache();
+        search.Clear();
+        CheckCache();
+        foreach (TreeViewItem catalog in tree.Items)
+        {
+            var parent = schemas ? catalog.Items.OfType<TreeViewItem>().Single() : catalog;
+            Check(catalog.IsExpanded && parent.IsExpanded &&
+                parent.Items.OfType<TreeViewItem>().All(group => group.IsExpanded), driver + " restore nested branch");
+        }
+        search.Text = "item";
+        fixture.CatalogCount = 3;
+        await browser.LoadAsync(ct);
+        Check(tree.Items.Count == 3 && levels.Count == 1 + (cache.Length - 1) / 4 * 3,
+            "only missing namespaces release their child pages");
+        browser.Dispose();
+        Check(levels.Count == 0, "release nested pages");
+        Console.WriteLine("PASS " + driver + " filtered refresh, cached branches, zero reads on clear and disposal");
     }
 
     // KeyEventArgs requires a source. Keep the routed event and logical focus in the detached tree.
